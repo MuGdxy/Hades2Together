@@ -31,6 +31,7 @@ end
 function Menu.publish(control, game, state)
   local killAllLine = Bridge.killAllLine(game:KillAllReceipt())
   local claims = Bridge.claimLines(game:RoomRewards())
+  local scenes = game:SceneReceipts()
   local boundIds = {}
   local heroes = game:ReadHeroes(boundIds)
   local report = io.open(control.statusPath, "wb")
@@ -41,6 +42,7 @@ function Menu.publish(control, game, state)
       report:write(table.concat(control.results, "\n") .. "\n")
     end
     if killAllLine then report:write(killAllLine .. "\n") end
+    for _, line in ipairs(scenes) do report:write(line .. "\n") end
     report:write(game:BodyReport() .. "\n")
     for _, hero in ipairs(heroes) do report:write(Bridge.actorLine("hero", hero) .. "\n") end
     for seat in pairs(game.session.slots) do
@@ -94,6 +96,8 @@ function Menu.pump(control, game)
     return game:ClaimBoon(seat, room, reward, round, choice)
   end, function()
     return game:KillAll()
+  end, function(verb, words)
+    return game:PrepareScene(verb, words)
   end)
   if #results > 0 then
     control.results = results

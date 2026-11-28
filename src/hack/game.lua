@@ -12,6 +12,7 @@ local Input = import("client/input.lua")
 local Inputs = import("dev/inputs.lua")
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
+local Scene = import("hack/scene.lua")
 
 assert(HubRoom.name == "Hub_Main" and type(HubRoom.install) == "function"
   and type(HubRoom.adopt) == "function" and type(HubRoom.observe) == "function",
@@ -21,6 +22,8 @@ local Game = { hostSeat = 1 } -- Default for instances retained across plugin re
 Game.ObserveTraitGrant = StockBoon.onGrant
 Game.GrantGuestBoon = StockBoon.grantGuest
 Game.ApplyGuestSplash = GuestSplash.apply
+Game.PrepareScene = Scene.submit
+Game.SceneReceipts = Scene.receipts
 
 function Game.new(session, hostSeat)
   return setmetatable({
@@ -252,7 +255,8 @@ local function readRoom(self, game, room, rewardsOnly)
   local visibleReward
   local encounter = room.Encounter
   if type(encounter) == "table" and stockName(encounter.Name) then
-    local reward, point = readAnchoredReward(game, room, encounter, load.encounterDrop)
+    local scene = load.sceneBoon
+    local reward, point = readAnchoredReward(game, room, encounter, scene or load.encounterDrop)
     local hasCompletion = type(encounter.Completed) == "boolean"
     local id = load.encounters[encounter]
     if not id and (hasCompletion or reward) then
@@ -275,7 +279,8 @@ local function readRoom(self, game, room, rewardsOnly)
       if reward.Name == "PoseidonUpgrade" and game.LootObjects and game.LootObjects[reward.ObjectId] == reward then
         if not load.boonOffer or load.boonOffer.source ~= reward or load.boonOffer.encounter ~= encounter then
           load.boonOffer = { source = reward, objectId = reward.ObjectId, encounter = encounter,
-            id = offerId, encounterId = id, point = encounter.Name ~= "HealthRestore" and point or nil }
+            id = offerId, encounterId = id, point = encounter.Name ~= "HealthRestore" and point or nil,
+            scene = scene and scene.source == reward and scene or nil }
           if firstObservation then StockBoon.openGuests(self, game, load) end
         end
       end
