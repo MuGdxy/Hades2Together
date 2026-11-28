@@ -1,20 +1,27 @@
-"""Verify the Campaign driver's continuous clear offer and completion proof."""
+"""Verify Campaign encounter progress and native survivor handoffs."""
 
+from pathlib import Path
+import sys
+import time
 import unittest
+from unittest.mock import Mock, call, patch
 
+from tools.campaign import route, runner
 from tools.campaign.route import next_action
-from tools.campaign.runner import Blocked, Evidence, Snapshot
+from tools.campaign.runner import Blocked, Evidence, Journal, Snapshot
 
 
 def report(*, complete=False, receipt=None, event=True, pin=False, used_pin=False, reconnect=False,
-           map_name="F_Combat13"):
+           map_name="F_Combat13", primary_down=False):
     state, wave = ("complete", 3) if complete else ("active", 2)
     scope = f"map={map_name} generation=68 night=10 instance=70"
     lines = [
         f"campaignWorld=1 {scope} phase=active inputAllowed=true screen=none dream=false "
         f"encounter=GeneratedF encounterState={state} wave={wave} primarySeat=1 primaryActor=101 "
-        f"usedBlockDeath={str(used_pin).lower()}",
-        f"stage=Campaign roomReady=true partyReady=true map={map_name} mapGeneration=68 instance=70",
+        f"usedBlockDeath={str(used_pin).lower()} primaryDown={str(primary_down).lower()} downSeats=none "
+        "hub=false heroDead=false handlingDeath=false required=0",
+        f"stage=Campaign saveDisabled=true roomReady=true partyReady={str(not primary_down).lower()} "
+        f"map={map_name} mapGeneration=68 instance=70",
         f"campaignEvent=288 {scope} kind=encounter key=GeneratedF value=active detail=2",
     ]
     if not complete:
@@ -31,8 +38,10 @@ def report(*, complete=False, receipt=None, event=True, pin=False, used_pin=Fals
     players = []
     for i in range(1, 5):
         seat, name, actor = str(i), "Player" + chr(64 + i), 100 + i
-        lines.append(f"stageSeat={seat} reserved=true connected=true actor={actor} inputBound=true eligible=true")
-        lines.append(f"hero id={actor} seat={seat} alive=true hp=30/30")
+        down = primary_down and i == 1
+        active = str(not down).lower()
+        lines.append(f"stageSeat={seat} reserved=true connected=true actor={actor} inputBound={active} eligible={active}")
+        lines.append(f"hero id={actor} seat={seat} alive={active} hp={'0' if down else '30'}/30")
         connection = 5 if reconnect and i == 4 else i
         players.append(dict(requestedSeat=seat, requestedName=name, name=name,
                             managed="joined", assigned=seat, connection=f"{connection:032x}"))
@@ -51,12 +60,8 @@ ACK = {**{key: value for key, value in INTENT.items() if key != "at"},
 def survivor_after_failure(current_wave, link, **receipt_fields):
     receipt = {**ACK, "state": "failed", "reason": "stock_clear_attacker_changed", "encounterCompleted": "false",
                **receipt_fields}
-    original = report(receipt=receipt)
-    raw = original.raw.replace("encounterState=active wave=2",
-                               f"encounterState=active wave={current_wave} primaryDown=true downSeats=none")
-    raw = raw.replace("partyReady=true", "partyReady=false")
-    raw = raw.replace("actor=101 inputBound=true eligible=true", "actor=101 inputBound=false eligible=false")
-    raw = raw.replace("hero id=101 seat=1 alive=true hp=30/30", "hero id=101 seat=1 alive=false hp=0/30")
+    original = report(receipt=receipt, primary_down=True)
+    raw = original.raw.replace("encounterState=active wave=2", f"encounterState=active wave={current_wave}")
     raw += (f"\ncampaignOffer=fresh kind=clear key=GeneratedF mode=clear method=kill wave={current_wave} "
             f"survivorSeat=2 survivorActor=102 {link}=r")
     return Snapshot(dict(snapshot=raw, players=original.players))
@@ -135,3 +140,86 @@ class CampaignEncounterClearTest(unittest.TestCase):
                 self.assertIsNotNone(proof.pending)
                 self.assertFalse(proof.clear_settlements)
                 self.assertFalse(proof.clear_wave_retirements)
+
+
+class CampaignSurvivorExitTest(unittest.TestCase):
+    old_intent = dict(request="old-exit", token="c1806", generation="68", kind="exit", key="F_Combat13",
+                      id="560576", handler="AttemptUseDoor", survivorSeat="2", survivorActor="102")
+    failed = dict(state="failed", reason="downed_primary_room_unavailable", pressed="false",
+                  dispatched="false", retryable="false")
+
+    def payload(self, token, destination, door, receipt=None):
+        room = report(complete=True, primary_down=True, map_name="F_Combat05")
+        lines = ["pid=42 endpoint=127.0.0.1:27780", "campaignBoot=fixture intact=true", room.raw,
+                 f"campaignOffer={token} kind=exit key={destination} id={door} object=ErebusExitDoor "
+                 f"mode=survivorUse handler=AttemptUseDoor destinationMode=assigned destination={destination} "
+                 "survivorSeat=2 survivorActor=102"]
+        if receipt is not None:
+            ack = {**{field: self.old_intent[field] for field in
+                      ("request", "token", "generation", "kind", "key", "survivorSeat", "survivorActor")},
+                   **receipt}
+            lines.append("campaignAck=old-exit " + " ".join(f"{key}={value}" for key, value in ack.items()))
+        return dict(snapshot="\n".join(lines), players=room.players, authorityStart="1234")
+
+    def begin(self):
+        with patch.object(Path, "exists", return_value=False):
+            journal = Journal(Path("."), dict(runId="fixture", target="main", rooms=None))
+
+        # Exercise real journal validation without a filesystem fixture.
+        def add(kind, **fields):
+            journal.apply(dict(seq=journal.seq + 1, at=time.time(), runId="fixture", kind=kind, **fields))
+
+        journal.add = add
+        journal.evidence.last = Snapshot(self.payload("c1806", "F_Combat13", "560576"))
+        journal.evidence.generation_since = time.time()
+        journal.add("intent", intent={**self.old_intent, "at": time.time()})
+        journal.add("queue", request="old-exit", message="queued env campaign old-exit 68 c1806")
+        return journal
+
+    def drive_until_poll(self, journal, stage, current):
+        stage.start.return_value = dict(**current, canAct=True, driverOwned=True, queued=False)
+
+        def stage_call(*parts):
+            if parts == ("status",):
+                raise StopIteration
+            return {"message": "queued " + " ".join(parts)}
+
+        stage.call.side_effect = stage_call
+        with (patch.dict(sys.modules, {"route": route}), patch.object(journal, "publish"),
+              patch.object(runner, "read_defeat", return_value=None), patch.object(runner.time, "sleep")):
+            runner.drive(stage, journal, "fixture")
+
+    def test_undispatched_old_door_allows_one_new_request_for_the_same_survivor(self):
+        journal, stage = self.begin(), Mock()
+        current = self.payload("c1807", "F_Combat15", "560577", self.failed)
+        with self.assertRaises(StopIteration):
+            self.drive_until_poll(journal, stage, current)
+        proof = journal.evidence
+        fresh, _ = proof.pending
+        self.assertNotEqual(fresh["request"], "old-exit")
+        self.assertEqual((fresh["id"], fresh["key"], fresh["survivorSeat"], fresh["survivorActor"]),
+                         ("560577", "F_Combat15", "2", "102"))
+        self.assertEqual(stage.call.call_args_list,
+                         [call("env", "campaign", fresh["request"], "68", "c1807"), call("status")])
+        self.assertEqual(journal.failed_actions, 1)
+        self.assertEqual(proof.dispatch_expiries["old-exit"]["ack"], proof.failures[0]["ack"])
+        self.assertFalse(proof.history)
+        stage.reset_mock()
+        with self.assertRaises(StopIteration):
+            self.drive_until_poll(journal, stage, current)
+        stage.call.assert_called_once_with("status")
+        self.assertEqual(proof.pending[0], fresh)
+
+    def test_dispatched_or_scheduled_old_door_never_sends_the_new_offer(self):
+        for field in ("dispatched", "scheduled"):
+            with self.subTest(field=field):
+                journal, stage = self.begin(), Mock()
+                accepted = {**self.failed, "state": "accepted", field: "true"}
+                journal.add("observation", payload=self.payload("c1806", "F_Combat13", "560576", accepted))
+                current = self.payload("c1807", "F_Combat15", "560577", self.failed)
+                with self.assertRaisesRegex(Blocked, "downed_primary_room_unavailable"):
+                    self.drive_until_poll(journal, stage, current)
+                stage.call.assert_not_called()
+                self.assertEqual(journal.evidence.pending[0]["request"], "old-exit")
+                self.assertEqual(journal.failed_actions, 1)
+                self.assertFalse(journal.evidence.dispatch_expiries)
