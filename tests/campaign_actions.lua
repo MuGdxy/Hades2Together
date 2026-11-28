@@ -1219,6 +1219,121 @@ local function testRequiredPresentation()
 end
 testRequiredPresentation()
 
+local function testSeleneSpell()
+  local source = { Name = "SpellDrop", ObjectId = 2000036, OnUsedFunctionName = "OpenSpellScreen",
+    ResourceCosts = { Money = 0 } }
+  local wrongSource = { Name = source.Name, ObjectId = source.ObjectId, OnUsedFunctionName = source.OnUsedFunctionName }
+  local spell = { Name = "Polymorph", TraitName = "SpellPolymorphTrait" }
+  local alternate = { Name = "Potion", TraitName = "SpellPotionTrait" }
+  local menu = { Name = "SpellScreen", Source = source, KeepOpen = true, Components = {} }
+  local choice = { Id = 2000037, Screen = menu, SpellName = spell.Name,
+    TraitName = spell.TraitName, OnPressedFunctionName = "AcceptAndCloseSpellScreen" }
+  local otherChoice = { Id = 2000038, Screen = menu, SpellName = alternate.Name,
+    TraitName = alternate.TraitName, OnPressedFunctionName = choice.OnPressedFunctionName }
+  local invalid = { Id = 2000039, Screen = menu, SpellName = spell.Name,
+    TraitName = alternate.TraitName, OnPressedFunctionName = choice.OnPressedFunctionName }
+  menu.Components.PurchaseButton1, menu.Components.PurchaseButton2 = choice, otherChoice
+  menu.Components.PurchaseButton3 = invalid
+  menu.Components.OtherButton = { Id = 2000040, Screen = menu, SpellName = alternate.Name,
+    TraitName = alternate.TraitName, OnPressedFunctionName = choice.OnPressedFunctionName }
+  local screen, waiter, trait
+  local opened, callbacks, dispatched, removed = 0, 0, 0, false
+  local acceptedButton
+  game.campaignActions = nil
+  game.PrimaryAlive = function() return true end
+  game.InputAllowed = function() return true end
+  g.CurrentLootData, g.PlayingTextLines = nil, false
+  g.LootObjects = { [source.ObjectId] = source }
+  g.MapState = { RoomRequiredObjects = { [source.ObjectId] = source } }
+  g.ActiveScreens = {}
+  g.SpellData = { [spell.Name] = spell, [alternate.Name] = alternate }
+  g.GetHeroTrait = function(name) if trait and name == trait.Name then return trait end end
+  g.IdExists = function(args) return args.Id ~= source.ObjectId or not removed end
+  g.IsUseable = function() return true end
+  g.HasResources = function(costs) return costs.Money == 0 end
+  g.GetTopScreen = function() return screen end
+  g.HasWaitUntil = function(name) return name == waiter end
+  g.CancelNotify = function(args) assert(args.Name == waiter) end
+  g.OpenSpellScreen = function(object) assert(object == source); opened = opened + 1 end
+  g.AcceptAndCloseSpellScreen = function(nativeScreen, button)
+    assert(nativeScreen == menu and button == choice)
+    callbacks = callbacks + 1
+  end
+  g.notifyExistingWaiters = function(name)
+    assert(name == waiter and name == "ScreenInputSpellScreen")
+    acceptedButton = g.NotifyResultsTable[name]
+    waiter, dispatched = nil, dispatched + 1
+  end
+  function game:SubmitInput(_, _, sample)
+    if sample.buttons == 16 then g.OpenSpellScreen(source) end
+    return true
+  end
+  g.CurrentRun.Hero.SlottedSpell = nil
+  local generation = g.SessionState.MapLoads
+  mapState.ActiveUseTarget = source
+  source.ResourceCosts.Money = 100
+  assert(find(publish(), "key", source.Name, "locked"))
+  source.ResourceCosts.Money = 0
+  local drop = assert(find(publish(), "key", source.Name, "interact"))
+  assert(drop.id == tostring(source.ObjectId) and drop.required == "true" and drop.cost == "Money/0")
+  assert(drop.purpose == "seleneSpell" and drop.handler == "OpenSpellScreen")
+  assert(submit("selene-pickup", generation, drop.campaignOffer))
+  publish()
+  publish()
+  assert(opened == 1)
+  screen = { Name = "Dialog", Source = source, ClipboardText = "SeleneFirstPickUp" }
+  assert(find(publish(), "campaignAck", "selene-pickup").state == "accepted")
+  waiter, screen.Source = "NarrativeLineNextInput", wrongSource
+  assert(find(publish(), "campaignAck", "selene-pickup").state == "accepted")
+  screen.Source = source
+  local dialogue = publish()
+  local pickup = assert(find(dialogue, "campaignAck", "selene-pickup"))
+  assert(pickup.state == "completed" and pickup.reason == "stock_spell_presentation_observed" and pickup.pressed == "true")
+  assert(pickup.screen == "Dialog" and pickup.waiter == waiter and pickup.dialogue == "SeleneFirstPickUp")
+  assert(pickup.sourceId == tostring(source.ObjectId) and pickup.handlerObserved == "OpenSpellScreen")
+  assert(find(publish(), "key", "SeleneFirstPickUp", "advance"))
+
+  screen, waiter = menu, "ScreenInputSpellScreen"
+  g.ActiveScreens.SpellScreen = menu
+  local waiting = publish()
+  local world = assert(find(waiting, "campaignWorld", "1"))
+  assert(world.pickupId == tostring(source.ObjectId) and world.pickupName == source.Name and world.pickupWaiter == waiter)
+  local first, count = nil, 0
+  for _, row in ipairs(waiting) do
+    if row.campaignOffer and row.kind == "spell" then
+      count = count + 1
+      if row.key == spell.Name then first = row end
+    end
+  end
+  assert(count == 2 and first and first.traitName == spell.TraitName and first.sourceId == tostring(source.ObjectId))
+  assert(first.required == "true" and first.event == waiter)
+  menu.Components.PurchaseButton1 = nil
+  assert(not submit("selene-stale", generation, first.campaignOffer))
+  assert(dispatched == 0)
+  menu.Components.PurchaseButton1 = choice
+  first = assert(find(publish(), "key", spell.Name, "spell"))
+  assert(submit("selene-spell", generation, first.campaignOffer))
+  assert(dispatched == 1 and acceptedButton == choice.Id and callbacks == 0)
+  assert(submit("selene-spell", generation, first.campaignOffer) and dispatched == 1)
+  assert(find(publish(), "campaignAck", "selene-spell").state == "accepted")
+  g.AcceptAndCloseSpellScreen(menu, choice)
+  assert(callbacks == 1 and find(publish(), "campaignAck", "selene-spell").state == "accepted")
+  screen, g.ActiveScreens.SpellScreen, removed = nil, nil, true
+  g.CurrentRun.Hero.SlottedSpell = { Name = spell.Name, TraitName = spell.TraitName }
+  assert(find(publish(), "campaignAck", "selene-spell").state == "accepted")
+  trait = { Name = spell.TraitName }
+  assert(find(publish(), "campaignAck", "selene-spell").state == "accepted")
+  g.MapState.RoomRequiredObjects[source.ObjectId] = nil
+  local settled = publish()
+  local earned = assert(find(settled, "campaignAck", "selene-spell"))
+  assert(earned.state == "completed" and earned.reason == "stock_spell_selected")
+  assert(earned.traitAcquired == "true" and earned.requiredCleared == "true" and earned.itemRemoved == "true")
+  assert(earned.buttonId == tostring(choice.Id) and earned.sourceId == tostring(source.ObjectId))
+  assert(earned.spellName == spell.Name and earned.traitName == spell.TraitName and earned.handlerObserved == choice.OnPressedFunctionName)
+  assert(find(settled, "key", spell.Name, "spell").value == spell.TraitName)
+end
+testSeleneSpell()
+
 if arg and arg[1] then
   local function retail(file)
     local handle = assert(io.open(arg[1] .. "/" .. file .. ".lua", "r"))
@@ -1288,6 +1403,18 @@ if arg and arg[1] then
   has(retail("EventPresentation"), "PlayTextLines( loot, textLines, args )")
   has(retail("WeaponShopPresentation"), "AddResourceCostDisplay( button.Screen, button.Data.Cost, button.Screen.CostDisplay )")
   has(retail("WeaponShopLogic"), 'TargetId = screen.Components["ResourceIconBacking"..resourceName].Id')
+  has(retail("LootData_Selene"), 'OnUsedFunctionName = "OpenSpellScreen"')
+  has(retail("LootData_Selene"), 'SeleneFirstPickUp =')
+  has(retail("SpellScreenData"), "ScreenData.SpellScreen =")
+  has(retail("RunData"), "spellData.Name = spellName")
+  local spell = retail("SpellScreenLogic")
+  has(spell, 'SpendResources( spellItem.ResourceCosts, spellItem.Name or "Loot" )')
+  has(spell, "screen.Source = spellItem")
+  has(spell, "MapState.RoomRequiredObjects[spellItem.ObjectId] = nil")
+  has(spell, 'button.OnPressedFunctionName = "AcceptAndCloseSpellScreen"')
+  has(spell, "Destroy({ Id = screen.Source.ObjectId })")
+  has(spell, "AddTraitToHero({ TraitName = button.TraitName, SkipNewTraitHighlight = true })")
+  has(spell, "CurrentRun.Hero.SlottedSpell = DeepCopyTable( SpellData[button.SpellName] )")
   print("ok installed retail action and phase dispatch anchors")
 end
 print("ok campaign offer eligibility, native Use samples, scope, menu, receipts and phased clear doubles")
