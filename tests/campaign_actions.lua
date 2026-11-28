@@ -214,6 +214,20 @@ targets, why, locked = authority:CampaignKillTargets(2)
 assert(not why and #targets == 0 and locked[5].reason == "enemy_native_invulnerable")
 g.GetLifeDataValue = function() return false end
 
+local guard = { Name = "Guard", ObjectId = 6, MaxHealth = 60, Encounter = encounter }
+g.ActiveEnemies[6] = guard
+g.GetIds = function(args) return args.Name == "EnemyTeam" and {6} or {1} end
+encounter.Name, encounter.PreSpawning = "FCastTutorialFight", false
+local aliveCount
+targets, why, locked, aliveCount = authority:CampaignKillTargets(2)
+assert(not why and #targets == 0 and locked[6].reason == "enemy_activation_pending" and aliveCount == 1)
+guard.ActivationFinished = true
+targets = assert(authority:CampaignKillTargets(2))
+assert(#targets == 1 and targets[1].unit == guard and targets[1].mode == "kill")
+guard.Phases, guard.CurrentPhase = 2, 1
+targets, why, locked = authority:CampaignKillTargets(2)
+assert(not why and #targets == 0 and locked[6].reason == "enemy_health_unavailable")
+
 -- The stock collision port is a relative query. The movement double applies
 -- native-style samples against a wall, and sets focus only across that wall.
 screen = nil
@@ -394,6 +408,45 @@ assert(pickupAck.state == "completed" and pickupAck.reason == "stock_presentatio
 assert(pickupAck.sourceId == "2000036" and pickupAck.sourceName == loot.Name and pickupAck.pressed == "true")
 assert(find(rows, "key", "DemeterFirstPickUp", "advance"))
 
+screen, inputAllowed = nil, true
+mapState.ActiveUseTarget = nil
+g.CurrentLootData, g.LootObjects = nil, {}
+g.MapState.RoomRequiredObjects = {}
+room.Encounter = encounter
+local herb = { Name = "HarvestPoint", ObjectId = 557873, OnUsedFunctionName = "UseHarvestPoint",
+  AddResources = { PlantFMoly = 1 } }
+g.MapState.ActiveObstacles = {[herb.ObjectId] = herb}
+local count, herbExists = 0, true
+g.IdExists = function(args) return args.Id ~= herb.ObjectId or herbExists end
+game.CampaignKillTargets = function()
+  local target = { id = guard.ObjectId, unit = guard, mode = "kill", encounter = encounter }
+  return count == 0 and {} or { target }, nil, {}, count
+end
+local lastButtons, lastMove
+function game:SubmitInput(_, _, input)
+  lastButtons, lastMove = input.buttons, input.moveX
+  return true
+end
+local harvest = assert(find(publish(), "key", herb.Name, "interact"))
+assert(harvest.optional == "true" and harvest.required == "false")
+assert(submit("optional-preempt", 4, harvest.campaignOffer))
+publish()
+assert(lastMove ~= 0 and lastButtons == 0)
+count = 1
+rows = publish()
+local preempted = find(rows, "campaignAck", "optional-preempt")
+assert(preempted.state == "rejected" and preempted.reason == "stock_combat_preempted")
+assert(preempted.pressed == "false" and preempted.dispatched == "false" and preempted.neutralized == "true")
+assert(lastMove == 0 and lastButtons == 0 and find(rows, "key", encounter.Name, "clear").campaignOffer)
+count = 0
+local again = assert(find(publish(), "key", herb.Name, "interact"))
+assert(again.campaignOffer ~= harvest.campaignOffer and submit("optional-removed", 4, again.campaignOffer))
+herbExists = false
+rows = publish()
+local removed = find(rows, "campaignAck", "optional-removed")
+assert(removed.state == "rejected" and removed.reason == "stock_object_unavailable")
+assert(removed.pressed == "false" and removed.dispatched == "false" and removed.neutralized == "true")
+
 if arg and arg[1] then
   local function retail(file)
     local handle = assert(io.open(arg[1] .. "/" .. file .. ".lua", "r"))
@@ -423,6 +476,12 @@ if arg and arg[1] then
   has(retail("EncounterData"), 'Name = "Brawler"')
   has(retail("GiftLogic"), "if not nativelyInvulnerable then")
   has(retail("RoomLogic"), "RequiredKillEnemies[unit.ObjectId] = unit")
+  local setup = retail("RoomLogic")
+  local start = assert(setup:find("function SetupUnit( unit, currentRun, args )", 1, true))
+  local registry = assert(setup:find("ActiveEnemies[unit.ObjectId] = unit", start, true))
+  local presentation = assert(setup:find("UnitActivatePresentation( unit, args )", registry, true))
+  local activated = assert(setup:find("unit.ActivationFinished = true", presentation, true))
+  assert(setup:find("unit.Health = unit.MaxHealth", activated, true))
   has(retail("DeathLoopData"), 'AutoActivate = true')
   has(retail("DeathLoopLogic"), 'function DeathAreaSwitchRoom( source, args )')
   has(retail("DeathLoopLogic"), 'function UseEscapeDoor( usee, args )')
