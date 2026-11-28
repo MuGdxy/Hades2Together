@@ -138,12 +138,12 @@ function StageReport.write(report, game, doraReady)
     end
   end
   local mapGeneration = room and stock.SessionState and stock.SessionState.MapLoads
-  report:write(("stage=%s state=%s scene=%s map=%s instance=%s saveDisabled=%s roomReady=%s partyReady=%s questReady=%s morosState=%s mapGeneration=%s combatState=%s doorReady=%s boonReady=%s gardenState=%s gardenReady=%s gardenCaptured=%s scopedEnv=true\n"):format(
+  report:write(("stage=%s state=%s scene=%s map=%s instance=%s saveDisabled=%s roomReady=%s partyReady=%s questReady=%s morosState=%s mapGeneration=%s combatState=%s doorReady=%s boonReady=%s gardenState=%s gardenReady=%s gardenCaptured=%s scopedEnv=%s\n"):format(
     stage, ready and "ready" or "running", room and "native" or "unconfirmed",
     room and room.name or "unconfirmed", room and room.id or "none",
     tostring(saveDisabled), tostring(roomReady), tostring(partyReady), tostring(questReady), morosState,
     tostring(mapGeneration or "none"), combatState, tostring(doorReady), tostring(boonReady),
-    gardenState, tostring(gardenReady), tostring(gardenCaptured)))
+    gardenState, tostring(gardenReady), tostring(gardenCaptured), tostring(stage ~= "Guardian")))
 end
 
 return StageReport
