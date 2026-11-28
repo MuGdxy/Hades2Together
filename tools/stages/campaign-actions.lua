@@ -1028,8 +1028,12 @@ local function collect(ctx, pendingClear)
       local fields = { mode = "clear", wave = first.wave or "none", method = targets.method or first.mode,
         survivorSeat = first.survivorSeat, survivorActor = first.survivorActor,
         guardianParent = first.guardianParent and first.guardianParent.Name, guardianActor = first.guardianActor }
-      if fields.method == "damage" and #targets == 1 then
+      if (fields.method == "damage" or fields.method == "guardianKill") and #targets == 1 then
         fields.targetId, fields.targetName = first.id, first.unit.Name
+        if fields.method == "guardianKill" then
+          fact(facts, "guardianTarget", first.unit.Name, "alive", { id = first.id, hp = first.unit.Health,
+            encounter = first.encounter.Name, transitioning = first.unit.InTransition == true })
+        end
       elseif fields.method == "ordinary" then
         local damageTargets = 0
         for _, target in ipairs(targets) do
@@ -1178,7 +1182,7 @@ end
 local function guardianPresentation(state, ctx, offers)
   local parent, g = state.pending, ctx.g
   local action = parent and parent.clearAction
-  local unit = action and action.damageUnit
+  local unit = action and (action.clearUnit or action.damageUnit)
   if not unit or not unit.IsBoss or not unit.IsDead or ctx.world.dream or not ctx.screen
     or not samePresentationRoom(parent.clearScope, ctx) or not allConnected(ctx.game) then return end
   local receipt = ctx.game:KillAllReceipt()
@@ -1510,11 +1514,12 @@ local function refresh(state, ctx)
         end
       end
     end
-    local damageUnit
-    if clearTarget and new.fields.method == "damage" and #ctx.clearTargets == 1 and clearTarget.mode == "damage" then
-      damageUnit = clearTarget.unit
+    local clearUnit
+    if clearTarget and #ctx.clearTargets == 1 and (new.fields.method == "guardianKill"
+      or new.fields.method == "damage" and clearTarget.mode == "damage") then
+      clearUnit = clearTarget.unit
     end
-    local stamp = damageUnit and clearStamp(ctx.clearTargets)
+    local stamp = clearUnit and new.fields.method == "damage" and clearStamp(ctx.clearTargets)
     local guardianOwner = clearTarget and clearTarget.guardianOwner
     local guardianParent = clearTarget and clearTarget.guardianParent
     local sameClear = not clearTarget or old and old.fields.wave == new.fields.wave
@@ -1522,7 +1527,7 @@ local function refresh(state, ctx)
       and old.fields.survivorActor == new.fields.survivorActor
       and old.guardianOwner == guardianOwner and old.guardianParent == guardianParent
       and old.fields.guardianActor == new.fields.guardianActor and old.fields.guardianParent == new.fields.guardianParent
-      and (not damageUnit or old.damageUnit == damageUnit and old.stamp == stamp)
+      and (not clearUnit or (old.clearUnit or old.damageUnit) == clearUnit and old.stamp == stamp)
     if old and not rearmExit and not rearmClear and not rearmApproach and not rearmGarden
       and old.subject == new.subject and old.fields.round == new.fields.round
       and old.fields.offset == new.fields.offset and old.fields.category == new.fields.category
@@ -1567,7 +1572,7 @@ local function refresh(state, ctx)
     if exitRecovery and exitRecovery.dispatchedRequest then
       new.spent, new.spentRequest = true, exitRecovery.dispatchedRequest
     end
-    new.stamp, new.damageUnit = stamp, damageUnit
+    new.stamp, new.clearUnit = stamp, clearUnit
     new.guardianOwner, new.guardianParent = guardianOwner, guardianParent
     byToken[new.token] = new
   end
@@ -1643,10 +1648,10 @@ local function execute(state, ctx, action, request)
     local id, reason = game:KillAll(ctx.world.generation, targets, lease)
     if not id then return false, reason end
     request.kill, request.clearAction, request.clearScope = id, action, ctx
-    if fields.method == "ordinary" or fields.guardianParent then
+    if fields.method == "ordinary" or fields.method == "guardianKill" or fields.guardianParent then
       request.row.method, request.row.wave = fields.method, fields.wave
     end
-    if fields.guardianParent and fields.method == "damage" then
+    if fields.method == "guardianKill" or fields.guardianParent and fields.method == "damage" then
       request.row.targetId, request.row.targetName = fields.targetId, fields.targetName
     end
     if sustained then
@@ -2902,6 +2907,7 @@ local function pump(state, ctx)
     row.workerSettled, row.workerPending, row.workerInFlight = receipt.workerSettled, receipt.workerPending, receipt.workerInFlight
     row.workerStarted, row.workerReturned = receipt.workerStarted, receipt.workerReturned
     row.targets, row.resolved, row.canceled = receipt.total, receipt.completed, receipt.canceled
+    if row.method == "guardianKill" and receipt.targetDead then row.targetDead = true end
     if row.method == "ordinary" then
       row.killTargets, row.damageTargets = receipt.killTargets, receipt.damageTargets
       row.killResolved, row.damageResolved = receipt.killResolved, receipt.damageResolved
@@ -3273,7 +3279,8 @@ function Campaign.submit(game, verb, words)
     and current.subject == ctx.presentation.subject
   local busy = state.pending and not continuation
   if busy or generation ~= tostring(ctx.world.generation) or not issued or not current or current.spent
-    or (current.fields.method == "encounter" or current.fields.clearFallback or current.fields.mode == "directCocoon"
+    or (current.fields.method == "encounter" or current.fields.method == "guardianKill"
+      or current.fields.clearFallback or current.fields.mode == "directCocoon"
       or current.fields.guardianParent or current.fields.requiredUseRetryFor or current.fields.survivorExitRetryFor) and not quote
     or scope == "guardian" and (not ctx.world.scoped or not quote) then
     row.reason = busy and "request_busy" or "offer_stale_or_unavailable"

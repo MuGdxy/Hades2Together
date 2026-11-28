@@ -644,4 +644,101 @@ do
   assert(f.stock.ActiveEnemies[fog.ObjectId] == fog)
 end
 
+local function hecateFixture()
+  local f = fixture()
+  local room = f.stock.CurrentRun.CurrentRoom
+  room.Name, f.game.roomLoad.name, f.game.map = "F_Boss01", "F_Boss01", "F_Boss01"
+  room.ActiveEncounters = { f.encounter }
+  f.encounter.Name, f.encounter.EncounterType = "BossHecate01", "Boss"
+  f.encounter.WipeEnemiesOnKill, f.encounter.CurrentWaveNum = "Hecate", nil
+  local boss = f.spawn(510167, "Hecate")
+  boss.Encounter, boss.Health, boss.MaxHealth = nil, 6050, 6050
+  boss.Groups, boss.IsBoss, boss.AIStages = { "NPCs", "GroundEnemies" }, true, { {}, {} }
+  boss.OnDeathFunctionName, boss.OnDeathFunctionArgs = "HecateKillPresentation", {}
+  f.stock.HecateKillPresentation = function() end
+  f.stock.RequiredKillEnemies = { [boss.ObjectId] = boss }
+  return f, boss, room
+end
+
+do
+  contains(retail("EnemyData_Hecate"), 'OnDeathFunctionName = "HecateKillPresentation"')
+  contains(retail("EnemyData_Hecate"), "EndSpawnEncounterOnDeath = true")
+  contains(retail("EncounterData"), 'WipeEnemiesOnKill = "Hecate"')
+  contains(retail("PresentationBiomeF"), "PlayTextLines( unit, textLines )")
+  contains(combat, "DestroyRequiredKills( { BlockLoot = true, SkipIds = { victim.ObjectId } } )")
+  contains(combat, 'notifyExistingWaiters( "RequiredEnemyKilled" )')
+  local f, boss, room = hecateFixture()
+  local stock = f.stock
+  stock.ActiveScreens, stock.NotifyResultsTable = {}, {}
+  stock.GetTopScreen = function() return stock.ActiveScreens.Dialog end
+  stock.HasWaitUntil = function(event) return event == "NarrativeLineNextInput" and stock.ActiveScreens.Dialog ~= nil end
+  stock.DisplayTextLine = function() end
+  stock.CancelNotify = function() end
+  stock.notifyExistingWaiters = function() end
+  local seenDeath
+  stock.HecateKillPresentation = function(unit)
+    seenDeath = unit
+    local screen = { Name = "Dialog", ClipboardText = "HecateBossOutro01" }
+    stock.ActiveScreens.Dialog = screen
+    stock.DisplayTextLine(screen, unit, {})
+    coroutine.yield()
+    stock.ActiveScreens.Dialog = nil
+  end
+  stock.Kill = function(unit, args)
+    assert(unit == boss and args.AttackerTable == f.hero and args.AttackerId == f.hero.ObjectId)
+    assert(unit.Health == 6050 and not args.SkipOnDeathFunction)
+    room.Kills[unit.Name] = 1
+    unit.IsDead = true
+    stock[unit.OnDeathFunctionName](unit, unit.OnDeathFunctionArgs)
+    stock.ActiveEnemies[unit.ObjectId], stock.RequiredKillEnemies[unit.ObjectId] = nil, nil
+  end
+  f.spawn(3, "Mage").Encounter = f.encounter
+  local quote = clear(f)
+  assert(quote.method == "guardianKill" and quote.targetId == "510167" and quote.wave == "none")
+  local fact = assert(find(f.report(), "campaignFact", "guardianTarget"))
+  assert(fact.id == quote.targetId and fact.value == "alive" and fact.hp == "6050" and fact.transitioning == "false")
+  boss.AIStageActive, boss.AIEndHealthThreshold = 1, 0.66
+  assert(clear(f).campaignOffer == quote.campaignOffer)
+  assert(f.submit("fast-hecate", quote.campaignOffer) and #f.scheduled == 1)
+  local worker = coroutine.create(f.scheduled[1])
+  assert(coroutine.resume(worker))
+  assert(seenDeath == boss and coroutine.status(worker) == "suspended")
+  local rows = f.report()
+  local ack = assert(find(rows, "campaignAck", "fast-hecate"))
+  assert(ack.state == "accepted" and not ack.targetDead and ack.workerInFlight == "1")
+  local line = assert(find(rows, "kind", "advance"))
+  assert(line.parentRequest == "fast-hecate" and line.sourceId == quote.targetId)
+  assert(f.submit("fast-hecate-line", line.campaignOffer))
+  assert(coroutine.resume(worker) and coroutine.status(worker) == "dead")
+  ack = assert(find(f.report(), "campaignAck", "fast-hecate"))
+  assert(ack.state == "completed" and ack.reason == "stock_clear_returned" and ack.targetDead == "true")
+  assert(ack.method == "guardianKill" and ack.targetId == quote.targetId and ack.targetName == "Hecate")
+  assert(ack.workerStarted == "1" and ack.workerReturned == "1" and not f.encounter.Completed)
+  assert(not f.submit("fast-hecate-replay", quote.campaignOffer))
+end
+
+for _, invalidate in ipairs({
+  function(f, boss) f.stock.RequiredKillEnemies[boss.ObjectId] = {} end,
+  function(f) f.stock.CurrentRun.IsDreamRun = true end,
+  function(f, boss) boss.OnDeathFunctionName = "CustomDeath" end,
+  function(f, boss) boss.InTransition = true end,
+  function(f, boss) boss.ActivationFinished = false end,
+  function(f) f.encounter.Name = "OtherBoss" end,
+}) do
+  local f, boss = hecateFixture()
+  invalidate(f, boss)
+  local quote = clearOffer(f.report())
+  assert(not quote or quote.method ~= "guardianKill")
+end
+
+do
+  local f, boss = hecateFixture()
+  f.stock.Kill = function(unit) unit.IsDead = true end
+  assert(f.submit("unconfirmed-guardian", clear(f).campaignOffer))
+  f.scheduled[1]()
+  local ack = assert(find(f.report(), "campaignAck", "unconfirmed-guardian"))
+  assert(ack.state == "failed" and not ack.targetDead and ack.resolved == "0")
+  assert(f.stock.ActiveEnemies[boss.ObjectId] == boss)
+end
+
 print("ok mixed Campaign clear uses installed retail armor/hit-shield consumption and scoped worker receipts")
