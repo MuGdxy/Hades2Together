@@ -37,6 +37,13 @@ MAIN_TEXT = (
     "HecateAboutStormStop01", "HecateAboutTyphonFight03", "HecateAboutTyphonFight03_B",
     "TrueEndingFinale01", "ZeusPalaceAboutTyphonDeath01",
 )
+PALACE_NPCS = {
+    "NPC_Zeus_Story_01", "NPC_Chronos_02", "NPC_Demeter_Story_01", "NPC_Apollo_Story_01",
+}
+RESTORED_HOUSE_TEXT = {
+    "ZagreusTrueEnding01", "AchillesTrueEnding01", "CerberusTrueEnding01",
+    "PersephoneTrueEnding01", "HadesTrueEnding01", "SeleneTrueEnding01",
+}
 FATES_UNDERWORLD_TEXT = (
     "MorosPostTrueEnding02", "NeoChronosAboutFates01",
     "ChaosAboutChronosNightmare01", "ChaosAboutChronosNightmare01_B",
@@ -417,6 +424,28 @@ def _choose(view, target, history, facts, milestones):
             row.get("usedBlockDeath") == "true" for row in previous
         ):
             return _wait("retain the third encounter for the Engraved Pin death presentation")
+
+    if room in {"Q_Story01", "I_DeathAreaRestored"}:
+        talked_here = {action.get("key") for action in history
+                       if action.get("kind") == "dialogue" and action.get("generation") == generation}
+    if room == "Q_Story01":
+        palace_return = first("interact", lambda offer: (
+            offer["key"] == "EndRunBoon" and offer.get("id") == "792347"
+            and offer.get("handler") == "UseDummyLoot" and offer.get("purpose") == "palaceReturn"
+        ))
+        if palace_return:
+            return _take(palace_return)
+        # Stock can require the same repeatable conversation on later nights.
+        # A lifetime text record does not substitute for talking in this palace.
+        palace_talk = first("dialogue", lambda offer: offer.get("npc") in PALACE_NPCS
+                            and offer["key"] not in talked_here)
+        if palace_talk:
+            return _take(palace_talk)
+    elif room == "I_DeathAreaRestored":
+        family_talk = first("dialogue", lambda offer: offer["key"] in RESTORED_HOUSE_TEXT
+                            and offer["key"] not in talked_here)
+        if family_talk:
+            return _take(family_talk)
 
     if encounter == "active":
         required = clear or required_interaction or proximity or objective or first("close")
