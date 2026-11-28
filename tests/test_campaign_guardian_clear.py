@@ -280,3 +280,48 @@ class CampaignGuardianClearTest(unittest.TestCase):
                 proof.check_action(settled, [], {"at": 4})
                 self.assertIsNone(proof.pending)
                 self.assertEqual(len(proof.history), 1)
+
+    def test_scylla_pearl_requires_original_pickup_and_balance_for_the_survivor(self):
+        pearl = dict(kind="interact", key="MixerGBossDrop", object="MixerGBossDrop", handler="UseScyllaPearl",
+                     id="2000801", mode="survivorUse", required="true", grantAmount="1",
+                     resource="MixerGBoss", zeroCosts="Money/0")
+        scylla = {**LETHAL, "key": "BossScylla01", "targetName": "Scylla"}
+
+        def report(offer, receipt=None, balance=0, *, survivor=True):
+            state = snapshot(offer, receipt, map_name="G_Boss01", guardian=scylla, survivor=survivor)
+            raw = state.raw.replace("encounterState=active", "encounterState=complete")
+            raw += f"\ncampaignFact=resource key=MixerGBoss value={balance}"
+            return Snapshot(dict(snapshot=raw, players=state.players, authorityStart=state.identity[1]))
+
+        proof = Evidence("fixture")
+        proof.last = report(pearl)
+        self.assertFalse(proof.last.actors)
+        self.assertEqual(next_action(proof.policy_view(proof.last), "main", [])["token"], "c1")
+        for bad in ({"cost": "Money/1"}, {"zeroCosts": "Money/1"}, {"grantAmount": "2"}, {"survivorActor": "4"}):
+            offer = {**proof.last.offered["c1"], **bad}
+            self.assertFalse(proof.action_source(proof.last, offer))
+        intent = dict(request="r1", generation="39", at=1, kind="interact", key=pearl["key"], token="c1",
+                      id=pearl["id"], handler=pearl["handler"], grantAmount="1", survivorSeat="3", survivorActor="3")
+        proof.begin_action(intent)
+        ack = {key: intent[key] for key in ("request", "generation", "kind", "key", "token", "survivorSeat", "survivorActor")}
+        ack.update(state="completed", reason="stock_scylla_pearl_observed", pressed="false", dispatched="true",
+                   sourceId=pearl["id"], sourceName=pearl["object"], handlerObserved=pearl["handler"], zeroCosts="Money/0",
+                   itemRemoved="true", resource="MixerGBoss", resourceBefore="0", resourceAfter="1")
+        for bad in ({"pressed": "true"}, {"dispatched": "false"}, {"zeroCosts": "Health/0"},
+                    {"sourceId": "2000802"}, {"handlerObserved": "UseConsumableItem"},
+                    {"resourceAfter": "2"}, {"itemRemoved": "false"}):
+            with self.subTest(receipt=bad):
+                with self.assertRaises(Blocked):
+                    proof.check_action(report(None, {**ack, **bad}, 1), [], {"at": 2})
+        for still_waiting in (report(pearl, ack, 1), report(None, ack, 0)):
+            proof.check_action(still_waiting, [], {"at": 3})
+            self.assertFalse(proof.history)
+        proof.check_action(report(None, ack, 1), [], {"at": 4})
+        self.assertEqual(proof.history[-1]["key"], "MixerGBossDrop")
+        self.assertFalse(proof.nights)
+        self.assertIsNone(proof.pending)
+
+        primary = report({**pearl, "mode": "use"}, survivor=False)
+        primary_ack = {key: value for key, value in ack.items() if key not in {"survivorSeat", "survivorActor", "dispatched"}}
+        self.assertTrue(proof.check_scylla_pearl(primary, report(None, balance=1, survivor=False), primary.offered["c1"],
+                                                {**primary_ack, "pressed": "true"}))
