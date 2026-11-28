@@ -519,9 +519,12 @@ class Evidence:
                 "Action has no matching live offer at its source generation")
         require(not self.deferred_approach(before, offer), "This optional stock approach is deferred for the current room visit")
         require(self.fresh_gathering_offer(before, offer), "This stock gathering site needs a verified lower health")
-        require(self.valid_clear_restart(before, offer), "Clear requires a fresh survivor offer linked to the settled stock request")
+        require(self.valid_clear_restart(before, offer), "Clear requires a fresh stock offer linked to the settled request")
         if offer.get("clearSettled"):
             require(intent.get("clearSettled") == offer["clearSettled"], "Clear intent omitted its settled stock request")
+        if "clearFallback" in offer or "clearFallback" in intent:
+            require(all(intent.get(field) == offer.get(field) for field in ("clearFallback", "method", "wave")),
+                    "Clear intent disagrees with its linked stock batch")
         if offer.get("method") == "encounter":
             require(intent.get("method") == "encounter" and intent.get("wave") == offer["wave"],
                     "Encounter clear intent disagrees with its original stock offer")
@@ -738,7 +741,8 @@ class Evidence:
         offer = before.offered[intent["token"]]
         expired = self.dispatch_expiry_matches(current, intent, before, ack, queue)
         target = self.clear_damage_target(offer)
-        target_expiry = expired and not offer.get("id") and target is not None and ack.get("quotedId") == target
+        target_expiry = (expired and "clearFallback" not in offer and not offer.get("id")
+                         and target is not None and ack.get("quotedId") == target)
         if expired and not target_expiry:
             self.record_dispatch_expiry(current, intent, before, ack, queue)
             return
@@ -759,7 +763,8 @@ class Evidence:
             return
         if self.continuation_pending and state != "accepted":
             return
-        if intent["kind"] == "clear" and self.clear_restart and offer.get("clearSettled") == self.clear_restart["request"]:
+        if intent["kind"] == "clear" and self.clear_restart and self.clear_restart["request"] in (
+                offer.get("clearSettled"), offer.get("clearFallback")):
             self.clear_restart = None
         if state in {"failed", "rejected"}:
             safe_marker = ("pressed" not in ack and "retryable" not in ack
@@ -1271,7 +1276,7 @@ class Evidence:
         if None in counts:
             return False
         batches, targets, resolved, deaths, armor, started, returned, last_wave = counts
-        return (batches > 0 and 0 < resolved <= returned == started == targets
+        return (batches > 0 and resolved <= returned == started == targets
                 and resolved == deaths + armor and 0 < (number(offer.get("wave")) or 0) <= last_wave)
 
     @staticmethod
@@ -1280,10 +1285,63 @@ class Evidence:
 
     def valid_clear_restart(self, snapshot, offer):
         previous = self.clear_restart
-        if not previous or offer.get("kind") != "clear" or previous["scope"] != self.clear_scope(snapshot):
-            return True
+        if (not previous or offer.get("kind") != "clear"
+                or previous["scope"] != self.clear_scope(snapshot)):
+            return "clearFallback" not in offer
+        if "fallbackActor" in previous:
+            return (offer.get("clearFallback") == previous["request"] and offer["token"] != previous["token"]
+                    and self.clear_fallback_actor(snapshot, offer) == previous["fallbackActor"])
         return (offer.get("clearSettled") == previous["request"] and offer["token"] != previous["token"]
                 and snapshot.survivor_clear(offer))
+
+    def clear_fallback_actor(self, snapshot, offer):
+        if (offer.get("method") not in {"kill", "ordinary", "damage"} or not snapshot.stock_room_ready()
+                or not snapshot.clear_offer_ready(offer) or not snapshot.members
+                or snapshot.world.get("screen") != "none" or snapshot.world.get("inputAllowed") != "true"
+                or any(field in offer for field in ("clearSettled", "clearPriorWave", "parentRequest"))
+                or (offer["method"] == "damage" and not self.clear_damage_target(offer))):
+            return None
+        if "survivorSeat" in offer or "survivorActor" in offer:
+            if snapshot.survivor_clear(offer):
+                return [offer["survivorSeat"], offer["survivorActor"]]
+            return None
+        seat, actor = snapshot.world.get("primarySeat"), snapshot.world.get("primaryActor")
+        if (seat in SEATS and number(actor) and snapshot.slots[seat].get("actor") == actor
+                and (snapshot.actors or self.primary_room_action(snapshot, offer))):
+            return [seat, actor]
+        return None
+
+    def settle_failed_encounter_clear_in_room(self, current, failure):
+        intent, source = self.pending
+        ack, original = failure["ack"], failure["offer"]
+        if (not number(ack.get("workerStarted")) or not number(ack.get("protectedId"))
+                or not TOKEN.fullmatch(ack.get("protectedName", ""))
+                or not TOKEN.fullmatch(ack.get("protectedReason", ""))
+                or self.stock_room_scope(current.world) != self.stock_room_scope(source.world)
+                or current.identity != source.identity or current.boot != source.boot
+                or current.members != source.members or current.world.get("encounter") != intent["key"]
+                or current.world.get("wave") != ack["lastWave"] or current.world.get("dream") != "false"):
+            return
+        original_actor = [original.get("survivorSeat") or source.world.get("primarySeat"),
+                          original.get("survivorActor") or source.world.get("primaryActor")]
+        candidates = []
+        for offer in current.offers:
+            if (offer.get("clearFallback") != intent["request"] or offer["token"] in source.offered
+                    or offer["token"] in self.cancelled_tokens):
+                continue
+            actor = self.clear_fallback_actor(current, offer)
+            if actor == original_actor:
+                candidates.append(offer)
+        if len(candidates) != 1:
+            return
+        settlement = {"request": intent["request"], "token": intent["token"], "scope": self.clear_scope(current),
+                      "before": source.world, "after": current.world, "ack": ack, "freshOffer": candidates[0],
+                      "fallbackActor": original_actor}
+        self.clear_settlements.append(settlement)
+        self.clear_restart = settlement
+        self.cancelled_tokens.add(intent["token"])
+        self.pending = None
+        self.blocked_action = None
 
     @staticmethod
     def clear_workers_returned(ack):
@@ -1360,6 +1418,7 @@ class Evidence:
         protected = failure["ack"].get("reason") == "stock_encounter_clear_protected_enemy"
         if current.generation == source.generation:
             if protected:
+                self.settle_failed_encounter_clear_in_room(current, failure)
                 return
             if self.clear_scope(current) == self.clear_scope(source):
                 self.settle_failed_clear_in_room(current, failure)
@@ -2626,7 +2685,7 @@ class Journal:
         elif kind == "failed_clear_settlement":
             require(self.recorded_clear_settlements < len(self.evidence.clear_settlements)
                     and event["settlement"] == self.evidence.clear_settlements[self.recorded_clear_settlements],
-                    "Failed clear settlement disagrees with its drained workers or fresh survivor offer")
+                    "Failed clear settlement disagrees with its drained workers or linked stock offer")
             self.recorded_clear_settlements += 1
         elif kind in {"optional_gather_retirement", "observed_gathering"}:
             require(self.recorded_gathers < len(self.evidence.gather_records)
@@ -2760,7 +2819,7 @@ class Journal:
         if proof.clear_wave_retirements:
             summary.insert(-1, f"Failed clears retired at the next stock wave {len(proof.clear_wave_retirements)}")
         if proof.clear_settlements:
-            summary.insert(-1, f"Failed clears settled before fresh survivor opportunities {len(proof.clear_settlements)}")
+            summary.insert(-1, f"Failed clears settled before linked stock opportunities {len(proof.clear_settlements)}")
         unverified_gathers = len(proof.gather_records) - 2 * len(proof.gather_outcomes)
         if proof.gather_records:
             summary.insert(-1, f"Optional gathering failures: {len(proof.gather_outcomes)} stock outcomes observed, "
@@ -2908,10 +2967,10 @@ def dispatch(stage, journal, version, current, token):
     intent = dict(request=request, token=token, generation=current.world["generation"],
                   kind=offer["kind"], key=offer["key"], at=time.time())
     intent.update({key: offer[key] for key in ("id", "offset", "category", "handler", "targetCategory", "targetOffset",
-                                               "survivorSeat", "survivorActor", "clearSettled", "spellName", "traitName", "sourceId",
+                                               "survivorSeat", "survivorActor", "clearSettled", "clearFallback", "spellName", "traitName", "sourceId",
                                                "grantAmount", "actorSeat", "actorId")
                    if key in offer})
-    if offer.get("method") == "encounter":
+    if offer.get("method") == "encounter" or "clearFallback" in offer:
         intent.update(method=offer["method"], wave=offer["wave"])
     if journal.evidence.purchase_ready:
         intent["purchaseRetryFor"] = journal.evidence.purchase_ready["request"]
@@ -2973,6 +3032,9 @@ def recover_pending(stage, journal, payload, current, intent):
                 or Evidence.stock_room_scope(current.world) != Evidence.stock_room_scope(before.world)):
             return
     if intent.get("clearSettled") and exact_offer.get("clearSettled") != intent["clearSettled"]:
+        return
+    if "clearFallback" in intent and (not journal.evidence.valid_clear_restart(current, exact_offer)
+            or any(exact_offer.get(field) != intent[field] for field in ("clearFallback", "method", "wave"))):
         return
     if intent.get("requiredUseRetryFor"):
         recovery = next(item for item in journal.evidence.required_use_recoveries
@@ -3139,7 +3201,7 @@ def drive(stage, journal, version):
                 elif required_use_wait:
                     message = f"Waiting for a fresh offer for the original unpressed stock pickup {required_use_wait['offer']['key']}."
                 elif clear_wait:
-                    message = "Waiting for settled stock workers and a linked survivor or next-wave offer, or a confirmed stock return."
+                    message = "Waiting for settled stock workers and a linked clear offer, or a confirmed stock return."
                 else:
                     message = "Waiting for native action confirmation."
                 journal.publish("running", message, version)
