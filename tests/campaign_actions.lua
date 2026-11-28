@@ -342,6 +342,46 @@ assert(authority:UseWhilePrimaryDown(4, 74, lease))
 scheduled[#scheduled]()
 assert(lease.dispatched and survivorUses == 1 and not authority:UseWhilePrimaryDown(4, 74, lease))
 
+actorless[3], actorless[4] = nil, true
+guests[3].Health, guests[4].Health = 26, 0
+authority.guestInputs[3].connectionGeneration = session.slots[3].connectionGeneration
+local freeCosts = { Money = 0 }
+local manaDrop = { ObjectId = 2000146, Name = "MaxManaDrop", OnUsedFunctionName = "UseConsumableItem",
+  ResourceCosts = freeCosts, ManualRecordUse = true }
+local malformed = { ObjectId = 76, Name = "MalformedDrop", OnUsedFunctionName = "UseConsumableItem", ResourceCosts = { Money = "0" } }
+local negative = { ObjectId = 77, Name = "NegativeDrop", OnUsedFunctionName = "UseConsumableItem", ResourceCosts = { Money = -1 } }
+local mixedFree = { ObjectId = 78, Name = "MixedFreeDrop", OnUsedFunctionName = "UseConsumableItem",
+  ResourceCosts = { Money = 0, OreFSilver = 0 } }
+local disabled = { ObjectId = 79, Name = "DisabledDrop", OnUsedFunctionName = "UseConsumableItem", BlockUse = true }
+g.MapState.RoomRequiredObjects = { [manaDrop.ObjectId] = manaDrop, [75] = purchased, [76] = malformed,
+  [77] = negative, [78] = mixedFree, [79] = disabled }
+local originalHasResources = g.HasResources
+g.HasResources = function(costs) return costs == freeCosts or costs == mixedFree.ResourceCosts end
+g.GetDistance = function(args) assert(args.Id == 23 and args.DestinationId == manaDrop.ObjectId) return 75 end
+lease = assert(authority:CampaignSurvivorUse(2))
+assert(authority:CampaignActorlessDownSeats(room) == "2/4" and lease.seat == 3 and lease.actor == guests[3])
+assert(lease.targets[manaDrop.ObjectId].zeroCosts == "Money/0" and lease.targets[78].zeroCosts == "Money/0+OreFSilver/0")
+assert(lease.blocked[75].reason == "stock_resource_cost_paid" and not lease.targets[75])
+assert(lease.blocked[76].reason == "stock_resource_cost_invalid" and not lease.targets[76])
+assert(lease.blocked[77].reason == "stock_resource_cost_invalid" and not lease.targets[77])
+assert(lease.blocked[79].reason == "stock_object_busy" and not lease.targets[79])
+g.RecordUse = function() error("stock consumable owns its own use record") end
+g.CallFunctionName = function(name, object, _, actor)
+  assert(name == "UseConsumableItem" and object == manaDrop and actor == guests[3])
+  assert(object.ResourceCosts == freeCosts and object.ResourceCosts.Money == 0 and hero.Health == 0)
+  survivorUses = survivorUses + 1
+end
+assert(authority:UseWhilePrimaryDown(3, manaDrop.ObjectId, lease))
+freeCosts.Money = 1
+scheduled[#scheduled]()
+assert(not lease.dispatched and survivorUses == 1)
+freeCosts.Money = 0
+lease = assert(authority:CampaignSurvivorUse(2))
+assert(authority:UseWhilePrimaryDown(3, manaDrop.ObjectId, lease))
+scheduled[#scheduled]()
+assert(lease.dispatched and survivorUses == 2 and freeCosts.Money == 0)
+g.HasResources = originalHasResources
+
 local savedDown, queueThread = authority.primaryDown, g.thread
 authority.primaryDown = nil
 authority.PrimaryAlive = function() return authority.primaryDown == nil end
@@ -694,7 +734,9 @@ assert(recoveredWave.clearSettled == "draining-wave" and recoveredWave.survivorS
   and recoveredWave.campaignOffer ~= interrupted.campaignOffer)
 
 local survivorLease = { seat = 4, slot = session.slots[4], actor = { ObjectId = 24 }, range = 150,
-  targets = { [secondLoot.ObjectId] = { object = secondLoot, handler = "UseLoot" } } }
+  targets = { [secondLoot.ObjectId] = { object = secondLoot, handler = "UseLoot", zeroCosts = "Money/0" } },
+  blocked = { [purchased.ObjectId] = { object = purchased, handler = "UseLoot", reason = "stock_resource_cost_paid" } } }
+secondLoot.ResourceCosts = { Money = 0 }
 local priorSubmit, priorLocation, priorDistance = game.SubmitInput, game.location, g.GetDistance
 game.CampaignActorlessDownSeats = function() return "2/3" end
 game.CampaignSurvivorUse = function(_, gen, seat, prior)
@@ -721,6 +763,9 @@ end
 rows = publish()
 local guestUse = assert(find(rows, "key", secondLoot.Name, "interact"))
 assert(guestUse.mode == "survivorUse" and guestUse.survivorSeat == "4" and guestUse.survivorActor == "24")
+assert(guestUse.zeroCosts == "Money/0" and guestUse.cost == nil)
+local paidReason = assert(find(rows, "key", purchased.Name, "survivorBlocked"))
+assert(paidReason.value == "stock_resource_cost_paid" and paidReason.id == tostring(purchased.ObjectId))
 assert(find(rows, "campaignWorld", "1").downSeats == "2/3")
 assert(submit("survivor-use", 4, guestUse.campaignOffer))
 for i = 1, 6 do rows = publish() end
@@ -734,6 +779,7 @@ local guestUseAck = assert(find(publish(), "campaignAck", "survivor-use"))
 assert(guestUseAck.state == "completed" and guestUseAck.reason == "stock_presentation_observed")
 assert(guestUseAck.dispatched == "true" and guestUseAck.pressed == "false" and guestUseAck.handlerObserved == "UseLoot")
 assert(guestUseAck.sourceId == tostring(secondLoot.ObjectId) and guestUseAck.sourceName == secondLoot.Name)
+assert(guestUseAck.zeroCosts == "Money/0" and secondLoot.ResourceCosts.Money == 0)
 screen, inputAllowed = nil, true
 game.CampaignSurvivorUse, game.CampaignActorlessDownSeats, game.BindHero = nil, nil, nil
 game.SubmitInput, game.location, g.GetDistance = priorSubmit, priorLocation, priorDistance
@@ -1081,6 +1127,9 @@ if arg and arg[1] then
   has(retail("InteractLogic"), "CurrentLootData = loot")
   has(retail("InteractLogic"), "MapState.RoomRequiredObjects[used.ObjectId] = nil")
   has(retail("InteractLogic"), "MapState.RoomRequiredObjects[consumableItem.ObjectId] = nil")
+  has(retail("InteractLogic"), "consumableItem.ResourceCosts = { Money = costOverride }")
+  has(retail("RoomLogic"), "CreateConsumableItem( consumableId, lootData.Name, 0, args )")
+  has(retail("ResourceLogic"), "if amount == 0 then")
   has(retail("HarvestLogic"), "AddResource( source.ResourceName, resourceCount * resourceTimes, source.Name )")
   has(retail("HarvestLogic"), 'RemoveInputBlock({ Name = "UsePickaxePoint" })')
   has(retail("RoomLogic"), "room.ObjectStates[id][property] = value")

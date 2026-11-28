@@ -184,31 +184,59 @@ end
 local useDistance = 150
 
 local function offeredDoor(stock, target)
-  if target.InUse or not target.ReadyToUse or not target.Room
-    or not stock.CheckRoomExitsReady(stock.CurrentRun.CurrentRoom)
-    or stock.CheckSpecialDoorRequirement(target) ~= nil then return false end
+  if target.InUse then return false, "stock_object_busy" end
+  if not target.ReadyToUse then return false, "stock_door_not_ready" end
+  if not target.Room then return false, "stock_door_destination_unavailable" end
+  if not stock.CheckRoomExitsReady(stock.CurrentRun.CurrentRoom) then return false, "stock_room_exits_locked" end
+  if stock.CheckSpecialDoorRequirement(target) ~= nil then return false, "stock_special_door_locked" end
   for _, event in ipairs(target.OnUseEvents or {}) do
     if event.FunctionName == "AttemptUseDoor" then return true end
   end
+  return false, "stock_door_handler_unsupported"
 end
 
-local function eachUseTarget(stock, consider)
+local function eachUseTarget(stock, consider, reject)
   local map = stock.MapState
   for id, door in pairs(map.OfferedExitDoors or {}) do
-    if offeredDoor(stock, door) then consider(id, door, "AttemptUseDoor") end
+    local ready, reason = offeredDoor(stock, door)
+    if ready then consider(id, door, "AttemptUseDoor")
+    elseif reject then reject(id, door, "AttemptUseDoor", reason) end
   end
   for id, object in pairs(map.RoomRequiredObjects or {}) do
     local handler = object.OnUsedFunctionName
-    if (handler == "UseLoot" or handler == "UseConsumableItem" or handler == "UseHealthFountain")
-      and (not object.RoomRequiredGameStateRequirements
-        or stock.IsGameStateEligible(object, object.RoomRequiredGameStateRequirements)) then
+    if handler ~= "UseLoot" and handler ~= "UseConsumableItem" and handler ~= "UseHealthFountain" then
+      if reject then reject(id, object, handler, "stock_required_handler_unsupported") end
+    elseif object.RoomRequiredGameStateRequirements
+      and not stock.IsGameStateEligible(object, object.RoomRequiredGameStateRequirements) then
+      if reject then reject(id, object, handler, "stock_required_use_locked") end
+    else
       consider(id, object, handler)
     end
   end
 end
 
+local function zeroResourceCosts(stock, costs)
+  if costs == nil then return end
+  if type(costs) ~= "table" then return nil, "stock_resource_cost_invalid" end
+  local zero, paid = {}
+  for name, amount in pairs(costs) do
+    if type(name) ~= "string" or not name:match("^[%w_]+$")
+      or stock.ResourceData and not stock.ResourceData[name]
+      or type(amount) ~= "number" or amount < 0 or amount >= math.huge or amount ~= amount then
+      return nil, "stock_resource_cost_invalid"
+    end
+    if amount > 0 then paid = true end
+    zero[#zero + 1] = name .. "/0"
+  end
+  if paid then return nil, "stock_resource_cost_paid" end
+  if not stock.HasResources or stock.HasResources(costs) ~= true then return nil, "stock_resource_requirements_locked" end
+  if #zero == 0 then return end
+  table.sort(zero)
+  return table.concat(zero, "+")
+end
+
 function Down.campaignUseTargets(stock)
-  local targets = {}
+  local targets, blocked = {}, {}
   local room = stock.CurrentRun.CurrentRoom
   local enemiesBlock
   if not room.AlwaysAllowLootInteraction then
@@ -216,27 +244,44 @@ function Down.campaignUseTargets(stock)
       if enemy.BlocksLootInteraction then enemiesBlock = true break end
     end
   end
-  eachUseTarget(stock, function(id, object, handler)
-    if object.ObjectId ~= id or object.IsDead or object.BlockUse or object.AutoActivate or not stock.IdExists({ Id = id })
-      or not stock.IsUseable({ Id = id }) or object.OnUsedGameStateRequirements
-      and not stock.IsGameStateEligible(object, object.OnUsedGameStateRequirements) then return end
-    if enemiesBlock and (handler == "UseLoot" or object.EnemiesBlockInteraction) then return end
-    if object.PurchaseRequirements and not stock.IsGameStateEligible(object, object.PurchaseRequirements) then return end
+  local function reject(id, object, handler, reason)
+    blocked[id] = { object = object, handler = handler, reason = reason }
+  end
+  local function check(id, object, handler)
+    if object.ObjectId ~= id then return "stock_object_identity_changed" end
+    if object.IsDead or not stock.IdExists({ Id = id }) then return "stock_object_unavailable" end
+    if object.InUse or object.BlockUse then return "stock_object_busy" end
+    if object.AutoActivate then return "stock_object_automatic" end
+    if not stock.IsUseable({ Id = id }) then return "stock_object_disabled" end
+    if object.OnUsedGameStateRequirements and not stock.IsGameStateEligible(object, object.OnUsedGameStateRequirements) then
+      return "stock_use_requirements_locked"
+    end
+    if enemiesBlock and (handler == "UseLoot" or object.EnemiesBlockInteraction) then return "stock_hostiles_block_use" end
+    if object.PurchaseRequirements and not stock.IsGameStateEligible(object, object.PurchaseRequirements) then
+      return "stock_purchase_requirements_locked"
+    end
     if handler == "AttemptUseDoor" then
-      if not object.Room or type(object.Room.Name) ~= "string" or object.ReturnToPreviousRoom
-        or object.ReturnToPreviousRoomName or object.EncounterCost or object.HealthCost or object.SkipUnlock then return end
+      if type(object.Room.Name) ~= "string" or object.ReturnToPreviousRoom or object.ReturnToPreviousRoomName then
+        return "stock_door_not_assigned"
+      end
+      if object.EncounterCost or object.HealthCost or object.SkipUnlock then return "stock_door_special_cost" end
       local assigned
       for _, event in ipairs(object.OnUseEvents) do
         local ready = not event.GameStateRequirements or stock.IsGameStateEligible(event, event.GameStateRequirements, {})
         if ready and event.FunctionName == handler then assigned = true break end
         if ready and event.BreakIfPlayed then break end
       end
-      if not assigned then return end
+      if not assigned then return "stock_door_event_locked" end
     end
-    if object.ResourceCosts and next(object.ResourceCosts) then return end
-    targets[id] = { object = object, handler = handler }
-  end)
-  return targets, useDistance
+  end
+  eachUseTarget(stock, function(id, object, handler)
+    local reason = check(id, object, handler)
+    if reason then return reject(id, object, handler, reason) end
+    local zeroCosts, costReason = zeroResourceCosts(stock, object.ResourceCosts)
+    if costReason then return reject(id, object, handler, costReason) end
+    targets[id] = { object = object, handler = handler, zeroCosts = zeroCosts }
+  end, reject)
+  return targets, useDistance, blocked
 end
 
 local function targetFor(stock, actor, targetId)

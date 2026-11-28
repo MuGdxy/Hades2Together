@@ -1124,17 +1124,24 @@ function Game:CampaignSurvivorUse(generation, seat, prior)
   local load = room and self:LoadedRoom(room)
   if not self.session or not Session.isAuthority(self.session)
     or not campaignKillScope(load and { load = load }, generation) or not self:CampaignPrimaryDown(room)
-    or room.Leaving or not self:InputAllowed() or stock.GetTopScreen and stock.GetTopScreen()
+    or room.Leaving
     or type(PrimaryDown.campaignUseTargets) ~= "function"
-    or type(PrimaryDown.connectedSurvivor) ~= "function" then return end
+    or type(PrimaryDown.connectedSurvivor) ~= "function" then return nil, "stock_survivor_use_scope_unavailable" end
+  if not self:InputAllowed() then return nil, "stock_input_blocked" end
+  if stock.GetTopScreen and stock.GetTopScreen() then return nil, "stock_presentation_active" end
   local actor, slot, actingSeat = PrimaryDown.connectedSurvivor(self, stock, load, seat)
-  if not actor or prior and (prior.owner ~= self or prior.load ~= load or prior.run ~= stock.CurrentRun
-      or prior.actor ~= actor or prior.slot ~= slot or prior.seat ~= actingSeat) then return end
+  if not actor then return nil, "stock_living_survivor_unavailable" end
+  if prior and (prior.owner ~= self or prior.load ~= load or prior.run ~= stock.CurrentRun
+      or prior.actor ~= actor or prior.slot ~= slot or prior.seat ~= actingSeat) then
+    return nil, "stock_survivor_binding_changed"
+  end
   local roster = campaignSurvivorRoster(self, load, prior and prior.roster)
-  if not roster or roster[actingSeat].actorless or roster[actingSeat].id ~= actor.ObjectId then return end
-  local targets, range = PrimaryDown.campaignUseTargets(stock)
+  if not roster or roster[actingSeat].actorless or roster[actingSeat].id ~= actor.ObjectId then
+    return nil, "stock_survivor_roster_unconfirmed"
+  end
+  local targets, range, blocked = PrimaryDown.campaignUseTargets(stock)
   return { owner = self, load = load, run = stock.CurrentRun, actor = actor, slot = slot,
-    seat = actingSeat, roster = roster, targets = targets, range = range }
+    seat = actingSeat, roster = roster, targets = targets, range = range, blocked = blocked }
 end
 
 function Game:UseWhilePrimaryDown(seat, targetId, lease)
@@ -1145,13 +1152,16 @@ function Game:UseWhilePrimaryDown(seat, targetId, lease)
     return false, "campaign survivor use scope unavailable"
   end
   local checked = self:CampaignSurvivorUse(lease.load.generation, seat, lease)
-  if not checked or not checked.targets[targetId] or checked.targets[targetId].object ~= original.object then
+  local entry = checked and checked.targets[targetId]
+  if not entry or entry.object ~= original.object or entry.handler ~= original.handler
+    or entry.zeroCosts ~= original.zeroCosts then
     return false, "campaign stock use target changed"
   end
   local used, reason = PrimaryDown.use(self, stock, seat, targetId, function(target, actor)
     local current = self:CampaignSurvivorUse(lease.load.generation, seat, lease)
     local entry = current and current.targets[targetId]
-    if not entry or entry.handler ~= original.handler or entry.object ~= target or target ~= original.object
+    if not entry or entry.handler ~= original.handler or entry.zeroCosts ~= original.zeroCosts
+      or entry.object ~= target or target ~= original.object
       or actor ~= lease.actor or lease.dispatched then return false end
     lease.dispatched = true
     return true
