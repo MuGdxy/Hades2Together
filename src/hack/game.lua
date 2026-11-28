@@ -1073,6 +1073,7 @@ Game.ObserveQuestCashOut = StockQuest.onCashOut
 Game.ObserveQuestResource = StockQuest.onAddResource
 Game.ObserveQuestCallback = StockQuest.onCallback
 Game.ObserveQuestPresentation = StockQuest.onPresentation
+Game.ObserveQuestScreenOpened = StockQuest.onScreenOpened
 
 function Game:InstallQuestHooks()
   StockQuest.install(self, rom.game)
@@ -1080,6 +1081,10 @@ end
 
 function Game:CashOutQuest(questName)
   return StockQuest.submit(self, rom.game, questName)
+end
+
+function Game:ClaimHubQuest(seat, questName, roomId)
+  return StockQuest.claim(self, rom.game, seat, questName, roomId)
 end
 
 function Game:QuestCashOutStatus(questName)

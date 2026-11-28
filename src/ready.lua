@@ -21,4 +21,12 @@ import("hack/engine.lua")
 import("net/loopback.lua")
 import("client/input.lua")
 
+-- Older reload coordinators still import ready.lua before adopting Game.
+-- These methods are called by the retained wrappers in the stock globals.
+for _, method in ipairs({ "InstallQuestHooks", "CashOutQuest", "ClaimHubQuest", "QuestCashOutStatus",
+  "ObserveQuestCashOut", "ObserveQuestResource", "ObserveQuestCallback",
+  "ObserveQuestPresentation", "ObserveQuestScreenOpened" }) do
+  assert(type(Game[method]) == "function", "hack/game.lua is missing " .. method)
+end
+
 return { Session = Session, Menu = Menu, Game = Game }

@@ -131,11 +131,13 @@ Hell2Modding 1.0.125 将游戏全局表暴露为 `rom.game`，并向插件提供
 
 ## 十字路口命运清单
 
-原版清单按解锁、完成资格和已领取状态生成按钮。已解锁但未完成的项目没有领取动作。已领取项目只可能保留原版过场回放按钮。权威状态查询无需打开清单，直接读取 `GameState.QuestStatus`，缺项显示为 `Locked`。有 `SetupEvents` 的项目由原版清单决定当前显示名称和资格。适配器支持 `QuestOrderData` 中带固定正整数资源奖励的项目，包括 Moros 的 `GiftPoints × 1`。
+原版清单按解锁、完成资格和已领取状态生成按钮。已解锁但未完成的项目没有领取动作。已领取项目只可能保留原版过场回放按钮。权威状态查询无需打开清单，直接读取 `GameState.QuestStatus`，缺项显示为 `Locked`。有 `SetupEvents` 的项目由原版清单决定当前显示名称和资格。查询在看到对应的原版领取按钮并核对当下条件后才报告可领取；清单关闭时仍可查询原版状态。适配器支持 `QuestOrderData` 中带固定正整数资源奖励的项目，包括 Moros 的 `GiftPoints × 1`。
 
 权威在执行原版 `CashOutQuest` 前保存当时的名册，包括断线仍保留的席位。原版 `AddResource` 增加宿主钱包、累计取得量和本轮取得量。适配器核对同一调用的实际增量，再由原版 `CashedOut` 状态确认这次领取。确认后的访客余额和席位回执随宿主 `GameState` 保存。主英雄对应的席位读取原版钱包并显示 `stock-credited`，访客实际到账后显示 `credited`。晚加入的名字没有旧的领取回执。只存在原版 `CashedOut` 的旧存档继续显示已领取。原版故事重置明确重开的预言以 `StoryResetCount` 区分每次领取。
 
-可信的场景控制调用 `Game:CashOutQuest(questName)` 返回请求编号。该操作限于禁用存档的 `Hub_Main` 或 `QuestUnlockMoros` 场景，打开原版清单并向其输入等待器提交实际按钮 ID。调用 `Game:QuestCashOutStatus(questName)` 查看原版 `status`、本次处理状态 `state`、各保留席位的 `receipts` 和当前 `balances`。普通玩家从权威的 `room.quests` 读取共享预言状态，只收到自己席位的回执和 `room.questBalances`；CLI 玩家可用 `status` 查看。
+普通联机玩家可在已装载的 `Hub_Main` 领取共享预言。玩家连接提供席位，权威核对当前房间实例、该席仍存活的角色，以及角色是否在原版清单的交互距离内。权威打开原版清单，并在提交实际按钮前再次核对连接、角色、清单和资格。由这次操作打开的清单在可正常关闭时经原版关闭按钮退出。宿主可以照常操作自己打开的清单。
+
+可信的场景控制可调用 `Game:CashOutQuest(questName)`，无需事先走到清单旁。该操作限于禁用存档的 `Hub_Main` 或 `QuestUnlockMoros` 场景。联机领取和场景操作都向原版输入等待器提交同一个实际按钮 ID。请求编号表示已排队；调用 `Game:QuestCashOutStatus(questName)` 查看原版 `status`、本次处理状态 `state`、各保留席位的 `receipts` 和当前 `balances`。玩家从权威的 `room.quests` 读取共享预言状态，只收到自己席位的回执和 `room.questBalances`。`screenEligibility` 表示该项可以提交给清单核验，实际领取仍须有对应按钮。CLI 玩家可用 `status` 查看。
 
 原版源码位置为 `QuestLogLogic.lua:1–118, 154–223, 586–627`、`ResourceLogic.lua:7–59`、`QuestPresentation.lua:349`、`UILogic.lua:883–932`、`StoryResetLogic.lua:110–114, 190–191` 及 `SaveLogic.lua:1–4, 224–241`。
 

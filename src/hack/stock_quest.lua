@@ -1,4 +1,5 @@
 local Session = import("protocol/session.lua")
+local GuestInput = import("hack/guest_input.lua")
 local StockQuest = {}
 
 local ledgerKey = "H2TStockQuestCashouts"
@@ -7,6 +8,7 @@ local hooks = {
   AddResource = "ObserveQuestResource",
   CallFunctionName = "ObserveQuestCallback",
   QuestCashedOutPresentation = "ObserveQuestPresentation",
+  OnScreenOpened = "ObserveQuestScreenOpened",
 }
 local wallet
 local function getWallet()
@@ -170,7 +172,8 @@ function StockQuest.onCashOut(game, g, original, screen, button, ...)
   local captured, reason
   if store then captured, reason = store.capture(game, g) end
   if not captured then
-    game.stockQuestFailure = { key = key, state = world.state, reason = reason or "wallet-unavailable" }
+    game.stockQuestFailure = { key = key, state = world.state, screen = screen,
+      reason = reason or "wallet-unavailable" }
     return
   end
 
@@ -258,16 +261,27 @@ function StockQuest.onPresentation(game, g, original, screen, button, ...)
   return original(screen, button, ...)
 end
 
+function StockQuest.onScreenOpened(game, g, original, screen, ...)
+  local request = game.stockQuestRequest
+  if request and request.openThread == coroutine.running() and screen and screen.Name == "QuestLog"
+    and g.ScreenAnchors and g.ScreenAnchors.QuestLogScreen == screen then
+    request.openedScreen = screen
+  end
+  return original(screen, ...)
+end
+
 function StockQuest.install(game, g)
   if not authority(game) then return end
-  for name in pairs(hooks) do
-    if type(g[name]) ~= "function" then return end
-  end
   local installed = game.stockQuestHooks or {}
+  for name in pairs(hooks) do
+    if not installed[name] and type(g[name]) ~= "function" then return end
+  end
   game.stockQuestHooks = installed
   for name, method in pairs(hooks) do
-    local original, observe = g[name], method
-    if installed[name] ~= original then
+    -- Later wrappers can delegate to our callback. Installing an outer copy
+    -- would observe the same stock cashout or AddResource twice.
+    if not installed[name] then
+      local original, observe = g[name], method
       installed[name] = function(...) return game[observe](game, g, original, ...) end
       g[name] = installed[name]
     end
@@ -295,20 +309,46 @@ local function readBalances(game, g, resource)
 end
 
 local logRequirements = { NamedRequirements = { "QuestLogUnlocked" } }
+local needsStockScreen = "eligibility-checked-by-stock-screen"
 
-local function readiness(g, definition)
+local function questRequirements(g, data)
+  if not g.IsGameStateEligible(data, data.UnlockGameStateRequirements) then return "quest-locked" end
+  if not g.IsGameStateEligible(data, data.CompleteGameStateRequirements) then return "quest-requirements-unmet" end
+end
+
+local function payableButton(g, screen, quest)
+  for index = 1, screen.NumItems or 0 do
+    local button = screen.Components["QuestButton" .. index]
+    if buttonQuest(g, screen, button) == quest and not questRequirements(g, button.Data) then return button end
+  end
+end
+
+local function readiness(g, definition, quest, screen)
   if not g.IsGameStateEligible(nil, logRequirements) then return "quest-log-locked" end
-  if not definition.SetupEvents then
-    if not g.IsGameStateEligible(definition, definition.UnlockGameStateRequirements) then return "quest-locked" end
-    if not g.IsGameStateEligible(definition, definition.CompleteGameStateRequirements) then
-      return "quest-requirements-unmet"
-    end
+  if definition.SetupEvents then
+    if not screen then return needsStockScreen end
+    if not payableButton(g, screen, quest) then return "stock-cashout-button-unavailable" end
+  else
+    return questRequirements(g, definition)
   end
 end
 
 local function stockStatus(g, quest)
   local state = g.GameState
   return state and state.QuestStatus and state.QuestStatus[quest] or "Locked"
+end
+
+local function activeRequest(request)
+  return request and (request.phase == "scheduled" or request.phase == "running")
+end
+
+local function fail(g, request, reason)
+  request.phase, request.reason = "failed", reason
+  if g.GameState == request.world.state and g.SessionMapState == request.world.map then
+    local definition = quests(g).byName[request.quest]
+    request.failureStatus = stockStatus(g, request.quest)
+    request.failureReady = definition and readiness(g, definition, request.quest, questScreen(g)) == nil
+  end
 end
 
 function StockQuest.status(game, g, quest)
@@ -326,7 +366,7 @@ function StockQuest.status(game, g, quest)
   if entry then view.receipts = readReceipts(game, g, quest, entry) end
 
   local request = game.stockQuestRequest
-  if request and (request.key ~= key or request.world.state ~= g.GameState) then request = nil end
+  if request and (request.key ~= key or not currentAttempt(game, g, request)) then request = nil end
   if request then view.request = request.id end
   local failure, pending = game.stockQuestFailure, game.stockQuestPending
   if entry and entry.phase == "settled" then
@@ -341,19 +381,24 @@ function StockQuest.status(game, g, quest)
     view.state = "running"
   elseif entry then
     view.state, view.reason = "failed", "stock-grant-without-confirmed-settlement"
-  elseif failure and failure.key == key and failure.state == g.GameState then
-    view.state, view.reason = "failed", failure.reason
   elseif view.status == "CashedOut" then
     view.state = "already-cashed-out"
-  elseif request then
+  elseif activeRequest(request) then
     view.state, view.reason = request.phase, request.reason
   elseif not scope(game, g) then
     view.reason = "crossroads-unavailable"
   else
-    view.reason = readiness(g, definition)
-    if not view.reason then
+    local screen = questScreen(g)
+    view.reason = readiness(g, definition, quest, screen)
+    local ready = view.reason == nil
+    if request and request.phase == "failed" and request.failureStatus == view.status
+      and request.failureReady == ready then
+      view.state, view.reason = "failed", request.reason
+    elseif failure and failure.key == key and failure.state == g.GameState
+      and failure.screen == screen and ready then
+      view.state, view.reason = "failed", failure.reason
+    elseif ready then
       view.state = "available"
-      if definition.SetupEvents then view.reason = "eligibility-checked-by-stock-screen" end
     end
   end
   return view
@@ -364,104 +409,206 @@ local function isolated(g)
     and g.GetConfigOptionValue({ Name = "AllowSaveLoad" }) == false
 end
 
-local function activeRequest(request)
-  return request and (request.phase == "scheduled" or request.phase == "running")
-end
-
-local function fail(request, reason)
-  request.phase, request.reason = "failed", reason
-end
-
-local function logObstacle(g)
+local function logObstacle(g, requireUsable)
   local obstacles = g.MapState and g.MapState.ActiveObstacles
   local obstacle = obstacles and obstacles[560662] -- retail Hub_Main Fated List
-  if obstacle and obstacle.OnUsedFunctionName == "UseQuestLog" and obstacle.ObjectId == 560662
-    and g.IdExists({ Id = obstacle.ObjectId }) and g.IsUseable({ Id = obstacle.ObjectId }) then return obstacle end
+  if obstacle and obstacle.Name == "QuestLog" and obstacle.OnUsedFunctionName == "UseQuestLog"
+    and obstacle.ObjectId == 560662
+    and g.IdExists({ Id = obstacle.ObjectId }) == true
+    and (not obstacle.UnuseableWhenDead or not obstacle.IsDead)
+    and g.IsGameStateEligible(obstacle, obstacle.OnUsedGameStateRequirements)
+    and (not requireUsable or g.IsUseable({ Id = obstacle.ObjectId }) == true) then return obstacle end
 end
 
-function StockQuest.submit(game, g, quest)
-  if not authority(game) or not isolated(g) then return nil, "isolated-crossroads-required" end
-  local world = scope(game, g)
-  if not world then return nil, "crossroads-unavailable" end
+local function seatActor(game, world, seat)
+  if seat == game.hostSeat then
+    local hero = world.run.Hero
+    if hero and game:BindHero(seat) == hero.ObjectId then return hero end
+    return
+  end
+  local state = GuestInput.states(game)[seat]
+  if state and state.session == game.session and state.slot == game.session.slots[seat] then
+    local actor = game:BoundGuestUnit(seat)
+    if actor and not actor.IsDead then return actor end
+  end
+end
+
+local function memberFailure(game, g, world, member, requireUsable)
+  local slot = game.session.slots[member.seat]
+  if slot ~= member.slot or not slot.connected or slot.connectionGeneration ~= member.generation then
+    return "quest-connection-changed"
+  end
+  local load = game:LoadedRoom(world.room)
+  if not load or load.id ~= member.roomId then return "stale-crossroads-room" end
+  local actor = seatActor(game, world, member.seat)
+  if not actor or actor ~= member.actor or actor.ObjectId ~= member.actorId
+    or g.IdExists({ Id = member.actorId }) ~= true or g.IsAlive({ Id = member.actorId }) ~= true then
+    return "live-quest-actor-required"
+  end
+  local obstacle = logObstacle(g, requireUsable)
+  if not obstacle or obstacle ~= member.obstacle then return "quest-log-unavailable" end
+  local distance = g.GetDistance({ Id = member.actorId, DestinationId = obstacle.ObjectId })
+  local reach = obstacle.InteractDistance
+  if type(reach) ~= "number" or reach <= 0 or reach == math.huge or type(distance) ~= "number"
+    or not (distance >= 0 and distance <= reach) then return "quest-log-out-of-range" end
+  if g.PlayingTextLines then return "other-screen-or-input-blocked" end
+end
+
+local function submit(game, g, quest, world, member)
   local definition = quests(g).byName[quest]
   if not definition then return nil, "unsupported-quest" end
   local key = occurrence(g, quest)
   if stockStatus(g, quest) == "CashedOut" then return nil, "already-cashed-out" end
   if readEntry(world.state, key) then return nil, "prior-stock-grant-unconfirmed" end
   local prior = game.stockQuestRequest
-  if game.stockQuestPending or activeRequest(prior) then return nil, "cashout-in-progress" end
-  local reason = readiness(g, definition)
-  if reason then return nil, reason end
-  if not game.stockQuestHooks or not getWallet() then return nil, "cashout-hooks-unavailable" end
+  if game.stockQuestPending or activeRequest(prior)
+    or (prior and prior.openThread and current(game, g, prior.world)) then return nil, "cashout-in-progress" end
+  if not game.stockQuestHooks or not game.stockQuestHooks.OnScreenOpened or not getWallet() then
+    return nil, "cashout-hooks-unavailable"
+  end
   local screen = questScreen(g)
+  local reason = readiness(g, definition, quest, screen)
+  if reason and reason ~= needsStockScreen then return nil, reason end
+  if screen and member then return nil, "other-screen-or-input-blocked" end
   local obstacle
   if not screen then
     if next(g.ActiveScreens) or not g.IsInputAllowed({}) then return nil, "other-screen-or-input-blocked" end
-    obstacle = logObstacle(g)
+    obstacle = member and member.obstacle or logObstacle(g, true)
     if not obstacle then return nil, "quest-log-unavailable" end
   end
 
   local id = (prior and prior.id or 0) + 1
   local request = { id = id, quest = quest, key = key, world = world, phase = "scheduled", screen = screen,
-    startedAt = g.GetTime({}) }
+    member = member, startedAt = g.GetTime({}) }
   game.stockQuestFailure = nil
   game.stockQuestRequest = request
   if obstacle then
     local scheduled = pcall(g.thread, function()
-      if not current(game, g, world) or not isolated(g) then return fail(request, "crossroads-changed") end
+      if not activeRequest(request) then return end
+      if not currentAttempt(game, g, request) or (not member and not isolated(g)) then
+        return fail(g, request, "crossroads-changed")
+      end
+      if next(g.ActiveScreens) or not g.IsInputAllowed({}) then return fail(g, request, "other-screen-or-input-blocked") end
+      if member then
+        local failure = memberFailure(game, g, world, member, true)
+        if failure then return fail(g, request, failure) end
+      elseif logObstacle(g, true) ~= obstacle then
+        return fail(g, request, "quest-log-unavailable")
+      end
+      request.openThread = coroutine.running()
       local ok = pcall(g.UseQuestLog, obstacle)
-      if not ok and activeRequest(request) then fail(request, "stock-quest-log-failed") end
+      request.openThread = nil
+      if not ok and activeRequest(request) then fail(g, request, "stock-quest-log-failed") end
     end)
-    if not scheduled then fail(request, "stock-scheduler-failed") end
+    if not scheduled then fail(g, request, "stock-scheduler-failed") end
   end
   return id
 end
 
+function StockQuest.submit(game, g, quest)
+  if not authority(game) or not isolated(g) then return nil, "isolated-crossroads-required" end
+  local world = scope(game, g)
+  if not world then return nil, "crossroads-unavailable" end
+  return submit(game, g, quest, world)
+end
+
+function StockQuest.claim(game, g, seat, quest, roomId)
+  local world = scope(game, g)
+  if not world then return nil, "crossroads-unavailable" end
+  local load = game:LoadedRoom(world.room)
+  if type(roomId) ~= "number" or not load or load.id ~= roomId then return nil, "stale-crossroads-room" end
+  if not Session.validSeat(seat, Session.capacity(game.session)) then return nil, "invalid-quest-seat" end
+  local slot = game.session.slots[seat]
+  if not slot or not slot.connected then return nil, "quest-connection-changed" end
+  local actor = seatActor(game, world, seat)
+  if not actor or type(actor.ObjectId) ~= "number" or actor.ObjectId <= 0 then return nil, "live-quest-actor-required" end
+  local member = { seat = seat, slot = slot, generation = slot.connectionGeneration, roomId = roomId,
+    actor = actor, actorId = actor.ObjectId, obstacle = logObstacle(g, true) }
+  local failure = memberFailure(game, g, world, member, true)
+  if failure then return nil, failure end
+  return submit(game, g, quest, world, member)
+end
+
 local function selectButton(g, screen, quest)
-  for index = 1, screen.NumItems do
-    local button = screen.Components["QuestButton" .. index]
-    if buttonQuest(g, screen, button) == quest then
-      local page = math.floor((index - 1) / screen.ItemsPerPage) * screen.ItemsPerPage
-      if screen.ScrollOffset ~= page then
-        screen.ScrollOffset = page
-        g.QuestLogUpdateVisibility(screen)
-        return nil, true
-      end
-      if g.IsUseable({ Id = button.Id }) then return button.Id end
-    end
+  local button = payableButton(g, screen, quest)
+  if not button then return end
+  local page = math.floor((button.Index - 1) / screen.ItemsPerPage) * screen.ItemsPerPage
+  if screen.ScrollOffset ~= page then
+    screen.ScrollOffset = page
+    g.QuestLogUpdateVisibility(screen)
+    return nil, true
   end
+  if g.IsUseable({ Id = button.Id }) then return button.Id end
+end
+
+local function inputEvent(g, screen)
+  local input = "ScreenInput" .. screen.Name
+  if not g.HasWaitUntil(input) or not g.IsInputAllowed({}) then return end
+  for _, other in pairs(g.ActiveScreens) do
+    if other ~= screen and other.IgnoreOtherScreenInput then return end
+  end
+  return input
+end
+
+local function dispatchButton(g, input, id)
+  -- HandleScreenInput checks the live component and usability before invoking it.
+  g.CancelNotify({ Name = input })
+  g.NotifyResultsTable[input] = id
+  g.notifyExistingWaiters(input)
 end
 
 local function updateRequest(game, g, request)
   if not activeRequest(request) then return end
-  if not currentAttempt(game, g, request) or not isolated(g) then return fail(request, "crossroads-changed") end
+  if not currentAttempt(game, g, request) or (not request.member and not isolated(g)) then
+    return fail(g, request, "crossroads-changed")
+  end
   local entry = readEntry(g.GameState, request.key)
   if entry and (entry.phase == "settled" or entry.phase == "pending-wallet") then
     request.phase = "stock-confirmed"
     return
   end
   if game.stockQuestPending then return end
-  if request.phase == "running" then return fail(request, "stock-cashout-unconfirmed") end
-  if stockStatus(g, request.quest) == "CashedOut" then return fail(request, "already-cashed-out") end
-  if g.GetTime({}) - request.startedAt > 10 then return fail(request, "stock-screen-not-ready") end
-  local screen = questScreen(g)
-  if request.screen and request.screen ~= screen then return fail(request, "stock-screen-closed") end
-  if not screen then return end
-  request.screen = screen
-  local input = "ScreenInput" .. screen.Name
-  if not g.HasWaitUntil(input) or not g.IsInputAllowed({}) then return end
-  for _, other in pairs(g.ActiveScreens) do
-    if other ~= screen and other.IgnoreOtherScreenInput then return end
+  if request.phase == "running" then
+    local failure = game.stockQuestFailure
+    return fail(g, request, failure and failure.key == request.key and failure.reason or "stock-cashout-unconfirmed")
   end
+  if stockStatus(g, request.quest) == "CashedOut" then return fail(g, request, "already-cashed-out") end
+  if g.GetTime({}) - request.startedAt > 10 then return fail(g, request, "stock-screen-not-ready") end
+  if request.member then
+    -- This request already required a usable obstacle to open the list.
+    -- UseQuestLog itself disables it while its stock screen is open.
+    local failure = memberFailure(game, g, request.world, request.member, not request.openThread)
+    if failure then return fail(g, request, failure) end
+  end
+  local screen = questScreen(g)
+  if request.screen and request.screen ~= screen then return fail(g, request, "stock-screen-closed") end
+  if not screen then return end
+  if not request.screen and request.openedScreen ~= screen then return fail(g, request, "stock-screen-changed") end
+  request.screen = screen
+  local input = inputEvent(g, screen)
+  if not input then return end
+  if not g.IsGameStateEligible(nil, logRequirements) then return fail(g, request, "quest-log-locked") end
   local id, scrolled = selectButton(g, screen, request.quest)
   if scrolled then return end
-  if not id then return fail(request, "stock-cashout-button-unavailable") end
+  if not id then return fail(g, request, "stock-cashout-button-unavailable") end
   request.phase = "running"
-  -- Normal HandleScreenInput checks the live component, input gate and
-  -- usability, then dispatches the same CashOutQuest as the local controller.
-  g.CancelNotify({ Name = input })
-  g.NotifyResultsTable[input] = id
-  g.notifyExistingWaiters(input)
+  dispatchButton(g, input, id)
+end
+
+local function closeOwnedScreen(game, g, request)
+  if not request or activeRequest(request) or not request.openedScreen
+    or not current(game, g, request.world) then return end
+  local screen = questScreen(g)
+  if screen ~= request.openedScreen or request.closing then return end
+  for _, other in pairs(g.ActiveScreens) do
+    if other ~= screen then return end
+  end
+  local input = inputEvent(g, screen)
+  local close = screen.Components.CloseButton
+  if input and close and close.OnPressedFunctionName == "CloseQuestLogScreen" and g.IsUseable({ Id = close.Id }) then
+    request.closing = true
+    dispatchButton(g, input, close.Id)
+  end
 end
 
 function StockQuest.update(game, g)
@@ -479,6 +626,7 @@ function StockQuest.update(game, g)
     end
   end
   updateRequest(game, g, game.stockQuestRequest)
+  closeOwnedScreen(game, g, game.stockQuestRequest)
 end
 
 -- Add only wire-safe copies. The actor snapshot remains useful with no open
@@ -487,13 +635,20 @@ function StockQuest.project(game, g, view, includeWallet)
   if not authority(game) or not g.GameState or not g.GameState.QuestStatus then return end
   view.quests = {}
   if includeWallet then view.questBalances = {} end
-  for _, quest in ipairs(quests(g).names) do
-    local definition = quests(g).byName[quest]
+  local catalog = quests(g)
+  local logUnlocked = type(g.IsGameStateEligible) == "function" and g.IsGameStateEligible(nil, logRequirements)
+  local screen = logUnlocked and questScreen(g)
+  for _, quest in ipairs(catalog.names) do
+    local definition = catalog.byName[quest]
     local status = stockStatus(g, quest)
     local entry = readEntry(g.GameState, occurrence(g, quest))
     local resource = entry and entry.resource or definition.RewardResourceName
     local amount = entry and entry.amount or definition.RewardResourceAmount
     local row = { quest = quest, status = status, resource = resource, amount = amount }
+    if logUnlocked and definition.SetupEvents and status ~= "CashedOut" and not entry
+      and (not screen or payableButton(g, screen, quest)) then
+      row.screenEligibility = true
+    end
     if entry then row.settlement = entry.phase end
     if includeWallet and entry and entry.phase == "settled" then
       row.receipts = {}

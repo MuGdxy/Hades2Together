@@ -91,6 +91,7 @@ local function validQuests(room, maxPlayers)
   if room.quests ~= nil and not unique(room.quests, function(quest)
     if type(quest) ~= "table" or not name(quest.quest) or not questStatuses[quest.status]
       or not name(quest.resource) or not id(quest.amount)
+      or (quest.screenEligibility ~= nil and quest.screenEligibility ~= true)
       or (quest.settlement ~= nil and not questSettlements[quest.settlement]) then return end
     if quest.receipts ~= nil and not unique(quest.receipts, function(receipt)
       if quest.settlement == "settled" and quest.status == "CashedOut" and type(receipt) == "table"
