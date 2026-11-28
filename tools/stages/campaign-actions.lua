@@ -1359,7 +1359,7 @@ local function pumpScyllaPearl(state, request, ctx)
   end
   local map, id = g.MapState, action.id
   local removed = map and not (map.RoomRequiredObjects and map.RoomRequiredObjects[id])
-    and not (map.ActiveObstacles and map.ActiveObstacles[id]) and not useable(g, id)
+    and not (map.ActiveObstacles and map.ActiveObstacles[id]) and g.IdExists({ Id = id }) == false
   if move.interactionObserved == "UseScyllaPearl" and type(move.pearlBefore) == "number" and removed then
     local amount = g.GetResourceAmount("MixerGBoss")
     if type(amount) == "number" and amount - move.pearlBefore == action.fields.grantAmount then

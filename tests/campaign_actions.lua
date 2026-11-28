@@ -1299,8 +1299,9 @@ do
     g.MapState.ActiveObstacles = {[pearl.ObjectId] = pearl}
     g.MapState.RoomRequiredObjects = {[pearl.ObjectId] = pearl}
     mapState.ActiveUseTarget = pearl
-    local available, uses, pearls = true, 0, 0
+    local available, exists, uses, pearls = true, true, 0, 0
     g.IsUseable = function(args) return args.Id ~= pearl.ObjectId or available end
+    g.IdExists = function(args) return args.Id ~= pearl.ObjectId or exists end
     g.HasResources = function(cost) return cost.Money == 0 end
     g.GetResourceAmount = function(name) return name == "MixerGBoss" and pearls or 0 end
     g.UseScyllaPearl = function(source)
@@ -1328,6 +1329,8 @@ do
     pearls = 1
     assert(find(publish(), "campaignAck", "scylla-pearl").state == "accepted")
     g.MapState.ActiveObstacles, g.MapState.RoomRequiredObjects, inputAllowed = {}, {}, true
+    assert(find(publish(), "campaignAck", "scylla-pearl").state == "accepted")
+    exists = false
     local collected = assert(find(publish(), "campaignAck", "scylla-pearl"))
     assert(collected.state == "completed" and collected.itemRemoved == "true" and uses == 1)
     assert(collected.reason == "stock_scylla_pearl_observed" and collected.handlerObserved == "UseScyllaPearl")
