@@ -17,11 +17,11 @@ $Stage = switch ($Stage) {
 if ($Stage -ne 'QuestUnlockMoros' -and $PSBoundParameters.ContainsKey('MorosState')) {
     throw '-MorosState applies to QuestUnlockMoros.'
 }
-$MorosState = if ($Stage -ne 'QuestUnlockMoros') { 'none' } elseif ($MorosState -eq 'Unmet') { 'Unmet' } else { 'Ready' }
+$selectedMorosState = if ($Stage -ne 'QuestUnlockMoros') { 'none' } elseif ($MorosState -eq 'Unmet') { 'Unmet' } else { 'Ready' }
 if ($Stage -ne 'F_Combat01' -and $PSBoundParameters.ContainsKey('CombatState')) {
     throw '-CombatState applies to F_Combat01.'
 }
-$CombatState = if ($Stage -ne 'F_Combat01') { 'none' } else {
+$selectedCombatState = if ($Stage -ne 'F_Combat01') { 'none' } else {
     switch ($CombatState) {
         'Combat' { 'Combat' }
         'DoorReady' { 'DoorReady' }
@@ -29,7 +29,7 @@ $CombatState = if ($Stage -ne 'F_Combat01') { 'none' } else {
     }
 }
 $map = if ($Stage -eq 'F_Combat01') { 'F_Combat01' } else { 'Hub_Main' }
-$emptyCombat = $CombatState -in 'DoorReady', 'BoonReady'
+$emptyCombat = $selectedCombatState -in 'DoorReady', 'BoonReady'
 $game = (Resolve-Path -LiteralPath $GameRoot).Path.TrimEnd('\')
 $loader = (Resolve-Path -LiteralPath $PlayerLoader).Path
 $dependencies = (Resolve-Path -LiteralPath $LoaderPlugins).Path
@@ -70,7 +70,7 @@ if ($map -eq 'Hub_Main' -or $emptyCombat) {
 }
 if ($map -eq 'Hub_Main') {
     $roomLogic = Replace-Once $roomLogic '(?m)^OnPreThingCreation\b' (
-        [IO.File]::ReadAllText("$PSScriptRoot/stages/hub-start.lua").Replace('__H2T_MOROS_STATE__', $MorosState) + "`nOnPreThingCreation"
+        [IO.File]::ReadAllText("$PSScriptRoot/stages/hub-start.lua").Replace('__H2T_MOROS_STATE__', $selectedMorosState) + "`nOnPreThingCreation"
     ) 'RoomLogic pre-creation callback'
     $roomLogic = Replace-Once $roomLogic '(\t\tlocal roomData = RoomData\[mapName\]\r?\n\t\t)if GameState == nil then' (
         '$1if mapName == "Hub_Main" and not stageInitialized then' +
@@ -104,7 +104,7 @@ $menu = Replace-Once $menu '(?m)^    report:close\(\)' (
 ) 'authority status publisher'
 $menu = 'local StageReport = import("hack/stage_report.lua")' + "`n" + $menu
 $report = [IO.File]::ReadAllText("$PSScriptRoot/stages/stage-report.lua").
-    Replace('__H2T_STAGE__', $Stage).Replace('__H2T_MOROS_STATE__', $MorosState).Replace('__H2T_COMBAT_STATE__', $CombatState)
+    Replace('__H2T_STAGE__', $Stage).Replace('__H2T_MOROS_STATE__', $selectedMorosState).Replace('__H2T_COMBAT_STATE__', $selectedCombatState)
 
 $root = (New-Item -ItemType Directory -Path $outPath).FullName
 $ship = (New-Item -ItemType Directory "$root/Ship").FullName
@@ -147,7 +147,7 @@ config.bindAddress = "127.0.0.1"
 config.observerSnapshots = false
 config.cliSnapshots = false
 config.stageName = "$Stage"
-config.stageCombatState = "$CombatState"
+config.stageCombatState = "$selectedCombatState"
 config.stagePlayerSeats = { PlayerA = 1, PlayerB = 2, PlayerC = 3, PlayerD = 4 }
 return config
 "@
@@ -164,12 +164,12 @@ foreach ($letter in 'A', 'B', 'C', 'D') {
 $null = New-Item -ItemType Directory "$root/profile/Hades2Together" -Force
 Copy-Item -LiteralPath "$PSScriptRoot/stages/stage.ps1" -Destination $root
 [IO.File]::WriteAllText("$root/stage-name.txt", $Stage)
-[IO.File]::WriteAllText("$root/moros-state.txt", $MorosState)
-[IO.File]::WriteAllText("$root/combat-state.txt", $CombatState)
+[IO.File]::WriteAllText("$root/moros-state.txt", $selectedMorosState)
+[IO.File]::WriteAllText("$root/combat-state.txt", $selectedCombatState)
 [pscustomobject]@{
     Stage = $Stage
-    MorosState = $MorosState
-    CombatState = $CombatState
+    MorosState = $selectedMorosState
+    CombatState = $selectedCombatState
     State = 'staged'
     Scene = 'native-authority-package'
     Root = $root
