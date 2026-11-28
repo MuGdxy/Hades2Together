@@ -25,4 +25,13 @@ function Guardian.room(options, stock, load, generation)
     and stock.GetConfigOptionValue({ Name = "AllowSaveLoad" }) == false
 end
 
+function Guardian.encounter(stock, room, encounter)
+  if encounter == room.Encounter then return true end
+  for _, boss in pairs(stock.ActiveEnemies) do
+    if boss.IsBoss and not boss.IsDead and boss.Name == room.Encounter.WipeEnemiesOnKill
+      and boss.SpawnedEncounter == encounter then return true end
+  end
+  return false
+end
+
 return Guardian

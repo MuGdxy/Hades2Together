@@ -13,6 +13,12 @@ $stagePresets = @{
 }
 $stageActions = @('Attack1', 'Attack2', 'Attack3', 'Rush', 'Use', 'Shout', 'Select', 'Cancel')
 
+function Test-InputAxis([string]$Axis) {
+    $number = 0.0
+    return [double]::TryParse($Axis, [Globalization.NumberStyles]::Float,
+        [Globalization.CultureInfo]::InvariantCulture, [ref]$number) -and $number -ge -1 -and $number -le 1
+}
+
 function Get-StageItem([string]$Path) {
     $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
     if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -157,7 +163,7 @@ function Get-StageClient([string]$Root, [int]$Seat) {
 
 function Get-StageFields([string]$Line) {
     $data = @{}
-    if ($Line -cnotmatch '^campaign' -and $Line -cmatch ' reason=(.*)\z') {
+    if ($Line -cnotmatch '^(campaign|guardian)' -and $Line -cmatch ' reason=(.*)\z') {
         $data.reason = $Matches[1]
         $Line = $Line.Substring(0, $Line.IndexOf(' reason=', [StringComparison]::Ordinal))
     }
