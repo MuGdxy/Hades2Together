@@ -269,8 +269,15 @@ function Get-StageView([string]$Store, [string]$Id) {
         $errorFile = Get-StageItem "$job/error.txt"
         $request = Read-StageRecord "$job/preset.json"
         $driverOwned = $request.campaignOwner -and $request.campaignOwner -ceq $env:H2T_CAMPAIGN_DRIVER
-        if ($errorFile -or -not $package) {
+        if (-not $package -and -not $errorFile) {
             $worker = Get-OwnedStageProcess (Read-StageRecord "$job/process.json") (Get-Command powershell.exe).Source
+            if (-not $worker) {
+                # The worker can publish its result between the initial reads and this process check.
+                $package = Get-StagePackage $root
+                $errorFile = Get-StageItem "$job/error.txt"
+            }
+        }
+        if ($errorFile -or -not $package) {
             $message = if ($errorFile) { [IO.File]::ReadAllText($errorFile.FullName) }
                 elseif (-not $worker) { 'The preparation worker exited before publishing the package.' }
             return @{ id = $Id; preset = $request.preset; variant = $request.variant; driverOwned = [bool]$driverOwned;
