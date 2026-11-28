@@ -174,6 +174,10 @@ local shovelSeeds = { F = "PlantFNightshadeSeed", G = "PlantGCattailSeed",
   O = "PlantOMandrakeSeed", P = "PlantPOliveSeed", Q = "PlantQSnakereedSeed",
   Chaos = "PlantChaosThalamusSeed" }
 
+local function combatStarted(world)
+  return world.encounterState == "active" and type(world.hostiles) == "number" and world.hostiles > 0
+end
+
 local function objectOffer(out, facts, ctx, object, id)
   local g = ctx.g
   if type(object) ~= "table" or object.ObjectId ~= id or object.InUse
@@ -199,6 +203,11 @@ local function objectOffer(out, facts, ctx, object, id)
       or handler:match("^UseShipWheel") ~= nil,
     resource = firstResource(object), mode = "use", focused = ctx.load.mapState.ActiveUseTarget == object,
     cost = object.ResourceCosts and costToken(object.ResourceCosts) }
+  if not fields.required and not object.ResourceCosts and not object.AutoActivate
+    and (handler == "UseHarvestPoint" or requiredTool[handler]) then
+    fields.optional = true
+    if combatStarted(ctx.world) then return end
+  end
   local tool = requiredTool[handler]
   if tool and (not g.HasAccessToTool or not g.HasAccessToTool(tool)) then
     fact(facts, "locked", key, "tool_unavailable", { id = id, tool = tool })
@@ -503,6 +512,22 @@ local function collect(ctx)
     screenOffer(offers, facts, ctx)
   elseif world.inputAllowed and ctx.hero and game:PrimaryAlive(room, ctx.hero) and g.MapState then
     local map = g.MapState
+    if game.CampaignKillTargets and not world.hub then
+      local targets, reason, blocked, liveCount = game:CampaignKillTargets(world.generation)
+      world.hostiles = liveCount or world.hostiles
+      for id, enemy in pairs(blocked or {}) do
+        fact(facts, "blockedEnemy", enemy.name, enemy.reason, { id = id, encounter = enemy.encounter,
+          aggroed = enemy.aggroed, hp = enemy.hp, maxHp = enemy.maxHp,
+          activated = enemy.activated, aiStage = enemy.aiStage })
+      end
+      if targets and #targets > 0 then
+        offer(offers, "clear", targets[1].encounter.Name, targets[1].encounter, nil,
+          { mode = "clear", wave = targets[1].wave, method = targets[1].mode })
+        ctx.clearTargets = targets
+      elseif reason then
+        fact(facts, "blocked", "clear", reason)
+      end
+    end
     local seen = {}
     for _, objects in ipairs({map.OfferedExitDoors or {}, map.RoomRequiredObjects or {}, map.ActiveObstacles or {},
         map.ShipWheels or {}, g.LootObjects or {}, g.ActiveEnemies or {}}) do
@@ -512,20 +537,6 @@ local function collect(ctx)
           objectOffer(offers, facts, ctx, object, id)
           giftOffer(offers, ctx, object, id)
         end
-      end
-    end
-    if game.CampaignKillTargets and not world.hub and world.hostiles ~= 0 then
-      local targets, reason, blocked = game:CampaignKillTargets(world.generation)
-      for id, enemy in pairs(blocked or {}) do
-        fact(facts, "blockedEnemy", enemy.name, enemy.reason, { id = id, encounter = enemy.encounter,
-          aggroed = enemy.aggroed, hp = enemy.hp, aiStage = enemy.aiStage })
-      end
-      if targets and #targets > 0 then
-        offer(offers, "clear", targets[1].encounter.Name, targets[1].encounter, nil,
-          { mode = "clear", wave = targets[1].wave, method = targets[1].mode })
-        ctx.clearTargets = targets
-      elseif reason then
-        fact(facts, "blocked", "clear", reason)
       end
     end
     if world.encounterState == "active" and g.GameState.LastAwardTrait == "BlockDeathKeepsake"
@@ -676,6 +687,13 @@ local function finish(state, request, status, reason)
     if request.row.retryable then state.retryToken = request.row.token end
   end
   state.pending = nil
+end
+
+local function cancelOptionalMove(state, request, ctx, reason)
+  local neutral, detail = submitSample(ctx, 0, 0)
+  if not neutral then return finish(state, request, "failed", detail or "stock_neutral_unconfirmed") end
+  request.row.optional, request.row.dispatched, request.row.neutralized = true, false, true
+  return finish(state, request, "rejected", reason)
 end
 
 local function pumpStockExit(state, request, ctx)
@@ -864,6 +882,14 @@ local function pumpMove(state, request, ctx)
     if sameRoom then submitSample(ctx, 0, 0) end
     return finish(state, request, "rejected", "action_roster_changed")
   end
+  local live = state.byToken[action.token]
+  if sameRoom and not move.pressed and not move.interactionObserved and action.fields.optional then
+    if combatStarted(ctx.world) then
+      return cancelOptionalMove(state, request, ctx, "stock_combat_preempted")
+    elseif not useable(g, action.id) or sameScope(start, ctx) and (not live or live.subject ~= object) then
+      return cancelOptionalMove(state, request, ctx, "stock_object_unavailable")
+    end
+  end
   if action.fields.mode == "proximity" and sameRoom and move.step > 0 and sameMembers(start, ctx)
     and ctx.encounter == object and object.ProximitySpawnTriggerId == action.id
     and not g.HasWaitUntil(action.fields.event) then
@@ -921,7 +947,6 @@ local function pumpMove(state, request, ctx)
     if move.step - move.pressed >= 35 then return finish(state, request, "failed", "stock_use_unconfirmed") end
     return
   end
-  local live = state.byToken[action.token]
   if not live or live.subject ~= object then
     submitSample(ctx, 0, 0)
     return finish(state, request, "rejected", "stock_object_unavailable")
