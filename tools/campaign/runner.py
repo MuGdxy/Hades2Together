@@ -1623,6 +1623,21 @@ class Evidence:
     def clear_scope(snapshot):
         return [snapshot.world.get(field) for field in ("generation", "instance", "map", "night", "encounter", "wave")]
 
+    def failed_clear_scope(self, source, failure):
+        scope = self.clear_scope(source)
+        offer, ack = failure["offer"], failure["ack"]
+        if offer.get("method") != "encounter":
+            return scope
+        start = number(scope[-1])
+        last = number(ack.get("lastWave"))
+        if (not start or last is None or last < start or not self.clear_workers_returned(ack)
+                or ack.get("method") != "encounter" or ack.get("wave") != offer.get("wave")
+                or offer.get("wave") != scope[-1] or ack.get("encounterCompleted") != "false"
+                or any(ack.get(field) != offer.get(field) for field in ("survivorSeat", "survivorActor"))):
+            return None
+        scope[-1] = ack["lastWave"]
+        return scope
+
     def valid_clear_restart(self, snapshot, offer):
         previous = self.clear_restart
         if (not previous or offer.get("kind") != "clear"
@@ -1697,7 +1712,7 @@ class Evidence:
     def settle_failed_clear_in_room(self, current, failure):
         intent, source = self.pending
         ack = failure["ack"]
-        if self.clear_scope(current) != self.clear_scope(source) or not self.clear_workers_returned(ack):
+        if not self.clear_workers_returned(ack):
             return
         original = failure["offer"]
         old_seat = original.get("survivorSeat") or source.world.get("primarySeat")
@@ -1718,10 +1733,10 @@ class Evidence:
         self.pending = None
         self.blocked_action = None
 
-    def retire_failed_clear_for_next_wave(self, current, failure):
+    def retire_failed_clear_for_next_wave(self, current, failure, settled_wave):
         intent, source = self.pending
         ack, original = failure["ack"], failure["offer"]
-        old_wave = number(source.world.get("wave"))
+        old_wave = number(settled_wave)
         if (not old_wave or number(current.world.get("wave")) != old_wave + 1
                 or not self.clear_workers_returned(ack) or not number(ack.get("workerStarted"))
                 or self.stock_room_scope(current.world) != self.stock_room_scope(source.world)
@@ -1764,10 +1779,13 @@ class Evidence:
             if protected:
                 self.settle_failed_encounter_clear_in_room(current, failure)
                 return
-            if self.clear_scope(current) == self.clear_scope(source):
+            settled_scope = self.failed_clear_scope(source, failure)
+            if settled_scope is None:
+                return
+            if self.clear_scope(current) == settled_scope:
                 self.settle_failed_clear_in_room(current, failure)
             else:
-                self.retire_failed_clear_for_next_wave(current, failure)
+                self.retire_failed_clear_for_next_wave(current, failure, settled_scope[-1])
             return
         require((not protected or current.map == "Hub_Main") and current.world.get("hub") == "true"
                 and current.world.get("heroDead") == "true"
