@@ -170,9 +170,7 @@ local function seatActor(actors, wanted)
   end
 end
 
-local function revived(actors, request)
-  local after = seatActor(actors, request.downed)
-  if not after then return "waiting" end
+local function revived(after, request)
   local before = seatActor(request.before, request.downed)
   if not after.alive or after.hp ~= 1 or after.maxHp ~= before.maxHp
     or not after.heldBoons or #after.heldBoons ~= #before.heldBoons then return "unconfirmed" end
@@ -261,13 +259,13 @@ end
 function Boundary.report(report, game, actors, roomReady)
   local fixture, stock = game.stageBoundary, rom.game
   if not fixture then return end
-  local load = roomReady and scoped(game, stock)
+  local load = scoped(game, stock)
   local night = game.NightStatus and game:NightStatus()
   local request = fixture.request
   local door = handoffReady(game, stock, fixture, load, night)
   local basis = config.stageName == "RoomBoundary" and "independent-seed" or "direct-start"
   if config.stageBoundary == "Returned" then basis = "prepared-hub" end
-  local ready = load and load.name == config.stageMap
+  local ready = roomReady and load and load.name == config.stageMap
     and (config.stageName ~= "RoomBoundary" or fixture.seeded)
   local downed = downedSeats[config.stageBoundary]
   local downActor = downed and seatActor(actors, downed)
@@ -288,12 +286,13 @@ function Boundary.report(report, game, actors, roomReady)
       and night.room == "Hub_Main" and stock.CurrentRun.Hero.IsDead == true
   end
   if request then
-    local destination = load and actors.room and load.name == "F_Combat02" and load.room == request.destination
-      and load.generation > request.roomGeneration and actors.room.id ~= request.before.room.id
+    local destination = load and load.name == "F_Combat02" and load.room == request.destination
+      and load.generation > request.roomGeneration
+    local confirmedRoom = destination and actors.room and actors.room.id ~= request.before.room.id
     if request.state == "pending" and load and load.generation ~= request.roomGeneration then
       if not destination then
         request.state, request.reason = "failed", "unexpected-destination"
-      elseif night and night.roomGeneration == load.generation then
+      elseif confirmedRoom and night and night.roomGeneration == load.generation then
         if night.phase == "active" and night.generation == request.nightGeneration and stock.CurrentRun == request.run then
           request.state = "committed"
         else
@@ -302,12 +301,21 @@ function Boundary.report(report, game, actors, roomReady)
       end
     end
     basis = "stock-door"
-    ready = request.state == "committed" and destination
-    if ready and request.downed then revival = revived(actors, request) end
+    ready = request.state == "committed" and confirmedRoom and roomReady
+    if ready and request.downed and not request.arrival then
+      local actor = seatActor(actors, request.downed)
+      if actor and actor.id and actor.heldBoons and type(actor.alive) == "boolean" then
+        request.arrival, request.revival = actor, revived(actor, request)
+      end
+    end
+    if request.state == "committed" and request.downed then revival = request.revival or "waiting" end
     report:write(("boundaryBefore=%s instance=%d mapGeneration=%d nightGeneration=%d\n"):format(
       request.before.room.name, request.before.room.id, request.roomGeneration, request.nightGeneration))
     for _, actor in ipairs(request.before.heroes) do
       report:write(Bridge.actorLine("hero", actor):gsub("^hero ", "boundaryBeforeHero "), "\n")
+    end
+    if request.arrival then
+      report:write(Bridge.actorLine("hero", request.arrival):gsub("^hero ", "boundaryArrivalHero "), "\n")
     end
   end
   local reason = request and request.reason or fixture.reason

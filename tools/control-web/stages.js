@@ -175,7 +175,9 @@
     const boundary = selected?.boundary || {};
     const before = selected?.before || {};
     const beforeRoom = before.room || {};
+    const arrival = selected?.arrival || {};
     el("stageBefore").hidden = !beforeRoom.boundaryBefore;
+    el("stageArrival").hidden = !arrival.id;
     el("stageHandoff").hidden = preset !== "RoomBoundary" || selected.variant === "HandoffAfter";
     el("stageHandoff").disabled = !writable || !selected?.canAct || boundary.handoffReady !== "true";
     facts(el("stageBoundaryFacts"), [
@@ -184,7 +186,7 @@
       ...(boundary.reviveSeat && boundary.reviveSeat !== "none" ? [["倒地场景席位", boundary.reviveSeat]] : []),
       ...(boundary.waitingSurvivor === "true" ? [["准备要求", "连接一个来宾席位并等待角色与输入绑定"]] : []),
       ...(boundary.revival && boundary.revival !== "none" ? [["复起读回",
-        { waiting: "等待角色绑定", confirmed: "已确认 1 生命、原上限及祝福", unconfirmed: "当前读数未确认" }[boundary.revival]]] : []),
+        { waiting: "等待角色绑定", confirmed: "已确认 1 生命、原上限及祝福", unconfirmed: "首次读数未确认复起" }[boundary.revival]]] : []),
       ...(boundary.door && boundary.door !== "none" ? [["原版出口", boundary.door]] : []),
       ...(boundary.departureDoor && boundary.departureDoor !== "none" ? [["出发门", boundary.departureDoor]] : []),
       ...(boundary.reason ? [["原因", boundary.reason]] : []),
@@ -195,6 +197,9 @@
     ]);
     el("stageBeforeHeroes").replaceChildren(...(before.heroes || []).map((hero) =>
       hubCard("席位 " + hero.seat, [["连接", truth(hero.connected)], ["角色 ID", hero.id], ...heroFacts(hero)])));
+    facts(el("stageArrivalHero"), [
+      ["席位", arrival.seat], ["连接", truth(arrival.connected)], ["角色 ID", arrival.id], ...heroFacts(arrival),
+    ]);
   }
 
   function drawHub(selected, connected, writable) {

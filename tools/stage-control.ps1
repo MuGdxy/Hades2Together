@@ -239,6 +239,7 @@ function Get-StageView([string]$Store, [string]$Id) {
         state = $summary.state; summary = $summary; canAct = $canAct; players = @($players);
         night = Get-StageFields ($rows | Where-Object { $_ -cmatch '^night=' } | Select-Object -Last 1);
         boundary = Get-StageFields ($rows | Where-Object { $_ -cmatch '^boundary=' } | Select-Object -Last 1);
+        arrival = Get-StageFields ($rows | Where-Object { $_ -cmatch '^boundaryArrivalHero ' } | Select-Object -Last 1);
         before = @{
             room = Get-StageFields ($rows | Where-Object { $_ -cmatch '^boundaryBefore=' } | Select-Object -Last 1);
             heroes = @($rows | Where-Object { $_ -cmatch '^boundaryBeforeHero ' } | ForEach-Object { Get-StageFields $_ })
