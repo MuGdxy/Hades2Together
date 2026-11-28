@@ -1187,10 +1187,38 @@ class Stage:
         self.root = store / owner["id"]
         self.preparation = store / ".prepare" / owner["id"]
         self.evidence = physical(store / ".campaign" / owner["id"])
+        self.transport = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        if self.transport is not None:
+            self.transport.close()
 
     def call(self, op, *arguments):
+        words = ["stage", op, self.owner["id"], *arguments]
+        if (op == "status" and not arguments) or (op == "env" and len(arguments) == 4 and arguments[0] == "campaign"):
+            from stage_transport import StageTransport, TransportError
+
+            if self.transport is None:
+                self.transport = StageTransport(TOOLS, self.environment)
+            try:
+                code, stdout, stderr = self.transport.call(words)
+            except TransportError as error:
+                raise Blocked(f"Stage {op}: {error}") from error
+        else:
+            code, stdout, stderr = self._one_shot(op, words)
+        if code:
+            raise Blocked(f"Stage {op} failed: {stderr.strip()[:1500] or stdout.strip()[:1500]}")
+        try:
+            return json.loads(stdout)
+        except ValueError as error:
+            raise Blocked(f"Stage {op} did not return its JSON response") from error
+
+    def _one_shot(self, op, words):
         cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(TOOLS / "h2t.ps1"),
-               "stage", op, self.owner["id"], *arguments]
+               *words]
         try:
             # A Windows launcher may leave a native grandchild alive. Files
             # let the command finish or time out without waiting for pipe EOF.
@@ -1203,12 +1231,7 @@ class Stage:
                 stderr = errors.read(4000).decode("utf-8", errors="replace")
         except subprocess.TimeoutExpired as error:
             raise Blocked(f"Stage {op} took over 20 seconds. Inspect the selected stage and its process receipts.") from error
-        if result.returncode:
-            raise Blocked(f"Stage {op} failed: {stderr.strip()[:1500] or stdout.strip()[:1500]}")
-        try:
-            return json.loads(stdout)
-        except ValueError as error:
-            raise Blocked(f"Stage {op} did not return its JSON response") from error
+        return result.returncode, stdout, stderr
 
     def start(self, journal, version):
         if not self.preparation.exists() and not self.root.exists():
@@ -1461,7 +1484,8 @@ def run(args):
             journal.add("driver", codeVersion=version)
             journal.publish("starting", "Validating campaign ownership and transcript.", version)
             try:
-                status, message = drive(Stage(store, owner), journal, version)
+                with Stage(store, owner) as stage:
+                    status, message = drive(stage, journal, version)
             except (Blocked, OSError, ImportError, ValueError, KeyError, TypeError) as error:
                 status, message = "failed", str(error)
                 # An observation rejected by validation never enters the
