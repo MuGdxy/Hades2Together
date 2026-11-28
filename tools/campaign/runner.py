@@ -43,6 +43,7 @@ OPTIONAL_MENU_OPENERS = {
     "UseWeaponShop", "OpenMetaUpgradeCardScreen",
 }
 SURVIVOR_USE_HANDLERS = {"UseLoot", "UseConsumableItem", "UseHealthFountain"}
+MAX_HEALTH_DROPS = {"MaxHealthDrop", "MaxHealthDropSmall", "MaxHealthDropBig"}
 ZERO_STOCK_COSTS = re.compile(r"[A-Za-z][A-Za-z0-9_]*/0(?:\+[A-Za-z][A-Za-z0-9_]*/0)*")
 WEAPON_PREDEBIT_ERROR = "_string__Main___169___string__WeaponShopLogic___510__attempt_to_index_field______a_nil_value_"
 BROWSE_SCREENS = {
@@ -2342,10 +2343,9 @@ class Evidence:
     @staticmethod
     def max_health_offer(offer):
         return (offer.get("kind") == "interact" and offer.get("mode") == "use"
-                and offer.get("key") == offer.get("object") == "MaxHealthDrop"
+                and offer.get("key") == offer.get("object") and offer.get("key") in MAX_HEALTH_DROPS
                 and offer.get("handler") == "UseConsumableItem" and offer.get("required") == "true"
-                and number(offer.get("id")) and offer.get("cost") in {None, "Money/0"}
-                and offer.get("zeroCosts") in {None, "Money/0"} and free_stock_use(offer))
+                and number(offer.get("id")) and free_stock_use(offer))
 
     @staticmethod
     def primary_max_hp(snapshot):
@@ -2384,11 +2384,11 @@ class Evidence:
                     or self.required_use_balances(snapshot, offer, balances) != balances):
                 return None
         marker = current.stock_fact("requiredLootRetry", intent["request"])
-        expected = dict(value="stock_unclaimed", id=offer["id"], sourceName="MaxHealthDrop", handler="UseConsumableItem",
+        expected = dict(value="stock_unclaimed", id=offer["id"], sourceName=offer["object"], handler="UseConsumableItem",
                         required="true", free="true", purchased="false", useable="true", healthActor=world["primaryActor"],
                         maxHp=max_hp, money=balances["Money"])
         if (any(marker.get(key) != value for key, value in expected.items())
-                or marker.get("cost") not in {None, "Money/0"} or self.stock_room_scope(marker) != scope):
+                or not free_stock_use(marker) or self.stock_room_scope(marker) != scope):
             return None
         return {"request": intent["request"], "offer": offer, "ack": ack, "before": world, "actors": source.actors,
                 "balances": balances, "unclaimedProof": marker, "maxHp": max_hp}
