@@ -250,8 +250,10 @@ class Snapshot:
                 and self.survivor_roster(offer))
 
     def survivor_use(self, offer):
+        zero_costs = offer.get("zeroCosts", "")
         if (offer.get("mode") != "survivorUse" or not number(offer.get("id")) or not offer.get("object")
                 or any(field in offer for field in ("cost", "healthCost", "encounterCost"))
+                or ("zeroCosts" in offer and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*/0(?:\+[A-Za-z][A-Za-z0-9_]*/0)*", zero_costs))
                 or offer.get("autoActivate") not in {None, "false"}):
             return []
         handler = offer.get("handler")
