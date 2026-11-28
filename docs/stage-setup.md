@@ -154,6 +154,15 @@ $env:H2T_STAGE_LOADER_PLUGINS = 'C:\dev\party-loader\ReturnOfModding\plugins'
 
 在战役中做人工测试时，用新 ID 手动 `stage prepare <id> Campaign`，再用 `stage start` 和 `stage connect <id> all`。普通手动 CLI 会拒绝已由 `campaign run` 管理的 ID。单机共用游戏进程和端口时，等自动战役释放后再启动手动包。
 
+在已由 `campaign run` 管理的私有场景里，可显式要求击倒当前战斗的一席。
+
+```powershell
+.\tools\h2t.ps1 campaign kill-player my-campaign 2
+.\tools\h2t.ps1 campaign status my-campaign
+```
+
+可在席号之后附上当前房间世代。驱动在动作空闲时，把原房间中该席确切角色的请求交给原版伤害入口。期间换房或换角会使待办过期。一次只能有一条待办。`campaign status` 的 `playerDefeat` 显示待办和原版结果，`stage status` 保留该场景的多个原生回执。击倒、原版复活和返营据各自回执读回，排队只表示请求进入调度。已在运行的旧场景必须本身支持 `playerDefeat` 才能使用这条命令。
+
 ### 守卫
 
 在场景页选择 **守卫 · 独立战斗**，指定守卫和场景 ID，依次准备、启动和连接四席。相同的 CLI 操作如下。

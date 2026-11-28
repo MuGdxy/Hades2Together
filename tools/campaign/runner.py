@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -158,6 +159,7 @@ def unique(records, key):
 class Snapshot:
     def __init__(self, payload):
         raw = payload.get("snapshot", "")
+        self.raw = raw
         self.boot = self.single(raw, "campaignBoot=")
         self.world = self.single(raw, "campaignWorld=")
         self.summary = self.single(raw, "stage=")
@@ -2596,16 +2598,194 @@ def physical(path):
 
 
 @contextmanager
-def writer_lock(directory):
+def writer_lock(directory, name="driver.lock"):
     import msvcrt
 
-    with physical(directory / "driver.lock").open("a+b") as lock:
+    with physical(directory / name).open("a+b") as lock:
         try:
             lock.seek(0)
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError as error:
-            raise Blocked("Another driver already owns this campaign") from error
+            message = "Another driver already owns this campaign" if name == "driver.lock" else "A player defeat is being updated"
+            raise Blocked(message) from error
         yield
+
+
+def defeat_room(snapshot):
+    return {field: snapshot.world.get(field) for field in ("map", "generation", "instance", "night")}
+
+
+def defeat_actor(snapshot, seat):
+    slot = snapshot.slots.get(seat, {})
+    actor = slot.get("actor")
+    hero = snapshot.heroes.get(actor, {})
+    if (number(actor) and slot.get("connected") == "true" and hero.get("seat") == seat
+            and hero.get("alive") == "true"):
+        return actor
+    return None
+
+
+def defeat_ready(snapshot, seat):
+    scope = snapshot.single(snapshot.raw, "stagePlayerDefeatScope=")
+    slot = snapshot.slots.get(seat, {})
+    return (snapshot.identity and snapshot.members and snapshot.boot.get("intact") == "true"
+            and snapshot.summary.get("stage") == "Campaign" and snapshot.summary.get("saveDisabled") == "true"
+            and snapshot.stock_room_ready()
+            and snapshot.phase == "active" and snapshot.world.get("hub") == "false"
+            and snapshot.world.get("screen") == "none" and scope.get("ready") == "true"
+            and all(scope.get(field) == snapshot.world.get(field) for field in ("map", "generation", "night"))
+            and seat in scope.get("livingSeats", "").split("/")
+            and slot.get("inputBound") == slot.get("eligible") == "true" and defeat_actor(snapshot, seat))
+
+
+def read_defeat(path):
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def defeat_receipt(proof, current, record):
+    raw = current.raw
+    request = record["request"]
+    receipts = [row for row in rows(raw, "stagePlayerDefeat=") if row["stagePlayerDefeat"] == request]
+    require(len(receipts) <= 1, "Multiple native receipts for the same player defeat")
+    if not receipts:
+        rejected = re.search(rf"(?m)^ERR env kill-player request={request} reason=([\w-]+)\r?$", raw)
+        if rejected and rejected[1] in {"player-defeat-combat-scope-unavailable", "player-defeat-target-changed",
+                                       "player-defeat-pending", "stock-action-pending"}:
+            return "not-dispatched", {"reason": rejected[1]}
+        return None
+    row = receipts[0]
+    require(all(row.get(field) == record[field] for field in ("seat", "actor"))
+            and all(row.get(field) == record["room"][field] for field in ("map", "generation", "night")),
+            "Native player defeat receipt disagrees with its original seat or room")
+    worker, result = row.get("worker"), row.get("result")
+    if worker == "not-dispatched" and result in {"target-changed", "scheduler-error"}:
+        return "not-dispatched", row
+    if result not in {"down", "revived"}:
+        if worker in {"failed", "returned"} and result in {"damage-error", "not-downed"}:
+            return "unconfirmed", row
+        return None
+    arrival = row.get("arrival")
+    if arrival not in {None, "none"}:
+        generation = number(row.get("arrivalGeneration"))
+        source_generation = int(record["room"]["generation"])
+        loaded = proof.room_events.get(generation, {})
+        require(generation is not None and source_generation < generation <= current.generation
+                and loaded.get("key") == loaded.get("map") == arrival
+                and loaded.get("night") == record["room"]["night"]
+                and loaded.get("instance") != record["room"]["instance"],
+                "Native player defeat arrival lacks the newer same-night stock room event")
+        if current.generation == generation and (not current.stock_room_ready() or not current.actors):
+            return None
+        if arrival == "Hub_Main":
+            require(result == "down" and (current.generation != generation or current.phase == "retired"),
+                    "Player defeat return lacks a retired stock Crossroads")
+        else:
+            require(generation == source_generation + 1 and result == "revived"
+                    and row.get("revival") == "room-handoff" and number(row.get("revivedActor")),
+                    "Player defeat arrival lacks stock room-handoff revival")
+            if current.generation == generation and defeat_actor(current, record["seat"]) != row["revivedActor"]:
+                return None
+    elif result == "revived":
+        require(row.get("revival") == "stock-last-stand", "Player defeat revival has no stock Last Stand receipt")
+    if worker in {"returned", "failed"} or (worker == "running" and result == "down" and current.phase != "active"):
+        return "settled", row
+    return None
+
+
+def drive_player_defeat(stage, journal, version, current, idle):
+    path = journal.defeat_path
+    record = read_defeat(path)
+    if not record:
+        return False
+    require(record.get("runId") == journal.owner["runId"]
+            and re.fullmatch(r"[0-9a-f]{32}", record.get("request", "")), "Invalid managed player defeat request")
+    state = record["state"]
+    if state in {"expired", "not-dispatched", "unconfirmed"}:
+        return False
+    if state != "requested":
+        outcome = defeat_receipt(journal.evidence, current, record)
+        if outcome:
+            new_state, receipt = outcome
+            if (new_state, receipt) != (state, record.get("receipt")):
+                # A new request can replace a finished one between polls.
+                try:
+                    with writer_lock(journal.directory, "player-defeat.lock"):
+                        if read_defeat(path) == record:
+                            atomic_json(path, {**record, "state": new_state, "receipt": receipt})
+                except Blocked:
+                    return state != "settled"
+            return False
+        if state == "settled":
+            return False
+        old_generation = int(record["room"]["generation"])
+        if current.generation > old_generation and current.stock_room_ready() and current.actors:
+            atomic_json(path, {**record, "state": "unconfirmed",
+                               "receipt": {"reason": "source-room-retired-before-native-receipt"}})
+            return False
+        require(time.time() - record["submittedAt"] < 30,
+                f"No native player defeat receipt for {record['request']}. The command will not be replayed.")
+        journal.publish("running", f"Waiting for stock player defeat receipt for seat {record['seat']}.", version)
+        return True
+    same = (current.identity == record["identity"] and current.members == record["members"]
+            and defeat_room(current) == record["room"] and defeat_actor(current, record["seat"]) == record["actor"])
+    if not same:
+        atomic_json(path, {**record, "state": "expired", "receipt": {"reason": "source-room-or-actor-changed"}})
+        return False
+    if not idle or not defeat_ready(current, record["seat"]):
+        return False
+    record = {**record, "state": "submitting", "submittedAt": time.time()}
+    atomic_json(path, record)
+    response = stage.call("env", "kill-player", record["request"])
+    if response == {"outcome": "not-enqueued", "origin": "stage-env-validation",
+                    "cause": "stale-player-defeat", "request": record["request"]}:
+        atomic_json(path, {**record, "state": "expired", "receipt": response})
+        return False
+    expected = (f"queued env kill-player {record['request']} {record['room']['generation']} "
+                f"{record['seat']} {record['actor']}")
+    require(response.get("message") == expected, "Player defeat queue receipt disagrees with the original request")
+    atomic_json(path, {**record, "state": "queued"})
+    return True
+
+
+def request_player_defeat(args):
+    require(ID.fullmatch(args.id) and not re.fullmatch(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])", args.id),
+            "Use a valid stage ID")
+    store = physical(Path(args.store).absolute())
+    directory = physical(store / ".campaign" / args.id)
+    owner = json.loads(physical(directory / "owner.json").read_text(encoding="utf-8"))
+    status = json.loads(physical(directory / "status.json").read_text(encoding="utf-8"))
+    require(owner.get("schema") == 1 and owner.get("id") == args.id
+            and owner.get("runId") == status.get("runId") and re.fullmatch(r"[0-9a-f]{32}", owner.get("runId", ""))
+            and status.get("status") == "running" and status.get("managedPlayerDefeat") is True,
+            "Use a currently running Campaign driver that supports managed player defeat")
+    with Stage(store, owner) as stage:
+        payload = stage.call("status")
+    current = Snapshot(payload)
+    require(payload.get("canAct") and payload.get("driverOwned") and payload.get("preset") == "Campaign",
+            "The selected campaign does not have a fresh owned authority")
+    require(current.single(current.raw, "stagePlayerDefeatScope="),
+            "This Campaign package was prepared without native player defeat support")
+    require(args.generation is None or args.generation == current.world.get("generation"),
+            "The selected campaign room generation changed")
+    require(defeat_ready(current, args.seat), "The selected seat has no current living combat actor")
+    record = dict(request=uuid.uuid4().hex, runId=owner["runId"], identity=current.identity,
+                  members=current.members, room=defeat_room(current), seat=args.seat,
+                  actor=defeat_actor(current, args.seat), state="requested")
+    with writer_lock(directory, "player-defeat.lock"):
+        path = physical(directory / "player-defeat.json")
+        previous = read_defeat(path)
+        require(not previous or previous.get("state") in {"settled", "expired", "not-dispatched", "unconfirmed"},
+                "A player defeat is already pending for this Campaign")
+        # The existing driver holds its byte lock for its entire lifetime.
+        try:
+            with writer_lock(directory):
+                pass
+        except Blocked:
+            atomic_json(path, record)
+        else:
+            raise Blocked("The Campaign driver is no longer running")
+    print(json.dumps({key: record[key] for key in ("request", "state", "room", "seat", "actor")}), flush=True)
+    return 0
 
 
 class Journal:
@@ -2613,6 +2793,7 @@ class Journal:
         self.directory = directory
         self.owner = owner
         self.path = physical(directory / "events.jsonl")
+        self.defeat_path = physical(directory / "player-defeat.json")
         self.evidence = Evidence("native")
         self.seq = 0
         self.latest = None
@@ -2939,7 +3120,7 @@ class Journal:
             available = ", ".join(f"{offer.get('kind')} {offer.get('key')}" for offer in snapshot.offers[:10])
             summary.insert(-1, "Last live offers " + (available or "none"))
         result = dict(id=self.owner["id"], runId=self.owner["runId"], target=self.owner["target"],
-                      rooms=self.owner["rooms"], status=status, message=message, codeVersion=version,
+                      rooms=self.owner["rooms"], status=status, message=message, codeVersion=version, managedPlayerDefeat=True,
                       updatedAt=datetime.now(timezone.utc).isoformat(), driverPid=os.getpid(), lastConfirmed=state, pending=pending,
                       authority=snapshot.identity if snapshot else None, milestones=proof.milestones,
                       confirmedActions=len(proof.history), confirmedRooms=len(proof.rooms),
@@ -2992,7 +3173,9 @@ class Stage:
 
     def call(self, op, *arguments):
         words = ["stage", op, self.owner["id"], *arguments]
-        if (op == "status" and not arguments) or (op == "env" and len(arguments) == 4 and arguments[0] == "campaign"):
+        if ((op == "status" and not arguments) or (op == "env" and
+                ((len(arguments) == 4 and arguments[0] == "campaign") or
+                 (len(arguments) == 2 and arguments[0] == "kill-player")))):
             from stage_transport import StageTransport, TransportError
 
             if self.transport is None:
@@ -3270,6 +3453,11 @@ def drive(stage, journal, version):
                            else "Room limit reached. This is a diagnostic result.")
                 journal.add("result", status=result, message=message)
                 return result, message
+            if drive_player_defeat(stage, journal, version, current,
+                                   not (proof.pending or proof.replay or proof.purchase_ready or proof.required_use_ready)):
+                time.sleep(poll_delay)
+                payload = stage.call("status")
+                continue
             if proof.pending or proof.replay:
                 child = proof.continuation_pending
                 pending = child[0] if child else proof.pending[0] if proof.pending else proof.replay
@@ -3419,6 +3607,17 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    if sys.argv[1:2] == ["kill-player"]:
+        parser.add_argument("op", choices=("kill-player",))
+        parser.add_argument("id")
+        parser.add_argument("seat", choices=sorted(SEATS))
+        parser.add_argument("generation", nargs="?")
+        parser.add_argument("--store", required=True)
+        try:
+            return request_player_defeat(parser.parse_intermixed_args())
+        except (Blocked, OSError, ValueError, KeyError) as error:
+            print(f"Campaign player defeat was not requested: {error}", flush=True)
+            return 2
     parser.add_argument("op", choices=("run",))
     parser.add_argument("id")
     parser.add_argument("target", nargs="?", choices=("main", "epilogue"), default="epilogue")
