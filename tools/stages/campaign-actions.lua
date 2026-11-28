@@ -739,8 +739,11 @@ local function observeNativeUse(state, g, name, source, args, current)
   if name == "LeaveRoom" then
     local run, door = source, args
     local move = observingObject(state, g, door)
-    if move and not move.lease and move.exitObserved and run == move.scope.run and door.Room then
-      move.exitObserved.destination = door.Room.Name
+    if move and move.exitObserved and run == move.scope.run and door.Room then
+      if not move.lease then move.exitObserved.destination = door.Room.Name end
+      if move.action.fields.survivorExitRetryFor and move.exitObserved.destination == door.Room.Name then
+        move.exitObserved.stockLeave = true
+      end
     end
     return
   end
@@ -1366,6 +1369,60 @@ local function survivorPickupRetry(state, ctx, new, old, previous)
   return retry
 end
 
+local function plainStockDoorEvent(ctx, action)
+  local g, door, id, fields = ctx.g, action.subject, action.id, action.fields
+  local events = door.OnUseEvents
+  local event = events and events[1]
+  if g.MapState.OfferedExitDoors and g.MapState.OfferedExitDoors[id] == door and door.ObjectId == id
+    and door.ReadyToUse and not door.InUse and not door.AutoActivate and not door.BlockUse
+    and not door.OnUsedFunctionName and not door.NotifyName
+    and not door.EncounterCost and not door.HealthCost and not door.SkipUnlock
+    and not door.ReturnToPreviousRoom and not door.ReturnToPreviousRoomName
+    and door.Room and door.Room.Name == fields.destination
+    and type(g.AttemptUseDoor) == "function" and useable(g, id)
+    and g.CheckRoomExitsReady(ctx.room) and g.CheckSpecialDoorRequirement(door) == nil
+    and event and #events == 1 and not events.Threaded and not event.Threaded and not event.FailedFunctionName
+    and event.FunctionName == "AttemptUseDoor"
+    and (not event.GameStateRequirements or g.IsGameStateEligible(event, event.GameStateRequirements, {})) then
+    return event
+  end
+end
+
+local function survivorExitRetry(state, ctx, action)
+  local fields = action.fields
+  local pickup = state.survivorPickupRecovery
+  if action.kind ~= "exit" or fields.mode ~= "survivorUse" or fields.handler ~= "AttemptUseDoor"
+    or fields.destinationMode ~= "assigned" or fields.zeroCosts ~= nil or ctx.world.required ~= 0
+    or ctx.world.hostiles ~= 0 or not ctx.world.primaryDown or not pickup or not pickup.directRequest
+    or fields.survivorSeat ~= pickup.seat or fields.survivorActor ~= pickup.actor
+    or not sameActionWorld(pickup.scope, ctx) or not samePresentationRoom(pickup.scope, ctx)
+    or not plainStockDoorEvent(ctx, action) then return end
+  local reward = state.requests[pickup.directRequest]
+  if not reward or reward.state ~= "completed" or reward.reason ~= "stock_required_use_observed"
+    or reward.requiredRemoved ~= true or reward.survivorNavigation ~= "stock_use" or reward.sourceId ~= pickup.id
+    or reward.handlerObserved ~= "UseConsumableItem" or reward.dispatched ~= true then return end
+  local recovery = state.survivorExitRecovery
+  if not recovery or recovery.pickup ~= pickup then
+    for i = #state.acks, 1, -1 do
+      local old = state.acks[i]
+      local quote = state.publishedQuotes and state.publishedQuotes.records[old.token]
+      if old.kind == "exit" and old.state == "failed" and old.reason == "stock_target_unreachable"
+        and old.generation == reward.generation and old.pressed == false and old.dispatched == false
+        and not old.survivorExitRetryFor and not old.handlerObserved and not old.sourceId
+        and old.survivorSeat == pickup.seat and old.survivorActor == pickup.actor
+        and quote and quote.kind == "exit" and quote.key == old.key and quote.generation == ctx.world.generation then
+        recovery = { pickup = pickup, request = old.request }
+        state.survivorExitRecovery = recovery
+        break
+      end
+    end
+  end
+  if recovery and recovery.pickup == pickup then
+    fields.survivorNavigation, fields.survivorExitRetryFor = "stock_exit", recovery.request
+    return recovery
+  end
+end
+
 local function refresh(state, ctx)
   local fallback = state.encounterClearFallback
   if fallback then
@@ -1412,6 +1469,7 @@ local function refresh(state, ctx)
     local previous = old and old.spentRequest and state.requests[old.spentRequest]
     local lootRecovery = requiredLootRetry(state, ctx, new, old, previous, facts)
     local survivorRecovery = survivorPickupRetry(state, ctx, new, old, previous)
+    local exitRecovery = survivorExitRetry(state, ctx, new)
     local rearmExit = old and old.spent and new.kind == "exit" and state.retryToken == old.token
     local rearmClear = previous and new.kind == "clear" and (previous.state == "completed"
       or new.fields.method == "encounter" and previous.state == "failed" and previous.workerSettled == true)
@@ -1487,6 +1545,7 @@ local function refresh(state, ctx)
       and old.fields.requiredLootRetry == new.fields.requiredLootRetry
       and old.fields.requiredUseRetryFor == new.fields.requiredUseRetryFor
       and old.fields.requiredUseRoot == new.fields.requiredUseRoot
+      and old.fields.survivorExitRetryFor == new.fields.survivorExitRetryFor
       and old.fields.sourceId == new.fields.sourceId and old.fields.traitName == new.fields.traitName
       and old.fields.healthCost == new.fields.healthCost and old.fields.encounterCost == new.fields.encounterCost
       and sameClear then
@@ -1504,6 +1563,9 @@ local function refresh(state, ctx)
       if spent or not new.fields.requiredUseRoot then
         new.spent, new.spentRequest = true, spent or survivorRecovery.retryRequest
       end
+    end
+    if exitRecovery and exitRecovery.dispatchedRequest then
+      new.spent, new.spentRequest = true, exitRecovery.dispatchedRequest
     end
     new.stamp, new.damageUnit = stamp, damageUnit
     new.guardianOwner, new.guardianParent = guardianOwner, guardianParent
@@ -1700,7 +1762,8 @@ local function pumpStockExit(state, request, ctx)
       end
       reason = "stock_departure_observed"
     else
-      if not exit.destination or ctx.load.name ~= exit.destination then
+      if not exit.destination or ctx.load.name ~= exit.destination
+        or move.action.fields.survivorExitRetryFor and ctx.world.night ~= move.scope.world.night then
         return finish(state, request, "failed", "stock_exit_transition_wrong_destination")
       end
       reason = exit.auto and "stock_auto_transition_observed" or "stock_exit_arrival_observed"
@@ -2332,39 +2395,46 @@ local function sameSurvivorReward(ctx, action)
     and firstResource(subject) == fields.resource and subject.AddResources[fields.resource] == fields.grantAmount
 end
 
-local function scheduleSurvivorRewardUse(state, request, ctx)
+local function scheduleSurvivorStockUse(state, request, ctx)
   local move, row, g, game = request.move, request.row, ctx.g, ctx.game
-  local action, lease = move.action, move.lease
+  local action, lease, fields = move.action, move.lease, move.action.fields
   local subject = action.subject
+  local exit = fields.survivorExitRetryFor
   move.scheduled = move.step
-  row.navigation = "stock_use"
+  if exit then move.released = true end
+  row.navigation = fields.survivorNavigation
   row.workerStarted, row.workerReturned, row.workerPending, row.workerInFlight = 0, 0, 1, 0
   local scheduled = pcall(g.thread, function()
     local down = PrimaryDown.active(game, g)
     local current = worldFor(game, g)
     local now = game:CampaignSurvivorUse(ctx.world.generation, lease.seat, lease)
     local entry = now and now.targets[action.id]
+    local event = exit and current.load == ctx.load and plainStockDoorEvent(current, action)
     if state.pending ~= request or not down or down.hero.Health ~= 0 or down.usePending or down.wipeQueued
       or not samePresentationRoom(move.scope, current) or current.encounter ~= ctx.encounter
       or down.room ~= current.room or down.generation ~= current.world.generation or down.mapState ~= current.load.mapState
       or not current.encounter.Completed or current.screen or g.PlayingTextLines
-      or not entry or entry.object ~= subject or entry.handler ~= "UseConsumableItem" or entry.zeroCosts ~= "Money/0"
-      or now.actor ~= lease.actor or lease.dispatched or not sameSurvivorReward(current, action)
-      or subject.ManualRecordUse ~= true or next(subject.OnUseEvents or {}) or subject.NotifyName then
+      or not entry or entry.object ~= subject or entry.handler ~= fields.handler or entry.zeroCosts ~= fields.zeroCosts
+      or now.actor ~= lease.actor or lease.dispatched
+      or exit and (not event or next(g.MapState.RoomRequiredObjects or {}))
+      or not exit and (not sameSurvivorReward(current, action) or subject.ManualRecordUse ~= true
+        or next(subject.OnUseEvents or {}) or subject.NotifyName) then
       row.workerPending, row.workerSettled = 0, true
       move.directFailure = "stock_survivor_use_scope_changed"
       return
     end
     down.usePending, lease.dispatched, row.dispatched = subject, true, true
     row.workerStarted, row.workerInFlight = 1, 1
-    local ok = pcall(g.UseConsumableItem, subject, subject.OnUsedFunctionArgs, lease.actor)
+    local ok
+    if exit then ok = pcall(g.AttemptUseDoor, subject, event.Args)
+    else ok = pcall(g.UseConsumableItem, subject, subject.OnUsedFunctionArgs, lease.actor) end
     if down.usePending == subject then down.usePending = nil end
     row.workerReturned, row.workerPending, row.workerInFlight, row.workerSettled = 1, 0, 0, true
-    if not ok then move.directFailure = "stock_survivor_reward_worker_failed" end
+    if not ok then move.directFailure = "stock_survivor_use_worker_failed" end
   end)
   if not scheduled then
     row.workerPending, row.workerSettled = 0, true
-    return finish(state, request, "failed", "stock_survivor_reward_schedule_failed")
+    return finish(state, request, "failed", "stock_survivor_use_schedule_failed")
   end
 end
 
@@ -2385,7 +2455,9 @@ local function pumpSurvivorUse(state, request, ctx)
   if handler then
     request.row.sourceId, request.row.sourceName, request.row.handlerObserved = action.id, action.fields.object, handler
   end
-  if move.exitObserved then return pumpStockExit(state, request, ctx) end
+  if move.exitObserved and (not action.fields.survivorExitRetryFor or move.exitObserved.stockLeave) then
+    return pumpStockExit(state, request, ctx)
+  end
   if not sameRoom or not sameMembers(start, ctx) or ctx.world.handlingDeath or ctx.room.Leaving then
     stop()
     return finish(state, request, "rejected", "action_scope_changed")
@@ -2393,10 +2465,10 @@ local function pumpSurvivorUse(state, request, ctx)
   if handler == "UseLoot" then return pumpLootPresentation(state, request, ctx) end
   local fields = action.fields
   local retry = fields.requiredUseRetryFor
-  local direct = fields.requiredUseRoot
+  local direct = fields.requiredUseRoot or fields.survivorExitRetryFor
   if move.directFailure then return finish(state, request, "failed", move.directFailure) end
   local required = g.MapState.RoomRequiredObjects
-  if handler and not useable(g, action.id) then
+  if action.kind == "interact" and handler and not useable(g, action.id) then
     if retry then
       local amount = g.GetResourceAmount(fields.resource)
       local removed = required and required[action.id] == nil and g.IdExists({ Id = action.id }) == false
@@ -2447,7 +2519,7 @@ local function pumpSurvivorUse(state, request, ctx)
   end
   local distance = g.GetDistance({ Id = actor, DestinationId = action.id })
   request.row.distance = type(distance) == "number" and math.floor(distance) or "unknown"
-  if direct then return scheduleSurvivorRewardUse(state, request, ctx) end
+  if direct then return scheduleSurvivorStockUse(state, request, ctx) end
   if type(distance) ~= "number" or distance < 0 or move.step > 780
     or move.start and g._worldTime and g._worldTime - move.start > 19 then
     if retry then
@@ -3202,7 +3274,7 @@ function Campaign.submit(game, verb, words)
   local busy = state.pending and not continuation
   if busy or generation ~= tostring(ctx.world.generation) or not issued or not current or current.spent
     or (current.fields.method == "encounter" or current.fields.clearFallback or current.fields.mode == "directCocoon"
-      or current.fields.guardianParent or current.fields.requiredUseRetryFor) and not quote
+      or current.fields.guardianParent or current.fields.requiredUseRetryFor or current.fields.survivorExitRetryFor) and not quote
     or scope == "guardian" and (not ctx.world.scoped or not quote) then
     row.reason = busy and "request_busy" or "offer_stale_or_unavailable"
     row.dispatched, row.pressed = false, false
@@ -3229,6 +3301,10 @@ function Campaign.submit(game, verb, words)
     row.requiredUseRoot = current.fields.requiredUseRoot
     if row.requiredUseRoot then state.survivorPickupRecovery.directRequest = id
     else state.survivorPickupRecovery.retryRequest = id end
+  end
+  if current.fields.survivorExitRetryFor then
+    row.survivorExitRetryFor, row.survivorNavigation = current.fields.survivorExitRetryFor, current.fields.survivorNavigation
+    state.survivorExitRecovery.dispatchedRequest = id
   end
   local ok, success, result = pcall(execute, state, ctx, current, request)
   if not ok then
