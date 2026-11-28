@@ -31,6 +31,12 @@ ROUTES = {
     "underworld": ("F", "G", "H", "I"),
     "surface": ("N", "O", "P", "Q"),
 }
+# DeathLoopData, RoomDataF and RoomDataN bind these retail departure doors
+# to the stock eligible opening rooms chosen by ChooseStartingRoom.
+DEPARTURES = {
+    "underworld": ("420947", "F", {"F_Opening01", "F_Opening02", "F_Opening03"}),
+    "surface": ("555784", "N", {"N_Opening01"}),
+}
 BOSS_ENCOUNTERS = {
     "F": {"BossHecate01", "BossHecate02"},
     "G": {"BossScylla01", "BossScylla02"},
@@ -206,6 +212,7 @@ class Evidence:
         self.failures = []
         self.blocked_action = None
         self.auto_transfers = []
+        self.departures = []
         self.rooms = {}
         self.milestones = {}
         self.nights = defaultdict(list)
@@ -293,6 +300,14 @@ class Evidence:
                         "Stock automatic transfer lacks an explicit no-press departure receipt")
                 self.reconcile_auto_exit(intent, before, current, ack, automatic)
                 return
+            if offer.get("handler") == "UseEscapeDoor":
+                route = self.departure_route(offer, before)
+                require(route and ack.get("pressed") == "true" and (
+                    ack.get("reason") == "stock_use_observed"
+                    or (ack.get("reason") == "stock_departure_observed" and ack.get("departureObserved") == "true")
+                ), "Stock night departure lacks the scoped UseEscapeDoor receipt")
+                self.reconcile_departure(intent, before, current, ack, route)
+                return
             changed = self.exit_arrived(offer, before, current)
         elif intent["kind"] == "clear":
             old, new = number(before.world.get("hostiles")), number(current.world.get("hostiles"))
@@ -343,13 +358,15 @@ class Evidence:
         self.scoped_arrival(before, current, destination)
         return True
 
-    def scoped_arrival(self, before, current, destination):
+    def scoped_arrival(self, before, current, destination, expected_night=None):
         first_generation = before.generation + 1
         loaded = self.room_events.get(first_generation, {})
         require(current.generation == first_generation and current.map == destination and loaded.get("key") == destination,
                 f"Stock exit expected {destination} at generation {first_generation}, "
                 f"but observed {current.map} at generation {current.generation}")
-        require(loaded.get("map") == current.map and loaded.get("night") == current.world.get("night") == before.world.get("night")
+        if expected_night is None:
+            expected_night = before.world.get("night")
+        require(loaded.get("map") == current.map and loaded.get("night") == current.world.get("night") == expected_night
                 and number(loaded.get("instance")) and loaded["instance"] == current.world.get("instance"),
                 f"Stock exit to {destination} lacks a loaded record for its world, night and room instance")
         return loaded
@@ -380,12 +397,36 @@ class Evidence:
             return self.automatic_destination(self.blocked_action["offer"], self.pending[1])
         return None
 
+    @staticmethod
+    def departure_route(offer, before):
+        route = offer.get("route")
+        definition = DEPARTURES.get(route)
+        if (definition and offer.get("kind") == "exit" and offer.get("handler") == "UseEscapeDoor"
+                and offer.get("mode") == "use" and offer.get("id") == definition[0]
+                and before.map == "Hub_PreRun" and before.world.get("hub") == "true"
+                and before.phase in {"hub", "retired"} and before.actors and before.night
+                and number(before.world.get("instance"))):
+            return route
+        return None
+
+    def rejected_departure_route(self):
+        if not self.pending or not self.blocked_action:
+            return None
+        ack = self.blocked_action["ack"]
+        if ack.get("state") == "rejected" and ack.get("reason") == "action_scope_changed" and ack.get("pressed") == "true":
+            return self.departure_route(self.blocked_action["offer"], self.pending[1])
+        return None
+
+    @staticmethod
+    def newer_room_event(before, loaded):
+        source_cursor = number(before.events[-1]["campaignEvent"]) if before.events else 0
+        return number(loaded["campaignEvent"]) > source_cursor and loaded["instance"] != before.world["instance"]
+
     def reconcile_auto_exit(self, intent, before, current, ack, destination):
         if current.generation <= before.generation or self.is_unconfirmed(current):
             return
         loaded = self.scoped_arrival(before, current, destination)
-        source_cursor = number(before.events[-1]["campaignEvent"]) if before.events else 0
-        require(number(loaded["campaignEvent"]) > source_cursor and loaded["instance"] != before.world["instance"],
+        require(self.newer_room_event(before, loaded),
                 f"Stock automatic transfer to {destination} lacks a newer room instance and event")
         if ack.get("state") == "completed":
             require(ack.get("arrivedGeneration") == loaded["generation"],
@@ -394,6 +435,29 @@ class Evidence:
             return
         self.auto_transfers.append({"request": intent["request"], "token": intent["token"], "before": before.world,
                                     "after": current.world, "loaded": loaded, "ack": ack})
+        self.pending = None
+        self.blocked_action = None
+
+    def reconcile_departure(self, intent, before, current, ack, route):
+        if current.generation <= before.generation or self.is_unconfirmed(current):
+            return
+        _, biome, openings = DEPARTURES[route]
+        require(current.map in openings and current.world.get("biome") == biome
+                and current.world.get("roomDepth") == "1" and current.world.get("dream") == "false"
+                and current.world.get("hub") == "false" and current.phase in {"active", "presentation"},
+                f"Stock {route} departure did not load a non-dream opening room at depth 1: {current.map}")
+        night = str(before.night + 1)
+        loaded = self.scoped_arrival(before, current, current.map, expected_night=night)
+        require(self.newer_room_event(before, loaded) and loaded.get("dream") == "false",
+                f"Stock {route} departure lacks a fresh non-dream opening event on night {night}")
+        if ack.get("reason") == "stock_departure_observed":
+            require(ack.get("arrivedGeneration") == loaded["generation"]
+                    and ack.get("arrivedNight") == night and ack.get("destination") == current.map,
+                    f"Stock {route} departure receipt reported a different opening, generation or night")
+        if current.phase != "active" or not current.actors:
+            return
+        self.departures.append({"request": intent["request"], "token": intent["token"], "route": route,
+                                "before": before.world, "after": current.world, "loaded": loaded, "ack": ack})
         self.pending = None
         self.blocked_action = None
 
@@ -486,11 +550,15 @@ class Evidence:
         old_history = len(self.history)
         self.check_action(current, events)
         automatic = self.rejected_auto_destination()
-        if automatic:
+        departure = self.rejected_departure_route()
+        if automatic or departure:
             intent, source = self.pending
             ack = current.acks.get(intent["request"])
             if ack == self.blocked_action["ack"]:
-                self.reconcile_auto_exit(intent, source, current, ack, automatic)
+                if automatic:
+                    self.reconcile_auto_exit(intent, source, current, ack, automatic)
+                else:
+                    self.reconcile_departure(intent, source, current, ack, departure)
         self.record_boss(current, events, event)
         self.record_story(before, current, event)
         self.check_replay(current, event)
@@ -686,6 +754,7 @@ class Journal:
         self.confirmed = 0
         self.failed_actions = 0
         self.observed_transfers = 0
+        self.observed_departures = 0
         self.last_notice = None
         self.queued = set()
         if self.path.exists():
@@ -724,6 +793,11 @@ class Journal:
                     and event["transfer"] == self.evidence.auto_transfers[self.observed_transfers],
                     "Observed automatic transfer disagrees with its stock room evidence")
             self.observed_transfers += 1
+        elif kind == "observed_departure":
+            require(self.observed_departures < len(self.evidence.departures)
+                    and event["departure"] == self.evidence.departures[self.observed_departures],
+                    "Observed night departure disagrees with its stock opening evidence")
+            self.observed_departures += 1
         elif kind == "queue":
             request = event.get("request")
             if request is None and (match := re.match(r"queued env campaign ([^ ]+) ", event["message"])):
@@ -773,6 +847,8 @@ class Journal:
                           f"request {failure['request']} · {failure['ack']['state']} {failure['ack'].get('reason', '')}")
         if proof.auto_transfers:
             summary.insert(-1, f"Observed automatic transfers {len(proof.auto_transfers)}")
+        if proof.departures:
+            summary.insert(-1, f"Observed night departures {len(proof.departures)}")
         if status == "failed" and snapshot:
             available = ", ".join(f"{offer.get('kind')} {offer.get('key')}" for offer in snapshot.offers[:10])
             summary.insert(-1, "Last live offers " + (available or "none"))
@@ -783,6 +859,7 @@ class Journal:
                       confirmedActions=len(proof.history), confirmedRooms=len(proof.rooms),
                       failedActions=len(proof.failures), lastFailure=failure,
                       observedAutoTransfers=len(proof.auto_transfers),
+                      observedDepartures=len(proof.departures),
                       transcript=str(self.path), summary="\n".join(summary))
         atomic_json(physical(self.directory / "status.json"), result)
         notice = (status, state.get("map"), state.get("generation"), message)
@@ -928,10 +1005,13 @@ def drive(stage, journal, version):
                 journal.add("action_failure", action=proof.failures[journal.failed_actions])
             while journal.observed_transfers < len(proof.auto_transfers):
                 journal.add("observed_auto_transfer", transfer=proof.auto_transfers[journal.observed_transfers])
+            while journal.observed_departures < len(proof.departures):
+                journal.add("observed_departure", departure=proof.departures[journal.observed_departures])
             current = proof.last
             failure = proof.blocked_action
             auto_wait = proof.rejected_auto_destination()
-            if failure and not auto_wait:
+            departure_wait = proof.rejected_departure_route()
+            if failure and not (auto_wait or departure_wait):
                 ack = failure["ack"]
                 detail = f"{failure['kind']} {failure['key']}: {ack['state']} ({ack.get('reason', 'no reason')})"
                 if not failure["retryable"]:
@@ -966,8 +1046,12 @@ def drive(stage, journal, version):
                         f"No verified stock effect for {pending.get('kind', 'quest replay')} "
                         f"{pending.get('key', '')} request {pending.get('request', 'TCP')}; "
                         f"inspect stage status, current offers, ACKs and player receipts.")
-                message = (f"Waiting for stock automatic arrival at {auto_wait} with four rebound actors."
-                           if auto_wait else "Waiting for native action confirmation.")
+                if auto_wait:
+                    message = f"Waiting for stock automatic arrival at {auto_wait} with four rebound actors."
+                elif departure_wait:
+                    message = f"Waiting for the new stock {departure_wait} night with four rebound actors."
+                else:
+                    message = "Waiting for native action confirmation."
                 journal.publish("running", message, version)
             else:
                 recovered_at = None

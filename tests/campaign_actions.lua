@@ -273,6 +273,58 @@ assert(timeout.state == "failed" and timeout.pressed == "false" and timeout.retr
 local fresh = assert(find(publish(), "key", other.Room.Name, "exit")).campaignOffer
 assert(fresh and fresh ~= first and not submit("old-exit-token", 2, first) and presses == 1)
 
+local stair = { Name = "PreRunExit", ObjectId = 391697, AutoActivate = true,
+  OnUsedFunctionName = "DeathAreaSwitchRoom", OnUsedFunctionArgs = { Name = "Hub_PreRun" } }
+g.MapState.OfferedExitDoors = {}
+g.MapState.ActiveObstacles = {[391697] = stair}
+local departures = 0
+local inputAllowed = true
+game.InputAllowed = function() return inputAllowed end
+g.DeathAreaSwitchRoom = function(source, args)
+  assert(source == stair and args.Name == "Hub_PreRun")
+  inputAllowed = false
+  departures = departures + 1
+end
+function game:SubmitInput(_, _, input)
+  assert(input.buttons == 0)
+  if input.moveX ~= 0 and departures == 0 then g.DeathAreaSwitchRoom(stair, stair.OnUsedFunctionArgs) end
+  return true
+end
+local stairs = assert(find(publish(), "key", "Hub_PreRun", "exit"))
+assert(stairs.autoActivate == "true" and stairs.destination == "Hub_PreRun")
+assert(submit("stairs", 2, stairs.campaignOffer))
+rows = publish()
+assert(departures == 1 and find(rows, "campaignAck", "stairs").state == "accepted")
+rows = publish()
+local inTransit = find(rows, "campaignAck", "stairs")
+assert(inTransit.departureObserved == "true" and inTransit.state == "accepted")
+room = { Name = "Hub_PreRun", ActiveEncounters = {}, Kills = {} }
+load = { room = room, generation = 3, mapState = mapState, name = room.Name }
+g.SessionState.MapLoads = 3
+rows = publish()
+local stairsReceipt = find(rows, "campaignAck", "stairs")
+assert(stairsReceipt.state == "completed" and stairsReceipt.reason == "stock_auto_transition_observed")
+assert(stairsReceipt.generation == "2" and stairsReceipt.arrivedGeneration == "3"
+  and stairsReceipt.destination == "Hub_PreRun" and stairsReceipt.pressed == "false")
+
+inputAllowed = true
+room.Encounter = { Name = "H_ProximityEncounter", InProgress = true, ProximitySpawnTriggerId = 88 }
+g.MapState.ActiveObstacles = {}
+g.GetName = function(args) if args.Id == 88 then return "SpawnPortal" end end
+local portalWaiting = true
+g.HasWaitUntil = function(name) return name == "PortalWithinDistance" and portalWaiting end
+function game:SubmitInput(_, _, input)
+  assert(input.buttons == 0)
+  if input.moveX ~= 0 then portalWaiting = false end
+  return true
+end
+local portal = assert(find(publish(), "key", "SpawnPortal", "move"))
+assert(portal.required == "true" and portal.range == "300")
+assert(submit("portal", 3, portal.campaignOffer))
+publish()
+rows = publish()
+assert(find(rows, "campaignAck", "portal").reason == "stock_proximity_waiter_resolved")
+
 if arg and arg[1] then
   local function retail(file)
     local handle = assert(io.open(arg[1] .. "/" .. file .. ".lua", "r"))
@@ -302,6 +354,9 @@ if arg and arg[1] then
   has(retail("EncounterData"), 'Name = "Brawler"')
   has(retail("GiftLogic"), "if not nativelyInvulnerable then")
   has(retail("RoomLogic"), "RequiredKillEnemies[unit.ObjectId] = unit")
+  has(retail("DeathLoopData"), 'AutoActivate = true')
+  has(retail("DeathLoopLogic"), 'function DeathAreaSwitchRoom( source, args )')
+  has(retail("EncounterLogic"), 'local spawnTriggerNotify = "PortalWithinDistance"')
   print("ok installed retail action and phase dispatch anchors")
 end
 print("ok campaign offer eligibility, native Use samples, scope, menu, receipts and phased clear doubles")
