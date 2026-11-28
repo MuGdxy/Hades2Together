@@ -344,6 +344,7 @@ class Evidence:
         self.palace_returns = []
         self.history = []
         self.cocoon_observations = []
+        self.arachne_rooms = {}
         self.failures = []
         self.dispatch_expiries = {}
         self.blocked_action = None
@@ -853,6 +854,16 @@ class Evidence:
             self.confirm_action(intent, before, current, ack)
 
     def confirm_action(self, intent, before, current, ack):
+        arachne = self.arachne_rooms.get(self.stock_room_scope(before.world))
+        if arachne and intent["kind"] == "exit" and ack.get("reason") == "stock_exit_arrival_observed":
+            offer = before.offered[intent["token"]]
+            destination = self.assigned_destination(offer)
+            if (destination and offer.get("destinationMode") == "assigned"
+                    and ack.get("departureObserved") == "true" and ack.get("destination") == destination
+                    and number(ack.get("arrivedGeneration")) == current.generation
+                    and ack.get("arrivedNight") == before.world.get("night")):
+                arachne["assignedExit"] = {"id": offer["id"], "destination": destination, "generation": current.generation,
+                                           "request": intent["request"]}
         self.history.append({**intent, "before": before.world, "after": current.world, "ack": ack})
         self.pending = None
         if intent["kind"] == "clear" and before.offered[intent["token"]].get("method") != "ordinary":
@@ -865,14 +876,15 @@ class Evidence:
 
     def cocoon_source(self, snapshot, offer):
         world = snapshot.world
-        biome = (snapshot.map or "")[:1]
+        map_name = snapshot.map or ""
+        biome = map_name[:1]
         suffix = "_G" if biome == "G" else ""
         cocoon = re.fullmatch(r"ArachneCocoon(?:Medium|Large)?" + suffix, offer.get("key", ""))
         seat = offer.get("actorSeat", world.get("primarySeat"))
         roster = self.cocoon_roster(snapshot, offer)
         target_id = offer.get("id")
         rows = [fact for fact in snapshot.facts if fact["kind"] == "cocoon" and fact.get("key") == target_id]
-        return (roster and snapshot.stock_room_ready() and snapshot.map.startswith(("F_", "G_"))
+        return (roster and snapshot.stock_room_ready() and map_name.startswith(("F_", "G_"))
                 and world.get("encounter") == f"ArachneCombat{biome}" and world.get("encounterState") == "active"
                 and snapshot.phase == "active" and world.get("inputAllowed") == "true" and world.get("screen") == "none"
                 and world.get("dream") == "false" and world.get("arachneWaiting") == "true"
@@ -901,11 +913,11 @@ class Evidence:
                      and not any(tag in weapon for tag in ("Dash", "Charged", "Special"))
                      or reason == "stock_cocoon_break_observed" and not weapon),
                 "Cocoon receipt disagrees with the quoted Attack1 body, obstacle or tick change")
-        require(self.same_cocoon_room(before, current, offer),
+        require(self.same_cocoon_room(before, current),
                 "Cocoon break left the quoted world, encounter or party")
         return self.cocoon_destroyed(before, current, offer)
 
-    def same_cocoon_room(self, before, current, offer):
+    def same_cocoon_room(self, before, current):
         return (self.stock_room_scope(before.world) == self.stock_room_scope(current.world)
                 and current.world.get("encounter") == before.world.get("encounter")
                 and current.members == before.members
@@ -936,7 +948,7 @@ class Evidence:
         offer, ack = failure["offer"], failure["ack"]
         if (before.world.get("arachneRevision") == "1" and ack.get("state") == "rejected"
                 and ack.get("reason") == "stock_cocoon_target_unavailable" and ack.get("pressed") == "true"
-                and self.cocoon_source(before, offer) and self.same_cocoon_room(before, current, offer)
+                and self.cocoon_source(before, offer) and self.same_cocoon_room(before, current)
                 and self.cocoon_destroyed(before, current, offer)):
             self.observe_cocoon_break(intent, before, current, offer, ack)
 
@@ -1976,6 +1988,7 @@ class Evidence:
             receipt = current.acks.get(action["request"])
             require(not receipt or action["ack"] == receipt, "Authority changed a completed boss continuation receipt")
         self.high_night = max(self.high_night, current.night or 0)
+        self.record_arachne(current, events, event)
         old_history = len(self.history)
         self.check_continuation(current, event)
         self.check_action(current, events, event, queue)
@@ -2028,6 +2041,24 @@ class Evidence:
     @staticmethod
     def is_unconfirmed(snapshot):
         return snapshot.phase == "transition" or snapshot.map in {"none", "unknown", "unconfirmed"}
+
+    def record_arachne(self, snapshot, events, observation):
+        world = snapshot.world
+        map_name = snapshot.map or ""
+        if (snapshot.stock_room_ready() and map_name.startswith(("F_", "G_")) and world.get("dream") == "false"
+                and world.get("encounter") == f"ArachneCombat{map_name[0]}"):
+            room = self.arachne_rooms.setdefault(self.stock_room_scope(world), {
+                key: world[key] for key in ("generation", "map", "night", "instance", "encounter")
+            })
+            if world.get("encounterState") == "complete":
+                room.setdefault("completedAt", observation["seq"])
+        for row in events:
+            if (row.get("value") != "spawned" or row.get("kind") != "arachneReward"
+                    or row.get("dream") != "false" or not number(row.get("detail"))):
+                continue
+            room = self.arachne_rooms.get(self.stock_room_scope(row))
+            if room:
+                room.setdefault("reward", {"id": row["detail"], "name": row["key"], "record": observation["seq"]})
 
     def record_boss(self, snapshot, events, event):
         world = snapshot.world
@@ -2464,6 +2495,12 @@ class Journal:
             summary.insert(-1, f"Observed loot presentations {len(proof.presentations)}")
         if proof.cocoon_observations:
             summary.insert(-1, f"Observed cocoon breaks without weapon attribution {len(proof.cocoon_observations)}")
+        if proof.arachne_rooms:
+            rooms = proof.arachne_rooms.values()
+            summary.insert(-1, f"Stock Arachne rooms {len(rooms)} · rewards observed "
+                           f"{sum('reward' in row for row in rooms)} · encounters completed "
+                           f"{sum('completedAt' in row for row in rooms)} · assigned exits "
+                           f"{sum('assignedExit' in row for row in rooms)}")
         if proof.cancellations:
             summary.insert(-1, f"Optional actions cancelled before Use {len(proof.cancellations)}")
         deferred = proof.deferred_approaches(snapshot) if snapshot else []
@@ -2501,6 +2538,7 @@ class Journal:
                       authority=snapshot.identity if snapshot else None, milestones=proof.milestones,
                       confirmedActions=len(proof.history), confirmedRooms=len(proof.rooms),
                       observedCocoonBreaks=len(proof.cocoon_observations),
+                      arachneRooms=list(proof.arachne_rooms.values()),
                       confirmedContinuations=len(proof.continuations),
                       pendingContinuation=proof.continuation_pending[0] if proof.continuation_pending else None,
                       palaceReturns=len(proof.palace_returns),
