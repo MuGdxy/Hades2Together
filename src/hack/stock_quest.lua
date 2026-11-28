@@ -29,6 +29,12 @@ local function sameContext(g, pending)
     and g.SessionState and g.SessionState.MapLoads == pending.mapLoad
 end
 
+local function activeCashout(game)
+  local entry = entryFor(authoritySession(game))
+  local pending = entry and entry.pending
+  if pending and pending.coroutine == coroutine.running() then return pending, entry end
+end
+
 local function captureRoster(game, session, run)
   local members = {}
   local primarySeat = game.hostSeat
@@ -64,10 +70,8 @@ function StockQuest.onCashOut(game, g, original, screen, button, ...)
   if not hub or hub.Name ~= "Hub_Main" or type(mapLoad) ~= "number" then
     return original(screen, button, ...)
   end
-  local wallet, lifetime, gained = balances(state, run)
   local pending = {
-    state = state, run = run, hub = hub, mapLoad = mapLoad,
-    wallet = wallet, lifetime = lifetime, gained = gained,
+    state = state, run = run, hub = hub, mapLoad = mapLoad, coroutine = coroutine.running(),
     screen = screen, button = button, members = captureRoster(game, session, run),
   }
   entry = { pending = pending }
@@ -78,28 +82,64 @@ function StockQuest.onCashOut(game, g, original, screen, button, ...)
   entry.pending = nil
   -- A rejected or failed attempt with no stock mutation can be retried. If
   -- stock partially credited before failing, keep the entry to block replay.
-  if not entry.receipts and sameContext(g, pending) and state.QuestStatus[questName] == status then
-    local current, total, runGained = balances(state, run)
-    if current == wallet and total == lifetime and runGained == gained then
-      session.stockQuestCashouts[questName] = nil
-    end
+  local grant = pending.grant
+  if not entry.receipts and (not grant or not (grant.observed or grant.changed))
+    and sameContext(g, pending) and state.QuestStatus[questName] == status then
+    session.stockQuestCashouts[questName] = nil
   end
   if not results[1] then error(results[2], 0) end
   return table.unpack(results, 2, results.n)
 end
 
+-- The canonical cashout disables its button and calls AddResource directly on
+-- the same coroutine with this source, amount and options.
+function StockQuest.onAddResource(game, g, original, ...)
+  local name, count, source, args = ...
+  local pending = activeCashout(game)
+  if not pending or pending.grant or name ~= resource or count ~= amount or source ~= "Quest"
+    or type(args) ~= "table" or args.SkipVoiceLines ~= true or args.NoLifetimeEffect
+    or pending.button.OnPressedFunctionName ~= nil or not sameContext(g, pending) then
+    return original(...)
+  end
+
+  local wallet, lifetime, gained = balances(pending.state, pending.run)
+  local grant = { args = args, wallet = wallet, lifetime = lifetime, gained = gained }
+  pending.grant = grant
+  local results = table.pack(pcall(original, ...))
+  grant.args, grant.returned = nil, results[1]
+  if not grant.observed and sameContext(g, pending) then
+    local current, total, runGained = balances(pending.state, pending.run)
+    grant.changed = current ~= wallet or total ~= lifetime or runGained ~= gained
+  end
+  if not results[1] then error(results[2], 0) end
+  return table.unpack(results, 2, results.n)
+end
+
+-- Stock AddResource writes all three counters before dispatching this callback
+-- with the original args table. On the valid retail path, the early bookkeeping
+-- has no yield. The callback and later objectives can yield or touch resources.
+function StockQuest.onGiftPointsAdded(game, g, original, ...)
+  local name, count, source, args = ...
+  local pending = activeCashout(game)
+  local grant = pending and pending.grant
+  if grant and grant.args and grant.args == args and grant.observed == nil
+    and name == resource and count == amount and source == "Quest" and sameContext(g, pending) then
+    local wallet, lifetime, gained = balances(pending.state, pending.run)
+    grant.observed = wallet == grant.wallet + amount and lifetime == grant.lifetime + amount
+      and gained == grant.gained + amount
+  end
+  return original(...)
+end
+
 -- Stock CashOutQuest calls this synchronously after the resource grant and
 -- CashedOut transition. Record the result before presentation starts.
 function StockQuest.onPresentation(game, g, original, screen, button, ...)
-  local entry = entryFor(authoritySession(game))
-  local pending = entry and entry.pending
-  if pending and not entry.receipts and pending.screen == screen and pending.button == button
+  local pending, entry = activeCashout(game)
+  local grant = pending and pending.grant
+  if grant and grant.observed and grant.returned and not entry.receipts
+    and pending.screen == screen and pending.button == button
     and sameContext(g, pending) and pending.state.QuestStatus[questName] == "CashedOut" then
-    local wallet, lifetime, gained = balances(pending.state, pending.run)
-    if wallet == pending.wallet + amount and lifetime == pending.lifetime + amount
-      and gained == pending.gained + amount then
-      entry.receipts = pending.members
-    end
+    entry.receipts = pending.members
   end
   return original(screen, button, ...)
 end

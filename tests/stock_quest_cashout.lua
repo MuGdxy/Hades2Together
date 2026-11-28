@@ -66,6 +66,9 @@ local function stockCashOut(...)
 end
 
 g.CashOutQuest = function(...) return Quest.onCashOut(game, g, stockCashOut, ...) end
+local retailAddResource, retailGiftPointsAdded = g.AddResource, g.OnGiftPointsAdded
+g.AddResource = function(...) return Quest.onAddResource(game, g, retailAddResource, ...) end
+g.OnGiftPointsAdded = function(...) return Quest.onGiftPointsAdded(game, g, retailGiftPointsAdded, ...) end
 g.QuestCashedOutPresentation = function(...)
   return Quest.onPresentation(game, g, function(...)
     presentations = presentations + 1
