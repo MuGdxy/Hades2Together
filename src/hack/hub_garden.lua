@@ -220,15 +220,51 @@ function Garden.onSynchronize(game, g, original, offset, rng, ...)
   return table.unpack(result, 1, result.n)
 end
 
+local function isolated(g)
+  return type(g.GetConfigOptionValue) == "function" and g.GetConfigOptionValue({ Name = "AllowSaveLoad" }) == false
+end
+
+local function fixtureRoster(game)
+  if Session.capacity(game.session) ~= 4 then return false end
+  for seat = 1, 4 do
+    local slot = game.session.slots[seat]
+    if not slot or slot.name ~= "Player" .. string.char(64 + seat) then return false end
+  end
+  return true
+end
+
+local function harvestIncludes(state, selected, plot)
+  return plot.ReadyForHarvest and (plot == selected or state.WorldUpgrades.WorldUpgradeGardenHarvestAll)
+end
+
+local function adopt(game, g, scope, harvestPlot)
+  if Session.count(game.session) == 0 then return end
+  local captured
+  local fixture = scope.state.Hades2TogetherGardenFixture
+  for id, plot in pairs(scope.state.GardenPlots) do
+    if (not harvestPlot or harvestIncludes(scope.state, harvestPlot, plot))
+      and plot.SeedName == seedName and serial(plot) and recordFor(scope.state, plot) == nil
+      and livePlot(g, scope.state, id) == plot then
+      local prepared = fixture and fixture.plot == id and fixture.serial == plot.TimesUsed
+      if not prepared or (isolated(g) and fixtureRoster(game)) then
+        captured = captured or Wallet.capture(game, g)
+        if not captured then return end
+        remember(game, g, scope, plot, captured, weights(g), prepared and "fixture" or "adopted")
+      end
+    end
+  end
+end
+
 function Garden.onUse(game, g, original, plot, args, user, ...)
   local scope = plot and plot.ReadyForHarvest and world(game, g)
   if not scope or livePlot(g, scope.state, plot.ObjectId) ~= plot then return original(plot, args, user, ...) end
   if game.gardenOperation then return end
+  -- Native use can reach a saved ripe plot before the first authority tick.
+  adopt(game, g, scope, plot)
   local saved, targets = ledger(scope.state), {}
   local fixture = scope.state.Hades2TogetherGardenFixture
   for id, other in pairs(scope.state.GardenPlots) do
-    if other.ReadyForHarvest and other.SeedName == seedName
-      and (other == plot or scope.state.WorldUpgrades.WorldUpgradeGardenHarvestAll) then
+    if other.SeedName == seedName and harvestIncludes(scope.state, plot, other) then
       local entry = recordFor(scope.state, other)
       if entry and not entry.phase and entry.hostKey == other.OutcomeKey then
         targets[id] = { plot = other, serial = other.TimesUsed, entry = entry }
@@ -255,36 +291,6 @@ function Garden.onUse(game, g, original, plot, args, user, ...)
   end
   if not result[1] then error(result[2], 0) end
   return table.unpack(result, 2, result.n)
-end
-
-local function isolated(g)
-  return type(g.GetConfigOptionValue) == "function" and g.GetConfigOptionValue({ Name = "AllowSaveLoad" }) == false
-end
-
-local function fixtureRoster(game)
-  if Session.capacity(game.session) ~= 4 then return false end
-  for seat = 1, 4 do
-    local slot = game.session.slots[seat]
-    if not slot or slot.name ~= "Player" .. string.char(64 + seat) then return false end
-  end
-  return true
-end
-
-local function adopt(game, g, scope)
-  if Session.count(game.session) == 0 then return end
-  local captured
-  local fixture = scope.state.Hades2TogetherGardenFixture
-  for id, plot in pairs(scope.state.GardenPlots) do
-    if plot.SeedName == seedName and serial(plot) and recordFor(scope.state, plot) == nil
-      and livePlot(g, scope.state, id) == plot then
-      local prepared = fixture and fixture.plot == id and fixture.serial == plot.TimesUsed
-      if not prepared or (isolated(g) and fixtureRoster(game)) then
-        captured = captured or Wallet.capture(game, g)
-        if not captured then return end
-        remember(game, g, scope, plot, captured, weights(g), prepared and "fixture" or "adopted")
-      end
-    end
-  end
 end
 
 local function pending(request)
