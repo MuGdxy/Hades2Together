@@ -123,7 +123,7 @@ local function worldFor(game, g)
     heroDead = hero and hero.IsDead == true or false, screen = screen and screen.Name or "none",
     roomDepth = run and run.RunDepthCache or "unknown",
     usedBlockDeath = load ~= nil and room.UsedBlockDeath == true,
-    navigationRevision = navigationRevision, gardenNavigationRevision = gardenNavigationRevision, arachneRevision = 4,
+    navigationRevision = navigationRevision, gardenNavigationRevision = gardenNavigationRevision, arachneRevision = 5,
     primarySeat = game.hostSeat, primaryActor = primaryActor or "none",
     primaryDown = load ~= nil and game.CampaignPrimaryDown and game:CampaignPrimaryDown(room) == true or false }
   local focus = load and load.mapState.ActiveUseTarget
@@ -327,26 +327,44 @@ local function cocoonStriker(ctx, seat)
   end
 end
 
-local function collectCocoons(ctx, offers, facts, canStrike)
+local function arachneWaiting(ctx)
+  local encounter = ctx.encounter
+  if not encounter or not encounter.InProgress or encounter.Completed or not ctx.g.HasWaitUntil
+    or ctx.g.HasWaitUntil("ArachneRewardFound") ~= true then return false end
+  for _, active in ipairs(ctx.room.ActiveEncounters or {}) do
+    if active == encounter then return true end
+  end
+  return false
+end
+
+local function liveCocoon(ctx, object, id, biome)
+  local suffix = biome == "G" and "_G" or ""
+  return type(object) == "table" and object.ObjectId == id and not object.IsDead
+    and (object.Name == "ArachneCocoon" .. suffix or object.Name == "ArachneCocoonMedium" .. suffix
+      or object.Name == "ArachneCocoonLarge" .. suffix)
+    and object.OnHitFunctionName == "CocoonHitPresentation"
+    and type(object.HealthTicks) == "number" and object.HealthTicks > 0
+    and not stockCocoonDestroyed(ctx.room, id) and ctx.g.IdExists({ Id = id }) == true
+end
+
+local function cocoonBreakable(object)
+  return not object.IgnoreDamage and not next(object.InvulnerableFlags or {})
+    and not next(object.UntargetableFlags or {})
+end
+
+local function collectCocoons(ctx, offers, facts, canAct)
   local biome = arachneRoom(ctx)
   if not biome then return end
   local g, world, room = ctx.g, ctx.world, ctx.room
   local obstacles = g.MapState and g.MapState.ActiveObstacles
   if not obstacles then return end
-  local waiting = false
-  if world.encounterState == "active" and g.HasWaitUntil and g.HasWaitUntil("ArachneRewardFound") == true then
-    for _, encounter in ipairs(room.ActiveEncounters or {}) do
-      if encounter == ctx.encounter then
-        waiting = true
-        break
-      end
-    end
-  end
-  world.arachneWaiting = waiting == true
+  local waiting = arachneWaiting(ctx)
+  world.arachneWaiting = waiting
   local actor, seat
-  if canStrike and waiting then actor, seat = cocoonStriker(ctx) end
+  if canAct and waiting and type(g.Kill) == "function" and type(g.thread) == "function" then
+    actor, seat = cocoonStriker(ctx)
+  end
   local required, points = g.MapState.RoomRequiredObjects or {}, g.MapState.RewardPointsUsed or {}
-  local suffix = biome == "G" and "_G" or ""
   for _, id in ipairs(room.CoocoonIds) do
     local object = obstacles[id]
     if type(id) == "number" and id > 0 then
@@ -360,20 +378,13 @@ local function collectCocoons(ctx, offers, facts, canStrike)
           and obstacles[rewardId] == reward and g.IdExists({ Id = rewardId }) == true then
           fact(facts, "arachneReward", tostring(rewardId), "spawned", { name = reward.Name, cocoon = id })
         end
-      elseif object and object.ObjectId == id and not object.IsDead
-        and (object.Name == "ArachneCocoon" .. suffix or object.Name == "ArachneCocoonMedium" .. suffix
-          or object.Name == "ArachneCocoonLarge" .. suffix)
-        and object.OnHitFunctionName == "CocoonHitPresentation"
-        and type(object.HealthTicks) == "number" and object.HealthTicks > 0
-        and not stockCocoonDestroyed(room, id) and g.IdExists({ Id = id }) == true then
+      elseif liveCocoon(ctx, object, id, biome) then
         fact(facts, "cocoon", tostring(id), "live", { name = object.Name, ticks = object.HealthTicks })
-        if actor and g.GetDistance and g.GetAngleBetween and g.SetGoalAngle
-          and not object.IgnoreDamage and not next(object.InvulnerableFlags or {})
-          and not next(object.UntargetableFlags or {}) then
+        if actor and g.GetDistance and cocoonBreakable(object) then
           local actorId = actor.ObjectId
           local distance = g.GetDistance({ Id = actorId, DestinationId = id })
           if type(distance) == "number" and distance >= 0 and distance < math.huge then
-            offer(offers, "objective", object.Name, object, id, { mode = "strike", required = true,
+            offer(offers, "objective", object.Name, object, id, { mode = "directCocoon", required = true,
               purpose = "arachneCocoon", actorId = actorId, actorSeat = seat, distance = math.floor(distance),
               survivorSeat = world.primaryDown and seat or nil, survivorActor = world.primaryDown and actorId or nil,
               lineOfSight = cocoonLineOfSight(g, actorId, id) })
@@ -1295,6 +1306,7 @@ local function refresh(state, ctx)
       and old.subject == new.subject and old.fields.round == new.fields.round
       and old.fields.offset == new.fields.offset and old.fields.category == new.fields.category
       and old.fields.actorId == new.fields.actorId and old.fields.actorSeat == new.fields.actorSeat
+      and (new.fields.purpose ~= "arachneCocoon" or old.fields.mode == new.fields.mode)
       and old.fields.targetOffset == new.fields.targetOffset and old.fields.targetCategory == new.fields.targetCategory
       and old.fields.survivorSeat == new.fields.survivorSeat and old.fields.survivorActor == new.fields.survivorActor
       and old.fields.clearSettled == new.fields.clearSettled and old.fields.clearPriorWave == new.fields.clearPriorWave
@@ -1362,7 +1374,16 @@ end
 
 local function execute(state, ctx, action, request)
   local game, g, fields = ctx.game, ctx.g, action.fields
-  if fields.mode == "use" or fields.mode == "autoExit" or fields.mode == "giftOpen"
+  if fields.mode == "directCocoon" then
+    local row = request.row
+    row.pressed, row.dispatched, row.neutralized = false, false, false
+    row.workerStarted, row.workerReturned, row.workerPending, row.workerInFlight = 0, 0, 1, 0
+    row.workerSettled = false
+    row.sourceId, row.sourceName, row.actorSeat, row.actorId = action.id, action.key, fields.actorSeat, fields.actorId
+    request.directCocoon = { scope = ctx, action = action, actor = ctx.cocoonActor, map = g.MapState,
+      obstacles = g.MapState.ActiveObstacles }
+    return
+  elseif fields.mode == "use" or fields.mode == "autoExit" or fields.mode == "giftOpen"
     or fields.mode == "expose" or fields.mode == "strike" or fields.mode == "proximity"
     or fields.mode == "survivorUse" then
     local seat = fields.survivorSeat or game.hostSeat
@@ -1799,6 +1820,68 @@ local function pumpCocoon(state, request, ctx)
     accepted, reason = movement(ctx, move, x, y, tx, ty, 0, seat)
   end
   if not accepted then return finish(state, request, "failed", reason or "stock_input_refused") end
+end
+
+local function sameDirectCocoonRoom(direct, ctx)
+  return samePresentationRoom(direct.scope, ctx) and direct.scope.hero == ctx.hero
+    and direct.scope.encounter == ctx.encounter and not ctx.world.handlingDeath and not ctx.world.heroDead
+    and ctx.g.MapState == direct.map and direct.map.ActiveObstacles == direct.obstacles
+end
+
+local function dispatchDirectCocoon(request, source)
+  local direct, row, g = request.directCocoon, request.row, source.g
+  local action = direct.action
+  local object, id = action.subject, action.id
+  local current = worldFor(source.game, g)
+  local biome = sameDirectCocoonRoom(direct, current) and arachneRoom(current)
+  if not biome or not current.world.inputAllowed or current.screen or g.PlayingTextLines or not arachneWaiting(current) then
+    return "stock_direct_cocoon_scope_changed"
+  end
+  local actor = cocoonStriker(current, row.actorSeat)
+  if not actor or actor ~= direct.actor or actor.ObjectId ~= row.actorId then
+    return "stock_direct_cocoon_actor_changed"
+  end
+  local registered
+  for _, registeredId in ipairs(current.room.CoocoonIds) do
+    if registeredId == id then
+      registered = true
+      break
+    end
+  end
+  if not registered or direct.obstacles[id] ~= object or object.Name ~= row.sourceName
+    or not liveCocoon(current, object, id, biome) or not cocoonBreakable(object) then
+    return "stock_direct_cocoon_target_unavailable"
+  end
+  if submitSample(current, 0, 0, nil, row.actorSeat) ~= true then return "stock_direct_cocoon_neutral_refused" end
+  row.neutralized, row.dispatched, row.workerStarted, row.workerInFlight = true, true, 1, 1
+  -- Retail Kill owns the obstacle's contents and removal, including the
+  -- optional stock reward callback and enemy spawn. No weapon was fired.
+  g.Kill(object, { AttackerTable = actor, AttackerId = row.actorId })
+  row.workerReturned = 1
+end
+
+local function pumpDirectCocoon(state, request, ctx)
+  local direct, row = request.directCocoon, request.row
+  if not direct.scheduled then
+    direct.scheduled = true
+    ctx.g.thread(function()
+      local ok, reason = pcall(dispatchDirectCocoon, request, direct.scope)
+      direct.reason = reason
+      if not ok then direct.reason = "stock_direct_cocoon_worker_error" end
+      row.workerPending, row.workerInFlight, row.workerSettled = 0, 0, true
+    end)
+    return
+  end
+  if not row.workerSettled then return end
+  if direct.reason then
+    return finish(state, request, row.dispatched and "failed" or "rejected", direct.reason)
+  end
+  local action = direct.action
+  if sameDirectCocoonRoom(direct, ctx) and action.subject.IsDead
+    and direct.obstacles[action.id] == nil and stockCocoonDestroyed(ctx.room, action.id) then
+    return finish(state, request, "completed", "stock_cocoon_direct_broken")
+  end
+  return finish(state, request, "failed", "stock_direct_cocoon_break_unconfirmed")
 end
 
 local function pumpCombatMove(state, request, ctx)
@@ -2404,6 +2487,7 @@ local function pump(state, ctx)
   local request = state.pending
   if not request then return end
   if request.move then return pumpMove(state, request, ctx) end
+  if request.directCocoon then return pumpDirectCocoon(state, request, ctx) end
   if request.spell then return pumpSpellSelection(state, request, ctx) end
   if request.encounterClear then return pumpEncounterClear(state, request, ctx) end
   if request.kill then
@@ -2782,7 +2866,7 @@ function Campaign.submit(game, verb, words)
     and current.subject == ctx.presentation.subject
   local busy = state.pending and not continuation
   if busy or generation ~= tostring(ctx.world.generation) or not issued or not current or current.spent
-    or (current.fields.method == "encounter" or current.fields.clearFallback) and not quote
+    or (current.fields.method == "encounter" or current.fields.clearFallback or current.fields.mode == "directCocoon") and not quote
     or scope == "guardian" and (not ctx.world.scoped or not quote) then
     row.reason = busy and "request_busy" or "offer_stale_or_unavailable"
     row.dispatched, row.pressed = false, false

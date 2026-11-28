@@ -4,6 +4,14 @@ import = function(path) return require((path:gsub("%.lua$", ""):gsub("/", ".")))
 
 local Campaign = dofile("tools/stages/campaign-actions.lua")
 local Session = import("protocol/session.lua")
+local retailPath = arg and arg[1]
+local function retail(name)
+  local file = assert(io.open(retailPath .. "/" .. name .. ".lua", "r"))
+  local text = file:read("*a")
+  file:close()
+  return text
+end
+local nativeKill = retailPath and assert(retail("CombatLogic"):match("(function Kill%( victim, triggerArgs %).-[\r\n]end)"))
 local session = Session.new("serve")
 config = { stageName = "Campaign", stageMap = "F_Opening01", stagePlayerSeats = {} }
 for seat = 1, 4 do
@@ -12,7 +20,7 @@ for seat = 1, 4 do
   config.stagePlayerSeats[name] = seat
 end
 
-local function fixture(biome, withEnemy, actingSeat)
+local function fixture(biome, withEnemy, actingSeat, sham)
   actingSeat = actingSeat or 1
   local actorId = actingSeat * 100 - 99
   local suffix = biome == "G" and "_G" or ""
@@ -25,14 +33,15 @@ local function fixture(biome, withEnemy, actingSeat)
   local pylon = { ObjectId = 15, Name = "SoulPylon" }
   local encounter = { Name = "ArachneCombat" .. biome, EncounterType = "ArachneCombat", InProgress = true }
   local room = { Name = biome .. "_Combat20", Encounter = encounter, ActiveEncounters = { encounter },
-    CoocoonIds = { 11, 13 }, ObjectStates = {} }
+    CoocoonIds = { 11, 13 }, ObjectStates = {}, Kills = {} }
   local map = { ActiveObstacles = { [11] = cocoon, [12] = decoy, [13] = foreign },
-    RoomRequiredObjects = { [15] = pylon } }
+    RoomRequiredObjects = { [15] = pylon }, AggroedUnits = {}, RewardPointsUsed = {} }
   local sessionMap, generation, waiting, distance = {}, 62, true, 250
-  local load = { name = room.Name, room = room, generation = generation, mapState = sessionMap }
+  local roomLoad = { name = room.Name, room = room, generation = generation, mapState = sessionMap }
   local enemy = { ObjectId = 21, Name = "Swarmer", Encounter = encounter }
   local enemies = withEnemy and { { id = 21 } } or {}
-  local aim, samples = nil, {}
+  local samples, workers, kills, spawns = {}, {}, {}, {}
+  local neutralAllowed = true
   local g = {
     CurrentRun = { Hero = hero, CurrentRoom = room }, SessionState = { MapLoads = generation },
     SessionMapState = sessionMap, MapState = map, ActiveEnemies = withEnemy and { [21] = enemy } or {},
@@ -47,17 +56,58 @@ local function fixture(biome, withEnemy, actingSeat)
       assert(args.Id == actorId and (args.DestinationId == 11 or args.DestinationId == 31 or args.DestinationId == 32))
       return distance
     end,
-    GetAngleBetween = function(args) assert(args.Id == actorId and args.DestinationId == 11); return 45 end,
-    SetGoalAngle = function(args) assert(args.Id == actorId and args.CompleteAngle and args.Angle == 45); aim = 45 end,
     HasLineOfSight = function() return true end,
     HasWaitUntil = function(event) return event == "ArachneRewardFound" and waiting end,
-    WeaponSetLookups = { HeroPrimaryWeaponsLinked = { WeaponStaffSwing = true } },
-    HealthTickDecrementPresentation = function() end,
-    Kill = function() end, -- tests control each stock effect independently of the observer
+    thread = function(worker) workers[#workers + 1] = coroutine.create(worker) end,
   }
+  local reward = { ObjectId = 31, Name = "MetaCurrencyDrop", IgnorePurchase = true, OnUsedFunctionName = "UseConsumableItem" }
+  local env = { CurrentRun = g.CurrentRun, SessionMapState = sessionMap, MapState = map, ActiveEnemies = g.ActiveEnemies,
+    EncounterData = {}, EnemyData = { Swarmer = { Name = "Swarmer" } }, RequiredKillEnemies = {}, ipairs = ipairs, pairs = pairs,
+    ClearEffect = function() end, EffectPostClearAll = function() end, KillEnemy = function() end,
+    CheckOnKillWeaponUpgrades = function() end, CheckMoneyDrop = function() end, KillPresentation = function() end,
+    RecordObjectState = function(source, id, key, value)
+      assert(source == room and id == 11 and key == "Destroyed")
+      source.ObjectStates[id] = { [key] = value }
+    end,
+    CallFunctionName = function(name, source)
+      assert(name == "SpawnRoomReward" and source == cocoon)
+      map.ActiveObstacles[31], map.RoomRequiredObjects[31], map.RewardPointsUsed[11] = reward, reward, 31
+      waiting, encounter.Completed = false, true
+    end,
+    DeepCopyTable = function(data) return { Name = data.Name } end,
+    SpawnUnit = function(args)
+      assert(args.Name == "Swarmer" and args.DestinationId == 11)
+      spawns[#spawns + 1] = args
+      return 22
+    end,
+    SetupUnit = function(unit, run) assert(unit.ObjectId == 22 and run == g.CurrentRun) end,
+    thread = function(callback, ...) callback(...) end,
+    wait = function() coroutine.yield() end,
+    Destroy = function(args) assert(args.Id == 11) end,
+  }
+  if withEnemy then
+    cocoon.SpawnUnitOnDeath = "Swarmer"
+  else
+    cocoon.OnDeathFunctionName = "SpawnRoomReward"
+  end
+  if nativeKill then assert(load(nativeKill, "@installed CombatLogic.Kill", "t", env))() end
+  g.Kill = function(object, args)
+    assert(object == cocoon and args.AttackerTable == actor and args.AttackerId == actorId)
+    assert(args.SourceWeapon == nil and args.Killed == nil)
+    assert(#samples == 1 and samples[1].buttons == 0)
+    kills[#kills + 1] = object
+    if sham then return end
+    if env.Kill then
+      env.Kill(object, args)
+    else
+      object.IsDead, room.ObjectStates[11], map.ActiveObstacles[11] = true, { Destroyed = true }, nil
+      if withEnemy then env.SpawnUnit({ Name = "Swarmer", DestinationId = 11 }) else env.CallFunctionName("SpawnRoomReward", object) end
+      coroutine.yield()
+    end
+  end
   rom = { game = g }
   local game = {
-    session = session, hostSeat = 1, ActiveRoom = function() return room end, LoadedRoom = function() return load end,
+    session = session, hostSeat = 1, ActiveRoom = function() return room end, LoadedRoom = function() return roomLoad end,
     NightStatus = function() return { roomId = 4, generation = 9, phase = "active" } end,
     BindHero = function(_, seat) return seat == 1 and 1 end,
     InputAllowed = function() return true end, PrimaryAlive = function() return actingSeat == 1 end,
@@ -70,9 +120,9 @@ local function fixture(biome, withEnemy, actingSeat)
     location = function(_, id) return id == actorId and 0 or 250, 0 end,
     SubmitInput = function(_, tick, seat, sample)
       assert(tick == g.SessionState.MapLoads and seat == actingSeat)
-      if sample.buttons == 1 then assert(aim == 45 and sample.moveX == 0 and sample.moveY == 0); aim = nil end
+      assert(sample.buttons == 0 and sample.moveX == 0 and sample.moveY == 0)
       samples[#samples + 1] = sample
-      return true
+      return neutralAllowed
     end,
   }
   if actingSeat ~= 1 then
@@ -102,22 +152,18 @@ local function fixture(biome, withEnemy, actingSeat)
   end
   local function start()
     local target = assert(find(publish(), "purpose", "arachneCocoon"))
-    assert(submit("strike", target.campaignOffer))
-    publish()
-    assert(samples[#samples].moveX > 0 and samples[#samples].buttons == 0)
-    distance = 100
-    for _ = 1, 12 do
-      publish()
-      if samples[#samples].buttons == 1 then return end
-    end
-    error("no Attack1 sample in one pulse interval")
+    assert(target.mode == "directCocoon" and submit("break", target.campaignOffer))
+    assert(find(publish(), "campaignAck", "break").state == "accepted")
+    assert(#workers == 1 and #samples == 0 and #kills == 0)
+    return target
   end
   local function ack()
-    return assert(find(publish(), "campaignAck", "strike"))
+    return assert(find(publish(), "campaignAck", "break"))
   end
   return { g = g, hero = hero, cocoon = cocoon, decoy = decoy, room = room, map = map, encounter = encounter,
     find = find, publish = publish, submit = submit, start = start, ack = ack, samples = samples,
-    actor = actor, endWait = function() waiting = false end }
+    kills = kills, spawns = spawns, neutralRefused = function() neutralAllowed = false end,
+    runWorker = function() assert(coroutine.resume(assert(workers[1]))) end }
 end
 
 for _, case in ipairs({ { "F", false }, { "G", true } }) do
@@ -138,79 +184,69 @@ for _, case in ipairs({ { "F", false }, { "G", true } }) do
   f.map.ActiveObstacles[11] = nil
   assert(not f.submit("stale-target", target.campaignOffer) and #f.samples == 0)
   f.map.ActiveObstacles[11] = f.cocoon
-  f.start()
-
-  local trigger = { AttackerTable = f.hero, AttackerId = 1, SourceWeapon = "WeaponStaffSwing", Killed = true }
-  f.g.Kill(f.decoy, trigger)
-  f.g.Kill(f.cocoon, trigger) -- unchanged stock health ticks
-  assert(f.ack().state == "accepted")
-  f.cocoon.HealthTicks = 0
-  f.g.Kill(f.cocoon, trigger)
-  f.cocoon.IsDead, f.room.ObjectStates[11] = true, { Destroyed = true }
-  assert(f.ack().state == "accepted") -- registered body has not been removed yet
-  f.map.ActiveObstacles[11] = nil
-  f.endWait()
-  f.encounter.Completed = true
+  target = f.start()
+  f.runWorker()
+  local active = f.ack()
+  assert(active.state == "accepted" and active.workerInFlight == "1" and active.workerReturned == "0")
+  assert(active.neutralized == "true" and active.pressed == "false")
+  f.runWorker()
   local result = f.ack()
-  assert(result.state == "completed" and result.reason == "stock_cocoon_broken")
-  assert(result.pressed == "true" and result.targetId == "11" and result.targetName == target.key)
-  assert(result.actorId == "1" and result.sourceWeapon == "WeaponStaffSwing" and result.ticksAfter == "0")
-  assert(f.samples[#f.samples].buttons == 0)
+  assert(result.state == "completed" and result.reason == "stock_cocoon_direct_broken")
+  assert(result.pressed == "false" and result.sourceId == "11" and result.sourceName == target.key)
+  assert(result.actorId == "1" and not result.sourceWeapon and result.dispatched == "true")
+  assert(result.workerSettled == "true" and result.workerStarted == "1" and result.workerReturned == "1")
+  assert(result.workerPending == "0" and result.workerInFlight == "0")
+  assert(f.submit("break", target.campaignOffer) == "break")
+  assert(#f.samples == 1 and #f.kills == 1 and f.cocoon.HealthTicks == 2 and not f.decoy.IsDead)
   local current = f.publish()
   assert(not f.find(current, "purpose", "arachneCocoon"))
   assert(f.find(current, "campaignFact", "cocoon").value == "destroyed")
-  local reward = { ObjectId = 31, Name = "MetaCurrencyDrop", IgnorePurchase = true,
-    OnUsedFunctionName = "UseConsumableItem" }
-  local decoy = { ObjectId = 32, Name = reward.Name, IgnorePurchase = true,
-    OnUsedFunctionName = reward.OnUsedFunctionName }
-  f.map.ActiveObstacles[31], f.map.RoomRequiredObjects[31] = reward, reward
+  local decoy = { ObjectId = 32, Name = "MetaCurrencyDrop", IgnorePurchase = true, OnUsedFunctionName = "UseConsumableItem" }
   f.map.ActiveObstacles[32], f.map.RoomRequiredObjects[32] = decoy, decoy
-  f.map.RewardPointsUsed = { [11] = 31, [12] = 32 }
-  local observedReward = assert(f.find(f.publish(), "campaignFact", "arachneReward"))
-  assert(observedReward.key == "31" and observedReward.name == reward.Name and observedReward.cocoon == "11")
+  f.map.RewardPointsUsed[12] = 32
+  local observedReward = f.find(f.publish(), "campaignFact", "arachneReward")
+  if case[2] then
+    assert(#f.spawns == 1 and not observedReward and not f.encounter.Completed)
+  else
+    assert(observedReward and observedReward.key == "31" and observedReward.cocoon == "11" and f.encounter.Completed)
+  end
 end
 
-local wrong = fixture("F", false)
-wrong.start()
-wrong.cocoon.HealthTicks = 0
-wrong.g.Kill(wrong.cocoon, { AttackerTable = { ObjectId = 1 }, AttackerId = 1,
-  SourceWeapon = "WeaponStaffSwing", Killed = true })
-wrong.cocoon.IsDead, wrong.room.ObjectStates[11], wrong.map.ActiveObstacles[11] = true, { Destroyed = true }, nil
-assert(wrong.ack().reason == "stock_cocoon_other_attacker")
-local late = fixture("F", false)
-late.start()
-late.cocoon.HealthTicks = 0
-assert(late.ack().state == "accepted") -- the hit spent its final tick while death was still in progress
-late.cocoon.IsDead, late.room.ObjectStates[11], late.map.ActiveObstacles[11] = true, { Destroyed = true }, nil
-assert(late.ack().reason == "stock_cocoon_break_observed")
+local noop = fixture("F", false, 1, true)
+noop.start()
+noop.runWorker()
+assert(noop.ack().reason == "stock_direct_cocoon_break_unconfirmed")
+local refused = fixture("F", false)
+refused.start()
+refused.neutralRefused()
+refused.runWorker()
+assert(refused.ack().reason == "stock_direct_cocoon_neutral_refused" and #refused.kills == 0)
 local departed = fixture("F", false)
 departed.start()
 departed.g.SessionState.MapLoads = 63
-assert(departed.ack().reason == "stock_cocoon_scope_changed")
+departed.runWorker()
+assert(departed.ack().reason == "stock_direct_cocoon_scope_changed" and #departed.kills == 0)
+local replaced = fixture("F", false)
+replaced.start()
+replaced.map.ActiveObstacles[11] = { ObjectId = 11, Name = replaced.cocoon.Name }
+replaced.runWorker()
+assert(replaced.ack().reason == "stock_direct_cocoon_target_unavailable" and #replaced.kills == 0)
 
 local guest = fixture("F", false, 3)
 local guestOffer = assert(guest.find(guest.publish(), "purpose", "arachneCocoon"))
 assert(guestOffer.actorSeat == "3" and guestOffer.actorId == "201")
 assert(guestOffer.survivorSeat == "3" and guestOffer.survivorActor == "201")
-guest.start()
-guest.cocoon.HealthTicks = 0
-guest.g.HealthTickDecrementPresentation(guest.cocoon, { AttackerTable = guest.actor, AttackerId = 201,
-  SourceWeapon = "WeaponStaffSwing" })
-guest.cocoon.IsDead, guest.room.ObjectStates[11], guest.map.ActiveObstacles[11] = true, { Destroyed = true }, nil
+guestOffer = guest.start()
+guest.runWorker()
+guest.runWorker()
 local guestResult = guest.ack()
-assert(guestResult.reason == "stock_cocoon_broken" and guestResult.actorSeat == "3" and guestResult.actorId == "201")
+assert(guestResult.reason == "stock_cocoon_direct_broken" and guestResult.actorSeat == "3" and guestResult.actorId == "201")
 local samples = #guest.samples
-assert(guest.submit("strike", guestOffer.campaignOffer) == "strike")
+assert(guest.submit("break", guestOffer.campaignOffer) == "break")
 guest.publish()
 assert(#guest.samples == samples)
 
-if arg and arg[1] then
-  local function retail(name)
-    local file = assert(io.open(arg[1] .. "/" .. name .. ".lua", "r"))
-    local text = file:read("*a")
-    file:close()
-    return text
-  end
+if retailPath then
   local function ordered(source, ...)
     local offset = 1
     for _, anchor in ipairs({ ... }) do
@@ -256,4 +292,4 @@ if arg and arg[1] then
   print("ok installed Arachne room registration, hit ticks, destruction and reward anchors")
 end
 
-print("ok native Campaign cocoon tokens, Attack1 aim and exact obstacle receipts")
+print("ok native Campaign direct cocoon tokens, single stock Kill and exact obstacle receipts")
