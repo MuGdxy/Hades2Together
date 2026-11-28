@@ -950,10 +950,11 @@ g.CheckCooldownNoTrigger = function(name, seconds, unmodified)
   assert(name == "UsePickaxePoint" and seconds == 0.75 and unmodified)
   return stockCooldown
 end
-g.UsePickaxePoint = function(source)
+local function stockUsePickaxePoint(source)
   assert(source == mine)
   mineCalls, inputAllowed = mineCalls + 1, false
 end
+g.UsePickaxePoint = stockUsePickaxePoint
 function game:SubmitInput(_, seat, sample)
   assert(seat == 1)
   if sample.buttons == 16 then g.UsePickaxePoint(mine) end
@@ -963,6 +964,10 @@ rows = publish()
 local rock = assert(find(rows, "key", "PickaxePoint", "interact"))
 assert(rock.resource == mine.ResourceName and rock.nodeHealth == "3")
 assert(find(rows, "key", mine.ResourceName, "resource").value == "0")
+local miningWrapper = g.UsePickaxePoint
+Campaign = dofile("tools/stages/campaign-actions.lua")
+publish()
+assert(g.UsePickaxePoint == miningWrapper)
 assert(submit("mine-swing", 6, rock.campaignOffer))
 publish()
 publish()
@@ -979,6 +984,49 @@ stockCooldown = true
 local nextSwing = assert(find(publish(), "key", "PickaxePoint", "interact"))
 assert(nextSwing.nodeHealth == "2" and nextSwing.campaignOffer ~= rock.campaignOffer)
 assert(not submit("mine-replay", 6, rock.campaignOffer) and mineCalls == 1)
+
+-- Simulate adoption in the already-running world, with a retained legacy
+-- wrapper and an exact native first swing whose old receipt timed out.
+local legacyState, obsoleteObservations = game.campaignActions, 0
+local legacySwing = { request = "legacy-swing", generation = "6", token = "old-node", state = "failed",
+  reason = "stock_pickaxe_result_unconfirmed", pressed = true, retryable = false, kind = "interact", key = mine.Name }
+legacyState.acks[#legacyState.acks + 1] = legacySwing
+legacyState.requests[legacySwing.request], legacyState.miningFenced[mine] = legacySwing, true
+g.UsePickaxePoint = function(source)
+  if legacyState.pending then obsoleteObservations = obsoleteObservations + 1 end
+  return stockUsePickaxePoint(source)
+end
+legacyState.useHooks, game.campaignNativeObservers = { UsePickaxePoint = g.UsePickaxePoint }, nil
+mine.MaxHealth, inputAllowed = 3, false
+room.UseRecord, room.ObjectStates = { [mine.Name] = 1 }, {[mine.ObjectId] = { Health = 3 }}
+rows = publish()
+assert(game.campaignActions ~= legacyState)
+local beforeRead = assert(find(rows, "key", tostring(mine.ObjectId), "nodeHealth"))
+assert(beforeRead.value == "2" and beforeRead.recordedHealth == "3" and beforeRead.swingSettled == "false")
+assert(beforeRead.resource == mine.ResourceName and beforeRead.generation == "6" and beforeRead.map == room.Name)
+inputAllowed = true
+rows = publish()
+for _, row in ipairs(rows) do assert(not row.campaignOffer or row.key ~= mine.Name) end
+room.ObjectStates[mine.ObjectId].Health = 2
+rows = publish()
+local afterRead = assert(find(rows, "key", tostring(mine.ObjectId), "nodeHealth"))
+assert(afterRead.value == "2" and afterRead.recordedHealth == "2" and afterRead.swingSettled == "true")
+assert(find(rows, "campaignAck", "legacy-swing").state == "failed" and not submit("legacy-swing", 6, "old-node"))
+local reopened = assert(find(rows, "key", mine.Name, "interact"))
+assert(reopened.campaignOffer ~= nextSwing.campaignOffer and reopened.nodeHealth == "2" and mineCalls == 1)
+miningWrapper = g.UsePickaxePoint
+Campaign = dofile("tools/stages/campaign-actions.lua")
+publish()
+assert(g.UsePickaxePoint == miningWrapper)
+assert(submit("next-real-swing", 6, reopened.campaignOffer))
+publish()
+publish()
+assert(mineCalls == 2 and obsoleteObservations == 0)
+mine.Health, ore, inputAllowed = 1, 2, true
+room.ObjectStates[mine.ObjectId].Health = 1
+rows = publish()
+assert(find(rows, "campaignAck", "next-real-swing").reason == "stock_pickaxe_observed")
+assert(find(rows, "campaignAck", "legacy-swing").reason == "stock_pickaxe_result_unconfirmed")
 
 if arg and arg[1] then
   local function retail(file)
@@ -1034,6 +1082,8 @@ if arg and arg[1] then
   has(retail("InteractLogic"), "MapState.RoomRequiredObjects[used.ObjectId] = nil")
   has(retail("InteractLogic"), "MapState.RoomRequiredObjects[consumableItem.ObjectId] = nil")
   has(retail("HarvestLogic"), "AddResource( source.ResourceName, resourceCount * resourceTimes, source.Name )")
+  has(retail("HarvestLogic"), 'RemoveInputBlock({ Name = "UsePickaxePoint" })')
+  has(retail("RoomLogic"), "room.ObjectStates[id][property] = value")
   has(retail("HarvestData"), 'ResourceName = "OreFSilver"')
   has(retail("RoomLogic"), "function AttemptUseDoor( door, args )")
   has(retail("RoomLogic"), "AttachLua({ Id = lootId, Table = loot })")

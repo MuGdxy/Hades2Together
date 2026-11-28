@@ -27,6 +27,14 @@ local function stateFor(game)
     state = { session = game.session, serial = 0, offers = {}, byToken = {}, requests = {}, acks = {},
       events = {}, eventSerial = 0, observed = {} }
     game.campaignActions = state
+  elseif state.dialogueHook or state.exitHooks or state.useHooks then
+    -- Retained legacy wrappers close over this whole table. Detach their
+    -- action lease once, keeping the same live requests and receipts.
+    local adopted = {}
+    for key, value in pairs(state) do adopted[key] = value end
+    state.pending = nil
+    adopted.dialogueHook, adopted.exitHooks, adopted.useHooks = nil, nil, nil
+    state, game.campaignActions = adopted, adopted
   end
   return state
 end
@@ -383,18 +391,6 @@ local function browseTarget(screen, button, direction, fields)
   return true
 end
 
-local function installDialogue(state, g)
-  local original = g.DisplayTextLine
-  if not original or state.dialogueHook then return end
-  local function display(screen, source, current, ...)
-    state.dialogueSerial = (state.dialogueSerial or 0) + 1
-    state.dialogue = { screen = screen, line = current, serial = state.dialogueSerial }
-    return original(screen, source, current, ...)
-  end
-  g.DisplayTextLine = display
-  state.dialogueHook = display
-end
-
 local function observingObject(state, g, source)
   local request = state.pending
   local move = request and request.move
@@ -404,64 +400,66 @@ local function observingObject(state, g, source)
     and g.SessionState.MapLoads == move.scope.world.generation then return move end
 end
 
-local function installExits(state, g)
-  local hooks = state.exitHooks or {}
-  for _, name in ipairs({ "DeathAreaSwitchRoom", "UseEscapeDoor", "UseDreamRunDoor", "AttemptUseDoor" }) do
-    local original = g[name]
-    if original and not hooks[name] then
-      hooks[name] = function(source, args, ...)
-        local move = observingObject(state, g, source)
-        local fields = move and move.action.fields
-        local auto = fields and fields.mode == "autoExit" and source.AutoActivate == true
-        if fields and move.action.kind == "exit" and fields.handler == name
-          and (move.pressed or move.pressSubmitting or auto or move.lease and move.lease.dispatched)
-          and (name ~= "DeathAreaSwitchRoom" or args and args.Name == fields.destination)
-          and (not fields.startingBiome or args and (args.StartingBiome or "F") == fields.startingBiome)
-          and (name ~= "AttemptUseDoor" or source.ReadyToUse and not source.InUse
-            and not source.EncounterCost and g.CheckRoomExitsReady(move.scope.room)
-            and g.CheckSpecialDoorRequirement(source) == nil) then
-          move.exitObserved = { handler = name, auto = auto, route = fields.route,
-            biome = fields.startingBiome, destination = fields.destination }
-        end
-        return original(source, args, ...)
-      end
-      g[name] = hooks[name]
+local exitObservers = { DeathAreaSwitchRoom = true, UseEscapeDoor = true, UseDreamRunDoor = true, AttemptUseDoor = true }
+
+local function observeNativeUse(state, g, name, source, args, current)
+  if name == "DisplayTextLine" then
+    state.dialogueSerial = (state.dialogueSerial or 0) + 1
+    state.dialogue = { screen = source, line = current, serial = state.dialogueSerial }
+    return
+  end
+  if name == "LeaveRoom" then
+    local run, door = source, args
+    local move = observingObject(state, g, door)
+    if move and not move.lease and move.exitObserved and run == move.scope.run and door.Room then
+      move.exitObserved.destination = door.Room.Name
+    end
+    return
+  end
+  local move = observingObject(state, g, source)
+  if not move or move.action.fields.handler ~= name then return end
+  local fields = move.action.fields
+  local auto = fields.mode == "autoExit" and source.AutoActivate == true
+  if not (move.pressed or move.pressSubmitting or auto or move.lease and move.lease.dispatched) then return end
+  if exitObservers[name] then
+    if move.action.kind == "exit" and (name ~= "DeathAreaSwitchRoom" or args and args.Name == fields.destination)
+      and (not fields.startingBiome or args and (args.StartingBiome or "F") == fields.startingBiome)
+      and (name ~= "AttemptUseDoor" or source.ReadyToUse and not source.InUse
+        and not source.EncounterCost and g.CheckRoomExitsReady(move.scope.room)
+        and g.CheckSpecialDoorRequirement(source) == nil) then
+      move.exitObserved = { handler = name, auto = auto, route = fields.route,
+        biome = fields.startingBiome, destination = fields.destination }
+    end
+  else
+    move.interactionObserved = name
+    if name == "UsePickaxePoint" and not move.mining then
+      move.mining = { health = source.Health, amount = g.GetResourceAmount(source.ResourceName) }
     end
   end
-  if g.LeaveRoom and not hooks.LeaveRoom then
-    local original = g.LeaveRoom
-    hooks.LeaveRoom = function(run, door, ...)
-      local move = observingObject(state, g, door)
-      if move and not move.lease and move.exitObserved and run == move.scope.run and door.Room then
-        move.exitObserved.destination = door.Room.Name
-      end
-      return original(run, door, ...)
-    end
-    g.LeaveRoom = hooks.LeaveRoom
-  end
-  state.exitHooks = next(hooks) and hooks or nil
 end
 
-local function installObjectUses(state, g)
-  local hooks = state.useHooks or {}
-  for name, kind in pairs(objectKinds) do
-    local original = g[name]
-    if kind ~= "exit" and original and not hooks[name] then
-      hooks[name] = function(source, ...)
-        local move = observingObject(state, g, source)
-        if move and move.action.fields.handler == name
-          and (move.pressed or move.pressSubmitting or move.lease and move.lease.dispatched) then
-          move.interactionObserved = name
-          if name == "UsePickaxePoint" and not move.mining then
-            move.mining = { health = source.Health, amount = g.GetResourceAmount(source.ResourceName) }
-          end
-        end
-        return original(source, ...)
-      end
-      g[name] = hooks[name]
-    end
+local function installObservers(state, g, game)
+  local hooks = game.campaignNativeObservers
+  if not hooks then
+    hooks = { wrappers = {} }
+    game.campaignNativeObservers = hooks
   end
-  state.useHooks = hooks
+  hooks.state, hooks.observe = state, observeNativeUse
+  local function bind(name)
+    local original = g[name]
+    if type(original) ~= "function" or hooks.wrappers[name] then return end
+    local wrapper = function(...)
+      pcall(hooks.observe, hooks.state, g, name, ...)
+      return original(...)
+    end
+    hooks.wrappers[name], g[name] = wrapper, wrapper
+  end
+  bind("DisplayTextLine")
+  bind("LeaveRoom")
+  for name in pairs(exitObservers) do bind(name) end
+  for name, kind in pairs(objectKinds) do
+    if kind ~= "exit" then bind(name) end
+  end
 end
 
 local function screenOffer(out, facts, ctx)
@@ -728,6 +726,53 @@ local function clearStamp(targets)
   return table.concat(keys, ",")
 end
 
+local function legacyMiningPress(state, ctx, node)
+  local from = ctx.room.UseRecord and ctx.room.UseRecord[node.Name] == 1 and node.MaxHealth
+  if type(from) ~= "number" or node.Health >= from then return end
+  local found
+  for _, row in ipairs(state.acks) do
+    if row.generation == tostring(ctx.world.generation) and row.kind == "interact" and row.key == node.Name
+      and row.state == "failed" and row.reason == "stock_pickaxe_result_unconfirmed" and row.pressed == true then
+      if found then return end
+      found = row
+    end
+  end
+  if not found then return end
+  for other, fence in pairs(state.miningFenced) do
+    if other ~= node and fence == true then return end
+  end
+  return from
+end
+
+local function miningReadback(state, ctx, facts)
+  local g, world = ctx.g, ctx.world
+  if not ctx.load or not g.MapState then return end
+  local pending = state.pending and state.pending.move
+  for id, node in pairs(g.MapState.ActiveObstacles or {}) do
+    if type(id) == "number" and type(node) == "table" and node.ObjectId == id and node.OnUsedFunctionName == "UsePickaxePoint"
+      and type(node.ResourceName) == "string" and type(node.Health) == "number" and g.IdExists({ Id = id }) == true then
+      local record = ctx.room.ObjectStates and ctx.room.ObjectStates[id]
+      local recorded = record and record.Health
+      local settled = world.inputAllowed and not ctx.screen and not g.PlayingTextLines
+        and not (pending and pending.action.subject == node) or false
+      local fence = state.miningFenced and state.miningFenced[node]
+      if settled and fence and recorded == node.Health then
+        local balance = g.GetResourceAmount(node.ResourceName)
+        local legacyFrom = fence == true and legacyMiningPress(state, ctx, node)
+        local progressed = type(fence) == "table" and fence.resource == node.ResourceName
+          and type(fence.health) == "number" and node.Health < fence.health
+          and type(fence.amount) == "number" and type(balance) == "number" and balance > fence.amount
+        if progressed or legacyFrom and type(balance) == "number" and balance >= legacyFrom - node.Health then
+          state.miningFenced[node] = nil
+        end
+      end
+      fact(facts, "nodeHealth", tostring(id), node.Health, { id = id, resource = node.ResourceName,
+        generation = world.generation, map = world.map, night = world.night, instance = world.instance,
+        recordedHealth = recorded, swingSettled = settled })
+    end
+  end
+end
+
 local function refresh(state, ctx)
   local offers, facts = collect(ctx)
   local upgraded = state.navigationRevision ~= navigationRevision
@@ -736,6 +781,7 @@ local function refresh(state, ctx)
   if ctx.load and state.approachLoad ~= ctx.load then
     state.approachLoad, state.approachExhausted, state.miningFenced = ctx.load, {}, {}
   end
+  miningReadback(state, ctx, facts)
   for key in pairs(state.approachExhausted or {}) do offers[key] = nil end
   for key, action in pairs(offers) do
     if action.fields.handler == "UsePickaxePoint" and state.miningFenced and state.miningFenced[action.subject] then
@@ -1387,13 +1433,17 @@ local function pumpMove(state, request, ctx)
       return
     end
     move.pressSubmitting = move.neutral
+    local mining
+    if move.neutral and action.fields.handler == "UsePickaxePoint" then
+      mining = { health = object.Health, resource = object.ResourceName, amount = g.GetResourceAmount(object.ResourceName) }
+    end
     accepted, reason = submitSample(ctx, 0, 0, move.neutral and Actions.bit("Use"))
     move.pressSubmitting = nil
     if move.neutral and accepted then
       move.pressed = move.step
-      if action.fields.handler == "UsePickaxePoint" then
+      if mining then
         state.miningFenced = state.miningFenced or {}
-        state.miningFenced[object] = true
+        state.miningFenced[object] = mining
       end
     end
     move.neutral = accepted == true
@@ -1642,9 +1692,7 @@ function Campaign.write(report, game)
       end
     end
   end
-  installDialogue(state, g)
-  installExits(state, g)
-  installObjectUses(state, g)
+  installObservers(state, g, game)
   local ctx = worldFor(game, g)
   local facts = refresh(state, ctx)
   restoreWeaponShop(state, ctx, facts)
@@ -1677,6 +1725,7 @@ function Campaign.submit(game, verb, words)
   if #words ~= 5 or words[1] ~= "env" or words[2] ~= verb or not validToken(id)
     or not validToken(generation) or not validToken(token) then return nil, "invalid campaign arguments" end
   local state = stateFor(game)
+  installObservers(state, g, game)
   local old = state.requests[id]
   if old then
     if old.generation ~= generation or old.token ~= token then return nil, "campaign request id already used" end
