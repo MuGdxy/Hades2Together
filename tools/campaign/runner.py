@@ -205,6 +205,7 @@ class Evidence:
         self.history = []
         self.failures = []
         self.blocked_action = None
+        self.auto_transfers = []
         self.rooms = {}
         self.milestones = {}
         self.nights = defaultdict(list)
@@ -284,7 +285,15 @@ class Evidence:
         if state != "completed":
             return
         if intent["kind"] == "exit":
-            changed = self.exit_arrived(before.offered[intent["token"]], before, current)
+            offer = before.offered[intent["token"]]
+            if offer.get("autoActivate") == "true":
+                automatic = self.automatic_destination(offer, before)
+                require(automatic and ack.get("reason") == "stock_auto_transition_observed" and ack.get("pressed") == "false"
+                        and ack.get("departureObserved") == "true",
+                        "Stock automatic transfer lacks an explicit no-press departure receipt")
+                self.reconcile_auto_exit(intent, before, current, ack, automatic)
+                return
+            changed = self.exit_arrived(offer, before, current)
         elif intent["kind"] == "clear":
             old, new = number(before.world.get("hostiles")), number(current.world.get("hostiles"))
             same_room = current.generation == before.generation
@@ -331,6 +340,10 @@ class Evidence:
         destination = self.assigned_destination(offer)
         if destination is None:
             return True
+        self.scoped_arrival(before, current, destination)
+        return True
+
+    def scoped_arrival(self, before, current, destination):
         first_generation = before.generation + 1
         loaded = self.room_events.get(first_generation, {})
         require(current.generation == first_generation and current.map == destination and loaded.get("key") == destination,
@@ -339,7 +352,50 @@ class Evidence:
         require(loaded.get("map") == current.map and loaded.get("night") == current.world.get("night") == before.world.get("night")
                 and number(loaded.get("instance")) and loaded["instance"] == current.world.get("instance"),
                 f"Stock exit to {destination} lacks a loaded record for its world, night and room instance")
-        return True
+        return loaded
+
+    @staticmethod
+    def automatic_destination(offer, before):
+        if (offer.get("kind") != "exit" or offer.get("handler") != "DeathAreaSwitchRoom"
+                or not before.actors or before.world.get("hub") != "true"
+                or not number(before.world.get("instance")) or not number(offer.get("id"))):
+            return None
+        if offer.get("autoActivate") == "true":
+            destination = offer.get("destination")
+            if offer.get("destinationMode") == "assigned" and destination == offer.get("key"):
+                return destination
+        # This retail object has AutoActivate=true in DeathLoopData even in
+        # the older adapter which published it as mode=use.
+        if ("autoActivate" not in offer and offer.get("mode") == "use" and before.map == "Hub_Main"
+                and offer.get("id") == "391697" and offer.get("object") == "PreRunExit"
+                and offer.get("key") == "Hub_PreRun"):
+            return "Hub_PreRun"
+        return None
+
+    def rejected_auto_destination(self):
+        if not self.pending or not self.blocked_action:
+            return None
+        ack = self.blocked_action["ack"]
+        if ack.get("state") == "rejected" and ack.get("reason") == "action_scope_changed" and ack.get("pressed") == "false":
+            return self.automatic_destination(self.blocked_action["offer"], self.pending[1])
+        return None
+
+    def reconcile_auto_exit(self, intent, before, current, ack, destination):
+        if current.generation <= before.generation or self.is_unconfirmed(current):
+            return
+        loaded = self.scoped_arrival(before, current, destination)
+        source_cursor = number(before.events[-1]["campaignEvent"]) if before.events else 0
+        require(number(loaded["campaignEvent"]) > source_cursor and loaded["instance"] != before.world["instance"],
+                f"Stock automatic transfer to {destination} lacks a newer room instance and event")
+        if ack.get("state") == "completed":
+            require(ack.get("arrivedGeneration") == loaded["generation"],
+                    f"Stock automatic transfer to {destination} reported a different arrival generation")
+        if not current.actors:
+            return
+        self.auto_transfers.append({"request": intent["request"], "token": intent["token"], "before": before.world,
+                                    "after": current.world, "loaded": loaded, "ack": ack})
+        self.pending = None
+        self.blocked_action = None
 
     @staticmethod
     def exit_scope(snapshot):
@@ -363,7 +419,7 @@ class Evidence:
         cursor = 0
         for row in snapshot.events:
             seq = number(row.get("campaignEvent"))
-            require(seq and seq > cursor, "Stock event sequence was reordered or repeated")
+            require(seq and (cursor == 0 or seq == cursor + 1), "Stock event sequence was reordered, repeated or skipped")
             cursor = seq
             if seq > self.event_cursor:
                 result.append(row)
@@ -377,7 +433,7 @@ class Evidence:
             if row.get("kind") == "room" and row.get("value") == "loaded":
                 generation = number(row.get("generation"))
                 prior = self.room_events.setdefault(generation, row)
-                require(prior.get("key") and prior.get("key") == row.get("key"), "Two stock rooms reported for one generation")
+                require(prior == row, "Two loaded-room events reported for one generation")
         return result
 
     def observe(self, current, event):
@@ -429,6 +485,12 @@ class Evidence:
         self.high_night = max(self.high_night, current.night or 0)
         old_history = len(self.history)
         self.check_action(current, events)
+        automatic = self.rejected_auto_destination()
+        if automatic:
+            intent, source = self.pending
+            ack = current.acks.get(intent["request"])
+            if ack == self.blocked_action["ack"]:
+                self.reconcile_auto_exit(intent, source, current, ack, automatic)
         self.record_boss(current, events, event)
         self.record_story(before, current, event)
         self.check_replay(current, event)
@@ -623,6 +685,7 @@ class Journal:
         self.terminal = None
         self.confirmed = 0
         self.failed_actions = 0
+        self.observed_transfers = 0
         self.last_notice = None
         self.queued = set()
         if self.path.exists():
@@ -656,6 +719,11 @@ class Journal:
                     and event["action"] == self.evidence.failures[self.failed_actions],
                     "Failed action record disagrees with its native receipt")
             self.failed_actions += 1
+        elif kind == "observed_auto_transfer":
+            require(self.observed_transfers < len(self.evidence.auto_transfers)
+                    and event["transfer"] == self.evidence.auto_transfers[self.observed_transfers],
+                    "Observed automatic transfer disagrees with its stock room evidence")
+            self.observed_transfers += 1
         elif kind == "queue":
             request = event.get("request")
             if request is None and (match := re.match(r"queued env campaign ([^ ]+) ", event["message"])):
@@ -703,6 +771,8 @@ class Journal:
         if failure:
             summary.insert(-1, f"Failed actions {len(proof.failures)} · last {failure['kind']} {failure['key']} "
                           f"request {failure['request']} · {failure['ack']['state']} {failure['ack'].get('reason', '')}")
+        if proof.auto_transfers:
+            summary.insert(-1, f"Observed automatic transfers {len(proof.auto_transfers)}")
         if status == "failed" and snapshot:
             available = ", ".join(f"{offer.get('kind')} {offer.get('key')}" for offer in snapshot.offers[:10])
             summary.insert(-1, "Last live offers " + (available or "none"))
@@ -712,6 +782,7 @@ class Journal:
                       authority=snapshot.identity if snapshot else None, milestones=proof.milestones,
                       confirmedActions=len(proof.history), confirmedRooms=len(proof.rooms),
                       failedActions=len(proof.failures), lastFailure=failure,
+                      observedAutoTransfers=len(proof.auto_transfers),
                       transcript=str(self.path), summary="\n".join(summary))
         atomic_json(physical(self.directory / "status.json"), result)
         notice = (status, state.get("map"), state.get("generation"), message)
@@ -855,9 +926,12 @@ def drive(stage, journal, version):
                 journal.add("confirmation", action=proof.history[journal.confirmed])
             while journal.failed_actions < len(proof.failures):
                 journal.add("action_failure", action=proof.failures[journal.failed_actions])
+            while journal.observed_transfers < len(proof.auto_transfers):
+                journal.add("observed_auto_transfer", transfer=proof.auto_transfers[journal.observed_transfers])
             current = proof.last
             failure = proof.blocked_action
-            if failure:
+            auto_wait = proof.rejected_auto_destination()
+            if failure and not auto_wait:
                 ack = failure["ack"]
                 detail = f"{failure['kind']} {failure['key']}: {ack['state']} ({ack.get('reason', 'no reason')})"
                 if not failure["retryable"]:
@@ -882,7 +956,7 @@ def drive(stage, journal, version):
                 return result, message
             if proof.pending or proof.replay:
                 pending = proof.pending[0] if proof.pending else proof.replay
-                if proof.pending and pending is restart_intent:
+                if proof.pending and pending is restart_intent and not failure:
                     recovered_at = recover_pending(stage, journal, payload, current, pending)
                     restart_intent = None
                 limit = PHASE_LIMIT.get(current.phase, 65)
@@ -892,7 +966,9 @@ def drive(stage, journal, version):
                         f"No verified stock effect for {pending.get('kind', 'quest replay')} "
                         f"{pending.get('key', '')} request {pending.get('request', 'TCP')}; "
                         f"inspect stage status, current offers, ACKs and player receipts.")
-                journal.publish("running", "Waiting for native action confirmation.", version)
+                message = (f"Waiting for stock automatic arrival at {auto_wait} with four rebound actors."
+                           if auto_wait else "Waiting for native action confirmation.")
+                journal.publish("running", message, version)
             else:
                 recovered_at = None
                 complete_narrative = target == "epilogue" and "fates_turn_in" in proof.milestones
