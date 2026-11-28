@@ -222,6 +222,55 @@ class CampaignEncounterClearTest(unittest.TestCase):
                 self.assertFalse(proof.clear_wave_retirements)
 
 
+class CampaignMaxHealthTest(unittest.TestCase):
+    def stock_heart(self, name, *, required=True, max_hp=30, money=300, offer=None):
+        room = report(complete=True, required=int(required), map_name="F_PreBoss01")
+        lines = room.raw.replace("hero id=101 seat=1 alive=true hp=30/30",
+                                 f"hero id=101 seat=1 alive=true hp=30/{max_hp}").splitlines()
+        lines.append(f"campaignFact=resource key=Money value={money}")
+        if offer is not None:
+            lines.append(f"campaignOffer=heart kind=interact key={name} object={name} mode=use id=2000031 "
+                         f"handler=UseConsumableItem required={str(required).lower()} {offer}")
+        return Snapshot(dict(snapshot="\n".join(lines), players=room.players))
+
+    def begin(self, name, **fields):
+        proof = Evidence("fixture")
+        proof.last = self.stock_heart(name, **fields)
+        intent = dict(request="rheart", token="heart", generation="68", kind="interact", key=name,
+                      id="2000031", handler="UseConsumableItem", at=1)
+        proof.begin_action(intent)
+        return proof, intent
+
+    def test_typed_stock_heart_variants_accept_exact_removal_and_zero_cost_forms(self):
+        for name, cost, increased in (("MaxHealthDropSmall", "", 35),
+                                      ("MaxHealthDropSmall", "cost=", 35),
+                                      ("MaxHealthDropBig", "cost=MetaCurrency/0+Money/0", 80)):
+            with self.subTest(name=name, cost=cost):
+                proof, intent = self.begin(name, offer=f"purpose=maxHealthPickup {cost}")
+                current = self.stock_heart(name, required=False, max_hp=increased)
+                current.acks["rheart"] = dict(request="rheart", token="heart", generation="68", kind="interact",
+                                               key=name, state="completed", reason="stock_max_health_pickup_observed",
+                                               pressed="true", sourceId=intent["id"], sourceName=name,
+                                               handlerObserved="UseConsumableItem", healthActor="101",
+                                               maxHpBefore="30", maxHpAfter=str(increased), moneyBefore="300",
+                                               moneyAfter="300", itemRemoved="true", requiredCleared="true")
+                proof.check_action(current, current.events, {"at": 2})
+                self.assertIsNone(proof.pending)
+                self.assertEqual(proof.history[-1]["ack"]["maxHpAfter"], str(increased))
+
+    def test_paid_big_heart_uses_the_existing_normal_receipt(self):
+        name = "MaxHealthDropBig"
+        proof, intent = self.begin(name, offer="cost=Money/250", required=False)
+        self.assertFalse(proof.max_health_offer({**proof.last.offered["heart"], "required": "true"}))
+        current = self.stock_heart(name, required=False, max_hp=80, money=50)
+        current.acks["rheart"] = dict(request="rheart", token="heart", generation="68", kind="interact",
+                                       key=name, state="completed", reason="stock_use_observed", pressed="true",
+                                       sourceId=intent["id"], sourceName=name, handlerObserved="UseConsumableItem")
+        proof.check_action(current, current.events, {"at": 2})
+        self.assertIsNone(proof.pending)
+        self.assertEqual(proof.history[-1]["ack"]["reason"], "stock_use_observed")
+
+
 class CampaignSurvivorExitTest(unittest.TestCase):
     old_intent = dict(request="old-exit", token="c1806", generation="68", kind="exit", key="F_Combat13",
                       id="560576", handler="AttemptUseDoor", survivorSeat="2", survivorActor="102")
