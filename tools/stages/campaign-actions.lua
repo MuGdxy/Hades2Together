@@ -2,6 +2,7 @@
 local Session = import("protocol/session.lua")
 local Actions = import("protocol/actions.lua")
 local Campaign = {}
+local navigationRevision = 1
 
 local function safe(value)
   return (tostring(value == nil and "unknown" or value):gsub("[^%w_.+/-]", "_"))
@@ -41,6 +42,24 @@ local function pickupWaiter(g, screen, pickup)
   end
 end
 
+local function weaponPurchaseButton(g, screen, button)
+  return screen.Name == "WeaponShop" and button.Screen == screen and button.Index
+    and screen.Components["PurchaseButton" .. button.Index] == button
+    and button.OnPressedFunctionName == "HandleWeaponShopPurchase"
+    and button.OnMouseOverFunctionName == "MouseOverWeaponShopItem" and not button.Purchased
+    and button.Data and type(button.Data.Cost) == "table"
+    and g.IdExists({ Id = button.Id }) == true and g.IsUseable({ Id = button.Id }) == true
+end
+
+local function weaponCostsReady(g, screen, button)
+  if screen.SelectedItem ~= button then return false end
+  for name in pairs(button.Data.Cost) do
+    local icon = screen.Components["ResourceIconBacking" .. name]
+    if not icon or not g.IdExists({ Id = icon.Id }) then return false end
+  end
+  return true
+end
+
 local function worldFor(game, g)
   local run = g.CurrentRun
   local room = game:ActiveRoom(g)
@@ -73,6 +92,7 @@ local function worldFor(game, g)
     heroDead = hero and hero.IsDead == true or false, screen = screen and screen.Name or "none",
     roomDepth = run and run.RunDepthCache or "unknown",
     usedBlockDeath = load ~= nil and room.UsedBlockDeath == true,
+    navigationRevision = navigationRevision,
     primarySeat = game.hostSeat, primaryActor = primaryActor or "none",
     primaryDown = load ~= nil and game.CampaignPrimaryDown and game:CampaignPrimaryDown(room) == true or false }
   local focus = load and load.mapState.ActiveUseTarget
@@ -186,6 +206,8 @@ local shovelSeeds = { F = "PlantFNightshadeSeed", G = "PlantGCattailSeed",
   H = "PlantHWheatSeed", I = "PlantIPoppySeed", N = "PlantNGarlicSeed",
   O = "PlantOMandrakeSeed", P = "PlantPOliveSeed", Q = "PlantQSnakereedSeed",
   Chaos = "PlantChaosThalamusSeed" }
+local optionalOpeners = { UseNPC = true, UseGhostAdmin = true, UseQuestLog = true,
+  UseKeepsakeRack = true, UseMarketObject = true, UseWeaponShop = true, OpenMetaUpgradeCardScreen = true }
 
 local function combatStarted(world)
   return world.encounterState == "active" and type(world.hostiles) == "number" and world.hostiles > 0
@@ -196,6 +218,7 @@ local function reachFields(ctx, object, id, fields, actorId)
   fields.targetX, fields.targetY = x and math.floor(x), y and math.floor(y)
   fields.offsetX, fields.offsetY = object.InteractOffsetX or 0, object.InteractOffsetY or 0
   fields.range = object.NextInteractLines and object.NextInteractLines.InteractDistance or object.InteractDistance or "unknown"
+  fields.navigationRevision = navigationRevision
   if ctx.g.GetDistance then
     local distance = ctx.g.GetDistance({ Id = actorId or ctx.hero.ObjectId, DestinationId = id })
     fields.distance = type(distance) == "number" and math.floor(distance) or "unknown"
@@ -231,7 +254,7 @@ local function objectOffer(out, facts, ctx, object, id)
     and (handler == "UseHarvestPoint" or requiredTool[handler]) then
     fields.optional, fields.gathering = true, true
     if combatStarted(ctx.world) then return end
-  elseif not fields.required and not object.ResourceCosts and not object.AutoActivate and handler == "UseNPC" then
+  elseif not fields.required and not object.ResourceCosts and not object.AutoActivate and optionalOpeners[handler] then
     fields.optional = true
   end
   local tool = requiredTool[handler]
@@ -514,10 +537,11 @@ local function screenOffer(out, facts, ctx)
         fields.resource = button.ResourceData.Name
         fields.cost = costToken(button.TextLines.Cost)
         offer(out, "gift", button.TextLines.Name, button, button.Id, fields)
-      elseif handler == "HandleWeaponShopPurchase" and key and
+      elseif handler == "HandleWeaponShopPurchase" and key and weaponPurchaseButton(g, screen, button) and
         not (g.GameState.WeaponsUnlocked or {})[key] and
         (button.Free or affordable(g, data.Cost)) and eligible(g, data, data.PurchaseRequirements) then
         fields.cost = button.Free and "free" or costToken(data.Cost)
+        fields.mode = "weaponCraft"
         offer(out, "craft", key, button, button.Id, fields)
       elseif handler == "HandleMarketPurchase" and data and not data.SoldOut and not data.HasUnmetRequirements
         and affordable(g, data.Cost) and eligible(g, data, data.PurchaseRequirements) then
@@ -673,6 +697,9 @@ end
 
 local function refresh(state, ctx)
   local offers, facts = collect(ctx)
+  local upgraded = state.navigationRevision ~= navigationRevision
+  state.navigationRevision = navigationRevision
+  if upgraded then state.approachExhausted = {} end
   if ctx.load and state.approachLoad ~= ctx.load then
     state.approachLoad, state.approachExhausted = ctx.load, {}
   end
@@ -686,13 +713,16 @@ local function refresh(state, ctx)
     local previous = old and old.spentRequest and state.requests[old.spentRequest]
     local rearmExit = old and old.spent and new.kind == "exit" and state.retryToken == old.token
     local rearmClear = previous and new.kind == "clear" and previous.state == "completed"
+    local rearmApproach = upgraded and previous and new.fields.optional and previous.state == "failed"
+      and previous.reason == "stock_target_unreachable" and previous.pressed == false
     local clearTarget = new.kind == "clear" and ctx.clearTargets[1]
     local damageUnit = clearTarget and clearTarget.mode == "damage" and clearTarget.unit
     local sameClear = not clearTarget or old and old.fields.wave == new.fields.wave
       and old.fields.method == new.fields.method and old.fields.survivorSeat == new.fields.survivorSeat
       and old.fields.survivorActor == new.fields.survivorActor
       and (not damageUnit or old.damageUnit == damageUnit and old.stamp == stamp)
-    if old and not rearmExit and not rearmClear and old.subject == new.subject and old.fields.round == new.fields.round
+    if old and not rearmExit and not rearmClear and not rearmApproach
+      and old.subject == new.subject and old.fields.round == new.fields.round
       and old.fields.offset == new.fields.offset and old.fields.category == new.fields.category
       and old.fields.targetOffset == new.fields.targetOffset and old.fields.targetCategory == new.fields.targetCategory
       and old.fields.cost == new.fields.cost and old.fields.rarity == new.fields.rarity
@@ -722,6 +752,31 @@ local function useRecord(g, object)
   return profile and profile.UseRecord and (profile.UseRecord[object.Name] or 0)
 end
 
+local function trackSpend(state, name)
+  state.trackedSpend = state.trackedSpend or {}
+  state.trackedSpend[name] = true
+end
+
+local function prepareWeaponCraft(state, ctx, action)
+  local g, screen, button = ctx.g, ctx.screen, action.subject
+  if g.GetTopScreen() ~= screen or not weaponPurchaseButton(g, screen, button) then return false end
+  if not weaponCostsReady(g, screen, button) then
+    local prior = screen.SelectedItem
+    if prior and prior ~= button then
+      if prior.Screen ~= screen or prior.OnMouseOffFunctionName ~= "MouseOffWeaponShopItem" then return false end
+      g.MouseOffWeaponShopItem(prior)
+    end
+    g.MouseOverWeaponShopItem(button)
+  end
+  if g.GetTopScreen() ~= screen or not weaponPurchaseButton(g, screen, button)
+    or not weaponCostsReady(g, screen, button) or not ctx.game:InputAllowed()
+    or not (button.Free or affordable(g, button.Data.Cost))
+    or not eligible(g, button.Data, button.Data.PurchaseRequirements)
+    or g.GameState.WeaponsUnlocked[action.key] then return false end
+  for name in pairs(button.Data.Cost) do trackSpend(state, name) end
+  return true
+end
+
 local function execute(state, ctx, action, request)
   local game, g, fields = ctx.game, ctx.g, action.fields
   if fields.mode == "use" or fields.mode == "autoExit" or fields.mode == "giftOpen"
@@ -742,9 +797,12 @@ local function execute(state, ctx, action, request)
   elseif fields.mode == "questView" then
     g.MouseOverQuest(action.subject)
     return g.GameState.QuestsViewed[action.key] == true, "stock_quest_view"
-  elseif fields.mode == "notify" then
+  elseif fields.mode == "notify" or fields.mode == "weaponCraft" then
     local event = fields.event
     if not g.HasWaitUntil(event) then return false, "stock_waiter_unavailable" end
+    if fields.mode == "weaponCraft" and (not prepareWeaponCraft(state, ctx, action) or not g.HasWaitUntil(event)) then
+      return false, "stock_weapon_focus_unconfirmed"
+    end
     g.CancelNotify({ Name = event })
     g.NotifyResultsTable[event] = action.id or "ContinueText"
     g.notifyExistingWaiters(event)
@@ -753,10 +811,21 @@ local function execute(state, ctx, action, request)
   return false, "unsupported_action"
 end
 
+local function stopStockWalk(move)
+  if not move.stockWalkRunning then return end
+  move.stockWalkRunning = nil
+  local source, g = move.scope, move.scope.g
+  if g.CurrentRun == source.run and g.SessionMapState == source.load.mapState
+    and g.SessionState.MapLoads == source.world.generation and g.Halt then
+    g.Halt({ Id = source.hero.ObjectId })
+  end
+end
+
 local function finish(state, request, status, reason)
   request.row.state, request.row.reason = status, reason
   local move = request.move
   if move then
+    stopStockWalk(move)
     request.row.pressed = move.pressed ~= nil
     request.row.retryable = move.action.kind == "exit" and status == "failed" and reason == "stock_target_unreachable"
       and not move.pressed and not move.exitObserved
@@ -824,6 +893,42 @@ end
 
 local directions = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}}
 
+local function diagnoseReach(ctx, request, x, y)
+  local g, game, row = ctx.g, ctx.game, request.row
+  local nearest
+  if game.BindHero then
+    for seat = 1, 4 do
+      local id = seat ~= game.hostSeat and game:BindHero(seat)
+      local px, py
+      if id then px, py = game:location(id) end
+      if px and py then
+        local distance = pointDistance(x, y, px, py)
+        if not nearest or distance < nearest then
+          nearest = distance
+          row.nearSeat, row.nearActor, row.nearDistance = seat, id, math.floor(distance)
+          row.nearOffsetX, row.nearOffsetY = math.floor(px - x), math.floor(py - y)
+        end
+      end
+    end
+  end
+  if g.IsLocationBlocked then
+    local blocked = {}
+    for i, step in ipairs(directions) do
+      if g.IsLocationBlocked({ Id = ctx.hero.ObjectId, OffsetX = step[1] * 55,
+        OffsetY = step[2] * 55, CheckUnits = true }) then blocked[#blocked + 1] = i end
+    end
+    row.blockedNeighbors = #blocked > 0 and table.concat(blocked, "/") or "none"
+  end
+  local host = game.hostInput
+  if host and host.native and host.native.h2t_active_audit then
+    local audit = host.native.h2t_active_audit()
+    if audit and audit.complete then
+      row.appliedSeq, row.appliedAxisX, row.appliedAxisY = audit.sequence, audit.axisX, audit.axisY
+    end
+  end
+  return nearest
+end
+
 local function walkPath(ctx, x, y, tx, ty, radius, avoided)
   local blocked = ctx.g.IsLocationBlocked
   if not blocked then return end
@@ -878,6 +983,19 @@ local function walkPath(ctx, x, y, tx, ty, radius, avoided)
 end
 
 local function steerToUse(ctx, move, request, x, y, tx, ty, range)
+  if move.walkPrepared then
+    move.walkPrepared, move.stockWalkRunning = nil, move.step
+    local action = move.action
+    ctx.g.Move({ Id = ctx.hero.ObjectId, DestinationId = action.id, OffsetX = action.fields.offsetX or 0,
+      OffsetY = action.fields.offsetY or 0, SuccessDistance = math.max(24, math.min(110, (tonumber(range) or 160) * 0.5)),
+      AvoidUnits = true, OnFailGoToNearestToGoal = true })
+    request.row.navigation = "stock_walk"
+    return true
+  elseif move.stockWalkRunning then
+    if move.step - move.stockWalkRunning < 150 then return true end
+    stopStockWalk(move)
+    move.path, move.lastMotion = nil, move.step
+  end
   if not move.lastX or pointDistance(x, y, move.lastX, move.lastY) >= 18 then
     move.lastX, move.lastY, move.lastMotion = x, y, move.step
   end
@@ -899,6 +1017,14 @@ local function steerToUse(ctx, move, request, x, y, tx, ty, range)
   if (stuck or near or path and #path == 0) and move.step >= (move.replanAt or 0) then
     move.replanAt = move.step + 42
     move.lastMotion = move.step
+    local nearest = diagnoseReach(ctx, request, x, y)
+    move.replans = (move.replans or 0) + 1
+    if stuck and not move.stockWalkAttempted and ctx.g.Move and ctx.g.Halt
+      and (move.replans >= 3 or nearest and nearest < 65) then
+      move.stockWalkAttempted, move.walkPrepared = true, true
+      request.row.requestedAxisX, request.row.requestedAxisY = 0, 0
+      return submitSample(ctx, 0, 0)
+    end
     local radius = math.min(210, math.max(120, (tonumber(range) or 160) * 0.75))
     if stuck and waypoint or near then
       move.avoided = move.avoided or {}
@@ -918,7 +1044,8 @@ local function steerToUse(ctx, move, request, x, y, tx, ty, range)
   end
   local length = pointDistance(x, y, tx, ty)
   if length < 1 then return false, "stock_target_unreachable" end
-  return submitSample(ctx, (tx - x) / length, (ty - y) / length)
+  request.row.requestedAxisX, request.row.requestedAxisY = (tx - x) / length, (ty - y) / length
+  return submitSample(ctx, request.row.requestedAxisX, request.row.requestedAxisY)
 end
 
 local function movement(ctx, move, x, y, tx, ty, buttons)
@@ -1076,6 +1203,8 @@ local function pumpMove(state, request, ctx)
   -- GetUseTargetId can independently report the screen cursor sentinel.
   if ctx.load.mapState.ActiveUseTarget == object and action.fields.mode ~= "autoExit"
     and action.fields.mode ~= "proximity" then
+    move.walkPrepared = nil
+    stopStockWalk(move)
     if move.neutral and action.fields.mode == "giftOpen" then
       move.pressed = move.step
       g.thread(function()
@@ -1129,6 +1258,79 @@ end
 local function remember(out, value, limit)
   out[#out + 1] = value
   if #out > limit then table.remove(out, 1) end
+end
+
+local function weaponPreDebit(ctx, row)
+  local g, screen, world = ctx.g, ctx.screen, ctx.world
+  if row.state ~= "failed" or row.kind ~= "craft" or row.generation ~= tostring(world.generation)
+    or type(row.reason) ~= "string" or not row.reason:match('WeaponShopLogic[^%d]*510:')
+    or not row.reason:find("attempt to index field", 1, true)
+    or not row.reason:find("a nil value", 1, true) then return end
+  local found
+  for _, button in pairs(screen.Components) do
+    if button.Data and button.Data.Name == row.key and weaponPurchaseButton(g, screen, button) then
+      if found then return end
+      found = button
+    end
+  end
+  if not found then return end
+  local resource, cost = next(found.Data.Cost)
+  if type(resource) ~= "string" or type(cost) ~= "number" or cost <= 0 or next(found.Data.Cost, resource)
+    or screen.Components["ResourceIconBacking" .. resource] ~= nil
+    or not g.GameState.WeaponsUnlocked or g.GameState.WeaponsUnlocked[row.key]
+    or not ctx.run.WeaponsUnlocked or ctx.run.WeaponsUnlocked[row.key]
+    or not affordable(g, found.Data.Cost) or not eligible(g, found.Data, found.Data.PurchaseRequirements) then return end
+  return { id = found.Id, subject = row.key, handler = "HandleWeaponShopPurchase", resource = resource, cost = cost,
+    wallet = g.GetResourceAmount(resource), lifetimeSpent = (g.GameState.LifetimeResourcesSpent or {})[resource] or 0,
+    runSpent = (ctx.run.ResourcesSpent or {})[resource] or 0, unlocked = false, runUnlocked = false,
+    menuInstance = world.menuInstance, menuCategory = world.menuCategory, generation = world.generation,
+    night = world.night, failure = "missing_cost_backing" }
+end
+
+local function restoreWeaponShop(state, ctx, facts)
+  local g, screen = ctx.g, ctx.screen
+  if state.pending or not ctx.run or not ctx.load or not screen or screen.Name ~= "WeaponShop"
+    or not ctx.world.hub or not ctx.world.menuInstance or not screen.KeepOpen or screen.Closing
+    or not screen.Components or not g.HandleScreenInput or not g.HasWaitUntil or not ctx.game:InputAllowed()
+    or not allConnected(ctx.game) then return end
+  local event = "ScreenInput" .. screen.Name
+  local recovery = state.weaponRepair
+  if recovery and recovery.screen == screen and recovery.load == ctx.load then
+    local evidence = recovery.evidence
+    if ctx.world.menuReady and not g.GameState.WeaponsUnlocked[evidence.subject]
+      and not ctx.run.WeaponsUnlocked[evidence.subject] and g.GetResourceAmount(evidence.resource) == evidence.wallet
+      and ((g.GameState.LifetimeResourcesSpent or {})[evidence.resource] or 0) == evidence.lifetimeSpent
+      and ((ctx.run.ResourcesSpent or {})[evidence.resource] or 0) == evidence.runSpent then
+      local row = {}
+      for key, value in pairs(evidence) do row[key] = value end
+      fact(facts, "stockPreDebit", recovery.request, "restored", row)
+    end
+    return
+  end
+  if g.HasWaitUntil(event) then return end
+  local source = screen.OpenedFrom
+  local map = g.MapState
+  if not source or source.OnUsedFunctionName ~= "UseWeaponShop" or not map or not map.ActiveObstacles
+    or map.ActiveObstacles[source.ObjectId] ~= source or not g.IdExists({ Id = source.ObjectId })
+    or g.IsUseable({ Id = source.ObjectId }) ~= false then return end
+  state.weaponRepairAttempted = state.weaponRepairAttempted or {}
+  local row = state.acks[#state.acks]
+  local evidence = row and not state.weaponRepairAttempted[row.request] and weaponPreDebit(ctx, row)
+  if not evidence then return end
+  state.weaponRepairAttempted[row.request] = true
+  state.weaponRepair = { request = row.request, screen = screen, load = ctx.load, evidence = evidence }
+  trackSpend(state, evidence.resource)
+  g.thread(function()
+    if g.GetTopScreen() ~= screen or g.HasWaitUntil(event) or ctx.game:LoadedRoom(ctx.room) ~= ctx.load
+      or g.MapState ~= map or map.ActiveObstacles[source.ObjectId] ~= source then return end
+    local closed = pcall(g.HandleScreenInput, screen)
+    -- The original UseWeaponShop re-enables this same source when its
+    -- stock screen input loop returns normally.
+    if closed and not screen.KeepOpen and ctx.game:LoadedRoom(ctx.room) == ctx.load and g.MapState == map
+      and map.ActiveObstacles[source.ObjectId] == source and g.IdExists({ Id = source.ObjectId }) then
+      g.UseableOn({ Id = source.ObjectId })
+    end
+  end)
 end
 
 local function observe(state, ctx, kind, key, value, detail, identity)
@@ -1212,6 +1414,11 @@ local function progress(state, ctx, facts)
   fact(facts, "trait", "BlockDeathKeepsake", gs.LastAwardTrait == "BlockDeathKeepsake")
   for _, key in ipairs({"ToolPickaxe", "ToolShovel", "ToolFishingRod"}) do
     fact(facts, "unlock", key, gs.WeaponsUnlocked and gs.WeaponsUnlocked[key] == true)
+    fact(facts, "runUnlock", key, run and run.WeaponsUnlocked and run.WeaponsUnlocked[key] == true)
+  end
+  for name in pairs(state.trackedSpend or {}) do
+    if gs.LifetimeResourcesSpent then fact(facts, "lifetimeSpent", name, gs.LifetimeResourcesSpent[name] or 0) end
+    if run and run.ResourcesSpent then fact(facts, "runSpent", name, run.ResourcesSpent[name] or 0) end
   end
   if run and g.NamedRequirementsData and g.NamedRequirementsData.TrueFatesQuestCanBeCompleted then
     fact(facts, "requirement", "TrueFatesQuestCanBeCompleted", g.IsGameStateEligible(nil,
@@ -1248,6 +1455,7 @@ function Campaign.write(report, game)
   installObjectUses(state, g)
   local ctx = worldFor(game, g)
   local facts = refresh(state, ctx)
+  restoreWeaponShop(state, ctx, facts)
   if state.pending then
     local ok, reason = pcall(pump, state, ctx)
     if not ok then finish(state, state.pending, "failed", reason) end

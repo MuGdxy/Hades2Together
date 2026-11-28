@@ -309,7 +309,7 @@ game.location = function(_, id)
   return doorX, doorY
 end
 g.IsLocationBlocked = function(args)
-  assert(args.Id == hero.ObjectId and args.CheckUnits == false)
+  assert(args.Id == hero.ObjectId and type(args.CheckUnits) == "boolean")
   queries = queries + 1
   return wall(x + args.OffsetX, y + args.OffsetY)
 end
@@ -602,6 +602,39 @@ assert(not find(rows, "id", "566832", "dialogue") and find(rows, "id", "566833",
 load = { room = room, generation = 5, mapState = mapState, name = room.Name }
 g.SessionState.MapLoads = 5
 assert(find(publish(), "id", "566832", "dialogue"))
+
+x, y, mapState.ActiveUseTarget = 0, 0, nil
+game.BindHero = function(_, seat) return seat == 1 and hero.ObjectId or seat == 2 and 22 end
+game.location = function(_, id)
+  if id == hero.ObjectId then return x, y end
+  if id == 22 then return x + 20, y + 6 end
+  return 500, 0
+end
+local stockWalks, stockStops = 0, 0
+g.Move = function(args)
+  assert(args.Id == hero.ObjectId and args.DestinationId == otherNpc.ObjectId and args.AvoidUnits == true)
+  stockWalks = stockWalks + 1
+  x, y, mapState.ActiveUseTarget = 450, 0, otherNpc
+end
+g.Halt = function(args) assert(args.Id == hero.ObjectId); stockStops = stockStops + 1 end
+function game:SubmitInput(_, _, input)
+  if input.buttons == 16 then
+    assert(stockStops == 1 and mapState.ActiveUseTarget == otherNpc)
+    g.GameState.UseRecord[otherNpc.Name] = 1
+  end
+  return true
+end
+local walkingOffer = assert(find(publish(), "id", "566833", "dialogue"))
+assert(walkingOffer.navigationRevision == "1")
+assert(submit("use-stock-walk", 5, walkingOffer.campaignOffer))
+for _ = 1, 55 do
+  rows = publish()
+  if find(rows, "campaignAck", "use-stock-walk").state ~= "accepted" then break end
+end
+local walkReceipt = assert(find(rows, "campaignAck", "use-stock-walk"))
+assert(walkReceipt.state == "completed" and stockWalks == 1 and stockStops == 1)
+assert(walkReceipt.nearActor == "22" and walkReceipt.nearDistance == "20" and walkReceipt.nearOffsetY == "6")
+g.Move, g.Halt = nil, nil
 
 screen = { Name = "GhostAdmin", KeepOpen = true, ActiveCategoryIndex = 1, NumCategories = 1,
   ItemCategories = {{Name = "Incantations"}}, NumItems = 3, ItemsPerPage = 5, ScrollOffset = 0,
