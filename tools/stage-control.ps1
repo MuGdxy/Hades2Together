@@ -206,7 +206,15 @@ function Get-CampaignDirectory([string]$Store, [string]$Id) {
 function Get-CampaignResult([string]$Store, [string]$Id) {
     $directory = Get-CampaignDirectory $Store $Id
     $result = Read-StageRecord "$directory/status.json"
-    if ($result) { return $result }
+    if ($result) {
+        if ($result.status -cin @('preparing', 'starting', 'connecting', 'running') -and $result.driverPid -and
+            -not (Get-Process -Id $result.driverPid -ErrorAction SilentlyContinue)) {
+            $result.status = 'interrupted'
+            $result.message = 'The driver exited. Resume the same live stage with the original target and room limit.'
+            $result.summary = "INTERRUPTED · $($result.message)`n$($result.summary)"
+        }
+        return $result
+    }
     if (Get-StageItem "$directory/owner.json") { return @{ id = $Id; status = 'starting' } }
     return @{ id = $Id; status = 'none' }
 }
@@ -225,7 +233,15 @@ function Start-CampaignWebRun([string]$Id, [string]$Target, [string]$Rooms) {
     }
     $store = Get-StageStore -Create
     $directory = Get-CampaignDirectory $store $Id
-    if (-not (Get-StageItem "$directory/owner.json")) {
+    $owner = Read-StageRecord "$directory/owner.json"
+    if ($owner) {
+        if ($owner.target -cne $Target -or [string]$owner.rooms -cne $Rooms) {
+            throw 'Resume with the recorded target and room limit.'
+        }
+        $status = (Get-CampaignResult $store $Id).status
+        if ($status -cin @('pass', 'diagnostic')) { throw 'This campaign already has a completed report.' }
+        if ($status -cin @('preparing', 'starting', 'connecting', 'running')) { throw 'This campaign driver is already running.' }
+    } else {
         foreach ($path in (Join-Path $store $Id), (Join-Path $store ".prepare/$Id")) {
             if (Get-StageItem $path) { throw 'Use a fresh ID for an automated campaign.' }
         }
@@ -233,7 +249,12 @@ function Start-CampaignWebRun([string]$Id, [string]$Target, [string]$Rooms) {
     $app = Get-CampaignPython
     $arguments = @('-B', ('"' + $app.runner + '"'), 'run', $Id, $Target, '--store', ('"' + $store.TrimEnd('\') + '\."'))
     if ($Rooms) { $arguments += @('--rooms', $Rooms) }
-    $null = Start-Process -FilePath $app.python -ArgumentList $arguments -WindowStyle Hidden -ErrorAction Stop
+    $process = Start-Process -FilePath $app.python -ArgumentList $arguments -WindowStyle Hidden -ErrorAction Stop -PassThru
+    # Let the asynchronous driver publish its selectable entry.
+    for ($attempt = 0; $attempt -lt 20 -and -not (Get-StageItem "$directory/owner.json"); $attempt++) {
+        if ($process.HasExited) { throw 'The campaign driver exited before publishing an owned entry.' }
+        Start-Sleep -Milliseconds 50
+    }
     return @{ message = "Campaign runner started for $Id. Refresh to read its status." }
 }
 
@@ -378,6 +399,7 @@ function Start-StageClient([string]$Root, $View, [int]$Seat, [switch]$Rejoin) {
         WindowStyle = 'Hidden'
         PassThru = $true
         ErrorAction = 'Stop'
+        RedirectStandardOutput = "$journal.out"
         RedirectStandardError = "$journal.err"
         ArgumentList = @(('"' + $worker.FullName + '"'), ('"' + $player + '/MuGdxy-Hades2Together"'), ('"' + $journal + '"'))
     }

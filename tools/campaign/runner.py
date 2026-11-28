@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import time
 import uuid
 
@@ -25,11 +26,26 @@ CREDITS = "EndCredits01"
 # Retail CreditsData.SongDuration is 306 seconds, before the stock exit wait.
 PHASE_LIMIT = {"credits": 420, "presentation": 150, "transition": 90}
 PRESENTATION = {"credits", "presentation", "transition"}
+MAX_ROOM_SECONDS = 15 * 60
 ROUTES = {
     "underworld": ("F", "G", "H", "I"),
     "surface": ("N", "O", "P", "Q"),
 }
+BOSS_ENCOUNTERS = {
+    "F": {"BossHecate01", "BossHecate02"},
+    "G": {"BossScylla01", "BossScylla02"},
+    "H": {"BossInfestedCerberus01", "BossInfestedCerberus02"},
+    "I": {"BossChronos01", "BossChronos02"},
+    "N": {"BossPolyphemus01", "BossPolyphemus02"},
+    "O": {"BossEris01", "BossEris02"},
+    "P": {"BossPrometheus01", "BossPrometheus02"},
+    "Q": {"BossTyphonHead01", "BossTyphonHead02"},
+}
 MILESTONES = (
+    ("upgrade", "WorldUpgradeAltRunDoor", "true", "surface_open"),
+    ("text", "MorosGrantsSurfacePenaltyCure01", "true", "surface_curse_witnessed"),
+    ("upgrade", "WorldUpgradeSurfacePenaltyCure", "true", "surface_cured"),
+    ("use", "HadesSpear01", "true", "spear_used"),
     ("upgrade", "WorldUpgradeStormStop", "true", "storm_stop"),
     ("flag", "TyphonDefeatedWithStormStop", "true", "typhon_after_storm_stop"),
     ("upgrade", "WorldUpgradeTimeStop", "true", "time_stop"),
@@ -198,6 +214,7 @@ class Evidence:
         self.event_cursor = 0
         self.high_night = 0
         self.last_change = 0
+        self.generation_since = None
         self.credits_since = None
         self.reward_before = {}
         self.reward_after = {}
@@ -262,7 +279,7 @@ class Evidence:
             self.history.append({**intent, "before": before.world, "after": current.world, "ack": ack})
             self.pending = None
             if intent["kind"] == "clear":
-                self.clears.add(before.generation)
+                self.clears.add((before.generation, intent["key"]))
 
     def new_events(self, snapshot):
         result = []
@@ -297,7 +314,8 @@ class Evidence:
                 f"Unknown stock phase {current.phase}")
         require(current.summary.get("partyReady") != "true" or current.actors, "Party-ready row disagrees with actor bindings")
         if not before:
-            expected = dict(source="new-game", fresh="true", map="F_Opening01", illegal="false", runs="0", questFlags="0")
+            expected = dict(source="new-game", fresh="true", map="F_Opening01", illegal="false", runs="0", questFlags="0",
+                            nonDefaultWorldUpgrades="0")
             require(all(current.boot.get(k) == v for k, v in expected.items())
                     and current.world["generation"] == current.boot.get("generation")
                     and current.map == expected["map"] and current.actors and not current.acks,
@@ -324,6 +342,8 @@ class Evidence:
                     "Stock room changed without an outstanding action or observed stock transition")
         if not self.is_unconfirmed(current):
             self.last_loaded_generation = current.generation
+        if not before or current.generation != before.generation:
+            self.generation_since = event["at"]
         if current.actors and not self.is_unconfirmed(current):
             require(current.world.get("generation") == current.summary.get("mapGeneration")
                     and current.map == current.summary.get("map"), "Four actors do not belong to the reported stock room")
@@ -349,6 +369,7 @@ class Evidence:
         generation = snapshot.generation
         if (snapshot.actors and world.get("dream") == "false" and snapshot.night
                 and re.fullmatch(r"[FGHINOPQ]_Boss0[12]", snapshot.map or "")
+                and world.get("encounter") in BOSS_ENCOUNTERS[snapshot.map[0]]
                 and world.get("encounterState") == "active"):
             self.active_bosses.add((generation, snapshot.night, snapshot.map, world.get("encounter")))
         completions = [
@@ -363,7 +384,7 @@ class Evidence:
             if identity in self.active_bosses:
                 self.completed_bosses.setdefault(identity, event["seq"])
         for identity, record in list(self.completed_bosses.items()):
-            if identity[0] not in self.clears:
+            if (identity[0], identity[3]) not in self.clears:
                 continue
             self.active_bosses.remove(identity)
             del self.completed_bosses[identity]
@@ -381,7 +402,11 @@ class Evidence:
             self.credits_since = event["at"]
             self.mark("credits_started", snapshot, event)
         prerequisites = {
-            "storm_stop": ("underworld", "surface"),
+            "surface_open": (),
+            "surface_curse_witnessed": ("surface_open",),
+            "surface_cured": ("surface_curse_witnessed",),
+            "spear_used": (),
+            "storm_stop": ("underworld", "surface", "surface_cured", "spear_used"),
             "typhon_after_storm_stop": ("storm_stop",),
             "time_stop": ("typhon_after_storm_stop",),
             "finale": ("time_stop",),
@@ -396,7 +421,7 @@ class Evidence:
             require(before and before.value(kind, key) != value
                     and set(prerequisites[label]).issubset(witnessed),
                     f"Stock milestone {key} appeared without its earlier evidence")
-            if label in {"storm_stop", "time_stop", "fates_turn_in"}:
+            if label in {"surface_open", "surface_cured", "storm_stop", "time_stop", "fates_turn_in"}:
                 offer_kind = "claim" if label == "fates_turn_in" else "recipe"
                 require(any(action["kind"] == offer_kind and action["key"] == key for action in self.history)
                         or (self.pending and self.pending[0]["kind"] == offer_kind and self.pending[0]["key"] == key),
@@ -420,16 +445,20 @@ class Evidence:
         hosts = [seat for seat, (_, owner) in after.items() if owner == "stock"]
         if len(hosts) != 1 or not snapshot.actors:
             return
+        host = hosts[0]
+        if (snapshot.world.get("primarySeat") != host
+                or snapshot.world.get("primaryActor") != snapshot.slots[host]["actor"]):
+            return
         for row in credits:
             seat = row["seat"]
-            stock = seat == hosts[0]
+            stock = seat == host
             balance, owner = after[seat]
             initial, initial_owner = self.reward_before[seat]
             if (owner != initial_owner or owner != ("stock" if stock else "guest") or balance != initial + 3
                     or row.get("resources") != f"{RESOURCE}:3"
                     or row.get("status") != ("stock-credited" if stock else "credited")):
                 return
-        return hosts[0], after, credits
+        return host, after, credits
 
     def begin_replay(self, event):
         verified = self.reward_check()
@@ -468,7 +497,14 @@ def atomic_json(path, value):
     temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
     try:
         temporary.write_text(json.dumps(value, ensure_ascii=True) + "\n", encoding="utf-8")
-        os.replace(temporary, path)
+        for attempt in range(4):
+            try:
+                os.replace(temporary, path)
+                break
+            except PermissionError:
+                if attempt == 3:
+                    raise
+                time.sleep(0.05)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -506,6 +542,8 @@ class Journal:
         self.seq = 0
         self.latest = None
         self.terminal = None
+        self.confirmed = 0
+        self.last_notice = None
         if self.path.exists():
             with self.path.open("r+b") as file:
                 while line := file.readline():
@@ -527,6 +565,11 @@ class Journal:
             self.evidence.begin_action(event["intent"])
         elif kind == "reward_replay":
             self.evidence.begin_replay(event)
+        elif kind == "confirmation":
+            require(self.confirmed < len(self.evidence.history)
+                    and event["action"] == self.evidence.history[self.confirmed],
+                    "Action confirmation disagrees with its native receipt")
+            self.confirmed += 1
         elif kind == "result" and event.get("status") in {"pass", "diagnostic"}:
             require(event["status"] == self.evidence.result(self.owner["target"], self.owner["rooms"]),
                     "Recorded result is missing its proof")
@@ -564,13 +607,21 @@ class Journal:
         if pending:
             summary.insert(-1, "Pending " + (f"{pending['kind']} {pending['key']} request {pending['request']}"
                                              if "request" in pending else f"quest replay from seat {pending['seat']}"))
+        if status == "failed" and snapshot:
+            available = ", ".join(f"{offer.get('kind')} {offer.get('key')}" for offer in snapshot.offers[:10])
+            summary.insert(-1, "Last live offers " + (available or "none"))
         result = dict(id=self.owner["id"], runId=self.owner["runId"], target=self.owner["target"],
                       rooms=self.owner["rooms"], status=status, message=message, codeVersion=version,
-                      updatedAt=datetime.now(timezone.utc).isoformat(), lastConfirmed=state, pending=pending,
+                      updatedAt=datetime.now(timezone.utc).isoformat(), driverPid=os.getpid(), lastConfirmed=state, pending=pending,
                       authority=snapshot.identity if snapshot else None, milestones=proof.milestones,
                       confirmedActions=len(proof.history), confirmedRooms=len(proof.rooms),
                       transcript=str(self.path), summary="\n".join(summary))
         atomic_json(physical(self.directory / "status.json"), result)
+        notice = (status, state.get("map"), state.get("generation"), message)
+        if notice != self.last_notice and status in {"preparing", "starting", "connecting", "running"}:
+            room = f" {state['map']} g{state['generation']}" if state else ""
+            print(f"[{status}{room}] {message}", flush=True)
+        self.last_notice = notice
         return result
 
 
@@ -580,19 +631,27 @@ class Stage:
         self.environment = dict(os.environ, H2T_STAGE_ROOT=str(store), H2T_CAMPAIGN_DRIVER=owner["runId"])
         self.root = store / owner["id"]
         self.preparation = store / ".prepare" / owner["id"]
+        self.evidence = physical(store / ".campaign" / owner["id"])
 
     def call(self, op, *arguments):
         cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(TOOLS / "h2t.ps1"),
                "stage", op, self.owner["id"], *arguments]
         try:
-            result = subprocess.run(cmd, env=self.environment, capture_output=True, text=True,
-                                    encoding="utf-8", errors="replace", timeout=20, check=False)
+            # A Windows launcher may leave a native grandchild alive. Files
+            # let the command finish or time out without waiting for pipe EOF.
+            with tempfile.TemporaryFile(dir=self.evidence) as output, tempfile.TemporaryFile(dir=self.evidence) as errors:
+                result = subprocess.run(cmd, env=self.environment, stdout=output, stderr=errors,
+                                        timeout=20, check=False, creationflags=subprocess.CREATE_NO_WINDOW)
+                output.seek(0)
+                errors.seek(0)
+                stdout = output.read().decode("utf-8", errors="replace")
+                stderr = errors.read(4000).decode("utf-8", errors="replace")
         except subprocess.TimeoutExpired as error:
             raise Blocked(f"Stage {op} took over 20 seconds. Inspect the selected stage and its process receipts.") from error
         if result.returncode:
-            raise Blocked(f"Stage {op} failed: {result.stderr.strip()[:1500] or result.stdout.strip()[:1500]}")
+            raise Blocked(f"Stage {op} failed: {stderr.strip()[:1500] or stdout.strip()[:1500]}")
         try:
-            return json.loads(result.stdout)
+            return json.loads(stdout)
         except ValueError as error:
             raise Blocked(f"Stage {op} did not return its JSON response") from error
 
@@ -642,8 +701,24 @@ def code_version():
         return "unavailable"
 
 
+def dispatch(stage, journal, version, current, token):
+    offer = current.offered.get(token) if isinstance(token, str) and TOKEN.fullmatch(token) else None
+    require(offer and offer.get("kind") and offer.get("key"), "Route policy selected an unavailable stock action")
+    request = "r" + uuid.uuid4().hex
+    intent = dict(request=request, token=token, generation=current.world["generation"],
+                  kind=offer["kind"], key=offer["key"], at=time.time())
+    intent.update({key: offer[key] for key in ("id", "offset", "category", "handler") if key in offer})
+    journal.add("intent", intent=intent)
+    journal.publish("running", f"{offer['kind']} {offer['key']}", version)
+    response = stage.call("env", "campaign", request, intent["generation"], token)
+    journal.add("queue", message=response["message"])
+
+
 def drive(stage, journal, version):
-    from route import next_action
+    try:
+        from route import next_action
+    except ImportError as error:
+        raise Blocked("The Campaign route policy could not load. Use the integrated checkout with tools/campaign/route.py.") from error
 
     proof = journal.evidence
     target = journal.owner["target"]
@@ -652,13 +727,23 @@ def drive(stage, journal, version):
     last_read = time.monotonic()
     while True:
         raw = payload.get("snapshot", "")
-        if payload.get("canAct") and rows(raw, "campaignWorld="):
+        worlds = rows(raw, "campaignWorld=")
+        if payload.get("canAct") and worlds and number(worlds[0].get("generation")):
+            require(payload.get("driverOwned"), "Campaign stage ownership changed")
             last_read = time.monotonic()
             # Every action and terminal decision uses this freshly checked snapshot.
-            journal.add("observation", payload={
+            observation = {
                 "snapshot": raw, "authorityStart": payload.get("authorityStart"), "players": payload["players"],
-            })
+            }
+            if (not journal.latest or observation != journal.latest["payload"]
+                    or time.time() - journal.latest["at"] >= 5):
+                journal.add("observation", payload=observation)
+            while journal.confirmed < len(proof.history):
+                journal.add("confirmation", action=proof.history[journal.confirmed])
             current = proof.last
+            now = time.time()
+            require(now - proof.generation_since < MAX_ROOM_SECONDS,
+                    "No newer stock room loaded within 15 minutes. Check the last confirmed action and current stock offers.")
             result = proof.result(target, rooms)
             if result:
                 message = ("The requested stock milestones were verified in one four-player world." if result == "pass"
@@ -678,6 +763,8 @@ def drive(stage, journal, version):
             else:
                 complete_narrative = target == "epilogue" and "fates_turn_in" in proof.milestones
                 stock_reward = proof.reward_check() if complete_narrative else None
+                quest_close = next((offer for offer in current.offers if offer["kind"] == "close"
+                                    and offer["key"] == "QuestLog"), None)
                 if stock_reward and not proof.replay_verified and current.actors and current.world.get("screen", "none") == "none":
                     seat = stock_reward[0]
                     player = next(player for player in current.players if str(player["requestedSeat"]) == seat)
@@ -687,6 +774,8 @@ def drive(stage, journal, version):
                     journal.add("reward_replay", seat=seat, prior=None)
                     response = stage.call("quest", "claim", seat, QUEST)
                     journal.add("queue", message=response["message"])
+                elif complete_narrative and quest_close:
+                    dispatch(stage, journal, version, current, quest_close["token"])
                 elif complete_narrative:
                     require(time.time() - proof.last_change < 150,
                             "Fates narrative and cash-out observed. Four credited balances or the repeat-claim window could not be verified.")
@@ -697,17 +786,7 @@ def drive(stage, journal, version):
                               {"op": "wait", "reason": "Waiting for stock presentation or four playable actors"})
                     op = action.get("op")
                     if op == "act":
-                        token = action.get("token", "")
-                        offer = current.offered.get(token) if isinstance(token, str) and TOKEN.fullmatch(token) else None
-                        require(offer and offer.get("kind") and offer.get("key"), "Route policy selected an unavailable stock action")
-                        request = "r" + uuid.uuid4().hex
-                        intent = dict(request=request, token=token, generation=current.world["generation"],
-                                      kind=offer["kind"], key=offer["key"], at=time.time())
-                        intent.update({key: offer[key] for key in ("id", "offset", "category", "handler") if key in offer})
-                        journal.add("intent", intent=intent)
-                        journal.publish("running", f"{offer['kind']} {offer['key']}", version)
-                        response = stage.call("env", "campaign", request, intent["generation"], token)
-                        journal.add("queue", message=response["message"])
+                        dispatch(stage, journal, version, current, action.get("token", ""))
                     elif op in {"wait", "done"}:
                         reason = action.get("reason") or "Route policy finished; awaiting independent milestone evidence"
                         limit = PHASE_LIMIT.get(current.phase, 65)
@@ -746,7 +825,7 @@ def run(args):
         journal = Journal(directory, owner)
         version = code_version()
         if journal.terminal:
-            status, message = journal.terminal["status"], journal.terminal["message"]
+            raise Blocked(f"Campaign already has a {journal.terminal['status']} report. Use campaign report {stage_id}.")
         else:
             journal.add("driver", codeVersion=version)
             journal.publish("starting", "Validating campaign ownership and transcript.", version)
