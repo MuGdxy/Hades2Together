@@ -34,6 +34,7 @@ OPTIONAL_MENU_OPENERS = {
     "UseWeaponShop", "OpenMetaUpgradeCardScreen",
 }
 SURVIVOR_USE_HANDLERS = {"UseLoot", "UseConsumableItem", "UseHealthFountain"}
+ZERO_STOCK_COSTS = re.compile(r"[A-Za-z][A-Za-z0-9_]*/0(?:\+[A-Za-z][A-Za-z0-9_]*/0)*")
 WEAPON_PREDEBIT_ERROR = "_string__Main___169___string__WeaponShopLogic___510__attempt_to_index_field______a_nil_value_"
 BROWSE_SCREENS = {
     "GhostAdmin": {"GhostAdminScrollUp", "GhostAdminScrollDown", "GhostAdminSelectCategory",
@@ -43,7 +44,7 @@ BROWSE_SCREENS = {
     "WeaponShop": {"WeaponShopScreenSelectCategory"},
 }
 MAX_ROOM_SECONDS = 15 * 60
-MAX_PREQUEUE_EXPIRIES = 8
+MAX_DISPATCH_EXPIRIES = 8
 LEGACY_STALE_OFFER = re.compile(
     r"Stage env failed: [A-Za-z]:[\\/][^\r\n]+[\\/]tools[\\/]h2t\.ps1 : "
     r"The selected token is no longer a unique live campaign offer\. Refresh the stage\. "
@@ -96,6 +97,14 @@ def require(condition, reason):
 
 def number(value):
     return int(value) if isinstance(value, str) and re.fullmatch(r"[0-9]{1,16}", value) else None
+
+
+def free_stock_use(offer):
+    cost, zero_costs = offer.get("cost"), offer.get("zeroCosts")
+    return (not any(field in offer for field in ("healthCost", "encounterCost", "survivorSeat", "survivorActor"))
+            and offer.get("autoActivate") in {None, "false"}
+            and (cost in {None, ""} or ZERO_STOCK_COSTS.fullmatch(cost))
+            and (zero_costs is None or ZERO_STOCK_COSTS.fullmatch(zero_costs)))
 
 
 def fields(line):
@@ -202,15 +211,18 @@ class Snapshot:
             actors.append(actor)
         return actors if len(set(actors)) == 4 else []
 
+    def stock_room_ready(self):
+        return (self.summary.get("roomReady") == "true" and self.summary.get("map") == self.map
+                and self.summary.get("instance") == self.world.get("instance")
+                and self.summary.get("mapGeneration") == self.world.get("generation"))
+
     def survivor_roster(self, offer, presentation=False):
         world = self.world
         primary, survivor = world.get("primarySeat"), offer.get("survivorSeat")
         if (self.phase != ("presentation" if presentation else "active")
                 or (not presentation and world.get("screen") != "none") or world.get("primaryDown") != "true"
                 or not self.members or primary not in SEATS or survivor not in SEATS or primary == survivor
-                or self.summary.get("roomReady") != "true" or self.summary.get("map") != self.map
-                or self.summary.get("instance") != world.get("instance")
-                or self.summary.get("mapGeneration") != world.get("generation")):
+                or not self.stock_room_ready()):
             return []
         reported = world.get("downSeats")
         declared = [] if reported in {None, "none"} else reported.split("/")
@@ -253,7 +265,7 @@ class Snapshot:
         zero_costs = offer.get("zeroCosts", "")
         if (offer.get("mode") != "survivorUse" or not number(offer.get("id")) or not offer.get("object")
                 or any(field in offer for field in ("cost", "healthCost", "encounterCost"))
-                or ("zeroCosts" in offer and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*/0(?:\+[A-Za-z][A-Za-z0-9_]*/0)*", zero_costs))
+                or ("zeroCosts" in offer and not ZERO_STOCK_COSTS.fullmatch(zero_costs))
                 or offer.get("autoActivate") not in {None, "false"}):
             return []
         handler = offer.get("handler")
@@ -308,12 +320,17 @@ class Evidence:
         self.source = source
         self.last = None
         self.pending = None
+        self.pending_ack = None
+        self.pending_use_observed = False
         self.history = []
         self.failures = []
+        self.dispatch_expiries = {}
         self.blocked_action = None
         self.blocked_snapshot = None
         self.purchase_recoveries = []
         self.purchase_ready = None
+        self.required_use_recoveries = []
+        self.required_use_ready = None
         self.clear_retirements = []
         self.clear_settlements = []
         self.clear_restart = None
@@ -330,6 +347,7 @@ class Evidence:
         self.browse_attempts = []
         self.browse_seen = None
         self.rooms = {}
+        self.room_party = None
         self.milestones = {}
         self.nights = defaultdict(list)
         self.active_bosses = set()
@@ -353,6 +371,70 @@ class Evidence:
             "record": event["seq"], "at": event["at"],
         }
 
+    def primary_room_roster(self, snapshot, presentation=False):
+        established = self.room_party
+        world = snapshot.world
+        primary = world.get("primarySeat")
+        if (not established or established["identity"] != snapshot.identity or established["members"] != snapshot.members
+                or established["scope"] != self.stock_room_scope(world) or not snapshot.stock_room_ready()
+                or snapshot.phase != ("presentation" if presentation else "active")
+                or primary not in SEATS or established["primary"] != primary
+                or world.get("primaryDown") != "false" or world.get("heroDead") != "false"
+                or world.get("handlingDeath") != "false"
+                or (not presentation and (world.get("inputAllowed") != "true" or world.get("screen") != "none"
+                                          or world.get("dialogue") not in {None, "none"}))):
+            return []
+        reported = world.get("downSeats")
+        declared = [] if reported in {None, "none"} else reported.split("/")
+        if len(declared) != len(set(declared)) or not set(declared).issubset(SEATS - {primary}):
+            return []
+        roster = []
+        actorless = set()
+        for seat, expected in zip(sorted(SEATS), established["actors"]):
+            slot = snapshot.slots[seat]
+            actor = slot.get("actor")
+            if (seat != primary and actor == "none" and slot.get("inputBound") == slot.get("eligible") == "false"
+                    and (seat in declared or slot.get("reason") == "guest down in this room")):
+                actorless.add(seat)
+                roster.append("none")
+                continue
+            hero = snapshot.heroes.get(actor, {})
+            hp = hero.get("hp", "")
+            if actor != expected or hero.get("seat") != seat or hero.get("connected") == "false":
+                return []
+            if (seat != primary and hero.get("alive") == "false" and slot.get("eligible") == "false"
+                    and re.fullmatch(r"0(?:\.0+)?/\S+", hp)):
+                roster.append("none")
+                continue
+            if (hero.get("alive") != "true" or slot.get("inputBound") != "true"
+                    or (seat == primary and actor != world.get("primaryActor"))
+                    or not re.fullmatch(r"(?:[1-9][0-9]*(?:\.[0-9]+)?|0\.[0-9]*[1-9][0-9]*)/\S+", hp)
+                    or (not presentation and slot.get("eligible") != "true")):
+                return []
+            roster.append(actor)
+        return roster if "none" in roster and (reported is None or set(declared) == actorless) else []
+
+    def primary_room_action(self, snapshot, offer):
+        kind, mode = offer.get("kind"), offer.get("mode")
+        handler, subject = offer.get("handler"), offer.get("object")
+        if not free_stock_use(offer):
+            return []
+        world = snapshot.world
+        clear = (kind == "clear" and mode == "clear" and world.get("encounterState") == "active"
+                 and offer.get("key") == world.get("encounter") and offer.get("wave") == world.get("wave")
+                 and offer.get("method") in {"kill", "damage"})
+        pickup = (kind == "interact" and handler in SURVIVOR_USE_HANDLERS
+                  and offer.get("required") == "true" and offer.get("key") == subject)
+        exit_ = (kind == "exit" and handler == "AttemptUseDoor" and offer.get("destinationMode") == "assigned"
+                 and offer.get("destination") not in {None, "none", "unknown"} and offer["destination"] == offer.get("key"))
+        if clear or (mode == "use" and number(offer.get("id")) and subject not in {None, "none", "unknown"} and (pickup or exit_)):
+            return self.primary_room_roster(snapshot)
+        return []
+
+    def action_source(self, snapshot, offer):
+        return (snapshot.actors or (snapshot.phase == "presentation" and offer.get("kind") != "clear")
+                or snapshot.survivor_action(offer) or self.primary_room_action(snapshot, offer))
+
     def begin_action(self, intent):
         before = self.last
         require(before and not self.pending and not self.replay, "Action journal overlaps an unresolved request")
@@ -368,10 +450,7 @@ class Evidence:
             require(intent.get("clearSettled") == offer["clearSettled"], "Clear intent omitted its settled stock request")
         require(not self.already_browsed(before, offer), "This stock menu navigation was already attempted at this position")
         survivor = before.survivor_action(offer)
-        require(before.actors or before.phase == "presentation" or survivor,
-                "Action has no four-actor, stock presentation or eligible survivor readback")
-        require(before.actors or intent["kind"] != "clear" or survivor,
-                "Clear needs four verified actors or an eligible survivor in the source room")
+        require(self.action_source(before, offer), "Action has no four-actor, stock presentation or eligible same-room party readback")
         if offer.get("survivorSeat") or offer.get("survivorActor") or offer.get("mode") == "survivorUse":
             require(survivor and all(intent.get(key) == offer.get(key) for key in ("survivorSeat", "survivorActor")),
                     "Stock action disagrees with its exact native survivor")
@@ -380,7 +459,8 @@ class Evidence:
                     and not any(action["generation"] == intent["generation"] and action.get("id") == offer["id"]
                                 and action.get("handler") == offer["handler"] for action in self.history),
                     "The native survivor target was already used or differs from its offer")
-        require(not any(row["request"] == intent["request"] for row in self.history + self.failures),
+        require(intent["request"] not in self.dispatch_expiries
+                and not any(row["request"] == intent["request"] for row in self.history + self.failures),
                 "Repeated request id")
         if self.purchase_ready:
             recovery = self.purchase_ready
@@ -389,6 +469,14 @@ class Evidence:
             self.purchase_ready = None
         else:
             require(not intent.get("purchaseRetryFor"), "Stock purchase retry has no pre-debit proof")
+        if self.required_use_ready:
+            recovery = self.required_use_ready
+            require(intent.get("requiredUseRetryFor") == recovery["request"]
+                    and offer["token"] == self.required_use_token(before, recovery),
+                    "Only the freshly reoffered free stock pickup may proceed")
+            self.required_use_ready = None
+        else:
+            require(not intent.get("requiredUseRetryFor"), "Required pickup retry has no pre-Use proof")
         if self.pickup_subject(offer, before):
             require(not any(opened["before"]["generation"] == intent["generation"]
                             and opened["sourceId"] == offer["id"] and opened["sourceName"] == offer["object"]
@@ -401,24 +489,65 @@ class Evidence:
             self.blocked_action = None
             self.generation_since = intent["at"]
         self.pending = (intent, before)
+        self.pending_ack = None
+        self.pending_use_observed = False
         self.gather_window = None
         if intent["kind"] == "claim" and intent["key"] == QUEST:
             require("fates_epilogue" in self.milestones and not before.credits() and before.wallet(),
                     "Fates cash-out needs a prior narrative milestone and four baseline wallets")
             self.reward_before = before.wallet()
 
-    def check_action(self, current, events, event):
+    def expire_before_dispatch(self, current, intent, before, ack, queue):
+        if (not queue or self.pending_ack or self.blocked_action or ack.get("state") != "rejected"
+                or ack.get("reason") not in {"offer_stale_or_unavailable", "request_busy"}
+                or any(ack.get(field) != intent[field] for field in ("request", "generation", "token"))):
+            return False
+        metadata = (ack.get("kind"), ack.get("key"))
+        unknown = metadata == ("unknown", "unknown")
+        fields = {"campaignAck", "request", "generation", "token", "kind", "key", "state", "reason"}
+        legacy = unknown and ack["reason"] == "offer_stale_or_unavailable" and ack.keys() == fields
+        if not legacy:
+            offer = before.offered[intent["token"]]
+            zero = {"dispatched": "false", "pressed": "false", "workerStarted": "0", "workerPending": "0", "workerInFlight": "0"}
+            quote = {"quotedGeneration": intent["generation"], "quotedId": offer.get("id"),
+                     "quotedWave": offer.get("wave"), "quotedMethod": offer.get("method"),
+                     **{key: offer.get(key) for key in ("survivorSeat", "survivorActor", "zeroCosts")}}
+            if (not (unknown or metadata == (intent["kind"], intent["key"]))
+                    or not ack.keys() <= fields | zero.keys() | quote.keys()
+                    or any(ack.get(key) != value for key, value in zero.items())
+                    or any(key in ack and ack[key] != value for key, value in quote.items())):
+                return False
+        if ack["reason"] == "offer_stale_or_unavailable" and intent["token"] in current.offered:
+            return False
+        self.dispatch_expiries[intent["request"]] = {
+            "intent": intent, "queueRecord": queue, "ack": ack, "before": before.world, "after": current.world,
+        }
+        self.cancelled_tokens.add(intent["token"])
+        self.pending = None
+        return True
+
+    def check_action(self, current, events, event, queue=None):
         if not self.pending:
             return
         intent, before = self.pending
         ack = current.acks.get(intent["request"])
         if not ack:
             return
+        if self.expire_before_dispatch(current, intent, before, ack, queue):
+            return
+        self.pending_ack = ack
+        self.pending_use_observed |= (ack.get("pressed") not in {None, "false"}
+                                      or ack.get("dispatched") not in {None, "false"}
+                                      or any(key in ack for key in ("handlerObserved", "sourceId", "sourceName", "departureObserved"))
+                                      or any(ack.get(key) not in {None, "0"}
+                                             for key in ("workerStarted", "workerPending", "workerInFlight", "workerReturned")))
         for key in ("generation", "kind", "key", "token"):
             require(ack.get(key) == intent[key], f"Authority receipt for {intent['request']} disagrees on {key}")
         offer = before.offered[intent["token"]]
         state = ack.get("state")
         require(state in {"accepted", "completed", "rejected", "failed"}, "Unknown authority action receipt state")
+        require(ack.get("reason") not in {"offer_stale_or_unavailable", "request_busy"} or state == "rejected",
+                "Pre-dispatch refusal has an incompatible authority receipt state")
         if self.blocked_action:
             require(ack == self.blocked_action["ack"], "Authority changed a terminal action receipt")
             return
@@ -444,7 +573,7 @@ class Evidence:
                     "Authority action receipt disagrees with the offered survivor")
         if state != "completed":
             return
-        gather_site = (self.gather_scope(before.world), offer.get("id"))
+        gather_site = (self.stock_room_scope(before.world), offer.get("id"))
         if gather_site in self.gather_fences:
             if self.advance_gather_health(gather_site, before, current, offer, ack):
                 self.confirm_action(intent, before, current, ack)
@@ -636,7 +765,7 @@ class Evidence:
         return None
 
     @staticmethod
-    def gather_scope(world):
+    def stock_room_scope(world):
         return tuple(world.get(field) for field in ("generation", "map", "night", "instance"))
 
     @staticmethod
@@ -652,7 +781,7 @@ class Evidence:
     def gather_node(snapshot, offer):
         node = snapshot.stock_fact("nodeHealth", offer["id"])
         if (node.get("id") == offer["id"] and node.get("resource") == offer["resource"]
-                and Evidence.gather_scope(node) == Evidence.gather_scope(snapshot.world)):
+                and Evidence.stock_room_scope(node) == Evidence.stock_room_scope(snapshot.world)):
             return node
         return {}
 
@@ -673,12 +802,12 @@ class Evidence:
         intent, source = self.pending
         offer = failure["offer"]
         if (not self.settled_gathering_room(current) or current.actors != source.actors
-                or self.gather_scope(current.world) != self.gather_scope(source.world)):
+                or self.stock_room_scope(current.world) != self.stock_room_scope(source.world)):
             return
         raw = current.stock_fact("nodeHealth", offer["id"])
         if raw and self.gather_node(current, offer).get("swingSettled") != "true":
             return
-        key = (self.gather_scope(source.world), offer["id"])
+        key = (self.stock_room_scope(source.world), offer["id"])
         retirement = {"request": intent["request"], "token": intent["token"], "offer": offer,
                       "before": source.world, "after": current.world, "ack": failure["ack"], "actors": current.actors,
                       "resourceBefore": source.stock_fact("resource", offer["resource"]).get("value"),
@@ -698,7 +827,7 @@ class Evidence:
         offer = retirement["offer"]
         resource = current.stock_fact("resource", offer["resource"]).get("value")
         if (not self.settled_gathering_room(current) or current.actors != retirement["actors"]
-                or self.gather_scope(current.world) != self.gather_scope(retirement["before"])
+                or self.stock_room_scope(current.world) != self.stock_room_scope(retirement["before"])
                 or resource != retirement["resourceAtRetirement"]):
             self.gather_window = None
             return
@@ -710,11 +839,11 @@ class Evidence:
         self.gather_outcomes[request] = {"request": request, "node": node, "nodeHealthBefore": offer["nodeHealth"],
                                          "resourceBefore": retirement["resourceBefore"], "resourceAfter": resource}
         self.gather_records.append(("observed_gathering", self.gather_outcomes[request]))
-        self.gather_health[(self.gather_scope(current.world), offer["id"])] = node["value"]
+        self.gather_health[(self.stock_room_scope(current.world), offer["id"])] = node["value"]
         self.gather_window = None
 
     def fresh_gathering_offer(self, snapshot, offer):
-        site = (self.gather_scope(snapshot.world), offer.get("id"))
+        site = (self.stock_room_scope(snapshot.world), offer.get("id"))
         retirement = self.gather_fences.get(site)
         if not retirement:
             return True
@@ -740,7 +869,7 @@ class Evidence:
                 and ack.get("resourceBefore") == baseline
                 and self.stock_ore_delta(health, after, baseline, balance),
                 "Fresh stock swing receipt disagrees with its original node, health or wallet")
-        if (self.gather_scope(current.world) != site[0] or current.actors != source.actors
+        if (self.stock_room_scope(current.world) != site[0] or current.actors != source.actors
                 or not self.settled_gathering_room(current)):
             return False
         node = self.gather_node(current, offer)
@@ -849,6 +978,76 @@ class Evidence:
             require(number(current.stock_fact(kind, currency).get("value")) == expected,
                     "Restored stock purchase has an unexpected debit or spend tally")
         return True
+
+    def required_use_roster(self, snapshot, offer):
+        if snapshot.phase == "presentation":
+            return snapshot.bindings or self.primary_room_roster(snapshot, presentation=True)
+        return snapshot.actors or self.primary_room_action(snapshot, offer)
+
+    @staticmethod
+    def required_use_balances(snapshot, offer):
+        names = {part.split("/")[0] for field in ("cost", "zeroCosts") for part in offer.get(field, "").split("+") if part}
+        if offer.get("resource"):
+            names.add(offer["resource"])
+        return {name: snapshot.stock_fact("resource", name).get("value") for name in sorted(names)}
+
+    def failed_required_use(self):
+        if not self.pending or not self.blocked_action or self.pending_use_observed:
+            return None
+        intent, source = self.pending
+        failure, terminal = self.blocked_action, self.blocked_snapshot
+        offer, ack = failure["offer"], failure["ack"]
+        if (intent.get("requiredUseRetryFor") or offer.get("kind") != "interact" or offer.get("mode") != "use"
+                or offer.get("required") != "true" or offer.get("handler") not in SURVIVOR_USE_HANDLERS
+                or not number(offer.get("id")) or offer.get("object") != offer.get("key") or not free_stock_use(offer)
+                or source.phase != "active" or source.world.get("screen") != "none"
+                or source.world.get("inputAllowed") != "true" or not number(source.world.get("required"))
+                or not source.stock_room_ready() or not terminal.stock_room_ready()
+                or ack.get("request") != intent["request"] or ack["state"] != "rejected"
+                or ack.get("reason") != "action_scope_changed" or ack.get("pressed") != "false"
+                or ack.get("retryable") != "false"):
+            return None
+        typed = {"dispatched": "false", "neutralized": "true", "interrupted": "true", "quotedId": offer["id"],
+                 "quotedGeneration": intent["generation"], "quotedHandler": offer["handler"],
+                 "blockedReason": "stock_presentation_wait_expired"}
+        if ack.keys() & typed.keys():
+            if any(ack.get(key) != value for key, value in typed.items()):
+                return None
+        elif terminal.phase != "presentation" or terminal.world.get("inputAllowed") != "false" or number(ack.get("step")) is None:
+            return None
+        if self.stock_room_scope(source.world) != self.stock_room_scope(terminal.world):
+            return None
+        if (any(terminal.world.get(field) != source.world.get(field)
+                for field in ("primarySeat", "primaryActor", "heroDead", "handlingDeath", "primaryDown", "required"))
+                or any(source.world.get(field) != "false" for field in ("heroDead", "handlingDeath", "primaryDown"))
+                or terminal.world.get("pickupId") == offer["id"]):
+            return None
+        roster = self.required_use_roster(source, offer)
+        balances = self.required_use_balances(source, offer)
+        if (not roster or self.required_use_roster(terminal, offer) != roster
+                or self.required_use_balances(terminal, offer) != balances
+                or any(value is not None and number(value) is None for value in balances.values())
+                or any(self.stock_room_scope(prior["before"]) == self.stock_room_scope(source.world)
+                       and prior["offer"]["id"] == offer["id"] for prior in self.required_use_recoveries)):
+            return None
+        return {"request": intent["request"], "offer": offer, "ack": ack, "before": source.world,
+                "actors": roster, "balances": balances}
+
+    def required_use_token(self, snapshot, recovery):
+        offer, source = recovery["offer"], recovery["before"]
+        world = snapshot.world
+        if (snapshot.phase != "active" or world.get("inputAllowed") != "true" or world.get("screen") != "none"
+                or not snapshot.stock_room_ready() or self.stock_room_scope(world) != self.stock_room_scope(source)
+                or any(world.get(field) != source.get(field) for field in
+                       ("primarySeat", "primaryActor", "heroDead", "handlingDeath", "primaryDown", "required"))
+                or self.required_use_roster(snapshot, offer) != recovery["actors"]
+                or world.get("pickupId") == offer["id"] or self.required_use_balances(snapshot, offer) != recovery["balances"]):
+            return None
+        matches = [row["token"] for row in snapshot.offers if row["token"] != offer["token"]
+                   and row["token"] not in self.cancelled_tokens and free_stock_use(row)
+                   and all(row.get(key) == offer.get(key) for key in
+                           ("kind", "key", "id", "handler", "object", "mode", "required", "resource", "cost", "zeroCosts"))]
+        return matches[0] if len(matches) == 1 else None
 
     @staticmethod
     def assigned_destination(offer):
@@ -978,10 +1177,10 @@ class Evidence:
         self.pending = None
         self.blocked_action = None
 
-    @staticmethod
-    def pickup_subject(offer, before):
+    def pickup_subject(self, offer, before):
         subject = offer.get("object")
-        source = (before.actors if offer.get("mode") == "use" else before.survivor_use(offer))
+        source = ((before.actors or self.primary_room_action(before, offer)) if offer.get("mode") == "use"
+                  else before.survivor_use(offer))
         if (offer.get("kind") == "interact" and offer.get("handler") == "UseLoot"
                 and number(offer.get("id")) and subject and subject == offer.get("key")
                 and source and before.world.get("screen") == "none"
@@ -1023,13 +1222,14 @@ class Evidence:
         if offer.get("mode") == "survivorUse":
             source_actors = before.survivor_use(offer)
             arrived_actors = current.survivor_roster(offer, presentation=True)
+        elif not before.actors:
+            source_actors = self.primary_room_action(before, offer)
+            arrived_actors = self.primary_room_roster(current, presentation=True)
         else:
             source_actors, arrived_actors = before.actors, current.bindings
         if not arrived_actors or arrived_actors != source_actors:
             return
-        require(current.summary.get("roomReady") == "true"
-                and all(current.summary.get(field) == world.get(field) for field in ("map", "instance"))
-                and current.summary.get("mapGeneration") == world.get("generation"),
+        require(current.stock_room_ready(),
                 "The bound seats do not belong to the stock pickup room")
         self.presentations.append({"request": intent["request"], "token": intent["token"],
                                    "sourceId": subject[0], "sourceName": subject[1],
@@ -1122,7 +1322,7 @@ class Evidence:
                           and not self.deferred_approach(snapshot, offer)
                           and self.fresh_gathering_offer(snapshot, offer)
                           and self.valid_clear_restart(snapshot, offer)
-                          and (snapshot.actors or snapshot.phase == "presentation" or snapshot.survivor_action(offer))]
+                          and self.action_source(snapshot, offer)]
         return view
 
     @staticmethod
@@ -1248,7 +1448,7 @@ class Evidence:
                 require(prior == row, "Two loaded-room events reported for one generation")
         return result
 
-    def observe(self, current, event):
+    def observe(self, current, event, queue=None):
         before = self.last
         require(current.identity and current.boot.get("intact") == "true"
                 and current.summary.get("stage") == "Campaign"
@@ -1294,9 +1494,15 @@ class Evidence:
                     and current.map == current.summary.get("map"), "Four actors do not belong to the reported stock room")
             known = self.rooms.setdefault(current.generation, current.map)
             require(known == current.map, "Playable room identity changed inside its generation")
+            if current.phase == "active" and current.stock_room_ready() and current.night and number(current.world.get("instance")):
+                self.room_party = {"identity": current.identity, "members": current.members, "actors": current.actors,
+                                   "scope": self.stock_room_scope(current.world), "primary": current.world.get("primarySeat")}
+        for request, receipt in current.acks.items():
+            expired = self.dispatch_expiries.get(request)
+            require(not expired or expired["ack"] == receipt, "Authority changed an expired dispatch receipt")
         self.high_night = max(self.high_night, current.night or 0)
         old_history = len(self.history)
-        self.check_action(current, events, event)
+        self.check_action(current, events, event, queue)
         automatic = self.rejected_auto_destination()
         departure = self.rejected_departure_route()
         pickup = self.unconfirmed_pickup_subject()
@@ -1316,6 +1522,16 @@ class Evidence:
         purchase = self.predebit_offer()
         if purchase and current.acks.get(self.blocked_action["request"]) == self.blocked_action["ack"]:
             self.reconcile_predebit(current, purchase)
+        required_use = self.failed_required_use()
+        if required_use and current.acks.get(required_use["request"]) == required_use["ack"]:
+            token = self.required_use_token(current, required_use)
+            if token:
+                required_use.update(after=current.world, freshOffer=current.offered[token])
+                self.required_use_recoveries.append(required_use)
+                self.required_use_ready = required_use
+                self.cancelled_tokens.add(required_use["offer"]["token"])
+                self.pending = None
+                self.blocked_action = None
         failed_clear = self.failed_clear()
         if failed_clear and current.acks.get(failed_clear["request"]) == failed_clear["ack"]:
             self.retire_failed_clear(current, failed_clear)
@@ -1523,16 +1739,19 @@ class Journal:
         self.recorded_cancellations = 0
         self.recorded_browse_attempts = 0
         self.recorded_purchase_recoveries = 0
+        self.recorded_required_use_recoveries = 0
         self.recorded_clear_retirements = 0
         self.recorded_clear_settlements = 0
         self.recorded_gathers = 0
         self.last_notice = None
         self.queued = set()
+        self.campaign_queue = {}
         self.last_intent_seq = None
         self.prequeue_rejection = None
         self.prequeue_expiries = []
         self.expired_requests = set()
         self.recorded_prequeue_expiries = 0
+        self.recorded_dispatch_expiries = 0
         if self.path.exists():
             with self.path.open("r+b") as file:
                 while line := file.readline():
@@ -1553,7 +1772,9 @@ class Journal:
             if decline:
                 require(decline["request"] not in current.acks,
                         "Prequeue refusal conflicts with an authority receipt; original intent remains unresolved")
-            self.evidence.observe(current, event)
+            pending = self.evidence.pending
+            queue = self.campaign_queue.get(pending[0]["request"]) if pending else None
+            self.evidence.observe(current, event, queue)
             self.latest = event
             if decline:
                 intent, source = self.evidence.pending
@@ -1574,6 +1795,12 @@ class Journal:
                     and event["expiry"] == self.prequeue_expiries[self.recorded_prequeue_expiries],
                     "Prequeue expiry disagrees with its journaled refusal and fresh stock observation")
             self.recorded_prequeue_expiries += 1
+        elif kind == "dispatch_expiry":
+            expiries = list(self.evidence.dispatch_expiries.values())
+            require(self.recorded_dispatch_expiries < len(expiries)
+                    and event["expiry"] == expiries[self.recorded_dispatch_expiries],
+                    "Dispatch expiry disagrees with the owned queue and stock rejection")
+            self.recorded_dispatch_expiries += 1
         elif kind == "reward_replay":
             self.evidence.begin_replay(event)
         elif kind == "confirmation":
@@ -1616,6 +1843,11 @@ class Journal:
                     and event["purchase"] == self.evidence.purchase_recoveries[self.recorded_purchase_recoveries],
                     "Stock purchase recovery disagrees with its pre-debit evidence")
             self.recorded_purchase_recoveries += 1
+        elif kind == "required_use_retry":
+            require(self.recorded_required_use_recoveries < len(self.evidence.required_use_recoveries)
+                    and event["recovery"] == self.evidence.required_use_recoveries[self.recorded_required_use_recoveries],
+                    "Required pickup retry disagrees with the original unpressed receipt or fresh stock offer")
+            self.recorded_required_use_recoveries += 1
         elif kind == "failed_clear_retirement":
             require(self.recorded_clear_retirements < len(self.evidence.clear_retirements)
                     and event["retirement"] == self.evidence.clear_retirements[self.recorded_clear_retirements],
@@ -1636,10 +1868,15 @@ class Journal:
             if request is None and (match := re.match(r"queued env campaign ([^ ]+) ", event["message"])):
                 request = match[1]
             if request:
-                require(request not in self.expired_requests
+                require(request not in self.expired_requests and request not in self.evidence.dispatch_expiries
                         and (not self.prequeue_rejection or request != self.prequeue_rejection["request"]),
-                        "Queue receipt contradicts a definitive prequeue refusal")
+                        "Queue receipt contradicts a definitive request expiry")
                 self.queued.add(request)
+                if self.evidence.pending:
+                    intent, _ = self.evidence.pending
+                    expected = f"queued env campaign {intent['request']} {intent['generation']} {intent['token']}"
+                    if request == intent["request"] and event["message"] == expected:
+                        self.campaign_queue.setdefault(request, event["seq"])
         elif kind == "result" and event.get("status") in {"pass", "diagnostic"}:
             require(event["status"] == self.evidence.result(self.owner["target"], self.owner["rooms"]),
                     "Recorded result is missing its proof")
@@ -1717,8 +1954,12 @@ class Journal:
             summary.insert(-1, f"Stock menu navigation attempts with no change {len(proof.browse_attempts)}")
         if self.prequeue_expiries:
             summary.insert(-1, f"Offers expired before enqueue {len(self.prequeue_expiries)}")
+        if proof.dispatch_expiries:
+            summary.insert(-1, f"Queued requests rejected before stock dispatch {len(proof.dispatch_expiries)}")
         if proof.purchase_recoveries:
             summary.insert(-1, f"Verified stock pre-debit recoveries {len(proof.purchase_recoveries)}")
+        if proof.required_use_recoveries:
+            summary.insert(-1, f"Required stock pickups safely reoffered before Use {len(proof.required_use_recoveries)}")
         if proof.clear_retirements:
             summary.insert(-1, f"Failed clears retired after stock return {len(proof.clear_retirements)}")
         if proof.clear_settlements:
@@ -1742,7 +1983,9 @@ class Journal:
                       cancelledActions=len(proof.cancellations),
                       unchangedBrowseAttempts=len(proof.browse_attempts),
                       prequeueExpiries=len(self.prequeue_expiries),
+                      dispatchExpiries=len(proof.dispatch_expiries),
                       stockPredebitRecoveries=len(proof.purchase_recoveries),
+                      requiredUseRecoveries=len(proof.required_use_recoveries),
                       retiredFailedClears=len(proof.clear_retirements),
                       settledFailedClears=len(proof.clear_settlements),
                       observedGathering=len(proof.gather_outcomes), unverifiedGathering=unverified_gathers,
@@ -1866,6 +2109,8 @@ def dispatch(stage, journal, version, current, token):
                    if key in offer})
     if journal.evidence.purchase_ready:
         intent["purchaseRetryFor"] = journal.evidence.purchase_ready["request"]
+    if journal.evidence.required_use_ready:
+        intent["requiredUseRetryFor"] = journal.evidence.required_use_ready["request"]
     journal.add("intent", intent=intent)
     journal.publish("running", f"{offer['kind']} {offer['key']}", version)
     submit_intent(stage, journal, intent)
@@ -1889,13 +2134,19 @@ def recover_pending(stage, journal, payload, current, intent):
     exact_offer = current.offered.get(intent["token"], {})
     if (request in journal.queued or request in current.acks or payload.get("queued") is not False
             or current.world["generation"] != intent["generation"]
-            or any(exact_offer.get(field) != intent[field] for field in ("kind", "key"))):
+            or any(exact_offer.get(field) != intent[field] for field in ("kind", "key"))
+            or not journal.evidence.action_source(current, exact_offer)):
         return
     if intent.get("survivorSeat") and (not current.survivor_action(exact_offer) or any(
             exact_offer.get(key) != intent.get(key) for key in ("survivorSeat", "survivorActor"))):
         return
     if intent.get("clearSettled") and exact_offer.get("clearSettled") != intent["clearSettled"]:
         return
+    if intent.get("requiredUseRetryFor"):
+        recovery = next(item for item in journal.evidence.required_use_recoveries
+                        if item["request"] == intent["requiredUseRetryFor"])
+        if journal.evidence.required_use_token(current, recovery) != intent["token"]:
+            return
     if not journal.prequeue_rejection and submit_intent(stage, journal, intent, resumed=True):
         return time.time()
 
@@ -1912,7 +2163,7 @@ def drive(stage, journal, version):
     restart_intent = proof.pending[0] if proof.pending else None
     prior_failure = proof.blocked_action
     recovered_at = None
-    expiry_start = len(journal.prequeue_expiries)
+    expiry_start = len(journal.prequeue_expiries) + len(proof.dispatch_expiries)
     payload = stage.start(journal, version)
     active_since = time.time()
     last_read = time.monotonic()
@@ -1946,6 +2197,8 @@ def drive(stage, journal, version):
                 journal.add("observed_browse_noop", attempt=proof.browse_attempts[journal.recorded_browse_attempts])
             while journal.recorded_purchase_recoveries < len(proof.purchase_recoveries):
                 journal.add("observed_predebit", purchase=proof.purchase_recoveries[journal.recorded_purchase_recoveries])
+            while journal.recorded_required_use_recoveries < len(proof.required_use_recoveries):
+                journal.add("required_use_retry", recovery=proof.required_use_recoveries[journal.recorded_required_use_recoveries])
             while journal.recorded_clear_retirements < len(proof.clear_retirements):
                 journal.add("failed_clear_retirement", retirement=proof.clear_retirements[journal.recorded_clear_retirements])
             while journal.recorded_clear_settlements < len(proof.clear_settlements):
@@ -1955,8 +2208,11 @@ def drive(stage, journal, version):
                 journal.add(kind, gathering=gathering)
             while journal.recorded_prequeue_expiries < len(journal.prequeue_expiries):
                 journal.add("prequeue_expiry", expiry=journal.prequeue_expiries[journal.recorded_prequeue_expiries])
-            require(len(journal.prequeue_expiries) - expiry_start < MAX_PREQUEUE_EXPIRIES,
-                    "Live offers repeatedly changed before enqueue. Inspect stage status before resuming.")
+            dispatch_expiries = list(proof.dispatch_expiries.values())
+            while journal.recorded_dispatch_expiries < len(dispatch_expiries):
+                journal.add("dispatch_expiry", expiry=dispatch_expiries[journal.recorded_dispatch_expiries])
+            require(len(journal.prequeue_expiries) + len(dispatch_expiries) - expiry_start < MAX_DISPATCH_EXPIRIES,
+                    "Live offers repeatedly changed before enqueue or stock dispatch. Inspect stage status before resuming.")
             current = proof.last
             if (current.phase == "active" and current.world.get("hub") == "false"
                     and current.world.get("screen") == "none" and current.world.get("encounterState") == "active"):
@@ -1970,7 +2226,9 @@ def drive(stage, journal, version):
             purchase_wait = proof.predebit_offer()
             clear_wait = proof.failed_clear()
             gather_wait = proof.failed_gathering()
-            if failure and not (auto_wait or departure_wait or pickup_wait or optional_wait or purchase_wait or clear_wait or gather_wait):
+            required_use_wait = proof.failed_required_use()
+            if failure and not (auto_wait or departure_wait or pickup_wait or optional_wait or purchase_wait
+                                or clear_wait or gather_wait or required_use_wait):
                 ack = failure["ack"]
                 detail = f"{failure['kind']} {failure['key']}: {ack['state']} ({ack.get('reason', 'no reason')})"
                 if not failure["retryable"]:
@@ -2015,6 +2273,8 @@ def drive(stage, journal, version):
                     message = f"Waiting for a confirmed room after optional gathering cancellation ({optional_wait['key']})."
                 elif purchase_wait:
                     message = f"Waiting for the original stock purchase UI and no-debit proof for {purchase_wait[0]['key']}."
+                elif required_use_wait:
+                    message = f"Waiting for a fresh offer for the original unpressed stock pickup {required_use_wait['offer']['key']}."
                 elif clear_wait:
                     message = "Waiting for a settled stock worker and fresh survivor offer, or a confirmed stock return."
                 else:
@@ -2028,6 +2288,14 @@ def drive(stage, journal, version):
                                     and offer["key"] == "QuestLog"), None)
                 if proof.purchase_ready:
                     dispatch(stage, journal, version, current, proof.purchase_token(current))
+                elif proof.required_use_ready:
+                    token = proof.required_use_token(current, proof.required_use_ready)
+                    if token:
+                        dispatch(stage, journal, version, current, token)
+                    else:
+                        require(now - active_since < PHASE_LIMIT.get(current.phase, 65),
+                                "The original unpressed pickup no longer has a matching live offer. Inspect stage status.")
+                        journal.publish("running", "Waiting for the original unpressed stock pickup to be offered again.", version)
                 elif stock_reward and not proof.replay_verified and current.actors and current.world.get("screen", "none") == "none":
                     seat = stock_reward[0]
                     player = next(player for player in current.players if str(player["requestedSeat"]) == seat)
