@@ -11,7 +11,7 @@ from tools.campaign.route import next_action
 from tools.campaign.runner import Blocked, Evidence, Journal, Snapshot
 
 
-def report(*, complete=False, receipt=None, event=True, pin=False, used_pin=False, reconnect=False,
+def report(*, complete=False, receipt=None, event=True, pin=False, used_pin=False, pin_requirement=None, reconnect=False,
            map_name="F_Combat13", primary_down=False, required=0, generation=68, instance=70, unbound=False):
     state, wave = ("complete", 3) if complete else ("active", 2)
     actor_base = 100 if generation == 68 else 200
@@ -34,6 +34,8 @@ def report(*, complete=False, receipt=None, event=True, pin=False, used_pin=Fals
         lines.append(f"campaignEvent=289 {scope} kind=encounter key=GeneratedF value=complete detail=3")
     if pin:
         lines.append("campaignFact=trait key=BlockDeathKeepsake value=true")
+    if pin_requirement is not None:
+        lines.append(f"campaignFact=requirement key=TrueFatesQuestCanBeCompleted value={pin_requirement}")
     if receipt:
         lines.append("campaignAck=r " + " ".join(f"{key}={value}" for key, value in receipt.items()))
     players = []
@@ -78,11 +80,27 @@ class CampaignEncounterClearTest(unittest.TestCase):
 
     def test_route_prefers_sustained_only_for_unprotected_combat(self):
         self.assertEqual(next_action(report().view(), "main", ())["token"], "z-sustained")
-        for state in (report(pin=True), report(used_pin=True)):
+        for state in (report(pin=True), report(used_pin=True), report(pin=True, pin_requirement="true"),
+                      report(pin=True, used_pin=True, pin_requirement="true")):
             self.assertFalse(state.clear_offer_ready(state.offered["z-sustained"]))
             self.assertEqual(next_action(state.view(), "main", ())["token"], "a-legacy")
         boss = report(map_name="F_Boss01")
         self.assertFalse(boss.clear_offer_ready(boss.offered["z-sustained"]))
+
+    def test_early_pin_stock_offer_survives_the_native_timer_start(self):
+        proof = Evidence("fixture")
+        inactive = report(pin=True, pin_requirement="false")
+        offer = inactive.offered["z-sustained"]
+        self.assertTrue(inactive.clear_offer_ready(offer))
+        self.assertEqual(next_action(proof.policy_view(inactive), "epilogue", ())["token"], offer["token"])
+        proof.last = inactive
+        proof.begin_action(INTENT)
+        ticking = report(pin=True, used_pin=True, pin_requirement="false")
+        self.assertTrue(ticking.clear_offer_ready(ticking.offered["z-sustained"]))
+        self.assertEqual(next_action(proof.policy_view(ticking), "epilogue", ())["token"], offer["token"])
+        settled = report(complete=True, receipt=ACK, pin=True, used_pin=True, pin_requirement="false")
+        proof.check_action(settled, settled.events, {"at": 2})
+        self.assertEqual(proof.history[-1]["ack"]["reason"], "stock_encounter_clear_completed")
 
     def test_artemis_field_clear_uses_the_original_survivor_and_completion(self):
         def artemis(map_name="F_Combat05", name="ArtemisCombatF", complete=False, receipt=None):

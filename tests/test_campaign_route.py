@@ -332,6 +332,21 @@ class CampaignRouteTest(unittest.TestCase):
         self.assertEqual(next_action(state, "main", ())["op"], "done")
         self.assertNotEqual(next_action(state, "epilogue", ())["op"], "done")
 
+    def test_pin_rack_and_equip_wait_for_native_fates_eligibility(self):
+        rack = offer("rack", "interact", "GiftRack")
+        pin = offer("equip-pin", "equip", "BlockDeathKeepsake")
+        exit_ = offer("leave", "exit", "F_Opening01", route="underworld")
+        close = offer("close", "close", "GiftRack")
+        ready = fact("requirement", "TrueFatesQuestCanBeCompleted")
+        early = fact("requirement", "TrueFatesQuestCanBeCompleted", "false")
+        for facts in ((), (early,)):
+            self.action(view(rack, exit_, room="Hub_Main", facts=facts), "leave", target="epilogue")
+            self.action(view(pin, close, room="Hub_Main", facts=facts, phase="presentation"), "close", target="epilogue")
+        self.action(view(rack, exit_, room="Hub_Main", facts=(*MAIN_END, ready)), "rack", target="epilogue")
+        self.action(view(pin, close, room="Hub_Main", facts=(*MAIN_END, ready), phase="presentation"),
+                    "equip-pin", target="epilogue")
+        self.action(view(pin, close, room="Hub_Main", facts=(ready,), phase="presentation"), "close")
+
     def test_pin_preserves_enemies_until_real_block_death(self):
         state = view(offer("kill", "clear", "WaveG"), room="G_Combat01",
                      facts=PIN_READY, usedBlockDeath="false", encounterState="active")

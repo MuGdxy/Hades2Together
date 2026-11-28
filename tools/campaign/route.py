@@ -27,6 +27,7 @@ STORM_STOP = "WorldUpgradeStormStop"
 TIME_STOP = "WorldUpgradeTimeStop"
 FATES_QUEST = "QuestRescueFatesTrue"
 PIN = "BlockDeathKeepsake"
+FATES_PIN_REQUIREMENT = "TrueFatesQuestCanBeCompleted"
 
 SURFACE_ROUTE_TEXT = (
     "HecateAboutHermes01", "HecateBossAboutHermes02",
@@ -259,7 +260,7 @@ def _departure_routes(facts, needs, epilogue):
     def has(kind, key):
         return facts.get((kind, key)) == "true"
 
-    if epilogue and has("requirement", "TrueFatesQuestCanBeCompleted"):
+    if epilogue and has("requirement", FATES_PIN_REQUIREMENT):
         return ("underworld",)
     if (not has("upgrade", SURFACE_DOOR)
             or (has("flag", "TyphonDefeatedWithStormStop")
@@ -336,7 +337,7 @@ def _choose(view, target, history, facts, milestones):
         key = offer["key"]
         if key not in MENU_OBJECTS or key == "GiftRack" and target != "epilogue":
             return False
-        if key == "GiftRack" and has("trait", PIN):
+        if key == "GiftRack" and (not pin_goal or has("trait", PIN)):
             return False
         # Close an explored menu and continue through this room if it offers
         # nothing useful. Keep independent plot IDs usable in the same hub.
@@ -401,6 +402,8 @@ def _choose(view, target, history, facts, milestones):
     epilogue = target == "epilogue"
     credits = milestones["credits_finished"]["complete"]
     fates = milestones["fates_dialogue"]["complete"]
+    pin_requirement = facts.get(("requirement", FATES_PIN_REQUIREMENT))
+    pin_goal = epilogue and not fates and pin_requirement == "true"
     if credits and milestones["finale"]["complete"] and all(
         milestones[name]["complete"]
         for name in ("surface_open", "surface_cured", "storm_stop",
@@ -419,7 +422,7 @@ def _choose(view, target, history, facts, milestones):
     encounter = world.get("encounterState")
     clear = (first("clear", lambda offer: offer.get("method") == "guardianKill")
              or first("clear", lambda offer: offer.get("method") != "encounter"))
-    if not has("trait", PIN) and world.get("usedBlockDeath") == "false":
+    if pin_requirement == "false" or not has("trait", PIN) and world.get("usedBlockDeath") == "false":
         clear = first("clear", lambda offer: offer.get("method") == "encounter") or clear
     required_interaction = first("interact", lambda offer: offer.get("required") == "true"
                                  and not offer.get("route"))
@@ -441,9 +444,7 @@ def _choose(view, target, history, facts, milestones):
             cocoon = (min(direct, key=lambda offer: int(offer["id"]), default=None)
                       or min(strikes, key=lambda offer: (offer.get("lineOfSight") != "true",
                              int(offer["distance"]), int(offer["id"])), default=None))
-    pin_attempt = (epilogue and not fates and room.startswith(("F_", "G_"))
-                   and world.get("dream") == "false"
-                   and has("requirement", "TrueFatesQuestCanBeCompleted")
+    pin_attempt = (pin_goal and room.startswith(("F_", "G_")) and world.get("dream") == "false"
                    and has("trait", PIN))
     if pin_attempt and encounter == "active":
         if world.get("usedBlockDeath") == "false":
@@ -514,7 +515,7 @@ def _choose(view, target, history, facts, milestones):
         ) and not has("text", offer["key"])),
         first("gift", lambda offer: epilogue and not fates and offer["key"].startswith(GIFT_PREFIXES)
               and not has("text", offer["key"])),
-        first("equip", lambda offer: epilogue and offer["key"] == PIN and not has("trait", PIN)),
+        first("equip", lambda offer: pin_goal and offer["key"] == PIN and not has("trait", PIN)),
     ]
 
     recipes = MAIN_RECIPES + (FATES_RECIPES if epilogue else ())

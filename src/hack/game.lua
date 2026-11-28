@@ -1254,6 +1254,17 @@ local function hecateDefeated(self, g, world, defeat)
     and not (g.RequiredKillEnemies or {})[boss.ObjectId]
 end
 
+local function protectsFatesPin(g, world)
+  if not (world.map.UsedBlockDeath or world.load.room.UsedBlockDeath or g.HeroHasTrait("BlockDeathKeepsake")) then
+    return false
+  end
+  -- Outside the native Fates attempt, stock completion can cancel an
+  -- active Pin timer. The native countdown and death logic still own it.
+  return not (g.NamedRequirementsData and g.NamedRequirementsData.TrueFatesQuestCanBeCompleted
+    and type(g.IsGameStateEligible) == "function" and g.IsGameStateEligible(nil,
+      { NamedRequirements = { "TrueFatesQuestCanBeCompleted" } }) == false)
+end
+
 local function encounterClearScope(self, lease)
   local g, world, encounter = rom.game, lease.world, lease.encounter
   local load, room = world.load, world.load.room
@@ -1285,7 +1296,7 @@ local function encounterClearScope(self, lease)
   if g.PlayingTextLines or type(g.GetTopScreen) ~= "function" or g.GetTopScreen() then
     return "stock_encounter_clear_presentation"
   end
-  if world.map.UsedBlockDeath or room.UsedBlockDeath or g.HeroHasTrait("BlockDeathKeepsake")
+  if protectsFatesPin(g, world)
     or encounter.ProximitySpawnTriggerType or encounter.OnKillFunctionName or encounter.WipeEnemiesOnKill
     or encounter.WipeEnemiesOnKillAllTypes or encounter.GroupHealth
     or encounter.InProgress and hasProtectedEncounterObject(g, lease) then
