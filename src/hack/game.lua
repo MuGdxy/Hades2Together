@@ -780,10 +780,10 @@ end
 
 local function campaignKillMode(g, world, unit, encounter)
   local room = world.load.room
-  if config and config.stageName == "Guardian" and encounter ~= room.Encounter then
+  if not encounter or not activeCampaignEncounter(room, encounter) then return nil, "enemy_encounter_unconfirmed" end
+  if config and config.stageName == "Guardian" and not Guardian.encounter(g, room, encounter) then
     return nil, "outside_guardian_encounter"
   end
-  if not encounter or not activeCampaignEncounter(room, encounter) then return nil, "enemy_encounter_unconfirmed" end
   if not encounter.InProgress or encounter.Completed then return nil, "enemy_encounter_inactive" end
   if encounter.PreSpawning and not unit.IsAggroed then return nil, "enemy_pre_spawn_not_aggroed" end
   if unit.RoomRequiredObject or unit.DamageType == "Ally" or unit.DamageType == "Neutral"

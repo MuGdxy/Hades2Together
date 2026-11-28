@@ -231,6 +231,19 @@ do
   g.GetLifeDataValue = function(args) return args.Id == phased.ObjectId end
   local unavailable, _, blocked = authority:CampaignKillTargets(2)
   assert(#unavailable == 0 and blocked[phased.ObjectId].reason == "enemy_native_invulnerable")
+  local spawned = { Name = "HecateSpawns01", InProgress = true, CurrentWaveNum = 1 }
+  local originalIds = g.GetIds
+  g.GetIds = function(args) return args.Name == "EnemyTeam" and {2, 3} or {1} end
+  ordinary.Encounter, ordinary.IsDead = spawned, nil
+  room.ActiveEncounters[2] = spawned
+  local unowned = assert(authority:CampaignKillTargets(2))
+  assert(#unowned == 0)
+  phased.SpawnedEncounter = spawned
+  local adds = assert(authority:CampaignKillTargets(2))
+  assert(#adds == 1 and adds[1].unit == ordinary and adds[1].encounter == spawned,
+    "the original Guardian's active stock reinforcement encounter must be actionable")
+  phased.SpawnedEncounter, room.ActiveEncounters[2] = nil, nil
+  ordinary.Encounter, ordinary.IsDead, g.GetIds = encounter, true, originalIds
   g.GetLifeDataValue = function() return false end
   assert(authority:KillAll(2, targets))
   room.H2TGuardianVariant = nil
