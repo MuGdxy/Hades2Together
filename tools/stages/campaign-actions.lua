@@ -464,7 +464,9 @@ local function collect(ctx)
     end
     for id, object in pairs(map.RoomRequiredObjects or {}) do
       if object.Name == "SoulPylon" and not object.IsDead and g.IdExists({ Id = id }) == true
-        and g.IsAlive({ Id = id }) == true and g.GetLifeDataValue({ Id = id, Property = "Invulnerable" }) == false then
+        and g.IsAlive({ Id = id }) == true and not next(object.InvulnerableFlags or {})
+        and not next(object.UntargetableFlags or {}) and g.GetLifeDataValue
+        and not g.GetLifeDataValue({ Id = id, Property = "Invulnerable" }) then
         offer(offers, "objective", object.Name, object, id, { mode = "strike", required = true })
       end
     end
