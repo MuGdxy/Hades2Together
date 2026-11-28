@@ -12,6 +12,8 @@
     ],
     NightBoundary: [["DepartureReady", "待出发"], ["Departed", "出发后 · 独立准备"], ["Returned", "返营房间 · 独立准备"]],
     Campaign: [["none", "原版新游戏"]],
+    Guardian: ["Hecate", "Scylla", "Cerberus", "Chronos", "Polyphemus", "Eris", "Prometheus", "Typhon"]
+      .map((name) => [name, name]),
   };
   const boundaryStates = {
     starting: "等待权威确认", ready: "准备条件已确认", pending: "等待目标房间确认",
@@ -323,6 +325,35 @@
     }));
   }
 
+  function drawGuardian(selected, writable) {
+    const panel = el("stageGuardian");
+    panel.hidden = selected?.preset !== "Guardian";
+    if (panel.hidden) return;
+    const { world = {}, offers = [], facts: rows = [], acks = [] } = selected.guardian || {};
+    facts(el("stageGuardianFacts"), [
+      ["原版房间", world.map], ["原版遭遇", world.encounter], ["遭遇状态", world.encounterState],
+      ["波次", world.wave], ["共享生命", world.groupHealth && world.groupHealth + "/" + world.groupMaxHealth],
+      ["演出", world.screen], ["当前对话", world.dialogue],
+      ["等待输入", world.waiter], ["原因", world.reason],
+      ...rows.filter((row) => row.kind === "blocked").map((row) => [row.key, row.value]),
+    ]);
+    const blocked = new Map(rows.filter((row) => row.kind === "blockedEnemy").map((row) => [row.id, row.value]));
+    el("stageGuardianActors").replaceChildren(...rows.filter((row) => row.kind === "actor").map((row) =>
+      node("li", [row.key + " #" + row.id, row.hp && "HP " + row.hp + "/" + (row.maxHp || missing),
+        row.phase && "阶段 " + row.phase, row.stage && "AI " + row.stage, blocked.get(row.id)].filter(Boolean).join(" · "))));
+    const action = el("stageGuardianAction");
+    action.querySelector("button").disabled = !writable || world.scoped !== "true" || !offers.length;
+    options(el("stageGuardianOffer"), offers.map((offer) => [offer.guardianOffer,
+      [offer.kind, offer.key, offer.targetName, offer.targetId, offer.method].filter(Boolean).join(" · ")]));
+    const receipts = el("stageGuardianReceipts");
+    receipts.hidden = !acks.length;
+    receipts.textContent = acks.map((ack) =>
+      [ack.guardianAck, ack.state, ack.kind, ack.key, ack.reason,
+        ack.workerReturned && "原版回调返回 " + ack.workerReturned + "/" + (ack.workerStarted || "0"),
+        ack.observedLine && "已读回台词 " + ack.observedLine,
+        ack.screenClosed === "true" && "演出已关闭"].filter(Boolean).join(" · ")).join("\n");
+  }
+
   function render() {
     const selected = view?.id === el("stageSelect").value ? view : null;
     const summary = selected?.summary || {};
@@ -344,7 +375,7 @@
     for (const control of el("stageInput").elements) control.disabled = !writable || !connected.length;
     drawPlayers(players, writable && polling);
     drawBoundary(selected, writable);
-    el("stageWorld").hidden = !polling || campaign;
+    el("stageWorld").hidden = !polling || campaign || selected?.preset === "Guardian";
     el("stageKill").disabled = !writable || !polling || summary.scopedEnv !== "true" || !/^\d+$/.test(summary.mapGeneration);
     const nativeRoom = polling && summary.map === "F_Combat01" && summary.roomReady === "true" && summary.mapGeneration;
     for (const [formId, variant] of [["stageEnemy", "Combat"], ["stageBoon", "BoonReady"], ["stageDoor", "DoorReady"]]) {
@@ -359,6 +390,7 @@
       " · 目的地 " + door.destination + " · 就绪 " + truth(door.readyToUse) + " · 使用中 " + truth(door.inUse))));
     drawClaims(selected?.claims || [], connected, writable && polling);
     drawHub(selected, connected, writable);
+    drawGuardian(selected, writable && polling);
     el("stageCampaignRun").querySelector("button").disabled = readOnly || sending;
     const campaignReport = el("stageCampaignReport");
     campaignReport.hidden = !automated;
@@ -367,11 +399,14 @@
     const offers = selected?.campaign?.offers || [];
     campaignAction.hidden = !campaign || automated;
     campaignAction.querySelector("button").disabled = !writable || !polling || !offers.length;
-    options(el("stageCampaignOffer"), offers.map((offer) => [offer.campaignOffer, offer.kind + " · " + offer.key]));
+    options(el("stageCampaignOffer"), offers.map((offer) => [offer.campaignOffer,
+      [offer.kind, offer.key, offer.traitName].filter(Boolean).join(" · ")]));
     const campaignReceipts = el("stageCampaignReceipts");
     campaignReceipts.hidden = !campaign;
+    const slottedSpell = selected?.campaign?.facts?.find((fact) => fact.kind === "spell" && fact.acquired === "true");
     campaignReceipts.textContent = (selected?.campaign?.acks || []).map((ack) =>
-      [ack.campaignAck, ack.state, ack.kind, ack.key, ack.reason].filter(Boolean).join(" · ")).join("\n");
+      [ack.campaignAck, ack.state, ack.kind, ack.key, ack.reason, ack.traitName].filter(Boolean).join(" · "))
+      .concat(slottedSpell ? ["当前咒语 · " + slottedSpell.key + " · " + slottedSpell.value] : []).join("\n");
     facts(el("stageSummary"), [
       ["状态", states[state] || state], ["预设", selected?.preset], ["初始条件", selected?.variant],
       ["场景来源", summary.scene || (state === "staged" ? "原版权威包" : missing)],
@@ -484,6 +519,10 @@
   submit("stageCampaignRun", (values) => action("campaign-run", { ...values, rooms: values.rooms || "" }));
   submit("stageCampaignAction", (values) => action("campaign", {
     token: values.token, generation: view?.campaign?.world?.generation,
+    request: "w" + crypto.randomUUID().replaceAll("-", ""),
+  }));
+  submit("stageGuardianAction", (values) => action("guardian", {
+    token: values.token, generation: view?.guardian?.world?.generation,
     request: "w" + crypto.randomUUID().replaceAll("-", ""),
   }));
   submit("stageInput", (values) => action("input", values));

@@ -345,6 +345,7 @@ assert(loadfile(root .. "/tests/campaign_boot.lua"))()(root, test)
 test("rules modules do not touch the game", function()
   local allowed = {
     ["hack/game.lua"] = true,
+    ["hack/guardian_scope.lua"] = true,
     ["hack/scene.lua"] = true,
     ["hack/hub_room.lua"] = true,
     ["hack/world_night.lua"] = true,

@@ -45,6 +45,13 @@ An active encounter can briefly have zero visible hostiles. During that
 interval the policy waits for a live clear, required pickup, proximity trigger
 or combat objective. Optional gathering resumes once the encounter completes.
 
+In `Q_Story01`, Zeus or Chronos, Demeter when present, and Apollo advance the
+stock palace return. Lifetime dialogue records can coexist with a required
+repeatable line on the current visit. The original `EndRunBoon` at ID 792347
+uses `UseDummyLoot` once live. The selected `PalaceBoonExit` dialogue then
+triggers the normal return via `KillHero`. This is separate from the guardian
+clear. `RoomDataQ.lua`, `NPCData.lua`, `PresentationBiomeQ.lua`
+
 ## Three Fates
 
 - Prep both Hecate and Moros gift tracks. The fishing and tavern incantations

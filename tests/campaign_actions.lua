@@ -64,6 +64,13 @@ local function publish()
   return rows
 end
 
+local function guardianConfig(name, map, encounterName)
+  local seats = {}
+  for seat = 1, 4 do seats[session.slots[seat].name] = seat end
+  return { stageName = "Guardian", stageMap = map, stagePlayerSeats = seats,
+    stageGuardian = { name = name, encounter = encounterName } }
+end
+
 local function find(rows, field, value, kind)
   for _, row in ipairs(rows) do
     if row[field] == value and (not kind or row.kind == kind) then return row end
@@ -215,6 +222,34 @@ scheduled[5]()
 assert(authority:KillAllReceipt().canceled == 1 and not phased.IsDead)
 assert(authority:KillAll())
 assert(authority:KillAllReceipt().state == "empty" and not phased.IsDead)
+
+do
+  local campaignConfig = config
+  config = guardianConfig("Hecate", "F_Boss01", "BossHecate01")
+  room.Name, load.name, authority.map = "F_Boss01", "F_Boss01", "F_Boss01"
+  encounter.Name, room.H2TGuardianVariant = "BossHecate01", "Hecate"
+  local targets = assert(authority:CampaignKillTargets(2))
+  assert(targets[1].unit == phased and targets[1].mode == "damage")
+  assert(not authority:KillAll() and not authority:CampaignKillTargets(1))
+  g.GetLifeDataValue = function(args) return args.Id == phased.ObjectId end
+  local unavailable, _, blocked = authority:CampaignKillTargets(2)
+  assert(#unavailable == 0 and blocked[phased.ObjectId].reason == "enemy_native_invulnerable")
+  g.GetLifeDataValue = function() return false end
+  assert(authority:KillAll(2, targets))
+  room.H2TGuardianVariant = nil
+  scheduled[6]()
+  assert(authority:KillAllReceipt().canceled == 1 and not phased.IsDead)
+  assert(not authority:CampaignKillTargets(2))
+  room.H2TGuardianVariant = "Hecate"
+  assert(authority:KillAll(2, assert(authority:CampaignKillTargets(2))))
+  scheduled[#scheduled]()
+  local receipt = authority:KillAllReceipt()
+  assert(phased.IsDead and receipt.completed == 1 and receipt.workerSettled)
+  assert(receipt.workerStarted == 1 and receipt.workerReturned == 1)
+  phased.IsDead, room.H2TGuardianVariant = nil, nil
+  room.Name, load.name, authority.map = "F_Opening01", "F_Opening01", "F_Opening01"
+  config = campaignConfig
+end
 
 local brawler = { Name = "Brawler", ObjectId = 5, Health = 255, Encounter = encounter }
 g.ActiveEnemies[5] = brawler
@@ -1219,9 +1254,417 @@ local function testRequiredPresentation()
 end
 testRequiredPresentation()
 
-if arg and arg[1] then
+local function testGuardianPresentations(scope)
+  local campaignConfig = config
+  local offerField, ackField, worldField = scope .. "Offer", scope .. "Ack", scope .. "World"
+  local function submit(request, generation, token)
+    return Campaign.submit(game, scope, { "env", scope, request, tostring(generation), token })
+  end
+  local pendingWorkers, target, notified
+  local waiters = {}
+  g.HasWaitUntil = function(event) return waiters[event] == true end
+  g.CancelNotify = function(args) assert(waiters[args.Name]) end
+  g.notifyExistingWaiters = function(event)
+    assert(waiters[event])
+    waiters[event], notified = false, g.NotifyResultsTable[event]
+  end
+  g.DisplayTextLine = function() end
+  for _, name in ipairs({"DisplayTextLine", "OpenTraitTrayScreen", "CloseRunClearScreen"}) do
+    game.campaignNativeObservers.wrappers[name] = nil
+  end
+  g.OpenTraitTrayScreen = function()
+    local tray = { Name = "TraitTrayScreen", KeepOpen = true, IgnoreOtherScreenInput = false }
+    g.ActiveScreens.TraitTrayScreen = tray
+    screen = tray
+    return tray
+  end
+  g.CloseRunClearScreen = function(exact, button)
+    assert(exact == g.ActiveScreens.RunClear and button == exact.Components.CloseButton)
+    g.ActiveScreens.TraitTrayScreen.KeepOpen = false
+    g.ActiveScreens.TraitTrayScreen = nil
+    exact.KeepOpen = false
+  end
+  game.CampaignKillTargets = function() return {target}, nil, {}, 1 end
+  game.KillAll = function(_, _, targets)
+    assert(#targets == 1 and targets[1] == target)
+    pendingWorkers = { id = 30, pending = 1, workerPending = 1, workerInFlight = 1,
+      workerStarted = 1, workerReturned = 0, total = 1, completed = 0 }
+    return 30
+  end
+  game.KillAllReceipt = function() return pendingWorkers end
+  game.CampaignPrimaryDown = function() return false end
+  game.PrimaryAlive = function() return true end
+
+  local function begin(map, name, boss, request)
+    screen, inputAllowed, notified, g.PlayingTextLines = nil, true, nil, nil
+    g.ActiveScreens, g.ActiveEnemies, g.MapState.RoomRequiredObjects = {}, {}, {}
+    g.MapState.ActiveObstacles, mapState.ActiveUseTarget = {}, nil
+    room.Name, load.name = map, map
+    room.Encounter, g.CurrentRun.CurrentRoom = encounter, room
+    encounter.Name, encounter.InProgress, encounter.Completed, encounter.EncounterType = name, true, false, "Boss"
+    if scope == "guardian" then
+      config = guardianConfig(boss, map, name)
+      room.H2TGuardianVariant = nil
+      local world = assert(find(publish(), worldField, "1"))
+      assert(world.map == map and world.encounter == name and world.scoped == "false",
+        table.concat({world.map or "nil", world.encounter or "nil", world.scoped or "nil"}, "/"))
+      assert(not find(publish(), "key", name, "clear"))
+      room.H2TGuardianVariant = boss
+    end
+    local unit = { Name = boss, ObjectId = 69, IsBoss = true, Health = 1 }
+    target = { id = 69, unit = unit, encounter = encounter, mode = "damage", wave = 1 }
+    local clear = assert(find(publish(), "key", name, "clear"))
+    if scope == "guardian" then
+      assert(not Campaign.submit(game, "campaign", { "env", "campaign", "wrong-scope", tostring(load.generation), clear[offerField] }))
+      assert(not submit("wrong-gen-" .. boss, load.generation - 1, clear[offerField]))
+      assert(not find(publish(), "campaignWorld", "1"))
+    end
+    assert(clear.targetId == "69" and submit(request, load.generation, clear[offerField]))
+    unit.Health, unit.IsDead = 0, true
+    return unit
+  end
+
+  local function returnWorker()
+    pendingWorkers.pending, pendingWorkers.workerPending, pendingWorkers.workerInFlight = 0, 0, 0
+    pendingWorkers.workerReturned, pendingWorkers.completed = 1, 1
+    pendingWorkers.workerSettled, pendingWorkers.state = true, "completed"
+  end
+
+  local hecate = begin("F_Boss01", "BossHecate01", "Hecate", "guardian-hecate")
+  local event = "NarrativeLineNextInput"
+  screen = { Name = "Dialog", ClipboardText = "HecateBossOutro01" }
+  g.ActiveScreens.Dialog, waiters[event] = screen, true
+  g.DisplayTextLine(screen, { Name = "Hecate", ObjectId = 69 }, {})
+  assert(not find(publish(), "key", "HecateBossOutro01", "advance"))
+  g.DisplayTextLine(screen, hecate, {})
+  local firstLine = assert(find(publish(), "key", "HecateBossOutro01", "advance"))
+  assert(firstLine.parentRequest == "guardian-hecate" and firstLine.sourceId == "69" and firstLine.line)
+  assert(submit("guardian-line-one", load.generation, firstLine[offerField]) and notified == "ContinueText")
+  rows = publish()
+  assert(find(rows, ackField, "guardian-hecate").state == "accepted")
+  assert(find(rows, ackField, "guardian-line-one").state == "accepted")
+  assert(not submit("guardian-repeated-line", load.generation, firstLine[offerField]))
+  g.DisplayTextLine(screen, hecate, {})
+  waiters[event] = true
+  rows = publish()
+  local advanced = assert(find(rows, ackField, "guardian-line-one"))
+  assert(advanced.reason == "stock_dialogue_advanced" and tonumber(advanced.observedLine) > tonumber(firstLine.line))
+  assert(advanced.observedGeneration == tostring(load.generation) and advanced.observedMap == "F_Boss01")
+  local nextLine = assert(find(publish(), "key", "HecateBossOutro01", "advance"))
+  assert(nextLine[offerField] ~= firstLine[offerField] and nextLine.screenInstance == firstLine.screenInstance)
+  assert(submit("guardian-line-two", load.generation, nextLine[offerField]))
+  screen, g.ActiveScreens.Dialog = nil, nil
+  rows = publish()
+  assert(find(rows, ackField, "guardian-line-two").screenClosed == "true")
+  assert(find(rows, ackField, "guardian-hecate").state == "accepted")
+  returnWorker()
+  assert(find(publish(), ackField, "guardian-hecate").reason == "stock_clear_returned")
+
+  begin("I_Boss01", "BossChronos01", "Chronos", "guardian-chronos")
+  local button = { Id = 179, OnPressedFunctionName = "CloseRunClearScreen" }
+  local runClear = { Name = "RunClear", Components = { CloseButton = button }, KeepOpen = true }
+  g.ActiveScreens.RunClear, waiters.ScreenInputRunClear, waiters.ScreenInputTraitTrayScreen = runClear, true, true
+  g.OpenTraitTrayScreen({})
+  assert(not find(publish(), "key", "RunClear", "close"))
+  g.OpenTraitTrayScreen({ SkipInputHandlers = true, AutoPin = true, HideCloseButton = true, HideBounty = true,
+    OverwriteSelf = { IgnoreOtherScreenInput = false } })
+  rows = publish()
+  local close = assert(find(rows, "key", "RunClear", "close"))
+  local clearWorld = assert(find(rows, worldField, "1"))
+  assert(clearWorld.screen == "RunClear" and clearWorld.screenInstance == close.screenInstance)
+  assert(close.parentRequest == "guardian-chronos" and close.id == "179" and close.event == "ScreenInputRunClear")
+  assert(submit("guardian-close", load.generation, close[offerField]) and notified == button.Id)
+  assert(find(publish(), ackField, "guardian-close").state == "accepted")
+  g.CloseRunClearScreen(runClear, button)
+  assert(find(publish(), ackField, "guardian-close").state == "accepted")
+  screen, g.ActiveScreens.RunClear = nil, nil
+  rows = publish()
+  local closed = assert(find(rows, ackField, "guardian-close"))
+  assert(closed.reason == "stock_run_clear_closed" and closed.screenClosed == "true")
+  assert(closed.handlerObserved == "CloseRunClearScreen" and closed.dispatched == "true" and closed.pressed == "false")
+  assert(closed.observedMap == "I_Boss01" and find(rows, ackField, "guardian-chronos").state == "accepted")
+  assert(waiters.ScreenInputTraitTrayScreen)
+  returnWorker()
+  assert(find(publish(), ackField, "guardian-chronos").reason == "stock_clear_returned")
+  config = campaignConfig
+end
+testGuardianPresentations("campaign")
+testGuardianPresentations("guardian")
+
+local function testPalaceReturn()
+  screen, inputAllowed = nil, true
+  room = { Name = "Q_Story01", RoomSetName = "Q", ActiveEncounters = {}, Kills = {} }
+  load = { room = room, generation = 7, mapState = mapState, name = room.Name }
+  g.CurrentRun.CurrentRoom, g.SessionState.MapLoads = room, 7
+  local first = { Name = "PalaceBoonExit01", {}, { PostLineThreadedFunctionName = "KillHero" } }
+  local repeatable = { Name = "PalaceBoonExitRepeatable01", { PostLineThreadedFunctionName = "KillHero" } }
+  local invalid = { Name = "DifferentDialogue", { PostLineThreadedFunctionName = "KillHero" } }
+  local palace = { Name = "EndRunBoon", ObjectId = 792347, OnUsedFunctionName = "UseDummyLoot",
+    OnUsedGameStateRequirements = { palaceTalks = true },
+    InteractTextLineSets = { [first.Name] = first, [repeatable.Name] = repeatable, [invalid.Name] = invalid } }
+  mapState.ActiveUseTarget = palace
+  g.MapState.ActiveObstacles, g.MapState.RoomRequiredObjects = {[palace.ObjectId] = palace}, {}
+  local apolloActivated, metPalaceNpc, eligibleLine = false, false, false
+  g.IsUseable = function(args) return args.Id ~= palace.ObjectId or apolloActivated end
+  g.IsGameStateEligible = function(source, requirement)
+    assert(source == palace and requirement == palace.OnUsedGameStateRequirements)
+    return metPalaceNpc
+  end
+  g.IsTextLineEligible = function(run, source, text)
+    assert(run == g.CurrentRun and source == palace)
+    return eligibleLine and text == repeatable
+  end
+  g.GetRandomEligibleTextLines = function() error("stock selects only after normal Use") end
+  g.KillHero = function() error("only the original later dialogue can return") end
+  local waiter, uses = false, 0
+  g.UseDummyLoot = function(source)
+    assert(source == palace)
+    uses, inputAllowed = uses + 1, false
+  end
+  g.HasWaitUntil = function(event) return waiter and event == "NarrativeLineNextInput" end
+  function game:SubmitInput(_, seat, sample)
+    assert(seat == 1 and sample.moveX == 0 and sample.moveY == 0)
+    if sample.buttons == 16 then g.UseDummyLoot(palace)
+    else assert(sample.buttons == 0) end
+    return true
+  end
+  assert(not find(publish(), "key", palace.Name, "interact"))
+  apolloActivated = true
+  assert(not find(publish(), "key", palace.Name, "interact"))
+  metPalaceNpc = true
+  assert(not find(publish(), "key", palace.Name, "interact"))
+  eligibleLine = true
+  local offer = assert(find(publish(), "key", palace.Name, "interact"))
+  assert(offer.id == "792347" and offer.purpose == "palaceReturn" and offer.palaceTexts == repeatable.Name)
+  assert(submit("palace-return", 7, offer.campaignOffer))
+  publish()
+  publish()
+  screen = { Name = "Dialog", Source = { Name = palace.Name, ObjectId = palace.ObjectId,
+    OnUsedFunctionName = "UseDummyLoot", InteractTextLineSets = palace.InteractTextLineSets }, ClipboardText = repeatable.Name }
+  waiter = true
+  assert(find(publish(), "campaignAck", "palace-return").state == "accepted" and uses == 1)
+  screen.Source, screen.ClipboardText = palace, first.Name
+  assert(find(publish(), "campaignAck", "palace-return").state == "accepted")
+  screen.ClipboardText, waiter = repeatable.Name, false
+  assert(find(publish(), "campaignAck", "palace-return").state == "accepted")
+  waiter = true
+  local settled = publish()
+  local ack = assert(find(settled, "campaignAck", "palace-return"))
+  local world = assert(find(settled, "campaignWorld", "1"))
+  assert(ack.state == "completed" and ack.reason == "stock_palace_presentation_observed" and uses == 1)
+  assert(ack.sourceId == offer.id and ack.sourceName == palace.Name and ack.handlerObserved == "UseDummyLoot")
+  assert(ack.dialogue == repeatable.Name and ack.waiter == "NarrativeLineNextInput")
+  assert(world.dialogueSourceId == offer.id and world.dialogueSourceName == palace.Name)
+  assert(find(settled, "key", repeatable.Name, "advance"))
+  assert(g.CurrentRun.CurrentRoom == room and g.SessionState.MapLoads == 7)
+end
+testPalaceReturn()
+
+do
+  local function testFinaleItems()
+    screen, inputAllowed = nil, true
+    room = { Name = "G_Boss02", RoomSetName = "G", ActiveEncounters = {}, Kills = {} }
+    load = { room = room, generation = 8, mapState = mapState, name = room.Name }
+    g.CurrentRun.CurrentRoom, g.SessionState.MapLoads = room, 8
+    local pearl = { Name = "MixerGBossDrop", ObjectId = 2000821, OnUsedFunctionName = "UseScyllaPearl",
+      AddResources = { MixerGBoss = 1 }, ResourceCosts = { Money = 20 }, ManualRecordUse = true }
+    g.MapState.ActiveObstacles = {[pearl.ObjectId] = pearl}
+    g.MapState.RoomRequiredObjects = {[pearl.ObjectId] = pearl}
+    mapState.ActiveUseTarget = pearl
+    local available, exists, uses, pearls = true, true, 0, 0
+    g.IsUseable = function(args) return args.Id ~= pearl.ObjectId or available end
+    g.IdExists = function(args) return args.Id ~= pearl.ObjectId or exists end
+    g.HasResources = function(cost) return cost.Money == 0 end
+    g.GetResourceAmount = function(name) return name == "MixerGBoss" and pearls or 0 end
+    g.UseScyllaPearl = function(source)
+      assert(source == pearl and source.ResourceCosts.Money == 0)
+      uses, inputAllowed, available = uses + 1, false, false
+    end
+    function game:SubmitInput(_, seat, sample)
+      assert(seat == 1 and sample.moveX == 0 and sample.moveY == 0)
+      if sample.buttons == 16 then
+        local target = mapState.ActiveUseTarget
+        g[target.OnUsedFunctionName](target)
+      else
+        assert(sample.buttons == 0)
+      end
+      return true
+    end
+    assert(not find(publish(), "key", pearl.Name, "interact"))
+    pearl.ResourceCosts.Money = 0
+    local quote = assert(find(publish(), "key", pearl.Name, "interact"))
+    assert(quote.required == "true" and quote.resource == "MixerGBoss" and quote.grantAmount == "1")
+    assert(submit("scylla-pearl", 8, quote.campaignOffer))
+    publish()
+    publish()
+    assert(find(publish(), "campaignAck", "scylla-pearl").state == "accepted" and uses == 1)
+    pearls = 1
+    assert(find(publish(), "campaignAck", "scylla-pearl").state == "accepted")
+    g.MapState.ActiveObstacles, g.MapState.RoomRequiredObjects, inputAllowed = {}, {}, true
+    assert(find(publish(), "campaignAck", "scylla-pearl").state == "accepted")
+    exists = false
+    local collected = assert(find(publish(), "campaignAck", "scylla-pearl"))
+    assert(collected.state == "completed" and collected.itemRemoved == "true" and uses == 1)
+    assert(collected.reason == "stock_scylla_pearl_observed" and collected.handlerObserved == "UseScyllaPearl")
+    assert(collected.sourceId == quote.id and collected.resource == "MixerGBoss"
+      and collected.resourceBefore == "0" and collected.resourceAfter == "1")
+
+    local rescue = { Name = "RestoredHouseRescue", ObjectId = 774464, OnUsedFunctionName = "FamilyRescuePresentation",
+      UseText = "UseFamilyRescue", OnUsedFunctionArgs = { PanId = 774464, TextLineSet = { TrueEnding02 = {} } } }
+    local zagreus = { Name = "NPC_Zagreus_01", ObjectId = 774442 }
+    room = { Name = "I_DeathAreaRestored", RoomSetName = "I", ActiveEncounters = {}, Kills = {} }
+    load = { room = room, generation = 9, mapState = mapState, name = room.Name }
+    g.CurrentRun.CurrentRoom, g.SessionState.MapLoads = room, 9
+    g.ActiveEnemies = {[zagreus.ObjectId] = zagreus}
+    g.MapState.ActiveObstacles = {[rescue.ObjectId] = rescue}
+    mapState.ActiveUseTarget = rescue
+    local familyUses, waiter = 0, false
+    g.FamilyRescuePresentation = function(source)
+      assert(source == rescue)
+      familyUses, inputAllowed = familyUses + 1, false
+    end
+    g.HasWaitUntil = function(name) return waiter and name == "NarrativeLineNextInput" end
+    local rescueOffer = assert(find(publish(), "key", rescue.UseText, "interact"))
+    assert(rescueOffer.id == "774464" and rescueOffer.purpose == "familyRescue" and rescueOffer.required == "true")
+    assert(submit("family-rescue", 9, rescueOffer.campaignOffer))
+    publish()
+    publish()
+    screen = { Name = "Dialog", Source = rescue, ClipboardText = "TrueEnding02" }
+    waiter = true
+    assert(find(publish(), "campaignAck", "family-rescue").state == "accepted" and familyUses == 1)
+    screen.Source, waiter = zagreus, false
+    assert(find(publish(), "campaignAck", "family-rescue").state == "accepted")
+    waiter = true
+    local story = publish()
+    local family = assert(find(story, "campaignAck", "family-rescue"))
+    assert(family.state == "completed" and family.reason == "stock_family_rescue_presentation_observed" and familyUses == 1)
+    assert(family.sourceId == rescueOffer.id and family.sourceName == rescue.Name and family.dialogue == "TrueEnding02")
+    assert(family.dialogueSourceId == "774442" and find(story, "campaignWorld", "1").dialogueSourceId == "774442")
+    assert(find(story, "key", "TrueEnding02", "advance") and not g.GameState.ReachedTrueEnding)
+  end
+  testFinaleItems()
+end
+
+local function testSeleneSpell()
+  local source = { Name = "SpellDrop", ObjectId = 2000036, OnUsedFunctionName = "OpenSpellScreen",
+    ResourceCosts = { Money = 0 } }
+  local wrongSource = { Name = source.Name, ObjectId = source.ObjectId, OnUsedFunctionName = source.OnUsedFunctionName }
+  local spell = { Name = "Polymorph", TraitName = "SpellPolymorphTrait" }
+  local alternate = { Name = "Potion", TraitName = "SpellPotionTrait" }
+  local menu = { Name = "SpellScreen", Source = source, KeepOpen = true, Components = {} }
+  local choice = { Id = 2000037, Screen = menu, SpellName = spell.Name,
+    TraitName = spell.TraitName, OnPressedFunctionName = "AcceptAndCloseSpellScreen" }
+  local otherChoice = { Id = 2000038, Screen = menu, SpellName = alternate.Name,
+    TraitName = alternate.TraitName, OnPressedFunctionName = choice.OnPressedFunctionName }
+  local invalid = { Id = 2000039, Screen = menu, SpellName = spell.Name,
+    TraitName = alternate.TraitName, OnPressedFunctionName = choice.OnPressedFunctionName }
+  menu.Components.PurchaseButton1, menu.Components.PurchaseButton2 = choice, otherChoice
+  menu.Components.PurchaseButton3 = invalid
+  menu.Components.OtherButton = { Id = 2000040, Screen = menu, SpellName = alternate.Name,
+    TraitName = alternate.TraitName, OnPressedFunctionName = choice.OnPressedFunctionName }
+  local screen, waiter, trait
+  local opened, callbacks, dispatched, removed = 0, 0, 0, false
+  local acceptedButton
+  game.campaignActions = nil
+  game.PrimaryAlive = function() return true end
+  game.InputAllowed = function() return true end
+  g.CurrentLootData, g.PlayingTextLines = nil, false
+  g.LootObjects = {}
+  g.MapState = { ActiveObstacles = { [source.ObjectId] = source }, RoomRequiredObjects = { [source.ObjectId] = source } }
+  g.ActiveScreens = {}
+  g.SpellData = { [spell.Name] = spell, [alternate.Name] = alternate }
+  g.GetHeroTrait = function(name) if trait and name == trait.Name then return trait end end
+  g.IdExists = function(args) return args.Id ~= source.ObjectId or not removed end
+  g.IsUseable = function() return true end
+  g.HasResources = function(costs) return costs.Money == 0 end
+  g.GetTopScreen = function() return screen end
+  g.HasWaitUntil = function(name) return name == waiter end
+  g.CancelNotify = function(args) assert(args.Name == waiter) end
+  g.OpenSpellScreen = function(object) assert(object == source); opened = opened + 1 end
+  g.AcceptAndCloseSpellScreen = function(nativeScreen, button)
+    assert(nativeScreen == menu and button == choice)
+    callbacks = callbacks + 1
+  end
+  g.notifyExistingWaiters = function(name)
+    assert(name == waiter and name == "ScreenInputSpellScreen")
+    acceptedButton = g.NotifyResultsTable[name]
+    waiter, dispatched = nil, dispatched + 1
+  end
+  function game:SubmitInput(_, _, sample)
+    if sample.buttons == 16 then g.OpenSpellScreen(source) end
+    return true
+  end
+  g.CurrentRun.Hero.SlottedSpell = nil
+  local generation = g.SessionState.MapLoads
+  mapState.ActiveUseTarget = source
+  source.ResourceCosts.Money = 100
+  assert(find(publish(), "key", source.Name, "locked"))
+  source.ResourceCosts.Money = 0
+  local drop = assert(find(publish(), "key", source.Name, "interact"))
+  assert(drop.id == tostring(source.ObjectId) and drop.required == "true" and drop.cost == "Money/0")
+  assert(drop.purpose == "seleneSpell" and drop.handler == "OpenSpellScreen")
+  assert(submit("selene-pickup", generation, drop.campaignOffer))
+  publish()
+  publish()
+  assert(opened == 1)
+  screen = { Name = "Dialog", Source = source, ClipboardText = "SeleneFirstPickUp" }
+  assert(find(publish(), "campaignAck", "selene-pickup").state == "accepted")
+  waiter, screen.Source = "NarrativeLineNextInput", wrongSource
+  assert(find(publish(), "campaignAck", "selene-pickup").state == "accepted")
+  screen.Source = source
+  local dialogue = publish()
+  local pickup = assert(find(dialogue, "campaignAck", "selene-pickup"))
+  assert(pickup.state == "completed" and pickup.reason == "stock_spell_presentation_observed" and pickup.pressed == "true")
+  assert(pickup.screen == "Dialog" and pickup.waiter == waiter and pickup.dialogue == "SeleneFirstPickUp")
+  assert(pickup.sourceId == tostring(source.ObjectId) and pickup.handlerObserved == "OpenSpellScreen")
+  assert(find(publish(), "key", "SeleneFirstPickUp", "advance"))
+
+  screen, waiter = menu, "ScreenInputSpellScreen"
+  g.ActiveScreens.SpellScreen = menu
+  g.MapState.RoomRequiredObjects[source.ObjectId] = nil
+  local waiting = publish()
+  local world = assert(find(waiting, "campaignWorld", "1"))
+  assert(world.pickupId == tostring(source.ObjectId) and world.pickupName == source.Name and world.pickupWaiter == waiter)
+  local first, count = nil, 0
+  for _, row in ipairs(waiting) do
+    if row.campaignOffer and row.kind == "spell" then
+      count = count + 1
+      if row.key == spell.Name then first = row end
+    end
+  end
+  assert(count == 2 and first and first.traitName == spell.TraitName and first.sourceId == tostring(source.ObjectId))
+  assert(first.required == "true" and first.event == waiter)
+  menu.Components.PurchaseButton1 = nil
+  assert(not submit("selene-stale", generation, first.campaignOffer))
+  assert(dispatched == 0)
+  menu.Components.PurchaseButton1 = choice
+  first = assert(find(publish(), "key", spell.Name, "spell"))
+  assert(submit("selene-spell", generation, first.campaignOffer))
+  assert(dispatched == 1 and acceptedButton == choice.Id and callbacks == 0)
+  assert(submit("selene-spell", generation, first.campaignOffer) and dispatched == 1)
+  assert(find(publish(), "campaignAck", "selene-spell").state == "accepted")
+  g.AcceptAndCloseSpellScreen(menu, choice)
+  assert(callbacks == 1 and find(publish(), "campaignAck", "selene-spell").state == "accepted")
+  screen, g.ActiveScreens.SpellScreen, removed = nil, nil, true
+  g.CurrentRun.Hero.SlottedSpell = { Name = spell.Name, TraitName = spell.TraitName }
+  assert(find(publish(), "campaignAck", "selene-spell").state == "accepted")
+  trait = { Name = spell.TraitName }
+  g.MapState.RoomRequiredObjects[source.ObjectId] = wrongSource
+  assert(find(publish(), "campaignAck", "selene-spell").state == "accepted")
+  g.MapState.RoomRequiredObjects[source.ObjectId] = nil
+  local settled = publish()
+  local earned = assert(find(settled, "campaignAck", "selene-spell"))
+  assert(earned.state == "completed" and earned.reason == "stock_spell_selected")
+  assert(earned.traitAcquired == "true" and earned.requiredCleared == "true" and earned.itemRemoved == "true")
+  assert(earned.buttonId == tostring(choice.Id) and earned.sourceId == tostring(source.ObjectId))
+  assert(earned.spellName == spell.Name and earned.traitName == spell.TraitName and earned.handlerObserved == choice.OnPressedFunctionName)
+  assert(find(settled, "key", spell.Name, "spell").value == spell.TraitName)
+end
+testSeleneSpell()
+
+local function verifyRetailScripts(scriptRoot)
   local function retail(file)
-    local handle = assert(io.open(arg[1] .. "/" .. file .. ".lua", "r"))
+    local handle = assert(io.open(scriptRoot .. "/" .. file .. ".lua", "r"))
     local source = handle:read("*a")
     handle:close()
     return source
@@ -1244,6 +1687,10 @@ if arg and arg[1] then
   assert(narrative:find('notifyName = "NarrativeLineNextInput"', waitForInput, true))
   has(narrative, 'notifyName = "NarrativeLineNextInput"')
   has(narrative, 'notifyName = "NarrativeLineChoiceInput"')
+  has(retail("PresentationBiomeF"), "PlayTextLines( unit, textLines )")
+  has(retail("RunClearLogic"), "thread( HandleScreenInput, traitTrayScreen )")
+  has(retail("RunClearLogic"), "HandleScreenInput( screen )")
+  has(retail("RunClearData"), 'OnPressedFunctionName = "CloseRunClearScreen"')
   has(retail("QuestLogLogic"), 'OnPressedFunctionName = "CashOutQuest"')
   local ghostAdmin = retail("GhostAdminLogic")
   has(ghostAdmin, "if screen.NumCategories <= 1 then")
@@ -1274,6 +1721,17 @@ if arg and arg[1] then
   has(retail("EncounterLogic"), 'DeepCopyTable( EnemyData.NPC_Artemis_Field_01 )')
   has(retail("EncounterLogic"), "MapState.RoomRequiredObjects[newUnit.ObjectId] = newUnit")
   has(retail("UpgradeChoiceLogic"), "screen.Source = source")
+  has(retail("RoomDataQ"), 'OnUsedFunctionName = "UseDummyLoot"')
+  has(retail("RoomDataQ"), 'HasAny = { "NPC_Zeus_Story_01", "NPC_Chronos_02" }')
+  has(retail("RoomDataQ"), 'PathTrue = { "CurrentRun", "CurrentRoom", "UseRecord", "NPC_Demeter_Story_01" }')
+  has(retail("NPCData"), 'PostLineThreadedFunctionName = "ActivatePalaceExitPoint"')
+  has(retail("PresentationBiomeQ"), "PlayTextLines( usee, textLines,")
+  has(retail("ConsumableData"), 'OnUsedFunctionName = "UseScyllaPearl"')
+  has(retail("PresentationBiomeG"), "UseConsumableItem( usee )")
+  has(retail("RoomDataG"), 'ForcedReward = "MixerGBossDrop"')
+  has(retail("RoomDataI"), 'OnUsedFunctionName = "FamilyRescuePresentation"')
+  has(retail("PresentationBiomeI"), "PlayFirstEligibleTextLines( zagreus, args.TextLineSet )")
+  has(retail("NarrativeLogic"), "screen.Source = source")
   has(retail("InteractLogic"), "MapState.RoomRequiredObjects[used.ObjectId] = nil")
   has(retail("InteractLogic"), "MapState.RoomRequiredObjects[consumableItem.ObjectId] = nil")
   has(retail("InteractLogic"), "consumableItem.ResourceCosts = { Money = costOverride }")
@@ -1288,6 +1746,26 @@ if arg and arg[1] then
   has(retail("EventPresentation"), "PlayTextLines( loot, textLines, args )")
   has(retail("WeaponShopPresentation"), "AddResourceCostDisplay( button.Screen, button.Data.Cost, button.Screen.CostDisplay )")
   has(retail("WeaponShopLogic"), 'TargetId = screen.Components["ResourceIconBacking"..resourceName].Id')
+  has(retail("LootData_Selene"), 'OnUsedFunctionName = "OpenSpellScreen"')
+  has(retail("LootData_Selene"), 'SeleneFirstPickUp =')
+  has(retail("SpellScreenData"), "ScreenData.SpellScreen =")
+  has(retail("RunData"), "spellData.Name = spellName")
+  local reward = retail("RewardLogic")
+  has(reward, "reward = CreateConsumableItem( consumableId, rewardType, 0,")
+  has(reward, "MapState.RoomRequiredObjects[consumableId] = reward")
+  local interact = retail("InteractLogic")
+  has(interact, "ConsumableData[consumableName] or LootData[consumableName] or ObstacleData[consumableName]")
+  has(interact, "AttachLua({ Id = consumableId, Table = consumableItem })")
+  has(interact, "MapState.ActiveObstacles[consumableItem.ObjectId] = consumableItem")
+  local spell = retail("SpellScreenLogic")
+  has(spell, 'SpendResources( spellItem.ResourceCosts, spellItem.Name or "Loot" )')
+  has(spell, "screen.Source = spellItem")
+  has(spell, "MapState.RoomRequiredObjects[spellItem.ObjectId] = nil")
+  has(spell, 'button.OnPressedFunctionName = "AcceptAndCloseSpellScreen"')
+  has(spell, "Destroy({ Id = screen.Source.ObjectId })")
+  has(spell, "AddTraitToHero({ TraitName = button.TraitName, SkipNewTraitHighlight = true })")
+  has(spell, "CurrentRun.Hero.SlottedSpell = DeepCopyTable( SpellData[button.SpellName] )")
   print("ok installed retail action and phase dispatch anchors")
 end
+if arg and arg[1] then verifyRetailScripts(arg[1]) end
 print("ok campaign offer eligibility, native Use samples, scope, menu, receipts and phased clear doubles")

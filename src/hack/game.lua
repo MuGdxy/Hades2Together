@@ -3,6 +3,7 @@
 local Engine = import("hack/engine.lua")
 local GuestInput = import("hack/guest_input.lua")
 local GuestTransition = import("hack/guest_transition.lua")
+local Guardian = import("hack/guardian_scope.lua")
 local HubRewards = import("dev/hub_rewards.lua")
 local GuestSplash = import("hack/guest_splash.lua")
 local HostInput = import("hack/host_input.lua")
@@ -580,6 +581,10 @@ local function campaignRoomScope(load, generation)
     and rom.game.GetConfigOptionValue({ Name = "AllowSaveLoad" }) == false
 end
 
+local function phaseAwareKillScope(load, generation)
+  return campaignRoomScope(load, generation) or Guardian.room(config, rom.game, load, generation)
+end
+
 local function currentGuestDown(self, load, seat, slot)
   local state = GuestInput.states(self)[seat]
   local run = rom.game.CurrentRun
@@ -774,7 +779,7 @@ local function settleKill(request, outcome, reason)
   request.reason = request.reason or reason
 end
 
--- Only the disposable campaign requests this policy. The retail Damage path
+-- Only the disposable Campaign and Guardian stages request this policy. The retail Damage path
 -- owns threshold transitions, hit shields, phase changes and final death.
 local function activeCampaignEncounter(room, encounter)
   if room.Encounter == encounter then return true end
@@ -842,6 +847,9 @@ end
 
 local function campaignKillMode(g, world, unit, encounter)
   local room = world.load.room
+  if config and config.stageName == "Guardian" and encounter ~= room.Encounter then
+    return nil, "outside_guardian_encounter"
+  end
   if not encounter or not activeCampaignEncounter(room, encounter) then return nil, "enemy_encounter_unconfirmed" end
   if not encounter.InProgress or encounter.Completed then return nil, "enemy_encounter_inactive" end
   if encounter.PreSpawning and not unit.IsAggroed then return nil, "enemy_pre_spawn_not_aggroed" end
@@ -948,9 +956,11 @@ end
 
 function Game:CampaignKillTargets(generation)
   if not self.session or not Session.isAuthority(self.session) then return nil, "requires local authority" end
-  if not config or config.stageName ~= "Campaign" or not config.stagePlayerSeats then return nil, "campaign room unavailable" end
+  if not Guardian.configuration(config) and (not config or config.stageName ~= "Campaign" or not config.stagePlayerSeats) then
+    return nil, "campaign room unavailable"
+  end
   local world = killWorld(self, true)
-  if not campaignRoomScope(world and world.load, generation) then return nil, "campaign room unavailable" end
+  if not phaseAwareKillScope(world and world.load, generation) then return nil, "campaign room unavailable" end
   return killTargets(self, world, true)
 end
 
@@ -990,12 +1000,15 @@ function Game:KillAll(campaignGeneration, expectedTargets)
   local schedule, kill = g.thread, g.Kill
   if type(schedule) ~= "function" or type(kill) ~= "function" then return nil, "stock Kill or scheduler unavailable" end
   local first = campaignGeneration ~= nil and expectedTargets and expectedTargets[1]
-  if campaignGeneration ~= nil and (not config or config.stageName ~= "Campaign" or not config.stagePlayerSeats) then
+  local guardianStage = config and config.stageName == "Guardian"
+  if guardianStage and campaignGeneration == nil then return nil, "Guardian requires a live phase-aware offer" end
+  if campaignGeneration ~= nil and not Guardian.configuration(config)
+    and (not config or config.stageName ~= "Campaign" or not config.stagePlayerSeats) then
     return nil, "campaign room unavailable"
   end
   local world = killWorld(self, campaignGeneration ~= nil, first and first.survivorSeat)
   if not world then return nil, "wait for a loaded room and live hero" end
-  if campaignGeneration ~= nil and not campaignRoomScope(world.load, campaignGeneration) then
+  if campaignGeneration ~= nil and not phaseAwareKillScope(world.load, campaignGeneration) then
     return nil, "campaign room unavailable"
   end
   if first and (first.survivorSeat ~= world.survivorSeat
@@ -1036,7 +1049,8 @@ function Game:KillAll(campaignGeneration, expectedTargets)
         retireClear(request)
         return
       end
-      if not sameKillRoom(self, world) then
+      if not sameKillRoom(self, world)
+        or guardianStage and not Guardian.room(config, g, world.load, campaignGeneration) then
         settleKill(request, "canceled", "room changed or became unavailable")
         return
       end
@@ -1071,7 +1085,7 @@ function Game:KillAll(campaignGeneration, expectedTargets)
       end
       local returned, err
       if campaignGeneration ~= nil then
-        local current = campaignRoomScope(world.load, campaignGeneration) and campaignKillTarget(g, world, target.unit)
+        local current = phaseAwareKillScope(world.load, campaignGeneration) and campaignKillTarget(g, world, target.unit)
         if not current or current.mode ~= target.mode or method == "ordinary" and not current.ordinaryWave
           or current.encounter ~= target.encounter
           or current.phase ~= target.phase or current.stage ~= target.stage or current.wave ~= target.wave

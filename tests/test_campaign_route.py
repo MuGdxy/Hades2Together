@@ -67,6 +67,19 @@ class CampaignRouteTest(unittest.TestCase):
         state["offers"].pop(0)
         self.assertEqual(next_action(state, "main", ())["op"], "wait")
 
+    def test_selene_advances_stock_dialogue_then_selects_a_live_spell(self):
+        state = view(offer("cast-b", "spell", "Polymorph"),
+                     offer("cast-a", "spell", "Potion"),
+                     offer("continue", "advance", "SeleneFirstPickUp"),
+                     phase="presentation", room="F_Combat03")
+        self.action(state, "continue")
+        state["offers"].pop()
+        self.action(state, "cast-b")
+        state["offers"].reverse()
+        self.action(state, "cast-b")
+        history = [{"token": "cast-b", "generation": "1"}]
+        self.action(state, "cast-a", history=history)
+
     def test_shared_dialogue_choice_is_deterministic(self):
         state = view(offer("accept", "choice", "Choice_MorosAccept"),
                      offer("decline", "choice", "Choice_MorosDecline"), phase="presentation")
@@ -144,6 +157,40 @@ class CampaignRouteTest(unittest.TestCase):
                      offer("actual-mythic-drop", "interact", "MixerMythicDrop"),
                      room="Q_Boss01", facts=[fact("upgrade", "WorldUpgradeStormStop")])
         self.action(state, "actual-mythic-drop")
+
+    def test_palace_uses_reoffered_talk_before_the_live_return_object(self):
+        repeat = "ZeusPalaceMeetingRepeatable01"
+        state = view(offer("king", "dialogue", repeat, npc="NPC_Zeus_Story_01"),
+                     room="Q_Story01", facts=(fact("text", repeat),),
+                     encounterState="active", encounter="Story_Palace_01")
+        history = [offer("prior-night", "dialogue", repeat, generation="0")]
+        self.action(state, "king", history=history)
+        history.append(offer("king", "dialogue", repeat, generation="1"))
+        state["offers"] = [
+            offer("apollo", "dialogue", "ApolloPalacePostZeusChat01", npc="NPC_Apollo_Story_01"),
+            offer("wrong-object", "interact", "EndRunBoon", id="999",
+                  handler="UseDummyLoot", purpose="palaceReturn"),
+        ]
+        self.action(state, "apollo", history=history)
+        state["offers"].append(offer("native-return", "interact", "EndRunBoon", id="792347",
+                                     handler="UseDummyLoot", purpose="palaceReturn"))
+        self.action(state, "native-return", history=history)
+        state["offers"] = [offer("continue", "advance", "PalaceBoonExitRepeatable01")]
+        state["world"]["phase"] = "presentation"
+        self.action(state, "continue", history=history)
+        self.assertFalse(evaluate(state, "main", history)["milestones"]["Typhon"]["complete"])
+
+    def test_underworld_restored_house_preserves_the_live_family_choices(self):
+        state = view(offer("free-family", "interact", "UseFamilyRescue", required="true",
+                           id="774464", handler="FamilyRescuePresentation"),
+                     room="I_DeathAreaRestored", encounterState="active",
+                     encounter="Story_DeathAreaRestored")
+        self.action(state, "free-family")
+        state["offers"] = [offer("house-talk", "dialogue", "AchillesTrueEnding01")]
+        self.action(state, "house-talk")
+        state["offers"] = [offer("last-talk", "dialogue", "SeleneTrueEnding01")]
+        self.action(state, "last-talk")
+        self.assertFalse(evaluate(state, "main", ())["milestones"]["credits_finished"]["complete"])
 
     def test_ephyra_clears_a_live_wave_before_its_stock_pylon_objective(self):
         state = view(offer("pylon-now", "objective", "SoulPylon", required="true", id="21"),
