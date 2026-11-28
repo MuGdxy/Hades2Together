@@ -199,6 +199,21 @@ assert(authority:KillAllReceipt().canceled == 1 and not phased.IsDead)
 assert(authority:KillAll())
 assert(authority:KillAllReceipt().state == "empty" and not phased.IsDead)
 
+local brawler = { Name = "Brawler", ObjectId = 5, Health = 255, Encounter = encounter }
+g.ActiveEnemies[5] = brawler
+g.GetIds = function(args) return args.Name == "EnemyTeam" and {5} or {1} end
+encounter.Name, encounter.EncounterType, encounter.PreSpawning = "FIntroFight", "Default", true
+g.GetLifeDataValue = function() end
+targets, why, locked = authority:CampaignKillTargets(2)
+assert(not why and #targets == 0 and locked[5].reason == "enemy_pre_spawn_not_aggroed")
+brawler.IsAggroed = true
+targets = assert(authority:CampaignKillTargets(2))
+assert(#targets == 1 and targets[1].unit == brawler and targets[1].mode == "kill")
+g.GetLifeDataValue = function() return true end
+targets, why, locked = authority:CampaignKillTargets(2)
+assert(not why and #targets == 0 and locked[5].reason == "enemy_native_invulnerable")
+g.GetLifeDataValue = function() return false end
+
 -- The stock collision port is a relative query. The movement double applies
 -- native-style samples against a wall, and sets focus only across that wall.
 screen = nil
@@ -235,6 +250,7 @@ function game:SubmitInput(_, _, input)
 end
 local exit = assert(find(publish(), "key", door.Room.Name, "exit"))
 assert(exit.targetX == "500" and exit.distance == "500" and exit.focused == "false")
+assert(exit.destination == "F_Combat02" and exit.destinationMode == "assigned")
 assert(submit("navigate", 2, exit.campaignOffer))
 for _ = 1, 140 do
   rows = publish()
@@ -283,6 +299,8 @@ if arg and arg[1] then
   has(retail("EnemyData_Traps"), "SoulPylon =")
   has(retail("EnemyData_Hecate"), 'Groups = { "NPCs"')
   has(retail("EncounterData"), 'WipeEnemiesOnKill = "Hecate"')
+  has(retail("EncounterData"), 'Name = "Brawler"')
+  has(retail("GiftLogic"), "if not nativelyInvulnerable then")
   has(retail("RoomLogic"), "RequiredKillEnemies[unit.ObjectId] = unit")
   print("ok installed retail action and phase dispatch anchors")
 end

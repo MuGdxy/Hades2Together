@@ -212,6 +212,12 @@ local function objectOffer(out, facts, ctx, object, id)
     end
   elseif handler == "DeathAreaSwitchRoom" then
     key = args.Name or key
+    if args.Name then
+      fields.destination, fields.destinationMode = args.Name, "assigned"
+      if object.AutoActivate == true then
+        fields.mode, fields.autoActivate = "autoExit", true
+      end
+    end
   elseif handler == "UseEscapeDoor" or handler == "UseDreamRunDoor" then
     fields.route = args.StartingBiome == "N" and "surface"
       or handler == "UseEscapeDoor" and "underworld" or "dream"
@@ -295,6 +301,24 @@ local function installDialogue(state, g)
   end
   g.DisplayTextLine = display
   state.dialogueHook = display
+end
+
+local function installAutomaticExit(state, g)
+  local original = g.DeathAreaSwitchRoom
+  if not original or state.exitHook then return end
+  local function dispatch(source, args, ...)
+    local request = state.pending
+    local move = request and request.move
+    if move and move.action.fields.mode == "autoExit" and move.action.subject == source
+      and source.AutoActivate == true and args and args.Name == move.action.fields.destination
+      and g.CurrentRun == move.scope.run and g.SessionMapState == move.scope.load.mapState
+      and g.SessionState.MapLoads == move.scope.world.generation then
+      move.autoObserved = true
+    end
+    return original(source, args, ...)
+  end
+  g.DeathAreaSwitchRoom = dispatch
+  state.exitHook = dispatch
 end
 
 local function screenOffer(out, facts, ctx)
@@ -464,7 +488,9 @@ local function collect(ctx)
     end
     for id, object in pairs(map.RoomRequiredObjects or {}) do
       if object.Name == "SoulPylon" and not object.IsDead and g.IdExists({ Id = id }) == true
-        and g.IsAlive({ Id = id }) == true and g.GetLifeDataValue({ Id = id, Property = "Invulnerable" }) == false then
+        and g.IsAlive({ Id = id }) == true and not next(object.InvulnerableFlags or {})
+        and not next(object.UntargetableFlags or {}) and g.GetLifeDataValue
+        and not g.GetLifeDataValue({ Id = id, Property = "Invulnerable" }) then
         offer(offers, "objective", object.Name, object, id, { mode = "strike", required = true })
       end
     end
@@ -485,17 +511,21 @@ local function collect(ctx)
   return offers, facts
 end
 
-local function sameScope(a, b)
-  if not a or not a.members or a.load ~= b.load or a.run ~= b.run or a.room ~= b.room or a.encounter ~= b.encounter
-    or a.world.generation ~= b.world.generation or a.world.phase ~= b.world.phase
-    or a.world.wave ~= b.world.wave or a.world.encounterState ~= b.world.encounterState
-    or a.screen ~= b.screen then return false end
+local function sameMembers(a, b)
+  if not a.members then return false end
   for seat = 1, 4 do
     local before, now = a.members[seat], b.members[seat]
     if before and (not now or before.slot ~= now.slot or before.generation ~= now.generation)
       or not before and now then return false end
   end
   return true
+end
+
+local function sameScope(a, b)
+  return a and a.load == b.load and a.run == b.run and a.room == b.room and a.encounter == b.encounter
+    and a.world.generation == b.world.generation and a.world.phase == b.world.phase
+    and a.world.wave == b.world.wave and a.world.encounterState == b.world.encounterState
+    and a.screen == b.screen and sameMembers(a, b)
 end
 
 local function clearStamp(targets)
@@ -547,7 +577,8 @@ end
 
 local function execute(state, ctx, action, request)
   local game, g, fields = ctx.game, ctx.g, action.fields
-  if fields.mode == "use" or fields.mode == "giftOpen" or fields.mode == "expose" or fields.mode == "strike" then
+  if fields.mode == "use" or fields.mode == "autoExit" or fields.mode == "giftOpen"
+    or fields.mode == "expose" or fields.mode == "strike" then
     request.move = { action = action, scope = ctx, start = g._worldTime,
       step = 0, record = useRecord(g, action.subject), connection = game.session.slots[game.hostSeat],
       connectionGeneration = game.session.slots[game.hostSeat].connectionGeneration }
@@ -580,10 +611,34 @@ local function finish(state, request, status, reason)
   local move = request.move
   if move and move.action.kind == "exit" then
     request.row.pressed = move.pressed ~= nil
-    request.row.retryable = status == "failed" and reason == "stock_target_unreachable" and not move.pressed
+    request.row.retryable = status == "failed" and reason == "stock_target_unreachable"
+      and not move.pressed and not move.autoObserved
     if request.row.retryable then state.retryToken = request.row.token end
   end
   state.pending = nil
+end
+
+local function pumpAutomaticExit(state, request, ctx)
+  local move = request.move
+  local before, current = move.scope.world.generation, ctx.world.generation
+  request.row.autoActivate = true
+  request.row.departureObserved = true
+  if not sameMembers(move.scope, ctx) or ctx.run ~= move.scope.run
+    or type(current) == "number" and (current < before or current > before + 1) then
+    return finish(state, request, "failed", "stock_auto_transition_scope_changed")
+  end
+  if current == before then
+    if ctx.load == move.scope.load then submitSample(ctx, 0, 0) end
+  elseif ctx.load and current == before + 1 then
+    if ctx.load.name ~= move.action.fields.destination then
+      return finish(state, request, "failed", "stock_auto_transition_wrong_destination")
+    end
+    request.row.destination = ctx.load.name
+    request.row.arrivedGeneration = current
+    return finish(state, request, "completed", "stock_auto_transition_observed")
+  end
+  move.autoWaits = (move.autoWaits or 0) + 1
+  if move.autoWaits > 900 then return finish(state, request, "failed", "stock_auto_transition_unconfirmed") end
 end
 
 local function pointDistance(x, y, tx, ty)
@@ -719,6 +774,7 @@ local function pumpMove(state, request, ctx)
   local g, game = ctx.g, ctx.game
   local action, start = move.action, move.scope
   local object = action.subject
+  if move.autoObserved then return pumpAutomaticExit(state, request, ctx) end
   local sameRoom = start.load == ctx.load and start.run == ctx.run
   request.row.focus = ctx.world.focusedObject
   request.row.nativeFocus = ctx.world.nativeFocus
@@ -760,7 +816,7 @@ local function pumpMove(state, request, ctx)
   local accepted, reason
   -- The world interaction callback publishes this exact attached table.
   -- GetUseTargetId can independently report the screen cursor sentinel.
-  if ctx.load.mapState.ActiveUseTarget == object then
+  if ctx.load.mapState.ActiveUseTarget == object and action.fields.mode ~= "autoExit" then
     if move.neutral and action.fields.mode == "giftOpen" then
       move.pressed = move.step
       g.thread(function()
@@ -922,6 +978,7 @@ function Campaign.write(report, game)
     end
   end
   installDialogue(state, g)
+  installAutomaticExit(state, g)
   local ctx = worldFor(game, g)
   local facts = refresh(state, ctx)
   if state.pending then
