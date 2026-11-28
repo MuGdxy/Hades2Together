@@ -130,8 +130,10 @@ In a disposable Campaign stage, choose the live `clear` quote with
 The control page labels the quote **持续清场**, and the Campaign driver
 prefers it during ordinary combat. The adjacent single-batch quote can still
 be selected. The continuous quote covers registered generated combat rooms in
-Erebus, Oceanus, Tartarus, Ephyra and the Summit. The equipped Engraved Pin,
-scripted encounters and interactive objectives use their existing routes.
+Erebus, Oceanus, Tartarus, Ephyra and the Summit. It also covers the recurring
+Artemis field fights in Erebus, Oceanus and Ephyra while the original ally's
+reward interaction is locked. The equipped Engraved Pin, other scripted
+encounters and interactive objectives use their existing routes.
 
 The authority binds the request to the original room, native encounter,
 four connections and living attacker. Each native batch drains before the

@@ -338,9 +338,13 @@ class Snapshot:
     def clear_offer_ready(self, offer):
         world = self.world
         if offer.get("method") == "encounter":
+            scope = re.fullmatch(r"([FGINQ])_Combat[0-9]{2}", self.map or "")
+            biome = scope[1] if scope else ""
+            key = offer.get("key")
+            stock_room_encounter = key == f"Generated{biome}" or (
+                biome in {"F", "G", "N"} and key in {f"ArtemisCombat{biome}", f"ArtemisCombat{biome}2"})
             if (not self.stock_room_ready() or not self.members or not number(world.get("wave"))
-                    or not re.fullmatch(r"[FGINQ]_Combat[0-9]{2}", self.map or "")
-                    or offer.get("key") != "Generated" + self.map[0] or world.get("dream") != "false"
+                    or not scope or not stock_room_encounter or world.get("dream") != "false"
                     or world.get("usedBlockDeath") != "false"
                     or self.stock_fact("trait", "BlockDeathKeepsake").get("value") == "true"
                     or world.get("screen") != "none" or world.get("inputAllowed") != "true"):
