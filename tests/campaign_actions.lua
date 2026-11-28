@@ -363,6 +363,37 @@ local departed = assert(find(rows, "campaignAck", "depart"))
 assert(departed.state == "completed" and departed.reason == "stock_departure_observed" and departed.pressed == "true")
 assert(departed.arrivedNight == "2" and departed.arrivedGeneration == "4" and departed.destination == room.Name)
 
+local loot = { Name = "DemeterUpgrade", ObjectId = 2000036, OnUsedFunctionName = "UseLoot" }
+g.LootObjects = {[loot.ObjectId] = loot}
+g.MapState.RoomRequiredObjects = {[loot.ObjectId] = loot}
+g.MapState.ActiveObstacles = {}
+mapState.ActiveUseTarget = loot
+local pickups = 0
+g.UseLoot = function(source)
+  assert(source == loot)
+  pickups, inputAllowed = pickups + 1, false
+end
+function game:SubmitInput(_, _, input)
+  if input.buttons == 16 then g.UseLoot(loot) end
+  return true
+end
+local pickup = assert(find(publish(), "key", loot.Name, "interact"))
+assert(submit("pickup", 4, pickup.campaignOffer))
+publish()
+publish()
+rows = publish()
+assert(pickups == 1 and find(rows, "campaignAck", "pickup").state == "accepted")
+g.CurrentLootData = loot
+screen = { Name = "Dialog", ClipboardText = "DemeterFirstPickUp", Source = loot }
+g.HasWaitUntil = function(name) return name == "NarrativeLineNextInput" end
+rows = publish()
+local pickupWorld = assert(find(rows, "campaignWorld", "1"))
+assert(pickupWorld.pickupId == "2000036" and pickupWorld.pickupName == "DemeterUpgrade")
+local pickupAck = assert(find(rows, "campaignAck", "pickup"))
+assert(pickupAck.state == "completed" and pickupAck.reason == "stock_presentation_observed")
+assert(pickupAck.sourceId == "2000036" and pickupAck.sourceName == loot.Name and pickupAck.pressed == "true")
+assert(find(rows, "key", "DemeterFirstPickUp", "advance"))
+
 if arg and arg[1] then
   local function retail(file)
     local handle = assert(io.open(arg[1] .. "/" .. file .. ".lua", "r"))
@@ -397,6 +428,7 @@ if arg and arg[1] then
   has(retail("DeathLoopLogic"), 'function UseEscapeDoor( usee, args )')
   has(retail("DeathLoopLogic"), 'currentRun = StartNewRun( currentRun,')
   has(retail("EncounterLogic"), 'local spawnTriggerNotify = "PortalWithinDistance"')
+  has(retail("InteractLogic"), "CurrentLootData = loot")
   print("ok installed retail action and phase dispatch anchors")
 end
 print("ok campaign offer eligibility, native Use samples, scope, menu, receipts and phased clear doubles")

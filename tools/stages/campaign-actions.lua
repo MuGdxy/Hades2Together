@@ -860,26 +860,33 @@ local function pumpMove(state, request, ctx)
     local distance = g.GetDistance({ Id = ctx.hero.ObjectId, DestinationId = action.id })
     request.row.distance = type(distance) == "number" and math.floor(distance) or "unknown"
   end
+  if not sameMembers(start, ctx) then
+    if sameRoom then submitSample(ctx, 0, 0) end
+    return finish(state, request, "rejected", "action_roster_changed")
+  end
   if action.fields.mode == "proximity" and sameRoom and move.step > 0 and sameMembers(start, ctx)
     and ctx.encounter == object and object.ProximitySpawnTriggerId == action.id
     and not g.HasWaitUntil(action.fields.event) then
     submitSample(ctx, 0, 0)
     return finish(state, request, "completed", "stock_proximity_waiter_resolved")
   end
-  if move.pressed and action.fields.handler == "UseLoot" and sameRoom and sameMembers(start, ctx)
+  local presentingPickup = ctx.screen and (ctx.world.waiter == "NarrativeLineNextInput"
+    or ctx.world.waiter == "NarrativeLineChoiceInput"
+    or ctx.screen.Source == object and g.HasWaitUntil("ScreenInput" .. ctx.screen.Name))
+  if move.pressed and action.fields.handler == "UseLoot" and sameRoom and presentingPickup
     and ctx.world.pickupId == action.id and ctx.world.pickupName == object.Name and g.CurrentLootData == object then
     submitSample(ctx, 0, 0)
     request.row.sourceId, request.row.sourceName = action.id, object.Name
     return finish(state, request, "completed", "stock_presentation_observed")
   end
-  if move.interactionObserved and move.interactionObserved ~= "UseLoot" and sameRoom and sameMembers(start, ctx)
+  if move.interactionObserved and move.interactionObserved ~= "UseLoot" and sameRoom
     and (ctx.screen or not ctx.world.inputAllowed) and not ctx.world.handlingDeath then
     submitSample(ctx, 0, 0)
     request.row.sourceId, request.row.sourceName = action.id, object.Name
     request.row.handlerObserved = move.interactionObserved
     return finish(state, request, "completed", "stock_use_observed")
   end
-  if move.pressed and sameRoom and sameMembers(start, ctx)
+  if move.pressed and sameRoom
     and not ctx.world.inputAllowed and not ctx.screen and not ctx.world.handlingDeath and not ctx.room.Leaving then
     submitSample(ctx, 0, 0)
     move.presentationWaits = (move.presentationWaits or 0) + 1
