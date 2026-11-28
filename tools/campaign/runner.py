@@ -854,7 +854,7 @@ class Evidence:
         offer = before.offered[intent["token"]]
         expired = self.dispatch_expiry_matches(current, intent, before, ack, queue)
         target = self.clear_damage_target(offer)
-        target_expiry = (expired and "clearFallback" not in offer and not offer.get("id")
+        target_expiry = (expired and "clearFallback" not in offer and "guardianParent" not in offer and not offer.get("id")
                          and target is not None and ack.get("quotedId") == target)
         if expired and not target_expiry:
             self.record_dispatch_expiry(current, intent, before, ack, queue)
@@ -1230,8 +1230,7 @@ class Evidence:
         self.cancelled_tokens.add(retirement["token"])
         self.pending = self.blocked_action = None
 
-    @staticmethod
-    def check_guardian_clear(before, current, offer, ack):
+    def check_guardian_clear(self, before, current, offer, ack):
         if "guardianParent" in offer:
             fields = ("guardianParent", "guardianActor", "method", "wave")
             if offer.get("method") == "damage":
@@ -1250,10 +1249,18 @@ class Evidence:
                 and ack.get("reason") == "stock_clear_returned" and ack.get("workerSettled") == "true"
                 and ack.get("workerPending") == ack.get("workerInFlight") == "0",
                 "Guardian clear receipt does not prove the original native workers returned")
-        return (current.identity == before.identity and current.boot == before.boot
-                and current.members == before.members and current.stock_room_ready()
-                and Evidence.stock_room_scope(current.world) == Evidence.stock_room_scope(before.world)
-                and current.world.get("encounter") == before.world.get("encounter"))
+        if (current.identity != before.identity or current.boot != before.boot
+                or current.members != before.members or not current.stock_room_ready()):
+            return False
+        if self.stock_room_scope(current.world) == self.stock_room_scope(before.world):
+            return current.world.get("encounter") == before.world.get("encounter")
+        # The lethal worker can return just before the already witnessed
+        # stock presentation takes the party to the adjacent room.
+        loaded = self.room_events.get(current.generation, {})
+        return ("guardianParent" not in offer and ack.get("request") in self.continuation_progress
+                and current.generation == before.generation + 1 and current.night == before.night
+                and loaded.get("key") == current.map and self.stock_room_scope(loaded) == self.stock_room_scope(current.world)
+                and self.newer_room_event(before, loaded))
 
     @staticmethod
     def check_ordinary_clear(ack):
