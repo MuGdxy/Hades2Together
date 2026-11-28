@@ -9,6 +9,9 @@ local Game = import("hack/game.lua")
 
 assert(type(Game.ObserveHeroSetup) == "function" and type(Game.InstallHubObserver) == "function",
   "hack/game.lua is missing hub observation callbacks")
+assert(type(Game.ReadGiftResource) == "function" and type(Game.PayGiftResources) == "function"
+  and type(Game.ObserveWalletGiftDialogue) == "function",
+  "hack/game.lua is missing wallet gift callbacks")
 
 import("protocol/codec.lua")
 import("protocol/messages.lua")

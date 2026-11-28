@@ -5,6 +5,8 @@ local GuestInput = import("hack/guest_input.lua")
 local GuestSplash = import("hack/guest_splash.lua")
 local HostInput = import("hack/host_input.lua")
 local HubRoom = import("hack/hub_room.lua")
+local HubWallet = import("hack/hub_wallet.lua")
+local HubWalletGift = import("hack/hub_wallet_gift.lua")
 local Boon = import("gameplay/boon.lua")
 local StockBoon = import("hack/stock_boon.lua")
 local Actions = import("protocol/actions.lua")
@@ -24,6 +26,29 @@ Game.GrantGuestBoon = StockBoon.grantGuest
 Game.ApplyGuestSplash = GuestSplash.apply
 Game.PrepareScene = Scene.submit
 Game.SceneReceipts = Scene.receipts
+Game.ReadGiftResource = HubWalletGift.hasResource
+Game.PayGiftResources = HubWalletGift.spendResources
+Game.ObserveWalletGiftDialogue = HubWalletGift.observeDialogue
+
+function Game:HubWalletBalance(seat, resource)
+  return HubWallet.balance(self, rom.game, seat, resource)
+end
+
+function Game:HubWalletReceipt(seat, eventId)
+  return HubWallet.receipt(self, rom.game, seat, eventId)
+end
+
+function Game:QuoteHubWalletSpend(seat, action)
+  return HubWalletGift.quote(self, rom.game, seat, action)
+end
+
+function Game:SpendHubWallet(seat, action, quoteId)
+  return HubWalletGift.spend(self, rom.game, seat, action, quoteId)
+end
+
+function Game:HubWalletSpendReceipt(seat, action)
+  return HubWalletGift.receipt(self, rom.game, seat, action)
+end
 
 function Game.new(session, hostSeat)
   return setmetatable({
@@ -1119,6 +1144,7 @@ end
 
 function Game:Install()
   self:InstallHubObserver()
+  HubWalletGift.install(self, rom.game)
   if self.session and Session.isAuthority(self.session) and not self.roomRewardObserver then
     local original = rom.game.SpawnRoomReward
     if type(original) == "function" then
