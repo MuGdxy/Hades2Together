@@ -645,6 +645,11 @@ class Evidence:
                         and self.stock_room_scope(prior["before"]) == self.stock_room_scope(snapshot.world)
                         for prior in self.required_use_recoveries)):
             return False
+        if (offer.get("kind") == "interact" and "requiredLootRetry" not in offer
+                and any("maxHp" in prior and prior["offer"]["id"] == offer.get("id")
+                        and self.stock_room_scope(prior["before"]) == self.stock_room_scope(snapshot.world)
+                        for prior in self.required_use_recoveries)):
+            return False
         if offer.get("purpose") == "palaceReturn":
             return self.palace_source(snapshot, offer)
         if offer.get("purpose") == "familyRescue":
@@ -938,8 +943,9 @@ class Evidence:
         if loot_retry and state in {"accepted", "completed"}:
             require(ack.get("requiredLootRetry") == loot_retry,
                     "Required loot receipt does not name the original failed request")
-            require(state != "completed" or ack.get("reason") == "stock_presentation_observed",
-                    "Required loot retry did not open its stock pickup presentation")
+            reason = "stock_max_health_pickup_observed" if self.max_health_offer(offer) else "stock_presentation_observed"
+            require(state != "completed" or ack.get("reason") == reason,
+                    "Required loot retry did not confirm its native effect")
         require(ack.get("reason") not in {"offer_stale_or_unavailable", "request_busy"} or state == "rejected",
                 "Pre-dispatch refusal has an incompatible authority receipt state")
         if self.blocked_action:
@@ -1043,6 +1049,10 @@ class Evidence:
             return
         if offer.get("handler") == "UseScyllaPearl" or ack.get("reason") == "stock_scylla_pearl_observed":
             if self.check_scylla_pearl(before, current, offer, ack):
+                self.confirm_action(intent, before, current, ack)
+            return
+        if offer.get("purpose") == "maxHealthPickup" or ack.get("reason") == "stock_max_health_pickup_observed":
+            if self.check_max_health_pickup(before, current, offer, ack):
                 self.confirm_action(intent, before, current, ack)
             return
         if offer.get("purpose") == "seleneSpell" or ack.get("reason") == "stock_spell_presentation_observed":
@@ -2329,6 +2339,83 @@ class Evidence:
         return {"request": intent["request"], "offer": offer, "ack": ack, "before": source.world,
                 "actors": source.actors, "balances": balances, "unclaimedProof": marker}
 
+    @staticmethod
+    def max_health_offer(offer):
+        return (offer.get("kind") == "interact" and offer.get("mode") == "use"
+                and offer.get("key") == offer.get("object") == "MaxHealthDrop"
+                and offer.get("handler") == "UseConsumableItem" and offer.get("required") == "true"
+                and number(offer.get("id")) and offer.get("cost") in {None, "Money/0"}
+                and offer.get("zeroCosts") in {None, "Money/0"} and free_stock_use(offer))
+
+    @staticmethod
+    def primary_max_hp(snapshot):
+        hp = snapshot.heroes.get(snapshot.world.get("primaryActor"), {}).get("hp", "")
+        return hp.partition("/")[2]
+
+    def unclaimed_max_health(self, current, queue):
+        if not queue or not self.pending or not self.blocked_action:
+            return None
+        intent, source = self.pending
+        offer, ack = self.blocked_action["offer"], self.blocked_action["ack"]
+        if (intent.get("requiredUseRetryFor") or not self.max_health_offer(offer)
+                or ack.get("state") != "failed" or ack.get("reason") != "stock_use_unconfirmed"
+                or ack.get("pressed") != "true" or ack.get("focus") != offer["id"]
+                or ack.get("nativeFocus") == offer["id"] or ack.get("nativeFocus") is None
+                or any(field in ack for field in ("handlerObserved", "sourceId", "sourceName"))
+                or any(self.stock_room_scope(prior["before"]) == self.stock_room_scope(source.world)
+                       and prior["offer"]["id"] == offer["id"] for prior in self.required_use_recoveries)):
+            return None
+        world = source.world
+        scope = self.stock_room_scope(world)
+        if (not source.actors or not number(world.get("required"))
+                or any(world.get(field) != "false" for field in ("dream", "hub", "heroDead", "handlingDeath", "primaryDown"))):
+            return None
+        max_hp = self.primary_max_hp(source)
+        balances = self.required_use_balances(source, offer, ("Money",))
+        if not number(max_hp) or number(balances["Money"]) is None:
+            return None
+        for snapshot in (source, self.blocked_snapshot, current):
+            if (snapshot.phase != "active" or not snapshot.stock_room_ready() or snapshot.world.get("screen") != "none"
+                    or self.stock_room_scope(snapshot.world) != scope or snapshot.actors != source.actors
+                    or snapshot.world.get("encounterState") != "complete" or snapshot.world.get("hostiles") != "0"
+                    or any(snapshot.world.get(field) != world.get(field) for field in
+                           ("primarySeat", "primaryActor", "required", "encounter", "heroDead", "handlingDeath", "primaryDown"))
+                    or self.primary_max_hp(snapshot) != max_hp
+                    or self.required_use_balances(snapshot, offer, balances) != balances):
+                return None
+        marker = current.stock_fact("requiredLootRetry", intent["request"])
+        expected = dict(value="stock_unclaimed", id=offer["id"], sourceName="MaxHealthDrop", handler="UseConsumableItem",
+                        required="true", free="true", purchased="false", useable="true", healthActor=world["primaryActor"],
+                        maxHp=max_hp, money=balances["Money"])
+        if (any(marker.get(key) != value for key, value in expected.items())
+                or marker.get("cost") not in {None, "Money/0"} or self.stock_room_scope(marker) != scope):
+            return None
+        return {"request": intent["request"], "offer": offer, "ack": ack, "before": world, "actors": source.actors,
+                "balances": balances, "unclaimedProof": marker, "maxHp": max_hp}
+
+    def check_max_health_pickup(self, before, current, offer, ack):
+        max_hp = self.primary_max_hp(before)
+        increased = number(ack.get("maxHpAfter"))
+        money = before.stock_fact("resource", "Money").get("value")
+        roster = self.required_use_roster(before, offer)
+        require(self.max_health_offer(offer) and offer.get("purpose") == "maxHealthPickup"
+                and ack.get("reason") == "stock_max_health_pickup_observed"
+                and roster and number(before.world.get("required"))
+                and ack.get("pressed") == "true" and ack.get("sourceId") == offer["id"]
+                and ack.get("sourceName") == offer["object"] and ack.get("handlerObserved") == offer["handler"]
+                and ack.get("healthActor") == before.world.get("primaryActor") and ack.get("maxHpBefore") == max_hp
+                and number(max_hp) and increased and increased > int(max_hp)
+                and number(money) is not None and ack.get("moneyBefore") == ack.get("moneyAfter") == money
+                and ack.get("itemRemoved") == ack.get("requiredCleared") == "true",
+                "Max health receipt lacks the original item's removal and exact native maximum-health increase")
+        return (self.stock_room_scope(current.world) == self.stock_room_scope(before.world)
+                and current.stock_room_ready() and self.required_use_roster(current, offer) == roster
+                and current.world.get("primaryActor") == ack["healthActor"]
+                and number(current.world.get("required")) == int(before.world["required"]) - 1
+                and self.primary_max_hp(current) == ack["maxHpAfter"]
+                and current.stock_fact("resource", "Money").get("value") == money
+                and not any(row.get("id") == offer["id"] for row in current.offers))
+
     def survivor_reward_roster(self, snapshot, offer, source):
         world = snapshot.world
         if (not snapshot.night or not number(world.get("instance"))
@@ -2420,11 +2507,16 @@ class Evidence:
                           or world.get("encounterState") != "complete" or world.get("hostiles") != "0"
                           or world.get("encounter") != source.get("encounter")):
             return None
+        max_hp = recovery.get("maxHp")
+        if max_hp and self.primary_max_hp(snapshot) != max_hp:
+            return None
+        fields = ("kind", "key", "id", "handler", "object", "mode", "required", "resource")
         matches = [row["token"] for row in snapshot.offers if row["token"] != offer["token"]
                    and row["token"] not in self.cancelled_tokens and free_stock_use(row)
                    and row.get("requiredLootRetry") == (recovery["request"] if unclaimed else None)
-                   and all(row.get(key) == offer.get(key) for key in
-                           ("kind", "key", "id", "handler", "object", "mode", "required", "resource", "cost", "zeroCosts"))]
+                   and all(row.get(key) == offer.get(key) for key in fields)
+                   and (self.max_health_offer(row) and row.get("purpose") == "maxHealthPickup" if max_hp else all(
+                       row.get(key) == offer.get(key) for key in ("cost", "zeroCosts")))]
         return matches[0] if len(matches) == 1 else None
 
     @staticmethod
@@ -3028,7 +3120,8 @@ class Evidence:
         purchase = self.predebit_offer()
         if purchase and current.acks.get(self.blocked_action["request"]) == self.blocked_action["ack"]:
             self.reconcile_predebit(current, purchase)
-        required_use = self.failed_required_use() or self.unclaimed_required_loot(current) or self.failed_survivor_reward(queue)
+        required_use = (self.failed_required_use() or self.unclaimed_required_loot(current)
+                        or self.unclaimed_max_health(current, queue) or self.failed_survivor_reward(queue))
         if required_use and current.acks.get(required_use["request"]) == required_use["ack"]:
             token = self.required_use_token(current, required_use)
             if token:
@@ -3624,7 +3717,7 @@ class Journal:
         elif kind == "required_use_retry":
             require(self.recorded_required_use_recoveries < len(self.evidence.required_use_recoveries)
                     and event["recovery"] == self.evidence.required_use_recoveries[self.recorded_required_use_recoveries],
-                    "Required pickup retry disagrees with the original unpressed receipt or fresh stock offer")
+                    "Required pickup retry disagrees with the original failure or fresh stock offer")
             self.recorded_required_use_recoveries += 1
         elif kind == "failed_clear_retirement":
             require(self.recorded_clear_retirements < len(self.evidence.clear_retirements)
@@ -4236,7 +4329,7 @@ def drive(stage, journal, version):
                         dispatch(stage, journal, version, current, token)
                     else:
                         require(now - active_since < PHASE_LIMIT.get(current.phase, 65),
-                                "The original unpressed pickup no longer has a matching live offer. Inspect stage status.")
+                                "The original pickup no longer has a matching live offer. Inspect stage status.")
                         journal.publish("running", "Waiting for the original stock pickup to be offered again.", version)
                 elif stock_reward and not proof.replay_verified and current.actors and current.world.get("screen", "none") == "none":
                     seat = stock_reward[0]
