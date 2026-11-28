@@ -30,6 +30,10 @@ python tests/net_smoke.py --lua texlua
 
 收到 `welcome` 后，客户端按约 20 Hz 读取本机四个方向和 `Attack1`、`Attack2` 的按住态，松开后发送零值。权威端使用该连接获配的席号，调用 CLI 共用的 `Game:SubmitInput`。协议序号在每次连接内递增，提交给原版的序号由权威端逐席分配。断线保留名册与房内角色，同名重连建立新的连接代际。
 
+在游戏中，已连接且存活的角色头顶显示入席时的 `playerName`。本机玩家额外显示一个向下的箭头。`serve+play` 的标记直接跟随原版角色，`serve` 没有本机箭头。`play` 按 `welcome.playerId` 识别自己，把箭头附到本机操作角色，在同名地图里按权威快照的相对位置绘制队友形象。本机摄像机仍跟随本机角色，因此两台机器的背景和遮挡可能不同。
+
+名字由快照的可选字段 `heroes[].displayName` 提供，保留登录时的空格和中文。游戏使用原版 `LatoBold` 在当前界面语言下的字体。旧快照省略名字时不会生成名牌。`status.txt` 的 `nameplate` 行可核对席号、权威角色、视角内绑定对象、名牌、箭头和登录名。
+
 客户端插件的 `public.getRemoteSnapshot()` 返回最近一份完整权威快照及当前获配席号。控制目录的 `status.txt` 在 `control=play` 下提供 `connection`、`seat`、`sentSeq`、快照 `tick`、角色及最近一次 `reason`。`sentSeq` 表示连接已发送的帧；实际原版消费序号仍以权威端角色回执为准。控制页用这份快照展示权威端报告的状态。
 
 访客可从快照 `room.rewards[].claims[]` 找到 `playerId` 等于获配席号的记录。从该记录的 `grantOptions` 选取一项 `option`，调用 `public.chooseRemoteBoon(claim.opportunity, option)`。当前支持普通新增的 `PoseidonWeaponBoon` 和 `PoseidonSpecialBoon`。旧快照可用单值 `grantOption`；新快照继续提供该字段。玩家端口发送 `{t="boon", opportunity="房间/奖励/轮次", option="PoseidonWeaponBoon"}`，权威端在执行时按连接绑定的席号与代际复核。返回 `true` 表示已提交发送；领取成功以随后权威快照中本席的 `state="consumed"` 和 `choice` 为准。权威拒绝通过现有 `error` 消息返回原因。同名重连后从新连接的快照恢复，play 和 observer 控制页保持只读。

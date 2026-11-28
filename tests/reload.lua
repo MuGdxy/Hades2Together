@@ -205,7 +205,7 @@ local function mockLoader(root)
   return mock
 end
 
-return function(root, test, eq)
+return function(root, test, eq, viewport)
   local hasSocket, socket = pcall(require, "socket")
   if hasSocket then
     test("play input and boon requests use the current TCP seat and receive authoritative snapshots", function()
@@ -244,19 +244,23 @@ return function(root, test, eq)
       host:reload()
       local port = assert(table.concat(host.info, "\n"):match("player listener 127%.0%.0%.1:(%d+)"))
       -- A serve instance starts empty. Its first real connection owns the stock hero.
-      local primary = assert(import("client/connection.lua").connect(socket, port, "FirstPlayer"))
+      local primaryName = "渡鸦 甲"
+      local primary = assert(import("client/connection.lua").connect(socket, port, primaryName))
       host:poll(0)
       assert(primary:poll())
       eq(primary.playerId, 1)
       eq(primary.snapshot.heroes[1].playerId, primary.playerId)
       eq(primary.snapshot.heroes[1].id, 40000)
+      eq(primary.snapshot.heroes[1].displayName, primaryName)
       guest.edits["config.lua"] = 'return {role="play",playerName="Remote",playerPort=' .. port .. '}'
       local raw
       guest.observerSocket = setmetatable({ tcp = function()
         raw = assert(socket.tcp())
         return raw
       end }, { __index = socket })
-      guest.game.CurrentRun = { Hero = { ObjectId = 777 } }
+      guest.game.CurrentRun = { Hero = { ObjectId = 777 }, CurrentRoom = { Name = "F_Combat01" } }
+      local objects = { [777] = { X = 80, Y = 100 } }
+      viewport(guest.game, objects)
       guest.game.IsControlDown = function(args) return args.Name == "Right" or args.Name == "Attack2" end
       guest:reload()
       local function untilSeen(predicate)
@@ -332,6 +336,15 @@ return function(root, test, eq)
         return snap and snap.room and snap.room.rewards and snap.room.rewards[1].claims[1]
       end
       untilSeen(function() return remoteClaim() and remoteClaim().opportunity == opportunity end)
+      untilSeen(function() return guest:status():find("nameplate seat=2 actor=82 target=777", 1, true) end)
+      local found = {}
+      for _, obj in pairs(objects) do
+        if obj.text then found[obj.text] = obj.parent end
+        if obj.animation == "CodexButton_Down" then eq(obj.parent, 777) end
+      end
+      assert(found[primaryName] and found[primaryName] ~= 40000)
+      eq(objects[found[primaryName]].GrannyModel, "Melinoe_Mesh")
+      eq(found.Remote, 777)
       assert(game.session.slots[3].name == "Other")
       assert(not guest.public.chooseRemoteBoon("7/2/2", option))
       assert(not guest.public.chooseRemoteBoon(opportunity, "PoseidonCastBoon"))

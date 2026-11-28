@@ -339,7 +339,9 @@ test("two actors select from their own boon options and independently confirm gr
   eq(done[2].choice, "Flood")
 end)
 
-assert(loadfile(root .. "/tests/reload.lua"))()(root, test, eq)
+local nameplates = assert(loadfile(root .. "/tests/nameplates.lua"))()
+nameplates.run(test, eq)
+assert(loadfile(root .. "/tests/reload.lua"))()(root, test, eq, nameplates.viewport)
 assert(loadfile(root .. "/tests/campaign_boot.lua"))()(root, test)
 
 test("rules modules do not touch the game", function()

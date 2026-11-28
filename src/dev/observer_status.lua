@@ -1,4 +1,5 @@
 local Bridge = import("dev/bridge.lua")
+local Nameplates = import("hack/nameplates.lua")
 
 local ObserverStatus = {}
 
@@ -88,6 +89,7 @@ function ObserverStatus.format(snapshot, player)
   else
     lines[#lines + 1] = "snapshot=waiting"
   end
+  if player and snapshot then Nameplates.write(player.nameplates, snapshot.heroes, lines) end
   -- Readers only display a complete report if they race a Windows file write.
   lines[#lines + 1] = "observerStatus=complete"
   return table.concat(lines, "\n") .. "\n"

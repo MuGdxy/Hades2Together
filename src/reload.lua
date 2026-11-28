@@ -18,6 +18,8 @@ local playerError
 local nextPlayerUpdate = 0
 local nextSnapshot = 0
 local nextObserverStatus = 0
+local nextHudUpdate = 0
+local hudError
 
 local function candidateRuntime()
   local env = setmetatable({}, { __index = pluginEnv })
@@ -33,11 +35,13 @@ local function candidateRuntime()
   end
 
   local candidate = env.import("ready.lua")
+  candidate.Nameplates = env.import("hack/nameplates.lua")
   if config.privateCrossroads then
     candidate.Profile = env.import("hack/crossroads_profile.lua")
   end
   local required = {
     ["hack/menu.lua"] = { "new", "pump", "publish" },
+    ["hack/nameplates.lua"] = { "update", "write" },
     ["hack/game.lua"] = { "new", "Install", "OnMap", "CheckEnter",
       "Enter", "BeginPlayback", "PushInput", "SubmitInput", "UpdateInputOwner", "Step", "BodyReport", "RoomRewards", "ReadHeroes",
       "NightStatus",
@@ -76,27 +80,44 @@ local function candidateRuntime()
   return candidate
 end
 
-local function stepPlayers()
+local function stepPlayers(now)
   if gameState.privateCrossroads and gameState.privateCrossroads.frozen then return end
-  local now = playerClock()
   if now < nextPlayerUpdate then return end
   nextPlayerUpdate = now + 0.05
   if playerServer then
-    assert(playerServer:step(control.inputTick))
-  else
-    playerClient:step(gameState, rom.gui.is_open())
-    if active.ObserverStatus and now >= nextObserverStatus then
-      nextObserverStatus = now + 0.25
-      active.ObserverStatus.publish(playerClient.snapshot, playerClient)
-    end
+    return assert(playerServer:step(control.inputTick)).snapshot
+  end
+  playerClient:step(gameState, rom.gui.is_open())
+end
+
+local function updateHud(now, hostSnapshot)
+  local g = rom.game
+  if config.observerSnapshots or type(g.CreateTextBox) ~= "function" then return end
+  if gameState.privateCrossroads and gameState.privateCrossroads.frozen then return end
+  if now < nextHudUpdate then return end
+  nextHudUpdate = now + 0.05
+  local state = gameState.nameplates or {}
+  gameState.nameplates = state
+  if playerClient then
+    local snap = playerClient.snapshot
+    local room = g.CurrentHubRoom or (g.CurrentRun and g.CurrentRun.CurrentRoom)
+    playerClient.nameplates = state
+    local remoteRoom = snap and snap.room
+    active.Nameplates.update(state, g, room, remoteRoom and snap.heroes or {}, playerClient.seat, gameState:HeroId(), remoteRoom)
+  elseif control then
+    local room = gameState:ActiveRoom(g)
+    local heroes = hostSnapshot and hostSnapshot.room and room and hostSnapshot.room.name == room.Name
+      and hostSnapshot.heroes or gameState:ReadHeroes()
+    local viewer = config.role == "serve+play" and gameState.hostSeat or nil
+    active.Nameplates.update(state, g, room, heroes, viewer, gameState:HeroId())
   end
 end
 
-local function publishObserverStatus(snapshot)
+local function publishObserverStatus(snapshot, player)
   -- Status is optional. Send the network snapshot first and tolerate a missing
   -- control directory or a file that another process is reading.
   if active.ObserverStatus then
-    pcall(active.ObserverStatus.publish, snapshot)
+    pcall(active.ObserverStatus.publish, snapshot, player)
   end
 end
 
@@ -129,12 +150,22 @@ local function frame()
       rom.log.warning("[Hades2Together] snapshot sync failed: " .. tostring(err))
     end
   end
+  local now = playerClock and playerClock() or os.clock()
+  local hostSnapshot
   if playerClock then
-    local ok, reason = pcall(stepPlayers)
-    if not ok and reason ~= playerError then
-      rom.log.warning("[Hades2Together] player network failed: " .. tostring(reason))
+    local ok, result = pcall(stepPlayers, now)
+    if not ok and result ~= playerError then
+      rom.log.warning("[Hades2Together] player network failed: " .. tostring(result))
     end
-    playerError = not ok and reason or nil
+    playerError = not ok and result or nil
+    if ok then hostSnapshot = result end
+  end
+  local ok, reason = pcall(updateHud, now, hostSnapshot)
+  if not ok and reason ~= hudError then rom.log.warning("[Hades2Together] nameplates: " .. tostring(reason)) end
+  hudError = not ok and reason or nil
+  if playerClient and now >= nextObserverStatus then
+    nextObserverStatus = now + 0.25
+    publishObserverStatus(playerClient.snapshot, playerClient)
   end
 end
 

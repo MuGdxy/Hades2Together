@@ -6,6 +6,7 @@ local Inputs = import("dev/inputs.lua")
 
 local Session = import("protocol/session.lua")
 local Profile = import("hack/crossroads_profile.lua")
+local Nameplates = import("hack/nameplates.lua")
 
 local Menu = {}
 
@@ -50,6 +51,9 @@ function Menu.publish(control, game, state)
     report:write(night.roomId and ("room=%s id=%d\n"):format(night.room, night.roomId) or "room=unavailable\n")
     report:write(game:BodyReport() .. "\n")
     for _, hero in ipairs(heroes) do report:write(Bridge.actorLine("hero", hero) .. "\n") end
+    local plates = {}
+    Nameplates.write(game.nameplates, heroes, plates)
+    for _, line in ipairs(plates) do report:write(line .. "\n") end
     for seat in pairs(game.session.slots) do
       if not boundIds[seat] then report:write("unbound seat=" .. seat .. "\n") end
     end

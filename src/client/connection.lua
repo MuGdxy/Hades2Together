@@ -45,8 +45,15 @@ end
 
 local function validHeroes(heroes, capacity)
   if not records(heroes, "id", "number") then return false end
+  local namedSeats, namedActors, names = {}, {}, {}
   for _, hero in ipairs(heroes) do
     if hero.playerId ~= nil and not Session.validSeat(hero.playerId, capacity) then return false end
+    local name = hero.displayName
+    if name ~= nil then
+      if not Messages.validPlayerName(name) or not hero.playerId or not Messages.validTick(hero.id) or hero.id == 0
+        or namedSeats[hero.playerId] or namedActors[hero.id] or names[name] then return false end
+      namedSeats[hero.playerId], namedActors[hero.id], names[name] = true, true, true
+    end
     if hero.connected ~= nil and type(hero.connected) ~= "boolean" then return false end
     if hero.heldBoons ~= nil then
       if not records(hero.heldBoons, "name", "string") then return false end

@@ -53,9 +53,12 @@ function Messages.validAxis(value)
   return type(value) == "number" and value >= -1 and value <= 1
 end
 
+function Messages.validPlayerName(name)
+  return type(name) == "string" and #name <= 64 and name:find("%S") ~= nil and not name:find("%c")
+end
+
 function Messages.validHello(msg)
-  return Messages.accepts(msg.protocol) and type(msg.name) == "string"
-    and #msg.name <= 64 and msg.name:find("%S") ~= nil and not msg.name:find("%c")
+  return Messages.accepts(msg.protocol) and Messages.validPlayerName(msg.name)
 end
 
 function Messages.validTick(tick)
