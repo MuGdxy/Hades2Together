@@ -27,6 +27,7 @@ function Game.new(session, hostSeat)
 end
 
 local TEST_MAPS = { F_Test = true, F_Combat01 = true }
+local MAIN_HUB = "Hub_Main"
 local ENTER_TIMEOUT = 20
 
 local function gameCall(name, args)
@@ -62,7 +63,11 @@ function Game:HeroId()
 end
 
 function Game:BindHero(playerId)
-  if playerId == self.hostSeat then return self:HeroId() end
+  if playerId == self.hostSeat then
+    local game = rom and rom.game
+    if game and (self.map or game.CurrentHubRoom) and not self:ActiveRoom(game) then return end
+    return self:HeroId()
+  end
   local unit = self:BoundGuestUnit(playerId)
   return unit and unit.ObjectId
 end
@@ -71,9 +76,11 @@ function Game:BoundGuestUnit(playerId)
   if playerId == self.hostSeat then return end
   local state = GuestInput.states(self)[playerId]
   if not state or not state.actor then return end
-  local run = rom.game.CurrentRun
-  if not run or run.CurrentRoom ~= state.room or run.Hero ~= state.hero
-      or not rom.game.SessionState or rom.game.SessionState.MapLoads ~= state.load then return end
+  local game = rom.game
+  local room = self:ActiveRoom(game)
+  local run = game.CurrentRun
+  if not room or room ~= state.room or run.Hero ~= state.hero
+      or not game.SessionState or game.SessionState.MapLoads ~= state.load then return end
   local bound = GuestInput.actor(rom.data, playerId)
   if bound and bound.id == state.id and bound.actor == state.actor and bound.load == state.load
     and state.actor.ObjectId == state.id and state.actor ~= run.Hero then
@@ -174,7 +181,36 @@ function Game:LoadedRoom(room)
     or type(mapState) ~= "table" or load.mapState ~= mapState or mapState.DeferredObstacleInitializationFinished ~= true then
     return nil
   end
+  if load.name == MAIN_HUB then
+    local setup = self.hubSetup
+    local run = game.CurrentRun
+    if not setup or room ~= game.CurrentHubRoom or setup.run ~= run
+      or setup.hero ~= run.Hero or setup.id ~= run.Hero.ObjectId then return nil end
+    local ok, exists = gameCall("IdExists", { Id = setup.id })
+    if not ok or exists ~= true then return nil end
+  end
   return load
+end
+
+function Game:ActiveRoom(game)
+  local run = game and game.CurrentRun
+  if type(run) ~= "table" then return end
+  if self.map == MAIN_HUB then
+    local room = game.CurrentHubRoom
+    if self:LoadedRoom(room) then return room end
+    return
+  end
+  local room = run.CurrentRoom
+  if type(room) ~= "table" then return end
+  if self.map then
+    local load = self.roomLoad
+    if not load or load.room ~= room or load.name ~= self.map or load.name ~= room.Name
+      or not game.SessionState or load.generation ~= game.SessionState.MapLoads
+      or load.mapState ~= game.SessionMapState then return end
+  elseif game.CurrentHubRoom then
+    return -- Wait for the load notification if the stock hub setup ran first.
+  end
+  return room
 end
 
 local function projectOptions(roomId, reward, claim, menu)
@@ -204,6 +240,7 @@ local function readRoom(self, game, room, rewardsOnly)
     id = load.id, name = load.name,
     leaving = room.Leaving == true, exitsUnlocked = room.ExitsUnlocked == true,
   }
+  if load.name == MAIN_HUB then return view end
   if not rewardsOnly then view.exits = readExits(game.MapState) end
   local visibleReward
   local encounter = room.Encounter
@@ -326,7 +363,7 @@ function Game:RoomRewards()
   return view and view.rewards
 end
 
-local function readActor(self, unit)
+local function readActor(self, unit, ignoreRunDeath)
   if type(unit) ~= "table" then
     return nil
   end
@@ -347,13 +384,13 @@ local function readActor(self, unit)
   local facingRead, facing = gameCall("GetAngle", args)
   return {
     id = id, kind = kind, x = x, y = y, hp = hp, maxHp = maxHp,
-    alive = alive and not unit.IsDead,
+    alive = alive and (ignoreRunDeath or not unit.IsDead),
     facing = facingRead and finite(facing) and facing or nil,
   }
 end
 
-local function appendHero(game, heroes, unit, seat, slot)
-  local actor = readActor(game, unit)
+local function appendHero(game, heroes, unit, seat, slot, ignoreRunDeath)
+  local actor = readActor(game, unit, ignoreRunDeath)
   if actor then
     actor.heldBoons = StockBoon.readHeld(unit)
     actor.playerId = seat
@@ -367,14 +404,13 @@ end
 function Game:ReadHeroes(boundIds)
   local heroes = {}
   local game = rom and rom.game
-  local run = game and game.CurrentRun
-  if type(run) ~= "table" or type(run.CurrentRoom) ~= "table" then
-    return heroes
-  end
+  local room = self:ActiveRoom(game)
+  if not room then return heroes end
+  local run = game.CurrentRun
   local slots = self.session and self.session.slots
   local host = slots and slots[self.hostSeat]
   if boundIds and host and run.Hero then boundIds[self.hostSeat] = run.Hero.ObjectId end
-  appendHero(self, heroes, run.Hero, host and self.hostSeat, host)
+  appendHero(self, heroes, run.Hero, host and self.hostSeat, host, room.Name == MAIN_HUB)
 
   local native = rom.data
   local states = GuestInput.states(self)
@@ -395,7 +431,7 @@ function Game:ReadHeroes(boundIds)
         if boundIds and unit then boundIds[seat] = unit.ObjectId end
         appendHero(self, heroes, unit, seat, state.slot)
       end
-    elseif not state or (state.room == run.CurrentRoom and state.hero == run.Hero) then
+    elseif not state or (state.room == room and state.hero == run.Hero) then
       local guest = GuestInput.actor(native, seat)
       if guest and guest.actor and guest.actor.ObjectId == guest.id and game.SessionState
           and guest.load == game.SessionState.MapLoads then
@@ -409,9 +445,10 @@ end
 function Game:ReadActors()
   local actors = { heroes = self:ReadHeroes(), enemies = {} }
   local game = rom and rom.game
-  local run = game and game.CurrentRun
-  if type(run) ~= "table" or type(run.CurrentRoom) ~= "table" then return actors end
-  actors.room = readRoom(self, game, run.CurrentRoom)
+  local room = self:ActiveRoom(game)
+  if not room then return actors end
+  actors.room = readRoom(self, game, room)
+  if room.Name == MAIN_HUB then return actors end
   local activeEnemies = game.ActiveEnemies
   local teamRead, teamIds = gameCall("GetIds", { Name = "EnemyTeam" })
   if type(activeEnemies) ~= "table" or not teamRead or type(teamIds) ~= "table" then
@@ -476,7 +513,7 @@ function Game:InputOwner()
   if not self.session or not Session.isAuthority(self.session) then return end
   local g = rom.game
   local run = g.CurrentRun
-  local hero, room = run and run.Hero, run and run.CurrentRoom
+  local hero, room = run and run.Hero, self:ActiveRoom(g)
   local load = g.SessionState and g.SessionState.MapLoads
   local slot = self.session.slots[self.hostSeat]
   if slot and room and not room.Leaving and hero
@@ -487,6 +524,13 @@ function Game:InputOwner()
   end
 end
 
+function Game:PrimaryAlive(room, hero)
+  -- The stock return to the hub keeps the ended run's IsDead flag.
+  if room.Name ~= MAIN_HUB then return not hero.IsDead end
+  local ok, alive = gameCall("IsAlive", { Id = hero.ObjectId })
+  return ok and alive == true
+end
+
 function Game:InputAllowed()
   local ok, allowed = gameCall("IsInputAllowed", {})
   return ok and allowed == true
@@ -495,8 +539,7 @@ end
 function Game:GuestSpawnPoint(hero, joining)
   local g = rom.game
   local occupied = {}
-  local run = g.CurrentRun
-  local room = joining and joining.room or (run and run.CurrentRoom)
+  local room = joining and joining.room or self:ActiveRoom(g)
   local load = joining and joining.load or (g.SessionState and g.SessionState.MapLoads)
   local function occupy(id)
     if not g.IdExists({ Id = id }) then return false end
@@ -772,11 +815,11 @@ local function positionText(self, id)
 end
 
 function Game:BodyReport()
-  local heroId = self:HeroId()
+  local heroId = self:BindHero(self.hostSeat)
   local parts = { "bodies hero=" .. (heroId and tostring(heroId) .. positionText(self, heroId) or "absent") }
   if self.hostInput then
     parts[#parts + 1] = "hostInput=" .. (self.hostInput.failure or self.hostInput.phase)
-    if self.hostInput.applied then
+    if heroId and self.hostInput.applied then
       parts[#parts + 1] = "appliedSeq=" .. self.hostInput.applied
     end
   end
@@ -786,8 +829,8 @@ function Game:BodyReport()
   if self.playResult then
     parts[#parts + 1] = "play=" .. self.playResult
   end
-  local run = rom.game.CurrentRun
-  local map = run and run.CurrentRoom and run.CurrentRoom.Name or self.map
+  local room = self:ActiveRoom(rom.game)
+  local map = room and room.Name or self.map
   if map then
     parts[#parts + 1] = "map=" .. map
   end
@@ -795,11 +838,12 @@ function Game:BodyReport()
     local slot = self.session and self.session.slots[playerId]
     local guest = GuestInput.states(self)[playerId]
     if slot and guest then
-      local position = guest.id and (" id=" .. guest.id .. positionText(self, guest.id)) or ""
-      local receipt = guest.sequence and (" appliedSeq=" .. guest.sequence) or ""
-      local idle = not slot.connected and guest.offlineBatch and (" offlineBatch=" .. guest.offlineBatch) or ""
-      local binding = guest.id and (" load=" .. guest.load .. " publication=" .. guest.publication) or ""
-      local staff = guest.id and guest.staffStatus and (" staff=" .. guest.staffStatus) or ""
+      local unit = self:BoundGuestUnit(playerId)
+      local position = unit and (" id=" .. unit.ObjectId .. positionText(self, unit.ObjectId)) or ""
+      local receipt = unit and guest.sequence and (" appliedSeq=" .. guest.sequence) or ""
+      local idle = unit and not slot.connected and guest.offlineBatch and (" offlineBatch=" .. guest.offlineBatch) or ""
+      local binding = unit and (" load=" .. guest.load .. " publication=" .. guest.publication) or ""
+      local staff = unit and guest.staffStatus and (" staff=" .. guest.staffStatus) or ""
       parts[#parts + 1] = playerId .. ":" .. slot.name .. ":" .. (guest.reason or "pending") .. position .. receipt .. idle .. binding .. staff
     elseif slot and slot.connected then
       local pending = GuestInput.supports(rom.data, playerId)
@@ -809,17 +853,7 @@ function Game:BodyReport()
   return table.concat(parts, " ")
 end
 
-function Game:OnMap(name)
-  self.map = name
-  local game = rom.game
-  local run, session, mapState = game.CurrentRun, game.SessionState, game.SessionMapState
-  StockBoon.runHoldings(self, run)
-  local room = type(run) == "table" and run.CurrentRoom
-  local generation = type(session) == "table" and session.MapLoads
-  local owner = self.hostInput
-  if owner and (room ~= owner.room or generation ~= owner.load or run.Hero ~= owner.hero) then
-    HostInput.revoke(self, "map loaded")
-  end
+local function trackRoom(self, name, room, generation, mapState)
   if type(room) ~= "table" or not stockName(name) or room.Name ~= name
     or not stockId(generation) or type(mapState) ~= "table" then
     self.roomLoad = nil
@@ -831,6 +865,53 @@ function Game:OnMap(name)
       room = room, name = name, generation = generation, mapState = mapState,
       encounters = {}, encounterSerial = 0,
     }
+  end
+end
+
+function Game:TrackHubRoom()
+  local setup = self.hubSetup
+  -- OnAnyLoad and the stock hero setup can run in either order.
+  local confirmed = self.map == MAIN_HUB and setup and setup.generation == self.mapGeneration
+    and setup.mapState == self.mapState and setup.room == rom.game.CurrentHubRoom
+  trackRoom(self, MAIN_HUB, confirmed and setup.room, self.mapGeneration, self.mapState)
+end
+
+function Game:ObserveHeroSetup(original, room, ...)
+  local game = rom.game
+  if room ~= game.CurrentHubRoom or type(room) ~= "table" or room.Name ~= MAIN_HUB then
+    return original(room, ...)
+  end
+  local generation = game.SessionState and game.SessionState.MapLoads
+  local mapState, run = game.SessionMapState, game.CurrentRun
+  self.hubSetup = nil
+  local results = table.pack(original(room, ...))
+  local hero = run and run.Hero
+  if game.CurrentRun == run and game.CurrentHubRoom == room and game.SessionMapState == mapState
+    and game.SessionState and game.SessionState.MapLoads == generation
+    and hero and stockId(hero.ObjectId) then
+    self.hubSetup = { room = room, run = run, hero = hero, id = hero.ObjectId,
+      generation = generation, mapState = mapState }
+    if self.map == MAIN_HUB then self:TrackHubRoom() end
+  end
+  return table.unpack(results, 1, results.n)
+end
+
+function Game:OnMap(name)
+  self.map = name
+  local game = rom.game
+  local run, session, mapState = game.CurrentRun, game.SessionState, game.SessionMapState
+  local generation = type(session) == "table" and session.MapLoads
+  StockBoon.runHoldings(self, run)
+  if name == MAIN_HUB then
+    self.mapGeneration, self.mapState = generation, mapState
+    self:TrackHubRoom()
+  else
+    self.mapGeneration, self.mapState, self.hubSetup = nil, nil, nil
+    trackRoom(self, name, type(run) == "table" and run.CurrentRoom, generation, mapState)
+  end
+  local owner = self.hostInput
+  if owner and (self:ActiveRoom(game) ~= owner.room or generation ~= owner.load or run.Hero ~= owner.hero) then
+    HostInput.revoke(self, "map loaded")
   end
 end
 
@@ -861,7 +942,17 @@ function Game:ObserveRoomReward(original, encounter, ...)
   return table.unpack(result, 1, result.n)
 end
 
+function Game:InstallHubObserver()
+  if self.hubObserver then return end
+  local game = rom.game
+  local original = game.SetupHeroObject
+  if type(original) ~= "function" then return end
+  game.SetupHeroObject = function(...) return self:ObserveHeroSetup(original, ...) end
+  self.hubObserver = true
+end
+
 function Game:Install()
+  self:InstallHubObserver()
   if self.session and Session.isAuthority(self.session) and not self.roomRewardObserver then
     local original = rom.game.SpawnRoomReward
     if type(original) == "function" then
@@ -905,6 +996,11 @@ function Game:Install()
     return
   end
   self.installed = true
+  local onPreThingCreation = rom.game.OnPreThingCreation
+  if not self.hubObserver and type(onPreThingCreation) == "function" then
+    -- The mod can load before RoomLogic defines SetupHeroObject.
+    onPreThingCreation({ function() self:InstallHubObserver() end })
+  end
   onAnyLoad({ function(args)
     self:OnMap(args and args.name)
   end })

@@ -22,7 +22,7 @@ end
 
 -- Connection changes can occur entirely inside one CLI pump. Synchronize before
 -- each submit and again after draining the queue, even if no input was sent.
-local function syncConnection(state, slot)
+local function syncConnection(game, state, slot)
   local generation = slot.connectionGeneration or 1
   if state.bound and state.connectionGeneration == nil then
     -- A game object retained across a plugin refresh may have an old binding
@@ -30,7 +30,7 @@ local function syncConnection(state, slot)
     state.token, state.lastToken = state.load, state.load
     state.connectionGeneration = 1
   end
-  local eligible = slot.connected and not state.hero.IsDead
+  local eligible = slot.connected and game:PrimaryAlive(state.room, state.hero)
   if state.token and (not eligible or generation ~= state.connectionGeneration) then
     local disconnect = state.native.h2t_active_disconnect
     if not disconnect or not disconnect(state.token) then return false end
@@ -56,7 +56,7 @@ function Host.checkOwner(game)
   local slot, room, hero, load = game:InputOwner()
   if slot == state.slot and room == state.room and hero == state.hero
       and hero.ObjectId == state.id and load == state.load then
-    if syncConnection(state, slot) then return true end
+    if syncConnection(game, state, slot) then return true end
     Host.revoke(game, "native connection change refused")
     return false
   end
@@ -129,7 +129,7 @@ function Host.update(game, native)
     else
       state.bound = native.h2t_active_bind(state.id, state.load)
     end
-    if not state.bound or not syncConnection(state, state.slot) then
+    if not state.bound or not syncConnection(game, state, state.slot) then
       Host.revoke(game, "native host bind or connect refused")
       return
     end
