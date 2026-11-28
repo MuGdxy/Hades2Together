@@ -313,6 +313,8 @@ class Evidence:
         self.purchase_recoveries = []
         self.purchase_ready = None
         self.clear_retirements = []
+        self.clear_settlements = []
+        self.clear_restart = None
         self.auto_transfers = []
         self.departures = []
         self.presentations = []
@@ -353,6 +355,9 @@ class Evidence:
                 and before.world["generation"] == intent["generation"],
                 "Action has no matching live offer at its source generation")
         require(not self.deferred_approach(before, offer), "This optional stock approach is deferred for the current room visit")
+        require(self.valid_clear_restart(before, offer), "Clear requires a fresh survivor offer linked to the settled stock request")
+        if offer.get("clearSettled"):
+            require(intent.get("clearSettled") == offer["clearSettled"], "Clear intent omitted its settled stock request")
         require(not self.already_browsed(before, offer), "This stock menu navigation was already attempted at this position")
         survivor = before.survivor_action(offer)
         require(before.actors or before.phase == "presentation" or survivor,
@@ -402,13 +407,15 @@ class Evidence:
             return
         for key in ("generation", "kind", "key", "token"):
             require(ack.get(key) == intent[key], f"Authority receipt for {intent['request']} disagrees on {key}")
+        offer = before.offered[intent["token"]]
         state = ack.get("state")
         require(state in {"accepted", "completed", "rejected", "failed"}, "Unknown authority action receipt state")
         if self.blocked_action:
             require(ack == self.blocked_action["ack"], "Authority changed a terminal action receipt")
             return
+        if intent["kind"] == "clear" and self.clear_restart and offer.get("clearSettled") == self.clear_restart["request"]:
+            self.clear_restart = None
         if state in {"failed", "rejected"}:
-            offer = before.offered[intent["token"]]
             safe_marker = ("pressed" not in ack and "retryable" not in ack
                            or ack.get("pressed") == "false" and ack.get("retryable") == "true")
             retryable = (state == "failed" and ack.get("reason") == "stock_target_unreachable"
@@ -423,7 +430,6 @@ class Evidence:
             if retryable:
                 self.pending = None
             return
-        offer = before.offered[intent["token"]]
         if offer.get("survivorSeat"):
             require(all(ack.get(key) == offer[key] for key in ("survivorSeat", "survivorActor")),
                     "Authority action receipt disagrees with the offered survivor")
@@ -530,13 +536,55 @@ class Evidence:
                 and offer.get("method") in {"kill", "damage"} and source.phase == "active"
                 and source.world.get("encounterState") == "active" and offer.get("key") == source.world.get("encounter")
                 and offer.get("wave") == source.world.get("wave")
-                and ack.get("state") == "failed" and ack.get("reason") == "room_changed_before_stock_Kill_returned"):
+                and ack.get("state") == "failed" and ack.get("reason") in {
+                    "room_changed_before_stock_Kill_returned", "stock_clear_attacker_changed", "stock_clear_room_departed"}):
             return failure
         return None
 
+    @staticmethod
+    def clear_scope(snapshot):
+        return [snapshot.world.get(field) for field in ("generation", "instance", "map", "night", "encounter", "wave")]
+
+    def valid_clear_restart(self, snapshot, offer):
+        previous = self.clear_restart
+        if not previous or offer.get("kind") != "clear" or previous["scope"] != self.clear_scope(snapshot):
+            return True
+        return (offer.get("clearSettled") == previous["request"] and offer["token"] != previous["token"]
+                and snapshot.survivor_clear(offer))
+
+    def settle_failed_clear_in_room(self, current, failure):
+        intent, source = self.pending
+        ack = failure["ack"]
+        started = number(ack.get("workerStarted"))
+        if (self.clear_scope(current) != self.clear_scope(source) or ack.get("reason") != "stock_clear_attacker_changed"
+                or ack.get("workerSettled") != "true" or ack.get("workerPending") != "0"
+                or ack.get("workerInFlight") != "0" or started is None or started != number(ack.get("workerReturned"))):
+            return
+        original = failure["offer"]
+        old_seat = original.get("survivorSeat") or source.world.get("primarySeat")
+        old_actor = original.get("survivorActor") or source.world.get("primaryActor")
+        slot = current.slots.get(old_seat, {})
+        if not number(old_actor) or slot.get("eligible") != "false" or slot.get("actor") not in {old_actor, "none"}:
+            return
+        fresh = [offer for offer in current.offers if offer.get("clearSettled") == intent["request"]
+                 and offer["token"] != intent["token"] and offer["token"] not in self.cancelled_tokens
+                 and offer.get("survivorSeat") != old_seat and current.survivor_clear(offer)]
+        if len(fresh) != 1:
+            return
+        settlement = {"request": intent["request"], "token": intent["token"], "scope": self.clear_scope(current),
+                      "before": source.world, "after": current.world, "ack": ack, "freshOffer": fresh[0]}
+        self.clear_settlements.append(settlement)
+        self.clear_restart = settlement
+        self.cancelled_tokens.add(intent["token"])
+        self.pending = None
+        self.blocked_action = None
+
     def retire_failed_clear(self, current, failure):
         intent, source = self.pending
-        if current.generation <= source.generation or self.is_unconfirmed(current):
+        if self.is_unconfirmed(current):
+            return
+        if current.generation == source.generation:
+            self.settle_failed_clear_in_room(current, failure)
             return
         require(current.world.get("hub") == "true" and current.world.get("heroDead") == "true"
                 and current.phase in {"retired", "presentation"},
@@ -921,6 +969,7 @@ class Evidence:
         view["offers"] = [offer for offer in view["offers"] if offer["token"] not in self.cancelled_tokens
                           and not self.already_browsed(snapshot, offer)
                           and not self.deferred_approach(snapshot, offer)
+                          and self.valid_clear_restart(snapshot, offer)
                           and (snapshot.actors or snapshot.phase == "presentation" or snapshot.survivor_action(offer))]
         return view
 
@@ -1319,6 +1368,7 @@ class Journal:
         self.recorded_browse_attempts = 0
         self.recorded_purchase_recoveries = 0
         self.recorded_clear_retirements = 0
+        self.recorded_clear_settlements = 0
         self.last_notice = None
         self.queued = set()
         self.last_intent_seq = None
@@ -1414,6 +1464,11 @@ class Journal:
                     and event["retirement"] == self.evidence.clear_retirements[self.recorded_clear_retirements],
                     "Failed clear retirement disagrees with its stock room and party readback")
             self.recorded_clear_retirements += 1
+        elif kind == "failed_clear_settlement":
+            require(self.recorded_clear_settlements < len(self.evidence.clear_settlements)
+                    and event["settlement"] == self.evidence.clear_settlements[self.recorded_clear_settlements],
+                    "Failed clear settlement disagrees with its drained workers or fresh survivor offer")
+            self.recorded_clear_settlements += 1
         elif kind == "queue":
             request = event.get("request")
             if request is None and (match := re.match(r"queued env campaign ([^ ]+) ", event["message"])):
@@ -1504,6 +1559,8 @@ class Journal:
             summary.insert(-1, f"Verified stock pre-debit recoveries {len(proof.purchase_recoveries)}")
         if proof.clear_retirements:
             summary.insert(-1, f"Failed clears retired after stock return {len(proof.clear_retirements)}")
+        if proof.clear_settlements:
+            summary.insert(-1, f"Failed clears settled before fresh survivor opportunities {len(proof.clear_settlements)}")
         if status == "failed" and snapshot:
             available = ", ".join(f"{offer.get('kind')} {offer.get('key')}" for offer in snapshot.offers[:10])
             summary.insert(-1, "Last live offers " + (available or "none"))
@@ -1521,6 +1578,7 @@ class Journal:
                       prequeueExpiries=len(self.prequeue_expiries),
                       stockPredebitRecoveries=len(proof.purchase_recoveries),
                       retiredFailedClears=len(proof.clear_retirements),
+                      settledFailedClears=len(proof.clear_settlements),
                       transcript=str(self.path), summary="\n".join(summary))
         atomic_json(physical(self.directory / "status.json"), result)
         notice = (status, state.get("map"), state.get("generation"), message)
@@ -1614,7 +1672,7 @@ def dispatch(stage, journal, version, current, token):
     intent = dict(request=request, token=token, generation=current.world["generation"],
                   kind=offer["kind"], key=offer["key"], at=time.time())
     intent.update({key: offer[key] for key in ("id", "offset", "category", "handler", "targetCategory", "targetOffset",
-                                               "survivorSeat", "survivorActor")
+                                               "survivorSeat", "survivorActor", "clearSettled")
                    if key in offer})
     if journal.evidence.purchase_ready:
         intent["purchaseRetryFor"] = journal.evidence.purchase_ready["request"]
@@ -1645,6 +1703,8 @@ def recover_pending(stage, journal, payload, current, intent):
         return
     if intent.get("survivorSeat") and (not current.survivor_action(exact_offer) or any(
             exact_offer.get(key) != intent.get(key) for key in ("survivorSeat", "survivorActor"))):
+        return
+    if intent.get("clearSettled") and exact_offer.get("clearSettled") != intent["clearSettled"]:
         return
     if not journal.prequeue_rejection and submit_intent(stage, journal, intent, resumed=True):
         return time.time()
@@ -1697,6 +1757,8 @@ def drive(stage, journal, version):
                 journal.add("observed_predebit", purchase=proof.purchase_recoveries[journal.recorded_purchase_recoveries])
             while journal.recorded_clear_retirements < len(proof.clear_retirements):
                 journal.add("failed_clear_retirement", retirement=proof.clear_retirements[journal.recorded_clear_retirements])
+            while journal.recorded_clear_settlements < len(proof.clear_settlements):
+                journal.add("failed_clear_settlement", settlement=proof.clear_settlements[journal.recorded_clear_settlements])
             while journal.recorded_prequeue_expiries < len(journal.prequeue_expiries):
                 journal.add("prequeue_expiry", expiry=journal.prequeue_expiries[journal.recorded_prequeue_expiries])
             require(len(journal.prequeue_expiries) - expiry_start < MAX_PREQUEUE_EXPIRIES,
@@ -1755,7 +1817,7 @@ def drive(stage, journal, version):
                 elif purchase_wait:
                     message = f"Waiting for the original stock purchase UI and no-debit proof for {purchase_wait[0]['key']}."
                 elif clear_wait:
-                    message = "Waiting for an authoritative stock return and four rebound actors after the failed clear."
+                    message = "Waiting for a settled stock worker and fresh survivor offer, or a confirmed stock return."
                 else:
                     message = "Waiting for native action confirmation."
                 journal.publish("running", message, version)
