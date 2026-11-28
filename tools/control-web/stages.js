@@ -407,7 +407,8 @@
     const slottedSpell = selected?.campaign?.facts?.find((fact) => fact.kind === "spell" && fact.acquired === "true");
     campaignReceipts.textContent = (selected?.campaign?.acks || []).map((ack) =>
       [ack.campaignAck, ack.state, ack.kind, ack.key, ack.reason, ack.traitName,
-        ack.reason === "stock_cocoon_broken" ? "#" + ack.targetId : null].filter(Boolean).join(" · "))
+        ["stock_cocoon_broken", "stock_cocoon_break_observed"].includes(ack.reason) ? "#" + ack.targetId : null]
+        .filter(Boolean).join(" · "))
       .concat(slottedSpell ? ["当前咒语 · " + slottedSpell.key + " · " + slottedSpell.value] : []).join("\n");
     facts(el("stageSummary"), [
       ["状态", states[state] || state], ["预设", selected?.preset], ["初始条件", selected?.variant],
