@@ -23,6 +23,7 @@ local g = {
   GameState = { UseRecord = {}, Resources = {}, WorldUpgrades = {}, TextLinesRecord = {}, QuestStatus = {} },
   ActiveEnemies = {}, NotifyResultsTable = {},
   GetConfigOptionValue = function() return false end,
+  GetUseTargetId = function() return -1 end,
   IdExists = function() return true end,
   IsUseable = function() return true end,
   IsAlive = function() return true end,
@@ -89,6 +90,7 @@ publish()
 rows = publish()
 assert(#samples == 4 and samples[2].buttons == 0 and samples[3].buttons == 16 and samples[4].buttons == 0)
 assert(find(rows, "campaignAck", "r1").state == "completed")
+assert(find(rows, "campaignWorld", "1").nativeFocus == "-1")
 for _, row in ipairs(rows) do
   assert(not row.campaignOffer or row.key ~= drop.Name)
 end
