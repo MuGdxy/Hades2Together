@@ -600,7 +600,8 @@ class Evidence:
                     "Only the freshly reoffered free stock pickup may proceed")
             self.required_use_ready = None
         else:
-            require(not intent.get("requiredUseRetryFor"), "Required pickup retry has no pre-Use proof")
+            require(not intent.get("requiredUseRetryFor") and "requiredLootRetry" not in offer,
+                    "Required pickup retry has no original stock proof")
         if self.pickup_subject(offer, before):
             require(not any(opened["before"]["generation"] == intent["generation"]
                             and opened["sourceId"] == offer["id"] and opened["sourceName"] == offer["object"]
@@ -1865,8 +1866,9 @@ class Evidence:
         return snapshot.actors or self.primary_room_action(snapshot, offer)
 
     @staticmethod
-    def required_use_balances(snapshot, offer):
+    def required_use_balances(snapshot, offer, additional=()):
         names = {part.split("/")[0] for field in ("cost", "zeroCosts") for part in offer.get(field, "").split("+") if part}
+        names.update(additional)
         if offer.get("resource"):
             names.add(offer["resource"])
         return {name: snapshot.stock_fact("resource", name).get("value") for name in sorted(names)}
@@ -1913,6 +1915,35 @@ class Evidence:
         return {"request": intent["request"], "offer": offer, "ack": ack, "before": source.world,
                 "actors": roster, "balances": balances}
 
+    def unclaimed_required_loot(self, current):
+        subject = self.unconfirmed_pickup_subject()
+        if not subject:
+            return None
+        intent, source = self.pending
+        offer, ack = self.blocked_action["offer"], self.blocked_action["ack"]
+        if (intent.get("requiredUseRetryFor") or ack.get("reason") != "stock_pickup_source_unconfirmed"
+                or subject[1] != "StackUpgrade" or offer.get("required") != "true" or not free_stock_use(offer)
+                or "cost" in offer or "zeroCosts" in offer or number(ack.get("distance")) is None
+                or any(field in ack for field in ("handlerObserved", "sourceId", "sourceName"))
+                or source.phase != "active" or not source.actors or not source.stock_room_ready()
+                or source.world.get("encounterState") != "complete" or not number(source.world.get("required"))
+                or any(source.world.get(field) != "false" for field in ("dream", "hub", "heroDead", "handlingDeath", "primaryDown"))
+                or current.identity != source.identity or current.members != source.members
+                or current.actors != source.actors or current.world.get("hostiles") != "0"
+                or any(current.world.get(field) != source.world.get(field) for field in ("encounter", "encounterState"))
+                or self.stock_room_scope(current.world) != self.stock_room_scope(source.world)
+                or any(self.stock_room_scope(prior["before"]) == self.stock_room_scope(source.world)
+                       and prior["offer"]["id"] == subject[0] for prior in self.required_use_recoveries)):
+            return None
+        marker = current.stock_fact("requiredLootRetry", intent["request"])
+        expected = dict(value="stock_unclaimed", id=subject[0], sourceName=subject[1], handler="UseLoot",
+                        required="true", free="true", purchased="false", useable="true")
+        balances = self.required_use_balances(source, offer, ("Money",))
+        if any(marker.get(key) != value for key, value in expected.items()) or number(balances["Money"]) is None:
+            return None
+        return {"request": intent["request"], "offer": offer, "ack": ack, "before": source.world,
+                "actors": source.actors, "balances": balances, "unclaimedProof": marker}
+
     def required_use_token(self, snapshot, recovery):
         offer, source = recovery["offer"], recovery["before"]
         world = snapshot.world
@@ -1921,10 +1952,18 @@ class Evidence:
                 or any(world.get(field) != source.get(field) for field in
                        ("primarySeat", "primaryActor", "heroDead", "handlingDeath", "primaryDown", "required"))
                 or self.required_use_roster(snapshot, offer) != recovery["actors"]
-                or world.get("pickupId") == offer["id"] or self.required_use_balances(snapshot, offer) != recovery["balances"]):
+                or world.get("pickupId") == offer["id"]
+                or self.required_use_balances(snapshot, offer, recovery["balances"]) != recovery["balances"]):
+            return None
+        unclaimed = recovery.get("unclaimedProof")
+        if unclaimed and (snapshot.stock_fact("requiredLootRetry", recovery["request"]) != unclaimed
+                          or snapshot.actors != recovery["actors"]
+                          or world.get("encounterState") != "complete" or world.get("hostiles") != "0"
+                          or world.get("encounter") != source.get("encounter")):
             return None
         matches = [row["token"] for row in snapshot.offers if row["token"] != offer["token"]
                    and row["token"] not in self.cancelled_tokens and free_stock_use(row)
+                   and row.get("requiredLootRetry") == (recovery["request"] if unclaimed else None)
                    and all(row.get(key) == offer.get(key) for key in
                            ("kind", "key", "id", "handler", "object", "mode", "required", "resource", "cost", "zeroCosts"))]
         return matches[0] if len(matches) == 1 else None
@@ -2263,7 +2302,7 @@ class Evidence:
     def policy_view(self, snapshot):
         view = snapshot.view()
         view["offers"] = [offer for offer in view["offers"] if offer["token"] not in self.cancelled_tokens
-                          and "parentRequest" not in offer
+                          and "parentRequest" not in offer and "requiredLootRetry" not in offer
                           and not self.already_browsed(snapshot, offer)
                           and not self.deferred_approach(snapshot, offer)
                           and self.fresh_gathering_offer(snapshot, offer)
@@ -2474,7 +2513,7 @@ class Evidence:
         purchase = self.predebit_offer()
         if purchase and current.acks.get(self.blocked_action["request"]) == self.blocked_action["ack"]:
             self.reconcile_predebit(current, purchase)
-        required_use = self.failed_required_use()
+        required_use = self.failed_required_use() or self.unclaimed_required_loot(current)
         if required_use and current.acks.get(required_use["request"]) == required_use["ack"]:
             token = self.required_use_token(current, required_use)
             if token:
@@ -3205,7 +3244,7 @@ class Journal:
         if proof.purchase_recoveries:
             summary.insert(-1, f"Verified stock pre-debit recoveries {len(proof.purchase_recoveries)}")
         if proof.required_use_recoveries:
-            summary.insert(-1, f"Required stock pickups safely reoffered before Use {len(proof.required_use_recoveries)}")
+            summary.insert(-1, f"Required stock pickups safely reoffered {len(proof.required_use_recoveries)}")
         if proof.continuations:
             summary.insert(-1, f"Stock boss presentation actions verified {len(proof.continuations)}")
         if proof.palace_returns:
@@ -3636,7 +3675,7 @@ def drive(stage, journal, version):
                     else:
                         require(now - active_since < PHASE_LIMIT.get(current.phase, 65),
                                 "The original unpressed pickup no longer has a matching live offer. Inspect stage status.")
-                        journal.publish("running", "Waiting for the original unpressed stock pickup to be offered again.", version)
+                        journal.publish("running", "Waiting for the original stock pickup to be offered again.", version)
                 elif stock_reward and not proof.replay_verified and current.actors and current.world.get("screen", "none") == "none":
                     seat = stock_reward[0]
                     player = next(player for player in current.players if str(player["requestedSeat"]) == seat)
