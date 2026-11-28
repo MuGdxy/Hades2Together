@@ -327,6 +327,7 @@ class Evidence:
         self.continuation_failed = None
         self.continuations = []
         self.continuation_progress = {}
+        self.spell_sources = {}
         self.history = []
         self.failures = []
         self.dispatch_expiries = {}
@@ -437,6 +438,10 @@ class Evidence:
         return []
 
     def action_source(self, snapshot, offer):
+        if offer.get("purpose") == "seleneSpell":
+            return self.spell_opening_source(snapshot, offer)
+        if offer.get("kind") == "spell":
+            return self.spell_selection_source(snapshot, offer)
         return (snapshot.actors or (snapshot.phase == "presentation" and offer.get("kind") != "clear")
                 or snapshot.survivor_action(offer) or self.primary_room_action(snapshot, offer))
 
@@ -708,6 +713,14 @@ class Evidence:
                     "Authority action receipt disagrees with the offered survivor")
         if state != "completed":
             return
+        if offer.get("purpose") == "seleneSpell" or ack.get("reason") == "stock_spell_presentation_observed":
+            if self.check_spell_opening(before, current, offer, ack):
+                self.confirm_action(intent, before, current, ack)
+            return
+        if offer.get("kind") == "spell" or ack.get("reason") == "stock_spell_selected":
+            if self.check_spell_selection(before, current, offer, ack):
+                self.confirm_action(intent, before, current, ack)
+            return
         if intent["request"] in self.continuation_progress:
             started = number(ack.get("workerStarted"))
             require(ack.get("reason") == "stock_clear_returned" and ack.get("workerSettled") == "true"
@@ -783,6 +796,65 @@ class Evidence:
         self.pending = None
         if intent["kind"] == "clear":
             self.clears.add((before.generation, intent["key"]))
+
+    @staticmethod
+    def spell_opening_source(snapshot, offer):
+        world = snapshot.world
+        return (snapshot.actors and snapshot.stock_room_ready() and snapshot.phase == "active"
+                and world.get("inputAllowed") == "true" and world.get("screen") == "none"
+                and offer.get("kind") == "interact" and offer.get("key") == offer.get("object") == "SpellDrop"
+                and offer.get("mode") == "use" and offer.get("purpose") == "seleneSpell"
+                and offer.get("handler") == "OpenSpellScreen" and number(offer.get("id")))
+
+    def spell_selection_source(self, snapshot, offer):
+        world = snapshot.world
+        source, name, trait = offer.get("sourceId"), offer.get("spellName"), offer.get("traitName")
+        if (offer.get("kind") != "spell" or offer.get("mode") != "notify"
+                or offer.get("handler") != "AcceptAndCloseSpellScreen" or offer.get("event") != "ScreenInputSpellScreen"
+                or offer.get("source") != "SpellDrop" or not number(source) or not number(offer.get("id"))
+                or not name or offer.get("key") != name or not trait
+                or snapshot.phase != "presentation" or not snapshot.stock_room_ready()
+                or world.get("screen") != "SpellScreen" or world.get("pickupWaiter") != offer["event"]
+                or world.get("pickupId") != source or world.get("pickupName") != "SpellDrop"
+                or snapshot.stock_fact("spell", name).get("acquired") == "true"):
+            return False
+        original = self.spell_sources.get((self.stock_room_scope(world), source))
+        return bool(original and original == snapshot.bindings)
+
+    def check_spell_opening(self, before, current, offer, ack):
+        require(self.spell_opening_source(before, offer), "Selene opening has no original stock SpellDrop")
+        screen, waiter = ack.get("screen"), ack.get("waiter")
+        require(ack.get("reason") == "stock_spell_presentation_observed" and ack.get("pressed") == "true"
+                and ack.get("sourceId") == offer["id"] and ack.get("sourceName") == "SpellDrop"
+                and ack.get("handlerObserved") == "OpenSpellScreen"
+                and (screen, waiter) in {("Dialog", "NarrativeLineNextInput"), ("SpellScreen", "ScreenInputSpellScreen")},
+                "Selene opening receipt does not prove the original drop and stock waiter")
+        world = current.world
+        if (self.stock_room_scope(world) != self.stock_room_scope(before.world) or not current.stock_room_ready()
+                or current.bindings != before.actors or current.phase != "presentation"
+                or world.get("primaryActor") != before.world.get("primaryActor")
+                or (world.get("screen"), world.get("pickupWaiter")) != (screen, waiter)
+                or world.get("pickupId") != offer["id"] or world.get("pickupName") != "SpellDrop"):
+            return False
+        if screen == "Dialog" and (not ack.get("dialogue") or world.get("dialogue") != ack["dialogue"]):
+            return False
+        self.spell_sources[(self.stock_room_scope(world), offer["id"])] = current.bindings
+        return True
+
+    def check_spell_selection(self, before, current, offer, ack):
+        require(self.spell_selection_source(before, offer), "Selene selection has no live stock button from the original drop")
+        expected = {"reason": "stock_spell_selected", "handlerObserved": "AcceptAndCloseSpellScreen",
+                    "screen": "SpellScreen", "waiter": "ScreenInputSpellScreen", "buttonId": offer["id"],
+                    "sourceId": offer["sourceId"], "sourceName": "SpellDrop", "spellName": offer["spellName"],
+                    "traitName": offer["traitName"], "traitAcquired": "true", "requiredCleared": "true", "itemRemoved": "true"}
+        require(all(ack.get(key) == value for key, value in expected.items()),
+                "Selene receipt lacks the selected native button, trait grant or exact drop removal")
+        spell = current.stock_fact("spell", offer["spellName"])
+        return (self.stock_room_scope(current.world) == self.stock_room_scope(before.world)
+                and current.stock_room_ready() and current.bindings == before.bindings
+                and current.world.get("primaryActor") == before.world.get("primaryActor")
+                and current.world.get("screen") != "SpellScreen"
+                and spell.get("value") == offer["traitName"] and spell.get("acquired") == "true")
 
     def check_survivor_use(self, intent, before, current, ack, offer):
         handler = offer["handler"]
@@ -2255,7 +2327,7 @@ def dispatch(stage, journal, version, current, token):
     intent = dict(request=request, token=token, generation=current.world["generation"],
                   kind=offer["kind"], key=offer["key"], at=time.time())
     intent.update({key: offer[key] for key in ("id", "offset", "category", "handler", "targetCategory", "targetOffset",
-                                               "survivorSeat", "survivorActor", "clearSettled")
+                                               "survivorSeat", "survivorActor", "clearSettled", "spellName", "traitName", "sourceId")
                    if key in offer})
     if journal.evidence.purchase_ready:
         intent["purchaseRetryFor"] = journal.evidence.purchase_ready["request"]
