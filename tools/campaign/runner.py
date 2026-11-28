@@ -315,6 +315,10 @@ class Evidence:
         self.clear_retirements = []
         self.clear_settlements = []
         self.clear_restart = None
+        self.gather_records = []
+        self.gather_fences = {}
+        self.gather_outcomes = {}
+        self.gather_window = None
         self.auto_transfers = []
         self.departures = []
         self.presentations = []
@@ -355,6 +359,7 @@ class Evidence:
                 and before.world["generation"] == intent["generation"],
                 "Action has no matching live offer at its source generation")
         require(not self.deferred_approach(before, offer), "This optional stock approach is deferred for the current room visit")
+        require(self.fresh_gathering_offer(before, offer), "This stock gathering site needs a verified lower health")
         require(self.valid_clear_restart(before, offer), "Clear requires a fresh survivor offer linked to the settled stock request")
         if offer.get("clearSettled"):
             require(intent.get("clearSettled") == offer["clearSettled"], "Clear intent omitted its settled stock request")
@@ -393,6 +398,7 @@ class Evidence:
             self.blocked_action = None
             self.generation_since = intent["at"]
         self.pending = (intent, before)
+        self.gather_window = None
         if intent["kind"] == "claim" and intent["key"] == QUEST:
             require("fates_epilogue" in self.milestones and not before.credits() and before.wallet(),
                     "Fates cash-out needs a prior narrative milestone and four baseline wallets")
@@ -599,6 +605,107 @@ class Evidence:
         self.cancelled_tokens.add(intent["token"])
         self.pending = None
         self.blocked_action = None
+
+    def failed_gathering(self):
+        if not self.pending or not self.blocked_action:
+            return None
+        failure = self.blocked_action
+        offer, ack = failure["offer"], failure["ack"]
+        source = self.pending[1]
+        if (offer.get("kind") == "interact" and offer.get("mode") == "use"
+                and offer.get("handler") == "UsePickaxePoint" and offer.get("object") == offer.get("key")
+                and offer.get("required") == "false" and offer.get("optional") == offer.get("gathering") == "true"
+                and offer.get("autoActivate") in {None, "false"} and "cost" not in offer
+                and number(offer.get("id")) and number(offer.get("nodeHealth")) and offer.get("resource")
+                and source.actors and number(source.world.get("instance")) and source.world.get("screen") == "none"
+                and number(source.stock_fact("resource", offer["resource"]).get("value")) is not None
+                and ack.get("state") == "failed" and ack.get("reason") == "stock_pickaxe_result_unconfirmed"
+                and ack.get("pressed") == "true" and ack.get("retryable") == "false"):
+            return failure
+        return None
+
+    @staticmethod
+    def gather_scope(world):
+        return tuple(world.get(field) for field in ("generation", "map", "night", "instance"))
+
+    @staticmethod
+    def settled_gathering_room(snapshot):
+        world = snapshot.world
+        return (snapshot.actors and snapshot.phase in {"active", "hub", "retired"}
+                and world.get("screen") == "none" and world.get("inputAllowed") == "true"
+                and world.get("encounterState") in {"complete", "none"} and world.get("hostiles") == "0"
+                and world.get("heroDead") == world.get("handlingDeath") == "false"
+                and world.get("dialogue") in {None, "none"} and world.get("waiter") in {None, "none"})
+
+    @staticmethod
+    def gather_node(snapshot, offer):
+        node = snapshot.stock_fact("nodeHealth", offer["id"])
+        if (node.get("id") == offer["id"] and node.get("resource") == offer["resource"]
+                and Evidence.gather_scope(node) == Evidence.gather_scope(snapshot.world)):
+            return node
+        return {}
+
+    def retire_failed_gathering(self, current, failure):
+        intent, source = self.pending
+        offer = failure["offer"]
+        if (not self.settled_gathering_room(current) or current.actors != source.actors
+                or self.gather_scope(current.world) != self.gather_scope(source.world)):
+            return
+        raw = current.stock_fact("nodeHealth", offer["id"])
+        if raw and self.gather_node(current, offer).get("swingSettled") != "true":
+            return
+        key = (self.gather_scope(source.world), offer["id"])
+        retirement = {"request": intent["request"], "token": intent["token"], "offer": offer,
+                      "before": source.world, "after": current.world, "ack": failure["ack"], "actors": current.actors,
+                      "resourceBefore": source.stock_fact("resource", offer["resource"]).get("value"),
+                      "resourceAtRetirement": current.stock_fact("resource", offer["resource"]).get("value")}
+        self.gather_records.append(("optional_gather_retirement", retirement))
+        self.gather_fences[key] = retirement
+        self.gather_window = retirement
+        self.cancelled_tokens.add(intent["token"])
+        self.pending = None
+        self.blocked_action = None
+
+    def observe_gathering(self, current):
+        retirement = self.gather_window
+        if not retirement:
+            return
+        offer = retirement["offer"]
+        resource = current.stock_fact("resource", offer["resource"]).get("value")
+        if (not self.settled_gathering_room(current) or current.actors != retirement["actors"]
+                or self.gather_scope(current.world) != self.gather_scope(retirement["before"])
+                or resource != retirement["resourceAtRetirement"]):
+            self.gather_window = None
+            return
+        node = self.gather_node(current, offer)
+        health = number(node.get("value"))
+        if (health is None or node.get("swingSettled") != "true"
+                or node.get("recordedHealth", node["value"]) != node["value"] or number(resource) is None):
+            return
+        loss = number(offer["nodeHealth"]) - health
+        delta = number(resource) - number(retirement["resourceBefore"])
+        # Stock grants ore per health lost, with a possible doubled tool reward.
+        if loss <= 0 or delta not in {loss, 2 * loss}:
+            return
+        request = retirement["request"]
+        self.gather_outcomes[request] = {"request": request, "node": node, "nodeHealthBefore": offer["nodeHealth"],
+                                         "resourceBefore": retirement["resourceBefore"], "resourceAfter": resource}
+        self.gather_records.append(("observed_gathering", self.gather_outcomes[request]))
+        self.gather_window = None
+
+    def fresh_gathering_offer(self, snapshot, offer):
+        retirement = self.gather_fences.get((self.gather_scope(snapshot.world), offer.get("id")))
+        if not retirement:
+            return True
+        stock, proof = retirement["offer"], self.gather_outcomes.get(retirement["request"])
+        if not proof or offer["token"] == retirement["token"] or any(
+                offer.get(field) != stock.get(field) for field in ("kind", "key", "handler", "mode", "object", "resource")):
+            return False
+        node = self.gather_node(snapshot, stock)
+        return (node.get("swingSettled") == "true" and node.get("value") == proof["node"]["value"] == offer.get("nodeHealth")
+                and node.get("recordedHealth", node["value"]) == node["value"] and bool(number(node.get("value")))
+                and offer.get("required") == "false" and offer.get("optional") == offer.get("gathering") == "true"
+                and offer.get("autoActivate") in {None, "false"} and "cost" not in offer)
 
     def predebit_offer(self):
         if not self.pending or not self.blocked_action:
@@ -969,6 +1076,7 @@ class Evidence:
         view["offers"] = [offer for offer in view["offers"] if offer["token"] not in self.cancelled_tokens
                           and not self.already_browsed(snapshot, offer)
                           and not self.deferred_approach(snapshot, offer)
+                          and self.fresh_gathering_offer(snapshot, offer)
                           and self.valid_clear_restart(snapshot, offer)
                           and (snapshot.actors or snapshot.phase == "presentation" or snapshot.survivor_action(offer))]
         return view
@@ -1167,6 +1275,10 @@ class Evidence:
         failed_clear = self.failed_clear()
         if failed_clear and current.acks.get(failed_clear["request"]) == failed_clear["ack"]:
             self.retire_failed_clear(current, failed_clear)
+        failed_gathering = self.failed_gathering()
+        if failed_gathering and current.acks.get(failed_gathering["request"]) == failed_gathering["ack"]:
+            self.retire_failed_gathering(current, failed_gathering)
+        self.observe_gathering(current)
         self.record_boss(current, events, event)
         self.record_story(before, current, event)
         self.check_replay(current, event)
@@ -1369,6 +1481,7 @@ class Journal:
         self.recorded_purchase_recoveries = 0
         self.recorded_clear_retirements = 0
         self.recorded_clear_settlements = 0
+        self.recorded_gathers = 0
         self.last_notice = None
         self.queued = set()
         self.last_intent_seq = None
@@ -1469,6 +1582,11 @@ class Journal:
                     and event["settlement"] == self.evidence.clear_settlements[self.recorded_clear_settlements],
                     "Failed clear settlement disagrees with its drained workers or fresh survivor offer")
             self.recorded_clear_settlements += 1
+        elif kind in {"optional_gather_retirement", "observed_gathering"}:
+            require(self.recorded_gathers < len(self.evidence.gather_records)
+                    and (kind, event["gathering"]) == self.evidence.gather_records[self.recorded_gathers],
+                    "Gathering record disagrees with its stock input, node or resource readback")
+            self.recorded_gathers += 1
         elif kind == "queue":
             request = event.get("request")
             if request is None and (match := re.match(r"queued env campaign ([^ ]+) ", event["message"])):
@@ -1561,6 +1679,10 @@ class Journal:
             summary.insert(-1, f"Failed clears retired after stock return {len(proof.clear_retirements)}")
         if proof.clear_settlements:
             summary.insert(-1, f"Failed clears settled before fresh survivor opportunities {len(proof.clear_settlements)}")
+        unverified_gathers = len(proof.gather_records) - 2 * len(proof.gather_outcomes)
+        if proof.gather_records:
+            summary.insert(-1, f"Optional gathering failures: {len(proof.gather_outcomes)} stock outcomes observed, "
+                           f"{unverified_gathers} unverified")
         if status == "failed" and snapshot:
             available = ", ".join(f"{offer.get('kind')} {offer.get('key')}" for offer in snapshot.offers[:10])
             summary.insert(-1, "Last live offers " + (available or "none"))
@@ -1579,6 +1701,7 @@ class Journal:
                       stockPredebitRecoveries=len(proof.purchase_recoveries),
                       retiredFailedClears=len(proof.clear_retirements),
                       settledFailedClears=len(proof.clear_settlements),
+                      observedGathering=len(proof.gather_outcomes), unverifiedGathering=unverified_gathers,
                       transcript=str(self.path), summary="\n".join(summary))
         atomic_json(physical(self.directory / "status.json"), result)
         notice = (status, state.get("map"), state.get("generation"), message)
@@ -1759,6 +1882,9 @@ def drive(stage, journal, version):
                 journal.add("failed_clear_retirement", retirement=proof.clear_retirements[journal.recorded_clear_retirements])
             while journal.recorded_clear_settlements < len(proof.clear_settlements):
                 journal.add("failed_clear_settlement", settlement=proof.clear_settlements[journal.recorded_clear_settlements])
+            while journal.recorded_gathers < len(proof.gather_records):
+                kind, gathering = proof.gather_records[journal.recorded_gathers]
+                journal.add(kind, gathering=gathering)
             while journal.recorded_prequeue_expiries < len(journal.prequeue_expiries):
                 journal.add("prequeue_expiry", expiry=journal.prequeue_expiries[journal.recorded_prequeue_expiries])
             require(len(journal.prequeue_expiries) - expiry_start < MAX_PREQUEUE_EXPIRIES,
@@ -1771,7 +1897,8 @@ def drive(stage, journal, version):
             optional_wait = proof.rejected_optional_use()
             purchase_wait = proof.predebit_offer()
             clear_wait = proof.failed_clear()
-            if failure and not (auto_wait or departure_wait or pickup_wait or optional_wait or purchase_wait or clear_wait):
+            gather_wait = proof.failed_gathering()
+            if failure and not (auto_wait or departure_wait or pickup_wait or optional_wait or purchase_wait or clear_wait or gather_wait):
                 ack = failure["ack"]
                 detail = f"{failure['kind']} {failure['key']}: {ack['state']} ({ack.get('reason', 'no reason')})"
                 if not failure["retryable"]:
