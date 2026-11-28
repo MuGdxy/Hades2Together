@@ -195,7 +195,18 @@ local function offeredDoor(stock, target)
   return false, "stock_door_handler_unsupported"
 end
 
-local function eachUseTarget(stock, consider, reject)
+local function scyllaPearl(stock, id, object)
+  local run, map = stock.CurrentRun, stock.MapState
+  local room = run.CurrentRoom
+  local encounter = room.Encounter
+  return not run.IsDreamRun and encounter and encounter.Completed == true
+    and (room.Name == "G_Boss01" and encounter.Name == "BossScylla01"
+      or room.Name == "G_Boss02" and encounter.Name == "BossScylla02")
+    and object.Name == "MixerGBossDrop" and object.AddResources and object.AddResources.MixerGBoss == 1
+    and map.ActiveObstacles and map.ActiveObstacles[id] == object and type(stock.UseScyllaPearl) == "function"
+end
+
+local function eachUseTarget(stock, consider, reject, campaign)
   local map = stock.MapState
   for id, door in pairs(map.OfferedExitDoors or {}) do
     local ready, reason = offeredDoor(stock, door)
@@ -204,7 +215,8 @@ local function eachUseTarget(stock, consider, reject)
   end
   for id, object in pairs(map.RoomRequiredObjects or {}) do
     local handler = object.OnUsedFunctionName
-    if handler ~= "UseLoot" and handler ~= "UseConsumableItem" and handler ~= "UseHealthFountain" then
+    if handler ~= "UseLoot" and handler ~= "UseConsumableItem" and handler ~= "UseHealthFountain"
+      and not (campaign and handler == "UseScyllaPearl" and scyllaPearl(stock, id, object)) then
       if reject then reject(id, object, handler, "stock_required_handler_unsupported") end
     elseif object.RoomRequiredGameStateRequirements
       and not stock.IsGameStateEligible(object, object.RoomRequiredGameStateRequirements) then
@@ -256,7 +268,9 @@ function Down.campaignUseTargets(stock)
     if object.OnUsedGameStateRequirements and not stock.IsGameStateEligible(object, object.OnUsedGameStateRequirements) then
       return "stock_use_requirements_locked"
     end
-    if enemiesBlock and (handler == "UseLoot" or object.EnemiesBlockInteraction) then return "stock_hostiles_block_use" end
+    if enemiesBlock and (handler == "UseLoot" or handler == "UseScyllaPearl" or object.EnemiesBlockInteraction) then
+      return "stock_hostiles_block_use"
+    end
     if object.PurchaseRequirements and not stock.IsGameStateEligible(object, object.PurchaseRequirements) then
       return "stock_purchase_requirements_locked"
     end
@@ -279,12 +293,16 @@ function Down.campaignUseTargets(stock)
     if reason then return reject(id, object, handler, reason) end
     local zeroCosts, costReason = zeroResourceCosts(stock, object.ResourceCosts)
     if costReason then return reject(id, object, handler, costReason) end
+    if handler == "UseScyllaPearl" then
+      local _, baseCostReason = zeroResourceCosts(stock, object.BaseResourceCosts)
+      if baseCostReason then return reject(id, object, handler, baseCostReason) end
+    end
     targets[id] = { object = object, handler = handler, zeroCosts = zeroCosts }
-  end, reject)
+  end, reject, true)
   return targets, useDistance, blocked
 end
 
-local function targetFor(stock, actor, targetId)
+local function targetFor(stock, actor, targetId, campaign)
   local best, distance = nil, useDistance
   local function consider(id, target)
     if (not targetId or targetId == id) and target.ObjectId == id and not target.IsDead
@@ -295,7 +313,7 @@ local function targetFor(stock, actor, targetId)
       end
     end
   end
-  eachUseTarget(stock, consider)
+  eachUseTarget(stock, consider, nil, campaign)
   return best
 end
 
@@ -334,7 +352,7 @@ function Down.use(game, stock, seat, targetId, authorize)
   else
     down.hero.Health = 0
   end
-  local target = targetFor(stock, actor, targetId)
+  local target = targetFor(stock, actor, targetId, authorize ~= nil)
   if not target or (target.OnUsedGameStateRequirements
     and not stock.IsGameStateEligible(target, target.OnUsedGameStateRequirements)) then
     return false, "no eligible exit or required pickup in reach"
@@ -346,7 +364,7 @@ function Down.use(game, stock, seat, targetId, authorize)
       if Down.active(game, stock) ~= down or world(game, stock) ~= load then return end
       local current, member = survivor(game, stock, seat, true)
       if actor == current and slot == member and generation == (slot.connectionGeneration or 1)
-        and game:InputAllowed() and targetFor(stock, actor, target.ObjectId) == target
+        and game:InputAllowed() and targetFor(stock, actor, target.ObjectId, authorize ~= nil) == target
         and (not target.OnUsedGameStateRequirements
           or stock.IsGameStateEligible(target, target.OnUsedGameStateRequirements))
         and (not authorize or authorize(target, actor)) then
