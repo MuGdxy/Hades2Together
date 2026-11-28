@@ -1396,6 +1396,68 @@ local function testSurvivorReward(needsDirect)
   assert(ack.resourceBefore == "100" and ack.resourceAfter == "150" and ack.resourceDelta == "50" and ack.requiredRemoved == "true")
   assert(moved == 1 and halted == 1 and presses == (needsDirect and 0 or 1) and not findOffer())
   assert(not submit("reward-replay" .. suffix, 6, retry.campaignOffer))
+  if needsDirect then
+    local from, fromLoad, oldDoors = room, load, g.MapState.OfferedExitDoors
+    local oldExit, oldLeave, oldReady, oldSpecial = g.AttemptUseDoor, g.LeaveRoom, g.CheckRoomExitsReady, g.CheckSpecialDoorRequirement
+    local event = { FunctionName = "AttemptUseDoor", Args = {} }
+    local doors = {}
+    for _, id in ipairs({593700, 593702}) do
+      local object = { ObjectId = id, Name = "ErebusExitDoor", ReadyToUse = true, Room = { Name = "F_PreBoss01" }, OnUseEvents = {event} }
+      doors[id] = object
+      survivorLease.targets[id] = { object = object, handler = "AttemptUseDoor" }
+    end
+    g.MapState.OfferedExitDoors = doors
+    g.CheckRoomExitsReady = function(active) return active == from end
+    g.CheckSpecialDoorRequirement = function() return nil end
+    g.GetDistance = function() return 1557 end
+    survivorLease.dispatched = nil
+    local usedDoor
+    g.AttemptUseDoor = function(object, args)
+      assert(object == doors[593702] and args == event.Args and game.primaryDown.usePending == object)
+      assert(not usedDoor)
+      usedDoor = object
+      g.LeaveRoom(g.CurrentRun, object)
+    end
+    g.LeaveRoom = function(run, object)
+      assert(run.CurrentRoom == from and object == usedDoor)
+      from.Leaving = true
+    end
+    game.campaignNativeObservers.wrappers.AttemptUseDoor = nil
+    game.campaignNativeObservers.wrappers.LeaveRoom = nil
+    local function doorOffer(id)
+      for _, row in ipairs(publish()) do
+        if row.campaignOffer and row.id == tostring(id) then return row end
+      end
+    end
+    local first = assert(doorOffer(593700))
+    assert(not first.survivorExitRetryFor and submit("original-door-approach", 6, first.campaignOffer))
+    g._worldTime = g._worldTime + 21
+    local stalled = assert(find(publish(), "campaignAck", "original-door-approach"))
+    assert(stalled.reason == "stock_target_unreachable" and stalled.dispatched == "false" and not usedDoor)
+    local nextDoor = assert(doorOffer(593702))
+    assert(nextDoor.survivorExitRetryFor == "original-door-approach" and nextDoor.survivorNavigation == "stock_exit")
+    assert(submit("original-door-stock-exit", 6, nextDoor.campaignOffer))
+    local queued = assert(find(publish(), "campaignAck", "original-door-stock-exit"))
+    assert(queued.state == "accepted" and queued.dispatched == "false" and not usedDoor)
+    stockWorker()
+    local departed = assert(find(publish(), "campaignAck", "original-door-stock-exit"))
+    assert(departed.state == "accepted" and departed.dispatched == "true" and departed.departureObserved == "true",
+      table.concat({departed.state, departed.reason or "-", departed.dispatched or "-", departed.departureObserved or "-",
+        tostring(usedDoor ~= nil), departed.handlerObserved or "-"}, "/"))
+    room = { Name = "F_PreBoss01", RoomSetName = "F", ActiveEncounters = {}, Kills = {} }
+    g.CurrentRun.CurrentRoom, g.SessionState.MapLoads = room, 7
+    load = { room = room, generation = 7, mapState = mapState, name = room.Name }
+    local arrival = assert(find(publish(), "campaignAck", "original-door-stock-exit"))
+    assert(arrival.reason == "stock_exit_arrival_observed" and arrival.pressed == "false")
+    assert(arrival.arrivedGeneration == "7" and arrival.destination == room.Name and arrival.sourceId == "593702")
+    assert(arrival.handlerObserved == "AttemptUseDoor" and arrival.survivorExitRetryFor == "original-door-approach")
+    assert(not submit("original-door-repeated", 6, nextDoor.campaignOffer) and moved == 1)
+    room, load, from.Leaving = from, fromLoad, nil
+    g.CurrentRun.CurrentRoom, g.SessionState.MapLoads = room, 6
+    g.MapState.OfferedExitDoors = oldDoors
+    g.AttemptUseDoor, g.LeaveRoom, g.CheckRoomExitsReady, g.CheckSpecialDoorRequirement = oldExit, oldLeave, oldReady, oldSpecial
+    game.campaignNativeObservers.wrappers.AttemptUseDoor, game.campaignNativeObservers.wrappers.LeaveRoom = nil, nil
+  end
   room.Encounter, survivorLease.targets = savedEncounter, savedTargets
   game.CampaignKillTargets, game.BindHero = savedKillTargets, savedBind
   g.GetResourceAmount, g.IdExists, g.IsUseable = savedWallet, savedExistence, savedUseable
