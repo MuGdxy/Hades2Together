@@ -41,6 +41,10 @@ local function worldFor(game, g)
   local hub = load ~= nil and room == g.CurrentHubRoom
   local input = load ~= nil and hero and not room.Leaving and not load.mapState.HandlingDeath
     and game:InputAllowed() == true or false
+  local primaryActor = load and hero and game.BindHero and game:BindHero(game.hostSeat)
+  if not primaryActor or primaryActor ~= hero.ObjectId or g.IdExists({ Id = primaryActor }) ~= true then
+    primaryActor = nil
+  end
   local phase = night.phase
   if credits then
     phase = "credits"
@@ -57,7 +61,8 @@ local function worldFor(game, g)
     handlingDeath = g.SessionMapState and g.SessionMapState.HandlingDeath == true or false,
     heroDead = hero and hero.IsDead == true or false, screen = screen and screen.Name or "none",
     roomDepth = run and run.RunDepthCache or "unknown",
-    usedBlockDeath = load ~= nil and room.UsedBlockDeath == true }
+    usedBlockDeath = load ~= nil and room.UsedBlockDeath == true,
+    primarySeat = game.hostSeat, primaryActor = primaryActor or "none" }
   return { game = game, g = g, world = world, run = run, room = room, load = load, screen = screen, hero = hero,
     encounter = load and room.Encounter }
 end
@@ -98,6 +103,15 @@ local function affordable(g, costs)
   return costs == nil or g.HasResources(costs) == true
 end
 
+local function costToken(cost)
+  local parts = {}
+  for name, amount in pairs(cost or {}) do
+    parts[#parts + 1] = safe(name) .. "/" .. safe(amount)
+  end
+  table.sort(parts)
+  return table.concat(parts, "+")
+end
+
 local function useable(g, id)
   return type(id) == "number" and id > 0 and g.IdExists({ Id = id }) == true
     and g.IsUseable({ Id = id }) == true
@@ -108,9 +122,10 @@ local objectKinds = {
   UseLoot = "interact", UseConsumableItem = "interact", UseHealthFountain = "interact",
   UseNPC = "dialogue", UseGhostAdmin = "interact", UseQuestLog = "interact",
   UseHarvestPoint = "interact", UseShovelPoint = "interact", UsePickaxePoint = "interact",
+  UseFishingPoint = "interact", UseExorcismPoint = "interact",
   UseGardenPlot = "interact", UseKeepsakeRack = "interact", UseMarketObject = "interact",
   UseCauldronCookComplete = "interact", StartFieldsEncounter = "interact",
-  UseShipWheel = "interact", UseShipWheelLeft = "interact", UseShipWheelRight = "interact",
+  UseShipWheel = "interact", UseShipWheelForward = "interact", UseShipWheelLeft = "interact", UseShipWheelRight = "interact",
   UseWeaponShop = "interact", UseWeaponKit = "interact", OpenMetaUpgradeCardScreen = "interact",
   DreamBedPresentation = "interact", TimeMirrorPresentation = "interact", UseHadesSpearPresentation = "interact",
   AttemptUseDoor = "exit", AttemptUseDreamRunExit = "exit",
@@ -132,6 +147,13 @@ local function firstResource(object)
   end
   return resource
 end
+
+local requiredTool = { UseShovelPoint = "ToolShovel", UsePickaxePoint = "ToolPickaxe",
+  UseFishingPoint = "ToolFishingRod", UseExorcismPoint = "ToolExorcism" }
+local shovelSeeds = { F = "PlantFNightshadeSeed", G = "PlantGCattailSeed",
+  H = "PlantHWheatSeed", I = "PlantIPoppySeed", N = "PlantNGarlicSeed",
+  O = "PlantOMandrakeSeed", P = "PlantPOliveSeed", Q = "PlantQSnakereedSeed",
+  Chaos = "PlantChaosThalamusSeed" }
 
 local function objectOffer(out, facts, ctx, object, id)
   local g = ctx.g
@@ -156,7 +178,13 @@ local function objectOffer(out, facts, ctx, object, id)
   local args = object.OnUsedFunctionArgs or {}
   local fields = { object = key, handler = handler, required = required or handler == "StartFieldsEncounter"
       or handler:match("^UseShipWheel") ~= nil,
-    resource = firstResource(object), mode = "use", focused = ctx.load.mapState.ActiveUseTarget == object }
+    resource = firstResource(object), mode = "use", focused = ctx.load.mapState.ActiveUseTarget == object,
+    cost = object.ResourceCosts and costToken(object.ResourceCosts) }
+  local tool = requiredTool[handler]
+  if tool and (not g.HasAccessToTool or not g.HasAccessToTool(tool)) then
+    fact(facts, "locked", key, "tool_unavailable", { id = id, tool = tool })
+    return
+  end
   if handler == "AttemptUseDoor" then
     if not object.ReadyToUse or not (object.Room or object.ReturnToPreviousRoom or object.ReturnToPreviousRoomName)
       or not g.CheckRoomExitsReady(ctx.room) or g.CheckSpecialDoorRequirement(object) ~= nil
@@ -165,6 +193,9 @@ local function objectOffer(out, facts, ctx, object, id)
     fields.reward = object.Room and object.Room.ChosenRewardType
     fields.encounterCost = object.EncounterCost
     fields.healthCost = object.HealthCost
+    if object.EncounterCost then
+      kind, key, fields.required = "interact", fields.object, true
+    end
   elseif handler == "DeathAreaSwitchRoom" then
     key = args.Name or key
   elseif handler == "UseEscapeDoor" or handler == "UseDreamRunDoor" then
@@ -185,6 +216,16 @@ local function objectOffer(out, facts, ctx, object, id)
   elseif handler:match("^UseShipWheel") ~= nil then
     if not object.ReadyToUse or not g.HasWaitUntil("ShipsEncounterSelected") then return end
     fields.reward = object.ChosenRewardType
+  elseif handler == "UseShovelPoint" then
+    fields.resource = shovelSeeds[ctx.room.RoomSetName]
+  elseif handler == "UseGardenPlot" then
+    if object.SeedName then
+      if (object.GrowTimeRemaining or 0) > 0 then return end
+      local seed = g.GardenData and g.GardenData.Seeds[object.SeedName]
+      local outcome = seed and #seed.RandomOutcomes == 1 and seed.RandomOutcomes[1]
+      fields.resource = outcome and firstResource(outcome)
+      fields.ready, fields.purpose = true, "harvest"
+    end
   end
   if (handler == "UseLoot" or object.BlockedLootInteractionText) and not ctx.room.AlwaysAllowLootInteraction then
     for _, enemy in pairs(g.ActiveEnemies or {}) do
@@ -194,10 +235,23 @@ local function objectOffer(out, facts, ctx, object, id)
   offer(out, kind, key, object, id, fields)
 end
 
+local function giftOffer(out, ctx, target, id)
+  local g = ctx.g
+  if type(target) ~= "table" or target.ObjectId ~= id or not target.GiftTextLineSets
+    or target.ReceivingGift or target.ReceiveGiftFunctionName or target.MetaConversionEligible
+    or not useable(g, id) or not g.CanReceiveGift or g.CanReceiveGift(target) ~= true then return end
+  for _, text in pairs(target.GiftTextLineSets) do
+    if text.Cost and affordable(g, text.Cost)
+      and g.IsTextLineEligible(ctx.run, target, text, nil, nil, { Spending = text.Cost }) then
+      offer(out, "gift", text.Name, target, id, { mode = "giftOpen", npc = target.Name, cost = costToken(text.Cost) })
+    end
+  end
+end
+
 local closeHandlers = {
   CloseGhostAdminScreen = true, CloseQuestLogScreen = true, CloseKeepsakeRackScreen = true,
   CloseMarketScreen = true, CloseGardenScreen = true, CloseWeaponShopScreen = true,
-  CloseMetaUpgradeCardScreen = true, CloseInventoryScreen = true, CloseAwardMenuScreen = true,
+  CloseMetaUpgradeCardScreen = true, CloseInventoryScreen = true, KeepsakeScreenClose = true,
 }
 
 local browseHandlers = {
@@ -211,7 +265,8 @@ local function installDialogue(state, g)
   local original = g.DisplayTextLine
   if not original or state.dialogueHook then return end
   local function display(screen, source, current, ...)
-    state.dialogue = { screen = screen, line = current }
+    state.dialogueSerial = (state.dialogueSerial or 0) + 1
+    state.dialogue = { screen = screen, line = current, serial = state.dialogueSerial }
     return original(screen, source, current, ...)
   end
   g.DisplayTextLine = display
@@ -223,10 +278,12 @@ local function screenOffer(out, facts, ctx)
   if not screen or not g.HasWaitUntil then return end
   local dialogue = ctx.game.campaignActions.dialogue
   if screen.Name == "Dialog" and g.HasWaitUntil("NarrativeLineNextInput") then
+    ctx.world.dialogue, ctx.world.line, ctx.world.waiter = screen.ClipboardText, dialogue and dialogue.serial, "NarrativeLineNextInput"
     local lineState = dialogue and dialogue.screen == screen and dialogue or screen
     offer(out, "advance", screen.ClipboardText or "Dialog", lineState, nil,
       { mode = "notify", event = "NarrativeLineNextInput" })
   elseif screen.Name == "Dialog" and g.HasWaitUntil("NarrativeLineChoiceInput") then
+    ctx.world.dialogue, ctx.world.line, ctx.world.waiter = screen.ClipboardText, dialogue and dialogue.serial, "NarrativeLineChoiceInput"
     local choices = dialogue and dialogue.screen == screen and dialogue.line.Choices
     if choices and #choices == #(screen.ChoiceIds or {}) and ctx.game:InputAllowed() then
       for index, choice in ipairs(choices) do
@@ -267,6 +324,7 @@ local function screenOffer(out, facts, ctx)
         offer(out, key == "QuestRescueFatesTrue" and "claim" or "quest", key, button, button.Id, fields)
       elseif handler == "HandleGhostAdminPurchase" and key and not button.Purchased then
         if (button.Free or affordable(g, data.Cost)) and eligible(g, data, data.PurchaseRequirements) then
+          fields.cost = button.Free and "free" or costToken(data.Cost)
           offer(out, "recipe", key, button, button.Id, fields)
         else
           fact(facts, "locked", key, "requirements_or_cost")
@@ -277,9 +335,29 @@ local function screenOffer(out, facts, ctx)
         offer(out, "equip", data.Gift, button, button.Id, fields)
       elseif handler == "GardenPlantSeed" and button.ResourceData
         and g.HasResource(button.ResourceData.Name, 1) then
+        fields.cost = button.ResourceData.Name .. "/1"
         offer(out, "plant", button.ResourceData.Name, button, button.Id, fields)
+      elseif handler == "GiveSelectedGift" and button.ResourceData and button.TextLines
+        and screen.Args and screen.Args.GiftTarget and affordable(g, button.TextLines.Cost)
+        and g.CanReceiveGift(screen.Args.GiftTarget) == true then
+        fields.resource = button.ResourceData.Name
+        fields.cost = costToken(button.TextLines.Cost)
+        offer(out, "gift", button.TextLines.Name, button, button.Id, fields)
+      elseif handler == "HandleWeaponShopPurchase" and key and
+        not (g.GameState.WeaponsUnlocked or {})[key] and
+        (button.Free or affordable(g, data.Cost)) and eligible(g, data, data.PurchaseRequirements) then
+        fields.cost = button.Free and "free" or costToken(data.Cost)
+        offer(out, "craft", key, button, button.Id, fields)
+      elseif handler == "HandleMarketPurchase" and data and not data.SoldOut and not data.HasUnmetRequirements
+        and affordable(g, data.Cost) and eligible(g, data, data.PurchaseRequirements) then
+        fields.resource = data.BuyName
+        fields.cost = costToken(data.Cost)
+        offer(out, "buy", data.BuyName, button, button.Id, fields)
       elseif browseHandlers[handler] then
         fields.offset = screen.ScrollOffset or 0
+        fields.category = screen.ActiveCategoryIndex or screen.CategoryIndex
+        fields.targetCategory = button.CategoryIndex or button.Index
+        fields.direction = handler:match("(Up)$") or handler:match("(Down)$")
         offer(out, "browse", key or handler, button, button.Id, fields)
       elseif handler then
         fact(facts, "unknown", key or handler, "screen_button", { id = button.Id, screen = screen.Name })
@@ -325,6 +403,7 @@ local function collect(ctx)
         if not seen[id] then
           seen[id] = true
           objectOffer(offers, facts, ctx, object, id)
+          giftOffer(offers, ctx, object, id)
         end
       end
     end
@@ -339,6 +418,23 @@ local function collect(ctx)
         ctx.clearTargets = targets
       elseif reason then
         fact(facts, "blocked", "clear", reason)
+      end
+    end
+    if world.encounterState == "active" and g.GameState.LastAwardTrait == "BlockDeathKeepsake"
+      and not world.usedBlockDeath and (world.biome == "F" or world.biome == "G") and g.GetDistance then
+      for _, enemy in ipairs(actors.enemies) do
+        local unit = g.ActiveEnemies[enemy.id]
+        local distance = g.GetDistance({ Id = ctx.hero.ObjectId, DestinationId = enemy.id })
+        if unit and unit.Encounter and unit.Encounter.InProgress and not unit.IsDead
+          and type(distance) == "number" and distance > 110 then
+          offer(offers, "expose", unit.Name, unit, enemy.id, { mode = "expose", distance = math.floor(distance) })
+        end
+      end
+    end
+    for id, object in pairs(map.RoomRequiredObjects or {}) do
+      if object.Name == "SoulPylon" and not object.IsDead and g.IdExists({ Id = id }) == true
+        and g.IsAlive({ Id = id }) == true and g.GetLifeDataValue({ Id = id, Property = "Invulnerable" }) == false then
+        offer(offers, "objective", object.Name, object, id, { mode = "strike", required = true })
       end
     end
   end
@@ -370,7 +466,7 @@ local function clearStamp(targets)
   for _, target in ipairs(targets or {}) do
     local u = target.unit
     keys[#keys + 1] = table.concat({ target.id, safe(target.phase), safe(target.threshold), safe(target.wave),
-      safe(u.Health), safe(u.HealthBuffer), safe(u.HitShields) }, "/")
+      safe(u.Health), safe(u.HealthBuffer), safe(u.HitShields), safe(u.HealthTicks) }, "/")
   end
   return table.concat(keys, ",")
 end
@@ -383,7 +479,10 @@ local function refresh(state, ctx)
   for key, new in pairs(offers) do
     local old = same and state.offers[key]
     if old and old.subject == new.subject and old.fields.round == new.fields.round
-      and old.fields.offset == new.fields.offset
+      and old.fields.offset == new.fields.offset and old.fields.category == new.fields.category
+      and old.fields.cost == new.fields.cost and old.fields.rarity == new.fields.rarity
+      and old.fields.reward == new.fields.reward and old.fields.handler == new.fields.handler
+      and old.fields.healthCost == new.fields.healthCost and old.fields.encounterCost == new.fields.encounterCost
       and (new.kind ~= "clear" or old.stamp == stamp) then
       new.token, new.spent = old.token, old.spent
     else
@@ -397,9 +496,9 @@ local function refresh(state, ctx)
   return facts
 end
 
-local function submitSample(ctx, moveX, moveY, use)
+local function submitSample(ctx, moveX, moveY, buttons)
   return ctx.game:SubmitInput(ctx.world.generation, ctx.game.hostSeat,
-    { moveX = moveX, moveY = moveY, buttons = use and Actions.bit("Use") or 0 })
+    { moveX = moveX, moveY = moveY, buttons = buttons or 0 })
 end
 
 local function useRecord(g, object)
@@ -409,7 +508,7 @@ end
 
 local function execute(state, ctx, action, request)
   local game, g, fields = ctx.game, ctx.g, action.fields
-  if fields.mode == "use" then
+  if fields.mode == "use" or fields.mode == "giftOpen" or fields.mode == "expose" or fields.mode == "strike" then
     request.move = { action = action, scope = ctx, start = g._worldTime,
       step = 0, record = useRecord(g, action.subject), connection = game.session.slots[game.hostSeat],
       connectionGeneration = game.session.slots[game.hostSeat].connectionGeneration }
@@ -442,14 +541,58 @@ local function finish(state, request, status, reason)
   state.pending = nil
 end
 
+local function movement(ctx, move, x, y, tx, ty, buttons)
+  local dx, dy = tx - x, ty - y
+  local length = math.sqrt(dx * dx + dy * dy)
+  if length < 1 then return false, "stock_target_has_no_use_focus" end
+  local prior = move.lastDistance
+  if not prior or prior - length >= 10 then
+    move.lastDistance, move.lastProgress = length, move.step
+  end
+  local stalled = move.step - move.lastProgress
+  -- Briefly steer around a blocking obstacle before reapproaching.
+  local detour = stalled >= 96 and -0.8 or stalled >= 48 and 0.8 or 0
+  local magnitude = math.sqrt(1 + detour * detour) * length
+  return submitSample(ctx, (dx - dy * detour) / magnitude, (dy + dx * detour) / magnitude, buttons)
+end
+
+local function pumpCombatMove(state, request, ctx)
+  local move, g = request.move, ctx.g
+  local action = move.action
+  local striker = action.fields.mode == "strike"
+  local object = action.subject
+  if striker and (object.IsDead or not g.IdExists({ Id = action.id })) then
+    submitSample(ctx, 0, 0)
+    return finish(state, request, "completed", "stock_objective_destroyed")
+  end
+  local distance = g.GetDistance({ Id = ctx.hero.ObjectId, DestinationId = action.id })
+  if not striker and (ctx.world.usedBlockDeath or type(distance) == "number" and distance <= 110) then
+    submitSample(ctx, 0, 0)
+    return finish(state, request, "completed", ctx.world.usedBlockDeath and "stock_block_death" or "stock_enemy_in_reach")
+  end
+  local live = state.byToken[action.token]
+  if not live or live.subject ~= object then
+    submitSample(ctx, 0, 0)
+    return finish(state, request, "rejected", "stock_combat_target_unavailable")
+  end
+  local x, y = ctx.game:location(ctx.hero.ObjectId)
+  local tx, ty = ctx.game:location(action.id)
+  if not x or not tx then return finish(state, request, "failed", "stock_location_unavailable") end
+  local mask = striker and type(distance) == "number" and distance < 230
+    and move.step % 16 < 4 and Actions.bit("Attack1") or 0
+  local accepted, reason = movement(ctx, move, x, y, tx, ty, mask)
+  if not accepted then return finish(state, request, "failed", reason or "stock_input_refused") end
+end
+
 local function pumpMove(state, request, ctx)
   local move = request.move
   local g, game = ctx.g, ctx.game
   local action, start = move.action, move.scope
   local object = action.subject
   local sameRoom = start.load == ctx.load and start.run == ctx.run
-  if move.pressed and (useRecord(g, object) ~= move.record or not sameRoom
-      or ctx.screen ~= start.screen or ctx.room.Leaving or not useable(g, action.id)) then
+  if move.pressed and (useRecord(g, object) ~= move.record or sameRoom
+      and (ctx.screen ~= start.screen or ctx.room.Leaving or not useable(g, action.id))
+      and not ctx.world.handlingDeath) then
     if sameRoom then submitSample(ctx, 0, 0) end
     return finish(state, request, "completed", "stock_use_observed")
   end
@@ -464,6 +607,9 @@ local function pumpMove(state, request, ctx)
     submitSample(ctx, 0, 0)
     return finish(state, request, "failed", move.pressed and "stock_use_unconfirmed" or "stock_target_unreachable")
   end
+  if action.fields.mode == "expose" or action.fields.mode == "strike" then
+    return pumpCombatMove(state, request, ctx)
+  end
   if move.pressed then
     submitSample(ctx, 0, 0)
     if move.step - move.pressed >= 35 then return finish(state, request, "failed", "stock_use_unconfirmed") end
@@ -476,7 +622,20 @@ local function pumpMove(state, request, ctx)
   end
   local accepted, reason
   if ctx.load.mapState.ActiveUseTarget == object and (not g.GetUseTargetId or g.GetUseTargetId({}) == action.id) then
-    accepted, reason = submitSample(ctx, 0, 0, move.neutral)
+    if move.neutral and action.fields.mode == "giftOpen" then
+      move.pressed = move.step
+      g.thread(function()
+        if game:LoadedRoom(ctx.room) == ctx.load and ctx.load.mapState.ActiveUseTarget == object
+          and game:InputAllowed() and game.session.slots[game.hostSeat] == move.connection
+          and move.connection.connectionGeneration == move.connectionGeneration
+          and allConnected(game) and g.CanReceiveGift(object) == true and not g.AreScreensActive()
+          and useable(g, action.id) then
+          g.SelectGift(object)
+        end
+      end)
+      return
+    end
+    accepted, reason = submitSample(ctx, 0, 0, move.neutral and Actions.bit("Use"))
     if move.neutral and accepted then move.pressed = move.step end
     move.neutral = accepted == true
   else
@@ -484,10 +643,7 @@ local function pumpMove(state, request, ctx)
     local x, y = game:location(ctx.hero.ObjectId)
     local tx, ty = game:location(action.id)
     if not x or not tx then return finish(state, request, "failed", "stock_location_unavailable") end
-    local dx, dy = tx + (object.InteractOffsetX or 0) - x, ty + (object.InteractOffsetY or 0) - y
-    local length = math.sqrt(dx * dx + dy * dy)
-    if length < 1 then return finish(state, request, "failed", "stock_target_has_no_use_focus") end
-    accepted, reason = submitSample(ctx, dx / length, dy / length)
+    accepted, reason = movement(ctx, move, x, y, tx + (object.InteractOffsetX or 0), ty + (object.InteractOffsetY or 0))
   end
   if not accepted then return finish(state, request, "failed", reason or "stock_input_refused") end
 end
@@ -532,7 +688,9 @@ local resourceKeys = {
 }
 local upgradeKeys = {
   "WorldUpgradeAltRunDoor", "WorldUpgradeSurfacePenaltyCure", "WorldUpgradeStormStop",
-  "WorldUpgradeTimeStop", "WorldUpgradeMorosUnlock",
+  "WorldUpgradeTimeStop", "WorldUpgradeMorosUnlock", "WorldUpgradeMixerShadow",
+  "WorldUpgradeGarden", "WorldUpgradeToolsShop", "WorldUpgradeQuestLog", "WorldUpgradeMarket",
+  "WorldUpgradeGiftsShop", "WorldUpgradeBathHouse", "WorldUpgradeTaverna", "WorldUpgradeFishingPoint",
 }
 
 local function progress(state, ctx, facts)
@@ -589,6 +747,9 @@ local function progress(state, ctx, facts)
   fact(facts, "questViewed", "QuestUnlockMoros", gs.QuestsViewed and gs.QuestsViewed.QuestUnlockMoros == true)
   fact(facts, "use", "HadesSpear01", gs.UseRecord and (gs.UseRecord.HadesSpear01 or 0) > 0)
   fact(facts, "trait", "BlockDeathKeepsake", gs.LastAwardTrait == "BlockDeathKeepsake")
+  for _, key in ipairs({"ToolPickaxe", "ToolShovel", "ToolFishingRod"}) do
+    fact(facts, "unlock", key, gs.WeaponsUnlocked and gs.WeaponsUnlocked[key] == true)
+  end
   if run and g.NamedRequirementsData and g.NamedRequirementsData.TrueFatesQuestCanBeCompleted then
     fact(facts, "requirement", "TrueFatesQuestCanBeCompleted", g.IsGameStateEligible(nil,
       { NamedRequirements = { "TrueFatesQuestCanBeCompleted" } }))

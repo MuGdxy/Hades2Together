@@ -86,7 +86,9 @@ publish()
 rows = publish()
 assert(#samples == 4 and samples[2].buttons == 0 and samples[3].buttons == 16 and samples[4].buttons == 0)
 assert(find(rows, "campaignAck", "r1").state == "completed")
-assert(not find(rows, "key", drop.Name, "interact"))
+for _, row in ipairs(rows) do
+  assert(not row.campaignOffer or row.key ~= drop.Name)
+end
 assert(submit("r1", 1, initial) == "r1")
 assert(not submit("replayed-token", 1, initial))
 
