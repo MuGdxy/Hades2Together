@@ -74,7 +74,7 @@ if ($map -eq 'Hub_Main') {
     ) 'RoomLogic pre-creation callback'
     $roomLogic = Replace-Once $roomLogic '(\t\tlocal roomData = RoomData\[mapName\]\r?\n\t\t)if GameState == nil then' (
         '$1if mapName == "Hub_Main" and not stageInitialized then' +
-        "`n`t`t`t" + 'initializeStage()' + "`n`t`t" + 'elseif GameState == nil then'
+        "`n`t`t`tinitializeStage()`n`t`t`treturn`n`t`tend`n`t`t" + 'if GameState == nil then'
     ) 'RoomLogic cold initialization'
     $roomLogic = Replace-Once $roomLogic '(\t\tif hubRoomData ~= nil then\r?\n\t\t\t)if hubRoomData.OnLoadEvents ~= nil then' (
         '$1if initialHubEntry and mapName == "Hub_Main" then' +
