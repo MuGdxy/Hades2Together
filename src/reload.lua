@@ -40,6 +40,7 @@ local function candidateRuntime()
     ["hack/menu.lua"] = { "new", "pump", "publish" },
     ["hack/game.lua"] = { "new", "Install", "OnMap", "CheckEnter",
       "Enter", "BeginPlayback", "PushInput", "SubmitInput", "UpdateInputOwner", "Step", "BodyReport", "RoomRewards", "ReadHeroes",
+      "NightStatus",
       "SelectBoon", "GrantGuestBoon", "ClaimGuestBoon", "ClaimBoon", "ObserveTraitGrant", "ApplyGuestSplash",
       "KillAll", "KillAllReceipt", "PrepareScene", "SceneReceipts" },
     ["dev/bridge.lua"] = { "controlRoot", "sync", "statusText", "claimLines", "actorLine", "killAllLine" },

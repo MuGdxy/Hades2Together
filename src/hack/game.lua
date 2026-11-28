@@ -6,6 +6,7 @@ local HubRewards = import("dev/hub_rewards.lua")
 local GuestSplash = import("hack/guest_splash.lua")
 local HostInput = import("hack/host_input.lua")
 local HubRoom = import("hack/hub_room.lua")
+local WorldNight = import("hack/world_night.lua")
 local HubGarden = import("hack/hub_garden.lua")
 local HubWallet = import("hack/hub_wallet.lua")
 local HubWalletGift = import("hack/hub_wallet_gift.lua")
@@ -20,8 +21,10 @@ local Session = import("protocol/session.lua")
 local Scene = import("hack/scene.lua")
 
 assert(HubRoom.name == "Hub_Main" and type(HubRoom.install) == "function"
-  and type(HubRoom.adopt) == "function" and type(HubRoom.observe) == "function",
+  and type(HubRoom.adopt) == "function" and type(HubRoom.observe) == "function"
+  and type(HubRoom.isMap) == "function",
   "hack/hub_room.lua is incomplete")
+assert(type(WorldNight.observe) == "function", "hack/world_night.lua is missing night observation")
 
 local Game = { hostSeat = 1 } -- Default for instances retained across plugin reload.
 Game.ObserveTraitGrant = StockBoon.onGrant
@@ -228,23 +231,25 @@ end
 
 function Game:LoadedRoom(room)
   local game = rom.game
-  if self.map == MAIN_HUB and room == game.CurrentHubRoom then self:TrackHubRoom() end
+  if HubRoom.isMap(game, self.map) and room == game.CurrentHubRoom then self:TrackHubRoom() end
   local load = self.roomLoad
-  local mapState = game.SessionMapState
+  local run, mapState = game.CurrentRun, game.SessionMapState
   -- LeaveRoom can assign the next room before the old map stops updating.
   if not room or not load or load.room ~= room or load.name ~= room.Name
+    or type(run) ~= "table" or load.run and load.run ~= run
     or type(game.SessionState) ~= "table" or load.generation ~= game.SessionState.MapLoads
     or type(mapState) ~= "table" or load.mapState ~= mapState or mapState.DeferredObstacleInitializationFinished ~= true then
     return nil
   end
-  if load.name == MAIN_HUB then
+  if HubRoom.isMap(game, load.name) then
     local observation = hubRoomObservation or self.hubObservation
     local setup = observation and observation.setup
-    local run = game.CurrentRun
-    if not setup or room ~= game.CurrentHubRoom or setup.run ~= run
+    if not setup or not run.Hero or room ~= game.CurrentHubRoom or setup.run ~= run
       or setup.hero ~= run.Hero or setup.id ~= run.Hero.ObjectId then return nil end
     local ok, exists = gameCall("IdExists", { Id = setup.id })
     if not ok or exists ~= true then return nil end
+  elseif room ~= run.CurrentRoom then
+    return nil
   end
   return load
 end
@@ -252,7 +257,7 @@ end
 function Game:ActiveRoom(game)
   local run = game and game.CurrentRun
   if type(run) ~= "table" then return end
-  if self.map == MAIN_HUB then
+  if HubRoom.isMap(game, self.map) then
     local room = game.CurrentHubRoom
     if self:LoadedRoom(room) then return room end
     return
@@ -262,12 +267,30 @@ function Game:ActiveRoom(game)
   if self.map then
     local load = self.roomLoad
     if not load or load.room ~= room or load.name ~= self.map or load.name ~= room.Name
+      or load.run and load.run ~= run
       or not game.SessionState or load.generation ~= game.SessionState.MapLoads
       or load.mapState ~= game.SessionMapState then return end
   elseif game.CurrentHubRoom then
     return -- Wait for the load notification if the stock hub setup ran first.
   end
   return room
+end
+
+local function roomInstance(self, load)
+  if not load.id then
+    self.roomSerial = (self.roomSerial or 0) + 1
+    load.id = self.roomSerial
+  end
+  return load.id
+end
+
+function Game:NightStatus()
+  local game = rom.game
+  local room = self:ActiveRoom(game)
+  local load = room and stockId(self:HeroId()) and self:LoadedRoom(room)
+  local status = WorldNight.observe(self, game, load or nil)
+  if load then status.roomId = roomInstance(self, load) end
+  return status
 end
 
 local function projectOptions(roomId, reward, claim, menu)
@@ -289,16 +312,12 @@ end
 local function readRoom(self, game, room, rewardsOnly, includeQuestWallet)
   local load = self:LoadedRoom(room)
   if not load then return nil end
-  if not load.id then
-    self.roomSerial = (self.roomSerial or 0) + 1
-    load.id = self.roomSerial
-  end
   local view = {
-    id = load.id, name = load.name,
+    id = roomInstance(self, load), name = load.name,
     leaving = room.Leaving == true, exitsUnlocked = room.ExitsUnlocked == true,
   }
-  if load.name == MAIN_HUB then
-    StockQuest.project(self, game, view, includeQuestWallet)
+  if HubRoom.isMap(game, load.name) then
+    if load.name == MAIN_HUB then StockQuest.project(self, game, view, includeQuestWallet) end
     return view
   end
   if not rewardsOnly then view.exits = readExits(game.MapState) end
@@ -473,7 +492,7 @@ function Game:ReadHeroes(boundIds)
   local slots = self.session and self.session.slots
   local host = slots and slots[self.hostSeat]
   if boundIds and host and run.Hero then boundIds[self.hostSeat] = run.Hero.ObjectId end
-  appendHero(self, heroes, run.Hero, host and self.hostSeat, host, room.Name == MAIN_HUB)
+  appendHero(self, heroes, run.Hero, host and self.hostSeat, host, HubRoom.isMap(game, room.Name))
 
   local native = rom.data
   local states = GuestInput.states(self)
@@ -518,7 +537,7 @@ function Game:ReadActors(includeQuestWallet)
   local room = self:ActiveRoom(game)
   if not room then return actors end
   actors.room = readRoom(self, game, room, false, includeQuestWallet)
-  if room.Name == MAIN_HUB then return actors end
+  if HubRoom.isMap(game, room.Name) then return actors end
   local activeEnemies = game.ActiveEnemies
   local teamRead, teamIds = gameCall("GetIds", { Name = "EnemyTeam" })
   if type(activeEnemies) ~= "table" or not teamRead or type(teamIds) ~= "table" then
@@ -754,7 +773,7 @@ end
 
 function Game:PrimaryAlive(room, hero)
   -- The stock return to the hub keeps the ended run's IsDead flag.
-  if room.Name ~= MAIN_HUB then return not hero.IsDead end
+  if not HubRoom.isMap(rom.game, room.Name) then return not hero.IsDead end
   local ok, alive = gameCall("IsAlive", { Id = hero.ObjectId })
   return ok and alive == true
 end
@@ -1106,29 +1125,27 @@ function Game:BodyReport()
   return table.concat(parts, " ")
 end
 
-local function trackRoom(self, name, room, generation, mapState)
-  if type(room) ~= "table" or not stockName(name) or room.Name ~= name
-    or not stockId(generation) or type(mapState) ~= "table" then
-    self.roomLoad = nil
-    return
-  end
-  local load = self.roomLoad
-  if not load or load.room ~= room or load.generation ~= generation or load.mapState ~= mapState then
-    self.roomLoad = {
-      room = room, name = name, generation = generation, mapState = mapState,
-      encounters = {}, encounterSerial = 0,
-    }
-  end
+local function trackRoom(self, name, room, generation, mapState, run)
+  if self.roomLoad or type(room) ~= "table" or not stockName(name) or room.Name ~= name
+    or not stockId(generation) or type(mapState) ~= "table" then return end
+  self.roomLoad = {
+    room = room, name = name, generation = generation, mapState = mapState, run = run,
+    encounters = {}, encounterSerial = 0,
+  }
 end
 
 function Game:TrackHubRoom()
   local observation = hubRoomObservation or self.hubObservation
   if observation and observation.pending then HubRoom.adopt(observation, self) end
   local setup = observation and observation.setup
+  local game = rom.game
   -- OnAnyLoad and the stock hero setup can run in either order.
-  local confirmed = self.map == MAIN_HUB and setup and setup.generation == self.mapGeneration
-    and setup.mapState == self.mapState and setup.room == rom.game.CurrentHubRoom
-  trackRoom(self, MAIN_HUB, confirmed and setup.room, self.mapGeneration, self.mapState)
+  if setup and game.SessionState and setup.generation == game.SessionState.MapLoads
+    and setup.mapState == game.SessionMapState and setup.run == game.CurrentRun
+    and setup.room == game.CurrentHubRoom and setup.generation == self.mapGeneration
+    and setup.mapState == self.mapState then
+    trackRoom(self, self.map, setup.room, setup.generation, setup.mapState, setup.run)
+  end
 end
 
 function Game:ObserveHeroSetup(original, room, ...)
@@ -1160,20 +1177,23 @@ end
 function Game:OnMap(name)
   self:InstallHubObserver()
   self:InstallQuestHooks()
-  self.map = name
   local game = rom.game
   local run, session, mapState = game.CurrentRun, game.SessionState, game.SessionMapState
   local generation = type(session) == "table" and session.MapLoads
+  local load = self.roomLoad
+  -- A repeated notification cannot replace the world already bound to this load.
+  if load and load.generation == generation and load.mapState == mapState then return end
+  self.map = name
   StockBoon.runHoldings(self, run)
-  if name == MAIN_HUB then
+  self.roomLoad = nil
+  if HubRoom.isMap(game, name) then
     self.mapGeneration, self.mapState = generation, mapState
     self:TrackHubRoom()
   else
     self.mapGeneration, self.mapState = nil, nil
-    local observation = hubRoomObservation or self.hubObservation
-    if observation then observation.setup = nil end
-    trackRoom(self, name, type(run) == "table" and run.CurrentRoom, generation, mapState)
+    trackRoom(self, name, type(run) == "table" and run.CurrentRoom, generation, mapState, run)
   end
+  self:NightStatus()
   local owner = self.hostInput
   if owner and (self:ActiveRoom(game) ~= owner.room or generation ~= owner.load or run.Hero ~= owner.hero) then
     HostInput.revoke(self, "map loaded")
