@@ -79,6 +79,13 @@ function Server:join(peer, message, now)
     return refuse(peer, "invalid hello or protocol", now)
   end
   local reserved = Session.findSeat(self.session, message.name)
+  local private = self.game and self.game.privateCrossroads
+  if private then
+    if not reserved then return refuse(peer, "name is not reserved on this private profile", now) end
+    if not private.entered then
+      return refuse(peer, "private Crossroads is still starting", now)
+    end
+  end
   if reserved and self.session.slots[reserved].connected then
     return refuse(peer, "name already connected", now)
   end

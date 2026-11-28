@@ -23,7 +23,9 @@ $control = Join-Path $env:USERPROFILE "Hades2Together"
 $commandsPath = Join-Path $control "commands.txt"
 $statusPath = Join-Path $control "status.txt"
 $lastReadOnlyStatus = ""
-New-Item -ItemType Directory -Force -Path $control | Out-Null
+if (!$Command -or $Command[0] -cne 'profile') {
+    New-Item -ItemType Directory -Force -Path $control | Out-Null
+}
 
 function Add-ControlCommand([string]$Line, [string]$Path = $commandsPath) {
     if ($Line -match '[\r\n]') {
@@ -104,6 +106,7 @@ function Get-ControlStatus {
 }
 
 . "$PSScriptRoot/stage-control.ps1"
+. "$PSScriptRoot/profile-control.ps1"
 
 if ($Command -and $Command.Count -gt 0) {
     foreach ($word in $Command) {
@@ -114,6 +117,16 @@ if ($Command -and $Command.Count -gt 0) {
     }
     $head = $Command[0]
     $action = if ($Command.Count -ge 2) { $Command[1] } else { "" }
+    if ($head -ceq 'profile') {
+        try {
+            $words = @($Command | Select-Object -Skip 1)
+            Invoke-PrivateProfile $words | ConvertTo-Json -Depth 6
+        } catch {
+            Write-Error $_.Exception.Message
+            exit 2
+        }
+        exit 0
+    }
     if ($head -ceq 'stage') {
         try {
             if ($Command.Count -lt 2) { throw 'Use h2t.ps1 stage help.' }
@@ -144,6 +157,7 @@ if ($Command -and $Command.Count -gt 0) {
         Write-Output "boon <seat> <room/reward/round> <option>"
         Write-Output "env kill-all dispatches stock deaths to current hostiles on the local authority. Read the game receipt with status."
         Write-Output 'stage help lists the isolated stage commands.'
+        Write-Output 'profile create <name> [<seat1> <seat2> <seat3> <seat4>] | open <name> | status <name> | stop <name>'
         Write-Output "player remove <slot|name> marks the seat offline. Use player add <same name> to reconnect."
         if (Get-ReadOnlyMode (Get-ControlStatus)) {
             Write-Output "Read-only client. Run h2t.ps1 status to view the latest snapshot."
@@ -242,6 +256,7 @@ $assets = @{
     '/control.css' = @('control.css', 'text/css')
     '/control.js' = @('control.js', 'text/javascript')
     '/stages.js' = @('stages.js', 'text/javascript')
+    '/profile.js' = @('profile.js', 'text/javascript')
     '/stages.css' = @('stages.css', 'text/css')
 }
 
@@ -371,6 +386,8 @@ try {
         try {
             if ($path -cin @('/api/stage', '/api/stage/action')) {
                 Send-StageResponse $context $address
+            } elseif ($path -cin @('/api/profile', '/api/profile/action')) {
+                Send-PrivateProfileResponse $context $address
             } elseif ($path -in '/api/player/add', '/api/player/remove', '/api/input', '/api/enter', '/api/play', '/api/boon', '/api/env/kill-all') {
                 $snapshot = Get-ControlStatus
                 if ($request.HttpMethod -ne 'POST') {

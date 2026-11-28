@@ -5,6 +5,7 @@ local Console = import("dev/console.lua")
 local Inputs = import("dev/inputs.lua")
 
 local Session = import("protocol/session.lua")
+local Profile = import("hack/crossroads_profile.lua")
 
 local Menu = {}
 
@@ -49,9 +50,10 @@ function Menu.publish(control, game, state)
       if not boundIds[seat] then report:write("unbound seat=" .. seat .. "\n") end
     end
     for _, line in ipairs(claims) do report:write(line .. "\n") end
-    if config and config.stageName then
+    if game.privateCrossroads or config and config.stageName then
       for _, line in ipairs(game:HubRewardLines()) do report:write(line .. "\n") end
     end
+    if game.privateCrossroads then Profile.report(game.privateCrossroads, game, report) end
     report:close()
   end
 end
@@ -84,6 +86,23 @@ local function preparePlayback(session, text)
 end
 
 function Menu.pump(control, game)
+  local private = game.privateCrossroads
+  if private then
+    if not private.frozen then
+      local tick = (control.inputTick or 0) + 1
+      game:Install()
+      game:UpdateInputOwner()
+      game:Step(0, tick)
+      control.inputTick = tick
+    end
+    Profile.update(private, game, rom.game)
+    local now = os.clock()
+    if now >= (control.nextPrivateStatus or 0) then
+      control.nextPrivateStatus = now + 0.25
+      Menu.publish(control, game, "private-crossroads")
+    end
+    return
+  end
   -- A retained pre-seat-snapshot script cannot identify its original connections.
   if game.playing and not game.playbackSeats then
     game.playing = false

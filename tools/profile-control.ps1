@@ -1,0 +1,411 @@
+# Shared named Crossroads dispatcher for the local CLI and HTTP page.
+$privateUtf8 = [Text.UTF8Encoding]::new($false, $true)
+$privatePins = @{
+    'Ship/Hades2.exe' = 'A6BE16E91683E6FE3E566C5D68C1DCF8992BAB9126B856606D57B7115E9C30DC'
+    'Ship/Hades2.pdb' = 'DFEBC6219DEAAAA1D96DC03FE2866D14CA621E1836F685FF40E989C81D577EA7'
+    'Ship/SDL2.dll' = '7457CC5C885505B7EBF9C05AD57881468C3DBBA551B3DF8E18CE5D31A09F6A2C'
+    'Ship/d3d12.dll' = '0DCDA10241F337ADA6B41E9EE5E9AD1D30D4F03795386B388A8EBB24D8A6A6FB'
+    'Content/Scripts/Main.lua' = 'CC64A8D7838CF60198D20E8D3C33D7B7792430BC4D86E700CA54925D122D236C'
+    'Content/Scripts/RoomLogic.lua' = 'AFFB8EE3DC2806E1B9A1A5F8F8C3616F9D2010F267E58F175095F5C16E072D5B'
+    'Content/Scripts/RunLogic.lua' = '6598C86DB8E1B3C7DA74215665F0A0D4CF67D4A531323B489F6A3CE575D8C06A'
+    'Content/Scripts/DeathLoopLogic.lua' = 'FA778F056D53890439555846B1C8632E1CE4EEB3B489E118BC2B94BD8F8B4838'
+}
+$privatePlugins = @{
+    'Hell2Modding-GLOBAL/main.lua' = 'FFA625F9E301BDED2619003E6A2160E2ABD0EC6502579786BC872845FE2610FC'
+    'Hell2Modding-GLOBAL/manifest.json' = 'C683A02DC06342CEB96693CFAA478C48852475002CBC11142996BE6EA977664B'
+    'LuaENVY-ENVY/main.lua' = 'D4196999A1DD2F5280C2534F4DF5628092C3EA51138A30014768F81307E45349'
+    'LuaENVY-ENVY/manifest.json' = '7337C14D6BAA5E1194C591120C2188F432373EE0760D00060B0444220B4152F2'
+    'LuaENVY-ENVY/def.lua' = '74F931597A7935C25D98A945E8BA20D7EEBC46A6F6532FBE538F1FF581F1FF75'
+    'LuaENVY-ENVY/def_auto.lua' = '6829B7D2B97FCD6CEADDCFF0CE7268AECDE699FF7A26EC56EB86F2AA0AD7164E'
+    'LuaENVY-ENVY/LICENSE' = '4D1135DED5C9894EDD02A5BD640D5431C371B256CF2477021013D4A471579592'
+}
+
+function Get-PrivateItem([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Private Crossroads requires a physical path: $Path"
+    }
+    return $item
+}
+
+function Get-PrivatePath([string]$Path) {
+    if ($Path -notmatch '\A[A-Za-z]:[\\/]') { throw 'Expected an absolute path on a local drive.' }
+    $full = [IO.Path]::GetFullPath($Path)
+    for ($dir = [IO.DirectoryInfo]::new($full); $dir; $dir = $dir.Parent) {
+        $item = Get-PrivateItem $dir.FullName
+        if ($item -and !$item.PSIsContainer) { throw "Expected a directory: $($dir.FullName)" }
+    }
+    return $full
+}
+
+function Get-PrivatePin([string]$Path, [string]$Hash) {
+    $folder = Get-PrivatePath (Split-Path -Parent $Path)
+    $file = Get-PrivateItem (Join-Path $folder (Split-Path -Leaf $Path))
+    if (!$file -or $file.PSIsContainer -or (Get-FileHash -LiteralPath $file.FullName).Hash -cne $Hash) {
+        throw "Private Crossroads requires the matching preview runtime file: $Path"
+    }
+    return $file.FullName
+}
+
+function Read-PrivateText([string]$Path, [long]$Limit = 65536) {
+    $item = Get-PrivateItem $Path
+    if (!$item) { return }
+    if ($item.PSIsContainer -or $item.Length -gt $Limit) { throw "Invalid private profile file: $Path" }
+    return [IO.File]::ReadAllText($item.FullName, $privateUtf8)
+}
+
+function Read-PrivateJson([string]$Path, [long]$Limit = 8192) {
+    $text = Read-PrivateText $Path $Limit
+    if ($text) { return ($text | ConvertFrom-Json -ErrorAction Stop) }
+}
+
+function Write-PrivateText([string]$Path, [string]$Text) {
+    $null = Get-PrivateItem $Path
+    $temporary = $Path + '.' + [Guid]::NewGuid().ToString('N')
+    try {
+        $output = [IO.File]::Open($temporary, 'CreateNew', 'Write', 'None')
+        try {
+            $bytes = $privateUtf8.GetBytes($Text)
+            $output.Write($bytes, 0, $bytes.Length)
+            $output.Flush($true)
+        } finally { $output.Dispose() }
+        if ([IO.File]::Exists($Path)) {
+            [IO.File]::Replace($temporary, $Path, [Management.Automation.Language.NullString]::Value)
+        } else {
+            [IO.File]::Move($temporary, $Path)
+        }
+    } finally { [IO.File]::Delete($temporary) }
+}
+
+function Test-PrivateRoster([string[]]$Names) {
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    if ($Names.Count -ne 4) { throw 'Supply all four reserved player names.' }
+    foreach ($name in $Names) {
+        if ($name -notmatch '[^\x09-\x0D\x20]' -or $name -match '[\x00-\x1F\x7F]' -or
+            $privateUtf8.GetByteCount($name) -gt 64 -or !$seen.Add($name)) {
+            throw 'Use four distinct protocol names, each with 1 to 64 UTF-8 bytes and no control characters.'
+        }
+    }
+}
+
+function Get-PrivateMetadata([string]$Root, [string]$Name) {
+    if (!(Get-PrivateItem $Root)) { return }
+    $marker = Read-PrivateText "$Root/profile.id" 48
+    if ($marker -cne $Name) { throw 'Profile directory exists without a matching private profile marker.' }
+    $names = (Read-PrivateText "$Root/roster.txt" 260).TrimEnd([char]10).Split([char]10)
+    Test-PrivateRoster $names
+    $metadata = Read-PrivateJson "$Root/authority.json"
+    if (!$metadata.game -or !$metadata.bind) { throw 'Private profile authority metadata is missing.' }
+    return @{ names = $names; game = $metadata.game; bind = $metadata.bind }
+}
+
+function Get-PrivateRuntime([string]$Game) {
+    foreach ($pin in $privatePins.GetEnumerator()) { $null = Get-PrivatePin "$Game/$($pin.Key)" $pin.Value }
+    $reason = Read-PrivateText "$Game/Ship/ReturnOfModdingFirstEnabledReason.txt" 32
+    if (!$reason -or $reason.Trim() -cnotin @('2', '4')) {
+        throw 'The installed preview loader must already have its explicit-enable marker.'
+    }
+    return Join-Path $Game 'Ship\Hades2.exe'
+}
+
+function Find-PrivatePreview {
+    $local = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    $preview = Get-PrivatePath (Join-Path $local 'Hades2Together\Preview')
+    $state = Read-PrivateJson "$preview/state.json" (4MB)
+    if (!$state -or $state.Format -cne 'Hades2Together.Preview/2' -or
+        $state.Active -cnotmatch '\A[0-9a-f]{32}\z' -or $state.Removing -or !$state.Manifests) {
+        throw 'Install the supported Hades2Together preview before creating a private Crossroads profile.'
+    }
+    $stage = Get-PrivatePath "$preview/version-$($state.Active)"
+    $pin = $state.Manifests.PSObject.Properties[$state.Active].Value
+    if ($pin -cnotmatch '\A[0-9A-F]{64}\z') { throw 'The installed preview has no active ownership-manifest pin.' }
+    $path = Get-PrivatePin "$stage/ownership.json" $pin
+    $manifest = Read-PrivateJson $path (4MB)
+    if ($manifest.Loader.Name -cne 'Ship/d3d12.dll' -or $manifest.Loader.Hash -cne $privatePins['Ship/d3d12.dll']) {
+        throw 'The installed preview runtime is incompatible with this private Crossroads build.'
+    }
+    return @{ game = (Get-PrivatePath $manifest.Source)
+        plugins = (Get-PrivatePath "$stage/ReturnOfModding/plugins") }
+}
+
+function Initialize-PrivateProfile([string]$Root, [string]$Name, [string[]]$Names) {
+    if (Get-PrivateItem $Root) { throw 'This private profile already exists. Open it with its reserved roster.' }
+    Test-PrivateRoster $Names
+    $preview = Find-PrivatePreview
+    $game = $preview.game
+    $dependencies = $preview.plugins
+    $null = Get-PrivateRuntime $game
+    $bind = [Net.IPAddress]::Loopback
+    if ($env:H2T_PROFILE_BIND_ADDRESS -and (![Net.IPAddress]::TryParse($env:H2T_PROFILE_BIND_ADDRESS, [ref]$bind) -or
+        $bind.AddressFamily -ne 'InterNetwork' -or $bind.Equals([Net.IPAddress]::Any))) {
+        throw 'Use a specific local IPv4 address for H2T_PROFILE_BIND_ADDRESS.'
+    }
+    $sources = @{}
+    foreach ($pin in $privatePlugins.GetEnumerator()) {
+        $sources[$pin.Key] = Get-PrivatePin "$dependencies/$($pin.Key)" $pin.Value
+    }
+    $loaderRoot = "$Root/mod/ReturnOfModding"
+    $plugins = "$loaderRoot/plugins"
+    $null = [IO.Directory]::CreateDirectory("$Root/sandbox/Hades2Together")
+    $null = [IO.Directory]::CreateDirectory("$loaderRoot/config")
+    Write-PrivateText "$loaderRoot/config/Hell2Modding-Hell2Modding-GUI.cfg" "is_open_at_startup = false`nonboarded = true`n"
+    foreach ($entry in $sources.GetEnumerator()) {
+        $target = Join-Path $plugins $entry.Key
+        $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $target))
+        [IO.File]::Copy($entry.Value, $target)
+    }
+    $repo = Split-Path -Parent $PSScriptRoot
+    $plugin = "$plugins/MuGdxy-Hades2Together"
+    Copy-Item -LiteralPath "$repo/src" -Destination $plugin -Recurse -ErrorAction Stop
+    $defaults = [IO.File]::ReadAllText("$plugin/config.lua", $privateUtf8)
+    Write-PrivateText "$plugin/config.lua" @"
+local config = (function()
+$defaults
+end)()
+config.role = "serve"
+config.privateCrossroads = true
+config.bindAddress = "$bind"
+return config
+"@
+    Write-PrivateText "$Root/roster.txt" (($Names -join "`n") + "`n")
+    Write-PrivateText "$Root/authority.json" (@{ game = $game; bind = "$bind" } | ConvertTo-Json -Compress)
+    Write-PrivateText "$Root/profile.id" $Name
+}
+
+function Get-PrivateProcess([string]$Root, [string]$Exe) {
+    $record = Read-PrivateJson "$Root/process.json"
+    if (!$record -or $record.pid -le 0 -or $record.token -cne (Read-PrivateText "$Root/active.run" 32)) { return }
+    $process = Get-Process -Id $record.pid -ErrorAction SilentlyContinue
+    if (!$process) { return }
+    try {
+        if ($process.Path -ne $Exe -or $process.StartTime.ToUniversalTime().Ticks -ne [long]$record.started) { return }
+        $null = $process.Handle
+        if (!$process.HasExited) { return $process }
+    } catch [InvalidOperationException] {
+        # It exited between the PID lookup and the ownership check.
+    }
+}
+
+function Start-PrivateAuthority([string]$Root, [string]$Exe) {
+    $sandbox = Get-PrivatePath "$Root/sandbox"
+    $null = Get-PrivatePath "$sandbox/Hades2Together"
+    $mod = Get-PrivatePath "$Root/mod"
+    # The loader is given a physical, per-profile mod root. Validate its tree
+    # before a child process can traverse any entry.
+    foreach ($folder in @($mod, $sandbox)) {
+        $pending = [Collections.Generic.Stack[string]]::new()
+        $pending.Push($folder)
+        while ($pending.Count) {
+            foreach ($entry in Get-ChildItem -LiteralPath $pending.Pop() -Force) {
+                $physical = Get-PrivateItem $entry.FullName
+                if ($physical.PSIsContainer) { $pending.Push($physical.FullName) }
+            }
+        }
+    }
+    foreach ($file in @('checkpoint.0','checkpoint.1','checkpoint.0.tmp','checkpoint.1.tmp','initialized','initialized.tmp')) {
+        $null = Get-PrivateItem "$Root/$file"
+    }
+    $token = [Guid]::NewGuid().ToString('N')
+    $sequencePath = Join-Path (Split-Path -Parent $Root) 'launch-sequence.txt'
+    $sequence = Read-PrivateText $sequencePath 16
+    if ($sequence -and $sequence -cnotmatch '\A[1-9][0-9]{0,9}\z') { throw 'Invalid private launch sequence.' }
+    $epoch = [long]$sequence + 1
+    if ($epoch -gt 4000000000) { throw 'The private launch sequence is exhausted.' }
+    Write-PrivateText $sequencePath ([string]$epoch)
+    Write-PrivateText "$Root/active.run" $token
+    $start = [Diagnostics.ProcessStartInfo]::new($Exe)
+    $start.WorkingDirectory = Split-Path -Parent $Exe
+    $start.UseShellExecute = $false
+    $start.Arguments = '/Windowed=true /RequireFocusToUpdate=false /AllowSaveLoad=false /UseDevSaves=true ' +
+        '/DevSavePathStr="' + $sandbox + '" /AllowControlHotSwap=false /DirectLoad=Hub_Main /DirectLoadShell=false'
+    $start.EnvironmentVariables['USERPROFILE'] = $sandbox
+    $start.EnvironmentVariables['SteamAppId'] = '1145350'
+    $start.EnvironmentVariables['H2T_SAMPLER_SCRATCH_SHIP'] = $start.WorkingDirectory
+    $start.EnvironmentVariables['rom_enabled'] = 'true'
+    $start.EnvironmentVariables['rom_modding_root_folder'] = $mod
+    $start.EnvironmentVariables['H2T_PRIVATE_ROOT'] = $Root
+    $start.EnvironmentVariables['H2T_PRIVATE_RUN'] = $token
+    $start.EnvironmentVariables['H2T_PRIVATE_EPOCH'] = [string]$epoch
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        Write-PrivateText "$Root/process.json" (@{
+            pid = $process.Id; started = [string]$process.StartTime.ToUniversalTime().Ticks; token = $token
+        } | ConvertTo-Json -Compress)
+    } catch {
+        if (!$process.HasExited) { $process.Kill() }
+        throw
+    }
+}
+
+function Get-PrivateStatus([string]$Root, [string]$Name, $Metadata) {
+    if (!$Metadata) { return @{ privateProfile = $Name; authority = 'missing'; checkpointState = 'none' } }
+    $exe = Join-Path $Metadata.game 'Ship\Hades2.exe'
+    $process = Get-PrivateProcess $Root $exe
+    $token = Read-PrivateText "$Root/active.run" 32
+    $result = @{
+        privateProfile = $Name; authority = 'stopped'; endpoint = "$($Metadata.bind):27780"; primary = 1
+        checkpoint = 0; checkpointState = 'none'; roster = @(); progress = @(); current = @()
+    }
+    if ($process) { $result.authority = 'starting'; $result.pid = $process.Id }
+    $status = $null
+    if ($token -cmatch '\A[0-9a-f]{32}\z') {
+        $statusPath = "$(Get-PrivatePath "$Root/sandbox/Hades2Together")/status.txt"
+        for ($i = 0; $i -lt 4; $i++) {
+            try { $status = Read-PrivateText $statusPath } catch [IO.IOException] { $status = $null }
+            if ($status -cmatch "(?m)^privateProfile=$Name run=$token checkpoint=(\d+) checkpointState=(\w+)\r?$" -and
+                $status -cmatch 'privateStatus=complete\r?\n\z') {
+                $null = $status -cmatch "(?m)^privateProfile=$Name run=$token checkpoint=(\d+) checkpointState=(\w+)\r?$"
+                $result.checkpoint = [long]$Matches[1]
+                $result.checkpointState = $Matches[2]
+                if ($process) {
+                    $result.authority = 'running'
+                    if ($status -cmatch '(?m)^privateListener=([^\r\n]+)') { $result.listener = $Matches[1] }
+                } elseif ($result.checkpointState -ne 'none') {
+                    $result.checkpointState = 'last-observed-' + $result.checkpointState
+                }
+                if ($status -cmatch '(?m)^checkpointReason=([^\r\n]+)') { $result.reason = $Matches[1] }
+                if ($status -cmatch '(?m)^checkpointWarning=([^\r\n]+)') { $result.warning = $Matches[1] }
+                $result.progress = @($status -split '\r?\n' | Where-Object { $_ -cmatch '^committed' })
+                if ($process) {
+                    $result.current = @($status -split '\r?\n' | Where-Object {
+                        $_ -cmatch '^(hubQuest|hubQuestCredit|hubWallet|hubSpend|hubGift|gardenPlot|gardenOutcome|gardenCredit)='
+                    })
+                }
+                break
+            }
+            if (!$process -or !$status) { break }
+            Start-Sleep -Milliseconds 20
+        }
+        $closed = Read-PrivateJson "$Root/closed.json"
+        if (!$process -and $closed -and $closed.token -ceq $token) {
+            $result.checkpoint = [long]$closed.generation
+            $result.checkpointState = 'stopped-after-checkpoint'
+        }
+    }
+    if ($result.authority -eq 'starting' -and [DateTime]::UtcNow -gt $process.StartTime.ToUniversalTime().AddSeconds(15)) {
+        $result.reason = 'The owned process has not published private Lua status. Check the mod log in this profile.'
+    }
+    for ($i = 1; $i -le 4; $i++) {
+        $result.roster += @{ seat = $i; name = $Metadata.names[$i - 1]; primary = $i -eq 1
+            connected = [bool]($process -and $status -cmatch "(?m)^profileSeat=$i connected=true\r?$") }
+    }
+    return $result
+}
+
+function Sync-PrivateCheckpoint([string]$Root, [long]$Generation) {
+    $path = "$Root/checkpoint.$($Generation % 2)"
+    $file = Get-PrivateItem $path
+    if (!$file -or $file.PSIsContainer) { throw 'The acknowledged checkpoint file is unavailable.' }
+    $stream = [IO.File]::Open($file.FullName, 'Open', 'ReadWrite', 'Read')
+    try {
+        $header = [Collections.Generic.List[byte]]::new()
+        for ($i = 0; $i -lt 128; $i++) {
+            $byte = $stream.ReadByte()
+            if ($byte -lt 0 -or $byte -eq 10) { break }
+            $header.Add([byte]$byte)
+        }
+        $frame = [Text.Encoding]::ASCII.GetString($header.ToArray())
+        if ($byte -ne 10 -or $frame -cnotmatch "\AH2TCP1 $Generation ([1-9]\d*) [0-9a-f]{8}\z" -or
+            [long]$Matches[1] -ne $stream.Length - $stream.Position) {
+            throw 'The acknowledged checkpoint file is incomplete.'
+        }
+        $stream.Flush($true)
+    } finally { $stream.Dispose() }
+}
+
+function Stop-PrivateAuthority([string]$Root, [string]$Name, $Metadata) {
+    $process = Get-PrivateProcess $Root (Join-Path $Metadata.game 'Ship\Hades2.exe')
+    if (!$process) { return }
+    $token = Read-PrivateText "$Root/active.run" 32
+    if ($token -cnotmatch '\A[0-9a-f]{32}\z') { throw 'The owned authority has no confirmed run token.' }
+    $request = [Guid]::NewGuid().ToString('N')
+    $stopPath = "$Root/$token.stop"
+    Write-PrivateText $stopPath $request
+    try {
+        $deadline = [DateTime]::UtcNow.AddSeconds(3)
+        do {
+            try { $ack = Read-PrivateText "$Root/$token.ack" 64 } catch [IO.IOException] { $ack = $null }
+            if ($ack -cmatch "\A$request ([1-9]\d*)\z") {
+                $generation = $Matches[1]
+                Sync-PrivateCheckpoint $Root ([long]$generation)
+                if (!$process.HasExited) {
+                    $process.Kill()
+                    if (!$process.WaitForExit(3000)) { throw 'The checkpoint committed, but authority exit could not be confirmed.' }
+                }
+                Write-PrivateText "$Root/closed.json" (@{ token = $token; generation = $generation } | ConvertTo-Json -Compress)
+                return
+            }
+            if ($process.HasExited) { throw 'The authority exited before acknowledging the checkpoint.' }
+            Start-Sleep -Milliseconds 80
+        } while ([DateTime]::UtcNow -lt $deadline)
+        $status = Get-PrivateStatus $Root $Name $Metadata
+        $reason = if ($status.reason) { $status.reason } else { 'no confirmed quiet Crossroads checkpoint' }
+        throw "Authority kept running. Stop can be retried after the checkpoint succeeds ($reason)."
+    } finally { [IO.File]::Delete($stopPath) }
+}
+
+function Invoke-PrivateProfile([string[]]$Words) {
+    $action = $Words[0]
+    $name = $Words[1]
+    if ($Words.Count -lt 2 -or $action -cnotin @('create','open','status','stop') -or
+        $name -cnotmatch '\A[a-z0-9][a-z0-9_-]{0,47}\z' -or $name -match '\A(con|prn|aux|nul|com[0-9]|lpt[0-9])\z' -or
+        ($Words.Count -ne 2 -and ($action -cne 'create' -or $Words.Count -ne 6))) {
+        throw 'Use profile create <name> [<seat1> <seat2> <seat3> <seat4>] | open <name> | status <name> | stop <name>.'
+    }
+    $local = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    $store = Get-PrivatePath (Join-Path $local 'Hades2Together\CrossroadsProfiles')
+    $root = Get-PrivatePath (Join-Path $store $name)
+    if ($action -ceq 'status') { return Get-PrivateStatus $root $name (Get-PrivateMetadata $root $name) }
+    $null = [IO.Directory]::CreateDirectory($store)
+    $lockPath = Join-Path $store 'authority.lock'
+    $null = Get-PrivateItem $lockPath
+    try { $lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None') }
+    catch [IO.IOException] { throw 'Another private profile operation is running. Check status and retry.' }
+    try {
+        if ($action -cin @('create','open') -and (Get-Process Hades2 -ErrorAction SilentlyContinue)) {
+            throw 'Close the existing Hades II application before launching a private authority.'
+        }
+        if ($action -ceq 'create') {
+            $names = if ($Words.Count -eq 6) { $Words[2..5] } else { 'PlayerA','PlayerB','PlayerC','PlayerD' }
+            Initialize-PrivateProfile $root $name $names
+        }
+        $metadata = Get-PrivateMetadata $root $name
+        if (!$metadata) { throw 'The private profile does not exist. Create it first.' }
+        if ($action -ceq 'stop') {
+            Stop-PrivateAuthority $root $name $metadata
+        } else {
+            Start-PrivateAuthority $root (Get-PrivateRuntime $metadata.game)
+        }
+        return Get-PrivateStatus $root $name $metadata
+    } finally { $lock.Dispose() }
+}
+
+function Send-PrivateProfileResponse($Context, [string]$Address) {
+    $request = $Context.Request
+    $method = if ($request.Url.AbsolutePath -ceq '/api/profile/action') { 'POST' } else { 'GET' }
+    if ($request.HttpMethod -cne $method) {
+        $Context.Response.Headers['Allow'] = $method
+        Write-Response $Context 405 'text/plain' "ERR $method required"
+        return
+    }
+    if (($request.Headers['Origin'] -and $request.Headers['Origin'] -cne $Address) -or
+        $request.Headers['Sec-Fetch-Site'] -eq 'cross-site') {
+        Write-Response $Context 403 'text/plain' 'ERR local page required'
+        return
+    }
+    try {
+        $query = Get-WebQuery $request.Url
+        if ($null -eq $query -or !$query.ContainsKey('name') -or $request.HasEntityBody) { throw 'Expected a profile name.' }
+        if ($method -ceq 'GET' -and $query.Count -eq 1) {
+            $words = @('status', $query.name)
+        } elseif ($method -ceq 'POST' -and $query.action -cin @('create','open','stop')) {
+            $words = @($query.action, $query.name)
+            if ($query.Count -eq 6 -and $query.action -ceq 'create') {
+                $words += @($query.seat1, $query.seat2, $query.seat3, $query.seat4)
+            } elseif ($query.Count -ne 2) { throw 'Invalid profile action fields.' }
+        } else { throw 'Invalid profile action.' }
+        Write-Response $Context 200 'application/json' (Invoke-PrivateProfile $words | ConvertTo-Json -Depth 6 -Compress)
+    } catch {
+        Write-Response $Context 400 'application/json' (@{ error = $_.Exception.Message } | ConvertTo-Json -Compress)
+    }
+}

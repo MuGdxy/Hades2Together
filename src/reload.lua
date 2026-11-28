@@ -33,6 +33,9 @@ local function candidateRuntime()
   end
 
   local candidate = env.import("ready.lua")
+  if config.privateCrossroads then
+    candidate.Profile = env.import("hack/crossroads_profile.lua")
+  end
   local required = {
     ["hack/menu.lua"] = { "new", "pump", "publish" },
     ["hack/game.lua"] = { "new", "Install", "OnMap", "CheckEnter",
@@ -73,6 +76,7 @@ local function candidateRuntime()
 end
 
 local function stepPlayers()
+  if gameState.privateCrossroads and gameState.privateCrossroads.frozen then return end
   local now = playerClock()
   if now < nextPlayerUpdate then return end
   nextPlayerUpdate = now + 0.05
@@ -144,9 +148,21 @@ local function prepare()
   end
   local session = candidate.Session.new(config.role, config.maxPlayers)
   local slot
+  local private
+  if candidate.Profile then
+    assert(config.role == "serve" and config.maxPlayers == 4 and not config.stageName
+      and not config.stagePlayerSeats and config.playerPort, "invalid private Crossroads authority configuration")
+    private = candidate.Profile.new(session)
+    slot = 1
+  end
   if config.role == "serve+play" then slot = candidate.Session.join(session, config.playerName or "Player") end
   local newControl = candidate.Menu.new(session)
   local newGame = candidate.Game.new(session, slot)
+  newGame.privateCrossroads = private
+  if private then
+    newGame.roomSerial = private.requestBase
+    newGame.walletGiftQuoteSerial = private.requestBase
+  end
   return candidate, newControl, newGame, slot
 end
 
@@ -200,10 +216,24 @@ function Reload.load()
     end
   end
   if newGame then
+    if gameState.privateCrossroads then
+      rom.on_import.post(function(path)
+        -- RoomLogic imports this after RunLogic and the reward scripts, before
+        -- it registers the stock callbacks for pre-creation and map load.
+        if path == "DeathLoopLogic.lua" and not gameState.privateCrossroads.bootstrapArmed then
+          gameState.privateCrossroads.bootstrapArmed = true
+          active.Profile.bootstrap(gameState.privateCrossroads, gameState, rom.game)
+        end
+      end)
+    end
     if config.observerSnapshots or control then gameState:Install() end
     if config.playerPort and not config.observerSnapshots then
       local started, err = pcall(startPlayers)
       if not started then rom.log.warning("[Hades2Together] player network startup failed: " .. tostring(err)) end
+      if gameState.privateCrossroads then
+        gameState.privateCrossroads.listener = started and "listening" or
+          ("failed: " .. tostring(err):gsub("%c", " "):sub(1, 160))
+      end
     end
     if config.observerSnapshots or (config.cliSnapshots and control) then
       local started, err = pcall(startObserver)

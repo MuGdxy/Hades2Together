@@ -143,11 +143,11 @@ function Codec.encode(value)
   return encode(value)
 end
 
-function Codec.decode(data)
+function Codec.decode(data, maxBytes)
   if type(data) ~= "string" then
     return nil, "codec data must be a string"
   end
-  if #data > Codec.MAX_BYTES then
+  if #data > (maxBytes or Codec.MAX_BYTES) then
     return nil, "codec byte limit"
   end
   local ok, value, cursor = pcall(decodeAt, data, 1, 0)

@@ -57,7 +57,8 @@ function Hub.generation(game, stock)
   local room = game:ActiveRoom(stock)
   local load = room and room.Name == "Hub_Main" and not room.Leaving and game:LoadedRoom(room)
   if load and Messages.validTick(load.generation) and load.generation > 0 then
-    return load.generation
+    local private = game.privateCrossroads
+    return load.generation + (private and private.requestBase or 0)
   end
 end
 
