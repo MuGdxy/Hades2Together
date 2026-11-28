@@ -286,6 +286,10 @@ class Snapshot:
         return self.survivor_roster(offer) if pickup or exit_ else []
 
     def survivor_action(self, offer):
+        if (offer.get("kind") == "objective" and offer.get("purpose") == "arachneCocoon"
+                and offer.get("mode") == "strike" and offer.get("actorId") == offer.get("survivorActor")
+                and offer.get("actorSeat") == offer.get("survivorSeat")):
+            return self.survivor_roster(offer)
         return self.survivor_clear(offer) or self.survivor_use(offer)
 
     def value(self, kind, key):
@@ -339,6 +343,7 @@ class Evidence:
         self.palace_opening = None
         self.palace_returns = []
         self.history = []
+        self.cocoon_observations = []
         self.failures = []
         self.dispatch_expiries = {}
         self.blocked_action = None
@@ -485,6 +490,9 @@ class Evidence:
         require(not self.already_browsed(before, offer), "This stock menu navigation was already attempted at this position")
         survivor = before.survivor_action(offer)
         require(self.action_source(before, offer), "Action has no four-actor, stock presentation or eligible same-room party readback")
+        if offer.get("purpose") == "arachneCocoon" and "actorSeat" in offer:
+            require(all(intent.get(key) == offer.get(key) for key in ("actorSeat", "actorId", "id")),
+                    "Cocoon intent disagrees with the native seat, actor or obstacle")
         if offer.get("survivorSeat") or offer.get("survivorActor") or offer.get("mode") == "survivorUse":
             require(survivor and all(intent.get(key) == offer.get(key) for key in ("survivorSeat", "survivorActor")),
                     "Stock action disagrees with its exact native survivor")
@@ -495,7 +503,8 @@ class Evidence:
                     "The native survivor target was already used or differs from its offer")
         require(intent["request"] not in self.dispatch_expiries
                 and not any(row["request"] == intent["request"] for row in self.continuations)
-                and not any(row["request"] == intent["request"] for row in self.history + self.failures),
+                and not any(row["request"] == intent["request"]
+                            for row in self.history + self.failures + self.cocoon_observations),
                 "Repeated request id")
         if self.purchase_ready:
             recovery = self.purchase_ready
@@ -743,7 +752,10 @@ class Evidence:
             return
         if offer.get("purpose") == "arachneCocoon" or ack.get("reason") in {"stock_cocoon_broken", "stock_cocoon_break_observed"}:
             if self.check_cocoon_break(before, current, offer, ack):
-                self.confirm_action(intent, before, current, ack)
+                if ack["reason"] == "stock_cocoon_broken":
+                    self.confirm_action(intent, before, current, ack)
+                else:
+                    self.observe_cocoon_break(intent, before, current, offer, ack)
             return
         if offer.get("method") == "ordinary":
             self.check_ordinary_clear(ack)
@@ -846,23 +858,31 @@ class Evidence:
         if intent["kind"] == "clear" and before.offered[intent["token"]].get("method") != "ordinary":
             self.clears.add((before.generation, intent["key"]))
 
-    @staticmethod
-    def cocoon_source(snapshot, offer):
+    def cocoon_roster(self, snapshot, offer):
+        if offer.get("survivorSeat"):
+            return snapshot.survivor_action(offer)
+        return snapshot.actors or self.primary_room_roster(snapshot)
+
+    def cocoon_source(self, snapshot, offer):
         world = snapshot.world
-        biome = snapshot.map[:1]
+        biome = (snapshot.map or "")[:1]
         suffix = "_G" if biome == "G" else ""
         cocoon = re.fullmatch(r"ArachneCocoon(?:Medium|Large)?" + suffix, offer.get("key", ""))
-        seat, actor = world.get("primarySeat"), world.get("primaryActor")
+        seat = offer.get("actorSeat", world.get("primarySeat"))
+        roster = self.cocoon_roster(snapshot, offer)
         target_id = offer.get("id")
         rows = [fact for fact in snapshot.facts if fact["kind"] == "cocoon" and fact.get("key") == target_id]
-        return (snapshot.actors and snapshot.stock_room_ready() and snapshot.map.startswith(("F_", "G_"))
+        return (roster and snapshot.stock_room_ready() and snapshot.map.startswith(("F_", "G_"))
                 and world.get("encounter") == f"ArachneCombat{biome}" and world.get("encounterState") == "active"
                 and snapshot.phase == "active" and world.get("inputAllowed") == "true" and world.get("screen") == "none"
                 and world.get("dream") == "false" and world.get("arachneWaiting") == "true"
                 and offer.get("kind") == "objective" and offer.get("mode") == "strike"
                 and offer.get("purpose") == "arachneCocoon" and offer.get("required") == "true"
-                and cocoon and number(target_id) and seat in SEATS and actor == snapshot.actors[int(seat) - 1]
-                and offer.get("actorId") == actor and len(rows) == 1 and rows[0].get("value") == "live"
+                and cocoon and number(target_id) and seat in SEATS and number(offer.get("actorId"))
+                and offer.get("actorId") == roster[int(seat) - 1]
+                and (offer.get("survivorSeat") or seat == world.get("primarySeat")
+                     and offer.get("actorId") == world.get("primaryActor"))
+                and len(rows) == 1 and rows[0].get("value") == "live"
                 and rows[0].get("name") == offer["key"] and number(rows[0].get("ticks")))
 
     def check_cocoon_break(self, before, current, offer, ack):
@@ -873,6 +893,7 @@ class Evidence:
         require(ack.get("pressed") == "true"
                 and (ack.get("targetId"), ack.get("targetName"), ack.get("actorId")) ==
                     (offer["id"], offer["key"], offer["actorId"])
+                and ack.get("actorSeat") == offer.get("actorSeat")
                 and number(ack.get("attackSamples")) and number(ack.get("ticksBefore"))
                 and re.fullmatch(r"-?[0-9]{1,2}", ticks_after) and int(ticks_after) <= 0
                 and (reason == "stock_cocoon_broken"
@@ -887,15 +908,25 @@ class Evidence:
     def same_cocoon_room(self, before, current, offer):
         return (self.stock_room_scope(before.world) == self.stock_room_scope(current.world)
                 and current.world.get("encounter") == before.world.get("encounter")
-                and current.members == before.members and current.world.get("primaryActor") == offer["actorId"])
+                and current.members == before.members
+                and current.world.get("primaryActor") == before.world.get("primaryActor"))
 
-    @staticmethod
-    def cocoon_destroyed(before, current, offer):
+    def cocoon_destroyed(self, before, current, offer):
         matching = [fact for fact in current.facts if fact["kind"] == "cocoon" and fact.get("key") == offer["id"]]
-        return (current.stock_room_ready() and current.bindings == before.actors
+        seat = offer.get("actorSeat", before.world.get("primarySeat"))
+        roster = (current.survivor_roster(offer, presentation=current.phase == "presentation")
+                  if offer.get("survivorSeat") else current.bindings
+                  or self.primary_room_roster(current, presentation=current.phase == "presentation"))
+        return (current.stock_room_ready() and roster and roster[int(seat) - 1] == offer["actorId"]
                 and len(matching) == 1 and matching[0].get("value") == "destroyed"
                 and not any(row.get("purpose") == "arachneCocoon" and row.get("id") == offer["id"]
                             for row in current.offers))
+
+    def observe_cocoon_break(self, intent, before, current, offer, ack):
+        self.cocoon_observations.append({**intent, "observedCocoonBreak": offer["id"],
+                                         "before": before.world, "after": current.world, "ack": ack})
+        self.cancelled_tokens.add(intent["token"])
+        self.pending = self.blocked_action = None
 
     def reconcile_legacy_cocoon(self):
         if not self.pending or not self.blocked_action:
@@ -907,8 +938,7 @@ class Evidence:
                 and ack.get("reason") == "stock_cocoon_target_unavailable" and ack.get("pressed") == "true"
                 and self.cocoon_source(before, offer) and self.same_cocoon_room(before, current, offer)
                 and self.cocoon_destroyed(before, current, offer)):
-            self.confirm_action({**intent, "observedCocoonBreak": offer["id"]}, before, current, ack)
-            self.blocked_action = None
+            self.observe_cocoon_break(intent, before, current, offer, ack)
 
     @staticmethod
     def check_ordinary_clear(ack):
@@ -2180,6 +2210,7 @@ class Journal:
         self.latest = None
         self.terminal = None
         self.confirmed = 0
+        self.recorded_cocoon_observations = 0
         self.confirmed_continuations = 0
         self.continuation_refused = None
         self.failed_actions = 0
@@ -2278,6 +2309,16 @@ class Journal:
             self.recorded_dispatch_expiries += 1
         elif kind == "reward_replay":
             self.evidence.begin_replay(event)
+        elif kind == "observed_cocoon_break" or (kind == "confirmation" and (
+                "observedCocoonBreak" in event["action"]
+                or event["action"]["ack"].get("reason") == "stock_cocoon_break_observed")):
+            require(self.recorded_cocoon_observations < len(self.evidence.cocoon_observations),
+                    "Cocoon observation has no exact stock destruction readback")
+            observed = self.evidence.cocoon_observations[self.recorded_cocoon_observations]
+            if kind == "confirmation" and "observedCocoonBreak" not in event["action"]:
+                observed = {key: value for key, value in observed.items() if key != "observedCocoonBreak"}
+            require(event["action"] == observed, "Cocoon observation disagrees with its stock destruction readback")
+            self.recorded_cocoon_observations += 1
         elif kind == "confirmation":
             require(self.confirmed < len(self.evidence.history)
                     and event["action"] == self.evidence.history[self.confirmed],
@@ -2421,6 +2462,8 @@ class Journal:
             summary.insert(-1, f"Observed night departures {len(proof.departures)}")
         if proof.presentations:
             summary.insert(-1, f"Observed loot presentations {len(proof.presentations)}")
+        if proof.cocoon_observations:
+            summary.insert(-1, f"Observed cocoon breaks without weapon attribution {len(proof.cocoon_observations)}")
         if proof.cancellations:
             summary.insert(-1, f"Optional actions cancelled before Use {len(proof.cancellations)}")
         deferred = proof.deferred_approaches(snapshot) if snapshot else []
@@ -2457,6 +2500,7 @@ class Journal:
                       updatedAt=datetime.now(timezone.utc).isoformat(), driverPid=os.getpid(), lastConfirmed=state, pending=pending,
                       authority=snapshot.identity if snapshot else None, milestones=proof.milestones,
                       confirmedActions=len(proof.history), confirmedRooms=len(proof.rooms),
+                      observedCocoonBreaks=len(proof.cocoon_observations),
                       confirmedContinuations=len(proof.continuations),
                       pendingContinuation=proof.continuation_pending[0] if proof.continuation_pending else None,
                       palaceReturns=len(proof.palace_returns),
@@ -2590,7 +2634,7 @@ def dispatch(stage, journal, version, current, token):
                   kind=offer["kind"], key=offer["key"], at=time.time())
     intent.update({key: offer[key] for key in ("id", "offset", "category", "handler", "targetCategory", "targetOffset",
                                                "survivorSeat", "survivorActor", "clearSettled", "spellName", "traitName", "sourceId",
-                                               "grantAmount")
+                                               "grantAmount", "actorSeat", "actorId")
                    if key in offer})
     if journal.evidence.purchase_ready:
         intent["purchaseRetryFor"] = journal.evidence.purchase_ready["request"]
@@ -2643,6 +2687,8 @@ def recover_pending(stage, journal, payload, current, intent):
     if intent.get("survivorSeat") and (not current.survivor_action(exact_offer) or any(
             exact_offer.get(key) != intent.get(key) for key in ("survivorSeat", "survivorActor"))):
         return
+    if intent.get("actorSeat") and any(exact_offer.get(key) != intent.get(key) for key in ("actorSeat", "actorId", "id")):
+        return
     if intent.get("clearSettled") and exact_offer.get("clearSettled") != intent["clearSettled"]:
         return
     if intent.get("requiredUseRetryFor"):
@@ -2689,6 +2735,8 @@ def drive(stage, journal, version):
                 journal.add("continuation_confirmation", action=proof.continuations[journal.confirmed_continuations])
             while journal.confirmed < len(proof.history):
                 journal.add("confirmation", action=proof.history[journal.confirmed])
+            while journal.recorded_cocoon_observations < len(proof.cocoon_observations):
+                journal.add("observed_cocoon_break", action=proof.cocoon_observations[journal.recorded_cocoon_observations])
             while journal.recorded_palace_returns < len(proof.palace_returns):
                 journal.add("palace_return", arrival=proof.palace_returns[journal.recorded_palace_returns])
             while journal.failed_actions < len(proof.failures):

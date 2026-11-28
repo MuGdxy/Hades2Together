@@ -12,9 +12,12 @@ for seat = 1, 4 do
   config.stagePlayerSeats[name] = seat
 end
 
-local function fixture(biome, withEnemy)
+local function fixture(biome, withEnemy, actingSeat)
+  actingSeat = actingSeat or 1
+  local actorId = actingSeat * 100 - 99
   local suffix = biome == "G" and "_G" or ""
-  local hero = { ObjectId = 1 }
+  local hero = { ObjectId = 1, Health = actingSeat == 1 and 30 or 0 }
+  local actor = actingSeat == 1 and hero or { ObjectId = actorId, Health = 20 }
   local cocoon = { ObjectId = 11, Name = "ArachneCocoonMedium" .. suffix,
     Health = 0, HealthTicks = 2, OnHitFunctionName = "CocoonHitPresentation" }
   local decoy = { ObjectId = 12, Name = cocoon.Name, HealthTicks = 2, OnHitFunctionName = cocoon.OnHitFunctionName }
@@ -26,7 +29,7 @@ local function fixture(biome, withEnemy)
   local map = { ActiveObstacles = { [11] = cocoon, [12] = decoy, [13] = foreign },
     RoomRequiredObjects = { [15] = pylon } }
   local sessionMap, generation, waiting, distance = {}, 62, true, 250
-  local load = { name = room.Name, mapState = sessionMap }
+  local load = { name = room.Name, room = room, generation = generation, mapState = sessionMap }
   local enemy = { ObjectId = 21, Name = "Swarmer", Encounter = encounter }
   local enemies = withEnemy and { { id = 21 } } or {}
   local aim, samples = nil, {}
@@ -36,13 +39,13 @@ local function fixture(biome, withEnemy)
     GameState = {}, RoomData = { [room.Name] = { LegalEncountersDictionary = { [encounter.Name] = true } } },
     GetConfigOptionValue = function() return false end,
     GetIds = function() return {} end,
-    IdExists = function(args) return args.Id == 1 or args.Id == 15 or map.ActiveObstacles[args.Id] ~= nil end,
+    IdExists = function(args) return args.Id == 1 or args.Id == actorId or args.Id == 15 or map.ActiveObstacles[args.Id] ~= nil end,
     IsAlive = function() return true end,
     IsUseable = function() return false end,
     GetLifeDataValue = function() return false end,
-    GetDistance = function(args) assert(args.Id == 1 and args.DestinationId == 11); return distance end,
-    GetAngleBetween = function(args) assert(args.Id == 1 and args.DestinationId == 11); return 45 end,
-    SetGoalAngle = function(args) assert(args.Id == 1 and args.CompleteAngle and args.Angle == 45); aim = 45 end,
+    GetDistance = function(args) assert(args.Id == actorId and args.DestinationId == 11); return distance end,
+    GetAngleBetween = function(args) assert(args.Id == actorId and args.DestinationId == 11); return 45 end,
+    SetGoalAngle = function(args) assert(args.Id == actorId and args.CompleteAngle and args.Angle == 45); aim = 45 end,
     HasLineOfSight = function() return true end,
     HasWaitUntil = function(event) return event == "ArachneRewardFound" and waiting end,
     WeaponSetLookups = { HeroPrimaryWeaponsLinked = { WeaponStaffSwing = true } },
@@ -54,20 +57,29 @@ local function fixture(biome, withEnemy)
     session = session, hostSeat = 1, ActiveRoom = function() return room end, LoadedRoom = function() return load end,
     NightStatus = function() return { roomId = 4, generation = 9, phase = "active" } end,
     BindHero = function(_, seat) return seat == 1 and 1 end,
-    InputAllowed = function() return true end, PrimaryAlive = function() return true end,
+    InputAllowed = function() return true end, PrimaryAlive = function() return actingSeat == 1 end,
+    CampaignPrimaryDown = function() return actingSeat ~= 1 end,
     ReadActors = function() return { enemies = enemies } end,
     CampaignKillTargets = function()
       return withEnemy and {{ encounter = encounter, unit = enemy, id = 21, mode = "kill" }} or {},
         nil, {}, #enemies
     end,
-    location = function(_, id) return id == 1 and 0 or 250, 0 end,
+    location = function(_, id) return id == actorId and 0 or 250, 0 end,
     SubmitInput = function(_, tick, seat, sample)
-      assert(tick == g.SessionState.MapLoads and seat == 1)
+      assert(tick == g.SessionState.MapLoads and seat == actingSeat)
       if sample.buttons == 1 then assert(aim == 45 and sample.moveX == 0 and sample.moveY == 0); aim = nil end
       samples[#samples + 1] = sample
       return true
     end,
   }
+  if actingSeat ~= 1 then
+    local slot = session.slots[actingSeat]
+    game.primaryDown = { session = session, run = g.CurrentRun, hero = hero,
+      room = room, generation = generation, mapState = sessionMap }
+    game.guestInputs = { [actingSeat] = { session = session, slot = slot, ready = true,
+      connectionGeneration = slot.connectionGeneration } }
+    game.BoundGuestUnit = function(_, seat) return seat == actingSeat and actor or nil end
+  end
 
   local function publish()
     local parts, rows = {}, {}
@@ -102,7 +114,7 @@ local function fixture(biome, withEnemy)
   end
   return { g = g, hero = hero, cocoon = cocoon, decoy = decoy, room = room, map = map, encounter = encounter,
     find = find, publish = publish, submit = submit, start = start, ack = ack, samples = samples,
-    endWait = function() waiting = false end }
+    actor = actor, endWait = function() waiting = false end }
 end
 
 for _, case in ipairs({ { "F", false }, { "G", true } }) do
@@ -159,5 +171,21 @@ local departed = fixture("F", false)
 departed.start()
 departed.g.SessionState.MapLoads = 63
 assert(departed.ack().reason == "stock_cocoon_scope_changed")
+
+local guest = fixture("F", false, 3)
+local guestOffer = assert(guest.find(guest.publish(), "purpose", "arachneCocoon"))
+assert(guestOffer.actorSeat == "3" and guestOffer.actorId == "201")
+assert(guestOffer.survivorSeat == "3" and guestOffer.survivorActor == "201")
+guest.start()
+guest.cocoon.HealthTicks = 0
+guest.g.HealthTickDecrementPresentation(guest.cocoon, { AttackerTable = guest.actor, AttackerId = 201,
+  SourceWeapon = "WeaponStaffSwing" })
+guest.cocoon.IsDead, guest.room.ObjectStates[11], guest.map.ActiveObstacles[11] = true, { Destroyed = true }, nil
+local guestResult = guest.ack()
+assert(guestResult.reason == "stock_cocoon_broken" and guestResult.actorSeat == "3" and guestResult.actorId == "201")
+local samples = #guest.samples
+assert(guest.submit("strike", guestOffer.campaignOffer) == "strike")
+guest.publish()
+assert(#guest.samples == samples)
 
 print("ok native Campaign cocoon tokens, Attack1 aim and exact obstacle receipts")
