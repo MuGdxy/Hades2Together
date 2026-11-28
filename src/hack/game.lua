@@ -761,8 +761,11 @@ local function campaignKillMode(g, world, unit, encounter)
   if type(g.GetLifeDataValue) ~= "function" then return nil, "enemy_native_life_unavailable" end
   -- Retail uses the same truth test for this optional native life property.
   if g.GetLifeDataValue({ Id = unit.ObjectId, Property = "Invulnerable" }) then return nil, "enemy_native_invulnerable" end
+  -- The ordinary Screamer callback only wakes its retaliation movement.
+  local damageCallback = unit.OnDamagedFunctionName and unit.OnDamagedFunctionName ~= "SurroundAIRetaliate"
+    or next(unit.OnDamagedFunctionNames or {}) or next(unit.OnDamagedEvents or {})
   if unit.Phases or unit.AIStages or unit.AIEndHealthThreshold or unit.AIEndGroupHealthThreshold or unit.HealthTicks
-    or unit.OnDamagedFunctionName or unit.OnDamagedFunctionNames or unit.OnDamagedEvents
+    or (unit.HitShields or 0) > 0 or (unit.HealthBuffer or 0) > 0 or damageCallback
     or unit.SkipDeathFunction or encounter.GroupHealth or unit.IsBoss or encounter.EncounterType == "Boss" then
     if not finite(unit.Health) or not finite(unit.MaxHealth) or unit.MaxHealth <= 0 then
       return nil, "enemy_health_unavailable"
