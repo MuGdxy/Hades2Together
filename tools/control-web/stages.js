@@ -400,13 +400,15 @@
     campaignAction.hidden = !campaign || automated;
     campaignAction.querySelector("button").disabled = !writable || !polling || !offers.length;
     options(el("stageCampaignOffer"), offers.map((offer) => [offer.campaignOffer,
-      [offer.kind, offer.key, offer.traitName, offer.purpose === "arachneCocoon" ? "#" + offer.id : null]
+      [offer.kind, offer.key, offer.method === "encounter" ? "持续清场" : null,
+        offer.traitName, offer.purpose === "arachneCocoon" ? "#" + offer.id : null]
         .filter(Boolean).join(" · ")]));
     const campaignReceipts = el("stageCampaignReceipts");
     campaignReceipts.hidden = !campaign;
     const slottedSpell = selected?.campaign?.facts?.find((fact) => fact.kind === "spell" && fact.acquired === "true");
     campaignReceipts.textContent = (selected?.campaign?.acks || []).map((ack) =>
       [ack.campaignAck, ack.state, ack.kind, ack.key, ack.reason, ack.traitName,
+        ack.method === "encounter" ? `批次 ${ack.batches} · 击杀 ${ack.deaths} · 盾甲结算 ${ack.armorSteps}` : null,
         ["stock_cocoon_broken", "stock_cocoon_break_observed"].includes(ack.reason) ? "#" + ack.targetId : null]
         .filter(Boolean).join(" · "))
       .concat(slottedSpell ? ["当前咒语 · " + slottedSpell.key + " · " + slottedSpell.value] : []).join("\n");

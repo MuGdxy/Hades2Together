@@ -17,8 +17,11 @@ local function contains(source, fragment)
 end
 
 local combat = retail("CombatLogic")
+local roomLogic = retail("RoomLogic")
 local bufferStart = assert(combat:find("function ProcessHealthBuffer(", 1, true))
 local bufferEnd = assert(combat:find("function DoEnemyHealthBuffered(", bufferStart, true))
+local encounterStart = assert(roomLogic:find("function StartEncounter(", 1, true))
+local encounterEnd = assert(roomLogic:find("function GiveRandomConsumables(", encounterStart, true))
 contains(combat, "local healthProtected = ProcessHealthBuffer( victim, triggerArgs )")
 contains(combat, "if not healthProtected then")
 contains(combat, "victim.Health = victim.Health - triggerArgs.DamageAmount")
@@ -27,6 +30,10 @@ contains(retail("EnemyData_Guard"), 'InheritFrom = { "Elite", "Guard" }')
 contains(retail("EnemyData_Guard"), "HealthBuffer = 80")
 contains(retail("EnemyData_Radiator"), 'InheritFrom = { "Elite", "Radiator" }')
 contains(retail("EnemyData_Radiator"), "HealthBuffer = 85")
+contains(retail("EnemyData_Mage"), 'InheritFrom = { "Elite", "Mage" }')
+contains(retail("EnemyData_Mage"), "HealthBuffer = 155")
+contains(retail("EnemyData_Brawler"), 'InheritFrom = { "Elite", "Brawler" }')
+contains(retail("EnemyData_SiegeVine"), 'InheritFrom = { "Elite", "SiegeVine" }')
 contains(retail("EnemyData_Screamer"), 'OnDamagedFunctionName = "SurroundAIRetaliate"')
 contains(retail("EnemyData_Screamer"), "HealthBuffer = 190")
 contains(retail("EnemyAILogic"), "enemy.DoSurroundAIRetaliate = true")
@@ -34,9 +41,9 @@ contains(retail("EnemyData"), "OnDamagedFireProjectiles =")
 contains(retail("EncounterData"), "WaveRequiredRemainingCount = 1")
 contains(retail("EncounterLogic"), "encounter.ActiveSpawns[newEnemy.ObjectId] = true")
 contains(retail("EncounterLogic"), "newEnemy.Encounter = encounter")
-contains(retail("RoomLogic"), 'unit.HitShields = GetNumShrineUpgrades( "EnemyShieldShrineUpgrade" )')
+contains(roomLogic, 'unit.HitShields = GetNumShrineUpgrades( "EnemyShieldShrineUpgrade" )')
 
-local function fixture()
+local function fixture(continuous)
   local session = Session.new("serve")
   config = { stageName = "Campaign", stageMap = "F_Opening01", stagePlayerSeats = {} }
   for seat = 1, 4 do
@@ -77,6 +84,16 @@ local function fixture()
     end,
     thread = function(fn) scheduled[#scheduled + 1] = fn end,
   }
+  if continuous then
+    room.ActiveEncounters = { encounter }
+    stock.EncounterData = { GeneratedF = { Generated = true, EncounterType = "Default" } }
+    stock.GetTopScreen = function() return stock.screen end
+    stock.HeroHasTrait = function(name) return name == "BlockDeathKeepsake" and stock.pin end
+    stock._worldTime = 10
+    local exists = stock.IdExists
+    stock.IdExists = function(args) return args.Id >= 101 and args.Id <= 104 or exists(args) end
+    game.BindHero = function(_, seat) return seat == 1 and 1 or 100 + seat end
+  end
   rom = { game = stock }
   local bufferEnvironment = {
     CurrentRun = stock.CurrentRun, WeaponData = {}, ProjectileData = {},
@@ -96,7 +113,9 @@ local function fixture()
     assert(enemies[unit.ObjectId] == unit and args.triggeredById == unit.ObjectId)
     assert(unit.HealthBuffer == nil or unit.HealthBuffer == 0)
     assert(unit.HitShields == nil or unit.HitShields == 0)
+    if continuous then assert(args.AttackerTable == hero and args.AttackerId == hero.ObjectId) end
     calls[#calls + 1] = "Kill:" .. unit.ObjectId
+    if unit.YieldKill then coroutine.yield() end
     unit.IsDead = true
   end
 
@@ -121,8 +140,35 @@ local function fixture()
   local function submit(id, token)
     return Campaign.submit(game, "campaign", { "env", "campaign", id, "42", token })
   end
-  return { game = game, stock = stock, session = session, encounter = encounter, concurrent = concurrent,
-    spawn = spawn, report = report, submit = submit, scheduled = scheduled, calls = calls, armorBreaks = armorBreaks }
+  local function startNativeEncounter()
+    local function noop() end
+    local run = stock.CurrentRun
+    room.ActiveEncounters, encounter.SpawnWaves = {}, {}
+    room.EncountersOccurredCache, run.EncountersCompletedCache = {}, {}
+    hero.MaxHealth = hero.Health
+    local env = {
+      CurrentRun = run, GameState = { EncountersCompletedCache = {} },
+      RoomData = { [room.Name] = {} }, EncounterData = stock.EncounterData,
+      table = table, pairs = pairs, HealthUI = { LowHealthThreshold = 0 },
+      StartEncounterEffects = noop, StartTriggers = noop, RecordEncounterClearStats = noop,
+      EndEncounterEffects = noop, DisableRoomTraps = noop, CheckRoomExitsReady = function() return false end,
+      RemoveValueAndCollapse = function(active, subject) assert(table.remove(active, 1) == subject) end,
+      wait = noop,
+      RunEvents = function(subject)
+        coroutine.yield()
+        subject.InProgress = false
+        stock.MapState.RoomRequiredObjects[99] = { Name = "Boon", OnUsedFunctionName = "UseLoot" }
+        coroutine.yield()
+      end,
+    }
+    assert(load(roomLogic:sub(encounterStart, encounterEnd - 1), "retail StartEncounter", "t", env))()
+    local worker = coroutine.create(env.StartEncounter)
+    assert(coroutine.resume(worker, run, room, encounter))
+    return worker
+  end
+  return { game = game, stock = stock, session = session, encounter = encounter, concurrent = concurrent, hero = hero,
+    spawn = spawn, report = report, submit = submit, scheduled = scheduled, calls = calls, armorBreaks = armorBreaks,
+    startNativeEncounter = startNativeEncounter }
 end
 
 local function find(rows, key, value)
@@ -139,6 +185,133 @@ end
 
 local function clear(f)
   return assert(clearOffer(f.report()))
+end
+
+local function encounterOffer(f)
+  for _, row in ipairs(f.report()) do
+    if row.campaignOffer and row.method == "encounter" then return row end
+  end
+end
+
+local function encounterAck(f, id)
+  local ack = assert(find(f.report(), "campaignAck", id or "sustained"))
+  return ack
+end
+
+do
+  local f = fixture(true)
+  local nativeEncounter = f.startNativeEncounter()
+  local spawn = f.spawn(2, "Guard")
+  spawn.YieldKill = true
+  local armor = f.spawn(3, "Mage_Elite")
+  armor.HealthBuffer, armor.HitShields = 155, 1
+  local later = f.spawn(4, "Screamer")
+  later.ActivationFinished = false
+  local quoted = assert(encounterOffer(f))
+  assert(quoted.kind == "clear" and quoted.wave == "2")
+  assert(f.submit("sustained", quoted.campaignOffer))
+  assert(#f.scheduled == 2)
+  local first = coroutine.create(f.scheduled[1])
+  assert(coroutine.resume(first))
+  f.scheduled[2]()
+  later.ActivationFinished = true
+  local pending = encounterAck(f)
+  assert(pending.state == "accepted" and pending.workerStarted == "2" and pending.workerReturned == "1")
+  assert(pending.resolved == "0" and #f.scheduled == 2 and not later.IsDead)
+  assert(armor.HitShields == 0 and armor.HealthBuffer == 155 and not armor.IsDead)
+  assert(coroutine.resume(first))
+  assert(encounterAck(f).state == "accepted" and #f.scheduled == 4)
+  f.scheduled[3]()
+  f.scheduled[4]()
+  assert(armor.HealthBuffer == 0 and f.armorBreaks[3] and not armor.IsDead)
+  assert(later.IsDead and encounterAck(f).state == "accepted" and #f.scheduled == 5)
+  f.scheduled[5]()
+  assert(armor.IsDead and encounterAck(f).state == "accepted")
+  f.encounter.CurrentWaveNum = 3
+  local nextWave = f.spawn(5, "Guard")
+  assert(encounterAck(f).state == "accepted" and #f.scheduled == 6)
+  f.scheduled[6]()
+  local alive = encounterAck(f)
+  assert(nextWave.IsDead and alive.state == "accepted" and alive.encounterCompleted == "false")
+  assert(coroutine.resume(nativeEncounter))
+  assert(encounterAck(f).state == "accepted")
+  assert(coroutine.resume(nativeEncounter))
+  local ack = encounterAck(f)
+  assert(ack.state == "completed" and ack.reason == "stock_encounter_clear_completed")
+  assert(ack.workerSettled == "true" and ack.workerPending == "0" and ack.workerInFlight == "0")
+  assert(ack.batches == "4" and ack.workerStarted == "6" and ack.workerReturned == "6")
+  assert(ack.targets == "6" and ack.resolved == "6" and ack.deaths == "4" and ack.armorSteps == "2")
+  assert(ack.wave == "2" and ack.lastWave == "3" and ack.encounterCompleted == "true")
+  assert(find(f.report(), "campaignWorld", "1").encounterState == "complete")
+  assert(table.concat(f.calls, ",") == "Kill:2,Damage:3,Damage:3,Kill:4,Kill:3,Kill:5")
+  print("ok sustained stock clear", ack.batches, ack.workerStarted, ack.workerReturned, ack.deaths, ack.armorSteps,
+    ack.wave, ack.lastWave, ack.encounterCompleted)
+end
+
+for _, test in ipairs({
+  { reason = "stock_clear_attacker_changed", change = function(f) f.hero.Health = 0 end },
+  { reason = "stock_encounter_clear_scope_changed", change = function(f) f.stock.SessionState.MapLoads = 43 end },
+  { reason = "stock_encounter_clear_scope_changed", change = function(f)
+    f.stock.CurrentRun.CurrentRoom.Encounter = { Name = f.encounter.Name }
+  end },
+  { reason = "stock_encounter_clear_paused", change = function(f) f.stock.SessionMapState.IsPaused = true end },
+  { reason = "stock_encounter_clear_reloaded", change = function(f)
+    f.game.CampaignEncounterTargets = function(self, ...) return Game.CampaignEncounterTargets(self, ...) end
+  end },
+  { reason = "stock_encounter_clear_protected_room", change = function(f) f.stock.pin = true end },
+  { reason = "stock_encounter_clear_protected_room", change = function(f)
+    f.stock.MapState.RoomRequiredObjects[99] = { Name = "SoulPylon" }
+  end },
+  { reason = "stock_clear_roster_changed", change = function(f)
+    assert(Session.release(f.session, 4) and Session.join(f.session, "Player4", 4))
+  end },
+}) do
+  local f = fixture(true)
+  f.spawn(2, "Guard").YieldKill = true
+  local untouched = f.spawn(3, "Guard")
+  local quote = assert(encounterOffer(f))
+  assert(f.submit("sustained", quote.campaignOffer))
+  local worker = coroutine.create(f.scheduled[1])
+  assert(coroutine.resume(worker))
+  test.change(f)
+  f.scheduled[2]()
+  assert(#f.calls == 1 and not untouched.IsDead)
+  assert(coroutine.resume(worker))
+  local ack = encounterAck(f)
+  assert(ack.state == "failed" and ack.encounterCompleted == "false")
+  if f.stock.SessionState.MapLoads == 43 then
+    assert(ack.reason == "stock_clear_room_departed" and ack.workerSettled == "false" and ack.resolved == "0")
+  else
+    assert(ack.reason == test.reason, tostring(ack.reason))
+    assert(ack.workerStarted == "1" and ack.workerReturned == "1" and ack.workerSettled == "true")
+  end
+  if test.reason == "stock_encounter_clear_paused" then
+    f.stock.SessionMapState.IsPaused = false
+    local fresh = assert(encounterOffer(f))
+    assert(not f.submit("sustained", quote.campaignOffer))
+    assert(fresh.campaignOffer ~= quote.campaignOffer and f.submit("resumed", fresh.campaignOffer))
+    f.scheduled[3]()
+    assert(untouched.IsDead and encounterAck(f, "resumed").state == "accepted")
+  end
+end
+
+do
+  local f = fixture(true)
+  f.spawn(2, "Guard")
+  f.stock.pin = true
+  assert(not encounterOffer(f) and clear(f).method == "kill")
+  f.stock.pin = false
+  local quoted = assert(encounterOffer(f))
+  f.spawn(3, "Guard_Elite").OnDeathFunctionName = "ScriptedDeath"
+  assert(not f.submit("stale-sustained", quoted.campaignOffer))
+  assert(#f.scheduled == 0 and clear(f).method == "kill")
+  f.stock.ActiveEnemies[3].IsDead = true
+  local restored = assert(encounterOffer(f))
+  assert(restored.campaignOffer ~= quoted.campaignOffer and f.submit("restored", restored.campaignOffer))
+  f.scheduled[1]()
+  assert(encounterAck(f, "restored").state == "accepted")
+  f.stock._worldTime = 22.1
+  assert(encounterAck(f, "restored").reason == "stock_encounter_clear_no_progress")
 end
 
 do

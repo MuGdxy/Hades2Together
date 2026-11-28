@@ -107,8 +107,20 @@ def free_stock_use(offer):
             and (zero_costs is None or ZERO_STOCK_COSTS.fullmatch(zero_costs)))
 
 
+def mature_garden_harvest(offer):
+    resource = offer.get("resource", "")
+    return (offer.get("kind") == "interact" and offer.get("mode") == "use"
+            and offer.get("key") == offer.get("object") == "HubGardenPlot"
+            and offer.get("handler") == "UseGardenPlot" and offer.get("purpose") == "harvest"
+            and offer.get("required") == "false" and offer.get("ready") == "true"
+            and bool(number(offer.get("id"))) and resource not in {"none", "unknown"} and bool(TOKEN.fullmatch(resource))
+            and "cost" not in offer and "zeroCosts" not in offer and free_stock_use(offer))
+
+
 def clear_method_supported(offer):
     method = offer.get("method")
+    if method == "encounter":
+        return not any(field in offer for field in ("id", "targetId", "targetName", "damageUnit", "parentRequest"))
     if method != "ordinary":
         return method in {"kill", "damage"}
     return (not any(field in offer for field in ("targetId", "targetName", "damageUnit"))
@@ -267,6 +279,14 @@ class Snapshot:
 
     def clear_offer_ready(self, offer):
         world = self.world
+        if offer.get("method") == "encounter":
+            if (not self.stock_room_ready() or not self.members or not number(world.get("wave"))
+                    or not re.fullmatch(r"[FGINQ]_Combat[0-9]{2}", self.map or "")
+                    or offer.get("key") != "Generated" + self.map[0] or world.get("dream") != "false"
+                    or world.get("usedBlockDeath") != "false"
+                    or self.stock_fact("trait", "BlockDeathKeepsake").get("value") == "true"
+                    or world.get("screen") != "none" or world.get("inputAllowed") != "true"):
+                return False
         return (self.phase == "active" and offer.get("kind") == "clear" and offer.get("mode") == "clear"
                 and world.get("encounterState") == "active" and offer.get("key") == world.get("encounter")
                 and clear_method_supported(offer) and self.clear_wave_matches(offer))
@@ -468,7 +488,9 @@ class Evidence:
         return []
 
     def action_source(self, snapshot, offer):
-        if (offer.get("kind") == "clear" and (offer.get("method") == "ordinary"
+        if mature_garden_harvest(offer) and "gardenNavigationRevision" in offer:
+            return self.garden_harvest_source(snapshot, offer)
+        if (offer.get("kind") == "clear" and (offer.get("method") in {"ordinary", "encounter"}
                 or (offer.get("mode") == "clear" and snapshot.world.get("wave") == "none"))):
             if not snapshot.clear_offer_ready(offer):
                 return False
@@ -500,6 +522,9 @@ class Evidence:
         require(self.valid_clear_restart(before, offer), "Clear requires a fresh survivor offer linked to the settled stock request")
         if offer.get("clearSettled"):
             require(intent.get("clearSettled") == offer["clearSettled"], "Clear intent omitted its settled stock request")
+        if offer.get("method") == "encounter":
+            require(intent.get("method") == "encounter" and intent.get("wave") == offer["wave"],
+                    "Encounter clear intent disagrees with its original stock offer")
         require(not self.already_browsed(before, offer), "This stock menu navigation was already attempted at this position")
         survivor = before.survivor_action(offer)
         require(self.action_source(before, offer), "Action has no four-actor, stock presentation or eligible same-room party readback")
@@ -765,6 +790,15 @@ class Evidence:
                     "Ordinary clear receipt disagrees with its exact stock wave")
         if state != "completed":
             return
+        if ack.get("reason") == "stock_garden_harvest_observed" or (mature_garden_harvest(offer)
+                and "gardenNavigationRevision" in offer):
+            if self.check_garden_harvest(before, current, offer, ack):
+                self.confirm_action(intent, before, current, ack)
+            return
+        if offer.get("method") == "encounter":
+            self.check_encounter_clear(before, current, offer, ack)
+            self.confirm_action(intent, before, current, ack)
+            return
         if offer.get("purpose") == "arachneCocoon" or ack.get("reason") in {"stock_cocoon_broken", "stock_cocoon_break_observed"}:
             if self.check_cocoon_break(before, current, offer, ack):
                 if ack["reason"] == "stock_cocoon_broken":
@@ -896,7 +930,7 @@ class Evidence:
                                            "request": intent["request"]}
         self.history.append({**intent, "before": before.world, "after": current.world, "ack": ack})
         self.pending = None
-        if intent["kind"] == "clear" and before.offered[intent["token"]].get("method") != "ordinary":
+        if intent["kind"] == "clear" and before.offered[intent["token"]].get("method") not in {"ordinary", "encounter"}:
             self.clears.add((before.generation, intent["key"]))
 
     def cocoon_roster(self, snapshot, offer):
@@ -993,6 +1027,30 @@ class Evidence:
                 and targets == kill + damage and resolved == killed + damaged
                 and killed <= kill and damaged <= damage and 0 < resolved <= returned == started <= targets,
                 "Ordinary clear receipt does not prove a settled native result")
+
+    @staticmethod
+    def check_encounter_clear(before, current, offer, ack):
+        keys = ("batches", "targets", "resolved", "deaths", "armorSteps", "workerStarted", "workerReturned", "lastWave")
+        counts = [number(ack.get(key)) for key in keys]
+        require(None not in counts, "Encounter clear receipt lacks native batch counts")
+        batches, targets, resolved, deaths, armor, started, returned, wave = counts
+        require(ack.get("method") == "encounter" and ack.get("wave") == offer.get("wave")
+                and ack.get("reason") == "stock_encounter_clear_completed" and ack.get("encounterCompleted") == "true"
+                and ack.get("workerSettled") == "true" and ack.get("workerPending") == ack.get("workerInFlight") == "0"
+                and 0 < batches and 0 < deaths and resolved == deaths + armor
+                and 0 < resolved <= returned == started == targets and number(offer["wave"]) <= wave,
+                "Encounter clear receipt does not prove settled native kills and armor steps")
+        scope = Evidence.stock_room_scope(before.world)
+        require(current.identity == before.identity and current.members == before.members
+                and current.stock_room_ready() and Evidence.stock_room_scope(current.world) == scope
+                and current.world.get("encounter") == offer["key"] and current.world.get("encounterState") == "complete"
+                and current.world.get("wave") == ack["lastWave"],
+                "Encounter clear lacks the same stock room completion")
+        prior = max((number(row.get("campaignEvent")) or 0 for row in before.events), default=0)
+        require(any(row.get("kind") == "encounter" and row.get("key") == offer["key"]
+                    and row.get("value") == "complete" and row.get("detail") == ack["lastWave"]
+                    and Evidence.stock_room_scope(row) == scope and (number(row.get("campaignEvent")) or 0) > prior
+                    for row in current.events), "Encounter clear lacks an independent stock completion event")
 
     @staticmethod
     def palace_source(snapshot, offer):
@@ -1802,7 +1860,15 @@ class Evidence:
                   and offer.get("object") == offer.get("key"))
         dialogue = (offer.get("kind") == "dialogue" and offer.get("handler") == "UseNPC"
                     and offer.get("object") == offer.get("npc"))
-        if (not (gathering or dialogue or opener) or offer.get("mode") != "use" or offer.get("required") != "false"
+        garden = mature_garden_harvest(offer)
+        if garden and (not self.garden_visit_ready(source) or self.pending_use_observed):
+            return None
+        if garden and ("gardenNavigationRevision" in offer or "gardenNavigationRevision" in ack):
+            if (not self.garden_harvest_source(source, offer) or ack.get("quotedId") != offer["id"]
+                    or any(ack.get(field) != offer[field] for field in ("resource", "seed", "plotSerial", "gardenNavigationRevision"))
+                    or (ack.get("dispatched"), ack.get("neutralized"), ack.get("optional")) != ("false", "true", "true")):
+                return None
+        if (not (gathering or dialogue or opener or garden) or offer.get("mode") != "use" or offer.get("required") != "false"
                 or not number(offer.get("id")) or not offer.get("object")
                 or not source.actors or not number(source.world.get("instance"))
                 or offer.get("autoActivate") not in {None, "false"} or "cost" in offer
@@ -1821,6 +1887,40 @@ class Evidence:
                 return None
         return offer
 
+    @staticmethod
+    def garden_visit_ready(snapshot):
+        world = snapshot.world
+        return (snapshot.map == "Hub_Main" and snapshot.phase in {"hub", "retired"} and snapshot.stock_room_ready()
+                and snapshot.actors and world.get("hub") == "true" and world.get("dream") == "false"
+                and world.get("screen") == "none" and world.get("inputAllowed") == "true")
+
+    def garden_harvest_source(self, snapshot, offer):
+        return (self.garden_visit_ready(snapshot) and mature_garden_harvest(offer) and offer.get("optional") == "true"
+                and bool(number(offer.get("gardenNavigationRevision")))
+                and offer["gardenNavigationRevision"] == snapshot.world.get("gardenNavigationRevision")
+                and bool(number(offer.get("grantAmount"))) and bool(TOKEN.fullmatch(offer.get("seed", "")))
+                and bool(number(offer.get("plotSerial")))
+                and not any(action["ack"].get("reason") == "stock_garden_harvest_observed"
+                            and self.stock_room_scope(action["before"]) == self.stock_room_scope(snapshot.world)
+                            and action["ack"].get("sourceId") == offer["id"]
+                            and action["ack"].get("plotSerial") == offer["plotSerial"] for action in self.history))
+
+    def check_garden_harvest(self, before, current, offer, ack):
+        require(self.garden_harvest_source(before, offer), "Garden harvest has no exact mature stock plot offer")
+        resource = offer["resource"]
+        wallet = before.stock_fact("resource", resource).get("value")
+        start, end = number(wallet), number(ack.get("resourceAfter"))
+        require(ack.get("reason") == "stock_garden_harvest_observed" and ack.get("pressed") == "true"
+                and ack.get("sourceId") == offer["id"] and ack.get("sourceName") == offer["object"]
+                and ack.get("handlerObserved") == "UseGardenPlot" and ack.get("plotCleared") == "true"
+                and all(ack.get(field) == offer[field] for field in ("resource", "seed", "plotSerial", "grantAmount"))
+                and ack.get("resourceBefore") == wallet and start is not None and end == start + int(offer["grantAmount"]),
+                "Garden harvest receipt lacks the exact stock plot, crop clearing or resource increase")
+        return (self.stock_room_scope(current.world) == self.stock_room_scope(before.world)
+                and self.garden_visit_ready(current) and current.actors == before.actors and current.members == before.members
+                and not any(row.get("id") == offer["id"] and mature_garden_harvest(row) for row in current.offers)
+                and current.stock_fact("resource", resource).get("value") == ack["resourceAfter"])
+
     def reconcile_optional_use(self, intent, before, current, ack, offer):
         if self.is_unconfirmed(current):
             return
@@ -1835,6 +1935,17 @@ class Evidence:
                               and not before.has_recorded_text(key))
             require(current.actors == before.actors and not wrote_dialogue,
                     "Deferred stock approach conflicts with actor or dialogue evidence")
+            if mature_garden_harvest(offer):
+                terminal = self.blocked_snapshot
+                require(self.stock_room_scope(terminal.world) == self.stock_room_scope(before.world)
+                        and self.garden_visit_ready(terminal) and terminal.actors == before.actors
+                        and terminal.members == before.members and current.members == before.members,
+                        "Deferred garden harvest lost its original stock plot visit or roster")
+                if not self.garden_visit_ready(current):
+                    return
+                wallet = [s.stock_fact("resource", offer["resource"]).get("value") for s in (before, terminal, current)]
+                require(number(wallet[0]) is not None and wallet[0] == wallet[1] == wallet[2],
+                        "Unpressed garden harvest conflicts with the stock resource readback")
         elif current.generation == before.generation:
             require(all(current.world.get(field) == before.world.get(field) for field in ("map", "night", "instance"))
                     and (not current.actors or current.actors == before.actors),
@@ -1843,8 +1954,11 @@ class Evidence:
             require(current.world.get("hub") == "true" and current.world.get("heroDead") == "true",
                     "Cancelled stock gathering did not remain in its room or return naturally to the hub")
             self.scoped_arrival(before, current, current.map)
-        self.cancellations.append({"request": intent["request"], "token": intent["token"], "offer": offer,
-                                   "before": before.world, "after": current.world, "ack": ack})
+        cancellation = {"request": intent["request"], "token": intent["token"], "offer": offer,
+                        "before": before.world, "after": current.world, "ack": ack}
+        if mature_garden_harvest(offer):
+            cancellation["actors"] = before.actors
+        self.cancellations.append(cancellation)
         self.cancelled_tokens.add(intent["token"])
         self.pending = None
         self.blocked_action = None
@@ -1854,11 +1968,20 @@ class Evidence:
             return False
         matches = [row for row in self.deferred_approaches(snapshot)
                    if all(offer.get(field) == row["offer"].get(field)
-                          for field in ("kind", "handler", "id", "object", "key"))]
+                          for field in ("kind", "handler", "id", "object", "key"))
+                   and (not mature_garden_harvest(row["offer"])
+                        or (mature_garden_harvest(offer) and all(
+                            row["offer"].get(field) is None or offer.get(field) == row["offer"][field]
+                            for field in ("resource", "seed", "plotSerial"))))]
         if not matches:
             return False
         if len(matches) != 1:
             return True
+        if mature_garden_harvest(matches[0]["offer"]):
+            revision = number(snapshot.world.get("gardenNavigationRevision"))
+            previous = number(matches[0]["before"].get("gardenNavigationRevision")) or 0
+            return (not self.garden_harvest_source(snapshot, offer) or snapshot.actors != matches[0]["actors"]
+                    or revision <= previous)
         revision = number(snapshot.world.get("navigationRevision"))
         previous = number(matches[0]["before"].get("navigationRevision")) or 0
         return not revision or revision <= previous or number(offer.get("navigationRevision")) != revision
@@ -2764,6 +2887,8 @@ def dispatch(stage, journal, version, current, token):
                                                "survivorSeat", "survivorActor", "clearSettled", "spellName", "traitName", "sourceId",
                                                "grantAmount", "actorSeat", "actorId")
                    if key in offer})
+    if offer.get("method") == "encounter":
+        intent.update(method=offer["method"], wave=offer["wave"])
     if journal.evidence.purchase_ready:
         intent["purchaseRetryFor"] = journal.evidence.purchase_ready["request"]
     if journal.evidence.required_use_ready:
@@ -2817,6 +2942,12 @@ def recover_pending(stage, journal, payload, current, intent):
         return
     if intent.get("actorSeat") and any(exact_offer.get(key) != intent.get(key) for key in ("actorSeat", "actorId", "id")):
         return
+    if intent.get("method") == "encounter":
+        _, before = journal.evidence.pending
+        if (any(exact_offer.get(key) != intent.get(key) for key in ("method", "wave"))
+                or current.members != before.members
+                or Evidence.stock_room_scope(current.world) != Evidence.stock_room_scope(before.world)):
+            return
     if intent.get("clearSettled") and exact_offer.get("clearSettled") != intent["clearSettled"]:
         return
     if intent.get("requiredUseRetryFor"):

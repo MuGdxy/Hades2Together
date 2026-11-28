@@ -5,6 +5,7 @@ local Guardian = import("hack/guardian_scope.lua")
 local PrimaryDown = import("hack/primary_down.lua")
 local Campaign = {}
 local navigationRevision = 1
+local gardenNavigationRevision = 2
 
 local function safe(value)
   return (tostring(value == nil and "unknown" or value):gsub("[^%w_.+/-]", "_"))
@@ -122,7 +123,7 @@ local function worldFor(game, g)
     heroDead = hero and hero.IsDead == true or false, screen = screen and screen.Name or "none",
     roomDepth = run and run.RunDepthCache or "unknown",
     usedBlockDeath = load ~= nil and room.UsedBlockDeath == true,
-    navigationRevision = navigationRevision, arachneRevision = 4,
+    navigationRevision = navigationRevision, gardenNavigationRevision = gardenNavigationRevision, arachneRevision = 4,
     primarySeat = game.hostSeat, primaryActor = primaryActor or "none",
     primaryDown = load ~= nil and game.CampaignPrimaryDown and game:CampaignPrimaryDown(room) == true or false }
   local focus = load and load.mapState.ActiveUseTarget
@@ -155,6 +156,7 @@ end
 local function offer(out, kind, key, subject, id, details)
   if type(key) ~= "string" or safe(key) ~= key then return end
   local offerKey = table.concat({ kind, key, id or 0, details and details.seat or 0 }, "/")
+  if details and details.method == "encounter" then offerKey = offerKey .. "/encounter" end
   out[offerKey] = { kind = kind, key = key, subject = subject, id = id, fields = details or {} }
 end
 
@@ -235,6 +237,30 @@ local function firstResource(object)
     resource = name
   end
   return resource
+end
+
+local function gardenCrop(g, plot, id)
+  local state, map = g.GameState, g.MapState
+  if not state or not state.GardenPlots or state.GardenPlots[id] ~= plot
+    or not map or not map.ActiveObstacles or map.ActiveObstacles[id] ~= plot
+    or plot.ObjectId ~= id or plot.OnUsedFunctionName ~= "UseGardenPlot" or plot.ReadyForHarvest ~= true
+    or type(plot.SeedName) ~= "string" or type(plot.TimesUsed) ~= "number" or plot.TimesUsed < 1
+    or plot.TimesUsed >= math.huge or plot.TimesUsed ~= math.floor(plot.TimesUsed)
+    or plot.ResourceCosts or plot.HealthCost or plot.EncounterCost or plot.AutoActivate
+    or state.WorldUpgrades and state.WorldUpgrades.WorldUpgradeGardenHarvestAll then return end
+  local seed = g.GardenData and g.GardenData.Seeds and g.GardenData.Seeds[plot.SeedName]
+  local outcomes = seed and seed.RandomOutcomes
+  local outcome = outcomes and #outcomes == 1 and outcomes[plot.OutcomeKey]
+  local resource = outcome and firstResource(outcome)
+  local count = resource and outcome.AddResources[resource]
+  if type(count) == "number" and count > 0 and count < math.huge and count == math.floor(count) then
+    return resource, count
+  end
+end
+
+local function gardenApproachKey(action)
+  local fields = action.fields
+  return table.concat({action.id, fields.seed, fields.plotSerial, fields.resource}, "/")
 end
 
 local requiredTool = { UseShovelPoint = "ToolShovel", UsePickaxePoint = "ToolPickaxe",
@@ -517,11 +543,18 @@ local function objectOffer(out, facts, ctx, object, id)
     fields.resource, fields.nodeHealth = object.ResourceName, object.Health
   elseif handler == "UseGardenPlot" then
     if object.SeedName then
-      if (object.GrowTimeRemaining or 0) > 0 then return end
+      if object.ReadyForHarvest ~= true then return end
       local seed = g.GardenData and g.GardenData.Seeds[object.SeedName]
       local outcome = seed and #seed.RandomOutcomes == 1 and seed.RandomOutcomes[1]
       fields.resource = outcome and firstResource(outcome)
       fields.ready, fields.purpose = true, "harvest"
+      local resource, count = gardenCrop(g, object, id)
+      if ctx.load.name == "Hub_Main" and not required and resource then
+        if g.CheckCooldownNoTrigger and not g.CheckCooldownNoTrigger("UsedGardenPlot", 0.75) then return end
+        fields.resource, fields.grantAmount = resource, count
+        fields.seed, fields.plotSerial = object.SeedName, object.TimesUsed
+        fields.optional, fields.gardenNavigationRevision = true, gardenNavigationRevision
+      end
     end
   end
   if (handler == "UseLoot" or object.BlockedLootInteractionText) and not ctx.room.AlwaysAllowLootInteraction then
@@ -666,6 +699,12 @@ local function observeNativeUse(state, g, name, source, args, current)
       move.mining = { health = source.Health, amount = g.GetResourceAmount(source.ResourceName) }
     elseif name == "UseScyllaPearl" and move.pearlBefore == nil then
       move.pearlBefore = g.GetResourceAmount("MixerGBoss")
+    elseif name == "UseGardenPlot" and fields.gardenNavigationRevision and move.harvestBefore == nil then
+      local resource, count = gardenCrop(g, source, source.ObjectId)
+      if resource == fields.resource and count == fields.grantAmount and source.SeedName == fields.seed
+        and source.TimesUsed == fields.plotSerial then
+        move.harvestBefore = g.GetResourceAmount(resource)
+      end
     end
   end
 end
@@ -844,7 +883,7 @@ local function screenOffer(out, facts, ctx)
   end
 end
 
-local function collect(ctx)
+local function collect(ctx, pendingClear)
   local g, game, world = ctx.g, ctx.game, ctx.world
   local offers, facts = {}, {}
   local encounter, room = ctx.encounter, ctx.room
@@ -918,6 +957,16 @@ local function collect(ctx)
       ctx.clearTargets = targets
     elseif reason then
       fact(facts, "blocked", "clear", reason)
+    end
+    if not pendingClear and not guardian and game.CampaignEncounterTargets then
+      local batch, _, lease = game:CampaignEncounterTargets(world.generation)
+      if batch and batch[1] then
+        local first = batch[1]
+        offer(offers, "clear", first.encounter.Name, first.encounter, nil,
+          { mode = "clear", wave = first.wave, method = "encounter",
+            survivorSeat = first.survivorSeat, survivorActor = first.survivorActor })
+        ctx.encounterClearTargets, ctx.encounterClearLease = batch, lease
+      end
     end
   end
   if guardian then
@@ -1153,7 +1202,7 @@ local function miningReadback(state, ctx, facts)
 end
 
 local function refresh(state, ctx)
-  local offers, facts = collect(ctx)
+  local offers, facts = collect(ctx, state.pending and state.pending.kill)
   if state.pending and state.pending.kill then
     offers = {}
     if config.stageName ~= "Guardian" or ctx.world.scoped then guardianPresentation(state, ctx, offers) end
@@ -1161,13 +1210,19 @@ local function refresh(state, ctx)
   local upgraded = state.navigationRevision ~= navigationRevision
   state.navigationRevision = navigationRevision
   if upgraded then state.approachExhausted = {} end
+  local gardenUpgraded = state.gardenNavigationRevision ~= gardenNavigationRevision
+  state.gardenNavigationRevision = gardenNavigationRevision
+  if gardenUpgraded then state.gardenApproachExhausted = {} end
   if ctx.load and state.approachLoad ~= ctx.load then
     state.approachLoad, state.approachExhausted, state.miningFenced = ctx.load, {}, {}
+    state.gardenApproachExhausted = {}
   end
   miningReadback(state, ctx, facts)
   for key in pairs(state.approachExhausted or {}) do offers[key] = nil end
   for key, action in pairs(offers) do
     if action.fields.handler == "UsePickaxePoint" and state.miningFenced and state.miningFenced[action.subject] then
+      offers[key] = nil
+    elseif action.fields.gardenNavigationRevision and state.gardenApproachExhausted[gardenApproachKey(action)] then
       offers[key] = nil
     end
   end
@@ -1181,11 +1236,19 @@ local function refresh(state, ctx)
     local old = same and state.offers[key]
     local previous = old and old.spentRequest and state.requests[old.spentRequest]
     local rearmExit = old and old.spent and new.kind == "exit" and state.retryToken == old.token
-    local rearmClear = previous and new.kind == "clear" and previous.state == "completed"
+    local rearmClear = previous and new.kind == "clear" and (previous.state == "completed"
+      or new.fields.method == "encounter" and previous.state == "failed" and previous.workerSettled == true)
     local rearmApproach = upgraded and previous and new.fields.optional and previous.state == "failed"
       and previous.reason == "stock_target_unreachable" and previous.pressed == false
-    local clearTarget = new.kind == "clear" and ctx.clearTargets[1]
-    if settled and clearTarget and new.fields.survivorSeat and ctx.load == settled.scope.load
+    local legacyGarden = old and new.fields.gardenNavigationRevision and not old.fields.gardenNavigationRevision
+      and old.subject == new.subject and old.fields.handler == "UseGardenPlot" and old.fields.purpose == "harvest"
+      and old.fields.ready == true and not old.fields.cost and old.fields.resource == new.fields.resource
+    local rearmGarden = gardenUpgraded and legacyGarden and previous and previous.state == "failed"
+      and previous.reason == "stock_target_unreachable" and previous.pressed == false and previous.retryable == false
+      and not previous.handlerObserved and not previous.sourceId and previous.dispatched ~= true
+    local clearGroup = new.fields.method == "encounter" and ctx.encounterClearTargets or ctx.clearTargets
+    local clearTarget = new.kind == "clear" and clearGroup[1]
+    if settled and clearTarget and new.fields.method ~= "encounter" and new.fields.survivorSeat and ctx.load == settled.scope.load
       and ctx.run == settled.scope.run and sameMembers(settled.scope, ctx)
       and new.fields.survivorActor ~= settled.action.fields.survivorActor
       and clearTarget.encounter == settled.action.subject then
@@ -1215,7 +1278,7 @@ local function refresh(state, ctx)
       and old.fields.method == new.fields.method and old.fields.survivorSeat == new.fields.survivorSeat
       and old.fields.survivorActor == new.fields.survivorActor
       and (not damageUnit or old.damageUnit == damageUnit and old.stamp == stamp)
-    if old and not rearmExit and not rearmClear and not rearmApproach
+    if old and not rearmExit and not rearmClear and not rearmApproach and not rearmGarden
       and old.subject == new.subject and old.fields.round == new.fields.round
       and old.fields.offset == new.fields.offset and old.fields.category == new.fields.category
       and old.fields.actorId == new.fields.actorId and old.fields.actorSeat == new.fields.actorSeat
@@ -1225,7 +1288,9 @@ local function refresh(state, ctx)
       and old.fields.destination == new.fields.destination
       and old.fields.resource == new.fields.resource and old.fields.nodeHealth == new.fields.nodeHealth
       and old.fields.palaceTexts == new.fields.palaceTexts
-      and old.fields.grantAmount == new.fields.grantAmount
+      and (legacyGarden or old.fields.grantAmount == new.fields.grantAmount
+        and old.fields.seed == new.fields.seed and old.fields.plotSerial == new.fields.plotSerial)
+      and (new.fields.handler ~= "UseGardenPlot" or old.fields.purpose == new.fields.purpose)
       and old.fields.cost == new.fields.cost and old.fields.rarity == new.fields.rarity
       and old.fields.zeroCosts == new.fields.zeroCosts
       and old.fields.parentRequest == new.fields.parentRequest and old.fields.screenInstance == new.fields.screenInstance
@@ -1298,10 +1363,21 @@ local function execute(state, ctx, action, request)
     end
     return
   elseif fields.mode == "clear" then
-    local id, reason = game:KillAll(ctx.world.generation, ctx.clearTargets)
+    local sustained = fields.method == "encounter"
+    local targets = sustained and ctx.encounterClearTargets or ctx.clearTargets
+    local lease = sustained and ctx.encounterClearLease or nil
+    if sustained and not lease then return false, "stock_encounter_clear_scope_changed" end
+    local id, reason = game:KillAll(ctx.world.generation, targets, lease)
     if not id then return false, reason end
     request.kill, request.clearAction, request.clearScope = id, action, ctx
     if fields.method == "ordinary" then request.row.method, request.row.wave = fields.method, fields.wave end
+    if sustained then
+      local row = request.row
+      row.method, row.wave, row.lastWave, row.batches = fields.method, fields.wave, fields.wave, 1
+      row.targets, row.resolved, row.deaths, row.armorSteps = 0, 0, 0, 0
+      row.encounterCompleted = false
+      request.encounterClear = { lease = lease, lastProgress = g._worldTime, started = 0, returned = 0 }
+    end
     if fields.clearSettled or fields.clearPriorWave then state.clearSettled = nil end
     return
   elseif fields.mode == "claim" then
@@ -1359,8 +1435,21 @@ local function cancelOptionalMove(state, request, ctx, reason)
   request.row.optional, request.row.dispatched, request.row.neutralized = true, false, true
   if reason == "stock_target_unreachable" then
     local action = request.move.action
-    local key = table.concat({ action.kind, action.key, action.id, action.fields.seat or 0 }, "/")
-    if state.approachExhausted then state.approachExhausted[key] = true end
+    local fields = action.fields
+    if fields.gardenNavigationRevision then
+      local resource, count = gardenCrop(ctx.g, action.subject, action.id)
+      if resource == fields.resource and count == fields.grantAmount and action.subject.TimesUsed == fields.plotSerial
+        and action.subject.SeedName == fields.seed and not request.move.interactionObserved then
+        local row = request.row
+        row.quotedId, row.quotedGeneration, row.quotedHandler = action.id, row.generation, fields.handler
+        row.resource, row.seed, row.plotSerial = resource, fields.seed, fields.plotSerial
+        row.gardenNavigationRevision = fields.gardenNavigationRevision
+        state.gardenApproachExhausted[gardenApproachKey(action)] = true
+      end
+    else
+      local key = table.concat({ action.kind, action.key, action.id, fields.seat or 0 }, "/")
+      if state.approachExhausted then state.approachExhausted[key] = true end
+    end
     return finish(state, request, "failed", reason)
   end
   return finish(state, request, "rejected", reason)
@@ -1504,11 +1593,13 @@ end
 local function steerToUse(ctx, move, request, x, y, tx, ty, range)
   local actor = move.lease and move.lease.actor or ctx.hero
   local seat = move.lease and move.lease.seat or ctx.game.hostSeat
+  local goal = move.gardenGoal
   if move.walkPrepared then
     move.walkPrepared, move.stockWalkRunning = nil, move.step
     local action = move.action
-    ctx.g.Move({ Id = ctx.hero.ObjectId, DestinationId = action.id, OffsetX = action.fields.offsetX or 0,
-      OffsetY = action.fields.offsetY or 0, SuccessDistance = math.max(24, math.min(110, (tonumber(range) or 160) * 0.5)),
+    ctx.g.Move({ Id = ctx.hero.ObjectId, DestinationId = action.id, OffsetX = (action.fields.offsetX or 0) + (goal and goal.dx or 0),
+      OffsetY = (action.fields.offsetY or 0) + (goal and goal.dy or 0),
+      SuccessDistance = goal and 30 or math.max(24, math.min(110, (tonumber(range) or 160) * 0.5)),
       AvoidUnits = true, OnFailGoToNearestToGoal = true })
     request.row.navigation = "stock_walk"
     return true
@@ -1546,7 +1637,7 @@ local function steerToUse(ctx, move, request, x, y, tx, ty, range)
       request.row.requestedAxisX, request.row.requestedAxisY = 0, 0
       return submitSample(ctx, 0, 0)
     end
-    local radius = math.min(210, math.max(120, (tonumber(range) or 160) * 0.75))
+    local radius = goal and 36 or math.min(210, math.max(120, (tonumber(range) or 160) * 0.75))
     if stuck and waypoint or near then
       move.avoided = move.avoided or {}
       move.avoided[#move.avoided + 1] = waypoint or { x = x, y = y }
@@ -1567,6 +1658,47 @@ local function steerToUse(ctx, move, request, x, y, tx, ty, range)
   if length < 1 then return false, "stock_target_unreachable" end
   request.row.requestedAxisX, request.row.requestedAxisY = (tx - x) / length, (ty - y) / length
   return submitSample(ctx, request.row.requestedAxisX, request.row.requestedAxisY, nil, seat)
+end
+
+local gardenDirections = {{1, 0}, {0.72, 0.72}, {0.72, -0.72}, {0.55, 0}}
+
+local function gardenApproachPoint(ctx, move, request, x, y, tx, ty)
+  local g, game = ctx.g, ctx.game
+  local focused = ctx.load.mapState.ActiveUseTarget
+  local id = focused and focused.ObjectId
+  local plots = g.GameState.GardenPlots
+  if id and focused ~= move.action.subject and plots and plots[id] == focused
+    and pointDistance(x, y, tx, ty) <= 260 then
+    local nx, ny = game:location(id)
+    local distance = nx and ny and pointDistance(nx, ny, tx, ty)
+    if distance and distance > 1 then
+      local goal = move.gardenGoal
+      if not goal or goal.other ~= id or pointDistance(x, y, tx + goal.dx, ty + goal.dy) <= 18 then
+        stopStockWalk(move)
+        move.path, move.replanAt, move.walkPrepared, move.stockWalkAttempted = nil, nil, nil, nil
+        local start = goal and goal.other == id and goal.index or 0
+        move.gardenGoal = nil
+        local ux, uy = (tx - nx) / distance, (ty - ny) / distance
+        for offset = 0, #gardenDirections - 1 do
+          local index = (start + offset) % #gardenDirections + 1
+          local direction = gardenDirections[index]
+          local dx, dy = (ux * direction[1] - uy * direction[2]) * 82, (uy * direction[1] + ux * direction[2]) * 82
+          if not g.IsLocationBlocked or g.IsLocationBlocked({ Id = ctx.hero.ObjectId,
+              OffsetX = tx + dx - x, OffsetY = ty + dy - y, CheckUnits = false }) == false then
+            move.gardenGoal = { other = id, index = index, dx = dx, dy = dy }
+            break
+          end
+        end
+      end
+    end
+  end
+  local goal = move.gardenGoal
+  if goal then
+    request.row.competingPlot, request.row.gardenGoalX, request.row.gardenGoalY =
+      goal.other, math.floor(tx + goal.dx), math.floor(ty + goal.dy)
+    return tx + goal.dx, ty + goal.dy
+  end
+  return tx, ty
 end
 
 local function movement(ctx, move, x, y, tx, ty, buttons, seat)
@@ -1852,6 +1984,36 @@ local function pumpMining(state, request, ctx)
   end
 end
 
+local function pumpGardenHarvest(state, request, ctx)
+  local move, g = request.move, ctx.g
+  local action, start = move.action, move.scope
+  local fields, plot = action.fields, action.subject
+  if not sameActionWorld(start, ctx) or start.hero ~= ctx.hero or ctx.world.handlingDeath or ctx.room.Leaving then
+    return finish(state, request, "rejected", "action_scope_changed")
+  end
+  if not move.released then
+    local neutral, reason = submitSample(ctx, 0, 0)
+    if not neutral then return finish(state, request, "failed", reason or "stock_neutral_unconfirmed") end
+    move.released = true
+  end
+  local id, obstacles = action.id, g.MapState and g.MapState.ActiveObstacles
+  if move.interactionObserved == "UseGardenPlot" and type(move.harvestBefore) == "number" and ctx.world.inputAllowed
+    and g.GameState.GardenPlots and g.GameState.GardenPlots[id] == plot and obstacles and obstacles[id] == plot
+    and plot.TimesUsed == fields.plotSerial and plot.SeedName == nil and plot.ReadyForHarvest == false then
+    local amount = g.GetResourceAmount(fields.resource)
+    if type(amount) == "number" and amount - move.harvestBefore == fields.grantAmount then
+      local row = request.row
+      row.sourceId, row.sourceName, row.handlerObserved = id, fields.object, fields.handler
+      row.resource, row.resourceBefore, row.resourceAfter = fields.resource, move.harvestBefore, amount
+      row.grantAmount, row.plotSerial, row.seed = fields.grantAmount, fields.plotSerial, fields.seed
+      row.plotCleared = true
+      return finish(state, request, "completed", "stock_garden_harvest_observed")
+    end
+  end
+  move.presentationWaits = (move.presentationWaits or 0) + 1
+  if move.presentationWaits > 600 then return finish(state, request, "failed", "stock_garden_harvest_unconfirmed") end
+end
+
 local function pumpSurvivorUse(state, request, ctx)
   local move, g = request.move, ctx.g
   local action, start, lease = move.action, move.scope, move.lease
@@ -2024,6 +2186,9 @@ local function pumpMove(state, request, ctx)
   if move.pressed and action.fields.handler == "UsePickaxePoint" then
     return pumpMining(state, request, ctx)
   end
+  if move.pressed and action.fields.gardenNavigationRevision then
+    return pumpGardenHarvest(state, request, ctx)
+  end
   local live = state.byToken[move.liveToken or action.token]
   if sameRoom and not move.pressed and not move.interactionObserved and action.fields.optional then
     if action.fields.gathering and combatStarted(ctx.world) then
@@ -2075,7 +2240,9 @@ local function pumpMove(state, request, ctx)
     return finish(state, request, "rejected", "action_scope_changed")
   end
   move.step = move.step + 1
-  if move.step > 780 or move.start and g._worldTime and g._worldTime - move.start > 19 then
+  local garden = action.fields.gardenNavigationRevision
+  local maxSteps, maxTime = garden and 1300 or 780, garden and 30 or 19
+  if move.step > maxSteps or move.start and g._worldTime and g._worldTime - move.start > maxTime then
     if action.fields.optional and not move.pressed and not move.interactionObserved then
       return cancelOptionalMove(state, request, ctx, "stock_target_unreachable")
     end
@@ -2134,8 +2301,9 @@ local function pumpMove(state, request, ctx)
     local x, y = game:location(ctx.hero.ObjectId)
     local tx, ty = game:location(action.id)
     if not x or not tx then return finish(state, request, "failed", "stock_location_unavailable") end
-    accepted, reason = steerToUse(ctx, move, request, x, y, tx + (object.InteractOffsetX or 0),
-      ty + (object.InteractOffsetY or 0), action.fields.range or object.InteractDistance)
+    tx, ty = tx + (object.InteractOffsetX or 0), ty + (object.InteractOffsetY or 0)
+    if garden then tx, ty = gardenApproachPoint(ctx, move, request, x, y, tx, ty) end
+    accepted, reason = steerToUse(ctx, move, request, x, y, tx, ty, action.fields.range or object.InteractDistance)
   end
   if not accepted then
     if (reason == "stock input blocked" or reason == "unsupported stock input blocked")
@@ -2147,11 +2315,71 @@ local function pumpMove(state, request, ctx)
   end
 end
 
+local function pumpEncounterClear(state, request, ctx)
+  local clear, row = request.encounterClear, request.row
+  local lease = clear.lease
+  local generation = request.clearScope.world.generation
+  local function scopeChanged()
+    if not ctx.game.CampaignEncounterTargets then return "stock_encounter_clear_reloaded" end
+    if not samePresentationRoom(request.clearScope, ctx) or ctx.encounter ~= lease.encounter then
+      return "stock_encounter_clear_scope_changed"
+    end
+    local _, reason = ctx.game:CampaignEncounterTargets(generation, lease, true)
+    if reason ~= "stock_encounter_clear_completed" then return reason end
+  end
+  clear.stop = clear.stop or scopeChanged()
+  if not clear.stop then row.lastWave = lease.encounter.CurrentWaveNum end
+  if not clear.stop and row.lastWave > lease.wave then
+    lease.wave, clear.lastProgress = row.lastWave, ctx.g._worldTime
+  end
+  if clear.batchReturned ~= request.kill then
+    local receipt = ctx.game:KillAllReceipt()
+    if not receipt or receipt.id ~= request.kill then
+      return finish(state, request, "failed", "stock_clear_receipt_lost")
+    end
+    row.workerStarted, row.workerReturned = clear.started + receipt.workerStarted, clear.returned + receipt.workerReturned
+    row.workerSettled, row.workerPending, row.workerInFlight = receipt.workerSettled, receipt.workerPending, receipt.workerInFlight
+    if receipt.pending > 0 then return end
+    if not receipt.workerSettled or receipt.workerStarted ~= receipt.workerReturned then
+      return finish(state, request, "failed", receipt.reason or "stock_encounter_clear_worker_unsettled")
+    end
+    clear.batchReturned, clear.started, clear.returned = request.kill, row.workerStarted, row.workerReturned
+    row.targets, row.resolved = clear.started, row.resolved + receipt.completed
+    if receipt.deaths == nil or receipt.armorSteps == nil then
+      return finish(state, request, "failed", clear.stop or "stock_encounter_clear_receipt_lost")
+    end
+    row.deaths, row.armorSteps = row.deaths + receipt.deaths, row.armorSteps + receipt.armorSteps
+    if receipt.completed > 0 then clear.lastProgress = ctx.g._worldTime end
+    if receipt.state == "failed" then
+      return finish(state, request, "failed", receipt.reason or clear.stop or "stock_encounter_clear_batch_failed")
+    end
+  end
+  if clear.stop then return finish(state, request, "failed", clear.stop) end
+  local targets, reason = ctx.game:CampaignEncounterTargets(generation, lease)
+  if reason == "stock_encounter_clear_completed" then
+    row.encounterCompleted = true
+    if row.deaths > 0 then return finish(state, request, "completed", reason) end
+    return finish(state, request, "failed", "stock_encounter_clear_no_native_death")
+  end
+  if reason then return finish(state, request, "failed", reason) end
+  if targets and targets[1] then
+    local id, failure = ctx.game:KillAll(generation, targets, lease)
+    if not id then return finish(state, request, "failed", failure) end
+    request.kill, row.batches = id, row.batches + 1
+    row.workerSettled = false
+    return
+  end
+  if clear.lastProgress and ctx.g._worldTime - clear.lastProgress >= 12 then
+    return finish(state, request, "failed", "stock_encounter_clear_no_progress")
+  end
+end
+
 local function pump(state, ctx)
   local request = state.pending
   if not request then return end
   if request.move then return pumpMove(state, request, ctx) end
   if request.spell then return pumpSpellSelection(state, request, ctx) end
+  if request.encounterClear then return pumpEncounterClear(state, request, ctx) end
   if request.kill then
     local receipt = ctx.game:KillAllReceipt()
     if not receipt or receipt.id ~= request.kill then return finish(state, request, "failed", "stock_clear_receipt_lost") end
@@ -2528,6 +2756,7 @@ function Campaign.submit(game, verb, words)
     and current.subject == ctx.presentation.subject
   local busy = state.pending and not continuation
   if busy or generation ~= tostring(ctx.world.generation) or not issued or not current or current.spent
+    or current.fields.method == "encounter" and not quote
     or scope == "guardian" and (not ctx.world.scoped or not quote) then
     row.reason = busy and "request_busy" or "offer_stale_or_unavailable"
     row.dispatched, row.pressed = false, false
