@@ -76,6 +76,9 @@ local rows = publish()
 assert(not find(rows, "key", "LockedDoor", "exit"))
 assert(find(rows, "key", "LockedDoor", "locked"))
 local initial = assert(find(rows, "key", drop.Name, "interact")).campaignOffer
+assert(Session.release(session, 4) and Session.join(session, "Player4", 4))
+assert(not submit("reconnected", 1, initial))
+initial = assert(find(publish(), "key", drop.Name, "interact")).campaignOffer
 assert(submit("r1", 1, initial) == "r1")
 rows = publish()
 assert(#samples == 1 and samples[1].moveX > 0 and samples[1].buttons == 0)
@@ -161,4 +164,66 @@ targets = assert(authority:CampaignKillTargets(2))
 assert(authority:KillAll(2, targets))
 scheduled[3]()
 assert(authority:KillAllReceipt().completed == 1 and killed == ordinary)
+
+phased.CurrentPhase, phased.ReachedAIStageEnd, phased.AIEndHealthThreshold = 2, nil, 0
+g.GetLifeDataValue = function(args) return args.Id == phased.ObjectId end
+targets, why, locked = authority:CampaignKillTargets(2)
+assert(not why and locked[phased.ObjectId])
+g.GetLifeDataValue = function() return false end
+targets = assert(authority:CampaignKillTargets(2))
+assert(targets[1].unit == phased and targets[1].phase == 2)
+killed = nil
+g.Damage = function(unit, args)
+  assert(unit == phased and args.AttackerTable == hero and args.DamageAmount == 66)
+  unit.IsDead = true
+end
+assert(authority:KillAll(2, targets))
+scheduled[4]()
+assert(authority:KillAllReceipt().completed == 1 and phased.IsDead and not killed)
+
+-- Retail ActivatePrePlaced inserts bosses into RequiredKillEnemies without an
+-- Encounter field. Hecate also carries the NPCs group during her fight.
+encounter.EncounterType, encounter.WipeEnemiesOnKill = "Boss", "Hecate"
+phased.Encounter, phased.IsDead, phased.IsBoss = nil, nil, true
+phased.Groups, phased.AIStages, phased.AIStageActive = {"NPCs"}, {}, 1
+g.RequiredKillEnemies = {[2] = phased}
+g.GetIds = function(args) return args.Name == "EnemyTeam" and {2} or {1} end
+targets = assert(authority:CampaignKillTargets(2))
+assert(#targets == 1 and targets[1].unit == phased and targets[1].stage == 1)
+assert(authority:KillAll(2, targets))
+phased.AIStageActive = 2
+scheduled[5]()
+assert(authority:KillAllReceipt().canceled == 1 and not phased.IsDead)
+assert(authority:KillAll())
+assert(authority:KillAllReceipt().state == "empty" and not phased.IsDead)
+
+if arg and arg[1] then
+  local function retail(file)
+    local handle = assert(io.open(arg[1] .. "/" .. file .. ".lua", "r"))
+    local source = handle:read("*a")
+    handle:close()
+    return source
+  end
+  local function has(source, fragment)
+    assert(source:find(fragment, 1, true), "installed stock anchor missing: " .. fragment)
+  end
+  local damage = retail("CombatLogic")
+  has(damage, "function Damage( victim, triggerArgs )")
+  has(damage, "local remainingThresholdHealth = (victim.Health - healthThreshold) + 1")
+  has(damage, "AIHealthThresholdReached(victim)")
+  has(damage, "victim.CurrentPhase < victim.Phases")
+  local ui = retail("UILogic")
+  has(ui, "local inputResult = NotifyResultsTable[notifyName]")
+  has(ui, "if button ~= nil and button.OnPressedFunctionName ~= nil and IsUseable({ Id = button.Id })")
+  local narrative = retail("NarrativeLogic")
+  has(narrative, 'notifyName = "NarrativeLineNextInput"')
+  has(narrative, 'notifyName = "NarrativeLineChoiceInput"')
+  has(retail("QuestLogLogic"), 'OnPressedFunctionName = "CashOutQuest"')
+  has(retail("ObstacleDataO"), 'FunctionName = "UseShipWheelForward"')
+  has(retail("EnemyData_Traps"), "SoulPylon =")
+  has(retail("EnemyData_Hecate"), 'Groups = { "NPCs"')
+  has(retail("EncounterData"), 'WipeEnemiesOnKill = "Hecate"')
+  has(retail("RoomLogic"), "RequiredKillEnemies[unit.ObjectId] = unit")
+  print("ok installed retail action and phase dispatch anchors")
+end
 print("ok campaign offer eligibility, native Use samples, scope, menu, receipts and phased clear doubles")

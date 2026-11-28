@@ -63,8 +63,13 @@ local function worldFor(game, g)
     roomDepth = run and run.RunDepthCache or "unknown",
     usedBlockDeath = load ~= nil and room.UsedBlockDeath == true,
     primarySeat = game.hostSeat, primaryActor = primaryActor or "none" }
+  local members = {}
+  for seat = 1, 4 do
+    local slot = game.session.slots[seat]
+    if slot and slot.connected then members[seat] = { slot = slot, generation = slot.connectionGeneration } end
+  end
   return { game = game, g = g, world = world, run = run, room = room, load = load, screen = screen, hero = hero,
-    encounter = load and room.Encounter }
+    encounter = load and room.Encounter, members = members }
 end
 
 local function offer(out, kind, key, subject, id, details)
@@ -125,6 +130,8 @@ local objectKinds = {
   UseFishingPoint = "interact", UseExorcismPoint = "interact",
   UseGardenPlot = "interact", UseKeepsakeRack = "interact", UseMarketObject = "interact",
   UseCauldronCookComplete = "interact", StartFieldsEncounter = "interact",
+  UseFieldsRewardFinder = "interact", HouseFrontDoorUsedPresentation = "interact",
+  ChronosRemainsPresentation = "interact", UseManaFountain = "interact",
   UseShipWheel = "interact", UseShipWheelForward = "interact", UseShipWheelLeft = "interact", UseShipWheelRight = "interact",
   UseWeaponShop = "interact", UseWeaponKit = "interact", OpenMetaUpgradeCardScreen = "interact",
   DreamBedPresentation = "interact", TimeMirrorPresentation = "interact", UseHadesSpearPresentation = "interact",
@@ -381,13 +388,19 @@ local function collect(ctx)
   if g.ActiveEnemies and g.GetIds and type(g.GetIds({ Name = "EnemyTeam" })) == "table" then
     world.hostiles = #actors.enemies
   end
+  local phases = {}
   for _, enemy in ipairs(actors.enemies) do
     local unit = g.ActiveEnemies[enemy.id]
-    if unit and unit.CurrentPhase then
-      fact(facts, "bossPhase", unit.Name, unit.CurrentPhase,
-        { id = enemy.id, hp = unit.Health, phases = unit.Phases, threshold = unit.AIEndHealthThreshold })
+    if unit and (unit.CurrentPhase or unit.IsBoss and unit.AIStageActive) then
+      local phase = unit.CurrentPhase or unit.AIStageActive
+      fact(facts, "bossPhase", unit.Name, phase,
+        { id = enemy.id, hp = unit.Health, phases = unit.Phases, stage = unit.AIStageActive,
+          threshold = unit.AIEndHealthThreshold, transitioning = unit.InTransition == true })
+      phases[#phases + 1] = unit.Name .. "/" .. phase .. "/" .. safe(unit.AIStageActive)
     end
   end
+  table.sort(phases)
+  world.bossPhase = #phases > 0 and table.concat(phases, "+") or "none"
   if not allConnected(game) then
     fact(facts, "blocked", "party", "four_connections_required")
     return offers, facts
@@ -455,17 +468,23 @@ local function collect(ctx)
 end
 
 local function sameScope(a, b)
-  return a and a.load == b.load and a.run == b.run and a.room == b.room and a.encounter == b.encounter
-    and a.world.generation == b.world.generation and a.world.phase == b.world.phase
-    and a.world.wave == b.world.wave and a.world.encounterState == b.world.encounterState
-    and a.screen == b.screen
+  if not a or not a.members or a.load ~= b.load or a.run ~= b.run or a.room ~= b.room or a.encounter ~= b.encounter
+    or a.world.generation ~= b.world.generation or a.world.phase ~= b.world.phase
+    or a.world.wave ~= b.world.wave or a.world.encounterState ~= b.world.encounterState
+    or a.screen ~= b.screen then return false end
+  for seat = 1, 4 do
+    local before, now = a.members[seat], b.members[seat]
+    if before and (not now or before.slot ~= now.slot or before.generation ~= now.generation)
+      or not before and now then return false end
+  end
+  return true
 end
 
 local function clearStamp(targets)
   local keys = {}
   for _, target in ipairs(targets or {}) do
     local u = target.unit
-    keys[#keys + 1] = table.concat({ target.id, safe(target.phase), safe(target.threshold), safe(target.wave),
+    keys[#keys + 1] = table.concat({ target.id, safe(target.phase), safe(target.stage), safe(target.threshold), safe(target.wave),
       safe(u.Health), safe(u.HealthBuffer), safe(u.HitShields), safe(u.HealthTicks) }, "/")
   end
   return table.concat(keys, ",")
@@ -672,8 +691,9 @@ end
 local function observe(state, ctx, kind, key, value, detail, identity)
   local stamp = kind .. "/" .. (identity or key)
   local world = ctx.world
-  if state.observed[stamp] == value then return end
-  state.observed[stamp] = value
+  local current = safe(value) .. "/" .. safe(detail)
+  if state.observed[stamp] == current then return end
+  state.observed[stamp] = current
   local row = { kind = kind, key = key, value = value, generation = world.generation,
     night = world.night, map = world.map, instance = world.instance, dream = world.dream,
     detail = detail }
@@ -712,7 +732,7 @@ local function progress(state, ctx, facts)
   end
   for _, row in ipairs(facts) do
     if row.kind == "bossPhase" then
-      observe(state, ctx, "bossPhase", row.key, row.value, row.id,
+      observe(state, ctx, "bossPhase", row.key, row.value, row.stage,
         world.generation .. "/" .. row.key .. "/" .. row.id)
     end
   end
@@ -803,8 +823,9 @@ function Campaign.submit(game, verb, words)
   local state = stateFor(game)
   local old = state.requests[id]
   if old then
-    if old.generation == generation and old.token == token then return id end
-    return nil, "campaign request id already used"
+    if old.generation ~= generation or old.token ~= token then return nil, "campaign request id already used" end
+    if old.state == "rejected" or old.state == "failed" then return nil, old.reason end
+    return id
   end
   local issued = state.byToken[token]
   local row = { request = id, generation = generation, token = token, kind = issued and issued.kind or "unknown",
