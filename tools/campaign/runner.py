@@ -284,7 +284,7 @@ class Evidence:
         if state != "completed":
             return
         if intent["kind"] == "exit":
-            changed = current.generation > before.generation and current.map != "none" and current.phase != "transition"
+            changed = self.exit_arrived(before.offered[intent["token"]], before, current)
         elif intent["kind"] == "clear":
             old, new = number(before.world.get("hostiles")), number(current.world.get("hostiles"))
             same_room = current.generation == before.generation
@@ -310,6 +310,38 @@ class Evidence:
                 self.clears.add((before.generation, intent["key"]))
 
     @staticmethod
+    def assigned_destination(offer):
+        if offer.get("handler") != "AttemptUseDoor":
+            return None
+        mode = offer.get("destinationMode")
+        if mode == "assigned":
+            destination = offer.get("destination")
+            require(destination and destination not in {"none", "unknown"}, "Assigned stock exit omitted its destination")
+            return destination
+        if mode is None and offer.get("object") not in {None, "EphyraExitDoorReturn", "EphyraExitDoorReturnNE"}:
+            # Before destinationMode, the adapter used Room.Name as the key;
+            # unassigned previous-room and dynamic actions used the object name.
+            if offer["key"] != offer["object"]:
+                return offer["key"]
+        return None
+
+    def exit_arrived(self, offer, before, current):
+        if current.generation <= before.generation or self.is_unconfirmed(current):
+            return False
+        destination = self.assigned_destination(offer)
+        if destination is None:
+            return True
+        first_generation = before.generation + 1
+        loaded = self.room_events.get(first_generation, {})
+        require(current.generation == first_generation and current.map == destination and loaded.get("key") == destination,
+                f"Stock exit expected {destination} at generation {first_generation}, "
+                f"but observed {current.map} at generation {current.generation}")
+        require(loaded.get("map") == current.map and loaded.get("night") == current.world.get("night") == before.world.get("night")
+                and number(loaded.get("instance")) and loaded["instance"] == current.world.get("instance"),
+                f"Stock exit to {destination} lacks a loaded record for its world, night and room instance")
+        return True
+
+    @staticmethod
     def exit_scope(snapshot):
         return [snapshot.actors, *(snapshot.world.get(field) for field in
                 ("generation", "map", "night", "instance", "phase", "encounter", "encounterState", "screen"))]
@@ -322,7 +354,8 @@ class Evidence:
         spent = {attempt["token"] for attempt in self.failures if attempt["generation"] == failure["generation"]}
         offers = [offer for offer in snapshot.offers if offer["token"] not in spent
                   and all(offer.get(field) == stock.get(field)
-                          for field in ("kind", "key", "id", "mode", "object", "handler"))]
+                          for field in ("kind", "key", "id", "mode", "object", "handler"))
+                  and self.assigned_destination(offer) == self.assigned_destination(stock)]
         return offers[0] if len(offers) == 1 else None
 
     def new_events(self, snapshot):
@@ -343,8 +376,8 @@ class Evidence:
         for row in result:
             if row.get("kind") == "room" and row.get("value") == "loaded":
                 generation = number(row.get("generation"))
-                prior = self.room_events.setdefault(generation, row.get("key"))
-                require(prior and prior == row.get("key"), "Two stock rooms reported for one generation")
+                prior = self.room_events.setdefault(generation, row)
+                require(prior.get("key") and prior.get("key") == row.get("key"), "Two stock rooms reported for one generation")
         return result
 
     def observe(self, current, event):

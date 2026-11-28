@@ -676,17 +676,21 @@ end
 
 local function campaignKillMode(g, world, unit, encounter)
   local room = world.load.room
-  if not encounter or not encounter.InProgress or encounter.Completed or encounter.PreSpawning
-    or not activeCampaignEncounter(room, encounter)
-    or (unit.CannotDieFromDamage and (unit.HealthTicks or 0) <= 0) or unit.IgnoreDamage or unit.ActivateFuseOnDeath
-    or unit.IsDead or unit.InTransition or unit.ReachedAIStageEnd or unit.EarlyExit
-    or unit.RoomRequiredObject or unit.DamageType == "Ally" or unit.DamageType == "Neutral"
-    or not finite(unit.Health) or unit.Health <= 0
-    or next(unit.InvulnerableFlags or {}) or next(unit.UntargetableFlags or {})
-    or type(g.GetLifeDataValue) ~= "function"
-    or g.GetLifeDataValue({ Id = unit.ObjectId, Property = "Invulnerable" }) ~= false then
-    return nil, "enemy_locked_or_special"
+  if not encounter or not activeCampaignEncounter(room, encounter) then return nil, "enemy_encounter_unconfirmed" end
+  if not encounter.InProgress or encounter.Completed then return nil, "enemy_encounter_inactive" end
+  if encounter.PreSpawning and not unit.IsAggroed then return nil, "enemy_pre_spawn_not_aggroed" end
+  if unit.RoomRequiredObject or unit.DamageType == "Ally" or unit.DamageType == "Neutral"
+    or unit.ActivateFuseOnDeath then return nil, "enemy_script_object_or_ally" end
+  if unit.IgnoreDamage or unit.CannotDieFromDamage and (unit.HealthTicks or 0) <= 0 then
+    return nil, "enemy_damage_disabled"
   end
+  if unit.IsDead or not finite(unit.Health) or unit.Health <= 0 then return nil, "enemy_health_unavailable" end
+  if unit.InTransition or unit.ReachedAIStageEnd or unit.EarlyExit then return nil, "enemy_ai_transition" end
+  if next(unit.InvulnerableFlags or {}) then return nil, "enemy_invulnerable_flags" end
+  if next(unit.UntargetableFlags or {}) then return nil, "enemy_untargetable_flags" end
+  if type(g.GetLifeDataValue) ~= "function" then return nil, "enemy_native_life_unavailable" end
+  -- Retail uses the same truth test for this optional native life property.
+  if g.GetLifeDataValue({ Id = unit.ObjectId, Property = "Invulnerable" }) then return nil, "enemy_native_invulnerable" end
   if unit.Phases or unit.AIStages or unit.AIEndHealthThreshold or unit.AIEndGroupHealthThreshold or unit.HealthTicks
     or unit.OnDamagedFunctionName or unit.OnDamagedFunctionNames or unit.OnDamagedEvents
     or unit.SkipDeathFunction or encounter.GroupHealth or unit.IsBoss or encounter.EncounterType == "Boss" then
@@ -729,7 +733,8 @@ local function killTargets(self, world, campaign)
         target.id, target.unit = id, unit
         targets[#targets + 1] = target
       else
-        blocked[id] = { name = unit.Name, reason = reason }
+        blocked[id] = { name = unit.Name, reason = reason, encounter = unit.Encounter and unit.Encounter.Name,
+          aggroed = unit.IsAggroed == true, hp = unit.Health, aiStage = unit.AIStageActive }
       end
     end
   end
