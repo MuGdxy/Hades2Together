@@ -20,12 +20,20 @@ if not reloadRuntime then
   reloadRuntime = import("reload.lua")
 end
 
--- Arm stock observation independently of the retained reload coordinator.
--- The coordinator from an older version only calls Game:Install on cold start.
+-- Give both the bootstrap hook and the adopted Game the same persistent state.
 if not hubRoomObservation and (config.observerSnapshots or config.role ~= "play") then
-  local HubRoom = import("hack/hub_room.lua")
   hubRoomObservation = {}
-  HubRoom.install(hubRoomObservation, game)
 end
 
 reloadRuntime.load()
+
+-- A cached coordinator can restore callbacks without calling Game:Install.
+-- Before its adopted receiver runs, this hook only captures stock setup facts.
+if hubRoomObservation and not hubRoomObservation.receiver and not hubRoomObservation.installed then
+  local ok, hub = pcall(import, "hack/hub_room.lua")
+  if ok and type(hub) == "table" and hub.name == "Hub_Main" and type(hub.install) == "function"
+    and type(hub.adopt) == "function" and type(hub.observe) == "function" then
+    local armed, err = pcall(hub.install, hubRoomObservation, game)
+    if not armed then rom.log.warning("[Hades2Together] hub observer bootstrap failed: " .. tostring(err)) end
+  end
+end

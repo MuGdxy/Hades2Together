@@ -13,6 +13,10 @@ local Inputs = import("dev/inputs.lua")
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
 
+assert(HubRoom.name == "Hub_Main" and type(HubRoom.install) == "function"
+  and type(HubRoom.adopt) == "function" and type(HubRoom.observe) == "function",
+  "hack/hub_room.lua is incomplete")
+
 local Game = { hostSeat = 1 } -- Default for instances retained across plugin reload.
 Game.ObserveTraitGrant = StockBoon.onGrant
 Game.GrantGuestBoon = StockBoon.grantGuest
@@ -877,6 +881,7 @@ end
 
 function Game:TrackHubRoom()
   local observation = hubRoomObservation or self.hubObservation
+  if observation and observation.pending then HubRoom.adopt(observation, self) end
   local setup = observation and observation.setup
   -- OnAnyLoad and the stock hero setup can run in either order.
   local confirmed = self.map == MAIN_HUB and setup and setup.generation == self.mapGeneration
@@ -885,11 +890,11 @@ function Game:TrackHubRoom()
 end
 
 function Game:ObserveHeroSetup(original, room, ...)
-  -- Older hub observers already registered in the game delegate here.
   return HubRoom.observe(hubRoomObservation or self.hubObservation, rom.game, original, room, ...)
 end
 
 function Game:OnMap(name)
+  self:InstallHubObserver()
   self.map = name
   local game = rom.game
   local run, session, mapState = game.CurrentRun, game.SessionState, game.SessionMapState
@@ -939,6 +944,7 @@ end
 
 function Game:InstallHubObserver()
   self.hubObservation = hubRoomObservation or self.hubObservation or {}
+  HubRoom.adopt(self.hubObservation, self)
   HubRoom.install(self.hubObservation, rom.game)
 end
 
