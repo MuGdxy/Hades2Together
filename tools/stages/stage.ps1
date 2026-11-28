@@ -83,16 +83,24 @@ if ($Action -eq 'stop') {
     return
 }
 "pid=$authorityId endpoint=$endpoint"
-try {
-    $status = Get-Item -LiteralPath $statusFile
-    if ($status.LastWriteTimeUtc -ge [DateTime]::UtcNow.AddSeconds(-5)) {
-        $snapshot = Get-Content -LiteralPath $statusFile -Raw -Encoding UTF8
+# The authority rewrites this file in place on every frame. ReadAllText holds a
+# read-only share while it reads. If a publisher already has the file open,
+# give it a short window to finish and read the completed report again.
+for ($attempt = 0; $attempt -lt 6; $attempt++) {
+    try {
+        $status = Get-Item -LiteralPath $statusFile
+        if ($status.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddSeconds(-5)) { break }
+        $snapshot = [IO.File]::ReadAllText($status.FullName)
         if ($snapshot -cmatch "(?m)^stage=$stage state=(?:ready|running) scene=[^\r\n]+\r?\n\z") {
             $snapshot.TrimEnd()
             return
         }
+    } catch [System.Management.Automation.ItemNotFoundException] {
+        # The authority has not published yet.
+        break
+    } catch [System.IO.IOException] {
+        # A publisher owns the file for this frame.
     }
-} catch [System.Management.Automation.ItemNotFoundException], [System.IO.IOException] {
-    # The authority may still be starting or rewriting the status file.
+    if ($attempt -lt 5) { Start-Sleep -Milliseconds 20 }
 }
 "stage=$stage state=unconfirmed scene=unconfirmed map=unconfirmed instance=none morosState=$morosState mapGeneration=none combatState=$combatState"
