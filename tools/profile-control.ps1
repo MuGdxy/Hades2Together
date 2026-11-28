@@ -141,8 +141,13 @@ function Get-PrivateRuntime([string]$Game) {
     return Join-Path $Game 'Ship\Hades2.exe'
 }
 
+function Get-PrivateLocalRoot {
+    if ($env:H2T_PROFILE_TEST_ROOT) { return Get-PrivatePath $env:H2T_PROFILE_TEST_ROOT }
+    return [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+}
+
 function Find-PrivatePreview {
-    $local = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    $local = Get-PrivateLocalRoot
     $preview = Get-PrivatePath (Join-Path $local 'Hades2Together\Preview')
     $state = Read-PrivateJson "$preview/state.json" (4MB)
     if (!$state -or $state.Format -cne 'Hades2Together.Preview/2' -or
@@ -180,9 +185,9 @@ function Install-PrivateRuntime([string]$Target) {
     $null = [IO.Directory]::CreateDirectory("$loaderRoot/config")
     Write-PrivateText "$loaderRoot/config/Hell2Modding-Hell2Modding-GUI.cfg" "is_open_at_startup = false`nonboarded = true`n"
     foreach ($entry in $sources.GetEnumerator()) {
-        $target = Join-Path $plugins $entry.Key
-        $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $target))
-        [IO.File]::Copy($entry.Value, $target)
+        $pluginFile = Join-Path $plugins $entry.Key
+        $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $pluginFile))
+        [IO.File]::Copy($entry.Value, $pluginFile)
     }
     $repo = Split-Path -Parent $PSScriptRoot
     $plugin = "$plugins/MuGdxy-Hades2Together"
@@ -529,7 +534,7 @@ function Invoke-PrivateProfile([string[]]$Words) {
         $name -cnotmatch '\A[a-z0-9][a-z0-9_-]{0,47}\z' -or $name -match '\A(con|prn|aux|nul|com[0-9]|lpt[0-9])\z') {
         throw 'Use profile create <name> [<seat1> <seat2> <seat3> <seat4>] | import <new-name> <checkpoint.0|checkpoint.1> | open <name> | status <name> | stop <name>.'
     }
-    $local = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    $local = Get-PrivateLocalRoot
     $launchStore = Get-PrivatePath (Join-Path $local 'Hades2Together\CrossroadsProfiles')
     $store = if ($env:H2T_PROFILE_STORE) { Get-PrivatePath $env:H2T_PROFILE_STORE } else { $launchStore }
     $root = Get-PrivatePath (Join-Path $store $name)
