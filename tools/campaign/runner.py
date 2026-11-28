@@ -321,6 +321,7 @@ class Evidence:
         self.last = None
         self.pending = None
         self.pending_ack = None
+        self.pending_dispatch_expiry = None
         self.pending_use_observed = False
         self.history = []
         self.failures = []
@@ -490,6 +491,7 @@ class Evidence:
             self.generation_since = intent["at"]
         self.pending = (intent, before)
         self.pending_ack = None
+        self.pending_dispatch_expiry = None
         self.pending_use_observed = False
         self.gather_window = None
         if intent["kind"] == "claim" and intent["key"] == QUEST:
@@ -497,7 +499,7 @@ class Evidence:
                     "Fates cash-out needs a prior narrative milestone and four baseline wallets")
             self.reward_before = before.wallet()
 
-    def expire_before_dispatch(self, current, intent, before, ack, queue):
+    def dispatch_expiry_matches(self, current, intent, before, ack, queue):
         if (not queue or self.pending_ack or self.blocked_action or ack.get("state") != "rejected"
                 or ack.get("reason") not in {"offer_stale_or_unavailable", "request_busy"}
                 or any(ack.get(field) != intent[field] for field in ("request", "generation", "token"))):
@@ -509,7 +511,7 @@ class Evidence:
         if not legacy:
             offer = before.offered[intent["token"]]
             zero = {"dispatched": "false", "pressed": "false", "workerStarted": "0", "workerPending": "0", "workerInFlight": "0"}
-            quote = {"quotedGeneration": intent["generation"], "quotedId": offer.get("id"),
+            quote = {"quotedGeneration": intent["generation"], "quotedId": offer.get("id") or self.clear_damage_target(offer),
                      "quotedWave": offer.get("wave"), "quotedMethod": offer.get("method"),
                      **{key: offer.get(key) for key in ("survivorSeat", "survivorActor", "zeroCosts")}}
             if (not (unknown or metadata == (intent["kind"], intent["key"]))
@@ -517,14 +519,23 @@ class Evidence:
                     or any(ack.get(key) != value for key, value in zero.items())
                     or any(key in ack and ack[key] != value for key, value in quote.items())):
                 return False
-        if ack["reason"] == "offer_stale_or_unavailable" and intent["token"] in current.offered:
-            return False
+        return ack["reason"] != "offer_stale_or_unavailable" or intent["token"] not in current.offered
+
+    @staticmethod
+    def clear_damage_target(offer):
+        if (offer.get("kind") == "clear" and offer.get("mode") == "clear" and offer.get("method") == "damage"
+                and number(offer.get("targetId"))):
+            return offer["targetId"]
+        return None
+
+    def record_dispatch_expiry(self, current, intent, before, ack, queue):
         self.dispatch_expiries[intent["request"]] = {
             "intent": intent, "queueRecord": queue, "ack": ack, "before": before.world, "after": current.world,
         }
         self.cancelled_tokens.add(intent["token"])
         self.pending = None
-        return True
+        self.blocked_action = None
+        self.pending_dispatch_expiry = None
 
     def check_action(self, current, events, event, queue=None):
         if not self.pending:
@@ -533,7 +544,16 @@ class Evidence:
         ack = current.acks.get(intent["request"])
         if not ack:
             return
-        if self.expire_before_dispatch(current, intent, before, ack, queue):
+        if (self.pending_dispatch_expiry and ack == self.blocked_action["ack"]
+                and (ack["reason"] != "offer_stale_or_unavailable" or intent["token"] not in current.offered)):
+            self.record_dispatch_expiry(current, intent, before, ack, self.pending_dispatch_expiry)
+            return
+        offer = before.offered[intent["token"]]
+        expired = self.dispatch_expiry_matches(current, intent, before, ack, queue)
+        target = self.clear_damage_target(offer)
+        target_expiry = expired and not offer.get("id") and target is not None and ack.get("quotedId") == target
+        if expired and not target_expiry:
+            self.record_dispatch_expiry(current, intent, before, ack, queue)
             return
         self.pending_ack = ack
         self.pending_use_observed |= (ack.get("pressed") not in {None, "false"}
@@ -543,7 +563,6 @@ class Evidence:
                                              for key in ("workerStarted", "workerPending", "workerInFlight", "workerReturned")))
         for key in ("generation", "kind", "key", "token"):
             require(ack.get(key) == intent[key], f"Authority receipt for {intent['request']} disagrees on {key}")
-        offer = before.offered[intent["token"]]
         state = ack.get("state")
         require(state in {"accepted", "completed", "rejected", "failed"}, "Unknown authority action receipt state")
         require(ack.get("reason") not in {"offer_stale_or_unavailable", "request_busy"} or state == "rejected",
@@ -565,6 +584,9 @@ class Evidence:
             self.failures.append(attempt)
             self.blocked_action = attempt
             self.blocked_snapshot = current
+            if target_expiry:
+                # Existing transcripts recorded this terminal failure before supporting targetId.
+                self.pending_dispatch_expiry = queue
             if retryable:
                 self.pending = None
             return
@@ -2228,7 +2250,7 @@ def drive(stage, journal, version):
             gather_wait = proof.failed_gathering()
             required_use_wait = proof.failed_required_use()
             if failure and not (auto_wait or departure_wait or pickup_wait or optional_wait or purchase_wait
-                                or clear_wait or gather_wait or required_use_wait):
+                                or clear_wait or gather_wait or required_use_wait or proof.pending_dispatch_expiry):
                 ack = failure["ack"]
                 detail = f"{failure['kind']} {failure['key']}: {ack['state']} ({ack.get('reason', 'no reason')})"
                 if not failure["retryable"]:
