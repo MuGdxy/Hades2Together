@@ -119,4 +119,35 @@ local world = f.publish("campaignWorld", "1")
 assert(world.flashback == "true" and world.flashbackRevision == "1")
 assert(world.dialogueSourceId == "583651" and world.dialogueSourceName == "InspectPoint" and world.dialogue == inspector.key)
 assert(f.publish("kind", "advance").key == inspector.key)
+
+if arg and arg[1] then
+  local function installed(name, ...)
+    local file = assert(io.open(arg[1] .. "/" .. name .. ".lua", "r"))
+    local source = file:read("*a")
+    file:close()
+    local offset = 1
+    for _, anchor in ipairs({ ... }) do
+      offset = assert(source:find(anchor, offset, true), "missing installed " .. name .. " anchor " .. anchor) + #anchor
+    end
+  end
+  installed("DeathLoopData", "Flashback_Hub_Main =", 'HeroUnitName = "PlayerMelFlashback"',
+    '"HypnosHideAndSeek01"', 'FunctionName = "SetupFlashback01"', "Ids = { 583639 }",
+    "[583651] =", "InspectHomerReveal01 =", "PostLineFunctionArgs = { InspectPoint = true }")
+  installed("RoomLogic", "function SetupInspectPoint(", "MapState.ActiveObstacles[inspectPoint.ObjectId] = inspectPoint",
+    "MapState.InspectPoints[inspectPoint.ObjectId] = inspectPoint")
+  installed("InteractLogic", "function UseInspectPoint(", "UseableOff({ Id = inspectPoint.ObjectId })",
+    "PlayFirstEligibleTextLines( inspectPoint, inspectPoint.InteractTextLineSets )",
+    "local user = triggerArgs.UserTable", "CallFunctionName( usee.OnUsedFunctionName, usee, usee.OnUsedFunctionArgs, user )")
+  installed("NPCData_Hypnos", "HypnosHideAndSeek01 =", 'EndFunctionName = "UpdateHubMainFlashback"',
+    "EndFunctionArgs = { Hypnos = true }")
+  installed("NPCData_Hecate", "HecateHideAndSeek01 =", 'EndFunctionName = "HecateHideAndSeekExit"',
+    "HecateHideAndSeek02 =", 'EndFunctionName = "HecateHideAndSeekExit"',
+    "HecateHideAndSeek03 =", 'PostLineThreadedFunctionName = "ConcludeFlashback"')
+  installed("FlashbackPresentation", "function SetupFlashback01(", "SessionState.InFlashback = true",
+    "function HecateHideAndSeekExit(", "Teleport({ Id = source.ObjectId, DestinationId = args.TeleportId })",
+    "function ConcludeFlashback()", "SessionState.InFlashback = false", "CurrentHubRoom = nil",
+    'LoadMap({ Name = "Hub_Main", ResetBinks = false })')
+  print("ok installed childhood flashback setup, original Use and native conclusion anchors")
+end
+
 print("ok native flashback inspection quote, child range and exact narrative waiter")
