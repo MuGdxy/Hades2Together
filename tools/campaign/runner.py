@@ -603,6 +603,9 @@ class Evidence:
                 return False
         if offer.get("purpose") == "arachneCocoon":
             return self.cocoon_reoffer_allowed(snapshot, offer) and self.cocoon_source(snapshot, offer)
+        if (offer.get("kind") == "exit" and offer.get("mode") == "survivorUse"
+                and not self.survivor_exit_source(snapshot, offer)):
+            return False
         if (offer.get("mode") == "survivorUse" and "requiredUseRetryFor" not in offer
                 and any(prior.get("survivorReward") and prior["offer"]["id"] == offer.get("id")
                         and self.stock_room_scope(prior["before"]) == self.stock_room_scope(snapshot.world)
@@ -653,6 +656,7 @@ class Evidence:
                     "Stock action disagrees with its exact native survivor")
         if offer.get("mode") == "survivorUse":
             require(all(intent.get(key) == offer.get(key) for key in ("id", "handler"))
+                    and intent.get("survivorExitRetryFor") == offer.get("survivorExitRetryFor")
                     and not any(action["generation"] == intent["generation"] and action.get("id") == offer["id"]
                                 and action.get("handler") == offer["handler"] for action in self.history),
                     "The native survivor target was already used or differs from its offer")
@@ -1583,12 +1587,16 @@ class Evidence:
                 "Survivor Use receipt disagrees with the original free stock offer")
         reason = ack.get("reason")
         if handler == "AttemptUseDoor":
+            retry = offer.get("survivorExitRetryFor")
             require(reason == "stock_exit_arrival_observed" and ack.get("departureObserved") == "true"
                     and ack.get("destination") == offer["destination"]
                     and number(ack.get("arrivedGeneration")) == before.generation + 1
-                    and ack.get("arrivedNight") == before.world.get("night"),
+                    and ack.get("arrivedNight") == before.world.get("night")
+                    and (not retry or (ack.get("survivorExitRetryFor") == retry
+                                       and ack.get("survivorNavigation") == "stock_exit")),
                     "Survivor door receipt does not prove the assigned arrival")
-            return self.exit_arrived(offer, before, current)
+            return (self.exit_arrived(offer, before, current)
+                    and (not retry or current.stock_room_ready() and current.actors and current.members == before.members))
         if handler == "UseLoot":
             subject = self.pickup_subject(offer, before)
             require(reason == "stock_presentation_observed" and subject,
@@ -2792,14 +2800,22 @@ class Evidence:
         intent, source = self.pending
         old, ack = self.blocked_action["offer"], self.blocked_action["ack"]
         survivor = ("survivorSeat", "survivorActor")
-        # This refusal is emitted before the stock survivor Use worker is scheduled.
-        if (old.get("kind") != "exit" or not source.survivor_use(old)
-                or ack.get("state") != "failed" or ack.get("reason") != "downed_primary_room_unavailable"
+        reason = ack.get("reason")
+        if (old.get("kind") != "exit" or "survivorExitRetryFor" in old or not source.survivor_use(old)
+                or ack.get("state") != "failed" or reason not in {"downed_primary_room_unavailable", "stock_target_unreachable"}
                 or ack.get("pressed") != "false" or ack.get("dispatched") != "false"
                 or any(ack.get(field) != old.get(field) for field in survivor)
                 or current.acks.get(intent["request"]) != ack):
             return None
         scope = self.stock_room_scope(source.world)
+        retry = None
+        if reason == "stock_target_unreachable":
+            # The direct door belongs to the same survivor who consumed the exact linked stock reward.
+            if not any(action.get("requiredUseRoot") and action["ack"].get("reason") == "stock_required_use_observed"
+                       and self.stock_room_scope(action["before"]) == scope and action["after"].get("required") == "0"
+                       and all(action.get(field) == old[field] for field in survivor) for action in self.history):
+                return None
+            retry = intent["request"]
         for snapshot in (source, self.blocked_snapshot, current):
             world = snapshot.world
             if (not snapshot.night or not number(world.get("instance")) or not snapshot.survivor_use(old)
@@ -2812,8 +2828,27 @@ class Evidence:
                 return None
         return next((offer for offer in current.offers if offer["kind"] == "exit"
                      and offer["token"] != intent["token"] and offer["token"] not in self.cancelled_tokens
+                     and offer.get("survivorExitRetryFor") == retry
+                     and (not retry or offer.get("survivorNavigation") == "stock_exit")
                      and all(offer.get(field) == old[field] for field in survivor)
                      and current.survivor_use(offer)), None)
+
+    def survivor_exit_source(self, snapshot, offer):
+        scope = self.stock_room_scope(snapshot.world)
+        retry = offer.get("survivorExitRetryFor")
+        if not retry:
+            return (offer.get("survivorNavigation") != "stock_exit"
+                    and not any(expiry.get("freshOffer", {}).get("survivorExitRetryFor")
+                                and self.stock_room_scope(expiry["before"]) == scope
+                                for expiry in self.dispatch_expiries.values()))
+        expiry = self.dispatch_expiries.get(retry, {})
+        fresh = expiry.get("freshOffer", {})
+        return (fresh.get("survivorExitRetryFor") == retry and offer.get("survivorNavigation") == "stock_exit"
+                and self.stock_room_scope(expiry["before"]) == scope and snapshot.survivor_use(offer)
+                and all(offer.get(field) == fresh[field] for field in ("survivorSeat", "survivorActor"))
+                and all(snapshot.world.get(field) == expiry["after"].get(field) for field in
+                        ("primarySeat", "primaryActor", "encounter", "encounterState", "required", "inputAllowed",
+                         "hub", "dream", "heroDead", "handlingDeath")))
 
     def new_events(self, snapshot):
         result = []
@@ -3839,7 +3874,7 @@ def dispatch(stage, journal, version, current, token):
                   kind=offer["kind"], key=offer["key"], at=time.time())
     intent.update({key: offer[key] for key in ("id", "offset", "category", "handler", "targetCategory", "targetOffset",
                                                "survivorSeat", "survivorActor", "clearSettled", "clearFallback", "spellName", "traitName", "sourceId",
-                                               "grantAmount", "actorSeat", "actorId", "requiredUseRoot")
+                                               "grantAmount", "actorSeat", "actorId", "requiredUseRoot", "survivorExitRetryFor")
                    if key in offer})
     if offer.get("method") == "encounter" or "clearFallback" in offer:
         intent.update(method=offer["method"], wave=offer["wave"])
@@ -3895,6 +3930,9 @@ def recover_pending(stage, journal, payload, current, intent):
         return
     if intent.get("survivorSeat") and (not current.survivor_action(exact_offer) or any(
             exact_offer.get(key) != intent.get(key) for key in ("survivorSeat", "survivorActor"))):
+        return
+    if intent.get("survivorExitRetryFor") and any(
+            exact_offer.get(key) != intent[key] for key in ("survivorExitRetryFor", "id", "handler")):
         return
     if intent.get("actorSeat") and any(exact_offer.get(key) != intent.get(key) for key in ("actorSeat", "actorId", "id")):
         return
