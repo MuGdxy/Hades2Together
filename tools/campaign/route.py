@@ -408,7 +408,8 @@ def _choose(view, target, history, facts, milestones):
         return _take(reward_choice)
 
     encounter = world.get("encounterState")
-    clear = first("clear", lambda offer: offer.get("method") != "encounter")
+    clear = (first("clear", lambda offer: offer.get("method") == "guardianKill")
+             or first("clear", lambda offer: offer.get("method") != "encounter"))
     if not has("trait", PIN) and world.get("usedBlockDeath") == "false":
         clear = first("clear", lambda offer: offer.get("method") == "encounter") or clear
     required_interaction = first("interact", lambda offer: offer.get("required") == "true"
