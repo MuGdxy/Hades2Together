@@ -443,6 +443,12 @@ function Invoke-StageLauncher([string]$Op, [string]$Root, $Package) {
     return $message
 }
 
+function Stop-CampaignPrewrite([string]$Cause, [string]$Message) {
+    $failure = [InvalidOperationException]::new($Message)
+    $failure.Data['H2TCampaignPrewrite'] = $Cause
+    throw $failure
+}
+
 function Get-StageEnvLine([string[]]$Words, $View, [string]$ExpectedGeneration) {
     $verb = $Words[0]
     $generation = $View.summary.mapGeneration
@@ -456,10 +462,10 @@ function Get-StageEnvLine([string[]]$Words, $View, [string]$ExpectedGeneration) 
             throw 'Use campaign <requestId> <mapGeneration> <offeredToken>.'
         }
         if ($View.campaign.world.generation -cne $Words[2]) {
-            throw 'The selected campaign room changed. Refresh the offers and generation.'
+            Stop-CampaignPrewrite 'stale-generation' 'The selected campaign room changed. Refresh the offers and generation.'
         }
         if (@($View.campaign.offers | Where-Object { $_.campaignOffer -ceq $Words[3] }).Count -ne 1) {
-            throw 'The selected token is no longer a unique live campaign offer. Refresh the stage.'
+            Stop-CampaignPrewrite 'stale-offer' 'The selected token is no longer a unique live campaign offer. Refresh the stage.'
         }
         Confirm-StageListener $View.snapshot
         return "env campaign $($Words[1]) $($Words[2]) $($Words[3])"
@@ -678,7 +684,17 @@ function Invoke-StageAction([string[]]$Words, [string]$ExpectedGeneration, [stri
             throw 'Invalid stage operation.'
         }
         if ($op -ceq 'env' -and $Words.Count -ge 3) {
-            $line = Get-StageEnvLine $Words[2..($Words.Count - 1)] $view $ExpectedGeneration
+            try {
+                $line = Get-StageEnvLine $Words[2..($Words.Count - 1)] $view $ExpectedGeneration
+            } catch {
+                $cause = $_.Exception.Data['H2TCampaignPrewrite']
+                if ($owner -and $view.driverOwned -and $Words[2] -ceq 'campaign' -and
+                    $cause -cin @('stale-generation', 'stale-offer')) {
+                    return @{ outcome = 'not-enqueued'; origin = 'stage-env-validation'; cause = $cause; id = $id
+                        request = $Words[3]; generation = $Words[4]; token = $Words[5]; message = $_.Exception.Message }
+                }
+                throw
+            }
             Add-ControlCommand $line (Get-StageQueue $root)
             return @{ message = "queued $line" }
         }
