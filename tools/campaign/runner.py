@@ -34,6 +34,7 @@ OPTIONAL_MENU_OPENERS = {
     "UseWeaponShop", "OpenMetaUpgradeCardScreen",
 }
 SURVIVOR_USE_HANDLERS = {"UseLoot", "UseConsumableItem", "UseHealthFountain"}
+WEAPON_PREDEBIT_ERROR = "_string__Main___169___string__WeaponShopLogic___510__attempt_to_index_field______a_nil_value_"
 BROWSE_SCREENS = {
     "GhostAdmin": {"GhostAdminScrollUp", "GhostAdminScrollDown", "GhostAdminSelectCategory",
                    "GhostAdminNextCategory", "GhostAdminPrevCategory"},
@@ -272,6 +273,11 @@ class Snapshot:
         return any(row.get("kind") == "text" and row.get("key") == key and row.get("value") == "true"
                    for row in self.facts)
 
+    def stock_fact(self, kind, key):
+        matches = [row for row in self.facts if row.get("kind") == kind and row.get("key") == key]
+        require(len(matches) <= 1, f"Duplicate {kind} stock fact for {key}")
+        return matches[0] if matches else {}
+
     def view(self):
         return dict(world=self.world, offers=self.offers, facts=self.facts,
                     players=self.players, boot=self.boot, events=self.events)
@@ -303,6 +309,9 @@ class Evidence:
         self.history = []
         self.failures = []
         self.blocked_action = None
+        self.blocked_snapshot = None
+        self.purchase_recoveries = []
+        self.purchase_ready = None
         self.auto_transfers = []
         self.departures = []
         self.presentations = []
@@ -359,6 +368,13 @@ class Evidence:
                     "The native survivor target was already used or differs from its offer")
         require(not any(row["request"] == intent["request"] for row in self.history + self.failures),
                 "Repeated request id")
+        if self.purchase_ready:
+            recovery = self.purchase_ready
+            require(intent.get("purchaseRetryFor") == recovery["request"] and offer["token"] == self.purchase_token(before),
+                    "Only the freshly restored stock purchase may proceed")
+            self.purchase_ready = None
+        else:
+            require(not intent.get("purchaseRetryFor"), "Stock purchase retry has no pre-debit proof")
         if self.pickup_subject(offer, before):
             require(not any(opened["before"]["generation"] == intent["generation"]
                             and opened["sourceId"] == offer["id"] and opened["sourceName"] == offer["object"]
@@ -402,6 +418,7 @@ class Evidence:
                        "offer": offer, "scope": self.exit_scope(before), "retryable": bool(retryable)}
             self.failures.append(attempt)
             self.blocked_action = attempt
+            self.blocked_snapshot = current
             if retryable:
                 self.pending = None
             return
@@ -410,6 +427,10 @@ class Evidence:
             require(all(ack.get(key) == offer[key] for key in ("survivorSeat", "survivorActor")),
                     "Authority action receipt disagrees with the offered survivor")
         if state != "completed":
+            return
+        if intent.get("purchaseRetryFor"):
+            if self.check_retried_purchase(intent, before, current, ack):
+                self.confirm_action(intent, before, current, ack)
             return
         if offer.get("mode") == "survivorUse":
             if self.check_survivor_use(intent, before, current, ack, offer):
@@ -496,6 +517,103 @@ class Evidence:
                 and all(current.world.get(field) == before.world.get(field)
                         for field in ("generation", "map", "instance", "night")),
                 "Survivor required-item receipt does not prove consumption in the original room")
+        return True
+
+    def predebit_offer(self):
+        if not self.pending or not self.blocked_action:
+            return None
+        failure, source = self.blocked_action, self.pending[1]
+        offer, ack = failure["offer"], failure["ack"]
+        cost = re.fullmatch(r"([A-Za-z0-9_]+)/([1-9][0-9]{0,15})", offer.get("cost", ""))
+        if (offer.get("kind") == "craft" and offer.get("handler") == "HandleWeaponShopPurchase"
+                and offer.get("mode") == "notify" and offer.get("event") == "ScreenInputWeaponShop"
+                and source.world.get("screen") == "WeaponShop" and source.world.get("menuReady") == "true"
+                and source.map == "Hub_PreRun" and source.actors and cost
+                and ack.get("state") == "failed" and ack.get("reason") == WEAPON_PREDEBIT_ERROR
+                and not failure.get("purchaseRetryFor")):
+            return offer, cost[1], cost[2]
+        return None
+
+    def reconcile_predebit(self, current, purchase):
+        intent, source = self.pending
+        offer, currency, cost = purchase
+        room = ("generation", "map", "instance", "night")
+        require(all(current.world.get(field) == source.world.get(field) for field in room),
+                "Failed stock purchase left its original room")
+        evidence = current.stock_fact("stockPreDebit", intent["request"])
+        if evidence.get("value") != "restored" or current.world.get("menuReady") != "true":
+            return
+        menu = ("screen", "menuInstance", "menuCategory")
+        require(all(current.world.get(field) == source.world.get(field) == self.blocked_snapshot.world.get(field)
+                    for field in menu) and current.bindings == source.actors,
+                "Restored purchase UI is not the original native screen or actors")
+        expected = {"id": offer["id"], "subject": offer["key"], "handler": offer["handler"],
+                    "resource": currency, "cost": cost, "unlocked": "false", "runUnlocked": "false",
+                    "failure": "missing_cost_backing"}
+        expected.update({field: current.world[field] for field in ("menuInstance", "menuCategory", "generation", "night")})
+        require(all(evidence.get(key) == value for key, value in expected.items()),
+                "Stock pre-debit receipt disagrees with the exact original item or scope")
+        wallet = evidence.get("wallet")
+        require(number(wallet) is not None and number(wallet) >= number(cost)
+                and all(snapshot.stock_fact("resource", currency).get("value") == wallet
+                        and snapshot.stock_fact("unlock", offer["key"]).get("value") == "false"
+                        for snapshot in (source, self.blocked_snapshot, current)),
+                "Stock purchase left a debit or unlock before recovery")
+        for kind, key, expected_value in (("runUnlock", offer["key"], "false"),
+                                          ("lifetimeSpent", currency, evidence.get("lifetimeSpent")),
+                                          ("runSpent", currency, evidence.get("runSpent"))):
+            require((kind == "runUnlock" or number(expected_value) is not None)
+                    and current.stock_fact(kind, key).get("value") == expected_value
+                    and all(snapshot.stock_fact(kind, key).get("value", expected_value) == expected_value
+                            for snapshot in (source, self.blocked_snapshot)),
+                    "Stock pre-debit receipt conflicts with run unlock or spent counters")
+        matches = [live for live in current.offers if live["token"] != intent["token"]
+                   and all(live.get(field) == offer.get(field)
+                           for field in ("id", "kind", "key", "cost", "handler", "event", "mode"))]
+        if len(matches) != 1:
+            return
+        recovery = {"request": intent["request"], "token": matches[0]["token"], "receipt": evidence,
+                    "actors": current.bindings,
+                    "scope": {field: current.world[field] for field in (*room, *menu)}}
+        self.purchase_recoveries.append(recovery)
+        self.purchase_ready = recovery
+        self.cancelled_tokens.add(intent["token"])
+        self.pending = None
+        self.blocked_action = None
+
+    def purchase_token(self, snapshot):
+        recovery = self.purchase_ready
+        receipt = recovery["receipt"]
+        offer = snapshot.offered.get(recovery["token"], {})
+        require(snapshot.world.get("menuReady") == "true" and snapshot.bindings == recovery["actors"]
+                and all(snapshot.world.get(field) == value for field, value in recovery["scope"].items())
+                and snapshot.stock_fact("stockPreDebit", recovery["request"]) == receipt
+                and all(offer.get(field) == value for field, value in (
+                    ("kind", "craft"), ("handler", receipt["handler"]), ("id", receipt["id"]),
+                    ("key", receipt["subject"]), ("cost", f"{receipt['resource']}/{receipt['cost']}")))
+                and snapshot.stock_fact("resource", receipt["resource"]).get("value") == receipt["wallet"]
+                and snapshot.stock_fact("lifetimeSpent", receipt["resource"]).get("value") == receipt["lifetimeSpent"]
+                and snapshot.stock_fact("runSpent", receipt["resource"]).get("value") == receipt["runSpent"]
+                and all(snapshot.stock_fact(kind, receipt["subject"]).get("value") == "false"
+                        for kind in ("unlock", "runUnlock")),
+                "Restored stock purchase no longer has its exact offer, unchanged balances or readiness")
+        return recovery["token"]
+
+    def check_retried_purchase(self, intent, before, current, ack):
+        recovery = next(row for row in self.purchase_recoveries if row["request"] == intent["purchaseRetryFor"])
+        receipt = recovery["receipt"]
+        key, currency, amount = receipt["subject"], receipt["resource"], int(receipt["cost"])
+        require(ack.get("reason") == "stock_component_dispatched"
+                and all(current.world.get(field) == before.world.get(field)
+                        for field in ("generation", "map", "instance", "night")),
+                "Restored stock purchase receipt left its original dispatch scope")
+        if any(current.stock_fact(kind, key).get("value") != "true" for kind in ("unlock", "runUnlock")):
+            return False
+        for kind, expected in (("resource", int(receipt["wallet"]) - amount),
+                               ("lifetimeSpent", int(receipt["lifetimeSpent"]) + amount),
+                               ("runSpent", int(receipt["runSpent"]) + amount)):
+            require(number(current.stock_fact(kind, currency).get("value")) == expected,
+                    "Restored stock purchase has an unexpected debit or spend tally")
         return True
 
     @staticmethod
@@ -959,6 +1077,9 @@ class Evidence:
                     self.reconcile_pickup(intent, source, current, ack, pickup)
                 else:
                     self.reconcile_optional_use(intent, source, current, ack, optional)
+        purchase = self.predebit_offer()
+        if purchase and current.acks.get(self.blocked_action["request"]) == self.blocked_action["ack"]:
+            self.reconcile_predebit(current, purchase)
         self.record_boss(current, events, event)
         self.record_story(before, current, event)
         self.check_replay(current, event)
@@ -1092,7 +1213,7 @@ class Evidence:
         self.mark("fates_reward_and_replay", snapshot, event)
 
     def result(self, target, rooms):
-        if self.blocked_action:
+        if self.blocked_action or self.purchase_ready:
             return None
         if rooms:
             return "diagnostic" if len(self.rooms) >= rooms and self.last.actors and not self.pending else None
@@ -1158,6 +1279,7 @@ class Journal:
         self.observed_presentations = 0
         self.recorded_cancellations = 0
         self.recorded_browse_attempts = 0
+        self.recorded_purchase_recoveries = 0
         self.last_notice = None
         self.queued = set()
         self.last_intent_seq = None
@@ -1243,6 +1365,11 @@ class Journal:
                     and event["attempt"] == self.evidence.browse_attempts[self.recorded_browse_attempts],
                     "Menu navigation attempt disagrees with its stock readback")
             self.recorded_browse_attempts += 1
+        elif kind == "observed_predebit":
+            require(self.recorded_purchase_recoveries < len(self.evidence.purchase_recoveries)
+                    and event["purchase"] == self.evidence.purchase_recoveries[self.recorded_purchase_recoveries],
+                    "Stock purchase recovery disagrees with its pre-debit evidence")
+            self.recorded_purchase_recoveries += 1
         elif kind == "queue":
             request = event.get("request")
             if request is None and (match := re.match(r"queued env campaign ([^ ]+) ", event["message"])):
@@ -1329,6 +1456,8 @@ class Journal:
             summary.insert(-1, f"Stock menu navigation attempts with no change {len(proof.browse_attempts)}")
         if self.prequeue_expiries:
             summary.insert(-1, f"Offers expired before enqueue {len(self.prequeue_expiries)}")
+        if proof.purchase_recoveries:
+            summary.insert(-1, f"Verified stock pre-debit recoveries {len(proof.purchase_recoveries)}")
         if status == "failed" and snapshot:
             available = ", ".join(f"{offer.get('kind')} {offer.get('key')}" for offer in snapshot.offers[:10])
             summary.insert(-1, "Last live offers " + (available or "none"))
@@ -1344,6 +1473,7 @@ class Journal:
                       cancelledActions=len(proof.cancellations),
                       unchangedBrowseAttempts=len(proof.browse_attempts),
                       prequeueExpiries=len(self.prequeue_expiries),
+                      stockPredebitRecoveries=len(proof.purchase_recoveries),
                       transcript=str(self.path), summary="\n".join(summary))
         atomic_json(physical(self.directory / "status.json"), result)
         notice = (status, state.get("map"), state.get("generation"), message)
@@ -1439,6 +1569,8 @@ def dispatch(stage, journal, version, current, token):
     intent.update({key: offer[key] for key in ("id", "offset", "category", "handler", "targetCategory", "targetOffset",
                                                "survivorSeat", "survivorActor")
                    if key in offer})
+    if journal.evidence.purchase_ready:
+        intent["purchaseRetryFor"] = journal.evidence.purchase_ready["request"]
     journal.add("intent", intent=intent)
     journal.publish("running", f"{offer['kind']} {offer['key']}", version)
     submit_intent(stage, journal, intent)
@@ -1457,6 +1589,8 @@ def submit_intent(stage, journal, intent, resumed=False):
 def recover_pending(stage, journal, payload, current, intent):
     """Close the journal/append crash window with the same deduplicated id."""
     request = intent["request"]
+    if intent.get("purchaseRetryFor"):
+        return
     exact_offer = current.offered.get(intent["token"], {})
     if (request in journal.queued or request in current.acks or payload.get("queued") is not False
             or current.world["generation"] != intent["generation"]
@@ -1512,6 +1646,8 @@ def drive(stage, journal, version):
                 journal.add("action_cancellation", cancellation=proof.cancellations[journal.recorded_cancellations])
             while journal.recorded_browse_attempts < len(proof.browse_attempts):
                 journal.add("observed_browse_noop", attempt=proof.browse_attempts[journal.recorded_browse_attempts])
+            while journal.recorded_purchase_recoveries < len(proof.purchase_recoveries):
+                journal.add("observed_predebit", purchase=proof.purchase_recoveries[journal.recorded_purchase_recoveries])
             while journal.recorded_prequeue_expiries < len(journal.prequeue_expiries):
                 journal.add("prequeue_expiry", expiry=journal.prequeue_expiries[journal.recorded_prequeue_expiries])
             require(len(journal.prequeue_expiries) - expiry_start < MAX_PREQUEUE_EXPIRIES,
@@ -1522,7 +1658,8 @@ def drive(stage, journal, version):
             departure_wait = proof.rejected_departure_route()
             pickup_wait = proof.unconfirmed_pickup_subject()
             optional_wait = proof.rejected_optional_use()
-            if failure and not (auto_wait or departure_wait or pickup_wait or optional_wait):
+            purchase_wait = proof.predebit_offer()
+            if failure and not (auto_wait or departure_wait or pickup_wait or optional_wait or purchase_wait):
                 ack = failure["ack"]
                 detail = f"{failure['kind']} {failure['key']}: {ack['state']} ({ack.get('reason', 'no reason')})"
                 if not failure["retryable"]:
@@ -1565,6 +1702,8 @@ def drive(stage, journal, version):
                     message = f"Waiting for the live stock pickup presentation for {pickup_wait[1]} ({pickup_wait[0]})."
                 elif optional_wait:
                     message = f"Waiting for a confirmed room after optional gathering cancellation ({optional_wait['key']})."
+                elif purchase_wait:
+                    message = f"Waiting for the original stock purchase UI and no-debit proof for {purchase_wait[0]['key']}."
                 else:
                     message = "Waiting for native action confirmation."
                 journal.publish("running", message, version)
@@ -1574,7 +1713,9 @@ def drive(stage, journal, version):
                 stock_reward = proof.reward_check() if complete_narrative else None
                 quest_close = next((offer for offer in current.offers if offer["kind"] == "close"
                                     and offer["key"] == "QuestLog"), None)
-                if stock_reward and not proof.replay_verified and current.actors and current.world.get("screen", "none") == "none":
+                if proof.purchase_ready:
+                    dispatch(stage, journal, version, current, proof.purchase_token(current))
+                elif stock_reward and not proof.replay_verified and current.actors and current.world.get("screen", "none") == "none":
                     seat = stock_reward[0]
                     player = next(player for player in current.players if str(player["requestedSeat"]) == seat)
                     previous = [line for line in (player.get("clientReceipt") or "").splitlines()
