@@ -337,14 +337,19 @@ return function(root, test, eq, viewport)
       end
       untilSeen(function() return remoteClaim() and remoteClaim().opportunity == opportunity end)
       untilSeen(function() return guest:status():find("nameplate seat=2 actor=82 target=777", 1, true) end)
-      local found = {}
-      for _, obj in pairs(objects) do
+      local found, arrow = {}
+      for id, obj in pairs(objects) do
         if obj.text then found[obj.text] = obj.parent end
-        if obj.animation == "CodexButton_Down" then eq(obj.parent, 777) end
+        if obj.animation == "Arrow_DownHighlight" then
+          eq(arrow, nil)
+          eq(obj.parent, 777)
+          arrow = id
+        end
       end
       assert(found[primaryName] and found[primaryName] ~= 40000)
       eq(objects[found[primaryName]].GrannyModel, "Melinoe_Mesh")
-      eq(found.Remote, 777)
+      eq(found.Remote, nil)
+      assert(arrow and guest:status():find("target=777 label=none arrow=" .. arrow .. " name=Remote", 1, true))
       assert(game.session.slots[3].name == "Other")
       assert(not guest.public.chooseRemoteBoon("7/2/2", option))
       assert(not guest.public.chooseRemoteBoon(opportunity, "PoseidonCastBoon"))
@@ -359,6 +364,7 @@ return function(root, test, eq, viewport)
       previous = #host.inputs
       host:queue("player remove Remote\nplayer add Remote\n")
       untilSeen(function() return guest:status():find("connection=retrying", 1, true) end)
+      eq(objects[arrow], nil)
       eq(#host.inputs, previous)
       eq(selections, 0)
       assert(slot.connected and slot.connectionGeneration == 3)
@@ -366,6 +372,9 @@ return function(root, test, eq, viewport)
       claim.grantOptions = { option, special }
       host:queue("player remove Remote\n")
       untilSeen(function() return slot.connectionGeneration == 4 and remoteClaim() and remoteClaim().opportunity end)
+      untilSeen(function()
+        return guest:status():find("nameplate seat=2 actor=82 target=777 label=none arrow=%d+ name=Remote") ~= nil
+      end)
       local own = remoteClaim()
       assert(not guest.public.chooseRemoteBoon(own.opportunity, "PoseidonCastBoon"))
       local labels, buttons = {}, {}

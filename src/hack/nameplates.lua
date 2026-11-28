@@ -42,21 +42,14 @@ local function addLabel(g, target, name)
   end)
 end
 
-local function addArrow(g, target, arrowOnly)
+local function addArrow(g, target)
   return spawn(g, { Name = "BlankObstacleNoTimeModifier", Group = group, DestinationId = target }, function(id)
-    if arrowOnly then
-      -- The host has no text above its head. Use that space for a solid,
-      -- high-contrast pointer from the stock UI's selected down button.
-      g.Attach({ Id = id, DestinationId = target, OffsetY = -182 })
-      g.SetAnimation({ DestinationId = id, Name = "Arrow_DownHighlight" })
-      g.SetScale({ Id = id, Fraction = 0.95 })
-      g.SetColor({ Id = id, Color = { 255, 212, 64, 255 } })
-      g.AddOutline({ Id = id, R = 22, G = 14, B = 6, Opacity = 1, Thickness = 3, Threshold = 0.15 })
-    else
-      g.Attach({ Id = id, DestinationId = target, OffsetY = -132 })
-      g.SetAnimation({ DestinationId = id, Name = "CodexButton_Down" })
-      g.SetScale({ Id = id, Fraction = 0.55 })
-    end
+    -- Use the stock UI's selected down button for the local player.
+    g.Attach({ Id = id, DestinationId = target, OffsetY = -182 })
+    g.SetAnimation({ DestinationId = id, Name = "Arrow_DownHighlight" })
+    g.SetScale({ Id = id, Fraction = 0.95 })
+    g.SetColor({ Id = id, Color = { 255, 212, 64, 255 } })
+    g.AddOutline({ Id = id, R = 22, G = 14, B = 6, Opacity = 1, Thickness = 3, Threshold = 0.15 })
   end)
 end
 
@@ -123,13 +116,14 @@ end
 local function draw(g, plate, hero, origin)
   local target = plate.binding or placePeer(g, plate, hero, hero.x + origin.x, hero.y + origin.y)
   if not target then return end
-  if not plate.arrowOnly and not present(g, plate.label) then
+  if plate.arrowOnly then
+    if not present(g, plate.arrow) then
+      plate.arrow = nil
+      plate.arrow = addArrow(g, target)
+    end
+  elseif not present(g, plate.label) then
     plate.label = nil
     plate.label = addLabel(g, target, hero.displayName)
-  end
-  if plate.own and not present(g, plate.arrow) then
-    plate.arrow = nil
-    plate.arrow = addArrow(g, target, plate.arrowOnly)
   end
 end
 
@@ -157,15 +151,15 @@ function Nameplates.update(state, g, room, heroes, viewer, localHeroId, remoteRo
     if h.alive == true and identified(h) and (remoteRoom or present(g, h.id)) then
       seen[seat] = true
       local own = seat == viewer
-      local arrowOnly = own and not remoteRoom
       local binding = h.id
       if remoteRoom then binding = own and localHeroId or nil end
       local instance = remoteRoom and remoteRoom.id
       local p = state.bySeat[seat]
+      -- The old play viewport kept arrowOnly=false on its local name and arrow.
       if not p or p.actor ~= h.id or p.binding ~= binding or p.remoteRoom ~= instance or p.name ~= h.displayName
-        or p.own ~= own or (p.arrowOnly == true) ~= arrowOnly then
+        or (p.arrowOnly == true) ~= own then
         if p then erase(g, p) end
-        p = { actor = h.id, binding = binding, name = h.displayName, own = own, arrowOnly = arrowOnly, remoteRoom = instance }
+        p = { actor = h.id, binding = binding, name = h.displayName, arrowOnly = own, remoteRoom = instance }
         state.bySeat[seat] = p
       end
       local ok, reason = pcall(draw, g, p, h, origin)
