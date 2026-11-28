@@ -263,11 +263,26 @@ class Snapshot:
         return [actors[seat] for seat in sorted(SEATS)] if valid else []
 
     def survivor_clear(self, offer):
+        return self.clear_offer_ready(offer) and self.survivor_roster(offer)
+
+    def clear_offer_ready(self, offer):
         world = self.world
-        return (offer.get("kind") == "clear" and offer.get("mode") == "clear"
+        return (self.phase == "active" and offer.get("kind") == "clear" and offer.get("mode") == "clear"
                 and world.get("encounterState") == "active" and offer.get("key") == world.get("encounter")
-                and offer.get("wave") == world.get("wave") and clear_method_supported(offer)
-                and self.survivor_roster(offer))
+                and clear_method_supported(offer) and self.clear_wave_matches(offer))
+
+    def clear_wave_matches(self, offer):
+        wave = self.world.get("wave")
+        if wave != "none":
+            return offer.get("wave") == wave
+        # Stock ArachneCombatF/G spawn from scripts without CurrentWaveNum.
+        # Older clear quotes omit nil; the current adapter explicitly writes none.
+        encounter = self.world.get("encounter")
+        biome = self.world.get("biome")
+        return (self.stock_room_ready() and self.world.get("dream") == "false" and biome in {"F", "G"}
+                and encounter == "ArachneCombat" + biome and offer.get("key") == encounter
+                and bool(re.fullmatch(biome + r"_Combat[0-9]{2}", self.map or ""))
+                and offer.get("wave") in {None, "none"})
 
     def survivor_use(self, offer):
         zero_costs = offer.get("zeroCosts", "")
@@ -442,9 +457,7 @@ class Evidence:
         if not free_stock_use(offer):
             return []
         world = snapshot.world
-        clear = (kind == "clear" and mode == "clear" and world.get("encounterState") == "active"
-                 and offer.get("key") == world.get("encounter") and offer.get("wave") == world.get("wave")
-                 and clear_method_supported(offer))
+        clear = snapshot.clear_offer_ready(offer)
         pickup = (kind == "interact" and handler in SURVIVOR_USE_HANDLERS
                   and offer.get("required") == "true" and offer.get("key") == subject) or self.scylla_pearl_offer(snapshot, offer)
         exit_ = (kind == "exit" and handler == "AttemptUseDoor" and offer.get("destinationMode") == "assigned"
@@ -454,11 +467,9 @@ class Evidence:
         return []
 
     def action_source(self, snapshot, offer):
-        if offer.get("kind") == "clear" and offer.get("method") == "ordinary":
-            world = snapshot.world
-            if (offer.get("mode") != "clear" or snapshot.phase != "active" or world.get("encounterState") != "active"
-                    or not offer.get("wave") or offer["wave"] != world.get("wave")
-                    or offer.get("key") != world.get("encounter") or not clear_method_supported(offer)):
+        if (offer.get("kind") == "clear" and (offer.get("method") == "ordinary"
+                or (offer.get("mode") == "clear" and snapshot.world.get("wave") == "none"))):
+            if not snapshot.clear_offer_ready(offer):
                 return False
         if offer.get("purpose") == "arachneCocoon":
             return self.cocoon_source(snapshot, offer)
@@ -745,8 +756,10 @@ class Evidence:
         if offer.get("survivorSeat"):
             require(all(ack.get(key) == offer[key] for key in ("survivorSeat", "survivorActor")),
                     "Authority action receipt disagrees with the offered survivor")
+        unnumbered = intent["kind"] == "clear" and before.world.get("wave") == "none"
         if offer.get("method") == "ordinary":
-            require(ack.get("method") == "ordinary" and ack.get("wave") == offer.get("wave")
+            require(ack.get("method") == "ordinary" and before.clear_wave_matches({**offer, "wave": ack.get("wave")})
+                    and (offer.get("wave") != "none" or ack.get("wave") == "none")
                     and not any(field in ack for field in ("targetId", "targetName", "damageUnit")),
                     "Ordinary clear receipt disagrees with its exact stock wave")
         if state != "completed":
@@ -758,6 +771,22 @@ class Evidence:
                 else:
                     self.observe_cocoon_break(intent, before, current, offer, ack)
             return
+        if unnumbered:
+            require(before.clear_offer_ready(offer) and ack.get("wave", "none") == "none"
+                    and ack.get("method", offer.get("method")) == offer.get("method"),
+                    "Unnumbered clear receipt disagrees with its original stock encounter")
+            if (self.stock_room_scope(current.world) != self.stock_room_scope(before.world)
+                    or current.world.get("encounter") != intent["key"] or current.world.get("wave") != "none"
+                    or not current.stock_room_ready()):
+                return
+            if offer.get("method") != "ordinary":
+                started = number(ack.get("workerStarted"))
+                require(ack.get("reason") == "stock_clear_returned" and ack.get("workerSettled") == "true"
+                        and ack.get("workerPending") == ack.get("workerInFlight") == "0"
+                        and started and started == number(ack.get("workerReturned")) and number(ack.get("resolved")),
+                        "Unnumbered clear receipt does not prove the original worker returned")
+                self.confirm_action(intent, before, current, ack)
+                return
         if offer.get("method") == "ordinary":
             self.check_ordinary_clear(ack)
             self.confirm_action(intent, before, current, ack)
@@ -1161,11 +1190,7 @@ class Evidence:
         failure = self.blocked_action
         offer, ack = failure["offer"], failure["ack"]
         source = self.pending[1]
-        if (offer.get("kind") == "clear" and offer.get("mode") == "clear"
-                and clear_method_supported(offer) and source.phase == "active"
-                and source.world.get("encounterState") == "active" and offer.get("key") == source.world.get("encounter")
-                and offer.get("wave") == source.world.get("wave")
-                and ack.get("state") == "failed" and ack.get("reason") in {
+        if (source.clear_offer_ready(offer) and ack.get("state") == "failed" and ack.get("reason") in {
                     "room_changed_before_stock_Kill_returned", "stock_clear_attacker_changed", "stock_clear_room_departed"}):
             return failure
         return None
