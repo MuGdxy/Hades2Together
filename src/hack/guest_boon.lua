@@ -2,7 +2,7 @@
 -- beneficiary. Only deterministic world-only requirements go back to retail.
 local Guest = {}
 
-local function randomStream(salt, room, offer, seat, round)
+function Guest.stream(salt, room, offer, seat, round)
   local seed = 1
   for _, n in ipairs({ salt, room, offer, seat, round }) do
     for c in (tostring(n) .. "/"):gmatch(".") do seed = (seed * 131 + c:byte()) % 2147483647 end
@@ -92,7 +92,7 @@ local function rarityPool(definitions, names, rarity)
   return indices
 end
 
-local function draw(g, run, source, unit, random, previous)
+local function draw(g, run, source, unit, random, previous, scene)
   local room, owned = run.CurrentRoom, unit.TraitDictionary
   assert(type(owned) == "table" and type(unit.Traits) == "table" and type(unit.BoonData) == "table",
     "missing beneficiary data")
@@ -100,7 +100,7 @@ local function draw(g, run, source, unit, random, previous)
     and g.TableLength(assert(g.GameState.RunHistory)) == 0
   assert(source.Name == "PoseidonUpgrade" and not source.StackOnly and not source.UpgradeOnPick
     and not source.TransformingTraits and not (room.ForcedReward and room.ForcedReward.ForcedUpgradeOptions)
-    and not (room.ForceLootTableFirstRun and firstRun), "special loot")
+    and not (room.ForceLootTableFirstRun and firstRun and not scene), "special loot")
   local maximum = g.GetTotalLootChoices()
   assert(type(maximum) == "number" and maximum > 0 and maximum % 1 == 0, "unknown choice count")
   local occupied, restricted = {}, false
@@ -213,8 +213,10 @@ local function draw(g, run, source, unit, random, previous)
 end
 
 function Guest.roll(g, run, offer, unit, salt, room, seat, round, previous)
-  local random = randomStream(salt, room, offer.id, seat, round)
-  local ok, result = pcall(draw, g, run, offer.source, unit, random, previous)
+  local scene = offer.scene
+  local random = scene and Guest.stream(scene.seed, 0, 0, seat, round)
+    or Guest.stream(salt, room, offer.id, seat, round)
+  local ok, result = pcall(draw, g, run, offer.source, unit, random, previous, scene)
   if ok then return result end
   return { reason = tostring(result) }
 end

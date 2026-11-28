@@ -78,7 +78,7 @@ local function submitSample(words, submitInput, maxPlayers)
   return "OK input " .. seat
 end
 
-function Console.execute(console, line, submitInput, submitBoon, killAll)
+function Console.execute(console, line, submitInput, submitBoon, killAll, prepareScene)
   if type(line) ~= "string" then
     return "ERR empty"
   end
@@ -96,7 +96,8 @@ function Console.execute(console, line, submitInput, submitBoon, killAll)
 
   if head == "help" then
     return "OK commands: help | status | players | player add [name] | player remove <slot|name> | enter [map] | play"
-      .. " | env kill-all | boon <seat> <room/reward/round> <option> | input <seat> <moveX> <moveY> [action ...]; V" .. Actions.VERSION .. " actions: " .. Actions.names()
+      .. " | env kill-all | env enemy <type> <count> <hp> | env boon <seed> <pool> | env door <id>"
+      .. " | boon <seat> <room/reward/round> <option> | input <seat> <moveX> <moveY> [action ...]; V" .. Actions.VERSION .. " actions: " .. Actions.names()
       .. "; player remove marks the seat offline; player add with the same name reconnects it"
   end
 
@@ -105,6 +106,14 @@ function Console.execute(console, line, submitInput, submitBoon, killAll)
   end
 
   if head == "env" then
+    local verb = words[2]
+    if verb == "enemy" or verb == "boon" or verb == "door" then
+      local command = "env " .. verb
+      if not Session.isAuthority(session) or not prepareScene then return "ERR " .. command .. " requires local authority" end
+      local request, reason = prepareScene(verb, words)
+      if not request then return "ERR " .. command .. " reason=" .. reason end
+      return "OK " .. command .. " accepted request=" .. request
+    end
     if #words ~= 2 or words[2] ~= "kill-all" then return "ERR usage: env kill-all" end
     if not Session.isAuthority(session) or not killAll then return "ERR env kill-all requires local authority" end
     local request, reason = killAll()
