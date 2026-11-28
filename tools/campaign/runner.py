@@ -328,6 +328,8 @@ class Evidence:
         self.continuations = []
         self.continuation_progress = {}
         self.spell_sources = {}
+        self.palace_opening = None
+        self.palace_returns = []
         self.history = []
         self.failures = []
         self.dispatch_expiries = {}
@@ -438,6 +440,8 @@ class Evidence:
         return []
 
     def action_source(self, snapshot, offer):
+        if offer.get("purpose") == "palaceReturn":
+            return self.palace_source(snapshot, offer)
         if offer.get("purpose") == "seleneSpell":
             return self.spell_opening_source(snapshot, offer)
         if offer.get("kind") == "spell":
@@ -713,6 +717,11 @@ class Evidence:
                     "Authority action receipt disagrees with the offered survivor")
         if state != "completed":
             return
+        if offer.get("purpose") == "palaceReturn" or ack.get("reason") == "stock_palace_presentation_observed":
+            if self.check_palace_opening(before, current, offer, ack):
+                self.confirm_action(intent, before, current, ack)
+                self.palace_opening = (self.history[-1], current)
+            return
         if offer.get("purpose") == "seleneSpell" or ack.get("reason") == "stock_spell_presentation_observed":
             if self.check_spell_opening(before, current, offer, ack):
                 self.confirm_action(intent, before, current, ack)
@@ -796,6 +805,57 @@ class Evidence:
         self.pending = None
         if intent["kind"] == "clear":
             self.clears.add((before.generation, intent["key"]))
+
+    @staticmethod
+    def palace_source(snapshot, offer):
+        texts = offer.get("palaceTexts", "").split("+")
+        world = snapshot.world
+        return (snapshot.map == "Q_Story01" and snapshot.actors and snapshot.stock_room_ready()
+                and snapshot.phase == "active" and world.get("inputAllowed") == "true" and world.get("screen") == "none"
+                and world.get("dream") == "false" and offer.get("kind") == "interact"
+                and offer.get("mode") == "use" and offer.get("purpose") == "palaceReturn"
+                and offer.get("id") == "792347" and offer.get("handler") == "UseDummyLoot"
+                and offer.get("key") == offer.get("object") == "EndRunBoon" and "cost" not in offer and free_stock_use(offer)
+                and len(texts) == len(set(texts)) and all(re.fullmatch(r"PalaceBoonExit\w+", text) for text in texts))
+
+    @staticmethod
+    def palace_dialogue(world, text):
+        return (world.get("screen") == "Dialog" and world.get("dialogue") == text
+                and world.get("waiter") == "NarrativeLineNextInput"
+                and world.get("dialogueSourceId") == "792347" and world.get("dialogueSourceName") == "EndRunBoon")
+
+    def check_palace_opening(self, before, current, offer, ack):
+        require(self.palace_source(before, offer), "Palace opening has no exact stock EndRunBoon offer")
+        dialogue = ack.get("dialogue")
+        require(ack.get("reason") == "stock_palace_presentation_observed" and ack.get("pressed") == "true"
+                and ack.get("handlerObserved") == "UseDummyLoot" and ack.get("sourceId") == "792347"
+                and ack.get("sourceName") == "EndRunBoon" and ack.get("waiter") == "NarrativeLineNextInput"
+                and ack.get("dialogueSourceId", "792347") == "792347" and ack.get("dialogueSourceName", "EndRunBoon") == "EndRunBoon"
+                and dialogue in offer["palaceTexts"].split("+"),
+                "Palace opening receipt does not prove an offered native dialogue from EndRunBoon")
+        return (self.stock_room_scope(before.world) == self.stock_room_scope(current.world)
+                and current.stock_room_ready() and current.phase == "presentation" and current.bindings == before.actors
+                and current.world.get("primaryActor") == before.world.get("primaryActor")
+                and self.palace_dialogue(current.world, dialogue))
+
+    def record_palace_return(self, current):
+        if not self.palace_opening:
+            return
+        opening, source = self.palace_opening
+        if (current.generation != source.generation + 1 or current.map != "Hub_Main" or current.phase != "retired"
+                or not current.actors or not current.stock_room_ready() or current.world.get("hub") != "true"
+                or current.world.get("heroDead") != "true" or current.world.get("night") != source.world.get("night")):
+            return
+        advance = self.history[-1]
+        if (advance["kind"] != "advance" or advance["ack"].get("reason") != "stock_dialogue_advanced"
+                or self.stock_room_scope(advance["before"]) != self.stock_room_scope(source.world)
+                or not self.palace_dialogue(advance["before"], opening["ack"]["dialogue"])):
+            return
+        loaded = self.scoped_arrival(source, current, "Hub_Main")
+        require(self.newer_room_event(source, loaded), "Palace return lacks a newer stock Crossroads room instance")
+        self.palace_returns.append({"opening": opening["request"], "advance": advance["request"], "dialogue": opening["ack"]["dialogue"],
+                                    "before": source.world, "after": current.world, "loaded": loaded})
+        self.palace_opening = None
 
     @staticmethod
     def spell_opening_source(snapshot, offer):
@@ -1759,6 +1819,7 @@ class Evidence:
         self.observe_gathering(current)
         self.record_boss(current, events, event)
         self.record_story(before, current, event)
+        self.record_palace_return(current)
         self.check_replay(current, event)
         if not before or current.semantic() != before.semantic() or len(self.history) != old_history or any(
                 row.get("kind") in {"room", "bossPhase"} for row in events):
@@ -1956,6 +2017,7 @@ class Journal:
         self.observed_transfers = 0
         self.observed_departures = 0
         self.observed_presentations = 0
+        self.recorded_palace_returns = 0
         self.recorded_cancellations = 0
         self.recorded_browse_attempts = 0
         self.recorded_purchase_recoveries = 0
@@ -2027,6 +2089,11 @@ class Journal:
                     and event["action"] == self.evidence.continuations[self.confirmed_continuations],
                     "Boss continuation confirmation disagrees with its stock readback")
             self.confirmed_continuations += 1
+        elif kind == "palace_return":
+            require(self.recorded_palace_returns < len(self.evidence.palace_returns)
+                    and event["arrival"] == self.evidence.palace_returns[self.recorded_palace_returns],
+                    "Palace return record disagrees with the stock dialogue and Crossroads arrival")
+            self.recorded_palace_returns += 1
         elif kind == "not_enqueued":
             self.register_prequeue_refusal(event["refusal"])
         elif kind == "prequeue_expiry":
@@ -2203,6 +2270,8 @@ class Journal:
             summary.insert(-1, f"Required stock pickups safely reoffered before Use {len(proof.required_use_recoveries)}")
         if proof.continuations:
             summary.insert(-1, f"Stock boss presentation actions verified {len(proof.continuations)}")
+        if proof.palace_returns:
+            summary.insert(-1, f"Stock palace returns to the Crossroads {len(proof.palace_returns)}")
         if proof.clear_retirements:
             summary.insert(-1, f"Failed clears retired after stock return {len(proof.clear_retirements)}")
         if proof.clear_settlements:
@@ -2221,6 +2290,7 @@ class Journal:
                       confirmedActions=len(proof.history), confirmedRooms=len(proof.rooms),
                       confirmedContinuations=len(proof.continuations),
                       pendingContinuation=proof.continuation_pending[0] if proof.continuation_pending else None,
+                      palaceReturns=len(proof.palace_returns),
                       failedActions=len(proof.failures), lastFailure=failure,
                       observedAutoTransfers=len(proof.auto_transfers),
                       observedDepartures=len(proof.departures),
@@ -2449,6 +2519,8 @@ def drive(stage, journal, version):
                 journal.add("continuation_confirmation", action=proof.continuations[journal.confirmed_continuations])
             while journal.confirmed < len(proof.history):
                 journal.add("confirmation", action=proof.history[journal.confirmed])
+            while journal.recorded_palace_returns < len(proof.palace_returns):
+                journal.add("palace_return", arrival=proof.palace_returns[journal.recorded_palace_returns])
             while journal.failed_actions < len(proof.failures):
                 journal.add("action_failure", action=proof.failures[journal.failed_actions])
             while journal.observed_transfers < len(proof.auto_transfers):
