@@ -199,6 +199,64 @@ assert(authority:KillAllReceipt().canceled == 1 and not phased.IsDead)
 assert(authority:KillAll())
 assert(authority:KillAllReceipt().state == "empty" and not phased.IsDead)
 
+-- The stock collision port is a relative query. The movement double applies
+-- native-style samples against a wall, and sets focus only across that wall.
+screen = nil
+local door = { Name = "ErebusExitDoor", ObjectId = 9, Room = { Name = "F_Combat02" }, ReadyToUse = true,
+  OnUseEvents = { { FunctionName = "AttemptUseDoor" } } }
+g.MapState.OfferedExitDoors = {[9] = door}
+g.CheckRoomExitsReady = function() return true end
+g.CheckSpecialDoorRequirement = function() end
+local x, y, doorX, doorY = 0, 0, 500, 0
+local function wall(px, py) return px >= 140 and px <= 240 and math.abs(py) < 190 end
+local presses, queries = 0, 0
+game.location = function(_, id)
+  if id == hero.ObjectId then return x, y end
+  return doorX, doorY
+end
+g.IsLocationBlocked = function(args)
+  assert(args.Id == hero.ObjectId and args.CheckUnits == false)
+  queries = queries + 1
+  return wall(x + args.OffsetX, y + args.OffsetY)
+end
+g.GetDistance = function()
+  return math.sqrt((x - doorX)^2 + (y - doorY)^2)
+end
+function game:SubmitInput(_, _, input)
+  local nextX, nextY = x + input.moveX * 18, y + input.moveY * 18
+  if not wall(nextX, nextY) then x, y = nextX, nextY end
+  mapState.ActiveUseTarget = g.GetDistance() < 135 and door or nil
+  if input.buttons == 16 then
+    assert(mapState.ActiveUseTarget == door)
+    presses = presses + 1
+    g.GameState.UseRecord[door.Name] = presses
+  end
+  return true
+end
+local exit = assert(find(publish(), "key", door.Room.Name, "exit"))
+assert(exit.targetX == "500" and exit.distance == "500" and exit.focused == "false")
+assert(submit("navigate", 2, exit.campaignOffer))
+for _ = 1, 140 do
+  rows = publish()
+  if find(rows, "campaignAck", "navigate").state ~= "accepted" then break end
+end
+local arrival = assert(find(rows, "campaignAck", "navigate"))
+assert(queries > 0 and arrival.navigation == "stock_collision_grid" and presses == 1)
+assert(arrival.state == "completed" and arrival.pressed == "true" and arrival.retryable == "false")
+
+x, y, mapState.ActiveUseTarget = 0, 0, nil
+local other = { Name = door.Name, ObjectId = 10, Room = door.Room, ReadyToUse = true, OnUseEvents = door.OnUseEvents }
+g.MapState.OfferedExitDoors = {[10] = other}
+local first = assert(find(publish(), "key", other.Room.Name, "exit")).campaignOffer
+g._worldTime = 0
+assert(submit("walk-timeout", 2, first))
+g._worldTime = 21
+rows = publish()
+local timeout = assert(find(rows, "campaignAck", "walk-timeout"))
+assert(timeout.state == "failed" and timeout.pressed == "false" and timeout.retryable == "true")
+local fresh = assert(find(publish(), "key", other.Room.Name, "exit")).campaignOffer
+assert(fresh and fresh ~= first and not submit("old-exit-token", 2, first) and presses == 1)
+
 if arg and arg[1] then
   local function retail(file)
     local handle = assert(io.open(arg[1] .. "/" .. file .. ".lua", "r"))
