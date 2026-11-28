@@ -107,6 +107,14 @@ def free_stock_use(offer):
             and (zero_costs is None or ZERO_STOCK_COSTS.fullmatch(zero_costs)))
 
 
+def clear_method_supported(offer):
+    method = offer.get("method")
+    if method != "ordinary":
+        return method in {"kill", "damage"}
+    return (not any(field in offer for field in ("targetId", "targetName", "damageUnit"))
+            and number(offer.get("killTargets")) is not None and bool(number(offer.get("damageTargets"))))
+
+
 def fields(line):
     separator = ""
     if not line.startswith("campaign"):
@@ -258,7 +266,7 @@ class Snapshot:
         world = self.world
         return (offer.get("kind") == "clear" and offer.get("mode") == "clear"
                 and world.get("encounterState") == "active" and offer.get("key") == world.get("encounter")
-                and offer.get("wave") == world.get("wave") and offer.get("method") in {"kill", "damage"}
+                and offer.get("wave") == world.get("wave") and clear_method_supported(offer)
                 and self.survivor_roster(offer))
 
     def survivor_use(self, offer):
@@ -430,7 +438,7 @@ class Evidence:
         world = snapshot.world
         clear = (kind == "clear" and mode == "clear" and world.get("encounterState") == "active"
                  and offer.get("key") == world.get("encounter") and offer.get("wave") == world.get("wave")
-                 and offer.get("method") in {"kill", "damage"})
+                 and clear_method_supported(offer))
         pickup = (kind == "interact" and handler in SURVIVOR_USE_HANDLERS
                   and offer.get("required") == "true" and offer.get("key") == subject) or self.scylla_pearl_offer(snapshot, offer)
         exit_ = (kind == "exit" and handler == "AttemptUseDoor" and offer.get("destinationMode") == "assigned"
@@ -440,6 +448,12 @@ class Evidence:
         return []
 
     def action_source(self, snapshot, offer):
+        if offer.get("kind") == "clear" and offer.get("method") == "ordinary":
+            world = snapshot.world
+            if (offer.get("mode") != "clear" or snapshot.phase != "active" or world.get("encounterState") != "active"
+                    or not offer.get("wave") or offer["wave"] != world.get("wave")
+                    or offer.get("key") != world.get("encounter") or not clear_method_supported(offer)):
+                return False
         if offer.get("purpose") == "palaceReturn":
             return self.palace_source(snapshot, offer)
         if offer.get("purpose") == "familyRescue":
@@ -719,7 +733,15 @@ class Evidence:
         if offer.get("survivorSeat"):
             require(all(ack.get(key) == offer[key] for key in ("survivorSeat", "survivorActor")),
                     "Authority action receipt disagrees with the offered survivor")
+        if offer.get("method") == "ordinary":
+            require(ack.get("method") == "ordinary" and ack.get("wave") == offer.get("wave")
+                    and not any(field in ack for field in ("targetId", "targetName", "damageUnit")),
+                    "Ordinary clear receipt disagrees with its exact stock wave")
         if state != "completed":
+            return
+        if offer.get("method") == "ordinary":
+            self.check_ordinary_clear(ack)
+            self.confirm_action(intent, before, current, ack)
             return
         if offer.get("purpose") == "palaceReturn" or ack.get("reason") == "stock_palace_presentation_observed":
             if self.check_palace_opening(before, current, offer, ack):
@@ -815,8 +837,20 @@ class Evidence:
     def confirm_action(self, intent, before, current, ack):
         self.history.append({**intent, "before": before.world, "after": current.world, "ack": ack})
         self.pending = None
-        if intent["kind"] == "clear":
+        if intent["kind"] == "clear" and before.offered[intent["token"]].get("method") != "ordinary":
             self.clears.add((before.generation, intent["key"]))
+
+    @staticmethod
+    def check_ordinary_clear(ack):
+        keys = ("killTargets", "damageTargets", "killResolved", "damageResolved", "targets", "resolved", "workerStarted", "workerReturned")
+        counts = [number(ack.get(key)) for key in keys]
+        require(None not in counts, "Ordinary clear receipt lacks native worker counts")
+        kill, damage, killed, damaged, targets, resolved, started, returned = counts
+        require(ack.get("reason") == "stock_clear_returned" and ack.get("workerSettled") == "true"
+                and ack.get("workerPending") == ack.get("workerInFlight") == "0" and damage > 0
+                and targets == kill + damage and resolved == killed + damaged
+                and killed <= kill and damaged <= damage and 0 < resolved <= returned == started <= targets,
+                "Ordinary clear receipt does not prove a settled native result")
 
     @staticmethod
     def palace_source(snapshot, offer):
@@ -1016,7 +1050,7 @@ class Evidence:
         offer, ack = failure["offer"], failure["ack"]
         source = self.pending[1]
         if (offer.get("kind") == "clear" and offer.get("mode") == "clear"
-                and offer.get("method") in {"kill", "damage"} and source.phase == "active"
+                and clear_method_supported(offer) and source.phase == "active"
                 and source.world.get("encounterState") == "active" and offer.get("key") == source.world.get("encounter")
                 and offer.get("wave") == source.world.get("wave")
                 and ack.get("state") == "failed" and ack.get("reason") in {
