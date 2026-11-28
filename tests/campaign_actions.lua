@@ -383,12 +383,16 @@ g.MapState.RoomRequiredObjects = {[loot.ObjectId] = loot}
 g.MapState.ActiveObstacles = {}
 mapState.ActiveUseTarget = loot
 local pickups = 0
+local expectedLoot = loot
 g.UseLoot = function(source)
-  assert(source == loot)
+  assert(source == expectedLoot)
   pickups, inputAllowed = pickups + 1, false
+  g.GameState.UseRecord[source.Name] = (g.GameState.UseRecord[source.Name] or 0) + 1
 end
+local pickupSamples = 0
 function game:SubmitInput(_, _, input)
-  if input.buttons == 16 then g.UseLoot(loot) end
+  pickupSamples = pickupSamples + 1
+  if input.buttons == 16 then g.UseLoot(expectedLoot) end
   return true
 end
 local pickup = assert(find(publish(), "key", loot.Name, "interact"))
@@ -399,14 +403,47 @@ rows = publish()
 assert(pickups == 1 and find(rows, "campaignAck", "pickup").state == "accepted")
 g.CurrentLootData = loot
 screen = { Name = "Dialog", ClipboardText = "DemeterFirstPickUp", Source = loot }
+g.HasWaitUntil = function() return false end
+rows = publish()
+assert(find(rows, "campaignWorld", "1").pickupId == "2000036")
+assert(find(rows, "campaignAck", "pickup").state == "accepted")
+assert(pickupSamples == 3 and pickups == 1)
 g.HasWaitUntil = function(name) return name == "NarrativeLineNextInput" end
+screen.Source = { Name = loot.Name, ObjectId = loot.ObjectId }
+rows = publish()
+assert(find(rows, "campaignAck", "pickup").state == "accepted")
+screen.Source = loot
 rows = publish()
 local pickupWorld = assert(find(rows, "campaignWorld", "1"))
 assert(pickupWorld.pickupId == "2000036" and pickupWorld.pickupName == "DemeterUpgrade")
+assert(pickupWorld.pickupWaiter == "NarrativeLineNextInput" and pickupSamples == 3 and pickups == 1)
 local pickupAck = assert(find(rows, "campaignAck", "pickup"))
 assert(pickupAck.state == "completed" and pickupAck.reason == "stock_presentation_observed")
 assert(pickupAck.sourceId == "2000036" and pickupAck.sourceName == loot.Name and pickupAck.pressed == "true")
 assert(find(rows, "key", "DemeterFirstPickUp", "advance"))
+
+local secondLoot = { Name = "PoseidonUpgrade", ObjectId = 2000037, OnUsedFunctionName = "UseLoot" }
+expectedLoot, screen, inputAllowed = secondLoot, nil, true
+g.LootObjects = {[secondLoot.ObjectId] = secondLoot}
+g.MapState.RoomRequiredObjects = {[secondLoot.ObjectId] = secondLoot}
+mapState.ActiveUseTarget = secondLoot
+local secondPickup = assert(find(publish(), "key", secondLoot.Name, "interact"))
+assert(submit("choice-pickup", 4, secondPickup.campaignOffer))
+publish()
+publish()
+rows = publish()
+assert(find(rows, "campaignAck", "choice-pickup").state == "accepted")
+g.CurrentLootData = secondLoot
+screen = { Name = "UpgradeChoice", Source = secondLoot, KeepOpen = true, Components = {} }
+g.ScreenAnchors = { ChoiceScreen = screen }
+g.HasWaitUntil = function() return false end
+rows = publish()
+assert(find(rows, "campaignAck", "choice-pickup").state == "accepted")
+g.HasWaitUntil = function(name) return name == "ScreenInputUpgradeChoice" end
+rows = publish()
+assert(find(rows, "campaignWorld", "1").pickupWaiter == "ScreenInputUpgradeChoice")
+assert(find(rows, "campaignAck", "choice-pickup").state == "completed")
+assert(pickupSamples == 6 and pickups == 2)
 
 screen, inputAllowed = nil, true
 mapState.ActiveUseTarget = nil
@@ -506,6 +543,10 @@ if arg and arg[1] then
   has(ui, "local inputResult = NotifyResultsTable[notifyName]")
   has(ui, "if button ~= nil and button.OnPressedFunctionName ~= nil and IsUseable({ Id = button.Id })")
   local narrative = retail("NarrativeLogic")
+  local playText = assert(narrative:find("function PlayTextLines( source, textLines, args )", 1, true))
+  local openDialog = assert(narrative:find("OnScreenOpened( screen )", playText, true))
+  local waitForInput = assert(narrative:find('waitUnmodified( line.InputDelay or 0.17 )', openDialog, true))
+  assert(narrative:find('notifyName = "NarrativeLineNextInput"', waitForInput, true))
   has(narrative, 'notifyName = "NarrativeLineNextInput"')
   has(narrative, 'notifyName = "NarrativeLineChoiceInput"')
   has(retail("QuestLogLogic"), 'OnPressedFunctionName = "CashOutQuest"')
@@ -532,6 +573,8 @@ if arg and arg[1] then
   has(retail("DeathLoopLogic"), 'currentRun = StartNewRun( currentRun,')
   has(retail("EncounterLogic"), 'local spawnTriggerNotify = "PortalWithinDistance"')
   has(retail("InteractLogic"), "CurrentLootData = loot")
+  has(retail("RoomLogic"), "AttachLua({ Id = lootId, Table = loot })")
+  has(retail("EventPresentation"), "PlayTextLines( loot, textLines, args )")
   print("ok installed retail action and phase dispatch anchors")
 end
 print("ok campaign offer eligibility, native Use samples, scope, menu, receipts and phased clear doubles")
