@@ -4,7 +4,7 @@
 
 十字路口预言、朵拉送礼和神秘种子花园的独立预设、操作与回执见[十字路口奖励操作](stage-setup.md#十字路口奖励操作)。
 
-用 `h2t.ps1 profile create|open|status|stop` 管理同一队伍的跨启动进度。创建参数、控制页和检查点范围见[十字路口私有进度档](private-crossroads.md)。
+用 `h2t.ps1 profile create|import|open|status|stop` 管理同一队伍的跨启动进度。离线导入、创建参数和检查点范围见[十字路口私有进度档](private-crossroads.md)。
 
 控制页是单独的本机网页。游戏收到更新回调时，会从 `%USERPROFILE%\Hades2Together\commands.txt` 取走命令。标题画面在已测试的 Steam 构建上没有触发该回调，切换窗口焦点无法替代进图。
 

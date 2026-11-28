@@ -59,6 +59,8 @@ if mode == "write" then
   state.Resources.GiftPoints = 0 -- Later native spending becomes the new absolute balance.
   local latest = Journal.encode(State.capture(g, profile))
   assert(Journal.commit(root, 2, latest))
+  assert(Journal.readSlot(root, 1).payload == older)
+  assert(Journal.readSlot(root, 0).payload == latest)
   local torn = assert(io.open(root .. "/checkpoint.1.tmp", "wb"))
   assert(torn:write("H2TCP1 3 999 00000000\npartial"))
   assert(torn:close())
