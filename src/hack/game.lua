@@ -37,7 +37,7 @@ function Game:HubWalletBalance(seat, resource)
 end
 
 function Game:HubWalletReceipt(seat, eventId)
-  return HubWallet.receipt(self, rom.game, seat, eventId)
+  return HubGarden.receipt(self, rom.game, seat, eventId)
 end
 
 function Game:QuoteHubWalletSpend(seat, action)
@@ -56,6 +56,8 @@ Game.ObserveGardenPlant = HubGarden.onPlant
 Game.ObserveGardenSpend = HubGarden.onSpend
 Game.ObserveGardenUse = HubGarden.onUse
 Game.ObserveGardenSynchronize = HubGarden.onSynchronize
+Game.ObserveGardenBonus = HubGarden.onBonus
+Game.ObserveGardenBonusResource = HubGarden.onBonusResource
 
 function Game:GardenPlotStatus(plotId)
   return HubGarden.status(self, rom.game, plotId)

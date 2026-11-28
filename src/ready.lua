@@ -25,7 +25,8 @@ import("net/loopback.lua")
 import("client/input.lua")
 
 assert(type(Game.ObserveGardenPlant) == "function" and type(Game.ObserveGardenSpend) == "function"
-  and type(Game.ObserveGardenUse) == "function" and type(Game.ObserveGardenSynchronize) == "function",
+  and type(Game.ObserveGardenUse) == "function" and type(Game.ObserveGardenSynchronize) == "function"
+  and type(Game.ObserveGardenBonus) == "function" and type(Game.ObserveGardenBonusResource) == "function",
   "hack/game.lua is missing garden callbacks")
 
 -- Older reload coordinators still import ready.lua before adopting Game.
