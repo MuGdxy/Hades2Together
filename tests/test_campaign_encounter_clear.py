@@ -48,6 +48,20 @@ ACK = {**{key: value for key, value in INTENT.items() if key != "at"},
        "targets": "6", "resolved": "6", "deaths": "4", "armorSteps": "2"}
 
 
+def survivor_after_failure(current_wave, link, **receipt_fields):
+    receipt = {**ACK, "state": "failed", "reason": "stock_clear_attacker_changed", "encounterCompleted": "false",
+               **receipt_fields}
+    original = report(receipt=receipt)
+    raw = original.raw.replace("encounterState=active wave=2",
+                               f"encounterState=active wave={current_wave} primaryDown=true downSeats=none")
+    raw = raw.replace("partyReady=true", "partyReady=false")
+    raw = raw.replace("actor=101 inputBound=true eligible=true", "actor=101 inputBound=false eligible=false")
+    raw = raw.replace("hero id=101 seat=1 alive=true hp=30/30", "hero id=101 seat=1 alive=false hp=0/30")
+    raw += (f"\ncampaignOffer=fresh kind=clear key=GeneratedF mode=clear method=kill wave={current_wave} "
+            f"survivorSeat=2 survivorActor=102 {link}=r")
+    return Snapshot(dict(snapshot=raw, players=original.players))
+
+
 class CampaignEncounterClearTest(unittest.TestCase):
     def begin(self):
         proof = Evidence("fixture")
@@ -88,3 +102,36 @@ class CampaignEncounterClearTest(unittest.TestCase):
                 with self.assertRaises(Blocked):
                     proof.check_action(broken, broken.events, {"at": 2})
                 self.assertFalse(proof.history)
+
+    def handoff(self, current):
+        proof = self.begin()
+        proof.check_action(current, current.events, {"at": 2})
+        proof.retire_failed_clear(current, proof.failed_clear())
+        self.assertFalse(proof.history)
+        self.assertEqual(proof.failures[-1]["ack"], current.acks["r"])
+        return proof
+
+    def test_survivor_handoff_uses_the_terminal_wave_and_its_adjacent_successor(self):
+        same = self.handoff(survivor_after_failure(3, "clearSettled"))
+        self.assertIsNone(same.pending)
+        self.assertEqual(same.clear_settlements[-1]["scope"][-1], "3")
+        adjacent = self.handoff(survivor_after_failure(4, "clearPriorWave"))
+        self.assertIsNone(adjacent.pending)
+        self.assertEqual(adjacent.clear_wave_retirements[-1]["freshOffer"]["wave"], "4")
+
+    def test_initial_wave_wrong_link_unsettled_and_invalid_failure_refused(self):
+        for current in (
+            survivor_after_failure(2, "clearSettled"),
+            survivor_after_failure(3, "clearPriorWave"),
+            survivor_after_failure(4, "clearSettled"),
+            survivor_after_failure(5, "clearPriorWave"),
+            survivor_after_failure(3, "clearSettled", workerReturned="5"),
+            survivor_after_failure(3, "clearSettled", wave="1"),
+            survivor_after_failure(3, "clearSettled", lastWave="1"),
+            survivor_after_failure(3, "clearSettled", encounterCompleted="true"),
+        ):
+            with self.subTest(ack=current.acks["r"], world=current.world):
+                proof = self.handoff(current)
+                self.assertIsNotNone(proof.pending)
+                self.assertFalse(proof.clear_settlements)
+                self.assertFalse(proof.clear_wave_retirements)
