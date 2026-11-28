@@ -344,6 +344,14 @@ assert(authority:KillAllReceipt().completed == 2)
 assert(waveKills[guard] and waveKills[awakened] and not waveKills[otherGuard] and not waveKills[spawning])
 encounter.CurrentWaveNum = encounter.CurrentWaveNum + 1
 assert(not authority:KillAll(2, issuedWave))
+do
+  local numbered = encounter.CurrentWaveNum
+  encounter.CurrentWaveNum = nil
+  local unnumbered = assert(authority:CampaignKillTargets(2))
+  assert(#unnumbered > 0 and unnumbered[1].wave == nil)
+  encounter.CurrentWaveNum = numbered
+  assert(not authority:KillAll(2, unnumbered))
+end
 
 authority.hostSeat = 1
 authority.primaryDown = { session = session, run = g.CurrentRun, hero = hero, room = room,
@@ -798,29 +806,49 @@ assert(survivorOffer.campaignOffer ~= remaining.campaignOffer and submit("surviv
 local survivorAck = assert(find(publish(), "campaignAck", "survivor-wave"))
 assert(survivorAck.state == "completed" and survivorAck.survivorSeat == "2" and survivorAck.survivorActor == "22")
 
-game.CampaignPrimaryDown = function() return false end
-game.PrimaryAlive = function() return true end
-readyTargets[1].survivorSeat, readyTargets[1].survivorActor = nil, nil
-local interrupted = assert(find(publish(), "key", encounter.Name, "clear"))
-assert(submit("draining-wave", 4, interrupted.campaignOffer))
-local workers = { id = clearId, pending = 1, workerPending = 1, workerInFlight = 1,
-  workerStarted = 1, workerReturned = 0, workerSettled = false, total = 2, completed = 0 }
-function game:KillAllReceipt() return workers end
-game.CampaignPrimaryDown = function() return true end
-game.PrimaryAlive = function() return false end
-readyTargets[1].survivorSeat, readyTargets[1].survivorActor = 4, 24
-rows = publish()
-assert(find(rows, "campaignAck", "draining-wave").workerInFlight == "1")
-for _, row in ipairs(rows) do assert(not row.campaignOffer or row.kind ~= "clear") end
-workers.pending, workers.workerPending, workers.workerInFlight = 0, 0, 0
-workers.workerReturned, workers.workerSettled, workers.completed = 1, true, 1
-workers.state, workers.reason = "failed", "stock_clear_attacker_changed"
-rows = publish()
-local settledWave = assert(find(rows, "campaignAck", "draining-wave"))
-assert(settledWave.reason == workers.reason and settledWave.workerSettled == "true" and settledWave.resolved == "1")
-local recoveredWave = assert(find(publish(), "key", encounter.Name, "clear"))
-assert(recoveredWave.clearSettled == "draining-wave" and recoveredWave.survivorSeat == "4"
-  and recoveredWave.campaignOffer ~= interrupted.campaignOffer)
+do
+  local name, numbered = encounter.Name, encounter.CurrentWaveNum
+  encounter.Name, encounter.CurrentWaveNum = "ArachneCombatF", nil
+  readyTargets[1].wave, readyTargets[2].wave = nil, nil
+  game.CampaignPrimaryDown = function() return false end
+  game.PrimaryAlive = function() return true end
+  readyTargets[1].survivorSeat, readyTargets[1].survivorActor = nil, nil
+  rows = publish()
+  local interrupted = assert(find(rows, "key", encounter.Name, "clear"))
+  assert(interrupted.wave == "none" and find(rows, "campaignWorld", "1").wave == "none")
+  assert(submit("draining-wave", 4, interrupted.campaignOffer))
+  local workers = { id = clearId, pending = 1, workerPending = 1, workerInFlight = 1,
+    workerStarted = 1, workerReturned = 0, workerSettled = false, total = 2, completed = 0 }
+  function game:KillAllReceipt() return workers end
+  game.CampaignPrimaryDown = function() return true end
+  game.PrimaryAlive = function() return false end
+  readyTargets[1].survivorSeat, readyTargets[1].survivorActor = 4, 24
+  rows = publish()
+  assert(find(rows, "campaignAck", "draining-wave").workerInFlight == "1")
+  for _, row in ipairs(rows) do assert(not row.campaignOffer or row.kind ~= "clear") end
+  workers.pending, workers.workerPending, workers.workerInFlight = 0, 0, 0
+  workers.workerReturned, workers.workerSettled, workers.completed = 1, true, 1
+  workers.state, workers.reason = "failed", "stock_clear_attacker_changed"
+  rows = publish()
+  local settledWave = assert(find(rows, "campaignAck", "draining-wave"))
+  assert(settledWave.reason == workers.reason and settledWave.workerSettled == "true" and settledWave.resolved == "1")
+  local recoveredWave = assert(find(publish(), "key", encounter.Name, "clear"))
+  assert(recoveredWave.clearSettled == "draining-wave" and recoveredWave.survivorSeat == "4"
+    and recoveredWave.wave == "none" and recoveredWave.campaignOffer ~= interrupted.campaignOffer)
+
+  local second = readyTargets[2]
+  readyTargets[1].mode, readyTargets[2] = "damage", nil
+  local pendingItsDamage = assert(find(publish(), "key", encounter.Name, "clear"))
+  assert(pendingItsDamage.wave == "none" and pendingItsDamage.method == "damage" and pendingItsDamage.survivorSeat == "4")
+  local another = { Name = encounter.Name, InProgress = true }
+  room.Encounter, readyTargets[1].encounter = another, another
+  publish()
+  assert(not submit("different-unnumbered-encounter", 4, pendingItsDamage.campaignOffer))
+  room.Encounter, readyTargets[1].encounter = encounter, encounter
+  readyTargets[1].mode, readyTargets[2] = "kill", second
+  encounter.Name, encounter.CurrentWaveNum = name, numbered
+  readyTargets[1].wave, readyTargets[2].wave = numbered, numbered
+end
 
 local survivorLease = { seat = 4, slot = session.slots[4], actor = { ObjectId = 24 }, range = 150,
   targets = { [secondLoot.ObjectId] = { object = secondLoot, handler = "UseLoot", zeroCosts = "Money/0" } },
