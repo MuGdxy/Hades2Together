@@ -811,22 +811,33 @@ local function campaignBoss(g, world, unit)
     and encounter.EncounterType == "Boss" and encounter.WipeEnemiesOnKill == unit.Name
 end
 
+local campaignDamageScalarFields = {
+  "OnDamagedWeaponInterrupt", "OnHealthBufferDepleteFunctionName", "OnDeathFunctionName",
+  "OnDeathThreadedFunctionName", "SpawnObstaclesOnDeath", "SpawnUnitOnDeath", "RespawnAtIdOnDeath",
+  "EndSpawnEncounterOnDeath", "SkipDeathFunction", "Phases", "AIStages", "AIEndHealthThreshold",
+  "AIEndGroupHealthThreshold", "HealthTicks", "IsPolymorphed", "UseGroupHealthBar", "IsBoss", "IsSuperElite",
+}
+local campaignDamageTableFields = {
+  "OnDamagedFunctionNames", "OnDamagedEvents", "OnDamagedFireProjectiles", "OnDeathFireWeapons", "LastStands",
+}
+
 local function campaignDamageMechanics(g, unit, encounter)
   for name in pairs(unit.ActiveEffects or {}) do
     local effect = g.EffectData and g.EffectData[name]
-    if effect == nil or effect.OnDamagedFunctionName then return true end
+    if effect == nil or effect.OnDamagedFunctionName then return "ActiveEffects/" .. tostring(name) end
   end
   -- The ordinary Screamer callback only wakes its retaliation movement.
-  return unit.OnDamagedFunctionName and unit.OnDamagedFunctionName ~= "SurroundAIRetaliate"
-    or next(unit.OnDamagedFunctionNames or {}) or next(unit.OnDamagedEvents or {})
-    or next(unit.OnDamagedFireProjectiles or {}) or unit.OnDamagedWeaponInterrupt
-    or unit.OnHealthBufferDepleteFunctionName or unit.OnDeathFunctionName or unit.OnDeathThreadedFunctionName
-    or next(unit.OnDeathFireWeapons or {}) or unit.SpawnObstaclesOnDeath or unit.SpawnUnitOnDeath
-    or unit.RespawnAtIdOnDeath or unit.EndSpawnEncounterOnDeath or unit.SkipDeathFunction
-    or unit.Phases or unit.AIStages or unit.AIEndHealthThreshold or unit.AIEndGroupHealthThreshold
-    or unit.HealthTicks or next(unit.LastStands or {}) or unit.IsPolymorphed
-    or unit.UseGroupHealthBar or unit.IsBoss or unit.IsSuperElite
-    or encounter.GroupHealth or encounter.EncounterType == "Boss"
+  if unit.OnDamagedFunctionName and unit.OnDamagedFunctionName ~= "SurroundAIRetaliate" then
+    return "OnDamagedFunctionName"
+  end
+  for _, field in ipairs(campaignDamageScalarFields) do
+    if unit[field] then return field end
+  end
+  for _, field in ipairs(campaignDamageTableFields) do
+    if next(unit[field] or {}) then return field end
+  end
+  if encounter.GroupHealth then return "GroupHealth" end
+  if encounter.EncounterType == "Boss" then return "BossEncounter" end
 end
 
 -- Reviewed retail families. An elite attribute or a live callback can still
@@ -934,7 +945,7 @@ local function killTargets(self, world, campaign, group, continuous)
   local g = rom.game
   local members, heroes = groupIds("EnemyTeam"), groupIds("HeroTeam")
   if not members or not heroes then return nil, "cannot read EnemyTeam or HeroTeam" end
-  local targets, blocked, liveCount = {}, {}, 0
+  local targets, blocked, liveCount, protected = {}, {}, 0
   for id in pairs(members) do
     local unit = not heroes[id] and activeEnemy(world.enemies, id)
     local eligible, reason = killTarget(self, world, id, unit, campaign and campaignBoss(g, world, unit))
@@ -943,10 +954,22 @@ local function killTargets(self, world, campaign, group, continuous)
       liveCount = liveCount + 1
       local target
       if campaign then target, reason = campaignKillTarget(g, world, unit, continuous) else target = {} end
-      if continuous and unit.Encounter == continuous and (continuous.ActiveSpawns or {})[id]
-        and unit.ActivationFinished and (target and not target.ordinaryWave
-          or campaignDamageMechanics(g, unit, continuous) or unit.ActivateFuseOnDeath) then
-        return nil, "stock_encounter_clear_protected_enemy"
+      if continuous and unit.Encounter == continuous and (continuous.ActiveSpawns or {})[id] then
+        local phase = unit.IsBoss or unit.IsSuperElite or unit.Phases or unit.AIStages or unit.UseGroupHealthBar
+          or unit.AIEndHealthThreshold or unit.AIEndGroupHealthThreshold
+        local script = unit.RoomRequiredObject or unit.ActivateFuseOnDeath or unit.HealthTicks
+          or unit.EndSpawnEncounterOnDeath or next(unit.LastStands or {})
+        local mechanism = campaignDamageMechanics(g, unit, continuous)
+          or unit.ActivateFuseOnDeath and "ActivateFuseOnDeath"
+          or unit.RoomRequiredObject and "RoomRequiredObject"
+          or target and not target.ordinaryWave and (target.mode == "damage" and "unclassified_armor" or "ordinary_scope")
+        if mechanism and (unit.ActivationFinished or phase or script) then
+          local guard = { id = id, name = unit.Name, reason = mechanism, handoff = not (phase or script) }
+          -- A phase or encounter-driving target can affect the whole batch.
+          if not guard.handoff then return nil, "stock_encounter_clear_protected_enemy", guard end
+          if not protected or id < protected.id then protected = guard end
+          target = nil
+        end
       end
       if continuous and target and not target.ordinaryWave then target = nil end
       if target then
@@ -964,6 +987,7 @@ local function killTargets(self, world, campaign, group, continuous)
   end
   table.sort(targets, function(a, b) return a.id < b.id end)
   if continuous then
+    if #targets == 0 and protected then return nil, "stock_encounter_clear_protected_enemy", protected end
     targets.method, targets.reservations = "ordinary", world.reservations
   elseif campaign and targets[1] then
     targets = campaignWaveTargets(targets, group and group[1] or targets[1], group and (group.method or group[1].mode))
@@ -1069,8 +1093,8 @@ function Game:CampaignEncounterTargets(generation, lease, scopeOnly)
   local reason = encounterClearScope(self, lease)
   if reason then return nil, reason end
   if scopeOnly or not lease.encounter.InProgress or not self:InputAllowed() then return {}, nil, lease end
-  local targets, blocked = killTargets(self, lease.world, true, nil, lease.encounter)
-  return targets, blocked, lease
+  local targets, blocked, protected = killTargets(self, lease.world, true, nil, lease.encounter)
+  return targets, blocked, lease, not targets and protected or nil
 end
 
 function Game:KillAll(campaignGeneration, expectedTargets, encounterLease)

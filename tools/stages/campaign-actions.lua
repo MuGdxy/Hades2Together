@@ -1202,7 +1202,16 @@ local function miningReadback(state, ctx, facts)
 end
 
 local function refresh(state, ctx)
-  local offers, facts = collect(ctx, state.pending and state.pending.kill)
+  local fallback = state.encounterClearFallback
+  if fallback then
+    local valid = ctx.game.CampaignEncounterTargets and samePresentationRoom(fallback.scope, ctx)
+      and ctx.encounter == fallback.lease.encounter and ctx.encounter.CurrentWaveNum == fallback.wave
+    if valid then
+      valid = ctx.game:CampaignEncounterTargets(ctx.world.generation, fallback.lease, true)
+    end
+    if not valid then state.encounterClearFallback, fallback = nil, nil end
+  end
+  local offers, facts = collect(ctx, fallback or state.pending and state.pending.kill)
   if state.pending and state.pending.kill then
     offers = {}
     if config.stageName ~= "Guardian" or ctx.world.scoped then guardianPresentation(state, ctx, offers) end
@@ -1248,7 +1257,11 @@ local function refresh(state, ctx)
       and not previous.handlerObserved and not previous.sourceId and previous.dispatched ~= true
     local clearGroup = new.fields.method == "encounter" and ctx.encounterClearTargets or ctx.clearTargets
     local clearTarget = new.kind == "clear" and clearGroup[1]
-    if settled and clearTarget and new.fields.method ~= "encounter" and new.fields.survivorSeat and ctx.load == settled.scope.load
+    if fallback and clearTarget and clearTarget.encounter == fallback.lease.encounter
+      and clearTarget.wave == fallback.wave and clearTarget.survivorSeat == fallback.lease.world.survivorSeat
+      and (not clearTarget.survivorSeat or clearTarget.survivorActor == fallback.lease.world.attackerId) then
+      new.fields.clearFallback = fallback.id
+    elseif settled and clearTarget and new.fields.method ~= "encounter" and new.fields.survivorSeat and ctx.load == settled.scope.load
       and ctx.run == settled.scope.run and sameMembers(settled.scope, ctx)
       and new.fields.survivorActor ~= settled.action.fields.survivorActor
       and clearTarget.encounter == settled.action.subject then
@@ -1285,6 +1298,7 @@ local function refresh(state, ctx)
       and old.fields.targetOffset == new.fields.targetOffset and old.fields.targetCategory == new.fields.targetCategory
       and old.fields.survivorSeat == new.fields.survivorSeat and old.fields.survivorActor == new.fields.survivorActor
       and old.fields.clearSettled == new.fields.clearSettled and old.fields.clearPriorWave == new.fields.clearPriorWave
+      and old.fields.clearFallback == new.fields.clearFallback
       and old.fields.destination == new.fields.destination
       and old.fields.resource == new.fields.resource and old.fields.nodeHealth == new.fields.nodeHealth
       and old.fields.palaceTexts == new.fields.palaceTexts
@@ -1379,6 +1393,7 @@ local function execute(state, ctx, action, request)
       request.encounterClear = { lease = lease, lastProgress = g._worldTime, started = 0, returned = 0 }
     end
     if fields.clearSettled or fields.clearPriorWave then state.clearSettled = nil end
+    if fields.clearFallback then state.encounterClearFallback = nil end
     return
   elseif fields.mode == "claim" then
     local instance, reason = game:ClaimBoon(fields.seat, fields.roomId, action.id, fields.round, action.key)
@@ -2355,13 +2370,24 @@ local function pumpEncounterClear(state, request, ctx)
     end
   end
   if clear.stop then return finish(state, request, "failed", clear.stop) end
-  local targets, reason = ctx.game:CampaignEncounterTargets(generation, lease)
+  local targets, reason, _, protected = ctx.game:CampaignEncounterTargets(generation, lease)
   if reason == "stock_encounter_clear_completed" then
     row.encounterCompleted = true
     if row.deaths > 0 then return finish(state, request, "completed", reason) end
     return finish(state, request, "failed", "stock_encounter_clear_no_native_death")
   end
-  if reason then return finish(state, request, "failed", reason) end
+  if reason then
+    if protected then
+      row.protectedId, row.protectedName, row.protectedReason = protected.id, protected.name, protected.reason
+      if protected.handoff and row.workerSettled and row.workerPending == 0 and row.workerInFlight == 0
+        and row.workerStarted == row.workerReturned
+        and row.workerStarted > 0 then
+        state.encounterClearFallback = { id = row.request, scope = request.clearScope, lease = lease,
+          wave = lease.encounter.CurrentWaveNum }
+      end
+    end
+    return finish(state, request, "failed", reason)
+  end
   if targets and targets[1] then
     local id, failure = ctx.game:KillAll(generation, targets, lease)
     if not id then return finish(state, request, "failed", failure) end
@@ -2756,7 +2782,7 @@ function Campaign.submit(game, verb, words)
     and current.subject == ctx.presentation.subject
   local busy = state.pending and not continuation
   if busy or generation ~= tostring(ctx.world.generation) or not issued or not current or current.spent
-    or current.fields.method == "encounter" and not quote
+    or (current.fields.method == "encounter" or current.fields.clearFallback) and not quote
     or scope == "guardian" and (not ctx.world.scoped or not quote) then
     row.reason = busy and "request_busy" or "offer_stale_or_unavailable"
     row.dispatched, row.pressed = false, false
