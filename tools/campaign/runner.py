@@ -37,6 +37,13 @@ BROWSE_SCREENS = {
     "WeaponShop": {"WeaponShopScreenSelectCategory"},
 }
 MAX_ROOM_SECONDS = 15 * 60
+MAX_PREQUEUE_EXPIRIES = 8
+LEGACY_STALE_OFFER = re.compile(
+    r"Stage env failed: [A-Za-z]:[\\/][^\r\n]+[\\/]tools[\\/]h2t\.ps1 : "
+    r"The selected token is no longer a unique live campaign offer\. Refresh the stage\. "
+    r"\+ CategoryInfo : NotSpecified: \(:\) \[Write-Error\], WriteErrorException "
+    r"\+ FullyQualifiedErrorId : Microsoft\.PowerShell\.Commands\.WriteErrorException,h2t\.ps1"
+)
 ROUTES = {
     "underworld": ("F", "G", "H", "I"),
     "surface": ("N", "O", "P", "Q"),
@@ -983,6 +990,11 @@ class Journal:
         self.recorded_browse_attempts = 0
         self.last_notice = None
         self.queued = set()
+        self.last_intent_seq = None
+        self.prequeue_rejection = None
+        self.prequeue_expiries = []
+        self.expired_requests = set()
+        self.recorded_prequeue_expiries = 0
         if self.path.exists():
             with self.path.open("r+b") as file:
                 while line := file.readline():
@@ -998,10 +1010,32 @@ class Journal:
         self.seq = event["seq"]
         kind = event["kind"]
         if kind == "observation":
-            self.evidence.observe(Snapshot(event["payload"]), event)
+            current = Snapshot(event["payload"])
+            decline = self.prequeue_rejection
+            if decline:
+                require(decline["request"] not in current.acks,
+                        "Prequeue refusal conflicts with an authority receipt; original intent remains unresolved")
+            self.evidence.observe(current, event)
             self.latest = event
+            if decline:
+                intent, source = self.evidence.pending
+                self.prequeue_expiries.append({"intent": intent, "refusal": decline,
+                                               "before": source.world, "after": current.world})
+                self.expired_requests.add(intent["request"])
+                self.evidence.cancelled_tokens.add(intent["token"])
+                self.evidence.pending = None
+                self.prequeue_rejection = None
         elif kind == "intent":
+            require(event["intent"]["request"] not in self.expired_requests, "Expired request id cannot be reused")
             self.evidence.begin_action(event["intent"])
+            self.last_intent_seq = event["seq"]
+        elif kind == "not_enqueued":
+            self.register_prequeue_refusal(event["refusal"])
+        elif kind == "prequeue_expiry":
+            require(self.recorded_prequeue_expiries < len(self.prequeue_expiries)
+                    and event["expiry"] == self.prequeue_expiries[self.recorded_prequeue_expiries],
+                    "Prequeue expiry disagrees with its journaled refusal and fresh stock observation")
+            self.recorded_prequeue_expiries += 1
         elif kind == "reward_replay":
             self.evidence.begin_replay(event)
         elif kind == "confirmation":
@@ -1044,13 +1078,36 @@ class Journal:
             if request is None and (match := re.match(r"queued env campaign ([^ ]+) ", event["message"])):
                 request = match[1]
             if request:
+                require(request not in self.expired_requests
+                        and (not self.prequeue_rejection or request != self.prequeue_rejection["request"]),
+                        "Queue receipt contradicts a definitive prequeue refusal")
                 self.queued.add(request)
         elif kind == "result" and event.get("status") in {"pass", "diagnostic"}:
             require(event["status"] == self.evidence.result(self.owner["target"], self.owner["rooms"]),
                     "Recorded result is missing its proof")
             self.terminal = event
+        elif (kind == "result" and event.get("status") == "failed" and self.evidence.pending
+              and self.last_intent_seq == event["seq"] - 1
+              and LEGACY_STALE_OFFER.fullmatch(" ".join(event.get("message", "").split()))):
+            intent, _ = self.evidence.pending
+            self.register_prequeue_refusal({"outcome": "not-enqueued", "origin": "legacy-stage-env-validation",
+                                           "cause": "stale-offer", "id": self.owner["id"],
+                                           **{key: intent[key] for key in ("request", "generation", "token")}})
         else:
             require(kind in {"driver", "diagnosis", "result"}, f"Unknown transcript record {kind}")
+
+    def register_prequeue_refusal(self, refusal):
+        require(self.evidence.pending and not self.prequeue_rejection, "Prequeue refusal has no unique pending action")
+        intent, source = self.evidence.pending
+        require(refusal.get("outcome") == "not-enqueued"
+                and refusal.get("origin") in {"stage-env-validation", "legacy-stage-env-validation"}
+                and refusal.get("cause") in {"stale-offer", "stale-generation"}
+                and refusal.get("id") == self.owner["id"]
+                and all(refusal.get(key) == intent[key] for key in ("request", "generation", "token"))
+                and intent["request"] not in self.queued and intent["request"] not in source.acks
+                and intent["request"] not in self.evidence.last.acks and not self.evidence.blocked_action,
+                "Prequeue refusal disagrees with its source action or an existing queue/authority receipt")
+        self.prequeue_rejection = refusal
 
     def add(self, kind, **values):
         event = dict(seq=self.seq + 1, at=time.time(), kind=kind, runId=self.owner["runId"], **values)
@@ -1096,6 +1153,8 @@ class Journal:
             summary.insert(-1, f"Optional actions cancelled before Use {len(proof.cancellations)}")
         if proof.browse_attempts:
             summary.insert(-1, f"Stock menu navigation attempts with no change {len(proof.browse_attempts)}")
+        if self.prequeue_expiries:
+            summary.insert(-1, f"Offers expired before enqueue {len(self.prequeue_expiries)}")
         if status == "failed" and snapshot:
             available = ", ".join(f"{offer.get('kind')} {offer.get('key')}" for offer in snapshot.offers[:10])
             summary.insert(-1, "Last live offers " + (available or "none"))
@@ -1110,6 +1169,7 @@ class Journal:
                       observedPresentations=len(proof.presentations),
                       cancelledActions=len(proof.cancellations),
                       unchangedBrowseAttempts=len(proof.browse_attempts),
+                      prequeueExpiries=len(self.prequeue_expiries),
                       transcript=str(self.path), summary="\n".join(summary))
         atomic_json(physical(self.directory / "status.json"), result)
         notice = (status, state.get("map"), state.get("generation"), message)
@@ -1206,8 +1266,17 @@ def dispatch(stage, journal, version, current, token):
                    if key in offer})
     journal.add("intent", intent=intent)
     journal.publish("running", f"{offer['kind']} {offer['key']}", version)
-    response = stage.call("env", "campaign", request, intent["generation"], token)
-    journal.add("queue", request=request, message=response["message"])
+    submit_intent(stage, journal, intent)
+
+
+def submit_intent(stage, journal, intent, resumed=False):
+    response = stage.call("env", "campaign", intent["request"], intent["generation"], intent["token"])
+    if response.get("outcome") == "not-enqueued":
+        require(response.get("origin") == "stage-env-validation", "Invalid prequeue refusal from the stage")
+        journal.add("not_enqueued", refusal=response)
+        return False
+    journal.add("queue", request=intent["request"], message=response["message"], resumed=resumed)
+    return True
 
 
 def recover_pending(stage, journal, payload, current, intent):
@@ -1218,9 +1287,8 @@ def recover_pending(stage, journal, payload, current, intent):
             or current.world["generation"] != intent["generation"]
             or any(exact_offer.get(field) != intent[field] for field in ("kind", "key"))):
         return
-    response = stage.call("env", "campaign", request, intent["generation"], intent["token"])
-    journal.add("queue", request=request, message=response["message"], resumed=True)
-    return time.time()
+    if not journal.prequeue_rejection and submit_intent(stage, journal, intent, resumed=True):
+        return time.time()
 
 
 def drive(stage, journal, version):
@@ -1235,6 +1303,7 @@ def drive(stage, journal, version):
     restart_intent = proof.pending[0] if proof.pending else None
     prior_failure = proof.blocked_action
     recovered_at = None
+    expiry_start = len(journal.prequeue_expiries)
     payload = stage.start(journal, version)
     active_since = time.time()
     last_read = time.monotonic()
@@ -1248,7 +1317,7 @@ def drive(stage, journal, version):
             observation = {
                 "snapshot": raw, "authorityStart": payload.get("authorityStart"), "players": payload["players"],
             }
-            if (not journal.latest or observation != journal.latest["payload"]
+            if (journal.prequeue_rejection or not journal.latest or observation != journal.latest["payload"]
                     or time.time() - journal.latest["at"] >= 5):
                 journal.add("observation", payload=observation)
             while journal.confirmed < len(proof.history):
@@ -1265,6 +1334,10 @@ def drive(stage, journal, version):
                 journal.add("action_cancellation", cancellation=proof.cancellations[journal.recorded_cancellations])
             while journal.recorded_browse_attempts < len(proof.browse_attempts):
                 journal.add("observed_browse_noop", attempt=proof.browse_attempts[journal.recorded_browse_attempts])
+            while journal.recorded_prequeue_expiries < len(journal.prequeue_expiries):
+                journal.add("prequeue_expiry", expiry=journal.prequeue_expiries[journal.recorded_prequeue_expiries])
+            require(len(journal.prequeue_expiries) - expiry_start < MAX_PREQUEUE_EXPIRIES,
+                    "Live offers repeatedly changed before enqueue. Inspect stage status before resuming.")
             current = proof.last
             failure = proof.blocked_action
             auto_wait = proof.rejected_auto_destination()
