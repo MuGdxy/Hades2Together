@@ -91,6 +91,12 @@ local function weaponCostsReady(g, screen, button)
   return true
 end
 
+local function flashbackRoom(g, load, room, hero)
+  return load and load.name == "Flashback_Hub_Main" and room == g.CurrentHubRoom
+    and g.SessionState and g.SessionState.InFlashback == true and hero and hero.IsDead == true and g.GetName
+    and g.GetName({ Id = hero.ObjectId }) == "PlayerMelFlashback"
+end
+
 local function worldFor(game, g)
   local run = g.CurrentRun
   local room = game:ActiveRoom(g)
@@ -126,6 +132,8 @@ local function worldFor(game, g)
     navigationRevision = navigationRevision, gardenNavigationRevision = gardenNavigationRevision, arachneRevision = 5,
     primarySeat = game.hostSeat, primaryActor = primaryActor or "none",
     primaryDown = load ~= nil and game.CampaignPrimaryDown and game:CampaignPrimaryDown(room) == true or false }
+  world.flashbackRevision = 1
+  if flashbackRoom(g, load, room, hero) then world.flashback = true end
   local focus = load and load.mapState.ActiveUseTarget
   world.focusedObject = focus and focus.ObjectId or "none"
   world.focusedKey = focus and focus.Name or "none"
@@ -220,6 +228,7 @@ local objectKinds = {
   UseDummyLoot = "interact", UseScyllaPearl = "interact", FamilyRescuePresentation = "interact",
   OpenSpellScreen = "interact",
   UseNPC = "dialogue", UseGhostAdmin = "interact", UseQuestLog = "interact",
+  UseInspectPoint = "interact",
   UseHarvestPoint = "interact", UseShovelPoint = "interact", UsePickaxePoint = "interact",
   UseFishingPoint = "interact", UseExorcismPoint = "interact",
   UseGardenPlot = "interact", UseKeepsakeRack = "interact", UseMarketObject = "interact",
@@ -427,6 +436,28 @@ local function palaceReturnText(object, name)
     and text[#text] and text[#text].PostLineThreadedFunctionName == "KillHero" then return text end
 end
 
+local function flashbackInspect(ctx, object, id)
+  local map = ctx.g.MapState
+  return ctx.world.flashback == true and id == 583651 and map and map.InspectPoints
+    and map.InspectPoints[id] == object and activeObstacle(ctx, object, id)
+    and object.ObjectId == id and object.OnUsedFunctionName == "UseInspectPoint"
+    and object.InteractTextLineSets and object.InteractTextLineSets.InspectHomerReveal01
+end
+
+local function flashbackNPC(ctx, object, name)
+  local enemies = ctx.g.ActiveEnemies
+  return ctx.world.flashback == true and enemies and enemies[object.ObjectId] == object
+    and (object.Name == "NPC_Hecate_Story_01" and object.ObjectId == 583639
+      and (name == "HecateHideAndSeekIntro01" or name and name:match("^HecateHideAndSeek0[123]$"))
+      or object.Name == "NPC_Hypnos_01" and name == "HypnosHideAndSeek01"
+      or object.Name == "NPC_Odysseus_01" and name == "OdysseusHideAndSeek01")
+end
+
+local function flashbackApproach(object)
+  local distance = tonumber(object.InteractDistance)
+  return distance and distance > 0 and math.min(distance, 120) or 120
+end
+
 local function storyDialogue(ctx)
   local screen = ctx.screen
   local source = screen and screen.Name == "Dialog" and screen.Source
@@ -436,7 +467,9 @@ local function storyDialogue(ctx)
   local name = screen.ClipboardText
   if palaceReturnSource(ctx, source, source.ObjectId) and palaceReturnText(source, name)
     or ctx.load.name == "I_DeathAreaRestored" and name == "TrueEnding02" and source.ObjectId == 774442
-      and g.ActiveEnemies and g.ActiveEnemies[774442] == source then
+      and g.ActiveEnemies and g.ActiveEnemies[774442] == source
+    or name == "InspectHomerReveal01" and flashbackInspect(ctx, source, source.ObjectId)
+    or flashbackNPC(ctx, source, name) then
     return source, name
   end
 end
@@ -451,6 +484,7 @@ local function objectOffer(out, facts, ctx, object, id)
   local key = object.Name or g.GetName({ Id = id }) or "unknown"
   local kind = objectKinds[handler]
   if handler == "OpenSpellScreen" and not spellDrop(g, object) then kind = nil end
+  if handler == "UseInspectPoint" and not flashbackInspect(ctx, object, id) then kind = nil end
   if not kind then
     if required or handler or object.NotifyName or object.OnUseEvents and next(object.OnUseEvents) then
       fact(facts, "unknown", key, handler or "stock_use_event", { id = id, required = required or false })
@@ -518,6 +552,14 @@ local function objectOffer(out, facts, ctx, object, id)
       or object.AggroedEnemyUseText and (next(g.RequiredKillEnemies or {}) or g.IsAggroedUnitBlockingInteract()) then return end
     key = text.Name
     fields.npc = object.Name
+    if flashbackNPC(ctx, object, key) then fields.useApproachRange = flashbackApproach(object) end
+  elseif handler == "UseInspectPoint" then
+    local text = flashbackInspect(ctx, object, id)
+    local recorded = g.GameState and g.GameState.TextLinesRecord
+    if not text or not recorded or recorded.HypnosHideAndSeek01 ~= true or recorded.InspectHomerReveal01
+      or object.AutoActivate or object.ResourceCosts or not g.IsTextLineEligible
+      or not g.IsTextLineEligible(ctx.run, object, text) then return end
+    key, fields.purpose, fields.useApproachRange = "InspectHomerReveal01", "flashbackInspect", flashbackApproach(object)
   elseif handler == "UseDummyLoot" then
     if not palaceReturnSource(ctx, object, id) then
       fact(facts, "unknown", key, "unsupported_palace_return_source", { id = id })
@@ -705,6 +747,7 @@ local function observeNativeUse(state, g, name, source, args, current)
   local move = observingObject(state, g, source)
   if not move or move.action.fields.handler ~= name then return end
   local fields = move.action.fields
+  if move.scope.world.flashback and fields.useApproachRange and current ~= move.scope.hero then return end
   local auto = fields.mode == "autoExit" and source.AutoActivate == true
   if not (move.pressed or move.pressSubmitting or auto or move.lease and move.lease.dispatched) then return end
   if exitObservers[name] then
@@ -931,7 +974,10 @@ local function collect(ctx, pendingClear)
   end
   if not ctx.load then return offers, facts end
   local storySource = storyDialogue(ctx)
-  if storySource then world.dialogueSourceId, world.dialogueSourceName = storySource.ObjectId, storySource.Name end
+  if storySource then
+    world.dialogueSourceId = storySource.ObjectId
+    world.dialogueSourceName = storySource.Name or g.GetName({ Id = storySource.ObjectId })
+  end
   local actors = game:ReadActors()
   if g.ActiveEnemies and g.GetIds and type(g.GetIds({ Name = "EnemyTeam" })) == "table" then
     world.hostiles = #actors.enemies
@@ -1990,6 +2036,29 @@ local function pumpLootPresentation(state, request, ctx)
   end
 end
 
+local function pumpFlashbackInspect(state, request, ctx)
+  local move, row = request.move, request.row
+  local action, start = move.action, move.scope
+  if not samePresentationRoom(start, ctx) or start.hero ~= ctx.hero or ctx.world.flashback ~= true
+    or start.world.primaryActor ~= ctx.world.primaryActor or ctx.world.handlingDeath then
+    return finish(state, request, "rejected", "action_scope_changed")
+  end
+  if not move.released then
+    local neutral, reason = submitSample(ctx, 0, 0)
+    if not neutral then return finish(state, request, "failed", reason or "stock_neutral_unconfirmed") end
+    move.released = true
+  end
+  local source, name = storyDialogue(ctx)
+  if move.interactionObserved == "UseInspectPoint" and source == action.subject and name == action.key then
+    row.sourceId, row.sourceName = action.id, action.fields.object
+    row.handlerObserved, row.dialogue = move.interactionObserved, name
+    row.waiter = "NarrativeLineNextInput"
+    return finish(state, request, "completed", "stock_flashback_presentation_observed")
+  end
+  move.presentationWaits = (move.presentationWaits or 0) + 1
+  if move.presentationWaits > 400 then return finish(state, request, "failed", "stock_flashback_source_unconfirmed") end
+end
+
 local function pumpStoryPresentation(state, request, ctx)
   local move = request.move
   local action, start = move.action, move.scope
@@ -2324,6 +2393,9 @@ local function pumpMove(state, request, ctx)
   end
   if move.pressed and action.fields.handler == "UseLoot" then
     return pumpLootPresentation(state, request, ctx)
+  end
+  if move.pressed and action.fields.purpose == "flashbackInspect" then
+    return pumpFlashbackInspect(state, request, ctx)
   end
   if move.pressed and (action.fields.handler == "UseDummyLoot" or action.fields.handler == "FamilyRescuePresentation") then
     return pumpStoryPresentation(state, request, ctx)
