@@ -305,6 +305,14 @@ local function objectOffer(out, facts, ctx, object, id)
     fields.reward = object.ChosenRewardType
   elseif handler == "UseShovelPoint" then
     fields.resource = shovelSeeds[ctx.room.RoomSetName]
+  elseif handler == "UsePickaxePoint" then
+    if type(object.ResourceName) ~= "string" or type(object.Health) ~= "number" or object.Health <= 0 then
+      fact(facts, "unknown", key, "stock_mining_node_unavailable", { id = id })
+      return
+    end
+    if map.HostilePolymorph or g.HasFamiliarTool and g.HasFamiliarTool("ToolPickaxe") and not map.FamiliarUnit
+      or g.CheckCooldownNoTrigger and not g.CheckCooldownNoTrigger("UsePickaxePoint", 0.75, true) then return end
+    fields.resource, fields.nodeHealth = object.ResourceName, object.Health
   elseif handler == "UseGardenPlot" then
     if object.SeedName then
       if (object.GrowTimeRemaining or 0) > 0 then return end
@@ -444,6 +452,9 @@ local function installObjectUses(state, g)
         if move and move.action.fields.handler == name
           and (move.pressed or move.pressSubmitting or move.lease and move.lease.dispatched) then
           move.interactionObserved = name
+          if name == "UsePickaxePoint" and not move.mining then
+            move.mining = { health = source.Health, amount = g.GetResourceAmount(source.ResourceName) }
+          end
         end
         return original(source, ...)
       end
@@ -723,9 +734,14 @@ local function refresh(state, ctx)
   state.navigationRevision = navigationRevision
   if upgraded then state.approachExhausted = {} end
   if ctx.load and state.approachLoad ~= ctx.load then
-    state.approachLoad, state.approachExhausted = ctx.load, {}
+    state.approachLoad, state.approachExhausted, state.miningFenced = ctx.load, {}, {}
   end
   for key in pairs(state.approachExhausted or {}) do offers[key] = nil end
+  for key, action in pairs(offers) do
+    if action.fields.handler == "UsePickaxePoint" and state.miningFenced and state.miningFenced[action.subject] then
+      offers[key] = nil
+    end
+  end
   local byToken = {}
   local same = sameScope(state.scope, ctx)
   local targets = ctx.clearTargets
@@ -749,6 +765,7 @@ local function refresh(state, ctx)
       and old.fields.targetOffset == new.fields.targetOffset and old.fields.targetCategory == new.fields.targetCategory
       and old.fields.survivorSeat == new.fields.survivorSeat and old.fields.survivorActor == new.fields.survivorActor
       and old.fields.destination == new.fields.destination
+      and old.fields.resource == new.fields.resource and old.fields.nodeHealth == new.fields.nodeHealth
       and old.fields.cost == new.fields.cost and old.fields.rarity == new.fields.rarity
       and old.fields.reward == new.fields.reward and old.fields.handler == new.fields.handler
       and old.fields.healthCost == new.fields.healthCost and old.fields.encounterCost == new.fields.encounterCost
@@ -1146,6 +1163,37 @@ local function pumpLootPresentation(state, request, ctx)
   end
 end
 
+local function pumpMining(state, request, ctx)
+  local move, g = request.move, ctx.g
+  local start, action = move.scope, move.action
+  if start.load ~= ctx.load or start.run ~= ctx.run or start.hero ~= ctx.hero
+    or ctx.world.handlingDeath or ctx.room.Leaving then
+    return finish(state, request, "rejected", "action_scope_changed")
+  end
+  if not move.released then
+    local released, reason = submitSample(ctx, 0, 0)
+    if not released then return finish(state, request, "failed", reason or "stock_neutral_unconfirmed") end
+    move.released = true
+  end
+  local before, node = move.mining, action.subject
+  if before and ctx.world.inputAllowed and node.ResourceName == action.fields.resource
+    and type(before.health) == "number" and type(node.Health) == "number" and node.Health < before.health then
+    local amount = g.GetResourceAmount(node.ResourceName)
+    if type(amount) == "number" and type(before.amount) == "number" and amount > before.amount then
+      local row = request.row
+      row.sourceId, row.sourceName, row.handlerObserved = action.id, node.Name, move.interactionObserved
+      row.nodeHealthBefore, row.nodeHealthAfter = before.health, node.Health
+      row.resource, row.resourceBefore, row.resourceAfter = node.ResourceName, before.amount, amount
+      if state.miningFenced then state.miningFenced[node] = nil end
+      return finish(state, request, "completed", "stock_pickaxe_observed")
+    end
+  end
+  move.presentationWaits = (move.presentationWaits or 0) + 1
+  if move.presentationWaits > 600 then
+    return finish(state, request, "failed", "stock_pickaxe_result_unconfirmed")
+  end
+end
+
 local function pumpSurvivorUse(state, request, ctx)
   local move, g = request.move, ctx.g
   local action, start, lease = move.action, move.scope, move.lease
@@ -1243,6 +1291,9 @@ local function pumpMove(state, request, ctx)
   if move.pressed and action.fields.handler == "UseLoot" then
     return pumpLootPresentation(state, request, ctx)
   end
+  if move.pressed and action.fields.handler == "UsePickaxePoint" then
+    return pumpMining(state, request, ctx)
+  end
   local live = state.byToken[action.token]
   if sameRoom and not move.pressed and not move.interactionObserved and action.fields.optional then
     if action.fields.gathering and combatStarted(ctx.world) then
@@ -1326,7 +1377,13 @@ local function pumpMove(state, request, ctx)
     move.pressSubmitting = move.neutral
     accepted, reason = submitSample(ctx, 0, 0, move.neutral and Actions.bit("Use"))
     move.pressSubmitting = nil
-    if move.neutral and accepted then move.pressed = move.step end
+    if move.neutral and accepted then
+      move.pressed = move.step
+      if action.fields.handler == "UsePickaxePoint" then
+        state.miningFenced = state.miningFenced or {}
+        state.miningFenced[object] = true
+      end
+    end
     move.neutral = accepted == true
   else
     move.neutral = nil
@@ -1493,7 +1550,17 @@ local function progress(state, ctx, facts)
   end
   if g.GetResourceAmount and gs.Resources then
     for _, key in ipairs(resourceKeys) do
-      if not recorded[key] then fact(facts, "resource", key, g.GetResourceAmount(key)) end
+      if not recorded[key] then
+        recorded[key] = true
+        fact(facts, "resource", key, g.GetResourceAmount(key))
+      end
+    end
+    for _, node in ipairs(g.PickaxePointData and g.PickaxePointData.WeightedOptions or {}) do
+      local key = node.ResourceName
+      if key and not recorded[key] then
+        recorded[key] = true
+        fact(facts, "resource", key, g.GetResourceAmount(key))
+      end
     end
   end
   for _, key in ipairs(upgradeKeys) do

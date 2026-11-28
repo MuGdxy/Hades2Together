@@ -214,6 +214,20 @@ targets, why, locked = authority:CampaignKillTargets(2)
 assert(not why and #targets == 0 and locked[5].reason == "enemy_native_invulnerable")
 g.GetLifeDataValue = function() return false end
 
+local screamer = { Name = "Screamer", ObjectId = 12, Health = 130, MaxHealth = 130,
+  Encounter = encounter, IsAggroed = true, OnDamagedFunctionName = "SurroundAIRetaliate",
+  OnDamagedFunctionNames = {}, OnDamagedEvents = {} }
+g.ActiveEnemies[12] = screamer
+g.GetIds = function(args) return args.Name == "EnemyTeam" and {5, 12} or {1} end
+targets = assert(authority:CampaignKillTargets(2))
+assert(#targets == 2 and targets[2].unit == screamer and targets[2].mode == "kill")
+screamer.OnDamagedFunctionNames = { "UnclassifiedStockCallback" }
+targets = assert(authority:CampaignKillTargets(2))
+assert(#targets == 1 and targets[1].unit == screamer and targets[1].mode == "damage")
+screamer.OnDamagedFunctionNames, screamer.HitShields = nil, 1
+targets = assert(authority:CampaignKillTargets(2))
+assert(#targets == 1 and targets[1].unit == screamer and targets[1].mode == "damage")
+
 local guard = { Name = "Guard", ObjectId = 6, MaxHealth = 60, Encounter = encounter }
 g.ActiveEnemies[6] = guard
 g.GetIds = function(args) return args.Name == "EnemyTeam" and {6} or {1} end
@@ -860,6 +874,52 @@ assert(guestArrival.destination == room.Name and guestArrival.arrivedGeneration 
 assert(guestArrival.sourceId == tostring(door.ObjectId) and guestArrival.sourceName == door.Name)
 assert(guestArrival.handlerObserved == "AttemptUseDoor" and guestArrival.pressed == "false" and guestDoorUses == 1)
 
+inputAllowed, g.CurrentHubRoom = true, nil
+game.CampaignPrimaryDown, game.CampaignSurvivorUse = nil, nil
+game.PrimaryAlive = function() return true end
+local mine = { Name = "PickaxePoint", ObjectId = 558089, ResourceName = "OreFSilver", Health = 3,
+  OnUsedFunctionName = "UsePickaxePoint" }
+g.MapState.OfferedExitDoors, g.MapState.ActiveObstacles = {}, {[mine.ObjectId] = mine}
+mapState.ActiveUseTarget = mine
+g.GetDistance = function() return 40 end
+g.HasAccessToTool = function(name) return name == "ToolPickaxe" end
+local ore, mineCalls, stockCooldown = 0, 0, true
+g.PickaxePointData = { WeightedOptions = {{ ResourceName = mine.ResourceName }} }
+g.GetResourceAmount = function(key) return key == mine.ResourceName and ore or 0 end
+g.CheckCooldownNoTrigger = function(name, seconds, unmodified)
+  assert(name == "UsePickaxePoint" and seconds == 0.75 and unmodified)
+  return stockCooldown
+end
+g.UsePickaxePoint = function(source)
+  assert(source == mine)
+  mineCalls, inputAllowed = mineCalls + 1, false
+end
+function game:SubmitInput(_, seat, sample)
+  assert(seat == 1)
+  if sample.buttons == 16 then g.UsePickaxePoint(mine) end
+  return true
+end
+rows = publish()
+local rock = assert(find(rows, "key", "PickaxePoint", "interact"))
+assert(rock.resource == mine.ResourceName and rock.nodeHealth == "3")
+assert(find(rows, "key", mine.ResourceName, "resource").value == "0")
+assert(submit("mine-swing", 6, rock.campaignOffer))
+publish()
+publish()
+mine.Health, stockCooldown = 2, false
+rows = publish()
+assert(find(rows, "campaignAck", "mine-swing").state == "accepted" and mineCalls == 1)
+ore, inputAllowed = 1, true
+rows = publish()
+local mined = assert(find(rows, "campaignAck", "mine-swing"))
+assert(mined.state == "completed" and mined.reason == "stock_pickaxe_observed" and mined.handlerObserved == "UsePickaxePoint")
+assert(mined.nodeHealthBefore == "3" and mined.nodeHealthAfter == "2" and mined.resourceBefore == "0" and mined.resourceAfter == "1")
+for _, row in ipairs(rows) do assert(not row.campaignOffer or row.key ~= "PickaxePoint") end
+stockCooldown = true
+local nextSwing = assert(find(publish(), "key", "PickaxePoint", "interact"))
+assert(nextSwing.nodeHealth == "2" and nextSwing.campaignOffer ~= rock.campaignOffer)
+assert(not submit("mine-replay", 6, rock.campaignOffer) and mineCalls == 1)
+
 if arg and arg[1] then
   local function retail(file)
     local handle = assert(io.open(arg[1] .. "/" .. file .. ".lua", "r"))
@@ -895,6 +955,8 @@ if arg and arg[1] then
   has(retail("EnemyData_Hecate"), 'Groups = { "NPCs"')
   has(retail("EncounterData"), 'WipeEnemiesOnKill = "Hecate"')
   has(retail("EncounterData"), 'Name = "Brawler"')
+  has(retail("EnemyData_Screamer"), 'OnDamagedFunctionName = "SurroundAIRetaliate"')
+  has(retail("EnemyAILogic"), "enemy.DoSurroundAIRetaliate = true")
   has(retail("GiftLogic"), "if not nativelyInvulnerable then")
   has(retail("RoomLogic"), "RequiredKillEnemies[unit.ObjectId] = unit")
   local setup = retail("RoomLogic")
@@ -911,6 +973,8 @@ if arg and arg[1] then
   has(retail("InteractLogic"), "CurrentLootData = loot")
   has(retail("InteractLogic"), "MapState.RoomRequiredObjects[used.ObjectId] = nil")
   has(retail("InteractLogic"), "MapState.RoomRequiredObjects[consumableItem.ObjectId] = nil")
+  has(retail("HarvestLogic"), "AddResource( source.ResourceName, resourceCount * resourceTimes, source.Name )")
+  has(retail("HarvestData"), 'ResourceName = "OreFSilver"')
   has(retail("RoomLogic"), "function AttemptUseDoor( door, args )")
   has(retail("RoomLogic"), "AttachLua({ Id = lootId, Table = loot })")
   has(retail("EventPresentation"), "PlayTextLines( loot, textLines, args )")
