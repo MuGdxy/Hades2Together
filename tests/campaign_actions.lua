@@ -251,6 +251,48 @@ assert(waveKills[guard] and waveKills[awakened] and not waveKills[otherGuard] an
 encounter.CurrentWaveNum = encounter.CurrentWaveNum + 1
 assert(not authority:KillAll(2, issuedWave))
 
+authority.hostSeat = 1
+authority.primaryDown = { session = session, run = g.CurrentRun, hero = hero, room = room,
+  mapState = mapState, generation = 2 }
+authority.PrimaryAlive = function() return false end
+authority.guestInputs = {}
+local guests = {}
+for seat = 1, 4 do config.stagePlayerSeats[session.slots[seat].name] = seat end
+for seat = 2, 4 do
+  local actor, slot = { ObjectId = 20 + seat, Health = 10 }, session.slots[seat]
+  guests[seat] = actor
+  authority.guestInputs[seat] = { session = session, slot = slot, ready = true, connectionGeneration = slot.connectionGeneration,
+    actor = actor, id = actor.ObjectId, load = 2, room = room, hero = hero }
+end
+rom.data = { h2t_guest_capacity = 4, h2t_guest_actor = function(seat)
+  return { id = guests[seat].ObjectId, actor = guests[seat], load = 2 }
+end }
+phased.Encounter, phased.Health, phased.IsDead = encounter, 65, nil
+encounter.EncounterType = "Boss"
+g.GetIds = function(args) return args.Name == "EnemyTeam" and {2} or {1, 22, 23, 24} end
+assert(authority:CampaignPrimaryDown(room))
+local survivorTargets = assert(authority:CampaignKillTargets(2))
+assert(survivorTargets[1].survivorSeat == 2 and survivorTargets[1].survivorActor == 22)
+assert(not authority:KillAll())
+assert(authority:KillAll(2, survivorTargets))
+local survivorDamage = 0
+g.Damage = function(unit, args)
+  assert(unit == phased and args.AttackerTable == guests[2] and args.AttackerId == 22)
+  survivorDamage = survivorDamage + 1
+  phased.Health = 40
+end
+assert(Session.release(session, 2) and Session.join(session, "Player2", 2))
+scheduled[#scheduled]()
+assert(authority:KillAllReceipt().canceled == 1 and survivorDamage == 0)
+assert(not authority:KillAll(2, survivorTargets))
+authority.guestInputs[2].connectionGeneration = session.slots[2].connectionGeneration
+survivorTargets = assert(authority:CampaignKillTargets(2))
+assert(authority:KillAll(2, survivorTargets))
+scheduled[#scheduled]()
+assert(authority:KillAllReceipt().completed == 1 and survivorDamage == 1)
+authority.primaryDown, authority.PrimaryAlive = nil, game.PrimaryAlive
+encounter.EncounterType = "Default"
+
 -- The stock collision port is a relative query. The movement double applies
 -- native-style samples against a wall, and sets focus only across that wall.
 screen = nil
@@ -525,6 +567,18 @@ assert(submit("current-wave", 4, initialClear))
 assert(find(publish(), "campaignAck", "current-wave").state == "completed")
 local remaining = assert(find(publish(), "key", encounter.Name, "clear"))
 assert(remaining.campaignOffer ~= initialClear and not submit("spent-wave", 4, initialClear) and clearId == 1)
+
+game.CampaignPrimaryDown = function() return true end
+game.PrimaryAlive = function() return false end
+readyTargets[1].survivorSeat, readyTargets[1].survivorActor = 2, 22
+rows = publish()
+assert(find(rows, "campaignWorld", "1").primaryDown == "true")
+assert(find(rows, "campaignWorld", "1").phase == "active")
+local survivorOffer = assert(find(rows, "key", encounter.Name, "clear"))
+assert(survivorOffer.survivorSeat == "2" and survivorOffer.survivorActor == "22")
+assert(survivorOffer.campaignOffer ~= remaining.campaignOffer and submit("survivor-wave", 4, survivorOffer.campaignOffer))
+local survivorAck = assert(find(publish(), "campaignAck", "survivor-wave"))
+assert(survivorAck.state == "completed" and survivorAck.survivorSeat == "2" and survivorAck.survivorActor == "22")
 
 screen = { Name = "GhostAdmin", KeepOpen = true, ActiveCategoryIndex = 1, NumCategories = 1,
   ItemCategories = {{Name = "Incantations"}}, NumItems = 3, ItemsPerPage = 5, ScrollOffset = 0,
