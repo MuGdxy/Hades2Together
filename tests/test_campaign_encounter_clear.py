@@ -119,6 +119,35 @@ class CampaignEncounterClearTest(unittest.TestCase):
         self.assertEqual(proof.history[-1]["ack"]["lastWave"], "4")
         self.assertFalse(proof.clears)
 
+    def test_fishman_intro_uses_native_three_wave_scope(self):
+        def fishman(*, map_name="G_Combat08", complete=False, last_wave="3", **kwargs):
+            original = report(map_name=map_name, complete=complete, primary_down=True, **kwargs)
+            raw = original.raw.replace("GeneratedF", "FishmanIntro")
+            raw = raw.replace("campaignOffer=z-sustained kind=clear",
+                              "campaignOffer=z-sustained kind=clear survivorSeat=4 survivorActor=104")
+            if complete:
+                raw = raw.replace("wave=3", f"wave={last_wave}").replace("detail=3", f"detail={last_wave}")
+            return Snapshot(dict(snapshot=raw, players=original.players))
+
+        source = fishman()
+        proof = Evidence("fixture")
+        self.assertTrue(source.survivor_clear(source.offered["z-sustained"]))
+        self.assertEqual(next_action(proof.policy_view(source), "main", ())['token'], "z-sustained")
+        for denied in (fishman(map_name="F_Combat08"), fishman(map_name="G_Intro"), fishman(used_pin=True)):
+            self.assertFalse(denied.clear_offer_ready(denied.offered["z-sustained"]))
+
+        intent = {**INTENT, "key": "FishmanIntro", "survivorSeat": "4", "survivorActor": "104"}
+        ack = {**ACK, "key": intent["key"], "survivorSeat": "4", "survivorActor": "104"}
+        proof.last = source
+        proof.begin_action(intent)
+        wrong_wave = fishman(complete=True, last_wave="2", receipt={**ack, "lastWave": "2"})
+        with self.assertRaisesRegex(Blocked, "final stock wave"):
+            proof.check_action(wrong_wave, wrong_wave.events, {"at": 2})
+        done = fishman(complete=True, receipt=ack)
+        proof.check_action(done, done.events, {"at": 3})
+        self.assertEqual(proof.history[-1]["ack"]["lastWave"], "3")
+        self.assertFalse(proof.clears)
+
     def test_native_receipt_and_completion_confirm_one_action_with_no_boss_credit(self):
         proof = self.begin()
         temporary = report(receipt={**ACK, "state": "accepted", "workerSettled": "false"})

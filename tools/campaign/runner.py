@@ -343,7 +343,8 @@ class Snapshot:
             biome = scope[1] if scope else ""
             key = offer.get("key")
             stock_room_encounter = key == f"Generated{biome}" or (
-                biome in {"F", "G", "N"} and key in {f"ArtemisCombat{biome}", f"ArtemisCombat{biome}2"})
+                biome in {"F", "G", "N"} and key in {f"ArtemisCombat{biome}", f"ArtemisCombat{biome}2"}) or (
+                biome == "G" and key == "FishmanIntro" and world.get("wave") in {"1", "2", "3"})
             if (not self.stock_room_ready() or not self.members or not number(world.get("wave"))
                     or not scope or not stock_room_encounter or world.get("dream") != "false"
                     or world.get("usedBlockDeath") != "false"
@@ -1414,6 +1415,8 @@ class Evidence:
                 and 0 < resolved <= returned == started == targets and number(offer["wave"]) <= wave,
                 "Encounter clear receipt does not prove settled native kills and armor steps")
         scope = Evidence.stock_room_scope(before.world)
+        if offer["key"] == "FishmanIntro":
+            require(wave == 3, "Fishman introduction lacks its final stock wave")
         guardian = offer.get("guardianParent")
         if guardian:
             require(before.hecate_aftermath_quote(offer) and ack["lastWave"] == offer["wave"]

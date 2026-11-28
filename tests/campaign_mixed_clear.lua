@@ -155,12 +155,12 @@ local function fixture(continuous)
   local function submit(id, token)
     return Campaign.submit(game, "campaign", { "env", "campaign", id, "42", token })
   end
-  local function startNativeEncounter(child)
+  local function startNativeEncounter(child, runEvents)
     local function noop() end
     local run = stock.CurrentRun
     local subject = child or encounter
     if not child then room.ActiveEncounters = {} end
-    subject.SpawnWaves = {}
+    subject.SpawnWaves = subject.SpawnWaves or {}
     room.EncountersOccurredCache, run.EncountersCompletedCache = {}, {}
     hero.MaxHealth = hero.Health
     local env = {
@@ -176,7 +176,7 @@ local function fixture(continuous)
         error("native encounter missing from active room")
       end,
       wait = noop,
-      RunEvents = function(subject)
+      RunEvents = runEvents or function(subject)
         coroutine.yield()
         if child then return end
         subject.InProgress = false
@@ -219,6 +219,144 @@ end
 local function encounterAck(f, id)
   local ack = assert(find(f.report(), "campaignAck", id or "sustained"))
   return ack
+end
+
+local function stockEntry(source, entry, following, env)
+  local first = assert(source:find(entry .. " =", 1, true))
+  local last = assert(source:find("\n\t" .. following .. " =", first, true))
+  return assert(load("return {" .. source:sub(first, last - 1) .. "}", entry, "t", env))()[entry]
+end
+
+local function fishmanFixture(mapName)
+  local f = fixture(true)
+  local room, encounter = f.stock.CurrentRun.CurrentRoom, f.encounter
+  room.Name, f.game.roomLoad.name, f.game.map = mapName, mapName, mapName
+  room.LegalEncounters = stockEntry(retail("EncounterSets"), "GEncountersDefault", "HEncountersDefault", {})
+  local events = stockEntry(retail("EncounterSets"), "EncounterEventsDefault", "EncounterEventsH", {})
+  local stock = stockEntry(retail("EncounterData_Intro"), "FishmanIntro", "FishSwarmerIntro",
+    { EncounterSets = { EncounterEventsDefault = events } })
+  contains(retail("RunData"), 'encounterData.EncounterType = "Default"')
+  contains(retail("RoomDataG"), "LegalEncounters = EncounterSets.GEncountersDefault")
+  encounter.Name, encounter.Generated, encounter.CurrentWaveNum = "FishmanIntro", nil, 1
+  encounter.SpawnWaves, encounter.UnthreadedEvents = stock.SpawnWaves, stock.UnthreadedEvents
+  f.stock.EncounterData.FishmanIntro = stock
+  local deaths = {}
+  local first = assert(combat:find("function HandleDeathWeapon(", 1, true))
+  local last = assert(combat:find("function SkellyDeath(", first, true))
+  local env = { pairs = pairs, GetWeaponAIData = function() return {} end, DoAttack = function(unit)
+    deaths[#deaths + 1] = unit.WeaponName
+    coroutine.yield()
+  end }
+  assert(load(combat:sub(first, last - 1), "retail HandleDeathWeapon", "t", env))()
+  local start = assert(combat:find("\tif not triggerArgs.SkipDeathWeapons and victim.OnDeathFireWeapons", 1, true))
+  local stop = assert(combat:find("\n\tif victim.FuseWarningAnimation", start, true))
+  local deathWeapons = assert(load("return function(victim, triggerArgs)\n" .. combat:sub(start, stop - 1) .. "\nend", nil, "t", env))()
+  local kill = f.stock.Kill
+  f.stock.Kill = function(unit, args)
+    kill(unit, args)
+    assert(not args.SkipDeathWeapons)
+    deathWeapons(unit, args)
+  end
+  f.stockDeathWeapons = deaths
+  return f
+end
+
+do
+  local f = fishmanFixture("G_Combat08")
+  local id, waveUnits = 1, {}
+  local native = f.startNativeEncounter(nil, function(encounter)
+    for wave, data in ipairs(encounter.SpawnWaves) do
+      encounter.CurrentWaveNum = wave
+      for _, entry in ipairs(data.Spawns) do
+        for _ = 1, entry.CountMin do
+          id = id + 1
+          local unit = f.spawn(id, entry.Name)
+          if entry.Name == "FishmanRanged" then unit.OnDeathFireWeapons = { "FishmanRangedSelfDestruct" } end
+          if id == 3 then unit.HitShields = 1 end
+          if id == 7 then unit.HealthBuffer = 335 end
+          waveUnits[#waveUnits + 1] = unit
+        end
+      end
+      coroutine.yield()
+      for _, unit in ipairs(waveUnits) do assert(unit.IsDead) end
+    end
+    encounter.InProgress = false
+    f.stock.MapState.RoomRequiredObjects[99] = { Name = "Boon", OnUsedFunctionName = "UseLoot" }
+    coroutine.yield()
+  end)
+  local offer = assert(encounterOffer(f))
+  assert(offer.key == "FishmanIntro" and offer.wave == "1" and f.submit("fishman", offer.campaignOffer))
+  local index = 1
+  for wave = 1, 3 do
+    while index <= #f.scheduled do
+      local worker = coroutine.create(f.scheduled[index])
+      assert(coroutine.resume(worker))
+      if coroutine.status(worker) == "suspended" then
+        local inflight = encounterAck(f, "fishman")
+        assert(inflight.state == "accepted" and tonumber(inflight.workerInFlight) > 0)
+        assert(coroutine.resume(worker))
+      end
+      index = index + 1
+      assert(encounterAck(f, "fishman").state == "accepted")
+    end
+    assert(f.encounter.CurrentWaveNum == wave and coroutine.resume(native))
+    assert(encounterAck(f, "fishman").state == "accepted")
+  end
+  assert(not f.encounter.Completed and f.stock.MapState.RoomRequiredObjects[99].Name == "Boon")
+  assert(coroutine.resume(native))
+  local ack = encounterAck(f, "fishman")
+  assert(ack.state == "completed" and ack.lastWave == "3" and ack.deaths == "10" and ack.armorSteps == "2"
+    and ack.workerStarted == "12" and ack.workerReturned == "12" and #f.stockDeathWeapons == 4)
+  print("ok FishmanIntro clears 10 foes, two armor steps and four native death weapons through three stock waves")
+end
+
+do
+  local f = fishmanFixture("G_Combat09")
+  local one, two = f.spawn(2, "FishmanMelee"), f.spawn(3, "FishmanMelee")
+  assert(f.submit("first-fishman", assert(encounterOffer(f)).campaignOffer))
+  f.scheduled[1]()
+  assert(one.IsDead and not two.IsDead)
+  local prior = PrimaryDown.connectedSurvivor
+  local guest = { ObjectId = 104, Health = 1 }
+  f.hero.Health = 0
+  f.game.PrimaryAlive = function() return false end
+  f.game.CampaignPrimaryDown = function() return true end
+  PrimaryDown.connectedSurvivor = function() return guest, f.session.slots[4], 4 end
+  f.scheduled[2]()
+  local failure = encounterAck(f, "first-fishman")
+  assert(failure.reason == "stock_clear_attacker_changed" and failure.workerStarted == "1"
+    and failure.workerReturned == "1" and failure.workerSettled == "true")
+  local survivor = assert(encounterOffer(f))
+  assert(survivor.clearSettled == "first-fishman" and survivor.survivorActor == "104")
+  for _, row in ipairs(f.report()) do
+    assert(not row.clearSettled or row.method == "encounter")
+  end
+  f.encounter.CurrentWaveNum = 2
+  local successor = assert(encounterOffer(f))
+  assert(successor.clearPriorWave == "first-fishman" and not successor.clearSettled)
+  assert(f.submit("next-fishman", successor.campaignOffer))
+  f.stock.expectedAttacker = guest
+  f.scheduled[3]()
+  assert(two.IsDead and encounterAck(f, "first-fishman").state == "failed")
+  PrimaryDown.connectedSurvivor = prior
+  print("ok a different original actor can take the unique FishmanIntro continuation offer")
+end
+
+for _, change in ipairs({
+  function(f) f.encounter.UnthreadedEvents[5].FunctionName = "StoryEvent" end,
+  function(f) f.stock.CurrentRun.CurrentRoom.LegalEncounters = { "GeneratedG" } end,
+  function(f) f.encounter.CurrentWaveNum = 4 end,
+  function(f) f.encounter.ForceEnd = true end,
+  function(f, unit) unit.OnDeathFireWeapons = { "FishmanRangedSelfDestruct", "Other" } end,
+  function(f, unit) unit.OnDeathFunctionName = "ScriptedDeath" end,
+  function(f) f.stock.pin = true end,
+}) do
+  local f = fishmanFixture("G_Combat08")
+  local unit = f.spawn(2, "FishmanRanged")
+  unit.OnDeathFireWeapons = { "FishmanRangedSelfDestruct" }
+  local original = assert(encounterOffer(f))
+  change(f, unit)
+  assert(not encounterOffer(f) and not f.submit("invalid-fishman", original.campaignOffer) and #f.scheduled == 0)
 end
 
 local function artemisFixture()

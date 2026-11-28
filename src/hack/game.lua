@@ -821,7 +821,7 @@ local campaignDamageTableFields = {
   "OnDamagedFunctionNames", "OnDamagedEvents", "OnDamagedFireProjectiles", "OnDeathFireWeapons", "LastStands",
 }
 
-local function campaignDamageMechanics(g, unit, encounter, witchAchievement)
+local function campaignDamageMechanics(g, unit, encounter, witchAchievement, fishmanDeathWeapon)
   for name in pairs(unit.ActiveEffects or {}) do
     local effect = g.EffectData and g.EffectData[name]
     if effect == nil or effect.OnDamagedFunctionName then
@@ -836,7 +836,7 @@ local function campaignDamageMechanics(g, unit, encounter, witchAchievement)
     if unit[field] and (field ~= "OnDeathFunctionName" or not witchAchievement) then return field end
   end
   for _, field in ipairs(campaignDamageTableFields) do
-    if next(unit[field] or {}) then return field end
+    if next(unit[field] or {}) and (field ~= "OnDeathFireWeapons" or not fishmanDeathWeapon) then return field end
   end
   if encounter.GroupHealth then return "GroupHealth" end
   if encounter.EncounterType == "Boss" then return "BossEncounter" end
@@ -856,6 +856,40 @@ local generatedErebusArmor = {
   SiegeVine = true, SiegeVine_Elite = true,
 }
 
+local fishmanArmor = {
+  FishmanMelee = true, FishmanMelee_Elite = true,
+  FishmanRanged = true, FishmanRanged_Elite = true,
+}
+
+local defaultEncounterEvents = {
+  "EncounterAudio", "HandleEnemySpawns", "CheckForAllEnemiesDead", "PostCombatAudio", "SpawnRoomReward",
+}
+
+local function stockFishmanIntro(room, encounter)
+  if encounter.Name ~= "FishmanIntro" or encounter.Generated or encounter.EncounterType ~= "Default"
+    or encounter.ForceEnd or type(encounter.SpawnWaves) ~= "table" or #encounter.SpawnWaves ~= 3
+    or not room.Name:match("^G_Combat%d%d$") then return false end
+  local events = encounter.UnthreadedEvents
+  if type(events) ~= "table" or #events ~= #defaultEncounterEvents then return false end
+  for i, name in ipairs(defaultEncounterEvents) do
+    local event = events[i]
+    if type(event) ~= "table" or event.FunctionName ~= name or next(event) ~= "FunctionName"
+      or next(event, "FunctionName") then return false end
+  end
+  for _, name in ipairs(room.LegalEncounters or {}) do
+    if name == encounter.Name then return true end
+  end
+  return false
+end
+
+local function fishmanIntroDeathWeapon(unit, encounter, continuous)
+  -- Stock Kill still runs HandleDeathWeapon, including its warning and hit.
+  local weapons = unit.OnDeathFireWeapons
+  return continuous == encounter and encounter.Name == "FishmanIntro"
+    and (unit.Name == "FishmanRanged" or unit.Name == "FishmanRanged_Elite")
+    and weapons and next(weapons) == 1 and weapons[1] == "FishmanRangedSelfDestruct" and next(weapons, 1) == nil
+end
+
 local function hecateChild(encounter)
   return encounter.Name == "HecateSpawns01" or encounter.Name == "HecateSpawns02"
 end
@@ -867,10 +901,11 @@ local function hecateWitch(unit, encounter, continuous)
     and unit.OnDeathFunctionArgs and unit.OnDeathFunctionArgs.Name == "AchKillWitchAsSheep"
 end
 
-local function campaignOrdinaryWave(room, unit, encounter, witchAchievement)
+local function campaignOrdinaryWave(room, unit, encounter, witchAchievement, fishmanIntro)
   -- ActiveSpawns is the native roster of the current wave, including any
   -- survivor that the generated encounter deliberately carries forward.
-  return (witchAchievement or room.Encounter == encounter and encounter.Generated == true and encounter.EncounterType == "Default")
+  return (witchAchievement or room.Encounter == encounter and (fishmanIntro and fishmanArmor[unit.Name]
+    or encounter.Generated == true and encounter.EncounterType == "Default"))
     and not encounter.ProximitySpawnTriggerType and not encounter.OnKillFunctionName
     and not encounter.WipeEnemiesOnKill and not encounter.WipeEnemiesOnKillAllTypes
     and stockId(encounter.CurrentWaveNum) and unit.Encounter == encounter
@@ -984,9 +1019,11 @@ local function campaignKillMode(g, world, unit, encounter, continuous, guardianO
   if type(g.GetLifeDataValue) ~= "function" then return nil, "enemy_native_life_unavailable" end
   if g.GetLifeDataValue({ Id = unit.ObjectId, Property = "Invulnerable" }) then return nil, "enemy_native_invulnerable" end
   local witchAchievement = hecateWitch(unit, encounter, continuous)
-  local protected = campaignDamageMechanics(g, unit, encounter, witchAchievement) or (room.Encounter and room.Encounter.GroupHealth)
+  local fishmanIntro = continuous == encounter and stockFishmanIntro(room, encounter)
+  local protected = campaignDamageMechanics(g, unit, encounter, witchAchievement,
+    fishmanIntro and fishmanIntroDeathWeapon(unit, encounter, continuous)) or (room.Encounter and room.Encounter.GroupHealth)
   local armored = (unit.HitShields or 0) > 0 or (unit.HealthBuffer or 0) > 0
-  local ordinaryWave = not protected and campaignOrdinaryWave(room, unit, encounter, witchAchievement)
+  local ordinaryWave = not protected and campaignOrdinaryWave(room, unit, encounter, witchAchievement, fishmanIntro)
   if protected or armored then
     if not finite(unit.Health) or not finite(unit.MaxHealth) or unit.MaxHealth <= 0 then
       return nil, "enemy_health_unavailable"
@@ -995,7 +1032,7 @@ local function campaignKillMode(g, world, unit, encounter, continuous, guardianO
       return nil, "enemy_phase_unconfirmed"
     end
     if type(g.Damage) ~= "function" then return nil, "stock_damage_unavailable" end
-    return "damage", nil, ordinaryWave and (witchAchievement or ordinaryArmorNames[unit.Name]
+    return "damage", nil, ordinaryWave and (witchAchievement or fishmanIntro or ordinaryArmorNames[unit.Name]
       or continuous and generatedErebusArmor[unit.Name])
   end
   -- SetupUnit exposes the native unit before its activation presentation
@@ -1060,7 +1097,8 @@ local function killTargets(self, world, campaign, group, continuous)
           or unit.AIEndHealthThreshold or unit.AIEndGroupHealthThreshold
         local script = unit.RoomRequiredObject or unit.ActivateFuseOnDeath or unit.HealthTicks
           or unit.EndSpawnEncounterOnDeath or next(unit.LastStands or {})
-        local mechanism = campaignDamageMechanics(g, unit, continuous, hecateWitch(unit, continuous, continuous))
+        local mechanism = campaignDamageMechanics(g, unit, continuous, hecateWitch(unit, continuous, continuous),
+          fishmanIntroDeathWeapon(unit, continuous, continuous))
           or unit.ActivateFuseOnDeath and "ActivateFuseOnDeath"
           or unit.RoomRequiredObject and "RoomRequiredObject"
           or target and not target.ordinaryWave and (target.mode == "damage" and "unclassified_armor" or "ordinary_scope")
@@ -1185,7 +1223,8 @@ local function encounterClearScope(self, lease)
     or room.Encounter ~= (lease.parent or encounter) or encounter.Name ~= lease.name or world.run.IsDreamRun
     or (lease.defeat and (not hecateDefeated(self, g, world, lease.defeat) or encounter.ForceEnd
       or not encounter.Completed and not activeCampaignEncounter(room, encounter)))
-    or (not lease.defeat and (encounter.Generated ~= true or encounter.EncounterType ~= "Default")) then
+    or (lease.fishman and not stockFishmanIntro(room, encounter))
+    or (not lease.defeat and not lease.fishman and (encounter.Generated ~= true or encounter.EncounterType ~= "Default")) then
     return "stock_encounter_clear_scope_changed"
   end
   if not sameKillRoster(self, world) or not campaignRoster(self, load, lease.roster) then
@@ -1195,6 +1234,7 @@ local function encounterClearScope(self, lease)
     return "stock_clear_attacker_changed"
   end
   if not stockId(encounter.CurrentWaveNum) or lease.parent and encounter.CurrentWaveNum ~= 1
+    or lease.fishman and (encounter.CurrentWaveNum > 3 or encounter.Completed and encounter.CurrentWaveNum ~= 3)
     or encounter.CurrentWaveNum < lease.wave
     or encounter.CurrentWaveNum > lease.wave + 1 then return "stock_encounter_clear_wave_changed" end
   if load.mapState.IsPaused or world.map.IsPaused then return "stock_encounter_clear_paused" end
@@ -1239,14 +1279,15 @@ function Game:CampaignEncounterTargets(generation, lease, scopeOnly)
     if encounter == room.Encounter then defeat = nil end
     local data = encounter and g.EncounterData and g.EncounterData[encounter.Name]
     local artemis = biome and encounter and stockArtemisEncounter(biome, encounter.Name)
+    local fishman = biome == "G" and data and stockFishmanIntro(room, encounter)
     local generated = biome and data and (artemis or encounter.Name == "Generated" .. biome)
       and encounter.Generated == true and encounter.EncounterType == "Default"
-    if not (generated or defeat and data and encounter.CurrentWaveNum == 1) or encounter.InProgress ~= true
+    if not (generated or fishman or defeat and data and encounter.CurrentWaveNum == 1) or encounter.InProgress ~= true
       or not stockId(encounter.CurrentWaveNum) or type(encounter.ActiveSpawns) ~= "table" then return end
     local roster = campaignRoster(self, load)
     if not roster or roster[world.survivorSeat or self.hostSeat].id ~= world.attackerId then return end
     lease = { world = world, encounter = encounter, name = encounter.Name, wave = encounter.CurrentWaveNum, roster = roster,
-      artemis = artemis, defeat = defeat, parent = defeat and defeat.parent,
+      artemis = artemis, fishman = fishman, defeat = defeat, parent = defeat and defeat.parent,
       runtime = self.CampaignEncounterTargets, kill = self.KillAll }
   end
   local reason = encounterClearScope(self, lease)
