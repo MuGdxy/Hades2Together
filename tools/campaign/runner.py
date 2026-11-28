@@ -653,6 +653,9 @@ class Evidence:
         if self.death_presentation:
             return (self.stock_room_scope(snapshot.world) == self.stock_room_scope(self.death_presentation.world)
                     and self.death_dialogue_offer(snapshot) == offer)
+        if retired := self.nemesis_exit_retirement(snapshot):
+            return (self.nemesis_exit_room(snapshot) and snapshot.actors == retired["nemesisActors"]
+                    and self.nemesis_replacement_offer(snapshot, offer, retired["intent"]["id"]))
         if mature_garden_harvest(offer) and "gardenNavigationRevision" in offer:
             return self.garden_harvest_source(snapshot, offer)
         if (offer.get("kind") == "clear" and (offer.get("method") in {"ordinary", "encounter", "guardianKill"}
@@ -726,6 +729,9 @@ class Evidence:
         require(not self.already_browsed(before, offer), "This stock menu navigation was already attempted at this position")
         survivor = before.survivor_action(offer)
         require(self.action_source(before, offer), "Action has no four-actor, stock presentation or eligible same-room party readback")
+        if self.nemesis_exit_retirement(before):
+            require(all(intent.get(field) == offer.get(field) for field in ("id", "handler")),
+                    "Nemesis replacement intent did not name the live stock door")
         if offer.get("purpose") == "arachneCocoon" and "actorSeat" in offer:
             require(all(intent.get(key) == offer.get(key) for key in ("actorSeat", "actorId", "id")),
                     "Cocoon intent disagrees with the native seat, actor or obstacle")
@@ -941,12 +947,14 @@ class Evidence:
                      and action["key"] == encounter and action["ack"].get("targetDead") == "true"
                      and self.stock_room_scope(action["before"]) == scope), None)
 
-    def record_dispatch_expiry(self, current, intent, before, ack, queue, fresh_offer=None):
+    def record_dispatch_expiry(self, current, intent, before, ack, queue, fresh_offer=None, nemesis_actors=None):
         self.dispatch_expiries[intent["request"]] = {
             "intent": intent, "queueRecord": queue, "ack": ack, "before": before.world, "after": current.world,
         }
         if fresh_offer:
             self.dispatch_expiries[intent["request"]]["freshOffer"] = fresh_offer
+        if nemesis_actors:
+            self.dispatch_expiries[intent["request"]]["nemesisActors"] = nemesis_actors
         self.cancelled_tokens.add(intent["token"])
         self.pending = None
         self.blocked_action = None
@@ -977,7 +985,7 @@ class Evidence:
                                       or any(key in ack for key in ("handlerObserved", "sourceId", "sourceName", "departureObserved"))
                                       or any(ack.get(key) not in {None, "0"}
                                              for key in ("workerStarted", "workerPending", "workerInFlight", "workerReturned"))
-                                      or (offer.get("mode") == "survivorUse" and any(
+                                      or ((offer.get("mode") == "survivorUse" or intent["kind"] == "exit") and any(
                                           ack.get(key) not in {None, "false"}
                                           for key in ("scheduled", "useStarted", "workerScheduled"))))
         for key in ("generation", "kind", "key", "token"):
@@ -1157,6 +1165,15 @@ class Evidence:
                 self.reconcile_departure(intent, before, current, ack, route)
                 return
             changed = self.exit_arrived(offer, before, current)
+            if self.nemesis_exit_retirement(before):
+                require(ack.get("reason") == "stock_exit_arrival_observed" and ack.get("pressed") == "true"
+                        and ack.get("departureObserved") == "true"
+                        and ack.get("sourceId", ack.get("focus")) == offer["id"]
+                        and ack.get("destination") == offer["destination"]
+                        and number(ack.get("arrivedGeneration")) == before.generation + 1
+                        and ack.get("arrivedNight") == before.world.get("night"),
+                        "Nemesis replacement exit lacks the exact stock door and arrival receipt")
+                changed = changed and current.stock_room_ready() and current.actors and current.members == before.members
         elif intent["kind"] == "browse":
             changed = self.check_browse(intent, before, current, ack, offer, event["at"])
         elif intent["kind"] == "clear":
@@ -3049,6 +3066,59 @@ class Evidence:
                   and self.assigned_destination(offer) == self.assigned_destination(stock)]
         return offers[0] if len(offers) == 1 else None
 
+    @staticmethod
+    def nemesis_exit_room(snapshot):
+        world = snapshot.world
+        return (snapshot.actors and snapshot.stock_room_ready() and snapshot.phase == "active"
+                and snapshot.night and number(world.get("instance")) and world.get("primaryActor") == snapshot.actors[0]
+                and world.get("primarySeat") == "1" and world.get("inputAllowed") == "true"
+                and world.get("screen") == "none" and world.get("encounterState") == "complete"
+                and world.get("required") == "0"
+                and all(world.get(field) == "false" for field in ("hub", "dream", "heroDead", "handlingDeath", "primaryDown")))
+
+    @staticmethod
+    def ordinary_assigned_exit(offer):
+        return (offer.get("kind") == "exit" and offer.get("mode") == "use" and offer.get("handler") == "AttemptUseDoor"
+                and offer.get("destinationMode") == "assigned" and offer.get("destination") == offer.get("key")
+                and offer.get("destination") not in {None, "none", "unknown"} and not offer.get("route")
+                and offer.get("object") and number(offer.get("id")) and free_stock_use(offer))
+
+    @staticmethod
+    def nemesis_took_door(snapshot, offer):
+        rows = [fact for fact in snapshot.facts if fact.get("kind") == "unknown" and fact.get("id") == offer["id"]]
+        return (len(rows) == 1 and rows[0].get("key") == offer["object"]
+                and rows[0].get("value") == "AttemptUseDoorNemesisTookPresentation")
+
+    def nemesis_replacement_offer(self, current, offer, taken_id):
+        return (self.ordinary_assigned_exit(offer) and offer["id"] != taken_id
+                and offer["token"] not in self.cancelled_tokens and not self.nemesis_took_door(current, offer))
+
+    def nemesis_exit_reoffer(self, current):
+        if not self.pending or not self.blocked_action or self.pending_use_observed:
+            return None
+        intent, source = self.pending
+        old, ack = self.blocked_action["offer"], self.blocked_action["ack"]
+        if (not self.ordinary_assigned_exit(old) or intent.get("id") != old["id"]
+                or ack.get("state") != "rejected" or ack.get("reason") != "stock_object_unavailable"
+                or ack.get("pressed") != "false" or current.acks.get(intent["request"]) != ack
+                or self.nemesis_took_door(source, old)):
+            return None
+        scope = self.exit_scope(source)
+        for snapshot in (source, self.blocked_snapshot, current):
+            if (not self.nemesis_exit_room(snapshot) or self.exit_scope(snapshot) != scope
+                    or snapshot.identity != source.identity or snapshot.members != source.members):
+                return None
+        if (not self.nemesis_took_door(self.blocked_snapshot, old) or not self.nemesis_took_door(current, old)
+                or any(offer["token"] == intent["token"] or (self.ordinary_assigned_exit(offer) and offer["id"] == old["id"])
+                       for offer in current.offers)):
+            return None
+        return next((offer for offer in current.offers if self.nemesis_replacement_offer(current, offer, old["id"])), None)
+
+    def nemesis_exit_retirement(self, snapshot):
+        scope = self.stock_room_scope(snapshot.world)
+        return next((expiry for expiry in reversed(self.dispatch_expiries.values()) if "nemesisActors" in expiry
+                     and self.stock_room_scope(expiry["before"]) == scope), None)
+
     def survivor_exit_reoffer(self, current):
         if not self.pending or not self.blocked_action or self.pending_use_observed:
             return None
@@ -3733,10 +3803,10 @@ class Journal:
         elif kind == "dispatch_expiry":
             expiry = event["expiry"]
             if "freshOffer" in expiry:
-                require(expiry == self.survivor_exit_expiry(), "Survivor exit expiry disagrees with its fresh stock offer")
+                require(expiry == self.exit_dispatch_expiry(), "Exit expiry disagrees with its live stock replacement")
                 intent, before = self.evidence.pending
                 self.evidence.record_dispatch_expiry(self.evidence.last, intent, before, expiry["ack"],
-                                                     expiry["queueRecord"], expiry["freshOffer"])
+                                                     expiry["queueRecord"], expiry["freshOffer"], expiry.get("nemesisActors"))
             expiries = list(self.evidence.dispatch_expiries.values())
             require(self.recorded_dispatch_expiries < len(expiries)
                     and event["expiry"] == expiries[self.recorded_dispatch_expiries],
@@ -3863,13 +3933,17 @@ class Journal:
         else:
             require(kind in {"driver", "diagnosis", "result"}, f"Unknown transcript record {kind}")
 
-    def survivor_exit_expiry(self):
+    def exit_dispatch_expiry(self):
         proof = self.evidence
-        if fresh := proof.survivor_exit_reoffer(proof.last):
+        nemesis_offer = proof.nemesis_exit_reoffer(proof.last)
+        if fresh := nemesis_offer or proof.survivor_exit_reoffer(proof.last):
             intent, source = proof.pending
             if queue := self.campaign_queue.get(intent["request"]):
-                return {"intent": intent, "queueRecord": queue, "ack": proof.blocked_action["ack"],
-                        "before": source.world, "after": proof.last.world, "freshOffer": fresh}
+                expiry = {"intent": intent, "queueRecord": queue, "ack": proof.blocked_action["ack"],
+                          "before": source.world, "after": proof.last.world, "freshOffer": fresh}
+                if nemesis_offer:
+                    expiry["nemesisActors"] = source.actors
+                return expiry
         return None
 
     def register_prequeue_refusal(self, refusal):
@@ -4195,6 +4269,9 @@ def recover_pending(stage, journal, payload, current, intent):
     if intent.get("survivorExitRetryFor") and any(
             exact_offer.get(key) != intent[key] for key in ("survivorExitRetryFor", "id", "handler")):
         return
+    if journal.evidence.nemesis_exit_retirement(current) and any(
+            exact_offer.get(field) != intent.get(field) for field in ("id", "handler")):
+        return
     if intent.get("survivorSeat") and (intent["kind"] == "spell" or exact_offer.get("purpose") == "seleneSpell"):
         if any(exact_offer.get(key) != intent.get(key) for key in journal.evidence.survivor_spell_fields()):
             return
@@ -4306,7 +4383,7 @@ def drive(stage, journal, version):
             dispatch_expiries = list(proof.dispatch_expiries.values())
             while journal.recorded_dispatch_expiries < len(dispatch_expiries):
                 journal.add("dispatch_expiry", expiry=dispatch_expiries[journal.recorded_dispatch_expiries])
-            if payload.get("queued") is False and (expiry := journal.survivor_exit_expiry()):
+            if payload.get("queued") is False and (expiry := journal.exit_dispatch_expiry()):
                 journal.add("dispatch_expiry", expiry=expiry)
             expiry_budget = journal.check_expiry_budget(expiry_budget)
             current = proof.last
