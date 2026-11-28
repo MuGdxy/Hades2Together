@@ -429,6 +429,16 @@ g.HasResources = originalHasResources
 local savedDown, queueThread = authority.primaryDown, g.thread
 authority.primaryDown = nil
 authority.PrimaryAlive = function() return authority.primaryDown == nil end
+hero.Health = 26
+assert(authority:CampaignActorlessDownSeats(room) == "2/4")
+authority.guestInputs[4].run = {}
+assert(authority:CampaignActorlessDownSeats(room) == nil)
+authority.guestInputs[4].run = g.CurrentRun
+guests[4].Health = 1
+assert(authority:CampaignActorlessDownSeats(room) == nil)
+guests[4].Health = 0
+hero.Health = 0
+assert(authority:CampaignActorlessDownSeats(room) == nil)
 local worker
 g.thread = function(fn)
   worker = coroutine.create(fn)
@@ -825,6 +835,12 @@ assert(guestUseAck.dispatched == "true" and guestUseAck.pressed == "false" and g
 assert(guestUseAck.sourceId == tostring(secondLoot.ObjectId) and guestUseAck.sourceName == secondLoot.Name)
 assert(guestUseAck.zeroCosts == "Money/0" and secondLoot.ResourceCosts.Money == 0)
 screen, inputAllowed = nil, true
+game.CampaignPrimaryDown = function() return false end
+game.PrimaryAlive = function() return true end
+rows = publish()
+assert(find(rows, "campaignWorld", "1").downSeats == "2/3" and find(rows, "campaignWorld", "1").primaryDown == "false")
+local ordinaryPickup = assert(find(rows, "key", secondLoot.Name, "interact"))
+assert(ordinaryPickup.mode == "use" and ordinaryPickup.required == "true" and ordinaryPickup.cost == "Money/0")
 game.CampaignSurvivorUse, game.CampaignActorlessDownSeats, game.BindHero = nil, nil, nil
 game.SubmitInput, game.location, g.GetDistance = priorSubmit, priorLocation, priorDistance
 g.CurrentLootData, g.LootObjects, g.MapState.RoomRequiredObjects = nil, {}, {}

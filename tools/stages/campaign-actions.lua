@@ -121,7 +121,7 @@ local function worldFor(game, g)
     local slot = game.session.slots[seat]
     if slot and slot.connected then members[seat] = { slot = slot, generation = slot.connectionGeneration } end
   end
-  if world.primaryDown and game.CampaignActorlessDownSeats then world.downSeats = game:CampaignActorlessDownSeats(room) end
+  if load and game.CampaignActorlessDownSeats then world.downSeats = game:CampaignActorlessDownSeats(room) end
   return { game = game, g = g, world = world, run = run, room = room, load = load, screen = screen, hero = hero,
     encounter = load and room.Encounter, members = members }
 end
