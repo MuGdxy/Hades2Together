@@ -754,7 +754,9 @@ local function pumpMove(state, request, ctx)
     return finish(state, request, "rejected", "stock_object_unavailable")
   end
   local accepted, reason
-  if ctx.load.mapState.ActiveUseTarget == object and (not g.GetUseTargetId or g.GetUseTargetId({}) == action.id) then
+  -- The world interaction callback publishes this exact attached table.
+  -- GetUseTargetId can independently report the screen cursor sentinel.
+  if ctx.load.mapState.ActiveUseTarget == object then
     if move.neutral and action.fields.mode == "giftOpen" then
       move.pressed = move.step
       g.thread(function()
