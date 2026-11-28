@@ -2539,6 +2539,17 @@ class Journal:
             file.flush()
             os.fsync(file.fileno())
 
+    def check_expiry_budget(self, baseline=None):
+        proof = self.evidence
+        progress = sum(map(len, (proof.history, proof.rooms, proof.continuations, proof.auto_transfers,
+                                 proof.departures, proof.presentations, proof.palace_returns, proof.milestones)))
+        total = len(self.prequeue_expiries) + len(proof.dispatch_expiries)
+        if baseline is None or baseline[0] != progress:
+            return progress, total
+        require(total - baseline[1] < MAX_DISPATCH_EXPIRIES,
+                "Live offers repeatedly changed before enqueue or stock dispatch. Inspect stage status before resuming.")
+        return baseline
+
     def publish(self, status, message, version):
         proof = self.evidence
         snapshot = proof.last
@@ -2830,7 +2841,7 @@ def drive(stage, journal, version):
     restart_continuation = proof.continuation_pending[0] if proof.continuation_pending else None
     prior_failure = proof.blocked_action
     recovered_at = None
-    expiry_start = len(journal.prequeue_expiries) + len(proof.dispatch_expiries)
+    expiry_budget = journal.check_expiry_budget()
     payload = stage.start(journal, version)
     active_since = time.time()
     last_read = time.monotonic()
@@ -2886,8 +2897,7 @@ def drive(stage, journal, version):
             dispatch_expiries = list(proof.dispatch_expiries.values())
             while journal.recorded_dispatch_expiries < len(dispatch_expiries):
                 journal.add("dispatch_expiry", expiry=dispatch_expiries[journal.recorded_dispatch_expiries])
-            require(len(journal.prequeue_expiries) + len(dispatch_expiries) - expiry_start < MAX_DISPATCH_EXPIRIES,
-                    "Live offers repeatedly changed before enqueue or stock dispatch. Inspect stage status before resuming.")
+            expiry_budget = journal.check_expiry_budget(expiry_budget)
             current = proof.last
             if (current.phase == "active" and current.world.get("hub") == "false"
                     and current.world.get("screen") == "none" and current.world.get("encounterState") == "active"):
