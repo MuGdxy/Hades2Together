@@ -350,12 +350,6 @@ function Get-HistoryIndex {
     }
 }
 
-function Test-InputAxis([string]$Axis) {
-    $number = 0.0
-    return [double]::TryParse($Axis, [Globalization.NumberStyles]::Float,
-        [Globalization.CultureInfo]::InvariantCulture, [ref]$number) -and $number -ge -1 -and $number -le 1
-}
-
 function Get-WebQuery($Url) {
     $query = @{}
     foreach ($pair in $Url.Query.TrimStart('?').Split('&')) {

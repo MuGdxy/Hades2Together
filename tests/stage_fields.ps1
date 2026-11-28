@@ -1,6 +1,9 @@
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/../tools/stage-control.ps1"
 
+if (!(Test-InputAxis '-1') -or !(Test-InputAxis '0.5') -or
+    (Test-InputAxis '1.1') -or (Test-InputAxis 'NaN')) { throw 'Stage input axis validation changed' }
+
 $world = Get-StageFields 'guardianWorld=1 wave=none reason=no_live_target night=1 generation=1 map=F_Boss01'
 if ($world.reason -cne 'no_live_target' -or $world.generation -cne '1' -or $world.map -cne 'F_Boss01') {
     throw ('Guardian world lost structured fields: ' + ($world | ConvertTo-Json -Compress))

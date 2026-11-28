@@ -13,6 +13,12 @@ $stagePresets = @{
 }
 $stageActions = @('Attack1', 'Attack2', 'Attack3', 'Rush', 'Use', 'Shout', 'Select', 'Cancel')
 
+function Test-InputAxis([string]$Axis) {
+    $number = 0.0
+    return [double]::TryParse($Axis, [Globalization.NumberStyles]::Float,
+        [Globalization.CultureInfo]::InvariantCulture, [ref]$number) -and $number -ge -1 -and $number -le 1
+}
+
 function Get-StageItem([string]$Path) {
     $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
     if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
