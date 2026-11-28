@@ -667,8 +667,12 @@ local function pumpStockExit(state, request, ctx)
   elseif ctx.load and current == before + 1 then
     local reason
     if exit.route then
+      local destination = ctx.load.name
+      local opening = exit.route == "surface" and destination == "N_Opening01"
+        or exit.route == "underworld" and destination:match("^F_Opening0[123]$") ~= nil
+        or exit.route == "dream" and ctx.room.Starting == true
       if ctx.run == move.scope.run or ctx.run == nil or ctx.world.hub or ctx.world.biome ~= exit.biome
-        or ctx.world.dream ~= (exit.route == "dream") or ctx.world.roomDepth ~= 1
+        or not opening or ctx.world.dream ~= (exit.route == "dream") or ctx.world.roomDepth ~= 1
         or tonumber(ctx.world.night) ~= (tonumber(move.scope.world.night) or 0) + 1 then
         return finish(state, request, "failed", "stock_departure_wrong_run_or_route")
       end
