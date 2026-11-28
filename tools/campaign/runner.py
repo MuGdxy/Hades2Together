@@ -454,6 +454,8 @@ class Evidence:
                     or not offer.get("wave") or offer["wave"] != world.get("wave")
                     or offer.get("key") != world.get("encounter") or not clear_method_supported(offer)):
                 return False
+        if offer.get("purpose") == "arachneCocoon":
+            return self.cocoon_source(snapshot, offer)
         if offer.get("purpose") == "palaceReturn":
             return self.palace_source(snapshot, offer)
         if offer.get("purpose") == "familyRescue":
@@ -739,6 +741,10 @@ class Evidence:
                     "Ordinary clear receipt disagrees with its exact stock wave")
         if state != "completed":
             return
+        if offer.get("purpose") == "arachneCocoon" or ack.get("reason") == "stock_cocoon_broken":
+            if self.check_cocoon_break(before, current, offer, ack):
+                self.confirm_action(intent, before, current, ack)
+            return
         if offer.get("method") == "ordinary":
             self.check_ordinary_clear(ack)
             self.confirm_action(intent, before, current, ack)
@@ -839,6 +845,47 @@ class Evidence:
         self.pending = None
         if intent["kind"] == "clear" and before.offered[intent["token"]].get("method") != "ordinary":
             self.clears.add((before.generation, intent["key"]))
+
+    @staticmethod
+    def cocoon_source(snapshot, offer):
+        world = snapshot.world
+        biome = snapshot.map[:1]
+        suffix = "_G" if biome == "G" else ""
+        cocoon = re.fullmatch(r"ArachneCocoon(?:Medium|Large)?" + suffix, offer.get("key", ""))
+        seat, actor = world.get("primarySeat"), world.get("primaryActor")
+        target_id = offer.get("id")
+        rows = [fact for fact in snapshot.facts if fact["kind"] == "cocoon" and fact.get("key") == target_id]
+        return (snapshot.actors and snapshot.stock_room_ready() and snapshot.map.startswith(("F_", "G_"))
+                and world.get("encounter") == f"ArachneCombat{biome}" and world.get("encounterState") == "active"
+                and snapshot.phase == "active" and world.get("inputAllowed") == "true" and world.get("screen") == "none"
+                and world.get("dream") == "false" and world.get("arachneWaiting") == "true"
+                and offer.get("kind") == "objective" and offer.get("mode") == "strike"
+                and offer.get("purpose") == "arachneCocoon" and offer.get("required") == "true"
+                and cocoon and number(target_id) and seat in SEATS and actor == snapshot.actors[int(seat) - 1]
+                and offer.get("actorId") == actor and len(rows) == 1 and rows[0].get("value") == "live"
+                and rows[0].get("name") == offer["key"] and number(rows[0].get("ticks")))
+
+    def check_cocoon_break(self, before, current, offer, ack):
+        require(self.cocoon_source(before, offer), "Cocoon strike lacks its live stock obstacle and primary actor")
+        ticks_after = ack.get("ticksAfter", "")
+        weapon = ack.get("sourceWeapon", "")
+        require(ack.get("reason") == "stock_cocoon_broken" and ack.get("pressed") == "true"
+                and (ack.get("targetId"), ack.get("targetName"), ack.get("actorId")) ==
+                    (offer["id"], offer["key"], offer["actorId"])
+                and number(ack.get("attackSamples")) and number(ack.get("ticksBefore"))
+                and re.fullmatch(r"-?[0-9]{1,2}", ticks_after) and int(ticks_after) <= 0
+                and re.fullmatch(r"Weapon(?:StaffSwing|Axe|Dagger|Torch|Lob|Suit)[A-Za-z0-9]*", weapon)
+                and not weapon.endswith(("Dash", "Charged", "ChargedPulse")),
+                "Cocoon receipt does not prove the quoted body broke the exact stock obstacle with Attack1")
+        require(self.stock_room_scope(before.world) == self.stock_room_scope(current.world)
+                and current.world.get("encounter") == before.world.get("encounter")
+                and current.members == before.members and current.world.get("primaryActor") == offer["actorId"],
+                "Cocoon break left the quoted world, encounter or party")
+        matching = [fact for fact in current.facts if fact["kind"] == "cocoon" and fact.get("key") == offer["id"]]
+        return (current.stock_room_ready() and current.bindings == before.actors
+                and len(matching) == 1 and matching[0].get("value") == "destroyed"
+                and not any(row.get("purpose") == "arachneCocoon" and row.get("id") == offer["id"]
+                            for row in current.offers))
 
     @staticmethod
     def check_ordinary_clear(ack):
