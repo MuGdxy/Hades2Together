@@ -274,7 +274,8 @@ class Evidence:
             changed = current.value("quest", QUEST) == "CashedOut"
         else:
             changed = (before.semantic() != current.semantic()
-                       or ack.get("reason") in {"stock_dialogue_advanced", "stock_use_observed"})
+                       or ack.get("reason") in {"stock_dialogue_advanced", "stock_use_observed",
+                                                "stock_objective_destroyed", "stock_block_death", "stock_enemy_in_reach"})
         if changed:
             self.history.append({**intent, "before": before.world, "after": current.world, "ack": ack})
             self.pending = None
@@ -544,6 +545,7 @@ class Journal:
         self.terminal = None
         self.confirmed = 0
         self.last_notice = None
+        self.queued = set()
         if self.path.exists():
             with self.path.open("r+b") as file:
                 while line := file.readline():
@@ -570,12 +572,18 @@ class Journal:
                     and event["action"] == self.evidence.history[self.confirmed],
                     "Action confirmation disagrees with its native receipt")
             self.confirmed += 1
+        elif kind == "queue":
+            request = event.get("request")
+            if request is None and (match := re.match(r"queued env campaign ([^ ]+) ", event["message"])):
+                request = match[1]
+            if request:
+                self.queued.add(request)
         elif kind == "result" and event.get("status") in {"pass", "diagnostic"}:
             require(event["status"] == self.evidence.result(self.owner["target"], self.owner["rooms"]),
                     "Recorded result is missing its proof")
             self.terminal = event
         else:
-            require(kind in {"driver", "queue", "diagnosis", "result"}, f"Unknown transcript record {kind}")
+            require(kind in {"driver", "diagnosis", "result"}, f"Unknown transcript record {kind}")
 
     def add(self, kind, **values):
         event = dict(seq=self.seq + 1, at=time.time(), kind=kind, runId=self.owner["runId"], **values)
@@ -711,7 +719,20 @@ def dispatch(stage, journal, version, current, token):
     journal.add("intent", intent=intent)
     journal.publish("running", f"{offer['kind']} {offer['key']}", version)
     response = stage.call("env", "campaign", request, intent["generation"], token)
-    journal.add("queue", message=response["message"])
+    journal.add("queue", request=request, message=response["message"])
+
+
+def recover_pending(stage, journal, payload, current, intent):
+    """Close the journal/append crash window with the same deduplicated id."""
+    request = intent["request"]
+    exact_offer = current.offered.get(intent["token"], {})
+    if (request in journal.queued or request in current.acks or payload.get("queued") is not False
+            or current.world["generation"] != intent["generation"]
+            or any(exact_offer.get(field) != intent[field] for field in ("kind", "key"))):
+        return
+    response = stage.call("env", "campaign", request, intent["generation"], intent["token"])
+    journal.add("queue", request=request, message=response["message"], resumed=True)
+    return time.time()
 
 
 def drive(stage, journal, version):
@@ -723,6 +744,8 @@ def drive(stage, journal, version):
     proof = journal.evidence
     target = journal.owner["target"]
     rooms = journal.owner["rooms"]
+    restart_intent = proof.pending[0] if proof.pending else None
+    recovered_at = None
     payload = stage.start(journal, version)
     last_read = time.monotonic()
     while True:
@@ -752,15 +775,19 @@ def drive(stage, journal, version):
                 return result, message
             if proof.pending or proof.replay:
                 pending = proof.pending[0] if proof.pending else proof.replay
+                if proof.pending and pending is restart_intent:
+                    recovered_at = recover_pending(stage, journal, payload, current, pending)
+                    restart_intent = None
                 limit = PHASE_LIMIT.get(current.phase, 65)
                 if current.map == CREDITS:
                     limit = PHASE_LIMIT["credits"]
-                require(time.time() - pending["at"] < limit,
+                require(time.time() - (recovered_at or pending["at"]) < limit,
                         f"No verified stock effect for {pending.get('kind', 'quest replay')} "
                         f"{pending.get('key', '')} request {pending.get('request', 'TCP')}; "
                         f"inspect stage status, current offers, ACKs and player receipts.")
                 journal.publish("running", "Waiting for native action confirmation.", version)
             else:
+                recovered_at = None
                 complete_narrative = target == "epilogue" and "fates_turn_in" in proof.milestones
                 stock_reward = proof.reward_check() if complete_narrative else None
                 quest_close = next((offer for offer in current.offers if offer["kind"] == "close"

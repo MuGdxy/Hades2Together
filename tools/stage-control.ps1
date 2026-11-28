@@ -727,6 +727,7 @@ function Get-StageWebWords($Query) {
             if ($Query[$parameter] -cnotmatch '\A[1-9][0-9]{0,9}\z' -or [long]$Query[$parameter] -gt 2147483647) {
                 throw 'Refresh the selected room status.'
             }
+            if ($op -ceq 'campaign') { $Query[$parameter] }
         } elseif ($parameter -ceq 'scope') {
             if ($Query[$parameter] -cne '0' -and -not (Test-StageHubNumber $Query[$parameter])) {
                 throw 'Refresh the selected Crossroads receipt.'
