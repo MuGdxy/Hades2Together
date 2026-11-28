@@ -45,6 +45,18 @@ local function anySurvivor(game, stock, connected)
   end
 end
 
+function Down.connectedSurvivor(game, stock, load, seat)
+  local down = Down.active(game, stock)
+  if not down or down.wipeQueued or down.room ~= load.room
+    or down.generation ~= load.generation or down.mapState ~= load.mapState then return end
+  for _, candidate in ipairs(Guest.seats(game.hostSeat, game.session.slots)) do
+    if not seat or seat == candidate then
+      local actor, slot = survivor(game, stock, candidate, true)
+      if actor then return actor, slot, candidate end
+    end
+  end
+end
+
 local function begin(game, stock, load, hero, args)
   game.primaryDown = { session = game.session, run = stock.CurrentRun, hero = hero,
     room = load.room, generation = load.generation, mapState = load.mapState, lethal = args }

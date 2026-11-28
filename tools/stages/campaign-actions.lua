@@ -73,7 +73,8 @@ local function worldFor(game, g)
     heroDead = hero and hero.IsDead == true or false, screen = screen and screen.Name or "none",
     roomDepth = run and run.RunDepthCache or "unknown",
     usedBlockDeath = load ~= nil and room.UsedBlockDeath == true,
-    primarySeat = game.hostSeat, primaryActor = primaryActor or "none" }
+    primarySeat = game.hostSeat, primaryActor = primaryActor or "none",
+    primaryDown = load ~= nil and game.CampaignPrimaryDown and game:CampaignPrimaryDown(room) == true or false }
   local focus = load and load.mapState.ActiveUseTarget
   world.focusedObject = focus and focus.ObjectId or "none"
   world.focusedKey = focus and focus.Name or "none"
@@ -562,26 +563,29 @@ local function collect(ctx)
     fact(facts, "blocked", "party", "four_connections_required")
     return offers, facts
   end
+  if not ctx.screen and not g.PlayingTextLines and world.inputAllowed and not world.hub and game.CampaignKillTargets
+    and ctx.hero and (world.primaryDown or game:PrimaryAlive(room, ctx.hero)) then
+    local targets, reason, blocked, liveCount = game:CampaignKillTargets(world.generation)
+    world.hostiles = liveCount or world.hostiles
+    for id, enemy in pairs(blocked or {}) do
+      fact(facts, "blockedEnemy", enemy.name, enemy.reason, { id = id, encounter = enemy.encounter,
+        aggroed = enemy.aggroed, hp = enemy.hp, maxHp = enemy.maxHp,
+        activated = enemy.activated, aiStage = enemy.aiStage })
+    end
+    if targets and #targets > 0 then
+      local first = targets[1]
+      offer(offers, "clear", first.encounter.Name, first.encounter, nil,
+        { mode = "clear", wave = first.wave, method = first.mode,
+          survivorSeat = first.survivorSeat, survivorActor = first.survivorActor })
+      ctx.clearTargets = targets
+    elseif reason then
+      fact(facts, "blocked", "clear", reason)
+    end
+  end
   if ctx.screen or g.PlayingTextLines then
     screenOffer(offers, facts, ctx)
   elseif world.inputAllowed and ctx.hero and game:PrimaryAlive(room, ctx.hero) and g.MapState then
     local map = g.MapState
-    if game.CampaignKillTargets and not world.hub then
-      local targets, reason, blocked, liveCount = game:CampaignKillTargets(world.generation)
-      world.hostiles = liveCount or world.hostiles
-      for id, enemy in pairs(blocked or {}) do
-        fact(facts, "blockedEnemy", enemy.name, enemy.reason, { id = id, encounter = enemy.encounter,
-          aggroed = enemy.aggroed, hp = enemy.hp, maxHp = enemy.maxHp,
-          activated = enemy.activated, aiStage = enemy.aiStage })
-      end
-      if targets and #targets > 0 then
-        offer(offers, "clear", targets[1].encounter.Name, targets[1].encounter, nil,
-          { mode = "clear", wave = targets[1].wave, method = targets[1].mode })
-        ctx.clearTargets = targets
-      elseif reason then
-        fact(facts, "blocked", "clear", reason)
-      end
-    end
     local seen = {}
     for _, objects in ipairs({map.OfferedExitDoors or {}, map.RoomRequiredObjects or {}, map.ActiveObstacles or {},
         map.ShipWheels or {}, g.LootObjects or {}, g.ActiveEnemies or {}}) do
@@ -677,7 +681,9 @@ local function refresh(state, ctx)
     local clearTarget = new.kind == "clear" and ctx.clearTargets[1]
     local damageUnit = clearTarget and clearTarget.mode == "damage" and clearTarget.unit
     local sameClear = not clearTarget or old and old.fields.wave == new.fields.wave
-      and old.fields.method == new.fields.method and (not damageUnit or old.damageUnit == damageUnit and old.stamp == stamp)
+      and old.fields.method == new.fields.method and old.fields.survivorSeat == new.fields.survivorSeat
+      and old.fields.survivorActor == new.fields.survivorActor
+      and (not damageUnit or old.damageUnit == damageUnit and old.stamp == stamp)
     if old and not rearmExit and not rearmClear and old.subject == new.subject and old.fields.round == new.fields.round
       and old.fields.offset == new.fields.offset and old.fields.category == new.fields.category
       and old.fields.targetOffset == new.fields.targetOffset and old.fields.targetCategory == new.fields.targetCategory
@@ -1239,7 +1245,8 @@ function Campaign.submit(game, verb, words)
   end
   local issued = state.byToken[token]
   local row = { request = id, generation = generation, token = token, kind = issued and issued.kind or "unknown",
-    key = issued and issued.key or "unknown", state = "rejected" }
+    key = issued and issued.key or "unknown", state = "rejected",
+    survivorSeat = issued and issued.fields.survivorSeat, survivorActor = issued and issued.fields.survivorActor }
   state.requests[id] = row
   remember(state.acks, row, 32)
   local ctx = worldFor(game, g)
