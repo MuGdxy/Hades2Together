@@ -42,6 +42,24 @@ local function pickupWaiter(g, screen, pickup)
   end
 end
 
+local function weaponPurchaseButton(g, screen, button)
+  return screen.Name == "WeaponShop" and button.Screen == screen and button.Index
+    and screen.Components["PurchaseButton" .. button.Index] == button
+    and button.OnPressedFunctionName == "HandleWeaponShopPurchase"
+    and button.OnMouseOverFunctionName == "MouseOverWeaponShopItem" and not button.Purchased
+    and button.Data and type(button.Data.Cost) == "table"
+    and g.IdExists({ Id = button.Id }) == true and g.IsUseable({ Id = button.Id }) == true
+end
+
+local function weaponCostsReady(g, screen, button)
+  if screen.SelectedItem ~= button then return false end
+  for name in pairs(button.Data.Cost) do
+    local icon = screen.Components["ResourceIconBacking" .. name]
+    if not icon or not g.IdExists({ Id = icon.Id }) then return false end
+  end
+  return true
+end
+
 local function worldFor(game, g)
   local run = g.CurrentRun
   local room = game:ActiveRoom(g)
@@ -519,10 +537,11 @@ local function screenOffer(out, facts, ctx)
         fields.resource = button.ResourceData.Name
         fields.cost = costToken(button.TextLines.Cost)
         offer(out, "gift", button.TextLines.Name, button, button.Id, fields)
-      elseif handler == "HandleWeaponShopPurchase" and key and
+      elseif handler == "HandleWeaponShopPurchase" and key and weaponPurchaseButton(g, screen, button) and
         not (g.GameState.WeaponsUnlocked or {})[key] and
         (button.Free or affordable(g, data.Cost)) and eligible(g, data, data.PurchaseRequirements) then
         fields.cost = button.Free and "free" or costToken(data.Cost)
+        fields.mode = "weaponCraft"
         offer(out, "craft", key, button, button.Id, fields)
       elseif handler == "HandleMarketPurchase" and data and not data.SoldOut and not data.HasUnmetRequirements
         and affordable(g, data.Cost) and eligible(g, data, data.PurchaseRequirements) then
@@ -733,6 +752,31 @@ local function useRecord(g, object)
   return profile and profile.UseRecord and (profile.UseRecord[object.Name] or 0)
 end
 
+local function trackSpend(state, name)
+  state.trackedSpend = state.trackedSpend or {}
+  state.trackedSpend[name] = true
+end
+
+local function prepareWeaponCraft(state, ctx, action)
+  local g, screen, button = ctx.g, ctx.screen, action.subject
+  if g.GetTopScreen() ~= screen or not weaponPurchaseButton(g, screen, button) then return false end
+  if not weaponCostsReady(g, screen, button) then
+    local prior = screen.SelectedItem
+    if prior and prior ~= button then
+      if prior.Screen ~= screen or prior.OnMouseOffFunctionName ~= "MouseOffWeaponShopItem" then return false end
+      g.MouseOffWeaponShopItem(prior)
+    end
+    g.MouseOverWeaponShopItem(button)
+  end
+  if g.GetTopScreen() ~= screen or not weaponPurchaseButton(g, screen, button)
+    or not weaponCostsReady(g, screen, button) or not ctx.game:InputAllowed()
+    or not (button.Free or affordable(g, button.Data.Cost))
+    or not eligible(g, button.Data, button.Data.PurchaseRequirements)
+    or g.GameState.WeaponsUnlocked[action.key] then return false end
+  for name in pairs(button.Data.Cost) do trackSpend(state, name) end
+  return true
+end
+
 local function execute(state, ctx, action, request)
   local game, g, fields = ctx.game, ctx.g, action.fields
   if fields.mode == "use" or fields.mode == "autoExit" or fields.mode == "giftOpen"
@@ -753,9 +797,12 @@ local function execute(state, ctx, action, request)
   elseif fields.mode == "questView" then
     g.MouseOverQuest(action.subject)
     return g.GameState.QuestsViewed[action.key] == true, "stock_quest_view"
-  elseif fields.mode == "notify" then
+  elseif fields.mode == "notify" or fields.mode == "weaponCraft" then
     local event = fields.event
     if not g.HasWaitUntil(event) then return false, "stock_waiter_unavailable" end
+    if fields.mode == "weaponCraft" and (not prepareWeaponCraft(state, ctx, action) or not g.HasWaitUntil(event)) then
+      return false, "stock_weapon_focus_unconfirmed"
+    end
     g.CancelNotify({ Name = event })
     g.NotifyResultsTable[event] = action.id or "ContinueText"
     g.notifyExistingWaiters(event)
@@ -1213,6 +1260,79 @@ local function remember(out, value, limit)
   if #out > limit then table.remove(out, 1) end
 end
 
+local function weaponPreDebit(ctx, row)
+  local g, screen, world = ctx.g, ctx.screen, ctx.world
+  if row.state ~= "failed" or row.kind ~= "craft" or row.generation ~= tostring(world.generation)
+    or type(row.reason) ~= "string" or not row.reason:match('WeaponShopLogic[^%d]*510:')
+    or not row.reason:find("attempt to index field", 1, true)
+    or not row.reason:find("a nil value", 1, true) then return end
+  local found
+  for _, button in pairs(screen.Components) do
+    if button.Data and button.Data.Name == row.key and weaponPurchaseButton(g, screen, button) then
+      if found then return end
+      found = button
+    end
+  end
+  if not found then return end
+  local resource, cost = next(found.Data.Cost)
+  if type(resource) ~= "string" or type(cost) ~= "number" or cost <= 0 or next(found.Data.Cost, resource)
+    or screen.Components["ResourceIconBacking" .. resource] ~= nil
+    or not g.GameState.WeaponsUnlocked or g.GameState.WeaponsUnlocked[row.key]
+    or not ctx.run.WeaponsUnlocked or ctx.run.WeaponsUnlocked[row.key]
+    or not affordable(g, found.Data.Cost) or not eligible(g, found.Data, found.Data.PurchaseRequirements) then return end
+  return { id = found.Id, subject = row.key, handler = "HandleWeaponShopPurchase", resource = resource, cost = cost,
+    wallet = g.GetResourceAmount(resource), lifetimeSpent = (g.GameState.LifetimeResourcesSpent or {})[resource] or 0,
+    runSpent = (ctx.run.ResourcesSpent or {})[resource] or 0, unlocked = false, runUnlocked = false,
+    menuInstance = world.menuInstance, menuCategory = world.menuCategory, generation = world.generation,
+    night = world.night, failure = "missing_cost_backing" }
+end
+
+local function restoreWeaponShop(state, ctx, facts)
+  local g, screen = ctx.g, ctx.screen
+  if state.pending or not ctx.run or not ctx.load or not screen or screen.Name ~= "WeaponShop"
+    or not ctx.world.hub or not ctx.world.menuInstance or not screen.KeepOpen or screen.Closing
+    or not screen.Components or not g.HandleScreenInput or not g.HasWaitUntil or not ctx.game:InputAllowed()
+    or not allConnected(ctx.game) then return end
+  local event = "ScreenInput" .. screen.Name
+  local recovery = state.weaponRepair
+  if recovery and recovery.screen == screen and recovery.load == ctx.load then
+    local evidence = recovery.evidence
+    if ctx.world.menuReady and not g.GameState.WeaponsUnlocked[evidence.subject]
+      and not ctx.run.WeaponsUnlocked[evidence.subject] and g.GetResourceAmount(evidence.resource) == evidence.wallet
+      and ((g.GameState.LifetimeResourcesSpent or {})[evidence.resource] or 0) == evidence.lifetimeSpent
+      and ((ctx.run.ResourcesSpent or {})[evidence.resource] or 0) == evidence.runSpent then
+      local row = {}
+      for key, value in pairs(evidence) do row[key] = value end
+      fact(facts, "stockPreDebit", recovery.request, "restored", row)
+    end
+    return
+  end
+  if g.HasWaitUntil(event) then return end
+  local source = screen.OpenedFrom
+  local map = g.MapState
+  if not source or source.OnUsedFunctionName ~= "UseWeaponShop" or not map or not map.ActiveObstacles
+    or map.ActiveObstacles[source.ObjectId] ~= source or not g.IdExists({ Id = source.ObjectId })
+    or g.IsUseable({ Id = source.ObjectId }) ~= false then return end
+  state.weaponRepairAttempted = state.weaponRepairAttempted or {}
+  local row = state.acks[#state.acks]
+  local evidence = row and not state.weaponRepairAttempted[row.request] and weaponPreDebit(ctx, row)
+  if not evidence then return end
+  state.weaponRepairAttempted[row.request] = true
+  state.weaponRepair = { request = row.request, screen = screen, load = ctx.load, evidence = evidence }
+  trackSpend(state, evidence.resource)
+  g.thread(function()
+    if g.GetTopScreen() ~= screen or g.HasWaitUntil(event) or ctx.game:LoadedRoom(ctx.room) ~= ctx.load
+      or g.MapState ~= map or map.ActiveObstacles[source.ObjectId] ~= source then return end
+    local closed = pcall(g.HandleScreenInput, screen)
+    -- The original UseWeaponShop re-enables this same source when its
+    -- stock screen input loop returns normally.
+    if closed and not screen.KeepOpen and ctx.game:LoadedRoom(ctx.room) == ctx.load and g.MapState == map
+      and map.ActiveObstacles[source.ObjectId] == source and g.IdExists({ Id = source.ObjectId }) then
+      g.UseableOn({ Id = source.ObjectId })
+    end
+  end)
+end
+
 local function observe(state, ctx, kind, key, value, detail, identity)
   local stamp = kind .. "/" .. (identity or key)
   local world = ctx.world
@@ -1294,6 +1414,11 @@ local function progress(state, ctx, facts)
   fact(facts, "trait", "BlockDeathKeepsake", gs.LastAwardTrait == "BlockDeathKeepsake")
   for _, key in ipairs({"ToolPickaxe", "ToolShovel", "ToolFishingRod"}) do
     fact(facts, "unlock", key, gs.WeaponsUnlocked and gs.WeaponsUnlocked[key] == true)
+    fact(facts, "runUnlock", key, run and run.WeaponsUnlocked and run.WeaponsUnlocked[key] == true)
+  end
+  for name in pairs(state.trackedSpend or {}) do
+    if gs.LifetimeResourcesSpent then fact(facts, "lifetimeSpent", name, gs.LifetimeResourcesSpent[name] or 0) end
+    if run and run.ResourcesSpent then fact(facts, "runSpent", name, run.ResourcesSpent[name] or 0) end
   end
   if run and g.NamedRequirementsData and g.NamedRequirementsData.TrueFatesQuestCanBeCompleted then
     fact(facts, "requirement", "TrueFatesQuestCanBeCompleted", g.IsGameStateEligible(nil,
@@ -1330,6 +1455,7 @@ function Campaign.write(report, game)
   installObjectUses(state, g)
   local ctx = worldFor(game, g)
   local facts = refresh(state, ctx)
+  restoreWeaponShop(state, ctx, facts)
   if state.pending then
     local ok, reason = pcall(pump, state, ctx)
     if not ok then finish(state, state.pending, "failed", reason) end
