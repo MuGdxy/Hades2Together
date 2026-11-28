@@ -853,10 +853,12 @@ end
 do
   local numbered, generated, encounterType = encounter.CurrentWaveNum, encounter.Generated, encounter.EncounterType
   encounter.Generated, encounter.EncounterType = true, "Default"
-  assert(submit("adjacent-wave-source", 4, recoveredWave.campaignOffer))
-  workers.id, workers.state, workers.reason = clearId, "scheduled", nil
-  workers.pending, workers.workerPending, workers.workerInFlight = 1, 1, 1
-  workers.workerReturned, workers.workerSettled = 0, false
+  local sourceWave = assert(find(publish(), "key", encounter.Name, "clear"))
+  assert(sourceWave.wave == tostring(numbered) and sourceWave.survivorSeat == "4")
+  assert(submit("adjacent-wave-source", 4, sourceWave.campaignOffer))
+  local workers = { id = clearId, state = "scheduled", total = 2, completed = 0,
+    pending = 1, workerPending = 1, workerInFlight = 1, workerStarted = 1, workerReturned = 0, workerSettled = false }
+  function game:KillAllReceipt() return workers end
   encounter.CurrentWaveNum = numbered + 1
   readyTargets[1].wave, readyTargets[2].wave = numbered + 1, numbered + 1
   readyTargets[1].survivorSeat, readyTargets[1].survivorActor = 3, 23
@@ -865,7 +867,7 @@ do
   assert(find(rows, "campaignAck", "adjacent-wave-source").workerInFlight == "1")
 
   workers.pending, workers.workerPending, workers.workerInFlight = 0, 0, 0
-  workers.workerReturned, workers.workerSettled = 1, true
+  workers.workerReturned, workers.workerSettled, workers.completed = 1, true, 1
   workers.state, workers.reason = "failed", "stock_clear_attacker_changed"
   publish()
   local nextWave = assert(find(publish(), "key", encounter.Name, "clear"))
