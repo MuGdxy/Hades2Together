@@ -1243,8 +1243,8 @@ local function testSeleneSpell()
   game.PrimaryAlive = function() return true end
   game.InputAllowed = function() return true end
   g.CurrentLootData, g.PlayingTextLines = nil, false
-  g.LootObjects = { [source.ObjectId] = source }
-  g.MapState = { RoomRequiredObjects = { [source.ObjectId] = source } }
+  g.LootObjects = {}
+  g.MapState = { ActiveObstacles = { [source.ObjectId] = source }, RoomRequiredObjects = { [source.ObjectId] = source } }
   g.ActiveScreens = {}
   g.SpellData = { [spell.Name] = spell, [alternate.Name] = alternate }
   g.GetHeroTrait = function(name) if trait and name == trait.Name then return trait end end
@@ -1295,6 +1295,7 @@ local function testSeleneSpell()
 
   screen, waiter = menu, "ScreenInputSpellScreen"
   g.ActiveScreens.SpellScreen = menu
+  g.MapState.RoomRequiredObjects[source.ObjectId] = nil
   local waiting = publish()
   local world = assert(find(waiting, "campaignWorld", "1"))
   assert(world.pickupId == tostring(source.ObjectId) and world.pickupName == source.Name and world.pickupWaiter == waiter)
@@ -1322,6 +1323,7 @@ local function testSeleneSpell()
   g.CurrentRun.Hero.SlottedSpell = { Name = spell.Name, TraitName = spell.TraitName }
   assert(find(publish(), "campaignAck", "selene-spell").state == "accepted")
   trait = { Name = spell.TraitName }
+  g.MapState.RoomRequiredObjects[source.ObjectId] = wrongSource
   assert(find(publish(), "campaignAck", "selene-spell").state == "accepted")
   g.MapState.RoomRequiredObjects[source.ObjectId] = nil
   local settled = publish()
@@ -1407,6 +1409,13 @@ if arg and arg[1] then
   has(retail("LootData_Selene"), 'SeleneFirstPickUp =')
   has(retail("SpellScreenData"), "ScreenData.SpellScreen =")
   has(retail("RunData"), "spellData.Name = spellName")
+  local reward = retail("RewardLogic")
+  has(reward, "reward = CreateConsumableItem( consumableId, rewardType, 0,")
+  has(reward, "MapState.RoomRequiredObjects[consumableId] = reward")
+  local interact = retail("InteractLogic")
+  has(interact, "ConsumableData[consumableName] or LootData[consumableName] or ObstacleData[consumableName]")
+  has(interact, "AttachLua({ Id = consumableId, Table = consumableItem })")
+  has(interact, "MapState.ActiveObstacles[consumableItem.ObjectId] = consumableItem")
   local spell = retail("SpellScreenLogic")
   has(spell, 'SpendResources( spellItem.ResourceCosts, spellItem.Name or "Loot" )')
   has(spell, "screen.Source = spellItem")

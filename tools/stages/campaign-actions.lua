@@ -51,8 +51,13 @@ local function pickupWaiter(g, screen, pickup)
 end
 
 local function spellDrop(g, object)
-  return object and object.Name == "SpellDrop" and object.OnUsedFunctionName == "OpenSpellScreen"
-    and type(object.ObjectId) == "number" and g.LootObjects and g.LootObjects[object.ObjectId] == object
+  if not object or object.Name ~= "SpellDrop" or object.OnUsedFunctionName ~= "OpenSpellScreen"
+    or type(object.ObjectId) ~= "number" then return false end
+  local id = object.ObjectId
+  local obstacles = g.MapState and g.MapState.ActiveObstacles
+  -- SpawnRoomReward uses CreateConsumableItem, which attaches the drop in
+  -- ActiveObstacles. Its required entry is removed before SpellScreen input.
+  return (obstacles and obstacles[id] == object) or (g.LootObjects and g.LootObjects[id] == object)
 end
 
 local function spellDropWaiter(g, screen)
