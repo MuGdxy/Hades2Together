@@ -179,7 +179,7 @@ end
 local objectKinds = {
   UseEscapeDoor = "exit", UseDreamRunDoor = "exit", DeathAreaSwitchRoom = "exit",
   UseLoot = "interact", UseConsumableItem = "interact", UseHealthFountain = "interact",
-  UseDummyLoot = "interact",
+  UseDummyLoot = "interact", UseScyllaPearl = "interact", FamilyRescuePresentation = "interact",
   UseNPC = "dialogue", UseGhostAdmin = "interact", UseQuestLog = "interact",
   UseHarvestPoint = "interact", UseShovelPoint = "interact", UsePickaxePoint = "interact",
   UseFishingPoint = "interact", UseExorcismPoint = "interact",
@@ -235,11 +235,24 @@ local function reachFields(ctx, object, id, fields, actorId)
   end
 end
 
+local function activeObstacle(ctx, object, id)
+  local map = ctx.g.MapState
+  return map and map.ActiveObstacles and map.ActiveObstacles[id] == object
+end
+
 local function palaceReturnSource(ctx, object, id)
   return ctx.load and ctx.load.name == "Q_Story01" and not ctx.world.dream and id == 792347
     and object.ObjectId == id and object.Name == "EndRunBoon" and object.OnUsedFunctionName == "UseDummyLoot"
     and not object.AutoActivate and not object.ResourceCosts
-    and ctx.g.MapState and ctx.g.MapState.ActiveObstacles and ctx.g.MapState.ActiveObstacles[id] == object
+    and activeObstacle(ctx, object, id)
+end
+
+local function familyRescueSource(ctx, object, id)
+  local args = object.OnUsedFunctionArgs
+  return ctx.load and ctx.load.name == "I_DeathAreaRestored" and id == 774464 and object.ObjectId == id
+    and object.UseText == "UseFamilyRescue" and object.OnUsedFunctionName == "FamilyRescuePresentation"
+    and not object.AutoActivate and not object.ResourceCosts and args and args.PanId == id
+    and args.TextLineSet and args.TextLineSet.TrueEnding02 and activeObstacle(ctx, object, id)
 end
 
 local function palaceReturnText(object, name)
@@ -248,14 +261,17 @@ local function palaceReturnText(object, name)
     and text[#text] and text[#text].PostLineThreadedFunctionName == "KillHero" then return text end
 end
 
-local function palaceDialogue(ctx)
+local function storyDialogue(ctx)
   local screen = ctx.screen
   local source = screen and screen.Name == "Dialog" and screen.Source
-  if type(source) == "table" and palaceReturnSource(ctx, source, source.ObjectId)
-    and ctx.g.IdExists({ Id = source.ObjectId }) == true
-    and palaceReturnText(source, screen.ClipboardText)
-    and ctx.g.HasWaitUntil and ctx.g.HasWaitUntil("NarrativeLineNextInput") then
-    return source, screen.ClipboardText
+  local g = ctx.g
+  if type(source) ~= "table" or not ctx.load or type(source.ObjectId) ~= "number"
+    or g.IdExists({ Id = source.ObjectId }) ~= true or not g.HasWaitUntil or not g.HasWaitUntil("NarrativeLineNextInput") then return end
+  local name = screen.ClipboardText
+  if palaceReturnSource(ctx, source, source.ObjectId) and palaceReturnText(source, name)
+    or ctx.load.name == "I_DeathAreaRestored" and name == "TrueEnding02" and source.ObjectId == 774442
+      and g.ActiveEnemies and g.ActiveEnemies[774442] == source then
+    return source, name
   end
 end
 
@@ -344,6 +360,21 @@ local function objectOffer(out, facts, ctx, object, id)
     end
     table.sort(names)
     fields.purpose, fields.palaceTexts = "palaceReturn", table.concat(names, "+")
+  elseif handler == "FamilyRescuePresentation" then
+    if not familyRescueSource(ctx, object, id) then
+      fact(facts, "unknown", key, "unsupported_family_rescue_source", { id = id })
+      return
+    end
+    key, fields.required, fields.purpose = object.UseText, true, "familyRescue"
+  elseif handler == "UseScyllaPearl" then
+    local amount = object.AddResources and object.AddResources.MixerGBoss
+    if not ctx.load.name:match("^G_Boss0[12]$") or not required or key ~= "MixerGBossDrop"
+      or not activeObstacle(ctx, object, id) or type(amount) ~= "number"
+      or amount <= 0 or amount >= math.huge or math.floor(amount) ~= amount then
+      fact(facts, "unknown", key, "unsupported_scylla_pearl_source", { id = id })
+      return
+    end
+    fields.resource, fields.grantAmount = "MixerGBoss", amount
   elseif handler == "UseCauldronCookComplete" then
     local cooked = g.GameState and g.GameState.CookStatus and g.GameState.CookStatus[id]
     if not cooked or cooked.TimeRemaining > 0 then return end
@@ -475,6 +506,8 @@ local function observeNativeUse(state, g, name, source, args, current)
     move.interactionObserved = name
     if name == "UsePickaxePoint" and not move.mining then
       move.mining = { health = source.Health, amount = g.GetResourceAmount(source.ResourceName) }
+    elseif name == "UseScyllaPearl" and move.pearlBefore == nil then
+      move.pearlBefore = g.GetResourceAmount("MixerGBoss")
     end
   end
 end
@@ -624,8 +657,8 @@ local function collect(ctx)
   world.required = ctx.load and count(g.MapState and g.MapState.RoomRequiredObjects) or "unknown"
   world.hostiles = "unknown"
   if not ctx.load then return offers, facts end
-  local palaceSource = palaceDialogue(ctx)
-  if palaceSource then world.dialogueSourceId, world.dialogueSourceName = palaceSource.ObjectId, palaceSource.Name end
+  local storySource = storyDialogue(ctx)
+  if storySource then world.dialogueSourceId, world.dialogueSourceName = storySource.ObjectId, storySource.Name end
   local actors = game:ReadActors()
   if g.ActiveEnemies and g.GetIds and type(g.GetIds({ Name = "EnemyTeam" })) == "table" then
     world.hostiles = #actors.enemies
@@ -883,6 +916,7 @@ local function refresh(state, ctx)
       and old.fields.destination == new.fields.destination
       and old.fields.resource == new.fields.resource and old.fields.nodeHealth == new.fields.nodeHealth
       and old.fields.palaceTexts == new.fields.palaceTexts
+      and old.fields.grantAmount == new.fields.grantAmount
       and old.fields.cost == new.fields.cost and old.fields.rarity == new.fields.rarity
       and old.fields.zeroCosts == new.fields.zeroCosts
       and old.fields.reward == new.fields.reward and old.fields.handler == new.fields.handler
@@ -1282,8 +1316,38 @@ local function pumpLootPresentation(state, request, ctx)
   end
 end
 
-local function pumpPalaceReturn(state, request, ctx)
+local function pumpStoryPresentation(state, request, ctx)
   local move = request.move
+  local action, start = move.action, move.scope
+  local handler = action.fields.handler
+  if not sameActionWorld(start, ctx) or start.hero ~= ctx.hero or ctx.world.handlingDeath or ctx.room.Leaving then
+    return finish(state, request, "rejected", "action_scope_changed")
+  end
+  if not move.released then
+    local neutral, reason = submitSample(ctx, 0, 0)
+    if not neutral then return finish(state, request, "failed", reason or "stock_neutral_unconfirmed") end
+    move.released = true
+  end
+  local source, name = storyDialogue(ctx)
+  local palace = handler == "UseDummyLoot"
+  local matches = source and (palace and source == action.subject
+    and ("+" .. action.fields.palaceTexts .. "+"):find("+" .. name .. "+", 1, true)
+    or not palace and name == "TrueEnding02" and familyRescueSource(ctx, action.subject, action.id))
+  if matches and move.interactionObserved == handler then
+    local row = request.row
+    row.sourceId, row.sourceName, row.handlerObserved = action.id, action.fields.object, handler
+    row.dialogue, row.waiter = name, "NarrativeLineNextInput"
+    row.dialogueSourceId, row.dialogueSourceName = source.ObjectId, source.Name
+    return finish(state, request, "completed", palace and "stock_palace_presentation_observed" or "stock_family_rescue_presentation_observed")
+  end
+  move.presentationWaits = (move.presentationWaits or 0) + 1
+  if move.presentationWaits > 600 then
+    return finish(state, request, "failed", palace and "stock_palace_presentation_unconfirmed" or "stock_family_rescue_presentation_unconfirmed")
+  end
+end
+
+local function pumpScyllaPearl(state, request, ctx)
+  local move, g = request.move, ctx.g
   local action, start = move.action, move.scope
   if not sameActionWorld(start, ctx) or start.hero ~= ctx.hero or ctx.world.handlingDeath or ctx.room.Leaving then
     return finish(state, request, "rejected", "action_scope_changed")
@@ -1293,18 +1357,21 @@ local function pumpPalaceReturn(state, request, ctx)
     if not neutral then return finish(state, request, "failed", reason or "stock_neutral_unconfirmed") end
     move.released = true
   end
-  local source, name = palaceDialogue(ctx)
-  if source == action.subject and move.interactionObserved == "UseDummyLoot"
-    and ("+" .. action.fields.palaceTexts .. "+"):find("+" .. name .. "+", 1, true) then
-    local row = request.row
-    row.sourceId, row.sourceName, row.handlerObserved = action.id, source.Name, move.interactionObserved
-    row.dialogue, row.waiter = name, "NarrativeLineNextInput"
-    return finish(state, request, "completed", "stock_palace_presentation_observed")
+  local map, id = g.MapState, action.id
+  local removed = map and not (map.RoomRequiredObjects and map.RoomRequiredObjects[id])
+    and not (map.ActiveObstacles and map.ActiveObstacles[id]) and not useable(g, id)
+  if move.interactionObserved == "UseScyllaPearl" and type(move.pearlBefore) == "number" and removed then
+    local amount = g.GetResourceAmount("MixerGBoss")
+    if type(amount) == "number" and amount - move.pearlBefore == action.fields.grantAmount then
+      local row = request.row
+      row.sourceId, row.sourceName, row.handlerObserved = id, action.fields.object, "UseScyllaPearl"
+      row.resource, row.resourceBefore, row.resourceAfter = "MixerGBoss", move.pearlBefore, amount
+      row.itemRemoved = true
+      return finish(state, request, "completed", "stock_scylla_pearl_observed")
+    end
   end
   move.presentationWaits = (move.presentationWaits or 0) + 1
-  if move.presentationWaits > 600 then
-    return finish(state, request, "failed", "stock_palace_presentation_unconfirmed")
-  end
+  if move.presentationWaits > 600 then return finish(state, request, "failed", "stock_scylla_pearl_unconfirmed") end
 end
 
 local function pumpMining(state, request, ctx)
@@ -1421,7 +1488,7 @@ local function unchangedRequiredPickup(ctx, move)
   local fields, object, g = action.fields, action.subject, ctx.g
   local handler = fields.handler
   if move.pressed or move.interactionObserved or action.kind ~= "interact" or fields.mode ~= "use" or not fields.required
-    or (handler ~= "UseLoot" and handler ~= "UseConsumableItem" and handler ~= "UseHealthFountain")
+    or (handler ~= "UseLoot" and handler ~= "UseConsumableItem" and handler ~= "UseHealthFountain" and handler ~= "UseScyllaPearl")
     or not sameActionWorld(start, ctx) or start.hero ~= ctx.hero or ctx.world.primaryDown
     or ctx.world.handlingDeath or ctx.room.Leaving or not ctx.game:PrimaryAlive(ctx.room, ctx.hero)
     or object.ObjectId ~= action.id or object.OnUsedFunctionName ~= handler or object.AutoActivate
@@ -1497,8 +1564,11 @@ local function pumpMove(state, request, ctx)
   if move.pressed and action.fields.handler == "UseLoot" then
     return pumpLootPresentation(state, request, ctx)
   end
-  if move.pressed and action.fields.handler == "UseDummyLoot" then
-    return pumpPalaceReturn(state, request, ctx)
+  if move.pressed and (action.fields.handler == "UseDummyLoot" or action.fields.handler == "FamilyRescuePresentation") then
+    return pumpStoryPresentation(state, request, ctx)
+  end
+  if move.pressed and action.fields.handler == "UseScyllaPearl" then
+    return pumpScyllaPearl(state, request, ctx)
   end
   if move.pressed and action.fields.handler == "UsePickaxePoint" then
     return pumpMining(state, request, ctx)
@@ -1759,7 +1829,7 @@ end
 
 local resourceKeys = {
   "MixerIBoss", "MixerQBoss", "HadesSpearPoints", "MixerMythic", "MixerShadow", "PlantFMoly",
-  "MixerFBoss", "PlantGLotus", "PlantFNightshade", "PlantNMoss", "PlantChaosThalamus",
+  "MixerFBoss", "MixerGBoss", "PlantGLotus", "PlantFNightshade", "PlantNMoss", "PlantChaosThalamus",
 }
 local upgradeKeys = {
   "WorldUpgradeAltRunDoor", "WorldUpgradeSurfacePenaltyCure", "WorldUpgradeStormStop",

@@ -1288,6 +1288,88 @@ local function testPalaceReturn()
 end
 testPalaceReturn()
 
+do
+  local function testFinaleItems()
+    screen, inputAllowed = nil, true
+    room = { Name = "G_Boss02", RoomSetName = "G", ActiveEncounters = {}, Kills = {} }
+    load = { room = room, generation = 8, mapState = mapState, name = room.Name }
+    g.CurrentRun.CurrentRoom, g.SessionState.MapLoads = room, 8
+    local pearl = { Name = "MixerGBossDrop", ObjectId = 2000821, OnUsedFunctionName = "UseScyllaPearl",
+      AddResources = { MixerGBoss = 1 }, ResourceCosts = { Money = 20 }, ManualRecordUse = true }
+    g.MapState.ActiveObstacles = {[pearl.ObjectId] = pearl}
+    g.MapState.RoomRequiredObjects = {[pearl.ObjectId] = pearl}
+    mapState.ActiveUseTarget = pearl
+    local available, uses, pearls = true, 0, 0
+    g.IsUseable = function(args) return args.Id ~= pearl.ObjectId or available end
+    g.HasResources = function(cost) return cost.Money == 0 end
+    g.GetResourceAmount = function(name) return name == "MixerGBoss" and pearls or 0 end
+    g.UseScyllaPearl = function(source)
+      assert(source == pearl and source.ResourceCosts.Money == 0)
+      uses, inputAllowed, available = uses + 1, false, false
+    end
+    function game:SubmitInput(_, seat, sample)
+      assert(seat == 1 and sample.moveX == 0 and sample.moveY == 0)
+      if sample.buttons == 16 then
+        local target = mapState.ActiveUseTarget
+        g[target.OnUsedFunctionName](target)
+      else
+        assert(sample.buttons == 0)
+      end
+      return true
+    end
+    assert(not find(publish(), "key", pearl.Name, "interact"))
+    pearl.ResourceCosts.Money = 0
+    local quote = assert(find(publish(), "key", pearl.Name, "interact"))
+    assert(quote.required == "true" and quote.resource == "MixerGBoss" and quote.grantAmount == "1")
+    assert(submit("scylla-pearl", 8, quote.campaignOffer))
+    publish()
+    publish()
+    assert(find(publish(), "campaignAck", "scylla-pearl").state == "accepted" and uses == 1)
+    pearls = 1
+    assert(find(publish(), "campaignAck", "scylla-pearl").state == "accepted")
+    g.MapState.ActiveObstacles, g.MapState.RoomRequiredObjects, inputAllowed = {}, {}, true
+    local collected = assert(find(publish(), "campaignAck", "scylla-pearl"))
+    assert(collected.state == "completed" and collected.itemRemoved == "true" and uses == 1)
+    assert(collected.reason == "stock_scylla_pearl_observed" and collected.handlerObserved == "UseScyllaPearl")
+    assert(collected.sourceId == quote.id and collected.resource == "MixerGBoss"
+      and collected.resourceBefore == "0" and collected.resourceAfter == "1")
+
+    local rescue = { Name = "RestoredHouseRescue", ObjectId = 774464, OnUsedFunctionName = "FamilyRescuePresentation",
+      UseText = "UseFamilyRescue", OnUsedFunctionArgs = { PanId = 774464, TextLineSet = { TrueEnding02 = {} } } }
+    local zagreus = { Name = "NPC_Zagreus_01", ObjectId = 774442 }
+    room = { Name = "I_DeathAreaRestored", RoomSetName = "I", ActiveEncounters = {}, Kills = {} }
+    load = { room = room, generation = 9, mapState = mapState, name = room.Name }
+    g.CurrentRun.CurrentRoom, g.SessionState.MapLoads = room, 9
+    g.ActiveEnemies = {[zagreus.ObjectId] = zagreus}
+    g.MapState.ActiveObstacles = {[rescue.ObjectId] = rescue}
+    mapState.ActiveUseTarget = rescue
+    local familyUses, waiter = 0, false
+    g.FamilyRescuePresentation = function(source)
+      assert(source == rescue)
+      familyUses, inputAllowed = familyUses + 1, false
+    end
+    g.HasWaitUntil = function(name) return waiter and name == "NarrativeLineNextInput" end
+    local rescueOffer = assert(find(publish(), "key", rescue.UseText, "interact"))
+    assert(rescueOffer.id == "774464" and rescueOffer.purpose == "familyRescue" and rescueOffer.required == "true")
+    assert(submit("family-rescue", 9, rescueOffer.campaignOffer))
+    publish()
+    publish()
+    screen = { Name = "Dialog", Source = rescue, ClipboardText = "TrueEnding02" }
+    waiter = true
+    assert(find(publish(), "campaignAck", "family-rescue").state == "accepted" and familyUses == 1)
+    screen.Source, waiter = zagreus, false
+    assert(find(publish(), "campaignAck", "family-rescue").state == "accepted")
+    waiter = true
+    local story = publish()
+    local family = assert(find(story, "campaignAck", "family-rescue"))
+    assert(family.state == "completed" and family.reason == "stock_family_rescue_presentation_observed" and familyUses == 1)
+    assert(family.sourceId == rescueOffer.id and family.sourceName == rescue.Name and family.dialogue == "TrueEnding02")
+    assert(family.dialogueSourceId == "774442" and find(story, "campaignWorld", "1").dialogueSourceId == "774442")
+    assert(find(story, "key", "TrueEnding02", "advance") and not g.GameState.ReachedTrueEnding)
+  end
+  testFinaleItems()
+end
+
 if arg and arg[1] then
   local function retail(file)
     local handle = assert(io.open(arg[1] .. "/" .. file .. ".lua", "r"))
@@ -1348,6 +1430,11 @@ if arg and arg[1] then
   has(retail("RoomDataQ"), 'PathTrue = { "CurrentRun", "CurrentRoom", "UseRecord", "NPC_Demeter_Story_01" }')
   has(retail("NPCData"), 'PostLineThreadedFunctionName = "ActivatePalaceExitPoint"')
   has(retail("PresentationBiomeQ"), "PlayTextLines( usee, textLines,")
+  has(retail("ConsumableData"), 'OnUsedFunctionName = "UseScyllaPearl"')
+  has(retail("PresentationBiomeG"), "UseConsumableItem( usee )")
+  has(retail("RoomDataG"), 'ForcedReward = "MixerGBossDrop"')
+  has(retail("RoomDataI"), 'OnUsedFunctionName = "FamilyRescuePresentation"')
+  has(retail("PresentationBiomeI"), "PlayFirstEligibleTextLines( zagreus, args.TextLineSet )")
   has(retail("NarrativeLogic"), "screen.Source = source")
   has(retail("InteractLogic"), "MapState.RoomRequiredObjects[used.ObjectId] = nil")
   has(retail("InteractLogic"), "MapState.RoomRequiredObjects[consumableItem.ObjectId] = nil")
