@@ -178,6 +178,22 @@ assert(authority:KillAll(2, targets))
 scheduled[4]()
 assert(authority:KillAllReceipt().completed == 1 and phased.IsDead and not killed)
 
+-- Retail ActivatePrePlaced inserts bosses into RequiredKillEnemies without an
+-- Encounter field. Hecate also carries the NPCs group during her fight.
+encounter.EncounterType, encounter.WipeEnemiesOnKill = "Boss", "Hecate"
+phased.Encounter, phased.IsDead, phased.IsBoss = nil, nil, true
+phased.Groups, phased.AIStages, phased.AIStageActive = {"NPCs"}, {}, 1
+g.RequiredKillEnemies = {[2] = phased}
+g.GetIds = function(args) return args.Name == "EnemyTeam" and {2} or {1} end
+targets = assert(authority:CampaignKillTargets(2))
+assert(#targets == 1 and targets[1].unit == phased and targets[1].stage == 1)
+assert(authority:KillAll(2, targets))
+phased.AIStageActive = 2
+scheduled[5]()
+assert(authority:KillAllReceipt().canceled == 1 and not phased.IsDead)
+assert(authority:KillAll())
+assert(authority:KillAllReceipt().state == "empty" and not phased.IsDead)
+
 if arg and arg[1] then
   local function retail(file)
     local handle = assert(io.open(arg[1] .. "/" .. file .. ".lua", "r"))
@@ -202,6 +218,9 @@ if arg and arg[1] then
   has(retail("QuestLogLogic"), 'OnPressedFunctionName = "CashOutQuest"')
   has(retail("ObstacleDataO"), 'FunctionName = "UseShipWheelForward"')
   has(retail("EnemyData_Traps"), "SoulPylon =")
+  has(retail("EnemyData_Hecate"), 'Groups = { "NPCs"')
+  has(retail("EncounterData"), 'WipeEnemiesOnKill = "Hecate"')
+  has(retail("RoomLogic"), "RequiredKillEnemies[unit.ObjectId] = unit")
   print("ok installed retail action and phase dispatch anchors")
 end
 print("ok campaign offer eligibility, native Use samples, scope, menu, receipts and phased clear doubles")

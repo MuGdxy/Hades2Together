@@ -383,13 +383,19 @@ local function collect(ctx)
   if g.ActiveEnemies and g.GetIds and type(g.GetIds({ Name = "EnemyTeam" })) == "table" then
     world.hostiles = #actors.enemies
   end
+  local phases = {}
   for _, enemy in ipairs(actors.enemies) do
     local unit = g.ActiveEnemies[enemy.id]
-    if unit and unit.CurrentPhase then
-      fact(facts, "bossPhase", unit.Name, unit.CurrentPhase,
-        { id = enemy.id, hp = unit.Health, phases = unit.Phases, threshold = unit.AIEndHealthThreshold })
+    if unit and (unit.CurrentPhase or unit.IsBoss and unit.AIStageActive) then
+      local phase = unit.CurrentPhase or unit.AIStageActive
+      fact(facts, "bossPhase", unit.Name, phase,
+        { id = enemy.id, hp = unit.Health, phases = unit.Phases, stage = unit.AIStageActive,
+          threshold = unit.AIEndHealthThreshold, transitioning = unit.InTransition == true })
+      phases[#phases + 1] = unit.Name .. "/" .. phase .. "/" .. safe(unit.AIStageActive)
     end
   end
+  table.sort(phases)
+  world.bossPhase = #phases > 0 and table.concat(phases, "+") or "none"
   if not allConnected(game) then
     fact(facts, "blocked", "party", "four_connections_required")
     return offers, facts
@@ -467,7 +473,7 @@ local function clearStamp(targets)
   local keys = {}
   for _, target in ipairs(targets or {}) do
     local u = target.unit
-    keys[#keys + 1] = table.concat({ target.id, safe(target.phase), safe(target.threshold), safe(target.wave),
+    keys[#keys + 1] = table.concat({ target.id, safe(target.phase), safe(target.stage), safe(target.threshold), safe(target.wave),
       safe(u.Health), safe(u.HealthBuffer), safe(u.HitShields), safe(u.HealthTicks) }, "/")
   end
   return table.concat(keys, ",")
@@ -674,8 +680,9 @@ end
 local function observe(state, ctx, kind, key, value, detail, identity)
   local stamp = kind .. "/" .. (identity or key)
   local world = ctx.world
-  if state.observed[stamp] == value then return end
-  state.observed[stamp] = value
+  local current = safe(value) .. "/" .. safe(detail)
+  if state.observed[stamp] == current then return end
+  state.observed[stamp] = current
   local row = { kind = kind, key = key, value = value, generation = world.generation,
     night = world.night, map = world.map, instance = world.instance, dream = world.dream,
     detail = detail }
@@ -714,7 +721,7 @@ local function progress(state, ctx, facts)
   end
   for _, row in ipairs(facts) do
     if row.kind == "bossPhase" then
-      observe(state, ctx, "bossPhase", row.key, row.value, row.id,
+      observe(state, ctx, "bossPhase", row.key, row.value, row.stage,
         world.generation .. "/" .. row.key .. "/" .. row.id)
     end
   end

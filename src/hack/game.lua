@@ -612,11 +612,11 @@ local function groupIds(name)
   return members
 end
 
-local function killTarget(self, world, id, unit)
+local function killTarget(self, world, id, unit, stockBoss)
   if not unit or unit == world.hero or id == world.heroId or unit.Charmed or unit.AlwaysTraitor
     or unit.TrainingTarget or not stockName(unit.Name) or unit.Name:match("^NPC_") then return false end
   for _, group in ipairs(unit.Groups or {}) do
-    if group == "HeroTeam" or group == "NPCs" or group == "Summons" then return false end
+    if group == "HeroTeam" or group == "NPCs" and not stockBoss or group == "Summons" then return false end
   end
   local states = GuestInput.states(self)
   for _, seat in ipairs(GuestInput.seats(self.hostSeat, self.session.slots, states)) do
@@ -655,23 +655,44 @@ local function activeCampaignEncounter(room, encounter)
   return false
 end
 
-local function campaignKillMode(g, world, unit)
-  local encounter = unit.Encounter
+local function campaignEncounter(g, world, unit)
+  local room = world.load.room
+  if unit.Encounter then return unit.Encounter end
+  local encounter = room.Encounter
+  if not encounter or unit.RoomRequiredObject or unit.DamageType == "Ally" or unit.DamageType == "Neutral" then return end
+  if g.RequiredKillEnemies and g.RequiredKillEnemies[unit.ObjectId] == unit then return encounter end
+  -- Several guardians are restored through ActivatePrePlaced, which does not
+  -- attach unit.Encounter. The encounter's exact stock boss is still scoped.
+  if unit.IsBoss and encounter.EncounterType == "Boss" and encounter.WipeEnemiesOnKill == unit.Name then
+    return encounter
+  end
+end
+
+local function campaignBoss(g, world, unit)
+  local encounter = unit and campaignEncounter(g, world, unit)
+  return encounter and encounter.InProgress and not encounter.Completed and unit.IsBoss
+    and encounter.EncounterType == "Boss" and encounter.WipeEnemiesOnKill == unit.Name
+end
+
+local function campaignKillMode(g, world, unit, encounter)
   local room = world.load.room
   if not encounter or not encounter.InProgress or encounter.Completed or encounter.PreSpawning
     or not activeCampaignEncounter(room, encounter)
     or (unit.CannotDieFromDamage and (unit.HealthTicks or 0) <= 0) or unit.IgnoreDamage or unit.ActivateFuseOnDeath
-    or unit.IsDead or unit.ReachedAIStageEnd or unit.EarlyExit
+    or unit.IsDead or unit.InTransition or unit.ReachedAIStageEnd or unit.EarlyExit
+    or unit.RoomRequiredObject or unit.DamageType == "Ally" or unit.DamageType == "Neutral"
     or not finite(unit.Health) or unit.Health <= 0
     or next(unit.InvulnerableFlags or {}) or next(unit.UntargetableFlags or {})
     or type(g.GetLifeDataValue) ~= "function"
     or g.GetLifeDataValue({ Id = unit.ObjectId, Property = "Invulnerable" }) ~= false then
     return nil, "enemy_locked_or_special"
   end
-  if unit.Phases or unit.AIEndHealthThreshold or unit.AIEndGroupHealthThreshold or unit.HealthTicks
+  if unit.Phases or unit.AIStages or unit.AIEndHealthThreshold or unit.AIEndGroupHealthThreshold or unit.HealthTicks
     or unit.OnDamagedFunctionName or unit.OnDamagedFunctionNames or unit.OnDamagedEvents
-    or unit.SkipDeathFunction or encounter.GroupHealth or encounter.Boss then
-    if unit.Phases and not finite(unit.CurrentPhase) then return nil, "enemy_phase_unconfirmed" end
+    or unit.SkipDeathFunction or encounter.GroupHealth or unit.IsBoss or encounter.EncounterType == "Boss" then
+    if unit.Phases and not finite(unit.CurrentPhase) or unit.AIStages and not finite(unit.AIStageActive) then
+      return nil, "enemy_phase_unconfirmed"
+    end
     if type(g.Damage) ~= "function" then return nil, "stock_damage_unavailable" end
     return "damage"
   end
@@ -679,11 +700,11 @@ local function campaignKillMode(g, world, unit)
 end
 
 local function campaignKillTarget(g, world, unit)
-  local mode, reason = campaignKillMode(g, world, unit)
+  local encounter = campaignEncounter(g, world, unit)
+  local mode, reason = campaignKillMode(g, world, unit, encounter)
   if not mode then return nil, reason end
-  local encounter = unit.Encounter
   return { mode = mode, encounter = encounter, wave = encounter.CurrentWaveNum,
-    phase = unit.CurrentPhase, threshold = unit.AIEndHealthThreshold }
+    phase = unit.CurrentPhase, stage = unit.AIStageActive, threshold = unit.AIEndHealthThreshold }
 end
 
 local function campaignKillScope(world, generation)
@@ -699,7 +720,7 @@ local function killTargets(self, world, campaign)
   local targets, blocked = {}, {}
   for id in pairs(members) do
     local unit = not heroes[id] and activeEnemy(world.enemies, id)
-    local eligible, reason = killTarget(self, world, id, unit)
+    local eligible, reason = killTarget(self, world, id, unit, campaign and campaignBoss(g, world, unit))
     if eligible == nil then return nil, reason .. " id=" .. id end
     if eligible then
       local target
@@ -734,7 +755,7 @@ local function sameCampaignTargets(a, b)
   for i, x in ipairs(a) do
     local y = b[i]
     if x.unit ~= y.unit or x.id ~= y.id or x.mode ~= y.mode or x.encounter ~= y.encounter
-      or x.wave ~= y.wave or x.phase ~= y.phase or x.threshold ~= y.threshold then return false end
+      or x.wave ~= y.wave or x.phase ~= y.phase or x.stage ~= y.stage or x.threshold ~= y.threshold then return false end
   end
   return true
 end
@@ -796,7 +817,8 @@ function Game:KillAll(campaignGeneration, expectedTargets)
         settleKill(request, "skipped")
         return
       end
-      local eligible, reason = killTarget(self, world, target.id, target.unit)
+      local eligible, reason = killTarget(self, world, target.id, target.unit,
+        campaignGeneration ~= nil and campaignBoss(g, world, target.unit))
       if eligible == nil then
         settleKill(request, "failed", reason .. " id=" .. target.id)
         return
@@ -809,7 +831,8 @@ function Game:KillAll(campaignGeneration, expectedTargets)
       if campaignGeneration ~= nil then
         local current = campaignKillScope(world, campaignGeneration) and campaignKillTarget(g, world, target.unit)
         if not current or current.mode ~= target.mode or current.encounter ~= target.encounter
-          or current.phase ~= target.phase or current.wave ~= target.wave or current.threshold ~= target.threshold then
+          or current.phase ~= target.phase or current.stage ~= target.stage or current.wave ~= target.wave
+          or current.threshold ~= target.threshold then
           settleKill(request, "canceled", "campaign enemy phase or eligibility changed")
           return
         end
@@ -818,6 +841,7 @@ function Game:KillAll(campaignGeneration, expectedTargets)
         local hp, buffer, shields, ticks = target.unit.Health, target.unit.HealthBuffer, target.unit.HitShields, target.unit.HealthTicks
         returned, err = pcall(damageCampaignEnemy, g, world, target)
         if returned and not target.unit.IsDead and target.unit.CurrentPhase == target.phase
+          and target.unit.AIStageActive == target.stage
           and target.unit.Health == hp and target.unit.HealthBuffer == buffer
           and target.unit.HitShields == shields and target.unit.HealthTicks == ticks then
           returned, err = false, "stock damage made no health or phase progress"
