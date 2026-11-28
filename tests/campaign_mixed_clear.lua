@@ -741,4 +741,69 @@ do
   assert(f.stock.ActiveEnemies[boss.ObjectId] == boss)
 end
 
+do
+  local stockCases = {
+    { "G_Boss01", "BossScylla01", "Scylla", "ScyllaKillPresentation" },
+    { "G_Boss02", "BossScylla02", "Scylla", "ScyllaKillPresentation" },
+    { "H_Boss01", "BossInfestedCerberus01", "InfestedCerberus", "InfestedCerberusKillPresentation" },
+    { "H_Boss02", "BossInfestedCerberus02", "InfestedCerberus", "InfestedCerberusKillPresentation" },
+    { "I_Boss01", "BossChronos01", "Chronos", "ChronosKillPresentation" },
+    { "I_Boss01", "BossChronos02", "Chronos", "ChronosKillPresentation" },
+    { "N_Boss01", "BossPolyphemus01", "Polyphemus", "GenericBossKillPresentation" },
+    { "N_Boss02", "BossPolyphemus02", "Polyphemus", "GenericBossKillPresentation" },
+    { "O_Boss01", "BossEris01", "Eris", "ErisKillPresentation" },
+    { "O_Boss02", "BossEris02", "Eris", "ErisKillPresentation" },
+    { "P_Boss01", "BossPrometheus01", "Prometheus", "PrometheusKillPresentation" },
+    { "P_Boss01", "BossPrometheus02", "Prometheus", "PrometheusKillPresentation" },
+    { "Q_Boss01", "BossTyphonHead01", "TyphonHead", "TyphonHeadKillPresentation" },
+    { "Q_Boss02", "BossTyphonHead02", "TyphonHead", "TyphonHeadKillPresentation" },
+  }
+  local encounters = retail("EncounterData_Boss")
+  contains(retail("EnemyData_Scylla"), "GroupHealthBarOwner = true")
+  contains(retail("PresentationBiomeG"), 'Activate({ Names = { "EndConcert" } })')
+  contains(retail("PresentationBiomeP"), "thread( Kill, ActiveEnemies[unit.ComboPartnerId]")
+  contains(retail("PresentationBiomeI"), "OpenRunClearScreen()")
+  contains(retail("PresentationBiomeQ"), "OpenRunClearScreen()")
+  contains(retail("RoomDataQ"), 'OnRoomRewardSpawnedFunctionName = "CheckTyphonReward"')
+  for _, case in ipairs(stockCases) do
+    local map, encounter, name, callback = table.unpack(case)
+    contains(retail("RoomData" .. map:sub(1, 1)), encounter)
+    contains(encounters, 'WipeEnemiesOnKill = "' .. name .. '"')
+    contains(retail("EnemyData_" .. name), 'OnDeathFunctionName = "' .. callback .. '"')
+    local f, boss, room = hecateFixture()
+    local stock = f.stock
+    room.Name, f.game.roomLoad.name, f.game.map = map, map, map
+    f.encounter.Name, f.encounter.WipeEnemiesOnKill = encounter, name
+    boss.Name, boss.OnDeathFunctionName = name, callback
+    stock[callback] = function(unit) assert(unit == boss) end
+    if name == "Scylla" then
+      f.encounter.UseGroupHealthBar, f.encounter.GroupHealth = true, 5000
+      stock.AudioState, stock.GameState.ScyllaDefeatMusicRecord = {MusicName = "StockMusic"}, {}
+      boss.UseGroupHealthBar = true
+      local drummer = f.spawn(3, "SirenDrummer")
+      drummer.UseGroupHealthBar = true
+      f.encounter.HealthBarUnitIds = {drummer.ObjectId}
+      local offer = clearOffer(f.report())
+      assert(not offer or offer.method ~= "guardianKill")
+      boss.GroupHealthBarOwner = true
+      offer = clearOffer(f.report())
+      assert(not offer or offer.method ~= "guardianKill")
+      f.encounter.HealthBarUnitIds[2] = boss.ObjectId
+    end
+    stock.Kill = function(unit, args)
+      assert(unit == boss and args.AttackerTable == f.hero and not args.SkipOnDeathFunction)
+      room.Kills[name], unit.IsDead = 1, true
+      stock[callback](unit)
+      stock.ActiveEnemies[unit.ObjectId], stock.RequiredKillEnemies[unit.ObjectId] = nil, nil
+    end
+    local quote = clear(f)
+    assert(quote.method == "guardianKill" and quote.targetName == name and quote.key == encounter)
+    assert(f.submit("stock-guardian", quote.campaignOffer) and #f.scheduled == 1)
+    f.scheduled[1]()
+    local ack = assert(find(f.report(), "campaignAck", "stock-guardian"))
+    assert(ack.state == "completed" and ack.targetDead == "true" and ack.workerStarted == "1")
+    assert(not f.encounter.Completed)
+  end
+end
+
 print("ok mixed Campaign clear uses installed retail armor/hit-shield consumption and scoped worker receipts")
