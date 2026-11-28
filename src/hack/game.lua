@@ -6,6 +6,7 @@ local HubRewards = import("dev/hub_rewards.lua")
 local GuestSplash = import("hack/guest_splash.lua")
 local HostInput = import("hack/host_input.lua")
 local HubRoom = import("hack/hub_room.lua")
+local HubGarden = import("hack/hub_garden.lua")
 local HubWallet = import("hack/hub_wallet.lua")
 local HubWalletGift = import("hack/hub_wallet_gift.lua")
 local Boon = import("gameplay/boon.lua")
@@ -49,6 +50,23 @@ end
 
 function Game:HubWalletSpendReceipt(seat, action)
   return HubWalletGift.receipt(self, rom.game, seat, action)
+end
+
+Game.ObserveGardenPlant = HubGarden.onPlant
+Game.ObserveGardenSpend = HubGarden.onSpend
+Game.ObserveGardenUse = HubGarden.onUse
+Game.ObserveGardenSynchronize = HubGarden.onSynchronize
+
+function Game:GardenPlotStatus(plotId)
+  return HubGarden.status(self, rom.game, plotId)
+end
+
+function Game:PlantMysterySeed(plotId)
+  return HubGarden.submit(self, rom.game, "plant", plotId)
+end
+
+function Game:HarvestGardenPlot(plotId)
+  return HubGarden.submit(self, rom.game, "harvest", plotId)
 end
 
 function Game.new(session, hostSeat)
@@ -981,6 +999,7 @@ function Game:Step(dt, tick)
   -- Console commands can drop and replace the slot within a single pump.
   HostInput.checkOwner(self)
   GuestInput.check(self)
+  HubGarden.update(self, rom.game)
   if not self.playing or not self.script then
     return
   end
@@ -1162,6 +1181,7 @@ end
 function Game:Install()
   self:InstallHubObserver()
   HubWalletGift.install(self, rom.game)
+  HubGarden.install(self, rom.game)
   if self.session and Session.isAuthority(self.session) and not self.roomRewardObserver then
     local original = rom.game.SpawnRoomReward
     if type(original) == "function" then

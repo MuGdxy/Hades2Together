@@ -13,18 +13,22 @@ $scratch = 'C:\dev\h2t-stages'  # 本机已有的实体目录
 $hub = .\tools\prepare-stage.ps1 Hub_Main @common -Out "$scratch\hub"
 $moros = .\tools\prepare-stage.ps1 QuestUnlockMoros @common -Out "$scratch\moros"
 $unmet = .\tools\prepare-stage.ps1 QuestUnlockMoros @common -Out "$scratch\moros-unmet" -MorosState Unmet
+$seeded = .\tools\prepare-stage.ps1 MysteryGarden @common -Out "$scratch\garden-seeded"
+$harvestable = .\tools\prepare-stage.ps1 MysteryGarden @common -Out "$scratch\garden-harvestable" -GardenState Harvestable
 $combat = .\tools\prepare-stage.ps1 F_Combat01 @common -Out "$scratch\combat"
 $door = .\tools\prepare-stage.ps1 F_Combat01 @common -Out "$scratch\door" -CombatState DoorReady
 $boon = .\tools\prepare-stage.ps1 F_Combat01 @common -Out "$scratch\boon" -CombatState BoonReady
 ```
 
-每次准备都创建独立目录。返回对象包含 `Stage`、`MorosState`、`CombatState`、`State=staged`、`Scene=native-authority-package`、`Root`、`Endpoint` 和 `StageCommand`。`stage-name.txt`、`moros-state.txt` 和 `combat-state.txt` 标识目录。保留 `Root`，后续启动、玩家连接和控制命令都指向这个目录。准备完成时游戏仍关闭。
+每次准备都创建独立目录。返回对象包含 `Stage`、`MorosState`、`GardenState`、`CombatState`、`State=staged`、`Scene=native-authority-package`、`Root`、`Endpoint` 和 `StageCommand`。`stage-name.txt`、`moros-state.txt`、`garden-state.txt` 和 `combat-state.txt` 标识目录。保留 `Root`，后续启动、玩家连接和控制命令都指向这个目录。准备完成时游戏仍关闭。
 
 | 场景 | 权威启动时创建的状态 | `state=ready` 所需读回 |
 | --- | --- | --- |
 | `Hub_Main` | 使用原版房间及英雄挂接，以空的四席网络会话启动。 | 确认当前 hub 实例，以及四个已连接、存活、绑定不同原生角色且可提交输入的席位。 |
 | `QuestUnlockMoros -MorosState Ready`（默认） | 使用原版 Crossroads。独立进度提供命运清单与 Moros 首次相遇记录。 | 确认 hub 实例、命运清单物件、原版解锁与完成资格、`Complete` 状态和三个零余额。 |
 | `QuestUnlockMoros -MorosState Unmet` | 独立进度提供命运清单，首次相遇条件保留为空。 | 确认 hub 实例、命运清单物件、`Unlocked` 状态、完成资格为 false 和三个零余额。此时 `questReady=false`。 |
+| `MysteryGarden -GardenState Seeded`（默认） | 原版花圃 `583640` 已播种，背包里还有两颗谜之种子。其余花圃可用于原版播种。 | `gardenReady` 确认初始化的原生花圃可读。`gardenCaptured` 单独表示场景作物已保存四席抽取结果。 |
+| `MysteryGarden -GardenState Harvestable` | 同一花圃直接可收获。 | 同上。四席接入后可直接收获，无需推进成长。 |
 | `F_Combat01 -CombatState Combat`（默认） | 禁用存档，以原版战斗房直接启动。 | 确认当前战斗房实例及英雄。四席是否已绑定单独由 `partyReady` 报告。 |
 | `F_Combat01 -CombatState DoorReady` | 在原版战斗房布置空遭遇和无默认奖励的初始状态。 | 原版检查允许离场且至少一扇普通原生门可供单独准备。 |
 | `F_Combat01 -CombatState BoonReady` | 在原版战斗房布置空遭遇和无默认奖励的初始状态。 | 确认原生房间可接收独立生成的祝福，当前敌人未阻挡祝福交互。 |
@@ -34,7 +38,7 @@ $boon = .\tools\prepare-stage.ps1 F_Combat01 @common -Out "$scratch\boon" -Comba
 选一个目录启动，Steam 同一时间运行一个权威进程。开始前断开实体手柄，让原版识别加载器的虚拟通道。首次运行加载器时，如有其引导窗，按加载器流程完成即可。
 
 ```powershell
-$stage = $hub  # 或 $moros、$unmet、$combat、$door、$boon
+$stage = $hub  # 或 $moros、$unmet、$seeded、$harvestable、$combat、$door、$boon
 & $stage.StageCommand start
 & $stage.StageCommand status
 ```
@@ -54,6 +58,8 @@ $stage = $hub  # 或 $moros、$unmet、$combat、$door、$boon
 
 Moros 领取是另一项操作。使用游戏里的命运清单，选择 `QuestUnlockMoros` 并按原版领取按钮。之后可再调用同一场景的 `status` 查看 `CashedOut` 和实际余额。场景准备只写沙盒前置进度，奖励由原版领取动作发放。
 
+谜之种子按权威存档、花圃 ID 与原版播种次数保存每席结果，允许多席抽中同一种作物。原版扣种后才登记播种结果，实际收获并清空花圃后分别入账。批量播种与一键收获逐花圃结算。附赠种子在收获时按原版升级的概率单独抽取，访客获赠种子的品种由各自作物决定。主位的作物和附赠种子均由原版发放，主位钱包回执记录作物份额。旧存档里仍种着的谜之种子沿用原版作物结果，并在权威有已保留席位时，按当时的席位名单与原版合格权重为访客补记一次。
+
 战斗变体保留玩家的原版使用动作。DoorReady 报告可传给独立门操作的原生门 ID。BoonReady 提供可生成独立祝福的房间。当前进程结束后再选另一个场景启动。
 
 ```powershell
@@ -69,13 +75,13 @@ Moros 领取是另一项操作。使用游戏里的命运清单，选择 `QuestU
 - `stageSeat=<1..4>` 逐席报告 `reserved`、`connected`、`actor`、`inputBound` 和 `eligible`。空席和仅建立连接的席位会如实显示。
 - Moros 行报告 `status`、`logUnlocked`、`logPresent`、`unlockEligible`、`completeEligible`、奖励名称与数量，以及该资源的钱包 `wallet`、累计取得 `lifetimeGained`、本轮取得 `runGained`。
 - DoorReady 的 `stageDoor=<id>` 行含 `readyToUse`、`inUse`、`destination` 和 `eligible`。`eligible` 表示此门可以作为独立准备操作的目标。`readyToUse` 和 `destination` 反映当前原版门状态。
-- 最后一行含 `stage`、`state`、`scene`、`map`、`instance`、`saveDisabled`、`roomReady`、`partyReady`、`questReady`、`morosState`、`mapGeneration`、`combatState`、`doorReady` 和 `boonReady`。房间名称和本会话实例号来自权威的 `ReadActors`，地图代际来自原版 `SessionState.MapLoads`。
+- 最后一行还报告 `saveDisabled`、`roomReady`、`partyReady` 和各场景的变体与就绪标记。花圃有 `gardenState`、`gardenReady` 和 `gardenCaptured`。房间名称和本会话实例号来自权威的 `ReadActors`，地图代际来自原版 `SessionState.MapLoads`。
 
 准备后尚无 PID 时回报 `staged`。进程在运行但未产生完整的新鲜快照时回报 `unconfirmed`。有快照时根据当前前置条件回报 `running` 或 `ready`。进程退出后回报 `stopped`。结束后用新的目录重新准备，可重置房间、玩家会话和进度。
 
 ## 原版装载路径
 
-`RoomLogic.lua` 的 `OnPreThingCreation` 在空状态下把地图名交给 `StartNewGame`。`RunLogic.lua` 的 `StartNewRun` 按 `RoomData` 创建运行状态，`Hub_Main` 则定义在 `DeathLoopData.lua` 的 `HubRoomData`。两个 Crossroads 场景在私有 `RoomLogic.lua` 副本中提前调用原版 `StartNewGame("F_Combat01")`，仅使用其合法的房间数据模板来初始化内存进度与英雄。引擎请求加载的地图始终是 `Hub_Main`。第一次加载选择 `Hub_Main.OnLoadEvents` 中普通的 `DeathAreaRoomTransition`，由原版挂接地图上的英雄并建立交互对象。后续进图按原版事件处理。
+`RoomLogic.lua` 的 `OnPreThingCreation` 在空状态下把地图名交给 `StartNewGame`。`RunLogic.lua` 的 `StartNewRun` 按 `RoomData` 创建运行状态，`Hub_Main` 则定义在 `DeathLoopData.lua` 的 `HubRoomData`。Crossroads 场景在私有 `RoomLogic.lua` 副本中提前调用原版 `StartNewGame("F_Combat01")`，仅使用其合法的房间数据模板来初始化内存进度与英雄。引擎请求加载的地图始终是 `Hub_Main`。第一次加载选择 `Hub_Main.OnLoadEvents` 中普通的 `DeathAreaRoomTransition`，由原版挂接地图上的英雄并建立交互对象。后续进图按原版事件处理。
 
 Moros 场景写入的前置条件来自 `RequirementsData.lua` 的 `QuestLogUnlocked`、`QuestData.lua` 的 `QuestUnlockMoros` 和 `DeathLoopData.lua` 的清单物件。原版 `OnAnyLoad` 调用 `CheckQuestStatus({ Silent = true })`，随后权威用 `IsGameStateEligible` 和资源记录读回。
 

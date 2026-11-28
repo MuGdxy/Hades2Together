@@ -5,6 +5,7 @@ local StageReport = {}
 local stage = "__H2T_STAGE__"
 local morosState = "__H2T_MOROS_STATE__"
 local combatState = "__H2T_COMBAT_STATE__"
+local gardenState = "__H2T_GARDEN_STATE__"
 local questName = "QuestUnlockMoros"
 local stageMap = stage == "F_Combat01" and stage or "Hub_Main"
 local questLogId = 560662 -- Hub_Main obstacle in retail DeathLoopData.lua.
@@ -102,6 +103,7 @@ function StageReport.write(report, game, doraReady)
   end
   local partyReady = roomReady and capacity == 4 and readyCount == 4
   local doorReady, boonReady = false, false
+  local gardenReady, gardenCaptured = false, false
   local questReady, ready = false, partyReady or stage == "F_Combat01" and roomReady
   if stage == "DoraGift" then
     ready = roomReady and doraReady == true
@@ -109,6 +111,12 @@ function StageReport.write(report, game, doraReady)
     local claimable, unmet = questState(report, stock)
     questReady = roomReady and claimable
     ready = morosState == "Ready" and questReady or morosState == "Unmet" and roomReady and unmet
+  elseif stage == "MysteryGarden" and roomReady then
+    local fixture = stock.GameState.Hades2TogetherGardenFixture
+    local check = fixture and game:GardenPlotStatus(fixture.plot)
+    gardenReady = check ~= nil and check.state ~= "unavailable"
+    gardenCaptured = gardenReady and (check.basis == "fixture" or check.serial > fixture.serial)
+    ready = gardenReady
   elseif combatState == "DoorReady" or combatState == "BoonReady" then
     local current = stock.CurrentRun and stock.CurrentRun.CurrentRoom
     local emptyRoomReady = inputAllowed and current and current.H2TStageEmptyRoom == true
@@ -123,11 +131,12 @@ function StageReport.write(report, game, doraReady)
     end
   end
   local mapGeneration = room and stock.SessionState and stock.SessionState.MapLoads
-  report:write(("stage=%s state=%s scene=%s map=%s instance=%s saveDisabled=%s roomReady=%s partyReady=%s questReady=%s morosState=%s mapGeneration=%s combatState=%s doorReady=%s boonReady=%s\n"):format(
+  report:write(("stage=%s state=%s scene=%s map=%s instance=%s saveDisabled=%s roomReady=%s partyReady=%s questReady=%s morosState=%s mapGeneration=%s combatState=%s doorReady=%s boonReady=%s gardenState=%s gardenReady=%s gardenCaptured=%s\n"):format(
     stage, ready and "ready" or "running", room and "native" or "unconfirmed",
     room and room.name or "unconfirmed", room and room.id or "none",
     tostring(saveDisabled), tostring(roomReady), tostring(partyReady), tostring(questReady), morosState,
-    tostring(mapGeneration or "none"), combatState, tostring(doorReady), tostring(boonReady)))
+    tostring(mapGeneration or "none"), combatState, tostring(doorReady), tostring(boonReady),
+    gardenState, tostring(gardenReady), tostring(gardenCaptured)))
 end
 
 return StageReport
