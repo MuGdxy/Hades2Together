@@ -211,7 +211,7 @@ local function boon(game, g, request, world)
   request.reward = tostring(load.id) .. "/" .. load.boonOffer.id
 end
 
-local function doorInfo(g, world, door)
+local function doorBlocker(g, world, door)
   local useEvent
   for _, event in ipairs(door.OnUseEvents or {}) do
     if event.FunctionName == "AttemptUseDoor" then useEvent = true end
@@ -221,18 +221,40 @@ local function doorInfo(g, world, door)
     return "unsupported-special-door"
   end
   if door.InUse then return "door-in-use" end
-  if not g.CheckRoomExitsReady(world.room) then return "stock-room-exit-blocked" end
+  if g.CheckRoomExitsReady(world.room) ~= true then return "stock-room-exit-blocked" end
   return g.CheckSpecialDoorRequirement(door)
+end
+
+local function offeredDoor(g, world, id)
+  local door = (world.map.OfferedExitDoors or {})[id]
+  if door and door.ObjectId == id and nativeObject(g, id, door.Name) then return door end
+end
+
+local function doorInactive(g, id)
+  for _, inactive in ipairs(g.GetInactiveIds({ Name = "ExitDoors" }) or {}) do
+    if inactive == id then return true end
+  end
+  return false
+end
+
+local function doorUseBlocker(g, world, door, useable)
+  local reason = doorBlocker(g, world, door)
+  if reason then return reason end
+  if not door.Room then return "no-stock-destination" end
+  if not g.RoomData[door.Room.Name] then return "unknown-stock-destination" end
+  if door.ReadyToUse ~= true then return "door-not-ready" end
+  if not useable then return "door-not-useable" end
+  if not groupContains(g, "ExitDoors", door.ObjectId) or doorInactive(g, door.ObjectId) then
+    return "door-not-active"
+  end
 end
 
 local function door(game, g, request, world)
   local offered = world.map.OfferedExitDoors
-  local object = offered and offered[request.object]
-  if not object or object.ObjectId ~= request.object or not nativeObject(g, request.object, object.Name) then
-    return "not-a-current-offered-door"
-  end
+  local object = offeredDoor(g, world, request.object)
+  if not object then return "not-a-current-offered-door" end
   request.door = object
-  local reason = doorInfo(g, world, object)
+  local reason = doorBlocker(g, world, object)
   if reason then return reason end
   if not object.Room then
     local forced = object.ForceRoomName
@@ -252,7 +274,10 @@ local function door(game, g, request, world)
     local destination = g.CreateRoom(data, {
       SkipChooseReward = true, SkipChooseEncounter = true, RoomOverrides = world.room.NextRoomOverrides,
     })
-    local store = destination.IndividualRewardStore or destination.ForcedRewardStore or world.run.NextRewardStoreName
+    local store = destination.IndividualRewardStore
+    local override = destination.ForcedRewardStore
+    if not store and override and not g.Contains(g.RewardStoreData.InvalidOverrides, override) then store = override end
+    store = store or world.run.NextRewardStoreName or g.ChooseNextRewardStore(world.run)
     if not store then return "no-stock-reward-store" end
     destination.NeedsReward, destination.RewardStoreName = true, store
     local chosen = {}
@@ -264,22 +289,22 @@ local function door(game, g, request, world)
     if destination.UseOptionalOverrides then
       for key, value in pairs(destination.OptionalOverrides) do destination[key] = value end
     end
-    if not current(game, g, world) or offered[request.object] ~= object then return "room-changed" end
+    if not current(game, g, world) or offeredDoor(g, world, request.object) ~= object then return "room-changed" end
     g.AssignRoomToExitDoor(object, destination)
   end
   if not g.RoomData[object.Room.Name] then return "unknown-stock-destination" end
   if not object.ReadyToUse then
     g.CreateDoorRewardPreview(object)
-    if not current(game, g, world) or offered[request.object] ~= object then return "room-changed" end
+    if not current(game, g, world) or offeredDoor(g, world, request.object) ~= object then return "room-changed" end
     object.ReadyToUse = true
     g.thread(g.ExitDoorUnlockedPresentation, object)
   end
-  for _, id in ipairs(g.GetInactiveIds({ Name = "ExitDoors" }) or {}) do
-    if id == request.object then g.Activate({ Id = id }); break end
-  end
-  if not current(game, g, world) or offered[request.object] ~= object then return "room-changed" end
+  if doorInactive(g, request.object) then g.Activate({ Id = request.object }) end
+  if not current(game, g, world) or offeredDoor(g, world, request.object) ~= object then return "room-changed" end
   if g.IsUseable({ Id = request.object }) ~= true then g.UseableOn({ Id = request.object }) end
   g.RefreshUseButton(request.object, object)
+  if not current(game, g, world) or offeredDoor(g, world, request.object) ~= object then return "room-changed" end
+  return doorUseBlocker(g, world, object, g.IsUseable({ Id = request.object }) == true)
 end
 
 local operations = { enemy = enemy, boon = boon, door = door }
@@ -415,19 +440,19 @@ end
 
 local function doorReadback(_, g, world, request)
   local door = world and request.door
-  local present = door and (world.map.OfferedExitDoors or {})[request.object] == door and nativeObject(g, request.object, door.Name)
+  local present = door and offeredDoor(g, world, request.object) == door
   local destination = present and door.Room and door.Room.Name
   local ready, useable = present and door.ReadyToUse == true, present and g.IsUseable({ Id = request.object }) == true
-  local reason = present and doorInfo(g, world, door)
-  local eligible = ready and useable and destination and g.RoomData[destination] and not reason
-    and groupContains(g, "ExitDoors", request.object)
+  local reason = "not-a-current-offered-door"
+  if present then reason = doorUseBlocker(g, world, door, useable) end
+  local eligible = reason == nil
   local target = present and world.load.mapState.ActiveUseTarget == door
   local fields = ("id=%d destination=%s readyToUse=%s useable=%s eligible=%s hostUseTarget=%s"):format(
     request.object, destination or "none", tostring(ready == true), tostring(useable == true),
-    tostring(not not eligible), tostring(target == true))
+    tostring(eligible), tostring(target == true))
   local state = eligible and "ready" or request.wasReady and "changed" or "failed"
   request.wasReady = eligible or request.wasReady
-  return state, fields, reason or (not eligible and "door-state-unconfirmed")
+  return state, fields, reason
 end
 
 local readbacks = { enemy = enemyReadback, boon = boonReadback, door = doorReadback }

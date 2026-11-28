@@ -369,8 +369,9 @@ end
 function Game:RoomRewards()
   local g = rom.game
   local room = g.CurrentRun and g.CurrentRun.CurrentRoom
+  local load = self.roomLoad
   if not room or not ((room.Encounter and room.Encounter.Name == "HealthRestore")
-    or (self.roomLoad and (self.roomLoad.encounterDrop or self.roomLoad.boonClaims))) then return end
+    or (load and (load.sceneBoon or load.encounterDrop or load.boonClaims))) then return end
   local view = readRoom(self, g, room, true)
   return view and view.rewards
 end
