@@ -63,6 +63,10 @@ local function worldFor(game, g)
     roomDepth = run and run.RunDepthCache or "unknown",
     usedBlockDeath = load ~= nil and room.UsedBlockDeath == true,
     primarySeat = game.hostSeat, primaryActor = primaryActor or "none" }
+  local focus = load and load.mapState.ActiveUseTarget
+  world.focusedObject = focus and focus.ObjectId or "none"
+  world.focusedKey = focus and focus.Name or "none"
+  world.nativeFocus = load and g.GetUseTargetId and g.GetUseTargetId({}) or "none"
   local members = {}
   for seat = 1, 4 do
     local slot = game.session.slots[seat]
@@ -237,6 +241,16 @@ local function objectOffer(out, facts, ctx, object, id)
   if (handler == "UseLoot" or object.BlockedLootInteractionText) and not ctx.room.AlwaysAllowLootInteraction then
     for _, enemy in pairs(g.ActiveEnemies or {}) do
       if enemy.BlocksLootInteraction then return end
+    end
+  end
+  if kind == "exit" then
+    local x, y = ctx.game:location(id)
+    fields.targetX, fields.targetY = x and math.floor(x), y and math.floor(y)
+    fields.offsetX, fields.offsetY = object.InteractOffsetX or 0, object.InteractOffsetY or 0
+    fields.range = object.InteractDistance or "unknown"
+    if g.GetDistance then
+      local distance = g.GetDistance({ Id = ctx.hero.ObjectId, DestinationId = id })
+      fields.distance = type(distance) == "number" and math.floor(distance) or "unknown"
     end
   end
   offer(out, kind, key, object, id, fields)
@@ -497,7 +511,8 @@ local function refresh(state, ctx)
   local stamp = clearStamp(ctx.clearTargets)
   for key, new in pairs(offers) do
     local old = same and state.offers[key]
-    if old and old.subject == new.subject and old.fields.round == new.fields.round
+    local rearm = old and old.spent and new.kind == "exit" and state.retryToken == old.token
+    if old and not rearm and old.subject == new.subject and old.fields.round == new.fields.round
       and old.fields.offset == new.fields.offset and old.fields.category == new.fields.category
       and old.fields.cost == new.fields.cost and old.fields.rarity == new.fields.rarity
       and old.fields.reward == new.fields.reward and old.fields.handler == new.fields.handler
@@ -508,6 +523,7 @@ local function refresh(state, ctx)
       state.serial = state.serial + 1
       new.token = "c" .. state.serial
     end
+    if rearm then state.retryToken = nil end
     new.stamp = stamp
     byToken[new.token] = new
   end
@@ -557,6 +573,12 @@ end
 
 local function finish(state, request, status, reason)
   request.row.state, request.row.reason = status, reason
+  local move = request.move
+  if move and move.action.kind == "exit" then
+    request.row.pressed = move.pressed ~= nil
+    request.row.retryable = status == "failed" and reason == "stock_target_unreachable" and not move.pressed
+    if request.row.retryable then state.retryToken = request.row.token end
+  end
   state.pending = nil
 end
 
@@ -609,6 +631,13 @@ local function pumpMove(state, request, ctx)
   local action, start = move.action, move.scope
   local object = action.subject
   local sameRoom = start.load == ctx.load and start.run == ctx.run
+  request.row.focus = ctx.world.focusedObject
+  request.row.nativeFocus = ctx.world.nativeFocus
+  request.row.step = move.step
+  if g.GetDistance and sameRoom then
+    local distance = g.GetDistance({ Id = ctx.hero.ObjectId, DestinationId = action.id })
+    request.row.distance = type(distance) == "number" and math.floor(distance) or "unknown"
+  end
   if move.pressed and (useRecord(g, object) ~= move.record or sameRoom
       and (ctx.screen ~= start.screen or ctx.room.Leaving or not useable(g, action.id))
       and not ctx.world.handlingDeath) then
@@ -789,6 +818,17 @@ function Campaign.write(report, game)
   local g = rom.game
   if not isolated(game, g) then return end
   local state = stateFor(game)
+  if not state.exitRetryUpgrade then
+    -- Older Campaign adapters used this exact reason only before sending Use.
+    -- Keep their terminal row and allow the existing live door to receive a
+    -- new token on the same world.
+    state.exitRetryUpgrade = true
+    for _, row in ipairs(state.acks) do
+      if row.kind == "exit" and row.state == "failed" and row.reason == "stock_target_unreachable" and row.pressed == nil then
+        state.retryToken = row.token
+      end
+    end
+  end
   installDialogue(state, g)
   local ctx = worldFor(game, g)
   local facts = refresh(state, ctx)
