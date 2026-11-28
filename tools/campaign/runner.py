@@ -827,7 +827,7 @@ class Evidence:
         offer = before.offered[intent["token"]]
         expired = self.dispatch_expiry_matches(current, intent, before, ack, queue)
         target = self.clear_damage_target(offer)
-        target_expiry = (expired and "clearFallback" not in offer and not offer.get("id")
+        target_expiry = (expired and "clearFallback" not in offer and "guardianParent" not in offer and not offer.get("id")
                          and target is not None and ack.get("quotedId") == target)
         if expired and not target_expiry:
             self.record_dispatch_expiry(current, intent, before, ack, queue)
