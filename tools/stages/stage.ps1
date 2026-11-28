@@ -5,6 +5,8 @@ $root = $PSScriptRoot
 $stage = [IO.File]::ReadAllText("$root/stage-name.txt")
 $morosState = [IO.File]::ReadAllText("$root/moros-state.txt")
 $combatState = [IO.File]::ReadAllText("$root/combat-state.txt")
+$gardenFile = "$root/garden-state.txt"
+$gardenState = if (Test-Path -LiteralPath $gardenFile) { [IO.File]::ReadAllText($gardenFile) } else { 'none' }
 $map = if ($stage -eq 'F_Combat01') { 'F_Combat01' } else { 'Hub_Main' }
 $profilePath = "$root\profile"
 $ship = "$root\Ship"
@@ -48,19 +50,19 @@ if ($Action -eq 'start') {
 
 if (!(Test-Path -LiteralPath $pidFile)) {
     $state = if ($Action -eq 'stop') { 'already-stopped' } else { 'staged' }
-    "stage=$stage state=$state endpoint=$endpoint morosState=$morosState combatState=$combatState"
+    "stage=$stage state=$state endpoint=$endpoint morosState=$morosState combatState=$combatState gardenState=$gardenState"
     return
 }
 $authorityId = 0
 if (![int]::TryParse([IO.File]::ReadAllText($pidFile), [ref]$authorityId)) {
     if ($Action -eq 'stop') { throw 'Cannot stop: stage launch has no confirmed PID yet.' }
-    "stage=$stage state=unconfirmed endpoint=$endpoint morosState=$morosState combatState=$combatState"
+    "stage=$stage state=unconfirmed endpoint=$endpoint morosState=$morosState combatState=$combatState gardenState=$gardenState"
     return
 }
 $authority = Get-Process -Id $authorityId -ErrorAction SilentlyContinue
 if (!$authority) {
     $state = if ($Action -eq 'stop') { 'already-stopped' } else { 'stopped' }
-    "stage=$stage state=$state pid=$authorityId endpoint=$endpoint morosState=$morosState combatState=$combatState"
+    "stage=$stage state=$state pid=$authorityId endpoint=$endpoint morosState=$morosState combatState=$combatState gardenState=$gardenState"
     return
 }
 if ($Action -eq 'stop' -and $authority.Path -eq $exe) {
@@ -73,7 +75,7 @@ $owned = $authority.Path -eq $exe -and (Test-Path -LiteralPath $startFile) -and
     $authority.StartTime.ToUniversalTime().Ticks -eq $startTicks
 if (!$owned) {
     if ($Action -eq 'stop') { throw "Cannot stop: PID $authorityId does not match this stage's executable and start time." }
-    "stage=$stage state=unconfirmed pid=$authorityId endpoint=$endpoint morosState=$morosState combatState=$combatState"
+    "stage=$stage state=unconfirmed pid=$authorityId endpoint=$endpoint morosState=$morosState combatState=$combatState gardenState=$gardenState"
     return
 }
 if ($Action -eq 'stop') {
@@ -95,4 +97,4 @@ try {
 } catch [System.Management.Automation.ItemNotFoundException], [System.IO.IOException] {
     # The authority may still be starting or rewriting the status file.
 }
-"stage=$stage state=unconfirmed scene=unconfirmed map=unconfirmed instance=none morosState=$morosState mapGeneration=none combatState=$combatState"
+"stage=$stage state=unconfirmed scene=unconfirmed map=unconfirmed instance=none morosState=$morosState mapGeneration=none combatState=$combatState gardenState=$gardenState"

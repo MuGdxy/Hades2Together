@@ -1,23 +1,29 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory, Position = 0)][ValidateSet('Hub_Main', 'QuestUnlockMoros', 'F_Combat01')][string]$Stage,
+    [Parameter(Mandatory, Position = 0)][ValidateSet('Hub_Main', 'QuestUnlockMoros', 'MysteryGarden', 'F_Combat01')][string]$Stage,
     [Parameter(Mandatory)][string]$Out,
     [Parameter(Mandatory)][string]$GameRoot,
     [Parameter(Mandatory)][string]$PlayerLoader,
     [Parameter(Mandatory)][string]$LoaderPlugins,
     [ValidateSet('Ready', 'Unmet')][string]$MorosState = 'Ready',
+    [ValidateSet('Seeded', 'Harvestable')][string]$GardenState = 'Seeded',
     [ValidateSet('Combat', 'DoorReady', 'BoonReady')][string]$CombatState = 'Combat'
 )
 $ErrorActionPreference = 'Stop'
 $Stage = switch ($Stage) {
     'Hub_Main' { 'Hub_Main' }
     'QuestUnlockMoros' { 'QuestUnlockMoros' }
+    'MysteryGarden' { 'MysteryGarden' }
     'F_Combat01' { 'F_Combat01' }
 }
 if ($Stage -ne 'QuestUnlockMoros' -and $PSBoundParameters.ContainsKey('MorosState')) {
     throw '-MorosState applies to QuestUnlockMoros.'
 }
 $selectedMorosState = if ($Stage -ne 'QuestUnlockMoros') { 'none' } elseif ($MorosState -eq 'Unmet') { 'Unmet' } else { 'Ready' }
+if ($Stage -ne 'MysteryGarden' -and $PSBoundParameters.ContainsKey('GardenState')) {
+    throw '-GardenState applies to MysteryGarden.'
+}
+$selectedGardenState = if ($Stage -ne 'MysteryGarden') { 'none' } elseif ($GardenState -eq 'Harvestable') { 'Harvestable' } else { 'Seeded' }
 if ($Stage -ne 'F_Combat01' -and $PSBoundParameters.ContainsKey('CombatState')) {
     throw '-CombatState applies to F_Combat01.'
 }
@@ -70,7 +76,9 @@ if ($map -eq 'Hub_Main' -or $emptyCombat) {
 }
 if ($map -eq 'Hub_Main') {
     $roomLogic = Replace-Once $roomLogic '(?m)^OnPreThingCreation\b' (
-        [IO.File]::ReadAllText("$PSScriptRoot/stages/hub-start.lua").Replace('__H2T_MOROS_STATE__', $selectedMorosState) + "`nOnPreThingCreation"
+        [IO.File]::ReadAllText("$PSScriptRoot/stages/hub-start.lua").
+            Replace('__H2T_MOROS_STATE__', $selectedMorosState).
+            Replace('__H2T_GARDEN_STATE__', $selectedGardenState) + "`nOnPreThingCreation"
     ) 'RoomLogic pre-creation callback'
     $roomLogic = Replace-Once $roomLogic '(\t\tlocal roomData = RoomData\[mapName\]\r?\n\t\t)if GameState == nil then' (
         '$1if mapName == "Hub_Main" and not stageInitialized then' +
@@ -104,7 +112,8 @@ $menu = Replace-Once $menu '(?m)^    report:close\(\)' (
 ) 'authority status publisher'
 $menu = 'local StageReport = import("hack/stage_report.lua")' + "`n" + $menu
 $report = [IO.File]::ReadAllText("$PSScriptRoot/stages/stage-report.lua").
-    Replace('__H2T_STAGE__', $Stage).Replace('__H2T_MOROS_STATE__', $selectedMorosState).Replace('__H2T_COMBAT_STATE__', $selectedCombatState)
+    Replace('__H2T_STAGE__', $Stage).Replace('__H2T_MOROS_STATE__', $selectedMorosState).
+    Replace('__H2T_COMBAT_STATE__', $selectedCombatState).Replace('__H2T_GARDEN_STATE__', $selectedGardenState)
 
 $root = (New-Item -ItemType Directory -Path $outPath).FullName
 $ship = (New-Item -ItemType Directory "$root/Ship").FullName
@@ -148,6 +157,7 @@ config.observerSnapshots = false
 config.cliSnapshots = false
 config.stageName = "$Stage"
 config.stageCombatState = "$selectedCombatState"
+config.stageGardenState = "$selectedGardenState"
 config.stagePlayerSeats = { PlayerA = 1, PlayerB = 2, PlayerC = 3, PlayerD = 4 }
 return config
 "@
@@ -166,10 +176,12 @@ Copy-Item -LiteralPath "$PSScriptRoot/stages/stage.ps1" -Destination $root
 [IO.File]::WriteAllText("$root/stage-name.txt", $Stage)
 [IO.File]::WriteAllText("$root/moros-state.txt", $selectedMorosState)
 [IO.File]::WriteAllText("$root/combat-state.txt", $selectedCombatState)
+[IO.File]::WriteAllText("$root/garden-state.txt", $selectedGardenState)
 [pscustomobject]@{
     Stage = $Stage
     MorosState = $selectedMorosState
     CombatState = $selectedCombatState
+    GardenState = $selectedGardenState
     State = 'staged'
     Scene = 'native-authority-package'
     Root = $root

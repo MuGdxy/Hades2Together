@@ -350,6 +350,7 @@ test("rules modules do not touch the game", function()
     ["hack/stock_quest.lua"] = true,
     ["hack/guest_boon.lua"] = true,
     ["hack/guest_splash.lua"] = true,
+    ["hack/hub_garden.lua"] = true,
     ["main.lua"] = true,
     ["ready.lua"] = true,
     ["reload.lua"] = true,
