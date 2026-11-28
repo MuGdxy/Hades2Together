@@ -748,6 +748,7 @@ local function observeNativeUse(state, g, name, source, args, current)
   if not move or move.action.fields.handler ~= name then return end
   local fields = move.action.fields
   if move.scope.world.flashback and fields.useApproachRange and current ~= move.scope.hero then return end
+  if fields.requiredUseRetryFor and current ~= move.lease.actor then return end
   local auto = fields.mode == "autoExit" and source.AutoActivate == true
   if not (move.pressed or move.pressSubmitting or auto or move.lease and move.lease.dispatched) then return end
   if exitObservers[name] then
@@ -761,7 +762,9 @@ local function observeNativeUse(state, g, name, source, args, current)
     end
   else
     move.interactionObserved = name
-    if name == "OpenSpellScreen" then
+    if fields.requiredUseRetryFor and move.resourceBefore == nil then
+      move.resourceBefore = g.GetResourceAmount(fields.resource)
+    elseif name == "OpenSpellScreen" then
       state.spellPickup = { scope = move.scope, source = source, required = fields.required }
     end
     if name == "UsePickaxePoint" and not move.mining then
@@ -1316,6 +1319,39 @@ local function requiredLootRetry(state, ctx, new, old, previous, facts)
   return recovery
 end
 
+local function survivorPickupRetry(state, ctx, new, old, previous)
+  local g, fields, object = ctx.g, new.fields, new.subject
+  if new.kind ~= "interact" or fields.mode ~= "survivorUse" or fields.handler ~= "UseConsumableItem"
+    or not fields.required or fields.zeroCosts ~= "Money/0" or not ctx.world.primaryDown
+    or ctx.world.encounterState ~= "complete" or ctx.world.hostiles ~= 0
+    or not g.Move or not g.Halt or not g.GetResourceAmount
+    or not g.MapState.RoomRequiredObjects or g.MapState.RoomRequiredObjects[new.id] ~= object
+    or object.RespawnAfterUse then return end
+  local resource = firstResource(object)
+  local count = resource and object.AddResources[resource]
+  if resource ~= "MetaCurrency" or type(count) ~= "number" or count <= 0 or count >= math.huge then return end
+
+  local retry = state.survivorPickupRecovery
+  if not retry or retry.scope.load ~= ctx.load then
+    if not old or not old.spent or old.subject ~= object or old.id ~= new.id
+      or old.fields.mode ~= fields.mode or old.fields.handler ~= fields.handler or not old.fields.required
+      or old.fields.zeroCosts ~= fields.zeroCosts or old.fields.survivorSeat ~= fields.survivorSeat
+      or old.fields.survivorActor ~= fields.survivorActor
+      or not previous or previous.token ~= old.token or previous.key ~= new.key
+      or previous.generation ~= tostring(ctx.world.generation) or previous.state ~= "failed"
+      or previous.reason ~= "stock_target_unreachable" or previous.pressed ~= false or previous.dispatched ~= false
+      or previous.sourceId or previous.handlerObserved then return end
+    retry = { scope = ctx, subject = object, id = new.id, request = previous.request,
+      seat = fields.survivorSeat, actor = fields.survivorActor }
+    state.survivorPickupRecovery = retry
+  end
+  if retry.subject ~= object or retry.id ~= new.id or retry.seat ~= fields.survivorSeat or retry.actor ~= fields.survivorActor
+    or not sameActionWorld(retry.scope, ctx) or not samePresentationRoom(retry.scope, ctx) then return end
+  fields.requiredUseRetryFor, fields.survivorNavigation = retry.request, "stock_walk"
+  fields.resource, fields.grantAmount = resource, count
+  return retry
+end
+
 local function refresh(state, ctx)
   local fallback = state.encounterClearFallback
   if fallback then
@@ -1361,6 +1397,7 @@ local function refresh(state, ctx)
     local old = same and state.offers[key]
     local previous = old and old.spentRequest and state.requests[old.spentRequest]
     local lootRecovery = requiredLootRetry(state, ctx, new, old, previous, facts)
+    local survivorRecovery = survivorPickupRetry(state, ctx, new, old, previous)
     local rearmExit = old and old.spent and new.kind == "exit" and state.retryToken == old.token
     local rearmClear = previous and new.kind == "clear" and (previous.state == "completed"
       or new.fields.method == "encounter" and previous.state == "failed" and previous.workerSettled == true)
@@ -1434,6 +1471,7 @@ local function refresh(state, ctx)
       and old.fields.parentRequest == new.fields.parentRequest and old.fields.screenInstance == new.fields.screenInstance
       and old.fields.reward == new.fields.reward and old.fields.handler == new.fields.handler
       and old.fields.requiredLootRetry == new.fields.requiredLootRetry
+      and old.fields.requiredUseRetryFor == new.fields.requiredUseRetryFor
       and old.fields.sourceId == new.fields.sourceId and old.fields.traitName == new.fields.traitName
       and old.fields.healthCost == new.fields.healthCost and old.fields.encounterCost == new.fields.encounterCost
       and sameClear then
@@ -1445,6 +1483,9 @@ local function refresh(state, ctx)
     if rearmExit then state.retryToken = nil end
     if lootRecovery and lootRecovery.retryRequest then
       new.spent, new.spentRequest = true, lootRecovery.retryRequest
+    end
+    if survivorRecovery and survivorRecovery.retryRequest then
+      new.spent, new.spentRequest = true, survivorRecovery.retryRequest
     end
     new.stamp, new.damageUnit = stamp, damageUnit
     new.guardianOwner, new.guardianParent = guardianOwner, guardianParent
@@ -1568,9 +1609,11 @@ local function stopStockWalk(move)
   if not move.stockWalkRunning then return end
   move.stockWalkRunning = nil
   local source, g = move.scope, move.scope.g
+  local actor = move.lease and move.lease.actor or source.hero
   if g.CurrentRun == source.run and g.SessionMapState == source.load.mapState
-    and g.SessionState.MapLoads == source.world.generation and g.Halt then
-    g.Halt({ Id = source.hero.ObjectId })
+    and g.SessionState.MapLoads == source.world.generation and g.Halt
+    and (not move.lease or source.game:BindHero(move.lease.seat) == actor.ObjectId) then
+    g.Halt({ Id = actor.ObjectId })
   end
 end
 
@@ -1748,18 +1791,26 @@ local function walkPath(ctx, actor, x, y, tx, ty, radius, avoided)
   end
 end
 
+local function startStockWalk(ctx, move, request, range)
+  local actor = move.lease and move.lease.actor or ctx.hero
+  local goal = move.gardenGoal
+  local action = move.action
+  move.walkPrepared, move.stockWalkRunning = nil, move.step
+  local accepted = ctx.g.Move({ Id = actor.ObjectId, DestinationId = action.id,
+    OffsetX = (action.fields.offsetX or 0) + (goal and goal.dx or 0),
+    OffsetY = (action.fields.offsetY or 0) + (goal and goal.dy or 0),
+    SuccessDistance = goal and 30 or math.max(24, math.min(110, (tonumber(range) or 160) * 0.5)),
+    AvoidUnits = true, OnFailGoToNearestToGoal = true })
+  request.row.navigation = "stock_walk"
+  return accepted
+end
+
 local function steerToUse(ctx, move, request, x, y, tx, ty, range)
   local actor = move.lease and move.lease.actor or ctx.hero
   local seat = move.lease and move.lease.seat or ctx.game.hostSeat
   local goal = move.gardenGoal
   if move.walkPrepared then
-    move.walkPrepared, move.stockWalkRunning = nil, move.step
-    local action = move.action
-    ctx.g.Move({ Id = ctx.hero.ObjectId, DestinationId = action.id, OffsetX = (action.fields.offsetX or 0) + (goal and goal.dx or 0),
-      OffsetY = (action.fields.offsetY or 0) + (goal and goal.dy or 0),
-      SuccessDistance = goal and 30 or math.max(24, math.min(110, (tonumber(range) or 160) * 0.5)),
-      AvoidUnits = true, OnFailGoToNearestToGoal = true })
-    request.row.navigation = "stock_walk"
+    startStockWalk(ctx, move, request, range)
     return true
   elseif move.stockWalkRunning then
     if move.step - move.stockWalkRunning < 150 then return true end
@@ -2280,9 +2331,22 @@ local function pumpSurvivorUse(state, request, ctx)
     return finish(state, request, "rejected", "action_scope_changed")
   end
   if handler == "UseLoot" then return pumpLootPresentation(state, request, ctx) end
-  if handler and (not g.MapState.RoomRequiredObjects or g.MapState.RoomRequiredObjects[action.id] ~= action.subject)
-    and not useable(g, action.id) then
-    return finish(state, request, "completed", "stock_required_use_observed")
+  local fields = action.fields
+  local retry = fields.requiredUseRetryFor
+  local required = g.MapState.RoomRequiredObjects
+  if handler and not useable(g, action.id) then
+    if retry then
+      local amount = g.GetResourceAmount(fields.resource)
+      local removed = required and required[action.id] == nil and g.IdExists({ Id = action.id }) == false
+      if removed and type(move.resourceBefore) == "number" and type(amount) == "number" and amount > move.resourceBefore then
+        local row = request.row
+        row.resource, row.resourceBefore, row.resourceAfter = fields.resource, move.resourceBefore, amount
+        row.resourceDelta, row.grantAmount, row.requiredRemoved = amount - move.resourceBefore, fields.grantAmount, true
+        return finish(state, request, "completed", "stock_required_use_observed")
+      end
+    elseif not required or required[action.id] ~= action.subject then
+      return finish(state, request, "completed", "stock_required_use_observed")
+    end
   end
   if move.scheduled then
     move.step = move.step + 1
@@ -2310,8 +2374,10 @@ local function pumpSurvivorUse(state, request, ctx)
   request.row.step = move.step
   local current, unavailable = ctx.game:CampaignSurvivorUse(ctx.world.generation, seat, lease)
   local target = current and current.targets[action.id]
-  if not target or target.object ~= action.subject or target.handler ~= action.fields.handler
-    or target.zeroCosts ~= action.fields.zeroCosts then
+  if not target or target.object ~= action.subject or target.handler ~= fields.handler
+    or target.zeroCosts ~= fields.zeroCosts or retry and (not samePresentationRoom(start, ctx)
+      or not sameActionWorld(start, ctx) or not required or required[action.id] ~= action.subject
+      or firstResource(action.subject) ~= fields.resource or action.subject.AddResources[fields.resource] ~= fields.grantAmount) then
     local blocked = current and current.blocked and current.blocked[action.id]
     request.row.blockedReason = blocked and blocked.reason or unavailable
     stop()
@@ -2321,11 +2387,16 @@ local function pumpSurvivorUse(state, request, ctx)
   request.row.distance = type(distance) == "number" and math.floor(distance) or "unknown"
   if type(distance) ~= "number" or distance < 0 or move.step > 780
     or move.start and g._worldTime and g._worldTime - move.start > 19 then
+    if retry then
+      local x, y = ctx.game:location(actor)
+      if x and y then diagnoseReach(ctx, request, x, y, lease.actor, seat) end
+    end
     stop()
     return finish(state, request, "failed", "stock_target_unreachable")
   end
   local accepted, reason
   if distance <= current.range then
+    stopStockWalk(move)
     if move.released then
       accepted, reason = ctx.game:UseWhilePrimaryDown(seat, action.id, lease)
       if accepted then
@@ -2335,6 +2406,20 @@ local function pumpSurvivorUse(state, request, ctx)
     else
       accepted, reason = submitSample(ctx, 0, 0, nil, seat)
       move.released = accepted == true
+    end
+  elseif retry then
+    request.row.startDistance = request.row.startDistance or math.floor(distance)
+    if move.stockWalkRunning then return end
+    if not move.released then
+      accepted, reason = submitSample(ctx, 0, 0, nil, seat)
+      move.released = accepted == true
+    else
+      accepted = startStockWalk(ctx, move, request, current.range) ~= false
+      if not accepted then
+        local x, y = ctx.game:location(actor)
+        if x and y then diagnoseReach(ctx, request, x, y, lease.actor, seat) end
+        reason = "stock_walk_refused"
+      end
     end
   else
     move.released = nil
@@ -3054,7 +3139,7 @@ function Campaign.submit(game, verb, words)
   local busy = state.pending and not continuation
   if busy or generation ~= tostring(ctx.world.generation) or not issued or not current or current.spent
     or (current.fields.method == "encounter" or current.fields.clearFallback or current.fields.mode == "directCocoon"
-      or current.fields.guardianParent) and not quote
+      or current.fields.guardianParent or current.fields.requiredUseRetryFor) and not quote
     or scope == "guardian" and (not ctx.world.scoped or not quote) then
     row.reason = busy and "request_busy" or "offer_stale_or_unavailable"
     row.dispatched, row.pressed = false, false
@@ -3075,6 +3160,10 @@ function Campaign.submit(game, verb, words)
   if current.fields.requiredLootRetry then
     row.requiredLootRetry = current.fields.requiredLootRetry
     state.requiredLootRecovery.retryRequest = id
+  end
+  if current.fields.requiredUseRetryFor then
+    row.requiredUseRetryFor, row.survivorNavigation = current.fields.requiredUseRetryFor, current.fields.survivorNavigation
+    state.survivorPickupRecovery.retryRequest = id
   end
   local ok, success, result = pcall(execute, state, ctx, current, request)
   if not ok then
