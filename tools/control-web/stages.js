@@ -156,7 +156,7 @@
     const players = selected?.players || [];
     const walletResults = players.map((player) => player.walletResult);
     const key = JSON.stringify([selected?.id, selected?.preset, selected?.quest, rows, walletResults,
-      players.map((player) => [player.requestedSeat, player.name]), connected, ready, generation, summary.instance, summary.questReady]);
+      players.map((player) => [player.requestedSeat, player.name, player.connection]), connected, ready, generation, summary.instance, summary.questReady]);
     if (key === lastHub) return;
     lastHub = key;
 
@@ -182,8 +182,9 @@
       questActions.push(button("由隔离权威领取", "quest-cash-out", { quest: "QuestUnlockMoros" }, ready && Boolean(quest)));
     }
     for (const seat of connected) {
+      const player = players.find((entry) => String(entry.requestedSeat) === seat);
       questActions.push(button("由席位 " + seat + " 领取", "quest-claim",
-        { seat, quest: "QuestUnlockMoros", scope: summary.instance }, ready && Boolean(quest)));
+        { seat, quest: "QuestUnlockMoros", scope: summary.instance, connection: player.connection }, ready && Boolean(quest)));
     }
     el("stageQuestActions").replaceChildren(...questActions);
     el("stageQuestCredits").replaceChildren(...players.flatMap((player) => {
@@ -222,7 +223,7 @@
       ]);
       const allowed = ready && connected.includes(seat) && balances.some((row) => row.owner === "guest");
       if (balances.some((row) => row.owner === "guest")) {
-        const args = { seat, action: "gift:dora-first" };
+        const args = { seat, action: "gift:dora-first", connection: player.connection };
         card.append(button("获取朵拉礼物报价", "wallet-quote", args, allowed));
         if (result?.status === "quoted" && result.quote) {
           card.append(button("按此报价送礼", "wallet-spend", { ...args, quote: result.quote }, allowed));
@@ -241,7 +242,8 @@
         ["事件", plot.eventId], ["分配依据", plot.basis], ["请求编号", plot.request], ["说明", plot.reason],
         ...related.flatMap((row) => row.gardenOutcome ? [
           ["席位 " + row.seat + " · 随机结果", [row.crop, row.resources].filter(Boolean).join(" · ")],
-          ...(row.bonusWon !== undefined ? [["额外种子", [truth(row.bonusWon), row.bonusSeed, row.bonusChance].filter(Boolean).join(" · ")]] : []),
+          ...(row.bonusWon !== undefined || row.bonusState ? [["额外种子",
+            [row.bonusState || truth(row.bonusWon), row.bonusSeed, row.bonusChance].filter(Boolean).join(" · ")]] : []),
         ] : [["席位 " + row.seat + " · 实际到账", row.status + " · " + row.resources]]),
       ]);
       if (selected.preset === "MysteryGarden") {

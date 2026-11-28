@@ -35,7 +35,7 @@ function Hub.walletResult(game, stock, seat, request)
   else
     receipt, reason = game:SpendHubWallet(seat, request.action, request.quote)
   end
-  result.quote = receipt and receipt.id
+  if request.op == "quote" and receipt then result.quote = receipt.id end
   result.line = row("walletResult", request.op, {
     seat = seat, generation = request.generation, quote = result.quote or request.quote,
     status = receipt and (receipt.status or "quoted") or "rejected",
@@ -85,7 +85,8 @@ function Hub.lines(game, stock, viewer)
           local bonus = outcome.bonus or {}
           out[#out + 1] = row("gardenOutcome", plot, { seat = seat, crop = outcome.key,
             resources = amounts(outcome.resources, names), bonusChance = bonus.chance, bonusWon = bonus.won,
-            bonusSeed = bonus.seed }, { "seat", "crop", "resources", "bonusChance", "bonusWon", "bonusSeed" })
+            bonusSeed = bonus.seed, bonusState = bonus.state },
+            { "seat", "crop", "resources", "bonusChance", "bonusWon", "bonusSeed", "bonusState" })
         end
         credit(out, "gardenCredit", plot, seat, status.receipts[seat], names)
       end

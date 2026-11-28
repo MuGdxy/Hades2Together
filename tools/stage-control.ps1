@@ -138,7 +138,7 @@ function Get-StageClient([string]$Root, [int]$Seat) {
             break
         }
     }
-    return @{ process = $process; assigned = $assigned; last = $last; journal = $journal;
+    return @{ process = $process; assigned = $assigned; last = $last; journal = $journal; token = $record.journal;
         closing = [IO.File]::Exists("$journal.closing") }
 }
 
@@ -213,6 +213,7 @@ function Get-StageView([string]$Store, [string]$Id) {
         $info.requestedName = 'Player' + [char](64 + $seat)
         $info.name = [regex]::Match($roster, "(?:^| )$($seat):(.*?):(?:up|down)(?: [1-4]:|$)").Groups[1].Value
         $info.assigned = if ($client.process -and -not $client.closing) { $client.assigned }
+        $info.connection = if ($info.assigned) { $client.token }
         $info.managed = if ($client.closing -and $client.process) { 'disconnecting' }
             elseif ($client.process -and $client.assigned) { 'joined' }
             elseif ($client.process) { 'connecting' }
@@ -407,7 +408,10 @@ function Invoke-StagePlayerAction([string[]]$Words, [string]$Root, $View) {
     if ($op -ceq 'claim' -and $Words.Count -eq 5 -and (Get-BoonCommand "$seat" $Words[3] $Words[4])) {
         $line = "boon $($Words[3]) $($Words[4])"
     }
-    if ($op -ceq 'hub-player' -and $Words.Count -eq 4) { $line = $Words[3] }
+    if ($op -ceq 'hub-player' -and $Words.Count -eq 4) {
+        if ($client.token -cne $slot.connection) { throw 'The selected player connection changed. Refresh and retry.' }
+        $line = $Words[3]
+    }
     if (-not $line) { throw 'Invalid stage operation or arguments.' }
     $null = Get-StageItem $client.journal
     Add-ControlCommand $line $client.journal
@@ -418,7 +422,8 @@ function Test-StageHubNumber([string]$Value, [long]$Max = 9007199254740991) {
     return $Value -cmatch '\A[1-9][0-9]{0,15}\z' -and [long]$Value -le $Max
 }
 
-function Invoke-StageHubAction([string[]]$Words, [string]$Root, $View, [string]$ExpectedGeneration, [string]$ExpectedScope) {
+function Invoke-StageHubAction([string[]]$Words, [string]$Root, $View, [string]$ExpectedGeneration,
+    [string]$ExpectedScope, [string]$ExpectedConnection) {
     $group, $verb = $Words[0], $Words[2]
     $generation = $View.summary.mapGeneration
     if ($View.summary.map -cne 'Hub_Main' -or $View.summary.roomReady -cne 'true' -or
@@ -431,6 +436,10 @@ function Invoke-StageHubAction([string[]]$Words, [string]$Root, $View, [string]$
     }
     $seat = $Words[3]
     $target = $Words[4]
+    if ($ExpectedConnection -and ($seat -cnotmatch '\A[1-4]\z' -or
+        $View.players[[int]$seat - 1].connection -cne $ExpectedConnection)) {
+        throw 'The selected player connection changed. Refresh and retry.'
+    }
     if ($group -ceq 'wallet') {
         if ($target -cne 'gift:dora-first' -or $verb -cnotin @('quote', 'spend') -or
             ($verb -ceq 'quote' -and $Words.Count -ne 5) -or
@@ -465,7 +474,7 @@ function Invoke-StageHubAction([string[]]$Words, [string]$Root, $View, [string]$
     return "queued $line"
 }
 
-function Invoke-StageAction([string[]]$Words, [string]$ExpectedGeneration, [string]$ExpectedScope) {
+function Invoke-StageAction([string[]]$Words, [string]$ExpectedGeneration, [string]$ExpectedScope, [string]$ExpectedConnection) {
     $op = $Words[0]
     if ($op -ceq 'list' -and $Words.Count -eq 1) { return @{ stages = @(Get-StageIndex (Get-StageStore)) } }
     $id = $Words[1]
@@ -499,7 +508,7 @@ function Invoke-StageAction([string[]]$Words, [string]$ExpectedGeneration, [stri
         $view = Get-StageView $store $id
         if (-not $view.canAct) { throw 'The selected package has no fresh polling-authority receipt.' }
         if ($op -cin @('quest', 'garden', 'wallet')) {
-            return @{ message = (Invoke-StageHubAction $Words $root $view $ExpectedGeneration $ExpectedScope) }
+            return @{ message = (Invoke-StageHubAction $Words $root $view $ExpectedGeneration $ExpectedScope $ExpectedConnection) }
         }
         if ($op -cnotin @('connect', 'disconnect', 'rejoin', 'input', 'claim', 'env')) {
             throw 'Invalid stage operation.'
@@ -533,11 +542,11 @@ function Get-StageWebWords($Query) {
         'door' { 'door'; 'generation' }
         'kill-all' { }
         'quest-cash-out' { 'quest'; 'generation' }
-        'quest-claim' { 'seat'; 'quest'; 'generation'; 'scope' }
+        'quest-claim' { 'seat'; 'quest'; 'generation'; 'scope'; 'connection' }
         'garden-plant' { 'plot'; 'generation'; 'scope' }
         'garden-harvest' { 'plot'; 'generation'; 'scope' }
-        'wallet-quote' { 'seat'; 'action'; 'generation' }
-        'wallet-spend' { 'seat'; 'action'; 'quote'; 'generation' }
+        'wallet-quote' { 'seat'; 'action'; 'generation'; 'connection' }
+        'wallet-spend' { 'seat'; 'action'; 'quote'; 'generation'; 'connection' }
         default { throw 'Unknown stage operation.' }
     }
     $keys = @($keys | Where-Object { $_ })
@@ -556,6 +565,8 @@ function Get-StageWebWords($Query) {
             if ($Query[$parameter] -cne '0' -and -not (Test-StageHubNumber $Query[$parameter])) {
                 throw 'Refresh the selected Crossroads receipt.'
             }
+        } elseif ($parameter -ceq 'connection') {
+            if ($Query[$parameter] -cnotmatch '\A[0-9a-f]{32}\z') { throw 'Refresh the selected player connection.' }
         } elseif ($parameter -ceq 'actions') {
             $Query[$parameter].Split(' ', [StringSplitOptions]::RemoveEmptyEntries)
         } else {
@@ -589,7 +600,7 @@ function Send-StageResponse($Context, [string]$Address) {
                 Write-Response $Context 409 'text/plain' 'ERR observer or play client is read-only'
                 return
             }
-            $result = Invoke-StageAction @(Get-StageWebWords $query) $query.generation $query.scope
+            $result = Invoke-StageAction @(Get-StageWebWords $query) $query.generation $query.scope $query.connection
         } elseif ($query.Count -eq 0) {
             $result = Invoke-StageAction @('list')
         } elseif ($query.Count -eq 1 -and $query.ContainsKey('id')) {

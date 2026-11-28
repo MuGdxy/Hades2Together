@@ -13,6 +13,9 @@ $scratch = 'C:\dev\h2t-stages'  # 本机已有的实体目录
 $hub = .\tools\prepare-stage.ps1 Hub_Main @common -Out "$scratch\hub"
 $moros = .\tools\prepare-stage.ps1 QuestUnlockMoros @common -Out "$scratch\moros"
 $unmet = .\tools\prepare-stage.ps1 QuestUnlockMoros @common -Out "$scratch\moros-unmet" -MorosState Unmet
+$dora = .\tools\prepare-stage.ps1 DoraGift @common -Out "$scratch\dora"
+$doraPoor = .\tools\prepare-stage.ps1 DoraGift @common -Out "$scratch\dora-poor" -DoraState Unaffordable
+$doraUnmet = .\tools\prepare-stage.ps1 DoraGift @common -Out "$scratch\dora-unmet" -DoraState Ineligible
 $seeded = .\tools\prepare-stage.ps1 MysteryGarden @common -Out "$scratch\garden-seeded"
 $harvestable = .\tools\prepare-stage.ps1 MysteryGarden @common -Out "$scratch\garden-harvestable" -GardenState Harvestable
 $combat = .\tools\prepare-stage.ps1 F_Combat01 @common -Out "$scratch\combat"
@@ -27,6 +30,7 @@ $boon = .\tools\prepare-stage.ps1 F_Combat01 @common -Out "$scratch\boon" -Comba
 | `Hub_Main` | 使用原版房间及英雄挂接，以空的四席网络会话启动。 | 确认当前 hub 实例，以及四个已连接、存活、绑定不同原生角色且可提交输入的席位。 |
 | `QuestUnlockMoros -MorosState Ready`（默认） | 使用原版 Crossroads。独立进度提供命运清单与 Moros 首次相遇记录。 | 确认 hub 实例、命运清单物件、原版解锁与完成资格、`Complete` 状态和三个零余额。 |
 | `QuestUnlockMoros -MorosState Unmet` | 独立进度提供命运清单，首次相遇条件保留为空。 | 确认 hub 实例、命运清单物件、`Unlocked` 状态、完成资格为 false 和三个零余额。此时 `questReady=false`。 |
+| `DoraGift -DoraState Affordable\|Unaffordable\|Ineligible` | 原版朵拉、送礼前置条件和访客初始花蜜。 | `giftFixture.ready` 确认原版朵拉和礼物对象；每席的 `hubProximity` 与钱包随连接更新。 |
 | `MysteryGarden -GardenState Seeded`（默认） | 原版花圃 `583640` 已播种，背包里还有两颗谜之种子。其余花圃可用于原版播种。 | `gardenReady` 确认初始化的原生花圃可读。`gardenCaptured` 单独表示场景作物已保存四席抽取结果。 |
 | `MysteryGarden -GardenState Harvestable` | 同一花圃直接可收获。 | 同上。四席接入后可直接收获，无需推进成长。 |
 | `F_Combat01 -CombatState Combat`（默认） | 禁用存档，以原版战斗房直接启动。 | 确认当前战斗房实例及英雄。四席是否已绑定单独由 `partyReady` 报告。 |
@@ -137,3 +141,5 @@ $env:H2T_STAGE_LOADER_PLUGINS = 'C:\dev\party-loader\ReturnOfModding\plugins'
 - **神秘种子。** 通过所选地块的按钮种植或收获，命令绑定当前载入世代和种植序号。`gardenOutcome` 显示各席作物、资源及已发生的额外种子判定，`gardenCredit` 显示对应事件实际计入的资源。普通生长时间由游戏决定。可直接启动 Harvestable 场景验证收获。
 
 控制页和 `stage status <id>` 读取隔离权威的所有席位。实际玩家使用自己的连接，在游戏内 **My rewards** 或普通 `player.ps1` 的 `status` 查看本人钱包、预言和花园结果。玩家 CLI 使用 `quest claim <quest>`、`wallet quote gift:dora-first` 和 `wallet spend gift:dora-first <quoteId>`。与原版命运清单或朵拉的距离仍适用。宿主使用原版交互。花园的隔离 CLI 和网页按钮由本机隔离权威操作，正常游戏的种植和收获使用原版花园。
+
+当前原生四席输入适配器绑定角色需要 `AllowSaveLoad=false`。这些场景用于验证进程内的权威状态和席位回执，关闭场景进程即结束该次隔离进度。
