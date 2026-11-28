@@ -1134,6 +1134,91 @@ rows = publish()
 assert(find(rows, "campaignAck", "next-real-swing").reason == "stock_pickaxe_observed")
 assert(find(rows, "campaignAck", "legacy-swing").reason == "stock_pickaxe_result_unconfirmed")
 
+local function testRequiredPresentation()
+  local ash = { Name = "MetaCardPointsCommonDrop", ObjectId = 2000097, OnUsedFunctionName = "UseConsumableItem",
+    ResourceCosts = { Money = 0 }, AddResources = { MetaCardPointsCommon = 5 } }
+  g.MapState.ActiveObstacles, g.MapState.RoomRequiredObjects = {}, {}
+  local function offerRequired(target)
+    g.MapState.ActiveObstacles[target.ObjectId] = target
+    g.MapState.RoomRequiredObjects[target.ObjectId] = target
+    mapState.ActiveUseTarget = target
+  end
+  offerRequired(ash)
+  g.HasResources = function() return true end
+  local ashUsed, neutralSamples = 0, 0
+  g.UseConsumableItem = function(target)
+    assert(target == ash and target.ResourceCosts.Money == 0)
+    ashUsed = ashUsed + 1
+    g.MapState.ActiveObstacles[target.ObjectId], g.MapState.RoomRequiredObjects[target.ObjectId] = nil, nil
+    g.GameState.UseRecord[target.Name] = (g.GameState.UseRecord[target.Name] or 0) + 1
+  end
+  function game:SubmitInput(_, seat, sample)
+    assert(seat == 1 and sample.moveX == 0 and sample.moveY == 0)
+    if sample.buttons == 16 then
+      assert(inputAllowed and not screen)
+      local target = mapState.ActiveUseTarget
+      g[target.OnUsedFunctionName](target)
+    else
+      assert(sample.buttons == 0)
+      neutralSamples = neutralSamples + 1
+    end
+    return true
+  end
+  local ashOffer = assert(find(publish(), "key", ash.Name, "interact"))
+  assert(ashOffer.required == "true" and ashOffer.cost == "Money/0")
+  g._worldTime = 200
+  assert(submit("pause-required", 6, ashOffer.campaignOffer))
+  publish()
+  inputAllowed, mapState.ActiveUseTarget, g._worldTime = false, nil, 201
+  for i = 1, 3 do rows = publish() end
+  assert(find(rows, "campaignAck", "pause-required").state == "accepted" and ashUsed == 0 and neutralSamples == 2)
+  inputAllowed, mapState.ActiveUseTarget, g._worldTime = true, ash, 225
+  publish()
+  assert(ashUsed == 0 and neutralSamples == 3)
+  publish()
+  rows = publish()
+  local ashAck = assert(find(rows, "campaignAck", "pause-required"))
+  assert(ashAck.token == ashOffer.campaignOffer and ashAck.state == "completed" and ashUsed == 1)
+
+  offerRequired(ash)
+  local expireOffer = assert(find(publish(), "key", ash.Name, "interact"))
+  assert(submit("wait-expired", 6, expireOffer.campaignOffer))
+  publish()
+  inputAllowed = false
+  for i = 1, 241 do rows = publish() end
+  local expireAck = assert(find(rows, "campaignAck", "wait-expired"))
+  assert(expireAck.state == "rejected" and expireAck.reason == "action_scope_changed" and expireAck.interrupted == "true")
+  assert(expireAck.dispatched == "false" and expireAck.pressed == "false" and expireAck.neutralized == "true")
+  assert(expireAck.quotedId == tostring(ash.ObjectId) and expireAck.quotedHandler == "UseConsumableItem" and ashUsed == 1)
+  inputAllowed = true
+  local changedOffer = assert(find(publish(), "key", ash.Name, "interact"))
+  assert(changedOffer.campaignOffer ~= expireOffer.campaignOffer and submit("cost-changed-in-pause", 6, changedOffer.campaignOffer))
+  publish()
+  inputAllowed = false
+  publish()
+  ash.ResourceCosts.Money, inputAllowed = 1, true
+  rows = publish()
+  local paidAfterPause = assert(find(rows, "campaignAck", "cost-changed-in-pause"))
+  assert(paidAfterPause.state == "rejected" and paidAfterPause.interrupted == nil and ashUsed == 1)
+
+  local artemis = { Name = "NPC_Artemis_Field_01", ObjectId = 1000098, OnUsedFunctionName = "UseLoot",
+    GenusName = "NPC_Artemis_01" }
+  expectedLoot = artemis
+  g.LootObjects = {}
+  offerRequired(artemis)
+  local artemisOffer = assert(find(publish(), "key", artemis.Name, "interact"))
+  assert(artemisOffer.object == artemis.Name and submit("artemis-npc-pickup", 6, artemisOffer.campaignOffer))
+  publish()
+  publish()
+  g.CurrentLootData, screen = artemis, { Name = "Dialog", Source = artemis, ClipboardText = "ArtemisFirstMeeting" }
+  g.HasWaitUntil = function(name) return name == "NarrativeLineNextInput" end
+  rows = publish()
+  local artemisAck = assert(find(rows, "campaignAck", "artemis-npc-pickup"))
+  assert(artemisAck.state == "completed" and artemisAck.reason == "stock_presentation_observed")
+  assert(artemisAck.sourceId == tostring(artemis.ObjectId) and artemisAck.sourceName == artemis.Name)
+end
+testRequiredPresentation()
+
 if arg and arg[1] then
   local function retail(file)
     local handle = assert(io.open(arg[1] .. "/" .. file .. ".lua", "r"))
@@ -1186,6 +1271,9 @@ if arg and arg[1] then
   has(retail("DeathLoopLogic"), 'currentRun = StartNewRun( currentRun,')
   has(retail("EncounterLogic"), 'local spawnTriggerNotify = "PortalWithinDistance"')
   has(retail("InteractLogic"), "CurrentLootData = loot")
+  has(retail("EncounterLogic"), 'DeepCopyTable( EnemyData.NPC_Artemis_Field_01 )')
+  has(retail("EncounterLogic"), "MapState.RoomRequiredObjects[newUnit.ObjectId] = newUnit")
+  has(retail("UpgradeChoiceLogic"), "screen.Source = source")
   has(retail("InteractLogic"), "MapState.RoomRequiredObjects[used.ObjectId] = nil")
   has(retail("InteractLogic"), "MapState.RoomRequiredObjects[consumableItem.ObjectId] = nil")
   has(retail("InteractLogic"), "consumableItem.ResourceCosts = { Money = costOverride }")
