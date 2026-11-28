@@ -318,6 +318,7 @@ class Evidence:
         self.gather_records = []
         self.gather_fences = {}
         self.gather_outcomes = {}
+        self.gather_health = {}
         self.gather_window = None
         self.auto_transfers = []
         self.departures = []
@@ -440,6 +441,11 @@ class Evidence:
             require(all(ack.get(key) == offer[key] for key in ("survivorSeat", "survivorActor")),
                     "Authority action receipt disagrees with the offered survivor")
         if state != "completed":
+            return
+        gather_site = (self.gather_scope(before.world), offer.get("id"))
+        if gather_site in self.gather_fences:
+            if self.advance_gather_health(gather_site, before, current, offer, ack):
+                self.confirm_action(intent, before, current, ack)
             return
         if intent.get("purchaseRetryFor"):
             if self.check_retried_purchase(intent, before, current, ack):
@@ -645,6 +651,19 @@ class Evidence:
             return node
         return {}
 
+    @staticmethod
+    def stock_ore_delta(health_before, health_after, wallet_before, wallet_after):
+        start, old, new = map(number, (health_before, wallet_before, wallet_after))
+        health = number(health_after)
+        if health is None and isinstance(health_after, str) and health_after.startswith("-"):
+            magnitude = number(health_after[1:])
+            health = -magnitude if magnitude is not None else None
+        if None in (start, health, old, new):
+            return False
+        # Retail grants ore per health consumed, with a possible doubled tool reward.
+        loss = start - max(0, health)
+        return loss > 0 and new - old in {loss, 2 * loss}
+
     def retire_failed_gathering(self, current, failure):
         intent, source = self.pending
         offer = failure["offer"]
@@ -661,6 +680,7 @@ class Evidence:
                       "resourceAtRetirement": current.stock_fact("resource", offer["resource"]).get("value")}
         self.gather_records.append(("optional_gather_retirement", retirement))
         self.gather_fences[key] = retirement
+        self.gather_health.pop(key, None)
         self.gather_window = retirement
         self.cancelled_tokens.add(intent["token"])
         self.pending = None
@@ -678,34 +698,53 @@ class Evidence:
             self.gather_window = None
             return
         node = self.gather_node(current, offer)
-        health = number(node.get("value"))
-        if (health is None or node.get("swingSettled") != "true"
-                or node.get("recordedHealth", node["value"]) != node["value"] or number(resource) is None):
-            return
-        loss = number(offer["nodeHealth"]) - health
-        delta = number(resource) - number(retirement["resourceBefore"])
-        # Stock grants ore per health lost, with a possible doubled tool reward.
-        if loss <= 0 or delta not in {loss, 2 * loss}:
+        if (node.get("swingSettled") != "true" or node.get("recordedHealth", node["value"]) != node["value"]
+                or not self.stock_ore_delta(offer["nodeHealth"], node["value"], retirement["resourceBefore"], resource)):
             return
         request = retirement["request"]
         self.gather_outcomes[request] = {"request": request, "node": node, "nodeHealthBefore": offer["nodeHealth"],
                                          "resourceBefore": retirement["resourceBefore"], "resourceAfter": resource}
         self.gather_records.append(("observed_gathering", self.gather_outcomes[request]))
+        self.gather_health[(self.gather_scope(current.world), offer["id"])] = node["value"]
         self.gather_window = None
 
     def fresh_gathering_offer(self, snapshot, offer):
-        retirement = self.gather_fences.get((self.gather_scope(snapshot.world), offer.get("id")))
+        site = (self.gather_scope(snapshot.world), offer.get("id"))
+        retirement = self.gather_fences.get(site)
         if not retirement:
             return True
-        stock, proof = retirement["offer"], self.gather_outcomes.get(retirement["request"])
-        if not proof or offer["token"] == retirement["token"] or any(
+        stock, health = retirement["offer"], self.gather_health.get(site)
+        if snapshot.actors != retirement["actors"] or not number(health) or offer["token"] == retirement["token"] or any(
                 offer.get(field) != stock.get(field) for field in ("kind", "key", "handler", "mode", "object", "resource")):
             return False
         node = self.gather_node(snapshot, stock)
-        return (node.get("swingSettled") == "true" and node.get("value") == proof["node"]["value"] == offer.get("nodeHealth")
-                and node.get("recordedHealth", node["value"]) == node["value"] and bool(number(node.get("value")))
+        return (node.get("swingSettled") == "true" and node.get("value") == health == offer.get("nodeHealth")
+                and node.get("recordedHealth", node["value"]) == node["value"]
                 and offer.get("required") == "false" and offer.get("optional") == offer.get("gathering") == "true"
                 and offer.get("autoActivate") in {None, "false"} and "cost" not in offer)
+
+    def advance_gather_health(self, site, source, current, offer, ack):
+        resource = offer["resource"]
+        baseline = source.stock_fact("resource", resource).get("value")
+        health = self.gather_health[site]
+        after, balance = ack.get("nodeHealthAfter"), ack.get("resourceAfter")
+        require(ack.get("reason") == "stock_pickaxe_observed" and ack.get("pressed") == "true"
+                and ack.get("sourceId") == offer["id"] and ack.get("sourceName") == offer["object"]
+                and ack.get("handlerObserved") == offer["handler"] and ack.get("resource") == resource
+                and ack.get("nodeHealthBefore") == health == offer["nodeHealth"]
+                and ack.get("resourceBefore") == baseline
+                and self.stock_ore_delta(health, after, baseline, balance),
+                "Fresh stock swing receipt disagrees with its original node, health or wallet")
+        if (self.gather_scope(current.world) != site[0] or current.actors != source.actors
+                or not self.settled_gathering_room(current)):
+            return False
+        node = self.gather_node(current, offer)
+        if (node.get("swingSettled") != "true" or node.get("value") != after
+                or node.get("recordedHealth", after) != after
+                or current.stock_fact("resource", resource).get("value") != balance):
+            return False
+        self.gather_health[site] = after
+        return True
 
     def predebit_offer(self):
         if not self.pending or not self.blocked_action:
