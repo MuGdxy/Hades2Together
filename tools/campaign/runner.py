@@ -43,7 +43,7 @@ BROWSE_SCREENS = {
     "WeaponShop": {"WeaponShopScreenSelectCategory"},
 }
 MAX_ROOM_SECONDS = 15 * 60
-MAX_PREQUEUE_EXPIRIES = 8
+MAX_DISPATCH_EXPIRIES = 8
 LEGACY_STALE_OFFER = re.compile(
     r"Stage env failed: [A-Za-z]:[\\/][^\r\n]+[\\/]tools[\\/]h2t\.ps1 : "
     r"The selected token is no longer a unique live campaign offer\. Refresh the stage\. "
@@ -308,8 +308,10 @@ class Evidence:
         self.source = source
         self.last = None
         self.pending = None
+        self.pending_ack = None
         self.history = []
         self.failures = []
+        self.dispatch_expiries = {}
         self.blocked_action = None
         self.blocked_snapshot = None
         self.purchase_recoveries = []
@@ -380,7 +382,8 @@ class Evidence:
                     and not any(action["generation"] == intent["generation"] and action.get("id") == offer["id"]
                                 and action.get("handler") == offer["handler"] for action in self.history),
                     "The native survivor target was already used or differs from its offer")
-        require(not any(row["request"] == intent["request"] for row in self.history + self.failures),
+        require(intent["request"] not in self.dispatch_expiries
+                and not any(row["request"] == intent["request"] for row in self.history + self.failures),
                 "Repeated request id")
         if self.purchase_ready:
             recovery = self.purchase_ready
@@ -401,24 +404,59 @@ class Evidence:
             self.blocked_action = None
             self.generation_since = intent["at"]
         self.pending = (intent, before)
+        self.pending_ack = None
         self.gather_window = None
         if intent["kind"] == "claim" and intent["key"] == QUEST:
             require("fates_epilogue" in self.milestones and not before.credits() and before.wallet(),
                     "Fates cash-out needs a prior narrative milestone and four baseline wallets")
             self.reward_before = before.wallet()
 
-    def check_action(self, current, events, event):
+    def expire_before_dispatch(self, current, intent, before, ack, queue):
+        if (not queue or self.pending_ack or self.blocked_action or ack.get("state") != "rejected"
+                or ack.get("reason") not in {"offer_stale_or_unavailable", "request_busy"}
+                or any(ack.get(field) != intent[field] for field in ("request", "generation", "token"))):
+            return False
+        metadata = (ack.get("kind"), ack.get("key"))
+        unknown = metadata == ("unknown", "unknown")
+        fields = {"campaignAck", "request", "generation", "token", "kind", "key", "state", "reason"}
+        legacy = unknown and ack["reason"] == "offer_stale_or_unavailable" and ack.keys() == fields
+        if not legacy:
+            offer = before.offered[intent["token"]]
+            zero = {"dispatched": "false", "pressed": "false", "workerStarted": "0", "workerPending": "0", "workerInFlight": "0"}
+            quote = {"quotedGeneration": intent["generation"], "quotedId": offer.get("id"),
+                     "quotedWave": offer.get("wave"), "quotedMethod": offer.get("method"),
+                     **{key: offer.get(key) for key in ("survivorSeat", "survivorActor", "zeroCosts")}}
+            if (not (unknown or metadata == (intent["kind"], intent["key"]))
+                    or not ack.keys() <= fields | zero.keys() | quote.keys()
+                    or any(ack.get(key) != value for key, value in zero.items())
+                    or any(key in ack and ack[key] != value for key, value in quote.items())):
+                return False
+        if ack["reason"] == "offer_stale_or_unavailable" and intent["token"] in current.offered:
+            return False
+        self.dispatch_expiries[intent["request"]] = {
+            "intent": intent, "queueRecord": queue, "ack": ack, "before": before.world, "after": current.world,
+        }
+        self.cancelled_tokens.add(intent["token"])
+        self.pending = None
+        return True
+
+    def check_action(self, current, events, event, queue=None):
         if not self.pending:
             return
         intent, before = self.pending
         ack = current.acks.get(intent["request"])
         if not ack:
             return
+        if self.expire_before_dispatch(current, intent, before, ack, queue):
+            return
+        self.pending_ack = ack
         for key in ("generation", "kind", "key", "token"):
             require(ack.get(key) == intent[key], f"Authority receipt for {intent['request']} disagrees on {key}")
         offer = before.offered[intent["token"]]
         state = ack.get("state")
         require(state in {"accepted", "completed", "rejected", "failed"}, "Unknown authority action receipt state")
+        require(ack.get("reason") not in {"offer_stale_or_unavailable", "request_busy"} or state == "rejected",
+                "Pre-dispatch refusal has an incompatible authority receipt state")
         if self.blocked_action:
             require(ack == self.blocked_action["ack"], "Authority changed a terminal action receipt")
             return
@@ -1248,7 +1286,7 @@ class Evidence:
                 require(prior == row, "Two loaded-room events reported for one generation")
         return result
 
-    def observe(self, current, event):
+    def observe(self, current, event, queue=None):
         before = self.last
         require(current.identity and current.boot.get("intact") == "true"
                 and current.summary.get("stage") == "Campaign"
@@ -1294,9 +1332,12 @@ class Evidence:
                     and current.map == current.summary.get("map"), "Four actors do not belong to the reported stock room")
             known = self.rooms.setdefault(current.generation, current.map)
             require(known == current.map, "Playable room identity changed inside its generation")
+        for request, receipt in current.acks.items():
+            expired = self.dispatch_expiries.get(request)
+            require(not expired or expired["ack"] == receipt, "Authority changed an expired dispatch receipt")
         self.high_night = max(self.high_night, current.night or 0)
         old_history = len(self.history)
-        self.check_action(current, events, event)
+        self.check_action(current, events, event, queue)
         automatic = self.rejected_auto_destination()
         departure = self.rejected_departure_route()
         pickup = self.unconfirmed_pickup_subject()
@@ -1528,11 +1569,13 @@ class Journal:
         self.recorded_gathers = 0
         self.last_notice = None
         self.queued = set()
+        self.campaign_queue = {}
         self.last_intent_seq = None
         self.prequeue_rejection = None
         self.prequeue_expiries = []
         self.expired_requests = set()
         self.recorded_prequeue_expiries = 0
+        self.recorded_dispatch_expiries = 0
         if self.path.exists():
             with self.path.open("r+b") as file:
                 while line := file.readline():
@@ -1553,7 +1596,9 @@ class Journal:
             if decline:
                 require(decline["request"] not in current.acks,
                         "Prequeue refusal conflicts with an authority receipt; original intent remains unresolved")
-            self.evidence.observe(current, event)
+            pending = self.evidence.pending
+            queue = self.campaign_queue.get(pending[0]["request"]) if pending else None
+            self.evidence.observe(current, event, queue)
             self.latest = event
             if decline:
                 intent, source = self.evidence.pending
@@ -1574,6 +1619,12 @@ class Journal:
                     and event["expiry"] == self.prequeue_expiries[self.recorded_prequeue_expiries],
                     "Prequeue expiry disagrees with its journaled refusal and fresh stock observation")
             self.recorded_prequeue_expiries += 1
+        elif kind == "dispatch_expiry":
+            expiries = list(self.evidence.dispatch_expiries.values())
+            require(self.recorded_dispatch_expiries < len(expiries)
+                    and event["expiry"] == expiries[self.recorded_dispatch_expiries],
+                    "Dispatch expiry disagrees with the owned queue and stock rejection")
+            self.recorded_dispatch_expiries += 1
         elif kind == "reward_replay":
             self.evidence.begin_replay(event)
         elif kind == "confirmation":
@@ -1636,10 +1687,15 @@ class Journal:
             if request is None and (match := re.match(r"queued env campaign ([^ ]+) ", event["message"])):
                 request = match[1]
             if request:
-                require(request not in self.expired_requests
+                require(request not in self.expired_requests and request not in self.evidence.dispatch_expiries
                         and (not self.prequeue_rejection or request != self.prequeue_rejection["request"]),
-                        "Queue receipt contradicts a definitive prequeue refusal")
+                        "Queue receipt contradicts a definitive request expiry")
                 self.queued.add(request)
+                if self.evidence.pending:
+                    intent, _ = self.evidence.pending
+                    expected = f"queued env campaign {intent['request']} {intent['generation']} {intent['token']}"
+                    if request == intent["request"] and event["message"] == expected:
+                        self.campaign_queue.setdefault(request, event["seq"])
         elif kind == "result" and event.get("status") in {"pass", "diagnostic"}:
             require(event["status"] == self.evidence.result(self.owner["target"], self.owner["rooms"]),
                     "Recorded result is missing its proof")
@@ -1717,6 +1773,8 @@ class Journal:
             summary.insert(-1, f"Stock menu navigation attempts with no change {len(proof.browse_attempts)}")
         if self.prequeue_expiries:
             summary.insert(-1, f"Offers expired before enqueue {len(self.prequeue_expiries)}")
+        if proof.dispatch_expiries:
+            summary.insert(-1, f"Queued requests rejected before stock dispatch {len(proof.dispatch_expiries)}")
         if proof.purchase_recoveries:
             summary.insert(-1, f"Verified stock pre-debit recoveries {len(proof.purchase_recoveries)}")
         if proof.clear_retirements:
@@ -1742,6 +1800,7 @@ class Journal:
                       cancelledActions=len(proof.cancellations),
                       unchangedBrowseAttempts=len(proof.browse_attempts),
                       prequeueExpiries=len(self.prequeue_expiries),
+                      dispatchExpiries=len(proof.dispatch_expiries),
                       stockPredebitRecoveries=len(proof.purchase_recoveries),
                       retiredFailedClears=len(proof.clear_retirements),
                       settledFailedClears=len(proof.clear_settlements),
@@ -1889,7 +1948,7 @@ def drive(stage, journal, version):
     restart_intent = proof.pending[0] if proof.pending else None
     prior_failure = proof.blocked_action
     recovered_at = None
-    expiry_start = len(journal.prequeue_expiries)
+    expiry_start = len(journal.prequeue_expiries) + len(proof.dispatch_expiries)
     payload = stage.start(journal, version)
     active_since = time.time()
     last_read = time.monotonic()
@@ -1931,8 +1990,11 @@ def drive(stage, journal, version):
                 journal.add(kind, gathering=gathering)
             while journal.recorded_prequeue_expiries < len(journal.prequeue_expiries):
                 journal.add("prequeue_expiry", expiry=journal.prequeue_expiries[journal.recorded_prequeue_expiries])
-            require(len(journal.prequeue_expiries) - expiry_start < MAX_PREQUEUE_EXPIRIES,
-                    "Live offers repeatedly changed before enqueue. Inspect stage status before resuming.")
+            dispatch_expiries = list(proof.dispatch_expiries.values())
+            while journal.recorded_dispatch_expiries < len(dispatch_expiries):
+                journal.add("dispatch_expiry", expiry=dispatch_expiries[journal.recorded_dispatch_expiries])
+            require(len(journal.prequeue_expiries) + len(dispatch_expiries) - expiry_start < MAX_DISPATCH_EXPIRIES,
+                    "Live offers repeatedly changed before enqueue or stock dispatch. Inspect stage status before resuming.")
             current = proof.last
             failure = proof.blocked_action
             auto_wait = proof.rejected_auto_destination()
