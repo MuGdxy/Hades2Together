@@ -520,6 +520,9 @@ class Evidence:
                 and ack.get("sourceId") == offer["id"] and ack.get("sourceName") == offer["object"]
                 and ack.get("handlerObserved") == handler,
                 "Survivor Use receipt does not prove the original stock worker and target")
+        require(ack.get("zeroCosts") == offer.get("zeroCosts")
+                and not any(field in ack for field in ("cost", "healthCost", "encounterCost")),
+                "Survivor Use receipt disagrees with the original free stock offer")
         reason = ack.get("reason")
         if handler == "AttemptUseDoor":
             require(reason == "stock_exit_arrival_observed" and ack.get("departureObserved") == "true"
