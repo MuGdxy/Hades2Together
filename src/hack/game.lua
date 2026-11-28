@@ -4,6 +4,7 @@ local Engine = import("hack/engine.lua")
 local GuestInput = import("hack/guest_input.lua")
 local GuestSplash = import("hack/guest_splash.lua")
 local HostInput = import("hack/host_input.lua")
+local HubRoom = import("hack/hub_room.lua")
 local Boon = import("gameplay/boon.lua")
 local StockBoon = import("hack/stock_boon.lua")
 local Actions = import("protocol/actions.lua")
@@ -27,7 +28,7 @@ function Game.new(session, hostSeat)
 end
 
 local TEST_MAPS = { F_Test = true, F_Combat01 = true }
-local MAIN_HUB = "Hub_Main"
+local MAIN_HUB = HubRoom.name
 local ENTER_TIMEOUT = 20
 
 local function gameCall(name, args)
@@ -173,6 +174,7 @@ end
 
 function Game:LoadedRoom(room)
   local game = rom.game
+  if self.map == MAIN_HUB and room == game.CurrentHubRoom then self:TrackHubRoom() end
   local load = self.roomLoad
   local mapState = game.SessionMapState
   -- LeaveRoom can assign the next room before the old map stops updating.
@@ -182,7 +184,8 @@ function Game:LoadedRoom(room)
     return nil
   end
   if load.name == MAIN_HUB then
-    local setup = self.hubSetup
+    local observation = hubRoomObservation or self.hubObservation
+    local setup = observation and observation.setup
     local run = game.CurrentRun
     if not setup or room ~= game.CurrentHubRoom or setup.run ~= run
       or setup.hero ~= run.Hero or setup.id ~= run.Hero.ObjectId then return nil end
@@ -675,10 +678,11 @@ function Game:CheckEnter(now)
 end
 
 function Game:IsRoomReady(mapName)
-  local run = rom.game.CurrentRun
+  local room = self:ActiveRoom(rom.game)
+  if not room or room.Name ~= mapName or room.Leaving
+    or (self.map and not self:LoadedRoom(room)) then return false end
   local hero = self:HeroId()
-  return run and run.CurrentRoom and run.CurrentRoom.Name == mapName
-    and hero and self:location(hero) ~= nil
+  return stockId(hero) and self:location(hero) ~= nil
 end
 
 function Game:Enter(mapName, now)
@@ -824,7 +828,10 @@ function Game:BodyReport()
     end
   end
   if self.enterResult then
-    parts[#parts + 1] = "enter=" .. self.enterResult:gsub("[\r\n]+", " ")
+    local readyMap = self.enterResult:match("^ready (%S+)$")
+    if not readyMap or self:IsRoomReady(readyMap) then
+      parts[#parts + 1] = "enter=" .. self.enterResult:gsub("[\r\n]+", " ")
+    end
   end
   if self.playResult then
     parts[#parts + 1] = "play=" .. self.playResult
@@ -869,7 +876,8 @@ local function trackRoom(self, name, room, generation, mapState)
 end
 
 function Game:TrackHubRoom()
-  local setup = self.hubSetup
+  local observation = hubRoomObservation or self.hubObservation
+  local setup = observation and observation.setup
   -- OnAnyLoad and the stock hero setup can run in either order.
   local confirmed = self.map == MAIN_HUB and setup and setup.generation == self.mapGeneration
     and setup.mapState == self.mapState and setup.room == rom.game.CurrentHubRoom
@@ -877,23 +885,8 @@ function Game:TrackHubRoom()
 end
 
 function Game:ObserveHeroSetup(original, room, ...)
-  local game = rom.game
-  if room ~= game.CurrentHubRoom or type(room) ~= "table" or room.Name ~= MAIN_HUB then
-    return original(room, ...)
-  end
-  local generation = game.SessionState and game.SessionState.MapLoads
-  local mapState, run = game.SessionMapState, game.CurrentRun
-  self.hubSetup = nil
-  local results = table.pack(original(room, ...))
-  local hero = run and run.Hero
-  if game.CurrentRun == run and game.CurrentHubRoom == room and game.SessionMapState == mapState
-    and game.SessionState and game.SessionState.MapLoads == generation
-    and hero and stockId(hero.ObjectId) then
-    self.hubSetup = { room = room, run = run, hero = hero, id = hero.ObjectId,
-      generation = generation, mapState = mapState }
-    if self.map == MAIN_HUB then self:TrackHubRoom() end
-  end
-  return table.unpack(results, 1, results.n)
+  -- Older hub observers already registered in the game delegate here.
+  return HubRoom.observe(hubRoomObservation or self.hubObservation, rom.game, original, room, ...)
 end
 
 function Game:OnMap(name)
@@ -906,7 +899,9 @@ function Game:OnMap(name)
     self.mapGeneration, self.mapState = generation, mapState
     self:TrackHubRoom()
   else
-    self.mapGeneration, self.mapState, self.hubSetup = nil, nil, nil
+    self.mapGeneration, self.mapState = nil, nil
+    local observation = hubRoomObservation or self.hubObservation
+    if observation then observation.setup = nil end
     trackRoom(self, name, type(run) == "table" and run.CurrentRoom, generation, mapState)
   end
   local owner = self.hostInput
@@ -943,12 +938,8 @@ function Game:ObserveRoomReward(original, encounter, ...)
 end
 
 function Game:InstallHubObserver()
-  if self.hubObserver then return end
-  local game = rom.game
-  local original = game.SetupHeroObject
-  if type(original) ~= "function" then return end
-  game.SetupHeroObject = function(...) return self:ObserveHeroSetup(original, ...) end
-  self.hubObserver = true
+  self.hubObservation = hubRoomObservation or self.hubObservation or {}
+  HubRoom.install(self.hubObservation, rom.game)
 end
 
 function Game:Install()
@@ -996,11 +987,6 @@ function Game:Install()
     return
   end
   self.installed = true
-  local onPreThingCreation = rom.game.OnPreThingCreation
-  if not self.hubObserver and type(onPreThingCreation) == "function" then
-    -- The mod can load before RoomLogic defines SetupHeroObject.
-    onPreThingCreation({ function() self:InstallHubObserver() end })
-  end
   onAnyLoad({ function(args)
     self:OnMap(args and args.name)
   end })

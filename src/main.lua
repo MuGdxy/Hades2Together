@@ -20,4 +20,12 @@ if not reloadRuntime then
   reloadRuntime = import("reload.lua")
 end
 
+-- Arm stock observation independently of the retained reload coordinator.
+-- The coordinator from an older version only calls Game:Install on cold start.
+if not hubRoomObservation and (config.observerSnapshots or config.role ~= "play") then
+  local HubRoom = import("hack/hub_room.lua")
+  hubRoomObservation = {}
+  HubRoom.install(hubRoomObservation, game)
+end
+
 reloadRuntime.load()
