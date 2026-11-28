@@ -568,8 +568,9 @@ class Evidence:
                             for snapshot in (source, self.blocked_snapshot)),
                     "Stock pre-debit receipt conflicts with run unlock or spent counters")
         matches = [live for live in current.offers if live["token"] != intent["token"]
+                   and live.get("mode") == "weaponCraft"
                    and all(live.get(field) == offer.get(field)
-                           for field in ("id", "kind", "key", "cost", "handler", "event", "mode"))]
+                           for field in ("id", "kind", "key", "cost", "handler", "event"))]
         if len(matches) != 1:
             return
         recovery = {"request": intent["request"], "token": matches[0]["token"], "receipt": evidence,
@@ -589,7 +590,8 @@ class Evidence:
                 and all(snapshot.world.get(field) == value for field, value in recovery["scope"].items())
                 and snapshot.stock_fact("stockPreDebit", recovery["request"]) == receipt
                 and all(offer.get(field) == value for field, value in (
-                    ("kind", "craft"), ("handler", receipt["handler"]), ("id", receipt["id"]),
+                    ("kind", "craft"), ("mode", "weaponCraft"), ("event", "ScreenInputWeaponShop"),
+                    ("handler", receipt["handler"]), ("id", receipt["id"]),
                     ("key", receipt["subject"]), ("cost", f"{receipt['resource']}/{receipt['cost']}")))
                 and snapshot.stock_fact("resource", receipt["resource"]).get("value") == receipt["wallet"]
                 and snapshot.stock_fact("lifetimeSpent", receipt["resource"]).get("value") == receipt["lifetimeSpent"]
