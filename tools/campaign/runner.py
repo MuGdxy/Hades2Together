@@ -312,6 +312,7 @@ class Evidence:
         self.blocked_snapshot = None
         self.purchase_recoveries = []
         self.purchase_ready = None
+        self.clear_retirements = []
         self.auto_transfers = []
         self.departures = []
         self.presentations = []
@@ -518,6 +519,38 @@ class Evidence:
                         for field in ("generation", "map", "instance", "night")),
                 "Survivor required-item receipt does not prove consumption in the original room")
         return True
+
+    def failed_clear(self):
+        if not self.pending or not self.blocked_action:
+            return None
+        failure = self.blocked_action
+        offer, ack = failure["offer"], failure["ack"]
+        source = self.pending[1]
+        if (offer.get("kind") == "clear" and offer.get("mode") == "clear"
+                and offer.get("method") in {"kill", "damage"} and source.phase == "active"
+                and source.world.get("encounterState") == "active" and offer.get("key") == source.world.get("encounter")
+                and offer.get("wave") == source.world.get("wave")
+                and ack.get("state") == "failed" and ack.get("reason") == "room_changed_before_stock_Kill_returned"):
+            return failure
+        return None
+
+    def retire_failed_clear(self, current, failure):
+        intent, source = self.pending
+        if current.generation <= source.generation or self.is_unconfirmed(current):
+            return
+        require(current.world.get("hub") == "true" and current.world.get("heroDead") == "true"
+                and current.phase in {"retired", "presentation"},
+                "Failed stock clear did not reach an adjacent natural return")
+        loaded = self.scoped_arrival(source, current, current.map)
+        require(self.newer_room_event(source, loaded), "Failed stock clear lacks a new stock return instance")
+        if current.phase != "retired" or not current.actors:
+            return
+        self.clear_retirements.append({"request": intent["request"], "token": intent["token"],
+                                      "before": source.world, "after": current.world,
+                                      "loaded": loaded, "ack": failure["ack"]})
+        self.cancelled_tokens.add(intent["token"])
+        self.pending = None
+        self.blocked_action = None
 
     def predebit_offer(self):
         if not self.pending or not self.blocked_action:
@@ -1082,6 +1115,9 @@ class Evidence:
         purchase = self.predebit_offer()
         if purchase and current.acks.get(self.blocked_action["request"]) == self.blocked_action["ack"]:
             self.reconcile_predebit(current, purchase)
+        failed_clear = self.failed_clear()
+        if failed_clear and current.acks.get(failed_clear["request"]) == failed_clear["ack"]:
+            self.retire_failed_clear(current, failed_clear)
         self.record_boss(current, events, event)
         self.record_story(before, current, event)
         self.check_replay(current, event)
@@ -1282,6 +1318,7 @@ class Journal:
         self.recorded_cancellations = 0
         self.recorded_browse_attempts = 0
         self.recorded_purchase_recoveries = 0
+        self.recorded_clear_retirements = 0
         self.last_notice = None
         self.queued = set()
         self.last_intent_seq = None
@@ -1372,6 +1409,11 @@ class Journal:
                     and event["purchase"] == self.evidence.purchase_recoveries[self.recorded_purchase_recoveries],
                     "Stock purchase recovery disagrees with its pre-debit evidence")
             self.recorded_purchase_recoveries += 1
+        elif kind == "failed_clear_retirement":
+            require(self.recorded_clear_retirements < len(self.evidence.clear_retirements)
+                    and event["retirement"] == self.evidence.clear_retirements[self.recorded_clear_retirements],
+                    "Failed clear retirement disagrees with its stock room and party readback")
+            self.recorded_clear_retirements += 1
         elif kind == "queue":
             request = event.get("request")
             if request is None and (match := re.match(r"queued env campaign ([^ ]+) ", event["message"])):
@@ -1460,6 +1502,8 @@ class Journal:
             summary.insert(-1, f"Offers expired before enqueue {len(self.prequeue_expiries)}")
         if proof.purchase_recoveries:
             summary.insert(-1, f"Verified stock pre-debit recoveries {len(proof.purchase_recoveries)}")
+        if proof.clear_retirements:
+            summary.insert(-1, f"Failed clears retired after stock return {len(proof.clear_retirements)}")
         if status == "failed" and snapshot:
             available = ", ".join(f"{offer.get('kind')} {offer.get('key')}" for offer in snapshot.offers[:10])
             summary.insert(-1, "Last live offers " + (available or "none"))
@@ -1476,6 +1520,7 @@ class Journal:
                       unchangedBrowseAttempts=len(proof.browse_attempts),
                       prequeueExpiries=len(self.prequeue_expiries),
                       stockPredebitRecoveries=len(proof.purchase_recoveries),
+                      retiredFailedClears=len(proof.clear_retirements),
                       transcript=str(self.path), summary="\n".join(summary))
         atomic_json(physical(self.directory / "status.json"), result)
         notice = (status, state.get("map"), state.get("generation"), message)
@@ -1650,6 +1695,8 @@ def drive(stage, journal, version):
                 journal.add("observed_browse_noop", attempt=proof.browse_attempts[journal.recorded_browse_attempts])
             while journal.recorded_purchase_recoveries < len(proof.purchase_recoveries):
                 journal.add("observed_predebit", purchase=proof.purchase_recoveries[journal.recorded_purchase_recoveries])
+            while journal.recorded_clear_retirements < len(proof.clear_retirements):
+                journal.add("failed_clear_retirement", retirement=proof.clear_retirements[journal.recorded_clear_retirements])
             while journal.recorded_prequeue_expiries < len(journal.prequeue_expiries):
                 journal.add("prequeue_expiry", expiry=journal.prequeue_expiries[journal.recorded_prequeue_expiries])
             require(len(journal.prequeue_expiries) - expiry_start < MAX_PREQUEUE_EXPIRIES,
@@ -1661,7 +1708,8 @@ def drive(stage, journal, version):
             pickup_wait = proof.unconfirmed_pickup_subject()
             optional_wait = proof.rejected_optional_use()
             purchase_wait = proof.predebit_offer()
-            if failure and not (auto_wait or departure_wait or pickup_wait or optional_wait or purchase_wait):
+            clear_wait = proof.failed_clear()
+            if failure and not (auto_wait or departure_wait or pickup_wait or optional_wait or purchase_wait or clear_wait):
                 ack = failure["ack"]
                 detail = f"{failure['kind']} {failure['key']}: {ack['state']} ({ack.get('reason', 'no reason')})"
                 if not failure["retryable"]:
@@ -1706,6 +1754,8 @@ def drive(stage, journal, version):
                     message = f"Waiting for a confirmed room after optional gathering cancellation ({optional_wait['key']})."
                 elif purchase_wait:
                     message = f"Waiting for the original stock purchase UI and no-debit proof for {purchase_wait[0]['key']}."
+                elif clear_wait:
+                    message = "Waiting for an authoritative stock return and four rebound actors after the failed clear."
                 else:
                     message = "Waiting for native action confirmation."
                 journal.publish("running", message, version)
