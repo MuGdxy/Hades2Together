@@ -6,7 +6,21 @@
     DoraGift: [["Affordable", "已交谈 · 有花蜜"], ["Unaffordable", "已交谈 · 无花蜜"], ["Ineligible", "未交谈 · 有花蜜"]],
     MysteryGarden: [["Seeded", "已种植 · 生长中"], ["Harvestable", "已种植 · 可收获"]],
     F_Combat01: [["Combat", "固定敌人"], ["BoonReady", "可准备祝福"], ["DoorReady", "可准备门"]],
+    RoomBoundary: [
+      ["HandoffBefore", "换房前 · 四席存活"], ["HandoffAfter", "换房后 · 独立准备"],
+      ["HandoffGuestDown", "换房前 · 来宾倒地"], ["HandoffPrimaryDown", "换房前 · 主位倒地"],
+    ],
+    NightBoundary: [["DepartureReady", "待出发"], ["Departed", "出发后 · 独立准备"], ["Returned", "返营房间 · 独立准备"]],
   };
+  const boundaryStates = {
+    starting: "等待权威确认", ready: "准备条件已确认", pending: "等待目标房间确认",
+    committed: "同一夜已提交目标房间", rejected: "派发被拒绝", failed: "派发失败",
+  };
+  const boundarySources = {
+    "independent-seed": "独立准备四席生命与祝福", "direct-start": "独立加载原版房间",
+    "prepared-hub": "独立准备返营房间", "stock-door": "原版出口派发",
+  };
+  const nightPhases = { hub: "营地", active: "进行中", retired: "已结束", transition: "切换中" };
   const states = {
     queued: "准备排队中", staged: "已准备", starting: "已请求启动", unconfirmed: "启动中或等待读回",
     running: "运行中", ready: "已达到预设条件", stopped: "已停止", error: "准备失败",
@@ -28,6 +42,10 @@
 
   function truth(value) {
     return value === "true" ? "是" : value === "false" ? "否" : missing;
+  }
+
+  function heroFacts(hero) {
+    return [["生命", hero?.hp], ["存活", aliveText(hero?.alive, hero?.hp)], ["持有的波塞冬祝福", heldBoonsText(hero)]];
   }
 
   function facts(container, entries) {
@@ -84,7 +102,11 @@
       facts(detail, [
         ["当前玩家", player.name], ["TCP 分配", player.assigned], ["管理状态", player.managed],
         ["连接", truth(player.connected)], ["保留席位", truth(player.reserved)],
-        ["角色 ID", player.actor], ["输入绑定", truth(player.inputBound)], ["可输入", truth(player.eligible)],
+        ["角色 ID", player.actor === "none" ? "尚无绑定角色" : player.actor], ...heroFacts(player.hero),
+        ["输入绑定", truth(player.inputBound)], ["可输入", truth(player.eligible)],
+        ...(player.reason ? [["绑定状态", {
+          "guest dead for this night": "本夜已阵亡", "guest down in this room": "本房倒地",
+        }[player.reason] || player.reason]] : []),
       ]);
       card.append(title, detail);
       const seat = player.requestedSeat;
@@ -145,6 +167,39 @@
     facts(detail, fields);
     card.append(node("h3", title), detail);
     return card;
+  }
+
+  function drawBoundary(selected, writable) {
+    const preset = selected?.preset;
+    el("stageBoundary").hidden = !["RoomBoundary", "NightBoundary"].includes(preset);
+    const boundary = selected?.boundary || {};
+    const before = selected?.before || {};
+    const beforeRoom = before.room || {};
+    const arrival = selected?.arrival || {};
+    el("stageBefore").hidden = !beforeRoom.boundaryBefore;
+    el("stageArrival").hidden = !arrival.id;
+    el("stageHandoff").hidden = preset !== "RoomBoundary" || selected.variant === "HandoffAfter";
+    el("stageHandoff").disabled = !writable || !selected?.canAct || boundary.handoffReady !== "true";
+    facts(el("stageBoundaryFacts"), [
+      ["准备条件", variants[preset]?.find(([value]) => value === selected.variant)?.[1]],
+      ["依据", boundarySources[boundary.basis]], ["确认状态", boundaryStates[boundary.state] || "等待权威确认"],
+      ...(boundary.reviveSeat && boundary.reviveSeat !== "none" ? [["倒地场景席位", boundary.reviveSeat]] : []),
+      ...(boundary.waitingSurvivor === "true" ? [["准备要求", "连接一个来宾席位并等待角色与输入绑定"]] : []),
+      ...(boundary.revival && boundary.revival !== "none" ? [["复起读回",
+        { waiting: "等待角色绑定", confirmed: "已确认 1 生命、原上限及祝福", unconfirmed: "首次读数未确认复起" }[boundary.revival]]] : []),
+      ...(boundary.door && boundary.door !== "none" ? [["原版出口", boundary.door]] : []),
+      ...(boundary.departureDoor && boundary.departureDoor !== "none" ? [["出发门", boundary.departureDoor]] : []),
+      ...(boundary.reason ? [["原因", boundary.reason]] : []),
+    ]);
+    facts(el("stageBeforeRoom"), [
+      ["地图", beforeRoom.boundaryBefore], ["房间编号", beforeRoom.instance],
+      ["载入世代", beforeRoom.mapGeneration], ["夜次编号", beforeRoom.nightGeneration],
+    ]);
+    el("stageBeforeHeroes").replaceChildren(...(before.heroes || []).map((hero) =>
+      hubCard("席位 " + hero.seat, [["连接", truth(hero.connected)], ["角色 ID", hero.id], ...heroFacts(hero)])));
+    facts(el("stageArrivalHero"), [
+      ["席位", arrival.seat], ["连接", truth(arrival.connected)], ["角色 ID", arrival.id], ...heroFacts(arrival),
+    ]);
   }
 
   function drawHub(selected, connected, writable) {
@@ -285,8 +340,9 @@
     options(el("stageInputSeat"), connected.map((seat) => [seat, "席位 " + seat]));
     for (const control of el("stageInput").elements) control.disabled = !writable || !connected.length;
     drawPlayers(players, writable && polling);
+    drawBoundary(selected, writable);
     el("stageWorld").hidden = !polling;
-    el("stageKill").disabled = !writable || !polling;
+    el("stageKill").disabled = !writable || !polling || summary.scopedEnv !== "true" || !/^\d+$/.test(summary.mapGeneration);
     const nativeRoom = polling && summary.map === "F_Combat01" && summary.roomReady === "true" && summary.mapGeneration;
     for (const [formId, variant] of [["stageEnemy", "Combat"], ["stageBoon", "BoonReady"], ["stageDoor", "DoorReady"]]) {
       const form = el(formId);
@@ -305,6 +361,7 @@
       ["场景来源", summary.scene || (state === "staged" ? "原版权威包" : missing)],
       ["地图", summary.map], ["房间编号", summary.instance],
       ["载入世代", summary.mapGeneration], ["禁用存读档", truth(summary.saveDisabled)],
+      ["夜次状态", nightPhases[selected?.night?.night]], ["夜次编号", selected?.night?.generation],
       ["房间就绪", truth(summary.roomReady)], ["四席就绪", truth(summary.partyReady)],
       ...(summary.combatState === "DoorReady" ? [["可准备场景门", truth(summary.doorReady)]] : []),
       ...(summary.combatState === "BoonReady" ? [["可准备场景祝福", truth(summary.boonReady)]] : []),
@@ -400,7 +457,8 @@
   el("stageStart").addEventListener("click", () => action("start"));
   el("stageStop").addEventListener("click", () => action("stop"));
   el("stageConnectAll").addEventListener("click", () => action("connect", { seat: "all" }));
-  el("stageKill").addEventListener("click", () => action("kill-all"));
+  el("stageKill").addEventListener("click", () => action("kill-all", { generation: view?.summary?.mapGeneration }));
+  el("stageHandoff").addEventListener("click", () => action("handoff", { generation: view?.summary?.mapGeneration }));
   el("stageInputZero").addEventListener("click", () => action("input", {
     seat: el("stageInputSeat").value, x: "0", y: "0", actions: "",
   }));

@@ -46,6 +46,7 @@ function Bridge.actorLine(label, actor)
     end
     line = line .. " heldBoons=" .. (#values > 0 and table.concat(values, ",") or "none")
   end
+  if actor.alive ~= nil then line = line .. " alive=" .. tostring(actor.alive) end
   return line
 end
 

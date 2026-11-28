@@ -7,7 +7,13 @@ $morosState = [IO.File]::ReadAllText("$root/moros-state.txt")
 $combatState = [IO.File]::ReadAllText("$root/combat-state.txt")
 $gardenFile = "$root/garden-state.txt"
 $gardenState = if (Test-Path -LiteralPath $gardenFile) { [IO.File]::ReadAllText($gardenFile) } else { 'none' }
-$map = if ($stage -eq 'F_Combat01') { 'F_Combat01' } else { 'Hub_Main' }
+$map = if ($stage -in 'RoomBoundary', 'NightBoundary') {
+    $value = [IO.File]::ReadAllText("$root/stage-map.txt")
+    if ($value -cnotin 'F_Combat01', 'F_Combat02', 'F_Opening01', 'Hub_PreRun', 'Hub_Main') {
+        throw 'Invalid boundary stage map.'
+    }
+    $value
+} elseif ($stage -eq 'F_Combat01') { 'F_Combat01' } else { 'Hub_Main' }
 $profilePath = "$root\profile"
 $ship = "$root\Ship"
 $exe = "$ship\Hades2.exe"

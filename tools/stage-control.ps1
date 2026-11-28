@@ -6,6 +6,8 @@ $stagePresets = @{
     F_Combat01 = @('Combat', 'DoorReady', 'BoonReady')
     DoraGift = @('Affordable', 'Unaffordable', 'Ineligible')
     MysteryGarden = @('Seeded', 'Harvestable')
+    RoomBoundary = @('HandoffBefore', 'HandoffAfter', 'HandoffGuestDown', 'HandoffPrimaryDown')
+    NightBoundary = @('DepartureReady', 'Departed', 'Returned')
 }
 $stageActions = @('Attack1', 'Attack2', 'Attack3', 'Rush', 'Use', 'Shout', 'Select', 'Cancel')
 
@@ -110,13 +112,18 @@ function Get-StagePackage([string]$Root) {
     }
     $variant = 'none'
     $variantFile = @{ QuestUnlockMoros = 'moros-state.txt'; F_Combat01 = 'combat-state.txt';
-        DoraGift = 'dora-state.txt'; MysteryGarden = 'garden-state.txt' }[$preset]
+        DoraGift = 'dora-state.txt'; MysteryGarden = 'garden-state.txt';
+        RoomBoundary = 'boundary-state.txt'; NightBoundary = 'boundary-state.txt' }[$preset]
     if ($variantFile) {
         $item = Get-StageItem "$Root/$variantFile"
         if (-not $item -or $item.PSIsContainer) { return }
         $variant = [IO.File]::ReadAllText($item.FullName).Trim()
     }
     if ($variant -cnotin $stagePresets[$preset]) { return }
+    if ($preset -cin @('RoomBoundary', 'NightBoundary')) {
+        $map = Get-StageItem "$Root/stage-map.txt"
+        if (-not $map -or $map.PSIsContainer) { return }
+    }
     return @{ preset = $preset; variant = $variant; launcher = $launcher.FullName }
 }
 
@@ -206,11 +213,13 @@ function Get-StageView([string]$Store, [string]$Id) {
     $canAct = ($summary.state -cin @('running', 'ready')) -and $summary.saveDisabled -ceq 'true' -and
         (Test-PollingAuthority $snapshot)
     $roster = [regex]::Match($snapshot, '(?m)^OK role=serve players=\d+ roster=([^\r\n]+)').Groups[1].Value
+    $heroes = @($rows | Where-Object { $_ -cmatch '^hero id=' } | ForEach-Object { Get-StageFields $_ })
     $players = foreach ($seat in 1..4) {
         $info = Get-StageFields ($rows | Where-Object { $_ -cmatch "^stageSeat=$seat " })
         $client = Get-StageClient $root $seat
         $info.requestedSeat = $seat
         $info.requestedName = 'Player' + [char](64 + $seat)
+        $info.hero = $heroes | Where-Object { $_.seat -ceq [string]$seat -and $_.id -ceq $info.actor } | Select-Object -First 1
         $info.name = [regex]::Match($roster, "(?:^| )$($seat):(.*?):(?:up|down)(?: [1-4]:|$)").Groups[1].Value
         $info.assigned = if ($client.process -and -not $client.closing) { $client.assigned }
         $info.connection = if ($info.assigned) { $client.token }
@@ -228,6 +237,13 @@ function Get-StageView([string]$Store, [string]$Id) {
     }
     return @{ id = $Id; preset = $package.preset; variant = $package.variant;
         state = $summary.state; summary = $summary; canAct = $canAct; players = @($players);
+        night = Get-StageFields ($rows | Where-Object { $_ -cmatch '^night=' } | Select-Object -Last 1);
+        boundary = Get-StageFields ($rows | Where-Object { $_ -cmatch '^boundary=' } | Select-Object -Last 1);
+        arrival = Get-StageFields ($rows | Where-Object { $_ -cmatch '^boundaryArrivalHero ' } | Select-Object -Last 1);
+        before = @{
+            room = Get-StageFields ($rows | Where-Object { $_ -cmatch '^boundaryBefore=' } | Select-Object -Last 1);
+            heroes = @($rows | Where-Object { $_ -cmatch '^boundaryBeforeHero ' } | ForEach-Object { Get-StageFields $_ })
+        };
         queued = [IO.File]::Exists((Get-StageQueue $root)); snapshot = $snapshot;
         doors = @($rows | Where-Object { $_ -cmatch '^stageDoor=' } | ForEach-Object { Get-StageFields $_ });
         receipts = @($rows | Where-Object { $_ -cmatch '^(OK|ERR) (env|hub) ' });
@@ -333,7 +349,20 @@ function Invoke-StageLauncher([string]$Op, [string]$Root, $Package) {
 
 function Get-StageEnvLine([string[]]$Words, $View, [string]$ExpectedGeneration) {
     $verb = $Words[0]
-    if ($verb -ceq 'kill-all' -and $Words.Count -eq 1) { return 'env kill-all' }
+    $generation = $View.summary.mapGeneration
+    if ($verb -cin @('handoff', 'kill-all')) {
+        if ($Words.Count -gt 2) { throw "Use $verb [mapGeneration]." }
+        if ($Words.Count -eq 2) { $ExpectedGeneration = $Words[1] }
+        if ($View.summary.scopedEnv -cne 'true') { throw 'Prepare a fresh stage with generation-scoped environment controls.' }
+        if ($generation -cnotmatch '\A[1-9][0-9]{0,9}\z' -or [long]$generation -gt 2147483647) {
+            throw 'Wait for the current room generation.'
+        }
+        if ($ExpectedGeneration -and $generation -cne $ExpectedGeneration) { throw 'The selected room changed. Refresh and retry.' }
+        if ($verb -ceq 'handoff' -and ($View.preset -cne 'RoomBoundary' -or
+            $View.variant -cnotin @('HandoffBefore', 'HandoffGuestDown', 'HandoffPrimaryDown') -or
+            $View.boundary.handoffReady -cne 'true')) { throw 'The selected handoff fixture has no ready stock exit.' }
+        return "env $verb @$generation"
+    }
     $line = switch -CaseSensitive ($verb) {
         'enemy' {
             if ($Words.Count -eq 4 -and $Words[1] -cin @('Brawler', 'Guard', 'Mage') -and
@@ -355,7 +384,6 @@ function Get-StageEnvLine([string[]]$Words, $View, [string]$ExpectedGeneration) 
         throw 'Use enemy <Brawler|Guard|Mage> <1..8> <1..1000000>, boon <0..2147483647> PoseidonUpgrade, door <object ID> or kill-all.'
     }
     $variant = @{ enemy = 'Combat'; boon = 'BoonReady'; door = 'DoorReady' }[$verb]
-    $generation = $View.summary.mapGeneration
     if ($View.preset -cne 'F_Combat01' -or $View.summary.map -cne 'F_Combat01' -or
         $View.variant -cne $variant -or $View.summary.combatState -cne $variant -or $View.summary.roomReady -cne 'true' -or
         $generation -cnotmatch '\A[1-9][0-9]{0,9}\z' -or [long]$generation -gt 2147483647) {
@@ -510,7 +538,7 @@ function Invoke-StageAction([string[]]$Words, [string]$ExpectedGeneration, [stri
         if ($op -ceq 'prepare') {
             $preset = $Words[2]
             if ($Words.Count -notin 3, 4 -or $preset -cnotin $stagePresets.Keys) {
-                throw 'Use prepare <id> <Hub_Main|QuestUnlockMoros|F_Combat01|DoraGift|MysteryGarden> [variant].'
+                throw 'Use prepare <id> <Hub_Main|QuestUnlockMoros|F_Combat01|DoraGift|MysteryGarden|RoomBoundary|NightBoundary> [variant].'
             }
             $variant = if ($Words.Count -eq 4) { $Words[3] } else { $stagePresets[$preset][0] }
             if ($variant -cnotin $stagePresets[$preset]) { throw 'Invalid variant for this stage preset.' }
@@ -557,7 +585,8 @@ function Get-StageWebWords($Query) {
         'enemy' { 'type'; 'count'; 'hp'; 'generation' }
         'boon' { 'seed'; 'pool'; 'generation' }
         'door' { 'door'; 'generation' }
-        'kill-all' { }
+        'kill-all' { 'generation' }
+        'handoff' { 'generation' }
         'quest-cash-out' { 'quest'; 'generation' }
         'quest-claim' { 'seat'; 'quest'; 'generation'; 'scope'; 'connection' }
         'garden-plant' { 'plot'; 'generation'; 'scope' }
@@ -590,7 +619,7 @@ function Get-StageWebWords($Query) {
             $Query[$parameter]
         }
     }
-    if ($op -cin @('enemy', 'boon', 'door', 'kill-all')) { return @('env', $id, $op) + @($values) }
+    if ($op -cin @('enemy', 'boon', 'door', 'kill-all', 'handoff')) { return @('env', $id, $op) + @($values) }
     if ($op -cmatch '^(quest|garden|wallet)-(.+)$') { return @($Matches[1], $id, $Matches[2]) + @($values) }
     return @($op, $id) + @($values)
 }
