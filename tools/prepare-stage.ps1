@@ -223,6 +223,28 @@ $0
     $menu = 'local HubRewardFixtures = import("hack/hub_reward_fixtures.lua")' + "`n" + $menu
     $menu = 'local Boundary = import("hack/boundary_fixture.lua")' + "`n" + $menu
 }
+$killPlayer = $Stage -in 'F_Combat01', 'RoomBoundary', 'NightBoundary', 'Campaign', 'Guardian'
+if ($killPlayer) {
+    $menu = Replace-Once $menu '(?m)^  end, function\(verb, words\)' (
+        '$0' + "`n" + '    if verb == "kill-player" then return PlayerDefeat.submit(game, words) end'
+    ) 'player defeat dispatch'
+    $menu = Replace-Once $menu '(?m)^    StageReport\.write\(' (
+        '    PlayerDefeat.write(report, game)' + "`n" + '$0'
+    ) 'player defeat receipt'
+    $menu = 'local PlayerDefeat = import("hack/player_defeat.lua")' + "`n" + $menu
+    if ($Stage -notin 'Campaign', 'Guardian') {
+        $console = [IO.File]::ReadAllText("$repo/src/dev/console.lua")
+    }
+    $console = Replace-Once $console '(?m)^  local session = console\.session\r?$' @'
+$0
+  if head == "env" and words[2] == "kill-player" then
+    if not Session.isAuthority(session) or not prepareScene then return "ERR env kill-player requires local authority" end
+    local request, reason = prepareScene(words[2], words)
+    if not request then return "ERR env kill-player request=" .. tostring(words[3]) .. " reason=" .. tostring(reason) end
+    return "OK env kill-player accepted request=" .. request
+  end
+'@ 'player defeat console scope'
+}
 $report = [IO.File]::ReadAllText("$PSScriptRoot/stages/stage-report.lua").
     Replace('__H2T_STAGE__', $Stage).Replace('__H2T_MOROS_STATE__', $selectedMorosState).
     Replace('__H2T_COMBAT_STATE__', $selectedCombatState).Replace('__H2T_GARDEN_STATE__', $selectedGardenState)
@@ -259,8 +281,11 @@ $plugin = "$plugins/MuGdxy-Hades2Together"
 Copy-Item -LiteralPath "$repo/src" -Destination $plugin -Recurse
 [IO.File]::WriteAllText("$plugin/hack/menu.lua", $menu)
 [IO.File]::WriteAllText("$plugin/hack/stage_report.lua", $report)
-if ($Stage -in 'Campaign', 'Guardian') {
+if ($killPlayer) {
+    Copy-Item -LiteralPath "$PSScriptRoot/stages/player-defeat.lua" -Destination "$plugin/hack/player_defeat.lua"
     [IO.File]::WriteAllText("$plugin/dev/console.lua", $console)
+}
+if ($Stage -in 'Campaign', 'Guardian') {
     if ($Stage -eq 'Campaign') {
         Copy-Item -LiteralPath "$PSScriptRoot/stages/campaign-boot.lua" -Destination "$plugin/hack/campaign_boot.lua"
     }
@@ -296,6 +321,7 @@ config.stagePlayerSeats = { PlayerA = 1, PlayerB = 2, PlayerC = 3, PlayerD = 4 }
 $(if ($BoundaryState) { "config.stageBoundary = `"$BoundaryState`"" })
 $(if ($Stage -eq 'Campaign') { "config.stageWorldId = `"$([Guid]::NewGuid().ToString('N'))`"" })
 $(if ($guardianPreset) { "config.stageGuardian = { name = `"$Guardian`", encounter = `"$($guardianPreset.Encounter)`" }" })
+$(if ($killPlayer) { 'config.stageKillPlayer = true' })
 return config
 "@
 [IO.File]::WriteAllText("$plugin/config.lua", $authorityConfig)
