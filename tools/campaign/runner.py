@@ -203,6 +203,8 @@ class Evidence:
         self.last = None
         self.pending = None
         self.history = []
+        self.failures = []
+        self.blocked_action = None
         self.rooms = {}
         self.milestones = {}
         self.nights = defaultdict(list)
@@ -236,7 +238,14 @@ class Evidence:
                 "Action has no matching live offer at its source generation")
         require(before.actors or before.phase == "presentation", "Action has no four-actor or stock presentation readback")
         require(before.actors or intent["kind"] != "clear", "Clear needs four verified actors in the source room")
-        require(not any(row["request"] == intent["request"] for row in self.history), "Repeated request id")
+        require(not any(row["request"] == intent["request"] for row in self.history + self.failures),
+                "Repeated request id")
+        if self.blocked_action:
+            replacement = self.reoffered_exit(before)
+            require(replacement and replacement["token"] == intent["token"],
+                    "The failed exit needs a fresh offer for the same stock door in the same room")
+            self.blocked_action = None
+            self.generation_since = intent["at"]
         self.pending = (intent, before)
         if intent["kind"] == "claim" and intent["key"] == QUEST:
             require("fates_epilogue" in self.milestones and not before.credits() and before.wallet(),
@@ -253,7 +262,25 @@ class Evidence:
         for key in ("generation", "kind", "key", "token"):
             require(ack.get(key) == intent[key], f"Authority receipt for {intent['request']} disagrees on {key}")
         state = ack.get("state")
-        require(state in {"accepted", "completed"}, f"{intent['kind']} {intent['key']}: {state} ({ack.get('reason', 'no reason')})")
+        require(state in {"accepted", "completed", "rejected", "failed"}, "Unknown authority action receipt state")
+        if self.blocked_action:
+            require(ack == self.blocked_action["ack"], "Authority changed a terminal action receipt")
+            return
+        if state in {"failed", "rejected"}:
+            offer = before.offered[intent["token"]]
+            safe_marker = ("pressed" not in ack and "retryable" not in ack
+                           or ack.get("pressed") == "false" and ack.get("retryable") == "true")
+            retryable = (state == "failed" and ack.get("reason") == "stock_target_unreachable"
+                         and intent["kind"] == "exit" and offer.get("mode") == "use" and number(offer.get("id"))
+                         and before.actors and number(before.world.get("instance")) and safe_marker
+                         and self.exit_scope(current) == self.exit_scope(before))
+            attempt = {**intent, "before": before.world, "after": current.world, "ack": ack,
+                       "offer": offer, "scope": self.exit_scope(before), "retryable": bool(retryable)}
+            self.failures.append(attempt)
+            self.blocked_action = attempt
+            if retryable:
+                self.pending = None
+            return
         if state != "completed":
             return
         if intent["kind"] == "exit":
@@ -281,6 +308,22 @@ class Evidence:
             self.pending = None
             if intent["kind"] == "clear":
                 self.clears.add((before.generation, intent["key"]))
+
+    @staticmethod
+    def exit_scope(snapshot):
+        return [snapshot.actors, *(snapshot.world.get(field) for field in
+                ("generation", "map", "night", "instance", "phase", "encounter", "encounterState", "screen"))]
+
+    def reoffered_exit(self, snapshot):
+        failure = self.blocked_action
+        if not failure or not failure["retryable"] or not snapshot.actors or self.exit_scope(snapshot) != failure["scope"]:
+            return
+        stock = failure["offer"]
+        spent = {attempt["token"] for attempt in self.failures if attempt["generation"] == failure["generation"]}
+        offers = [offer for offer in snapshot.offers if offer["token"] not in spent
+                  and all(offer.get(field) == stock.get(field)
+                          for field in ("kind", "key", "id", "mode", "object", "handler"))]
+        return offers[0] if len(offers) == 1 else None
 
     def new_events(self, snapshot):
         result = []
@@ -486,6 +529,8 @@ class Evidence:
         self.mark("fates_reward_and_replay", snapshot, event)
 
     def result(self, target, rooms):
+        if self.blocked_action:
+            return None
         if rooms:
             return "diagnostic" if len(self.rooms) >= rooms and self.last.actors and not self.pending else None
         required = {"credits_finished"} if target == "main" else {"credits_finished", "fates_reward_and_replay"}
@@ -544,6 +589,7 @@ class Journal:
         self.latest = None
         self.terminal = None
         self.confirmed = 0
+        self.failed_actions = 0
         self.last_notice = None
         self.queued = set()
         if self.path.exists():
@@ -572,6 +618,11 @@ class Journal:
                     and event["action"] == self.evidence.history[self.confirmed],
                     "Action confirmation disagrees with its native receipt")
             self.confirmed += 1
+        elif kind == "action_failure":
+            require(self.failed_actions < len(self.evidence.failures)
+                    and event["action"] == self.evidence.failures[self.failed_actions],
+                    "Failed action record disagrees with its native receipt")
+            self.failed_actions += 1
         elif kind == "queue":
             request = event.get("request")
             if request is None and (match := re.match(r"queued env campaign ([^ ]+) ", event["message"])):
@@ -615,6 +666,10 @@ class Journal:
         if pending:
             summary.insert(-1, "Pending " + (f"{pending['kind']} {pending['key']} request {pending['request']}"
                                              if "request" in pending else f"quest replay from seat {pending['seat']}"))
+        failure = proof.failures[-1] if proof.failures else None
+        if failure:
+            summary.insert(-1, f"Failed actions {len(proof.failures)} · last {failure['kind']} {failure['key']} "
+                          f"request {failure['request']} · {failure['ack']['state']} {failure['ack'].get('reason', '')}")
         if status == "failed" and snapshot:
             available = ", ".join(f"{offer.get('kind')} {offer.get('key')}" for offer in snapshot.offers[:10])
             summary.insert(-1, "Last live offers " + (available or "none"))
@@ -623,6 +678,7 @@ class Journal:
                       updatedAt=datetime.now(timezone.utc).isoformat(), driverPid=os.getpid(), lastConfirmed=state, pending=pending,
                       authority=snapshot.identity if snapshot else None, milestones=proof.milestones,
                       confirmedActions=len(proof.history), confirmedRooms=len(proof.rooms),
+                      failedActions=len(proof.failures), lastFailure=failure,
                       transcript=str(self.path), summary="\n".join(summary))
         atomic_json(physical(self.directory / "status.json"), result)
         notice = (status, state.get("map"), state.get("generation"), message)
@@ -745,6 +801,7 @@ def drive(stage, journal, version):
     target = journal.owner["target"]
     rooms = journal.owner["rooms"]
     restart_intent = proof.pending[0] if proof.pending else None
+    prior_failure = proof.blocked_action
     recovered_at = None
     payload = stage.start(journal, version)
     last_read = time.monotonic()
@@ -763,7 +820,24 @@ def drive(stage, journal, version):
                 journal.add("observation", payload=observation)
             while journal.confirmed < len(proof.history):
                 journal.add("confirmation", action=proof.history[journal.confirmed])
+            while journal.failed_actions < len(proof.failures):
+                journal.add("action_failure", action=proof.failures[journal.failed_actions])
             current = proof.last
+            failure = proof.blocked_action
+            if failure:
+                ack = failure["ack"]
+                detail = f"{failure['kind']} {failure['key']}: {ack['state']} ({ack.get('reason', 'no reason')})"
+                if not failure["retryable"]:
+                    raise Blocked(f"{detail}. The original request remains unresolved. Inspect its native receipt.")
+                if failure is not prior_failure:
+                    raise Blocked(f"{detail}. No Use was sent. Resume this campaign when the authority reoffers the same door.")
+                replacement = proof.reoffered_exit(current)
+                require(replacement, f"{detail}. Waiting for a fresh live offer for the same stock door in the same room.")
+                dispatch(stage, journal, version, current, replacement["token"])
+                prior_failure = None
+                time.sleep(0.7)
+                payload = stage.call("status")
+                continue
             now = time.time()
             require(now - proof.generation_since < MAX_ROOM_SECONDS,
                     "No newer stock room loaded within 15 minutes. Check the last confirmed action and current stock offers.")
