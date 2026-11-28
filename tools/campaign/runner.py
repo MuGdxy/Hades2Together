@@ -139,7 +139,7 @@ def clear_method_supported(offer):
     if method == "encounter":
         return not any(field in offer for field in ("id", "targetId", "targetName", "damageUnit", "parentRequest"))
     if method != "ordinary":
-        return method in {"kill", "damage"}
+        return method in {"kill", "damage", "guardianKill"}
     return (not any(field in offer for field in ("targetId", "targetName", "damageUnit"))
             and number(offer.get("killTargets")) is not None and bool(number(offer.get("damageTargets"))))
 
@@ -348,7 +348,7 @@ class Snapshot:
         if not (self.phase == "active" and offer.get("kind") == "clear" and offer.get("mode") == "clear"
                 and world.get("encounterState") == "active" and clear_method_supported(offer)):
             return False
-        if self.guardian_room() or "guardianParent" in offer or "guardianActor" in offer:
+        if self.guardian_room() or offer.get("method") == "guardianKill" or "guardianParent" in offer or "guardianActor" in offer:
             return self.guardian_clear_quote(offer)
         return offer.get("key") == world.get("encounter") and self.clear_wave_matches(offer)
 
@@ -382,6 +382,15 @@ class Snapshot:
                     and (wave == "none" or bool(number(wave)))
                     and (method == "kill" and target is None and name is None
                          or method == "damage" and bool(number(target)) and bool(name)))
+        if method == "guardianKill":
+            actor = self.stock_fact("guardianTarget", name)
+            hp = actor.get("hp", "")
+            return (self.map in {"F_Boss01", "F_Boss02"} and encounter == "BossHecate" + self.map[-2:]
+                    and offer.get("key") == encounter and name == "Hecate"
+                    and wave == world.get("wave") and (wave == "none" or bool(number(wave)))
+                    and bool(number(target)) and actor.get("id") == target and actor.get("encounter") == encounter
+                    and actor.get("value") == "alive" and actor.get("transitioning") == "false"
+                    and bool(re.fullmatch(r"[0-9]{1,16}(?:\.[0-9]+)?", hp)) and float(hp) > 0)
         boss_names = {boss, "SirenDrummer", "SirenKeytarist"} if biome == "G" else {boss}
         return (offer.get("key") == encounter and method == "damage" and name in boss_names
                 and wave == world.get("wave") and (wave == "none" or bool(number(wave)))
@@ -596,11 +605,15 @@ class Evidence:
                     and self.death_dialogue_offer(snapshot) == offer)
         if mature_garden_harvest(offer) and "gardenNavigationRevision" in offer:
             return self.garden_harvest_source(snapshot, offer)
-        if (offer.get("kind") == "clear" and (offer.get("method") in {"ordinary", "encounter"}
+        if (offer.get("kind") == "clear" and (offer.get("method") in {"ordinary", "encounter", "guardianKill"}
                 or (offer.get("mode") == "clear" and (snapshot.world.get("wave") == "none" or snapshot.guardian_room()))
                 or "guardianParent" in offer or "guardianActor" in offer)):
             if not snapshot.clear_offer_ready(offer):
                 return False
+            if self.guardian_kill_recorded(snapshot, offer):
+                return False
+            if offer.get("method") == "guardianKill" and ({"survivorSeat", "survivorActor"} & offer.keys()):
+                return snapshot.survivor_clear(offer)
         if offer.get("purpose") == "arachneCocoon":
             return self.cocoon_reoffer_allowed(snapshot, offer) and self.cocoon_source(snapshot, offer)
         if (offer.get("kind") == "exit" and offer.get("mode") == "survivorUse"
@@ -643,6 +656,9 @@ class Evidence:
         if offer.get("method") == "encounter":
             require(intent.get("method") == "encounter" and intent.get("wave") == offer["wave"],
                     "Encounter clear intent disagrees with its original stock offer")
+        if offer.get("method") == "guardianKill":
+            require(all(intent.get(field) == offer[field] for field in ("method", "wave", "targetId", "targetName")),
+                    "Guardian kill intent disagrees with its original stock target")
         require(not self.already_browsed(before, offer), "This stock menu navigation was already attempted at this position")
         survivor = before.survivor_action(offer)
         require(self.action_source(before, offer), "Action has no four-actor, stock presentation or eligible same-room party readback")
@@ -699,6 +715,8 @@ class Evidence:
         self.pending_dispatch_expiry = None
         self.pending_use_observed = False
         self.gather_window = None
+        if offer.get("method") == "guardianKill":
+            self.active_bosses.add((before.generation, before.night, before.map, offer["key"]))
         if intent["kind"] == "claim" and intent["key"] == QUEST:
             require("fates_epilogue" in self.milestones and not before.credits() and before.wallet(),
                     "Fates cash-out needs a prior narrative milestone and four baseline wallets")
@@ -709,7 +727,7 @@ class Evidence:
             return False
         parent, source = self.pending
         attack = source.offered[parent["token"]]
-        target = self.clear_damage_target(attack)
+        target = self.clear_single_target(attack)
         receipt = snapshot.acks.get(parent["request"], {})
         world = snapshot.world
         biome = (source.map or "")[:1]
@@ -822,7 +840,7 @@ class Evidence:
         if not legacy:
             offer = before.offered[intent["token"]]
             zero = {"dispatched": "false", "pressed": "false", "workerStarted": "0", "workerPending": "0", "workerInFlight": "0"}
-            quote = {"quotedGeneration": intent["generation"], "quotedId": offer.get("id") or self.clear_damage_target(offer),
+            quote = {"quotedGeneration": intent["generation"], "quotedId": offer.get("id") or self.clear_single_target(offer),
                      "quotedWave": offer.get("wave"), "quotedMethod": offer.get("method"),
                      **{key: offer.get(key) for key in ("survivorSeat", "survivorActor", "zeroCosts",
                                                         "guardianParent", "guardianActor")}}
@@ -836,11 +854,18 @@ class Evidence:
         return ack["reason"] != "offer_stale_or_unavailable" or intent["token"] not in current.offered
 
     @staticmethod
-    def clear_damage_target(offer):
-        if (offer.get("kind") == "clear" and offer.get("mode") == "clear" and offer.get("method") == "damage"
+    def clear_single_target(offer):
+        if (offer.get("kind") == "clear" and offer.get("mode") == "clear" and offer.get("method") in {"damage", "guardianKill"}
                 and number(offer.get("targetId"))):
             return offer["targetId"]
         return None
+
+    def guardian_kill_recorded(self, snapshot, offer):
+        target = self.clear_single_target(offer)
+        return snapshot.guardian_room() and target is not None and any(
+            action.get("method") == "guardianKill" and action.get("targetId") == target
+            and action["key"] == offer["key"] and self.stock_room_scope(action["before"]) == self.stock_room_scope(snapshot.world)
+            for action in self.history)
 
     def record_dispatch_expiry(self, current, intent, before, ack, queue, fresh_offer=None):
         self.dispatch_expiries[intent["request"]] = {
@@ -866,7 +891,7 @@ class Evidence:
             return
         offer = before.offered[intent["token"]]
         expired = self.dispatch_expiry_matches(current, intent, before, ack, queue)
-        target = self.clear_damage_target(offer)
+        target = self.clear_single_target(offer) if offer.get("method") == "damage" else None
         target_expiry = (expired and "clearFallback" not in offer and "guardianParent" not in offer and not offer.get("id")
                          and target is not None and ack.get("quotedId") == target)
         if expired and not target_expiry:
@@ -1254,6 +1279,10 @@ class Evidence:
                 fields += ("targetId", "targetName")
             require(all(ack.get(field) == offer.get(field) for field in fields),
                     "Guardian child clear receipt disagrees with its original stock owner or target")
+        elif offer.get("method") == "guardianKill":
+            require(all(ack.get(field) == offer[field] for field in ("method", "wave", "targetId", "targetName"))
+                    and ack.get("targetDead") == "true" and not {"guardianParent", "guardianActor"} & ack.keys(),
+                    "Guardian kill receipt lacks the original stock target and confirmed death")
         else:
             require(all(field not in ack or ack[field] == offer.get(field)
                         for field in ("method", "wave", "targetId", "targetName"))
@@ -1262,7 +1291,7 @@ class Evidence:
         targets, resolved, started, returned = (number(ack.get(field)) for field in
                                                ("targets", "resolved", "workerStarted", "workerReturned"))
         require(None not in (targets, resolved, started, returned) and 0 < resolved <= returned == started <= targets
-                and (offer.get("method") != "damage" or resolved == targets == 1)
+                and (offer.get("method") not in {"damage", "guardianKill"} or resolved == targets == 1)
                 and ack.get("reason") == "stock_clear_returned" and ack.get("workerSettled") == "true"
                 and ack.get("workerPending") == ack.get("workerInFlight") == "0",
                 "Guardian clear receipt does not prove the original native workers returned")
@@ -1723,7 +1752,7 @@ class Evidence:
                 or not snapshot.clear_offer_ready(offer) or not snapshot.members
                 or snapshot.world.get("screen") != "none" or snapshot.world.get("inputAllowed") != "true"
                 or any(field in offer for field in ("clearSettled", "clearPriorWave", "parentRequest"))
-                or (offer["method"] == "damage" and not self.clear_damage_target(offer))):
+                or (offer["method"] == "damage" and not self.clear_single_target(offer))):
             return None
         if "survivorSeat" in offer or "survivorActor" in offer:
             if snapshot.survivor_clear(offer):
@@ -3876,7 +3905,9 @@ def dispatch(stage, journal, version, current, token):
                                                "survivorSeat", "survivorActor", "clearSettled", "clearFallback", "spellName", "traitName", "sourceId",
                                                "grantAmount", "actorSeat", "actorId", "requiredUseRoot", "survivorExitRetryFor")
                    if key in offer})
-    if offer.get("method") == "encounter" or "clearFallback" in offer:
+    if offer.get("method") == "guardianKill":
+        intent.update({field: offer[field] for field in ("method", "wave", "targetId", "targetName")})
+    elif offer.get("method") == "encounter" or "clearFallback" in offer:
         intent.update(method=offer["method"], wave=offer["wave"])
     if offer.get("mode") == "directCocoon":
         intent["mode"] = "directCocoon"

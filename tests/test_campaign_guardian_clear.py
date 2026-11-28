@@ -10,9 +10,11 @@ CHILD = dict(kind="clear", mode="clear", key="HecateSpawns01", method="damage", 
              targetId="1000005", targetName="LightRanged", guardianParent="BossHecate01", guardianActor="510167")
 BOSS = dict(kind="clear", mode="clear", key="BossHecate01", method="damage", wave="none",
             targetId="510167", targetName="Hecate")
+LETHAL = {**BOSS, "method": "guardianKill"}
+LETHAL_QUOTE = {key: LETHAL[key] for key in ("method", "wave", "targetId", "targetName")}
 
 
-def snapshot(offer, ack=None, *, night=5, generation=39, map_name="F_Boss01"):
+def snapshot(offer, ack=None, *, night=5, generation=39, map_name="F_Boss01", survivor=False, fast=False):
     lines = [
         "pid=42 endpoint=127.0.0.1:27780",
         "campaignBoot=proof intact=true",
@@ -22,6 +24,14 @@ def snapshot(offer, ack=None, *, night=5, generation=39, map_name="F_Boss01"):
         f"stage=Campaign map={map_name} mapGeneration={generation} instance={generation} roomReady=true partyReady=true",
         "campaignFact=bossPhase key=Hecate id=510167 hp=3992 stage=2 value=2 transitioning=false",
     ]
+    if fast:
+        lines[-1] = ("campaignFact=guardianTarget key=Hecate value=alive id=510167 hp=6050 "
+                     "encounter=BossHecate01 transitioning=false")
+    if survivor:
+        lines[2] += " primarySeat=1 primaryActor=1 primaryDown=true downSeats=2/4"
+        lines[3] = lines[3].replace("partyReady=true", "partyReady=false")
+        if offer:
+            offer = dict(offer, survivorSeat="3", survivorActor="3")
     if offer:
         lines.append("campaignOffer=c1 " + " ".join(f"{key}={value}" for key, value in offer.items()))
     if ack:
@@ -29,8 +39,14 @@ def snapshot(offer, ack=None, *, night=5, generation=39, map_name="F_Boss01"):
     players = []
     for i in range(1, 5):
         seat, name = str(i), "Player" + chr(64 + i)
-        lines.extend((f"stageSeat={seat} reserved=true connected=true actor={i} inputBound=true eligible=true",
-                      f"hero id={i} seat={seat} alive=true hp=30/30"))
+        if survivor and i != 3:
+            actor = "1" if i == 1 else "none"
+            lines.append(f"stageSeat={seat} reserved=true connected=true actor={actor} inputBound=false eligible=false")
+            if i == 1:
+                lines.append("hero id=1 seat=1 alive=false hp=0/30")
+        else:
+            lines.extend((f"stageSeat={seat} reserved=true connected=true actor={i} inputBound=true eligible=true",
+                          f"hero id={i} seat={seat} alive=true hp=30/30"))
         players.append(dict(requestedSeat=seat, requestedName=name, name=name,
                             managed="joined", assigned=seat, connection=f"{i:032x}"))
     return Snapshot(dict(snapshot="\n".join(lines), players=players, authorityStart="1234"))
@@ -109,3 +125,73 @@ class CampaignGuardianClearTest(unittest.TestCase):
         proof.continuation_progress["r1"] = 2
         proof.check_action(arrived, [], {"at": 3})
         self.assertEqual(len(proof.history), 1)
+
+    def begin_lethal(self):
+        proof = Evidence("fixture")
+        proof.last = snapshot(LETHAL, survivor=True, fast=True)
+        self.assertEqual(proof.last.actors, [])
+        self.assertEqual(next_action(proof.policy_view(proof.last), "main", [])["token"], "c1")
+        intent = dict(request="r1", generation="39", kind="clear", key=LETHAL["key"], token="c1", at=1,
+                      survivorSeat="3", survivorActor="3", **LETHAL_QUOTE)
+        proof.begin_action(intent)
+        return proof, intent
+
+    def test_exact_lethal_worker_is_distinct_from_stock_encounter_completion(self):
+        proof, intent = self.begin_lethal()
+        for field, value in (("targetDead", "false"), ("targetId", "510168"), ("method", "damage"),
+                             ("workerReturned", "0"), ("survivorActor", "4")):
+            with self.subTest(field=field):
+                receipt = {**self.complete(intent, targetDead="true"), field: value}
+                with self.assertRaises(Blocked):
+                    proof.check_action(snapshot(None, receipt, survivor=True), [], {"at": 2})
+        self.assertFalse(proof.history)
+        self.assertFalse(proof.nights)
+
+        settled = snapshot(None, self.complete(intent, targetDead="true"), survivor=True)
+        proof.check_action(settled, [], {"at": 3})
+        proof.record_boss(settled, [], {"seq": 3})
+        self.assertEqual(len(proof.history), 1)
+        self.assertFalse(proof.nights)
+
+        replay = snapshot(LETHAL, survivor=True, fast=True)
+        stale = {**replay.offered["c1"], "token": "c2"}
+        self.assertFalse(proof.action_source(replay, stale))
+
+        complete = Snapshot(dict(snapshot=settled.raw.replace("encounterState=active", "encounterState=complete"),
+                                 authorityStart=settled.identity[1], players=settled.players))
+        proof.record_boss(complete, [], {"seq": 4})
+        self.assertEqual(proof.nights["underworld", 5], [
+            {"map": "F_Boss01", "generation": 39, "night": 5, "record": 4},
+        ])
+
+    def test_guardian_kill_prioritizes_live_hecate_and_rejects_other_scopes(self):
+        original = snapshot(LETHAL, fast=True)
+        view = original.view()
+        view["offers"] = [{**BOSS, "token": "a-legacy"}, {**LETHAL, "token": "z-lethal"}]
+        self.assertEqual(next_action(view, "main", [])["token"], "z-lethal")
+        invalid = (
+            snapshot(LETHAL),
+            snapshot({**LETHAL, "targetId": "510168"}, fast=True),
+            snapshot({**LETHAL, "targetName": "HecateCopy"}, fast=True),
+            snapshot({**LETHAL, "wave": "1"}, fast=True),
+            snapshot(LETHAL, fast=True, map_name="F_Boss02"),
+            snapshot(LETHAL, fast=True, map_name="F_Combat13"),
+        )
+        for report in invalid:
+            with self.subTest(offer=report.offered["c1"], room=report.map):
+                self.assertFalse(Evidence("fixture").action_source(report, report.offered["c1"]))
+
+    def test_no_work_expiry_does_not_deduplicate_a_fresh_lethal_quote(self):
+        proof, intent = self.begin_lethal()
+        expired = {key: intent[key] for key in ("request", "generation", "kind", "key", "token", "survivorSeat", "survivorActor")}
+        expired.update(state="rejected", reason="offer_stale_or_unavailable", dispatched="false", pressed="false",
+                       workerStarted="0", workerPending="0", workerInFlight="0", quotedGeneration="39",
+                       quotedMethod="guardianKill", quotedWave="none", quotedId="510167")
+        proof.check_action(snapshot(None, expired, survivor=True), [], {"at": 3}, 2)
+        self.assertIn("r1", proof.dispatch_expiries)
+        self.assertIsNone(proof.pending)
+        self.assertFalse(proof.history)
+        live = snapshot(LETHAL, survivor=True, fast=True)
+        fresh = Snapshot(dict(snapshot=live.raw.replace("campaignOffer=c1 ", "campaignOffer=c2 "),
+                              authorityStart=live.identity[1], players=live.players))
+        self.assertEqual(next_action(proof.policy_view(fresh), "main", [])["token"], "c2")
