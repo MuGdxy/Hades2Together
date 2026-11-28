@@ -29,6 +29,13 @@ PRESENTATION = {"credits", "presentation", "transition"}
 OPTIONAL_GATHERING = {
     "UseHarvestPoint", "UseShovelPoint", "UsePickaxePoint", "UseFishingPoint", "UseExorcismPoint",
 }
+BROWSE_SCREENS = {
+    "GhostAdmin": {"GhostAdminScrollUp", "GhostAdminScrollDown", "GhostAdminSelectCategory",
+                   "GhostAdminNextCategory", "GhostAdminPrevCategory"},
+    "QuestLog": {"QuestLogScrollUp", "QuestLogScrollDown"},
+    "MarketScreen": {"MarketScreenSelectCategory"},
+    "WeaponShop": {"WeaponShopScreenSelectCategory"},
+}
 MAX_ROOM_SECONDS = 15 * 60
 ROUTES = {
     "underworld": ("F", "G", "H", "I"),
@@ -221,6 +228,8 @@ class Evidence:
         self.presentations = []
         self.cancellations = []
         self.cancelled_tokens = set()
+        self.browse_attempts = []
+        self.browse_seen = None
         self.rooms = {}
         self.milestones = {}
         self.nights = defaultdict(list)
@@ -253,6 +262,7 @@ class Evidence:
         require(offer and offer["kind"] == intent["kind"] and offer["key"] == intent["key"]
                 and before.world["generation"] == intent["generation"],
                 "Action has no matching live offer at its source generation")
+        require(not self.already_browsed(before, offer), "This stock menu navigation was already attempted at this position")
         require(before.actors or before.phase == "presentation", "Action has no four-actor or stock presentation readback")
         require(before.actors or intent["kind"] != "clear", "Clear needs four verified actors in the source room")
         require(not any(row["request"] == intent["request"] for row in self.history + self.failures),
@@ -274,7 +284,7 @@ class Evidence:
                     "Fates cash-out needs a prior narrative milestone and four baseline wallets")
             self.reward_before = before.wallet()
 
-    def check_action(self, current, events):
+    def check_action(self, current, events, event):
         if not self.pending:
             return
         intent, before = self.pending
@@ -334,6 +344,8 @@ class Evidence:
                 self.reconcile_departure(intent, before, current, ack, route)
                 return
             changed = self.exit_arrived(offer, before, current)
+        elif intent["kind"] == "browse":
+            changed = self.check_browse(intent, before, current, ack, offer, event["at"])
         elif intent["kind"] == "clear":
             old, new = number(before.world.get("hostiles")), number(current.world.get("hostiles"))
             same_room = current.generation == before.generation
@@ -575,8 +587,92 @@ class Evidence:
 
     def policy_view(self, snapshot):
         view = snapshot.view()
-        view["offers"] = [offer for offer in view["offers"] if offer["token"] not in self.cancelled_tokens]
+        view["offers"] = [offer for offer in view["offers"] if offer["token"] not in self.cancelled_tokens
+                          and not self.already_browsed(snapshot, offer)]
         return view
+
+    @staticmethod
+    def menu(snapshot):
+        world = snapshot.world
+        screen = world.get("screen")
+        if screen not in BROWSE_SCREENS or snapshot.phase != "presentation" or not snapshot.bindings:
+            return None
+        waiter = "ScreenInput" + screen
+        live = [offer for offer in snapshot.offers if offer.get("event") == waiter and offer.get("mode") == "notify"]
+        controls = sorted(offer["id"] for offer in live if offer.get("kind") == "close" and number(offer.get("id")))
+        instance = world.get("menuInstance")
+        if instance is not None:
+            category, offset = world.get("menuCategory"), world.get("menuOffset")
+            if world.get("menuReady") != "true" or not number(instance):
+                return None
+        else:
+            # Old adapters included native page state on the live navigation
+            # buttons. A retained close component identifies the same screen.
+            positions = {(offer.get("category", "0" if screen == "QuestLog" else None), offer.get("offset"))
+                         for offer in live if offer.get("kind") == "browse" and offer.get("handler") in BROWSE_SCREENS[screen]}
+            if not controls or len(positions) != 1:
+                return None
+            category, offset = positions.pop()
+        if number(category) is None or number(offset) is None:
+            return None
+        return {"scope": [world.get(field) for field in ("map", "generation", "instance", "night", "screen")],
+                "menuInstance": instance, "closeControls": controls, "category": category, "offset": offset}
+
+    @staticmethod
+    def same_menu(left, right):
+        if not left or not right or left["scope"] != right["scope"]:
+            return False
+        if left["menuInstance"] and right["menuInstance"]:
+            return left["menuInstance"] == right["menuInstance"]
+        return bool(set(left["closeControls"]).intersection(right["closeControls"]))
+
+    def already_browsed(self, snapshot, offer):
+        if offer.get("kind") != "browse" or not self.browse_attempts:
+            return False
+        menu = self.menu(snapshot)
+        if not menu:
+            return False
+        for attempt in self.browse_attempts:
+            source, pressed = attempt["menu"], attempt["offer"]
+            if (self.same_menu(source, menu) and (source["category"], source["offset"]) == (menu["category"], menu["offset"])
+                    and all(offer.get(key) == pressed.get(key) for key in ("handler", "id", "key"))
+                    and all(pressed.get(key) is None or offer.get(key) == pressed.get(key)
+                            for key in ("targetCategory", "targetOffset"))):
+                return True
+        return False
+
+    def check_browse(self, intent, before, current, ack, offer, at):
+        screen = before.world.get("screen")
+        handler = offer.get("handler")
+        require(handler in BROWSE_SCREENS.get(screen, set()) and offer.get("mode") == "notify"
+                and offer.get("event") == "ScreenInput" + screen and number(offer.get("id"))
+                and "cost" not in offer and ack.get("reason") == "stock_component_dispatched",
+                "Menu navigation lacks a matching whitelisted stock handler receipt")
+        source, arrived = self.menu(before), self.menu(current)
+        if not source or not arrived or before.bindings != current.bindings:
+            return False
+        require(self.same_menu(source, arrived), "Stock menu navigation changed screen or room scope")
+        start = (source["category"], source["offset"])
+        end = (arrived["category"], arrived["offset"])
+        require(offer.get("category", start[0]) == start[0] and offer.get("offset") == start[1],
+                "Stock navigation offer disagrees with its original category or offset")
+        if start != end:
+            require(all(offer.get(target, arrived[field]) == arrived[field] for target, field in
+                        (("targetCategory", "category"), ("targetOffset", "offset"))),
+                    "Stock menu navigation landed on a different category or offset than offered")
+            return True
+        if handler == "WeaponShopScreenSelectCategory":
+            return False
+        # Completion denotes delivery to the menu waiter. Give a yielding
+        # stock handler time to settle before classifying an unchanged page.
+        if not self.browse_seen or self.browse_seen[0] != intent["request"]:
+            self.browse_seen = (intent["request"], at)
+            return False
+        if at - self.browse_seen[1] >= 0.35:
+            self.browse_attempts.append({"request": intent["request"], "token": intent["token"], "menu": source,
+                                         "observedMenu": arrived, "offer": offer, "ack": ack})
+            self.pending = None
+        return False
 
     @staticmethod
     def exit_scope(snapshot):
@@ -665,7 +761,7 @@ class Evidence:
             require(known == current.map, "Playable room identity changed inside its generation")
         self.high_night = max(self.high_night, current.night or 0)
         old_history = len(self.history)
-        self.check_action(current, events)
+        self.check_action(current, events, event)
         automatic = self.rejected_auto_destination()
         departure = self.rejected_departure_route()
         pickup = self.rejected_pickup_subject()
@@ -880,6 +976,7 @@ class Journal:
         self.observed_departures = 0
         self.observed_presentations = 0
         self.recorded_cancellations = 0
+        self.recorded_browse_attempts = 0
         self.last_notice = None
         self.queued = set()
         if self.path.exists():
@@ -933,6 +1030,11 @@ class Journal:
                     and event["cancellation"] == self.evidence.cancellations[self.recorded_cancellations],
                     "Action cancellation disagrees with its no-Use stock receipt")
             self.recorded_cancellations += 1
+        elif kind == "observed_browse_noop":
+            require(self.recorded_browse_attempts < len(self.evidence.browse_attempts)
+                    and event["attempt"] == self.evidence.browse_attempts[self.recorded_browse_attempts],
+                    "Menu navigation attempt disagrees with its stock readback")
+            self.recorded_browse_attempts += 1
         elif kind == "queue":
             request = event.get("request")
             if request is None and (match := re.match(r"queued env campaign ([^ ]+) ", event["message"])):
@@ -988,6 +1090,8 @@ class Journal:
             summary.insert(-1, f"Observed loot presentations {len(proof.presentations)}")
         if proof.cancellations:
             summary.insert(-1, f"Optional actions cancelled before Use {len(proof.cancellations)}")
+        if proof.browse_attempts:
+            summary.insert(-1, f"Stock menu navigation attempts with no change {len(proof.browse_attempts)}")
         if status == "failed" and snapshot:
             available = ", ".join(f"{offer.get('kind')} {offer.get('key')}" for offer in snapshot.offers[:10])
             summary.insert(-1, "Last live offers " + (available or "none"))
@@ -1001,6 +1105,7 @@ class Journal:
                       observedDepartures=len(proof.departures),
                       observedPresentations=len(proof.presentations),
                       cancelledActions=len(proof.cancellations),
+                      unchangedBrowseAttempts=len(proof.browse_attempts),
                       transcript=str(self.path), summary="\n".join(summary))
         atomic_json(physical(self.directory / "status.json"), result)
         notice = (status, state.get("map"), state.get("generation"), message)
@@ -1093,7 +1198,8 @@ def dispatch(stage, journal, version, current, token):
     request = "r" + uuid.uuid4().hex
     intent = dict(request=request, token=token, generation=current.world["generation"],
                   kind=offer["kind"], key=offer["key"], at=time.time())
-    intent.update({key: offer[key] for key in ("id", "offset", "category", "handler") if key in offer})
+    intent.update({key: offer[key] for key in ("id", "offset", "category", "handler", "targetCategory", "targetOffset")
+                   if key in offer})
     journal.add("intent", intent=intent)
     journal.publish("running", f"{offer['kind']} {offer['key']}", version)
     response = stage.call("env", "campaign", request, intent["generation"], token)
@@ -1152,6 +1258,8 @@ def drive(stage, journal, version):
                 journal.add("observed_presentation", presentation=proof.presentations[journal.observed_presentations])
             while journal.recorded_cancellations < len(proof.cancellations):
                 journal.add("action_cancellation", cancellation=proof.cancellations[journal.recorded_cancellations])
+            while journal.recorded_browse_attempts < len(proof.browse_attempts):
+                journal.add("observed_browse_noop", attempt=proof.browse_attempts[journal.recorded_browse_attempts])
             current = proof.last
             failure = proof.blocked_action
             auto_wait = proof.rejected_auto_destination()
