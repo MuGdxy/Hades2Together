@@ -1188,9 +1188,23 @@ local function refresh(state, ctx)
     if settled and clearTarget and new.fields.survivorSeat and ctx.load == settled.scope.load
       and ctx.run == settled.scope.run and sameMembers(settled.scope, ctx)
       and new.fields.survivorActor ~= settled.action.fields.survivorActor
-      and clearTarget.encounter == settled.action.subject
-        and (clearTarget.wave or "none") == (settled.action.fields.wave or "none") then
-      new.fields.clearSettled = settled.id
+      and clearTarget.encounter == settled.action.subject then
+      local previousWave = settled.action.fields.wave
+      if (clearTarget.wave or "none") == (previousWave or "none") then
+        new.fields.clearSettled = settled.id
+      elseif config.stageName == "Campaign" and ctx.encounter == clearTarget.encounter
+        and ctx.encounter.Generated == true and ctx.encounter.EncounterType == "Default"
+        and new.fields.survivorSeat ~= settled.action.fields.survivorSeat
+        and ctx.world.night == settled.scope.world.night
+        and type(previousWave) == "number" and previousWave >= 1 and math.floor(previousWave) == previousWave
+        and clearTarget.wave == previousWave + 1 then
+        local ack = state.requests[settled.id]
+        if ack and ack.state == "failed" and ack.reason == "stock_clear_attacker_changed"
+          and ack.workerSettled and ack.workerPending == 0 and ack.workerInFlight == 0
+          and type(ack.workerStarted) == "number" and ack.workerStarted == ack.workerReturned then
+          new.fields.clearPriorWave = settled.id
+        end
+      end
     end
     local damageUnit
     if clearTarget and new.fields.method == "damage" and #ctx.clearTargets == 1 and clearTarget.mode == "damage" then
@@ -1207,7 +1221,7 @@ local function refresh(state, ctx)
       and old.fields.actorId == new.fields.actorId and old.fields.actorSeat == new.fields.actorSeat
       and old.fields.targetOffset == new.fields.targetOffset and old.fields.targetCategory == new.fields.targetCategory
       and old.fields.survivorSeat == new.fields.survivorSeat and old.fields.survivorActor == new.fields.survivorActor
-      and old.fields.clearSettled == new.fields.clearSettled
+      and old.fields.clearSettled == new.fields.clearSettled and old.fields.clearPriorWave == new.fields.clearPriorWave
       and old.fields.destination == new.fields.destination
       and old.fields.resource == new.fields.resource and old.fields.nodeHealth == new.fields.nodeHealth
       and old.fields.palaceTexts == new.fields.palaceTexts
@@ -1288,7 +1302,7 @@ local function execute(state, ctx, action, request)
     if not id then return false, reason end
     request.kill, request.clearAction, request.clearScope = id, action, ctx
     if fields.method == "ordinary" then request.row.method, request.row.wave = fields.method, fields.wave end
-    if fields.clearSettled then state.clearSettled = nil end
+    if fields.clearSettled or fields.clearPriorWave then state.clearSettled = nil end
     return
   elseif fields.mode == "claim" then
     local instance, reason = game:ClaimBoon(fields.seat, fields.roomId, action.id, fields.round, action.key)
