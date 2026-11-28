@@ -1,0 +1,178 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory, Position = 0)][ValidateSet('Hub_Main', 'QuestUnlockMoros', 'F_Combat01')][string]$Stage,
+    [Parameter(Mandatory)][string]$Out,
+    [Parameter(Mandatory)][string]$GameRoot,
+    [Parameter(Mandatory)][string]$PlayerLoader,
+    [Parameter(Mandatory)][string]$LoaderPlugins,
+    [ValidateSet('Ready', 'Unmet')][string]$MorosState = 'Ready',
+    [ValidateSet('Combat', 'DoorReady', 'BoonReady')][string]$CombatState = 'Combat'
+)
+$ErrorActionPreference = 'Stop'
+$Stage = switch ($Stage) {
+    'Hub_Main' { 'Hub_Main' }
+    'QuestUnlockMoros' { 'QuestUnlockMoros' }
+    'F_Combat01' { 'F_Combat01' }
+}
+if ($Stage -ne 'QuestUnlockMoros' -and $PSBoundParameters.ContainsKey('MorosState')) {
+    throw '-MorosState applies to QuestUnlockMoros.'
+}
+$MorosState = if ($Stage -ne 'QuestUnlockMoros') { 'none' } elseif ($MorosState -eq 'Unmet') { 'Unmet' } else { 'Ready' }
+if ($Stage -ne 'F_Combat01' -and $PSBoundParameters.ContainsKey('CombatState')) {
+    throw '-CombatState applies to F_Combat01.'
+}
+$CombatState = if ($Stage -ne 'F_Combat01') { 'none' } else {
+    switch ($CombatState) {
+        'Combat' { 'Combat' }
+        'DoorReady' { 'DoorReady' }
+        'BoonReady' { 'BoonReady' }
+    }
+}
+$map = if ($Stage -eq 'F_Combat01') { 'F_Combat01' } else { 'Hub_Main' }
+$emptyCombat = $CombatState -in 'DoorReady', 'BoonReady'
+$game = (Resolve-Path -LiteralPath $GameRoot).Path.TrimEnd('\')
+$loader = (Resolve-Path -LiteralPath $PlayerLoader).Path
+$dependencies = (Resolve-Path -LiteralPath $LoaderPlugins).Path
+$repo = Split-Path $PSScriptRoot -Parent
+$outPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
+if (Test-Path -LiteralPath $outPath) { throw 'Use a fresh output directory.' }
+# Require an existing physical parent so no ancestor redirect can route output
+# into the installation. The installed source paths below are read-only inputs.
+$parent = Get-Item -LiteralPath (Split-Path $outPath -Parent)
+for ($directory = $parent; $directory; $directory = $directory.Parent) {
+    if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Stage output must have a physical parent: $($directory.FullName)"
+    }
+}
+if ($outPath.StartsWith("$game\", [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Place the stage outside the installed game directory.'
+}
+if ((Get-FileHash -LiteralPath $loader).Hash -ne 'F59A2C62CAD30B1E76BE7E8DE39ED83376C9792942D6CA707DFE60AD895339F5') {
+    throw 'Expected the four-seat party loader documented in docs/four-player-run.md.'
+}
+foreach ($path in @("$game/Ship/Hades2.exe", "$game/Content/Maps/$map.map_text",
+    "$game/Content/Maps/bin/$map.thing_bin")) {
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing retail file: $path" }
+}
+$packages = 'Hell2Modding-GLOBAL', 'LuaENVY-ENVY'
+foreach ($name in $packages) {
+    if (!(Test-Path -LiteralPath "$dependencies/$name" -PathType Container)) { throw "Missing loader package: $name" }
+}
+
+function Replace-Once([string]$Text, [string]$Pattern, [string]$Replacement, [string]$Label) {
+    $anchor = [regex]$Pattern
+    if ($anchor.Matches($Text).Count -ne 1) { throw "Unsupported source layout: $Label" }
+    return $anchor.Replace($Text, $Replacement, 1)
+}
+
+if ($map -eq 'Hub_Main' -or $emptyCombat) {
+    $roomLogic = [IO.File]::ReadAllText("$game/Content/Scripts/RoomLogic.lua")
+}
+if ($map -eq 'Hub_Main') {
+    $roomLogic = Replace-Once $roomLogic '(?m)^OnPreThingCreation\b' (
+        [IO.File]::ReadAllText("$PSScriptRoot/stages/hub-start.lua").Replace('__H2T_MOROS_STATE__', $MorosState) + "`nOnPreThingCreation"
+    ) 'RoomLogic pre-creation callback'
+    $roomLogic = Replace-Once $roomLogic '(\t\tlocal roomData = RoomData\[mapName\]\r?\n\t\t)if GameState == nil then' (
+        '$1if mapName == "Hub_Main" and not stageInitialized then' +
+        "`n`t`t`t" + 'initializeStage()' + "`n`t`t" + 'elseif GameState == nil then'
+    ) 'RoomLogic cold initialization'
+    $roomLogic = Replace-Once $roomLogic '(\t\tif hubRoomData ~= nil then\r?\n\t\t\t)if hubRoomData.OnLoadEvents ~= nil then' (
+        '$1if initialHubEntry and mapName == "Hub_Main" then' +
+        "`n`t`t`t`t" + 'enterStageHub(hubRoomData, triggerArgs)' +
+        "`n`t`t`t" + 'elseif hubRoomData.OnLoadEvents ~= nil then'
+    ) 'RoomLogic stock hub dispatch'
+}
+if ($emptyCombat) {
+    $runLogic = [IO.File]::ReadAllText("$game/Content/Scripts/RunLogic.lua")
+    $runLogic = Replace-Once $runLogic '(?m)^function StartNewGame\b' (
+        [IO.File]::ReadAllText("$PSScriptRoot/stages/combat-start.lua") + "`nfunction StartNewGame"
+    ) 'RunLogic new game function'
+    $runLogic = Replace-Once $runLogic '(?m)^(\t\t)StartNewRun\( nil, \{ RoomName = mapName, StartingBiome = "F" \} \)(?=\r?$)' (
+        '$1if mapName == "F_Combat01" then' +
+        "`n`t`t`tstartEmptyCombatStage(mapName)`n`t`telse`n`t`t`t" +
+        'StartNewRun( nil, { RoomName = mapName, StartingBiome = "F" } )' + "`n`t`tend"
+    ) 'RunLogic initial run creation'
+    $roomLogic = Replace-Once $roomLogic '(?m)^\tif currentRoom\.Encounters ~= nil then\r?\n(\t\tfor i, encounter in ipairs\(currentRoom\.Encounters\) do)' (
+        "`t" + 'if currentRoom.H2TStageEmptyRoom then' +
+        "`n`t`t" + 'CheckInspectPoints( currentRun, roomData )' +
+        "`n`t" + 'elseif currentRoom.Encounters ~= nil then' + "`n" + '$1'
+    ) 'RoomLogic initial encounter start'
+}
+$menu = [IO.File]::ReadAllText("$repo/src/hack/menu.lua")
+$menu = Replace-Once $menu '(?m)^    report:close\(\)' (
+    '    StageReport.write(report, game)' + "`n    report:close()"
+) 'authority status publisher'
+$menu = 'local StageReport = import("hack/stage_report.lua")' + "`n" + $menu
+$report = [IO.File]::ReadAllText("$PSScriptRoot/stages/stage-report.lua").
+    Replace('__H2T_STAGE__', $Stage).Replace('__H2T_MOROS_STATE__', $MorosState).Replace('__H2T_COMBAT_STATE__', $CombatState)
+
+$root = (New-Item -ItemType Directory -Path $outPath).FullName
+$ship = (New-Item -ItemType Directory "$root/Ship").FullName
+$content = (New-Item -ItemType Directory "$root/Content").FullName
+$plugins = (New-Item -ItemType Directory "$ship/ReturnOfModding/plugins" -Force).FullName
+Get-ChildItem -LiteralPath "$game/Ship" -File | Copy-Item -Destination $ship
+Copy-Item -LiteralPath $loader -Destination "$ship/d3d12.dll" -Force
+foreach ($name in $packages) {
+    Copy-Item -LiteralPath "$dependencies/$name" -Destination $plugins -Recurse
+}
+$guiConfig = Join-Path (Split-Path $dependencies -Parent) 'config/Hell2Modding-Hell2Modding-GUI.cfg'
+if (Test-Path -LiteralPath $guiConfig -PathType Leaf) {
+    $configDir = (New-Item -ItemType Directory "$ship/ReturnOfModding/config").FullName
+    Copy-Item -LiteralPath $guiConfig -Destination $configDir
+}
+foreach ($item in Get-ChildItem -LiteralPath "$game/Content") {
+    if ($item.Name -eq 'Scripts') {
+        # Copy script files into a physical directory, even if the source uses
+        # redirects. The bootstrap writes only files in this new directory.
+        $scripts = (New-Item -ItemType Directory "$content/Scripts").FullName
+        Get-ChildItem -LiteralPath $item.FullName -File | Copy-Item -Destination $scripts
+    } elseif ($item.PSIsContainer) {
+        $null = New-Item -ItemType Junction -Path "$content/$($item.Name)" -Target $item.FullName
+    } else {
+        Copy-Item -LiteralPath $item.FullName -Destination $content
+    }
+}
+if ($map -eq 'Hub_Main' -or $emptyCombat) { [IO.File]::WriteAllText("$content/Scripts/RoomLogic.lua", $roomLogic) }
+if ($emptyCombat) { [IO.File]::WriteAllText("$content/Scripts/RunLogic.lua", $runLogic) }
+$plugin = "$plugins/MuGdxy-Hades2Together"
+Copy-Item -LiteralPath "$repo/src" -Destination $plugin -Recurse
+[IO.File]::WriteAllText("$plugin/hack/menu.lua", $menu)
+[IO.File]::WriteAllText("$plugin/hack/stage_report.lua", $report)
+$defaults = [IO.File]::ReadAllText("$repo/src/config.lua")
+$config = "local config = (function()`n$defaults`nend)()`nconfig.playerPort = 27780`nconfig.maxPlayers = 4"
+$authorityConfig = @"
+$config
+config.role = "serve"
+config.bindAddress = "127.0.0.1"
+config.observerSnapshots = false
+config.cliSnapshots = false
+config.stageName = "$Stage"
+config.stageCombatState = "$CombatState"
+config.stagePlayerSeats = { PlayerA = 1, PlayerB = 2, PlayerC = 3, PlayerD = 4 }
+return config
+"@
+[IO.File]::WriteAllText("$plugin/config.lua", $authorityConfig)
+foreach ($letter in 'A', 'B', 'C', 'D') {
+    $player = (New-Item -ItemType Directory "$root/players/$letter" -Force).FullName
+    $client = "$player/MuGdxy-Hades2Together"
+    Copy-Item -LiteralPath "$repo/src" -Destination $client -Recurse
+    # Use the ordinary party CLI and its normal TCP play configuration.
+    Copy-Item -LiteralPath "$PSScriptRoot/party/player.ps1", "$PSScriptRoot/party/player.lua" -Destination $player
+    [IO.File]::WriteAllText("$client/config.lua",
+        "$config`nconfig.role = `"play`"`nconfig.playerName = `"Player$letter`"`nconfig.serverAddress = `"127.0.0.1`"`nreturn config`n")
+}
+$null = New-Item -ItemType Directory "$root/profile/Hades2Together" -Force
+Copy-Item -LiteralPath "$PSScriptRoot/stages/stage.ps1" -Destination $root
+[IO.File]::WriteAllText("$root/stage-name.txt", $Stage)
+[IO.File]::WriteAllText("$root/moros-state.txt", $MorosState)
+[IO.File]::WriteAllText("$root/combat-state.txt", $CombatState)
+[pscustomobject]@{
+    Stage = $Stage
+    MorosState = $MorosState
+    CombatState = $CombatState
+    State = 'staged'
+    Scene = 'native-authority-package'
+    Root = $root
+    Endpoint = '127.0.0.1:27780'
+    StageCommand = "$root/stage.ps1"
+}
