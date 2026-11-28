@@ -359,6 +359,20 @@ def _choose(view, target, history, facts, milestones):
     advance = first("advance")
     if advance:
         return _take(advance)
+    if room == "Flashback_Hub_Main":
+        if phase == "retired":
+            stages = ("HypnosHideAndSeek01", "InspectHomerReveal01", "OdysseusHideAndSeek01",
+                      "HecateHideAndSeek01", "HecateHideAndSeek02", "HecateHideAndSeek03")
+            for key in stages:
+                if has("text", key):
+                    continue
+                action = first("interact" if key == "InspectHomerReveal01" else "dialogue",
+                               lambda offer: offer["key"] == key)
+                if action:
+                    return _take(action)
+                if key != "OdysseusHideAndSeek01":
+                    return _wait(f"waiting for the stock childhood scene to offer {key}")
+        return _wait("waiting for the stock childhood dialogue or ordinary Crossroads return")
     choices = [offer for offer in offers if offer["kind"] == "choice"]
     if choices:
         # Optional relationship prompts can be declined while their ordinary
