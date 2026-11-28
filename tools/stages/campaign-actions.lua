@@ -952,6 +952,11 @@ local function screenOffer(out, facts, ctx)
   end
 end
 
+local function pendingSurvivorUse(ctx)
+  local down = PrimaryDown.active(ctx.game, ctx.g)
+  return down and down.usePending
+end
+
 local function collect(ctx, pendingClear)
   local g, game, world = ctx.g, ctx.game, ctx.world
   local offers, facts = {}, {}
@@ -1059,13 +1064,18 @@ local function collect(ctx, pendingClear)
   collectCocoons(ctx, offers, facts, not ctx.screen and not g.PlayingTextLines and world.inputAllowed)
   if world.primaryDown and game.CampaignSurvivorUse then
     local lease, reason
+    local pending = pendingSurvivorUse(ctx)
     if ctx.screen or g.PlayingTextLines then
       reason = "stock_presentation_active"
+    elseif pending then
+      reason = "stock_survivor_use_pending"
     else
       lease, reason = game:CampaignSurvivorUse(world.generation)
     end
     ctx.survivorUse = lease
-    if reason then fact(facts, "blocked", "survivorUse", reason) end
+    if reason then
+      fact(facts, "blocked", "survivorUse", reason, pending and { id = pending.ObjectId, source = pending.Name })
+    end
     for id, entry in pairs(lease and lease.blocked or {}) do
       fact(facts, "survivorBlocked", entry.object.Name or tostring(id), entry.reason,
         { id = id, handler = entry.handler, survivorSeat = lease.seat, survivorActor = lease.actor.ObjectId })
@@ -2274,12 +2284,30 @@ local function pumpSurvivorUse(state, request, ctx)
     and not useable(g, action.id) then
     return finish(state, request, "completed", "stock_required_use_observed")
   end
-  move.step = move.step + 1
-  request.row.step = move.step
   if move.scheduled then
+    move.step = move.step + 1
+    request.row.step = move.step
     if move.step - move.scheduled > 600 then return finish(state, request, "failed", "stock_survivor_use_unconfirmed") end
     return
   end
+  -- A survivor's stock UseLoot can yield after its choice screen closes.
+  -- Keep the door neutral until the original worker releases the Use lane.
+  if pendingSurvivorUse(ctx) then
+    stop()
+    request.row.blockedReason = "stock_survivor_use_pending"
+    move.usePauseStart = move.usePauseStart or g._worldTime
+    move.useWaits = (move.useWaits or 0) + 1
+    if move.useWaits > 600 then return finish(state, request, "failed", "stock_survivor_use_pending") end
+    return
+  end
+  if move.useWaits then
+    if move.start and move.usePauseStart and g._worldTime then
+      move.start = move.start + g._worldTime - move.usePauseStart
+    end
+    move.useWaits, move.usePauseStart, request.row.blockedReason = nil, nil, nil
+  end
+  move.step = move.step + 1
+  request.row.step = move.step
   local current, unavailable = ctx.game:CampaignSurvivorUse(ctx.world.generation, seat, lease)
   local target = current and current.targets[action.id]
   if not target or target.object ~= action.subject or target.handler ~= action.fields.handler

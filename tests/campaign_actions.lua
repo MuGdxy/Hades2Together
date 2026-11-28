@@ -1238,7 +1238,7 @@ local craft = assert(find(rows, "key", "ToolPickaxe", "craft")).campaignOffer
 assert(submit("focused-craft", 5, craft))
 assert(purchases == 1 and stockBalance == 4 and reenables == 1 and loops == 1)
 
-screen, inputAllowed = nil, true
+screen, inputAllowed, g.CurrentHubRoom = nil, true, nil
 game.CampaignPrimaryDown = function() return true end
 game.PrimaryAlive = function() return false end
 survivorLease.dispatched = nil
@@ -1262,14 +1262,28 @@ g.AttemptUseDoor = function(target)
 end
 function game:UseWhilePrimaryDown(seat, id, bound)
   assert(seat == 4 and id == door.ObjectId and bound == survivorLease)
+  assert(not game.primaryDown.usePending)
   bound.dispatched = true
   g.AttemptUseDoor(door, {})
   return true
 end
+local down = { session = session, run = g.CurrentRun, hero = hero, usePending = secondLoot }
+game.primaryDown = down
+rows = publish()
+local premature = find(rows, "key", door.Room.Name, "exit")
+assert(not premature or not premature.campaignOffer, "a stock pickup worker still holds survivor Use")
+local pendingUse = assert(find(rows, "key", "survivorUse", "blocked"))
+assert(pendingUse.value == "stock_survivor_use_pending" and pendingUse.id == tostring(secondLoot.ObjectId))
+down.usePending = nil
 local guestDoor = assert(find(publish(), "key", door.Room.Name, "exit"))
 assert(guestDoor.destinationMode == "assigned" and guestDoor.destination == door.Room.Name)
 assert(submit("survivor-exit", 5, guestDoor.campaignOffer))
 publish()
+down.usePending = secondLoot
+local waitingDoor = assert(find(publish(), "campaignAck", "survivor-exit"))
+assert(guestDoorUses == 0 and waitingDoor.state == "accepted" and waitingDoor.dispatched == "false")
+assert(waitingDoor.blockedReason == "stock_survivor_use_pending")
+down.usePending = nil
 publish()
 local guestLeaving = assert(find(publish(), "campaignAck", "survivor-exit"))
 assert(guestDoorUses == 1 and guestLeaving.state == "accepted" and guestLeaving.dispatched == "true")
@@ -1282,7 +1296,7 @@ assert(guestArrival.destination == room.Name and guestArrival.arrivedGeneration 
 assert(guestArrival.sourceId == tostring(door.ObjectId) and guestArrival.sourceName == door.Name)
 assert(guestArrival.handlerObserved == "AttemptUseDoor" and guestArrival.pressed == "false" and guestDoorUses == 1)
 
-inputAllowed, g.CurrentHubRoom = true, nil
+inputAllowed, g.CurrentHubRoom, game.primaryDown = true, nil, nil
 game.CampaignPrimaryDown, game.CampaignSurvivorUse = nil, nil
 game.PrimaryAlive = function() return true end
 local mine = { Name = "PickaxePoint", ObjectId = 558089, ResourceName = "OreFSilver", Health = 3,
