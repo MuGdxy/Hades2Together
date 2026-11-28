@@ -97,6 +97,8 @@ Moros 领取是另一项操作。使用游戏里的命运清单，选择 `QuestU
 
 `reload-requested` 表示文件已经替换。检查私有 `Ship/ReturnOfModding/LogOutput.log` 的 `Lua reloaded` 和后续状态，确认载入成功。
 
+月神赐礼沿用战役的 `stage env <id> campaign <requestId> <mapGeneration> <offeredToken>`。先使用当前 `SpellDrop` 的 `interact` 令牌，再按原版对白逐行使用当时可用的 `advance` 令牌。原版选咒界面打开后，CLI 和场景准备控制页会显示实际可用的 `spell` 选项及其特性名。每次操作都应使用最新状态中的令牌。完成回执 `stock_spell_selected` 记录所选按钮、赐礼物件、实际装备的咒语和特性，以及原版必拾物件登记的清除结果。当前装备的咒语也会出现在 `campaignFact=spell` 和控制页中。
+
 ## 原版装载路径
 
 `RoomLogic.lua` 的 `OnPreThingCreation` 在空状态下把地图名交给 `StartNewGame`。`RunLogic.lua` 的 `StartNewRun` 按 `RoomData` 创建运行状态，`Hub_Main` 则定义在 `DeathLoopData.lua` 的 `HubRoomData`。Crossroads 场景在私有 `RoomLogic.lua` 副本中提前调用原版 `StartNewGame("F_Combat01")`，仅使用其合法的房间数据模板来初始化内存进度与英雄。引擎请求加载的地图始终是 `Hub_Main`。第一次加载选择 `Hub_Main.OnLoadEvents` 中普通的 `DeathAreaRoomTransition`，由原版挂接地图上的英雄并建立交互对象。后续进图按原版事件处理。

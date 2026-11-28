@@ -50,6 +50,19 @@ local function pickupWaiter(g, screen, pickup)
   end
 end
 
+local function spellDrop(g, object)
+  return object and object.Name == "SpellDrop" and object.OnUsedFunctionName == "OpenSpellScreen"
+    and type(object.ObjectId) == "number" and g.LootObjects and g.LootObjects[object.ObjectId] == object
+end
+
+local function spellDropWaiter(g, screen)
+  local source = screen and screen.Source
+  if not spellDrop(g, source) or not g.HasWaitUntil or not g.IdExists({ Id = source.ObjectId }) then return end
+  if screen.Name == "Dialog" then return pickupWaiter(g, screen, source) end
+  if screen.Name == "SpellScreen" and screen.KeepOpen and not screen.Closing
+    and g.HasWaitUntil("ScreenInputSpellScreen") then return "ScreenInputSpellScreen" end
+end
+
 local function weaponPurchaseButton(g, screen, button)
   return screen.Name == "WeaponShop" and button.Screen == screen and button.Index
     and screen.Components["PurchaseButton" .. button.Index] == button
@@ -116,6 +129,10 @@ local function worldFor(game, g)
       world.pickupWaiter = pickupWaiter(g, screen, pickup)
     end
   end
+  local spellWaiter = load and spellDropWaiter(g, screen)
+  if spellWaiter then
+    world.pickupId, world.pickupName, world.pickupWaiter = screen.Source.ObjectId, screen.Source.Name, spellWaiter
+  end
   local members = {}
   for seat = 1, 4 do
     local slot = game.session.slots[seat]
@@ -180,6 +197,7 @@ local objectKinds = {
   UseEscapeDoor = "exit", UseDreamRunDoor = "exit", DeathAreaSwitchRoom = "exit",
   UseLoot = "interact", UseConsumableItem = "interact", UseHealthFountain = "interact",
   UseDummyLoot = "interact", UseScyllaPearl = "interact", FamilyRescuePresentation = "interact",
+  OpenSpellScreen = "interact",
   UseNPC = "dialogue", UseGhostAdmin = "interact", UseQuestLog = "interact",
   UseHarvestPoint = "interact", UseShovelPoint = "interact", UsePickaxePoint = "interact",
   UseFishingPoint = "interact", UseExorcismPoint = "interact",
@@ -284,6 +302,7 @@ local function objectOffer(out, facts, ctx, object, id)
   local handler = doorHandler(object) or object.OnUsedFunctionName
   local key = object.Name or g.GetName({ Id = id }) or "unknown"
   local kind = objectKinds[handler]
+  if handler == "OpenSpellScreen" and not spellDrop(g, object) then kind = nil end
   if not kind then
     if required or handler or object.NotifyName or object.OnUseEvents and next(object.OnUseEvents) then
       fact(facts, "unknown", key, handler or "stock_use_event", { id = id, required = required or false })
@@ -312,7 +331,9 @@ local function objectOffer(out, facts, ctx, object, id)
     fact(facts, "locked", key, "tool_unavailable", { id = id, tool = tool })
     return
   end
-  if handler == "AttemptUseDoor" then
+  if handler == "OpenSpellScreen" then
+    fields.purpose = "seleneSpell"
+  elseif handler == "AttemptUseDoor" then
     if not object.ReadyToUse or not (object.Room or object.ReturnToPreviousRoom or object.ReturnToPreviousRoomName)
       or not g.CheckRoomExitsReady(ctx.room) or g.CheckSpecialDoorRequirement(object) ~= nil
       or object.EncounterCost and (next(ctx.room.ActiveEncounters or {}) or object.EncounterCostStarted) then return end
@@ -475,6 +496,11 @@ end
 local exitObservers = { DeathAreaSwitchRoom = true, UseEscapeDoor = true, UseDreamRunDoor = true, AttemptUseDoor = true }
 
 local function observeNativeUse(state, g, name, source, args, current)
+  if name == "AcceptAndCloseSpellScreen" then
+    local selection = state.pending and state.pending.spell
+    if selection and selection.screen == source and selection.button == args then selection.observed = true end
+    return
+  end
   if name == "DisplayTextLine" then
     state.dialogueSerial = (state.dialogueSerial or 0) + 1
     state.dialogue = { screen = source, source = args, line = current, serial = state.dialogueSerial }
@@ -512,6 +538,9 @@ local function observeNativeUse(state, g, name, source, args, current)
     end
   else
     move.interactionObserved = name
+    if name == "OpenSpellScreen" then
+      state.spellPickup = { scope = move.scope, source = source, required = fields.required }
+    end
     if name == "UsePickaxePoint" and not move.mining then
       move.mining = { health = source.Health, amount = g.GetResourceAmount(source.ResourceName) }
     elseif name == "UseScyllaPearl" and move.pearlBefore == nil then
@@ -539,6 +568,7 @@ local function installObservers(state, g, game)
   bind("DisplayTextLine")
   bind("CloseRunClearScreen")
   bind("LeaveRoom")
+  bind("AcceptAndCloseSpellScreen")
   for name in pairs(exitObservers) do bind(name) end
   for name, kind in pairs(objectKinds) do
     if kind ~= "exit" then bind(name) end
@@ -559,6 +589,18 @@ local function installObservers(state, g, game)
     end
     hooks.wrappers.OpenTraitTrayScreen, g.OpenTraitTrayScreen = wrapper, wrapper
   end
+end
+
+local function spellButton(ctx, component, button)
+  local g, screen = ctx.g, ctx.screen
+  local spell = g.SpellData and g.SpellData[button.SpellName]
+  return screen.Name == "SpellScreen" and spellDropWaiter(g, screen) == "ScreenInputSpellScreen"
+    and ctx.hero and not ctx.world.primaryDown and not ctx.world.handlingDeath
+    and not ctx.room.Leaving and ctx.game:PrimaryAlive(ctx.room, ctx.hero)
+    and type(component) == "string" and component:match("^PurchaseButton[1-3]$")
+    and button.Screen == screen and button.OnPressedFunctionName == "AcceptAndCloseSpellScreen"
+    and spell and spell.Name == button.SpellName and spell.TraitName == button.TraitName
+    and useable(g, button.Id)
 end
 
 local function screenOffer(out, facts, ctx)
@@ -608,7 +650,7 @@ local function screenOffer(out, facts, ctx)
     if other ~= screen and other.IgnoreOtherScreenInput then return end
   end
   if ctx.world.menuInstance then ctx.world.menuReady = true end
-  for _, button in pairs(screen.Components or {}) do
+  for component, button in pairs(screen.Components or {}) do
     if useable(g, button.Id) then
       local handler = button.OnPressedFunctionName
       local data = button.Data
@@ -618,7 +660,15 @@ local function screenOffer(out, facts, ctx)
         and key and not (g.GameState.QuestsViewed or {})[key] then
         offer(out, "questView", key, button, button.Id, { mode = "questView" })
       end
-      if handler == "HandleUpgradeChoiceSelection" and not screen.ChoiceMade then
+      if handler == "AcceptAndCloseSpellScreen" and spellButton(ctx, component, button) then
+        local pickup = ctx.game.campaignActions.spellPickup
+        if pickup and pickup.scope.load == ctx.load and pickup.source == screen.Source then
+          fields.required = pickup.required
+        end
+        fields.sourceId = screen.Source.ObjectId
+        fields.spellName, fields.traitName = button.SpellName, button.TraitName
+        offer(out, "spell", button.SpellName, button, button.Id, fields)
+      elseif handler == "HandleUpgradeChoiceSelection" and not screen.ChoiceMade then
         local stockItems = screen.Source and screen.Source.UpgradeOptions
         local item = stockItems and stockItems[button.Index]
         if item and not item.Blocked and button.LootData == screen.Source then
@@ -1003,6 +1053,7 @@ local function refresh(state, ctx)
       and old.fields.zeroCosts == new.fields.zeroCosts
       and old.fields.parentRequest == new.fields.parentRequest and old.fields.screenInstance == new.fields.screenInstance
       and old.fields.reward == new.fields.reward and old.fields.handler == new.fields.handler
+      and old.fields.sourceId == new.fields.sourceId and old.fields.traitName == new.fields.traitName
       and old.fields.healthCost == new.fields.healthCost and old.fields.encounterCost == new.fields.encounterCost
       and sameClear then
       new.token, new.spent, new.spentRequest = old.token, old.spent, old.spentRequest
@@ -1083,9 +1134,14 @@ local function execute(state, ctx, action, request)
     if fields.mode == "weaponCraft" and (not prepareWeaponCraft(state, ctx, action) or not g.HasWaitUntil(event)) then
       return false, "stock_weapon_focus_unconfirmed"
     end
+    if action.kind == "spell" then
+      request.spell = { scope = ctx, screen = ctx.screen, button = action.subject, source = ctx.screen.Source,
+        before = ctx.hero.SlottedSpell, fields = fields }
+    end
     g.CancelNotify({ Name = event })
     g.NotifyResultsTable[event] = action.id or "ContinueText"
     g.notifyExistingWaiters(event)
+    if request.spell then return end
     return true, action.id and "stock_component_dispatched" or "stock_dialogue_advanced"
   end
   return false, "unsupported_action"
@@ -1457,6 +1513,61 @@ local function pumpScyllaPearl(state, request, ctx)
   if move.presentationWaits > 600 then return finish(state, request, "failed", "stock_scylla_pearl_unconfirmed") end
 end
 
+local function sameSpellRoom(start, ctx)
+  return ctx.load and start.load == ctx.load and start.run == ctx.run and start.hero == ctx.hero
+    and start.world.generation == ctx.world.generation and sameMembers(start, ctx)
+    and not ctx.world.handlingDeath and not ctx.world.primaryDown and not ctx.room.Leaving
+end
+
+local function pumpSpellPickup(state, request, ctx)
+  local move, world = request.move, ctx.world
+  local action = move.action
+  if not sameSpellRoom(move.scope, ctx) then return finish(state, request, "rejected", "action_scope_changed") end
+  if not move.released then
+    local neutral, reason = submitSample(ctx, 0, 0)
+    if not neutral then return finish(state, request, "failed", reason or "stock_neutral_unconfirmed") end
+    move.released = true
+  end
+  local waiter = spellDropWaiter(ctx.g, ctx.screen)
+  if move.interactionObserved == "OpenSpellScreen" and waiter and ctx.screen.Source == action.subject then
+    local row = request.row
+    row.sourceId, row.sourceName, row.handlerObserved = action.id, action.fields.object, move.interactionObserved
+    row.screen, row.waiter = ctx.screen.Name, waiter
+    if row.screen == "Dialog" then row.dialogue = world.dialogue end
+    return finish(state, request, "completed", "stock_spell_presentation_observed")
+  end
+  move.presentationWaits = (move.presentationWaits or 0) + 1
+  if move.presentationWaits > 600 then return finish(state, request, "failed", "stock_spell_source_unconfirmed") end
+end
+
+local function acquiredSpell(ctx)
+  local spell = ctx.hero and ctx.hero.SlottedSpell
+  local author = spell and ctx.g.SpellData and ctx.g.SpellData[spell.Name]
+  local trait = author and ctx.g.GetHeroTrait and ctx.g.GetHeroTrait(author.TraitName)
+  if trait and trait.Name == author.TraitName and spell.TraitName == author.TraitName then return spell end
+end
+
+local function pumpSpellSelection(state, request, ctx)
+  local selection, g = request.spell, ctx.g
+  if not sameSpellRoom(selection.scope, ctx) then return finish(state, request, "rejected", "action_scope_changed") end
+  local spell, fields = acquiredSpell(ctx), selection.fields
+  local required = g.MapState and g.MapState.RoomRequiredObjects
+  if selection.observed and spell and spell ~= selection.before
+    and spell.Name == fields.spellName and spell.TraitName == fields.traitName
+    and ctx.screen ~= selection.screen and (not g.ActiveScreens or g.ActiveScreens.SpellScreen ~= selection.screen)
+    and required and required[fields.sourceId] == nil and g.IdExists({ Id = fields.sourceId }) == false then
+    local row = request.row
+    row.screen, row.waiter = selection.screen.Name, fields.event
+    row.handlerObserved, row.buttonId = fields.handler, selection.button.Id
+    row.sourceId, row.sourceName = fields.sourceId, selection.source.Name
+    row.spellName, row.traitName = spell.Name, spell.TraitName
+    row.traitAcquired, row.requiredCleared, row.itemRemoved = true, true, true
+    return finish(state, request, "completed", "stock_spell_selected")
+  end
+  selection.waits = (selection.waits or 0) + 1
+  if selection.waits > 600 then return finish(state, request, "failed", "stock_spell_selection_unconfirmed") end
+end
+
 local function pumpMining(state, request, ctx)
   local move, g = request.move, ctx.g
   local start, action = move.scope, move.action
@@ -1653,6 +1764,9 @@ local function pumpMove(state, request, ctx)
   if move.pressed and action.fields.handler == "UseScyllaPearl" then
     return pumpScyllaPearl(state, request, ctx)
   end
+  if move.pressed and action.fields.handler == "OpenSpellScreen" then
+    return pumpSpellPickup(state, request, ctx)
+  end
   if move.pressed and action.fields.handler == "UsePickaxePoint" then
     return pumpMining(state, request, ctx)
   end
@@ -1783,6 +1897,7 @@ local function pump(state, ctx)
   local request = state.pending
   if not request then return end
   if request.move then return pumpMove(state, request, ctx) end
+  if request.spell then return pumpSpellSelection(state, request, ctx) end
   if request.kill then
     local receipt = ctx.game:KillAllReceipt()
     if not receipt or receipt.id ~= request.kill then return finish(state, request, "failed", "stock_clear_receipt_lost") end
@@ -1983,6 +2098,8 @@ local function progress(state, ctx, facts)
   local g, world, run = ctx.g, ctx.world, ctx.run
   local gs = g.GameState
   if not gs then return end
+  local spell = acquiredSpell(ctx)
+  if spell then fact(facts, "spell", spell.Name, spell.TraitName, { acquired = true }) end
   if (ctx.load or world.phase == "credits") and state.roomObserved ~= world.generation then
     state.roomObserved = world.generation
     local rowKey = world.map .. "/" .. world.generation
