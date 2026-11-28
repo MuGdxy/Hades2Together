@@ -299,6 +299,58 @@ class CampaignGuardianClearTest(unittest.TestCase):
         self.assertFalse(proof.valid_clear_restart(survivor, {**offer, "key": "HecateSpawns02"}))
         self.assertEqual(next_action(proof.policy_view(survivor), "main", proof.history)["token"], "c3")
 
+    def following_hecate_child(self, *, receipt=None, offer=BATCH, events=True):
+        proof, intent = self.begin_hecate_batch()
+        stopped = {key: value for key, value in intent.items() if key != "at"}
+        stopped.update(state="failed", reason="stock_clear_attacker_changed", encounterCompleted="false", lastWave="1",
+                       workerSettled="true", workerPending="0", workerInFlight="0", workerStarted="4", workerReturned="4")
+        stopped.update(receipt or {})
+        report = hecate_aftermath({**offer, "key": "HecateSpawns02"} if offer else None, stopped,
+                                  token="c3", survivor=True, child_complete=True)
+        raw = report.raw
+        if events:
+            raw += ("\ncampaignEvent=12 kind=guardianChild value=active generation=39 instance=39 night=5 "
+                    "map=F_Boss01 dream=false detail=1 key=HecateSpawns02")
+        current = Snapshot(dict(snapshot=raw, players=report.players, authorityStart=report.identity[1]))
+        proof.check_action(current, current.events, {"at": 4})
+        proof.retire_failed_clear(current, proof.failed_clear())
+        proof.last = current
+        return proof
+
+    def test_hecate_following_child_replaces_failed_ownership_only_when_intent_is_recorded(self):
+        proof = self.following_hecate_child()
+        original, _ = proof.pending
+        failure = proof.failures[-1]
+        expected = {"request": "r2", "completedEvent": "11", "activeEvent": "12"}
+        self.assertEqual(proof.following_guardian_child(proof.last), {"token": "c3", "proof": expected})
+        offer = proof.last.offered["c3"]
+        intent = dict(request="r3", generation="39", at=5, **{key: value for key, value in offer.items() if key != "mode"})
+        with self.assertRaises(Blocked):
+            proof.begin_action({**intent, "followingGuardianChild": {**expected, "activeEvent": "13"}})
+        self.assertEqual(proof.pending[0], original)
+        proof.begin_action({**intent, "followingGuardianChild": expected})
+        self.assertEqual(proof.pending[0]["request"], "r3")
+        self.assertIn("c2", proof.cancelled_tokens)
+        self.assertIsNone(proof.following_guardian_child(proof.last))
+        self.assertEqual(proof.failures, [failure])
+        self.assertFalse(proof.nights)
+        self.assertEqual([action["key"] for action in proof.history], ["BossHecate01"])
+
+    def test_hecate_following_child_needs_drained_original_and_unexpired_exact_survivor_offer(self):
+        for args in ({"receipt": {"workerReturned": "3"}}, {"receipt": {"workerInFlight": "1"}},
+                     {"offer": None}, {"events": False}, {"offer": {**BATCH, "guardianActor": "510168"}}):
+            with self.subTest(readback=args):
+                proof = self.following_hecate_child(**args)
+                self.assertIsNone(proof.following_guardian_child(proof.last))
+                self.assertEqual(proof.pending[0]["request"], "r2")
+
+        proof = self.following_hecate_child()
+        for raw in (proof.last.raw.replace("campaignEvent=12 ", "campaignEvent=13 "),
+                    proof.last.raw.replace("actor=3 inputBound=true eligible=true", "actor=3 inputBound=false eligible=false"),
+                    proof.last.raw.replace("encounterState=active", "encounterState=complete")):
+            current = Snapshot(dict(snapshot=raw, players=proof.last.players, authorityStart=proof.last.identity[1]))
+            self.assertIsNone(proof.following_guardian_child(current))
+
     def test_remaining_guardians_use_the_exact_retail_room_and_live_death_source(self):
         for biome, name, rooms in GUARDIANS:
             for variant, room in enumerate(rooms, 1):
