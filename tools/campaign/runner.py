@@ -1249,10 +1249,30 @@ class Evidence:
         failure = self.blocked_action
         offer, ack = failure["offer"], failure["ack"]
         source = self.pending[1]
-        if (source.clear_offer_ready(offer) and ack.get("state") == "failed" and ack.get("reason") in {
-                    "room_changed_before_stock_Kill_returned", "stock_clear_attacker_changed", "stock_clear_room_departed"}):
+        if not source.clear_offer_ready(offer) or ack.get("state") != "failed":
+            return None
+        if (ack.get("reason") in {"room_changed_before_stock_Kill_returned", "stock_clear_attacker_changed",
+                                  "stock_clear_room_departed"}
+                or self.protected_encounter_clear(offer, ack)):
             return failure
         return None
+
+    @staticmethod
+    def protected_encounter_clear(offer, ack):
+        if (ack.get("reason") != "stock_encounter_clear_protected_enemy"
+                or offer.get("method") != "encounter" or ack.get("method") != "encounter"
+                or ack.get("wave") != offer.get("wave") or ack.get("encounterCompleted") != "false"
+                or ack.get("workerSettled") != "true" or ack.get("workerPending") != "0"
+                or ack.get("workerInFlight") != "0"
+                or any(ack.get(field) != offer.get(field) for field in ("survivorSeat", "survivorActor"))):
+            return False
+        keys = ("batches", "targets", "resolved", "deaths", "armorSteps", "workerStarted", "workerReturned", "lastWave")
+        counts = [number(ack.get(key)) for key in keys]
+        if None in counts:
+            return False
+        batches, targets, resolved, deaths, armor, started, returned, last_wave = counts
+        return (batches > 0 and 0 < resolved <= returned == started == targets
+                and resolved == deaths + armor and 0 < (number(offer.get("wave")) or 0) <= last_wave)
 
     @staticmethod
     def clear_scope(snapshot):
@@ -1337,18 +1357,22 @@ class Evidence:
         intent, source = self.pending
         if self.is_unconfirmed(current):
             return
+        protected = failure["ack"].get("reason") == "stock_encounter_clear_protected_enemy"
         if current.generation == source.generation:
+            if protected:
+                return
             if self.clear_scope(current) == self.clear_scope(source):
                 self.settle_failed_clear_in_room(current, failure)
             else:
                 self.retire_failed_clear_for_next_wave(current, failure)
             return
-        require(current.world.get("hub") == "true" and current.world.get("heroDead") == "true"
+        require((not protected or current.map == "Hub_Main") and current.world.get("hub") == "true"
+                and current.world.get("heroDead") == "true"
                 and current.phase in {"retired", "presentation"},
                 "Failed stock clear did not reach an adjacent natural return")
         loaded = self.scoped_arrival(source, current, current.map)
         require(self.newer_room_event(source, loaded), "Failed stock clear lacks a new stock return instance")
-        if current.phase != "retired" or not current.actors:
+        if current.phase != "retired" or not current.actors or (protected and not current.stock_room_ready()):
             return
         self.clear_retirements.append({"request": intent["request"], "token": intent["token"],
                                       "before": source.world, "after": current.world,
