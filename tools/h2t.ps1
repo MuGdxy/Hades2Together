@@ -122,7 +122,7 @@ if ($Command -and $Command.Count -gt 0) {
                 Write-Output 'stage connect <id> <seat|all> | disconnect <id> <seat> | rejoin <id> <seat>'
                 Write-Output 'stage input <id> <seat> <x> <y> [action ...] | claim <id> <seat> <opportunity> <option>'
                 Write-Output 'stage env <id> enemy <type> <count> <hp> | boon <seed> PoseidonUpgrade | door <id> | kill-all'
-                Write-Output 'stage quest <id> cash-out QuestUnlockMoros | claim <seat> <quest>'
+                Write-Output 'stage quest <id> status <quest> | cash-out <quest> | claim <seat> <quest>'
                 Write-Output 'stage wallet <id> quote <seat> gift:dora-first | spend <seat> gift:dora-first <quoteId>'
                 Write-Output 'stage garden <id> plant|harvest <plotId>'
                 exit 0

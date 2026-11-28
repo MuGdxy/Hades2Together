@@ -915,7 +915,10 @@ function Game:HubRewardGeneration()
 end
 
 function Game:HubRewardLines(viewer)
-  return HubRewards.lines(self, rom.game, viewer)
+  local stock = rom.game
+  if not HubRewards.generation(self, stock) then return {} end
+  local quests = not viewer and StockQuest.stageStatuses(self, stock)
+  return HubRewards.lines(self, stock, viewer, quests)
 end
 
 function Game:HubWalletRequest(seat, request)

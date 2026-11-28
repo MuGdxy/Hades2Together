@@ -155,7 +155,15 @@
     const ready = writable && selected?.canAct && summary.roomReady === "true";
     const players = selected?.players || [];
     const walletResults = players.map((player) => player.walletResult);
-    const key = JSON.stringify([selected?.id, selected?.preset, selected?.quest, rows, walletResults,
+    const questSelect = el("stageQuestName");
+    const previousQuest = questSelect.value;
+    const catalog = rows.filter((row) => row.hubQuest);
+    options(questSelect, catalog.map((row) => [row.hubQuest, row.hubQuest]));
+    if (!catalog.some((row) => row.hubQuest === previousQuest) && catalog.some((row) => row.hubQuest === "QuestUnlockMoros")) {
+      questSelect.value = "QuestUnlockMoros";
+    }
+    const questName = questSelect.value;
+    const key = JSON.stringify([selected?.id, selected?.preset, selected?.quest, questName, rows, walletResults,
       players.map((player) => [player.requestedSeat, player.name, player.connection]), connected, ready, generation, summary.instance, summary.questReady]);
     if (key === lastHub) return;
     lastHub = key;
@@ -166,9 +174,9 @@
       return control;
     }
 
-    const quest = rows.find((row) => row.hubQuest === "QuestUnlockMoros");
-    const stock = selected?.quest?.find((row) => row.quest === "QuestUnlockMoros");
-    el("stageQuest").hidden = !hub || (!quest && !stock);
+    const quest = catalog.find((row) => row.hubQuest === questName);
+    const stock = selected?.quest?.find((row) => row.quest === questName);
+    el("stageQuest").hidden = !hub || !quest;
     facts(el("stageQuestData"), [
       ["原版状态", quest?.status || stock?.status], ["结算状态", quest?.state], ["请求编号", quest?.request],
       ["说明", quest?.reason], ["资源", quest?.resource || stock?.reward], ["奖励数量", quest?.amount || stock?.amount],
@@ -178,24 +186,28 @@
       ] : []),
     ]);
     const questActions = [];
-    if (["Hub_Main", "QuestUnlockMoros"].includes(selected?.preset)) {
-      questActions.push(button("由隔离权威领取", "quest-cash-out", { quest: "QuestUnlockMoros" }, ready && Boolean(quest)));
-    }
-    for (const seat of connected) {
-      const player = players.find((entry) => String(entry.requestedSeat) === seat);
-      questActions.push(button("由席位 " + seat + " 领取", "quest-claim",
-        { seat, quest: "QuestUnlockMoros", scope: summary.instance, connection: player.connection }, ready && Boolean(quest)));
+    if (quest) {
+      if (["Hub_Main", "QuestUnlockMoros"].includes(selected.preset)) {
+        questActions.push(button("由隔离权威领取", "quest-cash-out", { quest: questName }));
+      }
+      for (const player of players) {
+        const seat = String(player.requestedSeat);
+        if (!connected.includes(seat)) continue;
+        questActions.push(button("由席位 " + seat + " 领取", "quest-claim",
+          { seat, quest: questName, scope: summary.instance, connection: player.connection }));
+      }
     }
     el("stageQuestActions").replaceChildren(...questActions);
-    el("stageQuestCredits").replaceChildren(...players.flatMap((player) => {
+    el("stageQuestCredits").replaceChildren(...(quest ? players : []).map((player) => {
       const seat = String(player.requestedSeat);
-      const credit = rows.find((row) => row.hubQuestCredit === "QuestUnlockMoros" && row.seat === seat);
-      const proximity = selected.preset === "QuestUnlockMoros" && rows.find((row) => row.hubProximity === seat);
-      if (!credit && !proximity) return [];
-      return [hubCard("席位 " + seat + " · 预言", [
+      const credit = rows.find((row) => row.hubQuestCredit === questName && row.seat === seat);
+      const wallet = rows.find((row) => row.hubWallet === seat && row.resource === quest.resource);
+      const proximity = stock && rows.find((row) => row.hubProximity === seat);
+      return hubCard("席位 " + seat + (player.name ? " · " + player.name : ""), [
         ...(proximity ? [["距预言清单", proximity.distance], ["在交互范围内", truth(proximity.inRange)]] : []),
-        ...(credit ? [["到账状态", credit.status], ["资源", credit.resources], ["事件", credit.event]] : []),
-      ])];
+        ["当前余额", wallet?.balance ?? wallet?.reason], ["到账状态", credit?.status],
+        ...(credit ? [["到账资源", credit.resources], ["事件", credit.event]] : []),
+      ]);
     }));
 
     const fixture = rows.find((row) => row.giftFixture);
@@ -382,6 +394,7 @@
   }
 
   el("stagePreset").addEventListener("change", presetChanged);
+  el("stageQuestName").addEventListener("change", render);
   el("stageSelect").addEventListener("change", () => { notify(""); render(); refresh(); });
   el("showStages").addEventListener("click", () => list());
   el("stageStart").addEventListener("click", () => action("start"));

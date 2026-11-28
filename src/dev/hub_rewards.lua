@@ -61,16 +61,14 @@ function Hub.generation(game, stock)
   end
 end
 
-function Hub.lines(game, stock, viewer)
+function Hub.lines(game, stock, viewer, quests)
   local out = {}
-  if not Hub.generation(game, stock) then return out end
   local seats, names = {}, { GiftPoints = true }
   for seat = 1, Session.capacity(game.session) do
     if game.session.slots[seat] and (not viewer or viewer == seat) then seats[#seats + 1] = seat end
   end
   -- Production quest rows already travel through the per-peer quest projection.
-  if not viewer then
-    local quest = game:QuestCashOutStatus("QuestUnlockMoros")
+  for _, quest in ipairs(quests or {}) do
     out[#out + 1] = row("hubQuest", quest.quest, quest, { "status", "state", "request", "resource", "amount" })
     if quest.resource then names[quest.resource] = true end
     for _, seat in ipairs(seats) do credit(out, "hubQuestCredit", quest.quest, seat, quest.receipts[seat], names) end
@@ -129,7 +127,7 @@ function Hub.stageCommand(game, stock, config, words)
   local verb, target = words[3], words[4]
   if words[2] == "quest" and #words == 5 and verb == "cash-out"
     and (config.stageName == "Hub_Main" or config.stageName == "QuestUnlockMoros")
-    and target == "QuestUnlockMoros" then
+    and #target <= 128 and target:match("^[%w_]+$") then
     return game:CashOutQuest(target)
   end
   if words[2] == "garden" and #words == 6 and config.stageName == "MysteryGarden" then

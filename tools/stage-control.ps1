@@ -422,6 +422,18 @@ function Test-StageHubNumber([string]$Value, [long]$Max = 9007199254740991) {
     return $Value -cmatch '\A[1-9][0-9]{0,15}\z' -and [long]$Value -le $Max
 }
 
+function Get-StageQuestView($View, [string]$QuestName) {
+    if ($QuestName -cnotmatch '\A[A-Za-z0-9_]{1,128}\z') { throw 'Use an exact retail quest name.' }
+    $quest = $View.hub | Where-Object { $_.hubQuest -ceq $QuestName }
+    if (-not $quest) { throw 'Choose an exact quest from the fresh Crossroads catalog in stage status.' }
+    $wallets = @($View.hub | Where-Object { $_.hubWallet -and $_.resource -ceq $quest.resource })
+    $credits = @($View.hub | Where-Object { $_.hubQuestCredit -ceq $QuestName })
+    $fixture = $View.quest | Where-Object { $_.quest -ceq $QuestName }
+    $result = @{ id = $View.id; quest = $quest; wallets = $wallets; credits = $credits }
+    if ($fixture) { $result.fixture = $fixture }
+    return $result
+}
+
 function Invoke-StageHubAction([string[]]$Words, [string]$Root, $View, [string]$ExpectedGeneration,
     [string]$ExpectedScope, [string]$ExpectedConnection) {
     $group, $verb = $Words[0], $Words[2]
@@ -449,7 +461,8 @@ function Invoke-StageHubAction([string[]]$Words, [string]$Root, $View, [string]$
         $quote = if ($verb -ceq 'spend') { " $($Words[5])" } else { '' }
         return (Invoke-StagePlayerAction @('hub-player', $Words[1], $seat, "wallet $verb $target$quote @$generation") $Root $View)
     }
-    if ($group -ceq 'quest' -and $verb -ceq 'claim' -and $Words.Count -eq 5 -and $target -cmatch '\A[A-Za-z0-9_]{1,128}\z') {
+    if ($group -ceq 'quest' -and $verb -ceq 'claim' -and $Words.Count -eq 5) {
+        $null = Get-StageQuestView $View $target
         $instance = $View.summary.instance
         if (-not (Test-StageHubNumber $instance) -or ($ExpectedScope -and $instance -cne $ExpectedScope)) {
             throw 'The selected Crossroads instance changed. Refresh and retry.'
@@ -458,7 +471,8 @@ function Invoke-StageHubAction([string[]]$Words, [string]$Root, $View, [string]$
     }
     $target = $Words[3]
     if ($group -ceq 'quest' -and $verb -ceq 'cash-out' -and $Words.Count -eq 4 -and
-        $target -ceq 'QuestUnlockMoros' -and $View.preset -cin @('QuestUnlockMoros', 'Hub_Main')) {
+        $View.preset -cin @('QuestUnlockMoros', 'Hub_Main')) {
+        $null = Get-StageQuestView $View $target
         $line = "hub quest cash-out $target @$generation"
     } elseif ($group -ceq 'garden' -and $verb -cin @('plant', 'harvest') -and $Words.Count -eq 4 -and
         (Test-StageHubNumber $target 2147483647) -and $View.preset -ceq 'MysteryGarden') {
@@ -468,7 +482,7 @@ function Invoke-StageHubAction([string[]]$Words, [string]$Root, $View, [string]$
         if ($ExpectedScope -and $serial -cne $ExpectedScope) { throw 'The selected planting changed. Refresh and retry.' }
         $line = "hub garden $verb $target @$generation #$serial"
     } else {
-        throw 'Use quest <id> cash-out QuestUnlockMoros, quest <id> claim <seat> <quest> or garden <id> plant|harvest <plot>.'
+        throw 'Use quest <id> cash-out <quest>, quest <id> claim <seat> <quest> or garden <id> plant|harvest <plot>.'
     }
     Add-ControlCommand $line (Get-StageQueue $Root)
     return "queued $line"
@@ -482,6 +496,9 @@ function Invoke-StageAction([string[]]$Words, [string]$ExpectedGeneration, [stri
     $store = Get-StageStore
     $root = Join-Path $store $id
     if ($op -ceq 'status' -and $Words.Count -eq 2) { return (Get-StageView $store $id) }
+    if ($op -ceq 'quest' -and $Words.Count -eq 4 -and $Words[2] -ceq 'status') {
+        return (Get-StageQuestView (Get-StageView $store $id) $Words[3])
+    }
     if (Get-ReadOnlyMode (Get-ControlStatus)) { throw 'The current observer or play client is read-only.' }
     $digest = [Security.Cryptography.SHA256]::Create()
     try { $key = [BitConverter]::ToString($digest.ComputeHash([Text.Encoding]::UTF8.GetBytes($root.ToUpperInvariant()))) }

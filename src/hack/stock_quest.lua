@@ -351,7 +351,7 @@ local function fail(g, request, reason)
   end
 end
 
-function StockQuest.status(game, g, quest)
+function StockQuest.status(game, g, quest, skipBalances)
   local view = { quest = quest, status = stockStatus(g, quest), state = "unavailable", receipts = {}, balances = {} }
   local definition = quests(g).byName[quest]
   if not authority(game) or not definition then
@@ -362,7 +362,7 @@ function StockQuest.status(game, g, quest)
   local entry = readEntry(g.GameState, key)
   view.resource = entry and entry.resource or definition.RewardResourceName
   view.amount = entry and entry.amount or definition.RewardResourceAmount
-  if g.GameState and g.GameState.Resources then view.balances = readBalances(game, g, view.resource) end
+  if not skipBalances and g.GameState and g.GameState.Resources then view.balances = readBalances(game, g, view.resource) end
   if entry then view.receipts = readReceipts(game, g, quest, entry) end
 
   local request = game.stockQuestRequest
@@ -402,6 +402,12 @@ function StockQuest.status(game, g, quest)
     end
   end
   return view
+end
+
+function StockQuest.stageStatuses(game, g)
+  local statuses = {}
+  for _, quest in ipairs(quests(g).names) do statuses[#statuses + 1] = StockQuest.status(game, g, quest, true) end
+  return statuses
 end
 
 local function isolated(g)
