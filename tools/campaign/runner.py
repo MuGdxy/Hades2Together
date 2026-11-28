@@ -368,6 +368,23 @@ class Snapshot:
             return fact
         return {}
 
+    def hecate_aftermath_quote(self, offer):
+        # Once stock Kill unregisters Hecate, the existing adapter can quote
+        # her remaining stock child without a living guardianOwner.
+        normal = self.map == "F_Boss01" and self.world.get("encounter") == "BossHecate01"
+        enhanced = self.map == "F_Boss02" and self.world.get("encounter") == "BossHecate02"
+        if not (normal or enhanced):
+            return False
+        child = "HecateSpawns" if normal else "HecateEMSpawns"
+        target, name = offer.get("targetId"), offer.get("targetName")
+        return (offer.get("key") in {child + "01", child + "02"} and offer.get("wave") == "1"
+                and bool(number(self.world.get("hostiles")))
+                and not self.stock_fact("bossPhase", "Hecate") and not self.stock_fact("guardianTarget", "Hecate")
+                and not {"guardianParent", "guardianActor"} & offer.keys()
+                and (offer.get("method") == "kill" and target is None and name is None
+                     or offer.get("method") == "damage" and bool(number(target))
+                     and name == ("LightRanged" if normal else "LightRanged_Elite")))
+
     def guardian_clear_quote(self, offer):
         world = self.world
         if (not self.guardian_room() or not self.stock_room_ready() or not self.members
@@ -379,6 +396,8 @@ class Snapshot:
         biome, encounter = self.map[0], world.get("encounter")
         if encounter not in BOSS_ENCOUNTERS[biome]:
             return False
+        if self.hecate_aftermath_quote(offer):
+            return True
         boss = BOSS_ACTORS[biome]
         target, name, method, wave = (offer.get(field) for field in ("targetId", "targetName", "method", "wave"))
         if "guardianParent" in offer or "guardianActor" in offer:
@@ -632,6 +651,11 @@ class Evidence:
                 or "guardianParent" in offer or "guardianActor" in offer)):
             if not snapshot.clear_offer_ready(offer):
                 return False
+            if snapshot.hecate_aftermath_quote(offer):
+                if not self.settled_hecate_parent(snapshot):
+                    return False
+                if {"survivorSeat", "survivorActor"} & offer.keys():
+                    return snapshot.survivor_clear(offer)
             if self.guardian_kill_recorded(snapshot, offer):
                 return False
             if offer.get("method") == "guardianKill" and ({"survivorSeat", "survivorActor"} & offer.keys()):
@@ -896,6 +920,13 @@ class Evidence:
             action.get("method") == "guardianKill" and action.get("targetId") == target
             and action["key"] == offer["key"] and self.stock_room_scope(action["before"]) == self.stock_room_scope(snapshot.world)
             for action in self.history)
+
+    def settled_hecate_parent(self, snapshot):
+        scope, encounter = self.stock_room_scope(snapshot.world), snapshot.world.get("encounter")
+        return next((action for action in reversed(self.history)
+                     if action.get("method") == "guardianKill" and action.get("targetName") == "Hecate"
+                     and action["key"] == encounter and action["ack"].get("targetDead") == "true"
+                     and self.stock_room_scope(action["before"]) == scope), None)
 
     def record_dispatch_expiry(self, current, intent, before, ack, queue, fresh_offer=None):
         self.dispatch_expiries[intent["request"]] = {

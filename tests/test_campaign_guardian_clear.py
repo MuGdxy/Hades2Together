@@ -207,6 +207,33 @@ class CampaignGuardianClearTest(unittest.TestCase):
                               authorityStart=live.identity[1], players=live.players))
         self.assertEqual(next_action(proof.policy_view(fresh), "main", [])["token"], "c2")
 
+    def test_hecate_legacy_survivor_adds_need_a_settled_same_room_boss_kill(self):
+        proof, intent = self.begin_lethal()
+        add = {key: value for key, value in CHILD.items() if key not in {"guardianParent", "guardianActor"}}
+        report = snapshot(add, survivor=True)
+        raw = "\n".join(line for line in report.raw.splitlines() if not line.startswith("campaignFact=bossPhase"))
+        live = Snapshot(dict(snapshot=raw, authorityStart=report.identity[1], players=report.players))
+        offer = live.offered["c1"]
+        self.assertFalse(proof.action_source(live, offer))
+        proof.check_action(snapshot(None, self.complete(intent, targetDead="true"), survivor=True), [], {"at": 2})
+        self.assertTrue(proof.action_source(live, offer))
+        self.assertFalse(proof.action_source(snapshot(add, survivor=True, generation=40), offer))
+        for invalid in ({"key": "UnrelatedAdds"}, {"wave": "2"}, {"targetName": "HecateCopy"},
+                        {"survivorActor": "4"}, {"guardianParent": "BossHecate01", "guardianActor": "510168"}):
+            self.assertFalse(proof.action_source(live, {**offer, **invalid}))
+
+        quote = Snapshot(dict(snapshot=live.raw.replace("campaignOffer=c1 ", "campaignOffer=c2 "),
+                              authorityStart=live.identity[1], players=live.players))
+        proof.last = quote
+        child = dict(request="r2", token="c2", kind="clear", key="HecateSpawns01", generation="39",
+                     survivorSeat="3", survivorActor="3", at=3)
+        proof.begin_action(child)
+        receipt = snapshot(None, self.complete(child), survivor=True)
+        proof.check_action(Snapshot(dict(snapshot=receipt.raw.replace("campaignAck=r1 ", "campaignAck=r2 "),
+                                         authorityStart=receipt.identity[1], players=receipt.players)), [], {"at": 4})
+        self.assertEqual(proof.history[-1]["key"], "HecateSpawns01")
+        self.assertFalse(proof.nights)
+
     def test_remaining_guardians_use_the_exact_retail_room_and_live_death_source(self):
         for biome, name, rooms in GUARDIANS:
             for variant, room in enumerate(rooms, 1):
