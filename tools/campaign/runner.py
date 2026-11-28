@@ -323,6 +323,10 @@ class Evidence:
         self.pending_ack = None
         self.pending_dispatch_expiry = None
         self.pending_use_observed = False
+        self.continuation_pending = None
+        self.continuation_failed = None
+        self.continuations = []
+        self.continuation_progress = {}
         self.history = []
         self.failures = []
         self.dispatch_expiries = {}
@@ -442,7 +446,7 @@ class Evidence:
         require(intent["token"] not in self.cancelled_tokens, "The cancelled stock offer cannot be submitted again")
         offer = before.offered.get(intent["token"])
         require(offer and offer["kind"] == intent["kind"] and offer["key"] == intent["key"]
-                and before.world["generation"] == intent["generation"],
+                and before.world["generation"] == intent["generation"] and "parentRequest" not in offer,
                 "Action has no matching live offer at its source generation")
         require(not self.deferred_approach(before, offer), "This optional stock approach is deferred for the current room visit")
         require(self.fresh_gathering_offer(before, offer), "This stock gathering site needs a verified lower health")
@@ -461,6 +465,7 @@ class Evidence:
                                 and action.get("handler") == offer["handler"] for action in self.history),
                     "The native survivor target was already used or differs from its offer")
         require(intent["request"] not in self.dispatch_expiries
+                and not any(row["request"] == intent["request"] for row in self.continuations)
                 and not any(row["request"] == intent["request"] for row in self.history + self.failures),
                 "Repeated request id")
         if self.purchase_ready:
@@ -498,6 +503,112 @@ class Evidence:
             require("fates_epilogue" in self.milestones and not before.credits() and before.wallet(),
                     "Fates cash-out needs a prior narrative milestone and four baseline wallets")
             self.reward_before = before.wallet()
+
+    def continuation_offer(self, snapshot, offer):
+        if not self.pending or self.blocked_action or offer.get("mode") != "notify" or offer["token"] in self.cancelled_tokens:
+            return False
+        parent, source = self.pending
+        attack = source.offered[parent["token"]]
+        target = self.clear_damage_target(attack)
+        receipt = snapshot.acks.get(parent["request"], {})
+        world = snapshot.world
+        biome = (source.map or "")[:1]
+        if (not target or source.world.get("dream") != "false" or offer.get("parentRequest") != parent["request"]
+                or not re.fullmatch(r"[FGHINOPQ]_Boss0[12]", source.map or "")
+                or parent["key"] not in BOSS_ENCOUNTERS.get(biome, ()) or source.world.get("encounter") != parent["key"]
+                or snapshot.members != source.members or snapshot.identity != source.identity or snapshot.boot != source.boot
+                or self.stock_room_scope(world) != self.stock_room_scope(source.world)
+                or not snapshot.stock_room_ready() or snapshot.phase != "presentation"
+                or receipt.get("state") != "accepted" or receipt.get("workerInFlight") != "1"
+                or any(receipt.get(field) != parent[field] for field in ("request", "generation", "kind", "key", "token"))
+                or not number(offer.get("screenInstance")) or offer["screenInstance"] != world.get("screenInstance")
+                or offer.get("event") != world.get("waiter")):
+            return False
+        if world.get("screen") == "RunClear":
+            return (source.map in {"I_Boss01", "Q_Boss01", "Q_Boss02"}
+                    and offer.get("kind") == "close" and offer.get("key") == "RunClear"
+                    and offer.get("handler") == "CloseRunClearScreen" and offer.get("event") == "ScreenInputRunClear"
+                    and bool(number(offer.get("id"))))
+        return (world.get("screen") == "Dialog" and offer.get("kind") == "advance"
+                and offer.get("event") == "NarrativeLineNextInput" and offer.get("sourceId") == world.get("sourceId") == target
+                and bool(number(offer.get("line"))) and offer["line"] == world.get("line"))
+
+    @staticmethod
+    def continuation_fields(offer):
+        return ("parentRequest", "screenInstance", "event", "handler", "id") if offer["kind"] == "close" else (
+            "parentRequest", "screenInstance", "event", "line", "sourceId")
+
+    def begin_continuation(self, intent):
+        before = self.last
+        require(before and not self.continuation_pending and not self.replay, "A boss continuation is already outstanding")
+        offer = before.offered.get(intent["token"])
+        require(offer and self.continuation_offer(before, offer)
+                and intent["generation"] == before.world["generation"]
+                and all(intent.get(field) == offer.get(field) for field in ("kind", "key", *self.continuation_fields(offer))),
+                "Boss continuation must match the live stock presentation under its running clear")
+        scope = self.continuation_fields(offer)
+        require(intent["request"] != self.pending[0]["request"] and intent["request"] not in self.dispatch_expiries
+                and not any(row["request"] == intent["request"] for row in self.history + self.failures)
+                and not any(row["request"] == intent["request"] or all(row.get(key) == intent[key] for key in scope)
+                            for row in self.continuations), "Boss continuation request or stock line was already used")
+        self.continuation_pending = (intent, before)
+        self.continuation_failed = None
+
+    def check_continuation(self, current, event):
+        if not self.continuation_pending:
+            return
+        intent, before = self.continuation_pending
+        offer, world = before.offered[intent["token"]], before.world
+        ack = current.acks.get(intent["request"])
+        if not ack:
+            return
+        if self.continuation_failed:
+            require(ack == self.continuation_failed, "Authority changed the terminal boss continuation receipt")
+            return
+        state = ack.get("state")
+        require(all(ack.get(key) == intent[key] for key in ("request", "generation", "token")),
+                "Boss continuation receipt disagrees with its native request")
+        pre_dispatch = (state == "rejected" and ack.get("reason") in {"request_busy", "offer_stale_or_unavailable"}
+                        and (ack.get("kind"), ack.get("key")) in {(intent["kind"], intent["key"]), ("unknown", "unknown")}
+                        and ack.get("dispatched") == ack.get("pressed") == "false"
+                        and all(ack.get(key) == "0" for key in ("workerStarted", "workerPending", "workerInFlight")))
+        if pre_dispatch:
+            self.continuation_failed = ack
+            return
+        require(all(ack.get(key) == intent[key] for key in ("kind", "key", *self.continuation_fields(offer))),
+                "Boss continuation receipt disagrees with its native screen or line")
+        if state in {"failed", "rejected"}:
+            self.continuation_failed = ack
+            return
+        require(state in {"accepted", "completed"}, "Unknown boss continuation receipt state")
+        if state == "accepted":
+            return
+        observed_scope = (ack.get("observedGeneration"), ack.get("observedMap"), ack.get("observedNight"), ack.get("observedInstance"))
+        require(observed_scope == self.stock_room_scope(world) and ack.get("dispatched") == "true" and ack.get("pressed") == "false",
+                "Boss continuation was not observed through its exact stock waiter in the original room")
+        closed = ack.get("screenClosed") == "true"
+        if intent["kind"] == "close":
+            require(ack.get("reason") == "stock_run_clear_closed" and closed and ack.get("handlerObserved") == intent["handler"],
+                    "RunClear receipt does not prove the original stock handler closed both screens")
+        else:
+            line = number(ack.get("observedLine"))
+            require(ack.get("reason") == "stock_dialogue_advanced"
+                    and (closed and "observedLine" not in ack or not closed and line is not None and line > int(intent["line"])),
+                    "Boss dialogue receipt does not prove the original stock line advanced")
+        if current.generation == before.generation:
+            require(self.stock_room_scope(current.world) == observed_scope, "Boss continuation changed its original room instance")
+            if (current.world.get("screenInstance") == intent["screenInstance"]
+                    and current.world.get("screen") == world.get("screen")
+                    and (intent["kind"] == "close" or current.world.get("line") == intent["line"])):
+                return
+        else:
+            require(current.generation == before.generation + 1, "Boss continuation arrived beyond the adjacent stock room")
+            if current.generation not in self.room_events:
+                return
+        self.continuations.append({**intent, "before": world, "after": current.world, "ack": ack})
+        self.continuation_progress[intent["parentRequest"]] = event["at"]
+        self.cancelled_tokens.add(intent["token"])
+        self.continuation_pending = None
 
     def dispatch_expiry_matches(self, current, intent, before, ack, queue):
         if (not queue or self.pending_ack or self.blocked_action or ack.get("state") != "rejected"
@@ -570,6 +681,8 @@ class Evidence:
         if self.blocked_action:
             require(ack == self.blocked_action["ack"], "Authority changed a terminal action receipt")
             return
+        if self.continuation_pending and state != "accepted":
+            return
         if intent["kind"] == "clear" and self.clear_restart and offer.get("clearSettled") == self.clear_restart["request"]:
             self.clear_restart = None
         if state in {"failed", "rejected"}:
@@ -595,6 +708,12 @@ class Evidence:
                     "Authority action receipt disagrees with the offered survivor")
         if state != "completed":
             return
+        if intent["request"] in self.continuation_progress:
+            started = number(ack.get("workerStarted"))
+            require(ack.get("reason") == "stock_clear_returned" and ack.get("workerSettled") == "true"
+                    and ack.get("workerPending") == ack.get("workerInFlight") == "0"
+                    and started and started == number(ack.get("workerReturned")) and number(ack.get("resolved")),
+                    "The original boss clear has not reported its stock worker returned")
         gather_site = (self.stock_room_scope(before.world), offer.get("id"))
         if gather_site in self.gather_fences:
             if self.advance_gather_health(gather_site, before, current, offer, ack):
@@ -1340,6 +1459,7 @@ class Evidence:
     def policy_view(self, snapshot):
         view = snapshot.view()
         view["offers"] = [offer for offer in view["offers"] if offer["token"] not in self.cancelled_tokens
+                          and "parentRequest" not in offer
                           and not self.already_browsed(snapshot, offer)
                           and not self.deferred_approach(snapshot, offer)
                           and self.fresh_gathering_offer(snapshot, offer)
@@ -1522,8 +1642,12 @@ class Evidence:
         for request, receipt in current.acks.items():
             expired = self.dispatch_expiries.get(request)
             require(not expired or expired["ack"] == receipt, "Authority changed an expired dispatch receipt")
+        for action in self.continuations:
+            receipt = current.acks.get(action["request"])
+            require(not receipt or action["ack"] == receipt, "Authority changed a completed boss continuation receipt")
         self.high_night = max(self.high_night, current.night or 0)
         old_history = len(self.history)
+        self.check_continuation(current, event)
         self.check_action(current, events, event, queue)
         automatic = self.rejected_auto_destination()
         departure = self.rejected_departure_route()
@@ -1754,6 +1878,8 @@ class Journal:
         self.latest = None
         self.terminal = None
         self.confirmed = 0
+        self.confirmed_continuations = 0
+        self.continuation_refused = None
         self.failed_actions = 0
         self.observed_transfers = 0
         self.observed_departures = 0
@@ -1791,6 +1917,8 @@ class Journal:
         if kind == "observation":
             current = Snapshot(event["payload"])
             decline = self.prequeue_rejection
+            require(not self.continuation_refused or self.continuation_refused["request"] not in current.acks,
+                    "Boss continuation refusal conflicts with a native authority receipt")
             if decline:
                 require(decline["request"] not in current.acks,
                         "Prequeue refusal conflicts with an authority receipt; original intent remains unresolved")
@@ -1810,6 +1938,23 @@ class Journal:
             require(event["intent"]["request"] not in self.expired_requests, "Expired request id cannot be reused")
             self.evidence.begin_action(event["intent"])
             self.last_intent_seq = event["seq"]
+        elif kind == "continuation_intent":
+            require(event["intent"]["request"] not in self.expired_requests, "Expired request id cannot be reused by a boss continuation")
+            self.evidence.begin_continuation(event["intent"])
+        elif kind == "continuation_refusal":
+            pending = self.evidence.continuation_pending
+            refusal = event["refusal"]
+            require(pending and not self.continuation_refused and pending[0]["request"] not in self.queued
+                    and refusal.get("outcome") == "not-enqueued" and refusal.get("origin") == "stage-env-validation"
+                    and refusal.get("cause") in {"stale-offer", "stale-generation"} and refusal.get("id") == self.owner["id"]
+                    and all(refusal.get(field) == pending[0][field] for field in ("request", "generation", "token")),
+                    "Boss continuation prequeue refusal disagrees with the original request")
+            self.continuation_refused = refusal
+        elif kind == "continuation_confirmation":
+            require(self.confirmed_continuations < len(self.evidence.continuations)
+                    and event["action"] == self.evidence.continuations[self.confirmed_continuations],
+                    "Boss continuation confirmation disagrees with its stock readback")
+            self.confirmed_continuations += 1
         elif kind == "not_enqueued":
             self.register_prequeue_refusal(event["refusal"])
         elif kind == "prequeue_expiry":
@@ -1890,6 +2035,8 @@ class Journal:
             if request is None and (match := re.match(r"queued env campaign ([^ ]+) ", event["message"])):
                 request = match[1]
             if request:
+                require(not self.continuation_refused or request != self.continuation_refused["request"],
+                        "Boss continuation queue receipt contradicts its definitive refusal")
                 require(request not in self.expired_requests and request not in self.evidence.dispatch_expiries
                         and (not self.prequeue_rejection or request != self.prequeue_rejection["request"]),
                         "Queue receipt contradicts a definitive request expiry")
@@ -1982,6 +2129,8 @@ class Journal:
             summary.insert(-1, f"Verified stock pre-debit recoveries {len(proof.purchase_recoveries)}")
         if proof.required_use_recoveries:
             summary.insert(-1, f"Required stock pickups safely reoffered before Use {len(proof.required_use_recoveries)}")
+        if proof.continuations:
+            summary.insert(-1, f"Stock boss presentation actions verified {len(proof.continuations)}")
         if proof.clear_retirements:
             summary.insert(-1, f"Failed clears retired after stock return {len(proof.clear_retirements)}")
         if proof.clear_settlements:
@@ -1998,6 +2147,8 @@ class Journal:
                       updatedAt=datetime.now(timezone.utc).isoformat(), driverPid=os.getpid(), lastConfirmed=state, pending=pending,
                       authority=snapshot.identity if snapshot else None, milestones=proof.milestones,
                       confirmedActions=len(proof.history), confirmedRooms=len(proof.rooms),
+                      confirmedContinuations=len(proof.continuations),
+                      pendingContinuation=proof.continuation_pending[0] if proof.continuation_pending else None,
                       failedActions=len(proof.failures), lastFailure=failure,
                       observedAutoTransfers=len(proof.auto_transfers),
                       observedDepartures=len(proof.departures),
@@ -2115,14 +2266,32 @@ def dispatch(stage, journal, version, current, token):
     submit_intent(stage, journal, intent)
 
 
-def submit_intent(stage, journal, intent, resumed=False):
+def dispatch_continuation(stage, journal, version, current, offer):
+    intent = {field: offer[field] for field in ("kind", "key", "token", *journal.evidence.continuation_fields(offer))}
+    intent.update(request="r" + uuid.uuid4().hex, generation=current.world["generation"], at=time.time())
+    journal.add("continuation_intent", intent=intent)
+    journal.publish("running", f"{offer['kind']} original boss presentation {offer['key']}", version)
+    submit_intent(stage, journal, intent, continuation=True)
+
+
+def submit_intent(stage, journal, intent, resumed=False, continuation=False):
     response = stage.call("env", "campaign", intent["request"], intent["generation"], intent["token"])
     if response.get("outcome") == "not-enqueued":
         require(response.get("origin") == "stage-env-validation", "Invalid prequeue refusal from the stage")
-        journal.add("not_enqueued", refusal=response)
+        journal.add("continuation_refusal" if continuation else "not_enqueued", refusal=response)
         return False
     journal.add("queue", request=intent["request"], message=response["message"], resumed=resumed)
     return True
+
+
+def recover_continuation(stage, journal, payload, current, intent):
+    offer = current.offered.get(intent["token"])
+    if (intent["request"] in journal.queued or intent["request"] in current.acks or payload.get("queued") is not False
+            or journal.continuation_refused or not offer or not journal.evidence.continuation_offer(current, offer)
+            or any(offer.get(field) != intent[field] for field in ("kind", "key", *journal.evidence.continuation_fields(offer)))):
+        return
+    if submit_intent(stage, journal, intent, resumed=True, continuation=True):
+        return time.time()
 
 
 def recover_pending(stage, journal, payload, current, intent):
@@ -2160,6 +2329,7 @@ def drive(stage, journal, version):
     target = journal.owner["target"]
     rooms = journal.owner["rooms"]
     restart_intent = proof.pending[0] if proof.pending else None
+    restart_continuation = proof.continuation_pending[0] if proof.continuation_pending else None
     prior_failure = proof.blocked_action
     recovered_at = None
     expiry_start = len(journal.prequeue_expiries) + len(proof.dispatch_expiries)
@@ -2179,6 +2349,8 @@ def drive(stage, journal, version):
             if (journal.prequeue_rejection or not journal.latest or observation != journal.latest["payload"]
                     or time.time() - journal.latest["at"] >= 5):
                 journal.add("observation", payload=observation)
+            while journal.confirmed_continuations < len(proof.continuations):
+                journal.add("continuation_confirmation", action=proof.continuations[journal.confirmed_continuations])
             while journal.confirmed < len(proof.history):
                 journal.add("confirmation", action=proof.history[journal.confirmed])
             while journal.failed_actions < len(proof.failures):
@@ -2246,18 +2418,41 @@ def drive(stage, journal, version):
                 journal.add("result", status=result, message=message)
                 return result, message
             if proof.pending or proof.replay:
-                pending = proof.pending[0] if proof.pending else proof.replay
-                if proof.pending and pending is restart_intent and not failure:
+                child = proof.continuation_pending
+                pending = child[0] if child else proof.pending[0] if proof.pending else proof.replay
+                if child and proof.continuation_failed:
+                    ack = proof.continuation_failed
+                    raise Blocked(f"Stock boss continuation {pending['request']} {ack['state']} ({ack.get('reason', 'no reason')}). "
+                                  "The original lethal clear remains pending. Inspect its native waiter and receipt.")
+                if child and journal.continuation_refused:
+                    raise Blocked(f"Stock boss continuation {pending['request']} was refused before enqueue. "
+                                  "The original lethal clear remains pending. Inspect its native waiter.")
+                if child and pending is restart_continuation:
+                    recovered_at = recover_continuation(stage, journal, payload, current, pending)
+                    restart_continuation = None
+                elif not child and proof.pending and pending is restart_intent and not failure:
                     recovered_at = recover_pending(stage, journal, payload, current, pending)
                     restart_intent = None
                 limit = PHASE_LIMIT.get(current.phase, 65)
                 if current.map == CREDITS:
                     limit = PHASE_LIMIT["credits"]
-                require(now - max(recovered_at or pending["at"], active_since) < limit,
+                progress_at = proof.continuation_progress.get(pending.get("request"), 0)
+                require(now - max(recovered_at or pending["at"], progress_at, active_since) < limit,
                         f"No verified stock effect for {pending.get('kind', 'quest replay')} "
                         f"{pending.get('key', '')} request {pending.get('request', 'TCP')}; "
                         f"inspect stage status, current offers, ACKs and player receipts.")
-                if auto_wait:
+                next_continuations = [offer for offer in current.offers if "parentRequest" in offer
+                                      and not child and proof.continuation_offer(current, offer)]
+                require(len(next_continuations) <= 1, "The original boss stock waiter has multiple continuation offers")
+                if next_continuations:
+                    dispatch_continuation(stage, journal, version, current, next_continuations[0])
+                    recovered_at = None
+                    message = "Waiting for the stock boss presentation to confirm."
+                elif child:
+                    message = "Waiting for the original stock boss line or screen to confirm."
+                elif progress_at:
+                    message = "Waiting for the original lethal stock worker to return."
+                elif auto_wait:
                     message = f"Waiting for stock automatic arrival at {auto_wait} with four rebound actors."
                 elif departure_wait:
                     message = f"Waiting for the new stock {departure_wait} night with four rebound actors."
