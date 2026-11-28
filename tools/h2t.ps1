@@ -127,6 +127,38 @@ if ($Command -and $Command.Count -gt 0) {
         }
         exit 0
     }
+    if ($head -ceq 'campaign') {
+        try {
+            if ($action -ceq 'help' -and $Command.Count -eq 2) {
+                Write-Output 'campaign run <id> [main|epilogue] [--rooms <1..999>] | status <id> | report <id>'
+                Write-Output 'Run defaults to epilogue. A room limit produces diagnostic evidence. Repeat the same run command to resume its still-live world.'
+                exit 0
+            }
+            $id = $Command[2]
+            if (-not (Test-StageId $id)) { throw 'Use h2t.ps1 campaign help. A valid stage ID is required.' }
+            if ($action -ceq 'run') {
+                if (Get-ReadOnlyMode (Get-ControlStatus)) { throw 'The current observer or play client is read-only.' }
+                $app = Get-CampaignPython
+                $store = Get-StageStore
+                $arguments = @($Command | Select-Object -Skip 3)
+                & $app.python -B $app.runner run $id --store $store @arguments
+                exit $LASTEXITCODE
+            }
+            if ($Command.Count -ne 3 -or $action -cnotin @('status', 'report')) { throw 'Use h2t.ps1 campaign help.' }
+            $result = Get-CampaignResult (Get-StageStore) $id
+            if ($result.status -ceq 'none') { throw 'This ID has no automated campaign record.' }
+            if ($action -ceq 'report') {
+                if (-not $result.summary) { throw 'The runner has not published a report yet.' }
+                Write-Output $result.summary
+            } else {
+                $result | ConvertTo-Json -Depth 8
+            }
+        } catch {
+            Write-Error $_.Exception.Message
+            exit 2
+        }
+        exit 0
+    }
     if ($head -ceq 'stage') {
         try {
             if ($Command.Count -lt 2) { throw 'Use h2t.ps1 stage help.' }
@@ -138,6 +170,7 @@ if ($Command -and $Command.Count -gt 0) {
                 Write-Output 'stage prepare <id> NightBoundary DepartureReady|Departed|Returned'
                 Write-Output 'stage env <id> enemy <type> <count> <hp> | boon <seed> PoseidonUpgrade | door <id>'
                 Write-Output 'stage env <id> handoff [mapGeneration] | kill-all [mapGeneration]'
+                Write-Output 'stage prepare <id> Campaign | stage env <id> campaign <requestId> <mapGeneration> <offeredToken>'
                 Write-Output 'For HandoffPrimaryDown, connect a guest seat (2-4) after start. Use status to check handoffReady; the handoff places that survivor in range.'
                 Write-Output 'After handoff, status shows before, current room and players, and revival readback for the downed variants.'
                 Write-Output 'stage quest <id> status <quest> | cash-out <quest> | claim <seat> <quest>'
@@ -162,6 +195,7 @@ if ($Command -and $Command.Count -gt 0) {
         Write-Output "boon <seat> <room/reward/round> <option>"
         Write-Output "env kill-all dispatches stock deaths to current hostiles on the local authority. Read the game receipt with status."
         Write-Output 'stage help lists the isolated stage commands.'
+        Write-Output 'campaign help lists the automated four-player campaign and reports.'
         Write-Output 'profile create <name> [<seat1> <seat2> <seat3> <seat4>] | open <name> | status <name> | stop <name>'
         Write-Output "player remove <slot|name> marks the seat offline. Use player add <same name> to reconnect."
         if (Get-ReadOnlyMode (Get-ControlStatus)) {
