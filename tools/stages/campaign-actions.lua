@@ -582,6 +582,91 @@ local function finish(state, request, status, reason)
   state.pending = nil
 end
 
+local function pointDistance(x, y, tx, ty)
+  return math.sqrt((tx - x)^2 + (ty - y)^2)
+end
+
+local directions = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}}
+
+local function walkPath(ctx, x, y, tx, ty, radius, prior)
+  local blocked = ctx.g.IsLocationBlocked
+  if not blocked then return end
+  local spacing = 70
+  local function passable(px, py)
+    return blocked({ Id = ctx.hero.ObjectId, OffsetX = px - x, OffsetY = py - y, CheckUnits = false }) == false
+  end
+  local function heuristic(px, py)
+    return math.max(0, pointDistance(px, py, tx, ty) - radius)
+  end
+  local first = { i = 0, j = 0, x = x, y = y, cost = 0, score = heuristic(x, y) }
+  local open, best, cells = {first}, {["0/0"] = first}, {}
+  for _ = 1, 520 do
+    if #open == 0 then return end
+    local index = 1
+    for i = 2, #open do if open[i].score < open[index].score then index = i end end
+    local node = open[index]
+    open[index] = open[#open]
+    open[#open] = nil
+    if not node.visited then
+      node.visited = true
+      if node.parent and pointDistance(node.x, node.y, tx, ty) <= radius
+        and (not prior or pointDistance(node.x, node.y, prior.x, prior.y) >= spacing * 1.2) then
+        local path = {}
+        while node.parent do
+          path[#path + 1] = node
+          node = node.parent
+        end
+        return path
+      end
+      for _, step in ipairs(directions) do
+        local i, j = node.i + step[1], node.j + step[2]
+        local key = i .. "/" .. j
+        local px, py = x + i * spacing, y + j * spacing
+        local cost = node.cost + ((step[1] == 0 or step[2] == 0) and spacing or spacing * 1.414)
+        if not best[key] or cost < best[key].cost then
+          if cells[key] == nil then cells[key] = passable(px, py) end
+          if cells[key] and passable((node.x + px) * 0.5, (node.y + py) * 0.5) then
+            local nextNode = { i = i, j = j, x = px, y = py, cost = cost, parent = node,
+              score = cost + heuristic(px, py) * 1.6 }
+            best[key] = nextNode
+            open[#open + 1] = nextNode
+          end
+        end
+      end
+    end
+  end
+end
+
+local function steerToUse(ctx, move, request, x, y, tx, ty, range)
+  if not move.lastX or pointDistance(x, y, move.lastX, move.lastY) >= 18 then
+    move.lastX, move.lastY, move.lastMotion = x, y, move.step
+  end
+  local stuck = move.step - move.lastMotion >= 24
+  local path = move.path
+  if path and #path > 0 and pointDistance(x, y, path[#path].x, path[#path].y) <= 32 then
+    path[#path] = nil
+    if #path == 0 then move.lastGoal = { x = x, y = y } end
+  end
+  local near = pointDistance(x, y, tx, ty) <= 32
+  if (stuck or near or path and #path == 0) and move.step >= (move.replanAt or 0) then
+    move.replanAt = move.step + 42
+    move.lastMotion = move.step
+    local radius = math.min(210, math.max(120, (range or 160) * 0.75))
+    if near and not move.lastGoal then move.lastGoal = { x = x, y = y } end
+    move.path = walkPath(ctx, x, y, tx, ty, radius, move.lastGoal)
+    path = move.path
+  end
+  if path and #path > 0 then
+    tx, ty = path[#path].x, path[#path].y
+    request.row.navigation = "stock_collision_grid"
+  else
+    request.row.navigation = "direct"
+  end
+  local length = pointDistance(x, y, tx, ty)
+  if length < 1 then return false, "stock_target_unreachable" end
+  return submitSample(ctx, (tx - x) / length, (ty - y) / length)
+end
+
 local function movement(ctx, move, x, y, tx, ty, buttons)
   local dx, dy = tx - x, ty - y
   local length = math.sqrt(dx * dx + dy * dy)
@@ -651,7 +736,7 @@ local function pumpMove(state, request, ctx)
     return finish(state, request, "rejected", "action_scope_changed")
   end
   move.step = move.step + 1
-  if move.step > 420 or move.start and g._worldTime and g._worldTime - move.start > 9 then
+  if move.step > 780 or move.start and g._worldTime and g._worldTime - move.start > 19 then
     submitSample(ctx, 0, 0)
     return finish(state, request, "failed", move.pressed and "stock_use_unconfirmed" or "stock_target_unreachable")
   end
@@ -691,7 +776,8 @@ local function pumpMove(state, request, ctx)
     local x, y = game:location(ctx.hero.ObjectId)
     local tx, ty = game:location(action.id)
     if not x or not tx then return finish(state, request, "failed", "stock_location_unavailable") end
-    accepted, reason = movement(ctx, move, x, y, tx + (object.InteractOffsetX or 0), ty + (object.InteractOffsetY or 0))
+    accepted, reason = steerToUse(ctx, move, request, x, y, tx + (object.InteractOffsetX or 0),
+      ty + (object.InteractOffsetY or 0), object.InteractDistance)
   end
   if not accepted then return finish(state, request, "failed", reason or "stock_input_refused") end
 end
