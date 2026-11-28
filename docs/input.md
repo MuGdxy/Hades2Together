@@ -18,6 +18,8 @@
 
 安装版 `PlayerWeapons.sjson` 将法杖普攻 `WeaponStaffSwing` 绑定到 `Attack2`。可通过普通 `input <席号> 0 0 Attack2` 提交，原版采样后再发 `input <席号> 0 0` 释放。是否实际出招取决于原版蓄力和动作条件。`WeaponStaffBall` 的控制为 `Attack3`，当前原生输入适配器尚未接入该键。
 
-协议 V1 的唯一运行时动作表是 [src/protocol/actions.lua](../src/protocol/actions.lua)。位值依次为 `Attack1=1`、`Attack2=2`、`Attack3=4`、`Rush=8`、`Use=16`、`Shout=32`、`Select=64`、`Cancel=128`。这些名字在 Steam v1.143476 安装目录的 `Content/Scripts/MetaUpgradeCardUpgradeScreenLogic.lua` 中作为控制名出现。本机读回采样数字方向、`Attack1` 和 `Attack2`。瞄准轴及未采集的轴用零表示，连续硬件轴读回和菜单执行有待验证。
+协议 V1 的唯一运行时动作表是 [src/protocol/actions.lua](../src/protocol/actions.lua)。位值依次为 `Attack1=1`、`Attack2=2`、`Attack3=4`、`Rush=8`、`Use=16`、`Shout=32`、`Select=64`、`Cancel=128`。这些名字在 Steam v1.143476 安装目录的 `Content/Scripts/MetaUpgradeCardUpgradeScreenLogic.lua` 中作为控制名出现。本机读回采样数字方向、`Attack1`、`Attack2` 和 `Use`。瞄准轴及未采集的轴用零表示。
+
+首席倒下时，已连接且存活的访客可走到出口或开门所需的奖励旁，按 `Use` 交互。权威选择 150 单位内最近的可用目标，出口仍由原版检查清怪、奖励和费用。玩家终端使用 `input 0 0 Use`，再发 `input 0 0` 松开。若拾取打开原版祝福菜单，按住上或下并按 `Use` 可移动一项，单按 `Use` 确认当前项。
 
 客户端通过 `Input.frame` 构造同一种状态。权威按连接检查席位，拒绝未知位、额外字段及重复或倒序序号，再用自己的 tick 提交给 `Engine.PushInput`。本地 `input` 和 `play` 也经 `Input.frame` 提交给该引擎入口。同一席位的本地序号在两种命令间连续。播放文件继续使用 `席位 moveX moveY 秒数` 与可选的 `name 席位 名字`，格式错误或轴值越界的播放行会被跳过。

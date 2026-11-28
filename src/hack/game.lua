@@ -7,6 +7,7 @@ local GuestSplash = import("hack/guest_splash.lua")
 local HostInput = import("hack/host_input.lua")
 local HubRoom = import("hack/hub_room.lua")
 local WorldNight = import("hack/world_night.lua")
+local PrimaryDown = import("hack/primary_down.lua")
 local HubGarden = import("hack/hub_garden.lua")
 local HubWallet = import("hack/hub_wallet.lua")
 local HubWalletGift = import("hack/hub_wallet_gift.lua")
@@ -27,6 +28,10 @@ assert(HubRoom.name == "Hub_Main" and type(HubRoom.install) == "function"
   "hack/hub_room.lua is incomplete")
 assert(type(Profile.update) == "function", "hack/crossroads_profile.lua is missing update")
 assert(type(WorldNight.observe) == "function", "hack/world_night.lua is missing night observation")
+for _, method in ipairs({ "active", "stage", "kill", "killHero", "damage", "health", "target",
+  "heroSetup", "confirm", "update", "use", "choose" }) do
+  assert(type(PrimaryDown[method]) == "function", "hack/primary_down.lua is missing " .. method)
+end
 
 local Game = { hostSeat = 1 } -- Default for instances retained across plugin reload.
 Game.ObserveTraitGrant = StockBoon.onGrant
@@ -433,7 +438,10 @@ function Game:ClaimGuestBoon(seat, room, reward, round, choice)
 end
 
 function Game:ClaimBoon(seat, room, reward, round, choice)
-  if seat == self.hostSeat then return StockBoon.chooseHost(self, seat, room, reward, round, choice) end
+  if seat == self.hostSeat then
+    if PrimaryDown.active(self, rom.game) then return nil, "primary down" end
+    return StockBoon.chooseHost(self, seat, room, reward, round, choice)
+  end
   return self:ClaimGuestBoon(seat, room, reward, round, choice)
 end
 
@@ -480,6 +488,7 @@ local function appendHero(game, heroes, unit, seat, slot, ignoreRunDeath)
     actor.playerId = seat
     if slot then actor.connected = slot.connected end
     heroes[#heroes + 1] = actor
+    return actor
   end
 end
 
@@ -494,7 +503,8 @@ function Game:ReadHeroes(boundIds)
   local slots = self.session and self.session.slots
   local host = slots and slots[self.hostSeat]
   if boundIds and host and run.Hero then boundIds[self.hostSeat] = run.Hero.ObjectId end
-  appendHero(self, heroes, run.Hero, host and self.hostSeat, host, HubRoom.isMap(game, room.Name))
+  local primary = appendHero(self, heroes, run.Hero, host and self.hostSeat, host, HubRoom.isMap(game, room.Name))
+  if primary and PrimaryDown.active(self, game) then primary.hp, primary.alive = 0, false end
 
   local native = rom.data
   local states = GuestInput.states(self)
@@ -739,7 +749,8 @@ function Game:ReadLocalInput()
     moveX = held(readControl, "Right") - held(readControl, "Left"),
     moveY = held(readControl, "Down") - held(readControl, "Up"),
     buttons = held(readControl, "Attack1") * Actions.bit("Attack1")
-      + held(readControl, "Attack2") * Actions.bit("Attack2"),
+      + held(readControl, "Attack2") * Actions.bit("Attack2")
+      + held(readControl, "Use") * Actions.bit("Use"),
   }
 end
 
@@ -754,8 +765,39 @@ function Game:PushInput(playerId, frame)
   if not self.session or not Messages.validInput(frame, Session.capacity(self.session)) or frame.playerId ~= playerId then
     return false, "invalid input frame for host seat"
   end
-  if guest then return GuestInput.submit(self, frame) end
+  if guest then
+    local down = PrimaryDown.active(self, rom.game)
+    if down then
+      local use = Actions.bit("Use")
+      local slot = self.session.slots[playerId]
+      local generation = slot and (slot.connectionGeneration or 1)
+      down.guestUse = down.guestUse or {}
+      local old = down.guestUse[playerId]
+      local pressed = frame.buttons >= use and frame.buttons <= use + 3 and frame.aimX == 0 and frame.aimY == 0
+      down.guestUse[playerId] = pressed and { slot = slot, generation = generation } or nil
+      if pressed then
+        local edge = not old or old.slot ~= slot or old.generation ~= generation
+        if edge and PrimaryDown.choose(self, rom.game, playerId, frame.moveY) then return true end
+        local move = Input.frame(frame.tick, playerId, { moveX = frame.moveX, moveY = frame.moveY,
+          buttons = frame.buttons - use }, frame.seq)
+        local accepted, reason = GuestInput.submit(self, move)
+        if not accepted or not edge then return accepted, reason end
+        return self:UseWhilePrimaryDown(playerId)
+      end
+    end
+    return GuestInput.submit(self, frame)
+  end
   return HostInput.submit(self, frame)
+end
+
+function Game:StagePrimaryDown()
+  if not config or config.stageName ~= "RoomBoundary" or config.stageBoundary ~= "HandoffPrimaryDown"
+    or not config.stagePlayerSeats then return false, "downed primary fixture required" end
+  return PrimaryDown.stage(self, rom.game, config.stageMap)
+end
+
+function Game:UseWhilePrimaryDown(seat, targetId)
+  return PrimaryDown.use(self, rom.game, seat, targetId)
 end
 
 function Game:InputOwner()
@@ -775,7 +817,9 @@ end
 
 function Game:PrimaryAlive(room, hero)
   -- The stock return to the hub keeps the ended run's IsDead flag.
-  if not HubRoom.isMap(rom.game, room.Name) then return not hero.IsDead end
+  if not HubRoom.isMap(rom.game, room.Name) then
+    return not hero.IsDead and not PrimaryDown.active(self, rom.game, hero)
+  end
   local ok, alive = gameCall("IsAlive", { Id = hero.ObjectId })
   return ok and alive == true
 end
@@ -1053,6 +1097,7 @@ function Game:Step(dt, tick)
   -- Console commands can drop and replace the slot within a single pump.
   HostInput.checkOwner(self)
   GuestInput.check(self)
+  PrimaryDown.update(self, rom.game)
   HubGarden.update(self, rom.game)
   if not self.playing or not self.script then
     return
@@ -1109,6 +1154,7 @@ end
 function Game:BodyReport()
   local heroId = self:BindHero(self.hostSeat)
   local parts = { "bodies hero=" .. (heroId and tostring(heroId) .. positionText(self, heroId) or "absent") }
+  if PrimaryDown.active(self, rom.game) then parts[#parts + 1] = "primary=down" end
   if self.hostInput then
     parts[#parts + 1] = "hostInput=" .. (self.hostInput.failure or self.hostInput.phase)
     if heroId and self.hostInput.applied then
@@ -1172,7 +1218,30 @@ function Game:TrackHubRoom()
 end
 
 function Game:ObserveHeroSetup(original, room, ...)
-  return HubRoom.observe(hubRoomObservation or self.hubObservation, rom.game, original, room, ...)
+  local stock = rom.game
+  local run, map = stock.CurrentRun, stock.SessionMapState
+  local results = table.pack(HubRoom.observe(hubRoomObservation or self.hubObservation, stock, original, room, ...))
+  if run == stock.CurrentRun and map == stock.SessionMapState then PrimaryDown.heroSetup(self, stock, room) end
+  return table.unpack(results, 1, results.n)
+end
+
+local primaryHooks = { Kill = "kill", KillHero = "killHero", Damage = "damage", Heal = "health", GetTargetId = "target" }
+
+function Game:ObservePrimaryDown(kind, original, ...)
+  return PrimaryDown[kind](self, rom.game, original, ...)
+end
+
+function Game:InstallPrimaryDown()
+  if not self.session or not Session.isAuthority(self.session) then return end
+  local stock = rom.game
+  self.primaryDownHooks = self.primaryDownHooks or {}
+  for name, kind in pairs(primaryHooks) do
+    local original = stock[name]
+    if not self.primaryDownHooks[name] and type(original) == "function" then
+      self.primaryDownHooks[name] = original
+      stock[name] = function(...) return self:ObservePrimaryDown(kind, original, ...) end
+    end
+  end
 end
 
 Game.ObserveQuestCashOut = StockQuest.onCashOut
@@ -1200,6 +1269,7 @@ end
 function Game:OnMap(name)
   self:InstallHubObserver()
   self:InstallQuestHooks()
+  self:InstallPrimaryDown()
   local game = rom.game
   local run, session, mapState = game.CurrentRun, game.SessionState, game.SessionMapState
   local generation = type(session) == "table" and session.MapLoads
@@ -1216,6 +1286,7 @@ function Game:OnMap(name)
     self.mapGeneration, self.mapState = nil, nil
     trackRoom(self, name, type(run) == "table" and run.CurrentRoom, generation, mapState, run)
   end
+  PrimaryDown.confirm(self, game)
   self:NightStatus()
   local owner = self.hostInput
   if owner and (self:ActiveRoom(game) ~= owner.room or generation ~= owner.load or run.Hero ~= owner.hero) then
@@ -1259,6 +1330,7 @@ end
 function Game:Install()
   self:InstallQuestHooks()
   self:InstallHubObserver()
+  self:InstallPrimaryDown()
   HubWalletGift.install(self, rom.game)
   HubGarden.install(self, rom.game)
   if self.session and Session.isAuthority(self.session) and not self.roomRewardObserver then
