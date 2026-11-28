@@ -338,7 +338,7 @@ class Snapshot:
 
     def clear_offer_ready(self, offer):
         world = self.world
-        if offer.get("method") == "encounter":
+        if offer.get("method") == "encounter" and "guardianParent" not in offer:
             scope = re.fullmatch(r"([FGINQ])_Combat[0-9]{2}", self.map or "")
             biome = scope[1] if scope else ""
             key = offer.get("key")
@@ -376,11 +376,20 @@ class Snapshot:
         if not (normal or enhanced):
             return False
         child = "HecateSpawns" if normal else "HecateEMSpawns"
+        if (offer.get("key") not in {child + "01", child + "02"} or offer.get("wave") != "1"
+                or not number(self.world.get("hostiles"))
+                or self.stock_fact("bossPhase", "Hecate") or self.stock_fact("guardianTarget", "Hecate")):
+            return False
+        if offer.get("method") == "encounter":
+            event = next((row for row in reversed(self.events)
+                          if row.get("kind") == "guardianChild" and row.get("key") == offer["key"]
+                          and all(row.get(field) == self.world.get(field)
+                                  for field in ("generation", "map", "night", "instance"))), {})
+            return (normal and offer.get("guardianParent") == self.world.get("encounter")
+                    and bool(number(offer.get("guardianActor"))) and event.get("value") == "active"
+                    and event.get("dream") == "false" and event.get("detail") == offer["wave"])
         target, name = offer.get("targetId"), offer.get("targetName")
-        return (offer.get("key") in {child + "01", child + "02"} and offer.get("wave") == "1"
-                and bool(number(self.world.get("hostiles")))
-                and not self.stock_fact("bossPhase", "Hecate") and not self.stock_fact("guardianTarget", "Hecate")
-                and not {"guardianParent", "guardianActor"} & offer.keys()
+        return (not {"guardianParent", "guardianActor"} & offer.keys()
                 and (offer.get("method") == "kill" and target is None and name is None
                      or offer.get("method") == "damage" and bool(number(target))
                      and name == ("LightRanged" if normal else "LightRanged_Elite")))
@@ -652,7 +661,8 @@ class Evidence:
             if not snapshot.clear_offer_ready(offer):
                 return False
             if snapshot.hecate_aftermath_quote(offer):
-                if not self.settled_hecate_parent(snapshot):
+                parent = self.settled_hecate_parent(snapshot)
+                if not parent or ("guardianActor" in offer and offer["guardianActor"] != parent["targetId"]):
                     return False
                 if {"survivorSeat", "survivorActor"} & offer.keys():
                     return snapshot.survivor_clear(offer)
@@ -707,6 +717,9 @@ class Evidence:
         if offer.get("method") == "encounter":
             require(intent.get("method") == "encounter" and intent.get("wave") == offer["wave"],
                     "Encounter clear intent disagrees with its original stock offer")
+            if "guardianParent" in offer:
+                require(all(intent.get(field) == offer[field] for field in ("guardianParent", "guardianActor")),
+                        "Guardian reinforcement intent disagrees with its native parent")
         if offer.get("method") == "guardianKill":
             require(all(intent.get(field) == offer[field] for field in ("method", "wave", "targetId", "targetName")),
                     "Guardian kill intent disagrees with its original stock target")
@@ -1399,14 +1412,22 @@ class Evidence:
                 and 0 < resolved <= returned == started == targets and number(offer["wave"]) <= wave,
                 "Encounter clear receipt does not prove settled native kills and armor steps")
         scope = Evidence.stock_room_scope(before.world)
+        guardian = offer.get("guardianParent")
+        if guardian:
+            require(before.hecate_aftermath_quote(offer) and ack["lastWave"] == offer["wave"]
+                    and ack.get("guardianParent") == guardian and ack.get("guardianActor") == offer["guardianActor"],
+                    "Guardian reinforcement receipt disagrees with its native parent and child wave")
         require(current.identity == before.identity and current.members == before.members
                 and current.stock_room_ready() and Evidence.stock_room_scope(current.world) == scope
-                and current.world.get("encounter") == offer["key"] and current.world.get("encounterState") == "complete"
-                and current.world.get("wave") == ack["lastWave"],
+                and current.world.get("encounter") == (guardian or offer["key"])
+                and (current.world.get("encounterState") in {"active", "complete"} if guardian else
+                     current.world.get("encounterState") == "complete" and current.world.get("wave") == ack["lastWave"]),
                 "Encounter clear lacks the same stock room completion")
         prior = max((number(row.get("campaignEvent")) or 0 for row in before.events), default=0)
-        require(any(row.get("kind") == "encounter" and row.get("key") == offer["key"]
+        event_kind = "guardianChild" if guardian else "encounter"
+        require(any(row.get("kind") == event_kind and row.get("key") == offer["key"]
                     and row.get("value") == "complete" and row.get("detail") == ack["lastWave"]
+                    and (not guardian or row.get("dream") == "false")
                     and Evidence.stock_room_scope(row) == scope and (number(row.get("campaignEvent")) or 0) > prior
                     for row in current.events), "Encounter clear lacks an independent stock completion event")
 
@@ -1786,12 +1807,18 @@ class Evidence:
         offer, ack = failure["offer"], failure["ack"]
         if offer.get("method") != "encounter":
             return scope
-        start = number(scope[-1])
+        guardian = offer.get("guardianParent")
+        start = number(offer.get("wave") if guardian else scope[-1])
         last = number(ack.get("lastWave"))
         if (not start or last is None or last < start or not self.clear_workers_returned(ack)
                 or ack.get("method") != "encounter" or ack.get("wave") != offer.get("wave")
-                or offer.get("wave") != scope[-1] or ack.get("encounterCompleted") != "false"
+                or ack.get("encounterCompleted") != "false"
                 or any(ack.get(field) != offer.get(field) for field in ("survivorSeat", "survivorActor"))):
+            return None
+        if guardian:
+            return (scope if source.hecate_aftermath_quote(offer) and last == start
+                    and all(ack.get(field) == offer[field] for field in ("guardianParent", "guardianActor")) else None)
+        if offer.get("wave") != scope[-1]:
             return None
         scope[-1] = ack["lastWave"]
         return scope
@@ -1801,6 +1828,8 @@ class Evidence:
         if (not previous or offer.get("kind") != "clear"
                 or previous["scope"] != self.clear_scope(snapshot)):
             return "clearFallback" not in offer
+        if any(offer.get(field) != value for field, value in previous.get("guardianChild", {}).items()):
+            return False
         if "fallbackActor" in previous:
             if "clearFallback" not in offer:
                 return self.clear_after_lost_fallback(snapshot, offer, previous)
@@ -1907,13 +1936,18 @@ class Evidence:
         slot = current.slots.get(old_seat, {})
         if not number(old_actor) or slot.get("eligible") != "false" or slot.get("actor") not in {old_actor, "none"}:
             return
+        child = ({field: original[field] for field in ("key", "wave", "guardianParent", "guardianActor")}
+                 if original.get("method") == "encounter" and "guardianParent" in original else {})
         fresh = [offer for offer in current.offers if offer.get("clearSettled") == intent["request"]
                  and offer["token"] != intent["token"] and offer["token"] not in self.cancelled_tokens
-                 and offer.get("survivorSeat") != old_seat and current.survivor_clear(offer)]
+                 and offer.get("survivorSeat") != old_seat and current.survivor_clear(offer)
+                 and all(offer.get(field) == value for field, value in child.items())]
         if len(fresh) != 1:
             return
         settlement = {"request": intent["request"], "token": intent["token"], "scope": self.clear_scope(current),
                       "before": source.world, "after": current.world, "ack": ack, "freshOffer": fresh[0]}
+        if child:
+            settlement["guardianChild"] = child
         self.clear_settlements.append(settlement)
         self.clear_restart = settlement
         self.cancelled_tokens.add(intent["token"])
@@ -4081,6 +4115,8 @@ def dispatch(stage, journal, version, current, token):
         intent.update({field: offer[field] for field in ("method", "wave", "targetId", "targetName")})
     elif offer.get("method") == "encounter" or "clearFallback" in offer:
         intent.update(method=offer["method"], wave=offer["wave"])
+        if "guardianParent" in offer:
+            intent.update(guardianParent=offer["guardianParent"], guardianActor=offer["guardianActor"])
     if offer.get("mode") == "directCocoon":
         intent["mode"] = "directCocoon"
     if journal.evidence.purchase_ready:

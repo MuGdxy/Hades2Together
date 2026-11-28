@@ -8,6 +8,7 @@ from tools.campaign.runner import Blocked, Evidence, Snapshot
 
 CHILD = dict(kind="clear", mode="clear", key="HecateSpawns01", method="damage", wave="1",
              targetId="1000005", targetName="LightRanged", guardianParent="BossHecate01", guardianActor="510167")
+BATCH = {key: value for key, value in {**CHILD, "method": "encounter"}.items() if key not in {"targetId", "targetName"}}
 BOSS = dict(kind="clear", mode="clear", key="BossHecate01", method="damage", wave="none",
             targetId="510167", targetName="Hecate")
 LETHAL = {**BOSS, "method": "guardianKill"}
@@ -61,6 +62,22 @@ def snapshot(offer, ack=None, *, night=5, generation=39, map_name="F_Boss01", su
         players.append(dict(requestedSeat=seat, requestedName=name, name=name,
                             managed="joined", assigned=seat, connection=f"{i:032x}"))
     return Snapshot(dict(snapshot="\n".join(lines), players=players, authorityStart="1234"))
+
+
+def hecate_aftermath(offer, ack=None, *, token="c2", survivor=False, child_complete=False):
+    report = snapshot(offer, ack, survivor=survivor)
+    lines = [line for line in report.raw.splitlines() if not line.startswith("campaignFact=bossPhase")]
+    if not survivor:
+        lines[2] += " primarySeat=1 primaryActor=1 primaryDown=false downSeats=none"
+    lines[2] += " usedBlockDeath=false"
+    suffix = "generation=39 instance=39 night=5 map=F_Boss01 dream=false detail=1 key=HecateSpawns01"
+    lines.append("campaignEvent=10 kind=guardianChild value=active " + suffix)
+    if child_complete:
+        lines.append("campaignEvent=11 kind=guardianChild value=complete " + suffix)
+    raw = "\n".join(lines).replace("campaignOffer=c1 ", f"campaignOffer={token} ")
+    if ack:
+        raw = raw.replace("campaignAck=r1 ", f"campaignAck={ack['request']} ")
+    return Snapshot(dict(snapshot=raw, players=report.players, authorityStart=report.identity[1]))
 
 
 class CampaignGuardianClearTest(unittest.TestCase):
@@ -210,10 +227,8 @@ class CampaignGuardianClearTest(unittest.TestCase):
     def test_hecate_legacy_survivor_adds_need_a_settled_same_room_boss_kill(self):
         proof, intent = self.begin_lethal()
         add = {key: value for key, value in CHILD.items() if key not in {"guardianParent", "guardianActor"}}
-        report = snapshot(add, survivor=True)
-        raw = "\n".join(line for line in report.raw.splitlines() if not line.startswith("campaignFact=bossPhase"))
-        live = Snapshot(dict(snapshot=raw, authorityStart=report.identity[1], players=report.players))
-        offer = live.offered["c1"]
+        live = hecate_aftermath(add, survivor=True)
+        offer = live.offered["c2"]
         self.assertFalse(proof.action_source(live, offer))
         proof.check_action(snapshot(None, self.complete(intent, targetDead="true"), survivor=True), [], {"at": 2})
         self.assertTrue(proof.action_source(live, offer))
@@ -222,9 +237,7 @@ class CampaignGuardianClearTest(unittest.TestCase):
                         {"survivorActor": "4"}, {"guardianParent": "BossHecate01", "guardianActor": "510168"}):
             self.assertFalse(proof.action_source(live, {**offer, **invalid}))
 
-        quote = Snapshot(dict(snapshot=live.raw.replace("campaignOffer=c1 ", "campaignOffer=c2 "),
-                              authorityStart=live.identity[1], players=live.players))
-        proof.last = quote
+        proof.last = live
         child = dict(request="r2", token="c2", kind="clear", key="HecateSpawns01", generation="39",
                      survivorSeat="3", survivorActor="3", at=3)
         proof.begin_action(child)
@@ -233,6 +246,58 @@ class CampaignGuardianClearTest(unittest.TestCase):
                                          authorityStart=receipt.identity[1], players=receipt.players)), [], {"at": 4})
         self.assertEqual(proof.history[-1]["key"], "HecateSpawns01")
         self.assertFalse(proof.nights)
+
+    def begin_hecate_batch(self):
+        proof, death = self.begin_lethal()
+        proof.check_action(snapshot(None, self.complete(death, targetDead="true"), survivor=True), [], {"at": 2})
+        proof.last = hecate_aftermath(BATCH)
+        offer = proof.last.offered["c2"]
+        self.assertEqual(next_action(proof.policy_view(proof.last), "main", proof.history)["token"], "c2")
+        for invalid in ({"key": "HecateSpawns02"}, {"guardianParent": "BossHecate02"},
+                        {"guardianActor": "510168"}, {"wave": "none"}, {"targetId": "1000005"}):
+            self.assertFalse(proof.action_source(proof.last, {**offer, **invalid}))
+        intent = dict(request="r2", generation="39", token="c2", at=3,
+                      **{field: offer[field] for field in ("kind", "key", "method", "wave", "guardianActor", "guardianParent")})
+        proof.begin_action(intent)
+        return proof, intent
+
+    def test_hecate_sustained_adds_need_native_child_completion_separate_from_the_parent(self):
+        proof, intent = self.begin_hecate_batch()
+        ack = {key: value for key, value in intent.items() if key != "at"}
+        ack.update(state="completed", reason="stock_encounter_clear_completed", encounterCompleted="true", lastWave="1",
+                   workerSettled="true", workerPending="0", workerInFlight="0", workerStarted="4", workerReturned="4",
+                   batches="2", targets="4", resolved="4", deaths="4", armorSteps="0")
+        for fields, observed in (({}, False), ({"guardianActor": "510168"}, True), ({"workerReturned": "3"}, True)):
+            with self.subTest(ack=fields, child_complete=observed):
+                current = hecate_aftermath(None, {**ack, **fields}, child_complete=observed)
+                with self.assertRaises(Blocked):
+                    proof.check_action(current, current.events, {"at": 4})
+        self.assertEqual(len(proof.history), 1)
+        completed = hecate_aftermath(None, ack, child_complete=True)
+        self.assertEqual(completed.world["encounterState"], "active")
+        proof.check_action(completed, completed.events, {"at": 5})
+        proof.record_boss(completed, completed.events, {"seq": 20})
+        self.assertEqual(len(proof.history), 2)
+        self.assertIsNone(proof.pending)
+        self.assertEqual(proof.clears, {(39, "BossHecate01")})
+        self.assertFalse(proof.nights)
+
+    def test_hecate_sustained_adds_handoff_requires_drained_worker_and_same_child(self):
+        proof, intent = self.begin_hecate_batch()
+        stopped = {key: value for key, value in intent.items() if key != "at"}
+        stopped.update(state="failed", reason="stock_clear_attacker_changed", encounterCompleted="false", lastWave="1",
+                       workerSettled="true", workerPending="0", workerInFlight="0", workerStarted="2", workerReturned="2")
+        survivor = hecate_aftermath({**BATCH, "clearSettled": "r2"}, stopped, token="c3", survivor=True)
+        self.assertIsNone(proof.failed_clear_scope(proof.last, {"ack": {**stopped, "lastWave": "2"},
+                                                              "offer": proof.last.offered["c2"]}))
+        proof.check_action(survivor, survivor.events, {"at": 4})
+        proof.retire_failed_clear(survivor, proof.failed_clear())
+        self.assertEqual(proof.failures[-1]["ack"], survivor.acks["r2"])
+        self.assertIsNone(proof.pending)
+        offer = survivor.offered["c3"]
+        self.assertTrue(proof.valid_clear_restart(survivor, offer))
+        self.assertFalse(proof.valid_clear_restart(survivor, {**offer, "key": "HecateSpawns02"}))
+        self.assertEqual(next_action(proof.policy_view(survivor), "main", proof.history)["token"], "c3")
 
     def test_remaining_guardians_use_the_exact_retail_room_and_live_death_source(self):
         for biome, name, rooms in GUARDIANS:
