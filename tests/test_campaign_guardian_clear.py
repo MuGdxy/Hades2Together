@@ -12,21 +12,32 @@ BOSS = dict(kind="clear", mode="clear", key="BossHecate01", method="damage", wav
             targetId="510167", targetName="Hecate")
 LETHAL = {**BOSS, "method": "guardianKill"}
 LETHAL_QUOTE = {key: LETHAL[key] for key in ("method", "wave", "targetId", "targetName")}
+GUARDIANS = (
+    ("G", "Scylla", ("G_Boss01", "G_Boss02")),
+    ("H", "InfestedCerberus", ("H_Boss01", "H_Boss02")),
+    ("I", "Chronos", ("I_Boss01", "I_Boss01")),
+    ("N", "Polyphemus", ("N_Boss01", "N_Boss02")),
+    ("O", "Eris", ("O_Boss01", "O_Boss02")),
+    ("P", "Prometheus", ("P_Boss01", "P_Boss01")),
+    ("Q", "TyphonHead", ("Q_Boss01", "Q_Boss02")),
+)
 
 
-def snapshot(offer, ack=None, *, night=5, generation=39, map_name="F_Boss01", survivor=False, fast=False):
+def snapshot(offer, ack=None, *, night=5, generation=39, map_name="F_Boss01", survivor=False,
+             fast=False, guardian=LETHAL):
     lines = [
         "pid=42 endpoint=127.0.0.1:27780",
         "campaignBoot=proof intact=true",
-        f"campaignWorld=1 generation={generation} instance={generation} night={night} map={map_name} biome=F phase=active "
-        "encounter=BossHecate01 wave=none encounterState=active hub=false dream=false heroDead=false "
+        f"campaignWorld=1 generation={generation} instance={generation} night={night} map={map_name} "
+        f"biome={map_name[0]} phase=active encounter={guardian['key']} wave=none encounterState=active "
+        "hub=false dream=false heroDead=false "
         "handlingDeath=false inputAllowed=true screen=none hostiles=1",
         f"stage=Campaign map={map_name} mapGeneration={generation} instance={generation} roomReady=true partyReady=true",
         "campaignFact=bossPhase key=Hecate id=510167 hp=3992 stage=2 value=2 transitioning=false",
     ]
     if fast:
-        lines[-1] = ("campaignFact=guardianTarget key=Hecate value=alive id=510167 hp=6050 "
-                     "encounter=BossHecate01 transitioning=false")
+        lines[-1] = (f"campaignFact=guardianTarget key={guardian['targetName']} value=alive "
+                     f"id={guardian['targetId']} hp=6050 encounter={guardian['key']} transitioning=false")
     if survivor:
         lines[2] += " primarySeat=1 primaryActor=1 primaryDown=true downSeats=2/4"
         lines[3] = lines[3].replace("partyReady=true", "partyReady=false")
@@ -195,3 +206,77 @@ class CampaignGuardianClearTest(unittest.TestCase):
         fresh = Snapshot(dict(snapshot=live.raw.replace("campaignOffer=c1 ", "campaignOffer=c2 "),
                               authorityStart=live.identity[1], players=live.players))
         self.assertEqual(next_action(proof.policy_view(fresh), "main", [])["token"], "c2")
+
+    def test_remaining_guardians_use_the_exact_retail_room_and_live_death_source(self):
+        for biome, name, rooms in GUARDIANS:
+            for variant, room in enumerate(rooms, 1):
+                stock = {**LETHAL, "key": f"Boss{name}0{variant}", "targetName": name}
+                with self.subTest(room=room, encounter=stock["key"]):
+                    proof = Evidence("fixture")
+                    source = snapshot(stock, map_name=room, fast=True, guardian=stock, survivor=True)
+                    proof.last = source
+                    offer = source.offered["c1"]
+                    self.assertEqual(next_action(proof.policy_view(source), "main", [])["token"], "c1")
+                    intent = dict(request="r1", generation="39", at=1,
+                                  **{key: value for key, value in offer.items() if key != "mode"})
+                    proof.begin_action(intent)
+                    proof.check_action(snapshot(None, self.complete(intent, targetDead="true"), map_name=room,
+                                                survivor=True, guardian=stock), [], {"at": 2})
+                    self.assertEqual(proof.history[-1]["targetName"], name)
+                    self.assertIn((39, 5, room, stock["key"]), proof.active_bosses)
+                    self.assertFalse(proof.nights)
+                    wrong_room = f"{biome}_Boss0{2 if room.endswith('01') else 1}"
+                    crossed = snapshot(stock, map_name=wrong_room, fast=True, guardian=stock)
+                    self.assertFalse(crossed.clear_offer_ready(crossed.offered["c1"]))
+
+        # Even with a positive-looking fact, the band members, the eagle and the
+        # head's damage surrogate cannot stand in for the reviewed death source.
+        for room, key, decoy in (("G_Boss01", "BossScylla01", "SirenDrummer"),
+                                 ("G_Boss02", "BossScylla02", "SirenKeytarist"),
+                                 ("P_Boss01", "BossPrometheus01", "Eagle"),
+                                 ("Q_Boss01", "BossTyphonHead01", "TyphonHeadStaggeredDummy")):
+            with self.subTest(room=room, decoy=decoy):
+                quote = {**LETHAL, "key": key, "targetName": decoy}
+                report = snapshot(quote, map_name=room, guardian=quote, fast=True)
+                self.assertFalse(report.clear_offer_ready(report.offered["c1"]))
+
+    def test_final_guardian_lethal_worker_awaits_the_exact_native_run_clear(self):
+        for room, name, variant in (("I_Boss01", "Chronos", 2), ("Q_Boss02", "TyphonHead", 2)):
+            with self.subTest(room=room):
+                stock = {**LETHAL, "key": f"Boss{name}0{variant}", "targetName": name}
+                proof = Evidence("fixture")
+                proof.last = snapshot(stock, map_name=room, guardian=stock, fast=True)
+                intent = dict(request="r1", generation="39", at=1,
+                              **{key: value for key, value in proof.last.offered["c1"].items() if key != "mode"})
+                proof.begin_action(intent)
+                accepted = {key: intent[key] for key in ("request", "generation", "kind", "key", "token")}
+                native_button = dict(kind="close", key="RunClear", mode="notify", handler="CloseRunClearScreen",
+                                     event="ScreenInputRunClear", id="500101", parentRequest="r1", screenInstance="7")
+                screen = snapshot(native_button, {**accepted, "state": "accepted", "workerInFlight": "1"},
+                                  map_name=room, guardian=stock)
+                raw = screen.raw.replace("phase=active ", "phase=presentation ").replace(
+                    "screen=none", "screen=RunClear screenInstance=7 waiter=ScreenInputRunClear")
+                proof.last = Snapshot(dict(snapshot=raw, players=screen.players, authorityStart=screen.identity[1]))
+                child = proof.last.offered["c1"]
+                self.assertTrue(proof.continuation_offer(proof.last, child))
+                self.assertFalse(proof.continuation_offer(proof.last, {**child, "screenInstance": "8"}))
+                child_intent = dict(request="r2", generation="39", at=2,
+                                    **{key: value for key, value in child.items() if key != "mode"})
+                proof.begin_continuation(child_intent)
+
+                closed = {key: value for key, value in child_intent.items() if key != "at"}
+                closed.update(state="completed", reason="stock_run_clear_closed", dispatched="true", pressed="false",
+                              screenClosed="true", handlerObserved="CloseRunClearScreen", observedGeneration="39",
+                              observedMap=room, observedNight="5", observedInstance="39")
+                closed_screen = snapshot(None, closed, map_name=room, guardian=stock)
+                # The fixture's primary receipt key is r1, so publish the close under its own request.
+                proof.check_continuation(Snapshot(dict(snapshot=closed_screen.raw.replace("campaignAck=r1 ", "campaignAck=r2 "),
+                                                       players=closed_screen.players, authorityStart=closed_screen.identity[1])),
+                                         {"at": 3})
+                self.assertEqual(len(proof.continuations), 1)
+                self.assertEqual(proof.pending[0], intent)
+                self.assertFalse(proof.history)
+                settled = snapshot(None, self.complete(intent, targetDead="true"), map_name=room, guardian=stock)
+                proof.check_action(settled, [], {"at": 4})
+                self.assertIsNone(proof.pending)
+                self.assertEqual(len(proof.history), 1)

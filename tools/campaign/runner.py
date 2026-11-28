@@ -385,8 +385,9 @@ class Snapshot:
         if method == "guardianKill":
             actor = self.stock_fact("guardianTarget", name)
             hp = actor.get("hp", "")
-            return (self.map in {"F_Boss01", "F_Boss02"} and encounter == "BossHecate" + self.map[-2:]
-                    and offer.get("key") == encounter and name == "Hecate"
+            # Chronos and Prometheus both use their first room for either stock encounter.
+            expected_room = biome + "_Boss" + ("01" if biome in {"I", "P"} else encounter[-2:])
+            return (self.map == expected_room and offer.get("key") == encounter and name == boss
                     and wave == world.get("wave") and (wave == "none" or bool(number(wave)))
                     and bool(number(target)) and actor.get("id") == target and actor.get("encounter") == encounter
                     and actor.get("value") == "alive" and actor.get("transitioning") == "false"
