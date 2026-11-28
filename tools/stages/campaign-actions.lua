@@ -405,7 +405,15 @@ local exitObservers = { DeathAreaSwitchRoom = true, UseEscapeDoor = true, UseDre
 local function observeNativeUse(state, g, name, source, args, current)
   if name == "DisplayTextLine" then
     state.dialogueSerial = (state.dialogueSerial or 0) + 1
-    state.dialogue = { screen = source, line = current, serial = state.dialogueSerial }
+    state.dialogue = { screen = source, source = args, line = current, serial = state.dialogueSerial }
+    return
+  end
+  if name == "CloseRunClearScreen" then
+    local parent = state.pending
+    local child = parent and parent.presentation
+    if child and child.row.dispatched and child.view.screen == source and child.view.button == args then
+      child.closeObserved = true
+    end
     return
   end
   if name == "LeaveRoom" then
@@ -455,10 +463,27 @@ local function installObservers(state, g, game)
     hooks.wrappers[name], g[name] = wrapper, wrapper
   end
   bind("DisplayTextLine")
+  bind("CloseRunClearScreen")
   bind("LeaveRoom")
   for name in pairs(exitObservers) do bind(name) end
   for name, kind in pairs(objectKinds) do
     if kind ~= "exit" then bind(name) end
+  end
+  local openTray = g.OpenTraitTrayScreen
+  if type(openTray) == "function" and not hooks.wrappers.OpenTraitTrayScreen then
+    local wrapper = function(args)
+      local screen = g.ActiveScreens and g.ActiveScreens.RunClear
+      local parent = hooks.state.pending
+      local paired = screen and parent and parent.kill and args and args.SkipInputHandlers == true
+        and args.AutoPin == true and args.HideCloseButton == true and args.HideBounty == true
+        and args.OverwriteSelf and args.OverwriteSelf.IgnoreOtherScreenInput == false
+      local tray = openTray(args)
+      if paired and g.ActiveScreens.RunClear == screen and g.ActiveScreens.TraitTrayScreen == tray then
+        parent.runClearPair = { screen = screen, tray = tray }
+      end
+      return tray
+    end
+    hooks.wrappers.OpenTraitTrayScreen, g.OpenTraitTrayScreen = wrapper, wrapper
   end
 end
 
@@ -721,6 +746,59 @@ local function sameMembers(a, b)
   return true
 end
 
+local function samePresentationRoom(scope, ctx)
+  return ctx.load and ctx.load == scope.load and ctx.run == scope.run and ctx.room == scope.room
+    and ctx.world.generation == scope.world.generation and ctx.world.night == scope.world.night
+    and ctx.world.instance == scope.world.instance and not ctx.room.Leaving and sameMembers(scope, ctx)
+end
+
+local function guardianPresentation(state, ctx, offers)
+  local parent, g = state.pending, ctx.g
+  local action = parent and parent.clearAction
+  local unit = action and action.damageUnit
+  if not unit or not unit.IsBoss or not unit.IsDead or ctx.world.dream or not ctx.screen
+    or not samePresentationRoom(parent.clearScope, ctx) or not allConnected(ctx.game) then return end
+  local receipt = ctx.game:KillAllReceipt()
+  if not receipt or receipt.id ~= parent.kill or receipt.workerInFlight ~= 1 then return end
+
+  local screens, dialog, pair = g.ActiveScreens, state.dialogue, parent.runClearPair
+  local screen, kind, key, subject, button, event, fields, tray
+  if screens and dialog and screens.Dialog == ctx.screen and dialog.screen == ctx.screen and dialog.source == unit then
+    screen, kind, key, subject = ctx.screen, "advance", ctx.screen.ClipboardText or "Dialog", dialog
+    event = "NarrativeLineNextInput"
+    fields = { line = dialog.serial, sourceId = unit.ObjectId }
+  elseif screens and pair and screens.RunClear == pair.screen and screens.TraitTrayScreen == pair.tray
+    and (ctx.screen == pair.screen or ctx.screen == pair.tray)
+    and ((ctx.room.Name == "I_Boss01" and unit.Name == "Chronos")
+      or ((ctx.room.Name == "Q_Boss01" or ctx.room.Name == "Q_Boss02") and unit.Name == "TyphonHead")) then
+    screen, tray = pair.screen, pair.tray
+    button = screen.Components and screen.Components.CloseButton
+    if not button or button.OnPressedFunctionName ~= "CloseRunClearScreen"
+      or screen.KeepOpen ~= true or screen.Closing or tray.KeepOpen ~= true or tray.Closing
+      or not ctx.game:InputAllowed() or not useable(g, button.Id) then return end
+    for _, other in pairs(screens) do
+      if other ~= screen and other.IgnoreOtherScreenInput then return end
+    end
+    kind, key, subject = "close", "RunClear", button
+    event, fields = "ScreenInputRunClear", { handler = "CloseRunClearScreen" }
+  else
+    return
+  end
+  if not g.HasWaitUntil(event) then return end
+  if parent.presentationScreen ~= screen then
+    state.presentationSerial = (state.presentationSerial or 0) + 1
+    parent.presentationScreen, parent.screenInstance = screen, state.presentationSerial
+  end
+  fields.mode, fields.event = "notify", event
+  fields.parentRequest, fields.screenInstance = parent.row.request, parent.screenInstance
+  local world = ctx.world
+  world.screen, world.screenInstance, world.waiter = screen.Name, fields.screenInstance, event
+  world.line, world.sourceId = fields.line, fields.sourceId
+  if parent.presentation or parent.lastPresentation == subject then return end
+  offer(offers, kind, key, subject, button and button.Id, fields)
+  ctx.presentation = { parent = parent, subject = subject, screen = screen, button = button, tray = tray }
+end
+
 local function sameActionWorld(a, b)
   return a and a.load == b.load and a.run == b.run and a.room == b.room and a.encounter == b.encounter
     and a.world.generation == b.world.generation
@@ -791,6 +869,10 @@ end
 
 local function refresh(state, ctx)
   local offers, facts = collect(ctx)
+  if state.pending and state.pending.kill then
+    offers = {}
+    guardianPresentation(state, ctx, offers)
+  end
   local upgraded = state.navigationRevision ~= navigationRevision
   state.navigationRevision = navigationRevision
   if upgraded then state.approachExhausted = {} end
@@ -841,6 +923,7 @@ local function refresh(state, ctx)
       and old.fields.resource == new.fields.resource and old.fields.nodeHealth == new.fields.nodeHealth
       and old.fields.cost == new.fields.cost and old.fields.rarity == new.fields.rarity
       and old.fields.zeroCosts == new.fields.zeroCosts
+      and old.fields.parentRequest == new.fields.parentRequest and old.fields.screenInstance == new.fields.screenInstance
       and old.fields.reward == new.fields.reward and old.fields.handler == new.fields.handler
       and old.fields.healthCost == new.fields.healthCost and old.fields.encounterCost == new.fields.encounterCost
       and sameClear then
@@ -1578,6 +1661,64 @@ local function pump(state, ctx)
   end
 end
 
+local function pumpGuardianPresentation(parent, ctx)
+  local request, g = parent.presentation, ctx.g
+  local row, view = request.row, request.view
+  local function settle(status, reason)
+    row.state, row.reason = status, reason
+    parent.presentation = nil
+  end
+  if not samePresentationRoom(parent.clearScope, ctx) then
+    return settle("failed", "stock_guardian_presentation_scope_changed")
+  end
+  local screens = g.ActiveScreens
+  local observed
+  if view.button then
+    if request.closeObserved then row.handlerObserved = row.handler end
+    observed = request.closeObserved and not screens.RunClear and not screens.TraitTrayScreen
+      and view.screen.KeepOpen == false and view.tray.KeepOpen == false and not g.HasWaitUntil(row.event)
+    if observed then row.screenClosed = true end
+  else
+    local dialogue = ctx.game.campaignActions.dialogue
+    if not screens.Dialog and not g.HasWaitUntil(row.event) then
+      observed, row.screenClosed = true, true
+    elseif dialogue and screens.Dialog == view.screen and dialogue.screen == view.screen
+      and dialogue.source == view.subject.source and dialogue.serial > view.subject.serial then
+      observed, row.observedLine = true, dialogue.serial
+    end
+  end
+  if observed then
+    local world = ctx.world
+    row.observedGeneration, row.observedNight = world.generation, world.night
+    row.observedInstance, row.observedMap = world.instance, world.map
+    return settle("completed", view.button and "stock_run_clear_closed" or "stock_dialogue_advanced")
+  end
+  request.polls = (request.polls or 0) + 1
+  if request.polls > 900 then settle("failed", "stock_guardian_presentation_unconfirmed") end
+end
+
+local function dispatchGuardianPresentation(ctx, action, row)
+  local g, view, fields = ctx.g, ctx.presentation, action.fields
+  local parent = view.parent
+  row.state, row.parentRequest, row.screenInstance = "accepted", fields.parentRequest, fields.screenInstance
+  row.event, row.handler, row.id = fields.event, fields.handler, action.id
+  row.line, row.sourceId = fields.line, fields.sourceId
+  row.pressed, row.dispatched = false, false
+  parent.lastPresentation = view.subject
+  local request = { row = row, view = view }
+  parent.presentation = request
+  local ok, reason = pcall(function()
+    g.CancelNotify({ Name = row.event })
+    g.NotifyResultsTable[row.event] = action.id or "ContinueText"
+    row.dispatched = true
+    g.notifyExistingWaiters(row.event)
+  end)
+  if not ok then
+    row.state, row.reason = "failed", reason
+    parent.presentation = nil
+  end
+end
+
 local function remember(out, value, limit)
   out[#out + 1] = value
   if #out > limit then table.remove(out, 1) end
@@ -1803,13 +1944,23 @@ function Campaign.write(report, game)
   local facts = refresh(state, ctx)
   restoreWeaponShop(state, ctx, facts)
   if state.pending then
-    local ok, reason = pcall(pump, state, ctx)
-    if not ok then finish(state, state.pending, "failed", reason) end
+    local parent = state.pending
+    if parent.presentation then
+      local ok, reason = pcall(pumpGuardianPresentation, parent, ctx)
+      if not ok then
+        parent.presentation.row.state, parent.presentation.row.reason = "failed", reason
+        parent.presentation = nil
+      end
+    end
+    if not parent.presentation then
+      local ok, reason = pcall(pump, state, ctx)
+      if not ok then finish(state, parent, "failed", reason) end
+    end
   end
   progress(state, ctx, facts)
   line(report, "campaignWorld=1", ctx.world)
   for _, action in pairs(state.offers) do
-    if not state.pending and not action.spent then
+    if (not state.pending or action.fields.parentRequest == state.pending.row.request) and not action.spent then
       local fields = { kind = action.kind, key = action.key, id = action.id }
       for key, value in pairs(action.fields) do fields[key] = value end
       rememberQuote(state, action, ctx.world.generation)
@@ -1851,8 +2002,11 @@ function Campaign.submit(game, verb, words)
   local ctx = worldFor(game, g)
   refresh(state, ctx)
   local current = state.byToken[token]
-  if state.pending or generation ~= tostring(ctx.world.generation) or not issued or not current or current.spent then
-    row.reason = state.pending and "request_busy" or "offer_stale_or_unavailable"
+  local continuation = ctx.presentation and current and current.fields.parentRequest
+    and current.subject == ctx.presentation.subject
+  local busy = state.pending and not continuation
+  if busy or generation ~= tostring(ctx.world.generation) or not issued or not current or current.spent then
+    row.reason = busy and "request_busy" or "offer_stale_or_unavailable"
     row.dispatched, row.pressed = false, false
     row.workerStarted, row.workerPending, row.workerInFlight = 0, 0, 0
     if quote then
@@ -1860,6 +2014,11 @@ function Campaign.submit(game, verb, words)
       row.quotedWave, row.quotedMethod = quote.wave, quote.method
     end
     return nil, row.reason
+  end
+  if continuation then
+    current.spent, current.spentRequest = true, id
+    dispatchGuardianPresentation(ctx, current, row)
+    return id
   end
   local request = { row = row }
   current.spent, current.spentRequest, state.pending, row.state = true, id, request, "accepted"
