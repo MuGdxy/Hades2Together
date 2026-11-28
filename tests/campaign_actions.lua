@@ -1296,6 +1296,81 @@ assert(guestArrival.destination == room.Name and guestArrival.arrivedGeneration 
 assert(guestArrival.sourceId == tostring(door.ObjectId) and guestArrival.sourceName == door.Name)
 assert(guestArrival.handlerObserved == "AttemptUseDoor" and guestArrival.pressed == "false" and guestDoorUses == 1)
 
+do
+  local drop = { Name = "MetaCurrencyDrop", ObjectId = 2000126, OnUsedFunctionName = "UseConsumableItem",
+    AddResources = { MetaCurrency = 50 }, ResourceCosts = { Money = 0 }, CanDuplicate = true }
+  local savedEncounter, savedTargets = room.Encounter, survivorLease.targets
+  local savedWallet, savedExistence, savedUseable = g.GetResourceAmount, g.IdExists, g.IsUseable
+  local savedMove, savedHalt, savedHandler = g.Move, g.Halt, g.UseConsumableItem
+  local savedKillTargets, savedBind = game.CampaignKillTargets, game.BindHero
+  local amount, removed, moved, halted, presses = 100, false, 0, 0, 0
+  room.Encounter = { Name = "GeneratedF", Completed = true, CurrentWaveNum = 3 }
+  game.CampaignKillTargets = nil
+  game.BindHero = function(_, seat) return seat == 4 and survivorLease.actor.ObjectId or seat == 1 and hero.ObjectId end
+  inputAllowed, g._worldTime, survivorLease.dispatched = true, 0, nil
+  g.MapState.RoomRequiredObjects = { [drop.ObjectId] = drop }
+  survivorLease.targets = { [drop.ObjectId] = { object = drop, handler = drop.OnUsedFunctionName, zeroCosts = "Money/0" } }
+  game.CampaignSurvivorUse = function(_, gen, seat)
+    if gen == 6 and (not seat or seat == 4) then return survivorLease end
+  end
+  g.GetDistance = function() return moved == 0 and 1227 or 140 end
+  g.GetResourceAmount = function(key) return key == "MetaCurrency" and amount or 0 end
+  g.IdExists = function(args) return args.Id ~= drop.ObjectId or not removed end
+  g.IsUseable = g.IdExists
+  g.Move = function(args)
+    assert(args.Id == survivorLease.actor.ObjectId and args.DestinationId == drop.ObjectId and args.AvoidUnits)
+    moved = moved + 1
+  end
+  g.Halt = function(args)
+    assert(args.Id == survivorLease.actor.ObjectId)
+    halted = halted + 1
+  end
+  game.campaignNativeObservers.wrappers.UseConsumableItem = nil
+  g.UseConsumableItem = function(source, _, actor)
+    assert(source == drop and actor == survivorLease.actor and moved == 1 and halted == 1)
+    amount, removed = amount + drop.AddResources.MetaCurrency, true
+    g.MapState.RoomRequiredObjects[drop.ObjectId] = nil
+    survivorLease.targets = {}
+  end
+  function game:UseWhilePrimaryDown(seat, id, lease)
+    assert(seat == 4 and id == drop.ObjectId and lease == survivorLease)
+    presses, lease.dispatched = presses + 1, true
+    g.UseConsumableItem(drop, {}, lease.actor)
+    return true
+  end
+  local function findOffer()
+    for _, row in ipairs(publish()) do
+      if row.campaignOffer and row.id == tostring(drop.ObjectId) then return row end
+    end
+  end
+  local original = assert(findOffer())
+  assert(not original.requiredUseRetryFor and submit("reward-stalled", 6, original.campaignOffer))
+  g._worldTime = 21
+  local failedRows = publish()
+  local failedWorld = assert(find(failedRows, "campaignWorld", "1"))
+  assert(failedWorld.hostiles == "0")
+  local failure = assert(find(failedRows, "campaignAck", "reward-stalled"))
+  assert(failure.reason == "stock_target_unreachable" and failure.dispatched == "false" and failure.pressed == "false")
+  local retry = assert(findOffer())
+  assert(retry.campaignOffer ~= original.campaignOffer and retry.requiredUseRetryFor == "reward-stalled")
+  assert(retry.survivorNavigation == "stock_walk" and retry.resource == "MetaCurrency" and retry.grantAmount == "50")
+  assert(submit("reward-stock-walk", 6, retry.campaignOffer))
+  for _ = 1, 4 do publish() end
+  local ack = assert(find(publish(), "campaignAck", "reward-stock-walk"))
+  assert(ack.reason == "stock_required_use_observed" and ack.dispatched == "true" and ack.pressed == "false",
+    tostring(ack.state) .. " " .. tostring(ack.reason))
+  assert(ack.requiredUseRetryFor == "reward-stalled" and ack.survivorNavigation == "stock_walk")
+  assert(ack.sourceId == tostring(drop.ObjectId) and ack.sourceName == drop.Name and ack.handlerObserved == "UseConsumableItem")
+  assert(ack.resourceBefore == "100" and ack.resourceAfter == "150" and ack.resourceDelta == "50" and ack.requiredRemoved == "true")
+  assert(moved == 1 and halted == 1 and presses == 1 and not findOffer())
+  assert(not submit("reward-replay", 6, retry.campaignOffer))
+  room.Encounter, survivorLease.targets = savedEncounter, savedTargets
+  game.CampaignKillTargets, game.BindHero = savedKillTargets, savedBind
+  g.GetResourceAmount, g.IdExists, g.IsUseable = savedWallet, savedExistence, savedUseable
+  g.Move, g.Halt, g.UseConsumableItem = savedMove, savedHalt, savedHandler
+  game.campaignNativeObservers.wrappers.UseConsumableItem = nil
+end
+
 inputAllowed, g.CurrentHubRoom, game.primaryDown = true, nil, nil
 game.CampaignPrimaryDown, game.CampaignSurvivorUse = nil, nil
 game.PrimaryAlive = function() return true end
