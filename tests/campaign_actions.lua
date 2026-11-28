@@ -81,9 +81,13 @@ assert(Session.release(session, 4) and Session.join(session, "Player4", 4))
 assert(not submit("reconnected", 1, initial))
 initial = assert(find(publish(), "key", drop.Name, "interact")).campaignOffer
 assert(submit("r1", 1, initial) == "r1")
+assert(not submit("busy", 1, initial))
 rows = publish()
 assert(#samples == 1 and samples[1].moveX > 0 and samples[1].buttons == 0)
 assert(find(rows, "campaignAck", "r1").state == "accepted")
+local busy = assert(find(rows, "campaignAck", "busy"))
+assert(busy.reason == "request_busy" and busy.dispatched == "false" and busy.pressed == "false")
+assert(busy.workerStarted == "0" and busy.workerPending == "0" and busy.workerInFlight == "0")
 mapState.ActiveUseTarget = drop
 publish()
 publish()
@@ -118,7 +122,17 @@ local recipe = assert(find(publish(), "key", "WorldUpgradeTimeStop", "recipe")).
 screen = { Name = "QuestLog", KeepOpen = true, Components = { quest } }
 waiter = "ScreenInputQuestLog"
 g.GameState.QuestStatus.QuestRescueFatesTrue = "Complete"
+publish() -- The earlier quote has retired from the live index.
 assert(not submit("stale-screen", 1, recipe))
+assert(not submit("unknown-quote", 1, "never-offered"))
+rows = publish()
+local expiredQuote = assert(find(rows, "campaignAck", "stale-screen"))
+assert(expiredQuote.kind == "recipe" and expiredQuote.key == "WorldUpgradeTimeStop" and expiredQuote.quotedId == "51")
+assert(expiredQuote.quotedGeneration == "1" and expiredQuote.reason == "offer_stale_or_unavailable")
+assert(expiredQuote.dispatched == "false" and expiredQuote.pressed == "false" and expiredQuote.workerStarted == "0")
+local unknownQuote = assert(find(rows, "campaignAck", "unknown-quote"))
+assert(unknownQuote.kind == "unknown" and unknownQuote.key == "unknown" and unknownQuote.quotedId == nil)
+assert(unknownQuote.dispatched == "false" and unknownQuote.pressed == "false" and unknownQuote.workerStarted == "0")
 local cashout = assert(find(publish(), "key", "QuestRescueFatesTrue", "claim")).campaignOffer
 assert(submit("cashout", 1, cashout))
 load = { room = room, generation = 2, mapState = mapState, name = room.Name }
@@ -140,7 +154,7 @@ local phased = { Name = "Hecate", ObjectId = 2, Health = 100, MaxHealth = 100, P
 local ordinary = { Name = "Enemy", ObjectId = 3, Health = 20, Encounter = encounter }
 local objective = { Name = "SoulPylon", ObjectId = 4, Health = 30 }
 g.ActiveEnemies = {[2] = phased, [3] = ordinary, [4] = objective}
-g.GetIds = function(args) return args.Name == "EnemyTeam" and {2, 3, 4} or {1} end
+g.GetIds = function(args) return args.Name == "EnemyTeam" and {2, 4} or {1} end
 g.GetName = function(args) return g.ActiveEnemies[args.Id].Name end
 local scheduled = {}
 g.thread = function(fn) scheduled[#scheduled + 1] = fn end
@@ -156,6 +170,7 @@ assert(not why and #targets == 1 and targets[1].unit == phased and locked[4].nam
 assert(authority:KillAll(2, targets))
 scheduled[1]()
 assert(authority:KillAllReceipt().completed == 1 and phased.Health == 65 and not killed)
+g.GetIds = function(args) return args.Name == "EnemyTeam" and {2, 3, 4} or {1} end
 targets = assert(authority:CampaignKillTargets(2))
 assert(#targets == 1 and targets[1].unit == ordinary)
 assert(authority:KillAll(2, targets))
@@ -166,6 +181,7 @@ targets = assert(authority:CampaignKillTargets(2))
 assert(authority:KillAll(2, targets))
 scheduled[3]()
 assert(authority:KillAllReceipt().completed == 1 and killed == ordinary)
+ordinary.IsDead = true
 
 phased.CurrentPhase, phased.ReachedAIStageEnd, phased.AIEndHealthThreshold = 2, nil, 0
 g.GetLifeDataValue = function(args) return args.Id == phased.ObjectId end
@@ -222,11 +238,39 @@ g.GetIds = function(args) return args.Name == "EnemyTeam" and {5, 12} or {1} end
 targets = assert(authority:CampaignKillTargets(2))
 assert(#targets == 2 and targets[2].unit == screamer and targets[2].mode == "kill")
 screamer.OnDamagedFunctionNames = { "UnclassifiedStockCallback" }
+g.GetIds = function(args) return args.Name == "EnemyTeam" and {12} or {1} end
 targets = assert(authority:CampaignKillTargets(2))
 assert(#targets == 1 and targets[1].unit == screamer and targets[1].mode == "damage")
 screamer.OnDamagedFunctionNames, screamer.HitShields = nil, 1
 targets = assert(authority:CampaignKillTargets(2))
 assert(#targets == 1 and targets[1].unit == screamer and targets[1].mode == "damage")
+
+local armored = { Name = "Radiator_Elite", ObjectId = 10, Health = 45, MaxHealth = 45, HealthBuffer = 85,
+  Encounter = encounter, IsAggroed = true }
+g.ActiveEnemies[10] = armored
+screamer.HitShields = nil
+g.GetIds = function(args) return args.Name == "EnemyTeam" and {5, 10, 12} or {1} end
+targets = assert(authority:CampaignKillTargets(2))
+assert(#targets == 2 and targets[1].unit == brawler and targets[2].unit == screamer)
+local stockGroupStart = #scheduled
+g.Kill = function(unit)
+  assert(unit == brawler or unit == screamer)
+  unit.IsDead = true
+end
+assert(authority:KillAll(2, targets))
+for i = stockGroupStart + 1, #scheduled do scheduled[i]() end
+assert(authority:KillAllReceipt().completed == 2 and armored.HealthBuffer == 85 and not armored.IsDead)
+targets = assert(authority:CampaignKillTargets(2))
+assert(#targets == 1 and targets[1].unit == armored and targets[1].mode == "damage")
+local armorHits = 0
+g.Damage = function(unit)
+  assert(unit == armored)
+  unit.HealthBuffer = 0
+  armorHits = armorHits + 1
+end
+assert(authority:KillAll(2, targets))
+scheduled[#scheduled]()
+assert(authority:KillAllReceipt().completed == 1 and armorHits == 1)
 
 local guard = { Name = "Guard", ObjectId = 6, MaxHealth = 60, Encounter = encounter }
 g.ActiveEnemies[6] = guard
@@ -1110,6 +1154,7 @@ if arg and arg[1] then
   has(retail("EncounterData"), 'WipeEnemiesOnKill = "Hecate"')
   has(retail("EncounterData"), 'Name = "Brawler"')
   has(retail("EnemyData_Screamer"), 'OnDamagedFunctionName = "SurroundAIRetaliate"')
+  has(retail("EnemyData_Radiator"), "HealthBuffer = 85")
   has(retail("EnemyAILogic"), "enemy.DoSurroundAIRetaliate = true")
   has(retail("GiftLogic"), "if not nativelyInvulnerable then")
   has(retail("RoomLogic"), "RequiredKillEnemies[unit.ObjectId] = unit")

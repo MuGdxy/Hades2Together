@@ -840,19 +840,17 @@ local function killTargets(self, world, campaign, group)
     end
   end
   table.sort(targets, function(a, b) return a.id < b.id end)
-  if campaign then
-    -- Submit only one phase-changing hit per observation, even in group bosses.
+  local first = targets[1]
+  if campaign and first and not group then
+    -- Ordinary enemies in a mixed wave can clear together. The same wave's
+    -- protected enemies still receive their own original Damage calls.
+    local ordinary = {}
     for _, target in ipairs(targets) do
-      if target.mode == "damage" then return { target }, nil, blocked, liveCount end
-    end
-    local first = targets[1]
-    if first and not group then
-      local sameWave = {}
-      for _, target in ipairs(targets) do
-        if target.encounter == first.encounter and target.wave == first.wave then sameWave[#sameWave + 1] = target end
+      if target.mode == "kill" and target.encounter == first.encounter and target.wave == first.wave then
+        ordinary[#ordinary + 1] = target
       end
-      targets = sameWave
     end
+    targets = #ordinary > 0 and ordinary or { first }
   end
   return targets, nil, blocked, liveCount
 end
