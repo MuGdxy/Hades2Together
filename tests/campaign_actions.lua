@@ -161,4 +161,47 @@ targets = assert(authority:CampaignKillTargets(2))
 assert(authority:KillAll(2, targets))
 scheduled[3]()
 assert(authority:KillAllReceipt().completed == 1 and killed == ordinary)
+
+phased.CurrentPhase, phased.ReachedAIStageEnd, phased.AIEndHealthThreshold = 2, nil, 0
+g.GetLifeDataValue = function(args) return args.Id == phased.ObjectId end
+targets, why, locked = authority:CampaignKillTargets(2)
+assert(not why and locked[phased.ObjectId])
+g.GetLifeDataValue = function() return false end
+targets = assert(authority:CampaignKillTargets(2))
+assert(targets[1].unit == phased and targets[1].phase == 2)
+killed = nil
+g.Damage = function(unit, args)
+  assert(unit == phased and args.AttackerTable == hero and args.DamageAmount == 66)
+  unit.IsDead = true
+end
+assert(authority:KillAll(2, targets))
+scheduled[4]()
+assert(authority:KillAllReceipt().completed == 1 and phased.IsDead and not killed)
+
+if arg and arg[1] then
+  local function retail(file)
+    local handle = assert(io.open(arg[1] .. "/" .. file .. ".lua", "r"))
+    local source = handle:read("*a")
+    handle:close()
+    return source
+  end
+  local function has(source, fragment)
+    assert(source:find(fragment, 1, true), "installed stock anchor missing: " .. fragment)
+  end
+  local damage = retail("CombatLogic")
+  has(damage, "function Damage( victim, triggerArgs )")
+  has(damage, "local remainingThresholdHealth = (victim.Health - healthThreshold) + 1")
+  has(damage, "AIHealthThresholdReached(victim)")
+  has(damage, "victim.CurrentPhase < victim.Phases")
+  local ui = retail("UILogic")
+  has(ui, "local inputResult = NotifyResultsTable[notifyName]")
+  has(ui, "if button ~= nil and button.OnPressedFunctionName ~= nil and IsUseable({ Id = button.Id })")
+  local narrative = retail("NarrativeLogic")
+  has(narrative, 'notifyName = "NarrativeLineNextInput"')
+  has(narrative, 'notifyName = "NarrativeLineChoiceInput"')
+  has(retail("QuestLogLogic"), 'OnPressedFunctionName = "CashOutQuest"')
+  has(retail("ObstacleDataO"), 'FunctionName = "UseShipWheelForward"')
+  has(retail("EnemyData_Traps"), "SoulPylon =")
+  print("ok installed retail action and phase dispatch anchors")
+end
 print("ok campaign offer eligibility, native Use samples, scope, menu, receipts and phased clear doubles")

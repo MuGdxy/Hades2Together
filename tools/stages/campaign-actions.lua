@@ -125,6 +125,8 @@ local objectKinds = {
   UseFishingPoint = "interact", UseExorcismPoint = "interact",
   UseGardenPlot = "interact", UseKeepsakeRack = "interact", UseMarketObject = "interact",
   UseCauldronCookComplete = "interact", StartFieldsEncounter = "interact",
+  UseFieldsRewardFinder = "interact", HouseFrontDoorUsedPresentation = "interact",
+  ChronosRemainsPresentation = "interact", UseManaFountain = "interact",
   UseShipWheel = "interact", UseShipWheelForward = "interact", UseShipWheelLeft = "interact", UseShipWheelRight = "interact",
   UseWeaponShop = "interact", UseWeaponKit = "interact", OpenMetaUpgradeCardScreen = "interact",
   DreamBedPresentation = "interact", TimeMirrorPresentation = "interact", UseHadesSpearPresentation = "interact",
