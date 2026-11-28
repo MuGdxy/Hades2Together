@@ -341,6 +341,42 @@ lease = assert(authority:CampaignSurvivorUse(2))
 assert(authority:UseWhilePrimaryDown(4, 74, lease))
 scheduled[#scheduled]()
 assert(lease.dispatched and survivorUses == 1 and not authority:UseWhilePrimaryDown(4, 74, lease))
+
+local savedDown, queueThread = authority.primaryDown, g.thread
+authority.primaryDown = nil
+authority.PrimaryAlive = function() return authority.primaryDown == nil end
+local worker
+g.thread = function(fn)
+  worker = coroutine.create(fn)
+  assert(coroutine.resume(worker))
+end
+phased.Health = 65
+g.Damage = function(unit, args)
+  assert(unit == phased and args.AttackerTable == hero)
+  coroutine.yield()
+  unit.Health = 52
+end
+local primaryTargets = assert(authority:CampaignKillTargets(2))
+assert(authority:KillAll(2, primaryTargets))
+authority.primaryDown = savedDown
+local working = authority:KillAllReceipt()
+assert(working.pending == 1 and working.workerInFlight == 1 and not working.workerSettled)
+assert(working.workerStarted == 1 and working.workerReturned == 0 and working.completed == 0)
+assert(not authority:KillAll(2, assert(authority:CampaignKillTargets(2))))
+assert(coroutine.resume(worker))
+local drained = authority:KillAllReceipt()
+assert(drained.state == "failed" and drained.reason == "stock_clear_attacker_changed" and drained.workerSettled)
+assert(drained.workerPending == 0 and drained.workerInFlight == 0 and drained.workerReturned == 1)
+assert(drained.completed == 1 and phased.Health == 52)
+
+authority.primaryDown = nil
+phased.Health = 65
+assert(authority:KillAll(2, assert(authority:CampaignKillTargets(2))))
+g.SessionState.MapLoads = 3
+local left = authority:KillAllReceipt()
+assert(left.state == "failed" and left.reason == "stock_clear_room_departed" and not left.workerSettled)
+assert(left.workerPending == 1 and left.workerInFlight == 1 and left.workerReturned == 0)
+g.SessionState.MapLoads, g.thread = 2, queueThread
 screen, hero.Health = previousScreen, nil
 g.MapState.RoomRequiredObjects, g.GetDistance = nil, nil
 authority.primaryDown, authority.PrimaryAlive = nil, game.PrimaryAlive
@@ -632,6 +668,30 @@ assert(survivorOffer.survivorSeat == "2" and survivorOffer.survivorActor == "22"
 assert(survivorOffer.campaignOffer ~= remaining.campaignOffer and submit("survivor-wave", 4, survivorOffer.campaignOffer))
 local survivorAck = assert(find(publish(), "campaignAck", "survivor-wave"))
 assert(survivorAck.state == "completed" and survivorAck.survivorSeat == "2" and survivorAck.survivorActor == "22")
+
+game.CampaignPrimaryDown = function() return false end
+game.PrimaryAlive = function() return true end
+readyTargets[1].survivorSeat, readyTargets[1].survivorActor = nil, nil
+local interrupted = assert(find(publish(), "key", encounter.Name, "clear"))
+assert(submit("draining-wave", 4, interrupted.campaignOffer))
+local workers = { id = clearId, pending = 1, workerPending = 1, workerInFlight = 1,
+  workerStarted = 1, workerReturned = 0, workerSettled = false, total = 2, completed = 0 }
+function game:KillAllReceipt() return workers end
+game.CampaignPrimaryDown = function() return true end
+game.PrimaryAlive = function() return false end
+readyTargets[1].survivorSeat, readyTargets[1].survivorActor = 4, 24
+rows = publish()
+assert(find(rows, "campaignAck", "draining-wave").workerInFlight == "1")
+for _, row in ipairs(rows) do assert(not row.campaignOffer or row.kind ~= "clear") end
+workers.pending, workers.workerPending, workers.workerInFlight = 0, 0, 0
+workers.workerReturned, workers.workerSettled, workers.completed = 1, true, 1
+workers.state, workers.reason = "failed", "stock_clear_attacker_changed"
+rows = publish()
+local settledWave = assert(find(rows, "campaignAck", "draining-wave"))
+assert(settledWave.reason == workers.reason and settledWave.workerSettled == "true" and settledWave.resolved == "1")
+local recoveredWave = assert(find(publish(), "key", encounter.Name, "clear"))
+assert(recoveredWave.clearSettled == "draining-wave" and recoveredWave.survivorSeat == "4"
+  and recoveredWave.campaignOffer ~= interrupted.campaignOffer)
 
 local survivorLease = { seat = 4, slot = session.slots[4], actor = { ObjectId = 24 }, range = 150,
   targets = { [secondLoot.ObjectId] = { object = secondLoot, handler = "UseLoot" } } }
