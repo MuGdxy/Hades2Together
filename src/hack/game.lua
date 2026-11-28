@@ -2,6 +2,7 @@
 
 local Engine = import("hack/engine.lua")
 local GuestInput = import("hack/guest_input.lua")
+local GuestTransition = import("hack/guest_transition.lua")
 local HubRewards = import("dev/hub_rewards.lua")
 local GuestSplash = import("hack/guest_splash.lua")
 local HostInput = import("hack/host_input.lua")
@@ -573,20 +574,36 @@ function Game:ReadActors(includeQuestWallet)
   return actors
 end
 
-local function campaignClearRoster(self, prior)
+local function currentGuestDown(self, load, seat, slot)
+  local state = GuestInput.states(self)[seat]
+  local run = rom.game.CurrentRun
+  if state and state.session == self.session and state.slot == slot and state.seatId == seat
+    and state.room == load.room and state.load == load.generation and state.run == run
+    and state.hero == run.Hero and GuestTransition.isDown(state.actor) then
+    return state.actor
+  end
+end
+
+local function campaignSurvivorRoster(self, load, prior)
   local roster, seen = {}, {}
   for seat = 1, 4 do
     local slot = self.session.slots[seat]
     local id = slot and slot.connected and self:BindHero(seat)
     local read, exists
     if id then read, exists = gameCall("IdExists", { Id = id }) end
-    if not stockId(id) or seen[id] or not read or exists ~= true
-      or config.stagePlayerSeats[slot.name] ~= seat then return end
+    if not slot or not slot.connected or config.stagePlayerSeats[slot.name] ~= seat then return end
+    local down = seat ~= self.hostSeat and currentGuestDown(self, load, seat, slot)
+    local actorless = not (stockId(id) and read and exists == true)
+    if actorless then
+      if not down or not stockId(down.ObjectId) then return end
+      id = down.ObjectId
+    end
+    if seen[id] then return end
     local generation = slot.connectionGeneration or 1
     local member = prior and prior[seat]
     if prior and (not member or member.slot ~= slot or member.id ~= id or member.generation ~= generation) then return end
     seen[id] = true
-    roster[seat] = { slot = slot, id = id, generation = generation }
+    roster[seat] = { slot = slot, id = id, generation = generation, actorless = actorless }
   end
   return roster
 end
@@ -596,6 +613,17 @@ function Game:CampaignPrimaryDown(room)
   local down = PrimaryDown.active(self, stock)
   local load = down and room and self:LoadedRoom(room)
   return load ~= nil and down.room == room and down.generation == load.generation and down.mapState == load.mapState
+end
+
+function Game:CampaignActorlessDownSeats(room)
+  if not config or not config.stagePlayerSeats or not self:CampaignPrimaryDown(room) then return end
+  local roster = campaignSurvivorRoster(self, self:LoadedRoom(room))
+  if not roster then return end
+  local seats = {}
+  for seat = 1, 4 do
+    if roster[seat].actorless then seats[#seats + 1] = seat end
+  end
+  return #seats > 0 and table.concat(seats, "/") or "none"
 end
 
 local function killWorld(self, campaign, seat)
@@ -616,7 +644,7 @@ local function killWorld(self, campaign, seat)
   if self:PrimaryAlive(room, hero) then return not seat and world or nil end
   if campaign and self:CampaignPrimaryDown(room) and type(PrimaryDown.connectedSurvivor) == "function" then
     local attacker, _, survivorSeat = PrimaryDown.connectedSurvivor(self, g, load, seat)
-    local roster = attacker and campaignClearRoster(self)
+    local roster = attacker and campaignSurvivorRoster(self, load)
     if roster and roster[survivorSeat].id == attacker.ObjectId then
       world.attacker, world.attackerId, world.survivorSeat, world.roster = attacker, attacker.ObjectId, survivorSeat, roster
       return world
@@ -624,22 +652,36 @@ local function killWorld(self, campaign, seat)
   end
 end
 
-local function sameKillWorld(self, world)
+local function sameKillRoom(self, world)
   local g = rom.game
   local load, room = world.load, world.load.room
-  local same = self.roomLoad == load and self.map == load.name and not self.enterRequest
+  return self.roomLoad == load and self.map == load.name and not self.enterRequest
     and g.CurrentRun == world.run and world.run.Hero == world.hero and world.hero.ObjectId == world.heroId
     and (room.Name == MAIN_HUB or not world.hero.IsDead)
     and (g.CurrentHubRoom or world.run.CurrentRoom) == room and not room.Leaving
     and g.SessionState and g.SessionState.MapLoads == load.generation
     and g.SessionMapState == load.mapState and load.mapState.DeferredObstacleInitializationFinished == true
     and not load.mapState.HandlingDeath and g.MapState == world.map and g.ActiveEnemies == world.enemies
-  if not same or not world.campaign then return same end
+end
+
+local function sameKillAttacker(self, world)
+  if not world.campaign then return true end
+  local g, load = rom.game, world.load
+  local room = load.room
   if not world.survivorSeat then return self:PrimaryAlive(room, world.hero) end
   if not config or not config.stagePlayerSeats or type(PrimaryDown.connectedSurvivor) ~= "function" then return false end
   local attacker = PrimaryDown.connectedSurvivor(self, g, load, world.survivorSeat)
   return attacker == world.attacker and attacker.ObjectId == world.attackerId
-    and campaignClearRoster(self, world.roster) ~= nil
+end
+
+local function sameKillRoster(self, world)
+  return not world.survivorSeat or campaignSurvivorRoster(self, world.load, world.roster) ~= nil
+end
+
+local function killRoomDeparted(world)
+  local g = rom.game
+  local generation = g.SessionState and g.SessionState.MapLoads
+  return type(generation) == "number" and generation > world.load.generation
 end
 
 local function groupIds(name)
@@ -733,8 +775,11 @@ local function campaignKillMode(g, world, unit, encounter)
   if type(g.GetLifeDataValue) ~= "function" then return nil, "enemy_native_life_unavailable" end
   -- Retail uses the same truth test for this optional native life property.
   if g.GetLifeDataValue({ Id = unit.ObjectId, Property = "Invulnerable" }) then return nil, "enemy_native_invulnerable" end
+  -- The ordinary Screamer callback only wakes its retaliation movement.
+  local damageCallback = unit.OnDamagedFunctionName and unit.OnDamagedFunctionName ~= "SurroundAIRetaliate"
+    or next(unit.OnDamagedFunctionNames or {}) or next(unit.OnDamagedEvents or {})
   if unit.Phases or unit.AIStages or unit.AIEndHealthThreshold or unit.AIEndGroupHealthThreshold or unit.HealthTicks
-    or unit.OnDamagedFunctionName or unit.OnDamagedFunctionNames or unit.OnDamagedEvents
+    or (unit.HitShields or 0) > 0 or (unit.HealthBuffer or 0) > 0 or damageCallback
     or unit.SkipDeathFunction or encounter.GroupHealth or unit.IsBoss or encounter.EncounterType == "Boss" then
     if not finite(unit.Health) or not finite(unit.MaxHealth) or unit.MaxHealth <= 0 then
       return nil, "enemy_health_unavailable"
@@ -876,6 +921,9 @@ function Game:KillAll(campaignGeneration, expectedTargets)
   end
   local request = { id = prior and prior.id + 1 or 1, room = world.load.name,
     total = #targets, pending = #targets, completed = 0, skipped = 0, failed = 0, canceled = 0, world = world }
+  if world.campaign then
+    request.workerStarted, request.workerReturned, request.workerInFlight = 0, 0, 0
+  end
   self.killAllRequest = request
 
   -- Stock thread starts immediately and retains a coroutine when Kill yields.
@@ -883,8 +931,17 @@ function Game:KillAll(campaignGeneration, expectedTargets)
   for _, target in ipairs(targets) do
     local ok = pcall(schedule, function()
       if request.pending == 0 then return end
-      if not sameKillWorld(self, world) then
+      if not sameKillRoom(self, world) then
         settleKill(request, "canceled", "room changed or became unavailable")
+        return
+      end
+      if not sameKillAttacker(self, world) then
+        request.attackerChanged = true
+        settleKill(request, "canceled", "stock_clear_attacker_changed")
+        return
+      end
+      if not sameKillRoster(self, world) then
+        settleKill(request, "canceled", "stock_clear_roster_changed")
         return
       end
       local team, currentHeroes = groupIds("EnemyTeam"), groupIds("HeroTeam")
@@ -916,6 +973,9 @@ function Game:KillAll(campaignGeneration, expectedTargets)
           return
         end
       end
+      if world.campaign then
+        request.workerStarted, request.workerInFlight = request.workerStarted + 1, request.workerInFlight + 1
+      end
       if target.mode == "damage" then
         local hp, buffer, shields, ticks = target.unit.Health, target.unit.HealthBuffer, target.unit.HitShields, target.unit.HealthTicks
         returned, err = pcall(damageCampaignEnemy, g, world, target)
@@ -930,6 +990,12 @@ function Game:KillAll(campaignGeneration, expectedTargets)
         local args = { triggeredById = target.id, SkipDestroy = target.unit.SkipDestroy }
         if world.survivorSeat then args.AttackerTable, args.AttackerId = world.attacker, world.attackerId end
         returned, err = pcall(kill, target.unit, args)
+      end
+      if world.campaign then
+        request.workerReturned, request.workerInFlight = request.workerReturned + 1, request.workerInFlight - 1
+        if request.pending > 0 and sameKillRoom(self, world) and not sameKillAttacker(self, world) then
+          request.attackerChanged = true
+        end
       end
       if returned then
         settleKill(request, "completed")
@@ -946,23 +1012,45 @@ end
 function Game:KillAllReceipt()
   local request = self.killAllRequest
   if not request then return end
-  if request.pending > 0 and not sameKillWorld(self, request.world) then
-    request.canceled = request.canceled + request.pending
-    request.pending = 0
-    request.reason = request.reason or "room changed before stock Kill returned"
+  local measured = request.workerStarted ~= nil
+  if request.pending > 0 then
+    local world = request.world
+    if measured then
+      if killRoomDeparted(world) then
+        -- Retail can remove suspended nonpersistent threads on room change.
+        -- Retire the old scope without certifying a return or its effects.
+        request.departedWorkers, request.departedInFlight = request.pending, request.workerInFlight
+        request.pending = 0
+      elseif sameKillRoom(self, world) and not sameKillAttacker(self, world) then
+        request.attackerChanged = true
+      end
+    elseif not sameKillRoom(self, world) or not sameKillAttacker(self, world) or not sameKillRoster(self, world) then
+      request.canceled = request.canceled + request.pending
+      request.pending = 0
+      request.reason = request.reason or "room changed before stock Kill returned"
+    end
   end
   if request.pending == 0 then request.world = nil end
   local state = "completed"
   if request.pending > 0 then
     state = "scheduled"
-  elseif request.failed + request.canceled > 0 then
+  elseif request.failed + request.canceled > 0 or request.attackerChanged or request.departedWorkers then
     state = "failed"
   elseif request.total == 0 then
     state = "empty"
   end
-  return { id = request.id, room = request.room, total = request.total, pending = request.pending,
+  local reason = request.departedWorkers and "stock_clear_room_departed"
+    or request.attackerChanged and "stock_clear_attacker_changed" or request.reason
+  local receipt = { id = request.id, room = request.room, total = request.total, pending = request.pending,
     completed = request.completed, skipped = request.skipped, failed = request.failed, canceled = request.canceled,
-    reason = request.reason, state = state }
+    reason = reason, state = state }
+  if measured then
+    receipt.workerPending = request.departedWorkers or request.pending
+    receipt.workerInFlight = request.departedInFlight or request.workerInFlight
+    receipt.workerStarted, receipt.workerReturned = request.workerStarted, request.workerReturned
+    receipt.workerSettled = receipt.workerPending == 0 and receipt.workerInFlight == 0
+  end
+  return receipt
 end
 
 local function held(readControl, name)
@@ -1030,8 +1118,46 @@ function Game:StagePrimaryDown()
   return PrimaryDown.stage(self, rom.game, config.stageMap)
 end
 
-function Game:UseWhilePrimaryDown(seat, targetId)
-  return PrimaryDown.use(self, rom.game, seat, targetId)
+function Game:CampaignSurvivorUse(generation, seat, prior)
+  local stock = rom.game
+  local room = self:ActiveRoom(stock)
+  local load = room and self:LoadedRoom(room)
+  if not self.session or not Session.isAuthority(self.session)
+    or not campaignKillScope(load and { load = load }, generation) or not self:CampaignPrimaryDown(room)
+    or room.Leaving or not self:InputAllowed() or stock.GetTopScreen and stock.GetTopScreen()
+    or type(PrimaryDown.campaignUseTargets) ~= "function"
+    or type(PrimaryDown.connectedSurvivor) ~= "function" then return end
+  local actor, slot, actingSeat = PrimaryDown.connectedSurvivor(self, stock, load, seat)
+  if not actor or prior and (prior.owner ~= self or prior.load ~= load or prior.run ~= stock.CurrentRun
+      or prior.actor ~= actor or prior.slot ~= slot or prior.seat ~= actingSeat) then return end
+  local roster = campaignSurvivorRoster(self, load, prior and prior.roster)
+  if not roster or roster[actingSeat].actorless or roster[actingSeat].id ~= actor.ObjectId then return end
+  local targets, range = PrimaryDown.campaignUseTargets(stock)
+  return { owner = self, load = load, run = stock.CurrentRun, actor = actor, slot = slot,
+    seat = actingSeat, roster = roster, targets = targets, range = range }
+end
+
+function Game:UseWhilePrimaryDown(seat, targetId, lease)
+  local stock = rom.game
+  if not lease then return PrimaryDown.use(self, stock, seat, targetId) end
+  local original = lease.targets and lease.targets[targetId]
+  if lease.owner ~= self or lease.seat ~= seat or lease.useStarted or not original then
+    return false, "campaign survivor use scope unavailable"
+  end
+  local checked = self:CampaignSurvivorUse(lease.load.generation, seat, lease)
+  if not checked or not checked.targets[targetId] or checked.targets[targetId].object ~= original.object then
+    return false, "campaign stock use target changed"
+  end
+  local used, reason = PrimaryDown.use(self, stock, seat, targetId, function(target, actor)
+    local current = self:CampaignSurvivorUse(lease.load.generation, seat, lease)
+    local entry = current and current.targets[targetId]
+    if not entry or entry.handler ~= original.handler or entry.object ~= target or target ~= original.object
+      or actor ~= lease.actor or lease.dispatched then return false end
+    lease.dispatched = true
+    return true
+  end)
+  if used then lease.useStarted = true end
+  return used, reason
 end
 
 function Game:InputOwner()
