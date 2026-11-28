@@ -926,6 +926,109 @@ do
   readyTargets[1].survivorSeat, readyTargets[1].survivorActor = 4, 24
 end
 
+do
+  local oldReceipt, oldNight = game.KillAllReceipt, game.NightStatus
+  local first, second = readyTargets[1], readyTargets[2]
+  local originalWave = encounter.CurrentWaveNum
+  local function currentClear(method)
+    for _, row in ipairs(publish()) do
+      if row.kind == "clear" and row.campaignOffer and row.method == method then return row end
+    end
+  end
+
+  for _, sample in ipairs({
+    { id = "g47", started = 1, wave = 1 },
+    { id = "g56", started = 8, wave = 1 },
+    { id = "advanced-sustained", started = 8, wave = 2 },
+    { id = "changed-sustained-night", started = 8, wave = 1, newNight = true },
+    { id = "changed-sustained-table", started = 1, wave = 1, newTable = true },
+    { id = "undrained-sustained", started = 8, wave = 1, undrained = true },
+  }) do
+    game.campaignActions.clearSettled = nil
+    game.CampaignPrimaryDown = function() return false end
+    game.PrimaryAlive = function() return true end
+    first.survivorSeat, first.survivorActor = nil, nil
+    first.mode, readyTargets[2] = "kill", second
+    room.Encounter, first.encounter, second.encounter = encounter, encounter, encounter
+    encounter.CurrentWaveNum, first.wave, second.wave = 1, 1, 1
+    game.NightStatus = oldNight
+    function game:CampaignEncounterTargets(_, lease, scopeOnly)
+      if scopeOnly then
+        if self:CampaignPrimaryDown() then return nil, "stock_clear_attacker_changed" end
+        return {}
+      end
+      return readyTargets, nil, lease or { encounter = encounter, wave = encounter.CurrentWaveNum }
+    end
+    local sustained = assert(currentClear("encounter"))
+    assert(sustained.wave == "1" and not sustained.survivorSeat and submit(sample.id, 4, sustained.campaignOffer))
+    local worker = { id = clearId, state = "scheduled", total = sample.started, completed = 0, pending = 1,
+      workerPending = 1, workerInFlight = 1, workerStarted = sample.started,
+      workerReturned = sample.started - 1, workerSettled = false, deaths = 0, armorSteps = 0 }
+    game.KillAllReceipt = function() return worker end
+    game.CampaignPrimaryDown = function() return true end
+    game.PrimaryAlive = function() return false end
+    first.survivorSeat, first.survivorActor = 2, 22
+    assert(not currentClear("kill"))
+    assert(find(publish(), "campaignAck", sample.id).workerInFlight == "1")
+    if sample.newNight then
+      game.NightStatus = function()
+        local night = oldNight()
+        night.generation = night.generation + 1
+        return night
+      end
+    elseif sample.newTable then
+      local replacement = { Name = encounter.Name, InProgress = true, CurrentWaveNum = 1 }
+      room.Encounter, first.encounter, second.encounter = replacement, replacement, replacement
+    end
+    encounter.CurrentWaveNum, first.wave, second.wave = sample.wave, sample.wave, sample.wave
+    worker.pending, worker.state, worker.reason = 0, "failed", "stock_clear_attacker_changed"
+    if not sample.undrained then
+      worker.workerPending, worker.workerInFlight, worker.workerSettled = 0, 0, true
+      worker.workerReturned, worker.completed, worker.deaths = sample.started, sample.started, sample.started
+    end
+    local ack = assert(find(publish(), "campaignAck", sample.id))
+    assert(ack.state == "failed" and ack.reason == worker.reason and ack.method == "encounter" and ack.wave == "1")
+    assert(ack.encounterCompleted == "false")
+    local fresh = assert(currentClear("kill"))
+    if sample.newNight or sample.newTable or sample.undrained then
+      assert(fresh.clearSettled == nil and fresh.clearPriorWave == nil)
+    else
+      assert(ack.workerSettled == "true" and ack.lastWave == tostring(sample.wave))
+      assert(fresh.clearSettled == sample.id and fresh.clearPriorWave == nil and fresh.survivorSeat == "2"
+        and fresh.wave == ack.lastWave and fresh.campaignOffer ~= sustained.campaignOffer)
+      first.mode, readyTargets[2] = "damage", nil
+      local armored = assert(currentClear("damage"))
+      assert(armored.clearSettled == sample.id and armored.campaignOffer ~= fresh.campaignOffer)
+      assert(not submit("stale-" .. sample.id, 4, fresh.campaignOffer))
+      assert(currentClear("damage").clearSettled == sample.id)
+      if sample.id == "g47" then
+        first.mode, readyTargets[2] = "kill", second
+        local nextBatch = assert(currentClear("kill"))
+        assert(submit("g47-next-batch", 4, nextBatch.campaignOffer))
+        game.KillAllReceipt = function()
+          return { id = clearId, pending = 0, state = "completed", total = 2, completed = 2 }
+        end
+        local after = publish()
+        assert(find(after, "campaignAck", "g47-next-batch").state == "completed")
+        assert(find(after, "campaignAck", sample.id).state == "failed" and not currentClear("kill").clearSettled)
+      elseif sample.wave > 1 then
+        encounter.Generated, encounter.EncounterType = true, "Default"
+        encounter.CurrentWaveNum, first.wave = sample.wave + 1, sample.wave + 1
+        local newer = assert(currentClear("damage"))
+        assert(newer.clearPriorWave == sample.id and newer.clearSettled == nil)
+        encounter.Generated, encounter.EncounterType = nil, nil
+      end
+    end
+  end
+  game.campaignActions.clearSettled = nil
+  game.CampaignEncounterTargets, game.KillAllReceipt, game.NightStatus = nil, oldReceipt, oldNight
+  room.Encounter, first.encounter, second.encounter = encounter, encounter, encounter
+  encounter.CurrentWaveNum, first.wave, second.wave = originalWave, originalWave, originalWave
+  first.mode, readyTargets[2] = "kill", second
+  first.survivorSeat, first.survivorActor = 4, 24
+  print("ok sustained attacker loss hands the drained native wave to the next surviving seat")
+end
+
 local survivorLease = { seat = 4, slot = session.slots[4], actor = { ObjectId = 24 }, range = 150,
   targets = { [secondLoot.ObjectId] = { object = secondLoot, handler = "UseLoot", zeroCosts = "Money/0" } },
   blocked = { [purchased.ObjectId] = { object = purchased, handler = "UseLoot", reason = "stock_resource_cost_paid" } } }

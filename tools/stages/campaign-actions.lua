@@ -1343,7 +1343,8 @@ local function refresh(state, ctx)
   local byToken = {}
   local same = sameScope(state.scope, ctx)
   local settled = state.clearSettled
-  if settled and ctx.load and ctx.load ~= settled.scope.load then
+  if settled and (ctx.load and ctx.load ~= settled.scope.load or settled.wave
+    and (not samePresentationRoom(settled.scope, ctx) or ctx.encounter ~= settled.action.subject)) then
     state.clearSettled, settled = nil, nil
   end
   for key, new in pairs(offers) do
@@ -1370,8 +1371,10 @@ local function refresh(state, ctx)
     elseif settled and clearTarget and new.fields.method ~= "encounter" and new.fields.survivorSeat and ctx.load == settled.scope.load
       and ctx.run == settled.scope.run and sameMembers(settled.scope, ctx)
       and new.fields.survivorActor ~= settled.action.fields.survivorActor
+      and (not settled.wave or new.fields.survivorSeat ~= (settled.action.fields.survivorSeat or settled.scope.world.primarySeat)
+        and new.fields.survivorActor ~= (settled.action.fields.survivorActor or settled.scope.world.primaryActor))
       and clearTarget.encounter == settled.action.subject then
-      local previousWave = settled.action.fields.wave
+      local previousWave = settled.wave or settled.action.fields.wave
       if (clearTarget.wave or "none") == (previousWave or "none") then
         new.fields.clearSettled = settled.id
       elseif config.stageName == "Campaign" and ctx.encounter == clearTarget.encounter
@@ -2556,6 +2559,21 @@ local function pumpEncounterClear(state, request, ctx)
   local clear, row = request.encounterClear, request.row
   local lease = clear.lease
   local generation = request.clearScope.world.generation
+  local function failClear(reason)
+    local wave = lease.encounter.CurrentWaveNum
+    if reason == "stock_clear_attacker_changed" and (not clear.stop or clear.stop == reason)
+      and row.workerSettled and row.workerPending == 0 and row.workerInFlight == 0
+      and type(row.workerStarted) == "number" and row.workerStarted == row.workerReturned
+      and samePresentationRoom(request.clearScope, ctx) and ctx.encounter == lease.encounter
+      and lease.encounter.InProgress and not lease.encounter.Completed
+      and (wave == lease.wave or wave == lease.wave + 1) then
+      -- Keep the quote's opening wave in the ACK. A survivor takes over at
+      -- the last numbered wave observed on the same native encounter table.
+      row.lastWave = wave
+      state.clearSettled = { id = row.request, scope = request.clearScope, action = request.clearAction, wave = wave }
+    end
+    return finish(state, request, "failed", reason)
+  end
   local function scopeChanged()
     if not ctx.game.CampaignEncounterTargets then return "stock_encounter_clear_reloaded" end
     if not samePresentationRoom(request.clearScope, ctx) or ctx.encounter ~= lease.encounter then
@@ -2588,10 +2606,10 @@ local function pumpEncounterClear(state, request, ctx)
     row.deaths, row.armorSteps = row.deaths + receipt.deaths, row.armorSteps + receipt.armorSteps
     if receipt.completed > 0 then clear.lastProgress = ctx.g._worldTime end
     if receipt.state == "failed" then
-      return finish(state, request, "failed", receipt.reason or clear.stop or "stock_encounter_clear_batch_failed")
+      return failClear(receipt.reason or clear.stop or "stock_encounter_clear_batch_failed")
     end
   end
-  if clear.stop then return finish(state, request, "failed", clear.stop) end
+  if clear.stop then return failClear(clear.stop) end
   local targets, reason, _, protected = ctx.game:CampaignEncounterTargets(generation, lease)
   if reason == "stock_encounter_clear_completed" then
     row.encounterCompleted = true
