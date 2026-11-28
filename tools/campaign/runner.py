@@ -671,12 +671,13 @@ class Evidence:
         if self.required_use_ready:
             recovery = self.required_use_ready
             require(intent.get("requiredUseRetryFor") == recovery["request"]
+                    and intent.get("requiredUseRoot") == recovery.get("requiredUseRoot")
                     and offer["token"] == self.required_use_token(before, recovery),
                     "Only the freshly reoffered free stock pickup may proceed")
             self.required_use_ready = None
         else:
-            require(not intent.get("requiredUseRetryFor") and "requiredLootRetry" not in offer
-                    and "requiredUseRetryFor" not in offer,
+            require(not {"requiredUseRetryFor", "requiredUseRoot"} & intent.keys()
+                    and not {"requiredLootRetry", "requiredUseRetryFor", "requiredUseRoot"} & offer.keys(),
                     "Required pickup retry has no original stock proof")
         if self.pickup_subject(offer, before):
             require(not any(opened["before"]["generation"] == intent["generation"]
@@ -1607,6 +1608,8 @@ class Evidence:
         amount = number(offer["grantAmount"])
         wallet = number(balances["MetaCurrency"])
         require(ack.get("requiredUseRetryFor") == offer["requiredUseRetryFor"]
+                and ack.get("requiredUseRoot") == offer.get("requiredUseRoot")
+                and (not offer.get("requiredUseRoot") or ack.get("survivorNavigation") == "stock_use")
                 and ack.get("requiredRemoved") == "true" and ack.get("resource") == "MetaCurrency"
                 and ack.get("resourceBefore") == balances["MetaCurrency"] and wallet is not None and amount
                 and number(ack.get("resourceDelta")) == amount and number(ack.get("resourceAfter")) == wallet + amount,
@@ -2258,13 +2261,20 @@ class Evidence:
             return None
         intent, source = self.pending
         offer, ack = self.blocked_action["offer"], self.blocked_action["ack"]
-        if (intent.get("requiredUseRetryFor") or offer.get("key") != "MetaCurrencyDrop"
+        if (offer.get("key") != "MetaCurrencyDrop"
                 or offer.get("handler") != "UseConsumableItem" or offer.get("zeroCosts") != "Money/0"
                 or ack.get("state") != "failed" or ack.get("reason") != "stock_target_unreachable"
                 or ack.get("pressed") != "false" or ack.get("dispatched") != "false"
                 or any(ack.get(field) != offer.get(field) for field in ("survivorSeat", "survivorActor", "zeroCosts"))
                 or not number(source.world.get("required"))):
             return None
+        root = intent.get("requiredUseRetryFor")
+        if root:
+            proof = self.survivor_reward_root(root)
+            if (not proof or offer.get("survivorNavigation") != "stock_walk"
+                    or ack.get("survivorNavigation") != "stock_walk" or ack.get("requiredUseRetryFor") != root
+                    or self.survivor_reward_token(source, proof) != intent["token"]):
+                return None
         roster = self.survivor_reward_roster(source, offer, source.world)
         balances = self.required_use_balances(source, offer, ("MetaCurrency",))
         terminal = self.blocked_snapshot
@@ -2273,8 +2283,15 @@ class Evidence:
                 or terminal.world.get("required") != source.world["required"]
                 or self.required_use_balances(terminal, offer, balances) != balances):
             return None
-        return {"request": intent["request"], "offer": offer, "ack": ack, "before": source.world,
-                "actors": roster, "balances": balances, "survivorReward": True}
+        recovery = {"request": intent["request"], "offer": offer, "ack": ack, "before": source.world,
+                    "actors": roster, "balances": balances, "survivorReward": True}
+        if root:
+            recovery["requiredUseRoot"] = root
+        return recovery
+
+    def survivor_reward_root(self, request):
+        return next((prior for prior in self.required_use_recoveries if prior["request"] == request
+                     and prior.get("survivorReward") and "requiredUseRoot" not in prior), None)
 
     def survivor_reward_token(self, snapshot, recovery):
         old, source = recovery["offer"], recovery["before"]
@@ -2282,12 +2299,18 @@ class Evidence:
                 or snapshot.world.get("required") != source["required"]
                 or self.required_use_balances(snapshot, old, recovery["balances"]) != recovery["balances"]):
             return None
-        grant = recovery.get("freshOffer", {}).get("grantAmount")
+        root = recovery.get("requiredUseRoot")
+        if root:
+            proof = self.survivor_reward_root(root)
+            if not proof or snapshot.acks.get(root) != proof["ack"]:
+                return None
+        navigation = "stock_use" if root else "stock_walk"
+        grant = old.get("grantAmount") or recovery.get("freshOffer", {}).get("grantAmount")
         matches = [offer["token"] for offer in snapshot.offers if offer["token"] != old["token"]
                    and offer["token"] not in self.cancelled_tokens and offer.get("resource") == "MetaCurrency"
                    and number(offer.get("grantAmount")) and grant in {None, offer["grantAmount"]}
                    and offer.get("requiredUseRetryFor") == recovery["request"]
-                   and offer.get("survivorNavigation") == "stock_walk"
+                   and offer.get("requiredUseRoot") == root and offer.get("survivorNavigation") == navigation
                    and all(offer.get(key) == old.get(key) for key in
                            ("kind", "key", "id", "object", "handler", "mode", "required", "zeroCosts",
                             "survivorSeat", "survivorActor"))
@@ -2654,7 +2677,7 @@ class Evidence:
     def policy_view(self, snapshot):
         view = snapshot.view()
         view["offers"] = [offer for offer in view["offers"] if offer["token"] not in self.cancelled_tokens
-                          and not {"parentRequest", "requiredLootRetry", "requiredUseRetryFor"} & offer.keys()
+                          and not {"parentRequest", "requiredLootRetry", "requiredUseRetryFor", "requiredUseRoot"} & offer.keys()
                           and not self.already_browsed(snapshot, offer)
                           and not self.deferred_approach(snapshot, offer)
                           and self.fresh_gathering_offer(snapshot, offer)
@@ -3816,7 +3839,7 @@ def dispatch(stage, journal, version, current, token):
                   kind=offer["kind"], key=offer["key"], at=time.time())
     intent.update({key: offer[key] for key in ("id", "offset", "category", "handler", "targetCategory", "targetOffset",
                                                "survivorSeat", "survivorActor", "clearSettled", "clearFallback", "spellName", "traitName", "sourceId",
-                                               "grantAmount", "actorSeat", "actorId")
+                                               "grantAmount", "actorSeat", "actorId", "requiredUseRoot")
                    if key in offer})
     if offer.get("method") == "encounter" or "clearFallback" in offer:
         intent.update(method=offer["method"], wave=offer["wave"])
