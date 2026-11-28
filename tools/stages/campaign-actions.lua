@@ -1104,7 +1104,10 @@ local function collect(ctx, pendingClear)
         local first = batch[1]
         offer(offers, "clear", first.encounter.Name, first.encounter, nil,
           { mode = "clear", wave = first.wave, method = "encounter",
-            survivorSeat = first.survivorSeat, survivorActor = first.survivorActor })
+            survivorSeat = first.survivorSeat, survivorActor = first.survivorActor,
+            guardianParent = lease.parent and lease.parent.Name,
+            guardianActor = lease.defeat and lease.defeat.actor.ObjectId })
+        if lease.parent then ctx.guardianChild = lease.encounter end
         ctx.encounterClearTargets, ctx.encounterClearLease = batch, lease
       end
     end
@@ -1538,7 +1541,7 @@ local function refresh(state, ctx)
   local same = sameScope(state.scope, ctx)
   local settled = state.clearSettled
   if settled and (ctx.load and ctx.load ~= settled.scope.load or settled.wave
-    and (not samePresentationRoom(settled.scope, ctx) or ctx.encounter ~= settled.action.subject)) then
+    and (not samePresentationRoom(settled.scope, ctx) or ctx.encounter ~= (settled.parent or settled.action.subject))) then
     state.clearSettled, settled = nil, nil
   end
   for key, new in pairs(offers) do
@@ -1564,7 +1567,10 @@ local function refresh(state, ctx)
       and clearTarget.wave == fallback.wave and clearTarget.survivorSeat == fallback.lease.world.survivorSeat
       and (not clearTarget.survivorSeat or clearTarget.survivorActor == fallback.lease.world.attackerId) then
       new.fields.clearFallback = fallback.id
-    elseif settled and clearTarget and new.fields.method ~= "encounter" and new.fields.survivorSeat and ctx.load == settled.scope.load
+    elseif settled and clearTarget and new.fields.survivorSeat and ctx.load == settled.scope.load
+      and (new.fields.method ~= "encounter" and not settled.parent
+        or settled.parent and new.fields.method == "encounter" and new.fields.guardianParent == settled.parent.Name
+          and new.fields.guardianActor == settled.action.fields.guardianActor)
       and ctx.run == settled.scope.run and sameMembers(settled.scope, ctx)
       and new.fields.survivorActor ~= settled.action.fields.survivorActor
       and (not settled.wave or new.fields.survivorSeat ~= (settled.action.fields.survivorSeat or settled.scope.world.primarySeat)
@@ -2931,22 +2937,27 @@ local function pumpEncounterClear(state, request, ctx)
     if reason == "stock_clear_attacker_changed" and (not clear.stop or clear.stop == reason)
       and row.workerSettled and row.workerPending == 0 and row.workerInFlight == 0
       and type(row.workerStarted) == "number" and row.workerStarted == row.workerReturned
-      and samePresentationRoom(request.clearScope, ctx) and ctx.encounter == lease.encounter
+      and samePresentationRoom(request.clearScope, ctx) and ctx.encounter == (lease.parent or lease.encounter)
+      and (not lease.parent or wave == 1 and not lease.encounter.ForceEnd)
       and lease.encounter.InProgress and not lease.encounter.Completed
       and (wave == lease.wave or wave == lease.wave + 1) then
       -- Keep the quote's opening wave in the ACK. A survivor takes over at
       -- the last numbered wave observed on the same native encounter table.
       row.lastWave = wave
-      state.clearSettled = { id = row.request, scope = request.clearScope, action = request.clearAction, wave = wave }
+      state.clearSettled = { id = row.request, scope = request.clearScope, action = request.clearAction, wave = wave,
+        parent = lease.parent }
     end
     return finish(state, request, "failed", reason)
   end
   local function scopeChanged()
     if not ctx.game.CampaignEncounterTargets then return "stock_encounter_clear_reloaded" end
-    if not samePresentationRoom(request.clearScope, ctx) or ctx.encounter ~= lease.encounter then
+    if not samePresentationRoom(request.clearScope, ctx) or ctx.encounter ~= (lease.parent or lease.encounter) then
       return "stock_encounter_clear_scope_changed"
     end
     local _, reason = ctx.game:CampaignEncounterTargets(generation, lease, true)
+    if lease.parent and (not reason or reason == "stock_encounter_clear_completed") then
+      ctx.guardianChild = lease.encounter
+    end
     if reason ~= "stock_encounter_clear_completed" then return reason end
   end
   clear.stop = clear.stop or scopeChanged()
@@ -2986,7 +2997,7 @@ local function pumpEncounterClear(state, request, ctx)
   if reason then
     if protected then
       row.protectedId, row.protectedName, row.protectedReason = protected.id, protected.name, protected.reason
-      if protected.handoff and row.workerSettled and row.workerPending == 0 and row.workerInFlight == 0
+      if not lease.parent and protected.handoff and row.workerSettled and row.workerPending == 0 and row.workerInFlight == 0
         and row.workerStarted == row.workerReturned
         and row.workerStarted > 0 then
         state.encounterClearFallback = { id = row.request, scope = request.clearScope, lease = lease,
@@ -3235,6 +3246,14 @@ local function progress(state, ctx, facts)
       state.observed["encounter/" .. world.encounter] = nil
     end
     observe(state, ctx, "encounter", world.encounter, world.encounterState, world.wave)
+  end
+  local child = ctx.guardianChild
+  if child then
+    if state.guardianChildObserved ~= child then
+      state.guardianChildObserved = child
+      state.observed["guardianChild/" .. child.Name] = nil
+    end
+    observe(state, ctx, "guardianChild", child.Name, child.Completed and "complete" or "active", child.CurrentWaveNum)
   end
   for _, row in ipairs(facts) do
     if row.kind == "bossPhase" then

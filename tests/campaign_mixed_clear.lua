@@ -155,10 +155,12 @@ local function fixture(continuous)
   local function submit(id, token)
     return Campaign.submit(game, "campaign", { "env", "campaign", id, "42", token })
   end
-  local function startNativeEncounter()
+  local function startNativeEncounter(child)
     local function noop() end
     local run = stock.CurrentRun
-    room.ActiveEncounters, encounter.SpawnWaves = {}, {}
+    local subject = child or encounter
+    if not child then room.ActiveEncounters = {} end
+    subject.SpawnWaves = {}
     room.EncountersOccurredCache, run.EncountersCompletedCache = {}, {}
     hero.MaxHealth = hero.Health
     local env = {
@@ -167,10 +169,16 @@ local function fixture(continuous)
       table = table, pairs = pairs, HealthUI = { LowHealthThreshold = 0 },
       StartEncounterEffects = noop, StartTriggers = noop, RecordEncounterClearStats = noop,
       EndEncounterEffects = noop, DisableRoomTraps = noop, CheckRoomExitsReady = function() return false end,
-      RemoveValueAndCollapse = function(active, subject) assert(table.remove(active, 1) == subject) end,
+      RemoveValueAndCollapse = function(active, target)
+        for i, value in ipairs(active) do
+          if value == target then table.remove(active, i) return end
+        end
+        error("native encounter missing from active room")
+      end,
       wait = noop,
       RunEvents = function(subject)
         coroutine.yield()
+        if child then return end
         subject.InProgress = false
         stock.MapState.RoomRequiredObjects[99] = { Name = "Boon", OnUsedFunctionName = "UseLoot" }
         coroutine.yield()
@@ -178,7 +186,7 @@ local function fixture(continuous)
     }
     assert(load(roomLogic:sub(encounterStart, encounterEnd - 1), "retail StartEncounter", "t", env))()
     local worker = coroutine.create(env.StartEncounter)
-    assert(coroutine.resume(worker, run, room, encounter))
+    assert(coroutine.resume(worker, run, room, subject))
     return worker
   end
   return { game = game, stock = stock, session = session, encounter = encounter, concurrent = concurrent, hero = hero,
@@ -765,8 +773,8 @@ do
   assert(f.stock.ActiveEnemies[fog.ObjectId] == fog)
 end
 
-local function hecateFixture()
-  local f = fixture()
+local function hecateFixture(continuous)
+  local f = fixture(continuous)
   local room = f.stock.CurrentRun.CurrentRoom
   room.Name, f.game.roomLoad.name, f.game.map = "F_Boss01", "F_Boss01", "F_Boss01"
   room.ActiveEncounters = { f.encounter }
@@ -779,6 +787,115 @@ local function hecateFixture()
   f.stock.HecateKillPresentation = function() end
   f.stock.RequiredKillEnemies = { [boss.ObjectId] = boss }
   return f, boss, room
+end
+
+local function hecateAddFixture()
+  local f, boss, room = hecateFixture(true)
+  local child = { Name = "HecateSpawns01", CurrentWaveNum = 1, ActiveSpawns = {} }
+  f.stock.EncounterData[child.Name] = {}
+  local started = f.startNativeEncounter(child)
+  local achievements = {}
+  f.stock.CheckAchievement = function(_, args) achievements[#achievements + 1] = args.Name end
+  f.stock.Kill = function(unit, args)
+    assert(unit == boss or unit.Encounter == child)
+    local attacker = f.stock.expectedAttacker or f.hero
+    assert(args.AttackerTable == attacker and args.AttackerId == attacker.ObjectId)
+    assert(not args.SkipOnDeathFunction and (unit.HealthBuffer or 0) == 0)
+    room.Kills[unit.Name] = (room.Kills[unit.Name] or 0) + 1
+    unit.IsDead = true
+    f.stock[unit.OnDeathFunctionName](unit, unit.OnDeathFunctionArgs)
+    f.stock.ActiveEnemies[unit.ObjectId], f.stock.RequiredKillEnemies[unit.ObjectId] = nil, nil
+    if unit.Encounter then unit.Encounter.ActiveSpawns[unit.ObjectId] = nil end
+  end
+  local function witch(id, elite)
+    local unit = f.spawn(id, elite and "LightRanged_Elite" or "LightRanged", child)
+    unit.OnDeathFunctionName, unit.OnDeathFunctionArgs = "CheckAchievement", { Name = "AchKillWitchAsSheep" }
+    if elite then unit.HealthBuffer = 130 end
+    f.stock.RequiredKillEnemies[id] = unit
+    return unit
+  end
+  local first = witch(1000004)
+  assert(not encounterOffer(f))
+  local bossQuote = clear(f)
+  assert(bossQuote.method == "guardianKill" and f.submit("hecate", bossQuote.campaignOffer))
+  assert(not encounterOffer(f))
+  f.scheduled[1]()
+  local death = encounterAck(f, "hecate")
+  assert(death.state == "completed" and death.targetDead == "true")
+  return f, child, started, first, witch, achievements
+end
+
+do
+  contains(retail("EncounterData"), "HecateSpawns01 =")
+  contains(retail("EncounterSets"), "EncounterEventsBossSpawnedEncounter =")
+  contains(retail("EnemyData_LightRanged"), 'OnDeathFunctionArgs = { Name = "AchKillWitchAsSheep", }')
+  local f, child, native, first, witch, achievements = hecateAddFixture()
+  local offer = assert(encounterOffer(f))
+  assert(offer.key == child.Name and offer.wave == "1" and offer.guardianParent == "BossHecate01"
+    and offer.guardianActor == "510167")
+  assert(f.submit("child", offer.campaignOffer))
+  f.scheduled[2]()
+  assert(first.IsDead and #achievements == 1)
+  local reinforcement = witch(1000005, true)
+  assert(encounterAck(f, "child").state == "accepted")
+  f.scheduled[3]()
+  assert(reinforcement.HealthBuffer == 0 and not reinforcement.IsDead)
+  assert(encounterAck(f, "child").state == "accepted")
+  f.scheduled[4]()
+  assert(reinforcement.IsDead and #achievements == 2)
+  assert(encounterAck(f, "child").encounterCompleted == "false")
+  assert(coroutine.resume(native))
+  local rows = f.report()
+  local ack = assert(find(rows, "campaignAck", "child"))
+  assert(ack.state == "completed" and ack.encounterCompleted == "true" and ack.workerReturned == "3"
+    and ack.guardianParent == "BossHecate01" and ack.guardianActor == "510167" and ack.deaths == "2")
+  local complete
+  for _, row in ipairs(rows) do
+    if row.kind == "guardianChild" and row.value == "complete" then complete = row end
+  end
+  assert(complete and complete.key == child.Name and complete.detail == "1")
+  assert(not f.encounter.Completed and not next(f.stock.MapState.RoomRequiredObjects))
+  print("ok Hecate's real child scope clears late witches and preserves achievement and parent settlement")
+end
+
+do
+  local f, child = hecateAddFixture()
+  local candidate = assert(encounterOffer(f))
+  child.ForceEnd = true
+  assert(not encounterOffer(f) and not f.submit("ended-child", candidate.campaignOffer))
+  assert(#f.scheduled == 1)
+end
+
+do
+  local f, child, native, first, witch = hecateAddFixture()
+  local second = witch(1000005)
+  assert(f.submit("original-child", assert(encounterOffer(f)).campaignOffer))
+  f.scheduled[2]()
+  assert(first.IsDead ~= second.IsDead)
+  local survivor = { ObjectId = 104, Health = 1 }
+  local connectedSurvivor = PrimaryDown.connectedSurvivor
+  f.hero.Health = 0
+  f.game.PrimaryAlive = function() return false end
+  f.game.CampaignPrimaryDown = function() return true end
+  PrimaryDown.connectedSurvivor = function(_, _, _, seat)
+    assert(not seat or seat == 4)
+    return survivor, f.session.slots[4], 4
+  end
+  f.scheduled[3]()
+  local failed = encounterAck(f, "original-child")
+  assert(failed.state == "failed" and failed.reason == "stock_clear_attacker_changed"
+    and failed.workerSettled == "true" and failed.workerStarted == "1" and failed.workerReturned == "1")
+  local offer = assert(encounterOffer(f))
+  assert(offer.key == child.Name and offer.guardianActor == "510167" and offer.survivorSeat == "4"
+    and offer.survivorActor == "104" and offer.clearSettled == "original-child" and not offer.clearPriorWave)
+  f.stock.expectedAttacker = survivor
+  assert(f.submit("surviving-child", offer.campaignOffer))
+  f.scheduled[4]()
+  assert(first.IsDead and second.IsDead and coroutine.resume(native))
+  assert(encounterAck(f, "surviving-child").state == "completed")
+  assert(encounterAck(f, "original-child").state == "failed")
+  PrimaryDown.connectedSurvivor = connectedSurvivor
+  print("ok the living original seat can take over an exact drained Hecate child")
 end
 
 do
