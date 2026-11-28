@@ -192,8 +192,54 @@ local function offeredDoor(stock, target)
   end
 end
 
-local function targetFor(stock, actor, targetId)
+local function eachUseTarget(stock, consider)
   local map = stock.MapState
+  for id, door in pairs(map.OfferedExitDoors or {}) do
+    if offeredDoor(stock, door) then consider(id, door, "AttemptUseDoor") end
+  end
+  for id, object in pairs(map.RoomRequiredObjects or {}) do
+    local handler = object.OnUsedFunctionName
+    if (handler == "UseLoot" or handler == "UseConsumableItem" or handler == "UseHealthFountain")
+      and (not object.RoomRequiredGameStateRequirements
+        or stock.IsGameStateEligible(object, object.RoomRequiredGameStateRequirements)) then
+      consider(id, object, handler)
+    end
+  end
+end
+
+function Down.campaignUseTargets(stock)
+  local targets = {}
+  local room = stock.CurrentRun.CurrentRoom
+  local enemiesBlock
+  if not room.AlwaysAllowLootInteraction then
+    for _, enemy in pairs(stock.ActiveEnemies or {}) do
+      if enemy.BlocksLootInteraction then enemiesBlock = true break end
+    end
+  end
+  eachUseTarget(stock, function(id, object, handler)
+    if object.ObjectId ~= id or object.IsDead or object.BlockUse or object.AutoActivate or not stock.IdExists({ Id = id })
+      or not stock.IsUseable({ Id = id }) or object.OnUsedGameStateRequirements
+      and not stock.IsGameStateEligible(object, object.OnUsedGameStateRequirements) then return end
+    if enemiesBlock and (handler == "UseLoot" or object.EnemiesBlockInteraction) then return end
+    if object.PurchaseRequirements and not stock.IsGameStateEligible(object, object.PurchaseRequirements) then return end
+    if handler == "AttemptUseDoor" then
+      if not object.Room or type(object.Room.Name) ~= "string" or object.ReturnToPreviousRoom
+        or object.ReturnToPreviousRoomName or object.EncounterCost or object.HealthCost or object.SkipUnlock then return end
+      local assigned
+      for _, event in ipairs(object.OnUseEvents) do
+        local ready = not event.GameStateRequirements or stock.IsGameStateEligible(event, event.GameStateRequirements, {})
+        if ready and event.FunctionName == handler then assigned = true break end
+        if ready and event.BreakIfPlayed then break end
+      end
+      if not assigned then return end
+    end
+    if object.ResourceCosts and next(object.ResourceCosts) then return end
+    targets[id] = { object = object, handler = handler }
+  end)
+  return targets, useDistance
+end
+
+local function targetFor(stock, actor, targetId)
   local best, distance = nil, useDistance
   local function consider(id, target)
     if (not targetId or targetId == id) and target.ObjectId == id and not target.IsDead
@@ -204,17 +250,7 @@ local function targetFor(stock, actor, targetId)
       end
     end
   end
-  for id, door in pairs(map.OfferedExitDoors or {}) do
-    if offeredDoor(stock, door) then consider(id, door) end
-  end
-  for id, object in pairs(map.RoomRequiredObjects or {}) do
-    local handler = object.OnUsedFunctionName
-    if (handler == "UseLoot" or handler == "UseConsumableItem" or handler == "UseHealthFountain")
-      and (not object.RoomRequiredGameStateRequirements
-        or stock.IsGameStateEligible(object, object.RoomRequiredGameStateRequirements)) then
-      consider(id, object)
-    end
-  end
+  eachUseTarget(stock, consider)
   return best
 end
 
@@ -240,7 +276,7 @@ local function dispatch(stock, target, actor)
   if target.NotifyName then stock.notifyExistingWaiters(target.NotifyName) end
 end
 
-function Down.use(game, stock, seat, targetId)
+function Down.use(game, stock, seat, targetId, authorize)
   local down = Down.active(game, stock)
   local load = down and world(game, stock)
   if not load or load.room ~= down.room or load.mapState ~= down.mapState or down.usePending
@@ -248,7 +284,11 @@ function Down.use(game, stock, seat, targetId)
   local actor, slot = survivor(game, stock, seat, true)
   if not actor then return false, "living connected survivor required" end
 
-  down.hero.Health = 0
+  if authorize then
+    if down.hero.Health ~= 0 then return false, "primary down health unconfirmed" end
+  else
+    down.hero.Health = 0
+  end
   local target = targetFor(stock, actor, targetId)
   if not target or (target.OnUsedGameStateRequirements
     and not stock.IsGameStateEligible(target, target.OnUsedGameStateRequirements)) then
@@ -263,7 +303,8 @@ function Down.use(game, stock, seat, targetId)
       if actor == current and slot == member and generation == (slot.connectionGeneration or 1)
         and game:InputAllowed() and targetFor(stock, actor, target.ObjectId) == target
         and (not target.OnUsedGameStateRequirements
-          or stock.IsGameStateEligible(target, target.OnUsedGameStateRequirements)) then
+          or stock.IsGameStateEligible(target, target.OnUsedGameStateRequirements))
+        and (not authorize or authorize(target, actor)) then
         dispatch(stock, target, actor)
       end
     end)

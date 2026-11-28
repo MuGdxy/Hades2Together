@@ -2,6 +2,7 @@
 
 local Engine = import("hack/engine.lua")
 local GuestInput = import("hack/guest_input.lua")
+local GuestTransition = import("hack/guest_transition.lua")
 local HubRewards = import("dev/hub_rewards.lua")
 local GuestSplash = import("hack/guest_splash.lua")
 local HostInput = import("hack/host_input.lua")
@@ -573,20 +574,36 @@ function Game:ReadActors(includeQuestWallet)
   return actors
 end
 
-local function campaignClearRoster(self, prior)
+local function currentGuestDown(self, load, seat, slot)
+  local state = GuestInput.states(self)[seat]
+  local run = rom.game.CurrentRun
+  if state and state.session == self.session and state.slot == slot and state.seatId == seat
+    and state.room == load.room and state.load == load.generation and state.run == run
+    and state.hero == run.Hero and GuestTransition.isDown(state.actor) then
+    return state.actor
+  end
+end
+
+local function campaignSurvivorRoster(self, load, prior)
   local roster, seen = {}, {}
   for seat = 1, 4 do
     local slot = self.session.slots[seat]
     local id = slot and slot.connected and self:BindHero(seat)
     local read, exists
     if id then read, exists = gameCall("IdExists", { Id = id }) end
-    if not stockId(id) or seen[id] or not read or exists ~= true
-      or config.stagePlayerSeats[slot.name] ~= seat then return end
+    if not slot or not slot.connected or config.stagePlayerSeats[slot.name] ~= seat then return end
+    local down = seat ~= self.hostSeat and currentGuestDown(self, load, seat, slot)
+    local actorless = not (stockId(id) and read and exists == true)
+    if actorless then
+      if not down or not stockId(down.ObjectId) then return end
+      id = down.ObjectId
+    end
+    if seen[id] then return end
     local generation = slot.connectionGeneration or 1
     local member = prior and prior[seat]
     if prior and (not member or member.slot ~= slot or member.id ~= id or member.generation ~= generation) then return end
     seen[id] = true
-    roster[seat] = { slot = slot, id = id, generation = generation }
+    roster[seat] = { slot = slot, id = id, generation = generation, actorless = actorless }
   end
   return roster
 end
@@ -596,6 +613,17 @@ function Game:CampaignPrimaryDown(room)
   local down = PrimaryDown.active(self, stock)
   local load = down and room and self:LoadedRoom(room)
   return load ~= nil and down.room == room and down.generation == load.generation and down.mapState == load.mapState
+end
+
+function Game:CampaignActorlessDownSeats(room)
+  if not config or not config.stagePlayerSeats or not self:CampaignPrimaryDown(room) then return end
+  local roster = campaignSurvivorRoster(self, self:LoadedRoom(room))
+  if not roster then return end
+  local seats = {}
+  for seat = 1, 4 do
+    if roster[seat].actorless then seats[#seats + 1] = seat end
+  end
+  return #seats > 0 and table.concat(seats, "/") or "none"
 end
 
 local function killWorld(self, campaign, seat)
@@ -616,7 +644,7 @@ local function killWorld(self, campaign, seat)
   if self:PrimaryAlive(room, hero) then return not seat and world or nil end
   if campaign and self:CampaignPrimaryDown(room) and type(PrimaryDown.connectedSurvivor) == "function" then
     local attacker, _, survivorSeat = PrimaryDown.connectedSurvivor(self, g, load, seat)
-    local roster = attacker and campaignClearRoster(self)
+    local roster = attacker and campaignSurvivorRoster(self, load)
     if roster and roster[survivorSeat].id == attacker.ObjectId then
       world.attacker, world.attackerId, world.survivorSeat, world.roster = attacker, attacker.ObjectId, survivorSeat, roster
       return world
@@ -639,7 +667,7 @@ local function sameKillWorld(self, world)
   if not config or not config.stagePlayerSeats or type(PrimaryDown.connectedSurvivor) ~= "function" then return false end
   local attacker = PrimaryDown.connectedSurvivor(self, g, load, world.survivorSeat)
   return attacker == world.attacker and attacker.ObjectId == world.attackerId
-    and campaignClearRoster(self, world.roster) ~= nil
+    and campaignSurvivorRoster(self, load, world.roster) ~= nil
 end
 
 local function groupIds(name)
@@ -1030,8 +1058,46 @@ function Game:StagePrimaryDown()
   return PrimaryDown.stage(self, rom.game, config.stageMap)
 end
 
-function Game:UseWhilePrimaryDown(seat, targetId)
-  return PrimaryDown.use(self, rom.game, seat, targetId)
+function Game:CampaignSurvivorUse(generation, seat, prior)
+  local stock = rom.game
+  local room = self:ActiveRoom(stock)
+  local load = room and self:LoadedRoom(room)
+  if not self.session or not Session.isAuthority(self.session)
+    or not campaignKillScope(load and { load = load }, generation) or not self:CampaignPrimaryDown(room)
+    or room.Leaving or not self:InputAllowed() or stock.GetTopScreen and stock.GetTopScreen()
+    or type(PrimaryDown.campaignUseTargets) ~= "function"
+    or type(PrimaryDown.connectedSurvivor) ~= "function" then return end
+  local actor, slot, actingSeat = PrimaryDown.connectedSurvivor(self, stock, load, seat)
+  if not actor or prior and (prior.owner ~= self or prior.load ~= load or prior.run ~= stock.CurrentRun
+      or prior.actor ~= actor or prior.slot ~= slot or prior.seat ~= actingSeat) then return end
+  local roster = campaignSurvivorRoster(self, load, prior and prior.roster)
+  if not roster or roster[actingSeat].actorless or roster[actingSeat].id ~= actor.ObjectId then return end
+  local targets, range = PrimaryDown.campaignUseTargets(stock)
+  return { owner = self, load = load, run = stock.CurrentRun, actor = actor, slot = slot,
+    seat = actingSeat, roster = roster, targets = targets, range = range }
+end
+
+function Game:UseWhilePrimaryDown(seat, targetId, lease)
+  local stock = rom.game
+  if not lease then return PrimaryDown.use(self, stock, seat, targetId) end
+  local original = lease.targets and lease.targets[targetId]
+  if lease.owner ~= self or lease.seat ~= seat or lease.useStarted or not original then
+    return false, "campaign survivor use scope unavailable"
+  end
+  local checked = self:CampaignSurvivorUse(lease.load.generation, seat, lease)
+  if not checked or not checked.targets[targetId] or checked.targets[targetId].object ~= original.object then
+    return false, "campaign stock use target changed"
+  end
+  local used, reason = PrimaryDown.use(self, stock, seat, targetId, function(target, actor)
+    local current = self:CampaignSurvivorUse(lease.load.generation, seat, lease)
+    local entry = current and current.targets[targetId]
+    if not entry or entry.handler ~= original.handler or entry.object ~= target or target ~= original.object
+      or actor ~= lease.actor or lease.dispatched then return false end
+    lease.dispatched = true
+    return true
+  end)
+  if used then lease.useStarted = true end
+  return used, reason
 end
 
 function Game:InputOwner()

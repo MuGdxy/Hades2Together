@@ -113,6 +113,7 @@ local function worldFor(game, g)
     local slot = game.session.slots[seat]
     if slot and slot.connected then members[seat] = { slot = slot, generation = slot.connectionGeneration } end
   end
+  if world.primaryDown and game.CampaignActorlessDownSeats then world.downSeats = game:CampaignActorlessDownSeats(room) end
   return { game = game, g = g, world = world, run = run, room = room, load = load, screen = screen, hero = hero,
     encounter = load and room.Encounter, members = members }
 end
@@ -390,6 +391,7 @@ local function observingObject(state, g, source)
   local request = state.pending
   local move = request and request.move
   if move and move.action.subject == source
+    and (not move.lease or move.lease.dispatched)
     and g.CurrentRun == move.scope.run and g.SessionMapState == move.scope.load.mapState
     and g.SessionState.MapLoads == move.scope.world.generation then return move end
 end
@@ -403,7 +405,8 @@ local function installExits(state, g)
         local move = observingObject(state, g, source)
         local fields = move and move.action.fields
         local auto = fields and fields.mode == "autoExit" and source.AutoActivate == true
-        if fields and move.action.kind == "exit" and fields.handler == name and (move.pressed or move.pressSubmitting or auto)
+        if fields and move.action.kind == "exit" and fields.handler == name
+          and (move.pressed or move.pressSubmitting or auto or move.lease and move.lease.dispatched)
           and (name ~= "DeathAreaSwitchRoom" or args and args.Name == fields.destination)
           and (not fields.startingBiome or args and (args.StartingBiome or "F") == fields.startingBiome)
           and (name ~= "AttemptUseDoor" or source.ReadyToUse and not source.InUse
@@ -421,7 +424,7 @@ local function installExits(state, g)
     local original = g.LeaveRoom
     hooks.LeaveRoom = function(run, door, ...)
       local move = observingObject(state, g, door)
-      if move and move.exitObserved and run == move.scope.run and door.Room then
+      if move and not move.lease and move.exitObserved and run == move.scope.run and door.Room then
         move.exitObserved.destination = door.Room.Name
       end
       return original(run, door, ...)
@@ -438,7 +441,8 @@ local function installObjectUses(state, g)
     if kind ~= "exit" and original and not hooks[name] then
       hooks[name] = function(source, ...)
         local move = observingObject(state, g, source)
-        if move and move.action.fields.handler == name and (move.pressed or move.pressSubmitting) then
+        if move and move.action.fields.handler == name
+          and (move.pressed or move.pressSubmitting or move.lease and move.lease.dispatched) then
           move.interactionObserved = name
         end
         return original(source, ...)
@@ -610,6 +614,24 @@ local function collect(ctx)
       fact(facts, "blocked", "clear", reason)
     end
   end
+  if world.primaryDown and world.inputAllowed and not ctx.screen and not g.PlayingTextLines and game.CampaignSurvivorUse then
+    local lease = game:CampaignSurvivorUse(world.generation)
+    ctx.survivorUse = lease
+    for id, entry in pairs(lease and lease.targets or {}) do
+      local object, handler = entry.object, entry.handler
+      local key = object.Name or g.GetName({ Id = id })
+      local exit = handler == "AttemptUseDoor"
+      local fields = { mode = "survivorUse", survivorSeat = lease.seat, survivorActor = lease.actor.ObjectId,
+        object = key, handler = handler, required = not exit }
+      if exit then
+        fields.destination, fields.destinationMode = object.Room.Name, "assigned"
+        fields.reward = object.Room.ChosenRewardType
+      end
+      reachFields(ctx, object, id, fields, lease.actor.ObjectId)
+      fields.range = lease.range
+      offer(offers, exit and "exit" or "interact", exit and fields.destination or key, object, id, fields)
+    end
+  end
   if ctx.screen or g.PlayingTextLines then
     screenOffer(offers, facts, ctx)
   elseif world.inputAllowed and ctx.hero and game:PrimaryAlive(room, ctx.hero) and g.MapState then
@@ -725,6 +747,8 @@ local function refresh(state, ctx)
       and old.subject == new.subject and old.fields.round == new.fields.round
       and old.fields.offset == new.fields.offset and old.fields.category == new.fields.category
       and old.fields.targetOffset == new.fields.targetOffset and old.fields.targetCategory == new.fields.targetCategory
+      and old.fields.survivorSeat == new.fields.survivorSeat and old.fields.survivorActor == new.fields.survivorActor
+      and old.fields.destination == new.fields.destination
       and old.fields.cost == new.fields.cost and old.fields.rarity == new.fields.rarity
       and old.fields.reward == new.fields.reward and old.fields.handler == new.fields.handler
       and old.fields.healthCost == new.fields.healthCost and old.fields.encounterCost == new.fields.encounterCost
@@ -742,8 +766,8 @@ local function refresh(state, ctx)
   return facts
 end
 
-local function submitSample(ctx, moveX, moveY, buttons)
-  return ctx.game:SubmitInput(ctx.world.generation, ctx.game.hostSeat,
+local function submitSample(ctx, moveX, moveY, buttons, seat)
+  return ctx.game:SubmitInput(ctx.world.generation, seat or ctx.game.hostSeat,
     { moveX = moveX, moveY = moveY, buttons = buttons or 0 })
 end
 
@@ -780,10 +804,13 @@ end
 local function execute(state, ctx, action, request)
   local game, g, fields = ctx.game, ctx.g, action.fields
   if fields.mode == "use" or fields.mode == "autoExit" or fields.mode == "giftOpen"
-    or fields.mode == "expose" or fields.mode == "strike" or fields.mode == "proximity" then
+    or fields.mode == "expose" or fields.mode == "strike" or fields.mode == "proximity"
+    or fields.mode == "survivorUse" then
+    local seat = fields.survivorSeat or game.hostSeat
     request.move = { action = action, scope = ctx, start = g._worldTime,
-      step = 0, record = useRecord(g, action.subject), connection = game.session.slots[game.hostSeat],
-      connectionGeneration = game.session.slots[game.hostSeat].connectionGeneration }
+      step = 0, record = useRecord(g, action.subject), connection = game.session.slots[seat],
+      connectionGeneration = game.session.slots[seat].connectionGeneration,
+      lease = fields.mode == "survivorUse" and ctx.survivorUse or nil }
     return
   elseif fields.mode == "clear" then
     local id, reason = game:KillAll(ctx.world.generation, ctx.clearTargets)
@@ -828,7 +855,7 @@ local function finish(state, request, status, reason)
     stopStockWalk(move)
     request.row.pressed = move.pressed ~= nil
     request.row.retryable = move.action.kind == "exit" and status == "failed" and reason == "stock_target_unreachable"
-      and not move.pressed and not move.exitObserved
+      and not move.lease and not move.pressed and not move.exitObserved
     if request.row.retryable then state.retryToken = request.row.token end
   end
   state.pending = nil
@@ -858,7 +885,7 @@ local function pumpStockExit(state, request, ctx)
     return finish(state, request, "failed", "stock_exit_transition_scope_changed")
   end
   if current == before then
-    if ctx.load == move.scope.load then submitSample(ctx, 0, 0) end
+    if ctx.load == move.scope.load and not move.released then submitSample(ctx, 0, 0) end
   elseif ctx.load and current == before + 1 then
     local reason
     if exit.route then
@@ -893,12 +920,12 @@ end
 
 local directions = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}}
 
-local function diagnoseReach(ctx, request, x, y)
+local function diagnoseReach(ctx, request, x, y, actor, actingSeat)
   local g, game, row = ctx.g, ctx.game, request.row
   local nearest
   if game.BindHero then
     for seat = 1, 4 do
-      local id = seat ~= game.hostSeat and game:BindHero(seat)
+      local id = seat ~= actingSeat and game:BindHero(seat)
       local px, py
       if id then px, py = game:location(id) end
       if px and py then
@@ -914,13 +941,13 @@ local function diagnoseReach(ctx, request, x, y)
   if g.IsLocationBlocked then
     local blocked = {}
     for i, step in ipairs(directions) do
-      if g.IsLocationBlocked({ Id = ctx.hero.ObjectId, OffsetX = step[1] * 55,
+      if g.IsLocationBlocked({ Id = actor.ObjectId, OffsetX = step[1] * 55,
         OffsetY = step[2] * 55, CheckUnits = true }) then blocked[#blocked + 1] = i end
     end
     row.blockedNeighbors = #blocked > 0 and table.concat(blocked, "/") or "none"
   end
   local host = game.hostInput
-  if host and host.native and host.native.h2t_active_audit then
+  if actingSeat == game.hostSeat and host and host.native and host.native.h2t_active_audit then
     local audit = host.native.h2t_active_audit()
     if audit and audit.complete then
       row.appliedSeq, row.appliedAxisX, row.appliedAxisY = audit.sequence, audit.axisX, audit.axisY
@@ -929,7 +956,7 @@ local function diagnoseReach(ctx, request, x, y)
   return nearest
 end
 
-local function walkPath(ctx, x, y, tx, ty, radius, avoided)
+local function walkPath(ctx, actor, x, y, tx, ty, radius, avoided)
   local blocked = ctx.g.IsLocationBlocked
   if not blocked then return end
   local spacing = 70
@@ -939,7 +966,7 @@ local function walkPath(ctx, x, y, tx, ty, radius, avoided)
     end
   end
   local function passable(px, py)
-    return blocked({ Id = ctx.hero.ObjectId, OffsetX = px - x, OffsetY = py - y, CheckUnits = false }) == false
+    return blocked({ Id = actor.ObjectId, OffsetX = px - x, OffsetY = py - y, CheckUnits = false }) == false
   end
   local function heuristic(px, py)
     return math.max(0, pointDistance(px, py, tx, ty) - radius)
@@ -983,6 +1010,8 @@ local function walkPath(ctx, x, y, tx, ty, radius, avoided)
 end
 
 local function steerToUse(ctx, move, request, x, y, tx, ty, range)
+  local actor = move.lease and move.lease.actor or ctx.hero
+  local seat = move.lease and move.lease.seat or ctx.game.hostSeat
   if move.walkPrepared then
     move.walkPrepared, move.stockWalkRunning = nil, move.step
     local action = move.action
@@ -1017,9 +1046,9 @@ local function steerToUse(ctx, move, request, x, y, tx, ty, range)
   if (stuck or near or path and #path == 0) and move.step >= (move.replanAt or 0) then
     move.replanAt = move.step + 42
     move.lastMotion = move.step
-    local nearest = diagnoseReach(ctx, request, x, y)
+    local nearest = diagnoseReach(ctx, request, x, y, actor, seat)
     move.replans = (move.replans or 0) + 1
-    if stuck and not move.stockWalkAttempted and ctx.g.Move and ctx.g.Halt
+    if stuck and not move.lease and not move.stockWalkAttempted and ctx.g.Move and ctx.g.Halt
       and (move.replans >= 3 or nearest and nearest < 65) then
       move.stockWalkAttempted, move.walkPrepared = true, true
       request.row.requestedAxisX, request.row.requestedAxisY = 0, 0
@@ -1030,7 +1059,7 @@ local function steerToUse(ctx, move, request, x, y, tx, ty, range)
       move.avoided = move.avoided or {}
       move.avoided[#move.avoided + 1] = waypoint or { x = x, y = y }
     end
-    move.path = walkPath(ctx, x, y, tx, ty, radius, move.avoided)
+    move.path = walkPath(ctx, actor, x, y, tx, ty, radius, move.avoided)
     path = move.path
   end
   request.row.avoidedWaypoints = #(move.avoided or {})
@@ -1045,7 +1074,7 @@ local function steerToUse(ctx, move, request, x, y, tx, ty, range)
   local length = pointDistance(x, y, tx, ty)
   if length < 1 then return false, "stock_target_unreachable" end
   request.row.requestedAxisX, request.row.requestedAxisY = (tx - x) / length, (ty - y) / length
-  return submitSample(ctx, request.row.requestedAxisX, request.row.requestedAxisY)
+  return submitSample(ctx, request.row.requestedAxisX, request.row.requestedAxisY, nil, seat)
 end
 
 local function movement(ctx, move, x, y, tx, ty, buttons)
@@ -1117,8 +1146,84 @@ local function pumpLootPresentation(state, request, ctx)
   end
 end
 
+local function pumpSurvivorUse(state, request, ctx)
+  local move, g = request.move, ctx.g
+  local action, start, lease = move.action, move.scope, move.lease
+  local seat, actor = lease.seat, lease.actor.ObjectId
+  local sameRoom = start.load == ctx.load and start.run == ctx.run and start.hero == ctx.hero
+  local function stop()
+    local member = ctx.members[seat]
+    if move.moving and not move.released and sameRoom and member and member.slot == lease.slot
+      and member.generation == move.connectionGeneration and ctx.game:BindHero(seat) == actor then
+      move.released = submitSample(ctx, 0, 0, nil, seat) == true
+    end
+  end
+  request.row.dispatched = lease.dispatched == true
+  local handler = move.exitObserved and move.exitObserved.handler or move.interactionObserved
+  if handler then
+    request.row.sourceId, request.row.sourceName, request.row.handlerObserved = action.id, action.fields.object, handler
+  end
+  if move.exitObserved then return pumpStockExit(state, request, ctx) end
+  if not sameRoom or not sameMembers(start, ctx) or ctx.world.handlingDeath or ctx.room.Leaving then
+    stop()
+    return finish(state, request, "rejected", "action_scope_changed")
+  end
+  if handler == "UseLoot" then return pumpLootPresentation(state, request, ctx) end
+  if handler and (not g.MapState.RoomRequiredObjects or g.MapState.RoomRequiredObjects[action.id] ~= action.subject)
+    and not useable(g, action.id) then
+    return finish(state, request, "completed", "stock_required_use_observed")
+  end
+  move.step = move.step + 1
+  request.row.step = move.step
+  if move.scheduled then
+    if move.step - move.scheduled > 600 then return finish(state, request, "failed", "stock_survivor_use_unconfirmed") end
+    return
+  end
+  local current = ctx.game:CampaignSurvivorUse(ctx.world.generation, seat, lease)
+  local target = current and current.targets[action.id]
+  if not target or target.object ~= action.subject or target.handler ~= action.fields.handler then
+    stop()
+    return finish(state, request, "rejected", "stock_object_unavailable")
+  end
+  local distance = g.GetDistance({ Id = actor, DestinationId = action.id })
+  request.row.distance = type(distance) == "number" and math.floor(distance) or "unknown"
+  if type(distance) ~= "number" or distance < 0 or move.step > 780
+    or move.start and g._worldTime and g._worldTime - move.start > 19 then
+    stop()
+    return finish(state, request, "failed", "stock_target_unreachable")
+  end
+  local accepted, reason
+  if distance <= current.range then
+    if move.released then
+      accepted, reason = ctx.game:UseWhilePrimaryDown(seat, action.id, lease)
+      if accepted then
+        move.scheduled = move.step
+        request.row.dispatched = lease.dispatched == true
+      end
+    else
+      accepted, reason = submitSample(ctx, 0, 0, nil, seat)
+      move.released = accepted == true
+    end
+  else
+    move.released = nil
+    local x, y = ctx.game:location(actor)
+    local tx, ty = ctx.game:location(action.id)
+    if x and y and tx and ty then
+      accepted, reason = steerToUse(ctx, move, request, x, y, tx, ty, current.range)
+      move.moving = move.moving or accepted == true
+    else
+      reason = "stock_location_unavailable"
+    end
+  end
+  if not accepted then
+    stop()
+    return finish(state, request, "failed", reason or "stock_survivor_input_refused")
+  end
+end
+
 local function pumpMove(state, request, ctx)
   local move = request.move
+  if move.lease then return pumpSurvivorUse(state, request, ctx) end
   local g, game = ctx.g, ctx.game
   local action, start = move.action, move.scope
   local object = action.subject
