@@ -752,7 +752,7 @@ local function observeNativeUse(state, g, name, source, args, current)
   local fields = move.action.fields
   if move.scope.world.flashback and fields.useApproachRange and current ~= move.scope.hero then return end
   if fields.requiredUseRetryFor and current ~= move.lease.actor then return end
-  if name == "UseScyllaPearl" and move.lease and current ~= move.lease.actor then return end
+  if (name == "UseScyllaPearl" or name == "OpenSpellScreen") and move.lease and current ~= move.lease.actor then return end
   local auto = fields.mode == "autoExit" and source.AutoActivate == true
   if not (move.pressed or move.pressSubmitting or auto or move.lease and move.lease.dispatched) then return end
   if exitObservers[name] then
@@ -769,7 +769,7 @@ local function observeNativeUse(state, g, name, source, args, current)
     if fields.requiredUseRetryFor and move.resourceBefore == nil then
       move.resourceBefore = g.GetResourceAmount(fields.resource)
     elseif name == "OpenSpellScreen" then
-      state.spellPickup = { scope = move.scope, source = source, required = fields.required }
+      state.spellPickup = { scope = move.scope, source = source, required = fields.required, lease = move.lease }
     end
     if name == "UsePickaxePoint" and not move.mining then
       move.mining = { health = source.Health, amount = g.GetResourceAmount(source.ResourceName) }
@@ -829,12 +829,16 @@ local function installObservers(state, g, game)
   end
 end
 
-local function spellButton(ctx, component, button)
+local spellSurvivor
+
+local function spellButton(ctx, component, button, pickup)
   local g, screen = ctx.g, ctx.screen
   local spell = g.SpellData and g.SpellData[button.SpellName]
+  local lease = pickup and pickup.source == screen.Source and pickup.lease
   return screen.Name == "SpellScreen" and spellDropWaiter(g, screen) == "ScreenInputSpellScreen"
-    and ctx.hero and not ctx.world.primaryDown and not ctx.world.handlingDeath
-    and not ctx.room.Leaving and ctx.game:PrimaryAlive(ctx.room, ctx.hero)
+    and ctx.hero and not ctx.world.handlingDeath and not ctx.room.Leaving
+    and (lease and spellSurvivor(pickup.scope, ctx, lease)
+      or not lease and not ctx.world.primaryDown and ctx.game:PrimaryAlive(ctx.room, ctx.hero))
     and type(component) == "string" and component:match("^PurchaseButton[1-3]$")
     and button.Screen == screen and button.OnPressedFunctionName == "AcceptAndCloseSpellScreen"
     and spell and spell.Name == button.SpellName and spell.TraitName == button.TraitName
@@ -898,10 +902,14 @@ local function screenOffer(out, facts, ctx)
         and key and not (g.GameState.QuestsViewed or {})[key] then
         offer(out, "questView", key, button, button.Id, { mode = "questView" })
       end
-      if handler == "AcceptAndCloseSpellScreen" and spellButton(ctx, component, button) then
-        local pickup = ctx.game.campaignActions.spellPickup
+      local pickup = handler == "AcceptAndCloseSpellScreen" and state.spellPickup
+      if handler == "AcceptAndCloseSpellScreen" and spellButton(ctx, component, button, pickup) then
         if pickup and pickup.scope.load == ctx.load and pickup.source == screen.Source then
           fields.required = pickup.required
+        end
+        if ctx.world.primaryDown then
+          fields.survivorSeat, fields.survivorActor = pickup.lease.seat, pickup.lease.actor.ObjectId
+          fields.spellOwnerSeat, fields.spellOwnerActor = ctx.game.hostSeat, ctx.hero.ObjectId
         end
         fields.sourceId = screen.Source.ObjectId
         fields.spellName, fields.traitName = button.SpellName, button.TraitName
@@ -1102,6 +1110,8 @@ local function collect(ctx, pendingClear)
         fields.reward = object.Room.ChosenRewardType
       elseif handler == "UseScyllaPearl" then
         fields.resource, fields.grantAmount = "MixerGBoss", object.AddResources.MixerGBoss
+      elseif handler == "OpenSpellScreen" then
+        fields.purpose = "seleneSpell"
       end
       reachFields(ctx, object, id, fields, lease.actor.ObjectId)
       fields.range = lease.range
@@ -1180,6 +1190,13 @@ local function samePresentationRoom(scope, ctx)
   return ctx.load and ctx.load == scope.load and ctx.run == scope.run and ctx.room == scope.room
     and ctx.world.generation == scope.world.generation and ctx.world.night == scope.world.night
     and ctx.world.instance == scope.world.instance and not ctx.room.Leaving and sameMembers(scope, ctx)
+end
+
+spellSurvivor = function(start, ctx, lease)
+  if not lease or not ctx.world.primaryDown or not samePresentationRoom(start, ctx)
+    or start.hero ~= ctx.hero or start.encounter ~= ctx.encounter or ctx.world.handlingDeath then return false end
+  local actor, slot = PrimaryDown.connectedSurvivor(ctx.game, ctx.g, ctx.load, lease.seat)
+  return actor == lease.actor and slot == lease.slot
 end
 
 local function guardianPresentation(state, ctx, offers)
@@ -1682,7 +1699,8 @@ local function execute(state, ctx, action, request)
     end
     if action.kind == "spell" then
       request.spell = { scope = ctx, screen = ctx.screen, button = action.subject, source = ctx.screen.Source,
-        before = ctx.hero.SlottedSpell, fields = fields }
+        before = ctx.hero.SlottedSpell, fields = fields,
+        lease = fields.survivorSeat and state.spellPickup.lease or nil }
     end
     g.CancelNotify({ Name = event })
     g.NotifyResultsTable[event] = action.id or "ContinueText"
@@ -2284,7 +2302,8 @@ local function pumpScyllaPearl(state, request, ctx)
   end
 end
 
-local function sameSpellRoom(start, ctx)
+local function sameSpellRoom(start, ctx, lease)
+  if lease then return spellSurvivor(start, ctx, lease) end
   return ctx.load and start.load == ctx.load and start.run == ctx.run and start.hero == ctx.hero
     and start.world.generation == ctx.world.generation and sameMembers(start, ctx)
     and not ctx.world.handlingDeath and not ctx.world.primaryDown and not ctx.room.Leaving
@@ -2293,7 +2312,7 @@ end
 local function pumpSpellPickup(state, request, ctx)
   local move, world = request.move, ctx.world
   local action = move.action
-  if not sameSpellRoom(move.scope, ctx) then return finish(state, request, "rejected", "action_scope_changed") end
+  if not sameSpellRoom(move.scope, ctx, move.lease) then return finish(state, request, "rejected", "action_scope_changed") end
   if not move.released then
     local neutral, reason = submitSample(ctx, 0, 0)
     if not neutral then return finish(state, request, "failed", reason or "stock_neutral_unconfirmed") end
@@ -2320,7 +2339,9 @@ end
 
 local function pumpSpellSelection(state, request, ctx)
   local selection, g = request.spell, ctx.g
-  if not sameSpellRoom(selection.scope, ctx) then return finish(state, request, "rejected", "action_scope_changed") end
+  if not sameSpellRoom(selection.scope, ctx, selection.lease) then
+    return finish(state, request, "rejected", "action_scope_changed")
+  end
   local spell, fields = acquiredSpell(ctx), selection.fields
   local required = g.MapState and g.MapState.RoomRequiredObjects
   if selection.observed and spell and spell ~= selection.before
@@ -2332,6 +2353,7 @@ local function pumpSpellSelection(state, request, ctx)
     row.handlerObserved, row.buttonId = fields.handler, selection.button.Id
     row.sourceId, row.sourceName = fields.sourceId, selection.source.Name
     row.spellName, row.traitName = spell.Name, spell.TraitName
+    row.spellOwnerSeat, row.spellOwnerActor = fields.spellOwnerSeat, fields.spellOwnerActor
     row.traitAcquired, row.requiredCleared, row.itemRemoved = true, true, true
     return finish(state, request, "completed", "stock_spell_selected")
   end
@@ -2475,6 +2497,7 @@ local function pumpSurvivorUse(state, request, ctx)
   end
   if handler == "UseLoot" then return pumpLootPresentation(state, request, ctx) end
   if handler == "UseScyllaPearl" then return pumpScyllaPearl(state, request, ctx) end
+  if handler == "OpenSpellScreen" then return pumpSpellPickup(state, request, ctx) end
   local fields = action.fields
   local retry = fields.requiredUseRetryFor
   local direct = fields.requiredUseRoot or fields.survivorExitRetryFor

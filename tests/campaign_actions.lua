@@ -2123,8 +2123,8 @@ do
   testFinaleItems()
 end
 
-local function testSeleneSpell()
-  local source = { Name = "SpellDrop", ObjectId = 2000036, OnUsedFunctionName = "OpenSpellScreen",
+local function testSeleneSpell(survivor)
+  local source = { Name = "SpellDrop", ObjectId = survivor and 2000152 or 2000036, OnUsedFunctionName = "OpenSpellScreen",
     ResourceCosts = { Money = 0 } }
   local wrongSource = { Name = source.Name, ObjectId = source.ObjectId, OnUsedFunctionName = source.OnUsedFunctionName }
   local spell = { Name = "Polymorph", TraitName = "SpellPolymorphTrait" }
@@ -2144,7 +2144,8 @@ local function testSeleneSpell()
   local opened, callbacks, dispatched, removed = 0, 0, 0, false
   local acceptedButton
   game.campaignActions = nil
-  game.PrimaryAlive = function() return true end
+  game.PrimaryAlive = function() return not survivor end
+  game.CampaignPrimaryDown = function() return survivor end
   game.InputAllowed = function() return true end
   g.CurrentLootData, g.PlayingTextLines = nil, false
   g.LootObjects = {}
@@ -2158,7 +2159,15 @@ local function testSeleneSpell()
   g.GetTopScreen = function() return screen end
   g.HasWaitUntil = function(name) return name == waiter end
   g.CancelNotify = function(args) assert(args.Name == waiter) end
-  g.OpenSpellScreen = function(object) assert(object == source); opened = opened + 1 end
+  local actor = { ObjectId = 1000011, Health = 9 }
+  g.OpenSpellScreen = function(object, _, user)
+    assert(object == source and user == (survivor and actor or nil))
+    opened = opened + 1
+  end
+  if game.campaignNativeObservers then
+    game.campaignNativeObservers.wrappers.OpenSpellScreen = nil
+    game.campaignNativeObservers.wrappers.AcceptAndCloseSpellScreen = nil
+  end
   g.AcceptAndCloseSpellScreen = function(nativeScreen, button)
     assert(nativeScreen == menu and button == choice)
     callbacks = callbacks + 1
@@ -2168,18 +2177,43 @@ local function testSeleneSpell()
     acceptedButton = g.NotifyResultsTable[name]
     waiter, dispatched = nil, dispatched + 1
   end
-  function game:SubmitInput(_, _, sample)
+  function game:SubmitInput(_, seat, sample)
+    if survivor then assert(seat == 4 and sample.buttons == 0) end
     if sample.buttons == 16 then g.OpenSpellScreen(source) end
     return true
   end
   g.CurrentRun.Hero.SlottedSpell = nil
   local generation = g.SessionState.MapLoads
+  if survivor then
+    local Down = import("hack/primary_down.lua")
+    room.Encounter = { Name = "GeneratedF", Completed = true, CurrentWaveNum = 1 }
+    local slot = session.slots[4]
+    game.primaryDown = { session = session, run = g.CurrentRun, room = room, hero = hero,
+      generation = generation, mapState = load.mapState }
+    import("hack/guest_input.lua").states(game)[4] = {
+      session = session, slot = slot, ready = true, connectionGeneration = slot.connectionGeneration or 1 }
+    game.BoundGuestUnit = function(_, seat) if seat == 4 then return actor end end
+    local lease = { seat = 4, actor = actor, slot = slot }
+    game.CampaignSurvivorUse = function()
+      lease.targets, lease.range, lease.blocked = Down.campaignUseTargets(g)
+      return lease
+    end
+    g.GetDistance = function(args) assert(args.Id == actor.ObjectId); return 95 end
+    game.UseWhilePrimaryDown = function(_, seat, target, bound)
+      assert(seat == 4 and target == source.ObjectId and bound == lease and not lease.dispatched)
+      lease.dispatched, game.primaryDown.usePending = true, source
+      g.OpenSpellScreen(source, nil, actor)
+      return true
+    end
+  end
   mapState.ActiveUseTarget = source
   source.ResourceCosts.Money = 100
-  assert(find(publish(), "key", source.Name, "locked"))
+  assert(find(publish(), "key", source.Name, survivor and "survivorBlocked" or "locked"))
   source.ResourceCosts.Money = 0
   local drop = assert(find(publish(), "key", source.Name, "interact"))
-  assert(drop.id == tostring(source.ObjectId) and drop.required == "true" and drop.cost == "Money/0")
+  assert(drop.id == tostring(source.ObjectId) and drop.required == "true")
+  assert(drop[survivor and "zeroCosts" or "cost"] == "Money/0")
+  assert(drop.mode == (survivor and "survivorUse" or "use"))
   assert(drop.purpose == "seleneSpell" and drop.handler == "OpenSpellScreen")
   assert(submit("selene-pickup", generation, drop.campaignOffer))
   publish()
@@ -2192,7 +2226,9 @@ local function testSeleneSpell()
   screen.Source = source
   local dialogue = publish()
   local pickup = assert(find(dialogue, "campaignAck", "selene-pickup"))
-  assert(pickup.state == "completed" and pickup.reason == "stock_spell_presentation_observed" and pickup.pressed == "true")
+  assert(pickup.state == "completed" and pickup.reason == "stock_spell_presentation_observed")
+  assert(pickup.pressed == tostring(not survivor))
+  if survivor then assert(pickup.dispatched == "true" and pickup.survivorActor == tostring(actor.ObjectId)) end
   assert(pickup.screen == "Dialog" and pickup.waiter == waiter and pickup.dialogue == "SeleneFirstPickUp")
   assert(pickup.sourceId == tostring(source.ObjectId) and pickup.handlerObserved == "OpenSpellScreen")
   assert(find(publish(), "key", "SeleneFirstPickUp", "advance"))
@@ -2212,6 +2248,14 @@ local function testSeleneSpell()
   end
   assert(count == 2 and first and first.traitName == spell.TraitName and first.sourceId == tostring(source.ObjectId))
   assert(first.required == "true" and first.event == waiter)
+  if survivor then
+    assert(first.survivorSeat == "4" and first.survivorActor == tostring(actor.ObjectId))
+    assert(first.spellOwnerSeat == tostring(game.hostSeat) and first.spellOwnerActor == tostring(hero.ObjectId))
+    actor.Health = 0
+    assert(not find(publish(), "key", spell.Name, "spell"))
+    actor.Health = 9
+    first = assert(find(publish(), "key", spell.Name, "spell"))
+  end
   menu.Components.PurchaseButton1 = nil
   assert(not submit("selene-stale", generation, first.campaignOffer))
   assert(dispatched == 0)
@@ -2237,8 +2281,14 @@ local function testSeleneSpell()
   assert(earned.buttonId == tostring(choice.Id) and earned.sourceId == tostring(source.ObjectId))
   assert(earned.spellName == spell.Name and earned.traitName == spell.TraitName and earned.handlerObserved == choice.OnPressedFunctionName)
   assert(find(settled, "key", spell.Name, "spell").value == spell.TraitName)
+  if survivor then
+    assert(earned.survivorSeat == "4" and earned.survivorActor == tostring(actor.ObjectId))
+    assert(earned.spellOwnerSeat == tostring(game.hostSeat) and earned.spellOwnerActor == tostring(hero.ObjectId))
+    assert(actor.SlottedSpell == nil)
+  end
 end
-testSeleneSpell()
+testSeleneSpell(false)
+testSeleneSpell(true)
 
 local function verifyRetailScripts(scriptRoot)
   local function retail(file)
