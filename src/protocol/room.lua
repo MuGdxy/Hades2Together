@@ -83,6 +83,63 @@ local function rewardId(reward, participants, maxPlayers, roomId)
   return reward.id
 end
 
+local questStatuses = { Locked = true, Unlocked = true, Complete = true, CashedOut = true }
+local questSettlements = { ["stock-granted"] = true, unverified = true, ["pending-wallet"] = true, settled = true }
+local questCredits = { ["stock-credited"] = true, credited = true }
+
+local function validQuests(room, maxPlayers)
+  if room.quests ~= nil and not unique(room.quests, function(quest)
+    if type(quest) ~= "table" or not name(quest.quest) or not questStatuses[quest.status]
+      or not name(quest.resource) or not id(quest.amount)
+      or (quest.screenEligibility ~= nil and quest.screenEligibility ~= true)
+      or (quest.settlement ~= nil and not questSettlements[quest.settlement]) then return end
+    if quest.receipts ~= nil and not unique(quest.receipts, function(receipt)
+      if quest.settlement == "settled" and quest.status == "CashedOut" and type(receipt) == "table"
+        and Session.validSeat(receipt.seat, maxPlayers) and questCredits[receipt.status] then return receipt.seat end
+    end) then return end
+    return quest.quest
+  end) then return false end
+  if room.questBalances == nil then return true end
+  if type(room.questBalances) ~= "table" then return false end
+  for resource, balances in pairs(room.questBalances) do
+    if not name(resource) or not unique(balances, function(balance)
+      if type(balance) == "table" and Session.validSeat(balance.seat, maxPlayers)
+        and Messages.validTick(balance.amount) then return balance.seat end
+    end) then return false end
+  end
+  return true
+end
+
+local function copy(record)
+  local result = {}
+  for key, value in pairs(record) do result[key] = value end
+  return result
+end
+
+local function forSeat(list, seat)
+  for _, row in ipairs(list) do
+    if row.seat == seat then return { row } end
+  end
+  return {}
+end
+
+function Room.forQuestSeat(room, seat)
+  local view = copy(room)
+  view.quests, view.questBalances = {}, {}
+  for index, row in ipairs(room.quests) do
+    local projected = row
+    if row.receipts then
+      projected = copy(row)
+      projected.receipts = forSeat(row.receipts, seat)
+    end
+    view.quests[index] = projected
+  end
+  for resource, rows in pairs(room.questBalances or {}) do
+    view.questBalances[resource] = forSeat(rows, seat)
+  end
+  return view
+end
+
 function Room.valid(room, maxPlayers)
   if type(room) ~= "table" or not id(room.id) or not name(room.name)
     or type(room.exitsUnlocked) ~= "boolean" or type(room.leaving) ~= "boolean" then
@@ -109,7 +166,7 @@ function Room.valid(room, maxPlayers)
   return (room.exits == nil or unique(room.exits, exitId) ~= nil)
     and (room.rewards == nil or unique(room.rewards, function(reward)
       return rewardId(reward, participants, maxPlayers, room.id)
-    end) ~= nil)
+    end) ~= nil) and validQuests(room, maxPlayers)
 end
 
 return Room

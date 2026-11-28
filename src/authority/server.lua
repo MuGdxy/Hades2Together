@@ -47,7 +47,7 @@ function Server.live(socket, port, game, address, stagePlayerSeats)
   if server then
     server.game = game
     server.stagePlayerSeats = stagePlayerSeats
-    server.readActors = function() return game:ReadActors() end
+    server.readActors = function() return game:ReadActors(true) end
     server.tick = 0
   end
   return server, err
@@ -265,11 +265,16 @@ function Server:step(inputTick)
       local room = self.game and snapshot.room
       if room and room.name == "Hub_Main" then
         local generation = self.game:HubRewardGeneration()
+        local projected = room.quests and Room.forQuestSeat(room, peer.playerId)
         if generation then
-          local projected = {}
-          for key, value in pairs(room) do projected[key] = value end
+          if not projected then
+            projected = {}
+            for key, value in pairs(room) do projected[key] = value end
+          end
           projected.hubGeneration = generation
           projected.hubRows = self.game:HubRewardLines(peer.playerId)
+        end
+        if projected then
           snapshot = Messages.snapshot(snapshot.tick, snapshot.heroes, snapshot.enemies, projected)
         end
       end
