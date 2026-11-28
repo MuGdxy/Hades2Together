@@ -257,7 +257,23 @@ function Get-PrivateStatus([string]$Root, [string]$Name, $Metadata) {
     }
     if ($process) { $result.authority = 'status-unavailable'; $result.pid = $process.Id }
     $status = $null
-    if ($hasRun) {
+    $closed = if ($hasRun -and !$process) { Read-PrivateJson "$Root/closed.json" }
+    $confirmedStop = $closed -and $closed.token -ceq $token -and
+        [string]$closed.generation -cmatch '\A[1-9][0-9]{0,15}\z'
+    if ($confirmedStop -and $closed.request) {
+        # This receipt was flushed before termination and is independent of
+        # the periodically rewritten status file.
+        $saved = Read-PrivateJson "$Root/$token.stop-progress.json" (128KB)
+        $result.checkpoint = [long]$closed.generation
+        if ($saved -and $saved.profile -ceq $Name -and $saved.token -ceq $token -and
+            $saved.request -ceq $closed.request -and $saved.generation -eq $result.checkpoint -and $saved.progress) {
+            $result.progress = @($saved.progress)
+            $result.checkpointState = 'stopped-after-checkpoint'
+        } else {
+            $result.checkpointState = 'stopped-summary-unavailable'
+            $result.reason = 'The stopped checkpoint has no matching committed progress receipt.'
+        }
+    } elseif ($hasRun) {
         $statusPath = "$(Get-PrivatePath "$Root/sandbox/Hades2Together")/status.txt"
         $attempts = if ($process) { 4 } else { 1 }
         for ($i = 1; $i -le $attempts; $i++) {
@@ -285,10 +301,20 @@ function Get-PrivateStatus([string]$Root, [string]$Name, $Metadata) {
             if ($status -cmatch '(?m)^checkpointWarning=([^\r\n]+)') { $result.warning = $Matches[1] }
             $result.progress = @($status -split '\r?\n' | Where-Object { $_ -cmatch '^committed' })
         }
-        $closed = Read-PrivateJson "$Root/closed.json"
-        if (!$process -and $closed -and $closed.token -ceq $token) {
+        if ($confirmedStop) {
+            # An older launcher only recorded the generation. A complete
+            # status receipt of that exact generation is its only summary.
+            $hasMatchingProgress = $result.checkpoint -eq [long]$closed.generation -and $result.progress.Count -gt 0
             $result.checkpoint = [long]$closed.generation
-            $result.checkpointState = 'stopped-after-checkpoint'
+            $result.Remove('reason')
+            $result.Remove('warning')
+            if ($hasMatchingProgress) {
+                $result.checkpointState = 'stopped-after-checkpoint'
+            } else {
+                $result.checkpointState = 'stopped-summary-unavailable'
+                $result.progress = @()
+                $result.reason = 'The older stop receipt recorded only the checkpoint number. Reopen to read its progress.'
+            }
         }
     }
     if ($result.authority -ceq 'status-unavailable') {
@@ -339,15 +365,32 @@ function Stop-PrivateAuthority([string]$Root, [string]$Name, $Metadata) {
     try {
         $deadline = [DateTime]::UtcNow.AddSeconds(3)
         do {
-            try { $ack = Read-PrivateText "$Root/$token.ack" 64 } catch [IO.IOException] { $ack = $null }
-            if ($ack -cmatch "\A$request ([1-9]\d*)\z") {
-                $generation = $Matches[1]
-                Sync-PrivateCheckpoint $Root ([long]$generation)
+            try { $ack = Read-PrivateText "$Root/$token.ack" } catch [IO.IOException] { $ack = $null }
+            $progress = @()
+            if ($ack -cmatch "\AprivateStopProfile=$Name run=$token request=$request checkpoint=([1-9][0-9]{0,15})\n((?:committed[^\r\n]*\n)+)privateStop=complete\n\z") {
+                $generation = [long]$Matches[1]
+                $progress = @($Matches[2].TrimEnd([char]10) -split '\n')
+            } elseif ($ack -cmatch "\A$request ([1-9][0-9]{0,15})\z") {
+                # Already-created profiles can still run the older mod copy.
+                # It freezes on ACK and keeps publishing status until stopped.
+                $generation = [long]$Matches[1]
+                $live = Get-PrivateStatus $Root $Name $Metadata
+                if ($live.pid -eq $process.Id -and $live.checkpoint -eq $generation -and $live.checkpointState -ceq 'closing') {
+                    $progress = @($live.progress)
+                }
+            }
+            if ($progress.Count) {
+                Sync-PrivateCheckpoint $Root $generation
+                Write-PrivateText "$Root/$token.stop-progress.json" (@{
+                    profile = $Name; token = $token; request = $request; generation = $generation; progress = $progress
+                } | ConvertTo-Json -Depth 4 -Compress)
                 if (!$process.HasExited) {
                     $process.Kill()
                     if (!$process.WaitForExit(3000)) { throw 'The checkpoint committed, but authority exit could not be confirmed.' }
                 }
-                Write-PrivateText "$Root/closed.json" (@{ token = $token; generation = $generation } | ConvertTo-Json -Compress)
+                Write-PrivateText "$Root/closed.json" (@{
+                    token = $token; request = $request; generation = $generation
+                } | ConvertTo-Json -Compress)
                 return
             }
             if ($process.HasExited) { throw 'The authority exited before acknowledging the checkpoint.' }

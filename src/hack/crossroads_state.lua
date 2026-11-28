@@ -230,6 +230,8 @@ function State.restore(g, profile, save)
   restored[State.garden] = garden(ledgers.garden, profile.names, order, true)
   restored[State.quests] = ledgers.quests
   for key, value in pairs(restored) do state[key] = value end
+  for _, key in ipairs(stockValues) do state[key] = restored[key] end
+  state[State.wallet], state[State.garden], state[State.quests] = restored[State.wallet], restored[State.garden], restored[State.quests]
 end
 
 return State
