@@ -155,6 +155,7 @@ end
 local function offer(out, kind, key, subject, id, details)
   if type(key) ~= "string" or safe(key) ~= key then return end
   local offerKey = table.concat({ kind, key, id or 0, details and details.seat or 0 }, "/")
+  if details and details.method == "encounter" then offerKey = offerKey .. "/encounter" end
   out[offerKey] = { kind = kind, key = key, subject = subject, id = id, fields = details or {} }
 end
 
@@ -844,7 +845,7 @@ local function screenOffer(out, facts, ctx)
   end
 end
 
-local function collect(ctx)
+local function collect(ctx, pendingClear)
   local g, game, world = ctx.g, ctx.game, ctx.world
   local offers, facts = {}, {}
   local encounter, room = ctx.encounter, ctx.room
@@ -918,6 +919,16 @@ local function collect(ctx)
       ctx.clearTargets = targets
     elseif reason then
       fact(facts, "blocked", "clear", reason)
+    end
+    if not pendingClear and not guardian and game.CampaignEncounterTargets then
+      local batch, _, lease = game:CampaignEncounterTargets(world.generation)
+      if batch and batch[1] then
+        local first = batch[1]
+        offer(offers, "clear", first.encounter.Name, first.encounter, nil,
+          { mode = "clear", wave = first.wave, method = "encounter",
+            survivorSeat = first.survivorSeat, survivorActor = first.survivorActor })
+        ctx.encounterClearTargets, ctx.encounterClearLease = batch, lease
+      end
     end
   end
   if guardian then
@@ -1153,7 +1164,7 @@ local function miningReadback(state, ctx, facts)
 end
 
 local function refresh(state, ctx)
-  local offers, facts = collect(ctx)
+  local offers, facts = collect(ctx, state.pending and state.pending.kill)
   if state.pending and state.pending.kill then
     offers = {}
     if config.stageName ~= "Guardian" or ctx.world.scoped then guardianPresentation(state, ctx, offers) end
@@ -1181,11 +1192,13 @@ local function refresh(state, ctx)
     local old = same and state.offers[key]
     local previous = old and old.spentRequest and state.requests[old.spentRequest]
     local rearmExit = old and old.spent and new.kind == "exit" and state.retryToken == old.token
-    local rearmClear = previous and new.kind == "clear" and previous.state == "completed"
+    local rearmClear = previous and new.kind == "clear" and (previous.state == "completed"
+      or new.fields.method == "encounter" and previous.state == "failed" and previous.workerSettled == true)
     local rearmApproach = upgraded and previous and new.fields.optional and previous.state == "failed"
       and previous.reason == "stock_target_unreachable" and previous.pressed == false
-    local clearTarget = new.kind == "clear" and ctx.clearTargets[1]
-    if settled and clearTarget and new.fields.survivorSeat and ctx.load == settled.scope.load
+    local clearGroup = new.fields.method == "encounter" and ctx.encounterClearTargets or ctx.clearTargets
+    local clearTarget = new.kind == "clear" and clearGroup[1]
+    if settled and clearTarget and new.fields.method ~= "encounter" and new.fields.survivorSeat and ctx.load == settled.scope.load
       and ctx.run == settled.scope.run and sameMembers(settled.scope, ctx)
       and new.fields.survivorActor ~= settled.action.fields.survivorActor
       and clearTarget.encounter == settled.action.subject then
@@ -1298,10 +1311,21 @@ local function execute(state, ctx, action, request)
     end
     return
   elseif fields.mode == "clear" then
-    local id, reason = game:KillAll(ctx.world.generation, ctx.clearTargets)
+    local sustained = fields.method == "encounter"
+    local targets = sustained and ctx.encounterClearTargets or ctx.clearTargets
+    local lease = sustained and ctx.encounterClearLease or nil
+    if sustained and not lease then return false, "stock_encounter_clear_scope_changed" end
+    local id, reason = game:KillAll(ctx.world.generation, targets, lease)
     if not id then return false, reason end
     request.kill, request.clearAction, request.clearScope = id, action, ctx
     if fields.method == "ordinary" then request.row.method, request.row.wave = fields.method, fields.wave end
+    if sustained then
+      local row = request.row
+      row.method, row.wave, row.lastWave, row.batches = fields.method, fields.wave, fields.wave, 1
+      row.targets, row.resolved, row.deaths, row.armorSteps = 0, 0, 0, 0
+      row.encounterCompleted = false
+      request.encounterClear = { lease = lease, lastProgress = g._worldTime, started = 0, returned = 0 }
+    end
     if fields.clearSettled or fields.clearPriorWave then state.clearSettled = nil end
     return
   elseif fields.mode == "claim" then
@@ -2147,11 +2171,71 @@ local function pumpMove(state, request, ctx)
   end
 end
 
+local function pumpEncounterClear(state, request, ctx)
+  local clear, row = request.encounterClear, request.row
+  local lease = clear.lease
+  local generation = request.clearScope.world.generation
+  local function scopeChanged()
+    if not ctx.game.CampaignEncounterTargets then return "stock_encounter_clear_reloaded" end
+    if not samePresentationRoom(request.clearScope, ctx) or ctx.encounter ~= lease.encounter then
+      return "stock_encounter_clear_scope_changed"
+    end
+    local _, reason = ctx.game:CampaignEncounterTargets(generation, lease, true)
+    if reason ~= "stock_encounter_clear_completed" then return reason end
+  end
+  clear.stop = clear.stop or scopeChanged()
+  if not clear.stop then row.lastWave = lease.encounter.CurrentWaveNum end
+  if not clear.stop and row.lastWave > lease.wave then
+    lease.wave, clear.lastProgress = row.lastWave, ctx.g._worldTime
+  end
+  if clear.batchReturned ~= request.kill then
+    local receipt = ctx.game:KillAllReceipt()
+    if not receipt or receipt.id ~= request.kill then
+      return finish(state, request, "failed", "stock_clear_receipt_lost")
+    end
+    row.workerStarted, row.workerReturned = clear.started + receipt.workerStarted, clear.returned + receipt.workerReturned
+    row.workerSettled, row.workerPending, row.workerInFlight = receipt.workerSettled, receipt.workerPending, receipt.workerInFlight
+    if receipt.pending > 0 then return end
+    if not receipt.workerSettled or receipt.workerStarted ~= receipt.workerReturned then
+      return finish(state, request, "failed", receipt.reason or "stock_encounter_clear_worker_unsettled")
+    end
+    clear.batchReturned, clear.started, clear.returned = request.kill, row.workerStarted, row.workerReturned
+    row.targets, row.resolved = clear.started, row.resolved + receipt.completed
+    if receipt.deaths == nil or receipt.armorSteps == nil then
+      return finish(state, request, "failed", clear.stop or "stock_encounter_clear_receipt_lost")
+    end
+    row.deaths, row.armorSteps = row.deaths + receipt.deaths, row.armorSteps + receipt.armorSteps
+    if receipt.completed > 0 then clear.lastProgress = ctx.g._worldTime end
+    if receipt.state == "failed" then
+      return finish(state, request, "failed", receipt.reason or clear.stop or "stock_encounter_clear_batch_failed")
+    end
+  end
+  if clear.stop then return finish(state, request, "failed", clear.stop) end
+  local targets, reason = ctx.game:CampaignEncounterTargets(generation, lease)
+  if reason == "stock_encounter_clear_completed" then
+    row.encounterCompleted = true
+    if row.deaths > 0 then return finish(state, request, "completed", reason) end
+    return finish(state, request, "failed", "stock_encounter_clear_no_native_death")
+  end
+  if reason then return finish(state, request, "failed", reason) end
+  if targets and targets[1] then
+    local id, failure = ctx.game:KillAll(generation, targets, lease)
+    if not id then return finish(state, request, "failed", failure) end
+    request.kill, row.batches = id, row.batches + 1
+    row.workerSettled = false
+    return
+  end
+  if clear.lastProgress and ctx.g._worldTime - clear.lastProgress >= 12 then
+    return finish(state, request, "failed", "stock_encounter_clear_no_progress")
+  end
+end
+
 local function pump(state, ctx)
   local request = state.pending
   if not request then return end
   if request.move then return pumpMove(state, request, ctx) end
   if request.spell then return pumpSpellSelection(state, request, ctx) end
+  if request.encounterClear then return pumpEncounterClear(state, request, ctx) end
   if request.kill then
     local receipt = ctx.game:KillAllReceipt()
     if not receipt or receipt.id ~= request.kill then return finish(state, request, "failed", "stock_clear_receipt_lost") end
@@ -2528,6 +2612,7 @@ function Campaign.submit(game, verb, words)
     and current.subject == ctx.presentation.subject
   local busy = state.pending and not continuation
   if busy or generation ~= tostring(ctx.world.generation) or not issued or not current or current.spent
+    or current.fields.method == "encounter" and not quote
     or scope == "guardian" and (not ctx.world.scoped or not quote) then
     row.reason = busy and "request_busy" or "offer_stale_or_unavailable"
     row.dispatched, row.pressed = false, false
