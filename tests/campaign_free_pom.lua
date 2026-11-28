@@ -18,8 +18,10 @@ local function findOffer(rows, kind, key)
   end
 end
 
-local function fixture()
-  local adapter = dofile(oldAdapter)
+local function fixture(healthAdapter)
+  local adapter = dofile(healthAdapter or oldAdapter)
+  local isHeart = healthAdapter ~= nil
+  local generation, night = isHeart and 107 or 38, isHeart and 11 or 5
   local seat = 1
   local session = Session.new("serve")
   config = { stageName = "Campaign", stageMap = "F_Opening01", stagePlayerSeats = {} }
@@ -28,22 +30,38 @@ local function fixture()
     assert(Session.join(session, name, i))
     config.stagePlayerSeats[name] = i
   end
-  local hero = { ObjectId = 40000 }
+  local hero = { ObjectId = 40000, Health = 1, MaxHealth = 30 }
   local room = { Name = "F_PreBoss01", Encounter = { Name = "Shop", Completed = true } }
   local pom = { ObjectId = 2000031, Name = "StackUpgrade", OnUsedFunctionName = "UseLoot", StackOnly = true }
+  if isHeart then
+    pom = { ObjectId = 2000031, Name = "MaxHealthDrop", OnUsedFunctionName = "UseConsumableItem",
+      ResourceCosts = { Money = 0 }, BaseResourceCosts = { Money = 0 }, AddMaxHealth = 25 }
+  end
   local door = { ObjectId = 42, Name = "ErebusExitDoor", OnUsedFunctionName = "AttemptUseDoor",
     ReadyToUse = true, Room = { Name = "F_Boss01" } }
   local mapState = { ActiveUseTarget = pom }
   local g = {
-    CurrentRun = { Hero = hero, CurrentRoom = room }, SessionState = { MapLoads = 38 }, SessionMapState = mapState,
+    CurrentRun = { Hero = hero, CurrentRoom = room }, SessionState = { MapLoads = generation }, SessionMapState = mapState,
     MapState = { RoomRequiredObjects = {[pom.ObjectId] = pom}, OfferedExitDoors = {[door.ObjectId] = door} },
     LootObjects = {[pom.ObjectId] = pom}, ActiveScreens = {}, ScreenAnchors = {},
     ActiveEnemies = {},
-    GameState = { UseRecord = {}, Resources = { Money = 288 }, TextLinesRecord = {} },
+    GameState = { UseRecord = {}, Resources = { Money = isHeart and 170 or 288 }, TextLinesRecord = {} },
     GetConfigOptionValue = function() return false end, GetUseTargetId = function() return -1 end,
     IdExists = function() return true end, IsUseable = function() return true end, HasResources = function() return true end,
     CheckSpecialDoorRequirement = function() end,
   }
+  local removed = false
+  if isHeart then
+    g.LootObjects, g.MapState.ActiveObstacles = {}, { [pom.ObjectId] = pom }
+    g.GetResourceAmount = function(name) return g.GameState.Resources[name] or 0 end
+    g.IdExists = function(args) return args.Id ~= pom.ObjectId or not removed end
+    g.AddMaxHealth = function(amount, source) assert(source == pom); hero.MaxHealth = hero.MaxHealth + amount end
+    g.UseConsumableItem = function(source)
+      assert(source == pom)
+      g.AddMaxHealth(source.AddMaxHealth, source)
+      g.MapState.RoomRequiredObjects[source.ObjectId] = nil
+    end
+  end
   rom = { game = g }
   function g.AreScreensActive() return next(g.ActiveScreens) ~= nil end
   function g.GetTopScreen() return g.ActiveScreens.UpgradeChoice end
@@ -53,7 +71,8 @@ local function fixture()
   local position, presses, nativeCallbacks = 0, 0, 0
   local game = { session = session, hostSeat = seat,
     ActiveRoom = function() return room end, LoadedRoom = function() return load end,
-    NightStatus = function() return { phase = "active", generation = 5, roomId = 38 } end,
+    NightStatus = function() return { phase = "active", generation = night, roomId = generation } end,
+    BindHero = function(_, player) if player == seat then return hero.ObjectId end end,
     InputAllowed = function() return not g.AreScreensActive() end, PrimaryAlive = function() return true end,
     ReadActors = function() return { enemies = {} } end,
     location = function(_, id) return id == hero.ObjectId and position or 1106, 0 end,
@@ -66,8 +85,12 @@ local function fixture()
       presses = presses + 1
       if g.GetDistance() <= 120 and mapState.ActiveUseTarget == pom then
         nativeCallbacks = nativeCallbacks + 1
-        local screen = { Name = "UpgradeChoice", Source = pom, KeepOpen = true }
-        g.CurrentLootData, g.ActiveScreens.UpgradeChoice, g.ScreenAnchors.ChoiceScreen = pom, screen, screen
+        if isHeart then
+          g.UseConsumableItem(pom)
+        else
+          local screen = { Name = "UpgradeChoice", Source = pom, KeepOpen = true }
+          g.CurrentLootData, g.ActiveScreens.UpgradeChoice, g.ScreenAnchors.ChoiceScreen = pom, screen, screen
+        end
       end
     end
     return true
@@ -83,19 +106,21 @@ local function fixture()
     return rows
   end
   local function submit(id, token)
-    return adapter.submit(game, "campaign", {"env", "campaign", id, "38", token})
+    return adapter.submit(game, "campaign", {"env", "campaign", id, tostring(generation), token})
   end
   local first = assert(findOffer(publish(), "interact", pom.Name))
-  assert(first.required == "true" and first.cost == nil and first.distance == "1106" and first.focused == "true")
+  assert(first.required == "true" and first.cost == (isHeart and "Money/0" or nil)
+    and first.distance == "1106" and first.focused == "true")
   assert(submit("original", first.campaignOffer))
   local rows
   for _ = 1, 610 do rows = publish() end
   local failed = assert(find(rows, "campaignAck", "original"))
-  assert(failed.reason == "stock_pickup_source_unconfirmed" and failed.pressed == "true")
+  assert(failed.reason == (isHeart and "stock_use_unconfirmed" or "stock_pickup_source_unconfirmed") and failed.pressed == "true")
   assert(presses == 1 and nativeCallbacks == 0)
   assert(not findOffer(rows, "interact", pom.Name) and not findOffer(rows, "exit"))
   return { g = g, game = game, pom = pom, room = room, map = mapState, original = first, failed = failed,
     publish = publish, submit = submit, reload = function() adapter = dofile(newAdapter) end,
+    remove = function() g.MapState.ActiveObstacles[pom.ObjectId] = nil; removed = true end,
     counts = function() return presses, nativeCallbacks end }
 end
 
@@ -148,3 +173,44 @@ for _, invalidate in ipairs({
 end
 
 print("ok required free Pom reload, distance and exact stock focus; receipt stays distinct from claim")
+
+if arg[2] then
+  local f = fixture(arg[2])
+  f.reload()
+  local rows = f.publish()
+  local proof = assert(find(rows, "campaignFact", "requiredLootRetry"))
+  assert(proof.key == "original" and proof.sourceName == "MaxHealthDrop" and proof.handler == "UseConsumableItem")
+  assert(proof.healthActor == "40000" and proof.maxHp == "30" and proof.money == "170" and proof.cost == "Money/0")
+  local offer = assert(findOffer(rows, "interact", f.pom.Name))
+  assert(offer.requiredLootRetry == "original" and offer.useApproachRange == "120")
+  assert(not f.submit("stale-heart", f.original.campaignOffer) and f.submit("retry-heart", offer.campaignOffer))
+  f.publish()
+  assert(f.g.GetDistance() < 1106 and f.counts() == 1)
+  for _ = 1, 27 do f.publish() end
+  assert(find(f.publish(), "campaignAck", "retry-heart").state == "accepted")
+  assert(f.g.CurrentRun.Hero.MaxHealth == 55 and f.g.GameState.Resources.Money == 170)
+  f.remove()
+  rows = f.publish()
+  local ack = assert(find(rows, "campaignAck", "retry-heart"))
+  assert(ack.state == "completed" and ack.reason == "stock_max_health_pickup_observed")
+  assert(ack.pressed == "true" and ack.requiredLootRetry == "original" and ack.healthActor == "40000")
+  assert(ack.sourceId == offer.id and ack.handlerObserved == offer.handler and ack.sourceName == f.pom.Name)
+  assert(ack.maxHpBefore == "30" and ack.maxHpAfter == "55" and ack.moneyBefore == "170" and ack.moneyAfter == "170")
+  assert(ack.itemRemoved == "true" and ack.requiredCleared == "true")
+  local previous = assert(find(rows, "campaignAck", "original"))
+  for key, value in pairs(f.failed) do assert(previous[key] == value) end
+  assert(findOffer(rows, "exit"))
+
+  for _, invalidate in ipairs({
+    function(candidate) candidate.pom.ResourceCosts.Money = 125 end,
+    function(candidate) candidate.pom.BaseResourceCosts.Money = 125 end,
+    function(candidate) candidate.pom.BlockUse = true end,
+    function(candidate) candidate.g.MapState.ActiveObstacles[candidate.pom.ObjectId] = {} end,
+  }) do
+    local candidate = fixture(arg[2])
+    invalidate(candidate)
+    candidate.reload()
+    assert(not find(candidate.publish(), "campaignFact", "requiredLootRetry"))
+  end
+  print("ok G107 heart recovery requires native health increase, zero debit and exact retirement")
+end

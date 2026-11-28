@@ -222,6 +222,27 @@ local function freeRequiredStackLoot(ctx, object, id)
     and g.MapState.RoomRequiredObjects and g.MapState.RoomRequiredObjects[id] == object
 end
 
+local function zeroResourceCost(costs)
+  if costs == nil then return true end
+  if type(costs) ~= "table" then return false end
+  for name, amount in pairs(costs) do
+    if type(name) ~= "string" or not name:match("^[%w_]+$") or amount ~= 0 then return false end
+  end
+  return true
+end
+
+local function freeRequiredConsumable(ctx, object, id)
+  local map = ctx.g.MapState
+  return object.OnUsedFunctionName == "UseConsumableItem" and not object.BlockUse
+    and not object.AutoActivate and not object.RespawnAfterUse and not object.HealthCost
+    and not object.Purchased and not object.BoughtFromShop
+    and zeroResourceCost(object.ResourceCosts) and zeroResourceCost(object.BaseResourceCosts)
+    and map.ActiveObstacles and map.ActiveObstacles[id] == object
+    and map.RoomRequiredObjects and map.RoomRequiredObjects[id] == object
+end
+
+local maxHealthDrops = { MaxHealthDrop = true, MaxHealthDropSmall = true, MaxHealthDropBig = true }
+
 local objectKinds = {
   UseEscapeDoor = "exit", UseDreamRunDoor = "exit", DeathAreaSwitchRoom = "exit",
   UseLoot = "interact", UseConsumableItem = "interact", UseHealthFountain = "interact",
@@ -491,6 +512,9 @@ local function objectOffer(out, facts, ctx, object, id)
     end
     return
   end
+  if handler == "UseConsumableItem" and (object.BlockUse or not eligible(g, object, object.PurchaseRequirements)) then
+    return
+  end
   if not eligible(g, object, object.OnUsedGameStateRequirements)
     or not eligible(g, object, object.RoomRequiredGameStateRequirements) or not affordable(g, object.ResourceCosts) then
     fact(facts, "locked", key, "requirements_or_cost", { id = id, required = required or false })
@@ -501,10 +525,15 @@ local function objectOffer(out, facts, ctx, object, id)
       or handler:match("^UseShipWheel") ~= nil,
     resource = firstResource(object), mode = "use", focused = ctx.load.mapState.ActiveUseTarget == object,
     cost = object.ResourceCosts and costToken(object.ResourceCosts) }
-  if config.stageName == "Campaign" and handler == "UseLoot" and freeRequiredStackLoot(ctx, object, id) then
+  local freeConsumable = required and handler == "UseConsumableItem" and freeRequiredConsumable(ctx, object, id)
+  if config.stageName == "Campaign" and required
+    and (handler == "UseLoot" and freeRequiredStackLoot(ctx, object, id) or freeConsumable) then
     -- A retained ActiveUseTarget can outlive physical proximity to the loot.
     local range = tonumber(object.InteractDistance)
     fields.useApproachRange = range and range > 0 and math.min(range, 120) or 120
+    if freeConsumable and maxHealthDrops[key] and type(object.AddMaxHealth) == "number" and object.AddMaxHealth > 0 then
+      fields.purpose = "maxHealthPickup"
+    end
   end
   if not fields.required and not object.ResourceCosts and not object.AutoActivate
     and (handler == "UseHarvestPoint" or requiredTool[handler]) then
@@ -625,7 +654,8 @@ local function objectOffer(out, facts, ctx, object, id)
       end
     end
   end
-  if (handler == "UseLoot" or object.BlockedLootInteractionText) and not ctx.room.AlwaysAllowLootInteraction then
+  if (handler == "UseLoot" or object.BlockedLootInteractionText
+    or handler == "UseConsumableItem" and object.EnemiesBlockInteraction) and not ctx.room.AlwaysAllowLootInteraction then
     for _, enemy in pairs(g.ActiveEnemies or {}) do
       if enemy.BlocksLootInteraction then return end
     end
@@ -698,6 +728,14 @@ end
 local exitObservers = { DeathAreaSwitchRoom = true, UseEscapeDoor = true, UseDreamRunDoor = true, AttemptUseDoor = true }
 
 local function observeNativeUse(state, g, name, source, args, current)
+  if name == "AddMaxHealth" then
+    -- The stock call is AddMaxHealth(amount, consumable, args).
+    local move = observingObject(state, g, args)
+    if move and move.healthPickup and source == args.AddMaxHealth and g.CurrentRun.Hero == move.scope.hero then
+      move.healthPickup.addObserved = true
+    end
+    return
+  end
   if name == "Kill" or name == "HealthTickDecrementPresentation" then
     local move = observingObject(state, g, source)
     if move and move.action.fields.purpose == "arachneCocoon" and move.attackSamples
@@ -766,6 +804,10 @@ local function observeNativeUse(state, g, name, source, args, current)
     end
   else
     move.interactionObserved = name
+    if name == "UseConsumableItem" and fields.purpose == "maxHealthPickup" and not move.healthPickup
+      and g.GetResourceAmount and g.CurrentRun.Hero == move.scope.hero then
+      move.healthPickup = { maxHp = move.scope.hero.MaxHealth, money = g.GetResourceAmount("Money") }
+    end
     if fields.requiredUseRetryFor and move.resourceBefore == nil then
       move.resourceBefore = g.GetResourceAmount(fields.resource)
     elseif name == "OpenSpellScreen" then
@@ -805,6 +847,7 @@ local function installObservers(state, g, game)
   bind("CloseRunClearScreen")
   bind("LeaveRoom")
   bind("AcceptAndCloseSpellScreen")
+  bind("AddMaxHealth")
   bind("Kill")
   bind("HealthTickDecrementPresentation")
   for name in pairs(exitObservers) do bind(name) end
@@ -1315,24 +1358,33 @@ local function miningReadback(state, ctx, facts)
 end
 
 local function requiredLootRetry(state, ctx, new, old, previous, facts)
-  local object = new.subject
-  if new.kind ~= "interact" or new.key ~= "StackUpgrade" or not new.fields.useApproachRange
+  local object, fields = new.subject, new.fields
+  local heart = fields.purpose == "maxHealthPickup"
+  if new.kind ~= "interact" or (not heart and new.key ~= "StackUpgrade") or not fields.useApproachRange
     or ctx.world.map ~= "F_PreBoss01" or not ctx.encounter or ctx.encounter.Name ~= "Shop"
     or ctx.encounter.Completed ~= true or not ctx.world.inputAllowed or not allConnected(ctx.game)
     or ctx.screen or ctx.g.PlayingTextLines or ctx.g.AreScreensActive and ctx.g.AreScreensActive() then return end
   local pickup = ctx.g.CurrentLootData
   if pickup and (pickup == object or pickup.ObjectId == new.id) then return end
+  local maxHp, money
+  if heart then
+    maxHp = ctx.hero.MaxHealth
+    money = ctx.g.GetResourceAmount and ctx.g.GetResourceAmount("Money")
+    if not ctx.world.primaryActor or ctx.world.primaryActor ~= ctx.hero.ObjectId
+      or type(maxHp) ~= "number" or maxHp <= 0 or type(money) ~= "number" then return end
+  end
   local recovery = state.requiredLootRecovery
   if recovery and recovery.scope.load == ctx.load then
     if recovery.subject ~= object or not sameActionWorld(recovery.scope, ctx)
       or not samePresentationRoom(recovery.scope, ctx) then return end
   else
     if not old or not old.spent or old.subject ~= object or old.id ~= new.id
-      or old.fields.handler ~= "UseLoot" or old.fields.required ~= true or old.fields.cost ~= nil
+      or old.fields.handler ~= fields.handler or old.fields.required ~= true or old.fields.cost ~= fields.cost
       or old.fields.useApproachRange or not previous or previous.token ~= old.token
       or previous.kind ~= new.kind or previous.key ~= new.key
       or previous.generation ~= tostring(ctx.world.generation) or previous.state ~= "failed"
-      or previous.reason ~= "stock_pickup_source_unconfirmed" or previous.pressed ~= true
+      or previous.reason ~= (heart and "stock_use_unconfirmed" or "stock_pickup_source_unconfirmed")
+      or previous.pressed ~= true
       or previous.retryable ~= false or previous.sourceId or previous.handlerObserved
       or previous.focus ~= new.id or type(previous.distance) ~= "number" or previous.distance < 500 then return end
     recovery = { request = previous.request, subject = object, scope = ctx }
@@ -1340,9 +1392,10 @@ local function requiredLootRetry(state, ctx, new, old, previous, facts)
   end
   new.fields.requiredLootRetry = recovery.request
   fact(facts, "requiredLootRetry", recovery.request, "stock_unclaimed", {
-    id = new.id, sourceName = new.key, handler = "UseLoot", required = true, free = true,
+    id = new.id, sourceName = new.key, handler = fields.handler, required = true, free = true,
     purchased = false, useable = true, generation = ctx.world.generation, instance = ctx.world.instance,
-    night = ctx.world.night, map = ctx.world.map })
+    night = ctx.world.night, map = ctx.world.map, cost = fields.cost,
+    healthActor = heart and ctx.hero.ObjectId or nil, maxHp = maxHp, money = money })
   return recovery
 end
 
@@ -2667,6 +2720,34 @@ local function resumeRequiredPickup(state, request, ctx)
   end
 end
 
+local function pumpMaxHealthPickup(state, request, ctx)
+  local move, g = request.move, ctx.g
+  local action, start = move.action, move.scope
+  if not samePresentationRoom(start, ctx) or start.hero ~= ctx.hero or start.encounter ~= ctx.encounter
+    or ctx.world.handlingDeath or ctx.world.primaryDown then
+    return finish(state, request, "rejected", "action_scope_changed")
+  end
+  if not move.released then
+    local neutral, reason = submitSample(ctx, 0, 0)
+    if not neutral then return finish(state, request, "failed", reason or "stock_neutral_unconfirmed") end
+    move.released = true
+  end
+  local proof, map, id = move.healthPickup, g.MapState, action.id
+  if proof and proof.addObserved and type(proof.maxHp) == "number" and type(proof.money) == "number"
+    and ctx.hero.MaxHealth > proof.maxHp and g.GetResourceAmount("Money") == proof.money
+    and map.RoomRequiredObjects and map.RoomRequiredObjects[id] == nil
+    and map.ActiveObstacles and map.ActiveObstacles[id] == nil and g.IdExists({ Id = id }) == false then
+    local row = request.row
+    row.sourceId, row.sourceName, row.handlerObserved = id, action.fields.object, "UseConsumableItem"
+    row.healthActor, row.maxHpBefore, row.maxHpAfter = ctx.hero.ObjectId, proof.maxHp, ctx.hero.MaxHealth
+    row.moneyBefore, row.moneyAfter = proof.money, proof.money
+    row.itemRemoved, row.requiredCleared = true, true
+    return finish(state, request, "completed", "stock_max_health_pickup_observed")
+  end
+  move.presentationWaits = (move.presentationWaits or 0) + 1
+  if move.presentationWaits > 600 then return finish(state, request, "failed", "stock_max_health_pickup_unconfirmed") end
+end
+
 local function pumpMove(state, request, ctx)
   local move = request.move
   if move.lease then return pumpSurvivorUse(state, request, ctx) end
@@ -2690,6 +2771,9 @@ local function pumpMove(state, request, ctx)
   end
   if move.pressed and action.fields.handler == "UseLoot" then
     return pumpLootPresentation(state, request, ctx)
+  end
+  if move.pressed and action.fields.purpose == "maxHealthPickup" then
+    return pumpMaxHealthPickup(state, request, ctx)
   end
   if move.pressed and action.fields.purpose == "flashbackInspect" then
     return pumpFlashbackInspect(state, request, ctx)
