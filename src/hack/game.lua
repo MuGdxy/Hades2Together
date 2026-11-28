@@ -867,10 +867,10 @@ local function campaignOrdinaryWave(room, unit, encounter)
     and unit.ActivationFinished == true and not unit.CannotDieFromDamage
 end
 
-local function campaignKillMode(g, world, unit, encounter, continuous)
+local function campaignKillMode(g, world, unit, encounter, continuous, guardianOwner)
   local room = world.load.room
   if not encounter or not activeCampaignEncounter(room, encounter) then return nil, "enemy_encounter_unconfirmed" end
-  if config and config.stageName == "Guardian" and not Guardian.encounter(g, room, encounter) then
+  if config and config.stageName == "Guardian" and encounter ~= room.Encounter and not guardianOwner then
     return nil, "outside_guardian_encounter"
   end
   if not encounter.InProgress or encounter.Completed then return nil, "enemy_encounter_inactive" end
@@ -912,10 +912,13 @@ local function campaignKillMode(g, world, unit, encounter, continuous)
 end
 
 local function campaignKillTarget(g, world, unit, continuous)
+  local room = world.load.room
   local encounter = campaignEncounter(g, world, unit)
-  local mode, reason, ordinaryWave = campaignKillMode(g, world, unit, encounter, continuous)
+  local owner = Guardian.spawnOwner(g, room, encounter)
+  local mode, reason, ordinaryWave = campaignKillMode(g, world, unit, encounter, continuous, owner)
   if not mode then return nil, reason end
   return { mode = mode, encounter = encounter, wave = encounter.CurrentWaveNum,
+    guardianOwner = owner, guardianActor = owner and owner.ObjectId, guardianParent = owner and room.Encounter,
     ordinaryWave = ordinaryWave == true,
     phase = unit.CurrentPhase, stage = unit.AIStageActive, threshold = unit.AIEndHealthThreshold }
 end
@@ -1008,11 +1011,16 @@ function Game:CampaignKillTargets(generation)
   return killTargets(self, world, true)
 end
 
+local function sameGuardianOwner(a, b)
+  return a.guardianOwner == b.guardianOwner and a.guardianActor == b.guardianActor
+    and a.guardianParent == b.guardianParent
+end
+
 local function sameCampaignTargets(a, b)
   if not a or #a ~= #b then return false end
   for i, x in ipairs(a) do
     local y = b[i]
-    if x.unit ~= y.unit or x.id ~= y.id or x.mode ~= y.mode or x.encounter ~= y.encounter
+    if x.unit ~= y.unit or x.id ~= y.id or x.mode ~= y.mode or x.encounter ~= y.encounter or not sameGuardianOwner(x, y)
       or x.wave ~= y.wave or x.phase ~= y.phase or x.stage ~= y.stage or x.threshold ~= y.threshold then return false end
   end
   return true
@@ -1133,6 +1141,7 @@ function Game:KillAll(campaignGeneration, expectedTargets, encounterLease)
   targets, reason = killTargets(self, world, campaignGeneration ~= nil, group, encounterLease and encounterLease.encounter)
   if not targets then return nil, reason end
   if campaignGeneration ~= nil and (not first or #targets == 0 or method ~= targets.method
+    or not sameGuardianOwner(first, targets[1])
     or (not group or encounterLease) and not sameCampaignTargets(expectedTargets, targets)) then
     return nil, "campaign enemy scope changed"
   end
@@ -1212,7 +1221,7 @@ function Game:KillAll(campaignGeneration, expectedTargets, encounterLease)
         local current = phaseAwareKillScope(world.load, campaignGeneration)
           and campaignKillTarget(g, world, target.unit, encounterLease ~= nil)
         if not current or current.mode ~= target.mode or method == "ordinary" and not current.ordinaryWave
-          or current.encounter ~= target.encounter
+          or current.encounter ~= target.encounter or not sameGuardianOwner(current, target)
           or current.phase ~= target.phase or current.stage ~= target.stage or current.wave ~= target.wave
           or current.threshold ~= target.threshold then
           settleKill(request, "canceled", "campaign enemy phase or eligibility changed")

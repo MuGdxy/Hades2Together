@@ -25,13 +25,16 @@ function Guardian.room(options, stock, load, generation)
     and stock.GetConfigOptionValue({ Name = "AllowSaveLoad" }) == false
 end
 
-function Guardian.encounter(stock, room, encounter)
-  if encounter == room.Encounter then return true end
-  for _, boss in pairs(stock.ActiveEnemies) do
-    if boss.IsBoss and not boss.IsDead and boss.Name == room.Encounter.WipeEnemiesOnKill
-      and boss.SpawnedEncounter == encounter then return true end
+function Guardian.spawnOwner(stock, room, encounter)
+  local parent = room.Encounter
+  if not parent or not encounter or encounter == parent or parent.EncounterType ~= "Boss"
+    or not parent.InProgress or parent.Completed then return end
+  -- Stock AI keeps the exact child encounter table until its completion.
+  for id, boss in pairs(stock.ActiveEnemies) do
+    if type(id) == "number" and id > 0 and type(boss) == "table" and boss.ObjectId == id and boss.IsBoss and not boss.IsDead
+      and boss.Name == parent.WipeEnemiesOnKill and boss.SpawnedEncounter == encounter
+      and stock.IdExists({ Id = id }) == true and stock.IsAlive({ Id = id }) == true then return boss end
   end
-  return false
 end
 
 return Guardian
