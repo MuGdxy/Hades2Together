@@ -744,6 +744,10 @@ local function refresh(state, ctx)
   end
   local byToken = {}
   local same = sameScope(state.scope, ctx)
+  local settled = state.clearSettled
+  if settled and ctx.load and ctx.load ~= settled.scope.load then
+    state.clearSettled, settled = nil, nil
+  end
   local targets = ctx.clearTargets
   local stamp = targets and targets[1].mode == "damage" and clearStamp(targets)
   for key, new in pairs(offers) do
@@ -754,6 +758,12 @@ local function refresh(state, ctx)
     local rearmApproach = upgraded and previous and new.fields.optional and previous.state == "failed"
       and previous.reason == "stock_target_unreachable" and previous.pressed == false
     local clearTarget = new.kind == "clear" and ctx.clearTargets[1]
+    if settled and clearTarget and new.fields.survivorSeat and ctx.load == settled.scope.load
+      and ctx.run == settled.scope.run and sameMembers(settled.scope, ctx)
+      and new.fields.survivorActor ~= settled.action.fields.survivorActor
+      and clearTarget.encounter == settled.action.subject and clearTarget.wave == settled.action.fields.wave then
+      new.fields.clearSettled = settled.id
+    end
     local damageUnit = clearTarget and clearTarget.mode == "damage" and clearTarget.unit
     local sameClear = not clearTarget or old and old.fields.wave == new.fields.wave
       and old.fields.method == new.fields.method and old.fields.survivorSeat == new.fields.survivorSeat
@@ -764,6 +774,7 @@ local function refresh(state, ctx)
       and old.fields.offset == new.fields.offset and old.fields.category == new.fields.category
       and old.fields.targetOffset == new.fields.targetOffset and old.fields.targetCategory == new.fields.targetCategory
       and old.fields.survivorSeat == new.fields.survivorSeat and old.fields.survivorActor == new.fields.survivorActor
+      and old.fields.clearSettled == new.fields.clearSettled
       and old.fields.destination == new.fields.destination
       and old.fields.resource == new.fields.resource and old.fields.nodeHealth == new.fields.nodeHealth
       and old.fields.cost == new.fields.cost and old.fields.rarity == new.fields.rarity
@@ -832,7 +843,8 @@ local function execute(state, ctx, action, request)
   elseif fields.mode == "clear" then
     local id, reason = game:KillAll(ctx.world.generation, ctx.clearTargets)
     if not id then return false, reason end
-    request.kill = id
+    request.kill, request.clearAction, request.clearScope = id, action, ctx
+    if fields.clearSettled then state.clearSettled = nil end
     return
   elseif fields.mode == "claim" then
     local instance, reason = game:ClaimBoon(fields.seat, fields.roomId, action.id, fields.round, action.key)
@@ -1408,8 +1420,16 @@ local function pump(state, ctx)
   if request.kill then
     local receipt = ctx.game:KillAllReceipt()
     if not receipt or receipt.id ~= request.kill then return finish(state, request, "failed", "stock_clear_receipt_lost") end
+    local row = request.row
+    row.workerSettled, row.workerPending, row.workerInFlight = receipt.workerSettled, receipt.workerPending, receipt.workerInFlight
+    row.workerStarted, row.workerReturned = receipt.workerStarted, receipt.workerReturned
+    row.targets, row.resolved, row.canceled = receipt.total, receipt.completed, receipt.canceled
     if receipt.pending > 0 then return end
-    request.row.targets, request.row.resolved = receipt.total, receipt.completed
+    if receipt.reason == "stock_clear_attacker_changed" and receipt.workerSettled and request.clearScope
+      and ctx.load == request.clearScope.load and ctx.run == request.clearScope.run
+      and sameMembers(request.clearScope, ctx) then
+      state.clearSettled = { id = row.request, scope = request.clearScope, action = request.clearAction }
+    end
     if receipt.state == "completed" and receipt.completed > 0 then
       return finish(state, request, "completed", "stock_clear_returned")
     end

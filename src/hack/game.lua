@@ -652,22 +652,36 @@ local function killWorld(self, campaign, seat)
   end
 end
 
-local function sameKillWorld(self, world)
+local function sameKillRoom(self, world)
   local g = rom.game
   local load, room = world.load, world.load.room
-  local same = self.roomLoad == load and self.map == load.name and not self.enterRequest
+  return self.roomLoad == load and self.map == load.name and not self.enterRequest
     and g.CurrentRun == world.run and world.run.Hero == world.hero and world.hero.ObjectId == world.heroId
     and (room.Name == MAIN_HUB or not world.hero.IsDead)
     and (g.CurrentHubRoom or world.run.CurrentRoom) == room and not room.Leaving
     and g.SessionState and g.SessionState.MapLoads == load.generation
     and g.SessionMapState == load.mapState and load.mapState.DeferredObstacleInitializationFinished == true
     and not load.mapState.HandlingDeath and g.MapState == world.map and g.ActiveEnemies == world.enemies
-  if not same or not world.campaign then return same end
+end
+
+local function sameKillAttacker(self, world)
+  if not world.campaign then return true end
+  local g, load = rom.game, world.load
+  local room = load.room
   if not world.survivorSeat then return self:PrimaryAlive(room, world.hero) end
   if not config or not config.stagePlayerSeats or type(PrimaryDown.connectedSurvivor) ~= "function" then return false end
   local attacker = PrimaryDown.connectedSurvivor(self, g, load, world.survivorSeat)
   return attacker == world.attacker and attacker.ObjectId == world.attackerId
-    and campaignSurvivorRoster(self, load, world.roster) ~= nil
+end
+
+local function sameKillRoster(self, world)
+  return not world.survivorSeat or campaignSurvivorRoster(self, world.load, world.roster) ~= nil
+end
+
+local function killRoomDeparted(world)
+  local g = rom.game
+  local generation = g.SessionState and g.SessionState.MapLoads
+  return type(generation) == "number" and generation > world.load.generation
 end
 
 local function groupIds(name)
@@ -907,6 +921,9 @@ function Game:KillAll(campaignGeneration, expectedTargets)
   end
   local request = { id = prior and prior.id + 1 or 1, room = world.load.name,
     total = #targets, pending = #targets, completed = 0, skipped = 0, failed = 0, canceled = 0, world = world }
+  if world.campaign then
+    request.workerStarted, request.workerReturned, request.workerInFlight = 0, 0, 0
+  end
   self.killAllRequest = request
 
   -- Stock thread starts immediately and retains a coroutine when Kill yields.
@@ -914,8 +931,17 @@ function Game:KillAll(campaignGeneration, expectedTargets)
   for _, target in ipairs(targets) do
     local ok = pcall(schedule, function()
       if request.pending == 0 then return end
-      if not sameKillWorld(self, world) then
+      if not sameKillRoom(self, world) then
         settleKill(request, "canceled", "room changed or became unavailable")
+        return
+      end
+      if not sameKillAttacker(self, world) then
+        request.attackerChanged = true
+        settleKill(request, "canceled", "stock_clear_attacker_changed")
+        return
+      end
+      if not sameKillRoster(self, world) then
+        settleKill(request, "canceled", "stock_clear_roster_changed")
         return
       end
       local team, currentHeroes = groupIds("EnemyTeam"), groupIds("HeroTeam")
@@ -947,6 +973,9 @@ function Game:KillAll(campaignGeneration, expectedTargets)
           return
         end
       end
+      if world.campaign then
+        request.workerStarted, request.workerInFlight = request.workerStarted + 1, request.workerInFlight + 1
+      end
       if target.mode == "damage" then
         local hp, buffer, shields, ticks = target.unit.Health, target.unit.HealthBuffer, target.unit.HitShields, target.unit.HealthTicks
         returned, err = pcall(damageCampaignEnemy, g, world, target)
@@ -961,6 +990,12 @@ function Game:KillAll(campaignGeneration, expectedTargets)
         local args = { triggeredById = target.id, SkipDestroy = target.unit.SkipDestroy }
         if world.survivorSeat then args.AttackerTable, args.AttackerId = world.attacker, world.attackerId end
         returned, err = pcall(kill, target.unit, args)
+      end
+      if world.campaign then
+        request.workerReturned, request.workerInFlight = request.workerReturned + 1, request.workerInFlight - 1
+        if request.pending > 0 and sameKillRoom(self, world) and not sameKillAttacker(self, world) then
+          request.attackerChanged = true
+        end
       end
       if returned then
         settleKill(request, "completed")
@@ -977,23 +1012,45 @@ end
 function Game:KillAllReceipt()
   local request = self.killAllRequest
   if not request then return end
-  if request.pending > 0 and not sameKillWorld(self, request.world) then
-    request.canceled = request.canceled + request.pending
-    request.pending = 0
-    request.reason = request.reason or "room changed before stock Kill returned"
+  local measured = request.workerStarted ~= nil
+  if request.pending > 0 then
+    local world = request.world
+    if measured then
+      if killRoomDeparted(world) then
+        -- Retail can remove suspended nonpersistent threads on room change.
+        -- Retire the old scope without certifying a return or its effects.
+        request.departedWorkers, request.departedInFlight = request.pending, request.workerInFlight
+        request.pending = 0
+      elseif sameKillRoom(self, world) and not sameKillAttacker(self, world) then
+        request.attackerChanged = true
+      end
+    elseif not sameKillRoom(self, world) or not sameKillAttacker(self, world) or not sameKillRoster(self, world) then
+      request.canceled = request.canceled + request.pending
+      request.pending = 0
+      request.reason = request.reason or "room changed before stock Kill returned"
+    end
   end
   if request.pending == 0 then request.world = nil end
   local state = "completed"
   if request.pending > 0 then
     state = "scheduled"
-  elseif request.failed + request.canceled > 0 then
+  elseif request.failed + request.canceled > 0 or request.attackerChanged or request.departedWorkers then
     state = "failed"
   elseif request.total == 0 then
     state = "empty"
   end
-  return { id = request.id, room = request.room, total = request.total, pending = request.pending,
+  local reason = request.departedWorkers and "stock_clear_room_departed"
+    or request.attackerChanged and "stock_clear_attacker_changed" or request.reason
+  local receipt = { id = request.id, room = request.room, total = request.total, pending = request.pending,
     completed = request.completed, skipped = request.skipped, failed = request.failed, canceled = request.canceled,
-    reason = request.reason, state = state }
+    reason = reason, state = state }
+  if measured then
+    receipt.workerPending = request.departedWorkers or request.pending
+    receipt.workerInFlight = request.departedInFlight or request.workerInFlight
+    receipt.workerStarted, receipt.workerReturned = request.workerStarted, request.workerReturned
+    receipt.workerSettled = receipt.workerPending == 0 and receipt.workerInFlight == 0
+  end
+  return receipt
 end
 
 local function held(readControl, name)
