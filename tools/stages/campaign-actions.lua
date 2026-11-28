@@ -201,6 +201,9 @@ local function objectOffer(out, facts, ctx, object, id)
       or not g.CheckRoomExitsReady(ctx.room) or g.CheckSpecialDoorRequirement(object) ~= nil
       or object.EncounterCost and (next(ctx.room.ActiveEncounters or {}) or object.EncounterCostStarted) then return end
     key = object.Room and object.Room.Name or object.ReturnToPreviousRoomName or key
+    fields.destinationMode = (object.ReturnToPreviousRoom or object.ReturnToPreviousRoomName) and "previous"
+      or object.Room and "assigned" or "dynamic"
+    if fields.destinationMode == "assigned" then fields.destination = object.Room.Name end
     fields.reward = object.Room and object.Room.ChosenRewardType
     fields.encounterCost = object.EncounterCost
     fields.healthCost = object.HealthCost
@@ -437,7 +440,8 @@ local function collect(ctx)
     if game.CampaignKillTargets and not world.hub and world.hostiles ~= 0 then
       local targets, reason, blocked = game:CampaignKillTargets(world.generation)
       for id, enemy in pairs(blocked or {}) do
-        fact(facts, "blockedEnemy", enemy.name, enemy.reason, { id = id })
+        fact(facts, "blockedEnemy", enemy.name, enemy.reason, { id = id, encounter = enemy.encounter,
+          aggroed = enemy.aggroed, hp = enemy.hp, aiStage = enemy.aiStage })
       end
       if targets and #targets > 0 then
         offer(offers, "clear", targets[1].encounter.Name, targets[1].encounter, nil,
