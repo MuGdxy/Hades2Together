@@ -1,0 +1,21 @@
+param(
+    [Parameter(Mandatory)][string]$Out,
+    [Parameter(Mandatory)][string]$JobDirectory,
+    [Parameter(Mandatory)][string]$Preset,
+    [string]$Variant
+)
+$ErrorActionPreference = 'Stop'
+try {
+    $options = @{
+        Out = $Out
+        GameRoot = $env:H2T_STAGE_GAME_ROOT
+        PlayerLoader = $env:H2T_STAGE_PLAYER_LOADER
+        LoaderPlugins = $env:H2T_STAGE_LOADER_PLUGINS
+    }
+    if ($Preset -eq 'QuestUnlockMoros') { $options.MorosState = $Variant }
+    if ($Preset -eq 'F_Combat01') { $options.CombatState = $Variant }
+    & "$PSScriptRoot/prepare-stage.ps1" $Preset @options | Out-Null
+} catch {
+    [IO.File]::WriteAllText((Join-Path $JobDirectory 'error.txt'), $_.Exception.Message)
+    exit 1
+}

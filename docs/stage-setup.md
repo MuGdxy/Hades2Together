@@ -84,3 +84,36 @@ Moros 场景写入的前置条件来自 `RequirementsData.lua` 的 `QuestLogUnlo
 `Ship` 和 `Content/Scripts` 在新根目录下是实体副本。较大的原版素材目录通过 junction 读取。启动器禁用原版存读档，并把 dev save 路径、模组文件队列和输入加载器指向该目录。准备器只从游戏安装目录读取程序和素材，从加载器目录读取指定插件与可选 GUI 配置。
 
 已检查安装版 Lua 路径、准备器的拼接锚点和房间素材。实机启动、Crossroads 四席原生绑定和命运清单交互仍需由权威运行后的读回确认。
+
+## 场景准备控制页
+
+在 PowerShell 启动仓库自带的本机控制服务，然后打开浏览器的
+<http://127.0.0.1:27779/>，选择 **场景准备**。网页和原有的实时页、运行记录都可在游戏关闭时打开。
+服务器只从以下环境变量获取本机安装位置。已经用上面的准备器创建的场景，只需位于同一个场景目录下即可列出。
+
+~~~powershell
+$env:H2T_STAGE_ROOT = 'C:\dev\h2t-stages'
+$env:H2T_STAGE_GAME_ROOT = 'C:\Program Files (x86)\Steam\steamapps\common\Hades II'
+$env:H2T_STAGE_PLAYER_LOADER = 'C:\dev\party-loader\d3d12.dll'
+$env:H2T_STAGE_LOADER_PLUGINS = 'C:\dev\party-loader\ReturnOfModding\plugins'
+.\tools\h2t.ps1
+~~~
+
+未指定场景目录时，服务使用 `%USERPROFILE%\Hades2Together\stages`。场景 ID 使用 1–48 个小写字母、数字、连字符或下划线，以字母或数字开头。准备新场景应给出新 ID。路径参数在服务器端配置。安装或加载器缺失时，准备操作会显示错误，控制页仍可读取其他场景。
+
+下表的 CLI 参数接在 `.\tools\h2t.ps1 stage` 后面。启动、输入和设置命令都显式指定同一个 ID。网页在**所选场景**中选择该 ID。
+
+| 网页 | CLI 参数 | 实际读回 |
+| --- | --- | --- |
+| 创建隔离场景 | `prepare hub Hub_Main`、`prepare moros QuestUnlockMoros Ready`、`prepare unmet QuestUnlockMoros Unmet` | 独立目录的准备请求从 `queued` 变为 `staged`，失败时显示 `error`。 |
+| 创建战斗场景 | `prepare fight F_Combat01 Combat`、`prepare boon F_Combat01 BoonReady`、`prepare door F_Combat01 DoorReady` | 三种战斗前置条件分别准备。`BoonReady` 和 `DoorReady` 表示房间可以执行后续独立操作。 |
+| 列出、刷新、启动、停止 | `list`、`status hub`、`start hub`、`stop hub` | 启动回报 PID。状态根据所选权威的进程归属、房间实例、载入世代和新鲜快照区分等待、运行和就绪。 |
+| 连接一席或四席 | `connect hub 2`、`connect hub all` | 每席开启一个独立 TCP 玩家进程。`assigned` 来自 TCP welcome，`connected`、`actor`、`inputBound`、`eligible` 来自权威。 |
+| 断开、重连 | `disconnect hub 2`、`rejoin hub 2` | 关闭或重新开启同名连接。权威保留席位，刷新可核对同房间的角色 ID。空席可稍后加入。 |
+| 提交动作、发送显式零 | `input hub 1 0 0 Use`、`input hub 1 0 0` | 走该席自己的输入连接。用权威快照的 `appliedSeq` 核对实际应用。 |
+| 生成敌人、清除敌人 | `env fight enemy Brawler 3 250`、`env fight kill-all` | 当前权威报告对象 ID、实际生命值及生成或清除结果。`Guard` 和 `Mage` 也可选，数量 1–8，生命值 1–1000000。 |
+| 生成祝福、领取 | `env boon boon 42 PoseidonUpgrade`、`claim boon 2 1/1/1 PoseidonWeaponBoon` | 种子范围 0–2147483647。权威报告掉落物件、宿主原版生成和访客各自的抽取。领取参数使用当前席位实际出现的机会和可领取项。 |
+| 准备所选门 | `env door door <objectId>` | 门 ID 来自 `status door` 的 `stageDoor` 行。权威报告目的地、`readyToUse`、`useable`。准备成功后，使用普通的席位输入靠近并按 `Use`。 |
+| 莫罗斯任务状态 | `status moros`、`status unmet` | 读取原版任务条件、交付状态和权威钱包。领取走原版清单操作。 |
+
+命令发送结果与**权威回执**分开显示。敌人、祝福和门的设置请求会绑定所选房间的原版载入世代。世代已改变的网页请求需要刷新；房间在命令排队后切换时，以游戏的拒绝回执为准。原来的实时 `env kill-all` 继续操作普通本机权威。使用场景页或 `stage env <id> kill-all` 可明确限定到该场景。

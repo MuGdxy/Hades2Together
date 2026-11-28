@@ -1,0 +1,502 @@
+# Shared dispatcher for the CLI and control page. An ID names a physical
+# child of the operator's stage store.
+$stagePresets = @{
+    Hub_Main = @('none')
+    QuestUnlockMoros = @('Ready', 'Unmet')
+    F_Combat01 = @('Combat', 'DoorReady', 'BoonReady')
+}
+$stageActions = @('Attack1', 'Attack2', 'Attack3', 'Rush', 'Use', 'Shout', 'Select', 'Cancel')
+
+function Get-StageItem([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+    if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Stage paths must be physical.'
+    }
+    return $item
+}
+
+function Get-StageStore([switch]$Create) {
+    $path = if ($env:H2T_STAGE_ROOT) { $env:H2T_STAGE_ROOT } else { Join-Path $control 'stages' }
+    if ($path -notmatch '\A[A-Za-z]:[\\/]') { throw 'H2T_STAGE_ROOT must be an absolute local directory.' }
+    $path = [IO.Path]::GetFullPath($path)
+    for ($ancestor = [IO.DirectoryInfo]::new($path); $ancestor; $ancestor = $ancestor.Parent) {
+        $item = Get-StageItem $ancestor.FullName
+        if ($item -and -not $item.PSIsContainer) { throw 'The stage store must be a directory.' }
+    }
+    if ($Create) { $null = [IO.Directory]::CreateDirectory($path) }
+    return $path
+}
+
+function Test-StageId([string]$Id) {
+    return $Id -cmatch '\A[a-z0-9][a-z0-9_-]{0,47}\z' -and
+        $Id -notmatch '\A(con|prn|aux|nul|com[0-9]|lpt[0-9])\z'
+}
+
+function Read-StageRecord([string]$Path) {
+    $item = Get-StageItem $Path
+    if ($item -and -not $item.PSIsContainer) {
+        return ([IO.File]::ReadAllText($item.FullName) | ConvertFrom-Json -ErrorAction Stop)
+    }
+}
+
+function Get-OwnedStageProcess($Record, [string]$Exe) {
+    if (-not $Record -or $Record.pid -le 0) { return }
+    $process = Get-Process -Id $Record.pid -ErrorAction SilentlyContinue
+    try {
+        if ($process -and $process.Path -eq $Exe -and -not $process.HasExited -and
+            $process.StartTime.ToUniversalTime().Ticks -eq [long]$Record.started) { return $process }
+    } catch [InvalidOperationException] {
+        # The worker may have just exited.
+    }
+}
+
+function Save-StageProcess([string]$Path, $Process, [string]$Journal) {
+    $null = Get-StageItem $Path
+    $record = @{ pid = $Process.Id; started = [string]$Process.StartTime.ToUniversalTime().Ticks; journal = $Journal }
+    $temporary = $Path + '.' + [Guid]::NewGuid().ToString('N')
+    [IO.File]::WriteAllText($temporary, ($record | ConvertTo-Json -Compress))
+    if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temporary, $Path, $null) }
+    else { [IO.File]::Move($temporary, $Path) }
+}
+
+function Start-StagePreparation([string]$Store, [string]$Root, [string]$Preset, [string]$Variant) {
+    if (-not (Test-Path -LiteralPath "$PSScriptRoot/prepare-stage.ps1" -PathType Leaf)) {
+        throw 'The stage launcher is unavailable.'
+    }
+    if (-not $env:H2T_STAGE_GAME_ROOT -or -not $env:H2T_STAGE_PLAYER_LOADER -or -not $env:H2T_STAGE_LOADER_PLUGINS) {
+        throw 'Configure H2T_STAGE_GAME_ROOT, H2T_STAGE_PLAYER_LOADER and H2T_STAGE_LOADER_PLUGINS on the control server.'
+    }
+    if (Get-StageItem $Root) { throw 'Use a fresh stage ID.' }
+    $jobs = Join-Path $Store '.prepare'
+    $null = Get-StageItem $jobs
+    $null = [IO.Directory]::CreateDirectory($jobs)
+    $job = Join-Path $jobs (Split-Path $Root -Leaf)
+    if (Get-StageItem $job) { throw 'This stage ID has a preparation request. Use a fresh stage ID.' }
+    $null = New-Item -ItemType Directory -Path $job -ErrorAction Stop
+    [IO.File]::WriteAllText("$job/preset.json", (@{ preset = $Preset; variant = $Variant } | ConvertTo-Json -Compress))
+    try {
+        $process = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ErrorAction Stop -ArgumentList @(
+            '-NoProfile', '-NonInteractive', '-File', ('"' + $PSScriptRoot + '/stage-prepare-job.ps1"'),
+            '-Out', ('"' + $Root + '"'), '-JobDirectory', ('"' + $job + '"'), '-Preset', $Preset, '-Variant', $Variant)
+        Save-StageProcess "$job/process.json" $process
+    } catch {
+        [IO.File]::WriteAllText("$job/error.txt", $_.Exception.Message)
+        throw
+    }
+    return @{ message = "queued preparation for $(Split-Path $Root -Leaf) ($Preset / $Variant)" }
+}
+
+function Get-StagePackage([string]$Root) {
+    if (-not (Get-StageItem $Root).PSIsContainer) { return }
+    $marker = Get-StageItem "$Root/stage-name.txt"
+    $launcher = Get-StageItem "$Root/stage.ps1"
+    if (-not $marker -or -not $launcher -or $marker.PSIsContainer -or $launcher.PSIsContainer) { return }
+    $preset = [IO.File]::ReadAllText($marker.FullName).Trim()
+    if ($preset -cnotin @('Hub_Main', 'QuestUnlockMoros', 'F_Combat01')) { return }
+    $morosFile = Get-StageItem "$Root/moros-state.txt"
+    $combatFile = Get-StageItem "$Root/combat-state.txt"
+    if (-not $morosFile -or -not $combatFile -or $morosFile.PSIsContainer -or $combatFile.PSIsContainer) { return }
+    $variant = switch ($preset) {
+        Hub_Main { 'none' }
+        QuestUnlockMoros { [IO.File]::ReadAllText($morosFile.FullName).Trim() }
+        F_Combat01 { [IO.File]::ReadAllText($combatFile.FullName).Trim() }
+    }
+    if ($variant -cnotin $stagePresets[$preset]) { return }
+    return @{ preset = $preset; variant = $variant; launcher = $launcher.FullName }
+}
+
+function Get-StageClient([string]$Root, [int]$Seat) {
+    $folder = "$Root/managed-players"
+    if (-not (Get-StageItem $folder).PSIsContainer) { return }
+    $record = Read-StageRecord "$folder/$Seat.json"
+    if (-not $record -or $record.journal -cnotmatch '\A[0-9a-f]{32}\z') { return }
+    $journal = "$folder/$($record.journal)"
+    $exe = (Get-Command texlua.exe -ErrorAction SilentlyContinue).Source
+    $process = if ($exe) { Get-OwnedStageProcess $record $exe }
+    $receipt = Get-StageItem "$journal.joined"
+    $assigned = if ($receipt -and -not $receipt.PSIsContainer) { [IO.File]::ReadAllText($receipt.FullName).Trim() }
+    $last = $null
+    foreach ($extension in '.err', '.log') {
+        $file = Get-StageItem "$journal$extension"
+        if ($file -and -not $file.PSIsContainer -and $file.Length) {
+            $last = (Get-Content -LiteralPath $file.FullName -Tail 4 -ErrorAction SilentlyContinue) -join [char]10
+            break
+        }
+    }
+    return @{ process = $process; assigned = $assigned; last = $last; journal = $journal;
+        closing = [IO.File]::Exists("$journal.closing") }
+}
+
+function Get-StageFields([string]$Line) {
+    $data = @{}
+    foreach ($field in [regex]::Matches($Line, '(\w+)=([^\s]+)')) {
+        $data[$field.Groups[1].Value] = $field.Groups[2].Value
+    }
+    return $data
+}
+
+function Get-StageQueue([string]$Root) {
+    foreach ($folder in "$Root/profile", "$Root/profile/Hades2Together") {
+        if (-not (Get-StageItem $folder).PSIsContainer) { throw 'The package profile is missing.' }
+    }
+    $queue = "$Root/profile/Hades2Together/commands.txt"
+    $null = Get-StageItem $queue
+    return $queue
+}
+
+function Confirm-StageAuthorityFiles([string]$Root) {
+    $null = Get-StageQueue $Root
+    foreach ($relative in 'authority.pid', 'authority-start.txt', 'profile/Hades2Together/status.txt') {
+        $item = Get-StageItem (Join-Path $Root $relative)
+        if ($item.PSIsContainer) { throw 'An authority receipt must be a file.' }
+    }
+}
+
+function Get-StageView([string]$Store, [string]$Id) {
+    $root = Join-Path $Store $Id
+    $package = Get-StagePackage $root
+    $job = Join-Path $Store ".prepare/$Id"
+    if ((Get-StageItem (Split-Path $job -Parent)).PSIsContainer -and (Get-StageItem $job).PSIsContainer) {
+        $errorFile = Get-StageItem "$job/error.txt"
+        $request = Read-StageRecord "$job/preset.json"
+        if ($errorFile -or -not $package) {
+            $worker = Get-OwnedStageProcess (Read-StageRecord "$job/process.json") (Get-Command powershell.exe).Source
+            $message = if ($errorFile) { [IO.File]::ReadAllText($errorFile.FullName) }
+                elseif (-not $worker) { 'The preparation worker exited before publishing the package.' }
+            return @{ id = $Id; preset = $request.preset; variant = $request.variant;
+                state = $(if ($message) { 'error' } else { 'queued' }); error = $message }
+        }
+    }
+    if (-not $package) { throw 'Stage ID has no prepared package or preparation request.' }
+    Confirm-StageAuthorityFiles $root
+    # The package verifies PID and receipt freshness before returning native readback.
+    $snapshot = (& $package.launcher status) -join [char]10
+    $rows = $snapshot -split '\r?\n'
+    $summary = Get-StageFields ($rows | Where-Object { $_ -cmatch '^stage=' } | Select-Object -Last 1)
+    if ($summary.stage -cne $package.preset) { throw 'The stage status does not match the selected package.' }
+    $canAct = ($summary.state -cin @('running', 'ready')) -and $summary.saveDisabled -ceq 'true' -and
+        (Test-PollingAuthority $snapshot)
+    $roster = [regex]::Match($snapshot, '(?m)^OK role=serve players=\d+ roster=([^\r\n]+)').Groups[1].Value
+    $players = foreach ($seat in 1..4) {
+        $info = Get-StageFields ($rows | Where-Object { $_ -cmatch "^stageSeat=$seat " })
+        $client = Get-StageClient $root $seat
+        $info.requestedSeat = $seat
+        $info.requestedName = 'Player' + [char](64 + $seat)
+        $info.name = [regex]::Match($roster, "(?:^| )$($seat):(.*?):(?:up|down)(?: [1-4]:|$)").Groups[1].Value
+        $info.assigned = if ($client.process -and -not $client.closing) { $client.assigned }
+        $info.managed = if ($client.closing -and $client.process) { 'disconnecting' }
+            elseif ($client.process -and $client.assigned) { 'joined' }
+            elseif ($client.process) { 'connecting' }
+            elseif ($client.closing) { 'disconnected' }
+            elseif ($client) { 'exited' }
+            else { 'idle' }
+        $info.clientReceipt = $client.last
+        $info
+    }
+    return @{ id = $Id; preset = $package.preset; variant = $package.variant;
+        state = $summary.state; summary = $summary; canAct = $canAct; players = @($players);
+        queued = [IO.File]::Exists((Get-StageQueue $root)); snapshot = $snapshot;
+        doors = @($rows | Where-Object { $_ -cmatch '^stageDoor=' } | ForEach-Object { Get-StageFields $_ });
+        receipts = @($rows | Where-Object { $_ -cmatch '^(OK|ERR) env ' });
+        claims = @($rows | Where-Object { $_ -cmatch '^claim ' } | ForEach-Object { Get-StageFields $_ });
+        quest = @($rows | Where-Object { $_ -cmatch '^quest=' } | ForEach-Object { Get-StageFields $_ }) }
+}
+
+function Get-StageIndex([string]$Store) {
+    $ids = foreach ($folder in $Store, (Join-Path $Store '.prepare')) {
+        if ((Get-StageItem $folder).PSIsContainer) {
+            Get-ChildItem -LiteralPath $folder -Directory | Where-Object {
+                (Test-StageId $_.Name) -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
+            } | ForEach-Object Name
+        }
+    }
+    foreach ($id in ($ids | Sort-Object -Unique)) {
+        $package = Get-StagePackage (Join-Path $Store $id)
+        $job = Join-Path $Store ".prepare/$id"
+        $request = if ((Get-StageItem (Split-Path $job -Parent)).PSIsContainer -and (Get-StageItem $job).PSIsContainer) {
+            Read-StageRecord "$job/preset.json"
+        }
+        if ($package) { @{ id = $id; preset = $package.preset; variant = $package.variant } }
+        elseif ($request) { @{ id = $id; preset = $request.preset; variant = $request.variant } }
+    }
+}
+
+function Confirm-StageListener([string]$Snapshot) {
+    $authority = [regex]::Match($Snapshot, '(?m)^pid=([1-9][0-9]*) endpoint=127\.0\.0\.1:27780\r?$')
+    $listeners = @(Get-NetTCPConnection -State Listen -LocalAddress 127.0.0.1 -LocalPort 27780 -ErrorAction SilentlyContinue)
+    if (-not $authority.Success -or $listeners.Count -ne 1 -or
+        $listeners[0].OwningProcess -ne [int]$authority.Groups[1].Value) {
+        throw 'The selected package authority does not own the staged loopback listener.'
+    }
+}
+
+function Start-StageClient([string]$Root, $View, [int]$Seat, [switch]$Rejoin) {
+    $client = Get-StageClient $Root $Seat
+    $slot = $View.players[$Seat - 1]
+    if ($client.process -or $slot.connected -eq 'true') { throw "Seat $Seat already has a live connection or worker." }
+    if ($slot.reserved -eq 'true' -and $slot.name -cne $slot.requestedName) { throw "Seat $Seat belongs to another player." }
+    if ($Rejoin -and $slot.reserved -ne 'true') { throw "Seat $Seat has no reserved player to rejoin." }
+    $player = "$Root/players/" + [char](64 + $Seat)
+    foreach ($folder in "$Root/players", $player, "$player/MuGdxy-Hades2Together") {
+        if (-not (Get-StageItem $folder).PSIsContainer) { throw 'The staged player package is missing.' }
+    }
+    $worker = Get-StageItem "$player/player.lua"
+    if (-not $worker -or $worker.PSIsContainer) { throw 'The staged TCP worker is missing.' }
+    $exe = (Get-Command texlua.exe -ErrorAction Stop).Source
+    $folder = "$Root/managed-players"
+    $null = Get-StageItem $folder
+    $null = [IO.Directory]::CreateDirectory($folder)
+    $token = [Guid]::NewGuid().ToString('N')
+    $journal = "$folder/$token"
+    [IO.File]::WriteAllText($journal, '')
+    $options = @{
+        WindowStyle = 'Hidden'
+        PassThru = $true
+        ErrorAction = 'Stop'
+        RedirectStandardError = "$journal.err"
+        ArgumentList = @(('"' + $worker.FullName + '"'), ('"' + $player + '/MuGdxy-Hades2Together"'), ('"' + $journal + '"'))
+    }
+    $process = Start-Process $exe @options
+    try {
+        Save-StageProcess "$folder/$Seat.json" $process $token
+    } catch {
+        if (-not $process.HasExited) { Add-ControlCommand 'quit' $journal }
+        throw
+    }
+    return "connection requested seat=$Seat player=$($slot.requestedName)"
+}
+
+function Stop-StageClient($Client) {
+    if (-not $Client.process -or $Client.closing) { return }
+    $null = Get-StageItem $Client.journal
+    Add-ControlCommand 'quit' $Client.journal
+    [IO.File]::WriteAllText("$($Client.journal).closing", '')
+}
+
+function Invoke-StageLauncher([string]$Op, [string]$Root, $Package) {
+    Confirm-StageAuthorityFiles $Root
+    if ($Op -ceq 'start') {
+        if (-not (Get-StageItem "$Root/Ship").PSIsContainer) { throw 'The package Ship directory is missing.' }
+        $exe = Get-StageItem "$Root/Ship/Hades2.exe"
+        if (-not $exe -or $exe.PSIsContainer) { throw 'The package authority executable is missing.' }
+        # Serialize startup across packages, since all staged authorities use
+        # the same loopback listener and the launcher checks for existing games.
+        $lock = [Threading.Mutex]::new($false, 'Local\H2TStageAuthority-27780')
+        try {
+            try { $acquired = $lock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $acquired = $true }
+            if (-not $acquired) { throw 'Another stage launch is in progress.' }
+            return ((& $Package.launcher start) -join [char]10)
+        } finally {
+            if ($acquired) { $lock.ReleaseMutex() }
+            $lock.Dispose()
+        }
+    }
+    $message = (& $Package.launcher stop) -join [char]10
+    foreach ($seat in 1..4) { Stop-StageClient (Get-StageClient $Root $seat) }
+    return $message
+}
+
+function Get-StageEnvLine([string[]]$Words, $View, [string]$ExpectedGeneration) {
+    $verb = $Words[0]
+    if ($verb -ceq 'kill-all' -and $Words.Count -eq 1) { return 'env kill-all' }
+    $line = switch -CaseSensitive ($verb) {
+        'enemy' {
+            if ($Words.Count -eq 4 -and $Words[1] -cin @('Brawler', 'Guard', 'Mage') -and
+                $Words[2] -cmatch '\A[1-8]\z' -and $Words[3] -cmatch '\A[1-9][0-9]{0,6}\z' -and
+                [int]$Words[3] -le 1000000) { "env enemy $($Words[1]) $($Words[2]) $($Words[3])" }
+        }
+        'boon' {
+            if ($Words.Count -eq 3 -and $Words[1] -cmatch '\A(0|[1-9][0-9]{0,9})\z' -and
+                [long]$Words[1] -le 2147483647 -and $Words[2] -ceq 'PoseidonUpgrade') {
+                "env boon $($Words[1]) PoseidonUpgrade"
+            }
+        }
+        'door' {
+            if ($Words.Count -eq 2 -and $Words[1] -cmatch '\A[1-9][0-9]{0,9}\z' -and
+                [long]$Words[1] -le 2147483647) { "env door $($Words[1])" }
+        }
+    }
+    if (-not $line) {
+        throw 'Use enemy <Brawler|Guard|Mage> <1..8> <1..1000000>, boon <0..2147483647> PoseidonUpgrade, door <object ID> or kill-all.'
+    }
+    $variant = @{ enemy = 'Combat'; boon = 'BoonReady'; door = 'DoorReady' }[$verb]
+    $generation = $View.summary.mapGeneration
+    if ($View.preset -cne 'F_Combat01' -or $View.summary.map -cne 'F_Combat01' -or
+        $View.variant -cne $variant -or $View.summary.combatState -cne $variant -or $View.summary.roomReady -cne 'true' -or
+        $generation -cnotmatch '\A[1-9][0-9]{0,9}\z' -or [long]$generation -gt 2147483647) {
+        throw "Scene setup needs a fresh $variant F_Combat01 room receipt from the selected package."
+    }
+    if ($ExpectedGeneration -and $generation -cne $ExpectedGeneration) { throw 'The selected room changed. Refresh and retry.' }
+    if ($verb -ceq 'door' -and -not ($View.doors | Where-Object { $_.stageDoor -ceq $Words[1] -and $_.eligible -ceq 'true' })) {
+        throw 'Choose an eligible door from the selected package status.'
+    }
+    return "$line @$generation"
+}
+
+function Invoke-StagePlayerAction([string[]]$Words, [string]$Root, $View) {
+    $op = $Words[0]
+    if ($op -cin @('connect', 'rejoin')) { Confirm-StageListener $View.snapshot }
+    if ($op -ceq 'connect' -and $Words.Count -eq 3 -and $Words[2] -ceq 'all') {
+        $started = 0
+        $messages = foreach ($seat in 1..4) {
+            try {
+                Start-StageClient $Root $View $seat
+                $started++
+            } catch { "seat $($seat): $($_.Exception.Message)" }
+        }
+        if ($started -eq 0) { throw ($messages -join [char]10) }
+        return ($messages -join [char]10)
+    }
+    if ($Words[2] -cnotmatch '\A[1-4]\z') { throw 'Choose a requested seat 1-4.' }
+    $seat = [int]$Words[2]
+    if ($op -cin @('connect', 'rejoin') -and $Words.Count -eq 3) {
+        return (Start-StageClient $Root $View $seat -Rejoin:($op -ceq 'rejoin'))
+    }
+    $client = Get-StageClient $Root $seat
+    if (-not $client.process -or $client.closing) { throw "Seat $seat has no active managed player." }
+    if ($op -ceq 'disconnect' -and $Words.Count -eq 3) {
+        Stop-StageClient $client
+        return "disconnect requested seat=$seat"
+    }
+    $slot = $View.players[$seat - 1]
+    if ($client.assigned -cne [string]$seat -or $slot.connected -cne 'true' -or $slot.name -cne $slot.requestedName) {
+        throw "The real connection has not been confirmed at seat $seat."
+    }
+    $line = $null
+    if ($op -ceq 'input' -and $Words.Count -ge 5) {
+        $actions = if ($Words.Count -gt 5) { $Words[5..($Words.Count - 1)] }
+        if ($Words[3] -notmatch '\s' -and $Words[4] -notmatch '\s' -and (Test-InputAxis $Words[3]) -and
+            (Test-InputAxis $Words[4]) -and @($actions | Where-Object { $_ -cnotin $stageActions }).Count -eq 0) {
+            $line = ("input $($Words[3]) $($Words[4]) " + ($actions -join ' ')).TrimEnd()
+        }
+    }
+    if ($op -ceq 'claim' -and $Words.Count -eq 5 -and (Get-BoonCommand "$seat" $Words[3] $Words[4])) {
+        $line = "boon $($Words[3]) $($Words[4])"
+    }
+    if (-not $line) { throw 'Invalid stage operation or arguments.' }
+    $null = Get-StageItem $client.journal
+    Add-ControlCommand $line $client.journal
+    return "queued for TCP seat $($seat): $line"
+}
+
+function Invoke-StageAction([string[]]$Words, [string]$ExpectedGeneration) {
+    $op = $Words[0]
+    if ($op -ceq 'list' -and $Words.Count -eq 1) { return @{ stages = @(Get-StageIndex (Get-StageStore)) } }
+    $id = $Words[1]
+    if (-not (Test-StageId $id)) { throw 'Use a stage ID with 1-48 lowercase letters, digits, hyphens or underscores.' }
+    $store = Get-StageStore
+    $root = Join-Path $store $id
+    if ($op -ceq 'status' -and $Words.Count -eq 2) { return (Get-StageView $store $id) }
+    if (Get-ReadOnlyMode (Get-ControlStatus)) { throw 'The current observer or play client is read-only.' }
+    $digest = [Security.Cryptography.SHA256]::Create()
+    try { $key = [BitConverter]::ToString($digest.ComputeHash([Text.Encoding]::UTF8.GetBytes($root.ToUpperInvariant()))) }
+    finally { $digest.Dispose() }
+    $lock = [Threading.Mutex]::new($false, "Local\H2TStage-$key")
+    try {
+        try { $acquired = $lock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $acquired = $true }
+        if (-not $acquired) { throw 'Another operation is running for this stage. Retry after it returns.' }
+        if ($op -ceq 'prepare') {
+            $preset = $Words[2]
+            if ($Words.Count -notin 3, 4 -or $preset -cnotin @('Hub_Main', 'QuestUnlockMoros', 'F_Combat01')) {
+                throw 'Use prepare <id> <Hub_Main|QuestUnlockMoros|F_Combat01> [variant].'
+            }
+            $variant = if ($Words.Count -eq 4) { $Words[3] } else { $stagePresets[$preset][0] }
+            if ($variant -cnotin $stagePresets[$preset]) { throw 'Invalid variant for this stage preset.' }
+            $null = Get-StageStore -Create
+            return (Start-StagePreparation $store $root $preset $variant)
+        }
+        if ($op -cin @('start', 'stop') -and $Words.Count -eq 2) {
+            $package = Get-StagePackage $root
+            if (-not $package) { throw 'Wait until the selected package is prepared.' }
+            return @{ message = (Invoke-StageLauncher $op $root $package) }
+        }
+        $view = Get-StageView $store $id
+        if (-not $view.canAct) { throw 'The selected package has no fresh polling-authority receipt.' }
+        if ($op -ceq 'env' -and $Words.Count -ge 3) {
+            $line = Get-StageEnvLine $Words[2..($Words.Count - 1)] $view $ExpectedGeneration
+            Add-ControlCommand $line (Get-StageQueue $root)
+            return @{ message = "queued $line" }
+        }
+        return @{ message = (Invoke-StagePlayerAction $Words $root $view) }
+    } finally {
+        if ($acquired) { $lock.ReleaseMutex() }
+        $lock.Dispose()
+    }
+}
+
+function Get-StageWebWords($Query) {
+    $op = [string]$Query.op
+    $id = [string]$Query.id
+    $keys = switch -CaseSensitive ($op) {
+        'prepare' { 'preset'; 'variant' }
+        'start' { }
+        'stop' { }
+        'connect' { 'seat' }
+        'disconnect' { 'seat' }
+        'rejoin' { 'seat' }
+        'input' { 'seat'; 'x'; 'y'; 'actions' }
+        'claim' { 'seat'; 'opportunity'; 'option' }
+        'enemy' { 'type'; 'count'; 'hp'; 'generation' }
+        'boon' { 'seed'; 'pool'; 'generation' }
+        'door' { 'door'; 'generation' }
+        'kill-all' { }
+        default { throw 'Unknown stage operation.' }
+    }
+    $keys = @($keys | Where-Object { $_ })
+    if ($Query.Count -ne 2 + $keys.Count -or -not $Query.ContainsKey('id')) {
+        throw 'Unexpected stage arguments.'
+    }
+    $values = foreach ($parameter in $keys) {
+        if (-not $Query.ContainsKey($parameter) -or $Query[$parameter] -match '[\x00-\x1f\x7f]') {
+            throw 'Invalid stage arguments.'
+        }
+        if ($parameter -ceq 'generation') {
+            if ($Query[$parameter] -cnotmatch '\A[1-9][0-9]{0,9}\z' -or [long]$Query[$parameter] -gt 2147483647) {
+                throw 'Refresh the selected room status.'
+            }
+        } elseif ($parameter -ceq 'actions') {
+            $Query[$parameter].Split(' ', [StringSplitOptions]::RemoveEmptyEntries)
+        } else {
+            $Query[$parameter]
+        }
+    }
+    if ($op -cin @('enemy', 'boon', 'door', 'kill-all')) { return @('env', $id, $op) + @($values) }
+    return @($op, $id) + @($values)
+}
+
+function Send-StageResponse($Context, [string]$Address) {
+    $request = $Context.Request
+    $method = if ($request.Url.AbsolutePath -ceq '/api/stage/action') { 'POST' } else { 'GET' }
+    if ($request.HttpMethod -cne $method) {
+        $Context.Response.Headers['Allow'] = $method
+        Write-Response $Context 405 'text/plain' "ERR $method required"
+        return
+    }
+    if (($request.Headers['Origin'] -and $request.Headers['Origin'] -cne $Address) -or
+        $request.Headers['Sec-Fetch-Site'] -eq 'cross-site') {
+        Write-Response $Context 403 'text/plain' 'ERR local page required'
+        return
+    }
+    try {
+        $query = Get-WebQuery $request.Url
+        if ($null -eq $query -or $request.HasEntityBody) { throw 'Invalid stage arguments.' }
+        $readOnly = [bool](Get-ReadOnlyMode (Get-ControlStatus))
+        if ($method -ceq 'POST') {
+            if ($readOnly) {
+                Write-Response $Context 409 'text/plain' 'ERR observer or play client is read-only'
+                return
+            }
+            $result = Invoke-StageAction @(Get-StageWebWords $query) $query.generation
+        } elseif ($query.Count -eq 0) {
+            $result = Invoke-StageAction @('list')
+        } elseif ($query.Count -eq 1 -and $query.ContainsKey('id')) {
+            $result = Invoke-StageAction @('status', $query.id)
+        } else {
+            throw 'Expected a single stage ID.'
+        }
+        $result.readOnly = $readOnly
+        Write-Response $Context 200 'application/json' ($result | ConvertTo-Json -Depth 8 -Compress)
+    } catch {
+        Write-Response $Context 400 'application/json' (@{ error = $_.Exception.Message } | ConvertTo-Json -Compress)
+    }
+}

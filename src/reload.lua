@@ -159,7 +159,8 @@ local function startPlayers()
     public.getRemoteSnapshot = function() return playerClient.snapshot, playerClient.seat end
     public.chooseRemoteBoon = function(opportunity, option) return playerClient:chooseBoon(opportunity, option) end
   else
-    playerServer = assert(envyImport("authority/server.lua").live(socket, config.playerPort, gameState, config.bindAddress))
+    playerServer = assert(envyImport("authority/server.lua").live(socket, config.playerPort, gameState,
+      config.bindAddress, config.stagePlayerSeats))
     rom.log.info("[Hades2Together] player listener " .. (config.bindAddress or "127.0.0.1") .. ":" .. playerServer:port())
   end
   playerClock = socket.gettime

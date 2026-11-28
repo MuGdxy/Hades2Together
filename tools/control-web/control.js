@@ -263,17 +263,18 @@ async function listHistory() {
   }
 }
 
-function changeView(history) {
-  $("history").hidden = !history;
-  $("live").hidden = history;
-  $("showHistory").setAttribute("aria-pressed", String(history));
-  $("showLive").setAttribute("aria-pressed", String(!history));
-  if (history) listHistory();
-  else refresh();
+function changeView(view) {
+  for (const [section, button] of [["live", "showLive"], ["stages", "showStages"], ["history", "showHistory"]]) {
+    $(section).hidden = section !== view;
+    $(button).setAttribute("aria-pressed", String(section === view));
+  }
+  if (view === "history") listHistory();
+  if (view === "live") refresh();
 }
 
-$("showLive").addEventListener("click", () => changeView(false));
-$("showHistory").addEventListener("click", () => changeView(true));
+$("showLive").addEventListener("click", () => changeView("live"));
+$("showStages").addEventListener("click", () => changeView("stages"));
+$("showHistory").addEventListener("click", () => changeView("history"));
 $("reloadHistory").addEventListener("click", listHistory);
 $("join").addEventListener("submit", (event) => {
   event.preventDefault();
@@ -294,4 +295,4 @@ $("gameCommands").addEventListener("submit", (event) => {
 $("play").addEventListener("click", () => send("play"));
 $("killAll").addEventListener("click", () => send("env/kill-all"));
 refresh();
-setInterval(() => { if ($("history").hidden) refresh(); }, 1000);
+setInterval(() => { if (!$("live").hidden) refresh(); }, 1000);

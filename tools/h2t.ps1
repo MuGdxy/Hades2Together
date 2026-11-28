@@ -25,14 +25,17 @@ $statusPath = Join-Path $control "status.txt"
 $lastReadOnlyStatus = ""
 New-Item -ItemType Directory -Force -Path $control | Out-Null
 
-function Add-ControlCommand([string]$Line) {
+function Add-ControlCommand([string]$Line, [string]$Path = $commandsPath) {
     if ($Line -match '[\r\n]') {
         throw 'Expected one command per line.'
     }
-    $stream = [IO.File]::Open($commandsPath, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
-    $bytes = [Text.Encoding]::UTF8.GetBytes($Line + "`n")
-    $stream.Write($bytes, 0, $bytes.Length)
-    $stream.Close()
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes($Line + [char]10)
+        $stream.Write($bytes, 0, $bytes.Length)
+    } finally {
+        $stream.Dispose()
+    }
 }
 
 function Initialize-Playback {
@@ -100,6 +103,8 @@ function Get-ControlStatus {
     return $snapshot
 }
 
+. "$PSScriptRoot/stage-control.ps1"
+
 if ($Command -and $Command.Count -gt 0) {
     foreach ($word in $Command) {
         if ($word -match '[\r\n]') {
@@ -109,6 +114,23 @@ if ($Command -and $Command.Count -gt 0) {
     }
     $head = $Command[0]
     $action = if ($Command.Count -ge 2) { $Command[1] } else { "" }
+    if ($head -ceq 'stage') {
+        try {
+            if ($Command.Count -lt 2) { throw 'Use h2t.ps1 stage help.' }
+            if ($action -ceq 'help' -and $Command.Count -eq 2) {
+                Write-Output 'stage list | prepare <id> <preset> [variant] | start <id> | stop <id> | status <id>'
+                Write-Output 'stage connect <id> <seat|all> | disconnect <id> <seat> | rejoin <id> <seat>'
+                Write-Output 'stage input <id> <seat> <x> <y> [action ...] | claim <id> <seat> <opportunity> <option>'
+                Write-Output 'stage env <id> enemy <type> <count> <hp> | boon <seed> PoseidonUpgrade | door <id> | kill-all'
+                exit 0
+            }
+            Invoke-StageAction $Command[1..($Command.Count - 1)] | ConvertTo-Json -Depth 8
+        } catch {
+            Write-Error $_.Exception.Message
+            exit 2
+        }
+        exit 0
+    }
     if ($head -in 'input', 'play', 'enter', 'player' -and (Get-ReadOnlyMode (Get-ControlStatus))) {
         Write-Error "The current observer or play client is read-only."
         exit 2
@@ -118,6 +140,7 @@ if ($Command -and $Command.Count -gt 0) {
         Write-Output "input <seat> <moveX> <moveY> [action ...]"
         Write-Output "boon <seat> <room/reward/round> <option>"
         Write-Output "env kill-all dispatches stock deaths to current hostiles on the local authority. Read the game receipt with status."
+        Write-Output 'stage help lists the isolated stage commands.'
         Write-Output "player remove <slot|name> marks the seat offline. Use player add <same name> to reconnect."
         if (Get-ReadOnlyMode (Get-ControlStatus)) {
             Write-Output "Read-only client. Run h2t.ps1 status to view the latest snapshot."
@@ -215,6 +238,8 @@ $assets = @{
     '/index.html' = @('index.html', 'text/html')
     '/control.css' = @('control.css', 'text/css')
     '/control.js' = @('control.js', 'text/javascript')
+    '/stages.js' = @('stages.js', 'text/javascript')
+    '/stages.css' = @('stages.css', 'text/css')
 }
 
 function Write-Response($context, [int]$code, [string]$contentType, [string]$body) {
@@ -341,7 +366,9 @@ try {
         $request = $context.Request
         $path = $request.Url.AbsolutePath
         try {
-            if ($path -in '/api/player/add', '/api/player/remove', '/api/input', '/api/enter', '/api/play', '/api/boon', '/api/env/kill-all') {
+            if ($path -cin @('/api/stage', '/api/stage/action')) {
+                Send-StageResponse $context $address
+            } elseif ($path -in '/api/player/add', '/api/player/remove', '/api/input', '/api/enter', '/api/play', '/api/boon', '/api/env/kill-all') {
                 $snapshot = Get-ControlStatus
                 if ($request.HttpMethod -ne 'POST') {
                     $context.Response.Headers['Allow'] = 'POST'

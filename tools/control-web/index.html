@@ -5,7 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Hades2Together 本机控制</title>
   <link rel="stylesheet" href="/control.css">
+  <link rel="stylesheet" href="/stages.css">
   <script src="/control.js" defer></script>
+  <script src="/stages.js" defer></script>
 </head>
 <body>
   <header>
@@ -13,6 +15,7 @@
       <h1>Hades2Together <small>本机控制</small></h1>
       <nav aria-label="状态来源">
         <button type="button" id="showLive" aria-pressed="true">实时</button>
+        <button type="button" id="showStages" aria-pressed="false">场景准备</button>
         <button type="button" id="showHistory" aria-pressed="false">运行记录</button>
       </nav>
     </div>
@@ -73,6 +76,90 @@
         <pre id="raw">等待读取…</pre>
         <div id="recent"></div>
       </details>
+    </section>
+    <section id="stages" hidden>
+      <div class="columns stage-columns">
+        <section class="panel">
+          <h2>创建隔离场景</h2>
+          <form id="stagePrepare">
+            <label>场景 ID <input name="id" pattern="[a-z0-9][a-z0-9_\-]{0,47}" maxlength="48" placeholder="moros-ready" required></label>
+            <label>预设 <select name="preset" id="stagePreset">
+              <option value="Hub_Main">十字路口 · 四席</option>
+              <option value="QuestUnlockMoros">莫罗斯预言</option>
+              <option value="F_Combat01">战斗 F_Combat01</option>
+            </select></label>
+            <label id="stageVariantLabel" hidden>初始条件 <select name="variant" id="stageVariant"></select></label>
+            <button>准备</button>
+          </form>
+          <p>准备完成后，在右侧启动所选场景。</p>
+        </section>
+        <section class="panel">
+          <h2>所选场景</h2>
+          <form id="stageSelectForm">
+            <label for="stageSelect">已准备或排队的场景</label>
+            <select id="stageSelect"><option value="">选择场景</option></select>
+            <button type="submit" class="quiet">刷新</button>
+          </form>
+          <div class="files">
+            <button id="stageStart" type="button" disabled>启动所选场景</button>
+            <button id="stageStop" type="button" class="quiet" disabled>停止所选场景</button>
+          </div>
+          <dl class="stage-summary" id="stageSummary"></dl>
+        </section>
+      </div>
+      <p id="stageMessage" role="status" aria-live="polite" hidden></p>
+      <section class="panel stage-panel" id="stagePlayersPanel" hidden>
+        <div class="panel-heading">
+          <h2>玩家连接</h2>
+          <button type="button" id="stageConnectAll" disabled>连接四席</button>
+        </div>
+        <div class="players" id="stagePlayers"></div>
+        <form id="stageInput">
+          <label>席位 <select name="seat" id="stageInputSeat"></select></label>
+          <label>X 轴 <input name="x" type="number" min="-1" max="1" step="any" value="0" required></label>
+          <label>Y 轴 <input name="y" type="number" min="-1" max="1" step="any" value="0" required></label>
+          <label>动作 <select name="actions">
+            <option value="">移动</option>
+            <option>Use</option><option>Attack1</option><option>Attack2</option><option>Attack3</option>
+            <option>Rush</option><option>Shout</option><option>Select</option><option>Cancel</option>
+          </select></label>
+          <button>提交输入</button>
+          <button id="stageInputZero" type="button" class="quiet">发送显式零</button>
+        </form>
+      </section>
+      <section class="panel stage-panel" id="stageWorld" hidden>
+        <h2>原版场景操作</h2>
+        <form id="stageEnemy" data-stage-action="enemy" hidden>
+          <label>敌人类型 <select name="type"><option>Brawler</option><option>Guard</option><option>Mage</option></select></label>
+          <label>数量 <input name="count" type="number" min="1" max="8" value="1" required></label>
+          <label>生命值 <input name="hp" type="number" min="1" max="1000000" value="100" required></label>
+          <button>生成敌人</button>
+        </form>
+        <form id="stageBoon" data-stage-action="boon" hidden>
+          <label>种子 <input name="seed" type="number" min="0" max="2147483647" value="1" required></label>
+          <label>祝福池 <select name="pool"><option>PoseidonUpgrade</option></select></label>
+          <button>生成祝福</button>
+        </form>
+        <form id="stageDoor" data-stage-action="door" hidden>
+          <label>门对象 <select name="door" id="stageDoorId" required></select></label>
+          <button>准备所选门</button>
+        </form>
+        <div class="files"><button type="button" id="stageKill" class="quiet" disabled>清除当前房间敌人</button></div>
+        <div id="stageDoors"></div>
+        <div id="stageClaims" class="players" hidden></div>
+      </section>
+      <section class="panel stage-panel" id="stageQuest" hidden>
+        <h2>莫罗斯预言</h2>
+        <dl class="stage-summary" id="stageQuestData"></dl>
+      </section>
+      <section class="panel stage-panel" id="stageAuthority" hidden>
+        <h2>权威回执</h2>
+        <pre id="stageReceipts"></pre>
+        <details>
+          <summary>场景快照</summary>
+          <pre id="stageSnapshot"></pre>
+        </details>
+      </section>
     </section>
     <section id="history" hidden>
       <div class="panel-heading">
