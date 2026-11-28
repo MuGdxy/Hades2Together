@@ -41,9 +41,12 @@ local function fixture(biome, withEnemy, actingSeat)
     GetIds = function() return {} end,
     IdExists = function(args) return args.Id == 1 or args.Id == actorId or args.Id == 15 or map.ActiveObstacles[args.Id] ~= nil end,
     IsAlive = function() return true end,
-    IsUseable = function() return false end,
+    IsUseable = function(args) return args.Id == 31 or args.Id == 32 end,
     GetLifeDataValue = function() return false end,
-    GetDistance = function(args) assert(args.Id == actorId and args.DestinationId == 11); return distance end,
+    GetDistance = function(args)
+      assert(args.Id == actorId and (args.DestinationId == 11 or args.DestinationId == 31 or args.DestinationId == 32))
+      return distance
+    end,
     GetAngleBetween = function(args) assert(args.Id == actorId and args.DestinationId == 11); return 45 end,
     SetGoalAngle = function(args) assert(args.Id == actorId and args.CompleteAngle and args.Angle == 45); aim = 45 end,
     HasLineOfSight = function() return true end,
@@ -128,6 +131,10 @@ for _, case in ipairs({ { "F", false }, { "G", true } }) do
   assert((f.find(offers, "kind", "clear") ~= nil) == case[2])
   assert(f.find(offers, "key", "SoulPylon").mode == "strike")
   assert(not f.submit("stale-world", target.campaignOffer, 61) and #f.samples == 0)
+  f.room.ActiveEncounters[1] = { Name = f.encounter.Name, InProgress = true }
+  assert(not f.submit("stale-encounter", target.campaignOffer) and #f.samples == 0)
+  f.room.ActiveEncounters[1] = f.encounter
+  target = assert(f.find(f.publish(), "purpose", "arachneCocoon"))
   f.map.ActiveObstacles[11] = nil
   assert(not f.submit("stale-target", target.campaignOffer) and #f.samples == 0)
   f.map.ActiveObstacles[11] = f.cocoon
@@ -152,6 +159,15 @@ for _, case in ipairs({ { "F", false }, { "G", true } }) do
   local current = f.publish()
   assert(not f.find(current, "purpose", "arachneCocoon"))
   assert(f.find(current, "campaignFact", "cocoon").value == "destroyed")
+  local reward = { ObjectId = 31, Name = "MetaCurrencyDrop", IgnorePurchase = true,
+    OnUsedFunctionName = "UseConsumableItem" }
+  local decoy = { ObjectId = 32, Name = reward.Name, IgnorePurchase = true,
+    OnUsedFunctionName = reward.OnUsedFunctionName }
+  f.map.ActiveObstacles[31], f.map.RoomRequiredObjects[31] = reward, reward
+  f.map.ActiveObstacles[32], f.map.RoomRequiredObjects[32] = decoy, decoy
+  f.map.RewardPointsUsed = { [11] = 31, [12] = 32 }
+  local observedReward = assert(f.find(f.publish(), "campaignFact", "arachneReward"))
+  assert(observedReward.key == "31" and observedReward.name == reward.Name and observedReward.cocoon == "11")
 end
 
 local wrong = fixture("F", false)
@@ -187,5 +203,57 @@ local samples = #guest.samples
 assert(guest.submit("strike", guestOffer.campaignOffer) == "strike")
 guest.publish()
 assert(#guest.samples == samples)
+
+if arg and arg[1] then
+  local function retail(name)
+    local file = assert(io.open(arg[1] .. "/" .. name .. ".lua", "r"))
+    local text = file:read("*a")
+    file:close()
+    return text
+  end
+  local function ordered(source, ...)
+    local offset = 1
+    for _, anchor in ipairs({ ... }) do
+      offset = assert(source:find(anchor, offset, true), "missing installed stock anchor " .. anchor) + #anchor
+    end
+  end
+  local room = retail("RoomLogic")
+  ordered(room, "RunEventsGeneric( encounterData.StartRoomUnthreadedEvents, currentRoom.Encounter )")
+  ordered(room, "function StartEncounter(", "encounter.InProgress = true", "RunEvents( encounter, encounterData )",
+    "encounter.Completed = true", "CheckRoomExitsReady( currentRoom )", "UnlockRoomExits( currentRun, currentRoom )")
+  local run = retail("RunLogic")
+  ordered(run, "function SetupObstacle(", "AttachLua({ Id = obstacle.ObjectId, Table = obstacle",
+    "MapState.ActiveObstacles[obstacle.ObjectId] = obstacle", "obstacle.Health = obstacle.MaxHealth")
+  local data = retail("RunData")
+  ordered(data, "ProcessDataInheritance( roomData, RoomData )",
+    "roomData.LegalEncountersDictionary[encounterName] = true")
+  local encounter = retail("EncounterLogic")
+  ordered(encounter, "function SetupArachneCombatEncounter(", "SpawnArachneCocoons( eventSource, args )",
+    'NofifyWaitersName = "ArachneRewardFound"', "function SpawnArachneCocoons(",
+    "SetupObstacle( cocoon )", "AddAutoLockTarget({ Id = cocoonId })",
+    "CurrentRun.CurrentRoom.CoocoonIds = cocoonIds", 'waitUntil("ArachneRewardFound")')
+  local dataArachne = retail("EncounterData_Arachne")
+  ordered(dataArachne, 'EncounterType = "ArachneCombat"', "UnthreadedEvents = EncounterSets.EncounterEventsArachneCombat",
+    'FunctionName = "SetupArachneCombatEncounter"', "ArachneCombatF =", "ArachneCombatG =",
+    'FunctionName = "SetupArachneCombatEncounter"', '"ArachneCocoonLarge_G"')
+  local sets = retail("EncounterSets")
+  ordered(sets, "FEncountersDefault =", '"ArachneCombatF"', "GEncountersDefault =", '"ArachneCombatG"',
+    "EncounterEventsArachneCombat =", '"BeginArachneEncounter"', '"WaitForArachneRewardFound"')
+  for _, biome in ipairs({ "F", "G" }) do
+    ordered(retail("RoomData" .. biome), "LegalEncounters = EncounterSets." .. biome .. "EncountersDefault",
+      "Base" .. biome .. "_Combat =", biome .. "_Combat20 =", '"Base' .. biome .. '_Combat"')
+  end
+  ordered(retail("ObstacleData"), "ArachneCocoon =", 'OnHitFunctionName = "CocoonHitPresentation"',
+    "CannotDieFromDamage = true", "MaxHealth = 0", "HealthTicks = 1", "SpawnUnitFromBiomeEnemySet")
+  local combat = retail("CombatLogic")
+  ordered(combat, "function ProcessHealthBuffer(", "enemy.HealthTicks = enemy.HealthTicks - tickLoss",
+    "enemy.CannotDieFromDamage = false", "HealthTickDecrementPresentation( enemy, damageEventArgs )")
+  ordered(combat, "function Kill(", 'RecordObjectState( CurrentRun.CurrentRoom, obstacle.ObjectId, "Destroyed", true )',
+    "MapState.ActiveObstacles[victim.ObjectId] = nil")
+  ordered(retail("CombatPresentation"), "function CocoonHitPresentation(", "function HealthTickDecrementPresentation(")
+  ordered(retail("RewardLogic"), "function SpawnRoomReward(", "notifyExistingWaiters(args.NofifyWaitersName)",
+    "MapState.RoomRequiredObjects[consumableId] = reward", "MapState.RewardPointsUsed[lootPointId] = reward.ObjectId")
+  print("ok installed Arachne room registration, hit ticks, destruction and reward anchors")
+end
 
 print("ok native Campaign cocoon tokens, Attack1 aim and exact obstacle receipts")

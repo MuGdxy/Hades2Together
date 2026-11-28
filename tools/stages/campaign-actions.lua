@@ -122,7 +122,7 @@ local function worldFor(game, g)
     heroDead = hero and hero.IsDead == true or false, screen = screen and screen.Name or "none",
     roomDepth = run and run.RunDepthCache or "unknown",
     usedBlockDeath = load ~= nil and room.UsedBlockDeath == true,
-    navigationRevision = navigationRevision, arachneRevision = 3,
+    navigationRevision = navigationRevision, arachneRevision = 4,
     primarySeat = game.hostSeat, primaryActor = primaryActor or "none",
     primaryDown = load ~= nil and game.CampaignPrimaryDown and game:CampaignPrimaryDown(room) == true or false }
   local focus = load and load.mapState.ActiveUseTarget
@@ -295,7 +295,7 @@ local function cocoonStriker(ctx, seat)
     local actor, _, survivorSeat = PrimaryDown.connectedSurvivor(game, ctx.g, ctx.load, seat)
     return actor, survivorSeat
   end
-  if (not seat or seat == game.hostSeat) and world.primaryActor ~= "none"
+  if (not seat or seat == game.hostSeat) and ctx.hero and world.primaryActor ~= "none"
     and game:PrimaryAlive(ctx.room, ctx.hero) then
     return ctx.hero, game.hostSeat
   end
@@ -307,8 +307,15 @@ local function collectCocoons(ctx, offers, facts, canStrike)
   local g, world, room = ctx.g, ctx.world, ctx.room
   local obstacles = g.MapState and g.MapState.ActiveObstacles
   if not obstacles then return end
-  local waiting = world.encounterState == "active" and g.HasWaitUntil
-    and g.HasWaitUntil("ArachneRewardFound") == true
+  local waiting = false
+  if world.encounterState == "active" and g.HasWaitUntil and g.HasWaitUntil("ArachneRewardFound") == true then
+    for _, encounter in ipairs(room.ActiveEncounters or {}) do
+      if encounter == ctx.encounter then
+        waiting = true
+        break
+      end
+    end
+  end
   world.arachneWaiting = waiting == true
   local actor, seat
   if canStrike and waiting then actor, seat = cocoonStriker(ctx) end
@@ -1569,7 +1576,8 @@ local function pumpCocoon(state, request, ctx)
   local id, object, actorId = action.id, action.subject, action.fields.actorId
   local seat = action.fields.actorSeat
   if not samePresentationRoom(start, ctx) or ctx.hero ~= start.hero or ctx.encounter ~= start.encounter
-    or ctx.world.handlingDeath or ctx.world.heroDead or g.MapState.ActiveObstacles ~= move.obstacles then
+    or ctx.world.handlingDeath or ctx.world.heroDead
+    or not g.MapState or g.MapState.ActiveObstacles ~= move.obstacles then
     return finish(state, request, "rejected", "stock_cocoon_scope_changed")
   end
   local actor = cocoonStriker(ctx, seat)

@@ -92,6 +92,22 @@ clear. `RoomDataQ.lua`, `NPCData.lua`, `PresentationBiomeQ.lua`
   dialogue is an optional follow-up. `RequirementsData.lua`
   (ReachedEpilogue), `QuestData.lua`, `QuestLogLogic.lua`
 
+## Arachne cocoon rooms
+
+In `ArachneCombatF` and `ArachneCombatG`, the route clears any eligible
+stock enemies first. While the stock `ArachneRewardFound` waiter is active,
+the CLI and control page offer `objective` tokens for the live registered
+cocoons. The route prefers a cocoon with line of sight, then the nearest
+cocoon. A strike uses movement, facing and ordinary `Attack1` on the live
+primary or a bound survivor when the primary is down.
+
+`stock_cocoon_broken` records the exact target, seat, actor and attributed
+weapon. `stock_cocoon_break_observed` records an independently verified
+destruction when the weapon cannot be attributed. The report counts these
+observations separately from confirmed actions. It also tracks the stock
+room reward appearing, native encounter completion and arrival through an
+assigned exit as separate evidence.
+
 ## Verification
 
 `python -B -m unittest discover -s tests -p test_campaign_route.py -v` runs
@@ -99,3 +115,8 @@ the isolated policy checks. These synthetic snapshots cover choice and
 evidence handling. Native evidence comes from the integrated Campaign runner
 on one isolated authority. Inspect live offers on the stalled generation
 when the runner reports a missing action or an unmet stock condition.
+
+Run `python -B -m unittest discover -s tests -p test_campaign_arachne.py -v`
+for cocoon policy and proof fixtures. Run `texlua tests/campaign_arachne.lua
+"<Hades II>/Content/Scripts"` to check the adapter against the installed
+stock script anchors.
