@@ -400,6 +400,19 @@ def _choose(view, target, history, facts, milestones):
     proximity = first("move", lambda offer: offer.get("required") == "true")
     objective = first("objective", lambda offer: offer["key"] == "SoulPylon"
                       and offer.get("required") == "true")
+    cocoon = None
+    if encounter == "active" and world.get("arachneWaiting") == "true" and room.startswith(("F_", "G_")):
+        biome = room[0]
+        suffix = "_G" if biome == "G" else ""
+        names = {f"ArachneCocoon{size}{suffix}" for size in ("", "Medium", "Large")}
+        if world.get("encounter") == f"ArachneCombat{biome}":
+            candidates = (offer for offer in offers if offer["kind"] == "objective" and offer["key"] in names
+                          and offer.get("mode") == "strike" and offer.get("required") == "true"
+                          and offer.get("purpose") == "arachneCocoon"
+                          and (_number(offer.get("id")) or 0) > 0
+                          and _number(offer.get("distance")) is not None and int(offer["distance"]) >= 0)
+            cocoon = min(candidates, key=lambda offer: (offer.get("lineOfSight") != "true",
+                         int(offer["distance"]), int(offer["id"])), default=None)
     pin_attempt = (epilogue and not fates and room.startswith(("F_", "G_"))
                    and world.get("dream") == "false"
                    and has("requirement", "TrueFatesQuestCanBeCompleted")
@@ -409,7 +422,7 @@ def _choose(view, target, history, facts, milestones):
             expose = first("expose")
             if expose:
                 return _take(expose)
-            prerequisite = required_interaction or proximity
+            prerequisite = required_interaction or proximity or cocoon
             if prerequisite and not clear:
                 return _take(prerequisite)
             return _wait("retain the hostile encounter until it triggers the equipped Engraved Pin")
@@ -448,7 +461,7 @@ def _choose(view, target, history, facts, milestones):
             return _take(family_talk)
 
     if encounter == "active":
-        required = clear or required_interaction or proximity or objective or first("close")
+        required = clear or required_interaction or proximity or objective or cocoon or first("close")
         if required:
             return _take(required)
         # Retail can report zero hostiles between spawning a wave and making

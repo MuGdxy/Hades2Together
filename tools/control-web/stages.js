@@ -400,12 +400,14 @@
     campaignAction.hidden = !campaign || automated;
     campaignAction.querySelector("button").disabled = !writable || !polling || !offers.length;
     options(el("stageCampaignOffer"), offers.map((offer) => [offer.campaignOffer,
-      [offer.kind, offer.key, offer.traitName].filter(Boolean).join(" · ")]));
+      [offer.kind, offer.key, offer.traitName, offer.purpose === "arachneCocoon" ? "#" + offer.id : null]
+        .filter(Boolean).join(" · ")]));
     const campaignReceipts = el("stageCampaignReceipts");
     campaignReceipts.hidden = !campaign;
     const slottedSpell = selected?.campaign?.facts?.find((fact) => fact.kind === "spell" && fact.acquired === "true");
     campaignReceipts.textContent = (selected?.campaign?.acks || []).map((ack) =>
-      [ack.campaignAck, ack.state, ack.kind, ack.key, ack.reason, ack.traitName].filter(Boolean).join(" · "))
+      [ack.campaignAck, ack.state, ack.kind, ack.key, ack.reason, ack.traitName,
+        ack.reason === "stock_cocoon_broken" ? "#" + ack.targetId : null].filter(Boolean).join(" · "))
       .concat(slottedSpell ? ["当前咒语 · " + slottedSpell.key + " · " + slottedSpell.value] : []).join("\n");
     facts(el("stageSummary"), [
       ["状态", states[state] || state], ["预设", selected?.preset], ["初始条件", selected?.variant],
