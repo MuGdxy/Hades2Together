@@ -136,7 +136,9 @@ class Snapshot:
         self.phase = self.world.get("phase")
         self.map = self.world.get("map")
         self.members = self.read_members()
-        self.actors = self.read_actors()
+        self.bindings = self.read_bindings()
+        self.actors = self.bindings if self.summary.get("partyReady") == "true" and all(
+            slot.get("eligible") == "true" for slot in self.slots.values()) else []
 
     @staticmethod
     def single(raw, key):
@@ -163,15 +165,15 @@ class Snapshot:
             tokens[seat] = token
         return [tokens[str(seat)] for seat in range(1, 5)] if len(set(tokens.values())) == 4 else []
 
-    def read_actors(self):
-        if self.summary.get("partyReady") != "true" or self.slots.keys() != SEATS:
+    def read_bindings(self):
+        if self.slots.keys() != SEATS:
             return []
         actors = []
         for seat in sorted(SEATS):
             slot = self.slots[seat]
             actor = slot.get("actor")
             hero = self.heroes.get(actor, {})
-            if (not number(actor) or slot.get("inputBound") != "true" or slot.get("eligible") != "true"
+            if (not number(actor) or slot.get("inputBound") != "true" or slot.get("connected") != "true"
                     or hero.get("seat") != seat or hero.get("alive") != "true"):
                 return []
             actors.append(actor)
@@ -213,6 +215,7 @@ class Evidence:
         self.blocked_action = None
         self.auto_transfers = []
         self.departures = []
+        self.presentations = []
         self.rooms = {}
         self.milestones = {}
         self.nights = defaultdict(list)
@@ -248,6 +251,11 @@ class Evidence:
         require(before.actors or intent["kind"] != "clear", "Clear needs four verified actors in the source room")
         require(not any(row["request"] == intent["request"] for row in self.history + self.failures),
                 "Repeated request id")
+        if self.pickup_subject(offer, before):
+            require(not any(opened["before"]["generation"] == intent["generation"]
+                            and opened["sourceId"] == offer["id"] and opened["sourceName"] == offer["object"]
+                            for opened in self.presentations),
+                    "The stock pickup already opened its presentation in this room")
         if self.blocked_action:
             replacement = self.reoffered_exit(before)
             require(replacement and replacement["token"] == intent["token"],
@@ -291,8 +299,19 @@ class Evidence:
             return
         if state != "completed":
             return
+        offer = before.offered[intent["token"]]
+        if ack.get("reason") == "stock_presentation_observed":
+            subject = self.pickup_subject(offer, before)
+            require(subject and ack.get("pressed") == "true"
+                    and (ack.get("sourceId"), ack.get("sourceName")) == subject,
+                    "Stock pickup presentation receipt disagrees with its native source")
+            self.reconcile_pickup(intent, before, current, ack, subject)
+            return
+        if ack.get("handlerObserved"):
+            require(ack["handlerObserved"] == offer.get("handler") and ack.get("sourceId") == offer.get("id")
+                    and ack.get("sourceName") == offer.get("object"),
+                    "Stock callback receipt disagrees with its original native subject")
         if intent["kind"] == "exit":
-            offer = before.offered[intent["token"]]
             if offer.get("autoActivate") == "true":
                 automatic = self.automatic_destination(offer, before)
                 require(automatic and ack.get("reason") == "stock_auto_transition_observed" and ack.get("pressed") == "false"
@@ -462,6 +481,55 @@ class Evidence:
         self.blocked_action = None
 
     @staticmethod
+    def pickup_subject(offer, before):
+        subject = offer.get("object")
+        if (offer.get("kind") == "interact" and offer.get("handler") == "UseLoot" and offer.get("mode") == "use"
+                and number(offer.get("id")) and subject and subject == offer.get("key")
+                and before.actors and before.world.get("screen") == "none"
+                and number(before.world.get("instance")) and before.night
+                and before.world.get("pickupId") != offer["id"]):
+            return offer["id"], subject
+        return None
+
+    def rejected_pickup_subject(self):
+        if not self.pending or not self.blocked_action:
+            return None
+        ack = self.blocked_action["ack"]
+        if (ack.get("state") == "rejected" and ack.get("reason") == "action_scope_changed"
+                and ack.get("pressed") in {None, "true"}):
+            return self.pickup_subject(self.blocked_action["offer"], self.pending[1])
+        return None
+
+    def reconcile_pickup(self, intent, before, current, ack, subject):
+        scope = ("generation", "instance", "night", "map")
+        require(all(current.world.get(field) == before.world.get(field) for field in scope),
+                "Stock pickup presentation left its original room scope")
+        world = current.world
+        if (current.phase != "presentation" or world.get("handlingDeath") == "true"
+                or world.get("heroDead") != before.world.get("heroDead")):
+            return
+        screen = world.get("screen")
+        dialogue = (screen == "Dialog" and world.get("waiter") == "NarrativeLineNextInput"
+                    and world.get("dialogue") not in {None, "none", "unknown"})
+        choice = screen == "UpgradeChoice" and any(
+            offer.get("kind") == "boon" and offer.get("source") == subject[1] for offer in current.offers)
+        if not (dialogue or choice) or world.get("pickupId") in {None, "none", "unknown"}:
+            return
+        require((world["pickupId"], world.get("pickupName")) == subject,
+                "Live stock pickup presentation belongs to a different object")
+        if current.bindings != before.actors:
+            return
+        require(current.summary.get("roomReady") == "true"
+                and all(current.summary.get(field) == world.get(field) for field in ("map", "instance"))
+                and current.summary.get("mapGeneration") == world.get("generation"),
+                "The bound seats do not belong to the stock pickup room")
+        self.presentations.append({"request": intent["request"], "token": intent["token"],
+                                   "sourceId": subject[0], "sourceName": subject[1],
+                                   "before": before.world, "after": world, "actors": current.bindings, "ack": ack})
+        self.pending = None
+        self.blocked_action = None
+
+    @staticmethod
     def exit_scope(snapshot):
         return [snapshot.actors, *(snapshot.world.get(field) for field in
                 ("generation", "map", "night", "instance", "phase", "encounter", "encounterState", "screen"))]
@@ -551,14 +619,17 @@ class Evidence:
         self.check_action(current, events)
         automatic = self.rejected_auto_destination()
         departure = self.rejected_departure_route()
-        if automatic or departure:
+        pickup = self.rejected_pickup_subject()
+        if automatic or departure or pickup:
             intent, source = self.pending
             ack = current.acks.get(intent["request"])
             if ack == self.blocked_action["ack"]:
                 if automatic:
                     self.reconcile_auto_exit(intent, source, current, ack, automatic)
-                else:
+                elif departure:
                     self.reconcile_departure(intent, source, current, ack, departure)
+                else:
+                    self.reconcile_pickup(intent, source, current, ack, pickup)
         self.record_boss(current, events, event)
         self.record_story(before, current, event)
         self.check_replay(current, event)
@@ -755,6 +826,7 @@ class Journal:
         self.failed_actions = 0
         self.observed_transfers = 0
         self.observed_departures = 0
+        self.observed_presentations = 0
         self.last_notice = None
         self.queued = set()
         if self.path.exists():
@@ -798,6 +870,11 @@ class Journal:
                     and event["departure"] == self.evidence.departures[self.observed_departures],
                     "Observed night departure disagrees with its stock opening evidence")
             self.observed_departures += 1
+        elif kind == "observed_presentation":
+            require(self.observed_presentations < len(self.evidence.presentations)
+                    and event["presentation"] == self.evidence.presentations[self.observed_presentations],
+                    "Observed presentation disagrees with its stock pickup evidence")
+            self.observed_presentations += 1
         elif kind == "queue":
             request = event.get("request")
             if request is None and (match := re.match(r"queued env campaign ([^ ]+) ", event["message"])):
@@ -849,6 +926,8 @@ class Journal:
             summary.insert(-1, f"Observed automatic transfers {len(proof.auto_transfers)}")
         if proof.departures:
             summary.insert(-1, f"Observed night departures {len(proof.departures)}")
+        if proof.presentations:
+            summary.insert(-1, f"Observed loot presentations {len(proof.presentations)}")
         if status == "failed" and snapshot:
             available = ", ".join(f"{offer.get('kind')} {offer.get('key')}" for offer in snapshot.offers[:10])
             summary.insert(-1, "Last live offers " + (available or "none"))
@@ -860,6 +939,7 @@ class Journal:
                       failedActions=len(proof.failures), lastFailure=failure,
                       observedAutoTransfers=len(proof.auto_transfers),
                       observedDepartures=len(proof.departures),
+                      observedPresentations=len(proof.presentations),
                       transcript=str(self.path), summary="\n".join(summary))
         atomic_json(physical(self.directory / "status.json"), result)
         notice = (status, state.get("map"), state.get("generation"), message)
@@ -1007,11 +1087,14 @@ def drive(stage, journal, version):
                 journal.add("observed_auto_transfer", transfer=proof.auto_transfers[journal.observed_transfers])
             while journal.observed_departures < len(proof.departures):
                 journal.add("observed_departure", departure=proof.departures[journal.observed_departures])
+            while journal.observed_presentations < len(proof.presentations):
+                journal.add("observed_presentation", presentation=proof.presentations[journal.observed_presentations])
             current = proof.last
             failure = proof.blocked_action
             auto_wait = proof.rejected_auto_destination()
             departure_wait = proof.rejected_departure_route()
-            if failure and not (auto_wait or departure_wait):
+            pickup_wait = proof.rejected_pickup_subject()
+            if failure and not (auto_wait or departure_wait or pickup_wait):
                 ack = failure["ack"]
                 detail = f"{failure['kind']} {failure['key']}: {ack['state']} ({ack.get('reason', 'no reason')})"
                 if not failure["retryable"]:
@@ -1050,6 +1133,8 @@ def drive(stage, journal, version):
                     message = f"Waiting for stock automatic arrival at {auto_wait} with four rebound actors."
                 elif departure_wait:
                     message = f"Waiting for the new stock {departure_wait} night with four rebound actors."
+                elif pickup_wait:
+                    message = f"Waiting for the live stock pickup presentation for {pickup_wait[1]} ({pickup_wait[0]})."
                 else:
                     message = "Waiting for native action confirmation."
                 journal.publish("running", message, version)
