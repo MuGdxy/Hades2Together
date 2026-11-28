@@ -676,6 +676,61 @@ inputAllowed = false
 rows = publish()
 assert(find(rows, "campaignWorld", "1").menuReady == "false" and not find(rows, "id", "73", "browse"))
 
+local shopSource = { ObjectId = 558210, Name = "WeaponShop", OnUsedFunctionName = "UseWeaponShop" }
+local tool = { Id = 2000138, Index = 1, Data = { Name = "ToolPickaxe", Cost = { MetaCardPointsCommon = 1 } },
+  OnPressedFunctionName = "HandleWeaponShopPurchase", OnMouseOverFunctionName = "MouseOverWeaponShopItem" }
+screen = { Name = "WeaponShop", KeepOpen = true, ActiveCategoryIndex = 8,
+  OpenedFrom = shopSource, Components = { PurchaseButton1 = tool } }
+tool.Screen, inputAllowed, g.CurrentHubRoom = screen, true, room
+g.MapState.ActiveObstacles = {[shopSource.ObjectId] = shopSource}
+g.IsUseable = function(args) return args.Id ~= shopSource.ObjectId end
+g.GameState.WeaponsUnlocked, g.CurrentRun.WeaponsUnlocked = {}, {}
+local stockBalance, purchases, loops, reenables = 5, 0, 0, 0
+g.GameState.LifetimeResourcesSpent = { MetaCardPointsCommon = 7 }
+g.CurrentRun.ResourcesSpent = { MetaCardPointsCommon = 2 }
+g.GetResourceAmount = function(key) return key == "MetaCardPointsCommon" and stockBalance or 0 end
+local waiting, shopThread
+g.HasWaitUntil = function(event) return event == "ScreenInputWeaponShop" and waiting end
+g.HandleScreenInput = function(exact)
+  assert(exact == screen)
+  loops, waiting = loops + 1, true
+  coroutine.yield()
+end
+g.thread = function(fn)
+  shopThread = coroutine.create(fn)
+  assert(coroutine.resume(shopThread))
+end
+g.UseableOn = function(args)
+  assert(args.Id == shopSource.ObjectId)
+  reenables = reenables + 1
+end
+g.MouseOverWeaponShopItem = function(exact)
+  assert(exact == tool)
+  screen.SelectedItem = tool
+  screen.Components.ResourceIconBackingMetaCardPointsCommon = { Id = 2000567 }
+end
+g.CancelNotify = function(args) assert(args.Name == "ScreenInputWeaponShop") end
+g.notifyExistingWaiters = function(event)
+  assert(event == "ScreenInputWeaponShop" and g.NotifyResultsTable[event] == tool.Id)
+  assert(screen.SelectedItem == tool and screen.Components.ResourceIconBackingMetaCardPointsCommon.Id == 2000567)
+  purchases, stockBalance = purchases + 1, stockBalance - 1
+  g.GameState.WeaponsUnlocked.ToolPickaxe, g.CurrentRun.WeaponsUnlocked.ToolPickaxe = true, true
+  waiting, screen.KeepOpen = false, false
+  assert(coroutine.resume(shopThread))
+end
+local legacy = { request = "legacy-craft", token = "old-tool", generation = "5", kind = "craft", key = "ToolPickaxe",
+  state = "failed", reason = "[string \"WeaponShopLogic\"]:510: attempt to index field '?' (a nil value)" }
+game.campaignActions.acks[#game.campaignActions.acks + 1] = legacy
+publish()
+rows = publish()
+local repair = assert(find(rows, "key", "legacy-craft", "stockPreDebit"))
+assert(repair.value == "restored" and repair.id == tostring(tool.Id) and repair.wallet == "5")
+assert(repair.lifetimeSpent == "7" and repair.runSpent == "2" and loops == 1 and purchases == 0)
+assert(find(rows, "campaignAck", "legacy-craft").state == "failed")
+local craft = assert(find(rows, "key", "ToolPickaxe", "craft")).campaignOffer
+assert(submit("focused-craft", 5, craft))
+assert(purchases == 1 and stockBalance == 4 and reenables == 1 and loops == 1)
+
 if arg and arg[1] then
   local function retail(file)
     local handle = assert(io.open(arg[1] .. "/" .. file .. ".lua", "r"))
@@ -727,6 +782,8 @@ if arg and arg[1] then
   has(retail("InteractLogic"), "CurrentLootData = loot")
   has(retail("RoomLogic"), "AttachLua({ Id = lootId, Table = loot })")
   has(retail("EventPresentation"), "PlayTextLines( loot, textLines, args )")
+  has(retail("WeaponShopPresentation"), "AddResourceCostDisplay( button.Screen, button.Data.Cost, button.Screen.CostDisplay )")
+  has(retail("WeaponShopLogic"), 'TargetId = screen.Components["ResourceIconBacking"..resourceName].Id')
   print("ok installed retail action and phase dispatch anchors")
 end
 print("ok campaign offer eligibility, native Use samples, scope, menu, receipts and phased clear doubles")
