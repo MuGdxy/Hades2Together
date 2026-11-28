@@ -432,7 +432,7 @@ class Evidence:
                  and offer.get("key") == world.get("encounter") and offer.get("wave") == world.get("wave")
                  and offer.get("method") in {"kill", "damage"})
         pickup = (kind == "interact" and handler in SURVIVOR_USE_HANDLERS
-                  and offer.get("required") == "true" and offer.get("key") == subject)
+                  and offer.get("required") == "true" and offer.get("key") == subject) or self.scylla_pearl_offer(snapshot, offer)
         exit_ = (kind == "exit" and handler == "AttemptUseDoor" and offer.get("destinationMode") == "assigned"
                  and offer.get("destination") not in {None, "none", "unknown"} and offer["destination"] == offer.get("key"))
         if clear or (mode == "use" and number(offer.get("id")) and subject not in {None, "none", "unknown"} and (pickup or exit_)):
@@ -442,6 +442,10 @@ class Evidence:
     def action_source(self, snapshot, offer):
         if offer.get("purpose") == "palaceReturn":
             return self.palace_source(snapshot, offer)
+        if offer.get("purpose") == "familyRescue":
+            return self.family_rescue_source(snapshot, offer)
+        if offer.get("handler") == "UseScyllaPearl":
+            return self.scylla_pearl_offer(snapshot, offer) and self.required_use_roster(snapshot, offer)
         if offer.get("purpose") == "seleneSpell":
             return self.spell_opening_source(snapshot, offer)
         if offer.get("kind") == "spell":
@@ -722,6 +726,14 @@ class Evidence:
                 self.confirm_action(intent, before, current, ack)
                 self.palace_opening = (self.history[-1], current)
             return
+        if offer.get("purpose") == "familyRescue" or ack.get("reason") == "stock_family_rescue_presentation_observed":
+            if self.check_family_rescue(before, current, offer, ack):
+                self.confirm_action(intent, before, current, ack)
+            return
+        if offer.get("handler") == "UseScyllaPearl" or ack.get("reason") == "stock_scylla_pearl_observed":
+            if self.check_scylla_pearl(before, current, offer, ack):
+                self.confirm_action(intent, before, current, ack)
+            return
         if offer.get("purpose") == "seleneSpell" or ack.get("reason") == "stock_spell_presentation_observed":
             if self.check_spell_opening(before, current, offer, ack):
                 self.confirm_action(intent, before, current, ack)
@@ -856,6 +868,58 @@ class Evidence:
         self.palace_returns.append({"opening": opening["request"], "advance": advance["request"], "dialogue": opening["ack"]["dialogue"],
                                     "before": source.world, "after": current.world, "loaded": loaded})
         self.palace_opening = None
+
+    @staticmethod
+    def scylla_pearl_offer(snapshot, offer):
+        world = snapshot.world
+        return (snapshot.map in {"G_Boss01", "G_Boss02"} and snapshot.stock_room_ready()
+                and world.get("dream") == "false" and snapshot.phase == "active" and world.get("screen") == "none"
+                and world.get("inputAllowed") == "true" and offer.get("kind") == "interact" and offer.get("mode") == "use"
+                and offer.get("handler") == "UseScyllaPearl" and offer.get("key") == offer.get("object") == "MixerGBossDrop"
+                and offer.get("required") == "true" and offer.get("resource") == "MixerGBoss"
+                and number(offer.get("id")) and number(offer.get("grantAmount")))
+
+    def check_scylla_pearl(self, before, current, offer, ack):
+        require(self.scylla_pearl_offer(before, offer), "Scylla receipt has no exact stock pearl offer")
+        roster = self.required_use_roster(before, offer)
+        wallet = before.stock_fact("resource", "MixerGBoss").get("value")
+        after = number(ack.get("resourceAfter"))
+        require(roster and ack.get("reason") == "stock_scylla_pearl_observed" and ack.get("pressed") == "true"
+                and ack.get("sourceId") == offer["id"] and ack.get("sourceName") == "MixerGBossDrop"
+                and ack.get("handlerObserved") == "UseScyllaPearl" and ack.get("itemRemoved") == "true"
+                and ack.get("resource") == "MixerGBoss" and ack.get("resourceBefore") == wallet
+                and number(wallet) is not None and after == number(wallet) + int(offer["grantAmount"]),
+                "Scylla receipt lacks the exact stock pearl removal and resource increase")
+        return (self.stock_room_scope(current.world) == self.stock_room_scope(before.world)
+                and current.stock_room_ready() and self.required_use_roster(current, offer) == roster
+                and current.world.get("primaryActor") == before.world.get("primaryActor")
+                and not any(row.get("id") == offer["id"] for row in current.offers)
+                and current.stock_fact("resource", "MixerGBoss").get("value") == ack["resourceAfter"])
+
+    @staticmethod
+    def family_rescue_source(snapshot, offer):
+        world = snapshot.world
+        return (snapshot.map == "I_DeathAreaRestored" and snapshot.actors and snapshot.stock_room_ready()
+                and snapshot.phase == "active" and world.get("screen") == "none" and world.get("inputAllowed") == "true"
+                and world.get("dream") == "false" and offer.get("kind") == "interact" and offer.get("mode") == "use"
+                and offer.get("purpose") == "familyRescue" and offer.get("required") == "true" and offer.get("id") == "774464"
+                and offer.get("handler") == "FamilyRescuePresentation" and offer.get("key") == "UseFamilyRescue"
+                and offer.get("object") not in {None, "none", "unknown"} and "cost" not in offer and free_stock_use(offer))
+
+    def check_family_rescue(self, before, current, offer, ack):
+        require(self.family_rescue_source(before, offer), "Family rescue has no exact stock stone offer")
+        zagreus = ack.get("dialogueSourceName")
+        require(ack.get("reason") == "stock_family_rescue_presentation_observed" and ack.get("pressed") == "true"
+                and ack.get("sourceId") == "774464" and ack.get("sourceName") == offer["object"]
+                and ack.get("handlerObserved") == "FamilyRescuePresentation" and ack.get("dialogue") == "TrueEnding02"
+                and ack.get("waiter") == "NarrativeLineNextInput" and ack.get("dialogueSourceId") == "774442" and zagreus,
+                "Family rescue receipt does not prove the original stone and Zagreus dialogue")
+        world = current.world
+        return (self.stock_room_scope(world) == self.stock_room_scope(before.world)
+                and current.stock_room_ready() and current.phase == "presentation" and current.bindings == before.actors
+                and world.get("primaryActor") == before.world.get("primaryActor") and world.get("screen") == "Dialog"
+                and world.get("dialogue") == "TrueEnding02" and world.get("waiter") == ack["waiter"]
+                and world.get("dialogueSourceId") == "774442" and world.get("dialogueSourceName") == zagreus)
 
     @staticmethod
     def spell_opening_source(snapshot, offer):
@@ -2397,7 +2461,8 @@ def dispatch(stage, journal, version, current, token):
     intent = dict(request=request, token=token, generation=current.world["generation"],
                   kind=offer["kind"], key=offer["key"], at=time.time())
     intent.update({key: offer[key] for key in ("id", "offset", "category", "handler", "targetCategory", "targetOffset",
-                                               "survivorSeat", "survivorActor", "clearSettled", "spellName", "traitName", "sourceId")
+                                               "survivorSeat", "survivorActor", "clearSettled", "spellName", "traitName", "sourceId",
+                                               "grantAmount")
                    if key in offer})
     if journal.evidence.purchase_ready:
         intent["purchaseRetryFor"] = journal.evidence.purchase_ready["request"]
