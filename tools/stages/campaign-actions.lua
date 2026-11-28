@@ -799,11 +799,15 @@ local function guardianPresentation(state, ctx, offers)
   ctx.presentation = { parent = parent, subject = subject, screen = screen, button = button, tray = tray }
 end
 
-local function sameScope(a, b)
+local function sameActionWorld(a, b)
   return a and a.load == b.load and a.run == b.run and a.room == b.room and a.encounter == b.encounter
-    and a.world.generation == b.world.generation and a.world.phase == b.world.phase
+    and a.world.generation == b.world.generation
     and a.world.wave == b.world.wave and a.world.encounterState == b.world.encounterState
-    and a.screen == b.screen and sameMembers(a, b)
+    and sameMembers(a, b)
+end
+
+local function sameScope(a, b)
+  return sameActionWorld(a, b) and a.world.phase == b.world.phase and a.screen == b.screen
 end
 
 local function clearStamp(targets)
@@ -1426,6 +1430,65 @@ local function pumpSurvivorUse(state, request, ctx)
   end
 end
 
+local function unchangedRequiredPickup(ctx, move)
+  local action, start = move.action, move.scope
+  local fields, object, g = action.fields, action.subject, ctx.g
+  local handler = fields.handler
+  if move.pressed or move.interactionObserved or action.kind ~= "interact" or fields.mode ~= "use" or not fields.required
+    or (handler ~= "UseLoot" and handler ~= "UseConsumableItem" and handler ~= "UseHealthFountain")
+    or not sameActionWorld(start, ctx) or start.hero ~= ctx.hero or ctx.world.primaryDown
+    or ctx.world.handlingDeath or ctx.room.Leaving or not ctx.game:PrimaryAlive(ctx.room, ctx.hero)
+    or object.ObjectId ~= action.id or object.OnUsedFunctionName ~= handler or object.AutoActivate
+    or not g.MapState or not g.MapState.RoomRequiredObjects or g.MapState.RoomRequiredObjects[action.id] ~= object
+    or not g.IdExists({ Id = action.id }) or firstResource(object) ~= fields.resource
+    or useRecord(g, object) ~= move.record then return false end
+  local costs = object.ResourceCosts
+  if costs ~= nil then
+    if type(costs) ~= "table" then return false end
+    for name, amount in pairs(costs) do
+      if type(name) ~= "string" or not name:match("^[%w_]+$") or type(amount) ~= "number" or amount ~= 0 then return false end
+    end
+  end
+  return fields.cost == (costs and costToken(costs))
+end
+
+local function waitForRequiredInput(state, request, ctx)
+  local move, row = request.move, request.row
+  if not move.requiredInputPaused then
+    stopStockWalk(move)
+    local neutral, reason = submitSample(ctx, 0, 0)
+    if not neutral then return finish(state, request, "failed", reason or "stock_neutral_unconfirmed") end
+    move.neutral, move.walkPrepared = nil, nil
+    move.requiredInputPaused, move.requiredInputStart = true, ctx.g._worldTime
+  end
+  move.requiredInputWaits = (move.requiredInputWaits or 0) + 1
+  if move.requiredInputWaits > 240 then
+    row.dispatched, row.neutralized, row.interrupted = false, true, true
+    row.quotedId, row.quotedGeneration, row.quotedHandler = move.action.id, row.generation, move.action.fields.handler
+    row.blockedReason = "stock_presentation_wait_expired"
+    return finish(state, request, "rejected", "action_scope_changed")
+  end
+end
+
+local function resumeRequiredPickup(state, request, ctx)
+  local move = request.move
+  local action, fields = move.action, move.action.fields
+  for _, live in pairs(state.offers) do
+    local current = live.fields
+    if live.subject == action.subject and live.id == action.id and live.kind == action.kind and live.key == action.key
+      and current.required and current.mode == fields.mode and current.handler == fields.handler
+      and current.cost == fields.cost and current.resource == fields.resource
+      and (not live.spent or live.spentRequest == request.row.request) then
+      live.spent, live.spentRequest = true, request.row.request
+      move.liveToken, move.requiredInputPaused = live.token, nil
+      if move.start and move.requiredInputStart and ctx.g._worldTime then
+        move.start = move.start + math.max(0, ctx.g._worldTime - move.requiredInputStart)
+      end
+      return live
+    end
+  end
+end
+
 local function pumpMove(state, request, ctx)
   local move = request.move
   if move.lease then return pumpSurvivorUse(state, request, ctx) end
@@ -1451,7 +1514,7 @@ local function pumpMove(state, request, ctx)
   if move.pressed and action.fields.handler == "UsePickaxePoint" then
     return pumpMining(state, request, ctx)
   end
-  local live = state.byToken[action.token]
+  local live = state.byToken[move.liveToken or action.token]
   if sameRoom and not move.pressed and not move.interactionObserved and action.fields.optional then
     if action.fields.gathering and combatStarted(ctx.world) then
       return cancelOptionalMove(state, request, ctx, "stock_combat_preempted")
@@ -1486,8 +1549,18 @@ local function pumpMove(state, request, ctx)
     return finish(state, request, "completed", "stock_use_observed")
   end
   local slot = game.session.slots[game.hostSeat]
-  if not sameScope(start, ctx) or not slot or slot ~= move.connection or not allConnected(game)
-    or slot.connectionGeneration ~= move.connectionGeneration then
+  local sameOwner = slot and slot == move.connection and allConnected(game) and slot.connectionGeneration == move.connectionGeneration
+  local stockBusy = not ctx.world.inputAllowed or ctx.screen or g.PlayingTextLines
+  if sameOwner and (stockBusy or move.requiredInputPaused) then
+    if unchangedRequiredPickup(ctx, move) then
+      if stockBusy then return waitForRequiredInput(state, request, ctx) end
+      live = resumeRequiredPickup(state, request, ctx)
+      if not live then return finish(state, request, "rejected", "stock_object_unavailable") end
+    elseif move.requiredInputPaused then
+      return finish(state, request, "rejected", "action_scope_changed")
+    end
+  end
+  if not sameScope(start, ctx) or not sameOwner then
     if sameRoom then submitSample(ctx, 0, 0) end
     return finish(state, request, "rejected", "action_scope_changed")
   end
@@ -1555,6 +1628,8 @@ local function pumpMove(state, request, ctx)
       ty + (object.InteractOffsetY or 0), action.fields.range or object.InteractDistance)
   end
   if not accepted then
+    if (reason == "stock input blocked" or reason == "unsupported stock input blocked")
+      and unchangedRequiredPickup(ctx, move) then return waitForRequiredInput(state, request, ctx) end
     if reason == "stock_target_unreachable" and action.fields.optional and not move.pressed then
       return cancelOptionalMove(state, request, ctx, reason)
     end
