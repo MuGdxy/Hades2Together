@@ -447,6 +447,46 @@ local removed = find(rows, "campaignAck", "optional-removed")
 assert(removed.state == "rejected" and removed.reason == "stock_object_unavailable")
 assert(removed.pressed == "false" and removed.dispatched == "false" and removed.neutralized == "true")
 
+screen = { Name = "GhostAdmin", KeepOpen = true, ActiveCategoryIndex = 1, NumCategories = 1,
+  ItemCategories = {{Name = "Incantations"}}, NumItems = 3, ItemsPerPage = 5, ScrollOffset = 0,
+  Components = {
+    Category1 = { Id = 70, CategoryIndex = 1, OnPressedFunctionName = "GhostAdminSelectCategory" },
+    Next = { Id = 71, OnPressedFunctionName = "GhostAdminNextCategory" },
+    Previous = { Id = 72, OnPressedFunctionName = "GhostAdminPrevCategory" },
+    Up = { Id = 73, OnPressedFunctionName = "GhostAdminScrollUp" },
+    Down = { Id = 74, OnPressedFunctionName = "GhostAdminScrollDown" },
+    Close = { Id = 75, OnPressedFunctionName = "CloseGhostAdminScreen" },
+  },
+}
+inputAllowed = true
+g.HasWaitUntil = function(name) return name == "ScreenInputGhostAdmin" end
+rows = publish()
+local menu = assert(find(rows, "campaignWorld", "1"))
+assert(menu.menuReady == "true" and menu.menuCategory == "1" and menu.menuOffset == "0")
+assert(menu.menuNumCategories == "1" and menu.menuNumItems == "3" and menu.menuMaxOffset == "0")
+assert(find(rows, "key", "GhostAdmin", "close"))
+for _, row in ipairs(rows) do assert(not row.campaignOffer or row.kind ~= "browse") end
+
+screen.NumCategories, screen.NumItems, screen.ScrollOffset = 2, 12, 5
+screen.ItemCategories[2] = { Name = "Cosmetics" }
+screen.Components.Category2 = { Id = 76, CategoryIndex = 2, OnPressedFunctionName = "GhostAdminSelectCategory" }
+rows = publish()
+assert(find(rows, "campaignWorld", "1").menuInstance == menu.menuInstance)
+assert(find(rows, "campaignWorld", "1").menuMaxOffset == "10")
+assert(find(rows, "id", "76", "browse").targetCategory == "2")
+assert(find(rows, "id", "71", "browse").targetCategory == "2")
+assert(find(rows, "id", "72", "browse").targetCategory == "2")
+assert(find(rows, "id", "73", "browse").targetOffset == "0")
+local nextPage = assert(find(rows, "id", "74", "browse"))
+assert(nextPage.targetOffset == "10")
+screen.ScrollOffset = 10
+assert(not submit("past-final-page", 4, nextPage.campaignOffer))
+rows = publish()
+assert(not find(rows, "id", "74", "browse") and find(rows, "id", "73", "browse"))
+inputAllowed = false
+rows = publish()
+assert(find(rows, "campaignWorld", "1").menuReady == "false" and not find(rows, "id", "73", "browse"))
+
 if arg and arg[1] then
   local function retail(file)
     local handle = assert(io.open(arg[1] .. "/" .. file .. ".lua", "r"))
@@ -469,6 +509,10 @@ if arg and arg[1] then
   has(narrative, 'notifyName = "NarrativeLineNextInput"')
   has(narrative, 'notifyName = "NarrativeLineChoiceInput"')
   has(retail("QuestLogLogic"), 'OnPressedFunctionName = "CashOutQuest"')
+  local ghostAdmin = retail("GhostAdminLogic")
+  has(ghostAdmin, "if screen.NumCategories <= 1 then")
+  has(ghostAdmin, "if button.CategoryIndex == screen.ActiveCategoryIndex then")
+  has(ghostAdmin, "if screen.ScrollOffset + screen.ItemsPerPage >= screen.NumItems then")
   has(retail("ObstacleDataO"), 'FunctionName = "UseShipWheelForward"')
   has(retail("EnemyData_Traps"), "SoulPylon =")
   has(retail("EnemyData_Hecate"), 'Groups = { "NPCs"')
