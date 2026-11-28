@@ -325,6 +325,44 @@ publish()
 rows = publish()
 assert(find(rows, "campaignAck", "portal").reason == "stock_proximity_waiter_resolved")
 
+local launch = { Name = "NewRunDoor", ObjectId = 420947, OnUsedFunctionName = "UseEscapeDoor",
+  OnUsedFunctionArgs = { StartingBiome = "F" } }
+g.MapState.ActiveObstacles = {[420947] = launch}
+g.CurrentHubRoom = room
+mapState.ActiveUseTarget = launch
+local night = 1
+game.NightStatus = function()
+  return { phase = g.CurrentHubRoom and "retired" or "active", generation = night, roomId = load.generation }
+end
+local launches = 0
+g.UseEscapeDoor = function(source, args)
+  assert(source == launch and args.StartingBiome == "F")
+  launches = launches + 1
+  inputAllowed = false
+end
+function game:SubmitInput(_, _, input)
+  if input.buttons == 16 then g.UseEscapeDoor(launch, launch.OnUsedFunctionArgs) end
+  return true
+end
+local departure = assert(find(publish(), "key", launch.Name, "exit"))
+assert(departure.route == "underworld" and departure.startingBiome == "F")
+assert(submit("depart", 3, departure.campaignOffer))
+publish()
+publish()
+rows = publish()
+assert(launches == 1 and find(rows, "campaignAck", "depart").departureObserved == "true")
+assert(find(rows, "campaignAck", "depart").state == "accepted")
+night, inputAllowed = 2, true
+room = { Name = "F_Opening01", RoomSetName = "F", ActiveEncounters = {}, Kills = {} }
+load = { room = room, generation = 4, mapState = mapState, name = room.Name }
+g.SessionState.MapLoads = 4
+g.CurrentRun = { Hero = hero, CurrentRoom = room, RunDepthCache = 1 }
+g.CurrentHubRoom, mapState.ActiveUseTarget = nil, nil
+rows = publish()
+local departed = assert(find(rows, "campaignAck", "depart"))
+assert(departed.state == "completed" and departed.reason == "stock_departure_observed" and departed.pressed == "true")
+assert(departed.arrivedNight == "2" and departed.arrivedGeneration == "4" and departed.destination == room.Name)
+
 if arg and arg[1] then
   local function retail(file)
     local handle = assert(io.open(arg[1] .. "/" .. file .. ".lua", "r"))
@@ -356,6 +394,8 @@ if arg and arg[1] then
   has(retail("RoomLogic"), "RequiredKillEnemies[unit.ObjectId] = unit")
   has(retail("DeathLoopData"), 'AutoActivate = true')
   has(retail("DeathLoopLogic"), 'function DeathAreaSwitchRoom( source, args )')
+  has(retail("DeathLoopLogic"), 'function UseEscapeDoor( usee, args )')
+  has(retail("DeathLoopLogic"), 'currentRun = StartNewRun( currentRun,')
   has(retail("EncounterLogic"), 'local spawnTriggerNotify = "PortalWithinDistance"')
   print("ok installed retail action and phase dispatch anchors")
 end

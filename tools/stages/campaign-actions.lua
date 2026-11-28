@@ -67,6 +67,14 @@ local function worldFor(game, g)
   world.focusedObject = focus and focus.ObjectId or "none"
   world.focusedKey = focus and focus.Name or "none"
   world.nativeFocus = load and g.GetUseTargetId and g.GetUseTargetId({}) or "none"
+  local pickup = phase == "presentation" and load and g.CurrentLootData
+  if pickup and type(pickup.ObjectId) == "number" and g.IdExists({ Id = pickup.ObjectId }) == true then
+    local id = pickup.ObjectId
+    if g.LootObjects and g.LootObjects[id] == pickup or screen and screen.Source == pickup
+      or g.MapState and g.MapState.RoomRequiredObjects and g.MapState.RoomRequiredObjects[id] == pickup then
+      world.pickupId, world.pickupName = id, pickup.Name
+    end
+  end
   local members = {}
   for seat = 1, 4 do
     local slot = game.session.slots[seat]
@@ -303,10 +311,10 @@ local function installDialogue(state, g)
   state.dialogueHook = display
 end
 
-local function observingExit(state, g, source)
+local function observingObject(state, g, source)
   local request = state.pending
   local move = request and request.move
-  if move and move.action.kind == "exit" and move.action.subject == source
+  if move and move.action.subject == source
     and g.CurrentRun == move.scope.run and g.SessionMapState == move.scope.load.mapState
     and g.SessionState.MapLoads == move.scope.world.generation then return move end
 end
@@ -317,10 +325,10 @@ local function installExits(state, g)
     local original = g[name]
     if original and not hooks[name] then
       hooks[name] = function(source, args, ...)
-        local move = observingExit(state, g, source)
+        local move = observingObject(state, g, source)
         local fields = move and move.action.fields
         local auto = fields and fields.mode == "autoExit" and source.AutoActivate == true
-        if fields and fields.handler == name and (move.pressed or move.pressSubmitting or auto)
+        if fields and move.action.kind == "exit" and fields.handler == name and (move.pressed or move.pressSubmitting or auto)
           and (name ~= "DeathAreaSwitchRoom" or args and args.Name == fields.destination)
           and (not fields.startingBiome or args and (args.StartingBiome or "F") == fields.startingBiome)
           and (name ~= "AttemptUseDoor" or source.ReadyToUse and not source.InUse
@@ -337,7 +345,7 @@ local function installExits(state, g)
   if g.LeaveRoom and not hooks.LeaveRoom then
     local original = g.LeaveRoom
     hooks.LeaveRoom = function(run, door, ...)
-      local move = observingExit(state, g, door)
+      local move = observingObject(state, g, door)
       if move and move.exitObserved and run == move.scope.run and door.Room then
         move.exitObserved.destination = door.Room.Name
       end
@@ -346,6 +354,24 @@ local function installExits(state, g)
     g.LeaveRoom = hooks.LeaveRoom
   end
   state.exitHooks = next(hooks) and hooks or nil
+end
+
+local function installObjectUses(state, g)
+  local hooks = state.useHooks or {}
+  for name, kind in pairs(objectKinds) do
+    local original = g[name]
+    if kind ~= "exit" and original and not hooks[name] then
+      hooks[name] = function(source, ...)
+        local move = observingObject(state, g, source)
+        if move and move.action.fields.handler == name and (move.pressed or move.pressSubmitting) then
+          move.interactionObserved = name
+        end
+        return original(source, ...)
+      end
+      g[name] = hooks[name]
+    end
+  end
+  state.useHooks = hooks
 end
 
 local function screenOffer(out, facts, ctx)
@@ -643,9 +669,9 @@ end
 local function finish(state, request, status, reason)
   request.row.state, request.row.reason = status, reason
   local move = request.move
-  if move and move.action.kind == "exit" then
+  if move then
     request.row.pressed = move.pressed ~= nil
-    request.row.retryable = status == "failed" and reason == "stock_target_unreachable"
+    request.row.retryable = move.action.kind == "exit" and status == "failed" and reason == "stock_target_unreachable"
       and not move.pressed and not move.exitObserved
     if request.row.retryable then state.retryToken = request.row.token end
   end
@@ -667,8 +693,12 @@ local function pumpStockExit(state, request, ctx)
   elseif ctx.load and current == before + 1 then
     local reason
     if exit.route then
+      local destination = ctx.load.name
+      local opening = exit.route == "surface" and destination == "N_Opening01"
+        or exit.route == "underworld" and destination:match("^F_Opening0[123]$") ~= nil
+        or exit.route == "dream" and ctx.room.Starting == true
       if ctx.run == move.scope.run or ctx.run == nil or ctx.world.hub or ctx.world.biome ~= exit.biome
-        or ctx.world.dream ~= (exit.route == "dream") or ctx.world.roomDepth ~= 1
+        or not opening or ctx.world.dream ~= (exit.route == "dream") or ctx.world.roomDepth ~= 1
         or tonumber(ctx.world.night) ~= (tonumber(move.scope.world.night) or 0) + 1 then
         return finish(state, request, "failed", "stock_departure_wrong_run_or_route")
       end
@@ -836,9 +866,32 @@ local function pumpMove(state, request, ctx)
     submitSample(ctx, 0, 0)
     return finish(state, request, "completed", "stock_proximity_waiter_resolved")
   end
+  if move.pressed and action.fields.handler == "UseLoot" and sameRoom and sameMembers(start, ctx)
+    and ctx.world.pickupId == action.id and ctx.world.pickupName == object.Name and g.CurrentLootData == object then
+    submitSample(ctx, 0, 0)
+    request.row.sourceId, request.row.sourceName = action.id, object.Name
+    return finish(state, request, "completed", "stock_presentation_observed")
+  end
+  if move.interactionObserved and move.interactionObserved ~= "UseLoot" and sameRoom and sameMembers(start, ctx)
+    and (ctx.screen or not ctx.world.inputAllowed) and not ctx.world.handlingDeath then
+    submitSample(ctx, 0, 0)
+    request.row.sourceId, request.row.sourceName = action.id, object.Name
+    request.row.handlerObserved = move.interactionObserved
+    return finish(state, request, "completed", "stock_use_observed")
+  end
+  if move.pressed and sameRoom and sameMembers(start, ctx)
+    and not ctx.world.inputAllowed and not ctx.screen and not ctx.world.handlingDeath and not ctx.room.Leaving then
+    submitSample(ctx, 0, 0)
+    move.presentationWaits = (move.presentationWaits or 0) + 1
+    if move.presentationWaits <= 400 then return end
+    return finish(state, request, "failed", "stock_presentation_unconfirmed")
+  end
   if move.pressed and (useRecord(g, object) ~= move.record or sameRoom
       and (ctx.screen ~= start.screen or ctx.room.Leaving or not useable(g, action.id))
       and not ctx.world.handlingDeath) then
+    if action.fields.handler == "UseLoot" then
+      return finish(state, request, "failed", "stock_pickup_source_unconfirmed")
+    end
     if sameRoom then submitSample(ctx, 0, 0) end
     return finish(state, request, "completed", "stock_use_observed")
   end
@@ -1035,6 +1088,7 @@ function Campaign.write(report, game)
   end
   installDialogue(state, g)
   installExits(state, g)
+  installObjectUses(state, g)
   local ctx = worldFor(game, g)
   local facts = refresh(state, ctx)
   if state.pending then
