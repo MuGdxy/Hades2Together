@@ -379,6 +379,7 @@ class Evidence:
         self.required_use_recoveries = []
         self.required_use_ready = None
         self.clear_retirements = []
+        self.clear_wave_retirements = []
         self.clear_settlements = []
         self.clear_restart = None
         self.gather_records = []
@@ -1247,13 +1248,17 @@ class Evidence:
         return (offer.get("clearSettled") == previous["request"] and offer["token"] != previous["token"]
                 and snapshot.survivor_clear(offer))
 
+    @staticmethod
+    def clear_workers_returned(ack):
+        started = number(ack.get("workerStarted"))
+        return (ack.get("reason") == "stock_clear_attacker_changed" and ack.get("workerSettled") == "true"
+                and ack.get("workerPending") == ack.get("workerInFlight") == "0"
+                and started is not None and started == number(ack.get("workerReturned")))
+
     def settle_failed_clear_in_room(self, current, failure):
         intent, source = self.pending
         ack = failure["ack"]
-        started = number(ack.get("workerStarted"))
-        if (self.clear_scope(current) != self.clear_scope(source) or ack.get("reason") != "stock_clear_attacker_changed"
-                or ack.get("workerSettled") != "true" or ack.get("workerPending") != "0"
-                or ack.get("workerInFlight") != "0" or started is None or started != number(ack.get("workerReturned"))):
+        if self.clear_scope(current) != self.clear_scope(source) or not self.clear_workers_returned(ack):
             return
         original = failure["offer"]
         old_seat = original.get("survivorSeat") or source.world.get("primarySeat")
@@ -1274,12 +1279,52 @@ class Evidence:
         self.pending = None
         self.blocked_action = None
 
+    def retire_failed_clear_for_next_wave(self, current, failure):
+        intent, source = self.pending
+        ack, original = failure["ack"], failure["offer"]
+        old_wave = number(source.world.get("wave"))
+        if (not old_wave or number(current.world.get("wave")) != old_wave + 1
+                or not self.clear_workers_returned(ack) or not number(ack.get("workerStarted"))
+                or self.stock_room_scope(current.world) != self.stock_room_scope(source.world)
+                or current.world.get("encounter") != intent["key"] or not source.stock_room_ready() or not current.stock_room_ready()
+                or not current.members or current.members != source.members or current.identity != source.identity
+                or current.boot != source.boot or source.world.get("dream") != "false" or current.world.get("dream") != "false"
+                or any(intent["key"] in encounters for encounters in BOSS_ENCOUNTERS.values())
+                or any(ack.get(field) != original.get(field) for field in ("survivorSeat", "survivorActor"))):
+            return
+        old_seat = original.get("survivorSeat") or source.world.get("primarySeat")
+        old_actor = original.get("survivorActor") or source.world.get("primaryActor")
+        slot = current.slots.get(old_seat, {})
+        if not number(old_actor) or slot.get("eligible") != "false":
+            return
+        actor, hero = slot.get("actor"), current.heroes.get(old_actor, {})
+        down = (actor == old_actor and hero.get("seat") == old_seat and hero.get("alive") == "false"
+                and re.fullmatch(r"0(?:\.0+)?/\S+", hero.get("hp", "")))
+        down_seats = (current.world.get("downSeats") or "").split("/")
+        actorless = (actor == "none" and original.get("survivorSeat") == old_seat and slot.get("inputBound") == "false"
+                     and (old_seat in down_seats or slot.get("reason") == "guest down in this room"))
+        if not (down or actorless):
+            return
+        fresh = [offer for offer in current.offers if offer.get("clearPriorWave") == intent["request"]
+                 and "clearSettled" not in offer and offer["token"] != intent["token"] and offer["token"] not in self.cancelled_tokens
+                 and offer.get("survivorSeat") != old_seat and offer.get("survivorActor") != old_actor and current.survivor_clear(offer)]
+        if len(fresh) != 1:
+            return
+        self.clear_wave_retirements.append({"request": intent["request"], "token": intent["token"], "ack": ack,
+                                            "before": source.world, "after": current.world, "freshOffer": fresh[0]})
+        self.cancelled_tokens.add(intent["token"])
+        self.pending = None
+        self.blocked_action = None
+
     def retire_failed_clear(self, current, failure):
         intent, source = self.pending
         if self.is_unconfirmed(current):
             return
         if current.generation == source.generation:
-            self.settle_failed_clear_in_room(current, failure)
+            if self.clear_scope(current) == self.clear_scope(source):
+                self.settle_failed_clear_in_room(current, failure)
+            else:
+                self.retire_failed_clear_for_next_wave(current, failure)
             return
         require(current.world.get("hub") == "true" and current.world.get("heroDead") == "true"
                 and current.phase in {"retired", "presentation"},
@@ -2320,6 +2365,7 @@ class Journal:
         self.recorded_purchase_recoveries = 0
         self.recorded_required_use_recoveries = 0
         self.recorded_clear_retirements = 0
+        self.recorded_clear_wave_retirements = 0
         self.recorded_clear_settlements = 0
         self.recorded_gathers = 0
         self.last_notice = None
@@ -2466,6 +2512,11 @@ class Journal:
                     and event["retirement"] == self.evidence.clear_retirements[self.recorded_clear_retirements],
                     "Failed clear retirement disagrees with its stock room and party readback")
             self.recorded_clear_retirements += 1
+        elif kind == "failed_clear_wave_retirement":
+            require(self.recorded_clear_wave_retirements < len(self.evidence.clear_wave_retirements)
+                    and event["retirement"] == self.evidence.clear_wave_retirements[self.recorded_clear_wave_retirements],
+                    "Failed clear retirement disagrees with its original workers or linked next stock wave")
+            self.recorded_clear_wave_retirements += 1
         elif kind == "failed_clear_settlement":
             require(self.recorded_clear_settlements < len(self.evidence.clear_settlements)
                     and event["settlement"] == self.evidence.clear_settlements[self.recorded_clear_settlements],
@@ -2529,6 +2580,17 @@ class Journal:
             file.flush()
             os.fsync(file.fileno())
 
+    def check_expiry_budget(self, baseline=None):
+        proof = self.evidence
+        progress = sum(map(len, (proof.history, proof.rooms, proof.continuations, proof.auto_transfers,
+                                 proof.departures, proof.presentations, proof.palace_returns, proof.milestones)))
+        total = len(self.prequeue_expiries) + len(proof.dispatch_expiries)
+        if baseline is None or baseline[0] != progress:
+            return progress, total
+        require(total - baseline[1] < MAX_DISPATCH_EXPIRIES,
+                "Live offers repeatedly changed before enqueue or stock dispatch. Inspect stage status before resuming.")
+        return baseline
+
     def publish(self, status, message, version):
         proof = self.evidence
         snapshot = proof.last
@@ -2589,6 +2651,8 @@ class Journal:
             summary.insert(-1, f"Stock palace returns to the Crossroads {len(proof.palace_returns)}")
         if proof.clear_retirements:
             summary.insert(-1, f"Failed clears retired after stock return {len(proof.clear_retirements)}")
+        if proof.clear_wave_retirements:
+            summary.insert(-1, f"Failed clears retired at the next stock wave {len(proof.clear_wave_retirements)}")
         if proof.clear_settlements:
             summary.insert(-1, f"Failed clears settled before fresh survivor opportunities {len(proof.clear_settlements)}")
         unverified_gathers = len(proof.gather_records) - 2 * len(proof.gather_outcomes)
@@ -2619,6 +2683,7 @@ class Journal:
                       stockPredebitRecoveries=len(proof.purchase_recoveries),
                       requiredUseRecoveries=len(proof.required_use_recoveries),
                       retiredFailedClears=len(proof.clear_retirements),
+                      retiredFailedClearWaves=len(proof.clear_wave_retirements),
                       settledFailedClears=len(proof.clear_settlements),
                       observedGathering=len(proof.gather_outcomes), unverifiedGathering=unverified_gathers,
                       transcript=str(self.path), summary="\n".join(summary))
@@ -2825,7 +2890,7 @@ def drive(stage, journal, version):
     restart_continuation = proof.continuation_pending[0] if proof.continuation_pending else None
     prior_failure = proof.blocked_action
     recovered_at = None
-    expiry_start = len(journal.prequeue_expiries) + len(proof.dispatch_expiries)
+    expiry_budget = journal.check_expiry_budget()
     payload = stage.start(journal, version)
     active_since = time.time()
     last_read = time.monotonic()
@@ -2869,6 +2934,8 @@ def drive(stage, journal, version):
                 journal.add("required_use_retry", recovery=proof.required_use_recoveries[journal.recorded_required_use_recoveries])
             while journal.recorded_clear_retirements < len(proof.clear_retirements):
                 journal.add("failed_clear_retirement", retirement=proof.clear_retirements[journal.recorded_clear_retirements])
+            while journal.recorded_clear_wave_retirements < len(proof.clear_wave_retirements):
+                journal.add("failed_clear_wave_retirement", retirement=proof.clear_wave_retirements[journal.recorded_clear_wave_retirements])
             while journal.recorded_clear_settlements < len(proof.clear_settlements):
                 journal.add("failed_clear_settlement", settlement=proof.clear_settlements[journal.recorded_clear_settlements])
             while journal.recorded_gathers < len(proof.gather_records):
@@ -2879,8 +2946,7 @@ def drive(stage, journal, version):
             dispatch_expiries = list(proof.dispatch_expiries.values())
             while journal.recorded_dispatch_expiries < len(dispatch_expiries):
                 journal.add("dispatch_expiry", expiry=dispatch_expiries[journal.recorded_dispatch_expiries])
-            require(len(journal.prequeue_expiries) + len(dispatch_expiries) - expiry_start < MAX_DISPATCH_EXPIRIES,
-                    "Live offers repeatedly changed before enqueue or stock dispatch. Inspect stage status before resuming.")
+            expiry_budget = journal.check_expiry_budget(expiry_budget)
             current = proof.last
             if (current.phase == "active" and current.world.get("hub") == "false"
                     and current.world.get("screen") == "none" and current.world.get("encounterState") == "active"):
@@ -2967,7 +3033,7 @@ def drive(stage, journal, version):
                 elif required_use_wait:
                     message = f"Waiting for a fresh offer for the original unpressed stock pickup {required_use_wait['offer']['key']}."
                 elif clear_wait:
-                    message = "Waiting for a settled stock worker and fresh survivor offer, or a confirmed stock return."
+                    message = "Waiting for settled stock workers and a linked survivor or next-wave offer, or a confirmed stock return."
                 else:
                     message = "Waiting for native action confirmation."
                 journal.publish("running", message, version)

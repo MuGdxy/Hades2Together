@@ -850,6 +850,54 @@ do
   readyTargets[1].wave, readyTargets[2].wave = numbered, numbered
 end
 
+do
+  local numbered, generated, encounterType = encounter.CurrentWaveNum, encounter.Generated, encounter.EncounterType
+  encounter.Generated, encounter.EncounterType = true, "Default"
+  local sourceWave = assert(find(publish(), "key", encounter.Name, "clear"))
+  assert(sourceWave.wave == tostring(numbered) and sourceWave.survivorSeat == "4")
+  assert(submit("adjacent-wave-source", 4, sourceWave.campaignOffer))
+  local workers = { id = clearId, state = "scheduled", total = 2, completed = 0,
+    pending = 1, workerPending = 1, workerInFlight = 1, workerStarted = 1, workerReturned = 0, workerSettled = false }
+  function game:KillAllReceipt() return workers end
+  encounter.CurrentWaveNum = numbered + 1
+  readyTargets[1].wave, readyTargets[2].wave = numbered + 1, numbered + 1
+  readyTargets[1].survivorSeat, readyTargets[1].survivorActor = 3, 23
+  rows = publish()
+  for _, row in ipairs(rows) do assert(not row.campaignOffer or row.kind ~= "clear") end
+  assert(find(rows, "campaignAck", "adjacent-wave-source").workerInFlight == "1")
+
+  workers.pending, workers.workerPending, workers.workerInFlight = 0, 0, 0
+  workers.workerReturned, workers.workerSettled, workers.completed = 1, true, 1
+  workers.state, workers.reason = "failed", "stock_clear_attacker_changed"
+  publish()
+  local nextWave = assert(find(publish(), "key", encounter.Name, "clear"))
+  assert(nextWave.clearPriorWave == "adjacent-wave-source" and nextWave.clearSettled == nil)
+  assert(nextWave.wave == tostring(numbered + 1) and nextWave.survivorSeat == "3")
+  local predecessor = assert(find(rows, "campaignAck", "adjacent-wave-source"))
+  assert(predecessor.state == "accepted") -- The earlier receipt snapshot remains unchanged.
+  assert(find(publish(), "campaignAck", "adjacent-wave-source").state == "failed")
+
+  local replacement = { Name = encounter.Name, InProgress = true, Generated = true,
+    EncounterType = "Default", CurrentWaveNum = numbered + 1 }
+  room.Encounter, readyTargets[1].encounter, readyTargets[2].encounter = replacement, replacement, replacement
+  assert(find(publish(), "key", encounter.Name, "clear").clearPriorWave == nil)
+  room.Encounter, readyTargets[1].encounter, readyTargets[2].encounter = encounter, encounter, encounter
+  encounter.CurrentWaveNum = numbered + 2
+  readyTargets[1].wave, readyTargets[2].wave = numbered + 2, numbered + 2
+  assert(find(publish(), "key", encounter.Name, "clear").clearPriorWave == nil)
+
+  encounter.CurrentWaveNum = numbered + 1
+  readyTargets[1].wave, readyTargets[2].wave = numbered + 1, numbered + 1
+  local oldLoad = load
+  load = { room = room, generation = 5, mapState = mapState, name = room.Name }
+  g.SessionState.MapLoads = 5
+  assert(find(publish(), "key", encounter.Name, "clear").clearPriorWave == nil)
+  load, g.SessionState.MapLoads = oldLoad, 4
+  encounter.CurrentWaveNum, encounter.Generated, encounter.EncounterType = numbered, generated, encounterType
+  readyTargets[1].wave, readyTargets[2].wave = numbered, numbered
+  readyTargets[1].survivorSeat, readyTargets[1].survivorActor = 4, 24
+end
+
 local survivorLease = { seat = 4, slot = session.slots[4], actor = { ObjectId = 24 }, range = 150,
   targets = { [secondLoot.ObjectId] = { object = secondLoot, handler = "UseLoot", zeroCosts = "Money/0" } },
   blocked = { [purchased.ObjectId] = { object = purchased, handler = "UseLoot", reason = "stock_resource_cost_paid" } } }
