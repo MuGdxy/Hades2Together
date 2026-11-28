@@ -509,12 +509,15 @@ class Evidence:
             return offer["id"], subject
         return None
 
-    def rejected_pickup_subject(self):
+    def unconfirmed_pickup_subject(self):
         if not self.pending or not self.blocked_action:
             return None
         ack = self.blocked_action["ack"]
-        if (ack.get("state") == "rejected" and ack.get("reason") == "action_scope_changed"
-                and ack.get("pressed") in {None, "true"}):
+        scope_rejection = (ack.get("state") == "rejected" and ack.get("reason") == "action_scope_changed"
+                           and ack.get("pressed") in {None, "true"})
+        source_timeout = (ack.get("state") == "failed" and ack.get("reason") == "stock_pickup_source_unconfirmed"
+                          and ack.get("pressed") == "true" and ack.get("retryable") == "false")
+        if scope_rejection or source_timeout:
             return self.pickup_subject(self.blocked_action["offer"], self.pending[1])
         return None
 
@@ -765,7 +768,7 @@ class Evidence:
         self.check_action(current, events, event)
         automatic = self.rejected_auto_destination()
         departure = self.rejected_departure_route()
-        pickup = self.rejected_pickup_subject()
+        pickup = self.unconfirmed_pickup_subject()
         optional = self.rejected_optional_use()
         if automatic or departure or pickup or optional:
             intent, source = self.pending
@@ -1266,7 +1269,7 @@ def drive(stage, journal, version):
             failure = proof.blocked_action
             auto_wait = proof.rejected_auto_destination()
             departure_wait = proof.rejected_departure_route()
-            pickup_wait = proof.rejected_pickup_subject()
+            pickup_wait = proof.unconfirmed_pickup_subject()
             optional_wait = proof.rejected_optional_use()
             if failure and not (auto_wait or departure_wait or pickup_wait or optional_wait):
                 ack = failure["ack"]
