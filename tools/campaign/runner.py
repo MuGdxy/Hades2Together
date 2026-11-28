@@ -831,10 +831,12 @@ class Evidence:
             return offer["targetId"]
         return None
 
-    def record_dispatch_expiry(self, current, intent, before, ack, queue):
+    def record_dispatch_expiry(self, current, intent, before, ack, queue, fresh_offer=None):
         self.dispatch_expiries[intent["request"]] = {
             "intent": intent, "queueRecord": queue, "ack": ack, "before": before.world, "after": current.world,
         }
+        if fresh_offer:
+            self.dispatch_expiries[intent["request"]]["freshOffer"] = fresh_offer
         self.cancelled_tokens.add(intent["token"])
         self.pending = None
         self.blocked_action = None
@@ -864,7 +866,10 @@ class Evidence:
                                       or ack.get("dispatched") not in {None, "false"}
                                       or any(key in ack for key in ("handlerObserved", "sourceId", "sourceName", "departureObserved"))
                                       or any(ack.get(key) not in {None, "0"}
-                                             for key in ("workerStarted", "workerPending", "workerInFlight", "workerReturned")))
+                                             for key in ("workerStarted", "workerPending", "workerInFlight", "workerReturned"))
+                                      or (offer.get("mode") == "survivorUse" and any(
+                                          ack.get(key) not in {None, "false"}
+                                          for key in ("scheduled", "useStarted", "workerScheduled"))))
         for key in ("generation", "kind", "key", "token"):
             require(ack.get(key) == intent[key], f"Authority receipt for {intent['request']} disagrees on {key}")
         state = ack.get("state")
@@ -2651,6 +2656,35 @@ class Evidence:
                   and self.assigned_destination(offer) == self.assigned_destination(stock)]
         return offers[0] if len(offers) == 1 else None
 
+    def survivor_exit_reoffer(self, current):
+        if not self.pending or not self.blocked_action or self.pending_use_observed:
+            return None
+        intent, source = self.pending
+        old, ack = self.blocked_action["offer"], self.blocked_action["ack"]
+        survivor = ("survivorSeat", "survivorActor")
+        # This refusal is emitted before the stock survivor Use worker is scheduled.
+        if (old.get("kind") != "exit" or not source.survivor_use(old)
+                or ack.get("state") != "failed" or ack.get("reason") != "downed_primary_room_unavailable"
+                or ack.get("pressed") != "false" or ack.get("dispatched") != "false"
+                or any(ack.get(field) != old.get(field) for field in survivor)
+                or current.acks.get(intent["request"]) != ack):
+            return None
+        scope = self.stock_room_scope(source.world)
+        for snapshot in (source, self.blocked_snapshot, current):
+            world = snapshot.world
+            if (not snapshot.night or not number(world.get("instance")) or not snapshot.survivor_use(old)
+                    or self.stock_room_scope(world) != scope
+                    or any(world.get(field) != source.world.get(field)
+                           for field in ("primarySeat", "primaryActor", "encounter"))
+                    or any(world.get(field) != "false" for field in ("hub", "dream", "heroDead", "handlingDeath"))
+                    or world.get("inputAllowed") != "true" or world.get("encounterState") != "complete"
+                    or world.get("required") != "0"):
+                return None
+        return next((offer for offer in current.offers if offer["kind"] == "exit"
+                     and offer["token"] != intent["token"] and offer["token"] not in self.cancelled_tokens
+                     and all(offer.get(field) == old[field] for field in survivor)
+                     and current.survivor_use(offer)), None)
+
     def new_events(self, snapshot):
         result = []
         cursor = 0
@@ -3276,6 +3310,12 @@ class Journal:
                     "Prequeue expiry disagrees with its journaled refusal and fresh stock observation")
             self.recorded_prequeue_expiries += 1
         elif kind == "dispatch_expiry":
+            expiry = event["expiry"]
+            if "freshOffer" in expiry:
+                require(expiry == self.survivor_exit_expiry(), "Survivor exit expiry disagrees with its fresh stock offer")
+                intent, before = self.evidence.pending
+                self.evidence.record_dispatch_expiry(self.evidence.last, intent, before, expiry["ack"],
+                                                     expiry["queueRecord"], expiry["freshOffer"])
             expiries = list(self.evidence.dispatch_expiries.values())
             require(self.recorded_dispatch_expiries < len(expiries)
                     and event["expiry"] == expiries[self.recorded_dispatch_expiries],
@@ -3401,6 +3441,15 @@ class Journal:
                                            **{key: intent[key] for key in ("request", "generation", "token")}})
         else:
             require(kind in {"driver", "diagnosis", "result"}, f"Unknown transcript record {kind}")
+
+    def survivor_exit_expiry(self):
+        proof = self.evidence
+        if fresh := proof.survivor_exit_reoffer(proof.last):
+            intent, source = proof.pending
+            if queue := self.campaign_queue.get(intent["request"]):
+                return {"intent": intent, "queueRecord": queue, "ack": proof.blocked_action["ack"],
+                        "before": source.world, "after": proof.last.world, "freshOffer": fresh}
+        return None
 
     def register_prequeue_refusal(self, refusal):
         require(self.evidence.pending and not self.prequeue_rejection, "Prequeue refusal has no unique pending action")
@@ -3825,6 +3874,8 @@ def drive(stage, journal, version):
             dispatch_expiries = list(proof.dispatch_expiries.values())
             while journal.recorded_dispatch_expiries < len(dispatch_expiries):
                 journal.add("dispatch_expiry", expiry=dispatch_expiries[journal.recorded_dispatch_expiries])
+            if payload.get("queued") is False and (expiry := journal.survivor_exit_expiry()):
+                journal.add("dispatch_expiry", expiry=expiry)
             expiry_budget = journal.check_expiry_budget(expiry_budget)
             current = proof.last
             if (current.phase == "active" and current.world.get("hub") == "false"
