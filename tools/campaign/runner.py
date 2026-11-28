@@ -887,8 +887,9 @@ class Evidence:
             return
         if self.continuation_pending and state != "accepted":
             return
-        if intent["kind"] == "clear" and self.clear_restart and self.clear_restart["request"] in (
-                offer.get("clearSettled"), offer.get("clearFallback")):
+        if (intent["kind"] == "clear" and self.clear_restart
+                and self.clear_restart["scope"] == self.clear_scope(before)
+                and self.valid_clear_restart(before, offer)):
             self.clear_restart = None
         if state in {"failed", "rejected"}:
             safe_marker = ("pressed" not in ack and "retryable" not in ack
@@ -1649,10 +1650,39 @@ class Evidence:
                 or previous["scope"] != self.clear_scope(snapshot)):
             return "clearFallback" not in offer
         if "fallbackActor" in previous:
+            if "clearFallback" not in offer:
+                return self.clear_after_lost_fallback(snapshot, offer, previous)
             return (offer.get("clearFallback") == previous["request"] and offer["token"] != previous["token"]
                     and self.clear_fallback_actor(snapshot, offer) == previous["fallbackActor"])
         return (offer.get("clearSettled") == previous["request"] and offer["token"] != previous["token"]
                 and snapshot.survivor_clear(offer))
+
+    def clear_after_lost_fallback(self, snapshot, offer, previous):
+        old_seat, old_actor = previous["fallbackActor"]
+        slot = snapshot.slots.get(old_seat, {})
+        if (slot.get("eligible") != "false" or not number(snapshot.world.get("hostiles"))
+                or offer["token"] in self.cancelled_tokens or offer["token"] == previous["token"]
+                or any(field in offer for field in ("clearSettled", "clearPriorWave", "parentRequest"))
+                or offer.get("survivorSeat") == old_seat or offer.get("survivorActor") == old_actor
+                or not snapshot.survivor_clear(offer)):
+            return False
+        hero = snapshot.heroes.get(old_actor, {})
+        down = (slot.get("actor") == old_actor and hero.get("seat") == old_seat and hero.get("alive") == "false"
+                and re.fullmatch(r"0(?:\.0+)?/\S+", hero.get("hp", "")))
+        actorless = (old_seat != snapshot.world.get("primarySeat") and slot.get("actor") == "none"
+                     and slot.get("inputBound") == "false" and (old_seat in (snapshot.world.get("downSeats") or "").split("/")
+                         or slot.get("reason") == "guest down in this room"))
+        if not (down or actorless):
+            return False
+        generation, _, _, _, encounter, wave = previous["scope"]
+        for expiry in self.dispatch_expiries.values():
+            intent, ack = expiry["intent"], expiry["ack"]
+            if (intent.get("clearFallback") == previous["request"]
+                    and (intent.get("generation"), intent.get("key"), intent.get("wave")) == (generation, encounter, wave)
+                    and ack.get("dispatched") == ack.get("pressed") == "false"
+                    and ack.get("workerStarted") == ack.get("workerPending") == ack.get("workerInFlight") == "0"):
+                return True
+        return False
 
     def clear_fallback_actor(self, snapshot, offer):
         if (offer.get("method") not in {"kill", "ordinary", "damage"} or not snapshot.stock_room_ready()
