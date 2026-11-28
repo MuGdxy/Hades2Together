@@ -35,6 +35,7 @@ function Menu.publish(control, game, state)
   local scenes = game:SceneReceipts()
   local boundIds = {}
   local heroes = game:ReadHeroes(boundIds)
+  local night = game:NightStatus()
   local report = io.open(control.statusPath, "wb")
   if report then
     report:write(Bridge.statusText(control.console))
@@ -44,6 +45,9 @@ function Menu.publish(control, game, state)
     end
     if killAllLine then report:write(killAllLine .. "\n") end
     for _, line in ipairs(scenes) do report:write(line .. "\n") end
+    report:write(("night=%s generation=%s room=%s roomGeneration=%s\n"):format(
+      night.phase, night.generation or "none", night.room or "none", night.roomGeneration or "none"))
+    report:write(night.roomId and ("room=%s id=%d\n"):format(night.room, night.roomId) or "room=unavailable\n")
     report:write(game:BodyReport() .. "\n")
     for _, hero in ipairs(heroes) do report:write(Bridge.actorLine("hero", hero) .. "\n") end
     for seat in pairs(game.session.slots) do
@@ -95,7 +99,7 @@ function Menu.pump(control, game)
       game:Step(0, tick)
       control.inputTick = tick
     end
-    Profile.update(private, game, rom.game)
+    game:UpdatePrivateCrossroads()
     local now = os.clock()
     if now >= (control.nextPrivateStatus or 0) then
       control.nextPrivateStatus = now + 0.25
