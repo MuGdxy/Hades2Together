@@ -10,7 +10,7 @@ from tools.campaign.runner import Blocked, Evidence, Journal, Snapshot
 
 
 def report(*, revision="3", guest=False, down_guest=False, cocoon="live", receipt=None,
-           complete=False, target="11", map_name="F_Combat20", generation="62", enemies=False):
+           complete=False, target="11", map_name="F_Combat20", generation="62", enemies=False, direct=False):
     disconnected_actor = "4" if down_guest else None
     down = "1" if guest else disconnected_actor
     seat = "2" if guest else "1"
@@ -37,11 +37,12 @@ def report(*, revision="3", guest=False, down_guest=False, cocoon="live", receip
         players.append(dict(requestedSeat=s, assigned=s, requestedName=name, name=name,
                             managed="joined", connection=f"{i:032x}"))
     if not complete and cocoon == "live":
-        fields = f" actorSeat={seat}" if revision == "3" else ""
+        fields = f" actorSeat={seat}" if revision != "1" else ""
         if guest:
             fields += f" survivorSeat={seat} survivorActor={actor}"
-        lines.append(f"campaignOffer=c1 kind=objective key=ArachneCocoonMedium id={target} actorId={actor}{fields}"
-                     " purpose=arachneCocoon required=true mode=strike distance=116 lineOfSight=true")
+        mode = "directCocoon" if direct else "strike distance=116 lineOfSight=true"
+        lines.append(f"campaignOffer={'c2' if direct else 'c1'} kind=objective key=ArachneCocoonMedium id={target}"
+                     f" actorId={actor}{fields} purpose=arachneCocoon required=true mode={mode}")
     if cocoon == "live":
         lines.append(f"campaignFact=cocoon key={target} value=live name=ArachneCocoonMedium ticks=2")
     elif cocoon == "destroyed":
@@ -71,6 +72,54 @@ def ack(snapshot, **extra):
 
 
 class CampaignArachneTest(unittest.TestCase):
+    def test_terminal_strike_can_be_replaced_by_an_independent_direct_cocoon(self):
+        proof = Evidence("fixture")
+        source = report(revision="4")
+        proof.last = source
+        proof.begin_action(intent(source))
+        failed = dict(token="c1", generation="62", kind="objective", key="ArachneCocoonMedium",
+                      request="r", state="failed", reason="stock_cocoon_break_unconfirmed",
+                      pressed="true", retryable="false")
+        expired = report(revision="4", receipt=failed)
+        proof.check_action(expired, [], {"at": 2})
+        for changed in (expired, report(revision="5", direct=True, target="12", receipt=failed),
+                        report(revision="5", direct=True, generation="63", receipt=failed),
+                        report(revision="5", direct=True, receipt={**failed, "pressed": "false"})):
+            proof.last = changed
+            self.assertIsNone(proof.cocoon_timeout_retirement())
+        fresh = report(revision="5", direct=True, receipt=failed)
+        proof.last = fresh
+        original = proof.failures[0]
+        proof.retire_cocoon_timeout(proof.cocoon_timeout_retirement())
+        self.assertEqual(proof.failures, [original])
+        self.assertFalse(proof.history or proof.cocoon_observations)
+        self.assertFalse(proof.action_source(source, source.offered["c1"]))
+        self.assertEqual(next_action(proof.policy_view(fresh), "main", ())["token"], "c2")
+
+    def test_direct_receipt_requires_neutral_worker_and_native_destruction(self):
+        proof = Evidence("fixture")
+        source = report(revision="5", direct=True)
+        offer = source.offered["c2"]
+        proof.last = source
+        proof.begin_action(dict(request="r", token="c2", generation="62", kind="objective",
+                                key=offer["key"], id=offer["id"], actorSeat="1", actorId="101",
+                                mode="directCocoon", at=1))
+        receipt = dict(token="c2", generation="62", kind="objective", key=offer["key"], state="completed",
+                       reason="stock_cocoon_direct_broken", pressed="false", dispatched="true", neutralized="true",
+                       sourceId=offer["id"], sourceName=offer["key"], actorSeat="1", actorId="101",
+                       workerStarted="1", workerReturned="1", workerPending="0", workerInFlight="0",
+                       workerSettled="true")
+        proof.check_action(report(revision="5", direct=True, receipt=receipt), [], {"at": 2})
+        self.assertFalse(proof.history)
+        for bad in ({"workerReturned": "0"}, {"actorId": "102"}, {"neutralized": "false"}):
+            with self.assertRaises(Blocked):
+                proof.check_action(report(revision="5", cocoon="destroyed", receipt={**receipt, **bad}), [], {"at": 2})
+        destroyed = report(revision="5", cocoon="destroyed", receipt=receipt)
+        proof.check_action(destroyed, [], {"at": 3})
+        self.assertEqual(len(proof.history), 1)
+        proof.record_arachne(destroyed, [], {"seq": 3})
+        self.assertNotIn("reward", proof.arachne_rooms[proof.stock_room_scope(destroyed.world)])
+
     def test_route_prefers_reachable_nearest_and_keeps_swarm_clear_separate(self):
         source = report()
         view = source.view()

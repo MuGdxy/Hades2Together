@@ -204,6 +204,16 @@ local function useable(g, id)
     and g.IsUseable({ Id = id }) == true
 end
 
+local function freeRequiredStackLoot(ctx, object, id)
+  local g = ctx.g
+  return object.StackOnly == true and object.OnUsedFunctionName == "UseLoot"
+    and not object.AutoActivate and not object.RespawnAfterUse
+    and object.ResourceCosts == nil and object.BaseResourceCosts == nil
+    and not object.Purchased and not object.BoughtFromShop
+    and g.LootObjects and g.LootObjects[id] == object
+    and g.MapState.RoomRequiredObjects and g.MapState.RoomRequiredObjects[id] == object
+end
+
 local objectKinds = {
   UseEscapeDoor = "exit", UseDreamRunDoor = "exit", DeathAreaSwitchRoom = "exit",
   UseLoot = "interact", UseConsumableItem = "interact", UseHealthFountain = "interact",
@@ -457,6 +467,11 @@ local function objectOffer(out, facts, ctx, object, id)
       or handler:match("^UseShipWheel") ~= nil,
     resource = firstResource(object), mode = "use", focused = ctx.load.mapState.ActiveUseTarget == object,
     cost = object.ResourceCosts and costToken(object.ResourceCosts) }
+  if config.stageName == "Campaign" and handler == "UseLoot" and freeRequiredStackLoot(ctx, object, id) then
+    -- A retained ActiveUseTarget can outlive physical proximity to the loot.
+    local range = tonumber(object.InteractDistance)
+    fields.useApproachRange = range and range > 0 and math.min(range, 120) or 120
+  end
   if not fields.required and not object.ResourceCosts and not object.AutoActivate
     and (handler == "UseHarvestPoint" or requiredTool[handler]) then
     fields.optional, fields.gathering = true, true
@@ -1212,6 +1227,38 @@ local function miningReadback(state, ctx, facts)
   end
 end
 
+local function requiredLootRetry(state, ctx, new, old, previous, facts)
+  local object = new.subject
+  if new.kind ~= "interact" or new.key ~= "StackUpgrade" or not new.fields.useApproachRange
+    or ctx.world.map ~= "F_PreBoss01" or not ctx.encounter or ctx.encounter.Name ~= "Shop"
+    or ctx.encounter.Completed ~= true or not ctx.world.inputAllowed or not allConnected(ctx.game)
+    or ctx.screen or ctx.g.PlayingTextLines or ctx.g.AreScreensActive and ctx.g.AreScreensActive() then return end
+  local pickup = ctx.g.CurrentLootData
+  if pickup and (pickup == object or pickup.ObjectId == new.id) then return end
+  local recovery = state.requiredLootRecovery
+  if recovery and recovery.scope.load == ctx.load then
+    if recovery.subject ~= object or not sameActionWorld(recovery.scope, ctx)
+      or not samePresentationRoom(recovery.scope, ctx) then return end
+  else
+    if not old or not old.spent or old.subject ~= object or old.id ~= new.id
+      or old.fields.handler ~= "UseLoot" or old.fields.required ~= true or old.fields.cost ~= nil
+      or old.fields.useApproachRange or not previous or previous.token ~= old.token
+      or previous.kind ~= new.kind or previous.key ~= new.key
+      or previous.generation ~= tostring(ctx.world.generation) or previous.state ~= "failed"
+      or previous.reason ~= "stock_pickup_source_unconfirmed" or previous.pressed ~= true
+      or previous.retryable ~= false or previous.sourceId or previous.handlerObserved
+      or previous.focus ~= new.id or type(previous.distance) ~= "number" or previous.distance < 500 then return end
+    recovery = { request = previous.request, subject = object, scope = ctx }
+    state.requiredLootRecovery = recovery
+  end
+  new.fields.requiredLootRetry = recovery.request
+  fact(facts, "requiredLootRetry", recovery.request, "stock_unclaimed", {
+    id = new.id, sourceName = new.key, handler = "UseLoot", required = true, free = true,
+    purchased = false, useable = true, generation = ctx.world.generation, instance = ctx.world.instance,
+    night = ctx.world.night, map = ctx.world.map })
+  return recovery
+end
+
 local function refresh(state, ctx)
   local fallback = state.encounterClearFallback
   if fallback then
@@ -1255,6 +1302,7 @@ local function refresh(state, ctx)
   for key, new in pairs(offers) do
     local old = same and state.offers[key]
     local previous = old and old.spentRequest and state.requests[old.spentRequest]
+    local lootRecovery = requiredLootRetry(state, ctx, new, old, previous, facts)
     local rearmExit = old and old.spent and new.kind == "exit" and state.retryToken == old.token
     local rearmClear = previous and new.kind == "clear" and (previous.state == "completed"
       or new.fields.method == "encounter" and previous.state == "failed" and previous.workerSettled == true)
@@ -1321,6 +1369,7 @@ local function refresh(state, ctx)
       and old.fields.zeroCosts == new.fields.zeroCosts
       and old.fields.parentRequest == new.fields.parentRequest and old.fields.screenInstance == new.fields.screenInstance
       and old.fields.reward == new.fields.reward and old.fields.handler == new.fields.handler
+      and old.fields.requiredLootRetry == new.fields.requiredLootRetry
       and old.fields.sourceId == new.fields.sourceId and old.fields.traitName == new.fields.traitName
       and old.fields.healthCost == new.fields.healthCost and old.fields.encounterCost == new.fields.encounterCost
       and sameClear then
@@ -1330,6 +1379,9 @@ local function refresh(state, ctx)
       new.token = "c" .. state.serial
     end
     if rearmExit then state.retryToken = nil end
+    if lootRecovery and lootRecovery.retryRequest then
+      new.spent, new.spentRequest = true, lootRecovery.retryRequest
+    end
     new.stamp, new.damageUnit = stamp, damageUnit
     byToken[new.token] = new
   end
@@ -2258,11 +2310,12 @@ local function pumpMove(state, request, ctx)
   local object = action.subject
   if move.exitObserved then return pumpStockExit(state, request, ctx) end
   local sameRoom = start.load == ctx.load and start.run == ctx.run
+  local distance
   request.row.focus = ctx.world.focusedObject
   request.row.nativeFocus = ctx.world.nativeFocus
   request.row.step = move.step
   if g.GetDistance and sameRoom then
-    local distance = g.GetDistance({ Id = ctx.hero.ObjectId, DestinationId = action.id })
+    distance = g.GetDistance({ Id = ctx.hero.ObjectId, DestinationId = action.id })
     request.row.distance = type(distance) == "number" and math.floor(distance) or "unknown"
   end
   if not sameMembers(start, ctx) then
@@ -2362,8 +2415,10 @@ local function pumpMove(state, request, ctx)
   local accepted, reason
   -- The world interaction callback publishes this exact attached table.
   -- GetUseTargetId can independently report the screen cursor sentinel.
+  local approachRange = live.fields.useApproachRange
   if ctx.load.mapState.ActiveUseTarget == object and action.fields.mode ~= "autoExit"
-    and action.fields.mode ~= "proximity" then
+    and action.fields.mode ~= "proximity"
+    and (not approachRange or type(distance) == "number" and distance >= 0 and distance <= approachRange) then
     move.walkPrepared = nil
     stopStockWalk(move)
     if move.neutral and action.fields.mode == "giftOpen" then
@@ -2401,7 +2456,8 @@ local function pumpMove(state, request, ctx)
     if not x or not tx then return finish(state, request, "failed", "stock_location_unavailable") end
     tx, ty = tx + (object.InteractOffsetX or 0), ty + (object.InteractOffsetY or 0)
     if garden then tx, ty = gardenApproachPoint(ctx, move, request, x, y, tx, ty) end
-    accepted, reason = steerToUse(ctx, move, request, x, y, tx, ty, action.fields.range or object.InteractDistance)
+    accepted, reason = steerToUse(ctx, move, request, x, y, tx, ty,
+      approachRange or action.fields.range or object.InteractDistance)
   end
   if not accepted then
     if (reason == "stock input blocked" or reason == "unsupported stock input blocked")
@@ -2884,6 +2940,10 @@ function Campaign.submit(game, verb, words)
   end
   local request = { row = row }
   current.spent, current.spentRequest, state.pending, row.state = true, id, request, "accepted"
+  if current.fields.requiredLootRetry then
+    row.requiredLootRetry = current.fields.requiredLootRetry
+    state.requiredLootRecovery.retryRequest = id
+  end
   local ok, success, result = pcall(execute, state, ctx, current, request)
   if not ok then
     finish(state, request, "failed", success)
