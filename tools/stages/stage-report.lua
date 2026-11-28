@@ -77,7 +77,7 @@ function StageReport.write(report, game, doraReady)
   local saveDisabled = type(stock.GetConfigOptionValue) == "function"
     and stock.GetConfigOptionValue({ Name = "AllowSaveLoad" }) == false
   local expectedMap = room and (room.name == stageMap
-    or config.stageBoundary == "HandoffBefore" and room.name == "F_Combat02")
+    or stage == "RoomBoundary" and stageMap == "F_Combat01" and room.name == "F_Combat02")
   local roomReady = saveDisabled and expectedMap and game:IsRoomReady(room.name) or false
   local inputAllowed = roomReady and game:InputAllowed()
   local bySeat, seen, readyCount = {}, {}, 0

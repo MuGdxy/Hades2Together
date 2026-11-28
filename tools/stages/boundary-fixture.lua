@@ -6,6 +6,7 @@ local Bridge = import("dev/bridge.lua")
 
 local Boundary = {}
 local weapon, special = "PoseidonWeaponBoon", "PoseidonSpecialBoon"
+local downedSeats = { HandoffGuestDown = 2, HandoffPrimaryDown = 1 }
 local seats = {
   { 23, 40, {} },
   { 14, 35, { { weapon, "Rare" } } },
@@ -49,6 +50,14 @@ local function seed(game, stock, fixture, load)
   for seat, unit in ipairs(units) do
     if game:BindHero(seat) ~= unit.ObjectId then return end
   end
+  if config.stageBoundary == "HandoffPrimaryDown" then
+    -- The primary uses the stock inventory, including its ordinary boon setup.
+    stock.AddTraitToHero({ TraitName = weapon, Rarity = "Rare", StackNum = 1,
+      SkipUIUpdate = true, SkipNewTraitHighlight = true })
+    local held = StockBoon.readHeld(run.Hero)
+    assert(held and #held == 1 and held[1].name == weapon and held[1].rarity == "Rare", "primary fixture boon unavailable")
+    if scoped(game, stock) ~= load or stock.CurrentRun ~= run then return end
+  end
   local held = StockBoon.runHoldings(game, run)
   for seat, row in ipairs(seats) do
     local unit = units[seat]
@@ -57,7 +66,7 @@ local function seed(game, stock, fixture, load)
     end
     unit.Health, unit.MaxHealth = row[1], row[2]
   end
-  fixture.seeded = true
+  fixture.seeded, fixture.seedLoad = true, load
 end
 
 function Boundary.reserve(game)
@@ -85,13 +94,38 @@ function Boundary.reserve(game)
   end
 end
 
+local function survivor(game)
+  local inputs = GuestInput.states(game)
+  for seat = 1, 4 do
+    local slot, input = game.session.slots[seat], inputs[seat]
+    local unit = seat ~= game.hostSeat and slot and slot.connected and input and input.ready
+      and input.slot == slot and game:BoundGuestUnit(seat)
+    if unit and unit.Health > 0 and not unit.IsDead then return seat, unit end
+  end
+end
+
 function Boundary.update(game)
   local fixture, stock = game.stageBoundary, rom.game
-  if not fixture or fixture.reason or fixture.seeded or config.stageName ~= "RoomBoundary" then return end
+  if not fixture or fixture.reason or fixture.request or config.stageName ~= "RoomBoundary" then return end
   local load = scoped(game, stock)
-  if load and load.name == config.stageMap and load.room.H2TStageEmptyRoom then
+  if not load or load.name ~= config.stageMap or not load.room.H2TStageEmptyRoom then return end
+  if not fixture.seeded then
     local ok = pcall(seed, game, stock, fixture, load)
     if not ok then fixture.reason = "initial-seat-setup-failed" end
+  end
+  if fixture.seedLoad ~= load or fixture.downed then return end
+  if config.stageBoundary == "HandoffGuestDown" then
+    local unit = game:BoundGuestUnit(downedSeats.HandoffGuestDown)
+    if not unit then return end
+    unit.Health, unit.IsDead = 0, true
+    fixture.downed = true
+  elseif config.stageBoundary == "HandoffPrimaryDown" and survivor(game) then
+    if not game.StagePrimaryDown then
+      fixture.reason = "primary-down-adapter-unavailable"
+      return
+    end
+    local ok, reason = game:StagePrimaryDown()
+    if ok then fixture.downed = true else fixture.reason = reason or "primary-down-rejected" end
   end
 end
 
@@ -114,12 +148,36 @@ local function ordinaryDoor(stock)
 end
 
 local function handoffReady(game, stock, fixture, load, night)
-  if config.stageBoundary == "HandoffBefore" and fixture and fixture.seeded and not fixture.request
+  local downed = downedSeats[config.stageBoundary]
+  local primaryDown = downed == game.hostSeat
+  local seat = primaryDown and survivor(game)
+  if config.stageName == "RoomBoundary" and fixture and fixture.seedLoad == load and not fixture.request
     and load and load.name == "F_Combat01" and load.room.H2TStageEmptyRoom and night
     and night.phase == "active" and night.generation and night.roomGeneration == load.generation
-    and game:InputAllowed() and stock.CheckRoomExitsReady(load.room) == true then
-    return ordinaryDoor(stock)
+    and (not downed or fixture.downed)
+    and (primaryDown and seat and game.UseWhilePrimaryDown or (not primaryDown and game:InputAllowed()))
+    and stock.CheckRoomExitsReady(load.room) == true then
+    return ordinaryDoor(stock), seat
   end
+end
+
+local function seatActor(actors, wanted)
+  for _, actor in ipairs(actors.heroes) do
+    if actor.playerId == wanted then return actor end
+  end
+end
+
+local function revived(actors, request)
+  local after = seatActor(actors, request.downed)
+  if not after then return "waiting" end
+  local before = seatActor(request.before, request.downed)
+  if not after.alive or after.hp ~= 1 or after.maxHp ~= before.maxHp
+    or not after.heldBoons or #after.heldBoons ~= #before.heldBoons then return "unconfirmed" end
+  for index, left in ipairs(before.heldBoons) do
+    local right = after.heldBoons[index]
+    if left.name ~= right.name or left.rarity ~= right.rarity or left.stacks ~= right.stacks then return "unconfirmed" end
+  end
+  return "confirmed"
 end
 
 function Boundary.submit(game, verb, words)
@@ -131,12 +189,19 @@ function Boundary.submit(game, verb, words)
   if verb == "kill-all" then return game:KillAll() end
   local fixture = game.stageBoundary
   local night = game.NightStatus and game:NightStatus()
-  local door = handoffReady(game, stock, fixture, load, night)
+  local door, survivorSeat = handoffReady(game, stock, fixture, load, night)
   if not door then return nil, "handoff-preconditions-unavailable" end
   local before = game:ReadActors()
   if #before.heroes ~= 4 or not before.room then return nil, "four-bound-seats-required" end
+  local downed = downedSeats[config.stageBoundary]
+  if downed then
+    local actor = seatActor(before, downed)
+    if not actor or actor.alive or actor.hp ~= 0 or not actor.heldBoons or #actor.heldBoons == 0 then
+      return nil, "downed-seat-readback-needed"
+    end
+  end
   local request = { before = before, run = stock.CurrentRun, roomGeneration = load.generation,
-    nightGeneration = night.generation, state = "pending", door = door.ObjectId }
+    nightGeneration = night.generation, state = "pending", door = door.ObjectId, downed = downed }
   fixture.request = request
   local scheduled = pcall(stock.thread, function()
     if scoped(game, stock) ~= load or stock.CurrentRun ~= request.run or ordinaryDoor(stock) ~= door
@@ -157,8 +222,30 @@ function Boundary.submit(game, verb, words)
       stock.AssignRoomToExitDoor(door, destination)
       door.ReadyToUse = true
       request.destination = destination
-      stock.AttemptUseDoor(door, {})
-      if request.run.CurrentRoom ~= destination then
+      if survivorSeat then
+        local seat, unit = survivor(game)
+        if seat ~= survivorSeat then
+          request.state, request.reason = "rejected", "survivor-binding-changed"
+          return
+        end
+        for _, id in ipairs(stock.GetInactiveIds({ Name = "ExitDoors" }) or {}) do
+          if id == door.ObjectId then
+            stock.Activate({ Id = id })
+            break
+          end
+        end
+        if stock.IsUseable({ Id = door.ObjectId }) ~= true then stock.UseableOn({ Id = door.ObjectId }) end
+        stock.Teleport({ Id = unit.ObjectId, DestinationId = door.ObjectId, OffsetY = 40 })
+        if scoped(game, stock) ~= load or stock.CurrentRun ~= request.run then
+          request.state, request.reason = "rejected", "handoff-scope-changed"
+          return
+        end
+        local used, reason = game:UseWhilePrimaryDown(seat, door.ObjectId)
+        if not used then request.state, request.reason = "rejected", reason or "survivor-door-rejected" end
+      else
+        stock.AttemptUseDoor(door, {})
+      end
+      if not survivorSeat and request.run.CurrentRoom ~= destination then
         request.state, request.reason = "rejected", "stock-door-did-not-leave"
       end
     end)
@@ -179,6 +266,11 @@ function Boundary.report(report, game, actors, roomReady)
   if config.stageBoundary == "Returned" then basis = "prepared-hub" end
   local ready = load and load.name == config.stageMap
     and (config.stageName ~= "RoomBoundary" or fixture.seeded)
+  local downed = downedSeats[config.stageBoundary]
+  local downActor = downed and seatActor(actors, downed)
+  local waitingSurvivor = config.stageBoundary == "HandoffPrimaryDown" and not fixture.downed and not survivor(game)
+  local revival = "none"
+  if downed then ready = ready and fixture.downed and downActor and downActor.hp == 0 and not downActor.alive end
   local departureDoor
   if config.stageBoundary == "DepartureReady" then
     local id = 420947 -- Retail Underworld departure in Hub_PreRun.
@@ -208,6 +300,7 @@ function Boundary.report(report, game, actors, roomReady)
     end
     basis = "stock-door"
     ready = request.state == "committed" and destination
+    if ready and request.downed then revival = revived(actors, request) end
     report:write(("boundaryBefore=%s instance=%d mapGeneration=%d nightGeneration=%d\n"):format(
       request.before.room.name, request.before.room.id, request.roomGeneration, request.nightGeneration))
     for _, actor in ipairs(request.before.heroes) do
@@ -216,10 +309,10 @@ function Boundary.report(report, game, actors, roomReady)
   end
   local reason = request and request.reason or fixture.reason
   local state = request and request.state or fixture.reason and "failed" or ready and "ready" or "starting"
-  report:write(("boundary=%s basis=%s state=%s handoffReady=%s door=%s departureDoor=%s%s\n"):format(
+  report:write(("boundary=%s basis=%s state=%s handoffReady=%s door=%s departureDoor=%s reviveSeat=%s waitingSurvivor=%s revival=%s%s\n"):format(
     config.stageBoundary, basis, state,
-    tostring(door ~= nil), door and door.ObjectId or request and request.door or "none", departureDoor or "none",
-    reason and (" reason=" .. reason) or ""))
+    tostring(door ~= nil and ready == true), door and door.ObjectId or request and request.door or "none", departureDoor or "none",
+    downed or "none", tostring(waitingSurvivor), revival, reason and (" reason=" .. reason:gsub("%c", " ")) or ""))
   return ready == true
 end
 

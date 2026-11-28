@@ -6,7 +6,7 @@ $stagePresets = @{
     F_Combat01 = @('Combat', 'DoorReady', 'BoonReady')
     DoraGift = @('Affordable', 'Unaffordable', 'Ineligible')
     MysteryGarden = @('Seeded', 'Harvestable')
-    RoomBoundary = @('HandoffBefore', 'HandoffAfter')
+    RoomBoundary = @('HandoffBefore', 'HandoffAfter', 'HandoffGuestDown', 'HandoffPrimaryDown')
     NightBoundary = @('DepartureReady', 'Departed', 'Returned')
 }
 $stageActions = @('Attack1', 'Attack2', 'Attack3', 'Rush', 'Use', 'Shout', 'Select', 'Cancel')
@@ -357,7 +357,8 @@ function Get-StageEnvLine([string[]]$Words, $View, [string]$ExpectedGeneration) 
             throw 'Wait for the current room generation.'
         }
         if ($ExpectedGeneration -and $generation -cne $ExpectedGeneration) { throw 'The selected room changed. Refresh and retry.' }
-        if ($verb -ceq 'handoff' -and ($View.preset -cne 'RoomBoundary' -or $View.variant -cne 'HandoffBefore' -or
+        if ($verb -ceq 'handoff' -and ($View.preset -cne 'RoomBoundary' -or
+            $View.variant -cnotin @('HandoffBefore', 'HandoffGuestDown', 'HandoffPrimaryDown') -or
             $View.boundary.handoffReady -cne 'true')) { throw 'The selected handoff fixture has no ready stock exit.' }
         return "env $verb @$generation"
     }

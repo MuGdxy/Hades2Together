@@ -9,7 +9,7 @@ param(
     [ValidateSet('Seeded', 'Harvestable')][string]$GardenState = 'Seeded',
     [ValidateSet('Combat', 'DoorReady', 'BoonReady')][string]$CombatState = 'Combat',
     [ValidateSet('Affordable', 'Unaffordable', 'Ineligible')][string]$DoraState = 'Affordable',
-    [ValidateSet('HandoffBefore', 'HandoffAfter', 'DepartureReady', 'Departed', 'Returned')][string]$BoundaryState
+    [ValidateSet('HandoffBefore', 'HandoffAfter', 'HandoffGuestDown', 'HandoffPrimaryDown', 'DepartureReady', 'Departed', 'Returned')][string]$BoundaryState
 )
 $ErrorActionPreference = 'Stop'
 $Stage = switch ($Stage) {
@@ -51,9 +51,13 @@ $selectedCombatState = if ($Stage -ne 'F_Combat01') { 'none' } else {
 }
 $boundaryMaps = [ordered]@{
     HandoffBefore = 'F_Combat01'; HandoffAfter = 'F_Combat02'
+    HandoffGuestDown = 'F_Combat01'; HandoffPrimaryDown = 'F_Combat01'
     DepartureReady = 'Hub_PreRun'; Departed = 'F_Opening01'; Returned = 'Hub_Main'
 }
-$boundaryStates = @{ RoomBoundary = @('HandoffBefore', 'HandoffAfter'); NightBoundary = @('DepartureReady', 'Departed', 'Returned') }
+$boundaryStates = @{
+    RoomBoundary = @('HandoffBefore', 'HandoffAfter', 'HandoffGuestDown', 'HandoffPrimaryDown')
+    NightBoundary = @('DepartureReady', 'Departed', 'Returned')
+}
 if ($boundaryStates.ContainsKey($Stage)) {
     if (!$BoundaryState) { $BoundaryState = $boundaryStates[$Stage][0] }
     if ($BoundaryState -notin $boundaryStates[$Stage]) { throw 'Choose a boundary state for this stage preset.' }
@@ -84,7 +88,7 @@ if ((Get-FileHash -LiteralPath $loader).Hash -ne 'F59A2C62CAD30B1E76BE7E8DE39ED8
     throw 'Expected the four-seat party loader documented in docs/four-player-run.md.'
 }
 $requiredMaps = @($map)
-if ($BoundaryState -eq 'HandoffBefore') { $requiredMaps += 'F_Combat02' }
+if ($Stage -eq 'RoomBoundary' -and $map -eq 'F_Combat01') { $requiredMaps += 'F_Combat02' }
 $requiredPaths = @("$game/Ship/Hades2.exe")
 foreach ($name in $requiredMaps) {
     $requiredPaths += "$game/Content/Maps/$name.map_text", "$game/Content/Maps/bin/$name.thing_bin"

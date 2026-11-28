@@ -20,6 +20,11 @@ function heldBoonsText(hero) {
   }).join("、");
 }
 
+function aliveText(alive, hp) {
+  if (alive === "true") return "是";
+  if (alive === "false") return hp?.startsWith("0/") ? "本房倒地" : "否";
+}
+
 function readStatus(status) {
   const lines = status.split(/\r?\n/);
   const field = (name) => lines.find((line) => line.startsWith(name + "="))?.slice(name.length + 1);
@@ -94,7 +99,7 @@ function renderPlayers(status) {
     card.append(node("h3", "席 " + player.seat + " · " + player.name), connection);
     const details = node("dl", "");
     for (const [label, value] of [
-      ["角色 ID", player.actor], ["生命", player.hp], ["存活", player.alive === undefined ? undefined : player.alive === "true" ? "是" : "否"],
+      ["角色 ID", player.actor], ["生命", player.hp], ["存活", aliveText(player.alive, player.hp)],
       ["位置 X, Y", player.position], ["最近应用序号", player.applied],
       ["离线中立批次", player.offline], ["房间装载", player.load], ["发布代际", player.publication],
       ["原版输入", player.state], ["最近法杖装备结果", player.staff === "equipped" ? "已装备" : player.staff],
