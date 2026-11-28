@@ -386,16 +386,25 @@ def _choose(view, target, history, facts, milestones):
     if boon:
         return _take(boon)
 
-    needs = _needs(facts, epilogue)
+    encounter = world.get("encounterState")
+    clear = first("clear")
+    required_interaction = first("interact", lambda offer: offer.get("required") == "true"
+                                 and not offer.get("route"))
+    proximity = first("move", lambda offer: offer.get("required") == "true")
+    objective = first("objective", lambda offer: offer["key"] == "SoulPylon"
+                      and offer.get("required") == "true")
     pin_attempt = (epilogue and not fates and room.startswith(("F_", "G_"))
                    and world.get("dream") == "false"
                    and has("requirement", "TrueFatesQuestCanBeCompleted")
                    and has("trait", PIN))
-    if pin_attempt and world.get("encounterState") == "active":
+    if pin_attempt and encounter == "active":
         if world.get("usedBlockDeath") == "false":
             expose = first("expose")
             if expose:
                 return _take(expose)
+            prerequisite = required_interaction or proximity
+            if prerequisite and not clear:
+                return _take(prerequisite)
             return _wait("retain the hostile encounter until it triggers the equipped Engraved Pin")
         if world.get("usedBlockDeath") != "true":
             return _wait("waiting for the native Engraved Pin room state")
@@ -409,6 +418,15 @@ def _choose(view, target, history, facts, milestones):
         ):
             return _wait("retain the third encounter for the Engraved Pin death presentation")
 
+    if encounter == "active":
+        required = clear or required_interaction or proximity or objective or first("close")
+        if required:
+            return _take(required)
+        # Retail can report zero hostiles between spawning a wave and making
+        # its enemies actionable. Wait for a live stock action or completion.
+        return _wait(f"waiting for a live combat action in {world.get('encounter', room)}")
+
+    needs = _needs(facts, epilogue)
     actions = [
         first("quest", lambda offer: epilogue and (
             fates and offer["key"] == FATES_QUEST
@@ -443,11 +461,11 @@ def _choose(view, target, history, facts, milestones):
         first("plant", lambda offer: GROW.get(offer["key"]) in needs),
         first("buy", lambda offer: offer.get("resource", offer["key"]) in needs
               and offer.get("affordable") != "false"),
-        first("interact", lambda offer: offer["key"] in {"HadesSpear01", "DreamBed01", "NightMirror01"}
-              or offer.get("required") == "true" and not offer.get("route")),
-        first("clear"),
-        first("objective", lambda offer: offer["key"] == "SoulPylon"
-              and offer.get("required") == "true"),
+        first("interact", lambda offer: offer["key"] in {"HadesSpear01", "DreamBed01", "NightMirror01"}),
+        required_interaction,
+        clear,
+        objective,
+        proximity,
         first("interact", lambda offer: offer.get("resource") in needs
               or _reward_resource(offer["key"]) in needs
               or offer.get("resource") in GROW and GROW[offer["resource"]] in needs
@@ -461,7 +479,6 @@ def _choose(view, target, history, facts, milestones):
               and unvisited_menu_action(offer)),
         first("browse", unvisited_menu_action),
         first("close"),
-        first("move", lambda offer: offer.get("required") == "true"),
     ))
     for offer in actions:
         if offer:
@@ -502,8 +519,6 @@ def _choose(view, target, history, facts, milestones):
 
         return _take(min(exits, key=exit_rank))
 
-    if world.get("encounterState") == "active":
-        return _wait(f"waiting for a live action in {world.get('encounter', room)}")
     if offers:
         keys = ", ".join(f"{offer['kind']}/{offer['key']}" for offer in offers)
         return {"op": "blocked", "reason": f"no campaign choice for {keys} in {room}"}

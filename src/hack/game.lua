@@ -684,7 +684,9 @@ local function campaignKillMode(g, world, unit, encounter)
   if unit.IgnoreDamage or unit.CannotDieFromDamage and (unit.HealthTicks or 0) <= 0 then
     return nil, "enemy_damage_disabled"
   end
-  if unit.IsDead or not finite(unit.Health) or unit.Health <= 0 then return nil, "enemy_health_unavailable" end
+  if unit.IsDead or unit.Health ~= nil and (not finite(unit.Health) or unit.Health <= 0) then
+    return nil, "enemy_health_unavailable"
+  end
   if unit.InTransition or unit.ReachedAIStageEnd or unit.EarlyExit then return nil, "enemy_ai_transition" end
   if next(unit.InvulnerableFlags or {}) then return nil, "enemy_invulnerable_flags" end
   if next(unit.UntargetableFlags or {}) then return nil, "enemy_untargetable_flags" end
@@ -694,12 +696,19 @@ local function campaignKillMode(g, world, unit, encounter)
   if unit.Phases or unit.AIStages or unit.AIEndHealthThreshold or unit.AIEndGroupHealthThreshold or unit.HealthTicks
     or unit.OnDamagedFunctionName or unit.OnDamagedFunctionNames or unit.OnDamagedEvents
     or unit.SkipDeathFunction or encounter.GroupHealth or unit.IsBoss or encounter.EncounterType == "Boss" then
+    if not finite(unit.Health) or not finite(unit.MaxHealth) or unit.MaxHealth <= 0 then
+      return nil, "enemy_health_unavailable"
+    end
     if unit.Phases and not finite(unit.CurrentPhase) or unit.AIStages and not finite(unit.AIStageActive) then
       return nil, "enemy_phase_unconfirmed"
     end
     if type(g.Damage) ~= "function" then return nil, "stock_damage_unavailable" end
     return "damage"
   end
+  -- SetupUnit exposes the native unit before its activation presentation
+  -- finishes, then initializes Health. Stock Kill does not require Health;
+  -- an ordinary native-live unit still needs confirmed activation.
+  if unit.Health == nil and unit.ActivationFinished ~= true then return nil, "enemy_activation_pending" end
   return "kill"
 end
 
@@ -721,12 +730,13 @@ local function killTargets(self, world, campaign)
   local g = rom.game
   local members, heroes = groupIds("EnemyTeam"), groupIds("HeroTeam")
   if not members or not heroes then return nil, "cannot read EnemyTeam or HeroTeam" end
-  local targets, blocked = {}, {}
+  local targets, blocked, liveCount = {}, {}, 0
   for id in pairs(members) do
     local unit = not heroes[id] and activeEnemy(world.enemies, id)
     local eligible, reason = killTarget(self, world, id, unit, campaign and campaignBoss(g, world, unit))
     if eligible == nil then return nil, reason .. " id=" .. id end
     if eligible then
+      liveCount = liveCount + 1
       local target
       if campaign then target, reason = campaignKillTarget(g, world, unit) else target = {} end
       if target then
@@ -734,7 +744,8 @@ local function killTargets(self, world, campaign)
         targets[#targets + 1] = target
       else
         blocked[id] = { name = unit.Name, reason = reason, encounter = unit.Encounter and unit.Encounter.Name,
-          aggroed = unit.IsAggroed == true, hp = unit.Health, aiStage = unit.AIStageActive }
+          aggroed = unit.IsAggroed == true, hp = unit.Health, maxHp = unit.MaxHealth,
+          activated = unit.ActivationFinished == true, aiStage = unit.AIStageActive }
       end
     end
   end
@@ -742,10 +753,10 @@ local function killTargets(self, world, campaign)
   if campaign then
     -- Submit only one phase-changing hit per observation, even in group bosses.
     for _, target in ipairs(targets) do
-      if target.mode == "damage" then return { target }, nil, blocked end
+      if target.mode == "damage" then return { target }, nil, blocked, liveCount end
     end
   end
-  return targets, nil, blocked
+  return targets, nil, blocked, liveCount
 end
 
 function Game:CampaignKillTargets(generation)

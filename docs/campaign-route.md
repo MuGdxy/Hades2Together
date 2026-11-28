@@ -41,6 +41,10 @@ offered branches, balances, dialogue and conditions to choose the next
 opportunity. Stock schedules, generation and narrative priority determine when
 a desired opportunity appears.
 
+An active encounter can briefly have zero visible hostiles. During that
+interval the policy waits for a live clear, required pickup, proximity trigger
+or combat objective. Optional gathering resumes once the encounter completes.
+
 ## Three Fates
 
 - Prep both Hecate and Moros gift tracks. The fishing and tavern incantations

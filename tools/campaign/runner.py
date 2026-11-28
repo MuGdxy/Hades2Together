@@ -26,6 +26,9 @@ CREDITS = "EndCredits01"
 # Retail CreditsData.SongDuration is 306 seconds, before the stock exit wait.
 PHASE_LIMIT = {"credits": 420, "presentation": 150, "transition": 90}
 PRESENTATION = {"credits", "presentation", "transition"}
+OPTIONAL_GATHERING = {
+    "UseHarvestPoint", "UseShovelPoint", "UsePickaxePoint", "UseFishingPoint", "UseExorcismPoint",
+}
 MAX_ROOM_SECONDS = 15 * 60
 ROUTES = {
     "underworld": ("F", "G", "H", "I"),
@@ -216,6 +219,8 @@ class Evidence:
         self.auto_transfers = []
         self.departures = []
         self.presentations = []
+        self.cancellations = []
+        self.cancelled_tokens = set()
         self.rooms = {}
         self.milestones = {}
         self.nights = defaultdict(list)
@@ -243,6 +248,7 @@ class Evidence:
     def begin_action(self, intent):
         before = self.last
         require(before and not self.pending and not self.replay, "Action journal overlaps an unresolved request")
+        require(intent["token"] not in self.cancelled_tokens, "The cancelled stock offer cannot be submitted again")
         offer = before.offered.get(intent["token"])
         require(offer and offer["kind"] == intent["kind"] and offer["key"] == intent["key"]
                 and before.world["generation"] == intent["generation"],
@@ -529,6 +535,49 @@ class Evidence:
         self.pending = None
         self.blocked_action = None
 
+    def rejected_optional_use(self):
+        if not self.pending or not self.blocked_action:
+            return None
+        attempt = self.blocked_action
+        offer, ack = attempt["offer"], attempt["ack"]
+        source = self.pending[1]
+        if (offer.get("kind") != "interact" or offer.get("mode") != "use"
+                or offer.get("handler") not in OPTIONAL_GATHERING or offer.get("required") != "false"
+                or not number(offer.get("id")) or offer.get("object") != offer.get("key")
+                or not source.actors or not number(source.world.get("instance"))
+                or offer.get("autoActivate") not in {None, "false"} or "cost" in offer
+                or ack.get("state") != "rejected" or ack.get("pressed") != "false"
+                or ack.get("reason") not in {"stock_object_unavailable", "stock_combat_preempted"}
+                or any(field in ack for field in ("handlerObserved", "departureObserved", "sourceId"))):
+            return None
+        markers = {"dispatched": "false", "neutralized": "true", "optional": "true"}
+        if ack["reason"] == "stock_combat_preempted" or any(field in ack for field in markers):
+            if any(ack.get(field) != value for field, value in markers.items()):
+                return None
+        return offer
+
+    def reconcile_optional_use(self, intent, before, current, ack, offer):
+        if self.is_unconfirmed(current):
+            return
+        if current.generation == before.generation:
+            require(all(current.world.get(field) == before.world.get(field) for field in ("map", "night", "instance"))
+                    and (not current.actors or current.actors == before.actors),
+                    "Cancelled stock gathering changed its room scope or playable actors")
+        else:
+            require(current.world.get("hub") == "true" and current.world.get("heroDead") == "true",
+                    "Cancelled stock gathering did not remain in its room or return naturally to the hub")
+            self.scoped_arrival(before, current, current.map)
+        self.cancellations.append({"request": intent["request"], "token": intent["token"], "offer": offer,
+                                   "before": before.world, "after": current.world, "ack": ack})
+        self.cancelled_tokens.add(intent["token"])
+        self.pending = None
+        self.blocked_action = None
+
+    def policy_view(self, snapshot):
+        view = snapshot.view()
+        view["offers"] = [offer for offer in view["offers"] if offer["token"] not in self.cancelled_tokens]
+        return view
+
     @staticmethod
     def exit_scope(snapshot):
         return [snapshot.actors, *(snapshot.world.get(field) for field in
@@ -620,7 +669,8 @@ class Evidence:
         automatic = self.rejected_auto_destination()
         departure = self.rejected_departure_route()
         pickup = self.rejected_pickup_subject()
-        if automatic or departure or pickup:
+        optional = self.rejected_optional_use()
+        if automatic or departure or pickup or optional:
             intent, source = self.pending
             ack = current.acks.get(intent["request"])
             if ack == self.blocked_action["ack"]:
@@ -628,8 +678,10 @@ class Evidence:
                     self.reconcile_auto_exit(intent, source, current, ack, automatic)
                 elif departure:
                     self.reconcile_departure(intent, source, current, ack, departure)
-                else:
+                elif pickup:
                     self.reconcile_pickup(intent, source, current, ack, pickup)
+                else:
+                    self.reconcile_optional_use(intent, source, current, ack, optional)
         self.record_boss(current, events, event)
         self.record_story(before, current, event)
         self.check_replay(current, event)
@@ -827,6 +879,7 @@ class Journal:
         self.observed_transfers = 0
         self.observed_departures = 0
         self.observed_presentations = 0
+        self.recorded_cancellations = 0
         self.last_notice = None
         self.queued = set()
         if self.path.exists():
@@ -875,6 +928,11 @@ class Journal:
                     and event["presentation"] == self.evidence.presentations[self.observed_presentations],
                     "Observed presentation disagrees with its stock pickup evidence")
             self.observed_presentations += 1
+        elif kind == "action_cancellation":
+            require(self.recorded_cancellations < len(self.evidence.cancellations)
+                    and event["cancellation"] == self.evidence.cancellations[self.recorded_cancellations],
+                    "Action cancellation disagrees with its no-Use stock receipt")
+            self.recorded_cancellations += 1
         elif kind == "queue":
             request = event.get("request")
             if request is None and (match := re.match(r"queued env campaign ([^ ]+) ", event["message"])):
@@ -928,6 +986,8 @@ class Journal:
             summary.insert(-1, f"Observed night departures {len(proof.departures)}")
         if proof.presentations:
             summary.insert(-1, f"Observed loot presentations {len(proof.presentations)}")
+        if proof.cancellations:
+            summary.insert(-1, f"Optional actions cancelled before Use {len(proof.cancellations)}")
         if status == "failed" and snapshot:
             available = ", ".join(f"{offer.get('kind')} {offer.get('key')}" for offer in snapshot.offers[:10])
             summary.insert(-1, "Last live offers " + (available or "none"))
@@ -940,6 +1000,7 @@ class Journal:
                       observedAutoTransfers=len(proof.auto_transfers),
                       observedDepartures=len(proof.departures),
                       observedPresentations=len(proof.presentations),
+                      cancelledActions=len(proof.cancellations),
                       transcript=str(self.path), summary="\n".join(summary))
         atomic_json(physical(self.directory / "status.json"), result)
         notice = (status, state.get("map"), state.get("generation"), message)
@@ -1089,12 +1150,15 @@ def drive(stage, journal, version):
                 journal.add("observed_departure", departure=proof.departures[journal.observed_departures])
             while journal.observed_presentations < len(proof.presentations):
                 journal.add("observed_presentation", presentation=proof.presentations[journal.observed_presentations])
+            while journal.recorded_cancellations < len(proof.cancellations):
+                journal.add("action_cancellation", cancellation=proof.cancellations[journal.recorded_cancellations])
             current = proof.last
             failure = proof.blocked_action
             auto_wait = proof.rejected_auto_destination()
             departure_wait = proof.rejected_departure_route()
             pickup_wait = proof.rejected_pickup_subject()
-            if failure and not (auto_wait or departure_wait or pickup_wait):
+            optional_wait = proof.rejected_optional_use()
+            if failure and not (auto_wait or departure_wait or pickup_wait or optional_wait):
                 ack = failure["ack"]
                 detail = f"{failure['kind']} {failure['key']}: {ack['state']} ({ack.get('reason', 'no reason')})"
                 if not failure["retryable"]:
@@ -1135,6 +1199,8 @@ def drive(stage, journal, version):
                     message = f"Waiting for the new stock {departure_wait} night with four rebound actors."
                 elif pickup_wait:
                     message = f"Waiting for the live stock pickup presentation for {pickup_wait[1]} ({pickup_wait[0]})."
+                elif optional_wait:
+                    message = f"Waiting for a confirmed room after optional gathering cancellation ({optional_wait['key']})."
                 else:
                     message = "Waiting for native action confirmation."
                 journal.publish("running", message, version)
@@ -1160,7 +1226,7 @@ def drive(stage, journal, version):
                             "Fates narrative and cash-out observed. Four credited balances or the repeat-claim window could not be verified.")
                     journal.publish("running", "Waiting for four Fates reward receipts and the stock quest log.", version)
                 else:
-                    action = (next_action(current.view(), target, list(proof.history))
+                    action = (next_action(proof.policy_view(current), target, list(proof.history))
                               if current.actors or current.phase == "presentation" else
                               {"op": "wait", "reason": "Waiting for stock presentation or four playable actors"})
                     op = action.get("op")
