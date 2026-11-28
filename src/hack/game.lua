@@ -867,6 +867,24 @@ local function campaignOrdinaryWave(room, unit, encounter)
     and unit.ActivationFinished == true and not unit.CannotDieFromDamage
 end
 
+local function campaignFogDeath(g, world, unit, encounter)
+  local room, id = world.load.room, unit.ObjectId
+  if world.run.IsDreamRun
+    or world.load.name ~= "F_MiniBoss02" or room.Name ~= "F_MiniBoss02"
+    or room.Encounter ~= encounter or encounter.Name ~= "MiniBossFogEmitter" or encounter.CurrentWaveNum ~= 2
+    or unit.Name ~= "FogEmitter_Elite" or unit.Encounter ~= encounter or unit.ActivationFinished ~= true
+    or not g.RequiredKillEnemies or g.RequiredKillEnemies[id] ~= unit
+    or not encounter.ActiveSpawns or encounter.ActiveSpawns[id] ~= true
+    or not unit.DefaultAIData or unit.DefaultAIData.FogRadius ~= 725
+    or not unit.AdditionalAIFunctions or unit.AdditionalAIFunctions[1] ~= "FogAI"
+    or unit.CannotDieFromDamage or (unit.HitShields or 0) > 0 then return false end
+  -- FogAI's sole protection is the unqualified stock Generic flag. The
+  -- standalone elite has no phase to advance through Damage.
+  local flags = unit.InvulnerableFlags or {}
+  return flags.Generic == true and next(flags) == "Generic" and next(flags, "Generic") == nil
+    or not next(flags) and not g.GetLifeDataValue({ Id = id, Property = "Invulnerable" })
+end
+
 local function campaignKillMode(g, world, unit, encounter, continuous, guardianOwner)
   local room = world.load.room
   if not encounter or not activeCampaignEncounter(room, encounter) then return nil, "enemy_encounter_unconfirmed" end
@@ -885,10 +903,18 @@ local function campaignKillMode(g, world, unit, encounter, continuous, guardianO
     return nil, "enemy_health_unavailable"
   end
   if unit.InTransition or unit.ReachedAIStageEnd or unit.EarlyExit then return nil, "enemy_ai_transition" end
-  if next(unit.InvulnerableFlags or {}) then return nil, "enemy_invulnerable_flags" end
-  if next(unit.UntargetableFlags or {}) then return nil, "enemy_untargetable_flags" end
-  if type(g.GetLifeDataValue) ~= "function" then return nil, "enemy_native_life_unavailable" end
   -- Retail uses the same truth test for this optional native life property.
+  local flags = next(unit.InvulnerableFlags or {})
+  local untargetable = next(unit.UntargetableFlags or {})
+  if not untargetable and type(g.GetLifeDataValue) == "function" and not continuous and config
+    and config.stageName == "Campaign" and unit.Name == "FogEmitter_Elite"
+    and campaignFogDeath(g, world, unit, encounter)
+    and not campaignDamageMechanics(g, unit, encounter) then
+    return "kill", nil, false, true
+  end
+  if flags then return nil, "enemy_invulnerable_flags" end
+  if untargetable then return nil, "enemy_untargetable_flags" end
+  if type(g.GetLifeDataValue) ~= "function" then return nil, "enemy_native_life_unavailable" end
   if g.GetLifeDataValue({ Id = unit.ObjectId, Property = "Invulnerable" }) then return nil, "enemy_native_invulnerable" end
   local protected = campaignDamageMechanics(g, unit, encounter) or (room.Encounter and room.Encounter.GroupHealth)
   local armored = (unit.HitShields or 0) > 0 or (unit.HealthBuffer or 0) > 0
@@ -915,11 +941,11 @@ local function campaignKillTarget(g, world, unit, continuous)
   local room = world.load.room
   local encounter = campaignEncounter(g, world, unit)
   local owner = Guardian.spawnOwner(g, room, encounter)
-  local mode, reason, ordinaryWave = campaignKillMode(g, world, unit, encounter, continuous, owner)
+  local mode, reason, ordinaryWave, fogDeath = campaignKillMode(g, world, unit, encounter, continuous, owner)
   if not mode then return nil, reason end
   return { mode = mode, encounter = encounter, wave = encounter.CurrentWaveNum,
     guardianOwner = owner, guardianActor = owner and owner.ObjectId, guardianParent = owner and room.Encounter,
-    ordinaryWave = ordinaryWave == true,
+    ordinaryWave = ordinaryWave == true, fogDeath = fogDeath == true,
     phase = unit.CurrentPhase, stage = unit.AIStageActive, threshold = unit.AIEndHealthThreshold }
 end
 
@@ -1223,7 +1249,7 @@ function Game:KillAll(campaignGeneration, expectedTargets, encounterLease)
         if not current or current.mode ~= target.mode or method == "ordinary" and not current.ordinaryWave
           or current.encounter ~= target.encounter or not sameGuardianOwner(current, target)
           or current.phase ~= target.phase or current.stage ~= target.stage or current.wave ~= target.wave
-          or current.threshold ~= target.threshold then
+          or current.threshold ~= target.threshold or current.fogDeath ~= target.fogDeath then
           settleKill(request, "canceled", "campaign enemy phase or eligibility changed")
           return
         end
@@ -1247,11 +1273,16 @@ function Game:KillAll(campaignGeneration, expectedTargets, encounterLease)
       else
         -- Preserve the stock victim's presentation identity and body-retention flag.
         local args = { triggeredById = target.id, SkipDestroy = target.unit.SkipDestroy }
-        if world.survivorSeat or encounterLease then
+        if world.survivorSeat or encounterLease or target.fogDeath then
           args.AttackerTable, args.AttackerId = world.attacker, world.attackerId
         end
+        local required = target.fogDeath and g.RequiredKillEnemies
         returned, err = pcall(kill, target.unit, args)
-        if method == "ordinary" and returned and not target.unit.IsDead then
+        if returned and target.fogDeath and (target.unit.IsDead ~= true
+          or world.enemies[target.id] ~= nil or required[target.id] ~= nil
+          or target.encounter.ActiveSpawns[target.id]) then
+          returned, err = false, "stock Kill did not retire the required fog enemy"
+        elseif method == "ordinary" and returned and not target.unit.IsDead then
           returned, err = false, "stock Kill made no death progress"
         end
       end

@@ -543,4 +543,105 @@ do
   print(lines["stale-guardian"])
 end
 
+local function fogFixture()
+  local f = fixture()
+  local room = f.stock.CurrentRun.CurrentRoom
+  room.Name, f.game.roomLoad.name, f.game.map = "F_MiniBoss02", "F_MiniBoss02", "F_MiniBoss02"
+  room.ActiveEncounters = { f.encounter }
+  f.encounter.Name = "MiniBossFogEmitter"
+  local fog = f.spawn(1000001, "FogEmitter_Elite")
+  fog.IsAggroed, fog.Health, fog.MaxHealth, fog.HealthBuffer = false, 510, 510, 1450
+  fog.DefaultAIData, fog.AdditionalAIFunctions = { FogRadius = 725 }, { "FogAI" }
+  fog.InvulnerableFlags, fog.NativeInvulnerable = { Generic = true }, true
+  f.stock.RequiredKillEnemies = { [fog.ObjectId] = fog }
+  return f, fog
+end
+
+do
+  local fogData, fogAI, encounters = retail("EnemyData_FogEmitter"), retail("EnemyAILogic"), retail("EncounterData")
+  contains(fogData, 'AdditionalAIFunctions = { "FogAI" }')
+  contains(fogData, "FogRadius = 725")
+  contains(fogData, "HealthBuffer = 1450")
+  contains(fogAI, 'local distanceNotify = "WithinFogDistance"..enemy.ObjectId')
+  contains(fogAI, "SetUnitInvulnerable( enemy )")
+  contains(encounters, 'CancelSpawnsOnKill = { "FogEmitter_Elite" }')
+  contains(combat, "RequiredKillEnemies[victim.ObjectId] = nil")
+  contains(combat, "CheckAllRequiredKillEnemiesDead( victim.Encounter )")
+
+  if arg[2] then
+    local snapshot = assert(io.open(arg[2], "r"))
+    local source = snapshot:read("*a")
+    snapshot:close()
+    local world = assert(source:match("campaignWorld=[^\r\n]+"))
+    local enemy = assert(source:match("campaignFact=blockedEnemy[^\r\n]+"))
+    local clearAck = assert(source:match("campaignAck=rd33bffd3cadc43408a414c61f53e90e4[^\r\n]+"))
+    contains(world, "generation=65")
+    contains(world, "map=F_MiniBoss02")
+    contains(world, "encounter=MiniBossFogEmitter")
+    contains(world, "wave=2")
+    contains(enemy, "key=FogEmitter_Elite")
+    contains(enemy, "hp=510")
+    contains(enemy, "id=1000001")
+    contains(enemy, "value=enemy_invulnerable_flags")
+    contains(clearAck, "token=c1761")
+    contains(clearAck, "resolved=3")
+  end
+
+  local f, fog = fogFixture()
+  function f.stock.Kill(unit, args)
+    assert(unit == fog and args.triggeredById == fog.ObjectId and args.AttackerTable == f.hero)
+    assert(args.AttackerId == f.hero.ObjectId and fog.InvulnerableFlags.Generic and fog.HealthBuffer == 1450)
+    f.calls[#f.calls + 1] = "Kill"
+    unit.IsDead = true
+    f.stock.ActiveEnemies[unit.ObjectId] = nil
+    f.stock.RequiredKillEnemies[unit.ObjectId] = nil
+    f.encounter.ActiveSpawns[unit.ObjectId] = nil
+  end
+  local quote = clear(f)
+  assert(quote.method == "kill" and quote.wave == "2" and quote.key == "MiniBossFogEmitter")
+  assert(f.submit("fog-clear", quote.campaignOffer) and #f.scheduled == 1)
+  f.scheduled[1]()
+  local ack = assert(find(f.report(), "campaignAck", "fog-clear"))
+  assert(ack.state == "completed" and ack.reason == "stock_clear_returned" and ack.resolved == "1")
+  assert(ack.workerStarted == "1" and ack.workerReturned == "1" and #f.calls == 1)
+  assert(not clearOffer(f.report()) and not f.encounter.Completed)
+end
+
+for _, invalidate in ipairs({
+  function(f, fog) fog.InvulnerableFlags.Phase = true end,
+  function(f, fog) fog.UntargetableFlags = { Generic = true } end,
+  function(f, fog) fog.IsBoss, fog.Phases = true, 2 end,
+  function(f, fog) f.stock.RequiredKillEnemies[fog.ObjectId] = {} end,
+  function(f, fog) f.encounter.ActiveSpawns[fog.ObjectId] = nil end,
+  function(f) f.encounter.CurrentWaveNum = 1 end,
+  function(f) f.encounter.Name = "MiniBossFogEmitter_Shrine" end,
+  function(f) f.stock.CurrentRun.IsDreamRun = true end,
+}) do
+  local f, fog = fogFixture()
+  invalidate(f, fog)
+  assert(not clearOffer(f.report()) and #f.scheduled == 0)
+end
+
+do
+  local f, fog = fogFixture()
+  assert(f.submit("invalidated-fog", clear(f).campaignOffer))
+  fog.InvulnerableFlags.Script = true
+  f.scheduled[1]()
+  assert(f.game:KillAllReceipt().workerStarted == 0 and #f.calls == 0)
+end
+
+do
+  local f, fog = fogFixture()
+  f.stock.Kill = function(unit)
+    unit.IsDead = true
+    f.stock.RequiredKillEnemies[unit.ObjectId] = nil
+    f.encounter.ActiveSpawns[unit.ObjectId] = nil
+  end
+  assert(f.submit("partial-fog-death", clear(f).campaignOffer))
+  f.scheduled[1]()
+  local ack = assert(find(f.report(), "campaignAck", "partial-fog-death"))
+  assert(ack.state == "failed" and ack.resolved == "0" and ack.workerReturned == "1")
+  assert(f.stock.ActiveEnemies[fog.ObjectId] == fog)
+end
+
 print("ok mixed Campaign clear uses installed retail armor/hit-shield consumption and scoped worker receipts")
