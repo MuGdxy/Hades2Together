@@ -497,6 +497,41 @@ scheduled[#scheduled]()
 assert(lease.dispatched and survivorUses == 2 and freeCosts.Money == 0)
 g.HasResources = originalHasResources
 
+do
+  local oldName, oldMap, oldLoadName, oldEncounter = room.Name, authority.map, authority.roomLoad.name, room.Encounter
+  local oldRequired, oldObstacles, oldDistance = g.MapState.RoomRequiredObjects, g.MapState.ActiveObstacles, g.GetDistance
+  local oldHandler, oldDispatch = g.UseScyllaPearl, g.CallFunctionName
+  room.Name, authority.map, authority.roomLoad.name = "G_Boss01", "G_Boss01", "G_Boss01"
+  room.Encounter = { Name = "BossScylla01", Completed = true }
+  local pearl = { ObjectId = 821, Name = "MixerGBossDrop", OnUsedFunctionName = "UseScyllaPearl",
+    AddResources = { MixerGBoss = 1 }, ManualRecordUse = true }
+  g.MapState.RoomRequiredObjects, g.MapState.ActiveObstacles = { [821] = pearl }, { [821] = pearl }
+  local range = 160
+  g.GetDistance = function(args) assert(args.Id == 23 and args.DestinationId == 821); return range end
+  local pickups = 0
+  g.UseScyllaPearl = function(object, _, actor)
+    assert(object == pearl and actor == guests[3])
+    pickups = pickups + 1
+  end
+  g.CallFunctionName = function(name, ...) assert(name == "UseScyllaPearl"); g[name](...) end
+  local pearlLease = assert(authority:CampaignSurvivorUse(2))
+  assert(pearlLease.targets[821].object == pearl and not authority:UseWhilePrimaryDown(3, 821, pearlLease))
+  range = 100
+  assert(not authority:UseWhilePrimaryDown(3, 821)) -- no Campaign scope
+  assert(authority:UseWhilePrimaryDown(3, 821, pearlLease))
+  g.MapState.ActiveObstacles[821] = {}
+  scheduled[#scheduled]()
+  assert(pickups == 0 and not pearlLease.dispatched)
+  g.MapState.ActiveObstacles[821] = pearl
+  pearlLease = assert(authority:CampaignSurvivorUse(2))
+  assert(authority:UseWhilePrimaryDown(3, 821, pearlLease))
+  scheduled[#scheduled]()
+  assert(pickups == 1 and pearlLease.dispatched and not authority:UseWhilePrimaryDown(3, 821, pearlLease))
+  room.Name, authority.map, authority.roomLoad.name, room.Encounter = oldName, oldMap, oldLoadName, oldEncounter
+  g.MapState.RoomRequiredObjects, g.MapState.ActiveObstacles, g.GetDistance = oldRequired, oldObstacles, oldDistance
+  g.UseScyllaPearl, g.CallFunctionName = oldHandler, oldDispatch
+end
+
 local savedDown, queueThread = authority.primaryDown, g.thread
 authority.primaryDown = nil
 authority.PrimaryAlive = function() return authority.primaryDown == nil end
@@ -1935,6 +1970,123 @@ do
     assert(collected.sourceId == quote.id and collected.resource == "MixerGBoss"
       and collected.resourceBefore == "0" and collected.resourceAfter == "1")
 
+    local function testSurvivorPearl(circe)
+      local Down = import("hack/primary_down.lua")
+      local priorAlive, priorDown, priorUse = game.PrimaryAlive, game.CampaignPrimaryDown, game.CampaignSurvivorUse
+      local priorBind, priorSubmit, priorDistance = game.BindHero, game.SubmitInput, g.GetDistance
+      local priorGuestUse, priorResources = game.UseWhilePrimaryDown, g.GameState.Resources
+      local priorEligible, priorBalance = g.IsGameStateEligible, g.GetResourceAmount
+      local priorVoiceLines = g.GlobalVoiceLines
+      local down = { session = session, run = g.CurrentRun, hero = hero }
+      local actor = { ObjectId = 24 }
+      local lease = { seat = 4, actor = actor, slot = session.slots[4] }
+      local request = circe and "survivor-circe-pearl" or "survivor-ordinary-pearl"
+      local id, credit = pearl.ObjectId, 0
+      local eligibility = {}
+      local cinemated = false
+      room.Encounter = { Name = "BossScylla02", Completed = true }
+      game.primaryDown = down
+      game.PrimaryAlive = function() return false end
+      game.CampaignPrimaryDown = function() return true end
+      game.BindHero = function(_, seat) return seat == 1 and hero.ObjectId or seat == 4 and actor.ObjectId end
+      game.SubmitInput = function(_, _, seat, sample)
+        assert(seat == 4 and sample.buttons == 0)
+        return true
+      end
+      g.GetDistance = function(args) assert(args.Id == actor.ObjectId and args.DestinationId == id); return 100 end
+      game.CampaignSurvivorUse = function()
+        lease.targets, lease.range, lease.blocked = Down.campaignUseTargets(g)
+        return lease
+      end
+      g.GameState.Resources = { MixerOBoss = 3 }
+      g.GetResourceAmount = function(name) return g.GameState.Resources[name] or 0 end
+      g.IsGameStateEligible = function(_, requirements) return requirements == eligibility and circe end
+      g.GlobalVoiceLines = { AcquireMixerForCirceQuestVoiceLines = { GameStateRequirements = eligibility } }
+      local function grant(source)
+        assert(source == pearl)
+        credit = credit + 1
+        g.GameState.Resources.MixerGBoss = credit
+        g.MapState.ActiveObstacles[id], g.MapState.RoomRequiredObjects[id] = nil, nil
+        available, exists = false, false
+      end
+      local stock = setmetatable({ IsGameStateEligible = g.IsGameStateEligible, GlobalVoiceLines = g.GlobalVoiceLines,
+        UseConsumableItem = grant,
+        ScyllaQuestPearlPresentation = function(source, args, user)
+          assert(source == pearl and user == actor)
+          cinemated, inputAllowed, available = true, false, false
+          coroutine.yield()
+          grant(source)
+          coroutine.yield()
+          inputAllowed = true
+        end }, { __index = _G })
+      if arg[1] then
+        local handle = assert(io.open(arg[1] .. "/PresentationBiomeG.lua", "r"))
+        local source = handle:read("*a")
+        handle:close()
+        local first = assert(source:find("function UseScyllaPearl(", 1, true))
+        local last = assert(source:find("function ScyllaQuestPearlPresentation(", first, true))
+        assert(_G.load(source:sub(first, last - 1), "retail UseScyllaPearl", "t", stock))()
+      else
+        stock.UseScyllaPearl = function(source, args, user)
+          if circe then stock.ScyllaQuestPearlPresentation(source, args, user) else stock.UseConsumableItem(source) end
+        end
+      end
+      g.UseScyllaPearl = stock.UseScyllaPearl
+      game.campaignNativeObservers.wrappers.UseScyllaPearl = nil
+      local worker
+      game.UseWhilePrimaryDown = function(_, seat, target, original)
+        assert(seat == 4 and target == id and original == lease and not down.usePending)
+        lease.dispatched, down.usePending = true, pearl
+        worker = coroutine.create(function()
+          g.UseScyllaPearl(pearl, nil, actor)
+          down.usePending = nil
+        end)
+        assert(coroutine.resume(worker))
+        return true
+      end
+      g.MapState.ActiveObstacles, g.MapState.RoomRequiredObjects = { [id] = pearl }, { [id] = pearl }
+      available, exists = true, true
+      local function pearlQuote(view)
+        for _, row in ipairs(view) do
+          if row.campaignOffer and row.kind == "interact" and row.key == pearl.Name then return row end
+        end
+      end
+      pearl.ResourceCosts.Money = 1
+      assert(not pearlQuote(publish()))
+      pearl.ResourceCosts.Money = 0
+      g.MapState.ActiveObstacles[id] = { ObjectId = id }
+      assert(not pearlQuote(publish()))
+      g.MapState.ActiveObstacles[id] = pearl
+      local view = publish()
+      for key, value in pairs({ MixerHBoss = "0", MixerNBoss = "0", MixerOBoss = "3", MixerPBoss = "0" }) do
+        assert(find(view, "key", key, "resource").value == value)
+      end
+      local offered = assert(pearlQuote(view))
+      assert(offered.mode == "survivorUse" and offered.survivorActor == "24" and offered.zeroCosts == "Money/0")
+      assert(offered.resource == "MixerGBoss" and offered.grantAmount == "1" and submit(request, 8, offered.campaignOffer))
+      publish()
+      publish()
+      if circe then
+        assert(cinemated and credit == 0 and find(publish(), "campaignAck", request).state == "accepted")
+        assert(coroutine.resume(worker))
+        assert(credit == 1 and find(publish(), "campaignAck", request).state == "accepted")
+        assert(coroutine.resume(worker))
+      end
+      local ack = assert(find(publish(), "campaignAck", request))
+      assert(ack.state == "completed" and ack.reason == "stock_scylla_pearl_observed" and credit == 1,
+        table.concat({ ack.state, ack.reason or "no reason", credit }, "/"))
+      assert(ack.pressed == "false" and ack.dispatched == "true" and ack.survivorSeat == "4" and ack.zeroCosts == "Money/0")
+      assert(ack.sourceId == offered.id and ack.itemRemoved == "true" and ack.handlerObserved == "UseScyllaPearl")
+      assert(ack.resourceBefore == "0" and ack.resourceAfter == "1")
+      game.primaryDown, game.PrimaryAlive, game.CampaignPrimaryDown, game.CampaignSurvivorUse = nil, priorAlive, priorDown, priorUse
+      game.BindHero, game.SubmitInput, g.GetDistance = priorBind, priorSubmit, priorDistance
+      game.UseWhilePrimaryDown, g.GameState.Resources = priorGuestUse, priorResources
+      g.IsGameStateEligible, g.GetResourceAmount = priorEligible, priorBalance
+      g.GlobalVoiceLines = priorVoiceLines
+    end
+    testSurvivorPearl(false)
+    testSurvivorPearl(true)
+
     local rescue = { Name = "RestoredHouseRescue", ObjectId = 774464, OnUsedFunctionName = "FamilyRescuePresentation",
       UseText = "UseFamilyRescue", OnUsedFunctionArgs = { PanId = 774464, TextLineSet = { TrueEnding02 = {} } } }
     local zagreus = { Name = "NPC_Zagreus_01", ObjectId = 774442 }
@@ -2167,6 +2319,7 @@ local function verifyRetailScripts(scriptRoot)
   has(retail("InteractLogic"), "consumableItem.ResourceCosts = { Money = costOverride }")
   has(retail("RoomLogic"), "CreateConsumableItem( consumableId, lootData.Name, 0, args )")
   has(retail("ResourceLogic"), "if amount == 0 then")
+  has(retail("ResourceLogic"), "return GameState.Resources[name] or 0")
   has(retail("HarvestLogic"), "AddResource( source.ResourceName, resourceCount * resourceTimes, source.Name )")
   has(retail("HarvestLogic"), 'RemoveInputBlock({ Name = "UsePickaxePoint" })')
   has(retail("RoomLogic"), "room.ObjectStates[id][property] = value")

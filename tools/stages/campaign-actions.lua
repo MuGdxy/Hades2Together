@@ -752,6 +752,7 @@ local function observeNativeUse(state, g, name, source, args, current)
   local fields = move.action.fields
   if move.scope.world.flashback and fields.useApproachRange and current ~= move.scope.hero then return end
   if fields.requiredUseRetryFor and current ~= move.lease.actor then return end
+  if name == "UseScyllaPearl" and move.lease and current ~= move.lease.actor then return end
   local auto = fields.mode == "autoExit" and source.AutoActivate == true
   if not (move.pressed or move.pressSubmitting or auto or move.lease and move.lease.dispatched) then return end
   if exitObservers[name] then
@@ -1099,6 +1100,8 @@ local function collect(ctx, pendingClear)
       if exit then
         fields.destination, fields.destinationMode = object.Room.Name, "assigned"
         fields.reward = object.Room.ChosenRewardType
+      elseif handler == "UseScyllaPearl" then
+        fields.resource, fields.grantAmount = "MixerGBoss", object.AddResources.MixerGBoss
       end
       reachFields(ctx, object, id, fields, lease.actor.ObjectId)
       fields.range = lease.range
@@ -2264,7 +2267,8 @@ local function pumpScyllaPearl(state, request, ctx)
   local map, id = g.MapState, action.id
   local removed = map and not (map.RoomRequiredObjects and map.RoomRequiredObjects[id])
     and not (map.ActiveObstacles and map.ActiveObstacles[id]) and g.IdExists({ Id = id }) == false
-  if move.interactionObserved == "UseScyllaPearl" and type(move.pearlBefore) == "number" and removed then
+  if move.interactionObserved == "UseScyllaPearl" and type(move.pearlBefore) == "number" and removed
+    and (not move.lease or not pendingSurvivorUse(ctx)) then
     local amount = g.GetResourceAmount("MixerGBoss")
     if type(amount) == "number" and amount - move.pearlBefore == action.fields.grantAmount then
       local row = request.row
@@ -2275,7 +2279,9 @@ local function pumpScyllaPearl(state, request, ctx)
     end
   end
   move.presentationWaits = (move.presentationWaits or 0) + 1
-  if move.presentationWaits > 600 then return finish(state, request, "failed", "stock_scylla_pearl_unconfirmed") end
+  if move.presentationWaits > (move.lease and 900 or 600) then
+    return finish(state, request, "failed", "stock_scylla_pearl_unconfirmed")
+  end
 end
 
 local function sameSpellRoom(start, ctx)
@@ -2468,6 +2474,7 @@ local function pumpSurvivorUse(state, request, ctx)
     return finish(state, request, "rejected", "action_scope_changed")
   end
   if handler == "UseLoot" then return pumpLootPresentation(state, request, ctx) end
+  if handler == "UseScyllaPearl" then return pumpScyllaPearl(state, request, ctx) end
   local fields = action.fields
   local retry = fields.requiredUseRetryFor
   local direct = fields.requiredUseRoot or fields.survivorExitRetryFor
@@ -3092,8 +3099,9 @@ local function observe(state, ctx, kind, key, value, detail, identity)
 end
 
 local resourceKeys = {
-  "MixerIBoss", "MixerQBoss", "HadesSpearPoints", "MixerMythic", "MixerShadow", "PlantFMoly",
-  "MixerFBoss", "MixerGBoss", "PlantGLotus", "PlantFNightshade", "PlantNMoss", "PlantChaosThalamus",
+  "MixerFBoss", "MixerGBoss", "MixerHBoss", "MixerIBoss", "MixerNBoss", "MixerOBoss", "MixerPBoss", "MixerQBoss",
+  "HadesSpearPoints", "MixerMythic", "MixerShadow", "PlantFMoly",
+  "PlantGLotus", "PlantFNightshade", "PlantNMoss", "PlantChaosThalamus",
 }
 local upgradeKeys = {
   "WorldUpgradeAltRunDoor", "WorldUpgradeSurfacePenaltyCure", "WorldUpgradeStormStop",
