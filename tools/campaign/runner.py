@@ -22,6 +22,13 @@ TICKS = re.compile(r"[1-9][0-9]{0,18}\Z")
 ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}\Z")
 PID = re.compile(r"^pid=([1-9][0-9]*) endpoint=127\.0\.0\.1:27780$", re.M)
 SEATS = {"1", "2", "3", "4"}
+CHILDHOOD_ROOM = "Flashback_Hub_Main"
+CHILDHOOD_STORIES = {
+    "HypnosHideAndSeek01": ("NPC_Hypnos_01", "583657"),
+    "InspectHomerReveal01": ("InspectPoint", "583651"),
+    "OdysseusHideAndSeek01": ("NPC_Odysseus_01", None),
+    **{f"HecateHideAndSeek{part}": ("NPC_Hecate_Story_01", "583639") for part in ("Intro01", "01", "02", "03")},
+}
 QUEST = "QuestRescueFatesTrue"
 RESOURCE = "WeaponPointsRare"
 CREDITS = "EndCredits01"
@@ -243,6 +250,22 @@ class Snapshot:
                 and self.summary.get("instance") == self.world.get("instance")
                 and self.summary.get("mapGeneration") == self.world.get("generation"))
 
+    def childhood_actor(self):
+        world = self.world
+        seat, actor = world.get("primarySeat"), world.get("primaryActor")
+        if (self.map != CHILDHOOD_ROOM or not self.stock_room_ready() or not self.members or not self.night
+                or not number(world.get("instance")) or seat not in SEATS or not number(actor)
+                or world.get("hub") != "true" or world.get("dream") != "false"
+                or world.get("handlingDeath") != "false" or world.get("flashback") == "false"
+                or self.phase not in {"retired", "presentation"}):
+            return None
+        slot, hero = self.slots[seat], self.heroes.get(actor, {})
+        if (slot.get("actor") == actor and (self.phase == "presentation" or slot.get("inputBound") == "true")
+                and hero.get("seat") == seat
+                and hero.get("kind") == "PlayerMelFlashback" and hero.get("alive") == "true"):
+            return actor
+        return None
+
     def stock_wipe_roster(self):
         world = self.world
         primary, primary_actor = world.get("primarySeat"), world.get("primaryActor")
@@ -411,6 +434,8 @@ class Evidence:
         self.history = []
         self.cocoon_observations = []
         self.cocoon_retirements = []
+        self.childhood_room = None
+        self.childhood_returns = []
         self.arachne_rooms = {}
         self.failures = []
         self.dispatch_expiries = {}
@@ -522,6 +547,8 @@ class Evidence:
         return []
 
     def action_source(self, snapshot, offer):
+        if snapshot.map == CHILDHOOD_ROOM:
+            return self.legacy_childhood_intro(snapshot, offer) or self.childhood_offer(snapshot, offer)
         if self.death_presentation:
             return (self.stock_room_scope(snapshot.world) == self.stock_room_scope(self.death_presentation.world)
                     and self.death_dialogue_offer(snapshot) == offer)
@@ -840,6 +867,10 @@ class Evidence:
                     and not any(field in ack for field in ("targetId", "targetName", "damageUnit")),
                     "Ordinary clear receipt disagrees with its exact stock wave")
         if state != "completed":
+            return
+        if before.map == CHILDHOOD_ROOM and not self.legacy_childhood_intro(before, offer):
+            if self.check_childhood_action(before, current, offer, ack):
+                self.confirm_action(intent, before, current, ack)
             return
         if self.death_presentation:
             if self.check_death_dialogue(before, current, offer, ack):
@@ -1235,6 +1266,105 @@ class Evidence:
         self.palace_returns.append({"opening": opening["request"], "advance": advance["request"], "dialogue": opening["ack"]["dialogue"],
                                     "before": source.world, "after": current.world, "loaded": loaded})
         self.palace_opening = None
+
+    @staticmethod
+    def legacy_childhood_intro(snapshot, offer):
+        world = snapshot.world
+        return (world.get("flashbackRevision") is None and snapshot.phase == "presentation"
+                and world.get("screen") == "Dialog" and world.get("dialogue") == "HecateHideAndSeekIntro01"
+                and world.get("waiter") == "NarrativeLineNextInput" and offer.get("event") == world["waiter"]
+                and offer.get("kind") == "advance" and offer.get("key") == world["dialogue"]
+                and offer.get("mode") == "notify")
+
+    @staticmethod
+    def childhood_dialogue(world):
+        key = world.get("dialogue")
+        name, target = CHILDHOOD_STORIES.get(key, (None, None))
+        source = world.get("dialogueSourceId")
+        if (world.get("screen") == "Dialog" and world.get("waiter") == "NarrativeLineNextInput"
+                and name and world.get("dialogueSourceName") == name and number(source)
+                and (target is None or source == target) and number(world.get("line"))):
+            return key
+        return None
+
+    def childhood_offer(self, snapshot, offer):
+        if not snapshot.childhood_actor():
+            return False
+        world = snapshot.world
+        key, mode = offer.get("key"), offer.get("mode")
+        if offer.get("kind") == "advance":
+            return (snapshot.phase == "presentation" and self.childhood_dialogue(world) == key
+                    and mode == "notify" and offer.get("event") == world["waiter"]
+                    and not any(field in offer for field in ("id", "parentRequest")))
+        if (snapshot.phase != "retired" or world.get("inputAllowed") != "true" or world.get("screen") != "none"
+                or snapshot.slots[world["primarySeat"]].get("eligible") != "true"
+                or mode != "use" or not free_stock_use(offer) or not number(offer.get("id"))):
+            return False
+        name, target = CHILDHOOD_STORIES.get(key, (None, None))
+        if not name or offer.get("object") != name or (target and offer["id"] != target):
+            return False
+        if key == "InspectHomerReveal01":
+            return (world.get("flashbackRevision") == "1" and world.get("flashback") == "true"
+                    and offer.get("kind") == "interact" and offer.get("handler") == "UseInspectPoint"
+                    and offer.get("purpose") == "flashbackInspect" and snapshot.has_recorded_text("HypnosHideAndSeek01"))
+        return (key != "HecateHideAndSeekIntro01" and offer.get("kind") == "dialogue"
+                and offer.get("handler") == "UseNPC" and offer.get("npc") == name)
+
+    def childhood_arrival(self, before, current):
+        if (current.map != "Hub_Main" or current.phase not in {"retired", "presentation"}
+                or not current.stock_room_ready() or current.members != before.members
+                or current.world.get("hub") != "true"):
+            return None
+        loaded = self.scoped_arrival(before, current, "Hub_Main")
+        require(self.newer_room_event(before, loaded), "Childhood flashback lacks a new ordinary Crossroads room instance")
+        return loaded
+
+    def check_childhood_action(self, before, current, offer, ack):
+        require(self.childhood_offer(before, offer), "Childhood action lacks the original stock offer and child actor")
+        key = offer["key"]
+        advance = offer["kind"] == "advance"
+        if advance:
+            require(ack.get("reason") == "stock_dialogue_advanced", "Childhood dialogue lacks its stock waiter receipt")
+        else:
+            inspect = key == "InspectHomerReveal01"
+            reason = "stock_flashback_presentation_observed" if inspect else "stock_use_observed"
+            require(ack.get("reason") == reason and ack.get("pressed") == "true"
+                    and (ack.get("handlerObserved"), ack.get("sourceId"), ack.get("sourceName")) ==
+                        (offer["handler"], offer["id"], offer["object"])
+                    and (not inspect or ack.get("dialogue") == key and ack.get("waiter") == "NarrativeLineNextInput"),
+                    "Childhood opening receipt disagrees with the original native object")
+        if self.is_unconfirmed(current):
+            return False
+        if current.generation != before.generation:
+            return advance and key == "HecateHideAndSeek03" and bool(self.childhood_arrival(before, current))
+        require(self.stock_room_scope(current.world) == self.stock_room_scope(before.world)
+                and current.members == before.members, "Childhood action changed its room or four connections")
+        if current.childhood_actor() != before.childhood_actor():
+            return False
+        world = current.world
+        if not advance:
+            return self.childhood_dialogue(world) == key and world.get("dialogueSourceId") == offer["id"]
+        return (self.childhood_dialogue(world) and int(world["line"]) > int(before.world["line"])
+                or world.get("screen") == "none" and world.get("waiter") in {None, "none"})
+
+    def record_childhood(self, current):
+        if current.childhood_actor():
+            self.childhood_room = self.childhood_room or current
+            return
+        source = self.childhood_room
+        if (not source or current.generation == source.generation or current.phase != "retired"
+                or not current.actors):
+            return
+        primary = current.heroes.get(current.world.get("primaryActor"), {})
+        if primary.get("kind") != "_PlayerUnit" or primary.get("id") not in current.actors:
+            return
+        scope = self.stock_room_scope(source.world)
+        final = next((action for action in reversed(self.history) if action["kind"] == "advance"
+                      and action["key"] == "HecateHideAndSeek03" and self.stock_room_scope(action["before"]) == scope), None)
+        if final and (loaded := self.childhood_arrival(source, current)):
+            self.childhood_returns.append({"advance": final["request"], "before": source.world,
+                                           "after": current.world, "loaded": loaded, "actors": current.actors})
+            self.childhood_room = None
 
     @staticmethod
     def scylla_pearl_offer(snapshot, offer):
@@ -2484,7 +2614,7 @@ class Evidence:
             self.last_loaded_generation = current.generation
         if not before or current.generation != before.generation:
             self.generation_since = event["at"]
-        if current.actors and not self.is_unconfirmed(current):
+        if current.actors and current.map != CHILDHOOD_ROOM and not self.is_unconfirmed(current):
             require(current.world.get("generation") == current.summary.get("mapGeneration")
                     and current.map == current.summary.get("map"), "Four actors do not belong to the reported stock room")
             known = self.rooms.setdefault(current.generation, current.map)
@@ -2543,6 +2673,7 @@ class Evidence:
         self.record_boss(current, events, event)
         self.record_story(before, current, event)
         self.record_palace_return(current)
+        self.record_childhood(current)
         if not self.pending and (loaded := self.death_arrival(current)):
             self.death_returns.append({"before": self.death_presentation.world, "after": current.world, "loaded": loaded})
             self.death_presentation = None
@@ -2695,7 +2826,7 @@ class Evidence:
         self.mark("fates_reward_and_replay", snapshot, event)
 
     def result(self, target, rooms):
-        if self.blocked_action or self.purchase_ready:
+        if self.blocked_action or self.purchase_ready or self.last and self.last.map == CHILDHOOD_ROOM:
             return None
         if rooms:
             return "diagnostic" if len(self.rooms) >= rooms and self.last.actors and not self.pending else None
@@ -2942,6 +3073,7 @@ class Journal:
         self.observed_departures = 0
         self.observed_presentations = 0
         self.recorded_palace_returns = 0
+        self.recorded_childhood_returns = 0
         self.recorded_cancellations = 0
         self.recorded_browse_attempts = 0
         self.recorded_purchase_recoveries = 0
@@ -3088,6 +3220,11 @@ class Journal:
                     and event["presentation"] == self.evidence.presentations[self.observed_presentations],
                     "Observed presentation disagrees with its stock pickup evidence")
             self.observed_presentations += 1
+        elif kind == "childhood_return":
+            require(self.recorded_childhood_returns < len(self.evidence.childhood_returns)
+                    and event["arrival"] == self.evidence.childhood_returns[self.recorded_childhood_returns],
+                    "Childhood ending disagrees with the original dialogue and ordinary Crossroads readback")
+            self.recorded_childhood_returns += 1
         elif kind == "action_cancellation":
             require(self.recorded_cancellations < len(self.evidence.cancellations)
                     and event["cancellation"] == self.evidence.cancellations[self.recorded_cancellations],
@@ -3259,6 +3396,8 @@ class Journal:
             summary.insert(-1, f"Stock boss presentation actions verified {len(proof.continuations)}")
         if proof.palace_returns:
             summary.insert(-1, f"Stock palace returns to the Crossroads {len(proof.palace_returns)}")
+        if proof.childhood_returns:
+            summary.insert(-1, f"Stock childhood flashbacks returned to the Crossroads {len(proof.childhood_returns)}")
         if proof.clear_retirements:
             summary.insert(-1, f"Failed clears retired after stock return {len(proof.clear_retirements)}")
         if proof.clear_wave_retirements:
@@ -3285,6 +3424,7 @@ class Journal:
                       confirmedContinuations=len(proof.continuations),
                       pendingContinuation=proof.continuation_pending[0] if proof.continuation_pending else None,
                       palaceReturns=len(proof.palace_returns),
+                      childhoodReturns=len(proof.childhood_returns),
                       failedActions=len(proof.failures), lastFailure=failure,
                       observedAutoTransfers=len(proof.auto_transfers),
                       observedDepartures=len(proof.departures),
@@ -3538,6 +3678,8 @@ def drive(stage, journal, version):
                 journal.add("observed_cocoon_break", action=proof.cocoon_observations[journal.recorded_cocoon_observations])
             while journal.recorded_palace_returns < len(proof.palace_returns):
                 journal.add("palace_return", arrival=proof.palace_returns[journal.recorded_palace_returns])
+            while journal.recorded_childhood_returns < len(proof.childhood_returns):
+                journal.add("childhood_return", arrival=proof.childhood_returns[journal.recorded_childhood_returns])
             while journal.failed_actions < len(proof.failures):
                 journal.add("action_failure", action=proof.failures[journal.failed_actions])
             if retirement := proof.cocoon_timeout_retirement():
