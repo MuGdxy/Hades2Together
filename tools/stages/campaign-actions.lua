@@ -121,7 +121,7 @@ local function worldFor(game, g)
     heroDead = hero and hero.IsDead == true or false, screen = screen and screen.Name or "none",
     roomDepth = run and run.RunDepthCache or "unknown",
     usedBlockDeath = load ~= nil and room.UsedBlockDeath == true,
-    navigationRevision = navigationRevision, arachneRevision = 1,
+    navigationRevision = navigationRevision, arachneRevision = 2,
     primarySeat = game.hostSeat, primaryActor = primaryActor or "none",
     primaryDown = load ~= nil and game.CampaignPrimaryDown and game:CampaignPrimaryDown(room) == true or false }
   local focus = load and load.mapState.ActiveUseTarget
@@ -564,17 +564,23 @@ end
 local exitObservers = { DeathAreaSwitchRoom = true, UseEscapeDoor = true, UseDreamRunDoor = true, AttemptUseDoor = true }
 
 local function observeNativeUse(state, g, name, source, args, current)
-  if name == "Kill" then
+  if name == "Kill" or name == "HealthTickDecrementPresentation" then
     local move = observingObject(state, g, source)
-    local primaryWeapons = g.WeaponSetLookups and g.WeaponSetLookups.HeroPrimaryWeaponsLinked
     if move and move.action.fields.purpose == "arachneCocoon" and move.attackSamples
       and g.MapState.ActiveObstacles == move.obstacles and move.obstacles[source.ObjectId] == source
-      and g.CurrentRun.Hero == move.scope.hero and args and args.AttackerTable == move.scope.hero
-      and args.AttackerId == move.action.fields.actorId and args.Killed == true
-      and not args.EffectName and primaryWeapons and primaryWeapons[args.SourceWeapon]
-      and not args.SourceWeapon:match("Dash$") and not args.SourceWeapon:match("Charged")
-      and source.HealthTicks <= 0 then
-      move.cocoonWeapon = args.SourceWeapon
+      and g.CurrentRun.Hero == move.scope.hero and args and source.HealthTicks <= 0 then
+      local actorId = move.action.fields.actorId
+      if args.AttackerId and args.AttackerId ~= actorId
+        or args.AttackerTable and args.AttackerTable ~= move.scope.hero then
+        move.foreignCocoonHit = true
+      elseif args.AttackerId == actorId and (name ~= "Kill" or args.Killed == true) then
+        local weapons = g.WeaponSetLookups and g.WeaponSetLookups.HeroPrimaryWeaponsLinked
+        local weapon = args.SourceWeapon
+        if not args.EffectName and weapons and weapons[weapon]
+          and not weapon:match("Dash$") and not weapon:match("Charged") then
+          move.cocoonWeapon = weapon
+        end
+      end
     end
     return
   end
@@ -652,6 +658,7 @@ local function installObservers(state, g, game)
   bind("LeaveRoom")
   bind("AcceptAndCloseSpellScreen")
   bind("Kill")
+  bind("HealthTickDecrementPresentation")
   for name in pairs(exitObservers) do bind(name) end
   for name, kind in pairs(objectKinds) do
     if kind ~= "exit" then bind(name) end
@@ -1537,20 +1544,23 @@ local function pumpCocoon(state, request, ctx)
     or ctx.world.handlingDeath or ctx.world.heroDead or g.MapState.ActiveObstacles ~= move.obstacles then
     return finish(state, request, "rejected", "stock_cocoon_scope_changed")
   end
-  if move.cocoonWeapon and object.IsDead and object.HealthTicks <= 0
+  if move.attackSamples and object.IsDead and object.HealthTicks <= 0
     and move.obstacles[id] == nil and stockCocoonDestroyed(ctx.room, id) then
     submitSample(ctx, 0, 0)
+    if move.foreignCocoonHit and not move.cocoonWeapon then
+      return finish(state, request, "rejected", "stock_cocoon_other_attacker")
+    end
     row.targetId, row.targetName, row.actorId = id, object.Name, actorId
     row.sourceWeapon, row.attackSamples = move.cocoonWeapon, move.attackSamples
     row.ticksBefore, row.ticksAfter = move.ticksBefore, object.HealthTicks
-    return finish(state, request, "completed", "stock_cocoon_broken")
+    return finish(state, request, "completed", move.cocoonWeapon and "stock_cocoon_broken" or "stock_cocoon_break_observed")
   end
   move.step = move.step + 1
   if move.step > 780 or move.start and g._worldTime and g._worldTime - move.start > 19 then
     submitSample(ctx, 0, 0)
     return finish(state, request, "failed", "stock_cocoon_break_unconfirmed")
   end
-  if move.cocoonWeapon then
+  if move.attackSamples and move.obstacles[id] == object and (object.HealthTicks <= 0 or object.IsDead) then
     -- The retail death path can yield in the room reward before unregistering the obstacle.
     submitSample(ctx, 0, 0)
     return

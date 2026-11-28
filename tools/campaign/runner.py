@@ -741,7 +741,7 @@ class Evidence:
                     "Ordinary clear receipt disagrees with its exact stock wave")
         if state != "completed":
             return
-        if offer.get("purpose") == "arachneCocoon" or ack.get("reason") == "stock_cocoon_broken":
+        if offer.get("purpose") == "arachneCocoon" or ack.get("reason") in {"stock_cocoon_broken", "stock_cocoon_break_observed"}:
             if self.check_cocoon_break(before, current, offer, ack):
                 self.confirm_action(intent, before, current, ack)
             return
@@ -869,23 +869,46 @@ class Evidence:
         require(self.cocoon_source(before, offer), "Cocoon strike lacks its live stock obstacle and primary actor")
         ticks_after = ack.get("ticksAfter", "")
         weapon = ack.get("sourceWeapon", "")
-        require(ack.get("reason") == "stock_cocoon_broken" and ack.get("pressed") == "true"
+        reason = ack.get("reason")
+        require(ack.get("pressed") == "true"
                 and (ack.get("targetId"), ack.get("targetName"), ack.get("actorId")) ==
                     (offer["id"], offer["key"], offer["actorId"])
                 and number(ack.get("attackSamples")) and number(ack.get("ticksBefore"))
                 and re.fullmatch(r"-?[0-9]{1,2}", ticks_after) and int(ticks_after) <= 0
-                and re.fullmatch(r"Weapon(?:StaffSwing|Axe|Dagger|Torch|Lob|Suit)[A-Za-z0-9]*", weapon)
-                and not weapon.endswith(("Dash", "Charged", "ChargedPulse")),
-                "Cocoon receipt does not prove the quoted body broke the exact stock obstacle with Attack1")
-        require(self.stock_room_scope(before.world) == self.stock_room_scope(current.world)
-                and current.world.get("encounter") == before.world.get("encounter")
-                and current.members == before.members and current.world.get("primaryActor") == offer["actorId"],
+                and (reason == "stock_cocoon_broken"
+                     and re.fullmatch(r"Weapon(?:StaffSwing|Axe|Dagger|Torch|Lob|Suit)[A-Za-z0-9]*", weapon)
+                     and not any(tag in weapon for tag in ("Dash", "Charged", "Special"))
+                     or reason == "stock_cocoon_break_observed" and not weapon),
+                "Cocoon receipt disagrees with the quoted Attack1 body, obstacle or tick change")
+        require(self.same_cocoon_room(before, current, offer),
                 "Cocoon break left the quoted world, encounter or party")
+        return self.cocoon_destroyed(before, current, offer)
+
+    def same_cocoon_room(self, before, current, offer):
+        return (self.stock_room_scope(before.world) == self.stock_room_scope(current.world)
+                and current.world.get("encounter") == before.world.get("encounter")
+                and current.members == before.members and current.world.get("primaryActor") == offer["actorId"])
+
+    @staticmethod
+    def cocoon_destroyed(before, current, offer):
         matching = [fact for fact in current.facts if fact["kind"] == "cocoon" and fact.get("key") == offer["id"]]
         return (current.stock_room_ready() and current.bindings == before.actors
                 and len(matching) == 1 and matching[0].get("value") == "destroyed"
                 and not any(row.get("purpose") == "arachneCocoon" and row.get("id") == offer["id"]
                             for row in current.offers))
+
+    def reconcile_legacy_cocoon(self):
+        if not self.pending or not self.blocked_action:
+            return
+        intent, before = self.pending
+        failure, current = self.blocked_action, self.blocked_snapshot
+        offer, ack = failure["offer"], failure["ack"]
+        if (before.world.get("arachneRevision") == "1" and ack.get("state") == "rejected"
+                and ack.get("reason") == "stock_cocoon_target_unavailable" and ack.get("pressed") == "true"
+                and self.cocoon_source(before, offer) and self.same_cocoon_room(before, current, offer)
+                and self.cocoon_destroyed(before, current, offer)):
+            self.confirm_action({**intent, "observedCocoonBreak": offer["id"]}, before, current, ack)
+            self.blocked_action = None
 
     @staticmethod
     def check_ordinary_clear(ack):
@@ -1926,6 +1949,7 @@ class Evidence:
         old_history = len(self.history)
         self.check_continuation(current, event)
         self.check_action(current, events, event, queue)
+        self.reconcile_legacy_cocoon()
         automatic = self.rejected_auto_destination()
         departure = self.rejected_departure_route()
         pickup = self.unconfirmed_pickup_subject()

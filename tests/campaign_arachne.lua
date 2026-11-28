@@ -46,6 +46,7 @@ local function fixture(biome, withEnemy)
     HasLineOfSight = function() return true end,
     HasWaitUntil = function(event) return event == "ArachneRewardFound" and waiting end,
     WeaponSetLookups = { HeroPrimaryWeaponsLinked = { WeaponStaffSwing = true } },
+    HealthTickDecrementPresentation = function() end,
     Kill = function() end, -- tests control each stock effect independently of the observer
   }
   rom = { game = g }
@@ -147,7 +148,13 @@ wrong.cocoon.HealthTicks = 0
 wrong.g.Kill(wrong.cocoon, { AttackerTable = { ObjectId = 1 }, AttackerId = 1,
   SourceWeapon = "WeaponStaffSwing", Killed = true })
 wrong.cocoon.IsDead, wrong.room.ObjectStates[11], wrong.map.ActiveObstacles[11] = true, { Destroyed = true }, nil
-assert(wrong.ack().state == "rejected")
+assert(wrong.ack().reason == "stock_cocoon_other_attacker")
+local late = fixture("F", false)
+late.start()
+late.cocoon.HealthTicks = 0
+assert(late.ack().state == "accepted") -- the hit spent its final tick while death was still in progress
+late.cocoon.IsDead, late.room.ObjectStates[11], late.map.ActiveObstacles[11] = true, { Destroyed = true }, nil
+assert(late.ack().reason == "stock_cocoon_break_observed")
 local departed = fixture("F", false)
 departed.start()
 departed.g.SessionState.MapLoads = 63
