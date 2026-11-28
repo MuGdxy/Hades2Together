@@ -885,6 +885,28 @@ local function campaignFogDeath(g, world, unit, encounter)
     or not next(flags) and not g.GetLifeDataValue({ Id = id, Property = "Invulnerable" })
 end
 
+-- Only reviewed, self-contained stock death entries belong here. A boss name
+-- alone cannot authorize abbreviated combat (e.g. split-body guardians).
+local fastGuardian = {
+  F_Boss01 = { encounter = "BossHecate01", name = "Hecate", death = "HecateKillPresentation" },
+  F_Boss02 = { encounter = "BossHecate02", name = "Hecate", death = "HecateKillPresentation" },
+}
+
+local function campaignGuardianDeath(g, world, unit, encounter)
+  local room, roster = world.load.room, g.RequiredKillEnemies
+  local guard = fastGuardian[world.load.name]
+  return guard and not world.run.IsDreamRun and room.Name == world.load.name and room.Encounter == encounter
+    and encounter.Name == guard.encounter and encounter.EncounterType == "Boss"
+    and encounter.WipeEnemiesOnKill == guard.name and not encounter.BossKillPresentation
+    and unit.Name == guard.name and unit.IsBoss == true and unit.ActivationFinished == true
+    and unit.OnDeathFunctionName == guard.death and type(unit.OnDeathFunctionArgs) == "table"
+    and type(g[guard.death]) == "function" and not unit.SkipDeathFunction
+    and not unit.RoomRequiredObject and not (world.map.RoomRequiredObjects or {})[unit.ObjectId]
+    and unit.DamageType ~= "Ally" and unit.DamageType ~= "Neutral"
+    and not unit.InTransition and not unit.EarlyExit and not unit.IsDead
+    and finite(unit.Health) and unit.Health > 0 and roster and roster[unit.ObjectId] == unit
+end
+
 local function campaignKillMode(g, world, unit, encounter, continuous, guardianOwner)
   local room = world.load.room
   if not encounter or not activeCampaignEncounter(room, encounter) then return nil, "enemy_encounter_unconfirmed" end
@@ -892,6 +914,10 @@ local function campaignKillMode(g, world, unit, encounter, continuous, guardianO
     return nil, "outside_guardian_encounter"
   end
   if not encounter.InProgress or encounter.Completed then return nil, "enemy_encounter_inactive" end
+  -- Kill performs stock wipe, child-encounter cleanup, dialogue and signaling.
+  -- Do not wait for an AI stage or its damage threshold to become available.
+  if not continuous and config and config.stageName == "Campaign"
+    and campaignGuardianDeath(g, world, unit, encounter) then return "kill", nil, false, nil, true end
   if encounter.PreSpawning and not unit.IsAggroed then return nil, "enemy_pre_spawn_not_aggroed" end
   if unit.RoomRequiredObject or (world.map.RoomRequiredObjects or {})[unit.ObjectId]
     or unit.DamageType == "Ally" or unit.DamageType == "Neutral"
@@ -941,19 +967,21 @@ local function campaignKillTarget(g, world, unit, continuous)
   local room = world.load.room
   local encounter = campaignEncounter(g, world, unit)
   local owner = Guardian.spawnOwner(g, room, encounter)
-  local mode, reason, ordinaryWave, fogDeath = campaignKillMode(g, world, unit, encounter, continuous, owner)
+  local mode, reason, ordinaryWave, fogDeath, guardianDeath = campaignKillMode(g, world, unit, encounter, continuous, owner)
   if not mode then return nil, reason end
   return { mode = mode, encounter = encounter, wave = encounter.CurrentWaveNum,
     guardianOwner = owner, guardianActor = owner and owner.ObjectId, guardianParent = owner and room.Encounter,
-    ordinaryWave = ordinaryWave == true, fogDeath = fogDeath == true,
-    phase = unit.CurrentPhase, stage = unit.AIStageActive, threshold = unit.AIEndHealthThreshold }
+    ordinaryWave = ordinaryWave == true, fogDeath = fogDeath == true, guardianDeath = guardianDeath == true,
+    phase = not guardianDeath and unit.CurrentPhase or nil, stage = not guardianDeath and unit.AIStageActive or nil,
+    threshold = not guardianDeath and unit.AIEndHealthThreshold or nil }
 end
 
 local function campaignWaveTargets(targets, anchor, method)
   local kills, ordinary, armor = {}, {}, false
   for _, target in ipairs(targets) do
+    if not method and target.guardianDeath then return { target, method = "guardianKill" } end
     if target.encounter == anchor.encounter and target.wave == anchor.wave then
-      if target.mode == "kill" then kills[#kills + 1] = target end
+      if target.mode == "kill" and not target.guardianDeath then kills[#kills + 1] = target end
       if target.ordinaryWave then
         ordinary[#ordinary + 1] = target
         armor = armor or target.mode == "damage"
@@ -1047,7 +1075,8 @@ local function sameCampaignTargets(a, b)
   for i, x in ipairs(a) do
     local y = b[i]
     if x.unit ~= y.unit or x.id ~= y.id or x.mode ~= y.mode or x.encounter ~= y.encounter or not sameGuardianOwner(x, y)
-      or x.wave ~= y.wave or x.phase ~= y.phase or x.stage ~= y.stage or x.threshold ~= y.threshold then return false end
+      or x.guardianDeath ~= y.guardianDeath or x.wave ~= y.wave
+      or x.phase ~= y.phase or x.stage ~= y.stage or x.threshold ~= y.threshold then return false end
   end
   return true
 end
@@ -1249,7 +1278,9 @@ function Game:KillAll(campaignGeneration, expectedTargets, encounterLease)
         if not current or current.mode ~= target.mode or method == "ordinary" and not current.ordinaryWave
           or current.encounter ~= target.encounter or not sameGuardianOwner(current, target)
           or current.phase ~= target.phase or current.stage ~= target.stage or current.wave ~= target.wave
-          or current.threshold ~= target.threshold or current.fogDeath ~= target.fogDeath then
+          or current.threshold ~= target.threshold or current.fogDeath ~= target.fogDeath
+          or current.guardianDeath ~= target.guardianDeath
+          or target.guardianDeath and not self:InputAllowed() then
           settleKill(request, "canceled", "campaign enemy phase or eligibility changed")
           return
         end
@@ -1273,15 +1304,23 @@ function Game:KillAll(campaignGeneration, expectedTargets, encounterLease)
       else
         -- Preserve the stock victim's presentation identity and body-retention flag.
         local args = { triggeredById = target.id, SkipDestroy = target.unit.SkipDestroy }
-        if world.survivorSeat or encounterLease or target.fogDeath then
+        if world.survivorSeat or encounterLease or target.fogDeath or target.guardianDeath then
           args.AttackerTable, args.AttackerId = world.attacker, world.attackerId
         end
-        local required = target.fogDeath and g.RequiredKillEnemies
+        local required = (target.fogDeath or target.guardianDeath) and g.RequiredKillEnemies
+        local kills = target.guardianDeath and (world.load.room.Kills[target.unit.Name] or 0)
         returned, err = pcall(kill, target.unit, args)
         if returned and target.fogDeath and (target.unit.IsDead ~= true
           or world.enemies[target.id] ~= nil or required[target.id] ~= nil
           or target.encounter.ActiveSpawns[target.id]) then
           returned, err = false, "stock Kill did not retire the required fog enemy"
+        elseif returned and target.guardianDeath then
+          if target.unit.IsDead == true and world.enemies[target.id] == nil and required[target.id] == nil
+            and world.load.room.Kills[target.unit.Name] == kills + 1 then
+            request.targetDead = true
+          else
+            returned, err = false, "stock Kill did not retire the required guardian"
+          end
         elseif method == "ordinary" and returned and not target.unit.IsDead then
           returned, err = false, "stock Kill made no death progress"
         end
@@ -1363,6 +1402,7 @@ function Game:KillAllReceipt()
   receipt.killTargets, receipt.damageTargets = request.killTargets, request.damageTargets
   receipt.killResolved, receipt.damageResolved = request.killResolved, request.damageResolved
   receipt.deaths, receipt.armorSteps = request.deaths, request.armorSteps
+  receipt.targetDead = request.targetDead
   return receipt
 end
 
