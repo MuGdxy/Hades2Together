@@ -449,6 +449,11 @@ function Game:ReadHeroes(boundIds)
   return heroes
 end
 
+local function activeEnemy(activeEnemies, id)
+  local unit = activeEnemies[id]
+  if type(unit) == "table" and unit.ObjectId == id and not unit.IsDead then return unit end
+end
+
 function Game:ReadActors()
   local actors = { heroes = self:ReadHeroes(), enemies = {} }
   local game = rom and rom.game
@@ -466,8 +471,8 @@ function Game:ReadActors()
   for _, id in ipairs(teamIds) do
     if finite(id) and not seen[id] and id ~= heroId then
       seen[id] = true
-      local unit = activeEnemies[id]
-      if type(unit) == "table" and unit.ObjectId == id and not unit.IsDead then
+      local unit = activeEnemy(activeEnemies, id)
+      if unit then
         local enemy = readActor(self, unit)
         if enemy and enemy.alive then
           actors.enemies[#actors.enemies + 1] = enemy
@@ -477,6 +482,164 @@ function Game:ReadActors()
   end
   table.sort(actors.enemies, function(a, b) return a.id < b.id end)
   return actors
+end
+
+local function killWorld(self)
+  local g = rom.game
+  local room = self:ActiveRoom(g)
+  local load = room and self:LoadedRoom(room)
+  local run = g.CurrentRun
+  local hero = run and run.Hero
+  if not load or room.Leaving or load.mapState.HandlingDeath or self.enterRequest
+    or (g.CurrentHubRoom or run.CurrentRoom) ~= room or not stockName(room.Name)
+    or type(room.Kills) ~= "table" or type(room.ActiveEncounters) ~= "table"
+    or type(g.ActiveEnemies) ~= "table" or type(g.MapState) ~= "table"
+    or type(hero) ~= "table" or not stockId(hero.ObjectId) or not self:PrimaryAlive(room, hero) then return end
+  local ok, alive = gameCall("IsAlive", { Id = hero.ObjectId })
+  if ok and alive == true then
+    return { load = load, run = run, hero = hero, heroId = hero.ObjectId, map = g.MapState, enemies = g.ActiveEnemies }
+  end
+end
+
+local function sameKillWorld(self, world)
+  local g = rom.game
+  local load, room = world.load, world.load.room
+  return self.roomLoad == load and self.map == load.name and not self.enterRequest
+    and g.CurrentRun == world.run and world.run.Hero == world.hero and world.hero.ObjectId == world.heroId
+    and (room.Name == MAIN_HUB or not world.hero.IsDead)
+    and (g.CurrentHubRoom or world.run.CurrentRoom) == room and not room.Leaving
+    and g.SessionState and g.SessionState.MapLoads == load.generation
+    and g.SessionMapState == load.mapState and load.mapState.DeferredObstacleInitializationFinished == true
+    and not load.mapState.HandlingDeath and g.MapState == world.map and g.ActiveEnemies == world.enemies
+end
+
+local function groupIds(name)
+  local ok, ids = gameCall("GetIds", { Name = name })
+  if not ok or type(ids) ~= "table" then return end
+  local members = {}
+  for _, id in ipairs(ids) do
+    if stockId(id) then members[id] = true end
+  end
+  return members
+end
+
+local function killTarget(self, world, id, unit)
+  if not unit or unit == world.hero or id == world.heroId or unit.Charmed or unit.AlwaysTraitor
+    or unit.TrainingTarget or not stockName(unit.Name) or unit.Name:match("^NPC_") then return false end
+  for _, group in ipairs(unit.Groups or {}) do
+    if group == "HeroTeam" or group == "NPCs" or group == "Summons" then return false end
+  end
+  local states = GuestInput.states(self)
+  for _, seat in ipairs(GuestInput.seats(self.hostSeat, self.session.slots, states)) do
+    local state = states[seat]
+    if state and state.room == world.load.room and state.load == world.load.generation
+      and (state.id == id or state.actor == unit) then return false end
+    local guest = GuestInput.actor(rom.data, seat)
+    if guest and guest.load == world.load.generation and (guest.id == id or guest.actor == unit) then return false end
+  end
+  local args = { Id = id }
+  local existsRead, exists = gameCall("IdExists", args)
+  if not existsRead or type(exists) ~= "boolean" then return nil, "cannot read enemy existence" end
+  if not exists then return false end
+  local nameRead, name = gameCall("GetName", args)
+  local aliveRead, alive = gameCall("IsAlive", args)
+  local charmRead, charmed = gameCall("IsCharmed", args)
+  if not nameRead or not stockName(name) or not aliveRead or type(alive) ~= "boolean"
+    or not charmRead or type(charmed) ~= "boolean" then return nil, "cannot verify live enemy identity or allegiance" end
+  return name == unit.Name and alive and not charmed
+end
+
+local function settleKill(request, outcome, reason)
+  if request.pending == 0 then return end
+  request.pending = request.pending - 1
+  request[outcome] = request[outcome] + 1
+  request.reason = request.reason or reason
+end
+
+function Game:KillAll()
+  if not self.session or not Session.isAuthority(self.session) then return nil, "requires local authority" end
+  local prior = self:KillAllReceipt()
+  if prior and prior.pending > 0 then return nil, "request=" .. prior.id .. " still scheduled" end
+  local g = rom.game
+  local schedule, kill = g.thread, g.Kill
+  if type(schedule) ~= "function" or type(kill) ~= "function" then return nil, "stock Kill or scheduler unavailable" end
+  local world = killWorld(self)
+  if not world then return nil, "wait for a loaded room and live hero" end
+  local members, heroes = groupIds("EnemyTeam"), groupIds("HeroTeam")
+  if not members or not heroes then return nil, "cannot read EnemyTeam or HeroTeam" end
+  local targets = {}
+  for id in pairs(members) do
+    local unit = not heroes[id] and activeEnemy(world.enemies, id)
+    local eligible, reason = killTarget(self, world, id, unit)
+    if eligible == nil then return nil, reason .. " id=" .. id end
+    if eligible then targets[#targets + 1] = { id = id, unit = unit } end
+  end
+  table.sort(targets, function(a, b) return a.id < b.id end)
+  local request = { id = prior and prior.id + 1 or 1, room = world.load.name,
+    total = #targets, pending = #targets, completed = 0, skipped = 0, failed = 0, canceled = 0, world = world }
+  self.killAllRequest = request
+
+  -- Stock thread starts immediately and retains a coroutine when Kill yields.
+  -- Schedule from the fixed snapshot because even its first resume can change ActiveEnemies.
+  for _, target in ipairs(targets) do
+    local ok = pcall(schedule, function()
+      if request.pending == 0 then return end
+      if not sameKillWorld(self, world) then
+        settleKill(request, "canceled", "room changed or became unavailable")
+        return
+      end
+      local team, currentHeroes = groupIds("EnemyTeam"), groupIds("HeroTeam")
+      if not team or not currentHeroes then
+        settleKill(request, "failed", "cannot re-read EnemyTeam or HeroTeam")
+        return
+      end
+      if not team[target.id] or currentHeroes[target.id] or activeEnemy(world.enemies, target.id) ~= target.unit then
+        settleKill(request, "skipped")
+        return
+      end
+      local eligible, reason = killTarget(self, world, target.id, target.unit)
+      if eligible == nil then
+        settleKill(request, "failed", reason .. " id=" .. target.id)
+        return
+      end
+      if not eligible then
+        settleKill(request, "skipped")
+        return
+      end
+      -- Preserve the stock victim's presentation identity and body-retention flag.
+      local returned, err = pcall(kill, target.unit, { triggeredById = target.id, SkipDestroy = target.unit.SkipDestroy })
+      if returned then
+        settleKill(request, "completed")
+      else
+        local detail = tostring(err):gsub("%c", " "):sub(1, 200)
+        settleKill(request, "failed", "stock Kill failed id=" .. target.id .. " " .. detail)
+      end
+    end)
+    if not ok then settleKill(request, "failed", "stock scheduler failed id=" .. target.id) end
+  end
+  return request.id
+end
+
+function Game:KillAllReceipt()
+  local request = self.killAllRequest
+  if not request then return end
+  if request.pending > 0 and not sameKillWorld(self, request.world) then
+    request.canceled = request.canceled + request.pending
+    request.pending = 0
+    request.reason = request.reason or "room changed before stock Kill returned"
+  end
+  if request.pending == 0 then request.world = nil end
+  local state = "completed"
+  if request.pending > 0 then
+    state = "scheduled"
+  elseif request.failed + request.canceled > 0 then
+    state = "failed"
+  elseif request.total == 0 then
+    state = "empty"
+  end
+  return { id = request.id, room = request.room, total = request.total, pending = request.pending,
+    completed = request.completed, skipped = request.skipped, failed = request.failed, canceled = request.canceled,
+    reason = request.reason, state = state }
 end
 
 local function held(readControl, name)

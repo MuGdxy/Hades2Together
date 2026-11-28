@@ -7,6 +7,7 @@
 #   .\tools\h2t.ps1 player add "Second Melinoe"
 #   .\tools\h2t.ps1 player remove 2
 #   .\tools\h2t.ps1 enter
+#   .\tools\h2t.ps1 env kill-all
 #   .\tools\h2t.ps1 input 1 0 0 Attack1
 #   .\tools\h2t.ps1 help
 #   .\tools\h2t.ps1 status
@@ -55,7 +56,7 @@ function Get-BoonCommand([string]$Seat, [string]$Opportunity, [string]$Option) {
     return "boon $Seat $Opportunity $Option"
 }
 
-function Test-BoonAuthority([string]$Snapshot) {
+function Test-PollingAuthority([string]$Snapshot) {
     return ($Snapshot -cmatch '(?m)^control=polling\r?$' -and $Snapshot -cmatch '(?m)^OK role=serve(?:\+play)? players=')
 }
 
@@ -116,6 +117,7 @@ if ($Command -and $Command.Count -gt 0) {
         if (-not (Get-ReadOnlyMode (Get-ControlStatus))) { Add-ControlCommand "help" }
         Write-Output "input <seat> <moveX> <moveY> [action ...]"
         Write-Output "boon <seat> <room/reward/round> <option>"
+        Write-Output "env kill-all dispatches stock deaths to current hostiles on the local authority. Read the game receipt with status."
         Write-Output "player remove <slot|name> marks the seat offline. Use player add <same name> to reconnect."
         if (Get-ReadOnlyMode (Get-ControlStatus)) {
             Write-Output "Read-only client. Run h2t.ps1 status to view the latest snapshot."
@@ -124,8 +126,21 @@ if ($Command -and $Command.Count -gt 0) {
         }
         exit 0
     }
+    if ($head -eq "env" -and $action -eq "kill-all") {
+        if ($Command.Count -ne 2) {
+            Write-Error "usage: h2t.ps1 env kill-all"
+            exit 2
+        }
+        if (-not (Test-PollingAuthority (Get-ControlStatus))) {
+            Write-Error "env kill-all requires the local polling authority."
+            exit 2
+        }
+        Add-ControlCommand "env kill-all"
+        Write-Output "queued env kill-all"
+        exit 0
+    }
     if ($head -eq "boon") {
-        if (-not (Test-BoonAuthority (Get-ControlStatus))) {
+        if (-not (Test-PollingAuthority (Get-ControlStatus))) {
             Write-Error "Boon claims require the local polling authority."
             exit 2
         }
@@ -188,7 +203,7 @@ if ($Command -and $Command.Count -gt 0) {
         Write-Output "queued $line"
         exit 0
     }
-    Write-Error "usage: h2t.ps1 [help | input <seat> <moveX> <moveY> [action ...] | boon <seat> <room/reward/round> <option> | enter [map] | play | status | players | player add [name] | player remove <slot|name>]"
+    Write-Error "usage: h2t.ps1 [help | input <seat> <moveX> <moveY> [action ...] | boon <seat> <room/reward/round> <option> | env kill-all | enter [map] | play | status | players | player add [name] | player remove <slot|name>]"
     exit 2
 }
 
@@ -274,6 +289,9 @@ function Get-WebCommand($Request) {
     $query = Get-WebQuery $Request.Url
     if ($null -eq $query) { return }
     switch ($Request.Url.AbsolutePath) {
+        '/api/env/kill-all' {
+            if ($query.Count -eq 0 -and -not $Request.HasEntityBody) { return 'env kill-all' }
+        }
         '/api/boon' {
             if ($query.Count -eq 3 -and $query.ContainsKey('seat') -and $query.ContainsKey('opportunity') -and
                 $query.ContainsKey('option') -and -not $Request.HasEntityBody) {
@@ -323,7 +341,7 @@ try {
         $request = $context.Request
         $path = $request.Url.AbsolutePath
         try {
-            if ($path -in '/api/player/add', '/api/player/remove', '/api/input', '/api/enter', '/api/play', '/api/boon') {
+            if ($path -in '/api/player/add', '/api/player/remove', '/api/input', '/api/enter', '/api/play', '/api/boon', '/api/env/kill-all') {
                 $snapshot = Get-ControlStatus
                 if ($request.HttpMethod -ne 'POST') {
                     $context.Response.Headers['Allow'] = 'POST'
@@ -333,7 +351,7 @@ try {
                     Write-Response $context 403 'text/plain' "ERR local page required`n"
                 } elseif (Get-ReadOnlyMode $snapshot) {
                     Write-Response $context 409 'text/plain' "ERR observer or play client is read-only`n"
-                } elseif ($path -eq '/api/boon' -and -not (Test-BoonAuthority $snapshot)) {
+                } elseif ($path -in '/api/boon', '/api/env/kill-all' -and -not (Test-PollingAuthority $snapshot)) {
                     Write-Response $context 409 'text/plain' "ERR local polling authority required`n"
                 } else {
                     $line = Get-WebCommand $request

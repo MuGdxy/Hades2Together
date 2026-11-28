@@ -78,7 +78,7 @@ local function submitSample(words, submitInput, maxPlayers)
   return "OK input " .. seat
 end
 
-function Console.execute(console, line, submitInput, submitBoon)
+function Console.execute(console, line, submitInput, submitBoon, killAll)
   if type(line) ~= "string" then
     return "ERR empty"
   end
@@ -96,12 +96,20 @@ function Console.execute(console, line, submitInput, submitBoon)
 
   if head == "help" then
     return "OK commands: help | status | players | player add [name] | player remove <slot|name> | enter [map] | play"
-      .. " | boon <seat> <room/reward/round> <option> | input <seat> <moveX> <moveY> [action ...]; V" .. Actions.VERSION .. " actions: " .. Actions.names()
+      .. " | env kill-all | boon <seat> <room/reward/round> <option> | input <seat> <moveX> <moveY> [action ...]; V" .. Actions.VERSION .. " actions: " .. Actions.names()
       .. "; player remove marks the seat offline; player add with the same name reconnects it"
   end
 
   if head == "input" then
     return submitSample(words, submitInput, Session.capacity(session))
+  end
+
+  if head == "env" then
+    if #words ~= 2 or words[2] ~= "kill-all" then return "ERR usage: env kill-all" end
+    if not Session.isAuthority(session) or not killAll then return "ERR env kill-all requires local authority" end
+    local request, reason = killAll()
+    if not request then return "ERR env kill-all " .. reason end
+    return "OK env kill-all accepted request=" .. request
   end
 
   if head == "boon" then

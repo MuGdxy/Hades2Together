@@ -26,6 +26,26 @@
 
 单次按住状态通过 `h2t.ps1 input` 提交。用法、动作列表和当前的原生执行限制见 [玩家输入](input.md)。
 
+**清除当前敌人。**
+
+```powershell
+.\tools\h2t.ps1 env kill-all
+.\tools\h2t.ps1 status
+```
+
+本机 `serve` 和 `serve+play` 权威轮询队列时可使用该命令，控制页的“清除当前敌人”按钮提交同一操作。命令没有参数。权威读取命令时，从已加载且未离开的房间选取 `EnemyTeam` 与 `ActiveEnemies` 中仍存活的敌对单位，并在派发前再次检查房间、单位和玩家席位。玩家角色、NPC 和友军会被排除。死亡由原版 `Kill` 及其后续逻辑处理，后续刷新的敌人和原版死亡触发的重生可继续出现。
+
+`queued env kill-all` 表示文件写入成功。`OK env kill-all accepted request=N` 表示游戏已接收。用 `status` 或控制页的“游戏回执”查看同一 `request=N` 的最新结果。
+
+| `state` | 含义 |
+| --- | --- |
+| `empty` | 当前房间没有符合条件的敌人。 |
+| `scheduled` | 有 `pending` 个原版调用仍在运行。在这批调用结束前，再次请求会收到错误。 |
+| `completed` | 本批已结束。`completed` 统计正常返回的原版调用，`skipped` 统计派发前已失效的目标。房间通关和掉落由原版流程决定。 |
+| `failed` | `failed` 统计执行错误，`canceled` 统计房间失效时结果尚未确认的目标。已开始的原版副作用可能已经生效。 |
+
+未加载房间或无法读取敌对组时，会收到带原因的 `ERR env kill-all`，该次请求不会派发死亡。
+
 **访客祝福。** 权威本机的“祝福领取”按席显示实际候选、待确认选择和已领取结果。可提交的选项带有领取按钮。命令行从 `h2t.ps1 status` 的同一条 `claim` 记录复制 `seat`、`opportunity`，并从 `grantOptions` 选择一项（旧状态使用 `grantOption`）。例如，第三席获得房间 7、奖励 2、第 4 轮的机会时，可执行：
 
 ```powershell

@@ -61,7 +61,8 @@ function readStatus(status) {
     player.staff = guest?.match(/(?:^| )staff=(.+)$/)?.[1];
     player.state = guest?.split(" id=")[0] ?? (isHost ? hostStatus : undefined);
   }
-  return { mode, room: field("room") || map, tick: field("tick"), players, claims,
+  return { mode, authority: /^OK role=serve(?:\+play)? players=/.test(rosterLine),
+    room: field("room") || map, tick: field("tick"), players, claims,
     connection: field("connection"), seat: field("seat"), sent: field("sentSeq"), reason: field("reason"),
     heroes, enemies: lines.filter((line) => line.startsWith("enemy id=")),
     receipts: lines.filter((line) => /^(OK |ERR |claim reward=.* state=consumed )/.test(line) &&
@@ -168,6 +169,7 @@ async function refresh() {
     const changed = lastStatus !== status || readOnly !== (view.mode !== "polling");
     readOnly = view.mode !== "polling";
     for (const id of ["join", "input", "gameCommands"]) $(id).hidden = readOnly;
+    $("killAll").hidden = readOnly || !view.authority;
     $("mode").textContent = (modes[view.mode] || "等待游戏状态") + (view.queued ? " · 队列待处理" : "");
     $("room").textContent = (view.room || "—") + (view.tick ? " · tick " + view.tick : "");
     $("updated").textContent = updatedAt ? new Date(updatedAt).toLocaleString() : "—";
@@ -206,7 +208,8 @@ async function send(path, query) {
   list.prepend(entry);
   if (list.children.length > 12) list.lastElementChild.remove();
   try {
-    const response = await fetch("/api/" + path + "?" + new URLSearchParams(query), { method: "POST" });
+    const params = new URLSearchParams(query).toString();
+    const response = await fetch("/api/" + path + (params ? "?" + params : ""), { method: "POST" });
     const body = (await response.text()).trim();
     entry.textContent = new Date().toLocaleTimeString() + " · " +
       (response.ok ? body.replace(/^queued /, "已排队 · ") : "未排队 · " + body);
@@ -289,5 +292,6 @@ $("gameCommands").addEventListener("submit", (event) => {
   send("enter", { map: $("map").value });
 });
 $("play").addEventListener("click", () => send("play"));
+$("killAll").addEventListener("click", () => send("env/kill-all"));
 refresh();
 setInterval(() => { if ($("history").hidden) refresh(); }, 1000);

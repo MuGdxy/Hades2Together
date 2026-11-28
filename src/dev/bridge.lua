@@ -9,14 +9,22 @@ function Bridge.controlRoot()
   return home .. "\\Hades2Together"
 end
 
-function Bridge.applyLines(console, lines, submitInput, submitBoon)
+function Bridge.applyLines(console, lines, submitInput, submitBoon, killAll)
   local results = {}
   for _, line in ipairs(lines) do
     if line ~= "" then
-      results[#results + 1] = Console.execute(console, line, submitInput, submitBoon)
+      results[#results + 1] = Console.execute(console, line, submitInput, submitBoon, killAll)
     end
   end
   return results
+end
+
+function Bridge.killAllLine(receipt)
+  if not receipt then return end
+  return string.format("%s env kill-all request=%d state=%s room=%s targets=%d completed=%d skipped=%d pending=%d failed=%d canceled=%d%s",
+    receipt.state == "failed" and "ERR" or "OK", receipt.id, receipt.state, receipt.room,
+    receipt.total, receipt.completed, receipt.skipped, receipt.pending, receipt.failed, receipt.canceled,
+    receipt.reason and (" reason=" .. receipt.reason) or "")
 end
 
 function Bridge.statusText(console)
@@ -57,7 +65,7 @@ function Bridge.claimLines(rewards)
   return lines
 end
 
-function Bridge.sync(console, commandsPath, submitInput, submitBoon)
+function Bridge.sync(console, commandsPath, submitInput, submitBoon, killAll)
   local lines = {}
   local taken = commandsPath .. ".take"
   if os.rename(commandsPath, taken) then
@@ -74,7 +82,7 @@ function Bridge.sync(console, commandsPath, submitInput, submitBoon)
       end
     end
   end
-  return Bridge.applyLines(console, lines, submitInput, submitBoon)
+  return Bridge.applyLines(console, lines, submitInput, submitBoon, killAll)
 end
 
 return Bridge
