@@ -51,6 +51,28 @@ class CampaignRouteTest(unittest.TestCase):
         state["offers"].append(offer("second-wave", "clear", "IntroEncounter"))
         self.action(state, "second-wave", history=history)
 
+    def test_completed_combat_waits_for_doors_with_only_unneeded_optional_gathering(self):
+        mine = offer("c1321", "interact", "PickaxePoint", mode="use", handler="UsePickaxePoint",
+                     optional="true", gathering="true", required="false", resource="OreFSilver", id="560554")
+        state = view(mine, room="F_Combat04", hub="false", screen="none", hostiles="0", required="0",
+                     encounterState="complete", facts=(fact("upgrade", "WorldUpgradeQuestLog"),
+                                                      fact("unlock", "ToolShovel")))
+        self.assertEqual(next_action(state, "epilogue", ())["op"], "wait")
+
+        required = deepcopy(state)
+        required["world"]["required"] = "1"
+        self.assertEqual(next_action(required, "epilogue", ())["op"], "blocked")
+        unsupported = deepcopy(state)
+        unsupported["offers"].append(offer("unknown", "interact", "MysteryObject", mode="use",
+                                            handler="UnsupportedUse", optional="true", gathering="true", required="false"))
+        decision = next_action(unsupported, "epilogue", ())
+        self.assertEqual(decision["op"], "blocked")
+        self.assertIn("interact/MysteryObject", decision["reason"])
+
+        state["offers"].append(offer("c1322", "exit", "F_Combat14", mode="use", handler="AttemptUseDoor",
+                                     destinationMode="assigned", destination="F_Combat14", id="560572"))
+        self.action(state, "c1322", target="epilogue")
+
     def test_dialogue_is_advanced_during_presentation(self):
         state = view(offer("continue-live", "advance", "TrueEndingFinale01"),
                      offer("clear-old", "clear", "BossChronos01"),

@@ -580,6 +580,14 @@ def _choose(view, target, history, facts, milestones):
         return _take(min(exits, key=exit_rank))
 
     if offers:
+        if (phase == "active" and encounter == "complete" and world.get("hub") == "false"
+                and world.get("screen") == "none" and world.get("required") == world.get("hostiles") == "0"
+                and all(offer.get("kind") == "interact" and offer.get("mode") == "use"
+                        and offer.get("handler") in {"UseHarvestPoint", "UseShovelPoint", "UsePickaxePoint",
+                                                     "UseFishingPoint", "UseExorcismPoint"}
+                        and offer.get("optional") == offer.get("gathering") == "true"
+                        and offer.get("required") == "false" and "cost" not in offer for offer in offers)):
+            return _wait(f"waiting for a stock exit after combat in {room}")
         keys = ", ".join(f"{offer['kind']}/{offer['key']}" for offer in offers)
         return {"op": "blocked", "reason": f"no campaign choice for {keys} in {room}"}
     return _wait(f"waiting for the next stock offer in {room or 'the campaign'}")
