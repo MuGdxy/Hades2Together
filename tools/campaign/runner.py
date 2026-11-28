@@ -603,6 +603,11 @@ class Evidence:
                 return False
         if offer.get("purpose") == "arachneCocoon":
             return self.cocoon_reoffer_allowed(snapshot, offer) and self.cocoon_source(snapshot, offer)
+        if (offer.get("mode") == "survivorUse" and "requiredUseRetryFor" not in offer
+                and any(prior.get("survivorReward") and prior["offer"]["id"] == offer.get("id")
+                        and self.stock_room_scope(prior["before"]) == self.stock_room_scope(snapshot.world)
+                        for prior in self.required_use_recoveries)):
+            return False
         if offer.get("purpose") == "palaceReturn":
             return self.palace_source(snapshot, offer)
         if offer.get("purpose") == "familyRescue":
@@ -670,7 +675,8 @@ class Evidence:
                     "Only the freshly reoffered free stock pickup may proceed")
             self.required_use_ready = None
         else:
-            require(not intent.get("requiredUseRetryFor") and "requiredLootRetry" not in offer,
+            require(not intent.get("requiredUseRetryFor") and "requiredLootRetry" not in offer
+                    and "requiredUseRetryFor" not in offer,
                     "Required pickup retry has no original stock proof")
         if self.pickup_subject(offer, before):
             require(not any(opened["before"]["generation"] == intent["generation"]
@@ -1592,7 +1598,24 @@ class Evidence:
                 and all(current.world.get(field) == before.world.get(field)
                         for field in ("generation", "map", "instance", "night")),
                 "Survivor required-item receipt does not prove consumption in the original room")
+        if offer.get("requiredUseRetryFor"):
+            return self.check_survivor_reward(before, current, offer, ack)
         return True
+
+    def check_survivor_reward(self, before, current, offer, ack):
+        balances = self.required_use_balances(before, offer)
+        amount = number(offer["grantAmount"])
+        wallet = number(balances["MetaCurrency"])
+        require(ack.get("requiredUseRetryFor") == offer["requiredUseRetryFor"]
+                and ack.get("requiredRemoved") == "true" and ack.get("resource") == "MetaCurrency"
+                and ack.get("resourceBefore") == balances["MetaCurrency"] and wallet is not None and amount
+                and number(ack.get("resourceDelta")) == amount and number(ack.get("resourceAfter")) == wallet + amount,
+                "Survivor pickup lacks the exact stock removal and resource grant")
+        return (self.survivor_reward_roster(current, offer, before.world) == before.survivor_use(offer)
+                and number(current.world.get("required")) == int(before.world["required"]) - 1
+                and not any(row.get("id") == offer["id"] for row in current.offers)
+                and current.stock_fact("resource", "Money").get("value") == balances["Money"]
+                and current.stock_fact("resource", "MetaCurrency").get("value") == ack["resourceAfter"])
 
     def failed_clear(self):
         if not self.pending or not self.blocked_action:
@@ -2219,7 +2242,61 @@ class Evidence:
         return {"request": intent["request"], "offer": offer, "ack": ack, "before": source.world,
                 "actors": source.actors, "balances": balances, "unclaimedProof": marker}
 
+    def survivor_reward_roster(self, snapshot, offer, source):
+        world = snapshot.world
+        if (not snapshot.night or not number(world.get("instance"))
+                or self.stock_room_scope(world) != self.stock_room_scope(source)
+                or any(world.get(field) != source.get(field) for field in ("primarySeat", "primaryActor", "encounter"))
+                or any(world.get(field) != "false" for field in ("dream", "hub", "heroDead", "handlingDeath"))
+                or world.get("inputAllowed") != "true" or world.get("hostiles") != "0"
+                or world.get("encounterState") != "complete"):
+            return []
+        return snapshot.survivor_use(offer)
+
+    def failed_survivor_reward(self, queue):
+        if not queue or not self.pending or not self.blocked_action or self.pending_use_observed:
+            return None
+        intent, source = self.pending
+        offer, ack = self.blocked_action["offer"], self.blocked_action["ack"]
+        if (intent.get("requiredUseRetryFor") or offer.get("key") != "MetaCurrencyDrop"
+                or offer.get("handler") != "UseConsumableItem" or offer.get("zeroCosts") != "Money/0"
+                or ack.get("state") != "failed" or ack.get("reason") != "stock_target_unreachable"
+                or ack.get("pressed") != "false" or ack.get("dispatched") != "false"
+                or any(ack.get(field) != offer.get(field) for field in ("survivorSeat", "survivorActor", "zeroCosts"))
+                or not number(source.world.get("required"))):
+            return None
+        roster = self.survivor_reward_roster(source, offer, source.world)
+        balances = self.required_use_balances(source, offer, ("MetaCurrency",))
+        terminal = self.blocked_snapshot
+        if (not roster or self.survivor_reward_roster(terminal, offer, source.world) != roster
+                or any(number(value) is None for value in balances.values())
+                or terminal.world.get("required") != source.world["required"]
+                or self.required_use_balances(terminal, offer, balances) != balances):
+            return None
+        return {"request": intent["request"], "offer": offer, "ack": ack, "before": source.world,
+                "actors": roster, "balances": balances, "survivorReward": True}
+
+    def survivor_reward_token(self, snapshot, recovery):
+        old, source = recovery["offer"], recovery["before"]
+        if (self.survivor_reward_roster(snapshot, old, source) != recovery["actors"]
+                or snapshot.world.get("required") != source["required"]
+                or self.required_use_balances(snapshot, old, recovery["balances"]) != recovery["balances"]):
+            return None
+        grant = recovery.get("freshOffer", {}).get("grantAmount")
+        matches = [offer["token"] for offer in snapshot.offers if offer["token"] != old["token"]
+                   and offer["token"] not in self.cancelled_tokens and offer.get("resource") == "MetaCurrency"
+                   and number(offer.get("grantAmount")) and grant in {None, offer["grantAmount"]}
+                   and offer.get("requiredUseRetryFor") == recovery["request"]
+                   and offer.get("survivorNavigation") == "stock_walk"
+                   and all(offer.get(key) == old.get(key) for key in
+                           ("kind", "key", "id", "object", "handler", "mode", "required", "zeroCosts",
+                            "survivorSeat", "survivorActor"))
+                   and snapshot.survivor_use(offer) == recovery["actors"]]
+        return matches[0] if len(matches) == 1 else None
+
     def required_use_token(self, snapshot, recovery):
+        if recovery.get("survivorReward"):
+            return self.survivor_reward_token(snapshot, recovery)
         offer, source = recovery["offer"], recovery["before"]
         world = snapshot.world
         if (snapshot.phase != "active" or world.get("inputAllowed") != "true" or world.get("screen") != "none"
@@ -2577,7 +2654,7 @@ class Evidence:
     def policy_view(self, snapshot):
         view = snapshot.view()
         view["offers"] = [offer for offer in view["offers"] if offer["token"] not in self.cancelled_tokens
-                          and "parentRequest" not in offer and "requiredLootRetry" not in offer
+                          and not {"parentRequest", "requiredLootRetry", "requiredUseRetryFor"} & offer.keys()
                           and not self.already_browsed(snapshot, offer)
                           and not self.deferred_approach(snapshot, offer)
                           and self.fresh_gathering_offer(snapshot, offer)
@@ -2817,7 +2894,7 @@ class Evidence:
         purchase = self.predebit_offer()
         if purchase and current.acks.get(self.blocked_action["request"]) == self.blocked_action["ack"]:
             self.reconcile_predebit(current, purchase)
-        required_use = self.failed_required_use() or self.unclaimed_required_loot(current)
+        required_use = self.failed_required_use() or self.unclaimed_required_loot(current) or self.failed_survivor_reward(queue)
         if required_use and current.acks.get(required_use["request"]) == required_use["ack"]:
             token = self.required_use_token(current, required_use)
             if token:
@@ -4012,7 +4089,7 @@ def drive(stage, journal, version):
                     dispatch(stage, journal, version, current, proof.purchase_token(current))
                 elif proof.required_use_ready:
                     token = proof.required_use_token(current, proof.required_use_ready)
-                    if token:
+                    if token and (not proof.required_use_ready.get("survivorReward") or payload.get("queued") is False):
                         dispatch(stage, journal, version, current, token)
                     else:
                         require(now - active_since < PHASE_LIMIT.get(current.phase, 65),
