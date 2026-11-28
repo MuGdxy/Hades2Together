@@ -206,6 +206,18 @@ local function scyllaPearl(stock, id, object)
     and map.ActiveObstacles and map.ActiveObstacles[id] == object and type(stock.UseScyllaPearl) == "function"
 end
 
+local function spellDrop(stock, id, object)
+  local run, map = stock.CurrentRun, stock.MapState
+  local encounter = run.CurrentRoom.Encounter
+  return not run.IsDreamRun and encounter and encounter.Completed == true
+    and object.Name == "SpellDrop" and not object.RespawnAfterUse and not object.RotateAfterUse
+    and not object.Purchased and not object.BoughtFromShop
+    and (map.ActiveObstacles and map.ActiveObstacles[id] == object
+      or stock.LootObjects and stock.LootObjects[id] == object)
+    and type(stock.OpenSpellScreen) == "function"
+    and not (stock.HeroHasTrait and stock.HeroHasTrait("SuitHexAspect"))
+end
+
 local function eachUseTarget(stock, consider, reject, campaign)
   local map = stock.MapState
   for id, door in pairs(map.OfferedExitDoors or {}) do
@@ -216,7 +228,8 @@ local function eachUseTarget(stock, consider, reject, campaign)
   for id, object in pairs(map.RoomRequiredObjects or {}) do
     local handler = object.OnUsedFunctionName
     if handler ~= "UseLoot" and handler ~= "UseConsumableItem" and handler ~= "UseHealthFountain"
-      and not (campaign and handler == "UseScyllaPearl" and scyllaPearl(stock, id, object)) then
+      and not (campaign and (handler == "UseScyllaPearl" and scyllaPearl(stock, id, object)
+        or handler == "OpenSpellScreen" and spellDrop(stock, id, object))) then
       if reject then reject(id, object, handler, "stock_required_handler_unsupported") end
     elseif object.RoomRequiredGameStateRequirements
       and not stock.IsGameStateEligible(object, object.RoomRequiredGameStateRequirements) then
@@ -268,7 +281,8 @@ function Down.campaignUseTargets(stock)
     if object.OnUsedGameStateRequirements and not stock.IsGameStateEligible(object, object.OnUsedGameStateRequirements) then
       return "stock_use_requirements_locked"
     end
-    if enemiesBlock and (handler == "UseLoot" or handler == "UseScyllaPearl" or object.EnemiesBlockInteraction) then
+    if enemiesBlock and (handler == "UseLoot" or handler == "UseScyllaPearl"
+      or handler == "OpenSpellScreen" or object.EnemiesBlockInteraction) then
       return "stock_hostiles_block_use"
     end
     if object.PurchaseRequirements and not stock.IsGameStateEligible(object, object.PurchaseRequirements) then
@@ -293,7 +307,7 @@ function Down.campaignUseTargets(stock)
     if reason then return reject(id, object, handler, reason) end
     local zeroCosts, costReason = zeroResourceCosts(stock, object.ResourceCosts)
     if costReason then return reject(id, object, handler, costReason) end
-    if handler == "UseScyllaPearl" then
+    if handler == "UseScyllaPearl" or handler == "OpenSpellScreen" then
       local _, baseCostReason = zeroResourceCosts(stock, object.BaseResourceCosts)
       if baseCostReason then return reject(id, object, handler, baseCostReason) end
     end
