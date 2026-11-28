@@ -154,7 +154,32 @@ class CampaignRouteTest(unittest.TestCase):
         history = [{"token": "combat-clear", "generation": "1"}]
         self.action(state, "pylon-now", history=history)
         history.append({"token": "pylon-now", "generation": "1"})
+        state["world"]["encounterState"] = "complete"
         self.action(state, "exit", history=history)
+
+    def test_active_encounter_waits_through_zero_hostile_spawn_gap(self):
+        state = view(offer("c76", "interact", "HarvestPoint", resource="PlantFMoly",
+                           required="false", handler="UseHarvestPoint", id="557873"),
+                     offer("c77", "interact", "ManaFountain", required="false"),
+                     room="F_Opening01", night="2", generation="5", hostiles="0",
+                     encounter="FCastTutorialFight", encounterState="active", wave="1")
+        self.assertEqual(next_action(state, "epilogue", ())["op"], "wait")
+        state["world"]["hostiles"] = "10"
+        state["offers"].append(offer("clear-guards", "clear", "FCastTutorialFight"))
+        self.action(state, "clear-guards", "epilogue")
+        state["offers"].pop()
+        state["world"].update(hostiles="0", encounterState="complete")
+        self.action(state, "c76", "epilogue")
+
+    def test_active_encounter_preserves_required_pickup_and_proximity(self):
+        state = view(offer("moly", "interact", "HarvestPoint", resource="PlantFMoly"),
+                     offer("pick-up", "interact", "DemeterUpgrade", required="true"),
+                     encounterState="active", hostiles="0")
+        self.action(state, "pick-up")
+        state["offers"].pop()
+        state["offers"].append(offer("approach", "move", "PortalWithinDistance",
+                                     required="true", mode="proximity"))
+        self.action(state, "approach")
 
     def test_guardian_evidence_ignores_dream_phase_and_wrong_encounter(self):
         state = view(room="I_Boss01", encounter="BossChronos01", encounterState="active")
@@ -201,6 +226,12 @@ class CampaignRouteTest(unittest.TestCase):
         self.action(state, "enemy-approach", "epilogue")
         state["world"]["usedBlockDeath"] = "true"
         self.action(state, "kill", "epilogue")
+
+    def test_pin_allows_required_initial_loot_before_hostiles_spawn(self):
+        state = view(offer("initial-boon", "interact", "DemeterUpgrade", required="true"),
+                     room="F_Opening01", facts=PIN_READY, usedBlockDeath="false",
+                     encounterState="active", hostiles="0")
+        self.action(state, "initial-boon", "epilogue")
 
     def test_pin_timer_expires_only_for_the_third_consecutive_room_in_g(self):
         prior = [
