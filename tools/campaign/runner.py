@@ -650,6 +650,7 @@ class Evidence:
                 "Menu navigation lacks a matching whitelisted stock handler receipt")
         source, arrived = self.menu(before), self.menu(current)
         if not source or not arrived or before.bindings != current.bindings:
+            self.browse_seen = None
             return False
         require(self.same_menu(source, arrived), "Stock menu navigation changed screen or room scope")
         start = (source["category"], source["offset"])
@@ -1232,6 +1233,7 @@ def drive(stage, journal, version):
     prior_failure = proof.blocked_action
     recovered_at = None
     payload = stage.start(journal, version)
+    active_since = time.time()
     last_read = time.monotonic()
     while True:
         raw = payload.get("snapshot", "")
@@ -1281,7 +1283,7 @@ def drive(stage, journal, version):
                 payload = stage.call("status")
                 continue
             now = time.time()
-            require(now - proof.generation_since < MAX_ROOM_SECONDS,
+            require(now - max(proof.generation_since, active_since) < MAX_ROOM_SECONDS,
                     "No newer stock room loaded within 15 minutes. Check the last confirmed action and current stock offers.")
             result = proof.result(target, rooms)
             if result:
@@ -1297,7 +1299,7 @@ def drive(stage, journal, version):
                 limit = PHASE_LIMIT.get(current.phase, 65)
                 if current.map == CREDITS:
                     limit = PHASE_LIMIT["credits"]
-                require(time.time() - (recovered_at or pending["at"]) < limit,
+                require(now - max(recovered_at or pending["at"], active_since) < limit,
                         f"No verified stock effect for {pending.get('kind', 'quest replay')} "
                         f"{pending.get('key', '')} request {pending.get('request', 'TCP')}; "
                         f"inspect stage status, current offers, ACKs and player receipts.")
@@ -1344,7 +1346,7 @@ def drive(stage, journal, version):
                         reason = action.get("reason") or "Route policy finished; awaiting independent milestone evidence"
                         limit = PHASE_LIMIT.get(current.phase, 65)
                         since = proof.credits_since if current.phase == "credits" and proof.credits_since else proof.last_change
-                        require(time.time() - since < limit, f"No campaign progress for {limit}s: {reason}")
+                        require(now - max(since, active_since) < limit, f"No campaign progress for {limit}s: {reason}")
                         journal.publish("running", reason, version)
                     else:
                         raise Blocked(action.get("reason") or "Route policy could not identify an eligible stock action")
