@@ -1129,6 +1129,29 @@ local function damageCampaignEnemy(g, world, target)
     Victim = unit, triggeredById = target.id, SkipDestroy = unit.SkipDestroy })
 end
 
+local function stockArtemisEncounter(biome, name)
+  if biome ~= "F" and biome ~= "G" and biome ~= "N" then return false end
+  return name == "ArtemisCombat" .. biome or name == "ArtemisCombat" .. biome .. "2"
+end
+
+local function hasProtectedEncounterObject(g, lease)
+  local required = lease.world.map.RoomRequiredObjects or {}
+  local id, object = next(required)
+  if not id then return false end
+  local encounter = lease.encounter
+  -- HandleArtemisSpawn registers this same stock ally while Use is disabled.
+  -- The post-combat AI, loot interaction and exit checks retain its record.
+  if not lease.artemis or not stockId(id) or id ~= encounter.ArtemisId or next(required, id)
+    or type(object) ~= "table" or object.ObjectId ~= id or object.Name ~= "NPC_Artemis_Field_01"
+    or object.RequiredRoomInteraction ~= true or object.OnUsedFunctionName ~= "UseLoot"
+    or lease.world.enemies[id] ~= object or (encounter.ActiveSpawns or {})[id]
+    or (g.RequiredKillEnemies or {})[id] then return true end
+  local args = { Id = id }
+  local named, name = gameCall("GetName", args)
+  local checked, useable = gameCall("IsUseable", args)
+  return not named or name ~= object.Name or not checked or useable ~= false
+end
+
 local function encounterClearScope(self, lease)
   local g, world, encounter = rom.game, lease.world, lease.encounter
   local load, room = world.load, world.load.room
@@ -1154,7 +1177,7 @@ local function encounterClearScope(self, lease)
   if world.map.UsedBlockDeath or room.UsedBlockDeath or g.HeroHasTrait("BlockDeathKeepsake")
     or encounter.ProximitySpawnTriggerType or encounter.OnKillFunctionName or encounter.WipeEnemiesOnKill
     or encounter.WipeEnemiesOnKillAllTypes or encounter.GroupHealth
-    or encounter.InProgress and next(world.map.RoomRequiredObjects or {}) then
+    or encounter.InProgress and hasProtectedEncounterObject(g, lease) then
     return "stock_encounter_clear_protected_room"
   end
   for _, active in pairs(room.ActiveEncounters) do
@@ -1177,12 +1200,14 @@ function Game:CampaignEncounterTargets(generation, lease, scopeOnly)
     local biome = load.name:match("^([FGINQ])_Combat%d%d$")
     local encounter = room.Encounter
     local data = encounter and g.EncounterData and g.EncounterData[encounter.Name]
-    if not biome or not data or encounter.Name ~= "Generated" .. biome or encounter.Generated ~= true
+    local artemis = biome and encounter and stockArtemisEncounter(biome, encounter.Name)
+    if not biome or not data or (not artemis and encounter.Name ~= "Generated" .. biome) or encounter.Generated ~= true
       or encounter.EncounterType ~= "Default" or encounter.InProgress ~= true
       or not stockId(encounter.CurrentWaveNum) or type(encounter.ActiveSpawns) ~= "table" then return end
     local roster = campaignRoster(self, load)
     if not roster or roster[world.survivorSeat or self.hostSeat].id ~= world.attackerId then return end
     lease = { world = world, encounter = encounter, name = encounter.Name, wave = encounter.CurrentWaveNum, roster = roster,
+      artemis = artemis,
       runtime = self.CampaignEncounterTargets, kill = self.KillAll }
   end
   local reason = encounterClearScope(self, lease)

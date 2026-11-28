@@ -4,6 +4,7 @@ import = function(path) return require((path:gsub("%.lua$", ""):gsub("/", ".")))
 local Campaign = dofile("tools/stages/campaign-actions.lua")
 local Game = import("hack/game.lua")
 local Session = import("protocol/session.lua")
+local PrimaryDown = import("hack/primary_down.lua")
 
 local retailPath = assert(arg[1], "pass the installed Hades II Content/Scripts directory")
 local function retail(name)
@@ -18,10 +19,13 @@ end
 
 local combat = retail("CombatLogic")
 local roomLogic = retail("RoomLogic")
+local encounterLogic = retail("EncounterLogic")
 local bufferStart = assert(combat:find("function ProcessHealthBuffer(", 1, true))
 local bufferEnd = assert(combat:find("function DoEnemyHealthBuffered(", bufferStart, true))
 local encounterStart = assert(roomLogic:find("function StartEncounter(", 1, true))
 local encounterEnd = assert(roomLogic:find("function GiveRandomConsumables(", encounterStart, true))
+local allyStart = assert(encounterLogic:find("function HandleArtemisSpawn(", 1, true))
+local allyEnd = assert(encounterLogic:find("function CheckIcarusSpawn(", allyStart, true))
 contains(combat, "local healthProtected = ProcessHealthBuffer( victim, triggerArgs )")
 contains(combat, "if not healthProtected then")
 contains(combat, "victim.Health = victim.Health - triggerArgs.DamageAmount")
@@ -42,6 +46,11 @@ contains(retail("EncounterData"), "WaveRequiredRemainingCount = 1")
 contains(retail("EncounterLogic"), "encounter.ActiveSpawns[newEnemy.ObjectId] = true")
 contains(retail("EncounterLogic"), "newEnemy.Encounter = encounter")
 contains(roomLogic, 'unit.HitShields = GetNumShrineUpgrades( "EnemyShieldShrineUpgrade" )')
+contains(retail("EncounterData_Artemis"), 'InheritFrom = { "BaseArtemisCombat", "GeneratedF" }')
+contains(retail("EncounterData_Artemis"), 'InheritFrom = { "BaseArtemisCombat", "GeneratedG" }')
+contains(retail("EncounterData_Artemis"), 'InheritFrom = { "BaseArtemisCombat", "GeneratedN" }')
+contains(retail("EncounterSets"), '{ FunctionName = "BeginArtemisEncounter" }')
+contains(retail("NPCData_Artemis"), 'PostPickupFunctionName = "ArtemisExitPresentation"')
 
 local function fixture(continuous)
   local session = Session.new("serve")
@@ -103,7 +112,8 @@ local function fixture(continuous)
   assert(load(combat:sub(bufferStart, bufferEnd - 1), "retail ProcessHealthBuffer", "t", bufferEnvironment))()
   function stock.Damage(unit, args)
     assert(enemies[unit.ObjectId] == unit and args.Victim == unit and args.triggeredById == unit.ObjectId)
-    assert(args.AttackerTable == hero and args.AttackerId == hero.ObjectId)
+    local actor = stock.expectedAttacker or hero
+    assert(args.AttackerTable == actor and args.AttackerId == actor.ObjectId)
     assert(not args.PureDamage and not args.IgnoreHealthBuffer and not args.IgnoreHitShields)
     calls[#calls + 1] = "Damage:" .. unit.ObjectId
     if unit.YieldDamage then coroutine.yield() end
@@ -117,7 +127,8 @@ local function fixture(continuous)
     assert(enemies[unit.ObjectId] == unit and args.triggeredById == unit.ObjectId)
     assert(unit.HealthBuffer == nil or unit.HealthBuffer == 0)
     assert(unit.HitShields == nil or unit.HitShields == 0)
-    if continuous then assert(args.AttackerTable == hero and args.AttackerId == hero.ObjectId) end
+    local actor = stock.expectedAttacker or hero
+    if continuous then assert(args.AttackerTable == actor and args.AttackerId == actor.ObjectId) end
     calls[#calls + 1] = "Kill:" .. unit.ObjectId
     if unit.YieldKill then coroutine.yield() end
     unit.IsDead = true
@@ -200,6 +211,116 @@ end
 local function encounterAck(f, id)
   local ack = assert(find(f.report(), "campaignAck", id or "sustained"))
   return ack
+end
+
+local function artemisFixture()
+  local f = fixture(true)
+  local stock, encounter = f.stock, f.encounter
+  local room = stock.CurrentRun.CurrentRoom
+  room.Name, f.game.map, f.game.roomLoad.name = "F_Combat05", "F_Combat05", "F_Combat05"
+  encounter.Name, encounter.CurrentWaveNum = "ArtemisCombatF", 3
+  stock.EncounterData.ArtemisCombatF = stock.EncounterData.GeneratedF
+  local native = f.startNativeEncounter()
+  local function noop() end
+  local usable = false
+  local env = {
+    CurrentRun = stock.CurrentRun, MapState = stock.MapState, RoomData = { [room.Name] = {} },
+    EnemyData = { NPC_Artemis_Field_01 = { Name = "NPC_Artemis_Field_01", DamageType = "Ally",
+      RequiredRoomInteraction = true, OnUsedFunctionName = "UseLoot" } },
+    DeepCopyTable = function(data)
+      local copy = {}
+      for key, value in pairs(data) do copy[key] = value end
+      return copy
+    end,
+    GetRandomValue = function(ids) return ids[1] end, GetIds = function() return { 90 } end,
+    SetAlpha = noop, SetAnimation = noop, SetThingProperty = noop, thread = noop, wait = noop,
+    ArtemisPreSpawnPresentation = noop, SetupAI = noop,
+    SpawnUnit = function(args) assert(args.Name == "NPC_Artemis_Field_01") return 91 end,
+    SetupUnit = function(unit) stock.ActiveEnemies[unit.ObjectId] = unit end,
+    UseableOff = function(args) assert(args.Id == 91) usable = false end,
+  }
+  stock.IsUseable = function(args) return args.Id == 91 and usable end
+  assert(load(encounterLogic:sub(allyStart, allyEnd - 1), "retail HandleArtemisSpawn", "t", env))()
+  env.HandleArtemisSpawn(encounter, {})
+  local ally = assert(stock.MapState.RoomRequiredObjects[91])
+  assert(encounter.ArtemisId == 91 and stock.ActiveEnemies[91] == ally)
+  return f, native, ally, function() usable = true end
+end
+
+do
+  local f, native, ally, enableReward = artemisFixture()
+  local connectedSurvivor = PrimaryDown.connectedSurvivor
+  local guest = { ObjectId = 102, Health = 1 }
+  f.stock.expectedAttacker = guest
+  f.hero.Health = 0
+  f.game.PrimaryAlive = function() return false end
+  f.game.CampaignPrimaryDown = function() return true end
+  PrimaryDown.connectedSurvivor = function(_, _, _, seat)
+    assert(not seat or seat == 2)
+    return guest, f.session.slots[2], 2
+  end
+  local thirdWave = f.spawn(2, "Brawler")
+  local offer = assert(encounterOffer(f))
+  assert(offer.key == "ArtemisCombatF" and offer.wave == "3" and offer.survivorSeat == "2")
+  local legacy = assert(find(f.report(), "method", "kill"))
+  assert(legacy.campaignOffer)
+  -- The encounter quote survives the native change from Kill to Damage.
+  thirdWave.IsDead = true
+  local replacement = f.spawn(3, "Brawler_Elite")
+  replacement.HealthBuffer = 330
+  local damage = assert(find(f.report(), "method", "damage"))
+  assert(damage.campaignOffer and damage.campaignOffer ~= legacy.campaignOffer)
+  assert(encounterOffer(f).campaignOffer == offer.campaignOffer)
+  assert(f.submit("artemis", offer.campaignOffer))
+  f.scheduled[1]()
+  assert(replacement.HealthBuffer == 0 and not replacement.IsDead)
+  assert(encounterAck(f, "artemis").state == "accepted" and #f.scheduled == 2)
+  f.scheduled[2]()
+  assert(replacement.IsDead)
+  f.encounter.CurrentWaveNum = 4
+  local final = f.spawn(4, "Brawler")
+  assert(encounterAck(f, "artemis").state == "accepted" and #f.scheduled == 3)
+  f.scheduled[3]()
+  assert(final.IsDead and not ally.IsDead and f.stock.MapState.RoomRequiredObjects[91] == ally)
+  assert(encounterAck(f, "artemis").encounterCompleted == "false" and not f.stock.IsUseable({ Id = 91 }))
+  assert(coroutine.resume(native)) -- Stock end events own the transition out of combat.
+  enableReward()
+  assert(encounterAck(f, "artemis").state == "accepted")
+  assert(coroutine.resume(native))
+  local ack = encounterAck(f, "artemis")
+  assert(ack.state == "completed" and ack.lastWave == "4" and ack.workerSettled == "true")
+  assert(ack.workerStarted == "3" and ack.workerReturned == "3" and ack.deaths == "2" and ack.armorSteps == "1")
+  assert(f.stock.MapState.RoomRequiredObjects[91] == ally and f.stock.IsUseable({ Id = 91 }))
+  assert(table.concat(f.calls, ",") == "Damage:3,Kill:3,Kill:4")
+  PrimaryDown.connectedSurvivor = connectedSurvivor
+  print("ok stock Artemis registration and survivor clear across waves preserve the ally and reward")
+end
+
+for _, change in ipairs({
+  function(f) f.stock.MapState.RoomRequiredObjects[92] = { Name = "UnrelatedRequiredObject" } end,
+  function(f) f.stock.MapState.RoomRequiredObjects[91] = { Name = "NPC_Artemis_Field_01", ObjectId = 91 } end,
+  function(f) f.encounter.ActiveSpawns[91] = true end,
+  function(f) f.stock.ActiveEnemies[91].OnUsedFunctionName = "OtherUse" end,
+  function(f) f.encounter.Name = "ArtemisCombatIntro" end,
+  function(f) f.encounter.Name = "ArtemisCombatG" end,
+}) do
+  local f = artemisFixture()
+  f.spawn(2, "Brawler")
+  local offer = assert(encounterOffer(f))
+  f.stock.EncounterData.ArtemisCombatIntro = {}
+  f.stock.EncounterData.ArtemisCombatG = {}
+  change(f)
+  assert(not encounterOffer(f) and not f.submit("invalid-artemis", offer.campaignOffer))
+  assert(#f.scheduled == 0)
+end
+
+do
+  local f, _, _, enableReward = artemisFixture()
+  f.spawn(2, "Brawler")
+  assert(f.submit("artemis-ready", assert(encounterOffer(f)).campaignOffer))
+  enableReward()
+  f.scheduled[1]()
+  assert(#f.calls == 0 and encounterAck(f, "artemis-ready").reason == "stock_encounter_clear_protected_room")
 end
 
 do

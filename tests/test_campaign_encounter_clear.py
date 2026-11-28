@@ -84,6 +84,41 @@ class CampaignEncounterClearTest(unittest.TestCase):
         boss = report(map_name="F_Boss01")
         self.assertFalse(boss.clear_offer_ready(boss.offered["z-sustained"]))
 
+    def test_artemis_field_clear_uses_the_original_survivor_and_completion(self):
+        def artemis(map_name="F_Combat05", name="ArtemisCombatF", complete=False, receipt=None):
+            original = report(map_name=map_name, primary_down=True, required=1, complete=complete, receipt=receipt)
+            raw = original.raw.replace("GeneratedF", name).replace("wave=2", "wave=4").replace("wave=3", "wave=4")
+            raw = raw.replace("detail=2", "detail=4").replace("detail=3", "detail=4")
+            raw = raw.replace("campaignOffer=z-sustained kind=clear",
+                              "campaignOffer=z-sustained kind=clear survivorSeat=2 survivorActor=102")
+            return Snapshot(dict(snapshot=raw, players=original.players))
+
+        source = artemis()
+        offer = source.offered["z-sustained"]
+        proof = Evidence("fixture")
+        self.assertTrue(source.survivor_clear(offer))
+        self.assertEqual(next_action(proof.policy_view(source), "main", ())["token"], "z-sustained")
+        for map_name, name in (
+            ("G_Combat05", "ArtemisCombatG2"), ("N_Combat05", "ArtemisCombatN"),
+        ):
+            supported = artemis(map_name, name)
+            self.assertTrue(supported.survivor_clear(supported.offered["z-sustained"]))
+        for map_name, name in (
+            ("G_Combat05", "ArtemisCombatF"), ("F_Boss01", "ArtemisCombatF"),
+            ("F_Combat05", "ArtemisCombatIntro"), ("F_Combat05", "NemesisCombatF"),
+        ):
+            unsupported = artemis(map_name, name)
+            self.assertFalse(unsupported.clear_offer_ready(unsupported.offered["z-sustained"]))
+        intent = {**INTENT, "key": "ArtemisCombatF", "wave": "4", "survivorSeat": "2", "survivorActor": "102"}
+        ack = {**ACK, "key": intent["key"], "wave": "4", "lastWave": "4",
+               "survivorSeat": intent["survivorSeat"], "survivorActor": intent["survivorActor"]}
+        proof.last = source
+        proof.begin_action(intent)
+        complete = artemis(complete=True, receipt=ack)
+        proof.check_action(complete, complete.events, {"at": 2})
+        self.assertEqual(proof.history[-1]["ack"]["lastWave"], "4")
+        self.assertFalse(proof.clears)
+
     def test_native_receipt_and_completion_confirm_one_action_with_no_boss_credit(self):
         proof = self.begin()
         temporary = report(receipt={**ACK, "state": "accepted", "workerSettled": "false"})
