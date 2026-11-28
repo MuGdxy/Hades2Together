@@ -302,11 +302,37 @@ local closeHandlers = {
 }
 
 local browseHandlers = {
-  GhostAdminScrollUp = true, GhostAdminScrollDown = true, GhostAdminSelectCategory = true,
-  GhostAdminNextCategory = true, GhostAdminPrevCategory = true,
-  QuestLogScrollUp = true, QuestLogScrollDown = true,
-  WeaponShopScreenSelectCategory = true, MarketScreenSelectCategory = true,
+  GhostAdminScrollUp = "Up", GhostAdminScrollDown = "Down", GhostAdminSelectCategory = "tab",
+  GhostAdminNextCategory = "next", GhostAdminPrevCategory = "previous",
+  QuestLogScrollUp = "Up", QuestLogScrollDown = "Down",
+  WeaponShopScreenSelectCategory = "tab", MarketScreenSelectCategory = "tab",
 }
+
+local function browseTarget(screen, button, direction, fields)
+  local offset, page, items = screen.ScrollOffset, screen.ItemsPerPage, screen.NumItems
+  fields.offset = offset or 0
+  fields.category = screen.ActiveCategoryIndex or screen.CategoryIndex or 0
+  if direction == "Up" or direction == "Down" then
+    if type(offset) ~= "number" or type(page) ~= "number" or page <= 0 or type(items) ~= "number" then return end
+    if direction == "Up" and offset <= 0 or direction == "Down" and offset + page >= items then return end
+    fields.direction = direction
+    fields.targetOffset = offset + (direction == "Up" and -page or page)
+    return true
+  end
+  local categories = screen.ItemCategories
+  if type(categories) ~= "table" or fields.category <= 0 then return end
+  local target = button.CategoryIndex
+  if direction == "next" or direction == "previous" then
+    if type(screen.NumCategories) ~= "number" or screen.NumCategories <= 1 or #categories <= 1 then return end
+    target = (fields.category - 1 + (direction == "next" and 1 or -1)) % #categories + 1
+    local component = screen.Components["Category" .. target]
+    if not component or component.CategoryIndex ~= target then return end
+  end
+  local data = target and categories[target]
+  if not data or data.Locked or target == fields.category then return end
+  fields.targetCategory = target
+  return true
+end
 
 local function installDialogue(state, g)
   local original = g.DisplayTextLine
@@ -408,10 +434,28 @@ local function screenOffer(out, facts, ctx)
     end
   end
   local event = "ScreenInput" .. (screen.Name or "")
+  if screen.Name ~= "Dialog" and screen.Components then
+    local state = ctx.game.campaignActions
+    if state.menuScreen ~= screen then
+      state.menuScreen, state.menuSerial = screen, (state.menuSerial or 0) + 1
+    end
+    local world = ctx.world
+    world.menuInstance = state.menuSerial
+    world.menuCategory = screen.ActiveCategoryIndex or screen.CategoryIndex or 0
+    world.menuOffset = screen.ScrollOffset or 0
+    world.menuNumCategories = screen.NumCategories
+    world.menuNumItems, world.menuItemsPerPage = screen.NumItems, screen.ItemsPerPage
+    world.menuReady = false
+    if type(screen.ItemsPerPage) == "number" and screen.ItemsPerPage > 0 and type(screen.NumItems) == "number" then
+      world.menuMinOffset = 0
+      world.menuMaxOffset = math.max(0, math.floor((screen.NumItems - 1) / screen.ItemsPerPage)) * screen.ItemsPerPage
+    end
+  end
   if screen.KeepOpen ~= true or not ctx.game:InputAllowed() or not g.HasWaitUntil(event) then return end
   for _, other in pairs(g.ActiveScreens or {}) do
     if other ~= screen and other.IgnoreOtherScreenInput then return end
   end
+  if ctx.world.menuInstance then ctx.world.menuReady = true end
   for _, button in pairs(screen.Components or {}) do
     if useable(g, button.Id) then
       local handler = button.OnPressedFunctionName
@@ -464,11 +508,9 @@ local function screenOffer(out, facts, ctx)
         fields.cost = costToken(data.Cost)
         offer(out, "buy", data.BuyName, button, button.Id, fields)
       elseif browseHandlers[handler] then
-        fields.offset = screen.ScrollOffset or 0
-        fields.category = screen.ActiveCategoryIndex or screen.CategoryIndex
-        fields.targetCategory = button.CategoryIndex or button.Index
-        fields.direction = handler:match("(Up)$") or handler:match("(Down)$")
-        offer(out, "browse", key or handler, button, button.Id, fields)
+        if browseTarget(screen, button, browseHandlers[handler], fields) then
+          offer(out, "browse", key or handler, button, button.Id, fields)
+        end
       elseif handler then
         fact(facts, "unknown", key or handler, "screen_button", { id = button.Id, screen = screen.Name })
       end
@@ -619,6 +661,7 @@ local function refresh(state, ctx)
     local rearm = old and old.spent and new.kind == "exit" and state.retryToken == old.token
     if old and not rearm and old.subject == new.subject and old.fields.round == new.fields.round
       and old.fields.offset == new.fields.offset and old.fields.category == new.fields.category
+      and old.fields.targetOffset == new.fields.targetOffset and old.fields.targetCategory == new.fields.targetCategory
       and old.fields.cost == new.fields.cost and old.fields.rarity == new.fields.rarity
       and old.fields.reward == new.fields.reward and old.fields.handler == new.fields.handler
       and old.fields.healthCost == new.fields.healthCost and old.fields.encounterCost == new.fields.encounterCost
