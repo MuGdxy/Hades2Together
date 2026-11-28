@@ -54,9 +54,18 @@ function Save-StageProcess([string]$Path, $Process, [string]$Journal) {
     $null = Get-StageItem $Path
     $record = @{ pid = $Process.Id; started = [string]$Process.StartTime.ToUniversalTime().Ticks; journal = $Journal }
     $temporary = $Path + '.' + [Guid]::NewGuid().ToString('N')
-    [IO.File]::WriteAllText($temporary, ($record | ConvertTo-Json -Compress))
-    if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temporary, $Path, $null) }
-    else { [IO.File]::Move($temporary, $Path) }
+    try {
+        [IO.File]::WriteAllText($temporary, ($record | ConvertTo-Json -Compress))
+        if ([IO.File]::Exists($Path)) {
+            # Windows PowerShell converts an untyped null to an empty backup path.
+            [IO.File]::Replace($temporary, $Path, [System.Management.Automation.Language.NullString]::Value)
+        } else {
+            [IO.File]::Move($temporary, $Path)
+        }
+    } catch {
+        [IO.File]::Delete($temporary)
+        throw
+    }
 }
 
 function Start-StagePreparation([string]$Store, [string]$Root, [string]$Preset, [string]$Variant) {
