@@ -225,6 +225,10 @@ class Snapshot:
     def value(self, kind, key):
         return self.fact_index.get((kind, key), {}).get("value")
 
+    def has_recorded_text(self, key):
+        return any(row.get("kind") == "text" and row.get("key") == key and row.get("value") == "true"
+                   for row in self.facts)
+
     def view(self):
         return dict(world=self.world, offers=self.offers, facts=self.facts,
                     players=self.players, boot=self.boot, events=self.events)
@@ -295,6 +299,7 @@ class Evidence:
         require(offer and offer["kind"] == intent["kind"] and offer["key"] == intent["key"]
                 and before.world["generation"] == intent["generation"],
                 "Action has no matching live offer at its source generation")
+        require(not self.deferred_approach(before, offer), "This optional stock approach is deferred for the current room visit")
         require(not self.already_browsed(before, offer), "This stock menu navigation was already attempted at this position")
         survivor = before.survivor_clear(offer)
         require(before.actors or before.phase == "presentation" or survivor,
@@ -598,14 +603,22 @@ class Evidence:
         attempt = self.blocked_action
         offer, ack = attempt["offer"], attempt["ack"]
         source = self.pending[1]
-        if (offer.get("kind") != "interact" or offer.get("mode") != "use"
-                or offer.get("handler") not in OPTIONAL_GATHERING or offer.get("required") != "false"
-                or not number(offer.get("id")) or offer.get("object") != offer.get("key")
+        gathering = (offer.get("kind") == "interact" and offer.get("handler") in OPTIONAL_GATHERING
+                     and offer.get("object") == offer.get("key"))
+        dialogue = (offer.get("kind") == "dialogue" and offer.get("handler") == "UseNPC"
+                    and offer.get("object") == offer.get("npc"))
+        if (not (gathering or dialogue) or offer.get("mode") != "use" or offer.get("required") != "false"
+                or not number(offer.get("id")) or not offer.get("object")
                 or not source.actors or not number(source.world.get("instance"))
                 or offer.get("autoActivate") not in {None, "false"} or "cost" in offer
-                or ack.get("state") != "rejected" or ack.get("pressed") != "false"
-                or ack.get("reason") not in {"stock_object_unavailable", "stock_combat_preempted"}
+                or ack.get("pressed") != "false"
                 or any(field in ack for field in ("handlerObserved", "departureObserved", "sourceId"))):
+            return None
+        approach = (ack.get("state") == "failed" and ack.get("reason") == "stock_target_unreachable"
+                    and ack.get("retryable") == "false" and source.world.get("screen") == "none")
+        interrupted = (gathering and ack.get("state") == "rejected"
+                       and ack.get("reason") in {"stock_object_unavailable", "stock_combat_preempted"})
+        if not (approach or interrupted):
             return None
         markers = {"dispatched": "false", "neutralized": "true", "optional": "true"}
         if ack["reason"] == "stock_combat_preempted" or any(field in ack for field in markers):
@@ -616,7 +629,18 @@ class Evidence:
     def reconcile_optional_use(self, intent, before, current, ack, offer):
         if self.is_unconfirmed(current):
             return
-        if current.generation == before.generation:
+        if ack["reason"] == "stock_target_unreachable":
+            require(all(current.world.get(field) == before.world.get(field)
+                        for field in ("generation", "map", "night", "instance")),
+                    "Deferred stock approach lost its original room visit")
+            if current.world.get("screen") != "none" or not current.actors:
+                return
+            key = offer["key"]
+            wrote_dialogue = (offer["kind"] == "dialogue" and current.has_recorded_text(key)
+                              and not before.has_recorded_text(key))
+            require(current.actors == before.actors and not wrote_dialogue,
+                    "Deferred stock approach conflicts with actor or dialogue evidence")
+        elif current.generation == before.generation:
             require(all(current.world.get(field) == before.world.get(field) for field in ("map", "night", "instance"))
                     and (not current.actors or current.actors == before.actors),
                     "Cancelled stock gathering changed its room scope or playable actors")
@@ -630,10 +654,22 @@ class Evidence:
         self.pending = None
         self.blocked_action = None
 
+    def deferred_approach(self, snapshot, offer):
+        return offer.get("required") == "false" and any(
+            all(offer.get(field) == row["offer"].get(field) for field in ("kind", "handler", "id", "object", "key"))
+            for row in self.deferred_approaches(snapshot)
+        )
+
+    def deferred_approaches(self, snapshot):
+        return [row for row in self.cancellations if row["ack"].get("reason") == "stock_target_unreachable"
+                and all(snapshot.world.get(field) == row["before"].get(field)
+                        for field in ("generation", "map", "night", "instance"))]
+
     def policy_view(self, snapshot):
         view = snapshot.view()
         view["offers"] = [offer for offer in view["offers"] if offer["token"] not in self.cancelled_tokens
                           and not self.already_browsed(snapshot, offer)
+                          and not self.deferred_approach(snapshot, offer)
                           and (snapshot.actors or snapshot.phase == "presentation" or snapshot.survivor_clear(offer))]
         return view
 
@@ -1187,6 +1223,10 @@ class Journal:
             summary.insert(-1, f"Observed loot presentations {len(proof.presentations)}")
         if proof.cancellations:
             summary.insert(-1, f"Optional actions cancelled before Use {len(proof.cancellations)}")
+        deferred = proof.deferred_approaches(snapshot) if snapshot else []
+        if deferred:
+            summary.insert(-1, "Optional approaches deferred for this room visit: "
+                           + ", ".join(row["offer"]["key"] for row in deferred))
         if proof.browse_attempts:
             summary.insert(-1, f"Stock menu navigation attempts with no change {len(proof.browse_attempts)}")
         if self.prequeue_expiries:
