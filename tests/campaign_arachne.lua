@@ -163,6 +163,7 @@ local function fixture(biome, withEnemy, actingSeat, sham)
   return { g = g, hero = hero, cocoon = cocoon, decoy = decoy, room = room, map = map, encounter = encounter,
     find = find, publish = publish, submit = submit, start = start, ack = ack, samples = samples,
     kills = kills, spawns = spawns, neutralRefused = function() neutralAllowed = false end,
+    game = game,
     runWorker = function() assert(coroutine.resume(assert(workers[1]))) end }
 end
 
@@ -245,6 +246,23 @@ local samples = #guest.samples
 assert(guest.submit("break", guestOffer.campaignOffer) == "break")
 guest.publish()
 assert(#guest.samples == samples)
+
+local reloaded = fixture("F", false)
+local oldToken = assert(reloaded.find(reloaded.publish(), "purpose", "arachneCocoon")).campaignOffer
+local retained = reloaded.game.campaignActions
+local oldAction = retained.byToken[oldToken]
+oldAction.fields.mode, oldAction.spent, oldAction.spentRequest = "strike", true, "previous-strike"
+local oldReceipt = { request = "previous-strike", token = oldToken, generation = "62", kind = "objective",
+  key = oldAction.key, state = "failed", reason = "stock_cocoon_break_unconfirmed", pressed = true }
+retained.requests[oldReceipt.request], retained.acks[1] = oldReceipt, oldReceipt
+local fresh = reloaded.start()
+assert(fresh.campaignOffer ~= oldToken and fresh.id == tostring(oldAction.id))
+assert(not reloaded.submit("previous-strike", oldToken))
+reloaded.runWorker()
+reloaded.runWorker()
+assert(reloaded.ack().reason == "stock_cocoon_direct_broken")
+local prior = assert(reloaded.find(reloaded.publish(), "campaignAck", "previous-strike"))
+assert(prior.state == "failed" and prior.reason == oldReceipt.reason and prior.pressed == "true")
 
 if retailPath then
   local function ordered(source, ...)

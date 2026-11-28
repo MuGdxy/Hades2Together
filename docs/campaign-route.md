@@ -98,15 +98,17 @@ In `ArachneCombatF` and `ArachneCombatG`, the route clears any eligible
 stock enemies first. While the stock `ArachneRewardFound` waiter is active,
 the CLI and control page offer `objective` tokens for the live registered
 cocoons. The route prefers a cocoon with line of sight, then the nearest
-cocoon. A strike uses movement, facing and ordinary `Attack1` on the live
-primary or a bound survivor when the primary is down.
+cocoon. In the disposable Campaign, the `directCocoon` objective sends
+one accepted neutral sample to the bound primary or survivor and calls the
+stock obstacle `Kill` once. The stock encounter supplies the cocoon's
+contents and handles its progression.
 
-`stock_cocoon_broken` records the exact target, seat, actor and attributed
-weapon. `stock_cocoon_break_observed` records an independently verified
-destruction when the weapon cannot be attributed. The report counts these
-observations separately from confirmed actions. It also tracks the stock
-room reward appearing, native encounter completion and arrival through an
-assigned exit as separate evidence.
+`stock_cocoon_direct_broken` records the exact object, seat and actor after
+the stock call returns and the room records destruction. Existing Attack1
+receipts retain their original evidence. An observed break without weapon
+attribution remains separate from confirmed actions. The report also
+tracks the stock room reward appearing, native encounter completion and
+arrival through an assigned exit as separate evidence.
 
 ## Verification
 
