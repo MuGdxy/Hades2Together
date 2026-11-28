@@ -667,24 +667,31 @@ local function refresh(state, ctx)
   local offers, facts = collect(ctx)
   local byToken = {}
   local same = sameScope(state.scope, ctx)
-  local stamp = clearStamp(ctx.clearTargets)
+  local targets = ctx.clearTargets
+  local stamp = targets and targets[1].mode == "damage" and clearStamp(targets)
   for key, new in pairs(offers) do
     local old = same and state.offers[key]
-    local rearm = old and old.spent and new.kind == "exit" and state.retryToken == old.token
-    if old and not rearm and old.subject == new.subject and old.fields.round == new.fields.round
+    local previous = old and old.spentRequest and state.requests[old.spentRequest]
+    local rearmExit = old and old.spent and new.kind == "exit" and state.retryToken == old.token
+    local rearmClear = previous and new.kind == "clear" and previous.state == "completed"
+    local clearTarget = new.kind == "clear" and ctx.clearTargets[1]
+    local damageUnit = clearTarget and clearTarget.mode == "damage" and clearTarget.unit
+    local sameClear = not clearTarget or old and old.fields.wave == new.fields.wave
+      and old.fields.method == new.fields.method and (not damageUnit or old.damageUnit == damageUnit and old.stamp == stamp)
+    if old and not rearmExit and not rearmClear and old.subject == new.subject and old.fields.round == new.fields.round
       and old.fields.offset == new.fields.offset and old.fields.category == new.fields.category
       and old.fields.targetOffset == new.fields.targetOffset and old.fields.targetCategory == new.fields.targetCategory
       and old.fields.cost == new.fields.cost and old.fields.rarity == new.fields.rarity
       and old.fields.reward == new.fields.reward and old.fields.handler == new.fields.handler
       and old.fields.healthCost == new.fields.healthCost and old.fields.encounterCost == new.fields.encounterCost
-      and (new.kind ~= "clear" or old.stamp == stamp) then
-      new.token, new.spent = old.token, old.spent
+      and sameClear then
+      new.token, new.spent, new.spentRequest = old.token, old.spent, old.spentRequest
     else
       state.serial = state.serial + 1
       new.token = "c" .. state.serial
     end
-    if rearm then state.retryToken = nil end
-    new.stamp = stamp
+    if rearmExit then state.retryToken = nil end
+    new.stamp, new.damageUnit = stamp, damageUnit
     byToken[new.token] = new
   end
   state.scope, state.offers, state.byToken = ctx, offers, byToken
@@ -1243,7 +1250,7 @@ function Campaign.submit(game, verb, words)
     return nil, row.reason
   end
   local request = { row = row }
-  current.spent, state.pending, row.state = true, request, "accepted"
+  current.spent, current.spentRequest, state.pending, row.state = true, id, request, "accepted"
   local ok, success, result = pcall(execute, state, ctx, current, request)
   if not ok then
     finish(state, request, "failed", success)

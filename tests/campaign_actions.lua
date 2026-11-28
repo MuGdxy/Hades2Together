@@ -228,6 +228,29 @@ guard.Phases, guard.CurrentPhase = 2, 1
 targets, why, locked = authority:CampaignKillTargets(2)
 assert(not why and #targets == 0 and locked[6].reason == "enemy_health_unavailable")
 
+guard.Phases, guard.CurrentPhase = nil, nil
+local concurrent = { Name = "OtherEncounter", InProgress = true, CurrentWaveNum = encounter.CurrentWaveNum }
+room.ActiveEncounters[2] = concurrent
+local otherGuard = { Name = "Guard", ObjectId = 8, Encounter = concurrent, Health = 60 }
+g.ActiveEnemies[8] = otherGuard
+g.GetIds = function(args) return args.Name == "EnemyTeam" and {6, 8} or {1} end
+local issuedWave = assert(authority:CampaignKillTargets(2))
+assert(#issuedWave == 1 and issuedWave[1].unit == guard)
+local awakened = { Name = "Guard", ObjectId = 10, Encounter = encounter, Health = 60, ActivationFinished = true }
+local spawning = { Name = "Guard", ObjectId = 11, Encounter = encounter, MaxHealth = 60 }
+g.ActiveEnemies[10], g.ActiveEnemies[11] = awakened, spawning
+g.GetIds = function(args) return args.Name == "EnemyTeam" and {6, 8, 10, 11} or {1} end
+local waveKills = {}
+g.Kill = function(victim) waveKills[victim] = true end
+local queueStart = #scheduled
+assert(authority:KillAll(2, issuedWave))
+assert(#scheduled == queueStart + 2)
+for i = queueStart + 1, #scheduled do scheduled[i]() end
+assert(authority:KillAllReceipt().completed == 2)
+assert(waveKills[guard] and waveKills[awakened] and not waveKills[otherGuard] and not waveKills[spawning])
+encounter.CurrentWaveNum = encounter.CurrentWaveNum + 1
+assert(not authority:KillAll(2, issuedWave))
+
 -- The stock collision port is a relative query. The movement double applies
 -- native-style samples against a wall, and sets focus only across that wall.
 screen = nil
@@ -483,6 +506,25 @@ rows = publish()
 local removed = find(rows, "campaignAck", "optional-removed")
 assert(removed.state == "rejected" and removed.reason == "stock_object_unavailable")
 assert(removed.pressed == "false" and removed.dispatched == "false" and removed.neutralized == "true")
+
+local readyTargets = {{id = guard.ObjectId, unit = guard, encounter = encounter, mode = "kill", wave = encounter.CurrentWaveNum}}
+game.CampaignKillTargets = function() return readyTargets, nil, {}, #readyTargets end
+local clearId = 0
+function game:KillAll(generation, selected)
+  assert(generation == 4 and #selected == 2)
+  clearId = clearId + 1
+  return clearId
+end
+function game:KillAllReceipt()
+  return {id = clearId, pending = 0, state = "completed", total = 2, completed = 2}
+end
+local initialClear = assert(find(publish(), "key", encounter.Name, "clear")).campaignOffer
+readyTargets[2] = {id = awakened.ObjectId, unit = awakened, encounter = encounter, mode = "kill", wave = encounter.CurrentWaveNum}
+assert(find(publish(), "key", encounter.Name, "clear").campaignOffer == initialClear)
+assert(submit("current-wave", 4, initialClear))
+assert(find(publish(), "campaignAck", "current-wave").state == "completed")
+local remaining = assert(find(publish(), "key", encounter.Name, "clear"))
+assert(remaining.campaignOffer ~= initialClear and not submit("spent-wave", 4, initialClear) and clearId == 1)
 
 screen = { Name = "GhostAdmin", KeepOpen = true, ActiveCategoryIndex = 1, NumCategories = 1,
   ItemCategories = {{Name = "Incantations"}}, NumItems = 3, ItemsPerPage = 5, ScrollOffset = 0,
