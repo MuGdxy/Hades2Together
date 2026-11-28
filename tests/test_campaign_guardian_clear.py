@@ -12,15 +12,14 @@ BOSS = dict(kind="clear", mode="clear", key="BossHecate01", method="damage", wav
             targetId="510167", targetName="Hecate")
 
 
-def snapshot(offer, ack=None, *, night=5, active=True):
-    phase = "active" if active else "complete"
+def snapshot(offer, ack=None, *, night=5, generation=39, map_name="F_Boss01"):
     lines = [
         "pid=42 endpoint=127.0.0.1:27780",
         "campaignBoot=proof intact=true",
-        f"campaignWorld=1 generation=39 instance=39 night={night} map=F_Boss01 biome=F phase=active "
-        f"encounter=BossHecate01 wave=none encounterState={phase} hub=false dream=false heroDead=false "
+        f"campaignWorld=1 generation={generation} instance={generation} night={night} map={map_name} biome=F phase=active "
+        "encounter=BossHecate01 wave=none encounterState=active hub=false dream=false heroDead=false "
         "handlingDeath=false inputAllowed=true screen=none hostiles=1",
-        "stage=Campaign map=F_Boss01 mapGeneration=39 instance=39 roomReady=true partyReady=true",
+        f"stage=Campaign map={map_name} mapGeneration={generation} instance={generation} roomReady=true partyReady=true",
         "campaignFact=bossPhase key=Hecate id=510167 hp=3992 stage=2 value=2 transitioning=false",
     ]
     if offer:
@@ -98,3 +97,15 @@ class CampaignGuardianClearTest(unittest.TestCase):
         self.assertIn("r1", proof.dispatch_expiries)
         self.assertIsNone(proof.pending)
         self.assertFalse(proof.history)
+
+    def test_delayed_main_receipt_needs_original_presentation_and_adjacent_room(self):
+        proof, intent = self.begin(BOSS)
+        ack = self.complete(intent)
+        arrived = snapshot(None, ack, generation=40, map_name="F_PostBoss01")
+        proof.room_events[40] = dict(campaignEvent="1", key="F_PostBoss01", map="F_PostBoss01",
+                                     generation="40", instance="40", night="5")
+        proof.check_action(arrived, [], {"at": 2})
+        self.assertFalse(proof.history)
+        proof.continuation_progress["r1"] = 2
+        proof.check_action(arrived, [], {"at": 3})
+        self.assertEqual(len(proof.history), 1)
