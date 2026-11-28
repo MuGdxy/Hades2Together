@@ -1653,9 +1653,9 @@ local function testSeleneSpell()
 end
 testSeleneSpell()
 
-if arg and arg[1] then
+local function verifyRetailScripts(scriptRoot)
   local function retail(file)
-    local handle = assert(io.open(arg[1] .. "/" .. file .. ".lua", "r"))
+    local handle = assert(io.open(scriptRoot .. "/" .. file .. ".lua", "r"))
     local source = handle:read("*a")
     handle:close()
     return source
@@ -1758,4 +1758,5 @@ if arg and arg[1] then
   has(spell, "CurrentRun.Hero.SlottedSpell = DeepCopyTable( SpellData[button.SpellName] )")
   print("ok installed retail action and phase dispatch anchors")
 end
+if arg and arg[1] then verifyRetailScripts(arg[1]) end
 print("ok campaign offer eligibility, native Use samples, scope, menu, receipts and phased clear doubles")
