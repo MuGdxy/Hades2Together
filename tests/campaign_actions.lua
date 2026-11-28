@@ -245,12 +245,27 @@ do
   local adds = assert(authority:CampaignKillTargets(2))
   assert(#adds == 1 and adds[1].unit == ordinary and adds[1].encounter == spawned,
     "the original Guardian's active stock reinforcement encounter must be actionable")
+  assert(adds[1].guardianOwner == phased and adds[1].guardianActor == phased.ObjectId
+    and adds[1].guardianParent == encounter)
+  config = campaignConfig
+  adds = assert(authority:CampaignKillTargets(2))
+  assert(#adds == 1 and adds[1].guardianOwner == phased and adds[1].guardianParent == encounter)
+  local started = #scheduled
+  phased.SpawnedEncounter = { Name = spawned.Name }
+  assert(not authority:KillAll(2, adds) and #scheduled == started)
+  phased.SpawnedEncounter = spawned
+  assert(authority:KillAll(2, adds))
+  phased.SpawnedEncounter = nil
+  scheduled[#scheduled]()
+  local canceled = authority:KillAllReceipt()
+  assert(canceled.canceled == 1 and canceled.workerStarted == 0 and not ordinary.IsDead)
+  config = guardianConfig("Hecate", "F_Boss01", "BossHecate01")
   phased.SpawnedEncounter, room.ActiveEncounters[2] = nil, nil
   ordinary.Encounter, ordinary.IsDead, g.GetIds = encounter, true, originalIds
   g.GetLifeDataValue = function() return false end
   assert(authority:KillAll(2, targets))
   room.H2TGuardianVariant = nil
-  scheduled[6]()
+  scheduled[#scheduled]()
   assert(authority:KillAllReceipt().canceled == 1 and not phased.IsDead)
   assert(not authority:CampaignKillTargets(2))
   room.H2TGuardianVariant = "Hecate"
@@ -1447,7 +1462,39 @@ local function testGuardianPresentations(scope)
   assert(find(rows, ackField, "guardian-line-two").screenClosed == "true")
   assert(find(rows, ackField, "guardian-hecate").state == "accepted")
   returnWorker()
-  assert(find(publish(), ackField, "guardian-hecate").reason == "stock_clear_returned")
+  local returned = assert(find(publish(), ackField, "guardian-hecate"))
+  assert(returned.reason == "stock_clear_returned" and returned.workerReturned == "1")
+  assert(not returned.guardianParent and not returned.guardianActor and not returned.targetId)
+
+  for wave, name in ipairs({"HecateSpawns01", "HecateSpawns02"}) do
+    local child = { Name = name }
+    local unit = { Name = "Mage2", ObjectId = 70, Health = 10 }
+    local method = wave == 1 and "kill" or "damage"
+    local owner = { Name = hecate.Name, ObjectId = hecate.ObjectId, SpawnedEncounter = child }
+    target = { id = unit.ObjectId, unit = unit, encounter = child, mode = method, wave = wave,
+      guardianOwner = owner, guardianActor = owner.ObjectId, guardianParent = encounter }
+    local quote = assert(find(publish(), "key", name, "clear"))
+    assert(quote.guardianParent == "BossHecate01" and quote.guardianActor == "69")
+    assert(quote.method == method and quote.wave == tostring(wave))
+    if method == "damage" then assert(quote.targetId == "70" and quote.targetName == "Mage2") end
+    local stale = "stale-" .. name
+    target.guardianOwner = { Name = owner.Name, ObjectId = owner.ObjectId, SpawnedEncounter = child }
+    assert(not submit(stale, load.generation, quote[offerField]))
+    local rejected = assert(find(publish(), ackField, stale))
+    assert(rejected.guardianParent == quote.guardianParent and rejected.guardianActor == quote.guardianActor)
+    assert(rejected.key == name and rejected.quotedWave == quote.wave and rejected.quotedMethod == method)
+    assert(rejected.quotedId == quote.targetId and rejected.reason == "offer_stale_or_unavailable")
+    assert(rejected.workerStarted == "0" and rejected.dispatched == "false")
+    quote = assert(find(publish(), "key", name, "clear"))
+    assert(submit(name, load.generation, quote[offerField]))
+    returnWorker()
+    local cleared = assert(find(publish(), ackField, name))
+    assert(cleared.reason == "stock_clear_returned" and cleared.key == name)
+    assert(cleared.guardianParent == quote.guardianParent and cleared.guardianActor == quote.guardianActor)
+    assert(cleared.method == method and cleared.wave == quote.wave)
+    assert(cleared.targetId == quote.targetId and cleared.targetName == quote.targetName)
+    assert(cleared.workerStarted == "1" and cleared.workerReturned == "1" and cleared.workerSettled == "true")
+  end
 
   begin("I_Boss01", "BossChronos01", "Chronos", "guardian-chronos")
   local button = { Id = 179, OnPressedFunctionName = "CloseRunClearScreen" }
@@ -1788,6 +1835,10 @@ local function verifyRetailScripts(scriptRoot)
   has(retail("ObstacleDataO"), 'FunctionName = "UseShipWheelForward"')
   has(retail("EnemyData_Traps"), "SoulPylon =")
   has(retail("EnemyData_Hecate"), 'Groups = { "NPCs"')
+  has(retail("EnemyData_Hecate"), 'SpawnEncounter = "HecateSpawns01"')
+  has(retail("EnemyData_Hecate"), 'SpawnEncounter = "HecateSpawns02"')
+  has(retail("EnemyAILogic"), "enemy.SpawnedEncounter = encounter")
+  has(retail("EnemyAILogic"), "if enemy.SpawnedEncounter.Completed then")
   has(retail("EncounterData"), 'WipeEnemiesOnKill = "Hecate"')
   has(retail("EncounterData"), 'Name = "Brawler"')
   has(retail("EnemyData_Screamer"), 'OnDamagedFunctionName = "SurroundAIRetaliate"')

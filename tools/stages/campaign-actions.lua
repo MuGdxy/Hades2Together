@@ -1015,7 +1015,8 @@ local function collect(ctx, pendingClear)
     if targets and #targets > 0 then
       local first = targets[1]
       local fields = { mode = "clear", wave = first.wave or "none", method = targets.method or first.mode,
-        survivorSeat = first.survivorSeat, survivorActor = first.survivorActor }
+        survivorSeat = first.survivorSeat, survivorActor = first.survivorActor,
+        guardianParent = first.guardianParent and first.guardianParent.Name, guardianActor = first.guardianActor }
       if fields.method == "damage" and #targets == 1 then
         fields.targetId, fields.targetName = first.id, first.unit.Name
       elseif fields.method == "ordinary" then
@@ -1392,9 +1393,13 @@ local function refresh(state, ctx)
       damageUnit = clearTarget.unit
     end
     local stamp = damageUnit and clearStamp(ctx.clearTargets)
+    local guardianOwner = clearTarget and clearTarget.guardianOwner
+    local guardianParent = clearTarget and clearTarget.guardianParent
     local sameClear = not clearTarget or old and old.fields.wave == new.fields.wave
       and old.fields.method == new.fields.method and old.fields.survivorSeat == new.fields.survivorSeat
       and old.fields.survivorActor == new.fields.survivorActor
+      and old.guardianOwner == guardianOwner and old.guardianParent == guardianParent
+      and old.fields.guardianActor == new.fields.guardianActor and old.fields.guardianParent == new.fields.guardianParent
       and (not damageUnit or old.damageUnit == damageUnit and old.stamp == stamp)
     if old and not rearmExit and not rearmClear and not rearmApproach and not rearmGarden
       and old.subject == new.subject and old.fields.round == new.fields.round
@@ -1429,6 +1434,7 @@ local function refresh(state, ctx)
       new.spent, new.spentRequest = true, lootRecovery.retryRequest
     end
     new.stamp, new.damageUnit = stamp, damageUnit
+    new.guardianOwner, new.guardianParent = guardianOwner, guardianParent
     byToken[new.token] = new
   end
   state.scope, state.offers, state.byToken = ctx, offers, byToken
@@ -1503,7 +1509,12 @@ local function execute(state, ctx, action, request)
     local id, reason = game:KillAll(ctx.world.generation, targets, lease)
     if not id then return false, reason end
     request.kill, request.clearAction, request.clearScope = id, action, ctx
-    if fields.method == "ordinary" then request.row.method, request.row.wave = fields.method, fields.wave end
+    if fields.method == "ordinary" or fields.guardianParent then
+      request.row.method, request.row.wave = fields.method, fields.wave
+    end
+    if fields.guardianParent and fields.method == "damage" then
+      request.row.targetId, request.row.targetName = fields.targetId, fields.targetName
+    end
     if sustained then
       local row = request.row
       row.method, row.wave, row.lastWave, row.batches = fields.method, fields.wave, fields.wave, 1
@@ -2717,7 +2728,8 @@ local function rememberQuote(state, action, generation)
   if oldest then quotes.records[oldest] = nil end
   quotes.tokens[index], quotes.index = action.token, index
   quotes.records[action.token] = { kind = action.kind, key = action.key, id = action.id or action.fields.targetId,
-    generation = generation, wave = action.fields.wave, method = action.fields.method }
+    generation = generation, wave = action.fields.wave, method = action.fields.method,
+    guardianParent = action.fields.guardianParent, guardianActor = action.fields.guardianActor }
 end
 
 local function weaponPreDebit(ctx, row)
@@ -2983,6 +2995,7 @@ function Campaign.submit(game, verb, words)
   local identity = quote or issued
   local row = { request = id, generation = generation, token = token, kind = identity and identity.kind or "unknown",
     key = identity and identity.key or "unknown", state = "rejected",
+    guardianParent = quote and quote.guardianParent, guardianActor = quote and quote.guardianActor,
     survivorSeat = issued and issued.fields.survivorSeat, survivorActor = issued and issued.fields.survivorActor,
     zeroCosts = issued and issued.fields.zeroCosts }
   state.requests[id] = row
@@ -2994,7 +3007,8 @@ function Campaign.submit(game, verb, words)
     and current.subject == ctx.presentation.subject
   local busy = state.pending and not continuation
   if busy or generation ~= tostring(ctx.world.generation) or not issued or not current or current.spent
-    or (current.fields.method == "encounter" or current.fields.clearFallback or current.fields.mode == "directCocoon") and not quote
+    or (current.fields.method == "encounter" or current.fields.clearFallback or current.fields.mode == "directCocoon"
+      or current.fields.guardianParent) and not quote
     or scope == "guardian" and (not ctx.world.scoped or not quote) then
     row.reason = busy and "request_busy" or "offer_stale_or_unavailable"
     row.dispatched, row.pressed = false, false
