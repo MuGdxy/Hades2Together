@@ -63,8 +63,13 @@ local function worldFor(game, g)
     roomDepth = run and run.RunDepthCache or "unknown",
     usedBlockDeath = load ~= nil and room.UsedBlockDeath == true,
     primarySeat = game.hostSeat, primaryActor = primaryActor or "none" }
+  local members = {}
+  for seat = 1, 4 do
+    local slot = game.session.slots[seat]
+    if slot and slot.connected then members[seat] = { slot = slot, generation = slot.connectionGeneration } end
+  end
   return { game = game, g = g, world = world, run = run, room = room, load = load, screen = screen, hero = hero,
-    encounter = load and room.Encounter }
+    encounter = load and room.Encounter, members = members }
 end
 
 local function offer(out, kind, key, subject, id, details)
@@ -463,10 +468,16 @@ local function collect(ctx)
 end
 
 local function sameScope(a, b)
-  return a and a.load == b.load and a.run == b.run and a.room == b.room and a.encounter == b.encounter
-    and a.world.generation == b.world.generation and a.world.phase == b.world.phase
-    and a.world.wave == b.world.wave and a.world.encounterState == b.world.encounterState
-    and a.screen == b.screen
+  if not a or not a.members or a.load ~= b.load or a.run ~= b.run or a.room ~= b.room or a.encounter ~= b.encounter
+    or a.world.generation ~= b.world.generation or a.world.phase ~= b.world.phase
+    or a.world.wave ~= b.world.wave or a.world.encounterState ~= b.world.encounterState
+    or a.screen ~= b.screen then return false end
+  for seat = 1, 4 do
+    local before, now = a.members[seat], b.members[seat]
+    if before and (not now or before.slot ~= now.slot or before.generation ~= now.generation)
+      or not before and now then return false end
+  end
+  return true
 end
 
 local function clearStamp(targets)
@@ -812,8 +823,9 @@ function Campaign.submit(game, verb, words)
   local state = stateFor(game)
   local old = state.requests[id]
   if old then
-    if old.generation == generation and old.token == token then return id end
-    return nil, "campaign request id already used"
+    if old.generation ~= generation or old.token ~= token then return nil, "campaign request id already used" end
+    if old.state == "rejected" or old.state == "failed" then return nil, old.reason end
+    return id
   end
   local issued = state.byToken[token]
   local row = { request = id, generation = generation, token = token, kind = issued and issued.kind or "unknown",

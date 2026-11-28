@@ -76,6 +76,9 @@ local rows = publish()
 assert(not find(rows, "key", "LockedDoor", "exit"))
 assert(find(rows, "key", "LockedDoor", "locked"))
 local initial = assert(find(rows, "key", drop.Name, "interact")).campaignOffer
+assert(Session.release(session, 4) and Session.join(session, "Player4", 4))
+assert(not submit("reconnected", 1, initial))
+initial = assert(find(publish(), "key", drop.Name, "interact")).campaignOffer
 assert(submit("r1", 1, initial) == "r1")
 rows = publish()
 assert(#samples == 1 and samples[1].moveX > 0 and samples[1].buttons == 0)
