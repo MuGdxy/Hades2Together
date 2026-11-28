@@ -408,13 +408,15 @@ def _choose(view, target, history, facts, milestones):
         suffix = "_G" if biome == "G" else ""
         names = {f"ArachneCocoon{size}{suffix}" for size in ("", "Medium", "Large")}
         if world.get("encounter") == f"ArachneCombat{biome}":
-            candidates = (offer for offer in offers if offer["kind"] == "objective" and offer["key"] in names
-                          and offer.get("mode") == "strike" and offer.get("required") == "true"
-                          and offer.get("purpose") == "arachneCocoon"
-                          and (_number(offer.get("id")) or 0) > 0
-                          and _number(offer.get("distance")) is not None and int(offer["distance"]) >= 0)
-            cocoon = min(candidates, key=lambda offer: (offer.get("lineOfSight") != "true",
-                         int(offer["distance"]), int(offer["id"])), default=None)
+            candidates = [offer for offer in offers if offer["kind"] == "objective" and offer["key"] in names
+                          and offer.get("required") == "true" and offer.get("purpose") == "arachneCocoon"
+                          and (_number(offer.get("id")) or 0) > 0]
+            direct = [offer for offer in candidates if offer.get("mode") == "directCocoon"]
+            strikes = [offer for offer in candidates if offer.get("mode") == "strike"
+                       and _number(offer.get("distance")) is not None and int(offer["distance"]) >= 0]
+            cocoon = (min(direct, key=lambda offer: int(offer["id"]), default=None)
+                      or min(strikes, key=lambda offer: (offer.get("lineOfSight") != "true",
+                             int(offer["distance"]), int(offer["id"])), default=None))
     pin_attempt = (epilogue and not fates and room.startswith(("F_", "G_"))
                    and world.get("dream") == "false"
                    and has("requirement", "TrueFatesQuestCanBeCompleted")
