@@ -8,8 +8,10 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         [string[]]$words = ConvertFrom-Json -InputObject $line -ErrorAction Stop
         if ($words[0] -cne 'stage' -or -not (
             ($words.Count -eq 3 -and $words[1] -ceq 'status') -or
-            ($words.Count -eq 7 -and $words[1] -ceq 'env' -and $words[3] -ceq 'campaign')
-        )) { throw 'The campaign dispatcher accepts only stage status and campaign env calls.' }
+            ($words.Count -eq 7 -and $words[1] -ceq 'env' -and $words[3] -ceq 'campaign') -or
+            ($words.Count -eq 5 -and $words[1] -ceq 'env' -and $words[3] -ceq 'kill-player' -and
+                $words[4] -cmatch '\A[0-9a-f]{32}\z')
+        )) { throw 'The campaign dispatcher accepts only its stage status and scoped env calls.' }
 
         # Use the ordinary CLI, including its stage/owner checks and JSON
         # serialization. Its exit returns from the nested script invocation.

@@ -220,6 +220,13 @@ function Get-CampaignResult([string]$Store, [string]$Id) {
             $result.message = 'The driver exited. Resume the same live stage with the original target and room limit.'
             $result.summary = "INTERRUPTED · $($result.message)`n$($result.summary)"
         }
+        $defeat = Read-StageRecord "$directory/player-defeat.json"
+        if ($defeat -and $defeat.runId -ceq $result.runId) {
+            $result | Add-Member -NotePropertyName playerDefeat -NotePropertyValue @{
+                request = $defeat.request; seat = $defeat.seat; actor = $defeat.actor
+                room = $defeat.room; state = $defeat.state; receipt = $defeat.receipt
+            }
+        }
         return $result
     }
     if (Get-StageItem "$directory/owner.json") { return @{ id = $Id; status = 'starting' } }
@@ -478,7 +485,7 @@ function Stop-CampaignPrewrite([string]$Cause, [string]$Message) {
     throw $failure
 }
 
-function Get-StageEnvLine([string[]]$Words, $View, [string]$ExpectedGeneration) {
+function Get-StageEnvLine([string[]]$Words, $View, [string]$ExpectedGeneration, $Defeat = $null) {
     $verb = $Words[0]
     $generation = $View.summary.mapGeneration
     if ($verb -ceq 'kill-player') {
@@ -486,6 +493,26 @@ function Get-StageEnvLine([string[]]$Words, $View, [string]$ExpectedGeneration) 
             throw 'Use kill-player <seat> [mapGeneration].'
         }
         if ($Words.Count -eq 3) { $ExpectedGeneration = $Words[2] }
+        if ($Defeat) {
+            $world = $View.campaign.world
+            $owned = $View.driverOwned -and $View.preset -ceq 'Campaign' -and
+                $View.snapshot -cmatch "(?m)^pid=$([regex]::Escape($Defeat.identity[0])) endpoint=127\.0\.0\.1:27780\r?$" -and
+                $View.authorityStart -ceq $Defeat.identity[1] -and $View.campaign.boot.campaignBoot -ceq $Defeat.identity[2] -and
+                $world.map -ceq $Defeat.room.map -and $world.night -ceq $Defeat.room.night -and
+                $world.instance -ceq $Defeat.room.instance -and $world.generation -ceq $Defeat.room.generation -and
+                $world.phase -ceq 'active' -and
+                $View.players.Count -eq 4
+            foreach ($player in $View.players) {
+                if ([string]$player.requestedSeat -cnotmatch '\A[1-4]\z' -or $player.managed -cne 'joined' -or
+                    $player.connection -cne $Defeat.members[[int]$player.requestedSeat - 1]) { $owned = $false }
+            }
+            $target = $View.players[[int]$Words[1] - 1]
+            if (!$owned -or $View.playerDefeat.room.ready -cne 'true' -or
+                $View.playerDefeat.room.generation -cne $ExpectedGeneration -or $generation -cne $ExpectedGeneration -or
+                $target.actor -cne $Defeat.actor -or $target.connected -cne 'true' -or $target.eligible -cne 'true') {
+                Stop-CampaignPrewrite 'stale-player-defeat' 'The original campaign room or living seat changed before the command was queued.'
+            }
+        }
         if ($View.playerDefeat.room.ready -cne 'true' -or $View.playerDefeat.room.generation -cne $generation -or
             -not (Test-StageHubNumber $generation 2147483647) -or $generation -ceq '0') {
             throw 'Wait for a ready combat room in a freshly prepared stage with player defeat enabled.'
@@ -498,7 +525,7 @@ function Get-StageEnvLine([string[]]$Words, $View, [string]$ExpectedGeneration) 
             throw 'The selected seat has no current living combat actor.'
         }
         Confirm-StageListener $View.snapshot
-        $request = [Guid]::NewGuid().ToString('N')
+        $request = if ($Defeat) { $Defeat.request } else { [Guid]::NewGuid().ToString('N') }
         return "env kill-player $request $generation $seat $($target.actor)"
     }
     if ($verb -ceq 'guardian') {
@@ -743,7 +770,8 @@ function Invoke-StageAction([string[]]$Words, [string]$ExpectedGeneration, [stri
             return @{ message = (Invoke-StageLauncher $op $root $package) }
         }
         $view = Get-StageView $store $id
-        if (-not $view.canAct) { throw 'The selected package has no fresh polling-authority receipt.' }
+        $managedDefeat = $owner -and $op -ceq 'env' -and $Words[2] -ceq 'kill-player'
+        if (-not $view.canAct -and !$managedDefeat) { throw 'The selected package has no fresh polling-authority receipt.' }
         if ($op -cin @('quest', 'garden', 'wallet')) {
             return @{ message = (Invoke-StageHubAction $Words $root $view $ExpectedGeneration $ExpectedScope $ExpectedConnection) }
         }
@@ -752,9 +780,25 @@ function Invoke-StageAction([string[]]$Words, [string]$ExpectedGeneration, [stri
         }
         if ($op -ceq 'env' -and $Words.Count -ge 3) {
             try {
-                $line = Get-StageEnvLine $Words[2..($Words.Count - 1)] $view $ExpectedGeneration
+                if ($managedDefeat) {
+                    $defeat = Read-StageRecord "$(Get-CampaignDirectory $store $id)/player-defeat.json"
+                    if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[0-9a-f]{32}\z' -or
+                        $defeat.request -cne $Words[3] -or $defeat.runId -cne $owner.runId -or
+                        $defeat.state -cne 'submitting' -or $defeat.seat -cnotmatch '\A[1-4]\z') {
+                        throw 'Use campaign kill-player to request a managed player defeat.'
+                    }
+                    if (!$view.canAct) {
+                        Stop-CampaignPrewrite 'stale-player-defeat' 'The original combat scope lost its fresh authority receipt.'
+                    }
+                    $line = Get-StageEnvLine @('kill-player', $defeat.seat, $defeat.room.generation) $view $ExpectedGeneration $defeat
+                } else {
+                    $line = Get-StageEnvLine $Words[2..($Words.Count - 1)] $view $ExpectedGeneration
+                }
             } catch {
                 $cause = $_.Exception.Data['H2TCampaignPrewrite']
+                if ($managedDefeat -and $cause -ceq 'stale-player-defeat') {
+                    return @{ outcome = 'not-enqueued'; origin = 'stage-env-validation'; cause = $cause; request = $Words[3] }
+                }
                 if ($owner -and $view.driverOwned -and $Words[2] -ceq 'campaign' -and
                     $cause -cin @('stale-generation', 'stale-offer')) {
                     return @{ outcome = 'not-enqueued'; origin = 'stage-env-validation'; cause = $cause; id = $id

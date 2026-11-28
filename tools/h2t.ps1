@@ -131,6 +131,7 @@ if ($Command -and $Command.Count -gt 0) {
         try {
             if ($action -ceq 'help' -and $Command.Count -eq 2) {
                 Write-Output 'campaign run <id> [main|epilogue] [--rooms <1..999>] | status <id> | report <id>'
+                Write-Output 'campaign kill-player <id> <seat> [mapGeneration]'
                 Write-Output 'Run defaults to epilogue. A room limit produces diagnostic evidence. Repeat the same run command to resume its still-live world.'
                 exit 0
             }
@@ -142,6 +143,16 @@ if ($Command -and $Command.Count -gt 0) {
                 $store = Get-StageStore
                 $arguments = @($Command | Select-Object -Skip 3)
                 & $app.python -B $app.runner run $id --store $store @arguments
+                exit $LASTEXITCODE
+            }
+            if ($action -ceq 'kill-player') {
+                if (Get-ReadOnlyMode (Get-ControlStatus)) { throw 'The current observer or play client is read-only.' }
+                if ($Command.Count -notin 4, 5 -or $Command[3] -cnotmatch '\A[1-4]\z') {
+                    throw 'Use campaign kill-player <id> <seat> [mapGeneration].'
+                }
+                $app = Get-CampaignPython
+                $arguments = @($Command | Select-Object -Skip 3)
+                & $app.python -B $app.runner kill-player $id --store (Get-StageStore) @arguments
                 exit $LASTEXITCODE
             }
             if ($Command.Count -ne 3 -or $action -cnotin @('status', 'report')) { throw 'Use h2t.ps1 campaign help.' }
