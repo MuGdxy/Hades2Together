@@ -845,7 +845,7 @@ local function campaignOrdinaryWave(room, unit, encounter)
     and unit.ActivationFinished == true and not unit.CannotDieFromDamage
 end
 
-local function campaignKillMode(g, world, unit, encounter)
+local function campaignKillMode(g, world, unit, encounter, continuous)
   local room = world.load.room
   if config and config.stageName == "Guardian" and encounter ~= room.Encounter then
     return nil, "outside_guardian_encounter"
@@ -879,7 +879,9 @@ local function campaignKillMode(g, world, unit, encounter)
       return nil, "enemy_phase_unconfirmed"
     end
     if type(g.Damage) ~= "function" then return nil, "stock_damage_unavailable" end
-    return "damage", nil, ordinaryWave and ordinaryArmorNames[unit.Name]
+    -- The retained G68 wave contains the stock Mage_Elite armor layer.
+    local mageArmor = continuous and (unit.Name == "Mage" or unit.Name == "Mage_Elite")
+    return "damage", nil, ordinaryWave and (ordinaryArmorNames[unit.Name] or mageArmor)
   end
   -- SetupUnit exposes the native unit before its activation presentation
   -- finishes, then initializes Health. Stock Kill does not require Health;
@@ -888,9 +890,9 @@ local function campaignKillMode(g, world, unit, encounter)
   return "kill", nil, ordinaryWave
 end
 
-local function campaignKillTarget(g, world, unit)
+local function campaignKillTarget(g, world, unit, continuous)
   local encounter = campaignEncounter(g, world, unit)
-  local mode, reason, ordinaryWave = campaignKillMode(g, world, unit, encounter)
+  local mode, reason, ordinaryWave = campaignKillMode(g, world, unit, encounter, continuous)
   if not mode then return nil, reason end
   return { mode = mode, encounter = encounter, wave = encounter.CurrentWaveNum,
     ordinaryWave = ordinaryWave == true,
@@ -920,7 +922,7 @@ local function campaignWaveTargets(targets, anchor, method)
   return { anchor, method = "damage" }
 end
 
-local function killTargets(self, world, campaign, group)
+local function killTargets(self, world, campaign, group, continuous)
   local g = rom.game
   local members, heroes = groupIds("EnemyTeam"), groupIds("HeroTeam")
   if not members or not heroes then return nil, "cannot read EnemyTeam or HeroTeam" end
@@ -932,7 +934,13 @@ local function killTargets(self, world, campaign, group)
     if eligible then
       liveCount = liveCount + 1
       local target
-      if campaign then target, reason = campaignKillTarget(g, world, unit) else target = {} end
+      if campaign then target, reason = campaignKillTarget(g, world, unit, continuous) else target = {} end
+      if continuous and unit.Encounter == continuous and (continuous.ActiveSpawns or {})[id]
+        and unit.ActivationFinished and (target and not target.ordinaryWave
+          or campaignDamageMechanics(g, unit, continuous) or unit.ActivateFuseOnDeath) then
+        return nil, "stock_encounter_clear_protected_enemy"
+      end
+      if continuous and target and not target.ordinaryWave then target = nil end
       if target then
         target.id, target.unit = id, unit
         if world.survivorSeat then
@@ -947,7 +955,9 @@ local function killTargets(self, world, campaign, group)
     end
   end
   table.sort(targets, function(a, b) return a.id < b.id end)
-  if campaign and targets[1] then
+  if continuous then
+    targets.method, targets.reservations = "ordinary", world.reservations
+  elseif campaign and targets[1] then
     targets = campaignWaveTargets(targets, group and group[1] or targets[1], group and (group.method or group[1].mode))
     targets.reservations = world.reservations
   end
@@ -992,7 +1002,69 @@ local function damageCampaignEnemy(g, world, target)
     Victim = unit, triggeredById = target.id, SkipDestroy = unit.SkipDestroy })
 end
 
-function Game:KillAll(campaignGeneration, expectedTargets)
+local function encounterClearScope(self, lease)
+  local g, world, encounter = rom.game, lease.world, lease.encounter
+  local load, room = world.load, world.load.room
+  if self.CampaignEncounterTargets ~= lease.runtime or self.KillAll ~= lease.kill then
+    return "stock_encounter_clear_reloaded"
+  end
+  if not campaignRoomScope(load, load.generation) or not sameKillRoom(self, world)
+    or room.Encounter ~= encounter then return "stock_encounter_clear_scope_changed" end
+  if not sameKillRoster(self, world) or not campaignRoster(self, load, lease.roster) then
+    return "stock_clear_roster_changed"
+  end
+  if not sameKillAttacker(self, world) or not finite(world.attacker.Health) or world.attacker.Health <= 0 then
+    return "stock_clear_attacker_changed"
+  end
+  if not stockId(encounter.CurrentWaveNum) or encounter.CurrentWaveNum < lease.wave
+    or encounter.CurrentWaveNum > lease.wave + 1 then return "stock_encounter_clear_wave_changed" end
+  if load.mapState.IsPaused or world.map.IsPaused then return "stock_encounter_clear_paused" end
+  if encounter.Completed == true then return "stock_encounter_clear_completed" end
+  if g.PlayingTextLines or type(g.GetTopScreen) ~= "function" or g.GetTopScreen() then
+    return "stock_encounter_clear_presentation"
+  end
+  if world.map.UsedBlockDeath or room.UsedBlockDeath or g.HeroHasTrait("BlockDeathKeepsake")
+    or encounter.ProximitySpawnTriggerType or encounter.OnKillFunctionName or encounter.WipeEnemiesOnKill
+    or encounter.WipeEnemiesOnKillAllTypes or encounter.GroupHealth
+    or encounter.InProgress and next(world.map.RoomRequiredObjects or {}) then
+    return "stock_encounter_clear_protected_room"
+  end
+  for _, active in pairs(room.ActiveEncounters) do
+    if active ~= encounter and active.InProgress and not active.Completed then
+      return "stock_encounter_clear_protected_room"
+    end
+  end
+end
+
+function Game:CampaignEncounterTargets(generation, lease, scopeOnly)
+  local g = rom.game
+  if not lease then
+    if not self.session or not Session.isAuthority(self.session)
+      or type(g.GetTopScreen) ~= "function" or type(g.HeroHasTrait) ~= "function" then return end
+    local world = killWorld(self, true)
+    local load = world and world.load
+    if not campaignRoomScope(load, generation) or world.run.IsDreamRun then return end
+    local room = load.room
+    -- Fields, ships and Olympus have extra stock objectives or wave scripts.
+    local biome = load.name:match("^([FGINQ])_Combat%d%d$")
+    local encounter = room.Encounter
+    local data = encounter and g.EncounterData and g.EncounterData[encounter.Name]
+    if not biome or not data or encounter.Name ~= "Generated" .. biome or encounter.Generated ~= true
+      or encounter.EncounterType ~= "Default" or encounter.InProgress ~= true
+      or not stockId(encounter.CurrentWaveNum) or type(encounter.ActiveSpawns) ~= "table" then return end
+    local roster = campaignRoster(self, load)
+    if not roster then return end
+    lease = { world = world, encounter = encounter, wave = encounter.CurrentWaveNum, roster = roster,
+      runtime = self.CampaignEncounterTargets, kill = self.KillAll }
+  end
+  local reason = encounterClearScope(self, lease)
+  if reason then return nil, reason end
+  if scopeOnly or not lease.encounter.InProgress or not self:InputAllowed() then return {}, nil, lease end
+  local targets, blocked = killTargets(self, lease.world, true, nil, lease.encounter)
+  return targets, blocked, lease
+end
+
+function Game:KillAll(campaignGeneration, expectedTargets, encounterLease)
   if not self.session or not Session.isAuthority(self.session) then return nil, "requires local authority" end
   local prior = self:KillAllReceipt()
   if prior and prior.pending > 0 then return nil, "request=" .. prior.id .. " still scheduled" end
@@ -1006,7 +1078,7 @@ function Game:KillAll(campaignGeneration, expectedTargets)
     and (not config or config.stageName ~= "Campaign" or not config.stagePlayerSeats) then
     return nil, "campaign room unavailable"
   end
-  local world = killWorld(self, campaignGeneration ~= nil, first and first.survivorSeat)
+  local world = encounterLease and encounterLease.world or killWorld(self, campaignGeneration ~= nil, first and first.survivorSeat)
   if not world then return nil, "wait for a loaded room and live hero" end
   if campaignGeneration ~= nil and not phaseAwareKillScope(world.load, campaignGeneration) then
     return nil, "campaign room unavailable"
@@ -1020,10 +1092,13 @@ function Game:KillAll(campaignGeneration, expectedTargets)
   end
   local method = first and (expectedTargets.method or first.mode)
   local group = (method == "kill" or method == "ordinary") and expectedTargets or nil
-  local targets, reason = killTargets(self, world, campaignGeneration ~= nil, group)
+  local reason = encounterLease and encounterClearScope(self, encounterLease)
+  if reason then return nil, reason end
+  local targets
+  targets, reason = killTargets(self, world, campaignGeneration ~= nil, group, encounterLease and encounterLease.encounter)
   if not targets then return nil, reason end
   if campaignGeneration ~= nil and (not first or #targets == 0 or method ~= targets.method
-    or not group and not sameCampaignTargets(expectedTargets, targets)) then
+    or (not group or encounterLease) and not sameCampaignTargets(expectedTargets, targets)) then
     return nil, "campaign enemy scope changed"
   end
   local request = { id = prior and prior.id + 1 or 1, room = world.load.name,
@@ -1038,6 +1113,7 @@ function Game:KillAll(campaignGeneration, expectedTargets)
       request[key] = request[key] + 1
     end
   end
+  if encounterLease then request.deaths, request.armorSteps = 0, 0 end
   self.killAllRequest = request
 
   -- Stock thread starts immediately and retains a coroutine when Kill yields.
@@ -1064,6 +1140,18 @@ function Game:KillAll(campaignGeneration, expectedTargets)
         settleKill(request, "canceled")
         return
       end
+      if encounterLease then
+        local reason = encounterClearScope(self, encounterLease)
+        if reason then
+          settleKill(request, reason == "stock_encounter_clear_completed" and "skipped" or "canceled", reason)
+          return
+        end
+        if not self:InputAllowed() or not encounterLease.encounter.InProgress
+          or target.wave ~= encounterLease.encounter.CurrentWaveNum then
+          settleKill(request, "skipped")
+          return
+        end
+      end
       local team, currentHeroes = groupIds("EnemyTeam"), groupIds("HeroTeam")
       if not team or not currentHeroes then
         settleKill(request, "failed", "cannot re-read EnemyTeam or HeroTeam")
@@ -1084,8 +1172,10 @@ function Game:KillAll(campaignGeneration, expectedTargets)
         return
       end
       local returned, err
+      local buffer, shields = target.unit.HealthBuffer, target.unit.HitShields
       if campaignGeneration ~= nil then
-        local current = phaseAwareKillScope(world.load, campaignGeneration) and campaignKillTarget(g, world, target.unit)
+        local current = phaseAwareKillScope(world.load, campaignGeneration)
+          and campaignKillTarget(g, world, target.unit, encounterLease ~= nil)
         if not current or current.mode ~= target.mode or method == "ordinary" and not current.ordinaryWave
           or current.encounter ~= target.encounter
           or current.phase ~= target.phase or current.stage ~= target.stage or current.wave ~= target.wave
@@ -1098,9 +1188,13 @@ function Game:KillAll(campaignGeneration, expectedTargets)
         request.workerStarted, request.workerInFlight = request.workerStarted + 1, request.workerInFlight + 1
       end
       if target.mode == "damage" then
-        local hp, buffer, shields, ticks = target.unit.Health, target.unit.HealthBuffer, target.unit.HitShields, target.unit.HealthTicks
+        local hp, ticks = target.unit.Health, target.unit.HealthTicks
         returned, err = pcall(damageCampaignEnemy, g, world, target)
-        if returned and not target.unit.IsDead and target.unit.CurrentPhase == target.phase
+        if encounterLease and returned then
+          returned = target.unit.IsDead == true or (target.unit.HealthBuffer or 0) < (buffer or 0)
+            or (target.unit.HitShields or 0) < (shields or 0)
+          if not returned then err = "stock damage made no armor or death progress" end
+        elseif returned and not target.unit.IsDead and target.unit.CurrentPhase == target.phase
           and target.unit.AIStageActive == target.stage
           and target.unit.Health == hp and target.unit.HealthBuffer == buffer
           and target.unit.HitShields == shields and target.unit.HealthTicks == ticks then
@@ -1109,7 +1203,9 @@ function Game:KillAll(campaignGeneration, expectedTargets)
       else
         -- Preserve the stock victim's presentation identity and body-retention flag.
         local args = { triggeredById = target.id, SkipDestroy = target.unit.SkipDestroy }
-        if world.survivorSeat then args.AttackerTable, args.AttackerId = world.attacker, world.attackerId end
+        if world.survivorSeat or encounterLease then
+          args.AttackerTable, args.AttackerId = world.attacker, world.attackerId
+        end
         returned, err = pcall(kill, target.unit, args)
         if method == "ordinary" and returned and not target.unit.IsDead then
           returned, err = false, "stock Kill made no death progress"
@@ -1129,6 +1225,10 @@ function Game:KillAll(campaignGeneration, expectedTargets)
         end
       end
       if returned then
+        if encounterLease then
+          local key = target.unit.IsDead and "deaths" or "armorSteps"
+          request[key] = request[key] + 1
+        end
         if method == "ordinary" then
           local key = target.mode == "damage" and "damageResolved" or "killResolved"
           request[key] = request[key] + 1
@@ -1187,6 +1287,7 @@ function Game:KillAllReceipt()
   end
   receipt.killTargets, receipt.damageTargets = request.killTargets, request.damageTargets
   receipt.killResolved, receipt.damageResolved = request.killResolved, request.damageResolved
+  receipt.deaths, receipt.armorSteps = request.deaths, request.armorSteps
   return receipt
 end
 
