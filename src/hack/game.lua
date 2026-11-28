@@ -660,7 +660,7 @@ local function campaignKillMode(g, world, unit)
   local room = world.load.room
   if not encounter or not encounter.InProgress or encounter.Completed or encounter.PreSpawning
     or not activeCampaignEncounter(room, encounter)
-    or unit.CannotDieFromDamage or unit.IgnoreDamage or unit.ActivateFuseOnDeath
+    or (unit.CannotDieFromDamage and (unit.HealthTicks or 0) <= 0) or unit.IgnoreDamage or unit.ActivateFuseOnDeath
     or unit.IsDead or unit.ReachedAIStageEnd or unit.EarlyExit
     or not finite(unit.Health) or unit.Health <= 0
     or next(unit.InvulnerableFlags or {}) or next(unit.UntargetableFlags or {})
@@ -668,7 +668,7 @@ local function campaignKillMode(g, world, unit)
     or g.GetLifeDataValue({ Id = unit.ObjectId, Property = "Invulnerable" }) ~= false then
     return nil, "enemy_locked_or_special"
   end
-  if unit.Phases or unit.AIEndHealthThreshold or unit.AIEndGroupHealthThreshold
+  if unit.Phases or unit.AIEndHealthThreshold or unit.AIEndGroupHealthThreshold or unit.HealthTicks
     or unit.OnDamagedFunctionName or unit.OnDamagedFunctionNames or unit.OnDamagedEvents
     or unit.SkipDeathFunction or encounter.GroupHealth or encounter.Boss then
     if unit.Phases and not finite(unit.CurrentPhase) then return nil, "enemy_phase_unconfirmed" end
@@ -815,7 +815,13 @@ function Game:KillAll(campaignGeneration, expectedTargets)
         end
       end
       if target.mode == "damage" then
+        local hp, buffer, shields, ticks = target.unit.Health, target.unit.HealthBuffer, target.unit.HitShields, target.unit.HealthTicks
         returned, err = pcall(damageCampaignEnemy, g, world, target)
+        if returned and not target.unit.IsDead and target.unit.CurrentPhase == target.phase
+          and target.unit.Health == hp and target.unit.HealthBuffer == buffer
+          and target.unit.HitShields == shields and target.unit.HealthTicks == ticks then
+          returned, err = false, "stock damage made no health or phase progress"
+        end
       else
         -- Preserve the stock victim's presentation identity and body-retention flag.
         returned, err = pcall(kill, target.unit, { triggeredById = target.id, SkipDestroy = target.unit.SkipDestroy })
