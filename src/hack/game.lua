@@ -890,13 +890,42 @@ end
 local fastGuardian = {
   F_Boss01 = { encounter = "BossHecate01", name = "Hecate", death = "HecateKillPresentation" },
   F_Boss02 = { encounter = "BossHecate02", name = "Hecate", death = "HecateKillPresentation" },
+  G_Boss01 = { encounter = "BossScylla01", name = "Scylla", death = "ScyllaKillPresentation", group = true },
+  G_Boss02 = { encounter = "BossScylla02", name = "Scylla", death = "ScyllaKillPresentation", group = true },
+  H_Boss01 = { encounter = "BossInfestedCerberus01", name = "InfestedCerberus", death = "InfestedCerberusKillPresentation" },
+  H_Boss02 = { encounter = "BossInfestedCerberus02", name = "InfestedCerberus", death = "InfestedCerberusKillPresentation" },
+  I_Boss01 = { encounter = "BossChronos01", alternate = "BossChronos02", name = "Chronos", death = "ChronosKillPresentation" },
+  N_Boss01 = { encounter = "BossPolyphemus01", name = "Polyphemus", death = "GenericBossKillPresentation" },
+  N_Boss02 = { encounter = "BossPolyphemus02", name = "Polyphemus", death = "GenericBossKillPresentation" },
+  O_Boss01 = { encounter = "BossEris01", name = "Eris", death = "ErisKillPresentation" },
+  O_Boss02 = { encounter = "BossEris02", name = "Eris", death = "ErisKillPresentation" },
+  P_Boss01 = { encounter = "BossPrometheus01", alternate = "BossPrometheus02", name = "Prometheus", death = "PrometheusKillPresentation" },
+  Q_Boss01 = { encounter = "BossTyphonHead01", name = "TyphonHead", death = "TyphonHeadKillPresentation" },
+  Q_Boss02 = { encounter = "BossTyphonHead02", name = "TyphonHead", death = "TyphonHeadKillPresentation" },
 }
+
+local function guardianDeathReady(g, unit, encounter, guard)
+  if not guard.group then
+    return not encounter.UseGroupHealthBar and not unit.UseGroupHealthBar
+  end
+  -- Scylla owns the group death notification. Stock Kill wipes the band
+  -- before Scylla's callback ends the concert and restores the room.
+  if encounter.UseGroupHealthBar ~= true or unit.GroupHealthBarOwner ~= true
+    or not finite(encounter.GroupHealth) or encounter.GroupHealth <= 0
+    or not g.AudioState or type(g.AudioState.MusicName) ~= "string"
+    or not g.GameState or type(g.GameState.ScyllaDefeatMusicRecord) ~= "table" then return false end
+  for _, id in ipairs(encounter.HealthBarUnitIds or {}) do
+    if id == unit.ObjectId then return true end
+  end
+  return false
+end
 
 local function campaignGuardianDeath(g, world, unit, encounter)
   local room, roster = world.load.room, g.RequiredKillEnemies
   local guard = fastGuardian[world.load.name]
   return guard and not world.run.IsDreamRun and room.Name == world.load.name and room.Encounter == encounter
-    and encounter.Name == guard.encounter and encounter.EncounterType == "Boss"
+    and (encounter.Name == guard.encounter or guard.alternate and encounter.Name == guard.alternate)
+    and encounter.EncounterType == "Boss"
     and encounter.WipeEnemiesOnKill == guard.name and not encounter.BossKillPresentation
     and unit.Name == guard.name and unit.IsBoss == true and unit.ActivationFinished == true
     and unit.OnDeathFunctionName == guard.death and type(unit.OnDeathFunctionArgs) == "table"
@@ -905,6 +934,7 @@ local function campaignGuardianDeath(g, world, unit, encounter)
     and unit.DamageType ~= "Ally" and unit.DamageType ~= "Neutral"
     and not unit.InTransition and not unit.EarlyExit and not unit.IsDead
     and finite(unit.Health) and unit.Health > 0 and roster and roster[unit.ObjectId] == unit
+    and guardianDeathReady(g, unit, encounter, guard)
 end
 
 local function campaignKillMode(g, world, unit, encounter, continuous, guardianOwner)
