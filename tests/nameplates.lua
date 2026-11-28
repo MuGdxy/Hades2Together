@@ -14,10 +14,13 @@ local function viewport(g, objects)
   g.Attach = function(args)
     assert(objects[args.DestinationId])
     objects[args.Id].parent = args.DestinationId
+    objects[args.Id].offsetY = args.OffsetY
   end
   g.CreateTextBox = function(args) objects[args.Id].text = args.RawText end
   g.SetAnimation = function(args) objects[args.DestinationId].animation = args.Name end
   g.SetScale = function(args) objects[args.Id].scale = args.Fraction end
+  g.SetColor = function(args) objects[args.Id].color = args.Color end
+  g.AddOutline = function(args) objects[args.Id].outline = args end
   g.SetThingProperty = function(args) objects[args.DestinationId][args.Property] = args.Value end
   g.Teleport = function(args)
     local obj = objects[args.Id]
@@ -50,10 +53,18 @@ local function run(test, eq)
       refresh(viewer <= 4 and viewer or nil)
       for seat, h in ipairs(heroes) do
         local p = state.bySeat[seat]
-        eq(objects[p.label].text, h.displayName)
-        eq(objects[p.label].parent, h.id)
-        eq(p.arrow ~= nil, viewer == seat)
-        if p.arrow then eq(objects[p.arrow].parent, h.id) end
+        if viewer == seat then
+          eq(p.label, nil)
+          local arrow = objects[p.arrow]
+          eq(arrow.parent, h.id)
+          eq(arrow.animation, "Arrow_DownHighlight")
+          assert(arrow.offsetY < -164 and arrow.scale > 0.8)
+          assert(arrow.color[1] == 255 and arrow.color[3] < 100 and arrow.outline.Opacity == 1)
+        else
+          eq(objects[p.label].text, h.displayName)
+          eq(objects[p.label].parent, h.id)
+          eq(p.arrow, nil)
+        end
       end
     end
     local previous = state.bySeat[2].label
@@ -73,13 +84,39 @@ local function run(test, eq)
     refresh(1)
     eq(state.bySeat[3], nil)
     eq(state.bySeat[4], nil)
-    local first = state.bySeat[1].label
+    local first = state.bySeat[1].arrow
     g.SessionState.MapLoads = 2
     -- The next room has already reused our old native object ID.
     objects[first] = { belongsToNewRoom = true }
     refresh(1)
     assert(objects[first].belongsToNewRoom)
-    assert(state.bySeat[1].label ~= first)
+    assert(state.bySeat[1].arrow ~= first)
+  end)
+
+  test("hot reload replaces the host label and old arrow exactly once, retaining peers and identity", function()
+    local g, room = {}, { Name = "Hub_Main" }
+    local heroes = { hero(1, "主机 A"), hero(2, "访客 B") }
+    local objects = { [10001] = {}, [10002] = {}, [101] = { spawned = true, text = "主机 A" },
+      [102] = { spawned = true, animation = "CodexButton_Down" }, [103] = { spawned = true, text = "访客 B" } }
+    viewport(g, objects)
+    -- Each old entry uses the shape retained by a running pre-arrow-only plugin.
+    local state = { bySeat = {
+      { actor = 10001, binding = 10001, name = "主机 A", own = true, label = 101, arrow = 102 },
+      { actor = 10002, binding = 10002, name = "访客 B", own = false, label = 103 },
+    } }
+    local function update() Nameplates.update(state, g, room, heroes, 1, 10001) end
+    update()
+    local arrow = state.bySeat[1].arrow
+    eq(objects[101], nil)
+    eq(objects[102], nil)
+    eq(state.bySeat[1].label, nil)
+    assert(objects[arrow] and objects[103])
+    update()
+    eq(state.bySeat[1].arrow, arrow)
+    local rows = {}
+    Nameplates.write(state, heroes, rows)
+    eq(rows[1], "nameplate seat=1 actor=10001 target=10001 label=none arrow=" .. arrow .. " name=主机 A")
+    eq(rows[2], "nameplate seat=2 actor=10002 target=10002 label=103 arrow=none name=访客 B")
   end)
 
   test("play draws authoritative peer deltas in its own viewport, with room-scoped recovery", function()
@@ -91,6 +128,7 @@ local function run(test, eq)
     refresh()
     local guest = state.bySeat[2]
     eq(objects[guest.arrow].parent, 777)
+    eq(objects[guest.arrow].animation, "CodexButton_Down")
     eq(objects[guest.label].parent, 777)
     local first = state.bySeat[1]
     eq(first.arrow, nil)
@@ -127,11 +165,12 @@ local function run(test, eq)
   end)
 
   test("partial native creation retires blank objects and retries labels and the local arrow", function()
-    local g, state, objects = {}, {}, { [10001] = {} }
+    local g, state, objects = {}, {}, { [10001] = { X = 0, Y = 0 } }
     local heroes = { hero(1, "Mel") }
     viewport(g, objects)
     local room = { Name = "Hub_Main" }
-    local function refresh() Nameplates.update(state, g, room, heroes, 1, 10001) end
+    local remote = { name = "Hub_Main", id = 3 }
+    local function refresh() Nameplates.update(state, g, room, heroes, 1, 10001, remote) end
     local attach = g.Attach
     g.Attach = function() error("attach failed") end
     assert(not pcall(refresh))

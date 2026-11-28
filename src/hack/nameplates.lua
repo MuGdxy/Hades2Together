@@ -42,11 +42,21 @@ local function addLabel(g, target, name)
   end)
 end
 
-local function addArrow(g, target)
+local function addArrow(g, target, arrowOnly)
   return spawn(g, { Name = "BlankObstacleNoTimeModifier", Group = group, DestinationId = target }, function(id)
-    g.Attach({ Id = id, DestinationId = target, OffsetY = -132 })
-    g.SetAnimation({ DestinationId = id, Name = "CodexButton_Down" })
-    g.SetScale({ Id = id, Fraction = 0.55 })
+    if arrowOnly then
+      -- The host has no text above its head. Use that space for a solid,
+      -- high-contrast pointer from the stock UI's selected down button.
+      g.Attach({ Id = id, DestinationId = target, OffsetY = -182 })
+      g.SetAnimation({ DestinationId = id, Name = "Arrow_DownHighlight" })
+      g.SetScale({ Id = id, Fraction = 0.95 })
+      g.SetColor({ Id = id, Color = { 255, 212, 64, 255 } })
+      g.AddOutline({ Id = id, R = 22, G = 14, B = 6, Opacity = 1, Thickness = 3, Threshold = 0.15 })
+    else
+      g.Attach({ Id = id, DestinationId = target, OffsetY = -132 })
+      g.SetAnimation({ DestinationId = id, Name = "CodexButton_Down" })
+      g.SetScale({ Id = id, Fraction = 0.55 })
+    end
   end)
 end
 
@@ -113,13 +123,13 @@ end
 local function draw(g, plate, hero, origin)
   local target = plate.binding or placePeer(g, plate, hero, hero.x + origin.x, hero.y + origin.y)
   if not target then return end
-  if not present(g, plate.label) then
+  if not plate.arrowOnly and not present(g, plate.label) then
     plate.label = nil
     plate.label = addLabel(g, target, hero.displayName)
   end
   if plate.own and not present(g, plate.arrow) then
     plate.arrow = nil
-    plate.arrow = addArrow(g, target)
+    plate.arrow = addArrow(g, target, plate.arrowOnly)
   end
 end
 
@@ -147,13 +157,15 @@ function Nameplates.update(state, g, room, heroes, viewer, localHeroId, remoteRo
     if h.alive == true and identified(h) and (remoteRoom or present(g, h.id)) then
       seen[seat] = true
       local own = seat == viewer
+      local arrowOnly = own and not remoteRoom
       local binding = h.id
       if remoteRoom then binding = own and localHeroId or nil end
       local instance = remoteRoom and remoteRoom.id
       local p = state.bySeat[seat]
-      if not p or p.actor ~= h.id or p.binding ~= binding or p.remoteRoom ~= instance or p.name ~= h.displayName or p.own ~= own then
+      if not p or p.actor ~= h.id or p.binding ~= binding or p.remoteRoom ~= instance or p.name ~= h.displayName
+        or p.own ~= own or (p.arrowOnly == true) ~= arrowOnly then
         if p then erase(g, p) end
-        p = { actor = h.id, binding = binding, name = h.displayName, own = own, remoteRoom = instance }
+        p = { actor = h.id, binding = binding, name = h.displayName, own = own, arrowOnly = arrowOnly, remoteRoom = instance }
         state.bySeat[seat] = p
       end
       local ok, reason = pcall(draw, g, p, h, origin)
@@ -170,9 +182,10 @@ function Nameplates.write(state, heroes, lines)
   if not state or not state.bySeat then return end
   for _, hero in ipairs(heroes or {}) do
     local p = state.bySeat[hero.playerId]
-    if p and p.label and hero.alive and hero.connected and p.name == hero.displayName and p.actor == hero.id then
-      lines[#lines + 1] = ("nameplate seat=%d actor=%d target=%d label=%d arrow=%s name=%s"):format(
-        hero.playerId, p.actor, p.binding or p.replica, p.label, tostring(p.arrow or "none"), p.name)
+    if p and (p.label or p.arrowOnly and p.arrow) and hero.alive and hero.connected
+      and p.name == hero.displayName and p.actor == hero.id then
+      lines[#lines + 1] = ("nameplate seat=%d actor=%d target=%d label=%s arrow=%s name=%s"):format(
+        hero.playerId, p.actor, p.binding or p.replica, tostring(p.label or "none"), tostring(p.arrow or "none"), p.name)
     end
   end
 end
