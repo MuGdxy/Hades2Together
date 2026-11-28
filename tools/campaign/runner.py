@@ -347,10 +347,11 @@ class Snapshot:
                 biome == "G" and key == "FishmanIntro" and world.get("wave") in {"1", "2", "3"}) or (
                 biome == "F" and key in {"RadiatorIntro", "ScreamerIntro"}
                 or biome == "G" and key in {"FishSwarmerIntro", "TurtleIntro"})
+            pin_in_use = (world.get("usedBlockDeath") != "false"
+                          or self.stock_fact("trait", "BlockDeathKeepsake").get("value") == "true")
             if (not self.stock_room_ready() or not self.members or not number(world.get("wave"))
                     or not scope or not stock_room_encounter or world.get("dream") != "false"
-                    or world.get("usedBlockDeath") != "false"
-                    or self.stock_fact("trait", "BlockDeathKeepsake").get("value") == "true"
+                    or pin_in_use and self.stock_fact("requirement", "TrueFatesQuestCanBeCompleted").get("value") != "false"
                     or world.get("screen") != "none" or world.get("inputAllowed") != "true"):
                 return False
         if not (self.phase == "active" and offer.get("kind") == "clear" and offer.get("mode") == "clear"

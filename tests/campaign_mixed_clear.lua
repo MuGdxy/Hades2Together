@@ -221,6 +221,69 @@ local function encounterAck(f, id)
   return ack
 end
 
+local function pinFixture(ready)
+  local f = fixture(true)
+  f.stock.pin = true
+  f.stock.NamedRequirementsData = { TrueFatesQuestCanBeCompleted = {} }
+  f.stock.IsGameStateEligible = function(_, requirements)
+    assert(requirements.NamedRequirements[1] == "TrueFatesQuestCanBeCompleted")
+    return ready
+  end
+  f.stock.MapState.UsedBlockDeath = true
+  f.stock.CurrentRun.CurrentRoom.UsedBlockDeath = true
+  return f
+end
+
+local function runNativePinTimer(f)
+  local source = retail("KeepsakeLogic")
+  local first = assert(source:find("function DamageAfterInterval(", 1, true))
+  local last = assert(source:find("function BlockDeathCanceled(", first, true))
+  local result = {}
+  local env = {
+    CurrentRun = f.stock.CurrentRun, MapState = f.stock.MapState, SessionMapState = {},
+    math = math, Color = {}, FrameState = {},
+    GetBlockDeathCurrentEncounter = function() return f.encounter end,
+    SetPlayerInvulnerable = function(reason) assert(reason == "BlockDeath") result.invulnerable = true end,
+    SetPlayerVulnerable = function(reason) assert(reason == "BlockDeath") result.invulnerable = false end,
+    StartBlockDeathPresentation = function(ticks) assert(ticks == 2) end,
+    IsScreenOpen = function() return false end,
+    TickBlockDeathPresentation = function() end,
+    wait = function(seconds) assert(seconds == 1) coroutine.yield() end,
+    BlockDeathCanceled = function() result.canceled = true end,
+    SacrificeHealth = function(args) assert(args.SacrificeHealthMin == 1000) result.expired = true end,
+  }
+  assert(load(source:sub(first, last - 1), "retail DamageAfterInterval", "t", env))()
+  local timer = coroutine.create(env.DamageAfterInterval)
+  assert(coroutine.resume(timer, 2, 1000) and result.invulnerable)
+  return timer, result
+end
+
+do
+  contains(retail("RequirementsData"), 'NamedRequirements = { "TrueFatesQuestCanBeCompleted" }')
+  contains(combat, "CurrentRun.CurrentRoom.UsedBlockDeath = true")
+  local f = pinFixture(false)
+  local native = f.startNativeEncounter()
+  local unit = f.spawn(2, "Guard")
+  local timer, result = runNativePinTimer(f)
+  local offer = assert(encounterOffer(f))
+  assert(f.submit("pin-clear", offer.campaignOffer))
+  f.scheduled[1]()
+  assert(unit.IsDead and not result.canceled and f.hero.Health == 30)
+  assert(encounterAck(f, "pin-clear").state == "accepted")
+  assert(coroutine.resume(native) and coroutine.resume(native))
+  assert(encounterAck(f, "pin-clear").state == "completed")
+  assert(coroutine.resume(timer) and result.canceled and not result.expired and not result.invulnerable)
+  assert(f.stock.pin and f.stock.MapState.UsedBlockDeath and f.stock.CurrentRun.CurrentRoom.UsedBlockDeath)
+
+  local eligible = pinFixture(true)
+  eligible.spawn(2, "Guard")
+  assert(not encounterOffer(eligible) and clear(eligible).method == "kill" and #eligible.scheduled == 0)
+  local expiry, outcome = runNativePinTimer(eligible)
+  assert(coroutine.resume(expiry) and coroutine.resume(expiry))
+  assert(outcome.expired and not outcome.canceled and not outcome.invulnerable)
+  print("ok ordinary early Pin clear and protected Fates exposure leave both native timer outcomes to the stock script")
+end
+
 local function stockEntry(source, entry, following, env)
   local first = assert(source:find(entry .. " =", 1, true))
   local last = assert(source:find("\n\t" .. following .. " =", first, true))
