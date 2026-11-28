@@ -2,6 +2,7 @@
 local Session = import("protocol/session.lua")
 local Actions = import("protocol/actions.lua")
 local Campaign = {}
+local navigationRevision = 1
 
 local function safe(value)
   return (tostring(value == nil and "unknown" or value):gsub("[^%w_.+/-]", "_"))
@@ -73,6 +74,7 @@ local function worldFor(game, g)
     heroDead = hero and hero.IsDead == true or false, screen = screen and screen.Name or "none",
     roomDepth = run and run.RunDepthCache or "unknown",
     usedBlockDeath = load ~= nil and room.UsedBlockDeath == true,
+    navigationRevision = navigationRevision,
     primarySeat = game.hostSeat, primaryActor = primaryActor or "none",
     primaryDown = load ~= nil and game.CampaignPrimaryDown and game:CampaignPrimaryDown(room) == true or false }
   local focus = load and load.mapState.ActiveUseTarget
@@ -186,6 +188,8 @@ local shovelSeeds = { F = "PlantFNightshadeSeed", G = "PlantGCattailSeed",
   H = "PlantHWheatSeed", I = "PlantIPoppySeed", N = "PlantNGarlicSeed",
   O = "PlantOMandrakeSeed", P = "PlantPOliveSeed", Q = "PlantQSnakereedSeed",
   Chaos = "PlantChaosThalamusSeed" }
+local optionalOpeners = { UseNPC = true, UseGhostAdmin = true, UseQuestLog = true,
+  UseKeepsakeRack = true, UseMarketObject = true, UseWeaponShop = true, OpenMetaUpgradeCardScreen = true }
 
 local function combatStarted(world)
   return world.encounterState == "active" and type(world.hostiles) == "number" and world.hostiles > 0
@@ -196,6 +200,7 @@ local function reachFields(ctx, object, id, fields, actorId)
   fields.targetX, fields.targetY = x and math.floor(x), y and math.floor(y)
   fields.offsetX, fields.offsetY = object.InteractOffsetX or 0, object.InteractOffsetY or 0
   fields.range = object.NextInteractLines and object.NextInteractLines.InteractDistance or object.InteractDistance or "unknown"
+  fields.navigationRevision = navigationRevision
   if ctx.g.GetDistance then
     local distance = ctx.g.GetDistance({ Id = actorId or ctx.hero.ObjectId, DestinationId = id })
     fields.distance = type(distance) == "number" and math.floor(distance) or "unknown"
@@ -231,7 +236,7 @@ local function objectOffer(out, facts, ctx, object, id)
     and (handler == "UseHarvestPoint" or requiredTool[handler]) then
     fields.optional, fields.gathering = true, true
     if combatStarted(ctx.world) then return end
-  elseif not fields.required and not object.ResourceCosts and not object.AutoActivate and handler == "UseNPC" then
+  elseif not fields.required and not object.ResourceCosts and not object.AutoActivate and optionalOpeners[handler] then
     fields.optional = true
   end
   local tool = requiredTool[handler]
@@ -673,6 +678,9 @@ end
 
 local function refresh(state, ctx)
   local offers, facts = collect(ctx)
+  local upgraded = state.navigationRevision ~= navigationRevision
+  state.navigationRevision = navigationRevision
+  if upgraded then state.approachExhausted = {} end
   if ctx.load and state.approachLoad ~= ctx.load then
     state.approachLoad, state.approachExhausted = ctx.load, {}
   end
@@ -686,13 +694,16 @@ local function refresh(state, ctx)
     local previous = old and old.spentRequest and state.requests[old.spentRequest]
     local rearmExit = old and old.spent and new.kind == "exit" and state.retryToken == old.token
     local rearmClear = previous and new.kind == "clear" and previous.state == "completed"
+    local rearmApproach = upgraded and previous and new.fields.optional and previous.state == "failed"
+      and previous.reason == "stock_target_unreachable" and previous.pressed == false
     local clearTarget = new.kind == "clear" and ctx.clearTargets[1]
     local damageUnit = clearTarget and clearTarget.mode == "damage" and clearTarget.unit
     local sameClear = not clearTarget or old and old.fields.wave == new.fields.wave
       and old.fields.method == new.fields.method and old.fields.survivorSeat == new.fields.survivorSeat
       and old.fields.survivorActor == new.fields.survivorActor
       and (not damageUnit or old.damageUnit == damageUnit and old.stamp == stamp)
-    if old and not rearmExit and not rearmClear and old.subject == new.subject and old.fields.round == new.fields.round
+    if old and not rearmExit and not rearmClear and not rearmApproach
+      and old.subject == new.subject and old.fields.round == new.fields.round
       and old.fields.offset == new.fields.offset and old.fields.category == new.fields.category
       and old.fields.targetOffset == new.fields.targetOffset and old.fields.targetCategory == new.fields.targetCategory
       and old.fields.cost == new.fields.cost and old.fields.rarity == new.fields.rarity
@@ -753,10 +764,21 @@ local function execute(state, ctx, action, request)
   return false, "unsupported_action"
 end
 
+local function stopStockWalk(move)
+  if not move.stockWalkRunning then return end
+  move.stockWalkRunning = nil
+  local source, g = move.scope, move.scope.g
+  if g.CurrentRun == source.run and g.SessionMapState == source.load.mapState
+    and g.SessionState.MapLoads == source.world.generation and g.Halt then
+    g.Halt({ Id = source.hero.ObjectId })
+  end
+end
+
 local function finish(state, request, status, reason)
   request.row.state, request.row.reason = status, reason
   local move = request.move
   if move then
+    stopStockWalk(move)
     request.row.pressed = move.pressed ~= nil
     request.row.retryable = move.action.kind == "exit" and status == "failed" and reason == "stock_target_unreachable"
       and not move.pressed and not move.exitObserved
@@ -824,6 +846,42 @@ end
 
 local directions = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}}
 
+local function diagnoseReach(ctx, request, x, y)
+  local g, game, row = ctx.g, ctx.game, request.row
+  local nearest
+  if game.BindHero then
+    for seat = 1, 4 do
+      local id = seat ~= game.hostSeat and game:BindHero(seat)
+      local px, py
+      if id then px, py = game:location(id) end
+      if px and py then
+        local distance = pointDistance(x, y, px, py)
+        if not nearest or distance < nearest then
+          nearest = distance
+          row.nearSeat, row.nearActor, row.nearDistance = seat, id, math.floor(distance)
+          row.nearOffsetX, row.nearOffsetY = math.floor(px - x), math.floor(py - y)
+        end
+      end
+    end
+  end
+  if g.IsLocationBlocked then
+    local blocked = {}
+    for i, step in ipairs(directions) do
+      if g.IsLocationBlocked({ Id = ctx.hero.ObjectId, OffsetX = step[1] * 55,
+        OffsetY = step[2] * 55, CheckUnits = true }) then blocked[#blocked + 1] = i end
+    end
+    row.blockedNeighbors = #blocked > 0 and table.concat(blocked, "/") or "none"
+  end
+  local host = game.hostInput
+  if host and host.native and host.native.h2t_active_audit then
+    local audit = host.native.h2t_active_audit()
+    if audit and audit.complete then
+      row.appliedSeq, row.appliedAxisX, row.appliedAxisY = audit.sequence, audit.axisX, audit.axisY
+    end
+  end
+  return nearest
+end
+
 local function walkPath(ctx, x, y, tx, ty, radius, avoided)
   local blocked = ctx.g.IsLocationBlocked
   if not blocked then return end
@@ -878,6 +936,19 @@ local function walkPath(ctx, x, y, tx, ty, radius, avoided)
 end
 
 local function steerToUse(ctx, move, request, x, y, tx, ty, range)
+  if move.walkPrepared then
+    move.walkPrepared, move.stockWalkRunning = nil, move.step
+    local action = move.action
+    ctx.g.Move({ Id = ctx.hero.ObjectId, DestinationId = action.id, OffsetX = action.fields.offsetX or 0,
+      OffsetY = action.fields.offsetY or 0, SuccessDistance = math.max(24, math.min(110, (tonumber(range) or 160) * 0.5)),
+      AvoidUnits = true, OnFailGoToNearestToGoal = true })
+    request.row.navigation = "stock_walk"
+    return true
+  elseif move.stockWalkRunning then
+    if move.step - move.stockWalkRunning < 150 then return true end
+    stopStockWalk(move)
+    move.path, move.lastMotion = nil, move.step
+  end
   if not move.lastX or pointDistance(x, y, move.lastX, move.lastY) >= 18 then
     move.lastX, move.lastY, move.lastMotion = x, y, move.step
   end
@@ -899,6 +970,14 @@ local function steerToUse(ctx, move, request, x, y, tx, ty, range)
   if (stuck or near or path and #path == 0) and move.step >= (move.replanAt or 0) then
     move.replanAt = move.step + 42
     move.lastMotion = move.step
+    local nearest = diagnoseReach(ctx, request, x, y)
+    move.replans = (move.replans or 0) + 1
+    if stuck and not move.stockWalkAttempted and ctx.g.Move and ctx.g.Halt
+      and (move.replans >= 3 or nearest and nearest < 65) then
+      move.stockWalkAttempted, move.walkPrepared = true, true
+      request.row.requestedAxisX, request.row.requestedAxisY = 0, 0
+      return submitSample(ctx, 0, 0)
+    end
     local radius = math.min(210, math.max(120, (tonumber(range) or 160) * 0.75))
     if stuck and waypoint or near then
       move.avoided = move.avoided or {}
@@ -918,7 +997,8 @@ local function steerToUse(ctx, move, request, x, y, tx, ty, range)
   end
   local length = pointDistance(x, y, tx, ty)
   if length < 1 then return false, "stock_target_unreachable" end
-  return submitSample(ctx, (tx - x) / length, (ty - y) / length)
+  request.row.requestedAxisX, request.row.requestedAxisY = (tx - x) / length, (ty - y) / length
+  return submitSample(ctx, request.row.requestedAxisX, request.row.requestedAxisY)
 end
 
 local function movement(ctx, move, x, y, tx, ty, buttons)
@@ -1076,6 +1156,8 @@ local function pumpMove(state, request, ctx)
   -- GetUseTargetId can independently report the screen cursor sentinel.
   if ctx.load.mapState.ActiveUseTarget == object and action.fields.mode ~= "autoExit"
     and action.fields.mode ~= "proximity" then
+    move.walkPrepared = nil
+    stopStockWalk(move)
     if move.neutral and action.fields.mode == "giftOpen" then
       move.pressed = move.step
       g.thread(function()
