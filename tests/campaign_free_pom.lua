@@ -18,10 +18,12 @@ local function findOffer(rows, kind, key)
   end
 end
 
-local function fixture(healthAdapter)
-  local adapter = dofile(healthAdapter or oldAdapter)
-  local isHeart = healthAdapter ~= nil
-  local generation, night = isHeart and 107 or 38, isHeart and 11 or 5
+local function fixture(previousAdapter, variant, otherRoom)
+  local adapter = dofile(previousAdapter or oldAdapter)
+  local isSpell = variant == "spell"
+  local isHeart = previousAdapter ~= nil and not isSpell
+  local generation = isSpell and 137 or isHeart and 107 or 38
+  local night = isSpell and 13 or isHeart and 11 or 5
   local seat = 1
   local session = Session.new("serve")
   config = { stageName = "Campaign", stageMap = "F_Opening01", stagePlayerSeats = {} }
@@ -31,11 +33,15 @@ local function fixture(healthAdapter)
     config.stagePlayerSeats[name] = i
   end
   local hero = { ObjectId = 40000, Health = 1, MaxHealth = 30 }
-  local room = { Name = "F_PreBoss01", Encounter = { Name = "Shop", Completed = true } }
+  local room = { Name = otherRoom or "F_PreBoss01",
+    Encounter = { Name = otherRoom and "GeneratedF" or "Shop", Completed = true } }
   local pom = { ObjectId = 2000031, Name = "StackUpgrade", OnUsedFunctionName = "UseLoot", StackOnly = true }
   if isHeart then
     pom = { ObjectId = 2000031, Name = "MaxHealthDrop", OnUsedFunctionName = "UseConsumableItem",
       ResourceCosts = { Money = 0 }, BaseResourceCosts = { Money = 0 }, AddMaxHealth = 25 }
+  elseif isSpell then
+    pom = { ObjectId = 2000031, Name = "SpellDrop", OnUsedFunctionName = "OpenSpellScreen",
+      ResourceCosts = { Money = 0 }, BaseResourceCosts = { Money = 0 } }
   end
   local door = { ObjectId = 42, Name = "ErebusExitDoor", OnUsedFunctionName = "AttemptUseDoor",
     ReadyToUse = true, Room = { Name = "F_Boss01" } }
@@ -45,27 +51,38 @@ local function fixture(healthAdapter)
     MapState = { RoomRequiredObjects = {[pom.ObjectId] = pom}, OfferedExitDoors = {[door.ObjectId] = door} },
     LootObjects = {[pom.ObjectId] = pom}, ActiveScreens = {}, ScreenAnchors = {},
     ActiveEnemies = {},
-    GameState = { UseRecord = {}, Resources = { Money = isHeart and 170 or 288 }, TextLinesRecord = {} },
+    GameState = { UseRecord = {}, Resources = { Money = isSpell and 444 or isHeart and 170 or 288 }, TextLinesRecord = {} },
     GetConfigOptionValue = function() return false end, GetUseTargetId = function() return -1 end,
     IdExists = function() return true end, IsUseable = function() return true end, HasResources = function() return true end,
     CheckSpecialDoorRequirement = function() end,
   }
   local removed = false
-  if isHeart then
+  if isHeart or isSpell then
     g.LootObjects, g.MapState.ActiveObstacles = {}, { [pom.ObjectId] = pom }
     g.GetResourceAmount = function(name) return g.GameState.Resources[name] or 0 end
     g.IdExists = function(args) return args.Id ~= pom.ObjectId or not removed end
+  end
+  if isHeart then
     g.AddMaxHealth = function(amount, source) assert(source == pom); hero.MaxHealth = hero.MaxHealth + amount end
     g.UseConsumableItem = function(source)
       assert(source == pom)
       g.AddMaxHealth(source.AddMaxHealth, source)
       g.MapState.RoomRequiredObjects[source.ObjectId] = nil
     end
+  elseif isSpell then
+    g.OpenSpellScreen = function(source)
+      assert(source == pom)
+      g.ActiveScreens.SpellScreen = { Name = "SpellScreen", Source = source, KeepOpen = true, Components = {} }
+      g.MapState.RoomRequiredObjects[source.ObjectId] = nil
+    end
   end
   rom = { game = g }
   function g.AreScreensActive() return next(g.ActiveScreens) ~= nil end
-  function g.GetTopScreen() return g.ActiveScreens.UpgradeChoice end
-  function g.HasWaitUntil(event) return event == "ScreenInputUpgradeChoice" and g.ActiveScreens.UpgradeChoice ~= nil end
+  function g.GetTopScreen() return g.ActiveScreens.UpgradeChoice or g.ActiveScreens.SpellScreen end
+  function g.HasWaitUntil(event)
+    local screen = g.GetTopScreen()
+    return screen ~= nil and event == "ScreenInput" .. screen.Name
+  end
   function g.CheckRoomExitsReady() return not next(g.MapState.RoomRequiredObjects) end
   local load = { name = room.Name, mapState = mapState }
   local position, presses, nativeCallbacks = 0, 0, 0
@@ -87,6 +104,8 @@ local function fixture(healthAdapter)
         nativeCallbacks = nativeCallbacks + 1
         if isHeart then
           g.UseConsumableItem(pom)
+        elseif isSpell then
+          g.OpenSpellScreen(pom)
         else
           local screen = { Name = "UpgradeChoice", Source = pom, KeepOpen = true }
           g.CurrentLootData, g.ActiveScreens.UpgradeChoice, g.ScreenAnchors.ChoiceScreen = pom, screen, screen
@@ -109,19 +128,78 @@ local function fixture(healthAdapter)
     return adapter.submit(game, "campaign", {"env", "campaign", id, tostring(generation), token})
   end
   local first = assert(findOffer(publish(), "interact", pom.Name))
-  assert(first.required == "true" and first.cost == (isHeart and "Money/0" or nil)
+  assert(first.required == "true" and first.cost == ((isHeart or isSpell) and "Money/0" or nil)
     and first.distance == "1106" and first.focused == "true")
   assert(submit("original", first.campaignOffer))
   local rows
   for _ = 1, 610 do rows = publish() end
   local failed = assert(find(rows, "campaignAck", "original"))
-  assert(failed.reason == (isHeart and "stock_use_unconfirmed" or "stock_pickup_source_unconfirmed") and failed.pressed == "true")
+  local reason = isSpell and "stock_spell_source_unconfirmed"
+    or isHeart and "stock_use_unconfirmed" or "stock_pickup_source_unconfirmed"
+  assert(failed.reason == reason and failed.pressed == "true")
   assert(presses == 1 and nativeCallbacks == 0)
   assert(not findOffer(rows, "interact", pom.Name) and not findOffer(rows, "exit"))
   return { g = g, game = game, pom = pom, room = room, map = mapState, original = first, failed = failed,
     publish = publish, submit = submit, reload = function() adapter = dofile(newAdapter) end,
     remove = function() g.MapState.ActiveObstacles[pom.ObjectId] = nil; removed = true end,
     counts = function() return presses, nativeCallbacks end }
+end
+
+if arg[3] then
+  if arg[4] then
+    local file = assert(io.open(arg[4], "r"))
+    local snapshot = file:read("*a")
+    file:close()
+    for _, text in ipairs({ "generation=137", "map=F_PreBoss01", "focusedObject=2000031",
+      "focusedKey=SpellDrop", "token=c4195", "pressed=true", "reason=stock_spell_source_unconfirmed", "distance=1106" }) do
+      assert(snapshot:find(text, 1, true), text)
+    end
+  end
+  for _, map in ipairs({ "F_PreBoss01", "F_Combat07" }) do
+    local f = fixture(arg[3], "spell", map == "F_Combat07" and map or nil)
+    f.reload()
+    local rows = f.publish()
+    local proof = assert(find(rows, "campaignFact", "requiredLootRetry"))
+    assert(proof.key == "original" and proof.sourceName == "SpellDrop" and proof.handler == "OpenSpellScreen")
+    assert(proof.spellOpened == "false" and proof.money == "444" and proof.map == map)
+    local offer = assert(findOffer(rows, "interact", "SpellDrop"))
+    assert(offer.requiredLootRetry == "original" and offer.useApproachRange == "120")
+    assert(not f.submit("stale-spell", f.original.campaignOffer) and f.submit("retry-spell", offer.campaignOffer))
+    f.publish()
+    assert(f.g.GetDistance() < 1106 and f.counts() == 1)
+    for _ = 1, 32 do rows = f.publish() end
+    local ack = assert(find(rows, "campaignAck", "retry-spell"))
+    assert(ack.state == "completed" and ack.reason == "stock_spell_presentation_observed" and ack.pressed == "true")
+    assert(ack.sourceId == offer.id and ack.requiredLootRetry == "original" and ack.waiter == "ScreenInputSpellScreen")
+    assert(not ack.traitAcquired and f.g.CurrentRun.Hero.SlottedSpell == nil)
+    local original = assert(find(rows, "campaignAck", "original"))
+    for key, value in pairs(f.failed) do assert(original[key] == value) end
+    assert(f.g.GameState.Resources.Money == 444 and not findOffer(rows, "exit"))
+    -- Even if the original object is retained after opening, do not issue another replay.
+    f.g.ActiveScreens.SpellScreen, f.g.MapState.RoomRequiredObjects[f.pom.ObjectId] = nil, f.pom
+    assert(not findOffer(f.publish(), "interact", "SpellDrop"))
+  end
+
+  for _, invalidate in ipairs({
+    function(f) f.pom.ResourceCosts.Money = 100 end,
+    function(f) f.pom.BaseResourceCosts.Money = 100 end,
+    function(f) f.g.ActiveScreens.SpellScreen = { Name = "SpellScreen", Source = f.pom } end,
+    function(f)
+      local state = f.game.campaignActions
+      state.spellPickup = { scope = state.scope, source = f.pom }
+    end,
+    function(f) f.g.MapState.RoomRequiredObjects[f.pom.ObjectId] = nil end,
+    function(f)
+      local ack = f.game.campaignActions.requests.original
+      ack.key, ack.reason, ack.generation = "MaxHealthDrop", "stock_use_unconfirmed", "107"
+    end,
+  }) do
+    local f = fixture(arg[3], "spell")
+    invalidate(f)
+    f.reload()
+    assert(not find(f.publish(), "campaignFact", "requiredLootRetry"))
+  end
+  print("ok G137 stale focus reload, exact unchanged stock spell source and one new opening")
 end
 
 do

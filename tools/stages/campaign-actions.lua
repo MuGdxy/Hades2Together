@@ -231,13 +231,14 @@ local function zeroResourceCost(costs)
   return true
 end
 
-local function freeRequiredConsumable(ctx, object, id)
-  local map = ctx.g.MapState
-  return object.OnUsedFunctionName == "UseConsumableItem" and not object.BlockUse
+local function freeRequiredObstacle(ctx, object, id)
+  local g, map = ctx.g, ctx.g.MapState
+  return not object.BlockUse
     and not object.AutoActivate and not object.RespawnAfterUse and not object.HealthCost
     and not object.Purchased and not object.BoughtFromShop
     and zeroResourceCost(object.ResourceCosts) and zeroResourceCost(object.BaseResourceCosts)
-    and map.ActiveObstacles and map.ActiveObstacles[id] == object
+    and (map.ActiveObstacles and map.ActiveObstacles[id] == object
+      or object.OnUsedFunctionName == "OpenSpellScreen" and g.LootObjects and g.LootObjects[id] == object)
     and map.RoomRequiredObjects and map.RoomRequiredObjects[id] == object
 end
 
@@ -525,13 +526,15 @@ local function objectOffer(out, facts, ctx, object, id)
       or handler:match("^UseShipWheel") ~= nil,
     resource = firstResource(object), mode = "use", focused = ctx.load.mapState.ActiveUseTarget == object,
     cost = object.ResourceCosts and costToken(object.ResourceCosts) }
-  local freeConsumable = required and handler == "UseConsumableItem" and freeRequiredConsumable(ctx, object, id)
+  local freeObstacle = required and (handler == "UseConsumableItem" or handler == "OpenSpellScreen")
+    and freeRequiredObstacle(ctx, object, id)
   if config.stageName == "Campaign" and required
-    and (handler == "UseLoot" and freeRequiredStackLoot(ctx, object, id) or freeConsumable) then
+    and (handler == "UseLoot" and freeRequiredStackLoot(ctx, object, id) or freeObstacle) then
     -- A retained ActiveUseTarget can outlive physical proximity to the loot.
     local range = tonumber(object.InteractDistance)
     fields.useApproachRange = range and range > 0 and math.min(range, 120) or 120
-    if freeConsumable and maxHealthDrops[key] and type(object.AddMaxHealth) == "number" and object.AddMaxHealth > 0 then
+    if freeObstacle and handler == "UseConsumableItem" and maxHealthDrops[key]
+      and type(object.AddMaxHealth) == "number" and object.AddMaxHealth > 0 then
       fields.purpose = "maxHealthPickup"
     end
   end
@@ -1361,20 +1364,30 @@ local function miningReadback(state, ctx, facts)
 end
 
 local function requiredLootRetry(state, ctx, new, old, previous, facts)
-  local object, fields = new.subject, new.fields
+  local g, object, fields = ctx.g, new.subject, new.fields
   local heart = fields.purpose == "maxHealthPickup"
-  if new.kind ~= "interact" or (not heart and new.key ~= "StackUpgrade") or not fields.useApproachRange
-    or ctx.world.map ~= "F_PreBoss01" or not ctx.encounter or ctx.encounter.Name ~= "Shop"
+  local spell = fields.purpose == "seleneSpell" and new.key == "SpellDrop" and fields.handler == "OpenSpellScreen"
+  if new.kind ~= "interact" or (not spell and not heart and new.key ~= "StackUpgrade") or not fields.useApproachRange
+    or not ctx.encounter or not spell and (ctx.world.map ~= "F_PreBoss01" or ctx.encounter.Name ~= "Shop")
     or ctx.encounter.Completed ~= true or not ctx.world.inputAllowed or not allConnected(ctx.game)
-    or ctx.screen or ctx.g.PlayingTextLines or ctx.g.AreScreensActive and ctx.g.AreScreensActive() then return end
-  local pickup = ctx.g.CurrentLootData
+    or ctx.screen or g.PlayingTextLines or g.AreScreensActive and g.AreScreensActive() then return end
+  local pickup = g.CurrentLootData
   if pickup and (pickup == object or pickup.ObjectId == new.id) then return end
   local maxHp, money
+  if spell then
+    local observed = state.spellPickup
+    if ctx.world.hub or ctx.world.dream or object.RotateAfterUse
+      or observed and observed.source == object and observed.scope.load == ctx.load
+      or g.HeroHasTrait and g.HeroHasTrait("SuitHexAspect") then return end
+  end
+  if heart or spell then
+    money = g.GetResourceAmount and g.GetResourceAmount("Money")
+    if type(money) ~= "number" then return end
+  end
   if heart then
     maxHp = ctx.hero.MaxHealth
-    money = ctx.g.GetResourceAmount and ctx.g.GetResourceAmount("Money")
     if not ctx.world.primaryActor or ctx.world.primaryActor ~= ctx.hero.ObjectId
-      or type(maxHp) ~= "number" or maxHp <= 0 or type(money) ~= "number" then return end
+      or type(maxHp) ~= "number" or maxHp <= 0 then return end
   end
   local recovery = state.requiredLootRecovery
   if recovery and recovery.scope.load == ctx.load then
@@ -1386,7 +1399,8 @@ local function requiredLootRetry(state, ctx, new, old, previous, facts)
       or old.fields.useApproachRange or not previous or previous.token ~= old.token
       or previous.kind ~= new.kind or previous.key ~= new.key
       or previous.generation ~= tostring(ctx.world.generation) or previous.state ~= "failed"
-      or previous.reason ~= (heart and "stock_use_unconfirmed" or "stock_pickup_source_unconfirmed")
+      or previous.reason ~= (spell and "stock_spell_source_unconfirmed"
+        or heart and "stock_use_unconfirmed" or "stock_pickup_source_unconfirmed")
       or previous.pressed ~= true
       or previous.retryable ~= false or previous.sourceId or previous.handlerObserved
       or previous.focus ~= new.id or type(previous.distance) ~= "number" or previous.distance < 500 then return end
@@ -1394,12 +1408,13 @@ local function requiredLootRetry(state, ctx, new, old, previous, facts)
     state.requiredLootRecovery = recovery
   end
   new.fields.requiredLootRetry = recovery.request
-  fact(facts, "requiredLootRetry", recovery.request, "stock_unclaimed", {
+  local proof = {
     id = new.id, sourceName = new.key, handler = fields.handler, required = true, free = true,
     purchased = false, useable = true, generation = ctx.world.generation, instance = ctx.world.instance,
     night = ctx.world.night, map = ctx.world.map, cost = fields.cost,
-    healthActor = heart and ctx.hero.ObjectId or nil, maxHp = maxHp, money = money })
-  return recovery
+    healthActor = heart and ctx.hero.ObjectId or nil, maxHp = maxHp, money = money }
+  if spell then proof.spellOpened = false end
+  fact(facts, "requiredLootRetry", recovery.request, "stock_unclaimed", proof)
 end
 
 local function survivorPickupRetry(state, ctx, new, old, previous)
@@ -1547,7 +1562,7 @@ local function refresh(state, ctx)
   for key, new in pairs(offers) do
     local old = same and state.offers[key]
     local previous = old and old.spentRequest and state.requests[old.spentRequest]
-    local lootRecovery = requiredLootRetry(state, ctx, new, old, previous, facts)
+    requiredLootRetry(state, ctx, new, old, previous, facts)
     local survivorRecovery = survivorPickupRetry(state, ctx, new, old, previous)
     local exitRecovery = survivorExitRetry(state, ctx, new)
     local rearmExit = old and old.spent and new.kind == "exit" and state.retryToken == old.token
@@ -1639,8 +1654,10 @@ local function refresh(state, ctx)
       new.token = "c" .. state.serial
     end
     if rearmExit then state.retryToken = nil end
-    if lootRecovery and lootRecovery.retryRequest then
-      new.spent, new.spentRequest = true, lootRecovery.retryRequest
+    local retainedLootRecovery = state.requiredLootRecovery
+    if new.kind == "interact" and retainedLootRecovery and retainedLootRecovery.retryRequest
+      and retainedLootRecovery.subject == new.subject and retainedLootRecovery.scope.load == ctx.load then
+      new.spent, new.spentRequest = true, retainedLootRecovery.retryRequest
     end
     if survivorRecovery and survivorRecovery.retryRequest then
       local spent = new.fields.requiredUseRoot and survivorRecovery.directRequest
