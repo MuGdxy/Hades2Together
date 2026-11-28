@@ -2065,9 +2065,20 @@ class Evidence:
                 or current.acks.get(failure["request"]) != failure["ack"]):
             return None
         intent, source = self.pending
+        original_offer = failure["offer"]
+        guardian = original_offer.get("guardianParent")
+        if guardian:
+            # A drained Hecate reinforcement uses the child's key and wave,
+            # while the loaded room and death dialogue still belong to the parent.
+            parent = self.settled_hecate_parent(source)
+            if (original_offer.get("method") != "encounter" or not parent
+                    or parent.get("targetId") != original_offer.get("guardianActor")
+                    or current.world.get("encounterState") != "active"
+                    or self.failed_clear_scope(source, failure) != self.clear_scope(current)):
+                return None
         if (self.stock_room_scope(current.world) != self.stock_room_scope(source.world)
                 or current.identity != source.identity or current.boot != source.boot or current.members != source.members
-                or current.world.get("encounter") != intent["key"]
+                or current.world.get("encounter") != (guardian or intent["key"])
                 or current.world.get("primarySeat") != source.world.get("primarySeat")
                 or current.world.get("primaryActor") != source.world.get("primaryActor")):
             return None

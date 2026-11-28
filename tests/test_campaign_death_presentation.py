@@ -12,6 +12,11 @@ FAILURE = dict(request="clear", token="c1", generation="24", kind="clear", key="
                reason="stock_encounter_clear_protected_enemy", encounterCompleted="false", workerStarted="7",
                workerReturned="7", workerPending="0", workerInFlight="0", targets="7", resolved="7",
                batches="2", deaths="7", armorSteps="0")
+CHILD_INTENT = dict(INTENT, request="child", token="child1", key="HecateSpawns01",
+                    guardianParent="BossHecate01", guardianActor="510167")
+CHILD_FAILURE = dict(FAILURE, request="child", token="child1", key="HecateSpawns01", lastWave="1",
+                     guardianParent="BossHecate01", guardianActor="510167", reason="stock_clear_attacker_changed",
+                     workerStarted="4", workerReturned="4", targets="4", resolved="4", batches="1", deaths="4")
 
 
 def snapshot(*, dead=True, story="StockDeathStory", line=59, token="c2", ack=None, extra_offers=(),
@@ -53,8 +58,9 @@ def snapshot(*, dead=True, story="StockDeathStory", line=59, token="c2", ack=Non
                     actor=actor if bound or i == 0 else "none")
         slot.update((slots or {}).get(seat, {}))
         if slot["actor"] != "none":
-            lines.append(row(f"hero id={slot['actor']}", dict(seat=seat, alive=str(bound).lower(),
-                                                            hp="30/30" if bound else "0/30")))
+            alive = slot["inputBound"] == "true"
+            lines.append(row(f"hero id={slot['actor']}", dict(seat=seat, alive=str(alive).lower(),
+                                                            hp="30/30" if alive else "0/30")))
         elif dead:
             # Historical snapshots encode the typed down state in the slot reason.
             slot.update(reason="guest down in this room")
@@ -101,6 +107,51 @@ class CampaignDeathPresentationTest(unittest.TestCase):
                 self.assertEqual(proof.pending[0], INTENT)
                 with self.assertRaises(Blocked):
                     proof.retire_failed_clear_to_death_dialogue({"request": "clear"})
+
+    def begin_hecate_child(self, receipt=CHILD_FAILURE, **current):
+        world = dict(map="F_Boss01", biome="F", encounter="BossHecate01", wave="none", hostiles="4")
+        source = snapshot(dead=False, world=world, extra_offers=(
+            "campaignOffer=child1 kind=clear mode=clear key=HecateSpawns01 wave=1 method=encounter "
+            "guardianParent=BossHecate01 guardianActor=510167",
+            "campaignEvent=1 kind=guardianChild key=HecateSpawns01 value=active detail=1 "
+            "generation=24 instance=24 map=F_Boss01 night=4 dream=false",
+        ))
+        proof = Evidence("fixture")
+        proof.last = source
+        proof.history.append(dict(kind="clear", method="guardianKill", targetName="Hecate", targetId="510167",
+                                  key="BossHecate01", request="parent", before=source.world, ack={"targetDead": "true"}))
+        proof.begin_action(CHILD_INTENT)
+        wipe_world = {**world, "hostiles": "0", **current.pop("world", {})}
+        proof.last = snapshot(story="MorosSecondAppearance", ack=receipt, world=wipe_world, **current)
+        proof.check_action(proof.last, proof.last.events, {"at": 2})
+        return proof
+
+    def test_failed_hecate_child_retires_only_to_the_original_stock_death_waiter(self):
+        proof = self.begin_hecate_child()
+        original = list(proof.history)
+        retirement = proof.failed_clear_death_offer()
+        self.assertEqual(retirement["ack"]["key"], "HecateSpawns01")
+        self.assertEqual(retirement["after"]["encounter"], "BossHecate01")
+        proof.retire_failed_clear_to_death_dialogue(retirement)
+        self.assertEqual([offer["key"] for offer in proof.policy_view(proof.last)["offers"]], ["MorosSecondAppearance"])
+        self.assertEqual(proof.history, original)
+        self.assertEqual(proof.failures[-1]["ack"], retirement["ack"])
+        self.assertFalse(proof.clears or proof.death_returns)
+
+    def test_hecate_child_needs_exact_owner_drained_workers_and_all_seats_down(self):
+        for fields in ({"guardianActor": "510168"}, {"guardianParent": "BossHecate02"}, {"workerReturned": "3"},
+                       {"workerInFlight": "1"}, {"encounterCompleted": "true"}, {"lastWave": "2"}):
+            with self.subTest(fields=fields):
+                proof = self.begin_hecate_child({**CHILD_FAILURE, **fields})
+                self.assertIsNone(proof.failed_clear_death_offer())
+                self.assertEqual(proof.pending[0], CHILD_INTENT)
+        for current in ({"slots": {"4": {"actor": "103", "inputBound": "true", "eligible": "true"}}},
+                        {"world": {"encounter": "HecateSpawns01"}}, {"world": {"encounterState": "complete"}}):
+            with self.subTest(current=current):
+                self.assertIsNone(self.begin_hecate_child(**current).failed_clear_death_offer())
+        proof = self.begin_hecate_child()
+        proof.history.clear()
+        self.assertIsNone(proof.failed_clear_death_offer())
 
     def test_ack_alone_does_not_finish_the_line_and_return_is_separate(self):
         current = snapshot(ack=FAILURE)
