@@ -431,13 +431,18 @@ class Snapshot:
         handler = offer.get("handler")
         pickup = (offer.get("kind") == "interact" and handler in SURVIVOR_USE_HANDLERS
                   and offer.get("required") == "true" and offer.get("key") == offer.get("object"))
+        spell = (offer.get("kind") == "interact" and handler == "OpenSpellScreen"
+                 and offer.get("purpose") == "seleneSpell" and offer.get("required") == "true"
+                 and offer.get("key") == offer.get("object") == "SpellDrop")
         exit_ = (offer.get("kind") == "exit" and handler == "AttemptUseDoor"
                  and offer.get("destinationMode") == "assigned"
                  and offer.get("destination") not in {None, "none", "unknown"}
                  and offer["destination"] == offer.get("key"))
-        return self.survivor_roster(offer) if pickup or exit_ or self.scylla_pearl_offer(offer) else []
+        return self.survivor_roster(offer) if pickup or spell or exit_ or self.scylla_pearl_offer(offer) else []
 
     def survivor_action(self, offer):
+        if offer.get("kind") == "spell":
+            return self.survivor_roster(offer, presentation=True)
         if (offer.get("kind") == "objective" and offer.get("purpose") == "arachneCocoon"
                 and offer.get("mode") in {"strike", "directCocoon"} and offer.get("actorId") == offer.get("survivorActor")
                 and offer.get("actorSeat") == offer.get("survivorSeat")):
@@ -682,6 +687,9 @@ class Evidence:
         if offer.get("survivorSeat") or offer.get("survivorActor") or offer.get("mode") == "survivorUse":
             require(survivor and all(intent.get(key) == offer.get(key) for key in ("survivorSeat", "survivorActor")),
                     "Stock action disagrees with its exact native survivor")
+        if offer.get("kind") == "spell" and offer.get("survivorSeat"):
+            require(all(intent.get(field) == offer.get(field) for field in self.survivor_spell_fields()),
+                    "Survivor spell intent disagrees with the native button or spell owner")
         if offer.get("mode") == "survivorUse":
             require(all(intent.get(key) == offer.get(key) for key in ("id", "handler"))
                     and intent.get("survivorExitRetryFor") == offer.get("survivorExitRetryFor")
@@ -1563,11 +1571,23 @@ class Evidence:
     @staticmethod
     def spell_opening_source(snapshot, offer):
         world = snapshot.world
-        return (snapshot.actors and snapshot.stock_room_ready() and snapshot.phase == "active"
+        return (snapshot.stock_room_ready() and snapshot.phase == "active"
                 and world.get("inputAllowed") == "true" and world.get("screen") == "none"
                 and offer.get("kind") == "interact" and offer.get("key") == offer.get("object") == "SpellDrop"
-                and offer.get("mode") == "use" and offer.get("purpose") == "seleneSpell"
-                and offer.get("handler") == "OpenSpellScreen" and number(offer.get("id")))
+                and offer.get("purpose") == "seleneSpell" and offer.get("handler") == "OpenSpellScreen"
+                and number(offer.get("id"))
+                and (offer.get("mode") == "use" and snapshot.actors or snapshot.survivor_use(offer)))
+
+    @staticmethod
+    def survivor_spell_fields():
+        return ("id", "handler", "sourceId", "spellName", "traitName", "spellOwnerSeat", "spellOwnerActor")
+
+    @staticmethod
+    def spell_party(snapshot, offer):
+        survivor = (offer.get("survivorSeat"), offer.get("survivorActor"))
+        roster = (snapshot.survivor_roster(offer, presentation=snapshot.phase == "presentation")
+                  if any(survivor) else snapshot.bindings)
+        return (snapshot.members, roster, survivor) if roster else None
 
     def spell_selection_source(self, snapshot, offer):
         world = snapshot.world
@@ -1582,26 +1602,33 @@ class Evidence:
                 or snapshot.stock_fact("spell", name).get("acquired") == "true"):
             return False
         original = self.spell_sources.get((self.stock_room_scope(world), source))
-        return bool(original and original == snapshot.bindings)
+        if offer.get("survivorSeat") and (offer.get("spellOwnerSeat") != world.get("primarySeat")
+                                         or offer.get("spellOwnerActor") != world.get("primaryActor")):
+            return False
+        return bool(original and original == self.spell_party(snapshot, offer))
 
     def check_spell_opening(self, before, current, offer, ack):
         require(self.spell_opening_source(before, offer), "Selene opening has no original stock SpellDrop")
         screen, waiter = ack.get("screen"), ack.get("waiter")
-        require(ack.get("reason") == "stock_spell_presentation_observed" and ack.get("pressed") == "true"
+        survivor = offer.get("mode") == "survivorUse"
+        used = (ack.get("pressed") == "false" and ack.get("dispatched") == "true"
+                and ack.get("zeroCosts") == offer.get("zeroCosts") if survivor else ack.get("pressed") == "true")
+        require(ack.get("reason") == "stock_spell_presentation_observed" and used
                 and ack.get("sourceId") == offer["id"] and ack.get("sourceName") == "SpellDrop"
                 and ack.get("handlerObserved") == "OpenSpellScreen"
                 and (screen, waiter) in {("Dialog", "NarrativeLineNextInput"), ("SpellScreen", "ScreenInputSpellScreen")},
                 "Selene opening receipt does not prove the original drop and stock waiter")
         world = current.world
+        party = self.spell_party(before, offer)
         if (self.stock_room_scope(world) != self.stock_room_scope(before.world) or not current.stock_room_ready()
-                or current.bindings != before.actors or current.phase != "presentation"
+                or not party or self.spell_party(current, offer) != party or current.phase != "presentation"
                 or world.get("primaryActor") != before.world.get("primaryActor")
                 or (world.get("screen"), world.get("pickupWaiter")) != (screen, waiter)
                 or world.get("pickupId") != offer["id"] or world.get("pickupName") != "SpellDrop"):
             return False
         if screen == "Dialog" and (not ack.get("dialogue") or world.get("dialogue") != ack["dialogue"]):
             return False
-        self.spell_sources[(self.stock_room_scope(world), offer["id"])] = current.bindings
+        self.spell_sources[(self.stock_room_scope(world), offer["id"])] = party
         return True
 
     def check_spell_selection(self, before, current, offer, ack):
@@ -1610,11 +1637,13 @@ class Evidence:
                     "screen": "SpellScreen", "waiter": "ScreenInputSpellScreen", "buttonId": offer["id"],
                     "sourceId": offer["sourceId"], "sourceName": "SpellDrop", "spellName": offer["spellName"],
                     "traitName": offer["traitName"], "traitAcquired": "true", "requiredCleared": "true", "itemRemoved": "true"}
+        if offer.get("survivorSeat"):
+            expected.update({field: offer[field] for field in ("spellOwnerSeat", "spellOwnerActor")})
         require(all(ack.get(key) == value for key, value in expected.items()),
                 "Selene receipt lacks the selected native button, trait grant or exact drop removal")
         spell = current.stock_fact("spell", offer["spellName"])
         return (self.stock_room_scope(current.world) == self.stock_room_scope(before.world)
-                and current.stock_room_ready() and current.bindings == before.bindings
+                and current.stock_room_ready() and self.spell_party(current, offer) == self.spell_party(before, offer)
                 and current.world.get("primaryActor") == before.world.get("primaryActor")
                 and current.world.get("screen") != "SpellScreen"
                 and spell.get("value") == offer["traitName"] and spell.get("acquired") == "true")
@@ -3917,7 +3946,8 @@ def dispatch(stage, journal, version, current, token):
                   kind=offer["kind"], key=offer["key"], at=time.time())
     intent.update({key: offer[key] for key in ("id", "offset", "category", "handler", "targetCategory", "targetOffset",
                                                "survivorSeat", "survivorActor", "clearSettled", "clearFallback", "spellName", "traitName", "sourceId",
-                                               "grantAmount", "actorSeat", "actorId", "requiredUseRoot", "survivorExitRetryFor")
+                                               "grantAmount", "actorSeat", "actorId", "requiredUseRoot", "survivorExitRetryFor",
+                                               "spellOwnerSeat", "spellOwnerActor")
                    if key in offer})
     if offer.get("method") == "guardianKill":
         intent.update({field: offer[field] for field in ("method", "wave", "targetId", "targetName")})
@@ -3979,6 +4009,9 @@ def recover_pending(stage, journal, payload, current, intent):
     if intent.get("survivorExitRetryFor") and any(
             exact_offer.get(key) != intent[key] for key in ("survivorExitRetryFor", "id", "handler")):
         return
+    if intent.get("survivorSeat") and (intent["kind"] == "spell" or exact_offer.get("purpose") == "seleneSpell"):
+        if any(exact_offer.get(key) != intent.get(key) for key in journal.evidence.survivor_spell_fields()):
+            return
     if intent.get("actorSeat") and any(exact_offer.get(key) != intent.get(key) for key in ("actorSeat", "actorId", "id")):
         return
     if intent.get("method") == "encounter":
