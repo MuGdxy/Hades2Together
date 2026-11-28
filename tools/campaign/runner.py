@@ -236,6 +236,30 @@ class Snapshot:
                 and self.summary.get("instance") == self.world.get("instance")
                 and self.summary.get("mapGeneration") == self.world.get("generation"))
 
+    def stock_wipe_roster(self):
+        world = self.world
+        primary, primary_actor = world.get("primarySeat"), world.get("primaryActor")
+        if (world.get("hub") != "false" or world.get("heroDead") != "true" or world.get("handlingDeath") != "true"
+                or not self.stock_room_ready() or not self.members or not self.night or not self.generation
+                or not number(world.get("instance")) or primary not in SEATS or not number(primary_actor)
+                or self.slots[primary].get("actor") != primary_actor or self.actors):
+            return []
+        down_guests = (world.get("downSeats") or "").split("/")
+        actors = []
+        for seat, slot in sorted(self.slots.items()):
+            actor = slot.get("actor")
+            if slot.get("eligible") != "false" or slot.get("inputBound") != "false":
+                return []
+            if actor == "none" and seat != primary and (seat in down_guests or slot.get("reason") == "guest down in this room"):
+                actors.append(actor)
+                continue
+            hero = self.heroes.get(actor, {})
+            if (not number(actor) or actor in actors or hero.get("seat") != seat or hero.get("alive") != "false"
+                    or not re.fullmatch(r"0(?:\.0+)?/\S+", hero.get("hp", ""))):
+                return []
+            actors.append(actor)
+        return actors
+
     def survivor_roster(self, offer, presentation=False):
         world = self.world
         primary, survivor = world.get("primarySeat"), offer.get("survivorSeat")
@@ -390,6 +414,8 @@ class Evidence:
         self.required_use_ready = None
         self.clear_retirements = []
         self.clear_wave_retirements = []
+        self.death_presentation = None
+        self.death_returns = []
         self.clear_settlements = []
         self.clear_restart = None
         self.gather_records = []
@@ -488,6 +514,9 @@ class Evidence:
         return []
 
     def action_source(self, snapshot, offer):
+        if self.death_presentation:
+            return (self.stock_room_scope(snapshot.world) == self.stock_room_scope(self.death_presentation.world)
+                    and self.death_dialogue_offer(snapshot) == offer)
         if mature_garden_harvest(offer) and "gardenNavigationRevision" in offer:
             return self.garden_harvest_source(snapshot, offer)
         if (offer.get("kind") == "clear" and (offer.get("method") in {"ordinary", "encounter"}
@@ -794,6 +823,10 @@ class Evidence:
                     and not any(field in ack for field in ("targetId", "targetName", "damageUnit")),
                     "Ordinary clear receipt disagrees with its exact stock wave")
         if state != "completed":
+            return
+        if self.death_presentation:
+            if self.check_death_dialogue(before, current, offer, ack):
+                self.confirm_action(intent, before, current, ack)
             return
         if ack.get("reason") == "stock_garden_harvest_observed" or (mature_garden_harvest(offer)
                 and "gardenNavigationRevision" in offer):
@@ -1344,11 +1377,15 @@ class Evidence:
         self.blocked_action = None
 
     @staticmethod
-    def clear_workers_returned(ack):
+    def clear_workers_drained(ack):
         started = number(ack.get("workerStarted"))
-        return (ack.get("reason") == "stock_clear_attacker_changed" and ack.get("workerSettled") == "true"
+        return (ack.get("workerSettled") == "true"
                 and ack.get("workerPending") == ack.get("workerInFlight") == "0"
                 and started is not None and started == number(ack.get("workerReturned")))
+
+    @staticmethod
+    def clear_workers_returned(ack):
+        return ack.get("reason") == "stock_clear_attacker_changed" and Evidence.clear_workers_drained(ack)
 
     def settle_failed_clear_in_room(self, current, failure):
         intent, source = self.pending
@@ -1439,6 +1476,67 @@ class Evidence:
         self.cancelled_tokens.add(intent["token"])
         self.pending = None
         self.blocked_action = None
+
+    @staticmethod
+    def death_dialogue_offer(snapshot):
+        world = snapshot.world
+        if (snapshot.phase != "presentation" or world.get("screen") != "Dialog"
+                or world.get("waiter") != "NarrativeLineNextInput" or not number(world.get("line"))
+                or world.get("dialogue") in {None, "Dialog", "none", "unknown"} or not snapshot.stock_wipe_roster()):
+            return None
+        offers = [offer for offer in snapshot.offers if offer.get("kind") == "advance" and offer.get("mode") == "notify"
+                  and offer.get("event") == world["waiter"] and offer.get("key") == world["dialogue"]
+                  and not any(field in offer for field in ("parentRequest", "id"))]
+        return offers[0] if len(offers) == 1 else None
+
+    def failed_clear_death_offer(self):
+        failure, current = self.failed_clear(), self.last
+        if (not failure or self.continuation_pending or not self.clear_workers_drained(failure["ack"])
+                or current.acks.get(failure["request"]) != failure["ack"]):
+            return None
+        intent, source = self.pending
+        if (self.stock_room_scope(current.world) != self.stock_room_scope(source.world)
+                or current.identity != source.identity or current.boot != source.boot or current.members != source.members
+                or current.world.get("encounter") != intent["key"]
+                or current.world.get("primarySeat") != source.world.get("primarySeat")
+                or current.world.get("primaryActor") != source.world.get("primaryActor")):
+            return None
+        offer = self.death_dialogue_offer(current)
+        if offer and offer["token"] not in self.cancelled_tokens:
+            return {"request": intent["request"], "token": intent["token"], "ack": failure["ack"],
+                    "after": current.world, "roster": current.stock_wipe_roster(), "offer": offer}
+        return None
+
+    def retire_failed_clear_to_death_dialogue(self, retirement):
+        require(retirement and retirement == self.failed_clear_death_offer(),
+                "Failed clear retirement lacks settled workers and a live stock death line in its original room")
+        self.death_presentation = self.last
+        self.cancelled_tokens.add(retirement["token"])
+        self.pending = None
+        self.blocked_action = None
+
+    def death_arrival(self, current):
+        source = self.death_presentation
+        if (not source or current.generation == source.generation or self.is_unconfirmed(current)
+                or current.phase != "retired" or not current.actors or not current.stock_room_ready()
+                or current.world.get("hub") != "true" or current.world.get("heroDead") != "true"):
+            return None
+        loaded = self.scoped_arrival(source, current, "Hub_Main")
+        require(self.newer_room_event(source, loaded), "Stock death return lacks an adjacent Crossroads room instance")
+        return loaded
+
+    def check_death_dialogue(self, before, current, offer, ack):
+        require(self.death_dialogue_offer(before) == offer and ack.get("reason") == "stock_dialogue_advanced",
+                "Death presentation receipt lacks its original stock dialogue waiter")
+        if self.is_unconfirmed(current):
+            return False
+        if current.generation != before.generation:
+            return bool(self.death_arrival(current))
+        require(self.stock_room_scope(current.world) == self.stock_room_scope(before.world),
+                "Stock death dialogue changed its original room instance")
+        world = current.world
+        return (world.get("screen") == "Dialog" and (number(world.get("line")) or 0) > int(before.world["line"])
+                or world.get("screen") == "none" and world.get("waiter") in {None, "none"})
 
     def failed_gathering(self):
         if not self.pending or not self.blocked_action:
@@ -2308,6 +2406,9 @@ class Evidence:
         self.record_boss(current, events, event)
         self.record_story(before, current, event)
         self.record_palace_return(current)
+        if not self.pending and (loaded := self.death_arrival(current)):
+            self.death_returns.append({"before": self.death_presentation.world, "after": current.world, "loaded": loaded})
+            self.death_presentation = None
         self.check_replay(current, event)
         if not before or current.semantic() != before.semantic() or len(self.history) != old_history or any(
                 row.get("kind") in {"room", "bossPhase"} for row in events):
@@ -2531,6 +2632,7 @@ class Journal:
         self.recorded_required_use_recoveries = 0
         self.recorded_clear_retirements = 0
         self.recorded_clear_wave_retirements = 0
+        self.recorded_death_returns = 0
         self.recorded_clear_settlements = 0
         self.recorded_gathers = 0
         self.last_notice = None
@@ -2682,6 +2784,13 @@ class Journal:
                     and event["retirement"] == self.evidence.clear_wave_retirements[self.recorded_clear_wave_retirements],
                     "Failed clear retirement disagrees with its original workers or linked next stock wave")
             self.recorded_clear_wave_retirements += 1
+        elif kind == "failed_clear_death_presentation":
+            self.evidence.retire_failed_clear_to_death_dialogue(event["retirement"])
+        elif kind == "stock_death_return":
+            require(self.recorded_death_returns < len(self.evidence.death_returns)
+                    and event["arrival"] == self.evidence.death_returns[self.recorded_death_returns],
+                    "Stock death return disagrees with its adjacent Crossroads arrival")
+            self.recorded_death_returns += 1
         elif kind == "failed_clear_settlement":
             require(self.recorded_clear_settlements < len(self.evidence.clear_settlements)
                     and event["settlement"] == self.evidence.clear_settlements[self.recorded_clear_settlements],
@@ -2818,6 +2927,8 @@ class Journal:
             summary.insert(-1, f"Failed clears retired after stock return {len(proof.clear_retirements)}")
         if proof.clear_wave_retirements:
             summary.insert(-1, f"Failed clears retired at the next stock wave {len(proof.clear_wave_retirements)}")
+        if proof.death_returns:
+            summary.insert(-1, f"Stock death presentations returned to the Crossroads {len(proof.death_returns)}")
         if proof.clear_settlements:
             summary.insert(-1, f"Failed clears settled before linked stock opportunities {len(proof.clear_settlements)}")
         unverified_gathers = len(proof.gather_records) - 2 * len(proof.gather_outcomes)
@@ -2849,6 +2960,8 @@ class Journal:
                       requiredUseRecoveries=len(proof.required_use_recoveries),
                       retiredFailedClears=len(proof.clear_retirements),
                       retiredFailedClearWaves=len(proof.clear_wave_retirements),
+                      deathPresentationPending=proof.death_presentation.world if proof.death_presentation else None,
+                      deathPresentationReturns=len(proof.death_returns),
                       settledFailedClears=len(proof.clear_settlements),
                       observedGathering=len(proof.gather_outcomes), unverifiedGathering=unverified_gathers,
                       transcript=str(self.path), summary="\n".join(summary))
@@ -3104,6 +3217,10 @@ def drive(stage, journal, version):
                 journal.add("failed_clear_retirement", retirement=proof.clear_retirements[journal.recorded_clear_retirements])
             while journal.recorded_clear_wave_retirements < len(proof.clear_wave_retirements):
                 journal.add("failed_clear_wave_retirement", retirement=proof.clear_wave_retirements[journal.recorded_clear_wave_retirements])
+            if retirement := proof.failed_clear_death_offer():
+                journal.add("failed_clear_death_presentation", retirement=retirement)
+            while journal.recorded_death_returns < len(proof.death_returns):
+                journal.add("stock_death_return", arrival=proof.death_returns[journal.recorded_death_returns])
             while journal.recorded_clear_settlements < len(proof.clear_settlements):
                 journal.add("failed_clear_settlement", settlement=proof.clear_settlements[journal.recorded_clear_settlements])
             while journal.recorded_gathers < len(proof.gather_records):
