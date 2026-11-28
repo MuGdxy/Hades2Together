@@ -107,7 +107,11 @@ local function fixture(continuous)
     assert(not args.PureDamage and not args.IgnoreHealthBuffer and not args.IgnoreHitShields)
     calls[#calls + 1] = "Damage:" .. unit.ObjectId
     if unit.YieldDamage then coroutine.yield() end
-    assert(bufferEnvironment.ProcessHealthBuffer(unit, args), "test Damage expected a protected HP layer")
+    if not bufferEnvironment.ProcessHealthBuffer(unit, args) then
+      assert(unit.OnDeathFunctionName == "FixtureDeath" and args.DamageAmount > unit.Health)
+      unit.IsDead = true
+      stock[unit.OnDeathFunctionName](unit)
+    end
   end
   function stock.Kill(unit, args)
     assert(enemies[unit.ObjectId] == unit and args.triggeredById == unit.ObjectId)
@@ -303,15 +307,93 @@ do
   f.stock.pin = false
   local quoted = assert(encounterOffer(f))
   f.spawn(3, "Guard_Elite").OnDeathFunctionName = "ScriptedDeath"
+  f.stock.ActiveEnemies[2].IsDead = true
   assert(not f.submit("stale-sustained", quoted.campaignOffer))
-  assert(#f.scheduled == 0 and clear(f).method == "kill")
+  assert(#f.scheduled == 0 and clear(f).method == "damage")
   f.stock.ActiveEnemies[3].IsDead = true
+  f.spawn(4, "Guard")
   local restored = assert(encounterOffer(f))
   assert(restored.campaignOffer ~= quoted.campaignOffer and f.submit("restored", restored.campaignOffer))
   f.scheduled[1]()
   assert(encounterAck(f, "restored").state == "accepted")
   f.stock._worldTime = 22.1
   assert(encounterAck(f, "restored").reason == "stock_encounter_clear_no_progress")
+end
+
+local function g10Handoff()
+  local f = fixture(true)
+  f.spawn(2, "Brawler")
+  assert(f.submit("g10", assert(encounterOffer(f)).campaignOffer))
+  f.scheduled[1]()
+  f.encounter.CurrentWaveNum = 3
+  local screamer = f.spawn(9, "Screamer")
+  screamer.OnDamagedFunctionName = "SurroundAIRetaliate"
+  local guarded = f.spawn(10, "Mage")
+  guarded.OnDeathFunctionName = "FixtureDeath"
+  local mageOne, mageTwo = f.spawn(11, "Mage"), f.spawn(12, "Mage")
+  assert(encounterAck(f, "g10").state == "accepted")
+  assert(#f.scheduled == 4)
+  for i = 2, 4 do f.scheduled[i]() end
+  assert(screamer.IsDead and mageOne.IsDead and mageTwo.IsDead and not guarded.IsDead)
+  local ack = encounterAck(f, "g10")
+  assert(ack.reason == "stock_encounter_clear_protected_enemy" and ack.workerSettled == "true")
+  assert(ack.method == "encounter" and ack.lastWave == "3" and ack.encounterCompleted == "false")
+  assert(ack.protectedId == "10" and ack.protectedName == "Mage" and ack.protectedReason == "OnDeathFunctionName")
+  assert(ack.workerStarted == "4" and ack.workerReturned == "4" and ack.deaths == "4")
+  return f, guarded
+end
+
+do
+  local f, guarded = g10Handoff()
+  local fallback = clear(f)
+  assert(fallback.clearFallback == "g10" and fallback.method == "damage" and not encounterOffer(f))
+  assert(not f.submit("g10", fallback.campaignOffer))
+  assert(not f.submit("unissued", "stale-token") and clear(f).clearFallback == "g10")
+  local stockCallbacks = 0
+  f.stock.FixtureDeath = function(unit)
+    assert(unit == guarded)
+    stockCallbacks = stockCallbacks + 1
+  end
+  assert(f.submit("new-legacy", fallback.campaignOffer) and #f.scheduled == 5)
+  f.scheduled[5]()
+  assert(encounterAck(f, "new-legacy").reason == "stock_clear_returned")
+  assert(encounterAck(f, "g10").state == "failed" and stockCallbacks == 1 and guarded.IsDead)
+  assert(not clearOffer(f.report()) and not f.encounter.Completed)
+  print("ok G10 ordinary peers, drained protected failure and exact fresh legacy Damage callback")
+end
+
+for _, invalidate in ipairs({
+  function(f) f.encounter.CurrentWaveNum = 4 end,
+  function(f) f.hero.Health = 0 end,
+  function(f) assert(Session.release(f.session, 4) and Session.join(f.session, "Player4", 4)) end,
+  function(f)
+    local room = f.stock.CurrentRun.CurrentRoom
+    room.Encounter = { Name = f.encounter.Name, EncounterType = "Default", Generated = true,
+      InProgress = true, CurrentWaveNum = 3, ActiveSpawns = f.encounter.ActiveSpawns }
+    room.ActiveEncounters = { room.Encounter }
+    f.stock.ActiveEnemies[10].Encounter = room.Encounter
+  end,
+}) do
+  local f = g10Handoff()
+  local quoted = clear(f)
+  assert(quoted.clearFallback == "g10")
+  invalidate(f)
+  local fresh = clearOffer(f.report())
+  assert(not fresh or fresh.clearFallback == nil)
+  assert(not f.submit("invalid-legacy", quoted.campaignOffer) and #f.scheduled == 4)
+end
+
+do
+  local f = fixture(true)
+  f.spawn(2, "Guard")
+  assert(f.submit("phase", assert(encounterOffer(f)).campaignOffer))
+  f.scheduled[1]()
+  local boss = f.spawn(3, "Hecate")
+  boss.IsBoss, boss.Phases, boss.CurrentPhase = true, 2, 1
+  local clean = f.spawn(4, "Guard")
+  assert(encounterAck(f, "phase").protectedName == "Hecate")
+  local legacy = clear(f)
+  assert(legacy.clearFallback == nil and not clean.IsDead and not boss.IsDead and #f.scheduled == 1)
 end
 
 do
