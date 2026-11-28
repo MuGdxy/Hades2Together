@@ -726,7 +726,7 @@ local function campaignKillScope(world, generation)
     and rom.game.GetConfigOptionValue({ Name = "AllowSaveLoad" }) == false
 end
 
-local function killTargets(self, world, campaign)
+local function killTargets(self, world, campaign, group)
   local g = rom.game
   local members, heroes = groupIds("EnemyTeam"), groupIds("HeroTeam")
   if not members or not heroes then return nil, "cannot read EnemyTeam or HeroTeam" end
@@ -741,7 +741,9 @@ local function killTargets(self, world, campaign)
       if campaign then target, reason = campaignKillTarget(g, world, unit) else target = {} end
       if target then
         target.id, target.unit = id, unit
-        targets[#targets + 1] = target
+        if not group or target.mode == "kill" and target.encounter == group.encounter and target.wave == group.wave then
+          targets[#targets + 1] = target
+        end
       else
         blocked[id] = { name = unit.Name, reason = reason, encounter = unit.Encounter and unit.Encounter.Name,
           aggroed = unit.IsAggroed == true, hp = unit.Health, maxHp = unit.MaxHealth,
@@ -754,6 +756,14 @@ local function killTargets(self, world, campaign)
     -- Submit only one phase-changing hit per observation, even in group bosses.
     for _, target in ipairs(targets) do
       if target.mode == "damage" then return { target }, nil, blocked, liveCount end
+    end
+    local first = targets[1]
+    if first and not group then
+      local sameWave = {}
+      for _, target in ipairs(targets) do
+        if target.encounter == first.encounter and target.wave == first.wave then sameWave[#sameWave + 1] = target end
+      end
+      targets = sameWave
     end
   end
   return targets, nil, blocked, liveCount
@@ -806,9 +816,11 @@ function Game:KillAll(campaignGeneration, expectedTargets)
   if campaignGeneration ~= nil and not campaignKillScope(world, campaignGeneration) then
     return nil, "campaign room unavailable"
   end
-  local targets, reason = killTargets(self, world, campaignGeneration ~= nil)
+  local first = campaignGeneration ~= nil and expectedTargets and expectedTargets[1]
+  local group = first and first.mode == "kill" and first or nil
+  local targets, reason = killTargets(self, world, campaignGeneration ~= nil, group)
   if not targets then return nil, reason end
-  if campaignGeneration ~= nil and (#targets == 0 or not sameCampaignTargets(expectedTargets, targets)) then
+  if campaignGeneration ~= nil and (not first or #targets == 0 or not group and not sameCampaignTargets(expectedTargets, targets)) then
     return nil, "campaign enemy scope changed"
   end
   local request = { id = prior and prior.id + 1 or 1, room = world.load.name,
