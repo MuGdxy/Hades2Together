@@ -364,6 +364,13 @@ function Get-StageView([string]$Store, [string]$Id) {
             acks = @($rows | Where-Object { $_ -cmatch '^guardianAck=' } | ForEach-Object { Get-StageFields $_ })
         }
     }
+    $defeatScope = $rows | Where-Object { $_ -cmatch '^stagePlayerDefeatScope=' } | Select-Object -Last 1
+    if ($defeatScope) {
+        $view.playerDefeat = @{
+            room = Get-StageFields $defeatScope
+            receipts = @($rows | Where-Object { $_ -cmatch '^stagePlayerDefeat=' } | ForEach-Object { Get-StageFields $_ })
+        }
+    }
     return $view
 }
 
@@ -474,6 +481,26 @@ function Stop-CampaignPrewrite([string]$Cause, [string]$Message) {
 function Get-StageEnvLine([string[]]$Words, $View, [string]$ExpectedGeneration) {
     $verb = $Words[0]
     $generation = $View.summary.mapGeneration
+    if ($verb -ceq 'kill-player') {
+        if ($Words.Count -notin 2, 3 -or $Words[1] -cnotmatch '\A[1-4]\z') {
+            throw 'Use kill-player <seat> [mapGeneration].'
+        }
+        if ($Words.Count -eq 3) { $ExpectedGeneration = $Words[2] }
+        if ($View.playerDefeat.room.ready -cne 'true' -or $View.playerDefeat.room.generation -cne $generation -or
+            -not (Test-StageHubNumber $generation 2147483647) -or $generation -ceq '0') {
+            throw 'Wait for a ready combat room in a freshly prepared stage with player defeat enabled.'
+        }
+        if ($ExpectedGeneration -and $ExpectedGeneration -cne $generation) { throw 'The selected room changed. Refresh and retry.' }
+        $seat = $Words[1]
+        $target = $View.players[[int]$seat - 1]
+        if ($target.connected -cne 'true' -or $target.eligible -cne 'true' -or
+            $target.actor -cnotmatch '\A[1-9][0-9]{0,15}\z' -or [long]$target.actor -gt 9007199254740991) {
+            throw 'The selected seat has no current living combat actor.'
+        }
+        Confirm-StageListener $View.snapshot
+        $request = [Guid]::NewGuid().ToString('N')
+        return "env kill-player $request $generation $seat $($target.actor)"
+    }
     if ($verb -ceq 'guardian') {
         if ($View.preset -cne 'Guardian' -or $View.guardian.world.scoped -cne 'true' -or
             $View.guardian.world.variant -cne $View.variant) {

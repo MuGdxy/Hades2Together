@@ -276,6 +276,34 @@ do
 end
 
 do
+  local game, stock, _, _, hero, guest, _, pump = fixture()
+  env.config = { stageKillPlayer = true, stagePlayerSeats = { Primary = 1, Guest = 2 } }
+  stock.ConfigOptionCache.DamageMultiplier = 1
+  stock.DamageEnemy = function(target, args)
+    assert(target == guest)
+    target.Health = math.max(0, target.Health - args.DamageAmount)
+  end
+  local originalKillHero = stock.KillHero
+  stock.KillHero = function(target, args)
+    if target == guest then target.IsDead = true
+    else originalKillHero(target, args) end
+  end
+  local Defeat = assert(loadfile("tools/stages/player-defeat.lua", "t", env))()
+  local function defeat(request, seat, actor)
+    assert(Defeat.submit(game, { "env", "kill-player", ("%032x"):format(request), "1", tostring(seat), tostring(actor) }))
+    pump()
+  end
+  defeat(1, 1, hero.ObjectId)
+  assert(hero.Health == 0 and not hero.IsDead and game.primaryDown and not stock.ends)
+  assert(guest.Health == 17 and game:PushInput(2, Input.frame(1, 2, { moveX = 1 }, 1)))
+  defeat(2, 2, guest.ObjectId)
+  assert(guest.IsDead and not stock.ends)
+  game:Step(0, 1)
+  pump()
+  assert(stock.ends == 1 and hero.IsDead and game:NightStatus().phase == "retired")
+end
+
+do
   local down = env.import("hack/primary_down.lua")
   local observer = down.heroSetup
   down.heroSetup = nil

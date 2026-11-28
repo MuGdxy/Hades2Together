@@ -139,6 +139,7 @@ $env:H2T_STAGE_LOADER_PLUGINS = 'C:\dev\party-loader\ReturnOfModding\plugins'
 | 断开、重连 | `disconnect hub 2`、`rejoin hub 2` | 关闭或重新开启同名连接。权威保留席位，刷新可核对同房间的角色 ID。空席可稍后加入。 |
 | 提交动作、发送显式零 | `input hub 1 0 0 Use`、`input hub 1 0 0` | 走该席自己的输入连接。用权威快照的 `appliedSeq` 核对实际应用。 |
 | 生成敌人、清除敌人 | `env fight enemy Brawler 3 250`、`env fight kill-all` | 当前权威报告对象 ID、实际生命值及生成或清除结果。`Guard` 和 `Mage` 也可选，数量 1–8，生命值 1–1000000。 |
+| 指定一席承受可致死的伤害 | `env fight kill-player 2` 或 `env fight kill-player 2 <mapGeneration>` | 新准备的战斗场景、手动战役和守卫场景支持。队列和权威回执可通过同一个请求 ID 对照。 |
 | 生成祝福、领取 | `env boon boon 42 PoseidonUpgrade`、`claim boon 2 1/1/1 PoseidonWeaponBoon` | 种子范围 0–2147483647。权威报告掉落物件、宿主原版生成和访客各自的抽取。领取参数使用当前席位实际出现的机会和可领取项。 |
 | 准备所选门 | `env door door <objectId>` | 门 ID 来自 `status door` 的 `stageDoor` 行。权威报告目的地、`readyToUse`、`useable`。准备成功后，使用普通的席位输入靠近并按 `Use`。 |
 | 命运清单 | `quest moros status QuestUnlockMoros`、`quest moros cash-out QuestUnlockMoros`、`quest moros claim 2 QuestUnlockMoros` | 权威和席位两种入口都走原版清单。可用 `status <id>` 中发布的其他原版预言 ID 检查状态和提交。 |
@@ -148,6 +149,10 @@ $env:H2T_STAGE_LOADER_PLUGINS = 'C:\dev\party-loader\ReturnOfModding\plugins'
 | 种植、收获 | `garden garden-seeded plant 583641`、`garden garden-ripe harvest 583640` | `gardenPlot` 显示原版地块、种植序号及请求状态。逐席比较 `gardenOutcome` 的抽取结果和 `gardenCredit` 的实际到账。 |
 
 命令发送结果与**权威回执**分开显示。敌人、祝福和门的设置请求会绑定所选房间的原版载入世代。世代已改变的网页请求需要刷新；房间在命令排队后切换时，以游戏的拒绝回执为准。原来的实时 `env kill-all` 继续操作普通本机权威。使用场景页或 `stage env <id> kill-all` 可明确限定到该场景。
+
+`stage env <id> kill-player <seat> [mapGeneration]` 对当前已绑定的席位提交一次可致死的原版伤害。每次从 `stage status <id>` 刷新目标与世代，再操作下一席。原版绝处逢生和队伍倒地处理仍会执行。`playerDefeat.receipts` 显示目标席、对象 ID、生命及倒地或复活结果，`playerDefeat.room.livingSeats` 显示当前存活席。只有原版 `Hub_Main` 完成载入，回执才报告返营。
+
+在战役中做人工测试时，用新 ID 手动 `stage prepare <id> Campaign`，再用 `stage start` 和 `stage connect <id> all`。普通手动 CLI 会拒绝已由 `campaign run` 管理的 ID。单机共用游戏进程和端口时，等自动战役释放后再启动手动包。
 
 ### 守卫
 
