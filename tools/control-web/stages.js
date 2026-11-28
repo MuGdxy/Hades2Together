@@ -409,6 +409,7 @@
     campaignReceipts.textContent = (selected?.campaign?.acks || []).map((ack) =>
       [ack.campaignAck, ack.state, ack.kind, ack.key, ack.reason, ack.traitName,
         ack.method === "encounter" ? `批次 ${ack.batches} · 击杀 ${ack.deaths} · 盾甲结算 ${ack.armorSteps}` : null,
+        ack.reason === "stock_cocoon_direct_broken" ? "#" + ack.sourceId : null,
         ["stock_cocoon_broken", "stock_cocoon_break_observed"].includes(ack.reason) ? "#" + ack.targetId : null]
         .filter(Boolean).join(" · "))
       .concat(slottedSpell ? ["当前咒语 · " + slottedSpell.key + " · " + slottedSpell.value] : []).join("\n");
