@@ -46,8 +46,29 @@ local function command(line)
     local ok, err = client:chooseBoon(words[2], words[3])
     if ok then report("sent_boon seat=" .. client.playerId .. " opportunity=" .. words[2] .. " option=" .. words[3])
     else report("ERR " .. err) end
+  elseif words[1] == "quest" and words[2] == "claim" and (#words == 3 or #words == 4) then
+    local room = words[4] and words[4]:match("^@([1-9]%d*)$")
+    if words[4] and not room then
+      report("ERR invalid Crossroads instance")
+    else
+      local sent, failure = client:claimHubQuest(words[3], tonumber(room))
+      if sent then report("sent_quest seat=" .. client.playerId .. " quest=" .. words[3])
+      else report("ERR " .. failure) end
+    end
+  elseif words[1] == "wallet" then
+    local generation = line:match(" @([1-9]%d*)$")
+    if generation then words[#words] = nil end
+    local op, action, quote = words[2], words[3], words[4]
+    if (op == "quote" and #words ~= 3) or (op == "spend" and #words ~= 4)
+      or (quote and not quote:match("^[1-9]%d*$")) then
+      report("ERR commands: wallet quote gift:dora-first | wallet spend gift:dora-first <quoteId>")
+    else
+      local sent, failure = client:wallet(op, action, tonumber(quote), tonumber(generation))
+      if sent then report("sent_wallet seat=" .. client.playerId .. " op=" .. op)
+      else report("ERR " .. failure) end
+    end
   else
-    report("ERR commands: status | input <x> <y> [V1 action ...] | boon <room/reward/round> <option> | quit")
+    report("ERR commands: status | input <x> <y> [V1 action ...] | boon <room/reward/round> <option> | quest claim <quest> | wallet quote|spend gift:dora-first [quoteId] | quit")
   end
   return true
 end
@@ -68,6 +89,13 @@ while true do
         transcript:close()
         error(reason, 0)
       end
+    elseif event.kind == "wallet-result" then
+      report(event.msg.line)
+      local receipt = assert(io.open(journal .. ".wallet", "ab"))
+      assert(receipt:write(event.msg.line, "\n"))
+      assert(receipt:close())
+    elseif event.kind == "hub-quest-result" then
+      report(event.msg.line)
     end
   end
   assert(not failure, reason or failure)

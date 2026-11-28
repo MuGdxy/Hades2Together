@@ -81,6 +81,53 @@ function Messages.validBoon(msg)
   return true
 end
 
+function Messages.validWallet(msg)
+  if msg.t ~= "wallet" or msg.action ~= "gift:dora-first"
+    or not Messages.validTick(msg.generation) or msg.generation < 1 then return false end
+  if msg.op == "quote" then
+    if msg.quote ~= nil then return false end
+  elseif msg.op == "spend" then
+    if not Messages.validTick(msg.quote) or msg.quote < 1 then return false end
+  else
+    return false
+  end
+  for key in pairs(msg) do
+    if key ~= "t" and key ~= "op" and key ~= "action" and key ~= "generation" and key ~= "quote" then return false end
+  end
+  return true
+end
+
+function Messages.validHubQuest(msg)
+  if msg.t ~= "hub-quest" or not Messages.validTick(msg.room) or msg.room < 1 or type(msg.quest) ~= "string"
+    or #msg.quest > 128 or not msg.quest:match("^[%w_]+$") then return false end
+  for key in pairs(msg) do
+    if key ~= "t" and key ~= "quest" and key ~= "room" then return false end
+  end
+  return true
+end
+
+function Messages.validHubQuestResult(msg)
+  return type(msg.line) == "string" and #msg.line <= 512 and not msg.line:find("%c")
+end
+
+function Messages.validWalletResult(msg)
+  return (msg.op == "quote" or msg.op == "spend")
+    and Messages.validTick(msg.generation) and msg.generation > 0
+    and (msg.quote == nil or msg.op == "quote" and Messages.validTick(msg.quote) and msg.quote > 0)
+    and type(msg.line) == "string" and #msg.line <= 512 and not msg.line:find("%c")
+end
+
+function Messages.validHubRows(room)
+  if room.hubGeneration == nil then return room.hubRows == nil end
+  if room.name ~= "Hub_Main" or not Messages.validTick(room.hubGeneration) or room.hubGeneration < 1
+    or type(room.hubRows) ~= "table" or #room.hubRows > 128 then return false end
+  for key, line in pairs(room.hubRows) do
+    if not integer(key, 1, #room.hubRows) or type(line) ~= "string"
+      or #line > 1024 or line:find("%c") then return false end
+  end
+  return true
+end
+
 local inputFields = {
   t = true, tick = true, playerId = true, seq = true,
   moveX = true, moveY = true, aimX = true, aimY = true, buttons = true,

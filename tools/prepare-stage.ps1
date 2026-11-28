@@ -1,18 +1,30 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory, Position = 0)][ValidateSet('Hub_Main', 'QuestUnlockMoros', 'F_Combat01')][string]$Stage,
+    [Parameter(Mandatory, Position = 0)][ValidateSet('Hub_Main', 'QuestUnlockMoros', 'F_Combat01', 'DoraGift')][string]$Stage,
     [Parameter(Mandatory)][string]$Out,
     [Parameter(Mandatory)][string]$GameRoot,
     [Parameter(Mandatory)][string]$PlayerLoader,
     [Parameter(Mandatory)][string]$LoaderPlugins,
     [ValidateSet('Ready', 'Unmet')][string]$MorosState = 'Ready',
-    [ValidateSet('Combat', 'DoorReady', 'BoonReady')][string]$CombatState = 'Combat'
+    [ValidateSet('Combat', 'DoorReady', 'BoonReady')][string]$CombatState = 'Combat',
+    [ValidateSet('Affordable', 'Unaffordable', 'Ineligible')][string]$DoraState = 'Affordable'
 )
 $ErrorActionPreference = 'Stop'
 $Stage = switch ($Stage) {
     'Hub_Main' { 'Hub_Main' }
     'QuestUnlockMoros' { 'QuestUnlockMoros' }
     'F_Combat01' { 'F_Combat01' }
+    'DoraGift' { 'DoraGift' }
+}
+if ($Stage -ne 'DoraGift' -and $PSBoundParameters.ContainsKey('DoraState')) {
+    throw '-DoraState applies to DoraGift.'
+}
+$selectedDoraState = if ($Stage -ne 'DoraGift') { 'none' } else {
+    switch ($DoraState) {
+        'Affordable' { 'Affordable' }
+        'Unaffordable' { 'Unaffordable' }
+        'Ineligible' { 'Ineligible' }
+    }
 }
 if ($Stage -ne 'QuestUnlockMoros' -and $PSBoundParameters.ContainsKey('MorosState')) {
     throw '-MorosState applies to QuestUnlockMoros.'
@@ -70,7 +82,8 @@ if ($map -eq 'Hub_Main' -or $emptyCombat) {
 }
 if ($map -eq 'Hub_Main') {
     $roomLogic = Replace-Once $roomLogic '(?m)^OnPreThingCreation\b' (
-        [IO.File]::ReadAllText("$PSScriptRoot/stages/hub-start.lua").Replace('__H2T_MOROS_STATE__', $selectedMorosState) + "`nOnPreThingCreation"
+        [IO.File]::ReadAllText("$PSScriptRoot/stages/hub-start.lua").
+            Replace('__H2T_MOROS_STATE__', $selectedMorosState).Replace('__H2T_DORA_STATE__', $selectedDoraState) + "`nOnPreThingCreation"
     ) 'RoomLogic pre-creation callback'
     $roomLogic = Replace-Once $roomLogic '(\t\tlocal roomData = RoomData\[mapName\]\r?\n\t\t)if GameState == nil then' (
         '$1if mapName == "Hub_Main" and not stageInitialized then' +
@@ -99,10 +112,15 @@ if ($emptyCombat) {
     ) 'RoomLogic initial encounter start'
 }
 $menu = [IO.File]::ReadAllText("$repo/src/hack/menu.lua")
+$menu = Replace-Once $menu '(?m)^  Menu\.publish\(control, game, "polling"\)' (
+    '  HubRewardFixtures.update(game)' + "`n" + '$0'
+) 'isolated hub reward fixture update'
 $menu = Replace-Once $menu '(?m)^    report:close\(\)' (
-    '    StageReport.write(report, game)' + "`n    report:close()"
+    '    local doraReady = HubRewardFixtures.write(report, game)' + "`n" +
+    '    StageReport.write(report, game, doraReady)' + "`n    report:close()"
 ) 'authority status publisher'
 $menu = 'local StageReport = import("hack/stage_report.lua")' + "`n" + $menu
+$menu = 'local HubRewardFixtures = import("hack/hub_reward_fixtures.lua")' + "`n" + $menu
 $report = [IO.File]::ReadAllText("$PSScriptRoot/stages/stage-report.lua").
     Replace('__H2T_STAGE__', $Stage).Replace('__H2T_MOROS_STATE__', $selectedMorosState).Replace('__H2T_COMBAT_STATE__', $selectedCombatState)
 
@@ -138,6 +156,7 @@ $plugin = "$plugins/MuGdxy-Hades2Together"
 Copy-Item -LiteralPath "$repo/src" -Destination $plugin -Recurse
 [IO.File]::WriteAllText("$plugin/hack/menu.lua", $menu)
 [IO.File]::WriteAllText("$plugin/hack/stage_report.lua", $report)
+Copy-Item -LiteralPath "$PSScriptRoot/stages/hub-reward-fixtures.lua" -Destination "$plugin/hack/hub_reward_fixtures.lua"
 $defaults = [IO.File]::ReadAllText("$repo/src/config.lua")
 $config = "local config = (function()`n$defaults`nend)()`nconfig.playerPort = 27780`nconfig.maxPlayers = 4"
 $authorityConfig = @"
@@ -148,6 +167,7 @@ config.observerSnapshots = false
 config.cliSnapshots = false
 config.stageName = "$Stage"
 config.stageCombatState = "$selectedCombatState"
+config.stageDoraState = "$selectedDoraState"
 config.stagePlayerSeats = { PlayerA = 1, PlayerB = 2, PlayerC = 3, PlayerD = 4 }
 return config
 "@
@@ -166,10 +186,12 @@ Copy-Item -LiteralPath "$PSScriptRoot/stages/stage.ps1" -Destination $root
 [IO.File]::WriteAllText("$root/stage-name.txt", $Stage)
 [IO.File]::WriteAllText("$root/moros-state.txt", $selectedMorosState)
 [IO.File]::WriteAllText("$root/combat-state.txt", $selectedCombatState)
+if ($Stage -eq 'DoraGift') { [IO.File]::WriteAllText("$root/dora-state.txt", $selectedDoraState) }
 [pscustomobject]@{
     Stage = $Stage
     MorosState = $selectedMorosState
     CombatState = $selectedCombatState
+    DoraState = $selectedDoraState
     State = 'staged'
     Scene = 'native-authority-package'
     Root = $root

@@ -114,6 +114,20 @@ $env:H2T_STAGE_LOADER_PLUGINS = 'C:\dev\party-loader\ReturnOfModding\plugins'
 | 生成敌人、清除敌人 | `env fight enemy Brawler 3 250`、`env fight kill-all` | 当前权威报告对象 ID、实际生命值及生成或清除结果。`Guard` 和 `Mage` 也可选，数量 1–8，生命值 1–1000000。 |
 | 生成祝福、领取 | `env boon boon 42 PoseidonUpgrade`、`claim boon 2 1/1/1 PoseidonWeaponBoon` | 种子范围 0–2147483647。权威报告掉落物件、宿主原版生成和访客各自的抽取。领取参数使用当前席位实际出现的机会和可领取项。 |
 | 准备所选门 | `env door door <objectId>` | 门 ID 来自 `status door` 的 `stageDoor` 行。权威报告目的地、`readyToUse`、`useable`。准备成功后，使用普通的席位输入靠近并按 `Use`。 |
-| 莫罗斯任务状态 | `status moros`、`status unmet` | 读取原版任务条件、交付状态和权威钱包。领取走原版清单操作。 |
+| 莫罗斯预言 | `quest moros cash-out QuestUnlockMoros`、`quest moros claim 2 QuestUnlockMoros` | 权威和席位两种入口都走原版清单。用 `status moros` 查看原版状态、请求编号和实际到账。 |
+| 朵拉场景 | `prepare dora-ok DoraGift Affordable`、`prepare dora-poor DoraGift Unaffordable`、`prepare dora-unmet DoraGift Ineligible` | 三个场景都加载原版十字路口。访客就位后，分别有 1、0、1 花蜜。第三种缺少原版要求的朵拉交谈记录。 |
+| 报价、送礼 | `wallet dora-ok quote 2 gift:dora-first`、`wallet dora-ok spend 2 gift:dora-first <quoteId>` | 从该席 `walletResult` 读取原版报价编号和成本。扣款后用 `hubSpend` 查看实际付款人、付款状态与原版效果。 |
+| 花园场景 | `prepare garden-seeded MysteryGarden Seeded`、`prepare garden-ripe MysteryGarden Harvestable` | `583640` 分别为生长中和可收获的预植地块。`583641` 是可独立种植的空地块。 |
+| 种植、收获 | `garden garden-seeded plant 583641`、`garden garden-ripe harvest 583640` | `gardenPlot` 显示原版地块、种植序号及请求状态。逐席比较 `gardenOutcome` 的抽取结果和 `gardenCredit` 的实际到账。 |
 
 命令发送结果与**权威回执**分开显示。敌人、祝福和门的设置请求会绑定所选房间的原版载入世代。世代已改变的网页请求需要刷新；房间在命令排队后切换时，以游戏的拒绝回执为准。原来的实时 `env kill-all` 继续操作普通本机权威。使用场景页或 `stage env <id> kill-all` 可明确限定到该场景。
+
+### 十字路口奖励操作
+
+分别准备所需场景，启动后检查 `roomReady`、`giftFixture.ready` 或 `gardenReady`，再运行 `stage connect <id> all`。连接状态由 `partyReady` 单独报告。莫罗斯和朵拉场景在访客的原生角色首次绑定时，将其一次性放到原版交互物附近。`hubProximity` 显示当前距离和范围。花园的预植场景在四席保留后记录本次预植的受益名单，见 `gardenCaptured`。
+
+- **预言。** 隔离权威的 `cash-out` 可直接调用原版清单处理器。席位的 `claim` 通过自己的 TCP 连接提交，权威检查当前房间实例、本人角色和命运清单距离。两种都使用原版任务资格。领取后用 `hubQuest` 核对原版状态和结算进度，用 `hubQuestCredit` 分别确认宿主原版到账和访客钱包到账。Ready 和 Unmet 都可以提交请求并观察不同结果。
+- **钱包与送礼。** 在控制页选一个已连接的访客席位并获取报价。`hubWallet` 输出该席余额，`walletResult` 输出报价、拒绝原因或提交状态。赠送后，`hubSpend` 分别显示扣款和礼物、对话、纪念品记录。首份礼物是共享进度。其他席可以再次尝试报价以查看原因并核对余额。原版演出若中断，已付款的回执会保留，未完成的效果按实际记录显示。Dora 变体的花蜜只作为隔离场景的初始余额。
+- **神秘种子。** 通过所选地块的按钮种植或收获，命令绑定当前载入世代和种植序号。`gardenOutcome` 显示各席作物、资源及已发生的额外种子判定，`gardenCredit` 显示对应事件实际计入的资源。普通生长时间由游戏决定。可直接启动 Harvestable 场景验证收获。
+
+控制页和 `stage status <id>` 读取隔离权威的所有席位。实际玩家使用自己的连接，在游戏内 **My rewards** 或普通 `player.ps1` 的 `status` 查看本人钱包、预言和花园结果。玩家 CLI 使用 `quest claim <quest>`、`wallet quote gift:dora-first` 和 `wallet spend gift:dora-first <quoteId>`。与原版命运清单或朵拉的距离仍适用。宿主使用原版交互。花园的隔离 CLI 和网页按钮由本机隔离权威操作，正常游戏的种植和收获使用原版花园。

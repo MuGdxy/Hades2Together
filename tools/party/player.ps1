@@ -8,7 +8,7 @@ try {
     $worker = Start-Process (Get-Command texlua.exe).Source -NoNewWindow -PassThru -ArgumentList @(
         ('"' + $PSScriptRoot + '/player.lua"'), ('"' + $Plugin + '"'), ('"' + $journal + '"'))
     while (!$worker.HasExited -and !(Test-Path -LiteralPath "$journal.joined")) { Start-Sleep -Milliseconds 50 }
-    Write-Host 'Commands: status | input X Y [actions] | boon opportunity option | quit'
+    Write-Host 'Commands: status | input X Y [actions] | boon opportunity option | quest claim <quest> | wallet quote|spend gift:dora-first [quoteId] | quit'
     while (!$worker.HasExited) {
         $line = [Console]::ReadLine()
         if ($null -eq $line) { $line = 'quit' }
@@ -19,5 +19,5 @@ try {
     if ($worker.ExitCode) { throw "Player exited with code $($worker.ExitCode)" }
 } finally {
     if ($worker -and !$worker.HasExited) { $worker.Kill(); $worker.WaitForExit() }
-    Remove-Item -LiteralPath $journal,"$journal.joined" -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $journal,"$journal.joined","$journal.wallet" -ErrorAction SilentlyContinue
 }

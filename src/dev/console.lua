@@ -78,7 +78,7 @@ local function submitSample(words, submitInput, maxPlayers)
   return "OK input " .. seat
 end
 
-function Console.execute(console, line, submitInput, submitBoon, killAll, prepareScene)
+function Console.execute(console, line, submitInput, submitBoon, killAll, prepareScene, hubAction)
   if type(line) ~= "string" then
     return "ERR empty"
   end
@@ -103,6 +103,14 @@ function Console.execute(console, line, submitInput, submitBoon, killAll, prepar
 
   if head == "input" then
     return submitSample(words, submitInput, Session.capacity(session))
+  end
+
+  if head == "hub" then
+    if not Session.isAuthority(session) or not hubAction then return "ERR hub requires local authority" end
+    local request, reason = hubAction(words)
+    local target = table.concat(words, " ", 2, math.min(4, #words))
+    if not request then return "ERR hub " .. target .. " reason=" .. tostring(reason) end
+    return "OK hub " .. target .. " accepted request=" .. request
   end
 
   if head == "env" then

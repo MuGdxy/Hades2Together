@@ -2,6 +2,7 @@
 
 local Engine = import("hack/engine.lua")
 local GuestInput = import("hack/guest_input.lua")
+local HubRewards = import("dev/hub_rewards.lua")
 local GuestSplash = import("hack/guest_splash.lua")
 local HostInput = import("hack/host_input.lua")
 local HubRoom = import("hack/hub_room.lua")
@@ -881,6 +882,22 @@ function Game:IsRoomReady(mapName)
     or (self.map and not self:LoadedRoom(room)) then return false end
   local hero = self:HeroId()
   return stockId(hero) and self:location(hero) ~= nil
+end
+
+function Game:HubRewardGeneration()
+  return HubRewards.generation(self, rom.game)
+end
+
+function Game:HubRewardLines(viewer)
+  return HubRewards.lines(self, rom.game, viewer)
+end
+
+function Game:HubWalletRequest(seat, request)
+  return HubRewards.walletResult(self, rom.game, seat, request)
+end
+
+function Game:RunStageHubAction(words)
+  return HubRewards.stageCommand(self, rom.game, config, words)
 end
 
 function Game:Enter(mapName, now)

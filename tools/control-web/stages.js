@@ -3,6 +3,8 @@
   const variants = {
     Hub_Main: [["none", "四席就绪"]],
     QuestUnlockMoros: [["Ready", "条件已满足 · 未领取"], ["Unmet", "条件未满足"]],
+    DoraGift: [["Affordable", "已交谈 · 有花蜜"], ["Unaffordable", "已交谈 · 无花蜜"], ["Ineligible", "未交谈 · 有花蜜"]],
+    MysteryGarden: [["Seeded", "已种植 · 生长中"], ["Harvestable", "已种植 · 可收获"]],
     F_Combat01: [["Combat", "固定敌人"], ["BoonReady", "可准备祝福"], ["DoorReady", "可准备门"]],
   };
   const states = {
@@ -16,6 +18,7 @@
   let refreshing = false;
   let lastPlayers = "";
   let lastClaims = "";
+  let lastHub = "";
 
   function node(tag, text) {
     const item = document.createElement(tag);
@@ -135,6 +138,121 @@
     }));
   }
 
+  function hubCard(title, fields) {
+    const card = node("article");
+    card.className = "player";
+    const detail = node("dl");
+    facts(detail, fields);
+    card.append(node("h3", title), detail);
+    return card;
+  }
+
+  function drawHub(selected, connected, writable) {
+    const rows = selected?.hub || [];
+    const summary = selected?.summary || {};
+    const generation = summary.mapGeneration;
+    const hub = summary.map === "Hub_Main";
+    const ready = writable && selected?.canAct && summary.roomReady === "true";
+    const players = selected?.players || [];
+    const walletResults = players.map((player) => player.walletResult);
+    const key = JSON.stringify([selected?.id, selected?.preset, selected?.quest, rows, walletResults,
+      players.map((player) => [player.requestedSeat, player.name]), connected, ready, generation, summary.instance, summary.questReady]);
+    if (key === lastHub) return;
+    lastHub = key;
+
+    function button(label, op, args, enabled = ready) {
+      const control = playerButton(label, () => action(op, { ...args, generation }));
+      control.disabled = !enabled;
+      return control;
+    }
+
+    const quest = rows.find((row) => row.hubQuest === "QuestUnlockMoros");
+    const stock = selected?.quest?.find((row) => row.quest === "QuestUnlockMoros");
+    el("stageQuest").hidden = !hub || (!quest && !stock);
+    facts(el("stageQuestData"), [
+      ["原版状态", quest?.status || stock?.status], ["结算状态", quest?.state], ["请求编号", quest?.request],
+      ["说明", quest?.reason], ["资源", quest?.resource || stock?.reward], ["奖励数量", quest?.amount || stock?.amount],
+      ...(stock ? [
+        ["原版预言清单", truth(stock.logPresent)], ["完成条件", truth(stock.completeEligible)],
+        ["原版主角余额", stock.wallet], ["累计获得", stock.lifetimeGained], ["本局获得", stock.runGained],
+      ] : []),
+    ]);
+    const questActions = [];
+    if (["Hub_Main", "QuestUnlockMoros"].includes(selected?.preset)) {
+      questActions.push(button("由隔离权威领取", "quest-cash-out", { quest: "QuestUnlockMoros" }, ready && Boolean(quest)));
+    }
+    for (const seat of connected) {
+      questActions.push(button("由席位 " + seat + " 领取", "quest-claim",
+        { seat, quest: "QuestUnlockMoros", scope: summary.instance }, ready && Boolean(quest)));
+    }
+    el("stageQuestActions").replaceChildren(...questActions);
+    el("stageQuestCredits").replaceChildren(...players.flatMap((player) => {
+      const seat = String(player.requestedSeat);
+      const credit = rows.find((row) => row.hubQuestCredit === "QuestUnlockMoros" && row.seat === seat);
+      const proximity = selected.preset === "QuestUnlockMoros" && rows.find((row) => row.hubProximity === seat);
+      if (!credit && !proximity) return [];
+      return [hubCard("席位 " + seat + " · 预言", [
+        ...(proximity ? [["距预言清单", proximity.distance], ["在交互范围内", truth(proximity.inRange)]] : []),
+        ...(credit ? [["到账状态", credit.status], ["资源", credit.resources], ["事件", credit.event]] : []),
+      ])];
+    }));
+
+    const fixture = rows.find((row) => row.giftFixture);
+    const gift = rows.find((row) => row.hubGift);
+    el("stageHubWallet").hidden = !hub || (!fixture && !gift);
+    facts(el("stageGiftFixture"), [
+      ...(fixture ? [["朵拉场景就绪", truth(fixture.ready)], ["已与朵拉交谈", truth(fixture.priorUse)],
+        ["访客初始花蜜", fixture.initialGuestBalance], ["目标对象", fixture.target]] : []),
+      ["送礼剧情已记录", truth(gift?.conversationRecorded)], ["纪念品已解锁", truth(gift?.keepsakeUnlocked)],
+    ]);
+    el("stageWallets").replaceChildren(...players.map((player) => {
+      const seat = String(player.requestedSeat);
+      const balances = rows.filter((row) => row.hubWallet === seat);
+      const spend = rows.find((row) => row.hubSpend === seat);
+      const result = player.walletResult;
+      const proximity = fixture && rows.find((row) => row.hubProximity === seat);
+      const card = hubCard("席位 " + seat + (player.name ? " · " + player.name : ""), [
+        ["钱包", balances[0]?.owner === "stock" ? "原版主角" : balances.length ? "访客" : missing],
+        ...balances.map((row) => [row.resource, row.balance ?? row.reason]),
+        ...(proximity ? [["距朵拉", proximity.distance], ["在送礼范围内", truth(proximity.inRange)]] : []),
+        ...(result ? [["请求结果", result.status], ["报价编号", result.quote], ["报价成本", result.cost],
+          ["报价时余额", result.balance], ["目标", result.target], ["说明", result.reason]] : []),
+        ...(spend ? [["付款状态", spend.status], ["付款席位", seat], ["扣款", spend.cost], ["送礼已记录", truth(spend.giftRecorded)],
+          ["对话已记录", truth(spend.conversationRecorded)], ["纪念品已解锁", truth(spend.keepsakeUnlocked)], ["说明", spend.reason]] : []),
+      ]);
+      const allowed = ready && connected.includes(seat) && balances.some((row) => row.owner === "guest");
+      if (balances.some((row) => row.owner === "guest")) {
+        const args = { seat, action: "gift:dora-first" };
+        card.append(button("获取朵拉礼物报价", "wallet-quote", args, allowed));
+        if (result?.status === "quoted" && result.quote) {
+          card.append(button("按此报价送礼", "wallet-spend", { ...args, quote: result.quote }, allowed));
+        }
+      }
+      return card;
+    }));
+
+    const plots = rows.filter((row) => row.gardenPlot);
+    el("stageGarden").hidden = !hub || !plots.length;
+    el("stageGardenPlots").replaceChildren(...plots.map((plot) => {
+      const id = plot.gardenPlot;
+      const related = rows.filter((row) => row.gardenOutcome === id || row.gardenCredit === id);
+      const card = hubCard("地块 " + id, [
+        ["状态", plot.state], ["已成熟", truth(plot.ready)], ["种子", plot.seed], ["种植序号", plot.serial],
+        ["事件", plot.eventId], ["分配依据", plot.basis], ["请求编号", plot.request], ["说明", plot.reason],
+        ...related.flatMap((row) => row.gardenOutcome ? [
+          ["席位 " + row.seat + " · 随机结果", [row.crop, row.resources].filter(Boolean).join(" · ")],
+          ...(row.bonusWon !== undefined ? [["额外种子", [truth(row.bonusWon), row.bonusSeed, row.bonusChance].filter(Boolean).join(" · ")]] : []),
+        ] : [["席位 " + row.seat + " · 实际到账", row.status + " · " + row.resources]]),
+      ]);
+      if (selected.preset === "MysteryGarden") {
+        const args = { plot: id, scope: plot.serial || "0" };
+        card.append(button("种植神秘种子", "garden-plant", args, ready && plot.state === "empty"),
+          button("收获", "garden-harvest", args, ready && plot.ready === "true"));
+      }
+      return card;
+    }));
+  }
+
   function render() {
     const selected = view?.id === el("stageSelect").value ? view : null;
     const summary = selected?.summary || {};
@@ -167,6 +285,7 @@
     el("stageDoors").replaceChildren(...doors.map((door) => node("p", "门 " + door.stageDoor +
       " · 目的地 " + door.destination + " · 就绪 " + truth(door.readyToUse) + " · 使用中 " + truth(door.inUse))));
     drawClaims(selected?.claims || [], connected, writable && polling);
+    drawHub(selected, connected, writable);
     facts(el("stageSummary"), [
       ["状态", states[state] || state], ["预设", selected?.preset], ["初始条件", selected?.variant],
       ["场景来源", summary.scene || (state === "staged" ? "原版权威包" : missing)],
@@ -175,14 +294,10 @@
       ["房间就绪", truth(summary.roomReady)], ["四席就绪", truth(summary.partyReady)],
       ...(summary.combatState === "DoorReady" ? [["可准备场景门", truth(summary.doorReady)]] : []),
       ...(summary.combatState === "BoonReady" ? [["可准备场景祝福", truth(summary.boonReady)]] : []),
+      ...(summary.gardenState && summary.gardenState !== "none" ? [
+        ["花园场景就绪", truth(summary.gardenReady)], ["花园席位已记录", truth(summary.gardenCaptured)],
+      ] : []),
       ["待处理命令", selected?.queued ? "有" : selected ? "无" : missing],
-    ]);
-    const quest = selected?.quest?.find((row) => row.quest === "QuestUnlockMoros");
-    el("stageQuest").hidden = !quest;
-    if (quest) facts(el("stageQuestData"), [
-      ["任务状态", quest.status], ["可交付", truth(summary.questReady)], ["原版预言清单", truth(quest.logPresent)],
-      ["完成条件", truth(quest.completeEligible)], ["资源", quest.reward], ["奖励数量", quest.amount],
-      ["权威资源余额", quest.wallet], ["累计获得", quest.lifetimeGained], ["本局获得", quest.runGained],
     ]);
     el("stageAuthority").hidden = !selected?.snapshot;
     el("stageReceipts").textContent = selected?.receipts?.join("\n") || missing;

@@ -1,6 +1,7 @@
 -- Inserted into the private RoomLogic.lua by prepare-stage.ps1.
 local stageInitialized, initialHubEntry = false, false
 local morosState = "__H2T_MOROS_STATE__"
+local doraState = "__H2T_DORA_STATE__"
 
 local function initializeStage()
   assert(GetConfigOptionValue({ Name = "AllowSaveLoad" }) == false,
@@ -12,6 +13,10 @@ local function initializeStage()
   -- StartNewGame constructs the fresh run and hero from a RoomData entry.
   -- The engine is loading Hub_Main. F_Combat01 is only the run's data template.
   StartNewGame("F_Combat01")
+  if doraState ~= "none" then
+    GameState.TextLinesRecord.DoraFirstMeeting = true
+    if doraState ~= "Ineligible" then GameState.UseRecord.NPC_Dora_01 = 1 end
+  end
   if morosState ~= "none" then
     GameState.TextLinesRecord.MorosGrantsQuestLog = true
     GameState.WorldUpgrades.WorldUpgradeQuestLog = true

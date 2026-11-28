@@ -39,6 +39,7 @@ local function roomLines(lines, room)
       .. " encounterId=" .. reward.encounterId .. object
   end
   for _, line in ipairs(Bridge.claimLines(room.rewards)) do lines[#lines + 1] = line end
+  for _, line in ipairs(room.hubRows or {}) do lines[#lines + 1] = line end
 end
 
 function ObserverStatus.format(snapshot, player)
@@ -47,6 +48,8 @@ function ObserverStatus.format(snapshot, player)
     lines = { "control=play", "connection=" .. player.connection, "sentSeq=" .. player.sentSeq }
     if player.seat then lines[#lines + 1] = "seat=" .. player.seat end
     if player.reason then lines[#lines + 1] = "reason=" .. player.reason:gsub("[%c]", " ") end
+    if player.questFeedback then lines[#lines + 1] = player.questFeedback end
+    if player.walletResult then lines[#lines + 1] = player.walletResult.line end
   end
   if snapshot then
     lines[#lines + 1] = string.format("tick=%.0f", snapshot.tick)

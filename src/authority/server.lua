@@ -109,6 +109,13 @@ end
 
 local function acceptRequest(server, peer, msg, maxPlayers)
   if #peer.pending >= Tcp.MAX_MESSAGES then return reject(peer, "input queue full") end
+  if msg.t == "wallet" or msg.t == "hub-quest" then
+    if not server.game then return reject(peer, "Crossroads action unavailable") end
+    local valid = msg.t == "wallet" and Messages.validWallet or Messages.validHubQuest
+    if not valid(msg) then return reject(peer, "invalid Crossroads request") end
+    peer.pending[#peer.pending + 1] = msg
+    return
+  end
   if msg.t == "boon" then
     if not server.game then return reject(peer, "boon unavailable") end
     if not Messages.validBoon(msg) then return reject(peer, "invalid boon request") end
@@ -220,7 +227,16 @@ function Server:step(inputTick)
         for _, request in ipairs(pending) do
           if not ownsSeat(self, peer) then break end
           local accepted, reason
-          if request.t == "boon" then
+          if request.t == "wallet" then
+            reply(peer, self.game:HubWalletRequest(peer.playerId, request))
+            accepted = true
+          elseif request.t == "hub-quest" then
+            local id, failure = self.game:ClaimHubQuest(peer.playerId, request.quest, request.room)
+            local line = id and ("accepted request=" .. id)
+              or ("rejected reason=" .. tostring(failure):gsub("%c", " "):sub(1, 240))
+            reply(peer, { t = "hub-quest-result", line = "questResult=" .. request.quest .. " " .. line })
+            accepted = true
+          elseif request.t == "boon" then
             local room, reward, round = Messages.boonScope(request.opportunity)
             accepted, reason = self.game:ClaimBoon(peer.playerId, room, reward, round, request.option)
             if not accepted then reason = "boon " .. request.opportunity .. " " .. request.option .. ": " .. tostring(reason) end
@@ -245,7 +261,19 @@ function Server:step(inputTick)
   end
   for _, peer in ipairs(self.peers) do
     if ownsSeat(self, peer) then
-      reply(peer, result.snapshot)
+      local snapshot = result.snapshot
+      local room = self.game and snapshot.room
+      if room and room.name == "Hub_Main" then
+        local generation = self.game:HubRewardGeneration()
+        if generation then
+          local projected = {}
+          for key, value in pairs(room) do projected[key] = value end
+          projected.hubGeneration = generation
+          projected.hubRows = self.game:HubRewardLines(peer.playerId)
+          snapshot = Messages.snapshot(snapshot.tick, snapshot.heroes, snapshot.enemies, projected)
+        end
+      end
+      reply(peer, snapshot)
       if decisions then
         reply(peer, decisions)
       end

@@ -49,6 +49,9 @@ function Menu.publish(control, game, state)
       if not boundIds[seat] then report:write("unbound seat=" .. seat .. "\n") end
     end
     for _, line in ipairs(claims) do report:write(line .. "\n") end
+    if config and config.stageName then
+      for _, line in ipairs(game:HubRewardLines()) do report:write(line .. "\n") end
+    end
     report:close()
   end
 end
@@ -98,6 +101,8 @@ function Menu.pump(control, game)
     return game:KillAll()
   end, function(verb, words)
     return game:PrepareScene(verb, words)
+  end, function(words)
+    return game:RunStageHubAction(words)
   end)
   if #results > 0 then
     control.results = results

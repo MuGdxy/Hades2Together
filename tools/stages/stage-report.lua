@@ -6,7 +6,7 @@ local stage = "__H2T_STAGE__"
 local morosState = "__H2T_MOROS_STATE__"
 local combatState = "__H2T_COMBAT_STATE__"
 local questName = "QuestUnlockMoros"
-local stageMap = stage == questName and "Hub_Main" or stage
+local stageMap = stage == "F_Combat01" and stage or "Hub_Main"
 local questLogId = 560662 -- Hub_Main obstacle in retail DeathLoopData.lua.
 
 local function isOrdinaryDoor(stock, door, id)
@@ -68,7 +68,7 @@ local function questState(report, stock)
   return unclaimed and complete and status == "Complete", unclaimed and not complete and status == "Unlocked"
 end
 
-function StageReport.write(report, game)
+function StageReport.write(report, game, doraReady)
   local stock = rom.game
   local actors = game:ReadActors()
   local room = actors.room
@@ -103,7 +103,9 @@ function StageReport.write(report, game)
   local partyReady = roomReady and capacity == 4 and readyCount == 4
   local doorReady, boonReady = false, false
   local questReady, ready = false, partyReady or stage == "F_Combat01" and roomReady
-  if stage == questName then
+  if stage == "DoraGift" then
+    ready = roomReady and doraReady == true
+  elseif stage == questName then
     local claimable, unmet = questState(report, stock)
     questReady = roomReady and claimable
     ready = morosState == "Ready" and questReady or morosState == "Unmet" and roomReady and unmet

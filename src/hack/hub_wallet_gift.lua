@@ -76,8 +76,10 @@ local function readQuote(game, g, seat)
   local lines = member(target.GiftTextLineSets, conversation)
   local cost = lines and lines.Cost
   if not lines or lines.Name ~= conversation or not lines.PlayOnce or not lines.OnGiftTrack
-    or type(cost) ~= "table" or cost[resource] ~= 1 or next(cost) ~= resource or next(cost, resource)
-    or not member(state.UseRecord, npc) then return nil, "Dora's original first gift is unavailable" end
+    or type(cost) ~= "table" or cost[resource] ~= 1 or next(cost) ~= resource or next(cost, resource) then
+    return nil, "Dora's original first gift is unavailable"
+  end
+  if not member(state.UseRecord, npc) then return nil, "Dora's first gift requires a prior interaction with Dora" end
   if balance < cost[resource] then return nil, "insufficient guest GiftPoints" end
 
   -- CanReceiveGift checks funds through HasResource. Scope that read to

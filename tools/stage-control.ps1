@@ -4,6 +4,8 @@ $stagePresets = @{
     Hub_Main = @('none')
     QuestUnlockMoros = @('Ready', 'Unmet')
     F_Combat01 = @('Combat', 'DoorReady', 'BoonReady')
+    DoraGift = @('Affordable', 'Unaffordable', 'Ineligible')
+    MysteryGarden = @('Seeded', 'Harvestable')
 }
 $stageActions = @('Attack1', 'Attack2', 'Attack3', 'Rush', 'Use', 'Shout', 'Select', 'Cancel')
 
@@ -101,14 +103,18 @@ function Get-StagePackage([string]$Root) {
     $launcher = Get-StageItem "$Root/stage.ps1"
     if (-not $marker -or -not $launcher -or $marker.PSIsContainer -or $launcher.PSIsContainer) { return }
     $preset = [IO.File]::ReadAllText($marker.FullName).Trim()
-    if ($preset -cnotin @('Hub_Main', 'QuestUnlockMoros', 'F_Combat01')) { return }
-    $morosFile = Get-StageItem "$Root/moros-state.txt"
-    $combatFile = Get-StageItem "$Root/combat-state.txt"
-    if (-not $morosFile -or -not $combatFile -or $morosFile.PSIsContainer -or $combatFile.PSIsContainer) { return }
-    $variant = switch ($preset) {
-        Hub_Main { 'none' }
-        QuestUnlockMoros { [IO.File]::ReadAllText($morosFile.FullName).Trim() }
-        F_Combat01 { [IO.File]::ReadAllText($combatFile.FullName).Trim() }
+    if ($preset -cnotin $stagePresets.Keys) { return }
+    foreach ($name in 'moros-state.txt', 'combat-state.txt') {
+        $item = Get-StageItem "$Root/$name"
+        if (-not $item -or $item.PSIsContainer) { return }
+    }
+    $variant = 'none'
+    $variantFile = @{ QuestUnlockMoros = 'moros-state.txt'; F_Combat01 = 'combat-state.txt';
+        DoraGift = 'dora-state.txt'; MysteryGarden = 'garden-state.txt' }[$preset]
+    if ($variantFile) {
+        $item = Get-StageItem "$Root/$variantFile"
+        if (-not $item -or $item.PSIsContainer) { return }
+        $variant = [IO.File]::ReadAllText($item.FullName).Trim()
     }
     if ($variant -cnotin $stagePresets[$preset]) { return }
     return @{ preset = $preset; variant = $variant; launcher = $launcher.FullName }
@@ -138,10 +144,24 @@ function Get-StageClient([string]$Root, [int]$Seat) {
 
 function Get-StageFields([string]$Line) {
     $data = @{}
+    if ($Line -cmatch ' reason=(.*)\z') {
+        $data.reason = $Matches[1]
+        $Line = $Line.Substring(0, $Line.IndexOf(' reason=', [StringComparison]::Ordinal))
+    }
     foreach ($field in [regex]::Matches($Line, '(\w+)=([^\s]+)')) {
         $data[$field.Groups[1].Value] = $field.Groups[2].Value
     }
     return $data
+}
+
+function Get-StageWalletResult($Client, $Summary) {
+    if (-not $Client.process -or $Client.closing) { return }
+    $item = Get-StageItem "$($Client.journal).wallet"
+    if (-not $item -or $item.PSIsContainer) { return }
+    $line = Get-Content -LiteralPath $item.FullName -Encoding UTF8 -Tail 1 -ErrorAction SilentlyContinue
+    if ($line -cnotmatch '^walletResult=(quote|spend) ') { return }
+    $result = Get-StageFields $line
+    if ($result.seat -ceq $Client.assigned -and $result.generation -ceq $Summary.mapGeneration) { return $result }
 }
 
 function Get-StageQueue([string]$Root) {
@@ -200,15 +220,20 @@ function Get-StageView([string]$Store, [string]$Id) {
             elseif ($client) { 'exited' }
             else { 'idle' }
         $info.clientReceipt = $client.last
+        if ($canAct -and $summary.map -ceq 'Hub_Main' -and $info.connected -ceq 'true') {
+            $info.walletResult = Get-StageWalletResult $client $summary
+        }
         $info
     }
     return @{ id = $Id; preset = $package.preset; variant = $package.variant;
         state = $summary.state; summary = $summary; canAct = $canAct; players = @($players);
         queued = [IO.File]::Exists((Get-StageQueue $root)); snapshot = $snapshot;
         doors = @($rows | Where-Object { $_ -cmatch '^stageDoor=' } | ForEach-Object { Get-StageFields $_ });
-        receipts = @($rows | Where-Object { $_ -cmatch '^(OK|ERR) env ' });
+        receipts = @($rows | Where-Object { $_ -cmatch '^(OK|ERR) (env|hub) ' });
         claims = @($rows | Where-Object { $_ -cmatch '^claim ' } | ForEach-Object { Get-StageFields $_ });
-        quest = @($rows | Where-Object { $_ -cmatch '^quest=' } | ForEach-Object { Get-StageFields $_ }) }
+        quest = @($rows | Where-Object { $_ -cmatch '^quest=' } | ForEach-Object { Get-StageFields $_ });
+        hub = @($rows | Where-Object { $_ -cmatch '^(hubQuest|hubQuestCredit|hubWallet|hubSpend|hubGift|gardenPlot|gardenOutcome|gardenCredit|giftFixture|hubProximity)=' } |
+            ForEach-Object { Get-StageFields $_ }) }
 }
 
 function Get-StageIndex([string]$Store) {
@@ -382,13 +407,65 @@ function Invoke-StagePlayerAction([string[]]$Words, [string]$Root, $View) {
     if ($op -ceq 'claim' -and $Words.Count -eq 5 -and (Get-BoonCommand "$seat" $Words[3] $Words[4])) {
         $line = "boon $($Words[3]) $($Words[4])"
     }
+    if ($op -ceq 'hub-player' -and $Words.Count -eq 4) { $line = $Words[3] }
     if (-not $line) { throw 'Invalid stage operation or arguments.' }
     $null = Get-StageItem $client.journal
     Add-ControlCommand $line $client.journal
     return "queued for TCP seat $($seat): $line"
 }
 
-function Invoke-StageAction([string[]]$Words, [string]$ExpectedGeneration) {
+function Test-StageHubNumber([string]$Value, [long]$Max = 9007199254740991) {
+    return $Value -cmatch '\A[1-9][0-9]{0,15}\z' -and [long]$Value -le $Max
+}
+
+function Invoke-StageHubAction([string[]]$Words, [string]$Root, $View, [string]$ExpectedGeneration, [string]$ExpectedScope) {
+    $group, $verb = $Words[0], $Words[2]
+    $generation = $View.summary.mapGeneration
+    if ($View.summary.map -cne 'Hub_Main' -or $View.summary.roomReady -cne 'true' -or
+        -not (Test-StageHubNumber $generation 2147483647)) {
+        throw 'Hub actions require a fresh native Crossroads receipt from the selected package.'
+    }
+    if ($ExpectedGeneration -and $generation -cne $ExpectedGeneration) { throw 'The selected room changed. Refresh and retry.' }
+    if (-not ($View.hub | Where-Object { $_.hubGift -ceq 'gift:dora-first' })) {
+        throw 'The selected package has no Crossroads reward receipt. Prepare a fresh package for these controls.'
+    }
+    $seat = $Words[3]
+    $target = $Words[4]
+    if ($group -ceq 'wallet') {
+        if ($target -cne 'gift:dora-first' -or $verb -cnotin @('quote', 'spend') -or
+            ($verb -ceq 'quote' -and $Words.Count -ne 5) -or
+            ($verb -ceq 'spend' -and ($Words.Count -ne 6 -or -not (Test-StageHubNumber $Words[5])))) {
+            throw 'Use wallet <id> quote <seat> gift:dora-first or wallet <id> spend <seat> gift:dora-first <quoteId>.'
+        }
+        $quote = if ($verb -ceq 'spend') { " $($Words[5])" } else { '' }
+        return (Invoke-StagePlayerAction @('hub-player', $Words[1], $seat, "wallet $verb $target$quote @$generation") $Root $View)
+    }
+    if ($group -ceq 'quest' -and $verb -ceq 'claim' -and $Words.Count -eq 5 -and $target -cmatch '\A[A-Za-z0-9_]{1,128}\z') {
+        $instance = $View.summary.instance
+        if (-not (Test-StageHubNumber $instance) -or ($ExpectedScope -and $instance -cne $ExpectedScope)) {
+            throw 'The selected Crossroads instance changed. Refresh and retry.'
+        }
+        return (Invoke-StagePlayerAction @('hub-player', $Words[1], $seat, "quest claim $target @$instance") $Root $View)
+    }
+    $target = $Words[3]
+    if ($group -ceq 'quest' -and $verb -ceq 'cash-out' -and $Words.Count -eq 4 -and
+        $target -ceq 'QuestUnlockMoros' -and $View.preset -cin @('QuestUnlockMoros', 'Hub_Main')) {
+        $line = "hub quest cash-out $target @$generation"
+    } elseif ($group -ceq 'garden' -and $verb -cin @('plant', 'harvest') -and $Words.Count -eq 4 -and
+        (Test-StageHubNumber $target 2147483647) -and $View.preset -ceq 'MysteryGarden') {
+        $plot = $View.hub | Where-Object { $_.gardenPlot -ceq $target }
+        if (-not $plot) { throw 'Choose a plot from the current native garden receipt.' }
+        $serial = if ($plot.serial) { $plot.serial } else { '0' }
+        if ($ExpectedScope -and $serial -cne $ExpectedScope) { throw 'The selected planting changed. Refresh and retry.' }
+        $line = "hub garden $verb $target @$generation #$serial"
+    } else {
+        throw 'Use quest <id> cash-out QuestUnlockMoros, quest <id> claim <seat> <quest> or garden <id> plant|harvest <plot>.'
+    }
+    Add-ControlCommand $line (Get-StageQueue $Root)
+    return "queued $line"
+}
+
+function Invoke-StageAction([string[]]$Words, [string]$ExpectedGeneration, [string]$ExpectedScope) {
     $op = $Words[0]
     if ($op -ceq 'list' -and $Words.Count -eq 1) { return @{ stages = @(Get-StageIndex (Get-StageStore)) } }
     $id = $Words[1]
@@ -406,8 +483,8 @@ function Invoke-StageAction([string[]]$Words, [string]$ExpectedGeneration) {
         if (-not $acquired) { throw 'Another operation is running for this stage. Retry after it returns.' }
         if ($op -ceq 'prepare') {
             $preset = $Words[2]
-            if ($Words.Count -notin 3, 4 -or $preset -cnotin @('Hub_Main', 'QuestUnlockMoros', 'F_Combat01')) {
-                throw 'Use prepare <id> <Hub_Main|QuestUnlockMoros|F_Combat01> [variant].'
+            if ($Words.Count -notin 3, 4 -or $preset -cnotin $stagePresets.Keys) {
+                throw 'Use prepare <id> <Hub_Main|QuestUnlockMoros|F_Combat01|DoraGift|MysteryGarden> [variant].'
             }
             $variant = if ($Words.Count -eq 4) { $Words[3] } else { $stagePresets[$preset][0] }
             if ($variant -cnotin $stagePresets[$preset]) { throw 'Invalid variant for this stage preset.' }
@@ -421,6 +498,12 @@ function Invoke-StageAction([string[]]$Words, [string]$ExpectedGeneration) {
         }
         $view = Get-StageView $store $id
         if (-not $view.canAct) { throw 'The selected package has no fresh polling-authority receipt.' }
+        if ($op -cin @('quest', 'garden', 'wallet')) {
+            return @{ message = (Invoke-StageHubAction $Words $root $view $ExpectedGeneration $ExpectedScope) }
+        }
+        if ($op -cnotin @('connect', 'disconnect', 'rejoin', 'input', 'claim', 'env')) {
+            throw 'Invalid stage operation.'
+        }
         if ($op -ceq 'env' -and $Words.Count -ge 3) {
             $line = Get-StageEnvLine $Words[2..($Words.Count - 1)] $view $ExpectedGeneration
             Add-ControlCommand $line (Get-StageQueue $root)
@@ -449,6 +532,12 @@ function Get-StageWebWords($Query) {
         'boon' { 'seed'; 'pool'; 'generation' }
         'door' { 'door'; 'generation' }
         'kill-all' { }
+        'quest-cash-out' { 'quest'; 'generation' }
+        'quest-claim' { 'seat'; 'quest'; 'generation'; 'scope' }
+        'garden-plant' { 'plot'; 'generation'; 'scope' }
+        'garden-harvest' { 'plot'; 'generation'; 'scope' }
+        'wallet-quote' { 'seat'; 'action'; 'generation' }
+        'wallet-spend' { 'seat'; 'action'; 'quote'; 'generation' }
         default { throw 'Unknown stage operation.' }
     }
     $keys = @($keys | Where-Object { $_ })
@@ -463,6 +552,10 @@ function Get-StageWebWords($Query) {
             if ($Query[$parameter] -cnotmatch '\A[1-9][0-9]{0,9}\z' -or [long]$Query[$parameter] -gt 2147483647) {
                 throw 'Refresh the selected room status.'
             }
+        } elseif ($parameter -ceq 'scope') {
+            if ($Query[$parameter] -cne '0' -and -not (Test-StageHubNumber $Query[$parameter])) {
+                throw 'Refresh the selected Crossroads receipt.'
+            }
         } elseif ($parameter -ceq 'actions') {
             $Query[$parameter].Split(' ', [StringSplitOptions]::RemoveEmptyEntries)
         } else {
@@ -470,6 +563,7 @@ function Get-StageWebWords($Query) {
         }
     }
     if ($op -cin @('enemy', 'boon', 'door', 'kill-all')) { return @('env', $id, $op) + @($values) }
+    if ($op -cmatch '^(quest|garden|wallet)-(.+)$') { return @($Matches[1], $id, $Matches[2]) + @($values) }
     return @($op, $id) + @($values)
 }
 
@@ -495,7 +589,7 @@ function Send-StageResponse($Context, [string]$Address) {
                 Write-Response $Context 409 'text/plain' 'ERR observer or play client is read-only'
                 return
             }
-            $result = Invoke-StageAction @(Get-StageWebWords $query) $query.generation
+            $result = Invoke-StageAction @(Get-StageWebWords $query) $query.generation $query.scope
         } elseif ($query.Count -eq 0) {
             $result = Invoke-StageAction @('list')
         } elseif ($query.Count -eq 1 -and $query.ContainsKey('id')) {
