@@ -24,4 +24,8 @@ import("hack/engine.lua")
 import("net/loopback.lua")
 import("client/input.lua")
 
+assert(type(Game.ObserveGardenPlant) == "function" and type(Game.ObserveGardenSpend) == "function"
+  and type(Game.ObserveGardenUse) == "function" and type(Game.ObserveGardenSynchronize) == "function",
+  "hack/game.lua is missing garden callbacks")
+
 return { Session = Session, Menu = Menu, Game = Game }
