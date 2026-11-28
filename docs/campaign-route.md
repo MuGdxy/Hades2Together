@@ -120,3 +120,21 @@ Run `python -B -m unittest discover -s tests -p test_campaign_arachne.py -v`
 for cocoon policy and proof fixtures. Run `texlua tests/campaign_arachne.lua
 "<Hades II>/Content/Scripts"` to check the adapter against the installed
 stock script anchors.
+
+## Continuous clear of an ordinary encounter
+
+In a disposable Campaign stage, choose the live `clear` quote with
+`method=encounter`, using the usual request ID, generation and offer token.
+The control page labels the quote **持续清场**, and the Campaign driver
+prefers it during ordinary combat. The adjacent single-batch quote can still
+be selected. The continuous quote covers registered generated combat rooms in
+Erebus, Oceanus, Tartarus, Ephyra and the Summit. The equipped Engraved Pin,
+scripted encounters and interactive objectives use their existing routes.
+
+The authority binds the request to the original room, native encounter,
+four connections and living attacker. Each native batch drains before the
+next batch can use the newly activated roster. The receipt reports batches,
+native calls started and returned, kills and shield or armor progress. A
+completed receipt also requires the original encounter's native completion
+flag. The driver verifies the corresponding stock completion readback
+before the route can independently select rewards or a door.
