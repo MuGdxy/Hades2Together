@@ -410,6 +410,17 @@ class Snapshot:
                 and bool(re.fullmatch(biome + r"_Combat[0-9]{2}", self.map or ""))
                 and offer.get("wave") in {None, "none"})
 
+    def scylla_pearl_offer(self, offer):
+        world = self.world
+        mode = offer.get("mode")
+        return (self.map in {"G_Boss01", "G_Boss02"} and self.stock_room_ready()
+                and world.get("dream") == "false" and self.phase == "active" and world.get("screen") == "none"
+                and world.get("inputAllowed") == "true" and offer.get("kind") == "interact"
+                and (mode == "use" or mode == "survivorUse" and offer.get("grantAmount") == "1")
+                and offer.get("handler") == "UseScyllaPearl" and offer.get("key") == offer.get("object") == "MixerGBossDrop"
+                and offer.get("required") == "true" and offer.get("resource") == "MixerGBoss"
+                and number(offer.get("id")) and number(offer.get("grantAmount")))
+
     def survivor_use(self, offer):
         zero_costs = offer.get("zeroCosts", "")
         if (offer.get("mode") != "survivorUse" or not number(offer.get("id")) or not offer.get("object")
@@ -424,7 +435,7 @@ class Snapshot:
                  and offer.get("destinationMode") == "assigned"
                  and offer.get("destination") not in {None, "none", "unknown"}
                  and offer["destination"] == offer.get("key"))
-        return self.survivor_roster(offer) if pickup or exit_ else []
+        return self.survivor_roster(offer) if pickup or exit_ or self.scylla_pearl_offer(offer) else []
 
     def survivor_action(self, offer):
         if (offer.get("kind") == "objective" and offer.get("purpose") == "arachneCocoon"
@@ -591,7 +602,7 @@ class Evidence:
         world = snapshot.world
         clear = snapshot.clear_offer_ready(offer)
         pickup = (kind == "interact" and handler in SURVIVOR_USE_HANDLERS
-                  and offer.get("required") == "true" and offer.get("key") == subject) or self.scylla_pearl_offer(snapshot, offer)
+                  and offer.get("required") == "true" and offer.get("key") == subject) or snapshot.scylla_pearl_offer(offer)
         exit_ = (kind == "exit" and handler == "AttemptUseDoor" and offer.get("destinationMode") == "assigned"
                  and offer.get("destination") not in {None, "none", "unknown"} and offer["destination"] == offer.get("key"))
         if clear or (mode == "use" and number(offer.get("id")) and subject not in {None, "none", "unknown"} and (pickup or exit_)):
@@ -630,7 +641,7 @@ class Evidence:
         if offer.get("purpose") == "familyRescue":
             return self.family_rescue_source(snapshot, offer)
         if offer.get("handler") == "UseScyllaPearl":
-            return self.scylla_pearl_offer(snapshot, offer) and self.required_use_roster(snapshot, offer)
+            return snapshot.scylla_pearl_offer(offer) and self.scylla_pearl_roster(snapshot, offer)
         if offer.get("purpose") == "seleneSpell":
             return self.spell_opening_source(snapshot, offer)
         if offer.get("kind") == "spell":
@@ -1495,29 +1506,31 @@ class Evidence:
                                            "after": current.world, "loaded": loaded, "actors": current.actors})
             self.childhood_room = None
 
-    @staticmethod
-    def scylla_pearl_offer(snapshot, offer):
-        world = snapshot.world
-        return (snapshot.map in {"G_Boss01", "G_Boss02"} and snapshot.stock_room_ready()
-                and world.get("dream") == "false" and snapshot.phase == "active" and world.get("screen") == "none"
-                and world.get("inputAllowed") == "true" and offer.get("kind") == "interact" and offer.get("mode") == "use"
-                and offer.get("handler") == "UseScyllaPearl" and offer.get("key") == offer.get("object") == "MixerGBossDrop"
-                and offer.get("required") == "true" and offer.get("resource") == "MixerGBoss"
-                and number(offer.get("id")) and number(offer.get("grantAmount")))
+    def scylla_pearl_roster(self, snapshot, offer):
+        if offer["mode"] == "survivorUse":
+            return snapshot.survivor_use(offer)
+        return self.required_use_roster(snapshot, offer)
 
     def check_scylla_pearl(self, before, current, offer, ack):
-        require(self.scylla_pearl_offer(before, offer), "Scylla receipt has no exact stock pearl offer")
-        roster = self.required_use_roster(before, offer)
+        require(before.scylla_pearl_offer(offer), "Scylla receipt has no exact stock pearl offer")
+        roster = self.scylla_pearl_roster(before, offer)
         wallet = before.stock_fact("resource", "MixerGBoss").get("value")
         after = number(ack.get("resourceAfter"))
-        require(roster and ack.get("reason") == "stock_scylla_pearl_observed" and ack.get("pressed") == "true"
+        survivor = offer["mode"] == "survivorUse"
+        if survivor:
+            require(ack.get("dispatched") == "true"
+                    and all(ack.get(field) == offer.get(field) for field in ("survivorSeat", "survivorActor", "zeroCosts"))
+                    and not {"cost", "healthCost", "encounterCost"} & ack.keys(),
+                    "Survivor pearl receipt disagrees with its free stock use and actor")
+        require(roster and ack.get("reason") == "stock_scylla_pearl_observed"
+                and ack.get("pressed") == ("false" if survivor else "true")
                 and ack.get("sourceId") == offer["id"] and ack.get("sourceName") == "MixerGBossDrop"
                 and ack.get("handlerObserved") == "UseScyllaPearl" and ack.get("itemRemoved") == "true"
                 and ack.get("resource") == "MixerGBoss" and ack.get("resourceBefore") == wallet
                 and number(wallet) is not None and after == number(wallet) + int(offer["grantAmount"]),
                 "Scylla receipt lacks the exact stock pearl removal and resource increase")
         return (self.stock_room_scope(current.world) == self.stock_room_scope(before.world)
-                and current.stock_room_ready() and self.required_use_roster(current, offer) == roster
+                and current.stock_room_ready() and self.scylla_pearl_roster(current, offer) == roster
                 and current.world.get("primaryActor") == before.world.get("primaryActor")
                 and not any(row.get("id") == offer["id"] for row in current.offers)
                 and current.stock_fact("resource", "MixerGBoss").get("value") == ack["resourceAfter"])
