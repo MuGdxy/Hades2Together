@@ -121,7 +121,7 @@ local function worldFor(game, g)
     local slot = game.session.slots[seat]
     if slot and slot.connected then members[seat] = { slot = slot, generation = slot.connectionGeneration } end
   end
-  if world.primaryDown and game.CampaignActorlessDownSeats then world.downSeats = game:CampaignActorlessDownSeats(room) end
+  if load and game.CampaignActorlessDownSeats then world.downSeats = game:CampaignActorlessDownSeats(room) end
   return { game = game, g = g, world = world, run = run, room = room, load = load, screen = screen, hero = hero,
     encounter = load and room.Encounter, members = members }
 end
@@ -617,7 +617,9 @@ local function collect(ctx)
       local first = targets[1]
       offer(offers, "clear", first.encounter.Name, first.encounter, nil,
         { mode = "clear", wave = first.wave, method = first.mode,
-          survivorSeat = first.survivorSeat, survivorActor = first.survivorActor })
+          survivorSeat = first.survivorSeat, survivorActor = first.survivorActor,
+          targetId = first.mode == "damage" and first.id or nil,
+          targetName = first.mode == "damage" and first.unit.Name or nil })
       ctx.clearTargets = targets
     elseif reason then
       fact(facts, "blocked", "clear", reason)
@@ -1506,6 +1508,21 @@ local function remember(out, value, limit)
   if #out > limit then table.remove(out, 1) end
 end
 
+local function rememberQuote(state, action, generation)
+  local quotes = state.publishedQuotes
+  if not quotes then
+    quotes = { tokens = {}, records = {}, index = 0 }
+    state.publishedQuotes = quotes
+  end
+  if quotes.records[action.token] then return end
+  local index = quotes.index % 128 + 1
+  local oldest = quotes.tokens[index]
+  if oldest then quotes.records[oldest] = nil end
+  quotes.tokens[index], quotes.index = action.token, index
+  quotes.records[action.token] = { kind = action.kind, key = action.key, id = action.id or action.fields.targetId,
+    generation = generation, wave = action.fields.wave, method = action.fields.method }
+end
+
 local function weaponPreDebit(ctx, row)
   local g, screen, world = ctx.g, ctx.screen, ctx.world
   if row.state ~= "failed" or row.kind ~= "craft" or row.generation ~= tostring(world.generation)
@@ -1720,6 +1737,7 @@ function Campaign.write(report, game)
     if not state.pending and not action.spent then
       local fields = { kind = action.kind, key = action.key, id = action.id }
       for key, value in pairs(action.fields) do fields[key] = value end
+      rememberQuote(state, action, ctx.world.generation)
       line(report, "campaignOffer=" .. action.token, fields)
     end
   end
@@ -1747,8 +1765,10 @@ function Campaign.submit(game, verb, words)
     return id
   end
   local issued = state.byToken[token]
-  local row = { request = id, generation = generation, token = token, kind = issued and issued.kind or "unknown",
-    key = issued and issued.key or "unknown", state = "rejected",
+  local quote = state.publishedQuotes and state.publishedQuotes.records[token]
+  local identity = quote or issued
+  local row = { request = id, generation = generation, token = token, kind = identity and identity.kind or "unknown",
+    key = identity and identity.key or "unknown", state = "rejected",
     survivorSeat = issued and issued.fields.survivorSeat, survivorActor = issued and issued.fields.survivorActor,
     zeroCosts = issued and issued.fields.zeroCosts }
   state.requests[id] = row
@@ -1758,6 +1778,12 @@ function Campaign.submit(game, verb, words)
   local current = state.byToken[token]
   if state.pending or generation ~= tostring(ctx.world.generation) or not issued or not current or current.spent then
     row.reason = state.pending and "request_busy" or "offer_stale_or_unavailable"
+    row.dispatched, row.pressed = false, false
+    row.workerStarted, row.workerPending, row.workerInFlight = 0, 0, 0
+    if quote then
+      row.quotedGeneration, row.quotedId = quote.generation, quote.id
+      row.quotedWave, row.quotedMethod = quote.wave, quote.method
+    end
     return nil, row.reason
   end
   local request = { row = row }
