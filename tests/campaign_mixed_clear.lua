@@ -240,6 +240,9 @@ local function fishmanFixture(mapName)
   encounter.Name, encounter.Generated, encounter.CurrentWaveNum = "FishmanIntro", nil, 1
   encounter.SpawnWaves, encounter.UnthreadedEvents = stock.SpawnWaves, stock.UnthreadedEvents
   f.stock.EncounterData.FishmanIntro = stock
+  local weapon = stockEntry(retail("WeaponData_Fishman"), "FishmanImpale", "FishmanImpale_Elite", {})
+  f.stock.WeaponData = { FishmanImpale = weapon }
+  contains(retail("EnemyAILogic"), 'EffectName = enemy.Name .. "PreAttackRotationDampening"')
   local deaths = {}
   local first = assert(combat:find("function HandleDeathWeapon(", 1, true))
   local last = assert(combat:find("function SkellyDeath(", first, true))
@@ -285,7 +288,11 @@ do
     coroutine.yield()
   end)
   local offer = assert(encounterOffer(f))
-  assert(offer.key == "FishmanIntro" and offer.wave == "1" and f.submit("fishman", offer.campaignOffer))
+  local first = waveUnits[1]
+  first.ActiveEffects = { FishmanMeleePreAttackRotationDampening = 1 }
+  assert(not find(f.report(), "method", "kill") and find(f.report(), "method", "damage"))
+  assert(offer.key == "FishmanIntro" and offer.wave == "1" and encounterOffer(f).campaignOffer == offer.campaignOffer
+    and f.submit("fishman", offer.campaignOffer))
   local index = 1
   for wave = 1, 3 do
     while index <= #f.scheduled do
@@ -308,6 +315,17 @@ do
   assert(ack.state == "completed" and ack.lastWave == "3" and ack.deaths == "10" and ack.armorSteps == "2"
     and ack.workerStarted == "12" and ack.workerReturned == "12" and #f.stockDeathWeapons == 4)
   print("ok FishmanIntro clears 10 foes, two armor steps and four native death weapons through three stock waves")
+end
+
+do
+  local f = fishmanFixture("G_Combat08")
+  local melee = f.spawn(2, "FishmanMelee")
+  melee.ActiveEffects = { FishmanMeleePreAttackRotationDampening = 1 }
+  f.stock.EffectData = { FishmanMeleePreAttackRotationDampening = { OnDamagedFunctionName = "ScriptedEffect" } }
+  assert(not encounterOffer(f))
+  f.stock.EffectData = nil
+  melee.ActiveEffects = { UnreviewedMovement = 1 }
+  assert(not encounterOffer(f))
 end
 
 do
@@ -357,6 +375,31 @@ for _, change in ipairs({
   local original = assert(encounterOffer(f))
   change(f, unit)
   assert(not encounterOffer(f) and not f.submit("invalid-fishman", original.campaignOffer) and #f.scheduled == 0)
+end
+
+for _, setup in ipairs({
+  { "G_Combat09", "EncounterData_Intro", "FishSwarmerIntro", "TurtleIntro", "FishSwarmer_Elite", 160 },
+  { "G_Combat08", "EncounterData_Intro", "TurtleIntro", "WaterUnitIntro", "Turtle_Elite", 230 },
+  { "F_Combat13", "EncounterData", "RadiatorIntro", "ScreamerIntro", "Radiator_Elite", 85 },
+  { "F_Combat17", "EncounterData", "ScreamerIntro", "SiegeVineIntro", "Screamer_Elite", 190 },
+}) do
+  local f = fishmanFixture(setup[1])
+  local encounter = f.encounter
+  local data = stockEntry(retail(setup[2]), setup[3], setup[4], { IntroWaveOverrideValues = {} })
+  data.UnthreadedEvents = encounter.UnthreadedEvents -- Inherited from Generated in RunData.
+  encounter.Name, encounter.Generated = setup[3], true
+  f.stock.EncounterData[encounter.Name] = data
+  local unit = f.spawn(2, setup[5])
+  unit.HealthBuffer = setup[6]
+  unit.NativeInvulnerable = true
+  assert(not encounterOffer(f))
+  unit.NativeInvulnerable = false
+  assert(f.submit("ordinary-intro", assert(encounterOffer(f)).campaignOffer))
+  f.scheduled[1]()
+  assert(unit.HealthBuffer == 0 and not unit.IsDead and f.armorBreaks[2])
+  assert(encounterAck(f, "ordinary-intro").state == "accepted")
+  f.scheduled[2]()
+  assert(unit.IsDead)
 end
 
 local function artemisFixture()

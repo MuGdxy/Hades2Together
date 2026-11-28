@@ -344,7 +344,9 @@ class Snapshot:
             key = offer.get("key")
             stock_room_encounter = key == f"Generated{biome}" or (
                 biome in {"F", "G", "N"} and key in {f"ArtemisCombat{biome}", f"ArtemisCombat{biome}2"}) or (
-                biome == "G" and key == "FishmanIntro" and world.get("wave") in {"1", "2", "3"})
+                biome == "G" and key == "FishmanIntro" and world.get("wave") in {"1", "2", "3"}) or (
+                biome == "F" and key in {"RadiatorIntro", "ScreamerIntro"}
+                or biome == "G" and key in {"FishSwarmerIntro", "TurtleIntro"})
             if (not self.stock_room_ready() or not self.members or not number(world.get("wave"))
                     or not scope or not stock_room_encounter or world.get("dream") != "false"
                     or world.get("usedBlockDeath") != "false"

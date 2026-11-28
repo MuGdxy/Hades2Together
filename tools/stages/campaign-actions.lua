@@ -1555,7 +1555,7 @@ local function refresh(state, ctx)
   local byToken = {}
   local same = sameScope(state.scope, ctx)
   local settled = state.clearSettled
-  local fishmanClear = ctx.encounterClearLease and ctx.encounterClearLease.fishman
+  local introClear = ctx.encounterClearLease and (ctx.encounterClearLease.fishman or ctx.encounterClearLease.generatedIntro)
   if settled and (ctx.load and ctx.load ~= settled.scope.load or settled.wave
     and (not samePresentationRoom(settled.scope, ctx) or ctx.encounter ~= (settled.parent or settled.action.subject))) then
     state.clearSettled, settled = nil, nil
@@ -1584,7 +1584,7 @@ local function refresh(state, ctx)
       and (not clearTarget.survivorSeat or clearTarget.survivorActor == fallback.lease.world.attackerId) then
       new.fields.clearFallback = fallback.id
     elseif settled and clearTarget and new.fields.survivorSeat and ctx.load == settled.scope.load
-      and (not settled.parent and (new.fields.method == "encounter") == (fishmanClear == true)
+      and (not settled.parent and (new.fields.method == "encounter") == (introClear == true)
         or settled.parent and new.fields.method == "encounter" and new.fields.guardianParent == settled.parent.Name
           and new.fields.guardianActor == settled.action.fields.guardianActor)
       and ctx.run == settled.scope.run and sameMembers(settled.scope, ctx)
@@ -1596,7 +1596,7 @@ local function refresh(state, ctx)
       if (clearTarget.wave or "none") == (previousWave or "none") then
         new.fields.clearSettled = settled.id
       elseif config.stageName == "Campaign" and ctx.encounter == clearTarget.encounter
-        and (fishmanClear or ctx.encounter.Generated == true and ctx.encounter.EncounterType == "Default")
+        and (introClear or ctx.encounter.Generated == true and ctx.encounter.EncounterType == "Default")
         and new.fields.survivorSeat ~= settled.action.fields.survivorSeat
         and ctx.world.night == settled.scope.world.night
         and type(previousWave) == "number" and previousWave >= 1 and math.floor(previousWave) == previousWave

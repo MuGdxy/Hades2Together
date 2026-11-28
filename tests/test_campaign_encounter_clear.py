@@ -136,6 +136,15 @@ class CampaignEncounterClearTest(unittest.TestCase):
         for denied in (fishman(map_name="F_Combat08"), fishman(map_name="G_Intro"), fishman(used_pin=True)):
             self.assertFalse(denied.clear_offer_ready(denied.offered["z-sustained"]))
 
+        for map_name, name, expected in (
+            ("G_Combat04", "FishSwarmerIntro", True), ("G_Combat04", "TurtleIntro", True),
+            ("F_Combat13", "RadiatorIntro", True), ("F_Combat13", "ScreamerIntro", True),
+            ("F_Combat13", "TurtleIntro", False), ("G_Combat04", "WaterUnitIntro", False),
+        ):
+            sample = fishman(map_name=map_name)
+            sample = Snapshot(dict(snapshot=sample.raw.replace("FishmanIntro", name), players=sample.players))
+            self.assertEqual(bool(sample.survivor_clear(sample.offered["z-sustained"])), expected)
+
         intent = {**INTENT, "key": "FishmanIntro", "survivorSeat": "4", "survivorActor": "104"}
         ack = {**ACK, "key": intent["key"], "survivorSeat": "4", "survivorActor": "104"}
         proof.last = source
