@@ -796,6 +796,12 @@ class Evidence:
             require(ack.get(key) == intent[key], f"Authority receipt for {intent['request']} disagrees on {key}")
         state = ack.get("state")
         require(state in {"accepted", "completed", "rejected", "failed"}, "Unknown authority action receipt state")
+        loot_retry = offer.get("requiredLootRetry")
+        if loot_retry and state in {"accepted", "completed"}:
+            require(ack.get("requiredLootRetry") == loot_retry,
+                    "Required loot receipt does not name the original failed request")
+            require(state != "completed" or ack.get("reason") == "stock_presentation_observed",
+                    "Required loot retry did not open its stock pickup presentation")
         require(ack.get("reason") not in {"offer_stale_or_unavailable", "request_busy"} or state == "rejected",
                 "Pre-dispatch refusal has an incompatible authority receipt state")
         if self.blocked_action:
@@ -1923,9 +1929,11 @@ class Evidence:
         offer, ack = self.blocked_action["offer"], self.blocked_action["ack"]
         if (intent.get("requiredUseRetryFor") or ack.get("reason") != "stock_pickup_source_unconfirmed"
                 or subject[1] != "StackUpgrade" or offer.get("required") != "true" or not free_stock_use(offer)
-                or "cost" in offer or "zeroCosts" in offer or number(ack.get("distance")) is None
+                or "cost" in offer or "zeroCosts" in offer or ack.get("focus") != subject[0]
+                or (number(ack.get("distance")) or 0) < 500
                 or any(field in ack for field in ("handlerObserved", "sourceId", "sourceName"))
                 or source.phase != "active" or not source.actors or not source.stock_room_ready()
+                or source.map != "F_PreBoss01" or source.world.get("encounter") != "Shop"
                 or source.world.get("encounterState") != "complete" or not number(source.world.get("required"))
                 or any(source.world.get(field) != "false" for field in ("dream", "hub", "heroDead", "handlingDeath", "primaryDown"))
                 or current.identity != source.identity or current.members != source.members
@@ -1939,7 +1947,9 @@ class Evidence:
         expected = dict(value="stock_unclaimed", id=subject[0], sourceName=subject[1], handler="UseLoot",
                         required="true", free="true", purchased="false", useable="true")
         balances = self.required_use_balances(source, offer, ("Money",))
-        if any(marker.get(key) != value for key, value in expected.items()) or number(balances["Money"]) is None:
+        if (any(marker.get(key) != value for key, value in expected.items())
+                or self.stock_room_scope(marker) != self.stock_room_scope(current.world)
+                or number(balances["Money"]) is None):
             return None
         return {"request": intent["request"], "offer": offer, "ack": ack, "before": source.world,
                 "actors": source.actors, "balances": balances, "unclaimedProof": marker}
