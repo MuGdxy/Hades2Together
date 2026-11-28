@@ -262,9 +262,11 @@ for seat = 2, 4 do
   local actor, slot = { ObjectId = 20 + seat, Health = 10 }, session.slots[seat]
   guests[seat] = actor
   authority.guestInputs[seat] = { session = session, slot = slot, ready = true, connectionGeneration = slot.connectionGeneration,
-    actor = actor, id = actor.ObjectId, load = 2, room = room, hero = hero }
+    actor = actor, id = actor.ObjectId, load = 2, room = room, hero = hero, seatId = seat, run = g.CurrentRun }
 end
+local actorless = {}
 rom.data = { h2t_guest_capacity = 4, h2t_guest_actor = function(seat)
+  if actorless[seat] then return end
   return { id = guests[seat].ObjectId, actor = guests[seat], load = 2 }
 end }
 phased.Encounter, phased.Health, phased.IsDead = encounter, 65, nil
@@ -290,6 +292,43 @@ survivorTargets = assert(authority:CampaignKillTargets(2))
 assert(authority:KillAll(2, survivorTargets))
 scheduled[#scheduled]()
 assert(authority:KillAllReceipt().completed == 1 and survivorDamage == 1)
+
+actorless[2], actorless[3] = true, true
+assert(not authority:CampaignActorlessDownSeats(room) and not authority:CampaignKillTargets(2))
+guests[2].Health, guests[3].Health = 0, 0
+assert(authority:CampaignActorlessDownSeats(room) == "2/3")
+local lastSurvivor = assert(authority:CampaignKillTargets(2))
+assert(lastSurvivor[1].survivorSeat == 4 and lastSurvivor[1].survivorActor == 24)
+local survivorDrop = { ObjectId = 74, Name = "Upgrade", OnUsedFunctionName = "UseLoot" }
+local purchased = { ObjectId = 75, Name = "PaidUpgrade", OnUsedFunctionName = "UseLoot", ResourceCosts = { Money = 1 } }
+g.MapState.RoomRequiredObjects = { [74] = survivorDrop, [75] = purchased }
+g.IsInputAllowed = function() return true end
+local distance = 200
+g.GetDistance = function(args) assert(args.Id == 24 and args.DestinationId == 74) return distance end
+local previousScreen = screen
+screen, hero.Health = nil, 0
+local lease = assert(authority:CampaignSurvivorUse(2))
+assert(lease.seat == 4 and lease.actor == guests[4] and lease.targets[74].object == survivorDrop and not lease.targets[75])
+assert(not authority:UseWhilePrimaryDown(4, 74, lease))
+assert(not lease.useStarted and not lease.dispatched)
+g.RecordUse = function(id, name) assert(id == 74 and name == "Upgrade") end
+g.RunEventsGeneric = function() end
+local survivorUses = 0
+g.CallFunctionName = function(name, object, _, actor)
+  assert(name == "UseLoot" and object == survivorDrop and actor == guests[4] and hero.Health == 0)
+  survivorUses = survivorUses + 1
+end
+distance = 100
+assert(authority:UseWhilePrimaryDown(4, 74, lease))
+assert(Session.release(session, 3) and Session.join(session, "Player3", 3))
+scheduled[#scheduled]()
+assert(not lease.dispatched and survivorUses == 0)
+lease = assert(authority:CampaignSurvivorUse(2))
+assert(authority:UseWhilePrimaryDown(4, 74, lease))
+scheduled[#scheduled]()
+assert(lease.dispatched and survivorUses == 1 and not authority:UseWhilePrimaryDown(4, 74, lease))
+screen, hero.Health = previousScreen, nil
+g.MapState.RoomRequiredObjects, g.GetDistance = nil, nil
 authority.primaryDown, authority.PrimaryAlive = nil, game.PrimaryAlive
 encounter.EncounterType = "Default"
 
@@ -580,6 +619,52 @@ assert(survivorOffer.campaignOffer ~= remaining.campaignOffer and submit("surviv
 local survivorAck = assert(find(publish(), "campaignAck", "survivor-wave"))
 assert(survivorAck.state == "completed" and survivorAck.survivorSeat == "2" and survivorAck.survivorActor == "22")
 
+local survivorLease = { seat = 4, slot = session.slots[4], actor = { ObjectId = 24 }, range = 150,
+  targets = { [secondLoot.ObjectId] = { object = secondLoot, handler = "UseLoot" } } }
+local priorSubmit, priorLocation, priorDistance = game.SubmitInput, game.location, g.GetDistance
+game.CampaignActorlessDownSeats = function() return "2/3" end
+game.CampaignSurvivorUse = function(_, gen, seat, prior)
+  assert(gen == 4 and (not seat or seat == 4) and (not prior or prior == survivorLease))
+  return survivorLease
+end
+game.BindHero = function(_, seat) return seat == 4 and 24 or seat == 1 and 1 or nil end
+g.LootObjects = {[secondLoot.ObjectId] = secondLoot}
+g.MapState.RoomRequiredObjects = {[secondLoot.ObjectId] = secondLoot}
+local guestX = 0
+game.location = function(_, id) return id == 24 and guestX or 610, 0 end
+g.GetDistance = function(args) return args.Id == 24 and math.abs(610 - guestX) or 500 end
+function game:SubmitInput(_, seat, sample)
+  assert(seat == 4 and sample.buttons == 0)
+  guestX = guestX + 250 * sample.moveX
+  return true
+end
+local guestUses = 0
+function game:UseWhilePrimaryDown(seat, id, bound)
+  assert(seat == 4 and id == secondLoot.ObjectId and bound == survivorLease and guestX == 500)
+  guestUses = guestUses + 1
+  return true
+end
+rows = publish()
+local guestUse = assert(find(rows, "key", secondLoot.Name, "interact"))
+assert(guestUse.mode == "survivorUse" and guestUse.survivorSeat == "4" and guestUse.survivorActor == "24")
+assert(find(rows, "campaignWorld", "1").downSeats == "2/3")
+assert(submit("survivor-use", 4, guestUse.campaignOffer))
+for i = 1, 6 do rows = publish() end
+assert(guestUses == 1 and find(rows, "campaignAck", "survivor-use").dispatched == "false")
+survivorLease.dispatched = true
+g.UseLoot(secondLoot)
+g.CurrentLootData = secondLoot
+screen = { Name = "Dialog", ClipboardText = "PoseidonFirstPickUp", Source = secondLoot }
+g.HasWaitUntil = function(name) return name == "NarrativeLineNextInput" end
+local guestUseAck = assert(find(publish(), "campaignAck", "survivor-use"))
+assert(guestUseAck.state == "completed" and guestUseAck.reason == "stock_presentation_observed")
+assert(guestUseAck.dispatched == "true" and guestUseAck.pressed == "false" and guestUseAck.handlerObserved == "UseLoot")
+assert(guestUseAck.sourceId == tostring(secondLoot.ObjectId) and guestUseAck.sourceName == secondLoot.Name)
+screen, inputAllowed = nil, true
+game.CampaignSurvivorUse, game.CampaignActorlessDownSeats, game.BindHero = nil, nil, nil
+game.SubmitInput, game.location, g.GetDistance = priorSubmit, priorLocation, priorDistance
+g.CurrentLootData, g.LootObjects, g.MapState.RoomRequiredObjects = nil, {}, {}
+
 game.CampaignPrimaryDown = function() return false end
 game.PrimaryAlive = function() return true end
 local dora = { Name = "NPC_Dora_01", ObjectId = 566832, OnUsedFunctionName = "UseNPC",
@@ -676,6 +761,105 @@ inputAllowed = false
 rows = publish()
 assert(find(rows, "campaignWorld", "1").menuReady == "false" and not find(rows, "id", "73", "browse"))
 
+local shopSource = { ObjectId = 558210, Name = "WeaponShop", OnUsedFunctionName = "UseWeaponShop" }
+local tool = { Id = 2000138, Index = 1, Data = { Name = "ToolPickaxe", Cost = { MetaCardPointsCommon = 1 } },
+  OnPressedFunctionName = "HandleWeaponShopPurchase", OnMouseOverFunctionName = "MouseOverWeaponShopItem" }
+screen = { Name = "WeaponShop", KeepOpen = true, ActiveCategoryIndex = 8,
+  OpenedFrom = shopSource, Components = { PurchaseButton1 = tool } }
+tool.Screen, inputAllowed, g.CurrentHubRoom = screen, true, room
+g.MapState.ActiveObstacles = {[shopSource.ObjectId] = shopSource}
+g.IsUseable = function(args) return args.Id ~= shopSource.ObjectId end
+g.GameState.WeaponsUnlocked, g.CurrentRun.WeaponsUnlocked = {}, {}
+local stockBalance, purchases, loops, reenables = 5, 0, 0, 0
+g.GameState.LifetimeResourcesSpent = { MetaCardPointsCommon = 7 }
+g.CurrentRun.ResourcesSpent = { MetaCardPointsCommon = 2 }
+g.GetResourceAmount = function(key) return key == "MetaCardPointsCommon" and stockBalance or 0 end
+local waiting, shopThread
+g.HasWaitUntil = function(event) return event == "ScreenInputWeaponShop" and waiting end
+g.HandleScreenInput = function(exact)
+  assert(exact == screen)
+  loops, waiting = loops + 1, true
+  coroutine.yield()
+end
+g.thread = function(fn)
+  shopThread = coroutine.create(fn)
+  assert(coroutine.resume(shopThread))
+end
+g.UseableOn = function(args)
+  assert(args.Id == shopSource.ObjectId)
+  reenables = reenables + 1
+end
+g.MouseOverWeaponShopItem = function(exact)
+  assert(exact == tool)
+  screen.SelectedItem = tool
+  screen.Components.ResourceIconBackingMetaCardPointsCommon = { Id = 2000567 }
+end
+g.CancelNotify = function(args) assert(args.Name == "ScreenInputWeaponShop") end
+g.notifyExistingWaiters = function(event)
+  assert(event == "ScreenInputWeaponShop" and g.NotifyResultsTable[event] == tool.Id)
+  assert(screen.SelectedItem == tool and screen.Components.ResourceIconBackingMetaCardPointsCommon.Id == 2000567)
+  purchases, stockBalance = purchases + 1, stockBalance - 1
+  g.GameState.WeaponsUnlocked.ToolPickaxe, g.CurrentRun.WeaponsUnlocked.ToolPickaxe = true, true
+  waiting, screen.KeepOpen = false, false
+  assert(coroutine.resume(shopThread))
+end
+local legacy = { request = "legacy-craft", token = "old-tool", generation = "5", kind = "craft", key = "ToolPickaxe",
+  state = "failed", reason = "[string \"WeaponShopLogic\"]:510: attempt to index field '?' (a nil value)" }
+game.campaignActions.acks[#game.campaignActions.acks + 1] = legacy
+publish()
+rows = publish()
+local repair = assert(find(rows, "key", "legacy-craft", "stockPreDebit"))
+assert(repair.value == "restored" and repair.id == tostring(tool.Id) and repair.wallet == "5")
+assert(repair.lifetimeSpent == "7" and repair.runSpent == "2" and loops == 1 and purchases == 0)
+assert(find(rows, "campaignAck", "legacy-craft").state == "failed")
+local craft = assert(find(rows, "key", "ToolPickaxe", "craft")).campaignOffer
+assert(submit("focused-craft", 5, craft))
+assert(purchases == 1 and stockBalance == 4 and reenables == 1 and loops == 1)
+
+screen, inputAllowed = nil, true
+game.CampaignPrimaryDown = function() return true end
+game.PrimaryAlive = function() return false end
+survivorLease.dispatched = nil
+survivorLease.targets = {[door.ObjectId] = { object = door, handler = "AttemptUseDoor" }}
+game.CampaignSurvivorUse = function(_, gen)
+  if gen == 5 and inputAllowed then return survivorLease end
+end
+g.MapState.OfferedExitDoors = {[door.ObjectId] = door}
+g.GetDistance = function(args)
+  assert(args.Id == 24 and args.DestinationId == door.ObjectId)
+  return 140
+end
+function game:SubmitInput(_, seat, sample)
+  assert(seat == 4 and sample.moveX == 0 and sample.moveY == 0 and sample.buttons == 0)
+  return true
+end
+local guestDoorUses = 0
+g.AttemptUseDoor = function(target)
+  assert(target == door and survivorLease.dispatched)
+  guestDoorUses, inputAllowed = guestDoorUses + 1, false
+end
+function game:UseWhilePrimaryDown(seat, id, bound)
+  assert(seat == 4 and id == door.ObjectId and bound == survivorLease)
+  bound.dispatched = true
+  g.AttemptUseDoor(door, {})
+  return true
+end
+local guestDoor = assert(find(publish(), "key", door.Room.Name, "exit"))
+assert(guestDoor.destinationMode == "assigned" and guestDoor.destination == door.Room.Name)
+assert(submit("survivor-exit", 5, guestDoor.campaignOffer))
+publish()
+publish()
+local guestLeaving = assert(find(publish(), "campaignAck", "survivor-exit"))
+assert(guestDoorUses == 1 and guestLeaving.state == "accepted" and guestLeaving.dispatched == "true")
+room = { Name = door.Room.Name, RoomSetName = "F", ActiveEncounters = {}, Kills = {} }
+g.CurrentRun.CurrentRoom, g.SessionState.MapLoads = room, 6
+load = { room = room, generation = 6, mapState = mapState, name = room.Name }
+local guestArrival = assert(find(publish(), "campaignAck", "survivor-exit"))
+assert(guestArrival.state == "completed" and guestArrival.reason == "stock_exit_arrival_observed")
+assert(guestArrival.destination == room.Name and guestArrival.arrivedGeneration == "6" and guestArrival.arrivedNight == "2")
+assert(guestArrival.sourceId == tostring(door.ObjectId) and guestArrival.sourceName == door.Name)
+assert(guestArrival.handlerObserved == "AttemptUseDoor" and guestArrival.pressed == "false" and guestDoorUses == 1)
+
 if arg and arg[1] then
   local function retail(file)
     local handle = assert(io.open(arg[1] .. "/" .. file .. ".lua", "r"))
@@ -725,8 +909,13 @@ if arg and arg[1] then
   has(retail("DeathLoopLogic"), 'currentRun = StartNewRun( currentRun,')
   has(retail("EncounterLogic"), 'local spawnTriggerNotify = "PortalWithinDistance"')
   has(retail("InteractLogic"), "CurrentLootData = loot")
+  has(retail("InteractLogic"), "MapState.RoomRequiredObjects[used.ObjectId] = nil")
+  has(retail("InteractLogic"), "MapState.RoomRequiredObjects[consumableItem.ObjectId] = nil")
+  has(retail("RoomLogic"), "function AttemptUseDoor( door, args )")
   has(retail("RoomLogic"), "AttachLua({ Id = lootId, Table = loot })")
   has(retail("EventPresentation"), "PlayTextLines( loot, textLines, args )")
+  has(retail("WeaponShopPresentation"), "AddResourceCostDisplay( button.Screen, button.Data.Cost, button.Screen.CostDisplay )")
+  has(retail("WeaponShopLogic"), 'TargetId = screen.Components["ResourceIconBacking"..resourceName].Id')
   print("ok installed retail action and phase dispatch anchors")
 end
 print("ok campaign offer eligibility, native Use samples, scope, menu, receipts and phased clear doubles")
