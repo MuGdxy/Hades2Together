@@ -623,15 +623,25 @@ local function collect(ctx)
       fact(facts, "blocked", "clear", reason)
     end
   end
-  if world.primaryDown and world.inputAllowed and not ctx.screen and not g.PlayingTextLines and game.CampaignSurvivorUse then
-    local lease = game:CampaignSurvivorUse(world.generation)
+  if world.primaryDown and game.CampaignSurvivorUse then
+    local lease, reason
+    if ctx.screen or g.PlayingTextLines then
+      reason = "stock_presentation_active"
+    else
+      lease, reason = game:CampaignSurvivorUse(world.generation)
+    end
     ctx.survivorUse = lease
+    if reason then fact(facts, "blocked", "survivorUse", reason) end
+    for id, entry in pairs(lease and lease.blocked or {}) do
+      fact(facts, "survivorBlocked", entry.object.Name or tostring(id), entry.reason,
+        { id = id, handler = entry.handler, survivorSeat = lease.seat, survivorActor = lease.actor.ObjectId })
+    end
     for id, entry in pairs(lease and lease.targets or {}) do
       local object, handler = entry.object, entry.handler
       local key = object.Name or g.GetName({ Id = id })
       local exit = handler == "AttemptUseDoor"
       local fields = { mode = "survivorUse", survivorSeat = lease.seat, survivorActor = lease.actor.ObjectId,
-        object = key, handler = handler, required = not exit }
+        object = key, handler = handler, required = not exit, zeroCosts = entry.zeroCosts }
       if exit then
         fields.destination, fields.destinationMode = object.Room.Name, "assigned"
         fields.reward = object.Room.ChosenRewardType
@@ -824,6 +834,7 @@ local function refresh(state, ctx)
       and old.fields.destination == new.fields.destination
       and old.fields.resource == new.fields.resource and old.fields.nodeHealth == new.fields.nodeHealth
       and old.fields.cost == new.fields.cost and old.fields.rarity == new.fields.rarity
+      and old.fields.zeroCosts == new.fields.zeroCosts
       and old.fields.reward == new.fields.reward and old.fields.handler == new.fields.handler
       and old.fields.healthCost == new.fields.healthCost and old.fields.encounterCost == new.fields.encounterCost
       and sameClear then
@@ -1285,9 +1296,12 @@ local function pumpSurvivorUse(state, request, ctx)
     if move.step - move.scheduled > 600 then return finish(state, request, "failed", "stock_survivor_use_unconfirmed") end
     return
   end
-  local current = ctx.game:CampaignSurvivorUse(ctx.world.generation, seat, lease)
+  local current, unavailable = ctx.game:CampaignSurvivorUse(ctx.world.generation, seat, lease)
   local target = current and current.targets[action.id]
-  if not target or target.object ~= action.subject or target.handler ~= action.fields.handler then
+  if not target or target.object ~= action.subject or target.handler ~= action.fields.handler
+    or target.zeroCosts ~= action.fields.zeroCosts then
+    local blocked = current and current.blocked and current.blocked[action.id]
+    request.row.blockedReason = blocked and blocked.reason or unavailable
     stop()
     return finish(state, request, "rejected", "stock_object_unavailable")
   end
@@ -1735,7 +1749,8 @@ function Campaign.submit(game, verb, words)
   local issued = state.byToken[token]
   local row = { request = id, generation = generation, token = token, kind = issued and issued.kind or "unknown",
     key = issued and issued.key or "unknown", state = "rejected",
-    survivorSeat = issued and issued.fields.survivorSeat, survivorActor = issued and issued.fields.survivorActor }
+    survivorSeat = issued and issued.fields.survivorSeat, survivorActor = issued and issued.fields.survivorActor,
+    zeroCosts = issued and issued.fields.zeroCosts }
   state.requests[id] = row
   remember(state.acks, row, 32)
   local ctx = worldFor(game, g)
