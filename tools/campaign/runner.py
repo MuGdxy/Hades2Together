@@ -1,0 +1,1240 @@
+"""Drive the local Campaign stage and retain native progression evidence."""
+
+import argparse
+from collections import defaultdict
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+import uuid
+
+
+TOOLS = Path(__file__).resolve().parents[1]
+TOKEN = re.compile(r"[A-Za-z0-9_.-]{1,64}\Z")
+TICKS = re.compile(r"[1-9][0-9]{0,18}\Z")
+ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}\Z")
+PID = re.compile(r"^pid=([1-9][0-9]*) endpoint=127\.0\.0\.1:27780$", re.M)
+SEATS = {"1", "2", "3", "4"}
+QUEST = "QuestRescueFatesTrue"
+RESOURCE = "WeaponPointsRare"
+CREDITS = "EndCredits01"
+# Retail CreditsData.SongDuration is 306 seconds, before the stock exit wait.
+PHASE_LIMIT = {"credits": 420, "presentation": 150, "transition": 90}
+PRESENTATION = {"credits", "presentation", "transition"}
+MAX_ROOM_SECONDS = 15 * 60
+ROUTES = {
+    "underworld": ("F", "G", "H", "I"),
+    "surface": ("N", "O", "P", "Q"),
+}
+# DeathLoopData, RoomDataF and RoomDataN bind these retail departure doors
+# to the stock eligible opening rooms chosen by ChooseStartingRoom.
+DEPARTURES = {
+    "underworld": ("420947", "F", {"F_Opening01", "F_Opening02", "F_Opening03"}),
+    "surface": ("555784", "N", {"N_Opening01"}),
+}
+BOSS_ENCOUNTERS = {
+    "F": {"BossHecate01", "BossHecate02"},
+    "G": {"BossScylla01", "BossScylla02"},
+    "H": {"BossInfestedCerberus01", "BossInfestedCerberus02"},
+    "I": {"BossChronos01", "BossChronos02"},
+    "N": {"BossPolyphemus01", "BossPolyphemus02"},
+    "O": {"BossEris01", "BossEris02"},
+    "P": {"BossPrometheus01", "BossPrometheus02"},
+    "Q": {"BossTyphonHead01", "BossTyphonHead02"},
+}
+MILESTONES = (
+    ("upgrade", "WorldUpgradeAltRunDoor", "true", "surface_open"),
+    ("text", "MorosGrantsSurfacePenaltyCure01", "true", "surface_curse_witnessed"),
+    ("upgrade", "WorldUpgradeSurfacePenaltyCure", "true", "surface_cured"),
+    ("use", "HadesSpear01", "true", "spear_used"),
+    ("upgrade", "WorldUpgradeStormStop", "true", "storm_stop"),
+    ("flag", "TyphonDefeatedWithStormStop", "true", "typhon_after_storm_stop"),
+    ("upgrade", "WorldUpgradeTimeStop", "true", "time_stop"),
+    ("text", "TrueEndingFinale01", "true", "finale"),
+    ("flag", "ReachedTrueEnding", "true", "credits_finished"),
+    ("text", "FatesEpilogue01", "true", "fates_epilogue"),
+    ("quest", QUEST, "CashedOut", "fates_turn_in"),
+)
+
+
+class Blocked(Exception):
+    """A boundary where proceeding would lose evidence or dispatch twice."""
+
+
+def require(condition, reason):
+    if not condition:
+        raise Blocked(reason)
+
+
+def number(value):
+    return int(value) if isinstance(value, str) and re.fullmatch(r"[0-9]{1,16}", value) else None
+
+
+def fields(line):
+    separator = ""
+    if not line.startswith("campaign"):
+        line, separator, reason = line.partition(" reason=")
+    result = {}
+    for field in line.split():
+        key, equals, value = field.partition("=")
+        if equals:
+            require(key not in result, f"Duplicate {key} in authority row")
+            result[key] = value
+    if separator:
+        result["reason"] = reason
+    return result
+
+
+def rows(snapshot, prefix):
+    return [fields(line) for line in snapshot.splitlines() if line.startswith(prefix)]
+
+
+def unique(records, key):
+    result = {}
+    for record in records:
+        value = key(record)
+        require(value not in result, f"Duplicate authority readback for {value}")
+        result[value] = record
+    return result
+
+
+class Snapshot:
+    def __init__(self, payload):
+        raw = payload.get("snapshot", "")
+        self.boot = self.single(raw, "campaignBoot=")
+        self.world = self.single(raw, "campaignWorld=")
+        self.summary = self.single(raw, "stage=")
+        self.offers = rows(raw, "campaignOffer=")
+        for offer in self.offers:
+            offer["token"] = offer.pop("campaignOffer")
+        self.offered = unique(self.offers, lambda row: row["token"])
+        self.facts = rows(raw, "campaignFact=")
+        for fact in self.facts:
+            fact["kind"] = fact.pop("campaignFact")
+        milestones = {(kind, key) for kind, key, _, _ in MILESTONES}
+        self.fact_index = unique([fact for fact in self.facts if (fact.get("kind"), fact.get("key")) in milestones],
+                                 lambda row: (row["kind"], row["key"]))
+        self.acks = unique(rows(raw, "campaignAck="), lambda row: row["campaignAck"])
+        self.events = rows(raw, "campaignEvent=")
+        self.players = payload.get("players", [])
+        self.slots = unique(rows(raw, "stageSeat="), lambda row: row["stageSeat"])
+        self.heroes = unique(rows(raw, "hero id="), lambda row: row["id"])
+        self.hub = {prefix: rows(raw, f"{prefix}=") for prefix in ("hubQuest", "hubQuestCredit", "hubWallet")}
+        match = PID.search(raw)
+        owner = self.boot.get("campaignBoot")
+        started = payload.get("authorityStart")
+        self.identity = [match[1], started, owner] if (match and isinstance(started, str)
+                         and TICKS.fullmatch(started) and int(started) <= 2**63 - 1
+                         and owner and TOKEN.fullmatch(owner)) else []
+        self.generation = number(self.world.get("generation"))
+        self.night = number(self.world.get("night"))
+        self.phase = self.world.get("phase")
+        self.map = self.world.get("map")
+        self.members = self.read_members()
+        self.bindings = self.read_bindings()
+        self.actors = self.bindings if self.summary.get("partyReady") == "true" and all(
+            slot.get("eligible") == "true" for slot in self.slots.values()) else []
+
+    @staticmethod
+    def single(raw, key):
+        result = rows(raw, key)
+        require(len(result) <= 1, f"Multiple {key} rows in one snapshot")
+        return result[0] if result else {}
+
+    def read_members(self):
+        if len(self.players) != 4 or self.slots.keys() != SEATS:
+            return []
+        tokens = {}
+        for player in self.players:
+            seat = str(player.get("requestedSeat"))
+            if seat not in SEATS or seat in tokens:
+                return []
+            expected = "Player" + chr(64 + int(seat))
+            slot = self.slots[seat]
+            token = player.get("connection") or ""
+            if (player.get("requestedName") != expected or player.get("name") != expected
+                    or player.get("managed") != "joined" or player.get("assigned") != seat
+                    or slot.get("reserved") != "true" or slot.get("connected") != "true"
+                    or not re.fullmatch(r"[0-9a-f]{32}", token)):
+                return []
+            tokens[seat] = token
+        return [tokens[str(seat)] for seat in range(1, 5)] if len(set(tokens.values())) == 4 else []
+
+    def read_bindings(self):
+        if self.slots.keys() != SEATS:
+            return []
+        actors = []
+        for seat in sorted(SEATS):
+            slot = self.slots[seat]
+            actor = slot.get("actor")
+            hero = self.heroes.get(actor, {})
+            if (not number(actor) or slot.get("inputBound") != "true" or slot.get("connected") != "true"
+                    or hero.get("seat") != seat or hero.get("alive") != "true"):
+                return []
+            actors.append(actor)
+        return actors if len(set(actors)) == 4 else []
+
+    def value(self, kind, key):
+        return self.fact_index.get((kind, key), {}).get("value")
+
+    def view(self):
+        return dict(world=self.world, offers=self.offers, facts=self.facts,
+                    players=self.players, boot=self.boot, events=self.events)
+
+    def semantic(self):
+        # Tokens, receipt counters, HP and frame counters are not progress.
+        keys = ("generation", "map", "phase", "night", "encounter", "encounterState", "hostiles",
+                "required", "screen", "dialogue", "line", "waiter", "wave", "usedBlockDeath", "heroDead", "handlingDeath")
+        return ([self.world.get(k) for k in keys],
+                sorted((r.get("kind", ""), r.get("key", ""), r.get("id", "")) for r in self.offers),
+                sorted(tuple(sorted(row.items())) for row in self.facts))
+
+    def wallet(self):
+        rows_ = [row for row in self.hub["hubWallet"] if row.get("resource") == RESOURCE]
+        seats = unique(rows_, lambda row: row["hubWallet"])
+        if seats.keys() == SEATS and all(number(row.get("balance")) is not None for row in rows_):
+            return {seat: (number(row["balance"]), row.get("owner")) for seat, row in seats.items()}
+        return {}
+
+    def credits(self):
+        return [row for row in self.hub["hubQuestCredit"] if row["hubQuestCredit"] == QUEST]
+
+
+class Evidence:
+    def __init__(self, source):
+        self.source = source
+        self.last = None
+        self.pending = None
+        self.history = []
+        self.failures = []
+        self.blocked_action = None
+        self.auto_transfers = []
+        self.departures = []
+        self.presentations = []
+        self.rooms = {}
+        self.milestones = {}
+        self.nights = defaultdict(list)
+        self.active_bosses = set()
+        self.completed_bosses = {}
+        self.clears = set()
+        self.room_events = {}
+        self.last_loaded_generation = None
+        self.event_cursor = 0
+        self.high_night = 0
+        self.last_change = 0
+        self.generation_since = None
+        self.credits_since = None
+        self.reward_before = {}
+        self.reward_after = {}
+        self.replay = None
+        self.replay_verified = False
+
+    def mark(self, label, snapshot, event):
+        self.milestones[label] = {
+            "map": snapshot.map, "generation": snapshot.generation, "night": snapshot.night,
+            "record": event["seq"], "at": event["at"],
+        }
+
+    def begin_action(self, intent):
+        before = self.last
+        require(before and not self.pending and not self.replay, "Action journal overlaps an unresolved request")
+        offer = before.offered.get(intent["token"])
+        require(offer and offer["kind"] == intent["kind"] and offer["key"] == intent["key"]
+                and before.world["generation"] == intent["generation"],
+                "Action has no matching live offer at its source generation")
+        require(before.actors or before.phase == "presentation", "Action has no four-actor or stock presentation readback")
+        require(before.actors or intent["kind"] != "clear", "Clear needs four verified actors in the source room")
+        require(not any(row["request"] == intent["request"] for row in self.history + self.failures),
+                "Repeated request id")
+        if self.pickup_subject(offer, before):
+            require(not any(opened["before"]["generation"] == intent["generation"]
+                            and opened["sourceId"] == offer["id"] and opened["sourceName"] == offer["object"]
+                            for opened in self.presentations),
+                    "The stock pickup already opened its presentation in this room")
+        if self.blocked_action:
+            replacement = self.reoffered_exit(before)
+            require(replacement and replacement["token"] == intent["token"],
+                    "The failed exit needs a fresh offer for the same stock door in the same room")
+            self.blocked_action = None
+            self.generation_since = intent["at"]
+        self.pending = (intent, before)
+        if intent["kind"] == "claim" and intent["key"] == QUEST:
+            require("fates_epilogue" in self.milestones and not before.credits() and before.wallet(),
+                    "Fates cash-out needs a prior narrative milestone and four baseline wallets")
+            self.reward_before = before.wallet()
+
+    def check_action(self, current, events):
+        if not self.pending:
+            return
+        intent, before = self.pending
+        ack = current.acks.get(intent["request"])
+        if not ack:
+            return
+        for key in ("generation", "kind", "key", "token"):
+            require(ack.get(key) == intent[key], f"Authority receipt for {intent['request']} disagrees on {key}")
+        state = ack.get("state")
+        require(state in {"accepted", "completed", "rejected", "failed"}, "Unknown authority action receipt state")
+        if self.blocked_action:
+            require(ack == self.blocked_action["ack"], "Authority changed a terminal action receipt")
+            return
+        if state in {"failed", "rejected"}:
+            offer = before.offered[intent["token"]]
+            safe_marker = ("pressed" not in ack and "retryable" not in ack
+                           or ack.get("pressed") == "false" and ack.get("retryable") == "true")
+            retryable = (state == "failed" and ack.get("reason") == "stock_target_unreachable"
+                         and intent["kind"] == "exit" and offer.get("mode") == "use" and number(offer.get("id"))
+                         and before.actors and number(before.world.get("instance")) and safe_marker
+                         and self.exit_scope(current) == self.exit_scope(before))
+            attempt = {**intent, "before": before.world, "after": current.world, "ack": ack,
+                       "offer": offer, "scope": self.exit_scope(before), "retryable": bool(retryable)}
+            self.failures.append(attempt)
+            self.blocked_action = attempt
+            if retryable:
+                self.pending = None
+            return
+        if state != "completed":
+            return
+        offer = before.offered[intent["token"]]
+        if ack.get("reason") == "stock_presentation_observed":
+            subject = self.pickup_subject(offer, before)
+            require(subject and ack.get("pressed") == "true"
+                    and (ack.get("sourceId"), ack.get("sourceName")) == subject,
+                    "Stock pickup presentation receipt disagrees with its native source")
+            self.reconcile_pickup(intent, before, current, ack, subject)
+            return
+        if ack.get("handlerObserved"):
+            require(ack["handlerObserved"] == offer.get("handler") and ack.get("sourceId") == offer.get("id")
+                    and ack.get("sourceName") == offer.get("object"),
+                    "Stock callback receipt disagrees with its original native subject")
+        if intent["kind"] == "exit":
+            if offer.get("autoActivate") == "true":
+                automatic = self.automatic_destination(offer, before)
+                require(automatic and ack.get("reason") == "stock_auto_transition_observed" and ack.get("pressed") == "false"
+                        and ack.get("departureObserved") == "true",
+                        "Stock automatic transfer lacks an explicit no-press departure receipt")
+                self.reconcile_auto_exit(intent, before, current, ack, automatic)
+                return
+            if offer.get("handler") == "UseEscapeDoor":
+                route = self.departure_route(offer, before)
+                require(route and ack.get("pressed") == "true" and (
+                    ack.get("reason") == "stock_use_observed"
+                    or (ack.get("reason") == "stock_departure_observed" and ack.get("departureObserved") == "true")
+                ), "Stock night departure lacks the scoped UseEscapeDoor receipt")
+                self.reconcile_departure(intent, before, current, ack, route)
+                return
+            changed = self.exit_arrived(offer, before, current)
+        elif intent["kind"] == "clear":
+            old, new = number(before.world.get("hostiles")), number(current.world.get("hostiles"))
+            same_room = current.generation == before.generation
+            changed = (same_room and ((old is not None and new is not None and new < old)
+                                      or current.world.get("encounterState") == "complete"
+                                      or current.world.get("bossPhase") != before.world.get("bossPhase")))
+            changed = changed or any(
+                row.get("generation") == intent["generation"]
+                and (row.get("kind") == "bossPhase" or (row.get("kind") == "encounter" and row.get("value") == "complete"))
+                for row in events
+            )
+            changed = changed or (ack.get("reason") == "stock_clear_returned" and (number(ack.get("resolved")) or 0) > 0)
+        elif intent["kind"] == "claim" and intent["key"] == QUEST:
+            changed = current.value("quest", QUEST) == "CashedOut"
+        else:
+            changed = (before.semantic() != current.semantic()
+                       or ack.get("reason") in {"stock_dialogue_advanced", "stock_use_observed",
+                                                "stock_objective_destroyed", "stock_block_death", "stock_enemy_in_reach"})
+        if changed:
+            self.history.append({**intent, "before": before.world, "after": current.world, "ack": ack})
+            self.pending = None
+            if intent["kind"] == "clear":
+                self.clears.add((before.generation, intent["key"]))
+
+    @staticmethod
+    def assigned_destination(offer):
+        if offer.get("handler") != "AttemptUseDoor":
+            return None
+        mode = offer.get("destinationMode")
+        if mode == "assigned":
+            destination = offer.get("destination")
+            require(destination and destination not in {"none", "unknown"}, "Assigned stock exit omitted its destination")
+            return destination
+        if mode is None and offer.get("object") not in {None, "EphyraExitDoorReturn", "EphyraExitDoorReturnNE"}:
+            # Before destinationMode, the adapter used Room.Name as the key;
+            # unassigned previous-room and dynamic actions used the object name.
+            if offer["key"] != offer["object"]:
+                return offer["key"]
+        return None
+
+    def exit_arrived(self, offer, before, current):
+        if current.generation <= before.generation or self.is_unconfirmed(current):
+            return False
+        destination = self.assigned_destination(offer)
+        if destination is None:
+            return True
+        self.scoped_arrival(before, current, destination)
+        return True
+
+    def scoped_arrival(self, before, current, destination, expected_night=None):
+        first_generation = before.generation + 1
+        loaded = self.room_events.get(first_generation, {})
+        require(current.generation == first_generation and current.map == destination and loaded.get("key") == destination,
+                f"Stock exit expected {destination} at generation {first_generation}, "
+                f"but observed {current.map} at generation {current.generation}")
+        if expected_night is None:
+            expected_night = before.world.get("night")
+        require(loaded.get("map") == current.map and loaded.get("night") == current.world.get("night") == expected_night
+                and number(loaded.get("instance")) and loaded["instance"] == current.world.get("instance"),
+                f"Stock exit to {destination} lacks a loaded record for its world, night and room instance")
+        return loaded
+
+    @staticmethod
+    def automatic_destination(offer, before):
+        if (offer.get("kind") != "exit" or offer.get("handler") != "DeathAreaSwitchRoom"
+                or not before.actors or before.world.get("hub") != "true"
+                or not number(before.world.get("instance")) or not number(offer.get("id"))):
+            return None
+        if offer.get("autoActivate") == "true":
+            destination = offer.get("destination")
+            if offer.get("destinationMode") == "assigned" and destination == offer.get("key"):
+                return destination
+        # This retail object has AutoActivate=true in DeathLoopData even in
+        # the older adapter which published it as mode=use.
+        if ("autoActivate" not in offer and offer.get("mode") == "use" and before.map == "Hub_Main"
+                and offer.get("id") == "391697" and offer.get("object") == "PreRunExit"
+                and offer.get("key") == "Hub_PreRun"):
+            return "Hub_PreRun"
+        return None
+
+    def rejected_auto_destination(self):
+        if not self.pending or not self.blocked_action:
+            return None
+        ack = self.blocked_action["ack"]
+        if ack.get("state") == "rejected" and ack.get("reason") == "action_scope_changed" and ack.get("pressed") == "false":
+            return self.automatic_destination(self.blocked_action["offer"], self.pending[1])
+        return None
+
+    @staticmethod
+    def departure_route(offer, before):
+        route = offer.get("route")
+        definition = DEPARTURES.get(route)
+        if (definition and offer.get("kind") == "exit" and offer.get("handler") == "UseEscapeDoor"
+                and offer.get("mode") == "use" and offer.get("id") == definition[0]
+                and before.map == "Hub_PreRun" and before.world.get("hub") == "true"
+                and before.phase in {"hub", "retired"} and before.actors and before.night
+                and number(before.world.get("instance"))):
+            return route
+        return None
+
+    def rejected_departure_route(self):
+        if not self.pending or not self.blocked_action:
+            return None
+        ack = self.blocked_action["ack"]
+        if ack.get("state") == "rejected" and ack.get("reason") == "action_scope_changed" and ack.get("pressed") == "true":
+            return self.departure_route(self.blocked_action["offer"], self.pending[1])
+        return None
+
+    @staticmethod
+    def newer_room_event(before, loaded):
+        source_cursor = number(before.events[-1]["campaignEvent"]) if before.events else 0
+        return number(loaded["campaignEvent"]) > source_cursor and loaded["instance"] != before.world["instance"]
+
+    def reconcile_auto_exit(self, intent, before, current, ack, destination):
+        if current.generation <= before.generation or self.is_unconfirmed(current):
+            return
+        loaded = self.scoped_arrival(before, current, destination)
+        require(self.newer_room_event(before, loaded),
+                f"Stock automatic transfer to {destination} lacks a newer room instance and event")
+        if ack.get("state") == "completed":
+            require(ack.get("arrivedGeneration") == loaded["generation"],
+                    f"Stock automatic transfer to {destination} reported a different arrival generation")
+        if not current.actors:
+            return
+        self.auto_transfers.append({"request": intent["request"], "token": intent["token"], "before": before.world,
+                                    "after": current.world, "loaded": loaded, "ack": ack})
+        self.pending = None
+        self.blocked_action = None
+
+    def reconcile_departure(self, intent, before, current, ack, route):
+        if current.generation <= before.generation or self.is_unconfirmed(current):
+            return
+        _, biome, openings = DEPARTURES[route]
+        require(current.map in openings and current.world.get("biome") == biome
+                and current.world.get("roomDepth") == "1" and current.world.get("dream") == "false"
+                and current.world.get("hub") == "false" and current.phase in {"active", "presentation"},
+                f"Stock {route} departure did not load a non-dream opening room at depth 1: {current.map}")
+        night = str(before.night + 1)
+        loaded = self.scoped_arrival(before, current, current.map, expected_night=night)
+        require(self.newer_room_event(before, loaded) and loaded.get("dream") == "false",
+                f"Stock {route} departure lacks a fresh non-dream opening event on night {night}")
+        if ack.get("reason") == "stock_departure_observed":
+            require(ack.get("arrivedGeneration") == loaded["generation"]
+                    and ack.get("arrivedNight") == night and ack.get("destination") == current.map,
+                    f"Stock {route} departure receipt reported a different opening, generation or night")
+        if current.phase != "active" or not current.actors:
+            return
+        self.departures.append({"request": intent["request"], "token": intent["token"], "route": route,
+                                "before": before.world, "after": current.world, "loaded": loaded, "ack": ack})
+        self.pending = None
+        self.blocked_action = None
+
+    @staticmethod
+    def pickup_subject(offer, before):
+        subject = offer.get("object")
+        if (offer.get("kind") == "interact" and offer.get("handler") == "UseLoot" and offer.get("mode") == "use"
+                and number(offer.get("id")) and subject and subject == offer.get("key")
+                and before.actors and before.world.get("screen") == "none"
+                and number(before.world.get("instance")) and before.night
+                and before.world.get("pickupId") != offer["id"]):
+            return offer["id"], subject
+        return None
+
+    def rejected_pickup_subject(self):
+        if not self.pending or not self.blocked_action:
+            return None
+        ack = self.blocked_action["ack"]
+        if (ack.get("state") == "rejected" and ack.get("reason") == "action_scope_changed"
+                and ack.get("pressed") in {None, "true"}):
+            return self.pickup_subject(self.blocked_action["offer"], self.pending[1])
+        return None
+
+    def reconcile_pickup(self, intent, before, current, ack, subject):
+        scope = ("generation", "instance", "night", "map")
+        require(all(current.world.get(field) == before.world.get(field) for field in scope),
+                "Stock pickup presentation left its original room scope")
+        world = current.world
+        if (current.phase != "presentation" or world.get("handlingDeath") == "true"
+                or world.get("heroDead") != before.world.get("heroDead")):
+            return
+        screen = world.get("screen")
+        dialogue = (screen == "Dialog" and world.get("waiter") == "NarrativeLineNextInput"
+                    and world.get("dialogue") not in {None, "none", "unknown"})
+        choice = screen == "UpgradeChoice" and any(
+            offer.get("kind") == "boon" and offer.get("source") == subject[1] for offer in current.offers)
+        if not (dialogue or choice) or world.get("pickupId") in {None, "none", "unknown"}:
+            return
+        require((world["pickupId"], world.get("pickupName")) == subject,
+                "Live stock pickup presentation belongs to a different object")
+        if current.bindings != before.actors:
+            return
+        require(current.summary.get("roomReady") == "true"
+                and all(current.summary.get(field) == world.get(field) for field in ("map", "instance"))
+                and current.summary.get("mapGeneration") == world.get("generation"),
+                "The bound seats do not belong to the stock pickup room")
+        self.presentations.append({"request": intent["request"], "token": intent["token"],
+                                   "sourceId": subject[0], "sourceName": subject[1],
+                                   "before": before.world, "after": world, "actors": current.bindings, "ack": ack})
+        self.pending = None
+        self.blocked_action = None
+
+    @staticmethod
+    def exit_scope(snapshot):
+        return [snapshot.actors, *(snapshot.world.get(field) for field in
+                ("generation", "map", "night", "instance", "phase", "encounter", "encounterState", "screen"))]
+
+    def reoffered_exit(self, snapshot):
+        failure = self.blocked_action
+        if not failure or not failure["retryable"] or not snapshot.actors or self.exit_scope(snapshot) != failure["scope"]:
+            return
+        stock = failure["offer"]
+        spent = {attempt["token"] for attempt in self.failures if attempt["generation"] == failure["generation"]}
+        offers = [offer for offer in snapshot.offers if offer["token"] not in spent
+                  and all(offer.get(field) == stock.get(field)
+                          for field in ("kind", "key", "id", "mode", "object", "handler"))
+                  and self.assigned_destination(offer) == self.assigned_destination(stock)]
+        return offers[0] if len(offers) == 1 else None
+
+    def new_events(self, snapshot):
+        result = []
+        cursor = 0
+        for row in snapshot.events:
+            seq = number(row.get("campaignEvent"))
+            require(seq and (cursor == 0 or seq == cursor + 1), "Stock event sequence was reordered, repeated or skipped")
+            cursor = seq
+            if seq > self.event_cursor:
+                result.append(row)
+        if self.event_cursor:
+            require(cursor >= self.event_cursor and (not result or
+                    number(result[0]["campaignEvent"]) == self.event_cursor + 1),
+                    "Stock event history was reset or its retained window was lost")
+        if cursor:
+            self.event_cursor = cursor
+        for row in result:
+            if row.get("kind") == "room" and row.get("value") == "loaded":
+                generation = number(row.get("generation"))
+                prior = self.room_events.setdefault(generation, row)
+                require(prior == row, "Two loaded-room events reported for one generation")
+        return result
+
+    def observe(self, current, event):
+        before = self.last
+        require(current.identity and current.boot.get("intact") == "true"
+                and current.summary.get("stage") == "Campaign"
+                and current.summary.get("saveDisabled") == "true"
+                and current.world.get("campaignWorld") == "1" and current.generation and current.members,
+                "Missing intact Campaign world or four ordinary connected player welcomes")
+        require(current.phase in {*PRESENTATION, "hub", "retired", "active"},
+                f"Unknown stock phase {current.phase}")
+        require(current.summary.get("partyReady") != "true" or current.actors, "Party-ready row disagrees with actor bindings")
+        if not before:
+            expected = dict(source="new-game", fresh="true", map="F_Opening01", illegal="false", runs="0", questFlags="0",
+                            nonDefaultWorldUpgrades="0")
+            require(all(current.boot.get(k) == v for k, v in expected.items())
+                    and current.world["generation"] == current.boot.get("generation")
+                    and current.map == expected["map"] and current.actors and not current.acks,
+                    "Fresh stock opening with four distinct playable actors was not observed")
+            require(all(current.value(kind, key) != value for kind, key, value, _ in MILESTONES),
+                    "Opening already contains endgame milestone flags")
+            self.mark("fresh_opening", current, event)
+        else:
+            require(current.identity == before.identity and current.boot == before.boot, "Authority process or stock world changed")
+            require(current.members == before.members, "Four-client continuity was lost or a worker was replaced")
+            require(current.generation >= before.generation and (not current.night or current.night >= self.high_night),
+                    "Stock map generation or night serial moved backward")
+            require(current.generation != before.generation or current.map == before.map
+                    or self.is_unconfirmed(before) or self.is_unconfirmed(current), "Stock map changed without a generation change")
+        events = self.new_events(current)
+        last_loaded = self.last_loaded_generation
+        if last_loaded is not None and not self.is_unconfirmed(current) and current.generation > last_loaded:
+            require(current.generation - last_loaded <= 128
+                    and all(generation in self.room_events for generation in range(last_loaded + 1, current.generation + 1)),
+                    "A stock room generation is missing from continuity evidence")
+            require(self.pending or before.phase in PRESENTATION or current.phase in PRESENTATION
+                    or before.world.get("heroDead") == "true" or current.world.get("handlingDeath") == "true"
+                    or current.phase in {"hub", "retired"},
+                    "Stock room changed without an outstanding action or observed stock transition")
+        if not self.is_unconfirmed(current):
+            self.last_loaded_generation = current.generation
+        if not before or current.generation != before.generation:
+            self.generation_since = event["at"]
+        if current.actors and not self.is_unconfirmed(current):
+            require(current.world.get("generation") == current.summary.get("mapGeneration")
+                    and current.map == current.summary.get("map"), "Four actors do not belong to the reported stock room")
+            known = self.rooms.setdefault(current.generation, current.map)
+            require(known == current.map, "Playable room identity changed inside its generation")
+        self.high_night = max(self.high_night, current.night or 0)
+        old_history = len(self.history)
+        self.check_action(current, events)
+        automatic = self.rejected_auto_destination()
+        departure = self.rejected_departure_route()
+        pickup = self.rejected_pickup_subject()
+        if automatic or departure or pickup:
+            intent, source = self.pending
+            ack = current.acks.get(intent["request"])
+            if ack == self.blocked_action["ack"]:
+                if automatic:
+                    self.reconcile_auto_exit(intent, source, current, ack, automatic)
+                elif departure:
+                    self.reconcile_departure(intent, source, current, ack, departure)
+                else:
+                    self.reconcile_pickup(intent, source, current, ack, pickup)
+        self.record_boss(current, events, event)
+        self.record_story(before, current, event)
+        self.check_replay(current, event)
+        if not before or current.semantic() != before.semantic() or len(self.history) != old_history or any(
+                row.get("kind") in {"room", "bossPhase"} for row in events):
+            self.last_change = event["at"]
+        self.last = current
+
+    @staticmethod
+    def is_unconfirmed(snapshot):
+        return snapshot.phase == "transition" or snapshot.map in {"none", "unknown", "unconfirmed"}
+
+    def record_boss(self, snapshot, events, event):
+        world = snapshot.world
+        generation = snapshot.generation
+        if (snapshot.actors and world.get("dream") == "false" and snapshot.night
+                and re.fullmatch(r"[FGHINOPQ]_Boss0[12]", snapshot.map or "")
+                and world.get("encounter") in BOSS_ENCOUNTERS[snapshot.map[0]]
+                and world.get("encounterState") == "active"):
+            self.active_bosses.add((generation, snapshot.night, snapshot.map, world.get("encounter")))
+        completions = [
+            (number(row.get("generation")), number(row.get("night")), row.get("map"), row.get("key"))
+            for row in events if row.get("kind") == "encounter" and row.get("value") == "complete"
+            and row.get("dream") == "false"
+        ]
+        if world.get("dream") == "false" and world.get("encounterState") == "complete":
+            completions.append((generation, snapshot.night, snapshot.map, world.get("encounter")))
+        # Keep completion eligible until an exact clear receipt has arrived.
+        for identity in completions:
+            if identity in self.active_bosses:
+                self.completed_bosses.setdefault(identity, event["seq"])
+        for identity, record in list(self.completed_bosses.items()):
+            if (identity[0], identity[3]) not in self.clears:
+                continue
+            self.active_bosses.remove(identity)
+            del self.completed_bosses[identity]
+            boss_map = identity[2]
+            for route, order in ROUTES.items():
+                chain = self.nights[(route, identity[1])]
+                if len(chain) < len(order) and boss_map[0] == order[len(chain)]:
+                    chain.append({"map": boss_map, "generation": identity[0], "night": identity[1], "record": record})
+                    if len(chain) == len(order) and route not in self.milestones:
+                        self.milestones[route] = list(chain)
+
+    def record_story(self, before, snapshot, event):
+        if snapshot.map == CREDITS and snapshot.phase == "credits" and self.credits_since is None:
+            require("finale" in self.milestones, "Credits began before the verified stock finale")
+            self.credits_since = event["at"]
+            self.mark("credits_started", snapshot, event)
+        prerequisites = {
+            "surface_open": (),
+            "surface_curse_witnessed": ("surface_open",),
+            "surface_cured": ("surface_curse_witnessed",),
+            "spear_used": (),
+            "storm_stop": ("underworld", "surface", "surface_cured", "spear_used"),
+            "typhon_after_storm_stop": ("storm_stop",),
+            "time_stop": ("typhon_after_storm_stop",),
+            "finale": ("time_stop",),
+            "credits_finished": ("credits_started",),
+            "fates_epilogue": ("credits_finished",),
+            "fates_turn_in": ("fates_epilogue",),
+        }
+        witnessed = set(self.milestones)
+        for kind, key, value, label in MILESTONES:
+            if snapshot.value(kind, key) != value or label in witnessed:
+                continue
+            require(before and before.value(kind, key) != value
+                    and set(prerequisites[label]).issubset(witnessed),
+                    f"Stock milestone {key} appeared without its earlier evidence")
+            if label in {"surface_open", "surface_cured", "storm_stop", "time_stop", "fates_turn_in"}:
+                offer_kind = "claim" if label == "fates_turn_in" else "recipe"
+                require(any(action["kind"] == offer_kind and action["key"] == key for action in self.history)
+                        or (self.pending and self.pending[0]["kind"] == offer_kind and self.pending[0]["key"] == key),
+                        f"No matching stock action for {key}")
+            self.mark(label, snapshot, event)
+
+    def reward_check(self):
+        snapshot = self.last
+        if "fates_turn_in" not in self.milestones or not self.reward_before:
+            return
+        authority_quest = [row for row in snapshot.hub["hubQuest"] if row["hubQuest"] == QUEST]
+        credits = snapshot.credits()
+        after = snapshot.wallet()
+        if len(authority_quest) != 1 or authority_quest[0].get("status") != "CashedOut" or len(credits) != 4 or not after:
+            return
+        if {row.get("seat") for row in credits} != SEATS:
+            return
+        events = {row.get("event") for row in credits}
+        if len(events) != 1 or not next(iter(events)):
+            return
+        hosts = [seat for seat, (_, owner) in after.items() if owner == "stock"]
+        if len(hosts) != 1 or not snapshot.actors:
+            return
+        host = hosts[0]
+        if (snapshot.world.get("primarySeat") != host
+                or snapshot.world.get("primaryActor") != snapshot.slots[host]["actor"]):
+            return
+        for row in credits:
+            seat = row["seat"]
+            stock = seat == host
+            balance, owner = after[seat]
+            initial, initial_owner = self.reward_before[seat]
+            if (owner != initial_owner or owner != ("stock" if stock else "guest") or balance != initial + 3
+                    or row.get("resources") != f"{RESOURCE}:3"
+                    or row.get("status") != ("stock-credited" if stock else "credited")):
+                return
+        return host, after, credits
+
+    def begin_replay(self, event):
+        verified = self.reward_check()
+        require(not self.pending and not self.replay and not self.replay_verified and verified
+                and verified[0] == event["seat"], "The cash-out does not prove four correct beneficiaries")
+        self.replay = event
+        self.reward_after = {"balances": verified[1], "credits": verified[2]}
+
+    def check_replay(self, snapshot, event):
+        if not self.replay:
+            return
+        seat = self.replay["seat"]
+        player = next(player for player in snapshot.players if str(player["requestedSeat"]) == seat)
+        expected = f"questResult={QUEST} rejected reason=already-cashed-out"
+        log = player.get("clientReceipt") or ""
+        replies = [line for line in log.splitlines() if line.startswith(f"questResult={QUEST} ")]
+        if not replies or replies[-1] == self.replay.get("prior"):
+            return
+        require(replies[-1] == expected, f"Stock quest replay was unverified: {replies[-1]}")
+        require(snapshot.wallet() == self.reward_after["balances"] and snapshot.credits() == self.reward_after["credits"],
+                "Cash-out replay changed the wallet or credit ledger")
+        self.replay = None
+        self.replay_verified = True
+        self.mark("fates_reward_and_replay", snapshot, event)
+
+    def result(self, target, rooms):
+        if self.blocked_action:
+            return None
+        if rooms:
+            return "diagnostic" if len(self.rooms) >= rooms and self.last.actors and not self.pending else None
+        required = {"credits_finished"} if target == "main" else {"credits_finished", "fates_reward_and_replay"}
+        if required.issubset(self.milestones) and self.last.actors and not self.pending and not self.replay:
+            return "pass" if self.source == "native" else "fixture"
+        return None
+
+
+def atomic_json(path, value):
+    temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        temporary.write_text(json.dumps(value, ensure_ascii=True) + "\n", encoding="utf-8")
+        for attempt in range(4):
+            try:
+                os.replace(temporary, path)
+                break
+            except PermissionError:
+                if attempt == 3:
+                    raise
+                time.sleep(0.05)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def physical(path):
+    for part in (*reversed(path.parents), path):
+        try:
+            stat = part.lstat()
+        except FileNotFoundError:
+            continue
+        require(not part.is_symlink() and not getattr(stat, "st_file_attributes", 0) & 0x400,
+                f"Campaign evidence needs physical paths: {part.name}")
+    return path
+
+
+@contextmanager
+def writer_lock(directory):
+    import msvcrt
+
+    with physical(directory / "driver.lock").open("a+b") as lock:
+        try:
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as error:
+            raise Blocked("Another driver already owns this campaign") from error
+        yield
+
+
+class Journal:
+    def __init__(self, directory, owner):
+        self.directory = directory
+        self.owner = owner
+        self.path = physical(directory / "events.jsonl")
+        self.evidence = Evidence("native")
+        self.seq = 0
+        self.latest = None
+        self.terminal = None
+        self.confirmed = 0
+        self.failed_actions = 0
+        self.observed_transfers = 0
+        self.observed_departures = 0
+        self.observed_presentations = 0
+        self.last_notice = None
+        self.queued = set()
+        if self.path.exists():
+            with self.path.open("r+b") as file:
+                while line := file.readline():
+                    if not line.endswith(b"\n"):
+                        # A killed writer can leave a partial final record.
+                        file.truncate(file.tell() - len(line))
+                        break
+                    self.apply(json.loads(line))
+
+    def apply(self, event):
+        require(event["seq"] == self.seq + 1 and event["runId"] == self.owner["runId"],
+                "Transcript sequence or campaign identity is broken")
+        self.seq = event["seq"]
+        kind = event["kind"]
+        if kind == "observation":
+            self.evidence.observe(Snapshot(event["payload"]), event)
+            self.latest = event
+        elif kind == "intent":
+            self.evidence.begin_action(event["intent"])
+        elif kind == "reward_replay":
+            self.evidence.begin_replay(event)
+        elif kind == "confirmation":
+            require(self.confirmed < len(self.evidence.history)
+                    and event["action"] == self.evidence.history[self.confirmed],
+                    "Action confirmation disagrees with its native receipt")
+            self.confirmed += 1
+        elif kind == "action_failure":
+            require(self.failed_actions < len(self.evidence.failures)
+                    and event["action"] == self.evidence.failures[self.failed_actions],
+                    "Failed action record disagrees with its native receipt")
+            self.failed_actions += 1
+        elif kind == "observed_auto_transfer":
+            require(self.observed_transfers < len(self.evidence.auto_transfers)
+                    and event["transfer"] == self.evidence.auto_transfers[self.observed_transfers],
+                    "Observed automatic transfer disagrees with its stock room evidence")
+            self.observed_transfers += 1
+        elif kind == "observed_departure":
+            require(self.observed_departures < len(self.evidence.departures)
+                    and event["departure"] == self.evidence.departures[self.observed_departures],
+                    "Observed night departure disagrees with its stock opening evidence")
+            self.observed_departures += 1
+        elif kind == "observed_presentation":
+            require(self.observed_presentations < len(self.evidence.presentations)
+                    and event["presentation"] == self.evidence.presentations[self.observed_presentations],
+                    "Observed presentation disagrees with its stock pickup evidence")
+            self.observed_presentations += 1
+        elif kind == "queue":
+            request = event.get("request")
+            if request is None and (match := re.match(r"queued env campaign ([^ ]+) ", event["message"])):
+                request = match[1]
+            if request:
+                self.queued.add(request)
+        elif kind == "result" and event.get("status") in {"pass", "diagnostic"}:
+            require(event["status"] == self.evidence.result(self.owner["target"], self.owner["rooms"]),
+                    "Recorded result is missing its proof")
+            self.terminal = event
+        else:
+            require(kind in {"driver", "diagnosis", "result"}, f"Unknown transcript record {kind}")
+
+    def add(self, kind, **values):
+        event = dict(seq=self.seq + 1, at=time.time(), kind=kind, runId=self.owner["runId"], **values)
+        # Validate before append. A failed observation is logged as diagnosis,
+        # leaving the last confirmed evidence prefix available to a restart.
+        self.apply(event)
+        with self.path.open("ab") as file:
+            file.write((json.dumps(event, ensure_ascii=True, separators=(",", ":")) + "\n").encode("ascii"))
+            file.flush()
+            os.fsync(file.fileno())
+
+    def publish(self, status, message, version):
+        proof = self.evidence
+        snapshot = proof.last
+        state = dict(snapshot.world) if snapshot else {}
+        pending = proof.pending[0] if proof.pending else proof.replay
+        goal = f"{self.owner['rooms']} playable room arrivals" if self.owner["rooms"] else self.owner["target"]
+        summary = [
+            f"{status.upper()} · {self.owner['id']} · {goal}",
+            message,
+            f"Players PlayerA, PlayerB, PlayerC, PlayerD · run {self.owner['runId']} · code {version}",
+            (f"Last confirmed room {snapshot.map} (generation {snapshot.generation}, night {snapshot.world.get('night')}, "
+             f"{snapshot.phase}); actors {', '.join(snapshot.actors) or 'presentation'}."
+             if snapshot else "Waiting for the first confirmed playable stock room."),
+            f"Confirmed rooms {len(proof.rooms)} · confirmed actions {len(proof.history)} · milestones "
+            + (", ".join(proof.milestones) or "none"),
+            f"Evidence {self.path}",
+        ]
+        if pending:
+            summary.insert(-1, "Pending " + (f"{pending['kind']} {pending['key']} request {pending['request']}"
+                                             if "request" in pending else f"quest replay from seat {pending['seat']}"))
+        failure = proof.failures[-1] if proof.failures else None
+        if failure:
+            summary.insert(-1, f"Failed actions {len(proof.failures)} · last {failure['kind']} {failure['key']} "
+                          f"request {failure['request']} · {failure['ack']['state']} {failure['ack'].get('reason', '')}")
+        if proof.auto_transfers:
+            summary.insert(-1, f"Observed automatic transfers {len(proof.auto_transfers)}")
+        if proof.departures:
+            summary.insert(-1, f"Observed night departures {len(proof.departures)}")
+        if proof.presentations:
+            summary.insert(-1, f"Observed loot presentations {len(proof.presentations)}")
+        if status == "failed" and snapshot:
+            available = ", ".join(f"{offer.get('kind')} {offer.get('key')}" for offer in snapshot.offers[:10])
+            summary.insert(-1, "Last live offers " + (available or "none"))
+        result = dict(id=self.owner["id"], runId=self.owner["runId"], target=self.owner["target"],
+                      rooms=self.owner["rooms"], status=status, message=message, codeVersion=version,
+                      updatedAt=datetime.now(timezone.utc).isoformat(), driverPid=os.getpid(), lastConfirmed=state, pending=pending,
+                      authority=snapshot.identity if snapshot else None, milestones=proof.milestones,
+                      confirmedActions=len(proof.history), confirmedRooms=len(proof.rooms),
+                      failedActions=len(proof.failures), lastFailure=failure,
+                      observedAutoTransfers=len(proof.auto_transfers),
+                      observedDepartures=len(proof.departures),
+                      observedPresentations=len(proof.presentations),
+                      transcript=str(self.path), summary="\n".join(summary))
+        atomic_json(physical(self.directory / "status.json"), result)
+        notice = (status, state.get("map"), state.get("generation"), message)
+        if notice != self.last_notice and status in {"preparing", "starting", "connecting", "running"}:
+            room = f" {state['map']} g{state['generation']}" if state else ""
+            print(f"[{status}{room}] {message}", flush=True)
+        self.last_notice = notice
+        return result
+
+
+class Stage:
+    def __init__(self, store, owner):
+        self.owner = owner
+        self.environment = dict(os.environ, H2T_STAGE_ROOT=str(store), H2T_CAMPAIGN_DRIVER=owner["runId"])
+        self.root = store / owner["id"]
+        self.preparation = store / ".prepare" / owner["id"]
+        self.evidence = physical(store / ".campaign" / owner["id"])
+
+    def call(self, op, *arguments):
+        cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(TOOLS / "h2t.ps1"),
+               "stage", op, self.owner["id"], *arguments]
+        try:
+            # A Windows launcher may leave a native grandchild alive. Files
+            # let the command finish or time out without waiting for pipe EOF.
+            with tempfile.TemporaryFile(dir=self.evidence) as output, tempfile.TemporaryFile(dir=self.evidence) as errors:
+                result = subprocess.run(cmd, env=self.environment, stdout=output, stderr=errors,
+                                        timeout=20, check=False, creationflags=subprocess.CREATE_NO_WINDOW)
+                output.seek(0)
+                errors.seek(0)
+                stdout = output.read().decode("utf-8", errors="replace")
+                stderr = errors.read(4000).decode("utf-8", errors="replace")
+        except subprocess.TimeoutExpired as error:
+            raise Blocked(f"Stage {op} took over 20 seconds. Inspect the selected stage and its process receipts.") from error
+        if result.returncode:
+            raise Blocked(f"Stage {op} failed: {stderr.strip()[:1500] or stdout.strip()[:1500]}")
+        try:
+            return json.loads(stdout)
+        except ValueError as error:
+            raise Blocked(f"Stage {op} did not return its JSON response") from error
+
+    def start(self, journal, version):
+        if not self.preparation.exists() and not self.root.exists():
+            require(not journal.latest, "Owned stage disappeared after its initial receipt")
+            journal.publish("preparing", "Preparing a new isolated Campaign package.", version)
+            self.call("prepare", "Campaign")
+        deadline = time.monotonic() + 180
+        started = False
+        connected = False
+        while time.monotonic() < deadline:
+            stage = self.call("status")
+            require(stage.get("preset") == "Campaign" and stage.get("driverOwned"),
+                    "The selected package was not prepared by this driver. Use a fresh ID.")
+            state = stage.get("state")
+            require(state not in {"error", "stopped", "already-stopped"},
+                    stage.get("error") or "The owned authority stopped. Start a new campaign on a fresh ID.")
+            if state == "staged":
+                require(not journal.latest and not started, "The owned live authority is no longer available")
+                journal.publish("starting", "Launching the save-disabled stock opening.", version)
+                self.call("start")
+                started = True
+            if stage.get("canAct"):
+                current = Snapshot(stage)
+                if journal.latest:
+                    return stage
+                if current.members and current.actors and current.boot.get("intact") == "true":
+                    return stage
+                players = stage.get("players", [])
+                if not connected and any(p["managed"] in {"idle", "exited", "disconnected"} for p in players):
+                    if PID.search(stage.get("snapshot", "")):
+                        journal.publish("connecting", "Waiting for PlayerA–D TCP welcomes and four stock actors.", version)
+                        self.call("connect", "all")
+                        connected = True
+            time.sleep(1)
+        raise Blocked("Timed out preparing, launching or joining the stock opening. Check stage status, boot assertion and the four worker logs.")
+
+
+def code_version():
+    try:
+        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=TOOLS, text=True, timeout=5).strip()
+        dirty = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"],
+                                        cwd=TOOLS, text=True, timeout=5).strip()
+        return sha + (" (working tree modified)" if dirty else "")
+    except (OSError, subprocess.SubprocessError):
+        return "unavailable"
+
+
+def dispatch(stage, journal, version, current, token):
+    offer = current.offered.get(token) if isinstance(token, str) and TOKEN.fullmatch(token) else None
+    require(offer and offer.get("kind") and offer.get("key"), "Route policy selected an unavailable stock action")
+    request = "r" + uuid.uuid4().hex
+    intent = dict(request=request, token=token, generation=current.world["generation"],
+                  kind=offer["kind"], key=offer["key"], at=time.time())
+    intent.update({key: offer[key] for key in ("id", "offset", "category", "handler") if key in offer})
+    journal.add("intent", intent=intent)
+    journal.publish("running", f"{offer['kind']} {offer['key']}", version)
+    response = stage.call("env", "campaign", request, intent["generation"], token)
+    journal.add("queue", request=request, message=response["message"])
+
+
+def recover_pending(stage, journal, payload, current, intent):
+    """Close the journal/append crash window with the same deduplicated id."""
+    request = intent["request"]
+    exact_offer = current.offered.get(intent["token"], {})
+    if (request in journal.queued or request in current.acks or payload.get("queued") is not False
+            or current.world["generation"] != intent["generation"]
+            or any(exact_offer.get(field) != intent[field] for field in ("kind", "key"))):
+        return
+    response = stage.call("env", "campaign", request, intent["generation"], intent["token"])
+    journal.add("queue", request=request, message=response["message"], resumed=True)
+    return time.time()
+
+
+def drive(stage, journal, version):
+    try:
+        from route import next_action
+    except ImportError as error:
+        raise Blocked("The Campaign route policy could not load. Use the integrated checkout with tools/campaign/route.py.") from error
+
+    proof = journal.evidence
+    target = journal.owner["target"]
+    rooms = journal.owner["rooms"]
+    restart_intent = proof.pending[0] if proof.pending else None
+    prior_failure = proof.blocked_action
+    recovered_at = None
+    payload = stage.start(journal, version)
+    last_read = time.monotonic()
+    while True:
+        raw = payload.get("snapshot", "")
+        worlds = rows(raw, "campaignWorld=")
+        if payload.get("canAct") and worlds and number(worlds[0].get("generation")):
+            require(payload.get("driverOwned"), "Campaign stage ownership changed")
+            last_read = time.monotonic()
+            # Every action and terminal decision uses this freshly checked snapshot.
+            observation = {
+                "snapshot": raw, "authorityStart": payload.get("authorityStart"), "players": payload["players"],
+            }
+            if (not journal.latest or observation != journal.latest["payload"]
+                    or time.time() - journal.latest["at"] >= 5):
+                journal.add("observation", payload=observation)
+            while journal.confirmed < len(proof.history):
+                journal.add("confirmation", action=proof.history[journal.confirmed])
+            while journal.failed_actions < len(proof.failures):
+                journal.add("action_failure", action=proof.failures[journal.failed_actions])
+            while journal.observed_transfers < len(proof.auto_transfers):
+                journal.add("observed_auto_transfer", transfer=proof.auto_transfers[journal.observed_transfers])
+            while journal.observed_departures < len(proof.departures):
+                journal.add("observed_departure", departure=proof.departures[journal.observed_departures])
+            while journal.observed_presentations < len(proof.presentations):
+                journal.add("observed_presentation", presentation=proof.presentations[journal.observed_presentations])
+            current = proof.last
+            failure = proof.blocked_action
+            auto_wait = proof.rejected_auto_destination()
+            departure_wait = proof.rejected_departure_route()
+            pickup_wait = proof.rejected_pickup_subject()
+            if failure and not (auto_wait or departure_wait or pickup_wait):
+                ack = failure["ack"]
+                detail = f"{failure['kind']} {failure['key']}: {ack['state']} ({ack.get('reason', 'no reason')})"
+                if not failure["retryable"]:
+                    raise Blocked(f"{detail}. The original request remains unresolved. Inspect its native receipt.")
+                if failure is not prior_failure:
+                    raise Blocked(f"{detail}. No Use was sent. Resume this campaign when the authority reoffers the same door.")
+                replacement = proof.reoffered_exit(current)
+                require(replacement, f"{detail}. Waiting for a fresh live offer for the same stock door in the same room.")
+                dispatch(stage, journal, version, current, replacement["token"])
+                prior_failure = None
+                time.sleep(0.7)
+                payload = stage.call("status")
+                continue
+            now = time.time()
+            require(now - proof.generation_since < MAX_ROOM_SECONDS,
+                    "No newer stock room loaded within 15 minutes. Check the last confirmed action and current stock offers.")
+            result = proof.result(target, rooms)
+            if result:
+                message = ("The requested stock milestones were verified in one four-player world." if result == "pass"
+                           else "Room limit reached. This is a diagnostic result.")
+                journal.add("result", status=result, message=message)
+                return result, message
+            if proof.pending or proof.replay:
+                pending = proof.pending[0] if proof.pending else proof.replay
+                if proof.pending and pending is restart_intent and not failure:
+                    recovered_at = recover_pending(stage, journal, payload, current, pending)
+                    restart_intent = None
+                limit = PHASE_LIMIT.get(current.phase, 65)
+                if current.map == CREDITS:
+                    limit = PHASE_LIMIT["credits"]
+                require(time.time() - (recovered_at or pending["at"]) < limit,
+                        f"No verified stock effect for {pending.get('kind', 'quest replay')} "
+                        f"{pending.get('key', '')} request {pending.get('request', 'TCP')}; "
+                        f"inspect stage status, current offers, ACKs and player receipts.")
+                if auto_wait:
+                    message = f"Waiting for stock automatic arrival at {auto_wait} with four rebound actors."
+                elif departure_wait:
+                    message = f"Waiting for the new stock {departure_wait} night with four rebound actors."
+                elif pickup_wait:
+                    message = f"Waiting for the live stock pickup presentation for {pickup_wait[1]} ({pickup_wait[0]})."
+                else:
+                    message = "Waiting for native action confirmation."
+                journal.publish("running", message, version)
+            else:
+                recovered_at = None
+                complete_narrative = target == "epilogue" and "fates_turn_in" in proof.milestones
+                stock_reward = proof.reward_check() if complete_narrative else None
+                quest_close = next((offer for offer in current.offers if offer["kind"] == "close"
+                                    and offer["key"] == "QuestLog"), None)
+                if stock_reward and not proof.replay_verified and current.actors and current.world.get("screen", "none") == "none":
+                    seat = stock_reward[0]
+                    player = next(player for player in current.players if str(player["requestedSeat"]) == seat)
+                    previous = [line for line in (player.get("clientReceipt") or "").splitlines()
+                                if line.startswith(f"questResult={QUEST} ")]
+                    require(not previous, "A prior TCP quest result prevents a fresh duplicate replay")
+                    journal.add("reward_replay", seat=seat, prior=None)
+                    response = stage.call("quest", "claim", seat, QUEST)
+                    journal.add("queue", message=response["message"])
+                elif complete_narrative and quest_close:
+                    dispatch(stage, journal, version, current, quest_close["token"])
+                elif complete_narrative:
+                    require(time.time() - proof.last_change < 150,
+                            "Fates narrative and cash-out observed. Four credited balances or the repeat-claim window could not be verified.")
+                    journal.publish("running", "Waiting for four Fates reward receipts and the stock quest log.", version)
+                else:
+                    action = (next_action(current.view(), target, list(proof.history))
+                              if current.actors or current.phase == "presentation" else
+                              {"op": "wait", "reason": "Waiting for stock presentation or four playable actors"})
+                    op = action.get("op")
+                    if op == "act":
+                        dispatch(stage, journal, version, current, action.get("token", ""))
+                    elif op in {"wait", "done"}:
+                        reason = action.get("reason") or "Route policy finished; awaiting independent milestone evidence"
+                        limit = PHASE_LIMIT.get(current.phase, 65)
+                        since = proof.credits_since if current.phase == "credits" and proof.credits_since else proof.last_change
+                        require(time.time() - since < limit, f"No campaign progress for {limit}s: {reason}")
+                        journal.publish("running", reason, version)
+                    else:
+                        raise Blocked(action.get("reason") or "Route policy could not identify an eligible stock action")
+        else:
+            require(payload.get("state") != "stopped" and time.monotonic() - last_read < 20,
+                    "The selected authority stopped publishing fresh Campaign rows. Check its process and ROM logs.")
+        time.sleep(0.7)
+        payload = stage.call("status")
+
+
+def run(args):
+    stage_id = args.id
+    require(ID.fullmatch(stage_id) and not re.fullmatch(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])", stage_id),
+            "Use a valid stage ID")
+    store = physical(Path(args.store).absolute())
+    directory = physical(store / ".campaign" / stage_id)
+    directory.mkdir(parents=True, exist_ok=True)
+    with writer_lock(directory):
+        owner_path = physical(directory / "owner.json")
+        if owner_path.exists():
+            owner = json.loads(owner_path.read_text(encoding="utf-8"))
+            require(owner.get("schema") == 1 and owner.get("id") == stage_id
+                    and re.fullmatch(r"[0-9a-f]{32}", owner.get("runId", ""))
+                    and (owner.get("target"), owner.get("rooms")) == (args.target, args.rooms),
+                    "Resume with the same ID, target and diagnostic room limit recorded in campaign status")
+        else:
+            require(not physical(store / stage_id).exists() and not physical(store / ".prepare" / stage_id).exists(),
+                    "Use a fresh ID for a new automated campaign")
+            owner = dict(schema=1, id=stage_id, runId=uuid.uuid4().hex, target=args.target, rooms=args.rooms)
+            atomic_json(owner_path, owner)
+        journal = Journal(directory, owner)
+        version = code_version()
+        if journal.terminal:
+            raise Blocked(f"Campaign already has a {journal.terminal['status']} report. Use campaign report {stage_id}.")
+        else:
+            journal.add("driver", codeVersion=version)
+            journal.publish("starting", "Validating campaign ownership and transcript.", version)
+            try:
+                status, message = drive(Stage(store, owner), journal, version)
+            except (Blocked, OSError, ImportError, ValueError, KeyError, TypeError) as error:
+                status, message = "failed", str(error)
+                # An observation rejected by validation never enters the
+                # confirmed journal. Replay from disk before publishing failure.
+                journal = Journal(directory, owner)
+                journal.add("result", status=status, message=message)
+        result = journal.publish(status, message, version)
+        print(result["summary"], flush=True)
+    return 0 if status in {"pass", "diagnostic"} else 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("op", choices=("run",))
+    parser.add_argument("id")
+    parser.add_argument("target", nargs="?", choices=("main", "epilogue"), default="epilogue")
+    parser.add_argument("--store", required=True)
+    parser.add_argument("--rooms", type=int, choices=range(1, 1000), metavar="1..999")
+    args = parser.parse_intermixed_args()
+    try:
+        return run(args)
+    except (Blocked, OSError, ValueError) as error:
+        print(f"Campaign could not run: {error}", flush=True)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

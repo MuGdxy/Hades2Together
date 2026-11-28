@@ -1,0 +1,434 @@
+-- Isolated authority and retail-port doubles. Run with texlua from the repo root.
+package.path = "./src/?.lua;" .. package.path
+import = function(path) return require((path:gsub("%.lua$", ""):gsub("/", "."))) end
+
+local Campaign = dofile("tools/stages/campaign-actions.lua")
+local Game = import("hack/game.lua")
+local Session = import("protocol/session.lua")
+local session = Session.new("serve")
+for i = 1, 4 do assert(Session.join(session, "Player" .. i, i)) end
+config = { stageName = "Campaign", stageMap = "F_Opening01", stagePlayerSeats = {} }
+
+local hero = { ObjectId = 1 }
+local encounter = { Name = "OpeningGeneratedF", InProgress = true, CurrentWaveNum = 1 }
+local room = { Name = "F_Opening01", Encounter = encounter, ActiveEncounters = { encounter }, Kills = {} }
+local mapState = { DeferredObstacleInitializationFinished = true }
+local load = { room = room, generation = 1, mapState = mapState, name = room.Name }
+local drop = { Name = "MetaCurrencyDrop", ObjectId = 7, OnUsedFunctionName = "UseConsumableItem" }
+local blocked = { Name = "LockedDoor", ObjectId = 8, OnUsedFunctionName = "UseEscapeDoor",
+  OnUsedGameStateRequirements = "deny" }
+local g = {
+  CurrentRun = { Hero = hero, CurrentRoom = room }, SessionState = { MapLoads = 1 },
+  SessionMapState = mapState, MapState = { ActiveObstacles = {[7] = drop, [8] = blocked} },
+  GameState = { UseRecord = {}, Resources = {}, WorldUpgrades = {}, TextLinesRecord = {}, QuestStatus = {} },
+  ActiveEnemies = {}, NotifyResultsTable = {},
+  GetConfigOptionValue = function() return false end,
+  GetUseTargetId = function() return -1 end,
+  IdExists = function() return true end,
+  IsUseable = function() return true end,
+  IsAlive = function() return true end,
+  IsCharmed = function() return false end,
+  GetLifeDataValue = function() return false end,
+  IsGameStateEligible = function(_, requirement) return requirement ~= "deny" end,
+  HasResources = function() return false end,
+  GetResourceAmount = function() return 0 end,
+  GetIds = function() return {} end,
+}
+rom = { game = g }
+
+local game = { session = session, hostSeat = 1,
+  ActiveRoom = function() return room end, LoadedRoom = function() return load end,
+  NightStatus = function() return { phase = "active", generation = 1, roomId = load.generation } end,
+  InputAllowed = function() return true end,
+  PrimaryAlive = function() return true end,
+  ReadActors = function() return { enemies = {} } end,
+  location = function(_, id) return id * 10, 10 end,
+}
+local samples = {}
+function game:SubmitInput(_, _, sample)
+  samples[#samples + 1] = sample
+  if sample.buttons == 16 then g.GameState.UseRecord[drop.Name] = 1 end
+  return true
+end
+
+local function publish()
+  local parts = {}
+  Campaign.write({ write = function(_, ...) parts[#parts + 1] = table.concat({...}) end }, game)
+  local rows = {}
+  for text in table.concat(parts):gmatch("[^\n]+") do
+    local row = {}
+    for k, value in text:gmatch("(%w+)=([^%s]+)") do row[k] = value end
+    rows[#rows + 1] = row
+  end
+  return rows
+end
+
+local function find(rows, field, value, kind)
+  for _, row in ipairs(rows) do
+    if row[field] == value and (not kind or row.kind == kind) then return row end
+  end
+end
+
+local function submit(request, generation, token)
+  return Campaign.submit(game, "campaign", { "env", "campaign", request, tostring(generation), token })
+end
+
+local rows = publish()
+assert(not find(rows, "key", "LockedDoor", "exit"))
+assert(find(rows, "key", "LockedDoor", "locked"))
+local initial = assert(find(rows, "key", drop.Name, "interact")).campaignOffer
+assert(Session.release(session, 4) and Session.join(session, "Player4", 4))
+assert(not submit("reconnected", 1, initial))
+initial = assert(find(publish(), "key", drop.Name, "interact")).campaignOffer
+assert(submit("r1", 1, initial) == "r1")
+rows = publish()
+assert(#samples == 1 and samples[1].moveX > 0 and samples[1].buttons == 0)
+assert(find(rows, "campaignAck", "r1").state == "accepted")
+mapState.ActiveUseTarget = drop
+publish()
+publish()
+rows = publish()
+assert(#samples == 4 and samples[2].buttons == 0 and samples[3].buttons == 16 and samples[4].buttons == 0)
+assert(find(rows, "campaignAck", "r1").state == "completed")
+assert(find(rows, "campaignWorld", "1").nativeFocus == "-1")
+for _, row in ipairs(rows) do
+  assert(not row.campaignOffer or row.key ~= drop.Name)
+end
+assert(submit("r1", 1, initial) == "r1")
+assert(not submit("replayed-token", 1, initial))
+
+local choice = { Id = 51, OnPressedFunctionName = "HandleGhostAdminPurchase",
+  Data = { Name = "WorldUpgradeTimeStop", Cost = { MixerIBoss = 1 } } }
+local quest = { Id = 54, OnPressedFunctionName = "CashOutQuest",
+  Data = { Name = "QuestRescueFatesTrue" } }
+local screen = { Name = "GhostAdmin", KeepOpen = true, Components = { choice } }
+local waiter = "ScreenInputGhostAdmin"
+g.GetTopScreen = function() return screen end
+g.HasWaitUntil = function(name) return name == waiter end
+g.CancelNotify = function(args) assert(args.Name == waiter) end
+g.notifyExistingWaiters = function(name)
+  assert(name == waiter and g.NotifyResultsTable[name] == quest.Id)
+  g.GameState.QuestStatus.QuestRescueFatesTrue = "CashedOut"
+end
+rows = publish()
+assert(not find(rows, "key", "WorldUpgradeTimeStop", "recipe"))
+assert(find(rows, "key", "WorldUpgradeTimeStop", "locked"))
+g.HasResources = function() return true end
+local recipe = assert(find(publish(), "key", "WorldUpgradeTimeStop", "recipe")).campaignOffer
+screen = { Name = "QuestLog", KeepOpen = true, Components = { quest } }
+waiter = "ScreenInputQuestLog"
+g.GameState.QuestStatus.QuestRescueFatesTrue = "Complete"
+assert(not submit("stale-screen", 1, recipe))
+local cashout = assert(find(publish(), "key", "QuestRescueFatesTrue", "claim")).campaignOffer
+assert(submit("cashout", 1, cashout))
+load = { room = room, generation = 2, mapState = mapState, name = room.Name }
+g.SessionState.MapLoads = 2
+rows = publish()
+assert(find(rows, "campaignAck", "cashout").generation == "1")
+assert(find(rows, "campaignAck", "cashout").state == "completed")
+assert(find(rows, "campaignFact", "quest", "quest").value == "CashedOut")
+assert(find(rows, "campaignEvent", "1").map == room.Name)
+assert(not submit("wrong-map", 1, cashout))
+config.stageName = "RoomBoundary"
+assert(not submit("ambient", 2, cashout) and #publish() == 0)
+config.stageName = "Campaign"
+
+local authority = setmetatable({ session = session, roomLoad = load, map = room.Name,
+  ActiveRoom = game.ActiveRoom, LoadedRoom = game.LoadedRoom, PrimaryAlive = game.PrimaryAlive }, { __index = Game })
+local phased = { Name = "Hecate", ObjectId = 2, Health = 100, MaxHealth = 100, Phases = 2,
+  CurrentPhase = 1, AIEndHealthThreshold = 0.66, Encounter = encounter }
+local ordinary = { Name = "Enemy", ObjectId = 3, Health = 20, Encounter = encounter }
+local objective = { Name = "SoulPylon", ObjectId = 4, Health = 30 }
+g.ActiveEnemies = {[2] = phased, [3] = ordinary, [4] = objective}
+g.GetIds = function(args) return args.Name == "EnemyTeam" and {2, 3, 4} or {1} end
+g.GetName = function(args) return g.ActiveEnemies[args.Id].Name end
+local scheduled = {}
+g.thread = function(fn) scheduled[#scheduled + 1] = fn end
+g.Damage = function(unit, args)
+  assert(unit == phased and args.AttackerTable == hero and args.AttackerId == hero.ObjectId)
+  assert(math.abs(args.DamageAmount - 35) < 0.00001)
+  phased.Health, phased.ReachedAIStageEnd = 65, true
+end
+local killed
+g.Kill = function(unit) killed = unit end
+local targets, why, locked = authority:CampaignKillTargets(2)
+assert(not why and #targets == 1 and targets[1].unit == phased and locked[4].name == objective.Name)
+assert(authority:KillAll(2, targets))
+scheduled[1]()
+assert(authority:KillAllReceipt().completed == 1 and phased.Health == 65 and not killed)
+targets = assert(authority:CampaignKillTargets(2))
+assert(#targets == 1 and targets[1].unit == ordinary)
+assert(authority:KillAll(2, targets))
+encounter.CurrentWaveNum = 2
+scheduled[2]()
+assert(authority:KillAllReceipt().canceled == 1 and not killed)
+targets = assert(authority:CampaignKillTargets(2))
+assert(authority:KillAll(2, targets))
+scheduled[3]()
+assert(authority:KillAllReceipt().completed == 1 and killed == ordinary)
+
+phased.CurrentPhase, phased.ReachedAIStageEnd, phased.AIEndHealthThreshold = 2, nil, 0
+g.GetLifeDataValue = function(args) return args.Id == phased.ObjectId end
+targets, why, locked = authority:CampaignKillTargets(2)
+assert(not why and locked[phased.ObjectId])
+g.GetLifeDataValue = function() return false end
+targets = assert(authority:CampaignKillTargets(2))
+assert(targets[1].unit == phased and targets[1].phase == 2)
+killed = nil
+g.Damage = function(unit, args)
+  assert(unit == phased and args.AttackerTable == hero and args.DamageAmount == 66)
+  unit.IsDead = true
+end
+assert(authority:KillAll(2, targets))
+scheduled[4]()
+assert(authority:KillAllReceipt().completed == 1 and phased.IsDead and not killed)
+
+-- Retail ActivatePrePlaced inserts bosses into RequiredKillEnemies without an
+-- Encounter field. Hecate also carries the NPCs group during her fight.
+encounter.EncounterType, encounter.WipeEnemiesOnKill = "Boss", "Hecate"
+phased.Encounter, phased.IsDead, phased.IsBoss = nil, nil, true
+phased.Groups, phased.AIStages, phased.AIStageActive = {"NPCs"}, {}, 1
+g.RequiredKillEnemies = {[2] = phased}
+g.GetIds = function(args) return args.Name == "EnemyTeam" and {2} or {1} end
+targets = assert(authority:CampaignKillTargets(2))
+assert(#targets == 1 and targets[1].unit == phased and targets[1].stage == 1)
+assert(authority:KillAll(2, targets))
+phased.AIStageActive = 2
+scheduled[5]()
+assert(authority:KillAllReceipt().canceled == 1 and not phased.IsDead)
+assert(authority:KillAll())
+assert(authority:KillAllReceipt().state == "empty" and not phased.IsDead)
+
+local brawler = { Name = "Brawler", ObjectId = 5, Health = 255, Encounter = encounter }
+g.ActiveEnemies[5] = brawler
+g.GetIds = function(args) return args.Name == "EnemyTeam" and {5} or {1} end
+encounter.Name, encounter.EncounterType, encounter.PreSpawning = "FIntroFight", "Default", true
+g.GetLifeDataValue = function() end
+targets, why, locked = authority:CampaignKillTargets(2)
+assert(not why and #targets == 0 and locked[5].reason == "enemy_pre_spawn_not_aggroed")
+brawler.IsAggroed = true
+targets = assert(authority:CampaignKillTargets(2))
+assert(#targets == 1 and targets[1].unit == brawler and targets[1].mode == "kill")
+g.GetLifeDataValue = function() return true end
+targets, why, locked = authority:CampaignKillTargets(2)
+assert(not why and #targets == 0 and locked[5].reason == "enemy_native_invulnerable")
+g.GetLifeDataValue = function() return false end
+
+-- The stock collision port is a relative query. The movement double applies
+-- native-style samples against a wall, and sets focus only across that wall.
+screen = nil
+local door = { Name = "ErebusExitDoor", ObjectId = 9, Room = { Name = "F_Combat02" }, ReadyToUse = true,
+  OnUseEvents = { { FunctionName = "AttemptUseDoor" } } }
+g.MapState.OfferedExitDoors = {[9] = door}
+g.CheckRoomExitsReady = function() return true end
+g.CheckSpecialDoorRequirement = function() end
+local x, y, doorX, doorY = 0, 0, 500, 0
+local function wall(px, py) return px >= 140 and px <= 240 and math.abs(py) < 190 end
+local presses, queries = 0, 0
+game.location = function(_, id)
+  if id == hero.ObjectId then return x, y end
+  return doorX, doorY
+end
+g.IsLocationBlocked = function(args)
+  assert(args.Id == hero.ObjectId and args.CheckUnits == false)
+  queries = queries + 1
+  return wall(x + args.OffsetX, y + args.OffsetY)
+end
+g.GetDistance = function()
+  return math.sqrt((x - doorX)^2 + (y - doorY)^2)
+end
+function game:SubmitInput(_, _, input)
+  local nextX, nextY = x + input.moveX * 18, y + input.moveY * 18
+  if not wall(nextX, nextY) then x, y = nextX, nextY end
+  mapState.ActiveUseTarget = g.GetDistance() < 135 and door or nil
+  if input.buttons == 16 then
+    assert(mapState.ActiveUseTarget == door)
+    presses = presses + 1
+    g.GameState.UseRecord[door.Name] = presses
+  end
+  return true
+end
+local exit = assert(find(publish(), "key", door.Room.Name, "exit"))
+assert(exit.targetX == "500" and exit.distance == "500" and exit.focused == "false")
+assert(exit.destination == "F_Combat02" and exit.destinationMode == "assigned")
+assert(submit("navigate", 2, exit.campaignOffer))
+for _ = 1, 140 do
+  rows = publish()
+  if find(rows, "campaignAck", "navigate").state ~= "accepted" then break end
+end
+local arrival = assert(find(rows, "campaignAck", "navigate"))
+assert(queries > 0 and arrival.navigation == "stock_collision_grid" and presses == 1)
+assert(arrival.state == "completed" and arrival.pressed == "true" and arrival.retryable == "false")
+
+x, y, mapState.ActiveUseTarget = 0, 0, nil
+local other = { Name = door.Name, ObjectId = 10, Room = door.Room, ReadyToUse = true, OnUseEvents = door.OnUseEvents }
+g.MapState.OfferedExitDoors = {[10] = other}
+local first = assert(find(publish(), "key", other.Room.Name, "exit")).campaignOffer
+g._worldTime = 0
+assert(submit("walk-timeout", 2, first))
+g._worldTime = 21
+rows = publish()
+local timeout = assert(find(rows, "campaignAck", "walk-timeout"))
+assert(timeout.state == "failed" and timeout.pressed == "false" and timeout.retryable == "true")
+local fresh = assert(find(publish(), "key", other.Room.Name, "exit")).campaignOffer
+assert(fresh and fresh ~= first and not submit("old-exit-token", 2, first) and presses == 1)
+
+local stair = { Name = "PreRunExit", ObjectId = 391697, AutoActivate = true,
+  OnUsedFunctionName = "DeathAreaSwitchRoom", OnUsedFunctionArgs = { Name = "Hub_PreRun" } }
+g.MapState.OfferedExitDoors = {}
+g.MapState.ActiveObstacles = {[391697] = stair}
+local departures = 0
+local inputAllowed = true
+game.InputAllowed = function() return inputAllowed end
+g.DeathAreaSwitchRoom = function(source, args)
+  assert(source == stair and args.Name == "Hub_PreRun")
+  inputAllowed = false
+  departures = departures + 1
+end
+function game:SubmitInput(_, _, input)
+  assert(input.buttons == 0)
+  if input.moveX ~= 0 and departures == 0 then g.DeathAreaSwitchRoom(stair, stair.OnUsedFunctionArgs) end
+  return true
+end
+local stairs = assert(find(publish(), "key", "Hub_PreRun", "exit"))
+assert(stairs.autoActivate == "true" and stairs.destination == "Hub_PreRun")
+assert(submit("stairs", 2, stairs.campaignOffer))
+rows = publish()
+assert(departures == 1 and find(rows, "campaignAck", "stairs").state == "accepted")
+rows = publish()
+local inTransit = find(rows, "campaignAck", "stairs")
+assert(inTransit.departureObserved == "true" and inTransit.state == "accepted")
+room = { Name = "Hub_PreRun", ActiveEncounters = {}, Kills = {} }
+load = { room = room, generation = 3, mapState = mapState, name = room.Name }
+g.SessionState.MapLoads = 3
+rows = publish()
+local stairsReceipt = find(rows, "campaignAck", "stairs")
+assert(stairsReceipt.state == "completed" and stairsReceipt.reason == "stock_auto_transition_observed")
+assert(stairsReceipt.generation == "2" and stairsReceipt.arrivedGeneration == "3"
+  and stairsReceipt.destination == "Hub_PreRun" and stairsReceipt.pressed == "false")
+
+inputAllowed = true
+room.Encounter = { Name = "H_ProximityEncounter", InProgress = true, ProximitySpawnTriggerId = 88 }
+g.MapState.ActiveObstacles = {}
+g.GetName = function(args) if args.Id == 88 then return "SpawnPortal" end end
+local portalWaiting = true
+g.HasWaitUntil = function(name) return name == "PortalWithinDistance" and portalWaiting end
+function game:SubmitInput(_, _, input)
+  assert(input.buttons == 0)
+  if input.moveX ~= 0 then portalWaiting = false end
+  return true
+end
+local portal = assert(find(publish(), "key", "SpawnPortal", "move"))
+assert(portal.required == "true" and portal.range == "300")
+assert(submit("portal", 3, portal.campaignOffer))
+publish()
+rows = publish()
+assert(find(rows, "campaignAck", "portal").reason == "stock_proximity_waiter_resolved")
+
+local launch = { Name = "NewRunDoor", ObjectId = 420947, OnUsedFunctionName = "UseEscapeDoor",
+  OnUsedFunctionArgs = { StartingBiome = "F" } }
+g.MapState.ActiveObstacles = {[420947] = launch}
+g.CurrentHubRoom = room
+mapState.ActiveUseTarget = launch
+local night = 1
+game.NightStatus = function()
+  return { phase = g.CurrentHubRoom and "retired" or "active", generation = night, roomId = load.generation }
+end
+local launches = 0
+g.UseEscapeDoor = function(source, args)
+  assert(source == launch and args.StartingBiome == "F")
+  launches = launches + 1
+  inputAllowed = false
+end
+function game:SubmitInput(_, _, input)
+  if input.buttons == 16 then g.UseEscapeDoor(launch, launch.OnUsedFunctionArgs) end
+  return true
+end
+local departure = assert(find(publish(), "key", launch.Name, "exit"))
+assert(departure.route == "underworld" and departure.startingBiome == "F")
+assert(submit("depart", 3, departure.campaignOffer))
+publish()
+publish()
+rows = publish()
+assert(launches == 1 and find(rows, "campaignAck", "depart").departureObserved == "true")
+assert(find(rows, "campaignAck", "depart").state == "accepted")
+night, inputAllowed = 2, true
+room = { Name = "F_Opening01", RoomSetName = "F", ActiveEncounters = {}, Kills = {} }
+load = { room = room, generation = 4, mapState = mapState, name = room.Name }
+g.SessionState.MapLoads = 4
+g.CurrentRun = { Hero = hero, CurrentRoom = room, RunDepthCache = 1 }
+g.CurrentHubRoom, mapState.ActiveUseTarget = nil, nil
+rows = publish()
+local departed = assert(find(rows, "campaignAck", "depart"))
+assert(departed.state == "completed" and departed.reason == "stock_departure_observed" and departed.pressed == "true")
+assert(departed.arrivedNight == "2" and departed.arrivedGeneration == "4" and departed.destination == room.Name)
+
+local loot = { Name = "DemeterUpgrade", ObjectId = 2000036, OnUsedFunctionName = "UseLoot" }
+g.LootObjects = {[loot.ObjectId] = loot}
+g.MapState.RoomRequiredObjects = {[loot.ObjectId] = loot}
+g.MapState.ActiveObstacles = {}
+mapState.ActiveUseTarget = loot
+local pickups = 0
+g.UseLoot = function(source)
+  assert(source == loot)
+  pickups, inputAllowed = pickups + 1, false
+end
+function game:SubmitInput(_, _, input)
+  if input.buttons == 16 then g.UseLoot(loot) end
+  return true
+end
+local pickup = assert(find(publish(), "key", loot.Name, "interact"))
+assert(submit("pickup", 4, pickup.campaignOffer))
+publish()
+publish()
+rows = publish()
+assert(pickups == 1 and find(rows, "campaignAck", "pickup").state == "accepted")
+g.CurrentLootData = loot
+screen = { Name = "Dialog", ClipboardText = "DemeterFirstPickUp", Source = loot }
+g.HasWaitUntil = function(name) return name == "NarrativeLineNextInput" end
+rows = publish()
+local pickupWorld = assert(find(rows, "campaignWorld", "1"))
+assert(pickupWorld.pickupId == "2000036" and pickupWorld.pickupName == "DemeterUpgrade")
+local pickupAck = assert(find(rows, "campaignAck", "pickup"))
+assert(pickupAck.state == "completed" and pickupAck.reason == "stock_presentation_observed")
+assert(pickupAck.sourceId == "2000036" and pickupAck.sourceName == loot.Name and pickupAck.pressed == "true")
+assert(find(rows, "key", "DemeterFirstPickUp", "advance"))
+
+if arg and arg[1] then
+  local function retail(file)
+    local handle = assert(io.open(arg[1] .. "/" .. file .. ".lua", "r"))
+    local source = handle:read("*a")
+    handle:close()
+    return source
+  end
+  local function has(source, fragment)
+    assert(source:find(fragment, 1, true), "installed stock anchor missing: " .. fragment)
+  end
+  local damage = retail("CombatLogic")
+  has(damage, "function Damage( victim, triggerArgs )")
+  has(damage, "local remainingThresholdHealth = (victim.Health - healthThreshold) + 1")
+  has(damage, "AIHealthThresholdReached(victim)")
+  has(damage, "victim.CurrentPhase < victim.Phases")
+  local ui = retail("UILogic")
+  has(ui, "local inputResult = NotifyResultsTable[notifyName]")
+  has(ui, "if button ~= nil and button.OnPressedFunctionName ~= nil and IsUseable({ Id = button.Id })")
+  local narrative = retail("NarrativeLogic")
+  has(narrative, 'notifyName = "NarrativeLineNextInput"')
+  has(narrative, 'notifyName = "NarrativeLineChoiceInput"')
+  has(retail("QuestLogLogic"), 'OnPressedFunctionName = "CashOutQuest"')
+  has(retail("ObstacleDataO"), 'FunctionName = "UseShipWheelForward"')
+  has(retail("EnemyData_Traps"), "SoulPylon =")
+  has(retail("EnemyData_Hecate"), 'Groups = { "NPCs"')
+  has(retail("EncounterData"), 'WipeEnemiesOnKill = "Hecate"')
+  has(retail("EncounterData"), 'Name = "Brawler"')
+  has(retail("GiftLogic"), "if not nativelyInvulnerable then")
+  has(retail("RoomLogic"), "RequiredKillEnemies[unit.ObjectId] = unit")
+  has(retail("DeathLoopData"), 'AutoActivate = true')
+  has(retail("DeathLoopLogic"), 'function DeathAreaSwitchRoom( source, args )')
+  has(retail("DeathLoopLogic"), 'function UseEscapeDoor( usee, args )')
+  has(retail("DeathLoopLogic"), 'currentRun = StartNewRun( currentRun,')
+  has(retail("EncounterLogic"), 'local spawnTriggerNotify = "PortalWithinDistance"')
+  has(retail("InteractLogic"), "CurrentLootData = loot")
+  print("ok installed retail action and phase dispatch anchors")
+end
+print("ok campaign offer eligibility, native Use samples, scope, menu, receipts and phased clear doubles")

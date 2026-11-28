@@ -612,11 +612,11 @@ local function groupIds(name)
   return members
 end
 
-local function killTarget(self, world, id, unit)
+local function killTarget(self, world, id, unit, stockBoss)
   if not unit or unit == world.hero or id == world.heroId or unit.Charmed or unit.AlwaysTraitor
     or unit.TrainingTarget or not stockName(unit.Name) or unit.Name:match("^NPC_") then return false end
   for _, group in ipairs(unit.Groups or {}) do
-    if group == "HeroTeam" or group == "NPCs" or group == "Summons" then return false end
+    if group == "HeroTeam" or group == "NPCs" and not stockBoss or group == "Summons" then return false end
   end
   local states = GuestInput.states(self)
   for _, seat in ipairs(GuestInput.seats(self.hostSeat, self.session.slots, states)) do
@@ -645,7 +645,145 @@ local function settleKill(request, outcome, reason)
   request.reason = request.reason or reason
 end
 
-function Game:KillAll()
+-- Only the disposable campaign requests this policy. The retail Damage path
+-- owns threshold transitions, hit shields, phase changes and final death.
+local function activeCampaignEncounter(room, encounter)
+  if room.Encounter == encounter then return true end
+  for _, active in pairs(room.ActiveEncounters) do
+    if active == encounter then return true end
+  end
+  return false
+end
+
+local function campaignEncounter(g, world, unit)
+  local room = world.load.room
+  if unit.Encounter then return unit.Encounter end
+  local encounter = room.Encounter
+  if not encounter or unit.RoomRequiredObject or unit.DamageType == "Ally" or unit.DamageType == "Neutral" then return end
+  if g.RequiredKillEnemies and g.RequiredKillEnemies[unit.ObjectId] == unit then return encounter end
+  -- Several guardians are restored through ActivatePrePlaced, which does not
+  -- attach unit.Encounter. The encounter's exact stock boss is still scoped.
+  if unit.IsBoss and encounter.EncounterType == "Boss" and encounter.WipeEnemiesOnKill == unit.Name then
+    return encounter
+  end
+end
+
+local function campaignBoss(g, world, unit)
+  local encounter = unit and campaignEncounter(g, world, unit)
+  return encounter and encounter.InProgress and not encounter.Completed and unit.IsBoss
+    and encounter.EncounterType == "Boss" and encounter.WipeEnemiesOnKill == unit.Name
+end
+
+local function campaignKillMode(g, world, unit, encounter)
+  local room = world.load.room
+  if not encounter or not activeCampaignEncounter(room, encounter) then return nil, "enemy_encounter_unconfirmed" end
+  if not encounter.InProgress or encounter.Completed then return nil, "enemy_encounter_inactive" end
+  if encounter.PreSpawning and not unit.IsAggroed then return nil, "enemy_pre_spawn_not_aggroed" end
+  if unit.RoomRequiredObject or unit.DamageType == "Ally" or unit.DamageType == "Neutral"
+    or unit.ActivateFuseOnDeath then return nil, "enemy_script_object_or_ally" end
+  if unit.IgnoreDamage or unit.CannotDieFromDamage and (unit.HealthTicks or 0) <= 0 then
+    return nil, "enemy_damage_disabled"
+  end
+  if unit.IsDead or not finite(unit.Health) or unit.Health <= 0 then return nil, "enemy_health_unavailable" end
+  if unit.InTransition or unit.ReachedAIStageEnd or unit.EarlyExit then return nil, "enemy_ai_transition" end
+  if next(unit.InvulnerableFlags or {}) then return nil, "enemy_invulnerable_flags" end
+  if next(unit.UntargetableFlags or {}) then return nil, "enemy_untargetable_flags" end
+  if type(g.GetLifeDataValue) ~= "function" then return nil, "enemy_native_life_unavailable" end
+  -- Retail uses the same truth test for this optional native life property.
+  if g.GetLifeDataValue({ Id = unit.ObjectId, Property = "Invulnerable" }) then return nil, "enemy_native_invulnerable" end
+  if unit.Phases or unit.AIStages or unit.AIEndHealthThreshold or unit.AIEndGroupHealthThreshold or unit.HealthTicks
+    or unit.OnDamagedFunctionName or unit.OnDamagedFunctionNames or unit.OnDamagedEvents
+    or unit.SkipDeathFunction or encounter.GroupHealth or unit.IsBoss or encounter.EncounterType == "Boss" then
+    if unit.Phases and not finite(unit.CurrentPhase) or unit.AIStages and not finite(unit.AIStageActive) then
+      return nil, "enemy_phase_unconfirmed"
+    end
+    if type(g.Damage) ~= "function" then return nil, "stock_damage_unavailable" end
+    return "damage"
+  end
+  return "kill"
+end
+
+local function campaignKillTarget(g, world, unit)
+  local encounter = campaignEncounter(g, world, unit)
+  local mode, reason = campaignKillMode(g, world, unit, encounter)
+  if not mode then return nil, reason end
+  return { mode = mode, encounter = encounter, wave = encounter.CurrentWaveNum,
+    phase = unit.CurrentPhase, stage = unit.AIStageActive, threshold = unit.AIEndHealthThreshold }
+end
+
+local function campaignKillScope(world, generation)
+  return config and config.stageName == "Campaign" and config.stageMap == "F_Opening01"
+    and config.stagePlayerSeats and world and world.load.generation == generation
+    and rom.game.GetConfigOptionValue({ Name = "AllowSaveLoad" }) == false
+end
+
+local function killTargets(self, world, campaign)
+  local g = rom.game
+  local members, heroes = groupIds("EnemyTeam"), groupIds("HeroTeam")
+  if not members or not heroes then return nil, "cannot read EnemyTeam or HeroTeam" end
+  local targets, blocked = {}, {}
+  for id in pairs(members) do
+    local unit = not heroes[id] and activeEnemy(world.enemies, id)
+    local eligible, reason = killTarget(self, world, id, unit, campaign and campaignBoss(g, world, unit))
+    if eligible == nil then return nil, reason .. " id=" .. id end
+    if eligible then
+      local target
+      if campaign then target, reason = campaignKillTarget(g, world, unit) else target = {} end
+      if target then
+        target.id, target.unit = id, unit
+        targets[#targets + 1] = target
+      else
+        blocked[id] = { name = unit.Name, reason = reason, encounter = unit.Encounter and unit.Encounter.Name,
+          aggroed = unit.IsAggroed == true, hp = unit.Health, aiStage = unit.AIStageActive }
+      end
+    end
+  end
+  table.sort(targets, function(a, b) return a.id < b.id end)
+  if campaign then
+    -- Submit only one phase-changing hit per observation, even in group bosses.
+    for _, target in ipairs(targets) do
+      if target.mode == "damage" then return { target }, nil, blocked end
+    end
+  end
+  return targets, nil, blocked
+end
+
+function Game:CampaignKillTargets(generation)
+  if not self.session or not Session.isAuthority(self.session) then return nil, "requires local authority" end
+  local world = killWorld(self)
+  if not campaignKillScope(world, generation) then return nil, "campaign room unavailable" end
+  return killTargets(self, world, true)
+end
+
+local function sameCampaignTargets(a, b)
+  if not a or #a ~= #b then return false end
+  for i, x in ipairs(a) do
+    local y = b[i]
+    if x.unit ~= y.unit or x.id ~= y.id or x.mode ~= y.mode or x.encounter ~= y.encounter
+      or x.wave ~= y.wave or x.phase ~= y.phase or x.stage ~= y.stage or x.threshold ~= y.threshold then return false end
+  end
+  return true
+end
+
+local function damageCampaignEnemy(g, world, target)
+  local unit = target.unit
+  local amount = unit.Health + (unit.HealthBuffer or 0) + 1
+  local encounter = target.encounter
+  for _, threshold in pairs(g.MapState.GroupHealthWaiters or {}) do
+    if finite(threshold) and finite(encounter.GroupHealth) and finite(encounter.GroupMaxHealth) then
+      local gap = encounter.GroupHealth - encounter.GroupMaxHealth * threshold
+      if gap > 0 then amount = math.min(amount, gap + 1) end
+    end
+  end
+  if finite(unit.AIEndHealthThreshold) and finite(unit.MaxHealth) then
+    local gap = unit.Health - unit.MaxHealth * unit.AIEndHealthThreshold
+    amount = math.min(amount, math.max(1, gap + 1))
+  end
+  g.Damage(unit, { DamageAmount = amount, AttackerTable = world.hero, AttackerId = world.heroId,
+    Victim = unit, triggeredById = target.id, SkipDestroy = unit.SkipDestroy })
+end
+
+function Game:KillAll(campaignGeneration, expectedTargets)
   if not self.session or not Session.isAuthority(self.session) then return nil, "requires local authority" end
   local prior = self:KillAllReceipt()
   if prior and prior.pending > 0 then return nil, "request=" .. prior.id .. " still scheduled" end
@@ -654,16 +792,14 @@ function Game:KillAll()
   if type(schedule) ~= "function" or type(kill) ~= "function" then return nil, "stock Kill or scheduler unavailable" end
   local world = killWorld(self)
   if not world then return nil, "wait for a loaded room and live hero" end
-  local members, heroes = groupIds("EnemyTeam"), groupIds("HeroTeam")
-  if not members or not heroes then return nil, "cannot read EnemyTeam or HeroTeam" end
-  local targets = {}
-  for id in pairs(members) do
-    local unit = not heroes[id] and activeEnemy(world.enemies, id)
-    local eligible, reason = killTarget(self, world, id, unit)
-    if eligible == nil then return nil, reason .. " id=" .. id end
-    if eligible then targets[#targets + 1] = { id = id, unit = unit } end
+  if campaignGeneration ~= nil and not campaignKillScope(world, campaignGeneration) then
+    return nil, "campaign room unavailable"
   end
-  table.sort(targets, function(a, b) return a.id < b.id end)
+  local targets, reason = killTargets(self, world, campaignGeneration ~= nil)
+  if not targets then return nil, reason end
+  if campaignGeneration ~= nil and (#targets == 0 or not sameCampaignTargets(expectedTargets, targets)) then
+    return nil, "campaign enemy scope changed"
+  end
   local request = { id = prior and prior.id + 1 or 1, room = world.load.name,
     total = #targets, pending = #targets, completed = 0, skipped = 0, failed = 0, canceled = 0, world = world }
   self.killAllRequest = request
@@ -686,7 +822,8 @@ function Game:KillAll()
         settleKill(request, "skipped")
         return
       end
-      local eligible, reason = killTarget(self, world, target.id, target.unit)
+      local eligible, reason = killTarget(self, world, target.id, target.unit,
+        campaignGeneration ~= nil and campaignBoss(g, world, target.unit))
       if eligible == nil then
         settleKill(request, "failed", reason .. " id=" .. target.id)
         return
@@ -695,8 +832,29 @@ function Game:KillAll()
         settleKill(request, "skipped")
         return
       end
-      -- Preserve the stock victim's presentation identity and body-retention flag.
-      local returned, err = pcall(kill, target.unit, { triggeredById = target.id, SkipDestroy = target.unit.SkipDestroy })
+      local returned, err
+      if campaignGeneration ~= nil then
+        local current = campaignKillScope(world, campaignGeneration) and campaignKillTarget(g, world, target.unit)
+        if not current or current.mode ~= target.mode or current.encounter ~= target.encounter
+          or current.phase ~= target.phase or current.stage ~= target.stage or current.wave ~= target.wave
+          or current.threshold ~= target.threshold then
+          settleKill(request, "canceled", "campaign enemy phase or eligibility changed")
+          return
+        end
+      end
+      if target.mode == "damage" then
+        local hp, buffer, shields, ticks = target.unit.Health, target.unit.HealthBuffer, target.unit.HitShields, target.unit.HealthTicks
+        returned, err = pcall(damageCampaignEnemy, g, world, target)
+        if returned and not target.unit.IsDead and target.unit.CurrentPhase == target.phase
+          and target.unit.AIStageActive == target.stage
+          and target.unit.Health == hp and target.unit.HealthBuffer == buffer
+          and target.unit.HitShields == shields and target.unit.HealthTicks == ticks then
+          returned, err = false, "stock damage made no health or phase progress"
+        end
+      else
+        -- Preserve the stock victim's presentation identity and body-retention flag.
+        returned, err = pcall(kill, target.unit, { triggeredById = target.id, SkipDestroy = target.unit.SkipDestroy })
+      end
       if returned then
         settleKill(request, "completed")
       else

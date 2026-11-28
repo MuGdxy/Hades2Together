@@ -8,6 +8,7 @@ $stagePresets = @{
     MysteryGarden = @('Seeded', 'Harvestable')
     RoomBoundary = @('HandoffBefore', 'HandoffAfter', 'HandoffGuestDown', 'HandoffPrimaryDown')
     NightBoundary = @('DepartureReady', 'Departed', 'Returned')
+    Campaign = @('none')
 }
 $stageActions = @('Attack1', 'Attack2', 'Attack3', 'Rush', 'Use', 'Shout', 'Select', 'Cancel')
 
@@ -86,7 +87,11 @@ function Start-StagePreparation([string]$Store, [string]$Root, [string]$Preset, 
     $job = Join-Path $jobs (Split-Path $Root -Leaf)
     if (Get-StageItem $job) { throw 'This stage ID has a preparation request. Use a fresh stage ID.' }
     $null = New-Item -ItemType Directory -Path $job -ErrorAction Stop
-    [IO.File]::WriteAllText("$job/preset.json", (@{ preset = $Preset; variant = $Variant } | ConvertTo-Json -Compress))
+    $request = @{ preset = $Preset; variant = $Variant }
+    if ($Preset -ceq 'Campaign' -and $env:H2T_CAMPAIGN_DRIVER -cmatch '\A[0-9a-f]{32}\z') {
+        $request.campaignOwner = $env:H2T_CAMPAIGN_DRIVER
+    }
+    [IO.File]::WriteAllText("$job/preset.json", ($request | ConvertTo-Json -Compress))
     try {
         $process = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ErrorAction Stop -ArgumentList @(
             '-NoProfile', '-NonInteractive', '-File', ('"' + $PSScriptRoot + '/stage-prepare-job.ps1"'),
@@ -151,7 +156,7 @@ function Get-StageClient([string]$Root, [int]$Seat) {
 
 function Get-StageFields([string]$Line) {
     $data = @{}
-    if ($Line -cmatch ' reason=(.*)\z') {
+    if ($Line -cnotmatch '^campaign' -and $Line -cmatch ' reason=(.*)\z') {
         $data.reason = $Matches[1]
         $Line = $Line.Substring(0, $Line.IndexOf(' reason=', [StringComparison]::Ordinal))
     }
@@ -188,22 +193,95 @@ function Confirm-StageAuthorityFiles([string]$Root) {
     }
 }
 
+function Get-CampaignDirectory([string]$Store, [string]$Id) {
+    $parent = Join-Path $Store '.campaign'
+    $directory = Join-Path $parent $Id
+    foreach ($path in $parent, $directory) {
+        $item = Get-StageItem $path
+        if ($item -and -not $item.PSIsContainer) { throw 'The campaign evidence path must be a directory.' }
+    }
+    return $directory
+}
+
+function Get-CampaignResult([string]$Store, [string]$Id) {
+    $directory = Get-CampaignDirectory $Store $Id
+    $result = Read-StageRecord "$directory/status.json"
+    if ($result) {
+        if ($result.status -cin @('preparing', 'starting', 'connecting', 'running') -and $result.driverPid -and
+            -not (Get-Process -Id $result.driverPid -ErrorAction SilentlyContinue)) {
+            $result.status = 'interrupted'
+            $result.message = 'The driver exited. Resume the same live stage with the original target and room limit.'
+            $result.summary = "INTERRUPTED · $($result.message)`n$($result.summary)"
+        }
+        return $result
+    }
+    if (Get-StageItem "$directory/owner.json") { return @{ id = $Id; status = 'starting' } }
+    return @{ id = $Id; status = 'none' }
+}
+
+function Get-CampaignPython {
+    $python = (Get-Command python.exe -ErrorAction Stop).Source
+    $runner = Join-Path $PSScriptRoot 'campaign/runner.py'
+    if (-not [IO.File]::Exists($runner)) { throw 'The campaign runner is unavailable in this checkout.' }
+    return @{ python = $python; runner = $runner }
+}
+
+function Start-CampaignWebRun([string]$Id, [string]$Target, [string]$Rooms) {
+    if (-not (Test-StageId $Id) -or $Target -cnotin @('main', 'epilogue') -or
+        ($Rooms -and $Rooms -cnotmatch '\A(?:[1-9][0-9]{0,2})\z')) {
+        throw 'Use a valid campaign ID, main or epilogue, and optionally 1-999 diagnostic rooms.'
+    }
+    $store = Get-StageStore -Create
+    $directory = Get-CampaignDirectory $store $Id
+    $owner = Read-StageRecord "$directory/owner.json"
+    if ($owner) {
+        if ($owner.target -cne $Target -or [string]$owner.rooms -cne $Rooms) {
+            throw 'Resume with the recorded target and room limit.'
+        }
+        $status = (Get-CampaignResult $store $Id).status
+        if ($status -cin @('pass', 'diagnostic')) { throw 'This campaign already has a completed report.' }
+        if ($status -cin @('preparing', 'starting', 'connecting', 'running')) { throw 'This campaign driver is already running.' }
+    } else {
+        foreach ($path in (Join-Path $store $Id), (Join-Path $store ".prepare/$Id")) {
+            if (Get-StageItem $path) { throw 'Use a fresh ID for an automated campaign.' }
+        }
+    }
+    $app = Get-CampaignPython
+    $arguments = @('-B', ('"' + $app.runner + '"'), 'run', $Id, $Target, '--store', ('"' + $store.TrimEnd('\') + '\."'))
+    if ($Rooms) { $arguments += @('--rooms', $Rooms) }
+    $process = Start-Process -FilePath $app.python -ArgumentList $arguments -WindowStyle Hidden -ErrorAction Stop -PassThru
+    # Let the asynchronous driver publish its selectable entry.
+    for ($attempt = 0; $attempt -lt 20 -and -not (Get-StageItem "$directory/owner.json"); $attempt++) {
+        if ($process.HasExited) { throw 'The campaign driver exited before publishing an owned entry.' }
+        Start-Sleep -Milliseconds 50
+    }
+    return @{ message = "Campaign runner started for $Id. Refresh to read its status." }
+}
+
 function Get-StageView([string]$Store, [string]$Id) {
     $root = Join-Path $Store $Id
     $package = Get-StagePackage $root
     $job = Join-Path $Store ".prepare/$Id"
+    $driverOwned = $false
+    $request = $null
     if ((Get-StageItem (Split-Path $job -Parent)).PSIsContainer -and (Get-StageItem $job).PSIsContainer) {
         $errorFile = Get-StageItem "$job/error.txt"
         $request = Read-StageRecord "$job/preset.json"
+        $driverOwned = $request.campaignOwner -and $request.campaignOwner -ceq $env:H2T_CAMPAIGN_DRIVER
         if ($errorFile -or -not $package) {
             $worker = Get-OwnedStageProcess (Read-StageRecord "$job/process.json") (Get-Command powershell.exe).Source
             $message = if ($errorFile) { [IO.File]::ReadAllText($errorFile.FullName) }
                 elseif (-not $worker) { 'The preparation worker exited before publishing the package.' }
-            return @{ id = $Id; preset = $request.preset; variant = $request.variant;
-                state = $(if ($message) { 'error' } else { 'queued' }); error = $message }
+            return @{ id = $Id; preset = $request.preset; variant = $request.variant; driverOwned = [bool]$driverOwned;
+                state = $(if ($message) { 'error' } else { 'queued' }); error = $message;
+                campaignRun = $(if ($request.preset -ceq 'Campaign') { Get-CampaignResult $Store $Id }) }
         }
     }
-    if (-not $package) { throw 'Stage ID has no prepared package or preparation request.' }
+    if (-not $package) {
+        $result = Get-CampaignResult $Store $Id
+        if ($result.status -cne 'none') { return @{ id = $Id; preset = 'Campaign'; state = 'preparing'; campaignRun = $result } }
+        throw 'Stage ID has no prepared package or preparation request.'
+    }
     Confirm-StageAuthorityFiles $root
     # The package verifies PID and receipt freshness before returning native readback.
     $snapshot = (& $package.launcher status) -join [char]10
@@ -235,7 +313,7 @@ function Get-StageView([string]$Store, [string]$Id) {
         }
         $info
     }
-    return @{ id = $Id; preset = $package.preset; variant = $package.variant;
+    $view = @{ id = $Id; preset = $package.preset; variant = $package.variant;
         state = $summary.state; summary = $summary; canAct = $canAct; players = @($players);
         night = Get-StageFields ($rows | Where-Object { $_ -cmatch '^night=' } | Select-Object -Last 1);
         boundary = Get-StageFields ($rows | Where-Object { $_ -cmatch '^boundary=' } | Select-Object -Last 1);
@@ -251,10 +329,24 @@ function Get-StageView([string]$Store, [string]$Id) {
         quest = @($rows | Where-Object { $_ -cmatch '^quest=' } | ForEach-Object { Get-StageFields $_ });
         hub = @($rows | Where-Object { $_ -cmatch '^(hubQuest|hubQuestCredit|hubWallet|hubSpend|hubGift|gardenPlot|gardenOutcome|gardenCredit|giftFixture|hubProximity)=' } |
             ForEach-Object { Get-StageFields $_ }) }
+    if ($package.preset -ceq 'Campaign') {
+        $startFile = Get-StageItem "$root/authority-start.txt"
+        $view.authorityStart = if ($startFile) { [IO.File]::ReadAllText($startFile.FullName).Trim() }
+        $view.driverOwned = [bool]$driverOwned
+        $view.campaignRun = Get-CampaignResult $Store $Id
+        $view.campaign = @{
+            boot = Get-StageFields ($rows | Where-Object { $_ -cmatch '^campaignBoot=' } | Select-Object -Last 1)
+            world = Get-StageFields ($rows | Where-Object { $_ -cmatch '^campaignWorld=' } | Select-Object -Last 1)
+            offers = @($rows | Where-Object { $_ -cmatch '^campaignOffer=' } | ForEach-Object { Get-StageFields $_ })
+            facts = @($rows | Where-Object { $_ -cmatch '^campaignFact=' } | ForEach-Object { Get-StageFields $_ })
+            acks = @($rows | Where-Object { $_ -cmatch '^campaignAck=' } | ForEach-Object { Get-StageFields $_ })
+        }
+    }
+    return $view
 }
 
 function Get-StageIndex([string]$Store) {
-    $ids = foreach ($folder in $Store, (Join-Path $Store '.prepare')) {
+    $ids = foreach ($folder in $Store, (Join-Path $Store '.prepare'), (Join-Path $Store '.campaign')) {
         if ((Get-StageItem $folder).PSIsContainer) {
             Get-ChildItem -LiteralPath $folder -Directory | Where-Object {
                 (Test-StageId $_.Name) -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
@@ -269,6 +361,9 @@ function Get-StageIndex([string]$Store) {
         }
         if ($package) { @{ id = $id; preset = $package.preset; variant = $package.variant } }
         elseif ($request) { @{ id = $id; preset = $request.preset; variant = $request.variant } }
+        elseif (Get-StageItem "$(Get-CampaignDirectory $Store $id)/owner.json") {
+            @{ id = $id; preset = 'Campaign'; variant = 'none' }
+        }
     }
 }
 
@@ -304,6 +399,7 @@ function Start-StageClient([string]$Root, $View, [int]$Seat, [switch]$Rejoin) {
         WindowStyle = 'Hidden'
         PassThru = $true
         ErrorAction = 'Stop'
+        RedirectStandardOutput = "$journal.out"
         RedirectStandardError = "$journal.err"
         ArgumentList = @(('"' + $worker.FullName + '"'), ('"' + $player + '/MuGdxy-Hades2Together"'), ('"' + $journal + '"'))
     }
@@ -350,6 +446,25 @@ function Invoke-StageLauncher([string]$Op, [string]$Root, $Package) {
 function Get-StageEnvLine([string[]]$Words, $View, [string]$ExpectedGeneration) {
     $verb = $Words[0]
     $generation = $View.summary.mapGeneration
+    if ($verb -ceq 'campaign') {
+        if ($View.preset -cne 'Campaign' -or $View.campaign.boot.intact -cne 'true') {
+            throw 'Campaign actions require the intact stock world of an isolated Campaign stage.'
+        }
+        if ($Words.Count -ne 4 -or $Words[1] -cnotmatch '\A[A-Za-z0-9_-]{1,64}\z' -or
+            -not (Test-StageHubNumber $Words[2] 2147483647) -or
+            $Words[3] -cnotmatch '\A[A-Za-z0-9_.-]{1,64}\z') {
+            throw 'Use campaign <requestId> <mapGeneration> <offeredToken>.'
+        }
+        if ($View.campaign.world.generation -cne $Words[2]) {
+            throw 'The selected campaign room changed. Refresh the offers and generation.'
+        }
+        if (@($View.campaign.offers | Where-Object { $_.campaignOffer -ceq $Words[3] }).Count -ne 1) {
+            throw 'The selected token is no longer a unique live campaign offer. Refresh the stage.'
+        }
+        Confirm-StageListener $View.snapshot
+        return "env campaign $($Words[1]) $($Words[2]) $($Words[3])"
+    }
+    if ($View.preset -ceq 'Campaign') { throw 'Use an offered campaign action on this stage.' }
     if ($verb -cin @('handoff', 'kill-all')) {
         if ($Words.Count -gt 2) { throw "Use $verb [mapGeneration]." }
         if ($Words.Count -eq 2) { $ExpectedGeneration = $Words[1] }
@@ -535,10 +650,14 @@ function Invoke-StageAction([string[]]$Words, [string]$ExpectedGeneration, [stri
     try {
         try { $acquired = $lock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $acquired = $true }
         if (-not $acquired) { throw 'Another operation is running for this stage. Retry after it returns.' }
+        $owner = Read-StageRecord "$(Get-CampaignDirectory $store $id)/owner.json"
+        if ($owner -and $op -cne 'stop' -and $owner.runId -cne $env:H2T_CAMPAIGN_DRIVER) {
+            throw 'This stage belongs to an automated campaign. Use campaign run to resume it, or prepare a separate Campaign stage for manual actions.'
+        }
         if ($op -ceq 'prepare') {
             $preset = $Words[2]
             if ($Words.Count -notin 3, 4 -or $preset -cnotin $stagePresets.Keys) {
-                throw 'Use prepare <id> <Hub_Main|QuestUnlockMoros|F_Combat01|DoraGift|MysteryGarden|RoomBoundary|NightBoundary> [variant].'
+                throw 'Use prepare <id> <Hub_Main|QuestUnlockMoros|F_Combat01|DoraGift|MysteryGarden|RoomBoundary|NightBoundary|Campaign> [variant].'
             }
             $variant = if ($Words.Count -eq 4) { $Words[3] } else { $stagePresets[$preset][0] }
             if ($variant -cnotin $stagePresets[$preset]) { throw 'Invalid variant for this stage preset.' }
@@ -587,6 +706,7 @@ function Get-StageWebWords($Query) {
         'door' { 'door'; 'generation' }
         'kill-all' { 'generation' }
         'handoff' { 'generation' }
+        'campaign' { 'request'; 'generation'; 'token' }
         'quest-cash-out' { 'quest'; 'generation' }
         'quest-claim' { 'seat'; 'quest'; 'generation'; 'scope'; 'connection' }
         'garden-plant' { 'plot'; 'generation'; 'scope' }
@@ -607,6 +727,7 @@ function Get-StageWebWords($Query) {
             if ($Query[$parameter] -cnotmatch '\A[1-9][0-9]{0,9}\z' -or [long]$Query[$parameter] -gt 2147483647) {
                 throw 'Refresh the selected room status.'
             }
+            if ($op -ceq 'campaign') { $Query[$parameter] }
         } elseif ($parameter -ceq 'scope') {
             if ($Query[$parameter] -cne '0' -and -not (Test-StageHubNumber $Query[$parameter])) {
                 throw 'Refresh the selected Crossroads receipt.'
@@ -619,7 +740,7 @@ function Get-StageWebWords($Query) {
             $Query[$parameter]
         }
     }
-    if ($op -cin @('enemy', 'boon', 'door', 'kill-all', 'handoff')) { return @('env', $id, $op) + @($values) }
+    if ($op -cin @('enemy', 'boon', 'door', 'kill-all', 'handoff', 'campaign')) { return @('env', $id, $op) + @($values) }
     if ($op -cmatch '^(quest|garden|wallet)-(.+)$') { return @($Matches[1], $id, $Matches[2]) + @($values) }
     return @($op, $id) + @($values)
 }
@@ -646,7 +767,12 @@ function Send-StageResponse($Context, [string]$Address) {
                 Write-Response $Context 409 'text/plain' 'ERR observer or play client is read-only'
                 return
             }
-            $result = Invoke-StageAction @(Get-StageWebWords $query) $query.generation $query.scope $query.connection
+            if ($query.op -ceq 'campaign-run' -and $query.Count -eq 4 -and
+                $query.ContainsKey('id') -and $query.ContainsKey('target') -and $query.ContainsKey('rooms')) {
+                $result = Start-CampaignWebRun $query.id $query.target $query.rooms
+            } else {
+                $result = Invoke-StageAction @(Get-StageWebWords $query) $query.generation $query.scope $query.connection
+            }
         } elseif ($query.Count -eq 0) {
             $result = Invoke-StageAction @('list')
         } elseif ($query.Count -eq 1 -and $query.ContainsKey('id')) {

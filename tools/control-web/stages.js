@@ -11,6 +11,7 @@
       ["HandoffGuestDown", "换房前 · 来宾倒地"], ["HandoffPrimaryDown", "换房前 · 主位倒地"],
     ],
     NightBoundary: [["DepartureReady", "待出发"], ["Departed", "出发后 · 独立准备"], ["Returned", "返营房间 · 独立准备"]],
+    Campaign: [["none", "原版新游戏"]],
   };
   const boundaryStates = {
     starting: "等待权威确认", ready: "准备条件已确认", pending: "等待目标房间确认",
@@ -325,23 +326,25 @@
   function render() {
     const selected = view?.id === el("stageSelect").value ? view : null;
     const summary = selected?.summary || {};
-    const writable = !readOnly && !sending;
+    const campaign = selected?.preset === "Campaign";
+    const automated = campaign && selected.campaignRun?.status !== "none";
+    const writable = !readOnly && !sending && !automated;
     const polling = Boolean(selected?.canAct);
     const state = selected?.state;
     const players = selected?.players || [];
     const doors = selected?.doors || [];
     const connected = players.filter((player) => player.managed === "joined" && player.connected === "true"
       && player.assigned === String(player.requestedSeat) && player.name === player.requestedName).map((player) => player.assigned);
-    el("stagePrepare").querySelector("button").disabled = !writable;
+    el("stagePrepare").querySelector("button").disabled = readOnly || sending;
     el("stageStart").disabled = !writable || state !== "staged";
-    el("stageStop").disabled = !writable || !["starting", "unconfirmed", "running", "ready"].includes(state);
+    el("stageStop").disabled = readOnly || sending || !["starting", "unconfirmed", "running", "ready"].includes(state);
     el("stageConnectAll").disabled = !writable || !polling || players.every((player) => player.connected === "true");
     el("stagePlayersPanel").hidden = !players.length;
     options(el("stageInputSeat"), connected.map((seat) => [seat, "席位 " + seat]));
     for (const control of el("stageInput").elements) control.disabled = !writable || !connected.length;
     drawPlayers(players, writable && polling);
     drawBoundary(selected, writable);
-    el("stageWorld").hidden = !polling;
+    el("stageWorld").hidden = !polling || campaign;
     el("stageKill").disabled = !writable || !polling || summary.scopedEnv !== "true" || !/^\d+$/.test(summary.mapGeneration);
     const nativeRoom = polling && summary.map === "F_Combat01" && summary.roomReady === "true" && summary.mapGeneration;
     for (const [formId, variant] of [["stageEnemy", "Combat"], ["stageBoon", "BoonReady"], ["stageDoor", "DoorReady"]]) {
@@ -356,6 +359,19 @@
       " · 目的地 " + door.destination + " · 就绪 " + truth(door.readyToUse) + " · 使用中 " + truth(door.inUse))));
     drawClaims(selected?.claims || [], connected, writable && polling);
     drawHub(selected, connected, writable);
+    el("stageCampaignRun").querySelector("button").disabled = readOnly || sending;
+    const campaignReport = el("stageCampaignReport");
+    campaignReport.hidden = !automated;
+    campaignReport.textContent = automated ? selected.campaignRun?.summary || selected.campaignRun?.status || "" : "";
+    const campaignAction = el("stageCampaignAction");
+    const offers = selected?.campaign?.offers || [];
+    campaignAction.hidden = !campaign || automated;
+    campaignAction.querySelector("button").disabled = !writable || !polling || !offers.length;
+    options(el("stageCampaignOffer"), offers.map((offer) => [offer.campaignOffer, offer.kind + " · " + offer.key]));
+    const campaignReceipts = el("stageCampaignReceipts");
+    campaignReceipts.hidden = !campaign;
+    campaignReceipts.textContent = (selected?.campaign?.acks || []).map((ack) =>
+      [ack.campaignAck, ack.state, ack.kind, ack.key, ack.reason].filter(Boolean).join(" · ")).join("\n");
     facts(el("stageSummary"), [
       ["状态", states[state] || state], ["预设", selected?.preset], ["初始条件", selected?.variant],
       ["场景来源", summary.scene || (state === "staged" ? "原版权威包" : missing)],
@@ -418,7 +434,8 @@
   async function action(op, values = {}) {
     const select = el("stageSelect");
     const previous = select.value;
-    const id = op === "prepare" ? values.id : previous;
+    const creates = op === "prepare" || op === "campaign-run";
+    const id = creates ? values.id : previous;
     if (sending || readOnly || !id) return;
     sending = true;
     render();
@@ -426,7 +443,7 @@
       const result = await request("/api/stage/action", { ...values, op, id }, "POST");
       if (previous === select.value) {
         notify(result.message);
-        if (op === "prepare") await list(id);
+        if (creates) await list(id);
         else await refresh();
       }
     } catch (error) {
@@ -440,7 +457,7 @@
   function presetChanged() {
     const preset = el("stagePreset").value;
     options(el("stageVariant"), variants[preset]);
-    el("stageVariantLabel").hidden = preset === "Hub_Main";
+    el("stageVariantLabel").hidden = preset === "Hub_Main" || preset === "Campaign";
   }
 
   function submit(id, handler) {
@@ -464,6 +481,11 @@
   }));
   submit("stageSelectForm", () => list());
   submit("stagePrepare", (values) => action("prepare", values));
+  submit("stageCampaignRun", (values) => action("campaign-run", { ...values, rooms: values.rooms || "" }));
+  submit("stageCampaignAction", (values) => action("campaign", {
+    token: values.token, generation: view?.campaign?.world?.generation,
+    request: "w" + crypto.randomUUID().replaceAll("-", ""),
+  }));
   submit("stageInput", (values) => action("input", values));
   for (const form of document.querySelectorAll("[data-stage-action]")) {
     submit(form.id, (values) => action(form.dataset.stageAction, { ...values, generation: view?.summary?.mapGeneration }));
