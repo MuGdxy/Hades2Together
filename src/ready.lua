@@ -12,6 +12,8 @@ assert(type(Game.ObserveHeroSetup) == "function" and type(Game.InstallHubObserve
 assert(type(Game.ReadGiftResource) == "function" and type(Game.PayGiftResources) == "function"
   and type(Game.ObserveWalletGiftDialogue) == "function",
   "hack/game.lua is missing wallet gift callbacks")
+assert(type(Game.GuestCombatRun) == "function" and type(Game.UpdatePrivateCrossroads) == "function",
+  "hack/game.lua is missing guest room or private Crossroads callbacks")
 
 import("protocol/codec.lua")
 import("protocol/messages.lua")

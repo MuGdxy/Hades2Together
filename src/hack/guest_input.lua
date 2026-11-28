@@ -3,6 +3,9 @@ local Guest = {}
 local Actions = import("protocol/actions.lua")
 local Transition = import("hack/guest_transition.lua")
 
+assert(type(Transition.capture) == "function" and type(Transition.deadStatus) == "string",
+  "hack/guest_transition.lua is incomplete")
+
 function Guest.states(game)
   if not game.guestInputs then
     game.guestInputs = {}
@@ -82,8 +85,7 @@ local function updateSeat(game, native, seat)
   local state = Guest.states(game)[seat]
   local slot = game.session and game.session.slots[seat]
   local _, room, hero, load = game:InputOwner()
-  local stock = rom.game
-  local run = Transition.run(stock, room)
+  local run = game:GuestCombatRun(room)
   local health
   if state and state.betweenRooms then
     if state.session == game.session and state.slot == slot then
@@ -113,7 +115,7 @@ local function updateSeat(game, native, seat)
       if keep and native.h2t_guest_capacity then
         -- The Lua table survives the native registry release. Read its final
         -- values after retirement even if stock unloaded the map first.
-        health = Transition.capture(stock, state)
+        health = Transition.capture(game:GuestCombatRun(state.room), state)
         game.guestInputs[seat] = { betweenRooms=true, seatId=seat, session=game.session,
           slot=slot, load=state.load, run=state.run, health=health,
           reason=health and health.dead and Transition.deadStatus or "waiting for room" }

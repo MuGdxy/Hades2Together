@@ -11,7 +11,7 @@
 | `src/authority/server.lua` | 权威 | 接入 TCP、分配席位和验证输入，调用权威循环并广播完整快照。 |
 | `src/hack/engine.lua` | 两边 | hack 接口的方法表。不调用游戏。 |
 | `src/hack/fake.lua` | 测试 | 同一套方法的假世界。一只怪一条血。 |
-| `src/hack/game.lua` | 游戏进程 | 唯一允许调用游戏的文件。 |
+| `src/hack/game.lua` | 游戏进程 | 原版运行状态和引擎调用的入口。 |
 | `src/client/` | 客人 | 把本机操作编成 `Input`，接收权威裁决并用完整快照替换视图。 |
 | `src/dev/console.lua` | 权威 | 开发命令。只改席位，不碰游戏。 |
 | `src/dev/bridge.lua` | 权威 | 执行控制页排进来的命令，并写出席位。 |
@@ -69,6 +69,6 @@
 
 `CurrentRun`、`Path.Wrap`、`Path.Override`、`modutil`、`rom.game`、`rom.log`
 
-加载器入口（`main.lua`、`ready.lua`、`reload.lua`、`config.lua`、`def.lua`）和 `hack/game.lua` 不受这条限制。`tests/run.lua` 会扫描源码。
+加载器入口（`main.lua`、`ready.lua`、`reload.lua`、`config.lua`、`def.lua`）和 `tests/run.lua` 中逐个登记的原版适配器可直接访问游戏。该检查扫描整个源码树。
 
-游戏里的 `Path.Wrap`、对 `CurrentRun` 的读写、对原版函数的调用，只写在 `src/hack/game.lua`。其他文件通过 `Engine` 的方法使用它。
+`hack/game.lua` 和登记的适配器负责读取 `CurrentRun`、调用原版函数以及包装原版回调。规则模块通过 `Engine` 方法和适配器提供的数据工作。

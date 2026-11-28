@@ -2,7 +2,6 @@
 
 local Engine = import("hack/engine.lua")
 local GuestInput = import("hack/guest_input.lua")
-local GuestTransition = import("hack/guest_transition.lua")
 local HubRewards = import("dev/hub_rewards.lua")
 local GuestSplash = import("hack/guest_splash.lua")
 local HostInput = import("hack/host_input.lua")
@@ -19,10 +18,12 @@ local Inputs = import("dev/inputs.lua")
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
 local Scene = import("hack/scene.lua")
+local Profile = import("hack/crossroads_profile.lua")
 
 assert(HubRoom.name == "Hub_Main" and type(HubRoom.install) == "function"
   and type(HubRoom.adopt) == "function" and type(HubRoom.observe) == "function",
   "hack/hub_room.lua is incomplete")
+assert(type(Profile.update) == "function", "hack/crossroads_profile.lua is missing update")
 
 local Game = { hostSeat = 1 } -- Default for instances retained across plugin reload.
 Game.ObserveTraitGrant = StockBoon.onGrant
@@ -825,6 +826,16 @@ function Game:EquipGuestStaff(state)
   return status
 end
 
+function Game:GuestCombatRun(room)
+  local stock = rom.game
+  local run = stock.CurrentRun
+  if not run or not room or room == stock.CurrentHubRoom or room.Name == MAIN_HUB
+    or (stock.HubRoomData and stock.HubRoomData[room.Name])
+    or (stock.SessionMapState and stock.SessionMapState.HandlingDeath)
+    or (run.Hero and run.Hero.IsDead) then return end
+  return run
+end
+
 -- The original Thing destructor releases its attached Lua registry reference.
 -- CreateNewHero's explicit weapon argument initializes this table locally.
 function Game:EnsureGuestActor(state)
@@ -837,7 +848,7 @@ function Game:EnsureGuestActor(state)
     local actor = g.CreateNewHero(nil, { WeaponName = g.HeroData.DefaultWeapon })
     if type(actor) ~= "table" or actor.ObjectId ~= nil or actor == state.hero then return false end
     actor.ObjectId = state.id
-    local run = GuestTransition.run(g, state.room)
+    local run = self:GuestCombatRun(state.room)
     if run and state.run == run and state.health then
       actor.Health, actor.MaxHealth = state.health.hp, state.health.maxHp
     end
@@ -865,6 +876,10 @@ function Game:UpdateInputOwner()
   end
   HostInput.update(self, rom.data)
   GuestInput.update(self, rom.data)
+end
+
+function Game:UpdatePrivateCrossroads()
+  Profile.update(self.privateCrossroads, self, rom.game)
 end
 
 function Game:SubmitInput(tick, playerId, state)

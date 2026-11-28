@@ -95,7 +95,7 @@ function Menu.pump(control, game)
       game:Step(0, tick)
       control.inputTick = tick
     end
-    Profile.update(private, game, rom.game)
+    game:UpdatePrivateCrossroads()
     local now = os.clock()
     if now >= (control.nextPrivateStatus or 0) then
       control.nextPrivateStatus = now + 0.25

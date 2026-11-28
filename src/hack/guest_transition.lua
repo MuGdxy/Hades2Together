@@ -1,17 +1,7 @@
-local HubRoom = import("hack/hub_room.lua")
 local Transition = { deadStatus = "guest dead for this night" }
 
-function Transition.run(stock, room)
-  local run = stock.CurrentRun
-  if not run or not room or room == stock.CurrentHubRoom or room.Name == HubRoom.name
-    or (stock.HubRoomData and stock.HubRoomData[room.Name])
-    or (stock.SessionMapState and stock.SessionMapState.HandlingDeath)
-    or (run.Hero and run.Hero.IsDead) then return end
-  return run
-end
-
-function Transition.capture(stock, state)
-  if not state.run or state.run ~= Transition.run(stock, state.room) then return end
+function Transition.capture(run, state)
+  if not run or state.run ~= run then return end
   local actor = state.actor
   if not actor then return state.health end
   local hp, maxHp = actor.Health, actor.MaxHealth
