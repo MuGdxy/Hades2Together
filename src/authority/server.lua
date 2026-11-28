@@ -47,7 +47,7 @@ function Server.live(socket, port, game, address, stagePlayerSeats)
   if server then
     server.game = game
     server.stagePlayerSeats = stagePlayerSeats
-    server.readActors = function() return game:ReadActors() end
+    server.readActors = function() return game:ReadActors(true) end
     server.tick = 0
   end
   return server, err
@@ -245,7 +245,12 @@ function Server:step(inputTick)
   end
   for _, peer in ipairs(self.peers) do
     if ownsSeat(self, peer) then
-      reply(peer, result.snapshot)
+      local snapshot = result.snapshot
+      if self.game and snapshot.room and snapshot.room.quests then
+        snapshot = Messages.snapshot(snapshot.tick, snapshot.heroes, snapshot.enemies,
+          Room.forQuestSeat(snapshot.room, peer.playerId))
+      end
+      reply(peer, snapshot)
       if decisions then
         reply(peer, decisions)
       end

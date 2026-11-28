@@ -52,10 +52,12 @@ local function reset(role, primarySeat)
   }
   -- Stock hub entry can leave the ended run's combat room in CurrentRun.
   g.CurrentHubRoom, g.SessionState = { Name = "Hub_Main" }, { MapLoads = 2 }
+  g.SessionMapState, g.ActiveScreens, g.ScreenAnchors = {}, {}, {}
   g.CurrentRun = { CurrentRoom = { Name = "F_Combat01" }, Hero = { ObjectId = 40000 },
     TextLinesRecord = {}, ResourcesGained = {}, ResourcesSpent = {} }
   game = { session = Session.new(role, 8), hostSeat = primarySeat,
-    BindHero = function(_, seat) if seat == primarySeat then return g.CurrentRun.Hero.ObjectId end end }
+    BindHero = function(_, seat) if seat == primarySeat then return g.CurrentRun.Hero.ObjectId end end,
+    ActiveRoom = function() return g.CurrentHubRoom end }
   stockCalls, presentations = 0, 0
   g.CheckObjectiveSet, g.PlaySound = noop, noop
 end
@@ -66,9 +68,9 @@ local function stockCashOut(...)
 end
 
 g.CashOutQuest = function(...) return Quest.onCashOut(game, g, stockCashOut, ...) end
-local retailAddResource, retailGiftPointsAdded = g.AddResource, g.OnGiftPointsAdded
+local retailAddResource, retailCallFunction = g.AddResource, g.CallFunctionName
 g.AddResource = function(...) return Quest.onAddResource(game, g, retailAddResource, ...) end
-g.OnGiftPointsAdded = function(...) return Quest.onGiftPointsAdded(game, g, retailGiftPointsAdded, ...) end
+g.CallFunctionName = function(...) return Quest.onCallback(game, g, retailCallFunction, ...) end
 g.QuestCashedOutPresentation = function(...)
   return Quest.onPresentation(game, g, function(...)
     presentations = presentations + 1
@@ -77,11 +79,14 @@ g.QuestCashedOutPresentation = function(...)
 end
 
 local function questButton()
-  local screen = { JustCashedOutFormat = {}, Components = {
+  local screen = { Name = "QuestLog", KeepOpen = true, JustCashedOutFormat = {}, Components = {
     RewardText = { Id = 1 }, RewardClaimedIcon = { Id = 2, AnimationName = "Claimed" },
     Strikethrough1 = { Id = 3 }, SelectButton = { Id = 4 },
   } }
-  return screen, { Id = 5, Index = 1, Data = definition, Screen = screen, OnPressedFunctionName = "CashOutQuest" }
+  local button = { Id = 5, Index = 1, Data = definition, Screen = screen, OnPressedFunctionName = "CashOutQuest" }
+  screen.Components.QuestButton1 = button
+  g.ActiveScreens.QuestLog, g.ScreenAnchors.QuestLogScreen = screen, screen
+  return screen, button
 end
 
 local function complete()
@@ -90,9 +95,13 @@ local function complete()
   assert(g.GameState.QuestStatus[name] == "Complete" and g.GameState.QuestsCompleted[name])
 end
 
+local function receipt(seat)
+  return Quest.status(game, g, name).receipts[seat]
+end
+
 local function expectReceipt(seat, status)
-  local r = assert(Quest.receipt(game, seat))
-  assert(r.quest == name and r.resource == resource and r.amount == 1 and r.seat == seat and r.status == status)
+  local r = assert(receipt(seat))
+  assert(r.eventId == "quest:" .. name and r.resources[resource] == 1 and r.seat == seat and r.status == status)
   return r
 end
 
@@ -125,7 +134,7 @@ local cases = {}
 function cases.confirmed()
   remoteParty({ 1 })
   complete()
-  assert(not Quest.receipt(game, 1))
+  assert(not receipt(1))
   g.CashOutQuest(questButton())
   assert(g.GameState.QuestStatus[name] == "CashedOut" and stockCalls == 1 and presentations == 1)
   expectCredit(1)
@@ -138,26 +147,26 @@ function cases.replay()
   local advance = pauseCashout()
   advance("before status")
   expectCredit(1)
-  assert(g.GameState.QuestStatus[name] == "Complete" and not Quest.receipt(game, 1))
+  assert(g.GameState.QuestStatus[name] == "Complete" and not receipt(1))
   g.CashOutQuest(questButton())
   assert(stockCalls == 1)
   advance("in presentation")
   expectReceipt(1, "stock-credited")
-  expectReceipt(5, "entitled")
+  expectReceipt(5, "credited")
   g.CashOutQuest(questButton())
   assert(stockCalls == 1 and presentations == 1)
   advance(nil)
   for _ = 1, 4 do
     g.CashOutQuest(questButton())
-    expectReceipt(5, "entitled")
+    expectReceipt(5, "credited")
   end
-  assert(stockCalls == 5 and presentations == 1 and rngCalls == 0)
+  assert(stockCalls == 1 and presentations == 1 and rngCalls == 0)
   expectCredit(1)
-  -- A later authority session has only the historical stock status.
+  -- A new reservation name gets no credit from the historical stock state.
   game.session = Session.new("serve", 8)
   assert(Session.join(game.session, "New session", 1) == 1)
   g.CashOutQuest(questButton())
-  assert(not Quest.receipt(game, 1) and presentations == 1)
+  assert(not receipt(1) and presentations == 1)
   expectCredit(1)
 end
 
@@ -168,18 +177,18 @@ function cases.pending()
   assert(g.GameState.QuestStatus[name] == "Unlocked" and not g.GameState.QuestsCompleted[name])
   g.CashOutQuest(screen, button)
   assert(button.OnPressedFunctionName == "CashOutQuest" and stockCalls == 1 and presentations == 0)
-  assert(not Quest.receipt(game, 1) and not Quest.receipt(game, 8))
+  assert(not receipt(1) and not receipt(8))
   expectCredit(0)
   complete()
-  assert(not Quest.receipt(game, 1))
+  assert(not receipt(1))
   g.CashOutQuest(screen, button)
-  expectReceipt(8, "entitled")
+  expectReceipt(8, "credited")
   expectCredit(1)
   reset("play", 1)
   assert(Session.join(game.session, "Peer", 1) == 1)
   complete()
   g.CashOutQuest(questButton())
-  assert(not Quest.receipt(game, 1))
+  assert(not receipt(1))
   expectCredit(1)
 end
 
@@ -189,20 +198,18 @@ function cases.beneficiaries()
   complete()
   g.CashOutQuest(questButton())
   expectReceipt(1, "stock-credited")
-  for _, seat in ipairs({ 3, 5, 8 }) do expectReceipt(seat, "entitled") end
-  for _, seat in ipairs({ 2, 4, 6, 7 }) do assert(not Quest.receipt(game, seat)) end
+  for _, seat in ipairs({ 3, 5, 8 }) do expectReceipt(seat, "credited") end
+  for _, seat in ipairs({ 2, 4, 6, 7 }) do assert(not receipt(seat)) end
   expectCredit(1)
   assert(g.HasResource(resource, 1) and not g.HasResource(resource, 2))
-  local guestWallet = { OnControlPressed = noop, GameState = { Resources = {} } }
-  assert(loadfile(scripts .. "/ResourceLogic.lua", "t", guestWallet))()
-  assert(guestWallet.GetResourceAmount(resource) == 0 and not guestWallet.HasResource(resource, 1))
-  assert(guestWallet.SpendResource(resource, 1, "Quest") == false)
+  local view = Quest.status(game, g, name)
+  for _, seat in ipairs({ 1, 3, 5, 8 }) do assert(view.balances[seat] == 1) end
   reset("serve", nil)
   assert(Session.join(game.session, "Guest only", 1) == 1)
   complete()
   g.CashOutQuest(questButton())
   expectCredit(1)
-  expectReceipt(1, "entitled")
+  expectReceipt(1, "credited")
 end
 
 function cases.reconnect()
@@ -214,18 +221,18 @@ function cases.reconnect()
   advance("before status")
   assert(Session.join(session, "Late", 2) == 2)
   advance("in presentation")
-  expectReceipt(8, "entitled")
+  expectReceipt(8, "credited")
   local seat, joined = Session.join(session, "Seat 8")
   assert(seat == 8 and joined == "rejoined" and session.slots[8] == retained and retained.connectionGeneration == 2)
-  local receipt = expectReceipt(8, "entitled")
-  receipt.amount, receipt.status = 99, "stock-credited"
-  expectReceipt(8, "entitled")
+  local credited = expectReceipt(8, "credited")
+  credited.resources[resource], credited.status = 99, "stock-credited"
+  expectReceipt(8, "credited")
   advance(nil)
-  assert(not Quest.receipt(game, 2))
+  assert(not receipt(2))
   -- Session uses release for ordinary disconnects. A forced replacement at
   -- an existing numeric seat exercises the reservation identity guard.
   assert(Session.drop(session, 5) and Session.join(session, "Replacement", 5) == 5)
-  assert(not Quest.receipt(game, 5))
+  assert(not receipt(5))
   expectCredit(1)
 end
 
@@ -247,16 +254,16 @@ function cases.context()
     assert(stockCalls == 1)
     ok, err = coroutine.resume(cashout)
     assert(ok, err)
-    assert(g.GameState.QuestStatus[name] == "CashedOut" and not Quest.receipt(game, 1))
+    assert(g.GameState.QuestStatus[name] == "CashedOut" and not receipt(1))
     expectCredit(1)
   end
   remoteParty({ 1 })
   complete()
   g.CurrentRun.CurrentRoom, g.CurrentHubRoom = { Name = "Hub_Main" }, nil
   g.CashOutQuest(questButton())
-  assert(not Quest.receipt(game, 1))
+  assert(not receipt(1))
   for _, change in ipairs({
-    function(button) button.Data = g.ShallowCopyTable(definition) end,
+    function(button) button.Screen.Components.QuestButton1 = {} end,
     function(button) button.Screen = {} end,
   }) do
     remoteParty({ 1 })
@@ -264,7 +271,7 @@ function cases.context()
     local screen, button = questButton()
     change(button)
     g.CashOutQuest(screen, button)
-    assert(not Quest.receipt(game, 1))
+    assert(not receipt(1))
   end
 end
 
@@ -276,7 +283,7 @@ function cases.failures()
   g.DebugAssert = function(args) assert(args.Condition == false and args.Text == "Missing ResourceData for GiftPoints") end
   g.CashOutQuest(questButton())
   g.ResourceData[resource], g.DebugAssert = giftDefinition, debugAssert
-  assert(g.GameState.QuestStatus[name] == "CashedOut" and presentations == 1 and not Quest.receipt(game, 1))
+  assert(g.GameState.QuestStatus[name] == "CashedOut" and presentations == 1 and not receipt(1))
   expectCredit(0)
 
   remoteParty({ 1 })
@@ -296,7 +303,7 @@ function cases.failures()
   assert(not ok and err:find("credit interrupted", 1, true))
   g.CheckObjectiveSet = noop
   g.CashOutQuest(questButton())
-  assert(stockCalls == 1 and presentations == 0 and not Quest.receipt(game, 1))
+  assert(stockCalls == 1 and presentations == 0 and not receipt(1))
   expectCredit(1)
 end
 

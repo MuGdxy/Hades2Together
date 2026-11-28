@@ -7,6 +7,7 @@ local HostInput = import("hack/host_input.lua")
 local HubRoom = import("hack/hub_room.lua")
 local Boon = import("gameplay/boon.lua")
 local StockBoon = import("hack/stock_boon.lua")
+local StockQuest = import("hack/stock_quest.lua")
 local Actions = import("protocol/actions.lua")
 local Input = import("client/input.lua")
 local Inputs = import("dev/inputs.lua")
@@ -239,7 +240,7 @@ local function projectOptions(roomId, reward, claim, menu)
   end
 end
 
-local function readRoom(self, game, room, rewardsOnly)
+local function readRoom(self, game, room, rewardsOnly, includeQuestWallet)
   local load = self:LoadedRoom(room)
   if not load then return nil end
   if not load.id then
@@ -250,7 +251,10 @@ local function readRoom(self, game, room, rewardsOnly)
     id = load.id, name = load.name,
     leaving = room.Leaving == true, exitsUnlocked = room.ExitsUnlocked == true,
   }
-  if load.name == MAIN_HUB then return view end
+  if load.name == MAIN_HUB then
+    StockQuest.project(self, game, view, includeQuestWallet)
+    return view
+  end
   if not rewardsOnly then view.exits = readExits(game.MapState) end
   local visibleReward
   local encounter = room.Encounter
@@ -460,12 +464,14 @@ local function activeEnemy(activeEnemies, id)
   if type(unit) == "table" and unit.ObjectId == id and not unit.IsDead then return unit end
 end
 
-function Game:ReadActors()
+-- Only the live sender requests wallet rows and scopes them to each peer.
+-- A retained older sender uses the default public projection after reload.
+function Game:ReadActors(includeQuestWallet)
   local actors = { heroes = self:ReadHeroes(), enemies = {} }
   local game = rom and rom.game
   local room = self:ActiveRoom(game)
   if not room then return actors end
-  actors.room = readRoom(self, game, room)
+  actors.room = readRoom(self, game, room, false, includeQuestWallet)
   if room.Name == MAIN_HUB then return actors end
   local activeEnemies = game.ActiveEnemies
   local teamRead, teamIds = gameCall("GetIds", { Name = "EnemyTeam" })
@@ -936,6 +942,7 @@ function Game:BeginPlayback(script)
 end
 
 function Game:Step(dt, tick)
+  StockQuest.update(self, rom.game)
   -- Console commands can drop and replace the slot within a single pump.
   HostInput.checkOwner(self)
   GuestInput.check(self)
@@ -1062,8 +1069,26 @@ function Game:ObserveHeroSetup(original, room, ...)
   return HubRoom.observe(hubRoomObservation or self.hubObservation, rom.game, original, room, ...)
 end
 
+Game.ObserveQuestCashOut = StockQuest.onCashOut
+Game.ObserveQuestResource = StockQuest.onAddResource
+Game.ObserveQuestCallback = StockQuest.onCallback
+Game.ObserveQuestPresentation = StockQuest.onPresentation
+
+function Game:InstallQuestHooks()
+  StockQuest.install(self, rom.game)
+end
+
+function Game:CashOutQuest(questName)
+  return StockQuest.submit(self, rom.game, questName)
+end
+
+function Game:QuestCashOutStatus(questName)
+  return StockQuest.status(self, rom.game, questName)
+end
+
 function Game:OnMap(name)
   self:InstallHubObserver()
+  self:InstallQuestHooks()
   self.map = name
   local game = rom.game
   local run, session, mapState = game.CurrentRun, game.SessionState, game.SessionMapState
@@ -1118,6 +1143,7 @@ function Game:InstallHubObserver()
 end
 
 function Game:Install()
+  self:InstallQuestHooks()
   self:InstallHubObserver()
   if self.session and Session.isAuthority(self.session) and not self.roomRewardObserver then
     local original = rom.game.SpawnRoomReward

@@ -129,6 +129,16 @@ python tests/net_smoke.py --lua lua --stock-room
 
 Hell2Modding 1.0.125 将游戏全局表暴露为 `rom.game`，并向插件提供调试库。其 `sandbox_lua_state` 限制列表未包含这里使用的 `debug.getupvalue`、`string.dump` 或 `load`。LuaENVY 1.2.1 的模块导入使用文本模式；溅射适配器直接调用 Lua 的 `load(..., "b", env)` 装入同一 VM 生成的函数。独立 Lua 5.2.4 已重放该调用；游戏进程中的插件环境和实际弹体仍待实机验证。若正在运行已注册普攻回调的 `5f63be1`，更新后需重启宿主一次，以替换其中固化的普攻特质检查。
 
+## 十字路口命运清单
+
+原版清单按解锁、完成资格和已领取状态生成按钮。已解锁但未完成的项目没有领取动作。已领取项目只可能保留原版过场回放按钮。权威状态查询无需打开清单，直接读取 `GameState.QuestStatus`，缺项显示为 `Locked`。有 `SetupEvents` 的项目由原版清单决定当前显示名称和资格。适配器支持 `QuestOrderData` 中带固定正整数资源奖励的项目，包括 Moros 的 `GiftPoints × 1`。
+
+权威在执行原版 `CashOutQuest` 前保存当时的名册，包括断线仍保留的席位。原版 `AddResource` 增加宿主钱包、累计取得量和本轮取得量。适配器核对同一调用的实际增量，再由原版 `CashedOut` 状态确认这次领取。确认后的访客余额和席位回执随宿主 `GameState` 保存。主英雄对应的席位读取原版钱包并显示 `stock-credited`，访客实际到账后显示 `credited`。晚加入的名字没有旧的领取回执。只存在原版 `CashedOut` 的旧存档继续显示已领取。原版故事重置明确重开的预言以 `StoryResetCount` 区分每次领取。
+
+可信的场景控制调用 `Game:CashOutQuest(questName)` 返回请求编号。该操作限于禁用存档的 `Hub_Main` 或 `QuestUnlockMoros` 场景，打开原版清单并向其输入等待器提交实际按钮 ID。调用 `Game:QuestCashOutStatus(questName)` 查看原版 `status`、本次处理状态 `state`、各保留席位的 `receipts` 和当前 `balances`。普通玩家从权威的 `room.quests` 读取共享预言状态，只收到自己席位的回执和 `room.questBalances`；CLI 玩家可用 `status` 查看。
+
+原版源码位置为 `QuestLogLogic.lua:1–118, 154–223, 586–627`、`ResourceLogic.lua:7–59`、`QuestPresentation.lua:349`、`UILogic.lua:883–932`、`StoryResetLogic.lua:110–114, 190–191` 及 `SaveLogic.lua:1–4, 224–241`。
+
 ## 后续原版接入
 
 奖励均等指同一次经过验证的原版机会对每个符合条件的参与者提供一次原版交互。每席由该席原版上下文执行检查和选择，结果可以不同。已证实的零售流程只有当前英雄的赋予上下文；多人归属、同时选择或依次选择的原版入口仍待验证。需要确认 `OnUsed` 的真实角色/物件映射、原版选项归属和提交回执。用房间实例、遭遇实例、奖励机会和已绑定席位组合关联回执；等原版确认再从 `claiming` 进入 `consumed`。不得由网络自行选择或生成奖励，也不得复制一次 `AddTraitToHero` 结果、切换当前英雄或替原版开放出口。
