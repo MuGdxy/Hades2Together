@@ -17,8 +17,11 @@ local function contains(source, fragment)
 end
 
 local combat = retail("CombatLogic")
+local roomLogic = retail("RoomLogic")
 local bufferStart = assert(combat:find("function ProcessHealthBuffer(", 1, true))
 local bufferEnd = assert(combat:find("function DoEnemyHealthBuffered(", bufferStart, true))
+local encounterStart = assert(roomLogic:find("function StartEncounter(", 1, true))
+local encounterEnd = assert(roomLogic:find("function GiveRandomConsumables(", encounterStart, true))
 contains(combat, "local healthProtected = ProcessHealthBuffer( victim, triggerArgs )")
 contains(combat, "if not healthProtected then")
 contains(combat, "victim.Health = victim.Health - triggerArgs.DamageAmount")
@@ -29,6 +32,8 @@ contains(retail("EnemyData_Radiator"), 'InheritFrom = { "Elite", "Radiator" }')
 contains(retail("EnemyData_Radiator"), "HealthBuffer = 85")
 contains(retail("EnemyData_Mage"), 'InheritFrom = { "Elite", "Mage" }')
 contains(retail("EnemyData_Mage"), "HealthBuffer = 155")
+contains(retail("EnemyData_Brawler"), 'InheritFrom = { "Elite", "Brawler" }')
+contains(retail("EnemyData_SiegeVine"), 'InheritFrom = { "Elite", "SiegeVine" }')
 contains(retail("EnemyData_Screamer"), 'OnDamagedFunctionName = "SurroundAIRetaliate"')
 contains(retail("EnemyData_Screamer"), "HealthBuffer = 190")
 contains(retail("EnemyAILogic"), "enemy.DoSurroundAIRetaliate = true")
@@ -36,8 +41,7 @@ contains(retail("EnemyData"), "OnDamagedFireProjectiles =")
 contains(retail("EncounterData"), "WaveRequiredRemainingCount = 1")
 contains(retail("EncounterLogic"), "encounter.ActiveSpawns[newEnemy.ObjectId] = true")
 contains(retail("EncounterLogic"), "newEnemy.Encounter = encounter")
-contains(retail("RoomLogic"), 'unit.HitShields = GetNumShrineUpgrades( "EnemyShieldShrineUpgrade" )')
-contains(retail("RoomLogic"), "encounter.Completed = true")
+contains(roomLogic, 'unit.HitShields = GetNumShrineUpgrades( "EnemyShieldShrineUpgrade" )')
 
 local function fixture(continuous)
   local session = Session.new("serve")
@@ -136,8 +140,35 @@ local function fixture(continuous)
   local function submit(id, token)
     return Campaign.submit(game, "campaign", { "env", "campaign", id, "42", token })
   end
+  local function startNativeEncounter()
+    local function noop() end
+    local run = stock.CurrentRun
+    room.ActiveEncounters, encounter.SpawnWaves = {}, {}
+    room.EncountersOccurredCache, run.EncountersCompletedCache = {}, {}
+    hero.MaxHealth = hero.Health
+    local env = {
+      CurrentRun = run, GameState = { EncountersCompletedCache = {} },
+      RoomData = { [room.Name] = {} }, EncounterData = stock.EncounterData,
+      table = table, pairs = pairs, HealthUI = { LowHealthThreshold = 0 },
+      StartEncounterEffects = noop, StartTriggers = noop, RecordEncounterClearStats = noop,
+      EndEncounterEffects = noop, DisableRoomTraps = noop, CheckRoomExitsReady = function() return false end,
+      RemoveValueAndCollapse = function(active, subject) assert(table.remove(active, 1) == subject) end,
+      wait = noop,
+      RunEvents = function(subject)
+        coroutine.yield()
+        subject.InProgress = false
+        stock.MapState.RoomRequiredObjects[99] = { Name = "Boon", OnUsedFunctionName = "UseLoot" }
+        coroutine.yield()
+      end,
+    }
+    assert(load(roomLogic:sub(encounterStart, encounterEnd - 1), "retail StartEncounter", "t", env))()
+    local worker = coroutine.create(env.StartEncounter)
+    assert(coroutine.resume(worker, run, room, encounter))
+    return worker
+  end
   return { game = game, stock = stock, session = session, encounter = encounter, concurrent = concurrent, hero = hero,
-    spawn = spawn, report = report, submit = submit, scheduled = scheduled, calls = calls, armorBreaks = armorBreaks }
+    spawn = spawn, report = report, submit = submit, scheduled = scheduled, calls = calls, armorBreaks = armorBreaks,
+    startNativeEncounter = startNativeEncounter }
 end
 
 local function find(rows, key, value)
@@ -157,7 +188,9 @@ local function clear(f)
 end
 
 local function encounterOffer(f)
-  return find(f.report(), "method", "encounter")
+  for _, row in ipairs(f.report()) do
+    if row.campaignOffer and row.method == "encounter" then return row end
+  end
 end
 
 local function encounterAck(f, id)
@@ -167,6 +200,7 @@ end
 
 do
   local f = fixture(true)
+  local nativeEncounter = f.startNativeEncounter()
   local spawn = f.spawn(2, "Guard")
   spawn.YieldKill = true
   local armor = f.spawn(3, "Mage_Elite")
@@ -199,11 +233,9 @@ do
   f.scheduled[6]()
   local alive = encounterAck(f)
   assert(nextWave.IsDead and alive.state == "accepted" and alive.encounterCompleted == "false")
-  f.encounter.InProgress = false
-  f.stock.MapState.RoomRequiredObjects[99] = { Name = "Boon", OnUsedFunctionName = "UseLoot" }
+  assert(coroutine.resume(nativeEncounter))
   assert(encounterAck(f).state == "accepted")
-  -- In the fixture only the native owner sets Completed after its end events.
-  f.encounter.Completed = true
+  assert(coroutine.resume(nativeEncounter))
   local ack = encounterAck(f)
   assert(ack.state == "completed" and ack.reason == "stock_encounter_clear_completed")
   assert(ack.workerSettled == "true" and ack.workerPending == "0" and ack.workerInFlight == "0")
@@ -237,7 +269,8 @@ for _, test in ipairs({
   local f = fixture(true)
   f.spawn(2, "Guard").YieldKill = true
   local untouched = f.spawn(3, "Guard")
-  assert(f.submit("sustained", assert(encounterOffer(f)).campaignOffer))
+  local quote = assert(encounterOffer(f))
+  assert(f.submit("sustained", quote.campaignOffer))
   local worker = coroutine.create(f.scheduled[1])
   assert(coroutine.resume(worker))
   test.change(f)
@@ -251,6 +284,14 @@ for _, test in ipairs({
   else
     assert(ack.reason == test.reason, tostring(ack.reason))
     assert(ack.workerStarted == "1" and ack.workerReturned == "1" and ack.workerSettled == "true")
+  end
+  if test.reason == "stock_encounter_clear_paused" then
+    f.stock.SessionMapState.IsPaused = false
+    local fresh = assert(encounterOffer(f))
+    assert(not f.submit("sustained", quote.campaignOffer))
+    assert(fresh.campaignOffer ~= quote.campaignOffer and f.submit("resumed", fresh.campaignOffer))
+    f.scheduled[3]()
+    assert(untouched.IsDead and encounterAck(f, "resumed").state == "accepted")
   end
 end
 

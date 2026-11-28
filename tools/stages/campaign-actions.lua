@@ -2162,6 +2162,7 @@ local function pumpEncounterClear(state, request, ctx)
   local lease = clear.lease
   local generation = request.clearScope.world.generation
   local function scopeChanged()
+    if not ctx.game.CampaignEncounterTargets then return "stock_encounter_clear_reloaded" end
     if not samePresentationRoom(request.clearScope, ctx) or ctx.encounter ~= lease.encounter then
       return "stock_encounter_clear_scope_changed"
     end
@@ -2186,6 +2187,9 @@ local function pumpEncounterClear(state, request, ctx)
     end
     clear.batchReturned, clear.started, clear.returned = request.kill, row.workerStarted, row.workerReturned
     row.targets, row.resolved = clear.started, row.resolved + receipt.completed
+    if receipt.deaths == nil or receipt.armorSteps == nil then
+      return finish(state, request, "failed", clear.stop or "stock_encounter_clear_receipt_lost")
+    end
     row.deaths, row.armorSteps = row.deaths + receipt.deaths, row.armorSteps + receipt.armorSteps
     if receipt.completed > 0 then clear.lastProgress = ctx.g._worldTime end
     if receipt.state == "failed" then

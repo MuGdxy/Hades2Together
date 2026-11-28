@@ -834,6 +834,12 @@ local ordinaryArmorNames = {
   Screamer = true, Screamer_Elite = true,
 }
 
+local generatedErebusArmor = {
+  Mage = true, Mage_Elite = true,
+  Brawler = true, Brawler_Elite = true,
+  SiegeVine = true, SiegeVine_Elite = true,
+}
+
 local function campaignOrdinaryWave(room, unit, encounter)
   -- ActiveSpawns is the native roster of the current wave, including any
   -- survivor that the generated encounter deliberately carries forward.
@@ -879,9 +885,8 @@ local function campaignKillMode(g, world, unit, encounter, continuous)
       return nil, "enemy_phase_unconfirmed"
     end
     if type(g.Damage) ~= "function" then return nil, "stock_damage_unavailable" end
-    -- The retained G68 wave contains the stock Mage_Elite armor layer.
-    local mageArmor = continuous and (unit.Name == "Mage" or unit.Name == "Mage_Elite")
-    return "damage", nil, ordinaryWave and (ordinaryArmorNames[unit.Name] or mageArmor)
+    return "damage", nil, ordinaryWave and (ordinaryArmorNames[unit.Name]
+      or continuous and generatedErebusArmor[unit.Name])
   end
   -- SetupUnit exposes the native unit before its activation presentation
   -- finishes, then initializes Health. Stock Kill does not require Health;
@@ -1009,7 +1014,8 @@ local function encounterClearScope(self, lease)
     return "stock_encounter_clear_reloaded"
   end
   if not campaignRoomScope(load, load.generation) or not sameKillRoom(self, world)
-    or room.Encounter ~= encounter then return "stock_encounter_clear_scope_changed" end
+    or room.Encounter ~= encounter or encounter.Name ~= lease.name or encounter.Generated ~= true
+    or encounter.EncounterType ~= "Default" or world.run.IsDreamRun then return "stock_encounter_clear_scope_changed" end
   if not sameKillRoster(self, world) or not campaignRoster(self, load, lease.roster) then
     return "stock_clear_roster_changed"
   end
@@ -1053,8 +1059,8 @@ function Game:CampaignEncounterTargets(generation, lease, scopeOnly)
       or encounter.EncounterType ~= "Default" or encounter.InProgress ~= true
       or not stockId(encounter.CurrentWaveNum) or type(encounter.ActiveSpawns) ~= "table" then return end
     local roster = campaignRoster(self, load)
-    if not roster then return end
-    lease = { world = world, encounter = encounter, wave = encounter.CurrentWaveNum, roster = roster,
+    if not roster or roster[world.survivorSeat or self.hostSeat].id ~= world.attackerId then return end
+    lease = { world = world, encounter = encounter, name = encounter.Name, wave = encounter.CurrentWaveNum, roster = roster,
       runtime = self.CampaignEncounterTargets, kill = self.KillAll }
   end
   local reason = encounterClearScope(self, lease)
