@@ -108,6 +108,8 @@
               <option value="DoraGift">朵拉的第一份礼物</option>
               <option value="MysteryGarden">神秘种子花园</option>
               <option value="F_Combat01">战斗 F_Combat01</option>
+              <option value="RoomBoundary">同一夜换房</option>
+              <option value="NightBoundary">出发与返营</option>
             </select></label>
             <label id="stageVariantLabel" hidden>初始条件 <select name="variant" id="stageVariant"></select></label>
             <button>准备</button>
@@ -129,9 +131,19 @@
         </section>
       </div>
       <p id="stageMessage" role="status" aria-live="polite" hidden></p>
+      <section class="panel stage-panel" id="stageBoundary" hidden>
+        <h2>房间与夜次边界</h2>
+        <dl class="stage-summary" id="stageBoundaryFacts"></dl>
+        <button type="button" id="stageHandoff" hidden disabled>直接使用原版出口</button>
+        <section id="stageBefore" hidden>
+          <h3>本次派发前的权威读数</h3>
+          <dl class="stage-summary" id="stageBeforeRoom"></dl>
+          <div class="players" id="stageBeforeHeroes"></div>
+        </section>
+      </section>
       <section class="panel stage-panel" id="stagePlayersPanel" hidden>
         <div class="panel-heading">
-          <h2>玩家连接</h2>
+          <h2>当前房间的席位与连接</h2>
           <button type="button" id="stageConnectAll" disabled>连接四席</button>
         </div>
         <div class="players" id="stagePlayers"></div>

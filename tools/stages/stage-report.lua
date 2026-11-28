@@ -1,5 +1,6 @@
 local GuestInput = import("hack/guest_input.lua")
 local Session = import("protocol/session.lua")
+local Boundary = import("hack/boundary_fixture.lua")
 
 local StageReport = {}
 local stage = "__H2T_STAGE__"
@@ -7,7 +8,7 @@ local morosState = "__H2T_MOROS_STATE__"
 local combatState = "__H2T_COMBAT_STATE__"
 local gardenState = "__H2T_GARDEN_STATE__"
 local questName = "QuestUnlockMoros"
-local stageMap = stage == "F_Combat01" and stage or "Hub_Main"
+local stageMap = config.stageMap
 local questLogId = 560662 -- Hub_Main obstacle in retail DeathLoopData.lua.
 
 local function isOrdinaryDoor(stock, door, id)
@@ -75,7 +76,9 @@ function StageReport.write(report, game, doraReady)
   local room = actors.room
   local saveDisabled = type(stock.GetConfigOptionValue) == "function"
     and stock.GetConfigOptionValue({ Name = "AllowSaveLoad" }) == false
-  local roomReady = saveDisabled and room ~= nil and room.name == stageMap and game:IsRoomReady(stageMap)
+  local expectedMap = room and (room.name == stageMap
+    or config.stageBoundary == "HandoffBefore" and room.name == "F_Combat02")
+  local roomReady = saveDisabled and expectedMap and game:IsRoomReady(room.name) or false
   local inputAllowed = roomReady and game:InputAllowed()
   local bySeat, seen, readyCount = {}, {}, 0
   for _, actor in ipairs(actors.heroes) do
@@ -97,15 +100,19 @@ function StageReport.write(report, game, doraReady)
       readyCount = readyCount + 1
       seen[id] = true
     end
-    report:write(("stageSeat=%d reserved=%s connected=%s actor=%s inputBound=%s eligible=%s\n"):format(
+    local reason = not bound and input and input.reason
+    report:write(("stageSeat=%d reserved=%s connected=%s actor=%s inputBound=%s eligible=%s%s\n"):format(
       seat, tostring(slot ~= nil), tostring(slot ~= nil and slot.connected),
-      tostring(id or "none"), tostring(inputBound), tostring(eligible)))
+      tostring(id or "none"), tostring(inputBound), tostring(eligible),
+      reason and (" reason=" .. reason:gsub("%c", " ")) or ""))
   end
   local partyReady = roomReady and capacity == 4 and readyCount == 4
   local doorReady, boonReady = false, false
   local gardenReady, gardenCaptured = false, false
   local questReady, ready = false, partyReady or stage == "F_Combat01" and roomReady
-  if stage == "DoraGift" then
+  if config.stageBoundary then
+    ready = Boundary.report(report, game, actors, roomReady)
+  elseif stage == "DoraGift" then
     ready = roomReady and doraReady == true
   elseif stage == questName then
     local claimable, unmet = questState(report, stock)
@@ -131,7 +138,7 @@ function StageReport.write(report, game, doraReady)
     end
   end
   local mapGeneration = room and stock.SessionState and stock.SessionState.MapLoads
-  report:write(("stage=%s state=%s scene=%s map=%s instance=%s saveDisabled=%s roomReady=%s partyReady=%s questReady=%s morosState=%s mapGeneration=%s combatState=%s doorReady=%s boonReady=%s gardenState=%s gardenReady=%s gardenCaptured=%s\n"):format(
+  report:write(("stage=%s state=%s scene=%s map=%s instance=%s saveDisabled=%s roomReady=%s partyReady=%s questReady=%s morosState=%s mapGeneration=%s combatState=%s doorReady=%s boonReady=%s gardenState=%s gardenReady=%s gardenCaptured=%s scopedEnv=true\n"):format(
     stage, ready and "ready" or "running", room and "native" or "unconfirmed",
     room and room.name or "unconfirmed", room and room.id or "none",
     tostring(saveDisabled), tostring(roomReady), tostring(partyReady), tostring(questReady), morosState,

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory, Position = 0)][ValidateSet('Hub_Main', 'QuestUnlockMoros', 'DoraGift', 'MysteryGarden', 'F_Combat01')][string]$Stage,
+    [Parameter(Mandatory, Position = 0)][ValidateSet('Hub_Main', 'QuestUnlockMoros', 'DoraGift', 'MysteryGarden', 'F_Combat01', 'RoomBoundary', 'NightBoundary')][string]$Stage,
     [Parameter(Mandatory)][string]$Out,
     [Parameter(Mandatory)][string]$GameRoot,
     [Parameter(Mandatory)][string]$PlayerLoader,
@@ -8,7 +8,8 @@ param(
     [ValidateSet('Ready', 'Unmet')][string]$MorosState = 'Ready',
     [ValidateSet('Seeded', 'Harvestable')][string]$GardenState = 'Seeded',
     [ValidateSet('Combat', 'DoorReady', 'BoonReady')][string]$CombatState = 'Combat',
-    [ValidateSet('Affordable', 'Unaffordable', 'Ineligible')][string]$DoraState = 'Affordable'
+    [ValidateSet('Affordable', 'Unaffordable', 'Ineligible')][string]$DoraState = 'Affordable',
+    [ValidateSet('HandoffBefore', 'HandoffAfter', 'DepartureReady', 'Departed', 'Returned')][string]$BoundaryState
 )
 $ErrorActionPreference = 'Stop'
 $Stage = switch ($Stage) {
@@ -17,6 +18,8 @@ $Stage = switch ($Stage) {
     'MysteryGarden' { 'MysteryGarden' }
     'F_Combat01' { 'F_Combat01' }
     'DoraGift' { 'DoraGift' }
+    'RoomBoundary' { 'RoomBoundary' }
+    'NightBoundary' { 'NightBoundary' }
 }
 if ($Stage -ne 'DoraGift' -and $PSBoundParameters.ContainsKey('DoraState')) {
     throw '-DoraState applies to DoraGift.'
@@ -46,8 +49,20 @@ $selectedCombatState = if ($Stage -ne 'F_Combat01') { 'none' } else {
         'BoonReady' { 'BoonReady' }
     }
 }
-$map = if ($Stage -eq 'F_Combat01') { 'F_Combat01' } else { 'Hub_Main' }
-$emptyCombat = $selectedCombatState -in 'DoorReady', 'BoonReady'
+$boundaryMaps = [ordered]@{
+    HandoffBefore = 'F_Combat01'; HandoffAfter = 'F_Combat02'
+    DepartureReady = 'Hub_PreRun'; Departed = 'F_Opening01'; Returned = 'Hub_Main'
+}
+$boundaryStates = @{ RoomBoundary = @('HandoffBefore', 'HandoffAfter'); NightBoundary = @('DepartureReady', 'Departed', 'Returned') }
+if ($boundaryStates.ContainsKey($Stage)) {
+    if (!$BoundaryState) { $BoundaryState = $boundaryStates[$Stage][0] }
+    if ($BoundaryState -notin $boundaryStates[$Stage]) { throw 'Choose a boundary state for this stage preset.' }
+    $BoundaryState = $boundaryStates[$Stage] | Where-Object { $_ -eq $BoundaryState }
+} elseif ($BoundaryState) { throw '-BoundaryState applies to RoomBoundary or NightBoundary.' }
+$map = if ($BoundaryState) { $boundaryMaps[$BoundaryState] }
+    elseif ($Stage -eq 'F_Combat01') { 'F_Combat01' } else { 'Hub_Main' }
+$hubMap = $map -in 'Hub_Main', 'Hub_PreRun'
+$emptyCombat = $selectedCombatState -in 'DoorReady', 'BoonReady' -or ($BoundaryState -and !$hubMap)
 $game = (Resolve-Path -LiteralPath $GameRoot).Path.TrimEnd('\')
 $loader = (Resolve-Path -LiteralPath $PlayerLoader).Path
 $dependencies = (Resolve-Path -LiteralPath $LoaderPlugins).Path
@@ -68,8 +83,13 @@ if ($outPath.StartsWith("$game\", [StringComparison]::OrdinalIgnoreCase)) {
 if ((Get-FileHash -LiteralPath $loader).Hash -ne 'F59A2C62CAD30B1E76BE7E8DE39ED83376C9792942D6CA707DFE60AD895339F5') {
     throw 'Expected the four-seat party loader documented in docs/four-player-run.md.'
 }
-foreach ($path in @("$game/Ship/Hades2.exe", "$game/Content/Maps/$map.map_text",
-    "$game/Content/Maps/bin/$map.thing_bin")) {
+$requiredMaps = @($map)
+if ($BoundaryState -eq 'HandoffBefore') { $requiredMaps += 'F_Combat02' }
+$requiredPaths = @("$game/Ship/Hades2.exe")
+foreach ($name in $requiredMaps) {
+    $requiredPaths += "$game/Content/Maps/$name.map_text", "$game/Content/Maps/bin/$name.thing_bin"
+}
+foreach ($path in $requiredPaths) {
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing retail file: $path" }
 }
 $packages = 'Hell2Modding-GLOBAL', 'LuaENVY-ENVY'
@@ -83,22 +103,23 @@ function Replace-Once([string]$Text, [string]$Pattern, [string]$Replacement, [st
     return $anchor.Replace($Text, $Replacement, 1)
 }
 
-if ($map -eq 'Hub_Main' -or $emptyCombat) {
+if ($hubMap -or $emptyCombat) {
     $roomLogic = [IO.File]::ReadAllText("$game/Content/Scripts/RoomLogic.lua")
 }
-if ($map -eq 'Hub_Main') {
+if ($hubMap) {
     $roomLogic = Replace-Once $roomLogic '(?m)^OnPreThingCreation\b' (
         [IO.File]::ReadAllText("$PSScriptRoot/stages/hub-start.lua").
             Replace('__H2T_MOROS_STATE__', $selectedMorosState).
             Replace('__H2T_DORA_STATE__', $selectedDoraState).
-            Replace('__H2T_GARDEN_STATE__', $selectedGardenState) + "`nOnPreThingCreation"
+            Replace('__H2T_GARDEN_STATE__', $selectedGardenState).
+            Replace('__H2T_MAP__', $map).Replace('__H2T_BOUNDARY__', $BoundaryState) + "`nOnPreThingCreation"
     ) 'RoomLogic pre-creation callback'
     $roomLogic = Replace-Once $roomLogic '(\t\tlocal roomData = RoomData\[mapName\]\r?\n\t\t)if GameState == nil then' (
-        '$1if mapName == "Hub_Main" and not stageInitialized then' +
+        ('$1if mapName == "' + $map + '" and not stageInitialized then') +
         "`n`t`t`tinitializeStage()`n`t`t`treturn`n`t`tend`n`t`t" + 'if GameState == nil then'
     ) 'RoomLogic cold initialization'
     $roomLogic = Replace-Once $roomLogic '(\t\tif hubRoomData ~= nil then\r?\n\t\t\t)if hubRoomData.OnLoadEvents ~= nil then' (
-        '$1if initialHubEntry and mapName == "Hub_Main" then' +
+        ('$1if initialHubEntry and mapName == "' + $map + '" then') +
         "`n`t`t`t`t" + 'enterStageHub(hubRoomData, triggerArgs)' +
         "`n`t`t`t" + 'elseif hubRoomData.OnLoadEvents ~= nil then'
     ) 'RoomLogic stock hub dispatch'
@@ -109,7 +130,7 @@ if ($emptyCombat) {
         [IO.File]::ReadAllText("$PSScriptRoot/stages/combat-start.lua") + "`nfunction StartNewGame"
     ) 'RunLogic new game function'
     $runLogic = Replace-Once $runLogic '(?m)^(\t\t)StartNewRun\( nil, \{ RoomName = mapName, StartingBiome = "F" \} \)(?=\r?$)' (
-        '$1if mapName == "F_Combat01" then' +
+        ('$1if mapName == "' + $map + '" then') +
         "`n`t`t`tstartEmptyCombatStage(mapName)`n`t`telse`n`t`t`t" +
         'StartNewRun( nil, { RoomName = mapName, StartingBiome = "F" } )' + "`n`t`tend"
     ) 'RunLogic initial run creation'
@@ -120,8 +141,17 @@ if ($emptyCombat) {
     ) 'RoomLogic initial encounter start'
 }
 $menu = [IO.File]::ReadAllText("$repo/src/hack/menu.lua")
+$menu = Replace-Once $menu '(?m)^  -- A retained pre-seat-snapshot script' (
+    '  Boundary.reserve(game)' + "`n" + '$0'
+) 'isolated stage seat reservations'
+$menu = Replace-Once $menu '(?m)^    return game:KillAll\(\)' (
+    '    return nil, "map-generation-required"'
+) 'isolated kill-all fence'
+$menu = Replace-Once $menu '(?m)^    return game:PrepareScene\(verb, words\)' (
+    '    if verb == "handoff" or verb == "kill-all" then return Boundary.submit(game, verb, words) end' + "`n" + '$0'
+) 'isolated boundary command dispatch'
 $menu = Replace-Once $menu '(?m)^  Menu\.publish\(control, game, "polling"\)' (
-    '  HubRewardFixtures.update(game)' + "`n" + '$0'
+    '  Boundary.update(game)' + "`n" + '  HubRewardFixtures.update(game)' + "`n" + '$0'
 ) 'isolated hub reward fixture update'
 $menu = Replace-Once $menu '(?m)^    report:close\(\)' (
     '    local doraReady = HubRewardFixtures.write(report, game)' + "`n" +
@@ -129,6 +159,7 @@ $menu = Replace-Once $menu '(?m)^    report:close\(\)' (
 ) 'authority status publisher'
 $menu = 'local StageReport = import("hack/stage_report.lua")' + "`n" + $menu
 $menu = 'local HubRewardFixtures = import("hack/hub_reward_fixtures.lua")' + "`n" + $menu
+$menu = 'local Boundary = import("hack/boundary_fixture.lua")' + "`n" + $menu
 $report = [IO.File]::ReadAllText("$PSScriptRoot/stages/stage-report.lua").
     Replace('__H2T_STAGE__', $Stage).Replace('__H2T_MOROS_STATE__', $selectedMorosState).
     Replace('__H2T_COMBAT_STATE__', $selectedCombatState).Replace('__H2T_GARDEN_STATE__', $selectedGardenState)
@@ -159,13 +190,14 @@ foreach ($item in Get-ChildItem -LiteralPath "$game/Content") {
         Copy-Item -LiteralPath $item.FullName -Destination $content
     }
 }
-if ($map -eq 'Hub_Main' -or $emptyCombat) { [IO.File]::WriteAllText("$content/Scripts/RoomLogic.lua", $roomLogic) }
+if ($hubMap -or $emptyCombat) { [IO.File]::WriteAllText("$content/Scripts/RoomLogic.lua", $roomLogic) }
 if ($emptyCombat) { [IO.File]::WriteAllText("$content/Scripts/RunLogic.lua", $runLogic) }
 $plugin = "$plugins/MuGdxy-Hades2Together"
 Copy-Item -LiteralPath "$repo/src" -Destination $plugin -Recurse
 [IO.File]::WriteAllText("$plugin/hack/menu.lua", $menu)
 [IO.File]::WriteAllText("$plugin/hack/stage_report.lua", $report)
 Copy-Item -LiteralPath "$PSScriptRoot/stages/hub-reward-fixtures.lua" -Destination "$plugin/hack/hub_reward_fixtures.lua"
+Copy-Item -LiteralPath "$PSScriptRoot/stages/boundary-fixture.lua" -Destination "$plugin/hack/boundary_fixture.lua"
 $defaults = [IO.File]::ReadAllText("$repo/src/config.lua")
 $config = "local config = (function()`n$defaults`nend)()`nconfig.playerPort = 27780`nconfig.maxPlayers = 4"
 $authorityConfig = @"
@@ -175,10 +207,12 @@ config.bindAddress = "127.0.0.1"
 config.observerSnapshots = false
 config.cliSnapshots = false
 config.stageName = "$Stage"
+config.stageMap = "$map"
 config.stageCombatState = "$selectedCombatState"
 config.stageDoraState = "$selectedDoraState"
 config.stageGardenState = "$selectedGardenState"
 config.stagePlayerSeats = { PlayerA = 1, PlayerB = 2, PlayerC = 3, PlayerD = 4 }
+$(if ($BoundaryState) { "config.stageBoundary = `"$BoundaryState`"" })
 return config
 "@
 [IO.File]::WriteAllText("$plugin/config.lua", $authorityConfig)
@@ -193,17 +227,22 @@ foreach ($letter in 'A', 'B', 'C', 'D') {
 }
 $null = New-Item -ItemType Directory "$root/profile/Hades2Together" -Force
 Copy-Item -LiteralPath "$PSScriptRoot/stages/stage.ps1" -Destination $root
-[IO.File]::WriteAllText("$root/stage-name.txt", $Stage)
 [IO.File]::WriteAllText("$root/moros-state.txt", $selectedMorosState)
 [IO.File]::WriteAllText("$root/combat-state.txt", $selectedCombatState)
 if ($Stage -eq 'DoraGift') { [IO.File]::WriteAllText("$root/dora-state.txt", $selectedDoraState) }
 [IO.File]::WriteAllText("$root/garden-state.txt", $selectedGardenState)
+if ($BoundaryState) {
+    [IO.File]::WriteAllText("$root/boundary-state.txt", $BoundaryState)
+    [IO.File]::WriteAllText("$root/stage-map.txt", $map)
+}
+[IO.File]::WriteAllText("$root/stage-name.txt", $Stage)
 [pscustomobject]@{
     Stage = $Stage
     MorosState = $selectedMorosState
     CombatState = $selectedCombatState
     DoraState = $selectedDoraState
     GardenState = $selectedGardenState
+    BoundaryState = $BoundaryState
     State = 'staged'
     Scene = 'native-authority-package'
     Root = $root

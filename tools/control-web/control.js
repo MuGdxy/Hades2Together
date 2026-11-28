@@ -31,6 +31,8 @@ function readStatus(status) {
     .map(([, seat, name, connection]) => ({ seat, name, connection }));
   const host = body.match(/\bhero=(\d+)(?::x=(-?\d+):y=(-?\d+))?/);
   const map = body.match(/(?:^| )map=(\S+)/)?.[1];
+  const committedRoom = fields(lines.find((line) => line.startsWith("room=")) || "");
+  const night = fields(lines.find((line) => line.startsWith("night=")) || "");
   const hostStatus = body.match(/\bhostInput=(.*?)(?= appliedSeq=| enter=| play=| map=| \d+:|$)/)?.[1];
   const guests = players.map((player) => {
     const prefix = " " + player.seat + ":" + player.name + ":";
@@ -51,6 +53,8 @@ function readStatus(status) {
     const id = unbound.has(player.seat) ? undefined : actor || (isHost ? host : undefined);
     const hero = heroes.find((row) => row.seat === player.seat || (!row.seat && row.id === id?.[1]));
     player.actor = hero?.id ?? id?.[1];
+    player.hp = hero?.hp;
+    player.alive = hero?.alive;
     player.position = hero?.x !== undefined ? hero.x + ", " + hero.y :
       (id?.[2] === undefined ? undefined : id[2] + ", " + id[3]);
     player.held = unbound.has(player.seat) ? "尚无绑定角色" : heldBoonsText(hero);
@@ -62,7 +66,8 @@ function readStatus(status) {
     player.state = guest?.split(" id=")[0] ?? (isHost ? hostStatus : undefined);
   }
   return { mode, authority: /^OK role=serve(?:\+play)? players=/.test(rosterLine),
-    room: field("room") || map, tick: field("tick"), players, claims,
+    room: committedRoom.room || (night.night ? undefined : map), roomId: committedRoom.id,
+    night, tick: field("tick"), players, claims,
     connection: field("connection"), seat: field("seat"), sent: field("sentSeq"), reason: field("reason"),
     heroes, enemies: lines.filter((line) => line.startsWith("enemy id=")),
     receipts: lines.filter((line) => /^(OK |ERR |claim reward=.* state=consumed )/.test(line) &&
@@ -89,7 +94,8 @@ function renderPlayers(status) {
     card.append(node("h3", "席 " + player.seat + " · " + player.name), connection);
     const details = node("dl", "");
     for (const [label, value] of [
-      ["角色 ID", player.actor], ["位置 X, Y", player.position], ["最近应用序号", player.applied],
+      ["角色 ID", player.actor], ["生命", player.hp], ["存活", player.alive === undefined ? undefined : player.alive === "true" ? "是" : "否"],
+      ["位置 X, Y", player.position], ["最近应用序号", player.applied],
       ["离线中立批次", player.offline], ["房间装载", player.load], ["发布代际", player.publication],
       ["原版输入", player.state], ["最近法杖装备结果", player.staff === "equipped" ? "已装备" : player.staff],
       ["持有的波塞冬祝福", player.held]
@@ -171,7 +177,14 @@ async function refresh() {
     for (const id of ["join", "input", "gameCommands"]) $(id).hidden = readOnly;
     $("killAll").hidden = readOnly || !view.authority;
     $("mode").textContent = (modes[view.mode] || "等待游戏状态") + (view.queued ? " · 队列待处理" : "");
-    $("room").textContent = (view.room || "—") + (view.tick ? " · tick " + view.tick : "");
+    $("room").textContent = [
+      view.room === "unavailable" ? "等待房间确认" : view.room || "—",
+      view.roomId && "房间 #" + view.roomId,
+      view.night.roomGeneration && view.night.roomGeneration !== "none" && "载入世代 " + view.night.roomGeneration,
+      view.night.night && "夜次 " + view.night.night,
+      view.night.generation && view.night.generation !== "none" && "#" + view.night.generation,
+      view.tick && "tick " + view.tick,
+    ].filter(Boolean).join(" · ");
     $("updated").textContent = updatedAt ? new Date(updatedAt).toLocaleString() : "—";
     $("connection").hidden = view.mode !== "play";
     $("connection").textContent = [

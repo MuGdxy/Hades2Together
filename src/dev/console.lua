@@ -115,7 +115,8 @@ function Console.execute(console, line, submitInput, submitBoon, killAll, prepar
 
   if head == "env" then
     local verb = words[2]
-    if verb == "enemy" or verb == "boon" or verb == "door" then
+    if verb == "enemy" or verb == "boon" or verb == "door" or verb == "handoff"
+      or (verb == "kill-all" and #words > 2) then
       local command = "env " .. verb
       if not Session.isAuthority(session) or not prepareScene then return "ERR " .. command .. " requires local authority" end
       local request, reason = prepareScene(verb, words)

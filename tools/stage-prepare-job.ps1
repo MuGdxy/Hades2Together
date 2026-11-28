@@ -16,6 +16,7 @@ try {
     if ($Preset -eq 'F_Combat01') { $options.CombatState = $Variant }
     if ($Preset -eq 'DoraGift') { $options.DoraState = $Variant }
     if ($Preset -eq 'MysteryGarden') { $options.GardenState = $Variant }
+    if ($Preset -in 'RoomBoundary', 'NightBoundary') { $options.BoundaryState = $Variant }
     & "$PSScriptRoot/prepare-stage.ps1" $Preset @options | Out-Null
 } catch {
     [IO.File]::WriteAllText((Join-Path $JobDirectory 'error.txt'), $_.Exception.Message)
