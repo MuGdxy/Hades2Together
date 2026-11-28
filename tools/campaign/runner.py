@@ -1917,6 +1917,7 @@ def drive(stage, journal, version):
     active_since = time.time()
     last_read = time.monotonic()
     while True:
+        poll_delay = 0.7
         raw = payload.get("snapshot", "")
         worlds = rows(raw, "campaignWorld=")
         if payload.get("canAct") and worlds and number(worlds[0].get("generation")):
@@ -1957,6 +1958,10 @@ def drive(stage, journal, version):
             require(len(journal.prequeue_expiries) - expiry_start < MAX_PREQUEUE_EXPIRIES,
                     "Live offers repeatedly changed before enqueue. Inspect stage status before resuming.")
             current = proof.last
+            if (current.phase == "active" and current.world.get("hub") == "false"
+                    and current.world.get("screen") == "none" and current.world.get("encounterState") == "active"):
+                # The authority publishes every frame, including gaps between waves.
+                poll_delay = 0.25
             failure = proof.blocked_action
             auto_wait = proof.rejected_auto_destination()
             departure_wait = proof.rejected_departure_route()
@@ -2057,7 +2062,7 @@ def drive(stage, journal, version):
         else:
             require(payload.get("state") != "stopped" and time.monotonic() - last_read < 20,
                     "The selected authority stopped publishing fresh Campaign rows. Check its process and ROM logs.")
-        time.sleep(0.7)
+        time.sleep(poll_delay)
         payload = stage.call("status")
 
 
