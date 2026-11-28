@@ -104,7 +104,9 @@
         ["连接", truth(player.connected)], ["保留席位", truth(player.reserved)],
         ["角色 ID", player.actor === "none" ? "尚无绑定角色" : player.actor], ...heroFacts(player.hero),
         ["输入绑定", truth(player.inputBound)], ["可输入", truth(player.eligible)],
-        ...(player.reason ? [["绑定状态", player.reason === "guest dead for this night" ? "本夜已阵亡" : player.reason]] : []),
+        ...(player.reason ? [["绑定状态", {
+          "guest dead for this night": "本夜已阵亡", "guest down in this room": "本房倒地",
+        }[player.reason] || player.reason]] : []),
       ]);
       card.append(title, detail);
       const seat = player.requestedSeat;

@@ -99,8 +99,11 @@ local function survivor(game)
   for seat = 1, 4 do
     local slot, input = game.session.slots[seat], inputs[seat]
     local unit = seat ~= game.hostSeat and slot and slot.connected and input and input.ready
-      and input.slot == slot and game:BoundGuestUnit(seat)
-    if unit and unit.Health > 0 and not unit.IsDead then return seat, unit end
+      and input.session == game.session and input.slot == slot
+      and input.connectionGeneration == (slot.connectionGeneration or 1) and game:BoundGuestUnit(seat)
+    if unit and unit.Health > 0 and not unit.IsDead and rom.game.IsAlive({ Id = unit.ObjectId }) == true then
+      return seat, unit
+    end
   end
 end
 
@@ -155,7 +158,7 @@ local function handoffReady(game, stock, fixture, load, night)
     and load and load.name == "F_Combat01" and load.room.H2TStageEmptyRoom and night
     and night.phase == "active" and night.generation and night.roomGeneration == load.generation
     and (not downed or fixture.downed)
-    and (primaryDown and seat and game.UseWhilePrimaryDown or (not primaryDown and game:InputAllowed()))
+    and (not primaryDown or seat and game.UseWhilePrimaryDown) and game:InputAllowed()
     and stock.CheckRoomExitsReady(load.room) == true then
     return ordinaryDoor(stock), seat
   end
@@ -196,7 +199,7 @@ function Boundary.submit(game, verb, words)
   local downed = downedSeats[config.stageBoundary]
   if downed then
     local actor = seatActor(before, downed)
-    if not actor or actor.alive or actor.hp ~= 0 or not actor.heldBoons or #actor.heldBoons == 0 then
+    if not actor or actor.alive ~= false or actor.hp ~= 0 or not actor.heldBoons or #actor.heldBoons == 0 then
       return nil, "downed-seat-readback-needed"
     end
   end
@@ -270,7 +273,7 @@ function Boundary.report(report, game, actors, roomReady)
   local downActor = downed and seatActor(actors, downed)
   local waitingSurvivor = config.stageBoundary == "HandoffPrimaryDown" and not fixture.downed and not survivor(game)
   local revival = "none"
-  if downed then ready = ready and fixture.downed and downActor and downActor.hp == 0 and not downActor.alive end
+  if downed then ready = ready and fixture.downed and downActor and downActor.hp == 0 and downActor.alive == false end
   local departureDoor
   if config.stageBoundary == "DepartureReady" then
     local id = 420947 -- Retail Underworld departure in Hub_PreRun.
@@ -286,7 +289,7 @@ function Boundary.report(report, game, actors, roomReady)
   end
   if request then
     local destination = load and actors.room and load.name == "F_Combat02" and load.room == request.destination
-      and load.generation ~= request.roomGeneration and actors.room.id ~= request.before.room.id
+      and load.generation > request.roomGeneration and actors.room.id ~= request.before.room.id
     if request.state == "pending" and load and load.generation ~= request.roomGeneration then
       if not destination then
         request.state, request.reason = "failed", "unexpected-destination"
