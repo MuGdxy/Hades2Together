@@ -580,6 +580,29 @@ assert(survivorOffer.campaignOffer ~= remaining.campaignOffer and submit("surviv
 local survivorAck = assert(find(publish(), "campaignAck", "survivor-wave"))
 assert(survivorAck.state == "completed" and survivorAck.survivorSeat == "2" and survivorAck.survivorActor == "22")
 
+game.CampaignPrimaryDown = function() return false end
+game.PrimaryAlive = function() return true end
+local dora = { Name = "NPC_Dora_01", ObjectId = 566832, OnUsedFunctionName = "UseNPC",
+  InteractOffsetY = 20, NextInteractLines = { Name = "DoraAboutTask01", InteractDistance = 230 } }
+local otherNpc = { Name = "NPC_Dora_01", ObjectId = 566833, OnUsedFunctionName = "UseNPC",
+  NextInteractLines = { Name = "DoraAboutTask01" } }
+g.MapState.ActiveObstacles = {[dora.ObjectId] = dora, [otherNpc.ObjectId] = otherNpc}
+g._worldTime = 0
+local chat = assert(find(publish(), "id", "566832", "dialogue"))
+assert(chat.optional == "true" and chat.targetX and chat.offsetY == "20" and chat.range == "230")
+assert(submit("optional-dialogue", 4, chat.campaignOffer))
+g._worldTime = 21
+rows = publish()
+local deferred = assert(find(rows, "campaignAck", "optional-dialogue"))
+assert(deferred.state == "failed" and deferred.reason == "stock_target_unreachable")
+assert(deferred.optional == "true" and deferred.pressed == "false"
+  and deferred.dispatched == "false" and deferred.neutralized == "true")
+rows = publish()
+assert(not find(rows, "id", "566832", "dialogue") and find(rows, "id", "566833", "dialogue"))
+load = { room = room, generation = 5, mapState = mapState, name = room.Name }
+g.SessionState.MapLoads = 5
+assert(find(publish(), "id", "566832", "dialogue"))
+
 screen = { Name = "GhostAdmin", KeepOpen = true, ActiveCategoryIndex = 1, NumCategories = 1,
   ItemCategories = {{Name = "Incantations"}}, NumItems = 3, ItemsPerPage = 5, ScrollOffset = 0,
   Components = {
@@ -613,7 +636,7 @@ assert(find(rows, "id", "73", "browse").targetOffset == "0")
 local nextPage = assert(find(rows, "id", "74", "browse"))
 assert(nextPage.targetOffset == "10")
 screen.ScrollOffset = 10
-assert(not submit("past-final-page", 4, nextPage.campaignOffer))
+assert(not submit("past-final-page", 5, nextPage.campaignOffer))
 rows = publish()
 assert(not find(rows, "id", "74", "browse") and find(rows, "id", "73", "browse"))
 inputAllowed = false

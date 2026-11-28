@@ -191,6 +191,17 @@ local function combatStarted(world)
   return world.encounterState == "active" and type(world.hostiles) == "number" and world.hostiles > 0
 end
 
+local function reachFields(ctx, object, id, fields, actorId)
+  local x, y = ctx.game:location(id)
+  fields.targetX, fields.targetY = x and math.floor(x), y and math.floor(y)
+  fields.offsetX, fields.offsetY = object.InteractOffsetX or 0, object.InteractOffsetY or 0
+  fields.range = object.NextInteractLines and object.NextInteractLines.InteractDistance or object.InteractDistance or "unknown"
+  if ctx.g.GetDistance then
+    local distance = ctx.g.GetDistance({ Id = actorId or ctx.hero.ObjectId, DestinationId = id })
+    fields.distance = type(distance) == "number" and math.floor(distance) or "unknown"
+  end
+end
+
 local function objectOffer(out, facts, ctx, object, id)
   local g = ctx.g
   if type(object) ~= "table" or object.ObjectId ~= id or object.InUse
@@ -218,8 +229,10 @@ local function objectOffer(out, facts, ctx, object, id)
     cost = object.ResourceCosts and costToken(object.ResourceCosts) }
   if not fields.required and not object.ResourceCosts and not object.AutoActivate
     and (handler == "UseHarvestPoint" or requiredTool[handler]) then
-    fields.optional = true
+    fields.optional, fields.gathering = true, true
     if combatStarted(ctx.world) then return end
+  elseif not fields.required and not object.ResourceCosts and not object.AutoActivate and handler == "UseNPC" then
+    fields.optional = true
   end
   local tool = requiredTool[handler]
   if tool and (not g.HasAccessToTool or not g.HasAccessToTool(tool)) then
@@ -282,16 +295,7 @@ local function objectOffer(out, facts, ctx, object, id)
       if enemy.BlocksLootInteraction then return end
     end
   end
-  if kind == "exit" then
-    local x, y = ctx.game:location(id)
-    fields.targetX, fields.targetY = x and math.floor(x), y and math.floor(y)
-    fields.offsetX, fields.offsetY = object.InteractOffsetX or 0, object.InteractOffsetY or 0
-    fields.range = object.InteractDistance or "unknown"
-    if g.GetDistance then
-      local distance = g.GetDistance({ Id = ctx.hero.ObjectId, DestinationId = id })
-      fields.distance = type(distance) == "number" and math.floor(distance) or "unknown"
-    end
-  end
+  reachFields(ctx, object, id, fields)
   offer(out, kind, key, object, id, fields)
 end
 
@@ -669,6 +673,10 @@ end
 
 local function refresh(state, ctx)
   local offers, facts = collect(ctx)
+  if ctx.load and state.approachLoad ~= ctx.load then
+    state.approachLoad, state.approachExhausted = ctx.load, {}
+  end
+  for key in pairs(state.approachExhausted or {}) do offers[key] = nil end
   local byToken = {}
   local same = sameScope(state.scope, ctx)
   local targets = ctx.clearTargets
@@ -761,6 +769,12 @@ local function cancelOptionalMove(state, request, ctx, reason)
   local neutral, detail = submitSample(ctx, 0, 0)
   if not neutral then return finish(state, request, "failed", detail or "stock_neutral_unconfirmed") end
   request.row.optional, request.row.dispatched, request.row.neutralized = true, false, true
+  if reason == "stock_target_unreachable" then
+    local action = request.move.action
+    local key = table.concat({ action.kind, action.key, action.id, action.fields.seat or 0 }, "/")
+    if state.approachExhausted then state.approachExhausted[key] = true end
+    return finish(state, request, "failed", reason)
+  end
   return finish(state, request, "rejected", reason)
 end
 
@@ -810,10 +824,15 @@ end
 
 local directions = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}}
 
-local function walkPath(ctx, x, y, tx, ty, radius, prior)
+local function walkPath(ctx, x, y, tx, ty, radius, avoided)
   local blocked = ctx.g.IsLocationBlocked
   if not blocked then return end
   local spacing = 70
+  local function excluded(px, py)
+    for _, point in ipairs(avoided or {}) do
+      if pointDistance(px, py, point.x, point.y) < 48 then return true end
+    end
+  end
   local function passable(px, py)
     return blocked({ Id = ctx.hero.ObjectId, OffsetX = px - x, OffsetY = py - y, CheckUnits = false }) == false
   end
@@ -831,8 +850,7 @@ local function walkPath(ctx, x, y, tx, ty, radius, prior)
     open[#open] = nil
     if not node.visited then
       node.visited = true
-      if node.parent and pointDistance(node.x, node.y, tx, ty) <= radius
-        and (not prior or pointDistance(node.x, node.y, prior.x, prior.y) >= spacing * 1.2) then
+      if node.parent and pointDistance(node.x, node.y, tx, ty) <= radius then
         local path = {}
         while node.parent do
           path[#path + 1] = node
@@ -846,7 +864,7 @@ local function walkPath(ctx, x, y, tx, ty, radius, prior)
         local px, py = x + i * spacing, y + j * spacing
         local cost = node.cost + ((step[1] == 0 or step[2] == 0) and spacing or spacing * 1.414)
         if not best[key] or cost < best[key].cost then
-          if cells[key] == nil then cells[key] = passable(px, py) end
+          if cells[key] == nil then cells[key] = not excluded(px, py) and passable(px, py) end
           if cells[key] and passable((node.x + px) * 0.5, (node.y + py) * 0.5) then
             local nextNode = { i = i, j = j, x = px, y = py, cost = cost, parent = node,
               score = cost + heuristic(px, py) * 1.6 }
@@ -863,26 +881,40 @@ local function steerToUse(ctx, move, request, x, y, tx, ty, range)
   if not move.lastX or pointDistance(x, y, move.lastX, move.lastY) >= 18 then
     move.lastX, move.lastY, move.lastMotion = x, y, move.step
   end
-  local stuck = move.step - move.lastMotion >= 24
   local path = move.path
   if path and #path > 0 and pointDistance(x, y, path[#path].x, path[#path].y) <= 32 then
     path[#path] = nil
-    if #path == 0 then move.lastGoal = { x = x, y = y } end
+    if #path == 0 then
+      move.avoided = move.avoided or {}
+      move.avoided[#move.avoided + 1] = { x = x, y = y }
+    end
   end
+  local waypoint = path and path[#path]
+  local waypointDistance = waypoint and pointDistance(x, y, waypoint.x, waypoint.y)
+  if waypoint and (move.waypoint ~= waypoint or not move.waypointDistance or move.waypointDistance - waypointDistance >= 12) then
+    move.waypoint, move.waypointDistance, move.waypointProgress = waypoint, waypointDistance, move.step
+  end
+  local stuck = move.step - move.lastMotion >= 24 or waypoint and move.step - move.waypointProgress >= 32
   local near = pointDistance(x, y, tx, ty) <= 32
   if (stuck or near or path and #path == 0) and move.step >= (move.replanAt or 0) then
     move.replanAt = move.step + 42
     move.lastMotion = move.step
     local radius = math.min(210, math.max(120, (tonumber(range) or 160) * 0.75))
-    if near and not move.lastGoal then move.lastGoal = { x = x, y = y } end
-    move.path = walkPath(ctx, x, y, tx, ty, radius, move.lastGoal)
+    if stuck and waypoint or near then
+      move.avoided = move.avoided or {}
+      move.avoided[#move.avoided + 1] = waypoint or { x = x, y = y }
+    end
+    move.path = walkPath(ctx, x, y, tx, ty, radius, move.avoided)
     path = move.path
   end
+  request.row.avoidedWaypoints = #(move.avoided or {})
   if path and #path > 0 then
     tx, ty = path[#path].x, path[#path].y
     request.row.navigation = "stock_collision_grid"
+    request.row.waypointX, request.row.waypointY = math.floor(tx), math.floor(ty)
   else
     request.row.navigation = "direct"
+    request.row.waypointX, request.row.waypointY = nil, nil
   end
   local length = pointDistance(x, y, tx, ty)
   if length < 1 then return false, "stock_target_unreachable" end
@@ -981,7 +1013,7 @@ local function pumpMove(state, request, ctx)
   end
   local live = state.byToken[action.token]
   if sameRoom and not move.pressed and not move.interactionObserved and action.fields.optional then
-    if combatStarted(ctx.world) then
+    if action.fields.gathering and combatStarted(ctx.world) then
       return cancelOptionalMove(state, request, ctx, "stock_combat_preempted")
     elseif not useable(g, action.id) or sameScope(start, ctx) and (not live or live.subject ~= object) then
       return cancelOptionalMove(state, request, ctx, "stock_object_unavailable")
@@ -1021,6 +1053,9 @@ local function pumpMove(state, request, ctx)
   end
   move.step = move.step + 1
   if move.step > 780 or move.start and g._worldTime and g._worldTime - move.start > 19 then
+    if action.fields.optional and not move.pressed and not move.interactionObserved then
+      return cancelOptionalMove(state, request, ctx, "stock_target_unreachable")
+    end
     submitSample(ctx, 0, 0)
     return finish(state, request, "failed", move.pressed and "stock_use_unconfirmed" or "stock_target_unreachable")
   end
@@ -1067,7 +1102,12 @@ local function pumpMove(state, request, ctx)
     accepted, reason = steerToUse(ctx, move, request, x, y, tx + (object.InteractOffsetX or 0),
       ty + (object.InteractOffsetY or 0), action.fields.range or object.InteractDistance)
   end
-  if not accepted then return finish(state, request, "failed", reason or "stock_input_refused") end
+  if not accepted then
+    if reason == "stock_target_unreachable" and action.fields.optional and not move.pressed then
+      return cancelOptionalMove(state, request, ctx, reason)
+    end
+    return finish(state, request, "failed", reason or "stock_input_refused")
+  end
 end
 
 local function pump(state, ctx)
