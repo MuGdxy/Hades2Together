@@ -821,7 +821,7 @@ local campaignDamageTableFields = {
   "OnDamagedFunctionNames", "OnDamagedEvents", "OnDamagedFireProjectiles", "OnDeathFireWeapons", "LastStands",
 }
 
-local function campaignDamageMechanics(g, unit, encounter)
+local function campaignDamageMechanics(g, unit, encounter, witchAchievement)
   for name in pairs(unit.ActiveEffects or {}) do
     local effect = g.EffectData and g.EffectData[name]
     if effect == nil or effect.OnDamagedFunctionName then
@@ -833,7 +833,7 @@ local function campaignDamageMechanics(g, unit, encounter)
     return "OnDamagedFunctionName"
   end
   for _, field in ipairs(campaignDamageScalarFields) do
-    if unit[field] then return field end
+    if unit[field] and (field ~= "OnDeathFunctionName" or not witchAchievement) then return field end
   end
   for _, field in ipairs(campaignDamageTableFields) do
     if next(unit[field] or {}) then return field end
@@ -856,10 +856,21 @@ local generatedErebusArmor = {
   SiegeVine = true, SiegeVine_Elite = true,
 }
 
-local function campaignOrdinaryWave(room, unit, encounter)
+local function hecateChild(encounter)
+  return encounter.Name == "HecateSpawns01" or encounter.Name == "HecateSpawns02"
+end
+
+local function hecateWitch(unit, encounter, continuous)
+  return continuous == encounter and hecateChild(encounter)
+    and (unit.Name == "LightRanged" or unit.Name == "LightRanged_Elite")
+    and unit.OnDeathFunctionName == "CheckAchievement"
+    and unit.OnDeathFunctionArgs and unit.OnDeathFunctionArgs.Name == "AchKillWitchAsSheep"
+end
+
+local function campaignOrdinaryWave(room, unit, encounter, witchAchievement)
   -- ActiveSpawns is the native roster of the current wave, including any
   -- survivor that the generated encounter deliberately carries forward.
-  return room.Encounter == encounter and encounter.Generated == true and encounter.EncounterType == "Default"
+  return (witchAchievement or room.Encounter == encounter and encounter.Generated == true and encounter.EncounterType == "Default")
     and not encounter.ProximitySpawnTriggerType and not encounter.OnKillFunctionName
     and not encounter.WipeEnemiesOnKill and not encounter.WipeEnemiesOnKillAllTypes
     and stockId(encounter.CurrentWaveNum) and unit.Encounter == encounter
@@ -972,9 +983,10 @@ local function campaignKillMode(g, world, unit, encounter, continuous, guardianO
   if untargetable then return nil, "enemy_untargetable_flags" end
   if type(g.GetLifeDataValue) ~= "function" then return nil, "enemy_native_life_unavailable" end
   if g.GetLifeDataValue({ Id = unit.ObjectId, Property = "Invulnerable" }) then return nil, "enemy_native_invulnerable" end
-  local protected = campaignDamageMechanics(g, unit, encounter) or (room.Encounter and room.Encounter.GroupHealth)
+  local witchAchievement = hecateWitch(unit, encounter, continuous)
+  local protected = campaignDamageMechanics(g, unit, encounter, witchAchievement) or (room.Encounter and room.Encounter.GroupHealth)
   local armored = (unit.HitShields or 0) > 0 or (unit.HealthBuffer or 0) > 0
-  local ordinaryWave = not protected and campaignOrdinaryWave(room, unit, encounter)
+  local ordinaryWave = not protected and campaignOrdinaryWave(room, unit, encounter, witchAchievement)
   if protected or armored then
     if not finite(unit.Health) or not finite(unit.MaxHealth) or unit.MaxHealth <= 0 then
       return nil, "enemy_health_unavailable"
@@ -983,7 +995,7 @@ local function campaignKillMode(g, world, unit, encounter, continuous, guardianO
       return nil, "enemy_phase_unconfirmed"
     end
     if type(g.Damage) ~= "function" then return nil, "stock_damage_unavailable" end
-    return "damage", nil, ordinaryWave and (ordinaryArmorNames[unit.Name]
+    return "damage", nil, ordinaryWave and (witchAchievement or ordinaryArmorNames[unit.Name]
       or continuous and generatedErebusArmor[unit.Name])
   end
   -- SetupUnit exposes the native unit before its activation presentation
@@ -1048,7 +1060,7 @@ local function killTargets(self, world, campaign, group, continuous)
           or unit.AIEndHealthThreshold or unit.AIEndGroupHealthThreshold
         local script = unit.RoomRequiredObject or unit.ActivateFuseOnDeath or unit.HealthTicks
           or unit.EndSpawnEncounterOnDeath or next(unit.LastStands or {})
-        local mechanism = campaignDamageMechanics(g, unit, continuous)
+        local mechanism = campaignDamageMechanics(g, unit, continuous, hecateWitch(unit, continuous, continuous))
           or unit.ActivateFuseOnDeath and "ActivateFuseOnDeath"
           or unit.RoomRequiredObject and "RoomRequiredObject"
           or target and not target.ordinaryWave and (target.mode == "damage" and "unclassified_armor" or "ordinary_scope")
@@ -1152,6 +1164,17 @@ local function hasProtectedEncounterObject(g, lease)
   return not named or name ~= object.Name or not checked or useable ~= false
 end
 
+local function hecateDefeated(self, g, world, defeat)
+  if not defeat or defeat.load ~= world.load or defeat.run ~= world.run
+    or defeat.session ~= world.session or defeat.parent ~= world.load.room.Encounter
+    or not campaignClearReservations(self, defeat.members) then
+    return false
+  end
+  local boss = defeat.actor
+  return boss.IsDead == true and world.enemies[boss.ObjectId] == nil
+    and not (g.RequiredKillEnemies or {})[boss.ObjectId]
+end
+
 local function encounterClearScope(self, lease)
   local g, world, encounter = rom.game, lease.world, lease.encounter
   local load, room = world.load, world.load.room
@@ -1159,15 +1182,20 @@ local function encounterClearScope(self, lease)
     return "stock_encounter_clear_reloaded"
   end
   if not campaignRoomScope(load, load.generation) or not sameKillRoom(self, world)
-    or room.Encounter ~= encounter or encounter.Name ~= lease.name or encounter.Generated ~= true
-    or encounter.EncounterType ~= "Default" or world.run.IsDreamRun then return "stock_encounter_clear_scope_changed" end
+    or room.Encounter ~= (lease.parent or encounter) or encounter.Name ~= lease.name or world.run.IsDreamRun
+    or (lease.defeat and (not hecateDefeated(self, g, world, lease.defeat) or encounter.ForceEnd
+      or not encounter.Completed and not activeCampaignEncounter(room, encounter)))
+    or (not lease.defeat and (encounter.Generated ~= true or encounter.EncounterType ~= "Default")) then
+    return "stock_encounter_clear_scope_changed"
+  end
   if not sameKillRoster(self, world) or not campaignRoster(self, load, lease.roster) then
     return "stock_clear_roster_changed"
   end
   if not sameKillAttacker(self, world) or not finite(world.attacker.Health) or world.attacker.Health <= 0 then
     return "stock_clear_attacker_changed"
   end
-  if not stockId(encounter.CurrentWaveNum) or encounter.CurrentWaveNum < lease.wave
+  if not stockId(encounter.CurrentWaveNum) or lease.parent and encounter.CurrentWaveNum ~= 1
+    or encounter.CurrentWaveNum < lease.wave
     or encounter.CurrentWaveNum > lease.wave + 1 then return "stock_encounter_clear_wave_changed" end
   if load.mapState.IsPaused or world.map.IsPaused then return "stock_encounter_clear_paused" end
   if encounter.Completed == true then return "stock_encounter_clear_completed" end
@@ -1181,7 +1209,8 @@ local function encounterClearScope(self, lease)
     return "stock_encounter_clear_protected_room"
   end
   for _, active in pairs(room.ActiveEncounters) do
-    if active ~= encounter and active.InProgress and not active.Completed then
+    if active ~= encounter and active ~= lease.parent and active.InProgress and not active.Completed
+      and (not lease.defeat or not hecateChild(active)) then
       return "stock_encounter_clear_protected_room"
     end
   end
@@ -1198,16 +1227,26 @@ function Game:CampaignEncounterTargets(generation, lease, scopeOnly)
     local room = load.room
     -- Fields, ships and Olympus have extra stock objectives or wave scripts.
     local biome = load.name:match("^([FGINQ])_Combat%d%d$")
-    local encounter = room.Encounter
+    local encounter, defeat = room.Encounter, self.campaignHecateDefeat
+    if hecateDefeated(self, g, world, defeat) and encounter.InProgress and not encounter.Completed then
+      for _, child in ipairs(room.ActiveEncounters) do
+        if hecateChild(child) and child.CurrentWaveNum == 1 and child.InProgress and not child.Completed and not child.ForceEnd then
+          encounter = child
+          break
+        end
+      end
+    end
+    if encounter == room.Encounter then defeat = nil end
     local data = encounter and g.EncounterData and g.EncounterData[encounter.Name]
     local artemis = biome and encounter and stockArtemisEncounter(biome, encounter.Name)
-    if not biome or not data or (not artemis and encounter.Name ~= "Generated" .. biome) or encounter.Generated ~= true
-      or encounter.EncounterType ~= "Default" or encounter.InProgress ~= true
+    local generated = biome and data and (artemis or encounter.Name == "Generated" .. biome)
+      and encounter.Generated == true and encounter.EncounterType == "Default"
+    if not (generated or defeat and data and encounter.CurrentWaveNum == 1) or encounter.InProgress ~= true
       or not stockId(encounter.CurrentWaveNum) or type(encounter.ActiveSpawns) ~= "table" then return end
     local roster = campaignRoster(self, load)
     if not roster or roster[world.survivorSeat or self.hostSeat].id ~= world.attackerId then return end
     lease = { world = world, encounter = encounter, name = encounter.Name, wave = encounter.CurrentWaveNum, roster = roster,
-      artemis = artemis,
+      artemis = artemis, defeat = defeat, parent = defeat and defeat.parent,
       runtime = self.CampaignEncounterTargets, kill = self.KillAll }
   end
   local reason = encounterClearScope(self, lease)
@@ -1329,7 +1368,7 @@ function Game:KillAll(campaignGeneration, expectedTargets, encounterLease)
       local buffer, shields = target.unit.HealthBuffer, target.unit.HitShields
       if campaignGeneration ~= nil then
         local current = phaseAwareKillScope(world.load, campaignGeneration)
-          and campaignKillTarget(g, world, target.unit, encounterLease ~= nil)
+          and campaignKillTarget(g, world, target.unit, encounterLease and encounterLease.encounter)
         if not current or current.mode ~= target.mode or method == "ordinary" and not current.ordinaryWave
           or current.encounter ~= target.encounter or not sameGuardianOwner(current, target)
           or current.phase ~= target.phase or current.stage ~= target.stage or current.wave ~= target.wave
@@ -1373,6 +1412,10 @@ function Game:KillAll(campaignGeneration, expectedTargets, encounterLease)
           if target.unit.IsDead == true and world.enemies[target.id] == nil and required[target.id] == nil
             and world.load.room.Kills[target.unit.Name] == kills + 1 then
             request.targetDead = true
+            if target.unit.Name == "Hecate" and (world.load.name == "F_Boss01" or world.load.name == "F_Boss02") then
+              self.campaignHecateDefeat = { load = world.load, run = world.run, parent = target.encounter, session = world.session,
+                actor = target.unit, members = world.reservations }
+            end
           else
             returned, err = false, "stock Kill did not retire the required guardian"
           end
