@@ -307,6 +307,24 @@ assert(stairsReceipt.state == "completed" and stairsReceipt.reason == "stock_aut
 assert(stairsReceipt.generation == "2" and stairsReceipt.arrivedGeneration == "3"
   and stairsReceipt.destination == "Hub_PreRun" and stairsReceipt.pressed == "false")
 
+inputAllowed = true
+room.Encounter = { Name = "H_ProximityEncounter", InProgress = true, ProximitySpawnTriggerId = 88 }
+g.MapState.ActiveObstacles = {}
+g.GetName = function(args) if args.Id == 88 then return "SpawnPortal" end end
+local portalWaiting = true
+g.HasWaitUntil = function(name) return name == "PortalWithinDistance" and portalWaiting end
+function game:SubmitInput(_, _, input)
+  assert(input.buttons == 0)
+  if input.moveX ~= 0 then portalWaiting = false end
+  return true
+end
+local portal = assert(find(publish(), "key", "SpawnPortal", "move"))
+assert(portal.required == "true" and portal.range == "300")
+assert(submit("portal", 3, portal.campaignOffer))
+publish()
+rows = publish()
+assert(find(rows, "campaignAck", "portal").reason == "stock_proximity_waiter_resolved")
+
 if arg and arg[1] then
   local function retail(file)
     local handle = assert(io.open(arg[1] .. "/" .. file .. ".lua", "r"))
@@ -338,6 +356,7 @@ if arg and arg[1] then
   has(retail("RoomLogic"), "RequiredKillEnemies[unit.ObjectId] = unit")
   has(retail("DeathLoopData"), 'AutoActivate = true')
   has(retail("DeathLoopLogic"), 'function DeathAreaSwitchRoom( source, args )')
+  has(retail("EncounterLogic"), 'local spawnTriggerNotify = "PortalWithinDistance"')
   print("ok installed retail action and phase dispatch anchors")
 end
 print("ok campaign offer eligibility, native Use samples, scope, menu, receipts and phased clear doubles")

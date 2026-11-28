@@ -494,6 +494,13 @@ local function collect(ctx)
         offer(offers, "objective", object.Name, object, id, { mode = "strike", required = true })
       end
     end
+    local portal = encounter and encounter.ProximitySpawnTriggerId
+    if portal and encounter.InProgress and not encounter.Completed
+      and g.HasWaitUntil and g.HasWaitUntil("PortalWithinDistance") and g.IdExists({ Id = portal }) == true then
+      offer(offers, "move", g.GetName({ Id = portal }) or "PortalWithinDistance", encounter, portal,
+        { mode = "proximity", required = true, event = "PortalWithinDistance",
+          range = encounter.ProximitySpawnTriggerDistance or 300 })
+    end
   end
   for _, reward in ipairs(actors.room and actors.room.rewards or {}) do
     for _, claim in ipairs(reward.claims or {}) do
@@ -578,7 +585,7 @@ end
 local function execute(state, ctx, action, request)
   local game, g, fields = ctx.game, ctx.g, action.fields
   if fields.mode == "use" or fields.mode == "autoExit" or fields.mode == "giftOpen"
-    or fields.mode == "expose" or fields.mode == "strike" then
+    or fields.mode == "expose" or fields.mode == "strike" or fields.mode == "proximity" then
     request.move = { action = action, scope = ctx, start = g._worldTime,
       step = 0, record = useRecord(g, action.subject), connection = game.session.slots[game.hostSeat],
       connectionGeneration = game.session.slots[game.hostSeat].connectionGeneration }
@@ -710,7 +717,7 @@ local function steerToUse(ctx, move, request, x, y, tx, ty, range)
   if (stuck or near or path and #path == 0) and move.step >= (move.replanAt or 0) then
     move.replanAt = move.step + 42
     move.lastMotion = move.step
-    local radius = math.min(210, math.max(120, (range or 160) * 0.75))
+    local radius = math.min(210, math.max(120, (tonumber(range) or 160) * 0.75))
     if near and not move.lastGoal then move.lastGoal = { x = x, y = y } end
     move.path = walkPath(ctx, x, y, tx, ty, radius, move.lastGoal)
     path = move.path
@@ -783,6 +790,12 @@ local function pumpMove(state, request, ctx)
     local distance = g.GetDistance({ Id = ctx.hero.ObjectId, DestinationId = action.id })
     request.row.distance = type(distance) == "number" and math.floor(distance) or "unknown"
   end
+  if action.fields.mode == "proximity" and sameRoom and move.step > 0 and sameMembers(start, ctx)
+    and ctx.encounter == object and object.ProximitySpawnTriggerId == action.id
+    and not g.HasWaitUntil(action.fields.event) then
+    submitSample(ctx, 0, 0)
+    return finish(state, request, "completed", "stock_proximity_waiter_resolved")
+  end
   if move.pressed and (useRecord(g, object) ~= move.record or sameRoom
       and (ctx.screen ~= start.screen or ctx.room.Leaving or not useable(g, action.id))
       and not ctx.world.handlingDeath) then
@@ -816,7 +829,8 @@ local function pumpMove(state, request, ctx)
   local accepted, reason
   -- The world interaction callback publishes this exact attached table.
   -- GetUseTargetId can independently report the screen cursor sentinel.
-  if ctx.load.mapState.ActiveUseTarget == object and action.fields.mode ~= "autoExit" then
+  if ctx.load.mapState.ActiveUseTarget == object and action.fields.mode ~= "autoExit"
+    and action.fields.mode ~= "proximity" then
     if move.neutral and action.fields.mode == "giftOpen" then
       move.pressed = move.step
       g.thread(function()
@@ -839,7 +853,7 @@ local function pumpMove(state, request, ctx)
     local tx, ty = game:location(action.id)
     if not x or not tx then return finish(state, request, "failed", "stock_location_unavailable") end
     accepted, reason = steerToUse(ctx, move, request, x, y, tx + (object.InteractOffsetX or 0),
-      ty + (object.InteractOffsetY or 0), object.InteractDistance)
+      ty + (object.InteractOffsetY or 0), action.fields.range or object.InteractDistance)
   end
   if not accepted then return finish(state, request, "failed", reason or "stock_input_refused") end
 end
