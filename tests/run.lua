@@ -340,6 +340,7 @@ test("two actors select from their own boon options and independently confirm gr
 end)
 
 assert(loadfile(root .. "/tests/reload.lua"))()(root, test, eq)
+assert(loadfile(root .. "/tests/campaign_boot.lua"))()(root, test)
 
 test("rules modules do not touch the game", function()
   local allowed = {

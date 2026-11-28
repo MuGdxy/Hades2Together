@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param([Parameter(Mandatory, Position = 0)][ValidateSet('start', 'status', 'stop')][string]$Action)
+param(
+    [Parameter(Mandatory, Position = 0)][ValidateSet('start', 'status', 'stop', 'reload-campaign')][string]$Action,
+    [string]$CampaignAdapter
+)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $stage = [IO.File]::ReadAllText("$root/stage-name.txt")
@@ -13,6 +16,8 @@ $map = if ($stage -in 'RoomBoundary', 'NightBoundary') {
         throw 'Invalid boundary stage map.'
     }
     $value
+} elseif ($stage -eq 'Campaign') {
+    'F_Opening01'
 } elseif ($stage -eq 'F_Combat01') { 'F_Combat01' } else { 'Hub_Main' }
 $profilePath = "$root\profile"
 $ship = "$root\Ship"
@@ -21,6 +26,13 @@ $pidFile = "$root\authority.pid"
 $startFile = "$root\authority-start.txt"
 $statusFile = "$profilePath\Hades2Together\status.txt"
 $endpoint = '127.0.0.1:27780'
+if ($Action -eq 'reload-campaign') {
+    if ($stage -ne 'Campaign' -or !$CampaignAdapter) {
+        throw 'Use reload-campaign -CampaignAdapter <path> with a running Campaign package.'
+    }
+} elseif ($CampaignAdapter) {
+    throw '-CampaignAdapter applies to reload-campaign.'
+}
 
 if ($Action -eq 'start') {
     if (Get-Process Hades2 -ErrorAction SilentlyContinue) { throw 'Close the existing Hades II process first.' }
@@ -55,18 +67,21 @@ if ($Action -eq 'start') {
 }
 
 if (!(Test-Path -LiteralPath $pidFile)) {
+    if ($Action -eq 'reload-campaign') { throw 'Start the Campaign package first.' }
     $state = if ($Action -eq 'stop') { 'already-stopped' } else { 'staged' }
     "stage=$stage state=$state endpoint=$endpoint morosState=$morosState combatState=$combatState gardenState=$gardenState"
     return
 }
 $authorityId = 0
 if (![int]::TryParse([IO.File]::ReadAllText($pidFile), [ref]$authorityId)) {
+    if ($Action -eq 'reload-campaign') { throw 'Cannot reload: stage launch has no confirmed PID yet.' }
     if ($Action -eq 'stop') { throw 'Cannot stop: stage launch has no confirmed PID yet.' }
     "stage=$stage state=unconfirmed endpoint=$endpoint morosState=$morosState combatState=$combatState gardenState=$gardenState"
     return
 }
 $authority = Get-Process -Id $authorityId -ErrorAction SilentlyContinue
 if (!$authority) {
+    if ($Action -eq 'reload-campaign') { throw 'Cannot reload: the Campaign authority has stopped.' }
     $state = if ($Action -eq 'stop') { 'already-stopped' } else { 'stopped' }
     "stage=$stage state=$state pid=$authorityId endpoint=$endpoint morosState=$morosState combatState=$combatState gardenState=$gardenState"
     return
@@ -80,6 +95,7 @@ $owned = $authority.Path -eq $exe -and (Test-Path -LiteralPath $startFile) -and
     [long]::TryParse([IO.File]::ReadAllText($startFile), [ref]$startTicks) -and
     $authority.StartTime.ToUniversalTime().Ticks -eq $startTicks
 if (!$owned) {
+    if ($Action -eq 'reload-campaign') { throw "Cannot reload: PID $authorityId does not match this stage." }
     if ($Action -eq 'stop') { throw "Cannot stop: PID $authorityId does not match this stage's executable and start time." }
     "stage=$stage state=unconfirmed pid=$authorityId endpoint=$endpoint morosState=$morosState combatState=$combatState gardenState=$gardenState"
     return
@@ -88,6 +104,30 @@ if ($Action -eq 'stop') {
     $authority.Kill()
     if (!$authority.WaitForExit(5000)) { throw "Cannot confirm exit of stage PID $authorityId." }
     "stage=$stage state=stopped pid=$authorityId endpoint=$endpoint"
+    return
+}
+if ($Action -eq 'reload-campaign') {
+    $plugin = "$ship/ReturnOfModding/plugins/MuGdxy-Hades2Together"
+    $target = Get-Item -LiteralPath "$plugin/hack/campaign_actions.lua"
+    if ($target.PSIsContainer -or ($target.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'The staged Campaign adapter must be a physical file.'
+    }
+    for ($directory = $target.Directory; $directory; $directory = $directory.Parent) {
+        if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Campaign adapter must have a physical parent: $($directory.FullName)"
+        }
+    }
+    $source = Get-Item -LiteralPath $CampaignAdapter
+    $temporary = Join-Path $root ([Guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [IO.File]::Copy($source.FullName, $temporary)
+        [IO.File]::Replace($temporary, $target.FullName, [System.Management.Automation.Language.NullString]::Value)
+        # ROM watches last-write changes, while File.Replace publishes a rename.
+        [IO.File]::SetLastWriteTimeUtc($target.FullName, [DateTime]::UtcNow)
+    } finally {
+        [IO.File]::Delete($temporary)
+    }
+    "stage=$stage state=reload-requested pid=$authorityId module=campaign_actions.lua"
     return
 }
 "pid=$authorityId endpoint=$endpoint"

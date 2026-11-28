@@ -21,6 +21,7 @@ $harvestable = .\tools\prepare-stage.ps1 MysteryGarden @common -Out "$scratch\ga
 $combat = .\tools\prepare-stage.ps1 F_Combat01 @common -Out "$scratch\combat"
 $door = .\tools\prepare-stage.ps1 F_Combat01 @common -Out "$scratch\door" -CombatState DoorReady
 $boon = .\tools\prepare-stage.ps1 F_Combat01 @common -Out "$scratch\boon" -CombatState BoonReady
+$campaign = .\tools\prepare-stage.ps1 Campaign @common -Out "$scratch\campaign"
 ```
 
 每次准备都创建独立目录。返回对象包含 `Stage`、`MorosState`、`GardenState`、`CombatState`、`State=staged`、`Scene=native-authority-package`、`Root`、`Endpoint` 和 `StageCommand`。`stage-name.txt`、`moros-state.txt`、`garden-state.txt` 和 `combat-state.txt` 标识目录。保留 `Root`，后续启动、玩家连接和控制命令都指向这个目录。准备完成时游戏仍关闭。
@@ -82,6 +83,19 @@ Moros 领取是另一项操作。使用游戏里的命运清单，选择 `QuestU
 - 最后一行还报告 `saveDisabled`、`roomReady`、`partyReady` 和各场景的变体与就绪标记。花圃有 `gardenState`、`gardenReady` 和 `gardenCaptured`。房间名称和本会话实例号来自权威的 `ReadActors`，地图代际来自原版 `SessionState.MapLoads`。
 
 准备后尚无 PID 时回报 `staged`。进程在运行但未产生完整的新鲜快照时回报 `unconfirmed`。有快照时根据当前前置条件回报 `running` 或 `ready`。进程退出后回报 `stopped`。结束后用新的目录重新准备，可重置房间、玩家会话和进度。
+
+## 原版战役
+
+`Campaign` 通过原版 `F_Opening01` 的新档入口开始，以私有用户目录和 `/AllowSaveLoad=false` 启动。原版 Lua 脚本从安装目录原样复制，原版进度在同一个权威进程内随换房和换夜延续。使用该场景的 `stage.ps1 start`、`status`、`stop` 和普通 A–D 客户端。首次房间就绪后，`campaignBoot` 记录世界标识、初始地图代次、任务状态和原版默认解锁。后续状态的 `intact=true` 表示仍持有最初的原版进度表。等四个原生角色和输入绑定就绪后，`partyReady=true`。
+
+战役适配器可在同一权威进程内更新。先暂停驱动命令，再将兼容当前运行状态的版本提交给场景内的启动器。
+
+```powershell
+& $campaign.StageCommand reload-campaign -CampaignAdapter ./tools/stages/campaign-actions.lua
+& $campaign.StageCommand status
+```
+
+`reload-requested` 表示文件已经替换。检查私有 `Ship/ReturnOfModding/LogOutput.log` 的 `Lua reloaded` 和后续状态，确认载入成功。
 
 ## 原版装载路径
 

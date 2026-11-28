@@ -1,6 +1,6 @@
 local GuestInput = import("hack/guest_input.lua")
 local Session = import("protocol/session.lua")
-local Boundary = import("hack/boundary_fixture.lua")
+local Boundary = config.stageBoundary and import("hack/boundary_fixture.lua")
 
 local StageReport = {}
 local stage = "__H2T_STAGE__"
@@ -76,7 +76,7 @@ function StageReport.write(report, game, doraReady)
   local room = actors.room
   local saveDisabled = type(stock.GetConfigOptionValue) == "function"
     and stock.GetConfigOptionValue({ Name = "AllowSaveLoad" }) == false
-  local expectedMap = room and (room.name == stageMap
+  local expectedMap = room and (stage == "Campaign" or room.name == stageMap
     or stage == "RoomBoundary" and stageMap == "F_Combat01" and room.name == "F_Combat02")
   local roomReady = saveDisabled and expectedMap and game:IsRoomReady(room.name) or false
   local inputAllowed = roomReady and game:InputAllowed()
@@ -110,7 +110,7 @@ function StageReport.write(report, game, doraReady)
   local doorReady, boonReady = false, false
   local gardenReady, gardenCaptured = false, false
   local questReady, ready = false, partyReady or stage == "F_Combat01" and roomReady
-  if config.stageBoundary then
+  if Boundary then
     ready = Boundary.report(report, game, actors, roomReady)
   elseif stage == "DoraGift" then
     ready = roomReady and doraReady == true

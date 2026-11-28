@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory, Position = 0)][ValidateSet('Hub_Main', 'QuestUnlockMoros', 'DoraGift', 'MysteryGarden', 'F_Combat01', 'RoomBoundary', 'NightBoundary')][string]$Stage,
+    [Parameter(Mandatory, Position = 0)][ValidateSet('Hub_Main', 'QuestUnlockMoros', 'DoraGift', 'MysteryGarden', 'F_Combat01', 'RoomBoundary', 'NightBoundary', 'Campaign')][string]$Stage,
     [Parameter(Mandatory)][string]$Out,
     [Parameter(Mandatory)][string]$GameRoot,
     [Parameter(Mandatory)][string]$PlayerLoader,
@@ -20,6 +20,7 @@ $Stage = switch ($Stage) {
     'DoraGift' { 'DoraGift' }
     'RoomBoundary' { 'RoomBoundary' }
     'NightBoundary' { 'NightBoundary' }
+    'Campaign' { 'Campaign' }
 }
 if ($Stage -ne 'DoraGift' -and $PSBoundParameters.ContainsKey('DoraState')) {
     throw '-DoraState applies to DoraGift.'
@@ -64,6 +65,7 @@ if ($boundaryStates.ContainsKey($Stage)) {
     $BoundaryState = $boundaryStates[$Stage] | Where-Object { $_ -eq $BoundaryState }
 } elseif ($BoundaryState) { throw '-BoundaryState applies to RoomBoundary or NightBoundary.' }
 $map = if ($BoundaryState) { $boundaryMaps[$BoundaryState] }
+    elseif ($Stage -eq 'Campaign') { 'F_Opening01' }
     elseif ($Stage -eq 'F_Combat01') { 'F_Combat01' } else { 'Hub_Main' }
 $hubMap = $map -in 'Hub_Main', 'Hub_PreRun'
 $emptyCombat = $selectedCombatState -in 'DoorReady', 'BoonReady' -or ($BoundaryState -and !$hubMap)
@@ -145,25 +147,55 @@ if ($emptyCombat) {
     ) 'RoomLogic initial encounter start'
 }
 $menu = [IO.File]::ReadAllText("$repo/src/hack/menu.lua")
-$menu = Replace-Once $menu '(?m)^  -- A retained pre-seat-snapshot script' (
-    '  Boundary.reserve(game)' + "`n" + '$0'
-) 'isolated stage seat reservations'
-$menu = Replace-Once $menu '(?m)^    return game:KillAll\(\)' (
-    '    return nil, "map-generation-required"'
-) 'isolated kill-all fence'
-$menu = Replace-Once $menu '(?m)^    return game:PrepareScene\(verb, words\)' (
-    '    if verb == "handoff" or verb == "kill-all" then return Boundary.submit(game, verb, words) end' + "`n" + '$0'
-) 'isolated boundary command dispatch'
-$menu = Replace-Once $menu '(?m)^  Menu\.publish\(control, game, "polling"\)' (
-    '  Boundary.update(game)' + "`n" + '  HubRewardFixtures.update(game)' + "`n" + '$0'
-) 'isolated hub reward fixture update'
-$menu = Replace-Once $menu '(?m)^    report:close\(\)' (
-    '    local doraReady = HubRewardFixtures.write(report, game)' + "`n" +
-    '    StageReport.write(report, game, doraReady)' + "`n    report:close()"
-) 'authority status publisher'
-$menu = 'local StageReport = import("hack/stage_report.lua")' + "`n" + $menu
-$menu = 'local HubRewardFixtures = import("hack/hub_reward_fixtures.lua")' + "`n" + $menu
-$menu = 'local Boundary = import("hack/boundary_fixture.lua")' + "`n" + $menu
+if ($Stage -eq 'Campaign') {
+    $menu = Replace-Once $menu '(?m)^    return game:PrepareScene\(verb, words\)' (
+        '    if verb == "campaign" then return CampaignBoot.submit(Campaign, game, verb, words) end' + "`n" +
+        '    return nil, "campaign-action-required"'
+    ) 'campaign command dispatch'
+    $menu = Replace-Once $menu '(?m)^    report:close\(\)' (
+        '    CampaignBoot.write(report, game)' + "`n" +
+        '    Campaign.write(report, game)' + "`n" +
+        '    StageReport.write(report, game)' + "`n    report:close()"
+    ) 'campaign status publisher'
+    $menu = @'
+local CampaignBoot = import("hack/campaign_boot.lua")
+local Campaign = import("hack/campaign_actions.lua")
+local StageReport = import("hack/stage_report.lua")
+assert(type(Campaign.write) == "function" and type(Campaign.submit) == "function",
+  "Campaign adapter must export write and submit")
+'@ + "`n" + $menu
+    $console = [IO.File]::ReadAllText("$repo/src/dev/console.lua")
+    $console = Replace-Once $console '(?m)^  if head == "help" then' @'
+  if head == "env" and words[2] == "campaign" then
+    if not Session.isAuthority(session) or not prepareScene then return "ERR env campaign requires local authority" end
+    local request, reason = prepareScene(words[2], words)
+    if not request then return "ERR env campaign reason=" .. tostring(reason) end
+    return "OK env campaign accepted request=" .. request
+  end
+  if head ~= "status" and head ~= "players" then return "ERR campaign-action-required" end
+$0
+'@ 'campaign queue scope'
+} else {
+    $menu = Replace-Once $menu '(?m)^  -- A retained pre-seat-snapshot script' (
+        '  Boundary.reserve(game)' + "`n" + '$0'
+    ) 'isolated stage seat reservations'
+    $menu = Replace-Once $menu '(?m)^    return game:KillAll\(\)' (
+        '    return nil, "map-generation-required"'
+    ) 'isolated kill-all fence'
+    $menu = Replace-Once $menu '(?m)^    return game:PrepareScene\(verb, words\)' (
+        '    if verb == "handoff" or verb == "kill-all" then return Boundary.submit(game, verb, words) end' + "`n" + '$0'
+    ) 'isolated boundary command dispatch'
+    $menu = Replace-Once $menu '(?m)^  Menu\.publish\(control, game, "polling"\)' (
+        '  Boundary.update(game)' + "`n" + '  HubRewardFixtures.update(game)' + "`n" + '$0'
+    ) 'isolated hub reward fixture update'
+    $menu = Replace-Once $menu '(?m)^    report:close\(\)' (
+        '    local doraReady = HubRewardFixtures.write(report, game)' + "`n" +
+        '    StageReport.write(report, game, doraReady)' + "`n    report:close()"
+    ) 'authority status publisher'
+    $menu = 'local StageReport = import("hack/stage_report.lua")' + "`n" + $menu
+    $menu = 'local HubRewardFixtures = import("hack/hub_reward_fixtures.lua")' + "`n" + $menu
+    $menu = 'local Boundary = import("hack/boundary_fixture.lua")' + "`n" + $menu
+}
 $report = [IO.File]::ReadAllText("$PSScriptRoot/stages/stage-report.lua").
     Replace('__H2T_STAGE__', $Stage).Replace('__H2T_MOROS_STATE__', $selectedMorosState).
     Replace('__H2T_COMBAT_STATE__', $selectedCombatState).Replace('__H2T_GARDEN_STATE__', $selectedGardenState)
@@ -200,8 +232,24 @@ $plugin = "$plugins/MuGdxy-Hades2Together"
 Copy-Item -LiteralPath "$repo/src" -Destination $plugin -Recurse
 [IO.File]::WriteAllText("$plugin/hack/menu.lua", $menu)
 [IO.File]::WriteAllText("$plugin/hack/stage_report.lua", $report)
-Copy-Item -LiteralPath "$PSScriptRoot/stages/hub-reward-fixtures.lua" -Destination "$plugin/hack/hub_reward_fixtures.lua"
-Copy-Item -LiteralPath "$PSScriptRoot/stages/boundary-fixture.lua" -Destination "$plugin/hack/boundary_fixture.lua"
+if ($Stage -eq 'Campaign') {
+    [IO.File]::WriteAllText("$plugin/dev/console.lua", $console)
+    Copy-Item -LiteralPath "$PSScriptRoot/stages/campaign-boot.lua" -Destination "$plugin/hack/campaign_boot.lua"
+    $adapter = "$PSScriptRoot/stages/campaign-actions.lua"
+    if (Test-Path -LiteralPath $adapter -PathType Leaf) {
+        Copy-Item -LiteralPath $adapter -Destination "$plugin/hack/campaign_actions.lua"
+    } else {
+        [IO.File]::WriteAllText("$plugin/hack/campaign_actions.lua", @'
+return {
+  write = function() end,
+  submit = function() return nil, "campaign-adapter-unavailable" end,
+}
+'@)
+    }
+} else {
+    Copy-Item -LiteralPath "$PSScriptRoot/stages/hub-reward-fixtures.lua" -Destination "$plugin/hack/hub_reward_fixtures.lua"
+    Copy-Item -LiteralPath "$PSScriptRoot/stages/boundary-fixture.lua" -Destination "$plugin/hack/boundary_fixture.lua"
+}
 $defaults = [IO.File]::ReadAllText("$repo/src/config.lua")
 $config = "local config = (function()`n$defaults`nend)()`nconfig.playerPort = 27780`nconfig.maxPlayers = 4"
 $authorityConfig = @"
@@ -217,6 +265,7 @@ config.stageDoraState = "$selectedDoraState"
 config.stageGardenState = "$selectedGardenState"
 config.stagePlayerSeats = { PlayerA = 1, PlayerB = 2, PlayerC = 3, PlayerD = 4 }
 $(if ($BoundaryState) { "config.stageBoundary = `"$BoundaryState`"" })
+$(if ($Stage -eq 'Campaign') { "config.stageWorldId = `"$([Guid]::NewGuid().ToString('N'))`"" })
 return config
 "@
 [IO.File]::WriteAllText("$plugin/config.lua", $authorityConfig)

@@ -27,6 +27,6 @@ Steam v1.143476 暴露的 `SendControlInput` 在原生动作分派中直接返�
 ## 开发约定
 
 - 优先通过 CLI 操作游戏，优先通过 Lua 热更新迭代，优先在游戏外的控制页查看和操作开发状态。游戏内开发 GUI 的代码可以用来查游戏 API，需要操作时在 CLI 暴露对应能力。
-- 保持网页服务在独立进程的 `127.0.0.1:27779`。测试进图时使用 `/AllowSaveLoad=false`，跳过存档菜单和正式开局房 `F_Opening01`。
+- 保持网页服务在独立进程的 `127.0.0.1:27779`。隔离测试使用 `/AllowSaveLoad=false` 并跳过存档菜单。`Campaign` 进入原版正式开局房 `F_Opening01`，独立场景使用各自的起始房间。
 - Lua 兼容 5.2。插件内不要用 `os.execute`。离线套件在仓库根目录执行 `lua tests/run.lua`。
 - 提交作者必须是 `MuGdxy <lxy819469559@gmail.com>`。不要改 git config，用每次提交的环境变量。推送需要 Clash：`git -c http.proxy=http://127.0.0.1:7890 push`。不要 force-push `main`，除非用户明确要求。
