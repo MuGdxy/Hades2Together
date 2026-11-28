@@ -179,6 +179,7 @@ end
 local objectKinds = {
   UseEscapeDoor = "exit", UseDreamRunDoor = "exit", DeathAreaSwitchRoom = "exit",
   UseLoot = "interact", UseConsumableItem = "interact", UseHealthFountain = "interact",
+  UseDummyLoot = "interact",
   UseNPC = "dialogue", UseGhostAdmin = "interact", UseQuestLog = "interact",
   UseHarvestPoint = "interact", UseShovelPoint = "interact", UsePickaxePoint = "interact",
   UseFishingPoint = "interact", UseExorcismPoint = "interact",
@@ -231,6 +232,30 @@ local function reachFields(ctx, object, id, fields, actorId)
   if ctx.g.GetDistance then
     local distance = ctx.g.GetDistance({ Id = actorId or ctx.hero.ObjectId, DestinationId = id })
     fields.distance = type(distance) == "number" and math.floor(distance) or "unknown"
+  end
+end
+
+local function palaceReturnSource(ctx, object, id)
+  return ctx.load and ctx.load.name == "Q_Story01" and not ctx.world.dream and id == 792347
+    and object.ObjectId == id and object.Name == "EndRunBoon" and object.OnUsedFunctionName == "UseDummyLoot"
+    and not object.AutoActivate and not object.ResourceCosts
+    and ctx.g.MapState and ctx.g.MapState.ActiveObstacles and ctx.g.MapState.ActiveObstacles[id] == object
+end
+
+local function palaceReturnText(object, name)
+  local text = object.InteractTextLineSets and object.InteractTextLineSets[name]
+  if type(name) == "string" and name:match("^PalaceBoonExit[%w_]*$") and text and text.Name == name
+    and text[#text] and text[#text].PostLineThreadedFunctionName == "KillHero" then return text end
+end
+
+local function palaceDialogue(ctx)
+  local screen = ctx.screen
+  local source = screen and screen.Name == "Dialog" and screen.Source
+  if type(source) == "table" and palaceReturnSource(ctx, source, source.ObjectId)
+    and ctx.g.IdExists({ Id = source.ObjectId }) == true
+    and palaceReturnText(source, screen.ClipboardText)
+    and ctx.g.HasWaitUntil and ctx.g.HasWaitUntil("NarrativeLineNextInput") then
+    return source, screen.ClipboardText
   end
 end
 
@@ -303,6 +328,22 @@ local function objectOffer(out, facts, ctx, object, id)
       or object.AggroedEnemyUseText and (next(g.RequiredKillEnemies or {}) or g.IsAggroedUnitBlockingInteract()) then return end
     key = text.Name
     fields.npc = object.Name
+  elseif handler == "UseDummyLoot" then
+    if not palaceReturnSource(ctx, object, id) then
+      fact(facts, "unknown", key, "unsupported_palace_return_source", { id = id })
+      return
+    end
+    local names = {}
+    for name in pairs(object.InteractTextLineSets or {}) do
+      local text = palaceReturnText(object, name)
+      if text and g.IsTextLineEligible(ctx.run, object, text) == true then names[#names + 1] = name end
+    end
+    if #names == 0 then
+      fact(facts, "locked", key, "stock_palace_dialogue_unavailable", { id = id })
+      return
+    end
+    table.sort(names)
+    fields.purpose, fields.palaceTexts = "palaceReturn", table.concat(names, "+")
   elseif handler == "UseCauldronCookComplete" then
     local cooked = g.GameState and g.GameState.CookStatus and g.GameState.CookStatus[id]
     if not cooked or cooked.TimeRemaining > 0 then return end
@@ -583,6 +624,8 @@ local function collect(ctx)
   world.required = ctx.load and count(g.MapState and g.MapState.RoomRequiredObjects) or "unknown"
   world.hostiles = "unknown"
   if not ctx.load then return offers, facts end
+  local palaceSource = palaceDialogue(ctx)
+  if palaceSource then world.dialogueSourceId, world.dialogueSourceName = palaceSource.ObjectId, palaceSource.Name end
   local actors = game:ReadActors()
   if g.ActiveEnemies and g.GetIds and type(g.GetIds({ Name = "EnemyTeam" })) == "table" then
     world.hostiles = #actors.enemies
@@ -839,6 +882,7 @@ local function refresh(state, ctx)
       and old.fields.clearSettled == new.fields.clearSettled
       and old.fields.destination == new.fields.destination
       and old.fields.resource == new.fields.resource and old.fields.nodeHealth == new.fields.nodeHealth
+      and old.fields.palaceTexts == new.fields.palaceTexts
       and old.fields.cost == new.fields.cost and old.fields.rarity == new.fields.rarity
       and old.fields.zeroCosts == new.fields.zeroCosts
       and old.fields.reward == new.fields.reward and old.fields.handler == new.fields.handler
@@ -1238,6 +1282,31 @@ local function pumpLootPresentation(state, request, ctx)
   end
 end
 
+local function pumpPalaceReturn(state, request, ctx)
+  local move = request.move
+  local action, start = move.action, move.scope
+  if not sameActionWorld(start, ctx) or start.hero ~= ctx.hero or ctx.world.handlingDeath or ctx.room.Leaving then
+    return finish(state, request, "rejected", "action_scope_changed")
+  end
+  if not move.released then
+    local neutral, reason = submitSample(ctx, 0, 0)
+    if not neutral then return finish(state, request, "failed", reason or "stock_neutral_unconfirmed") end
+    move.released = true
+  end
+  local source, name = palaceDialogue(ctx)
+  if source == action.subject and move.interactionObserved == "UseDummyLoot"
+    and ("+" .. action.fields.palaceTexts .. "+"):find("+" .. name .. "+", 1, true) then
+    local row = request.row
+    row.sourceId, row.sourceName, row.handlerObserved = action.id, source.Name, move.interactionObserved
+    row.dialogue, row.waiter = name, "NarrativeLineNextInput"
+    return finish(state, request, "completed", "stock_palace_presentation_observed")
+  end
+  move.presentationWaits = (move.presentationWaits or 0) + 1
+  if move.presentationWaits > 600 then
+    return finish(state, request, "failed", "stock_palace_presentation_unconfirmed")
+  end
+end
+
 local function pumpMining(state, request, ctx)
   local move, g = request.move, ctx.g
   local start, action = move.scope, move.action
@@ -1427,6 +1496,9 @@ local function pumpMove(state, request, ctx)
   end
   if move.pressed and action.fields.handler == "UseLoot" then
     return pumpLootPresentation(state, request, ctx)
+  end
+  if move.pressed and action.fields.handler == "UseDummyLoot" then
+    return pumpPalaceReturn(state, request, ctx)
   end
   if move.pressed and action.fields.handler == "UsePickaxePoint" then
     return pumpMining(state, request, ctx)

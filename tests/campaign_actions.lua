@@ -1219,6 +1219,75 @@ local function testRequiredPresentation()
 end
 testRequiredPresentation()
 
+local function testPalaceReturn()
+  screen, inputAllowed = nil, true
+  room = { Name = "Q_Story01", RoomSetName = "Q", ActiveEncounters = {}, Kills = {} }
+  load = { room = room, generation = 7, mapState = mapState, name = room.Name }
+  g.CurrentRun.CurrentRoom, g.SessionState.MapLoads = room, 7
+  local first = { Name = "PalaceBoonExit01", {}, { PostLineThreadedFunctionName = "KillHero" } }
+  local repeatable = { Name = "PalaceBoonExitRepeatable01", { PostLineThreadedFunctionName = "KillHero" } }
+  local invalid = { Name = "DifferentDialogue", { PostLineThreadedFunctionName = "KillHero" } }
+  local palace = { Name = "EndRunBoon", ObjectId = 792347, OnUsedFunctionName = "UseDummyLoot",
+    OnUsedGameStateRequirements = { palaceTalks = true },
+    InteractTextLineSets = { [first.Name] = first, [repeatable.Name] = repeatable, [invalid.Name] = invalid } }
+  mapState.ActiveUseTarget = palace
+  g.MapState.ActiveObstacles, g.MapState.RoomRequiredObjects = {[palace.ObjectId] = palace}, {}
+  local apolloActivated, metPalaceNpc, eligibleLine = false, false, false
+  g.IsUseable = function(args) return args.Id ~= palace.ObjectId or apolloActivated end
+  g.IsGameStateEligible = function(source, requirement)
+    assert(source == palace and requirement == palace.OnUsedGameStateRequirements)
+    return metPalaceNpc
+  end
+  g.IsTextLineEligible = function(run, source, text)
+    assert(run == g.CurrentRun and source == palace)
+    return eligibleLine and text == repeatable
+  end
+  g.GetRandomEligibleTextLines = function() error("stock selects only after normal Use") end
+  g.KillHero = function() error("only the original later dialogue can return") end
+  local waiter, uses = false, 0
+  g.UseDummyLoot = function(source)
+    assert(source == palace)
+    uses, inputAllowed = uses + 1, false
+  end
+  g.HasWaitUntil = function(event) return waiter and event == "NarrativeLineNextInput" end
+  function game:SubmitInput(_, seat, sample)
+    assert(seat == 1 and sample.moveX == 0 and sample.moveY == 0)
+    if sample.buttons == 16 then g.UseDummyLoot(palace)
+    else assert(sample.buttons == 0) end
+    return true
+  end
+  assert(not find(publish(), "key", palace.Name, "interact"))
+  apolloActivated = true
+  assert(not find(publish(), "key", palace.Name, "interact"))
+  metPalaceNpc = true
+  assert(not find(publish(), "key", palace.Name, "interact"))
+  eligibleLine = true
+  local offer = assert(find(publish(), "key", palace.Name, "interact"))
+  assert(offer.id == "792347" and offer.purpose == "palaceReturn" and offer.palaceTexts == repeatable.Name)
+  assert(submit("palace-return", 7, offer.campaignOffer))
+  publish()
+  publish()
+  screen = { Name = "Dialog", Source = { Name = palace.Name, ObjectId = palace.ObjectId,
+    OnUsedFunctionName = "UseDummyLoot", InteractTextLineSets = palace.InteractTextLineSets }, ClipboardText = repeatable.Name }
+  waiter = true
+  assert(find(publish(), "campaignAck", "palace-return").state == "accepted" and uses == 1)
+  screen.Source, screen.ClipboardText = palace, first.Name
+  assert(find(publish(), "campaignAck", "palace-return").state == "accepted")
+  screen.ClipboardText, waiter = repeatable.Name, false
+  assert(find(publish(), "campaignAck", "palace-return").state == "accepted")
+  waiter = true
+  local settled = publish()
+  local ack = assert(find(settled, "campaignAck", "palace-return"))
+  local world = assert(find(settled, "campaignWorld", "1"))
+  assert(ack.state == "completed" and ack.reason == "stock_palace_presentation_observed" and uses == 1)
+  assert(ack.sourceId == offer.id and ack.sourceName == palace.Name and ack.handlerObserved == "UseDummyLoot")
+  assert(ack.dialogue == repeatable.Name and ack.waiter == "NarrativeLineNextInput")
+  assert(world.dialogueSourceId == offer.id and world.dialogueSourceName == palace.Name)
+  assert(find(settled, "key", repeatable.Name, "advance"))
+  assert(g.CurrentRun.CurrentRoom == room and g.SessionState.MapLoads == 7)
+end
+testPalaceReturn()
+
 if arg and arg[1] then
   local function retail(file)
     local handle = assert(io.open(arg[1] .. "/" .. file .. ".lua", "r"))
@@ -1274,6 +1343,12 @@ if arg and arg[1] then
   has(retail("EncounterLogic"), 'DeepCopyTable( EnemyData.NPC_Artemis_Field_01 )')
   has(retail("EncounterLogic"), "MapState.RoomRequiredObjects[newUnit.ObjectId] = newUnit")
   has(retail("UpgradeChoiceLogic"), "screen.Source = source")
+  has(retail("RoomDataQ"), 'OnUsedFunctionName = "UseDummyLoot"')
+  has(retail("RoomDataQ"), 'HasAny = { "NPC_Zeus_Story_01", "NPC_Chronos_02" }')
+  has(retail("RoomDataQ"), 'PathTrue = { "CurrentRun", "CurrentRoom", "UseRecord", "NPC_Demeter_Story_01" }')
+  has(retail("NPCData"), 'PostLineThreadedFunctionName = "ActivatePalaceExitPoint"')
+  has(retail("PresentationBiomeQ"), "PlayTextLines( usee, textLines,")
+  has(retail("NarrativeLogic"), "screen.Source = source")
   has(retail("InteractLogic"), "MapState.RoomRequiredObjects[used.ObjectId] = nil")
   has(retail("InteractLogic"), "MapState.RoomRequiredObjects[consumableItem.ObjectId] = nil")
   has(retail("InteractLogic"), "consumableItem.ResourceCosts = { Money = costOverride }")
