@@ -706,7 +706,14 @@ class Evidence:
 
     def begin_action(self, intent):
         before = self.last
-        require(before and not self.pending and not self.replay, "Action journal overlaps an unresolved request")
+        following = None
+        if "followingGuardianChild" in intent:
+            following = self.following_guardian_child(before)
+            require(following and following["token"] == intent["token"]
+                    and following["proof"] == intent["followingGuardianChild"],
+                    "Next guardian child intent lacks the live successor and the drained original request")
+        require(before and (not self.pending or following) and not self.replay,
+                "Action journal overlaps an unresolved request")
         require(intent["token"] not in self.cancelled_tokens, "The cancelled stock offer cannot be submitted again")
         offer = before.offered.get(intent["token"])
         require(offer and offer["kind"] == intent["kind"] and offer["key"] == intent["key"]
@@ -780,7 +787,10 @@ class Evidence:
                             and opened["sourceId"] == offer["id"] and opened["sourceName"] == offer["object"]
                             for opened in self.presentations),
                     "The stock pickup already opened its presentation in this room")
-        if self.blocked_action:
+        if following:
+            self.cancelled_tokens.add(self.pending[0]["token"])
+            self.blocked_action = self.blocked_snapshot = None
+        elif self.blocked_action:
             replacement = self.reoffered_exit(before)
             require(replacement and replacement["token"] == intent["token"],
                     "The failed exit needs a fresh offer for the same stock door in the same room")
@@ -1977,6 +1987,50 @@ class Evidence:
         self.cancelled_tokens.add(intent["token"])
         self.pending = None
         self.blocked_action = None
+
+    def following_guardian_child(self, current):
+        if not self.pending or not self.blocked_action or self.continuation_pending or not current:
+            return None
+        intent, source = self.pending
+        failure = self.blocked_action
+        original, ack = failure["offer"], failure["ack"]
+        if (original.get("key") != "HecateSpawns01" or original.get("method") != "encounter"
+                or original.get("guardianParent") != "BossHecate01"
+                or current.acks.get(intent["request"]) != ack or not number(ack.get("workerStarted"))
+                or self.failed_clear_scope(source, failure) != self.clear_scope(current)
+                or current.identity != source.identity or current.boot != source.boot or current.members != source.members):
+            return None
+
+        old_seat = original.get("survivorSeat") or source.world.get("primarySeat")
+        old_actor = original.get("survivorActor") or source.world.get("primaryActor")
+        if (old_seat not in SEATS or not number(old_actor)
+                or current.slots[old_seat].get("eligible") != "false"
+                or current.slots[old_seat].get("actor") not in {old_actor, "none"}):
+            return None
+        scope = self.stock_room_scope(source.world)
+        children = [row for row in current.events if row.get("kind") == "guardianChild"
+                    and self.stock_room_scope(row) == scope]
+        if len(children) < 2:
+            return None
+        completed, active = children[-2:]
+        prior = max((number(row.get("campaignEvent")) or 0 for row in source.events), default=0)
+        completed_serial = number(completed.get("campaignEvent"))
+        if (not completed_serial or completed_serial <= prior
+                or number(active.get("campaignEvent")) != completed_serial + 1
+                or (completed.get("key"), completed.get("value")) != ("HecateSpawns01", "complete")
+                or (active.get("key"), active.get("value")) != ("HecateSpawns02", "active")
+                or any(row.get("dream") != "false" or row.get("detail") != original["wave"] for row in (completed, active))):
+            return None
+        fresh = [offer for offer in current.offers if offer.get("key") == active["key"]
+                 and all(offer.get(field) == original[field] for field in ("method", "wave", "guardianParent", "guardianActor"))
+                 and not {"clearSettled", "clearPriorWave", "clearFallback", "parentRequest"} & offer.keys()
+                 and offer["token"] not in source.offered and offer["token"] not in self.cancelled_tokens
+                 and offer.get("survivorSeat") != old_seat and offer.get("survivorActor") != old_actor
+                 and current.survivor_clear(offer) and self.action_source(current, offer)]
+        if len(fresh) == 1:
+            return {"token": fresh[0]["token"], "proof": {"request": intent["request"],
+                    "completedEvent": completed["campaignEvent"], "activeEvent": active["campaignEvent"]}}
+        return None
 
     def retire_failed_clear_for_next_wave(self, current, failure, settled_wave):
         intent, source = self.pending
@@ -4212,7 +4266,7 @@ def code_version():
         return "unavailable"
 
 
-def dispatch(stage, journal, version, current, token):
+def dispatch(stage, journal, version, current, token, *, following_guardian_child=None):
     offer = current.offered.get(token) if isinstance(token, str) and TOKEN.fullmatch(token) else None
     require(offer and offer.get("kind") and offer.get("key"), "Route policy selected an unavailable stock action")
     request = "r" + uuid.uuid4().hex
@@ -4231,6 +4285,8 @@ def dispatch(stage, journal, version, current, token):
             intent.update(guardianParent=offer["guardianParent"], guardianActor=offer["guardianActor"])
     if offer.get("mode") == "directCocoon":
         intent["mode"] = "directCocoon"
+    if following_guardian_child:
+        intent["followingGuardianChild"] = following_guardian_child
     if journal.evidence.purchase_ready:
         intent["purchaseRetryFor"] = journal.evidence.purchase_ready["request"]
     if journal.evidence.required_use_ready:
@@ -4446,6 +4502,11 @@ def drive(stage, journal, version):
                 payload = stage.call("status")
                 continue
             if proof.pending or proof.replay:
+                if payload.get("queued") is False and (following := proof.following_guardian_child(current)):
+                    dispatch(stage, journal, version, current, following["token"], following_guardian_child=following["proof"])
+                    time.sleep(poll_delay)
+                    payload = stage.call("status")
+                    continue
                 child = proof.continuation_pending
                 pending = child[0] if child else proof.pending[0] if proof.pending else proof.replay
                 if child and proof.continuation_failed:
