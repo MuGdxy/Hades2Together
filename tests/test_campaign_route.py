@@ -145,6 +145,17 @@ class CampaignRouteTest(unittest.TestCase):
                      room="Q_Boss01", facts=[fact("upgrade", "WorldUpgradeStormStop")])
         self.action(state, "actual-mythic-drop")
 
+    def test_ephyra_clears_a_live_wave_before_its_stock_pylon_objective(self):
+        state = view(offer("pylon-now", "objective", "SoulPylon", required="true", id="21"),
+                     offer("combat-clear", "clear", "EphyraEncounter"),
+                     offer("exit", "exit", "N_Hub01"),
+                     room="N_Combat01", encounterState="active")
+        self.action(state, "combat-clear")
+        history = [{"token": "combat-clear", "generation": "1"}]
+        self.action(state, "pylon-now", history=history)
+        history.append({"token": "pylon-now", "generation": "1"})
+        self.action(state, "exit", history=history)
+
     def test_guardian_evidence_ignores_dream_phase_and_wrong_encounter(self):
         state = view(room="I_Boss01", encounter="BossChronos01", encounterState="active")
         scope = {"map": "I_Boss01", "generation": "1", "night": "1"}

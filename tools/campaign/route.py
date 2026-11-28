@@ -335,7 +335,8 @@ def _choose(view, target, history, facts, milestones):
         return True
 
     def unvisited_menu_action(offer):
-        if offer.get("category") is not None and offer.get("targetCategory") == offer["category"]:
+        if (not offer.get("direction") and offer.get("category") is not None
+                and offer.get("targetCategory") == offer["category"]):
             return False
         for action in reversed(history):
             if (action.get("generation") != generation
@@ -445,6 +446,8 @@ def _choose(view, target, history, facts, milestones):
         first("interact", lambda offer: offer["key"] in {"HadesSpear01", "DreamBed01", "NightMirror01"}
               or offer.get("required") == "true" and not offer.get("route")),
         first("clear"),
+        first("objective", lambda offer: offer["key"] == "SoulPylon"
+              and offer.get("required") == "true"),
         first("interact", lambda offer: offer.get("resource") in needs
               or _reward_resource(offer["key"]) in needs
               or offer.get("resource") in GROW and GROW[offer["resource"]] in needs
@@ -453,7 +456,8 @@ def _choose(view, target, history, facts, milestones):
               or offer["key"] in MAIN_OBJECTS),
         first("dialogue", lambda offer: not has("text", offer["key"])),
         first("interact", inspect_menu),
-        first("browse", lambda offer: offer.get("handler", "").endswith("ScrollDown")
+        first("browse", lambda offer: (offer.get("direction") == "Down"
+              or offer.get("handler", "").endswith("ScrollDown"))
               and unvisited_menu_action(offer)),
         first("browse", unvisited_menu_action),
         first("close"),
