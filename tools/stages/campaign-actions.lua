@@ -1349,6 +1349,20 @@ local function survivorPickupRetry(state, ctx, new, old, previous)
     or not sameActionWorld(retry.scope, ctx) or not samePresentationRoom(retry.scope, ctx) then return end
   fields.requiredUseRetryFor, fields.survivorNavigation = retry.request, "stock_walk"
   fields.resource, fields.grantAmount = resource, count
+  local walk = retry.retryRequest and state.requests[retry.retryRequest]
+  if walk and walk.generation == tostring(ctx.world.generation) and walk.kind == new.kind and walk.key == new.key
+    and walk.requiredUseRetryFor == retry.request and walk.survivorNavigation == "stock_walk"
+    and walk.state == "failed" and (walk.reason == "stock_target_unreachable" or walk.reason == "stock_walk_refused")
+    and walk.pressed == false and walk.dispatched == false and not walk.sourceId and not walk.handlerObserved
+    and walk.survivorSeat == retry.seat and walk.survivorActor == retry.actor and walk.zeroCosts == fields.zeroCosts
+    and new.key == "MetaCurrencyDrop" and object.ManualRecordUse == true and not next(object.OnUseEvents or {})
+    and not object.NotifyName and type(g.UseConsumableItem) == "function" then
+    local quote = state.publishedQuotes and state.publishedQuotes.records[walk.token]
+    if quote and quote.id == new.id and quote.generation == ctx.world.generation then
+      fields.requiredUseRoot = retry.request
+      fields.requiredUseRetryFor, fields.survivorNavigation = walk.request, "stock_use"
+    end
+  end
   return retry
 end
 
@@ -1472,6 +1486,7 @@ local function refresh(state, ctx)
       and old.fields.reward == new.fields.reward and old.fields.handler == new.fields.handler
       and old.fields.requiredLootRetry == new.fields.requiredLootRetry
       and old.fields.requiredUseRetryFor == new.fields.requiredUseRetryFor
+      and old.fields.requiredUseRoot == new.fields.requiredUseRoot
       and old.fields.sourceId == new.fields.sourceId and old.fields.traitName == new.fields.traitName
       and old.fields.healthCost == new.fields.healthCost and old.fields.encounterCost == new.fields.encounterCost
       and sameClear then
@@ -1485,7 +1500,10 @@ local function refresh(state, ctx)
       new.spent, new.spentRequest = true, lootRecovery.retryRequest
     end
     if survivorRecovery and survivorRecovery.retryRequest then
-      new.spent, new.spentRequest = true, survivorRecovery.retryRequest
+      local spent = new.fields.requiredUseRoot and survivorRecovery.directRequest
+      if spent or not new.fields.requiredUseRoot then
+        new.spent, new.spentRequest = true, spent or survivorRecovery.retryRequest
+      end
     end
     new.stamp, new.damageUnit = stamp, damageUnit
     new.guardianOwner, new.guardianParent = guardianOwner, guardianParent
@@ -2308,6 +2326,48 @@ local function pumpGardenHarvest(state, request, ctx)
   if move.presentationWaits > 600 then return finish(state, request, "failed", "stock_garden_harvest_unconfirmed") end
 end
 
+local function sameSurvivorReward(ctx, action)
+  local g, subject, id, fields = ctx.g, action.subject, action.id, action.fields
+  return g.MapState.RoomRequiredObjects and g.MapState.RoomRequiredObjects[id] == subject
+    and firstResource(subject) == fields.resource and subject.AddResources[fields.resource] == fields.grantAmount
+end
+
+local function scheduleSurvivorRewardUse(state, request, ctx)
+  local move, row, g, game = request.move, request.row, ctx.g, ctx.game
+  local action, lease = move.action, move.lease
+  local subject = action.subject
+  move.scheduled = move.step
+  row.navigation = "stock_use"
+  row.workerStarted, row.workerReturned, row.workerPending, row.workerInFlight = 0, 0, 1, 0
+  local scheduled = pcall(g.thread, function()
+    local down = PrimaryDown.active(game, g)
+    local current = worldFor(game, g)
+    local now = game:CampaignSurvivorUse(ctx.world.generation, lease.seat, lease)
+    local entry = now and now.targets[action.id]
+    if state.pending ~= request or not down or down.hero.Health ~= 0 or down.usePending or down.wipeQueued
+      or not samePresentationRoom(move.scope, current) or current.encounter ~= ctx.encounter
+      or down.room ~= current.room or down.generation ~= current.world.generation or down.mapState ~= current.load.mapState
+      or not current.encounter.Completed or current.screen or g.PlayingTextLines
+      or not entry or entry.object ~= subject or entry.handler ~= "UseConsumableItem" or entry.zeroCosts ~= "Money/0"
+      or now.actor ~= lease.actor or lease.dispatched or not sameSurvivorReward(current, action)
+      or subject.ManualRecordUse ~= true or next(subject.OnUseEvents or {}) or subject.NotifyName then
+      row.workerPending, row.workerSettled = 0, true
+      move.directFailure = "stock_survivor_use_scope_changed"
+      return
+    end
+    down.usePending, lease.dispatched, row.dispatched = subject, true, true
+    row.workerStarted, row.workerInFlight = 1, 1
+    local ok = pcall(g.UseConsumableItem, subject, subject.OnUsedFunctionArgs, lease.actor)
+    if down.usePending == subject then down.usePending = nil end
+    row.workerReturned, row.workerPending, row.workerInFlight, row.workerSettled = 1, 0, 0, true
+    if not ok then move.directFailure = "stock_survivor_reward_worker_failed" end
+  end)
+  if not scheduled then
+    row.workerPending, row.workerSettled = 0, true
+    return finish(state, request, "failed", "stock_survivor_reward_schedule_failed")
+  end
+end
+
 local function pumpSurvivorUse(state, request, ctx)
   local move, g = request.move, ctx.g
   local action, start, lease = move.action, move.scope, move.lease
@@ -2333,12 +2393,15 @@ local function pumpSurvivorUse(state, request, ctx)
   if handler == "UseLoot" then return pumpLootPresentation(state, request, ctx) end
   local fields = action.fields
   local retry = fields.requiredUseRetryFor
+  local direct = fields.requiredUseRoot
+  if move.directFailure then return finish(state, request, "failed", move.directFailure) end
   local required = g.MapState.RoomRequiredObjects
   if handler and not useable(g, action.id) then
     if retry then
       local amount = g.GetResourceAmount(fields.resource)
       local removed = required and required[action.id] == nil and g.IdExists({ Id = action.id }) == false
-      if removed and type(move.resourceBefore) == "number" and type(amount) == "number" and amount > move.resourceBefore then
+      if removed and (not direct or request.row.workerSettled)
+        and type(move.resourceBefore) == "number" and type(amount) == "number" and amount > move.resourceBefore then
         local row = request.row
         row.resource, row.resourceBefore, row.resourceAfter = fields.resource, move.resourceBefore, amount
         row.resourceDelta, row.grantAmount, row.requiredRemoved = amount - move.resourceBefore, fields.grantAmount, true
@@ -2376,8 +2439,7 @@ local function pumpSurvivorUse(state, request, ctx)
   local target = current and current.targets[action.id]
   if not target or target.object ~= action.subject or target.handler ~= fields.handler
     or target.zeroCosts ~= fields.zeroCosts or retry and (not samePresentationRoom(start, ctx)
-      or not sameActionWorld(start, ctx) or not required or required[action.id] ~= action.subject
-      or firstResource(action.subject) ~= fields.resource or action.subject.AddResources[fields.resource] ~= fields.grantAmount) then
+      or not sameActionWorld(start, ctx) or not sameSurvivorReward(ctx, action)) then
     local blocked = current and current.blocked and current.blocked[action.id]
     request.row.blockedReason = blocked and blocked.reason or unavailable
     stop()
@@ -2385,6 +2447,7 @@ local function pumpSurvivorUse(state, request, ctx)
   end
   local distance = g.GetDistance({ Id = actor, DestinationId = action.id })
   request.row.distance = type(distance) == "number" and math.floor(distance) or "unknown"
+  if direct then return scheduleSurvivorRewardUse(state, request, ctx) end
   if type(distance) ~= "number" or distance < 0 or move.step > 780
     or move.start and g._worldTime and g._worldTime - move.start > 19 then
     if retry then
@@ -3163,7 +3226,9 @@ function Campaign.submit(game, verb, words)
   end
   if current.fields.requiredUseRetryFor then
     row.requiredUseRetryFor, row.survivorNavigation = current.fields.requiredUseRetryFor, current.fields.survivorNavigation
-    state.survivorPickupRecovery.retryRequest = id
+    row.requiredUseRoot = current.fields.requiredUseRoot
+    if row.requiredUseRoot then state.survivorPickupRecovery.directRequest = id
+    else state.survivorPickupRecovery.retryRequest = id end
   end
   local ok, success, result = pcall(execute, state, ctx, current, request)
   if not ok then
