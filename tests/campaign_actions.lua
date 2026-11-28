@@ -8,6 +8,7 @@ local Session = import("protocol/session.lua")
 local session = Session.new("serve")
 for i = 1, 4 do assert(Session.join(session, "Player" .. i, i)) end
 config = { stageName = "Campaign", stageMap = "F_Opening01", stagePlayerSeats = {} }
+for seat = 1, 4 do config.stagePlayerSeats[session.slots[seat].name] = seat end
 
 local hero = { ObjectId = 1 }
 local encounter = { Name = "OpeningGeneratedF", InProgress = true, CurrentWaveNum = 1 }
@@ -315,7 +316,6 @@ authority.primaryDown = { session = session, run = g.CurrentRun, hero = hero, ro
 authority.PrimaryAlive = function() return false end
 authority.guestInputs = {}
 local guests = {}
-for seat = 1, 4 do config.stagePlayerSeats[session.slots[seat].name] = seat end
 for seat = 2, 4 do
   local actor, slot = { ObjectId = 20 + seat, Health = 10 }, session.slots[seat]
   guests[seat] = actor

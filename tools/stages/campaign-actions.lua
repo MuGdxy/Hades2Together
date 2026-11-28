@@ -615,11 +615,18 @@ local function collect(ctx)
     end
     if targets and #targets > 0 then
       local first = targets[1]
-      offer(offers, "clear", first.encounter.Name, first.encounter, nil,
-        { mode = "clear", wave = first.wave, method = first.mode,
-          survivorSeat = first.survivorSeat, survivorActor = first.survivorActor,
-          targetId = first.mode == "damage" and first.id or nil,
-          targetName = first.mode == "damage" and first.unit.Name or nil })
+      local fields = { mode = "clear", wave = first.wave, method = targets.method or first.mode,
+        survivorSeat = first.survivorSeat, survivorActor = first.survivorActor }
+      if fields.method == "damage" and #targets == 1 then
+        fields.targetId, fields.targetName = first.id, first.unit.Name
+      elseif fields.method == "ordinary" then
+        local damageTargets = 0
+        for _, target in ipairs(targets) do
+          if target.mode == "damage" then damageTargets = damageTargets + 1 end
+        end
+        fields.killTargets, fields.damageTargets = #targets - damageTargets, damageTargets
+      end
+      offer(offers, "clear", first.encounter.Name, first.encounter, nil, fields)
       ctx.clearTargets = targets
     elseif reason then
       fact(facts, "blocked", "clear", reason)
@@ -737,7 +744,7 @@ local function clearStamp(targets)
   for _, target in ipairs(targets or {}) do
     local u = target.unit
     keys[#keys + 1] = table.concat({ target.id, safe(target.phase), safe(target.stage), safe(target.threshold), safe(target.wave),
-      safe(u.Health), safe(u.HealthBuffer), safe(u.HitShields), safe(u.HealthTicks) }, "/")
+      safe(u.Health), safe(u.MaxHealth), safe(u.HealthBuffer), safe(u.HitShields), safe(u.HealthTicks) }, "/")
   end
   return table.concat(keys, ",")
 end
@@ -810,8 +817,6 @@ local function refresh(state, ctx)
   if settled and ctx.load and ctx.load ~= settled.scope.load then
     state.clearSettled, settled = nil, nil
   end
-  local targets = ctx.clearTargets
-  local stamp = targets and targets[1].mode == "damage" and clearStamp(targets)
   for key, new in pairs(offers) do
     local old = same and state.offers[key]
     local previous = old and old.spentRequest and state.requests[old.spentRequest]
@@ -826,7 +831,11 @@ local function refresh(state, ctx)
       and clearTarget.encounter == settled.action.subject and clearTarget.wave == settled.action.fields.wave then
       new.fields.clearSettled = settled.id
     end
-    local damageUnit = clearTarget and clearTarget.mode == "damage" and clearTarget.unit
+    local damageUnit
+    if clearTarget and new.fields.method == "damage" and #ctx.clearTargets == 1 and clearTarget.mode == "damage" then
+      damageUnit = clearTarget.unit
+    end
+    local stamp = damageUnit and clearStamp(ctx.clearTargets)
     local sameClear = not clearTarget or old and old.fields.wave == new.fields.wave
       and old.fields.method == new.fields.method and old.fields.survivorSeat == new.fields.survivorSeat
       and old.fields.survivorActor == new.fields.survivorActor
@@ -907,6 +916,7 @@ local function execute(state, ctx, action, request)
     local id, reason = game:KillAll(ctx.world.generation, ctx.clearTargets)
     if not id then return false, reason end
     request.kill, request.clearAction, request.clearScope = id, action, ctx
+    if fields.method == "ordinary" then request.row.method, request.row.wave = fields.method, fields.wave end
     if fields.clearSettled then state.clearSettled = nil end
     return
   elseif fields.mode == "claim" then
@@ -1565,6 +1575,10 @@ local function pump(state, ctx)
     row.workerSettled, row.workerPending, row.workerInFlight = receipt.workerSettled, receipt.workerPending, receipt.workerInFlight
     row.workerStarted, row.workerReturned = receipt.workerStarted, receipt.workerReturned
     row.targets, row.resolved, row.canceled = receipt.total, receipt.completed, receipt.canceled
+    if row.method == "ordinary" then
+      row.killTargets, row.damageTargets = receipt.killTargets, receipt.damageTargets
+      row.killResolved, row.damageResolved = receipt.killResolved, receipt.damageResolved
+    end
     if receipt.pending > 0 then return end
     if receipt.reason == "stock_clear_attacker_changed" and receipt.workerSettled and request.clearScope
       and ctx.load == request.clearScope.load and ctx.run == request.clearScope.run

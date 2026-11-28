@@ -614,6 +614,21 @@ local function campaignRoster(self, load, prior)
   return roster
 end
 
+local function campaignClearReservations(self, prior)
+  if Session.capacity(self.session) ~= 4 or not config or not config.stagePlayerSeats then return end
+  local members = prior or {}
+  for seat = 1, 4 do
+    local slot = self.session.slots[seat]
+    if not slot or not slot.connected or config.stagePlayerSeats[slot.name] ~= seat then return end
+    if prior then
+      if not members[seat] or members[seat].slot ~= slot or members[seat].generation ~= slot.connectionGeneration then return end
+    else
+      members[seat] = { slot = slot, generation = slot.connectionGeneration }
+    end
+  end
+  return members
+end
+
 function Game:CampaignPrimaryDown(room)
   local stock = rom.game
   local down = PrimaryDown.active(self, stock)
@@ -656,6 +671,11 @@ local function killWorld(self, campaign, seat)
     or type(hero) ~= "table" or not stockId(hero.ObjectId) then return end
   local world = { load = load, run = run, hero = hero, heroId = hero.ObjectId, map = g.MapState, enemies = g.ActiveEnemies,
     campaign = campaign, attacker = hero, attackerId = hero.ObjectId }
+  if campaign then
+    world.session = self.session
+    world.reservations = campaignClearReservations(self)
+    if not world.reservations then return end
+  end
   local ok, alive = gameCall("IsAlive", { Id = hero.ObjectId })
   if not ok or alive ~= true then return end
   if self:PrimaryAlive(room, hero) then return not seat and world or nil end
@@ -685,20 +705,30 @@ local function sameKillAttacker(self, world)
   if not world.campaign then return true end
   local g, load = rom.game, world.load
   local room = load.room
-  if not world.survivorSeat then return self:PrimaryAlive(room, world.hero) end
+  if not world.survivorSeat then
+    local read, alive = gameCall("IsAlive", { Id = world.attackerId })
+    return read and alive == true and self:PrimaryAlive(room, world.hero)
+  end
   if not config or not config.stagePlayerSeats or type(PrimaryDown.connectedSurvivor) ~= "function" then return false end
   local attacker = PrimaryDown.connectedSurvivor(self, g, load, world.survivorSeat)
   return attacker == world.attacker and attacker.ObjectId == world.attackerId
 end
 
 local function sameKillRoster(self, world)
-  return not world.survivorSeat or campaignRoster(self, world.load, world.roster) ~= nil
+  return (not world.campaign or self.session == world.session and campaignClearReservations(self, world.reservations) ~= nil)
+    and (not world.survivorSeat or campaignRoster(self, world.load, world.roster) ~= nil)
 end
 
 local function killRoomDeparted(world)
   local g = rom.game
   local generation = g.SessionState and g.SessionState.MapLoads
   return type(generation) == "number" and generation > world.load.generation
+end
+
+local function retireClear(request)
+  -- Retail can drop suspended nonpersistent threads on room change.
+  request.departedWorkers, request.departedInFlight = request.pending, request.workerInFlight
+  request.pending = 0
 end
 
 local function groupIds(name)
@@ -773,12 +803,50 @@ local function campaignBoss(g, world, unit)
     and encounter.EncounterType == "Boss" and encounter.WipeEnemiesOnKill == unit.Name
 end
 
+local function campaignDamageMechanics(g, unit, encounter)
+  for name in pairs(unit.ActiveEffects or {}) do
+    local effect = g.EffectData and g.EffectData[name]
+    if effect == nil or effect.OnDamagedFunctionName then return true end
+  end
+  -- The ordinary Screamer callback only wakes its retaliation movement.
+  return unit.OnDamagedFunctionName and unit.OnDamagedFunctionName ~= "SurroundAIRetaliate"
+    or next(unit.OnDamagedFunctionNames or {}) or next(unit.OnDamagedEvents or {})
+    or next(unit.OnDamagedFireProjectiles or {}) or unit.OnDamagedWeaponInterrupt
+    or unit.OnHealthBufferDepleteFunctionName or unit.OnDeathFunctionName or unit.OnDeathThreadedFunctionName
+    or next(unit.OnDeathFireWeapons or {}) or unit.SpawnObstaclesOnDeath or unit.SpawnUnitOnDeath
+    or unit.RespawnAtIdOnDeath or unit.EndSpawnEncounterOnDeath or unit.SkipDeathFunction
+    or unit.Phases or unit.AIStages or unit.AIEndHealthThreshold or unit.AIEndGroupHealthThreshold
+    or unit.HealthTicks or next(unit.LastStands or {}) or unit.IsPolymorphed
+    or unit.UseGroupHealthBar or unit.IsBoss or unit.IsSuperElite
+    or encounter.GroupHealth or encounter.EncounterType == "Boss"
+end
+
+-- Reviewed retail families. An elite attribute or a live callback can still
+-- move any of these to the individual Damage path.
+local ordinaryArmorNames = {
+  Guard = true, Guard_Elite = true,
+  Radiator = true, Radiator_Elite = true,
+  Screamer = true, Screamer_Elite = true,
+}
+
+local function campaignOrdinaryWave(room, unit, encounter)
+  -- ActiveSpawns is the native roster of the current wave, including any
+  -- survivor that the generated encounter deliberately carries forward.
+  return room.Encounter == encounter and encounter.Generated == true and encounter.EncounterType == "Default"
+    and not encounter.ProximitySpawnTriggerType and not encounter.OnKillFunctionName
+    and not encounter.WipeEnemiesOnKill and not encounter.WipeEnemiesOnKillAllTypes
+    and stockId(encounter.CurrentWaveNum) and unit.Encounter == encounter
+    and encounter.ActiveSpawns and encounter.ActiveSpawns[unit.ObjectId] == true
+    and unit.ActivationFinished == true and not unit.CannotDieFromDamage
+end
+
 local function campaignKillMode(g, world, unit, encounter)
   local room = world.load.room
   if not encounter or not activeCampaignEncounter(room, encounter) then return nil, "enemy_encounter_unconfirmed" end
   if not encounter.InProgress or encounter.Completed then return nil, "enemy_encounter_inactive" end
   if encounter.PreSpawning and not unit.IsAggroed then return nil, "enemy_pre_spawn_not_aggroed" end
-  if unit.RoomRequiredObject or unit.DamageType == "Ally" or unit.DamageType == "Neutral"
+  if unit.RoomRequiredObject or (world.map.RoomRequiredObjects or {})[unit.ObjectId]
+    or unit.DamageType == "Ally" or unit.DamageType == "Neutral"
     or unit.ActivateFuseOnDeath then return nil, "enemy_script_object_or_ally" end
   if unit.IgnoreDamage or unit.CannotDieFromDamage and (unit.HealthTicks or 0) <= 0 then
     return nil, "enemy_damage_disabled"
@@ -792,12 +860,10 @@ local function campaignKillMode(g, world, unit, encounter)
   if type(g.GetLifeDataValue) ~= "function" then return nil, "enemy_native_life_unavailable" end
   -- Retail uses the same truth test for this optional native life property.
   if g.GetLifeDataValue({ Id = unit.ObjectId, Property = "Invulnerable" }) then return nil, "enemy_native_invulnerable" end
-  -- The ordinary Screamer callback only wakes its retaliation movement.
-  local damageCallback = unit.OnDamagedFunctionName and unit.OnDamagedFunctionName ~= "SurroundAIRetaliate"
-    or next(unit.OnDamagedFunctionNames or {}) or next(unit.OnDamagedEvents or {})
-  if unit.Phases or unit.AIStages or unit.AIEndHealthThreshold or unit.AIEndGroupHealthThreshold or unit.HealthTicks
-    or (unit.HitShields or 0) > 0 or (unit.HealthBuffer or 0) > 0 or damageCallback
-    or unit.SkipDeathFunction or encounter.GroupHealth or unit.IsBoss or encounter.EncounterType == "Boss" then
+  local protected = campaignDamageMechanics(g, unit, encounter) or (room.Encounter and room.Encounter.GroupHealth)
+  local armored = (unit.HitShields or 0) > 0 or (unit.HealthBuffer or 0) > 0
+  local ordinaryWave = not protected and campaignOrdinaryWave(room, unit, encounter)
+  if protected or armored then
     if not finite(unit.Health) or not finite(unit.MaxHealth) or unit.MaxHealth <= 0 then
       return nil, "enemy_health_unavailable"
     end
@@ -805,21 +871,45 @@ local function campaignKillMode(g, world, unit, encounter)
       return nil, "enemy_phase_unconfirmed"
     end
     if type(g.Damage) ~= "function" then return nil, "stock_damage_unavailable" end
-    return "damage"
+    return "damage", nil, ordinaryWave and ordinaryArmorNames[unit.Name]
   end
   -- SetupUnit exposes the native unit before its activation presentation
   -- finishes, then initializes Health. Stock Kill does not require Health;
   -- an ordinary native-live unit still needs confirmed activation.
   if unit.Health == nil and unit.ActivationFinished ~= true then return nil, "enemy_activation_pending" end
-  return "kill"
+  return "kill", nil, ordinaryWave
 end
 
 local function campaignKillTarget(g, world, unit)
   local encounter = campaignEncounter(g, world, unit)
-  local mode, reason = campaignKillMode(g, world, unit, encounter)
+  local mode, reason, ordinaryWave = campaignKillMode(g, world, unit, encounter)
   if not mode then return nil, reason end
   return { mode = mode, encounter = encounter, wave = encounter.CurrentWaveNum,
+    ordinaryWave = ordinaryWave == true,
     phase = unit.CurrentPhase, stage = unit.AIStageActive, threshold = unit.AIEndHealthThreshold }
+end
+
+local function campaignWaveTargets(targets, anchor, method)
+  local kills, ordinary, armor = {}, {}, false
+  for _, target in ipairs(targets) do
+    if target.encounter == anchor.encounter and target.wave == anchor.wave then
+      if target.mode == "kill" then kills[#kills + 1] = target end
+      if target.ordinaryWave then
+        ordinary[#ordinary + 1] = target
+        armor = armor or target.mode == "damage"
+      end
+    end
+  end
+  if method ~= "kill" and armor then
+    ordinary.method = "ordinary"
+    return ordinary
+  end
+  if method ~= "ordinary" and #kills > 0 then
+    kills.method = "kill"
+    return kills
+  end
+  if method then return {} end
+  return { anchor, method = "damage" }
 end
 
 local function killTargets(self, world, campaign, group)
@@ -840,9 +930,7 @@ local function killTargets(self, world, campaign, group)
         if world.survivorSeat then
           target.survivorSeat, target.survivorActor = world.survivorSeat, world.attackerId
         end
-        if not group or target.mode == "kill" and target.encounter == group.encounter and target.wave == group.wave then
-          targets[#targets + 1] = target
-        end
+        targets[#targets + 1] = target
       else
         blocked[id] = { name = unit.Name, reason = reason, encounter = unit.Encounter and unit.Encounter.Name,
           aggroed = unit.IsAggroed == true, hp = unit.Health, maxHp = unit.MaxHealth,
@@ -851,17 +939,9 @@ local function killTargets(self, world, campaign, group)
     end
   end
   table.sort(targets, function(a, b) return a.id < b.id end)
-  local first = targets[1]
-  if campaign and first and not group then
-    -- Ordinary enemies in a mixed wave can clear together. The same wave's
-    -- protected enemies still receive their own original Damage calls.
-    local ordinary = {}
-    for _, target in ipairs(targets) do
-      if target.mode == "kill" and target.encounter == first.encounter and target.wave == first.wave then
-        ordinary[#ordinary + 1] = target
-      end
-    end
-    targets = #ordinary > 0 and ordinary or { first }
+  if campaign and targets[1] then
+    targets = campaignWaveTargets(targets, group and group[1] or targets[1], group and (group.method or group[1].mode))
+    targets.reservations = world.reservations
   end
   return targets, nil, blocked, liveCount
 end
@@ -922,16 +1002,28 @@ function Game:KillAll(campaignGeneration, expectedTargets)
     or world.survivorSeat and first.survivorActor ~= world.attackerId) then
     return nil, "campaign survivor changed"
   end
-  local group = first and first.mode == "kill" and first or nil
+  if first and expectedTargets.reservations and not campaignClearReservations(self, expectedTargets.reservations) then
+    return nil, "stock_clear_roster_changed"
+  end
+  local method = first and (expectedTargets.method or first.mode)
+  local group = (method == "kill" or method == "ordinary") and expectedTargets or nil
   local targets, reason = killTargets(self, world, campaignGeneration ~= nil, group)
   if not targets then return nil, reason end
-  if campaignGeneration ~= nil and (not first or #targets == 0 or not group and not sameCampaignTargets(expectedTargets, targets)) then
+  if campaignGeneration ~= nil and (not first or #targets == 0 or method ~= targets.method
+    or not group and not sameCampaignTargets(expectedTargets, targets)) then
     return nil, "campaign enemy scope changed"
   end
   local request = { id = prior and prior.id + 1 or 1, room = world.load.name,
     total = #targets, pending = #targets, completed = 0, skipped = 0, failed = 0, canceled = 0, world = world }
   if world.campaign then
     request.workerStarted, request.workerReturned, request.workerInFlight = 0, 0, 0
+  end
+  if method == "ordinary" then
+    request.killTargets, request.damageTargets, request.killResolved, request.damageResolved = 0, 0, 0, 0
+    for _, target in ipairs(targets) do
+      local key = target.mode == "damage" and "damageTargets" or "killTargets"
+      request[key] = request[key] + 1
+    end
   end
   self.killAllRequest = request
 
@@ -940,6 +1032,10 @@ function Game:KillAll(campaignGeneration, expectedTargets)
   for _, target in ipairs(targets) do
     local ok = pcall(schedule, function()
       if request.pending == 0 then return end
+      if world.campaign and killRoomDeparted(world) then
+        retireClear(request)
+        return
+      end
       if not sameKillRoom(self, world) then
         settleKill(request, "canceled", "room changed or became unavailable")
         return
@@ -950,7 +1046,8 @@ function Game:KillAll(campaignGeneration, expectedTargets)
         return
       end
       if not sameKillRoster(self, world) then
-        settleKill(request, "canceled", "stock_clear_roster_changed")
+        request.rosterChanged = true
+        settleKill(request, "canceled")
         return
       end
       local team, currentHeroes = groupIds("EnemyTeam"), groupIds("HeroTeam")
@@ -975,7 +1072,8 @@ function Game:KillAll(campaignGeneration, expectedTargets)
       local returned, err
       if campaignGeneration ~= nil then
         local current = campaignRoomScope(world.load, campaignGeneration) and campaignKillTarget(g, world, target.unit)
-        if not current or current.mode ~= target.mode or current.encounter ~= target.encounter
+        if not current or current.mode ~= target.mode or method == "ordinary" and not current.ordinaryWave
+          or current.encounter ~= target.encounter
           or current.phase ~= target.phase or current.stage ~= target.stage or current.wave ~= target.wave
           or current.threshold ~= target.threshold then
           settleKill(request, "canceled", "campaign enemy phase or eligibility changed")
@@ -999,18 +1097,33 @@ function Game:KillAll(campaignGeneration, expectedTargets)
         local args = { triggeredById = target.id, SkipDestroy = target.unit.SkipDestroy }
         if world.survivorSeat then args.AttackerTable, args.AttackerId = world.attacker, world.attackerId end
         returned, err = pcall(kill, target.unit, args)
+        if method == "ordinary" and returned and not target.unit.IsDead then
+          returned, err = false, "stock Kill made no death progress"
+        end
       end
+      -- A receipt can retire this scope while a suspended stock call drains.
+      if request.pending == 0 then return end
       if world.campaign then
+        if killRoomDeparted(world) then
+          retireClear(request)
+          return
+        end
         request.workerReturned, request.workerInFlight = request.workerReturned + 1, request.workerInFlight - 1
-        if request.pending > 0 and sameKillRoom(self, world) and not sameKillAttacker(self, world) then
-          request.attackerChanged = true
+        if sameKillRoom(self, world) then
+          if not sameKillAttacker(self, world) then request.attackerChanged = true end
+          if not sameKillRoster(self, world) then request.rosterChanged = true end
         end
       end
       if returned then
+        if method == "ordinary" then
+          local key = target.mode == "damage" and "damageResolved" or "killResolved"
+          request[key] = request[key] + 1
+        end
         settleKill(request, "completed")
       else
         local detail = tostring(err):gsub("%c", " "):sub(1, 200)
-        settleKill(request, "failed", "stock Kill failed id=" .. target.id .. " " .. detail)
+        local path = target.mode == "damage" and "Damage" or "Kill"
+        settleKill(request, "failed", "stock " .. path .. " failed id=" .. target.id .. " " .. detail)
       end
     end)
     if not ok then settleKill(request, "failed", "stock scheduler failed id=" .. target.id) end
@@ -1026,12 +1139,10 @@ function Game:KillAllReceipt()
     local world = request.world
     if measured then
       if killRoomDeparted(world) then
-        -- Retail can remove suspended nonpersistent threads on room change.
-        -- Retire the old scope without certifying a return or its effects.
-        request.departedWorkers, request.departedInFlight = request.pending, request.workerInFlight
-        request.pending = 0
-      elseif sameKillRoom(self, world) and not sameKillAttacker(self, world) then
-        request.attackerChanged = true
+        retireClear(request)
+      elseif sameKillRoom(self, world) then
+        if not sameKillAttacker(self, world) then request.attackerChanged = true end
+        if not sameKillRoster(self, world) then request.rosterChanged = true end
       end
     elseif not sameKillRoom(self, world) or not sameKillAttacker(self, world) or not sameKillRoster(self, world) then
       request.canceled = request.canceled + request.pending
@@ -1043,13 +1154,14 @@ function Game:KillAllReceipt()
   local state = "completed"
   if request.pending > 0 then
     state = "scheduled"
-  elseif request.failed + request.canceled > 0 or request.attackerChanged or request.departedWorkers then
+  elseif request.failed + request.canceled > 0 or request.attackerChanged or request.rosterChanged or request.departedWorkers then
     state = "failed"
   elseif request.total == 0 then
     state = "empty"
   end
   local reason = request.departedWorkers and "stock_clear_room_departed"
-    or request.attackerChanged and "stock_clear_attacker_changed" or request.reason
+    or request.attackerChanged and "stock_clear_attacker_changed"
+    or request.rosterChanged and "stock_clear_roster_changed" or request.reason
   local receipt = { id = request.id, room = request.room, total = request.total, pending = request.pending,
     completed = request.completed, skipped = request.skipped, failed = request.failed, canceled = request.canceled,
     reason = reason, state = state }
@@ -1059,6 +1171,8 @@ function Game:KillAllReceipt()
     receipt.workerStarted, receipt.workerReturned = request.workerStarted, request.workerReturned
     receipt.workerSettled = receipt.workerPending == 0 and receipt.workerInFlight == 0
   end
+  receipt.killTargets, receipt.damageTargets = request.killTargets, request.damageTargets
+  receipt.killResolved, receipt.damageResolved = request.killResolved, request.damageResolved
   return receipt
 end
 
