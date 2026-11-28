@@ -573,7 +573,32 @@ function Game:ReadActors(includeQuestWallet)
   return actors
 end
 
-local function killWorld(self)
+local function campaignClearRoster(self, prior)
+  local roster, seen = {}, {}
+  for seat = 1, 4 do
+    local slot = self.session.slots[seat]
+    local id = slot and slot.connected and self:BindHero(seat)
+    local read, exists
+    if id then read, exists = gameCall("IdExists", { Id = id }) end
+    if not stockId(id) or seen[id] or not read or exists ~= true
+      or config.stagePlayerSeats[slot.name] ~= seat then return end
+    local generation = slot.connectionGeneration or 1
+    local member = prior and prior[seat]
+    if prior and (not member or member.slot ~= slot or member.id ~= id or member.generation ~= generation) then return end
+    seen[id] = true
+    roster[seat] = { slot = slot, id = id, generation = generation }
+  end
+  return roster
+end
+
+function Game:CampaignPrimaryDown(room)
+  local stock = rom.game
+  local down = PrimaryDown.active(self, stock)
+  local load = down and room and self:LoadedRoom(room)
+  return load ~= nil and down.room == room and down.generation == load.generation and down.mapState == load.mapState
+end
+
+local function killWorld(self, campaign, seat)
   local g = rom.game
   local room = self:ActiveRoom(g)
   local load = room and self:LoadedRoom(room)
@@ -583,23 +608,38 @@ local function killWorld(self)
     or (g.CurrentHubRoom or run.CurrentRoom) ~= room or not stockName(room.Name)
     or type(room.Kills) ~= "table" or type(room.ActiveEncounters) ~= "table"
     or type(g.ActiveEnemies) ~= "table" or type(g.MapState) ~= "table"
-    or type(hero) ~= "table" or not stockId(hero.ObjectId) or not self:PrimaryAlive(room, hero) then return end
+    or type(hero) ~= "table" or not stockId(hero.ObjectId) then return end
+  local world = { load = load, run = run, hero = hero, heroId = hero.ObjectId, map = g.MapState, enemies = g.ActiveEnemies,
+    campaign = campaign, attacker = hero, attackerId = hero.ObjectId }
   local ok, alive = gameCall("IsAlive", { Id = hero.ObjectId })
-  if ok and alive == true then
-    return { load = load, run = run, hero = hero, heroId = hero.ObjectId, map = g.MapState, enemies = g.ActiveEnemies }
+  if not ok or alive ~= true then return end
+  if self:PrimaryAlive(room, hero) then return not seat and world or nil end
+  if campaign and self:CampaignPrimaryDown(room) and type(PrimaryDown.connectedSurvivor) == "function" then
+    local attacker, _, survivorSeat = PrimaryDown.connectedSurvivor(self, g, load, seat)
+    local roster = attacker and campaignClearRoster(self)
+    if roster and roster[survivorSeat].id == attacker.ObjectId then
+      world.attacker, world.attackerId, world.survivorSeat, world.roster = attacker, attacker.ObjectId, survivorSeat, roster
+      return world
+    end
   end
 end
 
 local function sameKillWorld(self, world)
   local g = rom.game
   local load, room = world.load, world.load.room
-  return self.roomLoad == load and self.map == load.name and not self.enterRequest
+  local same = self.roomLoad == load and self.map == load.name and not self.enterRequest
     and g.CurrentRun == world.run and world.run.Hero == world.hero and world.hero.ObjectId == world.heroId
     and (room.Name == MAIN_HUB or not world.hero.IsDead)
     and (g.CurrentHubRoom or world.run.CurrentRoom) == room and not room.Leaving
     and g.SessionState and g.SessionState.MapLoads == load.generation
     and g.SessionMapState == load.mapState and load.mapState.DeferredObstacleInitializationFinished == true
     and not load.mapState.HandlingDeath and g.MapState == world.map and g.ActiveEnemies == world.enemies
+  if not same or not world.campaign then return same end
+  if not world.survivorSeat then return self:PrimaryAlive(room, world.hero) end
+  if not config or not config.stagePlayerSeats or type(PrimaryDown.connectedSurvivor) ~= "function" then return false end
+  local attacker = PrimaryDown.connectedSurvivor(self, g, load, world.survivorSeat)
+  return attacker == world.attacker and attacker.ObjectId == world.attackerId
+    and campaignClearRoster(self, world.roster) ~= nil
 end
 
 local function groupIds(name)
@@ -726,7 +766,7 @@ local function campaignKillScope(world, generation)
     and rom.game.GetConfigOptionValue({ Name = "AllowSaveLoad" }) == false
 end
 
-local function killTargets(self, world, campaign)
+local function killTargets(self, world, campaign, group)
   local g = rom.game
   local members, heroes = groupIds("EnemyTeam"), groupIds("HeroTeam")
   if not members or not heroes then return nil, "cannot read EnemyTeam or HeroTeam" end
@@ -741,7 +781,12 @@ local function killTargets(self, world, campaign)
       if campaign then target, reason = campaignKillTarget(g, world, unit) else target = {} end
       if target then
         target.id, target.unit = id, unit
-        targets[#targets + 1] = target
+        if world.survivorSeat then
+          target.survivorSeat, target.survivorActor = world.survivorSeat, world.attackerId
+        end
+        if not group or target.mode == "kill" and target.encounter == group.encounter and target.wave == group.wave then
+          targets[#targets + 1] = target
+        end
       else
         blocked[id] = { name = unit.Name, reason = reason, encounter = unit.Encounter and unit.Encounter.Name,
           aggroed = unit.IsAggroed == true, hp = unit.Health, maxHp = unit.MaxHealth,
@@ -755,13 +800,22 @@ local function killTargets(self, world, campaign)
     for _, target in ipairs(targets) do
       if target.mode == "damage" then return { target }, nil, blocked, liveCount end
     end
+    local first = targets[1]
+    if first and not group then
+      local sameWave = {}
+      for _, target in ipairs(targets) do
+        if target.encounter == first.encounter and target.wave == first.wave then sameWave[#sameWave + 1] = target end
+      end
+      targets = sameWave
+    end
   end
   return targets, nil, blocked, liveCount
 end
 
 function Game:CampaignKillTargets(generation)
   if not self.session or not Session.isAuthority(self.session) then return nil, "requires local authority" end
-  local world = killWorld(self)
+  if not config or config.stageName ~= "Campaign" or not config.stagePlayerSeats then return nil, "campaign room unavailable" end
+  local world = killWorld(self, true)
   if not campaignKillScope(world, generation) then return nil, "campaign room unavailable" end
   return killTargets(self, world, true)
 end
@@ -790,7 +844,7 @@ local function damageCampaignEnemy(g, world, target)
     local gap = unit.Health - unit.MaxHealth * unit.AIEndHealthThreshold
     amount = math.min(amount, math.max(1, gap + 1))
   end
-  g.Damage(unit, { DamageAmount = amount, AttackerTable = world.hero, AttackerId = world.heroId,
+  g.Damage(unit, { DamageAmount = amount, AttackerTable = world.attacker, AttackerId = world.attackerId,
     Victim = unit, triggeredById = target.id, SkipDestroy = unit.SkipDestroy })
 end
 
@@ -801,14 +855,23 @@ function Game:KillAll(campaignGeneration, expectedTargets)
   local g = rom.game
   local schedule, kill = g.thread, g.Kill
   if type(schedule) ~= "function" or type(kill) ~= "function" then return nil, "stock Kill or scheduler unavailable" end
-  local world = killWorld(self)
+  local first = campaignGeneration ~= nil and expectedTargets and expectedTargets[1]
+  if campaignGeneration ~= nil and (not config or config.stageName ~= "Campaign" or not config.stagePlayerSeats) then
+    return nil, "campaign room unavailable"
+  end
+  local world = killWorld(self, campaignGeneration ~= nil, first and first.survivorSeat)
   if not world then return nil, "wait for a loaded room and live hero" end
   if campaignGeneration ~= nil and not campaignKillScope(world, campaignGeneration) then
     return nil, "campaign room unavailable"
   end
-  local targets, reason = killTargets(self, world, campaignGeneration ~= nil)
+  if first and (first.survivorSeat ~= world.survivorSeat
+    or world.survivorSeat and first.survivorActor ~= world.attackerId) then
+    return nil, "campaign survivor changed"
+  end
+  local group = first and first.mode == "kill" and first or nil
+  local targets, reason = killTargets(self, world, campaignGeneration ~= nil, group)
   if not targets then return nil, reason end
-  if campaignGeneration ~= nil and (#targets == 0 or not sameCampaignTargets(expectedTargets, targets)) then
+  if campaignGeneration ~= nil and (not first or #targets == 0 or not group and not sameCampaignTargets(expectedTargets, targets)) then
     return nil, "campaign enemy scope changed"
   end
   local request = { id = prior and prior.id + 1 or 1, room = world.load.name,
@@ -864,7 +927,9 @@ function Game:KillAll(campaignGeneration, expectedTargets)
         end
       else
         -- Preserve the stock victim's presentation identity and body-retention flag.
-        returned, err = pcall(kill, target.unit, { triggeredById = target.id, SkipDestroy = target.unit.SkipDestroy })
+        local args = { triggeredById = target.id, SkipDestroy = target.unit.SkipDestroy }
+        if world.survivorSeat then args.AttackerTable, args.AttackerId = world.attacker, world.attackerId end
+        returned, err = pcall(kill, target.unit, args)
       end
       if returned then
         settleKill(request, "completed")
