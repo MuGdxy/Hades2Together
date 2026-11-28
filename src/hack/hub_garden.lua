@@ -220,6 +220,66 @@ function Garden.onSynchronize(game, g, original, offset, rng, ...)
   return table.unpack(result, 1, result.n)
 end
 
+-- Retail thread() enters GardenGiveBonusSeed immediately. Capture the completed
+-- crop award's occurrence here, before entering the separate presentation.
+function Garden.onBonus(game, g, original, plot, args, user, ...)
+  local operation = game.gardenOperation
+  local target = operation and operation.kind == "harvest" and plot and operation.targets[plot.ObjectId]
+  if not target or not target.synchronized or target.plot ~= plot or target.serial ~= plot.TimesUsed
+    or not current(g, operation.scope) or user ~= operation.user or type(args) ~= "table" then
+    return original(plot, args, user, ...)
+  end
+  local entry = target.entry
+  local seat
+  for capturedSeat, member in pairs(entry.captured.members) do
+    if member.primary then
+      seat = capturedSeat
+      break
+    end
+  end
+  if not seat or entry.primaryBonus or args.SeedName ~= entry.outcomes[seat].bonusSeed then
+    return original(plot, args, user, ...)
+  end
+
+  local thread = coroutine.running()
+  game.gardenBonusAwards = game.gardenBonusAwards or {}
+  local awards = game.gardenBonusAwards
+  local award = { entry = entry, state = operation.scope.state, seat = seat, seed = args.SeedName,
+    source = plot.Name, delay = args.PresentationDelay }
+  local previous = awards[thread]
+  awards[thread] = award
+  local result = table.pack(pcall(original, plot, args, user, ...))
+  awards[thread] = previous
+  if not result[1] then error(result[2], 0) end
+  return table.unpack(result, 2, result.n)
+end
+
+function Garden.onBonusResource(game, g, original, name, amount, source, args, ...)
+  local awards = game.gardenBonusAwards
+  local award = awards and awards[coroutine.running()]
+  if not award or award.entry.primaryBonus or award.state ~= g.GameState or name ~= award.seed or amount ~= 1
+    or source ~= award.source or type(args) ~= "table" or args.Text ~= "GainBonusResource"
+    or args.PresentationDelay ~= award.delay or args.HoldOffsetY ~= -370 or args.FlyDuration ~= 0.8 then
+    return original(name, amount, source, args, ...)
+  end
+
+  -- The retail garden seeds have no OnAddedFunctionName. AddResource updates
+  -- all three counters synchronously and schedules the delayed UI separately.
+  local data = g.ResourceData[name]
+  if not data or data.OnAddedFunctionName then return original(name, amount, source, args, ...) end
+  local state, run = award.state, g.CurrentRun
+  local balance = state.Resources[name] or 0
+  local lifetime = state.LifetimeResourcesGained[name] or 0
+  local gained = run.ResourcesGained[name] or 0
+  local result = table.pack(pcall(original, name, amount, source, args, ...))
+  if g.GameState == state and g.CurrentRun == run and state.Resources[name] == balance + 1
+    and state.LifetimeResourcesGained[name] == lifetime + 1 and run.ResourcesGained[name] == gained + 1 then
+    award.entry.primaryBonus = { seat = award.seat, seed = name }
+  end
+  if not result[1] then error(result[2], 0) end
+  return table.unpack(result, 2, result.n)
+end
+
 local function isolated(g)
   return type(g.GetConfigOptionValue) == "function" and g.GetConfigOptionValue({ Name = "AllowSaveLoad" }) == false
 end
@@ -274,7 +334,8 @@ function Garden.onUse(game, g, original, plot, args, user, ...)
     end
   end
   if not next(targets) then return original(plot, args, user, ...) end
-  local operation = { kind = "harvest", scope = scope, coroutine = coroutine.running(), saved = saved, targets = targets }
+  local operation = { kind = "harvest", scope = scope, coroutine = coroutine.running(),
+    saved = saved, targets = targets, user = user }
   game.gardenOperation = operation
   local result = table.pack(pcall(original, plot, args, user, ...))
   if game.gardenOperation == operation then game.gardenOperation = nil end
@@ -376,6 +437,31 @@ function Garden.submit(game, g, verb, id)
   return request.id
 end
 
+local function primaryBonusView(game, g, entry, originalSeat)
+  local bonus = entry.primaryBonus
+  if bonus and bonus.seat == originalSeat then
+    return { state = "confirmed", won = true, seed = bonus.seed }
+  end
+  for _, award in pairs(game.gardenBonusAwards or {}) do
+    if award.entry == entry and award.seat == originalSeat and award.state == g.GameState then
+      return { state = "pending" }
+    end
+  end
+end
+
+function Garden.receipt(game, g, seat, id)
+  local receipt, reason = Wallet.receipt(game, g, seat, id)
+  if not receipt or receipt.status ~= "stock-credited" then return receipt, reason end
+  local saved = ledger(g.GameState)
+  local entry = saved and saved.records[id]
+  local bonus = entry and entry.phase and entry.primaryBonus
+  if bonus and entry.captured.members[bonus.seat].name == game.session.slots[seat].name then
+    local amounts = receipt.resources
+    amounts[bonus.seed] = (amounts[bonus.seed] or 0) + 1
+  end
+  return receipt
+end
+
 function Garden.status(game, g, id)
   local result = { plotId = id, state = "unavailable", outcomes = {}, receipts = {} }
   local scope = world(game, g)
@@ -391,10 +477,17 @@ function Garden.status(game, g, id)
       for originalSeat, member in pairs(entry.captured.members) do
         if member.name == slot.name then
           local outcome = entry.outcomes[originalSeat]
-          local bonus = entry.phase and entry.bonuses and entry.bonuses[originalSeat]
-          result.outcomes[seat] = { key = outcome.key, resources = copy(outcome.resources),
-            bonus = bonus and { chance = bonus.chance, won = bonus.won, seed = bonus.seed } or nil }
-          result.receipts[seat] = Wallet.receipt(game, g, seat, result.eventId)
+          local bonus
+          if entry.phase then
+            local guestBonus = entry.bonuses and entry.bonuses[originalSeat]
+            if member.primary then
+              bonus = primaryBonusView(game, g, entry, originalSeat)
+            elseif guestBonus then
+              bonus = { chance = guestBonus.chance, won = guestBonus.won, seed = guestBonus.seed }
+            end
+          end
+          result.outcomes[seat] = { key = outcome.key, resources = copy(outcome.resources), bonus = bonus }
+          result.receipts[seat] = Garden.receipt(game, g, seat, result.eventId)
           break
         end
       end
@@ -413,16 +506,22 @@ function Garden.status(game, g, id)
   return result
 end
 
-function Garden.install(game, g)
-  if not authority(game) or game.gardenHooks then return end
-  local hooks = { GardenPlantSeed = "ObserveGardenPlant", SpendResource = "ObserveGardenSpend",
-    UseGardenPlot = "ObserveGardenUse", RandomSynchronize = "ObserveGardenSynchronize" }
+local function installHooks(game, g, key, hooks)
+  if game[key] then return end
   for name in pairs(hooks) do if type(g[name]) ~= "function" then return end end
   for name, method in pairs(hooks) do
     local original = g[name]
     g[name] = function(...) return game[method](game, g, original, ...) end
   end
-  game.gardenHooks = true
+  game[key] = true
+end
+
+function Garden.install(game, g)
+  if not authority(game) then return end
+  installHooks(game, g, "gardenHooks", { GardenPlantSeed = "ObserveGardenPlant", SpendResource = "ObserveGardenSpend",
+    UseGardenPlot = "ObserveGardenUse", RandomSynchronize = "ObserveGardenSynchronize" })
+  installHooks(game, g, "gardenBonusHooks",
+    { GardenGiveBonusSeed = "ObserveGardenBonus", AddResource = "ObserveGardenBonusResource" })
 end
 
 return Garden
