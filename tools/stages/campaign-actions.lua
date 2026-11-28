@@ -30,6 +30,17 @@ local function stateFor(game)
   return state
 end
 
+local function pickupWaiter(g, screen, pickup)
+  if not screen or screen.Source ~= pickup or not g.HasWaitUntil then return end
+  if screen.Name == "Dialog" then
+    if g.HasWaitUntil("NarrativeLineNextInput") then return "NarrativeLineNextInput" end
+    if g.HasWaitUntil("NarrativeLineChoiceInput") then return "NarrativeLineChoiceInput" end
+  elseif g.ScreenAnchors and g.ScreenAnchors.ChoiceScreen == screen and screen.KeepOpen then
+    local event = "ScreenInput" .. screen.Name
+    if g.HasWaitUntil(event) then return event end
+  end
+end
+
 local function worldFor(game, g)
   local run = g.CurrentRun
   local room = game:ActiveRoom(g)
@@ -73,6 +84,7 @@ local function worldFor(game, g)
     if g.LootObjects and g.LootObjects[id] == pickup or screen and screen.Source == pickup
       or g.MapState and g.MapState.RoomRequiredObjects and g.MapState.RoomRequiredObjects[id] == pickup then
       world.pickupId, world.pickupName = id, pickup.Name
+      world.pickupWaiter = pickupWaiter(g, screen, pickup)
     end
   end
   local members = {}
@@ -907,6 +919,32 @@ local function pumpCombatMove(state, request, ctx)
   if not accepted then return finish(state, request, "failed", reason or "stock_input_refused") end
 end
 
+local function pumpLootPresentation(state, request, ctx)
+  local move, world = request.move, ctx.world
+  local action, start = move.action, move.scope
+  local object = action.subject
+  if start.load ~= ctx.load or start.run ~= ctx.run or start.hero ~= ctx.hero
+    or start.world.generation ~= world.generation or world.handlingDeath or ctx.room.Leaving then
+    return finish(state, request, "rejected", "action_scope_changed")
+  end
+  if not move.released then
+    local neutral, reason = submitSample(ctx, 0, 0)
+    if not neutral then return finish(state, request, "failed", reason or "stock_neutral_unconfirmed") end
+    move.released = true
+  end
+  if world.pickupWaiter and world.pickupId == action.id and world.pickupName == action.key
+    and ctx.g.CurrentLootData == object then
+    request.row.sourceId, request.row.sourceName = action.id, action.key
+    return finish(state, request, "completed", "stock_presentation_observed")
+  end
+  -- OnUsed can record the use before the pickup starts. The native dialogue
+  -- and choice menu open their screens before arming their input waiters.
+  move.presentationWaits = (move.presentationWaits or 0) + 1
+  if move.presentationWaits > 600 then
+    return finish(state, request, "failed", "stock_pickup_source_unconfirmed")
+  end
+end
+
 local function pumpMove(state, request, ctx)
   local move = request.move
   local g, game = ctx.g, ctx.game
@@ -925,6 +963,9 @@ local function pumpMove(state, request, ctx)
     if sameRoom then submitSample(ctx, 0, 0) end
     return finish(state, request, "rejected", "action_roster_changed")
   end
+  if move.pressed and action.fields.handler == "UseLoot" then
+    return pumpLootPresentation(state, request, ctx)
+  end
   local live = state.byToken[action.token]
   if sameRoom and not move.pressed and not move.interactionObserved and action.fields.optional then
     if combatStarted(ctx.world) then
@@ -938,15 +979,6 @@ local function pumpMove(state, request, ctx)
     and not g.HasWaitUntil(action.fields.event) then
     submitSample(ctx, 0, 0)
     return finish(state, request, "completed", "stock_proximity_waiter_resolved")
-  end
-  local presentingPickup = ctx.screen and (ctx.world.waiter == "NarrativeLineNextInput"
-    or ctx.world.waiter == "NarrativeLineChoiceInput"
-    or ctx.screen.Source == object and g.HasWaitUntil("ScreenInput" .. ctx.screen.Name))
-  if move.pressed and action.fields.handler == "UseLoot" and sameRoom and presentingPickup
-    and ctx.world.pickupId == action.id and ctx.world.pickupName == object.Name and g.CurrentLootData == object then
-    submitSample(ctx, 0, 0)
-    request.row.sourceId, request.row.sourceName = action.id, object.Name
-    return finish(state, request, "completed", "stock_presentation_observed")
   end
   if move.interactionObserved and move.interactionObserved ~= "UseLoot" and sameRoom
     and (ctx.screen or not ctx.world.inputAllowed) and not ctx.world.handlingDeath then
@@ -965,9 +997,6 @@ local function pumpMove(state, request, ctx)
   if move.pressed and (useRecord(g, object) ~= move.record or sameRoom
       and (ctx.screen ~= start.screen or ctx.room.Leaving or not useable(g, action.id))
       and not ctx.world.handlingDeath) then
-    if action.fields.handler == "UseLoot" then
-      return finish(state, request, "failed", "stock_pickup_source_unconfirmed")
-    end
     if sameRoom then submitSample(ctx, 0, 0) end
     return finish(state, request, "completed", "stock_use_observed")
   end
