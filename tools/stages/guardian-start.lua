@@ -11,8 +11,11 @@ local function startGuardianStage(mapName)
     if candidate == encounterName then legal = true end
   end
   assert(legal, "Guardian encounter is absent from the retail room")
+  local biome = mapName:sub(1, 1)
   local run = StartNewRun(nil, {
-    RoomName = mapName, StartingBiome = mapName:sub(1, 1), Encounter = encounterData,
+    RoomName = mapName, StartingBiome = biome, Encounter = encounterData,
+    -- Direct loading a boss skips the stock biome entrance that records the visit.
+    RunOverrides = { EnteredBiomes = 1, BiomeVisitOrder = { biome } },
     StartingRoomOverrides = { H2TGuardianVariant = name },
   })
   run.ForceNextEncounterData = nil

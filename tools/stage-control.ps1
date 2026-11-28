@@ -157,7 +157,7 @@ function Get-StageClient([string]$Root, [int]$Seat) {
 
 function Get-StageFields([string]$Line) {
     $data = @{}
-    if ($Line -cnotmatch '^campaign' -and $Line -cmatch ' reason=(.*)\z') {
+    if ($Line -cnotmatch '^(campaign|guardian)' -and $Line -cmatch ' reason=(.*)\z') {
         $data.reason = $Matches[1]
         $Line = $Line.Substring(0, $Line.IndexOf(' reason=', [StringComparison]::Ordinal))
     }

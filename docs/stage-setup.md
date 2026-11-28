@@ -161,6 +161,8 @@ $env:H2T_STAGE_LOADER_PLUGINS = 'C:\dev\party-loader\ReturnOfModding\plugins'
 
 等到 `state=staged` 再启动，权威开始轮询后再连接。包状态 `staged` 只确认文件已生成。`guardian.world` 的 `map`、`generation`、`encounter` 和 `encounterState` 来自加载后的原版权威。匹配当前预设房间和遭遇时，`scoped=true`。`guardian.facts` 报告存活对象 ID、生命、阶段与受阻原因。已有 Hades II 权威运行时，场景启动会拒绝占用游戏进程和原有端口。
 
+四席收到 TCP 欢迎回执后，若原版开场正在等待下一句，先使用当前发布的 `advance` 动作，再核对各席 `inputBound=true` 和不同的角色 ID。开场期间原版演出会延迟角色绑定。
+
 | 变体 | 原版房间 | 普通遭遇 |
 | --- | --- | --- |
 | Hecate | `F_Boss01` | `BossHecate01` |
