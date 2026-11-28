@@ -3,7 +3,8 @@ local Guest = {}
 local Actions = import("protocol/actions.lua")
 local Transition = import("hack/guest_transition.lua")
 
-assert(type(Transition.capture) == "function" and type(Transition.deadStatus) == "string",
+assert(type(Transition.capture) == "function" and type(Transition.arrive) == "function"
+  and type(Transition.isDown) == "function" and type(Transition.deadStatus) == "string",
   "hack/guest_transition.lua is incomplete")
 
 function Guest.states(game)
@@ -56,7 +57,8 @@ end
 
 local function sync(state, slot)
   local generation = slot and (slot.connectionGeneration or 1)
-  local eligible = slot and slot.connected and state.actor and not state.actor.IsDead
+  local down = Transition.isDown(state.actor)
+  local eligible = slot and slot.connected and state.actor and not down
   if state.token and (not eligible or generation ~= state.connectionGeneration) then
     if not call(state.native, state.seatId, "h2t_guest_connection", state.load, state.publication, state.token, false) then
       state.reason = "secondary disconnect pending"
@@ -65,7 +67,8 @@ local function sync(state, slot)
     state.token, state.sequence, state.ready = nil, nil, false
   end
   if not eligible then
-    state.reason = slot and slot.connected and "secondary actor unavailable" or "offline"
+    state.reason = down and Transition.deadStatus
+      or (slot and slot.connected and "secondary actor unavailable" or "offline")
     return false
   end
   if not state.token then
@@ -87,21 +90,23 @@ local function updateSeat(game, native, seat)
   local _, room, hero, load = game:InputOwner()
   local run = game:GuestCombatRun(room)
   local health
-  if state and state.betweenRooms then
-    if state.session == game.session and state.slot == slot then
-      if not load then return end
-      if state.run == run then health = state.health end
-      state = nil
+  if state and state.betweenRooms and state.session == game.session and state.slot == slot then
+    if not load or not game:LoadedRoom(room) then return end
+    health = Transition.arrive(state, run, room, load)
+    if health and health.dead then
+      state.reason = Transition.deadStatus
+      return
     end
-    if not state then game.guestInputs[seat] = nil end
+    state = nil
   end
   if state and not state.betweenRooms and not state.run
     and load == state.load and room == state.room and hero == state.hero then
     state.run = run -- Adopt a live state retained by plugin reload.
   end
-  if state and (state.session ~= game.session or not slot or slot ~= state.slot or load ~= state.load
+  if state and (state.retiring or state.session ~= game.session or not slot or slot ~= state.slot or load ~= state.load
     or room ~= state.room or hero ~= state.hero or (run and state.run ~= run)) then
     local keep = state.session == game.session and slot ~= nil and state.slot == slot
+    state.retiring = true
     local result
     if native.h2t_guest_capacity then
       result = native.h2t_guest_owner(0, state.load, 0, false, 0, seat, keep)
@@ -117,7 +122,7 @@ local function updateSeat(game, native, seat)
         -- values after retirement even if stock unloaded the map first.
         health = Transition.capture(game:GuestCombatRun(state.room), state)
         game.guestInputs[seat] = { betweenRooms=true, seatId=seat, session=game.session,
-          slot=slot, load=state.load, run=state.run, health=health,
+          slot=slot, load=state.load, room=state.room, run=state.run, health=health,
           reason=health and health.dead and Transition.deadStatus or "waiting for room" }
       else
         game.guestInputs[seat] = nil
@@ -135,8 +140,9 @@ local function updateSeat(game, native, seat)
     state.reason = Transition.deadStatus
     return
   end
+  local down = Transition.isDown(state.actor)
   local point
-  if not state.sawOwner and not state.pendingSpawn and game:LoadedRoom(room) and game.hostInput
+  if not down and not state.sawOwner and not state.pendingSpawn and game:LoadedRoom(room) and game.hostInput
       and game.hostInput.load == load and game.hostInput.bound and not game.hostInput.failure then
     if not game.guestResource then
       native.register_file_redirect("Maps/bin/H2TGuest.thing_bin", _PLUGIN.plugins_mod_folder_path .. "/hack/H2TGuest.bin")
@@ -146,6 +152,18 @@ local function updateSeat(game, native, seat)
   end
   local result = call(native, seat, "h2t_guest_owner", hero.ObjectId, load, point or 0, true, slot.connectionGeneration or 1)
   state.pendingSpawn = result.status == "waiting for original input return" and (state.pendingSpawn or point) or nil
+  if down then
+    -- The dead Unit may still be readable. Keep only its original binding,
+    -- and wait for a room change if the native owner removes it.
+    if result.id ~= state.id or result.publication ~= state.publication then
+      state.id, state.token, state.sequence = nil, nil, nil
+    elseif not result.inputBound then
+      state.token, state.sequence = nil, nil
+    end
+    state.ready, state.reason, state.offlineBatch = false, Transition.deadStatus, nil
+    if state.token then sync(state, slot) end
+    return
+  end
   if not result.id then
     -- Keep the last attached Lua table for retirement, including a dead Unit
     -- already removed from the native world. A missing id revokes the binding.

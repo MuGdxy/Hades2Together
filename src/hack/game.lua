@@ -869,7 +869,10 @@ function Game:EnsureGuestActor(state)
     actor.ObjectId = state.id
     local run = self:GuestCombatRun(state.room)
     if run and state.run == run and state.health then
-      actor.Health, actor.MaxHealth = state.health.hp, state.health.maxHp
+      actor.Health = state.health.hp
+      -- Old retained death records carried no maximum. In that case keep
+      -- CreateNewHero's default maximum.
+      actor.MaxHealth = state.health.maxHp or actor.MaxHealth
     end
     local players = run and StockBoon.runHoldings(self, run)
     local restored, reason
