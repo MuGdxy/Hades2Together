@@ -1,0 +1,86 @@
+# 独立开发场景
+
+在仓库根目录运行 PowerShell。准备命令需要 Windows 零售版 Hades II、[四席输入加载器](four-player-run.md)及其 `Hell2Modding-GLOBAL` 和 `LuaENVY-ENVY` 插件目录。现有原生适配器面向 Steam v1.143476。普通玩家 CLI 还需要 PATH 中的 `texlua.exe` 和 LuaSocket。
+
+```powershell
+$game = 'C:\Program Files (x86)\Steam\steamapps\common\Hades II'
+$common = @{
+    GameRoot = $game
+    PlayerLoader = 'C:\dev\party-loader\d3d12.dll'
+    LoaderPlugins = 'C:\dev\party-loader\ReturnOfModding\plugins'
+}
+$scratch = 'C:\dev\h2t-stages'  # 本机已有的实体目录
+$hub = .\tools\prepare-stage.ps1 Hub_Main @common -Out "$scratch\hub"
+$moros = .\tools\prepare-stage.ps1 QuestUnlockMoros @common -Out "$scratch\moros"
+$unmet = .\tools\prepare-stage.ps1 QuestUnlockMoros @common -Out "$scratch\moros-unmet" -MorosState Unmet
+$combat = .\tools\prepare-stage.ps1 F_Combat01 @common -Out "$scratch\combat"
+$door = .\tools\prepare-stage.ps1 F_Combat01 @common -Out "$scratch\door" -CombatState DoorReady
+$boon = .\tools\prepare-stage.ps1 F_Combat01 @common -Out "$scratch\boon" -CombatState BoonReady
+```
+
+每次准备都创建独立目录。返回对象包含 `Stage`、`MorosState`、`CombatState`、`State=staged`、`Scene=native-authority-package`、`Root`、`Endpoint` 和 `StageCommand`。`stage-name.txt`、`moros-state.txt` 和 `combat-state.txt` 标识目录。保留 `Root`，后续启动、玩家连接和控制命令都指向这个目录。准备完成时游戏仍关闭。
+
+| 场景 | 权威启动时创建的状态 | `state=ready` 所需读回 |
+| --- | --- | --- |
+| `Hub_Main` | 使用原版房间及英雄挂接，以空的四席网络会话启动。 | 确认当前 hub 实例，以及四个已连接、存活、绑定不同原生角色且可提交输入的席位。 |
+| `QuestUnlockMoros -MorosState Ready`（默认） | 使用原版 Crossroads。独立进度提供命运清单与 Moros 首次相遇记录。 | 确认 hub 实例、命运清单物件、原版解锁与完成资格、`Complete` 状态和三个零余额。 |
+| `QuestUnlockMoros -MorosState Unmet` | 独立进度提供命运清单，首次相遇条件保留为空。 | 确认 hub 实例、命运清单物件、`Unlocked` 状态、完成资格为 false 和三个零余额。此时 `questReady=false`。 |
+| `F_Combat01 -CombatState Combat`（默认） | 禁用存档，以原版战斗房直接启动。 | 确认当前战斗房实例及英雄。四席是否已绑定单独由 `partyReady` 报告。 |
+| `F_Combat01 -CombatState DoorReady` | 在原版战斗房布置空遭遇和无默认奖励的初始状态。 | 原版检查允许离场且至少一扇普通原生门可供单独准备。 |
+| `F_Combat01 -CombatState BoonReady` | 在原版战斗房布置空遭遇和无默认奖励的初始状态。 | 确认原生房间可接收独立生成的祝福，当前敌人未阻挡祝福交互。 |
+
+## 启动和操作
+
+选一个目录启动，Steam 同一时间运行一个权威进程。开始前断开实体手柄，让原版识别加载器的虚拟通道。首次运行加载器时，如有其引导窗，按加载器流程完成即可。
+
+```powershell
+$stage = $hub  # 或 $moros、$unmet、$combat、$door、$boon
+& $stage.StageCommand start
+& $stage.StageCommand status
+```
+
+`start` 返回 `state=starting`、PID 和 `127.0.0.1:27780`。在四个终端各运行一个普通玩家，各自用已有的 `status`、`input` 和 `quit` 命令继续操作。随后再次运行场景 `status` 读取权威结果。
+
+```powershell
+& "$scratch\hub\players\A\player.ps1"
+& "$scratch\hub\players\B\player.ps1"
+& "$scratch\hub\players\C\player.ps1"
+& "$scratch\hub\players\D\player.ps1"
+```
+
+以上路径中的 `hub` 换成选定的场景目录即可。基础监听器按连接先后占用空位。同名重连使用已保留的席位。带场景席位映射的监听器还可固定 PlayerA–D 到席位 1–4。
+
+本地控制命令使用同一权威进程的文件队列。在另一个 PowerShell 进程中将 `$env:USERPROFILE` 指向 `<Root>\profile`，再运行仓库的 `tools/h2t.ps1`。现有 `tools/h2t.ps1 enter F_Combat01` 继续用于已启动的兼容战斗开发进程，见[本地 CLI](cli.md)。对独立战斗场景直接使用上面的 `F_Combat01` 准备与启动命令。
+
+Moros 领取是另一项操作。使用游戏里的命运清单，选择 `QuestUnlockMoros` 并按原版领取按钮。之后可再调用同一场景的 `status` 查看 `CashedOut` 和实际余额。场景准备只写沙盒前置进度，奖励由原版领取动作发放。
+
+战斗变体保留玩家的原版使用动作。DoorReady 报告可传给独立门操作的原生门 ID。BoonReady 提供可生成独立祝福的房间。当前进程结束后再选另一个场景启动。
+
+```powershell
+& $stage.StageCommand stop
+```
+
+`stop` 核对当前目录记录的 PID、可执行文件路径和启动时间。确认退出时返回 `stopped`。本目录没有运行进程时返回 `already-stopped`。进程归属不明确时返回具体错误。
+
+## 读回
+
+`status` 查找本目录记录的游戏 PID，并读取 `<Root>\profile\Hades2Together\status.txt` 中完整的新鲜快照。原有控制状态后面附有以下行。
+
+- `stageSeat=<1..4>` 逐席报告 `reserved`、`connected`、`actor`、`inputBound` 和 `eligible`。空席和仅建立连接的席位会如实显示。
+- Moros 行报告 `status`、`logUnlocked`、`logPresent`、`unlockEligible`、`completeEligible`、奖励名称与数量，以及该资源的钱包 `wallet`、累计取得 `lifetimeGained`、本轮取得 `runGained`。
+- DoorReady 的 `stageDoor=<id>` 行含 `readyToUse`、`inUse`、`destination` 和 `eligible`。`eligible` 表示此门可以作为独立准备操作的目标。`readyToUse` 和 `destination` 反映当前原版门状态。
+- 最后一行含 `stage`、`state`、`scene`、`map`、`instance`、`saveDisabled`、`roomReady`、`partyReady`、`questReady`、`morosState`、`mapGeneration`、`combatState`、`doorReady` 和 `boonReady`。房间名称和本会话实例号来自权威的 `ReadActors`，地图代际来自原版 `SessionState.MapLoads`。
+
+准备后尚无 PID 时回报 `staged`。进程在运行但未产生完整的新鲜快照时回报 `unconfirmed`。有快照时根据当前前置条件回报 `running` 或 `ready`。进程退出后回报 `stopped`。结束后用新的目录重新准备，可重置房间、玩家会话和进度。
+
+## 原版装载路径
+
+`RoomLogic.lua` 的 `OnPreThingCreation` 在空状态下把地图名交给 `StartNewGame`。`RunLogic.lua` 的 `StartNewRun` 按 `RoomData` 创建运行状态，`Hub_Main` 则定义在 `DeathLoopData.lua` 的 `HubRoomData`。两个 Crossroads 场景在私有 `RoomLogic.lua` 副本中提前调用原版 `StartNewGame("F_Combat01")`，仅使用其合法的房间数据模板来初始化内存进度与英雄。引擎请求加载的地图始终是 `Hub_Main`。第一次加载选择 `Hub_Main.OnLoadEvents` 中普通的 `DeathAreaRoomTransition`，由原版挂接地图上的英雄并建立交互对象。后续进图按原版事件处理。
+
+Moros 场景写入的前置条件来自 `RequirementsData.lua` 的 `QuestLogUnlocked`、`QuestData.lua` 的 `QuestUnlockMoros` 和 `DeathLoopData.lua` 的清单物件。原版 `OnAnyLoad` 调用 `CheckQuestStatus({ Silent = true })`，随后权威用 `IsGameStateEligible` 和资源记录读回。
+
+默认战斗场景使用原版 `F_Combat01` 启动及原样复制的零售 Lua。DoorReady 和 BoonReady 在私有 `RunLogic.lua` 副本中为第一个房间传入原版 `EncounterData.Empty` 与 `SkipChooseReward`，沿用原版英雄、物件和门初始化。在该房间的私有 `RoomLogic.lua` 分支跳过遭遇执行，留下空的 `ActiveEncounters`。门由 `SetupDefaultDoor` 登记，场景调用原版 `CheckRoomExitsReady` 检查前置条件。祝福场景检查与 `UseLoot` 相同的敌人阻挡属性。
+
+`Ship` 和 `Content/Scripts` 在新根目录下是实体副本。较大的原版素材目录通过 junction 读取。启动器禁用原版存读档，并把 dev save 路径、模组文件队列和输入加载器指向该目录。准备器只从游戏安装目录读取程序和素材，从加载器目录读取指定插件与可选 GUI 配置。
+
+已检查安装版 Lua 路径、准备器的拼接锚点和房间素材。实机启动、Crossroads 四席原生绑定和命运清单交互仍需由权威运行后的读回确认。
