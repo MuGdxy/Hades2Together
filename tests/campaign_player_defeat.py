@@ -97,6 +97,18 @@ class ManagedDefeat(unittest.TestCase):
             self.assertEqual(runner.read_defeat(self.path)["state"], "expired")
         self.assertEqual(self.calls, [])
 
+    def test_native_return_waits_for_four_rebound_actors(self):
+        self.write_request()
+        self.assertTrue(self.tick())
+        self.proof.room_events[5] = dict(key="Hub_Main", map="Hub_Main", night="2", instance="5")
+        early = stage_view(5, map_name="Hub_Main", phase="retired",
+                           receipt=self.receipt(arrival="Hub_Main", generation="5"))
+        incomplete = {**early, "snapshot": early["snapshot"].replace("partyReady=true", "partyReady=false")}
+        self.assertTrue(self.tick(runner.Snapshot(incomplete)))
+        self.assertEqual(runner.read_defeat(self.path)["state"], "queued")
+        self.assertFalse(self.tick(runner.Snapshot(early)))
+        self.assertEqual(runner.read_defeat(self.path)["receipt"]["arrival"], "Hub_Main")
+
     def test_ambiguous_send_not_replayed_even_after_restart(self):
         self.write_request()
         with patch.object(self, "call", side_effect=runner.Blocked("transport lost")):

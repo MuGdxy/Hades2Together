@@ -2617,7 +2617,7 @@ def drive_player_defeat(stage, journal, version, current, idle):
         if state == "settled":
             return False
         old_generation = int(record["room"]["generation"])
-        if current.generation > old_generation and current.stock_room_ready():
+        if current.generation > old_generation and current.stock_room_ready() and current.actors:
             atomic_json(path, {**record, "state": "unconfirmed",
                                "receipt": {"reason": "source-room-retired-before-native-receipt"}})
             return False
