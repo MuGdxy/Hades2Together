@@ -219,8 +219,8 @@ local function objectOffer(out, facts, ctx, object, id)
       end
     end
   elseif handler == "UseEscapeDoor" or handler == "UseDreamRunDoor" then
-    fields.route = args.StartingBiome == "N" and "surface"
-      or handler == "UseEscapeDoor" and "underworld" or "dream"
+    fields.route = handler == "UseDreamRunDoor" and "dream" or args.StartingBiome == "N" and "surface" or "underworld"
+    fields.startingBiome = args.StartingBiome or "F"
   elseif handler == "UseNPC" then
     local text = object.NextInteractLines
     if not text or object.ReceivingGift or not eligible(g, object, text.GameStateRequirements)
@@ -303,22 +303,49 @@ local function installDialogue(state, g)
   state.dialogueHook = display
 end
 
-local function installAutomaticExit(state, g)
-  local original = g.DeathAreaSwitchRoom
-  if not original or state.exitHook then return end
-  local function dispatch(source, args, ...)
-    local request = state.pending
-    local move = request and request.move
-    if move and move.action.fields.mode == "autoExit" and move.action.subject == source
-      and source.AutoActivate == true and args and args.Name == move.action.fields.destination
-      and g.CurrentRun == move.scope.run and g.SessionMapState == move.scope.load.mapState
-      and g.SessionState.MapLoads == move.scope.world.generation then
-      move.autoObserved = true
+local function observingExit(state, g, source)
+  local request = state.pending
+  local move = request and request.move
+  if move and move.action.kind == "exit" and move.action.subject == source
+    and g.CurrentRun == move.scope.run and g.SessionMapState == move.scope.load.mapState
+    and g.SessionState.MapLoads == move.scope.world.generation then return move end
+end
+
+local function installExits(state, g)
+  local hooks = state.exitHooks or {}
+  for _, name in ipairs({ "DeathAreaSwitchRoom", "UseEscapeDoor", "UseDreamRunDoor", "AttemptUseDoor" }) do
+    local original = g[name]
+    if original and not hooks[name] then
+      hooks[name] = function(source, args, ...)
+        local move = observingExit(state, g, source)
+        local fields = move and move.action.fields
+        local auto = fields and fields.mode == "autoExit" and source.AutoActivate == true
+        if fields and fields.handler == name and (move.pressed or move.pressSubmitting or auto)
+          and (name ~= "DeathAreaSwitchRoom" or args and args.Name == fields.destination)
+          and (not fields.startingBiome or args and (args.StartingBiome or "F") == fields.startingBiome)
+          and (name ~= "AttemptUseDoor" or source.ReadyToUse and not source.InUse
+            and not source.EncounterCost and g.CheckRoomExitsReady(move.scope.room)
+            and g.CheckSpecialDoorRequirement(source) == nil) then
+          move.exitObserved = { handler = name, auto = auto, route = fields.route,
+            biome = fields.startingBiome, destination = fields.destination }
+        end
+        return original(source, args, ...)
+      end
+      g[name] = hooks[name]
     end
-    return original(source, args, ...)
   end
-  g.DeathAreaSwitchRoom = dispatch
-  state.exitHook = dispatch
+  if g.LeaveRoom and not hooks.LeaveRoom then
+    local original = g.LeaveRoom
+    hooks.LeaveRoom = function(run, door, ...)
+      local move = observingExit(state, g, door)
+      if move and move.exitObserved and run == move.scope.run and door.Room then
+        move.exitObserved.destination = door.Room.Name
+      end
+      return original(run, door, ...)
+    end
+    g.LeaveRoom = hooks.LeaveRoom
+  end
+  state.exitHooks = next(hooks) and hooks or nil
 end
 
 local function screenOffer(out, facts, ctx)
@@ -619,33 +646,46 @@ local function finish(state, request, status, reason)
   if move and move.action.kind == "exit" then
     request.row.pressed = move.pressed ~= nil
     request.row.retryable = status == "failed" and reason == "stock_target_unreachable"
-      and not move.pressed and not move.autoObserved
+      and not move.pressed and not move.exitObserved
     if request.row.retryable then state.retryToken = request.row.token end
   end
   state.pending = nil
 end
 
-local function pumpAutomaticExit(state, request, ctx)
+local function pumpStockExit(state, request, ctx)
   local move = request.move
   local before, current = move.scope.world.generation, ctx.world.generation
-  request.row.autoActivate = true
+  local exit = move.exitObserved
+  request.row.autoActivate = exit.auto or false
   request.row.departureObserved = true
-  if not sameMembers(move.scope, ctx) or ctx.run ~= move.scope.run
+  if not sameMembers(move.scope, ctx) or not exit.route and ctx.run and ctx.run ~= move.scope.run
     or type(current) == "number" and (current < before or current > before + 1) then
-    return finish(state, request, "failed", "stock_auto_transition_scope_changed")
+    return finish(state, request, "failed", "stock_exit_transition_scope_changed")
   end
   if current == before then
     if ctx.load == move.scope.load then submitSample(ctx, 0, 0) end
   elseif ctx.load and current == before + 1 then
-    if ctx.load.name ~= move.action.fields.destination then
-      return finish(state, request, "failed", "stock_auto_transition_wrong_destination")
+    local reason
+    if exit.route then
+      if ctx.run == move.scope.run or ctx.run == nil or ctx.world.hub or ctx.world.biome ~= exit.biome
+        or ctx.world.dream ~= (exit.route == "dream") or ctx.world.roomDepth ~= 1
+        or tonumber(ctx.world.night) ~= (tonumber(move.scope.world.night) or 0) + 1 then
+        return finish(state, request, "failed", "stock_departure_wrong_run_or_route")
+      end
+      reason = "stock_departure_observed"
+    else
+      if not exit.destination or ctx.load.name ~= exit.destination then
+        return finish(state, request, "failed", "stock_exit_transition_wrong_destination")
+      end
+      reason = exit.auto and "stock_auto_transition_observed" or "stock_exit_arrival_observed"
     end
     request.row.destination = ctx.load.name
     request.row.arrivedGeneration = current
-    return finish(state, request, "completed", "stock_auto_transition_observed")
+    request.row.arrivedNight = ctx.world.night
+    return finish(state, request, "completed", reason)
   end
   move.autoWaits = (move.autoWaits or 0) + 1
-  if move.autoWaits > 900 then return finish(state, request, "failed", "stock_auto_transition_unconfirmed") end
+  if move.autoWaits > 900 then return finish(state, request, "failed", "stock_exit_transition_unconfirmed") end
 end
 
 local function pointDistance(x, y, tx, ty)
@@ -781,7 +821,7 @@ local function pumpMove(state, request, ctx)
   local g, game = ctx.g, ctx.game
   local action, start = move.action, move.scope
   local object = action.subject
-  if move.autoObserved then return pumpAutomaticExit(state, request, ctx) end
+  if move.exitObserved then return pumpStockExit(state, request, ctx) end
   local sameRoom = start.load == ctx.load and start.run == ctx.run
   request.row.focus = ctx.world.focusedObject
   request.row.nativeFocus = ctx.world.nativeFocus
@@ -844,7 +884,9 @@ local function pumpMove(state, request, ctx)
       end)
       return
     end
+    move.pressSubmitting = move.neutral
     accepted, reason = submitSample(ctx, 0, 0, move.neutral and Actions.bit("Use"))
+    move.pressSubmitting = nil
     if move.neutral and accepted then move.pressed = move.step end
     move.neutral = accepted == true
   else
@@ -992,7 +1034,7 @@ function Campaign.write(report, game)
     end
   end
   installDialogue(state, g)
-  installAutomaticExit(state, g)
+  installExits(state, g)
   local ctx = worldFor(game, g)
   local facts = refresh(state, ctx)
   if state.pending then
