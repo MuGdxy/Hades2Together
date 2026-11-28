@@ -870,7 +870,7 @@ local function collect(ctx)
     end
     if targets and #targets > 0 then
       local first = targets[1]
-      local fields = { mode = "clear", wave = first.wave, method = targets.method or first.mode,
+      local fields = { mode = "clear", wave = first.wave or "none", method = targets.method or first.mode,
         survivorSeat = first.survivorSeat, survivorActor = first.survivorActor }
       if fields.method == "damage" and #targets == 1 then
         fields.targetId, fields.targetName = first.id, first.unit.Name
@@ -1156,7 +1156,8 @@ local function refresh(state, ctx)
     if settled and clearTarget and new.fields.survivorSeat and ctx.load == settled.scope.load
       and ctx.run == settled.scope.run and sameMembers(settled.scope, ctx)
       and new.fields.survivorActor ~= settled.action.fields.survivorActor
-      and clearTarget.encounter == settled.action.subject and clearTarget.wave == settled.action.fields.wave then
+      and clearTarget.encounter == settled.action.subject
+        and (clearTarget.wave or "none") == (settled.action.fields.wave or "none") then
       new.fields.clearSettled = settled.id
     end
     local damageUnit
