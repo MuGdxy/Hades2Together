@@ -2,6 +2,7 @@
 
 local Engine = import("hack/engine.lua")
 local GuestInput = import("hack/guest_input.lua")
+local GuestTransition = import("hack/guest_transition.lua")
 local HubRewards = import("dev/hub_rewards.lua")
 local GuestSplash = import("hack/guest_splash.lua")
 local HostInput = import("hack/host_input.lua")
@@ -836,9 +837,13 @@ function Game:EnsureGuestActor(state)
     local actor = g.CreateNewHero(nil, { WeaponName = g.HeroData.DefaultWeapon })
     if type(actor) ~= "table" or actor.ObjectId ~= nil or actor == state.hero then return false end
     actor.ObjectId = state.id
-    local players = StockBoon.runHoldings(self, g.CurrentRun)
+    local run = GuestTransition.run(g, state.room)
+    if run and state.run == run and state.health then
+      actor.Health, actor.MaxHealth = state.health.hp, state.health.maxHp
+    end
+    local players = run and StockBoon.runHoldings(self, run)
     local restored, reason
-    if players[state.slot] then
+    if players and players[state.slot] then
       restored, reason = StockBoon.restoreGuest(self, g, state, actor, players[state.slot])
       if not restored then
         state.attachError = "guest boon restore: " .. reason

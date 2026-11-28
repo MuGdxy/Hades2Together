@@ -1,6 +1,7 @@
 -- The room owns the actor. Only the input connection follows roster changes.
 local Guest = {}
 local Actions = import("protocol/actions.lua")
+local Transition = import("hack/guest_transition.lua")
 
 function Guest.states(game)
   if not game.guestInputs then
@@ -81,14 +82,23 @@ local function updateSeat(game, native, seat)
   local state = Guest.states(game)[seat]
   local slot = game.session and game.session.slots[seat]
   local _, room, hero, load = game:InputOwner()
+  local stock = rom.game
+  local run = Transition.run(stock, room)
+  local health
   if state and state.betweenRooms then
     if state.session == game.session and state.slot == slot then
       if not load then return end
+      if state.run == run then health = state.health end
       state = nil
     end
     if not state then game.guestInputs[seat] = nil end
   end
-  if state and (state.session ~= game.session or not slot or slot ~= state.slot or load ~= state.load or room ~= state.room or hero ~= state.hero) then
+  if state and not state.betweenRooms and not state.run
+    and load == state.load and room == state.room and hero == state.hero then
+    state.run = run -- Adopt a live state retained by plugin reload.
+  end
+  if state and (state.session ~= game.session or not slot or slot ~= state.slot or load ~= state.load
+    or room ~= state.room or hero ~= state.hero or (run and state.run ~= run)) then
     local keep = state.session == game.session and slot ~= nil and state.slot == slot
     local result
     if native.h2t_guest_capacity then
@@ -97,12 +107,16 @@ local function updateSeat(game, native, seat)
       result = native.h2t_guest_owner(0, state.load, 0, false, 0)
     end
     state.ready, state.sequence, state.id = false, nil, nil
-    state.actor, state.token, state.offlineBatch = nil, nil, nil
+    state.token, state.offlineBatch = nil, nil
     state.reason = result.status or "retirement pending"
     if result.epoch == 0 then
       if keep and native.h2t_guest_capacity then
+        -- The Lua table survives the native registry release. Read its final
+        -- values after retirement even if stock unloaded the map first.
+        health = Transition.capture(stock, state)
         game.guestInputs[seat] = { betweenRooms=true, seatId=seat, session=game.session,
-          slot=slot, load=state.load, reason="waiting for room" }
+          slot=slot, load=state.load, run=state.run, health=health,
+          reason=health and health.dead and Transition.deadStatus or "waiting for room" }
       else
         game.guestInputs[seat] = nil
       end
@@ -111,8 +125,13 @@ local function updateSeat(game, native, seat)
   end
   if not slot or not load then return end
   if not state then
-    state = { seatId = seat, session = game.session, slot = slot, load = load, room = room, hero = hero, native = native }
+    state = { seatId = seat, session = game.session, slot = slot, load = load, room = room,
+      hero = hero, native = native, run = run, health = health }
     game.guestInputs[seat] = state
+  end
+  if state.health and state.health.dead then
+    state.reason = Transition.deadStatus
+    return
   end
   local point
   if not state.sawOwner and not state.pendingSpawn and game:LoadedRoom(room) and game.hostInput
@@ -126,7 +145,9 @@ local function updateSeat(game, native, seat)
   local result = call(native, seat, "h2t_guest_owner", hero.ObjectId, load, point or 0, true, slot.connectionGeneration or 1)
   state.pendingSpawn = result.status == "waiting for original input return" and (state.pendingSpawn or point) or nil
   if not result.id then
-    state.id, state.sequence, state.token, state.ready, state.actor = nil, nil, nil, false, nil
+    -- Keep the last attached Lua table for retirement, including a dead Unit
+    -- already removed from the native world. A missing id revokes the binding.
+    state.id, state.sequence, state.token, state.ready = nil, nil, nil, false
     if result.status == "empty" then
       state.reason = state.sawOwner and "original guest retired" or "waiting for a clear room spawn point"
     else
