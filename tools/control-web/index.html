@@ -110,6 +110,7 @@
               <option value="F_Combat01">战斗 F_Combat01</option>
               <option value="RoomBoundary">同一夜换房</option>
               <option value="NightBoundary">出发与返营</option>
+              <option value="Campaign">原版战役 · 手动调试</option>
             </select></label>
             <label id="stageVariantLabel" hidden>初始条件 <select name="variant" id="stageVariant"></select></label>
             <button>准备</button>
@@ -131,6 +132,24 @@
         </section>
       </div>
       <p id="stageMessage" role="status" aria-live="polite" hidden></p>
+      <section class="panel stage-panel" id="stageCampaign">
+        <h2>四人原版战役</h2>
+        <form id="stageCampaignRun">
+          <label>战役 ID <input name="id" pattern="[a-z0-9][a-z0-9_\-]{0,47}" maxlength="48" required></label>
+          <label>目标 <select name="target">
+            <option value="epilogue">尾声与分席奖励</option>
+            <option value="main">主线与片尾</option>
+          </select></label>
+          <label>诊断房间数 <input name="rooms" type="number" min="1" max="999" placeholder="不限"></label>
+          <button>运行或继续</button>
+        </form>
+        <pre id="stageCampaignReport" class="stage-player-receipt" hidden></pre>
+        <form id="stageCampaignAction" hidden>
+          <label>当前原版动作 <select name="token" id="stageCampaignOffer" required></select></label>
+          <button>执行所选动作</button>
+        </form>
+        <pre id="stageCampaignReceipts" class="stage-player-receipt" hidden></pre>
+      </section>
       <section class="panel stage-panel" id="stageBoundary" hidden>
         <h2>房间与夜次边界</h2>
         <dl class="stage-summary" id="stageBoundaryFacts"></dl>
