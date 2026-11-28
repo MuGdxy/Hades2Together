@@ -367,11 +367,14 @@
     const offers = selected?.campaign?.offers || [];
     campaignAction.hidden = !campaign || automated;
     campaignAction.querySelector("button").disabled = !writable || !polling || !offers.length;
-    options(el("stageCampaignOffer"), offers.map((offer) => [offer.campaignOffer, offer.kind + " · " + offer.key]));
+    options(el("stageCampaignOffer"), offers.map((offer) => [offer.campaignOffer,
+      [offer.kind, offer.key, offer.traitName].filter(Boolean).join(" · ")]));
     const campaignReceipts = el("stageCampaignReceipts");
     campaignReceipts.hidden = !campaign;
+    const slottedSpell = selected?.campaign?.facts?.find((fact) => fact.kind === "spell" && fact.acquired === "true");
     campaignReceipts.textContent = (selected?.campaign?.acks || []).map((ack) =>
-      [ack.campaignAck, ack.state, ack.kind, ack.key, ack.reason].filter(Boolean).join(" · ")).join("\n");
+      [ack.campaignAck, ack.state, ack.kind, ack.key, ack.reason, ack.traitName].filter(Boolean).join(" · "))
+      .concat(slottedSpell ? ["当前咒语 · " + slottedSpell.key + " · " + slottedSpell.value] : []).join("\n");
     facts(el("stageSummary"), [
       ["状态", states[state] || state], ["预设", selected?.preset], ["初始条件", selected?.variant],
       ["场景来源", summary.scene || (state === "staged" ? "原版权威包" : missing)],
