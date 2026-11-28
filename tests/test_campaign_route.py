@@ -73,6 +73,51 @@ class CampaignRouteTest(unittest.TestCase):
                                      destinationMode="assigned", destination="F_Combat14", id="560572"))
         self.action(state, "c1322", target="epilogue")
 
+    def test_optional_postcombat_heal_waits_for_real_reward_and_exit(self):
+        heal = offer("heal", "interact", "HealDropMinor", mode="use", handler="UseConsumableItem",
+                     object="HealDropMinor", id="2000073", required="false", cost="Money/0")
+        reward = offer("artemis", "interact", "NPC_Artemis_Field_01", mode="use",
+                       handler="UseLoot", required="true")
+        door = offer("door", "exit", "F_MiniBoss01", mode="use", handler="AttemptUseDoor",
+                     destinationMode="assigned", id="593380")
+        state = view(heal, room="F_Combat20", hub="false", screen="none", hostiles="0", required="1",
+                     encounterState="complete", inputAllowed="true", heroDead="false",
+                     handlingDeath="false", primaryDown="false")
+        decision = next_action(state, "main", ())
+        self.assertEqual(decision["op"], "wait")
+        self.assertIn("required stock rewards", decision["reason"])
+        state["offers"].extend((reward, door))
+        self.action(state, "artemis")
+        state["world"]["required"] = "0"
+        state["offers"] = [heal]
+        decision = next_action(state, "main", ())
+        self.assertEqual(decision["op"], "wait")
+        self.assertIn("stock exit", decision["reason"])
+        state["offers"].append(door)
+        self.action(state, "door")
+
+    def test_postcombat_heal_wait_keeps_nonmatching_actions_and_states(self):
+        heal = offer("heal", "interact", "HealDropMinor", mode="use", handler="UseConsumableItem",
+                     object="HealDropMinor", id="2000073", required="false")
+        state = view(heal, hub="false", screen="none", hostiles="0", required="0",
+                     encounterState="complete", inputAllowed="true", heroDead="false",
+                     handlingDeath="false", primaryDown="false")
+        self.assertEqual(next_action(state, "main", ())["op"], "wait")
+        for change in ({"cost": "Money/30"}, {"handler": "UnknownUse"}, {"id": "none"},
+                       {"key": "MysteryHeal", "object": "MysteryHeal"}):
+            with self.subTest(offer=change):
+                self.assertEqual(next_action({**state, "offers": [{**heal, **change}]}, "main", ())["op"],
+                                 "blocked")
+        for change in ({"dream": "true"}, {"primaryDown": "true"}, {"handlingDeath": "true"},
+                       {"hub": "true"}, {"required": "unknown"}, {"hostiles": "1"},
+                       {"screen": "Dialog"}, {"inputAllowed": "false"}):
+            with self.subTest(world=change):
+                changed = {**state, "world": {**state["world"], **change}}
+                self.assertEqual(next_action(changed, "main", ())["op"], "blocked")
+        unknown = offer("unknown", "interact", "MysteryObject")
+        self.assertEqual(next_action({**state, "offers": [heal, unknown]}, "main", ())["op"], "blocked")
+        self.action({**state, "offers": [{**heal, "required": "true"}]}, "heal")
+
     def test_dialogue_is_advanced_during_presentation(self):
         state = view(offer("continue-live", "advance", "TrueEndingFinale01"),
                      offer("clear-old", "clear", "BossChronos01"),

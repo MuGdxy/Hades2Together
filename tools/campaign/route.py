@@ -303,6 +303,15 @@ def _wait(reason):
     return {"op": "wait", "reason": reason}
 
 
+def _optional_free_heal(offer):
+    return (offer.get("kind") == "interact" and offer.get("mode") == "use"
+            and offer.get("handler") == "UseConsumableItem" and offer.get("required") == "false"
+            and offer.get("object") == offer["key"]
+            and offer["key"] in {"HealDrop", "HealDropMinor", "HealDropSuperMinor", "HealDropMajor"}
+            and (_number(offer.get("id")) or 0) > 0
+            and offer.get("cost") in (None, "Money/0"))
+
+
 def _choose(view, target, history, facts, milestones):
     world = view["world"]
     phase = world.get("phase")
@@ -582,13 +591,24 @@ def _choose(view, target, history, facts, milestones):
 
     if offers:
         if (phase == "active" and encounter == "complete" and world.get("hub") == "false"
-                and world.get("screen") == "none" and world.get("required") == world.get("hostiles") == "0"
-                and all(offer.get("kind") == "interact" and offer.get("mode") == "use"
-                        and offer.get("handler") in {"UseHarvestPoint", "UseShovelPoint", "UsePickaxePoint",
-                                                     "UseFishingPoint", "UseExorcismPoint"}
-                        and offer.get("optional") == offer.get("gathering") == "true"
-                        and offer.get("required") == "false" and "cost" not in offer for offer in offers)):
-            return _wait(f"waiting for a stock exit after combat in {room}")
+                and world.get("screen") == "none" and world.get("hostiles") == "0"):
+            if world.get("required") == "0" and all(
+                offer.get("kind") == "interact" and offer.get("mode") == "use"
+                and offer.get("handler") in {"UseHarvestPoint", "UseShovelPoint", "UsePickaxePoint",
+                                             "UseFishingPoint", "UseExorcismPoint"}
+                and offer.get("optional") == offer.get("gathering") == "true"
+                and offer.get("required") == "false" and "cost" not in offer for offer in offers
+            ):
+                return _wait(f"waiting for a stock exit after combat in {room}")
+            required = _number(world.get("required"))
+            if (required is not None and required >= 0 and world.get("inputAllowed") == "true"
+                    and all(world.get(field) == "false" for field in (
+                        "dream", "heroDead", "handlingDeath", "primaryDown"
+                    ))
+                    and all(_optional_free_heal(offer) for offer in offers)):
+                if required > 0:
+                    return _wait(f"waiting for required stock rewards after combat in {room}")
+                return _wait(f"waiting for a stock exit after combat in {room}")
         keys = ", ".join(f"{offer['kind']}/{offer['key']}" for offer in offers)
         return {"op": "blocked", "reason": f"no campaign choice for {keys} in {room}"}
     return _wait(f"waiting for the next stock offer in {room or 'the campaign'}")
