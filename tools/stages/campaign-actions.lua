@@ -2,6 +2,7 @@
 local Session = import("protocol/session.lua")
 local Actions = import("protocol/actions.lua")
 local Guardian = import("hack/guardian_scope.lua")
+local PrimaryDown = import("hack/primary_down.lua")
 local Campaign = {}
 local navigationRevision = 1
 
@@ -121,7 +122,7 @@ local function worldFor(game, g)
     heroDead = hero and hero.IsDead == true or false, screen = screen and screen.Name or "none",
     roomDepth = run and run.RunDepthCache or "unknown",
     usedBlockDeath = load ~= nil and room.UsedBlockDeath == true,
-    navigationRevision = navigationRevision, arachneRevision = 2,
+    navigationRevision = navigationRevision, arachneRevision = 3,
     primarySeat = game.hostSeat, primaryActor = primaryActor or "none",
     primaryDown = load ~= nil and game.CampaignPrimaryDown and game:CampaignPrimaryDown(room) == true or false }
   local focus = load and load.mapState.ActiveUseTarget
@@ -288,6 +289,18 @@ local function cocoonLineOfSight(g, actorId, id)
     StopsUnits = true, CheckUnits = false, LineOfSightEndBuffer = 40 }) == true or false
 end
 
+local function cocoonStriker(ctx, seat)
+  local world, game = ctx.world, ctx.game
+  if world.primaryDown then
+    local actor, _, survivorSeat = PrimaryDown.connectedSurvivor(game, ctx.g, ctx.load, seat)
+    return actor, survivorSeat
+  end
+  if (not seat or seat == game.hostSeat) and world.primaryActor ~= "none"
+    and game:PrimaryAlive(ctx.room, ctx.hero) then
+    return ctx.hero, game.hostSeat
+  end
+end
+
 local function collectCocoons(ctx, offers, facts, canStrike)
   local biome = arachneRoom(ctx)
   if not biome then return end
@@ -297,12 +310,23 @@ local function collectCocoons(ctx, offers, facts, canStrike)
   local waiting = world.encounterState == "active" and g.HasWaitUntil
     and g.HasWaitUntil("ArachneRewardFound") == true
   world.arachneWaiting = waiting == true
+  local actor, seat
+  if canStrike and waiting then actor, seat = cocoonStriker(ctx) end
+  local required, points = g.MapState.RoomRequiredObjects or {}, g.MapState.RewardPointsUsed or {}
   local suffix = biome == "G" and "_G" or ""
   for _, id in ipairs(room.CoocoonIds) do
     local object = obstacles[id]
     if type(id) == "number" and id > 0 then
       if not object and stockCocoonDestroyed(room, id) then
         fact(facts, "cocoon", tostring(id), "destroyed")
+        -- RewardPointsUsed is populated by SpawnRoomReward after the object
+        -- is registered. Read it only for cocoons already destroyed by stock.
+        local rewardId = not waiting and points[id]
+        local reward = rewardId and required[rewardId]
+        if reward and reward.ObjectId == rewardId and reward.IgnorePurchase == true
+          and obstacles[rewardId] == reward and g.IdExists({ Id = rewardId }) == true then
+          fact(facts, "arachneReward", tostring(rewardId), "spawned", { name = reward.Name, cocoon = id })
+        end
       elseif object and object.ObjectId == id and not object.IsDead
         and (object.Name == "ArachneCocoon" .. suffix or object.Name == "ArachneCocoonMedium" .. suffix
           or object.Name == "ArachneCocoonLarge" .. suffix)
@@ -310,15 +334,17 @@ local function collectCocoons(ctx, offers, facts, canStrike)
         and type(object.HealthTicks) == "number" and object.HealthTicks > 0
         and not stockCocoonDestroyed(room, id) and g.IdExists({ Id = id }) == true then
         fact(facts, "cocoon", tostring(id), "live", { name = object.Name, ticks = object.HealthTicks })
-        if canStrike and waiting and g.GetDistance and g.GetAngleBetween and g.SetGoalAngle
+        if actor and g.GetDistance and g.GetAngleBetween and g.SetGoalAngle
           and not object.IgnoreDamage and not next(object.InvulnerableFlags or {})
           and not next(object.UntargetableFlags or {}) then
-          local actorId = world.primaryActor
+          local actorId = actor.ObjectId
           local distance = g.GetDistance({ Id = actorId, DestinationId = id })
           if type(distance) == "number" and distance >= 0 and distance < math.huge then
             offer(offers, "objective", object.Name, object, id, { mode = "strike", required = true,
-              purpose = "arachneCocoon", actorId = actorId, distance = math.floor(distance),
+              purpose = "arachneCocoon", actorId = actorId, actorSeat = seat, distance = math.floor(distance),
+              survivorSeat = world.primaryDown and seat or nil, survivorActor = world.primaryDown and actorId or nil,
               lineOfSight = cocoonLineOfSight(g, actorId, id) })
+            ctx.cocoonActor = actor
           end
         end
       end
@@ -571,13 +597,13 @@ local function observeNativeUse(state, g, name, source, args, current)
       and g.CurrentRun.Hero == move.scope.hero and args and source.HealthTicks <= 0 then
       local actorId = move.action.fields.actorId
       if args.AttackerId and args.AttackerId ~= actorId
-        or args.AttackerTable and args.AttackerTable ~= move.scope.hero then
+        or args.AttackerTable and args.AttackerTable ~= move.actor then
         move.foreignCocoonHit = true
       elseif args.AttackerId == actorId and (name ~= "Kill" or args.Killed == true) then
         local weapons = g.WeaponSetLookups and g.WeaponSetLookups.HeroPrimaryWeaponsLinked
         local weapon = args.SourceWeapon
         if not args.EffectName and weapons and weapons[weapon]
-          and not weapon:match("Dash$") and not weapon:match("Charged") then
+          and not weapon:match("Dash") and not weapon:match("Charged") and not weapon:match("Special") then
           move.cocoonWeapon = weapon
         end
       end
@@ -901,8 +927,7 @@ local function collect(ctx)
     end
     return offers, facts
   end
-  collectCocoons(ctx, offers, facts, not ctx.screen and not g.PlayingTextLines and world.inputAllowed
-    and world.primaryActor ~= "none" and game:PrimaryAlive(room, ctx.hero))
+  collectCocoons(ctx, offers, facts, not ctx.screen and not g.PlayingTextLines and world.inputAllowed)
   if world.primaryDown and game.CampaignSurvivorUse then
     local lease, reason
     if ctx.screen or g.PlayingTextLines then
@@ -1171,6 +1196,7 @@ local function refresh(state, ctx)
     if old and not rearmExit and not rearmClear and not rearmApproach
       and old.subject == new.subject and old.fields.round == new.fields.round
       and old.fields.offset == new.fields.offset and old.fields.category == new.fields.category
+      and old.fields.actorId == new.fields.actorId and old.fields.actorSeat == new.fields.actorSeat
       and old.fields.targetOffset == new.fields.targetOffset and old.fields.targetCategory == new.fields.targetCategory
       and old.fields.survivorSeat == new.fields.survivorSeat and old.fields.survivorActor == new.fields.survivorActor
       and old.fields.clearSettled == new.fields.clearSettled
@@ -1246,6 +1272,7 @@ local function execute(state, ctx, action, request)
     if fields.purpose == "arachneCocoon" then
       request.move.obstacles = g.MapState.ActiveObstacles
       request.move.ticksBefore = action.subject.HealthTicks
+      request.move.actor = ctx.cocoonActor
     end
     return
   elseif fields.mode == "clear" then
@@ -1520,7 +1547,7 @@ local function steerToUse(ctx, move, request, x, y, tx, ty, range)
   return submitSample(ctx, request.row.requestedAxisX, request.row.requestedAxisY, nil, seat)
 end
 
-local function movement(ctx, move, x, y, tx, ty, buttons)
+local function movement(ctx, move, x, y, tx, ty, buttons, seat)
   local dx, dy = tx - x, ty - y
   local length = math.sqrt(dx * dx + dy * dy)
   if length < 1 then return false, "stock_target_has_no_use_focus" end
@@ -1532,42 +1559,46 @@ local function movement(ctx, move, x, y, tx, ty, buttons)
   -- Briefly steer around a blocking obstacle before reapproaching.
   local detour = stalled >= 96 and -0.8 or stalled >= 48 and 0.8 or 0
   local magnitude = math.sqrt(1 + detour * detour) * length
-  return submitSample(ctx, (dx - dy * detour) / magnitude, (dy + dx * detour) / magnitude, buttons)
+  return submitSample(ctx, (dx - dy * detour) / magnitude, (dy + dx * detour) / magnitude, buttons, seat)
 end
 
 local function pumpCocoon(state, request, ctx)
   local move, row, g = request.move, request.row, ctx.g
   local action, start = move.action, move.scope
   local id, object, actorId = action.id, action.subject, action.fields.actorId
-  local sameBody = ctx.hero == start.hero and ctx.world.primaryActor == actorId
-  if not samePresentationRoom(start, ctx) or not sameBody or ctx.encounter ~= start.encounter
+  local seat = action.fields.actorSeat
+  if not samePresentationRoom(start, ctx) or ctx.hero ~= start.hero or ctx.encounter ~= start.encounter
     or ctx.world.handlingDeath or ctx.world.heroDead or g.MapState.ActiveObstacles ~= move.obstacles then
     return finish(state, request, "rejected", "stock_cocoon_scope_changed")
   end
+  local actor = cocoonStriker(ctx, seat)
+  if actor ~= move.actor or not actor or actor.ObjectId ~= actorId then
+    return finish(state, request, "rejected", "stock_cocoon_actor_changed")
+  end
   if move.attackSamples and object.IsDead and object.HealthTicks <= 0
     and move.obstacles[id] == nil and stockCocoonDestroyed(ctx.room, id) then
-    submitSample(ctx, 0, 0)
+    submitSample(ctx, 0, 0, nil, seat)
     if move.foreignCocoonHit and not move.cocoonWeapon then
       return finish(state, request, "rejected", "stock_cocoon_other_attacker")
     end
-    row.targetId, row.targetName, row.actorId = id, object.Name, actorId
+    row.targetId, row.targetName, row.actorId, row.actorSeat = id, object.Name, actorId, seat
     row.sourceWeapon, row.attackSamples = move.cocoonWeapon, move.attackSamples
     row.ticksBefore, row.ticksAfter = move.ticksBefore, object.HealthTicks
     return finish(state, request, "completed", move.cocoonWeapon and "stock_cocoon_broken" or "stock_cocoon_break_observed")
   end
   move.step = move.step + 1
   if move.step > 780 or move.start and g._worldTime and g._worldTime - move.start > 19 then
-    submitSample(ctx, 0, 0)
+    submitSample(ctx, 0, 0, nil, seat)
     return finish(state, request, "failed", "stock_cocoon_break_unconfirmed")
   end
   if move.attackSamples and move.obstacles[id] == object and (object.HealthTicks <= 0 or object.IsDead) then
     -- The retail death path can yield in the room reward before unregistering the obstacle.
-    submitSample(ctx, 0, 0)
+    submitSample(ctx, 0, 0, nil, seat)
     return
   end
   local live = state.byToken[action.token]
   if not live or live.subject ~= object or not ctx.world.inputAllowed then
-    submitSample(ctx, 0, 0)
+    submitSample(ctx, 0, 0, nil, seat)
     return finish(state, request, "rejected", "stock_cocoon_target_unavailable")
   end
   local distance = g.GetDistance({ Id = actorId, DestinationId = id })
@@ -1579,12 +1610,12 @@ local function pumpCocoon(state, request, ctx)
     if attacking then
       local angle = g.GetAngleBetween({ Id = actorId, DestinationId = id })
       if type(angle) ~= "number" then
-        submitSample(ctx, 0, 0)
+        submitSample(ctx, 0, 0, nil, seat)
         return finish(state, request, "failed", "stock_cocoon_aim_unavailable")
       end
       g.SetGoalAngle({ Id = actorId, Angle = angle, CompleteAngle = true })
     end
-    accepted, reason = submitSample(ctx, 0, 0, attacking and Actions.bit("Attack1") or 0)
+    accepted, reason = submitSample(ctx, 0, 0, attacking and Actions.bit("Attack1") or 0, seat)
     if accepted and attacking then move.attackSamples = (move.attackSamples or 0) + 1 end
     if accepted and not attacking then move.attackReady = true end
   else
@@ -1592,10 +1623,10 @@ local function pumpCocoon(state, request, ctx)
     local x, y = ctx.game:location(actorId)
     local tx, ty = ctx.game:location(id)
     if not x or not tx then
-      submitSample(ctx, 0, 0)
+      submitSample(ctx, 0, 0, nil, seat)
       return finish(state, request, "failed", "stock_location_unavailable")
     end
-    accepted, reason = movement(ctx, move, x, y, tx, ty, 0)
+    accepted, reason = movement(ctx, move, x, y, tx, ty, 0, seat)
   end
   if not accepted then return finish(state, request, "failed", reason or "stock_input_refused") end
 end
@@ -2321,6 +2352,9 @@ local function progress(state, ctx, facts)
     if row.kind == "bossPhase" then
       observe(state, ctx, "bossPhase", row.key, row.value, row.stage,
         world.generation .. "/" .. row.key .. "/" .. row.id)
+    elseif row.kind == "arachneReward" then
+      observe(state, ctx, "arachneReward", row.name, "spawned", row.key,
+        world.generation .. "/" .. row.key)
     end
   end
   local recorded = {}
