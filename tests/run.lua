@@ -346,6 +346,8 @@ test("rules modules do not touch the game", function()
     ["hack/game.lua"] = true,
     ["hack/scene.lua"] = true,
     ["hack/hub_room.lua"] = true,
+    ["hack/hub_wallet.lua"] = true,
+    ["hack/hub_wallet_gift.lua"] = true,
     ["hack/stock_boon.lua"] = true,
     ["hack/stock_quest.lua"] = true,
     ["hack/guest_boon.lua"] = true,

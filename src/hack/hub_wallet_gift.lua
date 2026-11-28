@@ -27,7 +27,7 @@ end
 local function currentRequest(game, g)
   local request = game.walletGiftRequest
   if request and request.running and request.state == g.GameState and request.run == g.CurrentRun
-    and request.hub == g.CurrentHubRoom and request.mapState == g.SessionMapState
+    and request.hero == request.run.Hero and request.hub == g.CurrentHubRoom and request.mapState == g.SessionMapState
     and request.load == member(g.SessionState, "MapLoads") then return request end
 end
 
@@ -45,12 +45,14 @@ local function readQuote(game, g, seat)
   if currentRequest(game, g) then return nil, "shared gift is in progress" end
   local run, hub = g.CurrentRun, g.CurrentHubRoom
   local slot = game.session.slots[seat]
-  if not slot.connected or not run or not hub or hub.Name ~= "Hub_Main" or game:ActiveRoom(g) ~= hub
+  if not slot.connected or not run or not hub or hub.Name ~= "Hub_Main" or hub.Leaving or game:ActiveRoom(g) ~= hub
     or not member(g.SessionState, "MapLoads") then
     return nil, "requires a connected guest in the active Crossroads"
   end
   local actor = game:BoundGuestUnit(seat)
-  if not actor or actor.IsDead or not actor.ObjectId or not run.Hero or run.Hero.IsDead then
+  local hero = run.Hero
+  if not actor or actor.IsDead or not actor.ObjectId or g.IsAlive({ Id = actor.ObjectId }) ~= true
+    or not hero or not game:PrimaryAlive(hub, hero) then
     return nil, "requires a live bound guest and stock hero"
   end
   if g.PlayingTextLines or type(g.ActiveScreens) ~= "table" or next(g.ActiveScreens)
@@ -89,13 +91,14 @@ local function readQuote(game, g, seat)
   end
   return { seat = seat, name = slot.name, slot = slot, generation = slot.connectionGeneration,
     actor = actor, target = target, lines = lines, amount = cost[resource], balance = balance,
-    state = state, run = run, hub = hub, mapState = g.SessionMapState, load = g.SessionState.MapLoads }
+    state = state, run = run, hero = hero, hub = hub, mapState = g.SessionMapState, load = g.SessionState.MapLoads }
 end
 
 local function sameQuote(a, b)
   return b and a.seat == b.seat and a.name == b.name and a.slot == b.slot and a.generation == b.generation
     and a.actor == b.actor and a.target == b.target and a.lines == b.lines and a.amount == b.amount
-    and a.state == b.state and a.run == b.run and a.hub == b.hub and a.mapState == b.mapState and a.load == b.load
+    and a.state == b.state and a.run == b.run and a.hero == b.hero and a.hub == b.hub
+    and a.mapState == b.mapState and a.load == b.load
 end
 
 function Gift.quote(game, g, seat, requestedAction)
@@ -138,6 +141,58 @@ function Gift.receipt(game, g, seat, requestedAction)
   end
 end
 
+-- GiveGift freezes the original hero before the debit. Release the specific
+-- stock blocks if the call throws in the same world, regardless of payment.
+local function releaseGiftControls(game, g, request)
+  if currentRequest(game, g) ~= request then return end
+  local failed
+  local function release(fn, ...)
+    if not pcall(fn, ...) then failed = true end
+  end
+  local hero, target = request.hero, request.target
+  local liveTarget = member(g.ActiveEnemies, target.ObjectId) == target
+  release(g.RemoveInputBlock, { Name = "Gifting" })
+  release(g.UnfreezePlayerUnit, "Gift")
+  if hero.UntargetableFlags then hero.UntargetableFlags.Gift = nil end
+  release(g.RemovePlayerImmuneToForce, "Gift")
+  release(g.SetPlayerVulnerable, "Gift")
+  release(g.RemoveTimerBlock, request.run, "Gifting")
+  if liveTarget then
+    target.ReceivingGift = false
+    release(g.SetAvailableUseText, target)
+  end
+
+  -- The stock conversation uses separate input, HUD and screen flags. Touch
+  -- only the conversation started by this gift and its own Dialog instance.
+  local screen = member(g.ActiveScreens, "Dialog")
+  if request.dialogue and (not screen or (screen.Source == target and screen.ClipboardText == conversation)) then
+    release(g.RemoveInputBlock, { Name = "PlayTextLines" })
+    release(g.UnfreezePlayerUnit, "PlayTextLines")
+    if hero.UntargetableFlags then hero.UntargetableFlags.PlayTextLines = nil end
+    release(g.SetPlayerVulnerable, "PlayTextLines")
+    if liveTarget and member(target.InvulnerableFlags, "PlayTextLines") then
+      release(g.SetUnitVulnerable, target, "PlayTextLines")
+    end
+    g.PlayingTextLines = false
+    if screen then
+      if not screen.Closing then release(g.OnScreenCloseStarted, screen) end
+      release(g.OnScreenCloseFinished, screen)
+      release(g.UnfreezePlayerUnit, "Dialog")
+      if screen.CurrentPortraitId then release(g.Destroy, { Id = screen.CurrentPortraitId }) end
+      if screen.LeakedIds then release(g.Destroy, { Ids = screen.LeakedIds }) end
+    end
+    local background = member(g.ScreenAnchors, "DialogueBackgroundId")
+    if background and background ~= request.previousDialogueBackground then
+      release(g.Destroy, { Id = background })
+      g.ScreenAnchors.DialogueBackgroundId = request.previousDialogueBackground
+    end
+    release(g.ModifySubtitles, { SuppressLyrics = false })
+    release(g.ShowCombatUI, "PlayTextLines")
+  end
+  release(g.ShowCombatUI, "GiveSelectedGift")
+  return failed
+end
+
 function Gift.spend(game, g, seat, requestedAction, quoteId)
   local prior, reason = Gift.receipt(game, g, seat, requestedAction)
   if prior or reason then return prior, reason end
@@ -157,17 +212,33 @@ function Gift.spend(game, g, seat, requestedAction, quoteId)
     request.running, request.coroutine = true, coroutine.running()
     game.walletGiftRequest = request
     local ok, err = pcall(g.GiveGift, request.target, resource, request.amount, request.lines)
-    request.running = false
     if not ok then
       request.failure = "stock Dora gift failed: " .. tostring(err):gsub("%c", " "):sub(1, 160)
     elseif not request.paid then
       request.failure = "stock Dora gift did not reach its payment boundary"
     end
+    if request.failure and releaseGiftControls(game, g, request) then
+      request.failure = request.failure .. ". Stock gift control cleanup incomplete"
+    end
+    request.running, request.coroutine = false, nil
   end)
   if not scheduled then return nil, "stock gift scheduler failed" end
   local receipt = Gift.receipt(game, g, seat, action)
   if receipt then return receipt end
   return nil, request.failure
+end
+
+function Gift.observeDialogue(game, g, original, target, lines, ...)
+  local request = currentRequest(game, g)
+  if not request or request.coroutine ~= coroutine.running() or request.target ~= target or request.lines ~= lines
+    or g.PlayingTextLines or member(g.ActiveScreens, "Dialog") then
+    return original(target, lines, ...)
+  end
+  request.dialogue = true
+  request.previousDialogueBackground = member(g.ScreenAnchors, "DialogueBackgroundId")
+  local results = table.pack(original(target, lines, ...))
+  request.dialogue = false
+  return table.unpack(results, 1, results.n)
 end
 
 function Gift.hasResource(game, g, original, name, amount, ...)
@@ -199,13 +270,18 @@ end
 
 function Gift.install(game, g)
   if not game.session or not Session.isAuthority(game.session) then return false end
-  if game.walletGiftInstalled then return true end
-  local has, spend = g.HasResource, g.SpendResources
-  if type(has) ~= "function" or type(spend) ~= "function" then return false end
+  local has, spend, dialogue = g.HasResource, g.SpendResources, g.PlayTextLines
+  if type(has) ~= "function" or type(spend) ~= "function" or type(dialogue) ~= "function" then return false end
   -- The retained receiver dispatches to the current methods after Lua reload.
-  g.HasResource = function(...) return game:ReadGiftResource(g, has, ...) end
-  g.SpendResources = function(...) return game:PayGiftResources(g, spend, ...) end
-  game.walletGiftInstalled = true
+  if not game.walletGiftInstalled then
+    g.HasResource = function(...) return game:ReadGiftResource(g, has, ...) end
+    g.SpendResources = function(...) return game:PayGiftResources(g, spend, ...) end
+    game.walletGiftInstalled = true
+  end
+  if not game.walletGiftDialogueInstalled then
+    g.PlayTextLines = function(...) return game:ObserveWalletGiftDialogue(g, dialogue, ...) end
+    game.walletGiftDialogueInstalled = true
+  end
   return true
 end
 

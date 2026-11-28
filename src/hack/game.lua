@@ -28,6 +28,7 @@ Game.PrepareScene = Scene.submit
 Game.SceneReceipts = Scene.receipts
 Game.ReadGiftResource = HubWalletGift.hasResource
 Game.PayGiftResources = HubWalletGift.spendResources
+Game.ObserveWalletGiftDialogue = HubWalletGift.observeDialogue
 
 function Game:HubWalletBalance(seat, resource)
   return HubWallet.balance(self, rom.game, seat, resource)
