@@ -6,14 +6,14 @@ const profileStatus = document.getElementById("profileStatus");
 function renderProfile(result) {
   const lines = [
     `${result.privateProfile} · authority=${result.authority}${result.listener ? ` · ${result.listener}` : ""}`,
-    `checkpoint=${result.checkpoint ?? 0} · ${result.checkpointState}`,
+    `checkpoint=${result.checkpoint ?? "—"} · ${result.checkpointState}`,
   ];
   if (result.endpoint) lines.push(`TCP ${result.endpoint}`);
   if (result.reason) lines.push(result.reason);
   if (result.warning) lines.push(result.warning);
   for (const player of result.roster ?? []) {
     const role = player.primary ? " 原版英雄" : "";
-    const connection = player.connected ? "在线" : "离线";
+    const connection = player.connected == null ? "状态未知" : player.connected ? "在线" : "离线";
     lines.push(`席位 ${player.seat} · ${player.name}${role} · ${connection}`);
   }
   if (result.progress?.length) lines.push("", "已提交进度", ...result.progress);

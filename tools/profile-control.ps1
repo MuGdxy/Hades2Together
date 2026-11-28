@@ -144,9 +144,14 @@ function Initialize-PrivateProfile([string]$Root, [string]$Name, [string[]]$Name
     foreach ($pin in $privatePlugins.GetEnumerator()) {
         $sources[$pin.Key] = Get-PrivatePin "$dependencies/$($pin.Key)" $pin.Value
     }
-    $loaderRoot = "$Root/mod/ReturnOfModding"
+    # A failed or interrupted copy leaves only its private staging directory.
+    # Publishing the directory also fails if the final name was taken meanwhile.
+    $parent = Split-Path -Parent $Root
+    $temporary = Join-Path $parent ('.prepare-' + [Guid]::NewGuid().ToString('N'))
+    $null = New-Item -ItemType Directory -Path $temporary -ErrorAction Stop
+    $loaderRoot = "$temporary/mod/ReturnOfModding"
     $plugins = "$loaderRoot/plugins"
-    $null = [IO.Directory]::CreateDirectory("$Root/sandbox/Hades2Together")
+    $null = [IO.Directory]::CreateDirectory("$temporary/sandbox/Hades2Together")
     $null = [IO.Directory]::CreateDirectory("$loaderRoot/config")
     Write-PrivateText "$loaderRoot/config/Hell2Modding-Hell2Modding-GUI.cfg" "is_open_at_startup = false`nonboarded = true`n"
     foreach ($entry in $sources.GetEnumerator()) {
@@ -167,9 +172,10 @@ config.privateCrossroads = true
 config.bindAddress = "$bind"
 return config
 "@
-    Write-PrivateText "$Root/roster.txt" (($Names -join "`n") + "`n")
-    Write-PrivateText "$Root/authority.json" (@{ game = $game; bind = "$bind" } | ConvertTo-Json -Compress)
-    Write-PrivateText "$Root/profile.id" $Name
+    Write-PrivateText "$temporary/roster.txt" (($Names -join "`n") + "`n")
+    Write-PrivateText "$temporary/authority.json" (@{ game = $game; bind = "$bind" } | ConvertTo-Json -Compress)
+    Write-PrivateText "$temporary/profile.id" $Name
+    [IO.Directory]::Move($temporary, $Root)
 }
 
 function Get-PrivateProcess([string]$Root, [string]$Exe) {
@@ -242,39 +248,42 @@ function Get-PrivateStatus([string]$Root, [string]$Name, $Metadata) {
     $exe = Join-Path $Metadata.game 'Ship\Hades2.exe'
     $process = Get-PrivateProcess $Root $exe
     $token = Read-PrivateText "$Root/active.run" 32
+    $hasRun = $token -cmatch '\A[0-9a-f]{32}\z'
     $result = @{
         privateProfile = $Name; authority = 'stopped'; endpoint = "$($Metadata.bind):27780"; primary = 1
-        checkpoint = 0; checkpointState = 'none'; roster = @(); progress = @(); current = @()
+        checkpoint = if ($hasRun) { $null } else { 0 }
+        checkpointState = if ($hasRun) { 'unavailable' } else { 'none' }
+        roster = @(); progress = @(); current = @()
     }
-    if ($process) { $result.authority = 'starting'; $result.pid = $process.Id }
+    if ($process) { $result.authority = 'status-unavailable'; $result.pid = $process.Id }
     $status = $null
-    if ($token -cmatch '\A[0-9a-f]{32}\z') {
+    if ($hasRun) {
         $statusPath = "$(Get-PrivatePath "$Root/sandbox/Hades2Together")/status.txt"
-        for ($i = 0; $i -lt 4; $i++) {
-            try { $status = Read-PrivateText $statusPath } catch [IO.IOException] { $status = $null }
-            if ($status -cmatch "(?m)^privateProfile=$Name run=$token checkpoint=(\d+) checkpointState=(\w+)\r?$" -and
-                $status -cmatch 'privateStatus=complete\r?\n\z') {
-                $null = $status -cmatch "(?m)^privateProfile=$Name run=$token checkpoint=(\d+) checkpointState=(\w+)\r?$"
+        $attempts = if ($process) { 4 } else { 1 }
+        for ($i = 1; $i -le $attempts; $i++) {
+            try { $candidate = Read-PrivateText $statusPath } catch [IO.IOException] { $candidate = $null }
+            if ($candidate -cmatch '(?:\A|\n)privateStatus=complete\r?\n\z' -and
+                $candidate -cmatch "(?m)^privateProfile=$Name run=$token checkpoint=([0-9]{1,16}) checkpointState=(starting|pending|committed|failed|closing)\r?$") {
+                $status = $candidate
                 $result.checkpoint = [long]$Matches[1]
                 $result.checkpointState = $Matches[2]
-                if ($process) {
-                    $result.authority = 'running'
-                    if ($status -cmatch '(?m)^privateListener=([^\r\n]+)') { $result.listener = $Matches[1] }
-                } elseif ($result.checkpointState -ne 'none') {
-                    $result.checkpointState = 'last-observed-' + $result.checkpointState
-                }
-                if ($status -cmatch '(?m)^checkpointReason=([^\r\n]+)') { $result.reason = $Matches[1] }
-                if ($status -cmatch '(?m)^checkpointWarning=([^\r\n]+)') { $result.warning = $Matches[1] }
-                $result.progress = @($status -split '\r?\n' | Where-Object { $_ -cmatch '^committed' })
-                if ($process) {
-                    $result.current = @($status -split '\r?\n' | Where-Object {
-                        $_ -cmatch '^(hubQuest|hubQuestCredit|hubWallet|hubSpend|hubGift|gardenPlot|gardenOutcome|gardenCredit)='
-                    })
-                }
                 break
             }
-            if (!$process -or !$status) { break }
-            Start-Sleep -Milliseconds 20
+            if ($i -lt $attempts) { Start-Sleep -Milliseconds 20 }
+        }
+        if ($status) {
+            if ($process) {
+                $result.authority = if ($result.checkpointState -ceq 'starting') { 'starting' } else { 'running' }
+                if ($status -cmatch '(?m)^privateListener=([^\r\n]+)') { $result.listener = $Matches[1] }
+                $result.current = @($status -split '\r?\n' | Where-Object {
+                    $_ -cmatch '^(hubQuest|hubQuestCredit|hubWallet|hubSpend|hubGift|gardenPlot|gardenOutcome|gardenCredit)='
+                })
+            } else {
+                $result.checkpointState = 'last-observed-' + $result.checkpointState
+            }
+            if ($status -cmatch '(?m)^checkpointReason=([^\r\n]+)') { $result.reason = $Matches[1] }
+            if ($status -cmatch '(?m)^checkpointWarning=([^\r\n]+)') { $result.warning = $Matches[1] }
+            $result.progress = @($status -split '\r?\n' | Where-Object { $_ -cmatch '^committed' })
         }
         $closed = Read-PrivateJson "$Root/closed.json"
         if (!$process -and $closed -and $closed.token -ceq $token) {
@@ -282,12 +291,18 @@ function Get-PrivateStatus([string]$Root, [string]$Name, $Metadata) {
             $result.checkpointState = 'stopped-after-checkpoint'
         }
     }
-    if ($result.authority -eq 'starting' -and [DateTime]::UtcNow -gt $process.StartTime.ToUniversalTime().AddSeconds(15)) {
-        $result.reason = 'The owned process has not published private Lua status. Check the mod log in this profile.'
+    if ($result.authority -ceq 'status-unavailable') {
+        $result.reason = 'Waiting for a complete status receipt from the current authority.'
+        if ([DateTime]::UtcNow -gt $process.StartTime.ToUniversalTime().AddSeconds(15)) {
+            $result.reason = 'No complete status receipt from the current authority. Check the mod log in this profile.'
+        }
     }
     for ($i = 1; $i -le 4; $i++) {
+        $connected = if (!$process) { $false } elseif ($status -cmatch "(?m)^profileSeat=$i connected=(true|false)\r?$") {
+            $Matches[1] -ceq 'true'
+        }
         $result.roster += @{ seat = $i; name = $Metadata.names[$i - 1]; primary = $i -eq 1
-            connected = [bool]($process -and $status -cmatch "(?m)^profileSeat=$i connected=true\r?$") }
+            connected = $connected }
     }
     return $result
 }
