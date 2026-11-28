@@ -34,6 +34,7 @@ OPTIONAL_MENU_OPENERS = {
     "UseWeaponShop", "OpenMetaUpgradeCardScreen",
 }
 SURVIVOR_USE_HANDLERS = {"UseLoot", "UseConsumableItem", "UseHealthFountain"}
+ZERO_STOCK_COSTS = re.compile(r"[A-Za-z][A-Za-z0-9_]*/0(?:\+[A-Za-z][A-Za-z0-9_]*/0)*")
 WEAPON_PREDEBIT_ERROR = "_string__Main___169___string__WeaponShopLogic___510__attempt_to_index_field______a_nil_value_"
 BROWSE_SCREENS = {
     "GhostAdmin": {"GhostAdminScrollUp", "GhostAdminScrollDown", "GhostAdminSelectCategory",
@@ -202,15 +203,18 @@ class Snapshot:
             actors.append(actor)
         return actors if len(set(actors)) == 4 else []
 
+    def stock_room_ready(self):
+        return (self.summary.get("roomReady") == "true" and self.summary.get("map") == self.map
+                and self.summary.get("instance") == self.world.get("instance")
+                and self.summary.get("mapGeneration") == self.world.get("generation"))
+
     def survivor_roster(self, offer, presentation=False):
         world = self.world
         primary, survivor = world.get("primarySeat"), offer.get("survivorSeat")
         if (self.phase != ("presentation" if presentation else "active")
                 or (not presentation and world.get("screen") != "none") or world.get("primaryDown") != "true"
                 or not self.members or primary not in SEATS or survivor not in SEATS or primary == survivor
-                or self.summary.get("roomReady") != "true" or self.summary.get("map") != self.map
-                or self.summary.get("instance") != world.get("instance")
-                or self.summary.get("mapGeneration") != world.get("generation")):
+                or not self.stock_room_ready()):
             return []
         reported = world.get("downSeats")
         declared = [] if reported in {None, "none"} else reported.split("/")
@@ -253,7 +257,7 @@ class Snapshot:
         zero_costs = offer.get("zeroCosts", "")
         if (offer.get("mode") != "survivorUse" or not number(offer.get("id")) or not offer.get("object")
                 or any(field in offer for field in ("cost", "healthCost", "encounterCost"))
-                or ("zeroCosts" in offer and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*/0(?:\+[A-Za-z][A-Za-z0-9_]*/0)*", zero_costs))
+                or ("zeroCosts" in offer and not ZERO_STOCK_COSTS.fullmatch(zero_costs))
                 or offer.get("autoActivate") not in {None, "false"}):
             return []
         handler = offer.get("handler")
@@ -332,6 +336,7 @@ class Evidence:
         self.browse_attempts = []
         self.browse_seen = None
         self.rooms = {}
+        self.room_party = None
         self.milestones = {}
         self.nights = defaultdict(list)
         self.active_bosses = set()
@@ -355,6 +360,74 @@ class Evidence:
             "record": event["seq"], "at": event["at"],
         }
 
+    def primary_room_roster(self, snapshot, presentation=False):
+        established = self.room_party
+        world = snapshot.world
+        primary = world.get("primarySeat")
+        if (not established or established["identity"] != snapshot.identity or established["members"] != snapshot.members
+                or established["scope"] != self.stock_room_scope(world) or not snapshot.stock_room_ready()
+                or snapshot.phase != ("presentation" if presentation else "active")
+                or primary not in SEATS or established["primary"] != primary
+                or world.get("primaryDown") != "false" or world.get("heroDead") != "false"
+                or world.get("handlingDeath") != "false"
+                or (not presentation and (world.get("inputAllowed") != "true" or world.get("screen") != "none"
+                                          or world.get("dialogue") not in {None, "none"}))):
+            return []
+        reported = world.get("downSeats")
+        declared = [] if reported in {None, "none"} else reported.split("/")
+        if len(declared) != len(set(declared)) or not set(declared).issubset(SEATS - {primary}):
+            return []
+        roster = []
+        actorless = set()
+        for seat, expected in zip(sorted(SEATS), established["actors"]):
+            slot = snapshot.slots[seat]
+            actor = slot.get("actor")
+            if (seat != primary and actor == "none" and slot.get("inputBound") == slot.get("eligible") == "false"
+                    and (seat in declared or slot.get("reason") == "guest down in this room")):
+                actorless.add(seat)
+                roster.append("none")
+                continue
+            hero = snapshot.heroes.get(actor, {})
+            hp = hero.get("hp", "")
+            if actor != expected or hero.get("seat") != seat or hero.get("connected") == "false":
+                return []
+            if (seat != primary and hero.get("alive") == "false" and slot.get("eligible") == "false"
+                    and re.fullmatch(r"0(?:\.0+)?/\S+", hp)):
+                roster.append("none")
+                continue
+            if (hero.get("alive") != "true" or slot.get("inputBound") != "true"
+                    or (seat == primary and actor != world.get("primaryActor"))
+                    or not re.fullmatch(r"(?:[1-9][0-9]*(?:\.[0-9]+)?|0\.[0-9]*[1-9][0-9]*)/\S+", hp)
+                    or (not presentation and slot.get("eligible") != "true")):
+                return []
+            roster.append(actor)
+        return roster if "none" in roster and (reported is None or set(declared) == actorless) else []
+
+    def primary_room_action(self, snapshot, offer):
+        kind, mode = offer.get("kind"), offer.get("mode")
+        handler, subject = offer.get("handler"), offer.get("object")
+        cost, zero_costs = offer.get("cost"), offer.get("zeroCosts")
+        if (any(field in offer for field in ("healthCost", "encounterCost", "survivorSeat", "survivorActor"))
+                or offer.get("autoActivate") not in {None, "false"}
+                or (cost not in {None, ""} and not ZERO_STOCK_COSTS.fullmatch(cost))
+                or (zero_costs is not None and not ZERO_STOCK_COSTS.fullmatch(zero_costs))):
+            return []
+        world = snapshot.world
+        clear = (kind == "clear" and mode == "clear" and world.get("encounterState") == "active"
+                 and offer.get("key") == world.get("encounter") and offer.get("wave") == world.get("wave")
+                 and offer.get("method") in {"kill", "damage"})
+        pickup = (kind == "interact" and handler in SURVIVOR_USE_HANDLERS
+                  and offer.get("required") == "true" and offer.get("key") == subject)
+        exit_ = (kind == "exit" and handler == "AttemptUseDoor" and offer.get("destinationMode") == "assigned"
+                 and offer.get("destination") not in {None, "none", "unknown"} and offer["destination"] == offer.get("key"))
+        if clear or (mode == "use" and number(offer.get("id")) and subject not in {None, "none", "unknown"} and (pickup or exit_)):
+            return self.primary_room_roster(snapshot)
+        return []
+
+    def action_source(self, snapshot, offer):
+        return (snapshot.actors or (snapshot.phase == "presentation" and offer.get("kind") != "clear")
+                or snapshot.survivor_action(offer) or self.primary_room_action(snapshot, offer))
+
     def begin_action(self, intent):
         before = self.last
         require(before and not self.pending and not self.replay, "Action journal overlaps an unresolved request")
@@ -370,10 +443,7 @@ class Evidence:
             require(intent.get("clearSettled") == offer["clearSettled"], "Clear intent omitted its settled stock request")
         require(not self.already_browsed(before, offer), "This stock menu navigation was already attempted at this position")
         survivor = before.survivor_action(offer)
-        require(before.actors or before.phase == "presentation" or survivor,
-                "Action has no four-actor, stock presentation or eligible survivor readback")
-        require(before.actors or intent["kind"] != "clear" or survivor,
-                "Clear needs four verified actors or an eligible survivor in the source room")
+        require(self.action_source(before, offer), "Action has no four-actor, stock presentation or eligible same-room party readback")
         if offer.get("survivorSeat") or offer.get("survivorActor") or offer.get("mode") == "survivorUse":
             require(survivor and all(intent.get(key) == offer.get(key) for key in ("survivorSeat", "survivorActor")),
                     "Stock action disagrees with its exact native survivor")
@@ -482,7 +552,7 @@ class Evidence:
                     "Authority action receipt disagrees with the offered survivor")
         if state != "completed":
             return
-        gather_site = (self.gather_scope(before.world), offer.get("id"))
+        gather_site = (self.stock_room_scope(before.world), offer.get("id"))
         if gather_site in self.gather_fences:
             if self.advance_gather_health(gather_site, before, current, offer, ack):
                 self.confirm_action(intent, before, current, ack)
@@ -674,7 +744,7 @@ class Evidence:
         return None
 
     @staticmethod
-    def gather_scope(world):
+    def stock_room_scope(world):
         return tuple(world.get(field) for field in ("generation", "map", "night", "instance"))
 
     @staticmethod
@@ -690,7 +760,7 @@ class Evidence:
     def gather_node(snapshot, offer):
         node = snapshot.stock_fact("nodeHealth", offer["id"])
         if (node.get("id") == offer["id"] and node.get("resource") == offer["resource"]
-                and Evidence.gather_scope(node) == Evidence.gather_scope(snapshot.world)):
+                and Evidence.stock_room_scope(node) == Evidence.stock_room_scope(snapshot.world)):
             return node
         return {}
 
@@ -711,12 +781,12 @@ class Evidence:
         intent, source = self.pending
         offer = failure["offer"]
         if (not self.settled_gathering_room(current) or current.actors != source.actors
-                or self.gather_scope(current.world) != self.gather_scope(source.world)):
+                or self.stock_room_scope(current.world) != self.stock_room_scope(source.world)):
             return
         raw = current.stock_fact("nodeHealth", offer["id"])
         if raw and self.gather_node(current, offer).get("swingSettled") != "true":
             return
-        key = (self.gather_scope(source.world), offer["id"])
+        key = (self.stock_room_scope(source.world), offer["id"])
         retirement = {"request": intent["request"], "token": intent["token"], "offer": offer,
                       "before": source.world, "after": current.world, "ack": failure["ack"], "actors": current.actors,
                       "resourceBefore": source.stock_fact("resource", offer["resource"]).get("value"),
@@ -736,7 +806,7 @@ class Evidence:
         offer = retirement["offer"]
         resource = current.stock_fact("resource", offer["resource"]).get("value")
         if (not self.settled_gathering_room(current) or current.actors != retirement["actors"]
-                or self.gather_scope(current.world) != self.gather_scope(retirement["before"])
+                or self.stock_room_scope(current.world) != self.stock_room_scope(retirement["before"])
                 or resource != retirement["resourceAtRetirement"]):
             self.gather_window = None
             return
@@ -748,11 +818,11 @@ class Evidence:
         self.gather_outcomes[request] = {"request": request, "node": node, "nodeHealthBefore": offer["nodeHealth"],
                                          "resourceBefore": retirement["resourceBefore"], "resourceAfter": resource}
         self.gather_records.append(("observed_gathering", self.gather_outcomes[request]))
-        self.gather_health[(self.gather_scope(current.world), offer["id"])] = node["value"]
+        self.gather_health[(self.stock_room_scope(current.world), offer["id"])] = node["value"]
         self.gather_window = None
 
     def fresh_gathering_offer(self, snapshot, offer):
-        site = (self.gather_scope(snapshot.world), offer.get("id"))
+        site = (self.stock_room_scope(snapshot.world), offer.get("id"))
         retirement = self.gather_fences.get(site)
         if not retirement:
             return True
@@ -778,7 +848,7 @@ class Evidence:
                 and ack.get("resourceBefore") == baseline
                 and self.stock_ore_delta(health, after, baseline, balance),
                 "Fresh stock swing receipt disagrees with its original node, health or wallet")
-        if (self.gather_scope(current.world) != site[0] or current.actors != source.actors
+        if (self.stock_room_scope(current.world) != site[0] or current.actors != source.actors
                 or not self.settled_gathering_room(current)):
             return False
         node = self.gather_node(current, offer)
@@ -1016,10 +1086,10 @@ class Evidence:
         self.pending = None
         self.blocked_action = None
 
-    @staticmethod
-    def pickup_subject(offer, before):
+    def pickup_subject(self, offer, before):
         subject = offer.get("object")
-        source = (before.actors if offer.get("mode") == "use" else before.survivor_use(offer))
+        source = ((before.actors or self.primary_room_action(before, offer)) if offer.get("mode") == "use"
+                  else before.survivor_use(offer))
         if (offer.get("kind") == "interact" and offer.get("handler") == "UseLoot"
                 and number(offer.get("id")) and subject and subject == offer.get("key")
                 and source and before.world.get("screen") == "none"
@@ -1061,13 +1131,14 @@ class Evidence:
         if offer.get("mode") == "survivorUse":
             source_actors = before.survivor_use(offer)
             arrived_actors = current.survivor_roster(offer, presentation=True)
+        elif not before.actors:
+            source_actors = self.primary_room_action(before, offer)
+            arrived_actors = self.primary_room_roster(current, presentation=True)
         else:
             source_actors, arrived_actors = before.actors, current.bindings
         if not arrived_actors or arrived_actors != source_actors:
             return
-        require(current.summary.get("roomReady") == "true"
-                and all(current.summary.get(field) == world.get(field) for field in ("map", "instance"))
-                and current.summary.get("mapGeneration") == world.get("generation"),
+        require(current.stock_room_ready(),
                 "The bound seats do not belong to the stock pickup room")
         self.presentations.append({"request": intent["request"], "token": intent["token"],
                                    "sourceId": subject[0], "sourceName": subject[1],
@@ -1160,7 +1231,7 @@ class Evidence:
                           and not self.deferred_approach(snapshot, offer)
                           and self.fresh_gathering_offer(snapshot, offer)
                           and self.valid_clear_restart(snapshot, offer)
-                          and (snapshot.actors or snapshot.phase == "presentation" or snapshot.survivor_action(offer))]
+                          and self.action_source(snapshot, offer)]
         return view
 
     @staticmethod
@@ -1332,6 +1403,9 @@ class Evidence:
                     and current.map == current.summary.get("map"), "Four actors do not belong to the reported stock room")
             known = self.rooms.setdefault(current.generation, current.map)
             require(known == current.map, "Playable room identity changed inside its generation")
+            if current.phase == "active" and current.stock_room_ready() and current.night and number(current.world.get("instance")):
+                self.room_party = {"identity": current.identity, "members": current.members, "actors": current.actors,
+                                   "scope": self.stock_room_scope(current.world), "primary": current.world.get("primarySeat")}
         for request, receipt in current.acks.items():
             expired = self.dispatch_expiries.get(request)
             require(not expired or expired["ack"] == receipt, "Authority changed an expired dispatch receipt")
@@ -1925,7 +1999,8 @@ def recover_pending(stage, journal, payload, current, intent):
     exact_offer = current.offered.get(intent["token"], {})
     if (request in journal.queued or request in current.acks or payload.get("queued") is not False
             or current.world["generation"] != intent["generation"]
-            or any(exact_offer.get(field) != intent[field] for field in ("kind", "key"))):
+            or any(exact_offer.get(field) != intent[field] for field in ("kind", "key"))
+            or not journal.evidence.action_source(current, exact_offer)):
         return
     if intent.get("survivorSeat") and (not current.survivor_action(exact_offer) or any(
             exact_offer.get(key) != intent.get(key) for key in ("survivorSeat", "survivorActor"))):
