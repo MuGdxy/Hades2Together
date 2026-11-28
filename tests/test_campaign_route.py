@@ -67,6 +67,19 @@ class CampaignRouteTest(unittest.TestCase):
         state["offers"].pop(0)
         self.assertEqual(next_action(state, "main", ())["op"], "wait")
 
+    def test_selene_advances_stock_dialogue_then_selects_a_live_spell(self):
+        state = view(offer("cast-b", "spell", "Polymorph"),
+                     offer("cast-a", "spell", "Potion"),
+                     offer("continue", "advance", "SeleneFirstPickUp"),
+                     phase="presentation", room="F_Combat03")
+        self.action(state, "continue")
+        state["offers"].pop()
+        self.action(state, "cast-b")
+        state["offers"].reverse()
+        self.action(state, "cast-b")
+        history = [{"token": "cast-b", "generation": "1"}]
+        self.action(state, "cast-a", history=history)
+
     def test_shared_dialogue_choice_is_deterministic(self):
         state = view(offer("accept", "choice", "Choice_MorosAccept"),
                      offer("decline", "choice", "Choice_MorosDecline"), phase="presentation")

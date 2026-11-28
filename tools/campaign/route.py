@@ -369,7 +369,7 @@ def _choose(view, target, history, facts, milestones):
     if phase in {"loading", "credits", "transition", "death"}:
         return _wait(f"stock {phase} in {room}")
     if phase == "presentation":
-        menu_kinds = {"boon", "claim", "quest", "questView", "recipe", "craft", "browse",
+        menu_kinds = {"boon", "spell", "claim", "quest", "questView", "recipe", "craft", "browse",
                       "gift", "equip", "plant", "buy", "close"}
         offers = [offer for offer in offers if offer["kind"] in menu_kinds]
         if not offers:
@@ -389,9 +389,9 @@ def _choose(view, target, history, facts, milestones):
     claim = first("claim", lambda offer: offer.get("seat") in {"2", "3", "4"})
     if claim:
         return _take(claim)
-    boon = first("boon")
-    if boon:
-        return _take(boon)
+    reward_choice = first("spell") or first("boon")
+    if reward_choice:
+        return _take(reward_choice)
 
     encounter = world.get("encounterState")
     clear = first("clear")
