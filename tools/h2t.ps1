@@ -171,6 +171,8 @@ if ($Command -and $Command.Count -gt 0) {
                 Write-Output 'stage env <id> enemy <type> <count> <hp> | boon <seed> PoseidonUpgrade | door <id>'
                 Write-Output 'stage env <id> handoff [mapGeneration] | kill-all [mapGeneration]'
                 Write-Output 'stage prepare <id> Campaign | stage env <id> campaign <requestId> <mapGeneration> <offeredToken>'
+                Write-Output 'stage prepare <id> Guardian Hecate|Scylla|Cerberus|Chronos|Polyphemus|Eris|Prometheus|Typhon'
+                Write-Output 'stage env <id> guardian <requestId> <mapGeneration> <offeredToken>'
                 Write-Output 'For HandoffPrimaryDown, connect a guest seat (2-4) after start. Use status to check handoffReady; the handoff places that survivor in range.'
                 Write-Output 'After handoff, status shows before, current room and players, and revival readback for the downed variants.'
                 Write-Output 'stage quest <id> status <quest> | cash-out <quest> | claim <seat> <quest>'

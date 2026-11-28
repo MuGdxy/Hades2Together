@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory, Position = 0)][ValidateSet('Hub_Main', 'QuestUnlockMoros', 'DoraGift', 'MysteryGarden', 'F_Combat01', 'RoomBoundary', 'NightBoundary', 'Campaign')][string]$Stage,
+    [Parameter(Mandatory, Position = 0)][ValidateSet('Hub_Main', 'QuestUnlockMoros', 'DoraGift', 'MysteryGarden', 'F_Combat01', 'RoomBoundary', 'NightBoundary', 'Campaign', 'Guardian')][string]$Stage,
     [Parameter(Mandatory)][string]$Out,
     [Parameter(Mandatory)][string]$GameRoot,
     [Parameter(Mandatory)][string]$PlayerLoader,
@@ -9,7 +9,8 @@ param(
     [ValidateSet('Seeded', 'Harvestable')][string]$GardenState = 'Seeded',
     [ValidateSet('Combat', 'DoorReady', 'BoonReady')][string]$CombatState = 'Combat',
     [ValidateSet('Affordable', 'Unaffordable', 'Ineligible')][string]$DoraState = 'Affordable',
-    [ValidateSet('HandoffBefore', 'HandoffAfter', 'HandoffGuestDown', 'HandoffPrimaryDown', 'DepartureReady', 'Departed', 'Returned')][string]$BoundaryState
+    [ValidateSet('HandoffBefore', 'HandoffAfter', 'HandoffGuestDown', 'HandoffPrimaryDown', 'DepartureReady', 'Departed', 'Returned')][string]$BoundaryState,
+    [string]$Guardian
 )
 $ErrorActionPreference = 'Stop'
 $Stage = switch ($Stage) {
@@ -21,7 +22,14 @@ $Stage = switch ($Stage) {
     'RoomBoundary' { 'RoomBoundary' }
     'NightBoundary' { 'NightBoundary' }
     'Campaign' { 'Campaign' }
+    'Guardian' { 'Guardian' }
 }
+if ($Stage -eq 'Guardian') {
+    $guardianPresets = Import-PowerShellDataFile "$PSScriptRoot/stages/guardian-presets.psd1"
+    if (!$Guardian) { $Guardian = 'Hecate' }
+    if ($Guardian -cnotin $guardianPresets.Keys) { throw 'Choose a normal Guardian variant.' }
+    $guardianPreset = $guardianPresets[$Guardian]
+} elseif ($PSBoundParameters.ContainsKey('Guardian')) { throw '-Guardian applies to Guardian.' }
 if ($Stage -ne 'DoraGift' -and $PSBoundParameters.ContainsKey('DoraState')) {
     throw '-DoraState applies to DoraGift.'
 }
@@ -65,6 +73,7 @@ if ($boundaryStates.ContainsKey($Stage)) {
     $BoundaryState = $boundaryStates[$Stage] | Where-Object { $_ -eq $BoundaryState }
 } elseif ($BoundaryState) { throw '-BoundaryState applies to RoomBoundary or NightBoundary.' }
 $map = if ($BoundaryState) { $boundaryMaps[$BoundaryState] }
+    elseif ($guardianPreset) { $guardianPreset.Map }
     elseif ($Stage -eq 'Campaign') { 'F_Opening01' }
     elseif ($Stage -eq 'F_Combat01') { 'F_Combat01' } else { 'Hub_Main' }
 $hubMap = $map -in 'Hub_Main', 'Hub_PreRun'
@@ -146,26 +155,43 @@ if ($emptyCombat) {
         "`n`t" + 'elseif currentRoom.Encounters ~= nil then' + "`n" + '$1'
     ) 'RoomLogic initial encounter start'
 }
+if ($guardianPreset) {
+    $runLogic = [IO.File]::ReadAllText("$game/Content/Scripts/RunLogic.lua")
+    $bootstrap = [IO.File]::ReadAllText("$PSScriptRoot/stages/guardian-start.lua").
+        Replace('__H2T_GUARDIAN__', $Guardian).Replace('__H2T_ENCOUNTER__', $guardianPreset.Encounter)
+    $runLogic = Replace-Once $runLogic '(?m)^function StartNewGame\b' (
+        $bootstrap + "`nfunction StartNewGame"
+    ) 'Guardian new game function'
+    $runLogic = Replace-Once $runLogic '(?m)^(\t\t)StartNewRun\( nil, \{ RoomName = mapName, StartingBiome = "F" \} \)(?=\r?$)' (
+        ('$1if mapName == "' + $map + '" then') +
+        "`n`t`t`tstartGuardianStage(mapName)`n`t`telse`n`t`t`t" +
+        'StartNewRun( nil, { RoomName = mapName, StartingBiome = "F" } )' + "`n`t`tend"
+    ) 'Guardian initial run creation'
+}
 $menu = [IO.File]::ReadAllText("$repo/src/hack/menu.lua")
-if ($Stage -eq 'Campaign') {
+if ($Stage -in 'Campaign', 'Guardian') {
+    $verb = $Stage.ToLowerInvariant()
+    $dispatch = if ($Stage -eq 'Campaign') { 'CampaignBoot.submit(Campaign, game, verb, words)' }
+        else { 'Campaign.submit(game, verb, words)' }
+    $bootWrite = if ($Stage -eq 'Campaign') { "    CampaignBoot.write(report, game)`n" } else { '' }
     $menu = Replace-Once $menu '(?m)^    return game:PrepareScene\(verb, words\)' (
-        '    if verb == "campaign" then return CampaignBoot.submit(Campaign, game, verb, words) end' + "`n" +
-        '    return nil, "campaign-action-required"'
-    ) 'campaign command dispatch'
+        ('    if verb == "{0}" then return {1} end' -f $verb, $dispatch) + "`n" +
+        ('    return nil, "{0}-action-required"' -f $verb)
+    ) 'stock action command dispatch'
     $menu = Replace-Once $menu '(?m)^    report:close\(\)' (
-        '    CampaignBoot.write(report, game)' + "`n" +
+        $bootWrite +
         '    Campaign.write(report, game)' + "`n" +
         '    StageReport.write(report, game)' + "`n    report:close()"
-    ) 'campaign status publisher'
+    ) 'stock action status publisher'
     $menu = @'
-local CampaignBoot = import("hack/campaign_boot.lua")
 local Campaign = import("hack/campaign_actions.lua")
 local StageReport = import("hack/stage_report.lua")
 assert(type(Campaign.write) == "function" and type(Campaign.submit) == "function",
   "Campaign adapter must export write and submit")
 '@ + "`n" + $menu
+    if ($Stage -eq 'Campaign') { $menu = 'local CampaignBoot = import("hack/campaign_boot.lua")' + "`n" + $menu }
     $console = [IO.File]::ReadAllText("$repo/src/dev/console.lua")
-    $console = Replace-Once $console '(?m)^  if head == "help" then' @'
+    $consoleScope = @'
   if head == "env" and words[2] == "campaign" then
     if not Session.isAuthority(session) or not prepareScene then return "ERR env campaign requires local authority" end
     local request, reason = prepareScene(words[2], words)
@@ -174,7 +200,8 @@ assert(type(Campaign.write) == "function" and type(Campaign.submit) == "function
   end
   if head ~= "status" and head ~= "players" then return "ERR campaign-action-required" end
 $0
-'@ 'campaign queue scope'
+'@
+    $console = Replace-Once $console '(?m)^  if head == "help" then' ($consoleScope.Replace('campaign', $verb)) 'stock action queue scope'
 } else {
     $menu = Replace-Once $menu '(?m)^  -- A retained pre-seat-snapshot script' (
         '  Boundary.reserve(game)' + "`n" + '$0'
@@ -227,14 +254,16 @@ foreach ($item in Get-ChildItem -LiteralPath "$game/Content") {
     }
 }
 if ($hubMap -or $emptyCombat) { [IO.File]::WriteAllText("$content/Scripts/RoomLogic.lua", $roomLogic) }
-if ($emptyCombat) { [IO.File]::WriteAllText("$content/Scripts/RunLogic.lua", $runLogic) }
+if ($emptyCombat -or $guardianPreset) { [IO.File]::WriteAllText("$content/Scripts/RunLogic.lua", $runLogic) }
 $plugin = "$plugins/MuGdxy-Hades2Together"
 Copy-Item -LiteralPath "$repo/src" -Destination $plugin -Recurse
 [IO.File]::WriteAllText("$plugin/hack/menu.lua", $menu)
 [IO.File]::WriteAllText("$plugin/hack/stage_report.lua", $report)
-if ($Stage -eq 'Campaign') {
+if ($Stage -in 'Campaign', 'Guardian') {
     [IO.File]::WriteAllText("$plugin/dev/console.lua", $console)
-    Copy-Item -LiteralPath "$PSScriptRoot/stages/campaign-boot.lua" -Destination "$plugin/hack/campaign_boot.lua"
+    if ($Stage -eq 'Campaign') {
+        Copy-Item -LiteralPath "$PSScriptRoot/stages/campaign-boot.lua" -Destination "$plugin/hack/campaign_boot.lua"
+    }
     $adapter = "$PSScriptRoot/stages/campaign-actions.lua"
     if (Test-Path -LiteralPath $adapter -PathType Leaf) {
         Copy-Item -LiteralPath $adapter -Destination "$plugin/hack/campaign_actions.lua"
@@ -266,6 +295,7 @@ config.stageGardenState = "$selectedGardenState"
 config.stagePlayerSeats = { PlayerA = 1, PlayerB = 2, PlayerC = 3, PlayerD = 4 }
 $(if ($BoundaryState) { "config.stageBoundary = `"$BoundaryState`"" })
 $(if ($Stage -eq 'Campaign') { "config.stageWorldId = `"$([Guid]::NewGuid().ToString('N'))`"" })
+$(if ($guardianPreset) { "config.stageGuardian = { name = `"$Guardian`", encounter = `"$($guardianPreset.Encounter)`" }" })
 return config
 "@
 [IO.File]::WriteAllText("$plugin/config.lua", $authorityConfig)
@@ -286,10 +316,15 @@ if ($Stage -eq 'DoraGift') { [IO.File]::WriteAllText("$root/dora-state.txt", $se
 [IO.File]::WriteAllText("$root/garden-state.txt", $selectedGardenState)
 if ($BoundaryState) {
     [IO.File]::WriteAllText("$root/boundary-state.txt", $BoundaryState)
+}
+if ($guardianPreset) {
+    [IO.File]::WriteAllText("$root/guardian-state.txt", $Guardian)
+}
+if ($BoundaryState -or $guardianPreset) {
     [IO.File]::WriteAllText("$root/stage-map.txt", $map)
 }
 [IO.File]::WriteAllText("$root/stage-name.txt", $Stage)
-[pscustomobject]@{
+$prepared = [ordered]@{
     Stage = $Stage
     MorosState = $selectedMorosState
     CombatState = $selectedCombatState
@@ -302,3 +337,5 @@ if ($BoundaryState) {
     Endpoint = '127.0.0.1:27780'
     StageCommand = "$root/stage.ps1"
 }
+if ($guardianPreset) { $prepared.Guardian = $Guardian }
+[pscustomobject]$prepared

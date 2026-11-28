@@ -110,6 +110,7 @@
               <option value="F_Combat01">战斗 F_Combat01</option>
               <option value="RoomBoundary">同一夜换房</option>
               <option value="NightBoundary">出发与返营</option>
+              <option value="Guardian">守卫 · 独立战斗</option>
               <option value="Campaign">原版战役 · 手动调试</option>
             </select></label>
             <label id="stageVariantLabel" hidden>初始条件 <select name="variant" id="stageVariant"></select></label>
@@ -132,6 +133,16 @@
         </section>
       </div>
       <p id="stageMessage" role="status" aria-live="polite" hidden></p>
+      <section class="panel stage-panel" id="stageGuardian" hidden>
+        <h2>守卫遭遇</h2>
+        <dl class="stage-summary" id="stageGuardianFacts"></dl>
+        <ul id="stageGuardianActors"></ul>
+        <form id="stageGuardianAction">
+          <label>当前原版动作 <select name="token" id="stageGuardianOffer" required></select></label>
+          <button>执行所选动作</button>
+        </form>
+        <pre id="stageGuardianReceipts" class="stage-player-receipt" hidden></pre>
+      </section>
       <section class="panel stage-panel" id="stageCampaign">
         <h2>四人原版战役</h2>
         <form id="stageCampaignRun">

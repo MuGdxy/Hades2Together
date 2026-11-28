@@ -22,6 +22,7 @@ $combat = .\tools\prepare-stage.ps1 F_Combat01 @common -Out "$scratch\combat"
 $door = .\tools\prepare-stage.ps1 F_Combat01 @common -Out "$scratch\door" -CombatState DoorReady
 $boon = .\tools\prepare-stage.ps1 F_Combat01 @common -Out "$scratch\boon" -CombatState BoonReady
 $campaign = .\tools\prepare-stage.ps1 Campaign @common -Out "$scratch\campaign"
+$guardian = .\tools\prepare-stage.ps1 Guardian @common -Out "$scratch\hecate" -Guardian Hecate
 ```
 
 每次准备都创建独立目录。返回对象包含 `Stage`、`MorosState`、`GardenState`、`CombatState`、`State=staged`、`Scene=native-authority-package`、`Root`、`Endpoint` 和 `StageCommand`。`stage-name.txt`、`moros-state.txt`、`garden-state.txt` 和 `combat-state.txt` 标识目录。保留 `Root`，后续启动、玩家连接和控制命令都指向这个目录。准备完成时游戏仍关闭。
@@ -145,6 +146,45 @@ $env:H2T_STAGE_LOADER_PLUGINS = 'C:\dev\party-loader\ReturnOfModding\plugins'
 | 种植、收获 | `garden garden-seeded plant 583641`、`garden garden-ripe harvest 583640` | `gardenPlot` 显示原版地块、种植序号及请求状态。逐席比较 `gardenOutcome` 的抽取结果和 `gardenCredit` 的实际到账。 |
 
 命令发送结果与**权威回执**分开显示。敌人、祝福和门的设置请求会绑定所选房间的原版载入世代。世代已改变的网页请求需要刷新；房间在命令排队后切换时，以游戏的拒绝回执为准。原来的实时 `env kill-all` 继续操作普通本机权威。使用场景页或 `stage env <id> kill-all` 可明确限定到该场景。
+
+### 守卫
+
+在场景页选择 **守卫 · 独立战斗**，指定守卫和场景 ID，依次准备、启动和连接四席。相同的 CLI 操作如下。
+
+```powershell
+.\tools\h2t.ps1 stage prepare hecate Guardian Hecate
+.\tools\h2t.ps1 stage status hecate
+.\tools\h2t.ps1 stage start hecate
+.\tools\h2t.ps1 stage connect hecate all
+.\tools\h2t.ps1 stage status hecate
+```
+
+等到 `state=staged` 再启动，权威开始轮询后再连接。包状态 `staged` 只确认文件已生成。`guardian.world` 的 `map`、`generation`、`encounter` 和 `encounterState` 来自加载后的原版权威。匹配当前预设房间和遭遇时，`scoped=true`。`guardian.facts` 报告存活对象 ID、生命、阶段与受阻原因。已有 Hades II 权威运行时，场景启动会拒绝占用游戏进程和原有端口。
+
+| 变体 | 原版房间 | 普通遭遇 |
+| --- | --- | --- |
+| Hecate | `F_Boss01` | `BossHecate01` |
+| Scylla | `G_Boss01` | `BossScylla01` |
+| Cerberus | `H_Boss01` | `BossInfestedCerberus01` |
+| Chronos | `I_Boss01` | `BossChronos01` |
+| Polyphemus | `N_Boss01` | `BossPolyphemus01` |
+| Eris | `O_Boss01` | `BossEris01` |
+| Prometheus | `P_Boss01` | `BossPrometheus01` |
+| Typhon | `Q_Boss01` | `BossTyphonHead01` |
+
+网页在 **守卫遭遇** 中列出当前可执行的原版动作。CLI 从同一份 `status` 读取 `guardian.world.generation` 和所选 `guardian.offers[].guardianOffer`，再提交请求。
+
+```powershell
+$status = .\tools\h2t.ps1 stage status hecate | ConvertFrom-Json
+$offer = $status.guardian.offers | Where-Object kind -eq clear | Select-Object -First 1
+if ($offer) {
+    .\tools\h2t.ps1 stage env hecate guardian phase-1 $status.guardian.world.generation $offer.guardianOffer
+}
+```
+
+为每个新动作使用不同的请求 ID。用 `guardian.acks` 核对此请求的原版回调结果，再刷新。`clear` 按原版目标及其当前阶段执行一次操作，护盾、无敌、共享生命和演出仍由原版处理。遇到原版的下一句等待器时，刷新并执行新的 `advance`。同一清场请求等待原版结算页时，使用发布的 `close`。子请求的台词或菜单回执与父请求的回调返回各自独立。遭遇结束以 `encounterState=complete` 为准，原版退出后的房间以新的实际房间和世代为准。选择、走位、战斗机制及出口仍可走常规席位输入。当前无可用动作时，查看等待器、阻塞原因与目标，再按游戏要求操作。
+
+守卫包从禁用读写存档的新局直接加载所选原版房间。该次起点和战斗结果归属 `Guardian` 场景，独立于从原版开场开始的战役进度。
 
 ### 十字路口奖励操作
 

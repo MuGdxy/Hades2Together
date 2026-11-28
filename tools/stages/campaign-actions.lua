@@ -1,6 +1,7 @@
--- Loaded only by the disposable Campaign package.
+-- Loaded only by disposable Campaign and Guardian packages.
 local Session = import("protocol/session.lua")
 local Actions = import("protocol/actions.lua")
+local Guardian = import("hack/guardian_scope.lua")
 local Campaign = {}
 local navigationRevision = 1
 
@@ -15,18 +16,20 @@ local function line(report, first, fields)
 end
 
 local function isolated(game, g)
-  return config and config.stageName == "Campaign" and config.stageMap == "F_Opening01"
-    and config.stagePlayerSeats and game.session and Session.isAuthority(game.session)
+  if not (config and config.stagePlayerSeats and game.session and Session.isAuthority(game.session)
     and Session.capacity(game.session) == 4 and g and g.GetConfigOptionValue
-    and g.GetConfigOptionValue({ Name = "AllowSaveLoad" }) == false
+    and g.GetConfigOptionValue({ Name = "AllowSaveLoad" }) == false) then return end
+  if config.stageName == "Campaign" and config.stageMap == "F_Opening01" then return "campaign" end
+  if Guardian.configuration(config) and not game.privateCrossroads then return "guardian" end
 end
 
 local function stateFor(game)
-  local state = game.campaignActions
+  local field = config.stageName == "Guardian" and "guardianActions" or "campaignActions"
+  local state = game[field]
   if not state or state.session ~= game.session then
     state = { session = game.session, serial = 0, offers = {}, byToken = {}, requests = {}, acks = {},
       events = {}, eventSerial = 0, observed = {} }
-    game.campaignActions = state
+    game[field] = state
   elseif state.dialogueHook or state.exitHooks or state.useHooks then
     -- Retained legacy wrappers close over this whole table. Detach their
     -- action lease once, keeping the same live requests and receipts.
@@ -34,7 +37,7 @@ local function stateFor(game)
     for key, value in pairs(state) do adopted[key] = value end
     state.pending = nil
     adopted.dialogueHook, adopted.exitHooks, adopted.useHooks = nil, nil, nil
-    state, game.campaignActions = adopted, adopted
+    state, game[field] = adopted, adopted
   end
   return state
 end
@@ -490,7 +493,8 @@ end
 local function screenOffer(out, facts, ctx)
   local g, screen = ctx.g, ctx.screen
   if not screen or not g.HasWaitUntil then return end
-  local dialogue = ctx.game.campaignActions.dialogue
+  local state = stateFor(ctx.game)
+  local dialogue = state.dialogue
   if screen.Name == "Dialog" and g.HasWaitUntil("NarrativeLineNextInput") then
     ctx.world.dialogue, ctx.world.line, ctx.world.waiter = screen.ClipboardText, dialogue and dialogue.serial, "NarrativeLineNextInput"
     local lineState = dialogue and dialogue.screen == screen and dialogue or screen
@@ -513,7 +517,6 @@ local function screenOffer(out, facts, ctx)
   end
   local event = "ScreenInput" .. (screen.Name or "")
   if screen.Name ~= "Dialog" and screen.Components then
-    local state = ctx.game.campaignActions
     if state.menuScreen ~= screen then
       state.menuScreen, state.menuSerial = screen, (state.menuSerial or 0) + 1
     end
@@ -607,6 +610,16 @@ local function collect(ctx)
   world.wave = encounter and encounter.CurrentWaveNum or "none"
   world.required = ctx.load and count(g.MapState and g.MapState.RoomRequiredObjects) or "unknown"
   world.hostiles = "unknown"
+  local guardian = Guardian.configuration(config)
+  if guardian then
+    world.variant, world.expectedMap, world.expectedEncounter = guardian.name, config.stageMap, guardian.encounter
+    world.scoped = Guardian.room(config, g, ctx.load, world.generation) == true
+    if not world.scoped then
+      world.reason = ctx.load and "outside_guardian_room_or_encounter" or "room_load_unconfirmed"
+      return offers, facts
+    end
+    world.groupHealth, world.groupMaxHealth = encounter.GroupHealth, encounter.GroupMaxHealth
+  end
   if not ctx.load then return offers, facts end
   local actors = game:ReadActors()
   if g.ActiveEnemies and g.GetIds and type(g.GetIds({ Name = "EnemyTeam" })) == "table" then
@@ -615,6 +628,10 @@ local function collect(ctx)
   local phases = {}
   for _, enemy in ipairs(actors.enemies) do
     local unit = g.ActiveEnemies[enemy.id]
+    if guardian and unit then
+      fact(facts, "actor", unit.Name, "alive", { id = enemy.id, hp = unit.Health, maxHp = unit.MaxHealth,
+        phase = unit.CurrentPhase, stage = unit.AIStageActive, boss = unit.IsBoss == true })
+    end
     if unit and (unit.CurrentPhase or unit.IsBoss and unit.AIStageActive) then
       local phase = unit.CurrentPhase or unit.AIStageActive
       fact(facts, "bossPhase", unit.Name, phase,
@@ -649,6 +666,20 @@ local function collect(ctx)
     elseif reason then
       fact(facts, "blocked", "clear", reason)
     end
+  end
+  if guardian then
+    if ctx.screen and ctx.screen.Name == "Dialog" then
+      screenOffer(offers, facts, ctx)
+      for key, action in pairs(offers) do
+        if action.kind ~= "advance" then offers[key] = nil end
+      end
+    end
+    if not next(offers) then
+      world.reason = world.encounterState == "complete" and "stock_encounter_complete"
+        or ctx.screen and "stock_presentation_active"
+        or not world.inputAllowed and "stock_input_unavailable" or "no_live_target"
+    end
+    return offers, facts
   end
   if world.primaryDown and game.CampaignSurvivorUse then
     local lease, reason
@@ -871,7 +902,7 @@ local function refresh(state, ctx)
   local offers, facts = collect(ctx)
   if state.pending and state.pending.kill then
     offers = {}
-    guardianPresentation(state, ctx, offers)
+    if config.stageName ~= "Guardian" or ctx.world.scoped then guardianPresentation(state, ctx, offers) end
   end
   local upgraded = state.navigationRevision ~= navigationRevision
   state.navigationRevision = navigationRevision
@@ -1679,7 +1710,7 @@ local function pumpGuardianPresentation(parent, ctx)
       and view.screen.KeepOpen == false and view.tray.KeepOpen == false and not g.HasWaitUntil(row.event)
     if observed then row.screenClosed = true end
   else
-    local dialogue = ctx.game.campaignActions.dialogue
+    local dialogue = stateFor(ctx.game).dialogue
     if not screens.Dialog and not g.HasWaitUntil(row.event) then
       observed, row.screenClosed = true, true
     elseif dialogue and screens.Dialog == view.screen and dialogue.screen == view.screen
@@ -1926,7 +1957,8 @@ end
 
 function Campaign.write(report, game)
   local g = rom.game
-  if not isolated(game, g) then return end
+  local scope = isolated(game, g)
+  if not scope then return end
   local state = stateFor(game)
   if not state.exitRetryUpgrade then
     -- Older Campaign adapters used this exact reason only before sending Use.
@@ -1942,7 +1974,7 @@ function Campaign.write(report, game)
   installObservers(state, g, game)
   local ctx = worldFor(game, g)
   local facts = refresh(state, ctx)
-  restoreWeaponShop(state, ctx, facts)
+  if scope == "campaign" then restoreWeaponShop(state, ctx, facts) end
   if state.pending then
     local parent = state.pending
     if parent.presentation then
@@ -1957,19 +1989,19 @@ function Campaign.write(report, game)
       if not ok then finish(state, parent, "failed", reason) end
     end
   end
-  progress(state, ctx, facts)
-  line(report, "campaignWorld=1", ctx.world)
+  if scope == "campaign" then progress(state, ctx, facts) end
+  line(report, scope .. "World=1", ctx.world)
   for _, action in pairs(state.offers) do
     if (not state.pending or action.fields.parentRequest == state.pending.row.request) and not action.spent then
       local fields = { kind = action.kind, key = action.key, id = action.id }
       for key, value in pairs(action.fields) do fields[key] = value end
       rememberQuote(state, action, ctx.world.generation)
-      line(report, "campaignOffer=" .. action.token, fields)
+      line(report, scope .. "Offer=" .. action.token, fields)
     end
   end
-  for _, row in ipairs(facts) do line(report, "campaignFact=" .. row.kind, row) end
-  for _, row in ipairs(state.acks) do line(report, "campaignAck=" .. row.request, row) end
-  for _, row in ipairs(state.events) do line(report, "campaignEvent=" .. row.serial, row) end
+  for _, row in ipairs(facts) do line(report, scope .. "Fact=" .. row.kind, row) end
+  for _, row in ipairs(state.acks) do line(report, scope .. "Ack=" .. row.request, row) end
+  for _, row in ipairs(state.events) do line(report, scope .. "Event=" .. row.serial, row) end
 end
 
 local function validToken(value)
@@ -1978,10 +2010,11 @@ end
 
 function Campaign.submit(game, verb, words)
   local g = rom.game
-  if verb ~= "campaign" or not isolated(game, g) then return nil, "disposable Campaign authority required" end
+  local scope = isolated(game, g)
+  if not scope or verb ~= scope then return nil, "disposable " .. (verb == "guardian" and "Guardian" or "Campaign") .. " authority required" end
   local id, generation, token = words[3], words[4], words[5]
   if #words ~= 5 or words[1] ~= "env" or words[2] ~= verb or not validToken(id)
-    or not validToken(generation) or not validToken(token) then return nil, "invalid campaign arguments" end
+    or not validToken(generation) or not validToken(token) then return nil, "invalid " .. scope .. " arguments" end
   local state = stateFor(game)
   installObservers(state, g, game)
   local old = state.requests[id]
@@ -2005,7 +2038,8 @@ function Campaign.submit(game, verb, words)
   local continuation = ctx.presentation and current and current.fields.parentRequest
     and current.subject == ctx.presentation.subject
   local busy = state.pending and not continuation
-  if busy or generation ~= tostring(ctx.world.generation) or not issued or not current or current.spent then
+  if busy or generation ~= tostring(ctx.world.generation) or not issued or not current or current.spent
+    or scope == "guardian" and (not ctx.world.scoped or not quote) then
     row.reason = busy and "request_busy" or "offer_stale_or_unavailable"
     row.dispatched, row.pressed = false, false
     row.workerStarted, row.workerPending, row.workerInFlight = 0, 0, 0

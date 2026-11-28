@@ -63,6 +63,11 @@ local function publish()
   return rows
 end
 
+local function guardianConfig(name, map, encounterName)
+  return { stageName = "Guardian", stageMap = map, stagePlayerSeats = {},
+    stageGuardian = { name = name, encounter = encounterName } }
+end
+
 local function find(rows, field, value, kind)
   for _, row in ipairs(rows) do
     if row[field] == value and (not kind or row.kind == kind) then return row end
@@ -214,6 +219,27 @@ scheduled[5]()
 assert(authority:KillAllReceipt().canceled == 1 and not phased.IsDead)
 assert(authority:KillAll())
 assert(authority:KillAllReceipt().state == "empty" and not phased.IsDead)
+
+do
+  local campaignConfig = config
+  config = guardianConfig("Hecate", "F_Boss01", "BossHecate01")
+  room.Name, load.name, authority.map = "F_Boss01", "F_Boss01", "F_Boss01"
+  encounter.Name, room.H2TGuardianVariant = "BossHecate01", "Hecate"
+  local targets = assert(authority:CampaignKillTargets(2))
+  assert(targets[1].unit == phased and targets[1].mode == "damage")
+  assert(not authority:KillAll() and not authority:CampaignKillTargets(1))
+  g.GetLifeDataValue = function(args) return args.Id == phased.ObjectId end
+  local unavailable, _, blocked = authority:CampaignKillTargets(2)
+  assert(#unavailable == 0 and blocked[phased.ObjectId].reason == "enemy_native_invulnerable")
+  g.GetLifeDataValue = function() return false end
+  assert(authority:KillAll(2, targets))
+  room.H2TGuardianVariant = nil
+  scheduled[6]()
+  assert(authority:KillAllReceipt().canceled == 1 and not phased.IsDead)
+  assert(not authority:CampaignKillTargets(2))
+  room.Name, load.name, authority.map = "F_Opening01", "F_Opening01", "F_Opening01"
+  config = campaignConfig
+end
 
 local brawler = { Name = "Brawler", ObjectId = 5, Health = 255, Encounter = encounter }
 g.ActiveEnemies[5] = brawler
@@ -1218,7 +1244,13 @@ local function testRequiredPresentation()
   assert(artemisAck.sourceId == tostring(artemis.ObjectId) and artemisAck.sourceName == artemis.Name)
 end
 testRequiredPresentation()
-do
+
+local function testGuardianPresentations(scope)
+  local campaignConfig = config
+  local offerField, ackField, worldField = scope .. "Offer", scope .. "Ack", scope .. "World"
+  local function submit(request, generation, token)
+    return Campaign.submit(game, scope, { "env", scope, request, tostring(generation), token })
+  end
   local pendingWorkers, target, notified
   local waiters = {}
   g.HasWaitUntil = function(event) return waiters[event] == true end
@@ -1228,7 +1260,9 @@ do
     waiters[event], notified = false, g.NotifyResultsTable[event]
   end
   g.DisplayTextLine = function() end
-  game.campaignNativeObservers.wrappers.DisplayTextLine = nil
+  for _, name in ipairs({"DisplayTextLine", "OpenTraitTrayScreen", "CloseRunClearScreen"}) do
+    game.campaignNativeObservers.wrappers[name] = nil
+  end
   g.OpenTraitTrayScreen = function()
     local tray = { Name = "TraitTrayScreen", KeepOpen = true, IgnoreOtherScreenInput = false }
     g.ActiveScreens.TraitTrayScreen = tray
@@ -1257,11 +1291,26 @@ do
     g.ActiveScreens, g.ActiveEnemies, g.MapState.RoomRequiredObjects = {}, {}, {}
     g.MapState.ActiveObstacles, mapState.ActiveUseTarget = {}, nil
     room.Name, load.name = map, map
-    encounter.Name, encounter.InProgress, encounter.Completed = name, true, false
+    room.Encounter, g.CurrentRun.CurrentRoom = encounter, room
+    encounter.Name, encounter.InProgress, encounter.Completed, encounter.EncounterType = name, true, false, "Boss"
+    if scope == "guardian" then
+      config = guardianConfig(boss, map, name)
+      room.H2TGuardianVariant = nil
+      local world = assert(find(publish(), worldField, "1"))
+      assert(world.map == map and world.encounter == name and world.scoped == "false",
+        table.concat({world.map or "nil", world.encounter or "nil", world.scoped or "nil"}, "/"))
+      assert(not find(publish(), "key", name, "clear"))
+      room.H2TGuardianVariant = boss
+    end
     local unit = { Name = boss, ObjectId = 69, IsBoss = true, Health = 1 }
     target = { id = 69, unit = unit, encounter = encounter, mode = "damage", wave = 1 }
     local clear = assert(find(publish(), "key", name, "clear"))
-    assert(clear.targetId == "69" and submit(request, load.generation, clear.campaignOffer))
+    if scope == "guardian" then
+      assert(not Campaign.submit(game, "campaign", { "env", "campaign", "wrong-scope", tostring(load.generation), clear[offerField] }))
+      assert(not submit("wrong-gen-" .. boss, load.generation - 1, clear[offerField]))
+      assert(not find(publish(), "campaignWorld", "1"))
+    end
+    assert(clear.targetId == "69" and submit(request, load.generation, clear[offerField]))
     unit.Health, unit.IsDead = 0, true
     return unit
   end
@@ -1281,26 +1330,26 @@ do
   g.DisplayTextLine(screen, hecate, {})
   local firstLine = assert(find(publish(), "key", "HecateBossOutro01", "advance"))
   assert(firstLine.parentRequest == "guardian-hecate" and firstLine.sourceId == "69" and firstLine.line)
-  assert(submit("guardian-line-one", load.generation, firstLine.campaignOffer) and notified == "ContinueText")
+  assert(submit("guardian-line-one", load.generation, firstLine[offerField]) and notified == "ContinueText")
   rows = publish()
-  assert(find(rows, "campaignAck", "guardian-hecate").state == "accepted")
-  assert(find(rows, "campaignAck", "guardian-line-one").state == "accepted")
-  assert(not submit("guardian-repeated-line", load.generation, firstLine.campaignOffer))
+  assert(find(rows, ackField, "guardian-hecate").state == "accepted")
+  assert(find(rows, ackField, "guardian-line-one").state == "accepted")
+  assert(not submit("guardian-repeated-line", load.generation, firstLine[offerField]))
   g.DisplayTextLine(screen, hecate, {})
   waiters[event] = true
   rows = publish()
-  local advanced = assert(find(rows, "campaignAck", "guardian-line-one"))
+  local advanced = assert(find(rows, ackField, "guardian-line-one"))
   assert(advanced.reason == "stock_dialogue_advanced" and tonumber(advanced.observedLine) > tonumber(firstLine.line))
   assert(advanced.observedGeneration == tostring(load.generation) and advanced.observedMap == "F_Boss01")
   local nextLine = assert(find(publish(), "key", "HecateBossOutro01", "advance"))
-  assert(nextLine.campaignOffer ~= firstLine.campaignOffer and nextLine.screenInstance == firstLine.screenInstance)
-  assert(submit("guardian-line-two", load.generation, nextLine.campaignOffer))
+  assert(nextLine[offerField] ~= firstLine[offerField] and nextLine.screenInstance == firstLine.screenInstance)
+  assert(submit("guardian-line-two", load.generation, nextLine[offerField]))
   screen, g.ActiveScreens.Dialog = nil, nil
   rows = publish()
-  assert(find(rows, "campaignAck", "guardian-line-two").screenClosed == "true")
-  assert(find(rows, "campaignAck", "guardian-hecate").state == "accepted")
+  assert(find(rows, ackField, "guardian-line-two").screenClosed == "true")
+  assert(find(rows, ackField, "guardian-hecate").state == "accepted")
   returnWorker()
-  assert(find(publish(), "campaignAck", "guardian-hecate").reason == "stock_clear_returned")
+  assert(find(publish(), ackField, "guardian-hecate").reason == "stock_clear_returned")
 
   begin("I_Boss01", "BossChronos01", "Chronos", "guardian-chronos")
   local button = { Id = 179, OnPressedFunctionName = "CloseRunClearScreen" }
@@ -1312,23 +1361,26 @@ do
     OverwriteSelf = { IgnoreOtherScreenInput = false } })
   rows = publish()
   local close = assert(find(rows, "key", "RunClear", "close"))
-  local clearWorld = assert(find(rows, "campaignWorld", "1"))
+  local clearWorld = assert(find(rows, worldField, "1"))
   assert(clearWorld.screen == "RunClear" and clearWorld.screenInstance == close.screenInstance)
   assert(close.parentRequest == "guardian-chronos" and close.id == "179" and close.event == "ScreenInputRunClear")
-  assert(submit("guardian-close", load.generation, close.campaignOffer) and notified == button.Id)
-  assert(find(publish(), "campaignAck", "guardian-close").state == "accepted")
+  assert(submit("guardian-close", load.generation, close[offerField]) and notified == button.Id)
+  assert(find(publish(), ackField, "guardian-close").state == "accepted")
   g.CloseRunClearScreen(runClear, button)
-  assert(find(publish(), "campaignAck", "guardian-close").state == "accepted")
+  assert(find(publish(), ackField, "guardian-close").state == "accepted")
   screen, g.ActiveScreens.RunClear = nil, nil
   rows = publish()
-  local closed = assert(find(rows, "campaignAck", "guardian-close"))
+  local closed = assert(find(rows, ackField, "guardian-close"))
   assert(closed.reason == "stock_run_clear_closed" and closed.screenClosed == "true")
   assert(closed.handlerObserved == "CloseRunClearScreen" and closed.dispatched == "true" and closed.pressed == "false")
-  assert(closed.observedMap == "I_Boss01" and find(rows, "campaignAck", "guardian-chronos").state == "accepted")
+  assert(closed.observedMap == "I_Boss01" and find(rows, ackField, "guardian-chronos").state == "accepted")
   assert(waiters.ScreenInputTraitTrayScreen)
   returnWorker()
-  assert(find(publish(), "campaignAck", "guardian-chronos").reason == "stock_clear_returned")
+  assert(find(publish(), ackField, "guardian-chronos").reason == "stock_clear_returned")
+  config = campaignConfig
 end
+testGuardianPresentations("campaign")
+testGuardianPresentations("guardian")
 
 if arg and arg[1] then
   local function retail(file)

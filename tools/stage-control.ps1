@@ -9,6 +9,7 @@ $stagePresets = @{
     RoomBoundary = @('HandoffBefore', 'HandoffAfter', 'HandoffGuestDown', 'HandoffPrimaryDown')
     NightBoundary = @('DepartureReady', 'Departed', 'Returned')
     Campaign = @('none')
+    Guardian = @('Hecate', 'Scylla', 'Cerberus', 'Chronos', 'Polyphemus', 'Eris', 'Prometheus', 'Typhon')
 }
 $stageActions = @('Attack1', 'Attack2', 'Attack3', 'Rush', 'Use', 'Shout', 'Select', 'Cancel')
 
@@ -118,14 +119,14 @@ function Get-StagePackage([string]$Root) {
     $variant = 'none'
     $variantFile = @{ QuestUnlockMoros = 'moros-state.txt'; F_Combat01 = 'combat-state.txt';
         DoraGift = 'dora-state.txt'; MysteryGarden = 'garden-state.txt';
-        RoomBoundary = 'boundary-state.txt'; NightBoundary = 'boundary-state.txt' }[$preset]
+        RoomBoundary = 'boundary-state.txt'; NightBoundary = 'boundary-state.txt'; Guardian = 'guardian-state.txt' }[$preset]
     if ($variantFile) {
         $item = Get-StageItem "$Root/$variantFile"
         if (-not $item -or $item.PSIsContainer) { return }
         $variant = [IO.File]::ReadAllText($item.FullName).Trim()
     }
     if ($variant -cnotin $stagePresets[$preset]) { return }
-    if ($preset -cin @('RoomBoundary', 'NightBoundary')) {
+    if ($preset -cin @('RoomBoundary', 'NightBoundary', 'Guardian')) {
         $map = Get-StageItem "$Root/stage-map.txt"
         if (-not $map -or $map.PSIsContainer) { return }
     }
@@ -342,6 +343,14 @@ function Get-StageView([string]$Store, [string]$Id) {
             acks = @($rows | Where-Object { $_ -cmatch '^campaignAck=' } | ForEach-Object { Get-StageFields $_ })
         }
     }
+    if ($package.preset -ceq 'Guardian') {
+        $view.guardian = @{
+            world = Get-StageFields ($rows | Where-Object { $_ -cmatch '^guardianWorld=' } | Select-Object -Last 1)
+            offers = @($rows | Where-Object { $_ -cmatch '^guardianOffer=' } | ForEach-Object { Get-StageFields $_ })
+            facts = @($rows | Where-Object { $_ -cmatch '^guardianFact=' } | ForEach-Object { Get-StageFields $_ })
+            acks = @($rows | Where-Object { $_ -cmatch '^guardianAck=' } | ForEach-Object { Get-StageFields $_ })
+        }
+    }
     return $view
 }
 
@@ -452,6 +461,24 @@ function Stop-CampaignPrewrite([string]$Cause, [string]$Message) {
 function Get-StageEnvLine([string[]]$Words, $View, [string]$ExpectedGeneration) {
     $verb = $Words[0]
     $generation = $View.summary.mapGeneration
+    if ($verb -ceq 'guardian') {
+        if ($View.preset -cne 'Guardian' -or $View.guardian.world.scoped -cne 'true' -or
+            $View.guardian.world.variant -cne $View.variant) {
+            throw 'Wait for the original room and encounter of the selected Guardian stage.'
+        }
+        if ($Words.Count -ne 4 -or $Words[1] -cnotmatch '\A[A-Za-z0-9_-]{1,64}\z' -or
+            -not (Test-StageHubNumber $Words[2] 2147483647) -or
+            $Words[3] -cnotmatch '\A[A-Za-z0-9_.-]{1,64}\z') {
+            throw 'Use guardian <requestId> <mapGeneration> <offeredToken>.'
+        }
+        if ($View.guardian.world.generation -cne $Words[2] -or $generation -cne $Words[2] -or
+            @($View.guardian.offers | Where-Object { $_.guardianOffer -ceq $Words[3] }).Count -ne 1) {
+            throw 'The selected Guardian generation or offer changed. Refresh and retry.'
+        }
+        Confirm-StageListener $View.snapshot
+        return "env guardian $($Words[1]) $($Words[2]) $($Words[3])"
+    }
+    if ($View.preset -ceq 'Guardian') { throw 'Use an offered Guardian action on this stage.' }
     if ($verb -ceq 'campaign') {
         if ($View.preset -cne 'Campaign' -or $View.campaign.boot.intact -cne 'true') {
             throw 'Campaign actions require the intact stock world of an isolated Campaign stage.'
@@ -663,7 +690,7 @@ function Invoke-StageAction([string[]]$Words, [string]$ExpectedGeneration, [stri
         if ($op -ceq 'prepare') {
             $preset = $Words[2]
             if ($Words.Count -notin 3, 4 -or $preset -cnotin $stagePresets.Keys) {
-                throw 'Use prepare <id> <Hub_Main|QuestUnlockMoros|F_Combat01|DoraGift|MysteryGarden|RoomBoundary|NightBoundary|Campaign> [variant].'
+                throw 'Use prepare <id> <Hub_Main|QuestUnlockMoros|F_Combat01|DoraGift|MysteryGarden|RoomBoundary|NightBoundary|Campaign|Guardian> [variant].'
             }
             $variant = if ($Words.Count -eq 4) { $Words[3] } else { $stagePresets[$preset][0] }
             if ($variant -cnotin $stagePresets[$preset]) { throw 'Invalid variant for this stage preset.' }
@@ -723,6 +750,7 @@ function Get-StageWebWords($Query) {
         'kill-all' { 'generation' }
         'handoff' { 'generation' }
         'campaign' { 'request'; 'generation'; 'token' }
+        'guardian' { 'request'; 'generation'; 'token' }
         'quest-cash-out' { 'quest'; 'generation' }
         'quest-claim' { 'seat'; 'quest'; 'generation'; 'scope'; 'connection' }
         'garden-plant' { 'plot'; 'generation'; 'scope' }
@@ -743,7 +771,7 @@ function Get-StageWebWords($Query) {
             if ($Query[$parameter] -cnotmatch '\A[1-9][0-9]{0,9}\z' -or [long]$Query[$parameter] -gt 2147483647) {
                 throw 'Refresh the selected room status.'
             }
-            if ($op -ceq 'campaign') { $Query[$parameter] }
+            if ($op -cin @('campaign', 'guardian')) { $Query[$parameter] }
         } elseif ($parameter -ceq 'scope') {
             if ($Query[$parameter] -cne '0' -and -not (Test-StageHubNumber $Query[$parameter])) {
                 throw 'Refresh the selected Crossroads receipt.'
@@ -756,7 +784,7 @@ function Get-StageWebWords($Query) {
             $Query[$parameter]
         }
     }
-    if ($op -cin @('enemy', 'boon', 'door', 'kill-all', 'handoff', 'campaign')) { return @('env', $id, $op) + @($values) }
+    if ($op -cin @('enemy', 'boon', 'door', 'kill-all', 'handoff', 'campaign', 'guardian')) { return @('env', $id, $op) + @($values) }
     if ($op -cmatch '^(quest|garden|wallet)-(.+)$') { return @($Matches[1], $id, $Matches[2]) + @($values) }
     return @($op, $id) + @($values)
 }

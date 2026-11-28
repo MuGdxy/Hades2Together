@@ -18,6 +18,10 @@ $map = if ($stage -in 'RoomBoundary', 'NightBoundary') {
     $value
 } elseif ($stage -eq 'Campaign') {
     'F_Opening01'
+} elseif ($stage -eq 'Guardian') {
+    $value = [IO.File]::ReadAllText("$root/stage-map.txt")
+    if ($value -cnotmatch '\A[FGHINOPQ]_Boss01\z') { throw 'Invalid Guardian stage map.' }
+    $value
 } elseif ($stage -eq 'F_Combat01') { 'F_Combat01' } else { 'Hub_Main' }
 $profilePath = "$root\profile"
 $ship = "$root\Ship"
