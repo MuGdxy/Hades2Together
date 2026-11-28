@@ -7,6 +7,9 @@ local Session = import("protocol/session.lua")
 local Menu = import("hack/menu.lua")
 local Game = import("hack/game.lua")
 
+assert(type(Game.ObserveHeroSetup) == "function" and type(Game.InstallHubObserver) == "function",
+  "hack/game.lua is missing hub observation callbacks")
+
 import("protocol/codec.lua")
 import("protocol/messages.lua")
 import("gameplay/party.lua")

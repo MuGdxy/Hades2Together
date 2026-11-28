@@ -32,6 +32,17 @@ $party = Join-Path $env:AGENT_SERVER_TMP 'h2t-party-session'
 
 `texlua tests/run.lua` 覆盖正式 play/serve 连接、席位代际和权威回执。`texlua tests/read_actors.lua "<游戏目录>/Content/Scripts"` 加载安装版 Lua，从原版菜单等待输入，经按钮派发、宿主授予，核对同一实际返回实例和 consumed 投影。该回放的原生交互和按钮布局为夹具。
 
+原版 Crossroads 的离线接口可独立验证。每条命令使用独立夹具。
+
+| 命令 | 验证内容 |
+| --- | --- |
+| `texlua tests/hub_party.lua room` | 正式权威读回在冲突的旧战斗房、旧 hub 表及装载代际之间识别当前 `Hub_Main`。 |
+| `texlua tests/hub_party.lua seats` | 正式权威监听器与四个真实回环 TCP 客户端建立席位、读回四个不同的绑定，并将 V1 移动样本路由到各席。 |
+| `texlua tests/hub_party.lua reconnect` | 同名 TCP 重连保留席位和角色，并恢复该席输入。 |
+| `texlua tests/stock_hub_source.lua "<游戏目录>/Content/Scripts"` | 执行安装版 `OnAnyLoad`、`DeathAreaRoomTransition`、`SetupHeroObject` 和 hub 数据，验证带有旧战斗房的原版运行状态。 |
+
+这些回放的原生采样器、世界对象和引擎查询由夹具提供。安装版回放从 hub 加载事件开始。当前缺少可独立打开真实 `Hub_Main` 世界并调用原生四席采样器的验证入口。
+
 ## 实机结果
 
 `49b3856` 的四个独立 CLI 在一个权威游戏的 `F_Combat02` 中共同清场。原版记录了四席的法杖发射。席 2、3、4 的弹体有敌人受击记录，席 1 的已匹配受击对象是场景可破坏物。席 1 通过自己的连接使用掉落并在原版菜单选择了 `PoseidonSpecialBoon`，另三席各自选择了 `PoseidonWeaponBoon`。权威快照 tick 733 已记录四条 `consumed`，四个角色各持有对应的 Common 祝福一层。该录像在本房领奖后结束。控制页历史条目为 `h2t-party-team-stage`。

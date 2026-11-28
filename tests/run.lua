@@ -344,6 +344,7 @@ assert(loadfile(root .. "/tests/reload.lua"))()(root, test, eq)
 test("rules modules do not touch the game", function()
   local allowed = {
     ["hack/game.lua"] = true,
+    ["hack/hub_room.lua"] = true,
     ["hack/stock_boon.lua"] = true,
     ["hack/stock_quest.lua"] = true,
     ["hack/guest_boon.lua"] = true,
