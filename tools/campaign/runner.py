@@ -196,6 +196,32 @@ class Snapshot:
             actors.append(actor)
         return actors if len(set(actors)) == 4 else []
 
+    def survivor_clear(self, offer):
+        world = self.world
+        primary, survivor = world.get("primarySeat"), offer.get("survivorSeat")
+        if (offer.get("kind") != "clear" or offer.get("mode") != "clear" or self.phase != "active"
+                or world.get("screen") != "none" or world.get("primaryDown") != "true"
+                or world.get("encounterState") != "active" or offer.get("key") != world.get("encounter")
+                or offer.get("wave") != world.get("wave") or offer.get("method") not in {"kill", "damage"}
+                or not self.members or primary not in SEATS or survivor not in SEATS or primary == survivor
+                or self.summary.get("roomReady") != "true" or self.summary.get("map") != self.map
+                or self.summary.get("instance") != world.get("instance")
+                or self.summary.get("mapGeneration") != world.get("generation")):
+            return False
+        actors = {seat: slot.get("actor") for seat, slot in self.slots.items()}
+        if len(set(actors.values())) != 4 or any(
+            not number(actor) or self.heroes.get(actor, {}).get("seat") != seat for seat, actor in actors.items()
+        ):
+            return False
+        down = self.heroes[actors[primary]]
+        living = self.heroes[actors[survivor]]
+        source = self.slots[survivor]
+        return (world.get("primaryActor") == actors[primary] and down.get("alive") == "false"
+                and re.fullmatch(r"0(?:\.0+)?/[^\s]+", down.get("hp", ""))
+                and self.slots[primary].get("eligible") == "false"
+                and offer.get("survivorActor") == actors[survivor] and living.get("alive") == "true"
+                and source.get("inputBound") == "true" and source.get("eligible") == "true")
+
     def value(self, kind, key):
         return self.fact_index.get((kind, key), {}).get("value")
 
@@ -270,8 +296,14 @@ class Evidence:
                 and before.world["generation"] == intent["generation"],
                 "Action has no matching live offer at its source generation")
         require(not self.already_browsed(before, offer), "This stock menu navigation was already attempted at this position")
-        require(before.actors or before.phase == "presentation", "Action has no four-actor or stock presentation readback")
-        require(before.actors or intent["kind"] != "clear", "Clear needs four verified actors in the source room")
+        survivor = before.survivor_clear(offer)
+        require(before.actors or before.phase == "presentation" or survivor,
+                "Action has no four-actor, stock presentation or eligible survivor readback")
+        require(before.actors or intent["kind"] != "clear" or survivor,
+                "Clear needs four verified actors or an eligible survivor in the source room")
+        if offer.get("survivorSeat") or offer.get("survivorActor"):
+            require(survivor and all(intent.get(key) == offer.get(key) for key in ("survivorSeat", "survivorActor")),
+                    "Clear offer disagrees with its exact native survivor")
         require(not any(row["request"] == intent["request"] for row in self.history + self.failures),
                 "Repeated request id")
         if self.pickup_subject(offer, before):
@@ -320,9 +352,12 @@ class Evidence:
             if retryable:
                 self.pending = None
             return
+        offer = before.offered[intent["token"]]
+        if offer.get("survivorSeat"):
+            require(all(ack.get(key) == offer[key] for key in ("survivorSeat", "survivorActor")),
+                    "Authority clear receipt disagrees with the offered survivor")
         if state != "completed":
             return
-        offer = before.offered[intent["token"]]
         if ack.get("reason") == "stock_presentation_observed":
             subject = self.pickup_subject(offer, before)
             require(subject and ack.get("pressed") == "true"
@@ -598,7 +633,8 @@ class Evidence:
     def policy_view(self, snapshot):
         view = snapshot.view()
         view["offers"] = [offer for offer in view["offers"] if offer["token"] not in self.cancelled_tokens
-                          and not self.already_browsed(snapshot, offer)]
+                          and not self.already_browsed(snapshot, offer)
+                          and (snapshot.actors or snapshot.phase == "presentation" or snapshot.survivor_clear(offer))]
         return view
 
     @staticmethod
@@ -1262,7 +1298,8 @@ def dispatch(stage, journal, version, current, token):
     request = "r" + uuid.uuid4().hex
     intent = dict(request=request, token=token, generation=current.world["generation"],
                   kind=offer["kind"], key=offer["key"], at=time.time())
-    intent.update({key: offer[key] for key in ("id", "offset", "category", "handler", "targetCategory", "targetOffset")
+    intent.update({key: offer[key] for key in ("id", "offset", "category", "handler", "targetCategory", "targetOffset",
+                                               "survivorSeat", "survivorActor")
                    if key in offer})
     journal.add("intent", intent=intent)
     journal.publish("running", f"{offer['kind']} {offer['key']}", version)
@@ -1286,6 +1323,9 @@ def recover_pending(stage, journal, payload, current, intent):
     if (request in journal.queued or request in current.acks or payload.get("queued") is not False
             or current.world["generation"] != intent["generation"]
             or any(exact_offer.get(field) != intent[field] for field in ("kind", "key"))):
+        return
+    if intent.get("survivorSeat") and (not current.survivor_clear(exact_offer) or any(
+            exact_offer.get(key) != intent.get(key) for key in ("survivorSeat", "survivorActor"))):
         return
     if not journal.prequeue_rejection and submit_intent(stage, journal, intent, resumed=True):
         return time.time()
@@ -1412,8 +1452,9 @@ def drive(stage, journal, version):
                             "Fates narrative and cash-out observed. Four credited balances or the repeat-claim window could not be verified.")
                     journal.publish("running", "Waiting for four Fates reward receipts and the stock quest log.", version)
                 else:
-                    action = (next_action(proof.policy_view(current), target, list(proof.history))
-                              if current.actors or current.phase == "presentation" else
+                    view = proof.policy_view(current)
+                    action = (next_action(view, target, list(proof.history))
+                              if current.actors or current.phase == "presentation" or view["offers"] else
                               {"op": "wait", "reason": "Waiting for stock presentation or four playable actors"})
                     op = action.get("op")
                     if op == "act":
