@@ -119,6 +119,49 @@ class CampaignEncounterClearTest(unittest.TestCase):
         self.assertIsNone(adjacent.pending)
         self.assertEqual(adjacent.clear_wave_retirements[-1]["freshOffer"]["wave"], "4")
 
+    def test_expired_protected_fallback_allows_new_live_survivor_but_keeps_healthy_link(self):
+        proof = self.begin()
+        failed = {**ACK, "state": "failed", "reason": "stock_encounter_clear_protected_enemy",
+                  "lastWave": "2", "encounterCompleted": "false", "protectedId": "301",
+                  "protectedName": "Mage_Elite", "protectedReason": "ActiveEffects.Stock"}
+        source = report(receipt=failed)
+        linked = {**source.offered["a-legacy"], "token": "linked", "clearFallback": "r"}
+        source.offered["linked"] = linked
+        source.offers.append(linked)
+        proof.check_action(source, source.events, {"at": 2})
+        proof.retire_failed_clear(source, proof.failed_clear())
+        self.assertIsNone(proof.pending)
+        self.assertEqual(proof.clear_restart["fallbackActor"], ["1", "101"])
+
+        proof.last = source
+        intent = dict(request="fallback", token="linked", generation="68", kind="clear", key="GeneratedF",
+                      clearFallback="r", method="kill", wave="2", at=3)
+        proof.begin_action(intent)
+        fresh = survivor_after_failure(2, "clearSettled")
+        fresh.world["hostiles"] = "1"
+        survivor = fresh.offered["fresh"]
+        survivor.pop("clearSettled")
+        self.assertTrue(proof.action_source(fresh, survivor))
+        self.assertFalse(proof.valid_clear_restart(fresh, survivor))
+
+        healthy = report()
+        healthy.acks["fallback"] = dict(request="fallback", token="linked", generation="68", kind="clear",
+                                        key="GeneratedF", state="rejected", reason="offer_stale_or_unavailable",
+                                        dispatched="false", pressed="false", workerStarted="0", workerPending="0",
+                                        workerInFlight="0", quotedMethod="kill", quotedWave="2")
+        proof.check_action(healthy, healthy.events, {"at": 4}, queue=8)
+        self.assertIsNone(proof.pending)
+        self.assertIn("fallback", proof.dispatch_expiries)
+        self.assertTrue(proof.valid_clear_restart(healthy, {**linked, "token": "rotated"}))
+        self.assertFalse(proof.valid_clear_restart(healthy, healthy.offered["a-legacy"]))
+        self.assertTrue(proof.valid_clear_restart(fresh, survivor))
+        self.assertFalse(proof.valid_clear_restart(fresh, {**survivor, "survivorActor": "103"}))
+        self.assertFalse(proof.valid_clear_restart(fresh, {**survivor, "wave": "3"}))
+        self.assertFalse(proof.valid_clear_restart(fresh, {**survivor, "token": "linked"}))
+        self.assertEqual(next_action(proof.policy_view(fresh), "main", ())["token"], "fresh")
+        self.assertEqual(proof.failures[-1]["ack"], source.acks["r"])
+        self.assertFalse(proof.history)
+
     def test_initial_wave_wrong_link_unsettled_and_invalid_failure_refused(self):
         for current in (
             survivor_after_failure(2, "clearSettled"),
