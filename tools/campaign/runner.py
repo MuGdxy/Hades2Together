@@ -4,6 +4,7 @@ import argparse
 from collections import defaultdict
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import errno
 import json
 import os
 from pathlib import Path
@@ -89,6 +90,10 @@ MILESTONES = (
 
 class Blocked(Exception):
     """A boundary where proceeding would lose evidence or dispatch twice."""
+
+
+class EventLogOpenError(PermissionError):
+    """The event log could not be opened before any I/O on its bytes."""
 
 
 def require(condition, reason):
@@ -2826,13 +2831,29 @@ class Journal:
         self.recorded_prequeue_expiries = 0
         self.recorded_dispatch_expiries = 0
         if self.path.exists():
-            with self.path.open("r+b") as file:
+            with self.open_event_log("r+b") as file:
                 while line := file.readline():
                     if not line.endswith(b"\n"):
                         # A killed writer can leave a partial final record.
                         file.truncate(file.tell() - len(line))
                         break
                     self.apply(json.loads(line))
+
+    def open_event_log(self, mode):
+        attempts = 11
+        for attempt in range(attempts):
+            try:
+                return self.path.open(mode)
+            except PermissionError as error:
+                # Windows' CRT can report sharing denial as EACCES without a
+                # Win32 code. Retry only open, before any append or truncation.
+                sharing = (os.name == "nt" and error.errno == errno.EACCES
+                           and getattr(error, "winerror", None) in {None, 32, 33})
+                if not sharing or attempt == attempts - 1:
+                    operation = "append" if mode == "ab" else "recovery"
+                    detail = f"cannot open Campaign event log for {operation}: {error.strerror}"
+                    raise EventLogOpenError(error.errno, detail, str(self.path)) from error
+                time.sleep(0.05)
 
     def apply(self, event):
         require(event["seq"] == self.seq + 1 and event["runId"] == self.owner["runId"],
@@ -3030,7 +3051,7 @@ class Journal:
         # Validate before append. A failed observation is logged as diagnosis,
         # leaving the last confirmed evidence prefix available to a restart.
         self.apply(event)
-        with self.path.open("ab") as file:
+        with self.open_event_log("ab") as file:
             file.write((json.dumps(event, ensure_ascii=True, separators=(",", ":")) + "\n").encode("ascii"))
             file.flush()
             os.fsync(file.fileno())
@@ -3594,6 +3615,10 @@ def run(args):
             try:
                 with Stage(store, owner) as stage:
                     status, message = drive(stage, journal, version)
+            except EventLogOpenError:
+                # The failing log cannot be used to record a failure. Preserve
+                # the original operation and path for the CLI diagnostic.
+                raise
             except (Blocked, OSError, ImportError, ValueError, KeyError, TypeError) as error:
                 status, message = "failed", str(error)
                 # An observation rejected by validation never enters the
