@@ -29,6 +29,10 @@ PRESENTATION = {"credits", "presentation", "transition"}
 OPTIONAL_GATHERING = {
     "UseHarvestPoint", "UseShovelPoint", "UsePickaxePoint", "UseFishingPoint", "UseExorcismPoint",
 }
+OPTIONAL_MENU_OPENERS = {
+    "UseGhostAdmin", "UseQuestLog", "UseKeepsakeRack", "UseMarketObject",
+    "UseWeaponShop", "OpenMetaUpgradeCardScreen",
+}
 BROWSE_SCREENS = {
     "GhostAdmin": {"GhostAdminScrollUp", "GhostAdminScrollDown", "GhostAdminSelectCategory",
                    "GhostAdminNextCategory", "GhostAdminPrevCategory"},
@@ -605,9 +609,11 @@ class Evidence:
         source = self.pending[1]
         gathering = (offer.get("kind") == "interact" and offer.get("handler") in OPTIONAL_GATHERING
                      and offer.get("object") == offer.get("key"))
+        opener = (offer.get("kind") == "interact" and offer.get("handler") in OPTIONAL_MENU_OPENERS
+                  and offer.get("object") == offer.get("key"))
         dialogue = (offer.get("kind") == "dialogue" and offer.get("handler") == "UseNPC"
                     and offer.get("object") == offer.get("npc"))
-        if (not (gathering or dialogue) or offer.get("mode") != "use" or offer.get("required") != "false"
+        if (not (gathering or dialogue or opener) or offer.get("mode") != "use" or offer.get("required") != "false"
                 or not number(offer.get("id")) or not offer.get("object")
                 or not source.actors or not number(source.world.get("instance"))
                 or offer.get("autoActivate") not in {None, "false"} or "cost" in offer
@@ -655,10 +661,18 @@ class Evidence:
         self.blocked_action = None
 
     def deferred_approach(self, snapshot, offer):
-        return offer.get("required") == "false" and any(
-            all(offer.get(field) == row["offer"].get(field) for field in ("kind", "handler", "id", "object", "key"))
-            for row in self.deferred_approaches(snapshot)
-        )
+        if offer.get("required") != "false":
+            return False
+        matches = [row for row in self.deferred_approaches(snapshot)
+                   if all(offer.get(field) == row["offer"].get(field)
+                          for field in ("kind", "handler", "id", "object", "key"))]
+        if not matches:
+            return False
+        if len(matches) != 1:
+            return True
+        revision = number(snapshot.world.get("navigationRevision"))
+        previous = number(matches[0]["before"].get("navigationRevision")) or 0
+        return not revision or revision <= previous
 
     def deferred_approaches(self, snapshot):
         return [row for row in self.cancellations if row["ack"].get("reason") == "stock_target_unreachable"
