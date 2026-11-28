@@ -17,7 +17,8 @@ local function slotPath(root, slot)
   return root .. "/checkpoint." .. slot
 end
 
-local function readSlot(root, slot)
+function Journal.readSlot(root, slot)
+  assert(slot == 0 or slot == 1, "invalid checkpoint slot")
   local file, reason, code = io.open(slotPath(root, slot), "rb")
   if not file then
     if code == 2 then return nil end
@@ -38,8 +39,8 @@ local function readSlot(root, slot)
 end
 
 function Journal.read(root)
-  local even, evenError = readSlot(root, 0)
-  local odd, oddError = readSlot(root, 1)
+  local even, evenError = Journal.readSlot(root, 0)
+  local odd, oddError = Journal.readSlot(root, 1)
   local latest = even and odd and (even.generation > odd.generation and even or odd) or even or odd
   return latest, evenError or oddError
 end

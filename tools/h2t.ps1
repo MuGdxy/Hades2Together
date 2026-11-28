@@ -198,7 +198,7 @@ if ($Command -and $Command.Count -gt 0) {
         Write-Output "env kill-all dispatches stock deaths to current hostiles on the local authority. Read the game receipt with status."
         Write-Output 'stage help lists the isolated stage commands.'
         Write-Output 'campaign help lists the automated four-player campaign and reports.'
-        Write-Output 'profile create <name> [<seat1> <seat2> <seat3> <seat4>] | open <name> | status <name> | stop <name>'
+        Write-Output 'profile create <name> [<seat1> <seat2> <seat3> <seat4>] | import <new-name> <checkpoint.0|checkpoint.1> | open <name> | status <name> | stop <name>'
         Write-Output "player remove <slot|name> marks the seat offline. Use player add <same name> to reconnect."
         if (Get-ReadOnlyMode (Get-ControlStatus)) {
             Write-Output "Read-only client. Run h2t.ps1 status to view the latest snapshot."

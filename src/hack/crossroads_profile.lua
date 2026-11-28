@@ -163,7 +163,7 @@ local function fundsText(funds)
   return table.concat(parts, " ")
 end
 
-local function committedSummary(profile)
+function Profile.committedSummary(profile)
   local lines = {}
   local value = profile.value
   if not value then return "" end
@@ -250,7 +250,7 @@ function Profile.update(profile, game, g)
   local request = boundedRead(profile.ioRoot .. ".stop", 32)
   if not request or #request ~= 32 or not request:match("^%x+$") then return end
   local receipt = ("privateStopProfile=%s run=%s request=%s checkpoint=%d\n"):format(
-    profile.name, profile.token, request, profile.generation) .. committedSummary(profile) .. "privateStop=complete\n"
+    profile.name, profile.token, request, profile.generation) .. Profile.committedSummary(profile) .. "privateStop=complete\n"
   g.AddInputBlock({ Name = "H2TPrivateCheckpointStop" })
   local published, failure = Journal.publish(profile.ioRoot .. ".ack", profile.ioRoot .. ".ack.tmp", receipt)
   if not published then
@@ -267,7 +267,7 @@ function Profile.report(profile, game, file)
   if profile.reason then file:write("checkpointReason=" .. profile.reason .. "\n") end
   if profile.warning then file:write("checkpointWarning=" .. profile.warning .. "\n") end
   if profile.listener then file:write("privateListener=" .. profile.listener .. "\n") end
-  file:write(committedSummary(profile))
+  file:write(Profile.committedSummary(profile))
   for seat = 1, #profile.names do
     file:write(("profileSeat=%d connected=%s\n"):format(seat, tostring(game.session.slots[seat].connected)))
   end
