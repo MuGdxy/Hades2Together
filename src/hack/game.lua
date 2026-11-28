@@ -824,7 +824,9 @@ local campaignDamageTableFields = {
 local function campaignDamageMechanics(g, unit, encounter)
   for name in pairs(unit.ActiveEffects or {}) do
     local effect = g.EffectData and g.EffectData[name]
-    if effect == nil or effect.OnDamagedFunctionName then return "ActiveEffects/" .. tostring(name) end
+    if effect == nil or effect.OnDamagedFunctionName then
+      return "ActiveEffects." .. (tostring(name):gsub("[^%w_.-]", "_")):sub(1, 50)
+    end
   end
   -- The ordinary Screamer callback only wakes its retaliation movement.
   if unit.OnDamagedFunctionName and unit.OnDamagedFunctionName ~= "SurroundAIRetaliate" then

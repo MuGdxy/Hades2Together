@@ -320,7 +320,7 @@ do
   assert(encounterAck(f, "restored").reason == "stock_encounter_clear_no_progress")
 end
 
-local function g10Handoff()
+local function g10Handoff(effect)
   local f = fixture(true)
   f.spawn(2, "Brawler")
   assert(f.submit("g10", assert(encounterOffer(f)).campaignOffer))
@@ -330,6 +330,7 @@ local function g10Handoff()
   screamer.OnDamagedFunctionName = "SurroundAIRetaliate"
   local guarded = f.spawn(10, "Mage")
   guarded.OnDeathFunctionName = "FixtureDeath"
+  if effect then guarded.ActiveEffects = { [effect] = 1 } end
   local mageOne, mageTwo = f.spawn(11, "Mage"), f.spawn(12, "Mage")
   assert(encounterAck(f, "g10").state == "accepted")
   assert(#f.scheduled == 4)
@@ -338,9 +339,15 @@ local function g10Handoff()
   local ack = encounterAck(f, "g10")
   assert(ack.reason == "stock_encounter_clear_protected_enemy" and ack.workerSettled == "true")
   assert(ack.method == "encounter" and ack.lastWave == "3" and ack.encounterCompleted == "false")
-  assert(ack.protectedId == "10" and ack.protectedName == "Mage" and ack.protectedReason == "OnDeathFunctionName")
+  assert(ack.protectedId == "10" and ack.protectedName == "Mage")
+  assert(ack.protectedReason == (effect and "ActiveEffects.Fixture_Shock" or "OnDeathFunctionName"))
   assert(ack.workerStarted == "4" and ack.workerReturned == "4" and ack.deaths == "4")
   return f, guarded
+end
+
+do
+  local f = g10Handoff("Fixture Shock")
+  assert(clear(f).clearFallback == "g10")
 end
 
 do
