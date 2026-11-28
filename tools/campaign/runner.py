@@ -73,6 +73,10 @@ BOSS_ENCOUNTERS = {
     "P": {"BossPrometheus01", "BossPrometheus02"},
     "Q": {"BossTyphonHead01", "BossTyphonHead02"},
 }
+BOSS_ACTORS = {
+    "F": "Hecate", "G": "Scylla", "H": "InfestedCerberus", "I": "Chronos",
+    "N": "Polyphemus", "O": "Eris", "P": "Prometheus", "Q": "TyphonHead",
+}
 MILESTONES = (
     ("upgrade", "WorldUpgradeAltRunDoor", "true", "surface_open"),
     ("text", "MorosGrantsSurfacePenaltyCure01", "true", "surface_curse_witnessed"),
@@ -318,9 +322,47 @@ class Snapshot:
                     or self.stock_fact("trait", "BlockDeathKeepsake").get("value") == "true"
                     or world.get("screen") != "none" or world.get("inputAllowed") != "true"):
                 return False
-        return (self.phase == "active" and offer.get("kind") == "clear" and offer.get("mode") == "clear"
-                and world.get("encounterState") == "active" and offer.get("key") == world.get("encounter")
-                and clear_method_supported(offer) and self.clear_wave_matches(offer))
+        if not (self.phase == "active" and offer.get("kind") == "clear" and offer.get("mode") == "clear"
+                and world.get("encounterState") == "active" and clear_method_supported(offer)):
+            return False
+        if self.guardian_room() or "guardianParent" in offer or "guardianActor" in offer:
+            return self.guardian_clear_quote(offer)
+        return offer.get("key") == world.get("encounter") and self.clear_wave_matches(offer)
+
+    def guardian_room(self):
+        return bool(re.fullmatch(r"[FGHINOPQ]_Boss0[12]", self.map or ""))
+
+    def guardian_actor(self, name, actor):
+        fact = self.stock_fact("bossPhase", name)
+        hp = fact.get("hp", "")
+        if (number(actor) and fact.get("id") == actor and re.fullmatch(r"[0-9]{1,16}(?:\.[0-9]+)?", hp)
+                and float(hp) > 0):
+            return fact
+        return {}
+
+    def guardian_clear_quote(self, offer):
+        world = self.world
+        if (not self.guardian_room() or not self.stock_room_ready() or not self.members
+                or self.phase != "active" or world.get("encounterState") != "active"
+                or world.get("screen") != "none" or world.get("inputAllowed") != "true"
+                or any(world.get(field) != "false" for field in ("dream", "hub", "heroDead", "handlingDeath"))
+                or world.get("biome") != self.map[0] or offer.get("kind") != "clear" or offer.get("mode") != "clear"):
+            return False
+        biome, encounter = self.map[0], world.get("encounter")
+        if encounter not in BOSS_ENCOUNTERS[biome]:
+            return False
+        boss = BOSS_ACTORS[biome]
+        target, name, method, wave = (offer.get(field) for field in ("targetId", "targetName", "method", "wave"))
+        if "guardianParent" in offer or "guardianActor" in offer:
+            return (offer.get("guardianParent") == encounter and offer.get("key") not in {None, encounter}
+                    and bool(self.guardian_actor(boss, offer.get("guardianActor")))
+                    and (wave == "none" or bool(number(wave)))
+                    and (method == "kill" and target is None and name is None
+                         or method == "damage" and bool(number(target)) and bool(name)))
+        boss_names = {boss, "SirenDrummer", "SirenKeytarist"} if biome == "G" else {boss}
+        return (offer.get("key") == encounter and method == "damage" and name in boss_names
+                and wave == world.get("wave") and (wave == "none" or bool(number(wave)))
+                and self.guardian_actor(name, target).get("transitioning") == "false")
 
     def clear_wave_matches(self, offer):
         wave = self.world.get("wave")
@@ -528,7 +570,8 @@ class Evidence:
         if mature_garden_harvest(offer) and "gardenNavigationRevision" in offer:
             return self.garden_harvest_source(snapshot, offer)
         if (offer.get("kind") == "clear" and (offer.get("method") in {"ordinary", "encounter"}
-                or (offer.get("mode") == "clear" and snapshot.world.get("wave") == "none"))):
+                or (offer.get("mode") == "clear" and (snapshot.world.get("wave") == "none" or snapshot.guardian_room()))
+                or "guardianParent" in offer or "guardianActor" in offer)):
             if not snapshot.clear_offer_ready(offer):
                 return False
         if offer.get("purpose") == "arachneCocoon":
@@ -743,10 +786,13 @@ class Evidence:
             zero = {"dispatched": "false", "pressed": "false", "workerStarted": "0", "workerPending": "0", "workerInFlight": "0"}
             quote = {"quotedGeneration": intent["generation"], "quotedId": offer.get("id") or self.clear_damage_target(offer),
                      "quotedWave": offer.get("wave"), "quotedMethod": offer.get("method"),
-                     **{key: offer.get(key) for key in ("survivorSeat", "survivorActor", "zeroCosts")}}
+                     **{key: offer.get(key) for key in ("survivorSeat", "survivorActor", "zeroCosts",
+                                                        "guardianParent", "guardianActor")}}
             if (not (unknown or metadata == (intent["kind"], intent["key"]))
                     or not ack.keys() <= fields | zero.keys() | quote.keys()
                     or any(ack.get(key) != value for key, value in zero.items())
+                    or ("guardianParent" in offer and not unknown and any(
+                        ack.get(field) != offer.get(field) for field in ("guardianParent", "guardianActor")))
                     or any(key in ack and ack[key] != value for key, value in quote.items())):
                 return False
         return ack["reason"] != "offer_stale_or_unavailable" or intent["token"] not in current.offered
@@ -864,6 +910,10 @@ class Evidence:
                     self.confirm_action(intent, before, current, ack)
                 else:
                     self.observe_cocoon_break(intent, before, current, offer, ack)
+            return
+        if before.guardian_clear_quote(offer):
+            if self.check_guardian_clear(before, current, offer, ack):
+                self.confirm_action(intent, before, current, ack)
             return
         if unnumbered:
             require(before.clear_offer_ready(offer) and ack.get("wave", "none") == "none"
@@ -1148,6 +1198,31 @@ class Evidence:
         self.cocoon_retirements.append(retirement)
         self.cancelled_tokens.add(retirement["token"])
         self.pending = self.blocked_action = None
+
+    @staticmethod
+    def check_guardian_clear(before, current, offer, ack):
+        if "guardianParent" in offer:
+            fields = ("guardianParent", "guardianActor", "method", "wave")
+            if offer.get("method") == "damage":
+                fields += ("targetId", "targetName")
+            require(all(ack.get(field) == offer.get(field) for field in fields),
+                    "Guardian child clear receipt disagrees with its original stock owner or target")
+        else:
+            require(all(field not in ack or ack[field] == offer.get(field)
+                        for field in ("method", "wave", "targetId", "targetName"))
+                    and not {"guardianParent", "guardianActor"} & ack.keys(),
+                    "Guardian clear receipt disagrees with its original stock target")
+        targets, resolved, started, returned = (number(ack.get(field)) for field in
+                                               ("targets", "resolved", "workerStarted", "workerReturned"))
+        require(None not in (targets, resolved, started, returned) and 0 < resolved <= returned == started <= targets
+                and (offer.get("method") != "damage" or resolved == targets == 1)
+                and ack.get("reason") == "stock_clear_returned" and ack.get("workerSettled") == "true"
+                and ack.get("workerPending") == ack.get("workerInFlight") == "0",
+                "Guardian clear receipt does not prove the original native workers returned")
+        return (current.identity == before.identity and current.boot == before.boot
+                and current.members == before.members and current.stock_room_ready()
+                and Evidence.stock_room_scope(current.world) == Evidence.stock_room_scope(before.world)
+                and current.world.get("encounter") == before.world.get("encounter"))
 
     @staticmethod
     def check_ordinary_clear(ack):
@@ -3490,6 +3565,15 @@ def recover_pending(stage, journal, payload, current, intent):
     if "clearFallback" in intent and (not journal.evidence.valid_clear_restart(current, exact_offer)
             or any(exact_offer.get(field) != intent[field] for field in ("clearFallback", "method", "wave"))):
         return
+    if intent["kind"] == "clear" and current.guardian_room() and exact_offer.get("mode") == "clear":
+        source = journal.evidence.pending[1]
+        original = source.offered[intent["token"]]
+        if (not source.guardian_clear_quote(original) or not current.guardian_clear_quote(exact_offer)
+                or current.members != source.members or current.identity != source.identity
+                or Evidence.stock_room_scope(current.world) != Evidence.stock_room_scope(source.world)
+                or any(exact_offer.get(field) != original.get(field) for field in
+                       ("method", "wave", "targetId", "targetName", "guardianParent", "guardianActor"))):
+            return
     if intent.get("requiredUseRetryFor"):
         recovery = next(item for item in journal.evidence.required_use_recoveries
                         if item["request"] == intent["requiredUseRetryFor"])
