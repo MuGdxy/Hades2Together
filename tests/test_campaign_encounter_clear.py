@@ -12,16 +12,17 @@ from tools.campaign.runner import Blocked, Evidence, Journal, Snapshot
 
 
 def report(*, complete=False, receipt=None, event=True, pin=False, used_pin=False, reconnect=False,
-           map_name="F_Combat13", primary_down=False):
+           map_name="F_Combat13", primary_down=False, required=0, generation=68, instance=70, unbound=False):
     state, wave = ("complete", 3) if complete else ("active", 2)
-    scope = f"map={map_name} generation=68 night=10 instance=70"
+    actor_base = 100 if generation == 68 else 200
+    scope = f"map={map_name} generation={generation} night=10 instance={instance}"
     lines = [
         f"campaignWorld=1 {scope} phase=active inputAllowed=true screen=none dream=false "
-        f"encounter=GeneratedF encounterState={state} wave={wave} primarySeat=1 primaryActor=101 "
+        f"encounter=GeneratedF encounterState={state} wave={wave} primarySeat=1 primaryActor={actor_base + 1} "
         f"usedBlockDeath={str(used_pin).lower()} primaryDown={str(primary_down).lower()} downSeats=none "
-        "hub=false heroDead=false handlingDeath=false required=0",
-        f"stage=Campaign saveDisabled=true roomReady=true partyReady={str(not primary_down).lower()} "
-        f"map={map_name} mapGeneration=68 instance=70",
+        f"hub=false heroDead=false handlingDeath=false required={required} hostiles={0 if complete else 2}",
+        f"stage=Campaign saveDisabled=true roomReady=true partyReady={str(not (primary_down or unbound)).lower()} "
+        f"map={map_name} mapGeneration={generation} instance={instance}",
         f"campaignEvent=288 {scope} kind=encounter key=GeneratedF value=active detail=2",
     ]
     if not complete:
@@ -37,10 +38,11 @@ def report(*, complete=False, receipt=None, event=True, pin=False, used_pin=Fals
         lines.append("campaignAck=r " + " ".join(f"{key}={value}" for key, value in receipt.items()))
     players = []
     for i in range(1, 5):
-        seat, name, actor = str(i), "Player" + chr(64 + i), 100 + i
+        seat, name, actor = str(i), "Player" + chr(64 + i), actor_base + i
         down = primary_down and i == 1
         active = str(not down).lower()
-        lines.append(f"stageSeat={seat} reserved=true connected=true actor={actor} inputBound={active} eligible={active}")
+        bound = "false" if unbound and i == 4 else active
+        lines.append(f"stageSeat={seat} reserved=true connected=true actor={actor} inputBound={bound} eligible={active}")
         lines.append(f"hero id={actor} seat={seat} alive={active} hp={'0' if down else '30'}/30")
         connection = 5 if reconnect and i == 4 else i
         players.append(dict(requestedSeat=seat, requestedName=name, name=name,
@@ -190,11 +192,16 @@ class CampaignSurvivorExitTest(unittest.TestCase):
                       id="560576", handler="AttemptUseDoor", survivorSeat="2", survivorActor="102")
     failed = dict(state="failed", reason="downed_primary_room_unavailable", pressed="false",
                   dispatched="false", retryable="false")
+    unreachable = {**failed, "reason": "stock_target_unreachable"}
+    survivor = dict(mode="survivorUse", survivorSeat="2", survivorActor="102")
+    reward = dict(**survivor, kind="interact", key="MetaCurrencyDrop", object="MetaCurrencyDrop",
+                  id="2000126", handler="UseConsumableItem", required="true", zeroCosts="Money/0")
+    door = dict(**survivor, kind="exit", key="F_PreBoss01", object="ErebusExitDoor",
+                handler="AttemptUseDoor", required="false", destinationMode="assigned", destination="F_PreBoss01")
 
     def payload(self, token, destination, door, receipt=None):
         room = report(complete=True, primary_down=True, map_name="F_Combat05")
-        lines = ["pid=42 endpoint=127.0.0.1:27780", "campaignBoot=fixture intact=true", room.raw,
-                 f"campaignOffer={token} kind=exit key={destination} id={door} object=ErebusExitDoor "
+        lines = [f"campaignOffer={token} kind=exit key={destination} id={door} object=ErebusExitDoor "
                  f"mode=survivorUse handler=AttemptUseDoor destinationMode=assigned destination={destination} "
                  "survivorSeat=2 survivorActor=102"]
         if receipt is not None:
@@ -202,9 +209,18 @@ class CampaignSurvivorExitTest(unittest.TestCase):
                       ("request", "token", "generation", "kind", "key", "survivorSeat", "survivorActor")},
                    **receipt}
             lines.append("campaignAck=old-exit " + " ".join(f"{key}={value}" for key, value in ack.items()))
-        return dict(snapshot="\n".join(lines), players=room.players, authorityStart="1234")
+        return self.frame(room, lines)
 
-    def begin(self):
+    @staticmethod
+    def frame(room, lines, *, event_lines=None):
+        raw = room.raw
+        if event_lines is not None:
+            raw = "\n".join(line for line in raw.splitlines() if not line.startswith("campaignEvent="))
+            lines = [*event_lines, *lines]
+        return dict(snapshot="\n".join(("pid=42 endpoint=127.0.0.1:27780", "campaignBoot=fixture intact=true",
+                                         raw, *lines)), players=room.players, authorityStart="1234")
+
+    def memory_journal(self, source):
         with patch.object(Path, "exists", return_value=False):
             journal = Journal(Path("."), dict(runId="fixture", target="main", rooms=None))
 
@@ -213,8 +229,12 @@ class CampaignSurvivorExitTest(unittest.TestCase):
             journal.apply(dict(seq=journal.seq + 1, at=time.time(), runId="fixture", kind=kind, **fields))
 
         journal.add = add
-        journal.evidence.last = Snapshot(self.payload("c1806", "F_Combat13", "560576"))
+        journal.evidence.last = Snapshot(source)
         journal.evidence.generation_since = time.time()
+        return journal
+
+    def begin(self):
+        journal = self.memory_journal(self.payload("c1806", "F_Combat13", "560576"))
         journal.add("intent", intent={**self.old_intent, "at": time.time()})
         journal.add("queue", request="old-exit", message="queued env campaign old-exit 68 c1806")
         return journal
@@ -266,3 +286,109 @@ class CampaignSurvivorExitTest(unittest.TestCase):
                 self.assertEqual(journal.evidence.pending[0]["request"], "old-exit")
                 self.assertEqual(journal.failed_actions, 1)
                 self.assertFalse(journal.evidence.dispatch_expiries)
+
+    def reward_frame(self, *offers, acks=(), required=1, wallet=100, arrived=False, unbound=False):
+        source = report(complete=True, primary_down=True, map_name="F_Combat17", required=required)
+        room = source
+        event_lines = None
+        lines = [f"campaignFact=resource key=MetaCurrency value={wallet}",
+                 "campaignFact=resource key=Money value=281"]
+        if arrived:
+            room = report(complete=True, map_name="F_PreBoss01", generation=69, instance=71, unbound=unbound)
+            event_lines = [row for row in source.raw.splitlines() if row.startswith("campaignEvent=")]
+            event_lines.append("campaignEvent=290 kind=room key=F_PreBoss01 value=loaded map=F_PreBoss01 "
+                               "generation=69 night=10 instance=71")
+        for offer in offers:
+            lines.append(f"campaignOffer={offer['token']} " + " ".join(
+                f"{key}={value}" for key, value in offer.items() if key != "token"))
+        for ack in acks:
+            lines.append(f"campaignAck={ack['request']} " + " ".join(f"{key}={value}" for key, value in ack.items()))
+        return self.frame(room, lines, event_lines=event_lines)
+
+    @staticmethod
+    def receipt(intent, **fields):
+        return dict(**{key: intent[key] for key in ("request", "generation", "token", "kind", "key",
+                                                    "survivorSeat", "survivorActor")}, **fields)
+
+    def poll(self, journal, payload, *tokens):
+        stage = Mock()
+        with self.assertRaises(StopIteration):
+            self.drive_until_poll(journal, stage, payload)
+        if not tokens:
+            stage.call.assert_called_once_with("status")
+            return None
+        intent, _ = journal.evidence.pending
+        self.assertIn(intent["token"], tokens)
+        self.assertEqual(stage.call.call_args_list,
+                         [call("env", "campaign", intent["request"], "68", intent["token"]), call("status")])
+        return intent
+
+    def begin_reward(self):
+        initial = self.reward_frame(dict(self.reward, token="axis"))
+        journal = self.memory_journal(initial)
+        original = self.poll(journal, initial, "axis")
+        axis_failed = self.receipt(original, **self.unreachable, zeroCosts="Money/0")
+        offered_walk = dict(self.reward, token="walk", survivorNavigation="stock_walk",
+                            requiredUseRetryFor=original["request"], resource="MetaCurrency", grantAmount="50")
+        walk = self.poll(journal, self.reward_frame(offered_walk, acks=(axis_failed,)), "walk")
+        return journal, axis_failed, walk
+
+    def direct_reward(self, axis_failed, walk):
+        walk_failed = self.receipt(walk, **self.unreachable, zeroCosts="Money/0", survivorNavigation="stock_walk",
+                                   requiredUseRetryFor=axis_failed["request"])
+        offer = dict(self.reward, token="use", survivorNavigation="stock_use", requiredUseRoot=axis_failed["request"],
+                     requiredUseRetryFor=walk["request"], resource="MetaCurrency", grantAmount="50")
+        return offer, (axis_failed, walk_failed)
+
+    def test_blocked_reward_and_door_use_original_sources_and_wait_for_four_rebindings(self):
+        journal, axis_failed, walk = self.begin_reward()
+        offer, failures = self.direct_reward(axis_failed, walk)
+        pickup = self.poll(journal, self.reward_frame(offer, acks=failures), "use")
+        self.assertEqual(pickup["id"], "2000126")
+        reward_ack = self.receipt(pickup, state="completed", reason="stock_required_use_observed",
+                                  survivorNavigation="stock_use", requiredUseRoot=axis_failed["request"],
+                                  requiredUseRetryFor=walk["request"], sourceId="2000126", sourceName="MetaCurrencyDrop",
+                                  handlerObserved="UseConsumableItem", zeroCosts="Money/0", pressed="false", dispatched="true",
+                                  resource="MetaCurrency", resourceBefore="100", resourceAfter="150", resourceDelta="50",
+                                  requiredRemoved="true", workerStarted="1", workerReturned="1", workerSettled="true")
+        self.poll(journal, self.reward_frame(acks=(*failures, reward_ack)))
+        self.assertFalse(journal.evidence.history)
+        stock_door = dict(self.door, token="axis-door", id="593700", reward="Shop")
+        second_door = dict(self.door, token="other-door", id="593702", reward="StackUpgrade")
+        old_door = self.poll(journal, self.reward_frame(stock_door, acks=(*failures, reward_ack),
+                                                      required=0, wallet=150), "axis-door")
+        door_failed = self.receipt(old_door, **self.unreachable)
+        fresh_doors = [dict(door, token=token, survivorNavigation="stock_exit", survivorExitRetryFor=old_door["request"])
+                       for door, token in ((stock_door, "c1982"), (second_door, "c1983"))]
+        terminal = (*failures, reward_ack, door_failed)
+        door = self.poll(journal, self.reward_frame(second_door, *fresh_doors, acks=terminal, required=0, wallet=150),
+                         "c1982", "c1983")
+        self.assertEqual({row["token"] for row in journal.evidence.policy_view(journal.evidence.last)["offers"]},
+                         {"c1982", "c1983"})
+        door_ack = self.receipt(door, state="completed", reason="stock_exit_arrival_observed", departureObserved="true",
+                               dispatched="true", pressed="false", sourceId=door["id"], sourceName="ErebusExitDoor",
+                               handlerObserved="AttemptUseDoor", survivorExitRetryFor=old_door["request"],
+                               survivorNavigation="stock_exit", destination="F_PreBoss01", arrivedGeneration="69", arrivedNight="10")
+        self.poll(journal, self.reward_frame(acks=(*terminal, door_ack), required=0, wallet=150))
+        self.assertEqual(journal.evidence.pending[0], door)
+        self.poll(journal, self.reward_frame(acks=(*terminal, door_ack), required=0, wallet=150, arrived=True, unbound=True))
+        self.assertEqual(journal.evidence.pending[0], door)
+        self.assertNotIn(69, journal.evidence.rooms)
+        self.poll(journal, self.reward_frame(acks=(*terminal, door_ack), required=0, wallet=150, arrived=True))
+        self.assertIsNone(journal.evidence.pending)
+        self.assertEqual(journal.evidence.rooms[69], "F_PreBoss01")
+        self.assertEqual([item["request"] for item in journal.evidence.history], [pickup["request"], door["request"]])
+        self.assertEqual([item["request"] for item in journal.evidence.failures],
+                         [axis_failed["request"], walk["request"], old_door["request"]])
+
+    def test_already_dispatched_reward_approach_does_not_send_stock_use(self):
+        journal, axis_failed, walk = self.begin_reward()
+        dispatched = self.receipt(walk, state="accepted", dispatched="true")
+        self.poll(journal, self.reward_frame(acks=(axis_failed, dispatched)))
+        offer, failures = self.direct_reward(axis_failed, walk)
+        stage = Mock()
+        with self.assertRaisesRegex(Blocked, "stock_target_unreachable"):
+            self.drive_until_poll(journal, stage, self.reward_frame(offer, acks=failures))
+        stage.call.assert_not_called()
+        self.assertEqual(journal.evidence.pending[0], walk)
+        self.assertFalse(journal.evidence.history)
