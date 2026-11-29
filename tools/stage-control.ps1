@@ -558,7 +558,7 @@ function Get-StageEnvLine([string[]]$Words, $View, [string]$ExpectedGeneration, 
     if ($View.preset -ceq 'Guardian') { throw 'Use an offered Guardian action on this stage.' }
     if ($verb -ceq 'campaign') {
         if (($View.preset -cne 'Campaign' -or $View.campaign.boot.intact -cne 'true') -and
-            ($View.preset -cne 'EndingCredits' -or $View.campaign.world.map -cnotin 'I_DeathAreaRestored', 'EndCredits01')) {
+            ($View.preset -cne 'EndingCredits' -or $View.campaign.world.map -cnotin 'I_DeathAreaRestored', 'EndCredits01', 'Hub_Main')) {
             throw 'Campaign actions require the intact stock world of an isolated Campaign stage.'
         }
         if (-not (Test-StageCampaignArguments $Words)) {

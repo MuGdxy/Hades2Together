@@ -1629,9 +1629,12 @@ local function collect(ctx, pendingClear)
     local finale = game.map == "EndCredits01" and room and room.Name == game.map
     local farewell = ctx.load and ctx.load.name == "I_DeathAreaRestored" and encounter
       and encounter.Name == "H2TCreditsFarewell"
+    local returned = world.hub and game.map == "Hub_Main" and g.GameState.ReachedTrueEnding
+      and stateFor(game).creditsScrollGeneration == world.generation - 1
     if allConnected(game) then
       if ctx.screen and ctx.screen.Name == "Dialog" and
-        (farewell and ctx.screen.ClipboardText == "SeleneTrueEnding01" or finale and ctx.screen.ClipboardText == "TrueEndingFinale01") then
+        (farewell and ctx.screen.ClipboardText == "SeleneTrueEnding01" or finale and ctx.screen.ClipboardText == "TrueEndingFinale01"
+          or returned and ctx.screen.ClipboardText and g.HasWaitUntil("NarrativeLineNextInput")) then
         screenOffer(offers, facts, ctx)
       elseif farewell and not ctx.screen and world.inputAllowed and not g.PlayingTextLines then
         for id, npc in pairs(g.ActiveEnemies or {}) do

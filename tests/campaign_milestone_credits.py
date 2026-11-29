@@ -112,8 +112,11 @@ def drive(case, output):
                             if offer["key"] != FAREWELL or world.get("map") != HOUSE or not party(view, playable=True):
                                 continue
                         elif offer["kind"] == "advance":
+                            returned = (world.get("map") == HUB and fact.get("reachedEnding") == "true"
+                                        and fact.get("timerWaitingAtScrollEnd") == "true"
+                                        and int(fact.get("scrollEndedGeneration", -2)) + 1 == int(world["generation"]))
                             if (world.get("dialogue") != offer["key"] or world.get("waiter") != "NarrativeLineNextInput"
-                                    or (world.get("map"), offer["key"]) not in ((HOUSE, FAREWELL), (CREDITS, FINALE))):
+                                    or not returned and (world.get("map"), offer["key"]) not in ((HOUSE, FAREWELL), (CREDITS, FINALE))):
                                 continue
                         else:
                             continue
