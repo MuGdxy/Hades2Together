@@ -95,4 +95,3 @@ assert(not Guardian.typhonReward(state, {run=env.CurrentRun, room=room, g={MapSt
 reward()
 assert(counter == 1 and Guardian.typhonReward(state, ctx) == bonus)
 print("Installed UnlockWorldUpgrade seeds ownership, retains the unmet kill and empty balance; original CheckTyphonReward returns one exact required bonus and does not duplicate it.")
-
