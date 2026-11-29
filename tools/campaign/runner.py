@@ -683,6 +683,9 @@ class Evidence:
                                 and action["after"].get("screen") == "none" for action in self.history))
         if "npcNavigationRevision" in offer:
             return (offer.get("npcNavigationRevision") == "1" and self.required_dialogue_offer(offer)
+                    and (offer.get("npcNavigation") is None and "requiredUseRoot" not in offer
+                         or offer.get("npcNavigation") == "stock_use"
+                         and bool(offer.get("requiredUseRetryFor")) and bool(offer.get("requiredUseRoot")))
                     and bool(snapshot.actors) and bool(number(snapshot.world.get("required")))
                     and self.required_dialogue_ready(snapshot, snapshot.world, snapshot.actors, offer["key"]))
         if retired := self.nemesis_exit_retirement(snapshot):
@@ -806,6 +809,8 @@ class Evidence:
                     and intent.get("requiredUseRoot") == recovery.get("requiredUseRoot")
                     and offer["token"] == self.required_use_token(before, recovery),
                     "Only the freshly reoffered free stock pickup may proceed")
+            if recovery.get("requiredDialogue") and recovery.get("requiredUseRoot"):
+                require(intent.get("npcNavigation") == "stock_use", "Required dialogue intent omitted native direct Use")
             self.required_use_ready = None
         else:
             require(not {"requiredUseRetryFor", "requiredUseRoot"} & intent.keys()
@@ -2495,7 +2500,7 @@ class Evidence:
         intent, source = self.pending
         terminal = self.blocked_snapshot
         offer, ack = self.blocked_action["offer"], self.blocked_action["ack"]
-        if (intent.get("requiredUseRetryFor") or not self.required_dialogue_offer(offer)
+        if (intent.get("requiredUseRoot") or not self.required_dialogue_offer(offer)
                 or not source.actors or not number(source.world.get("required"))
                 or ack.get("state") != "failed" or ack.get("reason") != "stock_target_unreachable"
                 or ack.get("pressed") != "false" or ack.get("retryable") != "false"
@@ -2503,12 +2508,25 @@ class Evidence:
                 or any(field in ack for field in ("handlerObserved", "sourceId", "sourceName"))
                 or any(frame.members != source.members or frame.identity != source.identity
                        or not self.required_dialogue_ready(frame, source.world, source.actors, offer["key"])
-                       for frame in (source, terminal))
-                or any(self.stock_room_scope(prior["before"]) == self.stock_room_scope(source.world)
-                       and prior["offer"]["id"] == offer["id"] for prior in self.required_use_recoveries)):
+                       for frame in (source, terminal))):
             return None
-        return {"request": intent["request"], "offer": offer, "ack": ack, "before": source.world,
-                "actors": source.actors, "members": source.members, "identity": source.identity, "requiredDialogue": True}
+        previous = [prior for prior in self.required_use_recoveries
+                    if self.stock_room_scope(prior["before"]) == self.stock_room_scope(source.world)
+                    and prior["offer"]["id"] == offer["id"]]
+        root = intent.get("requiredUseRetryFor")
+        if root:
+            if (len(previous) != 1 or previous[0]["request"] != root or not previous[0].get("requiredDialogue")
+                    or "requiredUseRoot" in previous[0] or self.required_dialogue_token(source, previous[0]) != intent["token"]
+                    or ack.get("requiredUseRetryFor") != root or ack.get("navigation") != "stock_npc_offset_walk"
+                    or ack.get("dispatched") != "false" or ack.get("neutralized") != "true"):
+                return None
+        elif previous:
+            return None
+        recovery = {"request": intent["request"], "offer": offer, "ack": ack, "before": source.world,
+                    "actors": source.actors, "members": source.members, "identity": source.identity, "requiredDialogue": True}
+        if root:
+            recovery["requiredUseRoot"] = root
+        return recovery
 
     def required_dialogue_token(self, snapshot, recovery):
         original = recovery["offer"]
@@ -2519,15 +2537,33 @@ class Evidence:
         marker = snapshot.stock_fact("requiredDialogueRetry", request)
         expected = dict(value="stock_unstarted", id=original["id"], sourceName=original["object"],
                         handler="UseNPC", dialogue=original["key"], required="true", useable="true")
+        root = recovery.get("requiredUseRoot")
+        navigation = "stock_use" if root else None
+        if root:
+            first = next((prior for prior in self.required_use_recoveries
+                          if prior["request"] == root and prior.get("requiredDialogue") and "requiredUseRoot" not in prior), None)
+            if not first or snapshot.acks.get(root) != first["ack"] or snapshot.acks.get(request) != recovery["ack"]:
+                return None
+            expected.update(requiredUseRoot=root, npcNavigation=navigation)
         if (self.stock_room_scope(marker) != self.stock_room_scope(snapshot.world)
                 or any(marker.get(field) != value for field, value in expected.items())):
             return None
         matches = [offer["token"] for offer in snapshot.offers
                    if offer["token"] != original["token"] and offer["token"] not in self.cancelled_tokens
                    and offer.get("requiredUseRetryFor") == request and offer.get("npcNavigationRevision") == "1"
+                   and offer.get("requiredUseRoot") == root and offer.get("npcNavigation") == navigation
                    and self.required_dialogue_offer(offer)
+                   and (not root or (self.required_dialogue_direct_range(offer)
+                                     and all(offer.get(field) == marker.get(field) for field in
+                                             ("distance", "directRange", "stockRange"))))
                    and all(offer[field] == original[field] for field in ("id", "object", "key"))]
         return matches[0] if len(matches) == 1 else None
+
+    @staticmethod
+    def required_dialogue_direct_range(record):
+        distance, direct, stock = (number(record.get(field)) for field in ("distance", "directRange", "stockRange"))
+        return distance is not None and bool(direct and stock and 0 < stock <= direct <= min(390, stock + 90)
+                                             and distance <= direct)
 
     def required_dialogue_opening(self, snapshot):
         return next((action for action in reversed(self.history)
@@ -2543,10 +2579,14 @@ class Evidence:
                 and world.get("dialogueSourceName") == source["sourceName"] and bool(number(world.get("line"))))
 
     def check_required_dialogue_opening(self, before, current, offer, ack):
+        direct = offer.get("npcNavigation") == "stock_use"
         require(offer.get("npcNavigationRevision") == "1" and self.required_dialogue_offer(offer)
                 and ack.get("reason") == "stock_npc_dialogue_observed"
-                and ack.get("pressed") == ack.get("dispatched") == "true"
-                and ack.get("requiredUseRetryFor") == offer.get("requiredUseRetryFor")
+                and ack.get("pressed") == ("false" if direct else "true") and ack.get("dispatched") == "true"
+                and all(ack.get(field) == offer.get(field) for field in
+                        ("requiredUseRetryFor", "requiredUseRoot", "npcNavigation"))
+                and (not direct or (self.required_dialogue_direct_range(ack)
+                                    and all(ack[field] == offer.get(field) for field in ("directRange", "stockRange"))))
                 and ack.get("sourceId") == offer["id"] and ack.get("sourceName") == offer["object"]
                 and ack.get("handlerObserved") == "UseNPC" and ack.get("screen") == "Dialog"
                 and ack.get("waiter") == "NarrativeLineNextInput" and ack.get("dialogue") == offer["key"],
@@ -4491,7 +4531,7 @@ def dispatch(stage, journal, version, current, token, *, following_guardian_chil
     intent.update({key: offer[key] for key in ("id", "offset", "category", "handler", "targetCategory", "targetOffset",
                                                "survivorSeat", "survivorActor", "clearSettled", "clearFallback", "spellName", "traitName", "sourceId",
                                                "grantAmount", "actorSeat", "actorId", "requiredUseRoot", "survivorExitRetryFor",
-                                               "spellOwnerSeat", "spellOwnerActor")
+                                               "spellOwnerSeat", "spellOwnerActor", "npcNavigation")
                    if key in offer})
     if offer.get("method") == "guardianKill":
         intent.update({field: offer[field] for field in ("method", "wave", "targetId", "targetName")})
