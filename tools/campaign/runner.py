@@ -547,6 +547,8 @@ class Evidence:
         self.guardian_entry = None
         self.pending_guardian_entry_line = False
         self.continuation_failed = None
+        self.anomaly_departure = None
+        self.anomaly_arrivals = []
         self.continuations = []
         self.continuation_progress = {}
         self.spell_sources = {}
@@ -907,8 +909,125 @@ class Evidence:
                     "Fates cash-out needs a prior narrative milestone and four baseline wallets")
             self.reward_before = before.wallet()
 
+    def anomaly_exit_fact(self, current, parent, source):
+        offer = source.offered[parent["token"]]
+        fact = current.stock_fact("anomalyExit", parent["request"])
+        expected = dict(parentRequest=parent["request"], doorId=offer.get("id"), doorName=offer.get("object"),
+                        handler="AttemptUseDoor", presentation="ExitToAnomalyPresentation",
+                        destination=offer.get("destination"), departureObserved="true",
+                        originGeneration=source.world["generation"], originNight=source.world["night"],
+                        originInstance=source.world["instance"], originMap=source.map)
+        if (self.ordinary_assigned_exit(offer) and offer["object"] == "OceanusExitDoor"
+                and source.world.get("biome") == "G" and offer["destination"].startswith("B_")
+                and source.stock_room_ready() and source.world.get("required") == "0"
+                and all(fact.get(key) == value for key, value in expected.items())):
+            return fact
+        return {}
+
+    @staticmethod
+    def anomaly_dialogue(current, fact):
+        world = current.world
+        return (fact.get("value") == "dialogue" and current.phase == "presentation"
+                and world.get("screen") == "Dialog" and world.get("waiter") == "NarrativeLineNextInput"
+                and world.get("dialogue") in {"ChronosAnomalyIntro01", "ChronosAnomalyIntro01_B"}
+                and all(number(world.get(key)) for key in ("line", "sourceId", "screenInstance"))
+                and world.get("inputAllowed") == "false")
+
+    def observe_anomaly_departure(self, current, queue):
+        if not self.pending or not queue or self.anomaly_departure:
+            return
+        parent, source = self.pending
+        if parent["kind"] != "exit":
+            return
+        fact = self.anomaly_exit_fact(current, parent, source)
+        ack = current.acks.get(parent["request"], {})
+        dispatched = (ack.get("state") == "accepted" and ack.get("pressed") in {None, "true"}
+                      or ack.get("state") == "failed" and ack.get("pressed") == "true"
+                      and ack.get("retryable") == "false" and ack.get("reason") == "stock_exit_transition_unconfirmed")
+        if (self.anomaly_dialogue(current, fact) and dispatched
+                and ack.get("focus") == fact["doorId"] and ack.get("departureObserved") == "true"
+                and all(ack.get(key) == parent[key] for key in ("request", "kind", "key", "token", "generation"))
+                and self.anomaly_origin(current, source)):
+            self.anomaly_departure = {"request": parent["request"], "door": fact,
+                                      **{key: current.world[key] for key in ("dialogue", "sourceId", "screenInstance")}}
+
+    def anomaly_origin(self, current, source):
+        world = current.world
+        seat, actor = world.get("primarySeat"), world.get("primaryActor")
+        return (self.stock_room_scope(world) == self.stock_room_scope(source.world)
+                and current.members == source.members and current.identity == source.identity and current.boot == source.boot
+                and world.get("encounter") == source.world.get("encounter") and world.get("required") == "0"
+                and (seat, actor) == (source.world.get("primarySeat"), source.world.get("primaryActor"))
+                and current.slots.get(seat, {}).get("actor") == actor
+                and current.heroes.get(actor, {}).get("alive") == "true"
+                and all(world.get(field) == "false" for field in ("hub", "dream", "heroDead", "handlingDeath", "primaryDown")))
+
+    def anomaly_line_offer(self, current, offer):
+        parent, source = self.pending
+        fact = self.anomaly_exit_fact(current, parent, source)
+        world = current.world
+        return (self.anomaly_dialogue(current, fact) and self.anomaly_origin(current, source)
+                and offer.get("purpose") == "anomalyExit" and offer.get("parentRequest") == parent["request"]
+                and offer.get("kind") == "advance" and offer.get("event") == world["waiter"]
+                and offer.get("key") == world["dialogue"] == self.anomaly_departure["dialogue"]
+                and offer.get("line") == world["line"]
+                and all(offer.get(key) == fact[key] for key in ("doorId", "destination", "presentation"))
+                and all(offer.get(key) == world[key] == self.anomaly_departure[key] for key in ("screenInstance", "sourceId"))
+                and not any(row["parentRequest"] == parent["request"] and row.get("line") == offer["line"]
+                            for row in self.continuations))
+
+    def anomaly_line_effect(self, current, intent, ack, closed):
+        parent, source = self.pending
+        fact = self.anomaly_exit_fact(current, parent, source)
+        world = current.world
+        if not self.anomaly_origin(current, source):
+            return False
+        if closed:
+            return (fact.get("value") == "departing" and world.get("screen") == "none"
+                    and world.get("waiter") in {None, "none"})
+        return (self.anomaly_dialogue(current, fact) and world.get("dialogue") == intent["key"]
+                and number(world["line"]) >= number(ack["observedLine"])
+                and all(world[key] == intent[key] for key in ("screenInstance", "sourceId")))
+
+    def anomaly_loaded(self, current):
+        parent, source = self.pending
+        fact = self.anomaly_exit_fact(current, parent, source)
+        if fact.get("value") != "arrived" or fact.get("loadObserved") != "true" or self.is_unconfirmed(current):
+            return None
+        if current.generation == source.generation or current.generation not in self.room_events:
+            return None
+        destination = fact["destination"]
+        loaded = self.scoped_arrival(source, current, destination)
+        expected = dict(arrivedGeneration=current.world["generation"], arrivedNight=current.world["night"],
+                        arrivedInstance=current.world["instance"], arrivedMap=destination)
+        require(all(fact.get(key) == value for key, value in expected.items())
+                and loaded.get("dream") == "false" and self.newer_room_event(source, loaded),
+                "Anomaly arrival disagrees with its native door and adjacent loaded-room event")
+        return {"request": parent["request"], "departure": self.anomaly_departure["door"], "arrival": fact, "loaded": loaded}
+
+    def finish_anomaly_departure(self, current):
+        if not self.anomaly_departure or self.continuation_pending:
+            return
+        if self.anomaly_arrivals and self.anomaly_arrivals[-1]["request"] == self.anomaly_departure["request"]:
+            arrival = self.anomaly_arrivals[-1]
+        else:
+            arrival = self.anomaly_loaded(current)
+            if not arrival:
+                return
+            self.anomaly_arrivals.append(arrival)
+        if (current.stock_room_ready() and current.actors
+                and self.stock_room_scope(current.world) == self.stock_room_scope(arrival["loaded"])):
+            self.pending = None
+            self.blocked_action = None
+            self.blocked_snapshot = None
+            self.anomaly_departure = None
+
     def continuation_offer(self, snapshot, offer):
-        if not self.pending or self.blocked_action or offer.get("mode") != "notify" or offer["token"] in self.cancelled_tokens:
+        if not self.pending or offer.get("mode") != "notify" or offer["token"] in self.cancelled_tokens:
+            return False
+        if self.anomaly_departure:
+            return self.anomaly_line_offer(snapshot, offer)
+        if self.blocked_action:
             return False
         parent, source = self.pending
         attack = source.offered[parent["token"]]
@@ -938,22 +1057,25 @@ class Evidence:
 
     @staticmethod
     def continuation_fields(offer):
+        if offer.get("purpose") == "anomalyExit":
+            return ("parentRequest", "screenInstance", "event", "line", "sourceId",
+                    "purpose", "doorId", "destination", "presentation")
         return ("parentRequest", "screenInstance", "event", "handler", "id") if offer["kind"] == "close" else (
             "parentRequest", "screenInstance", "event", "line", "sourceId")
 
     def begin_continuation(self, intent):
         before = self.last
-        require(before and not self.continuation_pending and not self.replay, "A boss continuation is already outstanding")
+        require(before and not self.continuation_pending and not self.replay, "A stock continuation is already outstanding")
         offer = before.offered.get(intent["token"])
         require(offer and self.continuation_offer(before, offer)
                 and intent["generation"] == before.world["generation"]
                 and all(intent.get(field) == offer.get(field) for field in ("kind", "key", *self.continuation_fields(offer))),
-                "Boss continuation must match the live stock presentation under its running clear")
+                "Continuation must match the live stock presentation of the original request")
         scope = self.continuation_fields(offer)
         require(intent["request"] != self.pending[0]["request"] and intent["request"] not in self.dispatch_expiries
                 and not any(row["request"] == intent["request"] for row in self.history + self.failures)
                 and not any(row["request"] == intent["request"] or all(row.get(key) == intent[key] for key in scope)
-                            for row in self.continuations), "Boss continuation request or stock line was already used")
+                            for row in self.continuations), "Continuation request or stock line was already used")
         self.continuation_pending = (intent, before)
         self.continuation_failed = None
 
@@ -969,6 +1091,7 @@ class Evidence:
             require(ack == self.continuation_failed, "Authority changed the terminal boss continuation receipt")
             return
         state = ack.get("state")
+        anomaly = self.anomaly_departure
         require(all(ack.get(key) == intent[key] for key in ("request", "generation", "token")),
                 "Boss continuation receipt disagrees with its native request")
         pre_dispatch = (state == "rejected" and ack.get("reason") in {"request_busy", "offer_stale_or_unavailable"}
@@ -1004,9 +1127,13 @@ class Evidence:
                     and current.world.get("screen") == world.get("screen")
                     and (intent["kind"] == "close" or current.world.get("line") == intent["line"])):
                 return
+            if anomaly and not self.anomaly_line_effect(current, intent, ack, closed):
+                return
         else:
             require(current.generation == before.generation + 1, "Boss continuation arrived beyond the adjacent stock room")
             if current.generation not in self.room_events:
+                return
+            if anomaly and (not closed or not self.anomaly_loaded(current)):
                 return
         self.continuations.append({**intent, "before": world, "after": current.world, "ack": ack})
         self.continuation_progress[intent["parentRequest"]] = event["at"]
@@ -1138,7 +1265,7 @@ class Evidence:
         if self.blocked_action:
             require(ack == self.blocked_action["ack"], "Authority changed a terminal action receipt")
             return
-        if self.continuation_pending and state != "accepted":
+        if self.continuation_pending and state != "accepted" and not (self.anomaly_departure and state == "failed"):
             return
         if (intent["kind"] == "clear" and self.clear_restart
                 and self.clear_restart["scope"] == self.clear_scope(before)
@@ -1177,7 +1304,7 @@ class Evidence:
                     and (offer.get("wave") != "none" or ack.get("wave") == "none")
                     and not any(field in ack for field in ("targetId", "targetName", "damageUnit")),
                     "Ordinary clear receipt disagrees with its exact stock wave")
-        if state != "completed":
+        if state != "completed" or self.anomaly_departure:
             return
         if self.pending_guardian_entry_line:
             require(ack.get("reason") == "stock_dialogue_advanced",
@@ -4083,8 +4210,10 @@ class Evidence:
         self.high_night = max(self.high_night, current.night or 0)
         self.record_arachne(current, events, event)
         old_history = len(self.history)
+        self.observe_anomaly_departure(current, queue)
         self.check_continuation(current, event)
         self.check_action(current, events, event, queue)
+        self.finish_anomaly_departure(current)
         entry = self.guardian_entry
         if entry and current.stock_room_ready() and not self.is_unconfirmed(current):
             current_scope = self.stock_room_scope(current.world)
@@ -4555,6 +4684,7 @@ class Journal:
         self.expired_requests = set()
         self.recorded_prequeue_expiries = 0
         self.recorded_dispatch_expiries = 0
+        self.recorded_anomaly_arrivals = 0
         if self.path.exists():
             with self.open_event_log("r+b") as file:
                 while line := file.readline():
@@ -4622,6 +4752,11 @@ class Journal:
                     and event["action"] == self.evidence.continuations[self.confirmed_continuations],
                     "Boss continuation confirmation disagrees with its stock readback")
             self.confirmed_continuations += 1
+        elif kind == "observed_anomaly_arrival":
+            require(self.recorded_anomaly_arrivals < len(self.evidence.anomaly_arrivals)
+                    and event["arrival"] == self.evidence.anomaly_arrivals[self.recorded_anomaly_arrivals],
+                    "Anomaly arrival record disagrees with the native door and loaded room")
+            self.recorded_anomaly_arrivals += 1
         elif kind == "palace_return":
             require(self.recorded_palace_returns < len(self.evidence.palace_returns)
                     and event["arrival"] == self.evidence.palace_returns[self.recorded_palace_returns],
@@ -4968,6 +5103,8 @@ class Journal:
                       arachneRooms=list(proof.arachne_rooms.values()),
                       confirmedContinuations=len(proof.continuations),
                       pendingContinuation=proof.continuation_pending[0] if proof.continuation_pending else None,
+                      anomalyDeparturePending=proof.anomaly_departure,
+                      observedAnomalyArrivals=proof.anomaly_arrivals,
                       palaceReturns=len(proof.palace_returns),
                       childhoodReturns=len(proof.childhood_returns),
                       failedActions=len(proof.failures), lastFailure=failure,
@@ -5133,7 +5270,8 @@ def dispatch_continuation(stage, journal, version, current, offer):
     intent = {field: offer[field] for field in ("kind", "key", "token", *journal.evidence.continuation_fields(offer))}
     intent.update(request="r" + uuid.uuid4().hex, generation=current.world["generation"], at=time.time())
     journal.add("continuation_intent", intent=intent)
-    journal.publish("running", f"{offer['kind']} original boss presentation {offer['key']}", version)
+    subject = "Anomaly door" if offer.get("purpose") == "anomalyExit" else "boss"
+    journal.publish("running", f"{offer['kind']} original {subject} presentation {offer['key']}", version)
     submit_intent(stage, journal, intent, continuation=True)
 
 
@@ -5283,6 +5421,8 @@ def drive(stage, journal, version):
                 journal.add("observation", payload=observation, **({"pollingQueueIdle": True} if polling_idle else {}))
             while journal.confirmed_continuations < len(proof.continuations):
                 journal.add("continuation_confirmation", action=proof.continuations[journal.confirmed_continuations])
+            while journal.recorded_anomaly_arrivals < len(proof.anomaly_arrivals):
+                journal.add("observed_anomaly_arrival", arrival=proof.anomaly_arrivals[journal.recorded_anomaly_arrivals])
             while journal.confirmed < len(proof.history):
                 journal.add("confirmation", action=proof.history[journal.confirmed])
             while journal.recorded_cocoon_observations < len(proof.cocoon_observations):
@@ -5346,7 +5486,7 @@ def drive(stage, journal, version):
             pending_queue = journal.campaign_queue.get(proof.pending[0]["request"]) if proof.pending else None
             required_use_wait = (proof.failed_chaos_trial_approach(pending_queue)
                                  or proof.failed_required_dialogue(pending_queue) or proof.failed_required_use())
-            if failure and not (auto_wait or departure_wait or pickup_wait or optional_wait or purchase_wait
+            if failure and not (proof.anomaly_departure or auto_wait or departure_wait or pickup_wait or optional_wait or purchase_wait
                                 or clear_wait or gather_wait or required_use_wait or proof.pending_dispatch_expiry):
                 ack = failure["ack"]
                 detail = f"{failure['kind']} {failure['key']}: {ack['state']} ({ack.get('reason', 'no reason')})"
@@ -5388,13 +5528,14 @@ def drive(stage, journal, version):
                     continue
                 child = proof.continuation_pending
                 pending = child[0] if child else proof.pending[0] if proof.pending else proof.replay
+                subject = "Anomaly door" if proof.anomaly_departure else "boss"
                 if child and proof.continuation_failed:
                     ack = proof.continuation_failed
-                    raise Blocked(f"Stock boss continuation {pending['request']} {ack['state']} ({ack.get('reason', 'no reason')}). "
-                                  "The original lethal clear remains pending. Inspect its native waiter and receipt.")
+                    raise Blocked(f"Stock {subject} continuation {pending['request']} {ack['state']} ({ack.get('reason', 'no reason')}). "
+                                  "The original action remains pending. Inspect its native waiter and receipt.")
                 if child and journal.continuation_refused:
-                    raise Blocked(f"Stock boss continuation {pending['request']} was refused before enqueue. "
-                                  "The original lethal clear remains pending. Inspect its native waiter.")
+                    raise Blocked(f"Stock {subject} continuation {pending['request']} was refused before enqueue. "
+                                  "The original action remains pending. Inspect its native waiter.")
                 if child and pending is restart_continuation:
                     recovered_at = recover_continuation(stage, journal, payload, current, pending)
                     restart_continuation = None
@@ -5411,17 +5552,19 @@ def drive(stage, journal, version):
                         f"inspect stage status, current offers, ACKs and player receipts.")
                 next_continuations = [offer for offer in current.offers if "parentRequest" in offer
                                       and not child and proof.continuation_offer(current, offer)]
-                require(len(next_continuations) <= 1, "The original boss stock waiter has multiple continuation offers")
-                if next_continuations:
+                require(len(next_continuations) <= 1, "The original stock waiter has multiple continuation offers")
+                if next_continuations and (not proof.anomaly_departure or payload.get("queued") is False):
                     dispatch_continuation(stage, journal, version, current, next_continuations[0])
                     recovered_at = None
-                    message = "Waiting for the stock boss presentation to confirm."
+                    message = f"Waiting for the stock {subject} presentation to confirm."
                 elif child:
-                    message = "Waiting for the original stock boss line or screen to confirm."
+                    message = f"Waiting for the original stock {subject} line or screen to confirm."
                 elif journal.prequeue_rejection and journal.prequeue_rejection["cause"] == STALE_POLLING:
                     message = "Waiting for fresh stock scope and an empty queue after the polling refusal."
                 elif pending.get("request") in journal.uncertain_submissions:
                     message = "Waiting for the original native receipt after an uncertain submission."
+                elif proof.anomaly_departure:
+                    message = "Waiting for the original Anomaly door dialogue, load or four rebound actors."
                 elif progress_at:
                     message = "Waiting for the original lethal stock worker to return."
                 elif auto_wait:
