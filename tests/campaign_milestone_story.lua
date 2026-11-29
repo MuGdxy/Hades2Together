@@ -378,6 +378,33 @@ end
 
 local function startCredits()
   local env, setup, event, room = creditsFixture()
+  local story = data(env, "EncounterData_Story", "Story_DeathAreaRestored")
+  local originalIntro = story.UnthreadedEvents
+  env.PresetEventArgs = {}
+  local seleneLines = data(env, "NPCData_Selene", "SeleneTrueEnding01")
+  env.EncounterData = { Story_DeathAreaRestored = story }
+  env.EnemyData = { NPC_Selene_01 = { InteractTextLineSets = { SeleneTrueEnding01 = seleneLines } } }
+  env.DeepCopyTable = copy
+  env.GetConfigOptionValue = function() return false end
+  env.StartNewRun = function(previous, args)
+    assert(not previous and args.RoomName == "I_DeathAreaRestored" and args.StartingBiome == "I")
+    assert(args.Encounter == env.EncounterData.H2TCreditsFarewell and args.Encounter ~= story)
+    local active = {}
+    for _, name in ipairs(args.Encounter.UnthreadedEvents[1].Args.Types) do active[name] = true end
+    assert(active.NPC_Selene_01 and active[seleneLines.Partner])
+    local restoration = assert(source("PresentationBiomeI"):match("function DeathAreaRestorationPresentation(.-)\nend"))
+    assert(restoration:find('"NPC_Selene_01", "NPC_Chronos_02", "NPC_Nyx_Story_01"', 1, true))
+    local last = args.Encounter.UnthreadedEvents[2]
+    assert(last.FunctionName == "CheckPriorityConversations" and last.Args.Conversations[1] == "SeleneTrueEnding01")
+    assert(args.RunOverrides.TextLinesRecord.HadesTrueEnding01 and not args.RunOverrides.TextLinesRecord.SeleneTrueEnding01)
+    return { ForceNextEncounterData = args.Encounter }
+  end
+  local bootstrapFile = assert(io.open("tools/stages/credits-start.lua", "rb"))
+  local bootstrap = bootstrapFile:read("*a")
+  bootstrapFile:close()
+  run(bootstrap .. "\nreturn startCreditsStage", "EndingCredits stage", env)("I_DeathAreaRestored")
+  assert(story.UnthreadedEvents == originalIntro and not env.GameState.TextLinesRecord.TrueEndingFinale01
+    and not env.GameState.ReachedTrueEnding and not env.GameState.TextLinesRecord.SeleneTrueEnding01)
   env.CurrentRun.CurrentRoom = { Name = "I_DeathAreaRestored", UseRecord = {}, TextLinesRecord = {} }
   local selene = assert(source("NPCData_Selene"):match("\n\t\t\tSeleneTrueEnding01%s*=%s*(%b{})"))
   local callback = assert(selene:match('PostLineFunctionName%s*=%s*"(DeathAreaRestoredToCreditsPresentation)"'))

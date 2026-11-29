@@ -23,6 +23,8 @@ local function isolated(game, g)
     and Session.capacity(game.session) == 4 and g and g.GetConfigOptionValue
     and g.GetConfigOptionValue({ Name = "AllowSaveLoad" }) == false) then return end
   if config.stageName == "Campaign" and config.stageMap == "F_Opening01" then return "campaign" end
+  if config.stageName == "EndingCredits" and config.stageMap == "I_DeathAreaRestored"
+    and not config.stageWorldId and not game.privateCrossroads then return "campaign" end
   if Guardian.configuration(config) and not game.privateCrossroads then return "guardian" end
 end
 
@@ -1604,6 +1606,25 @@ local function collect(ctx, pendingClear)
   world.wave = encounter and encounter.CurrentWaveNum or "none"
   world.required = ctx.load and count(g.MapState and g.MapState.RoomRequiredObjects) or "unknown"
   world.hostiles = "unknown"
+  if config.stageName == "EndingCredits" then
+    local finale = game.map == "EndCredits01" and room and room.Name == game.map
+    local farewell = ctx.load and ctx.load.name == "I_DeathAreaRestored" and encounter
+      and encounter.Name == "H2TCreditsFarewell"
+    if allConnected(game) then
+      if ctx.screen and ctx.screen.Name == "Dialog" and
+        (farewell and ctx.screen.ClipboardText == "SeleneTrueEnding01" or finale and ctx.screen.ClipboardText == "TrueEndingFinale01") then
+        screenOffer(offers, facts, ctx)
+      elseif farewell and not ctx.screen and world.inputAllowed and not g.PlayingTextLines then
+        for id, npc in pairs(g.ActiveEnemies or {}) do
+          if (npc.Name == "NPC_Selene_01" or npc.Name == "NPC_Nyx_Story_01") and npc.OnUsedFunctionName == "UseNPC"
+            and npc.NextInteractLines and npc.NextInteractLines.Name == "SeleneTrueEnding01" then
+            objectOffer(offers, facts, ctx, npc, id)
+          end
+        end
+      end
+    end
+    return offers, facts
+  end
   local guardian = Guardian.configuration(config)
   if guardian then
     world.variant, world.expectedMap, world.expectedEncounter = guardian.name, config.stageMap, guardian.encounter
@@ -5069,6 +5090,32 @@ local function progress(state, ctx, facts)
   local g, world, run = ctx.g, ctx.world, ctx.run
   local gs = g.GameState
   if not gs then return end
+  if config.stageName == "EndingCredits" then
+    local profileEnded = gs.ReachedTrueEnding == true
+    local history = gs.RunHistory or {}
+    local previous = history[#history]
+    local spawnPoints = ctx.load and g.GetIds({ Name = "SpawnPoints" }) or {}
+    fact(facts, "credits", "EndCredits01", ctx.game.map or "none", {
+      currentRoom = run and run.CurrentRoom and run.CurrentRoom.Name,
+      spawnPoints = #spawnPoints,
+      scrolling = ctx.game.map == "EndCredits01" and g.SessionMapState
+        and g.SessionMapState.PauseMusicOnPauseScreen == true or false,
+      reachedEnding = profileEnded, playedEnding = run and run.PlayedTrueEnding == true,
+      lastRunPlayedEnding = previous and previous.PlayedTrueEnding == true,
+      sculpture = gs.WorldUpgrades and gs.WorldUpgrades.Cosmetic_SunMoonTimeSculpture01 == true,
+    })
+    if ctx.load and ctx.load.name == "I_DeathAreaRestored" then
+      for _, name in ipairs({ "NPC_Selene_01", "NPC_Nyx_Story_01" }) do
+        for _, id in ipairs(g.GetIdsByType({ Name = name }) or {}) do
+          local live = g.ActiveEnemies and g.ActiveEnemies[id]
+          fact(facts, "farewell", name, live and "active" or "unregistered", {
+            id = id, handler = live and live.OnUsedFunctionName, useable = g.IsUseable({ Id = id }),
+            dialogue = live and live.NextInteractLines and live.NextInteractLines.Name,
+          })
+        end
+      end
+    end
+  end
   local spell = acquiredSpell(ctx)
   if spell then fact(facts, "spell", spell.Name, spell.TraitName, { acquired = true }) end
   if (ctx.load or world.phase == "credits") and state.roomObserved ~= world.generation then

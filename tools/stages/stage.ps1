@@ -18,6 +18,8 @@ $map = if ($stage -in 'RoomBoundary', 'NightBoundary') {
     $value
 } elseif ($stage -eq 'Campaign') {
     'F_Opening01'
+} elseif ($stage -eq 'EndingCredits') {
+    'I_DeathAreaRestored'
 } elseif ($stage -eq 'Guardian') {
     $value = [IO.File]::ReadAllText("$root/stage-map.txt")
     if ($value -cnotmatch '\A[FGHINOPQ]_Boss01\z') { throw 'Invalid Guardian stage map.' }
@@ -31,8 +33,8 @@ $startFile = "$root\authority-start.txt"
 $statusFile = "$profilePath\Hades2Together\status.txt"
 $endpoint = '127.0.0.1:27780'
 if ($Action -eq 'reload-campaign') {
-    if ($stage -notin 'Campaign', 'Guardian' -or !$CampaignAdapter) {
-        throw 'Use reload-campaign -CampaignAdapter <path> with a running Campaign or Guardian package.'
+    if ($stage -cnotin 'Campaign', 'Guardian', 'EndingCredits' -or !$CampaignAdapter) {
+        throw 'Use reload-campaign -CampaignAdapter <path> with a running Campaign, Guardian or EndingCredits package.'
     }
 } elseif ($CampaignAdapter) {
     throw '-CampaignAdapter applies to reload-campaign.'

@@ -64,6 +64,9 @@ def catalog():
         if (TESTS / "campaign_milestone_cauldron.ps1").is_file():
             entries[key]["verify"] = f".\\tests\\campaign_milestone_cauldron.ps1 -Milestone {key} -Id <id> -Prepare (omit -Prepare to reuse)"
     story_test = TESTS / "campaign_milestone_story.lua"
+    for key in ("finale", "credits_started", "credits_finished"):
+        entries[key]["prepare"] = stage_prepare("EndingCredits")
+        entries[key]["verifyScene"] = "python -B tests/campaign_milestone_credits.py <stage-id> <evidence-directory>"
     if story_test.is_file():
         source = story_test.read_text(encoding="utf-8-sig")
         for key in STORY_TESTS:
