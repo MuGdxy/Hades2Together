@@ -683,9 +683,7 @@ class Evidence:
                                 and action["after"].get("screen") == "none" for action in self.history))
         if "npcNavigationRevision" in offer:
             return (offer.get("npcNavigationRevision") == "1" and self.required_dialogue_offer(offer)
-                    and (offer.get("npcNavigation") is None and "requiredUseRoot" not in offer
-                         or offer.get("npcNavigation") == "stock_use"
-                         and bool(offer.get("requiredUseRetryFor")) and bool(offer.get("requiredUseRoot")))
+                    and self.required_dialogue_navigation(offer)
                     and bool(snapshot.actors) and bool(number(snapshot.world.get("required")))
                     and self.required_dialogue_ready(snapshot, snapshot.world, snapshot.actors, offer["key"]))
         if retired := self.nemesis_exit_retirement(snapshot):
@@ -2500,7 +2498,8 @@ class Evidence:
         intent, source = self.pending
         terminal = self.blocked_snapshot
         offer, ack = self.blocked_action["offer"], self.blocked_action["ack"]
-        if (intent.get("requiredUseRoot") or not self.required_dialogue_offer(offer)
+        if (offer.get("npcNavigation") == "stock_use" or intent.get("requiredUseRoot")
+                or not self.required_dialogue_offer(offer)
                 or not source.actors or not number(source.world.get("required"))
                 or ack.get("state") != "failed" or ack.get("reason") != "stock_target_unreachable"
                 or ack.get("pressed") != "false" or ack.get("retryable") != "false"
@@ -2560,10 +2559,18 @@ class Evidence:
         return matches[0] if len(matches) == 1 else None
 
     @staticmethod
-    def required_dialogue_direct_range(record):
+    def required_dialogue_direct_range(record, *, require_near=True):
         distance, direct, stock = (number(record.get(field)) for field in ("distance", "directRange", "stockRange"))
         return distance is not None and bool(direct and stock and 0 < stock <= direct <= min(390, stock + 90)
-                                             and distance <= direct)
+                                             and (not require_near or distance <= direct))
+
+    def required_dialogue_navigation(self, offer):
+        navigation = offer.get("npcNavigation")
+        root, retry = offer.get("requiredUseRoot"), offer.get("requiredUseRetryFor")
+        if navigation is None:
+            return root is None
+        return (navigation == "stock_use" and (root is None and retry is None or bool(root and retry))
+                and self.required_dialogue_direct_range(offer, require_near=bool(root)))
 
     def required_dialogue_opening(self, snapshot):
         return next((action for action in reversed(self.history)
@@ -2581,6 +2588,7 @@ class Evidence:
     def check_required_dialogue_opening(self, before, current, offer, ack):
         direct = offer.get("npcNavigation") == "stock_use"
         require(offer.get("npcNavigationRevision") == "1" and self.required_dialogue_offer(offer)
+                and self.required_dialogue_navigation(offer)
                 and ack.get("reason") == "stock_npc_dialogue_observed"
                 and ack.get("pressed") == ("false" if direct else "true") and ack.get("dispatched") == "true"
                 and all(ack.get(field) == offer.get(field) for field in

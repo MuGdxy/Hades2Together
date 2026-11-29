@@ -233,6 +233,96 @@ class CampaignRequiredDialogueTest(unittest.TestCase):
                         self.report(linked, fact, f"campaignFact=text key={self.text} value=true")):
             self.assertIsNone(proof.required_use_token(altered, recovery))
 
+    def test_direct_use_needs_both_failed_approaches_and_confirms_without_a_press(self):
+        proof = self.begin()
+        root = proof.failed_required_dialogue(1)
+        proof.required_use_recoveries.append(root)
+        proof.required_use_ready = root
+        proof.pending = proof.blocked_action = None
+        offset = f"campaignOffer=offset {self.offer} npcNavigationRevision=1 requiredUseRetryFor=old"
+        proof.last = self.report(offset, self.unstarted_fact(), ack=self.failure)
+        offset_intent = {**self.intent, "request": "walk", "token": "offset", "requiredUseRetryFor": "old"}
+        proof.begin_action(offset_intent)
+        failure = dict(self.failure, request="walk", token="offset", navigation="stock_npc_offset_walk",
+                       requiredUseRetryFor="old", dispatched="false", neutralized="true")
+        terminal = self.report(ack=failure)
+        proof.check_action(terminal, terminal.events, {"at": 2}, queue=2)
+        recovery = proof.failed_required_dialogue(2)
+        self.assertEqual(recovery["requiredUseRoot"], root["request"])
+        self.assertIsNone(proof.failed_required_dialogue(None))
+
+        def row(values):
+            return " ".join(f"{key}={value}" for key, value in values.items())
+
+        approach = dict(requiredUseRoot="old", npcNavigation="stock_use", stockRange="300",
+                        directRange="390", distance="376")
+        fact = self.unstarted_fact().replace("key=old ", "key=walk ") + " " + row(approach)
+        quote = f"campaignOffer=direct {self.offer} npcNavigationRevision=1 requiredUseRetryFor=walk "
+        original_ack = "campaignAck=old " + row(self.failure)
+        ready = self.report(quote + row(approach), fact, original_ack, ack=failure)
+        self.assertEqual(proof.required_use_token(ready, recovery), "direct")
+        for invalid in (
+            self.report(quote + row(approach), fact, ack=failure),
+            self.report(quote + row(approach), fact, original_ack, ack={**failure, "neutralized": "false"}),
+            self.report(quote + row({**approach, "requiredUseRoot": "other"}), fact, original_ack, ack=failure),
+            self.report(quote + row({**approach, "distance": "391"}),
+                        fact.replace("distance=376", "distance=391"), original_ack, ack=failure),
+        ):
+            self.assertIsNone(proof.required_use_token(invalid, recovery))
+
+        proof.required_use_recoveries.append(recovery)
+        proof.required_use_ready = recovery
+        proof.pending = proof.blocked_action = None
+        proof.last = ready
+        intent = {**self.intent, "request": "final", "token": "direct", "requiredUseRetryFor": "walk",
+                  "requiredUseRoot": "old", "npcNavigation": "stock_use"}
+        proof.begin_action(intent)
+        receipt = dict({key: intent[key] for key in ("request", "token", "generation", "kind", "key")},
+                       **approach, state="completed", reason="stock_npc_dialogue_observed", pressed="false",
+                       dispatched="true", requiredUseRetryFor="walk", sourceId="561902", sourceName=self.npc,
+                       handlerObserved="UseNPC", screen="Dialog", waiter="NarrativeLineNextInput", dialogue=self.text)
+        line = dict(phase="presentation", screen="Dialog", waiter=receipt["waiter"], dialogue=self.text,
+                    dialogueSourceId="561902", dialogueSourceName=self.npc, line="47")
+        for invalid in ({"pressed": "true"}, {"dispatched": "false"}, {"requiredUseRoot": "other"}):
+            current = self.report(ack={**receipt, **invalid}, **line)
+            with self.assertRaisesRegex(Blocked, "native NPC callback"):
+                proof.check_action(current, current.events, {"at": 3})
+        current = self.report(ack=receipt)
+        proof.check_action(current, current.events, {"at": 4})
+        self.assertFalse(proof.history)
+        current = self.report(ack=receipt, **line)
+        proof.check_action(current, current.events, {"at": 5})
+        self.assertEqual(proof.history[-1]["ack"]["pressed"], "false")
+        self.assertEqual([action["request"] for action in proof.failures], ["old", "walk"])
+
+    def test_first_direct_use_approaches_from_far_with_no_historical_requests(self):
+        proof = Evidence("fixture")
+        quote = (f"campaignOffer=approach {self.offer} npcNavigationRevision=1 npcNavigation=stock_use "
+                 "stockRange=300 directRange=390 distance=1028")
+        proof.last = self.report(quote)
+        intent = {**self.intent, "request": "fresh", "token": "approach", "npcNavigation": "stock_use"}
+        proof.begin_action(intent)
+        receipt = {key: intent[key] for key in ("request", "token", "generation", "kind", "key", "npcNavigation")}
+        for distance in ("1028", "590", "376"):
+            reading = self.report(ack={**receipt, "state": "accepted", "distance": distance})
+            proof.check_action(reading, reading.events, {"at": 2}, queue=1)
+            self.assertFalse(proof.history or proof.failures or proof.pending_use_observed)
+            self.assertEqual(proof.pending[0], intent)
+        callback = dict(receipt, state="completed", reason="stock_npc_dialogue_observed", pressed="false",
+                        dispatched="true", sourceId="561902", sourceName=self.npc, handlerObserved="UseNPC",
+                        screen="Dialog", dialogue=self.text, waiter="NarrativeLineNextInput",
+                        stockRange="300", directRange="390", distance="376")
+        reading = dict(phase="presentation", screen="Dialog", dialogue=self.text, line="47",
+                       dialogueSourceId="561902", dialogueSourceName=self.npc, waiter=callback["waiter"])
+        far = self.report(ack={**callback, "distance": "391"}, **reading)
+        with self.assertRaisesRegex(Blocked, "native NPC callback"):
+            proof.check_action(far, far.events, {"at": 3}, queue=1)
+        unlinked = self.report(ack=callback, **reading)
+        proof.check_action(unlinked, unlinked.events, {"at": 4}, queue=1)
+        self.assertIsNone(proof.pending)
+        self.assertEqual(proof.history[-1]["ack"], unlinked.acks["fresh"])
+        self.assertFalse(proof.required_use_recoveries)
+
     def test_both_opening_signatures_require_the_exact_native_callback_and_live_waiter(self):
         callback = dict(reason="stock_npc_dialogue_observed", pressed="true", dispatched="true",
                         sourceId="561902", sourceName=self.npc, handlerObserved="UseNPC",
