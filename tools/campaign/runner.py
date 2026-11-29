@@ -684,6 +684,12 @@ class Evidence:
             if offer["kind"] == "exit" and (not selected or snapshot.world.get("required") != "0"
                                             or snapshot.world.get("screen") != "none"):
                 return False
+        if offer.get("purpose") == "chaosTrialPick":
+            return self.chaos_trial_choice(snapshot, offer)
+        if offer.get("kind") in {"boon", "exit"} and self.opened_loot_here(snapshot, "chaosTrialPickup"):
+            if (offer["kind"] == "boon" or not self.chaos_trial_selected_here(snapshot)
+                    or snapshot.world.get("required") != "0" or snapshot.world.get("screen") != "none"):
+                return False
         if snapshot.map == CHILDHOOD_ROOM:
             return self.legacy_childhood_intro(snapshot, offer) or self.childhood_offer(snapshot, offer)
         if self.death_presentation:
@@ -712,6 +718,11 @@ class Evidence:
             return (self.god_boon_pickup(offer) and bool(snapshot.actors or self.primary_room_action(snapshot, offer))
                     and snapshot.stock_room_ready()
                     and snapshot.world.get("screen") == "none" and snapshot.world.get("inputAllowed") == "true")
+        if offer.get("purpose") == "chaosTrialPickup":
+            return (self.chaos_trial_pickup(offer) and bool(self.required_use_roster(snapshot, offer))
+                    and snapshot.phase == "active" and snapshot.stock_room_ready()
+                    and snapshot.world.get("screen") == "none" and snapshot.world.get("inputAllowed") == "true"
+                    and bool(number(snapshot.world.get("required"))) and snapshot.world.get("hostiles") == "0")
         if retired := self.nemesis_exit_retirement(snapshot):
             return (self.nemesis_exit_room(snapshot) and snapshot.actors == retired["nemesisActors"]
                     and self.nemesis_replacement_offer(snapshot, offer, retired["intent"]["id"]))
@@ -1135,6 +1146,18 @@ class Evidence:
                     and number(money) is not None and ack.get("moneyBefore") == ack.get("moneyAfter") == money
                     and ack.get("requiredLootRetry") == offer.get("requiredLootRetry"),
                     "Required god boon opening lacks its native UseLoot callback and unchanged wallet")
+        if offer.get("purpose") == "chaosTrialPickup":
+            money = before.stock_fact("resource", "Money").get("value")
+            require(self.chaos_trial_pickup(offer) and ack.get("reason") == "stock_presentation_observed"
+                    and ack.get("purpose") == "chaosTrialPickup" and ack.get("trialLoot") == "true"
+                    and ack.get("handlerObserved") == "UseLoot" and ack.get("boonOpened") == "true"
+                    and number(money) is not None and ack.get("moneyBefore") == ack.get("moneyAfter") == money
+                    and ack.get("requiredLootRetry") == offer.get("requiredLootRetry"),
+                    "Chaos Trial opening lacks its native UseLoot callback and unchanged wallet")
+        if offer.get("purpose") == "chaosTrialPick" or ack.get("reason") == "stock_chaos_trial_selected":
+            if self.check_chaos_trial_selection(before, current, offer, ack):
+                self.confirm_action(intent, before, current, ack)
+            return
         if before.world.get("screen") == "TradeScreen" or offer.get("handler") == "TradeScreenDecline":
             if self.check_trade_decline(before, current, offer, ack):
                 self.confirm_action(intent, before, current, ack)
@@ -1282,7 +1305,8 @@ class Evidence:
                         "Nemesis replacement exit lacks the exact stock door and arrival receipt")
                 changed = changed and current.stock_room_ready() and current.actors and current.members == before.members
             if (self.required_dialogue_opening(before) or self.trade_declined_here(before)
-                    or (self.ordinary_assigned_exit(offer) and self.god_boon_opened_here(before))):
+                    or (self.ordinary_assigned_exit(offer)
+                        and (self.god_boon_opened_here(before) or self.chaos_trial_selected_here(before)))):
                 require(ack.get("reason") == "stock_exit_arrival_observed" and ack.get("pressed") == "true"
                         and ack.get("departureObserved") == "true"
                         and ack.get("sourceId", ack.get("focus")) == offer.get("id")
@@ -2833,8 +2857,11 @@ class Evidence:
                 and free_stock_use(offer) and 0 < (number(offer.get("useApproachRange")) or 0) <= 120)
 
     def god_boon_opened_here(self, snapshot):
+        return self.opened_loot_here(snapshot, "godBoonPickup")
+
+    def opened_loot_here(self, snapshot, purpose):
         return next((pickup for pickup in reversed(self.presentations)
-                     if pickup["ack"].get("purpose") == "godBoonPickup"
+                     if pickup["ack"].get("purpose") == purpose
                      and self.stock_room_scope(pickup["before"]) == self.stock_room_scope(snapshot.world)), None)
 
     def god_boon_choice(self, snapshot, offer, pickup):
@@ -2847,6 +2874,56 @@ class Evidence:
                 and offer.get("source") == pickup["sourceName"] and (number(offer.get("id")) or 0) > 0
                 and offer.get("mode") == "notify" and offer.get("handler") == "HandleUpgradeChoiceSelection")
 
+    @staticmethod
+    def chaos_trial_pickup(offer):
+        return (offer.get("purpose") == "chaosTrialPickup" and offer.get("trialLoot") == "true"
+                and "godLoot" not in offer and offer.get("key") == offer.get("object") == "TrialUpgrade"
+                and offer.get("kind") == "interact" and offer.get("mode") == "use"
+                and offer.get("handler") == "UseLoot" and offer.get("required") == "true"
+                and bool(number(offer.get("id"))) and free_stock_use(offer)
+                and 0 < (number(offer.get("useApproachRange")) or 0) <= 120)
+
+    def chaos_trial_choice(self, snapshot, offer):
+        world = snapshot.world
+        source = offer.get("sourceId")
+        pickup = next((row for row in reversed(self.presentations) if row["sourceName"] == "TrialUpgrade"
+                       and row["sourceId"] == source
+                       and self.stock_room_scope(row["before"]) == self.stock_room_scope(world)), None)
+        return (pickup is not None and offer.get("purpose") == "chaosTrialPick"
+                and offer.get("kind") == "boon" and offer.get("trialLoot") == "true" and bool(number(source))
+                and offer.get("menuInstance") == world.get("menuInstance") and bool(number(offer.get("menuInstance")))
+                and world.get("menuReady") == "true" and bool(number(world.get("required")))
+                and re.fullmatch(r"Chaos\w+Curse", offer.get("curseTrait") or "") is not None
+                and re.fullmatch(r"Chaos\w+Blessing", offer.get("blessingTrait") or "") is not None
+                and offer.get("key") == offer["blessingTrait"] and self.god_boon_choice(snapshot, offer, pickup)
+                and not self.chaos_trial_selected_here(snapshot))
+
+    def chaos_trial_selected_here(self, snapshot):
+        return any(row["ack"].get("reason") == "stock_chaos_trial_selected"
+                   and self.stock_room_scope(row["before"]) == self.stock_room_scope(snapshot.world)
+                   for row in self.history)
+
+    def check_chaos_trial_selection(self, before, current, offer, ack):
+        require(self.chaos_trial_choice(before, offer), "Chaos choice has no original stock TrialUpgrade button")
+        expected = dict(reason="stock_chaos_trial_selected", purpose="chaosTrialPick", trialLoot="true",
+                        sourceName="TrialUpgrade", handlerObserved=offer["handler"], buttonId=offer["id"],
+                        screen="UpgradeChoice", waiter=offer["event"], screenClosed="true", requiredCleared="true",
+                        handlerReturned="true", itemRemoved="true", pressed="false", dispatched="true",
+                        traitAcquired="true", traitOwnerActor=before.world.get("primaryActor"),
+                        traitOwnerSeat=before.world.get("primarySeat"))
+        expected.update({key: offer[key] for key in ("sourceId", "menuInstance", "curseTrait", "blessingTrait")})
+        trait_id = ack.get("traitId", "")
+        require(all(ack.get(key) == value for key, value in expected.items())
+                and trait_id not in {"none", "unknown"} and bool(TOKEN.fullmatch(trait_id)),
+                "Chaos choice lacks the native button, new curse instance and original owner")
+        world = current.world
+        return (self.stock_room_scope(before.world) == self.stock_room_scope(world) and current.stock_room_ready()
+                and before.identity == current.identity and before.members == current.members
+                and all(world.get(field) == before.world.get(field) for field in ("primarySeat", "primaryActor"))
+                and self.required_use_roster(current, offer) == self.required_use_roster(before, offer)
+                and world.get("screen") == "none" and world.get("pickupId") != offer["sourceId"]
+                and number(world.get("required")) == int(before.world["required"]) - 1)
+
     def unclaimed_required_loot(self, current, queue=None):
         subject = self.unconfirmed_pickup_subject()
         if not subject:
@@ -2855,15 +2932,18 @@ class Evidence:
         offer, ack = self.blocked_action["offer"], self.blocked_action["ack"]
         marker = current.stock_fact("requiredLootRetry", intent["request"])
         god_boon = marker.get("purpose") == "godBoonPickup"
+        chaos_trial = marker.get("purpose") == "chaosTrialPickup"
+        typed_loot = god_boon or chaos_trial
         if (intent.get("requiredUseRetryFor") or ack.get("reason") != "stock_pickup_source_unconfirmed"
-                or (subject[1] != "StackUpgrade" and not god_boon)
+                or (subject[1] != "StackUpgrade" and not typed_loot)
                 or (god_boon and (subject[1] == "StackUpgrade" or not queue))
+                or (chaos_trial and (subject[1] != "TrialUpgrade" or not queue))
                 or offer.get("required") != "true" or not free_stock_use(offer)
-                or "cost" in offer or "zeroCosts" in offer or ack.get("focus") != subject[0]
+                or (not chaos_trial and ("cost" in offer or "zeroCosts" in offer)) or ack.get("focus") != subject[0]
                 or (number(ack.get("distance")) or 0) < 500
                 or any(field in ack for field in ("handlerObserved", "sourceId", "sourceName"))
                 or source.phase != "active" or not source.actors or not source.stock_room_ready()
-                or source.map != "F_PreBoss01" or source.world.get("encounter") != "Shop"
+                or (not chaos_trial and (source.map != "F_PreBoss01" or source.world.get("encounter") != "Shop"))
                 or source.world.get("encounterState") != "complete" or not number(source.world.get("required"))
                 or any(source.world.get(field) != "false" for field in ("dream", "hub", "heroDead", "handlingDeath", "primaryDown"))
                 or current.identity != source.identity or current.members != source.members
@@ -2876,10 +2956,10 @@ class Evidence:
         expected = dict(value="stock_unclaimed", id=subject[0], sourceName=subject[1], handler="UseLoot",
                         required="true", free="true", purchased="false", useable="true")
         balances = self.required_use_balances(source, offer, ("Money",))
-        if god_boon:
+        if typed_loot:
             terminal = self.blocked_snapshot
-            expected.update(godLoot="true", boonOpened="false", nativeFocus="-1", goldConversionEligible="true",
-                            money=balances["Money"])
+            expected.update(boonOpened="false", nativeFocus="-1", goldConversionEligible="true", money=balances["Money"])
+            expected["trialLoot" if chaos_trial else "godLoot"] = "true"
             if (ack.get("nativeFocus") != "-1" or ack.get("dispatched") not in {None, "false"}
                     or not free_stock_use(marker)
                     or terminal.phase != "active" or not terminal.stock_room_ready()
@@ -2888,13 +2968,19 @@ class Evidence:
                     or terminal.actors != source.actors or terminal.world.get("required") != source.world["required"]
                     or self.required_use_balances(terminal, offer, balances) != balances):
                 return None
+            if chaos_trial and ("godLoot" in marker or terminal.members != source.members
+                               or terminal.identity != source.identity or terminal.boot != source.boot
+                               or any(row["sourceId"] == subject[0]
+                                      and self.stock_room_scope(row["before"]) == self.stock_room_scope(source.world)
+                                      for row in self.presentations)):
+                return None
         if (any(marker.get(key) != value for key, value in expected.items())
                 or self.stock_room_scope(marker) != self.stock_room_scope(current.world)
                 or number(balances["Money"]) is None):
             return None
         return {"request": intent["request"], "offer": offer, "ack": ack, "before": source.world,
                 "actors": source.actors, "balances": balances, "unclaimedProof": marker,
-                **({"godBoon": True} if god_boon else {})}
+                **({"godBoon": True} if god_boon else {}), **({"chaosTrial": True} if chaos_trial else {})}
 
     @staticmethod
     def max_health_offer(offer):
@@ -3087,13 +3173,14 @@ class Evidence:
         if selene and (self.stock_room_scope(world), offer["id"]) in self.spell_sources:
             return None
         fields = ("kind", "key", "id", "handler", "object", "mode", "required", "resource")
-        if not max_hp and not selene:
+        if not max_hp and not selene and not recovery.get("chaosTrial"):
             fields += ("cost", "zeroCosts")
         matches = [row["token"] for row in snapshot.offers if row["token"] != offer["token"]
                    and row["token"] not in self.cancelled_tokens and free_stock_use(row)
                    and row.get("requiredLootRetry") == (recovery["request"] if unclaimed else None)
                    and all(row.get(key) == offer.get(key) for key in fields)
                    and (not recovery.get("godBoon") or self.god_boon_pickup(row))
+                   and (not recovery.get("chaosTrial") or self.chaos_trial_pickup(row))
                    and (not max_hp or self.max_health_offer(row) and row.get("purpose") == "maxHealthPickup")
                    and (not selene or self.free_required_spell(row))]
         return matches[0] if len(matches) == 1 else None
@@ -3263,7 +3350,7 @@ class Evidence:
                     and world.get("dialogue") not in {None, "none", "unknown"})
         choice = screen == "UpgradeChoice" and any(
             offer.get("kind") == "boon" and offer.get("source") == subject[1] for offer in current.offers)
-        if ack.get("purpose") == "godBoonPickup":
+        if ack.get("purpose") in {"godBoonPickup", "chaosTrialPickup"}:
             waiter = "NarrativeLineNextInput" if dialogue else "ScreenInputUpgradeChoice"
             if (world.get("pickupWaiter") != waiter or ack.get("waiter") != waiter or ack.get("screen") != screen
                     or current.stock_fact("resource", "Money").get("value") != ack.get("moneyAfter")):
@@ -4838,6 +4925,15 @@ def recover_pending(stage, journal, payload, current, intent):
                 or Evidence.stock_room_scope(source.world) != Evidence.stock_room_scope(current.world)
                 or any(exact_offer.get(field) != original[field] for field in TRADE_DECLINE_FIELDS)):
             return
+    source = journal.evidence.pending[1]
+    original = source.offered[intent["token"]]
+    if original.get("purpose") in {"chaosTrialPickup", "chaosTrialPick"}:
+        if (source.identity != current.identity or source.members != current.members
+                or Evidence.stock_room_scope(source.world) != Evidence.stock_room_scope(current.world)
+                or any(exact_offer.get(field) != original.get(field) for field in (
+                    "purpose", "trialLoot", "id", "sourceId", "handler", "requiredLootRetry", "menuInstance",
+                    "curseTrait", "blessingTrait", "cost", "zeroCosts"))):
+            return
     if journal.evidence.pending_guardian_entry_line:
         source = journal.evidence.pending[1]
         if (not journal.evidence.guardian_entry_line(current, exact_offer, entry=source)
@@ -5076,7 +5172,7 @@ def drive(stage, journal, version):
                     recovery = proof.required_use_ready
                     token = proof.required_use_token(current, recovery)
                     needs_idle = (recovery.get("survivorReward") or recovery.get("requiredDialogue")
-                                  or recovery.get("godBoon"))
+                                  or recovery.get("godBoon") or recovery.get("chaosTrial"))
                     if token and (not needs_idle or payload.get("queued") is False):
                         dispatch(stage, journal, version, current, token)
                     else:
