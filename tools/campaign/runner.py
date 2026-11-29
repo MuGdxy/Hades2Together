@@ -57,6 +57,7 @@ MAX_ROOM_SECONDS = 15 * 60
 MAX_DISPATCH_EXPIRIES = 8
 TRADE_DECLINE_FIELDS = ("id", "handler", "mode", "event", "source", "sourceId", "menuInstance", "traitName", "traitCount")
 CHAOS_TRIAL_USE_FIELDS = ("lootNavigation", "useSeat", "useActor", "lootOwnerSeat", "lootOwnerActor")
+CHAOS_EXIT_FIELDS = ("doorNavigation", "useSeat", "useActor", "exitRetryFor", "exitRetryRoot")
 LEGACY_STALE_OFFER = re.compile(
     r"Stage env failed: [A-Za-z]:[\\/][^\r\n]+[\\/]tools[\\/]h2t\.ps1 : "
     r"The selected token is no longer a unique live campaign offer\. Refresh the stage\. "
@@ -557,6 +558,8 @@ class Evidence:
         self.childhood_returns = []
         self.arachne_rooms = {}
         self.failures = []
+        self.unpressed_chaos_exits = {}
+        self.chaos_exit_retries = {}
         self.dispatch_expiries = {}
         self.blocked_action = None
         self.blocked_snapshot = None
@@ -691,6 +694,8 @@ class Evidence:
             if (offer["kind"] == "boon" or not self.chaos_trial_selected_here(snapshot)
                     or snapshot.world.get("required") != "0" or snapshot.world.get("screen") != "none"):
                 return False
+        if offer.get("purpose") == "chaosSecretExit":
+            return self.chaos_exit_source(snapshot, offer)
         if snapshot.map == CHILDHOOD_ROOM:
             return self.legacy_childhood_intro(snapshot, offer) or self.childhood_offer(snapshot, offer)
         if self.death_presentation:
@@ -794,6 +799,9 @@ class Evidence:
         if offer.get("purpose") == "chaosTrialPickup" and offer.get("lootNavigation") == "stock_use":
             require(all(intent.get(field) == offer.get(field) for field in CHAOS_TRIAL_USE_FIELDS),
                     "Chaos Trial intent disagrees with its native interactor or owner")
+        if offer.get("purpose") == "chaosSecretExit":
+            require(all(intent.get(field) == offer.get(field) for field in (*CHAOS_EXIT_FIELDS, "id", "handler")),
+                    "Chaos exit intent disagrees with its original native door or interactor")
         require(not self.deferred_approach(before, offer), "This optional stock approach is deferred for the current room visit")
         require(self.fresh_gathering_offer(before, offer), "This stock gathering site needs a verified lower health")
         require(self.valid_clear_restart(before, offer), "Clear requires a fresh stock offer linked to the settled request")
@@ -871,6 +879,8 @@ class Evidence:
             replacement = self.reoffered_exit(before)
             require(replacement and replacement["token"] == intent["token"],
                     "The failed exit needs a fresh offer for the same stock door in the same room")
+            if self.blocked_action["request"] in self.unpressed_chaos_exits and "doorNavigation" not in offer:
+                self.chaos_exit_retries[intent["request"]] = self.blocked_action["request"]
             self.blocked_action = None
             self.generation_since = intent["at"]
         self.pending = (intent, before)
@@ -1088,6 +1098,12 @@ class Evidence:
             require(ack.get("pressed") == "false" and self.chaos_trial_use_range(ack)
                     and all(ack.get(field) == offer.get(field) for field in (*CHAOS_TRIAL_USE_FIELDS, "requiredUseRoot")),
                     "Chaos Trial dispatch lacks the original in-range interactor and reward owner")
+        chaos_exit = offer.get("purpose") == "chaosSecretExit"
+        if chaos_exit and ack.get("dispatched") == "true":
+            require(ack.get("pressed") == "false" and self.chaos_exit_range(ack, require_near=True)
+                    and ack.get("purpose") == "chaosSecretExit"
+                    and all(ack.get(field) == offer.get(field) for field in CHAOS_EXIT_FIELDS),
+                    "Chaos door dispatch lacks its original in-range interactor or retry links")
         loot_retry = offer.get("requiredLootRetry")
         if loot_retry and state in {"accepted", "completed"}:
             require(ack.get("requiredLootRetry") == loot_retry,
@@ -1115,11 +1131,17 @@ class Evidence:
                          and intent["kind"] == "exit" and offer.get("mode") == "use" and number(offer.get("id"))
                          and before.actors and number(before.world.get("instance")) and safe_marker
                          and self.exit_scope(current) == self.exit_scope(before))
+            chaos_door = (self.ordinary_assigned_exit(offer) and offer.get("object") == "SecretExitDoor"
+                          and self.chaos_exit_room(before))
+            if chaos_door:
+                retryable = retryable and not chaos_exit and not self.pending_use_observed
             attempt = {**intent, "before": before.world, "after": current.world, "ack": ack,
                        "offer": offer, "scope": self.exit_scope(before), "retryable": bool(retryable)}
             self.failures.append(attempt)
             self.blocked_action = attempt
             self.blocked_snapshot = current
+            if retryable and chaos_door and queue and ack.get("pressed") == "false":
+                self.unpressed_chaos_exits[intent["request"]] = attempt
             if target_expiry:
                 # Existing transcripts recorded this terminal failure before supporting targetId.
                 self.pending_dispatch_expiry = queue
@@ -1317,10 +1339,14 @@ class Evidence:
                         and ack.get("arrivedNight") == before.world.get("night"),
                         "Nemesis replacement exit lacks the exact stock door and arrival receipt")
                 changed = changed and current.stock_room_ready() and current.actors and current.members == before.members
-            if (self.required_dialogue_opening(before) or self.trade_declined_here(before)
+            if (chaos_exit or self.required_dialogue_opening(before) or self.trade_declined_here(before)
                     or (self.ordinary_assigned_exit(offer)
                         and (self.god_boon_opened_here(before) or self.chaos_trial_selected_here(before)))):
-                require(ack.get("reason") == "stock_exit_arrival_observed" and ack.get("pressed") == "true"
+                input_confirmed = (ack.get("dispatched") == "true" and ack.get("pressed") == "false"
+                                   and ack.get("handlerObserved") == "AttemptUseDoor"
+                                   and ack.get("sourceId") == offer["id"] and ack.get("sourceName") == "SecretExitDoor"
+                                   if chaos_exit else ack.get("pressed") == "true")
+                require(ack.get("reason") == "stock_exit_arrival_observed" and input_confirmed
                         and ack.get("departureObserved") == "true"
                         and ack.get("sourceId", ack.get("focus")) == offer.get("id")
                         and ack.get("destination") == self.assigned_destination(offer)
@@ -2909,15 +2935,19 @@ class Evidence:
         if navigation is None:
             return root is None
         world = snapshot.world
+        return (navigation == "stock_use" and (root is None and retry is None or bool(root and retry and root != retry))
+                and self.chaos_trial_use_range(offer, require_near=bool(root))
+                and self.chaos_stock_interactor(snapshot, offer)
+                and offer.get("lootOwnerSeat") == world.get("primarySeat")
+                and offer.get("lootOwnerActor") == world.get("primaryActor")
+                and world.get("primaryDown") == world.get("heroDead") == world.get("handlingDeath") == "false")
+
+    @staticmethod
+    def chaos_stock_interactor(snapshot, offer):
         seat, actor = offer.get("useSeat"), offer.get("useActor")
         slot = snapshot.slots.get(seat, {})
         hero = snapshot.heroes.get(actor, {})
-        return (navigation == "stock_use" and (root is None and retry is None or bool(root and retry and root != retry))
-                and self.chaos_trial_use_range(offer, require_near=bool(root))
-                and bool(number(actor)) and seat in SEATS and bool(snapshot.members)
-                and offer.get("lootOwnerSeat") == world.get("primarySeat")
-                and offer.get("lootOwnerActor") == world.get("primaryActor")
-                and world.get("primaryDown") == world.get("heroDead") == world.get("handlingDeath") == "false"
+        return (bool(number(actor)) and seat in SEATS and bool(snapshot.members)
                 and slot.get("actor") == actor and slot.get("inputBound") == slot.get("eligible") == "true"
                 and hero.get("seat") == seat and hero.get("alive") == "true"
                 and bool(re.fullmatch(r"(?:[1-9][0-9]*(?:\.[0-9]+)?|0\.[0-9]*[1-9][0-9]*)/\S+", hero.get("hp", ""))))
@@ -3718,6 +3748,49 @@ class Evidence:
         return [snapshot.actors, *(snapshot.world.get(field) for field in
                 ("generation", "map", "night", "instance", "phase", "encounter", "encounterState", "screen"))]
 
+    @staticmethod
+    def chaos_exit_room(snapshot):
+        world = snapshot.world
+        return (snapshot.stock_room_ready() and snapshot.phase == "active" and snapshot.members
+                and bool(snapshot.night) and bool(number(world.get("instance")))
+                and world.get("biome") == "Chaos" and world.get("encounter") == "Empty_Chaos"
+                and world.get("encounterState") == "complete" and world.get("hostiles") == world.get("required") == "0"
+                and world.get("inputAllowed") == "true" and world.get("screen") == "none"
+                and all(world.get(field) == "false" for field in ("hub", "dream", "heroDead", "handlingDeath", "primaryDown")))
+
+    @staticmethod
+    def chaos_exit_range(row, *, require_near=False):
+        distance = number(row.get("distance"))
+        return (row.get("stockRange") == "180" and row.get("stockOffsetY") == "0"
+                and distance is not None and (not require_near or distance <= 180))
+
+    def chaos_exit_source(self, snapshot, offer):
+        if (offer.get("purpose") != "chaosSecretExit" or offer.get("doorNavigation") != "stock_exit"
+                or not self.ordinary_assigned_exit(offer) or offer.get("object") != "SecretExitDoor"
+                or not self.chaos_exit_room(snapshot) or not self.chaos_stock_interactor(snapshot, offer)
+                or not self.chaos_exit_range(offer)):
+            return False
+        retry, root = offer.get("exitRetryFor"), offer.get("exitRetryRoot")
+        if retry is None and root is None:
+            return True
+        if not retry or not root or self.chaos_exit_retries.get(retry) != root:
+            return False
+        if not (self.blocked_action and self.blocked_action["request"] == retry
+                or self.pending and self.pending[0].get("exitRetryFor") == retry):
+            return False
+        original = self.unpressed_chaos_exits.get(retry)
+        first = self.unpressed_chaos_exits.get(root)
+        marker = snapshot.stock_fact("chaosExitRetry", retry)
+        expected = dict(value="stock_unpressed", exitRetryFor=retry, exitRetryRoot=root, id=offer["id"],
+                        sourceName="SecretExitDoor", handler="AttemptUseDoor", destination=offer["destination"],
+                        doorNavigation="stock_exit", pressed="false", dispatched="false")
+        return (bool(original and first) and original["scope"] == first["scope"] == self.exit_scope(snapshot)
+                and all(snapshot.acks.get(attempt["request"]) == attempt["ack"] for attempt in (original, first))
+                and all(offer.get(field) == original["offer"].get(field) == first["offer"].get(field)
+                        for field in ("id", "key", "destination", "object", "handler"))
+                and self.stock_room_scope(marker) == self.stock_room_scope(snapshot.world)
+                and all(marker.get(field) == value for field, value in expected.items()))
+
     def reoffered_exit(self, snapshot):
         failure = self.blocked_action
         if not failure or not failure["retryable"] or not snapshot.actors or self.exit_scope(snapshot) != failure["scope"]:
@@ -3728,6 +3801,9 @@ class Evidence:
                   and all(offer.get(field) == stock.get(field)
                           for field in ("kind", "key", "id", "mode", "object", "handler"))
                   and self.assigned_destination(offer) == self.assigned_destination(stock)]
+        if failure["request"] in self.chaos_exit_retries:
+            offers = [offer for offer in offers if offer.get("exitRetryFor") == failure["request"]
+                      and self.chaos_exit_source(snapshot, offer)]
         return offers[0] if len(offers) == 1 else None
 
     @staticmethod
@@ -4942,7 +5018,8 @@ def dispatch(stage, journal, version, current, token, *, following_guardian_chil
     intent.update({key: offer[key] for key in ("id", "offset", "category", "handler", "targetCategory", "targetOffset",
                                                "survivorSeat", "survivorActor", "clearSettled", "clearFallback", "spellName", "traitName", "sourceId",
                                                "grantAmount", "actorSeat", "actorId", "requiredUseRoot", "survivorExitRetryFor",
-                                               "spellOwnerSeat", "spellOwnerActor", "npcNavigation", *CHAOS_TRIAL_USE_FIELDS)
+                                               "spellOwnerSeat", "spellOwnerActor", "npcNavigation",
+                                               *CHAOS_TRIAL_USE_FIELDS, "doorNavigation", "exitRetryFor", "exitRetryRoot")
                    if key in offer})
     if offer.get("method") == "guardianKill":
         intent.update({field: offer[field] for field in ("method", "wave", "targetId", "targetName")})
@@ -5031,6 +5108,12 @@ def recover_pending(stage, journal, payload, current, intent):
                 or any(exact_offer.get(field) != original.get(field) for field in (
                     "purpose", "trialLoot", "id", "sourceId", "handler", "requiredLootRetry", "menuInstance",
                     "curseTrait", "blessingTrait", "cost", "zeroCosts", "requiredUseRoot", *CHAOS_TRIAL_USE_FIELDS))):
+            return
+    if original.get("purpose") == "chaosSecretExit":
+        if (source.identity != current.identity or source.members != current.members
+                or Evidence.stock_room_scope(source.world) != Evidence.stock_room_scope(current.world)
+                or any(exact_offer.get(field) != original.get(field) for field in
+                       (*CHAOS_EXIT_FIELDS, "id", "handler", "destination", "object"))):
             return
     if journal.evidence.pending_guardian_entry_line:
         source = journal.evidence.pending[1]
@@ -5178,6 +5261,11 @@ def drive(stage, journal, version):
                     raise Blocked(f"{detail}. No Use was sent. Resume this campaign when the authority reoffers the same door.")
                 replacement = proof.reoffered_exit(current)
                 require(replacement, f"{detail}. Waiting for a fresh live offer for the same stock door in the same room.")
+                if replacement.get("purpose") == "chaosSecretExit" and payload.get("queued") is not False:
+                    journal.publish("running", "Waiting for an empty queue before using the original Chaos door.", version)
+                    time.sleep(poll_delay)
+                    payload = stage.call("status")
+                    continue
                 dispatch(stage, journal, version, current, replacement["token"])
                 prior_failure = None
                 time.sleep(0.7)
@@ -5300,6 +5388,10 @@ def drive(stage, journal, version):
                               if current.actors or current.phase == "presentation" or view["offers"] else
                               {"op": "wait", "reason": "Waiting for stock presentation or four playable actors"})
                     op = action.get("op")
+                    if (op == "act" and payload.get("queued") is not False
+                            and current.offered.get(action.get("token"), {}).get("purpose") == "chaosSecretExit"):
+                        action = {"op": "wait", "reason": "Waiting for an empty queue before using the original Chaos door."}
+                        op = action["op"]
                     if op == "act":
                         dispatch(stage, journal, version, current, action.get("token", ""))
                     elif op in {"wait", "done"}:

@@ -600,6 +600,60 @@ class CampaignChaosTrialTest(unittest.TestCase):
         self.assertFalse(removed.stock_fact("trait", self.choice["blessingTrait"]))
 
 
+class CampaignChaosExitTest(unittest.TestCase):
+    door = dict(CampaignGodBoonTest.door, key="F_Combat12", destination="F_Combat12",
+                id="571041", object="SecretExitDoor")
+    native = dict(purpose="chaosSecretExit", doorNavigation="stock_exit", useSeat="4", useActor="104",
+                  stockRange="180", stockOffsetY="0", distance="237", primaryDistance="1847")
+
+    @staticmethod
+    def frame(*offers, receipt=None, extra=()):
+        current = CampaignChaosTrialTest.frame(*offers, required=0, biome="Chaos", receipt=receipt)
+        return Snapshot(dict(snapshot="\n".join((current.raw, *extra)), players=current.players))
+
+    def test_original_chaos_door_selects_only_the_exact_link_after_two_unpressed_attempts(self):
+        proof = Evidence("fixture")
+        receipt_rows = []
+        for index, token in enumerate(("old", "reoffered"), 1):
+            proof.last = self.frame((token, self.door))
+            intent = dict(request=token, token=token, generation="68", kind="exit", key=self.door["key"],
+                          id=self.door["id"], handler=self.door["handler"], at=index)
+            proof.begin_action(intent)
+            receipt = {**intent, "state": "failed", "reason": "stock_target_unreachable",
+                       "pressed": "false", "retryable": "true"}
+            failed = self.frame(receipt=receipt)
+            proof.check_action(failed, failed.events, {"at": index + 1}, queue=index)
+            receipt_rows.append(next(line for line in failed.raw.splitlines() if line.startswith("campaignAck=")))
+        self.assertIsNone(proof.reoffered_exit(self.frame(("plain", self.door))))
+        links = dict(exitRetryFor="reoffered", exitRetryRoot="old")
+        marker = dict(key="reoffered", value="stock_unpressed", **links, id="571041", sourceName="SecretExitDoor",
+                      handler="AttemptUseDoor", destination="F_Combat12", map="Chaos_01", night="10",
+                      generation="68", instance="70", doorNavigation="stock_exit", pressed="false", dispatched="false")
+        fact = "campaignFact=chaosExitRetry " + " ".join(f"{key}={value}" for key, value in marker.items())
+        offer = {**self.door, **self.native, **links}
+        current = self.frame(("linked", offer), extra=(*receipt_rows, fact))
+        self.assertEqual(proof.reoffered_exit(current)["token"], "linked")
+        wrong = {**offer, "id": "561966", "key": "F_Combat07", "destination": "F_Combat07"}
+        self.assertIsNone(proof.reoffered_exit(self.frame(("linked", wrong), extra=(*receipt_rows, fact))))
+        self.assertIsNone(proof.reoffered_exit(self.frame(("linked", offer), extra=(receipt_rows[1], fact))))
+
+    def test_fresh_chaos_door_can_approach_but_cannot_dispatch_outside_native_range(self):
+        proof = Evidence("fixture")
+        proof.last = self.frame(("fresh", {**self.door, **self.native}))
+        intent = dict(request="r", token="fresh", generation="68", kind="exit", key=self.door["key"], at=1,
+                      id=self.door["id"], handler=self.door["handler"], doorNavigation="stock_exit",
+                      useSeat="4", useActor="104")
+        proof.begin_action(intent)
+        receipt = {**intent, **self.native, "state": "accepted", "pressed": "false", "dispatched": "true"}
+        far = self.frame(receipt=receipt)
+        with self.assertRaisesRegex(Blocked, "in-range interactor"):
+            proof.check_action(far, far.events, {"at": 2})
+        near = self.frame(receipt={**receipt, "distance": "180"})
+        proof.check_action(near, near.events, {"at": 3})
+        self.assertEqual(proof.pending[0], intent)
+        self.assertFalse(proof.history)
+
+
 class CampaignGuardianEntryTest(unittest.TestCase):
     @staticmethod
     def frame(map_name, generation, *, phase="presentation", room_ready=True, receipt=None):
