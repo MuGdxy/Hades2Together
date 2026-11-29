@@ -829,12 +829,55 @@ local function fishmanRotationEffect(g, unit, name)
     and name == unit.Name .. "PreAttackRotationDampening"
 end
 
-local function campaignDamageMechanics(g, unit, encounter, witchAchievement, fishmanIntro, fishmanDeathWeapon)
+local function screamerAttackEffect(g, unit, name)
+  if unit.Name ~= "Screamer" and unit.Name ~= "Screamer_Elite" then return false end
+  local cone = g.WeaponData and g.WeaponData.ScreamerCone
+  local ai = cone and cone.AIData
+  if not ai then return false end
+  local clearsOnHit = false
+  for _, clear in ipairs(unit.ClearEffectsOnHitStun or {}) do
+    if clear == name then clearsOnHit = true break end
+  end
+  if not clearsOnHit then return false end
+  if name == unit.Name .. "PreAttackRotationDampening" then return ai.PreAttackRotationDampening == 0.8 end
+  if name == unit.Name .. "FireRotationDampening" then return ai.FireRotationDampening == 0.25 end
+  local definitions, effectType, duration, modifier
+  if name == "ScreamerChargeSlow" then
+    definitions, effectType, duration, modifier = ai.ApplyEffectsOnPreAttackStart, "SPEED", 1, 0.8
+  elseif name == "ScreamerFireSlow" then
+    definitions, effectType, duration, modifier = ai.ApplyEffectsOnWeaponFire, "SPEED", 3.8, 1.05
+  elseif name == "ScreamerGrip" then
+    definitions, effectType, duration, modifier = ai.ApplyEffectsOnWeaponFire, "GRIP", 3.8, 1.3
+  else
+    return false
+  end
+  for _, effect in ipairs(definitions or {}) do
+    local data = effect.DataProperties
+    if effect.EffectName == name and effect.ClearEffectOnHit == true and data and data.Type == effectType
+      and data.Duration == duration and data.Modifier == modifier and data.HaltOnEnd == (effectType == "GRIP" and true or nil) then
+      -- The remaining keys are written by the native weapon during application.
+      for key in pairs(effect) do
+        if key ~= "EffectName" and key ~= "ClearEffectOnHit" and key ~= "DataProperties"
+          and key ~= "Id" and key ~= "DestinationId" then return false end
+      end
+      for key in pairs(data) do
+        if key ~= "Type" and key ~= "Duration" and key ~= "Modifier"
+          and key ~= "HaltOnEnd" and key ~= "TimeModifierFraction" then return false end
+      end
+      return data.TimeModifierFraction == nil or data.TimeModifierFraction == 1
+    end
+  end
+  return false
+end
+
+local function campaignDamageMechanics(g, unit, encounter, witchAchievement, fishmanIntro, fishmanDeathWeapon, continuous)
+  local screamerEffects
   for name in pairs(unit.ActiveEffects or {}) do
     local effect = g.EffectData and g.EffectData[name]
-    -- Retail creates this rotation-only effect inline during Impale windup.
-    -- A registered effect with an on-damage callback still uses Damage.
-    if (effect == nil and not (fishmanIntro and fishmanRotationEffect(g, unit, name)))
+    if effect == nil and continuous and screamerAttackEffect(g, unit, name) then
+      screamerEffects = screamerEffects or {}
+      screamerEffects[name] = true
+    elseif (effect == nil and not (fishmanIntro and fishmanRotationEffect(g, unit, name)))
       or effect and effect.OnDamagedFunctionName then
       return "ActiveEffects." .. (tostring(name):gsub("[^%w_.-]", "_")):sub(1, 50)
     end
@@ -851,6 +894,7 @@ local function campaignDamageMechanics(g, unit, encounter, witchAchievement, fis
   end
   if encounter.GroupHealth then return "GroupHealth" end
   if encounter.EncounterType == "Boss" then return "BossEncounter" end
+  return nil, screamerEffects
 end
 
 -- Reviewed retail families. An elite attribute or a live callback can still
@@ -1059,11 +1103,12 @@ local function campaignKillMode(g, world, unit, encounter, continuous, guardianO
   if g.GetLifeDataValue({ Id = unit.ObjectId, Property = "Invulnerable" }) then return nil, "enemy_native_invulnerable" end
   local witchAchievement = hecateWitch(unit, encounter, continuous)
   local fishmanIntro = continuous == encounter and stockFishmanIntro(g, room, encounter)
-  local protected = campaignDamageMechanics(g, unit, encounter, witchAchievement, fishmanIntro,
-    fishmanIntro and fishmanIntroDeathWeapon(unit, encounter, continuous)) or (room.Encounter and room.Encounter.GroupHealth)
+  local protected, screamerEffects = campaignDamageMechanics(g, unit, encounter, witchAchievement, fishmanIntro,
+    fishmanIntro and fishmanIntroDeathWeapon(unit, encounter, continuous), continuous == encounter)
+  protected = protected or (room.Encounter and room.Encounter.GroupHealth)
   local armored = (unit.HitShields or 0) > 0 or (unit.HealthBuffer or 0) > 0
   local ordinaryWave = not protected and campaignOrdinaryWave(room, unit, encounter, witchAchievement, fishmanIntro)
-  if protected or armored then
+  if protected or armored or screamerEffects then
     if not finite(unit.Health) or not finite(unit.MaxHealth) or unit.MaxHealth <= 0 then
       return nil, "enemy_health_unavailable"
     end
@@ -1073,7 +1118,8 @@ local function campaignKillMode(g, world, unit, encounter, continuous, guardianO
     if type(g.Damage) ~= "function" then return nil, "stock_damage_unavailable" end
     return "damage", nil, ordinaryWave and (witchAchievement or fishmanIntro or ordinaryArmorNames[unit.Name]
       or continuous and (generatedErebusArmor[unit.Name] or oceanusIntroArmor[unit.Name]
-        and (encounter.Name == "FishSwarmerIntro" or encounter.Name == "TurtleIntro")))
+        and (encounter.Name == "FishSwarmerIntro" or encounter.Name == "TurtleIntro"))), nil, nil,
+      ordinaryWave and screamerEffects
   end
   -- SetupUnit exposes the native unit before its activation presentation
   -- finishes, then initializes Health. Stock Kill does not require Health;
@@ -1086,11 +1132,13 @@ local function campaignKillTarget(g, world, unit, continuous)
   local room = world.load.room
   local encounter = campaignEncounter(g, world, unit)
   local owner = Guardian.spawnOwner(g, room, encounter)
-  local mode, reason, ordinaryWave, fogDeath, guardianDeath = campaignKillMode(g, world, unit, encounter, continuous, owner)
+  local mode, reason, ordinaryWave, fogDeath, guardianDeath, screamerEffects =
+    campaignKillMode(g, world, unit, encounter, continuous, owner)
   if not mode then return nil, reason end
   return { mode = mode, encounter = encounter, wave = encounter.CurrentWaveNum,
     guardianOwner = owner, guardianActor = owner and owner.ObjectId, guardianParent = owner and room.Encounter,
     ordinaryWave = ordinaryWave == true, fogDeath = fogDeath == true, guardianDeath = guardianDeath == true,
+    screamerEffects = screamerEffects,
     phase = not guardianDeath and unit.CurrentPhase or nil, stage = not guardianDeath and unit.AIStageActive or nil,
     threshold = not guardianDeath and unit.AIEndHealthThreshold or nil }
 end
@@ -1138,8 +1186,7 @@ local function killTargets(self, world, campaign, group, continuous)
         local script = unit.RoomRequiredObject or unit.ActivateFuseOnDeath or unit.HealthTicks
           or unit.EndSpawnEncounterOnDeath or next(unit.LastStands or {})
         local mechanism = campaignDamageMechanics(g, unit, continuous, hecateWitch(unit, continuous, continuous),
-          stockFishmanIntro(g, world.load.room, continuous),
-          fishmanIntroDeathWeapon(unit, continuous, continuous))
+          stockFishmanIntro(g, world.load.room, continuous), fishmanIntroDeathWeapon(unit, continuous, continuous), true)
           or unit.ActivateFuseOnDeath and "ActivateFuseOnDeath"
           or unit.RoomRequiredObject and "RoomRequiredObject"
           or target and not target.ordinaryWave and (target.mode == "damage" and "unclassified_armor" or "ordinary_scope")
@@ -1461,12 +1508,14 @@ function Game:KillAll(campaignGeneration, expectedTargets, encounterLease)
         settleKill(request, "skipped")
         return
       end
-      local returned, err
+      local returned, err, effectCleared
+      local mode, screamerEffects = target.mode, target.screamerEffects
       local buffer, shields = target.unit.HealthBuffer, target.unit.HitShields
       if campaignGeneration ~= nil then
         local current = phaseAwareKillScope(world.load, campaignGeneration)
           and campaignKillTarget(g, world, target.unit, encounterLease and encounterLease.encounter)
-        if not current or current.mode ~= target.mode or method == "ordinary" and not current.ordinaryWave
+        if not current or current.mode ~= target.mode and not (screamerEffects or current.screamerEffects)
+          or method == "ordinary" and not current.ordinaryWave
           or current.encounter ~= target.encounter or not sameGuardianOwner(current, target)
           or current.phase ~= target.phase or current.stage ~= target.stage or current.wave ~= target.wave
           or current.threshold ~= target.threshold or current.fogDeath ~= target.fogDeath
@@ -1475,17 +1524,28 @@ function Game:KillAll(campaignGeneration, expectedTargets, encounterLease)
           settleKill(request, "canceled", "campaign enemy phase or eligibility changed")
           return
         end
+        mode, screamerEffects = current.mode, current.screamerEffects
+        if method == "ordinary" and mode ~= target.mode then
+          local from = target.mode == "damage" and "damageTargets" or "killTargets"
+          local to = mode == "damage" and "damageTargets" or "killTargets"
+          request[from], request[to] = request[from] - 1, request[to] + 1
+        end
       end
       if world.campaign then
         request.workerStarted, request.workerInFlight = request.workerStarted + 1, request.workerInFlight + 1
       end
-      if target.mode == "damage" then
+      if mode == "damage" then
         local hp, ticks = target.unit.Health, target.unit.HealthTicks
         returned, err = pcall(damageCampaignEnemy, g, world, target)
         if encounterLease and returned then
           returned = target.unit.IsDead == true or (target.unit.HealthBuffer or 0) < (buffer or 0)
             or (target.unit.HitShields or 0) < (shields or 0)
-          if not returned then err = "stock damage made no armor or death progress" end
+          if not returned then
+            for name in pairs(screamerEffects or {}) do
+              if not (target.unit.ActiveEffects or {})[name] then effectCleared = true break end
+            end
+            err = "stock damage made no armor or death progress"
+          end
         elseif returned and not target.unit.IsDead and target.unit.CurrentPhase == target.phase
           and target.unit.AIStageActive == target.stage
           and target.unit.Health == hp and target.unit.HealthBuffer == buffer
@@ -1539,13 +1599,16 @@ function Game:KillAll(campaignGeneration, expectedTargets, encounterLease)
           request[key] = request[key] + 1
         end
         if method == "ordinary" then
-          local key = target.mode == "damage" and "damageResolved" or "killResolved"
+          local key = mode == "damage" and "damageResolved" or "killResolved"
           request[key] = request[key] + 1
         end
         settleKill(request, "completed")
+      elseif effectCleared then
+        -- Stock hit-stun cleared a reviewed attack effect; no armor or death credit.
+        settleKill(request, "skipped")
       else
         local detail = tostring(err):gsub("%c", " "):sub(1, 200)
-        local path = target.mode == "damage" and "Damage" or "Kill"
+        local path = mode == "damage" and "Damage" or "Kill"
         settleKill(request, "failed", "stock " .. path .. " failed id=" .. target.id .. " " .. detail)
       end
     end)
