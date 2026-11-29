@@ -313,6 +313,14 @@ python -B tests/campaign_milestone_credits.py ending-proof <evidence-directory>
 
 `python -B tests/campaign_milestone_credits.py ending-proof <evidence-directory> --replay` 仅读取原始记录。达到的阶段分别生成 `credits_started.json`、`finale.json` 和 `credits_finished.json`，可用 `campaign milestones --segment <index.json>` 查询。
 
+同一份清单可以读取连续战役和多次独立的四人场景。向 `--journal` 提供含 `events.jsonl`、`owner.json` 的目录。每个 `--segment` 可指向一个结果索引，或指向内含 `<milestone>.json` 索引及其原始证据的目录。
+
+```powershell
+.\tools\h2t.ps1 campaign milestones --journal <战役目录> --segment <地下守卫证据目录> --segment <片尾证据目录> --json
+```
+
+`coverage.covered` 按主线项目去重统计连续战役和四人实机结果。`coverage.journalVerified` 单列连续战役的完成数。地下、地表各自列出已验及待验的守卫，四个子项到齐即计入分段覆盖，`coverage.sameNight` 仍取连续战役的原始记录。安装版脚本和已准备场景列在 `independent` 中。
+
 ## 冥王长矛
 
 `HadesSpear` 直接从通关塔耳塔罗斯后的卧室 `I_PostBoss01` 开始。将扎格列欧斯的前置对白作为独立测试的起点。

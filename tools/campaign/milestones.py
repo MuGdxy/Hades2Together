@@ -225,7 +225,16 @@ def collect(args, load_journal):
                        else proof.milestones.get(key))
         entry["campaign"] = {"status": "verified" if witness else "missing", "evidence": witness}
         entry["independent"] = {"status": "missing", "results": []}
-    for path in dict.fromkeys(args.segment):
+    indices = []
+    for path in args.segment:
+        if path.is_dir():
+            matches = [path / f"{key}.json" for key in entries if (path / f"{key}.json").is_file()]
+            if not matches:
+                raise ValueError(f"{path} contains no milestone result indices")
+            indices.extend(matches)
+        else:
+            indices.append(path)
+    for path in dict.fromkeys(indices):
         key, result = read_segment(path.absolute(), entries)
         entries[key]["independent"]["results"].append(result)
     for prepared in dict.fromkeys(args.prepared):
@@ -237,8 +246,27 @@ def collect(args, load_journal):
         results = entry["independent"]["results"]
         entry["independent"]["status"] = next((status for status in ("verified", "prepared")
                                                 if any(item["status"] == status for item in results)), "missing")
+        sources = []
+        if entry["campaign"]["status"] == "verified":
+            sources.append("campaign")
+        if any(result["source"] == "scene" and result["status"] == "verified" for result in results):
+            sources.append("scene")
+        entry["coverage"] = {"status": "covered" if sources else "missing", "sources": sources}
+    for route in GUARDIANS:
+        entry = entries[route]
+        children = entry["guardians"]
+        covered = [key for key in children if entries[key]["coverage"]["status"] == "covered"]
+        entry["coverage"].update(coveredGuardians=covered, remainingGuardians=[key for key in children if key not in covered],
+                                 sameNight=entry["campaign"]["status"])
+        if len(covered) == len(children):
+            entry["coverage"]["status"] = "covered"
+            entry["coverage"]["sources"].append("guardian_segments")
+    covered = [key for key, _, _ in MAIN if entries[key]["coverage"]["status"] == "covered"]
+    journal_keys = [key for key, _, _ in MAIN if entries[key]["campaign"]["status"] == "verified"]
     return {"journal": ({"path": str(journal.path), "records": journal.seq, "partialTail": journal.partial_tail}
                         if journal else None),
+            "coverage": {"covered": len(covered), "total": len(MAIN), "journalVerified": len(journal_keys),
+                         "coveredMilestones": covered, "remainingMilestones": [key for key, _, _ in MAIN if key not in covered]},
             "milestones": [entries[key] for key, _, _ in MAIN],
             "guardians": {route: [entry for entry in entries.values() if entry.get("parent") == route]
                           for route in GUARDIANS}}
@@ -249,6 +277,11 @@ def print_checklist(report):
     if journal:
         partial = " (incomplete final line excluded)" if journal["partialTail"] else ""
         print(f"Campaign journal {journal['path']} ({journal['records']} records){partial}")
+    coverage = report["coverage"]
+    print(f"Native campaign and four-player scene coverage {coverage['covered']}/{coverage['total']}; "
+          f"campaign journal alone {coverage['journalVerified']}/{coverage['total']}")
+    if coverage["remainingMilestones"]:
+        print("Remaining native milestones  " + ", ".join(coverage["remainingMilestones"]))
     print("Milestone | Campaign journal | Independent evidence")
     print("Independent results cover the checks in their source artifacts.")
     for entry in report["milestones"] + [item for group in report["guardians"].values() for item in group]:
@@ -259,6 +292,9 @@ def print_checklist(report):
             print(f"  Prepare  {entry['prepare']['command']}")
         if "guardians" in entry:
             print(f"  Guardians in order  {', '.join(entry['guardians'])}")
+            native = entry["coverage"]
+            print(f"  Native guardians {len(native['coveredGuardians'])}/{len(entry['guardians'])}  "
+                  f"{', '.join(native['coveredGuardians']) or 'none'}; same night in campaign {native['sameNight']}")
         if entry["verify"] or not any(item.get("command") for item in independent["results"]):
             print(f"  Verify   {entry['verify'] or 'no independent verification entry'}")
         if entry.get("verifyScope"):
@@ -281,7 +317,7 @@ def main(arguments, load_journal):
     parser.add_argument("id", nargs="?", help="Campaign ID in the local stage store")
     parser.add_argument("--journal", type=Path, help="directory containing owner.json and events.jsonl")
     parser.add_argument("--segment", type=Path, action="append", default=[],
-                        help="independent result index JSON with a scoped SHA-256 evidence artifact (repeatable)")
+                        help="independent result index JSON, or directory of <milestone>.json indices, with scoped SHA-256 artifacts (repeatable)")
     parser.add_argument("--prepared", action="append", default=[], metavar="MILESTONE=STAGE_DIRECTORY",
                         help="prepared stage package (repeatable)")
     parser.add_argument("--json", action="store_true", help="machine-readable checklist")

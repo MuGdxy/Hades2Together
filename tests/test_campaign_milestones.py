@@ -11,6 +11,47 @@ from tools.campaign.runner import BOSS_ENCOUNTERS, Blocked, CREDITS, Evidence, M
 
 
 class CampaignMilestonesTest(unittest.TestCase):
+    def test_native_coverage_unions_journal_and_verified_scenes_once_and_preserves_same_night(self):
+        journal = SimpleNamespace(path="events.jsonl", seq=50, partial_tail=False,
+                                  evidence=SimpleNamespace(milestones={"fresh_opening": {"record": 2}},
+                                                           guardian_milestones={"F": {"record": 7}}))
+        entries = catalog()
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+
+            def segment(key, source, status):
+                marker = f"milestoneEvidence={key} source={source} scope={entries[key]['scope']} outcome={status}"
+                text = f"observed {key}\n{marker}\n"
+                artifact = folder / f"{key}.log"
+                artifact.write_bytes(text.encode())
+                index = folder / f"{key}.json"
+                index.write_text(json.dumps({"schema": 1, "milestone": key, "source": source, "status": status,
+                                             "evidence": {"artifact": artifact.name, "checks": [f"observed {key}"],
+                                                          "sha256": hashlib.sha256(text.encode()).hexdigest()}}))
+                return index
+
+            scylla = segment("guardian_scylla", "scene", "verified")
+            segment("guardian_hecate", "scene", "verified")
+            segment("guardian_cerberus", "scene", "verified")
+            segment("guardian_chronos", "scene", "prepared")
+            segment("guardian_eris", "installed-script", "verified")
+            segment("finale", "scene", "verified")
+            args = SimpleNamespace(journal=folder, id=None, segment=[folder, scylla], prepared=[])
+            report = collect(args, lambda *_: journal)
+            rows = {row["id"]: row for row in report["milestones"]}
+            self.assertEqual(report["coverage"]["coveredMilestones"], ["fresh_opening", "finale"])
+            self.assertEqual(rows["underworld"]["coverage"]["remainingGuardians"], ["guardian_chronos"])
+            self.assertEqual(rows["surface"]["coverage"]["coveredGuardians"], [])
+            segment("guardian_chronos", "scene", "verified")
+            replay = collect(args, lambda *_: journal)
+            self.assertEqual(replay["coverage"]["covered"], 3)
+            self.assertEqual(replay["coverage"]["journalVerified"], 1)
+            route = next(row for row in replay["milestones"] if row["id"] == "underworld")
+            self.assertEqual(route["coverage"]["sources"], ["guardian_segments"])
+            self.assertEqual(route["coverage"]["sameNight"], "missing")
+            self.assertEqual(route["campaign"]["status"], "missing")
+            self.assertEqual(len(route["coverage"]["coveredGuardians"]), 4)
+
     def test_catalog_uses_main_journal_labels_and_keeps_guardians_separate(self):
         journal = SimpleNamespace(path="events.jsonl", seq=10, partial_tail=False)
         journal.evidence = SimpleNamespace(milestones={"surface_open": {"record": 5}},
