@@ -673,6 +673,8 @@ class Evidence:
         return []
 
     def action_source(self, snapshot, offer):
+        if offer.get("purpose") == "chronosRevealFollowUp":
+            return self.chronos_followup_source(snapshot, offer)
         if offer.get("purpose") in {"anomalyStart", "anomalyCapture"}:
             return self.anomaly_capture_source(snapshot, offer)
         if (snapshot.phase == "active" and snapshot.world.get("encounter") == "GeneratedAnomalyB"
@@ -726,6 +728,7 @@ class Evidence:
                 return (self.ordinary_assigned_exit(offer) and snapshot.actors and snapshot.stock_room_ready()
                         and snapshot.world.get("required") == "0" and snapshot.world.get("screen") == "none"
                         and snapshot.has_recorded_text(opening["key"])
+                        and (opening["key"] != "ChronosRevealFollowUp" or self.chronos_followup_exited(snapshot, opening))
                         and any(action["kind"] == "advance" and action["key"] == opening["key"]
                                 and self.stock_room_scope(action["before"]) == scope
                                 and action["after"].get("screen") == "none" for action in self.history))
@@ -823,6 +826,9 @@ class Evidence:
         if offer.get("purpose") in {"anomalyStart", "anomalyCapture"}:
             require(all(intent.get(key) == offer.get(key) for key in ("id", "handler", "actorSeat", "actorId")),
                     "Anomaly intent disagrees with the original target or primary actor")
+        if offer.get("purpose") == "chronosRevealFollowUp":
+            require(all(intent.get(key) == offer.get(key) for key in ("id", "handler", "actorSeat", "actorId", "weapon")),
+                    "Chronos intent disagrees with the original NPC, primary actor or equipped weapon")
         require(self.fresh_gathering_offer(before, offer), "This stock gathering site needs a verified lower health")
         require(self.valid_clear_restart(before, offer), "Clear requires a fresh stock offer linked to the settled request")
         if offer.get("clearSettled"):
@@ -1342,6 +1348,9 @@ class Evidence:
                                       or ((offer.get("mode") == "survivorUse" or intent["kind"] in {"exit", "dialogue"}) and any(
                                           ack.get(key) not in {None, "false"}
                                           for key in ("scheduled", "useStarted", "workerScheduled"))))
+        chronos_followup = offer.get("purpose") == "chronosRevealFollowUp"
+        if chronos_followup:
+            self.pending_use_observed |= ack.get("attacked") == "true" or bool(number(ack.get("attackSamples")))
         for key in ("generation", "kind", "key", "token"):
             require(ack.get(key) == intent[key], f"Authority receipt for {intent['request']} disagrees on {key}")
         state = ack.get("state")
@@ -1429,6 +1438,10 @@ class Evidence:
                     and not any(field in ack for field in ("targetId", "targetName", "damageUnit")),
                     "Ordinary clear receipt disagrees with its exact stock wave")
         if state != "completed" or self.anomaly_departure:
+            return
+        if chronos_followup:
+            if self.check_chronos_followup_hit(before, current, offer, ack):
+                self.confirm_action(intent, before, current, ack)
             return
         if capture:
             if self.anomaly_capture_effect(before, current, offer, ack):
@@ -3099,8 +3112,58 @@ class Evidence:
 
     def required_dialogue_opening(self, snapshot):
         return next((action for action in reversed(self.history)
-                     if action["ack"].get("reason") == "stock_npc_dialogue_observed"
+                     if action["ack"].get("reason") in {"stock_npc_dialogue_observed", "stock_chronos_follow_up_observed"}
                      and self.stock_room_scope(action["before"]) == self.stock_room_scope(snapshot.world)), None)
+
+    def chronos_followup_source(self, snapshot, offer):
+        world = snapshot.world
+        fact = snapshot.stock_fact("chronosRevealFollowUp", "ChronosRevealFollowUp")
+        opening = self.required_dialogue_opening(snapshot)
+        reveal = fact.get("reveal")
+        scope = self.stock_room_scope(world)
+        if (snapshot.map != "F_PostBoss01" or world.get("encounter") != "Story_Chronos_01"
+                or world.get("required") != "1" or not snapshot.actors
+                or not self.required_dialogue_ready(snapshot, world, snapshot.actors, "ChronosRevealFollowUp")
+                or reveal not in {"ChronosReveal01", "ChronosReveal01B"} or not snapshot.has_recorded_text(reveal)
+                or not opening or opening["key"] != reveal or opening["ack"].get("sourceId") != "561902"
+                or opening["ack"].get("sourceName") != "NPC_Chronos_01" or not any(
+                    action["kind"] == "advance" and action["key"] == reveal and action["after"].get("screen") == "none"
+                    and self.stock_room_scope(action["before"]) == scope for action in self.history)):
+            return False
+        expected = dict(kind="objective", key="ChronosRevealFollowUp", mode="chronosHit",
+                        required="true", id="561902", sourceName="NPC_Chronos_01", handler="DoChronosOnHitConversation",
+                        actorSeat=world.get("primarySeat"), actorId=world.get("primaryActor"))
+        return (all(offer.get(key) == value for key, value in expected.items())
+                and expected["actorSeat"] in SEATS and expected["actorId"] == snapshot.actors[int(expected["actorSeat"]) - 1]
+                and TOKEN.fullmatch(offer.get("weapon") or "") and offer["weapon"] not in {"none", "unknown"}
+                and self.stock_room_scope(fact) == scope and fact.get("value") == "ready" and fact.get("armed") == "true"
+                and all(fact.get(key) == offer.get(key) for key in
+                        ("id", "sourceName", "handler", "actorSeat", "actorId", "weapon", "required")))
+
+    def check_chronos_followup_hit(self, before, current, offer, ack):
+        require(ack.get("reason") == "stock_chronos_follow_up_observed" and ack.get("attacked") == "true"
+                and bool(number(ack.get("attackSamples"))) and ack.get("hitObserved") == "true"
+                and ack.get("handlerObserved") == offer["handler"]
+                and ack.get("sourceId") == offer["id"] and ack.get("sourceName") == offer["sourceName"]
+                and all(ack.get(key) == offer[key] for key in ("actorSeat", "actorId", "weapon"))
+                and ack.get("sourceWeapon") == offer["weapon"]
+                and ack.get("dialogue") == offer["key"] and ack.get("screen") == "Dialog"
+                and ack.get("waiter") == "NarrativeLineNextInput",
+                "Chronos hit receipt lacks the original native weapon, callback or dialogue")
+        world = current.world
+        return (self.stock_room_scope(world) == self.stock_room_scope(before.world)
+                and current.stock_room_ready() and current.bindings == before.actors and current.members == before.members
+                and world.get("required") == "1" and world.get("primarySeat") == offer["actorSeat"]
+                and world.get("primaryActor") == offer["actorId"] and self.required_dialogue_waiter(current, ack))
+
+    def chronos_followup_exited(self, snapshot, opening):
+        fact = snapshot.stock_fact("chronosRevealFollowUp", "ChronosRevealFollowUp")
+        ack = opening["ack"]
+        return (self.stock_room_scope(fact) == self.stock_room_scope(snapshot.world)
+                and fact.get("value") == "exited" and fact.get("exitObserved") == fact.get("requiredCleared") == "true"
+                and fact.get("id") == ack["sourceId"] and fact.get("sourceName") == ack["sourceName"]
+                and (fact.get("actorSeat"), fact.get("actorId")) == (ack["actorSeat"], ack["actorId"])
+                and (snapshot.world.get("primarySeat"), snapshot.world.get("primaryActor")) == (ack["actorSeat"], ack["actorId"]))
 
     @staticmethod
     def required_dialogue_waiter(snapshot, source):
@@ -3140,7 +3203,8 @@ class Evidence:
         if (self.stock_room_scope(world) != self.stock_room_scope(source) or not current.stock_room_ready()
                 or not before.bindings or current.bindings != before.bindings or current.members != before.members):
             return False
-        if opened.get("npcRecovery") and any(world.get(field) != source.get(field) for field in ("primarySeat", "primaryActor")):
+        if (opened.get("npcRecovery") or opened.get("reason") == "stock_chronos_follow_up_observed") and any(
+                world.get(field) != source.get(field) for field in ("primarySeat", "primaryActor")):
             return False
         return (self.required_dialogue_waiter(current, opened) and int(world["line"]) > int(source["line"])
                 or world.get("screen") == "none" and world.get("waiter") in {None, "none"}
@@ -5387,7 +5451,7 @@ def dispatch(stage, journal, version, current, token, *, following_guardian_chil
                                                "grantAmount", "actorSeat", "actorId", "requiredUseRoot", "survivorExitRetryFor",
                                                "spellOwnerSeat", "spellOwnerActor", "npcNavigation", "npcRecovery",
                                                *CHAOS_TRIAL_USE_FIELDS, "doorNavigation", "exitRetryFor", "exitRetryRoot",
-                                               "healthActor", "healthSeat", "healthRecovery")
+                                               "healthActor", "healthSeat", "healthRecovery", "weapon")
                    if key in offer})
     if offer.get("method") == "guardianKill":
         intent.update({field: offer[field] for field in ("method", "wave", "targetId", "targetName")})
@@ -5471,6 +5535,12 @@ def recover_pending(stage, journal, payload, current, intent):
             return
     source = journal.evidence.pending[1]
     original = source.offered[intent["token"]]
+    if original.get("purpose") == "chronosRevealFollowUp":
+        if (journal.evidence.pending_use_observed or source.actors != current.actors
+                or Evidence.stock_room_scope(source.world) != Evidence.stock_room_scope(current.world)
+                or any(exact_offer.get(field) != original.get(field) for field in
+                       ("purpose", "id", "handler", "actorSeat", "actorId", "weapon"))):
+            return
     if original.get("purpose") in {"anomalyStart", "anomalyCapture"}:
         if (source.identity != current.identity or source.members != current.members
                 or Evidence.stock_room_scope(source.world) != Evidence.stock_room_scope(current.world)
@@ -5784,8 +5854,9 @@ def drive(stage, journal, version):
                     op = action.get("op")
                     purpose = current.offered.get(action.get("token"), {}).get("purpose")
                     if (op == "act" and payload.get("queued") is not False
-                            and purpose in {"chaosSecretExit", "anomalyStart", "anomalyCapture"}):
-                        subject = "the original Chaos door" if purpose == "chaosSecretExit" else "the original Anomaly objective"
+                            and purpose in {"chaosSecretExit", "anomalyStart", "anomalyCapture", "chronosRevealFollowUp"}):
+                        subject = {"chaosSecretExit": "the original Chaos door",
+                                   "chronosRevealFollowUp": "the original Chronos objective"}.get(purpose, "the original Anomaly objective")
                         action = {"op": "wait", "reason": f"Waiting for an empty queue before using {subject}."}
                         op = action["op"]
                     if op == "act":

@@ -442,6 +442,11 @@ def _choose(view, target, history, facts, milestones):
     if reward_choice:
         return _take(reward_choice)
 
+    if phase == "active" and room == "F_PostBoss01" and world.get("encounter") == "Story_Chronos_01":
+        followup = first("objective", lambda offer: offer.get("purpose") == "chronosRevealFollowUp")
+        if followup:
+            return _take(followup)
+
     encounter = world.get("encounterState")
     clear = (first("clear", lambda offer: offer.get("method") == "guardianKill")
              or first("clear", lambda offer: offer.get("method") != "encounter"))

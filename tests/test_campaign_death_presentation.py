@@ -420,6 +420,63 @@ class CampaignRequiredDialogueTest(unittest.TestCase):
         closed = self.report(f"campaignFact=text key={self.text} value=true", required="0")
         self.assertTrue(proof.check_required_dialogue_line(reading, closed, advance, receipt, callback))
 
+    def test_chronos_reveal_hit_requires_armed_original_npc_and_independent_exit(self):
+        reveal, followup = "ChronosReveal01", "ChronosRevealFollowUp"
+        title = f"campaignFact=text key={reveal} value=true"
+        source = ("id=561902 sourceName=NPC_Chronos_01 handler=DoChronosOnHitConversation "
+                  "actorSeat=1 actorId=100 weapon=WeaponStaffSwing")
+        scope = "generation=24 instance=24 night=4 map=F_PostBoss01"
+        fact = f"campaignFact=chronosRevealFollowUp key={followup} {source} {scope}"
+        ready = fact + " value=ready reveal=ChronosReveal01 required=true armed=true"
+        quote = (f"campaignOffer=hit kind=objective key={followup} purpose=chronosRevealFollowUp "
+                 f"mode=chronosHit required=true {source}")
+        proof = Evidence("fixture")
+        before = self.report(title, ready, quote)
+        self.assertFalse(proof.chronos_followup_source(before, before.offered["hit"]))
+        opening = dict(reason="stock_npc_dialogue_observed", sourceId="561902", sourceName=self.npc)
+        proof.history.extend([
+            dict(request="old-open", kind="dialogue", key=reveal, before=before.world, after=before.world, ack=opening),
+            dict(request="old-line", kind="advance", key=reveal, before=before.world, after=before.world, ack={}),
+        ])
+        self.assertTrue(proof.chronos_followup_source(before, before.offered["hit"]))
+        for change in ("armed=false", "weapon=WeaponAxe", "actorId=101"):
+            key = change.split("=")[0]
+            altered = " ".join(field if not field.startswith(f"{key}=") else change for field in ready.split())
+            wrong = self.report(title, altered, quote)
+            self.assertFalse(proof.chronos_followup_source(wrong, wrong.offered["hit"]))
+        proof.last = before
+        intent = dict(kind="objective", key=followup, request="rhit", token="hit", generation="24", at=3,
+                      id="561902", handler="DoChronosOnHitConversation", actorSeat="1", actorId="100", weapon="WeaponStaffSwing")
+        proof.begin_action(intent)
+        ack = {**{key: intent[key] for key in ("kind", "key", "request", "token", "generation", "actorSeat", "actorId", "weapon")},
+               "state": "completed", "reason": "stock_chronos_follow_up_observed", "attacked": "true", "attackSamples": "1",
+               "hitObserved": "true", "sourceWeapon": "WeaponStaffSwing", "sourceId": "561902", "sourceName": self.npc,
+               "handlerObserved": "DoChronosOnHitConversation", "dialogue": followup, "screen": "Dialog",
+               "waiter": "NarrativeLineNextInput"}
+        not_open = self.report(title, ack=ack)
+        proof.check_action(not_open, not_open.events, {"at": 4})
+        self.assertIsNotNone(proof.pending)
+        screen = dict(phase="presentation", screen="Dialog", dialogue=followup, waiter="NarrativeLineNextInput",
+                      line="48", dialogueSourceId="561902", dialogueSourceName=self.npc)
+        wrong_hit = self.report(title, ack={**ack, "sourceWeapon": "OtherWeapon"}, **screen)
+        with self.assertRaisesRegex(Blocked, "original native weapon"):
+            proof.check_action(wrong_hit, wrong_hit.events, {"at": 5})
+        opened = self.report(title, ack=ack, **screen)
+        proof.check_action(opened, opened.events, {"at": 6})
+        self.assertIsNone(proof.pending)
+        self.assertEqual(proof.required_dialogue_opening(opened)["request"], "rhit")
+        text = f"campaignFact=text key={followup} value=true"
+        door = ("campaignOffer=door kind=exit key=G_Intro id=5 object=OceanusExitDoor handler=AttemptUseDoor "
+                "destination=G_Intro destinationMode=assigned mode=use")
+        exited = fact + " value=exited exitObserved=true requiredCleared=true"
+        closed = self.report(title, text, door, required="0")
+        proof.history.append(dict(kind="advance", key=followup, before=opened.world, after=closed.world, ack={}))
+        self.assertFalse(proof.action_source(closed, closed.offered["door"]))
+        lingering = self.report(title, text, door, exited)
+        self.assertFalse(proof.action_source(lingering, lingering.offered["door"]))
+        clear = self.report(title, text, door, exited, required="0")
+        self.assertTrue(proof.action_source(clear, clear.offered["door"]))
+
 
 class CampaignTradeDeclineTest(unittest.TestCase):
     offer = dict(kind="close", key="TradeScreen", handler="TradeScreenDecline", mode="notify",
