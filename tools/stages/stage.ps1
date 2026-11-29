@@ -18,6 +18,8 @@ $map = if ($stage -in 'RoomBoundary', 'NightBoundary') {
     $value
 } elseif ($stage -eq 'Campaign') {
     'F_Opening01'
+} elseif ($stage -eq 'EndingCredits') {
+    'I_DeathAreaRestored'
 } elseif ($stage -eq 'Guardian') {
     $value = [IO.File]::ReadAllText("$root/stage-map.txt")
     if ($value -cnotmatch '\A[FGHINOPQ]_Boss01\z') { throw 'Invalid Guardian stage map.' }

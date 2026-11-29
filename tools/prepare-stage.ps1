@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory, Position = 0)][ValidateSet('Hub_Main', 'QuestUnlockMoros', 'DoraGift', 'MysteryGarden', 'F_Combat01', 'RoomBoundary', 'NightBoundary', 'Campaign', 'Guardian')][string]$Stage,
+    [Parameter(Mandatory, Position = 0)][ValidateSet('Hub_Main', 'QuestUnlockMoros', 'DoraGift', 'MysteryGarden', 'F_Combat01', 'RoomBoundary', 'NightBoundary', 'Campaign', 'Guardian', 'EndingCredits')][string]$Stage,
     [Parameter(Mandatory)][string]$Out,
     [Parameter(Mandatory)][string]$GameRoot,
     [Parameter(Mandatory)][string]$PlayerLoader,
@@ -24,6 +24,7 @@ $Stage = switch ($Stage) {
     'NightBoundary' { 'NightBoundary' }
     'Campaign' { 'Campaign' }
     'Guardian' { 'Guardian' }
+    'EndingCredits' { 'EndingCredits' }
 }
 if ($Stage -eq 'Guardian') {
     $guardianPresets = Import-PowerShellDataFile "$PSScriptRoot/stages/guardian-presets.psd1"
@@ -75,12 +76,16 @@ if ($boundaryStates.ContainsKey($Stage)) {
 } elseif ($BoundaryState) { throw '-BoundaryState applies to RoomBoundary or NightBoundary.' }
 $map = if ($BoundaryState) { $boundaryMaps[$BoundaryState] }
     elseif ($guardianPreset) { $guardianPreset.Map }
+    elseif ($Stage -eq 'EndingCredits') { 'I_DeathAreaRestored' }
     elseif ($Stage -eq 'Campaign') { 'F_Opening01' }
     elseif ($Stage -eq 'F_Combat01') { 'F_Combat01' } else { 'Hub_Main' }
 $hubMap = $map -in 'Hub_Main', 'Hub_PreRun'
 $emptyCombat = $selectedCombatState -in 'DoorReady', 'BoonReady' -or ($BoundaryState -and !$hubMap)
 if ($Prerequisite -and $Stage -eq 'Campaign') {
     throw '-Prerequisite requires an independent stage; Campaign keeps its stock starting profile.'
+}
+if ($Prerequisite -and $Stage -eq 'EndingCredits') {
+    throw 'EndingCredits already prepares the restored House before the farewell.'
 }
 $prerequisites = @(foreach ($entry in $Prerequisite) {
     if ($entry -cmatch '\A(resource|uses|enemy-kills|npc-conversations):([A-Za-z][A-Za-z0-9_]{0,95})=(0|[1-9][0-9]{0,9})\z' -and
@@ -119,6 +124,7 @@ if ((Get-FileHash -LiteralPath $loader).Hash -ne 'F59A2C62CAD30B1E76BE7E8DE39ED8
     throw 'Expected the four-seat party loader documented in docs/four-player-run.md.'
 }
 $requiredMaps = @($map)
+if ($Stage -eq 'EndingCredits') { $requiredMaps += 'EndCredits01', 'Hub_Main' }
 if ($Stage -eq 'RoomBoundary' -and $map -eq 'F_Combat01') { $requiredMaps += 'F_Combat02' }
 $requiredPaths = @("$game/Ship/Hades2.exe")
 foreach ($name in $requiredMaps) {
@@ -190,18 +196,24 @@ if ($emptyCombat) {
         "`n`t" + 'elseif currentRoom.Encounters ~= nil then' + "`n" + '$1'
     ) 'RoomLogic initial encounter start'
 }
-if ($guardianPreset) {
+if ($guardianPreset -or $Stage -eq 'EndingCredits') {
     $runLogic = [IO.File]::ReadAllText("$game/Content/Scripts/RunLogic.lua")
-    $bootstrap = [IO.File]::ReadAllText("$PSScriptRoot/stages/guardian-start.lua").
-        Replace('__H2T_GUARDIAN__', $Guardian).Replace('__H2T_ENCOUNTER__', $guardianPreset.Encounter)
+    if ($guardianPreset) {
+        $bootstrap = [IO.File]::ReadAllText("$PSScriptRoot/stages/guardian-start.lua").
+            Replace('__H2T_GUARDIAN__', $Guardian).Replace('__H2T_ENCOUNTER__', $guardianPreset.Encounter)
+        $startFunction = 'startGuardianStage'
+    } else {
+        $bootstrap = [IO.File]::ReadAllText("$PSScriptRoot/stages/credits-start.lua")
+        $startFunction = 'startCreditsStage'
+    }
     $runLogic = Replace-Once $runLogic '(?m)^function StartNewGame\b' (
         $bootstrap + "`nfunction StartNewGame"
-    ) 'Guardian new game function'
+    ) "$Stage new game function"
     $runLogic = Replace-Once $runLogic '(?m)^(\t\t)StartNewRun\( nil, \{ RoomName = mapName, StartingBiome = "F" \} \)(?=\r?$)' (
         ('$1if mapName == "' + $map + '" then') +
-        "`n`t`t`tstartGuardianStage(mapName)`n`t`telse`n`t`t`t" +
+        "`n`t`t`t${startFunction}(mapName)`n`t`telse`n`t`t`t" +
         'StartNewRun( nil, { RoomName = mapName, StartingBiome = "F" } )' + "`n`t`tend"
-    ) 'Guardian initial run creation'
+    ) "$Stage initial run creation"
 }
 if ($prerequisites.Count -and !$hubMap) {
     if (!$runLogic) { $runLogic = [IO.File]::ReadAllText("$game/Content/Scripts/RunLogic.lua") }
@@ -213,8 +225,8 @@ if ($prerequisites.Count -and !$hubMap) {
     ) 'RunLogic fresh profile'
 }
 $menu = [IO.File]::ReadAllText("$repo/src/hack/menu.lua")
-if ($Stage -in 'Campaign', 'Guardian') {
-    $verb = $Stage.ToLowerInvariant()
+if ($Stage -in 'Campaign', 'Guardian', 'EndingCredits') {
+    $verb = if ($Stage -eq 'Guardian') { 'guardian' } else { 'campaign' }
     $dispatch = if ($Stage -eq 'Campaign') { 'CampaignBoot.submit(Campaign, game, verb, words)' }
         else { 'Campaign.submit(game, verb, words)' }
     $bootWrite = if ($Stage -eq 'Campaign') { "    CampaignBoot.write(report, game)`n" } else { '' }
@@ -320,7 +332,7 @@ foreach ($item in Get-ChildItem -LiteralPath "$game/Content") {
     }
 }
 if ($hubMap -or $emptyCombat) { [IO.File]::WriteAllText("$content/Scripts/RoomLogic.lua", $roomLogic) }
-if ($emptyCombat -or $guardianPreset -or ($prerequisites.Count -and !$hubMap)) {
+if ($emptyCombat -or $guardianPreset -or $Stage -eq 'EndingCredits' -or ($prerequisites.Count -and !$hubMap)) {
     [IO.File]::WriteAllText("$content/Scripts/RunLogic.lua", $runLogic)
 }
 $plugin = "$plugins/MuGdxy-Hades2Together"
@@ -329,9 +341,11 @@ Copy-Item -LiteralPath "$repo/src" -Destination $plugin -Recurse
 [IO.File]::WriteAllText("$plugin/hack/stage_report.lua", $report)
 if ($killPlayer) {
     Copy-Item -LiteralPath "$PSScriptRoot/stages/player-defeat.lua" -Destination "$plugin/hack/player_defeat.lua"
+}
+if ($console) {
     [IO.File]::WriteAllText("$plugin/dev/console.lua", $console)
 }
-if ($Stage -in 'Campaign', 'Guardian') {
+if ($Stage -in 'Campaign', 'Guardian', 'EndingCredits') {
     if ($Stage -eq 'Campaign') {
         Copy-Item -LiteralPath "$PSScriptRoot/stages/campaign-boot.lua" -Destination "$plugin/hack/campaign_boot.lua"
     }

@@ -117,6 +117,7 @@ function StageReport.write(report, game, doraReady)
     and stock.GetConfigOptionValue({ Name = "AllowSaveLoad" }) == false
   if saveDisabled then writePrerequisites(report, stock) end
   local expectedMap = room and (stage == "Campaign" or room.name == stageMap or guardianArrival(stock, room)
+    or stage == "EndingCredits" and (room.name == "EndCredits01" or room.name == "Hub_Main")
     or stage == "RoomBoundary" and stageMap == "F_Combat01" and room.name == "F_Combat02")
   local roomReady = saveDisabled and expectedMap and game:IsRoomReady(room.name) or false
   local inputAllowed = roomReady and game:InputAllowed()

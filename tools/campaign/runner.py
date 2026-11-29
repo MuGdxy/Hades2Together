@@ -4942,7 +4942,8 @@ class Evidence:
 
     def record_story(self, before, snapshot, event):
         if snapshot.map == CREDITS and snapshot.phase == "credits" and self.credits_since is None:
-            require("finale" in self.milestones, "Credits began before the verified stock finale")
+            # Story_EndCredits plays TrueEndingFinale01 *after* EndCredits01 loads.
+            require("time_stop" in self.milestones, "Credits began before the verified stop-time incantation")
             self.credits_since = event["at"]
             self.mark("credits_started", snapshot, event)
         prerequisites = {
@@ -4954,7 +4955,7 @@ class Evidence:
             "typhon_after_storm_stop": ("storm_stop",),
             "time_stop": ("typhon_after_storm_stop",),
             "finale": ("time_stop",),
-            "credits_finished": ("credits_started",),
+            "credits_finished": ("credits_started", "finale"),
             "fates_epilogue": ("credits_finished",),
             "fates_turn_in": ("fates_epilogue",),
         }
