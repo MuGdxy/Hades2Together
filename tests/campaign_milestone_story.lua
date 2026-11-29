@@ -72,6 +72,94 @@ local function checks(id, scope, lines, verified)
     .. " outcome=" .. (verified == false and "prepared" or "verified"))
 end
 
+local function surfaceCurse()
+  local room = { Name = "N_Hub" }
+  local env = fixture(room)
+  local title = "MorosGrantsSurfacePenaltyCure01"
+  local upgrade = "WorldUpgradeSurfacePenaltyCure"
+  local presentation = source("RoomPresentation")
+  assert(presentation:find("DoomAppearancePresentation( SessionMapState.PrevRequiredKillEnemies )", 1, true))
+  local sets = data(env, "NPCData_Moros", "DeathPresentationTextLineSets")
+  local moros = { Name = "NPC_Moros_01", DeathPresentationTextLineSets = sets }
+  env.EnemyData = { NPC_Moros_01 = moros }
+  local morosNarrative = assert(source("NarrativeData"):match("\n\tNPC_Moros_01%s*=%s*(%b{})"))
+  env.NarrativeData = { NPC_Moros_01 = {
+    DeathPresentationTextLinePriorities = data(env, "NarrativeData", "DeathPresentationTextLinePriorities", morosNarrative),
+  } }
+  env.ScreenData = { Dialog = { Name = "Dialog" }, GhostAdmin = { ItemCategories = {{}} }, Shrine = { BountyOrder = {} } }
+  env.NamedRequirementsData = data(env, "RequirementsData", "NamedRequirementsData")
+  local recipe = data(env, "WorldUpgradeData", upgrade)
+  install(env, "RequirementsLogic", {"RequireRunsSinceTextLines"})
+  install(env, "RunData", {"ProcessTextLines"})
+  install(env, "RoomPresentation", {"DoomAppearancePresentation", "HideDoomContextArtPresentation"})
+  install(env, "NarrativeLogic", {"GetRandomEligibleTextLines", "CheckPartnerConversationData", "IsTextLineEligible",
+    "PlayTextLines", "PlayTextLine", "PlayEndVoiceLines"})
+  install(env, "UtilityLogic", {"OverwriteTableKeys", "Contains"})
+  install(env, "UIPresentation", {"DisplayInfoToast"})
+  env.ProcessTextLines(moros, sets)
+  assert(sets[title] and sets[title].PlayOnce)
+
+  local hero = env.CurrentRun.Hero
+  hero.Health, hero.IsDead, hero.TraitDictionary, hero.UntargetableFlags = 0, true, {}, {}
+  env.CurrentRun.WorldUpgradesAdded, env.CurrentRun.NPCInteractions = {}, {}
+  env.GameState.NPCInteractions, env.GameState.PlayedRandomTextLines, env.GameState.RunHistory = {}, {}, {}
+  env.SessionMapState.HandlingDeath = true
+  env.GameState.TextLinesRecord.MorosSecondAppearance = true
+  env.ScreenCenterX, env._worldTime = 1920, 0
+  replace(env, {"HideGameplayTimers", "SetAudioEffectState", "LoadPackages", "SetAlpha", "AltAspectRatioFramesShow",
+    "AltAspectRatioFramesHide", "SecretMusicPlayer", "DoomContextArtPresentation", "PlayVoiceLines", "AddToGroup",
+    "RemoveInputBlock", "AddInputBlock", "RemoveFromGroup", "FadeOut", "StopSound", "PanCamera", "PlaySound",
+    "GetConfigOptionValue", "HideCombatUI", "ShowCombatUI", "FreezePlayerUnit", "UnfreezePlayerUnit",
+    "SetPlayerInvulnerable", "SetPlayerVulnerable", "GetLifeDataValue", "SetUnitInvulnerable", "SetUnitVulnerable",
+    "SetThreadWait", "RecordMapState", "StartedTextLinesPresentation", "FinishedTextLinesPresentation",
+    "ModifySubtitles", "OnScreenOpened", "OnScreenCloseStarted", "OnScreenCloseFinished", "DebugPrint",
+    "Destroy", "SetColor", "SetAnimation", "StopStatusAnimation", "ModifyTextBox"})
+  env.GetRandomKey = function(eligible) assert(next(eligible) == nil) end
+  local spawns, lines, toast = 0, 0, {}
+  env.SpawnUnit = function(args)
+    assert(args.Name == moros.Name and args.DestinationId == hero.ObjectId)
+    spawns = spawns + 1
+    return 600001
+  end
+  env.SetupUnit = function(npc, current, args)
+    assert(npc.Name == moros.Name and current == env.CurrentRun and args.IgnoreAI)
+    env.ActiveEnemies[npc.ObjectId] = npc
+  end
+  env.DisplayTextLine = function(screen, npc, line)
+    assert(screen.Name == "Dialog" and screen.ClipboardText == title and screen.SkipQuestStatusCheck)
+    assert(screen.Source == npc and env.ActiveEnemies[npc.ObjectId] == npc)
+    lines = lines + 1
+    assert(line.Cue == sets[title][lines].Cue)
+    return true
+  end
+  env.CreateScreenObstacle = function() return 600002 end
+  env.CreateTextBox = function(args) toast[#toast + 1] = args.Text end
+
+  assert(not env.IsGameStateEligible(moros, recipe.GameStateRequirements))
+  env.DoomAppearancePresentation()
+  assert(spawns == 0 and lines == 0 and #toast == 0 and not env.GameState.TextLinesRecord[title])
+  assert(next(env.CurrentRun.TextLinesRecord) == nil and next(room.TextLinesRecord) == nil)
+  hero.TraitDictionary.SurfacePenalty = { { Name = "SurfacePenalty" } }
+  env.DoomAppearancePresentation()
+  assert(spawns == 1 and lines == #sets[title] and lines > 0)
+  assert(env.GameState.TextLinesRecord[title] and env.CurrentRun.TextLinesRecord[title] and room.TextLinesRecord[title])
+  assert(toast[1] == "WorldUpgradeAdded" and toast[2] == "SurfacePenaltyCure_Subtitle")
+  assert(env.IsGameStateEligible(moros, recipe.GameStateRequirements))
+  for _, ledger in ipairs({env.GameState.WorldUpgrades, env.GameState.WorldUpgradesAdded,
+    env.GameState.WorldUpgradesViewed, env.GameState.WorldUpgradesRevealed, env.CurrentRun.WorldUpgradesAdded}) do
+    assert(not ledger[upgrade])
+  end
+  assert(hero.TraitDictionary.SurfacePenalty[1].Name == "SurfacePenalty")
+  env.DoomAppearancePresentation()
+  assert(spawns == 1 and lines == #sets[title])
+  checks("surface_curse_witnessed", title, {
+    "without SurfacePenalty: Moros spawns=0 dialogue lines=0 profile/run/room records=0",
+    ("%s selected by stock DoomAppearancePresentation; lines=%d profile/run/room=true replay spawns=0"):format(title, lines),
+    "SurfacePenaltyCure_Subtitle emitted; recipe prerequisite=true upgrade granted=false SurfacePenalty retained=true",
+    "fixture starts at the death presentation with prior Moros progress; unit spawning, screen rendering, input, audio and waits are substituted",
+  })
+end
+
 local function spear()
   local env = fixture({ Name = "I_PostBoss01" })
   local weapon = data(env, "RoomDataI", "%[800279%]")
@@ -343,10 +431,10 @@ local function endCredits()
   })
 end
 
-local segments = {spear_used = spear, typhon_after_storm_stop = typhon,
+local segments = {surface_curse_witnessed = surfaceCurse, spear_used = spear, typhon_after_storm_stop = typhon,
   finale = finale, credits_started = startCredits, credits_finished = endCredits}
 if selected == "all" then
-  for _, id in ipairs({"spear_used", "typhon_after_storm_stop", "finale", "credits_started", "credits_finished"}) do
+  for _, id in ipairs({"surface_curse_witnessed", "spear_used", "typhon_after_storm_stop", "finale", "credits_started", "credits_finished"}) do
     segments[id]()
   end
 else
