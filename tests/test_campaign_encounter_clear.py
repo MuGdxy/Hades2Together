@@ -486,6 +486,82 @@ class CampaignGodBoonTest(unittest.TestCase):
         self.assertEqual(proof.presentations[-1]["request"], "old-press")
 
 
+class CampaignChaosTrialTest(unittest.TestCase):
+    pickup = dict(CampaignGodBoonTest.reward, key="TrialUpgrade", object="TrialUpgrade", id="2000041")
+    typed = dict(pickup, purpose="chaosTrialPickup", trialLoot="true", useApproachRange="120")
+    choice = dict(CampaignGodBoonTest.boon, key="ChaosWeaponBlessing", source="TrialUpgrade",
+                  purpose="chaosTrialPick", trialLoot="true", sourceId=pickup["id"], menuInstance="21",
+                  curseTrait="ChaosHealthCurse", blessingTrait="ChaosWeaponBlessing")
+    chooser = dict(CampaignGodBoonTest.menu, pickupId=pickup["id"], pickupName=pickup["object"],
+                   menuReady="true", menuInstance="21")
+
+    @staticmethod
+    def frame(*offers, **world):
+        room = CampaignGodBoonTest.frame(*offers, **world)
+        raw = room.raw.replace("F_PreBoss01", "Chaos_01").replace("encounter=Shop", "encounter=Empty_Chaos")
+        return Snapshot(dict(snapshot=raw, players=room.players))
+
+    def test_late_original_trial_opening_can_use_the_exact_new_stock_choice(self):
+        proof = Evidence("fixture")
+        proof.last = self.frame(("old", self.pickup))
+        intent = dict(request="old-press", token="old", generation="68", kind="interact",
+                      key=self.pickup["key"], id=self.pickup["id"], handler="UseLoot", at=1)
+        proof.begin_action(intent)
+        old_ack = {**intent, "state": "failed", "reason": "stock_pickup_source_unconfirmed", "pressed": "true",
+                   "retryable": "false", "focus": self.pickup["id"], "nativeFocus": "-1", "distance": "1308"}
+        failed = self.frame(receipt=old_ack)
+        proof.check_action(failed, failed.events, {"at": 2}, queue=1)
+        chooser = self.frame(("pick", self.choice), **self.chooser)
+        self.assertIsNone(proof.unclaimed_required_loot(chooser, 1))
+        proof.reconcile_pickup(intent, proof.last, chooser, old_ack, proof.unconfirmed_pickup_subject())
+        self.assertIsNone(proof.pending)
+        self.assertEqual(proof.failures[-1]["ack"], failed.acks["old-press"])
+        self.assertFalse(proof.history)
+        self.assertTrue(proof.action_source(chooser, chooser.offered["pick"]))
+
+    def test_free_first_trial_requires_native_removal_and_exact_curse_owner(self):
+        proof = Evidence("fixture")
+        start = self.frame(("first", self.typed), ("paid", {**self.pickup, "cost": "Money/100"}))
+        self.assertTrue(proof.action_source(start, start.offered["first"]))
+        self.assertTrue(proof.action_source(start, start.offered["paid"]))
+        self.assertFalse(proof.chaos_trial_pickup(start.offered["paid"]))
+        proof.last = start
+        opening = dict(request="first-use", token="first", generation="68", kind="interact",
+                       key=self.pickup["key"], id=self.pickup["id"], handler="UseLoot", at=1)
+        proof.begin_action(opening)
+        opener = {**opening, "state": "completed", "reason": "stock_presentation_observed", "pressed": "true",
+                  "purpose": "chaosTrialPickup", "trialLoot": "true", "sourceId": self.pickup["id"],
+                  "sourceName": "TrialUpgrade", "handlerObserved": "UseLoot", "screen": "UpgradeChoice",
+                  "waiter": "ScreenInputUpgradeChoice", "boonOpened": "true", "moneyBefore": "248", "moneyAfter": "248"}
+        before = self.frame(("pick", self.choice), receipt=opener, **self.chooser)
+        proof.check_action(before, before.events, {"at": 2})
+        self.assertIsNone(proof.pending)
+        self.assertFalse(proof.history)
+        self.assertFalse(proof.action_source(before, {**before.offered["pick"], "menuInstance": "22"}))
+        self.assertFalse(proof.action_source(before, {**before.offered["pick"], "sourceId": "2000042"}))
+        proof.last = before
+        intent = dict(request="pick-curse", token="pick", generation="68", kind="boon", key=self.choice["key"], at=3)
+        proof.begin_action(intent)
+        receipt = {**intent, **{key: self.choice[key] for key in (
+            "menuInstance", "sourceId", "curseTrait", "blessingTrait", "purpose", "trialLoot")},
+            "state": "completed", "reason": "stock_chaos_trial_selected", "sourceName": "TrialUpgrade",
+            "buttonId": self.choice["id"], "handlerObserved": self.choice["handler"], "screen": "UpgradeChoice",
+            "waiter": self.choice["event"], "screenClosed": "true", "requiredCleared": "true",
+            "handlerReturned": "true", "itemRemoved": "true", "pressed": "false", "dispatched": "true",
+            "traitAcquired": "true", "traitOwnerActor": "101", "traitOwnerSeat": "1", "traitId": "481.250.12"}
+        wrong = self.frame(required=0, receipt={**receipt, "traitOwnerActor": "102"})
+        with self.assertRaisesRegex(Blocked, "curse instance and original owner"):
+            proof.check_action(wrong, wrong.events, {"at": 4})
+        not_removed = self.frame(receipt=receipt)
+        proof.check_action(not_removed, not_removed.events, {"at": 5})
+        self.assertEqual(proof.pending[0], intent)
+        removed = self.frame(required=0, receipt=receipt)
+        proof.check_action(removed, removed.events, {"at": 6})
+        self.assertIsNone(proof.pending)
+        self.assertEqual(proof.history[-1]["ack"]["curseTrait"], self.choice["curseTrait"])
+        self.assertFalse(removed.stock_fact("trait", self.choice["blessingTrait"]))
+
+
 class CampaignGuardianEntryTest(unittest.TestCase):
     @staticmethod
     def frame(map_name, generation, *, phase="presentation", room_ready=True, receipt=None):
