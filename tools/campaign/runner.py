@@ -541,6 +541,7 @@ class Evidence:
         self.pending_dispatch_expiry = None
         self.pending_use_observed = False
         self.continuation_pending = None
+        self.guardian_entry = None
         self.continuation_failed = None
         self.continuations = []
         self.continuation_progress = {}
@@ -663,6 +664,8 @@ class Evidence:
         return []
 
     def action_source(self, snapshot, offer):
+        if self.guardian_entry and not snapshot.actors:
+            return self.guardian_entry_line(snapshot, offer)
         if snapshot.world.get("screen") == "TradeScreen" or offer.get("handler") == "TradeScreenDecline":
             previous = self.trade_declined_here(snapshot)
             return (self.trade_decline_source(snapshot, offer)
@@ -1111,6 +1114,17 @@ class Evidence:
                     "Ordinary clear receipt disagrees with its exact stock wave")
         if state != "completed":
             return
+        if self.guardian_entry and intent["kind"] == "advance" and not before.actors:
+            require(self.guardian_entry_line(before, offer) and ack.get("reason") == "stock_dialogue_advanced",
+                    "Guardian entry advance lacks the original native line and receipt")
+            world = current.world
+            if (self.stock_room_scope(world) == self.stock_room_scope(before.world) and current.stock_room_ready()
+                    and (world.get("screen") == "Dialog" and world.get("dialogue") == offer["key"]
+                         and world.get("waiter") == "NarrativeLineNextInput"
+                         and (number(world.get("line")) or 0) > int(before.world["line"])
+                         or world.get("screen") == "none" and world.get("waiter") in {None, "none"})):
+                self.confirm_action(intent, before, current, ack)
+            return
         if offer.get("purpose") == "godBoonPickup":
             money = before.stock_fact("resource", "Money").get("value")
             require(self.god_boon_pickup(offer) and ack.get("reason") == "stock_presentation_observed"
@@ -1274,9 +1288,13 @@ class Evidence:
                         and number(ack.get("arrivedGeneration")) == before.generation + 1
                         and ack.get("arrivedNight") == before.world.get("night"),
                         "Exit after the stock presentation lacks the original native door and departure receipt")
-                if changed and current.actors and current.stock_room_ready():
+                if changed and current.stock_room_ready():
                     loaded = self.scoped_arrival(before, current, ack["destination"])
                     changed = loaded.get("dream") == "false" and self.newer_room_event(before, loaded)
+                    if changed and not current.actors:
+                        changed = self.ordinary_assigned_exit(offer) and self.guardian_entry_pending(before, current)
+                        if changed:
+                            self.guardian_entry = current
                 else:
                     changed = False
         elif intent["kind"] == "browse":
@@ -1301,6 +1319,38 @@ class Evidence:
                                                 "stock_objective_destroyed", "stock_block_death", "stock_enemy_in_reach"})
         if changed:
             self.confirm_action(intent, before, current, ack)
+
+    @staticmethod
+    def guardian_entry_pending(before, current, *, require_unspawned=True):
+        world = current.world
+        seat, actor = world.get("primarySeat"), world.get("primaryActor")
+        hero = current.heroes.get(actor, {})
+        missing = [slot for key, slot in current.slots.items() if key != seat and slot.get("actor") == "none"]
+        return (current.guardian_room() and current.phase == "presentation" and current.members == before.members
+                and world.get("encounter") in BOSS_ENCOUNTERS.get(current.map[:1], ())
+                and world.get("encounterState") in {"unknown", "active"} and world.get("inputAllowed") == "false"
+                and all(world.get(field) == "false" for field in ("hub", "dream", "heroDead", "handlingDeath", "primaryDown"))
+                and seat == before.world.get("primarySeat") and bool(number(actor))
+                and current.slots.get(seat, {}).get("actor") == actor
+                and hero.get("seat") == seat and hero.get("alive") == "true" and (not require_unspawned or bool(missing))
+                and all(slot.get("reason") == "waiting for a clear room spawn point"
+                        and slot.get("eligible") == slot.get("inputBound") == "false" for slot in missing))
+
+    def guardian_entry_line(self, snapshot, offer):
+        entry = self.guardian_entry
+        world = snapshot.world
+        waiter = "NarrativeLineNextInput"
+        return (entry is not None and self.stock_room_scope(world) == self.stock_room_scope(entry.world)
+                and world.get("encounter") == entry.world.get("encounter")
+                and self.guardian_entry_pending(entry, snapshot, require_unspawned=False) and snapshot.stock_room_ready()
+                and world.get("screen") == "Dialog" and world.get("waiter") == waiter and bool(number(world.get("line")))
+                and offer.get("kind") == "advance" and offer.get("mode") == "notify" and offer.get("event") == waiter
+                and offer.get("key") == world.get("dialogue") and TOKEN.fullmatch(offer.get("key") or "")
+                and "id" not in offer and "parentRequest" not in offer
+                and not any(action["kind"] == "advance" and action["key"] == offer["key"]
+                            and action["before"].get("line") == world["line"]
+                            and self.stock_room_scope(action["before"]) == self.stock_room_scope(world)
+                            for action in self.history))
 
     def trade_decline_source(self, snapshot, offer):
         world = snapshot.world
@@ -3649,6 +3699,9 @@ class Evidence:
         old_history = len(self.history)
         self.check_continuation(current, event)
         self.check_action(current, events, event, queue)
+        if (self.guardian_entry and current.actors and current.stock_room_ready()
+                and self.stock_room_scope(current.world) == self.stock_room_scope(self.guardian_entry.world)):
+            self.guardian_entry = None
         self.reconcile_legacy_cocoon()
         automatic = self.rejected_auto_destination()
         departure = self.rejected_departure_route()
@@ -4741,6 +4794,11 @@ def recover_pending(stage, journal, payload, current, intent):
         if (source.bindings != current.bindings or source.members != current.members
                 or Evidence.stock_room_scope(source.world) != Evidence.stock_room_scope(current.world)
                 or any(exact_offer.get(field) != original[field] for field in TRADE_DECLINE_FIELDS)):
+            return
+    if intent["kind"] == "advance" and journal.evidence.guardian_entry:
+        source = journal.evidence.pending[1]
+        if (not journal.evidence.guardian_entry_line(current, exact_offer)
+                or current.world.get("line") != source.world.get("line")):
             return
     if intent.get("method") == "encounter":
         _, before = journal.evidence.pending
