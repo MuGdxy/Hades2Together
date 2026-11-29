@@ -747,6 +747,18 @@ end
 local exitObservers = { DeathAreaSwitchRoom = true, UseEscapeDoor = true, UseDreamRunDoor = true, AttemptUseDoor = true }
 
 local function observeNativeUse(state, g, name, source, args, current)
+  if name == "TradeScreenDecline" or name == "TradeScreenDeclineReturned" then
+    local request = state.pending
+    local trade = request and request.trade
+    if trade and request.row.dispatched and trade.screen == source and trade.button == args then
+      if name == "TradeScreenDecline" then
+        trade.observed = true
+      elseif trade.observed then
+        trade.returned = true
+      end
+    end
+    return
+  end
   if name == "AddMaxHealth" then
     -- The stock call is AddMaxHealth(amount, consumable, args).
     local move = observingObject(state, g, args)
@@ -855,11 +867,16 @@ local function installObservers(state, g, game)
     game.campaignNativeObservers = hooks
   end
   hooks.state, hooks.observe = state, observeNativeUse
-  local function bind(name)
+  local function bind(name, after)
     local original = g[name]
     if type(original) ~= "function" or hooks.wrappers[name] then return end
     local wrapper = function(...)
       pcall(hooks.observe, hooks.state, g, name, ...)
+      if after then
+        local results = table.pack(original(...))
+        pcall(hooks.observe, hooks.state, g, after, ...)
+        return table.unpack(results, 1, results.n)
+      end
       return original(...)
     end
     hooks.wrappers[name], g[name] = wrapper, wrapper
@@ -868,6 +885,7 @@ local function installObservers(state, g, game)
   bind("CloseRunClearScreen")
   bind("LeaveRoom")
   bind("AcceptAndCloseSpellScreen")
+  bind("TradeScreenDecline", "TradeScreenDeclineReturned")
   bind("AddMaxHealth")
   bind("Kill")
   bind("HealthTickDecrementPresentation")
@@ -907,6 +925,40 @@ local function spellButton(ctx, component, button, pickup)
     and button.Screen == screen and button.OnPressedFunctionName == "AcceptAndCloseSpellScreen"
     and spell and spell.Name == button.SpellName and spell.TraitName == button.TraitName
     and useable(g, button.Id)
+end
+
+local tradeDeclineEvent = "ScreenInputTradeScreen"
+local tradeDeclineHandler = "TradeScreenDecline"
+
+local function tradeDeclineTarget(ctx)
+  local g, screen = ctx.g, ctx.screen
+  if config.stageName ~= "Campaign" or not ctx.load or ctx.world.dream or ctx.world.handlingDeath
+    or not ctx.world.inputAllowed or ctx.world.primaryDown or not ctx.game:PrimaryAlive(ctx.room, ctx.hero)
+    or not ctx.encounter or ctx.encounter.Name ~= "NemesisRandomEvent" or not ctx.encounter.Completed
+    or not screen or screen.Name ~= "TradeScreen" or screen.KeepOpen ~= true
+    or not g.ActiveScreens or g.ActiveScreens.TradeScreen ~= screen or not g.HasWaitUntil(tradeDeclineEvent)
+    or type(g.TradeScreenDecline) ~= "function" then return end
+  local source = screen.Source
+  local id = source and source.ObjectId
+  local required = g.MapState and g.MapState.RoomRequiredObjects
+  if type(id) ~= "number" or id <= 0 or source.Name ~= "NPC_Nemesis_01" or source.Accepted
+    or g.IdExists({ Id = id }) ~= true or not g.ActiveEnemies or g.ActiveEnemies[id] ~= source
+    or not required or required[id] ~= source or ctx.load.mapState.Nemesis ~= source
+    or type(screen.Args) ~= "table" or type(screen.ChosenGiveOption) ~= "table"
+    or screen.ChosenGiveOption.SellTrait ~= true or type(screen.ChosenGetOption) ~= "table" then return end
+  local exitEvent
+  for _, event in pairs(source.PostTradeEvents or {}) do
+    if type(event) == "table" and event.FunctionName == "NemesisPostTradeCheckExits" then exitEvent = true end
+  end
+  local button = screen.Components and screen.Components.CloseButton
+  if not exitEvent or not button or button.Screen ~= screen or button.OnPressedFunctionName ~= tradeDeclineHandler
+    or not useable(g, button.Id) then return end
+  -- OpenTradeScreen displays the first live trait instance from the stock one-item sale list.
+  local index, sale = next(ctx.room.SellOptions or {})
+  if not sale or next(ctx.room.SellOptions, index) or type(sale.Name) ~= "string" then return end
+  local list = ctx.hero.TraitDictionary and ctx.hero.TraitDictionary[sale.Name]
+  if not list or not list[1] or list[1].Name ~= sale.Name then return end
+  return button, source, list, sale.Name
 end
 
 local function screenOffer(out, facts, ctx)
@@ -956,6 +1008,20 @@ local function screenOffer(out, facts, ctx)
     if other ~= screen and other.IgnoreOtherScreenInput then return end
   end
   if ctx.world.menuInstance then ctx.world.menuReady = true end
+  if screen.Name == "TradeScreen" then
+    local button, source, traits, name = tradeDeclineTarget(ctx)
+    if button then
+      local world = ctx.world
+      world.tradeSourceId, world.tradeSourceName = source.ObjectId, source.Name
+      world.tradeDeclineId, world.tradeTrait, world.tradeWaiter = button.Id, name, event
+      if state.tradeDeclineScreen ~= screen then
+        offer(out, "close", "TradeScreen", button, button.Id, { mode = "notify", event = event,
+          handler = tradeDeclineHandler, source = source.Name, sourceId = source.ObjectId,
+          menuInstance = world.menuInstance, traitName = name, traitCount = #traits })
+      end
+    end
+    return
+  end
   for component, button in pairs(screen.Components or {}) do
     if useable(g, button.Id) then
       local handler = button.OnPressedFunctionName
@@ -1801,6 +1867,7 @@ local function refresh(state, ctx)
       and old.fields.requiredUseRoot == new.fields.requiredUseRoot
       and old.fields.survivorExitRetryFor == new.fields.survivorExitRetryFor
       and old.fields.sourceId == new.fields.sourceId and old.fields.traitName == new.fields.traitName
+      and old.fields.menuInstance == new.fields.menuInstance and old.fields.traitCount == new.fields.traitCount
       and old.fields.healthCost == new.fields.healthCost and old.fields.encounterCost == new.fields.encounterCost
       and sameClear then
       new.token, new.spent, new.spentRequest = old.token, old.spent, old.spentRequest
@@ -1943,11 +2010,23 @@ local function execute(state, ctx, action, request)
       request.spell = { scope = ctx, screen = ctx.screen, button = action.subject, source = ctx.screen.Source,
         before = ctx.hero.SlottedSpell, fields = fields,
         lease = fields.survivorSeat and state.spellPickup.lease or nil }
+    elseif fields.handler == tradeDeclineHandler then
+      local button, source, traits, name = tradeDeclineTarget(ctx)
+      if not button or button ~= action.subject or state.tradeDeclineScreen == ctx.screen
+        or source.ObjectId ~= fields.sourceId or name ~= fields.traitName or #traits ~= fields.traitCount
+        or ctx.world.menuInstance ~= fields.menuInstance then return false, "stock_trade_scope_changed" end
+      request.trade = { scope = ctx, screen = ctx.screen, source = source, button = button,
+        traits = { table.unpack(traits) }, itemGiven = source.ItemGiven, fields = fields }
+      request.row.pressed, request.row.dispatched = false, false
     end
     g.CancelNotify({ Name = event })
     g.NotifyResultsTable[event] = action.id or "ContinueText"
+    if request.trade then
+      state.tradeDeclineScreen = ctx.screen
+      request.row.dispatched = true
+    end
     g.notifyExistingWaiters(event)
-    if request.spell then return end
+    if request.spell or request.trade then return end
     return true, action.id and "stock_component_dispatched" or "stock_dialogue_advanced"
   end
   return false, "unsupported_action"
@@ -2653,6 +2732,38 @@ local function pumpSpellSelection(state, request, ctx)
   if selection.waits > 600 then return finish(state, request, "failed", "stock_spell_selection_unconfirmed") end
 end
 
+local function pumpTradeDecline(state, request, ctx)
+  local trade, g = request.trade, ctx.g
+  if not samePresentationRoom(trade.scope, ctx) or ctx.hero ~= trade.scope.hero
+    or ctx.encounter ~= trade.scope.encounter or ctx.world.handlingDeath then
+    return finish(state, request, "failed", "stock_trade_scope_changed")
+  end
+  local fields = trade.fields
+  if trade.returned and trade.screen.Source == trade.source and not trade.source.Accepted
+    and trade.source.ItemGiven == trade.itemGiven and trade.screen.KeepOpen == false
+    and ctx.screen ~= trade.screen and g.ActiveScreens and g.ActiveScreens.TradeScreen == nil
+    and not g.HasWaitUntil(fields.event) and g.IdExists({ Id = trade.button.Id }) == false then
+    local list = ctx.hero.TraitDictionary and ctx.hero.TraitDictionary[fields.traitName]
+    local retained = list and #list == #trade.traits
+    for index, trait in ipairs(trade.traits) do
+      if not retained or list[index] ~= trait then
+        retained = false
+        break
+      end
+    end
+    local row = request.row
+    row.screen, row.menuInstance, row.waiter = trade.screen.Name, fields.menuInstance, fields.event
+    row.handlerObserved, row.buttonId = fields.handler, trade.button.Id
+    row.sourceId, row.sourceName = fields.sourceId, trade.source.Name
+    row.traitName, row.traitCountBefore, row.traitCountAfter = fields.traitName, #trade.traits, list and #list or 0
+    row.handlerReturned, row.screenClosed, row.traitRetained, row.tradeAccepted = true, true, retained == true, false
+    return finish(state, request, retained and "completed" or "failed",
+      retained and "stock_trade_declined" or "stock_trade_trait_changed")
+  end
+  trade.waits = (trade.waits or 0) + 1
+  if trade.waits > 600 then return finish(state, request, "failed", "stock_trade_decline_unconfirmed") end
+end
+
 local function pumpMining(state, request, ctx)
   local move, g = request.move, ctx.g
   local start, action = move.scope, move.action
@@ -3356,6 +3467,7 @@ local function pump(state, ctx)
   if request.move then return pumpMove(state, request, ctx) end
   if request.directCocoon then return pumpDirectCocoon(state, request, ctx) end
   if request.spell then return pumpSpellSelection(state, request, ctx) end
+  if request.trade then return pumpTradeDecline(state, request, ctx) end
   if request.encounterClear then return pumpEncounterClear(state, request, ctx) end
   if request.kill then
     local receipt = ctx.game:KillAllReceipt()
@@ -3747,6 +3859,7 @@ function Campaign.submit(game, verb, words)
   if busy or generation ~= tostring(ctx.world.generation) or not issued or not current or current.spent
     or (current.fields.method == "encounter" or current.fields.method == "guardianKill"
       or current.fields.clearFallback or current.fields.mode == "directCocoon"
+      or current.fields.handler == tradeDeclineHandler
       or current.fields.guardianParent or current.fields.requiredUseRetryFor or current.fields.survivorExitRetryFor) and not quote
     or scope == "guardian" and (not ctx.world.scoped or not quote) then
     row.reason = busy and "request_busy" or "offer_stale_or_unavailable"
