@@ -279,7 +279,7 @@ local function trialUseTarget(ctx, object, id)
     and eligible(g, object, object.RoomRequiredGameStateRequirements) and allConnected(ctx.game)
 end
 
-local function trialUsePosition(ctx, id, seat)
+local function partyUsePosition(ctx, id, seat, range, offsetY, maxZ)
   local game, g = ctx.game, ctx.g
   local slot = game.session.slots[seat]
   if not slot or not slot.connected or config.stagePlayerSeats[slot.name] ~= seat then return end
@@ -300,29 +300,34 @@ local function trialUsePosition(ctx, id, seat)
   local x, y = game:location(actor.ObjectId)
   local tx, ty = game:location(id)
   if not x or not tx then return end
-  ty = ty + trialStockOffsetY
+  ty = ty + offsetY
   local distance = math.sqrt((tx - x)^2 + (ty - y)^2)
   if not (distance >= 0 and distance < math.huge) then return end
   local altitude
-  if g.GetLocation then
+  if maxZ and g.GetLocation then
     local from, to = g.GetLocation({ Id = actor.ObjectId }), g.GetLocation({ Id = id })
     local az, tz = from and (from.Z or from.z), to and (to.Z or to.z)
     if type(az) == "number" and type(tz) == "number" then altitude = math.abs(tz - az) end
   end
   return { actor = actor, seat = seat, distance = distance, x = x, y = y, tx = tx, ty = ty,
-    reachable = distance <= trialStockRange and (not altitude or altitude <= trialStockMaxZ) }
+    reachable = distance <= range and (not altitude or altitude <= maxZ) }
 end
 
-local function trialUseOffer(ctx, object, id, fields)
-  if not trialUseTarget(ctx, object, id) then return end
+local function nearestPartyUse(ctx, id, range, offsetY, maxZ)
   local best
   for seat = 1, 4 do
-    local candidate = trialUsePosition(ctx, id, seat)
+    local candidate = partyUsePosition(ctx, id, seat, range, offsetY, maxZ)
     if candidate and (not best or candidate.reachable and not best.reachable
       or candidate.reachable == best.reachable and candidate.distance < best.distance) then
       best = candidate
     end
   end
+  return best
+end
+
+local function trialUseOffer(ctx, object, id, fields)
+  if not trialUseTarget(ctx, object, id) then return end
+  local best = nearestPartyUse(ctx, id, trialStockRange, trialStockOffsetY, trialStockMaxZ)
   if not best then return end
   fields.lootNavigation, fields.useSeat, fields.useActor = "stock_use", best.seat, best.actor.ObjectId
   fields.lootOwnerSeat, fields.lootOwnerActor = ctx.game.hostSeat, ctx.hero.ObjectId
@@ -945,8 +950,9 @@ local function observeNativeUse(state, g, name, source, args, current)
     local run, door = source, args
     local move = observingObject(state, g, door)
     if move and move.exitObserved and run == move.scope.run and door.Room then
-      if not move.lease then move.exitObserved.destination = door.Room.Name end
-      if move.action.fields.survivorExitRetryFor and move.exitObserved.destination == door.Room.Name then
+      if not move.lease and not move.action.fields.doorNavigation then move.exitObserved.destination = door.Room.Name end
+      if (move.action.fields.survivorExitRetryFor or move.action.fields.doorNavigation)
+        and move.action.fields.destination == door.Room.Name then
         move.exitObserved.stockLeave = true
       end
     end
@@ -956,13 +962,13 @@ local function observeNativeUse(state, g, name, source, args, current)
   if not move or move.action.fields.handler ~= name then return end
   local fields = move.action.fields
   local freeBoon = fields.godLoot or fields.trialLoot
-  if freeBoon and current ~= (move.trialUseActor or move.scope.hero) then return end
+  if freeBoon and current ~= (move.chaosUseActor or move.scope.hero) then return end
   if move.scope.world.flashback and fields.useApproachRange and current ~= move.scope.hero then return end
   if fields.requiredUseRetryFor and move.lease and current ~= move.lease.actor then return end
   if fields.npcNavigationRevision and current ~= move.scope.hero then return end
   if (name == "UseScyllaPearl" or name == "OpenSpellScreen") and move.lease and current ~= move.lease.actor then return end
   local auto = fields.mode == "autoExit" and source.AutoActivate == true
-  if not (move.pressed or move.pressSubmitting or move.directNPCDispatched or move.trialUseDispatched
+  if not (move.pressed or move.pressSubmitting or move.directNPCDispatched or move.chaosUseDispatched
     or auto or move.lease and move.lease.dispatched) then return end
   if exitObservers[name] then
     if move.action.kind == "exit" and (name ~= "DeathAreaSwitchRoom" or args and args.Name == fields.destination)
@@ -972,6 +978,10 @@ local function observeNativeUse(state, g, name, source, args, current)
         and g.CheckSpecialDoorRequirement(source) == nil) then
       move.exitObserved = { handler = name, auto = auto, route = fields.route,
         biome = fields.startingBiome, destination = fields.destination }
+      if fields.doorNavigation and state.pending then
+        local row = state.pending.row
+        row.handlerObserved, row.sourceId, row.sourceName = name, source.ObjectId, source.Name
+      end
     end
   else
     move.interactionObserved = name
@@ -1784,6 +1794,81 @@ local function plainStockDoorEvent(ctx, action)
   end
 end
 
+-- Chaos.sjson: SecretExitDoor inherits its 180-unit Interact distance from SecretDoor.
+local chaosDoorRange, chaosDoorOffsetY = 180, 0
+
+local function chaosDoorEvent(ctx, action)
+  local g, world, door, fields = ctx.g, ctx.world, action.subject, action.fields
+  if config.stageName ~= "Campaign" or action.kind ~= "exit" or fields.mode ~= "use"
+    or fields.handler ~= "AttemptUseDoor" or fields.destinationMode ~= "assigned"
+    or not ctx.load or world.biome ~= "Chaos" or not ctx.encounter or ctx.encounter.Name ~= "Empty_Chaos"
+    or ctx.encounter.Completed ~= true or world.hub or world.dream or world.handlingDeath or world.primaryDown
+    or not world.inputAllowed or not ctx.hero or ctx.hero.ObjectId ~= world.primaryActor
+    or not ctx.game:PrimaryAlive(ctx.room, ctx.hero) or ctx.room.Leaving or ctx.screen or g.PlayingTextLines
+    or (g.AreScreensActive and g.AreScreensActive()) or g.CurrentLootData or not allConnected(ctx.game)
+    or type(g.thread) ~= "function" or type(g.IsAlive) ~= "function" or type(g.LeaveRoom) ~= "function"
+    or not g.MapState.RoomRequiredObjects or next(g.MapState.RoomRequiredObjects)
+    or door.Name ~= "SecretExitDoor" or door.ExitFunctionName ~= "LeaveRoomSecretExitDoorPresentation"
+    or door.ResourceCosts or door.BaseResourceCosts or not eligible(g, door, door.OnUsedGameStateRequirements)
+    or not eligible(g, door, door.AvailableRequirements)
+    or door.InteractDistance and door.InteractDistance ~= chaosDoorRange
+    or (door.InteractOffsetX or 0) ~= 0 or (door.InteractOffsetY or 0) ~= 0 then return end
+  return plainStockDoorEvent(ctx, action)
+end
+
+local function chaosDoorOffer(state, ctx, action, old, facts)
+  if not chaosDoorEvent(ctx, action) then return end
+  local fields, door, world = action.fields, action.subject, ctx.world
+  local actor = nearestPartyUse(ctx, action.id, chaosDoorRange, chaosDoorOffsetY)
+  if not actor then return end
+  local quotes = state.publishedQuotes and state.publishedQuotes.records
+  local first, latest, recorded, activity
+  if quotes then
+    for _, row in ipairs(state.acks) do
+      local quote = quotes[row.token]
+      if row.kind == "exit" and row.generation == tostring(world.generation) and row.key == action.key
+        and quote and quote.generation == world.generation and quote.id == action.id
+        and quote.key == action.key and quote.kind == "exit" then
+        if not row.doorNavigation and row.state ~= "rejected" then
+          recorded = true
+          if row.pressed == true or row.dispatched == true or row.departureObserved
+            or row.sourceId or row.handlerObserved then activity = true end
+          if row.state == "failed" and row.reason == "stock_target_unreachable" and row.retryable == true
+            and row.pressed == false and row.dispatched ~= true and not row.departureObserved
+            and not row.sourceId and not row.handlerObserved and row.focus == "none" and row.nativeFocus == -1
+            and type(row.distance) == "number" and row.distance > chaosDoorRange then
+            first, latest = first or row, row
+          end
+        end
+      end
+    end
+  end
+  if activity then return end
+  if recorded then
+    local recovery = state.chaosDoorRecovery
+    if recovery and recovery.scope.load == ctx.load then
+      if recovery.subject ~= door or not sameActionWorld(recovery.scope, ctx)
+        or not samePresentationRoom(recovery.scope, ctx) then return end
+    else
+      if not first or latest == first or not old or old.subject ~= door or old.id ~= action.id
+        or old.fields.destination ~= fields.destination then return end
+      recovery = { scope = ctx, subject = door, first = first.request, latest = latest.request }
+      state.chaosDoorRecovery = recovery
+    end
+    fields.exitRetryFor, fields.exitRetryRoot = recovery.latest, recovery.first
+    fact(facts, "chaosExitRetry", recovery.latest, "stock_unpressed", {
+      exitRetryFor = recovery.latest, exitRetryRoot = recovery.first, id = action.id,
+      sourceName = door.Name, handler = fields.handler, destination = fields.destination,
+      map = world.map, night = world.night, generation = world.generation, instance = world.instance,
+      doorNavigation = "stock_exit", pressed = false, dispatched = false,
+    })
+  end
+  fields.purpose, fields.doorNavigation = "chaosSecretExit", "stock_exit"
+  fields.useSeat, fields.useActor = actor.seat, actor.actor.ObjectId
+  fields.stockRange, fields.stockOffsetY = chaosDoorRange, chaosDoorOffsetY
+  fields.primaryDistance, fields.distance = fields.distance, math.floor(actor.distance)
+end
+
 local function survivorExitRetry(state, ctx, action)
   local fields = action.fields
   local pickup = state.survivorPickupRecovery
@@ -2006,6 +2091,7 @@ local function refresh(state, ctx)
   for key, new in pairs(offers) do
     local old = same and state.offers[key]
     local previous = old and old.spentRequest and state.requests[old.spentRequest]
+    if new.kind == "exit" and new.fields.object == "SecretExitDoor" then chaosDoorOffer(state, ctx, new, old, facts) end
     requiredLootRetry(state, ctx, new, old, previous, facts)
     requiredDialogueRetry(state, ctx, new, old, previous, facts)
     local dialogueRecovery = state.requiredDialogueRecovery
@@ -2108,6 +2194,8 @@ local function refresh(state, ctx)
       and old.fields.menuInstance == new.fields.menuInstance and old.fields.traitCount == new.fields.traitCount
       and old.fields.curseTrait == new.fields.curseTrait and old.fields.blessingTrait == new.fields.blessingTrait
       and old.fields.lootNavigation == new.fields.lootNavigation
+      and old.fields.doorNavigation == new.fields.doorNavigation
+      and old.fields.exitRetryFor == new.fields.exitRetryFor and old.fields.exitRetryRoot == new.fields.exitRetryRoot
       and old.fields.useSeat == new.fields.useSeat and old.fields.useActor == new.fields.useActor
       and old.fields.healthCost == new.fields.healthCost and old.fields.encounterCost == new.fields.encounterCost
       and sameClear then
@@ -2127,6 +2215,10 @@ local function refresh(state, ctx)
     local trialVisit = state.trialUseVisit
     if new.kind == "interact" and trialVisit and trialVisit.load == ctx.load and trialVisit.subject == new.subject then
       new.spent, new.spentRequest = true, trialVisit.request
+    end
+    local doorVisit = state.chaosDoorVisit
+    if new.kind == "exit" and doorVisit and doorVisit.load == ctx.load and doorVisit.subject == new.subject then
+      new.spent, new.spentRequest = true, doorVisit.request
     end
     if new.kind == "dialogue" and dialogueRecovery and dialogueRecovery.retryRequest
       and dialogueRecovery.subject == new.subject and dialogueRecovery.dialogue == new.key
@@ -2322,7 +2414,7 @@ local function finish(state, request, status, reason)
     stopStockWalk(move)
     request.row.pressed = move.pressed ~= nil or move.attackSamples ~= nil
     request.row.retryable = move.action.kind == "exit" and status == "failed" and reason == "stock_target_unreachable"
-      and not move.lease and not move.pressed and not move.exitObserved
+      and not move.lease and not move.action.fields.doorNavigation and not move.pressed and not move.exitObserved
     if request.row.retryable then state.retryToken = request.row.token end
   end
   state.pending = nil
@@ -2381,7 +2473,8 @@ local function pumpStockExit(state, request, ctx)
       reason = "stock_departure_observed"
     else
       if not exit.destination or ctx.load.name ~= exit.destination
-        or move.action.fields.survivorExitRetryFor and ctx.world.night ~= move.scope.world.night then
+        or (move.action.fields.survivorExitRetryFor or move.action.fields.doorNavigation)
+          and ctx.world.night ~= move.scope.world.night then
         return finish(state, request, "failed", "stock_exit_transition_wrong_destination")
       end
       reason = exit.auto and "stock_auto_transition_observed" or "stock_exit_arrival_observed"
@@ -2505,8 +2598,8 @@ local function startStockWalk(ctx, move, request, range)
 end
 
 local function steerToUse(ctx, move, request, x, y, tx, ty, range)
-  local actor = move.trialUseActor or move.lease and move.lease.actor or ctx.hero
-  local seat = move.trialUseActor and move.action.fields.useSeat or move.lease and move.lease.seat or ctx.game.hostSeat
+  local actor = move.chaosUseActor or move.lease and move.lease.actor or ctx.hero
+  local seat = move.chaosUseActor and move.action.fields.useSeat or move.lease and move.lease.seat or ctx.game.hostSeat
   local goal = move.gardenGoal
   if move.walkPrepared then
     startStockWalk(ctx, move, request, range)
@@ -3505,71 +3598,89 @@ local function pumpDirectNPC(state, request, ctx)
   if not scheduled then return finish(state, request, "failed", "stock_npc_schedule_failed") end
 end
 
-local function pumpTrialUse(state, request, ctx)
+local function pumpChaosUse(state, request, ctx)
   local move, row, game, g = request.move, request.row, ctx.game, ctx.g
   local start, action = move.scope, move.action
   local fields = action.fields
-  if move.trialUseFailure then return finish(state, request, "failed", move.trialUseFailure) end
-  if move.trialUseDispatched then return pumpLootPresentation(state, request, ctx) end
+  local door = fields.doorNavigation == "stock_exit"
+  if door and move.exitObserved and move.exitObserved.stockLeave then return pumpStockExit(state, request, ctx) end
+  if move.chaosUseFailure then return finish(state, request, "failed", move.chaosUseFailure) end
+  if move.chaosUseDispatched then
+    if not door then return pumpLootPresentation(state, request, ctx) end
+    move.chaosExitWaits = (move.chaosExitWaits or 0) + 1
+    if move.chaosExitWaits > 600 then return finish(state, request, "failed", "stock_chaos_exit_departure_unconfirmed") end
+    return
+  end
   if not samePresentationRoom(start, ctx) or not sameActionWorld(start, ctx) or start.hero ~= ctx.hero then
     return finish(state, request, "rejected", "action_scope_changed")
   end
   move.step = move.step + 1
   row.step = move.step
-  if move.trialUseScheduled then
-    if move.step - move.trialUseScheduled > 120 then
-      return finish(state, request, "failed", "stock_trial_use_dispatch_unconfirmed")
+  if move.chaosUseScheduled then
+    if move.step - move.chaosUseScheduled > 120 then
+      return finish(state, request, "failed", door and "stock_chaos_exit_dispatch_unconfirmed" or "stock_trial_use_dispatch_unconfirmed")
     end
     return
   end
   local function participant(current)
-    if not trialUseTarget(current, action.subject, action.id) then return end
-    local position = trialUsePosition(current, action.id, fields.useSeat)
+    local event = door and chaosDoorEvent(current, action)
+    if door and not event or not door and not trialUseTarget(current, action.subject, action.id) then return end
+    local position = partyUsePosition(current, action.id, fields.useSeat, fields.stockRange, fields.stockOffsetY,
+      not door and trialStockMaxZ or nil)
     if position and position.actor.ObjectId == fields.useActor
-      and (not move.trialUseActor or position.actor == move.trialUseActor) then return position end
+      and (not move.chaosUseActor or position.actor == move.chaosUseActor) then return position, event end
   end
   local actor = participant(ctx)
-  if not actor then return finish(state, request, "rejected", "stock_trial_use_scope_changed") end
-  move.trialUseActor = actor.actor
+  local scopeChanged = door and "stock_chaos_exit_scope_changed" or "stock_trial_use_scope_changed"
+  if not actor then return finish(state, request, "rejected", scopeChanged) end
+  move.chaosUseActor = actor.actor
   row.distance = math.floor(actor.distance)
   if not actor.reachable then
-    move.trialUseNeutral = nil
+    move.chaosUseNeutral = nil
     if move.step > 780 or move.start and g._worldTime and g._worldTime - move.start > 19 then
       row.neutralized = submitSample(ctx, 0, 0, nil, fields.useSeat) == true
       return finish(state, request, "failed", "stock_target_unreachable")
     end
-    local ok, reason = steerToUse(ctx, move, request, actor.x, actor.y, actor.tx, actor.ty, trialStockRange)
+    local ok, reason = steerToUse(ctx, move, request, actor.x, actor.y, actor.tx, actor.ty, fields.stockRange)
     if not ok then
       row.neutralized = submitSample(ctx, 0, 0, nil, fields.useSeat) == true
       return finish(state, request, "failed", reason or "stock_input_refused")
     end
     return
   end
-  if not move.trialUseNeutral then
+  if not move.chaosUseNeutral then
     stopStockWalk(move)
     local neutral, reason = submitSample(ctx, 0, 0, nil, fields.useSeat)
     if not neutral then return finish(state, request, "failed", reason or "stock_neutral_unconfirmed") end
-    row.neutralized, move.trialUseNeutral = true, true
+    row.neutralized, move.chaosUseNeutral = true, true
     return
   end
-  move.trialUseScheduled, move.released = move.step, true
+  move.chaosUseScheduled, move.released = move.step, true
   local scheduled = pcall(g.thread, function()
     if state.pending ~= request then return end
     local current = worldFor(game, g)
-    local position = samePresentationRoom(start, current) and current.encounter == start.encounter
-      and current.hero == start.hero and participant(current)
+    local position, event
+    if samePresentationRoom(start, current) and current.encounter == start.encounter and current.hero == start.hero then
+      position, event = participant(current)
+    end
     if not position or not position.reachable then
-      move.trialUseFailure = "stock_trial_use_scope_changed"
+      move.chaosUseFailure = scopeChanged
       return
     end
-    row.distance, row.navigation = math.floor(position.distance), "stock_use"
+    row.distance, row.navigation = math.floor(position.distance), fields.doorNavigation or fields.lootNavigation
     local primary = g.GetDistance and g.GetDistance({ Id = current.hero.ObjectId, DestinationId = action.id })
     row.primaryDistance = type(primary) == "number" and math.floor(primary) or fields.primaryDistance
-    move.trialUseDispatched, row.dispatched = true, true
-    local ok, used = pcall(g.UseLoot, action.subject, action.subject.OnUsedFunctionArgs, position.actor)
-    if not ok or used == false then move.trialUseFailure = "stock_trial_use_callback_failed" end
+    move.chaosUseDispatched, row.dispatched = true, true
+    if door then
+      if not pcall(g.AttemptUseDoor, action.subject, event.Args) then move.chaosUseFailure = "stock_chaos_exit_callback_failed" end
+    else
+      local ok, used = pcall(g.UseLoot, action.subject, action.subject.OnUsedFunctionArgs, position.actor)
+      if not ok or used == false then move.chaosUseFailure = "stock_trial_use_callback_failed" end
+    end
   end)
-  if not scheduled then return finish(state, request, "failed", "stock_trial_use_schedule_failed") end
+  if not scheduled then
+    return finish(state, request, "failed", door and "stock_chaos_exit_schedule_failed" or "stock_trial_use_schedule_failed")
+  end
 end
 
 local function pumpMove(state, request, ctx)
@@ -3577,7 +3688,9 @@ local function pumpMove(state, request, ctx)
   if move.lease then return pumpSurvivorUse(state, request, ctx) end
   local g, game = ctx.g, ctx.game
   local action, start = move.action, move.scope
-  if action.fields.lootNavigation == "stock_use" then return pumpTrialUse(state, request, ctx) end
+  if action.fields.lootNavigation == "stock_use" or action.fields.doorNavigation == "stock_exit" then
+    return pumpChaosUse(state, request, ctx)
+  end
   if action.fields.npcNavigation == "stock_use" then return pumpDirectNPC(state, request, ctx) end
   if action.fields.purpose == "arachneCocoon" then return pumpCocoon(state, request, ctx) end
   local object = action.subject
@@ -4260,6 +4373,7 @@ function Campaign.submit(game, verb, words)
       or current.fields.handler == tradeDeclineHandler
       or current.fields.purpose == "chaosTrialPick"
       or current.fields.lootNavigation == "stock_use"
+      or current.fields.doorNavigation == "stock_exit"
       or current.fields.guardianParent or current.fields.requiredUseRetryFor or current.fields.survivorExitRetryFor) and not quote
     or scope == "guardian" and (not ctx.world.scoped or not quote) then
     row.reason = busy and "request_busy" or "offer_stale_or_unavailable"
@@ -4288,6 +4402,14 @@ function Campaign.submit(game, verb, words)
     row.stockRange, row.stockOffsetY = fields.stockRange, fields.stockOffsetY
     row.requiredUseRoot = fields.requiredUseRoot
     state.trialUseVisit = { load = ctx.load, subject = current.subject, request = id }
+  end
+  if current.fields.doorNavigation == "stock_exit" then
+    local fields = current.fields
+    row.purpose, row.doorNavigation, row.dispatched, row.pressed = fields.purpose, fields.doorNavigation, false, false
+    row.useSeat, row.useActor = fields.useSeat, fields.useActor
+    row.stockRange, row.stockOffsetY = fields.stockRange, fields.stockOffsetY
+    row.exitRetryFor, row.exitRetryRoot = fields.exitRetryFor, fields.exitRetryRoot
+    state.chaosDoorVisit = { load = ctx.load, subject = current.subject, request = id }
   end
   if current.fields.requiredLootRetry then
     row.requiredLootRetry = current.fields.requiredLootRetry
