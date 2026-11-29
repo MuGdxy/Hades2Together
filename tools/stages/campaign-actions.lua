@@ -3462,7 +3462,8 @@ local function pumpEncounterClear(state, request, ctx)
       row.lastWave = wave
       state.clearSettled = { id = row.request, scope = request.clearScope, action = request.clearAction, wave = wave,
         parent = lease.parent }
-      if row.workerStarted > 0 and not lease.parent and not lease.world.survivorSeat and not request.clearScope.world.usedBlockDeath then
+      if row.workerStarted > 0 and not lease.parent and lease.world and not lease.world.survivorSeat
+        and request.clearScope.world.usedBlockDeath == false then
         state.clearSettled.primaryLease = lease
       end
     end
