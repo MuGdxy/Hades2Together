@@ -479,6 +479,30 @@ class CampaignRequiredDialogueTest(unittest.TestCase):
         clear = self.report(title, text, door, exited, required="0")
         self.assertTrue(proof.action_source(clear, clear.offered["door"]))
 
+        recovery = Evidence("fixture")
+        recovery.history.extend(proof.history[:2])
+        recovery.last = before
+        recovery.begin_action(intent)
+        approach = {key: ack[key] for key in ("kind", "key", "request", "token", "generation", "purpose",
+                                             "actorSeat", "actorId", "weapon", "sourceId", "sourceName")}
+        approach.update(state="accepted", attacked="false", hitObserved="false", attackSamples="0")
+        walking = self.report(title, ready, ack=approach)
+        recovery.check_action(walking, walking.events, {"at": 4})
+        refused = dict(approach, state="failed", reason="stock_chronos_hit_unconfirmed",
+                       pressed="false", retryable="false", distance="369")
+        terminal = self.report(title, ready, ack=refused)
+        recovery.check_action(terminal, terminal.events, {"at": 5})
+        self.assertIsNone(recovery.unstruck_chronos_followup(None))
+        original = recovery.unstruck_chronos_followup(1)
+        self.assertIsNotNone(original)
+        linked = " chronosHitRetryFor=rhit chronosHitNavigation=stock_primary attackRange=400 stockWeaponRange=430"
+        offered = self.report(title, ready + linked, quote.replace("campaignOffer=hit", "campaignOffer=fresh")
+                              + linked + " distance=369", ack=refused)
+        self.assertEqual(recovery.chronos_hit_reoffer(offered, original), "fresh")
+        self.assertNotIn("fresh", [row["token"] for row in recovery.policy_view(offered)["offers"]])
+        recovery.pending_use_observed = True
+        self.assertIsNone(recovery.unstruck_chronos_followup(1))
+
 
 class CampaignTradeDeclineTest(unittest.TestCase):
     offer = dict(kind="close", key="TradeScreen", handler="TradeScreenDecline", mode="notify",

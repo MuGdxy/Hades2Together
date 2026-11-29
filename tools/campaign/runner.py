@@ -827,7 +827,9 @@ class Evidence:
             require(all(intent.get(key) == offer.get(key) for key in ("id", "handler", "actorSeat", "actorId")),
                     "Anomaly intent disagrees with the original target or primary actor")
         if offer.get("purpose") == "chronosRevealFollowUp":
-            require(all(intent.get(key) == offer.get(key) for key in ("id", "handler", "actorSeat", "actorId", "weapon")),
+            require(all(intent.get(key) == offer.get(key) for key in
+                        ("id", "handler", "actorSeat", "actorId", "weapon", "chronosHitRetryFor",
+                         "chronosHitNavigation", "attackRange", "stockWeaponRange")),
                     "Chronos intent disagrees with the original NPC, primary actor or equipped weapon")
         require(self.fresh_gathering_offer(before, offer), "This stock gathering site needs a verified lower health")
         require(self.valid_clear_restart(before, offer), "Clear requires a fresh stock offer linked to the settled request")
@@ -892,8 +894,8 @@ class Evidence:
                         "Required dialogue intent omitted its modern offset-walk recovery")
             self.required_use_ready = None
         else:
-            require(not {"requiredUseRetryFor", "requiredUseRoot"} & intent.keys()
-                    and not {"requiredLootRetry", "requiredUseRetryFor", "requiredUseRoot"} & offer.keys(),
+            require(not {"requiredUseRetryFor", "requiredUseRoot", "chronosHitRetryFor"} & intent.keys()
+                    and not {"requiredLootRetry", "requiredUseRetryFor", "requiredUseRoot", "chronosHitRetryFor"} & offer.keys(),
                     "Required pickup retry has no original stock proof")
         if self.pickup_subject(offer, before):
             require(not any(opened["before"]["generation"] == intent["generation"]
@@ -1340,21 +1342,34 @@ class Evidence:
             self.record_dispatch_expiry(current, intent, before, ack, queue)
             return
         self.pending_ack = ack
+        chronos_followup = offer.get("purpose") == "chronosRevealFollowUp"
+        observed_fields = ("handlerObserved", "departureObserved")
+        if not chronos_followup:
+            observed_fields += ("sourceId", "sourceName")
         self.pending_use_observed |= (ack.get("pressed") not in {None, "false"}
                                       or ack.get("dispatched") not in {None, "false"}
-                                      or any(key in ack for key in ("handlerObserved", "sourceId", "sourceName", "departureObserved"))
+                                      or any(key in ack for key in observed_fields)
                                       or any(ack.get(key) not in {None, "0"}
                                              for key in ("workerStarted", "workerPending", "workerInFlight", "workerReturned"))
                                       or ((offer.get("mode") == "survivorUse" or intent["kind"] in {"exit", "dialogue"}) and any(
                                           ack.get(key) not in {None, "false"}
                                           for key in ("scheduled", "useStarted", "workerScheduled"))))
-        chronos_followup = offer.get("purpose") == "chronosRevealFollowUp"
         if chronos_followup:
-            self.pending_use_observed |= ack.get("attacked") == "true" or bool(number(ack.get("attackSamples")))
+            self.pending_use_observed |= (ack.get("attacked") not in {None, "false"}
+                                          or ack.get("attackSamples") not in {None, "0"}
+                                          or ack.get("hitObserved") not in {None, "false"} or "sourceWeapon" in ack)
         for key in ("generation", "kind", "key", "token"):
             require(ack.get(key) == intent[key], f"Authority receipt for {intent['request']} disagrees on {key}")
         state = ack.get("state")
         require(state in {"accepted", "completed", "rejected", "failed"}, "Unknown authority action receipt state")
+        if chronos_followup and state in {"accepted", "completed"}:
+            require(ack.get("chronosHitRetryFor") == offer.get("chronosHitRetryFor"),
+                    "Chronos hit receipt disagrees with the original approach link")
+            if ack.get("attacked") == "true":
+                require(self.chronos_hit_range(ack, require_near=True)
+                        and all(ack.get(field) == offer.get(field) for field in
+                                ("chronosHitNavigation", "attackRange", "stockWeaponRange")),
+                        "Chronos attack lacks its original navigation and stock weapon range")
         direct_trial = offer.get("purpose") == "chaosTrialPickup" and offer.get("lootNavigation") == "stock_use"
         if direct_trial and ack.get("dispatched") == "true":
             require(ack.get("pressed") == "false" and self.stock_loot_range(ack)
@@ -3140,7 +3155,54 @@ class Evidence:
                 and fact.get("armed") == fact.get("textEligible") == "true"
                 and fact.get("sourceId") == offer.get("sourceId") == expected["id"]
                 and all(fact.get(key) == offer.get(key) for key in
-                        ("id", "sourceName", "handler", "actorSeat", "actorId", "weapon", "required")))
+                        ("id", "sourceName", "handler", "actorSeat", "actorId", "weapon", "required",
+                         "chronosHitRetryFor", "chronosHitNavigation", "attackRange", "stockWeaponRange"))
+                and self.chronos_hit_range(offer))
+
+    @staticmethod
+    def chronos_hit_range(record, *, require_near=False):
+        if record.get("chronosHitNavigation") is None:
+            return not {"attackRange", "stockWeaponRange", "chronosHitRetryFor"} & record.keys()
+        staff = record.get("weapon") == "WeaponStaffSwing"
+        attack_range = 400 if staff else 140
+        distance = number(record.get("attackDistance" if require_near else "distance"))
+        return (record.get("chronosHitNavigation") == "stock_primary" and record.get("attackRange") == str(attack_range)
+                and record.get("stockWeaponRange") == ("430" if staff else None)
+                and distance is not None and (not require_near or distance <= attack_range))
+
+    def unstruck_chronos_followup(self, queue):
+        if not queue or not self.pending or not self.blocked_action or self.pending_use_observed:
+            return None
+        intent, source = self.pending
+        offer, ack = self.blocked_action["offer"], self.blocked_action["ack"]
+        terminal = self.blocked_snapshot
+        if (offer.get("purpose") != "chronosRevealFollowUp"
+                or {"chronosHitRetryFor", "chronosHitNavigation"} & offer.keys()
+                or not self.chronos_followup_source(source, offer) or terminal.identity != source.identity
+                or terminal.members != source.members or terminal.boot != source.boot
+                or not self.required_dialogue_ready(terminal, source.world, source.actors, offer["key"])
+                or (ack.get("state"), ack.get("reason"), ack.get("retryable"))
+                != ("failed", "stock_chronos_hit_unconfirmed", "false")
+                or any(ack.get(field) != "false" for field in ("pressed", "attacked", "hitObserved"))
+                or ack.get("attackSamples") != "0" or ack.get("dispatched") not in {None, "false"}
+                or any(ack.get(field) != offer[field] for field in ("sourceId", "sourceName", "actorSeat", "actorId", "weapon", "purpose"))
+                or {"handlerObserved", "sourceWeapon"} & ack.keys()):
+            return None
+        return {"chronosHit": True, "request": intent["request"], "offer": offer, "ack": ack, "before": source.world,
+                "actors": source.actors, "identity": source.identity, "boot": source.boot, "members": source.members}
+
+    def chronos_hit_reoffer(self, snapshot, recovery):
+        offer = recovery["offer"]
+        if (snapshot.identity != recovery["identity"] or snapshot.boot != recovery["boot"]
+                or snapshot.members != recovery["members"] or snapshot.acks.get(recovery["request"]) != recovery["ack"]
+                or not self.required_dialogue_ready(snapshot, recovery["before"], recovery["actors"], offer["key"])):
+            return None
+        matches = [row["token"] for row in snapshot.offers
+                   if row["token"] not in self.cancelled_tokens and row["token"] != offer["token"]
+                   and row.get("chronosHitRetryFor") == recovery["request"] and self.chronos_followup_source(snapshot, row)
+                   and all(row.get(field) == offer[field] for field in
+                           ("purpose", "sourceId", "sourceName", "handler", "actorSeat", "actorId", "weapon"))]
+        return matches[0] if len(matches) == 1 else None
 
     def check_chronos_followup_hit(self, before, current, offer, ack):
         source_weapon = ack.get("sourceWeapon", "")
@@ -3154,6 +3216,7 @@ class Evidence:
                 and ack.get("handlerObserved") == offer["handler"]
                 and ack.get("sourceId") == offer["id"] and ack.get("sourceName") == offer["sourceName"]
                 and all(ack.get(key) == offer[key] for key in ("actorSeat", "actorId", "weapon"))
+                and (not offer.get("chronosHitNavigation") or ack.get("distance") == ack.get("attackDistance"))
                 and weapon_matches
                 and ack.get("dialogue") == offer["key"] and ack.get("screen") == "Dialog"
                 and ack.get("waiter") == "NarrativeLineNextInput",
@@ -3170,6 +3233,7 @@ class Evidence:
         return (self.stock_room_scope(fact) == self.stock_room_scope(snapshot.world)
                 and fact.get("value") == "exited" and fact.get("exitObserved") == fact.get("requiredCleared") == "true"
                 and fact.get("exitHandler") == "ChronosExit" and fact.get("request") == opening["request"]
+                and fact.get("chronosHitRetryFor") == ack.get("chronosHitRetryFor")
                 and fact.get("id") == fact.get("sourceId") == ack["sourceId"] and fact.get("sourceName") == ack["sourceName"]
                 and fact.get("weapon") == ack["weapon"] and fact.get("handler") == ack["handlerObserved"]
                 and (fact.get("actorSeat"), fact.get("actorId")) == (ack["actorSeat"], ack["actorId"])
@@ -3683,6 +3747,8 @@ class Evidence:
         return matches[0] if len(matches) == 1 else None
 
     def required_use_token(self, snapshot, recovery):
+        if recovery.get("chronosHit"):
+            return self.chronos_hit_reoffer(snapshot, recovery)
         if recovery.get("requiredDialogue"):
             return self.required_dialogue_token(snapshot, recovery)
         if recovery.get("survivorReward"):
@@ -4070,7 +4136,8 @@ class Evidence:
     def policy_view(self, snapshot):
         view = snapshot.view()
         view["offers"] = [offer for offer in view["offers"] if offer["token"] not in self.cancelled_tokens
-                          and not {"parentRequest", "requiredLootRetry", "requiredUseRetryFor", "requiredUseRoot"} & offer.keys()
+                          and not {"parentRequest", "requiredLootRetry", "requiredUseRetryFor", "requiredUseRoot",
+                                   "chronosHitRetryFor"} & offer.keys()
                           and not self.already_browsed(snapshot, offer)
                           and not self.deferred_approach(snapshot, offer)
                           and self.fresh_gathering_offer(snapshot, offer)
@@ -4450,6 +4517,7 @@ class Evidence:
         if purchase and current.acks.get(self.blocked_action["request"]) == self.blocked_action["ack"]:
             self.reconcile_predebit(current, purchase)
         required_use = (self.failed_chaos_trial_approach(queue) or self.failed_required_dialogue(queue)
+                        or self.unstruck_chronos_followup(queue)
                         or self.failed_required_use() or self.unclaimed_required_loot(current, queue)
                         or self.unclaimed_required_reward(current, queue) or self.failed_survivor_reward(queue))
         if required_use and current.acks.get(required_use["request"]) == required_use["ack"]:
@@ -5461,7 +5529,8 @@ def dispatch(stage, journal, version, current, token, *, following_guardian_chil
                                                "grantAmount", "actorSeat", "actorId", "requiredUseRoot", "survivorExitRetryFor",
                                                "spellOwnerSeat", "spellOwnerActor", "npcNavigation", "npcRecovery",
                                                *CHAOS_TRIAL_USE_FIELDS, "doorNavigation", "exitRetryFor", "exitRetryRoot",
-                                               "healthActor", "healthSeat", "healthRecovery", "weapon")
+                                               "healthActor", "healthSeat", "healthRecovery", "weapon", "chronosHitRetryFor",
+                                               "chronosHitNavigation", "attackRange", "stockWeaponRange")
                    if key in offer})
     if offer.get("method") == "guardianKill":
         intent.update({field: offer[field] for field in ("method", "wave", "targetId", "targetName")})
@@ -5549,7 +5618,8 @@ def recover_pending(stage, journal, payload, current, intent):
         if (journal.evidence.pending_use_observed or source.actors != current.actors
                 or Evidence.stock_room_scope(source.world) != Evidence.stock_room_scope(current.world)
                 or any(exact_offer.get(field) != original.get(field) for field in
-                       ("purpose", "id", "handler", "actorSeat", "actorId", "weapon"))):
+                       ("purpose", "id", "handler", "actorSeat", "actorId", "weapon", "chronosHitRetryFor",
+                        "chronosHitNavigation", "attackRange", "stockWeaponRange"))):
             return
     if original.get("purpose") in {"anomalyStart", "anomalyCapture"}:
         if (source.identity != current.identity or source.members != current.members
@@ -5716,7 +5786,8 @@ def drive(stage, journal, version):
             gather_wait = proof.failed_gathering()
             pending_queue = journal.campaign_queue.get(proof.pending[0]["request"]) if proof.pending else None
             anomaly_switch_wait = proof.unpressed_anomaly_switch(pending_queue)
-            required_use_wait = (proof.failed_chaos_trial_approach(pending_queue)
+            chronos_hit_wait = proof.unstruck_chronos_followup(pending_queue)
+            required_use_wait = (chronos_hit_wait or proof.failed_chaos_trial_approach(pending_queue)
                                  or proof.failed_required_dialogue(pending_queue) or proof.failed_required_use())
             if failure and not (proof.anomaly_departure or auto_wait or departure_wait or pickup_wait or optional_wait or purchase_wait
                                 or clear_wait or gather_wait or anomaly_switch_wait or required_use_wait or proof.pending_dispatch_expiry):
@@ -5812,8 +5883,11 @@ def drive(stage, journal, version):
                 elif purchase_wait:
                     message = f"Waiting for the original stock purchase UI and no-debit proof for {purchase_wait[0]['key']}."
                 elif required_use_wait:
-                    subject = "dialogue" if required_use_wait.get("requiredDialogue") else "pickup"
-                    message = f"Waiting for a fresh offer for the original unpressed stock {subject} {required_use_wait['offer']['key']}."
+                    if chronos_hit_wait:
+                        message = "Waiting for a linked stock approach to the original Chronos objective."
+                    else:
+                        subject = "dialogue" if required_use_wait.get("requiredDialogue") else "pickup"
+                        message = f"Waiting for a fresh offer for the original unpressed stock {subject} {required_use_wait['offer']['key']}."
                 elif clear_wait:
                     message = "Waiting for settled stock workers and a linked clear offer, or a confirmed stock return."
                 elif anomaly_switch_wait:
@@ -5833,11 +5907,13 @@ def drive(stage, journal, version):
                     recovery = proof.required_use_ready
                     token = proof.required_use_token(current, recovery)
                     needs_idle = (recovery.get("survivorReward") or recovery.get("requiredDialogue")
-                                  or recovery.get("godBoon") or recovery.get("chaosTrial") or recovery.get("healthRecovery"))
+                                  or recovery.get("godBoon") or recovery.get("chaosTrial") or recovery.get("healthRecovery")
+                                  or recovery.get("chronosHit"))
                     if token and (not needs_idle or payload.get("queued") is False):
                         dispatch(stage, journal, version, current, token)
                     else:
-                        subject = "dialogue" if recovery.get("requiredDialogue") else "pickup"
+                        subject = ("Chronos objective" if recovery.get("chronosHit")
+                                   else "dialogue" if recovery.get("requiredDialogue") else "pickup")
                         require(now - active_since < PHASE_LIMIT.get(current.phase, 65),
                                 f"The original {subject} no longer has a matching live offer. Inspect stage status.")
                         journal.publish("running", f"Waiting for the original stock {subject} to be offered again.", version)
