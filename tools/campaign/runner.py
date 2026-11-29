@@ -549,6 +549,7 @@ class Evidence:
         self.continuation_failed = None
         self.anomaly_departure = None
         self.anomaly_arrivals = []
+        self.anomaly_switch_returns = []
         self.continuations = []
         self.continuation_progress = {}
         self.spell_sources = {}
@@ -1003,6 +1004,40 @@ class Evidence:
         return (fact.get("value") == outcome and progress is not None
                 and progress == self.anomaly_capture_progress(ack.get("captureProgress"))
                 and (progress < 100 if failed else progress >= 100))
+
+    def unpressed_anomaly_switch(self, queue):
+        if not queue or not self.pending or not self.blocked_action or self.pending_use_observed:
+            return None
+        failure, terminal = self.blocked_action, self.blocked_snapshot
+        _, source = self.pending
+        offer, ack = failure["offer"], failure["ack"]
+        if (offer.get("purpose") == "anomalyStart" and self.anomaly_capture_source(source, offer)
+                and self.stock_room_scope(source.world) == self.stock_room_scope(terminal.world)
+                and self.anomaly_capture_fact(terminal).get("value") == "waiting"
+                and (ack.get("state"), ack.get("reason"), ack.get("pressed"), ack.get("retryable"))
+                == ("rejected", "stock_object_unavailable", "false", "false")
+                and ack.get("dispatched") in {None, "false"}
+                and all(ack.get(key) == offer[key] for key in ("purpose", "actorSeat", "actorId"))
+                and not {"sourceId", "sourceName", "handlerObserved", "captureId"} & ack.keys()):
+            return failure
+        return None
+
+    def retire_anomaly_switch_after_return(self, current, failure):
+        intent, source = self.pending
+        ack = failure["ack"]
+        if (current.acks.get(intent["request"]) != ack or current.members != source.members
+                or current.identity != source.identity or current.boot != source.boot):
+            return
+        loaded = self.stock_death_arrival(source, current)
+        if not loaded:
+            return
+        self.anomaly_switch_returns.append({"request": intent["request"], "token": intent["token"],
+                                            "before": source.world, "after": current.world, "loaded": loaded,
+                                            "ack": ack, "actors": current.actors})
+        self.cancelled_tokens.add(intent["token"])
+        self.pending = None
+        self.blocked_action = None
+        self.blocked_snapshot = None
 
     @staticmethod
     def anomaly_dialogue(current, fact):
@@ -2674,7 +2709,9 @@ class Evidence:
         self.blocked_action = None
 
     def death_arrival(self, current):
-        source = self.death_presentation
+        return self.stock_death_arrival(self.death_presentation, current)
+
+    def stock_death_arrival(self, source, current):
         if (not source or current.generation == source.generation or self.is_unconfirmed(current)
                 or current.phase != "retired" or not current.actors or not current.stock_room_ready()
                 or current.world.get("hub") != "true" or current.world.get("heroDead") != "true"):
@@ -4300,6 +4337,9 @@ class Evidence:
         for action in self.continuations:
             receipt = current.acks.get(action["request"])
             require(not receipt or action["ack"] == receipt, "Authority changed a completed boss continuation receipt")
+        for retirement in self.anomaly_switch_returns:
+            receipt = current.acks.get(retirement["request"])
+            require(not receipt or receipt == retirement["ack"], "Authority changed a retired Anomaly switch receipt")
         self.high_night = max(self.high_night, current.night or 0)
         self.record_arachne(current, events, event)
         old_history = len(self.history)
@@ -4353,6 +4393,8 @@ class Evidence:
         failed_gathering = self.failed_gathering()
         if failed_gathering and current.acks.get(failed_gathering["request"]) == failed_gathering["ack"]:
             self.retire_failed_gathering(current, failed_gathering)
+        if anomaly_switch := self.unpressed_anomaly_switch(queue):
+            self.retire_anomaly_switch_after_return(current, anomaly_switch)
         self.observe_gathering(current)
         self.record_boss(current, events, event)
         self.record_story(before, current, event)
@@ -4778,6 +4820,7 @@ class Journal:
         self.recorded_prequeue_expiries = 0
         self.recorded_dispatch_expiries = 0
         self.recorded_anomaly_arrivals = 0
+        self.recorded_anomaly_switch_returns = 0
         if self.path.exists():
             with self.open_event_log("r+b") as file:
                 while line := file.readline():
@@ -4850,6 +4893,11 @@ class Journal:
                     and event["arrival"] == self.evidence.anomaly_arrivals[self.recorded_anomaly_arrivals],
                     "Anomaly arrival record disagrees with the native door and loaded room")
             self.recorded_anomaly_arrivals += 1
+        elif kind == "failed_anomaly_switch_return":
+            require(self.recorded_anomaly_switch_returns < len(self.evidence.anomaly_switch_returns)
+                    and event["retirement"] == self.evidence.anomaly_switch_returns[self.recorded_anomaly_switch_returns],
+                    "Anomaly switch retirement disagrees with the original refusal and four-seat stock return")
+            self.recorded_anomaly_switch_returns += 1
         elif kind == "palace_return":
             require(self.recorded_palace_returns < len(self.evidence.palace_returns)
                     and event["arrival"] == self.evidence.palace_returns[self.recorded_palace_returns],
@@ -5198,6 +5246,7 @@ class Journal:
                       pendingContinuation=proof.continuation_pending[0] if proof.continuation_pending else None,
                       anomalyDeparturePending=proof.anomaly_departure,
                       observedAnomalyArrivals=proof.anomaly_arrivals,
+                      failedAnomalySwitchReturns=proof.anomaly_switch_returns,
                       palaceReturns=len(proof.palace_returns),
                       childhoodReturns=len(proof.childhood_returns),
                       failedActions=len(proof.failures), lastFailure=failure,
@@ -5522,6 +5571,9 @@ def drive(stage, journal, version):
                 journal.add("continuation_confirmation", action=proof.continuations[journal.confirmed_continuations])
             while journal.recorded_anomaly_arrivals < len(proof.anomaly_arrivals):
                 journal.add("observed_anomaly_arrival", arrival=proof.anomaly_arrivals[journal.recorded_anomaly_arrivals])
+            while journal.recorded_anomaly_switch_returns < len(proof.anomaly_switch_returns):
+                journal.add("failed_anomaly_switch_return",
+                            retirement=proof.anomaly_switch_returns[journal.recorded_anomaly_switch_returns])
             while journal.confirmed < len(proof.history):
                 journal.add("confirmation", action=proof.history[journal.confirmed])
             while journal.recorded_cocoon_observations < len(proof.cocoon_observations):
@@ -5583,10 +5635,11 @@ def drive(stage, journal, version):
             clear_wait = proof.failed_clear()
             gather_wait = proof.failed_gathering()
             pending_queue = journal.campaign_queue.get(proof.pending[0]["request"]) if proof.pending else None
+            anomaly_switch_wait = proof.unpressed_anomaly_switch(pending_queue)
             required_use_wait = (proof.failed_chaos_trial_approach(pending_queue)
                                  or proof.failed_required_dialogue(pending_queue) or proof.failed_required_use())
             if failure and not (proof.anomaly_departure or auto_wait or departure_wait or pickup_wait or optional_wait or purchase_wait
-                                or clear_wait or gather_wait or required_use_wait or proof.pending_dispatch_expiry):
+                                or clear_wait or gather_wait or anomaly_switch_wait or required_use_wait or proof.pending_dispatch_expiry):
                 ack = failure["ack"]
                 detail = f"{failure['kind']} {failure['key']}: {ack['state']} ({ack.get('reason', 'no reason')})"
                 if not failure["retryable"]:
@@ -5683,6 +5736,8 @@ def drive(stage, journal, version):
                     message = f"Waiting for a fresh offer for the original unpressed stock {subject} {required_use_wait['offer']['key']}."
                 elif clear_wait:
                     message = "Waiting for settled stock workers and a linked clear offer, or a confirmed stock return."
+                elif anomaly_switch_wait:
+                    message = "Waiting for a confirmed stock return after the unpressed Anomaly switch refusal."
                 else:
                     message = "Waiting for native action confirmation."
                 journal.publish("running", message, version)

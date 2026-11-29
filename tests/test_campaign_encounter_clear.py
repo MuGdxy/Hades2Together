@@ -141,6 +141,47 @@ class CampaignAnomalyCaptureTest(unittest.TestCase):
         self.assertFalse(proof.history)
         self.assertFalse(proof.action_source(result, result.offered["follow"]))
 
+    def test_refused_anomaly_switch_retires_only_after_same_night_stock_return(self):
+        quote = ("campaignOffer=start kind=interact key=CapturePointSwitch mode=use object=CapturePointSwitch "
+                 "purpose=anomalyStart required=true handler=StartCapturePointEncounter useApproachRange=120 "
+                 "id=4 actorSeat=1 actorId=101")
+        refused = ("campaignAck=rs request=rs state=rejected generation=68 token=start kind=interact "
+                   "key=CapturePointSwitch purpose=anomalyStart actorSeat=1 actorId=101 "
+                   "reason=stock_object_unavailable pressed=false retryable=false")
+        proof = Evidence("fixture")
+        proof.last = self.capture_frame("waiting", quote=quote)
+        proof.begin_action(dict(request="rs", token="start", generation="68", kind="interact", key="CapturePointSwitch",
+                                id="4", handler="StartCapturePointEncounter", at=1, actorSeat="1", actorId="101"))
+        terminal = self.capture_frame("waiting", ack=refused)
+        proof.check_action(terminal, [], {"at": 2})
+        failure = proof.blocked_action
+        self.assertIsNone(proof.unpressed_anomaly_switch(None))
+        self.assertEqual(proof.unpressed_anomaly_switch(10), failure)
+        proof.pending_use_observed = True
+        self.assertIsNone(proof.unpressed_anomaly_switch(10))
+        proof.pending_use_observed = False
+        proof.retire_anomaly_switch_after_return(terminal, failure)
+        self.assertIsNotNone(proof.pending)
+
+        def hub(*, unbound=False, night="10"):
+            base = report(complete=True, map_name="Hub_Main", generation=69, instance=71, unbound=unbound)
+            raw = base.raw.replace("phase=active", "phase=retired").replace("hub=false heroDead=false", "hub=true heroDead=true")
+            raw = raw.replace("night=10", f"night={night}")
+            return Snapshot(dict(snapshot=f"{raw}\n{refused}", players=base.players))
+
+        proof.room_events[69] = dict(campaignEvent="289", kind="room", value="loaded", key="Hub_Main",
+                                     map="Hub_Main", generation="69", instance="71", night="10", dream="false")
+        proof.retire_anomaly_switch_after_return(hub(unbound=True), failure)
+        self.assertIsNotNone(proof.pending)
+        with self.assertRaises(Blocked):
+            proof.retire_anomaly_switch_after_return(hub(night="11"), failure)
+        self.assertFalse(proof.anomaly_switch_returns)
+        proof.retire_anomaly_switch_after_return(hub(), failure)
+        self.assertIsNone(proof.pending)
+        self.assertEqual(proof.failures, [failure])
+        self.assertFalse(proof.history)
+        self.assertEqual(proof.anomaly_switch_returns[0]["loaded"]["key"], "Hub_Main")
+
 
 class CampaignEncounterClearTest(unittest.TestCase):
     def begin(self):
