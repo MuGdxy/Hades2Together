@@ -18,6 +18,11 @@ try {
     if ($Preset -eq 'MysteryGarden') { $options.GardenState = $Variant }
     if ($Preset -in 'RoomBoundary', 'NightBoundary') { $options.BoundaryState = $Variant }
     if ($Preset -eq 'Guardian') { $options.Guardian = $Variant }
+    $requestPath = Join-Path $JobDirectory 'preset.json'
+    if ([IO.File]::Exists($requestPath)) {
+        $request = [IO.File]::ReadAllText($requestPath) | ConvertFrom-Json -ErrorAction Stop
+        if ($request.prerequisites) { $options.Prerequisite = [string[]]$request.prerequisites }
+    }
     & "$PSScriptRoot/prepare-stage.ps1" $Preset @options | Out-Null
 } catch {
     [IO.File]::WriteAllText((Join-Path $JobDirectory 'error.txt'), $_.Exception.Message)

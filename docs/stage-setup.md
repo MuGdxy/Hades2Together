@@ -41,6 +41,13 @@ $guardian = .\tools\prepare-stage.ps1 Guardian @common -Out "$scratch\hecate" -G
 
 ## 为差异测试准备原版前置
 
+已配置日常场景 CLI 时，可直接准备一档以下的计数。此处省略变体，沿用 `QuestUnlockMoros` 的默认 `Ready`：
+
+```powershell
+.\tools\h2t.ps1 stage prepare moros-n-minus-one QuestUnlockMoros -Prerequisite @('uses:NPC_Dora_01=3')
+.\tools\h2t.ps1 stage status moros-n-minus-one
+```
+
 用现有场景和新的输出目录。下面保留 Moros 场景原来的领取流程，另外配置三项前置。把朵拉的原版使用计数设为 3，供需要以 4 为阈值的测试使用，例如 `DoraAboutShades01` 的其中一个条件。其他对白资格由原版游戏检查。
 
 ```powershell

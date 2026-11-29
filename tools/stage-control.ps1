@@ -80,7 +80,7 @@ function Save-StageProcess([string]$Path, $Process, [string]$Journal) {
     }
 }
 
-function Start-StagePreparation([string]$Store, [string]$Root, [string]$Preset, [string]$Variant) {
+function Start-StagePreparation([string]$Store, [string]$Root, [string]$Preset, [string]$Variant, [string[]]$Prerequisite) {
     if (-not (Test-Path -LiteralPath "$PSScriptRoot/prepare-stage.ps1" -PathType Leaf)) {
         throw 'The stage launcher is unavailable.'
     }
@@ -95,6 +95,7 @@ function Start-StagePreparation([string]$Store, [string]$Root, [string]$Preset, 
     if (Get-StageItem $job) { throw 'This stage ID has a preparation request. Use a fresh stage ID.' }
     $null = New-Item -ItemType Directory -Path $job -ErrorAction Stop
     $request = @{ preset = $Preset; variant = $Variant }
+    if ($Prerequisite) { $request.prerequisites = $Prerequisite }
     if ($Preset -ceq 'Campaign' -and $env:H2T_CAMPAIGN_DRIVER -cmatch '\A[0-9a-f]{32}\z') {
         $request.campaignOwner = $env:H2T_CAMPAIGN_DRIVER
     }
@@ -737,7 +738,8 @@ function Invoke-StageHubAction([string[]]$Words, [string]$Root, $View, [string]$
     return "queued $line"
 }
 
-function Invoke-StageAction([string[]]$Words, [string]$ExpectedGeneration, [string]$ExpectedScope, [string]$ExpectedConnection) {
+function Invoke-StageAction([string[]]$Words, [string]$ExpectedGeneration, [string]$ExpectedScope, [string]$ExpectedConnection,
+    [string[]]$Prerequisite) {
     $op = $Words[0]
     if ($op -ceq 'list' -and $Words.Count -eq 1) { return @{ stages = @(Get-StageIndex (Get-StageStore)) } }
     $id = $Words[1]
@@ -768,7 +770,7 @@ function Invoke-StageAction([string[]]$Words, [string]$ExpectedGeneration, [stri
             $variant = if ($Words.Count -eq 4) { $Words[3] } else { $stagePresets[$preset][0] }
             if ($variant -cnotin $stagePresets[$preset]) { throw 'Invalid variant for this stage preset.' }
             $null = Get-StageStore -Create
-            return (Start-StagePreparation $store $root $preset $variant)
+            return (Start-StagePreparation $store $root $preset $variant $Prerequisite)
         }
         if ($op -cin @('start', 'stop') -and $Words.Count -eq 2) {
             $package = Get-StagePackage $root

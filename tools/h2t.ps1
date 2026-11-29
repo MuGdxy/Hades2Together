@@ -15,9 +15,16 @@
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [int]$Port = 27779,
+    [string[]]$Prerequisite,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$Command
 )
+
+if ($PSBoundParameters.ContainsKey('Prerequisite') -and
+    ($Command.Count -lt 2 -or $Command[0] -cne 'stage' -or $Command[1] -cne 'prepare')) {
+    Write-Error '-Prerequisite only applies to stage prepare.'
+    exit 2
+}
 
 $control = Join-Path $env:USERPROFILE "Hades2Together"
 $commandsPath = Join-Path $control "commands.txt"
@@ -174,7 +181,7 @@ if ($Command -and $Command.Count -gt 0) {
         try {
             if ($Command.Count -lt 2) { throw 'Use h2t.ps1 stage help.' }
             if ($action -ceq 'help' -and $Command.Count -eq 2) {
-                Write-Output 'stage list | prepare <id> <preset> [variant] | start <id> | stop <id> | status <id>'
+                Write-Output 'stage list | prepare <id> <preset> [variant] [-Prerequisite <entries>] | start <id> | stop <id> | status <id>'
                 Write-Output 'stage connect <id> <seat|all> | disconnect <id> <seat> | rejoin <id> <seat>'
                 Write-Output 'stage input <id> <seat> <x> <y> [action ...] | claim <id> <seat> <opportunity> <option>'
                 Write-Output 'stage prepare <id> RoomBoundary HandoffBefore|HandoffAfter|HandoffGuestDown|HandoffPrimaryDown'
@@ -192,7 +199,7 @@ if ($Command -and $Command.Count -gt 0) {
                 Write-Output 'stage garden <id> plant|harvest <plotId>'
                 exit 0
             }
-            Invoke-StageAction $Command[1..($Command.Count - 1)] | ConvertTo-Json -Depth 8
+            Invoke-StageAction $Command[1..($Command.Count - 1)] -Prerequisite $Prerequisite | ConvertTo-Json -Depth 8
         } catch {
             Write-Error $_.Exception.Message
             exit 2
