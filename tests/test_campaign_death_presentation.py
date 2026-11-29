@@ -188,6 +188,100 @@ class CampaignPollingRefusalTest(unittest.TestCase):
                 self.assertFalse(journal.evidence.history or journal.expired_requests)
 
 
+class CampaignRequiredDialogueTest(unittest.TestCase):
+    text = "ChronosFirstMeeting"
+    npc = "NPC_Chronos_01"
+    offer = (f"kind=dialogue key={text} object={npc} npc={npc} "
+             "mode=use id=561902 required=true handler=UseNPC")
+    intent = dict(kind="dialogue", key=text, request="old", token="old-offer", generation="24", at=1,
+                  handler="UseNPC", id="561902")
+    failure = dict(request="old", token="old-offer", generation="24", kind="dialogue", key=text,
+                   state="failed", reason="stock_target_unreachable", pressed="false", retryable="false")
+
+    def report(self, *offers, ack=None, **world):
+        scope = dict(map="F_PostBoss01", encounter="Story_Chronos_01", encounterState="complete",
+                     hostiles="0", required="1", wave="none", primaryDown="false")
+        return snapshot(dead=False, world={**scope, **world}, extra_offers=offers, ack=ack)
+
+    def begin(self, **receipt):
+        proof = Evidence("fixture")
+        proof.last = self.report("campaignOffer=old-offer " + self.offer)
+        proof.begin_action(self.intent)
+        current = self.report(ack={**self.failure, **receipt})
+        proof.check_action(current, current.events, {"at": 2}, queue=1)
+        return proof
+
+    def unstarted_fact(self):
+        return (f"campaignFact=requiredDialogueRetry key=old value=stock_unstarted id=561902 sourceName={self.npc} "
+                f"handler=UseNPC dialogue={self.text} required=true useable=true "
+                "generation=24 instance=24 map=F_PostBoss01 night=4")
+
+    def test_recovery_requires_the_queued_unpressed_attempt_and_exact_unstarted_npc(self):
+        proof = self.begin()
+        recovery = proof.failed_required_dialogue(1)
+        self.assertIsNotNone(recovery)
+        self.assertIsNone(proof.failed_required_dialogue(None))
+        for receipt in ({"pressed": "true"}, {"dispatched": "true"}, {"handlerObserved": "UseNPC"},
+                        {"scheduled": "true"}):
+            self.assertIsNone(self.begin(**receipt).failed_required_dialogue(1))
+        linked = "campaignOffer=new " + self.offer + " requiredUseRetryFor=old npcNavigationRevision=1"
+        fact = self.unstarted_fact()
+        self.assertEqual(proof.required_use_token(self.report(linked, fact), recovery), "new")
+        for altered in (self.report(linked), self.report(linked + " cost=Money/1", fact),
+                        self.report(linked.replace("561902", "561903"), fact),
+                        self.report(linked, fact.replace("night=4", "night=5")),
+                        self.report(linked, fact, f"campaignFact=text key={self.text} value=true")):
+            self.assertIsNone(proof.required_use_token(altered, recovery))
+
+    def test_both_opening_signatures_require_the_exact_native_callback_and_live_waiter(self):
+        callback = dict(reason="stock_npc_dialogue_observed", pressed="true", dispatched="true",
+                        sourceId="561902", sourceName=self.npc, handlerObserved="UseNPC",
+                        screen="Dialog", dialogue=self.text, waiter="NarrativeLineNextInput")
+        line = dict(phase="presentation", screen="Dialog", dialogue=self.text, waiter=callback["waiter"],
+                    dialogueSourceId="561902", dialogueSourceName=self.npc)
+        reading = self.report(**line, line="47")
+        for replace_old in (False, True):
+            with self.subTest(replace_old=replace_old):
+                echo = {"requiredUseRetryFor": "old"} if replace_old else {}
+                retry = " requiredUseRetryFor=old" if replace_old else ""
+                intent = {**self.intent, "request": "new-command", "token": "new", **echo}
+                quote = f"campaignOffer=new {self.offer} npcNavigationRevision=1{retry}"
+                if replace_old:
+                    proof = self.begin()
+                    proof.required_use_ready = proof.failed_required_dialogue(1)
+                    proof.pending = proof.blocked_action = None
+                    proof.last = self.report(quote, self.unstarted_fact())
+                else:
+                    proof = Evidence("fixture")
+                    proof.last = self.report(quote)
+                proof.begin_action(intent)
+                completed = {**{field: intent[field] for field in ("request", "token", "generation", "kind", "key")},
+                             **callback, **echo, "state": "completed"}
+                no_screen = self.report(ack=completed)
+                proof.check_action(no_screen, no_screen.events, {"at": 2})
+                self.assertFalse(proof.history)
+                for broken in ({**completed, "sourceId": "561903"},
+                               {**completed, "requiredUseRetryFor": "wrong"}, {**completed, "dispatched": "false"}):
+                    broken_screen = self.report(ack=broken, **line, line="47")
+                    with self.assertRaisesRegex(Blocked, "native NPC callback"):
+                        proof.check_action(broken_screen, broken_screen.events, {"at": 3})
+                wrong = self.report(ack=completed, **{**line, "dialogueSourceId": "561903"}, line="47")
+                proof.check_action(wrong, wrong.events, {"at": 4})
+                self.assertFalse(proof.history)
+                good = self.report(ack=completed, **line, line="47")
+                proof.check_action(good, good.events, {"at": 5})
+                self.assertEqual(proof.history[-1]["ack"].get("requiredUseRetryFor"), echo.get("requiredUseRetryFor"))
+
+        proof = Evidence("fixture")
+        advance = dict(key=self.text, kind="advance", mode="notify", event=callback["waiter"])
+        receipt = {"reason": "stock_dialogue_advanced"}
+        self.assertFalse(proof.check_required_dialogue_line(reading, reading, advance, receipt, callback))
+        self.assertTrue(proof.check_required_dialogue_line(reading, self.report(**line, line="48"), advance, receipt, callback))
+        self.assertFalse(proof.check_required_dialogue_line(reading, self.report(required="0"), advance, receipt, callback))
+        closed = self.report(f"campaignFact=text key={self.text} value=true", required="0")
+        self.assertTrue(proof.check_required_dialogue_line(reading, closed, advance, receipt, callback))
+
+
 class CampaignDeathPresentationTest(unittest.TestCase):
     def begin(self, current):
         proof = Evidence("fixture")

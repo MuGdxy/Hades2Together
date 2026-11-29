@@ -670,6 +670,9 @@ class Evidence:
         if offer.get("kind") in {"dialogue", "advance", "exit"} and (opening := self.required_dialogue_opening(snapshot)):
             if offer.get("kind") == "dialogue" and offer.get("id") == opening["id"] and offer.get("key") == opening["key"]:
                 return False
+            if offer.get("kind") == "advance" and offer.get("key") == opening["key"]:
+                return (offer.get("mode") == "notify" and offer.get("event") == "NarrativeLineNextInput"
+                        and self.required_dialogue_waiter(snapshot, opening["ack"]))
             if offer.get("kind") == "exit":
                 scope = self.stock_room_scope(snapshot.world)
                 return (self.ordinary_assigned_exit(offer) and snapshot.actors and snapshot.stock_room_ready()
@@ -678,6 +681,10 @@ class Evidence:
                         and any(action["kind"] == "advance" and action["key"] == opening["key"]
                                 and self.stock_room_scope(action["before"]) == scope
                                 and action["after"].get("screen") == "none" for action in self.history))
+        if "npcNavigationRevision" in offer:
+            return (offer.get("npcNavigationRevision") == "1" and self.required_dialogue_offer(offer)
+                    and bool(snapshot.actors) and bool(number(snapshot.world.get("required")))
+                    and self.required_dialogue_ready(snapshot, snapshot.world, snapshot.actors, offer["key"]))
         if retired := self.nemesis_exit_retirement(snapshot):
             return (self.nemesis_exit_room(snapshot) and snapshot.actors == retired["nemesisActors"]
                     and self.nemesis_replacement_offer(snapshot, offer, retired["intent"]["id"]))
@@ -1084,16 +1091,13 @@ class Evidence:
             if self.check_death_dialogue(before, current, offer, ack):
                 self.confirm_action(intent, before, current, ack)
             return
-        if (intent["kind"] == "dialogue" and "requiredUseRetryFor" in offer
-                or ack.get("reason") == "stock_npc_dialogue_observed"):
-            require(intent["kind"] == "dialogue" and "requiredUseRetryFor" in offer,
-                    "Required dialogue opening has no linked stock offer")
+        if "npcNavigationRevision" in offer or ack.get("reason") == "stock_npc_dialogue_observed":
             if self.check_required_dialogue_opening(before, current, offer, ack):
                 self.confirm_action(intent, before, current, ack)
             return
         if (intent["kind"] == "advance" and (opening := self.required_dialogue_opening(before))
                 and intent["key"] == opening["key"]):
-            if self.check_required_dialogue_line(before, current, offer, ack):
+            if self.check_required_dialogue_line(before, current, offer, ack, opening["ack"]):
                 self.confirm_action(intent, before, current, ack)
             return
         if ack.get("reason") == "stock_garden_harvest_observed" or (mature_garden_harvest(offer)
@@ -2530,33 +2534,38 @@ class Evidence:
                      if action["ack"].get("reason") == "stock_npc_dialogue_observed"
                      and self.stock_room_scope(action["before"]) == self.stock_room_scope(snapshot.world)), None)
 
+    @staticmethod
+    def required_dialogue_waiter(snapshot, source):
+        world = snapshot.world
+        return (snapshot.phase == "presentation" and world.get("screen") == "Dialog"
+                and world.get("dialogue") == source["dialogue"] and world.get("waiter") == "NarrativeLineNextInput"
+                and world.get("dialogueSourceId") == source["sourceId"]
+                and world.get("dialogueSourceName") == source["sourceName"] and bool(number(world.get("line"))))
+
     def check_required_dialogue_opening(self, before, current, offer, ack):
-        require(ack.get("reason") == "stock_npc_dialogue_observed" and ack.get("pressed") == "true"
-                and ack.get("requiredUseRetryFor") == offer["requiredUseRetryFor"]
+        require(offer.get("npcNavigationRevision") == "1" and self.required_dialogue_offer(offer)
+                and ack.get("reason") == "stock_npc_dialogue_observed"
+                and ack.get("pressed") == ack.get("dispatched") == "true"
+                and ack.get("requiredUseRetryFor") == offer.get("requiredUseRetryFor")
                 and ack.get("sourceId") == offer["id"] and ack.get("sourceName") == offer["object"]
                 and ack.get("handlerObserved") == "UseNPC" and ack.get("screen") == "Dialog"
                 and ack.get("waiter") == "NarrativeLineNextInput" and ack.get("dialogue") == offer["key"],
                 "Required dialogue receipt lacks the original native NPC callback and waiter")
-        world = current.world
-        return (self.stock_room_scope(world) == self.stock_room_scope(before.world)
+        return (self.stock_room_scope(current.world) == self.stock_room_scope(before.world)
                 and current.stock_room_ready() and current.bindings == before.actors and current.members == before.members
-                and current.phase == "presentation" and world.get("screen") == "Dialog"
-                and world.get("dialogue") == offer["key"] and world.get("waiter") == ack["waiter"]
-                and bool(number(world.get("line"))))
+                and self.required_dialogue_waiter(current, ack))
 
-    def check_required_dialogue_line(self, before, current, offer, ack):
+    def check_required_dialogue_line(self, before, current, offer, ack, opened):
         waiter = "NarrativeLineNextInput"
         source, world = before.world, current.world
-        require(before.phase == "presentation" and source.get("screen") == "Dialog"
-                and source.get("dialogue") == offer["key"] and source.get("waiter") == waiter
-                and number(source.get("line")) and offer.get("mode") == "notify" and offer.get("event") == waiter
+        require(self.required_dialogue_waiter(before, opened) and opened["dialogue"] == offer["key"]
+                and offer.get("mode") == "notify" and offer.get("event") == waiter
                 and ack.get("reason") == "stock_dialogue_advanced",
                 "Required dialogue advance lacks its original stock line and waiter")
         if (self.stock_room_scope(world) != self.stock_room_scope(source) or not current.stock_room_ready()
                 or not before.bindings or current.bindings != before.bindings or current.members != before.members):
             return False
-        return (world.get("screen") == "Dialog" and world.get("dialogue") == offer["key"]
-                and world.get("waiter") == waiter and (number(world.get("line")) or 0) > int(source["line"])
+        return (self.required_dialogue_waiter(current, opened) and int(world["line"]) > int(source["line"])
                 or world.get("screen") == "none" and world.get("waiter") in {None, "none"}
                 and current.has_recorded_text(offer["key"]))
 
