@@ -44,13 +44,13 @@ local function fixture(legacy, mapName, trial)
     assert(Session.join(session, name, seat))
     config.stagePlayerSeats[name] = seat
   end
-  local hero = { ObjectId = 40000, UntargetableFlags = {}, Traits = {}, TraitDictionary = {} }
+  local hero = { ObjectId = 40000, Health = 17, UntargetableFlags = {}, Traits = {}, TraitDictionary = {} }
   local room = { Name = mapName or "F_PreBoss01",
     Encounter = { Name = mapName and "GeneratedF" or "Shop", Completed = true } }
   local loot = { ObjectId = 2000031, Name = "HestiaUpgrade", OnUsedFunctionName = "UseLoot",
     GodLoot = true, GoldConversionEligible = true, ManualRecordUse = true }
   if trial then
-    room.Name, room.Encounter.Name = "Chaos_01", "Empty_Chaos"
+    room.Name, room.RoomSetName, room.Encounter.Name = "Chaos_01", "Chaos", "Empty_Chaos"
     loot.ObjectId, loot.Name, loot.GodLoot, loot.TransformingTraits = 2000041, "TrialUpgrade", false, true
     loot.DestroyOnPickup = true
     loot.UpgradeOptions = {
@@ -61,7 +61,7 @@ local function fixture(legacy, mapName, trial)
     ReadyToUse = true, Room = { Name = mapName and "G_Combat03" or "F_Boss01" } }
   local map = { ActiveUseTarget = loot }
   local position, nativeFocus, presses, callbacks = 0, -1, 0, 0
-  local screen, waiter, disabled, departed, removed, worker
+  local screen, waiter, disabled, departed, removed, worker, positions, usedBy
   local function noop() end
   local g = setmetatable({
     CurrentRun = { Hero = hero, CurrentRoom = room, LootTypeHistory = {}, LootBiomeRecord = {}, PickedTraits = {} },
@@ -109,6 +109,13 @@ local function fixture(legacy, mapName, trial)
   end
   assert(load(pickup, "installed UseLoot and HandleLootPickup", "t", g))()
   if trial then
+    local nativeUse = g.UseLoot
+    g.UseLoot = function(object, args, user)
+      callbacks, usedBy = callbacks + 1, user
+      return nativeUse(object, args, user)
+    end
+    g.IsAlive = function(args) return args.Id == hero.ObjectId or args.Id == 1000002 end
+    g.thread = function(fn, ...) return fn(...) end
     assert(load(selectTrial, "installed HandleUpgradeChoiceSelection", "t", g))()
     g.NotifyResultsTable = {}
     g.CancelNotify = function(args) assert(args.Name == waiter) end
@@ -142,6 +149,16 @@ local function fixture(legacy, mapName, trial)
     g.UnlockRoomExits = function(_, exact) assert(exact == room and removed and next(g.MapState.RoomRequiredObjects) == nil) end
   end
   local loadRoom = { room = room, name = room.Name, mapState = map }
+  local function location(_, id)
+    if positions and positions[id] then return table.unpack(positions[id]) end
+    return id == hero.ObjectId and position or initialDistance, 0
+  end
+  function g.GetDistance(args)
+    if not args then return math.abs(initialDistance - position) end
+    local x, y = location(nil, args.Id)
+    local tx, ty = location(nil, args.DestinationId)
+    return math.sqrt((x - tx)^2 + (y - ty)^2)
+  end
   local game = { session = session, hostSeat = 1, ActiveRoom = function() return room end,
     LoadedRoom = function() return loadRoom end, NightStatus = function()
       return { phase = "active", generation = night, roomId = g.SessionState.MapLoads }
@@ -150,17 +167,17 @@ local function fixture(legacy, mapName, trial)
     CampaignActorlessDownSeats = function() return mapName and "2/3" or "none" end,
     PrimaryAlive = function() return true end, ReadActors = function() return { enemies = {} } end,
     InputAllowed = function() return screen == nil or trial and screen.Name == "UpgradeChoice" end,
-    location = function(_, id) return id == hero.ObjectId and position or initialDistance, 0 end,
+    location = location,
   }
   function game:SubmitInput(_, seat, sample)
-    assert(seat == 1)
+    assert(seat == 1 or positions and seat == 3 and sample.buttons == 0)
     position = math.min(initialDistance - 55, position + 50 * sample.moveX)
     if sample.buttons == 16 then
       presses = presses + 1
       if map.ActiveUseTarget == door then
         g.AttemptUseDoor(door)
-      elseif g.GetDistance() <= 120 and map.ActiveUseTarget == loot then
-        callbacks = callbacks + 1
+      elseif g.GetDistance({ Id = hero.ObjectId, DestinationId = loot.ObjectId }) <= 120 and map.ActiveUseTarget == loot then
+        if not trial then callbacks = callbacks + 1 end
         g.UseLoot(loot, nil, hero)
       end
     end
@@ -193,6 +210,23 @@ local function fixture(legacy, mapName, trial)
       assert(coroutine.status(worker) == "dead")
     end,
     counts = function() return presses, callbacks end,
+    usedBy = function() return usedBy end,
+    setStalledGeometry = function()
+      positions = {
+        [40000] = { 7310.25390625, 5337.3530273438 }, [1000002] = { 7759.6069335938, 4960.2670898438 },
+        [loot.ObjectId] = { 7901, 4913 },
+      }
+    end,
+    bindNearGuest = function()
+      local guest = { ObjectId = 1000002, Health = 30 }
+      function game:BindHero(seat) return seat == 1 and hero.ObjectId or seat == 3 and guest.ObjectId or nil end
+      function game:BoundGuestUnit(seat) if seat == 3 then return guest end end
+      game.guestInputs = { [3] = { seatId = 3, session = session, slot = session.slots[3], ready = true,
+        actor = guest, id = guest.ObjectId, hero = hero, run = g.CurrentRun, room = room, load = generation,
+        connectionGeneration = session.slots[3].connectionGeneration or 1 } }
+      return guest
+    end,
+    loadAdapter = function(path) adapter = dofile(path) end,
     reload = function() adapter = dofile("tools/stages/campaign-actions.lua") end,
     retireLoot = function()
       screen, waiter, g.CurrentLootData = nil, nil, nil
@@ -322,7 +356,7 @@ for _, legacy in ipairs({ true, false }) do
   local rows = f.publish()
   local offer = assert(f.quote(rows))
   assert(offer.trialLoot == "true" and offer.purpose == "chaosTrialPickup" and not offer.godLoot)
-  assert(offer.id == "2000041" and offer.required == "true" and offer.useApproachRange == "120")
+  assert(offer.id == "2000041" and offer.required == "true" and offer.useApproachRange == (legacy and "120" or "180"))
   if legacy then
     local proof = assert(find(rows, "campaignFact", "requiredLootRetry"))
     assert(proof.key == "original" and proof.value == "stock_unclaimed" and offer.requiredLootRetry == proof.key
@@ -336,13 +370,21 @@ for _, legacy in ipairs({ true, false }) do
   f.publish()
   assert(f.g.GetDistance() < 1308 and f.counts() == (legacy and 1 or 0))
   for _ = 1, 30 do rows = f.publish() end
-  assert(find(rows, "campaignAck", "open-trial").state == "accepted")
+  local opening = assert(find(rows, "campaignAck", "open-trial"))
+  assert(opening.state == "accepted", tostring(opening.reason))
   f.arm()
   rows = f.publish()
   local open = assert(find(rows, "campaignAck", "open-trial"))
   assert(open.state == "completed" and open.boonOpened == "true" and open.trialLoot == "true"
     and open.sourceId == offer.id and open.handlerObserved == "UseLoot" and open.waiter == "ScreenInputUpgradeChoice")
   assert(open.moneyBefore == "271" and open.moneyAfter == "271")
+  if legacy then
+    assert(open.pressed == "true" and not open.lootNavigation)
+  else
+    assert(open.lootNavigation == "stock_use" and open.dispatched == "true" and open.pressed == "false"
+      and open.useActor == "40000" and open.useSeat == "1" and open.lootOwnerActor == "40000"
+      and tonumber(open.distance) <= 180 and open.stockOffsetY == "-40" and open.stockRange == "180")
+  end
   assert(not find(rows, "handler", "AttemptUseDoor"))
   local choice = assert(find(rows, "purpose", "chaosTrialPick"))
   assert(choice.kind == "boon" and choice.trialLoot == "true" and choice.key == "ChaosWeaponBlessing"
@@ -379,3 +421,52 @@ for _, legacy in ipairs({ true, false }) do
 end
 
 print("ok G253 real stock choice grants the paired curse, retires the reward and defers the blessing")
+
+if not arg[6] then return end
+local secondFrozen = read(assert(arg[7]))
+local failedWalk = assert(secondFrozen:match("campaignAck=re8237ad7d472477e878506b49f97b3a1[^\r\n]*"))
+for _, field in ipairs({ "token=c8891", "pressed=false", "distance=727", "reason=stock_target_unreachable",
+  "nativeFocus=-1", "requiredLootRetry=rf533359993324165ae89f675dfa47183" }) do
+  assert(failedWalk:find(field, 1, true), field)
+end
+local geometryData = read(assert(arg[8]))
+assert(geometryData:find('Name = "TrialUpgrade"', 1, true) and geometryData:find('InheritFrom = "BaseBoon"', 1, true)
+  and geometryData:find("Distance = 180.0", 1, true) and geometryData:find("OffsetY = -40", 1, true))
+
+local f = fixture(true, nil, true)
+f.loadAdapter(arg[6])
+f.setStalledGeometry()
+local walk = assert(f.quote())
+assert(walk.requiredLootRetry == "original" and not walk.lootNavigation)
+assert(f.submit("stalled", walk.campaignOffer))
+local rows
+for _ = 1, 782 do rows = f.publish() end
+local stalled = assert(find(rows, "campaignAck", "stalled"))
+assert(stalled.reason == "stock_target_unreachable" and stalled.pressed == "false" and stalled.distance == "727")
+
+local guest = f.bindNearGuest()
+f.reload()
+rows = f.publish()
+local offer = assert(f.quote(rows))
+assert(offer.lootNavigation == "stock_use" and offer.requiredLootRetry == "stalled" and offer.requiredUseRoot == "original"
+  and offer.useSeat == "3" and offer.useActor == "1000002" and offer.lootOwnerSeat == "1" and offer.lootOwnerActor == "40000"
+  and offer.distance == "166" and offer.primaryDistance == "727")
+local proof = assert(find(rows, "campaignFact", "requiredLootRetry"))
+assert(proof.key == "stalled" and proof.lootNavigation == "stock_use" and proof.requiredUseRoot == "original")
+assert(f.submit("native-trial", offer.campaignOffer))
+for _ = 1, 3 do f.publish() end
+f.arm()
+rows = f.publish()
+local ack = assert(find(rows, "campaignAck", "native-trial"))
+assert(ack.state == "completed" and ack.reason == "stock_presentation_observed" and ack.handlerObserved == "UseLoot"
+  and ack.pressed == "false" and ack.dispatched == "true" and ack.distance == "166" and ack.primaryDistance == "727"
+  and ack.requiredLootRetry == "stalled" and ack.requiredUseRoot == "original"
+  and ack.useSeat == offer.useSeat and ack.useActor == offer.useActor and ack.lootOwnerActor == offer.lootOwnerActor
+  and f.usedBy() == guest)
+local presses, callbacks = f.counts()
+assert(presses == 1 and callbacks == 1)
+for key, value in pairs(stalled) do assert(find(rows, "campaignAck", "stalled")[key] == value) end
+for key, value in pairs(f.failed) do assert(find(rows, "campaignAck", "original")[key] == value) end
+assert(not f.submit("another-trial", offer.campaignOffer))
+
+print("ok G253 replays both frozen failures and uses the bound native guest in real stock range")

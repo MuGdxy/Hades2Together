@@ -3,6 +3,7 @@ local Session = import("protocol/session.lua")
 local Actions = import("protocol/actions.lua")
 local Guardian = import("hack/guardian_scope.lua")
 local PrimaryDown = import("hack/primary_down.lua")
+local GuestInput = import("hack/guest_input.lua")
 local Campaign = {}
 local navigationRevision = 1
 local gardenNavigationRevision = 2
@@ -252,6 +253,82 @@ local function godLootBlocked(ctx, object)
       if enemy.BlocksLootInteraction then return true end
     end
   end
+end
+
+-- Gameplay.sjson: TrialUpgrade -> BaseBoon -> BaseLoot. The Lua prompt
+-- offsets are for display; the native Interact entry is 180, Y -40, Z 230.
+local trialStockRange, trialStockOffsetY, trialStockMaxZ = 180, -40, 230
+
+local function trialUseTarget(ctx, object, id)
+  local g, world = ctx.g, ctx.world
+  local textRange = object.NextInteractLines and object.NextInteractLines.InteractDistance
+  return ctx.load and not world.primaryDown and not world.handlingDeath and not world.hub and not world.dream
+    and world.biome == "Chaos" and ctx.encounter and ctx.encounter.Name == "Empty_Chaos" and ctx.encounter.Completed == true
+    and not ctx.room.Leaving and world.inputAllowed and not ctx.screen and not g.PlayingTextLines
+    and not (g.AreScreensActive and g.AreScreensActive()) and not g.CurrentLootData
+    and ctx.hero and ctx.hero.ObjectId == world.primaryActor and ctx.game:PrimaryAlive(ctx.room, ctx.hero)
+    and type(g.UseLoot) == "function" and type(g.thread) == "function" and type(g.IsAlive) == "function"
+    and trialLoot(object) and object.ObjectId == id and freeRequiredBoonLoot(ctx, object, id)
+    and not object.InUse and not object.IsDead and object.GoldConversionEligible == true and useable(g, id)
+    and object.ManualRecordUse == true and not object.DisableOnUse and not next(object.OnUseEvents or {})
+    and not object.NotifyName and not object.UseSound and not object.ShakeSelf
+    and not object.OnUsedVoiceLines and not object.OnUsedGlobalVoiceLines
+    and (not object.InteractDistance or object.InteractDistance == trialStockRange)
+    and (not textRange or textRange == trialStockRange) and not godLootBlocked(ctx, object)
+    and eligible(g, object, object.OnUsedGameStateRequirements)
+    and eligible(g, object, object.RoomRequiredGameStateRequirements) and allConnected(ctx.game)
+end
+
+local function trialUsePosition(ctx, id, seat)
+  local game, g = ctx.game, ctx.g
+  local slot = game.session.slots[seat]
+  if not slot or not slot.connected or config.stagePlayerSeats[slot.name] ~= seat then return end
+  local actor
+  if seat == game.hostSeat then
+    actor = ctx.hero
+  elseif game.BoundGuestUnit then
+    local input = GuestInput.states(game)[seat]
+    if not input or input.seatId ~= seat or input.session ~= game.session or input.slot ~= slot or not input.ready
+      or input.connectionGeneration ~= (slot.connectionGeneration or 1)
+      or input.hero ~= ctx.hero or input.run ~= ctx.run or input.room ~= ctx.room
+      or input.load ~= ctx.world.generation then return end
+    actor = game:BoundGuestUnit(seat)
+    if actor ~= input.actor or not actor or actor.ObjectId ~= input.id then return end
+  end
+  if not actor or actor.IsDead or type(actor.Health) ~= "number" or actor.Health <= 0
+    or game:BindHero(seat) ~= actor.ObjectId or g.IsAlive({ Id = actor.ObjectId }) ~= true then return end
+  local x, y = game:location(actor.ObjectId)
+  local tx, ty = game:location(id)
+  if not x or not tx then return end
+  ty = ty + trialStockOffsetY
+  local distance = math.sqrt((tx - x)^2 + (ty - y)^2)
+  if not (distance >= 0 and distance < math.huge) then return end
+  local altitude
+  if g.GetLocation then
+    local from, to = g.GetLocation({ Id = actor.ObjectId }), g.GetLocation({ Id = id })
+    local az, tz = from and (from.Z or from.z), to and (to.Z or to.z)
+    if type(az) == "number" and type(tz) == "number" then altitude = math.abs(tz - az) end
+  end
+  return { actor = actor, seat = seat, distance = distance, x = x, y = y, tx = tx, ty = ty,
+    reachable = distance <= trialStockRange and (not altitude or altitude <= trialStockMaxZ) }
+end
+
+local function trialUseOffer(ctx, object, id, fields)
+  if not trialUseTarget(ctx, object, id) then return end
+  local best
+  for seat = 1, 4 do
+    local candidate = trialUsePosition(ctx, id, seat)
+    if candidate and (not best or candidate.reachable and not best.reachable
+      or candidate.reachable == best.reachable and candidate.distance < best.distance) then
+      best = candidate
+    end
+  end
+  if not best then return end
+  fields.lootNavigation, fields.useSeat, fields.useActor = "stock_use", best.seat, best.actor.ObjectId
+  fields.lootOwnerSeat, fields.lootOwnerActor = ctx.game.hostSeat, ctx.hero.ObjectId
+  fields.stockRange, fields.stockOffsetY = trialStockRange, trialStockOffsetY
+  fields.useApproachRange = trialStockRange
+  return best.distance
 end
 
 local function freeRequiredObstacle(ctx, object, id)
@@ -713,6 +790,13 @@ local function objectOffer(out, facts, ctx, object, id)
     end
   end
   reachFields(ctx, object, id, fields)
+  if fields.trialLoot then
+    local distance = trialUseOffer(ctx, object, id, fields)
+    if distance then
+      fields.primaryDistance = fields.distance
+      fields.distance = math.floor(distance)
+    end
+  end
   offer(out, kind, key, object, id, fields)
 end
 
@@ -872,13 +956,13 @@ local function observeNativeUse(state, g, name, source, args, current)
   if not move or move.action.fields.handler ~= name then return end
   local fields = move.action.fields
   local freeBoon = fields.godLoot or fields.trialLoot
-  if freeBoon and current ~= move.scope.hero then return end
+  if freeBoon and current ~= (move.trialUseActor or move.scope.hero) then return end
   if move.scope.world.flashback and fields.useApproachRange and current ~= move.scope.hero then return end
   if fields.requiredUseRetryFor and move.lease and current ~= move.lease.actor then return end
   if fields.npcNavigationRevision and current ~= move.scope.hero then return end
   if (name == "UseScyllaPearl" or name == "OpenSpellScreen") and move.lease and current ~= move.lease.actor then return end
   local auto = fields.mode == "autoExit" and source.AutoActivate == true
-  if not (move.pressed or move.pressSubmitting or move.directNPCDispatched
+  if not (move.pressed or move.pressSubmitting or move.directNPCDispatched or move.trialUseDispatched
     or auto or move.lease and move.lease.dispatched) then return end
   if exitObservers[name] then
     if move.action.kind == "exit" and (name ~= "DeathAreaSwitchRoom" or args and args.Name == fields.destination)
@@ -1595,7 +1679,29 @@ local function requiredLootRetry(state, ctx, new, old, previous, facts)
     recovery = { request = previous.request, subject = object, scope = ctx }
     state.requiredLootRecovery = recovery
   end
-  new.fields.requiredLootRetry = recovery.request
+  local predecessor = recovery.request
+  local walk = recovery.retryRequest and state.requests[recovery.retryRequest]
+  if fields.lootNavigation and walk and walk.state == "failed" then
+    local quotes = state.publishedQuotes and state.publishedQuotes.records
+    local quote = quotes and quotes[walk.token]
+    if walk.reason ~= "stock_target_unreachable" or walk.kind ~= "interact"
+      or walk.key ~= new.key or walk.generation ~= tostring(ctx.world.generation)
+      or not quote or quote.kind ~= new.kind or quote.key ~= new.key or quote.id ~= new.id
+      or quote.generation ~= ctx.world.generation
+      or walk.requiredLootRetry ~= recovery.request or walk.trialLoot ~= true or walk.purpose ~= fields.purpose
+      or walk.pressed ~= false or walk.dispatched == true or walk.sourceId or walk.handlerObserved
+      or walk.nativeFocus ~= -1 or walk.focus ~= new.id or type(walk.distance) ~= "number"
+      or walk.distance <= trialStockRange then return end
+    predecessor = recovery.retryRequest
+    fields.requiredUseRoot = recovery.request
+  elseif fields.lootNavigation then
+    -- A save still parked after just the original failure keeps its existing walk offer.
+    fields.distance, fields.useApproachRange = fields.primaryDistance, math.min(fields.useApproachRange, 120)
+    fields.lootNavigation, fields.useSeat, fields.useActor = nil, nil, nil
+    fields.lootOwnerSeat, fields.lootOwnerActor = nil, nil
+    fields.primaryDistance, fields.stockRange, fields.stockOffsetY = nil, nil, nil
+  end
+  fields.requiredLootRetry = predecessor
   local proof = {
     id = new.id, sourceName = new.key, handler = fields.handler, required = true, free = true,
     purchased = false, useable = true, generation = ctx.world.generation, instance = ctx.world.instance,
@@ -1606,7 +1712,10 @@ local function requiredLootRetry(state, ctx, new, old, previous, facts)
     proof.purpose, proof.godLoot, proof.trialLoot, proof.boonOpened = fields.purpose, fields.godLoot, fields.trialLoot, false
     proof.nativeFocus, proof.goldConversionEligible = -1, true
   end
-  fact(facts, "requiredLootRetry", recovery.request, "stock_unclaimed", proof)
+  if fields.lootNavigation then
+    proof.lootNavigation, proof.requiredUseRoot = fields.lootNavigation, fields.requiredUseRoot
+  end
+  fact(facts, "requiredLootRetry", predecessor, "stock_unclaimed", proof)
 end
 
 local function survivorPickupRetry(state, ctx, new, old, previous)
@@ -1998,6 +2107,8 @@ local function refresh(state, ctx)
       and old.fields.sourceId == new.fields.sourceId and old.fields.traitName == new.fields.traitName
       and old.fields.menuInstance == new.fields.menuInstance and old.fields.traitCount == new.fields.traitCount
       and old.fields.curseTrait == new.fields.curseTrait and old.fields.blessingTrait == new.fields.blessingTrait
+      and old.fields.lootNavigation == new.fields.lootNavigation
+      and old.fields.useSeat == new.fields.useSeat and old.fields.useActor == new.fields.useActor
       and old.fields.healthCost == new.fields.healthCost and old.fields.encounterCost == new.fields.encounterCost
       and sameClear then
       new.token, new.spent, new.spentRequest = old.token, old.spent, old.spentRequest
@@ -2007,9 +2118,15 @@ local function refresh(state, ctx)
     end
     if rearmExit then state.retryToken = nil end
     local retainedLootRecovery = state.requiredLootRecovery
-    if new.kind == "interact" and retainedLootRecovery and retainedLootRecovery.retryRequest
+    if new.kind == "interact" and retainedLootRecovery
       and retainedLootRecovery.subject == new.subject and retainedLootRecovery.scope.load == ctx.load then
-      new.spent, new.spentRequest = true, retainedLootRecovery.retryRequest
+      local spent = new.fields.lootNavigation and retainedLootRecovery.directRequest
+        or not new.fields.requiredUseRoot and retainedLootRecovery.retryRequest
+      if spent then new.spent, new.spentRequest = true, spent end
+    end
+    local trialVisit = state.trialUseVisit
+    if new.kind == "interact" and trialVisit and trialVisit.load == ctx.load and trialVisit.subject == new.subject then
+      new.spent, new.spentRequest = true, trialVisit.request
     end
     if new.kind == "dialogue" and dialogueRecovery and dialogueRecovery.retryRequest
       and dialogueRecovery.subject == new.subject and dialogueRecovery.dialogue == new.key
@@ -2380,7 +2497,7 @@ local function startStockWalk(ctx, move, request, range)
   move.walkPrepared, move.stockWalkRunning = nil, move.step
   local accepted = ctx.g.Move({ Id = actor.ObjectId, DestinationId = action.id,
     OffsetX = (action.fields.offsetX or 0) + (goal and goal.dx or 0),
-    OffsetY = (action.fields.offsetY or 0) + (goal and goal.dy or 0),
+    OffsetY = (action.fields.stockOffsetY or action.fields.offsetY or 0) + (goal and goal.dy or 0),
     SuccessDistance = goal and 30 or math.max(24, math.min(110, (tonumber(range) or 160) * 0.5)),
     AvoidUnits = true, OnFailGoToNearestToGoal = true })
   request.row.navigation = "stock_walk"
@@ -2388,8 +2505,8 @@ local function startStockWalk(ctx, move, request, range)
 end
 
 local function steerToUse(ctx, move, request, x, y, tx, ty, range)
-  local actor = move.lease and move.lease.actor or ctx.hero
-  local seat = move.lease and move.lease.seat or ctx.game.hostSeat
+  local actor = move.trialUseActor or move.lease and move.lease.actor or ctx.hero
+  local seat = move.trialUseActor and move.action.fields.useSeat or move.lease and move.lease.seat or ctx.game.hostSeat
   local goal = move.gardenGoal
   if move.walkPrepared then
     startStockWalk(ctx, move, request, range)
@@ -2422,7 +2539,7 @@ local function steerToUse(ctx, move, request, x, y, tx, ty, range)
     move.lastMotion = move.step
     local nearest = diagnoseReach(ctx, request, x, y, actor, seat)
     move.replans = (move.replans or 0) + 1
-    if stuck and not move.lease and not move.stockWalkAttempted and ctx.g.Move and ctx.g.Halt
+    if stuck and not move.lease and actor == ctx.hero and not move.stockWalkAttempted and ctx.g.Move and ctx.g.Halt
       and (move.replans >= 3 or nearest and nearest < 65) then
       move.stockWalkAttempted, move.walkPrepared = true, true
       request.row.requestedAxisX, request.row.requestedAxisY = 0, 0
@@ -3388,11 +3505,79 @@ local function pumpDirectNPC(state, request, ctx)
   if not scheduled then return finish(state, request, "failed", "stock_npc_schedule_failed") end
 end
 
+local function pumpTrialUse(state, request, ctx)
+  local move, row, game, g = request.move, request.row, ctx.game, ctx.g
+  local start, action = move.scope, move.action
+  local fields = action.fields
+  if move.trialUseFailure then return finish(state, request, "failed", move.trialUseFailure) end
+  if move.trialUseDispatched then return pumpLootPresentation(state, request, ctx) end
+  if not samePresentationRoom(start, ctx) or not sameActionWorld(start, ctx) or start.hero ~= ctx.hero then
+    return finish(state, request, "rejected", "action_scope_changed")
+  end
+  move.step = move.step + 1
+  row.step = move.step
+  if move.trialUseScheduled then
+    if move.step - move.trialUseScheduled > 120 then
+      return finish(state, request, "failed", "stock_trial_use_dispatch_unconfirmed")
+    end
+    return
+  end
+  local function participant(current)
+    if not trialUseTarget(current, action.subject, action.id) then return end
+    local position = trialUsePosition(current, action.id, fields.useSeat)
+    if position and position.actor.ObjectId == fields.useActor
+      and (not move.trialUseActor or position.actor == move.trialUseActor) then return position end
+  end
+  local actor = participant(ctx)
+  if not actor then return finish(state, request, "rejected", "stock_trial_use_scope_changed") end
+  move.trialUseActor = actor.actor
+  row.distance = math.floor(actor.distance)
+  if not actor.reachable then
+    move.trialUseNeutral = nil
+    if move.step > 780 or move.start and g._worldTime and g._worldTime - move.start > 19 then
+      row.neutralized = submitSample(ctx, 0, 0, nil, fields.useSeat) == true
+      return finish(state, request, "failed", "stock_target_unreachable")
+    end
+    local ok, reason = steerToUse(ctx, move, request, actor.x, actor.y, actor.tx, actor.ty, trialStockRange)
+    if not ok then
+      row.neutralized = submitSample(ctx, 0, 0, nil, fields.useSeat) == true
+      return finish(state, request, "failed", reason or "stock_input_refused")
+    end
+    return
+  end
+  if not move.trialUseNeutral then
+    stopStockWalk(move)
+    local neutral, reason = submitSample(ctx, 0, 0, nil, fields.useSeat)
+    if not neutral then return finish(state, request, "failed", reason or "stock_neutral_unconfirmed") end
+    row.neutralized, move.trialUseNeutral = true, true
+    return
+  end
+  move.trialUseScheduled, move.released = move.step, true
+  local scheduled = pcall(g.thread, function()
+    if state.pending ~= request then return end
+    local current = worldFor(game, g)
+    local position = samePresentationRoom(start, current) and current.encounter == start.encounter
+      and current.hero == start.hero and participant(current)
+    if not position or not position.reachable then
+      move.trialUseFailure = "stock_trial_use_scope_changed"
+      return
+    end
+    row.distance, row.navigation = math.floor(position.distance), "stock_use"
+    local primary = g.GetDistance and g.GetDistance({ Id = current.hero.ObjectId, DestinationId = action.id })
+    row.primaryDistance = type(primary) == "number" and math.floor(primary) or fields.primaryDistance
+    move.trialUseDispatched, row.dispatched = true, true
+    local ok, used = pcall(g.UseLoot, action.subject, action.subject.OnUsedFunctionArgs, position.actor)
+    if not ok or used == false then move.trialUseFailure = "stock_trial_use_callback_failed" end
+  end)
+  if not scheduled then return finish(state, request, "failed", "stock_trial_use_schedule_failed") end
+end
+
 local function pumpMove(state, request, ctx)
   local move = request.move
   if move.lease then return pumpSurvivorUse(state, request, ctx) end
   local g, game = ctx.g, ctx.game
   local action, start = move.action, move.scope
+  if action.fields.lootNavigation == "stock_use" then return pumpTrialUse(state, request, ctx) end
   if action.fields.npcNavigation == "stock_use" then return pumpDirectNPC(state, request, ctx) end
   if action.fields.purpose == "arachneCocoon" then return pumpCocoon(state, request, ctx) end
   local object = action.subject
@@ -4074,6 +4259,7 @@ function Campaign.submit(game, verb, words)
       or current.fields.clearFallback or current.fields.mode == "directCocoon"
       or current.fields.handler == tradeDeclineHandler
       or current.fields.purpose == "chaosTrialPick"
+      or current.fields.lootNavigation == "stock_use"
       or current.fields.guardianParent or current.fields.requiredUseRetryFor or current.fields.survivorExitRetryFor) and not quote
     or scope == "guardian" and (not ctx.world.scoped or not quote) then
     row.reason = busy and "request_busy" or "offer_stale_or_unavailable"
@@ -4094,9 +4280,22 @@ function Campaign.submit(game, verb, words)
   current.spent, current.spentRequest, state.pending, row.state = true, id, request, "accepted"
   if current.fields.godLoot then row.purpose, row.godLoot = current.fields.purpose, true end
   if current.fields.trialLoot then row.purpose, row.trialLoot = current.fields.purpose, true end
+  if current.fields.lootNavigation == "stock_use" then
+    local fields = current.fields
+    row.lootNavigation, row.dispatched, row.pressed = fields.lootNavigation, false, false
+    row.useSeat, row.useActor = fields.useSeat, fields.useActor
+    row.lootOwnerSeat, row.lootOwnerActor = fields.lootOwnerSeat, fields.lootOwnerActor
+    row.stockRange, row.stockOffsetY = fields.stockRange, fields.stockOffsetY
+    row.requiredUseRoot = fields.requiredUseRoot
+    state.trialUseVisit = { load = ctx.load, subject = current.subject, request = id }
+  end
   if current.fields.requiredLootRetry then
     row.requiredLootRetry = current.fields.requiredLootRetry
-    state.requiredLootRecovery.retryRequest = id
+    if current.fields.lootNavigation == "stock_use" then
+      state.requiredLootRecovery.directRequest = id
+    else
+      state.requiredLootRecovery.retryRequest = id
+    end
   end
   if current.fields.npcNavigation == "stock_use" then
     row.npcNavigation, row.pressed, row.dispatched = "stock_use", false, false
