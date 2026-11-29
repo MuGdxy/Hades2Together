@@ -35,14 +35,22 @@ local function fixture(case)
     OnUseEvents = {{ FunctionName = "AttemptUseDoor" }} }
   local item = { Name = "MetaCurrencyDrop", ObjectId = 2000041, OnUsedFunctionName = "UseConsumableItem",
     AddResources = { MetaCurrency = 5 } }
-  local target = case == "item" and item or door
+  local npc = { Name = "NPC_Arachne_01", ObjectId = 557839, OnUsedFunctionName = "UseNPC",
+    NextInteractLines = { Name = "ArachneAboutHecate01" } }
+  local survivor = case == "survivor"
+  local collecting = case == "item" or survivor
+  local talking = case == "npc"
+  local actor = survivor and { ObjectId = 1000009, Health = 1, MaxHealth = 30 } or hero
+  local actorSeat = survivor and 4 or 1
+  if survivor then hero.Health = 0 end
+  local target = collecting and item or talking and npc or door
   local targetX, targetY = 2124, 13943
   local mapState = { ActiveUseTarget = target } -- A stale modeled focus alone must not press from far away.
   local run = { Hero = hero, CurrentRoom = room }
   local loaded = { name = room.Name, room = room, generation = 299, mapState = mapState }
   local g = setmetatable({ CurrentRun = run, SessionMapState = mapState, SessionState = { MapLoads = 299 },
-    MapState = { RoomRequiredObjects = case == "item" and { [item.ObjectId] = item } or {},
-      OfferedExitDoors = case ~= "item" and { [door.ObjectId] = door } or {} },
+    MapState = { RoomRequiredObjects = target ~= door and { [target.ObjectId] = target } or {},
+      OfferedExitDoors = target == door and { [door.ObjectId] = door } or {} },
     ActiveEnemies = {}, GameState = { UseRecord = {}, Resources = {} },
     RoomData = { BaseRoom = {} }, _worldTime = 0 }, { __index = _G })
   rom = { game = g }
@@ -54,7 +62,7 @@ local function fixture(case)
     g[name] = noop
   end
   g.GetConfigOptionValue = function() return false end
-  g.IdExists = function(args) return args.Id == hero.ObjectId or args.Id == target.ObjectId end
+  g.IdExists = function(args) return args.Id == hero.ObjectId or args.Id == actor.ObjectId or args.Id == target.ObjectId end
   g.IsUseable = function(args) return args.Id == target.ObjectId and stockUses == 0 end
   g.GetUseTargetId = function() return nativeFocus end
   g.GetDistance = function() return math.sqrt((x - targetX)^2 + (y - targetY)^2) end
@@ -62,13 +70,13 @@ local function fixture(case)
   g.CheckRoomExitsReady = function(active) return active == room end
   g.CheckSpecialDoorRequirement = noop
   g.IsLocationBlocked = function(args)
-    assert(args.Id == hero.ObjectId and args.CheckUnits)
+    assert(args.Id == actor.ObjectId and args.CheckUnits)
     assert(math.abs(x + args.OffsetX - targetX) <= 65 and math.abs(y + args.OffsetY - targetY) <= 65)
     probes = probes + 1
     return case == "blocked" or probes == 1
   end
   g.Teleport = function(args)
-    assert(args.Id == hero.ObjectId and args.DestinationId == target.ObjectId and args.OnlyIfDestinationExits)
+    assert(args.Id == actor.ObjectId and args.DestinationId == target.ObjectId and args.OnlyIfDestinationExits)
     x, y = targetX + args.OffsetX, targetY + args.OffsetY
     nativeFocus = target.ObjectId
     teleports = teleports + 1
@@ -77,25 +85,48 @@ local function fixture(case)
     assert(actualRun == run and actualDoor == door and door.InUse)
     stockUses, room.Leaving = stockUses + 1, true
   end
-  g.UseConsumableItem = function(actual, _, actor)
-    assert(actual == item and actor == hero)
+  g.UseConsumableItem = function(actual, _, user)
+    assert(actual == item and user == actor)
     stockUses = stockUses + 1
     g.MapState.RoomRequiredObjects[item.ObjectId] = nil
     g.GameState.UseRecord[item.Name], g.GameState.Resources.MetaCurrency = 1, 5
+  end
+  g.UseNPC = function(actual, _, user)
+    assert(actual == npc and user == hero)
+    stockUses = stockUses + 1
+    g.MapState.RoomRequiredObjects[npc.ObjectId] = nil
+    g.GameState.UseRecord[npc.Name] = 1
   end
   assert(load(useDoor, "installed AttemptUseDoor", "t", g))()
   local game = { session = session, hostSeat = 1, ActiveRoom = function() return loaded.room end,
     LoadedRoom = function() return loaded end,
     NightStatus = function() return { phase = "active", generation = 24, roomId = loaded.generation } end,
-    InputAllowed = function() return true end, PrimaryAlive = function() return true end,
-    ReadActors = function() return { enemies = {} } end, BindHero = function() return hero.ObjectId end,
-    location = function(_, id) if id == hero.ObjectId then return x, y end return targetX, targetY end }
+    InputAllowed = function() return true end, PrimaryAlive = function() return not survivor end,
+    ReadActors = function() return { enemies = {} } end,
+    BindHero = function(_, seat) return seat == actorSeat and actor.ObjectId or seat == 1 and hero.ObjectId end,
+    location = function(_, id) if id == actor.ObjectId then return x, y end return targetX, targetY end }
+  if survivor then
+    local entry = { object = item, handler = item.OnUsedFunctionName }
+    local lease = { seat = actorSeat, actor = actor, slot = session.slots[actorSeat], range = 180,
+      targets = { [item.ObjectId] = entry } }
+    game.CampaignPrimaryDown = function() return true end
+    game.CampaignSurvivorUse = function() return lease end
+    game.UseWhilePrimaryDown = function(_, seat, id, original)
+      assert(seat == actorSeat and id == item.ObjectId and original == lease and nativeFocus == id)
+      lease.dispatched = true
+      g.UseConsumableItem(item, nil, actor)
+      return true
+    end
+  end
   function game:SubmitInput(_, seat, input)
-    assert(seat == 1 and input.moveX == 0 and input.moveY == 0)
+    assert(seat == actorSeat and input.moveX == 0 and input.moveY == 0)
     if input.buttons == 16 then
+      assert(not survivor)
       assert(nativeFocus == target.ObjectId and g.GetDistance() <= 65)
       presses = presses + 1
-      if case == "item" then g.UseConsumableItem(target, nil, hero) else g.AttemptUseDoor(target) end
+      if collecting then g.UseConsumableItem(target, nil, hero)
+      elseif talking then g.UseNPC(target, nil, hero)
+      else g.AttemptUseDoor(target) end
     end
     return true
   end
@@ -113,16 +144,27 @@ local function fixture(case)
     return
   end
   assert(presses == 0 and stockUses == 0)
-  assert(teleports == (case == "near" and 0 or 1))
+  assert(teleports == (case == "near" and 0 or 1), case .. "\n" .. rows)
   if teleports > 0 then
     assert(rows:find("approachMethod=stock_teleport", 1, true))
     assert(not rows:find("pressed=true", 1, true))
   end
   for _ = 1, 4 do rows = publish() end
-  assert(presses == 1 and stockUses == 1)
-  if case == "item" then
+  assert(presses == (survivor and 0 or 1) and stockUses == 1)
+  if survivor then
+    assert(rows:find("stock_required_use_observed", 1, true))
+    assert(rows:find("teleportActor=1000009", 1, true) and rows:find("pressed=false", 1, true))
+    assert(rows:find("dispatched=true", 1, true) and hero.Health == 0)
+    return
+  end
+  if collecting then
     assert(rows:find("stock_use_observed", 1, true) and rows:find("pressed=true", 1, true))
     assert(g.GameState.Resources.MetaCurrency == 5)
+    return
+  end
+  if talking then
+    assert(rows:find("stock_use_observed", 1, true) and rows:find("pressed=true", 1, true))
+    assert(g.GameState.UseRecord[npc.Name] == 1)
     return
   end
   assert(not rows:find("stock_exit_arrival_observed", 1, true))
@@ -134,5 +176,5 @@ local function fixture(case)
   assert(rows:find("destination=G_Combat20", 1, true) and rows:find("pressed=true", 1, true))
 end
 
-for _, case in ipairs({"door", "blocked", "near", "item"}) do fixture(case) end
+for _, case in ipairs({"door", "blocked", "near", "item", "npc", "survivor"}) do fixture(case) end
 print("ok Campaign teleport positions the original actor, then stock Use and adjacent arrival remain distinct")
