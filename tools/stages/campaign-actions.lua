@@ -3124,12 +3124,18 @@ local function campaignTeleport(ctx)
 end
 
 local function teleportToUse(ctx, move, request, actor, seat, x, y, tx, ty, range)
-  local g, action, row = ctx.g, move.action, request.row
+  local g, game, action, row = ctx.g, ctx.game, move.action, request.row
   local actorId, id = actor.ObjectId, action.id
   if not samePresentationRoom(move.scope, ctx) or ctx.hero ~= move.scope.hero or not ctx.world.inputAllowed
-    or ctx.screen or g.PlayingTextLines or actor.IsDead or type(actor.Health) == "number" and actor.Health <= 0
-    or not ctx.game.BindHero or ctx.game:BindHero(seat) ~= actorId or g.IdExists({ Id = actorId }) ~= true
+    or ctx.world.handlingDeath or ctx.screen or g.PlayingTextLines
+    or type(actor.Health) ~= "number" or not (actor.Health > 0 and actor.Health < math.huge)
+    or not game.BindHero or game:BindHero(seat) ~= actorId or g.IdExists({ Id = actorId }) ~= true
     or g.IdExists({ Id = id }) ~= true then return false, "action_scope_changed" end
+  if seat == game.hostSeat then
+    if actor ~= ctx.hero or not game:PrimaryAlive(ctx.room, actor) then return false, "action_scope_changed" end
+  elseif actor.IsDead or game:BoundGuestUnit(seat) ~= actor or g.IsAlive({ Id = actorId }) ~= true then
+    return false, "action_scope_changed"
+  end
   if move.teleportStep and move.step - move.teleportStep < 8 then return true end
   local anchorX, anchorY = ctx.game:location(id)
   if not anchorX or not anchorY then return false, "stock_location_unavailable" end
