@@ -119,6 +119,9 @@ do
   local f = fixture()
   f.reload()
   local rows = f.publish()
+  local diagnostic = assert(find(rows, "campaignFact", "npcApproachReadback"))
+  assert(diagnostic.revision == "1" and diagnostic.sameNativeTable == "true")
+  assert(diagnostic.oldSpent == "true" and diagnostic.oldAckMatches == "true" and diagnostic.candidateRevision == "1")
   local proof = assert(find(rows, "campaignFact", "requiredDialogueRetry"))
   assert(proof.key == "original" and proof.value == "stock_unstarted" and proof.id == "561902")
   local fresh = assert(quote(rows, "dialogue"))
@@ -146,7 +149,10 @@ do
   local f = fixture()
   f.g.MapState.RoomRequiredObjects[561902] = nil
   f.reload()
-  assert(not find(f.publish(), "campaignFact", "requiredDialogueRetry"))
+  local rows = f.publish()
+  assert(not find(rows, "campaignFact", "requiredDialogueRetry"))
+  local diagnostic = assert(find(rows, "campaignFact", "npcApproachReadback"))
+  assert(diagnostic.activePresent == "true" and diagnostic.requiredPresent == "false")
 end
 
 print("ok same original Chronos, bounded stock offset approaches, and exact native dialogue head")
