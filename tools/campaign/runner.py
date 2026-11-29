@@ -1083,6 +1083,11 @@ class Evidence:
             require(ack.get(key) == intent[key], f"Authority receipt for {intent['request']} disagrees on {key}")
         state = ack.get("state")
         require(state in {"accepted", "completed", "rejected", "failed"}, "Unknown authority action receipt state")
+        direct_trial = offer.get("purpose") == "chaosTrialPickup" and offer.get("lootNavigation") == "stock_use"
+        if direct_trial and ack.get("dispatched") == "true":
+            require(ack.get("pressed") == "false" and self.chaos_trial_use_range(ack)
+                    and all(ack.get(field) == offer.get(field) for field in (*CHAOS_TRIAL_USE_FIELDS, "requiredUseRoot")),
+                    "Chaos Trial dispatch lacks the original in-range interactor and reward owner")
         loot_retry = offer.get("requiredLootRetry")
         if loot_retry and state in {"accepted", "completed"}:
             require(ack.get("requiredLootRetry") == loot_retry,
@@ -1153,16 +1158,13 @@ class Evidence:
                     "Required god boon opening lacks its native UseLoot callback and unchanged wallet")
         if offer.get("purpose") == "chaosTrialPickup":
             money = before.stock_fact("resource", "Money").get("value")
-            direct = offer.get("lootNavigation") == "stock_use"
             require(self.chaos_trial_pickup(offer) and self.chaos_trial_navigation(before, offer)
                     and ack.get("reason") == "stock_presentation_observed"
                     and ack.get("purpose") == "chaosTrialPickup" and ack.get("trialLoot") == "true"
                     and ack.get("handlerObserved") == "UseLoot" and ack.get("boonOpened") == "true"
                     and number(money) is not None and ack.get("moneyBefore") == ack.get("moneyAfter") == money
                     and ack.get("requiredLootRetry") == offer.get("requiredLootRetry")
-                    and ack.get("requiredUseRoot") == offer.get("requiredUseRoot")
-                    and (not direct or (self.chaos_trial_use_range(ack)
-                                        and all(ack.get(field) == offer.get(field) for field in CHAOS_TRIAL_USE_FIELDS))),
+                    and ack.get("requiredUseRoot") == offer.get("requiredUseRoot"),
                     "Chaos Trial opening lacks its native UseLoot callback and unchanged wallet")
         if offer.get("purpose") == "chaosTrialPick" or ack.get("reason") == "stock_chaos_trial_selected":
             if self.check_chaos_trial_selection(before, current, offer, ack):
@@ -1279,7 +1281,6 @@ class Evidence:
             return
         if ack.get("reason") == "stock_presentation_observed":
             subject = self.pickup_subject(offer, before)
-            direct_trial = offer.get("purpose") == "chaosTrialPickup" and offer.get("lootNavigation") == "stock_use"
             require(subject and (ack.get("pressed") == "false" and ack.get("dispatched") == "true" if direct_trial
                                  else ack.get("pressed") == "true")
                     and (ack.get("sourceId"), ack.get("sourceName")) == subject,
@@ -2897,10 +2898,10 @@ class Evidence:
                      or 0 < (number(offer.get("useApproachRange")) or 0) <= 120))
 
     @staticmethod
-    def chaos_trial_use_range(record):
+    def chaos_trial_use_range(record, *, require_near=True):
         distance = number(record.get("distance"))
         return (record.get("stockRange") == "180" and record.get("stockOffsetY") == "-40"
-                and distance is not None and distance <= 180)
+                and distance is not None and (not require_near or distance <= 180))
 
     def chaos_trial_navigation(self, snapshot, offer):
         navigation = offer.get("lootNavigation")
@@ -2912,7 +2913,8 @@ class Evidence:
         slot = snapshot.slots.get(seat, {})
         hero = snapshot.heroes.get(actor, {})
         return (navigation == "stock_use" and (root is None and retry is None or bool(root and retry and root != retry))
-                and self.chaos_trial_use_range(offer) and bool(number(actor)) and seat in SEATS and bool(snapshot.members)
+                and self.chaos_trial_use_range(offer, require_near=bool(root))
+                and bool(number(actor)) and seat in SEATS and bool(snapshot.members)
                 and offer.get("lootOwnerSeat") == world.get("primarySeat")
                 and offer.get("lootOwnerActor") == world.get("primaryActor")
                 and world.get("primaryDown") == world.get("heroDead") == world.get("handlingDeath") == "false"

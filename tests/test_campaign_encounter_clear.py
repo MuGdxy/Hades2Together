@@ -506,10 +506,13 @@ class CampaignChaosTrialTest(unittest.TestCase):
         actors = dict(lootNavigation="stock_use", useSeat="3", useActor="103", lootOwnerSeat="1", lootOwnerActor="101")
         geometry = dict(stockRange="180", stockOffsetY="-40", distance="165", primaryDistance="727")
         direct = {**self.typed, **actors, **geometry}
-        start = self.frame(("direct", direct))
+        start = self.frame(("direct", {**direct, "distance": "727"}))
         offer = start.offered["direct"]
+        self.assertTrue(proof.action_source(start, {**offer, "distance": "165"}))
         self.assertTrue(proof.action_source(start, offer))
-        for change in ({"distance": "727"}, {"stockOffsetY": "0"}, {"useActor": "104"}, {"lootOwnerActor": "103"},
+        self.assertFalse(proof.action_source(start, {**offer, "distance": "727", "requiredLootRetry": "second",
+                                                    "requiredUseRoot": "old"}))
+        for change in ({"stockOffsetY": "0"}, {"useActor": "104"}, {"lootOwnerActor": "103"},
                        {"requiredLootRetry": "only-one-link"}):
             with self.subTest(change=change):
                 self.assertFalse(proof.action_source(start, {**offer, **change}))
@@ -524,8 +527,11 @@ class CampaignChaosTrialTest(unittest.TestCase):
         for change in ({"useActor": "101"}, {"lootOwnerSeat": "3"}, {"distance": "181"}):
             with self.subTest(change=change):
                 wrong = self.frame(("pick", self.choice), receipt={**receipt, **change}, **self.chooser)
-                with self.assertRaisesRegex(Blocked, "native UseLoot callback"):
+                with self.assertRaisesRegex(Blocked, "original in-range interactor"):
                     proof.check_action(wrong, wrong.events, {"at": 2})
+        moving = self.frame(receipt={**receipt, "state": "accepted", "distance": "300", "dispatched": "false"})
+        proof.check_action(moving, moving.events, {"at": 2})
+        self.assertEqual(proof.pending[0], intent)
         ready = self.frame(("pick", self.choice), receipt=receipt, **self.chooser)
         proof.check_action(ready, ready.events, {"at": 3})
         self.assertIsNone(proof.pending)
