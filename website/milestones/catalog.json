@@ -1,8 +1,8 @@
 {
   "releaseUrl": "https://github.com/MuGdxy/Hades2Together/releases/tag/milestone-media-13-r2",
-  "downloadUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/Hades2Together-13-Milestones-Media-visible-opening.zip",
+  "downloadUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/Hades2Together-13-Milestones-Media-four-player-opening.zip",
   "highlightUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/Hades-II-Milestone-Highlights-visible-opening.mp4",
-  "overviewUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/Hades-II-13-Transitions-Contact-Sheet.jpg",
+  "overviewUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/Hades-II-13-Transitions-Contact-Sheet-four-player-opening.jpg",
   "photoCount": 30,
   "videoCount": 17,
   "chapters": [
@@ -15,10 +15,10 @@
       "media": [
         {
           "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/01-fresh_opening-01.webp",
-          "caption": "新档第一夜 F_Opening01，原生读回确认四席绑定。",
-          "origin": "独立场景重演",
-          "originalSha256": "fcaafcb7a2312a27cc535b377ebc9fb57369635b00e53b31cdb4f8040b1dc78b"
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/01-fresh_opening-four-players-4k.png",
+          "caption": "厄瑞玻斯开场，四人的角色和名牌同框。PlayerB 位于 PlayerA 右侧。拍摄前已将三个客席角色移到 PlayerA 附近。",
+          "origin": "独立场景重演 · 专服视角 · 3840×2160 原图",
+          "originalSha256": "11eece5f62fbd44af80f344ca51f2aa96e3988c1fa14933367afb043d235eb3b"
         },
         {
           "kind": "video",
