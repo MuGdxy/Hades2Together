@@ -428,6 +428,64 @@ class CampaignGodBoonTest(unittest.TestCase):
         self.assertEqual(proof.presentations[-1]["request"], "old-press")
 
 
+class CampaignGuardianEntryTest(unittest.TestCase):
+    @staticmethod
+    def frame(map_name, generation, *, phase="presentation", room_ready=True, receipt=None):
+        room = report(complete=True, receipt=receipt, map_name=map_name, generation=generation, instance=generation + 2)
+        dialogue = "HecateBossAboutHermes01" if map_name == "F_Boss01" else "StockNextRoomDialogue"
+        for line in room.raw.splitlines():
+            if line.startswith(("stageSeat=2 ", "hero id=202 ", "campaignEvent=")):
+                continue
+            yield (line.replace("phase=active inputAllowed=true screen=none",
+                                f"phase={phase} inputAllowed=false screen=Dialog dialogue={dialogue} "
+                                "line=433 waiter=NarrativeLineNextInput")
+                   .replace("encounter=GeneratedF encounterState=complete",
+                            "encounter=BossHecate01 encounterState=active" if map_name == "F_Boss01"
+                            else "encounter=PostBoss encounterState=complete")
+                   .replace("partyReady=true", "partyReady=false")
+                   .replace("roomReady=true", f"roomReady={str(room_ready).lower()}"))
+        yield ("stageSeat=2 reserved=true connected=true actor=none inputBound=false eligible=false "
+               "reason=waiting for a clear room spawn point")
+        yield (f"campaignEvent={generation + 219} kind=room key={map_name} value=loaded "
+               f"generation={generation} map={map_name} instance={generation + 2} night=10 dream=false")
+        yield f"campaignOffer=line kind=advance key={dialogue} mode=notify event=NarrativeLineNextInput"
+
+    def snapshot(self, map_name, generation, **updates):
+        roster = report().players
+        lines = self.frame(map_name, generation, **updates)
+        return Snapshot(dict(snapshot="\n".join(("pid=42 endpoint=127.0.0.1:27780", "campaignBoot=fixture intact=true",
+                                                 *lines)), players=roster, authorityStart="1234"))
+
+    def test_confirmed_new_stock_load_releases_only_the_old_entry_restriction(self):
+        for line_pending in (False, True):
+            with self.subTest(line_pending=line_pending):
+                proof = Evidence("fixture")
+                entry = self.snapshot("F_Boss01", 69)
+                proof.last = proof.guardian_entry = entry
+                proof.last_loaded_generation = entry.generation
+                proof.new_events(entry)
+                self.assertTrue(proof.action_source(entry, entry.offered["line"]))
+                receipt = None
+                if line_pending:
+                    intent = dict(request="r", token="line", kind="advance", key=entry.world["dialogue"],
+                                  generation="69", at=1)
+                    proof.begin_action(intent)
+                    receipt = {**intent, "state": "completed", "reason": "stock_dialogue_advanced"}
+                provisional = self.snapshot("F_PostBoss01", 70, phase="transition", room_ready=False)
+                proof.observe(provisional, {"at": 2})
+                self.assertIs(proof.guardian_entry, entry)
+                loaded = self.snapshot("F_PostBoss01", 70, receipt=receipt)
+                proof.observe(loaded, {"at": 3})
+                self.assertIsNone(proof.guardian_entry)
+                self.assertFalse(loaded.actors or proof.rooms)
+                self.assertTrue(proof.action_source(loaded, loaded.offered["line"]))
+                self.assertFalse(proof.action_source(loaded, {"kind": "clear", "mode": "clear", "key": "BossHecate01"}))
+                if line_pending:
+                    proof.observe(loaded, {"at": 4})
+                    self.assertEqual(proof.pending[0], intent)
+                    self.assertFalse(proof.history)
+
+
 class CampaignSurvivorExitTest(unittest.TestCase):
     old_intent = dict(request="old-exit", token="c1806", generation="68", kind="exit", key="F_Combat13",
                       id="560576", handler="AttemptUseDoor", survivorSeat="2", survivorActor="102")
