@@ -42,8 +42,10 @@ local function quote(rows, kind)
   end
 end
 
-local function fixture(stationary, firstVisit)
-  local campaign = dofile(firstVisit and "tools/stages/campaign-actions.lua" or oldAdapter)
+local function fixture(stationary, firstVisit, title)
+  local adapter = firstVisit and "tools/stages/campaign-actions.lua" or title and assert(arg[5]) or oldAdapter
+  local campaign = dofile(adapter)
+  local generation, night = title and 259 or 222, title and 22 or 20
   local session = Session.new("serve")
   config = { stageName = "Campaign", stageMap = "F_Opening01", stagePlayerSeats = {} }
   for seat = 1, 4 do
@@ -54,12 +56,12 @@ local function fixture(stationary, firstVisit)
   local hero = { ObjectId = 40000 }
   local room = { Name = "F_PostBoss01", Encounter = { Name = "Story_Chronos_01", Completed = true } }
   local npc = { ObjectId = 561902, Name = "NPC_Chronos_01", OnUsedFunctionName = "UseNPC", ManualRecordUse = true,
-    NextInteractLines = { Name = "ChronosFirstMeeting", OnQueuedFunctionName = "ChronosNPCSetup",
+    NextInteractLines = { Name = title or "ChronosFirstMeeting", OnQueuedFunctionName = "ChronosNPCSetup",
       OnQueuedFunctionArgs = { RequiredRoomInteraction = true } } }
   local mapState, screen, ready = {}, nil, false
   local g = {
     CurrentRun = { Hero = hero, CurrentRoom = room },
-    SessionState = { MapLoads = 222 }, SessionMapState = mapState,
+    SessionState = { MapLoads = generation }, SessionMapState = mapState,
     MapState = { RoomRequiredObjects = { [npc.ObjectId] = npc } }, ActiveEnemies = { [npc.ObjectId] = npc },
     GameState = { UseRecord = {}, Resources = {}, TextLinesRecord = {} }, NotifyResultsTable = {},
     GetConfigOptionValue = function() return false end, GetUseTargetId = function() return -1 end,
@@ -71,10 +73,12 @@ local function fixture(stationary, firstVisit)
   rom = { game = g }
   local load = { room = room, mapState = mapState, name = room.Name }
   local x, y, tx, ty = firstVisit and 10315 or 10981, 10219, 11338, 10340
+  if title then x, y = 10339.2109375, 10085.818359375 end
+  local steer, lineIndex = firstVisit, 0
   local presses, calls, offsets, worker = 0, 0, {}, nil
   local game = { session = session, hostSeat = 1,
     ActiveRoom = function() return room end, LoadedRoom = function() return load end,
-    NightStatus = function() return { phase = "active", generation = 20, roomId = 222 } end,
+    NightStatus = function() return { phase = "active", generation = night, roomId = generation } end,
     InputAllowed = function() return screen == nil end, PrimaryAlive = function() return true end,
     BindHero = function(_, seat) return seat == 1 and hero.ObjectId or nil end,
     ReadActors = function() return { enemies = {} } end,
@@ -97,12 +101,26 @@ local function fixture(stationary, firstVisit)
   end
   g.UseNPC = function(object, _, user)
     assert(object == npc and user == hero and (stationary or mapState.ActiveUseTarget == npc))
+    if title then assert(g.GetDistance() <= 390) end
     calls = calls + 1
     screen = { Name = "Dialog", Source = npc, ClipboardText = npc.NextInteractLines.Name }
   end
+  g.DisplayTextLine = function() end
+  g.CancelNotify = function(args) assert(args.Name == "NarrativeLineNextInput") end
+  g.notifyExistingWaiters = function(event)
+    assert(event == "NarrativeLineNextInput" and ready and screen)
+    if lineIndex == 3 then
+      g.GameState.TextLinesRecord[npc.NextInteractLines.Name] = true
+      g.MapState.RoomRequiredObjects[npc.ObjectId] = nil
+      screen, ready = nil, false
+    else
+      lineIndex = lineIndex + 1
+      g.DisplayTextLine(screen, npc, npc.NextInteractLines[lineIndex])
+    end
+  end
   function game:SubmitInput(_, seat, sample)
     assert(seat == 1)
-    if firstVisit then x, y = x + 40 * sample.moveX, y + 40 * sample.moveY end
+    if steer then x, y = x + 40 * sample.moveX, y + 40 * sample.moveY end
     if sample.buttons == 16 then
       presses = presses + 1
       g.UseNPC(npc, nil, hero)
@@ -120,16 +138,21 @@ local function fixture(stationary, firstVisit)
     return rows
   end
   local function submit(id, token)
-    return campaign.submit(game, "campaign", { "env", "campaign", id, "222", token })
+    return campaign.submit(game, "campaign", { "env", "campaign", id, tostring(generation), token })
   end
   local visit = { g = g, npc = npc, offsets = offsets, publish = publish, submit = submit,
     reload = function() campaign = dofile("tools/stages/campaign-actions.lua") end,
     wait = function(source) screen.Source, ready = source, true end,
+    enableSteering = function() steer = true end,
+    firstLine = function()
+      ready, lineIndex = true, 1
+      g.DisplayTextLine(screen, npc, npc.NextInteractLines[lineIndex])
+    end,
     runWorker = function() assert(worker); worker() end,
     queued = function() return worker ~= nil end,
     moveAway = function() x = x - 200 end,
     calls = function() return calls, presses end }
-  if firstVisit then return visit end
+  if firstVisit or title then return visit end
   local old = assert(quote(publish(), "dialogue"))
   assert(old.required == "true" and old.focused == "false" and old.distance == "376")
   assert(submit("original", old.campaignOffer))
@@ -242,3 +265,92 @@ do
 end
 
 print("ok same original Chronos, bounded stock offset approaches, and exact native dialogue head")
+
+if not arg[6] then return end
+local file = assert(io.open(arg[6], "r"))
+local native = file:read("*a")
+file:close()
+local terminal = assert(native:match("campaignAck=rbd9029d3481b4a3aaf36fb50591e1b3e[^\r\n]*"))
+for _, field in ipairs({ "token=c8981", "generation=259", "key=ChronosMeeting02", "distance=1031",
+  "navigation=stock_npc_offset_walk", "pressed=false", "dispatched=false", "neutralized=true" }) do
+  assert(terminal:find(field, 1, true), field)
+end
+file = assert(io.open(assert(arg[7]) .. "/NPCData_Chronos.lua", "r"))
+local chronos = file:read("*a")
+file:close()
+local lines = assert(chronos:match("ChronosMeeting02 =%s*{(.-)ChronosReveal01%s*="))
+local cues = { "Chronos_0144", "MelinoeField_0244", "Chronos_0145" }
+local function modernFailure()
+  local f = fixture(true, false, "ChronosMeeting02")
+  for index, cue in ipairs(cues) do
+    assert(lines:find('Cue = "/VO/' .. cue .. '"', 1, true))
+    f.npc.NextInteractLines[index] = { Cue = cue }
+  end
+  local offer = assert(quote(f.publish(), "dialogue"))
+  assert(offer.key == "ChronosMeeting02" and offer.npcNavigationRevision == "1" and not offer.npcNavigation)
+  assert(f.submit("modern-offset", offer.campaignOffer))
+  local rows
+  for _ = 1, 1855 do rows = f.publish() end
+  local failed = assert(find(rows, "campaignAck", "modern-offset"))
+  assert(failed.reason == "stock_target_unreachable" and failed.navigation == "stock_npc_offset_walk"
+    and failed.pressed == "false" and failed.dispatched == "false" and failed.neutralized == "true"
+    and math.abs(tonumber(failed.distance) - 1031) <= 1 and not failed.requiredUseRetryFor and f.calls() == 0)
+  return f, failed
+end
+
+do
+  local f, original = modernFailure()
+  f.reload()
+  local rows = f.publish()
+  local offer = assert(quote(rows, "dialogue"))
+  local proof = assert(find(rows, "campaignFact", "requiredDialogueRetry"))
+  assert(offer.npcNavigation == "stock_use" and offer.npcRecovery == "offset_unpressed"
+    and offer.distance == original.distance and offer.directRange == "390" and offer.stockRange == "300"
+    and offer.requiredUseRetryFor == "modern-offset" and not offer.requiredUseRoot)
+  assert(proof.key == "modern-offset" and proof.value == "stock_unstarted" and proof.npcRecovery == offer.npcRecovery
+    and proof.dialogue == offer.key and proof.distance == offer.distance and not proof.requiredUseRoot)
+  assert(find(rows, "campaignFact", "npcApproachReadback").key == offer.key)
+  f.enableSteering()
+  assert(f.submit("meeting", offer.campaignOffer))
+  f.publish()
+  assert(f.g.GetDistance() > 390 and not f.queued() and f.calls() == 0)
+  for _ = 1, 40 do
+    f.publish()
+    if f.queued() then break end
+  end
+  assert(f.g.GetDistance() <= 390 and f.queued())
+  f.runWorker()
+  assert(f.calls() == 1 and select(2, f.calls()) == 0)
+  f.firstLine()
+  rows = f.publish()
+  local ack = assert(find(rows, "campaignAck", "meeting"))
+  assert(ack.state == "completed" and ack.reason == "stock_npc_dialogue_observed" and ack.dialogue == offer.key
+    and ack.sourceId == "561902" and ack.npcRecovery == "offset_unpressed" and ack.requiredUseRetryFor == "modern-offset"
+    and not ack.requiredUseRoot and ack.dispatched == "true" and ack.pressed == "false")
+  for key, value in pairs(original) do assert(find(rows, "campaignAck", "modern-offset")[key] == value) end
+  for index = 1, 3 do
+    local line = assert(quote(rows, "advance"))
+    assert(line.key == offer.key and f.g.MapState.RoomRequiredObjects[561902] == f.npc)
+    assert(f.submit("line-" .. index, line.campaignOffer))
+    rows = f.publish()
+    assert(find(rows, "campaignAck", "line-" .. index).reason == "stock_dialogue_advanced")
+  end
+  assert(not quote(rows, "advance") and f.g.GameState.TextLinesRecord.ChronosMeeting02
+    and not f.g.MapState.RoomRequiredObjects[561902])
+end
+
+do
+  local f = modernFailure()
+  f.g.IsTextLineEligible = function() return false end
+  f.reload()
+  assert(not find(f.publish(), "campaignFact", "requiredDialogueRetry"))
+end
+
+do
+  local f = fixture(true, true, "ChronosReveal01")
+  local quoteRow = assert(quote(f.publish(), "dialogue"))
+  assert(quoteRow.key == "ChronosReveal01" and quoteRow.npcNavigation == "stock_use"
+    and not quoteRow.requiredUseRetryFor and not quoteRow.requiredUseRoot)
+end
+
+print("ok G259 modern unpressed Chronos outcome with exact subsequent stock lines")

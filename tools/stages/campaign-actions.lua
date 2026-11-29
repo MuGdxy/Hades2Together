@@ -1907,7 +1907,7 @@ end
 local function directChronosDistance(ctx, action)
   local g, object, id = ctx.g, action.subject, action.id
   local text = object.NextInteractLines
-  if action.key ~= "ChronosFirstMeeting" or not ctx.load or not postBossChronos(ctx, object, id)
+  if not ctx.load or not postBossChronos(ctx, object, id)
     or not ctx.world.inputAllowed or ctx.world.primaryDown or ctx.world.handlingDeath or ctx.room.Leaving
     or ctx.screen or g.PlayingTextLines or g.AreScreensActive and g.AreScreensActive()
     or not ctx.hero or not ctx.game:PrimaryAlive(ctx.room, ctx.hero) or not ctx.game.BindHero
@@ -1940,18 +1940,28 @@ local function requiredDialogueRetry(state, ctx, new, old, previous, facts)
   if not fields.npcNavigationRevision or not ctx.world.inputAllowed or ctx.screen or ctx.g.PlayingTextLines
     or ctx.g.AreScreensActive and ctx.g.AreScreensActive() or not allConnected(ctx.game) then return end
   local retry = state.requiredDialogueRecovery
-  if retry and retry.scope.load == ctx.load then
-    if retry.subject ~= new.subject or retry.dialogue ~= new.key or not samePresentationRoom(retry.scope, ctx)
+  if retry and retry.scope.load == ctx.load and retry.dialogue == new.key then
+    if retry.subject ~= new.subject or not samePresentationRoom(retry.scope, ctx)
       or not sameActionWorld(retry.scope, ctx) then return end
   else
     if not old or not old.spent or old.subject ~= new.subject or old.id ~= new.id
       or old.fields.handler ~= "UseNPC" or old.fields.required ~= true or old.fields.cost
-      or old.fields.npcNavigationRevision or not previous or previous.token ~= old.token
+      or not previous or previous.token ~= old.token
       or previous.kind ~= "dialogue" or previous.key ~= new.key
       or previous.generation ~= tostring(ctx.world.generation) or previous.state ~= "failed"
       or previous.reason ~= "stock_target_unreachable" or previous.pressed ~= false
       or previous.dispatched == true or previous.sourceId or previous.handlerObserved then return end
-    retry = { request = previous.request, scope = ctx, subject = new.subject, dialogue = new.key }
+    local modern = old.fields.npcNavigationRevision ~= nil
+    if modern then
+      local quotes = state.publishedQuotes and state.publishedQuotes.records
+      local quote = quotes and quotes[previous.token]
+      if old.fields.npcNavigation or old.fields.requiredUseRetryFor or previous.requiredUseRetryFor
+        or previous.requiredUseRoot or previous.dispatched ~= false or previous.neutralized ~= true
+        or previous.retryable ~= false or previous.navigation ~= "stock_npc_offset_walk"
+        or not quote or quote.kind ~= "dialogue" or quote.key ~= new.key or quote.id ~= new.id
+        or quote.generation ~= ctx.world.generation then return end
+    end
+    retry = { request = previous.request, scope = ctx, subject = new.subject, dialogue = new.key, modern = modern }
     state.requiredDialogueRecovery = retry
   end
   local request = retry.request
@@ -1959,7 +1969,14 @@ local function requiredDialogueRetry(state, ctx, new, old, previous, facts)
     id = new.id, sourceName = fields.object, handler = fields.handler, dialogue = new.key,
     required = true, useable = true, generation = ctx.world.generation, night = ctx.world.night,
     instance = ctx.world.instance, map = ctx.world.map }
-  if retry.retryRequest and (not state.pending or state.pending.row.request ~= retry.retryRequest) then
+  if retry.modern then
+    local distance, directRange, stockRange = directChronosDistance(ctx, new)
+    if not distance then return end
+    fields.npcRecovery, fields.npcNavigation = "offset_unpressed", "stock_use"
+    fields.distance, fields.directRange, fields.stockRange = math.floor(distance), directRange, stockRange
+    proof.npcRecovery, proof.npcNavigation = fields.npcRecovery, fields.npcNavigation
+    proof.distance, proof.directRange, proof.stockRange = fields.distance, directRange, stockRange
+  elseif retry.retryRequest and (not state.pending or state.pending.row.request ~= retry.retryRequest) then
     local second = state.requests[retry.retryRequest]
     if not second or second.generation ~= tostring(ctx.world.generation) or second.kind ~= "dialogue"
       or second.key ~= new.key or second.requiredUseRetryFor ~= retry.request or second.requiredUseRoot
@@ -1988,7 +2005,8 @@ local function chronosApproachReadback(state, ctx, facts, offers)
   local required = (map.RoomRequiredObjects or {})[id]
   local object = required or active
   local text = object and object.NextInteractLines
-  local key = "dialogue/ChronosFirstMeeting/561902/0"
+  local title = text and text.Name or "ChronosFirstMeeting"
+  local key = "dialogue/" .. title .. "/561902/0"
   local old, candidate = state.offers[key], offers[key]
   local request = old and old.spentRequest and state.requests[old.spentRequest]
   local published = old and state.publishedQuotes and state.publishedQuotes.records[old.token]
@@ -2004,7 +2022,7 @@ local function chronosApproachReadback(state, ctx, facts, offers)
   local screenNames = {}
   for name in pairs(g.ActiveScreens or {}) do screenNames[#screenNames + 1] = name end
   table.sort(screenNames)
-  fact(facts, "npcApproachReadback", "ChronosFirstMeeting", "diagnostic", {
+  fact(facts, "npcApproachReadback", title, "diagnostic", {
     revision = 1, generation = ctx.world.generation, id = id, spawned = ctx.run.SpawnedChronosForTaunt == true,
     activePresent = active ~= nil, requiredPresent = required ~= nil, sameNativeTable = active ~= nil and active == required,
     objectId = object and object.ObjectId, objectName = object and object.Name, handler = object and object.OnUsedFunctionName,
@@ -2097,7 +2115,8 @@ local function refresh(state, ctx)
     local dialogueRecovery = state.requiredDialogueRecovery
     local directVisit = state.directDialogueVisit
     if new.fields.npcNavigationRevision and not new.fields.requiredUseRetryFor and not (old and old.spent)
-      and not (dialogueRecovery and dialogueRecovery.scope.load == ctx.load and dialogueRecovery.subject == new.subject)
+      and not (dialogueRecovery and dialogueRecovery.scope.load == ctx.load and dialogueRecovery.subject == new.subject
+        and dialogueRecovery.dialogue == new.key)
       and not (directVisit and directVisit.load == ctx.load and directVisit.subject == new.subject and directVisit.dialogue == new.key) then
       local distance, directRange, stockRange = directChronosDistance(ctx, new)
       if distance then
@@ -3553,7 +3572,7 @@ local function pumpDirectNPC(state, request, ctx)
   local distance, directRange = directChronosDistance(ctx, action)
   if not distance then return finish(state, request, "rejected", "stock_npc_direct_use_unavailable") end
   if distance > directRange then
-    if action.fields.requiredUseRetryFor then
+    if action.fields.requiredUseRetryFor and not action.fields.npcRecovery then
       return finish(state, request, "rejected", "stock_npc_direct_use_unavailable")
     end
     move.step = move.step + 1
@@ -3565,6 +3584,11 @@ local function pumpDirectNPC(state, request, ctx)
     local x, y = ctx.game:location(ctx.hero.ObjectId)
     local tx, ty = ctx.game:location(action.id)
     if not x or not tx then return finish(state, request, "failed", "stock_location_unavailable") end
+    -- G222 reached the west approach at this offset on the same stock floor.
+    -- Steering still uses native collision and the measured interaction radius.
+    if action.fields.npcRecovery and x < tx - 360 and pointDistance(0, 0, 360, 120) <= directRange then
+      tx, ty = tx - 360, ty - 120
+    end
     local applied, reason = steerToUse(ctx, move, request, x, y, tx, ty, directRange)
     if not applied then return finish(state, request, "failed", reason or "stock_input_refused") end
     return
@@ -4421,6 +4445,7 @@ function Campaign.submit(game, verb, words)
   end
   if current.fields.npcNavigation == "stock_use" then
     row.npcNavigation, row.pressed, row.dispatched = "stock_use", false, false
+    row.npcRecovery = current.fields.npcRecovery
     state.directDialogueVisit = { load = ctx.load, subject = current.subject, dialogue = current.key, request = id }
   end
   if current.fields.requiredUseRetryFor then
