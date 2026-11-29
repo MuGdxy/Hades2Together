@@ -448,6 +448,79 @@ local function fishmanFixture(mapName)
   return f
 end
 
+local function turtleFixture()
+  local f = fishmanFixture("G_Combat05")
+  local intro = stockEntry(retail("EncounterData_Intro"), "TurtleIntro", "WaterUnitIntro", { IntroWaveOverrideValues = {} })
+  assert(intro.MinWaves == 3 and intro.MaxWaves == 3 and intro.SpawnWaves[1].Spawns[1].Name == "Turtle")
+  intro.UnthreadedEvents = f.encounter.UnthreadedEvents -- Inherited from GeneratedG.
+  f.encounter.Name, f.encounter.Generated, f.encounter.SpawnWaves = "TurtleIntro", true, intro.SpawnWaves
+  f.stock.EncounterData.TurtleIntro = intro
+  return f
+end
+
+do
+  local f = turtleFixture()
+  contains(retail("EnemyData_Radiator"), 'InheritFrom = { "Elite", "Radiator2" }')
+  contains(retail("EnemyData_Radiator"), "HealthBuffer = 135")
+  contains(retail("EnemyData_FishmanRanged"), 'OnDeathFireWeapons = { "FishmanRangedSelfDestruct" }')
+  local native = f.startNativeEncounter()
+  local first, arriving = f.spawn(2, "Turtle"), f.spawn(3, "Turtle")
+  arriving.ActivationFinished, arriving.NativeInvulnerable = false, true
+  assert(f.submit("turtle-intro", assert(encounterOffer(f)).campaignOffer) and #f.scheduled == 1)
+  f.scheduled[1]()
+  assert(first.IsDead and not arriving.IsDead and encounterAck(f, "turtle-intro").state == "accepted")
+  arriving.ActivationFinished = true
+  assert(encounterAck(f, "turtle-intro").state == "accepted" and #f.scheduled == 1)
+  arriving.NativeInvulnerable = false
+  assert(encounterAck(f, "turtle-intro").state == "accepted" and #f.scheduled == 2)
+  f.scheduled[2]()
+  assert(arriving.IsDead)
+
+  f.encounter.CurrentWaveNum = 2
+  local radiator = f.spawn(1000006, "Radiator2_Elite")
+  radiator.HealthBuffer = 135
+  assert(encounterAck(f, "turtle-intro").state == "accepted" and #f.scheduled == 3)
+  f.scheduled[3]()
+  assert(f.armorBreaks[radiator.ObjectId] and radiator.HealthBuffer == 0 and not radiator.IsDead)
+  assert(encounterAck(f, "turtle-intro").state == "accepted" and #f.scheduled == 4)
+  f.scheduled[4]()
+  assert(radiator.IsDead)
+
+  f.encounter.CurrentWaveNum = 3
+  local secondRadiator, ranged = f.spawn(1000007, "Radiator2_Elite"), f.spawn(1000011, "FishmanRanged")
+  secondRadiator.HealthBuffer = 135
+  ranged.OnDeathFireWeapons = { "FishmanRangedSelfDestruct" }
+  assert(encounterAck(f, "turtle-intro").state == "accepted" and #f.scheduled == 6)
+  local death = coroutine.create(f.scheduled[6])
+  assert(coroutine.resume(death) and coroutine.status(death) == "suspended")
+  f.scheduled[5]()
+  assert(f.armorBreaks[secondRadiator.ObjectId] and not secondRadiator.IsDead)
+  local waiting = encounterAck(f, "turtle-intro")
+  assert(waiting.state == "accepted" and waiting.workerInFlight == "1" and #f.scheduled == 6)
+  assert(coroutine.resume(death) and encounterAck(f, "turtle-intro").state == "accepted" and #f.scheduled == 7)
+  f.scheduled[7]()
+  assert(secondRadiator.IsDead and ranged.IsDead and f.stockDeathWeapons[1] == "FishmanRangedSelfDestruct")
+  assert(encounterAck(f, "turtle-intro").encounterCompleted == "false")
+  assert(coroutine.resume(native) and coroutine.resume(native))
+  local ack = encounterAck(f, "turtle-intro")
+  assert(ack.state == "completed" and ack.lastWave == "3" and ack.deaths == "5" and ack.armorSteps == "2"
+    and ack.workerStarted == "7" and ack.workerReturned == "7" and ack.encounterCompleted == "true")
+  print("ok TurtleIntro waits for native activation and settles Radiator2 armor and FishmanRanged death weapon across waves")
+end
+
+for _, change in ipairs({
+  function(unit) unit.OnDeathFireWeapons[2] = "ScriptedDeathWeapon" end,
+  function(unit) unit.OnDeathFunctionName = "QuestDeath" end,
+  function(unit) unit.Name = "Turtle" end,
+}) do
+  local f = turtleFixture()
+  local ranged = f.spawn(1000011, "FishmanRanged")
+  ranged.OnDeathFireWeapons = { "FishmanRangedSelfDestruct" }
+  local offer = assert(encounterOffer(f))
+  change(ranged)
+  assert(not encounterOffer(f) and not f.submit("protected-turtle-intro", offer.campaignOffer) and #f.scheduled == 0)
+end
+
 do
   local f = fishmanFixture("G_Combat08")
   local id, waveUnits = 1, {}

@@ -916,9 +916,11 @@ local fishmanArmor = {
   FishmanRanged = true, FishmanRanged_Elite = true,
 }
 
-local oceanusIntroArmor = {
+local oceanusArmor = {
   FishSwarmer = true, FishSwarmer_Elite = true,
   Turtle = true, Turtle_Elite = true,
+  Radiator2 = true, Radiator2_Elite = true,
+  FishmanRanged = true, FishmanRanged_Elite = true,
 }
 
 local defaultEncounterEvents = {
@@ -965,11 +967,14 @@ local function stockGeneratedIntro(biome, encounter, data)
   return hasDefaultEncounterEvents(data) and hasDefaultEncounterEvents(encounter)
 end
 
-local function fishmanIntroDeathWeapon(unit, encounter, continuous)
+local function oceanusClear(room, encounter, continuous)
+  return continuous == encounter and room.Encounter == encounter and room.Name:match("^G_Combat%d%d$") ~= nil
+end
+
+local function fishmanDeathWeapon(unit)
   -- Stock Kill still runs HandleDeathWeapon, including its warning and hit.
   local weapons = unit.OnDeathFireWeapons
-  return continuous == encounter and encounter.Name == "FishmanIntro"
-    and (unit.Name == "FishmanRanged" or unit.Name == "FishmanRanged_Elite")
+  return (unit.Name == "FishmanRanged" or unit.Name == "FishmanRanged_Elite")
     and weapons and next(weapons) == 1 and weapons[1] == "FishmanRangedSelfDestruct" and next(weapons, 1) == nil
 end
 
@@ -1103,8 +1108,9 @@ local function campaignKillMode(g, world, unit, encounter, continuous, guardianO
   if g.GetLifeDataValue({ Id = unit.ObjectId, Property = "Invulnerable" }) then return nil, "enemy_native_invulnerable" end
   local witchAchievement = hecateWitch(unit, encounter, continuous)
   local fishmanIntro = continuous == encounter and stockFishmanIntro(g, room, encounter)
+  local oceanus = oceanusClear(room, encounter, continuous)
   local protected, screamerEffects = campaignDamageMechanics(g, unit, encounter, witchAchievement, fishmanIntro,
-    fishmanIntro and fishmanIntroDeathWeapon(unit, encounter, continuous), continuous == encounter)
+    oceanus and fishmanDeathWeapon(unit), continuous == encounter)
   protected = protected or (room.Encounter and room.Encounter.GroupHealth)
   local armored = (unit.HitShields or 0) > 0 or (unit.HealthBuffer or 0) > 0
   local ordinaryWave = not protected and campaignOrdinaryWave(room, unit, encounter, witchAchievement, fishmanIntro)
@@ -1117,8 +1123,7 @@ local function campaignKillMode(g, world, unit, encounter, continuous, guardianO
     end
     if type(g.Damage) ~= "function" then return nil, "stock_damage_unavailable" end
     return "damage", nil, ordinaryWave and (witchAchievement or fishmanIntro or ordinaryArmorNames[unit.Name]
-      or continuous and (generatedErebusArmor[unit.Name] or oceanusIntroArmor[unit.Name]
-        and (encounter.Name == "FishSwarmerIntro" or encounter.Name == "TurtleIntro"))), nil, nil,
+      or continuous and generatedErebusArmor[unit.Name] or oceanus and oceanusArmor[unit.Name]), nil, nil,
       ordinaryWave and screamerEffects
   end
   -- SetupUnit exposes the native unit before its activation presentation
@@ -1169,6 +1174,8 @@ end
 
 local function killTargets(self, world, campaign, group, continuous)
   local g = rom.game
+  local room = world.load.room
+  local oceanus = continuous and oceanusClear(room, continuous, continuous)
   local members, heroes = groupIds("EnemyTeam"), groupIds("HeroTeam")
   if not members or not heroes then return nil, "cannot read EnemyTeam or HeroTeam" end
   local targets, blocked, liveCount, protected = {}, {}, 0
@@ -1186,7 +1193,7 @@ local function killTargets(self, world, campaign, group, continuous)
         local script = unit.RoomRequiredObject or unit.ActivateFuseOnDeath or unit.HealthTicks
           or unit.EndSpawnEncounterOnDeath or next(unit.LastStands or {})
         local mechanism = campaignDamageMechanics(g, unit, continuous, hecateWitch(unit, continuous, continuous),
-          stockFishmanIntro(g, world.load.room, continuous), fishmanIntroDeathWeapon(unit, continuous, continuous), true)
+          stockFishmanIntro(g, room, continuous), oceanus and fishmanDeathWeapon(unit), true)
           or unit.ActivateFuseOnDeath and "ActivateFuseOnDeath"
           or unit.RoomRequiredObject and "RoomRequiredObject"
           or target and not target.ordinaryWave and (target.mode == "damage" and "unclassified_armor" or "ordinary_scope")
