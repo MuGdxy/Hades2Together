@@ -627,6 +627,34 @@ class CampaignDeathPresentationTest(unittest.TestCase):
                 with self.assertRaises(Blocked):
                     proof.retire_failed_clear_to_death_dialogue({"request": "clear"})
 
+    def test_moros_primary_death_keeps_live_guests_and_needs_native_source(self):
+        story = "MorosPostRunAboutMorosKeepsake02"
+        fact = (f"campaignFact=deathDialogue key={story} dialogue={story} "
+                "value=active screen=Dialog waiter=NarrativeLineNextInput line=59 "
+                "sourceId=600001 sourceName=NPC_Moros_01 handler=DeathPresentation presentation=DoomAppearancePresentation "
+                "generation=24 instance=24 map=F_Combat10 night=4 primarySeat=1 primaryActor=100 "
+                "heroDead=true handlingDeath=true")
+        receipt = dict(FAILURE, reason="stock_clear_attacker_changed")
+        guests = {seat: {"actor": str(100 + int(seat) - 1), "inputBound": "true"} for seat in ("2", "3", "4")}
+        world = dict(dialogueSourceId="600001", dialogueSourceName="NPC_Moros_01")
+        for changed in ("", fact.replace("sourceId=600001", "sourceId=600002"),
+                        fact.replace("handler=DeathPresentation", "handler=UseNPC")):
+            with self.subTest(fact=changed):
+                current = snapshot(story=story, ack=receipt, slots=guests, world=world, extra_offers=(changed,))
+                proof = self.begin(current)
+                self.assertFalse(current.stock_wipe_roster())
+                self.assertIsNone(proof.failed_clear_death_offer())
+        current = snapshot(story=story, ack=receipt, slots=guests, world=world, extra_offers=(fact,))
+        proof = self.begin(current)
+        retirement = proof.failed_clear_death_offer()
+        self.assertEqual([row["alive"] for row in retirement["roster"]], ["false", "true", "true", "true"])
+        proof.retire_failed_clear_to_death_dialogue(retirement)
+        self.assertTrue(proof.action_source(current, current.offered["c2"]))
+        wrong_line = snapshot(story=story, line=60, ack=receipt, slots=guests, world=world, extra_offers=(fact,))
+        self.assertFalse(proof.action_source(wrong_line, wrong_line.offered["c2"]))
+        self.assertFalse(proof.clears or proof.history)
+        self.assertEqual(proof.failures[0]["ack"], current.acks["clear"])
+
     def begin_hecate_child(self, receipt=CHILD_FAILURE, **current):
         world = dict(map="F_Boss01", biome="F", encounter="BossHecate01", wave="none", hostiles="4")
         source = snapshot(dead=False, world=world, extra_offers=(

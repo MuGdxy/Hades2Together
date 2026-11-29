@@ -309,6 +309,30 @@ class Snapshot:
             actors.append(actor)
         return actors
 
+    def stock_primary_death_roster(self):
+        world = self.world
+        seat, primary = world.get("primarySeat"), world.get("primaryActor")
+        if (seat not in SEATS or not number(primary) or not self.members or not self.stock_room_ready()
+                or self.phase != "presentation" or self.actors or world.get("inputAllowed") != "false"
+                or any(world.get(field) != "true" for field in ("heroDead", "handlingDeath"))
+                or world.get("hub") != "false" or world.get("dream") != "false"):
+            return []
+        roster = []
+        for index, slot in sorted(self.slots.items()):
+            actor = slot.get("actor")
+            hero = self.heroes.get(actor, {})
+            hp = hero.get("hp", "")
+            if (not number(actor) or hero.get("seat") != index or slot.get("eligible") != "false"
+                    or actor in {row["actor"] for row in roster}
+                    or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?/[0-9]+(?:\.[0-9]+)?", hp)):
+                return []
+            alive = float(hp.partition("/")[0]) > 0
+            if (hero.get("alive") != str(alive).lower() or slot.get("inputBound") not in {"false", "true"}
+                    or index == seat and (actor != primary or alive or slot.get("inputBound") != "false")):
+                return []
+            roster.append(dict(seat=index, actor=actor, hp=hp, alive=hero["alive"], inputBound=slot["inputBound"]))
+        return roster if any(row["alive"] == "true" for row in roster) else []
+
     def survivor_roster(self, offer, presentation=False):
         world = self.world
         primary, survivor = world.get("primarySeat"), offer.get("survivorSeat")
@@ -575,6 +599,7 @@ class Evidence:
         self.clear_retirements = []
         self.clear_wave_retirements = []
         self.death_presentation = None
+        self.primary_death_presentation = None
         self.death_returns = []
         self.clear_settlements = []
         self.clear_restart = None
@@ -717,7 +742,11 @@ class Evidence:
             return self.legacy_childhood_intro(snapshot, offer) or self.childhood_offer(snapshot, offer)
         if self.death_presentation:
             return (self.stock_room_scope(snapshot.world) == self.stock_room_scope(self.death_presentation.world)
-                    and self.death_dialogue_offer(snapshot) == offer)
+                    and self.death_dialogue_offer(snapshot, self.primary_death_presentation) == offer
+                    and (not self.primary_death_presentation or not any(
+                        action["kind"] == "advance" and action["key"] == offer["key"]
+                        and self.stock_room_scope(action["before"]) == self.stock_room_scope(snapshot.world)
+                        and action["before"].get("line") == snapshot.world.get("line") for action in self.history)))
         if offer.get("kind") in {"dialogue", "advance", "exit"} and (opening := self.required_dialogue_opening(snapshot)):
             observed = opening.get("dialogueProof")
             if observed and snapshot.world.get("dialogue") == opening["key"] and (
@@ -2698,16 +2727,41 @@ class Evidence:
         self.blocked_action = None
 
     @staticmethod
-    def death_dialogue_offer(snapshot):
+    def death_dialogue_offer(snapshot, primary=None):
         world = snapshot.world
         if (snapshot.phase != "presentation" or world.get("screen") != "Dialog"
                 or world.get("waiter") != "NarrativeLineNextInput" or not number(world.get("line"))
-                or world.get("dialogue") in {None, "Dialog", "none", "unknown"} or not snapshot.stock_wipe_roster()):
+                or world.get("dialogue") in {None, "Dialog", "none", "unknown"}):
+            return None
+        if primary:
+            if not Evidence.primary_death_dialogue(snapshot, primary):
+                return None
+        elif not snapshot.stock_wipe_roster():
             return None
         offers = [offer for offer in snapshot.offers if offer.get("kind") == "advance" and offer.get("mode") == "notify"
                   and offer.get("event") == world["waiter"] and offer.get("key") == world["dialogue"]
                   and not any(field in offer for field in ("parentRequest", "id"))]
         return offers[0] if len(offers) == 1 else None
+
+    @staticmethod
+    def primary_death_dialogue(snapshot, original=None):
+        world = snapshot.world
+        title = world.get("dialogue")
+        if not title or not snapshot.stock_primary_death_roster():
+            return None
+        fact = snapshot.stock_fact("deathDialogue", title)
+        expected = dict(value="active", handler="DeathPresentation", presentation="DoomAppearancePresentation",
+                        sourceName="NPC_Moros_01", dialogue=title, screen="Dialog", waiter="NarrativeLineNextInput")
+        if (all(fact.get(field) == value for field, value in expected.items())
+                and number(fact.get("sourceId")) and number(fact.get("line"))
+                and all(fact.get(field) == world.get(field) for field in
+                        ("generation", "instance", "night", "map", "line", "screen", "waiter",
+                         "primarySeat", "primaryActor", "heroDead", "handlingDeath"))
+                and world.get("dialogueSourceId") == fact["sourceId"] and world.get("dialogueSourceName") == fact["sourceName"]
+                and (not original or all(fact.get(field) == original[field] for field in
+                     ("generation", "instance", "night", "map", "dialogue", "sourceId", "primarySeat", "primaryActor")))):
+            return fact
+        return None
 
     def failed_clear_death_offer(self):
         failure, current = self.failed_clear(), self.last
@@ -2736,17 +2790,31 @@ class Evidence:
         if offer and offer["token"] not in self.cancelled_tokens:
             return {"request": intent["request"], "token": intent["token"], "ack": failure["ack"],
                     "after": current.world, "roster": current.stock_wipe_roster(), "offer": offer}
+        if (not guardian and original_offer.get("method") == "encounter" and not original_offer.get("survivorSeat")
+                and self.clear_workers_returned(failure["ack"]) and number(failure["ack"].get("workerStarted"))
+                and failure["ack"].get("encounterCompleted") == "false"
+                and self.failed_clear_scope(source, failure) == self.clear_scope(current)):
+            primary = self.primary_death_dialogue(current)
+            roster = current.stock_primary_death_roster()
+            if primary and [row["actor"] for row in roster] == source.actors:
+                offer = self.death_dialogue_offer(current, primary)
+                if offer and offer["token"] not in self.cancelled_tokens:
+                    return {"request": intent["request"], "token": intent["token"], "ack": failure["ack"],
+                            "after": current.world, "roster": roster, "offer": offer, "primaryDeath": primary}
         return None
 
     def retire_failed_clear_to_death_dialogue(self, retirement):
         require(retirement and retirement == self.failed_clear_death_offer(),
                 "Failed clear retirement lacks settled workers and a live stock death line in its original room")
         self.death_presentation = self.last
+        self.primary_death_presentation = retirement.get("primaryDeath")
         self.cancelled_tokens.add(retirement["token"])
         self.pending = None
         self.blocked_action = None
 
     def death_arrival(self, current):
+        if self.primary_death_presentation and current.members != self.death_presentation.members:
+            return None
         return self.stock_death_arrival(self.death_presentation, current)
 
     def stock_death_arrival(self, source, current):
@@ -2759,7 +2827,8 @@ class Evidence:
         return loaded
 
     def check_death_dialogue(self, before, current, offer, ack):
-        require(self.death_dialogue_offer(before) == offer and ack.get("reason") == "stock_dialogue_advanced",
+        primary = self.primary_death_presentation
+        require(self.death_dialogue_offer(before, primary) == offer and ack.get("reason") == "stock_dialogue_advanced",
                 "Death presentation receipt lacks its original stock dialogue waiter")
         if self.is_unconfirmed(current):
             return False
@@ -2769,6 +2838,7 @@ class Evidence:
                 "Stock death dialogue changed its original room instance")
         world = current.world
         return (world.get("screen") == "Dialog" and (number(world.get("line")) or 0) > int(before.world["line"])
+                and (not primary or self.primary_death_dialogue(current, primary))
                 or world.get("screen") == "none" and world.get("waiter") in {None, "none"})
 
     def failed_gathering(self):
@@ -4630,8 +4700,13 @@ class Evidence:
         self.record_palace_return(current)
         self.record_childhood(current)
         if not self.pending and (loaded := self.death_arrival(current)):
-            self.death_returns.append({"before": self.death_presentation.world, "after": current.world, "loaded": loaded})
+            arrival = {"before": self.death_presentation.world, "after": current.world, "loaded": loaded}
+            if self.primary_death_presentation:
+                arrival.update(primaryDeath=self.primary_death_presentation, actors=current.actors,
+                               members=current.members)
+            self.death_returns.append(arrival)
             self.death_presentation = None
+            self.primary_death_presentation = None
         self.check_replay(current, event)
         if not before or current.semantic() != before.semantic() or len(self.history) != old_history or any(
                 row.get("kind") in {"room", "bossPhase"} for row in events):
@@ -5708,6 +5783,10 @@ def recover_pending(stage, journal, payload, current, intent):
             return
     source = journal.evidence.pending[1]
     original = source.offered[intent["token"]]
+    if journal.evidence.primary_death_presentation and (
+            source.world.get("line") != current.world.get("line")
+            or Evidence.stock_room_scope(source.world) != Evidence.stock_room_scope(current.world)):
+        return
     if original.get("kind") == "advance" and original.get("key") == "ChronosRevealFollowUp":
         if (source.world.get("line") != current.world.get("line") or source.bindings != current.bindings
                 or Evidence.stock_room_scope(source.world) != Evidence.stock_room_scope(current.world)):
@@ -6045,12 +6124,16 @@ def drive(stage, journal, version):
                     quoted = current.offered.get(action.get("token"), {})
                     purpose = quoted.get("purpose")
                     chronos_line = quoted.get("kind") == "advance" and quoted.get("key") == "ChronosRevealFollowUp"
+                    death_line = proof.primary_death_presentation and quoted.get("kind") == "advance"
                     if (op == "act" and payload.get("queued") is not False
-                            and (chronos_line or purpose in {"chaosSecretExit", "anomalyStart", "anomalyCapture", "chronosRevealFollowUp"})):
+                            and (death_line or chronos_line
+                                 or purpose in {"chaosSecretExit", "anomalyStart", "anomalyCapture", "chronosRevealFollowUp"})):
                         subject = {"chaosSecretExit": "the original Chaos door",
                                    "chronosRevealFollowUp": "the original Chronos objective"}.get(purpose, "the original Anomaly objective")
                         if chronos_line:
                             subject = "the original Chronos line"
+                        if death_line:
+                            subject = "the original death dialogue line"
                         action = {"op": "wait", "reason": f"Waiting for an empty queue before using {subject}."}
                         op = action["op"]
                     if op == "act":
