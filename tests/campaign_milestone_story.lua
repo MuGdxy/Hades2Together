@@ -368,12 +368,30 @@ local function creditsProjection(env, loadedMap)
   local function projection()
     local output = {}
     campaign.write({ write = function(_, ...) output[#output + 1] = table.concat({...}) end }, game)
-    return assert(table.concat(output):match("campaignWorld=1[^\n]+"))
+    return table.concat(output)
   end
   assert(not projection():find("phase=credits", 1, true))
   game.map = loadedMap
   local world = projection()
   assert(world:find("map=EndCredits01", 1, true) and world:find("phase=credits", 1, true))
+  local originalNotify, originalWaiter = env.notifyExistingWaiters, env.HasWaitUntil
+  adapterEnv.config.stageName, adapterEnv.config.stageMap = "EndingCredits", "I_DeathAreaRestored"
+  local notified = 0
+  env.notifyExistingWaiters = function() notified = notified + 1 end
+  env.HasWaitUntil = function(event) return event == "CreditsScrollEnded" end
+  env.SessionState = { MapLoads = 2 }
+  projection()
+  env.notifyExistingWaiters("CreditsScrollEnded")
+  assert(not projection():find("scrollEndedGeneration=", 1, true))
+  env.SessionMapState.PauseMusicOnPauseScreen = true
+  env.notifyExistingWaiters("CreditsScrollEnded", true)
+  assert(not projection():find("scrollEndedGeneration=", 1, true))
+  env.notifyExistingWaiters("CreditsScrollEnded")
+  local ended = projection()
+  assert(ended:find("scrollEndedGeneration=2", 1, true) and ended:find("timerWaitingAtScrollEnd=true", 1, true))
+  assert(notified == 3)
+  env.notifyExistingWaiters, env.HasWaitUntil, env.SessionMapState.PauseMusicOnPauseScreen =
+    originalNotify, originalWaiter, nil
 end
 
 local function startCredits()

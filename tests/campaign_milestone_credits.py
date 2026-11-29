@@ -142,7 +142,7 @@ def verify(case, output):
     seen, acknowledged = {}, set()
     source = None
     clock = None
-    finale_recorded = run_ended = False
+    finale_recorded = run_ended = scroll_ended = False
     for seq, entry in enumerate(frames, 1):
         view = entry["view"]
         assert view["id"] == case and view["preset"] == "EndingCredits"
@@ -185,9 +185,12 @@ def verify(case, output):
             scroll = seq
         if scroll and (fact.get("playedEnding") == "true" or fact.get("lastRunPlayedEnding") == "true"):
             run_ended = True
+        if (scroll and fact.get("scrollEndedGeneration") == str(start[1])
+                and fact.get("timerWaitingAtScrollEnd") == "true"):
+            scroll_ended = True
         if (scroll and loaded and room == HUB and int(world["generation"]) == start[1] + 1 and world["night"] == origin[2]
                 and fact.get("reachedEnding") == "true" and fact.get("sculpture") == "true"
-                and run_ended and party(view, playable=True) == original):
+                and scroll_ended and run_ended and party(view, playable=True) == original):
             rebound = (seq, int(world["generation"]))
     if not start:
         raise RuntimeError("Waiting for the four-player restored House, original Selene Use and original credits map.")
@@ -210,7 +213,8 @@ def verify(case, output):
     index("finale", FINALE, checks)
     if not rebound:
         raise RuntimeError("Confirmed finale and original scrolling. Waiting for native flag, sculpture and four-seat Hub return.")
-    checks += [f"Frame {rebound[0]} original run played the ending; ReachedTrueEnding and sculpture true in {HUB} generation {rebound[1]}; original four connections rebound and playable."]
+    checks += [f"Original CreditsScrollEnded woke its waiting timer in generation {start[1]}.",
+               f"Frame {rebound[0]} original run played the ending; ReachedTrueEnding and sculpture true in {HUB} generation {rebound[1]}; original four connections rebound and playable."]
     index("credits_finished", "ReachedTrueEnding", checks)
     print("\n".join(checks))
 

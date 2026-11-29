@@ -1066,6 +1066,15 @@ local function observeNativeUse(state, g, name, source, args, current, originalH
   if name == "CheckTyphonReward" or name == "CheckTyphonRewardReturned" or name == "CreateConsumableItem" then
     return Guardian.observeTyphonReward(state, g, name, source, args, current, originalHit)
   end
+  if name == "notifyExistingWaiters" then
+    local room = g.CurrentRun and g.CurrentRun.CurrentRoom
+    if source == "CreditsScrollEnded" and room and room.Name == "EndCredits01" and g.SessionMapState
+      and g.SessionMapState.PauseMusicOnPauseScreen == true and args ~= true then
+      state.creditsScrollGeneration = g.SessionState.MapLoads
+      state.creditsTimerWaiting = g.HasWaitUntil(source)
+    end
+    return
+  end
   if name == chronosOnHit then
     local move = observingObject(state, g, source)
     local hit = originalHit
@@ -1307,6 +1316,7 @@ local function installObservers(state, g, game)
     hooks.wrappers[name], g[name] = wrapper, wrapper
   end
   bind("DisplayTextLine")
+  if config.stageName == "EndingCredits" then bind("notifyExistingWaiters") end
   bind(chronosOnHit)
   bind("ChronosExit", "ChronosExitReturned")
   bind("CloseRunClearScreen")
@@ -5114,6 +5124,7 @@ local function progress(state, ctx, facts)
     fact(facts, "credits", "EndCredits01", ctx.game.map or "none", {
       currentRoom = run and run.CurrentRoom and run.CurrentRoom.Name,
       spawnPoints = #spawnPoints,
+      scrollEndedGeneration = state.creditsScrollGeneration, timerWaitingAtScrollEnd = state.creditsTimerWaiting,
       scrolling = ctx.game.map == "EndCredits01" and g.SessionMapState
         and g.SessionMapState.PauseMusicOnPauseScreen == true or false,
       reachedEnding = profileEnded, playedEnding = run and run.PlayedTrueEnding == true,
