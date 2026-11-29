@@ -231,6 +231,25 @@ local function zeroResourceCost(costs)
   return true
 end
 
+local function freeRequiredGodLoot(ctx, object, id)
+  local g = ctx.g
+  return object.GodLoot == true and object.OnUsedFunctionName == "UseLoot"
+    and not object.AutoActivate and not object.RespawnAfterUse and not object.HealthCost and not object.EncounterCost
+    and not object.Purchased and not object.BoughtFromShop
+    and zeroResourceCost(object.ResourceCosts) and zeroResourceCost(object.BaseResourceCosts)
+    and g.LootObjects and g.LootObjects[id] == object
+    and g.MapState.RoomRequiredObjects and g.MapState.RoomRequiredObjects[id] == object
+end
+
+local function godLootBlocked(ctx, object)
+  if object.BlockUse or not eligible(ctx.g, object, object.PurchaseRequirements) then return true end
+  if not ctx.room.AlwaysAllowLootInteraction then
+    for _, enemy in pairs(ctx.g.ActiveEnemies or {}) do
+      if enemy.BlocksLootInteraction then return true end
+    end
+  end
+end
+
 local function freeRequiredObstacle(ctx, object, id)
   local g, map = ctx.g, ctx.g.MapState
   return not object.BlockUse
@@ -537,11 +556,15 @@ local function objectOffer(out, facts, ctx, object, id)
     cost = object.ResourceCosts and costToken(object.ResourceCosts) }
   local freeObstacle = required and (handler == "UseConsumableItem" or handler == "OpenSpellScreen")
     and freeRequiredObstacle(ctx, object, id)
+  local godLoot = config.stageName == "Campaign" and required and handler == "UseLoot"
+    and freeRequiredGodLoot(ctx, object, id)
+  if godLoot and godLootBlocked(ctx, object) then return end
   if config.stageName == "Campaign" and required
-    and (handler == "UseLoot" and freeRequiredStackLoot(ctx, object, id) or freeObstacle) then
+    and (godLoot or handler == "UseLoot" and freeRequiredStackLoot(ctx, object, id) or freeObstacle) then
     -- A retained ActiveUseTarget can outlive physical proximity to the loot.
     local range = tonumber(object.InteractDistance)
     fields.useApproachRange = range and range > 0 and math.min(range, 120) or 120
+    if godLoot then fields.purpose, fields.godLoot = "godBoonPickup", true end
     if freeObstacle and handler == "UseConsumableItem" and maxHealthDrops[key]
       and type(object.AddMaxHealth) == "number" and object.AddMaxHealth > 0 then
       fields.purpose = "maxHealthPickup"
@@ -819,6 +842,7 @@ local function observeNativeUse(state, g, name, source, args, current)
   local move = observingObject(state, g, source)
   if not move or move.action.fields.handler ~= name then return end
   local fields = move.action.fields
+  if fields.godLoot and current ~= move.scope.hero then return end
   if move.scope.world.flashback and fields.useApproachRange and current ~= move.scope.hero then return end
   if fields.requiredUseRetryFor and move.lease and current ~= move.lease.actor then return end
   if fields.npcNavigationRevision and current ~= move.scope.hero then return end
@@ -837,6 +861,10 @@ local function observeNativeUse(state, g, name, source, args, current)
     end
   else
     move.interactionObserved = name
+    if fields.godLoot and not move.boonUseObserved then
+      move.boonUseObserved = true
+      move.boonMoneyBefore = g.GetResourceAmount and g.GetResourceAmount("Money")
+    end
     if name == "UseConsumableItem" and fields.purpose == "maxHealthPickup" and not move.healthPickup
       and g.GetResourceAmount and g.CurrentRun.Hero == move.scope.hero then
       move.healthPickup = { maxHp = move.scope.hero.MaxHealth, money = g.GetResourceAmount("Money") }
@@ -1451,20 +1479,26 @@ local function requiredLootRetry(state, ctx, new, old, previous, facts)
   local g, object, fields = ctx.g, new.subject, new.fields
   local heart = fields.purpose == "maxHealthPickup"
   local spell = fields.purpose == "seleneSpell" and new.key == "SpellDrop" and fields.handler == "OpenSpellScreen"
-  if new.kind ~= "interact" or (not spell and not heart and new.key ~= "StackUpgrade") or not fields.useApproachRange
-    or not ctx.encounter or not spell and (ctx.world.map ~= "F_PreBoss01" or ctx.encounter.Name ~= "Shop")
+  local godLoot = fields.godLoot == true
+  if new.kind ~= "interact" or (not godLoot and not spell and not heart and new.key ~= "StackUpgrade")
+    or not fields.useApproachRange or not ctx.encounter
+    or not spell and not godLoot and (ctx.world.map ~= "F_PreBoss01" or ctx.encounter.Name ~= "Shop")
     or ctx.encounter.Completed ~= true or not ctx.world.inputAllowed or not allConnected(ctx.game)
     or ctx.screen or g.PlayingTextLines or g.AreScreensActive and g.AreScreensActive() then return end
   local pickup = g.CurrentLootData
   if pickup and (pickup == object or pickup.ObjectId == new.id) then return end
   local maxHp, money
+  if godLoot and (pickup or ctx.world.hub or ctx.world.dream or ctx.world.handlingDeath
+    or ctx.world.primaryActor ~= ctx.hero.ObjectId
+    -- Stock UseLoot clears this flag before its first presentation or wait.
+    or object.GoldConversionEligible ~= true) then return end
   if spell then
     local observed = state.spellPickup
     if ctx.world.hub or ctx.world.dream or object.RotateAfterUse
       or observed and observed.source == object and observed.scope.load == ctx.load
       or g.HeroHasTrait and g.HeroHasTrait("SuitHexAspect") then return end
   end
-  if heart or spell then
+  if heart or spell or godLoot then
     money = g.GetResourceAmount and g.GetResourceAmount("Money")
     if type(money) ~= "number" then return end
   end
@@ -1488,6 +1522,8 @@ local function requiredLootRetry(state, ctx, new, old, previous, facts)
       or previous.pressed ~= true
       or previous.retryable ~= false or previous.sourceId or previous.handlerObserved
       or previous.focus ~= new.id or type(previous.distance) ~= "number" or previous.distance < 500 then return end
+    if godLoot and (old.fields.mode ~= "use" or previous.nativeFocus ~= -1
+      or previous.dispatched == true) then return end
     recovery = { request = previous.request, subject = object, scope = ctx }
     state.requiredLootRecovery = recovery
   end
@@ -1498,6 +1534,10 @@ local function requiredLootRetry(state, ctx, new, old, previous, facts)
     night = ctx.world.night, map = ctx.world.map, cost = fields.cost,
     healthActor = heart and ctx.hero.ObjectId or nil, maxHp = maxHp, money = money }
   if spell then proof.spellOpened = false end
+  if godLoot then
+    proof.purpose, proof.godLoot, proof.boonOpened = fields.purpose, true, false
+    proof.nativeFocus, proof.goldConversionEligible = -1, true
+  end
   fact(facts, "requiredLootRetry", recovery.request, "stock_unclaimed", proof)
 end
 
@@ -2568,7 +2608,8 @@ local function pumpLootPresentation(state, request, ctx)
   local action, start = move.action, move.scope
   local object = action.subject
   if start.load ~= ctx.load or start.run ~= ctx.run or start.hero ~= ctx.hero
-    or start.world.generation ~= world.generation or world.handlingDeath or ctx.room.Leaving then
+    or start.world.generation ~= world.generation or world.handlingDeath or ctx.room.Leaving
+    or action.fields.godLoot and (not samePresentationRoom(start, ctx) or start.encounter ~= ctx.encounter) then
     return finish(state, request, "rejected", "action_scope_changed")
   end
   if not move.released then
@@ -2576,9 +2617,19 @@ local function pumpLootPresentation(state, request, ctx)
     if not neutral then return finish(state, request, "failed", reason or "stock_neutral_unconfirmed") end
     move.released = true
   end
+  local row = request.row
+  if action.fields.godLoot and move.boonUseObserved then
+    row.sourceId, row.sourceName, row.handlerObserved = action.id, action.key, "UseLoot"
+    row.moneyBefore = move.boonMoneyBefore
+  end
   if world.pickupWaiter and world.pickupId == action.id and world.pickupName == action.key
-    and ctx.g.CurrentLootData == object then
-    request.row.sourceId, request.row.sourceName = action.id, action.key
+    and ctx.g.CurrentLootData == object
+    and (not action.fields.godLoot or move.boonUseObserved and not object.Purchased and not object.BoughtFromShop) then
+    row.sourceId, row.sourceName = action.id, action.key
+    if action.fields.godLoot then
+      row.screen, row.waiter, row.boonOpened = world.screen, world.pickupWaiter, true
+      row.moneyAfter = ctx.g.GetResourceAmount and ctx.g.GetResourceAmount("Money")
+    end
     return finish(state, request, "completed", "stock_presentation_observed")
   end
   -- OnUsed can record the use before the pickup starts. The native dialogue
@@ -3313,7 +3364,8 @@ local function pumpMove(state, request, ctx)
   local approachRange = live.fields.useApproachRange
   if ctx.load.mapState.ActiveUseTarget == object and action.fields.mode ~= "autoExit"
     and action.fields.mode ~= "proximity"
-    and (not approachRange or type(distance) == "number" and distance >= 0 and distance <= approachRange) then
+    and (not approachRange or type(distance) == "number" and distance >= 0 and distance <= approachRange)
+    and (not live.fields.godLoot or ctx.world.nativeFocus == action.id or ctx.world.nativeFocus == -1) then
     move.walkPrepared = nil
     stopStockWalk(move)
     if move.neutral and action.fields.mode == "giftOpen" then
@@ -3878,6 +3930,7 @@ function Campaign.submit(game, verb, words)
   end
   local request = { row = row }
   current.spent, current.spentRequest, state.pending, row.state = true, id, request, "accepted"
+  if current.fields.godLoot then row.purpose, row.godLoot = current.fields.purpose, true end
   if current.fields.requiredLootRetry then
     row.requiredLootRetry = current.fields.requiredLootRetry
     state.requiredLootRecovery.retryRequest = id
