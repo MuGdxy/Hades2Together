@@ -96,6 +96,34 @@ class CampaignRouteTest(unittest.TestCase):
         state["offers"].append(door)
         self.action(state, "door")
 
+    def test_arachne_waits_for_exit_with_optional_fabric_and_gathering(self):
+        fabric = offer("fabric", "interact", "MetaFabricDrop", mode="use", handler="UseConsumableItem",
+                       object="MetaFabricDrop", resource="MetaFabric", id="41", required="false", cost="Money/0")
+        harvest = offer("harvest", "interact", "HarvestPoint", mode="use", handler="UseHarvestPoint",
+                        optional="true", gathering="true", required="false", resource="PlantFMoly", id="42")
+        door = offer("door", "exit", "F_MiniBoss01", mode="use", handler="AttemptUseDoor",
+                     destinationMode="assigned", destination="F_MiniBoss01", id="43")
+        state = view(fabric, harvest, room="F_Story01", encounter="Story_Arachne_01", encounterState="complete",
+                     hub="false", screen="none", hostiles="0", required="0", inputAllowed="true",
+                     heroDead="false", handlingDeath="false", primaryDown="false",
+                     facts=(fact("resource", "MetaFabric", "6"), fact("resource", "PlantFMoly", "10")))
+        self.assertEqual(next_action(state, "main", ())["op"], "wait")
+        self.assertEqual(next_action({**state, "offers": [fabric]}, "main", ())["op"], "wait")
+        self.action({**state, "offers": [fabric, harvest, door]}, "door")
+        self.action({**state, "offers": [{**fabric, "required": "true"}, door]}, "fabric")
+        self.action({**state, "facts": [fact("resource", "MetaFabric", "0"), state["facts"][1]]}, "fabric")
+        self.action({**state, "facts": [state["facts"][0], fact("resource", "PlantFMoly", "0")]}, "harvest")
+        for change in ({"required": "1"}, {"encounter": "GeneratedF"}, {"map": "F_Combat02"}, {"primaryDown": "true"}):
+            with self.subTest(world=change):
+                changed = {**state, "world": {**state["world"], **change}}
+                self.assertEqual(next_action(changed, "main", ())["op"], "blocked")
+        for change in ({"cost": "Money/30"}, {"resource": "Unknown"}, {"handler": "UnknownUse"}):
+            with self.subTest(offer=change):
+                changed = {**state, "offers": [{**fabric, **change}, harvest]}
+                self.assertEqual(next_action(changed, "main", ())["op"], "blocked")
+        unknown = offer("unknown", "interact", "MysteryObject")
+        self.assertEqual(next_action({**state, "offers": [fabric, harvest, unknown]}, "main", ())["op"], "blocked")
+
     def test_postcombat_heal_wait_keeps_nonmatching_actions_and_states(self):
         heal = offer("heal", "interact", "HealDropMinor", mode="use", handler="UseConsumableItem",
                      object="HealDropMinor", id="2000073", required="false")

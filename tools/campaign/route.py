@@ -313,6 +313,23 @@ def _optional_free_heal(offer):
             and offer.get("cost") in (None, "Money/0"))
 
 
+def _optional_stock_gathering(offer):
+    return (offer.get("kind") == "interact" and offer.get("mode") == "use"
+            and offer.get("handler") in {"UseHarvestPoint", "UseShovelPoint", "UsePickaxePoint",
+                                         "UseFishingPoint", "UseExorcismPoint"}
+            and offer.get("optional") == offer.get("gathering") == "true"
+            and offer.get("required") == "false" and "cost" not in offer)
+
+
+def _optional_arachne_fabric(offer):
+    return (offer.get("kind") == "interact" and offer.get("mode") == "use"
+            and offer.get("key") == offer.get("object") == "MetaFabricDrop"
+            and offer.get("handler") == "UseConsumableItem" and offer.get("resource") == "MetaFabric"
+            and offer.get("required") == "false" and (_number(offer.get("id")) or 0) > 0
+            and offer.get("cost") in (None, "Money/0")
+            and not {"healthCost", "encounterCost", "zeroCosts"} & offer.keys())
+
+
 def _choose(view, target, history, facts, milestones):
     world = view["world"]
     phase = world.get("phase")
@@ -608,12 +625,12 @@ def _choose(view, target, history, facts, milestones):
     if offers:
         if (phase == "active" and encounter == "complete" and world.get("hub") == "false"
                 and world.get("screen") == "none" and world.get("hostiles") == "0"):
+            arachne = (room == "F_Story01" and world.get("encounter") == "Story_Arachne_01"
+                       and world.get("inputAllowed") == "true"
+                       and all(world.get(field) == "false" for field in (
+                           "dream", "heroDead", "handlingDeath", "primaryDown")))
             if world.get("required") == "0" and all(
-                offer.get("kind") == "interact" and offer.get("mode") == "use"
-                and offer.get("handler") in {"UseHarvestPoint", "UseShovelPoint", "UsePickaxePoint",
-                                             "UseFishingPoint", "UseExorcismPoint"}
-                and offer.get("optional") == offer.get("gathering") == "true"
-                and offer.get("required") == "false" and "cost" not in offer for offer in offers
+                _optional_stock_gathering(offer) or arachne and _optional_arachne_fabric(offer) for offer in offers
             ):
                 return _wait(f"waiting for a stock exit after combat in {room}")
             required = _number(world.get("required"))
