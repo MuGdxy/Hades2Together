@@ -30,7 +30,8 @@ $control = Join-Path $env:USERPROFILE "Hades2Together"
 $commandsPath = Join-Path $control "commands.txt"
 $statusPath = Join-Path $control "status.txt"
 $lastReadOnlyStatus = ""
-if (!$Command -or $Command[0] -cne 'profile') {
+$campaignMilestones = $Command.Count -ge 2 -and $Command[0] -ceq 'campaign' -and $Command[1] -ceq 'milestones'
+if (!$campaignMilestones -and (!$Command -or $Command[0] -cne 'profile')) {
     New-Item -ItemType Directory -Force -Path $control | Out-Null
 }
 
@@ -139,8 +140,16 @@ if ($Command -and $Command.Count -gt 0) {
             if ($action -ceq 'help' -and $Command.Count -eq 2) {
                 Write-Output 'campaign run <id> [main|epilogue] [--rooms <1..999>] | status <id> | report <id>'
                 Write-Output 'campaign kill-player <id> <seat> [mapGeneration]'
+                Write-Output 'campaign milestones [<id>] [--journal <directory>] [--segment <index.json>] [--prepared <milestone=directory>] [--json]'
                 Write-Output 'Run defaults to epilogue. A room limit produces diagnostic evidence. Repeat the same run command to resume its still-live world.'
+                Write-Output 'Milestones replays the journal and reads independent results without starting a stage or submitting actions.'
                 exit 0
+            }
+            if ($action -ceq 'milestones') {
+                $app = Get-CampaignPython
+                $arguments = @($Command | Select-Object -Skip 2)
+                & $app.python -B $app.runner milestones --store (Get-StageStore) @arguments
+                exit $LASTEXITCODE
             }
             $id = $Command[2]
             if (-not (Test-StageId $id)) { throw 'Use h2t.ps1 campaign help. A valid stage ID is required.' }

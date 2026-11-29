@@ -628,6 +628,7 @@ class Evidence:
         self.room_party = None
         self.milestones = {}
         self.nights = defaultdict(list)
+        self.guardian_milestones = {}
         self.active_bosses = set()
         self.completed_bosses = {}
         self.clears = set()
@@ -4928,6 +4929,10 @@ class Evidence:
             self.active_bosses.remove(identity)
             del self.completed_bosses[identity]
             boss_map = identity[2]
+            self.guardian_milestones.setdefault(boss_map[0], {
+                "map": boss_map, "generation": identity[0], "night": identity[1],
+                "encounter": identity[3], "record": record,
+            })
             for route, order in ROUTES.items():
                 chain = self.nights[(route, identity[1])]
                 if len(chain) < len(order) and boss_map[0] == order[len(chain)]:
@@ -5253,12 +5258,14 @@ def request_player_defeat(args):
 
 
 class Journal:
-    def __init__(self, directory, owner):
+    def __init__(self, directory, owner, *, read_only=False):
         self.directory = directory
         self.owner = owner
         self.path = physical(directory / "events.jsonl")
         self.defeat_path = physical(directory / "player-defeat.json")
         self.evidence = Evidence("native")
+        self.read_only = read_only
+        self.partial_tail = False
         self.seq = 0
         self.latest = None
         self.terminal = None
@@ -5295,11 +5302,13 @@ class Journal:
         self.recorded_anomaly_switch_returns = 0
         self.recorded_chronos_dialogues = 0
         if self.path.exists():
-            with self.open_event_log("r+b") as file:
+            with self.open_event_log("rb" if read_only else "r+b") as file:
                 while line := file.readline():
                     if not line.endswith(b"\n"):
                         # A killed writer can leave a partial final record.
-                        file.truncate(file.tell() - len(line))
+                        self.partial_tail = True
+                        if not read_only:
+                            file.truncate(file.tell() - len(line))
                         break
                     self.apply(json.loads(line))
 
@@ -5314,7 +5323,7 @@ class Journal:
                 sharing = (os.name == "nt" and error.errno == errno.EACCES
                            and getattr(error, "winerror", None) in {None, 32, 33})
                 if not sharing or attempt == attempts - 1:
-                    operation = "append" if mode == "ab" else "recovery"
+                    operation = {"ab": "append", "rb": "read", "r+b": "recovery"}[mode]
                     detail = f"cannot open Campaign event log for {operation}: {error.strerror}"
                     raise EventLogOpenError(error.errno, detail, str(self.path)) from error
                 time.sleep(0.05)
@@ -5645,6 +5654,7 @@ class Journal:
         self.prequeue_rejection = None
 
     def add(self, kind, **values):
+        require(not self.read_only, "The campaign journal is read-only")
         event = dict(seq=self.seq + 1, at=time.time(), kind=kind, runId=self.owner["runId"], **values)
         # Validate before append. A failed observation is logged as diagnosis,
         # leaving the last confirmed evidence prefix available to a restart.
@@ -6418,8 +6428,31 @@ def run(args):
     return 0 if status in {"pass", "diagnostic"} else 1
 
 
+def load_milestone_journal(directory, expected_id):
+    if expected_id is not None:
+        require(ID.fullmatch(expected_id) and not re.fullmatch(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])", expected_id),
+                "Use a valid Campaign ID")
+    owner_path = physical(directory / "owner.json")
+    with owner_path.open(encoding="utf-8-sig") as file:
+        owner = json.load(file)
+    require(isinstance(owner, dict) and owner.get("schema") == 1
+            and re.fullmatch(r"[0-9a-f]{32}", owner.get("runId", ""))
+            and ID.fullmatch(owner.get("id", "")) and (not expected_id or owner["id"] == expected_id),
+            "The campaign owner does not match the requested journal")
+    require(physical(directory / "events.jsonl").is_file(), "The campaign journal has no events.jsonl")
+    return Journal(directory, owner, read_only=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    if sys.argv[1:2] == ["milestones"]:
+        from milestones import main as show_milestones
+
+        try:
+            return show_milestones(sys.argv[2:], load_milestone_journal)
+        except (Blocked, KeyError) as error:
+            print(f"Campaign milestones could not replay the journal: {error}", file=sys.stderr)
+            return 2
     if sys.argv[1:2] == ["kill-player"]:
         parser.add_argument("op", choices=("kill-player",))
         parser.add_argument("id")
