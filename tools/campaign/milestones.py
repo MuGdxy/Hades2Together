@@ -87,6 +87,9 @@ def catalog():
                             "prepare": stage_prepare("Guardian", variant=guardian),
                             "verify": (".\\tools\\h2t.ps1 stage status <id> and stage env <id> "
                                        "guardian <request> <generation> <offered-token>")}
+            if route == "surface":
+                entries[key]["verify"] = "python -B tools/campaign/guardian_scene.py drive <id> <recording-directory>"
+                entries[key]["verifyScope"] = f"Seed resource:Mixer{biome}Boss=0 for wallet readback. See docs/stage-setup.md."
     return entries
 
 

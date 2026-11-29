@@ -244,6 +244,47 @@ if ($offer) {
 
 守卫包从禁用读写存档的新局直接加载所选原版房间。该次起点和战斗结果归属 `Guardian` 场景，独立于从原版开场开始的战役进度。
 
+#### 地表单场复跑与只读复验
+
+地表四位守卫各有独立起点。选择要验的守卫，给它的原材料设置零余额，再用公开 CLI 启动场景并连接四席。例如复跑普罗米修斯，只需准备这一房。
+
+```powershell
+.\tools\h2t.ps1 stage prepare p-check Guardian Prometheus -Prerequisite @('resource:MixerPBoss=0')
+.\tools\h2t.ps1 stage status p-check
+# 看到 staged 后启动，权威开始轮询后连接四席。
+.\tools\h2t.ps1 stage start p-check
+.\tools\h2t.ps1 stage connect p-check all
+python -B tools/campaign/guardian_scene.py drive p-check .\evidence\prometheus
+```
+
+| 守卫 | 首领房 | 领取后应增加的材料 |
+| --- | --- | --- |
+| Polyphemus | `N_Boss01` | `MixerNBoss` |
+| Eris | `O_Boss01` | `MixerOBoss` |
+| Prometheus | `P_Boss01` | `MixerPBoss` |
+| Typhon | `Q_Boss01` | `MixerQBoss` |
+
+驱动使用同一个 `stage status` 和 `stage env <id> guardian …` 入口。它在四席可操作后，提交指向实际守卫的 `clear`，处理该战发布的原对白或 `RunClear` 按钮，核对原遭遇完成、原物件领取回调及余额增加，再过原房指派的出口。抵达证据包括下一房载入和原四个 TCP 连接重新绑定。采集来自 `serve` 专服，四席通过托管 TCP 客户端连接。中断后重复相同的 `drive` 命令即可在同一进程、同一目录接续。超时时可在 `views.jsonl` 和 `commands.jsonl` 查看最后的原报价、请求和失败原因。
+
+提丰止风用同一场验证普通掉落与额外掉落。只预置已拥有的止风咒和两种资源的零余额。受测击败记录应由原胜利回调首次写入。
+
+```powershell
+.\tools\h2t.ps1 stage prepare q-storm-check Guardian Typhon -Prerequisite @('world-upgrade:WorldUpgradeStormStop','resource:MixerQBoss=0','resource:MixerMythic=0')
+.\tools\h2t.ps1 stage status q-storm-check
+.\tools\h2t.ps1 stage start q-storm-check
+.\tools\h2t.ps1 stage connect q-storm-check all
+python -B tools/campaign/guardian_scene.py drive q-storm-check .\evidence\typhon
+```
+
+成功时 `verified` 目录含单场结果和里程碑索引。止风场另核原 `CheckTyphonReward` 回调、`TyphonDefeatedWithStormStop` 的变化，以及两个不同物件各自的原 `UseConsumableItem` 和钱包增量。可以在游戏关闭时复验封存的 `authority.json`、`views.jsonl` 和 `commands.jsonl`。单用 `replay` 只读原文件。加 `--out` 会把重新生成的索引写到指定位置，加 `--check-decisions` 可用当前驱动逐项核对记录中的选择。
+
+```powershell
+python -B tools/campaign/guardian_scene.py replay .\evidence\typhon --check-decisions --out .\verified\typhon
+.\tools\h2t.ps1 campaign milestones --segment .\verified\typhon\guardian_typhon.json --segment .\verified\typhon\typhon_after_storm_stop.json
+```
+
+逐房验收会保留各自的进程、房间与四席连接。查询同夜连续路线时，使用该战役的 `campaign milestones --journal`。
+
 ### 十字路口奖励操作
 
 分别准备所需场景，启动后检查 `roomReady`、`giftFixture.ready` 或 `gardenReady`，再运行 `stage connect <id> all`。连接状态由 `partyReady` 单独报告。莫罗斯和朵拉场景在访客的原生角色首次绑定时，将其一次性放到原版交互物附近。`hubProximity` 显示当前距离和范围。花园的预植场景在四席保留后记录本次预植的受益名单，见 `gardenCaptured`。
