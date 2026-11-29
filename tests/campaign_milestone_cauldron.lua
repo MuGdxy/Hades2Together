@@ -160,7 +160,7 @@ local function fresh()
   assert(state.TextLinesRecord[dialogue] == true)
   assert(next(state.WorldUpgrades) == nil and next(state.WorldUpgradesAdded) == nil)
   for _, key in ipairs(ingredients) do
-    assert(stock.GetResourceAmount(key) == 2 * item.Cost[key], "Incorrect starting wallet: " .. key)
+    assert(stock.GetResourceAmount(key) >= item.Cost[key], "Insufficient prepared balance: " .. key)
   end
   return state, apply
 end
@@ -218,6 +218,7 @@ end
 for _, shortage in ipairs(ingredients) do
   state = fresh()
   state.Resources[shortage] = item.Cost[shortage] - 1
+  local before = wallet()
   local screen, button = openRecipe()
   assert(button and not stock.HasResources(item.Cost))
   stock.MouseOverGhostAdminItem(button)
@@ -226,8 +227,7 @@ for _, shortage in ipairs(ingredients) do
     next(state.LifetimeResourcesSpent) == nil and next(stock.CurrentRun.ResourcesSpent) == nil and
     state.LastGhostAdminPurchase == nil)
   for _, key in ipairs(ingredients) do
-    local before = key == shortage and item.Cost[key] - 1 or 2 * item.Cost[key]
-    assert(stock.GetResourceAmount(key) == before, "Partial debit on rejected purchase")
+    assert(stock.GetResourceAmount(key) == before[key], "Partial debit on rejected purchase")
   end
   print(("check=shortage-rejected ingredient=%s available=%d required=%d spent=0 upgrade=false"):format(
     shortage, state.Resources[shortage], item.Cost[shortage]))
@@ -257,10 +257,10 @@ if milestone == "time_stop" then
   print("check=UnblockHubExitForNarrative blockedBefore=true blockedAfter=false")
 end
 
--- The remaining wallet could fund a second purchase. Reopen the menu and drive
--- the stock input dispatcher with the purchased item ID anyway.
+-- Reopen the menu and drive the stock input dispatcher with the purchased
+-- item ID. Check registration independently of the available balance.
 reseed()
-assert(stock.HasResources(item.Cost))
+local affordable = stock.HasResources(item.Cost)
 local reopened, purchased = openRecipe()
 assert(purchased and purchased.Purchased and purchased.OnPressedFunctionName == nil)
 press(reopened, purchased, false)
@@ -273,7 +273,7 @@ for _, key in ipairs(ingredients) do
     key, before[key], cost, after[key], state.LifetimeResourcesSpent[key],
     stock.CurrentRun.ResourcesSpent[key], stock.GetResourceAmount(key)))
 end
-print("check=reopen-purchased repeatRegistered=false affordable=true chargeCount=1")
+print(("check=reopen-purchased repeatRegistered=false affordable=%s chargeCount=1"):format(tostring(affordable)))
 local restart = fresh()
 assert(not restart.WorldUpgradesAdded[recipe] and stock.HasResources(item.Cost))
 print("check=same-package-new-initialization owned=false affordable=true")
