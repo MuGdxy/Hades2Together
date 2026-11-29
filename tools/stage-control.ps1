@@ -350,6 +350,9 @@ function Get-StageView([string]$Store, [string]$Id) {
         quest = @($rows | Where-Object { $_ -cmatch '^quest=' } | ForEach-Object { Get-StageFields $_ });
         hub = @($rows | Where-Object { $_ -cmatch '^(hubQuest|hubQuestCredit|hubWallet|hubSpend|hubGift|gardenPlot|gardenOutcome|gardenCredit|giftFixture|hubProximity)=' } |
             ForEach-Object { Get-StageFields $_ }) }
+    $prerequisites = @($rows | Where-Object { $_ -cmatch '^stagePrerequisite=' } |
+        ForEach-Object { Get-StageFields $_ })
+    if ($prerequisites.Count) { $view.prerequisites = $prerequisites }
     if ($package.preset -ceq 'Campaign') {
         $startFile = Get-StageItem "$root/authority-start.txt"
         $view.authorityStart = if ($startFile) { [IO.File]::ReadAllText($startFile.FullName).Trim() }

@@ -70,12 +70,36 @@ local function questState(report, stock)
   return unclaimed and complete and status == "Complete", unclaimed and not complete and status == "Unlocked"
 end
 
+local function writePrerequisites(report, stock)
+  local profile, run = stock.GameState, stock.CurrentRun
+  for _, row in ipairs(profile and profile.H2TStagePrerequisites or {}) do
+    local key = row.key
+    local record = profile[row.field]
+    local current = record and record[key]
+    if row.kind == "dialogue" then current = current == true else current = current or 0 end
+    report:write(("stagePrerequisite=%s key=%s requested=%s seeded=%s current=%s"):format(
+      row.kind, key, tostring(row.requested), tostring(row.seeded), tostring(current)))
+    if row.kind == "resource" then
+      report:write((" lifetimeSeeded=%d lifetimeCurrent=%d runGained=%d runSpent=%d"):format(row.lifetimeSeeded,
+        profile.LifetimeResourcesGained[key] or 0, run and run.ResourcesGained and run.ResourcesGained[key] or 0,
+        run and run.ResourcesSpent and run.ResourcesSpent[key] or 0))
+    else
+      local runRecord = run and run[row.field]
+      local runValue = runRecord and runRecord[key]
+      if row.kind == "dialogue" then runValue = runValue == true else runValue = runValue or 0 end
+      report:write(" run=", tostring(runValue))
+    end
+    report:write("\n")
+  end
+end
+
 function StageReport.write(report, game, doraReady)
   local stock = rom.game
   local actors = game:ReadActors()
   local room = actors.room
   local saveDisabled = type(stock.GetConfigOptionValue) == "function"
     and stock.GetConfigOptionValue({ Name = "AllowSaveLoad" }) == false
+  if saveDisabled then writePrerequisites(report, stock) end
   local expectedMap = room and (stage == "Campaign" or room.name == stageMap
     or stage == "RoomBoundary" and stageMap == "F_Combat01" and room.name == "F_Combat02")
   local roomReady = saveDisabled and expectedMap and game:IsRoomReady(room.name) or false

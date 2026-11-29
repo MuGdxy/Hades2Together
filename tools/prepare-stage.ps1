@@ -10,7 +10,8 @@ param(
     [ValidateSet('Combat', 'DoorReady', 'BoonReady')][string]$CombatState = 'Combat',
     [ValidateSet('Affordable', 'Unaffordable', 'Ineligible')][string]$DoraState = 'Affordable',
     [ValidateSet('HandoffBefore', 'HandoffAfter', 'HandoffGuestDown', 'HandoffPrimaryDown', 'DepartureReady', 'Departed', 'Returned')][string]$BoundaryState,
-    [string]$Guardian
+    [string]$Guardian,
+    [string[]]$Prerequisite
 )
 $ErrorActionPreference = 'Stop'
 $Stage = switch ($Stage) {
@@ -78,6 +79,25 @@ $map = if ($BoundaryState) { $boundaryMaps[$BoundaryState] }
     elseif ($Stage -eq 'F_Combat01') { 'F_Combat01' } else { 'Hub_Main' }
 $hubMap = $map -in 'Hub_Main', 'Hub_PreRun'
 $emptyCombat = $selectedCombatState -in 'DoorReady', 'BoonReady' -or ($BoundaryState -and !$hubMap)
+if ($Prerequisite -and $Stage -eq 'Campaign') {
+    throw '-Prerequisite requires an independent stage; Campaign keeps its stock starting profile.'
+}
+$prerequisites = @(foreach ($entry in $Prerequisite) {
+    if ($entry -cmatch '\A(resource|uses|enemy-kills|npc-conversations):([A-Za-z][A-Za-z0-9_]{0,95})=(0|[1-9][0-9]{0,9})\z' -and
+        [long]$Matches[3] -le 2147483647) {
+        @{ Kind = $Matches[1]; Key = $Matches[2]; Value = [int]$Matches[3] }
+    } elseif ($entry -cmatch '\Adialogue:([A-Za-z][A-Za-z0-9_]{0,95})\z') {
+        @{ Kind = 'dialogue'; Key = $Matches[1]; Value = $true }
+    } else {
+        throw "Invalid -Prerequisite '$entry'. Use resource|uses|enemy-kills|npc-conversations:ID=COUNT or dialogue:ID."
+    }
+})
+$seenPrerequisites = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+foreach ($entry in $prerequisites) {
+    if (!$seenPrerequisites.Add("$($entry.Kind):$($entry.Key)")) {
+        throw "Duplicate -Prerequisite: $($entry.Kind):$($entry.Key)."
+    }
+}
 $game = (Resolve-Path -LiteralPath $GameRoot).Path.TrimEnd('\')
 $loader = (Resolve-Path -LiteralPath $PlayerLoader).Path
 $dependencies = (Resolve-Path -LiteralPath $LoaderPlugins).Path
@@ -118,16 +138,31 @@ function Replace-Once([string]$Text, [string]$Pattern, [string]$Replacement, [st
     return $anchor.Replace($Text, $Replacement, 1)
 }
 
+if ($prerequisites.Count) {
+    $rows = foreach ($entry in $prerequisites) {
+        $value = if ($entry.Kind -ceq 'dialogue') { 'true' } else { $entry.Value.ToString([Globalization.CultureInfo]::InvariantCulture) }
+        '    {{ kind = "{0}", key = "{1}", requested = {2} }},' -f $entry.Kind, $entry.Key, $value
+    }
+    $prerequisiteLua = [IO.File]::ReadAllText("$PSScriptRoot/stages/stage-prerequisites.lua").
+        Replace('__H2T_PREREQUISITES__', ($rows -join "`n"))
+}
 if ($hubMap -or $emptyCombat) {
     $roomLogic = [IO.File]::ReadAllText("$game/Content/Scripts/RoomLogic.lua")
 }
 if ($hubMap) {
+    $hubBootstrap = [IO.File]::ReadAllText("$PSScriptRoot/stages/hub-start.lua").
+        Replace('__H2T_MOROS_STATE__', $selectedMorosState).
+        Replace('__H2T_DORA_STATE__', $selectedDoraState).
+        Replace('__H2T_GARDEN_STATE__', $selectedGardenState).
+        Replace('__H2T_MAP__', $map).Replace('__H2T_BOUNDARY__', $BoundaryState)
+    if ($prerequisites.Count) {
+        $hubBootstrap = Replace-Once $hubBootstrap '(?m)^  stageInitialized, initialHubEntry = true, true' (
+            "  applyStagePrerequisites()`n" + '$0'
+        ) 'hub prerequisite entry'
+        $hubBootstrap = $prerequisiteLua + "`n" + $hubBootstrap
+    }
     $roomLogic = Replace-Once $roomLogic '(?m)^OnPreThingCreation\b' (
-        [IO.File]::ReadAllText("$PSScriptRoot/stages/hub-start.lua").
-            Replace('__H2T_MOROS_STATE__', $selectedMorosState).
-            Replace('__H2T_DORA_STATE__', $selectedDoraState).
-            Replace('__H2T_GARDEN_STATE__', $selectedGardenState).
-            Replace('__H2T_MAP__', $map).Replace('__H2T_BOUNDARY__', $BoundaryState) + "`nOnPreThingCreation"
+        $hubBootstrap + "`nOnPreThingCreation"
     ) 'RoomLogic pre-creation callback'
     $roomLogic = Replace-Once $roomLogic '(\t\tlocal roomData = RoomData\[mapName\]\r?\n\t\t)if GameState == nil then' (
         ('$1if mapName == "' + $map + '" and not stageInitialized then') +
@@ -167,6 +202,15 @@ if ($guardianPreset) {
         "`n`t`t`tstartGuardianStage(mapName)`n`t`telse`n`t`t`t" +
         'StartNewRun( nil, { RoomName = mapName, StartingBiome = "F" } )' + "`n`t`tend"
     ) 'Guardian initial run creation'
+}
+if ($prerequisites.Count -and !$hubMap) {
+    if (!$runLogic) { $runLogic = [IO.File]::ReadAllText("$game/Content/Scripts/RunLogic.lua") }
+    $runLogic = Replace-Once $runLogic '(?m)^function StartNewGame\b' (
+        $prerequisiteLua + "`n" + '$0'
+    ) 'RunLogic prerequisite helper'
+    $runLogic = Replace-Once $runLogic '(?m)(^function StartNewGame\( mapName \)[\s\S]*?^\tGameStateInit\(\))' (
+        '$1' + "`n`tapplyStagePrerequisites()"
+    ) 'RunLogic fresh profile'
 }
 $menu = [IO.File]::ReadAllText("$repo/src/hack/menu.lua")
 if ($Stage -in 'Campaign', 'Guardian') {
@@ -276,7 +320,9 @@ foreach ($item in Get-ChildItem -LiteralPath "$game/Content") {
     }
 }
 if ($hubMap -or $emptyCombat) { [IO.File]::WriteAllText("$content/Scripts/RoomLogic.lua", $roomLogic) }
-if ($emptyCombat -or $guardianPreset) { [IO.File]::WriteAllText("$content/Scripts/RunLogic.lua", $runLogic) }
+if ($emptyCombat -or $guardianPreset -or ($prerequisites.Count -and !$hubMap)) {
+    [IO.File]::WriteAllText("$content/Scripts/RunLogic.lua", $runLogic)
+}
 $plugin = "$plugins/MuGdxy-Hades2Together"
 Copy-Item -LiteralPath "$repo/src" -Destination $plugin -Recurse
 [IO.File]::WriteAllText("$plugin/hack/menu.lua", $menu)
@@ -364,4 +410,5 @@ $prepared = [ordered]@{
     StageCommand = "$root/stage.ps1"
 }
 if ($guardianPreset) { $prepared.Guardian = $Guardian }
+if ($prerequisites.Count) { $prepared.Prerequisites = $prerequisites }
 [pscustomobject]$prepared
