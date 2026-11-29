@@ -485,7 +485,7 @@ local function postBossChronos(ctx, object, id)
   return config.stageName == "Campaign" and ctx.load.name == "F_PostBoss01" and not ctx.world.dream
     and encounter and encounter.Name == "Story_Chronos_01" and encounter.Completed == true
     and id == 561902 and object.Name == "NPC_Chronos_01" and object.OnUsedFunctionName == "UseNPC"
-    and g.ActiveEnemies and g.ActiveEnemies[id] == object and ctx.run.SpawnedChronosForTaunt == true
+    and g.ActiveEnemies and g.ActiveEnemies[id] == object
 end
 
 local function storyDialogue(ctx)
