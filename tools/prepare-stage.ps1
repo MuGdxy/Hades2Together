@@ -86,10 +86,10 @@ $prerequisites = @(foreach ($entry in $Prerequisite) {
     if ($entry -cmatch '\A(resource|uses|enemy-kills|npc-conversations):([A-Za-z][A-Za-z0-9_]{0,95})=(0|[1-9][0-9]{0,9})\z' -and
         [long]$Matches[3] -le 2147483647) {
         @{ Kind = $Matches[1]; Key = $Matches[2]; Value = [int]$Matches[3] }
-    } elseif ($entry -cmatch '\Adialogue:([A-Za-z][A-Za-z0-9_]{0,95})\z') {
-        @{ Kind = 'dialogue'; Key = $Matches[1]; Value = $true }
+    } elseif ($entry -cmatch '\A(dialogue|world-upgrade):([A-Za-z][A-Za-z0-9_]{0,95})\z') {
+        @{ Kind = $Matches[1]; Key = $Matches[2]; Value = $true }
     } else {
-        throw "Invalid -Prerequisite '$entry'. Use resource|uses|enemy-kills|npc-conversations:ID=COUNT or dialogue:ID."
+        throw "Invalid -Prerequisite '$entry'. Use resource|uses|enemy-kills|npc-conversations:ID=COUNT or dialogue|world-upgrade:ID."
     }
 })
 $seenPrerequisites = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -140,7 +140,7 @@ function Replace-Once([string]$Text, [string]$Pattern, [string]$Replacement, [st
 
 if ($prerequisites.Count) {
     $rows = foreach ($entry in $prerequisites) {
-        $value = if ($entry.Kind -ceq 'dialogue') { 'true' } else { $entry.Value.ToString([Globalization.CultureInfo]::InvariantCulture) }
+        $value = if ($entry.Value -is [bool]) { 'true' } else { $entry.Value.ToString([Globalization.CultureInfo]::InvariantCulture) }
         '    {{ kind = "{0}", key = "{1}", requested = {2} }},' -f $entry.Kind, $entry.Key, $value
     }
     $prerequisiteLua = [IO.File]::ReadAllText("$PSScriptRoot/stages/stage-prerequisites.lua").

@@ -62,6 +62,8 @@ $case.Prerequisites
 
 `$case.Prerequisites` 是准备请求。启动后，`status` 的 `stagePrerequisite` 行记录原版字段的初始读回 `seeded` 和当下读回 `current`。材料行另外报告当前局真实取得与消耗 `runGained/runSpent`，其余行以 `run` 显示此局的记录。用游戏里的原版使用动作触发下一档，然后再次读 `status`。在上例中，原版命运清单的奖励需另行按领取，观察 `quest=QuestUnlockMoros` 变为 `CashedOut`、主位花蜜从 0 变为 1。测试预设不会调用原版领取或补写其回执。
 
+`world-upgrade:WorldUpgradeStormStop` 可为独立场景准备已解锁的止风咒。这个选项接受安装版 `WorldUpgradeData` 中的升级 ID，通过原 `UnlockWorldUpgrade` 设置初始解锁。状态中的 `seeded`、`current`、`owned` 与 `run` 分别记录初始解锁、当前记录、当前持有及本局新增。
+
 若只想离线核对计数和读回，在准备上述包之后运行 `texlua tests/stage_prerequisites.lua "$game\Content\Scripts" $case.Root`。用例执行安装版的计数、资格判定与领取函数，检查准备值 3 与一次原版计数后的 4。
 
 ### 釜中四项原版结算的离线复验

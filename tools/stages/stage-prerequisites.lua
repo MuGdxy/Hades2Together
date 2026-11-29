@@ -13,7 +13,7 @@ __H2T_PREREQUISITES__
   }
   local fields = {
     resource = "Resources", uses = "UseRecord", ["enemy-kills"] = "EnemyKills",
-    ["npc-conversations"] = "NPCInteractions", dialogue = "TextLinesRecord",
+    ["npc-conversations"] = "NPCInteractions", dialogue = "TextLinesRecord", ["world-upgrade"] = "WorldUpgradesAdded",
   }
   -- Validate all subjects before setting any starting value.
   for _, row in ipairs(rows) do
@@ -24,6 +24,10 @@ __H2T_PREREQUISITES__
       valid = resource and not resource.RunResource
     elseif row.kind == "dialogue" then
       valid = TextLinesCache and TextLinesCache[key]
+    elseif row.kind == "world-upgrade" then
+      valid = WorldUpgradeData and WorldUpgradeData[key] and type(UnlockWorldUpgrade) == "function"
+        and type(GameState.WorldUpgrades) == "table" and type(GameState.WorldUpgradesViewed) == "table"
+        and type(GameState.WorldUpgradesRevealed) == "table"
     elseif row.kind == "uses" then
       valid = EnemyData[key] or ObstacleData[key] or ConsumableData[key]
     else
@@ -38,7 +42,11 @@ __H2T_PREREQUISITES__
     local key = row.key
     local record = GameState[row.field]
     -- Lua treats zero as true. Keep the stock absent-entry representation.
-    record[key] = row.requested ~= 0 and row.requested or nil
+    if row.kind == "world-upgrade" then
+      UnlockWorldUpgrade(key)
+    else
+      record[key] = row.requested ~= 0 and row.requested or nil
+    end
     row.seeded = record[key] or 0
     if row.kind == "resource" then
       local gained, spent = GameState.LifetimeResourcesGained, GameState.LifetimeResourcesSpent
