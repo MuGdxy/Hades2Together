@@ -1068,6 +1068,7 @@ local survivorLease = { seat = 4, slot = session.slots[4], actor = { ObjectId = 
   targets = { [secondLoot.ObjectId] = { object = secondLoot, handler = "UseLoot", zeroCosts = "Money/0" } },
   blocked = { [purchased.ObjectId] = { object = purchased, handler = "UseLoot", reason = "stock_resource_cost_paid" } } }
 secondLoot.ResourceCosts = { Money = 0 }
+secondLoot.GodLoot = true
 local priorSubmit, priorLocation, priorDistance = game.SubmitInput, game.location, g.GetDistance
 game.CampaignActorlessDownSeats = function() return "2/3" end
 game.CampaignSurvivorUse = function(_, gen, seat, prior)
@@ -1095,6 +1096,7 @@ rows = publish()
 local guestUse = assert(find(rows, "key", secondLoot.Name, "interact"))
 assert(guestUse.mode == "survivorUse" and guestUse.survivorSeat == "4" and guestUse.survivorActor == "24")
 assert(guestUse.zeroCosts == "Money/0" and guestUse.cost == nil)
+assert(not guestUse.godLoot and not guestUse.requiredLootRetry)
 local paidReason = assert(find(rows, "key", purchased.Name, "survivorBlocked"))
 assert(paidReason.value == "stock_resource_cost_paid" and paidReason.id == tostring(purchased.ObjectId))
 assert(find(rows, "campaignWorld", "1").downSeats == "2/3")
@@ -1118,6 +1120,8 @@ rows = publish()
 assert(find(rows, "campaignWorld", "1").downSeats == "2/3" and find(rows, "campaignWorld", "1").primaryDown == "false")
 local ordinaryPickup = assert(find(rows, "key", secondLoot.Name, "interact"))
 assert(ordinaryPickup.mode == "use" and ordinaryPickup.required == "true" and ordinaryPickup.cost == "Money/0")
+assert(ordinaryPickup.purpose == "godBoonPickup" and ordinaryPickup.godLoot == "true"
+  and ordinaryPickup.useApproachRange == "120" and not ordinaryPickup.requiredLootRetry)
 game.CampaignSurvivorUse, game.CampaignActorlessDownSeats, game.BindHero = nil, nil, nil
 game.SubmitInput, game.location, g.GetDistance = priorSubmit, priorLocation, priorDistance
 g.CurrentLootData, g.LootObjects, g.MapState.RoomRequiredObjects = nil, {}, {}
