@@ -1,8 +1,10 @@
--- Run with texlua tests/campaign_teleport.lua <installed scripts> [G299 frozen frame].
+-- Run with texlua tests/campaign_teleport.lua <installed scripts> [G299 frozen frame] [old adapter] [G309 ledger].
 package.path = "./src/?.lua;" .. package.path
 import = function(path) return require((path:gsub("%.lua$", ""):gsub("/", "."))) end
 local Session = import("protocol/session.lua")
+local Game = import("hack/game.lua")
 local stock, archive = assert(arg[1]), arg[2]
+local previous, campLedger = arg[3], arg[4]
 local function read(path)
   local file = assert(io.open(path, "rb"))
   local content = file:read("*a")
@@ -11,6 +13,8 @@ local function read(path)
 end
 local template = read(stock .. "/RoomLogic.lua")
 local useDoor = assert(template:match("(function AttemptUseDoor%b().-)function CheckSpecialDoorRequirement"))
+local switchRoom = assert(read(stock .. "/DeathLoopLogic.lua"):match(
+  "(function DeathAreaSwitchRoom%b().-)function SetupCamera"))
 assert(read(stock .. "/RoomPresentation.lua"):find("OnlyIfDestinationExits = true", 1, true))
 if archive then
   local frame = read(archive)
@@ -18,9 +22,18 @@ if archive then
   assert(offer:find("distance=2481", 1, true) and offer:find("id=558528", 1, true))
   assert(offer:find("destination=G_Combat20", 1, true))
 end
+if campLedger then
+  local frame = read(campLedger)
+  assert(frame:find("campaignOffer=c10933 ", 1, true) and frame:find("id=391697", 1, true))
+  assert(frame:find("distance=5683", 1, true) and frame:find("heroDead=true", 1, true))
+  assert(frame:find("r119dc84753594c969eaa782c4c45518a", 1, true))
+  assert(frame:find("pressed=false", 1, true) and frame:find("action_scope_changed", 1, true))
+end
 
 local function fixture(case)
-  local campaign = dofile("tools/stages/campaign-actions.lua")
+  local oldHub = case == "hub_old"
+  local hub = case:match("^hub") ~= nil
+  local campaign = dofile(oldHub and previous or "tools/stages/campaign-actions.lua")
   local session = Session.new("serve")
   config = { stageName = "Campaign", stageMap = "F_Opening01", stagePlayerSeats = {} }
   for seat = 1, 4 do
@@ -45,22 +58,42 @@ local function fixture(case)
   if survivor then hero.Health = 0 end
   local target = collecting and item or talking and npc or door
   local targetX, targetY = 2124, 13943
+  local generation = hub and 309 or 299
+  if hub then
+    hero.Health, hero.IsDead = 30, true
+    room.Name, room.Encounter, destination.Name = "Hub_Main", nil, "Hub_PreRun"
+    door.Name, door.ObjectId, door.OnUseEvents = "PreRunExit", 391697, nil
+    door.AutoActivate, door.OnUsedFunctionName = true, "DeathAreaSwitchRoom"
+    door.OnUsedFunctionArgs = { Name = destination.Name }
+    door.InteractOffsetX, door.InteractOffsetY, door.InteractDistance = 45, 135, 320
+    targetX, targetY = 7778, 10755
+  end
   local mapState = { ActiveUseTarget = target } -- A stale modeled focus alone must not press from far away.
   local run = { Hero = hero, CurrentRoom = room }
-  local loaded = { name = room.Name, room = room, generation = 299, mapState = mapState }
-  local g = setmetatable({ CurrentRun = run, SessionMapState = mapState, SessionState = { MapLoads = 299 },
+  local loaded = { name = room.Name, room = room, generation = generation, mapState = mapState }
+  local g = setmetatable({ CurrentRun = run, SessionMapState = mapState, SessionState = { MapLoads = generation },
     MapState = { RoomRequiredObjects = target ~= door and { [target.ObjectId] = target } or {},
       OfferedExitDoors = target == door and { [door.ObjectId] = door } or {} },
     ActiveEnemies = {}, GameState = { UseRecord = {}, Resources = {} },
     RoomData = { BaseRoom = {} }, _worldTime = 0 }, { __index = _G })
   rom = { game = g }
+  if hub then
+    g.CurrentHubRoom, g.HubRoomData = room, { [room.Name] = room, [destination.Name] = destination }
+    g.MapState.ActiveObstacles, g.MapState.OfferedExitDoors = { [door.ObjectId] = door }, nil
+    g.SessionState.InFlashback = true
+  end
   local x, y, nativeFocus = 4555.6821289062, 14439.319335938, -1
+  if hub then x, y = targetX - 5683, targetY end
   if case == "near" then x, y, nativeFocus = targetX + 50, targetY, target.ObjectId end
   local teleports, presses, stockUses, probes = 0, 0, 0, 0
   local function noop() end
-  for _, name in ipairs({"SetPlayerInvulnerable", "SetPlayerVulnerable", "AddTimerBlock", "RemoveTimerBlock", "PlaySound"}) do
+  for _, name in ipairs({"SetPlayerInvulnerable", "SetPlayerVulnerable", "AddTimerBlock", "RemoveTimerBlock", "PlaySound",
+    "AddInputBlock", "RemoveInputBlock", "UseableOff", "ClearEffect", "LeaveHubRoomPresentation"}) do
     g[name] = noop
   end
+  g.ShallowCopyTable = function(tbl) return tbl end
+  local nativeAlive = true
+  g.IsAlive = function(args) return nativeAlive and (args.Id == hero.ObjectId or args.Id == actor.ObjectId) end
   g.GetConfigOptionValue = function() return false end
   g.IdExists = function(args) return args.Id == hero.ObjectId or args.Id == actor.ObjectId or args.Id == target.ObjectId end
   g.IsUseable = function(args) return args.Id == target.ObjectId and stockUses == 0 end
@@ -71,10 +104,16 @@ local function fixture(case)
   g.CheckSpecialDoorRequirement = noop
   g.IsLocationBlocked = function(args)
     assert(args.Id == actor.ObjectId and args.CheckUnits)
-    assert(math.abs(x + args.OffsetX - targetX) <= 65 and math.abs(y + args.OffsetY - targetY) <= 65)
+    assert(math.abs(x + args.OffsetX - targetX - (door.InteractOffsetX or 0)) <= 65)
+    assert(math.abs(y + args.OffsetY - targetY - (door.InteractOffsetY or 0)) <= 65)
     probes = probes + 1
     return case == "blocked" or probes == 1
   end
+  g.LoadMap = function(args)
+    assert(args.Name == destination.Name)
+    stockUses = stockUses + 1
+  end
+  assert(load(switchRoom, "installed DeathAreaSwitchRoom", "t", g))()
   g.Teleport = function(args)
     assert(args.Id == actor.ObjectId and args.DestinationId == target.ObjectId and args.OnlyIfDestinationExits)
     x, y = targetX + args.OffsetX, targetY + args.OffsetY
@@ -98,12 +137,17 @@ local function fixture(case)
     g.GameState.UseRecord[npc.Name] = 1
   end
   assert(load(useDoor, "installed AttemptUseDoor", "t", g))()
+  local bound = true
   local game = { session = session, hostSeat = 1, ActiveRoom = function() return loaded.room end,
     LoadedRoom = function() return loaded end,
-    NightStatus = function() return { phase = "active", generation = 24, roomId = loaded.generation } end,
-    InputAllowed = function() return true end, PrimaryAlive = function() return not survivor end,
+    NightStatus = function() return { phase = hub and "retired" or "active", generation = hub and 25 or 24,
+      roomId = loaded.generation } end,
+    InputAllowed = function() return true end, PrimaryAlive = hub and Game.PrimaryAlive or function() return not survivor end,
     ReadActors = function() return { enemies = {} } end,
-    BindHero = function(_, seat) return seat == actorSeat and actor.ObjectId or seat == 1 and hero.ObjectId end,
+    BindHero = function(_, seat)
+      if bound then return seat == actorSeat and actor.ObjectId or seat == 1 and hero.ObjectId end
+    end,
+    BoundGuestUnit = function(_, seat) return survivor and seat == actorSeat and actor or nil end,
     location = function(_, id) if id == actor.ObjectId then return x, y end return targetX, targetY end }
   if survivor then
     local entry = { object = item, handler = item.OnUsedFunctionName }
@@ -136,8 +180,20 @@ local function fixture(case)
     return table.concat(parts)
   end
   local token = assert(publish():match("campaignOffer=(%w+)"))
-  assert(campaign.submit(game, "campaign", {"env", "campaign", "interaction", "299", token}))
+  assert(campaign.submit(game, "campaign", {"env", "campaign", "interaction", tostring(generation), token}))
+  if case == "hub_killing" then mapState.HandlingDeath = true end
+  if case == "hub_unbound" then bound = false end
+  if case == "hub_dead" then nativeAlive = false end
+  if case == "hub_zero" then hero.Health = 0 end
   local rows = publish()
+  if hub and case ~= "hub" then
+    assert(teleports == 0 and presses == 0 and stockUses == 0, case)
+    assert(rows:find("pressed=false", 1, true), case)
+    if oldHub then
+      assert(rows:find("reason=action_scope_changed", 1, true) and rows:find("step=0", 1, true))
+    end
+    return
+  end
   if case == "blocked" then
     assert(rows:find("stock_target_unreachable", 1, true) and rows:find("pressed=false", 1, true))
     assert(teleports == 0 and presses == 0 and stockUses == 0)
@@ -148,6 +204,19 @@ local function fixture(case)
   if teleports > 0 then
     assert(rows:find("approachMethod=stock_teleport", 1, true))
     assert(not rows:find("pressed=true", 1, true))
+  end
+  if hub then
+    -- Native AutoActivate fires after local placement. The campaign submits no Use input.
+    assert(hero.IsDead and stockUses == 0)
+    g.DeathAreaSwitchRoom(door, door.OnUsedFunctionArgs)
+    rows = publish()
+    assert(stockUses == 1 and presses == 0 and not rows:find("stock_auto_transition_observed", 1, true))
+    g.CurrentHubRoom, g.SessionMapState, g.SessionState.MapLoads = destination, {}, generation + 1
+    loaded = { name = destination.Name, room = destination, generation = generation + 1, mapState = g.SessionMapState }
+    rows = publish()
+    assert(rows:find("stock_auto_transition_observed", 1, true) and rows:find("arrivedGeneration=310", 1, true))
+    assert(rows:find("pressed=false", 1, true) and rows:find("departureObserved=true", 1, true))
+    return
   end
   for _ = 1, 4 do rows = publish() end
   assert(presses == (survivor and 0 or 1) and stockUses == 1)
@@ -176,5 +245,7 @@ local function fixture(case)
   assert(rows:find("destination=G_Combat20", 1, true) and rows:find("pressed=true", 1, true))
 end
 
-for _, case in ipairs({"door", "blocked", "near", "item", "npc", "survivor"}) do fixture(case) end
+for _, case in ipairs({"door", "blocked", "near", "item", "npc", "survivor",
+    "hub", "hub_killing", "hub_unbound", "hub_dead", "hub_zero"}) do fixture(case) end
+if previous then fixture("hub_old") end
 print("ok Campaign teleport positions the original actor, then stock Use and adjacent arrival remain distinct")
