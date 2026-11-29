@@ -812,7 +812,8 @@ local function observeNativeUse(state, g, name, source, args, current)
   if fields.npcNavigationRevision and current ~= move.scope.hero then return end
   if (name == "UseScyllaPearl" or name == "OpenSpellScreen") and move.lease and current ~= move.lease.actor then return end
   local auto = fields.mode == "autoExit" and source.AutoActivate == true
-  if not (move.pressed or move.pressSubmitting or auto or move.lease and move.lease.dispatched) then return end
+  if not (move.pressed or move.pressSubmitting or move.directNPCDispatched
+    or auto or move.lease and move.lease.dispatched) then return end
   if exitObservers[name] then
     if move.action.kind == "exit" and (name ~= "DeathAreaSwitchRoom" or args and args.Name == fields.destination)
       and (not fields.startingBiome or args and (args.StartingBiome or "F") == fields.startingBiome)
@@ -1535,6 +1536,37 @@ local function survivorExitRetry(state, ctx, action)
   end
 end
 
+local function directChronosDistance(ctx, action)
+  local g, object, id = ctx.g, action.subject, action.id
+  local text = object.NextInteractLines
+  if action.key ~= "ChronosFirstMeeting" or not ctx.load or not postBossChronos(ctx, object, id)
+    or not ctx.world.inputAllowed or ctx.world.primaryDown or ctx.world.handlingDeath or ctx.room.Leaving
+    or ctx.screen or g.PlayingTextLines or g.AreScreensActive and g.AreScreensActive()
+    or not ctx.hero or not ctx.game:PrimaryAlive(ctx.room, ctx.hero) or not ctx.game.BindHero
+    or ctx.game:BindHero(ctx.game.hostSeat) ~= ctx.hero.ObjectId or g.IsAlive({ Id = ctx.hero.ObjectId }) ~= true
+    or not g.MapState.RoomRequiredObjects or g.MapState.RoomRequiredObjects[id] ~= object
+    or not useable(g, id) or object.InUse or object.IsDead or object.BlockUse or object.Exiting or object.ReceivingGift
+    or object.AutoActivate or object.DisableOnUse or object.ResourceCosts or object.BaseResourceCosts or object.HealthCost
+    or object.ManualRecordUse ~= true or next(object.OnUseEvents or {}) or object.NotifyName
+    or not text or text.Name ~= action.key or text.OnQueuedFunctionName ~= "ChronosNPCSetup"
+    or not text.OnQueuedFunctionArgs or text.OnQueuedFunctionArgs.RequiredRoomInteraction ~= true
+    or not eligible(g, object, object.OnUsedGameStateRequirements)
+    or not eligible(g, object, object.RoomRequiredGameStateRequirements)
+    or not g.IsTextLineEligible(ctx.run, object, text) or next(g.RequiredKillEnemies or {})
+    or #(ctx.game:ReadActors().enemies) ~= 0
+    or type(g.GetDistance) ~= "function" or type(g.UseNPC) ~= "function" or type(g.thread) ~= "function" then return end
+  if object.AggroedEnemyUseText and g.IsAggroedUnitBlockingInteract() then return end
+  -- NPCs.sjson gives this original NPC 300 interaction units. Its authored
+  -- hull contains a 90-unit disk even with its three-unit Thing offset.
+  -- Limit the private fallback to that distance from its body, not its focus.
+  local stockRange = math.min(tonumber(text.InteractDistance) or 300, 300)
+  local directRange = stockRange + 90
+  local distance = g.GetDistance({ Id = ctx.hero.ObjectId, DestinationId = id })
+  if type(distance) == "number" and distance >= 0 and distance < math.huge and stockRange > 0 then
+    return distance, directRange, stockRange
+  end
+end
+
 local function requiredDialogueRetry(state, ctx, new, old, previous, facts)
   local fields = new.fields
   if not fields.npcNavigationRevision or not ctx.world.inputAllowed or ctx.screen or ctx.g.PlayingTextLines
@@ -1554,11 +1586,29 @@ local function requiredDialogueRetry(state, ctx, new, old, previous, facts)
     retry = { request = previous.request, scope = ctx, subject = new.subject, dialogue = new.key }
     state.requiredDialogueRecovery = retry
   end
-  fields.requiredUseRetryFor = retry.request
-  fact(facts, "requiredDialogueRetry", retry.request, "stock_unstarted", {
+  local request = retry.request
+  local proof = {
     id = new.id, sourceName = fields.object, handler = fields.handler, dialogue = new.key,
     required = true, useable = true, generation = ctx.world.generation, night = ctx.world.night,
-    instance = ctx.world.instance, map = ctx.world.map })
+    instance = ctx.world.instance, map = ctx.world.map }
+  if retry.retryRequest and (not state.pending or state.pending.row.request ~= retry.retryRequest) then
+    local second = state.requests[retry.retryRequest]
+    if not second or second.generation ~= tostring(ctx.world.generation) or second.kind ~= "dialogue"
+      or second.key ~= new.key or second.requiredUseRetryFor ~= retry.request or second.requiredUseRoot
+      or second.state ~= "failed" or second.reason ~= "stock_target_unreachable"
+      or second.pressed ~= false or second.dispatched ~= false or second.neutralized ~= true
+      or second.navigation ~= "stock_npc_offset_walk" or second.sourceId or second.handlerObserved then return end
+    local distance, directRange, stockRange = directChronosDistance(ctx, new)
+    if not distance or distance > directRange then return end
+    distance = math.floor(distance)
+    request = retry.retryRequest
+    fields.requiredUseRoot, fields.npcNavigation = retry.request, "stock_use"
+    fields.distance, fields.directRange, fields.stockRange = distance, directRange, stockRange
+    proof.requiredUseRoot, proof.npcNavigation = fields.requiredUseRoot, fields.npcNavigation
+    proof.distance, proof.directRange, proof.stockRange = distance, directRange, stockRange
+  end
+  fields.requiredUseRetryFor = request
+  fact(facts, "requiredDialogueRetry", request, "stock_unstarted", proof)
 end
 
 local function chronosApproachReadback(state, ctx, facts, offers)
@@ -1657,6 +1707,17 @@ local function refresh(state, ctx)
     local previous = old and old.spentRequest and state.requests[old.spentRequest]
     requiredLootRetry(state, ctx, new, old, previous, facts)
     requiredDialogueRetry(state, ctx, new, old, previous, facts)
+    local dialogueRecovery = state.requiredDialogueRecovery
+    local directVisit = state.directDialogueVisit
+    if new.fields.npcNavigationRevision and not new.fields.requiredUseRetryFor and not (old and old.spent)
+      and not (dialogueRecovery and dialogueRecovery.scope.load == ctx.load and dialogueRecovery.subject == new.subject)
+      and not (directVisit and directVisit.load == ctx.load and directVisit.subject == new.subject and directVisit.dialogue == new.key) then
+      local distance, directRange, stockRange = directChronosDistance(ctx, new)
+      if distance then
+        new.fields.npcNavigation = "stock_use"
+        new.fields.distance, new.fields.directRange, new.fields.stockRange = math.floor(distance), directRange, stockRange
+      end
+    end
     local survivorRecovery = survivorPickupRetry(state, ctx, new, old, previous)
     local exitRecovery = survivorExitRetry(state, ctx, new)
     local rearmExit = old and old.spent and new.kind == "exit" and state.retryToken == old.token
@@ -1753,11 +1814,16 @@ local function refresh(state, ctx)
       and retainedLootRecovery.subject == new.subject and retainedLootRecovery.scope.load == ctx.load then
       new.spent, new.spentRequest = true, retainedLootRecovery.retryRequest
     end
-    local dialogueRecovery = state.requiredDialogueRecovery
     if new.kind == "dialogue" and dialogueRecovery and dialogueRecovery.retryRequest
       and dialogueRecovery.subject == new.subject and dialogueRecovery.dialogue == new.key
       and dialogueRecovery.scope.load == ctx.load then
-      new.spent, new.spentRequest = true, dialogueRecovery.retryRequest
+      local spent = new.fields.npcNavigation == "stock_use" and dialogueRecovery.directRequest
+        or new.fields.npcNavigation ~= "stock_use" and dialogueRecovery.retryRequest
+      if spent then new.spent, new.spentRequest = true, spent end
+    end
+    if new.kind == "dialogue" and directVisit and directVisit.load == ctx.load
+      and directVisit.subject == new.subject and directVisit.dialogue == new.key then
+      new.spent, new.spentRequest = true, directVisit.request
     end
     if survivorRecovery and survivorRecovery.retryRequest then
       local spent = new.fields.requiredUseRoot and survivorRecovery.directRequest
@@ -2944,11 +3010,73 @@ local function pumpRequiredDialogue(state, request, ctx)
   if move.presentationWaits > 600 then return finish(state, request, "failed", "stock_npc_dialogue_unconfirmed") end
 end
 
+local function pumpDirectNPC(state, request, ctx)
+  local move, row, g = request.move, request.row, ctx.g
+  if move.directNPCFailure then return finish(state, request, "failed", move.directNPCFailure) end
+  if move.directNPCDispatched then return pumpRequiredDialogue(state, request, ctx) end
+  local start, action = move.scope, move.action
+  if not samePresentationRoom(start, ctx) or start.hero ~= ctx.hero or start.encounter ~= ctx.encounter then
+    return finish(state, request, "rejected", "action_scope_changed")
+  end
+  if move.directNPCScheduled then
+    move.step = move.step + 1
+    if move.step > 120 then return finish(state, request, "failed", "stock_npc_dispatch_unconfirmed") end
+    return
+  end
+  local distance, directRange = directChronosDistance(ctx, action)
+  if not distance then return finish(state, request, "rejected", "stock_npc_direct_use_unavailable") end
+  if distance > directRange then
+    if action.fields.requiredUseRetryFor then
+      return finish(state, request, "rejected", "stock_npc_direct_use_unavailable")
+    end
+    move.step = move.step + 1
+    row.distance, row.step = math.floor(distance), move.step
+    if move.step > 780 or move.start and g._worldTime and g._worldTime - move.start > 19 then
+      row.neutralized = submitSample(ctx, 0, 0) == true
+      return finish(state, request, "failed", "stock_target_unreachable")
+    end
+    local x, y = ctx.game:location(ctx.hero.ObjectId)
+    local tx, ty = ctx.game:location(action.id)
+    if not x or not tx then return finish(state, request, "failed", "stock_location_unavailable") end
+    local applied, reason = steerToUse(ctx, move, request, x, y, tx, ty, directRange)
+    if not applied then return finish(state, request, "failed", reason or "stock_input_refused") end
+    return
+  end
+  if not move.directNPCNeutral then
+    stopStockWalk(move)
+    local neutral, reason = submitSample(ctx, 0, 0)
+    if not neutral then return finish(state, request, "failed", reason or "stock_neutral_unconfirmed") end
+    move.directNPCNeutral = true
+    return
+  end
+  move.directNPCScheduled, move.released = true, true
+  local scheduled = pcall(g.thread, function()
+    if state.pending ~= request then return end
+    local now = worldFor(ctx.game, g)
+    if not samePresentationRoom(start, now) or start.hero ~= now.hero or start.encounter ~= now.encounter then
+      move.directNPCFailure = "action_scope_changed"
+      return
+    end
+    local distance, directRange, stockRange = directChronosDistance(now, action)
+    if not distance or distance > directRange then
+      move.directNPCFailure = "stock_npc_direct_use_unavailable"
+      return
+    end
+    row.distance, row.directRange, row.stockRange = math.floor(distance), directRange, stockRange
+    move.directNPCDispatched, row.dispatched = true, true
+    if not pcall(g.UseNPC, action.subject, action.subject.OnUsedFunctionArgs, now.hero) then
+      move.directNPCFailure = "stock_npc_callback_failed"
+    end
+  end)
+  if not scheduled then return finish(state, request, "failed", "stock_npc_schedule_failed") end
+end
+
 local function pumpMove(state, request, ctx)
   local move = request.move
   if move.lease then return pumpSurvivorUse(state, request, ctx) end
   local g, game = ctx.g, ctx.game
   local action, start = move.action, move.scope
+  if action.fields.npcNavigation == "stock_use" then return pumpDirectNPC(state, request, ctx) end
   if action.fields.purpose == "arachneCocoon" then return pumpCocoon(state, request, ctx) end
   local object = action.subject
   if move.exitObserved then return pumpStockExit(state, request, ctx) end
@@ -3641,10 +3769,19 @@ function Campaign.submit(game, verb, words)
     row.requiredLootRetry = current.fields.requiredLootRetry
     state.requiredLootRecovery.retryRequest = id
   end
+  if current.fields.npcNavigation == "stock_use" then
+    row.npcNavigation, row.pressed, row.dispatched = "stock_use", false, false
+    state.directDialogueVisit = { load = ctx.load, subject = current.subject, dialogue = current.key, request = id }
+  end
   if current.fields.requiredUseRetryFor then
     row.requiredUseRetryFor = current.fields.requiredUseRetryFor
     if current.fields.npcNavigationRevision then
-      state.requiredDialogueRecovery.retryRequest = id
+      if current.fields.npcNavigation == "stock_use" then
+        row.requiredUseRoot = current.fields.requiredUseRoot
+        state.requiredDialogueRecovery.directRequest = id
+      else
+        state.requiredDialogueRecovery.retryRequest = id
+      end
     else
       row.survivorNavigation, row.requiredUseRoot = current.fields.survivorNavigation, current.fields.requiredUseRoot
       if row.requiredUseRoot then state.survivorPickupRecovery.directRequest = id
