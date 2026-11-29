@@ -84,8 +84,8 @@ $emptyCombat = $selectedCombatState -in 'DoorReady', 'BoonReady' -or ($BoundaryS
 if ($Prerequisite -and $Stage -eq 'Campaign') {
     throw '-Prerequisite requires an independent stage; Campaign keeps its stock starting profile.'
 }
-if ($Prerequisite -and $Stage -eq 'EndingCredits') {
-    throw 'EndingCredits already prepares the restored House before the farewell.'
+if ($Stage -eq 'EndingCredits' -and ($Prerequisite -cmatch '^dialogue:(SeleneTrueEnding01|TrueEndingFinale01)$')) {
+    throw 'The tested farewell and finale must be unplayed in EndingCredits.'
 }
 $prerequisites = @(foreach ($entry in $Prerequisite) {
     if ($entry -cmatch '\A(resource|uses|enemy-kills|npc-conversations):([A-Za-z][A-Za-z0-9_]{0,95})=(0|[1-9][0-9]{0,9})\z' -and

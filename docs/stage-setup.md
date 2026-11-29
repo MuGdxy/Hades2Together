@@ -253,3 +253,19 @@ if ($offer) {
 控制页和 `stage status <id>` 读取隔离权威的所有席位。实际玩家使用自己的连接，在游戏内 **My rewards** 或普通 `player.ps1` 的 `status` 查看本人钱包、预言和花园结果。玩家 CLI 使用 `quest claim <quest>`、`wallet quote gift:dora-first` 和 `wallet spend gift:dora-first <quoteId>`。与原版命运清单或朵拉的距离仍适用。宿主使用原版交互。花园的隔离 CLI 和网页按钮由本机隔离权威操作，正常游戏的种植和收获使用原版花园。
 
 当前原生四席输入适配器绑定角色需要 `AllowSaveLoad=false`。这些场景用于验证进程内的权威状态和席位回执，关闭场景进程即结束该次隔离进度。
+
+## 原版片尾分段验收
+
+用 `EndingCredits` 直达冥府之家的塞勒涅送别。场景预置了重建房间和已经看过的家人对白；塞勒涅的送别、终场十一句及片尾结果都由原版继续。
+
+```powershell
+.\tools\h2t.ps1 stage prepare ending-proof EndingCredits
+.\tools\h2t.ps1 stage status ending-proof
+.\tools\h2t.ps1 stage start ending-proof
+.\tools\h2t.ps1 stage connect ending-proof all
+python -B tests/campaign_milestone_credits.py ending-proof <evidence-directory>
+```
+
+准备状态为 `staged` 时可启动。采集程序从同一目录恢复已有请求，通过公开 CLI 使用现场的塞勒涅及逐句对白动作。实际游戏先载入 `EndCredits01`，再播放终场对白，最后开启原版滚动与 306 秒计时。验收分别核对真实载图、十一行回应、结局标志与雕塑，以及同四条连接在十字路口重新可操作。
+
+`python -B tests/campaign_milestone_credits.py ending-proof <evidence-directory> --replay` 仅读取原始记录。达到的阶段分别生成 `credits_started.json`、`finale.json` 和 `credits_finished.json`，可用 `campaign milestones --segment <index.json>` 查询。

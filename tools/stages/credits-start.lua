@@ -17,7 +17,10 @@ local function startCreditsStage(mapName)
   entry.Name = "H2TCreditsFarewell"
   entry.UnthreadedEvents = {
     { FunctionName = "ActivatePrePlaced", Args = {
-      Types = { "NPC_Chronos_02", "NPC_Hades_02", "NPC_Persephone_01", "NPC_Zagreus_01" },
+      -- DeathAreaRestorationPresentation activates Selene and Nyx before
+      -- checking the farewell. The stock selector requires her partner to exist.
+      Types = { "NPC_Selene_01", "NPC_Nyx_Story_01", "NPC_Chronos_02", "NPC_Hades_02",
+        "NPC_Persephone_01", "NPC_Zagreus_01" },
     } },
     { FunctionName = "CheckPriorityConversations", Args = { Conversations = { "SeleneTrueEnding01" } } },
   }

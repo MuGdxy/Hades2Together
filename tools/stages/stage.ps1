@@ -33,8 +33,8 @@ $startFile = "$root\authority-start.txt"
 $statusFile = "$profilePath\Hades2Together\status.txt"
 $endpoint = '127.0.0.1:27780'
 if ($Action -eq 'reload-campaign') {
-    if ($stage -ne 'Campaign' -or !$CampaignAdapter) {
-        throw 'Use reload-campaign -CampaignAdapter <path> with a running Campaign package.'
+    if ($stage -cnotin 'Campaign', 'EndingCredits' -or !$CampaignAdapter) {
+        throw 'Use reload-campaign -CampaignAdapter <path> with a running Campaign or EndingCredits package.'
     }
 } elseif ($CampaignAdapter) {
     throw '-CampaignAdapter applies to reload-campaign.'

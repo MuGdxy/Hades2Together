@@ -5032,14 +5032,27 @@ local function progress(state, ctx, facts)
     local profileEnded = gs.ReachedTrueEnding == true
     local history = gs.RunHistory or {}
     local previous = history[#history]
+    local spawnPoints = ctx.load and g.GetIds({ Name = "SpawnPoints" }) or {}
     fact(facts, "credits", "EndCredits01", ctx.game.map or "none", {
       currentRoom = run and run.CurrentRoom and run.CurrentRoom.Name,
+      spawnPoints = #spawnPoints,
       scrolling = ctx.game.map == "EndCredits01" and g.SessionMapState
         and g.SessionMapState.PauseMusicOnPauseScreen == true or false,
       reachedEnding = profileEnded, playedEnding = run and run.PlayedTrueEnding == true,
       lastRunPlayedEnding = previous and previous.PlayedTrueEnding == true,
       sculpture = gs.WorldUpgrades and gs.WorldUpgrades.Cosmetic_SunMoonTimeSculpture01 == true,
     })
+    if ctx.load and ctx.load.name == "I_DeathAreaRestored" then
+      for _, name in ipairs({ "NPC_Selene_01", "NPC_Nyx_Story_01" }) do
+        for _, id in ipairs(g.GetIdsByType({ Name = name }) or {}) do
+          local live = g.ActiveEnemies and g.ActiveEnemies[id]
+          fact(facts, "farewell", name, live and "active" or "unregistered", {
+            id = id, handler = live and live.OnUsedFunctionName, useable = g.IsUseable({ Id = id }),
+            dialogue = live and live.NextInteractLines and live.NextInteractLines.Name,
+          })
+        end
+      end
+    end
   end
   local spell = acquiredSpell(ctx)
   if spell then fact(facts, "spell", spell.Name, spell.TraitName, { acquired = true }) end
