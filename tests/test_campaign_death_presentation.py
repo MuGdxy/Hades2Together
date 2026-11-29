@@ -423,11 +423,11 @@ class CampaignRequiredDialogueTest(unittest.TestCase):
     def test_chronos_reveal_hit_requires_armed_original_npc_and_independent_exit(self):
         reveal, followup = "ChronosReveal01", "ChronosRevealFollowUp"
         title = f"campaignFact=text key={reveal} value=true"
-        source = ("id=561902 sourceName=NPC_Chronos_01 handler=DoChronosOnHitConversation "
+        source = ("id=561902 sourceId=561902 sourceName=NPC_Chronos_01 handler=DoChronosOnHitConversation "
                   "actorSeat=1 actorId=100 weapon=WeaponStaffSwing")
         scope = "generation=24 instance=24 night=4 map=F_PostBoss01"
         fact = f"campaignFact=chronosRevealFollowUp key={followup} {source} {scope}"
-        ready = fact + " value=ready reveal=ChronosReveal01 required=true armed=true"
+        ready = fact + " value=ready reveal=ChronosReveal01 required=true armed=true textEligible=true"
         quote = (f"campaignOffer=hit kind=objective key={followup} purpose=chronosRevealFollowUp "
                  f"mode=chronosHit required=true {source}")
         proof = Evidence("fixture")
@@ -449,7 +449,8 @@ class CampaignRequiredDialogueTest(unittest.TestCase):
                       id="561902", handler="DoChronosOnHitConversation", actorSeat="1", actorId="100", weapon="WeaponStaffSwing")
         proof.begin_action(intent)
         ack = {**{key: intent[key] for key in ("kind", "key", "request", "token", "generation", "actorSeat", "actorId", "weapon")},
-               "state": "completed", "reason": "stock_chronos_follow_up_observed", "attacked": "true", "attackSamples": "1",
+               "state": "completed", "reason": "stock_chronos_follow_up_observed", "purpose": "chronosRevealFollowUp",
+               "attacked": "true", "pressed": "true", "attackSamples": "1",
                "hitObserved": "true", "sourceWeapon": "WeaponStaffSwing", "sourceId": "561902", "sourceName": self.npc,
                "handlerObserved": "DoChronosOnHitConversation", "dialogue": followup, "screen": "Dialog",
                "waiter": "NarrativeLineNextInput"}
@@ -469,7 +470,7 @@ class CampaignRequiredDialogueTest(unittest.TestCase):
         text = f"campaignFact=text key={followup} value=true"
         door = ("campaignOffer=door kind=exit key=G_Intro id=5 object=OceanusExitDoor handler=AttemptUseDoor "
                 "destination=G_Intro destinationMode=assigned mode=use")
-        exited = fact + " value=exited exitObserved=true requiredCleared=true"
+        exited = fact + " value=exited exitObserved=true requiredCleared=true exitHandler=ChronosExit request=rhit"
         closed = self.report(title, text, door, required="0")
         proof.history.append(dict(kind="advance", key=followup, before=opened.world, after=closed.world, ack={}))
         self.assertFalse(proof.action_source(closed, closed.offered["door"]))

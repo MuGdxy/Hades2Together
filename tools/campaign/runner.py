@@ -3136,7 +3136,9 @@ class Evidence:
         return (all(offer.get(key) == value for key, value in expected.items())
                 and expected["actorSeat"] in SEATS and expected["actorId"] == snapshot.actors[int(expected["actorSeat"]) - 1]
                 and TOKEN.fullmatch(offer.get("weapon") or "") and offer["weapon"] not in {"none", "unknown"}
-                and self.stock_room_scope(fact) == scope and fact.get("value") == "ready" and fact.get("armed") == "true"
+                and self.stock_room_scope(fact) == scope and fact.get("value") == "ready"
+                and fact.get("armed") == fact.get("textEligible") == "true"
+                and fact.get("sourceId") == offer.get("sourceId") == expected["id"]
                 and all(fact.get(key) == offer.get(key) for key in
                         ("id", "sourceName", "handler", "actorSeat", "actorId", "weapon", "required")))
 
@@ -3146,7 +3148,8 @@ class Evidence:
         weapon_matches = (source_weapon == equipped or ack.get("linkedWeapon") == "true"
                           and ack.get("sourceWeaponBase") == equipped and TOKEN.fullmatch(source_weapon)
                           and source_weapon not in {"none", "unknown"})
-        require(ack.get("reason") == "stock_chronos_follow_up_observed" and ack.get("attacked") == "true"
+        require(ack.get("reason") == "stock_chronos_follow_up_observed" and ack.get("purpose") == offer["purpose"]
+                and ack.get("attacked") == ack.get("pressed") == "true"
                 and bool(number(ack.get("attackSamples"))) and ack.get("hitObserved") == "true"
                 and ack.get("handlerObserved") == offer["handler"]
                 and ack.get("sourceId") == offer["id"] and ack.get("sourceName") == offer["sourceName"]
@@ -3166,7 +3169,9 @@ class Evidence:
         ack = opening["ack"]
         return (self.stock_room_scope(fact) == self.stock_room_scope(snapshot.world)
                 and fact.get("value") == "exited" and fact.get("exitObserved") == fact.get("requiredCleared") == "true"
-                and fact.get("id") == ack["sourceId"] and fact.get("sourceName") == ack["sourceName"]
+                and fact.get("exitHandler") == "ChronosExit" and fact.get("request") == opening["request"]
+                and fact.get("id") == fact.get("sourceId") == ack["sourceId"] and fact.get("sourceName") == ack["sourceName"]
+                and fact.get("weapon") == ack["weapon"] and fact.get("handler") == ack["handlerObserved"]
                 and (fact.get("actorSeat"), fact.get("actorId")) == (ack["actorSeat"], ack["actorId"])
                 and (snapshot.world.get("primarySeat"), snapshot.world.get("primaryActor")) == (ack["actorSeat"], ack["actorId"]))
 
