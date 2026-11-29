@@ -93,6 +93,22 @@ local function writePrerequisites(report, stock)
   end
 end
 
+local function guardianArrival(stock, room)
+  local guardian = stage == "Guardian" and config.stageGuardian
+  if not guardian then return false end
+  local run = stock.CurrentRun
+  local history = run and run.RoomHistory
+  local previous = history and history[#history]
+  local encounter = previous and previous.Encounter
+  if not previous or previous.Name ~= stageMap or previous.H2TGuardianVariant ~= guardian.name
+    or not encounter or encounter.Name ~= guardian.encounter or encounter.Completed ~= true
+    or previous.LinkedRoom and previous.LinkedRoom ~= room.name then return false end
+  for _, destination in pairs(previous.ExitDoorRooms or {}) do
+    if destination == room.name then return true end
+  end
+  return false
+end
+
 function StageReport.write(report, game, doraReady)
   local stock = rom.game
   local actors = game:ReadActors()
@@ -100,7 +116,7 @@ function StageReport.write(report, game, doraReady)
   local saveDisabled = type(stock.GetConfigOptionValue) == "function"
     and stock.GetConfigOptionValue({ Name = "AllowSaveLoad" }) == false
   if saveDisabled then writePrerequisites(report, stock) end
-  local expectedMap = room and (stage == "Campaign" or room.name == stageMap
+  local expectedMap = room and (stage == "Campaign" or room.name == stageMap or guardianArrival(stock, room)
     or stage == "RoomBoundary" and stageMap == "F_Combat01" and room.name == "F_Combat02")
   local roomReady = saveDisabled and expectedMap and game:IsRoomReady(room.name) or false
   local inputAllowed = roomReady and game:InputAllowed()
