@@ -657,6 +657,61 @@ local function anomalyActor(ctx)
     and ctx.game:PrimaryAlive(ctx.room, hero)
 end
 
+local chronosFollowUp = "ChronosRevealFollowUp"
+local chronosOnHit = "DoChronosOnHitConversation"
+
+local function chronosRevealReadback(state, ctx, offers, facts)
+  local g, world, run = ctx.g, ctx.world, ctx.run
+  local visit = state.chronosReveal
+  local id = 561902
+  local npc = g.ActiveEnemies and g.ActiveEnemies[id]
+  if not ctx.load or not ctx.hero or not npc or not postBossChronos(ctx, npc, id) or run.CurrentRoom ~= ctx.room
+    or world.heroDead or world.handlingDeath then return end
+  local text = run.TextLinesRecord
+  local profile = g.GameState and g.GameState.TextLinesRecord
+  local reveal = text and (text.ChronosReveal01 and "ChronosReveal01" or text.ChronosReveal01B and "ChronosReveal01B")
+  if not reveal or not profile or not profile[reveal] then return end
+  local entries = g.MapState and g.MapState.RoomRequiredObjects
+  local required = entries and entries[id] == npc
+  local fields = { id = id, sourceId = id, sourceName = npc.Name, handler = chronosOnHit, reveal = reveal,
+    actorSeat = ctx.game.hostSeat, actorId = ctx.hero.ObjectId,
+    generation = world.generation, night = world.night, instance = world.instance, map = world.map }
+  if visit and visit.scope.load == ctx.load and visit.scope.run == run and visit.scope.hero == ctx.hero
+    and visit.source == npc and visit.exited and text[chronosFollowUp] and profile[chronosFollowUp]
+    and entries and entries[id] == nil and not ctx.screen and not g.PlayingTextLines then
+    fields.exitObserved, fields.requiredCleared = true, true
+    fields.exitHandler, fields.request, fields.weapon = "ChronosExit", visit.request, visit.weapon
+    fact(facts, "chronosRevealFollowUp", chronosFollowUp, "exited", fields)
+    return
+  end
+  local followUp = npc.OnHitTextLineSets and npc.OnHitTextLineSets[chronosFollowUp]
+  if not required or text[chronosFollowUp] or profile[chronosFollowUp] then return end
+  local weapon = ctx.hero.Weapons and g.GetEquippedWeapon and g.GetEquippedWeapon()
+  local armed = type(weapon) == "string" and not not ctx.hero.Weapons[weapon]
+  local eligible = followUp ~= nil and g.IsTextLineEligible(run, npc, followUp) == true
+  if g.IdExists({ Id = id }) ~= true or npc.IsDead or npc.Exiting or npc.NextInteractLines
+    or npc.DoingOnHitConversation or npc.OnHitFunctionName ~= chronosOnHit or not eligible
+    or type(g[chronosOnHit]) ~= "function" or type(g.ChronosExit) ~= "function"
+    or ctx.screen or g.PlayingTextLines or not world.inputAllowed or world.hostiles ~= 0
+    or not allConnected(ctx.game) or not anomalyActor(ctx) or not armed
+    or not g.GetAngleBetween or not g.SetGoalAngle or not g.GetDistance then
+    fields.required, fields.armed, fields.textEligible = true, armed, eligible
+    fields.liveHandler, fields.nextText = npc.OnHitFunctionName or "none", npc.NextInteractLines and npc.NextInteractLines.Name
+    fields.doingOnHit, fields.weapon = npc.DoingOnHitConversation == true, weapon
+    fact(facts, "chronosRevealFollowUp", chronosFollowUp, "blocked", fields)
+    return
+  end
+  if visit and visit.scope.load == ctx.load and visit.source == npc
+    and (not state.pending or state.pending.row.request ~= visit.request) then return end
+  fields.weapon, fields.armed, fields.required, fields.textEligible = weapon, true, true, true
+  fact(facts, "chronosRevealFollowUp", chronosFollowUp, "ready", fields)
+  local quote = { mode = "chronosHit", purpose = "chronosRevealFollowUp", required = true,
+    sourceId = id, sourceName = fields.sourceName, handler = chronosOnHit, actorSeat = fields.actorSeat,
+    actorId = fields.actorId, weapon = weapon }
+  reachFields(ctx, npc, id, quote, fields.actorId)
+  offer(offers, "objective", chronosFollowUp, npc, id, quote)
+end
+
 local function anomalyReadback(ctx, offers, facts)
   local encounter = anomalyEncounter(ctx)
   if not encounter then return end
@@ -958,7 +1013,42 @@ local function anomalyDoor(g, door)
     and g.MapState.OfferedExitDoors[door.ObjectId] == door
 end
 
-local function observeNativeUse(state, g, name, source, args, current)
+local function observeNativeUse(state, g, name, source, args, current, originalHit)
+  if name == chronosOnHit then
+    local move = observingObject(state, g, source)
+    local hit = originalHit
+    if move and move.action.fields.mode == "chronosHit" and (move.attackSamples or move.attackSubmitting)
+      and not move.hitWeapon and not source.DoingOnHitConversation and not g.PlayingTextLines and type(hit) == "table"
+      and hit.Victim == source and hit.AttackerId == move.scope.hero.ObjectId
+      and (not hit.AttackerTable or hit.AttackerTable == move.scope.hero) and not hit.EffectName then
+      local equipped, weapon = move.action.fields.weapon, hit.SourceWeapon
+      local linked = g.WeaponSets and g.WeaponSets.LinkedWeaponUpgrades
+      if type(weapon) == "string" and (weapon == equipped or linked
+        and not weapon:match("Dash") and not weapon:match("Charged") and not weapon:match("Special")) then
+        if weapon == equipped then move.hitWeapon = weapon end
+        for _, name in ipairs(linked and linked[equipped] or {}) do
+          if name == weapon then move.hitWeapon = weapon end
+        end
+      end
+    end
+    return
+  end
+  if name == "ChronosExit" or name == "ChronosExitReturned" then
+    local visit, run = state.chronosReveal, g.CurrentRun
+    if visit and visit.dialogueObserved and visit.source == source and visit.scope.run == run
+      and visit.scope.room == run.CurrentRoom and visit.scope.hero == run.Hero
+      and g.SessionMapState == visit.scope.load.mapState and g.SessionState.MapLoads == visit.scope.world.generation then
+      local required = g.MapState and g.MapState.RoomRequiredObjects
+      if name == "ChronosExit" and type(current) == "table" and current.Name == chronosFollowUp
+        and required and required[source.ObjectId] == source then
+        visit.exitStarted = true
+      elseif name == "ChronosExitReturned" and visit.exitStarted and source.Exiting == true
+        and required and required[source.ObjectId] == nil then
+        visit.exited = true
+      end
+    end
+    return
+  end
   if name == anomalyPresentationName or name == "ExitToAnomalyPresentationReturned" or name == "LoadMap" then
     local exit = state.anomalyExit
     local run = g.CurrentRun
@@ -1157,6 +1247,8 @@ local function installObservers(state, g, game)
     hooks.wrappers[name], g[name] = wrapper, wrapper
   end
   bind("DisplayTextLine")
+  bind(chronosOnHit)
+  bind("ChronosExit", "ChronosExitReturned")
   bind("CloseRunClearScreen")
   bind("LeaveRoom")
   bind(anomalyPresentationName, "ExitToAnomalyPresentationReturned")
@@ -2329,6 +2421,7 @@ local function refresh(state, ctx)
     if not valid then state.encounterClearFallback, fallback = nil, nil end
   end
   local offers, facts = collect(ctx, fallback or state.pending and state.pending.kill)
+  if config.stageName == "Campaign" then chronosRevealReadback(state, ctx, offers, facts) end
   if state.pending and state.pending.kill then
     offers = {}
     if config.stageName ~= "Guardian" or ctx.world.scoped then guardianPresentation(state, ctx, offers) end
@@ -2474,6 +2567,7 @@ local function refresh(state, ctx)
       and old.fields.doorNavigation == new.fields.doorNavigation
       and old.fields.exitRetryFor == new.fields.exitRetryFor and old.fields.exitRetryRoot == new.fields.exitRetryRoot
       and old.fields.useSeat == new.fields.useSeat and old.fields.useActor == new.fields.useActor
+      and old.fields.weapon == new.fields.weapon
       and old.fields.healthCost == new.fields.healthCost and old.fields.encounterCost == new.fields.encounterCost
       and sameClear then
       new.token, new.spent, new.spentRequest = old.token, old.spent, old.spentRequest
@@ -2577,7 +2671,7 @@ local function execute(state, ctx, action, request)
     return
   elseif fields.mode == "use" or fields.mode == "autoExit" or fields.mode == "giftOpen"
     or fields.mode == "expose" or fields.mode == "strike" or fields.mode == "proximity"
-    or fields.mode == "survivorUse" or fields.mode == "anomalyCapture" then
+    or fields.mode == "survivorUse" or fields.mode == "anomalyCapture" or fields.mode == "chronosHit" then
     local seat = fields.survivorSeat or game.hostSeat
     request.move = { action = action, scope = ctx, start = g._worldTime,
       step = 0, record = useRecord(g, action.subject), connection = game.session.slots[seat],
@@ -2586,6 +2680,13 @@ local function execute(state, ctx, action, request)
     if fields.purpose == "anomalyStart" or fields.mode == "anomalyCapture" then
       request.row.purpose, request.row.actorSeat, request.row.actorId = fields.purpose, fields.actorSeat, fields.actorId
       request.row.captureId = fields.captureId
+    end
+    if fields.mode == "chronosHit" then
+      local row = request.row
+      row.purpose, row.weapon = fields.purpose, fields.weapon
+      row.actorSeat, row.actorId = fields.actorSeat, fields.actorId
+      row.sourceId, row.sourceName = action.id, fields.sourceName
+      row.attacked, row.hitObserved, row.attackSamples = false, false, 0
     end
     if fields.purpose == "arachneCocoon" then
       request.move.obstacles = g.MapState.ActiveObstacles
@@ -3061,6 +3162,82 @@ local function movement(ctx, move, x, y, tx, ty, buttons, seat)
   local detour = stalled >= 96 and -0.8 or stalled >= 48 and 0.8 or 0
   local magnitude = math.sqrt(1 + detour * detour) * length
   return submitSample(ctx, (dx - dy * detour) / magnitude, (dy + dx * detour) / magnitude, buttons, seat)
+end
+
+local function pumpChronosHit(state, request, ctx)
+  local move, row, g = request.move, request.row, ctx.g
+  local action, start = move.action, move.scope
+  local npc, id, actor = action.subject, row.sourceId, row.actorId
+  if not samePresentationRoom(start, ctx) or ctx.hero ~= start.hero or ctx.encounter ~= start.encounter
+    or not allConnected(ctx.game) or ctx.world.handlingDeath or ctx.world.heroDead
+    or not postBossChronos(ctx, npc, id) then
+    return finish(state, request, "failed", "stock_chronos_hit_scope_changed")
+  end
+  if move.hitWeapon then
+    row.hitObserved, row.handlerObserved, row.sourceWeapon = true, chronosOnHit, move.hitWeapon
+    row.sourceWeaponBase, row.linkedWeapon = row.weapon, move.hitWeapon ~= row.weapon
+    if not move.released then move.released = submitSample(ctx, 0, 0) == true end
+    local speaker, title = storyDialogue(ctx)
+    local dialogue = state.dialogue
+    if speaker == npc and title == chronosFollowUp and g.ActiveScreens and g.ActiveScreens.Dialog == ctx.screen
+      and dialogue and dialogue.screen == ctx.screen and dialogue.source == npc then
+      row.dialogue, row.screen, row.waiter = title, "Dialog", "NarrativeLineNextInput"
+      state.chronosReveal.dialogueObserved = true
+      return finish(state, request, "completed", "stock_chronos_follow_up_observed")
+    end
+    move.hitWait = (move.hitWait or 0) + 1
+    if move.hitWait > 900 then return finish(state, request, "failed", "stock_chronos_follow_up_unconfirmed") end
+    return
+  end
+  local live = state.byToken[action.token]
+  if not live or live.subject ~= npc or not ctx.world.inputAllowed or not anomalyActor(ctx) then
+    if ctx.world.inputAllowed then submitSample(ctx, 0, 0) end
+    return finish(state, request, "failed", "stock_chronos_hit_target_unavailable")
+  end
+  move.step = move.step + 1
+  row.step = move.step
+  if move.step > 780 or move.start and g._worldTime and g._worldTime - move.start > 20 then
+    submitSample(ctx, 0, 0)
+    return finish(state, request, "failed", "stock_chronos_hit_unconfirmed")
+  end
+  local distance = g.GetDistance({ Id = actor, DestinationId = id })
+  local accepted, reason
+  if type(distance) == "number" and distance >= 0 and distance <= 140 then
+    row.distance = math.floor(distance)
+    local pulse = move.step % 12
+    local attacking = move.attackReady and (pulse == 2 or pulse == 3)
+    if attacking then
+      local angle = g.GetAngleBetween({ Id = actor, DestinationId = id })
+      if type(angle) ~= "number" then
+        submitSample(ctx, 0, 0)
+        return finish(state, request, "failed", "stock_chronos_hit_aim_unavailable")
+      end
+      g.SetGoalAngle({ Id = actor, Angle = angle, CompleteAngle = true })
+    end
+    move.attackSubmitting = attacking
+    accepted, reason = submitSample(ctx, 0, 0, attacking and Actions.bit("Attack1") or 0)
+    move.attackSubmitting = nil
+    if accepted and attacking then
+      move.attackSamples = (move.attackSamples or 0) + 1
+      row.attacked, row.attackSamples = true, move.attackSamples
+      if move.attackSamples == 1 then
+        state.chronosReveal = { scope = start, source = npc, request = row.request, weapon = row.weapon }
+      end
+    elseif accepted then
+      move.attackReady = true
+    end
+  else
+    move.attackReady = nil
+    local x, y = ctx.game:location(actor)
+    local tx, ty = ctx.game:location(id)
+    if not x or not y or not tx or not ty then
+      submitSample(ctx, 0, 0)
+      return finish(state, request, "failed", "stock_location_unavailable")
+    end
+    if type(distance) == "number" then row.distance = math.floor(distance) end
+    accepted, reason = movement(ctx, move, x, y, tx, ty)
+  end
+  if not accepted then return finish(state, request, "failed", reason or "stock_input_refused") end
 end
 
 local function pumpCocoon(state, request, ctx)
@@ -4065,6 +4242,7 @@ local function pumpMove(state, request, ctx)
   if move.lease then return pumpSurvivorUse(state, request, ctx) end
   local g, game = ctx.g, ctx.game
   local action, start = move.action, move.scope
+  if action.fields.mode == "chronosHit" then return pumpChronosHit(state, request, ctx) end
   if action.fields.mode == "anomalyCapture" or action.fields.purpose == "anomalyStart" and move.pressed then
     return pumpAnomaly(state, request, ctx)
   end
@@ -4766,6 +4944,7 @@ function Campaign.submit(game, verb, words)
   if busy or generation ~= tostring(ctx.world.generation) or not issued or not current or current.spent
     or (current.fields.method == "encounter" or current.fields.method == "guardianKill"
       or current.fields.clearFallback or current.fields.mode == "directCocoon"
+      or current.fields.mode == "chronosHit"
       or current.fields.handler == tradeDeclineHandler
       or current.fields.purpose == "anomalyExit"
       or current.fields.purpose == "chaosTrialPick"
