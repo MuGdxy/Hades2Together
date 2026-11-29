@@ -485,6 +485,11 @@ function Stop-CampaignPrewrite([string]$Cause, [string]$Message) {
     throw $failure
 }
 
+function Test-StageCampaignArguments([string[]]$Words) {
+    return $Words.Count -eq 4 -and $Words[1] -cmatch '\A[A-Za-z0-9_-]{1,64}\z' -and
+        (Test-StageHubNumber $Words[2] 2147483647) -and $Words[3] -cmatch '\A[A-Za-z0-9_.-]{1,64}\z'
+}
+
 function Get-StageEnvLine([string[]]$Words, $View, [string]$ExpectedGeneration, $Defeat = $null) {
     $verb = $Words[0]
     $generation = $View.summary.mapGeneration
@@ -550,9 +555,7 @@ function Get-StageEnvLine([string[]]$Words, $View, [string]$ExpectedGeneration, 
         if ($View.preset -cne 'Campaign' -or $View.campaign.boot.intact -cne 'true') {
             throw 'Campaign actions require the intact stock world of an isolated Campaign stage.'
         }
-        if ($Words.Count -ne 4 -or $Words[1] -cnotmatch '\A[A-Za-z0-9_-]{1,64}\z' -or
-            -not (Test-StageHubNumber $Words[2] 2147483647) -or
-            $Words[3] -cnotmatch '\A[A-Za-z0-9_.-]{1,64}\z') {
+        if (-not (Test-StageCampaignArguments $Words)) {
             throw 'Use campaign <requestId> <mapGeneration> <offeredToken>.'
         }
         if ($View.campaign.world.generation -cne $Words[2]) {
@@ -771,7 +774,10 @@ function Invoke-StageAction([string[]]$Words, [string]$ExpectedGeneration, [stri
         }
         $view = Get-StageView $store $id
         $managedDefeat = $owner -and $op -ceq 'env' -and $Words[2] -ceq 'kill-player'
-        if (-not $view.canAct -and !$managedDefeat) { throw 'The selected package has no fresh polling-authority receipt.' }
+        $managedCampaign = $owner -and $view.driverOwned -and $view.preset -ceq 'Campaign' -and
+            $op -ceq 'env' -and $Words[2] -ceq 'campaign'
+        $stalePolling = 'The selected package has no fresh polling-authority receipt.'
+        if (!$view.canAct -and !$managedDefeat -and !$managedCampaign) { throw $stalePolling }
         if ($op -cin @('quest', 'garden', 'wallet')) {
             return @{ message = (Invoke-StageHubAction $Words $root $view $ExpectedGeneration $ExpectedScope $ExpectedConnection) }
         }
@@ -791,6 +797,9 @@ function Invoke-StageAction([string[]]$Words, [string]$ExpectedGeneration, [stri
                         Stop-CampaignPrewrite 'stale-player-defeat' 'The original combat scope lost its fresh authority receipt.'
                     }
                     $line = Get-StageEnvLine @('kill-player', $defeat.seat, $defeat.room.generation) $view $ExpectedGeneration $defeat
+                } elseif (!$view.canAct) {
+                    if (!(Test-StageCampaignArguments $Words[2..($Words.Count - 1)])) { throw $stalePolling }
+                    Stop-CampaignPrewrite 'stale-polling-authority' $stalePolling
                 } else {
                     $line = Get-StageEnvLine $Words[2..($Words.Count - 1)] $view $ExpectedGeneration
                 }
@@ -799,8 +808,7 @@ function Invoke-StageAction([string[]]$Words, [string]$ExpectedGeneration, [stri
                 if ($managedDefeat -and $cause -ceq 'stale-player-defeat') {
                     return @{ outcome = 'not-enqueued'; origin = 'stage-env-validation'; cause = $cause; request = $Words[3] }
                 }
-                if ($owner -and $view.driverOwned -and $Words[2] -ceq 'campaign' -and
-                    $cause -cin @('stale-generation', 'stale-offer')) {
+                if ($managedCampaign -and $cause -cin @('stale-generation', 'stale-offer', 'stale-polling-authority')) {
                     return @{ outcome = 'not-enqueued'; origin = 'stage-env-validation'; cause = $cause; id = $id
                         request = $Words[3]; generation = $Words[4]; token = $Words[5]; message = $_.Exception.Message }
                 }
