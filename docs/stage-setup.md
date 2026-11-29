@@ -39,6 +39,31 @@ $guardian = .\tools\prepare-stage.ps1 Guardian @common -Out "$scratch\hecate" -G
 | `F_Combat01 -CombatState DoorReady` | 在原版战斗房布置空遭遇和无默认奖励的初始状态。 | 原版检查允许离场且至少一扇普通原生门可供单独准备。 |
 | `F_Combat01 -CombatState BoonReady` | 在原版战斗房布置空遭遇和无默认奖励的初始状态。 | 确认原生房间可接收独立生成的祝福，当前敌人未阻挡祝福交互。 |
 
+## 为差异测试准备原版前置
+
+已配置日常场景 CLI 时，可直接准备一档以下的计数。此处省略变体，沿用 `QuestUnlockMoros` 的默认 `Ready`：
+
+```powershell
+.\tools\h2t.ps1 stage prepare moros-n-minus-one QuestUnlockMoros -Prerequisite @('uses:NPC_Dora_01=3')
+.\tools\h2t.ps1 stage status moros-n-minus-one
+```
+
+用现有场景和新的输出目录。下面保留 Moros 场景原来的领取流程，另外配置三项前置。把朵拉的原版使用计数设为 3，供需要以 4 为阈值的测试使用，例如 `DoraAboutShades01` 的其中一个条件。其他对白资格由原版游戏检查。
+
+```powershell
+$case = .\tools\prepare-stage.ps1 QuestUnlockMoros @common -Out "$scratch\moros-prerequisites" -MorosState Ready `
+    -Prerequisite @('resource:MetaCurrency=100', 'uses:NPC_Dora_01=3', 'dialogue:DoraFirstMeeting')
+$case.Prerequisites
+& $case.StageCommand start
+& $case.StageCommand status
+```
+
+支持 `resource:ID=COUNT`（持久材料余额）、`uses:ID=COUNT`（原版使用次数）、`enemy-kills:ID=COUNT`（同类敌人累计击杀）、`npc-conversations:ID=COUNT`（NPC 累计对话）和 `dialogue:ID`（开局前已看过的对白）。计数可为 0，表示恢复为原版的空记录。零售版标识在场景冷启动时校验。材料准备同时保证累计获得量能支撑起始余额。该选项用于禁存档的独立场景，原始 `Campaign` 起点不接受这些设置。
+
+`$case.Prerequisites` 是准备请求。启动后，`status` 的 `stagePrerequisite` 行记录原版字段的初始读回 `seeded` 和当下读回 `current`。材料行另外报告当前局真实取得与消耗 `runGained/runSpent`，其余行以 `run` 显示此局的记录。用游戏里的原版使用动作触发下一档，然后再次读 `status`。在上例中，原版命运清单的奖励需另行按领取，观察 `quest=QuestUnlockMoros` 变为 `CashedOut`、主位花蜜从 0 变为 1。测试预设不会调用原版领取或补写其回执。
+
+若只想离线核对计数和读回，在准备上述包之后运行 `texlua tests/stage_prerequisites.lua "$game\Content\Scripts" $case.Root`。用例执行安装版的计数、资格判定与领取函数，检查准备值 3 与一次原版计数后的 4。
+
 ## 启动和操作
 
 选一个目录启动，Steam 同一时间运行一个权威进程。开始前断开实体手柄，让原版识别加载器的虚拟通道。首次运行加载器时，如有其引导窗，按加载器流程完成即可。
