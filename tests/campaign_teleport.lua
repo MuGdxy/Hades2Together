@@ -37,6 +37,8 @@ local function fixture(case)
   config = { stageName = "Campaign", stageMap = "F_Opening01", stagePlayerSeats = {} }
   local farewell = case == "farewell"
   if farewell then config.stageName, config.stageMap = "EndingCredits", "I_DeathAreaRestored" end
+  local cauldron = case == "cauldron"
+  if cauldron then config.stageName, config.stageMap, config.stageCauldron = "Hub_Main", "Hub_Main", true end
   local campaign = dofile(oldHub and previous or "tools/stages/campaign-actions.lua")
   for seat = 1, 4 do
     local name = "Player" .. seat
@@ -59,7 +61,8 @@ local function fixture(case)
   local actor = survivor and { ObjectId = 1000009, Health = 1, MaxHealth = 30 } or hero
   local actorSeat = survivor and 4 or 1
   if survivor then hero.Health = 0 end
-  local target = collecting and item or talking and npc or door
+  local pot = { Name = "GhostAdmin", ObjectId = 558175, OnUsedFunctionName = "UseGhostAdmin" }
+  local target = cauldron and pot or collecting and item or talking and npc or door
   local targetX, targetY = 2124, 13943
   local wide = case == "wide_door" or case == "wide_blocked" or wideItem
   if wideItem then
@@ -73,6 +76,9 @@ local function fixture(case)
     room.Name, room.Encounter.Name = config.stageMap, "H2TCreditsFarewell"
     npc.Name, npc.ObjectId, npc.NextInteractLines.Name = "NPC_Selene_01", 774367, "SeleneTrueEnding01"
     targetX, targetY = 7627, 5925
+  end
+  if cauldron then
+    room.Name, room.Encounter, targetX, targetY = "Hub_Main", nil, 6212, 9275
   end
   if hub then
     hero.Health, hero.IsDead = 30, true
@@ -106,6 +112,11 @@ local function fixture(case)
     g.SessionState.InFlashback = true
   end
   local x, y, nativeFocus = 4555.6821289062, 14439.319335938, -1
+  if cauldron then
+    x, y = 7583.7705078125, 10542.986328125
+    g.CurrentHubRoom, g.MapState.ActiveObstacles, g.MapState.RoomRequiredObjects = room, { [pot.ObjectId] = pot }, {}
+    g.GameState.RunHistory, g.GameState.WorldUpgrades, g.GameState.WorldUpgradesAdded, run.WorldUpgradesAdded = {}, {}, {}, {}
+  end
   if hub then x, y = targetX - 5683, targetY end
   if case == "near" then x, y, nativeFocus = targetX + 50, targetY, target.ObjectId end
   local teleports, presses, stockUses, probes = 0, 0, 0, 0
@@ -171,6 +182,16 @@ local function fixture(case)
     g.MapState.RoomRequiredObjects[npc.ObjectId] = nil
     g.GameState.UseRecord[npc.Name] = 1
   end
+  if cauldron then
+    local raw = read(stock .. "/GhostAdminLogic.lua")
+    local use = assert(raw:match("(function UseGhostAdmin%b().-)function OpenGhostAdminScreen"))
+    g.thread, g.SetThreadWait, g.StopStatusAnimation, g.UseableOn = noop, noop, noop, noop
+    g.OpenGhostAdminScreen = function(source)
+      assert(source == pot and nativeFocus == pot.ObjectId and presses == 1)
+      stockUses = stockUses + 1
+    end
+    assert(load(use, "installed UseGhostAdmin", "t", g))()
+  end
   assert(load(useDoor, "installed AttemptUseDoor", "t", g))()
   local bound = true
   local game = { session = session, hostSeat = 1, ActiveRoom = function() return loaded.room end,
@@ -184,6 +205,7 @@ local function fixture(case)
     end,
     BoundGuestUnit = function(_, seat) return survivor and seat == actorSeat and actor or nil end,
     location = function(_, id) if id == actor.ObjectId then return x, y end return targetX, targetY end }
+  if cauldron then game.InputAllowed = function() return stockUses == 0 end end
   if survivor then
     local entry = { object = item, handler = item.OnUsedFunctionName }
     local lease = { seat = actorSeat, actor = actor, slot = session.slots[actorSeat], range = 180,
@@ -203,7 +225,8 @@ local function fixture(case)
       assert(not survivor)
       assert(nativeFocus == target.ObjectId and (wide or g.GetDistance() <= 65))
       presses = presses + 1
-      if collecting then g.UseConsumableItem(target, nil, hero)
+      if cauldron then g.UseGhostAdmin(target, {})
+      elseif collecting then g.UseConsumableItem(target, nil, hero)
       elseif talking then g.UseNPC(target, nil, hero)
       else g.AttemptUseDoor(target) end
     end
@@ -219,8 +242,9 @@ local function fixture(case)
     assert(published:find("range=200", 1, true) and published:find("offsetX=-50", 1, true)
       and published:find("offsetY=-20", 1, true))
   end
-  local token = assert(published:match("campaignOffer=(%w+)"))
-  assert(campaign.submit(game, "campaign", {"env", "campaign", "interaction", tostring(generation), token}))
+  local scope = cauldron and "cauldron" or "campaign"
+  local token = assert(published:match(scope .. "Offer=(%w+)"))
+  assert(campaign.submit(game, scope, {"env", scope, "interaction", tostring(generation), token}))
   if case == "hub_killing" then mapState.HandlingDeath = true end
   if case == "hub_unbound" then bound = false end
   if case == "hub_dead" then nativeAlive = false end
@@ -260,6 +284,13 @@ local function fixture(case)
   end
   for _ = 1, 4 do rows = publish() end
   assert(presses == (survivor and 0 or 1) and stockUses == 1)
+  if cauldron then
+    local ack = assert(rows:match("cauldronAck=interaction [^\r\n]+"))
+    for _, field in ipairs({"reason=stock_use_observed", "handlerObserved=UseGhostAdmin", "sourceId=558175",
+        "sourceName=GhostAdmin", "pressed=true", "teleportActor=40000"}) do assert(ack:find(field, 1, true), ack) end
+    assert(teleports == 1 and probes >= 1)
+    return
+  end
   if survivor then
     assert(rows:find("stock_required_use_observed", 1, true))
     assert(rows:find("teleportActor=1000009", 1, true) and rows:find("pressed=false", 1, true))
@@ -285,7 +316,7 @@ local function fixture(case)
   assert(rows:find("destination=G_Combat20", 1, true) and rows:find("pressed=true", 1, true))
 end
 
-for _, case in ipairs({"door", "blocked", "wide_door", "wide_blocked", "wide_item", "near", "item", "npc", "farewell", "survivor",
+for _, case in ipairs({"door", "blocked", "wide_door", "wide_blocked", "wide_item", "near", "item", "npc", "farewell", "cauldron", "survivor",
     "hub", "hub_killing", "hub_unbound", "hub_dead", "hub_zero"}) do fixture(case) end
 if previous then fixture("hub_old") end
 print("ok Campaign teleport positions the original actor, then stock Use and adjacent arrival remain distinct")

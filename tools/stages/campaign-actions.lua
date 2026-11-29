@@ -3307,7 +3307,8 @@ local function startStockWalk(ctx, move, request, range)
 end
 
 local function campaignTeleport(ctx)
-  return (isolated(ctx.game, ctx.g) == "campaign" or guardianSettled(ctx)) and type(ctx.g.Teleport) == "function"
+  local scope = isolated(ctx.game, ctx.g)
+  return (scope == "campaign" or scope == "cauldron" or guardianSettled(ctx)) and type(ctx.g.Teleport) == "function"
     and type(ctx.g.IsLocationBlocked) == "function"
 end
 
