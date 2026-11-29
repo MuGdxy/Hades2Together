@@ -426,6 +426,15 @@ def _choose(view, target, history, facts, milestones):
         clear = first("clear", lambda offer: offer.get("method") == "encounter") or clear
     required_interaction = first("interact", lambda offer: offer.get("required") == "true"
                                  and not offer.get("route"))
+    if (encounter == "active" and phase == "active" and world.get("hostiles") == "0"
+            and world.get("wave") == "none" and (_number(world.get("required")) or 0) > 0
+            and world.get("screen") == "none" and world.get("inputAllowed") == "true"
+            and world.get("hub") == world.get("dream") == "false"):
+        required_interaction = required_interaction or first("dialogue", lambda offer: (
+            offer.get("required") == "true" and offer.get("mode") == "use" and offer.get("handler") == "UseNPC"
+            and offer.get("npc") and offer.get("npc") == offer.get("object") and (_number(offer.get("id")) or 0) > 0
+            and offer.get("autoActivate") in (None, "false") and not offer.get("cost") and not offer.get("route")
+        ))
     proximity = first("move", lambda offer: offer.get("required") == "true")
     objective = first("objective", lambda offer: offer["key"] == "SoulPylon"
                       and offer.get("required") == "true")

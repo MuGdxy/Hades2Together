@@ -362,6 +362,38 @@ class CampaignRouteTest(unittest.TestCase):
                      encounterState="active", hostiles="0")
         self.action(state, "initial-boon", "epilogue")
 
+    def test_opening_required_native_dialogue_unblocks_the_reward_before_combat(self):
+        hermes = offer("talk", "dialogue", "HermesFirstPickUp", mode="use", handler="UseNPC", required="true",
+                       npc="NPC_Hermes_01", object="NPC_Hermes_01", id="1000001")
+        fountain = offer("fountain", "interact", "ManaFountain", required="false")
+        state = view(fountain, hermes, room="F_Opening03", hub="false", screen="none", inputAllowed="true",
+                     encounter="OpeningGeneratedF", encounterState="active", hostiles="0", wave="none", required="1",
+                     usedBlockDeath="false")
+        self.action(state, "talk", "epilogue")
+        self.action({**state, "facts": list(PIN_READY)}, "talk", "epilogue")
+
+        clear = offer("wave", "clear", "OpeningGeneratedF")
+        combat = {**state, "offers": [hermes, clear], "world": {**state["world"], "hostiles": "2", "wave": "1"}}
+        self.action(combat, "wave", "epilogue")
+        self.assertEqual(next_action({**combat, "facts": list(PIN_READY)}, "epilogue", ())["op"], "wait")
+        expose = offer("pin", "expose", "OpeningGeneratedF")
+        self.action({**combat, "offers": [hermes, clear, expose], "facts": list(PIN_READY)}, "pin", "epilogue")
+
+        for changed in ({"required": "false"}, {"handler": "OtherUse"}, {"id": "none"},
+                        {"npc": "NPC_Other"}, {"cost": "Money/1"}):
+            with self.subTest(offer=changed):
+                unsafe = {**state, "offers": [fountain, {**hermes, **changed}]}
+                self.assertEqual(next_action(unsafe, "epilogue", ())["op"], "wait")
+        for changed in ({"wave": "1"}, {"hostiles": "1"}, {"required": "0"}, {"dream": "true"}):
+            with self.subTest(world=changed):
+                unsafe = {**state, "world": {**state["world"], **changed}}
+                self.assertEqual(next_action(unsafe, "epilogue", ())["op"], "wait")
+
+        loot = offer("loot", "interact", "HermesUpgrade", required="true", handler="UseLoot")
+        self.action({**state, "offers": [fountain, loot]}, "loot", "epilogue")
+        player_boon = offer("hasty", "boon", "SprintShieldBoon", mode="notify")
+        self.action({**state, "offers": [player_boon]}, "hasty", "epilogue")
+
     def test_pin_timer_expires_only_for_the_third_consecutive_room_in_g(self):
         prior = [
             fact("roomHistory", "8", "F_Boss01", usedBlockDeath="true"),
