@@ -681,6 +681,7 @@ local function chronosRevealReadback(state, ctx, offers, facts)
     and entries and entries[id] == nil and not ctx.screen and not g.PlayingTextLines then
     fields.exitObserved, fields.requiredCleared = true, true
     fields.exitHandler, fields.request, fields.weapon = "ChronosExit", visit.request, visit.weapon
+    fields.chronosHitRetryFor = visit.retryFor
     fact(facts, "chronosRevealFollowUp", chronosFollowUp, "exited", fields)
     return
   end
@@ -704,10 +705,17 @@ local function chronosRevealReadback(state, ctx, offers, facts)
   if visit and visit.scope.load == ctx.load and visit.source == npc
     and (not state.pending or state.pending.row.request ~= visit.request) then return end
   fields.weapon, fields.armed, fields.required, fields.textEligible = weapon, true, true, true
+  -- Retail ProjectileStaffSwing1 travels 430 units. Leave margin for the
+  -- NPC's collision shape and spot checks between input and weapon release.
+  fields.stockWeaponRange = weapon == "WeaponStaffSwing" and 430 or nil
+  fields.chronosHitNavigation = "stock_primary"
+  fields.attackRange = fields.stockWeaponRange and 400 or 140
+  ctx.chronosReady = fields
   fact(facts, "chronosRevealFollowUp", chronosFollowUp, "ready", fields)
   local quote = { mode = "chronosHit", purpose = "chronosRevealFollowUp", required = true,
     sourceId = id, sourceName = fields.sourceName, handler = chronosOnHit, actorSeat = fields.actorSeat,
-    actorId = fields.actorId, weapon = weapon }
+    actorId = fields.actorId, weapon = weapon, attackRange = fields.attackRange,
+    stockWeaponRange = fields.stockWeaponRange, chronosHitNavigation = fields.chronosHitNavigation }
   reachFields(ctx, npc, id, quote, fields.actorId)
   offer(offers, "objective", chronosFollowUp, npc, id, quote)
 end
@@ -2410,7 +2418,43 @@ local function recoveredPinClear(settled, ctx)
   return true
 end
 
+local function chronosHitRetry(state, ctx, action, old, row)
+  local fields = action.fields
+  if fields.mode ~= "chronosHit" then return end
+  local retry = state.chronosHitRetry
+  if not retry and not state.pending and old and old.spent and old.subject == action.subject
+    and old.fields.mode == "chronosHit" and old.fields.chronosHitNavigation == nil
+    and row and row.state == "failed" and row.reason == "stock_chronos_hit_unconfirmed"
+    and row.kind == action.kind and row.key == action.key and row.generation == tostring(ctx.world.generation)
+    and row.attacked == false and row.attackSamples == 0 and row.hitObserved == false and row.pressed == false
+    and row.handlerObserved == nil and row.sourceWeapon == nil
+    and row.sourceId == action.id and row.sourceName == fields.sourceName
+    and row.actorSeat == old.fields.actorSeat and row.actorId == old.fields.actorId and row.weapon == old.fields.weapon then
+    local quote = state.publishedQuotes and state.publishedQuotes.records[row.token]
+    if quote and quote.kind == action.kind and quote.key == action.key and quote.id == action.id
+      and quote.generation == ctx.world.generation then
+      retry = { scope = ctx, npc = action.subject, prior = row }
+      state.chronosHitRetry = retry
+    end
+  end
+  if not retry or retry.scope.load ~= ctx.load then return end
+  local prior = retry.prior
+  if retry.npc ~= action.subject or retry.scope.hero ~= ctx.hero or retry.scope.encounter ~= ctx.encounter
+    or not samePresentationRoom(retry.scope, ctx) or prior.weapon ~= fields.weapon
+    or prior.actorId ~= fields.actorId or prior.actorSeat ~= fields.actorSeat then
+    action.spent = true
+    ctx.chronosReady.value = "blocked"
+    return
+  end
+  fields.chronosHitRetryFor = prior.request
+  ctx.chronosReady.chronosHitRetryFor = prior.request
+  return retry
+end
+
 local function refresh(state, ctx)
+  if ctx.load and state.chronosHitRetry and state.chronosHitRetry.scope.load ~= ctx.load then
+    state.chronosHitRetry = nil
+  end
   local fallback = state.encounterClearFallback
   if fallback then
     local valid = ctx.game.CampaignEncounterTargets and samePresentationRoom(fallback.scope, ctx)
@@ -2459,6 +2503,11 @@ local function refresh(state, ctx)
   for key, new in pairs(offers) do
     local old = same and state.offers[key]
     local previous = old and old.spentRequest and state.requests[old.spentRequest]
+    local retiredHit = not same and state.scope and state.scope.load == ctx.load and state.offers[key]
+    if new.fields.mode == "chronosHit" and retiredHit and retiredHit.spent then
+      new.spent, new.spentRequest = true, retiredHit.spentRequest
+    end
+    local hitRetry = chronosHitRetry(state, ctx, new, old, previous)
     if new.kind == "exit" and new.fields.object == "SecretExitDoor" then chaosDoorOffer(state, ctx, new, old, facts) end
     requiredLootRetry(state, ctx, new, old, previous, facts)
     requiredHeartApproachRetry(state, ctx, new, old, previous, facts)
@@ -2568,6 +2617,7 @@ local function refresh(state, ctx)
       and old.fields.exitRetryFor == new.fields.exitRetryFor and old.fields.exitRetryRoot == new.fields.exitRetryRoot
       and old.fields.useSeat == new.fields.useSeat and old.fields.useActor == new.fields.useActor
       and old.fields.weapon == new.fields.weapon
+      and old.fields.chronosHitRetryFor == new.fields.chronosHitRetryFor
       and old.fields.healthCost == new.fields.healthCost and old.fields.encounterCost == new.fields.encounterCost
       and sameClear then
       new.token, new.spent, new.spentRequest = old.token, old.spent, old.spentRequest
@@ -2576,6 +2626,7 @@ local function refresh(state, ctx)
       new.token = "c" .. state.serial
     end
     if rearmExit then state.retryToken = nil end
+    if hitRetry and hitRetry.request then new.spent, new.spentRequest = true, hitRetry.request end
     local retainedLootRecovery = state.requiredLootRecovery
     if new.kind == "interact" and retainedLootRecovery
       and retainedLootRecovery.subject == new.subject and retainedLootRecovery.scope.load == ctx.load then
@@ -2687,6 +2738,9 @@ local function execute(state, ctx, action, request)
       row.actorSeat, row.actorId = fields.actorSeat, fields.actorId
       row.sourceId, row.sourceName = action.id, fields.sourceName
       row.attacked, row.hitObserved, row.attackSamples = false, false, 0
+      row.chronosHitNavigation, row.attackRange = fields.chronosHitNavigation, fields.attackRange
+      row.stockWeaponRange, row.chronosHitRetryFor = fields.stockWeaponRange, fields.chronosHitRetryFor
+      if fields.chronosHitRetryFor then state.chronosHitRetry.request = row.request end
     end
     if fields.purpose == "arachneCocoon" then
       request.move.obstacles = g.MapState.ActiveObstacles
@@ -3176,6 +3230,7 @@ local function pumpChronosHit(state, request, ctx)
   if move.hitWeapon then
     row.hitObserved, row.handlerObserved, row.sourceWeapon = true, chronosOnHit, move.hitWeapon
     row.sourceWeaponBase, row.linkedWeapon = row.weapon, move.hitWeapon ~= row.weapon
+    row.distance = row.attackDistance
     if not move.released then move.released = submitSample(ctx, 0, 0) == true end
     local speaker, title = storyDialogue(ctx)
     local dialogue = state.dialogue
@@ -3201,9 +3256,19 @@ local function pumpChronosHit(state, request, ctx)
     return finish(state, request, "failed", "stock_chronos_hit_unconfirmed")
   end
   local distance = g.GetDistance({ Id = actor, DestinationId = id })
+  if type(distance) == "number" then row.distance = math.floor(distance) end
+  local sincePulse = move.pulseStarted and move.step - move.pulseStarted
+  if sincePulse and sincePulse >= 2 and sincePulse < 42 then
+    local neutral, reason = submitSample(ctx, 0, 0)
+    if not neutral then return finish(state, request, "failed", reason or "stock_input_refused") end
+    return
+  end
+  local range = row.attackRange
+  if row.stockWeaponRange and sincePulse and sincePulse >= 42 then range = 260 end
   local accepted, reason
-  if type(distance) == "number" and distance >= 0 and distance <= 140 then
-    row.distance = math.floor(distance)
+  if type(distance) == "number" and distance >= 0 and distance <= range then
+    move.walkPrepared = nil
+    stopStockWalk(move)
     local pulse = move.step % 12
     local attacking = move.attackReady and (pulse == 2 or pulse == 3)
     if attacking then
@@ -3220,8 +3285,11 @@ local function pumpChronosHit(state, request, ctx)
     if accepted and attacking then
       move.attackSamples = (move.attackSamples or 0) + 1
       row.attacked, row.attackSamples = true, move.attackSamples
+      if pulse == 2 or not move.pulseStarted then move.pulseStarted = move.step end
+      row.attackDistance = math.floor(distance)
       if move.attackSamples == 1 then
-        state.chronosReveal = { scope = start, source = npc, request = row.request, weapon = row.weapon }
+        state.chronosReveal = { scope = start, source = npc, request = row.request, weapon = row.weapon,
+          retryFor = row.chronosHitRetryFor }
       end
     elseif accepted then
       move.attackReady = true
@@ -3234,8 +3302,7 @@ local function pumpChronosHit(state, request, ctx)
       submitSample(ctx, 0, 0)
       return finish(state, request, "failed", "stock_location_unavailable")
     end
-    if type(distance) == "number" then row.distance = math.floor(distance) end
-    accepted, reason = movement(ctx, move, x, y, tx, ty)
+    accepted, reason = steerToUse(ctx, move, request, x, y, tx, ty, range)
   end
   if not accepted then return finish(state, request, "failed", reason or "stock_input_refused") end
 end

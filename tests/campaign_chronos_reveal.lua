@@ -2,7 +2,7 @@
 package.path = "./src/?.lua;" .. package.path
 import = function(path) return require((path:gsub("%.lua$", ""):gsub("/", "."))) end
 local Session = import("protocol/session.lua")
-local stock, output = assert(arg[1]), arg[2] and assert(io.open(arg[2], "w"))
+local stock, output, previous = assert(arg[1]), arg[2] and assert(io.open(arg[2], "w")), arg[3]
 local title, intro, onHit = "ChronosRevealFollowUp", "ChronosReveal01", "DoChronosOnHitConversation"
 local waiter = "NarrativeLineNextInput"
 
@@ -22,9 +22,16 @@ assert(stockNPC:find('OnHitFunctionName = "DoChronosOnHitConversation"', 1, true
 assert(stockNPC:find("SkipClearRoomRequiredObject = true", 1, true))
 assert(stockFollowUp:find('PostLineThreadedFunctionName = "ChronosExit"', 1, true))
 assert(source("CombatLogic"):find("victim.OnHitFunctionArgs, triggerArgs )", 1, true))
+local projectiles = assert(io.open(stock .. "/../Game/Projectiles/PlayerProjectiles.sjson", "rb"))
+local staff = assert(projectiles:read("*a"):match('Name = "ProjectileStaffSwing1"(.-)Name = "ProjectileStaffSwing2"'))
+projectiles:close()
+assert(staff:match("Range%s*=%s*430") and staff:match("UnlimitedObstaclePenetration%s*=%s*true"))
+assert(staff:match("ImpactLineOfSightFromOwner%s*=%s*false"))
 
 local function fixture(case)
-  local campaign = dofile("tools/stages/campaign-actions.lua")
+  local current = "tools/stages/campaign-actions.lua"
+  local recovering = case == "recover"
+  local campaign = dofile(recovering and previous or current)
   local session = Session.new("serve")
   config = { stageName = "Campaign", stageMap = "F_Opening01", stagePlayerSeats = {} }
   for seat = 1, 4 do
@@ -53,6 +60,8 @@ local function fixture(case)
   local worker, waiting, armed, locked, aiming, exitThread
   local x, attackSamples, opened, unlocked, lines = 10949, 0, 0, 0, 0
   local nx, ny = 11338, 10340
+  local y = ny
+  if recovering then x, y = 10967.53125, 10222.41015625 end
   local function noop() end
   for _, name in ipairs({
     "Flash", "CreateAnimation", "PlaySound", "WaitForSpeechFinished", "RemoveEnemyUI",
@@ -65,7 +74,7 @@ local function fixture(case)
   g.GetIds = function() return {} end
   g.GetEquippedWeapon = function() return armed and "WeaponStaffSwing" end
   g.IsTextLineEligible = function(_, sourceNPC, text) return sourceNPC == npc and text == followUp end
-  g.GetDistance = function() return nx - x end
+  g.GetDistance = function() return math.sqrt((nx - x)^2 + (ny - y)^2) end
   g.GetAngleBetween = function(args)
     assert(args.Id == hero.ObjectId and args.DestinationId == npc.ObjectId)
     return 90
@@ -119,12 +128,19 @@ local function fixture(case)
     InputAllowed = function() return not locked and not g.PlayingTextLines end,
     PrimaryAlive = function() return true end, BindHero = function(_, seat) return seat == 1 and hero.ObjectId end,
     ReadActors = function() return { enemies = {} } end,
-    location = function(_, id) return id == hero.ObjectId and x or nx, ny end }
+    location = function(_, id)
+      if id == hero.ObjectId then return x, y end
+      return nx, ny
+    end }
   function game:SubmitInput(_, seat, input)
     assert(seat == 1)
-    if input.moveX > 0 then x = x + 20 end
+    if recovering and input.moveX ~= 0 then
+      x, y = 10989.634765625, 10216.952148438
+    elseif input.moveX > 0 then
+      x = x + 20
+    end
     if input.buttons ~= 0 then
-      assert(aiming and nx - x <= 140 and required[npc.ObjectId] == npc)
+      assert(aiming and g.GetDistance() <= 400 and required[npc.ObjectId] == npc)
       attackSamples = attackSamples + 1
       npc.Hits = npc.Hits + 1
       local hit = { Victim = npc, AttackerId = case == "foreign" and 1000001 or hero.ObjectId,
@@ -144,8 +160,9 @@ local function fixture(case)
       for name, value in text:gmatch("(%w+)=([^%s]+)") do row[name] = value end
       local topic = prefix == "campaignFact" and row[prefix] or prefix
       rows[topic .. "/" .. (row.key or row[prefix])] = row
+      if prefix == "campaignAck" then rows[prefix .. "/" .. row.request] = row end
     end
-    if label and output and case == "root" then
+    if label and output and (recovering or not previous and case == "root") then
       output:write("\n[" .. label .. "]\n" .. raw)
     end
     return rows
@@ -163,13 +180,31 @@ local function fixture(case)
   local quote = assert(rows[offerKey])
   assert(quote.kind == "objective" and quote.id == "561902" and quote.weapon == "WeaponStaffSwing")
   assert(fact(rows).id == quote.id and fact(rows).actorId == "40000" and quote.mode == "chronosHit")
+  local original, prior = "r5090c8bd3ccd4afab5e6e17ae68048bf"
+  if recovering then
+    assert(quote.campaignOffer == "c9667" and submit(original, quote.campaignOffer))
+    for _ = 1, 781 do rows = publish() end
+    prior = assert(rows["campaignAck/" .. original])
+    assert(prior.state == "failed" and prior.distance == "369" and prior.pressed == "false")
+    assert(prior.attackSamples == "0" and prior.attacked == "false" and prior.hitObserved == "false")
+    assert(not prior.handlerObserved and not prior.sourceWeapon and attackSamples == 0)
+    campaign = dofile(current)
+    rows = publish("recovered-ready")
+    local recovered = assert(rows[offerKey])
+    assert(recovered.campaignOffer ~= quote.campaignOffer and recovered.chronosHitRetryFor == original)
+    assert(fact(rows).chronosHitRetryFor == original and fact(rows).stockWeaponRange == "430")
+    assert(not submit("stale", quote.campaignOffer))
+    assert(submit("different", "missing") == nil and attackSamples == 0)
+    quote = recovered
+  end
+  assert(quote.attackRange == "400" and quote.stockWeaponRange == "430" and quote.chronosHitNavigation == "stock_primary")
   assert(submit("chronos-hit", quote.campaignOffer))
   for _ = 1, 35 do
     rows = publish()
-    if rows[ackKey].state ~= "accepted" then break end
+    if rows["campaignAck/chronos-hit"].state ~= "accepted" then break end
   end
   rows = publish("hit")
-  local ack = assert(rows[ackKey])
+  local ack = assert(rows["campaignAck/chronos-hit"])
   assert(attackSamples == 1 and opened == 1 and npc.Health == 99999)
   if case == "foreign" then
     assert(ack.state == "failed" and ack.hitObserved == "false" and not ack.sourceWeapon)
@@ -179,6 +214,14 @@ local function fixture(case)
   assert(ack.sourceWeapon == (case == "linked" and "WeaponStaffSwing2" or "WeaponStaffSwing"))
   assert(ack.sourceWeaponBase == quote.weapon and ack.linkedWeapon == tostring(case == "linked"))
   assert(ack.attacked == "true" and ack.attackSamples == "1" and ack.hitObserved == "true")
+  if recovering then
+    assert(ack.chronosHitRetryFor == original and ack.distance == "369" and ack.attackRange == "400")
+    local unchanged = rows["campaignAck/" .. original]
+    for key, value in pairs(prior) do assert(unchanged[key] == value, key) end
+    for key, value in pairs(unchanged) do assert(prior[key] == value, key) end
+  else
+    assert(not ack.chronosHitRetryFor)
+  end
   assert(rows["campaignWorld/1"].dialogueSourceId == quote.id and rows["campaignWorld/1"].line == "508")
   assert(not submit("repeat-hit", quote.campaignOffer))
   for index = 1, 3 do
@@ -196,5 +239,6 @@ end
 fixture("root")
 fixture("linked")
 fixture("foreign")
+if previous then fixture("recover") end
 if output then output:close() end
 print("ok G279 armed stock hit, native three-line follow-up and original ChronosExit")
