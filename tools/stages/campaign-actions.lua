@@ -1063,6 +1063,9 @@ local function anomalyDoor(g, door)
 end
 
 local function observeNativeUse(state, g, name, source, args, current, originalHit)
+  if name == "CheckTyphonReward" or name == "CheckTyphonRewardReturned" or name == "CreateConsumableItem" then
+    return Guardian.observeTyphonReward(state, g, name, source, args, current, originalHit)
+  end
   if name == chronosOnHit then
     local move = observingObject(state, g, source)
     local hit = originalHit
@@ -1308,6 +1311,10 @@ local function installObservers(state, g, game)
   bind("ChronosExit", "ChronosExitReturned")
   bind("CloseRunClearScreen")
   bind("LeaveRoom")
+  if Guardian.configuration(config) and config.stageGuardian.name == "Typhon" then
+    bind("CheckTyphonReward", "CheckTyphonRewardReturned")
+    bind("CreateConsumableItem")
+  end
   bind(anomalyPresentationName, "ExitToAnomalyPresentationReturned")
   bind("LoadMap")
   bind("AcceptAndCloseSpellScreen")
@@ -1572,9 +1579,11 @@ local function guardianSettlementOffers(offers, facts, ctx)
   if not guardianSettled(ctx) or g.PlayingTextLines or not ctx.world.inputAllowed
     or not ctx.hero or not ctx.game:PrimaryAlive(room, ctx.hero) or not g.MapState then return end
   local map = g.MapState
+  local bonus = Guardian.typhonReward(stateFor(ctx.game), ctx)
   for id, object in pairs(map.RoomRequiredObjects or {}) do
     local handler = object.OnUsedFunctionName
-    if object.Name == room.ForcedReward and object.Name == room.ChosenRewardType and activeObstacle(ctx, object, id)
+    if (object.Name == room.ForcedReward and object.Name == room.ChosenRewardType or object == bonus)
+      and activeObstacle(ctx, object, id)
       and (handler == "UseConsumableItem" or handler == "UseScyllaPearl")
       and not object.AutoActivate and not object.BlockUse and not object.RespawnAfterUse
       and zeroResourceCost(object.ResourceCosts) and zeroResourceCost(object.BaseResourceCosts)
@@ -1632,6 +1641,13 @@ local function collect(ctx, pendingClear)
     if not world.scoped then
       world.reason = ctx.load and "outside_guardian_room_or_encounter" or "room_load_unconfirmed"
       return offers, facts
+    end
+    if guardian.name == "Typhon" and g.GameState then
+      local item = Guardian.typhonReward(stateFor(game), ctx)
+      fact(facts, "flag", "TyphonDefeatedWithStormStop", g.GameState.TyphonDefeatedWithStormStop == true, {
+        upgrade = g.GameState.WorldUpgradesAdded and g.GameState.WorldUpgradesAdded.WorldUpgradeStormStop == true,
+        handlerObserved = item and "CheckTyphonReward", sourceId = item and item.ObjectId, sourceName = item and item.Name,
+      })
     end
     world.groupHealth, world.groupMaxHealth = encounter.GroupHealth, encounter.GroupMaxHealth
   end

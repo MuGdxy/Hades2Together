@@ -76,7 +76,8 @@ local function writePrerequisites(report, stock)
     local key = row.key
     local record = profile[row.field]
     local current = record and record[key]
-    if row.kind == "dialogue" then current = current == true else current = current or 0 end
+    local boolean = row.kind == "dialogue" or row.kind == "world-upgrade"
+    if boolean then current = current == true else current = current or 0 end
     report:write(("stagePrerequisite=%s key=%s requested=%s seeded=%s current=%s"):format(
       row.kind, key, tostring(row.requested), tostring(row.seeded), tostring(current)))
     if row.kind == "resource" then
@@ -86,8 +87,9 @@ local function writePrerequisites(report, stock)
     else
       local runRecord = run and run[row.field]
       local runValue = runRecord and runRecord[key]
-      if row.kind == "dialogue" then runValue = runValue == true else runValue = runValue or 0 end
+      if boolean then runValue = runValue == true else runValue = runValue or 0 end
       report:write(" run=", tostring(runValue))
+      if row.kind == "world-upgrade" then report:write(" owned=", tostring(profile.WorldUpgrades[key] == true)) end
     end
     report:write("\n")
   end
