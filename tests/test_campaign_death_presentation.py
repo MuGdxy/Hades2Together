@@ -1,8 +1,11 @@
 """Exercise the runner's death dialogue proof without starting a Campaign stage."""
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import Mock
 
-from tools.campaign.runner import Blocked, Evidence, Snapshot
+from tools.campaign.runner import Blocked, Evidence, Journal, Snapshot, recover_pending, submit_intent
 
 
 INTENT = dict(request="clear", token="c1", generation="24", kind="clear", key="GeneratedF",
@@ -68,6 +71,83 @@ def snapshot(*, dead=True, story="StockDeathStory", line=59, token="c2", ack=Non
         players.append(dict(requestedSeat=seat, requestedName=name, name=name,
                             managed="joined", assigned=seat, connection=f"{i + 1:032x}"))
     return Snapshot(dict(snapshot="\n".join(lines + list(extra_offers)), players=players))
+
+
+class CampaignPollingRefusalTest(unittest.TestCase):
+    owner = {"id": "fixture", "runId": "owned"}
+    refusal = dict(outcome="not-enqueued", origin="stage-env-validation", cause="stale-polling-authority",
+                   id="fixture", request=INTENT["request"], generation=INTENT["generation"], token=INTENT["token"])
+
+    @staticmethod
+    def report(original, old="", new=""):
+        raw = original.raw.replace("stage=Campaign ", "stage=Campaign saveDisabled=true ")
+        raw = "pid=42 endpoint=127.0.0.1:27780\ncampaignBoot=owned intact=true\n" + raw.replace(old, new)
+        return {"snapshot": raw, "players": original.players, "authorityStart": "1234"}
+
+    def begin(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        journal = Journal(Path(folder.name), self.owner)
+        journal.evidence.last = Snapshot(self.report(snapshot(dead=False)))
+        journal.add("intent", intent=INTENT)
+        return journal
+
+    def test_typed_refusal_retires_id_but_keeps_an_unchanged_live_quote(self):
+        journal = self.begin()
+        stage = Mock()
+        stage.call.return_value = self.refusal
+        self.assertFalse(submit_intent(stage, journal, INTENT))
+        stage.call.reset_mock()
+        same = self.report(snapshot(dead=False))
+        changed = self.report(snapshot(dead=False), "method=encounter wave=1", "method=encounter wave=2")
+        for payload, idle in ((same, False), (changed, True), (same, True)):
+            journal.add("observation", payload=payload, pollingQueueIdle=idle)
+            if (payload, idle) != (same, True):
+                recover_pending(stage, journal, {"queued": False}, journal.evidence.last, INTENT)
+                self.assertEqual(journal.evidence.pending[0], INTENT)
+        stage.call.assert_not_called()
+        self.assertIsNone(journal.evidence.pending)
+        self.assertIn(INTENT["request"], journal.expired_requests)
+        self.assertFalse(journal.queued or journal.evidence.history)
+        with self.assertRaisesRegex(Blocked, "Expired request id"):
+            journal.add("intent", intent=INTENT)
+        journal.add("intent", intent={**INTENT, "request": "new"})
+
+    def test_adjacent_hub_needs_stock_load_and_four_rebound_actors(self):
+        journal = self.begin()
+        journal.add("not_enqueued", refusal=self.refusal)
+        hub = snapshot(moved=True, slots={"4": {"inputBound": "false", "eligible": "false"}})
+        unbound = self.report(hub, "partyReady=true", "partyReady=false")
+        unbound["snapshot"] = unbound["snapshot"].replace("kind=room", "dream=false kind=room")
+        journal.add("observation", payload=unbound, pollingQueueIdle=True)
+        self.assertEqual(journal.evidence.pending[0], INTENT)
+        hub = self.report(snapshot(moved=True), "kind=room", "dream=false kind=room")
+        journal.add("observation", payload=hub, pollingQueueIdle=True)
+        self.assertIsNone(journal.evidence.pending)
+        expiry = journal.prequeue_expiries[-1]
+        self.assertEqual(expiry["loaded"]["key"], "Hub_Main")
+        self.assertFalse(journal.evidence.history or journal.evidence.clear_retirements)
+        with self.assertRaisesRegex(Blocked, "unexpectedly has a native authority receipt"):
+            with_ack = {**hub, "snapshot": hub["snapshot"] + "\ncampaignAck=clear state=accepted"}
+            journal.add("observation", payload=with_ack)
+
+    def test_ambiguous_error_and_conflicting_receipts_cannot_prove_no_write(self):
+        for changes in ({"id": "other"}, {"generation": "25"}, {"origin": "unknown"}, {"token": "other"}):
+            with self.subTest(changes=changes):
+                journal = self.begin()
+                with self.assertRaises(Blocked):
+                    journal.add("not_enqueued", refusal={**self.refusal, **changes})
+        journal = self.begin()
+        journal.add("result", status="failed", message="The selected package has no fresh polling-authority receipt.")
+        self.assertIsNone(journal.prequeue_rejection)
+        journal.add("queue", request=INTENT["request"], message="queued env campaign clear 24 c1")
+        with self.assertRaisesRegex(Blocked, "existing queue"):
+            journal.add("not_enqueued", refusal=self.refusal)
+        journal = self.begin()
+        journal.add("not_enqueued", refusal=self.refusal)
+        ack = self.report(snapshot(dead=False, ack={**FAILURE, "state": "accepted"}))
+        with self.assertRaisesRegex(Blocked, "conflicts with an authority receipt"):
+            journal.add("observation", payload=ack, pollingQueueIdle=True)
 
 
 class CampaignDeathPresentationTest(unittest.TestCase):

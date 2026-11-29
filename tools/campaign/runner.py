@@ -61,6 +61,16 @@ LEGACY_STALE_OFFER = re.compile(
     r"\+ CategoryInfo : NotSpecified: \(:\) \[Write-Error\], WriteErrorException "
     r"\+ FullyQualifiedErrorId : Microsoft\.PowerShell\.Commands\.WriteErrorException,h2t\.ps1"
 )
+STALE_POLLING = "stale-polling-authority"
+PREQUEUE_CAUSES = {"stale-offer", "stale-generation", STALE_POLLING}
+LEGACY_STALE_POLLING = re.compile(
+    r"Stage env failed: [A-Za-z]:[\\/][^\r\n]+[\\/]tools[\\/]h2t\.ps1 : "
+    r"The selected package has no fresh polling-authority receipt\. "
+    r"At [A-Za-z]:[\\/][^\r\n]+[\\/]tools[\\/]campaig ?n[\\/]stage-worker\.ps1:18 char:21 "
+    r"\+ \$output = @\(& \$entry -Command \$words 2>&1\) \+ ~+ "
+    r"\+ CategoryInfo : NotSpecified: \(:\) \[Write-Error\], WriteErrorException "
+    r"\+ FullyQualifiedErrorId : Microsoft\.PowerShell\.Commands\.WriteErrorException,h2t\.ps1"
+)
 ROUTES = {
     "underworld": ("F", "G", "H", "I"),
     "surface": ("N", "O", "P", "Q"),
@@ -3821,6 +3831,8 @@ class Journal:
         if kind == "observation":
             current = Snapshot(event["payload"])
             decline = self.prequeue_rejection
+            require(not self.expired_requests.intersection(current.acks),
+                    "An expired prequeue request unexpectedly has a native authority receipt")
             require(not self.continuation_refused or self.continuation_refused["request"] not in current.acks,
                     "Boss continuation refusal conflicts with a native authority receipt")
             if decline:
@@ -3831,13 +3843,7 @@ class Journal:
             self.evidence.observe(current, event, queue)
             self.latest = event
             if decline:
-                intent, source = self.evidence.pending
-                self.prequeue_expiries.append({"intent": intent, "refusal": decline,
-                                               "before": source.world, "after": current.world})
-                self.expired_requests.add(intent["request"])
-                self.evidence.cancelled_tokens.add(intent["token"])
-                self.evidence.pending = None
-                self.prequeue_rejection = None
+                self.resolve_prequeue_refusal(current, event)
         elif kind == "intent":
             require(event["intent"]["request"] not in self.expired_requests, "Expired request id cannot be reused")
             self.evidence.begin_action(event["intent"])
@@ -3850,7 +3856,7 @@ class Journal:
             refusal = event["refusal"]
             require(pending and not self.continuation_refused and pending[0]["request"] not in self.queued
                     and refusal.get("outcome") == "not-enqueued" and refusal.get("origin") == "stage-env-validation"
-                    and refusal.get("cause") in {"stale-offer", "stale-generation"} and refusal.get("id") == self.owner["id"]
+                    and refusal.get("cause") in PREQUEUE_CAUSES and refusal.get("id") == self.owner["id"]
                     and all(refusal.get(field) == pending[0][field] for field in ("request", "generation", "token")),
                     "Boss continuation prequeue refusal disagrees with the original request")
             self.continuation_refused = refusal
@@ -3995,12 +4001,15 @@ class Journal:
                     "Recorded result is missing its proof")
             self.terminal = event
         elif (kind == "result" and event.get("status") == "failed" and self.evidence.pending
-              and self.last_intent_seq == event["seq"] - 1
-              and LEGACY_STALE_OFFER.fullmatch(" ".join(event.get("message", "").split()))):
-            intent, _ = self.evidence.pending
-            self.register_prequeue_refusal({"outcome": "not-enqueued", "origin": "legacy-stage-env-validation",
-                                           "cause": "stale-offer", "id": self.owner["id"],
-                                           **{key: intent[key] for key in ("request", "generation", "token")}})
+              and self.last_intent_seq == event["seq"] - 1):
+            message = " ".join(event.get("message", "").split())
+            cause = ("stale-offer" if LEGACY_STALE_OFFER.fullmatch(message)
+                     else STALE_POLLING if LEGACY_STALE_POLLING.fullmatch(message) else None)
+            if cause:
+                intent, _ = self.evidence.pending
+                self.register_prequeue_refusal({"outcome": "not-enqueued", "origin": "legacy-stage-env-validation",
+                                               "cause": cause, "id": self.owner["id"],
+                                               **{key: intent[key] for key in ("request", "generation", "token")}})
         else:
             require(kind in {"driver", "diagnosis", "result"}, f"Unknown transcript record {kind}")
 
@@ -4022,13 +4031,69 @@ class Journal:
         intent, source = self.evidence.pending
         require(refusal.get("outcome") == "not-enqueued"
                 and refusal.get("origin") in {"stage-env-validation", "legacy-stage-env-validation"}
-                and refusal.get("cause") in {"stale-offer", "stale-generation"}
+                and refusal.get("cause") in PREQUEUE_CAUSES
                 and refusal.get("id") == self.owner["id"]
                 and all(refusal.get(key) == intent[key] for key in ("request", "generation", "token"))
                 and intent["request"] not in self.queued and intent["request"] not in source.acks
                 and intent["request"] not in self.evidence.last.acks and not self.evidence.blocked_action,
                 "Prequeue refusal disagrees with its source action or an existing queue/authority receipt")
+        if refusal["cause"] == STALE_POLLING:
+            require(not self.evidence.pending_ack and not self.evidence.pending_use_observed
+                    and not self.evidence.continuation_pending,
+                    "Polling refusal conflicts with earlier native work")
         self.prequeue_rejection = refusal
+
+    def resolve_prequeue_refusal(self, current, event):
+        proof = self.evidence
+        intent, source = proof.pending
+        refusal = self.prequeue_rejection
+        token = intent["token"]
+        expiry = {"intent": intent, "refusal": refusal, "before": source.world, "after": current.world}
+        if refusal["cause"] == STALE_POLLING:
+            if event.get("pollingQueueIdle") is not True or not current.stock_room_ready():
+                return
+            if current.generation == source.generation:
+                if (proof.stock_room_scope(current.world) != proof.stock_room_scope(source.world)
+                        or proof.is_unconfirmed(current)
+                        or (source.actors and current.actors != source.actors)
+                        or any(current.slots[seat].get("actor") != source.slots[seat].get("actor") for seat in SEATS)):
+                    return
+                if offer := current.offered.get(token):
+                    original = source.offered[token]
+                    moving = {"distance", "focused", "targetX", "targetY"}
+                    if (any(offer.get(field) != original.get(field) for field in (offer.keys() | original.keys()) - moving)
+                            or any(current.world.get(field) != source.world.get(field) for field in
+                                   ("primaryActor", "primarySeat", "encounter", "screen", "waiter", "menuInstance", "line"))
+                            or not proof.action_source(current, offer)):
+                        return
+                    expiry["liveOffer"] = offer
+                if intent.get("purchaseRetryFor") or intent.get("requiredUseRetryFor"):
+                    if "liveOffer" not in expiry:
+                        return
+                    if intent.get("purchaseRetryFor"):
+                        proof.purchase_ready = next(row for row in proof.purchase_recoveries
+                                                    if row["request"] == intent["purchaseRetryFor"])
+                    else:
+                        proof.required_use_ready = next(row for row in proof.required_use_recoveries
+                                                        if row["request"] == intent["requiredUseRetryFor"])
+            else:
+                world = current.world
+                if (source.world.get("hub") != "false" or source.world.get("dream") != "false"
+                        or current.generation != source.generation + 1 or current.map != "Hub_Main"
+                        or current.night != source.night or not current.actors or current.phase != "retired"
+                        or world.get("hub") != "true" or world.get("heroDead") != "true"
+                        or world.get("dream") != "false"):
+                    return
+                loaded = proof.scoped_arrival(source, current, "Hub_Main")
+                if loaded.get("dream") != "false" or not proof.newer_room_event(source, loaded):
+                    return
+                expiry["loaded"] = loaded
+        self.prequeue_expiries.append(expiry)
+        self.expired_requests.add(intent["request"])
+        if "liveOffer" not in expiry:
+            proof.cancelled_tokens.add(token)
+        proof.pending = None
+        self.prequeue_rejection = None
 
     def add(self, kind, **values):
         event = dict(seq=self.seq + 1, at=time.time(), kind=kind, runId=self.owner["runId"], **values)
@@ -4328,7 +4393,7 @@ def recover_continuation(stage, journal, payload, current, intent):
 def recover_pending(stage, journal, payload, current, intent):
     """Close the journal/append crash window with the same deduplicated id."""
     request = intent["request"]
-    if intent.get("purchaseRetryFor"):
+    if journal.prequeue_rejection or intent.get("purchaseRetryFor"):
         return
     exact_offer = current.offered.get(intent["token"], {})
     if (request in journal.queued or request in current.acks or payload.get("queued") is not False
@@ -4375,7 +4440,7 @@ def recover_pending(stage, journal, payload, current, intent):
                         if item["request"] == intent["requiredUseRetryFor"])
         if journal.evidence.required_use_token(current, recovery) != intent["token"]:
             return
-    if not journal.prequeue_rejection and submit_intent(stage, journal, intent, resumed=True):
+    if submit_intent(stage, journal, intent, resumed=True):
         return time.time()
 
 
@@ -4409,7 +4474,10 @@ def drive(stage, journal, version):
             }
             if (journal.prequeue_rejection or not journal.latest or observation != journal.latest["payload"]
                     or time.time() - journal.latest["at"] >= 5):
-                journal.add("observation", payload=observation)
+                polling_idle = (journal.prequeue_rejection
+                                and journal.prequeue_rejection["cause"] == STALE_POLLING
+                                and payload.get("queued") is False)
+                journal.add("observation", payload=observation, **({"pollingQueueIdle": True} if polling_idle else {}))
             while journal.confirmed_continuations < len(proof.continuations):
                 journal.add("continuation_confirmation", action=proof.continuations[journal.confirmed_continuations])
             while journal.confirmed < len(proof.history):
@@ -4540,6 +4608,8 @@ def drive(stage, journal, version):
                     message = "Waiting for the stock boss presentation to confirm."
                 elif child:
                     message = "Waiting for the original stock boss line or screen to confirm."
+                elif journal.prequeue_rejection and journal.prequeue_rejection["cause"] == STALE_POLLING:
+                    message = "Waiting for fresh stock scope and an empty queue after the polling refusal."
                 elif progress_at:
                     message = "Waiting for the original lethal stock worker to return."
                 elif auto_wait:
