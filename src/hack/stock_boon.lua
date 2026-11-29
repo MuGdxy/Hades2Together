@@ -229,7 +229,8 @@ function Stock.openGuests(game, g, load)
   reward.guests = {}
   for seat, slot in pairs(game.session.slots) do
     local unit = game:BoundGuestUnit(seat)
-    if unit then
+    local scoped = offer.scene and offer.scene.members[seat]
+    if unit and (not offer.scene or (scoped and scoped.slot == slot and scoped.unit == unit and scoped.id == unit.ObjectId)) then
       local member = { slot = slot, unit = unit, actorId = unit.ObjectId, rolls = {} }
       reward.guests[seat] = member
       rollGuest(game, g, load, offer, seat, member, 1)
@@ -243,7 +244,7 @@ function Stock.onGuestReroll(game, g, load, rewardId, seat, unit, round)
   if not game.session or not Session.isAuthority(game.session) or not g.CurrentRun
     or game:LoadedRoom(g.CurrentRun.CurrentRoom) ~= load then return false end
   local offer = Stock.current(g, load)
-  if not offer or offer.id ~= rewardId then return false end
+  if not offer or offer.id ~= rewardId or offer.scene then return false end
   local reward = offer.reward
   local member = reward and reward.guests and reward.guests[seat]
   if not member or member.slot ~= game.session.slots[seat] or member.unit ~= unit
@@ -279,7 +280,10 @@ function Stock.readOptions(game, g, load, reward)
   end
   if run and run.CurrentRoom == load.room and run.Hero and run.Hero.ObjectId
     and game:BindHero(game.hostSeat) == run.Hero.ObjectId then
-    local options = generatedOptions(g, offer)
+    local scoped = offer.scene and offer.scene.members[game.hostSeat]
+    local inScope = not offer.scene or (scoped and scoped.slot == game.session.slots[game.hostSeat]
+      and scoped.unit == run.Hero and scoped.id == run.Hero.ObjectId)
+    local options = inScope and generatedOptions(g, offer)
     if options and Boon.setOptions(game.session, reward, game.hostSeat, run.Hero.ObjectId, options) then
       return reward, offer
     end

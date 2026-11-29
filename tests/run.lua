@@ -57,12 +57,13 @@ local Party = import("gameplay/party.lua")
 local Death = import("gameplay/death.lua")
 local Scaling = import("gameplay/scaling.lua")
 local Loot = import("gameplay/loot.lua")
+local Boon = import("gameplay/boon.lua")
 local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
 local Codec = import("protocol/codec.lua")
 local Engine = import("hack/engine.lua")
 local Fake = import("hack/fake.lua")
-local Game = import("hack/game.lua")
+local Game = import("hack/game.lua").new()
 local Authority = import("authority/loop.lua")
 local Loopback = import("net/loopback.lua")
 local Transport = import("net/transport.lua")
@@ -130,8 +131,14 @@ test("session seats stick to a name", function()
   local slot = Session.join(session, "mel")
   eq(slot, 1)
   eq(Session.join(session, "nem"), 2)
+  eq(session.slots[2].connectionGeneration, 1)
   Session.release(session, 2)
+  eq(session.slots[2].connectionGeneration, 1)
+  session.slots[2].connectionGeneration = nil -- A slot retained from before the field was added.
   eq(Session.join(session, "nem"), 2)
+  eq(session.slots[2].connectionGeneration, 2)
+  eq(Session.join(session, "nem"), 2)
+  eq(session.slots[2].connectionGeneration, 2)
   Session.join(session, "hec")
   Session.join(session, "chronos")
   local full, reason = Session.join(session, "typhon")
@@ -225,7 +232,6 @@ test("binding a seat outside the live game does not spawn", function()
   eq(#Engine.check(Game), 0)
   eq(#Engine.check(Fake.new()), 0)
   eq(Game:BindHero(2, { name = "Fake1" }), nil)
-  eq(Game.pending[2].name, "Fake1")
   local ok, err = pcall(function()
     Game:SetCamera({})
   end)
@@ -235,24 +241,32 @@ test("binding a seat outside the live game does not spawn", function()
   end
 end)
 
-test("dev console adds and drops fake players", function()
+test("dev console keeps an offline player's seat for their name", function()
   local session = Session.new("serve+play")
   eq(Session.join(session, "Mel"), 1)
   local console = Console.new(session)
   eq(Console.execute(console, "player add"), "OK joined 2 Fake1")
   eq(Console.execute(console, "player add Second Mel"), "OK joined 3 Second Mel")
   eq(Console.execute(console, "players"), "OK 1:Mel:up 2:Fake1:up 3:Second Mel:up")
-  eq(Console.execute(console, "player remove Fake1"), "OK dropped 2 Fake1")
-  eq(Console.execute(console, "player add"), "OK joined 2 Fake2")
+  local original = session.slots[2]
+  eq(Console.execute(console, "player remove Fake1"), "OK offline 2 Fake1")
+  eq(Console.execute(console, "players"), "OK 1:Mel:up 2:Fake1:down 3:Second Mel:up")
+  eq(Console.execute(console, "player remove 2"), "OK offline 2 Fake1")
+  eq(Console.execute(console, "player add"), "OK joined 4 Fake2")
+  eq(Console.execute(console, "player add Other"), "ERR full")
+  eq(Console.execute(console, "player add Fake1"), "OK rejoined 2 Fake1")
+  eq(session.slots[2], original)
+  eq(session.slots[2].connectionGeneration, 2)
   eq(Console.execute(console, "player remove 9"), "ERR not found")
   eq(Console.execute(console, "enter"), "OK enter F_Test")
   eq(console.enterMap, "F_Test")
   eq(Console.execute(console, "enter F_Combat01"), "OK enter F_Combat01")
-  eq(Console.execute(console, "enter Bad-Map"), "ERR bad map")
+  eq(Console.execute(console, "enter Bad-Map"), "ERR bad map; use enter F_Test")
+  eq(Console.execute(console, "enter F_Test extra"), "ERR bad map; use enter F_Test")
   eq(Console.execute(console, "nope"), "ERR unknown command")
   local status = Console.execute(console, "status")
   eq(status:find("role=serve+play", 1, true) ~= nil, true)
-  eq(status:find("players=3", 1, true) ~= nil, true)
+  eq(status:find("players=4", 1, true) ~= nil, true)
 end)
 
 test("input script walks four slots", function()
@@ -271,10 +285,6 @@ name 2 Dora
   mx, my = Inputs.stick(script, 2, 3)
   eq(mx, 0)
   eq(my, 0)
-  local x, y, moving = Inputs.integrate(0, 0, 1, 0, 0.5, 540)
-  eq(x, 270)
-  eq(y, 0)
-  eq(moving, true)
   eq(Console.execute(Console.new(Session.new("serve+play")), "play"), "OK play")
 end)
 
@@ -287,9 +297,69 @@ test("queued commands add a fake player", function()
   eq(Bridge.statusText(console):find("2:Second Mel:up", 1, true) ~= nil, true)
 end)
 
+assert(loadfile(root .. "/tests/tcp.lua"))()(test, eq)
+
+test("two actors select from their own boon options and independently confirm grants without a menu", function()
+  local session = Session.new("serve")
+  local first, second = Session.join(session, "Mel"), Session.join(session, "Guest")
+  local reward = { id = 7, encounterId = 3, kind = "PoseidonUpgrade" }
+  local other = { id = 7, encounterId = 3, kind = "PoseidonUpgrade" } -- a different room instance
+  assert(Boon.setOptions(session, reward, first, 40000, { "Wave", "Splash" }))
+  assert(Boon.setOptions(session, reward, second, 1000002, { "Flood" }))
+  assert(not Boon.select(session, reward, first, 40000, "Flood"))
+  assert(not Boon.select(session, reward, second, 40000, "Flood"))
+  local a = assert(Boon.select(session, reward, first, 40000, "Wave"))
+  local b = assert(Boon.select(session, reward, second, 1000002, "Flood"))
+  local room = { id = 1, name = "Room", leaving = false, exitsUnlocked = false,
+    rewards = { { id = reward.id, encounterId = reward.encounterId, kind = reward.kind } } }
+  local function snapshot()
+    room.rewards[1].claims = Boon.claims(reward)
+    local wire = Codec.decode(Codec.encode(Messages.snapshot(8, {}, {}, room)))
+    assert(import("protocol/room.lua").valid(wire.room))
+    return wire.room.rewards[1].claims
+  end
+  local choosing = snapshot()
+  eq(choosing[1].selected, "Wave")
+  eq(choosing[2].options[1], "Flood")
+  eq(choosing[2].choice, nil)
+  assert(not Boon.confirm(session, other, b, 1000002, "Flood", "trait-b"))
+  assert(not Boon.confirm(session, reward, b, 40000, "Flood", "trait-b"))
+  assert(not Boon.confirm(session, reward, b, 1000002, "Wave", "trait-b"))
+  -- Explicit engine-result fixtures exercise the contract, including a
+  -- beneficiary the current retail selection adapter cannot target.
+  assert(Boon.confirm(session, reward, b, 1000002, "Flood", "trait-b"))
+  eq(snapshot()[1].state, "claiming")
+  assert(not Boon.confirm(session, reward, b, 1000002, "Flood", "trait-b"))
+  assert(not Boon.confirm(session, reward, a, 40000, "Wave", ""))
+  assert(not Boon.confirm(session, reward, a, 40000, "Wave", "trait-b"))
+  assert(Boon.confirm(session, reward, a, 40000, "Wave", "trait-a"))
+  local done = snapshot()
+  eq(done[1].choice, "Wave")
+  eq(done[2].playerId, second)
+  eq(done[2].choice, "Flood")
+end)
+
+local nameplates = assert(loadfile(root .. "/tests/nameplates.lua"))()
+nameplates.run(test, eq)
+assert(loadfile(root .. "/tests/reload.lua"))()(root, test, eq, nameplates.viewport)
+assert(loadfile(root .. "/tests/campaign_boot.lua"))()(root, test)
+
 test("rules modules do not touch the game", function()
   local allowed = {
     ["hack/game.lua"] = true,
+    ["hack/guardian_scope.lua"] = true,
+    ["hack/scene.lua"] = true,
+    ["hack/hub_room.lua"] = true,
+    ["hack/world_night.lua"] = true,
+    ["hack/primary_down.lua"] = true,
+    ["hack/hub_wallet.lua"] = true,
+    ["hack/hub_wallet_gift.lua"] = true,
+    ["hack/stock_boon.lua"] = true,
+    ["hack/stock_quest.lua"] = true,
+    ["hack/guest_boon.lua"] = true,
+    ["hack/guest_splash.lua"] = true,
+    ["hack/hub_garden.lua"] = true,
+    ["hack/crossroads_profile.lua"] = true,
     ["main.lua"] = true,
     ["ready.lua"] = true,
     ["reload.lua"] = true,

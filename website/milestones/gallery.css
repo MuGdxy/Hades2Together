@@ -1,0 +1,38 @@
+.gallery-main { padding-block: clamp(2rem, 6vw, 5rem); }
+.back-link, .media-download { color: var(--mint); text-underline-offset: .25em; }
+.gallery-main h1 {
+  max-width: 16em;
+  margin-block: 1.65rem .75rem;
+  font-size: clamp(2.5rem, 6vw, 5rem);
+  line-height: 1.08;
+  letter-spacing: -.035em;
+}
+#gate, #summary { max-width: 43rem; }
+#gate p, #summary { color: var(--muted); }
+#retry { margin-top: 1rem; }
+.chapter-list {
+  display: flex; flex-wrap: wrap; gap: .55rem 1.3rem;
+  margin: 2rem 0; padding-block: 1rem;
+  border-block: 1px solid var(--line);
+}
+.chapter-list:empty { display: none; }
+.chapter-list a { color: var(--mint); text-decoration-color: #526e5c; }
+.chapter { margin-block: 2.5rem 4rem; scroll-margin-block-start: 1rem; }
+.chapter dl { display: grid; margin-block: 1rem 1.35rem; gap: .35rem; }
+.chapter dl div { display: grid; grid-template-columns: 5.5rem 1fr; gap: .75rem; }
+.chapter dt { color: var(--gold); font-weight: 650; }
+.chapter dd, .media-origin { color: var(--muted); }
+.media-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem; }
+.media-grid figure { margin: 0; min-width: 0; }
+.media-visual, .photo-button { display: block; width: 100%; aspect-ratio: 16 / 9; }
+.media-visual { object-fit: contain; background: #090d0b; border-radius: .3rem; }
+.photo-button { padding: 0; border: 0; background: transparent; cursor: zoom-in; }
+.media-grid figcaption { margin-top: .55rem; overflow-wrap: anywhere; }
+.media-origin { display: block; font-size: .875rem; }
+.media-download { font-size: .9rem; }
+#lightbox { max-width: min(96vw, 100rem); max-height: 95dvh; color: var(--paper); background: var(--panel); border: 1px solid var(--line); padding: .75rem; }
+#lightbox::backdrop { background: #030705e8; }
+#lightbox-image img { display: block; max-width: 100%; max-height: 72dvh; margin: .6rem auto; object-fit: contain; }
+#lightbox button { float: right; margin-bottom: .5rem; }
+#lightbox-image { clear: both; }
+@media (max-width: 44rem) { .media-grid { grid-template-columns: 1fr; } }

@@ -45,8 +45,15 @@ end
 
 local function validHeroes(heroes, capacity)
   if not records(heroes, "id", "number") then return false end
+  local namedSeats, namedActors, names = {}, {}, {}
   for _, hero in ipairs(heroes) do
     if hero.playerId ~= nil and not Session.validSeat(hero.playerId, capacity) then return false end
+    local name = hero.displayName
+    if name ~= nil then
+      if not Messages.validPlayerName(name) or not hero.playerId or not Messages.validTick(hero.id) or hero.id == 0
+        or namedSeats[hero.playerId] or namedActors[hero.id] or names[name] then return false end
+      namedSeats[hero.playerId], namedActors[hero.id], names[name] = true, true, true
+    end
     if hero.connected ~= nil and type(hero.connected) ~= "boolean" then return false end
     if hero.heldBoons ~= nil then
       if not records(hero.heldBoons, "name", "string") then return false end
@@ -76,9 +83,17 @@ function Client:accept(msg)
     end
     return false
   end
+  if msg.t == "wallet-result" then
+    if not Messages.validWalletResult(msg) then return false end
+    local room = self.snapshot and self.snapshot.room
+    if not room or msg.generation ~= room.hubGeneration then return nil end
+    self.walletResult = msg
+    return true
+  end
+  if msg.t == "hub-quest-result" then return Messages.validHubQuestResult(msg) end
   if msg.t == "snap" and Messages.validTick(msg.tick)
     and validHeroes(msg.heroes, self.maxPlayers) and records(msg.enemies, "id", "number")
-    and (msg.room == nil or Room.valid(msg.room, self.maxPlayers)) then
+    and (msg.room == nil or Room.valid(msg.room, self.maxPlayers) and Messages.validHubRows(msg.room)) then
     if self.snapshot and msg.tick <= self.tick then
       return nil
     end
@@ -90,6 +105,9 @@ function Client:accept(msg)
     end
     -- One complete view replaces the previous one, including absent actors.
     self.tick, self.snapshot = msg.tick, msg
+    if self.walletResult and (not msg.room or self.walletResult.generation ~= msg.room.hubGeneration) then
+      self.walletResult = nil
+    end
     return true
   end
   return msg.t == "ev" and msg.e == "decisions" and msg.tick == self.tick
@@ -147,6 +165,35 @@ function Client:close()
   self.transport:close()
 end
 
+local function sendRequest(client, request)
+  local ok, reason = client.transport:send(request.t, request)
+  if not ok then return nil, reason end
+  client.transport:flush()
+  if client.transport.closed then return nil, client.transport.closed end
+  return true
+end
+
+function Client:claimHubQuest(quest, roomId)
+  local room = self.snapshot and self.snapshot.room
+  if not self.playerId or not room or room.name ~= "Hub_Main" or room.leaving or not room.hubGeneration then
+    return nil, "no current Crossroads player snapshot"
+  end
+  if roomId and roomId ~= room.id then return nil, "stale Crossroads instance" end
+  local request = { t = "hub-quest", quest = quest, room = room.id }
+  if not Messages.validHubQuest(request) then return nil, "invalid quest request" end
+  return sendRequest(self, request)
+end
+
+function Client:wallet(op, action, quote, generation)
+  local room = self.snapshot and self.snapshot.room
+  if not self.playerId or not room or room.name ~= "Hub_Main" or room.leaving
+    or not room.hubGeneration then return nil, "no current Crossroads player snapshot" end
+  if generation and generation ~= room.hubGeneration then return nil, "stale Hub_Main generation" end
+  local request = { t = "wallet", op = op, action = action, quote = quote, generation = room.hubGeneration }
+  if not Messages.validWallet(request) then return nil, "invalid wallet request" end
+  return sendRequest(self, request)
+end
+
 local function offersGrant(claim, option)
   if not claim.grantOptions then return claim.grantOption == option end
   for _, name in ipairs(claim.grantOptions) do
@@ -163,11 +210,7 @@ function Client:chooseBoon(opportunity, option)
   for _, reward in ipairs(room.rewards or {}) do
     for _, claim in ipairs(reward.claims or {}) do
       if claim.playerId == self.playerId and claim.opportunity == opportunity and offersGrant(claim, option) then
-        local ok, err = self.transport:send("boon", request)
-        if not ok then return nil, err end
-        self.transport:flush()
-        if self.transport.closed then return nil, self.transport.closed end
-        return true
+        return sendRequest(self, request)
       end
     end
   end

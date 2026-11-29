@@ -9,11 +9,11 @@ function Bridge.controlRoot()
   return home .. "\\Hades2Together"
 end
 
-function Bridge.applyLines(console, lines, submitInput, submitBoon, killAll)
+function Bridge.applyLines(console, lines, submitInput, submitBoon, killAll, prepareScene, hubAction)
   local results = {}
   for _, line in ipairs(lines) do
     if line ~= "" then
-      results[#results + 1] = Console.execute(console, line, submitInput, submitBoon, killAll)
+      results[#results + 1] = Console.execute(console, line, submitInput, submitBoon, killAll, prepareScene, hubAction)
     end
   end
   return results
@@ -46,6 +46,7 @@ function Bridge.actorLine(label, actor)
     end
     line = line .. " heldBoons=" .. (#values > 0 and table.concat(values, ",") or "none")
   end
+  if actor.alive ~= nil then line = line .. " alive=" .. tostring(actor.alive) end
   return line
 end
 
@@ -65,7 +66,7 @@ function Bridge.claimLines(rewards)
   return lines
 end
 
-function Bridge.sync(console, commandsPath, submitInput, submitBoon, killAll)
+function Bridge.sync(console, commandsPath, submitInput, submitBoon, killAll, prepareScene, hubAction)
   local lines = {}
   local taken = commandsPath .. ".take"
   if os.rename(commandsPath, taken) then
@@ -82,7 +83,7 @@ function Bridge.sync(console, commandsPath, submitInput, submitBoon, killAll)
       end
     end
   end
-  return Bridge.applyLines(console, lines, submitInput, submitBoon, killAll)
+  return Bridge.applyLines(console, lines, submitInput, submitBoon, killAll, prepareScene, hubAction)
 end
 
 return Bridge

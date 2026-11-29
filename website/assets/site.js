@@ -1,9 +1,10 @@
 import en from "../locales/en.js";
 import zhCN from "../locales/zh-CN.js";
+import { acceptSpoilers, clearSpoilerConsent } from "./spoilers.js";
 
 const locales = { en, "zh-CN": zhCN };
 const storageKey = "h2t-download-language";
-const releaseApi = "https://api.github.com/repos/MuGdxy/Hades2Together/releases?per_page=1";
+const releaseApi = "https://api.github.com/repos/MuGdxy/Hades2Together/releases?per_page=100";
 const installerName = "Hades2Together-Setup.exe";
 const assetPath = "/MuGdxy/Hades2Together/releases/download/";
 
@@ -12,6 +13,23 @@ const languageButtons = document.querySelectorAll("[data-language]");
 const releaseTitle = document.querySelector("#release-title");
 const releaseDetail = document.querySelector("#release-detail");
 const installerLink = document.querySelector("#installer-link");
+const storyEntry = document.querySelector("#milestones-entry");
+const storyWarning = document.querySelector("#story-warning");
+
+storyEntry.addEventListener("click", () => {
+  clearSpoilerConsent();
+  storyWarning.returnValue = "";
+  storyWarning.showModal();
+});
+
+storyWarning.addEventListener("close", () => {
+  if (storyWarning.returnValue !== "accept") {
+    storyEntry.focus();
+    return;
+  }
+  acceptSpoilers();
+  location.assign("./milestones/");
+});
 
 let language = initialLanguage();
 let release = { status: "loading" };
@@ -105,8 +123,12 @@ async function fetchRelease() {
     const [latest] = releases;
     if (latest?.draft !== false || !latest.tag_name) return { status: "error" };
 
-    const url = findInstaller(latest.assets ?? []);
-    return { status: url ? "ready" : "missing", tag: latest.tag_name, prerelease: latest.prerelease, url };
+    for (const item of releases) {
+      if (item?.draft !== false || !item.tag_name) continue;
+      const url = findInstaller(item.assets ?? []);
+      if (url) return { status: "ready", tag: item.tag_name, prerelease: item.prerelease, url };
+    }
+    return { status: "missing", tag: latest.tag_name, prerelease: latest.prerelease };
   } catch {
     return { status: "error" };
   }
@@ -125,5 +147,6 @@ for (const button of languageButtons) {
 }
 
 renderLanguage();
+storyEntry.disabled = false;
 release = await fetchRelease();
 renderRelease();

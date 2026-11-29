@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hades2Together 本机控制</title>
+  <link rel="stylesheet" href="/control.css">
+  <link rel="stylesheet" href="/stages.css">
+  <script src="/control.js" defer></script>
+  <script src="/stages.js" defer></script>
+  <script src="/profile.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="frame heading">
+      <h1>Hades2Together <small>本机控制</small></h1>
+      <nav aria-label="状态来源">
+        <button type="button" id="showLive" aria-pressed="true">实时</button>
+        <button type="button" id="showStages" aria-pressed="false">场景准备</button>
+        <button type="button" id="showHistory" aria-pressed="false">运行记录</button>
+      </nav>
+    </div>
+  </header>
+  <main class="frame">
+    <details class="panel" id="privateCrossroads">
+      <summary>十字路口私有进度档</summary>
+      <form class="input" id="profileForm">
+        <label>进度档名 <input name="profile" required maxlength="48" pattern="[a-z0-9][a-z0-9_\-]{0,47}"></label>
+        <button name="action" value="status">查看状态</button>
+        <button name="action" value="open">重开</button>
+        <button name="action" value="stop" class="quiet">保存并停止</button>
+        <fieldset>
+          <legend>创建进度档</legend>
+          <label>席位 1（原版英雄）<input name="seat1" value="PlayerA" maxlength="64"></label>
+          <label>席位 2 <input name="seat2" value="PlayerB" maxlength="64"></label>
+          <label>席位 3 <input name="seat3" value="PlayerC" maxlength="64"></label>
+          <label>席位 4 <input name="seat4" value="PlayerD" maxlength="64"></label>
+          <button name="action" value="create">创建并启动</button>
+        </fieldset>
+      </form>
+      <pre id="profileStatus" role="status" hidden></pre>
+    </details>
+    <section id="live">
+      <div class="summary">
+        <div><span>当前模式</span><strong id="mode">等待读取</strong></div>
+        <div><span>房间</span><strong id="room">—</strong></div>
+        <div><span>状态文件最后更新</span><strong id="updated">—</strong></div>
+      </div>
+      <p id="connection" hidden></p>
+      <p id="liveError" role="status" hidden></p>
+      <section class="panel">
+        <div class="panel-heading">
+          <h2>玩家</h2>
+          <form id="join" hidden>
+            <label for="name">玩家名</label>
+            <input id="name" placeholder="留空使用自动名称">
+            <button type="submit">加入 / 重连</button>
+          </form>
+        </div>
+        <div id="players" class="players"><p>等待游戏发布状态。</p></div>
+        <form id="input" class="input" hidden>
+          <label>席位 <input id="seat" inputmode="numeric" pattern="[1-9][0-9]*" value="1" required></label>
+          <label>X 轴 <input id="axisX" type="number" min="-1" max="1" step="any" value="0" required></label>
+          <label>Y 轴 <input id="axisY" type="number" min="-1" max="1" step="any" value="0" required></label>
+          <label class="check"><input type="checkbox" value="Attack1"> Attack1</label>
+          <label class="check"><input type="checkbox" value="Attack2"> Attack2</label>
+          <button type="submit">提交输入</button>
+          <button type="button" class="quiet" id="zero">发送显式零</button>
+        </form>
+        <form id="gameCommands" class="input" hidden>
+          <label for="map">地图</label>
+          <input id="map" value="F_Combat01" pattern="[A-Za-z0-9_]+" required>
+          <button type="submit">请求进房</button>
+          <button type="button" class="quiet" id="play">执行输入脚本</button>
+          <button type="button" class="quiet" id="killAll" hidden>清除当前敌人</button>
+        </form>
+      </section>
+      <section class="panel" id="boons" hidden>
+        <h2>祝福领取</h2>
+        <div class="players" id="boonClaims"></div>
+      </section>
+      <div class="columns">
+        <section class="panel">
+          <h2>本页命令</h2>
+          <p>排队确认只表示命令已写入队列。游戏回执和最近应用序号另行显示。</p>
+          <ul id="commands" aria-live="polite"><li>本页尚未提交命令</li></ul>
+        </section>
+        <section class="panel">
+          <h2>游戏回执</h2>
+          <pre id="receipts">—</pre>
+        </section>
+      </div>
+      <details class="panel">
+        <summary>最新原始状态与本页最近读数</summary>
+        <pre id="raw">等待读取…</pre>
+        <div id="recent"></div>
+      </details>
+    </section>
+    <section id="stages" hidden>
+      <div class="columns stage-columns">
+        <section class="panel">
+          <h2>创建隔离场景</h2>
+          <form id="stagePrepare">
+            <label>场景 ID <input name="id" pattern="[a-z0-9][a-z0-9_\-]{0,47}" maxlength="48" placeholder="moros-ready" required></label>
+            <label>预设 <select name="preset" id="stagePreset">
+              <option value="Hub_Main">十字路口 · 四席</option>
+              <option value="QuestUnlockMoros">莫罗斯预言</option>
+              <option value="DoraGift">朵拉的第一份礼物</option>
+              <option value="MysteryGarden">神秘种子花园</option>
+              <option value="F_Combat01">战斗 F_Combat01</option>
+              <option value="RoomBoundary">同一夜换房</option>
+              <option value="NightBoundary">出发与返营</option>
+              <option value="Guardian">守卫 · 独立战斗</option>
+              <option value="Campaign">原版战役 · 手动调试</option>
+            </select></label>
+            <label id="stageVariantLabel" hidden>初始条件 <select name="variant" id="stageVariant"></select></label>
+            <button>准备</button>
+          </form>
+          <p>准备完成后，在右侧启动所选场景。</p>
+        </section>
+        <section class="panel">
+          <h2>所选场景</h2>
+          <form id="stageSelectForm">
+            <label for="stageSelect">已准备或排队的场景</label>
+            <select id="stageSelect"><option value="">选择场景</option></select>
+            <button type="submit" class="quiet">刷新</button>
+          </form>
+          <div class="files">
+            <button id="stageStart" type="button" disabled>启动所选场景</button>
+            <button id="stageStop" type="button" class="quiet" disabled>停止所选场景</button>
+          </div>
+          <dl class="stage-summary" id="stageSummary"></dl>
+        </section>
+      </div>
+      <p id="stageMessage" role="status" aria-live="polite" hidden></p>
+      <section class="panel stage-panel" id="stageGuardian" hidden>
+        <h2>守卫遭遇</h2>
+        <dl class="stage-summary" id="stageGuardianFacts"></dl>
+        <ul id="stageGuardianActors"></ul>
+        <form id="stageGuardianAction">
+          <label>当前原版动作 <select name="token" id="stageGuardianOffer" required></select></label>
+          <button>执行所选动作</button>
+        </form>
+        <pre id="stageGuardianReceipts" class="stage-player-receipt" hidden></pre>
+      </section>
+      <section class="panel stage-panel" id="stageCampaign">
+        <h2>四人原版战役</h2>
+        <form id="stageCampaignRun">
+          <label>战役 ID <input name="id" pattern="[a-z0-9][a-z0-9_\-]{0,47}" maxlength="48" required></label>
+          <label>目标 <select name="target">
+            <option value="epilogue">尾声与分席奖励</option>
+            <option value="main">主线与片尾</option>
+          </select></label>
+          <label>诊断房间数 <input name="rooms" type="number" min="1" max="999" placeholder="不限"></label>
+          <button>运行或继续</button>
+        </form>
+        <pre id="stageCampaignReport" class="stage-player-receipt" hidden></pre>
+        <form id="stageCampaignAction" hidden>
+          <label>当前原版动作 <select name="token" id="stageCampaignOffer" required></select></label>
+          <button>执行所选动作</button>
+        </form>
+        <pre id="stageCampaignReceipts" class="stage-player-receipt" hidden></pre>
+      </section>
+      <section class="panel stage-panel" id="stageBoundary" hidden>
+        <h2>房间与夜次边界</h2>
+        <dl class="stage-summary" id="stageBoundaryFacts"></dl>
+        <button type="button" id="stageHandoff" hidden disabled>直接使用原版出口</button>
+        <section id="stageBefore" hidden>
+          <h3>本次派发前的权威读数</h3>
+          <dl class="stage-summary" id="stageBeforeRoom"></dl>
+          <div class="players" id="stageBeforeHeroes"></div>
+        </section>
+        <section id="stageArrival" hidden>
+          <h3>倒地席位在目标房间的首次权威读数</h3>
+          <dl class="stage-summary" id="stageArrivalHero"></dl>
+        </section>
+      </section>
+      <section class="panel stage-panel" id="stagePlayersPanel" hidden>
+        <div class="panel-heading">
+          <h2>当前房间的席位与连接</h2>
+          <button type="button" id="stageConnectAll" disabled>连接四席</button>
+        </div>
+        <div class="players" id="stagePlayers"></div>
+        <form id="stageInput">
+          <label>席位 <select name="seat" id="stageInputSeat"></select></label>
+          <label>X 轴 <input name="x" type="number" min="-1" max="1" step="any" value="0" required></label>
+          <label>Y 轴 <input name="y" type="number" min="-1" max="1" step="any" value="0" required></label>
+          <label>动作 <select name="actions">
+            <option value="">移动</option>
+            <option>Use</option><option>Attack1</option><option>Attack2</option><option>Attack3</option>
+            <option>Rush</option><option>Shout</option><option>Select</option><option>Cancel</option>
+          </select></label>
+          <button>提交输入</button>
+          <button id="stageInputZero" type="button" class="quiet">发送显式零</button>
+        </form>
+      </section>
+      <section class="panel stage-panel" id="stageWorld" hidden>
+        <h2>原版场景操作</h2>
+        <form id="stageEnemy" data-stage-action="enemy" hidden>
+          <label>敌人类型 <select name="type"><option>Brawler</option><option>Guard</option><option>Mage</option></select></label>
+          <label>数量 <input name="count" type="number" min="1" max="8" value="1" required></label>
+          <label>生命值 <input name="hp" type="number" min="1" max="1000000" value="100" required></label>
+          <button>生成敌人</button>
+        </form>
+        <form id="stageBoon" data-stage-action="boon" hidden>
+          <label>种子 <input name="seed" type="number" min="0" max="2147483647" value="1" required></label>
+          <label>祝福池 <select name="pool"><option>PoseidonUpgrade</option></select></label>
+          <button>生成祝福</button>
+        </form>
+        <form id="stageDoor" data-stage-action="door" hidden>
+          <label>门对象 <select name="door" id="stageDoorId" required></select></label>
+          <button>准备所选门</button>
+        </form>
+        <div class="files"><button type="button" id="stageKill" class="quiet" disabled>清除当前房间敌人</button></div>
+        <div id="stageDoors"></div>
+        <div id="stageClaims" class="players" hidden></div>
+      </section>
+      <section class="panel stage-panel" id="stageQuest" hidden>
+        <h2>命运清单</h2>
+        <label>预言 <select id="stageQuestName"></select></label>
+        <dl class="stage-summary" id="stageQuestData"></dl>
+        <div class="files" id="stageQuestActions"></div>
+        <div class="players" id="stageQuestCredits"></div>
+      </section>
+      <section class="panel stage-panel" id="stageHubWallet" hidden>
+        <h2>十字路口钱包</h2>
+        <dl class="stage-summary" id="stageGiftFixture"></dl>
+        <div class="players" id="stageWallets"></div>
+      </section>
+      <section class="panel stage-panel" id="stageGarden" hidden>
+        <h2>花园地块</h2>
+        <div class="players" id="stageGardenPlots"></div>
+      </section>
+      <section class="panel stage-panel" id="stageAuthority" hidden>
+        <h2>权威回执</h2>
+        <pre id="stageReceipts"></pre>
+        <details>
+          <summary>场景快照</summary>
+          <pre id="stageSnapshot"></pre>
+        </details>
+      </section>
+    </section>
+    <section id="history" hidden>
+      <div class="panel-heading">
+        <h2>历史运行归档</h2>
+        <button type="button" class="quiet" id="reloadHistory">刷新列表</button>
+      </div>
+      <div class="history">
+        <aside class="panel" aria-label="运行归档"><div id="runs"></div></aside>
+        <section class="panel">
+          <h3 id="recordName">选择一条运行记录</h3>
+          <div id="recordFiles" class="files"></div>
+          <pre id="record" tabindex="0">归档来自本机文件，游戏关闭时也可查看。</pre>
+        </section>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

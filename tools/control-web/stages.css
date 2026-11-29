@@ -1,0 +1,20 @@
+.stage-columns { margin-block-start: 0; }
+.stage-panel, #stages form, #stageMessage, #stageDoors, #stageAuthority details { margin-block-start: 14px; }
+#stages form[hidden] { display: none; }
+#stages select {
+  font: inherit;
+  color: var(--fg);
+  background: #18171e;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 11px;
+  max-width: 100%;
+}
+#stages select:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+#stages input[type="number"] { width: 7em; }
+.stage-summary { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 12px; margin-block-end: 0; }
+.stage-summary dd { margin: 0; overflow-wrap: anywhere; }
+#stageMessage { white-space: pre-wrap; }
+#stageMessage[data-error="true"] { color: #ffb2a9; }
+#stageReceipts, #stageSnapshot, .stage-player-receipt { max-height: 25rem; overflow: auto; }
+.stage-player-receipt { font-size: .85em; }

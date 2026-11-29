@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101613">
+  <title>Story milestones | Hades2Together</title>
+  <link rel="stylesheet" href="../assets/site.css">
+  <link rel="stylesheet" href="./gallery.css">
+  <script type="module" src="./gallery.js?v=obs-r2"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-string="skip">Skip to content</a>
+  <header class="site-header">
+    <div class="frame header-inner">
+      <a class="brand" href="../"><span class="brand-mark" aria-hidden="true"></span>Hades2Together</a>
+      <div class="languages" role="group" aria-label="Language">
+        <button type="button" data-language="en" lang="en">English</button>
+        <button type="button" data-language="zh-CN" lang="zh-CN">简体中文</button>
+      </div>
+    </div>
+  </header>
+  <main id="main" class="frame gallery-main" tabindex="-1">
+    <a class="back-link" href="../#download" data-string="back">Back to downloads</a>
+    <section id="gate" aria-labelledby="gate-title">
+      <h1 id="gate-title" data-string="warning">Story spoilers ahead</h1>
+      <p data-string="warningDetail">These screenshots and videos reveal major encounters and the ending of Hades II.</p>
+      <div class="release-actions">
+        <a class="button button-secondary" href="../#download" data-string="cancel">Return to downloads</a>
+        <button type="button" class="button button-primary" id="accept" data-string="accept" disabled>Show story media</button>
+      </div>
+      <noscript>JavaScript is required to confirm and open the gallery. 请启用 JavaScript 后确认查看。</noscript>
+    </section>
+    <section id="collection" aria-labelledby="collection-title" hidden>
+      <h1 id="collection-title" tabindex="-1" data-string="title">Story milestones</h1>
+      <p id="summary" aria-live="polite"></p><p data-string="recording"></p>
+      <button id="retry" class="button button-secondary" type="button" data-string="retry" hidden>Retry</button>
+      <div id="collection-links" class="release-actions"></div>
+      <nav id="chapter-list" class="chapter-list" aria-label="Milestones"></nav>
+      <div id="chapters"></div>
+    </section>
+  </main>
+  <dialog id="lightbox" aria-labelledby="lightbox-caption">
+    <button type="button" id="close-lightbox" class="button button-secondary" data-string="close" autofocus>Close</button>
+    <div id="lightbox-image"></div>
+    <p id="lightbox-caption"></p>
+  </dialog>
+</body>
+</html>

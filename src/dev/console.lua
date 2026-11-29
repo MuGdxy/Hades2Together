@@ -78,7 +78,7 @@ local function submitSample(words, submitInput, maxPlayers)
   return "OK input " .. seat
 end
 
-function Console.execute(console, line, submitInput, submitBoon, killAll)
+function Console.execute(console, line, submitInput, submitBoon, killAll, prepareScene, hubAction)
   if type(line) ~= "string" then
     return "ERR empty"
   end
@@ -96,7 +96,8 @@ function Console.execute(console, line, submitInput, submitBoon, killAll)
 
   if head == "help" then
     return "OK commands: help | status | players | player add [name] | player remove <slot|name> | enter [map] | play"
-      .. " | env kill-all | boon <seat> <room/reward/round> <option> | input <seat> <moveX> <moveY> [action ...]; V" .. Actions.VERSION .. " actions: " .. Actions.names()
+      .. " | env kill-all | env enemy <type> <count> <hp> | env boon <seed> <pool> | env door <id>"
+      .. " | boon <seat> <room/reward/round> <option> | input <seat> <moveX> <moveY> [action ...]; V" .. Actions.VERSION .. " actions: " .. Actions.names()
       .. "; player remove marks the seat offline; player add with the same name reconnects it"
   end
 
@@ -104,7 +105,24 @@ function Console.execute(console, line, submitInput, submitBoon, killAll)
     return submitSample(words, submitInput, Session.capacity(session))
   end
 
+  if head == "hub" then
+    if not Session.isAuthority(session) or not hubAction then return "ERR hub requires local authority" end
+    local request, reason = hubAction(words)
+    local target = table.concat(words, " ", 2, math.min(4, #words))
+    if not request then return "ERR hub " .. target .. " reason=" .. tostring(reason) end
+    return "OK hub " .. target .. " accepted request=" .. request
+  end
+
   if head == "env" then
+    local verb = words[2]
+    if verb == "enemy" or verb == "boon" or verb == "door" or verb == "handoff"
+      or (verb == "kill-all" and #words > 2) then
+      local command = "env " .. verb
+      if not Session.isAuthority(session) or not prepareScene then return "ERR " .. command .. " requires local authority" end
+      local request, reason = prepareScene(verb, words)
+      if not request then return "ERR " .. command .. " reason=" .. reason end
+      return "OK " .. command .. " accepted request=" .. request
+    end
     if #words ~= 2 or words[2] ~= "kill-all" then return "ERR usage: env kill-all" end
     if not Session.isAuthority(session) or not killAll then return "ERR env kill-all requires local authority" end
     local request, reason = killAll()

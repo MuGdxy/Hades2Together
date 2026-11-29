@@ -7,48 +7,285 @@
 #   .\tools\h2t.ps1 player add "Second Melinoe"
 #   .\tools\h2t.ps1 player remove 2
 #   .\tools\h2t.ps1 enter
+#   .\tools\h2t.ps1 env kill-all
+#   .\tools\h2t.ps1 input 1 0 0 Attack1
+#   .\tools\h2t.ps1 help
 #   .\tools\h2t.ps1 status
 
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [int]$Port = 27779,
+    [string[]]$Prerequisite,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$Command
 )
 
+if ($PSBoundParameters.ContainsKey('Prerequisite') -and
+    ($Command.Count -lt 2 -or $Command[0] -cne 'stage' -or $Command[1] -cne 'prepare')) {
+    Write-Error '-Prerequisite only applies to stage prepare.'
+    exit 2
+}
+
 $control = Join-Path $env:USERPROFILE "Hades2Together"
 $commandsPath = Join-Path $control "commands.txt"
 $statusPath = Join-Path $control "status.txt"
-New-Item -ItemType Directory -Force -Path $control | Out-Null
+$lastReadOnlyStatus = ""
+$campaignMilestones = $Command.Count -ge 2 -and $Command[0] -ceq 'campaign' -and $Command[1] -ceq 'milestones'
+if (!$campaignMilestones -and (!$Command -or $Command[0] -cne 'profile')) {
+    New-Item -ItemType Directory -Force -Path $control | Out-Null
+}
 
-function Add-ControlCommand([string]$Line) {
-    $stream = [IO.File]::Open($commandsPath, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
-    $bytes = [Text.Encoding]::UTF8.GetBytes($Line + "`n")
-    $stream.Write($bytes, 0, $bytes.Length)
-    $stream.Close()
+function Add-ControlCommand([string]$Line, [string]$Path = $commandsPath) {
+    if ($Line -match '[\r\n]') {
+        throw 'Expected one command per line.'
+    }
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes($Line + [char]10)
+        $stream.Write($bytes, 0, $bytes.Length)
+    } finally {
+        $stream.Dispose()
+    }
+}
+
+function Initialize-Playback {
+    $sample = Join-Path (Split-Path $PSScriptRoot -Parent) "control\inputs.txt"
+    $dest = Join-Path $control "inputs.txt"
+    if (-not (Test-Path -LiteralPath $dest) -and (Test-Path -LiteralPath $sample)) {
+        Copy-Item -LiteralPath $sample -Destination $dest
+    }
+}
+
+function Test-MapName([string]$Name) {
+    return $Name -cmatch '^[A-Za-z0-9_]+\z'
+}
+
+function Get-BoonCommand([string]$Seat, [string]$Opportunity, [string]$Option) {
+    $ids = $Opportunity.Split('/')
+    if ($ids.Count -ne 3 -or $Option -cnotmatch '\A[A-Za-z0-9_]{1,128}\z') { return }
+    foreach ($id in (@($Seat) + $ids)) {
+        if ($id -cnotmatch '\A[1-9][0-9]{0,15}\z' -or [long]$id -gt 9007199254740991) { return }
+    }
+    return "boon $Seat $Opportunity $Option"
+}
+
+function Test-PollingAuthority([string]$Snapshot) {
+    return ($Snapshot -cmatch '(?m)^control=polling\r?$' -and $Snapshot -cmatch '(?m)^OK role=serve(?:\+play)? players=')
+}
+
+function Get-ReadOnlyMode([string]$Snapshot) {
+    if ($Snapshot -cmatch '\Acontrol=(observer|play)(?:\r?\n|\z)') { return $Matches[1] }
+    if ($Snapshot -and 'control=play'.StartsWith($Snapshot, [StringComparison]::Ordinal)) { return 'play' }
+    if ($Snapshot -and 'control=observer'.StartsWith($Snapshot, [StringComparison]::Ordinal)) { return 'observer' }
 }
 
 function Get-ControlStatus {
-    if (-not (Test-Path $statusPath)) {
-        return "游戏还没有写出席位。把哈迪斯 2 的窗口切到前台后，这里会更新。"
+    $snapshot = ""
+    try {
+        $snapshot = [IO.File]::ReadAllText($statusPath).TrimEnd()
+    } catch [IO.IOException] {
+        # The game may be publishing a status update.
     }
-    return [IO.File]::ReadAllText($statusPath).TrimEnd()
+    $mode = Get-ReadOnlyMode $snapshot
+    if ($mode) {
+        if ($snapshot -cmatch '\r?\nobserverStatus=complete\z') {
+            $script:lastReadOnlyStatus = $snapshot.Substring(0, $snapshot.Length - $Matches[0].Length)
+            return $script:lastReadOnlyStatus
+        }
+        if ($script:lastReadOnlyStatus -and
+            ($snapshot -notmatch '\Acontrol=(observer|play)(?:\r?\n|\z)' -or
+             (Get-ReadOnlyMode $script:lastReadOnlyStatus) -eq $mode)) {
+            return $script:lastReadOnlyStatus
+        }
+        if ($mode -eq 'observer') {
+            return "control=observer`nRead-only observer`nsnapshot=waiting"
+        }
+        return "control=play`nsnapshot=waiting"
+    }
+    if (-not $snapshot) {
+        if ($script:lastReadOnlyStatus) { return $script:lastReadOnlyStatus }
+        $snapshot = "control=waiting for game status"
+    }
+    $script:lastReadOnlyStatus = ""
+    if (Test-Path -LiteralPath $commandsPath) {
+        return "queue=waiting for game update`n$snapshot"
+    }
+    return $snapshot
 }
 
+. "$PSScriptRoot/stage-control.ps1"
+. "$PSScriptRoot/profile-control.ps1"
+
 if ($Command -and $Command.Count -gt 0) {
+    foreach ($word in $Command) {
+        if ($word -match '[\r\n]') {
+            Write-Error "Expected single-line arguments."
+            exit 2
+        }
+    }
     $head = $Command[0]
     $action = if ($Command.Count -ge 2) { $Command[1] } else { "" }
-    if ($head -eq "play") {
-        $sample = Join-Path (Split-Path $PSScriptRoot -Parent) "control\inputs.txt"
-        $dest = Join-Path $control "inputs.txt"
-        if (-not (Test-Path $dest) -and (Test-Path $sample)) {
-            Copy-Item $sample $dest
+    if ($head -ceq 'profile') {
+        try {
+            $words = @($Command | Select-Object -Skip 1)
+            Invoke-PrivateProfile $words | ConvertTo-Json -Depth 6
+        } catch {
+            Write-Error $_.Exception.Message
+            exit 2
         }
+        exit 0
+    }
+    if ($head -ceq 'campaign') {
+        try {
+            if ($action -ceq 'help' -and $Command.Count -eq 2) {
+                Write-Output 'campaign run <id> [main|epilogue] [--rooms <1..999>] | status <id> | report <id>'
+                Write-Output 'campaign kill-player <id> <seat> [mapGeneration]'
+                Write-Output 'campaign milestones [<id>] [--journal <directory>] [--segment <index.json>] [--prepared <milestone=directory>] [--json]'
+                Write-Output 'Run defaults to epilogue. A room limit produces diagnostic evidence. Repeat the same run command to resume its still-live world.'
+                Write-Output 'Milestones replays the journal and reads independent results without starting a stage or submitting actions.'
+                exit 0
+            }
+            if ($action -ceq 'milestones') {
+                $app = Get-CampaignPython
+                $arguments = @($Command | Select-Object -Skip 2)
+                & $app.python -B $app.runner milestones --store (Get-StageStore) @arguments
+                exit $LASTEXITCODE
+            }
+            $id = $Command[2]
+            if (-not (Test-StageId $id)) { throw 'Use h2t.ps1 campaign help. A valid stage ID is required.' }
+            if ($action -ceq 'run') {
+                if (Get-ReadOnlyMode (Get-ControlStatus)) { throw 'The current observer or play client is read-only.' }
+                $app = Get-CampaignPython
+                $store = Get-StageStore
+                $arguments = @($Command | Select-Object -Skip 3)
+                & $app.python -B $app.runner run $id --store $store @arguments
+                exit $LASTEXITCODE
+            }
+            if ($action -ceq 'kill-player') {
+                if (Get-ReadOnlyMode (Get-ControlStatus)) { throw 'The current observer or play client is read-only.' }
+                if ($Command.Count -notin 4, 5 -or $Command[3] -cnotmatch '\A[1-4]\z') {
+                    throw 'Use campaign kill-player <id> <seat> [mapGeneration].'
+                }
+                $app = Get-CampaignPython
+                $arguments = @($Command | Select-Object -Skip 3)
+                & $app.python -B $app.runner kill-player $id --store (Get-StageStore) @arguments
+                exit $LASTEXITCODE
+            }
+            if ($Command.Count -ne 3 -or $action -cnotin @('status', 'report')) { throw 'Use h2t.ps1 campaign help.' }
+            $result = Get-CampaignResult (Get-StageStore) $id
+            if ($result.status -ceq 'none') { throw 'This ID has no automated campaign record.' }
+            if ($action -ceq 'report') {
+                if (-not $result.summary) { throw 'The runner has not published a report yet.' }
+                Write-Output $result.summary
+            } else {
+                $result | ConvertTo-Json -Depth 8
+            }
+        } catch {
+            Write-Error $_.Exception.Message
+            exit 2
+        }
+        exit 0
+    }
+    if ($head -ceq 'stage') {
+        try {
+            if ($Command.Count -lt 2) { throw 'Use h2t.ps1 stage help.' }
+            if ($action -ceq 'help' -and $Command.Count -eq 2) {
+                Write-Output 'stage list | prepare <id> <preset> [variant] [-Prerequisite <entries>] | start <id> | stop <id> | status <id>'
+                Write-Output 'stage connect <id> <seat|all> | disconnect <id> <seat> | rejoin <id> <seat>'
+                Write-Output 'stage input <id> <seat> <x> <y> [action ...] | claim <id> <seat> <opportunity> <option>'
+                Write-Output 'stage prepare <id> RoomBoundary HandoffBefore|HandoffAfter|HandoffGuestDown|HandoffPrimaryDown'
+                Write-Output 'stage prepare <id> NightBoundary DepartureReady|Departed|Returned'
+                Write-Output 'stage env <id> enemy <type> <count> <hp> | boon <seed> PoseidonUpgrade | door <id>'
+                Write-Output 'stage env <id> handoff [mapGeneration] | kill-all [mapGeneration]'
+                Write-Output 'stage env <id> kill-player <seat> [mapGeneration]'
+                Write-Output 'stage prepare <id> Campaign | stage env <id> campaign <requestId> <mapGeneration> <offeredToken>'
+                Write-Output 'stage prepare <id> EndingCredits (restored House farewell, credits and return)'
+                Write-Output 'stage prepare <id> HadesSpear -Prerequisite dialogue:ZagreusPastMeeting04_3'
+                Write-Output 'stage prepare <id> Guardian Hecate|Scylla|Cerberus|Chronos|Polyphemus|Eris|Prometheus|Typhon'
+                Write-Output 'stage env <id> guardian <requestId> <mapGeneration> <offeredToken>'
+                Write-Output 'stage prepare <id> Hub_Main Cauldron [-Prerequisite <items>] | stage env <id> cauldron <requestId> <mapGeneration> <offeredToken>'
+                Write-Output 'For HandoffPrimaryDown, connect a guest seat (2-4) after start. Use status to check handoffReady; the handoff places that survivor in range.'
+                Write-Output 'After handoff, status shows before, current room and players, and revival readback for the downed variants.'
+                Write-Output 'stage quest <id> status <quest> | cash-out <quest> | claim <seat> <quest>'
+                Write-Output 'stage wallet <id> quote <seat> gift:dora-first | spend <seat> gift:dora-first <quoteId>'
+                Write-Output 'stage garden <id> plant|harvest <plotId>'
+                exit 0
+            }
+            Invoke-StageAction $Command[1..($Command.Count - 1)] -Prerequisite $Prerequisite | ConvertTo-Json -Depth 8
+        } catch {
+            Write-Error $_.Exception.Message
+            exit 2
+        }
+        exit 0
+    }
+    if ($head -in 'input', 'play', 'enter', 'player' -and (Get-ReadOnlyMode (Get-ControlStatus))) {
+        Write-Error "The current observer or play client is read-only."
+        exit 2
+    }
+    if ($head -eq "help" -and $Command.Count -eq 1) {
+        if (-not (Get-ReadOnlyMode (Get-ControlStatus))) { Add-ControlCommand "help" }
+        Write-Output "input <seat> <moveX> <moveY> [action ...]"
+        Write-Output "boon <seat> <room/reward/round> <option>"
+        Write-Output "env kill-all dispatches stock deaths to current hostiles on the local authority. Read the game receipt with status."
+        Write-Output 'stage help lists the isolated stage commands.'
+        Write-Output 'campaign help lists the automated four-player campaign and reports.'
+        Write-Output 'profile create <name> [<seat1> <seat2> <seat3> <seat4>] | import <new-name> <checkpoint.0|checkpoint.1> | open <name> | status <name> | stop <name>'
+        Write-Output "player remove <slot|name> marks the seat offline. Use player add <same name> to reconnect."
+        if (Get-ReadOnlyMode (Get-ControlStatus)) {
+            Write-Output "Read-only client. Run h2t.ps1 status to view the latest snapshot."
+        } else {
+            Write-Output "queued help. Run h2t.ps1 status after the game polls to see the V1 action names."
+        }
+        exit 0
+    }
+    if ($head -eq "env" -and $action -eq "kill-all") {
+        if ($Command.Count -ne 2) {
+            Write-Error "usage: h2t.ps1 env kill-all"
+            exit 2
+        }
+        if (-not (Test-PollingAuthority (Get-ControlStatus))) {
+            Write-Error "env kill-all requires the local polling authority."
+            exit 2
+        }
+        Add-ControlCommand "env kill-all"
+        Write-Output "queued env kill-all"
+        exit 0
+    }
+    if ($head -eq "boon") {
+        if (-not (Test-PollingAuthority (Get-ControlStatus))) {
+            Write-Error "Boon claims require the local polling authority."
+            exit 2
+        }
+        $line = if ($Command.Count -eq 4) { Get-BoonCommand $Command[1] $Command[2] $Command[3] }
+        if (-not $line) {
+            Write-Error "usage: h2t.ps1 boon <seat> <room/reward/round> <option>"
+            exit 2
+        }
+        Add-ControlCommand $line
+        Write-Output "queued $line"
+        exit 0
+    }
+    if ($head -eq "input") {
+        if ($Command.Count -lt 4 -or ($Command[1..($Command.Count - 1)] -match '^$|\s')) {
+            Write-Error "usage: h2t.ps1 input <seat> <moveX> <moveY> [action ...]"
+            exit 2
+        }
+        $line = "input " + ($Command[1..($Command.Count - 1)] -join " ")
+        Add-ControlCommand $line
+        Write-Output "queued $line"
+        exit 0
+    }
+    if ($head -eq "play") {
+        Initialize-Playback
         Add-ControlCommand "play"
         Write-Output "queued play"
         exit 0
     }
     if ($head -eq "enter") {
+        if ($Command.Count -gt 2 -or ($Command.Count -eq 2 -and -not (Test-MapName $Command[1]))) {
+            Write-Error "usage: h2t.ps1 enter [F_Test | F_Combat01]"
+            exit 2
+        }
         $map = "F_Test"
         if ($Command.Count -ge 2) { $map = $Command[1] }
         Add-ControlCommand "enter $map"
@@ -78,113 +315,203 @@ if ($Command -and $Command.Count -gt 0) {
         Write-Output "queued $line"
         exit 0
     }
-    Write-Error "usage: h2t.ps1 [enter [map] | play | status | players | player add [name] | player remove <slot|name>]"
+    Write-Error "usage: h2t.ps1 [help | input <seat> <moveX> <moveY> [action ...] | boon <seat> <room/reward/round> <option> | env kill-all | enter [map] | play | status | players | player add [name] | player remove <slot|name>]"
     exit 2
 }
 
-$page = @'
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<title>Hades2Together</title>
-<style>
-  body { font: 16px/1.5 sans-serif; margin: 32px; background: #141210; color: #f3ead7; }
-  h1 { font-size: 28px; margin: 0 0 8px; }
-  p { color: #b7aa96; max-width: 40em; }
-  button, input { font: inherit; padding: 8px 12px; margin: 0 8px 8px 0; }
-  button { background: #f3ead7; color: #141210; border: 0; cursor: pointer; }
-  input { background: #241f1a; color: #f3ead7; border: 1px solid #5c5144; }
-  pre { background: #241f1a; padding: 16px; white-space: pre-wrap; }
-</style>
-</head>
-<body>
-<h1>多人游戏</h1>
-<p>命令会先排队。哈迪斯 2 的窗口在前台时才会执行，并把席位写回来。</p>
-<pre id="status">读取中…</pre>
-<button id="add" type="button">加入假玩家</button>
-<input id="name" placeholder="名字">
-<button id="addNamed" type="button">按名字加入</button>
-<input id="who" placeholder="席位或名字">
-<button id="remove" type="button">移除</button>
-<script>
-async function refresh() {
-  const response = await fetch("/api/status");
-  document.getElementById("status").textContent = await response.text();
+$webRoot = Join-Path $PSScriptRoot 'control-web'
+$historyRoot = Join-Path $control 'history'
+$historyFiles = @('run-output.txt', 'stages.txt', 'snapshots.tsv', 'door.log')
+$assets = @{
+    '/' = @('index.html', 'text/html')
+    '/index.html' = @('index.html', 'text/html')
+    '/control.css' = @('control.css', 'text/css')
+    '/control.js' = @('control.js', 'text/javascript')
+    '/stages.js' = @('stages.js', 'text/javascript')
+    '/profile.js' = @('profile.js', 'text/javascript')
+    '/stages.css' = @('stages.css', 'text/css')
 }
-async function send(url) {
-  await fetch(url, { method: "POST" });
-  refresh();
+
+function Write-Response($context, [int]$code, [string]$contentType, [string]$body) {
+    $bytes = [Text.Encoding]::UTF8.GetBytes($body)
+    $response = $context.Response
+    $response.StatusCode = $code
+    $response.ContentType = "$contentType; charset=utf-8"
+    $response.Headers['Cache-Control'] = 'no-store'
+    $response.Headers['X-Content-Type-Options'] = 'nosniff'
+    $response.Headers['Content-Security-Policy'] = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+    $response.ContentLength64 = $bytes.Length
+    $response.OutputStream.Write($bytes, 0, $bytes.Length)
+    $response.Close()
 }
-document.getElementById("add").onclick = function () { send("/api/player/add"); };
-document.getElementById("addNamed").onclick = function () {
-  var name = document.getElementById("name").value;
-  send("/api/player/add?name=" + encodeURIComponent(name));
-};
-document.getElementById("remove").onclick = function () {
-  var who = document.getElementById("who").value;
-  send("/api/player/remove?who=" + encodeURIComponent(who));
-};
-refresh();
-setInterval(refresh, 1000);
-</script>
-</body>
-</html>
-'@
+
+function Get-HistoryItem([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+    if ($item -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        return $item
+    }
+}
+
+function Get-HistoryRun([string]$Id) {
+    if ($Id -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z') { return }
+    $root = Get-HistoryItem $historyRoot
+    if ($root -and $root.PSIsContainer) {
+        $run = Get-HistoryItem (Join-Path $root.FullName $Id)
+        if ($run -and $run.PSIsContainer) { return $run }
+    }
+}
+
+function Get-HistoryFiles($Run) {
+    foreach ($name in $historyFiles) {
+        $file = Get-HistoryItem (Join-Path $Run.FullName $name)
+        if ($file -and -not $file.PSIsContainer) { $file }
+    }
+}
+
+function Get-HistoryIndex {
+    $root = Get-HistoryItem $historyRoot
+    if (-not $root -or -not $root.PSIsContainer) { return }
+    foreach ($dir in (Get-ChildItem -LiteralPath $root.FullName -Directory | Sort-Object Name -Descending)) {
+        $run = Get-HistoryRun $dir.Name
+        if (-not $run) { continue }
+        $files = @(Get-HistoryFiles $run)
+        if ($files.Count) {
+            [ordered]@{ id = $run.Name; files = @($files | ForEach-Object Name) }
+        }
+    }
+}
+
+function Get-WebQuery($Url) {
+    $query = @{}
+    foreach ($pair in $Url.Query.TrimStart('?').Split('&')) {
+        if (-not $pair) { continue }
+        $parts = $pair.Split('=', 2)
+        if ($parts.Length -ne 2) { return }
+        $key = [Uri]::UnescapeDataString($parts[0])
+        if ($query.ContainsKey($key)) { return }
+        $query[$key] = [Uri]::UnescapeDataString($parts[1].Replace('+', ' '))
+    }
+    return $query
+}
+
+function Get-WebCommand($Request) {
+    $query = Get-WebQuery $Request.Url
+    if ($null -eq $query) { return }
+    switch ($Request.Url.AbsolutePath) {
+        '/api/env/kill-all' {
+            if ($query.Count -eq 0 -and -not $Request.HasEntityBody) { return 'env kill-all' }
+        }
+        '/api/boon' {
+            if ($query.Count -eq 3 -and $query.ContainsKey('seat') -and $query.ContainsKey('opportunity') -and
+                $query.ContainsKey('option') -and -not $Request.HasEntityBody) {
+                return (Get-BoonCommand $query['seat'] $query['opportunity'] $query['option'])
+            }
+        }
+        '/api/enter' {
+            $map = [string]$query['map']
+            if (-not $map) { $map = 'F_Test' }
+            if (Test-MapName $map) { return "enter $map" }
+        }
+        '/api/play' {
+            return 'play'
+        }
+        '/api/player/add' {
+            $name = ([string]$query['name']).Trim()
+            if ($name -match '[\x00-\x1F\x7F]') { return }
+            if ($name) { return "player add $name" }
+            return 'player add'
+        }
+        '/api/player/remove' {
+            $who = ([string]$query['who']).Trim()
+            if ($who -and $who -notmatch '[\x00-\x1F\x7F]') { return "player remove $who" }
+        }
+        '/api/input' {
+            $seat = [string]$query['seat']
+            $x = [string]$query['x']
+            $y = [string]$query['y']
+            $buttons = ([string]$query['actions']).Trim()
+            if ($seat -cnotmatch '\A[1-9][0-9]{0,15}\z' -or [long]$seat -gt 9007199254740991 -or
+                $x -match '\s' -or $y -match '\s' -or
+                -not (Test-InputAxis $x) -or -not (Test-InputAxis $y)) { return }
+            if ($buttons -and $buttons -cnotmatch '\A(Attack1|Attack2)( (Attack1|Attack2))?\z') { return }
+            return ("input $seat $x $y $buttons").TrimEnd()
+        }
+    }
+}
 
 $listener = New-Object System.Net.HttpListener
-$listener.Prefixes.Add("http://127.0.0.1:$Port/")
+$address = "http://127.0.0.1:$Port"
+$listener.Prefixes.Add("$address/")
 $listener.Start()
-Write-Output "http://127.0.0.1:$Port/"
-
-function Write-Response($context, $contentType, $body) {
-    $bytes = [Text.Encoding]::UTF8.GetBytes($body)
-    $context.Response.ContentType = $contentType
-    $context.Response.ContentLength64 = $bytes.Length
-    $context.Response.OutputStream.Write($bytes, 0, $bytes.Length)
-    $context.Response.Close()
-}
-
-function Get-QueryValue($url, $key) {
-    $query = $url.Query.TrimStart("?")
-    foreach ($pair in $query.Split("&")) {
-        $bits = $pair.Split("=", 2)
-        if ($bits.Length -eq 2 -and [Uri]::UnescapeDataString($bits[0]) -eq $key) {
-            return [Uri]::UnescapeDataString($bits[1].Replace("+", " "))
-        }
-    }
-    return ""
-}
-
-while ($listener.IsListening) {
-    $context = $listener.GetContext()
-    $path = $context.Request.Url.AbsolutePath
-    try {
-        if ($path -eq "/" -or $path -eq "/index.html") {
-            Write-Response $context "text/html; charset=utf-8" $page
-        } elseif ($path -eq "/api/status") {
-            Write-Response $context "text/plain; charset=utf-8" ((Get-ControlStatus) + "`n")
-        } elseif ($path -eq "/api/player/add") {
-            $name = Get-QueryValue $context.Request.Url "name"
-            $line = "player add"
-            if ($name) { $line += " " + $name }
-            Add-ControlCommand $line
-            Write-Response $context "text/plain; charset=utf-8" "queued $line`n"
-        } elseif ($path -eq "/api/player/remove") {
-            $who = Get-QueryValue $context.Request.Url "who"
-            if (-not $who) {
-                Write-Response $context "text/plain; charset=utf-8" "ERR name required`n"
+Write-Output "$address/"
+try {
+    while ($listener.IsListening) {
+        $context = $listener.GetContext()
+        $request = $context.Request
+        $path = $request.Url.AbsolutePath
+        try {
+            if ($path -cin @('/api/stage', '/api/stage/action')) {
+                Send-StageResponse $context $address
+            } elseif ($path -cin @('/api/profile', '/api/profile/action')) {
+                Send-PrivateProfileResponse $context $address
+            } elseif ($path -in '/api/player/add', '/api/player/remove', '/api/input', '/api/enter', '/api/play', '/api/boon', '/api/env/kill-all') {
+                $snapshot = Get-ControlStatus
+                if ($request.HttpMethod -ne 'POST') {
+                    $context.Response.Headers['Allow'] = 'POST'
+                    Write-Response $context 405 'text/plain' "ERR POST required`n"
+                } elseif (($request.Headers['Origin'] -and $request.Headers['Origin'] -cne $address) -or
+                          $request.Headers['Sec-Fetch-Site'] -eq 'cross-site') {
+                    Write-Response $context 403 'text/plain' "ERR local page required`n"
+                } elseif (Get-ReadOnlyMode $snapshot) {
+                    Write-Response $context 409 'text/plain' "ERR observer or play client is read-only`n"
+                } elseif ($path -in '/api/boon', '/api/env/kill-all' -and -not (Test-PollingAuthority $snapshot)) {
+                    Write-Response $context 409 'text/plain' "ERR local polling authority required`n"
+                } else {
+                    $line = Get-WebCommand $request
+                    if ($line) {
+                        if ($line -eq 'play') { Initialize-Playback }
+                        Add-ControlCommand $line
+                        Write-Response $context 200 'text/plain' "queued $line`n"
+                    } else {
+                        Write-Response $context 400 'text/plain' "ERR invalid command arguments`n"
+                    }
+                }
+            } elseif ($request.HttpMethod -ne 'GET') {
+                $context.Response.Headers['Allow'] = 'GET'
+                Write-Response $context 405 'text/plain' "ERR GET required`n"
+            } elseif ($assets.ContainsKey($path)) {
+                $asset, $type = $assets[$path]
+                Write-Response $context 200 $type ([IO.File]::ReadAllText((Join-Path $webRoot $asset)))
+            } elseif ($path -eq '/api/status') {
+                Write-Response $context 200 'text/plain' ((Get-ControlStatus) + "`n")
+            } elseif ($path -eq '/api/live') {
+                $status = Get-ControlStatus
+                $file = Get-Item -LiteralPath $statusPath -ErrorAction SilentlyContinue
+                $updated = $null
+                if ($file) { $updated = $file.LastWriteTimeUtc.ToString('o') }
+                $body = @{ status = $status; updatedAt = $updated } | ConvertTo-Json -Compress
+                Write-Response $context 200 'application/json' $body
+            } elseif ($path -eq '/api/history') {
+                Write-Response $context 200 'application/json' (ConvertTo-Json -InputObject @(Get-HistoryIndex) -Depth 4 -Compress)
+            } elseif ($path -eq '/api/history/file') {
+                $query = Get-WebQuery $request.Url
+                $run = if ($query) { Get-HistoryRun $query['run'] }
+                $name = if ($query) { [string]$query['file'] }
+                $file = if ($run -and $name -cin $historyFiles) {
+                    Get-HistoryItem (Join-Path $run.FullName $name)
+                }
+                if ($file -and -not $file.PSIsContainer) {
+                    Write-Response $context 200 'text/plain' ([IO.File]::ReadAllText($file.FullName))
+                } else {
+                    Write-Response $context 404 'text/plain' "ERR record not found`n"
+                }
             } else {
-                $line = "player remove $who"
-                Add-ControlCommand $line
-                Write-Response $context "text/plain; charset=utf-8" "queued $line`n"
+                Write-Response $context 404 'text/plain' "ERR not found`n"
             }
-        } else {
-            $context.Response.StatusCode = 404
-            Write-Response $context "text/plain; charset=utf-8" "ERR not found`n"
+        } catch {
+            try { Write-Response $context 500 'text/plain' "ERR internal`n" } catch { $context.Response.Abort() }
         }
-    } catch {
-        $context.Response.StatusCode = 500
-        Write-Response $context "text/plain; charset=utf-8" "ERR internal`n"
     }
+} finally {
+    $listener.Close()
 }

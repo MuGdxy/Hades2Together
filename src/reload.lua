@@ -18,6 +18,8 @@ local playerError
 local nextPlayerUpdate = 0
 local nextSnapshot = 0
 local nextObserverStatus = 0
+local nextHudUpdate = 0
+local hudError
 
 local function candidateRuntime()
   local env = setmetatable({}, { __index = pluginEnv })
@@ -33,12 +35,18 @@ local function candidateRuntime()
   end
 
   local candidate = env.import("ready.lua")
+  candidate.Nameplates = env.import("hack/nameplates.lua")
+  if config.privateCrossroads then
+    candidate.Profile = env.import("hack/crossroads_profile.lua")
+  end
   local required = {
     ["hack/menu.lua"] = { "new", "pump", "publish" },
+    ["hack/nameplates.lua"] = { "update", "write" },
     ["hack/game.lua"] = { "new", "Install", "OnMap", "CheckEnter",
       "Enter", "BeginPlayback", "PushInput", "SubmitInput", "UpdateInputOwner", "Step", "BodyReport", "RoomRewards", "ReadHeroes",
+      "NightStatus",
       "SelectBoon", "GrantGuestBoon", "ClaimGuestBoon", "ClaimBoon", "ObserveTraitGrant", "ApplyGuestSplash",
-      "KillAll", "KillAllReceipt" },
+      "KillAll", "KillAllReceipt", "PrepareScene", "SceneReceipts" },
     ["dev/bridge.lua"] = { "controlRoot", "sync", "statusText", "claimLines", "actorLine", "killAllLine" },
     ["dev/console.lua"] = { "new", "execute" },
     ["dev/inputs.lua"] = { "parse", "stick" },
@@ -72,26 +80,44 @@ local function candidateRuntime()
   return candidate
 end
 
-local function stepPlayers()
-  local now = playerClock()
+local function stepPlayers(now)
+  if gameState.privateCrossroads and gameState.privateCrossroads.frozen then return end
   if now < nextPlayerUpdate then return end
   nextPlayerUpdate = now + 0.05
   if playerServer then
-    assert(playerServer:step(control.inputTick))
-  else
-    playerClient:step(gameState, rom.gui.is_open())
-    if active.ObserverStatus and now >= nextObserverStatus then
-      nextObserverStatus = now + 0.25
-      active.ObserverStatus.publish(playerClient.snapshot, playerClient)
-    end
+    return assert(playerServer:step(control.inputTick)).snapshot
+  end
+  playerClient:step(gameState, rom.gui.is_open())
+end
+
+local function updateHud(now, hostSnapshot)
+  local g = rom.game
+  if config.observerSnapshots or type(g.CreateTextBox) ~= "function" then return end
+  if gameState.privateCrossroads and gameState.privateCrossroads.frozen then return end
+  if now < nextHudUpdate then return end
+  nextHudUpdate = now + 0.05
+  local state = gameState.nameplates or {}
+  gameState.nameplates = state
+  if playerClient then
+    local snap = playerClient.snapshot
+    local room = g.CurrentHubRoom or (g.CurrentRun and g.CurrentRun.CurrentRoom)
+    playerClient.nameplates = state
+    local remoteRoom = snap and snap.room
+    active.Nameplates.update(state, g, room, remoteRoom and snap.heroes or {}, playerClient.seat, gameState:HeroId(), remoteRoom)
+  elseif control then
+    local room = gameState:ActiveRoom(g)
+    local heroes = hostSnapshot and hostSnapshot.room and room and hostSnapshot.room.name == room.Name
+      and hostSnapshot.heroes or gameState:ReadHeroes()
+    local viewer = config.role == "serve+play" and gameState.hostSeat or nil
+    active.Nameplates.update(state, g, room, heroes, viewer, gameState:HeroId())
   end
 end
 
-local function publishObserverStatus(snapshot)
+local function publishObserverStatus(snapshot, player)
   -- Status is optional. Send the network snapshot first and tolerate a missing
   -- control directory or a file that another process is reading.
   if active.ObserverStatus then
-    pcall(active.ObserverStatus.publish, snapshot)
+    pcall(active.ObserverStatus.publish, snapshot, player)
   end
 end
 
@@ -124,12 +150,22 @@ local function frame()
       rom.log.warning("[Hades2Together] snapshot sync failed: " .. tostring(err))
     end
   end
+  local now = playerClock and playerClock() or os.clock()
+  local hostSnapshot
   if playerClock then
-    local ok, reason = pcall(stepPlayers)
-    if not ok and reason ~= playerError then
-      rom.log.warning("[Hades2Together] player network failed: " .. tostring(reason))
+    local ok, result = pcall(stepPlayers, now)
+    if not ok and result ~= playerError then
+      rom.log.warning("[Hades2Together] player network failed: " .. tostring(result))
     end
-    playerError = not ok and reason or nil
+    playerError = not ok and result or nil
+    if ok then hostSnapshot = result end
+  end
+  local ok, reason = pcall(updateHud, now, hostSnapshot)
+  if not ok and reason ~= hudError then rom.log.warning("[Hades2Together] nameplates: " .. tostring(reason)) end
+  hudError = not ok and reason or nil
+  if playerClient and now >= nextObserverStatus then
+    nextObserverStatus = now + 0.25
+    publishObserverStatus(playerClient.snapshot, playerClient)
   end
 end
 
@@ -144,9 +180,21 @@ local function prepare()
   end
   local session = candidate.Session.new(config.role, config.maxPlayers)
   local slot
+  local private
+  if candidate.Profile then
+    assert(config.role == "serve" and config.maxPlayers == 4 and not config.stageName
+      and not config.stagePlayerSeats and config.playerPort, "invalid private Crossroads authority configuration")
+    private = candidate.Profile.new(session)
+    slot = 1
+  end
   if config.role == "serve+play" then slot = candidate.Session.join(session, config.playerName or "Player") end
   local newControl = candidate.Menu.new(session)
   local newGame = candidate.Game.new(session, slot)
+  newGame.privateCrossroads = private
+  if private then
+    newGame.roomSerial = private.requestBase
+    newGame.walletGiftQuoteSerial = private.requestBase
+  end
   return candidate, newControl, newGame, slot
 end
 
@@ -159,7 +207,8 @@ local function startPlayers()
     public.getRemoteSnapshot = function() return playerClient.snapshot, playerClient.seat end
     public.chooseRemoteBoon = function(opportunity, option) return playerClient:chooseBoon(opportunity, option) end
   else
-    playerServer = assert(envyImport("authority/server.lua").live(socket, config.playerPort, gameState, config.bindAddress))
+    playerServer = assert(envyImport("authority/server.lua").live(socket, config.playerPort, gameState,
+      config.bindAddress, config.stagePlayerSeats))
     rom.log.info("[Hades2Together] player listener " .. (config.bindAddress or "127.0.0.1") .. ":" .. playerServer:port())
   end
   playerClock = socket.gettime
@@ -199,10 +248,24 @@ function Reload.load()
     end
   end
   if newGame then
+    if gameState.privateCrossroads then
+      rom.on_import.post(function(path)
+        -- RoomLogic imports this after RunLogic and the reward scripts, before
+        -- it registers the stock callbacks for pre-creation and map load.
+        if path == "DeathLoopLogic.lua" and not gameState.privateCrossroads.bootstrapArmed then
+          gameState.privateCrossroads.bootstrapArmed = true
+          active.Profile.bootstrap(gameState.privateCrossroads, gameState, rom.game)
+        end
+      end)
+    end
     if config.observerSnapshots or control then gameState:Install() end
     if config.playerPort and not config.observerSnapshots then
       local started, err = pcall(startPlayers)
       if not started then rom.log.warning("[Hades2Together] player network startup failed: " .. tostring(err)) end
+      if gameState.privateCrossroads then
+        gameState.privateCrossroads.listener = started and "listening" or
+          ("failed: " .. tostring(err):gsub("%c", " "):sub(1, 160))
+      end
     end
     if config.observerSnapshots or (config.cliSnapshots and control) then
       local started, err = pcall(startObserver)

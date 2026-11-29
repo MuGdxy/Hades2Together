@@ -1,0 +1,456 @@
+{
+  "releaseUrl": "https://github.com/MuGdxy/Hades2Together/releases/tag/milestone-media-13-r2",
+  "downloadUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/Hades2Together-13-Milestones-Media-four-player-opening.zip",
+  "highlightUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/Hades-II-Milestone-Highlights-visible-opening.mp4",
+  "overviewUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/Hades-II-13-Transitions-Contact-Sheet-four-player-opening.jpg",
+  "photoCount": 30,
+  "videoCount": 17,
+  "chapters": [
+    {
+      "id": "fresh_opening",
+      "title": "新档开场",
+      "before": "全新档，四名玩家已连接",
+      "action": "载入第一夜的 F_Opening01",
+      "after": "四个席位绑定原房角色，可操作",
+      "media": [
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/01-fresh_opening-four-players-4k.png",
+          "caption": "厄瑞玻斯开场，四人的角色和名牌同框。PlayerB 位于 PlayerA 右侧。拍摄前已将三个客席角色移到 PlayerA 附近。",
+          "origin": "独立场景重演 · 专服视角 · 3840×2160 原图",
+          "originalSha256": "11eece5f62fbd44af80f344ca51f2aa96e3988c1fa14933367afb043d235eb3b"
+        },
+        {
+          "kind": "video",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/01-fresh_opening-playerb-1080p60.mp4",
+          "caption": "为拍到四人同框，先将三个客席角色移到 PlayerA 附近。镜头中可见四人的角色和名牌，右侧的 PlayerB 随后向右移动，再回到 PlayerA 身旁。",
+          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
+          "originalSha256": "601f799b9332ac85766d85af040a4ae6a42b61243ea82e2f55df3991f59dd157"
+        }
+      ]
+    },
+    {
+      "id": "underworld",
+      "title": "地下四位守卫",
+      "before": "各区域的守卫遭遇已就绪",
+      "action": "分别结算赫卡忒、斯库拉、刻耳柏洛斯和克洛诺斯",
+      "after": "四场各有独立战斗结算",
+      "media": [
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/02-underworld-01.webp",
+          "caption": "赫卡忒的首领战在厄瑞玻斯进行。画面可见首领血条及 PlayerA、B、C、D。",
+          "origin": "历史实机留存",
+          "originalSha256": "00fb29920f3cdc85fea470d40b0b407ceaa0b4ed6cabd22687612523ff4f56e1"
+        },
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/02-underworld-02.webp",
+          "caption": "赫卡忒战后，余烬仍在原房等待领取。画面可辨 PlayerA、B、D，领取另有游戏回执。",
+          "origin": "历史实机留存",
+          "originalSha256": "f316aa8ddd97889a280e62b5bb656eab78263aff228f125876da6951dea11e8e"
+        },
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/02-underworld-03.webp",
+          "caption": "大洋守卫房的原生开场，游戏在本帧登记斯库拉乐队三名敌人。",
+          "origin": "历史实机留存",
+          "originalSha256": "ee0cb348d41496ca47d658258952a09902ee5e25c2b610642bd350922ee1b0fa"
+        },
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/02-underworld-04.webp",
+          "caption": "斯库拉战后的大洋房间，专服画面可见四位玩家的名牌。",
+          "origin": "历史实机留存",
+          "originalSha256": "a0757915266d5221864e9a7a358b34899799d88a85db2996f00306991599a1fb"
+        },
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/02-underworld-05.webp",
+          "caption": "刻耳柏洛斯的三颗头伸向队伍，橙色前爪、首领血条与玩家名牌同屏。",
+          "origin": "独立场景重演",
+          "originalSha256": "eb2ac493540b9363151e23685451f6eb2174f9b892cf3a53f0d8deef4fb0309b"
+        },
+        {
+          "kind": "video",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/02-underworld-06.mp4",
+          "caption": "刻耳柏洛斯迎战四席，原版演出切换到三头犬的本来面貌，战后对白和安抚标题随后出现。",
+          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
+          "originalSha256": "dbc40ce218390de42907f3eac6d8a748fb6d757b01ed2deb9e6d630a38186c67"
+        },
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/02-underworld-07.webp",
+          "caption": "克洛诺斯的金色立绘和原版对白，屏内显示名字 Chronos 与称号 Titan of Time。",
+          "origin": "独立场景重演",
+          "originalSha256": "987d05339f91db9dbe90c026b0ada9e2cdf1527ef148d753e49017a4bc3170ed"
+        },
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/02-underworld-08.webp",
+          "caption": "克洛诺斯持镰站在哈迪斯殿内，原首领血条及队员名牌可见。",
+          "origin": "独立场景重演",
+          "originalSha256": "33c09093ef97c68520215c767a4c891b7f181a3c031852a7bbcdeb31a87c5fd2"
+        },
+        {
+          "kind": "video",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/02-underworld-09.mp4",
+          "caption": "冥王殿中，克洛诺斯与墨利诺厄隔厅交谈。原版对白逐行推进，双方进入守卫战。",
+          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
+          "originalSha256": "c301c4162930a6d90509cd137ba54dee3b04e01133f38e06101c4372a22af8f5"
+        }
+      ]
+    },
+    {
+      "id": "surface_open",
+      "title": "开启地表通路",
+      "before": "地表入口受封，原釜有足额材料",
+      "action": "在十字路口购买地表开门咒语",
+      "after": "材料扣除、通路开启，原四席后来进入地表",
+      "media": [
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/03-surface_open-01.webp",
+          "caption": "解封后，四席在第 25 夜首次进入地表 N_Opening01。画面可辨 PlayerA，四席重绑见同帧记录。",
+          "origin": "原连续战役",
+          "originalSha256": "f2cc7c38729c5737a67cebe7d8f75b6da097effb0a9a72c31c37d50e6b2c2954"
+        },
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/03-surface_open-02.webp",
+          "caption": "原釜的 Incantations 菜单列出四道可用咒语，第四行是开启地表通路的 Permeation of Witching-Wards。釜旁可见 PlayerA。",
+          "origin": "独立场景重演",
+          "originalSha256": "22a89548aecb61da14f5be41fc29f1fab34b660cba4d31dc56a75caf0fb99a73"
+        },
+        {
+          "kind": "video",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/03-surface_open-03.mp4",
+          "caption": "在营地的釜中购买开通地表通路的咒语，菜单关闭后可以看到材料扣除图标和原版施咒演出。",
+          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
+          "originalSha256": "1edd0801c22d1901a21b77dcd14182f4b3581db8257476ed1fd6bf64cc1d34e5"
+        }
+      ]
+    },
+    {
+      "id": "surface_curse_witnessed",
+      "title": "见证地表诅咒",
+      "before": "地表诅咒生效，莫罗斯前置对白已完成",
+      "action": "原版死亡演出选中莫罗斯的解咒对白",
+      "after": "对白写入记录，解咒配方取得对白前置资格",
+      "media": [
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/04-surface_curse_witnessed-01.webp",
+          "caption": "在地表 N_Hub 从带诅咒的低生命节点重演，莫罗斯的原版解咒对白出现在专服窗口。",
+          "origin": "独立场景重演",
+          "originalSha256": "1d148fe4326fa62743d0f56254881f898d7c9a6989a94bd5b253727a865a2838"
+        },
+        {
+          "kind": "video",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/04-surface_curse_witnessed-02.mp4",
+          "caption": "在地表诅咒触发的死后演出里，彩色光线落下，莫罗斯现身并解释登上地表的代价。",
+          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
+          "originalSha256": "d6ecc109da9cb855e715c8b1352f6a3a2e10770f8a4171d9ed72bc3e6ee39270"
+        }
+      ]
+    },
+    {
+      "id": "surface_cured",
+      "title": "解除地表诅咒",
+      "before": "已见证诅咒，解咒尚未购买",
+      "action": "在原釜提交配方并支付四种材料",
+      "after": "永久升级生效，地表惩罚不再满足施加条件",
+      "media": [
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/05-surface_cured-01.webp",
+          "caption": "解咒购买后，釜上出现四枚材料图标，每枚旁边都有 −2。PlayerA 站在釜前，底部显示当时的游戏对白。",
+          "origin": "独立场景重演",
+          "originalSha256": "2a523852b79eca22e80966d91564e01673e4d20ab81b194a4b2e83d09876cd91"
+        },
+        {
+          "kind": "video",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/05-surface_cured-02.mp4",
+          "caption": "釜中购买地表解咒，四种材料的扣费图标依次浮现。同次施咒后四项余额都由 2 减至 0。",
+          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
+          "originalSha256": "53b168f665b9f9d26ad504a77c57a86a9dda1a532f1742853d38b70e92d50be8"
+        }
+      ]
+    },
+    {
+      "id": "surface",
+      "title": "地表四位守卫",
+      "before": "各区域的守卫遭遇已就绪",
+      "action": "分别结算波吕斐摩斯、厄里斯、普罗米修斯和提丰",
+      "after": "四个独立场景均有原奖励、出门与四席重绑记录",
+      "media": [
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/06-surface-01.webp",
+          "caption": "独眼巨人波吕斐摩斯与聚在石地上的队员，顶部为原版独眼巨人血条。",
+          "origin": "独立场景重演",
+          "originalSha256": "3be7754767520996a2f6c486cdbb15c6773988ac390bef40ff42cb146a3fa1a9"
+        },
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/06-surface-02.webp",
+          "caption": "独眼牧羊人的原版立绘与谈及羊群的开场对白，首次会面时名字显示为问号。",
+          "origin": "独立场景重演",
+          "originalSha256": "661a074b7a8ab107312d9d3c9ee8345da799efb0a258c44d5bc6bad9fac24303"
+        },
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/06-surface-03.webp",
+          "caption": "厄里斯手持武器出现在海岸的原版对白，屏内显示 Eris 和称号 Strife Incarnate。",
+          "origin": "独立场景重演",
+          "originalSha256": "bcf0923469e4af1dfa02e54732bad8edf73561514e7ddd0b4e7838e966d6eff6"
+        },
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/06-surface-04.webp",
+          "caption": "厄里斯在海滨展开黑翼，场地上同时可辨四个玩家名牌。",
+          "origin": "独立场景重演",
+          "originalSha256": "06371a5f04768be20f771a1f58e76558de6cc28e6ac68dccb595e8b49de0945c"
+        },
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/06-surface-05.webp",
+          "caption": "普罗米修斯手上的蓝火和身后的巨鹰同框，首次会面的对白框显示问号。",
+          "origin": "独立场景重演",
+          "originalSha256": "c37a3daa95274850f2aa9a25f6e08f301af628e38ad6ffded01e6fdefc77ec7c"
+        },
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/06-surface-06.webp",
+          "caption": "在奥林匹斯的圆形场地，普罗米修斯和巨鹰立于右侧，四名玩家的名牌在左侧。",
+          "origin": "独立场景重演",
+          "originalSha256": "7b022a75ccfdfe9e753e08cb659a295f39163d0ddf5cb3907a9bebac84f51717"
+        },
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/06-surface-07.webp",
+          "caption": "带有红色额眼和金环巨牙的提丰正面出现，石台下方可辨玩家，顶部出现原版首领血条。",
+          "origin": "独立场景重演",
+          "originalSha256": "6dae5dd16bf4d77c1f54eeac5b286779fa94999a1d0f91b3ec453ccf9fac101c"
+        },
+        {
+          "kind": "video",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/06-surface-08.mp4",
+          "caption": "红色光柱之间，提丰浮出平台，四席在守卫面前集结，画面出现首领血条。",
+          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
+          "originalSha256": "e2448b211a8929b8c971cd8e6ef81bcff14ff8d7efdacf5b25a4b0914d91e451"
+        },
+        {
+          "kind": "video",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/06-surface-09.mp4",
+          "caption": "独眼牧羊人与墨利诺厄说完开场对白，四人进入战斗，画面随后出现独眼巨人落败的原版标题。",
+          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
+          "originalSha256": "bf340124a6bdbffd5867c462cfbce4894f0c091f35366e927a8dd706f52ccbeb"
+        },
+        {
+          "kind": "video",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/06-surface-10.mp4",
+          "caption": "厄里斯举起武器进入海岸战，原四席与弹道可见，随后出现纷争落败的原版标题。",
+          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
+          "originalSha256": "bcc032c8ebea97178f99a4900e83ecf08e294887855c0a293f0ee0d4517eecee"
+        },
+        {
+          "kind": "video",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/06-surface-11.mp4",
+          "caption": "奥林匹斯的火场中，普罗米修斯与墨利诺厄的开场对白结束，四席围绕守卫交战，场内随后转入原版对白。",
+          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
+          "originalSha256": "fe18407eaf5bef9950e44659d535466f697dd2ac437b5d02fa03e5d1058e42d5"
+        }
+      ]
+    },
+    {
+      "id": "spear_used",
+      "title": "使用哈迪斯之矛",
+      "before": "已满足前文，原矛五项计数均为零",
+      "action": "原床触发梦境，在原房使用哈迪斯之矛",
+      "after": "五项计数各增一次，四席仍可操作",
+      "media": [
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/07-spear_used-01.webp",
+          "caption": "PlayerA 在床边获得哈迪斯之矛的 +1 奖励，另外三位玩家的名牌同屏可见。",
+          "origin": "独立场景重演",
+          "originalSha256": "495af261cd456c16bb5084a1abaffb88b4321f8b2dfe7f896b933ea2a0d68959"
+        },
+        {
+          "kind": "video",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/07-spear_used-02.mp4",
+          "caption": "四席在冥王卧室床边汇合。主角拾起长矛，画面出现拾取图标，游戏读回本次矛积分由 0 增至 1。",
+          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
+          "originalSha256": "a6ccb7da0c4b72cf79fecfd12aa58b6a7fe095195645e893b0509c2d2e869713"
+        }
+      ]
+    },
+    {
+      "id": "storm_stop",
+      "title": "购买止风咒语",
+      "before": "满足原配方前置，止风尚未购买",
+      "action": "在原釜购买止风咒语",
+      "after": "实际扣料，永久升级写入",
+      "media": [
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/08-storm_stop-01.webp",
+          "caption": "购买止风咒语后，青绿色剪影从两侧围住营地原釜，中央仍能辨认釜和 PlayerA。这是原版施咒演出中的一帧。",
+          "origin": "独立场景重演",
+          "originalSha256": "2e995134f35881cb0f417fcacdfedf7faf96f803df8666fb6be39111ea4104c7"
+        },
+        {
+          "kind": "video",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/08-storm_stop-02.mp4",
+          "caption": "菜单返回营地，釜中亮起青光。止风咒语的三项原版扣费依次结算，随后的画面进入施咒对白。",
+          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
+          "originalSha256": "768853ade7e6eea927edb1ef4f9e37a963669f994396efa04e6dc074ef7919a2"
+        }
+      ]
+    },
+    {
+      "id": "typhon_after_storm_stop",
+      "title": "止风后击败提丰",
+      "before": "止风已生效，提丰条件标志为假，两种材料为零",
+      "action": "结算提丰并领取普通和额外掉落",
+      "after": "条件标志写入，两种材料分别从 0 增至 1",
+      "media": [
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/09-typhon_after_storm_stop-01.webp",
+          "caption": "击败提丰后，原版胜利页正显示 Glory 和右侧的 Results 栏。",
+          "origin": "独立场景重演",
+          "originalSha256": "7f17142b6ba24e457f19c03426fffc99f35f70a65c5c88841a8686f813281958"
+        },
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/09-typhon_after_storm_stop-02.webp",
+          "caption": "四人在提丰战后的石台上围住发光掉落，界面出现 Gain 提示。原生回执把追加掉落 2000086 对应到 CheckTyphonReward。",
+          "origin": "独立场景重演",
+          "originalSha256": "daff9ed11fd03e557f2cdfe2e295d2e9a15fc1e7fec55f789e68af44bc7f476c"
+        },
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/09-typhon_after_storm_stop-03.webp",
+          "caption": "四人在战后通道的淡紫色光区内会合。同帧原生读回显示追加素材与常规素材均为 1。",
+          "origin": "独立场景重演",
+          "originalSha256": "83a679e4453d9a08840600a5f039c10b1a1438e95d6cc99ae4045730aa390b1d"
+        },
+        {
+          "kind": "video",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/09-typhon_after_storm_stop-04.mp4",
+          "caption": "止风后，战果界面关闭，两件奖励先后入账，四席随原门进入战后房。同期游戏读数确认 MixerQBoss 与 MixerMythic 各从 0 增至 1。",
+          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
+          "originalSha256": "eb0a04cc5514dc315e298427c45ab275e963a213f2d1be13c7d5d3188b7516fb"
+        }
+      ]
+    },
+    {
+      "id": "time_stop",
+      "title": "购买止时咒语",
+      "before": "满足原配方前置，止时尚未购买",
+      "action": "在原釜购买止时咒语",
+      "after": "实际扣料，永久升级写入",
+      "media": [
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/10-time_stop-01.webp",
+          "caption": "原菜单只剩 Dissolution of Time 带金色提示。它下方的止风、解咒和地表通路三项已变灰，右侧各有一个勾。",
+          "origin": "独立场景重演",
+          "originalSha256": "6a4d14ca5d601040cf307271036b49fcada489b4d48d5af1c50cfa3d4ef7462b"
+        },
+        {
+          "kind": "video",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/10-time_stop-02.mp4",
+          "caption": "最后一项止时咒语从釜中购买，随即进入施咒演出。两项材料余额由 7 和 1 均减至 0。",
+          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
+          "originalSha256": "8a02641aaa9072a0b761dd6b6de4f259ca62557c04e63b8957958740456f4cdf"
+        }
+      ]
+    },
+    {
+      "id": "finale",
+      "title": "完成终局对白",
+      "before": "塞勒涅终局对白前置满足，结局标志为假",
+      "action": "从塞勒涅的原生交互进入终局叙事，推进十一句对白",
+      "after": "终局对白记录写入",
+      "media": [
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/11-finale-01.webp",
+          "caption": "月下马车前，墨利诺厄告诉祖父克洛诺斯，宙斯已经知晓事情的经过。",
+          "origin": "独立场景重演",
+          "originalSha256": "b15bcd023f43841933ed62bcef05031e6377c052b710b9989af2875c34e4b94b"
+        },
+        {
+          "kind": "video",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/11-finale-02.mp4",
+          "caption": "星空马车上，塞勒涅、克洛诺斯和墨利诺厄依次交谈。此段节选原版终场对白的前半。",
+          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
+          "originalSha256": "baf3ebc27c84d59e3210903cba7878e317687fd360dd5613cebf3cba996c95e5"
+        }
+      ]
+    },
+    {
+      "id": "credits_started",
+      "title": "启动片尾字幕",
+      "before": "已进入终局演出流程",
+      "action": "由原版流程载入 EndCredits01 并启动字幕滚动",
+      "after": "游戏报告字幕场景与正在进行的滚动",
+      "media": [
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/12-credits_started-01.webp",
+          "caption": "片尾滚动开始后，月亮马车旁出现 Supergiant Games 标识与第一批制作人员姓名。",
+          "origin": "独立场景重演",
+          "originalSha256": "e94a89bcc448729d3cd72031ded98330989a6ec206cdc7dc486d565a0ba3405a"
+        },
+        {
+          "kind": "video",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/12-credits_started-02.mp4",
+          "caption": "马车驶过云海，Supergiant Games 标识与首批制作人员名单从画面底部升起。",
+          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
+          "originalSha256": "9a4dfe71dc3b90a929a2e3d89f83fd9aea416416fe6b9bdd177f21c1d4d68a04"
+        },
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/12-credits_started-03.webp",
+          "caption": "原字幕滚动到演职员姓名。左侧是月下马车，右侧列出设计、动画、工程等职务。",
+          "origin": "独立场景重演",
+          "originalSha256": "5e275e357b46684300b9e87b8b4b9982066062d5fe9f84247917a875a9e4dd11"
+        }
+      ]
+    },
+    {
+      "id": "credits_finished",
+      "title": "字幕结束与返营",
+      "before": "片尾字幕正在运行",
+      "action": "等待原版滚动结束并执行返回",
+      "after": "结局标志写入，原四席在十字路口重新绑定",
+      "media": [
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/13-credits_finished-01.webp",
+          "caption": "字幕落幕后，原版金框全家福出现。旁白说哈迪斯与王后珀耳塞福涅一同重登王位。",
+          "origin": "独立场景重演",
+          "originalSha256": "6cbcf479734bca1b1ad1ce212fcdd6e0e83fc9054784a0ee196050ca14121e88"
+        },
+        {
+          "kind": "video",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/13-credits_finished-02.mp4",
+          "caption": "字幕末页淡出后，画面进入冥界全家福。视频随后跳切至同一次录制稍后的十字路口，四个名牌重新可见，原生读回确认四席恢复控制。",
+          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
+          "originalSha256": "c67f72c31843bdff85042ed15bd3a34a3ac3b5f363b5335f2aa0e7587377c1e2"
+        },
+        {
+          "kind": "photo",
+          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/13-credits_finished-03.webp",
+          "caption": "结局演出与返营对白结束。PlayerA、PlayerB、PlayerC、PlayerD 的名牌重新出现在十字路口，四席均已恢复控制。",
+          "origin": "独立场景重演",
+          "originalSha256": "e4fc8db19490156db7f687ba28223507fbffe4ff787075b10786faee25ff378c"
+        }
+      ]
+    }
+  ]
+}

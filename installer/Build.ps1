@@ -63,12 +63,13 @@ if ($LASTEXITCODE) { throw 'Unable to determine the source commit.' }
 $pluginFiles = & git -C $repo ls-files -- src
 if ($LASTEXITCODE -or !$pluginFiles) { throw 'Unable to enumerate the tracked plugin files.' }
 $out = (New-Item -ItemType Directory -Path $OutputDirectory).FullName
-$version = "0.0.1-preview.$($commit.Substring(0,12))"
+$version = (Get-Content -LiteralPath "$repo/src/manifest.json" -Raw | ConvertFrom-Json).version_number
+if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a three-component player version.' }
 $versionSource = "$out/version.cs"
 [IO.File]::WriteAllText($versionSource, @"
 [assembly: System.Reflection.AssemblyInformationalVersion("$version")]
-[assembly: System.Reflection.AssemblyVersion("0.0.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.0.1.0")]
+[assembly: System.Reflection.AssemblyVersion("$version.0")]
+[assembly: System.Reflection.AssemblyFileVersion("$version.0")]
 [assembly: System.Reflection.AssemblyProduct("Hades2Together Preview")]
 "@)
 $sources = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' -File | ForEach-Object FullName) + $versionSource
