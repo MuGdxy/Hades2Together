@@ -667,6 +667,17 @@ class Evidence:
         if self.death_presentation:
             return (self.stock_room_scope(snapshot.world) == self.stock_room_scope(self.death_presentation.world)
                     and self.death_dialogue_offer(snapshot) == offer)
+        if offer.get("kind") in {"dialogue", "advance", "exit"} and (opening := self.required_dialogue_opening(snapshot)):
+            if offer.get("kind") == "dialogue" and offer.get("id") == opening["id"] and offer.get("key") == opening["key"]:
+                return False
+            if offer.get("kind") == "exit":
+                scope = self.stock_room_scope(snapshot.world)
+                return (self.ordinary_assigned_exit(offer) and snapshot.actors and snapshot.stock_room_ready()
+                        and snapshot.world.get("required") == "0" and snapshot.world.get("screen") == "none"
+                        and snapshot.has_recorded_text(opening["key"])
+                        and any(action["kind"] == "advance" and action["key"] == opening["key"]
+                                and self.stock_room_scope(action["before"]) == scope
+                                and action["after"].get("screen") == "none" for action in self.history))
         if retired := self.nemesis_exit_retirement(snapshot):
             return (self.nemesis_exit_room(snapshot) and snapshot.actors == retired["nemesisActors"]
                     and self.nemesis_replacement_offer(snapshot, offer, retired["intent"]["id"]))
@@ -1009,7 +1020,7 @@ class Evidence:
                                       or any(key in ack for key in ("handlerObserved", "sourceId", "sourceName", "departureObserved"))
                                       or any(ack.get(key) not in {None, "0"}
                                              for key in ("workerStarted", "workerPending", "workerInFlight", "workerReturned"))
-                                      or ((offer.get("mode") == "survivorUse" or intent["kind"] == "exit") and any(
+                                      or ((offer.get("mode") == "survivorUse" or intent["kind"] in {"exit", "dialogue"}) and any(
                                           ack.get(key) not in {None, "false"}
                                           for key in ("scheduled", "useStarted", "workerScheduled"))))
         for key in ("generation", "kind", "key", "token"):
@@ -1071,6 +1082,18 @@ class Evidence:
             return
         if self.death_presentation:
             if self.check_death_dialogue(before, current, offer, ack):
+                self.confirm_action(intent, before, current, ack)
+            return
+        if (intent["kind"] == "dialogue" and "requiredUseRetryFor" in offer
+                or ack.get("reason") == "stock_npc_dialogue_observed"):
+            require(intent["kind"] == "dialogue" and "requiredUseRetryFor" in offer,
+                    "Required dialogue opening has no linked stock offer")
+            if self.check_required_dialogue_opening(before, current, offer, ack):
+                self.confirm_action(intent, before, current, ack)
+            return
+        if (intent["kind"] == "advance" and (opening := self.required_dialogue_opening(before))
+                and intent["key"] == opening["key"]):
+            if self.check_required_dialogue_line(before, current, offer, ack):
                 self.confirm_action(intent, before, current, ack)
             return
         if ack.get("reason") == "stock_garden_harvest_observed" or (mature_garden_harvest(offer)
@@ -1198,6 +1221,19 @@ class Evidence:
                         and ack.get("arrivedNight") == before.world.get("night"),
                         "Nemesis replacement exit lacks the exact stock door and arrival receipt")
                 changed = changed and current.stock_room_ready() and current.actors and current.members == before.members
+            if self.required_dialogue_opening(before):
+                require(ack.get("reason") == "stock_exit_arrival_observed" and ack.get("pressed") == "true"
+                        and ack.get("departureObserved") == "true"
+                        and ack.get("sourceId", ack.get("focus")) == offer.get("id")
+                        and ack.get("destination") == self.assigned_destination(offer)
+                        and number(ack.get("arrivedGeneration")) == before.generation + 1
+                        and ack.get("arrivedNight") == before.world.get("night"),
+                        "Required dialogue exit lacks the original native door and departure receipt")
+                if changed and current.actors and current.stock_room_ready():
+                    loaded = self.scoped_arrival(before, current, ack["destination"])
+                    changed = loaded.get("dream") == "false" and self.newer_room_event(before, loaded)
+                else:
+                    changed = False
         elif intent["kind"] == "browse":
             changed = self.check_browse(intent, before, current, ack, offer, event["at"])
         elif intent["kind"] == "clear":
@@ -2430,6 +2466,100 @@ class Evidence:
             names.add(offer["resource"])
         return {name: snapshot.stock_fact("resource", name).get("value") for name in sorted(names)}
 
+    @staticmethod
+    def required_dialogue_offer(offer):
+        return (offer.get("kind") == "dialogue" and offer.get("mode") == "use"
+                and offer.get("handler") == "UseNPC" and offer.get("required") == "true"
+                and offer.get("object") == offer.get("npc") and TOKEN.fullmatch(offer.get("object") or "")
+                and number(offer.get("id")) and free_stock_use(offer)
+                and offer.get("autoActivate") in {None, "false"})
+
+    def required_dialogue_ready(self, snapshot, world, actors, key):
+        return (snapshot.stock_room_ready() and snapshot.phase == "active" and snapshot.actors == actors
+                and self.stock_room_scope(snapshot.world) == self.stock_room_scope(world)
+                and snapshot.world.get("screen") == "none" and snapshot.world.get("inputAllowed") == "true"
+                and snapshot.world.get("encounterState") == "complete" and snapshot.world.get("hostiles") == "0"
+                and all(snapshot.world.get(field) == "false" for field in
+                        ("dream", "hub", "heroDead", "handlingDeath", "primaryDown"))
+                and all(snapshot.world.get(field) == world.get(field) for field in
+                        ("encounter", "required", "primarySeat", "primaryActor"))
+                and not snapshot.has_recorded_text(key))
+
+    def failed_required_dialogue(self, queue):
+        if not queue or not self.pending or not self.blocked_action or self.pending_use_observed:
+            return None
+        intent, source = self.pending
+        terminal = self.blocked_snapshot
+        offer, ack = self.blocked_action["offer"], self.blocked_action["ack"]
+        if (intent.get("requiredUseRetryFor") or not self.required_dialogue_offer(offer)
+                or not source.actors or not number(source.world.get("required"))
+                or ack.get("state") != "failed" or ack.get("reason") != "stock_target_unreachable"
+                or ack.get("pressed") != "false" or ack.get("retryable") != "false"
+                or ack.get("dispatched") not in {None, "false"}
+                or any(field in ack for field in ("handlerObserved", "sourceId", "sourceName"))
+                or any(frame.members != source.members or frame.identity != source.identity
+                       or not self.required_dialogue_ready(frame, source.world, source.actors, offer["key"])
+                       for frame in (source, terminal))
+                or any(self.stock_room_scope(prior["before"]) == self.stock_room_scope(source.world)
+                       and prior["offer"]["id"] == offer["id"] for prior in self.required_use_recoveries)):
+            return None
+        return {"request": intent["request"], "offer": offer, "ack": ack, "before": source.world,
+                "actors": source.actors, "members": source.members, "identity": source.identity, "requiredDialogue": True}
+
+    def required_dialogue_token(self, snapshot, recovery):
+        original = recovery["offer"]
+        if (snapshot.members != recovery["members"] or snapshot.identity != recovery["identity"]
+                or not self.required_dialogue_ready(snapshot, recovery["before"], recovery["actors"], original["key"])):
+            return None
+        request = recovery["request"]
+        marker = snapshot.stock_fact("requiredDialogueRetry", request)
+        expected = dict(value="stock_unstarted", id=original["id"], sourceName=original["object"],
+                        handler="UseNPC", dialogue=original["key"], required="true", useable="true")
+        if (self.stock_room_scope(marker) != self.stock_room_scope(snapshot.world)
+                or any(marker.get(field) != value for field, value in expected.items())):
+            return None
+        matches = [offer["token"] for offer in snapshot.offers
+                   if offer["token"] != original["token"] and offer["token"] not in self.cancelled_tokens
+                   and offer.get("requiredUseRetryFor") == request and offer.get("npcNavigationRevision") == "1"
+                   and self.required_dialogue_offer(offer)
+                   and all(offer[field] == original[field] for field in ("id", "object", "key"))]
+        return matches[0] if len(matches) == 1 else None
+
+    def required_dialogue_opening(self, snapshot):
+        return next((action for action in reversed(self.history)
+                     if action["ack"].get("reason") == "stock_npc_dialogue_observed"
+                     and self.stock_room_scope(action["before"]) == self.stock_room_scope(snapshot.world)), None)
+
+    def check_required_dialogue_opening(self, before, current, offer, ack):
+        require(ack.get("reason") == "stock_npc_dialogue_observed" and ack.get("pressed") == "true"
+                and ack.get("requiredUseRetryFor") == offer["requiredUseRetryFor"]
+                and ack.get("sourceId") == offer["id"] and ack.get("sourceName") == offer["object"]
+                and ack.get("handlerObserved") == "UseNPC" and ack.get("screen") == "Dialog"
+                and ack.get("waiter") == "NarrativeLineNextInput" and ack.get("dialogue") == offer["key"],
+                "Required dialogue receipt lacks the original native NPC callback and waiter")
+        world = current.world
+        return (self.stock_room_scope(world) == self.stock_room_scope(before.world)
+                and current.stock_room_ready() and current.bindings == before.actors and current.members == before.members
+                and current.phase == "presentation" and world.get("screen") == "Dialog"
+                and world.get("dialogue") == offer["key"] and world.get("waiter") == ack["waiter"]
+                and bool(number(world.get("line"))))
+
+    def check_required_dialogue_line(self, before, current, offer, ack):
+        waiter = "NarrativeLineNextInput"
+        source, world = before.world, current.world
+        require(before.phase == "presentation" and source.get("screen") == "Dialog"
+                and source.get("dialogue") == offer["key"] and source.get("waiter") == waiter
+                and number(source.get("line")) and offer.get("mode") == "notify" and offer.get("event") == waiter
+                and ack.get("reason") == "stock_dialogue_advanced",
+                "Required dialogue advance lacks its original stock line and waiter")
+        if (self.stock_room_scope(world) != self.stock_room_scope(source) or not current.stock_room_ready()
+                or not before.bindings or current.bindings != before.bindings or current.members != before.members):
+            return False
+        return (world.get("screen") == "Dialog" and world.get("dialogue") == offer["key"]
+                and world.get("waiter") == waiter and (number(world.get("line")) or 0) > int(source["line"])
+                or world.get("screen") == "none" and world.get("waiter") in {None, "none"}
+                and current.has_recorded_text(offer["key"]))
+
     def failed_required_use(self):
         if not self.pending or not self.blocked_action or self.pending_use_observed:
             return None
@@ -2669,6 +2799,8 @@ class Evidence:
         return matches[0] if len(matches) == 1 else None
 
     def required_use_token(self, snapshot, recovery):
+        if recovery.get("requiredDialogue"):
+            return self.required_dialogue_token(snapshot, recovery)
         if recovery.get("survivorReward"):
             return self.survivor_reward_token(snapshot, recovery)
         offer, source = recovery["offer"], recovery["before"]
@@ -3358,7 +3490,7 @@ class Evidence:
         purchase = self.predebit_offer()
         if purchase and current.acks.get(self.blocked_action["request"]) == self.blocked_action["ack"]:
             self.reconcile_predebit(current, purchase)
-        required_use = (self.failed_required_use() or self.unclaimed_required_loot(current)
+        required_use = (self.failed_required_dialogue(queue) or self.failed_required_use() or self.unclaimed_required_loot(current)
                         or self.unclaimed_pressed_required(current, queue) or self.failed_survivor_reward(queue))
         if required_use and current.acks.get(required_use["request"]) == required_use["ack"]:
             token = self.required_use_token(current, required_use)
@@ -4549,7 +4681,8 @@ def drive(stage, journal, version):
             purchase_wait = proof.predebit_offer()
             clear_wait = proof.failed_clear()
             gather_wait = proof.failed_gathering()
-            required_use_wait = proof.failed_required_use()
+            pending_queue = journal.campaign_queue.get(proof.pending[0]["request"]) if proof.pending else None
+            required_use_wait = proof.failed_required_dialogue(pending_queue) or proof.failed_required_use()
             if failure and not (auto_wait or departure_wait or pickup_wait or optional_wait or purchase_wait
                                 or clear_wait or gather_wait or required_use_wait or proof.pending_dispatch_expiry):
                 ack = failure["ack"]
@@ -4634,7 +4767,8 @@ def drive(stage, journal, version):
                 elif purchase_wait:
                     message = f"Waiting for the original stock purchase UI and no-debit proof for {purchase_wait[0]['key']}."
                 elif required_use_wait:
-                    message = f"Waiting for a fresh offer for the original unpressed stock pickup {required_use_wait['offer']['key']}."
+                    subject = "dialogue" if required_use_wait.get("requiredDialogue") else "pickup"
+                    message = f"Waiting for a fresh offer for the original unpressed stock {subject} {required_use_wait['offer']['key']}."
                 elif clear_wait:
                     message = "Waiting for settled stock workers and a linked clear offer, or a confirmed stock return."
                 else:
@@ -4649,13 +4783,16 @@ def drive(stage, journal, version):
                 if proof.purchase_ready:
                     dispatch(stage, journal, version, current, proof.purchase_token(current))
                 elif proof.required_use_ready:
-                    token = proof.required_use_token(current, proof.required_use_ready)
-                    if token and (not proof.required_use_ready.get("survivorReward") or payload.get("queued") is False):
+                    recovery = proof.required_use_ready
+                    token = proof.required_use_token(current, recovery)
+                    needs_idle = recovery.get("survivorReward") or recovery.get("requiredDialogue")
+                    if token and (not needs_idle or payload.get("queued") is False):
                         dispatch(stage, journal, version, current, token)
                     else:
+                        subject = "dialogue" if recovery.get("requiredDialogue") else "pickup"
                         require(now - active_since < PHASE_LIMIT.get(current.phase, 65),
-                                "The original pickup no longer has a matching live offer. Inspect stage status.")
-                        journal.publish("running", "Waiting for the original stock pickup to be offered again.", version)
+                                f"The original {subject} no longer has a matching live offer. Inspect stage status.")
+                        journal.publish("running", f"Waiting for the original stock {subject} to be offered again.", version)
                 elif stock_reward and not proof.replay_verified and current.actors and current.world.get("screen", "none") == "none":
                     seat = stock_reward[0]
                     player = next(player for player in current.players if str(player["requestedSeat"]) == seat)
