@@ -231,14 +231,18 @@ local function zeroResourceCost(costs)
   return true
 end
 
-local function freeRequiredGodLoot(ctx, object, id)
+local function freeRequiredBoonLoot(ctx, object, id)
   local g = ctx.g
-  return object.GodLoot == true and object.OnUsedFunctionName == "UseLoot"
+  return object.OnUsedFunctionName == "UseLoot"
     and not object.AutoActivate and not object.RespawnAfterUse and not object.HealthCost and not object.EncounterCost
     and not object.Purchased and not object.BoughtFromShop
     and zeroResourceCost(object.ResourceCosts) and zeroResourceCost(object.BaseResourceCosts)
     and g.LootObjects and g.LootObjects[id] == object
     and g.MapState.RoomRequiredObjects and g.MapState.RoomRequiredObjects[id] == object
+end
+
+local function trialLoot(object)
+  return object and object.Name == "TrialUpgrade" and object.GodLoot == false and object.TransformingTraits == true
 end
 
 local function godLootBlocked(ctx, object)
@@ -556,15 +560,21 @@ local function objectOffer(out, facts, ctx, object, id)
     cost = object.ResourceCosts and costToken(object.ResourceCosts) }
   local freeObstacle = required and (handler == "UseConsumableItem" or handler == "OpenSpellScreen")
     and freeRequiredObstacle(ctx, object, id)
-  local godLoot = config.stageName == "Campaign" and required and handler == "UseLoot"
-    and freeRequiredGodLoot(ctx, object, id)
-  if godLoot and godLootBlocked(ctx, object) then return end
+  local freeBoon = config.stageName == "Campaign" and required and handler == "UseLoot"
+    and (object.GodLoot == true or trialLoot(object)) and freeRequiredBoonLoot(ctx, object, id)
+  if freeBoon and godLootBlocked(ctx, object) then return end
   if config.stageName == "Campaign" and required
-    and (godLoot or handler == "UseLoot" and freeRequiredStackLoot(ctx, object, id) or freeObstacle) then
+    and (freeBoon or handler == "UseLoot" and freeRequiredStackLoot(ctx, object, id) or freeObstacle) then
     -- A retained ActiveUseTarget can outlive physical proximity to the loot.
     local range = tonumber(object.InteractDistance)
     fields.useApproachRange = range and range > 0 and math.min(range, 120) or 120
-    if godLoot then fields.purpose, fields.godLoot = "godBoonPickup", true end
+    if freeBoon then
+      if trialLoot(object) then
+        fields.purpose, fields.trialLoot = "chaosTrialPickup", true
+      else
+        fields.purpose, fields.godLoot = "godBoonPickup", true
+      end
+    end
     if freeObstacle and handler == "UseConsumableItem" and maxHealthDrops[key]
       and type(object.AddMaxHealth) == "number" and object.AddMaxHealth > 0 then
       fields.purpose = "maxHealthPickup"
@@ -770,6 +780,25 @@ end
 local exitObservers = { DeathAreaSwitchRoom = true, UseEscapeDoor = true, UseDreamRunDoor = true, AttemptUseDoor = true }
 
 local function observeNativeUse(state, g, name, source, args, current)
+  if name == "HandleUpgradeChoiceSelection" or name == "HandleUpgradeChoiceSelectionReturned"
+    or name == "AddTraitToHeroReturned" then
+    local request = state.pending
+    local selection = request and request.trialChoice
+    if selection and request.row.dispatched and g.CurrentRun == selection.scope.run
+      and g.CurrentRun.Hero == selection.scope.hero then
+      if name == "AddTraitToHeroReturned" then
+        if selection.observed and not selection.returned and not selection.grant
+          and type(source) == "table" and source.FromLoot == true
+          and source.TraitData == selection.data and type(args) == "table" and not selection.before[args] then
+          selection.grant = args
+        end
+      elseif selection.screen == source and selection.button == args then
+        if name == "HandleUpgradeChoiceSelection" then selection.observed = true
+        elseif selection.observed then selection.returned = true end
+      end
+    end
+    return
+  end
   if name == "TradeScreenDecline" or name == "TradeScreenDeclineReturned" then
     local request = state.pending
     local trade = request and request.trade
@@ -842,7 +871,8 @@ local function observeNativeUse(state, g, name, source, args, current)
   local move = observingObject(state, g, source)
   if not move or move.action.fields.handler ~= name then return end
   local fields = move.action.fields
-  if fields.godLoot and current ~= move.scope.hero then return end
+  local freeBoon = fields.godLoot or fields.trialLoot
+  if freeBoon and current ~= move.scope.hero then return end
   if move.scope.world.flashback and fields.useApproachRange and current ~= move.scope.hero then return end
   if fields.requiredUseRetryFor and move.lease and current ~= move.lease.actor then return end
   if fields.npcNavigationRevision and current ~= move.scope.hero then return end
@@ -861,7 +891,7 @@ local function observeNativeUse(state, g, name, source, args, current)
     end
   else
     move.interactionObserved = name
-    if fields.godLoot and not move.boonUseObserved then
+    if freeBoon and not move.boonUseObserved then
       move.boonUseObserved = true
       move.boonMoneyBefore = g.GetResourceAmount and g.GetResourceAmount("Money")
     end
@@ -895,14 +925,18 @@ local function installObservers(state, g, game)
     game.campaignNativeObservers = hooks
   end
   hooks.state, hooks.observe = state, observeNativeUse
-  local function bind(name, after)
+  local function bind(name, after, observeResult)
     local original = g[name]
     if type(original) ~= "function" or hooks.wrappers[name] then return end
     local wrapper = function(...)
       pcall(hooks.observe, hooks.state, g, name, ...)
       if after then
         local results = table.pack(original(...))
-        pcall(hooks.observe, hooks.state, g, after, ...)
+        if observeResult then
+          pcall(hooks.observe, hooks.state, g, after, (...), results[1])
+        else
+          pcall(hooks.observe, hooks.state, g, after, ...)
+        end
         return table.unpack(results, 1, results.n)
       end
       return original(...)
@@ -914,6 +948,8 @@ local function installObservers(state, g, game)
   bind("LeaveRoom")
   bind("AcceptAndCloseSpellScreen")
   bind("TradeScreenDecline", "TradeScreenDeclineReturned")
+  bind("HandleUpgradeChoiceSelection", "HandleUpgradeChoiceSelectionReturned")
+  bind("AddTraitToHero", "AddTraitToHeroReturned", true)
   bind("AddMaxHealth")
   bind("Kill")
   bind("HealthTickDecrementPresentation")
@@ -989,6 +1025,28 @@ local function tradeDeclineTarget(ctx)
   return button, source, list, sale.Name
 end
 
+local trialChoiceHandler = "HandleUpgradeChoiceSelection"
+local trialChoiceEvent = "ScreenInputUpgradeChoice"
+
+local function trialChoiceSource(ctx)
+  local screen, g = ctx.screen, ctx.g
+  local source = screen and screen.Source
+  return config.stageName == "Campaign" and ctx.load and not ctx.world.hub and not ctx.world.dream
+    and not ctx.world.primaryDown and not ctx.world.handlingDeath and ctx.hero and ctx.world.primaryActor == ctx.hero.ObjectId
+    and screen and screen.Name == "UpgradeChoice" and screen.KeepOpen == true and not screen.ChoiceMade
+    and g.ScreenAnchors and g.ScreenAnchors.ChoiceScreen == screen and g.CurrentLootData == source
+    and trialLoot(source) and freeRequiredBoonLoot(ctx, source, source.ObjectId) and source or nil
+end
+
+local function trialChoiceOption(screen, source, button, item)
+  local data = button.Data
+  local curse, blessing = item.SecondaryItemName, item.ItemName
+  local expiry = data and data.OnExpire and data.OnExpire.TraitData
+  return type(curse) == "string" and type(blessing) == "string" and safe(curse) == curse and safe(blessing) == blessing
+    and button.Screen == screen and button.LootData == source and button.Type == "TransformingTrait"
+    and data and data.Name == curse and expiry and expiry.Name == blessing
+end
+
 local function screenOffer(out, facts, ctx)
   local g, screen = ctx.g, ctx.screen
   if not screen or not g.HasWaitUntil then return end
@@ -1050,6 +1108,7 @@ local function screenOffer(out, facts, ctx)
     end
     return
   end
+  local trialSource = trialChoiceSource(ctx)
   for component, button in pairs(screen.Components or {}) do
     if useable(g, button.Id) then
       local handler = button.OnPressedFunctionName
@@ -1077,7 +1136,16 @@ local function screenOffer(out, facts, ctx)
         local item = stockItems and stockItems[button.Index]
         if item and not item.Blocked and button.LootData == screen.Source then
           fields.seat, fields.rarity = ctx.game.hostSeat, data and data.Rarity
-          offer(out, "boon", item.ItemName or key, button, button.Id, fields)
+          if trialSource and item.Type == "TransformingTrait" then
+            if trialChoiceOption(screen, trialSource, button, item) and state.trialChoiceScreen ~= screen then
+              fields.purpose, fields.trialLoot = "chaosTrialPick", true
+              fields.sourceId, fields.menuInstance = trialSource.ObjectId, ctx.world.menuInstance
+              fields.curseTrait, fields.blessingTrait = item.SecondaryItemName, item.ItemName
+              offer(out, "boon", item.ItemName, button, button.Id, fields)
+            end
+          elseif state.trialChoiceScreen ~= screen then
+            offer(out, "boon", item.ItemName or key, button, button.Id, fields)
+          end
         end
       elseif handler == "CashOutQuest" and key and g.GameState.QuestStatus[key] == "Complete"
         and eligible(g, data, data.CompleteGameStateRequirements) then
@@ -1479,16 +1547,16 @@ local function requiredLootRetry(state, ctx, new, old, previous, facts)
   local g, object, fields = ctx.g, new.subject, new.fields
   local heart = fields.purpose == "maxHealthPickup"
   local spell = fields.purpose == "seleneSpell" and new.key == "SpellDrop" and fields.handler == "OpenSpellScreen"
-  local godLoot = fields.godLoot == true
-  if new.kind ~= "interact" or (not godLoot and not spell and not heart and new.key ~= "StackUpgrade")
+  local freeBoon = fields.godLoot or fields.trialLoot
+  if new.kind ~= "interact" or (not freeBoon and not spell and not heart and new.key ~= "StackUpgrade")
     or not fields.useApproachRange or not ctx.encounter
-    or not spell and not godLoot and (ctx.world.map ~= "F_PreBoss01" or ctx.encounter.Name ~= "Shop")
+    or not spell and not freeBoon and (ctx.world.map ~= "F_PreBoss01" or ctx.encounter.Name ~= "Shop")
     or ctx.encounter.Completed ~= true or not ctx.world.inputAllowed or not allConnected(ctx.game)
     or ctx.screen or g.PlayingTextLines or g.AreScreensActive and g.AreScreensActive() then return end
   local pickup = g.CurrentLootData
   if pickup and (pickup == object or pickup.ObjectId == new.id) then return end
   local maxHp, money
-  if godLoot and (pickup or ctx.world.hub or ctx.world.dream or ctx.world.handlingDeath
+  if freeBoon and (pickup or ctx.world.hub or ctx.world.dream or ctx.world.handlingDeath
     or ctx.world.primaryActor ~= ctx.hero.ObjectId
     -- Stock UseLoot clears this flag before its first presentation or wait.
     or object.GoldConversionEligible ~= true) then return end
@@ -1498,7 +1566,7 @@ local function requiredLootRetry(state, ctx, new, old, previous, facts)
       or observed and observed.source == object and observed.scope.load == ctx.load
       or g.HeroHasTrait and g.HeroHasTrait("SuitHexAspect") then return end
   end
-  if heart or spell or godLoot then
+  if heart or spell or freeBoon then
     money = g.GetResourceAmount and g.GetResourceAmount("Money")
     if type(money) ~= "number" then return end
   end
@@ -1522,7 +1590,7 @@ local function requiredLootRetry(state, ctx, new, old, previous, facts)
       or previous.pressed ~= true
       or previous.retryable ~= false or previous.sourceId or previous.handlerObserved
       or previous.focus ~= new.id or type(previous.distance) ~= "number" or previous.distance < 500 then return end
-    if godLoot and (old.fields.mode ~= "use" or previous.nativeFocus ~= -1
+    if freeBoon and (old.fields.mode ~= "use" or previous.nativeFocus ~= -1
       or previous.dispatched == true) then return end
     recovery = { request = previous.request, subject = object, scope = ctx }
     state.requiredLootRecovery = recovery
@@ -1534,8 +1602,8 @@ local function requiredLootRetry(state, ctx, new, old, previous, facts)
     night = ctx.world.night, map = ctx.world.map, cost = fields.cost,
     healthActor = heart and ctx.hero.ObjectId or nil, maxHp = maxHp, money = money }
   if spell then proof.spellOpened = false end
-  if godLoot then
-    proof.purpose, proof.godLoot, proof.boonOpened = fields.purpose, true, false
+  if freeBoon then
+    proof.purpose, proof.godLoot, proof.trialLoot, proof.boonOpened = fields.purpose, fields.godLoot, fields.trialLoot, false
     proof.nativeFocus, proof.goldConversionEligible = -1, true
   end
   fact(facts, "requiredLootRetry", recovery.request, "stock_unclaimed", proof)
@@ -1929,6 +1997,7 @@ local function refresh(state, ctx)
       and old.fields.survivorExitRetryFor == new.fields.survivorExitRetryFor
       and old.fields.sourceId == new.fields.sourceId and old.fields.traitName == new.fields.traitName
       and old.fields.menuInstance == new.fields.menuInstance and old.fields.traitCount == new.fields.traitCount
+      and old.fields.curseTrait == new.fields.curseTrait and old.fields.blessingTrait == new.fields.blessingTrait
       and old.fields.healthCost == new.fields.healthCost and old.fields.encounterCost == new.fields.encounterCost
       and sameClear then
       new.token, new.spent, new.spentRequest = old.token, old.spent, old.spentRequest
@@ -2071,6 +2140,26 @@ local function execute(state, ctx, action, request)
       request.spell = { scope = ctx, screen = ctx.screen, button = action.subject, source = ctx.screen.Source,
         before = ctx.hero.SlottedSpell, fields = fields,
         lease = fields.survivorSeat and state.spellPickup.lease or nil }
+    elseif fields.purpose == "chaosTrialPick" then
+      local source, button = trialChoiceSource(ctx), action.subject
+      local item = source and source.UpgradeOptions and source.UpgradeOptions[button.Index]
+      if not item or item.Blocked or item.Type ~= "TransformingTrait" or not trialChoiceOption(ctx.screen, source, button, item)
+        or source.ObjectId ~= fields.sourceId or ctx.world.menuInstance ~= fields.menuInstance
+        or item.ItemName ~= fields.blessingTrait or item.SecondaryItemName ~= fields.curseTrait
+        or button.OnPressedFunctionName ~= trialChoiceHandler or not useable(g, button.Id)
+        or not g.AddTraitToHero or not g.HandleUpgradeChoiceSelection
+        or type(ctx.hero.Traits) ~= "table" or type(ctx.hero.TraitDictionary) ~= "table"
+        or state.trialChoiceScreen == ctx.screen then return false, "stock_chaos_trial_scope_changed" end
+      local before = {}
+      for _, trait in pairs(ctx.hero.Traits) do before[trait] = true end
+      for _, trait in pairs(ctx.hero.TraitDictionary[fields.curseTrait] or {}) do before[trait] = true end
+      request.trialChoice = { scope = ctx, screen = ctx.screen, source = source, button = button,
+        data = button.Data, before = before, fields = fields }
+      local row = request.row
+      row.pressed, row.dispatched = false, false
+      row.sourceId, row.sourceName, row.buttonId = source.ObjectId, source.Name, button.Id
+      row.menuInstance, row.screen, row.waiter = fields.menuInstance, ctx.screen.Name, event
+      row.curseTrait, row.blessingTrait = fields.curseTrait, fields.blessingTrait
     elseif fields.handler == tradeDeclineHandler then
       local button, source, traits, name = tradeDeclineTarget(ctx)
       if not button or button ~= action.subject or state.tradeDeclineScreen == ctx.screen
@@ -2086,8 +2175,12 @@ local function execute(state, ctx, action, request)
       state.tradeDeclineScreen = ctx.screen
       request.row.dispatched = true
     end
+    if request.trialChoice then
+      state.trialChoiceScreen = ctx.screen
+      request.row.dispatched = true
+    end
     g.notifyExistingWaiters(event)
-    if request.spell or request.trade then return end
+    if request.spell or request.trade or request.trialChoice then return end
     return true, action.id and "stock_component_dispatched" or "stock_dialogue_advanced"
   end
   return false, "unsupported_action"
@@ -2628,9 +2721,10 @@ local function pumpLootPresentation(state, request, ctx)
   local move, world = request.move, ctx.world
   local action, start = move.action, move.scope
   local object = action.subject
+  local freeBoon = action.fields.godLoot or action.fields.trialLoot
   if start.load ~= ctx.load or start.run ~= ctx.run or start.hero ~= ctx.hero
     or start.world.generation ~= world.generation or world.handlingDeath or ctx.room.Leaving
-    or action.fields.godLoot and (not samePresentationRoom(start, ctx) or start.encounter ~= ctx.encounter) then
+    or freeBoon and (not samePresentationRoom(start, ctx) or start.encounter ~= ctx.encounter) then
     return finish(state, request, "rejected", "action_scope_changed")
   end
   if not move.released then
@@ -2639,15 +2733,15 @@ local function pumpLootPresentation(state, request, ctx)
     move.released = true
   end
   local row = request.row
-  if action.fields.godLoot and move.boonUseObserved then
+  if freeBoon and move.boonUseObserved then
     row.sourceId, row.sourceName, row.handlerObserved = action.id, action.key, "UseLoot"
     row.moneyBefore = move.boonMoneyBefore
   end
   if world.pickupWaiter and world.pickupId == action.id and world.pickupName == action.key
     and ctx.g.CurrentLootData == object
-    and (not action.fields.godLoot or move.boonUseObserved and not object.Purchased and not object.BoughtFromShop) then
+    and (not freeBoon or move.boonUseObserved and not object.Purchased and not object.BoughtFromShop) then
     row.sourceId, row.sourceName = action.id, action.key
-    if action.fields.godLoot then
+    if freeBoon then
       row.screen, row.waiter, row.boonOpened = world.screen, world.pickupWaiter, true
       row.moneyAfter = ctx.g.GetResourceAmount and ctx.g.GetResourceAmount("Money")
     end
@@ -2834,6 +2928,46 @@ local function pumpTradeDecline(state, request, ctx)
   end
   trade.waits = (trade.waits or 0) + 1
   if trade.waits > 600 then return finish(state, request, "failed", "stock_trade_decline_unconfirmed") end
+end
+
+local function holdsTrait(list, target)
+  for _, trait in pairs(list or {}) do
+    if trait == target then return true end
+  end
+  return false
+end
+
+local function pumpTrialChoice(state, request, ctx)
+  local selection, g = request.trialChoice, ctx.g
+  local fields, row = selection.fields, request.row
+  if not samePresentationRoom(selection.scope, ctx) or ctx.hero ~= selection.scope.hero
+    or ctx.encounter ~= selection.scope.encounter or ctx.world.handlingDeath
+    or ctx.world.primaryActor ~= ctx.hero.ObjectId then
+    return finish(state, request, "failed", "stock_chaos_trial_scope_changed")
+  end
+  if selection.observed then row.handlerObserved = trialChoiceHandler end
+  local required = g.MapState and g.MapState.RoomRequiredObjects
+  if selection.returned and selection.screen.KeepOpen == false and selection.screen.ChoiceMade == true
+    and ctx.screen ~= selection.screen and g.ActiveScreens and g.ActiveScreens.UpgradeChoice ~= selection.screen
+    and not g.HasWaitUntil(trialChoiceEvent) and g.CurrentLootData ~= selection.source
+    and required and required[selection.source.ObjectId] == nil
+    and g.IdExists({ Id = selection.source.ObjectId }) == false then
+    row.screenClosed, row.requiredCleared, row.itemRemoved, row.handlerReturned = true, true, true, true
+    local trait = selection.grant
+    local expiry = trait and trait.OnExpire and trait.OnExpire.TraitData
+    local dictionary = ctx.hero.TraitDictionary
+    if not expiry or trait.Name ~= fields.curseTrait or expiry.Name ~= fields.blessingTrait
+      or not holdsTrait(ctx.hero.Traits, trait) or not dictionary or not holdsTrait(dictionary[trait.Name], trait)
+      or (type(trait.Id) ~= "string" and type(trait.Id) ~= "number") or trait.Id == ""
+      or safe(trait.Id) ~= tostring(trait.Id) then
+      return finish(state, request, "failed", "stock_chaos_trial_trait_unconfirmed")
+    end
+    row.traitId, row.traitAcquired = trait.Id, true
+    row.traitOwnerSeat, row.traitOwnerActor = ctx.game.hostSeat, ctx.hero.ObjectId
+    return finish(state, request, "completed", "stock_chaos_trial_selected")
+  end
+  selection.waits = (selection.waits or 0) + 1
+  if selection.waits > 600 then return finish(state, request, "failed", "stock_chaos_trial_selection_unconfirmed") end
 end
 
 local function pumpMining(state, request, ctx)
@@ -3386,7 +3520,8 @@ local function pumpMove(state, request, ctx)
   if ctx.load.mapState.ActiveUseTarget == object and action.fields.mode ~= "autoExit"
     and action.fields.mode ~= "proximity"
     and (not approachRange or type(distance) == "number" and distance >= 0 and distance <= approachRange)
-    and (not live.fields.godLoot or ctx.world.nativeFocus == action.id or ctx.world.nativeFocus == -1) then
+    and (not (live.fields.godLoot or live.fields.trialLoot)
+      or ctx.world.nativeFocus == action.id or ctx.world.nativeFocus == -1) then
     move.walkPrepared = nil
     stopStockWalk(move)
     if move.neutral and action.fields.mode == "giftOpen" then
@@ -3545,6 +3680,7 @@ local function pump(state, ctx)
   if request.directCocoon then return pumpDirectCocoon(state, request, ctx) end
   if request.spell then return pumpSpellSelection(state, request, ctx) end
   if request.trade then return pumpTradeDecline(state, request, ctx) end
+  if request.trialChoice then return pumpTrialChoice(state, request, ctx) end
   if request.encounterClear then return pumpEncounterClear(state, request, ctx) end
   if request.kill then
     local receipt = ctx.game:KillAllReceipt()
@@ -3937,6 +4073,7 @@ function Campaign.submit(game, verb, words)
     or (current.fields.method == "encounter" or current.fields.method == "guardianKill"
       or current.fields.clearFallback or current.fields.mode == "directCocoon"
       or current.fields.handler == tradeDeclineHandler
+      or current.fields.purpose == "chaosTrialPick"
       or current.fields.guardianParent or current.fields.requiredUseRetryFor or current.fields.survivorExitRetryFor) and not quote
     or scope == "guardian" and (not ctx.world.scoped or not quote) then
     row.reason = busy and "request_busy" or "offer_stale_or_unavailable"
@@ -3956,6 +4093,7 @@ function Campaign.submit(game, verb, words)
   local request = { row = row }
   current.spent, current.spentRequest, state.pending, row.state = true, id, request, "accepted"
   if current.fields.godLoot then row.purpose, row.godLoot = current.fields.purpose, true end
+  if current.fields.trialLoot then row.purpose, row.trialLoot = current.fields.purpose, true end
   if current.fields.requiredLootRetry then
     row.requiredLootRetry = current.fields.requiredLootRetry
     state.requiredLootRecovery.retryRequest = id
