@@ -55,6 +55,7 @@ BROWSE_SCREENS = {
 }
 MAX_ROOM_SECONDS = 15 * 60
 MAX_DISPATCH_EXPIRIES = 8
+TRADE_DECLINE_FIELDS = ("id", "handler", "mode", "event", "source", "sourceId", "menuInstance", "traitName", "traitCount")
 LEGACY_STALE_OFFER = re.compile(
     r"Stage env failed: [A-Za-z]:[\\/][^\r\n]+[\\/]tools[\\/]h2t\.ps1 : "
     r"The selected token is no longer a unique live campaign offer\. Refresh the stage\. "
@@ -662,6 +663,13 @@ class Evidence:
         return []
 
     def action_source(self, snapshot, offer):
+        if snapshot.world.get("screen") == "TradeScreen" or offer.get("handler") == "TradeScreenDecline":
+            previous = self.trade_declined_here(snapshot)
+            return (self.trade_decline_source(snapshot, offer)
+                    and (not previous or previous["ack"]["menuInstance"] != offer["menuInstance"]))
+        if offer.get("kind") == "exit" and self.trade_declined_here(snapshot):
+            return (self.ordinary_assigned_exit(offer) and snapshot.stock_room_ready() and snapshot.actors
+                    and snapshot.world.get("screen") == "none" and snapshot.world.get("required") == "0")
         if snapshot.map == CHILDHOOD_ROOM:
             return self.legacy_childhood_intro(snapshot, offer) or self.childhood_offer(snapshot, offer)
         if self.death_presentation:
@@ -749,6 +757,9 @@ class Evidence:
         require(offer and offer["kind"] == intent["kind"] and offer["key"] == intent["key"]
                 and before.world["generation"] == intent["generation"] and "parentRequest" not in offer,
                 "Action has no matching live offer at its source generation")
+        if offer.get("handler") == "TradeScreenDecline":
+            require(all(intent.get(field) == offer.get(field) for field in ("id", "handler")),
+                    "Nemesis decline intent disagrees with the original native button")
         require(not self.deferred_approach(before, offer), "This optional stock approach is deferred for the current room visit")
         require(self.fresh_gathering_offer(before, offer), "This stock gathering site needs a verified lower health")
         require(self.valid_clear_restart(before, offer), "Clear requires a fresh stock offer linked to the settled request")
@@ -1086,6 +1097,10 @@ class Evidence:
                     "Ordinary clear receipt disagrees with its exact stock wave")
         if state != "completed":
             return
+        if before.world.get("screen") == "TradeScreen" or offer.get("handler") == "TradeScreenDecline":
+            if self.check_trade_decline(before, current, offer, ack):
+                self.confirm_action(intent, before, current, ack)
+            return
         if before.map == CHILDHOOD_ROOM and not self.legacy_childhood_intro(before, offer):
             if self.check_childhood_action(before, current, offer, ack):
                 self.confirm_action(intent, before, current, ack)
@@ -1228,14 +1243,14 @@ class Evidence:
                         and ack.get("arrivedNight") == before.world.get("night"),
                         "Nemesis replacement exit lacks the exact stock door and arrival receipt")
                 changed = changed and current.stock_room_ready() and current.actors and current.members == before.members
-            if self.required_dialogue_opening(before):
+            if self.required_dialogue_opening(before) or self.trade_declined_here(before):
                 require(ack.get("reason") == "stock_exit_arrival_observed" and ack.get("pressed") == "true"
                         and ack.get("departureObserved") == "true"
                         and ack.get("sourceId", ack.get("focus")) == offer.get("id")
                         and ack.get("destination") == self.assigned_destination(offer)
                         and number(ack.get("arrivedGeneration")) == before.generation + 1
                         and ack.get("arrivedNight") == before.world.get("night"),
-                        "Required dialogue exit lacks the original native door and departure receipt")
+                        "Exit after the stock presentation lacks the original native door and departure receipt")
                 if changed and current.actors and current.stock_room_ready():
                     loaded = self.scoped_arrival(before, current, ack["destination"])
                     changed = loaded.get("dream") == "false" and self.newer_room_event(before, loaded)
@@ -1263,6 +1278,40 @@ class Evidence:
                                                 "stock_objective_destroyed", "stock_block_death", "stock_enemy_in_reach"})
         if changed:
             self.confirm_action(intent, before, current, ack)
+
+    def trade_decline_source(self, snapshot, offer):
+        world = snapshot.world
+        return (snapshot.phase == "presentation" and world.get("screen") == "TradeScreen"
+                and world.get("menuReady") == "true" and world.get("inputAllowed") == "true"
+                and snapshot.stock_room_ready() and bool(snapshot.bindings)
+                and offer.get("kind") == "close" and offer.get("key") == "TradeScreen"
+                and offer.get("mode") == "notify" and offer.get("handler") == "TradeScreenDecline"
+                and offer.get("event") == "ScreenInputTradeScreen" and bool(number(offer.get("id")))
+                and offer.get("source") == "NPC_Nemesis_01" and bool(number(offer.get("sourceId")))
+                and bool(number(world.get("menuInstance"))) and offer.get("menuInstance") == world["menuInstance"]
+                and bool(TOKEN.fullmatch(offer.get("traitName") or "")) and bool(number(offer.get("traitCount")))
+                and sum(row.get("handler") == "TradeScreenDecline" for row in snapshot.offers) == 1)
+
+    def trade_declined_here(self, snapshot):
+        return next((action for action in reversed(self.history)
+                     if action["ack"].get("reason") == "stock_trade_declined"
+                     and self.stock_room_scope(action["before"]) == self.stock_room_scope(snapshot.world)), None)
+
+    def check_trade_decline(self, before, current, offer, ack):
+        require(self.trade_decline_source(before, offer),
+                "Nemesis decline lacks its original live TradeScreen button")
+        expected = dict(reason="stock_trade_declined", screen="TradeScreen", menuInstance=offer["menuInstance"],
+                        waiter=offer["event"], sourceName=offer["source"], sourceId=offer["sourceId"],
+                        handlerObserved=offer["handler"], buttonId=offer["id"], traitName=offer["traitName"],
+                        traitCountBefore=offer["traitCount"], traitCountAfter=offer["traitCount"], handlerReturned="true",
+                        screenClosed="true", traitRetained="true", tradeAccepted="false", dispatched="true", pressed="false")
+        require(all(ack.get(field) == value for field, value in expected.items()),
+                "Nemesis decline receipt does not prove its original button, closed screen and retained boon")
+        return (current.identity == before.identity and current.members == before.members
+                and self.stock_room_scope(current.world) == self.stock_room_scope(before.world)
+                and current.stock_room_ready() and current.bindings == before.bindings
+                and current.world.get("screen") not in {None, "TradeScreen"}
+                and current.world.get("menuInstance") != before.world.get("menuInstance"))
 
     def confirm_action(self, intent, before, current, ack):
         arachne = self.arachne_rooms.get(self.stock_room_scope(before.world))
@@ -4613,6 +4662,13 @@ def recover_pending(stage, journal, payload, current, intent):
             return
     if intent.get("actorSeat") and any(exact_offer.get(key) != intent.get(key) for key in ("actorSeat", "actorId", "id")):
         return
+    if intent.get("handler") == "TradeScreenDecline":
+        source = journal.evidence.pending[1]
+        original = source.offered[intent["token"]]
+        if (source.bindings != current.bindings or source.members != current.members
+                or Evidence.stock_room_scope(source.world) != Evidence.stock_room_scope(current.world)
+                or any(exact_offer.get(field) != original[field] for field in TRADE_DECLINE_FIELDS)):
+            return
     if intent.get("method") == "encounter":
         _, before = journal.evidence.pending
         if (any(exact_offer.get(key) != intent.get(key) for key in ("method", "wave"))

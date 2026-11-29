@@ -372,6 +372,61 @@ class CampaignRequiredDialogueTest(unittest.TestCase):
         self.assertTrue(proof.check_required_dialogue_line(reading, closed, advance, receipt, callback))
 
 
+class CampaignTradeDeclineTest(unittest.TestCase):
+    offer = dict(kind="close", key="TradeScreen", handler="TradeScreenDecline", mode="notify",
+                 event="ScreenInputTradeScreen", source="NPC_Nemesis_01", sourceId="200",
+                 id="301", menuInstance="219", traitName="PoseidonWeaponBoon", traitCount="1")
+    intent = dict(request="decline", token="stock-close", generation="24", at=1,
+                  kind="close", key="TradeScreen", id="301", handler="TradeScreenDecline")
+    ack = dict(request="decline", token="stock-close", generation="24", state="completed",
+               kind="close", key="TradeScreen", reason="stock_trade_declined", screen="TradeScreen",
+               menuInstance="219", waiter="ScreenInputTradeScreen", sourceName="NPC_Nemesis_01",
+               sourceId="200", handlerObserved="TradeScreenDecline", buttonId="301", traitName="PoseidonWeaponBoon",
+               traitCountBefore="1", traitCountAfter="1", handlerReturned="true", screenClosed="true",
+               traitRetained="true", tradeAccepted="false", dispatched="true", pressed="false")
+
+    @staticmethod
+    def quote(token, offer):
+        return " ".join([f"campaignOffer={token}", *(f"{field}={value}" for field, value in offer.items())])
+
+    def frame(self, *offers, ack=None, closed=False):
+        world = (dict(phase="active", screen="none") if closed else
+                 dict(phase="presentation", screen="TradeScreen", menuReady="true", menuInstance="219"))
+        world.update(encounterState="complete", required="1")
+        return snapshot(dead=False, world=world, extra_offers=offers, ack=ack)
+
+    def test_only_the_unique_native_decline_offer_can_be_selected(self):
+        proof = Evidence("fixture")
+        accept = self.quote("danger", {**self.offer, "handler": "TradeScreenAccept", "id": "302"})
+        good = self.quote("stock-close", self.offer)
+        original = self.frame(good, accept)
+        self.assertEqual([row["token"] for row in proof.policy_view(original)["offers"]], ["stock-close"])
+        for wrong in ({"menuInstance": "218"}, {"source": "NPC_Artemis_Field_01"},
+                      {"event": "ScreenInputDialog"}, {"traitCount": "0"}):
+            self.assertFalse(proof.policy_view(self.frame(self.quote("wrong", {**self.offer, **wrong})))["offers"])
+        self.assertFalse(proof.policy_view(self.frame(good, self.quote("another", self.offer)))["offers"])
+
+    def test_typed_receipt_needs_the_independently_closed_menu_and_same_boon_count(self):
+        proof = Evidence("fixture")
+        proof.last = self.frame(self.quote("stock-close", self.offer))
+        proof.begin_action(self.intent)
+        current = self.frame(ack=self.ack)
+        proof.check_action(current, current.events, {"at": 2})
+        self.assertEqual(proof.pending[0], self.intent)
+        self.assertFalse(proof.history)
+        for wrong in ({"buttonId": "302"}, {"screenClosed": "false"}, {"traitCountAfter": "0"},
+                      {"handlerReturned": "false"}, {"traitRetained": "false"}, {"tradeAccepted": "true"}):
+            closed = self.frame(ack={**self.ack, **wrong}, closed=True)
+            with self.assertRaisesRegex(Blocked, "closed screen and retained boon"):
+                proof.check_action(closed, closed.events, {"at": 3})
+        closed = self.frame(ack=self.ack, closed=True)
+        proof.check_action(closed, closed.events, {"at": 4})
+        self.assertIsNone(proof.pending)
+        self.assertEqual(proof.history[-1]["ack"]["traitName"], "PoseidonWeaponBoon")
+        original = self.frame(self.quote("stock-close", self.offer))
+        self.assertFalse(proof.policy_view(original)["offers"])
+
+
 class CampaignDeathPresentationTest(unittest.TestCase):
     def begin(self, current):
         proof = Evidence("fixture")
