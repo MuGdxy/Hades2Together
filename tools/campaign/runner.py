@@ -1290,6 +1290,10 @@ class Evidence:
                 and offer.get("source") == "NPC_Nemesis_01" and bool(number(offer.get("sourceId")))
                 and bool(number(world.get("menuInstance"))) and offer.get("menuInstance") == world["menuInstance"]
                 and bool(TOKEN.fullmatch(offer.get("traitName") or "")) and bool(number(offer.get("traitCount")))
+                and all(offer[field] == world.get(live) for field, live in (
+                    ("id", "tradeDeclineId"), ("sourceId", "tradeSourceId"), ("source", "tradeSourceName"),
+                    ("traitName", "tradeTrait"), ("event", "tradeWaiter")
+                ))
                 and sum(row.get("handler") == "TradeScreenDecline" for row in snapshot.offers) == 1)
 
     def trade_declined_here(self, snapshot):
@@ -1311,7 +1315,8 @@ class Evidence:
                 and self.stock_room_scope(current.world) == self.stock_room_scope(before.world)
                 and current.stock_room_ready() and current.bindings == before.bindings
                 and current.world.get("screen") not in {None, "TradeScreen"}
-                and current.world.get("menuInstance") != before.world.get("menuInstance"))
+                and current.world.get("menuInstance") != before.world.get("menuInstance")
+                and current.world.get("tradeDeclineId") != offer["id"])
 
     def confirm_action(self, intent, before, current, ack):
         arachne = self.arachne_rooms.get(self.stock_room_scope(before.world))
