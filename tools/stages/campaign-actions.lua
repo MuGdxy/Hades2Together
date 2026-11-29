@@ -393,7 +393,7 @@ local objectKinds = {
   UseHarvestPoint = "interact", UseShovelPoint = "interact", UsePickaxePoint = "interact",
   UseFishingPoint = "interact", UseExorcismPoint = "interact",
   UseGardenPlot = "interact", UseKeepsakeRack = "interact", UseMarketObject = "interact",
-  UseCauldronCookComplete = "interact", StartFieldsEncounter = "interact",
+  UseCauldronCookComplete = "interact", StartFieldsEncounter = "interact", StartCapturePointEncounter = "interact",
   UseFieldsRewardFinder = "interact", HouseFrontDoorUsedPresentation = "interact",
   ChronosRemainsPresentation = "interact", UseManaFountain = "interact",
   UseShipWheel = "interact", UseShipWheelForward = "interact", UseShipWheelLeft = "interact", UseShipWheelRight = "interact",
@@ -644,6 +644,42 @@ local function storyDialogue(ctx)
   end
 end
 
+local function anomalyEncounter(ctx)
+  local encounter, world = ctx.encounter, ctx.world
+  if config.stageName == "Campaign" and ctx.load and world.map:match("^B_Combat%d%d$")
+    and not world.dream and encounter and encounter.Name == "GeneratedAnomalyB" then return encounter end
+end
+
+local function anomalyActor(ctx)
+  local hero = ctx.hero
+  return hero and ctx.world.primaryActor == hero.ObjectId and type(hero.Health) == "number" and hero.Health > 0
+    and not ctx.world.primaryDown and not ctx.world.heroDead and not ctx.world.handlingDeath
+    and ctx.game:PrimaryAlive(ctx.room, hero)
+end
+
+local function anomalyReadback(ctx, offers, facts)
+  local encounter = anomalyEncounter(ctx)
+  if not encounter then return end
+  local g, world = ctx.g, ctx.world
+  local id, count = encounter.CapturePointId, encounter.CapturePointProgress
+  local waiting = encounter.InProgress and not id and g.HasWaitUntil and g.HasWaitUntil("StartCapturePoint")
+  local status = waiting and "waiting"
+  if type(id) == "number" and type(count) == "number" then
+    if encounter.Completed == true then status = count >= 100 and "complete" or "failed"
+    elseif encounter.InProgress then status = "active" end
+  end
+  if not status then return end
+  local fields = { captureId = id, captureProgress = count, actorSeat = ctx.game.hostSeat,
+    actorId = world.primaryActor, generation = world.generation, map = world.map, night = world.night,
+    instance = world.instance }
+  fact(facts, "anomalyCapture", encounter.Name, status, fields)
+  if status == "active" and world.phase == "active" and world.inputAllowed and not ctx.screen and not g.PlayingTextLines
+    and anomalyActor(ctx) and g.IdExists({ Id = id }) == true and g.GetName({ Id = id }) == "CapturePoint" then
+    offer(offers, "move", "CapturePoint", encounter, id, { mode = "anomalyCapture", purpose = "anomalyCapture",
+      required = true, captureId = id, actorSeat = fields.actorSeat, actorId = fields.actorId })
+  end
+end
+
 local function objectOffer(out, facts, ctx, object, id)
   local g = ctx.g
   if type(object) ~= "table" or object.ObjectId ~= id or object.InUse
@@ -708,7 +744,15 @@ local function objectOffer(out, facts, ctx, object, id)
     fact(facts, "locked", key, "tool_unavailable", { id = id, tool = tool })
     return
   end
-  if handler == "OpenSpellScreen" then
+  if handler == "StartCapturePointEncounter" then
+    local encounter = anomalyEncounter(ctx)
+    if not encounter or ctx.world.phase ~= "active" or not anomalyActor(ctx) or not encounter.InProgress or encounter.Completed
+      or encounter.CapturePointId or not g.HasWaitUntil or not g.HasWaitUntil("StartCapturePoint")
+      or key ~= "CapturePointSwitch" or g.GetName({ Id = id }) ~= key
+      or not activeObstacle(ctx, object, id) or object.ResourceCosts or object.AutoActivate then return end
+    fields.required, fields.purpose, fields.useApproachRange = true, "anomalyStart", 120
+    fields.actorSeat, fields.actorId = ctx.game.hostSeat, ctx.hero.ObjectId
+  elseif handler == "OpenSpellScreen" then
     fields.purpose = "seleneSpell"
   elseif handler == "AttemptUseDoor" then
     if not object.ReadyToUse or not (object.Room or object.ReturnToPreviousRoom or object.ReturnToPreviousRoomName)
@@ -1040,6 +1084,7 @@ local function observeNativeUse(state, g, name, source, args, current)
   if move.scope.world.flashback and fields.useApproachRange and current ~= move.scope.hero then return end
   if fields.requiredUseRetryFor and move.lease and current ~= move.lease.actor then return end
   if fields.npcNavigationRevision and current ~= move.scope.hero then return end
+  if name == "StartCapturePointEncounter" and current ~= move.scope.hero then return end
   if (name == "UseScyllaPearl" or name == "OpenSpellScreen") and move.lease and current ~= move.lease.actor then return end
   local auto = fields.mode == "autoExit" and source.AutoActivate == true
   if not (move.pressed or move.pressSubmitting or move.directNPCDispatched or move.chaosUseDispatched
@@ -1419,6 +1464,7 @@ local function collect(ctx, pendingClear)
     fact(facts, "blocked", "party", "four_connections_required")
     return offers, facts
   end
+  anomalyReadback(ctx, offers, facts)
   if not ctx.screen and not g.PlayingTextLines and world.inputAllowed and not world.hub and game.CampaignKillTargets
     and ctx.hero and (world.primaryDown or game:PrimaryAlive(room, ctx.hero)) then
     local targets, reason, blocked, liveCount = game:CampaignKillTargets(world.generation)
@@ -2531,12 +2577,16 @@ local function execute(state, ctx, action, request)
     return
   elseif fields.mode == "use" or fields.mode == "autoExit" or fields.mode == "giftOpen"
     or fields.mode == "expose" or fields.mode == "strike" or fields.mode == "proximity"
-    or fields.mode == "survivorUse" then
+    or fields.mode == "survivorUse" or fields.mode == "anomalyCapture" then
     local seat = fields.survivorSeat or game.hostSeat
     request.move = { action = action, scope = ctx, start = g._worldTime,
       step = 0, record = useRecord(g, action.subject), connection = game.session.slots[seat],
       connectionGeneration = game.session.slots[seat].connectionGeneration,
       lease = fields.mode == "survivorUse" and ctx.survivorUse or nil }
+    if fields.purpose == "anomalyStart" or fields.mode == "anomalyCapture" then
+      request.row.purpose, request.row.actorSeat, request.row.actorId = fields.purpose, fields.actorSeat, fields.actorId
+      request.row.captureId = fields.captureId
+    end
     if fields.purpose == "arachneCocoon" then
       request.move.obstacles = g.MapState.ActiveObstacles
       request.move.ticksBefore = action.subject.HealthTicks
@@ -3944,11 +3994,80 @@ local function pumpPartyUse(state, request, ctx)
   end
 end
 
+local function pumpAnomaly(state, request, ctx)
+  local move, row, g = request.move, request.row, ctx.g
+  local action, start = move.action, move.scope
+  local encounter = anomalyEncounter(ctx)
+  if not encounter or not samePresentationRoom(start, ctx) or encounter ~= start.encounter
+    or ctx.hero ~= start.hero or not anomalyActor(ctx) then
+    return finish(state, request, "rejected", "stock_anomaly_scope_changed")
+  end
+  local id, progress = encounter.CapturePointId, encounter.CapturePointProgress
+  local starting = action.fields.purpose == "anomalyStart"
+  if starting then
+    if ctx.world.inputAllowed then submitSample(ctx, 0, 0) end
+    if move.interactionObserved == "StartCapturePointEncounter" and type(id) == "number"
+      and type(progress) == "number" and encounter.InProgress and not g.HasWaitUntil("StartCapturePoint")
+      and g.IdExists({ Id = id }) == true and g.GetName({ Id = id }) == "CapturePoint" then
+      row.pressed, row.captureId, row.captureProgress = true, id, progress
+      row.sourceId, row.sourceName, row.handlerObserved = action.id, action.key, move.interactionObserved
+      return finish(state, request, "completed", "stock_anomaly_started")
+    end
+  else
+    if id ~= action.id then
+      if ctx.world.inputAllowed then submitSample(ctx, 0, 0) end
+      return finish(state, request, "rejected", "stock_anomaly_capture_changed")
+    end
+    row.captureProgress = progress
+    if encounter.Completed == true and type(progress) == "number" then
+      if ctx.world.inputAllowed then submitSample(ctx, 0, 0) end
+      local won = progress >= 100
+      return finish(state, request, won and "completed" or "failed",
+        won and "stock_anomaly_capture_completed" or "stock_anomaly_capture_failed")
+    end
+    if encounter.InProgress and ctx.world.inputAllowed and not ctx.screen and not g.PlayingTextLines
+      and g.IdExists({ Id = id }) == true and g.GetName({ Id = id }) == "CapturePoint" then
+      local x, y = ctx.game:location(ctx.hero.ObjectId)
+      local tx, ty = ctx.game:location(id)
+      if x and y and tx and ty then
+        -- Stay well inside the original scaled capture ellipse. Movement
+        -- follows the live native circle, which can change position at any time.
+        local inner = (encounter.CapturePointRadius or 450) * 0.45
+        local accepted, reason
+        if pointDistance(x, y, tx, ty) <= inner then
+          move.lastDistance = nil
+          accepted, reason = submitSample(ctx, 0, 0)
+        else
+          accepted, reason = movement(ctx, move, x, y, tx, ty)
+        end
+        if not accepted then
+          submitSample(ctx, 0, 0)
+          return finish(state, request, "failed", reason or "stock_anomaly_input_refused")
+        end
+      else
+        submitSample(ctx, 0, 0)
+      end
+    elseif ctx.world.inputAllowed then
+      submitSample(ctx, 0, 0)
+    end
+  end
+  move.step = move.step + 1
+  row.step = move.step
+  if move.step > (starting and 800 or 8000)
+    or move.start and g._worldTime and g._worldTime - move.start > (starting and 30 or 150) then
+    if ctx.world.inputAllowed then submitSample(ctx, 0, 0) end
+    return finish(state, request, "failed", starting and "stock_anomaly_start_unconfirmed" or "stock_anomaly_capture_unconfirmed")
+  end
+end
+
 local function pumpMove(state, request, ctx)
   local move = request.move
   if move.lease then return pumpSurvivorUse(state, request, ctx) end
   local g, game = ctx.g, ctx.game
   local action, start = move.action, move.scope
+  if action.fields.mode == "anomalyCapture" or action.fields.purpose == "anomalyStart" and move.pressed then
+    return pumpAnomaly(state, request, ctx)
+  end
   if action.fields.lootNavigation == "stock_use" or action.fields.doorNavigation == "stock_exit" then
     return pumpPartyUse(state, request, ctx)
   end
@@ -4079,7 +4198,7 @@ local function pumpMove(state, request, ctx)
   if ctx.load.mapState.ActiveUseTarget == object and action.fields.mode ~= "autoExit"
     and action.fields.mode ~= "proximity"
     and (not approachRange or type(distance) == "number" and distance >= 0 and distance <= approachRange)
-    and (not (live.fields.godLoot or live.fields.trialLoot)
+    and (not (live.fields.godLoot or live.fields.trialLoot or live.fields.purpose == "anomalyStart")
       or ctx.world.nativeFocus == action.id or ctx.world.nativeFocus == -1) then
     move.walkPrepared = nil
     stopStockWalk(move)
