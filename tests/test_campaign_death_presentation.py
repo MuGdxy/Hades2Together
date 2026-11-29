@@ -461,7 +461,8 @@ class CampaignRequiredDialogueTest(unittest.TestCase):
         wrong_hit = self.report(title, ack={**ack, "sourceWeapon": "OtherWeapon"}, **screen)
         with self.assertRaisesRegex(Blocked, "original native weapon"):
             proof.check_action(wrong_hit, wrong_hit.events, {"at": 5})
-        opened = self.report(title, ack=ack, **screen)
+        linked = dict(ack, sourceWeapon="WeaponStaffSwing2", sourceWeaponBase="WeaponStaffSwing", linkedWeapon="true")
+        opened = self.report(title, ack=linked, **screen)
         proof.check_action(opened, opened.events, {"at": 6})
         self.assertIsNone(proof.pending)
         self.assertEqual(proof.required_dialogue_opening(opened)["request"], "rhit")

@@ -3141,12 +3141,17 @@ class Evidence:
                         ("id", "sourceName", "handler", "actorSeat", "actorId", "weapon", "required")))
 
     def check_chronos_followup_hit(self, before, current, offer, ack):
+        source_weapon = ack.get("sourceWeapon", "")
+        equipped = offer["weapon"]
+        weapon_matches = (source_weapon == equipped or ack.get("linkedWeapon") == "true"
+                          and ack.get("sourceWeaponBase") == equipped and TOKEN.fullmatch(source_weapon)
+                          and source_weapon not in {"none", "unknown"})
         require(ack.get("reason") == "stock_chronos_follow_up_observed" and ack.get("attacked") == "true"
                 and bool(number(ack.get("attackSamples"))) and ack.get("hitObserved") == "true"
                 and ack.get("handlerObserved") == offer["handler"]
                 and ack.get("sourceId") == offer["id"] and ack.get("sourceName") == offer["sourceName"]
                 and all(ack.get(key) == offer[key] for key in ("actorSeat", "actorId", "weapon"))
-                and ack.get("sourceWeapon") == offer["weapon"]
+                and weapon_matches
                 and ack.get("dialogue") == offer["key"] and ack.get("screen") == "Dialog"
                 and ack.get("waiter") == "NarrativeLineNextInput",
                 "Chronos hit receipt lacks the original native weapon, callback or dialogue")
