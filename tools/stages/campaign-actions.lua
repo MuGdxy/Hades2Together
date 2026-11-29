@@ -681,7 +681,7 @@ local function chronosRevealReadback(state, ctx, offers, facts)
     and entries and entries[id] == nil and not ctx.screen and not g.PlayingTextLines then
     fields.exitObserved, fields.requiredCleared = true, true
     fields.exitHandler, fields.request, fields.weapon = "ChronosExit", visit.request, visit.weapon
-    fields.chronosHitRetryFor = visit.retryFor
+    fields.chronosHitRetryFor, fields.openingMode = visit.retryFor, visit.openingMode
     fact(facts, "chronosRevealFollowUp", chronosFollowUp, "exited", fields)
     return
   end
@@ -2451,6 +2451,43 @@ local function chronosHitRetry(state, ctx, action, old, row)
   return retry
 end
 
+local function observeChronosDialogue(state, ctx, facts)
+  local visit = state.chronosReveal
+  if not visit or state.pending or not samePresentationRoom(visit.scope, ctx)
+    or visit.scope.hero ~= ctx.hero or visit.scope.encounter ~= ctx.encounter or not allConnected(ctx.game) then return end
+  local g, world = ctx.g, ctx.world
+  local row = state.requests[visit.request]
+  if not row or row.kind ~= "objective" or row.key ~= chronosFollowUp
+    or row.state ~= "failed" or row.reason ~= "stock_chronos_hit_target_unavailable"
+      and row.reason ~= "stock_chronos_hit_unconfirmed"
+    or row.generation ~= tostring(world.generation)
+    or row.pressed ~= true or row.attacked ~= true or type(row.attackSamples) ~= "number" or row.attackSamples <= 0
+    or row.hitObserved ~= false or row.handlerObserved ~= nil or row.sourceWeapon ~= nil
+    or row.chronosHitRetryFor ~= visit.retryFor or row.weapon ~= visit.weapon
+    or row.actorSeat ~= ctx.game.hostSeat or row.actorId ~= world.primaryActor
+    or world.heroDead or world.handlingDeath or not g.GetEquippedWeapon or g.GetEquippedWeapon() ~= row.weapon then return end
+  local npc, title = storyDialogue(ctx)
+  local screen, dialogue = ctx.screen, state.dialogue
+  local required = g.MapState and g.MapState.RoomRequiredObjects
+  local runText = ctx.run.TextLinesRecord
+  local profileText = g.GameState and g.GameState.TextLinesRecord
+  if title ~= chronosFollowUp or npc ~= visit.source or npc.ObjectId ~= row.sourceId or npc.Name ~= row.sourceName
+    or not postBossChronos(ctx, npc, row.sourceId) or not required or required[row.sourceId] ~= npc
+    or npc.DoingOnHitConversation ~= true or npc.OnHitFunctionName ~= chronosOnHit
+    or not g.ActiveScreens or g.ActiveScreens.Dialog ~= screen
+    or not dialogue or dialogue.screen ~= screen or dialogue.source ~= npc or type(dialogue.serial) ~= "number"
+    or not runText or runText[title] == nil or not profileText or profileText[title] == nil then return end
+  visit.dialogueObserved, visit.openingMode = true, "dialogue_only"
+  fact(facts, "chronosRevealFollowUp", title, "dialogue", {
+    id = row.sourceId, sourceId = row.sourceId, sourceName = row.sourceName,
+    actorId = row.actorId, actorSeat = row.actorSeat, weapon = row.weapon, handler = chronosOnHit,
+    request = row.request, chronosHitRetryFor = visit.retryFor, openingMode = visit.openingMode,
+    attacked = row.attacked, attackSamples = row.attackSamples, hitObserved = row.hitObserved,
+    dialogue = title, screen = "Dialog", waiter = "NarrativeLineNextInput", line = dialogue.serial,
+    generation = world.generation, night = world.night, instance = world.instance, map = world.map,
+  })
+end
+
 local function refresh(state, ctx)
   if ctx.load and state.chronosHitRetry and state.chronosHitRetry.scope.load ~= ctx.load then
     state.chronosHitRetry = nil
@@ -2465,7 +2502,10 @@ local function refresh(state, ctx)
     if not valid then state.encounterClearFallback, fallback = nil, nil end
   end
   local offers, facts = collect(ctx, fallback or state.pending and state.pending.kill)
-  if config.stageName == "Campaign" then chronosRevealReadback(state, ctx, offers, facts) end
+  if config.stageName == "Campaign" then
+    observeChronosDialogue(state, ctx, facts)
+    chronosRevealReadback(state, ctx, offers, facts)
+  end
   if state.pending and state.pending.kill then
     offers = {}
     if config.stageName ~= "Guardian" or ctx.world.scoped then guardianPresentation(state, ctx, offers) end

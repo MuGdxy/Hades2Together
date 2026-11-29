@@ -3,6 +3,7 @@ package.path = "./src/?.lua;" .. package.path
 import = function(path) return require((path:gsub("%.lua$", ""):gsub("/", "."))) end
 local Session = import("protocol/session.lua")
 local stock, output, previous = assert(arg[1]), arg[2] and assert(io.open(arg[2], "w")), arg[3]
+local secondAdapter = arg[4]
 local title, intro, onHit = "ChronosRevealFollowUp", "ChronosReveal01", "DoChronosOnHitConversation"
 local waiter = "NarrativeLineNextInput"
 
@@ -30,7 +31,8 @@ assert(staff:match("ImpactLineOfSightFromOwner%s*=%s*false"))
 
 local function fixture(case)
   local current = "tools/stages/campaign-actions.lua"
-  local recovering = case == "recover"
+  local dialogueOnly = case == "dialogue"
+  local recovering = case == "recover" or dialogueOnly
   local campaign = dofile(recovering and previous or current)
   local session = Session.new("serve")
   config = { stageName = "Campaign", stageMap = "F_Opening01", stagePlayerSeats = {} }
@@ -142,11 +144,14 @@ local function fixture(case)
     if input.buttons ~= 0 then
       assert(aiming and g.GetDistance() <= 400 and required[npc.ObjectId] == npc)
       attackSamples = attackSamples + 1
+      if dialogueOnly and attackSamples == 1 then return true end
       npc.Hits = npc.Hits + 1
       local hit = { Victim = npc, AttackerId = case == "foreign" and 1000001 or hero.ObjectId,
         SourceWeapon = case == "linked" and "WeaponStaffSwing2" or "WeaponStaffSwing", IsInvulnerable = true }
       worker = coroutine.create(g[onHit])
-      local ok, reason = coroutine.resume(worker, npc, hit, nil, hit)
+      local rawHit
+      if not dialogueOnly then rawHit = hit end
+      local ok, reason = coroutine.resume(worker, npc, hit, nil, rawHit)
       assert(ok, reason)
     end
     return true
@@ -162,7 +167,7 @@ local function fixture(case)
       rows[topic .. "/" .. (row.key or row[prefix])] = row
       if prefix == "campaignAck" then rows[prefix .. "/" .. row.request] = row end
     end
-    if label and output and (recovering or not previous and case == "root") then
+    if label and output and (dialogueOnly or not secondAdapter and (recovering or not previous and case == "root")) then
       output:write("\n[" .. label .. "]\n" .. raw)
     end
     return rows
@@ -170,7 +175,7 @@ local function fixture(case)
   local function submit(id, token)
     return campaign.submit(game, "campaign", {"env", "campaign", id, "279", token})
   end
-  local offerKey, ackKey = "campaignOffer/" .. title, "campaignAck/" .. title
+  local offerKey = "campaignOffer/" .. title
   local function fact(rows) return rows["chronosRevealFollowUp/" .. title] end
   local rows = publish()
   assert(not rows[offerKey] and fact(rows).armed == "false")
@@ -188,7 +193,7 @@ local function fixture(case)
     assert(prior.state == "failed" and prior.distance == "369" and prior.pressed == "false")
     assert(prior.attackSamples == "0" and prior.attacked == "false" and prior.hitObserved == "false")
     assert(not prior.handlerObserved and not prior.sourceWeapon and attackSamples == 0)
-    campaign = dofile(current)
+    campaign = dofile(dialogueOnly and secondAdapter or current)
     rows = publish("recovered-ready")
     local recovered = assert(rows[offerKey])
     assert(recovered.campaignOffer ~= quote.campaignOffer and recovered.chronosHitRetryFor == original)
@@ -198,24 +203,39 @@ local function fixture(case)
     quote = recovered
   end
   assert(quote.attackRange == "400" and quote.stockWeaponRange == "430" and quote.chronosHitNavigation == "stock_primary")
-  assert(submit("chronos-hit", quote.campaignOffer))
+  local hitRequest = dialogueOnly and "r6a334b77cc9a449eb368399fb1690372" or "chronos-hit"
+  local ackKey = "campaignAck/" .. hitRequest
+  assert(submit(hitRequest, quote.campaignOffer))
   for _ = 1, 35 do
     rows = publish()
-    if rows["campaignAck/chronos-hit"].state ~= "accepted" then break end
+    if rows[ackKey].state ~= "accepted" then break end
   end
   rows = publish("hit")
-  local ack = assert(rows["campaignAck/chronos-hit"])
-  assert(attackSamples == 1 and opened == 1 and npc.Health == 99999)
+  local ack = assert(rows[ackKey])
+  assert(attackSamples == (dialogueOnly and 2 or 1) and opened == 1 and npc.Health == 99999)
   if case == "foreign" then
     assert(ack.state == "failed" and ack.hitObserved == "false" and not ack.sourceWeapon)
     return
   end
-  assert(ack.state == "completed" and ack.reason == "stock_chronos_follow_up_observed", ack.reason)
-  assert(ack.sourceWeapon == (case == "linked" and "WeaponStaffSwing2" or "WeaponStaffSwing"))
-  assert(ack.sourceWeaponBase == quote.weapon and ack.linkedWeapon == tostring(case == "linked"))
-  assert(ack.attacked == "true" and ack.attackSamples == "1" and ack.hitObserved == "true")
+  if dialogueOnly then
+    assert(ack.state == "failed" and ack.reason == "stock_chronos_hit_target_unavailable")
+    assert(ack.attacked == "true" and ack.attackSamples == "2" and ack.pressed == "true")
+    assert(ack.hitObserved == "false" and not ack.handlerObserved and not ack.sourceWeapon)
+    assert(not fact(rows) and rows[offerKey].campaignOffer == "c9669")
+    campaign = dofile(current)
+    screen.Source = { ObjectId = npc.ObjectId, Name = npc.Name }
+    assert(not fact(publish()))
+    screen.Source = npc
+    rows = publish("observed-dialogue")
+    assert(rows[offerKey].campaignOffer == "c9669")
+  else
+    assert(ack.state == "completed" and ack.reason == "stock_chronos_follow_up_observed", ack.reason)
+    assert(ack.sourceWeapon == (case == "linked" and "WeaponStaffSwing2" or "WeaponStaffSwing"))
+    assert(ack.sourceWeaponBase == quote.weapon and ack.linkedWeapon == tostring(case == "linked"))
+    assert(ack.attacked == "true" and ack.attackSamples == "1" and ack.hitObserved == "true")
+  end
   if recovering then
-    assert(ack.chronosHitRetryFor == original and ack.distance == "369" and ack.attackRange == "400")
+    assert(ack.chronosHitRetryFor == original and ack.attackDistance == "369" and ack.attackRange == "400")
     local unchanged = rows["campaignAck/" .. original]
     for key, value in pairs(prior) do assert(unchanged[key] == value, key) end
     for key, value in pairs(unchanged) do assert(prior[key] == value, key) end
@@ -227,12 +247,27 @@ local function fixture(case)
   for index = 1, 3 do
     rows = publish("line-" .. index)
     assert(required[npc.ObjectId] == npc and unlocked == 0)
-    assert(submit("line-" .. index, assert(rows[offerKey]).campaignOffer))
+    local advance = assert(rows[offerKey])
+    assert(advance.kind == "advance")
+    if dialogueOnly then
+      local observed = assert(fact(rows))
+      assert(observed.value == "dialogue" and observed.openingMode == "dialogue_only")
+      assert(observed.line == tostring(507 + index) and observed.request == hitRequest)
+      assert(observed.id == "561902" and observed.sourceId == observed.id and observed.actorId == "40000")
+      assert(observed.attacked == "true" and observed.attackSamples == "2" and observed.hitObserved == "false")
+    end
+    assert(submit("line-" .. index, advance.campaignOffer))
   end
   rows = publish("exited")
   assert(lines == 3 and unlocked == 1 and next(required) == nil and npc.Exiting)
   assert(fact(rows).value == "exited" and fact(rows).requiredCleared == "true")
   assert(fact(rows).exitObserved == "true" and fact(rows).id == quote.id and fact(rows).actorId == quote.actorId)
+  if dialogueOnly then
+    assert(attackSamples == 2 and fact(rows).openingMode == "dialogue_only" and fact(rows).request == hitRequest)
+    local unchanged = rows[ackKey]
+    for key, value in pairs(ack) do assert(unchanged[key] == value, key) end
+    for key, value in pairs(unchanged) do assert(ack[key] == value, key) end
+  end
   assert(not rows[offerKey])
 end
 
@@ -240,5 +275,6 @@ fixture("root")
 fixture("linked")
 fixture("foreign")
 if previous then fixture("recover") end
+if previous and secondAdapter then fixture("dialogue") end
 if output then output:close() end
 print("ok G279 armed stock hit, native three-line follow-up and original ChronosExit")
