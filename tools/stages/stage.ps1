@@ -31,8 +31,8 @@ $startFile = "$root\authority-start.txt"
 $statusFile = "$profilePath\Hades2Together\status.txt"
 $endpoint = '127.0.0.1:27780'
 if ($Action -eq 'reload-campaign') {
-    if ($stage -ne 'Campaign' -or !$CampaignAdapter) {
-        throw 'Use reload-campaign -CampaignAdapter <path> with a running Campaign package.'
+    if ($stage -notin 'Campaign', 'Guardian' -or !$CampaignAdapter) {
+        throw 'Use reload-campaign -CampaignAdapter <path> with a running Campaign or Guardian package.'
     }
 } elseif ($CampaignAdapter) {
     throw '-CampaignAdapter applies to reload-campaign.'
@@ -71,7 +71,7 @@ if ($Action -eq 'start') {
 }
 
 if (!(Test-Path -LiteralPath $pidFile)) {
-    if ($Action -eq 'reload-campaign') { throw 'Start the Campaign package first.' }
+    if ($Action -eq 'reload-campaign') { throw 'Start the stage first.' }
     $state = if ($Action -eq 'stop') { 'already-stopped' } else { 'staged' }
     "stage=$stage state=$state endpoint=$endpoint morosState=$morosState combatState=$combatState gardenState=$gardenState"
     return
@@ -85,7 +85,7 @@ if (![int]::TryParse([IO.File]::ReadAllText($pidFile), [ref]$authorityId)) {
 }
 $authority = Get-Process -Id $authorityId -ErrorAction SilentlyContinue
 if (!$authority) {
-    if ($Action -eq 'reload-campaign') { throw 'Cannot reload: the Campaign authority has stopped.' }
+    if ($Action -eq 'reload-campaign') { throw 'Cannot reload: the stage authority has stopped.' }
     $state = if ($Action -eq 'stop') { 'already-stopped' } else { 'stopped' }
     "stage=$stage state=$state pid=$authorityId endpoint=$endpoint morosState=$morosState combatState=$combatState gardenState=$gardenState"
     return

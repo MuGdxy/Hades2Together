@@ -1,9 +1,11 @@
--- texlua tests/guardian_scylla_settlement.lua "<installed Content/Scripts>" [adapter] [replacement|reconnect] [trace]
+-- texlua tests/guardian_scylla_settlement.lua "<installed Content/Scripts>" [adapter] [replacement|reconnect|interact_point|no_focus] [trace]
 package.path = "./src/?.lua;" .. package.path
 import = function(path) return require((path:gsub("%.lua$", ""):gsub("/", "."))) end
 local Session, Actions = import("protocol/session.lua"), import("protocol/actions.lua")
 local campaign = dofile(arg[2] or "tools/stages/campaign-actions.lua")
 local stock = assert(arg[1], "installed scripts required")
+local variant = arg[3]
+local authoredPoint = variant == "interact_point" or variant == "no_focus"
 
 local function read(path)
   local f = assert(io.open(path, "rb"))
@@ -179,7 +181,12 @@ g.GetDistance = function(args) return math.abs(points[args.Id] - points[args.Des
 g.GetUseTargetId = function()
   return mapState.ActiveUseTarget and mapState.ActiveUseTarget.ObjectId or -1
 end
-g.IsLocationBlocked = function() return false end
+g.IsLocationBlocked = function() return authoredPoint and wallet == 1 end
+if authoredPoint then
+  g.GetInteractDataValue = function(args)
+    return ({ Distance = 200, OffsetX = -20, OffsetY = 0 })[args.Property]
+  end
+end
 local teleports, presses, leaves = {}, {}, 0
 g.Teleport = function(args)
   assert(args.Id == hero.ObjectId and args.OnlyIfDestinationExits)
@@ -276,9 +283,26 @@ local exit = assert(find(rows, "key", destination.Name, "exit"))
 assert(exit.id == tostring(door.ObjectId) and exit.destinationMode == "assigned")
 rows = publish()
 assert(not find(rows, "id", "778", "exit") and not find(rows, "id", "779", "exit"))
+local originalX = points[hero.ObjectId]
 assert(submit("exit", exit.guardianOffer))
 publish()
 assert(teleports[2] == door.ObjectId and #presses == 1 and leaves == 0)
+if authoredPoint then
+  assert(find(publish(), "guardianAck", "exit").approachMethod == "stock_guardian_interact_point")
+end
+if variant == "no_focus" then
+  for _ = 1, 55 do rows = publish() end
+  local failed = find(rows, "guardianAck", "exit")
+  assert(failed.state == "failed" and failed.pressed == "false" and failed.placementReturned == "true")
+  assert(points[hero.ObjectId] == originalX and #teleports == 3 and #presses == 1 and leaves == 0)
+  assert(not find(rows, "key", destination.Name, "exit"))
+  assert(not submit("different-request", exit.guardianOffer))
+  points[hero.ObjectId] = points[hero.ObjectId] + 100
+  local fresh = assert(find(publish(), "key", destination.Name, "exit"))
+  assert(fresh.guardianOffer ~= exit.guardianOffer and #teleports == 3 and leaves == 0)
+  print("Guardian probe restored actual position; no Use or new token until the actor moved")
+  return
+end
 mapState.ActiveUseTarget = door
 publish()
 publish()
@@ -288,7 +312,6 @@ assert(departing.sourceId == tostring(door.ObjectId) and departing.handlerObserv
 run.CurrentRoom, load, g.SessionState.MapLoads = destination, nil, 2
 assert(find(publish(), "guardianAck", "exit").state == "accepted")
 
-local variant = arg[3]
 if variant == "replacement" then run.CurrentRoom = copy(destination) end
 if variant == "reconnect" then session.slots[4].connectionGeneration = session.slots[4].connectionGeneration + 1 end
 load = { name = destination.Name, generation = 2, room = run.CurrentRoom, mapState = {} }

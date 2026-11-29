@@ -58,6 +58,11 @@ local function fixture(case)
   if survivor then hero.Health = 0 end
   local target = collecting and item or talking and npc or door
   local targetX, targetY = 2124, 13943
+  local wide = case == "wide_door" or case == "wide_blocked"
+  if wide then
+    door.Name, door.ObjectId = "FieldsBossExitDoor", 625989
+    targetX, targetY = 8452, 8660
+  end
   local generation = hub and 309 or 299
   if hub then
     hero.Health, hero.IsDead = 30, true
@@ -98,12 +103,24 @@ local function fixture(case)
   g.IdExists = function(args) return args.Id == hero.ObjectId or args.Id == actor.ObjectId or args.Id == target.ObjectId end
   g.IsUseable = function(args) return args.Id == target.ObjectId and stockUses == 0 end
   g.GetUseTargetId = function() return nativeFocus end
+  if wide then
+    g.GetInteractDataValue = function(args)
+      assert(args.Id == door.ObjectId)
+      return ({ Distance = 200, OffsetX = -50, OffsetY = -20 })[args.Property]
+    end
+  end
   g.GetDistance = function() return math.sqrt((x - targetX)^2 + (y - targetY)^2) end
   g.GetResourceAmount = function(name) return g.GameState.Resources[name] or 0 end
   g.CheckRoomExitsReady = function(active) return active == room end
   g.CheckSpecialDoorRequirement = noop
   g.IsLocationBlocked = function(args)
     assert(args.Id == actor.ObjectId and args.CheckUnits)
+    if wide then
+      local dx, dy = x + args.OffsetX - (targetX - 50), y + args.OffsetY - (targetY - 20)
+      local radius = math.sqrt(dx * dx + dy * dy)
+      assert(radius < 200)
+      return case == "wide_blocked" or radius < 155
+    end
     assert(math.abs(x + args.OffsetX - targetX - (door.InteractOffsetX or 0)) <= 65)
     assert(math.abs(y + args.OffsetY - targetY - (door.InteractOffsetY or 0)) <= 65)
     probes = probes + 1
@@ -166,7 +183,7 @@ local function fixture(case)
     assert(seat == actorSeat and input.moveX == 0 and input.moveY == 0)
     if input.buttons == 16 then
       assert(not survivor)
-      assert(nativeFocus == target.ObjectId and g.GetDistance() <= 65)
+      assert(nativeFocus == target.ObjectId and (wide or g.GetDistance() <= 65))
       presses = presses + 1
       if collecting then g.UseConsumableItem(target, nil, hero)
       elseif talking then g.UseNPC(target, nil, hero)
@@ -179,7 +196,12 @@ local function fixture(case)
     campaign.write({ write = function(_, ...) parts[#parts + 1] = table.concat({...}) end }, game)
     return table.concat(parts)
   end
-  local token = assert(publish():match("campaignOffer=(%w+)"))
+  local published = publish()
+  if wide then
+    assert(published:find("range=200", 1, true) and published:find("offsetX=-50", 1, true)
+      and published:find("offsetY=-20", 1, true))
+  end
+  local token = assert(published:match("campaignOffer=(%w+)"))
   assert(campaign.submit(game, "campaign", {"env", "campaign", "interaction", tostring(generation), token}))
   if case == "hub_killing" then mapState.HandlingDeath = true end
   if case == "hub_unbound" then bound = false end
@@ -194,7 +216,7 @@ local function fixture(case)
     end
     return
   end
-  if case == "blocked" then
+  if case == "blocked" or case == "wide_blocked" then
     assert(rows:find("stock_target_unreachable", 1, true) and rows:find("pressed=false", 1, true))
     assert(teleports == 0 and presses == 0 and stockUses == 0)
     return
@@ -245,7 +267,7 @@ local function fixture(case)
   assert(rows:find("destination=G_Combat20", 1, true) and rows:find("pressed=true", 1, true))
 end
 
-for _, case in ipairs({"door", "blocked", "near", "item", "npc", "survivor",
+for _, case in ipairs({"door", "blocked", "wide_door", "wide_blocked", "near", "item", "npc", "survivor",
     "hub", "hub_killing", "hub_unbound", "hub_dead", "hub_zero"}) do fixture(case) end
 if previous then fixture("hub_old") end
 print("ok Campaign teleport positions the original actor, then stock Use and adjacent arrival remain distinct")

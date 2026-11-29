@@ -461,6 +461,16 @@ local function reachFields(ctx, object, id, fields, actorId)
   fields.targetX, fields.targetY = x and math.floor(x), y and math.floor(y)
   fields.offsetX, fields.offsetY = object.InteractOffsetX or 0, object.InteractOffsetY or 0
   fields.range = object.NextInteractLines and object.NextInteractLines.InteractDistance or object.InteractDistance or "unknown"
+  if fields.handler == "AttemptUseDoor" and type(ctx.g.GetInteractDataValue) == "function" then
+    -- The shape and prompt can be defined only on the placed engine obstacle.
+    local get = ctx.g.GetInteractDataValue
+    local distance = get({ Id = id, Property = "Distance" })
+    if type(distance) == "number" and distance > 0 and distance < math.huge then
+      fields.range = object.InteractDistance or distance
+      fields.offsetX = object.InteractOffsetX or tonumber(get({ Id = id, Property = "OffsetX" })) or 0
+      fields.offsetY = object.InteractOffsetY or tonumber(get({ Id = id, Property = "OffsetY" })) or 0
+    end
+  end
   fields.navigationRevision = navigationRevision
   if ctx.g.GetDistance then
     local distance = ctx.g.GetDistance({ Id = actorId or ctx.hero.ObjectId, DestinationId = id })
@@ -2643,6 +2653,13 @@ local function refresh(state, ctx)
     local survivorRecovery = survivorPickupRetry(state, ctx, new, old, previous)
     local exitRecovery = survivorExitRetry(state, ctx, new)
     local rearmExit = old and old.spent and new.kind == "exit" and state.retryToken == old.token
+    if rearmExit and new.fields.purpose == "guardianExit" and previous and previous.endActorX
+      and not new.fields.focused and old.subject == new.subject and old.fields.range == new.fields.range
+      and old.fields.offsetX == new.fields.offsetX and old.fields.offsetY == new.fields.offsetY then
+      local x, y = ctx.game:location(ctx.hero.ObjectId)
+      -- A new token alone cannot change the result of the same placement.
+      rearmExit = x and y and (math.abs(x - previous.endActorX) > 8 or math.abs(y - previous.endActorY) > 8)
+    end
     local rearmClear = previous and new.kind == "clear" and (previous.state == "completed"
       or new.fields.method == "encounter" and previous.state == "failed" and previous.workerSettled == true)
     local rearmApproach = upgraded and previous and new.fields.optional and previous.state == "failed"
@@ -2971,6 +2988,9 @@ local function finish(state, request, status, reason)
     request.row.pressed = move.pressed ~= nil or move.attackSamples ~= nil
     request.row.retryable = move.action.kind == "exit" and status == "failed" and reason == "stock_target_unreachable"
       and not move.lease and not move.action.fields.doorNavigation and not move.pressed and not move.exitObserved
+    if request.row.retryable and move.action.fields.purpose == "guardianExit" then
+      request.row.endActorX, request.row.endActorY = move.scope.game:location(move.scope.hero.ObjectId)
+    end
     if request.row.retryable then state.retryToken = request.row.token end
   end
   state.pending = nil
@@ -3192,6 +3212,26 @@ local function teleportToUse(ctx, move, request, actor, seat, x, y, tx, ty, rang
   if move.teleportStep and move.step - move.teleportStep < 8 then return true end
   local anchorX, anchorY = ctx.game:location(id)
   if not anchorX or not anchorY then return false, "stock_location_unavailable" end
+  if move.guardianPlacement then
+    local previous = move.guardianPlacement
+    if previous.returnStep then
+      if pointDistance(x, y, previous.x, previous.y) <= 8 then
+        row.placementReturned = true
+        return false, "stock_target_unreachable"
+      end
+      if move.step - previous.returnStep < 12 then return true end
+      return false, "stock_teleport_return_unconfirmed"
+    end
+    if move.step - previous.step < 45 then return true end
+    -- An isolated test may probe the authored interaction point once. If the
+    -- game does not attach this door as the use target, put its player back.
+    if g.Teleport({ Id = actorId, DestinationId = id, OffsetX = previous.x - anchorX,
+        OffsetY = previous.y - anchorY, OnlyIfDestinationExits = true }) == false then
+      return false, "stock_teleport_return_refused"
+    end
+    previous.returnStep, row.placementReturnRequested = move.step, true
+    return true
+  end
   local radius = math.max(12, math.min(65, (tonumber(range) or 180) * 0.4))
   local heading = move.teleportHeading
   if not heading then
@@ -3202,10 +3242,16 @@ local function teleportToUse(ctx, move, request, actor, seat, x, y, tx, ty, rang
   end
   local positions = { heading, directions[1], directions[2], directions[3], directions[4],
     directions[5], directions[6], directions[7], directions[8], { 0, 0 } }
-  for index = (move.teleportPoint or 0) + 1, #positions do
+  local radii = { radius }
+  if action.fields.handler == "AttemptUseDoor" and tonumber(range) and tonumber(range) > 2 * radius then
+    -- Wide solid doors can occupy every point close to their interaction center.
+    radii[2], radii[3] = range * 0.7, range * 0.92
+  end
+  for index = (move.teleportPoint or 0) + 1, #positions * #radii do
     move.teleportPoint = index
-    local direction = positions[index]
-    local scale = radius / math.max(1, pointDistance(0, 0, direction[1], direction[2]))
+    local direction = positions[(index - 1) % #positions + 1]
+    local ring = radii[math.floor((index - 1) / #positions) + 1]
+    local scale = ring / math.max(1, pointDistance(0, 0, direction[1], direction[2]))
     local px, py = tx + scale * direction[1], ty + scale * direction[2]
     if pointDistance(x, y, px, py) > 8 and g.IsLocationBlocked({ Id = actorId, OffsetX = px - x,
         OffsetY = py - y, CheckUnits = true }) == false then
@@ -3221,6 +3267,21 @@ local function teleportToUse(ctx, move, request, actor, seat, x, y, tx, ty, rang
       row.teleportX, row.teleportY = math.floor(px), math.floor(py)
       return true
     end
+  end
+  if action.fields.purpose == "guardianExit" and guardianSettled(ctx)
+    and type(g.GetInteractDataValue) == "function" and type(range) == "number" and range > 0
+    and useable(g, id) then
+    local px, py = tx + range * 0.7 * heading[1], ty + range * 0.7 * heading[2]
+    local neutral, reason = submitSample(ctx, 0, 0, nil, seat)
+    if not neutral then return false, reason end
+    if g.Teleport({ Id = actorId, DestinationId = id, OffsetX = px - anchorX,
+        OffsetY = py - anchorY, OnlyIfDestinationExits = true }) == false then
+      return false, "stock_teleport_refused"
+    end
+    move.guardianPlacement = { x = x, y = y, step = move.step }
+    row.approachMethod, row.teleportActor = "stock_guardian_interact_point", actorId
+    row.teleportX, row.teleportY = math.floor(px), math.floor(py)
+    return true
   end
   return false, "stock_target_unreachable"
 end
@@ -4627,7 +4688,8 @@ local function pumpMove(state, request, ctx)
   local stockRange = tonumber(live.fields.range) or tonumber(object.InteractDistance) or 180
   local near = not campaignTeleport(ctx) or ctx.world.nativeFocus == action.id
     or type(distance) == "number" and distance >= 0 and distance <= stockRange
-  if ctx.load.mapState.ActiveUseTarget == object and action.fields.mode ~= "autoExit"
+  if ctx.load.mapState.ActiveUseTarget == object and not (move.guardianPlacement and move.guardianPlacement.returnStep)
+    and action.fields.mode ~= "autoExit"
     and action.fields.mode ~= "proximity" and near
     and (not approachRange or type(distance) == "number" and distance >= 0 and distance <= approachRange)
     and (not (live.fields.godLoot or live.fields.trialLoot or live.fields.purpose == "anomalyStart")
@@ -4667,7 +4729,7 @@ local function pumpMove(state, request, ctx)
     local x, y = game:location(ctx.hero.ObjectId)
     local tx, ty = game:location(action.id)
     if not x or not tx then return finish(state, request, "failed", "stock_location_unavailable") end
-    tx, ty = tx + (object.InteractOffsetX or 0), ty + (object.InteractOffsetY or 0)
+    tx, ty = tx + (live.fields.offsetX or 0), ty + (live.fields.offsetY or 0)
     if garden then tx, ty = gardenApproachPoint(ctx, move, request, x, y, tx, ty) end
     if npc and not campaignTeleport(ctx) then
       accepted, reason = approachRequiredNPC(ctx, move, request, x, y, tx, ty)
