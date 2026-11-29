@@ -195,7 +195,8 @@ h1 span + span { color: var(--mint); font-style: italic; }
 
 .button-primary { color: #14271c; background: var(--mint); }
 .button-primary:hover { background: #d9f6e2; }
-.button-secondary { color: var(--paper); border-color: #64796d; }
+.button-secondary { color: var(--paper); border-color: #64796d; background: transparent; }
+button.button { cursor: pointer; }
 .button-secondary:hover { background: #283d31; }
 .download, .guide { scroll-margin-top: 1rem; }
 
@@ -223,6 +224,19 @@ h2 { font-size: clamp(2rem, 4vw, 3.25rem); }
 .release-title { color: var(--paper); font-weight: 740; }
 .release-detail { color: var(--muted); }
 .release-actions { display: flex; flex-wrap: wrap; gap: .7rem; margin-top: 1.3rem; }
+
+.story-warning {
+  width: min(31rem, calc(100% - 2rem));
+  padding: clamp(1.3rem, 5vw, 2.4rem);
+  color: var(--paper);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-top: 2px solid var(--gold);
+  border-radius: .5rem;
+}
+.story-warning::backdrop { background: #060a08cf; }
+.story-warning h2 { margin-bottom: .8rem; font-size: 2rem; }
+.story-warning p { color: var(--muted); }
 
 .compatibility {
   padding: clamp(1rem, 2.6vw, 1.75rem);

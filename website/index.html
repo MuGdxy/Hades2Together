@@ -51,6 +51,7 @@
           <div class="release-actions">
             <a id="installer-link" class="button button-primary" data-copy="downloadAction" hidden></a>
             <a class="button button-secondary" href="https://github.com/MuGdxy/Hades2Together/releases" data-copy="releasesAction"></a>
+            <button type="button" id="milestones-entry" class="button button-secondary" aria-haspopup="dialog" aria-controls="story-warning" data-copy="storyEntry"></button>
           </div>
         </div>
         <aside class="compatibility" aria-labelledby="compatibility-title">
@@ -92,5 +93,15 @@
       <a href="https://github.com/MuGdxy/Hades2Together" data-copy="sourceAction"></a>
     </div>
   </footer>
+  <dialog id="story-warning" class="story-warning" aria-labelledby="story-warning-title" aria-describedby="story-warning-detail">
+    <form method="dialog">
+      <h2 id="story-warning-title" data-copy="storyWarning"></h2>
+      <p id="story-warning-detail" data-copy="storyWarningDetail"></p>
+      <div class="release-actions">
+        <button class="button button-secondary" value="cancel" autofocus data-copy="storyCancel"></button>
+        <button class="button button-primary" value="accept" data-copy="storyAccept"></button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>
