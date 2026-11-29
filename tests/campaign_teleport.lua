@@ -53,15 +53,18 @@ local function fixture(case)
   local npc = { Name = "NPC_Arachne_01", ObjectId = 557839, OnUsedFunctionName = "UseNPC",
     NextInteractLines = { Name = "ArachneAboutHecate01" } }
   local survivor = case == "survivor"
-  local collecting = case == "item" or survivor
+  local wideItem = case == "wide_item"
+  local collecting = case == "item" or wideItem or survivor
   local talking = case == "npc" or farewell
   local actor = survivor and { ObjectId = 1000009, Health = 1, MaxHealth = 30 } or hero
   local actorSeat = survivor and 4 or 1
   if survivor then hero.Health = 0 end
   local target = collecting and item or talking and npc or door
   local targetX, targetY = 2124, 13943
-  local wide = case == "wide_door" or case == "wide_blocked"
-  if wide then
+  local wide = case == "wide_door" or case == "wide_blocked" or wideItem
+  if wideItem then
+    item.InteractDistance = 200
+  elseif wide then
     door.Name, door.ObjectId = "FieldsBossExitDoor", 625989
     targetX, targetY = 8452, 8660
   end
@@ -89,6 +92,9 @@ local function fixture(case)
     ActiveEnemies = {}, GameState = { UseRecord = {}, Resources = {} },
     RoomData = { BaseRoom = {} }, _worldTime = 0 }, { __index = _G })
   rom = { game = g }
+  if wideItem then
+    g.MapState.ActiveObstacles, g.MapState.RoomRequiredObjects = { [item.ObjectId] = item }, {}
+  end
   if farewell then
     g.ActiveEnemies[npc.ObjectId] = npc
     g.GetIds = function() return {} end
@@ -117,7 +123,7 @@ local function fixture(case)
   g.GetUseTargetId = function() return nativeFocus end
   if wide then
     g.GetInteractDataValue = function(args)
-      assert(args.Id == door.ObjectId)
+      assert(args.Id == target.ObjectId)
       return ({ Distance = 200, OffsetX = -50, OffsetY = -20 })[args.Property]
     end
   end
@@ -279,7 +285,7 @@ local function fixture(case)
   assert(rows:find("destination=G_Combat20", 1, true) and rows:find("pressed=true", 1, true))
 end
 
-for _, case in ipairs({"door", "blocked", "wide_door", "wide_blocked", "near", "item", "npc", "farewell", "survivor",
+for _, case in ipairs({"door", "blocked", "wide_door", "wide_blocked", "wide_item", "near", "item", "npc", "farewell", "survivor",
     "hub", "hub_killing", "hub_unbound", "hub_dead", "hub_zero"}) do fixture(case) end
 if previous then fixture("hub_old") end
 print("ok Campaign teleport positions the original actor, then stock Use and adjacent arrival remain distinct")

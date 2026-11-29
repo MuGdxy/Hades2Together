@@ -5,7 +5,7 @@ local Guardian = import("hack/guardian_scope.lua")
 local PrimaryDown = import("hack/primary_down.lua")
 local GuestInput = import("hack/guest_input.lua")
 local Campaign = {}
-local navigationRevision = config and config.stageName == "EndingCredits" and 2 or 1
+local navigationRevision = config and (config.stageName == "EndingCredits" or config.stageName == "HadesSpear") and 2 or 1
 local gardenNavigationRevision = 2
 
 local function safe(value)
@@ -467,7 +467,9 @@ local function reachFields(ctx, object, id, fields, actorId)
   fields.targetX, fields.targetY = x and math.floor(x), y and math.floor(y)
   fields.offsetX, fields.offsetY = object.InteractOffsetX or 0, object.InteractOffsetY or 0
   fields.range = object.NextInteractLines and object.NextInteractLines.InteractDistance or object.InteractDistance or "unknown"
-  if fields.handler == "AttemptUseDoor" and type(ctx.g.GetInteractDataValue) == "function" then
+  local obstacles = ctx.g.MapState and ctx.g.MapState.ActiveObstacles
+  local placedInteractable = obstacles and obstacles[id] == object and type(object.InteractDistance) == "number"
+  if (fields.handler == "AttemptUseDoor" or placedInteractable) and type(ctx.g.GetInteractDataValue) == "function" then
     -- The shape and prompt can be defined only on the placed engine obstacle.
     local get = ctx.g.GetInteractDataValue
     local distance = get({ Id = id, Property = "Distance" })
@@ -2773,8 +2775,10 @@ local function refresh(state, ctx)
     end
     local rearmClear = previous and new.kind == "clear" and (previous.state == "completed"
       or new.fields.method == "encounter" and previous.state == "failed" and previous.workerSettled == true)
-    local rearmApproach = upgraded and previous and new.fields.optional and previous.state == "failed"
-      and previous.reason == "stock_target_unreachable" and previous.pressed == false
+    local rearmApproach = upgraded and previous and previous.state == "failed" and previous.pressed == false
+      and previous.reason == "stock_target_unreachable" and old.subject == new.subject
+      and (new.fields.optional or new.kind == "interact" and tonumber(new.fields.range)
+        and not previous.sourceId and not previous.handlerObserved and previous.dispatched ~= true)
     local legacyGarden = old and new.fields.gardenNavigationRevision and not old.fields.gardenNavigationRevision
       and old.subject == new.subject and old.fields.handler == "UseGardenPlot" and old.fields.purpose == "harvest"
       and old.fields.ready == true and not old.fields.cost and old.fields.resource == new.fields.resource
@@ -3354,8 +3358,8 @@ local function teleportToUse(ctx, move, request, actor, seat, x, y, tx, ty, rang
   local positions = { heading, directions[1], directions[2], directions[3], directions[4],
     directions[5], directions[6], directions[7], directions[8], { 0, 0 } }
   local radii = { radius }
-  if action.fields.handler == "AttemptUseDoor" and tonumber(range) and tonumber(range) > 2 * radius then
-    -- Wide solid doors can occupy every point close to their interaction center.
+  if (action.fields.handler == "AttemptUseDoor" or action.kind == "interact") and tonumber(range) and tonumber(range) > 2 * radius then
+    -- Wide solid furniture and doors can occupy every point near their interaction center.
     radii[2], radii[3] = range * 0.7, range * 0.92
   end
   for index = (move.teleportPoint or 0) + 1, #positions * #radii do
