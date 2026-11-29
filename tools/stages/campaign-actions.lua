@@ -1,11 +1,11 @@
--- Loaded only by disposable Campaign and Guardian packages.
+-- Native actions for disposable four-player stages.
 local Session = import("protocol/session.lua")
 local Actions = import("protocol/actions.lua")
 local Guardian = import("hack/guardian_scope.lua")
 local PrimaryDown = import("hack/primary_down.lua")
 local GuestInput = import("hack/guest_input.lua")
 local Campaign = {}
-local navigationRevision = 1
+local navigationRevision = config and config.stageName == "EndingCredits" and 2 or 1
 local gardenNavigationRevision = 2
 
 local function safe(value)
@@ -3229,7 +3229,7 @@ local function startStockWalk(ctx, move, request, range)
 end
 
 local function campaignTeleport(ctx)
-  return (config.stageName == "Campaign" or guardianSettled(ctx)) and type(ctx.g.Teleport) == "function"
+  return (isolated(ctx.game, ctx.g) == "campaign" or guardianSettled(ctx)) and type(ctx.g.Teleport) == "function"
     and type(ctx.g.IsLocationBlocked) == "function"
 end
 

@@ -33,9 +33,11 @@ end
 local function fixture(case)
   local oldHub = case == "hub_old"
   local hub = case:match("^hub") ~= nil
-  local campaign = dofile(oldHub and previous or "tools/stages/campaign-actions.lua")
   local session = Session.new("serve")
   config = { stageName = "Campaign", stageMap = "F_Opening01", stagePlayerSeats = {} }
+  local farewell = case == "farewell"
+  if farewell then config.stageName, config.stageMap = "EndingCredits", "I_DeathAreaRestored" end
+  local campaign = dofile(oldHub and previous or "tools/stages/campaign-actions.lua")
   for seat = 1, 4 do
     local name = "Player" .. seat
     assert(Session.join(session, name, seat))
@@ -52,7 +54,7 @@ local function fixture(case)
     NextInteractLines = { Name = "ArachneAboutHecate01" } }
   local survivor = case == "survivor"
   local collecting = case == "item" or survivor
-  local talking = case == "npc"
+  local talking = case == "npc" or farewell
   local actor = survivor and { ObjectId = 1000009, Health = 1, MaxHealth = 30 } or hero
   local actorSeat = survivor and 4 or 1
   if survivor then hero.Health = 0 end
@@ -64,6 +66,11 @@ local function fixture(case)
     targetX, targetY = 8452, 8660
   end
   local generation = hub and 309 or 299
+  if farewell then
+    room.Name, room.Encounter.Name = config.stageMap, "H2TCreditsFarewell"
+    npc.Name, npc.ObjectId, npc.NextInteractLines.Name = "NPC_Selene_01", 774367, "SeleneTrueEnding01"
+    targetX, targetY = 7627, 5925
+  end
   if hub then
     hero.Health, hero.IsDead = 30, true
     room.Name, room.Encounter, destination.Name = "Hub_Main", nil, "Hub_PreRun"
@@ -82,6 +89,11 @@ local function fixture(case)
     ActiveEnemies = {}, GameState = { UseRecord = {}, Resources = {} },
     RoomData = { BaseRoom = {} }, _worldTime = 0 }, { __index = _G })
   rom = { game = g }
+  if farewell then
+    g.ActiveEnemies[npc.ObjectId] = npc
+    g.GetIds = function() return {} end
+    g.GetIdsByType = function(args) return args.Name == npc.Name and { npc.ObjectId } or {} end
+  end
   if hub then
     g.CurrentHubRoom, g.HubRoomData = room, { [room.Name] = room, [destination.Name] = destination }
     g.MapState.ActiveObstacles, g.MapState.OfferedExitDoors = { [door.ObjectId] = door }, nil
@@ -267,7 +279,7 @@ local function fixture(case)
   assert(rows:find("destination=G_Combat20", 1, true) and rows:find("pressed=true", 1, true))
 end
 
-for _, case in ipairs({"door", "blocked", "wide_door", "wide_blocked", "near", "item", "npc", "survivor",
+for _, case in ipairs({"door", "blocked", "wide_door", "wide_blocked", "near", "item", "npc", "farewell", "survivor",
     "hub", "hub_killing", "hub_unbound", "hub_dead", "hub_zero"}) do fixture(case) end
 if previous then fixture("hub_old") end
 print("ok Campaign teleport positions the original actor, then stock Use and adjacent arrival remain distinct")
