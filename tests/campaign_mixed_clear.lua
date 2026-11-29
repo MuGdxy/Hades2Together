@@ -290,6 +290,127 @@ local function stockEntry(source, entry, following, env)
   return assert(load("return {" .. source:sub(first, last - 1) .. "}", entry, "t", env))()[entry]
 end
 
+local function screamerFixture(name)
+  local f = fixture(true)
+  local unit = f.spawn(1000013, name)
+  unit.OnDamagedFunctionName = "SurroundAIRetaliate"
+  unit.StunAnimations = { Default = "ScreamerHit" }
+  unit.ActiveEffects, unit.ClearEffectsOnHitStun = {}, {}
+  local weapon = stockEntry(retail("WeaponData_Screamer"), "ScreamerCone", "ScreamerVacuum", {})
+  f.stock.WeaponData = { ScreamerCone = weapon }
+  local powers = retail("PowersLogic")
+  local first = assert(powers:find("function OnHitStunApply(", 1, true))
+  local last = assert(powers:find("function OnHitStunClear(", first, true))
+  local env = { IsEmpty = function(tbl) return not tbl or next(tbl) == nil end,
+    thread = function() end, notifyExistingWaiters = function() end, ClearEffect = function(args)
+      assert(args.Id == unit.ObjectId)
+      for _, effect in ipairs(args.Names) do unit.ActiveEffects[effect] = nil end
+    end }
+  assert(load(powers:sub(first, last - 1), "retail OnHitStunApply", "t", env))()
+  local ai = retail("EnemyAILogic")
+  first = assert(ai:find("function SurroundAIRetaliate(", 1, true))
+  last = assert(ai:find("\nend", first, true))
+  assert(load(ai:sub(first, last + 3), "retail SurroundAIRetaliate", "t", env))()
+  contains(combat, "thread( CallFunctionName, victim.OnDamagedFunctionName, victim, attacker, triggerArgs )")
+  local applyDamage = f.stock.Damage
+  f.stock.Damage = function(target, args)
+    assert(target == unit and not args.PureDamage and not args.IgnoreHealthBuffer and not args.IgnoreHitShields)
+    env[target.OnDamagedFunctionName](target)
+    env.OnHitStunApply({ Victim = target })
+    if target.EffectOnly then
+      f.calls[#f.calls + 1] = "Damage:" .. target.ObjectId
+    elseif (target.HealthBuffer or 0) > 0 then
+      applyDamage(target, args)
+    else
+      f.calls[#f.calls + 1] = "Damage:" .. target.ObjectId
+      assert(args.DamageAmount > target.Health and args.AttackerId == f.hero.ObjectId)
+      -- Native Damage can reach Kill. The fixture stock Kill stands in for
+      -- native body retirement, after the installed retaliation and hit-stun.
+      f.stock.Kill(target, args)
+    end
+  end
+  local function attackEffects(...)
+    for _, effect in ipairs({ ... }) do
+      unit.ActiveEffects[effect] = 1
+      unit.ClearEffectsOnHitStun[#unit.ClearEffectsOnHitStun + 1] = effect
+    end
+  end
+  return f, unit, attackEffects
+end
+
+do
+  local f, elite, attackEffects = screamerFixture("Screamer_Elite")
+  local native = f.startNativeEncounter()
+  elite.HealthBuffer = 190
+  attackEffects("ScreamerFireSlow", "ScreamerGrip", "Screamer_EliteFireRotationDampening")
+  assert(f.submit("screamer-elite", assert(encounterOffer(f)).campaignOffer))
+  f.scheduled[1]()
+  assert(elite.HealthBuffer == 0 and f.armorBreaks[elite.ObjectId] and not elite.IsDead
+    and elite.DoSurroundAIRetaliate and not next(elite.ActiveEffects))
+  assert(encounterAck(f, "screamer-elite").state == "accepted")
+  f.scheduled[2]()
+  assert(elite.IsDead and coroutine.resume(native) and coroutine.resume(native))
+  local ack = encounterAck(f, "screamer-elite")
+  assert(ack.reason == "stock_encounter_clear_completed" and ack.deaths == "1" and ack.armorSteps == "1"
+    and ack.workerStarted == "2" and ack.workerReturned == "2")
+  assert(table.concat(f.calls, ",") == "Damage:1000013,Kill:1000013")
+end
+
+do
+  local f, plain, attackEffects = screamerFixture("Screamer")
+  local native = f.startNativeEncounter()
+  assert(f.submit("screamer-hit", assert(encounterOffer(f)).campaignOffer))
+  -- The queued stock actor enters windup after its quote. Only this
+  -- reviewed transition can replace the original Kill with native Damage.
+  attackEffects("ScreamerChargeSlow", "ScreamerPreAttackRotationDampening")
+  plain.EffectOnly = true
+  f.scheduled[1]()
+  local running = encounterAck(f, "screamer-hit")
+  assert(running.state == "accepted" and running.armorSteps == "0" and running.deaths == "0")
+  assert(plain.DoSurroundAIRetaliate and not next(plain.ActiveEffects))
+  plain.EffectOnly = false
+  f.scheduled[2]()
+  assert(plain.IsDead and coroutine.resume(native) and coroutine.resume(native))
+  local ack = encounterAck(f, "screamer-hit")
+  assert(ack.state == "completed" and ack.workerStarted == "2" and ack.workerReturned == "2"
+    and ack.resolved == "1" and ack.deaths == "1" and ack.armorSteps == "0")
+  assert(table.concat(f.calls, ",") == "Damage:1000013,Kill:1000013")
+end
+
+do
+  local f, plain, attackEffects = screamerFixture("Screamer")
+  local native = f.startNativeEncounter()
+  attackEffects("ScreamerFireSlow")
+  assert(f.submit("screamer-plain", assert(encounterOffer(f)).campaignOffer))
+  f.scheduled[1]()
+  assert(plain.IsDead and plain.DoSurroundAIRetaliate and coroutine.resume(native) and coroutine.resume(native))
+  local ack = encounterAck(f, "screamer-plain")
+  assert(ack.state == "completed" and ack.deaths == "1" and ack.armorSteps == "0"
+    and ack.workerStarted == "1" and ack.workerReturned == "1")
+end
+
+for _, test in ipairs({
+  { "Screamer", "ScreamerFireSpeed" }, -- belongs to the Fields variant
+  { "Screamer2", "ScreamerFireSlow" },
+  { "Screamer_Elite", "UnreviewedMovement" },
+  { "Screamer_Elite", "ScreamerFireSlow", function(f)
+    f.stock.EffectData = { ScreamerFireSlow = { OnDamagedFunctionName = "QuestCallback" } }
+  end },
+  { "Screamer_Elite", "ScreamerFireSlow", function(_, unit) unit.OnDeathFunctionName = "QuestDeath" end },
+  { "Screamer_Elite", "ScreamerFireSlow", function(_, unit) unit.ClearEffectsOnHitStun = {} end },
+  { "Screamer_Elite", "ScreamerFireSlow", function(f)
+    f.stock.WeaponData.ScreamerCone.AIData.ApplyEffectsOnWeaponFire[2].DataProperties.CustomHook = true
+  end },
+}) do
+  local f, unit, attackEffects = screamerFixture(test[1])
+  local prior = assert(encounterOffer(f))
+  attackEffects(test[2])
+  if test[3] then test[3](f, unit) end
+  assert(not encounterOffer(f) and not f.submit("protected-screamer", prior.campaignOffer))
+  assert(#f.scheduled == 0)
+end
+print("ok reviewed Screamer attack effects use stock Damage and preserve custom protections and receipts")
+
 local function fishmanFixture(mapName)
   local f = fixture(true)
   local room, encounter = f.stock.CurrentRun.CurrentRoom, f.encounter
