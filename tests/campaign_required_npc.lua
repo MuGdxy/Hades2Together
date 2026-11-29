@@ -11,6 +11,16 @@ for _, text in ipairs({ "generation=222", "map=F_PostBoss01", "encounter=Story_C
   "token=c7803", "pressed=false", "focus=none", "distance=376", "step=780" }) do
   assert(snapshot:find(text, 1, true), text)
 end
+if arg[3] then
+  file = assert(io.open(arg[3], "r"))
+  local readback = file:read("*a")
+  file:close()
+  local diagnostic = assert(readback:match("campaignFact=npcApproachReadback[^\r\n]*"))
+  for _, text in ipairs({ "spawned=false", "sameNativeTable=true", "requiredPresent=true",
+    "textEligible=true", "queuedRequired=true", "oldAckMatches=true", "oldAckPressed=false" }) do
+    assert(diagnostic:find(text, 1, true), text)
+  end
+end
 
 local function find(rows, field, value)
   for _, row in ipairs(rows) do
@@ -40,7 +50,7 @@ local function fixture()
       OnQueuedFunctionArgs = { RequiredRoomInteraction = true } } }
   local mapState, screen, ready = {}, nil, false
   local g = {
-    CurrentRun = { Hero = hero, CurrentRoom = room, SpawnedChronosForTaunt = true },
+    CurrentRun = { Hero = hero, CurrentRoom = room },
     SessionState = { MapLoads = 222 }, SessionMapState = mapState,
     MapState = { RoomRequiredObjects = { [npc.ObjectId] = npc } }, ActiveEnemies = { [npc.ObjectId] = npc },
     GameState = { UseRecord = {}, Resources = {}, TextLinesRecord = {} }, NotifyResultsTable = {},
@@ -119,6 +129,9 @@ do
   local f = fixture()
   f.reload()
   local rows = f.publish()
+  local diagnostic = assert(find(rows, "campaignFact", "npcApproachReadback"))
+  assert(diagnostic.revision == "1" and diagnostic.sameNativeTable == "true" and diagnostic.spawned == "false")
+  assert(diagnostic.oldSpent == "true" and diagnostic.oldAckMatches == "true" and diagnostic.candidateRevision == "1")
   local proof = assert(find(rows, "campaignFact", "requiredDialogueRetry"))
   assert(proof.key == "original" and proof.value == "stock_unstarted" and proof.id == "561902")
   local fresh = assert(quote(rows, "dialogue"))
@@ -146,7 +159,10 @@ do
   local f = fixture()
   f.g.MapState.RoomRequiredObjects[561902] = nil
   f.reload()
-  assert(not find(f.publish(), "campaignFact", "requiredDialogueRetry"))
+  local rows = f.publish()
+  assert(not find(rows, "campaignFact", "requiredDialogueRetry"))
+  local diagnostic = assert(find(rows, "campaignFact", "npcApproachReadback"))
+  assert(diagnostic.activePresent == "true" and diagnostic.requiredPresent == "false")
 end
 
 print("ok same original Chronos, bounded stock offset approaches, and exact native dialogue head")

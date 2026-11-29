@@ -485,7 +485,7 @@ local function postBossChronos(ctx, object, id)
   return config.stageName == "Campaign" and ctx.load.name == "F_PostBoss01" and not ctx.world.dream
     and encounter and encounter.Name == "Story_Chronos_01" and encounter.Completed == true
     and id == 561902 and object.Name == "NPC_Chronos_01" and object.OnUsedFunctionName == "UseNPC"
-    and g.ActiveEnemies and g.ActiveEnemies[id] == object and ctx.run.SpawnedChronosForTaunt == true
+    and g.ActiveEnemies and g.ActiveEnemies[id] == object
 end
 
 local function storyDialogue(ctx)
@@ -1561,6 +1561,54 @@ local function requiredDialogueRetry(state, ctx, new, old, previous, facts)
     instance = ctx.world.instance, map = ctx.world.map })
 end
 
+local function chronosApproachReadback(state, ctx, facts, offers)
+  if config.stageName ~= "Campaign" or not ctx.load or ctx.load.name ~= "F_PostBoss01"
+    or not ctx.encounter or ctx.encounter.Name ~= "Story_Chronos_01" then return end
+  local g, id = ctx.g, 561902
+  local map = g.MapState or {}
+  local active = (g.ActiveEnemies or {})[id]
+  local required = (map.RoomRequiredObjects or {})[id]
+  local object = required or active
+  local text = object and object.NextInteractLines
+  local key = "dialogue/ChronosFirstMeeting/561902/0"
+  local old, candidate = state.offers[key], offers[key]
+  local request = old and old.spentRequest and state.requests[old.spentRequest]
+  local published = old and state.publishedQuotes and state.publishedQuotes.records[old.token]
+  local function read(fn, ...)
+    if type(fn) ~= "function" then return "unavailable" end
+    local ok, value = pcall(fn, ...)
+    if not ok then return "error" end
+    if value == nil then return "none" end
+    return value
+  end
+  local eligibility = {}
+  local textEligible = text and read(g.IsTextLineEligible, ctx.run, object, text, nil, nil, eligibility)
+  local screenNames = {}
+  for name in pairs(g.ActiveScreens or {}) do screenNames[#screenNames + 1] = name end
+  table.sort(screenNames)
+  fact(facts, "npcApproachReadback", "ChronosFirstMeeting", "diagnostic", {
+    revision = 1, generation = ctx.world.generation, id = id, spawned = ctx.run.SpawnedChronosForTaunt == true,
+    activePresent = active ~= nil, requiredPresent = required ~= nil, sameNativeTable = active ~= nil and active == required,
+    objectId = object and object.ObjectId, objectName = object and object.Name, handler = object and object.OnUsedFunctionName,
+    exists = read(g.IdExists, { Id = id }), useable = read(g.IsUseable, { Id = id }),
+    nativeName = read(g.GetName, { Id = id }), nextText = text and text.Name, queuedFunction = text and text.OnQueuedFunctionName,
+    queuedRequired = text and text.OnQueuedFunctionArgs and text.OnQueuedFunctionArgs.RequiredRoomInteraction,
+    textEligible = textEligible, textFailedRequirement = eligibility.FirstFailedRequirement,
+    resourceCosts = object and object.ResourceCosts ~= nil, baseResourceCosts = object and object.BaseResourceCosts ~= nil,
+    healthCost = object and object.HealthCost, autoActivate = object and object.AutoActivate == true,
+    exiting = object and object.Exiting == true, gifting = object and object.ReceivingGift == true,
+    sameScope = sameScope(state.scope, ctx) == true, oldToken = old and old.token, oldSpent = old and old.spent == true,
+    oldSameObject = old and old.subject == object, oldRevision = old and old.fields.npcNavigationRevision,
+    oldRequest = old and old.spentRequest, oldAckState = request and request.state, oldAckReason = request and request.reason,
+    oldAckGeneration = request and request.generation, oldAckPressed = request and request.pressed,
+    oldAckMatches = request and request.token == old.token and request.key == old.key,
+    publishedId = published and published.id, publishedGeneration = published and published.generation,
+    hasCandidate = candidate ~= nil, candidateRevision = candidate and candidate.fields.npcNavigationRevision,
+    playing = g.PlayingTextLines == true, screen = ctx.world.screen, screensActive = read(g.AreScreensActive),
+    screens = #screenNames > 0 and table.concat(screenNames, "+") or "none",
+    focus = ctx.world.focusedObject, nativeFocus = ctx.world.nativeFocus, pending = state.pending ~= nil })
+end
+
 local function refresh(state, ctx)
   local fallback = state.encounterClearFallback
   if fallback then
@@ -1603,6 +1651,7 @@ local function refresh(state, ctx)
     and (not samePresentationRoom(settled.scope, ctx) or ctx.encounter ~= (settled.parent or settled.action.subject))) then
     state.clearSettled, settled = nil, nil
   end
+  chronosApproachReadback(state, ctx, facts, offers)
   for key, new in pairs(offers) do
     local old = same and state.offers[key]
     local previous = old and old.spentRequest and state.requests[old.spentRequest]
