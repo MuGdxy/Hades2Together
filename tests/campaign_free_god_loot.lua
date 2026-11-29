@@ -44,14 +44,17 @@ local function fixture(legacy, mapName)
     Encounter = { Name = mapName and "GeneratedF" or "Shop", Completed = true } }
   local loot = { ObjectId = 2000031, Name = "HestiaUpgrade", OnUsedFunctionName = "UseLoot",
     GodLoot = true, GoldConversionEligible = true, ManualRecordUse = true }
+  local door = { ObjectId = 560574, Name = "ErebusExitDoor", OnUsedFunctionName = "AttemptUseDoor",
+    ReadyToUse = true, Room = { Name = mapName and "G_Combat03" or "F_Boss01" } }
   local map = { ActiveUseTarget = loot }
   local position, nativeFocus, presses, callbacks = 0, -1, 0, 0
-  local screen, waiter, disabled
+  local screen, waiter, disabled, departed
   local function noop() end
   local g = setmetatable({
     CurrentRun = { Hero = hero, CurrentRoom = room, LootTypeHistory = {}, LootBiomeRecord = {} },
     SessionMapState = map, SessionState = { MapLoads = 239 }, ActiveEnemies = {},
-    MapState = { RoomRequiredObjects = { [loot.ObjectId] = loot } }, LootObjects = { [loot.ObjectId] = loot },
+    MapState = { RoomRequiredObjects = { [loot.ObjectId] = loot }, OfferedExitDoors = { [door.ObjectId] = door } },
+    LootObjects = { [loot.ObjectId] = loot },
     GameState = { UseRecord = {}, Resources = { Money = 248 }, TextLinesRecord = {} },
     ActiveScreens = {}, ScreenAnchors = {},
     GetTopScreen = function() return screen end, AreScreensActive = function() return screen ~= nil end,
@@ -62,6 +65,7 @@ local function fixture(legacy, mapName)
     IsGameStateEligible = function(_, rules) return rules.allowed == true end,
     HasResourceCost = function(costs) return costs and (costs.Money or 0) > 0 end,
     HasResources = function() return true end,
+    CheckSpecialDoorRequirement = noop,
     SpendResources = function() error("a free native pickup cannot debit") end,
     ShallowCopyTable = function(t) return t end,
     AddInputBlock = noop, RemoveInputBlock = noop, AddTimerBlock = noop, RemoveTimerBlock = noop,
@@ -77,6 +81,11 @@ local function fixture(legacy, mapName)
     end,
   }, { __index = _G })
   rom = { game = g }
+  g.CheckRoomExitsReady = function(r) return r == room and next(g.MapState.RoomRequiredObjects) == nil end
+  g.AttemptUseDoor = function(object)
+    assert(object == door and g.CheckRoomExitsReady(room))
+    departed = true
+  end
   assert(load(pickup, "installed UseLoot and HandleLootPickup", "t", g))()
   local loadRoom = { room = room, name = room.Name, mapState = map }
   local game = { session = session, hostSeat = 1, ActiveRoom = function() return room end,
@@ -84,6 +93,7 @@ local function fixture(legacy, mapName)
       return { phase = "active", generation = 21, roomId = g.SessionState.MapLoads }
     end,
     BindHero = function(_, seat) if seat == 1 then return hero.ObjectId end end,
+    CampaignActorlessDownSeats = function() return mapName and "2/3" or "none" end,
     PrimaryAlive = function() return true end, ReadActors = function() return { enemies = {} } end,
     InputAllowed = function() return screen == nil end,
     location = function(_, id) return id == hero.ObjectId and position or 1105, 0 end,
@@ -93,7 +103,9 @@ local function fixture(legacy, mapName)
     position = math.min(1050, position + 50 * sample.moveX)
     if sample.buttons == 16 then
       presses = presses + 1
-      if g.GetDistance() <= 120 and map.ActiveUseTarget == loot then
+      if map.ActiveUseTarget == door then
+        g.AttemptUseDoor(door)
+      elseif g.GetDistance() <= 120 and map.ActiveUseTarget == loot then
         callbacks = callbacks + 1
         g.UseLoot(loot, nil, hero)
       end
@@ -122,7 +134,21 @@ local function fixture(legacy, mapName)
     setNativeFocus = function(value) nativeFocus = value end,
     arm = function() waiter = "ScreenInputUpgradeChoice" end,
     counts = function() return presses, callbacks end,
-    reload = function() adapter = dofile("tools/stages/campaign-actions.lua") end }
+    reload = function() adapter = dofile("tools/stages/campaign-actions.lua") end,
+    retireLoot = function()
+      screen, waiter, g.CurrentLootData = nil, nil, nil
+      g.ActiveScreens.UpgradeChoice, g.ScreenAnchors.ChoiceScreen = nil, nil
+      g.MapState.RoomRequiredObjects[loot.ObjectId], g.LootObjects[loot.ObjectId] = nil, nil
+      map.ActiveUseTarget = door
+    end,
+    arrive = function()
+      assert(departed)
+      room = door.Room
+      loadRoom = { room = room, name = room.Name, mapState = map }
+      g.CurrentRun.CurrentRoom, g.SessionState.MapLoads = room, 240
+      g.MapState.OfferedExitDoors = {}
+    end,
+  }
   if not legacy then return visit end
   visit.old = assert(quote())
   assert(visit.old.distance == "1105" and visit.old.focused == "true" and not visit.old.godLoot)
@@ -151,7 +177,10 @@ for _, legacy in ipairs({ true, false }) do
     assert(not visit.submit("stale", visit.old.campaignOffer))
   else
     assert(not offer.requiredLootRetry)
+    local world = assert(find(rows, "campaignWorld", "1"))
+    assert(world.downSeats == "2/3" and world.primaryDown == "false")
   end
+  assert(not find(rows, "handler", "AttemptUseDoor"))
   assert(visit.submit("open", offer.campaignOffer))
   visit.setNativeFocus(34567)
   for _ = 1, 26 do visit.publish() end
@@ -177,6 +206,19 @@ for _, legacy in ipairs({ true, false }) do
   if legacy then
     local failed = assert(find(rows, "campaignAck", "original"))
     for key, value in pairs(visit.failed) do assert(failed[key] == value) end
+  else
+    assert(not find(rows, "handler", "AttemptUseDoor"))
+    visit.retireLoot()
+    local exit = assert(find(visit.publish(), "handler", "AttemptUseDoor"))
+    assert(exit.kind == "exit" and exit.mode == "use" and exit.destination == "G_Combat03")
+    assert(visit.submit("door", exit.campaignOffer))
+    for _ = 1, 3 do rows = visit.publish() end
+    local leaving = assert(find(rows, "campaignAck", "door"))
+    assert(leaving.state == "accepted" and leaving.departureObserved == "true")
+    visit.arrive()
+    local arrival = assert(find(visit.publish(), "campaignAck", "door"))
+    assert(arrival.state == "completed" and arrival.reason == "stock_exit_arrival_observed"
+      and arrival.destination == "G_Combat03" and arrival.arrivedGeneration == "240")
   end
 end
 
