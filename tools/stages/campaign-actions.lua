@@ -3118,9 +3118,60 @@ local function startStockWalk(ctx, move, request, range)
   return accepted
 end
 
+local function campaignTeleport(ctx)
+  return config.stageName == "Campaign" and type(ctx.g.Teleport) == "function"
+    and type(ctx.g.IsLocationBlocked) == "function"
+end
+
+local function teleportToUse(ctx, move, request, actor, seat, x, y, tx, ty, range)
+  local g, action, row = ctx.g, move.action, request.row
+  local actorId, id = actor.ObjectId, action.id
+  if not samePresentationRoom(move.scope, ctx) or ctx.hero ~= move.scope.hero or not ctx.world.inputAllowed
+    or ctx.screen or g.PlayingTextLines or actor.IsDead or type(actor.Health) == "number" and actor.Health <= 0
+    or not ctx.game.BindHero or ctx.game:BindHero(seat) ~= actorId or g.IdExists({ Id = actorId }) ~= true
+    or g.IdExists({ Id = id }) ~= true then return false, "action_scope_changed" end
+  if move.teleportStep and move.step - move.teleportStep < 8 then return true end
+  local anchorX, anchorY = ctx.game:location(id)
+  if not anchorX or not anchorY then return false, "stock_location_unavailable" end
+  local radius = math.max(12, math.min(65, (tonumber(range) or 180) * 0.4))
+  local heading = move.teleportHeading
+  if not heading then
+    local dx, dy = x - tx, y - ty
+    local length = pointDistance(x, y, tx, ty)
+    heading = length > 1 and { dx / length, dy / length } or { 0, 1 }
+    move.teleportHeading = heading
+  end
+  local positions = { heading, directions[1], directions[2], directions[3], directions[4],
+    directions[5], directions[6], directions[7], directions[8], { 0, 0 } }
+  for index = (move.teleportPoint or 0) + 1, #positions do
+    move.teleportPoint = index
+    local direction = positions[index]
+    local scale = radius / math.max(1, pointDistance(0, 0, direction[1], direction[2]))
+    local px, py = tx + scale * direction[1], ty + scale * direction[2]
+    if pointDistance(x, y, px, py) > 8 and g.IsLocationBlocked({ Id = actorId, OffsetX = px - x,
+        OffsetY = py - y, CheckUnits = true }) == false then
+      stopStockWalk(move)
+      move.walkPrepared, move.teleportStep = nil, move.step
+      local neutral, reason = submitSample(ctx, 0, 0, nil, seat)
+      if not neutral then return false, reason end
+      if g.Teleport({ Id = actorId, DestinationId = id, OffsetX = px - anchorX,
+          OffsetY = py - anchorY, OnlyIfDestinationExits = true }) == false then
+        return false, "stock_teleport_refused"
+      end
+      row.approachMethod, row.teleportActor = "stock_teleport", actorId
+      row.teleportX, row.teleportY = math.floor(px), math.floor(py)
+      return true
+    end
+  end
+  return false, "stock_target_unreachable"
+end
+
 local function steerToUse(ctx, move, request, x, y, tx, ty, range)
   local actor = move.chaosUseActor or move.lease and move.lease.actor or ctx.hero
   local seat = move.chaosUseActor and move.action.fields.useSeat or move.lease and move.lease.seat or ctx.game.hostSeat
+  if campaignTeleport(ctx) then
+    return teleportToUse(ctx, move, request, actor, seat, x, y, tx, ty, range)
+  end
   local goal = move.gardenGoal
   if move.walkPrepared then
     startStockWalk(ctx, move, request, range)
@@ -3872,12 +3923,14 @@ local function scheduleSurvivorStockUse(state, request, ctx)
     local now = game:CampaignSurvivorUse(ctx.world.generation, lease.seat, lease)
     local entry = now and now.targets[action.id]
     local event = exit and current.load == ctx.load and plainStockDoorEvent(current, action)
+    local distance = campaignTeleport(current) and g.GetDistance({ Id = lease.actor.ObjectId, DestinationId = action.id })
     if state.pending ~= request or not down or down.hero.Health ~= 0 or down.usePending or down.wipeQueued
       or not samePresentationRoom(move.scope, current) or current.encounter ~= ctx.encounter
       or down.room ~= current.room or down.generation ~= current.world.generation or down.mapState ~= current.load.mapState
       or not current.encounter.Completed or current.screen or g.PlayingTextLines
       or not entry or entry.object ~= subject or entry.handler ~= fields.handler or entry.zeroCosts ~= fields.zeroCosts
       or now.actor ~= lease.actor or lease.dispatched
+      or campaignTeleport(current) and (type(distance) ~= "number" or distance < 0 or distance > now.range)
       or exit and (not event or next(g.MapState.RoomRequiredObjects or {}))
       or not exit and (not sameSurvivorReward(current, action) or subject.ManualRecordUse ~= true
         or next(subject.OnUseEvents or {}) or subject.NotifyName) then
@@ -3983,7 +4036,8 @@ local function pumpSurvivorUse(state, request, ctx)
   end
   local distance = g.GetDistance({ Id = actor, DestinationId = action.id })
   request.row.distance = type(distance) == "number" and math.floor(distance) or "unknown"
-  if direct then return scheduleSurvivorStockUse(state, request, ctx) end
+  if direct and (not campaignTeleport(ctx) or type(distance) == "number" and distance >= 0
+    and distance <= current.range) then return scheduleSurvivorStockUse(state, request, ctx) end
   if type(distance) ~= "number" or distance < 0 or move.step > 780
     or move.start and g._worldTime and g._worldTime - move.start > 19 then
     if retry then
@@ -4006,7 +4060,7 @@ local function pumpSurvivorUse(state, request, ctx)
       accepted, reason = submitSample(ctx, 0, 0, nil, seat)
       move.released = accepted == true
     end
-  elseif retry then
+  elseif retry and not campaignTeleport(ctx) then
     request.row.startDistance = request.row.startDistance or math.floor(distance)
     if move.stockWalkRunning then return end
     if not move.released then
@@ -4166,7 +4220,7 @@ local function pumpDirectNPC(state, request, ctx)
   local distance, directRange = directChronosDistance(ctx, action)
   if not distance then return finish(state, request, "rejected", "stock_npc_direct_use_unavailable") end
   if distance > directRange then
-    if action.fields.requiredUseRetryFor and not action.fields.npcRecovery then
+    if action.fields.requiredUseRetryFor and not action.fields.npcRecovery and not campaignTeleport(ctx) then
       return finish(state, request, "rejected", "stock_npc_direct_use_unavailable")
     end
     move.step = move.step + 1
@@ -4180,7 +4234,8 @@ local function pumpDirectNPC(state, request, ctx)
     if not x or not tx then return finish(state, request, "failed", "stock_location_unavailable") end
     -- G222 reached the west approach at this offset on the same stock floor.
     -- Steering still uses native collision and the measured interaction radius.
-    if action.fields.npcRecovery and x < tx - 360 and pointDistance(0, 0, 360, 120) <= directRange then
+    if action.fields.npcRecovery and not campaignTeleport(ctx) and x < tx - 360
+      and pointDistance(0, 0, 360, 120) <= directRange then
       tx, ty = tx - 360, ty - 120
     end
     local applied, reason = steerToUse(ctx, move, request, x, y, tx, ty, directRange)
@@ -4510,8 +4565,11 @@ local function pumpMove(state, request, ctx)
   -- The world interaction callback publishes this exact attached table.
   -- GetUseTargetId can independently report the screen cursor sentinel.
   local approachRange = live.fields.useApproachRange
+  local stockRange = tonumber(live.fields.range) or tonumber(object.InteractDistance) or 180
+  local near = not campaignTeleport(ctx) or ctx.world.nativeFocus == action.id
+    or type(distance) == "number" and distance >= 0 and distance <= stockRange
   if ctx.load.mapState.ActiveUseTarget == object and action.fields.mode ~= "autoExit"
-    and action.fields.mode ~= "proximity"
+    and action.fields.mode ~= "proximity" and near
     and (not approachRange or type(distance) == "number" and distance >= 0 and distance <= approachRange)
     and (not (live.fields.godLoot or live.fields.trialLoot or live.fields.purpose == "anomalyStart")
       or ctx.world.nativeFocus == action.id or ctx.world.nativeFocus == -1) then
@@ -4552,7 +4610,7 @@ local function pumpMove(state, request, ctx)
     if not x or not tx then return finish(state, request, "failed", "stock_location_unavailable") end
     tx, ty = tx + (object.InteractOffsetX or 0), ty + (object.InteractOffsetY or 0)
     if garden then tx, ty = gardenApproachPoint(ctx, move, request, x, y, tx, ty) end
-    if npc then
+    if npc and not campaignTeleport(ctx) then
       accepted, reason = approachRequiredNPC(ctx, move, request, x, y, tx, ty)
     else
       accepted, reason = steerToUse(ctx, move, request, x, y, tx, ty,
