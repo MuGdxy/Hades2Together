@@ -550,6 +550,7 @@ class Evidence:
         self.anomaly_departure = None
         self.anomaly_arrivals = []
         self.anomaly_switch_returns = []
+        self.chronos_dialogues = []
         self.continuations = []
         self.continuation_progress = {}
         self.spell_sources = {}
@@ -718,11 +719,20 @@ class Evidence:
             return (self.stock_room_scope(snapshot.world) == self.stock_room_scope(self.death_presentation.world)
                     and self.death_dialogue_offer(snapshot) == offer)
         if offer.get("kind") in {"dialogue", "advance", "exit"} and (opening := self.required_dialogue_opening(snapshot)):
+            observed = opening.get("dialogueProof")
+            if observed and snapshot.world.get("dialogue") == opening["key"] and (
+                    offer.get("kind"), offer.get("key")) != ("advance", opening["key"]):
+                return False
             if offer.get("kind") == "dialogue" and offer.get("id") == opening["id"] and offer.get("key") == opening["key"]:
                 return False
             if offer.get("kind") == "advance" and offer.get("key") == opening["key"]:
+                subject = self.required_dialogue_subject(opening)
                 return (offer.get("mode") == "notify" and offer.get("event") == "NarrativeLineNextInput"
-                        and self.required_dialogue_waiter(snapshot, opening["ack"]))
+                        and self.required_dialogue_waiter(snapshot, subject)
+                        and (not observed or self.chronos_dialogue_only_live(snapshot, subject)
+                             and not any(action["kind"] == "advance" and action["key"] == opening["key"]
+                                         and self.stock_room_scope(action["before"]) == self.stock_room_scope(snapshot.world)
+                                         and action["before"].get("line") == snapshot.world.get("line") for action in self.history)))
             if offer.get("kind") == "exit":
                 scope = self.stock_room_scope(snapshot.world)
                 return (self.ordinary_assigned_exit(offer) and snapshot.actors and snapshot.stock_room_ready()
@@ -1513,7 +1523,7 @@ class Evidence:
             return
         if (intent["kind"] == "advance" and (opening := self.required_dialogue_opening(before))
                 and intent["key"] == opening["key"]):
-            if self.check_required_dialogue_line(before, current, offer, ack, opening["ack"]):
+            if self.check_required_dialogue_line(before, current, offer, ack, self.required_dialogue_subject(opening)):
                 self.confirm_action(intent, before, current, ack)
             return
         if ack.get("reason") == "stock_garden_harvest_observed" or (mature_garden_harvest(offer)
@@ -3126,9 +3136,18 @@ class Evidence:
                 and self.required_dialogue_direct_range(offer, require_near=bool(root)))
 
     def required_dialogue_opening(self, snapshot):
+        scope = self.stock_room_scope(snapshot.world)
+        observed = next((dialogue for dialogue in reversed(self.chronos_dialogues)
+                         if self.stock_room_scope(dialogue["before"]) == scope), None)
+        if observed:
+            return observed
         return next((action for action in reversed(self.history)
                      if action["ack"].get("reason") in {"stock_npc_dialogue_observed", "stock_chronos_follow_up_observed"}
-                     and self.stock_room_scope(action["before"]) == self.stock_room_scope(snapshot.world)), None)
+                     and self.stock_room_scope(action["before"]) == scope), None)
+
+    @staticmethod
+    def required_dialogue_subject(opening):
+        return opening["dialogueProof"] if "dialogueProof" in opening else opening["ack"]
 
     def chronos_followup_source(self, snapshot, offer):
         world = snapshot.world
@@ -3204,6 +3223,66 @@ class Evidence:
                            ("purpose", "sourceId", "sourceName", "handler", "actorSeat", "actorId", "weapon"))]
         return matches[0] if len(matches) == 1 else None
 
+    def failed_chronos_hit_for_live_dialogue(self, queue):
+        if not queue or not self.pending or not self.blocked_action or not self.pending_use_observed:
+            return None
+        intent, _ = self.pending
+        failure = self.blocked_action
+        offer, ack = failure["offer"], failure["ack"]
+        root = offer.get("chronosHitRetryFor")
+        if (offer.get("purpose") == "chronosRevealFollowUp" and root
+                and root == intent.get("requiredUseRetryFor") == ack.get("chronosHitRetryFor")
+                and any(item.get("chronosHit") and item["request"] == root for item in self.required_use_recoveries)
+                and (ack.get("state"), ack.get("reason"), ack.get("retryable"))
+                == ("failed", "stock_chronos_hit_target_unavailable", "false")
+                and ack.get("pressed") == ack.get("attacked") == "true"
+                and ack.get("hitObserved") == "false" and number(ack.get("attackSamples"))
+                and self.chronos_hit_range(ack, require_near=True)
+                and all(ack.get(field) == offer.get(field) for field in
+                        ("purpose", "sourceId", "sourceName", "actorSeat", "actorId", "weapon",
+                         "chronosHitNavigation", "attackRange", "stockWeaponRange"))
+                and not {"handlerObserved", "sourceWeapon"} & ack.keys()):
+            return failure
+        return None
+
+    def chronos_dialogue_only_live(self, snapshot, subject):
+        world = snapshot.world
+        fact = snapshot.stock_fact("chronosRevealFollowUp", "ChronosRevealFollowUp")
+        fields = ("request", "chronosHitRetryFor", "id", "sourceId", "sourceName", "handler",
+                  "actorSeat", "actorId", "weapon", "dialogue", "attacked", "attackSamples", "hitObserved", "openingMode")
+        return (snapshot.stock_room_ready()
+                and self.stock_room_scope(world) == self.stock_room_scope(fact) == self.stock_room_scope(subject)
+                and fact.get("value") == "dialogue" and fact.get("screen") == "Dialog"
+                and fact.get("waiter") == "NarrativeLineNextInput" and fact.get("line") == world.get("line")
+                and all(fact.get(field) == subject[field] for field in fields)
+                and world.get("encounter") == "Story_Chronos_01" and world.get("required") == "1"
+                and world.get("primarySeat") == subject["actorSeat"] and world.get("primaryActor") == subject["actorId"]
+                and world.get("inputAllowed") == "false" and self.required_dialogue_waiter(snapshot, subject))
+
+    def observe_chronos_dialogue_only(self, current, queue):
+        failure = self.failed_chronos_hit_for_live_dialogue(queue)
+        if not failure:
+            return
+        intent, source = self.pending
+        offer, ack = failure["offer"], failure["ack"]
+        fact = current.stock_fact("chronosRevealFollowUp", "ChronosRevealFollowUp")
+        expected = {field: offer[field] for field in
+                    ("chronosHitRetryFor", "id", "sourceId", "sourceName", "handler", "actorSeat", "actorId", "weapon")}
+        expected.update(request=intent["request"], dialogue=offer["key"], openingMode="dialogue_only",
+                        attacked="true", attackSamples=ack["attackSamples"], hitObserved="false")
+        if (current.acks.get(intent["request"]) == ack and current.identity == source.identity and current.boot == source.boot
+                and current.members == source.members and current.bindings == source.actors
+                and self.stock_room_scope(current.world) == self.stock_room_scope(source.world)
+                and all(fact.get(field) == value for field, value in expected.items())
+                and current.has_recorded_text(offer["key"]) and self.chronos_dialogue_only_live(current, fact)):
+            self.chronos_dialogues.append({"request": intent["request"], "token": intent["token"], "key": offer["key"],
+                                          "id": offer["id"], "before": source.world, "dialogueProof": fact,
+                                          "failedReceipt": ack})
+            self.cancelled_tokens.add(intent["token"])
+            self.pending = None
+            self.blocked_action = None
+            self.blocked_snapshot = None
+
     def check_chronos_followup_hit(self, before, current, offer, ack):
         source_weapon = ack.get("sourceWeapon", "")
         equipped = offer["weapon"]
@@ -3229,15 +3308,17 @@ class Evidence:
 
     def chronos_followup_exited(self, snapshot, opening):
         fact = snapshot.stock_fact("chronosRevealFollowUp", "ChronosRevealFollowUp")
-        ack = opening["ack"]
+        source = self.required_dialogue_subject(opening)
         return (self.stock_room_scope(fact) == self.stock_room_scope(snapshot.world)
                 and fact.get("value") == "exited" and fact.get("exitObserved") == fact.get("requiredCleared") == "true"
                 and fact.get("exitHandler") == "ChronosExit" and fact.get("request") == opening["request"]
-                and fact.get("chronosHitRetryFor") == ack.get("chronosHitRetryFor")
-                and fact.get("id") == fact.get("sourceId") == ack["sourceId"] and fact.get("sourceName") == ack["sourceName"]
-                and fact.get("weapon") == ack["weapon"] and fact.get("handler") == ack["handlerObserved"]
-                and (fact.get("actorSeat"), fact.get("actorId")) == (ack["actorSeat"], ack["actorId"])
-                and (snapshot.world.get("primarySeat"), snapshot.world.get("primaryActor")) == (ack["actorSeat"], ack["actorId"]))
+                and fact.get("chronosHitRetryFor") == source.get("chronosHitRetryFor")
+                and fact.get("openingMode") == source.get("openingMode")
+                and fact.get("id") == fact.get("sourceId") == source["sourceId"] and fact.get("sourceName") == source["sourceName"]
+                and fact.get("weapon") == source["weapon"]
+                and fact.get("handler") == source.get("handlerObserved", source.get("handler"))
+                and (fact.get("actorSeat"), fact.get("actorId")) == (source["actorSeat"], source["actorId"])
+                and (snapshot.world.get("primarySeat"), snapshot.world.get("primaryActor")) == (source["actorSeat"], source["actorId"]))
 
     @staticmethod
     def required_dialogue_waiter(snapshot, source):
@@ -3277,10 +3358,12 @@ class Evidence:
         if (self.stock_room_scope(world) != self.stock_room_scope(source) or not current.stock_room_ready()
                 or not before.bindings or current.bindings != before.bindings or current.members != before.members):
             return False
-        if (opened.get("npcRecovery") or opened.get("reason") == "stock_chronos_follow_up_observed") and any(
+        dialogue_only = opened.get("openingMode") == "dialogue_only"
+        if (dialogue_only or opened.get("npcRecovery") or opened.get("reason") == "stock_chronos_follow_up_observed") and any(
                 world.get(field) != source.get(field) for field in ("primarySeat", "primaryActor")):
             return False
         return (self.required_dialogue_waiter(current, opened) and int(world["line"]) > int(source["line"])
+                and (not dialogue_only or self.chronos_dialogue_only_live(current, opened))
                 or world.get("screen") == "none" and world.get("waiter") in {None, "none"}
                 and current.has_recorded_text(offer["key"]))
 
@@ -4481,12 +4564,16 @@ class Evidence:
         for retirement in self.anomaly_switch_returns:
             receipt = current.acks.get(retirement["request"])
             require(not receipt or receipt == retirement["ack"], "Authority changed a retired Anomaly switch receipt")
+        for dialogue in self.chronos_dialogues:
+            receipt = current.acks.get(dialogue["request"])
+            require(not receipt or receipt == dialogue["failedReceipt"], "Authority changed a retired Chronos attack receipt")
         self.high_night = max(self.high_night, current.night or 0)
         self.record_arachne(current, events, event)
         old_history = len(self.history)
         self.observe_anomaly_departure(current, queue)
         self.check_continuation(current, event)
         self.check_action(current, events, event, queue)
+        self.observe_chronos_dialogue_only(current, queue)
         self.finish_anomaly_departure(current)
         entry = self.guardian_entry
         if entry and current.stock_room_ready() and not self.is_unconfirmed(current):
@@ -4963,6 +5050,7 @@ class Journal:
         self.recorded_dispatch_expiries = 0
         self.recorded_anomaly_arrivals = 0
         self.recorded_anomaly_switch_returns = 0
+        self.recorded_chronos_dialogues = 0
         if self.path.exists():
             with self.open_event_log("r+b") as file:
                 while line := file.readline():
@@ -5040,6 +5128,11 @@ class Journal:
                     and event["retirement"] == self.evidence.anomaly_switch_returns[self.recorded_anomaly_switch_returns],
                     "Anomaly switch retirement disagrees with the original refusal and four-seat stock return")
             self.recorded_anomaly_switch_returns += 1
+        elif kind == "observed_chronos_dialogue":
+            require(self.recorded_chronos_dialogues < len(self.evidence.chronos_dialogues)
+                    and event["dialogue"] == self.evidence.chronos_dialogues[self.recorded_chronos_dialogues],
+                    "Chronos dialogue observation disagrees with the native source, line and failed attack")
+            self.recorded_chronos_dialogues += 1
         elif kind == "palace_return":
             require(self.recorded_palace_returns < len(self.evidence.palace_returns)
                     and event["arrival"] == self.evidence.palace_returns[self.recorded_palace_returns],
@@ -5389,6 +5482,7 @@ class Journal:
                       anomalyDeparturePending=proof.anomaly_departure,
                       observedAnomalyArrivals=proof.anomaly_arrivals,
                       failedAnomalySwitchReturns=proof.anomaly_switch_returns,
+                      observedChronosDialogues=proof.chronos_dialogues,
                       palaceReturns=len(proof.palace_returns),
                       childhoodReturns=len(proof.childhood_returns),
                       failedActions=len(proof.failures), lastFailure=failure,
@@ -5614,6 +5708,10 @@ def recover_pending(stage, journal, payload, current, intent):
             return
     source = journal.evidence.pending[1]
     original = source.offered[intent["token"]]
+    if original.get("kind") == "advance" and original.get("key") == "ChronosRevealFollowUp":
+        if (source.world.get("line") != current.world.get("line") or source.bindings != current.bindings
+                or Evidence.stock_room_scope(source.world) != Evidence.stock_room_scope(current.world)):
+            return
     if original.get("purpose") == "chronosRevealFollowUp":
         if (journal.evidence.pending_use_observed or source.actors != current.actors
                 or Evidence.stock_room_scope(source.world) != Evidence.stock_room_scope(current.world)
@@ -5724,6 +5822,8 @@ def drive(stage, journal, version):
             while journal.recorded_anomaly_switch_returns < len(proof.anomaly_switch_returns):
                 journal.add("failed_anomaly_switch_return",
                             retirement=proof.anomaly_switch_returns[journal.recorded_anomaly_switch_returns])
+            while journal.recorded_chronos_dialogues < len(proof.chronos_dialogues):
+                journal.add("observed_chronos_dialogue", dialogue=proof.chronos_dialogues[journal.recorded_chronos_dialogues])
             while journal.confirmed < len(proof.history):
                 journal.add("confirmation", action=proof.history[journal.confirmed])
             while journal.recorded_cocoon_observations < len(proof.cocoon_observations):
@@ -5787,10 +5887,12 @@ def drive(stage, journal, version):
             pending_queue = journal.campaign_queue.get(proof.pending[0]["request"]) if proof.pending else None
             anomaly_switch_wait = proof.unpressed_anomaly_switch(pending_queue)
             chronos_hit_wait = proof.unstruck_chronos_followup(pending_queue)
+            chronos_dialogue_wait = proof.failed_chronos_hit_for_live_dialogue(pending_queue)
             required_use_wait = (chronos_hit_wait or proof.failed_chaos_trial_approach(pending_queue)
                                  or proof.failed_required_dialogue(pending_queue) or proof.failed_required_use())
             if failure and not (proof.anomaly_departure or auto_wait or departure_wait or pickup_wait or optional_wait or purchase_wait
-                                or clear_wait or gather_wait or anomaly_switch_wait or required_use_wait or proof.pending_dispatch_expiry):
+                                or clear_wait or gather_wait or anomaly_switch_wait or required_use_wait
+                                or chronos_dialogue_wait or proof.pending_dispatch_expiry):
                 ack = failure["ack"]
                 detail = f"{failure['kind']} {failure['key']}: {ack['state']} ({ack.get('reason', 'no reason')})"
                 if not failure["retryable"]:
@@ -5892,6 +5994,8 @@ def drive(stage, journal, version):
                     message = "Waiting for settled stock workers and a linked clear offer, or a confirmed stock return."
                 elif anomaly_switch_wait:
                     message = "Waiting for a confirmed stock return after the unpressed Anomaly switch refusal."
+                elif chronos_dialogue_wait:
+                    message = "Waiting for the independent native Chronos dialogue after the recorded attack."
                 else:
                     message = "Waiting for native action confirmation."
                 journal.publish("running", message, version)
@@ -5938,11 +6042,15 @@ def drive(stage, journal, version):
                               if current.actors or current.phase == "presentation" or view["offers"] else
                               {"op": "wait", "reason": "Waiting for stock presentation or four playable actors"})
                     op = action.get("op")
-                    purpose = current.offered.get(action.get("token"), {}).get("purpose")
+                    quoted = current.offered.get(action.get("token"), {})
+                    purpose = quoted.get("purpose")
+                    chronos_line = quoted.get("kind") == "advance" and quoted.get("key") == "ChronosRevealFollowUp"
                     if (op == "act" and payload.get("queued") is not False
-                            and purpose in {"chaosSecretExit", "anomalyStart", "anomalyCapture", "chronosRevealFollowUp"}):
+                            and (chronos_line or purpose in {"chaosSecretExit", "anomalyStart", "anomalyCapture", "chronosRevealFollowUp"})):
                         subject = {"chaosSecretExit": "the original Chaos door",
                                    "chronosRevealFollowUp": "the original Chronos objective"}.get(purpose, "the original Anomaly objective")
+                        if chronos_line:
+                            subject = "the original Chronos line"
                         action = {"op": "wait", "reason": f"Waiting for an empty queue before using {subject}."}
                         op = action["op"]
                     if op == "act":

@@ -503,6 +503,30 @@ class CampaignRequiredDialogueTest(unittest.TestCase):
         recovery.pending_use_observed = True
         self.assertIsNone(recovery.unstruck_chronos_followup(1))
 
+    def test_chronos_dialogue_only_selects_one_live_line_without_hit_credit(self):
+        followup = "ChronosRevealFollowUp"
+        world = dict(phase="presentation", screen="Dialog", inputAllowed="false", dialogue=followup,
+                     dialogueSourceId="561902", dialogueSourceName=self.npc, waiter="NarrativeLineNextInput", line="508")
+        raw_fact = (f"campaignFact=chronosRevealFollowUp key={followup} value=dialogue dialogue={followup} "
+                    f"openingMode=dialogue_only sourceId=561902 id=561902 sourceName={self.npc} "
+                    "handler=DoChronosOnHitConversation request=second chronosHitRetryFor=first "
+                    "weapon=WeaponStaffSwing actorSeat=1 actorId=100 attacked=true attackSamples=2 hitObserved=false "
+                    "screen=Dialog waiter=NarrativeLineNextInput line=508 generation=24 instance=24 night=4 map=F_PostBoss01")
+        quote = f"campaignOffer=line kind=advance key={followup} mode=notify event=NarrativeLineNextInput"
+        frame = self.report(raw_fact, quote, **world)
+        proof = Evidence("fixture")
+        native = frame.stock_fact("chronosRevealFollowUp", followup)
+        proof.chronos_dialogues.append(dict(request="second", key=followup, id="561902", before=frame.world,
+                                           dialogueProof=native))
+        self.assertTrue(proof.action_source(frame, frame.offered["line"]))
+        wrong = self.report(raw_fact.replace("line=508", "line=509"), quote, **world)
+        self.assertFalse(proof.action_source(wrong, wrong.offered["line"]))
+        stray = self.report(raw_fact, quote.replace(f"key={followup}", "key=DifferentDialogue"), **world)
+        self.assertFalse(proof.action_source(stray, stray.offered["line"]))
+        self.assertFalse(proof.history)
+        proof.history.append(dict(kind="advance", key=followup, before=frame.world, after=frame.world, ack={}))
+        self.assertFalse(proof.action_source(frame, frame.offered["line"]))
+
 
 class CampaignTradeDeclineTest(unittest.TestCase):
     offer = dict(kind="close", key="TradeScreen", handler="TradeScreenDecline", mode="notify",
