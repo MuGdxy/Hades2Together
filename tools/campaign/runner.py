@@ -58,6 +58,7 @@ MAX_DISPATCH_EXPIRIES = 8
 TRADE_DECLINE_FIELDS = ("id", "handler", "mode", "event", "source", "sourceId", "menuInstance", "traitName", "traitCount")
 CHAOS_TRIAL_USE_FIELDS = ("lootNavigation", "useSeat", "useActor", "lootOwnerSeat", "lootOwnerActor")
 CHAOS_EXIT_FIELDS = ("doorNavigation", "useSeat", "useActor", "exitRetryFor", "exitRetryRoot")
+MAX_HEALTH_USE_FIELDS = ("lootNavigation", "useSeat", "useActor", "healthSeat", "healthActor", "healthRecovery")
 LEGACY_STALE_OFFER = re.compile(
     r"Stage env failed: [A-Za-z]:[\\/][^\r\n]+[\\/]tools[\\/]h2t\.ps1 : "
     r"The selected token is no longer a unique live campaign offer\. Refresh the stage\. "
@@ -696,6 +697,11 @@ class Evidence:
                 return False
         if offer.get("purpose") == "chaosSecretExit":
             return self.chaos_exit_source(snapshot, offer)
+        if offer.get("purpose") == "maxHealthPickup" and offer.get("lootNavigation") == "stock_use":
+            return self.stock_max_health_source(snapshot, offer)
+        if offer.get("kind") == "exit" and self.stock_health_received_here(snapshot):
+            if snapshot.world.get("required") != "0" or snapshot.world.get("screen") != "none":
+                return False
         if snapshot.map == CHILDHOOD_ROOM:
             return self.legacy_childhood_intro(snapshot, offer) or self.childhood_offer(snapshot, offer)
         if self.death_presentation:
@@ -802,6 +808,9 @@ class Evidence:
         if offer.get("purpose") == "chaosSecretExit":
             require(all(intent.get(field) == offer.get(field) for field in (*CHAOS_EXIT_FIELDS, "id", "handler")),
                     "Chaos exit intent disagrees with its original native door or interactor")
+        if offer.get("purpose") == "maxHealthPickup" and offer.get("lootNavigation") == "stock_use":
+            require(all(intent.get(field) == offer.get(field) for field in (*MAX_HEALTH_USE_FIELDS, "id", "handler")),
+                    "Max health intent disagrees with its original native drop, interactor or owner")
         require(not self.deferred_approach(before, offer), "This optional stock approach is deferred for the current room visit")
         require(self.fresh_gathering_offer(before, offer), "This stock gathering site needs a verified lower health")
         require(self.valid_clear_restart(before, offer), "Clear requires a fresh stock offer linked to the settled request")
@@ -1097,9 +1106,13 @@ class Evidence:
         require(state in {"accepted", "completed", "rejected", "failed"}, "Unknown authority action receipt state")
         direct_trial = offer.get("purpose") == "chaosTrialPickup" and offer.get("lootNavigation") == "stock_use"
         if direct_trial and ack.get("dispatched") == "true":
-            require(ack.get("pressed") == "false" and self.chaos_trial_use_range(ack)
+            require(ack.get("pressed") == "false" and self.stock_loot_range(ack)
                     and all(ack.get(field) == offer.get(field) for field in (*CHAOS_TRIAL_USE_FIELDS, "requiredUseRoot")),
                     "Chaos Trial dispatch lacks the original in-range interactor and reward owner")
+        if offer.get("purpose") == "maxHealthPickup" and offer.get("lootNavigation") == "stock_use" and ack.get("dispatched") == "true":
+            require(ack.get("pressed") == "false" and self.stock_loot_range(ack)
+                    and all(ack.get(field) == offer.get(field) for field in (*MAX_HEALTH_USE_FIELDS, "requiredLootRetry")),
+                    "Max health dispatch lacks the original in-range interactor and reward owner")
         if offer.get("npcRecovery") == "offset_unpressed" and ack.get("dispatched") == "true":
             require(ack.get("pressed") == "false" and self.required_dialogue_direct_range(ack)
                     and all(ack.get(field) == offer.get(field) for field in
@@ -1348,7 +1361,8 @@ class Evidence:
                 changed = changed and current.stock_room_ready() and current.actors and current.members == before.members
             if (chaos_exit or self.required_dialogue_opening(before) or self.trade_declined_here(before)
                     or (self.ordinary_assigned_exit(offer)
-                        and (self.god_boon_opened_here(before) or self.chaos_trial_selected_here(before)))):
+                        and (self.god_boon_opened_here(before) or self.chaos_trial_selected_here(before)
+                             or self.stock_health_received_here(before)))):
                 input_confirmed = (ack.get("dispatched") == "true" and ack.get("pressed") == "false"
                                    and ack.get("handlerObserved") == "AttemptUseDoor"
                                    and ack.get("sourceId") == offer["id"] and ack.get("sourceName") == "SecretExitDoor"
@@ -2954,7 +2968,7 @@ class Evidence:
                      or 0 < (number(offer.get("useApproachRange")) or 0) <= 120))
 
     @staticmethod
-    def chaos_trial_use_range(record, *, require_near=True):
+    def stock_loot_range(record, *, require_near=True):
         distance = number(record.get("distance"))
         return (record.get("stockRange") == "180" and record.get("stockOffsetY") == "-40"
                 and distance is not None and (not require_near or distance <= 180))
@@ -2966,14 +2980,14 @@ class Evidence:
             return root is None
         world = snapshot.world
         return (navigation == "stock_use" and (root is None and retry is None or bool(root and retry and root != retry))
-                and self.chaos_trial_use_range(offer, require_near=bool(root))
-                and self.chaos_stock_interactor(snapshot, offer)
+                and self.stock_loot_range(offer, require_near=bool(root))
+                and self.stock_use_interactor(snapshot, offer)
                 and offer.get("lootOwnerSeat") == world.get("primarySeat")
                 and offer.get("lootOwnerActor") == world.get("primaryActor")
                 and world.get("primaryDown") == world.get("heroDead") == world.get("handlingDeath") == "false")
 
     @staticmethod
-    def chaos_stock_interactor(snapshot, offer):
+    def stock_use_interactor(snapshot, offer):
         seat, actor = offer.get("useSeat"), offer.get("useActor")
         slot = snapshot.slots.get(seat, {})
         hero = snapshot.heroes.get(actor, {})
@@ -3156,16 +3170,41 @@ class Evidence:
         hp = snapshot.heroes.get(snapshot.world.get("primaryActor"), {}).get("hp", "")
         return hp.partition("/")[2]
 
-    def unclaimed_pressed_required(self, current, queue):
+    def stock_max_health_source(self, snapshot, offer):
+        world = snapshot.world
+        recovery = offer.get("healthRecovery")
+        return (self.max_health_offer(offer) and offer.get("purpose") == "maxHealthPickup"
+                and offer.get("lootNavigation") == "stock_use" and "requiredUseRoot" not in offer
+                and (recovery == "unpressed_approach" if offer.get("requiredLootRetry") else recovery is None)
+                and self.stock_loot_range(offer, require_near=False) and self.stock_use_interactor(snapshot, offer)
+                and offer.get("healthSeat") == world.get("primarySeat") and offer.get("healthActor") == world.get("primaryActor")
+                and snapshot.stock_room_ready() and snapshot.phase == "active" and self.required_use_roster(snapshot, offer)
+                and world.get("screen") == "none" and world.get("inputAllowed") == "true"
+                and world.get("encounterState") == "complete" and world.get("hostiles") == "0"
+                and number(world.get("required")) and number(self.primary_max_hp(snapshot))
+                and all(world.get(field) == "false" for field in ("hub", "dream", "heroDead", "handlingDeath", "primaryDown")))
+
+    def stock_health_received_here(self, snapshot):
+        scope = self.stock_room_scope(snapshot.world)
+        return any(action["ack"].get("reason") == "stock_max_health_pickup_observed"
+                   and action["ack"].get("lootNavigation") == "stock_use"
+                   and self.stock_room_scope(action["before"]) == scope for action in self.history)
+
+    def unclaimed_required_reward(self, current, queue):
         if not queue or not self.pending or not self.blocked_action:
             return None
         intent, source = self.pending
         offer, ack = self.blocked_action["offer"], self.blocked_action["ack"]
         heart, selene = self.max_health_offer(offer), self.free_required_spell(offer)
         reason = "stock_spell_source_unconfirmed" if selene else "stock_use_unconfirmed"
+        unpressed = (heart and offer.get("purpose") == "maxHealthPickup"
+                     and offer.get("lootNavigation") is None and ack.get("reason") == "stock_target_unreachable"
+                     and ack.get("pressed") == "false" and ack.get("retryable") == "false"
+                     and ack.get("dispatched") in {None, "false"} and not self.pending_use_observed)
+        pressed = ack.get("reason") == reason and ack.get("pressed") == "true" and ack.get("focus") == offer.get("id")
         if (intent.get("requiredUseRetryFor") or not (heart or selene)
-                or ack.get("state") != "failed" or ack.get("reason") != reason
-                or ack.get("pressed") != "true" or ack.get("focus") != offer["id"]
+                or (heart and offer.get("lootNavigation") == "stock_use")
+                or ack.get("state") != "failed" or not (pressed or unpressed)
                 or ack.get("nativeFocus") == offer["id"] or ack.get("nativeFocus") is None
                 or any(field in ack for field in ("handlerObserved", "sourceId", "sourceName"))
                 or any(self.stock_room_scope(prior["before"]) == self.stock_room_scope(source.world)
@@ -3189,6 +3228,8 @@ class Evidence:
                            ("primarySeat", "primaryActor", "required", "encounter", "heroDead", "handlingDeath", "primaryDown"))
                     or (heart and self.primary_max_hp(snapshot) != max_hp)
                     or (selene and snapshot.world.get("pickupId") == offer["id"])
+                    or (unpressed and (snapshot.identity != source.identity or snapshot.members != source.members
+                                       or snapshot.boot != source.boot or snapshot.world.get("inputAllowed") != "true"))
                     or self.required_use_balances(snapshot, offer, balances) != balances):
                 return None
         marker = current.stock_fact("requiredLootRetry", intent["request"])
@@ -3198,10 +3239,15 @@ class Evidence:
             expected.update(healthActor=world["primaryActor"], maxHp=max_hp)
         else:
             expected["spellOpened"] = "false"
+        if unpressed:
+            expected.update(healthRecovery="unpressed_approach", lootNavigation="stock_use", cost=offer.get("cost"),
+                            healthSeat=world["primarySeat"])
         if (any(marker.get(key) != value for key, value in expected.items())
                 or not free_stock_use(marker) or self.stock_room_scope(marker) != scope):
             return None
         stock = {"maxHp": max_hp} if heart else {"seleneOpen": True}
+        if unpressed:
+            stock.update(healthRecovery="unpressed_approach", identity=source.identity, members=source.members)
         return {"request": intent["request"], "offer": offer, "ack": ack, "before": world, "actors": source.actors,
                 "balances": balances, "unclaimedProof": marker, **stock}
 
@@ -3210,10 +3256,15 @@ class Evidence:
         increased = number(ack.get("maxHpAfter"))
         money = before.stock_fact("resource", "Money").get("value")
         roster = self.required_use_roster(before, offer)
+        direct = offer.get("lootNavigation") == "stock_use"
+        input_observed = (self.stock_max_health_source(before, offer)
+                          and ack.get("pressed") == "false" and ack.get("dispatched") == "true"
+                          and number(ack.get("addMaxHealth"))
+                          if direct else ack.get("pressed") == "true")
         require(self.max_health_offer(offer) and offer.get("purpose") == "maxHealthPickup"
                 and ack.get("reason") == "stock_max_health_pickup_observed"
                 and roster and number(before.world.get("required"))
-                and ack.get("pressed") == "true" and ack.get("sourceId") == offer["id"]
+                and input_observed and ack.get("sourceId") == offer["id"]
                 and ack.get("sourceName") == offer["object"] and ack.get("handlerObserved") == offer["handler"]
                 and ack.get("healthActor") == before.world.get("primaryActor") and ack.get("maxHpBefore") == max_hp
                 and number(max_hp) and increased and increased > int(max_hp)
@@ -3326,6 +3377,10 @@ class Evidence:
         max_hp = recovery.get("maxHp")
         if max_hp and self.primary_max_hp(snapshot) != max_hp:
             return None
+        health_recovery = recovery.get("healthRecovery")
+        if health_recovery and (snapshot.identity != recovery["identity"] or snapshot.members != recovery["members"]
+                                or snapshot.acks.get(recovery["request"]) != recovery["ack"]):
+            return None
         selene = recovery.get("seleneOpen")
         if selene and (self.stock_room_scope(world), offer["id"]) in self.spell_sources:
             return None
@@ -3338,7 +3393,10 @@ class Evidence:
                    and all(row.get(key) == offer.get(key) for key in fields)
                    and (not recovery.get("godBoon") or self.god_boon_pickup(row))
                    and (not recovery.get("chaosTrial") or self.chaos_trial_pickup(row) and self.chaos_trial_navigation(snapshot, row))
-                   and (not max_hp or self.max_health_offer(row) and row.get("purpose") == "maxHealthPickup")
+                   and (not max_hp or self.max_health_offer(row) and row.get("purpose") == "maxHealthPickup"
+                        and row.get("healthRecovery") == health_recovery
+                        and (not health_recovery or self.stock_max_health_source(snapshot, row)
+                             and row.get("cost") == offer.get("cost")))
                    and (not selene or self.free_required_spell(row))]
         return matches[0] if len(matches) == 1 else None
 
@@ -3797,7 +3855,7 @@ class Evidence:
     def chaos_exit_source(self, snapshot, offer):
         if (offer.get("purpose") != "chaosSecretExit" or offer.get("doorNavigation") != "stock_exit"
                 or not self.ordinary_assigned_exit(offer) or offer.get("object") != "SecretExitDoor"
-                or not self.chaos_exit_room(snapshot) or not self.chaos_stock_interactor(snapshot, offer)
+                or not self.chaos_exit_room(snapshot) or not self.stock_use_interactor(snapshot, offer)
                 or not self.chaos_exit_range(offer)):
             return False
         retry, root = offer.get("exitRetryFor"), offer.get("exitRetryRoot")
@@ -4057,7 +4115,7 @@ class Evidence:
             self.reconcile_predebit(current, purchase)
         required_use = (self.failed_chaos_trial_approach(queue) or self.failed_required_dialogue(queue)
                         or self.failed_required_use() or self.unclaimed_required_loot(current, queue)
-                        or self.unclaimed_pressed_required(current, queue) or self.failed_survivor_reward(queue))
+                        or self.unclaimed_required_reward(current, queue) or self.failed_survivor_reward(queue))
         if required_use and current.acks.get(required_use["request"]) == required_use["ack"]:
             token = self.required_use_token(current, required_use)
             if token:
@@ -5049,7 +5107,8 @@ def dispatch(stage, journal, version, current, token, *, following_guardian_chil
                                                "survivorSeat", "survivorActor", "clearSettled", "clearFallback", "spellName", "traitName", "sourceId",
                                                "grantAmount", "actorSeat", "actorId", "requiredUseRoot", "survivorExitRetryFor",
                                                "spellOwnerSeat", "spellOwnerActor", "npcNavigation", "npcRecovery",
-                                               *CHAOS_TRIAL_USE_FIELDS, "doorNavigation", "exitRetryFor", "exitRetryRoot")
+                                               *CHAOS_TRIAL_USE_FIELDS, "doorNavigation", "exitRetryFor", "exitRetryRoot",
+                                               "healthActor", "healthSeat", "healthRecovery")
                    if key in offer})
     if offer.get("method") == "guardianKill":
         intent.update({field: offer[field] for field in ("method", "wave", "targetId", "targetName")})
@@ -5144,6 +5203,12 @@ def recover_pending(stage, journal, payload, current, intent):
                 or Evidence.stock_room_scope(source.world) != Evidence.stock_room_scope(current.world)
                 or any(exact_offer.get(field) != original.get(field) for field in
                        (*CHAOS_EXIT_FIELDS, "id", "handler", "destination", "object"))):
+            return
+    if original.get("purpose") == "maxHealthPickup" and original.get("lootNavigation") == "stock_use":
+        if (source.identity != current.identity or source.members != current.members
+                or Evidence.stock_room_scope(source.world) != Evidence.stock_room_scope(current.world)
+                or any(exact_offer.get(field) != original.get(field) for field in
+                       (*MAX_HEALTH_USE_FIELDS, "id", "handler", "object", "requiredLootRetry", "cost"))):
             return
     if journal.evidence.pending_guardian_entry_line:
         source = journal.evidence.pending[1]
@@ -5389,7 +5454,7 @@ def drive(stage, journal, version):
                     recovery = proof.required_use_ready
                     token = proof.required_use_token(current, recovery)
                     needs_idle = (recovery.get("survivorReward") or recovery.get("requiredDialogue")
-                                  or recovery.get("godBoon") or recovery.get("chaosTrial"))
+                                  or recovery.get("godBoon") or recovery.get("chaosTrial") or recovery.get("healthRecovery"))
                     if token and (not needs_idle or payload.get("queued") is False):
                         dispatch(stage, journal, version, current, token)
                     else:

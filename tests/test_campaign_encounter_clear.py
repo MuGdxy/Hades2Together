@@ -384,6 +384,58 @@ class CampaignMaxHealthTest(unittest.TestCase):
         self.assertIsNone(proof.pending)
         self.assertEqual(proof.history[-1]["ack"]["reason"], "stock_use_observed")
 
+    def test_unpressed_heart_can_use_the_exact_bound_guest_and_awards_only_after_stock_readback(self):
+        name = "MaxHealthDrop"
+        proof, old = self.begin(name, offer="purpose=maxHealthPickup cost=Money/0")
+        stopped = self.stock_heart(name)
+        failure = {key: old[key] for key in ("request", "token", "generation", "kind", "key")}
+        failure.update(state="failed", reason="stock_target_unreachable", pressed="false", retryable="false",
+                       nativeFocus="-1", distance="862")
+        stopped.acks[old["request"]] = failure
+        proof.check_action(stopped, stopped.events, {"at": 2}, queue=1)
+        nav = dict(lootNavigation="stock_use", healthRecovery="unpressed_approach")
+        actors = dict(useSeat="4", useActor="104", healthSeat="1", healthActor="101")
+        geometry = dict(stockRange="180", stockOffsetY="-40", distance="199")
+        marker = dict(key="rheart", value="stock_unclaimed", id="2000031", sourceName=name,
+                      handler="UseConsumableItem", required="true", free="true", purchased="false", useable="true",
+                      money="300", maxHp="30", cost="Money/0", healthActor="101", healthSeat="1", generation="68", instance="70",
+                      night="10", map="F_PreBoss01", **nav)
+        fields = {**nav, **actors, **geometry}
+        frame = self.stock_heart(name, offer=f"purpose=maxHealthPickup cost=Money/0 requiredLootRetry={old['request']} "
+                                 + " ".join(f"{k}={v}" for k, v in fields.items()))
+        raw = frame.raw.replace("campaignOffer=heart ", "campaignOffer=fresh ")
+        raw += "\ncampaignFact=requiredLootRetry " + " ".join(f"{k}={v}" for k, v in marker.items())
+        ready = Snapshot(dict(snapshot=raw, players=frame.players))
+        ready.acks[old["request"]] = failure
+        recovered = proof.unclaimed_required_reward(ready, 1)
+        self.assertEqual(proof.required_use_token(ready, recovered), "fresh")
+        ready.offered["fresh"]["useActor"] = "103"
+        self.assertIsNone(proof.required_use_token(ready, recovered))
+        ready.offered["fresh"]["useActor"] = "104"
+        proof.required_use_ready = recovered
+        proof.pending = proof.blocked_action = None
+        proof.last = ready
+        intent = {**old, **nav, **actors, "token": "fresh", "request": "native", "requiredUseRetryFor": old["request"]}
+        proof.begin_action(intent)
+        receipt = {**intent, **geometry, "state": "completed", "reason": "stock_max_health_pickup_observed",
+                   "distance": "175", "pressed": "false", "dispatched": "true", "requiredLootRetry": old["request"],
+                   "sourceId": "2000031", "sourceName": name, "handlerObserved": "UseConsumableItem",
+                   "maxHpBefore": "30", "maxHpAfter": "55", "addMaxHealth": "25", "moneyBefore": "300", "moneyAfter": "300",
+                   "itemRemoved": "true", "requiredCleared": "true"}
+        bad = self.stock_heart(name, required=False, max_hp=55)
+        bad.acks["native"] = {**receipt, "distance": "199"}
+        with self.assertRaisesRegex(Blocked, "in-range interactor"):
+            proof.check_action(bad, bad.events, {"at": 3})
+        unchanged = self.stock_heart(name)
+        unchanged.acks["native"] = receipt
+        proof.check_action(unchanged, unchanged.events, {"at": 4})
+        self.assertEqual(proof.pending[0], intent)
+        actual = self.stock_heart(name, required=False, max_hp=55)
+        actual.acks["native"] = receipt
+        proof.check_action(actual, actual.events, {"at": 5})
+        self.assertIsNone(proof.pending)
+        self.assertEqual(proof.history[-1]["ack"]["healthActor"], "101")
+
 
 class CampaignGodBoonTest(unittest.TestCase):
     reward = dict(kind="interact", key="HestiaUpgrade", object="HestiaUpgrade", mode="use", id="2000031",
