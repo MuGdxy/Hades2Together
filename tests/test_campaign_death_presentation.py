@@ -655,6 +655,165 @@ class CampaignDeathPresentationTest(unittest.TestCase):
         self.assertFalse(proof.clears or proof.history)
         self.assertEqual(proof.failures[0]["ack"], current.acks["clear"])
 
+    @staticmethod
+    def native_frame(*, alive=False, ack=None, world=None, slots=None, attested=True):
+        story = "NativeDeathDialogue"
+        fact = (f"campaignFact=deathDialogue key={story} dialogue={story} value=active "
+                "screen=Dialog waiter=NarrativeLineNextInput line=59 sourceId=600001 sourceName=NPC_Moros_01 "
+                "handler=DeathPresentation presentation=DoomAppearancePresentation generation=24 instance=24 "
+                "map=F_Combat10 night=4 primarySeat=1 primaryActor=100 heroDead=true handlingDeath=true")
+        item = "campaignOffer=item kind=interact key=MetaCurrencyDrop id=70 object=MetaCurrencyDrop mode=use"
+        if alive:
+            current = snapshot(dead=False, ack=ack, world=world, extra_offers=(item,))
+        else:
+            guests = {str(seat): {"actor": str(99 + seat), "inputBound": "true"} for seat in (2, 3, 4)}
+            current = snapshot(story=story, ack=ack, slots={**guests, **(slots or {})},
+                               world=dict(dialogueSourceId="600001", dialogueSourceName="NPC_Moros_01", **(world or {})),
+                               extra_offers=(fact,) if attested else ())
+        payload = CampaignPollingRefusalTest.report(current)
+        payload["snapshot"] = payload["snapshot"].replace("F_Combat10", "F_Opening01").replace(
+            "campaignBoot=owned intact=true",
+            "campaignBoot=owned intact=true source=new-game fresh=true map=F_Opening01 generation=24 "
+            "illegal=false runs=0 questFlags=0 nonDefaultWorldUpgrades=0")
+        return payload
+
+    def native_journal(self, with_intent):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        journal = Journal(Path(folder.name), CampaignPollingRefusalTest.owner)
+        journal.add("observation", payload=self.native_frame(alive=True))
+        intent = dict(request="pickup", generation="24", token="item", kind="interact",
+                      key="MetaCurrencyDrop", at=1)
+        if with_intent:
+            journal.add("intent", intent=intent)
+            journal.add("queue", request=intent["request"], message="queued env campaign pickup 24 item")
+        return journal, {key: value for key, value in intent.items() if key != "at"}
+
+    def test_native_death_has_one_entry_with_no_pending_or_an_unpressed_pickup(self):
+        for with_intent in (False, True):
+            with self.subTest(with_intent=with_intent):
+                journal, receipt = self.native_journal(with_intent)
+                ack = dict(receipt, state="rejected", reason="action_scope_changed", pressed="false") if with_intent else None
+                journal.add("observation", payload=self.native_frame(ack=ack, attested=False))
+                entry = journal.native_death_entry()
+                journal.add("stock_death_presentation", presentation=entry)
+                proof = journal.evidence
+                self.assertEqual(len(entry["interrupted"]), int(with_intent))
+                self.assertIsNone(proof.native_death_line(proof.last))
+                self.assertFalse(proof.pending or proof.history or proof.death_returns)
+                if with_intent:
+                    self.assertEqual(entry["interrupted"][0]["disposition"], "not_dispatched")
+                    self.assertEqual(proof.failures[-1]["ack"], proof.last.acks["pickup"])
+                journal.add("observation", payload=self.native_frame(ack=ack))
+                self.assertEqual(proof.native_death_line(proof.last)["token"], "c2")
+                self.assertIsNone(journal.native_death_entry())
+                restarted = Journal(journal.directory, journal.owner)
+                self.assertEqual(restarted.evidence.native_death_entry, entry)
+                self.assertEqual(restarted.evidence.native_death_line(restarted.evidence.last)["token"], "c2")
+
+    def test_native_death_waits_for_live_workers_but_preserves_unverified_effects(self):
+        for busy in (False, True):
+            with self.subTest(busy=busy):
+                journal, receipt = self.native_journal(True)
+                ack = dict(receipt, state="accepted", pressed="true", dispatched="true")
+                if busy:
+                    ack.update(workerStarted="1", workerReturned="0", workerPending="0",
+                               workerInFlight="1", workerSettled="false")
+                else:
+                    ack.update(state="failed", reason="effect_unconfirmed")
+                journal.add("observation", payload=self.native_frame(ack=ack))
+                journal.add("stock_death_presentation", presentation=journal.native_death_entry())
+                proof = journal.evidence
+                self.assertEqual(proof.death_interrupted_requests["pickup"]["awaitingWorkers"], busy)
+                self.assertEqual(bool(proof.native_death_line(proof.last)), not busy)
+                journal.add("observation", payload=self.native_frame())
+                self.assertEqual(bool(proof.native_death_line(proof.last)), not busy)
+                terminal = ack
+                if busy:
+                    journal.add("observation", payload=self.native_frame(
+                        ack=dict(receipt, state="accepted", pressed="true", dispatched="true")))
+                    self.assertIsNone(proof.native_death_line(proof.last))
+                    terminal = dict(ack, state="completed", reason="callback_returned",
+                                    workerReturned="1", workerInFlight="0", workerSettled="true")
+                journal.add("observation", payload=self.native_frame(ack=terminal))
+                self.assertEqual(proof.native_death_line(proof.last)["token"], "c2")
+                self.assertEqual(proof.death_interrupted_requests["pickup"]["disposition"], "effect_unverified")
+                self.assertEqual(proof.death_interrupted_requests["pickup"]["ack"], proof.last.acks["pickup"])
+                self.assertFalse(proof.pending or proof.history or proof.death_returns)
+
+    def test_native_death_preserves_prior_confirmations_without_crediting_the_death_frame(self):
+        for confirmed in (False, True):
+            with self.subTest(confirmed=confirmed):
+                journal, receipt = self.native_journal(True)
+                ack = dict(receipt, state="completed", pressed="true",
+                           reason="stock_use_observed" if confirmed else "callback_returned")
+                if confirmed:
+                    journal.add("observation", payload=self.native_frame(alive=True, ack=ack))
+                journal.add("observation", payload=self.native_frame(ack=ack))
+                entry = journal.native_death_entry()
+                journal.add("stock_death_presentation", presentation=entry)
+                self.assertEqual(len(journal.evidence.history), int(confirmed))
+                self.assertEqual(len(entry["interrupted"]), int(not confirmed))
+
+    def test_native_death_cannot_be_inferred_from_a_down_seat_or_replaced_actor(self):
+        for world, slots in (({"handlingDeath": "false"}, None), ({"primaryDown": "true"}, None),
+                             ({"instance": 27}, None), ({}, {"4": {"actor": "404", "inputBound": "true"}})):
+            with self.subTest(world=world, slots=slots):
+                journal, _ = self.native_journal(False)
+                journal.add("observation", payload=self.native_frame(world=world, slots=slots))
+                self.assertIsNone(journal.native_death_entry())
+
+    def test_native_wipe_can_use_its_original_waiter_without_a_moros_source_fact(self):
+        journal, _ = self.native_journal(False)
+        slots = {str(seat): {"actor": "none", "inputBound": "false"} for seat in (2, 3, 4)}
+        journal.add("observation", payload=self.native_frame(slots=slots, attested=False))
+        journal.add("stock_death_presentation", presentation=journal.native_death_entry())
+        proof = journal.evidence
+        self.assertIsNone(proof.primary_death_presentation)
+        self.assertEqual(proof.native_death_line(proof.last)["token"], "c2")
+        journal.add("observation", payload=self.native_frame(
+            slots=slots, attested=False, world={"waiter": "NarrativeLineChoiceInput"}))
+        self.assertIsNone(proof.native_death_line(proof.last))
+
+    def test_terminal_worker_accounting_cannot_keep_the_verified_death_waiter_blocked(self):
+        journal, receipt = self.native_journal(True)
+        working = dict(receipt, state="accepted", dispatched="true", workerStarted="1", workerReturned="0",
+                       workerInFlight="1", workerPending="0", workerSettled="false")
+        journal.add("observation", payload=self.native_frame(ack=working))
+        journal.add("stock_death_presentation", presentation=journal.native_death_entry())
+        proof = journal.evidence
+        self.assertIsNone(proof.native_death_line(proof.last))
+        stale = dict(working, state="failed", reason="action_scope_changed")
+        journal.add("observation", payload=self.native_frame(ack=stale))
+        self.assertEqual(proof.native_death_line(proof.last)["token"], "c2")
+        self.assertTrue(proof.death_interrupted_requests["pickup"]["awaitingWorkers"])
+        self.assertFalse(proof.history)
+
+    def test_native_death_can_return_without_any_dialogue_offer(self):
+        journal, _ = self.native_journal(False)
+        journal.add("observation", payload=self.native_frame(
+            attested=False, world={"screen": "none", "waiter": "none", "dialogue": "none"}))
+        journal.add("stock_death_presentation", presentation=journal.native_death_entry())
+        proof = journal.evidence
+        self.assertIsNone(proof.native_death_line(proof.last))
+
+        def returned(slots=None):
+            current = snapshot(moved=True, slots=slots)
+            payload = self.native_frame(alive=True)
+            boot = payload["snapshot"].splitlines()[:2]
+            raw = current.raw.replace("stage=Campaign ", "stage=Campaign saveDisabled=true ")
+            if slots:
+                raw = raw.replace("partyReady=true", "partyReady=false")
+            payload["snapshot"] = "\n".join([*boot, raw])
+            return payload
+
+        journal.add("observation", payload=returned({"4": {"inputBound": "false", "eligible": "false"}}))
+        self.assertFalse(proof.death_returns)
+        journal.add("observation", payload=returned())
+        self.assertEqual(proof.death_returns[-1]["loaded"]["key"], "Hub_Main")
+        self.assertEqual(len(proof.last.actors), 4)
+        self.assertFalse(proof.native_death_entry or proof.history)
+
     def begin_hecate_child(self, receipt=CHILD_FAILURE, **current):
         world = dict(map="F_Boss01", biome="F", encounter="BossHecate01", wave="none", hostiles="4")
         source = snapshot(dead=False, world=world, extra_offers=(

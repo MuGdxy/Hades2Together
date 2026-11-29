@@ -309,11 +309,12 @@ class Snapshot:
             actors.append(actor)
         return actors
 
-    def stock_primary_death_roster(self):
+    def stock_primary_death_roster(self, *, require_presentation=True):
         world = self.world
         seat, primary = world.get("primarySeat"), world.get("primaryActor")
         if (seat not in SEATS or not number(primary) or not self.members or not self.stock_room_ready()
-                or self.phase != "presentation" or self.actors or world.get("inputAllowed") != "false"
+                or require_presentation and self.phase != "presentation"
+                or self.actors or world.get("inputAllowed") != "false"
                 or any(world.get(field) != "true" for field in ("heroDead", "handlingDeath"))
                 or world.get("hub") != "false" or world.get("dream") != "false"):
             return []
@@ -322,6 +323,12 @@ class Snapshot:
             actor = slot.get("actor")
             hero = self.heroes.get(actor, {})
             hp = hero.get("hp", "")
+            if (not require_presentation and index != seat and actor == "none"
+                    and slot.get("eligible") == slot.get("inputBound") == "false"
+                    and (index in (world.get("downSeats") or "").split("/")
+                         or slot.get("reason") == "guest down in this room")):
+                roster.append(dict(seat=index, actor=actor, alive="false", inputBound="false"))
+                continue
             if (not number(actor) or hero.get("seat") != index or slot.get("eligible") != "false"
                     or actor in {row["actor"] for row in roster}
                     or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?/[0-9]+(?:\.[0-9]+)?", hp)):
@@ -600,6 +607,8 @@ class Evidence:
         self.clear_wave_retirements = []
         self.death_presentation = None
         self.primary_death_presentation = None
+        self.native_death_entry = None
+        self.death_interrupted_requests = {}
         self.death_returns = []
         self.clear_settlements = []
         self.clear_restart = None
@@ -699,6 +708,8 @@ class Evidence:
         return []
 
     def action_source(self, snapshot, offer):
+        if self.native_death_entry:
+            return self.native_death_line(snapshot) == offer
         if offer.get("purpose") == "chronosRevealFollowUp":
             return self.chronos_followup_source(snapshot, offer)
         if offer.get("purpose") in {"anomalyStart", "anomalyCapture"}:
@@ -844,6 +855,8 @@ class Evidence:
                     "Next guardian child intent lacks the live successor and the drained original request")
         require(before and (not self.pending or following) and not self.replay,
                 "Action journal overlaps an unresolved request")
+        require(intent["request"] not in self.death_interrupted_requests,
+                "An action interrupted by stock death cannot be submitted again")
         require(intent["token"] not in self.cancelled_tokens, "The cancelled stock offer cannot be submitted again")
         offer = before.offered.get(intent["token"])
         require(offer and offer["kind"] == intent["kind"] and offer["key"] == intent["key"]
@@ -1235,6 +1248,7 @@ class Evidence:
                 "Continuation must match the live stock presentation of the original request")
         scope = self.continuation_fields(offer)
         require(intent["request"] != self.pending[0]["request"] and intent["request"] not in self.dispatch_expiries
+                and intent["request"] not in self.death_interrupted_requests
                 and not any(row["request"] == intent["request"] for row in self.history + self.failures)
                 and not any(row["request"] == intent["request"] or all(row.get(key) == intent[key] for key in scope)
                             for row in self.continuations), "Continuation request or stock line was already used")
@@ -1722,7 +1736,7 @@ class Evidence:
         elif intent["kind"] == "claim" and intent["key"] == QUEST:
             changed = current.value("quest", QUEST) == "CashedOut"
         else:
-            changed = (before.semantic() != current.semantic()
+            changed = (before.semantic() != current.semantic() and not self.native_death_state(current)
                        or ack.get("reason") in {"stock_dialogue_advanced", "stock_use_observed",
                                                 "stock_objective_destroyed", "stock_block_death", "stock_enemy_in_reach"})
         if changed:
@@ -2727,14 +2741,14 @@ class Evidence:
         self.blocked_action = None
 
     @staticmethod
-    def death_dialogue_offer(snapshot, primary=None):
+    def death_dialogue_offer(snapshot, primary=None, *, native=False):
         world = snapshot.world
         if (snapshot.phase != "presentation" or world.get("screen") != "Dialog"
                 or world.get("waiter") != "NarrativeLineNextInput" or not number(world.get("line"))
                 or world.get("dialogue") in {None, "Dialog", "none", "unknown"}):
             return None
         if primary:
-            if not Evidence.primary_death_dialogue(snapshot, primary):
+            if not Evidence.primary_death_dialogue(snapshot, primary, native=native):
                 return None
         elif not snapshot.stock_wipe_roster():
             return None
@@ -2744,10 +2758,10 @@ class Evidence:
         return offers[0] if len(offers) == 1 else None
 
     @staticmethod
-    def primary_death_dialogue(snapshot, original=None):
+    def primary_death_dialogue(snapshot, original=None, *, native=False):
         world = snapshot.world
         title = world.get("dialogue")
-        if not title or not snapshot.stock_primary_death_roster():
+        if not title or not (Evidence.native_death_state(snapshot) if native else snapshot.stock_primary_death_roster()):
             return None
         fact = snapshot.stock_fact("deathDialogue", title)
         expected = dict(value="active", handler="DeathPresentation", presentation="DoomAppearancePresentation",
@@ -2804,6 +2818,7 @@ class Evidence:
         return None
 
     def retire_failed_clear_to_death_dialogue(self, retirement):
+        # Published transcripts used an action-specific record. Keep its original validator.
         require(retirement and retirement == self.failed_clear_death_offer(),
                 "Failed clear retirement lacks settled workers and a live stock death line in its original room")
         self.death_presentation = self.last
@@ -2812,8 +2827,154 @@ class Evidence:
         self.pending = None
         self.blocked_action = None
 
+    @staticmethod
+    def native_death_state(snapshot):
+        world = snapshot.world
+        seat, actor = world.get("primarySeat"), world.get("primaryActor")
+        slot, hero = snapshot.slots.get(seat, {}), snapshot.heroes.get(actor, {})
+        return (snapshot.stock_room_ready() and bool(snapshot.members) and bool(snapshot.night) and not snapshot.actors
+                and slot.get("actor") == actor and hero.get("seat") == seat and hero.get("alive") == "false"
+                and bool(re.fullmatch(r"0(?:\.0+)?/\S+", hero.get("hp", "")))
+                and world.get("heroDead") == world.get("handlingDeath") == "true"
+                and world.get("hub") == world.get("dream") == "false"
+                and world.get("primaryDown") != "true" and world.get("inputAllowed") == "false")
+
+    def native_death_roster(self, current):
+        if not self.native_death_state(current):
+            return []
+        established = self.room_party
+        scope = self.stock_room_scope(current.world)
+        primary = current.world.get("primarySeat")
+        if (not established or established["scope"] != scope or established["identity"] != current.identity
+                or established["members"] != current.members or established["primary"] != primary):
+            return []
+        roster = current.stock_primary_death_roster(require_presentation=False)
+        if not roster and (actors := current.stock_wipe_roster()):
+            roster = [dict(seat=seat, actor=actor, alive="false", inputBound="false",
+                           hp=current.heroes.get(actor, {}).get("hp"))
+                      for seat, actor in zip(sorted(SEATS), actors)]
+        if roster and all(row["actor"] in {expected, "none"}
+                          for row, expected in zip(roster, established["actors"])):
+            return roster
+        return []
+
+    def native_death_line(self, current):
+        source = self.death_presentation
+        if (self.stock_room_scope(source.world) != self.stock_room_scope(current.world)
+                or not self.native_death_roster(current)):
+            return None
+        for entry in self.native_death_entry["interrupted"]:
+            request = entry["intent"]["request"]
+            latest = self.death_interrupted_requests[request]
+            # Only a live receipt can keep input fenced. A terminal receipt may
+            # still have incomplete worker accounting, which remains recorded.
+            if (self.stock_room_scope(entry["before"]) == self.stock_room_scope(source.world)
+                    and (latest["ack"] or {}).get("state") == "accepted"
+                    and (request in current.acks or latest["awaitingWorkers"])):
+                return None
+        offer = self.native_death_dialogue_offer(current)
+        if offer and offer["token"] not in self.cancelled_tokens and not any(
+                action["kind"] == "advance" and action["key"] == offer["key"]
+                and self.stock_room_scope(action["before"]) == self.stock_room_scope(current.world)
+                and action["before"].get("line") == current.world.get("line") for action in self.history):
+            return offer
+        return None
+
+    def native_death_dialogue_offer(self, snapshot, *, original_line=False):
+        primary = self.primary_death_presentation
+        if primary and (offer := self.death_dialogue_offer(snapshot, primary, native=True)):
+            return offer
+        if ((not primary or original_line)
+                and not snapshot.stock_fact("deathDialogue", snapshot.world.get("dialogue"))
+                and all(row["alive"] == "false" for row in self.native_death_entry["roster"])):
+            return self.death_dialogue_offer(snapshot)
+        return None
+
+    def death_interruption(self, pending, submission, ack, *, observed=False):
+        intent, source = pending
+        record = dict(intent=intent, offer=source.offered[intent["token"]], before=source.world,
+                      submission=submission, ack=None, workObserved=observed, awaitingWorkers=False,
+                      workerCountersReported=False)
+        return self.update_death_interruption(record, ack)
+
+    def update_death_interruption(self, record, ack):
+        if ack is not None:
+            intent, previous = record["intent"], record["ack"]
+            require(not record["submission"].get("refusal")
+                    and all(ack.get(field) == intent[field] for field in ("request", "generation", "token"))
+                    and ((ack.get("kind"), ack.get("key")) == (intent["kind"], intent["key"])
+                         or ack.get("state") == "rejected" and ack.get("reason") in {"request_busy", "offer_stale_or_unavailable"}
+                         and (ack.get("kind"), ack.get("key")) == ("unknown", "unknown")
+                         and ack.get("pressed") == ack.get("dispatched") == "false"),
+                    "Interrupted request receipt disagrees with its original action")
+            require(ack.get("state") in {"accepted", "completed", "failed", "rejected"}
+                    and (not previous or previous["state"] == "accepted" or previous == ack),
+                    "Authority changed an interrupted action's terminal receipt")
+        marker = ack or record["ack"] or {}
+        counters = ("workerStarted", "workerReturned", "workerPending", "workerInFlight")
+        worker_reported = record["workerCountersReported"] or any(field in marker for field in (*counters, "workerSettled"))
+        worker_live = (marker.get("workerSettled") == "false"
+                       or any((number(marker.get(field)) or 0) > 0 for field in counters[2:])
+                       or (number(marker.get("workerStarted")) or 0) > (number(marker.get("workerReturned")) or 0))
+        scheduled = (marker.get("state") == "accepted"
+                     and any(marker.get(field) == "true" for field in ("scheduled", "useStarted", "workerScheduled")))
+        terminal = marker.get("state") in {"completed", "failed", "rejected"}
+        drained = self.clear_workers_drained(marker) or terminal and not worker_reported
+        awaiting = worker_live or scheduled or (record["awaitingWorkers"] and not drained)
+        observed = (record["workObserved"] or awaiting or marker.get("state") == "completed"
+                    or any(marker.get(field) == "true" for field in ("pressed", "dispatched", "departureObserved",
+                                                                   "attacked", "hitObserved", "scheduled", "useStarted", "workerScheduled"))
+                    or bool(marker.get("handlerObserved") or marker.get("sourceWeapon"))
+                    or any((number(marker.get(field)) or 0) > 0 for field in (*counters, "attackSamples")))
+        unpressed = ((record["submission"].get("refusal") and not marker)
+                     or marker.get("state") in {"failed", "rejected"} and marker.get("pressed") == "false"
+                     and marker.get("dispatched") in {None, "false"}
+                     and not any(marker.get(field) for field in ("sourceId", "sourceName")))
+        disposition = ("awaiting_workers" if awaiting else "effect_unverified" if observed else
+                       "not_dispatched" if unpressed else "delivery_unverified")
+        return {**record, "ack": marker or None, "workObserved": observed,
+                "awaitingWorkers": awaiting, "workerCountersReported": worker_reported, "disposition": disposition}
+
+    def enter_native_death(self, entry):
+        self.native_death_entry = entry
+        self.death_presentation = self.last
+        self.primary_death_presentation = entry["primaryDeath"]
+        for interrupted in entry["interrupted"]:
+            self.remember_death_interruption(interrupted)
+        if self.blocked_action:
+            self.cancelled_tokens.add(self.blocked_action["token"])
+        self.pending = self.pending_ack = self.pending_dispatch_expiry = None
+        self.pending_use_observed = self.pending_guardian_entry_line = False
+        self.blocked_action = self.blocked_snapshot = self.gather_window = None
+        self.continuation_pending = self.continuation_failed = self.anomaly_departure = None
+        self.purchase_ready = self.required_use_ready = None
+
+    def remember_death_interruption(self, interrupted):
+        intent = interrupted["intent"]
+        self.death_interrupted_requests[intent["request"]] = interrupted
+        self.cancelled_tokens.add(intent["token"])
+
+    def observe_native_death(self, current):
+        for request, ack in current.acks.items():
+            record = self.death_interrupted_requests.get(request)
+            if record and ack != record["ack"]:
+                self.death_interrupted_requests[request] = self.update_death_interruption(record, ack)
+        if (self.native_death_entry and not self.primary_death_presentation
+                and self.stock_room_scope(current.world) == self.stock_room_scope(self.death_presentation.world)
+                and self.native_death_roster(current)):
+            self.primary_death_presentation = self.primary_death_dialogue(current, native=True)
+
+    def finish_native_death_line(self, queue, refusal):
+        # A real load can outrun the last line's ACK. Preserve it for later
+        # readback without crediting the advance or holding the return open.
+        if self.pending:
+            line = self.death_interruption(self.pending, {"queueRecord": queue, "refusal": refusal}, self.pending_ack,
+                                           observed=self.pending_use_observed)
+            self.remember_death_interruption(line)
+            self.pending = self.pending_ack = self.blocked_action = self.blocked_snapshot = None
+
     def death_arrival(self, current):
-        if self.primary_death_presentation and current.members != self.death_presentation.members:
+        if (self.primary_death_presentation or self.native_death_entry) and current.members != self.death_presentation.members:
             return None
         return self.stock_death_arrival(self.death_presentation, current)
 
@@ -2828,7 +2989,10 @@ class Evidence:
 
     def check_death_dialogue(self, before, current, offer, ack):
         primary = self.primary_death_presentation
-        require(self.death_dialogue_offer(before, primary) == offer and ack.get("reason") == "stock_dialogue_advanced",
+        native = bool(self.native_death_entry)
+        original = (self.native_death_dialogue_offer(before, original_line=True) if native
+                    else self.death_dialogue_offer(before, primary))
+        require(original == offer and ack.get("reason") == "stock_dialogue_advanced",
                 "Death presentation receipt lacks its original stock dialogue waiter")
         if self.is_unconfirmed(current):
             return False
@@ -2838,7 +3002,7 @@ class Evidence:
                 "Stock death dialogue changed its original room instance")
         world = current.world
         return (world.get("screen") == "Dialog" and (number(world.get("line")) or 0) > int(before.world["line"])
-                and (not primary or self.primary_death_dialogue(current, primary))
+                and (not primary or self.primary_death_dialogue(current, primary, native=native))
                 or world.get("screen") == "none" and world.get("waiter") in {None, "none"})
 
     def failed_gathering(self):
@@ -4576,7 +4740,7 @@ class Evidence:
                 require(prior == row, "Two loaded-room events reported for one generation")
         return result
 
-    def observe(self, current, event, queue=None):
+    def observe(self, current, event, queue=None, refusal=None):
         before = self.last
         require(current.identity and current.boot.get("intact") == "true"
                 and current.summary.get("stage") == "Campaign"
@@ -4640,6 +4804,7 @@ class Evidence:
         self.high_night = max(self.high_night, current.night or 0)
         self.record_arachne(current, events, event)
         old_history = len(self.history)
+        self.observe_native_death(current)
         self.observe_anomaly_departure(current, queue)
         self.check_continuation(current, event)
         self.check_action(current, events, event, queue)
@@ -4699,7 +4864,9 @@ class Evidence:
         self.record_story(before, current, event)
         self.record_palace_return(current)
         self.record_childhood(current)
-        if not self.pending and (loaded := self.death_arrival(current)):
+        if (not self.pending or self.native_death_entry) and (loaded := self.death_arrival(current)):
+            if self.native_death_entry:
+                self.finish_native_death_line(queue, refusal)
             arrival = {"before": self.death_presentation.world, "after": current.world, "loaded": loaded}
             if self.primary_death_presentation:
                 arrival.update(primaryDeath=self.primary_death_presentation, actors=current.actors,
@@ -4707,6 +4874,7 @@ class Evidence:
             self.death_returns.append(arrival)
             self.death_presentation = None
             self.primary_death_presentation = None
+            self.native_death_entry = None
         self.check_replay(current, event)
         if not before or current.semantic() != before.semantic() or len(self.history) != old_history or any(
                 row.get("kind") in {"room", "bossPhase"} for row in events):
@@ -5168,10 +5336,13 @@ class Journal:
                         "Prequeue refusal conflicts with an authority receipt; original intent remains unresolved")
             pending = self.evidence.pending
             queue = self.campaign_queue.get(pending[0]["request"]) if pending else None
-            self.evidence.observe(current, event, queue)
+            self.evidence.observe(current, event, queue, decline)
             self.latest = event
             if decline:
-                self.resolve_prequeue_refusal(current, event)
+                if decline["request"] in self.evidence.death_interrupted_requests:
+                    self.prequeue_rejection = None
+                else:
+                    self.resolve_prequeue_refusal(current, event)
         elif kind == "intent":
             require(event["intent"]["request"] not in self.expired_requests, "Expired request id cannot be reused")
             self.evidence.begin_action(event["intent"])
@@ -5308,6 +5479,12 @@ class Journal:
             self.recorded_clear_wave_retirements += 1
         elif kind == "failed_clear_death_presentation":
             self.evidence.retire_failed_clear_to_death_dialogue(event["retirement"])
+        elif kind == "stock_death_presentation":
+            entry = self.native_death_entry()
+            require(entry and event["presentation"] == entry,
+                    "Stock death presentation disagrees with the original room, party or interrupted action")
+            self.evidence.enter_native_death(entry)
+            self.prequeue_rejection = self.continuation_refused = None
         elif kind == "stock_death_return":
             require(self.recorded_death_returns < len(self.evidence.death_returns)
                     and event["arrival"] == self.evidence.death_returns[self.recorded_death_returns],
@@ -5328,6 +5505,9 @@ class Journal:
             if request is None and (match := re.match(r"queued env campaign ([^ ]+) ", event["message"])):
                 request = match[1]
             if request:
+                interrupted = self.evidence.death_interrupted_requests.get(request)
+                require(not interrupted or not interrupted["submission"].get("refusal"),
+                        "Queue receipt contradicts a definitive refusal before stock death")
                 require(not self.continuation_refused or request != self.continuation_refused["request"],
                         "Boss continuation queue receipt contradicts its definitive refusal")
                 require(request not in self.expired_requests and request not in self.evidence.dispatch_expiries
@@ -5362,6 +5542,24 @@ class Journal:
                 self.uncertain_submissions.add(intent["request"])
         else:
             require(kind in {"driver", "diagnosis", "result"}, f"Unknown transcript record {kind}")
+
+    def native_death_entry(self):
+        proof = self.evidence
+        current = proof.last
+        if not current or proof.death_presentation or not (roster := proof.native_death_roster(current)):
+            return None
+        interrupted = []
+        for pending, refusal, last_ack, observed in (
+                (proof.pending, self.prequeue_rejection, proof.pending_ack, proof.pending_use_observed),
+                (proof.continuation_pending, self.continuation_refused, proof.continuation_failed, False)):
+            if pending:
+                request = pending[0]["request"]
+                submission = dict(queueRecord=self.campaign_queue.get(request), queued=request in self.queued,
+                                  uncertain=request in self.uncertain_submissions, refusal=refusal)
+                ack = current.acks.get(request, last_ack)
+                interrupted.append(proof.death_interruption(pending, submission, ack, observed=observed))
+        return dict(origin=current.world, roster=roster, members=current.members,
+                    primaryDeath=proof.primary_death_dialogue(current, native=True), interrupted=interrupted)
 
     def exit_dispatch_expiry(self):
         proof = self.evidence
@@ -5574,6 +5772,7 @@ class Journal:
                       retiredFailedClearWaves=len(proof.clear_wave_retirements),
                       deathPresentationPending=proof.death_presentation.world if proof.death_presentation else None,
                       deathPresentationReturns=len(proof.death_returns),
+                      deathInterruptedRequests=list(proof.death_interrupted_requests.values()),
                       settledFailedClears=len(proof.clear_settlements),
                       observedGathering=len(proof.gather_outcomes), unverifiedGathering=unverified_gathers,
                       transcript=str(self.path), summary="\n".join(summary))
@@ -5933,8 +6132,8 @@ def drive(stage, journal, version):
                 journal.add("failed_clear_retirement", retirement=proof.clear_retirements[journal.recorded_clear_retirements])
             while journal.recorded_clear_wave_retirements < len(proof.clear_wave_retirements):
                 journal.add("failed_clear_wave_retirement", retirement=proof.clear_wave_retirements[journal.recorded_clear_wave_retirements])
-            if retirement := proof.failed_clear_death_offer():
-                journal.add("failed_clear_death_presentation", retirement=retirement)
+            if presentation := journal.native_death_entry():
+                journal.add("stock_death_presentation", presentation=presentation)
             while journal.recorded_death_returns < len(proof.death_returns):
                 journal.add("stock_death_return", arrival=proof.death_returns[journal.recorded_death_returns])
             while journal.recorded_clear_settlements < len(proof.clear_settlements):
@@ -5951,6 +6150,27 @@ def drive(stage, journal, version):
                 journal.add("dispatch_expiry", expiry=expiry)
             expiry_budget = journal.check_expiry_budget(expiry_budget)
             current = proof.last
+            if proof.native_death_entry or (not proof.death_presentation and proof.native_death_state(current)):
+                if not proof.native_death_entry:
+                    message = "Waiting for the original stock room and party during death."
+                elif proof.pending:
+                    intent = proof.pending[0]
+                    if intent is restart_intent and not proof.blocked_action:
+                        recover_pending(stage, journal, payload, current, intent)
+                        restart_intent = None
+                    message = "Waiting for the original death dialogue or the native return."
+                elif not proof.replay and payload.get("queued") is False and (line := proof.native_death_line(current)):
+                    dispatch(stage, journal, version, current, line["token"])
+                    message = None
+                else:
+                    message = "Waiting for the stock death dialogue, settled work or the four-player return."
+                if message:
+                    require(time.time() - max(proof.last_change, active_since) < PHASE_LIMIT["presentation"],
+                            "The stock death presentation or return has not progressed. Inspect the latest source and receipts.")
+                    journal.publish("running", message, version)
+                time.sleep(poll_delay)
+                payload = stage.call("status")
+                continue
             if (current.phase == "active" and current.world.get("hub") == "false"
                     and current.world.get("screen") == "none" and current.world.get("encounterState") == "active"):
                 # The authority publishes every frame, including gaps between waves.
