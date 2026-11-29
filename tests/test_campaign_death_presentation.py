@@ -323,6 +323,55 @@ class CampaignRequiredDialogueTest(unittest.TestCase):
         self.assertEqual(proof.history[-1]["ack"], unlinked.acks["fresh"])
         self.assertFalse(proof.required_use_recoveries)
 
+    def test_modern_chronos_offset_failure_reoffers_without_a_legacy_root(self):
+        text = "ChronosMeeting02"
+        offer = self.offer.replace(self.text, text)
+        proof = Evidence("fixture")
+        proof.last = self.report(f"campaignOffer=old-offer {offer} npcNavigationRevision=1")
+        proof.begin_action({**self.intent, "key": text})
+        failure = dict(self.failure, key=text, navigation="stock_npc_offset_walk", neutralized="true", dispatched="false")
+        stopped = self.report(ack=failure)
+        proof.check_action(stopped, stopped.events, {"at": 2}, queue=1)
+        recovery = proof.failed_required_dialogue(1)
+        self.assertEqual(recovery["npcRecovery"], "offset_unpressed")
+        self.assertNotIn("requiredUseRoot", recovery)
+
+        approach = "npcNavigation=stock_use npcRecovery=offset_unpressed distance=1031 directRange=390 stockRange=300"
+        fact = self.unstarted_fact().replace(self.text, text) + " " + approach
+        quote = f"campaignOffer=retry {offer} npcNavigationRevision=1 requiredUseRetryFor=old {approach}"
+        ready = self.report(quote, fact, ack=failure)
+        self.assertEqual(proof.required_use_token(ready, recovery), "retry")
+        for invalid in (self.report(quote, fact), self.report(quote, fact, ack={**failure, "neutralized": "false"}),
+                        self.report(quote.replace(text, self.text), fact, ack=failure),
+                        self.report(quote + " requiredUseRoot=invented", fact, ack=failure),
+                        self.report(quote, fact, f"campaignFact=text key={text} value=true", ack=failure)):
+            self.assertIsNone(proof.required_use_token(invalid, recovery))
+
+        proof.required_use_ready = recovery
+        proof.pending = proof.blocked_action = None
+        proof.last = ready
+        intent = {**self.intent, "key": text, "request": "native-use", "token": "retry", "requiredUseRetryFor": "old",
+                  "npcNavigation": "stock_use", "npcRecovery": "offset_unpressed"}
+        proof.begin_action(intent)
+        accepted = dict(intent, state="accepted", pressed="false", dispatched="false",
+                        distance="1031", directRange="390", stockRange="300")
+        walking = self.report(ack=accepted)
+        proof.check_action(walking, walking.events, {"at": 3})
+        far = self.report(ack={**accepted, "dispatched": "true"})
+        with self.assertRaisesRegex(Blocked, "original in-range stock Use"):
+            proof.check_action(far, far.events, {"at": 4})
+        receipt = dict(accepted, state="completed", pressed="false", dispatched="true", distance="376",
+                       reason="stock_npc_dialogue_observed", handlerObserved="UseNPC", sourceId="561902",
+                       sourceName=self.npc, dialogue=text, screen="Dialog", waiter="NarrativeLineNextInput")
+        not_opened = self.report(ack=receipt)
+        proof.check_action(not_opened, not_opened.events, {"at": 5})
+        self.assertEqual(proof.pending[0], intent)
+        opened = self.report(ack=receipt, phase="presentation", screen="Dialog", dialogue=text,
+                             dialogueSourceId="561902", dialogueSourceName=self.npc, line="91", waiter=receipt["waiter"])
+        proof.check_action(opened, opened.events, {"at": 6})
+        self.assertIsNone(proof.pending)
+        self.assertEqual(proof.history[-1]["key"], text)
+
     def test_both_opening_signatures_require_the_exact_native_callback_and_live_waiter(self):
         callback = dict(reason="stock_npc_dialogue_observed", pressed="true", dispatched="true",
                         sourceId="561902", sourceName=self.npc, handlerObserved="UseNPC",

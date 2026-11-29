@@ -860,8 +860,10 @@ class Evidence:
                     and intent.get("requiredUseRoot") == recovery.get("requiredUseRoot")
                     and offer["token"] == self.required_use_token(before, recovery),
                     "Only the freshly reoffered free stock pickup may proceed")
-            if recovery.get("requiredDialogue") and recovery.get("requiredUseRoot"):
+            if recovery.get("requiredDialogue") and (recovery.get("requiredUseRoot") or recovery.get("npcRecovery")):
                 require(intent.get("npcNavigation") == "stock_use", "Required dialogue intent omitted native direct Use")
+                require(intent.get("npcRecovery") == recovery.get("npcRecovery"),
+                        "Required dialogue intent omitted its modern offset-walk recovery")
             self.required_use_ready = None
         else:
             require(not {"requiredUseRetryFor", "requiredUseRoot"} & intent.keys()
@@ -1098,6 +1100,11 @@ class Evidence:
             require(ack.get("pressed") == "false" and self.chaos_trial_use_range(ack)
                     and all(ack.get(field) == offer.get(field) for field in (*CHAOS_TRIAL_USE_FIELDS, "requiredUseRoot")),
                     "Chaos Trial dispatch lacks the original in-range interactor and reward owner")
+        if offer.get("npcRecovery") == "offset_unpressed" and ack.get("dispatched") == "true":
+            require(ack.get("pressed") == "false" and self.required_dialogue_direct_range(ack)
+                    and all(ack.get(field) == offer.get(field) for field in
+                            ("requiredUseRetryFor", "requiredUseRoot", "npcNavigation", "npcRecovery", "directRange", "stockRange")),
+                    "Recovered NPC dispatch lacks the original in-range stock Use and unpressed offset link")
         chaos_exit = offer.get("purpose") == "chaosSecretExit"
         if chaos_exit and ack.get("dispatched") == "true":
             require(ack.get("pressed") == "false" and self.chaos_exit_range(ack, require_near=True)
@@ -2727,6 +2734,7 @@ class Evidence:
         terminal = self.blocked_snapshot
         offer, ack = self.blocked_action["offer"], self.blocked_action["ack"]
         if (offer.get("npcNavigation") == "stock_use" or intent.get("requiredUseRoot")
+                or offer.get("npcRecovery") is not None
                 or not self.required_dialogue_offer(offer)
                 or not source.actors or not number(source.world.get("required"))
                 or ack.get("state") != "failed" or ack.get("reason") != "stock_target_unreachable"
@@ -2741,6 +2749,7 @@ class Evidence:
                     if self.stock_room_scope(prior["before"]) == self.stock_room_scope(source.world)
                     and prior["offer"]["id"] == offer["id"]]
         root = intent.get("requiredUseRetryFor")
+        modern = not root and offer.get("npcNavigationRevision") == "1"
         if root:
             if (len(previous) != 1 or previous[0]["request"] != root or not previous[0].get("requiredDialogue")
                     or "requiredUseRoot" in previous[0] or self.required_dialogue_token(source, previous[0]) != intent["token"]
@@ -2749,10 +2758,17 @@ class Evidence:
                 return None
         elif previous:
             return None
+        if modern and (source.map != "F_PostBoss01" or source.world.get("encounter") != "Story_Chronos_01"
+                       or offer.get("object") != "NPC_Chronos_01"
+                       or ack.get("navigation") != "stock_npc_offset_walk" or ack.get("dispatched") != "false"
+                       or ack.get("neutralized") != "true" or ack.get("requiredUseRetryFor") is not None):
+            return None
         recovery = {"request": intent["request"], "offer": offer, "ack": ack, "before": source.world,
                     "actors": source.actors, "members": source.members, "identity": source.identity, "requiredDialogue": True}
         if root:
             recovery["requiredUseRoot"] = root
+        if modern:
+            recovery["npcRecovery"] = "offset_unpressed"
         return recovery
 
     def required_dialogue_token(self, snapshot, recovery):
@@ -2765,13 +2781,18 @@ class Evidence:
         expected = dict(value="stock_unstarted", id=original["id"], sourceName=original["object"],
                         handler="UseNPC", dialogue=original["key"], required="true", useable="true")
         root = recovery.get("requiredUseRoot")
-        navigation = "stock_use" if root else None
+        modern = recovery.get("npcRecovery")
+        navigation = "stock_use" if root or modern else None
         if root:
             first = next((prior for prior in self.required_use_recoveries
                           if prior["request"] == root and prior.get("requiredDialogue") and "requiredUseRoot" not in prior), None)
             if not first or snapshot.acks.get(root) != first["ack"] or snapshot.acks.get(request) != recovery["ack"]:
                 return None
             expected.update(requiredUseRoot=root, npcNavigation=navigation)
+        if modern:
+            if snapshot.acks.get(request) != recovery["ack"]:
+                return None
+            expected.update(npcRecovery=modern, npcNavigation=navigation)
         if (self.stock_room_scope(marker) != self.stock_room_scope(snapshot.world)
                 or any(marker.get(field) != value for field, value in expected.items())):
             return None
@@ -2779,10 +2800,11 @@ class Evidence:
                    if offer["token"] != original["token"] and offer["token"] not in self.cancelled_tokens
                    and offer.get("requiredUseRetryFor") == request and offer.get("npcNavigationRevision") == "1"
                    and offer.get("requiredUseRoot") == root and offer.get("npcNavigation") == navigation
+                   and offer.get("npcRecovery") == modern
                    and self.required_dialogue_offer(offer)
-                   and (not root or (self.required_dialogue_direct_range(offer)
-                                     and all(offer.get(field) == marker.get(field) for field in
-                                             ("distance", "directRange", "stockRange"))))
+                   and self.required_dialogue_navigation(offer)
+                   and (not navigation or all(offer.get(field) == marker.get(field) for field in
+                                               ("distance", "directRange", "stockRange")))
                    and all(offer[field] == original[field] for field in ("id", "object", "key"))]
         return matches[0] if len(matches) == 1 else None
 
@@ -2795,6 +2817,10 @@ class Evidence:
     def required_dialogue_navigation(self, offer):
         navigation = offer.get("npcNavigation")
         root, retry = offer.get("requiredUseRoot"), offer.get("requiredUseRetryFor")
+        modern = offer.get("npcRecovery")
+        if modern is not None:
+            return (modern == "offset_unpressed" and navigation == "stock_use" and root is None and bool(retry)
+                    and self.required_dialogue_direct_range(offer, require_near=False))
         if navigation is None:
             return root is None
         return (navigation == "stock_use" and (root is None and retry is None or bool(root and retry))
@@ -2820,7 +2846,7 @@ class Evidence:
                 and ack.get("reason") == "stock_npc_dialogue_observed"
                 and ack.get("pressed") == ("false" if direct else "true") and ack.get("dispatched") == "true"
                 and all(ack.get(field) == offer.get(field) for field in
-                        ("requiredUseRetryFor", "requiredUseRoot", "npcNavigation"))
+                        ("requiredUseRetryFor", "requiredUseRoot", "npcNavigation", "npcRecovery"))
                 and (not direct or (self.required_dialogue_direct_range(ack)
                                     and all(ack[field] == offer.get(field) for field in ("directRange", "stockRange"))))
                 and ack.get("sourceId") == offer["id"] and ack.get("sourceName") == offer["object"]
@@ -2829,6 +2855,8 @@ class Evidence:
                 "Required dialogue receipt lacks the original native NPC callback and waiter")
         return (self.stock_room_scope(current.world) == self.stock_room_scope(before.world)
                 and current.stock_room_ready() and current.bindings == before.actors and current.members == before.members
+                and (not offer.get("npcRecovery") or all(current.world.get(field) == before.world.get(field)
+                                                        for field in ("primarySeat", "primaryActor")))
                 and self.required_dialogue_waiter(current, ack))
 
     def check_required_dialogue_line(self, before, current, offer, ack, opened):
@@ -2840,6 +2868,8 @@ class Evidence:
                 "Required dialogue advance lacks its original stock line and waiter")
         if (self.stock_room_scope(world) != self.stock_room_scope(source) or not current.stock_room_ready()
                 or not before.bindings or current.bindings != before.bindings or current.members != before.members):
+            return False
+        if opened.get("npcRecovery") and any(world.get(field) != source.get(field) for field in ("primarySeat", "primaryActor")):
             return False
         return (self.required_dialogue_waiter(current, opened) and int(world["line"]) > int(source["line"])
                 or world.get("screen") == "none" and world.get("waiter") in {None, "none"}
@@ -5018,7 +5048,7 @@ def dispatch(stage, journal, version, current, token, *, following_guardian_chil
     intent.update({key: offer[key] for key in ("id", "offset", "category", "handler", "targetCategory", "targetOffset",
                                                "survivorSeat", "survivorActor", "clearSettled", "clearFallback", "spellName", "traitName", "sourceId",
                                                "grantAmount", "actorSeat", "actorId", "requiredUseRoot", "survivorExitRetryFor",
-                                               "spellOwnerSeat", "spellOwnerActor", "npcNavigation",
+                                               "spellOwnerSeat", "spellOwnerActor", "npcNavigation", "npcRecovery",
                                                *CHAOS_TRIAL_USE_FIELDS, "doorNavigation", "exitRetryFor", "exitRetryRoot")
                    if key in offer})
     if offer.get("method") == "guardianKill":
