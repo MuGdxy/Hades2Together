@@ -736,6 +736,69 @@ do
   environment.rom.game = original
 end
 
+-- H_PostBoss01 had two occupied stock markers. The finale also accepts
+-- three simultaneous guests in a room with no stock spawn markers.
+do
+  local original = environment.rom.game
+  local g, room = { SessionState = { MapLoads = 2 } }, { Name = "H_PostBoss01" }
+  environment.rom.game = g
+  local controller = environment.import("hack/game.lua").new()
+  controller.ActiveRoom = function() return room end
+  local points = {
+    [40000] = { X=6378.3779, Y=4053.1289 }, [11] = { X=6235.0229, Y=4122.0518 },
+    [12] = { X=5553.8218, Y=4472.8511 },
+  }
+  points[1000001], points[1000002] = points[11], points[12]
+  local stockPoints, serial, names, blocked = {11, 12}, 100, {}, false
+  g.GetIds = function() return stockPoints end
+  g.GetClosest = function(args) return (args.DestinationIds or stockPoints)[1] end
+  g.IdExists = function(args) return points[args.Id] ~= nil end
+  g.GetLocation = function(args) return points[args.Id] end
+  g.GetName = function(args) return names[args.Id] end
+  g.IsLocationBlocked = function(args)
+    assert(args.CheckUnits)
+    return blocked or (args.Id == 40000 and args.OffsetX == 128 and args.OffsetY == 0)
+  end
+  g.SpawnObstacle = function(args)
+    assert(args.Name == "InvisibleTarget" and args.Group == "Scripting")
+    serial = serial + 1
+    points[serial], names[serial] = { X=args.LocationX, Y=args.LocationY }, args.Name
+    return serial
+  end
+  g.Destroy = function(args)
+    assert(names[args.Id] == "InvisibleTarget")
+    points[args.Id], names[args.Id] = nil, nil
+  end
+  local function guest(seat, id)
+    return {room=room,load=2,id=id,seatId=seat,slot={connected=true,connectionGeneration=1}}
+  end
+  local b,c,d = guest(2,1000001), guest(3,1000002), guest(4)
+  controller.guestInputs = { [2]=b, [3]=c, [4]=d }
+  local fallback = assert(controller:GuestSpawnPoint(40000, d))
+  assert(fallback == d.spawnMarker and controller:GuestSpawnPoint(40000,d) == fallback and serial == 101)
+  assert(points[b.id] == points[11] and points[c.id] == points[12])
+  controller:ReleaseGuestSpawnPoint(d)
+  assert(not points[fallback] and not d.spawnMarker and d.slot.connectionGeneration == 1)
+  room.Name,stockPoints = "I_DeathAreaRestored", {}
+  b.id,c.id = nil,nil
+  for _, state in ipairs({b,c,d}) do state.pendingSpawn = assert(controller:GuestSpawnPoint(40000,state)) end
+  for _, pair in ipairs({{b,c},{b,d},{c,d}}) do
+    local a,z = points[pair[1].pendingSpawn], points[pair[2].pendingSpawn]
+    assert((a.X-z.X)^2 + (a.Y-z.Y)^2 > 80^2)
+  end
+  controller:ReleaseGuestSpawnPoint(b)
+  controller:ReleaseGuestSpawnPoint(c)
+  g.SessionState.MapLoads = 3
+  local reused = d.spawnMarker
+  names[reused] = "DifferentRoomObject"
+  controller:ReleaseGuestSpawnPoint(d)
+  assert(points[reused] and names[reused] == "DifferentRoomObject")
+  b.pendingSpawn,c.pendingSpawn,d.pendingSpawn = nil,nil,nil
+  blocked = true
+  assert(controller:GuestSpawnPoint(40000,d) == nil and serial == 104)
+  environment.rom.game = original
+end
+
 -- A combat reward is anchored by the yielding encounter call's actual return.
 -- A lookalike in the maps alone and an old call finishing after a load both fail.
 do

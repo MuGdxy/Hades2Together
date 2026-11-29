@@ -117,6 +117,7 @@ local function updateSeat(game, native, seat)
     state.token, state.offlineBatch = nil, nil
     state.reason = result.status or "retirement pending"
     if result.epoch == 0 then
+      if state.spawnMarker then game:ReleaseGuestSpawnPoint(state) end
       if keep and native.h2t_guest_capacity then
         -- The Lua table survives the native registry release. Read its final
         -- values after retirement even if stock unloaded the map first.
@@ -175,6 +176,7 @@ local function updateSeat(game, native, seat)
     end
     return
   end
+  if state.spawnMarker then game:ReleaseGuestSpawnPoint(state) end
   state.id, state.sawOwner, state.publication = result.id, true, result.publication
   local attached, reason = game:EnsureGuestActor(state)
   if not attached then

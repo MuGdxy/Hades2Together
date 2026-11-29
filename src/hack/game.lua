@@ -1817,6 +1817,16 @@ function Game:InputAllowed()
   return ok and allowed == true
 end
 
+function Game:ReleaseGuestSpawnPoint(state)
+  local g, point = rom.game, state.spawnMarker
+  state.spawnMarker = nil
+  -- Unloading a room destroys its markers; an ID may belong to the next map.
+  if point and self:ActiveRoom(g) == state.room and g.SessionState and g.SessionState.MapLoads == state.load
+    and g.IdExists({ Id = point }) and g.GetName({ Id = point }) == "InvisibleTarget" then
+    g.Destroy({ Id = point })
+  end
+end
+
 function Game:GuestSpawnPoint(hero, joining)
   local g = rom.game
   local occupied = {}
@@ -1826,22 +1836,27 @@ function Game:GuestSpawnPoint(hero, joining)
     if not g.IdExists({ Id = id }) then return false end
     local x, y = self:location(id)
     if not finite(x) or not finite(y) then return false end
-    occupied[x] = occupied[x] or {}
-    occupied[x][y] = true
+    occupied[#occupied + 1] = { x, y }
+    return true
+  end
+  local function separated(x, y, clearance)
+    for _, xy in ipairs(occupied) do
+      if (xy[1] - x)^2 + (xy[2] - y)^2 <= clearance * clearance then return false end
+    end
     return true
   end
   if not occupy(hero) then return end
   for _, guest in pairs(GuestInput.states(self)) do
     if guest ~= joining and guest.room == room and guest.load == load then
       -- Include offline actors and joins queued for the same native input return.
-      local id = guest.id or guest.pendingSpawn
+      local id = guest.id or guest.pendingSpawn or guest.spawnMarker
       if id and not occupy(id) then return end
     end
   end
   local function usable(point)
     if not stockId(point) or not g.IdExists({ Id = point }) then return false end
     local x, y = self:location(point)
-    return finite(x) and finite(y) and not (occupied[x] and occupied[x][y])
+    return finite(x) and finite(y) and separated(x, y, 0)
       and g.IsLocationBlocked({ Id=point, CheckUnits=true }) == false
   end
   local id = g.GetClosest({ Id = hero, DestinationName = "SpawnPoints", RequiredLocationUnblocked = true })
@@ -1854,6 +1869,31 @@ function Game:GuestSpawnPoint(hero, joining)
     local closest = g.GetClosest({ Id = hero, DestinationIds = available })
     for _, point in ipairs(available) do
       if point == closest then return point end
+    end
+  end
+  -- Story rooms may provide fewer original spawn markers than there are
+  -- guests. The stock guest owner still needs a real, free world object ID.
+  if not joining or type(g.SpawnObstacle) ~= "function" or type(g.Destroy) ~= "function"
+    or type(g.GetName) ~= "function" then return end
+  if joining.spawnMarker then
+    if usable(joining.spawnMarker) then return joining.spawnMarker end
+    self:ReleaseGuestSpawnPoint(joining)
+  end
+  local hx, hy = occupied[1][1], occupied[1][2]
+  for _, radius in ipairs({ 128, 224, 320 }) do
+    for octant = 0, 7 do
+      local angle = octant * math.pi / 4
+      local dx, dy = math.floor(radius * math.cos(angle) + 0.5), math.floor(radius * math.sin(angle) + 0.5)
+      if separated(hx + dx, hy + dy, 80) and g.IsLocationBlocked({ Id = hero,
+        OffsetX = dx, OffsetY = dy, CheckUnits = true }) == false then
+        local marker = g.SpawnObstacle({ Name = "InvisibleTarget", Group = "Scripting",
+          LocationX = hx + dx, LocationY = hy + dy })
+        if not stockId(marker) then return end
+        joining.spawnMarker = marker
+        local mx, my = self:location(marker)
+        if finite(mx) and finite(my) and separated(mx, my, 80) and usable(marker) then return marker end
+        self:ReleaseGuestSpawnPoint(joining)
+      end
     end
   end
 end
