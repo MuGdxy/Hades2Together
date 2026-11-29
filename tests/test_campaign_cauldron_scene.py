@@ -24,7 +24,9 @@ class NativeCauldronEvidenceTest(unittest.TestCase):
             lines = [f"cauldronWorld=1 scoped=true map=Hub_Main generation=1 instance=9 night=2 historyCount=1 "
                      f"completedRuns=1 screen={screen} menuInstance={step} menuReady=true cauldronId=558175",
                      f"cauldronFact=upgrade key={self.recipe} value={owned} added={owned} run={owned}",
-                     "stagePrerequisite=dialogue key=HecateAboutStormStop01 seeded=true current=true"]
+                     "stagePrerequisite=dialogue key=HecateAboutStormStop01 seeded=true current=true",
+                     "pid=1 endpoint=127.0.0.1:27780",
+                     "OK role=serve players=4 roster=1:PlayerA:up 2:PlayerB:up 3:PlayerC:up 4:PlayerD:up"]
             for name, amount in cost.items():
                 spent = amount if step >= 3 else 0
                 lines += [f"stagePrerequisite=resource key={name} seeded={amount} current={amount-spent}",
@@ -39,7 +41,8 @@ class NativeCauldronEvidenceTest(unittest.TestCase):
                 lines.append(f"cauldronAck=b kind=recipe key={self.recipe} state=completed reason=stock_component_dispatched token=c2")
             if step == 4:
                 lines.append(f"cauldronFact=purchased key={self.recipe} value=true registered=false sourceId=558175")
-            self.frames.append(dict(authority={"pid":"1","start":"2"}, players=actors, seq=step, snapshot="\n".join(lines)))
+            self.frames.append(dict(authority={"authority.pid":"1","authority-start.txt":"2"}, players=actors, seq=step,
+                                    snapshot="\n".join(lines)))
 
     def check(self):
         self.trace.write_text("\n".join(json.dumps(row) for row in self.frames) + "\n", encoding="utf8")

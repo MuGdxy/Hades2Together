@@ -54,6 +54,9 @@ def verify(trace, key, recipe, prerequisites):
         if len(worlds) != 1 or not present(worlds[0], map="Hub_Main", scoped="true"):
             continue
         world = worlds[0]
+        pid = frame["authority"].get("authority.pid", "")
+        require(pid.isdigit() and f"pid={pid} endpoint=127.0.0.1:27780" in snapshot.splitlines(),
+                "snapshot belongs to a different authority")
         flags = facts(snapshot, "upgrade")
         wallets = facts(snapshot, "resource")
         upgrade = flags.get(recipe, {})
@@ -63,6 +66,11 @@ def verify(trace, key, recipe, prerequisites):
                 continue
             require(present(world, completedRuns="1", historyCount="1"), "prior-run prerequisite differs")
             require(present(upgrade, value="false", added="false", run="false"), "upgrade was already owned")
+            require("OK role=serve players=4 roster=1:PlayerA:up 2:PlayerB:up 3:PlayerC:up 4:PlayerD:up"
+                    in snapshot.splitlines(), "original four-seat dedicated-server roster absent")
+            if key == "surface_cured":
+                require(present(facts(snapshot, "eligibility").get("OpeningGeneratedN.SurfacePenalty", {}), value="true"),
+                        "stock surface penalty was not eligible before purchase")
             seeds = rows(snapshot, "stagePrerequisite")
             require(any(present(row, stagePrerequisite="dialogue", key=dialogue, seeded="true", current="true")
                         for row in seeds), "stock dialogue prerequisite absent")
@@ -119,5 +127,9 @@ def verify(trace, key, recipe, prerequisites):
         before, after = quote[3][name], settled[1][name]
         notes.append(f"native settlement resource={name} before={before['value']} cost={cost} after={after['value']} "
                      f"lifetimeSpent={after['lifetimeSpent']} runSpent={after['runSpent']}")
+    if key == "surface_cured":
+        require(present(facts(frames[settled[0] - 1]["snapshot"], "eligibility").get("OpeningGeneratedN.SurfacePenalty", {}),
+                        value="false"), "stock surface curse still eligible after purchase")
+        notes.append("check=OpeningGeneratedN.SurfacePenalty eligibleBefore=true eligibleAfter=false")
     notes.append(f"native reopened={reopened} sameSource=true purchased=true repeatRegistered=false finalFour={final}")
     return notes, hashlib.sha256(data).hexdigest()

@@ -158,12 +158,12 @@ def read_segment(path, entries):
         start = next((i + 1 for i in range(end - 1, -1, -1) if lines[i].startswith("milestoneEvidence=")), 0)
         lines = lines[start:end]
         if status == "verified" and key in CAULDRON:
-            if source == "scene" and "trace" in evidence:
+            if source == "scene":
                 if __package__:
                     from .cauldron_scene import verify
                 else:
                     from cauldron_scene import verify
-                name = evidence["trace"]
+                name = evidence.get("trace")
                 if not isinstance(name, str) or not name:
                     raise ValueError(f"{path} must identify its native stage snapshots")
                 recipe, *prerequisites = CAULDRON[key]
