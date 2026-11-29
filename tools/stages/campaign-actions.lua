@@ -644,6 +644,35 @@ local function storyDialogue(ctx)
   end
 end
 
+local function deathDialogueReadback(ctx, facts)
+  local g, world, screen = ctx.g, ctx.world, ctx.screen
+  if config.stageName ~= "Campaign" or not ctx.load or world.hub or world.dream or world.primaryDown
+    or not world.handlingDeath or not world.heroDead or not ctx.hero or ctx.hero.Health ~= 0
+    or ctx.run.CurrentRoom ~= ctx.room or ctx.run.Hero ~= ctx.hero or not allConnected(ctx.game)
+    or not screen or screen.Name ~= "Dialog" or not g.ActiveScreens or g.ActiveScreens.Dialog ~= screen
+    or screen.SkipQuestStatusCheck ~= true or not g.PlayingTextLines
+    or not g.ScreenAnchors or not g.ScreenAnchors.DeathBacking or not g.ScreenAnchors.DeathBackground then return end
+  local waiter = "NarrativeLineNextInput"
+  local source, title = screen.Source, screen.ClipboardText
+  local dialogue = stateFor(ctx.game).dialogue
+  if type(source) ~= "table" or source.Name ~= "NPC_Moros_01" or type(source.ObjectId) ~= "number"
+    or not (g.ActiveEnemies and g.ActiveEnemies[source.ObjectId] == source)
+    or g.IdExists({ Id = source.ObjectId }) ~= true
+    or not source.DeathPresentationTextLineSets or not source.DeathPresentationTextLineSets[title]
+    or not dialogue or dialogue.screen ~= screen or dialogue.source ~= source or not dialogue.serial
+    or not (ctx.run.TextLinesRecord and ctx.run.TextLinesRecord[title])
+    or not g.HasWaitUntil or not g.HasWaitUntil(waiter) then return end
+  world.dialogueSourceId, world.dialogueSourceName = source.ObjectId, source.Name
+  fact(facts, "deathDialogue", title, "active", {
+    dialogue = title, line = dialogue.serial, waiter = waiter, screen = screen.Name,
+    sourceId = source.ObjectId, sourceName = source.Name,
+    primaryActor = ctx.hero.ObjectId, primarySeat = world.primarySeat,
+    generation = world.generation, instance = world.instance, night = world.night, map = world.map,
+    handler = "DeathPresentation", presentation = "DoomAppearancePresentation",
+    heroDead = true, handlingDeath = true, usedBlockDeath = world.usedBlockDeath,
+  })
+end
+
 local function anomalyEncounter(ctx)
   local encounter, world = ctx.encounter, ctx.world
   if config.stageName == "Campaign" and ctx.load and world.map:match("^B_Combat%d%d$")
@@ -1665,6 +1694,7 @@ local function collect(ctx, pendingClear)
   end
   if ctx.screen or g.PlayingTextLines then
     screenOffer(offers, facts, ctx)
+    deathDialogueReadback(ctx, facts)
   elseif world.inputAllowed and ctx.hero and game:PrimaryAlive(room, ctx.hero) and g.MapState then
     local map = g.MapState
     local seen = {}
