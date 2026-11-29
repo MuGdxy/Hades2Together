@@ -1765,6 +1765,23 @@ local function chronosApproachReadback(state, ctx, facts, offers)
     focus = ctx.world.focusedObject, nativeFocus = ctx.world.nativeFocus, pending = state.pending ~= nil })
 end
 
+local function recoveredPinClear(settled, ctx)
+  local prior, current = settled.primaryLease, ctx.encounterClearLease
+  if not prior or not current or not samePresentationRoom(settled.scope, ctx)
+    or ctx.world.usedBlockDeath ~= true or ctx.world.primaryDown or not ctx.world.inputAllowed
+    or current.encounter ~= prior.encounter or current.wave ~= settled.wave then return false end
+  local old, live = prior.world, current.world
+  -- The new lease already passed the native Fates eligibility and living
+  -- actor checks. The Pin must have restored the original primary in place.
+  if live.survivorSeat or live.attacker ~= old.attacker or live.attackerId ~= old.attackerId
+    or live.attackerId ~= ctx.world.primaryActor or live.attacker.Health ~= 1
+    or live.session ~= old.session or live.map ~= old.map or live.map.UsedBlockDeath ~= true then return false end
+  for seat = 1, 4 do
+    if current.roster[seat].id ~= prior.roster[seat].id then return false end
+  end
+  return true
+end
+
 local function refresh(state, ctx)
   local fallback = state.encounterClearFallback
   if fallback then
@@ -1807,6 +1824,7 @@ local function refresh(state, ctx)
     and (not samePresentationRoom(settled.scope, ctx) or ctx.encounter ~= (settled.parent or settled.action.subject))) then
     state.clearSettled, settled = nil, nil
   end
+  local pinRecovered = settled and recoveredPinClear(settled, ctx)
   chronosApproachReadback(state, ctx, facts, offers)
   for key, new in pairs(offers) do
     local old = same and state.offers[key]
@@ -1843,6 +1861,9 @@ local function refresh(state, ctx)
       and clearTarget.wave == fallback.wave and clearTarget.survivorSeat == fallback.lease.world.survivorSeat
       and (not clearTarget.survivorSeat or clearTarget.survivorActor == fallback.lease.world.attackerId) then
       new.fields.clearFallback = fallback.id
+    elseif pinRecovered and clearTarget and new.fields.method == "encounter"
+      and clearTarget.encounter == settled.action.subject then
+      new.fields.clearSettled = settled.id
     elseif settled and clearTarget and new.fields.survivorSeat and ctx.load == settled.scope.load
       and (not settled.parent and (new.fields.method == "encounter") == (introClear == true)
         or settled.parent and new.fields.method == "encounter" and new.fields.guardianParent == settled.parent.Name
@@ -3441,6 +3462,9 @@ local function pumpEncounterClear(state, request, ctx)
       row.lastWave = wave
       state.clearSettled = { id = row.request, scope = request.clearScope, action = request.clearAction, wave = wave,
         parent = lease.parent }
+      if row.workerStarted > 0 and not lease.parent and not lease.world.survivorSeat and not request.clearScope.world.usedBlockDeath then
+        state.clearSettled.primaryLease = lease
+      end
     end
     return finish(state, request, "failed", reason)
   end

@@ -258,6 +258,73 @@ local function runNativePinTimer(f)
   return timer, result
 end
 
+local function pinAttackerLoss(alreadyUsed)
+  local f = pinFixture(false)
+  local room = f.stock.CurrentRun.CurrentRoom
+  room.Name, f.game.roomLoad.name, f.game.map = "G_Combat19", "G_Combat19", "G_Combat19"
+  f.encounter.Name, f.encounter.CurrentWaveNum = "GeneratedG", 1
+  f.stock.EncounterData.GeneratedG = f.stock.EncounterData.GeneratedF
+  room.UsedBlockDeath, f.stock.MapState.UsedBlockDeath = alreadyUsed, alreadyUsed
+  f.game.PrimaryAlive = function(_, _, hero) return hero.Health > 0 end
+  local first, surviving = f.spawn(2, "Turtle"), f.spawn(3, "Turtle")
+  first.YieldKill = true
+  local offer = assert(encounterOffer(f))
+  assert(f.submit("pre-pin", offer.campaignOffer))
+  local worker = coroutine.create(f.scheduled[1])
+  assert(coroutine.resume(worker))
+  f.hero.Health = 0
+  assert(encounterAck(f, "pre-pin").workerInFlight == "1")
+  f.scheduled[2]()
+  room.UsedBlockDeath, f.stock.MapState.UsedBlockDeath = true, true
+  f.hero.Health = 1
+  assert(not encounterOffer(f) and encounterAck(f, "pre-pin").state == "accepted")
+  assert(coroutine.resume(worker) and first.IsDead and not surviving.IsDead)
+  local failed = encounterAck(f, "pre-pin")
+  assert(failed.state == "failed" and failed.reason == "stock_clear_attacker_changed"
+    and failed.workerStarted == "1" and failed.workerReturned == "1" and failed.workerSettled == "true"
+    and failed.workerPending == "0" and failed.workerInFlight == "0")
+  return f, surviving, offer
+end
+
+do
+  local f, surviving, retired = pinAttackerLoss(false)
+  local recover = assert(encounterOffer(f))
+  assert(recover.clearSettled == "pre-pin" and recover.wave == "1" and not recover.survivorSeat)
+  for _, row in ipairs(f.report()) do
+    assert(not row.clearSettled or row.method == "encounter")
+  end
+  assert(not f.submit("stale-pin", retired.campaignOffer))
+  assert(encounterOffer(f).campaignOffer == recover.campaignOffer)
+  assert(f.submit("recovered-pin", recover.campaignOffer) and #f.scheduled == 3)
+  f.submit("recovered-pin", recover.campaignOffer)
+  assert(#f.scheduled == 3)
+  f.scheduled[3]()
+  assert(surviving.IsDead and encounterAck(f, "pre-pin").state == "failed" and f.hero.Health == 1)
+  assert(not encounterOffer(f))
+  print("ok same primary Pin recovery links a single native clear after the prior worker drains")
+end
+
+for _, invalid in ipairs({
+  function(f) f.stock.IsGameStateEligible = function() return true end end,
+  function(f) f.stock.NamedRequirementsData = nil end,
+  function(f) f.stock.MapState.UsedBlockDeath = false end,
+  function(f) f.stock.CurrentRun.Hero = { ObjectId = f.hero.ObjectId, Health = 1 } end,
+  function(f) f.hero.Health = 2 end,
+  function(f) f.encounter.CurrentWaveNum = 2 end,
+  function(f) f.stock.SessionState.MapLoads = 43 end,
+  function(f) assert(Session.release(f.session, 4) and Session.join(f.session, "Player4", 4)) end,
+}) do
+  local f = pinAttackerLoss(false)
+  invalid(f)
+  local offer = encounterOffer(f)
+  assert(not offer or not offer.clearSettled)
+end
+
+do
+  local f = pinAttackerLoss(true)
+  assert(not assert(encounterOffer(f)).clearSettled)
+end
+
 do
   contains(retail("RequirementsData"), 'NamedRequirements = { "TrueFatesQuestCanBeCompleted" }')
   contains(combat, "CurrentRun.CurrentRoom.UsedBlockDeath = true")
