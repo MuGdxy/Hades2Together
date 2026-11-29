@@ -4,9 +4,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from tools.campaign.milestones import catalog, check_cauldron_settlement, collect, read_segment
-from tools.campaign.runner import Blocked, CREDITS, MILESTONES, load_milestone_journal
+from tools.campaign.runner import BOSS_ENCOUNTERS, Blocked, CREDITS, Evidence, MILESTONES, load_milestone_journal
 
 
 class CampaignMilestonesTest(unittest.TestCase):
@@ -24,6 +25,62 @@ class CampaignMilestonesTest(unittest.TestCase):
         self.assertEqual(main["underworld"]["campaign"]["status"], "missing")
         self.assertEqual([len(group) for group in report["guardians"].values()], [4, 4])
         self.assertEqual(report["guardians"]["underworld"][0]["campaign"]["evidence"]["record"], 7)
+        for route, names in {
+            "underworld": ("hecate", "scylla", "cerberus", "chronos"),
+            "surface": ("polyphemus", "eris", "prometheus", "typhon"),
+        }.items():
+            guardian_ids = [f"guardian_{name}" for name in names]
+            self.assertEqual(main[route]["guardians"], guardian_ids)
+            self.assertEqual([item["id"] for item in report["guardians"][route]], guardian_ids)
+            self.assertIn(f"-k test_{route}_route", main[route]["verify"])
+            self.assertEqual(main[route]["verifyScope"], "Journal aggregation fixtures only.")
+
+    def test_curse_entry_requires_its_story_script_selector(self):
+        with TemporaryDirectory() as folder, patch("tools.campaign.milestones.TESTS", Path(folder)):
+            script = Path(folder) / "campaign_milestone_story.lua"
+            script.write_text("local segments = {spear_used = spear}\n", encoding="utf-8")
+            self.assertIsNone(catalog()["surface_curse_witnessed"]["verify"])
+            script.write_text("local segments = {surface_curse_witnessed = surfaceCurse}\n", encoding="utf-8")
+            self.assertTrue(catalog()["surface_curse_witnessed"]["verify"].endswith(" surface_curse_witnessed"))
+
+    def test_underworld_route_requires_ordered_native_guardian_receipts(self):
+        self.assert_guardian_route("underworld", ("F", "G", "H", "I"))
+
+    def test_surface_route_requires_ordered_native_guardian_receipts(self):
+        self.assert_guardian_route("surface", ("N", "O", "P", "Q"))
+
+    def assert_guardian_route(self, route, order):
+        # Each case starts with a fresh reducer and supplies only room observations and receipts.
+        def replay(biomes, *, other_night=None, dream=None, unbound=None, no_receipt=None):
+            proof = Evidence("fixture")
+            for generation, biome in enumerate(biomes, 1):
+                encounter = sorted(BOSS_ENCOUNTERS[biome])[0]
+                world = {"encounter": encounter, "encounterState": "active",
+                         "dream": str(biome == dream).lower()}
+                snapshot = SimpleNamespace(generation=generation, night=4 if biome == other_night else 5,
+                                           map=f"{biome}_Boss01", world=world,
+                                           actors=[] if biome == unbound else ["1", "2", "3", "4"])
+                proof.record_boss(snapshot, [], {"seq": generation * 3})
+                world["encounterState"] = "complete"
+                proof.record_boss(snapshot, [], {"seq": generation * 3 + 1})
+                if biome != no_receipt:
+                    proof.clears.add((generation, encounter))
+                    proof.record_boss(snapshot, [], {"seq": generation * 3 + 2})
+            return proof
+
+        ordered = replay(order).milestones[route]
+        self.assertEqual([(boss["map"], boss["night"]) for boss in ordered],
+                         [(f"{biome}_Boss01", 5) for biome in order])
+        for name, biomes, options in (
+            ("missing guardian", order[:1] + order[2:], {}),
+            ("different nights", order, {"other_night": order[0]}),
+            ("wrong order", (order[1], order[0], *order[2:]), {}),
+            ("no clear receipt", order, {"no_receipt": order[-1]}),
+            ("dream guardian", order, {"dream": order[-1]}),
+            ("no four actor bindings", order, {"unbound": order[-1]}),
+        ):
+            with self.subTest(route=route, case=name):
+                self.assertNotIn(route, replay(biomes, **options).milestones)
 
     def test_journal_replay_repeats_without_trimming_the_partial_tail(self):
         with TemporaryDirectory() as folder:

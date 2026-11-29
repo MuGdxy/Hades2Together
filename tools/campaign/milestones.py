@@ -25,7 +25,8 @@ CAULDRON = {
     "time_stop": ("WorldUpgradeTimeStop", "dialogue:ChronosBossWonAgainstHim01", "resource:MixerIBoss=7",
                   "resource:MixerMythic=1"),
 }
-STORY_TESTS = ("spear_used", "typhon_after_storm_stop", "finale", "credits_started", "credits_finished")
+STORY_TESTS = ("surface_curse_witnessed", "spear_used", "typhon_after_storm_stop", "finale",
+               "credits_started", "credits_finished")
 
 MAIN = (
     ("fresh_opening", "Four seats in the fresh stock opening", "F_Opening01"),
@@ -62,10 +63,18 @@ def catalog():
         entries[key]["prepare"] = stage_prepare("Hub_Main", prerequisites=prerequisites)
         if (TESTS / "campaign_milestone_cauldron.ps1").is_file():
             entries[key]["verify"] = f".\\tests\\campaign_milestone_cauldron.ps1 -Milestone {key} -Id <id> -Prepare (omit -Prepare to reuse)"
-    if (TESTS / "campaign_milestone_story.lua").is_file():
+    story_test = TESTS / "campaign_milestone_story.lua"
+    if story_test.is_file():
+        source = story_test.read_text(encoding="utf-8-sig")
         for key in STORY_TESTS:
-            entries[key]["verify"] = f'texlua tests/campaign_milestone_story.lua "<Hades II>/Content/Scripts" {key}'
+            if re.search(rf"\b{key}\s*=", source):
+                entries[key]["verify"] = f'texlua tests/campaign_milestone_story.lua "<Hades II>/Content/Scripts" {key}'
     for route, guardians in GUARDIANS.items():
+        entries[route]["guardians"] = [f"guardian_{guardian.lower()}" for _, guardian in guardians]
+        if (TESTS / "test_campaign_milestones.py").is_file():
+            entries[route]["verify"] = ("python -B -m unittest discover -s tests -p test_campaign_milestones.py "
+                                        f"-k test_{route}_route")
+            entries[route]["verifyScope"] = "Journal aggregation fixtures only."
         for biome, guardian in guardians:
             key = f"guardian_{guardian.lower()}"
             entries[key] = {"id": key, "goal": f"{guardian} stock encounter and settled clear",
@@ -225,8 +234,12 @@ def print_checklist(report):
         print(f"{entry['id']} ({entry['goal']}) | {campaign['status']}{suffix} | {independent['status']}")
         if entry["prepare"]:
             print(f"  Prepare  {entry['prepare']['command']}")
+        if "guardians" in entry:
+            print(f"  Guardians in order  {', '.join(entry['guardians'])}")
         if entry["verify"] or not any(item.get("command") for item in independent["results"]):
             print(f"  Verify   {entry['verify'] or 'no independent verification entry'}")
+        if entry.get("verifyScope"):
+            print(f"    {entry['verifyScope']}")
         for item in independent["results"]:
             print(f"  {item['source']} {item['status']}  {item['artifact']}")
             for check in item.get("checks", []):
