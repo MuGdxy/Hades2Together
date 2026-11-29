@@ -904,7 +904,37 @@ end
 
 local exitObservers = { DeathAreaSwitchRoom = true, UseEscapeDoor = true, UseDreamRunDoor = true, AttemptUseDoor = true }
 
+local anomalyPresentationName = "ExitToAnomalyPresentation"
+
+local function anomalyDoor(g, door)
+  local destination = door and door.Room
+  return destination and destination.PrevRoomExitFunctionName == anomalyPresentationName
+    and type(destination.Name) == "string" and destination.Name:match("^B_Combat%d+$")
+    and door.InUse == true and g.MapState and g.MapState.OfferedExitDoors
+    and g.MapState.OfferedExitDoors[door.ObjectId] == door
+end
+
 local function observeNativeUse(state, g, name, source, args, current)
+  if name == anomalyPresentationName or name == "ExitToAnomalyPresentationReturned" or name == "LoadMap" then
+    local exit = state.anomalyExit
+    local run = g.CurrentRun
+    if not exit or run ~= exit.scope.run or run.Hero ~= exit.scope.hero
+      or g.SessionMapState ~= exit.scope.load.mapState or g.SessionState.MapLoads ~= exit.scope.world.generation then return end
+    if name == "LoadMap" then
+      local history = run.RoomHistory
+      if type(source) == "table" and source.Name == exit.destination.Name
+        and run.CurrentRoom == exit.destination and history and history[#history] == exit.scope.room
+        and (exit.presentationReturned or exit.adopted and g.ActiveScreens and not g.ActiveScreens.Dialog
+          and not g.HasWaitUntil("NarrativeLineNextInput")) then
+        exit.loadObserved = true
+      end
+    elseif source == run and args == exit.door and run.CurrentRoom == exit.scope.room
+      and exit.scope.room.Leaving == true and anomalyDoor(g, args) then
+      if name == anomalyPresentationName then exit.presentationObserved = true
+      elseif exit.presentationObserved then exit.presentationReturned = true end
+    end
+    return
+  end
   if name == "HandleUpgradeChoiceSelection" or name == "HandleUpgradeChoiceSelectionReturned"
     or name == "AddTraitToHeroReturned" then
     local request = state.pending
@@ -990,6 +1020,13 @@ local function observeNativeUse(state, g, name, source, args, current)
       if (move.action.fields.survivorExitRetryFor or move.action.fields.doorNavigation)
         and move.action.fields.destination == door.Room.Name then
         move.exitObserved.stockLeave = true
+      end
+      if move.exitObserved.handler == "AttemptUseDoor" and anomalyDoor(g, door)
+        and move.action.fields.destinationMode == "assigned" and move.action.fields.destination == door.Room.Name
+        and allConnected(move.scope.game) then
+        local row = state.pending.row
+        state.anomalyExit = { row = row, scope = move.scope, door = door, destination = door.Room }
+        row.sourceId, row.sourceName, row.handlerObserved = door.ObjectId, door.Name, "AttemptUseDoor"
       end
     end
     return
@@ -1077,6 +1114,8 @@ local function installObservers(state, g, game)
   bind("DisplayTextLine")
   bind("CloseRunClearScreen")
   bind("LeaveRoom")
+  bind(anomalyPresentationName, "ExitToAnomalyPresentationReturned")
+  bind("LoadMap")
   bind("AcceptAndCloseSpellScreen")
   bind("TradeScreenDecline", "TradeScreenDeclineReturned")
   bind("HandleUpgradeChoiceSelection", "HandleUpgradeChoiceSelectionReturned")
@@ -1550,6 +1589,106 @@ local function samePresentationRoom(scope, ctx)
   return ctx.load and ctx.load == scope.load and ctx.run == scope.run and ctx.room == scope.room
     and ctx.world.generation == scope.world.generation and ctx.world.night == scope.world.night
     and ctx.world.instance == scope.world.instance and not ctx.room.Leaving and sameMembers(scope, ctx)
+end
+
+local function sameAnomalyOrigin(scope, ctx)
+  return scope and ctx.load and ctx.load == scope.load and ctx.run == scope.run and ctx.room == scope.room
+    and ctx.hero == scope.hero and ctx.encounter == scope.encounter and not ctx.world.handlingDeath
+    and ctx.world.generation == scope.world.generation and ctx.world.night == scope.world.night
+    and ctx.world.instance == scope.world.instance and sameMembers(scope, ctx) and allConnected(ctx.game)
+end
+
+local function anomalyDialogue(state, ctx)
+  local g, screen, dialogue = ctx.g, ctx.screen, state.dialogue
+  local title = screen and screen.ClipboardText
+  local speaker = dialogue and dialogue.source
+  if (title == "ChronosAnomalyIntro01" or title == "ChronosAnomalyIntro01_B")
+    and screen == (g.ActiveScreens and g.ActiveScreens.Dialog)
+    and dialogue and dialogue.screen == screen and speaker and speaker == screen.Source
+    and speaker.Name == "NPC_Chronos_01" and g.ActiveEnemies and g.ActiveEnemies[speaker.ObjectId] == speaker
+    and g.IdExists({ Id = speaker.ObjectId }) == true and g.HasWaitUntil and g.HasWaitUntil("NarrativeLineNextInput") then
+    return dialogue, title
+  end
+end
+
+local function adoptAnomalyExit(state, ctx)
+  if state.pending or not sameAnomalyOrigin(state.scope, ctx) or ctx.room.Leaving ~= true
+    or ctx.world.heroDead or not anomalyDialogue(state, ctx) then return end
+  local records = state.publishedQuotes and state.publishedQuotes.records
+  local doors = ctx.g.MapState and ctx.g.MapState.OfferedExitDoors
+  local found
+  for _, row in ipairs(state.acks) do
+    local quote = records and records[row.token]
+    local door = quote and doors and doors[quote.id]
+    if row.kind == "exit" and row.state == "failed" and row.reason == "stock_exit_transition_unconfirmed"
+      and row.pressed == true and row.departureObserved == true and row.retryable == false
+      and row.generation == tostring(ctx.world.generation)
+      and quote and quote.kind == row.kind and quote.key == row.key and quote.generation == ctx.world.generation
+      and row.focus == quote.id and anomalyDoor(ctx.g, door) and door.Room.Name == row.key then
+      if found then return end
+      found = { row = row, scope = ctx, door = door, destination = door.Room, adopted = true }
+    end
+  end
+  return found
+end
+
+local function anomalyExitPresentation(state, ctx, offers, facts)
+  local exit = state.anomalyExit
+  if not exit then
+    exit = adoptAnomalyExit(state, ctx)
+    state.anomalyExit = exit
+    if not exit then return end
+  end
+  local world, origin = ctx.world, exit.scope.world
+  if ctx.run ~= exit.scope.run or ctx.hero ~= exit.scope.hero or not sameMembers(exit.scope, ctx)
+    or world.night ~= origin.night or world.handlingDeath or world.heroDead
+    or ctx.load and ctx.room ~= exit.scope.room and ctx.room ~= exit.destination then
+    state.anomalyExit = nil
+    return
+  end
+  local value = "departing"
+  local fields = { parentRequest = exit.row.request, doorId = exit.door.ObjectId, doorName = exit.door.Name,
+    handler = "AttemptUseDoor", presentation = anomalyPresentationName, destination = exit.destination.Name,
+    originGeneration = origin.generation, originNight = origin.night, originInstance = origin.instance,
+    originMap = origin.map, departureObserved = true }
+  if exit.loadObserved and ctx.load and ctx.room == exit.destination and ctx.load.name == fields.destination
+    and world.generation == origin.generation + 1 and type(world.instance) == "number"
+    and world.instance ~= origin.instance then
+    exit.arrived = true
+    value, fields.loadObserved = "arrived", true
+    fields.arrivedGeneration, fields.arrivedNight = world.generation, world.night
+    fields.arrivedInstance, fields.arrivedMap = world.instance, world.map
+  elseif sameAnomalyOrigin(exit.scope, ctx) and ctx.room.Leaving == true then
+    local dialogue, title = anomalyDialogue(state, ctx)
+    if dialogue and (exit.adopted or exit.presentationObserved) and anomalyDoor(ctx.g, exit.door) then
+      if exit.presentationScreen ~= dialogue.screen then
+        state.presentationSerial = (state.presentationSerial or 0) + 1
+        exit.presentationScreen, exit.screenInstance = dialogue.screen, state.presentationSerial
+      end
+      value = "dialogue"
+      fields.screenInstance, fields.line, fields.sourceId = exit.screenInstance, dialogue.serial, dialogue.source.ObjectId
+      fields.dialogue, fields.event = title, "NarrativeLineNextInput"
+      world.dialogue, world.waiter, world.line = title, fields.event, fields.line
+      world.screenInstance, world.sourceId = fields.screenInstance, fields.sourceId
+      if not exit.presentation and exit.lastPresentation ~= dialogue then
+        offer(offers, "advance", title, dialogue, nil, { mode = "notify", event = fields.event,
+          purpose = "anomalyExit", parentRequest = fields.parentRequest, screenInstance = fields.screenInstance,
+          line = fields.line, sourceId = fields.sourceId, doorId = fields.doorId, destination = fields.destination,
+          presentation = fields.presentation })
+        ctx.presentation = { parent = exit, subject = dialogue, screen = dialogue.screen }
+      end
+      if not ctx.presentation then
+        for key, action in pairs(offers) do
+          if action.kind == "advance" and action.subject == dialogue then offers[key] = nil end
+        end
+      end
+    elseif not exit.adopted and not exit.presentationObserved then
+      return
+    end
+  elseif not exit.loadObserved then
+    return
+  end
+  fact(facts, "anomalyExit", fields.parentRequest, value, fields)
 end
 
 spellSurvivor = function(start, ctx, lease)
@@ -2148,6 +2287,7 @@ local function refresh(state, ctx)
     offers = {}
     if config.stageName ~= "Guardian" or ctx.world.scoped then guardianPresentation(state, ctx, offers) end
   end
+  if config.stageName == "Campaign" then anomalyExitPresentation(state, ctx, offers, facts) end
   local upgraded = state.navigationRevision ~= navigationRevision
   state.navigationRevision = navigationRevision
   if upgraded then state.approachExhausted = {} end
@@ -2547,12 +2687,16 @@ local function pumpStockExit(state, request, ctx)
   local exit = move.exitObserved
   request.row.autoActivate = exit.auto or false
   request.row.departureObserved = true
+  local anomaly = state.anomalyExit
+  if anomaly and anomaly.row ~= request.row then anomaly = nil end
   if not sameMembers(move.scope, ctx) or not exit.route and ctx.run and ctx.run ~= move.scope.run
     or type(current) == "number" and (current < before or current > before + 1) then
     return finish(state, request, "failed", "stock_exit_transition_scope_changed")
   end
   if current == before then
     if ctx.load == move.scope.load and not move.released then submitSample(ctx, 0, 0) end
+    if anomaly and sameAnomalyOrigin(anomaly.scope, ctx) and anomaly.presentationObserved
+      and anomalyDialogue(state, ctx) then return end
   elseif ctx.load and current == before + 1 then
     local reason
     if exit.route then
@@ -2571,6 +2715,13 @@ local function pumpStockExit(state, request, ctx)
         or (move.action.fields.survivorExitRetryFor or move.action.fields.doorNavigation)
           and ctx.world.night ~= move.scope.world.night then
         return finish(state, request, "failed", "stock_exit_transition_wrong_destination")
+      end
+      if anomaly then
+        if not anomaly.arrived then
+          return finish(state, request, "failed", "stock_exit_transition_unconfirmed")
+        end
+        request.row.presentation, request.row.loadObserved = anomalyPresentationName, true
+        request.row.arrivedInstance = ctx.world.instance
       end
       reason = exit.auto and "stock_auto_transition_observed" or "stock_exit_arrival_observed"
     end
@@ -4122,8 +4273,12 @@ local function pumpGuardianPresentation(parent, ctx)
     row.state, row.reason = status, reason
     parent.presentation = nil
   end
-  if not samePresentationRoom(parent.clearScope, ctx) then
-    return settle("failed", "stock_guardian_presentation_scope_changed")
+  local anomaly = parent.door ~= nil
+  local sameRoom = anomaly and sameAnomalyOrigin(parent.scope, ctx)
+    or not anomaly and samePresentationRoom(parent.clearScope, ctx)
+  if not sameRoom and not (anomaly and parent.loadObserved and ctx.run == parent.scope.run
+    and sameMembers(parent.scope, ctx)) then
+    return settle("failed", anomaly and "stock_anomaly_presentation_scope_changed" or "stock_guardian_presentation_scope_changed")
   end
   local screens = g.ActiveScreens
   local observed
@@ -4142,13 +4297,15 @@ local function pumpGuardianPresentation(parent, ctx)
     end
   end
   if observed then
-    local world = ctx.world
+    local world = anomaly and parent.scope.world or ctx.world
     row.observedGeneration, row.observedNight = world.generation, world.night
     row.observedInstance, row.observedMap = world.instance, world.map
     return settle("completed", view.button and "stock_run_clear_closed" or "stock_dialogue_advanced")
   end
   request.polls = (request.polls or 0) + 1
-  if request.polls > 900 then settle("failed", "stock_guardian_presentation_unconfirmed") end
+  if request.polls > 900 then
+    settle("failed", anomaly and "stock_anomaly_presentation_unconfirmed" or "stock_guardian_presentation_unconfirmed")
+  end
 end
 
 local function dispatchGuardianPresentation(ctx, action, row)
@@ -4157,6 +4314,8 @@ local function dispatchGuardianPresentation(ctx, action, row)
   row.state, row.parentRequest, row.screenInstance = "accepted", fields.parentRequest, fields.screenInstance
   row.event, row.handler, row.id = fields.event, fields.handler, action.id
   row.line, row.sourceId = fields.line, fields.sourceId
+  row.purpose, row.doorId, row.destination = fields.purpose, fields.doorId, fields.destination
+  row.presentation = fields.presentation
   row.pressed, row.dispatched = false, false
   parent.lastPresentation = view.subject
   local request = { row = row, view = view }
@@ -4413,6 +4572,14 @@ function Campaign.write(report, game)
   local ctx = worldFor(game, g)
   local facts = refresh(state, ctx)
   if scope == "campaign" then restoreWeaponShop(state, ctx, facts) end
+  local anomaly = state.anomalyExit
+  if anomaly and anomaly.presentation then
+    local ok, reason = pcall(pumpGuardianPresentation, anomaly, ctx)
+    if not ok then
+      anomaly.presentation.row.state, anomaly.presentation.row.reason = "failed", reason
+      anomaly.presentation = nil
+    end
+  end
   if state.pending then
     local parent = state.pending
     if parent.presentation then
@@ -4481,6 +4648,7 @@ function Campaign.submit(game, verb, words)
     or (current.fields.method == "encounter" or current.fields.method == "guardianKill"
       or current.fields.clearFallback or current.fields.mode == "directCocoon"
       or current.fields.handler == tradeDeclineHandler
+      or current.fields.purpose == "anomalyExit"
       or current.fields.purpose == "chaosTrialPick"
       or current.fields.lootNavigation == "stock_use"
       or current.fields.doorNavigation == "stock_exit"
