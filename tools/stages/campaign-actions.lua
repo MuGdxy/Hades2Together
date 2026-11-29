@@ -1187,7 +1187,15 @@ local function observeNativeUse(state, g, name, source, args, current, originalH
     local run, door = source, args
     local move = observingObject(state, g, door)
     if move and move.exitObserved and run == move.scope.run and door.Room then
-      if not move.lease and not move.action.fields.doorNavigation then move.exitObserved.destination = door.Room.Name end
+      if move.action.fields.purpose == "guardianExit" then
+        if run.CurrentRoom == move.scope.room and move.action.fields.destination == door.Room.Name then
+          move.exitObserved.guardianDestination = door.Room
+          local row = state.pending.row
+          row.handlerObserved, row.sourceId, row.sourceName = move.exitObserved.handler, door.ObjectId, door.Name
+        end
+      elseif not move.lease and not move.action.fields.doorNavigation then
+        move.exitObserved.destination = door.Room.Name
+      end
       if (move.action.fields.survivorExitRetryFor or move.action.fields.doorNavigation)
         and move.action.fields.destination == door.Room.Name then
         move.exitObserved.stockLeave = true
@@ -1542,6 +1550,40 @@ local function pendingSurvivorUse(ctx)
   return down and down.usePending
 end
 
+local function guardianSettled(ctx)
+  local world = ctx.world
+  return world.scoped and world.encounterState == "complete" and not world.dream
+end
+
+local function guardianSettlementOffers(offers, facts, ctx)
+  local g, room = ctx.g, ctx.room
+  if not guardianSettled(ctx) or g.PlayingTextLines or not ctx.world.inputAllowed
+    or not ctx.hero or not ctx.game:PrimaryAlive(room, ctx.hero) or not g.MapState then return end
+  local map = g.MapState
+  for id, object in pairs(map.RoomRequiredObjects or {}) do
+    local handler = object.OnUsedFunctionName
+    if object.Name == room.ForcedReward and object.Name == room.ChosenRewardType and activeObstacle(ctx, object, id)
+      and (handler == "UseConsumableItem" or handler == "UseScyllaPearl")
+      and not object.AutoActivate and not object.BlockUse and not object.RespawnAfterUse
+      and zeroResourceCost(object.ResourceCosts) and zeroResourceCost(object.BaseResourceCosts)
+      and eligible(g, object, object.PurchaseRequirements) then
+      objectOffer(offers, facts, ctx, object, id)
+    end
+  end
+  if ctx.world.required ~= 0 or not room.ExitsUnlocked then return end
+  for id, door in pairs(map.OfferedExitDoors or {}) do
+    if door.Room and (not room.LinkedRoom or room.LinkedRoom == door.Room.Name) and room.ExitDoorRooms
+      and room.ExitDoorRooms[id] == door.Room.Name and doorHandler(door) == "AttemptUseDoor"
+      and not (door.AutoActivate or door.EncounterCost or door.HealthCost or door.ReturnToPreviousRoom
+        or door.ReturnToPreviousRoomName or door.ResourceCosts) then
+      objectOffer(offers, facts, ctx, door, id)
+    end
+  end
+  for _, action in pairs(offers) do
+    if action.kind == "exit" then action.fields.purpose = "guardianExit" end
+  end
+end
+
 local function collect(ctx, pendingClear)
   local g, game, world = ctx.g, ctx.game, ctx.world
   local offers, facts = {}, {}
@@ -1641,11 +1683,15 @@ local function collect(ctx, pendingClear)
     end
   end
   if guardian then
-    if ctx.screen and ctx.screen.Name == "Dialog" then
-      screenOffer(offers, facts, ctx)
-      for key, action in pairs(offers) do
-        if action.kind ~= "advance" then offers[key] = nil end
+    if ctx.screen then
+      if ctx.screen.Name == "Dialog" then
+        screenOffer(offers, facts, ctx)
+        for key, action in pairs(offers) do
+          if action.kind ~= "advance" then offers[key] = nil end
+        end
       end
+    else
+      guardianSettlementOffers(offers, facts, ctx)
     end
     if not next(offers) then
       world.reason = world.encounterState == "complete" and "stock_encounter_complete"
@@ -2961,7 +3007,8 @@ local function pumpStockExit(state, request, ctx)
   local before, current = move.scope.world.generation, ctx.world.generation
   local exit = move.exitObserved
   request.row.autoActivate = exit.auto or false
-  request.row.departureObserved = true
+  local guardianExit = move.action.fields.purpose == "guardianExit"
+  request.row.departureObserved = not guardianExit or exit.guardianDestination ~= nil
   local anomaly = state.anomalyExit
   if anomaly and anomaly.row ~= request.row then anomaly = nil end
   if not sameMembers(move.scope, ctx) or not exit.route and ctx.run and ctx.run ~= move.scope.run
@@ -2987,9 +3034,15 @@ local function pumpStockExit(state, request, ctx)
       reason = "stock_departure_observed"
     else
       if not exit.destination or ctx.load.name ~= exit.destination
-        or (move.action.fields.survivorExitRetryFor or move.action.fields.doorNavigation)
+        or (guardianExit or move.action.fields.survivorExitRetryFor or move.action.fields.doorNavigation)
           and ctx.world.night ~= move.scope.world.night then
         return finish(state, request, "failed", "stock_exit_transition_wrong_destination")
+      end
+      if guardianExit then
+        if ctx.room ~= exit.guardianDestination or ctx.hero ~= move.scope.hero then
+          return finish(state, request, "failed", "stock_exit_transition_unconfirmed")
+        end
+        request.row.arrivedInstance = ctx.world.instance
       end
       if anomaly then
         if not anomaly.arrived then
@@ -3119,7 +3172,7 @@ local function startStockWalk(ctx, move, request, range)
 end
 
 local function campaignTeleport(ctx)
-  return config.stageName == "Campaign" and type(ctx.g.Teleport) == "function"
+  return (config.stageName == "Campaign" or guardianSettled(ctx)) and type(ctx.g.Teleport) == "function"
     and type(ctx.g.IsLocationBlocked) == "function"
 end
 
