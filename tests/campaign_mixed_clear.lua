@@ -1549,4 +1549,112 @@ do
   end
 end
 
+do
+  local f, scylla, room = hecateFixture()
+  local encounter, stock = f.encounter, f.stock
+  room.Name, f.game.roomLoad.name, f.game.map = "G_Boss01", "G_Boss01", "G_Boss01"
+  room.H2TGuardianVariant = "Scylla"
+  encounter.Name, encounter.WipeEnemiesOnKill, encounter.UseGroupHealthBar = "BossScylla01", "Scylla", true
+  config.stageName, config.stageMap = "Guardian", room.Name
+  config.stageGuardian = { name = "Scylla", encounter = encounter.Name }
+  scylla.Name, scylla.Health, scylla.MaxHealth = "Scylla", 7750, 7750
+  scylla.OnDeathFunctionName, scylla.GroupHealthBarOwner = "ScyllaKillPresentation", true
+  local members = {}
+  stock.ActiveEnemies[scylla.ObjectId], stock.RequiredKillEnemies[scylla.ObjectId] = nil, nil
+  scylla.ObjectId = 557843
+  stock.ActiveEnemies[557843], stock.RequiredKillEnemies[557843], members[557843] = scylla, scylla, scylla
+  for _, band in ipairs({ { 558409, "SirenDrummer", 7100 }, { 569244, "SirenKeytarist", 5100 } }) do
+    local id, name, health = table.unpack(band)
+    local source = retail("EnemyData_" .. name)
+    contains(source, 'Groups = { "NPCs", "GroundEnemies" }')
+    contains(source, 'OnDeathFunctionName = "SirenKillPresentation"')
+    local unit = f.spawn(id, name)
+    unit.Encounter, unit.IsBoss = nil, true
+    unit.Groups = { "NPCs", "GroundEnemies" }
+    unit.Health, unit.MaxHealth, unit.AIStageActive, unit.AIEndHealthThreshold = health, health, 1, 0.5
+    unit.OnDeathFunctionName, unit.MusicStem = "SirenKillPresentation", name
+    stock.RequiredKillEnemies[id], members[id] = unit, unit
+  end
+  contains(retail("EncounterData_Boss"), 'GroupHealthBarTypes = { "Scylla", "SirenDrummer", "SirenKeytarist" }')
+  contains(combat, "DestroyRequiredKills( { BlockLoot = true, SkipIds = { victim.ObjectId } } )")
+  local ended, stinger, silenced = 0, 0, {}
+  local function noop() end
+  local env = setmetatable({
+    GetIdsByType = function(args) return args.Names and { 557843, 558409, 569244 } or {} end,
+    CheckRemoveGroupHealthBar = noop, SetAlpha = noop, SpawnObstacle = noop, wait = noop,
+    GetDistance = function() return 600 end,
+    Activate = function(args) assert(args.Names[1] == "EndConcert"); ended = ended + 1 end,
+    GenericBossKillPresentation = function(unit) assert(unit == scylla); stinger = stinger + 1 end,
+    GenericPresentation = function(_, args) silenced[args.SetSoundCueValues[1].Name] = true end,
+    ShallowCopyTable = function(source)
+      local copy = {}
+      for id, unit in pairs(source) do copy[id] = unit end
+      return copy
+    end,
+    Contains = function(ids, target) return ids[1] == target end,
+    thread = function(fn, ...) fn(...) end,
+  }, { __index = function(_, key) return stock[key] or _G[key] end })
+  local function bind(source, name, after)
+    local first = assert(source:find("function " .. name .. "(", 1, true))
+    local last = assert(source:find("function " .. after .. "(", first, true))
+    assert(load(source:sub(first, last - 1), "retail " .. name, "t", env))()
+  end
+  bind(encounterLogic, "SetupGroupHealthBar", "BoatRopeSwing")
+  bind(roomLogic, "DestroyRequiredKills", "DisableTrap")
+  local presentation = retail("PresentationBiomeG")
+  bind(presentation, "SirenKillPresentation", "SirenKillScreenEffects")
+  bind(presentation, "ScyllaKillPresentation", "ScyllaSpotlightPresentation")
+  stock.ScyllaKillPresentation = env.ScyllaKillPresentation
+  stock.AudioState, stock.GameState.ScyllaDefeatMusicRecord = { MusicName = "StockMusic" }, {}
+  encounter.GroupHealthBarTypes = { "Scylla", "SirenDrummer", "SirenKeytarist" }
+  env.SetupGroupHealthBar(encounter)
+  assert(encounter.GroupHealth == 19950)
+
+  -- Frozen views seq25 and seq35: the original damage stops after the
+  -- singer's first phase; both musicians retain their registered health.
+  scylla.AIStageActive, scylla.AIEndHealthThreshold = 1, 0.5
+  local initial = assert(f.game:CampaignKillTargets(42))
+  assert(#initial == 1 and initial.method == "guardianKill" and initial[1].unit == scylla)
+  scylla.Health, scylla.AIStageActive, scylla.AIEndHealthThreshold = 3874, 2, nil
+  encounter.GroupHealth, scylla.InvulnerableFlags = 16074, { Phase = true }
+  members[558409].NativeInvulnerable = true
+
+  -- Without the exact group-owner predicate, the stage must not fall back
+  -- to an invulnerable singer or independently dispatch either musician.
+  scylla.GroupHealthBarOwner = false
+  local blocked, _, reasons = f.game:CampaignKillTargets(42)
+  assert(#blocked == 0 and reasons[557843].reason == "enemy_invulnerable_flags")
+  scylla.GroupHealthBarOwner = true
+
+  local targets = assert(f.game:CampaignKillTargets(42))
+  assert(#targets == 1 and targets.method == "guardianKill" and targets[1].unit == scylla,
+    "the scoped Guardian stage omitted the native Scylla death entry")
+  stock.Damage = function() error("Guardian completion must use the native Kill callback") end
+  stock.Kill = function(unit, args)
+    assert(members[unit.ObjectId] == unit and not args.SkipOnDeathFunction)
+    if unit == scylla then
+      assert(args.AttackerTable == f.hero and args.triggeredById == 557843)
+      assert(scylla.InvulnerableFlags.Phase and encounter.WipeEnemiesOnKill == unit.Name)
+      env.DestroyRequiredKills({ BlockLoot = true, SkipIds = { unit.ObjectId } })
+    else
+      assert(args.BlockRespawns and args.SkipDeathWeapons)
+    end
+    room.Kills[unit.Name], unit.IsDead = 1, true
+    stock.ActiveEnemies[unit.ObjectId], stock.RequiredKillEnemies[unit.ObjectId] = nil, nil
+    env[unit.OnDeathFunctionName](unit, unit.OnDeathFunctionArgs)
+  end
+
+  local quote = assert(find(f.report(), "guardianOffer", "c1"))
+  assert(quote.method == "guardianKill" and quote.targetId == "557843")
+  assert(Campaign.submit(f.game, "guardian", { "env", "guardian", "scylla-native", "42", quote.guardianOffer }))
+  assert(#f.scheduled == 1)
+  f.scheduled[1]()
+  local ack = assert(find(f.report(), "guardianAck", "scylla-native"))
+  assert(ack.state == "completed" and ack.targetDead == "true" and ack.workerReturned == "1")
+  assert(next(stock.RequiredKillEnemies) == nil and next(stock.ActiveEnemies) == nil)
+  assert(silenced.SirenDrummer and silenced.SirenKeytarist and ended == 1 and stinger == 1)
+  assert(stock.GameState.ScyllaDefeatMusicRecord.StockMusic and not encounter.Completed)
+  print("ok scoped Guardian Scylla uses native band cleanup and concert end; encounter completion remains independent")
+end
+
 print("ok mixed Campaign clear uses installed retail armor/hit-shield consumption and scoped worker receipts")

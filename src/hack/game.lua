@@ -1080,7 +1080,7 @@ local function campaignKillMode(g, world, unit, encounter, continuous, guardianO
   if not encounter.InProgress or encounter.Completed then return nil, "enemy_encounter_inactive" end
   -- Kill performs stock wipe, child-encounter cleanup, dialogue and signaling.
   -- Do not wait for an AI stage or its damage threshold to become available.
-  if not continuous and config and config.stageName == "Campaign"
+  if not continuous and (Guardian.configuration(config) or config and config.stageName == "Campaign")
     and campaignGuardianDeath(g, world, unit, encounter) then return "kill", nil, false, nil, true end
   if encounter.PreSpawning and not unit.IsAggroed then return nil, "enemy_pre_spawn_not_aggroed" end
   if unit.RoomRequiredObject or (world.map.RoomRequiredObjects or {})[unit.ObjectId]
