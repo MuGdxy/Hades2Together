@@ -21,6 +21,14 @@ if arg[3] then
     assert(diagnostic:find(text, 1, true), text)
   end
 end
+if arg[4] then
+  file = assert(io.open(arg[4], "r"))
+  local offsets = file:read("*a")
+  file:close()
+  local ack = assert(offsets:match("campaignAck=rbe0392ad75be423d99a8e8aa906f62fa[^\r\n]*"))
+  for _, text in ipairs({ "token=c7804", "step=610", "distance=376", "pressed=false",
+    "dispatched=false", "neutralized=true", "navigation=stock_npc_offset_walk" }) do assert(ack:find(text, 1, true), text) end
+end
 
 local function find(rows, field, value)
   for _, row in ipairs(rows) do
@@ -34,8 +42,8 @@ local function quote(rows, kind)
   end
 end
 
-local function fixture()
-  local campaign = dofile(oldAdapter)
+local function fixture(stationary, firstVisit)
+  local campaign = dofile(firstVisit and "tools/stages/campaign-actions.lua" or oldAdapter)
   local session = Session.new("serve")
   config = { stageName = "Campaign", stageMap = "F_Opening01", stagePlayerSeats = {} }
   for seat = 1, 4 do
@@ -45,7 +53,7 @@ local function fixture()
   end
   local hero = { ObjectId = 40000 }
   local room = { Name = "F_PostBoss01", Encounter = { Name = "Story_Chronos_01", Completed = true } }
-  local npc = { ObjectId = 561902, Name = "NPC_Chronos_01", OnUsedFunctionName = "UseNPC",
+  local npc = { ObjectId = 561902, Name = "NPC_Chronos_01", OnUsedFunctionName = "UseNPC", ManualRecordUse = true,
     NextInteractLines = { Name = "ChronosFirstMeeting", OnQueuedFunctionName = "ChronosNPCSetup",
       OnQueuedFunctionArgs = { RequiredRoomInteraction = true } } }
   local mapState, screen, ready = {}, nil, false
@@ -55,19 +63,20 @@ local function fixture()
     MapState = { RoomRequiredObjects = { [npc.ObjectId] = npc } }, ActiveEnemies = { [npc.ObjectId] = npc },
     GameState = { UseRecord = {}, Resources = {}, TextLinesRecord = {} }, NotifyResultsTable = {},
     GetConfigOptionValue = function() return false end, GetUseTargetId = function() return -1 end,
-    IdExists = function() return true end, IsUseable = function() return true end,
+    IdExists = function() return true end, IsUseable = function() return true end, IsAlive = function() return true end,
     IsTextLineEligible = function() return true end,
     GetTopScreen = function() return screen end,
     HasWaitUntil = function(event) return event == "NarrativeLineNextInput" and ready end,
   }
   rom = { game = g }
   local load = { room = room, mapState = mapState, name = room.Name }
-  local x, y, tx, ty = 10981, 10219, 11338, 10340
-  local presses, calls, offsets = 0, 0, {}
+  local x, y, tx, ty = firstVisit and 10315 or 10981, 10219, 11338, 10340
+  local presses, calls, offsets, worker = 0, 0, {}, nil
   local game = { session = session, hostSeat = 1,
     ActiveRoom = function() return room end, LoadedRoom = function() return load end,
     NightStatus = function() return { phase = "active", generation = 20, roomId = 222 } end,
     InputAllowed = function() return screen == nil end, PrimaryAlive = function() return true end,
+    BindHero = function(_, seat) return seat == 1 and hero.ObjectId or nil end,
     ReadActors = function() return { enemies = {} } end,
     location = function(_, id) if id == hero.ObjectId then return x, y else return tx, ty end end,
   }
@@ -77,21 +86,23 @@ local function fixture()
     return px > 11000 and py < 10470
   end
   g.Halt = function() end
+  g.thread = function(fn) assert(not worker); worker = fn end
   g.Move = function(args)
     assert(args.Id == hero.ObjectId and args.DestinationId == npc.ObjectId)
     offsets[#offsets + 1] = { args.OffsetX, args.OffsetY }
-    if args.OffsetY >= 189 then
+    if not stationary and args.OffsetY >= 189 then
       x, y = tx + args.OffsetX, ty + args.OffsetY
       mapState.ActiveUseTarget = npc
     end
   end
   g.UseNPC = function(object, _, user)
-    assert(object == npc and user == hero and mapState.ActiveUseTarget == npc)
+    assert(object == npc and user == hero and (stationary or mapState.ActiveUseTarget == npc))
     calls = calls + 1
     screen = { Name = "Dialog", Source = npc, ClipboardText = npc.NextInteractLines.Name }
   end
   function game:SubmitInput(_, seat, sample)
     assert(seat == 1)
+    if firstVisit then x, y = x + 40 * sample.moveX, y + 40 * sample.moveY end
     if sample.buttons == 16 then
       presses = presses + 1
       g.UseNPC(npc, nil, hero)
@@ -111,6 +122,14 @@ local function fixture()
   local function submit(id, token)
     return campaign.submit(game, "campaign", { "env", "campaign", id, "222", token })
   end
+  local visit = { g = g, npc = npc, offsets = offsets, publish = publish, submit = submit,
+    reload = function() campaign = dofile("tools/stages/campaign-actions.lua") end,
+    wait = function(source) screen.Source, ready = source, true end,
+    runWorker = function() assert(worker); worker() end,
+    queued = function() return worker ~= nil end,
+    moveAway = function() x = x - 200 end,
+    calls = function() return calls, presses end }
+  if firstVisit then return visit end
   local old = assert(quote(publish(), "dialogue"))
   assert(old.required == "true" and old.focused == "false" and old.distance == "376")
   assert(submit("original", old.campaignOffer))
@@ -119,10 +138,67 @@ local function fixture()
   local failed = assert(find(rows, "campaignAck", "original"))
   assert(failed.reason == "stock_target_unreachable" and failed.pressed == "false" and calls == 0)
   assert(not quote(rows, "dialogue"))
-  return { g = g, npc = npc, old = old, failed = failed, offsets = offsets, publish = publish, submit = submit,
-    reload = function() campaign = dofile("tools/stages/campaign-actions.lua") end,
-    wait = function(source) screen.Source, ready = source, true end,
-    calls = function() return calls, presses end }
+  visit.old, visit.failed = old, failed
+  return visit
+end
+
+for _, moveAfterQuote in ipairs({ false, true }) do
+  local f = fixture(true)
+  f.reload()
+  local walk = assert(quote(f.publish(), "dialogue"))
+  assert(f.submit("offset", walk.campaignOffer))
+  local rows
+  for _ = 1, 1855 do rows = f.publish() end
+  local offset = assert(find(rows, "campaignAck", "offset"))
+  assert(offset.pressed == "false" and offset.dispatched == "false" and offset.neutralized == "true",
+    table.concat({offset.state or "unknown", offset.reason or "unknown", offset.navigation or "none",
+      offset.pressed or "none", offset.dispatched or "none", offset.neutralized or "none"}, "/"))
+  assert(offset.reason == "stock_target_unreachable" and offset.navigation == "stock_npc_offset_walk")
+  if moveAfterQuote then
+    f.moveAway()
+    assert(not quote(f.publish(), "dialogue"))
+    break
+  end
+  local direct = assert(quote(rows, "dialogue"))
+  assert(direct.npcNavigation == "stock_use" and direct.requiredUseRoot == "original"
+    and direct.requiredUseRetryFor == "offset" and direct.distance == "376" and direct.directRange == "390")
+  assert(f.submit("direct", direct.campaignOffer))
+  f.publish()
+  f.publish()
+  local walks = #f.offsets
+  f.runWorker()
+  assert(#f.offsets == walks and f.calls() == 1 and select(2, f.calls()) == 0)
+  assert(find(f.publish(), "campaignAck", "direct").state == "accepted")
+  f.wait(f.npc)
+  rows = f.publish()
+  local verified = assert(find(rows, "campaignAck", "direct"))
+  assert(verified.state == "completed" and verified.reason == "stock_npc_dialogue_observed")
+  assert(verified.pressed == "false" and verified.dispatched == "true" and verified.distance == "376")
+  assert(verified.requiredUseRoot == "original" and verified.requiredUseRetryFor == "offset")
+  assert(verified.sourceId == "561902" and quote(rows, "advance") and not f.submit("direct-again", direct.campaignOffer))
+  local after = assert(find(rows, "campaignAck", "offset"))
+  for key, value in pairs(offset) do assert(after[key] == value) end
+end
+
+do
+  local f = fixture(true, true)
+  local first = assert(quote(f.publish(), "dialogue"))
+  assert(first.npcNavigation == "stock_use" and tonumber(first.distance) > tonumber(first.directRange))
+  assert(not first.requiredUseRetryFor and not first.requiredUseRoot and f.submit("first-visit", first.campaignOffer))
+  f.publish()
+  assert(f.g.GetDistance() > 390 and not f.queued() and f.calls() == 0)
+  for _ = 1, 25 do
+    f.publish()
+    if f.queued() then break end
+  end
+  assert(f.g.GetDistance() <= 390 and f.queued())
+  f.runWorker()
+  assert(f.calls() == 1 and select(2, f.calls()) == 0 and #f.offsets == 0)
+  f.wait(f.npc)
+  local ack = assert(find(f.publish(), "campaignAck", "first-visit"))
+  assert(ack.state == "completed" and ack.reason == "stock_npc_dialogue_observed")
+  assert(ack.npcNavigation == "stock_use" and ack.pressed == "false" and ack.dispatched == "true")
+  assert(not ack.requiredUseRetryFor and not ack.requiredUseRoot)
 end
 
 do
