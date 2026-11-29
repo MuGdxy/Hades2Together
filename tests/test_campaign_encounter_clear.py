@@ -71,6 +71,77 @@ def survivor_after_failure(current_wave, link, **receipt_fields):
     return Snapshot(dict(snapshot=raw, players=original.players))
 
 
+class CampaignAnomalyCaptureTest(unittest.TestCase):
+    def capture_frame(self, state, *, progress=None, quote=None, ack=None, capture_id="5", actor="101"):
+        base = report(map_name="B_Combat06", required=1)
+        raw = base.raw.replace("GeneratedF", "GeneratedAnomalyB")
+        fact = ("campaignFact=anomalyCapture key=GeneratedAnomalyB "
+                f"value={state} generation=68 instance=70 night=10 map=B_Combat06 actorSeat=1 actorId={actor}")
+        if progress is not None:
+            fact += f" captureProgress={progress} captureId={capture_id}"
+        return Snapshot(dict(snapshot="\n".join((raw, fact, quote or "", ack or "")), players=base.players))
+
+    def test_anomaly_switch_and_one_circle_follow_precede_combat_and_reward(self):
+        start = ("campaignOffer=start kind=interact key=CapturePointSwitch mode=use object=CapturePointSwitch "
+                 "purpose=anomalyStart required=true handler=StartCapturePointEncounter useApproachRange=120 "
+                 "id=4 actorSeat=1 actorId=101")
+        follow = ("campaignOffer=follow kind=move key=CapturePoint mode=anomalyCapture purpose=anomalyCapture "
+                  "required=true id=5 captureId=5 actorSeat=1 actorId=101")
+        opened = ("campaignAck=rs request=rs state=completed generation=68 token=start kind=interact "
+                  "key=CapturePointSwitch reason=stock_anomaly_started purpose=anomalyStart "
+                  "sourceName=CapturePointSwitch sourceId=4 handlerObserved=StartCapturePointEncounter "
+                  "captureId=5 captureProgress=15 pressed=true actorSeat=1 actorId=101")
+        proof = Evidence("fixture")
+        proof.last = self.capture_frame("waiting", quote=start)
+        self.assertEqual(next_action(proof.policy_view(proof.last), "main", ())["token"], "start")
+        proof.begin_action(dict(request="rs", token="start", generation="68", kind="interact", key="CapturePointSwitch",
+                                id="4", handler="StartCapturePointEncounter", at=1, actorSeat="1", actorId="101"))
+        pending = self.capture_frame("waiting", ack=opened)
+        proof.check_action(pending, [], {"at": 2})
+        self.assertIsNotNone(proof.pending)
+        active = self.capture_frame("active", quote=follow, progress="16.0", ack=opened)
+        proof.check_action(active, [], {"at": 3})
+        self.assertIsNone(proof.pending)
+        proof.last = active
+        self.assertEqual(next_action(proof.policy_view(active), "main", proof.history)["token"], "follow")
+        wrong_circle = self.capture_frame("active", quote=follow, progress="16.0", capture_id="6")
+        self.assertEqual(next_action(proof.policy_view(wrong_circle), "main", proof.history)["op"], "wait")
+        proof.begin_action(dict(request="rm", token="follow", generation="68", kind="move", key="CapturePoint",
+                                id="5", at=4, actorSeat="1", actorId="101"))
+        completed = ("campaignAck=rm request=rm state=completed generation=68 token=follow kind=move key=CapturePoint "
+                     "reason=stock_anomaly_capture_completed purpose=anomalyCapture "
+                     "captureId=5 captureProgress=100.0 actorSeat=1 actorId=101")
+        match = self.capture_frame("active", progress="99.0", ack=completed)
+        proof.check_action(match, [], {"at": 5})
+        self.assertIsNotNone(proof.pending)
+        reward = ("campaignOffer=reward kind=interact key=StackUpgrade id=6 required=true mode=use "
+                  "handler=UseLoot object=StackUpgrade")
+        settled = self.capture_frame("complete", progress="100", quote=reward, ack=completed)
+        proof.check_action(settled, [], {"at": 6})
+        self.assertIsNone(proof.pending)
+        self.assertEqual(proof.history[-1]["ack"]["reason"], "stock_anomaly_capture_completed")
+        self.assertNotIn("reward", {row["token"] for row in proof.history})
+
+    def test_anomaly_native_failure_is_retained_without_repeating_circle(self):
+        follow = ("campaignOffer=follow kind=move key=CapturePoint mode=anomalyCapture purpose=anomalyCapture "
+                  "required=true id=5 captureId=5 actorSeat=1 actorId=101")
+        failed = ("campaignAck=rm request=rm state=failed generation=68 token=follow kind=move key=CapturePoint "
+                  "reason=stock_anomaly_capture_failed purpose=anomalyCapture "
+                  "captureId=5 captureProgress=0.0 actorSeat=1 actorId=101")
+        proof = Evidence("fixture")
+        proof.last = self.capture_frame("active", quote=follow, progress="2")
+        proof.begin_action(dict(request="rm", token="follow", generation="68", kind="move", key="CapturePoint",
+                                id="5", at=1, actorSeat="1", actorId="101"))
+        proof.check_action(self.capture_frame("failed", progress="0", ack=failed, actor="102"), [], {"at": 2})
+        self.assertIsNotNone(proof.pending)
+        result = self.capture_frame("failed", quote=follow, progress="0", ack=failed)
+        proof.check_action(result, [], {"at": 3})
+        self.assertIsNone(proof.pending)
+        self.assertEqual(proof.failures[-1]["request"], "rm")
+        self.assertFalse(proof.history)
+        self.assertFalse(proof.action_source(result, result.offered["follow"]))
+
+
 class CampaignEncounterClearTest(unittest.TestCase):
     def begin(self):
         proof = Evidence("fixture")

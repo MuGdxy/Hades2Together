@@ -413,6 +413,12 @@ def _choose(view, target, history, facts, milestones):
             return {"op": "done"}
 
     claim = first("claim", lambda offer: offer.get("seat") in {"2", "3", "4"})
+    if phase == "active" and room.startswith("B_Combat") and world.get("encounter") == "GeneratedAnomalyB":
+        capture = facts.get(("anomalyCapture", "GeneratedAnomalyB"))
+        if capture not in {"complete", "failed"}:
+            action = (first("interact", lambda offer: offer.get("purpose") == "anomalyStart") if capture == "waiting"
+                      else first("move", lambda offer: offer.get("purpose") == "anomalyCapture") if capture == "active" else None)
+            return _take(action) if action else _wait("waiting for the native Anomaly switch or capture circle")
     if claim:
         return _take(claim)
     reward_choice = first("spell") or first("boon")

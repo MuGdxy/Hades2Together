@@ -672,6 +672,11 @@ class Evidence:
         return []
 
     def action_source(self, snapshot, offer):
+        if offer.get("purpose") in {"anomalyStart", "anomalyCapture"}:
+            return self.anomaly_capture_source(snapshot, offer)
+        if (snapshot.phase == "active" and snapshot.world.get("encounter") == "GeneratedAnomalyB"
+                and self.anomaly_capture_fact(snapshot).get("value") not in {"complete", "failed"}):
+            return False
         if self.guardian_entry and not snapshot.actors:
             return self.guardian_entry_line(snapshot, offer)
         if snapshot.world.get("screen") == "TradeScreen" or offer.get("handler") == "TradeScreenDecline":
@@ -814,6 +819,9 @@ class Evidence:
             require(all(intent.get(field) == offer.get(field) for field in (*MAX_HEALTH_USE_FIELDS, "id", "handler")),
                     "Max health intent disagrees with its original native drop, interactor or owner")
         require(not self.deferred_approach(before, offer), "This optional stock approach is deferred for the current room visit")
+        if offer.get("purpose") in {"anomalyStart", "anomalyCapture"}:
+            require(all(intent.get(key) == offer.get(key) for key in ("id", "handler", "actorSeat", "actorId")),
+                    "Anomaly intent disagrees with the original target or primary actor")
         require(self.fresh_gathering_offer(before, offer), "This stock gathering site needs a verified lower health")
         require(self.valid_clear_restart(before, offer), "Clear requires a fresh stock offer linked to the settled request")
         if offer.get("clearSettled"):
@@ -923,6 +931,78 @@ class Evidence:
                 and all(fact.get(key) == value for key, value in expected.items())):
             return fact
         return {}
+
+    @staticmethod
+    def anomaly_capture_progress(value):
+        if re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,15})?", value or ""):
+            return float(value)
+        return None
+
+    def anomaly_capture_fact(self, snapshot):
+        world = snapshot.world
+        encounter = world.get("encounter")
+        if encounter != "GeneratedAnomalyB" or not snapshot.map.startswith("B_Combat"):
+            return {}
+        fact = snapshot.stock_fact("anomalyCapture", encounter)
+        seat, actor = world.get("primarySeat"), world.get("primaryActor")
+        if (self.stock_room_scope(fact) == self.stock_room_scope(world)
+                and seat in SEATS and number(actor)
+                and (fact.get("actorSeat"), fact.get("actorId")) == (seat, actor)):
+            return fact
+        return {}
+
+    def anomaly_capture_source(self, snapshot, offer):
+        world = snapshot.world
+        fact = self.anomaly_capture_fact(snapshot)
+        if (not fact or not snapshot.members or not snapshot.stock_room_ready() or snapshot.phase != "active"
+                or world.get("inputAllowed") != "true" or world.get("screen") != "none"
+                or any(world.get(key) != "false" for key in ("dream", "hub", "heroDead", "handlingDeath", "primaryDown"))
+                or offer.get("required") != "true" or not free_stock_use(offer) or not number(offer.get("id"))
+                or any(offer.get(key) != fact[key] for key in ("actorSeat", "actorId"))):
+            return False
+        slot = snapshot.slots[fact["actorSeat"]]
+        hero = snapshot.heroes.get(fact["actorId"], {})
+        if (slot.get("actor") != fact["actorId"] or slot.get("inputBound") != "true"
+                or slot.get("eligible") != "true" or hero.get("alive") != "true" or hero.get("seat") != fact["actorSeat"]):
+            return False
+        if offer["purpose"] == "anomalyStart":
+            return (offer.get("kind") == "interact" and offer.get("key") == offer.get("object") == "CapturePointSwitch"
+                    and offer.get("mode") == "use" and offer.get("handler") == "StartCapturePointEncounter"
+                    and offer.get("useApproachRange") == "120" and fact.get("value") == "waiting")
+        progress = self.anomaly_capture_progress(fact.get("captureProgress"))
+        return (offer.get("kind") == "move" and offer.get("key") == "CapturePoint" and offer.get("mode") == "anomalyCapture"
+                and offer["id"] == offer.get("captureId") == fact.get("captureId") and fact.get("value") == "active"
+                and progress is not None and 0 < progress < 100)
+
+    def anomaly_capture_effect(self, before, current, offer, ack):
+        opening = offer["purpose"] == "anomalyStart"
+        purpose = offer["purpose"]
+        require(ack.get("purpose") == purpose and number(ack.get("captureId"))
+                and all(ack.get(key) == offer[key] for key in ("actorSeat", "actorId")),
+                "Anomaly capture receipt lacks the original circle or primary actor")
+        fact = self.anomaly_capture_fact(current)
+        if (self.stock_room_scope(current.world) != self.stock_room_scope(before.world)
+                or ack.get("captureId") != fact.get("captureId")
+                or any(ack.get(key) != fact.get(key) for key in ("actorSeat", "actorId"))):
+            return False
+        progress = self.anomaly_capture_progress(fact.get("captureProgress"))
+        if opening:
+            require(ack.get("reason") == "stock_anomaly_started"
+                    and ack.get("sourceId") == offer["id"] and ack.get("sourceName") == offer["object"]
+                    and ack.get("handlerObserved") == offer["handler"] and ack.get("pressed") == "true",
+                    "Anomaly start receipt lacks the original stock use")
+            observed = self.anomaly_capture_progress(ack.get("captureProgress"))
+            return (fact.get("value") == "active" and observed is not None and 0 < observed < 100
+                    and progress is not None and 0 < progress < 100
+                    and current.world.get("waiter") != "StartCapturePoint")
+        failed = ack["state"] == "failed"
+        outcome = "failed" if failed else "complete"
+        reason = "stock_anomaly_capture_failed" if failed else "stock_anomaly_capture_completed"
+        require(ack.get("reason") == reason and ack.get("captureId") == offer["id"],
+                "Anomaly capture receipt lacks the original stock outcome")
+        return (fact.get("value") == outcome and progress is not None
+                and progress == self.anomaly_capture_progress(ack.get("captureProgress"))
+                and (progress < 100 if failed else progress >= 100))
 
     @staticmethod
     def anomaly_dialogue(current, fact):
@@ -1271,6 +1351,11 @@ class Evidence:
                 and self.clear_restart["scope"] == self.clear_scope(before)
                 and self.valid_clear_restart(before, offer)):
             self.clear_restart = None
+        capture = offer.get("purpose") in {"anomalyStart", "anomalyCapture"}
+        capture_failed = (offer.get("purpose") == "anomalyCapture" and state == "failed"
+                          and ack.get("reason") == "stock_anomaly_capture_failed")
+        if capture_failed and not self.anomaly_capture_effect(before, current, offer, ack):
+            return
         if state in {"failed", "rejected"}:
             safe_marker = ("pressed" not in ack and "retryable" not in ack
                            or ack.get("pressed") == "false" and ack.get("retryable") == "true")
@@ -1285,6 +1370,10 @@ class Evidence:
             attempt = {**intent, "before": before.world, "after": current.world, "ack": ack,
                        "offer": offer, "scope": self.exit_scope(before), "retryable": bool(retryable)}
             self.failures.append(attempt)
+            if capture_failed:
+                self.cancelled_tokens.add(intent["token"])
+                self.pending = None
+                return
             self.blocked_action = attempt
             self.blocked_snapshot = current
             if retryable and chaos_door and queue and ack.get("pressed") == "false":
@@ -1305,6 +1394,10 @@ class Evidence:
                     and not any(field in ack for field in ("targetId", "targetName", "damageUnit")),
                     "Ordinary clear receipt disagrees with its exact stock wave")
         if state != "completed" or self.anomaly_departure:
+            return
+        if capture:
+            if self.anomaly_capture_effect(before, current, offer, ack):
+                self.confirm_action(intent, before, current, ack)
             return
         if self.pending_guardian_entry_line:
             require(ack.get("reason") == "stock_dialogue_advanced",
@@ -5329,6 +5422,12 @@ def recover_pending(stage, journal, payload, current, intent):
             return
     source = journal.evidence.pending[1]
     original = source.offered[intent["token"]]
+    if original.get("purpose") in {"anomalyStart", "anomalyCapture"}:
+        if (source.identity != current.identity or source.members != current.members
+                or Evidence.stock_room_scope(source.world) != Evidence.stock_room_scope(current.world)
+                or any(exact_offer.get(field) != original.get(field) for field in
+                       ("purpose", "id", "handler", "actorSeat", "actorId"))):
+            return
     if original.get("purpose") in {"chaosTrialPickup", "chaosTrialPick"}:
         if (source.identity != current.identity or source.members != current.members
                 or Evidence.stock_room_scope(source.world) != Evidence.stock_room_scope(current.world)
@@ -5545,6 +5644,8 @@ def drive(stage, journal, version):
                 limit = PHASE_LIMIT.get(current.phase, 65)
                 if current.map == CREDITS:
                     limit = PHASE_LIMIT["credits"]
+                elif pending.get("kind") == "move" and pending.get("key") == "CapturePoint":
+                    limit = PHASE_LIMIT["presentation"]
                 progress_at = proof.continuation_progress.get(pending.get("request"), 0)
                 require(now - max(recovered_at or pending["at"], progress_at, active_since) < limit,
                         f"No verified stock effect for {pending.get('kind', 'quest replay')} "
@@ -5626,9 +5727,11 @@ def drive(stage, journal, version):
                               if current.actors or current.phase == "presentation" or view["offers"] else
                               {"op": "wait", "reason": "Waiting for stock presentation or four playable actors"})
                     op = action.get("op")
+                    purpose = current.offered.get(action.get("token"), {}).get("purpose")
                     if (op == "act" and payload.get("queued") is not False
-                            and current.offered.get(action.get("token"), {}).get("purpose") == "chaosSecretExit"):
-                        action = {"op": "wait", "reason": "Waiting for an empty queue before using the original Chaos door."}
+                            and purpose in {"chaosSecretExit", "anomalyStart", "anomalyCapture"}):
+                        subject = "the original Chaos door" if purpose == "chaosSecretExit" else "the original Anomaly objective"
+                        action = {"op": "wait", "reason": f"Waiting for an empty queue before using {subject}."}
                         op = action["op"]
                     if op == "act":
                         dispatch(stage, journal, version, current, action.get("token", ""))
