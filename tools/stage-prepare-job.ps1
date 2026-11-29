@@ -13,6 +13,7 @@ try {
         LoaderPlugins = $env:H2T_STAGE_LOADER_PLUGINS
     }
     if ($Preset -eq 'QuestUnlockMoros') { $options.MorosState = $Variant }
+    if ($Preset -eq 'Hub_Main' -and $Variant -ceq 'Cauldron') { $options.Cauldron = $true }
     if ($Preset -eq 'F_Combat01') { $options.CombatState = $Variant }
     if ($Preset -eq 'DoraGift') { $options.DoraState = $Variant }
     if ($Preset -eq 'MysteryGarden') { $options.GardenState = $Variant }

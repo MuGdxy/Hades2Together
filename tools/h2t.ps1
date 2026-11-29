@@ -202,6 +202,7 @@ if ($Command -and $Command.Count -gt 0) {
                 Write-Output 'stage prepare <id> EndingCredits (restored House farewell, credits and return)'
                 Write-Output 'stage prepare <id> Guardian Hecate|Scylla|Cerberus|Chronos|Polyphemus|Eris|Prometheus|Typhon'
                 Write-Output 'stage env <id> guardian <requestId> <mapGeneration> <offeredToken>'
+                Write-Output 'stage prepare <id> Hub_Main Cauldron [-Prerequisite <items>] | stage env <id> cauldron <requestId> <mapGeneration> <offeredToken>'
                 Write-Output 'For HandoffPrimaryDown, connect a guest seat (2-4) after start. Use status to check handoffReady; the handoff places that survivor in range.'
                 Write-Output 'After handoff, status shows before, current room and players, and revival readback for the downed variants.'
                 Write-Output 'stage quest <id> status <quest> | cash-out <quest> | claim <seat> <quest>'

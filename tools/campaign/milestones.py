@@ -154,7 +154,20 @@ def read_segment(path, entries):
         start = next((i + 1 for i in range(end - 1, -1, -1) if lines[i].startswith("milestoneEvidence=")), 0)
         lines = lines[start:end]
         if status == "verified" and key in CAULDRON:
-            check_cauldron_settlement(artifact, lines, key)
+            if source == "scene" and "trace" in evidence:
+                if __package__:
+                    from .cauldron_scene import verify
+                else:
+                    from cauldron_scene import verify
+                name = evidence["trace"]
+                if not isinstance(name, str) or not name:
+                    raise ValueError(f"{path} must identify its native stage snapshots")
+                recipe, *prerequisites = CAULDRON[key]
+                observed, trace_hash = verify(path.parent / name, key, recipe, prerequisites)
+                if trace_hash != evidence.get("traceSha256") or any(check not in lines for check in observed):
+                    raise ValueError(f"{path} does not match the original cauldron snapshots")
+            else:
+                check_cauldron_settlement(artifact, lines, key)
     lines = set(lines)
     if not isinstance(checks, list) or any(not isinstance(line, str) or not line.strip() or line not in lines for line in checks):
         raise ValueError(f"{path} names checks absent from {artifact}")

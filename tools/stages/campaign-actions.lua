@@ -26,6 +26,8 @@ local function isolated(game, g)
   if config.stageName == "EndingCredits" and config.stageMap == "I_DeathAreaRestored"
     and not config.stageWorldId and not game.privateCrossroads then return "campaign" end
   if Guardian.configuration(config) and not game.privateCrossroads then return "guardian" end
+  if config.stageCauldron and config.stageName == "Hub_Main" and config.stageMap == "Hub_Main"
+    and not game.privateCrossroads then return "cauldron" end
 end
 
 local function stateFor(game)
@@ -1642,6 +1644,40 @@ local function collect(ctx, pendingClear)
             and npc.NextInteractLines and npc.NextInteractLines.Name == "SeleneTrueEnding01" then
             objectOffer(offers, facts, ctx, npc, id)
           end
+        end
+      end
+    end
+    return offers, facts
+  end
+  if config.stageCauldron then
+    world.scoped = ctx.load ~= nil and world.hub and world.map == "Hub_Main" and not room.Leaving
+    if not world.scoped or not allConnected(game) then return offers, facts end
+    local obstacles = g.MapState and g.MapState.ActiveObstacles or {}
+    local screen = ctx.screen
+    if screen then
+      local source = screen.OpenedFrom
+      if screen.Name == "GhostAdmin" and source and source.OnUsedFunctionName == "UseGhostAdmin"
+        and obstacles[source.ObjectId] == source then
+        world.cauldronId = source.ObjectId
+        screenOffer(offers, facts, ctx)
+        if world.menuReady then
+          for _, item in ipairs(screen.PurchasedItems or {}) do
+            local registered, visible = false, false
+            for _, button in pairs(screen.Components) do
+              if button.Data == item then
+                visible = true
+                registered = registered or button.OnPressedFunctionName == "HandleGhostAdminPurchase" and useable(g, button.Id)
+              end
+            end
+            fact(facts, "purchased", item.Name, true, { registered = registered, visible = visible, sourceId = source.ObjectId })
+          end
+        end
+      end
+    elseif not g.PlayingTextLines and world.inputAllowed and ctx.hero and game:PrimaryAlive(room, ctx.hero) then
+      for id, object in pairs(obstacles) do
+        if object.OnUsedFunctionName == "UseGhostAdmin" then
+          world.cauldronId = id
+          objectOffer(offers, facts, ctx, object, id)
         end
       end
     end
@@ -5285,6 +5321,27 @@ function Campaign.write(report, game)
     end
   end
   if scope == "campaign" then progress(state, ctx, facts) end
+  if scope == "cauldron" and ctx.world.scoped then
+    local profile, run = g.GameState, ctx.run
+    ctx.world.completedRuns = profile.CompletedRunsCache
+    ctx.world.historyCount = #profile.RunHistory
+    for _, row in ipairs(profile.H2TStagePrerequisites or {}) do
+      if row.kind == "resource" then
+        fact(facts, "resource", row.key, g.GetResourceAmount(row.key),
+          { lifetimeSpent = profile.LifetimeResourcesSpent[row.key] or 0, runSpent = run.ResourcesSpent[row.key] or 0 })
+      end
+    end
+    local entry = g.EncounterData and g.EncounterData.OpeningGeneratedN
+    for _, event in ipairs(entry and entry.UnthreadedEvents or {}) do
+      if event.FunctionName == "AddTraitToHeroSource" and event.Args and event.Args.TraitName == "SurfacePenalty" then
+        fact(facts, "eligibility", "OpeningGeneratedN.SurfacePenalty", eligible(g, event, event.GameStateRequirements))
+      end
+    end
+    for _, key in ipairs(upgradeKeys) do
+      fact(facts, "upgrade", key, profile.WorldUpgrades[key] == true,
+        { added = profile.WorldUpgradesAdded[key] == true, run = run.WorldUpgradesAdded[key] == true })
+    end
+  end
   line(report, scope .. "World=1", ctx.world)
   for _, action in pairs(state.offers) do
     if (not state.pending or action.fields.parentRequest == state.pending.row.request) and not action.spent then
@@ -5344,7 +5401,7 @@ function Campaign.submit(game, verb, words)
       or current.fields.lootNavigation == "stock_use"
       or current.fields.doorNavigation == "stock_exit"
       or current.fields.guardianParent or current.fields.requiredUseRetryFor or current.fields.survivorExitRetryFor) and not quote
-    or scope == "guardian" and (not ctx.world.scoped or not quote) then
+    or scope ~= "campaign" and (not ctx.world.scoped or not quote) then
     row.reason = busy and "request_busy" or "offer_stale_or_unavailable"
     row.dispatched, row.pressed = false, false
     row.workerStarted, row.workerPending, row.workerInFlight = 0, 0, 0

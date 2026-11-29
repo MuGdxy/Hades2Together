@@ -53,6 +53,18 @@ local function initializeStage()
   -- StartNewGame constructs the fresh run and hero from a RoomData entry.
   -- The engine is loading Hub_Main. F_Combat01 is only the run's data template.
   StartNewGame("F_Combat01")
+  if __H2T_CAULDRON__ then
+    -- The installed cauldron locks on a first arrival with no previous run.
+    -- Keep one initialized, uncleared history entry as the stage prerequisite.
+    local previous = ShallowCopyTable(CurrentRun)
+    previous.CurrentRoom = nil
+    previous = DeepCopyTable(previous)
+    previous.RunResult = GetRunResult(previous)
+    previous.EndingRoomName = "F_Combat01"
+    StripRunForSave(previous, 0)
+    table.insert(GameState.RunHistory, previous)
+    assert(GetCompletedRuns() == 1)
+  end
   if boundary == "Returned" then CurrentRun.Hero.IsDead = true end
   if doraState ~= "none" then
     GameState.TextLinesRecord.DoraFirstMeeting = true

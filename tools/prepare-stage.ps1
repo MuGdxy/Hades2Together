@@ -11,6 +11,7 @@ param(
     [ValidateSet('Affordable', 'Unaffordable', 'Ineligible')][string]$DoraState = 'Affordable',
     [ValidateSet('HandoffBefore', 'HandoffAfter', 'HandoffGuestDown', 'HandoffPrimaryDown', 'DepartureReady', 'Departed', 'Returned')][string]$BoundaryState,
     [string]$Guardian,
+    [switch]$Cauldron,
     [string[]]$Prerequisite
 )
 $ErrorActionPreference = 'Stop'
@@ -32,6 +33,7 @@ if ($Stage -eq 'Guardian') {
     if ($Guardian -cnotin $guardianPresets.Keys) { throw 'Choose a normal Guardian variant.' }
     $guardianPreset = $guardianPresets[$Guardian]
 } elseif ($PSBoundParameters.ContainsKey('Guardian')) { throw '-Guardian applies to Guardian.' }
+if ($Cauldron -and $Stage -ne 'Hub_Main') { throw '-Cauldron applies to the Hub_Main stage.' }
 if ($Stage -ne 'DoraGift' -and $PSBoundParameters.ContainsKey('DoraState')) {
     throw '-DoraState applies to DoraGift.'
 }
@@ -160,6 +162,7 @@ if ($hubMap) {
         Replace('__H2T_MOROS_STATE__', $selectedMorosState).
         Replace('__H2T_DORA_STATE__', $selectedDoraState).
         Replace('__H2T_GARDEN_STATE__', $selectedGardenState).
+        Replace('__H2T_CAULDRON__', $Cauldron.IsPresent.ToString().ToLowerInvariant()).
         Replace('__H2T_MAP__', $map).Replace('__H2T_BOUNDARY__', $BoundaryState)
     if ($prerequisites.Count) {
         $hubBootstrap = Replace-Once $hubBootstrap '(?m)^  stageInitialized, initialHubEntry = true, true' (
@@ -225,8 +228,9 @@ if ($prerequisites.Count -and !$hubMap) {
     ) 'RunLogic fresh profile'
 }
 $menu = [IO.File]::ReadAllText("$repo/src/hack/menu.lua")
-if ($Stage -in 'Campaign', 'Guardian', 'EndingCredits') {
-    $verb = if ($Stage -eq 'Guardian') { 'guardian' } else { 'campaign' }
+$stockActions = $Cauldron -or $Stage -in 'Campaign', 'Guardian', 'EndingCredits'
+if ($stockActions) {
+    $verb = if ($Cauldron) { 'cauldron' } elseif ($Stage -eq 'Guardian') { 'guardian' } else { 'campaign' }
     $dispatch = if ($Stage -eq 'Campaign') { 'CampaignBoot.submit(Campaign, game, verb, words)' }
         else { 'Campaign.submit(game, verb, words)' }
     $bootWrite = if ($Stage -eq 'Campaign') { "    CampaignBoot.write(report, game)`n" } else { '' }
@@ -345,7 +349,7 @@ if ($killPlayer) {
 if ($console) {
     [IO.File]::WriteAllText("$plugin/dev/console.lua", $console)
 }
-if ($Stage -in 'Campaign', 'Guardian', 'EndingCredits') {
+if ($stockActions) {
     if ($Stage -eq 'Campaign') {
         Copy-Item -LiteralPath "$PSScriptRoot/stages/campaign-boot.lua" -Destination "$plugin/hack/campaign_boot.lua"
     }
@@ -381,6 +385,7 @@ config.stagePlayerSeats = { PlayerA = 1, PlayerB = 2, PlayerC = 3, PlayerD = 4 }
 $(if ($BoundaryState) { "config.stageBoundary = `"$BoundaryState`"" })
 $(if ($Stage -eq 'Campaign') { "config.stageWorldId = `"$([Guid]::NewGuid().ToString('N'))`"" })
 $(if ($guardianPreset) { "config.stageGuardian = { name = `"$Guardian`", encounter = `"$($guardianPreset.Encounter)`" }" })
+$(if ($Cauldron) { 'config.stageCauldron = true' })
 $(if ($killPlayer) { 'config.stageKillPlayer = true' })
 return config
 "@
@@ -400,6 +405,7 @@ Copy-Item -LiteralPath "$PSScriptRoot/stages/stage.ps1" -Destination $root
 [IO.File]::WriteAllText("$root/combat-state.txt", $selectedCombatState)
 if ($Stage -eq 'DoraGift') { [IO.File]::WriteAllText("$root/dora-state.txt", $selectedDoraState) }
 [IO.File]::WriteAllText("$root/garden-state.txt", $selectedGardenState)
+if ($Cauldron) { [IO.File]::WriteAllText("$root/hub-state.txt", 'Cauldron') }
 if ($BoundaryState) {
     [IO.File]::WriteAllText("$root/boundary-state.txt", $BoundaryState)
 }

@@ -33,8 +33,9 @@ $startFile = "$root\authority-start.txt"
 $statusFile = "$profilePath\Hades2Together\status.txt"
 $endpoint = '127.0.0.1:27780'
 if ($Action -eq 'reload-campaign') {
-    if ($stage -cnotin 'Campaign', 'Guardian', 'EndingCredits' -or !$CampaignAdapter) {
-        throw 'Use reload-campaign -CampaignAdapter <path> with a running Campaign, Guardian or EndingCredits package.'
+    $cauldron = $stage -ceq 'Hub_Main' -and [IO.File]::Exists("$root/hub-state.txt") -and [IO.File]::ReadAllText("$root/hub-state.txt") -ceq 'Cauldron'
+    if (($stage -cnotin 'Campaign', 'Guardian', 'EndingCredits' -and !$cauldron) -or !$CampaignAdapter) {
+        throw 'Use reload-campaign -CampaignAdapter <path> with a running Campaign, Guardian, Cauldron or EndingCredits package.'
     }
 } elseif ($CampaignAdapter) {
     throw '-CampaignAdapter applies to reload-campaign.'

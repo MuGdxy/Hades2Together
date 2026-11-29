@@ -1,7 +1,7 @@
 # Shared dispatcher for the CLI and control page. An ID names a physical
 # child of the operator's stage store.
 $stagePresets = @{
-    Hub_Main = @('none')
+    Hub_Main = @('none', 'Cauldron')
     QuestUnlockMoros = @('Ready', 'Unmet')
     F_Combat01 = @('Combat', 'DoorReady', 'BoonReady')
     DoraGift = @('Affordable', 'Unaffordable', 'Ineligible')
@@ -128,6 +128,7 @@ function Get-StagePackage([string]$Root) {
     $variantFile = @{ QuestUnlockMoros = 'moros-state.txt'; F_Combat01 = 'combat-state.txt';
         DoraGift = 'dora-state.txt'; MysteryGarden = 'garden-state.txt';
         RoomBoundary = 'boundary-state.txt'; NightBoundary = 'boundary-state.txt'; Guardian = 'guardian-state.txt' }[$preset]
+    if ($preset -ceq 'Hub_Main' -and (Get-StageItem "$Root/hub-state.txt")) { $variantFile = 'hub-state.txt' }
     if ($variantFile) {
         $item = Get-StageItem "$Root/$variantFile"
         if (-not $item -or $item.PSIsContainer) { return }
@@ -165,7 +166,7 @@ function Get-StageClient([string]$Root, [int]$Seat) {
 
 function Get-StageFields([string]$Line) {
     $data = @{}
-    if ($Line -cnotmatch '^(campaign|guardian)' -and $Line -cmatch ' reason=(.*)\z') {
+    if ($Line -cnotmatch '^(campaign|guardian|cauldron)' -and $Line -cmatch ' reason=(.*)\z') {
         $data.reason = $Matches[1]
         $Line = $Line.Substring(0, $Line.IndexOf(' reason=', [StringComparison]::Ordinal))
     }
@@ -368,12 +369,13 @@ function Get-StageView([string]$Store, [string]$Id) {
             acks = @($rows | Where-Object { $_ -cmatch '^campaignAck=' } | ForEach-Object { Get-StageFields $_ })
         }
     }
-    if ($package.preset -ceq 'Guardian') {
-        $view.guardian = @{
-            world = Get-StageFields ($rows | Where-Object { $_ -cmatch '^guardianWorld=' } | Select-Object -Last 1)
-            offers = @($rows | Where-Object { $_ -cmatch '^guardianOffer=' } | ForEach-Object { Get-StageFields $_ })
-            facts = @($rows | Where-Object { $_ -cmatch '^guardianFact=' } | ForEach-Object { Get-StageFields $_ })
-            acks = @($rows | Where-Object { $_ -cmatch '^guardianAck=' } | ForEach-Object { Get-StageFields $_ })
+    if ($package.preset -ceq 'Guardian' -or $package.variant -ceq 'Cauldron') {
+        $scope = if ($package.variant -ceq 'Cauldron') { 'cauldron' } else { 'guardian' }
+        $view[$scope] = @{
+            world = Get-StageFields ($rows | Where-Object { $_ -clike ($scope+'World=*') } | Select-Object -Last 1)
+            offers = @($rows | Where-Object { $_ -clike ($scope+'Offer=*') } | ForEach-Object { Get-StageFields $_ })
+            facts = @($rows | Where-Object { $_ -clike ($scope+'Fact=*') } | ForEach-Object { Get-StageFields $_ })
+            acks = @($rows | Where-Object { $_ -clike ($scope+'Ack=*') } | ForEach-Object { Get-StageFields $_ })
         }
     }
     $defeatScope = $rows | Where-Object { $_ -cmatch '^stagePlayerDefeatScope=' } | Select-Object -Last 1
@@ -538,6 +540,16 @@ function Get-StageEnvLine([string[]]$Words, $View, [string]$ExpectedGeneration, 
         $request = if ($Defeat) { $Defeat.request } else { [Guid]::NewGuid().ToString('N') }
         return "env kill-player $request $generation $seat $($target.actor)"
     }
+    if ($verb -ceq 'cauldron') {
+        if ($View.preset -cne 'Hub_Main' -or $View.variant -cne 'Cauldron' -or $View.cauldron.world.scoped -cne 'true' -or
+            !(Test-StageCampaignArguments $Words) -or $View.cauldron.world.generation -cne $Words[2] -or $generation -cne $Words[2] -or
+            @($View.cauldron.offers | Where-Object { $_.cauldronOffer -ceq $Words[3] }).Count -ne 1) {
+            throw 'Use a current cauldron request, generation and offered token in the prepared Hub_Main.'
+        }
+        Confirm-StageListener $View.snapshot
+        return "env cauldron $($Words[1]) $($Words[2]) $($Words[3])"
+    }
+    if ($View.variant -ceq 'Cauldron') { throw 'Use an offered cauldron action on this stage.' }
     if ($verb -ceq 'guardian') {
         if ($View.preset -cne 'Guardian' -or $View.guardian.world.scoped -cne 'true' -or
             $View.guardian.world.variant -cne $View.variant) {
@@ -850,6 +862,7 @@ function Get-StageWebWords($Query) {
         'handoff' { 'generation' }
         'campaign' { 'request'; 'generation'; 'token' }
         'guardian' { 'request'; 'generation'; 'token' }
+        'cauldron' { 'request'; 'generation'; 'token' }
         'quest-cash-out' { 'quest'; 'generation' }
         'quest-claim' { 'seat'; 'quest'; 'generation'; 'scope'; 'connection' }
         'garden-plant' { 'plot'; 'generation'; 'scope' }
@@ -870,7 +883,7 @@ function Get-StageWebWords($Query) {
             if ($Query[$parameter] -cnotmatch '\A[1-9][0-9]{0,9}\z' -or [long]$Query[$parameter] -gt 2147483647) {
                 throw 'Refresh the selected room status.'
             }
-            if ($op -cin @('campaign', 'guardian')) { $Query[$parameter] }
+            if ($op -cin @('campaign', 'guardian', 'cauldron')) { $Query[$parameter] }
         } elseif ($parameter -ceq 'scope') {
             if ($Query[$parameter] -cne '0' -and -not (Test-StageHubNumber $Query[$parameter])) {
                 throw 'Refresh the selected Crossroads receipt.'
@@ -883,7 +896,7 @@ function Get-StageWebWords($Query) {
             $Query[$parameter]
         }
     }
-    if ($op -cin @('enemy', 'boon', 'door', 'kill-all', 'handoff', 'campaign', 'guardian')) { return @('env', $id, $op) + @($values) }
+    if ($op -cin @('enemy', 'boon', 'door', 'kill-all', 'handoff', 'campaign', 'guardian', 'cauldron')) { return @('env', $id, $op) + @($values) }
     if ($op -cmatch '^(quest|garden|wallet)-(.+)$') { return @($Matches[1], $id, $Matches[2]) + @($values) }
     return @($op, $id) + @($values)
 }
