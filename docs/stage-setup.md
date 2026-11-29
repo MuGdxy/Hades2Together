@@ -64,6 +64,19 @@ $case.Prerequisites
 
 若只想离线核对计数和读回，在准备上述包之后运行 `texlua tests/stage_prerequisites.lua "$game\Content\Scripts" $case.Root`。用例执行安装版的计数、资格判定与领取函数，检查准备值 3 与一次原版计数后的 4。
 
+### 釜中四项原版结算的离线复验
+
+配置本页的场景 CLI 环境变量后，在仓库根目录为每项选择新的独立包 ID。以下命令先用公开的 `stage prepare … Hub_Main -Prerequisite` 准备原版材料和对白，再对该包执行安装版 Lua。
+
+```powershell
+.\tests\campaign_milestone_cauldron.ps1 -Milestone surface_cured -Id cauldron-cure -Prepare
+.\tests\campaign_milestone_cauldron.ps1 -Milestone surface_cured -Id cauldron-cure
+```
+
+其余可选项为 `surface_open`（开地表）、`storm_stop`（止风）和 `time_stop`（止时）。首次准备按当前安装版配方留两次用量。复用同一包时省略 `-Prepare`。输出逐项记录缺料拒绝、原版升级和材料结算，并核对余额仍够时重开已购菜单也只结算一次。解咒还检查原版开场的诅咒资格，止时检查原版解除营地出口叙事阻挡的回调。
+
+证据层是 `installed-script`。Lua 运行原版菜单输入派发、资格判定、购买、扣费和升级逻辑。屏幕输入事件、引擎画面和音频由离线夹具提供。这条命令无需启动 Hades II 或连接玩家。
+
 ## 启动和操作
 
 选一个目录启动，Steam 同一时间运行一个权威进程。开始前断开实体手柄，让原版识别加载器的虚拟通道。首次运行加载器时，如有其引导窗，按加载器流程完成即可。
