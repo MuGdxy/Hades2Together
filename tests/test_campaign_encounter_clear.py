@@ -501,6 +501,38 @@ class CampaignChaosTrialTest(unittest.TestCase):
         raw = room.raw.replace("F_PreBoss01", "Chaos_01").replace("encounter=Shop", "encounter=Empty_Chaos")
         return Snapshot(dict(snapshot=raw, players=room.players))
 
+    def test_stock_trial_keeps_the_in_range_guest_and_original_owner_distinct(self):
+        proof = Evidence("fixture")
+        actors = dict(lootNavigation="stock_use", useSeat="3", useActor="103", lootOwnerSeat="1", lootOwnerActor="101")
+        geometry = dict(stockRange="180", stockOffsetY="-40", distance="165", primaryDistance="727")
+        direct = {**self.typed, **actors, **geometry}
+        start = self.frame(("direct", direct))
+        offer = start.offered["direct"]
+        self.assertTrue(proof.action_source(start, offer))
+        for change in ({"distance": "727"}, {"stockOffsetY": "0"}, {"useActor": "104"}, {"lootOwnerActor": "103"},
+                       {"requiredLootRetry": "only-one-link"}):
+            with self.subTest(change=change):
+                self.assertFalse(proof.action_source(start, {**offer, **change}))
+        proof.last = start
+        intent = dict(request="new", token="direct", generation="68", kind="interact", key="TrialUpgrade", at=1, **actors)
+        proof.begin_action(intent)
+        receipt = {**intent, **actors, **geometry, "state": "completed", "reason": "stock_presentation_observed",
+                   "pressed": "false", "dispatched": "true", "purpose": "chaosTrialPickup", "trialLoot": "true",
+                   "sourceId": self.pickup["id"], "sourceName": "TrialUpgrade", "handlerObserved": "UseLoot",
+                   "screen": "UpgradeChoice", "waiter": "ScreenInputUpgradeChoice", "boonOpened": "true",
+                   "moneyBefore": "248", "moneyAfter": "248"}
+        for change in ({"useActor": "101"}, {"lootOwnerSeat": "3"}, {"distance": "181"}):
+            with self.subTest(change=change):
+                wrong = self.frame(("pick", self.choice), receipt={**receipt, **change}, **self.chooser)
+                with self.assertRaisesRegex(Blocked, "native UseLoot callback"):
+                    proof.check_action(wrong, wrong.events, {"at": 2})
+        ready = self.frame(("pick", self.choice), receipt=receipt, **self.chooser)
+        proof.check_action(ready, ready.events, {"at": 3})
+        self.assertIsNone(proof.pending)
+        self.assertFalse(proof.history)
+        self.assertEqual(proof.presentations[-1]["ack"]["useActor"], "103")
+        self.assertTrue(proof.action_source(ready, ready.offered["pick"]))
+
     def test_late_original_trial_opening_can_use_the_exact_new_stock_choice(self):
         proof = Evidence("fixture")
         proof.last = self.frame(("old", self.pickup))

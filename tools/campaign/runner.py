@@ -56,6 +56,7 @@ BROWSE_SCREENS = {
 MAX_ROOM_SECONDS = 15 * 60
 MAX_DISPATCH_EXPIRIES = 8
 TRADE_DECLINE_FIELDS = ("id", "handler", "mode", "event", "source", "sourceId", "menuInstance", "traitName", "traitCount")
+CHAOS_TRIAL_USE_FIELDS = ("lootNavigation", "useSeat", "useActor", "lootOwnerSeat", "lootOwnerActor")
 LEGACY_STALE_OFFER = re.compile(
     r"Stage env failed: [A-Za-z]:[\\/][^\r\n]+[\\/]tools[\\/]h2t\.ps1 : "
     r"The selected token is no longer a unique live campaign offer\. Refresh the stage\. "
@@ -719,7 +720,8 @@ class Evidence:
                     and snapshot.stock_room_ready()
                     and snapshot.world.get("screen") == "none" and snapshot.world.get("inputAllowed") == "true")
         if offer.get("purpose") == "chaosTrialPickup":
-            return (self.chaos_trial_pickup(offer) and bool(self.required_use_roster(snapshot, offer))
+            return (self.chaos_trial_pickup(offer) and self.chaos_trial_navigation(snapshot, offer)
+                    and bool(self.required_use_roster(snapshot, offer))
                     and snapshot.phase == "active" and snapshot.stock_room_ready()
                     and snapshot.world.get("screen") == "none" and snapshot.world.get("inputAllowed") == "true"
                     and bool(number(snapshot.world.get("required"))) and snapshot.world.get("hostiles") == "0")
@@ -789,6 +791,9 @@ class Evidence:
         if offer.get("handler") == "TradeScreenDecline":
             require(all(intent.get(field) == offer.get(field) for field in ("id", "handler")),
                     "Nemesis decline intent disagrees with the original native button")
+        if offer.get("purpose") == "chaosTrialPickup" and offer.get("lootNavigation") == "stock_use":
+            require(all(intent.get(field) == offer.get(field) for field in CHAOS_TRIAL_USE_FIELDS),
+                    "Chaos Trial intent disagrees with its native interactor or owner")
         require(not self.deferred_approach(before, offer), "This optional stock approach is deferred for the current room visit")
         require(self.fresh_gathering_offer(before, offer), "This stock gathering site needs a verified lower health")
         require(self.valid_clear_restart(before, offer), "Clear requires a fresh stock offer linked to the settled request")
@@ -1148,11 +1153,16 @@ class Evidence:
                     "Required god boon opening lacks its native UseLoot callback and unchanged wallet")
         if offer.get("purpose") == "chaosTrialPickup":
             money = before.stock_fact("resource", "Money").get("value")
-            require(self.chaos_trial_pickup(offer) and ack.get("reason") == "stock_presentation_observed"
+            direct = offer.get("lootNavigation") == "stock_use"
+            require(self.chaos_trial_pickup(offer) and self.chaos_trial_navigation(before, offer)
+                    and ack.get("reason") == "stock_presentation_observed"
                     and ack.get("purpose") == "chaosTrialPickup" and ack.get("trialLoot") == "true"
                     and ack.get("handlerObserved") == "UseLoot" and ack.get("boonOpened") == "true"
                     and number(money) is not None and ack.get("moneyBefore") == ack.get("moneyAfter") == money
-                    and ack.get("requiredLootRetry") == offer.get("requiredLootRetry"),
+                    and ack.get("requiredLootRetry") == offer.get("requiredLootRetry")
+                    and ack.get("requiredUseRoot") == offer.get("requiredUseRoot")
+                    and (not direct or (self.chaos_trial_use_range(ack)
+                                        and all(ack.get(field) == offer.get(field) for field in CHAOS_TRIAL_USE_FIELDS))),
                     "Chaos Trial opening lacks its native UseLoot callback and unchanged wallet")
         if offer.get("purpose") == "chaosTrialPick" or ack.get("reason") == "stock_chaos_trial_selected":
             if self.check_chaos_trial_selection(before, current, offer, ack):
@@ -1269,7 +1279,9 @@ class Evidence:
             return
         if ack.get("reason") == "stock_presentation_observed":
             subject = self.pickup_subject(offer, before)
-            require(subject and ack.get("pressed") == "true"
+            direct_trial = offer.get("purpose") == "chaosTrialPickup" and offer.get("lootNavigation") == "stock_use"
+            require(subject and (ack.get("pressed") == "false" and ack.get("dispatched") == "true" if direct_trial
+                                 else ack.get("pressed") == "true")
                     and (ack.get("sourceId"), ack.get("sourceName")) == subject,
                     "Stock pickup presentation receipt disagrees with its native source")
             self.reconcile_pickup(intent, before, current, ack, subject)
@@ -2881,7 +2893,32 @@ class Evidence:
                 and offer.get("kind") == "interact" and offer.get("mode") == "use"
                 and offer.get("handler") == "UseLoot" and offer.get("required") == "true"
                 and bool(number(offer.get("id"))) and free_stock_use(offer)
-                and 0 < (number(offer.get("useApproachRange")) or 0) <= 120)
+                and (offer.get("lootNavigation") == "stock_use"
+                     or 0 < (number(offer.get("useApproachRange")) or 0) <= 120))
+
+    @staticmethod
+    def chaos_trial_use_range(record):
+        distance = number(record.get("distance"))
+        return (record.get("stockRange") == "180" and record.get("stockOffsetY") == "-40"
+                and distance is not None and distance <= 180)
+
+    def chaos_trial_navigation(self, snapshot, offer):
+        navigation = offer.get("lootNavigation")
+        root, retry = offer.get("requiredUseRoot"), offer.get("requiredLootRetry")
+        if navigation is None:
+            return root is None
+        world = snapshot.world
+        seat, actor = offer.get("useSeat"), offer.get("useActor")
+        slot = snapshot.slots.get(seat, {})
+        hero = snapshot.heroes.get(actor, {})
+        return (navigation == "stock_use" and (root is None and retry is None or bool(root and retry and root != retry))
+                and self.chaos_trial_use_range(offer) and bool(number(actor)) and seat in SEATS and bool(snapshot.members)
+                and offer.get("lootOwnerSeat") == world.get("primarySeat")
+                and offer.get("lootOwnerActor") == world.get("primaryActor")
+                and world.get("primaryDown") == world.get("heroDead") == world.get("handlingDeath") == "false"
+                and slot.get("actor") == actor and slot.get("inputBound") == slot.get("eligible") == "true"
+                and hero.get("seat") == seat and hero.get("alive") == "true"
+                and bool(re.fullmatch(r"(?:[1-9][0-9]*(?:\.[0-9]+)?|0\.[0-9]*[1-9][0-9]*)/\S+", hero.get("hp", ""))))
 
     def chaos_trial_choice(self, snapshot, offer):
         world = snapshot.world
@@ -2981,6 +3018,62 @@ class Evidence:
         return {"request": intent["request"], "offer": offer, "ack": ack, "before": source.world,
                 "actors": source.actors, "balances": balances, "unclaimedProof": marker,
                 **({"godBoon": True} if god_boon else {}), **({"chaosTrial": True} if chaos_trial else {})}
+
+    def failed_chaos_trial_approach(self, queue):
+        if not queue or not self.pending or not self.blocked_action or self.pending_use_observed:
+            return None
+        intent, source = self.pending
+        offer, ack = self.blocked_action["offer"], self.blocked_action["ack"]
+        root = intent.get("requiredUseRetryFor")
+        if (not root or intent.get("requiredUseRoot") or not self.chaos_trial_pickup(offer)
+                or offer.get("lootNavigation") is not None
+                or offer.get("requiredLootRetry") != root or not source.identity or not source.members or not source.actors
+                or not number(source.world.get("required")) or ack.get("request") != intent["request"]
+                or ack.get("state") != "failed" or ack.get("reason") != "stock_target_unreachable"
+                or ack.get("pressed") != "false" or ack.get("retryable") != "false"
+                or ack.get("dispatched") not in {None, "false"} or ack.get("focus") != offer["id"]
+                or ack.get("nativeFocus") != "-1" or ack.get("requiredLootRetry") != root
+                or ack.get("purpose") != "chaosTrialPickup" or ack.get("trialLoot") != "true"):
+            return None
+        prior = next((row for row in self.required_use_recoveries
+                      if row["request"] == root and row.get("chaosTrial") and not row.get("requiredUseRoot")), None)
+        terminal = self.blocked_snapshot
+        if (not prior or self.required_use_token(source, prior) != intent["token"]
+                or terminal.identity != source.identity or terminal.boot != source.boot or terminal.members != source.members
+                or terminal.actors != source.actors or not terminal.stock_room_ready() or terminal.phase != "active"
+                or self.stock_room_scope(terminal.world) != self.stock_room_scope(source.world)
+                or terminal.world.get("screen") != "none" or terminal.world.get("pickupId") == offer["id"]
+                or terminal.world.get("inputAllowed") != "true" or terminal.world.get("hostiles") != "0"
+                or any(terminal.world.get(field) != source.world.get(field) for field in
+                       ("encounter", "encounterState", "required", "primarySeat", "primaryActor"))
+                or self.required_use_balances(terminal, offer, prior["balances"]) != prior["balances"]):
+            return None
+        return {"request": intent["request"], "offer": offer, "ack": ack, "before": source.world,
+                "actors": source.actors, "balances": prior["balances"], "chaosTrial": True,
+                "requiredUseRoot": root, "rootAck": prior["ack"], "members": source.members, "identity": source.identity}
+
+    def chaos_trial_reoffer(self, snapshot, recovery):
+        request, root = recovery["request"], recovery["requiredUseRoot"]
+        original = recovery["offer"]
+        marker = snapshot.stock_fact("requiredLootRetry", request)
+        expected = dict(value="stock_unclaimed", id=original["id"], sourceName=original["object"], handler="UseLoot",
+                        required="true", free="true", purchased="false", useable="true", boonOpened="false",
+                        goldConversionEligible="true", purpose="chaosTrialPickup", trialLoot="true", nativeFocus="-1",
+                        money=recovery["balances"]["Money"], requiredUseRoot=root, lootNavigation="stock_use")
+        if (snapshot.members != recovery["members"] or snapshot.identity != recovery["identity"]
+                or snapshot.acks.get(root) != recovery["rootAck"] or snapshot.acks.get(request) != recovery["ack"]
+                or snapshot.world.get("encounter") != recovery["before"].get("encounter")
+                or snapshot.world.get("encounterState") != "complete" or snapshot.world.get("hostiles") != "0"
+                or self.stock_room_scope(marker) != self.stock_room_scope(snapshot.world)
+                or not free_stock_use(marker) or "godLoot" in marker
+                or any(marker.get(field) != value for field, value in expected.items())):
+            return None
+        matches = [row["token"] for row in snapshot.offers if self.chaos_trial_pickup(row)
+                   and self.chaos_trial_navigation(snapshot, row)
+                   and row["token"] not in self.cancelled_tokens and row["token"] != original["token"]
+                   and row.get("id") == original["id"] and row.get("requiredLootRetry") == request
+                   and row.get("requiredUseRoot") == root and row.get("lootNavigation") == "stock_use"]
+        return matches[0] if len(matches) == 1 else None
 
     @staticmethod
     def max_health_offer(offer):
@@ -3161,6 +3254,8 @@ class Evidence:
                 or self.required_use_balances(snapshot, offer, recovery["balances"]) != recovery["balances"]):
             return None
         unclaimed = recovery.get("unclaimedProof")
+        if recovery.get("chaosTrial") and recovery.get("requiredUseRoot"):
+            return self.chaos_trial_reoffer(snapshot, recovery)
         if unclaimed and (snapshot.stock_fact("requiredLootRetry", recovery["request"]) != unclaimed
                           or snapshot.actors != recovery["actors"]
                           or world.get("encounterState") != "complete" or world.get("hostiles") != "0"
@@ -3180,7 +3275,7 @@ class Evidence:
                    and row.get("requiredLootRetry") == (recovery["request"] if unclaimed else None)
                    and all(row.get(key) == offer.get(key) for key in fields)
                    and (not recovery.get("godBoon") or self.god_boon_pickup(row))
-                   and (not recovery.get("chaosTrial") or self.chaos_trial_pickup(row))
+                   and (not recovery.get("chaosTrial") or self.chaos_trial_pickup(row) and self.chaos_trial_navigation(snapshot, row))
                    and (not max_hp or self.max_health_offer(row) and row.get("purpose") == "maxHealthPickup")
                    and (not selene or self.free_required_spell(row))]
         return matches[0] if len(matches) == 1 else None
@@ -3852,7 +3947,8 @@ class Evidence:
         purchase = self.predebit_offer()
         if purchase and current.acks.get(self.blocked_action["request"]) == self.blocked_action["ack"]:
             self.reconcile_predebit(current, purchase)
-        required_use = (self.failed_required_dialogue(queue) or self.failed_required_use() or self.unclaimed_required_loot(current, queue)
+        required_use = (self.failed_chaos_trial_approach(queue) or self.failed_required_dialogue(queue)
+                        or self.failed_required_use() or self.unclaimed_required_loot(current, queue)
                         or self.unclaimed_pressed_required(current, queue) or self.failed_survivor_reward(queue))
         if required_use and current.acks.get(required_use["request"]) == required_use["ack"]:
             token = self.required_use_token(current, required_use)
@@ -4844,7 +4940,7 @@ def dispatch(stage, journal, version, current, token, *, following_guardian_chil
     intent.update({key: offer[key] for key in ("id", "offset", "category", "handler", "targetCategory", "targetOffset",
                                                "survivorSeat", "survivorActor", "clearSettled", "clearFallback", "spellName", "traitName", "sourceId",
                                                "grantAmount", "actorSeat", "actorId", "requiredUseRoot", "survivorExitRetryFor",
-                                               "spellOwnerSeat", "spellOwnerActor", "npcNavigation")
+                                               "spellOwnerSeat", "spellOwnerActor", "npcNavigation", *CHAOS_TRIAL_USE_FIELDS)
                    if key in offer})
     if offer.get("method") == "guardianKill":
         intent.update({field: offer[field] for field in ("method", "wave", "targetId", "targetName")})
@@ -4932,7 +5028,7 @@ def recover_pending(stage, journal, payload, current, intent):
                 or Evidence.stock_room_scope(source.world) != Evidence.stock_room_scope(current.world)
                 or any(exact_offer.get(field) != original.get(field) for field in (
                     "purpose", "trialLoot", "id", "sourceId", "handler", "requiredLootRetry", "menuInstance",
-                    "curseTrait", "blessingTrait", "cost", "zeroCosts"))):
+                    "curseTrait", "blessingTrait", "cost", "zeroCosts", "requiredUseRoot", *CHAOS_TRIAL_USE_FIELDS))):
             return
     if journal.evidence.pending_guardian_entry_line:
         source = journal.evidence.pending[1]
@@ -5068,7 +5164,8 @@ def drive(stage, journal, version):
             clear_wait = proof.failed_clear()
             gather_wait = proof.failed_gathering()
             pending_queue = journal.campaign_queue.get(proof.pending[0]["request"]) if proof.pending else None
-            required_use_wait = proof.failed_required_dialogue(pending_queue) or proof.failed_required_use()
+            required_use_wait = (proof.failed_chaos_trial_approach(pending_queue)
+                                 or proof.failed_required_dialogue(pending_queue) or proof.failed_required_use())
             if failure and not (auto_wait or departure_wait or pickup_wait or optional_wait or purchase_wait
                                 or clear_wait or gather_wait or required_use_wait or proof.pending_dispatch_expiry):
                 ack = failure["ack"]
