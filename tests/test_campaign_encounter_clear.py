@@ -277,6 +277,64 @@ class CampaignEncounterClearTest(unittest.TestCase):
                 self.assertFalse(proof.clear_settlements)
                 self.assertFalse(proof.clear_wave_retirements)
 
+    @staticmethod
+    def pin_clear_frame(*, revived=False, requirement="false", **receipt):
+        ack = ({**ACK, "state": "failed", "reason": "stock_clear_attacker_changed", "lastWave": "2",
+                "encounterCompleted": "false", **receipt} if revived else None)
+        room = report(pin=True, used_pin=revived, pin_requirement=requirement, receipt=ack)
+        raw = room.raw
+        if revived:
+            raw = (raw.replace("hp=30/30", "hp=1/30", 1).replace("partyReady=true", "partyReady=false")
+                   .replace("downSeats=none", "downSeats=2")
+                   .replace("stageSeat=2 reserved=true connected=true actor=102 inputBound=true eligible=true",
+                            "stageSeat=2 reserved=true connected=true actor=none inputBound=false eligible=false"))
+            raw = "\n".join(line for line in raw.splitlines() if not line.startswith("hero id=102 "))
+            raw += "\ncampaignOffer=pin-clear kind=clear mode=clear key=GeneratedF method=encounter wave=2 clearSettled=r"
+        return Snapshot(dict(snapshot="pid=42 endpoint=127.0.0.1:27780\ncampaignBoot=fixture intact=true\n" + raw,
+                             players=room.players, authorityStart="1234"))
+
+    def test_pin_allows_one_linked_restart_for_the_revived_original_primary(self):
+        source = self.pin_clear_frame()
+        current = self.pin_clear_frame(revived=True)
+        proof = Evidence("fixture")
+        proof.last = source
+        proof.observe(source, {"at": 1})
+        proof.begin_action(INTENT)
+        proof.observe(current, {"at": 2})
+        self.assertIsNone(proof.pending)
+        self.assertEqual(proof.clear_restart["pinActor"], ["1", "101"])
+        self.assertEqual(proof.failures[-1]["ack"], current.acks["r"])
+        self.assertFalse(proof.history or proof.clears)
+        self.assertEqual(next_action(proof.policy_view(current), "epilogue", ())["token"], "pin-clear")
+
+        proof.begin_action({**INTENT, "request": "fresh", "token": "pin-clear", "clearSettled": "r", "at": 3})
+        self.assertEqual(proof.pending[0]["clearSettled"], "r")
+        current.acks["fresh"] = dict(request="fresh", token="pin-clear", generation="68", kind="clear", key="GeneratedF",
+                                     state="accepted", reason="stock_clear_started")
+        proof.observe(current, {"at": 4})
+        self.assertFalse(proof.valid_clear_restart(current, current.offered["pin-clear"]))
+
+    def test_pin_restart_requires_exact_link_scope_actor_and_non_finale_live_wave(self):
+        for change in (
+            {"requirement": "true"}, {"requirement": None}, {"workerInFlight": "1"}, {"workerReturned": "5"},
+            {"world": {"instance": "71"}}, {"world": {"wave": "3"}}, {"world": {"hostiles": "0"}},
+            {"world": {"primaryActor": "999"}}, {"world": {"usedBlockDeath": "false"}},
+            {"offer": {"clearSettled": "other"}}, {"offer": {"clearSettled": None}}, {"offer": {"method": "kill"}},
+        ):
+            with self.subTest(change=change):
+                source = self.pin_clear_frame()
+                proof = Evidence("fixture")
+                proof.last = source
+                proof.observe(source, {"at": 1})
+                proof.begin_action(INTENT)
+                fields = {key: value for key, value in change.items() if key not in {"world", "offer"}}
+                current = self.pin_clear_frame(revived=True, **fields)
+                current.world.update(change.get("world", {}))
+                current.offered["pin-clear"].update(change.get("offer", {}))
+                proof.observe(current, {"at": 2})
+                self.assertIsNotNone(proof.pending)
+                self.assertFalse(proof.clear_settlements)
+
 
 class CampaignMaxHealthTest(unittest.TestCase):
     def stock_heart(self, name, *, required=True, max_hp=30, money=300, offer=None):

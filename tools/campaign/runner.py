@@ -2044,7 +2044,7 @@ class Evidence:
         previous = self.clear_restart
         if (not previous or offer.get("kind") != "clear"
                 or previous["scope"] != self.clear_scope(snapshot)):
-            return "clearFallback" not in offer
+            return "clearFallback" not in offer and ("clearSettled" not in offer or "survivorSeat" in offer)
         if any(offer.get(field) != value for field, value in previous.get("guardianChild", {}).items()):
             return False
         if "fallbackActor" in previous:
@@ -2052,8 +2052,30 @@ class Evidence:
                 return self.clear_after_lost_fallback(snapshot, offer, previous)
             return (offer.get("clearFallback") == previous["request"] and offer["token"] != previous["token"]
                     and self.clear_fallback_actor(snapshot, offer) == previous["fallbackActor"])
-        return (offer.get("clearSettled") == previous["request"] and offer["token"] != previous["token"]
-                and snapshot.survivor_clear(offer))
+        if offer.get("clearSettled") != previous["request"] or offer["token"] == previous["token"]:
+            return False
+        if "pinActor" in previous:
+            return self.pin_clear_offer(snapshot, offer, previous["pinActor"])
+        return snapshot.survivor_clear(offer)
+
+    def pin_clear_offer(self, snapshot, offer, primary):
+        seat, actor = primary
+        world = snapshot.world
+        hero = snapshot.heroes.get(actor, {})
+        slot = snapshot.slots.get(seat, {})
+        return (seat in SEATS and bool(number(actor)) and [world.get("primarySeat"), world.get("primaryActor")] == primary
+                and offer.get("method") == "encounter" and offer.get("wave") == world.get("wave")
+                and not {"survivorSeat", "survivorActor", "guardianParent", "guardianActor",
+                         "clearPriorWave", "clearFallback", "parentRequest"} & offer.keys()
+                and snapshot.clear_offer_ready(offer) and bool(number(world.get("hostiles")))
+                and world.get("usedBlockDeath") == "true"
+                and all(world.get(field) == "false" for field in ("hub", "heroDead", "handlingDeath", "primaryDown"))
+                and snapshot.stock_fact("trait", "BlockDeathKeepsake").get("value") == "true"
+                and snapshot.stock_fact("requirement", "TrueFatesQuestCanBeCompleted").get("value") == "false"
+                and slot.get("actor") == actor and slot.get("inputBound") == slot.get("eligible") == "true"
+                and hero.get("seat") == seat and hero.get("alive") == "true"
+                and re.fullmatch(r"1(?:\.0+)?/\S+", hero.get("hp", "")) is not None
+                and (snapshot.actors or self.primary_room_roster(snapshot)))
 
     def clear_after_lost_fallback(self, snapshot, offer, previous):
         old_seat, old_actor = previous["fallbackActor"]
@@ -2151,20 +2173,34 @@ class Evidence:
         old_seat = original.get("survivorSeat") or source.world.get("primarySeat")
         old_actor = original.get("survivorActor") or source.world.get("primaryActor")
         slot = current.slots.get(old_seat, {})
-        if not number(old_actor) or slot.get("eligible") != "false" or slot.get("actor") not in {old_actor, "none"}:
-            return
         child = ({field: original[field] for field in ("key", "wave", "guardianParent", "guardianActor")}
                  if original.get("method") == "encounter" and "guardianParent" in original else {})
         fresh = [offer for offer in current.offers if offer.get("clearSettled") == intent["request"]
-                 and offer["token"] != intent["token"] and offer["token"] not in self.cancelled_tokens
-                 and offer.get("survivorSeat") != old_seat and current.survivor_clear(offer)
-                 and all(offer.get(field) == value for field, value in child.items())]
+                 and offer["token"] != intent["token"] and offer["token"] not in self.cancelled_tokens]
+        pin_actor = None
+        if (number(old_actor) and slot.get("eligible") == "false" and slot.get("actor") in {old_actor, "none"}):
+            fresh = [offer for offer in fresh if offer.get("survivorSeat") != old_seat and current.survivor_clear(offer)
+                     and all(offer.get(field) == value for field, value in child.items())]
+        elif (not child and original.get("method") == "encounter" and "survivorSeat" not in original
+              and "survivorActor" not in original and source.world.get("usedBlockDeath") == "false"
+              and source.stock_fact("trait", "BlockDeathKeepsake").get("value") == "true"
+              and source.stock_fact("requirement", "TrueFatesQuestCanBeCompleted").get("value") == "false"
+              and number(ack.get("workerStarted")) and source.stock_room_ready()
+              and source.identity and source.identity == current.identity and source.boot == current.boot
+              and source.members and source.members == current.members):
+            pin_actor = [old_seat, old_actor]
+            fresh = [offer for offer in fresh if offer["token"] not in source.offered
+                     and self.pin_clear_offer(current, offer, pin_actor)]
+        else:
+            return
         if len(fresh) != 1:
             return
         settlement = {"request": intent["request"], "token": intent["token"], "scope": self.clear_scope(current),
                       "before": source.world, "after": current.world, "ack": ack, "freshOffer": fresh[0]}
         if child:
             settlement["guardianChild"] = child
+        if pin_actor:
+            settlement["pinActor"] = pin_actor
         self.clear_settlements.append(settlement)
         self.clear_restart = settlement
         self.cancelled_tokens.add(intent["token"])
@@ -4813,8 +4849,11 @@ def recover_pending(stage, journal, payload, current, intent):
                 or current.members != before.members
                 or Evidence.stock_room_scope(current.world) != Evidence.stock_room_scope(before.world)):
             return
-    if intent.get("clearSettled") and exact_offer.get("clearSettled") != intent["clearSettled"]:
-        return
+    if intent.get("clearSettled"):
+        if exact_offer.get("clearSettled") != intent["clearSettled"]:
+            return
+        if not intent.get("survivorSeat") and not journal.evidence.valid_clear_restart(current, exact_offer):
+            return
     if "clearFallback" in intent and (not journal.evidence.valid_clear_restart(current, exact_offer)
             or any(exact_offer.get(field) != intent[field] for field in ("clearFallback", "method", "wave"))):
         return
