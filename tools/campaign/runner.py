@@ -3792,6 +3792,7 @@ class Journal:
         self.last_notice = None
         self.queued = set()
         self.campaign_queue = {}
+        self.uncertain_submissions = set()
         self.last_intent_seq = None
         self.prequeue_rejection = None
         self.prequeue_expiries = []
@@ -4000,16 +4001,23 @@ class Journal:
             require(event["status"] == self.evidence.result(self.owner["target"], self.owner["rooms"]),
                     "Recorded result is missing its proof")
             self.terminal = event
-        elif (kind == "result" and event.get("status") == "failed" and self.evidence.pending
-              and self.last_intent_seq == event["seq"] - 1):
+        elif kind == "result" and event.get("status") == "failed" and self.evidence.pending:
             message = " ".join(event.get("message", "").split())
-            cause = ("stale-offer" if LEGACY_STALE_OFFER.fullmatch(message)
-                     else STALE_POLLING if LEGACY_STALE_POLLING.fullmatch(message) else None)
+            adjacent = self.last_intent_seq == event["seq"] - 1
+            cause = None
+            if adjacent:
+                if LEGACY_STALE_OFFER.fullmatch(message):
+                    cause = "stale-offer"
+                elif LEGACY_STALE_POLLING.fullmatch(message):
+                    cause = STALE_POLLING
+            intent, _ = self.evidence.pending
             if cause:
-                intent, _ = self.evidence.pending
                 self.register_prequeue_refusal({"outcome": "not-enqueued", "origin": "legacy-stage-env-validation",
                                                "cause": cause, "id": self.owner["id"],
                                                **{key: intent[key] for key in ("request", "generation", "token")}})
+            elif (not self.prequeue_rejection and intent["request"] not in self.queued
+                  and not self.evidence.pending_ack and (adjacent or message.startswith("Stage env"))):
+                self.uncertain_submissions.add(intent["request"])
         else:
             require(kind in {"driver", "diagnosis", "result"}, f"Unknown transcript record {kind}")
 
@@ -4039,8 +4047,9 @@ class Journal:
                 "Prequeue refusal disagrees with its source action or an existing queue/authority receipt")
         if refusal["cause"] == STALE_POLLING:
             require(not self.evidence.pending_ack and not self.evidence.pending_use_observed
-                    and not self.evidence.continuation_pending,
-                    "Polling refusal conflicts with earlier native work")
+                    and not self.evidence.continuation_pending
+                    and intent["request"] not in self.uncertain_submissions,
+                    "Polling refusal conflicts with earlier native work or an uncertain submission")
         self.prequeue_rejection = refusal
 
     def resolve_prequeue_refusal(self, current, event):
@@ -4393,7 +4402,7 @@ def recover_continuation(stage, journal, payload, current, intent):
 def recover_pending(stage, journal, payload, current, intent):
     """Close the journal/append crash window with the same deduplicated id."""
     request = intent["request"]
-    if journal.prequeue_rejection or intent.get("purchaseRetryFor"):
+    if journal.prequeue_rejection or request in journal.uncertain_submissions or intent.get("purchaseRetryFor"):
         return
     exact_offer = current.offered.get(intent["token"], {})
     if (request in journal.queued or request in current.acks or payload.get("queued") is not False
@@ -4610,6 +4619,8 @@ def drive(stage, journal, version):
                     message = "Waiting for the original stock boss line or screen to confirm."
                 elif journal.prequeue_rejection and journal.prequeue_rejection["cause"] == STALE_POLLING:
                     message = "Waiting for fresh stock scope and an empty queue after the polling refusal."
+                elif pending.get("request") in journal.uncertain_submissions:
+                    message = "Waiting for the original native receipt after an uncertain submission."
                 elif progress_at:
                     message = "Waiting for the original lethal stock worker to return."
                 elif auto_wait:

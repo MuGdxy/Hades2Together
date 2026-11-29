@@ -131,6 +131,17 @@ class CampaignPollingRefusalTest(unittest.TestCase):
             with_ack = {**hub, "snapshot": hub["snapshot"] + "\ncampaignAck=clear state=accepted"}
             journal.add("observation", payload=with_ack)
 
+    def test_a_different_room_instance_or_authority_cannot_release_the_intent(self):
+        journal = self.begin()
+        journal.add("not_enqueued", refusal=self.refusal)
+        other = self.report(snapshot(dead=False, world={"instance": 26}))
+        journal.add("observation", payload=other, pollingQueueIdle=True)
+        self.assertEqual(journal.evidence.pending[0], INTENT)
+        hub = self.report(snapshot(moved=True), "kind=room", "dream=false kind=room")
+        with self.assertRaisesRegex(Blocked, "Authority process or stock world changed"):
+            journal.add("observation", payload={**hub, "authorityStart": "5678"}, pollingQueueIdle=True)
+        self.assertFalse(journal.expired_requests)
+
     def test_ambiguous_error_and_conflicting_receipts_cannot_prove_no_write(self):
         for changes in ({"id": "other"}, {"generation": "25"}, {"origin": "unknown"}, {"token": "other"}):
             with self.subTest(changes=changes):
@@ -140,6 +151,11 @@ class CampaignPollingRefusalTest(unittest.TestCase):
         journal = self.begin()
         journal.add("result", status="failed", message="The selected package has no fresh polling-authority receipt.")
         self.assertIsNone(journal.prequeue_rejection)
+        stage = Mock()
+        recover_pending(stage, journal, {"queued": False}, journal.evidence.last, INTENT)
+        stage.call.assert_not_called()
+        self.assertEqual(journal.evidence.pending[0], INTENT)
+        self.assertFalse(journal.expired_requests)
         journal.add("queue", request=INTENT["request"], message="queued env campaign clear 24 c1")
         with self.assertRaisesRegex(Blocked, "existing queue"):
             journal.add("not_enqueued", refusal=self.refusal)
@@ -148,6 +164,28 @@ class CampaignPollingRefusalTest(unittest.TestCase):
         ack = self.report(snapshot(dead=False, ack={**FAILURE, "state": "accepted"}))
         with self.assertRaisesRegex(Blocked, "conflicts with an authority receipt"):
             journal.add("observation", payload=ack, pollingQueueIdle=True)
+
+    def test_interrupted_driver_requeues_only_the_unresolved_id_without_a_submission_result(self):
+        for queued in (False, True):
+            with self.subTest(queued=queued):
+                journal = self.begin()
+                args = ("env", "campaign", INTENT["request"], INTENT["generation"], INTENT["token"])
+                receipt = "queued " + " ".join(args)
+                if queued:
+                    journal.add("queue", request=INTENT["request"], message=receipt)
+                journal.add("driver")
+                stage = Mock()
+                stage.call.return_value = {"message": receipt}
+                current = journal.evidence.last
+                recover_pending(stage, journal, {"queued": False}, current, INTENT)
+                if queued:
+                    stage.call.assert_not_called()
+                else:
+                    stage.call.assert_called_once_with(*args)
+                recover_pending(stage, journal, {"queued": False}, current, INTENT)
+                self.assertEqual(stage.call.call_count, int(not queued))
+                self.assertEqual(journal.evidence.pending[0], INTENT)
+                self.assertFalse(journal.evidence.history or journal.expired_requests)
 
 
 class CampaignDeathPresentationTest(unittest.TestCase):
