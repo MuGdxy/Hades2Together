@@ -670,6 +670,16 @@ class Evidence:
         if offer.get("kind") == "exit" and self.trade_declined_here(snapshot):
             return (self.ordinary_assigned_exit(offer) and snapshot.stock_room_ready() and snapshot.actors
                     and snapshot.world.get("screen") == "none" and snapshot.world.get("required") == "0")
+        if offer.get("kind") in {"boon", "exit"} and (pickup := self.god_boon_opened_here(snapshot)):
+            selected = any(action["kind"] == "boon" and action["before"].get("pickupId") == pickup["sourceId"]
+                           and action["before"].get("pickupName") == pickup["sourceName"]
+                           and self.stock_room_scope(action["before"]) == self.stock_room_scope(snapshot.world)
+                           for action in self.history)
+            if offer["kind"] == "boon" and not selected:
+                return self.god_boon_choice(snapshot, offer, pickup)
+            if offer["kind"] == "exit":
+                return (self.ordinary_assigned_exit(offer) and snapshot.stock_room_ready() and snapshot.actors
+                        and snapshot.world.get("required") == "0" and snapshot.world.get("screen") == "none" and selected)
         if snapshot.map == CHILDHOOD_ROOM:
             return self.legacy_childhood_intro(snapshot, offer) or self.childhood_offer(snapshot, offer)
         if self.death_presentation:
@@ -694,6 +704,9 @@ class Evidence:
                     and self.required_dialogue_navigation(offer)
                     and bool(snapshot.actors) and bool(number(snapshot.world.get("required")))
                     and self.required_dialogue_ready(snapshot, snapshot.world, snapshot.actors, offer["key"]))
+        if offer.get("purpose") == "godBoonPickup":
+            return (self.god_boon_pickup(offer) and bool(snapshot.actors) and snapshot.stock_room_ready()
+                    and snapshot.world.get("screen") == "none" and snapshot.world.get("inputAllowed") == "true")
         if retired := self.nemesis_exit_retirement(snapshot):
             return (self.nemesis_exit_room(snapshot) and snapshot.actors == retired["nemesisActors"]
                     and self.nemesis_replacement_offer(snapshot, offer, retired["intent"]["id"]))
@@ -1097,6 +1110,12 @@ class Evidence:
                     "Ordinary clear receipt disagrees with its exact stock wave")
         if state != "completed":
             return
+        if offer.get("purpose") == "godBoonPickup":
+            require(self.god_boon_pickup(offer) and ack.get("reason") == "stock_presentation_observed"
+                    and ack.get("purpose") == offer["purpose"] and ack.get("godLoot") == "true"
+                    and ack.get("handlerObserved") == "UseLoot"
+                    and ack.get("requiredLootRetry") == offer.get("requiredLootRetry"),
+                    "Required god boon opening lacks its exact native UseLoot callback")
         if before.world.get("screen") == "TradeScreen" or offer.get("handler") == "TradeScreenDecline":
             if self.check_trade_decline(before, current, offer, ack):
                 self.confirm_action(intent, before, current, ack)
@@ -1243,7 +1262,7 @@ class Evidence:
                         and ack.get("arrivedNight") == before.world.get("night"),
                         "Nemesis replacement exit lacks the exact stock door and arrival receipt")
                 changed = changed and current.stock_room_ready() and current.actors and current.members == before.members
-            if self.required_dialogue_opening(before) or self.trade_declined_here(before):
+            if self.required_dialogue_opening(before) or self.trade_declined_here(before) or self.god_boon_opened_here(before):
                 require(ack.get("reason") == "stock_exit_arrival_observed" and ack.get("pressed") == "true"
                         and ack.get("departureObserved") == "true"
                         and ack.get("sourceId", ack.get("focus")) == offer.get("id")
@@ -2713,14 +2732,41 @@ class Evidence:
         return {"request": intent["request"], "offer": offer, "ack": ack, "before": source.world,
                 "actors": roster, "balances": balances}
 
-    def unclaimed_required_loot(self, current):
+    @staticmethod
+    def god_boon_pickup(offer):
+        return (offer.get("purpose") == "godBoonPickup" and offer.get("godLoot") == "true"
+                and offer.get("kind") == "interact" and offer.get("mode") == "use"
+                and offer.get("handler") == "UseLoot" and offer.get("required") == "true"
+                and offer.get("key") == offer.get("object") and bool(number(offer.get("id")))
+                and free_stock_use(offer) and 0 < (number(offer.get("useApproachRange")) or 0) <= 120)
+
+    def god_boon_opened_here(self, snapshot):
+        return next((pickup for pickup in reversed(self.presentations)
+                     if pickup["ack"].get("purpose") == "godBoonPickup"
+                     and self.stock_room_scope(pickup["before"]) == self.stock_room_scope(snapshot.world)), None)
+
+    @staticmethod
+    def god_boon_choice(snapshot, offer, pickup):
+        world = snapshot.world
+        return (snapshot.phase == "presentation" and snapshot.stock_room_ready() and snapshot.bindings == pickup["actors"]
+                and world.get("screen") == "UpgradeChoice" and world.get("pickupId") == pickup["sourceId"]
+                and world.get("pickupName") == pickup["sourceName"]
+                and world.get("pickupWaiter") == offer.get("event") == "ScreenInputUpgradeChoice"
+                and offer.get("source") == pickup["sourceName"] and (number(offer.get("id")) or 0) > 0
+                and offer.get("mode") == "notify" and offer.get("handler") == "HandleUpgradeChoiceSelection")
+
+    def unclaimed_required_loot(self, current, queue=None):
         subject = self.unconfirmed_pickup_subject()
         if not subject:
             return None
         intent, source = self.pending
         offer, ack = self.blocked_action["offer"], self.blocked_action["ack"]
+        marker = current.stock_fact("requiredLootRetry", intent["request"])
+        god_boon = marker.get("purpose") == "godBoonPickup"
         if (intent.get("requiredUseRetryFor") or ack.get("reason") != "stock_pickup_source_unconfirmed"
-                or subject[1] != "StackUpgrade" or offer.get("required") != "true" or not free_stock_use(offer)
+                or (subject[1] != "StackUpgrade" and not god_boon)
+                or (god_boon and (subject[1] == "StackUpgrade" or not queue))
+                or offer.get("required") != "true" or not free_stock_use(offer)
                 or "cost" in offer or "zeroCosts" in offer or ack.get("focus") != subject[0]
                 or (number(ack.get("distance")) or 0) < 500
                 or any(field in ack for field in ("handlerObserved", "sourceId", "sourceName"))
@@ -2735,16 +2781,26 @@ class Evidence:
                 or any(self.stock_room_scope(prior["before"]) == self.stock_room_scope(source.world)
                        and prior["offer"]["id"] == subject[0] for prior in self.required_use_recoveries)):
             return None
-        marker = current.stock_fact("requiredLootRetry", intent["request"])
         expected = dict(value="stock_unclaimed", id=subject[0], sourceName=subject[1], handler="UseLoot",
                         required="true", free="true", purchased="false", useable="true")
         balances = self.required_use_balances(source, offer, ("Money",))
+        if god_boon:
+            terminal = self.blocked_snapshot
+            expected.update(godLoot="true", boonOpened="false", nativeFocus="-1", money=balances["Money"])
+            if (ack.get("nativeFocus") != "-1" or ack.get("dispatched") not in {None, "false"}
+                    or terminal.phase != "active" or not terminal.stock_room_ready()
+                    or terminal.world.get("screen") != "none" or terminal.world.get("pickupId") == subject[0]
+                    or self.stock_room_scope(terminal.world) != self.stock_room_scope(source.world)
+                    or terminal.actors != source.actors or terminal.world.get("required") != source.world["required"]
+                    or self.required_use_balances(terminal, offer, balances) != balances):
+                return None
         if (any(marker.get(key) != value for key, value in expected.items())
                 or self.stock_room_scope(marker) != self.stock_room_scope(current.world)
                 or number(balances["Money"]) is None):
             return None
         return {"request": intent["request"], "offer": offer, "ack": ack, "before": source.world,
-                "actors": source.actors, "balances": balances, "unclaimedProof": marker}
+                "actors": source.actors, "balances": balances, "unclaimedProof": marker,
+                **({"godBoon": True} if god_boon else {})}
 
     @staticmethod
     def max_health_offer(offer):
@@ -2943,6 +2999,7 @@ class Evidence:
                    and row["token"] not in self.cancelled_tokens and free_stock_use(row)
                    and row.get("requiredLootRetry") == (recovery["request"] if unclaimed else None)
                    and all(row.get(key) == offer.get(key) for key in fields)
+                   and (not recovery.get("godBoon") or self.god_boon_pickup(row))
                    and (not max_hp or self.max_health_offer(row) and row.get("purpose") == "maxHealthPickup")
                    and (not selene or self.free_required_spell(row))]
         return matches[0] if len(matches) == 1 else None
@@ -3112,6 +3169,9 @@ class Evidence:
                     and world.get("dialogue") not in {None, "none", "unknown"})
         choice = screen == "UpgradeChoice" and any(
             offer.get("kind") == "boon" and offer.get("source") == subject[1] for offer in current.offers)
+        if ack.get("purpose") == "godBoonPickup" and world.get("pickupWaiter") != (
+                "NarrativeLineNextInput" if dialogue else "ScreenInputUpgradeChoice"):
+            return
         if not (dialogue or choice) or world.get("pickupId") in {None, "none", "unknown"}:
             return
         require((world["pickupId"], world.get("pickupName")) == subject,
@@ -3601,7 +3661,7 @@ class Evidence:
         purchase = self.predebit_offer()
         if purchase and current.acks.get(self.blocked_action["request"]) == self.blocked_action["ack"]:
             self.reconcile_predebit(current, purchase)
-        required_use = (self.failed_required_dialogue(queue) or self.failed_required_use() or self.unclaimed_required_loot(current)
+        required_use = (self.failed_required_dialogue(queue) or self.failed_required_use() or self.unclaimed_required_loot(current, queue)
                         or self.unclaimed_pressed_required(current, queue) or self.failed_survivor_reward(queue))
         if required_use and current.acks.get(required_use["request"]) == required_use["ack"]:
             token = self.required_use_token(current, required_use)
@@ -4903,7 +4963,8 @@ def drive(stage, journal, version):
                 elif proof.required_use_ready:
                     recovery = proof.required_use_ready
                     token = proof.required_use_token(current, recovery)
-                    needs_idle = recovery.get("survivorReward") or recovery.get("requiredDialogue")
+                    needs_idle = (recovery.get("survivorReward") or recovery.get("requiredDialogue")
+                                  or recovery.get("godBoon"))
                     if token and (not needs_idle or payload.get("queued") is False):
                         dispatch(stage, journal, version, current, token)
                     else:
