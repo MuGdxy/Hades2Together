@@ -37,10 +37,10 @@ def party(view, playable=False):
     return tuple(result) if len(set(result)) == 4 else None
 
 
-def projection(view):
+def projection(view, kind="credits", key=CREDITS):
     campaign = view.get("campaign") or {}
     world = campaign.get("world") or {}
-    fact = next((f for f in campaign.get("facts", []) if f.get("kind") == "credits" and f.get("key") == CREDITS), {})
+    fact = next((f for f in campaign.get("facts", []) if f.get("kind") == kind and f.get("key") == key), {})
     return campaign, world, fact
 
 
@@ -61,7 +61,7 @@ def digest(path):
         return sha256(file.read()).hexdigest()
 
 
-def drive(case, output):
+def drive(case, output, preset="EndingCredits", select=None, completed=None):
     path = output / "native.jsonl"
     requests = output / "requests.jsonl"
     used = {row["request"] for row in read(requests)}
@@ -79,12 +79,12 @@ def drive(case, output):
                 if rc:
                     raise RuntimeError(err or raw)
                 view = json.loads(raw)
-                if view.get("preset") != "EndingCredits" or view.get("id") != case:
-                    raise RuntimeError("Expected the prepared EndingCredits stage.")
+                if view.get("preset") != preset or view.get("id") != case:
+                    raise RuntimeError(f"Expected the prepared {preset} stage.")
                 if not view.get("authorityStart") or pid_start and view["authorityStart"] != pid_start:
                     raise RuntimeError("The original stage process identity is missing or changed.")
                 pid_start = view["authorityStart"]
-                campaign, world, fact = projection(view)
+                campaign, world, fact = projection(view, "spear", "HadesSpear01") if preset == "HadesSpear" else projection(view)
                 now = time.monotonic()
                 offers = campaign.get("offers", [])
                 acks = campaign.get("acks", [])
@@ -96,9 +96,10 @@ def drive(case, output):
                     heartbeat = now
                 if signature != stamp:
                     signature, last_progress = stamp, now
-                    print(world.get("map"), world.get("phase"), world.get("dialogue"), world.get("line"),
-                          "scrolling", fact.get("scrolling"), "ended", fact.get("reachedEnding"), flush=True)
-                if world.get("map") == HUB and party(view, playable=True) and fact.get("reachedEnding") == "true":
+                    print(world.get("map"), world.get("phase"), world.get("dialogue"), world.get("line"), fact, flush=True)
+                if completed and completed(view, fact):
+                    return
+                if not completed and world.get("map") == HUB and party(view, playable=True) and fact.get("reachedEnding") == "true":
                     return
                 if now - last_progress > (400 if fact.get("scrolling") == "true" else 85):
                     raise RuntimeError(f"Native progress stopped in {world.get('map')}; see {path}.")
@@ -108,7 +109,10 @@ def drive(case, output):
                         request = f"credits-{world['generation']}-{token}"
                         if request in used:
                             continue
-                        if offer["kind"] == "dialogue":
+                        if select is not None:
+                            if not select(offer, view, world, fact):
+                                continue
+                        elif offer["kind"] == "dialogue":
                             if offer["key"] != FAREWELL or world.get("map") != HOUSE or not party(view, playable=True):
                                 continue
                         elif offer["kind"] == "advance":
@@ -201,25 +205,27 @@ def verify(case, output):
               f"Original {FAREWELL} UseNPC on {source[0]} token {source[1]}; frame {start[0]} engine and CurrentRoom both {CREDITS}, phase=credits, generation {start[1]}."]
     trace_hash = digest(path)
 
-    def index(key, scope, lines):
-        artifact = output / (key + ".log")
-        artifact.write_text("\n".join([f"scene={case} native.jsonl sha256={trace_hash}", *lines,
-                            f"milestoneEvidence={key} source=scene scope={scope} outcome=verified", ""]), encoding="utf-8")
-        payload = {"schema": 1, "milestone": key, "source": "scene", "status": "verified",
-                   "evidence": {"artifact": artifact.name, "artifactSha256": digest(artifact), "checks": lines}}
-        (output / (key + ".json")).write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    index("credits_started", CREDITS, checks)
+    write_index(output, case, trace_hash, "credits_started", CREDITS, checks)
     lines = {seen[token] for token in acknowledged & seen.keys() if seen[token] not in (None, "none")}
     if not scroll or len(lines) != 11:
         raise RuntimeError(f"Confirmed original credits map. Finale acknowledgements {len(lines)}/11.")
     checks += [f"{FINALE}: eleven distinct native dialogue offers advanced and original record set; frame {scroll} original scroll and song running."]
-    index("finale", FINALE, checks)
+    write_index(output, case, trace_hash, "finale", FINALE, checks)
     if not rebound:
         raise RuntimeError("Confirmed finale and original scrolling. Waiting for native flag, sculpture and four-seat Hub return.")
     checks += [f"Original CreditsScrollEnded woke its waiting timer in generation {start[1]}.",
                f"Frame {rebound[0]} original run played the ending; ReachedTrueEnding and sculpture true in {HUB} generation {rebound[1]}; original four connections rebound and playable."]
-    index("credits_finished", "ReachedTrueEnding", checks)
+    write_index(output, case, trace_hash, "credits_finished", "ReachedTrueEnding", checks)
     print("\n".join(checks))
+
+
+def write_index(output, case, trace_hash, key, scope, lines):
+    artifact = output / (key + ".log")
+    artifact.write_text("\n".join([f"scene={case} native.jsonl sha256={trace_hash}", *lines,
+                        f"milestoneEvidence={key} source=scene scope={scope} outcome=verified", ""]), encoding="utf-8")
+    payload = {"schema": 1, "milestone": key, "source": "scene", "status": "verified",
+               "evidence": {"artifact": artifact.name, "artifactSha256": digest(artifact), "checks": lines}}
+    (output / (key + ".json")).write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":

@@ -271,3 +271,17 @@ python -B tests/campaign_milestone_credits.py ending-proof <evidence-directory>
 准备状态为 `staged` 时可启动。采集程序从同一目录恢复已有请求，通过公开 CLI 使用现场的塞勒涅及逐句对白动作。实际游戏先载入 `EndCredits01`，再播放终场对白，最后开启原版滚动与 306 秒计时。验收分别核对真实载图、十一行回应、结局标志与雕塑，以及同四条连接在十字路口重新可操作。
 
 `python -B tests/campaign_milestone_credits.py ending-proof <evidence-directory> --replay` 仅读取原始记录。达到的阶段分别生成 `credits_started.json`、`finale.json` 和 `credits_finished.json`，可用 `campaign milestones --segment <index.json>` 查询。
+
+## 冥王长矛
+
+`HadesSpear` 直接从通关塔耳塔罗斯后的卧室 `I_PostBoss01` 开始。将扎格列欧斯的前置对白作为独立测试的起点。
+
+```powershell
+.\tools\h2t.ps1 stage prepare spear-proof HadesSpear -Prerequisite @('dialogue:ZagreusPastMeeting04_3')
+.\tools\h2t.ps1 stage status spear-proof
+.\tools\h2t.ps1 stage start spear-proof
+.\tools\h2t.ps1 stage connect spear-proof all
+python -B tests/campaign_milestone_spear.py spear-proof <evidence-directory>
+```
+
+采集程序先核对四席可操作、取用记录和积分均为零，然后使用原梦床。长矛获得原版交互提示后才提交取用，并从相同角色连接读回原动作、当前与累计积分各一。离线复播可在同一命令后加 `--replay`。

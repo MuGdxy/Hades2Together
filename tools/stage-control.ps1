@@ -10,6 +10,7 @@ $stagePresets = @{
     NightBoundary = @('DepartureReady', 'Departed', 'Returned')
     Campaign = @('none')
     EndingCredits = @('none')
+    HadesSpear = @('none')
     Guardian = @('Hecate', 'Scylla', 'Cerberus', 'Chronos', 'Polyphemus', 'Eris', 'Prometheus', 'Typhon')
 }
 $stageActions = @('Attack1', 'Attack2', 'Attack3', 'Rush', 'Use', 'Shout', 'Select', 'Cancel')
@@ -356,7 +357,7 @@ function Get-StageView([string]$Store, [string]$Id) {
     $prerequisites = @($rows | Where-Object { $_ -cmatch '^stagePrerequisite=' } |
         ForEach-Object { Get-StageFields $_ })
     if ($prerequisites.Count) { $view.prerequisites = $prerequisites }
-    if ($package.preset -cin 'Campaign', 'EndingCredits') {
+    if ($package.preset -cin 'Campaign', 'EndingCredits', 'HadesSpear') {
         $startFile = Get-StageItem "$root/authority-start.txt"
         $view.authorityStart = if ($startFile) { [IO.File]::ReadAllText($startFile.FullName).Trim() }
         $view.driverOwned = [bool]$driverOwned
@@ -570,7 +571,8 @@ function Get-StageEnvLine([string[]]$Words, $View, [string]$ExpectedGeneration, 
     if ($View.preset -ceq 'Guardian') { throw 'Use an offered Guardian action on this stage.' }
     if ($verb -ceq 'campaign') {
         if (($View.preset -cne 'Campaign' -or $View.campaign.boot.intact -cne 'true') -and
-            ($View.preset -cne 'EndingCredits' -or $View.campaign.world.map -cnotin 'I_DeathAreaRestored', 'EndCredits01', 'Hub_Main')) {
+            ($View.preset -cne 'EndingCredits' -or $View.campaign.world.map -cnotin 'I_DeathAreaRestored', 'EndCredits01', 'Hub_Main') -and
+            ($View.preset -cne 'HadesSpear' -or $View.campaign.world.map -cne 'I_PostBoss01')) {
             throw 'Campaign actions require the intact stock world of an isolated Campaign stage.'
         }
         if (-not (Test-StageCampaignArguments $Words)) {
@@ -585,7 +587,7 @@ function Get-StageEnvLine([string[]]$Words, $View, [string]$ExpectedGeneration, 
         Confirm-StageListener $View.snapshot
         return "env campaign $($Words[1]) $($Words[2]) $($Words[3])"
     }
-    if ($View.preset -cin 'Campaign', 'EndingCredits') { throw 'Use an offered campaign action on this stage.' }
+    if ($View.preset -cin 'Campaign', 'EndingCredits', 'HadesSpear') { throw 'Use an offered campaign action on this stage.' }
     if ($verb -cin @('handoff', 'kill-all')) {
         if ($Words.Count -gt 2) { throw "Use $verb [mapGeneration]." }
         if ($Words.Count -eq 2) { $ExpectedGeneration = $Words[1] }
@@ -779,7 +781,7 @@ function Invoke-StageAction([string[]]$Words, [string]$ExpectedGeneration, [stri
         if ($op -ceq 'prepare') {
             $preset = $Words[2]
             if ($Words.Count -notin 3, 4 -or $preset -cnotin $stagePresets.Keys) {
-                throw 'Use prepare <id> <Hub_Main|QuestUnlockMoros|F_Combat01|DoraGift|MysteryGarden|RoomBoundary|NightBoundary|Campaign|Guardian|EndingCredits> [variant].'
+                throw 'Use prepare <id> <Hub_Main|QuestUnlockMoros|F_Combat01|DoraGift|MysteryGarden|RoomBoundary|NightBoundary|Campaign|Guardian|EndingCredits|HadesSpear> [variant].'
             }
             $variant = if ($Words.Count -eq 4) { $Words[3] } else { $stagePresets[$preset][0] }
             if ($variant -cnotin $stagePresets[$preset]) { throw 'Invalid variant for this stage preset.' }

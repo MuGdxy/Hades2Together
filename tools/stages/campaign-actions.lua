@@ -25,6 +25,8 @@ local function isolated(game, g)
   if config.stageName == "Campaign" and config.stageMap == "F_Opening01" then return "campaign" end
   if config.stageName == "EndingCredits" and config.stageMap == "I_DeathAreaRestored"
     and not config.stageWorldId and not game.privateCrossroads then return "campaign" end
+  if config.stageName == "HadesSpear" and config.stageMap == "I_PostBoss01"
+    and not config.stageWorldId and not game.privateCrossroads then return "campaign" end
   if Guardian.configuration(config) and not game.privateCrossroads then return "guardian" end
   if config.stageCauldron and config.stageName == "Hub_Main" and config.stageMap == "Hub_Main"
     and not game.privateCrossroads then return "cauldron" end
@@ -1627,6 +1629,29 @@ local function collect(ctx, pendingClear)
   world.wave = encounter and encounter.CurrentWaveNum or "none"
   world.required = ctx.load and count(g.MapState and g.MapState.RoomRequiredObjects) or "unknown"
   world.hostiles = "unknown"
+  if config.stageName == "HadesSpear" then
+    if not ctx.load or ctx.load.name ~= config.stageMap then return offers, facts end
+    local active = g.MapState.ActiveObstacles or {}
+    local spear = active[800279]
+    local gs, run = g.GameState, ctx.run
+    fact(facts, "spear", "HadesSpear01", spear and "registered" or "absent", {
+      id = spear and spear.ObjectId, handler = spear and spear.OnUsedFunctionName,
+      useable = spear and useable(g, spear.ObjectId) or false,
+      prior = gs.TextLinesRecord.ZagreusPastMeeting04_3 == true, later = gs.TextLinesRecord.ZagreusPastMeeting05 == true,
+      dream = ctx.room.InDreamState == true, bedUses = run.UseRecord.DreamBed01 or 0,
+      uses = gs.UseRecord.HadesSpear01 or 0, runUses = run.UseRecord.HadesSpear01 or 0,
+      points = gs.Resources.HadesSpearPoints or 0, lifetime = (gs.LifetimeResourcesGained or {}).HadesSpearPoints or 0,
+      runGained = (run.ResourcesGained or {}).HadesSpearPoints or 0,
+    })
+    if allConnected(game) and not ctx.screen and world.inputAllowed and not g.PlayingTextLines then
+      local object = active[310036]
+      if (run.UseRecord.DreamBed01 or 0) > 0 then object = spear end
+      if object and (object.Name == "DreamBed01" or object.Name == "HadesSpear01") then
+        objectOffer(offers, facts, ctx, object, object.ObjectId)
+      end
+    end
+    return offers, facts
+  end
   if config.stageName == "EndingCredits" then
     local finale = game.map == "EndCredits01" and room and room.Name == game.map
     local farewell = ctx.load and ctx.load.name == "I_DeathAreaRestored" and encounter

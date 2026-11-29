@@ -64,6 +64,8 @@ def catalog():
         if (TESTS / "campaign_milestone_cauldron.ps1").is_file():
             entries[key]["verify"] = f".\\tests\\campaign_milestone_cauldron.ps1 -Milestone {key} -Id <id> -Prepare (omit -Prepare to reuse)"
     story_test = TESTS / "campaign_milestone_story.lua"
+    entries["spear_used"]["prepare"] = stage_prepare("HadesSpear", prerequisites=("dialogue:ZagreusPastMeeting04_3",))
+    entries["spear_used"]["verifyScene"] = "python -B tests/campaign_milestone_spear.py <stage-id> <evidence-directory>"
     for key in ("finale", "credits_started", "credits_finished"):
         entries[key]["prepare"] = stage_prepare("EndingCredits")
         entries[key]["verifyScene"] = "python -B tests/campaign_milestone_credits.py <stage-id> <evidence-directory>"
@@ -105,7 +107,9 @@ def prepared_stage(path, entry):
     if variant and (path / "guardian-state.txt").read_text(encoding="utf-8-sig").strip() != variant:
         raise ValueError(f"{path} is not the {variant} Guardian stage")
     if prepare["prerequisites"]:
-        lua = (path / "Content" / "Scripts" / "RoomLogic.lua").read_text(encoding="utf-8-sig")
+        # Hub prerequisites are applied in RoomLogic; run stages apply them in StartNewGame.
+        script = "RunLogic.lua" if prepare["preset"] == "HadesSpear" else "RoomLogic.lua"
+        lua = (path / "Content" / "Scripts" / script).read_text(encoding="utf-8-sig")
         seeded = {(kind, key): value for kind, key, value in
                   re.findall(r'\{ kind = "(\w+)", key = "(\w+)", requested = (\w+) \}', lua)}
         for prerequisite in prepare["prerequisites"]:

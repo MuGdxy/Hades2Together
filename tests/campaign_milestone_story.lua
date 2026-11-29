@@ -165,7 +165,7 @@ local function spear()
   local weapon = data(env, "RoomDataI", "%[800279%]")
   assert(weapon.Name == "HadesSpear01" and weapon.OnUsedFunctionName == "UseHadesSpearPresentation")
   install(env, "InteractLogic", {"RecordUse"})
-  install(env, "PresentationBiomeI", {"MirrorOnPresentation", "UseHadesSpearPresentation"})
+  install(env, "PresentationBiomeI", {"DreamBedPresentation", "MirrorOnPresentation", "UseHadesSpearPresentation"})
   install(env, "EventPresentation", {"ResourceGiftedPresentation"})
   install(env, "ResourceLogic", {"AddResource"})
   env.ResourceData = { HadesSpearPoints = data(env, "ResourceData", "HadesSpearPoints") }
@@ -187,8 +187,18 @@ local function spear()
   assert(env.IsGameStateEligible(weapon, weapon.SetupGameStateRequirements))
   weapon.ObjectId = id
   env.MapState.ActiveObstacles[id] = weapon
-  env.MirrorOnPresentation()
-  assert(usable)
+  local bed = data(env, "RoomDataI", "%[310036%]")
+  bed.ObjectId = 310036
+  env.MapState.ActiveObstacles[bed.ObjectId] = bed
+  assert(bed.Name == "DreamBed01" and bed.OnUsedFunctionName == "DreamBedPresentation")
+  env.GameData = { NightmareSequenceData = { SwapSounds = {} } }
+  replace(env, {"HideUseButton", "StopAnimation", "DoRumble", "AdjustColorGrading", "FullScreenFadeOutAnimation",
+    "SetAudioEffectState", "SwapSound", "SetPlayerDarkside", "NightmareScreenEffects", "Destroy",
+    "AdjustFullscreenBloom", "FullScreenFadeInAnimation"})
+  env.UseableOff = function(args) assert(args.Id == bed.ObjectId or args.Id == id); if args.Id == id then usable = false end end
+  observedUse({ TriggeredByTable = bed, UserTable = env.CurrentRun.Hero, triggeredById = bed.ObjectId })
+  assert(usable and env.CurrentRun.UseRecord.DreamBed01 == 1 and env.CurrentRun.CurrentRoom.InDreamState)
+  assert(not env.GameState.UseRecord.HadesSpear01 and not env.GameState.Resources.HadesSpearPoints)
   observedUse({ TriggeredByTable = weapon, UserTable = env.CurrentRun.Hero, triggeredById = id })
   assert(not usable and env.CurrentRun.UseRecord.HadesSpear01 == 1 and env.GameState.UseRecord.HadesSpear01 == 1)
   assert(env.GameState.Resources.HadesSpearPoints == 1 and env.GameState.LifetimeResourcesGained.HadesSpearPoints == 1)
@@ -196,6 +206,7 @@ local function spear()
   env.GameState.TextLinesRecord.ZagreusPastMeeting05 = true
   assert(not env.IsGameStateEligible(weapon, weapon.SetupGameStateRequirements))
   checks("spear_used", "HadesSpear01", {
+    "original DreamBed01 OnUsed recorded the bed and opened the stock mirror; spear and points were still unclaimed",
     "no preceding Zagreus line: unavailable; after ZagreusPastMeeting05: unavailable",
     "I_PostBoss01 object=800279 stock UseRecord=1 HadesSpearPoints=1 lifetime=1 run=1 usable=false",
     "fixture replaces engine object setup, input delivery, audiovisual effects and waits",

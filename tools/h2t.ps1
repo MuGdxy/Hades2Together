@@ -200,6 +200,7 @@ if ($Command -and $Command.Count -gt 0) {
                 Write-Output 'stage env <id> kill-player <seat> [mapGeneration]'
                 Write-Output 'stage prepare <id> Campaign | stage env <id> campaign <requestId> <mapGeneration> <offeredToken>'
                 Write-Output 'stage prepare <id> EndingCredits (restored House farewell, credits and return)'
+                Write-Output 'stage prepare <id> HadesSpear -Prerequisite dialogue:ZagreusPastMeeting04_3'
                 Write-Output 'stage prepare <id> Guardian Hecate|Scylla|Cerberus|Chronos|Polyphemus|Eris|Prometheus|Typhon'
                 Write-Output 'stage env <id> guardian <requestId> <mapGeneration> <offeredToken>'
                 Write-Output 'stage prepare <id> Hub_Main Cauldron [-Prerequisite <items>] | stage env <id> cauldron <requestId> <mapGeneration> <offeredToken>'

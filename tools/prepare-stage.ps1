@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory, Position = 0)][ValidateSet('Hub_Main', 'QuestUnlockMoros', 'DoraGift', 'MysteryGarden', 'F_Combat01', 'RoomBoundary', 'NightBoundary', 'Campaign', 'Guardian', 'EndingCredits')][string]$Stage,
+    [Parameter(Mandatory, Position = 0)][ValidateSet('Hub_Main', 'QuestUnlockMoros', 'DoraGift', 'MysteryGarden', 'F_Combat01', 'RoomBoundary', 'NightBoundary', 'Campaign', 'Guardian', 'EndingCredits', 'HadesSpear')][string]$Stage,
     [Parameter(Mandatory)][string]$Out,
     [Parameter(Mandatory)][string]$GameRoot,
     [Parameter(Mandatory)][string]$PlayerLoader,
@@ -26,6 +26,7 @@ $Stage = switch ($Stage) {
     'Campaign' { 'Campaign' }
     'Guardian' { 'Guardian' }
     'EndingCredits' { 'EndingCredits' }
+    'HadesSpear' { 'HadesSpear' }
 }
 if ($Stage -eq 'Guardian') {
     $guardianPresets = Import-PowerShellDataFile "$PSScriptRoot/stages/guardian-presets.psd1"
@@ -79,6 +80,7 @@ if ($boundaryStates.ContainsKey($Stage)) {
 $map = if ($BoundaryState) { $boundaryMaps[$BoundaryState] }
     elseif ($guardianPreset) { $guardianPreset.Map }
     elseif ($Stage -eq 'EndingCredits') { 'I_DeathAreaRestored' }
+    elseif ($Stage -eq 'HadesSpear') { 'I_PostBoss01' }
     elseif ($Stage -eq 'Campaign') { 'F_Opening01' }
     elseif ($Stage -eq 'F_Combat01') { 'F_Combat01' } else { 'Hub_Main' }
 $hubMap = $map -in 'Hub_Main', 'Hub_PreRun'
@@ -88,6 +90,9 @@ if ($Prerequisite -and $Stage -eq 'Campaign') {
 }
 if ($Stage -eq 'EndingCredits' -and ($Prerequisite -cmatch '^dialogue:(SeleneTrueEnding01|TrueEndingFinale01)$')) {
     throw 'The tested farewell and finale must be unplayed in EndingCredits.'
+}
+if ($Stage -eq 'HadesSpear' -and ($Prerequisite -cmatch '^(uses:(DreamBed01|HadesSpear01)|resource:HadesSpearPoints)=[1-9]')) {
+    throw 'The tested bed, spear use and spear reward must start at zero.'
 }
 $prerequisites = @(foreach ($entry in $Prerequisite) {
     if ($entry -cmatch '\A(resource|uses|enemy-kills|npc-conversations):([A-Za-z][A-Za-z0-9_]{0,95})=(0|[1-9][0-9]{0,9})\z' -and
@@ -199,12 +204,15 @@ if ($emptyCombat) {
         "`n`t" + 'elseif currentRoom.Encounters ~= nil then' + "`n" + '$1'
     ) 'RoomLogic initial encounter start'
 }
-if ($guardianPreset -or $Stage -eq 'EndingCredits') {
+if ($guardianPreset -or $Stage -in 'EndingCredits', 'HadesSpear') {
     $runLogic = [IO.File]::ReadAllText("$game/Content/Scripts/RunLogic.lua")
     if ($guardianPreset) {
         $bootstrap = [IO.File]::ReadAllText("$PSScriptRoot/stages/guardian-start.lua").
             Replace('__H2T_GUARDIAN__', $Guardian).Replace('__H2T_ENCOUNTER__', $guardianPreset.Encounter)
         $startFunction = 'startGuardianStage'
+    } elseif ($Stage -eq 'HadesSpear') {
+        $bootstrap = [IO.File]::ReadAllText("$PSScriptRoot/stages/spear-start.lua")
+        $startFunction = 'startSpearStage'
     } else {
         $bootstrap = [IO.File]::ReadAllText("$PSScriptRoot/stages/credits-start.lua")
         $startFunction = 'startCreditsStage'
@@ -228,7 +236,7 @@ if ($prerequisites.Count -and !$hubMap) {
     ) 'RunLogic fresh profile'
 }
 $menu = [IO.File]::ReadAllText("$repo/src/hack/menu.lua")
-$stockActions = $Cauldron -or $Stage -in 'Campaign', 'Guardian', 'EndingCredits'
+$stockActions = $Cauldron -or $Stage -in 'Campaign', 'Guardian', 'EndingCredits', 'HadesSpear'
 if ($stockActions) {
     $verb = if ($Cauldron) { 'cauldron' } elseif ($Stage -eq 'Guardian') { 'guardian' } else { 'campaign' }
     $dispatch = if ($Stage -eq 'Campaign') { 'CampaignBoot.submit(Campaign, game, verb, words)' }
@@ -336,7 +344,7 @@ foreach ($item in Get-ChildItem -LiteralPath "$game/Content") {
     }
 }
 if ($hubMap -or $emptyCombat) { [IO.File]::WriteAllText("$content/Scripts/RoomLogic.lua", $roomLogic) }
-if ($emptyCombat -or $guardianPreset -or $Stage -eq 'EndingCredits' -or ($prerequisites.Count -and !$hubMap)) {
+if ($emptyCombat -or $guardianPreset -or $Stage -in 'EndingCredits', 'HadesSpear' -or ($prerequisites.Count -and !$hubMap)) {
     [IO.File]::WriteAllText("$content/Scripts/RunLogic.lua", $runLogic)
 }
 $plugin = "$plugins/MuGdxy-Hades2Together"
