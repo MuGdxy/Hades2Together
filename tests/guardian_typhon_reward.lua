@@ -79,7 +79,14 @@ apply()
 assert(gs.WorldUpgradesAdded.WorldUpgradeStormStop and gs.WorldUpgrades.WorldUpgradeStormStop)
 assert(gs.WorldUpgradesViewed.WorldUpgradeStormStop and not env.CurrentRun.WorldUpgradesAdded)
 assert(not gs.TyphonDefeatedWithStormStop and not gs.Resources.MixerMythic)
-assert(gs.H2TStagePrerequisites[1].kind == "world-upgrade" and gs.H2TStagePrerequisites[1].seeded == true)
+local seededUpgrade
+for _, prerequisite in ipairs(gs.H2TStagePrerequisites) do
+  if prerequisite.kind == "world-upgrade" and prerequisite.key == "WorldUpgradeStormStop" then
+    assert(not seededUpgrade)
+    seededUpgrade = prerequisite
+  end
+end
+assert(seededUpgrade and seededUpgrade.seeded == true)
 reward()
 local bonus = assert(Guardian.typhonReward(state, ctx))
 assert(counter == 1 and gs.TyphonDefeatedWithStormStop and bonus.ObjectId == 502 and bonus ~= env.MapState.ActiveObstacles[501])
