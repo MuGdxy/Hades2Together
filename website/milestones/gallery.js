@@ -194,6 +194,7 @@ for (const button of document.querySelectorAll("[data-language]")) {
 }
 
 translate();
+$("accept").disabled = false;
 if (hasSpoilerConsent()) openCollection(false);
 window.addEventListener("pageshow", (event) => {
   if (event.persisted && approved && !hasSpoilerConsent()) location.reload();

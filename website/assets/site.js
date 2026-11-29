@@ -147,5 +147,6 @@ for (const button of languageButtons) {
 }
 
 renderLanguage();
+storyEntry.disabled = false;
 release = await fetchRelease();
 renderRelease();
