@@ -327,6 +327,107 @@ class CampaignMaxHealthTest(unittest.TestCase):
         self.assertEqual(proof.history[-1]["ack"]["reason"], "stock_use_observed")
 
 
+class CampaignGodBoonTest(unittest.TestCase):
+    reward = dict(kind="interact", key="HestiaUpgrade", object="HestiaUpgrade", mode="use", id="2000031",
+                  handler="UseLoot", required="true")
+    typed = dict(reward, purpose="godBoonPickup", godLoot="true", useApproachRange="120")
+    door = dict(kind="exit", key="F_Boss01", destination="F_Boss01", destinationMode="assigned",
+                object="ErebusExitDoor", mode="use", id="560574", handler="AttemptUseDoor")
+    boon = dict(kind="boon", key="HestiaWeaponBoon", source="HestiaUpgrade", mode="notify",
+                event="ScreenInputUpgradeChoice", handler="HandleUpgradeChoiceSelection", id="2000059")
+    menu = dict(phase="presentation", screen="UpgradeChoice", pickupId="2000031", pickupName="HestiaUpgrade",
+                pickupWaiter="ScreenInputUpgradeChoice")
+
+    @staticmethod
+    def frame(*offers, guest_down=False, primary_down=False, required=1, receipt=None, **updates):
+        source = report(complete=True, map_name="F_PreBoss01", required=required, primary_down=primary_down)
+        lines = source.raw.replace("encounter=GeneratedF", "encounter=Shop").splitlines()
+        if guest_down:
+            lines = [line.replace("partyReady=true", "partyReady=false") if line.startswith("stage=Campaign")
+                     else line.replace("inputBound=true eligible=true", "inputBound=false eligible=false")
+                     if line.startswith("stageSeat=2 ") else line.replace("alive=true hp=30/30", "alive=false hp=0/30")
+                     if line.startswith("hero id=102 ") else line for line in lines]
+        world = {**source.world, "encounter": "Shop", **updates}
+        lines[0] = " ".join(f"{key}={value}" for key, value in world.items())
+        for token, offer in offers:
+            lines.append(" ".join([f"campaignOffer={token}", *(f"{k}={v}" for k, v in offer.items())]))
+        lines.append("campaignFact=resource key=Money value=248")
+        if receipt:
+            lines.append(" ".join([f"campaignAck={receipt['request']}", *(f"{k}={v}" for k, v in receipt.items())]))
+        return Snapshot({"snapshot": "\n".join(lines), "players": source.players})
+
+    def test_first_typed_boon_allows_the_original_living_primary_with_one_guest_down(self):
+        proof = Evidence("fixture")
+        original = self.frame()
+        proof.room_party = dict(identity=original.identity, members=original.members, actors=original.actors,
+                                primary="1", scope=proof.stock_room_scope(original.world))
+        before = self.frame(("loot", self.typed), guest_down=True)
+        self.assertFalse(before.actors)
+        self.assertTrue(proof.action_source(before, before.offered["loot"]))
+        proof.last = before
+        intent = dict(request="loot-request", token="loot", generation="68", kind="interact",
+                      key="HestiaUpgrade", id="2000031", handler="UseLoot", at=1)
+        proof.begin_action(intent)
+        receipt = dict(request="loot-request", token="loot", generation="68", kind="interact", key="HestiaUpgrade",
+                       state="completed", reason="stock_presentation_observed", pressed="true",
+                       sourceId="2000031", sourceName="HestiaUpgrade", handlerObserved="UseLoot",
+                       purpose="godBoonPickup", godLoot="true", boonOpened="true", screen="UpgradeChoice",
+                       waiter="ScreenInputUpgradeChoice", moneyBefore="248", moneyAfter="248")
+        bad = self.frame(("boon", self.boon), guest_down=True, receipt={**receipt, "moneyAfter": "247"}, **self.menu)
+        with self.assertRaisesRegex(Blocked, "unchanged wallet"):
+            proof.check_action(bad, bad.events, {"at": 2})
+        opened = self.frame(("boon", self.boon), guest_down=True, receipt=receipt, **self.menu)
+        proof.check_action(opened, opened.events, {"at": 3})
+        self.assertIsNone(proof.pending)
+        self.assertEqual(proof.presentations[-1]["actors"], ["101", "none", "103", "104"])
+        self.assertTrue(proof.action_source(opened, opened.offered["boon"]))
+        ready = self.frame(("door", self.door), guest_down=True, required=0)
+        self.assertFalse(proof.action_source(ready, ready.offered["door"]))
+        proof.last = opened
+        selection = dict(request="select", token="boon", generation="68", kind="boon", key="HestiaWeaponBoon", at=4)
+        proof.begin_action(selection)
+        finished = self.frame(("door", self.door), guest_down=True, required=0,
+                              receipt={**selection, "state": "completed", "reason": "stock_component_dispatched"})
+        proof.check_action(finished, finished.events, {"at": 5})
+        self.assertTrue(proof.action_source(finished, finished.offered["door"]))
+        self.assertFalse(finished.stock_fact("trait", "HestiaWeaponBoon"))
+        survivor = dict(mode="survivorUse", survivorSeat="2", survivorActor="102")
+        guest_door = self.frame(("door", {**self.door, **survivor}), primary_down=True, required=0)
+        self.assertTrue(proof.action_source(guest_door, guest_door.offered["door"]))
+
+    def test_existing_survivor_loot_and_paid_primary_offers_keep_their_original_scope(self):
+        proof = Evidence("fixture")
+        survivor = {**self.reward, "mode": "survivorUse", "survivorSeat": "2", "survivorActor": "102"}
+        before = self.frame(("loot", survivor), primary_down=True)
+        self.assertTrue(proof.action_source(before, before.offered["loot"]))
+        paid = self.frame(("loot", {**self.reward, "cost": "Money/125"}))
+        self.assertTrue(proof.action_source(paid, paid.offered["loot"]))
+        self.assertFalse(proof.god_boon_pickup(paid.offered["loot"]))
+
+    def test_late_native_pickup_readback_closes_the_original_failure_without_a_retry(self):
+        proof = Evidence("fixture")
+        before = self.frame(("old", self.reward))
+        proof.last = before
+        intent = dict(request="old-press", token="old", generation="68", kind="interact",
+                      key="HestiaUpgrade", id="2000031", handler="UseLoot", at=1)
+        proof.begin_action(intent)
+        ack = dict(request="old-press", token="old", generation="68", kind="interact", key="HestiaUpgrade",
+                   state="failed", reason="stock_pickup_source_unconfirmed", pressed="true", retryable="false",
+                   focus="2000031", nativeFocus="-1", distance="1105")
+        failed = self.frame(receipt=ack)
+        proof.check_action(failed, failed.events, {"at": 2}, queue=1)
+        gift = self.frame(phase="presentation", screen="GiftRack", pickupId="2000031", pickupName="HestiaUpgrade")
+        proof.reconcile_pickup(intent, before, gift, ack, proof.unconfirmed_pickup_subject())
+        self.assertEqual(proof.pending[0], intent)
+        opened = self.frame(("boon", self.boon), **self.menu)
+        self.assertIsNone(proof.unclaimed_required_loot(opened, 1))
+        proof.reconcile_pickup(intent, before, opened, ack, proof.unconfirmed_pickup_subject())
+        self.assertIsNone(proof.pending)
+        self.assertFalse(proof.history or proof.required_use_recoveries)
+        self.assertEqual(proof.failures[-1]["ack"], failed.acks["old-press"])
+        self.assertEqual(proof.presentations[-1]["request"], "old-press")
+
+
 class CampaignSurvivorExitTest(unittest.TestCase):
     old_intent = dict(request="old-exit", token="c1806", generation="68", kind="exit", key="F_Combat13",
                       id="560576", handler="AttemptUseDoor", survivorSeat="2", survivorActor="102")
