@@ -349,6 +349,40 @@ end
 
 local maxHealthDrops = { MaxHealthDrop = true, MaxHealthDropSmall = true, MaxHealthDropBig = true }
 
+local function partyHeartTarget(ctx, object, id)
+  local g, world = ctx.g, ctx.world
+  return ctx.load and ctx.encounter and ctx.encounter.Completed == true and not ctx.room.Leaving
+    and not world.hub and not world.dream and not world.primaryDown and not world.handlingDeath
+    and world.inputAllowed and not ctx.screen and not g.PlayingTextLines and not g.CurrentLootData
+    and not (g.AreScreensActive and g.AreScreensActive()) and allConnected(ctx.game)
+    and ctx.hero and world.primaryActor == ctx.hero.ObjectId and ctx.game:PrimaryAlive(ctx.room, ctx.hero)
+    and type(g.UseConsumableItem) == "function" and type(g.AddMaxHealth) == "function"
+    and type(g.thread) == "function" and type(g.IsAlive) == "function" and type(g.GetResourceAmount) == "function"
+    and object.ObjectId == id and maxHealthDrops[object.Name] and object.OnUsedFunctionName == "UseConsumableItem"
+    and type(object.AddMaxHealth) == "number" and object.AddMaxHealth > 0 and object.AddMaxHealth < math.huge
+    and freeRequiredObstacle(ctx, object, id) and useable(g, id) and object.ManualRecordUse == true
+    and not object.InUse and not object.IsDead and not object.DisableOnUse and not next(object.OnUseEvents or {})
+    and not object.NotifyName and not object.UseSound and not object.ShakeSelf and not object.OnUsedVoiceLines
+    and not object.OnUsedGlobalVoiceLines and not object.ApplyEffect and not object.UseFunctionName
+    and not object.UseFunctionNames and not object.AddResources and not object.DropMoney
+    and (not object.InteractDistance or object.InteractDistance == trialStockRange)
+    and not godLootBlocked(ctx, object) and affordable(g, object.ResourceCosts)
+    and eligible(g, object, object.OnUsedGameStateRequirements)
+    and eligible(g, object, object.RoomRequiredGameStateRequirements)
+end
+
+local function partyHeartOffer(ctx, object, id, fields)
+  if not partyHeartTarget(ctx, object, id) then return end
+  -- MaxHealthDrop and its two sizes inherit the same native BaseLoot Interact entry.
+  local best = nearestPartyUse(ctx, id, trialStockRange, trialStockOffsetY, trialStockMaxZ)
+  if not best or best.seat == ctx.game.hostSeat then return end
+  fields.lootNavigation, fields.useSeat, fields.useActor = "stock_use", best.seat, best.actor.ObjectId
+  fields.healthSeat, fields.healthActor = ctx.game.hostSeat, ctx.hero.ObjectId
+  fields.stockRange, fields.stockOffsetY = trialStockRange, trialStockOffsetY
+  fields.useApproachRange = trialStockRange
+  fields.primaryDistance, fields.distance = fields.distance, math.floor(best.distance)
+end
+
 local objectKinds = {
   UseEscapeDoor = "exit", UseDreamRunDoor = "exit", DeathAreaSwitchRoom = "exit",
   UseLoot = "interact", UseConsumableItem = "interact", UseHealthFountain = "interact",
@@ -801,6 +835,8 @@ local function objectOffer(out, facts, ctx, object, id)
       fields.primaryDistance = fields.distance
       fields.distance = math.floor(distance)
     end
+  elseif fields.purpose == "maxHealthPickup" then
+    partyHeartOffer(ctx, object, id, fields)
   end
   offer(out, kind, key, object, id, fields)
 end
@@ -963,6 +999,7 @@ local function observeNativeUse(state, g, name, source, args, current)
   local fields = move.action.fields
   local freeBoon = fields.godLoot or fields.trialLoot
   if freeBoon and current ~= (move.chaosUseActor or move.scope.hero) then return end
+  if fields.purpose == "maxHealthPickup" and fields.lootNavigation and current ~= move.chaosUseActor then return end
   if move.scope.world.flashback and fields.useApproachRange and current ~= move.scope.hero then return end
   if fields.requiredUseRetryFor and move.lease and current ~= move.lease.actor then return end
   if fields.npcNavigationRevision and current ~= move.scope.hero then return end
@@ -1728,6 +1765,40 @@ local function requiredLootRetry(state, ctx, new, old, previous, facts)
   fact(facts, "requiredLootRetry", predecessor, "stock_unclaimed", proof)
 end
 
+local function requiredHeartApproachRetry(state, ctx, new, old, previous, facts)
+  local fields, g = new.fields, ctx.g
+  if fields.purpose ~= "maxHealthPickup" or not fields.lootNavigation or fields.requiredLootRetry then return end
+  local recovery = state.healthPickupRecovery
+  if recovery and recovery.scope.load == ctx.load and recovery.subject == new.subject then
+    if not sameActionWorld(recovery.scope, ctx) or not samePresentationRoom(recovery.scope, ctx) then return end
+  else
+    local quotes = state.publishedQuotes and state.publishedQuotes.records
+    local quote = previous and quotes and quotes[previous.token]
+    if not old or not old.spent or old.subject ~= new.subject or old.id ~= new.id or old.fields.lootNavigation
+      or old.fields.purpose ~= "maxHealthPickup" or old.fields.handler ~= fields.handler
+      or not old.fields.required or old.fields.cost ~= fields.cost
+      or not previous or previous.token ~= old.token or previous.kind ~= "interact" or previous.key ~= new.key
+      or previous.generation ~= tostring(ctx.world.generation) or previous.state ~= "failed"
+      or previous.reason ~= "stock_target_unreachable" or previous.pressed ~= false or previous.retryable ~= false
+      or previous.dispatched == true or previous.sourceId or previous.handlerObserved
+      or previous.requiredLootRetry or type(previous.distance) ~= "number" or previous.distance <= fields.stockRange
+      or not quote or quote.generation ~= ctx.world.generation or quote.id ~= new.id
+      or quote.kind ~= new.kind or quote.key ~= new.key then return end
+    recovery = { request = previous.request, scope = ctx, subject = new.subject }
+    state.healthPickupRecovery = recovery
+  end
+  local money, maxHp = g.GetResourceAmount("Money"), ctx.hero.MaxHealth
+  if type(money) ~= "number" or type(maxHp) ~= "number" or maxHp <= 0 then return end
+  fields.requiredLootRetry, fields.healthRecovery = recovery.request, "unpressed_approach"
+  local world = ctx.world
+  fact(facts, "requiredLootRetry", recovery.request, "stock_unclaimed", {
+    id = new.id, sourceName = new.key, handler = fields.handler, required = true, free = true, purchased = false,
+    useable = true, generation = world.generation, instance = world.instance, night = world.night, map = world.map,
+    healthActor = fields.healthActor, healthSeat = fields.healthSeat, cost = fields.cost, maxHp = maxHp, money = money,
+    healthRecovery = fields.healthRecovery, lootNavigation = fields.lootNavigation,
+  })
+end
+
 local function survivorPickupRetry(state, ctx, new, old, previous)
   local g, fields, object = ctx.g, new.fields, new.subject
   if new.kind ~= "interact" or fields.mode ~= "survivorUse" or fields.handler ~= "UseConsumableItem"
@@ -2111,6 +2182,7 @@ local function refresh(state, ctx)
     local previous = old and old.spentRequest and state.requests[old.spentRequest]
     if new.kind == "exit" and new.fields.object == "SecretExitDoor" then chaosDoorOffer(state, ctx, new, old, facts) end
     requiredLootRetry(state, ctx, new, old, previous, facts)
+    requiredHeartApproachRetry(state, ctx, new, old, previous, facts)
     requiredDialogueRetry(state, ctx, new, old, previous, facts)
     local dialogueRecovery = state.requiredDialogueRecovery
     local directVisit = state.directDialogueVisit
@@ -2234,6 +2306,10 @@ local function refresh(state, ctx)
     local trialVisit = state.trialUseVisit
     if new.kind == "interact" and trialVisit and trialVisit.load == ctx.load and trialVisit.subject == new.subject then
       new.spent, new.spentRequest = true, trialVisit.request
+    end
+    if new.fields.purpose == "maxHealthPickup" and new.fields.lootNavigation and not new.fields.requiredLootRetry
+      and old and old.spent and old.subject == new.subject then
+      new.spent, new.spentRequest = true, old.spentRequest
     end
     local doorVisit = state.chaosDoorVisit
     if new.kind == "exit" and doorVisit and doorVisit.load == ctx.load and doorVisit.subject == new.subject then
@@ -3525,6 +3601,9 @@ local function pumpMaxHealthPickup(state, request, ctx)
     local row = request.row
     row.sourceId, row.sourceName, row.handlerObserved = id, action.fields.object, "UseConsumableItem"
     row.healthActor, row.maxHpBefore, row.maxHpAfter = ctx.hero.ObjectId, proof.maxHp, ctx.hero.MaxHealth
+    if action.fields.lootNavigation then
+      row.healthSeat, row.addMaxHealth = ctx.game.hostSeat, action.subject.AddMaxHealth
+    end
     row.moneyBefore, row.moneyAfter = proof.money, proof.money
     row.itemRemoved, row.requiredCleared = true, true
     return finish(state, request, "completed", "stock_max_health_pickup_observed")
@@ -3622,14 +3701,16 @@ local function pumpDirectNPC(state, request, ctx)
   if not scheduled then return finish(state, request, "failed", "stock_npc_schedule_failed") end
 end
 
-local function pumpChaosUse(state, request, ctx)
+local function pumpPartyUse(state, request, ctx)
   local move, row, game, g = request.move, request.row, ctx.game, ctx.g
   local start, action = move.scope, move.action
   local fields = action.fields
   local door = fields.doorNavigation == "stock_exit"
+  local heart = fields.purpose == "maxHealthPickup"
   if door and move.exitObserved and move.exitObserved.stockLeave then return pumpStockExit(state, request, ctx) end
   if move.chaosUseFailure then return finish(state, request, "failed", move.chaosUseFailure) end
   if move.chaosUseDispatched then
+    if heart then return pumpMaxHealthPickup(state, request, ctx) end
     if not door then return pumpLootPresentation(state, request, ctx) end
     move.chaosExitWaits = (move.chaosExitWaits or 0) + 1
     if move.chaosExitWaits > 600 then return finish(state, request, "failed", "stock_chaos_exit_departure_unconfirmed") end
@@ -3648,14 +3729,16 @@ local function pumpChaosUse(state, request, ctx)
   end
   local function participant(current)
     local event = door and chaosDoorEvent(current, action)
-    if door and not event or not door and not trialUseTarget(current, action.subject, action.id) then return end
+    if door and not event or heart and not partyHeartTarget(current, action.subject, action.id)
+      or not door and not heart and not trialUseTarget(current, action.subject, action.id) then return end
     local position = partyUsePosition(current, action.id, fields.useSeat, fields.stockRange, fields.stockOffsetY,
       not door and trialStockMaxZ or nil)
     if position and position.actor.ObjectId == fields.useActor
       and (not move.chaosUseActor or position.actor == move.chaosUseActor) then return position, event end
   end
   local actor = participant(ctx)
-  local scopeChanged = door and "stock_chaos_exit_scope_changed" or "stock_trial_use_scope_changed"
+  local scopeChanged = door and "stock_chaos_exit_scope_changed"
+    or heart and "stock_heart_use_scope_changed" or "stock_trial_use_scope_changed"
   if not actor then return finish(state, request, "rejected", scopeChanged) end
   move.chaosUseActor = actor.actor
   row.distance = math.floor(actor.distance)
@@ -3697,6 +3780,9 @@ local function pumpChaosUse(state, request, ctx)
     move.chaosUseDispatched, row.dispatched = true, true
     if door then
       if not pcall(g.AttemptUseDoor, action.subject, event.Args) then move.chaosUseFailure = "stock_chaos_exit_callback_failed" end
+    elseif heart then
+      local ok, used = pcall(g.UseConsumableItem, action.subject, action.subject.OnUsedFunctionArgs, position.actor)
+      if not ok or used == false then move.chaosUseFailure = "stock_heart_use_callback_failed" end
     else
       local ok, used = pcall(g.UseLoot, action.subject, action.subject.OnUsedFunctionArgs, position.actor)
       if not ok or used == false then move.chaosUseFailure = "stock_trial_use_callback_failed" end
@@ -3713,7 +3799,7 @@ local function pumpMove(state, request, ctx)
   local g, game = ctx.g, ctx.game
   local action, start = move.action, move.scope
   if action.fields.lootNavigation == "stock_use" or action.fields.doorNavigation == "stock_exit" then
-    return pumpChaosUse(state, request, ctx)
+    return pumpPartyUse(state, request, ctx)
   end
   if action.fields.npcNavigation == "stock_use" then return pumpDirectNPC(state, request, ctx) end
   if action.fields.purpose == "arachneCocoon" then return pumpCocoon(state, request, ctx) end
@@ -4423,6 +4509,8 @@ function Campaign.submit(game, verb, words)
     row.lootNavigation, row.dispatched, row.pressed = fields.lootNavigation, false, false
     row.useSeat, row.useActor = fields.useSeat, fields.useActor
     row.lootOwnerSeat, row.lootOwnerActor = fields.lootOwnerSeat, fields.lootOwnerActor
+    row.purpose, row.healthRecovery = fields.purpose, fields.healthRecovery
+    row.healthSeat, row.healthActor = fields.healthSeat, fields.healthActor
     row.stockRange, row.stockOffsetY = fields.stockRange, fields.stockOffsetY
     row.requiredUseRoot = fields.requiredUseRoot
     state.trialUseVisit = { load = ctx.load, subject = current.subject, request = id }
@@ -4437,7 +4525,9 @@ function Campaign.submit(game, verb, words)
   end
   if current.fields.requiredLootRetry then
     row.requiredLootRetry = current.fields.requiredLootRetry
-    if current.fields.lootNavigation == "stock_use" then
+    if current.fields.healthRecovery then
+      state.healthPickupRecovery.directRequest = id
+    elseif current.fields.lootNavigation == "stock_use" then
       state.requiredLootRecovery.directRequest = id
     else
       state.requiredLootRecovery.retryRequest = id
