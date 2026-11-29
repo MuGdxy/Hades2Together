@@ -389,10 +389,12 @@ class CampaignTradeDeclineTest(unittest.TestCase):
     def quote(token, offer):
         return " ".join([f"campaignOffer={token}", *(f"{field}={value}" for field, value in offer.items())])
 
-    def frame(self, *offers, ack=None, closed=False):
+    def frame(self, *offers, ack=None, closed=False, **observed):
         world = (dict(phase="active", screen="none") if closed else
-                 dict(phase="presentation", screen="TradeScreen", menuReady="true", menuInstance="219"))
-        world.update(encounterState="complete", required="1")
+                 dict(phase="presentation", screen="TradeScreen", menuReady="true", menuInstance="219",
+                      tradeSourceId="200", tradeSourceName="NPC_Nemesis_01", tradeDeclineId="301",
+                      tradeTrait="PoseidonWeaponBoon", tradeWaiter="ScreenInputTradeScreen"))
+        world.update(encounterState="complete", required="1", **observed)
         return snapshot(dead=False, world=world, extra_offers=offers, ack=ack)
 
     def test_only_the_unique_native_decline_offer_can_be_selected(self):
@@ -405,6 +407,7 @@ class CampaignTradeDeclineTest(unittest.TestCase):
                       {"event": "ScreenInputDialog"}, {"traitCount": "0"}):
             self.assertFalse(proof.policy_view(self.frame(self.quote("wrong", {**self.offer, **wrong})))["offers"])
         self.assertFalse(proof.policy_view(self.frame(good, self.quote("another", self.offer)))["offers"])
+        self.assertFalse(proof.policy_view(self.frame(good, tradeDeclineId="302"))["offers"])
 
     def test_typed_receipt_needs_the_independently_closed_menu_and_same_boon_count(self):
         proof = Evidence("fixture")
@@ -413,6 +416,9 @@ class CampaignTradeDeclineTest(unittest.TestCase):
         current = self.frame(ack=self.ack)
         proof.check_action(current, current.events, {"at": 2})
         self.assertEqual(proof.pending[0], self.intent)
+        self.assertFalse(proof.history)
+        stale = self.frame(ack=self.ack, closed=True, tradeDeclineId="301")
+        proof.check_action(stale, stale.events, {"at": 2})
         self.assertFalse(proof.history)
         for wrong in ({"buttonId": "302"}, {"screenClosed": "false"}, {"traitCountAfter": "0"},
                       {"handlerReturned": "false"}, {"traitRetained": "false"}, {"tradeAccepted": "true"}):
