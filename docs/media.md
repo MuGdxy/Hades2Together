@@ -1,0 +1,26 @@
+# 录制（OBS，测试工具）
+
+`tools/media/` 用 OBS 录下同机双实例（`docs/dual-instance.md`）里的 Hades II 窗口，作展示材料。验收仍以 CLI 读回为准（D038），视频不作判定依据。不碰游戏输入，也不操作 OBS 界面：全部经 obs-websocket v5（`127.0.0.1:4455`，不需要密码）。
+
+```powershell
+.\tools\h2t.ps1 record start <标签> [--layout dual|guest|authority] [--dir <目录>]
+.\tools\h2t.ps1 record status
+.\tools\h2t.ps1 record stop          # 返回文件、时长（ffprobe）、大小、3 帧平均亮度
+.\tools\h2t.ps1 record probe <视频>  # 同上，只读文件
+```
+
+- `dual`：画布 1920×540，左权威、右访客，各自等比缩放进 960×540。`guest` / `authority`：画布 1920×1080，只录一个窗口。30 fps，x264 8 Mbps，MP4。
+- 默认输出 `%USERPROFILE%\Hades2Together\media\recordings\<标签>-<日期>_<时间>.mp4`；状态文件 `...\media\record-state.json`（`H2T_MEDIA_ROOT` 可改根目录）。
+- 窗口来自当前 dual 包的 PID 文件（`dual start` / `dual start guest` 启动的实例）。
+- 控制页“录制（OBS，测试工具）”面板：开始 / 停止 / 状态，调用同一后端（`GET /api/record`、`POST /api/record/action?op=start&label=…&layout=…|op=stop`）。
+
+## OBS 配置的边界
+
+- 只用名为 `H2T` 的场景集合、配置文件（profile）和场景。OBS 没在运行时，`record start` 先在 `%APPDATA%\obs-studio\basic\` 下建好 `scenes\H2T.json` 与 `profiles\H2T\basic.ini`（已存在则不动），再以 `--collection H2T --profile H2T --minimize-to-tray --disable-shutdown-check --disable-updater` 启动 OBS。录制目录、文件名格式、画布大小都写在 H2T 配置文件里。
+- OBS 已经在运行而当前集合或配置文件不是 H2T 时，命令拒绝执行（切换集合会让 OBS 重写用户自己的集合文件）。
+- OBS 启动或退出时会改写全局的 `user.ini`（当前集合/配置文件）、`global.ini` 与 `plugin_config\obs-websocket\config.json`（设置不变也会重写字节）：启动前备份，`record stop` 关闭 OBS 后按备份恢复，并在结果 `globalConfig` 里列出哪些被改过、是否已恢复。`userObsFilesUnchanged` 比对其他集合与配置文件的哈希。
+- `record stop` 删除本工具建的窗口捕获源；OBS 若是 `record start` 启动的就关掉它（WM_CLOSE，30 秒不退才结束进程）。
+
+## 两个同名窗口
+
+两个实例的窗口标题、窗口类和 exe 名都相同（`Hades II`、`Hades2.exe`），OBS 的窗口捕获按这三项匹配，分不出来。建源时把另一个实例的窗口临时改名（`WM_SETTEXT`，`Hades II H2T-hold`），新源绑定到唯一的 `Hades II` 窗口并出现画面后立即改回。已绑定的窗口捕获保留窗口句柄，之后标题相同也不会换绑；实例重启后需要重新 `record start`。改名只改标题文字，不发送输入。捕获方式为 Windows Graphics Capture（`method=2`），窗口被遮挡也能录。

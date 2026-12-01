@@ -261,6 +261,17 @@ if ($Command -and $Command.Count -gt 0) {
         }
         exit 0
     }
+    if ($head -ceq 'record') {
+        # Test-only: OBS recording of the dual package windows (tools/media, docs/media.md).
+        try {
+            . "$PSScriptRoot/media/record.ps1"
+            Invoke-RecordAction @($Command | Select-Object -Skip 1) | ConvertTo-Json -Depth 8
+        } catch {
+            Write-Error $_.Exception.Message
+            exit 2
+        }
+        exit 0
+    }
     if ($head -ceq 'view') {
         # Test-only: guest view replay, status and capture (tools/trace, docs/guest-view.md).
         try {
@@ -438,6 +449,7 @@ $assets = @{
     '/trace.js' = @('trace.js', 'text/javascript')
     '/view.js' = @('view.js', 'text/javascript')
     '/reward.js' = @('reward.js', 'text/javascript')
+    '/media.js' = @('media.js', 'text/javascript')
     '/stages.css' = @('stages.css', 'text/css')
 }
 
@@ -653,6 +665,43 @@ function Send-ViewResponse($Context, [string]$Address) {
     }
 }
 
+# Test-only OBS recording (tools/media): GET /api/record reads status,
+# POST /api/record/action?op=start&label=<label>&layout=dual|guest|authority | op=stop runs the CLI backend.
+function Send-RecordResponse($Context, [string]$Address) {
+    $request = $Context.Request
+    $method = if ($request.Url.AbsolutePath -ceq '/api/record/action') { 'POST' } else { 'GET' }
+    if ($request.HttpMethod -cne $method) {
+        $Context.Response.Headers['Allow'] = $method
+        Write-Response $Context 405 'text/plain' "ERR $method required"
+        return
+    }
+    if (($request.Headers['Origin'] -and $request.Headers['Origin'] -cne $Address) -or
+        $request.Headers['Sec-Fetch-Site'] -eq 'cross-site') {
+        Write-Response $Context 403 'text/plain' 'ERR local page required'
+        return
+    }
+    try {
+        $query = Get-WebQuery $request.Url
+        if ($null -eq $query -or $request.HasEntityBody) { throw 'Invalid record arguments.' }
+        . "$PSScriptRoot/media/record.ps1"
+        if ($method -ceq 'POST') {
+            if ($query.op -ceq 'start' -and $query.Count -eq 3 -and $query.label -cmatch '\A[A-Za-z0-9_-]{1,40}\z' -and
+                $query.layout -cin 'dual', 'guest', 'authority') {
+                $result = Invoke-RecordAction @('start', $query.label, '--layout', $query.layout)
+            } elseif ($query.op -ceq 'stop' -and $query.Count -eq 1) {
+                $result = Invoke-RecordAction @('stop')
+            } else { throw 'Use op=start&label=<label>&layout=dual|guest|authority or op=stop.' }
+        } elseif ($query.Count -eq 0) {
+            $result = Invoke-RecordAction @('status')
+        } else {
+            throw 'Status takes no arguments.'
+        }
+        Write-Response $Context 200 'application/json' ($result | ConvertTo-Json -Depth 8 -Compress)
+    } catch {
+        Write-Response $Context 400 'application/json' (@{ error = $_.Exception.Message } | ConvertTo-Json -Compress)
+    }
+}
+
 $listener = New-Object System.Net.HttpListener
 $address = "http://127.0.0.1:$Port"
 $listener.Prefixes.Add("$address/")
@@ -696,6 +745,8 @@ try {
                     $reply = Invoke-RewardCommand $line
                     Write-Response $context 200 'text/plain' ($reply.text + "`n")
                 }
+            } elseif ($path -cin @('/api/record', '/api/record/action')) {
+                Send-RecordResponse $context $address
             } elseif ($path -cin @('/api/profile', '/api/profile/action')) {
                 Send-PrivateProfileResponse $context $address
             } elseif ($path -in '/api/player/add', '/api/player/remove', '/api/input', '/api/enter', '/api/play', '/api/boon', '/api/env/kill-all') {
