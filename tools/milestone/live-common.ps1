@@ -58,5 +58,5 @@ function Row([string]$Edge, [string]$Pre, [string]$Action, [string]$Post, [bool]
 }
 
 function Save-Rows {
-    [IO.File]::WriteAllText((Join-Path $Out 'readbacks.json'), ($script:rows | ConvertTo-Json -Depth 5), $utf8)
+    [IO.File]::WriteAllText((Join-Path $Out 'readbacks.json'), (ConvertTo-Json -InputObject @($script:rows) -Depth 5), $utf8)
 }

@@ -38,7 +38,9 @@ try {
     $pre = Read-State @('CurrentRun.CurrentRoom.Encounter.Completed', 'map')
     $start = Trio @('exit', '1', 'start')
     $null = Trio @('exit', '2', 'confirm')
-    $null = Trio @('wait', 'exit=go', '--timeout', '30')
+    # The vote can be decided (exitVoteSeconds = 1, both confirmed) before the wait starts: count from the start.
+    $at = if ([string]$start.reply -cmatch ' at=([0-9.]+)') { $Matches[1] } else { throw "no at= in $($start.reply)" }
+    $null = Trio @('wait', 'exit=go', '--after', $at, '--timeout', '30')
     $null = Trio @('wait', 'map=F_Combat01', '--timeout', '60')
     $null = Trio @('wait', 'guests=F_Combat01', '--timeout', '60')
     $v = Read-State @('CurrentRun.CurrentRoom.Encounter.Name', 'CurrentRun.CurrentRoom.ForceLootName', 'CurrentRun.CurrentRoom.ChosenRewardType',
