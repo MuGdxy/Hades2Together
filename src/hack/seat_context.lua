@@ -430,7 +430,11 @@ function Ctx.seatHero(s, g, run, key)
   end
   local hero = book.byKey[key]
   if hero then return hero, false end
-  hero = g.CreateNewHero(nil, { WeaponName = g.HeroData.DefaultWeapon })
+  -- Retail's default branch (no previous run, no weapon argument): the
+  -- default weapon and its SecondaryWeapon, as the primary's first run has
+  -- (RunLogic.lua:18-23). The weapon-argument branch gives only the attack
+  -- (live p2 run 6: Weapons.WeaponStaffBall missing on the seat).
+  hero = g.CreateNewHero(nil)
   -- StartNewRun's per-hero steps after CreateNewHero. Keepsake, familiar,
   -- aspect, arcana and last stands come from the save profile (GameState of
   -- the primary player) and are not equipped on a guest seat (docs §P2 table).
@@ -640,7 +644,7 @@ Ctx.INTEGRITY_REASONS = {
   -- Values that exist once the hero did something (combat, input, deaths).
   LastKillTime = "event state", LastAttackTime = "event state", PrevPositionX = "event state",
   PrevPositionY = "event state", ["SlottedTraits.*"] = "held traits differ per seat",
-  ["Weapons.*"] = "equipped weapons differ per seat (guest: default staff)",
+  ["Weapons.*"] = "equipped weapons differ per seat",
   ["ManaRegenSources.*"] = "regen sources follow held traits",
   IsDead = "seat down state", KillStealVictimId = "event state",
   -- Retail sets these only for a hero that holds traits (live p2 run 1).
@@ -654,6 +658,7 @@ Ctx.INTEGRITY_REASONS = {
   HealthBuffer = "combat state (CombatLogic.lua:1678)", HitShields = "combat state (CombatLogic.lua:4990)",
   Hits = "hit counter of the victim (CombatLogic.lua:3558)",
   PlayingVoiceLine = "voice line playing now (cleared per room, RoomLogic.lua:1691)",
+  StatusAnimation = "status animation playing now (cleared per room, RoomLogic.lua:1697)",
 }
 
 local function present(t)

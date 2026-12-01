@@ -77,12 +77,14 @@ stock.SessionMapState = { FirstHitRecord = {}, ExProjectileIds = {}, DashVolleys
   ChargeStageManaSpend = {}, RequirementChecksThisFrame = 0 }
 stock.MapState = { SpellSummons = {}, EquippedWeapons = {}, ChargedManaWeapons = {} }
 stock.GameState = { DamageDealtByHeroRecord = {}, DamageDealtByEnemiesRecord = {}, TraitsTaken = {}, CompletedRunsCache = 3,
+  WeaponsUnlocked = {}, WeaponsTouched = {},
   DamageDealtByCharmedEnemiesRecord = {}, WeaponsUnlocked = {}, WeaponsTouched = {}, RunHistory = {}, LootPickups = {} }
 stock.ScreenState = { ActiveObjectives = {} }
 stock.FrameState, stock.ActiveScreens, stock.UIScriptsDeferred = {}, {}, {}
 stock.ScreenData = { UpgradeChoice = { MaxChoices = 3 } }
 -- Weapon data fixture: every weapon a boon names exists (retail WeaponData.lua).
 stock.WeaponData = setmetatable({}, { __index = function(t, k) local v = { Name = k }; rawset(t, k, v); return v end })
+stock.WeaponData.WeaponStaffSwing.SecondaryWeapon = "WeaponStaffBall" -- retail WeaponData
 stock.ProjectileData = { ProjectileStaffSwing1 = { Name = "ProjectileStaffSwing1" },
   BrawlerPunch = { Name = "BrawlerPunch" }, ProjectileStaffBall = { Name = "ProjectileStaffBall" } }
 stock.WeaponSetLookups = { HeroSpellWeapons = {} }
@@ -129,7 +131,7 @@ stock.ApplyEffect = function(args) effects[#effects + 1] = args end
 local function eq(a, b, what) if a ~= b then error(("%s: expected %s, got %s"):format(what, tostring(b), tostring(a)), 2) end end
 
 -- The primary: retail run start (CreateNewHero + UpdateHeroTraitDictionary).
-local host = stock.CreateNewHero(nil, { WeaponName = stock.HeroData.DefaultWeapon })
+local host = stock.CreateNewHero(nil) -- retail first run: default weapon and its secondary
 host.ObjectId, host.MaxHealth, host.Health = 40000, 100, 100
 local room = { Name = "F_Combat01", Encounter = {} }
 local run = { Hero = host, CurrentRoom = room, DamageDealtByHeroRecord = {}, BannedTraits = {}, PickedTraits = {},
@@ -325,6 +327,7 @@ eq(guest.Health, 63, "HP kept")
 eq(guest.Mana, 17, "mana kept")
 eq(guest.TraitDictionary.ApolloWeaponBoon[1], trait, "boon kept")
 eq(guest.Weapons.WeaponStaffSwing, true, "weapon kept")
+eq(guest.Weapons.WeaponStaffBall, true, "secondary weapon kept (retail default hero)")
 propertiesBefore = #properties
 game:RefreshSeatContext()
 lines = table.concat(Ctx.lines(s), "\n")
