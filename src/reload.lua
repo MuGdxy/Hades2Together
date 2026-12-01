@@ -292,7 +292,13 @@ local function startPlayers()
       if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
       return playerClient.client:exitVote(op, door)
     end
-    if gateState then gateState.exitVoteFromDoor = public.exitVote end
+    if gateState then
+      gateState.exitVoteFromDoor = public.exitVote
+      -- The door table hack/puppet.lua binds to an unlocked exit: counted by the gate, then Client:exitVote.
+      if playerClient.view then
+        playerClient.view.puppets.doorUse = function(id) return active.Gate.exitVoteFromDoor(gateState, id) end
+      end
+    end
   else
     playerServer = assert(envyImport("authority/server.lua").live(socket, config.playerPort, gameState,
       config.bindAddress, config.stagePlayerSeats))

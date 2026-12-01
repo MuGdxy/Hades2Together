@@ -663,5 +663,87 @@ test("guest prompt: view shows room.exit with stock text boxes and counts down l
   eq(p.shown, false); eq(next(p.ids), nil, "components destroyed")
 end)
 
+test("guest door: unlocked exit gets a minimal use table; local Use sends exitVote start; locked again unbinds", function()
+  local client, view, push, outgoing, advance, now = guestClient()
+  local gg = { calls = {}, attached = {}, useable = {} }
+  local stockNames = { "AttemptUseDoor", "LeaveRoom", "RecordUse", "SetupObstacle", "StartRoom", "RunEventsGeneric" }
+  for _, name in ipairs(stockNames) do gg[name] = function() gg.calls[name] = (gg.calls[name] or 0) + 1 end end
+  gg.CurrentRun = { CurrentRoom = { Name = "F_Combat01", H2TGuestStarted = true }, Hero = { ObjectId = 40000 } }
+  gg.SessionState, gg.SessionMapState = { MapLoads = 1 }, {}
+  gg.IdExists = function(args) return args.Id == 300 or args.Id == 40000 or (args.Id or 0) > 5000 end
+  gg.GetName = function(args) return args.Id == 300 and "TravelDoor03" or nil end
+  gg.AttachLua = function(args) gg.attached[args.Id] = args.Table end
+  gg.UseableOn = function(args) gg.useable[args.Id] = true end
+  gg.UseableOff = function(args) gg.useable[args.Id] = false end
+  local nextId = 6000
+  for _, name in ipairs({ "SetThingProperty", "SetUnitProperty", "SetScale", "RemoveFromGroup", "SetInvulnerable",
+    "Activate", "LoadPackages", "CreateAnimation", "SetAnimation", "SetAngle", "SetGoalAngle", "Teleport", "SetAlpha",
+    "SetColor", "StopAnimation", "Destroy", "CreateTextBox", "DestroyTextBox", "SetLifeProperty" }) do gg[name] = function() end end
+  gg.GetLocation = function() return { X = 0, Y = 0 } end
+  gg.SpawnObstacle = function() nextId = nextId + 1; return nextId end
+  gg.SpawnUnit = gg.SpawnObstacle
+  gg.CreateScreenObstacle = gg.SpawnObstacle
+  -- Stock OnUsed (InteractLogic.lua:303-353), as the engine's use event runs it.
+  local function onUsed(usee)
+    if usee == nil then return end
+    if not usee.ManualRecordUse and usee.ObjectId ~= nil then gg.RecordUse(usee.ObjectId, usee.Name) end
+    gg.RunEventsGeneric(usee.OnUseEvents, usee)
+    if usee.OnUsedFunctionName ~= nil then gg[usee.OnUsedFunctionName](usee, usee.OnUsedFunctionArgs, {}) end
+  end
+  local state = Gate.new()
+  Gate.install(state, gg, "test")
+  state.exitVoteFromDoor = view.exitVote
+  view.puppets.doorUse = function(id) return Gate.exitVoteFromDoor(state, id) end -- reload.lua
+  local tick = 0
+  local function snap(st)
+    tick = tick + 1
+    push(Messages.snap2(tick, tick * 0.05, { name = "F_Combat01", inst = 7, exits = st == "unlocked", combat = false,
+      sync = "running", wait = {} }, { 0, 0 },
+      { { k = "7:1", c = "hero", s = 1, x = 50, y = 60 }, { k = "7:2", c = "hero", s = 2, x = 100, y = 200 },
+        { k = "7:3", c = "obj", id = 300, n = "TravelDoor03", sub = "door", st = st, x = 1000, y = 200 } }, { false, false }))
+  end
+  local function step()
+    advance(0.05)
+    assert(client:poll())
+    local follow = View.update(view, gg, now(), 2, 40000, gg.CurrentRun.CurrentRoom.Name, {})
+    if follow then gg.CurrentRun.CurrentRoom = { Name = follow, H2TGuestView = true, H2TGuestStarted = true } end
+  end
+  for _ = 1, 8 do snap("locked"); step() end
+  eq(gg.useable[300], false, "locked: taken over, not usable")
+  eq(gg.attached[300], nil, "no table while locked")
+  for _ = 1, 4 do snap("unlocked"); step() end
+  eq(gg.useable[300], true, "unlocked: usable")
+  local tbl = gg.attached[300]
+  eq(tbl.OnUsedFunctionName, "H2TGuestExitDoor"); eq(tbl.ManualRecordUse, true); eq(tbl.OnUseEvents, nil)
+  local before = state.rejected.RunEventsGeneric or 0
+  onUsed(tbl) -- the local hero presses Use at the door
+  local frames_ = outgoing("exitVote")
+  eq(#frames_, 1)
+  local msg = Codec.decode(frames_[1]:sub(5))
+  eq(msg.op, "start"); eq(msg.door, 300)
+  for _, name in ipairs(stockNames) do eq(gg.calls[name], nil, name .. " stock body never ran") end
+  eq(state.rejected.RecordUse, nil, "RecordUse not even attempted")
+  eq(state.rejected.AttemptUseDoor, nil); eq(state.rejected.RunEventsGeneric or 0, before, "no refusal counted")
+  local lines = {}
+  Gate.lines(state, gg, lines)
+  View.lines(view, gg, lines)
+  local text = table.concat(lines, "\n")
+  eq(text:match("gateExitVote exitVoteFromDoor=1 sent=1 failed=0 last=start_door=300") ~= nil, true, text)
+  eq(text:match("exitDoors bound=300:useable binds=1 unbinds=0 uses=1") ~= nil, true, text)
+  for _ = 1, 3 do snap("locked"); step() end
+  eq(gg.useable[300], false, "locked again: not usable")
+  eq(gg.attached[300].OnUsedFunctionName, nil, "inert table")
+  onUsed(gg.attached[300])
+  eq(#outgoing("exitVote"), 1, "an inert table sends nothing")
+  eq(state.rejected.RecordUse, nil)
+  -- The same bytes reach the authority as seat 2's start.
+  local server, api, game = authority()
+  local p2 = joined(server, api, "P2")
+  frames60(server, api, game, 3)
+  p2.incoming = frames_[1]
+  frames60(server, api, game, 3)
+  eq(game.exitVote.vote.initiator, 2); eq(game.exitVote.vote.door, 300)
+end)
+
 print(("%d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

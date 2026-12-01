@@ -533,6 +533,7 @@ function View.lines(view, g, lines)
     tostring(sent.door or "none"), tostring(sent.ok), sent.reason and (tostring(sent.reason):gsub("%s", "_")) or "none",
     sent.at) or "exitSent none"
   ExitPrompt.lines(view.exitPrompt, g, lines)
+  Puppet.doorLines(view.puppets, lines)
   local counts = {}
   for kind, count in pairs(view.eventCounts) do counts[#counts + 1] = kind .. "=" .. count end
   table.sort(counts)
