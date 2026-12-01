@@ -391,6 +391,34 @@ do
     return "fp " .. table.concat(parts, " ")
   end
 
+  -- Dialogue readback (test-only, D035/D053 waits; D056 takes it into the
+  -- snapshot later): retail PlayingTextLines is true while a dialogue plays
+  -- (NarrativeLogic.lua:243/302, RoomLogic.lua:743 waits on it), the name is
+  -- the textLines.Name passed to PlayTextLines (NarrativeLogic.lua:190).
+  -- dual-dialogue.txt: dialogue playing=<true|false> name=<last> since=<tick of the change> count=<started>
+  local function dialogue(server)
+    local d, g = dualState(server), rom.game
+    if type(g.PlayTextLines) == "function" and g.PlayTextLines ~= d.dialogueWrapper then
+      local original = g.PlayTextLines
+      d.dialogueWrapper = function(source, textLines, ...)
+        d.dialogueName = type(textLines) == "table" and tostring(textLines.Name or "?") or "?"
+        d.dialogueCount = (d.dialogueCount or 0) + 1
+        return original(source, textLines, ...)
+      end
+      g.PlayTextLines = d.dialogueWrapper
+    end
+    local playing = g.PlayingTextLines == true
+    if playing ~= d.dialoguePlaying or d.dialogueSince == nil then
+      d.dialoguePlaying, d.dialogueSince = playing, server.tick
+    end
+    local line = ("dialogue playing=%s name=%s since=%d count=%d"):format(tostring(playing),
+      tostring(d.dialogueName or "none"), d.dialogueSince, d.dialogueCount or 0)
+    if line ~= d.dialogueLine then
+      d.dialogueLine = line
+      write("dual-dialogue.txt", line)
+    end
+  end
+
   function Server:step(inputTick)
     local result, err = probeStep(self, inputTick)
     if self.game then
@@ -412,6 +440,7 @@ do
         write("dual-reset-status.txt", ResetModule.line(d.reset))
       end
       pcall(God.update, d.god, rom.game, self.game)
+      pcall(dialogue, self)
       local now = os.clock()
       if now >= d.nextStatus then
         d.nextStatus = now + 0.5

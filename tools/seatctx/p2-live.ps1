@@ -50,8 +50,13 @@ function Status([string]$Tag) {
 function Claim([int]$Seat, [string[]]$Prefer, [string[]]$Avoid) {
     $id = (Trio @('wait', 'reward', '--timeout', '30')).value
     $null = Trio @('reward', 'take', "$Seat", "$id")
-    # A first meeting with a god plays its dialogue before the retail menu opens (about 21 s, coop log).
-    $null = Trio @('wait', 'menu', "$Seat", '--timeout', '60')
+    # The retail pickup can play the god's dialogue before its menu (a first
+    # meeting): poll the server's PlayingTextLines (probe dual-dialogue.txt).
+    # A guest seat's share opens without a dialogue; then the first wait ends
+    # at its timeout and is noted as "no dialogue".
+    try { $null = Trio @('wait', 'dialogue=playing', '--timeout', '5') } catch { Note "seat $Seat`: no dialogue started within 5 s" }
+    $null = Trio @('wait', 'dialogue=idle', '--timeout', '60')
+    $null = Trio @('wait', 'menu', "$Seat", '--timeout', '5')
     $list = Trio @('reward', 'list', "$Seat")
     $offered = @((Rows $list) | ForEach-Object { if ($_ -cmatch '\Aoption name=(\w+)') { $Matches[1] } })
     $pick = @($Prefer | Where-Object { $offered -ccontains $_ })[0]
