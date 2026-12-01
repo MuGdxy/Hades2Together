@@ -1,3 +1,8 @@
+local function tmpname() -- Windows tmpname() yields an unwritable "\name" in the drive root.
+  local name = os.tmpname()
+  if name:match("^[\\/][^\\/]*$") then name = (os.getenv("TEMP") or os.getenv("TMP") or ".") .. name end
+  return name
+end
 -- Command boundary with the production selection logic and a fixture grant result.
 local unit = { ObjectId = 300 }
 local room = { Name = "F_Reprieve01", SpawnRewardOnId = 55, Encounter = { Name = "HealthRestore" } }
@@ -44,7 +49,7 @@ function game:GrantGuestBoon(roomId, rewardId, seat, token)
 end
 for _, method in ipairs({ "UpdateInputOwner", "CheckEnter", "Install", "Step" }) do game[method] = function() end end
 function game:BodyReport() return "bodies hero=100" end
-local control = { console = Console.new(session), commandsPath = os.tmpname(), statusPath = os.tmpname() }
+local control = { console = Console.new(session), commandsPath = tmpname(), statusPath = tmpname() }
 local function report()
   local file = assert(io.open(control.statusPath, "rb"))
   local result = file:read("*a")
