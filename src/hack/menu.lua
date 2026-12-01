@@ -52,6 +52,8 @@ function Menu.publish(control, game, state)
     report:write(game:BodyReport() .. "\n")
     -- Room-entry barrier (D036): authority only.
     if Session.isAuthority(game.session) then report:write(game:RoomSyncLine() .. "\n") end
+    -- Player connections (authority/server.lua Server:netLines).
+    for _, line in ipairs(type(game.netLines) == "table" and game.netLines or {}) do report:write(line .. "\n") end
     -- D044 control mode and aim facings (hack/aim.lua).
     if game.aimMode then report:write(game:AimModeLine() .. "\n") end
     -- Seat context (D047): authority only.

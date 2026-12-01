@@ -22,7 +22,6 @@
 #   field <path> <op> <value>         any GameState / CurrentRun field (ops == != >= <= > <)
 #   map=<name>            the server's current map, hub rooms included (CurrentHubRoom first)
 #   guests=<map>          both guests on that map: local room, view room, aligned instance
-#   dialogue=idle|playing stock PlayTextLines running on the server
 #   credits=done|rolling|none   EndCreditsExitTimer marked the true ending / EndCredits01 / neither
 #   vote=<phase>          the server's exit vote phase (idle | voting)
 
@@ -93,7 +92,6 @@ function Test-TrioCondition($Info, [string]$Kind, $Arg, $Start) {
             return @((Test-TrioCompare $v $Arg[2] $Arg[3]), "seat$($Arg[0]) $($Arg[1])=$v")
         }
         'map' { $v = Get-TrioStateValue $Info 'map'; return @(($v -ceq $Arg), "map=$v") }
-        'dialogue' { $v = Get-TrioStateValue $Info 'dialogue'; return @(($v -ceq $Arg), "dialogue=$v") }
         'credits' { $v = Get-TrioStateValue $Info 'credits'; return @(($v -ceq $Arg), "credits=$v") }
         'vote' {
             $phase = [string](Read-TrioServerStatus $Info).exitVote.phase
@@ -116,6 +114,13 @@ function Test-TrioServerCondition($Info, [string]$Kind, [string]$Arg, $Start) {
         'barrier' { return @(($st.roomSync.phase -ceq $Arg), $st.roomSync.phase) }
         'cleared' { return @(($fp.encounterDone -ceq 'true'), "encounter=$($fp.encounter) done=$($fp.encounterDone) enemies=$($fp.enemies)") }
         'door' { return @(($fp.exitsUnlocked -ceq 'true'), "exitsUnlocked=$($fp.exitsUnlocked)") }
+        'dialogue' {
+            # Retail PlayingTextLines on the server (probe dual-dialogue.txt): idle = no dialogue playing.
+            $line = Read-DualText "$(Get-TrioProfile $Info 'server')\dual-dialogue.txt"
+            $fields = Read-DualFields ($line -replace '\Adialogue ', '')
+            $playing = $fields.playing -ceq 'true'
+            return @(($(if ($Arg -ceq 'playing') { $playing } else { $line -and !$playing })), $line)
+        }
         'seat-ready' {
             $ready = [string]$st.roomSync.ready
             return @(($ready -cmatch "(\A|,)$Arg@"), "ready=$ready phase=$($st.roomSync.phase)")
@@ -142,7 +147,9 @@ function Test-TrioServerCondition($Info, [string]$Kind, [string]$Arg, $Start) {
         }
         'menu' {
             $list = Invoke-TrioRewardList $Info ([int]$Arg)
-            $open = @($list.rows | Where-Object { $_ -cmatch '\A(menu source=|option name=)' }).Count -gt 0
+            # The primary's stock menu takes a choice once it reports input=ready (stock_reward.lua).
+            $open = @($list.rows | Where-Object { $_ -cmatch '\A(menu source=|option name=)' }).Count -gt 0 -and
+                @($list.rows | Where-Object { $_ -cmatch '\Amenu source=.* input=waiting' }).Count -eq 0
             return @($open, ($list.rows -join '; '))
         }
     }

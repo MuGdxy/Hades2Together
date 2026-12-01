@@ -12,7 +12,7 @@
 #   .\tools\h2t.ps1 reward take 1 2000128
 #   .\tools\h2t.ps1 reward choose 1 ApolloWeaponBoon
 #   .\tools\h2t.ps1 exit start 1 [door] | exit confirm 2 | exit cancel 1 | exit status
-#   .\tools\h2t.ps1 seatctx on | off | status | clear | representative lowest-live|<seat>
+#   .\tools\h2t.ps1 seatctx on | off | status | clear | integrity [seat] | representative lowest-live|<seat>
 #   .\tools\h2t.ps1 input 1 0 0 Attack1
 #   .\tools\h2t.ps1 help
 #   .\tools\h2t.ps1 status

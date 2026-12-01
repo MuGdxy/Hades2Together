@@ -291,6 +291,7 @@ listed = cli("reward list 1")
 local screen = g.ScreenAnchors.ChoiceScreen
 assert(screen and g.ActiveScreens[screen.Name] == screen and screen.Source == reward and screen.KeepOpen)
 assert(g.HasWaitUntil("ScreenInput" .. screen.Name), "stock HandleScreenInput is not waiting")
+assert(listed:find("menu source=" .. pool .. " input=ready", 1, true), "menu not reported ready for input")
 assert(not g.IsUseable({ Id = reward.ObjectId }), "HandleLootPickup leaves the object useable")
 local picked = screen.UpgradeButtons[1]
 local option, rarity = picked.Data.Name, picked.Data.Rarity
@@ -336,9 +337,37 @@ assert(listed:find("held name=" .. option .. " rarity=" .. rarity .. " stacks=1"
 assert(cli("reward choose 1 " .. option):match("^ERR .*already claimed choice=" .. option), "repeat primary choose accepted")
 assert(cli("reward take 1 " .. reward.ObjectId):match("^ERR "), "taken reward taken twice")
 
+-- Seat 2's receipt protocol around the retail grant (D001/D025: its own roll,
+-- claimed once). A reconnect keeps the roll.
+local listedBefore = cli("reward list 2")
+assert(Session.release(session, 2))
+assert(Session.join(session, "Guest", 2) == 2)
+assert(cli("reward list 2") == listedBefore, "reconnect changed seat 2's share")
+-- An unbound seat cannot claim; the selection stays open.
+local bound = native.h2t_guest_actor
+native.h2t_guest_actor = function() end
+assert(cli("reward choose 2 " .. guestOption):match("^ERR "), "unbound seat 2 claimed")
+native.h2t_guest_actor = bound
+-- A receipt refused after the retail grant: the trait is taken back the
+-- retail way (RemoveTraitData in the seat's context), nothing is held.
+local shareReward = game.roomLoad.boonOffer.reward
+local expectedId = table.concat({ "h2t", game.roomLoad.id, shareReward.id, 2, guest.ObjectId }, "/")
+shareReward.seats[1].instanceId, shareReward.seats[1].realId = expectedId, shareReward.seats[1].instanceId
+local guestTraitsBefore = #guest.Traits
+local refused = cli("reward choose 2 " .. guestOption)
+assert(refused:match("^ERR .*grant not confirmed"), refused)
+assert(#guest.Traits == guestTraitsBefore and not guest.TraitDictionary[guestOption], "refused grant left a trait")
+shareReward.seats[1].instanceId, shareReward.seats[1].realId = shareReward.seats[1].realId, nil
+
 -- Seat 2's share is unaffected by the primary's grant and is granted once.
 local hostTraits = #host.Traits
+local hostCache = host.HeroTraitValuesCache
 local granted = cli("reward choose 2 " .. guestOption)
+assert(granted:find("instance=" .. expectedId, 1, true), "receipt id " .. granted)
+-- Retail AddTraitToHero ran with CurrentRun.Hero = seat 2 (hack/guest_boon.lua):
+-- its dictionary and caches were rebuilt for it, the primary's are untouched.
+assert(g.CurrentRun.Hero == host and host.HeroTraitValuesCache == hostCache, "primary caches replaced")
+assert(guest.SlottedTraits and guest.TraitDictionary[guestOption], "guest dictionary not rebuilt")
 assert(granted:match("^OK reward choose seat=2 option=" .. guestOption .. " state=granted instance="), granted)
 local guestHeld = guest.TraitDictionary[guestOption] and guest.TraitDictionary[guestOption][1]
 assert(guestHeld and guestHeld.Rarity == guestRarity and #host.Traits == hostTraits)

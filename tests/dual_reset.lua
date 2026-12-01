@@ -80,7 +80,10 @@ eq(state.module, Reset2, "wrappers call the newest copy")
 -- Real run: enter F_Combat01 through the stock LeaveRoom; the wrapper keeps
 -- the retail checkpoint (the next room, its encounter, the next seed).
 g.CurrentRun.Hero.Traits = { { Name = "ApolloWeaponBoon" } }
-game.guestBoonHoldings = { run = g.CurrentRun, session = session, players = { [2] = { "PoseidonWeaponBoon" } } }
+-- Seat 2's hero table of this run (hack/seat_context.lua seatHero, D047 P2).
+local slot2 = {}
+local seatHero = { Traits = { { Name = "PoseidonWeaponBoon" } }, Health = 21 }
+game.seatContext = { heroes = { run = g.CurrentRun, byKey = { [slot2] = seatHero }, fresh = {} } }
 g.LeaveRoom("F_Combat01", "GeneratedF")
 eq(g.saves, 1, "stock RequestSave still runs")
 eq(state.entry.map, "F_Combat01")
@@ -133,7 +136,7 @@ eq(req.ms, 2000)
 eq(state.done, 1)
 assert(Reset.line(state):match("^ready id=1 target=safe map=F_Reprieve01 phase=start "), Reset.line(state))
 
--- reset start1: the entry copy again, encounter not cleared, holdings follow.
+-- reset start1: the entry copy again, encounter not cleared, seat heroes follow.
 req = assert(Reset.request(state, g, game, "start1", "2", 200))
 eq(g.loads[#g.loads], "F_Combat01")
 assert(g.CurrentRun ~= entryRun, "a copy, not the live table")
@@ -141,8 +144,11 @@ eq(g.CurrentRun.CurrentRoom.Encounter.Name, "GeneratedF")
 eq(g.CurrentRun.CurrentRoom.Encounter.Completed, nil, "entry state, before the clear")
 eq(g.CurrentRun.Hero.Health, 30, "entry HP")
 eq(g.seedUsed, 222, "retail checkpoint seed")
-eq(game.guestBoonHoldings.run, g.CurrentRun, "holdings follow the restored run")
-eq(game.guestBoonHoldings.players[2][1], "PoseidonWeaponBoon")
+eq(game.seatContext.heroes.run, g.CurrentRun, "seat heroes follow the restored run")
+local restored = game.seatContext.heroes.byKey[slot2]
+assert(restored and restored ~= seatHero, "a copy of seat 2's hero table under the same roster slot")
+eq(restored.Traits[1].Name, "PoseidonWeaponBoon", "seat 2's boon restored")
+eq(restored.Health, 21, "seat 2's HP restored")
 barrier(200.5)
 roomId = 12
 Reset.update(state, g, game, snapshot(), 201)
@@ -195,6 +201,10 @@ do
     local currentRoom = g.CurrentHubRoom or g.CurrentRun.CurrentRoom
     currentRoom.Kills[name] = (currentRoom.Kills[name] or 0) + 1
   end
+  -- Engine input blocks left by a task the reset cut off (a stock UseLoot or
+  -- dialogue mid way): a cold boot has none (p2 live run 2).
+  local blocks = { UseLoot = true, PlayTextLines = true }
+  function g.RemoveInputBlock(args) if args.All then blocks = {} else blocks[args.Name] = nil end end
   g.CurrentHubRoom = { Name = "Hub_Main" }
   g.PreviousDeathAreaRoom = { Name = "Hub_PreRun" }
   options.BlockGameplayTimer = true
@@ -203,6 +213,7 @@ do
   eq(g.CurrentHubRoom, nil, "no hub room after reset safe (cold boot)")
   eq(g.PreviousDeathAreaRoom, nil, "no previous death area room")
   eq(options.BlockGameplayTimer, false, "gameplay timer unblocked as at a run start")
+  eq(next(blocks), nil, "no input block left after reset safe (cold boot)")
   eq(g.CurrentRun.CurrentRoom.Name, "F_Reprieve01")
   local ok, err = pcall(stockKill, "Brawler")
   assert(ok, "stock Kill after reset safe from the hub: " .. tostring(err))
@@ -299,15 +310,22 @@ do
   h.StartNewGame("F_Reprieve01")
   local s = Reset.new()
   s.store = store
-  local hgame = { session = {} }
+  local slot2 = { name = "Guest2" }
+  local hgame = { session = { slots = { [2] = slot2 } } }
+  store.slots = function() return hgame.session.slots end
   Reset.install(s, h, function() return hgame end)
   h.CurrentRun.Hero.Traits = { { Name = "ApolloWeaponBoon" } }
   h.GameState.TextLinesRecord = { ApolloFirstPickUp = true }
+  -- Seat 2's hero table of this run (seat_context.lua seatHero, keyed by the roster slot).
+  hgame.seatContext = { heroes = { run = h.CurrentRun, byKey = { [slot2] = { Traits = { { Name = "ZeusWeaponBoon" } } } } } }
   h.LeaveRoom("F_Combat01", "GeneratedF")
   local phase, err, stored = Reset.save(s, h, "disk1")
   eq(phase, "start"); eq(err, nil); eq(stored, "file")
   assert(files.disk1 and files.disk1:match("^h2t%-graph 1\n"), "written")
-  -- Restart: a new server state with the same files; reset by name reads the file.
+  -- Restart: a new server state and session with the same files; reset by name reads the file.
+  local slot2b = { name = "Guest2" }
+  hgame.session.slots = { [2] = slot2b }
+  hgame.seatContext = {}
   local s2 = Reset.new()
   s2.store = store
   Reset.install(s2, h, function() return hgame end)
@@ -320,6 +338,8 @@ do
   eq(h.CurrentRun.Hero.Traits[1].Name, "ApolloWeaponBoon")
   eq(h.GameState.TextLinesRecord.ApolloFirstPickUp, true)
   eq(h.seedUsed, 222, "seed from the file")
+  eq(hgame.seatContext.heroes.byKey[slot2b].Traits[1].Name, "ZeusWeaponBoon", "seat 2 hero mapped to the new session's slot")
+  eq(hgame.seatContext.heroes.run, h.CurrentRun)
   assert(Reset.line(s2):match("fromFile=true"), Reset.line(s2))
   hgame.roomSync = { phase = "running", startedAt = 50.5 }
   Reset.update(s2, h, hgame, { room = { id = 92, name = "F_Combat01", leaving = false, rewards = {} } }, 51)

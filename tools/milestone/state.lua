@@ -260,9 +260,6 @@ end
 -- Readbacks that are not one field (`state get <name>`, trio wait):
 --   map       the hub room when in the hub (DeathAreaRoomTransition sets
 --             CurrentHubRoom, RoomLogic.lua:248-255), else the run's room
---   dialogue  playing while the stock PlayTextLines runs (it sets
---             CurrentRun.Hero.UntargetableFlags.PlayTextLines for its whole
---             length, NarrativeLogic.lua:218,301), else idle
 --   credits   done once EndCreditsExitTimer marked the true ending
 --             (PresentationBiomeI.lua:2465), rolling in EndCredits01, else none
 State.VIEWS = {
@@ -270,11 +267,6 @@ State.VIEWS = {
     local hub = type(g.CurrentHubRoom) == "table" and g.CurrentHubRoom.Name
     local run = type(g.CurrentRun) == "table" and type(g.CurrentRun.CurrentRoom) == "table" and g.CurrentRun.CurrentRoom.Name
     return hub or run or "none"
-  end,
-  dialogue = function(g)
-    local hero = type(g.CurrentRun) == "table" and g.CurrentRun.Hero
-    local flags = type(hero) == "table" and hero.UntargetableFlags
-    return type(flags) == "table" and flags.PlayTextLines and "playing" or "idle"
   end,
   credits = function(g)
     local run = type(g.CurrentRun) == "table" and g.CurrentRun or {}
@@ -673,7 +665,7 @@ end
 -- ------------------------------------------------------------- command ----
 
 -- One `state` command line of the probe channel (tools/dual/authority-probe.lua):
---   get <path|view>...                  values, one row each: <path>=<value>
+--   get <path|map|credits>...           values, one row each: <path>=<value>
 --   set <path=value>...                 one transaction
 --   apply <preset> [<path=value>...]    the preset chain, then the writes, one transaction
 --   dump <name> [base=<preset>] [run] [path=<path>]...

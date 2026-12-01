@@ -125,13 +125,13 @@ Steam 客户端未运行时，`Hades2.exe` 会以退出码 53 退出，并以 `s
 
 权威：`tools/dual/reset.lua`（复制为 `dual_reset.lua`）在原版 `LoadMap(F_Reprieve01)` 的 `OnPreThingCreation` 第一句 `RandomInit()`（`RoomLogic.lua:136`）里把 `GameState`、`CurrentRun` 置空、`NextSeeds[1]` 清掉。随后原版处理器发现 `GameState == nil`，走 `StartNewGame(map)` → `StartNewRun`（`RunLogic.lua:312`），然后 `OnAnyLoad` → `StartRoom`，与 `/DirectLoad=F_Reprieve01` 启动走的是同一条路径。进房仍经 D036 屏障，访客按原有 `Gate.follow` 跟进安全房。
 
-一并清掉（测试探针做，不加 src 入口）：god（全部关闭）、进行中的 `dual enter`、命中探针计数（`Hits.clear`）、`Game.killAllRequest`、`Game.roomSync`（下次进房新建）、`Game.exitVote`（D039，`Game:ExitVoteState` 下次新建 `ExitVote.new()`）。按新 run 自然清零的：主英雄 HP 与祝福（新 `CurrentRun.Hero`），访客席 HP 与祝福（`guest_transition` 的 HP 和 `StockBoon.runHoldings` 都按 run 表身份携带），`world_view` 实体键（按房间实例重置）。访客：本席脚本停止（写只有 id 的 `own-input.txt`），探针 `reset` 命令清零视图计数（`received`、`played`、事件、偏差、呈现计数）和本席统计（`Own.resetStats`）；木偶与缓冲在换房时已按原逻辑重建。门禁计数不改（它们是 D040 的证据），`dual fingerprint` 给出相对 reset 结束时基线的增量 `sinceReset`。
+一并清掉（测试探针做，不加 src 入口）：god（全部关闭）、进行中的 `dual enter`、命中探针计数（`Hits.clear`）、`Game.killAllRequest`、`Game.roomSync`（下次进房新建）、`Game.exitVote`（D039，`Game:ExitVoteState` 下次新建 `ExitVote.new()`）。按新 run 自然清零的：主英雄 HP 与祝福（新 `CurrentRun.Hero`），访客席 HP 与祝福（都在该席随 run 保存的英雄表上，`SeatContext.seatHero` 按 run 表身份索引，D047 P2），`world_view` 实体键（按房间实例重置）。访客：本席脚本停止（写只有 id 的 `own-input.txt`），探针 `reset` 命令清零视图计数（`received`、`played`、事件、偏差、呈现计数）和本席统计（`Own.resetStats`）；木偶与缓冲在换房时已按原逻辑重建。门禁计数不改（它们是 D040 的证据），`dual fingerprint` 给出相对 reset 结束时基线的增量 `sinceReset`。
 
 ### 检查点（D035 前态）
 
 原版只在 `LeaveRoom` 末尾 `RequestSave({ StartNextMap = 下一房 })`（`RoomLogic.lua:4403`，此时已选定下一房、遭遇、`RandomSetNextInitSeed`）和 `UnlockRoomExits` 时存档；读档时 `OnAnyLoad` 要么 `StartRoom`（重打遭遇），要么 `RestoreUnlockRoomExits`（直接开门）。“清场后、奖励未拾取”不是原版可恢复的状态。所以：
 
-- 权威探针包装 `RequestSave`，每次带 `StartNextMap` 的调用都留一份 `CurrentRun`、`GameState`（保持共享引用与环的深拷贝）、`NextSeeds[1]`、访客祝福持有表——即原版检查点的内容；
+- 权威探针包装 `RequestSave`，每次带 `StartNextMap` 的调用都留一份 `CurrentRun`、`GameState`（保持共享引用与环的深拷贝）、`NextSeeds[1]`、各访客席的英雄表（祝福、HP、魔力，D047 P2）——即原版检查点的内容加上访客席的英雄；
 - `dual checkpoint save <名>` 把“当前房间的进房检查点”存为该名；当前房间遭遇已完成则阶段为 `cleared`，否则 `start`；出口已解锁时拒绝；
 - `dual reset <名>`：在 `RandomInit` 换入检查点的副本（每次重新复制，检查点本身不变）后跑原版 `LoadMap` → `StartRoom`；`cleared` 阶段再每 0.5 s 调一次 `Game:KillAll`（原版 `Kill`）直到遭遇完成、奖励出现在房间里且出口仍锁着，然后报告就绪。
 
@@ -150,7 +150,7 @@ Steam 客户端未运行时，`Hades2.exe` 会以退出码 53 退出，并以 `s
 - 引擎侧已加载的资源包、语音库、音频状态只增不减（不影响逻辑，会影响加载耗时）。
 - 访客的 `GameState` 不重建（门禁保证它不被写，`gateHash` 基线保持首次的值）。
 - `safe` 用时钟种子，与首次启动一样每次不同；检查点用存下的 `NextSeeds[1]`，但引擎侧其它随机流（物理、动画）不受控，同一检查点两次的敌人生成位置可能不同。
-- 检查点恢复后访客席 HP 为满值（访客 HP 携带按 run 表身份，副本是新表）；祝福持有表随检查点恢复。
+- 检查点恢复后访客席的英雄表（祝福、HP、魔力）随检查点恢复（副本，按同一名册席位索引）。
 
 ### 推荐工作流
 

@@ -47,6 +47,8 @@
 
 `Gate.follow` 不调用 `CreateRoom`。它用 `RoomData[name]` 或 `HubRoomData[name]` 构造最小房间（Name、Encounter=`H2TGuestView`、CameraWalls、HeroUnitName、HeroStartPoint、Flipped=false），然后直接调原版 `LoadMap`，所以不会动 run 计数，也不会消耗 RNG。`LoadMap` 失败时恢复原来的 `CurrentRoom`。如果已经在目标图上，返回 `already`。其他来源的 `LoadMap` 一律拒绝，被拒的图名记在 `refusedMaps`。
 
+跟随超时（审计 B #9）：`Gate.follow(state, g, name, now)` 记下开始时刻；`reload.lua` 每帧先调 `Gate.watchFollow(state, g, now, config.followTimeout)`。加载超过 `followTimeout`（默认 20 s，低于进房屏障的 30 s）仍未返回时：计 `timeouts`、记 `lastTimeout=<图>@<时刻>/<秒>`、`error=timeout_<图>_after_<秒>s`、门禁日志 `follow timeout <图>`，结束 `following`，移除原版 `LoadMap` 输入块，并把这次的最小房间记录标为 `H2TFollowTimedOut`。该记录随即被 `Gate.stale` 判为过期，视图在下一帧按最新权威房间重新跟随（不会走 `already`）。超时后才返回的旧加载按令牌识别，不会结束新的跟随（计 `lateLoads`）。状态行 `gateFollow follows= following= already= error= timeouts= lastTimeout= lateLoads=`。`reload.lua` 不能热加载，这一项要在访客重启后才生效；`Gate.follow` 不带时刻（旧 reload.lua）时，第一次 `watchFollow` 开始计时。
+
 ### 状态行（view-status.txt）
 
 - `gateRejected`：玩法入口拒绝次数，正常访客会话应全为 0。

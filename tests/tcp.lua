@@ -63,12 +63,16 @@ return function(test, eq)
   test("TCP bounds message work and rejects a bad length or body", function()
     local socket = stub()
     local stream = assert(Tcp.attach(socket))
-    for _ = 1, Tcp.MAX_MESSAGES + 1 do
+    for _ = 1, 17 do
       assert(stream:send("hello", Messages.hello("A")))
     end
     stream:flush()
     socket.incoming = socket.sent
-    eq(#stream:drain(), Tcp.MAX_MESSAGES)
+    local frameBytes = #socket.sent / 17
+    local saved = Tcp.READ_BYTES
+    Tcp.READ_BYTES = 16 * frameBytes -- the read budget is in bytes
+    eq(#stream:drain(), 16)
+    Tcp.READ_BYTES = saved
     eq(#stream:drain(), 1)
     socket.incoming = string.char(0, 1, 0, 1)
     eq(#stream:drain(), 0)
@@ -139,12 +143,15 @@ return function(test, eq)
     }
     local nextRoom = { id = 2, name = "Map", leaving = false, exitsUnlocked = false, exits = {} }
     assert(tx:send("snap", Messages.snapshot(7, {}, {}, firstRoom))) -- queue an eligible observation
+    tx:flush() -- on the wire before 8 is queued (a queued older snap would be replaced by 8)
     claim.state = "consumed"
     eq(#deliver(Messages.snapshot(8, {}, {}, firstRoom)), 2)
     claim.state = "eligible"
     eq(#deliver(Messages.snapshot(7, {}, {}, firstRoom)), 0)
     eq(client.snapshot.room.rewards[1].claims[1].state, "consumed")
-    eq(#deliver(Messages.snapshot(9, {}, {}, nextRoom), Messages.snapshot(10, {}, {})), 2)
+    -- One at a time: queued together, the sender would keep only 10 (net/tcp.lua).
+    eq(#deliver(Messages.snapshot(9, {}, {}, nextRoom)), 1)
+    eq(#deliver(Messages.snapshot(10, {}, {})), 1)
     eq(client.snapshot.room, nil)
     eq(#deliver(Messages.snapshot(11, {}, {}, firstRoom)), 0)
     eq(client.tick, 10)

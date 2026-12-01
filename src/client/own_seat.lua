@@ -68,6 +68,15 @@ function Own.clear(own)
   own.lastAck = nil
 end
 
+-- A new connection (audit B #4): its seq numbers start again at 1, so every
+-- record and ack of the previous connection is meaningless. Acks above the
+-- newest seq sent on this connection are refused (Own.reconcile).
+function Own.reconnect(own)
+  Own.clear(own)
+  own.sentSeq = 0
+  own.connections = (own.connections or 0) + 1
+end
+
 -- The position the local hero will have once the pending correction is in.
 function Own.predicted(own, x, y)
   return x + own.rx, y + own.ry
@@ -152,6 +161,11 @@ function Own.reconcile(own, snap, seat, now, menuOpen)
   end
   own.pausedBy = nil
   if type(ack) ~= "number" or ack <= 0 then return { kind = "skip", reason = "no ack" } end
+  -- An ack this connection cannot have earned (a previous connection's seq).
+  if type(own.sentSeq) == "number" and ack > own.sentSeq then
+    own.futureAcks = (own.futureAcks or 0) + 1
+    return { kind = "skip", reason = "future ack" }
+  end
   if own.lastAck and ack < own.lastAck then return { kind = "skip", reason = "old ack" } end
   local rec, at = Own.lookup(own, ack)
   if not rec then return { kind = "skip", reason = "no record" } end
@@ -454,6 +468,10 @@ function Own.lines(own, now, lines)
     starts[#starts + 1] = ("%d@%.3f"):format(own.starts[i].seq, own.starts[i].at)
   end
   lines[#lines + 1] = "ownStarts " .. (#starts > 0 and table.concat(starts, ",") or "none")
+  -- Audit B #4: connections of this run, acks refused as another connection's.
+  lines[#lines + 1] = ("ownNet connections=%d sentSeq=%s lastAck=%s futureAcks=%d lastAction=%s"):format(
+    own.connections or 0, tostring(own.sentSeq or "none"), tostring(own.lastAck or "none"), own.futureAcks or 0,
+    tostring(own.lastAction or "none"))
   -- Facing (D044): error against the acked authority `a`, turns applied.
   local angles = own.angleErrors
   lines[#lines + 1] = ("ownFacing local=%s authority=%s angleErr=%s samples=%d angleMedian=%s angleP95=%s angleMax=%s turns=%d turnThreshold=%s"):format(

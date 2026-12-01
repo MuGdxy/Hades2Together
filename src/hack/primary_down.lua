@@ -3,11 +3,19 @@
 local HubRoom = import("hack/hub_room.lua")
 local Session = import("protocol/session.lua")
 local Guest = import("hack/guest_input.lua")
+local SeatContext = import("hack/seat_context.lua")
 local Down = {}
+
+-- The primary hero table, also inside a task running for a guest seat (seat
+-- context, D047): there CurrentRun.Hero is that seat's hero.
+local function primaryHero(game, stock)
+  if type(game.PrimaryHero) == "function" then return game:PrimaryHero() end
+  return stock.CurrentRun and stock.CurrentRun.Hero
+end
 
 function Down.active(game, stock, hero)
   local down, run = game.primaryDown, stock.CurrentRun
-  if down and down.session == game.session and down.run == run and run.Hero == down.hero
+  if down and down.session == game.session and down.run == run and primaryHero(game, stock) == down.hero
     and (hero == nil or hero == down.hero) and not down.hero.IsDead
     and not (stock.SessionMapState and stock.SessionMapState.HandlingDeath)
     and not stock.CurrentHubRoom then
@@ -75,6 +83,15 @@ end
 
 function Down.kill(game, stock, original, victim, args, ...)
   local run = stock.CurrentRun
+  -- A guest seat hero killed in its own context: retail Kill would take it for
+  -- "the hero" and run the death loop (KillHero). A guest seat goes down as it
+  -- does without the seat context: retail Kill with the primary as
+  -- CurrentRun.Hero (the unit dies; D026 brings the seat back with 1 HP in
+  -- the next room, hack/guest_transition.lua).
+  local primary = primaryHero(game, stock)
+  if run and victim and primary and victim ~= primary and victim == run.Hero then
+    return SeatContext.scoped(game:SeatContext(), run, primary, Down.kill, game, stock, original, victim, args, ...)
+  end
   local ordinary = args and args.Killed == true and not args.IgnoreLastStand
     and not (stock.SessionMapState and stock.SessionMapState.CauseOfDeathOverride)
   if ordinary and run and victim and victim == run.Hero and victim.Health == 0 then
@@ -90,7 +107,7 @@ function Down.kill(game, stock, original, victim, args, ...)
 end
 
 function Down.killHero(game, stock, original, victim, ...)
-  if stock.CurrentRun and victim == stock.CurrentRun.Hero then
+  if stock.CurrentRun and victim == primaryHero(game, stock) then
     game.primaryDown = nil
   end
   return original(victim, ...)

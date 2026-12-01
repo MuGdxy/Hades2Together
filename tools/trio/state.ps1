@@ -1,10 +1,10 @@
 # Test-only milestone primitives of `trio` (docs/milestone.md, M0 G1-G3):
 #   trio reset new <map> [--preset <name>] [--set <path=value>]...
-#   trio state get <path|map|dialogue|credits>...
+#   trio state get <path|map|credits>...
 #   trio state set <path=value>...
 #   trio state apply <preset> [--set <path=value>]...
 #   trio state dump <name> [--base <preset>] [--run] [--path <path>]... [--out <file>] [--force]
-#   trio checkpoint list | delete <name>
+#   trio checkpoint list | forget <name> | delete <name>
 # The server probe (tools/dual/authority-probe.lua) runs them on the stock game
 # state with tools/milestone/state.lua; presets are copied from
 # tools/milestone/presets into the server profile first. Everything stays on
@@ -87,7 +87,7 @@ function Get-TrioStateOptions([string[]]$Words, [int]$From, [string[]]$Flags, [s
 }
 
 function Invoke-TrioStateAction([string[]]$Words) {
-    $usage = 'Use trio state get <path|map|dialogue|credits>... | set <path=value>... | apply <preset> [--set <path=value>]... | dump <name> [--base <preset>] [--run] [--path <path>]... [--out <file>] [--force].'
+    $usage = 'Use trio state get <path|map|credits>... | set <path=value>... | apply <preset> [--set <path=value>]... | dump <name> [--base <preset>] [--run] [--path <path>]... [--out <file>] [--force].'
     if ($Words.Count -lt 2) { throw $usage }
     $info = Get-TrioInfo
     switch -CaseSensitive ($Words[1]) {
@@ -149,8 +149,9 @@ function Invoke-TrioResetNew([string[]]$Words) {
     return Invoke-TrioReset $info 'new' -Map $opts.rest[0] -Options $extra
 }
 
-# trio checkpoint list | delete <name>: the server's checkpoint files and the
-# ones in its memory (dual-reset-status.txt checkpoints=...).
+# trio checkpoint list | forget <name> | delete <name>: the server's checkpoint
+# files and the ones in its memory (dual-reset-status.txt checkpoints=...);
+# forget drops only the memory copy (the file is read again, as after a restart).
 function Invoke-TrioCheckpointFiles([string[]]$Words) {
     $info = Get-TrioInfo
     $dir = "$(Get-TrioMilestoneDir $info)\checkpoints"
@@ -163,6 +164,11 @@ function Invoke-TrioCheckpointFiles([string[]]$Words) {
         $memory = (Read-DualFields (Read-DualText "$(Get-TrioProfile $info 'server')\dual-reset-status.txt")).checkpoints
         return [ordered]@{ files = $files; memory = $memory; dir = $dir }
     }
+    if ($Words[1] -ceq 'forget' -and $Words.Count -eq 3 -and $Words[2] -cmatch '\A[A-Za-z0-9_]{1,40}\z') {
+        # Only the server's memory copy: the next reset of that name reads the file, as after a restart.
+        $r = Invoke-TrioState $info "forget $($Words[2])"
+        return [ordered]@{ forgot = $Words[2]; file = (Test-Path -LiteralPath "$dir\$($Words[2]).h2tcp"); server = $r.header }
+    }
     if ($Words[1] -ceq 'delete' -and $Words.Count -eq 3 -and $Words[2] -cmatch '\A[A-Za-z0-9_]{1,40}\z') {
         $path = "$dir\$($Words[2]).h2tcp"
         $had = Test-Path -LiteralPath $path
@@ -170,5 +176,5 @@ function Invoke-TrioCheckpointFiles([string[]]$Words) {
         $r = Invoke-TrioState $info "forget $($Words[2])"
         return [ordered]@{ deleted = $Words[2]; file = $had; server = $r.header }
     }
-    throw 'Use trio checkpoint save <name> | list | delete <name>.'
+    throw 'Use trio checkpoint save <name> | list | forget <name> | delete <name>.'
 }

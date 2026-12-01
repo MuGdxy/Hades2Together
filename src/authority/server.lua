@@ -11,6 +11,21 @@ Server.__index = Server
 local HANDSHAKE_SECONDS = 2
 local MAX_WATCHERS = 4
 local INPUT_MAP_LIMIT = 256
+-- A connection is lost (closed "peer silent") after this many seconds in
+-- which nothing was read from it and nothing it owed could be written
+-- (audit B #3: a slow or paused reader is not lost). config.peerSilentSeconds.
+Server.SILENT_SECONDS = 15
+-- Requests kept per connection between two server steps. Inputs beyond it
+-- drop the oldest input (only the newest samples matter after a stall);
+-- other requests beyond it are refused.
+Server.MAX_REQUESTS = 64
+local ACCEPTS_PER_POLL = 16
+
+local function silentSeconds()
+  local value = type(config) == "table" and tonumber(config.peerSilentSeconds)
+  if value and value > 0 and value < math.huge then return value end
+  return Server.SILENT_SECONDS
+end
 
 -- Seatless read-only connections (hello watch = true) are a test capability.
 -- server.allowWatch overrides the plugin config (tests use it).
@@ -133,6 +148,12 @@ function Server:join(peer, message, now)
   peer.playerId = playerId
   peer.slot = self.session.slots[playerId]
   peer.generation = peer.slot.connectionGeneration or 1
+  -- Audit B #4: the seat's client seq map belongs to its previous connection
+  -- (whose seq numbers are unrelated to this one's); acks restart with the
+  -- first input of this connection.
+  if self.inputMap then self.inputMap[playerId] = nil end
+  self.ackConn = self.ackConn or {}
+  self.ackConn[playerId] = nil
   peer.view = message.view == Messages.VIEW and self.game and Messages.VIEW or nil
   local maxPlayers = Session.capacity(self.session)
   reply(peer, Messages.welcome(playerId, maxPlayers ~= Session.MAX_PLAYERS and maxPlayers or nil))
@@ -154,7 +175,16 @@ end
 
 local function acceptRequest(server, peer, msg, maxPlayers, now)
   if msg.t == "roomReady" then return roomReady(server, peer, msg, now) end
-  if #peer.pending >= Tcp.MAX_MESSAGES then return reject(peer, "input queue full") end
+  if #peer.pending >= Server.MAX_REQUESTS then
+    -- After a stall the newest samples replace the oldest unapplied one.
+    local oldest
+    for index, request in ipairs(peer.pending) do
+      if request.t == "in" then oldest = index; break end
+    end
+    if msg.t ~= "in" or not oldest then return reject(peer, "input queue full") end
+    table.remove(peer.pending, oldest)
+    peer.inputsDropped = (peer.inputsDropped or 0) + 1
+  end
   if msg.t == "wallet" or msg.t == "hub-quest" then
     if not server.game then return reject(peer, "Crossroads action unavailable") end
     local valid = msg.t == "wallet" and Messages.validWallet or Messages.validHubQuest
@@ -184,10 +214,23 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
     return reject(peer, "stale sequence")
   end
   peer.seq = msg.seq
+  peer.firstSeq = peer.firstSeq or msg.seq
   -- Copy only the input fields. The authority assigns the tick in step().
   peer.pending[#peer.pending + 1] = Messages.input(
     nil, peer.playerId, msg.moveX, msg.moveY, msg.buttons, msg.aimX, msg.aimY, msg.seq
   )
+end
+
+-- The last closed connections, for the net status lines.
+local function noteClosed(server, peer, now)
+  local list = server.closedPeers or {}
+  server.closedPeers = list
+  list[#list + 1] = { seat = peer.playerId, conn = peer.conn, reason = tostring(peer.stream.closed), at = now }
+  if #list > 8 then table.remove(list, 1) end
+  if peer.playerId then
+    server.closedBySeat = server.closedBySeat or {}
+    server.closedBySeat[peer.playerId] = (server.closedBySeat[peer.playerId] or 0) + 1
+  end
 end
 
 function Server:poll()
@@ -198,7 +241,7 @@ function Server:poll()
   local maxPlayers = Session.capacity(self.session)
   -- Keep room for handshakes without allowing an unbounded accept pass.
   local available = 2 * maxPlayers - (#self.peers - watchers(self))
-  for _ = 1, math.min(available, Tcp.MAX_MESSAGES) do
+  for _ = 1, math.min(available, ACCEPTS_PER_POLL) do
     local raw, err = self.listener:accept()
     if not raw then
       if err ~= "timeout" then
@@ -206,16 +249,20 @@ function Server:poll()
       end
       break
     end
-    local stream = Tcp.attach(raw)
+    local stream = Tcp.attach(raw, self.clock)
     if stream then
+      self.connections = (self.connections or 0) + 1
       self.peers[#self.peers + 1] = {
         stream = stream, joinedBy = now + HANDSHAKE_SECONDS, seq = 0, pending = {},
+        conn = self.connections, activeAt = now,
       }
     end
   end
   local active = {}
+  local silent = silentSeconds()
   for _, peer in ipairs(self.peers) do
-    local stream = peer.stream
+    local stream = Tcp.adopt(peer.stream)
+    peer.activeAt = peer.activeAt or now
     if peer.playerId and not ownsSeat(self, peer) then
       stream:close("seat disconnected")
     end
@@ -237,10 +284,17 @@ function Server:poll()
       end
     end
     stream:flush()
-    if stream.closing and (stream.outgoing == "" or now >= stream.deadline) then
+    -- Lost only when silent both ways: nothing read and nothing owed written.
+    if stream.readBytes ~= peer.readMark or stream.sentBytes ~= peer.sentMark or stream:pending() == 0 then
+      peer.readMark, peer.sentMark, peer.activeAt = stream.readBytes, stream.sentBytes, now
+    elseif not stream.closed and now - peer.activeAt >= silent then
+      stream:close("peer silent")
+    end
+    if stream.closing and (stream:pending() == 0 or now >= stream.deadline) then
       stream:close(stream.closing)
     end
     if stream.closed then
+      noteClosed(self, peer, now)
       -- Unapplied input belongs to the closed connection, not its reserved seat.
       if ownsSeat(self, peer) then
         Session.release(self.session, peer.playerId)
@@ -329,7 +383,7 @@ function Server:step(inputTick)
             if not accepted then reason = "boon " .. request.opportunity .. " " .. request.option .. ": " .. tostring(reason) end
           else
             accepted, reason = self.game:SubmitInput(inputTick or self.tick + 1, peer.playerId, request)
-            if accepted then self:mapInput(peer.playerId, request.seq) end
+            if accepted then self:mapInput(peer.playerId, request.seq, peer.conn) end
           end
           if not accepted then reject(peer, reason) end
         end
@@ -373,31 +427,60 @@ function Server:step(inputTick)
       peer.stream:flush()
     end
   end
+  if self.game then self.game.netLines = self:netLines(self.clock()) end
   return result
+end
+
+-- Status lines (authority status.txt): one per seated connection, then the
+-- last closed connections. ackConn is the connection whose input the seat's
+-- ack reports (audit B #4: always the current conn after a reconnect).
+function Server:netLines(now)
+  local lines = {}
+  for _, peer in ipairs(self.peers) do
+    if peer.playerId then
+      local stream = peer.stream
+      local ack = self.ackConn and self.ackConn[peer.playerId]
+      lines[#lines + 1] = ("net seat=%d tick=%d conn=%d firstSeq=%s seq=%d ack=%s ackConn=%s pending=%d peak=%d replaced=%d read=%d sent=%d inputsDropped=%d idle=%.2f closedBefore=%d"):format(
+        peer.playerId, self.tick or 0, peer.conn or 0, tostring(peer.firstSeq or "none"), peer.seq or 0,
+        tostring(ack and ack.seq or "none"), tostring(ack and ack.conn or "none"),
+        stream.pending and stream:pending() or 0, stream.peak or 0, stream.replaced or 0, stream.readBytes or 0,
+        stream.sentBytes or 0, peer.inputsDropped or 0, now - (peer.activeAt or now),
+        self.closedBySeat and self.closedBySeat[peer.playerId] or 0)
+    end
+  end
+  local closed = {}
+  for _, item in ipairs(self.closedPeers or {}) do
+    closed[#closed + 1] = ("%s:%s:%s@%.3f"):format(tostring(item.seat or "-"), tostring(item.conn or "-"),
+      item.reason:gsub("[%s,:@]", "_"), item.at)
+  end
+  lines[#lines + 1] = "netClosed " .. (#closed > 0 and table.concat(closed, ",") or "none")
+  return lines
 end
 
 -- ack: client seq -> the authority's own SubmitInput seq, so the stock
 -- sampler receipt (WorldView.applied) can be reported in the client's numbering.
-function Server:mapInput(seat, clientSeq)
+function Server:mapInput(seat, clientSeq, conn)
   local sequences = self.game.inputSequences
   local internal = sequences and sequences[seat]
   if not Messages.validTick(internal) or not Messages.validTick(clientSeq) then return end
   self.inputMap = self.inputMap or {}
   local map = self.inputMap[seat] or {}
   self.inputMap[seat] = map
-  map[#map + 1] = { internal = internal, client = clientSeq }
+  map[#map + 1] = { internal = internal, client = clientSeq, conn = conn }
   if #map > INPUT_MAP_LIMIT then table.remove(map, 1) end
 end
 
 function Server:acks()
   local ack = {}
+  self.ackConn = self.ackConn or {}
   for seat, map in pairs(self.inputMap or {}) do
     local applied = WorldView.applied(self.game, seat)
-    local best, keep = 0, 1
+    local best, keep, conn = 0, 1, nil
     for index, entry in ipairs(map) do
       -- Without a native receipt, fall back to the last accepted submission.
-      if applied == nil or entry.internal <= applied then best, keep = entry.client, index end
+      if applied == nil or entry.internal <= applied then best, keep, conn = entry.client, index, entry.conn end
     end
+    self.ackConn[seat] = best > 0 and { seq = best, conn = conn } or nil
     -- Keep the matched entry; older ones can never be reported again.
     if applied ~= nil and keep > 1 then
       for _ = 1, keep - 1 do table.remove(map, 1) end

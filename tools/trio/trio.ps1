@@ -377,7 +377,7 @@ function Invoke-TrioReset($Info, [string]$Target, [int]$TimeoutSeconds = 150, [s
         $until = [DateTime]::UtcNow.AddSeconds(10)
         while ([DateTime]::UtcNow -lt $until -and (Read-DualFields (Read-DualText "$(Get-TrioProfile $Info $guest)\dual-probe-state.txt")).reset -cne "$command") { Start-Sleep -Milliseconds 150 }
         # The next view-status write after the counter reset is the baseline (written every 0.25 s).
-        $statusPath = "$(Get-TrioProfile $Info $guest)iew-status.txt"
+        $statusPath = "$(Get-TrioProfile $Info $guest)\view-status.txt"
         $stamp = (Get-Item -LiteralPath $statusPath).LastWriteTimeUtc
         $until = [DateTime]::UtcNow.AddSeconds(5)
         while ([DateTime]::UtcNow -lt $until -and (Get-Item -LiteralPath $statusPath).LastWriteTimeUtc -le $stamp) { Start-Sleep -Milliseconds 50 }
@@ -409,6 +409,44 @@ function Get-TrioIsolation($Info) {
         $rows[$guest] = $row
     }
     return $rows
+}
+
+# Network readback of one seat (audit B #3/#4, `trio net`): the server's
+# `net seat=<n>` and `netClosed` lines, roomSync, the room, and the guest's
+# net-test-state.txt (tools/dual/guest-probe.lua).
+function Read-TrioNet($Info, [int]$Seat) {
+    $text = Read-DualText "$(Get-TrioProfile $Info 'server')\status.txt"
+    $server = $null; $closed = $null; $sync = $null
+    foreach ($line in ($text -split "\r?\n")) {
+        if ($line -cmatch "\Anet seat=$Seat ") { $server = Read-DualFields $line }
+        elseif ($line -cmatch '\AnetClosed ') { $closed = $line.Substring(10) }
+        elseif ($line -cmatch '\AroomSync ') { $sync = Read-DualFields $line }
+    }
+    $fp = Read-DualFields ((Read-DualText "$(Get-TrioProfile $Info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')
+    $guest = Read-DualFields (Read-DualText "$(Get-TrioProfile $Info "guest$Seat")\net-test-state.txt")
+    # The server-side stall of `trio net pause` (tools/dual/authority-probe.lua).
+    $stall = Read-DualFields (Read-DualText "$(Get-TrioProfile $Info 'server')\net-stall-state.txt")
+    return [ordered]@{ seat = $Seat; at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0; room = $fp.room
+        roomSync = $sync; server = $server; netClosed = $closed; guest = $guest; stall = $stall }
+}
+
+# A readback number; a field the live objects lack (made before a reload) counts 0.
+function ConvertTo-TrioCount($Value) { if ("$Value" -cmatch '\A\d+\z') { return [long]"$Value" } else { return 0 } }
+
+function Send-TrioNet($Info, [int]$Seat, [string]$Command) {
+    $profile = Get-TrioProfile $Info "guest$Seat"
+    $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    [IO.File]::WriteAllText("$profile\net-test.txt", "$id $Command`n")
+    $deadline = [DateTime]::UtcNow.AddSeconds(5)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $reply = Read-DualText "$profile\net-test-reply.txt"
+        if ($reply -and $reply.StartsWith("$id ")) {
+            if ($reply -cmatch "\A$id err ") { throw "trio net: $reply" }
+            return $reply
+        }
+        Start-Sleep -Milliseconds 50
+    }
+    throw "trio net: no reply from guest$Seat within 5 s (is the test probe staged?)."
 }
 
 function Get-TrioFingerprint($Info) {
@@ -714,8 +752,8 @@ function Invoke-TrioAction([string[]]$Words) {
             return Invoke-TrioReset (Get-TrioInfo) $(if ($Words.Count -eq 2) { $Words[1] } else { 'safe' })
         }
         'checkpoint' {
-            if ($Words.Count -ge 2 -and $Words[1] -cin 'list', 'delete') { return Invoke-TrioCheckpointFiles $Words }
-            if ($Words.Count -ne 3 -or $Words[1] -cne 'save' -or $Words[2] -cnotmatch '\A[A-Za-z0-9_]{1,40}\z' -or $Words[2] -cin 'safe', 'new') { throw 'Use trio checkpoint save <name> | list | delete <name>.' }
+            if ($Words.Count -ge 2 -and $Words[1] -cin 'list', 'forget', 'delete') { return Invoke-TrioCheckpointFiles $Words }
+            if ($Words.Count -ne 3 -or $Words[1] -cne 'save' -or $Words[2] -cnotmatch '\A[A-Za-z0-9_]{1,40}\z' -or $Words[2] -cin 'safe', 'new') { throw 'Use trio checkpoint save <name> | list | forget <name> | delete <name>.' }
             $info = Get-TrioInfo
             # Saved checkpoints are also written to the server's milestone\checkpoints (M0 G3).
             $null = Initialize-TrioMilestoneDir $info
@@ -794,6 +832,81 @@ function Invoke-TrioAction([string[]]$Words) {
             if (!$done) { throw "trio god: the server did not report $($Words[2]) for seats $($seats -join ',') within 5 s (god=$god)." }
             return [ordered]@{ queued = "god $($Words[1]) $($Words[2])"; god = $god }
         }
+        'seatctx' {
+            # trio seatctx on|off|status|clear|integrity [seat]: the server's seat context (D047, docs/seat-context.md).
+            $ok = ($Words.Count -eq 2 -and $Words[1] -cin 'on', 'off', 'status', 'clear', 'integrity') -or
+                ($Words.Count -eq 3 -and $Words[1] -ceq 'integrity' -and $Words[2] -cmatch '\A[1-4]\z')
+            if (!$ok) { throw 'Use trio seatctx on|off|status|clear|integrity [seat].' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio seatctx: $($reply.header) $($reply.rows -join '; ')" }
+            return $reply
+        }
+        'loot' {
+            # trio loot <LootName>|none: the next enter/door room rewards that god's boon (D035 pre-state).
+            if ($Words.Count -ne 2 -or $Words[1] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw 'Use trio loot <LootName>|none.' }
+            $info = Get-TrioInfo
+            $path = "$(Get-TrioProfile $info 'server')\dual-loot-status.txt"
+            Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
+            Write-DualControl $info @("loot $($Words[1])") 'server'
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            while ([DateTime]::UtcNow -lt $deadline -and !(Test-Path -LiteralPath $path)) { Start-Sleep -Milliseconds 50 }
+            $line = Read-DualText $path
+            if ($line -cnotmatch '\Aloot next=') { throw "trio loot: $line" }
+            return [ordered]@{ loot = $line }
+        }
+        'hp' {
+            # trio hp <1|2> <n|max>: write a seat hero's HP (D035 pre-state).
+            if ($Words.Count -ne 3 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotmatch '\A([1-9][0-9]{0,3}|max)\z') { throw 'Use trio hp <1|2> <n|max>.' }
+            $info = Get-TrioInfo
+            $path = "$(Get-TrioProfile $info 'server')\dual-hp-status.txt"
+            Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
+            Write-DualControl $info @("hp $($Words[1]) $($Words[2])") 'server'
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            while ([DateTime]::UtcNow -lt $deadline -and !(Test-Path -LiteralPath $path)) { Start-Sleep -Milliseconds 50 }
+            $line = Read-DualText $path
+            if ($line -cnotmatch '\Ahp seat=') { throw "trio hp: $line" }
+            return [ordered]@{ hp = $line }
+        }
+        'godkeep' {
+            # trio godkeep on|off: a reset keeps the god state (pre-state protection through a checkpoint restore).
+            if ($Words.Count -ne 2 -or $Words[1] -cnotin 'on', 'off') { throw 'Use trio godkeep on|off.' }
+            $info = Get-TrioInfo
+            $path = "$(Get-TrioProfile $info 'server')\dual-godkeep-status.txt"
+            Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
+            Write-DualControl $info @("godkeep $($Words[1])") 'server'
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            do { $line = Read-DualText $path; if ($line -cmatch "\Agodkeep=$($Words[1]) ") { break }; Start-Sleep -Milliseconds 50 } while ([DateTime]::UtcNow -lt $deadline)
+            if ($line -cnotmatch "\Agodkeep=$($Words[1]) ") { throw "trio godkeep: no readback ($line)" }
+            return [ordered]@{ godkeep = $line }
+        }
+        'met' {
+            # trio met <LootName>: pre-state "this god was met in this run" (no pickup dialogue, D035).
+            if ($Words.Count -ne 2 -or $Words[1] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw 'Use trio met <LootName>.' }
+            $info = Get-TrioInfo
+            $path = "$(Get-TrioProfile $info 'server')\dual-met-status.txt"
+            Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
+            Write-DualControl $info @("met $($Words[1])") 'server'
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            while ([DateTime]::UtcNow -lt $deadline -and !(Test-Path -LiteralPath $path)) { Start-Sleep -Milliseconds 50 }
+            $line = Read-DualText $path
+            if ($line -cnotmatch '\Amet loot=') { throw "trio met: $line" }
+            return [ordered]@{ met = $line }
+        }
+        'strike' {
+            # trio strike <1|2> <amount> [special]: one stock Damage from that seat's hero on the nearest
+            # required-kill enemy; the damage dealt and the effects/projectiles the seat's unit applied.
+            if ($Words.Count -notin 3, 4 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotmatch '\A[1-9][0-9]{0,2}\z' -or
+                ($Words.Count -eq 4 -and $Words[3] -cne 'special')) { throw 'Use trio strike <1|2> <amount 1-999> [special].' }
+            $info = Get-TrioInfo
+            $path = "$(Get-TrioProfile $info 'server')\dual-strike-status.txt"
+            $before = if (Test-Path -LiteralPath $path) { (Get-Item -LiteralPath $path).LastWriteTimeUtc } else { [DateTime]::MinValue }
+            Write-DualControl $info @(($Words -join ' ')) 'server'
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            while ([DateTime]::UtcNow -lt $deadline -and !((Test-Path -LiteralPath $path) -and (Get-Item -LiteralPath $path).LastWriteTimeUtc -gt $before)) { Start-Sleep -Milliseconds 50 }
+            $line = Read-DualText $path
+            if ($line -cmatch '\Afailed ' -or !$line) { throw "trio strike: $line" }
+            return [ordered]@{ queued = ($Words -join ' '); result = $line }
+        }
         'hurt' {
             if ($Words.Count -ne 3 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotmatch '\A[1-9][0-9]{0,2}\z') { throw 'Use trio hurt <1|2> <amount 1-999>.' }
             $info = Get-TrioInfo
@@ -832,6 +945,54 @@ function Invoke-TrioAction([string[]]$Words) {
             if ($mode -cnotmatch '\A(normal|drop|delay \d{1,3}(\.\d+)?)\z') { throw 'Use trio ready <1|2> normal|drop|delay <seconds>.' }
             [IO.File]::WriteAllText("$(Get-TrioProfile (Get-TrioInfo) "guest$($Words[1])")\dual-ready-mode.txt", "$mode`n")
             return [ordered]@{ seat = [int]$Words[1]; readyMode = $mode }
+        }
+        'net' {
+            # trio net <1|2> [drop | pause <seconds>] (test-only, audit B #3/#4). Polls the readback (D053):
+            # drop  -> the guest joined again on a new connection whose input the server's ack reports;
+            # pause -> the guest read nothing and the server wrote nothing to it for <seconds>, then it caught up.
+            $usage = 'Use trio net <1|2> [drop | pause <seconds>].'
+            if ($Words.Count -lt 2 -or $Words[1] -cnotin '1', '2') { throw $usage }
+            $seat = [int]$Words[1]
+            $info = Get-TrioInfo
+            if ($Words.Count -eq 2) { return Read-TrioNet $info $seat }
+            $before = Read-TrioNet $info $seat
+            $began = [DateTime]::UtcNow
+            if ($Words.Count -eq 3 -and $Words[2] -ceq 'drop') {
+                $reply = Send-TrioNet $info $seat 'drop'
+                $deadline = $began.AddSeconds(20)
+                do {
+                    Start-Sleep -Milliseconds 100
+                    $now = Read-TrioNet $info $seat
+                    $g = $now.guest; $sv = $now.server
+                    $met = $g.connection -ceq 'joined' -and (ConvertTo-TrioCount $g.connects) -gt (ConvertTo-TrioCount $before.guest.connects) -and $sv -and
+                        $sv.conn -ne $before.server.conn -and $sv.ackConn -eq $sv.conn
+                } while (!$met -and [DateTime]::UtcNow -lt $deadline)
+                if (!$met) { throw "trio net drop: seat $seat not rejoined with a new-connection ack within 20 s: $($now | ConvertTo-Json -Depth 4 -Compress)" }
+                return [ordered]@{ action = 'drop'; ms = [int]([DateTime]::UtcNow - $began).TotalMilliseconds; reply = $reply; before = $before; after = $now }
+            }
+            if ($Words.Count -eq 4 -and $Words[2] -ceq 'pause' -and $Words[3] -cmatch '\A\d{1,2}(\.\d+)?\z') {
+                $seconds = [double]::Parse($Words[3], [Globalization.CultureInfo]::InvariantCulture)
+                $reply = Send-TrioNet $info $seat "pause $($Words[3])"
+                # The latency relay in front of each guest buffers without limit, so the guest's pause alone never
+                # backs up the server: the server also stops flushing to this seat for the same time (authority-probe.lua).
+                $stallId = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                [IO.File]::WriteAllText("$(Get-TrioProfile $info 'server')\net-stall.txt", "$stallId $seat $($Words[3])`n")
+                $deadline = $began.AddSeconds($seconds + 15)
+                $during = $null
+                do {
+                    Start-Sleep -Milliseconds 100
+                    $now = Read-TrioNet $info $seat
+                    $g = $now.guest; $st = $now.stall
+                    if ($g.paused -ceq 'true' -or ($st.id -ceq "$stallId" -and $st.active -ceq 'true')) { $during = $now }
+                    $met = $g.paused -ceq 'false' -and $g.resumedAt -cne 'none' -and (ConvertTo-TrioCount $g.pauses) -gt (ConvertTo-TrioCount $before.guest.pauses) -and
+                        $st.id -ceq "$stallId" -and $st.active -ceq 'false' -and $st.endedAt -cne 'none' -and
+                        $now.server -and (ConvertTo-TrioCount $g.highTick) -ge (ConvertTo-TrioCount $now.server.tick) - 5
+                } while (!$met -and [DateTime]::UtcNow -lt $deadline)
+                if (!$met) { throw "trio net pause: seat $seat did not catch up within $($seconds + 15) s: $($now | ConvertTo-Json -Depth 4 -Compress)" }
+                return [ordered]@{ action = 'pause'; seconds = $seconds; ms = [int]([DateTime]::UtcNow - $began).TotalMilliseconds; reply = $reply
+                    stallId = "$stallId"; before = $before; lastPaused = $during; after = $now }
+            }
+            throw $usage
         }
         'mouse' {
             if (!($Words.Count -eq 1 -or ($Words.Count -eq 3 -and $Words[1] -ceq 'passthrough' -and $Words[2] -cin 'on', 'off'))) { throw 'Use trio mouse [passthrough on|off].' }
@@ -879,8 +1040,8 @@ function Invoke-TrioAction([string[]]$Words) {
         }
         default {
             return [ordered]@{ usage = 'trio run --owner <task> --expect <duration> [--wait s] [--reset safe|<cp>] --cmd "<command>" | status | attach | lock | lock extend --owner <task> --by <duration> | release --owner <task> | fingerprint | isolation | parity [out.md] | tile ' +
-                '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | reset [safe|<cp>] | reset new <map> [--preset <p>] [--set <path=value>]... | checkpoint save <name>|list|delete <name> | state get|set|apply|dump ... | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2] [aim <deg>] ' +
-                '| god <1|2|all> on|off|lock | hurt <1|2> <n> | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
+                '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | reset [safe|<cp>] | reset new <map> [--preset <p>] [--set <path=value>]... | checkpoint save|forget|delete <name> | checkpoint list | state get|set|apply|dump ... | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2] [aim <deg>] ' +
+                '| god <1|2|all> on|off|lock | hurt <1|2> <n> | strike <1|2> <n> [special] | loot <LootName>|none | met <LootName> | godkeep on|off | hp <1|2> <n|max> | seatctx on|off|status|clear|integrity [seat] | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | net <1|2> [drop|pause <s>] | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
         }
     }
 }

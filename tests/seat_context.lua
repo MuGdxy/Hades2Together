@@ -10,7 +10,7 @@
 local scripts = assert(arg[1], "pass the installed Content/Scripts directory")
 local function noop() end
 local loading = true
-local function auto() return setmetatable({}, { __index = function(t, k) local v = auto(); rawset(t, k, v); return v end }) end
+local function auto() return setmetatable({}, { __index = function(t, k) local v = auto(); rawset(t, k, v); return v end, __call = noop }) end
 local stock = setmetatable({}, { __index = function(t, key)
   if key:match("^On%u") then return noop end -- engine trigger registration
   if _G[key] ~= nil then return _G[key] end
@@ -24,9 +24,13 @@ stock.ToLookup = function(list)
   for _, value in ipairs(list) do lookup[value] = true end
   return lookup
 end
+stock._istool = function() return true end -- RoomLogic.lua's load-time UI setup
+stock.GetConfigOptionValue = function() return false end
+-- UpgradeLogic, ManaLogic, ShrineLogic, RoomLogic: the retail per-room hero
+-- setup a guest seat runs in its context (P2).
 for _, script in ipairs({ "UtilityLogic", "EventLogic", "WeaponSets", "WeaponLogic", "TraitLogic", "TraitData",
     "TraitData_Poseidon", "CombatLogic", "PowersLogic", "RunLogic", "HeroData", "EnemyData", "EnemyData_Brawler",
-    "Main" }) do
+    "UpgradeLogic", "ManaLogic", "ShrineLogic", "RoomLogic", "RequirementsLogic", "Main" }) do
   assert(loadfile(scripts .. "/" .. script .. ".lua", "t", stock))()
 end
 loading = false
@@ -38,9 +42,9 @@ stock.SessionState = { MapLoads = 1, GlobalCooldowns = {}, GlobalCounts = {} }
 stock.SessionMapState = { FirstHitRecord = {}, ExProjectileIds = {}, DashVolleys = {}, AmmoVolleys = {},
   PulseAmmoVolleys = {}, SummonFirstHitRecord = {}, ConsecutiveMoonBeamHits = {}, LobGunSpecialHits = {},
   DoubleStrikeProjectiles = {}, ElapsedTimeMultiplierIgnores = {}, PresentationQueue = {}, DestroyRequests = {},
-  ChargeStageManaSpend = {} }
-stock.MapState = { SpellSummons = {} }
-stock.GameState = { DamageDealtByHeroRecord = {}, DamageDealtByEnemiesRecord = {},
+  ChargeStageManaSpend = {}, RequirementChecksThisFrame = 0 }
+stock.MapState = { SpellSummons = {}, EquippedWeapons = {}, ChargedManaWeapons = {} }
+stock.GameState = { DamageDealtByHeroRecord = {}, DamageDealtByEnemiesRecord = {}, CompletedRunsCache = 3,
   DamageDealtByCharmedEnemiesRecord = {}, WeaponsUnlocked = {}, WeaponsTouched = {}, RunHistory = {} }
 stock.ScreenState = { ActiveObjectives = {} }
 stock.FrameState, stock.ActiveScreens = {}, {}
@@ -56,10 +60,15 @@ for _, name in ipairs({ "GenericDamagePresentation", "CreateHealthBar", "UpdateH
     "Kill", "Shake", "PlaySound", "CreateAnimation", "InvulnerabilityFramePresentationStart",
     "InvulnerabilityFramePresentationEnd", "PlayVoiceLines", "HeroDamagePresentation", "draw", "DebugPrint",
     "MarkObjectiveFailed", "DebugAssert", "UpdateTimers", "ValidateCheckpoint", "SpecialHitPresentation",
-    "DamagePresentation", "PerfectClearObjectiveFailedPresentation", "CheckLastStand" }) do
+    "DamagePresentation", "PerfectClearObjectiveFailedPresentation", "CheckLastStand",
+    "SetWeaponProperty", "SetProjectileProperty", "SetEffectProperty", "SetThingProperty", "SetUnitProperty",
+    "UpdateWeaponMana", "LoadVoiceBank", "LoadPackages", "EquipWeapon" }) do
   stock[name] = noop
 end
 stock.IsScreenOpen = function() return false end
+stock.GetBaseDataValue = function() return 1 end
+stock.GetWeaponDataValue = function() return 0 end
+stock.GetUnitDataValue = noop
 stock.IsShownInHUD = function() return true end -- HUD leaf of retail UpdateHeroTraitDictionary
 stock.AddLinkedWeapons = function(list) return list end
 stock.TraitElementData = rawget(stock, "TraitElementData") or {}

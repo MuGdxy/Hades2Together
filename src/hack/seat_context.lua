@@ -160,10 +160,18 @@ end
 function Ctx.scoped(s, run, hero, f, ...)
   local previous = run.Hero
   local main = inMain()
+  -- The outermost scope remembers the rest hero, so Ctx.primaryHero answers
+  -- inside it also while the mode is off (H2T's own seat scopes: a guest's
+  -- boon draw and grant, its per-run setup).
+  local outermost = (s.scopeDepth or 0) == 0
+  if outermost then s.scopeRest, s.scopeRun = previous, run end
+  s.scopeDepth = (s.scopeDepth or 0) + 1
   run.Hero = hero
   if main then s.mainScopes = s.mainScopes + 1 end
   local results = table.pack(pcall(f, ...))
   if main then s.mainScopes = s.mainScopes - 1 end
+  s.scopeDepth = s.scopeDepth - 1
+  if outermost then s.scopeRest, s.scopeRun = nil, nil end
   if run.Hero ~= hero then
     bump(s, "foreignWrite")
     s.last = "CurrentRun.Hero assigned inside a seat scope"
@@ -406,13 +414,49 @@ function Ctx.handles(s, hero)
   return Ctx.active(s) and hero ~= nil and isSeatHero(s, hero)
 end
 
--- P2 minimum (pulled into P1): what retail SetupHeroObject does for the hero
--- table at every room start (RoomLogic.lua:1686-1709, the per-room block)
--- and retail UpdateHeroTraitDictionary (TraitLogic.lua:600), run for a guest
--- seat hero in its own context, once per room load. The engine-side part of
--- SetupHeroObject (AttachLua, HeroTeam, weapons, light, costume, light bar)
--- belongs to the guest unit's binding and is not repeated here; trait setup
--- functions, mana regen and cooldowns are P2.
+-- Seat hero tables (D047 P2). Retail builds CurrentRun.Hero once per run
+-- (StartNewRun, RunLogic.lua:439: CreateNewHero ... UpdateHeroTraitDictionary)
+-- and keeps that table across every room; each room only binds a new unit to
+-- it (SetupHeroObject). A guest seat does the same: one hero table per run and
+-- roster slot, created here, kept in s.heroes, bound to the seat's unit of
+-- each room. Its traits, health, mana and weapons therefore stay with it.
+-- `key` is the roster slot table (it survives disconnects; ObjectId and the
+-- connection generation do not identify the owner of a run's hero).
+function Ctx.seatHero(s, g, run, key)
+  local book = s.heroes
+  if not book or book.run ~= run then
+    book = { run = run, byKey = {}, fresh = setmetatable({}, { __mode = "k" }) }
+    s.heroes = book
+  end
+  local hero = book.byKey[key]
+  if hero then return hero, false end
+  -- Retail's default branch (no previous run, no weapon argument): the
+  -- default weapon and its SecondaryWeapon, as the primary's first run has
+  -- (RunLogic.lua:18-23). The weapon-argument branch gives only the attack
+  -- (live p2 run 6: Weapons.WeaponStaffBall missing on the seat).
+  hero = g.CreateNewHero(nil)
+  -- StartNewRun's per-hero steps after CreateNewHero. Keepsake, familiar,
+  -- aspect, arcana and last stands come from the save profile (GameState of
+  -- the primary player) and are not equipped on a guest seat (docs §P2 table).
+  if type(g.UpdateHeroTraitDictionary) == "function" then Ctx.scoped(s, run, hero, g.UpdateHeroTraitDictionary) end
+  book.byKey[key] = hero
+  book.fresh[hero] = true
+  return hero, true
+end
+
+-- The run's seat hero of a roster slot, if one was created.
+function Ctx.seatHeroOf(s, run, key)
+  local book = s.heroes
+  return book and book.run == run and book.byKey[key] or nil
+end
+
+-- Retail per-room hero setup, segment by segment (docs/seat-context.md §P2
+-- table). SetupHeroObject (RoomLogic.lua:1647) and the hero part of
+-- StartRoom (RoomLogic.lua:1067), run for a guest seat hero in its own context
+-- once per room load. The engine-side part (finding the _PlayerUnit, AttachLua,
+-- HeroTeam, GatherAndEquipWeapons, light, costume, attachment textures, light
+-- bar) is the guest unit's binding (native h2t_guest_owner, EquipGuestStaff)
+-- and is not repeated here.
 local ROOM_RESET = {
   InvulnerableFlags = function() return {} end, UntargetableFlags = function() return {} end,
   ImmuneToForceFlags = function() return {} end, PhasingFlags = function() return {} end,
@@ -426,21 +470,64 @@ local ROOM_RESET = {
 local ROOM_CLEAR = { "PlayingVoiceLine", "StatusAnimation", "PrevStatusAnimation", "BlockStatusAnimations",
   "KillStealVictimId", "KillStolenFromId" }
 
-local function roomSetup(g, hero)
-  for key, value in pairs(ROOM_RESET) do hero[key] = value(hero) end
+-- Runs with CurrentRun.Hero == hero. firstSetup: the hero's first room of the
+-- run (retail StartRoom: firstRoomOfRun applies Lua upgrades and validates
+-- the maximums).
+local function roomSetup(g, hero, room, firstSetup)
+  -- SetupHeroObject
+  if room and room.HeroOverwrites ~= nil then g.OverwriteSelf(hero, room.HeroOverwrites) end   -- 1659
+  for key, value in pairs(ROOM_RESET) do hero[key] = value(hero) end                             -- 1686-1709
   for _, key in ipairs(ROOM_CLEAR) do hero[key] = nil end
-  g.UpdateHeroTraitDictionary()
+  local mana = hero.ManaData
+  if mana and mana.BaseManaRegen and mana.BaseManaRegen > 0 then                                -- 1710
+    g.ManaRegenSetup(hero, { Name = "Innate", ManaRegenPerSecond = mana.BaseManaRegen })
+  end
+  if g.ConfigOptionCache and g.ConfigOptionCache.EasyMode then                                   -- 1714
+    if not g.HeroHasTrait("GodModeTrait") then g.AddTraitToHero({ TraitName = "GodModeTrait", SkipUIUpdate = true }) end
+  else
+    g.RemoveTrait(hero, "GodModeTrait")
+  end
+  g.UpdateHeroTraitDictionary()                                                                  -- 1722
+  g.CheckActivatedTraits(hero, { SkipPresentation = true })
+  g.ApplyTraitUpgrade(hero, firstSetup)
+  g.ApplyTraitSetupFunctions(hero)
+  g.ApplyAllTraitWeapons(hero)
+  for _, trait in ipairs(hero.Traits) do                                                         -- 1729
+    if trait.RoomCooldown ~= nil then g.IncrementTraitCooldown(trait) end
+    if trait.TimeCooldown ~= nil then g.IncrementTraitCooldown(trait, trait.TimeCooldown) end
+  end
+  g.ClampSprintSpeed(hero)
+  g.CheckPrevTraitsManaReserveShrineUpgrade(hero)                                                -- 1748
+  g.RunEventsGeneric(g.HeroData.SetupEvents, hero)
+  -- StartRoom, hero part
+  if firstSetup then g.ValidateMaxHealth(); g.ValidateMaxMana() end                             -- 1116
+  for weaponName in pairs(hero.Weapons or {}) do                                                 -- 1186
+    local data = g.GetWeaponData(hero, weaponName)
+    if data ~= nil then g.RunEventsGeneric(data.StartRoomEvents, data) end
+  end
+  g.ApplyTraitSetupFunctions(hero, { Context = "StartRoom" })                                    -- 1199
+  g.ApplyTraitSetupFunctions(hero, { Context = "EnterRoom" })
+  g.RunTraitThreads(hero)                                                                        -- 1294
+  g.UpdateWeaponMana()
 end
+
+-- Exposed for tests: the same segments for the primary (offline integrity).
+Ctx.heroRoomSetup = roomSetup
 
 function Ctx.setupSeat(s, g, run, seat, hero)
   local load = type(g.SessionState) == "table" and g.SessionState.MapLoads or 0
   local info = s.seatInfo[seat]
   if not info or info.hero ~= hero or info.load ~= load then
-    info = { hero = hero, load = load, boundAt = tonumber(g._worldTime) or 0, setups = 0, switches = 0 }
+    info = { hero = hero, load = load, boundAt = tonumber(g._worldTime) or 0, setups = 0, switches = 0,
+      total = info and info.hero == hero and info.total or 0 }
     s.seatInfo[seat] = info
   end
   if info.setupDone or info.setupFailed or type(g.UpdateHeroTraitDictionary) ~= "function" then return info end
-  local ok, err = pcall(Ctx.scoped, s, run, hero, roomSetup, g, hero)
+  local book = s.heroes
+  local firstSetup = book and book.run == run and book.fresh[hero] or false
+  local ok, err = pcall(Ctx.scoped, s, run, hero, roomSetup, g, hero, run.CurrentRoom, firstSetup)
+  if ok and firstSetup then book.fresh[hero] = nil end
+  info.total = info.total + 1
   info.setups = info.setups + 1
   bump(s, ok and "seatSetup" or "seatSetupError")
   if ok then info.setupDone = true
@@ -513,6 +600,7 @@ function Ctx.primaryHero(s, g)
   local run = stockRun(g)
   if not run then return nil end
   if Ctx.active(s) and run == s.primaryRun and s.primary then return s.primary end
+  if type(s) == "table" and (s.scopeDepth or 0) > 0 and s.scopeRun == run and s.scopeRest then return s.scopeRest end
   return run.Hero
 end
 
@@ -540,6 +628,111 @@ end
 
 function Ctx.clear(s)
   s.n, s.byHandler, s.last, s.maxFrames = {}, {}, nil, s.frames
+end
+
+-- Integrity (P2): the key sets of the primary hero table and a seat hero
+-- table, top level and the nested tables retail builds per hero. A difference
+-- with a reason here is expected; any other difference is "unexplained".
+-- Keys are compared by presence (a non-nil value), not by value.
+local NESTED = { "HeroTraitValuesCache", "Elements", "GodBoonRarities", "BoonData", "ManaData", "ManaRegenSources",
+  "SlottedTraits", "Weapons" }
+Ctx.INTEGRITY_REASONS = {
+  -- Run start from the primary's save profile (StartNewRun): not equipped on a guest seat.
+  LastStands = "profile: last stands (InitHeroLastStands, arcana)", MaxLastStands = "profile: last stands",
+  -- Engine binding and presentation of the primary's unit (SetupHeroObject engine part).
+  AttachedLightId = "presentation: SetupHeroLight on the primary unit",
+  -- Values that exist once the hero did something (combat, input, deaths).
+  LastKillTime = "event state", LastAttackTime = "event state", PrevPositionX = "event state",
+  PrevPositionY = "event state", ["SlottedTraits.*"] = "held traits differ per seat",
+  ["Weapons.*"] = "equipped weapons differ per seat",
+  ["ManaRegenSources.*"] = "regen sources follow held traits",
+  IsDead = "seat down state", KillStealVictimId = "event state",
+  -- Retail sets these only for a hero that holds traits (live p2 run 1).
+  AllUpgradableHammers = "UpdateHeroTraitDictionary sets it only with held traits (TraitLogic.lua:658)",
+  UpgradableHammerCount = "UpdateHeroTraitDictionary sets it only with held traits (TraitLogic.lua:659)",
+  TraitAnimationAnchors = "created by AddTraitData with the first trait (TraitLogic.lua:884)",
+  -- On-demand lookup cache beyond PreCacheTraitValues (those keys are a readiness condition).
+  ["HeroTraitValuesCache.*"] = "GetHeroTraitValues caches a key when it is first read (TraitLogic.lua:416)",
+  -- Combat and voice state of the moment.
+  OutgoingDamageModifiers = "created by AddTraitData for a trait with damage modifiers (TraitLogic.lua:975)",
+  HealthBuffer = "combat state (CombatLogic.lua:1678)", HitShields = "combat state (CombatLogic.lua:4990)",
+  Hits = "hit counter of the victim (CombatLogic.lua:3558)",
+  PlayingVoiceLine = "voice line playing now (cleared per room, RoomLogic.lua:1691)",
+  StatusAnimation = "status animation playing now (cleared per room, RoomLogic.lua:1697)",
+}
+
+local function present(t)
+  local keys = {}
+  for k, v in pairs(t) do if v ~= nil then keys[k] = true end end
+  return keys
+end
+
+local function reasonFor(key)
+  local reasons = Ctx.INTEGRITY_REASONS
+  return reasons[key] or reasons[(key:match("^([^.]+)%.") or "") .. ".*"]
+end
+
+-- { missing = {key=reason|false}, extra = {...}, unexplained = n, sizes } for
+-- `hero` against `primary` (missing: the primary has it, the seat does not).
+function Ctx.integrity(primary, hero)
+  local out = { missing = {}, extra = {}, unexplained = 0, primaryKeys = 0, seatKeys = 0 }
+  if type(primary) ~= "table" or type(hero) ~= "table" then return nil end
+  local function compare(a, b, prefix)
+    local ka, kb = present(a), present(b)
+    for k in pairs(ka) do
+      if prefix == "" then out.primaryKeys = out.primaryKeys + 1 end
+      if not kb[k] then out.missing[prefix .. tostring(k)] = reasonFor(prefix .. tostring(k)) or false end
+    end
+    for k in pairs(kb) do
+      if prefix == "" then out.seatKeys = out.seatKeys + 1 end
+      if not ka[k] then out.extra[prefix .. tostring(k)] = reasonFor(prefix .. tostring(k)) or false end
+    end
+  end
+  compare(primary, hero, "")
+  for _, key in ipairs(NESTED) do
+    if type(primary[key]) == "table" and type(hero[key]) == "table" then compare(primary[key], hero[key], key .. ".") end
+  end
+  for _, side in ipairs({ out.missing, out.extra }) do
+    for _, reason in pairs(side) do if not reason then out.unexplained = out.unexplained + 1 end end
+  end
+  return out
+end
+
+local function sortedKeys(t)
+  local keys = {}
+  for k in pairs(t) do keys[#keys + 1] = k end
+  table.sort(keys)
+  return keys
+end
+
+-- One row of what a hero table carries between rooms (`seatctx integrity`).
+function Ctx.heroSummary(hero)
+  if type(hero) ~= "table" then return "none" end
+  local traits, weapons = {}, {}
+  for _, trait in ipairs(type(hero.Traits) == "table" and hero.Traits or {}) do
+    if type(trait) == "table" then traits[#traits + 1] = tostring(trait.Name) .. ":" .. tostring(trait.Rarity) end
+  end
+  for name, on in pairs(type(hero.Weapons) == "table" and hero.Weapons or {}) do if on then weapons[#weapons + 1] = tostring(name) end end
+  table.sort(traits)
+  table.sort(weapons)
+  return ("id=%s hp=%s/%s mana=%s/%s dead=%s traits=%s weapons=%s"):format(tostring(hero.ObjectId), tostring(hero.Health),
+    tostring(hero.MaxHealth), tostring(hero.Mana), tostring(hero.MaxMana), tostring(hero.IsDead == true),
+    #traits > 0 and table.concat(traits, ",") or "none", #weapons > 0 and table.concat(weapons, ",") or "none")
+end
+
+-- Rows for `seatctx integrity`: one per difference, unexplained ones marked.
+function Ctx.integrityRows(primary, hero)
+  local result = Ctx.integrity(primary, hero)
+  if not result then return { "integrity unavailable (no hero table)" } end
+  local rows = { ("keys primary=%d seat=%d missing=%d extra=%d unexplained=%d"):format(result.primaryKeys,
+    result.seatKeys, #sortedKeys(result.missing), #sortedKeys(result.extra), result.unexplained) }
+  for _, side in ipairs({ "missing", "extra" }) do
+    for _, key in ipairs(sortedKeys(result[side])) do
+      local reason = result[side][key]
+      rows[#rows + 1] = ("%s %s %s"):format(side, key, reason and ("reason=" .. reason:gsub("%s", "_")) or "UNEXPLAINED")
+    end
+  end
+  return rows
 end
 
 local INVARIANTS = { "leak", "foreignWrite", "staleContext", "openAtRefresh", "detectMismatch", "caught", "error" }
@@ -572,14 +765,29 @@ function Ctx.lines(s)
     .. " notReady=" .. (#waiting > 0 and table.concat(waiting, ",") or "none")
     .. (s.detectWhy and (" detectWhy=" .. s.detectWhy:gsub("%s", "_")) or "")
     .. (s.last and (" last=" .. tostring(s.last):gsub("%s", "_")) or "")
-  local infos = {}
+  local infos, checks = {}, {}
   for seat, info in pairs(s.seatInfo or {}) do
-    infos[#infos + 1] = ("seat%d=load:%s,setups:%d,setup:%s,readyAfter:%s,guestTasks:%d"):format(seat, tostring(info.load),
-      info.setups, info.setupDone and "ok" or (info.setupFailed and ("error:" .. tostring(info.setupError):gsub("[%s,]", "_")) or "none"),
-      info.readyAt and ("%.2fs"):format(info.readyAt - info.boundAt) or "never", info.switches)
+    infos[#infos + 1] = ("seat%d=load:%s,setups:%d,setup:%s,readyAfter:%s,guestTasks:%d,roomSetups:%d"):format(seat,
+      tostring(info.load), info.setups,
+      info.setupDone and "ok" or (info.setupFailed and ("error:" .. tostring(info.setupError):gsub("[%s,]", "_")) or "none"),
+      info.readyAt and ("%.2fs"):format(info.readyAt - info.boundAt) or "never", info.switches, info.total or 0)
+    local result = s.primary and Ctx.integrity(s.primary, info.hero)
+    if result then
+      local unexplained = {}
+      for _, side in ipairs({ "missing", "extra" }) do
+        for key, reason in pairs(result[side]) do if not reason then unexplained[#unexplained + 1] = side:sub(1, 1) .. ":" .. key end end
+      end
+      table.sort(unexplained)
+      checks[#checks + 1] = ("seat%d=ready:%s,traits:%d,keys:%d/%d,diff:%d,unexplained:%s"):format(seat,
+        s.seats[seat] == info.hero and "yes" or "no", #(info.hero.Traits or {}), result.seatKeys, result.primaryKeys,
+        #sortedKeys(result.missing) + #sortedKeys(result.extra),
+        #unexplained > 0 and table.concat(unexplained, "+") or "none")
+    end
   end
   table.sort(infos)
+  table.sort(checks)
   out[#out + 1] = "seatContextSetup " .. (#infos > 0 and table.concat(infos, " ") or "none")
+  out[#out + 1] = "seatContextIntegrity " .. (#checks > 0 and table.concat(checks, " ") or "none")
   local handlers = {}
   for k, v in pairs(s.byHandler) do handlers[#handlers + 1] = k .. "=" .. v end
   table.sort(handlers)

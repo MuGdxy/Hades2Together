@@ -312,4 +312,88 @@ do
       own = self.own, clock = self.socket and self.socket.gettime() or nil })
   end
 end
+-- Network test switch (test-only, audit B #3/#4; docs/trio.md "网络健壮性").
+-- `h2t.ps1 trio net <seat> drop|pause <seconds>` writes
+-- <USERPROFILE>\Hades2Together\net-test.txt:
+--   <id> drop             close this guest's connection (Play:step reconnects)
+--   <id> pause <seconds>  stop reading the socket that long (inputs still go out)
+-- net-test-reply.txt: <id> ok|err ...; net-test-state.txt (every 0.1 s): the
+-- connection, the pause, the newest snap2 and the own seat's acks and the
+-- error stats of its current input run.
+do
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local netStep = Play.step
+
+  local function reply(text)
+    local file = io.open(root .. "net-test-reply.txt", "w")
+    if file then file:write(text, "\n"); file:close() end
+  end
+
+  -- Error stats of the own seat's current run (each `trio input` script
+  -- starts a run and resets them, client/own_seat.lua Own.resetStats).
+  local function runStats(own)
+    local out = {}
+    for i, v in ipairs(own and own.errors or {}) do out[i] = v end
+    table.sort(out)
+    local function at(p) return #out > 0 and ("%.2f"):format(out[math.max(1, math.ceil(p * #out))]) or "none" end
+    return #out, at(0.5), at(0.95), at(1)
+  end
+
+  function Play:step(game, menuOpen)
+    local now = self.socket.gettime()
+    local probe = self.netProbe
+    if not probe then probe = { pausedUntil = 0, drops = 0, pauses = 0 }; self.netProbe = probe end
+    if now >= (probe.nextRead or 0) then
+      probe.nextRead = now + 0.1
+      local file = io.open(root .. "net-test.txt", "r")
+      local line = file and file:read("*l") or ""
+      if file then file:close() end
+      local id, verb, arg = line:match("^(%d+) (%a+) ?([%d%.]*)$")
+      if id and id ~= probe.id then
+        probe.id = id
+        if verb == "drop" and self.client and self.connection == "joined" then
+          probe.drops, probe.droppedAt, probe.dropConnects = probe.drops + 1, now, self.connects
+          self.client:close()
+          reply(("%s ok drop at=%.6f connects=%s"):format(id, now, tostring(self.connects)))
+        elseif verb == "pause" and tonumber(arg) and self.client then
+          probe.pauses, probe.pausedAt, probe.pausedUntil, probe.resumedAt = probe.pauses + 1, now, now + tonumber(arg), nil
+          reply(("%s ok pause %s at=%.6f"):format(id, arg, now))
+        else
+          reply(("%s err %s connection=%s"):format(id, tostring(verb), tostring(self.connection)))
+        end
+      end
+    end
+    local client = self.client
+    local paused = client ~= nil and now < probe.pausedUntil
+    if paused then client.transport.drain = function() return {} end end
+    local ok, err = pcall(netStep, self, game, menuOpen)
+    if client and rawget(client.transport, "drain") then client.transport.drain = nil end
+    if not ok then error(err, 0) end
+    if probe.wasPaused and not paused then probe.resumedAt = now end
+    probe.wasPaused = paused
+    if now >= (probe.nextState or 0) then
+      probe.nextState = now + 0.1
+      local own, view = self.own or {}, self.view or {}
+      local stream = self.client and self.client.transport or {}
+      local n, median, p95, max = runStats(self.own)
+      local errNow = "none"
+      if own.localX and own.authX then
+        errNow = ("%.2f"):format(math.sqrt((own.localX - own.authX) ^ 2 + (own.localY - own.authY) ^ 2))
+      end
+      local file = io.open(root .. "net-test-state.txt", "w")
+      if file then
+        file:write(("id=%s connection=%s seat=%s connects=%s drops=%d droppedAt=%s pauses=%d paused=%s pausedAt=%s resumedAt=%s now=%.6f readBytes=%s highTick=%s newestAt=%s received=%s highInst=%s alignments=%s ownConnections=%s sentSeq=%s ack=%s lastAck=%s futureAcks=%s lastAction=%s errNow=%s run=%s runSamples=%d errMedian=%s errP95=%s errMax=%s smooth=%s snap=%s skipped=%s\n"):format(
+          tostring(probe.id), tostring(self.connection), tostring(self.seat), tostring(self.connects), probe.drops,
+          probe.droppedAt and ("%.6f"):format(probe.droppedAt) or "none", probe.pauses, tostring(paused),
+          probe.pausedAt and ("%.6f"):format(probe.pausedAt) or "none",
+          probe.resumedAt and ("%.6f"):format(probe.resumedAt) or "none", now, tostring(stream.readBytes),
+          tostring(view.highTick), view.newestAt and ("%.6f"):format(view.newestAt) or "none", tostring(view.received),
+          tostring(view.highInst), tostring(view.alignments), tostring(own.connections), tostring(own.sentSeq),
+          tostring(own.ack), tostring(own.lastAck), tostring(own.futureAcks or 0), tostring(own.lastAction),
+          errNow, tostring(own.run), n, median, p95, max, tostring(own.smoothed), tostring(own.snapped), tostring(own.skipped)))
+        file:close()
+      end
+    end
+  end
+end
 -- END tools/dual/guest-probe.lua

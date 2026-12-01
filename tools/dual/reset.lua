@@ -68,11 +68,16 @@ local function seed(g)
   return type(seeds) == "table" and seeds[1] or nil
 end
 
--- Guest seat boon holdings (hack/stock_boon.lua runHoldings) are kept per
--- run table; a copy follows the restored run.
-local function holdings(game, run)
-  local held = type(game) == "table" and game.guestBoonHoldings
-  if held and held.run == run then return Reset.copy(held.players) end
+-- Guest seat hero tables (hack/seat_context.lua seatHero, D047 P2) live
+-- with the run: traits, health, mana and weapons of each guest seat. A copy
+-- follows the restored run, keyed by the same roster slot tables.
+local function seatHeroes(game, run)
+  local s = type(game) == "table" and game.seatContext
+  local book = type(s) == "table" and s.heroes
+  if type(book) ~= "table" or book.run ~= run then return end
+  local copy = {}
+  for key, hero in pairs(book.byKey) do copy[key] = Reset.copy(hero) end
+  return copy
 end
 
 -- The retail checkpoint of the next room (LeaveRoom -> RequestSave).
@@ -80,7 +85,7 @@ function Reset.capture(state, g, game, map)
   if type(map) ~= "string" or type(g.CurrentRun) ~= "table" or type(g.GameState) ~= "table" then return end
   state.captures = state.captures + 1
   state.entry = { map = map, run = Reset.copy(g.CurrentRun), gameState = Reset.copy(g.GameState), seed = seed(g),
-    holdings = holdings(game, g.CurrentRun), serial = state.captures }
+    heroes = seatHeroes(game, g.CurrentRun), serial = state.captures }
 end
 
 -- Runs first in the stock OnPreThingCreation (RoomLogic.lua:136): swaps the
@@ -96,6 +101,13 @@ function Reset.apply(state, g, game)
   -- CurrentHubRoom.Kills (CombatLogic.lua:3854, nil for Hub_Main) and stop the game.
   g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil
   if type(g.SetConfigOption) == "function" then pcall(g.SetConfigOption, { Name = "BlockGameplayTimer", Value = false }) end
+  -- Input blocks are engine state and survive a map load; a cold boot has
+  -- none. A task cut off by the reset (e.g. a stock UseLoot or dialogue mid
+  -- way: AddInputBlock "UseLoot", "PlayTextLines") would keep IsInputAllowed
+  -- false, so the first seat's pad is never recognised and no guest seat gets
+  -- a spawn point (p2 live run 2). Retail clears them all the same way
+  -- (Debug.lua:953); the next StartRoom adds and removes its own.
+  if type(g.RemoveInputBlock) == "function" then pcall(g.RemoveInputBlock, { All = true }) end
   local seeds = g.NextSeeds
   if pending.kind == "new" then
     g.GameState, g.CurrentRun = nil, nil
@@ -107,9 +119,11 @@ function Reset.apply(state, g, game)
     local cp = pending.checkpoint
     g.GameState, g.CurrentRun = Reset.copy(cp.gameState), Reset.copy(cp.run)
     if type(seeds) == "table" then seeds[1] = cp.seed end
-    if type(game) == "table" then
-      game.guestBoonHoldings = cp.holdings and { run = g.CurrentRun, session = game.session,
-        players = Reset.copy(cp.holdings) } or nil
+    local s = type(game) == "table" and game.seatContext
+    if type(s) == "table" then
+      local byKey = {}
+      for key, hero in pairs(cp.heroes or {}) do byKey[key] = Reset.copy(hero) end
+      s.heroes = cp.heroes and { run = g.CurrentRun, byKey = byKey, fresh = setmetatable({}, { __mode = "k" }) } or nil
     end
   end
   if state.request then state.request.applied = true end
@@ -192,17 +206,28 @@ function Reset.save(state, g, name)
   local phase = encounter.Completed and "cleared" or "start"
   if room.ExitsUnlocked then return nil, "exits already unlocked; save before the reward is taken" end
   local checkpoint = { map = entry.map, run = entry.run, gameState = entry.gameState, seed = entry.seed,
-    holdings = entry.holdings, phase = phase, serial = entry.serial }
+    heroes = entry.heroes, phase = phase, serial = entry.serial }
   state.checkpoints[name] = checkpoint
   return phase, nil, Reset.store(state, name, checkpoint)
 end
 
 -- Writes a checkpoint through state.store ({ encode, decode, write, read });
 -- returns "file", "memory" (no store) or "failed:<why>".
+-- Guest seat heroes are keyed by roster slot tables (a session object): in
+-- the file they are keyed by seat number and mapped back to the slots of the
+-- session that reads the file (store.slots() -> seat -> slot table).
 function Reset.store(state, name, checkpoint)
   local store = state.store
   if not store then return "memory" end
-  local ok, text, skipped = pcall(store.encode, checkpoint)
+  local onDisk = {}
+  for k, v in pairs(checkpoint) do if k ~= "heroes" then onDisk[k] = v end end
+  if checkpoint.heroes then
+    onDisk.heroesBySeat = {}
+    for seat, slot in pairs(store.slots and store.slots() or {}) do
+      if checkpoint.heroes[slot] then onDisk.heroesBySeat[seat] = checkpoint.heroes[slot] end
+    end
+  end
+  local ok, text, skipped = pcall(store.encode, onDisk)
   if not ok then return "failed:" .. tostring(text) end
   local written, err = store.write(name, text)
   if not written then return "failed:" .. tostring(err) end
@@ -218,6 +243,14 @@ function Reset.lookup(state, name)
   local value, err = state.store.decode(text)
   if type(value) ~= "table" or type(value.run) ~= "table" or type(value.gameState) ~= "table" or type(value.map) ~= "string" then
     return nil, "checkpoint file " .. name .. " unreadable: " .. tostring(err)
+  end
+  if value.heroesBySeat then
+    local slots = state.store.slots and state.store.slots() or {}
+    value.heroes = {}
+    for seat, hero in pairs(value.heroesBySeat) do
+      if slots[seat] then value.heroes[slots[seat]] = hero end
+    end
+    value.heroesBySeat = nil
   end
   value.loaded = true
   state.checkpoints[name] = value

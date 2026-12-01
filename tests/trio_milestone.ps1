@@ -72,7 +72,7 @@ $responder = Start-Job -ArgumentList $profile -ScriptBlock {
 try {
     $info = Get-TrioInfo
     [IO.File]::WriteAllText("$profile\fake-state.json", (@{ 'GameState.TextLinesRecord.ApolloFirstPickUp' = 'true'; 'map' = 'F_Combat01';
-        'GameState.Resources.PlantFMoly' = '3'; 'dialogue' = 'idle'; 'GameState.WorldUpgrades.WorldUpgradeAltRunDoor' = 'true' } | ConvertTo-Json))
+        'GameState.Resources.PlantFMoly' = '3'; 'GameState.WorldUpgrades.WorldUpgradeAltRunDoor' = 'true' } | ConvertTo-Json))
 
     # Transport: one command, one reply, the reply file removed.
     $r = Invoke-TrioState $info 'get map GameState.TextLinesRecord.Nope' 10000
@@ -118,8 +118,6 @@ try {
     Check ($w.met) 'wait upgrade'
     $w = Invoke-TrioAction @('wait', 'map=F_Combat01', '--timeout', '5')
     Check ($w.met -and $w.value -ceq 'map=F_Combat01') 'wait map'
-    $w = Invoke-TrioAction @('wait', 'dialogue=idle', '--timeout', '5')
-    Check ($w.met) 'wait dialogue'
     $w = Invoke-TrioAction @('wait', 'resource', '1', 'PlantFMoly', '>=', '1', '--timeout', '5')
     Check ($w.met -and $w.value -ceq 'seat1 PlantFMoly=5') "wait resource seat 1 ($($w.value))"
     $w = Invoke-TrioAction @('wait', 'field', 'GameState.TextLinesRecord.HecateFirstMeeting', '==', 'true', '--timeout', '5')
@@ -147,6 +145,8 @@ try {
     [IO.File]::WriteAllText("$profile\dual-reset-status.txt", "idle checkpoints=cpA:F_Combat01:start,cpB:G_Intro:start entry=none captures=0 resets=0 error=none`n")
     $list = Invoke-TrioAction @('checkpoint', 'list')
     Check (@($list.files).Count -eq 1 -and $list.files[0].name -ceq 'cpA' -and $list.memory -match 'cpB:G_Intro') 'checkpoint list: files and memory'
+    $forgot = Invoke-TrioAction @('checkpoint', 'forget', 'cpA')
+    Check ($forgot.file -and (Test-Path "$profile\milestone\checkpoints\cpA.h2tcp") -and $forgot.server -match 'forget cpA') 'checkpoint forget keeps the file'
     $del = Invoke-TrioAction @('checkpoint', 'delete', 'cpA')
     Check ($del.file -and !(Test-Path "$profile\milestone\checkpoints\cpA.h2tcp") -and $del.server -match 'forget cpA') 'checkpoint delete removes the file and the memory copy'
     Check (Fails { Invoke-TrioAction @('checkpoint', 'save', 'new') } 'Use trio checkpoint') 'new is not a checkpoint name'

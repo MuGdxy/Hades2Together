@@ -243,14 +243,13 @@ do
     for x in line:gmatch("%S+") do w[#w + 1] = x end
     return State.command(g, w, io2)
   end
-  local ok, summary, rows = cmd("get GameState.TextLinesRecord.A GameState.Resources map dialogue credits CurrentRun.Nope")
+  local ok, summary, rows = cmd("get GameState.TextLinesRecord.A GameState.Resources map credits CurrentRun.Nope")
   assert(ok, summary)
   eq(rows[1], "GameState.TextLinesRecord.A=true"); eq(rows[2], "GameState.Resources={PlantFMoly=2}")
-  eq(rows[3], "map=F_Combat01"); eq(rows[4], "dialogue=idle"); eq(rows[5], "credits=none"); eq(rows[6], "CurrentRun.Nope=nil")
-  g.CurrentRun.Hero.UntargetableFlags.PlayTextLines = true
+  eq(rows[3], "map=F_Combat01"); eq(rows[4], "credits=none"); eq(rows[5], "CurrentRun.Nope=nil")
   g.CurrentHubRoom = { Name = "Hub_Main" }
-  _, _, rows = cmd("get dialogue map")
-  eq(rows[1], "dialogue=playing"); eq(rows[2], "map=Hub_Main", "the hub room first")
+  _, _, rows = cmd("get map")
+  eq(rows[1], "map=Hub_Main", "the hub room first")
   g.CurrentHubRoom = nil
   g.CurrentRun.CurrentRoom.Name = "EndCredits01"
   eq(select(3, cmd("get credits"))[1], "credits=rolling")
