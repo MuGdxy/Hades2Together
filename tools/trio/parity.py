@@ -230,7 +230,8 @@ def main(argv=None) -> int:
     store = root.parent
     bots_path = Path(args.bots) if args.bots else store / "bots" / "state.json"
     bots = json.loads(read(bots_path) or "{}")
-    bots = bots.get("state") or bots
+    if isinstance(bots.get("state"), dict):  # a `bots status` reply wraps the state
+        bots = bots["state"]
     seats = {s: seat_block(root, s, bots, store) for s in GUESTS}
     server_status = read(root / "server" / "profile" / "Hades2Together" / "status.txt")
     ready = ready_times(server_status)
