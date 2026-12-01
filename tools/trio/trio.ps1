@@ -333,11 +333,6 @@ function Invoke-TrioReload($Info) {
 # Server back to the safe room (or a checkpoint); both guests follow and align.
 function Invoke-TrioReset($Info, [string]$Target, [int]$TimeoutSeconds = 150) {
     foreach ($name in $script:TrioNames) { if (!(Get-DualProcess $Info $name)) { throw "The $name instance is not running." } }
-    # After the stock hero (seat 1) died the run ends in the hub. A reset from there leaves the
-    # stock CurrentHubRoom set, and the next stock Kill indexes CurrentHubRoom.Kills (nil) and
-    # stops the game with a script error. Refuse: restart instead (trio stop; trio start).
-    $night = (@((Read-DualText "$(Get-TrioProfile $Info 'server')\status.txt") -split "\r?\n") | Where-Object { $_ -cmatch '\Anight=' } | Select-Object -First 1)
-    if ($night -cmatch '\Anight=(retired|hub) ') { throw "The server's run has ended ($night): a reset from the hub breaks the next room. Use trio stop then trio start." }
     $started = [DateTime]::UtcNow
     $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $before = @{}

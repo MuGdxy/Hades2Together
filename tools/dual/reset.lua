@@ -67,6 +67,13 @@ function Reset.apply(state, g, game)
   local pending = state.pending
   if not pending then return end
   state.pending = nil
+  -- Session globals of the hub: a cold /DirectLoad boot has no hub room, and
+  -- the stock run start from the hub clears them the same way (DeathLoopLogic.lua
+  -- StartOver: CurrentHubRoom = nil, PreviousDeathAreaRoom = nil, BlockGameplayTimer
+  -- false). Left set after a run ended in the hub, the stock Kill would count into
+  -- CurrentHubRoom.Kills (CombatLogic.lua:3854, nil for Hub_Main) and stop the game.
+  g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil
+  if type(g.SetConfigOption) == "function" then pcall(g.SetConfigOption, { Name = "BlockGameplayTimer", Value = false }) end
   local seeds = g.NextSeeds
   if pending.kind == "new" then
     g.GameState, g.CurrentRun = nil, nil
