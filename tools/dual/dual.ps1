@@ -6,8 +6,6 @@
 
 $script:DualNames = 'authority', 'guest'
 $script:DualSafeRooms = @('F_Reprieve01')
-# Safe start maps of the authority only (dual prepare ... authority=<map>); the guest starts in Map.
-$script:DualAuthoritySafeRooms = @('F_Reprieve01', 'Hub_Main')
 
 function Get-DualStore {
     $path = if ($env:H2T_DUAL_ROOT) { $env:H2T_DUAL_ROOT } else { Join-Path $env:USERPROFILE 'Hades2Together\dual' }
@@ -65,7 +63,7 @@ function Start-DualInstance($Info, [string]$Name, $Tile) {
         $env:rom_enabled = 'true'
         $env:rom_modding_root_folder = $ship
         $options = @('/AllowSaveLoad=false', '/UseDevSaves=true', ('/DevSavePathStr="' + $profilePath + '"'),
-            "/DirectLoad=$(if ($Name -eq 'authority' -and $Info.AuthorityMap) { $Info.AuthorityMap } else { $Info.Map })", '/DirectLoadShell=false', '/AutoAdvanceNarration=true', '/RequireFocusToUpdate=false',
+            "/DirectLoad=$($Info.Map)", '/DirectLoadShell=false', '/AutoAdvanceNarration=true', '/RequireFocusToUpdate=false',
             '/AllowControlHotSwap=false', '/Windowed=true',
             # Write Hades II.log next to this copy instead of the shared real Saved Games folder.
             '/alternateloglocation=true')
@@ -234,12 +232,8 @@ function Invoke-DualAction([string[]]$Words) {
         'prepare' {
             # Optional word after the Setup.exe: guestview (docs/guest-view.md).
             $guestView = $Words -ccontains 'guestview'
-            $authorityMap = @($Words | Where-Object { $_ -cmatch '\Aauthority=' } | ForEach-Object { $_.Substring(10) })
-            if ($authorityMap.Count -gt 1 -or ($authorityMap.Count -eq 1 -and $authorityMap[0] -cnotin $script:DualAuthoritySafeRooms)) {
-                throw "authority=<map> takes one of $($script:DualAuthoritySafeRooms -join ', ')."
-            }
-            $rest = @($Words | Select-Object -Skip 1 | Where-Object { $_ -cne 'guestview' -and $_ -cnotmatch '\Aauthority=' })
-            if ($rest.Count -gt 1) { throw 'Use dual prepare [Setup.exe] [guestview] [authority=<map>].' }
+            $rest = @($Words | Select-Object -Skip 1 | Where-Object { $_ -cne 'guestview' })
+            if ($rest.Count -gt 1) { throw 'Use dual prepare [Setup.exe] [guestview].' }
             $setup = if ($rest.Count -eq 1) { $rest[0] } else { $env:H2T_DUAL_SETUP }
             if (!$setup) { throw 'Use dual prepare <Hades2Together-Setup.exe> or set H2T_DUAL_SETUP.' }
             $store = [IO.Directory]::CreateDirectory((Get-DualStore)).FullName
@@ -251,7 +245,6 @@ function Invoke-DualAction([string[]]$Words) {
             $arguments = @{ Out = "$store\dual-$([DateTime]::Now.ToString('yyyyMMdd-HHmmss'))"; SetupExe = $setup }
             if ($env:H2T_STAGE_GAME_ROOT) { $arguments.GameRoot = $env:H2T_STAGE_GAME_ROOT }
             if ($guestView) { $arguments.GuestView = $true }
-            if ($authorityMap.Count) { $arguments.AuthorityMap = $authorityMap[0] }
             $result = & "$PSScriptRoot/prepare.ps1" @arguments
             [IO.File]::WriteAllText($pointer, $result.Root)
             return $result
