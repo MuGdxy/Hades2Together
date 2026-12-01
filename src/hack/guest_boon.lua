@@ -1,6 +1,26 @@
--- Ordinary new traits from any GodLoot pool (ApolloUpgrade, PoseidonUpgrade,
--- ...). The draw reads the pool's own PriorityUpgrades, WeaponUpgrades and
--- Traits lists. All actor-dependent reads use the attached beneficiary. Only deterministic world-only requirements go back to retail.
+-- A guest seat's share of a boon opportunity (D001/D025: every seat its own
+-- roll, claimed once), drawn and granted by retail functions in that seat's
+-- context (D047 P2): CurrentRun.Hero is the seat's hero table while retail
+-- runs, so every lookup, requirement, rarity bonus, exchange and grant side
+-- effect applies to that seat exactly as it does to the primary.
+--
+--   draw    a per-seat copy of the loot (CreateLoot, RoomLogic.lua:2240) and
+--           retail SetTraitsOnLoot (TraitLogic.lua:1760), or the reroll call of
+--           RerollBoonLoot (UpgradeChoiceLogic.lua:706); the rows retail would
+--           block (CreateBoonLootButtons, UpgradeChoiceLogic.lua:152-161);
+--           the button data of every row (CreateUpgradeChoiceButton,
+--           UpgradeChoiceLogic.lua:141-196).
+--   grant   the hero part of HandleUpgradeChoiceSelection
+--           (UpgradeChoiceLogic.lua:940-970): RemoveWeaponTrait for an
+--           exchange, AddTraitToHero, CheckNewTraitManaReserveShrineUpgrade.
+--
+-- The draw uses a private random stream (Guest.stream) in place of the world
+-- RNG, so a seat's roll is its own and leaves the world sequence untouched.
+-- Not taken for a guest (world or presentation parts of the menu): the
+-- banning shrine's BannedTraits, LogUpgradeChoice, CurrentRun.PickedTraits,
+-- GameState.LootPickups, codex unlocks, double boon/reward chances, the menu
+-- presentation and exit unlock (the primary's object owns them).
+local SeatContext = import("hack/seat_context.lua")
 local Guest = {}
 
 function Guest.stream(salt, room, offer, seat, round)
@@ -15,224 +35,154 @@ function Guest.stream(salt, room, offer, seat, round)
   end
 end
 
-local function pick(list, random)
-  return 1 + math.floor(random() * #list)
+-- The retail Rng interface (RandomLogic.lua) over a private stream.
+local function seatRng(random)
+  local rng = {}
+  function rng:Random(a, b)
+    if a and b then return a + math.floor(random() * (b - a + 1)) end
+    if a then return 1 + math.floor(random() * a) end
+    return random()
+  end
+  function rng:RandomGaussian()
+    local u = math.max(random(), 1e-12)
+    return math.sqrt(-2 * math.log(u)) * math.cos(2 * math.pi * random())
+  end
+  return rng
 end
 
-local function worldEligible(g, source, req)
-  if not req then return true end
-  for i, row in pairs(req) do
-    assert(type(i) == "number" and type(row) == "table", "unsupported requirement")
-    for k, value in pairs(row) do
-      if k == "Path" or k == "PathTrue" or k == "PathFalse" then
-        assert(value[1] == "GameState" or (value[1] == "CurrentRun" and value[2] == "CurrentRoom"),
-          "requirement needs actor context")
+-- f(...) with retail's world RNG (GetGlobalRng, read by RandomChance,
+-- RandomInt, GetRandomValue, RemoveRandomValue ... when no rng is passed)
+-- replaced by `rng`. Synchronous: nothing in a draw waits.
+local function withRng(g, rng, f, ...)
+  local original = g.GetGlobalRng
+  g.GetGlobalRng = function() return rng end
+  local results = table.pack(pcall(f, ...))
+  g.GetGlobalRng = original
+  if not results[1] then error(results[2], 0) end
+  return table.unpack(results, 2, results.n)
+end
+
+-- The per-instance fields CreateLoot copies onto a new loot object.
+local INSTANCE = { "StackNum", "ExchangeOnlyFromLootName", "IgnoreRoomRarityBonus", "BoughtFromShop" }
+
+local function lootCopy(g, source)
+  local data = type(g.LootData) == "table" and g.LootData[source.Name]
+  assert(type(data) == "table", "no LootData for " .. tostring(source.Name))
+  local loot = g.DeepCopyTable(data)
+  for _, key in ipairs(INSTANCE) do
+    if source[key] ~= nil then loot[key] = source[key] end
+  end
+  return loot
+end
+
+-- CreateUpgradeChoiceButton's trait data for one row, CurrentRun.Hero = the seat.
+local function buttonData(g, loot, item)
+  local hero = g.CurrentRun.Hero
+  local data = g.GetProcessedTraitData({ Unit = hero, TraitName = item.ItemName, Rarity = item.Rarity })
+  local stackNum = 0
+  if not data.BlockStacking and g.IsGodTrait(item.ItemName) and not loot.IgnoreStackBoost then
+    if item.StackNum then
+      stackNum = item.StackNum
+    else
+      local maxRank = g.GetTotalHeroTraitValue("MaxBonusBoonRankWeighted")
+      local distribution = g.GetHeroTraitValues("MaxBonusBoonRankDistribution", { First = true })[1]
+      if not g.IsEmpty(distribution) and not g.IsEmpty(distribution[maxRank]) then
+        stackNum = g.GetRandomValueFromWeightedList(distribution[maxRank])
       else
-        assert(k == "Comparison" or k == "Value" or k == "HasNone" or k == "IsNone", "unsupported requirement")
+        stackNum = g.RandomInt(0, maxRank)
       end
-    end
-    assert(not next(row) or row.Path or row.PathTrue or row.PathFalse, "missing requirement path")
-  end
-  local valid = g.IsGameStateEligible(source, req)
-  assert(type(valid) == "boolean", "unknown world requirement")
-  return valid
-end
-
--- Same additive-then-multiplicative order as GetRarityChances. Its stock
--- trait helper uses the primary Hero's cache even when passed another Unit.
-local function rarityChances(g, room, unit, source, previous)
-  local config = assert(g.LootData[source.Name])
-  local base = g.HeroData.BoonData.RarityChances or {}
-  local overrides = previous and previous.chances or
-    (not config.IgnoreRoomRarityBonus and room.BoonRaritiesOverride) or config.BoonRaritiesOverride or {}
-  local chances = {}
-  for rarity in pairs(g.TraitRarityData.RarityValues) do chances[rarity] = overrides[rarity] or base[rarity] or 0 end
-  -- Retail rerolls carry the previous roll's chances and skip new bonuses.
-  if previous or config.IgnoreAllRarityBonus then return chances end
-  for _, key in ipairs({ "RarityBonus", "MultiplicativeRarityBonus" }) do
-    for _, trait in ipairs(unit.Traits) do
-      local bonus = trait[key]
-      if bonus and (not config.IgnoreTempRarityBonus or trait.RemainingUses == nil)
-        and (not bonus.RequiredGod or bonus.RequiredGod == source.Name)
-        and (not bonus.GodLootOnly or source.GodLoot or source.TreatAsGodLootByShops) then
-        for rarity, value in pairs(chances) do
-          if bonus[rarity] then
-            if key == "RarityBonus" then chances[rarity] = value + bonus[rarity]
-            else chances[rarity] = value * bonus[rarity] end
-          end
-        end
+      if g.IsFateValid() and g.GetTotalHeroTraitValue("FatedBoonLevelBonus") > 0 then
+        stackNum = stackNum + g.GetTotalHeroTraitValue("FatedBoonLevelBonus") + 1
       end
     end
   end
-  return chances
-end
-
-local function hasDependencies(owned, req)
-  if not req then return true end
-  for key in pairs(req) do
-    assert(key == "OneOf" or key == "TwoOf" or key == "OneFromEachSet" or key == "PriorityChance",
-      "unsupported trait dependency")
-  end
-  local function matches(names)
-    local n = 0
-    for _, name in ipairs(names) do if owned[name] then n = n + 1 end end
-    return n
-  end
-  if req.OneOf and matches(req.OneOf) > 0 or req.TwoOf and matches(req.TwoOf) >= 2 then return true end
-  if not req.OneFromEachSet then return false end
-  for _, set in ipairs(req.OneFromEachSet) do if matches(set) == 0 then return false end end
-  return true
-end
-
-local function rarityPool(definitions, names, rarity)
-  local indices = {}
-  for i, name in ipairs(names) do
-    local levels = definitions[name].RarityLevels
-    if levels and levels[rarity] or not levels and rarity == "Common" then indices[#indices + 1] = i end
-  end
-  return indices
-end
-
-local function draw(g, run, source, unit, random, previous, scene)
-  local room, owned = run.CurrentRoom, unit.TraitDictionary
-  assert(type(owned) == "table" and type(unit.Traits) == "table" and type(unit.BoonData) == "table",
-    "missing beneficiary data")
-  local firstRun = (room.ForceLootTableFirstRun or room.ForceCommonLootFirstRun)
-    and g.TableLength(assert(g.GameState.RunHistory)) == 0
-  local pool = type(g.LootData) == "table" and g.LootData[source.Name]
-  assert((source.GodLoot == true or type(pool) == "table" and pool.GodLoot == true) and not source.StackOnly and not source.UpgradeOnPick
-    and not source.TransformingTraits and not (room.ForcedReward and room.ForcedReward.ForcedUpgradeOptions), "special loot")
-  -- SetTraitsOnLoot (TraitLogic.lua:1794-1806): in a first run the room's fixed
-  -- list (F_Combat01: Apollo Weapon/Sprint/Mana) replaces PriorityUpgrades in the
-  -- same GetPriorityTraits pass, with no exchange roll; an empty result falls back
-  -- to PriorityUpgrades. Stage scenes clear the fixed list while constructing.
-  local forced = not scene and firstRun and room.ForceLootTableFirstRun or nil
-  assert(forced == nil or type(forced) == "table", "unknown first-run loot table")
-  local maximum = g.GetTotalLootChoices()
-  assert(type(maximum) == "number" and maximum > 0 and maximum % 1 == 0, "unknown choice count")
-  local occupied, restricted = {}, false
-  for _, trait in ipairs(unit.Traits) do
-    if trait.Slot then occupied[trait.Slot] = true end
-    if trait.RestrictBoonChoices ~= nil then restricted = true end
-    assert(not (trait.ForceSwaps ~= nil and trait.Uses > 0), "forced swap")
-  end
-  local function eligible(name)
-    local data = assert(g.TraitData[name], "unknown trait")
-    if source.StripRequirements then return true end
-    if run.BannedTraits[name] or data.BlockOfferIfPreviouslyPicked and run.PickedTraits[name] then return false end
-    if data.MaxAmount and (owned[name] and (owned[name][1].StackNum or 1) or 0) >= data.MaxAmount then return false end
-    if data.IsLegacyTrait and not worldEligible(g, data, g.TraitRarityData.LegacyGameStateRequirements) then return false end
-    if data.IsElementalTrait and not worldEligible(g, data, g.TraitRarityData.ElementalGameStateRequirements) then return false end
-    return worldEligible(g, data, data.GameStateRequirements)
-  end
-  local function priorityPass(priority)
-    local free, guaranteed, conflict = {}, {}, false
-    for _, name in ipairs(priority) do
-      if eligible(name) then
-        local slot = assert(g.TraitData[name].Slot, "unknown priority slot")
-        if owned[name] or occupied[slot] then
-          conflict = true
-        else
-          free[#free + 1] = name
-          if slot == "Melee" or slot == "Secondary" then guaranteed[#guaranteed + 1] = name end
-        end
-      end
+  if item.TraitToReplace ~= nil then
+    data.TraitToReplace, data.OldRarity = item.TraitToReplace, item.OldRarity
+    local newNum = g.GetTraitCount(hero, { Name = item.TraitToReplace }) + g.GetTotalHeroTraitValue("ExchangeLevelBonus")
+    if newNum > 1 then
+      data = g.GetProcessedTraitData({ Unit = hero, TraitName = item.ItemName, StackNum = newNum, Rarity = item.Rarity,
+        RarityMultiplier = data.RarityMultiplier })
+      data.TraitToReplace = item.TraitToReplace
     end
-    return free, guaranteed, conflict
+  elseif stackNum > 0 and not loot.StackOnly then
+    data = g.GetProcessedTraitData({ Unit = hero, TraitName = item.ItemName, Rarity = item.Rarity, StackNum = stackNum })
   end
-  local free, guaranteed, conflict
-  if forced then free, guaranteed, conflict = priorityPass(forced) end
-  if not free or #free == 0 then
-    free, guaranteed, conflict = priorityPass(assert(source.PriorityUpgrades, "missing priority pool"))
-  end
-  local common = unit.BoonData.ForceCommon or owned.ChaosCommonCurse
-    and (source.GodLoot or source.TreatAsGodLootByShops) and not source.BlockForceCommon
-  if room.BoonRaritiesOverride and unit.BoonData.AllowRarityOverride then common = false end
-  if room.ForceCommonLootFirstRun and firstRun then common = true end
-  local chances = common and {} or rarityChances(g, room, unit, source, previous)
-  if conflict and not common and not forced and worldEligible(g, source, unit.BoonData.GameStateRequirements)
-    and random() < unit.BoonData.ReplaceChance then error("exchange roll outside ordinary additions") end
-  local chosen = free
-  if conflict then
-    chosen = #free > 0 and { free[pick(free, random)] } or {}
+  return data
+end
+
+local function draw(g, source, previous)
+  local loot = lootCopy(g, source)
+  if previous then
+    local names = {}
+    for _, name in ipairs(previous.all) do names[#names + 1] = name end
+    g.SetTraitsOnLoot(loot, { BoonRaritiesOverride = previous.chances, IgnoreAllRarityBonus = true,
+      IgnoreRoomRarityBonus = true, ExclusionNames = { g.GetRandomValue(names) } })
   else
-    while #chosen > maximum do table.remove(chosen, pick(chosen, random)) end
-    local needGuaranteed = #guaranteed > 0
-    for _, name in ipairs(chosen) do
-      local slot = g.TraitData[name].Slot
-      if slot == "Melee" or slot == "Secondary" then needGuaranteed = false end
-    end
-    if needGuaranteed then chosen[1] = guaranteed[pick(guaranteed, random)] end
+    g.SetTraitsOnLoot(loot)
   end
-
-  local traits = assert(source.Traits, "missing ordinary trait pool")
-  local deps = assert(g.TraitRequirements, "missing trait dependencies")
-  for _, name in ipairs(traits) do
-    local data = assert(g.TraitData[name], "unknown trait")
-    assert(not data.PriorityRequirements, "special priority trait")
-    local req = deps[name]
-    if #chosen < maximum and req and req.PriorityChance and not owned[name] and eligible(name)
-      and hasDependencies(owned, req) and random() < req.PriorityChance then chosen[#chosen + 1] = name end
-  end
-  local excluded
-  if previous and #previous.all > 0 then
-    excluded = previous.all[pick(previous.all, random)]
-    for i = #chosen, 1, -1 do if chosen[i] == excluded then table.remove(chosen, i) end end
-  end
-  local rarities = {}
-  local order = source.RarityRollOrder or g.TraitRarityData.BoonRarityRollOrder
-  for _, name in ipairs(chosen) do
-    rarities[name] = "Common"
-    local levels = g.TraitData[name].RarityLevels
-    if not common and levels then
-      for _, rarity in ipairs(order) do
-        if levels[rarity] and chances[rarity] and random() < chances[rarity] then
-          rarities[name] = rarity
-        end
+  local items = loot.UpgradeOptions or {}
+  local blocked = {}
+  for i = 1, #items do blocked[#blocked + 1] = i end
+  for _ = 1, g.CalcNumLootChoices(loot) do g.RemoveRandomValue(blocked) end
+  local isBlocked = {}
+  for _, index in pairs(blocked) do isBlocked[index] = true end
+  local roll = { options = {}, all = {}, rarities = {}, data = {}, chances = loot.RarityChances, loot = loot }
+  for index, item in ipairs(items) do
+    if item.Type == "Trait" and type(item.ItemName) == "string" then
+      roll.all[#roll.all + 1] = item.ItemName
+      if not isBlocked[index] then
+        roll.options[#roll.options + 1] = item.ItemName
+        roll.data[item.ItemName] = buttonData(g, loot, item)
+        roll.rarities[item.ItemName] = roll.data[item.ItemName].Rarity or item.Rarity
       end
     end
   end
-  if #chosen < maximum then
-    local pool, used = {}, {}
-    for _, name in ipairs(chosen) do used[name] = true end
-    local function add(name)
-      if not used[name] and name ~= excluded and not owned[name] and eligible(name) then
-        pool[#pool + 1], used[name] = name, true
-      end
-    end
-    for _, name in ipairs(source.WeaponUpgrades) do
-      if not occupied[g.TraitData[name].Slot] then add(name) end
-    end
-    for _, name in ipairs(traits) do if hasDependencies(owned, deps[name]) then add(name) end end
-    while #chosen < maximum do
-      local available = rarityPool(g.TraitData, pool, "Common")
-      local chosenRarity = "Common"
-      if not common then
-        for _, rarity in ipairs(order) do
-          local candidates = rarityPool(g.TraitData, pool, rarity)
-          local chance = chances[rarity] or 0
-          if #candidates > 0 and random() < chance then available, chosenRarity = candidates, rarity end
-        end
-      end
-      assert(#available > 0, "exchange or rare-only refill")
-      local name = table.remove(pool, available[pick(available, random)])
-      chosen[#chosen + 1], rarities[name] = name, chosenRarity
-    end
+  if #roll.options == 0 then
+    -- Retail offers FallbackGold here (a world reward of the primary's menu).
+    return { reason = "no eligible boon for this seat (retail fallback gold)", all = roll.all, chances = roll.chances }
   end
-  local options = { table.unpack(chosen) }
-  if restricted and (source.GodLoot or source.TreatAsGodLootByShops) and not source.IgnoreRestrictBoonChoices then
-    table.remove(options, pick(options, random))
-  end
-  return { options = options, all = chosen, chances = chances, rarities = rarities }
+  return roll
 end
 
-function Guest.roll(g, run, offer, unit, salt, room, seat, round, previous)
+-- The seat's roll for one opportunity and round, or { reason = ... }.
+-- `unit` is the seat's hero table; previous is the roll being rerolled.
+function Guest.roll(game, g, run, offer, unit, salt, room, seat, round, previous)
   local scene = offer.scene
   local random = scene and Guest.stream(scene.seed, 0, 0, seat, round)
     or Guest.stream(salt, room, offer.id, seat, round)
-  local ok, result = pcall(draw, g, run, offer.source, unit, random, previous, scene)
+  local s = game:SeatContext()
+  local ok, result = pcall(SeatContext.scoped, s, run, unit, withRng, g, seatRng(random), draw, g, offer.source, previous)
   if ok then return result end
-  return { reason = tostring(result) }
+  return { reason = tostring(result):gsub("%s+", " "):sub(1, 160) }
+end
+
+local function grant(g, data, loot, quiet)
+  local args = { TraitData = data, FromLoot = true }
+  if quiet then args.SkipAddToHUD, args.SkipNewTraitHighlight = true, true end
+  if data.TraitToReplace then
+    g.RemoveWeaponTrait(data.TraitToReplace, { Silent = quiet or nil })
+  else
+    args.PreProcessedForDisplay = true
+  end
+  local trait = g.AddTraitToHero(args)
+  g.CheckNewTraitManaReserveShrineUpgrade(trait, { IsGodLoot = loot.GodLoot or loot.TreatAsGodLootByShops })
+  return trait
+end
+
+-- Grants the rolled row `name` to the seat's hero table in its context and
+-- returns the trait retail added. quiet: skip the HUD trait add (a D-class
+-- presentation of the authority window; the guest's own window shows it).
+-- id: the receipt's instance id (retail AddTraitData keeps a preset Id; its
+-- own GetTraitUniqueId can repeat across seats within one frame).
+function Guest.grant(game, g, run, unit, roll, name, quiet, id)
+  local data = roll.data and roll.data[name]
+  if not data then return nil, "option was not rolled for this seat" end
+  if id ~= nil then data.Id = id end
+  local s = game:SeatContext()
+  local ok, trait = pcall(SeatContext.scoped, s, run, unit, grant, g, data, roll.loot, quiet)
+  if not ok then return nil, tostring(trait):gsub("%s+", " "):sub(1, 160) end
+  if type(trait) ~= "table" or trait.Name ~= name then return nil, "retail grant returned no trait" end
+  return trait
 end
 
 return Guest
