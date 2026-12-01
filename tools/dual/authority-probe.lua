@@ -435,7 +435,13 @@ do
     local result, err = ctxStep(self, inputTick)
     if self.game then
       local s = self.dualSeatCtx
-      if not s then s = SeatCtx.new(); self.dualSeatCtx = s end
+      if not s then
+        s = SeatCtx.new()
+        -- The product seat context (src/hack/seat_context.lua) supersedes the
+        -- probe's own switch when the plugin has it.
+        if type(self.game.SeatContext) == "function" then s.product = self.game:SeatContext() end
+        self.dualSeatCtx = s
+      end
       local server = self
       local g = rom.game
       pcall(SeatCtx.install, s, g, function() return server.clock() end, function(line) append("dual-seatctx.tsv", line) end)

@@ -50,6 +50,13 @@
 --   view <t> <fn> <ctxSeat>       a D function entered under a guest context (guarded)
 --   save <t> <ctxSeat>            RequestSave under a guest context (guarded)
 --   error <t> <ctxSeat> <message> retail error under a guest context (catch on)
+--
+-- With the product module (src/hack/seat_context.lua, D047 P1) on the
+-- authority, authority-probe.lua sets s.product to the Game's seat context
+-- state: the probe then installs no switch of its own (h2t.ps1 seatctx
+-- on|off switches the product), grant/prep run in the product's scope,
+-- aggro marks the product's task contexts, and only the effect watch,
+-- branch and iframe readback stay here.
 local Ctx = {}
 
 local WATCH_DEFAULT = "DamageEchoEffect"
@@ -157,8 +164,27 @@ end
 -- reload) and pass through while s.on is false. DamageHero / DamageEnemy are
 -- not wrapped here (hits.lua owns them); hits.lua calls Ctx.onBranch through
 -- its onBranch hook instead.
+-- In product mode: the product's scope (its state, its counters).
+local function seatScoped(s, run, hero, f, ...)
+  if s.product then return s.product.module.scoped(s.product, run, hero, f, ...) end
+  return Ctx.scoped(s, run, hero, f, ...)
+end
+
+local function contexts(s) return s.product and s.product.ctxOf or s.ctxOf end
+
 function Ctx.install(s, g, clock, sink)
   s.module, s.clock, s.sink = Ctx, clock or os.clock, sink or function() end
+  if s.product then
+    wrap(s, g, "ApplyEffect", function(original)
+      return function(args, ...)
+        if type(args) == "table" and s.watch[args.EffectName] then
+          pcall(s.module.onEffect, s, g, args)
+        end
+        return original(args, ...)
+      end
+    end)
+    return
+  end
   -- The function Main.lua defined as dispatch (what the engine calls): a task
   -- start whose caller is it is an engine trigger.
   if s.engineDispatch == nil and type(g.dispatch) == "function" then s.engineDispatch = g.dispatch end
@@ -333,16 +359,18 @@ function Ctx.refresh(s, g, hostSeat, bound)
   end
   s.guests, s.guestIds, s.seats = guests, ids, seats
   if not run then s.primary, s.primaryRun = nil, nil; return end
-  if guests[run.Hero] then
+  if guests[run.Hero] and not s.product then
     bump(s, "leak")
     s.last = "guest hero left in CurrentRun.Hero outside any scope"
     if s.primaryRun == run and s.primary then run.Hero = s.primary end
   end
-  if run ~= s.primaryRun or run.Hero ~= s.primary then
+  if s.product and s.product.primary and s.product.primaryRun == run then
+    s.primary, s.primaryRun = s.product.primary, run
+  elseif run ~= s.primaryRun or run.Hero ~= s.primary then
     s.primary, s.primaryRun = run.Hero, run
   end
   -- Invulnerability-frame transitions (SetPlayerInvulnerable("Frame")).
-  local heroes = { [hostSeat] = run.Hero }
+  local heroes = { [hostSeat] = s.primary }
   for seat, hero in pairs(seats) do heroes[seat] = hero end
   for seat, hero in pairs(heroes) do
     local on = type(hero.InvulnerableFlags) == "table" and hero.InvulnerableFlags.Frame == true
@@ -366,14 +394,14 @@ function Ctx.applyAggro(s, g)
   end
   local n = 0
   for _, info in ipairs(g._threads or {}) do
-    if type(info) == "table" and names[info.tag] and s.ctxOf[info.thread] ~= hero then
-      s.ctxOf[info.thread] = hero; n = n + 1
+    if type(info) == "table" and names[info.tag] and contexts(s)[info.thread] ~= hero then
+      contexts(s)[info.thread] = hero; n = n + 1
     end
   end
   for _, listeners in pairs(g._eventListeners or {}) do
     for _, info in pairs(type(listeners) == "table" and listeners or {}) do
-      if type(info) == "table" and names[info.Tag] and info.Thread and s.ctxOf[info.Thread] ~= hero then
-        s.ctxOf[info.Thread] = hero; n = n + 1
+      if type(info) == "table" and names[info.Tag] and info.Thread and contexts(s)[info.Thread] ~= hero then
+        contexts(s)[info.Thread] = hero; n = n + 1
       end
     end
   end
@@ -381,8 +409,9 @@ function Ctx.applyAggro(s, g)
 end
 
 local function clearAggro(s, g)
-  for co, hero in pairs(s.ctxOf) do
-    if s.guests[hero] then s.ctxOf[co] = nil end
+  local ctxOf = contexts(s)
+  for co, hero in pairs(ctxOf) do
+    if s.guests[hero] then ctxOf[co] = nil end
   end
   s.aggro = nil
 end
@@ -390,7 +419,9 @@ end
 -- One control line. game = the H2T Game (for SeatDamageMultipliers bypass).
 function Ctx.command(s, g, game, line)
   local word, rest = line:match("^(%S+)%s*(.*)$")
-  if word == "on" or word == "off" then
+  if (word == "on" or word == "off") and s.product then
+    return "seatctx: the product module is installed; use h2t.ps1 seatctx " .. word
+  elseif word == "on" or word == "off" then
     s.on = word == "on"
     if not s.on then clearAggro(s, g) end
     return "seatctx " .. word
@@ -423,7 +454,7 @@ function Ctx.command(s, g, game, line)
     local run = stockRun(g)
     local ok, err = true, nil
     if run and type(g.UpdateHeroTraitDictionary) == "function" then
-      ok, err = pcall(Ctx.scoped, s, run, hero, g.UpdateHeroTraitDictionary)
+      ok, err = pcall(seatScoped, s, run, hero, g.UpdateHeroTraitDictionary)
     end
     local caches = 0
     for _ in pairs(type(hero.HeroTraitValuesCache) == "table" and hero.HeroTraitValuesCache or {}) do caches = caches + 1 end
@@ -435,7 +466,7 @@ function Ctx.command(s, g, game, line)
     local run = stockRun(g)
     local hero = seat and (seat == s.hostSeat and s.primary or s.seats[seat])
     if not hero or not run or type(g.AddTraitToHero) ~= "function" then return "grant: no hero/run for " .. rest end
-    local ok, err = pcall(Ctx.scoped, s, run, hero, g.AddTraitToHero,
+    local ok, err = pcall(seatScoped, s, run, hero, g.AddTraitToHero,
       { TraitName = trait, Rarity = rarity ~= "" and rarity or "Common", SkipUIUpdate = true })
     -- Count in the hero's own Traits list (retail AddTraitData appends there;
     -- TraitDictionary is rebuilt later by UpdateHeroTraitDictionary).
@@ -481,8 +512,8 @@ function Ctx.line(s)
   local guests = {}
   for seat, hero in pairs(s.seats) do guests[#guests + 1] = seat .. ":" .. tostring(hero.ObjectId) end
   table.sort(guests)
-  return ("seatctx on=%s catch=%s bypass=%s aggro=%s guests=%s openScopes=%d maxDepth=%d events=%d %s handlers=%s%s"):format(
-    tostring(s.on), tostring(s.catch == true), tostring(s.bypass), tostring(s.aggro or "-"), #guests > 0 and table.concat(guests, ",") or "none",
+  return ("seatctx product=%s on=%s catch=%s bypass=%s aggro=%s guests=%s openScopes=%d maxDepth=%d events=%d %s handlers=%s%s"):format(
+    tostring(s.product ~= nil), tostring(s.on), tostring(s.catch == true), tostring(s.bypass), tostring(s.aggro or "-"), #guests > 0 and table.concat(guests, ",") or "none",
     s.depth, s.maxDepth, s.events, table.concat(parts, " "), #handlers > 0 and table.concat(handlers, ",") or "none",
     s.last and (" last=" .. tostring(s.last):gsub("%s", "_")) or "")
 end

@@ -283,7 +283,7 @@ local onGuestSwing, onHostSwing = swing(guest), swing(host)
 eq(onGuestSwing, 20, "on: guest swing x1")
 eq(onHostSwing, 20, "on: primary swing")
 eq(tonumber(game:SeatScopeLine():match("enter=(%d+)")), scopeBefore, "on: seat_scope entered no scope")
-assert((s.n["yield:seatScope"] or 0) >= 2, "on: seat_scope yielded")
+assert((s.n.yieldSeatScope or 0) >= 2, "on: seat_scope yielded")
 -- ... and the same without seat_scope at all: the retail function itself.
 local wrapped = stock.CalculateDamageMultipliers
 stock.CalculateDamageMultipliers = retail.CalculateDamageMultipliers
@@ -295,7 +295,7 @@ local onAdmit, onShots = splash(guest)
 eq(onAdmit, 1, "on: guest Poseidon splash admitted once (retail only, guest_splash yielded)")
 eq(#onShots, 1, "on: exactly one splash projectile")
 eq(onShots[1].Id, guest.ObjectId, "on: splash fired from the guest")
-assert((s.n["yield:guestSplash"] or 0) >= 1, "on: guest_splash yielded")
+assert((s.n.yieldGuestSplash or 0) >= 1, "on: guest_splash yielded")
 eq(splash(host), 0, "on: the primary (no Poseidon) gets no splash")
 -- The primary's boon is the primary's only.
 unequip(guest, poseidon); equip(host, poseidon)
@@ -305,7 +305,7 @@ eq(hostOwn, 1, "on: the primary's own Poseidon fires once")
 eq(hostShots[1].Id, host.ObjectId, "on: primary splash from the primary")
 unequip(host, poseidon)
 print(("on: guest hit branch=DamageHero frame own on/off; swing guest=%d host=%d (seat_scope enter unchanged, yield=%d); guest splash admissions=%d shots=%d from %d"):format(
-  onGuestSwing, onHostSwing, s.n["yield:seatScope"], onAdmit, #onShots, onShots[1].Id))
+  onGuestSwing, onHostSwing, s.n.yieldSeatScope, onAdmit, #onShots, onShots[1].Id))
 
 ------------------------------------------------------------------------------
 -- 3. Tasks: both seats interleave across waits, notify, nested dispatch.

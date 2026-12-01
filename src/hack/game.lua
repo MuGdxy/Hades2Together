@@ -1875,7 +1875,7 @@ end
 
 function Game:SeatDamageMultipliers(original, attacker, victim, ...)
   -- The seat context (hack/seat_context.lua) owns the switch while it is on.
-  if self:SeatContextYield("seatScope") then return original(attacker, victim, ...) end
+  if self:SeatContextYield("SeatScope") then return original(attacker, victim, ...) end
   local g = rom.game
   local run = g.CurrentRun
   local primary = type(run) == "table" and run.Hero
@@ -1913,11 +1913,11 @@ function Game:SeatContext()
 end
 
 -- True when the seat context is on: the per-symptom patch named `which`
--- (seatScope, guestSplash) passes straight through and is counted.
+-- (SeatScope, GuestSplash) passes straight through and is counted.
 function Game:SeatContextYield(which)
   local s = self.seatContext
   if not SeatContext.active(s) then return false end
-  s.n["yield:" .. which] = (s.n["yield:" .. which] or 0) + 1
+  s.n["yield" .. which] = (s.n["yield" .. which] or 0) + 1
   return true
 end
 
@@ -2000,7 +2000,7 @@ function Game:Install()
     local original = g.CheckOnDamagedPowers
     if type(original) == "function" then
       g.CheckOnDamagedPowers = function(victim, attacker, args, ...)
-        if self:SeatContextYield("guestSplash") or not attacker or attacker == g.CurrentRun.Hero
+        if self:SeatContextYield("GuestSplash") or not attacker or attacker == g.CurrentRun.Hero
           or not attacker.TraitDictionary then
           return original(victim, attacker, args, ...)
         end
