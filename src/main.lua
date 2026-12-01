@@ -18,6 +18,13 @@ if not reloadRuntime then
   config = import("config.lua")
   public.config = config
   reloadRuntime = import("reload.lua")
+else
+  -- A reload rereads the configurable durations (the rest of config, such as
+  -- role and ports, stays as the process started).
+  local ok, fresh = pcall(import, "config.lua")
+  if ok and type(fresh) == "table" then
+    for _, key in ipairs({ "exitVoteSeconds", "roomSyncTimeout" }) do config[key] = fresh[key] end
+  end
 end
 
 -- Give both the bootstrap hook and the adopted Game the same persistent state.

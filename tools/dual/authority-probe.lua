@@ -385,6 +385,9 @@ do
     add("exitVote", ev and ev.phase or "none")
     add("god", count(self.dual and self.dual.god.seats))
     add("resets", self.dual and self.dual.reset.done or 0)
+    -- Configurable durations in effect (src/config.lua, refreshed by a reload).
+    add("exitVoteSeconds", type(config) == "table" and config.exitVoteSeconds or "default")
+    add("roomSyncTimeout", type(config) == "table" and config.roomSyncTimeout or "default")
     return "fp " .. table.concat(parts, " ")
   end
 

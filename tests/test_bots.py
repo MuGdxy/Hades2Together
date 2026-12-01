@@ -292,12 +292,12 @@ class AimTest(unittest.TestCase):
         self.assertEqual(row["localDt"], -0.05)
         self.assertEqual(summary["aim"]["median"], 2.0)
         self.assertEqual(summary["local"]["n"], 1)
-        self.assertEqual(tally.unpaired_local, 2)
+        self.assertEqual(tally.unpaired_local[2], 2)
         # A later shot nearer to the early fire: global nearest-first pairing.
         tally.fired({"o": "h2", "a": 2.0, "n": "P"}, {"h2": 2}, heroes, enemies, {2: "e"}, 1.0, 99.72)
         tally.summary(2)
         self.assertEqual(tally.rows[2][1]["localDt"], -0.02)
-        self.assertEqual(tally.unpaired_local, 1)
+        self.assertEqual(tally.unpaired_local[2], 1)
 
     def test_skew_turns_attack_stick_only(self):
         p = policy.Params(skew=90.0, aim_gate=False)

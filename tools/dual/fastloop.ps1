@@ -7,8 +7,8 @@ function Get-DualPluginPath($Info, [string]$Name) {
 }
 
 # The view-status.txt lines of the guest as key -> fields (first word = key).
-function Get-DualViewStatus($Info) {
-    $text = Read-DualText "$($Info.Root)\guest\profile\Hades2Together\view-status.txt"
+function Get-DualViewStatus($Info, [string]$Guest = 'guest') {
+    $text = Read-DualText "$($Info.Root)\$Guest\profile\Hades2Together\view-status.txt"
     $lines = @{}
     if (!$text -or $text -notmatch '(?m)^viewStatus=complete') { return $null }
     foreach ($line in $text -split "\r?\n") {

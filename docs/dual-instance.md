@@ -2,6 +2,8 @@
 
 在同一台 Windows 机器上同时运行两个 Hades II：一个权威（`serve+play`，席 1 是权威本机英雄），一个访客游戏窗口（`play`），访客经回环 TCP 加入并拿到席 2。这是开发和测试用的能力，代码全部在 `tools/dual/`，不进发行模组（`src/` 不变）。
 
+两名对等访客加专用服务器的常驻三实例见 [trio.md](trio.md)（D048/D051）：任务的实机读回今后一律用 `trio run --owner <task> ...` 接手常驻实例。
+
 ## 单实例锁
 
 `Hades2.exe` 的 `InitWindow` 开头调用 `CreateMutexA(NULL, FALSE, "Local\sg_Hades II")`（`InitWindow+0x35`，依据 `Ship/Hades2.pdb` 符号与反汇编）。若 `GetLastError()` 为 `ERROR_ALREADY_EXISTS`（0xB7），它调用 `FindWindowA`、弹出 `MessageBoxA("Hades II Already Running")` 并 `ExitProcess(-1)`。返回的句柄不保存也不关闭，第一个进程一直持有到退出。

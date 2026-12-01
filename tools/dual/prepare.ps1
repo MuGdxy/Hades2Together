@@ -1,5 +1,7 @@
 # Test-only: stage one authority (serve+play) and one guest (play) Hades II
-# package for two instances on this machine. Never starts Hades.
+# package for two instances on this machine, or with -Topology trio a
+# dedicated server (serve) and two guests (play, guest view; tools/trio,
+# docs/trio.md). Never starts Hades.
 # The loader and loader plugins come from the v0.0.2 Setup.exe payload.
 [CmdletBinding()]
 param(
@@ -10,7 +12,8 @@ param(
     [int]$PlayerPort = 27780,
     # Guest view v2 (docs/guest-view.md): the guest config sets guestView = true
     # and its play.lua also gets tools/trace/view-probe.lua.
-    [switch]$GuestView
+    [switch]$GuestView,
+    [ValidateSet('dual', 'trio')][string]$Topology = 'dual'
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/plugin.ps1"
@@ -54,7 +57,8 @@ $dependencies = @($archive.Entries | Where-Object {
 
 $utf8 = New-Object Text.UTF8Encoding($false)
 $build = Get-DualBuild $repo
-$roles = $script:DualPluginRoles
+$roles = if ($Topology -ceq 'trio') { $script:TrioPluginRoles } else { $script:DualPluginRoles }
+if ($Topology -ceq 'trio') { $GuestView = [switch]$true }
 $root = (New-Item -ItemType Directory -Path $outPath).FullName
 foreach ($name in $roles.Keys) {
     $spec = $roles[$name]
@@ -91,10 +95,20 @@ foreach ($name in $roles.Keys) {
     $null = New-Item -ItemType Directory "$instance/profile/Hades2Together" -Force
 }
 $archive.Dispose()
-$prepared = [ordered]@{
-    Root = $root; Map = $Map; GuestView = [bool]$GuestView; Endpoint = "127.0.0.1:$PlayerPort"; ProxyPort = $PlayerPort + 1; LoaderSha256 = $LoaderHash
-    SetupSha256 = (Get-FileHash -LiteralPath $SetupExe).Hash
-    Authority = "$root\authority"; Guest = "$root\guest"
+if ($Topology -ceq 'trio') {
+    $prepared = [ordered]@{
+        Root = $root; Topology = 'trio'; Map = $Map; GuestView = $true; Endpoint = "127.0.0.1:$PlayerPort"
+        ProxyPorts = [ordered]@{ guest1 = $PlayerPort + 1; guest2 = $PlayerPort + 2 }; LoaderSha256 = $LoaderHash
+        SetupSha256 = (Get-FileHash -LiteralPath $SetupExe).Hash
+        Server = "$root\server"; Guest1 = "$root\guest1"; Guest2 = "$root\guest2"
+    }
+    [IO.File]::WriteAllText("$root/trio.json", ($prepared | ConvertTo-Json), $utf8)
+} else {
+    $prepared = [ordered]@{
+        Root = $root; Map = $Map; GuestView = [bool]$GuestView; Endpoint = "127.0.0.1:$PlayerPort"; ProxyPort = $PlayerPort + 1; LoaderSha256 = $LoaderHash
+        SetupSha256 = (Get-FileHash -LiteralPath $SetupExe).Hash
+        Authority = "$root\authority"; Guest = "$root\guest"
+    }
+    [IO.File]::WriteAllText("$root/dual.json", ($prepared | ConvertTo-Json), $utf8)
 }
-[IO.File]::WriteAllText("$root/dual.json", ($prepared | ConvertTo-Json), $utf8)
 [pscustomobject]$prepared

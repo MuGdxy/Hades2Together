@@ -312,6 +312,20 @@ if ($Command -and $Command.Count -gt 0) {
         }
         exit 0
     }
+    if ($head -ceq 'trio') {
+        # Test-only: the shared resident server + two guests (tools/trio, docs/trio.md).
+        try {
+            . "$PSScriptRoot/trio/trio.ps1"
+            $trioResult = Invoke-TrioAction @($Command | Select-Object -Skip 1)
+            $trioResult | ConvertTo-Json -Depth 8
+        } catch {
+            Write-Error $_.Exception.Message
+            exit 2
+        }
+        # trio run ends with its command's exit code.
+        if ($trioResult -is [Collections.IDictionary] -and $trioResult.Contains('exitCode') -and $trioResult.exitCode) { exit [int]$trioResult.exitCode }
+        exit 0
+    }
     if ($head -ceq 'bots') {
         # Test-only: two seats chase and hit different enemies (tools/bots, docs/bots.md).
         try {
@@ -370,6 +384,7 @@ if ($Command -and $Command.Count -gt 0) {
         Write-Output 'trace record <seconds> <out> [seat] | trace info <file> (test-only snapshot v2 recorder; authority needs allowWatch, docs/view-protocol.md)'
         Write-Output 'view synth <out> [options] | replay <trace> | stop | status | capture <label> | check <trace> | anim <k> <clip> [Key=Value ...] (test-only guest view, docs/guest-view.md)'
         Write-Output 'dual prepare [Setup.exe] [guestview] | start [guest] | status | enter <map> [timeout] | god <seat|all> on|off | ready normal|drop|delay <s> | stop | input <x> <y> [seconds] [Attack1|Attack2] | rtt [count] | mouse [passthrough on|off] (test-only two-instance probe, docs/dual-instance.md)'
+        Write-Output 'trio run --owner <task> [--wait s] --cmd "<command>" | status | attach | lock | parity | (inside run) start|recover|stop|reload|reset|enter|input|god|latency|mouse|bots|record (test-only resident server + two guests, docs/trio.md)'
         Write-Output 'bots start [--seats 1,2] [--seconds N] | status | stop (test-only duo bots on the dual package, docs/bots.md)'
         Write-Output 'campaign help lists the automated four-player campaign and reports.'
         Write-Output 'profile create <name> [<seat1> <seat2> <seat3> <seat4>] | import <new-name> <checkpoint.0|checkpoint.1> | open <name> | status <name> | stop <name>'
@@ -488,6 +503,7 @@ $assets = @{
     '/stages.js' = @('stages.js', 'text/javascript')
     '/profile.js' = @('profile.js', 'text/javascript')
     '/dual.js' = @('dual.js', 'text/javascript')
+    '/trio.js' = @('trio.js', 'text/javascript')
     '/trace.js' = @('trace.js', 'text/javascript')
     '/bots.js' = @('bots.js', 'text/javascript')
     '/view.js' = @('view.js', 'text/javascript')
@@ -639,6 +655,42 @@ function Send-DualResponse($Context, [string]$Address) {
         Write-Response $Context 200 'application/json' ($result | ConvertTo-Json -Depth 6 -Compress)
     } catch {
         Write-Response $Context 400 'application/json' (@{ error = $_.Exception.Message } | ConvertTo-Json -Compress)
+    }
+}
+
+# Test-only resident trio (tools/trio, docs/trio.md, D052): GET /api/trio is the
+# server panel readback (no lock); POST /api/trio/action?op=reset|enter|latency|mouse|reload
+# runs the CLI backend under the trio lock held by this page for that one action (D051).
+function Send-TrioResponse($Context, [string]$Address) {
+    $request = $Context.Request
+    $method = if ($request.Url.AbsolutePath -ceq '/api/trio/action') { 'POST' } else { 'GET' }
+    if ($request.HttpMethod -cne $method) {
+        $Context.Response.Headers['Allow'] = $method
+        Write-Response $Context 405 'text/plain' "ERR $method required"
+        return
+    }
+    if (($request.Headers['Origin'] -and $request.Headers['Origin'] -cne $Address) -or
+        $request.Headers['Sec-Fetch-Site'] -eq 'cross-site') {
+        Write-Response $Context 403 'text/plain' 'ERR local page required'
+        return
+    }
+    $code = 200
+    try {
+        $query = Get-WebQuery $request.Url
+        if ($null -eq $query -or $request.HasEntityBody) { throw 'Invalid trio arguments.' }
+        . "$PSScriptRoot/trio/trio.ps1"
+        if ($method -ceq 'POST') {
+            $words = Get-TrioPageWords $query
+            try { $result = Invoke-TrioPageAction $words }
+            catch { if ($_.Exception.Message -like 'trio is held by*') { $code = 409 }; throw }
+        } elseif ($query.Count -eq 0) {
+            $result = Get-TrioPanel
+        } else {
+            throw 'Status takes no arguments.'
+        }
+        Write-Response $Context 200 'application/json' ($result | ConvertTo-Json -Depth 8 -Compress)
+    } catch {
+        Write-Response $Context ($(if ($code -ne 200) { $code } else { 400 })) 'application/json' (@{ error = $_.Exception.Message } | ConvertTo-Json -Compress)
     }
 }
 
@@ -811,6 +863,8 @@ try {
                 Send-TraceResponse $context $address
             } elseif ($path -cin @('/api/dual', '/api/dual/action')) {
                 Send-DualResponse $context $address
+            } elseif ($path -cin @('/api/trio', '/api/trio/action')) {
+                Send-TrioResponse $context $address
             } elseif ($path -cin @('/api/bots', '/api/bots/action')) {
                 Send-BotsResponse $context $address
             } elseif ($path -cin @('/api/view', '/api/view/action')) {
