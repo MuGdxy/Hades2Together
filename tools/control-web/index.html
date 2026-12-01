@@ -10,6 +10,7 @@
   <script src="/stages.js" defer></script>
   <script src="/profile.js" defer></script>
   <script src="/dual.js" defer></script>
+  <script src="/view.js" defer></script>
   <script src="/trace.js" defer></script>
 </head>
 <body>
@@ -51,6 +52,17 @@
         <button type="button" data-op="stop" class="quiet">停止</button>
       </div>
       <pre id="dualStatus" role="status" hidden></pre>
+    </details>
+    <details class="panel" id="viewPanel">
+      <summary>访客视图回放（测试工具）</summary>
+      <div class="input">
+        <input id="viewTrace" type="text" placeholder="轨迹文件路径 (.h2ttrace / .h2tt)" aria-label="轨迹文件">
+        <button type="button" data-op="replay">回放轨迹</button>
+        <button type="button" data-op="status">状态</button>
+        <input id="viewLabel" type="text" value="shot" aria-label="截图标签">
+        <button type="button" data-op="capture">截图</button>
+      </div>
+      <pre id="viewStatus" role="status" hidden></pre>
     </details>
     <details class="panel" id="tracePanel">
       <summary>快照 v2 轨迹（测试工具）</summary>

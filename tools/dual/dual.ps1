@@ -230,7 +230,11 @@ function Invoke-DualAction([string[]]$Words) {
     $op = if ($Words.Count) { $Words[0] } else { 'help' }
     switch -CaseSensitive ($op) {
         'prepare' {
-            $setup = if ($Words.Count -ge 2) { $Words[1] } else { $env:H2T_DUAL_SETUP }
+            # Optional word after the Setup.exe: guestview (docs/guest-view.md).
+            $guestView = $Words -ccontains 'guestview'
+            $rest = @($Words | Select-Object -Skip 1 | Where-Object { $_ -cne 'guestview' })
+            if ($rest.Count -gt 1) { throw 'Use dual prepare [Setup.exe] [guestview].' }
+            $setup = if ($rest.Count -eq 1) { $rest[0] } else { $env:H2T_DUAL_SETUP }
             if (!$setup) { throw 'Use dual prepare <Hades2Together-Setup.exe> or set H2T_DUAL_SETUP.' }
             $store = [IO.Directory]::CreateDirectory((Get-DualStore)).FullName
             $pointer = "$store\current.txt"
@@ -240,11 +244,15 @@ function Invoke-DualAction([string[]]$Words) {
             }
             $arguments = @{ Out = "$store\dual-$([DateTime]::Now.ToString('yyyyMMdd-HHmmss'))"; SetupExe = $setup }
             if ($env:H2T_STAGE_GAME_ROOT) { $arguments.GameRoot = $env:H2T_STAGE_GAME_ROOT }
+            if ($guestView) { $arguments.GuestView = $true }
             $result = & "$PSScriptRoot/prepare.ps1" @arguments
             [IO.File]::WriteAllText($pointer, $result.Root)
             return $result
         }
         'start' {
+            # dual start guest: only the guest instance (single-instance guest view replay).
+            if ($Words.Count -gt 2 -or ($Words.Count -eq 2 -and $Words[1] -cne 'guest')) { throw 'Use dual start [guest].' }
+            $only = $Words.Count -eq 2
             $info = Get-DualCurrent
             # D035: start in a safe room; combat rooms load later with dual enter <map>.
             if ($info.Map -cnotin $script:DualSafeRooms) { throw "This package starts in $($info.Map). dual start loads a safe room ($($script:DualSafeRooms -join ', ')); prepare again and use dual enter <map>." }
@@ -254,6 +262,10 @@ function Invoke-DualAction([string[]]$Words) {
             # Without a running Steam client Hades2.exe exits with code 53 and asks
             # steam.exe to relaunch the installed game (no loader, real profile).
             if (!(Get-Process steam -ErrorAction SilentlyContinue)) { throw 'Start the Steam client first: without it Hades II relaunches itself through Steam from the install directory.' }
+            if ($only) {
+                $guest = Start-DualInstance $info 'guest' @(Get-DualLayout 1)[0]
+                return [ordered]@{ state = 'starting'; root = $info.Root; map = $info.Map; endpoint = $info.Endpoint; instances = @($guest) }
+            }
             $tiles = @(Get-DualLayout 2)
             $authority = Start-DualInstance $info 'authority' $tiles[0]
             # The authority opens TCP 27780 after its plugin loads; play retries every second.
@@ -359,7 +371,7 @@ function Invoke-DualAction([string[]]$Words) {
             return [ordered]@{ queued = "rtt $count"; command = $id; note = 'Each sample takes about one second. Run dual rtt for the report.' }
         }
         default {
-            return [ordered]@{ usage = 'dual prepare [Setup.exe] | start | status | enter <map> [timeout] | god <seat|all> on|off | stop | input <x> <y> [seconds] [Attack1|Attack2] | rtt [count]' }
+            return [ordered]@{ usage = 'dual prepare [Setup.exe] [guestview] | start [guest] | status | enter <map> [timeout] | god <seat|all> on|off | stop | input <x> <y> [seconds] [Attack1|Attack2] | rtt [count]' }
         }
     }
 }

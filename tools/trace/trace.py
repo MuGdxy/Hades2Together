@@ -1,0 +1,580 @@
+#!/usr/bin/env python3
+"""Test-only guest view traces (docs/guest-view.md, §9 of docs/research/guest-render.md).
+
+    trace.py synth <out.h2ttrace | directory> [--scenario main|static|clips] [--seat 2] [--max-players 4]
+                   [--room F_Combat01] [--origin X,Y] [--door-id N] [--door-name NAME]
+                   [--proj-graphic NAME] [--reward NAME]
+    trace.py info <trace>
+    trace.py replay <trace> [--port 27780] [--state <json>] [--hold SECONDS] [--wait SECONDS]
+    trace.py check <trace> <view-status.txt>
+
+Trace file: one ASCII header line ``H2T-TRACE 2 <seat> <start tick> <maxPlayers>``,
+then records of a 4-byte big-endian uint32 receive time (ms from the start)
+followed by the TCP frame exactly as tcp.lua writes it (4-byte big-endian
+length + Codec bytes). A trace holds no welcome.
+
+``replay`` is a stand-in authority: it listens on the player port, takes the
+guest's hello, answers with a welcome built from the header seat/maxPlayers
+and then writes the records at their timestamps, so the guest receives them
+through its real tcp.lua and client/connection.lua.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import select
+import socket
+import struct
+import sys
+import time
+from pathlib import Path
+
+PROTOCOL = 1
+
+# ---------------------------------------------------------------- codec ----
+
+
+def encode(value) -> bytes:
+    if value is None:
+        return b"z"
+    if value is True:
+        return b"t"
+    if value is False:
+        return b"f"
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
+            raise ValueError("non-finite number")
+        return b"n" + (b"%.17g" % value) + b";"
+    if isinstance(value, str):
+        data = value.encode("utf-8")
+        return b"s%d:" % len(data) + data
+    if isinstance(value, (list, tuple)):
+        return b"a%d;" % len(value) + b"".join(encode(v) for v in value)
+    if isinstance(value, dict):
+        if not value:
+            return b"a0;"
+        keys = sorted(value)
+        out = [b"o%d;" % len(keys)]
+        for key in keys:
+            if not isinstance(key, str):
+                raise ValueError("object keys must be strings")
+            out.append(encode(key))
+            out.append(encode(value[key]))
+        return b"".join(out)
+    raise ValueError(f"cannot encode {type(value)}")
+
+
+def decode(data: bytes):
+    def at(i: int):
+        tag = data[i : i + 1]
+        i += 1
+        if tag == b"z":
+            return None, i
+        if tag == b"t":
+            return True, i
+        if tag == b"f":
+            return False, i
+        if tag == b"n":
+            end = data.index(b";", i)
+            text = data[i:end].decode()
+            number = float(text)
+            if number.is_integer() and "e" not in text and "." not in text:
+                number = int(text)
+            return number, end + 1
+        if tag == b"s":
+            end = data.index(b":", i)
+            length = int(data[i:end])
+            start = end + 1
+            return data[start : start + length].decode("utf-8"), start + length
+        if tag in (b"a", b"o"):
+            end = data.index(b";", i)
+            count = int(data[i:end])
+            i = end + 1
+            if tag == b"a":
+                items = []
+                for _ in range(count):
+                    item, i = at(i)
+                    items.append(item)
+                return items, i
+            obj = {}
+            for _ in range(count):
+                key, i = at(i)
+                obj[key], i = at(i)
+            return obj, i
+        raise ValueError(f"bad tag {tag!r}")
+
+    value, end = at(0)
+    if end != len(data):
+        raise ValueError("trailing bytes")
+    return value
+
+
+def frame(msg: dict) -> bytes:
+    body = encode(msg)
+    if len(body) > 64 * 1024:
+        raise ValueError("message byte limit")
+    return struct.pack(">I", len(body)) + body
+
+
+# ----------------------------------------------------------------- file ----
+
+
+def write_trace(path: Path, seat: int, start_tick: int, max_players: int, records: list[tuple[int, dict]]):
+    with open(path, "wb") as out:
+        out.write(f"H2T-TRACE 2 {seat} {start_tick} {max_players}\n".encode("ascii"))
+        for ms, msg in records:
+            out.write(struct.pack(">I", ms) + frame(msg))
+
+
+def read_trace(path: Path):
+    data = Path(path).read_bytes()
+    newline = data.index(b"\n")
+    words = data[:newline].decode("ascii").split()
+    if len(words) != 5 or words[0] != "H2T-TRACE" or words[1] != "2":
+        raise ValueError(f"not an H2T-TRACE 2 file: {words}")
+    header = {"seat": int(words[2]), "startTick": int(words[3]), "maxPlayers": int(words[4])}
+    records = []
+    i = newline + 1
+    while i < len(data):
+        ms, length = struct.unpack(">II", data[i : i + 8])
+        raw = data[i + 4 : i + 8 + length]
+        records.append((ms, raw, decode(raw[4:])))
+        i += 8 + length
+    return header, records
+
+
+# ------------------------------------------------------------ synthesis ----
+
+
+def piecewise(t: float, points: list[tuple[float, float, float]]):
+    """Linear path through (time, x, y) points; holds outside."""
+    if t <= points[0][0]:
+        return points[0][1], points[0][2]
+    for (t0, x0, y0), (t1, x1, y1) in zip(points, points[1:]):
+        if t <= t1:
+            f = (t - t0) / (t1 - t0) if t1 > t0 else 1.0
+            return x0 + (x1 - x0) * f, y0 + (y1 - y0) * f
+    return points[-1][1], points[-1][2]
+
+
+def angle_path(t: float, points: list[tuple[float, float]]):
+    if t <= points[0][0]:
+        return points[0][1]
+    for (t0, a0), (t1, a1) in zip(points, points[1:]):
+        if t <= t1:
+            f = (t - t0) / (t1 - t0) if t1 > t0 else 1.0
+            delta = (a1 - a0 + 180) % 360 - 180
+            return (a0 + delta * f) % 360
+    return points[-1][1] % 360
+
+
+def scenario_main(ox: float, oy: float, args):
+    brawler = [(0, ox - 450, oy - 150), (3, ox, oy - 150), (5, ox, oy - 150), (8, ox, oy + 150), (10, ox, oy + 150)]
+    brawler_angle = [(0, 0), (4, 0), (5, 270), (10, 270)]
+    hero = [(0, ox + 350, oy + 50), (2, ox - 50, oy + 50), (4, ox - 50, oy + 50), (6, ox - 50, oy - 250), (10, ox - 50, oy - 250)]
+    hero_angle = [(0, 180), (3, 180), (4, 90), (10, 90)]
+    events = {
+        0.0: [{"k": "anim", "e": "1:5", "clip": "Enemy_Brawler_Move"}, {"k": "anim", "e": "1:3", "clip": "MelinoeRun"}],
+        2.0: [{"k": "anim", "e": "1:3", "clip": "MelinoeIdle"}],
+        3.0: [{"k": "anim", "e": "1:5", "clip": "Enemy_Brawler_Idle"}],
+        4.0: [{"k": "anim", "e": "1:3", "clip": "MelinoeRun"}],
+        5.0: [{"k": "anim", "e": "1:5", "clip": "Enemy_Brawler_Move"}],
+        5.5: [{"k": "proj", "p": "1:p41", "n": args.proj, "o": "1:5",
+               "x": ox, "y": oy - 100, "a": 0.0, "spd": 150.0, "rng": 600.0}],
+        6.0: [{"k": "anim", "e": "1:3", "clip": "MelinoeIdle"}],
+        6.5: [{"k": "dmg", "e": "1:5", "amt": 12, "crit": False}],
+        7.5: [{"k": "pend", "p": "1:p41"}],
+        8.0: [{"k": "anim", "e": "1:5", "clip": "Enemy_Brawler_Idle"}],
+    }
+
+    def ents(t: float):
+        bx, by = piecewise(t, brawler)
+        hx, hy = piecewise(t, hero)
+        nx, ny = piecewise(t + 0.05, hero)
+        hvx, hvy = round((nx - hx) / 0.05, 3), round((ny - hy) / 0.05, 3)
+        out = [
+            {"k": "1:3", "id": 40211, "c": "hero", "n": "_PlayerUnit", "s": 1 if args.seat != 1 else 2,
+             "x": hx, "y": hy, "a": angle_path(t, hero_angle), "vx": hvx, "vy": hvy, "hp": 30, "mhp": 30, "al": True, "vis": 1.0, "sc": 1.0},
+            {"k": "1:4", "id": 40212, "c": "hero", "n": "_PlayerUnit", "s": args.seat,
+             "x": ox, "y": oy, "a": 270.0, "hp": 30, "mhp": 30, "al": True},
+            {"k": "1:5", "id": 40388, "c": "unit", "n": "Brawler", "x": bx, "y": by,
+             "a": angle_path(t, brawler_angle), "hp": 255, "mhp": 255, "al": True},
+        ]
+        if args.door_id:
+            out.append({"k": "1:12", "id": args.door_id, "c": "obj", "sub": "door", "n": args.door_name,
+                        "st": "locked" if t < 6.0 else "unlocked"})
+        if t >= 7.0:
+            out.append({"k": "1:20", "id": 610001, "c": "obj", "sub": "pickup", "st": "present", "n": args.reward, "x": ox + 200, "y": oy - 250})
+        return out
+
+    return ents, events
+
+
+def scenario_static(ox: float, oy: float, args):
+    def ents(t: float):
+        return [
+            {"k": "1:5", "id": 40388, "c": "unit", "n": "Brawler", "x": ox - 250, "y": oy - 100, "a": 0.0, "hp": 255, "mhp": 255, "al": True},
+            {"k": "1:3", "id": 40211, "c": "hero", "n": "_PlayerUnit", "s": 1 if args.seat != 1 else 2,
+             "x": ox + 250, "y": oy - 100, "a": 180.0, "vx": 0, "vy": 0, "hp": 30, "mhp": 30, "al": True},
+            {"k": "1:4", "id": 40212, "c": "hero", "n": "_PlayerUnit", "s": args.seat,
+             "x": ox, "y": oy, "a": 270.0, "vx": 0, "vy": 0, "hp": 30, "mhp": 30, "al": True},
+        ]
+
+    return ents, {}
+
+
+HERO_CLIPS = ["MelinoeIdle", "Melinoe_Staff_Idle", "Melinoe_Staff_Cast_Start", "Melinoe_Staff_GetHit",
+              "Melinoe_Staff_Equip", "MelinoeRun", "Melinoe_Staff_Interact", "MelinoeIdle"]
+BRAWLER_CLIPS = ["Enemy_Brawler_Idle", "Enemy_Brawler_MeleePreAttack", "Enemy_Brawler_MeleeFire",
+                 "Enemy_Brawler_HitStun", "Enemy_Brawler_Move", "Enemy_Brawler_Spawn", "Enemy_Brawler_MeleeReturnToIdle",
+                 "Enemy_Brawler_Idle"]
+
+
+def scenario_clips(ox: float, oy: float, args):
+    ents, _ = scenario_static(ox, oy, args)
+    events = {}
+    for i, (hero_clip, brawler_clip) in enumerate(zip(HERO_CLIPS, BRAWLER_CLIPS)):
+        events[i * 1.25] = [{"k": "anim", "e": "1:3", "clip": hero_clip}, {"k": "anim", "e": "1:5", "clip": brawler_clip}]
+    return ents, events
+
+
+SCENARIOS = {"main": scenario_main, "static": scenario_static, "clips": scenario_clips}
+
+
+def synthesize(args) -> tuple[int, list[tuple[int, dict]]]:
+    ox, oy = (float(v) for v in args.origin.split(","))
+    ents, events = SCENARIOS[args.scenario](ox, oy, args)
+    start_tick, start_time, rate, seconds = 1000, 600.0, 20, 10
+    hud = [False] * args.max_players
+    hud[args.seat - 1] = {"hp": 30, "mhp": 30, "mp": 60, "mmp": 60}
+    ack = [0] * args.max_players
+    by_tick = {}
+    for at, items in events.items():
+        by_tick.setdefault(start_tick + round(at * rate), []).extend(items)
+    records = []
+    for i in range(seconds * rate + 1):
+        t = i / rate
+        tick = start_tick + i
+        snap = {"t": "snap2", "v": 2, "tick": tick, "time": round(start_time + t, 6),
+                "room": {"name": args.room, "inst": 1, "exits": t >= 6.0, "combat": t < 6.0},
+                "ack": ack, "hud": hud, "ents": ents(t)}
+        ms = i * 1000 // rate
+        records.append((ms, snap))
+        if tick in by_tick:
+            records.append((ms, {"t": "ev2", "v": 2, "tick": tick, "list": by_tick[tick]}))
+    return start_tick, records
+
+
+# ---------------------------------------------------------------- replay ----
+
+
+def write_state(path: str | None, state: dict):
+    if not path:
+        return
+    temp = path + ".tmp"
+    with open(temp, "w", encoding="utf-8") as out:
+        json.dump(state, out)
+    os.replace(temp, path)
+
+
+def read_frames(buffer: bytearray):
+    messages = []
+    while len(buffer) >= 4:
+        (length,) = struct.unpack(">I", bytes(buffer[:4]))
+        if len(buffer) < 4 + length:
+            break
+        messages.append(decode(bytes(buffer[4 : 4 + length])))
+        del buffer[: 4 + length]
+    return messages
+
+
+def replay(args) -> int:
+    header, records = read_trace(Path(args.trace))
+    state = {"state": "listening", "trace": str(Path(args.trace).resolve()), "pid": os.getpid(),
+             "port": args.port, "records": len(records), "sent": 0, "header": header}
+    write_state(args.state, state)
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind(("127.0.0.1", args.port))
+    server.listen(1)
+    server.settimeout(args.wait)
+    try:
+        conn, peer = server.accept()
+    except socket.timeout:
+        state["state"] = "no guest connected"
+        write_state(args.state, state)
+        return 2
+    conn.setblocking(False)
+    incoming = bytearray()
+    hello = None
+    deadline = time.monotonic() + 5
+    while hello is None and time.monotonic() < deadline:
+        ready, _, _ = select.select([conn], [], [], 0.1)
+        if ready:
+            chunk = conn.recv(65536)
+            if not chunk:
+                break
+            incoming += chunk
+            for msg in read_frames(incoming):
+                if msg.get("t") == "hello":
+                    hello = msg
+    if hello is None:
+        state["state"] = "no hello"
+        write_state(args.state, state)
+        return 2
+    state.update(state="replaying", hello={k: hello.get(k) for k in ("name", "protocol", "view")},
+                 peer=f"{peer[0]}:{peer[1]}")
+    welcome = {"t": "welcome", "protocol": PROTOCOL, "playerId": header["seat"], "maxPlayers": header["maxPlayers"]}
+    conn.setblocking(True)
+    conn.sendall(frame(welcome))
+    conn.setblocking(False)
+    start = time.monotonic()
+    state["startedUnix"] = time.time()
+    write_state(args.state, state)
+    inputs = 0
+    last_state = 0.0
+
+    def pump():
+        nonlocal inputs
+        try:
+            while True:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    raise ConnectionError("guest closed")
+                incoming.extend(chunk)
+        except BlockingIOError:
+            pass
+        for msg in read_frames(incoming):
+            if msg.get("t") == "in":
+                inputs += 1
+
+    try:
+        for index, (ms, raw, msg) in enumerate(records):
+            while True:
+                wait = start + ms / 1000 - time.monotonic()
+                if wait <= 0:
+                    break
+                select.select([conn], [], [], min(wait, 0.02))
+                pump()
+            conn.setblocking(True)
+            conn.sendall(raw)
+            conn.setblocking(False)
+            state["sent"] = index + 1
+            state["lastTick"] = msg.get("tick")
+            state["elapsed"] = round(time.monotonic() - start, 3)
+            if time.monotonic() - last_state > 0.25:
+                last_state = time.monotonic()
+                state["inputs"] = inputs
+                write_state(args.state, state)
+        state.update(state="holding", inputs=inputs, finishedUnix=time.time())
+        write_state(args.state, state)
+        # Keep the connection: a reconnect would reset the guest view.
+        hold_until = time.monotonic() + args.hold
+        while time.monotonic() < hold_until:
+            select.select([conn], [], [], 0.2)
+            pump()
+        state.update(state="done", inputs=inputs)
+    except (ConnectionError, OSError) as error:
+        state.update(state="closed: " + str(error), inputs=inputs)
+    write_state(args.state, state)
+    conn.close()
+    server.close()
+    return 0
+
+
+# ----------------------------------------------------------------- check ----
+
+
+def snapshots(records):
+    return [msg for _, _, msg in records if msg.get("t") == "snap2"]
+
+
+def trace_position(snaps, render_time: float, key: str):
+    """Interpolated (x, y) of entity key at render_time, the same rule as client/view.lua."""
+    before = [s for s in snaps if s["time"] <= render_time]
+    if not before:
+        return None
+    a = before[-1]
+    later = [s for s in snaps if s["time"] > render_time]
+    b = later[0] if later else a
+    ea = next((e for e in a["ents"] if e["k"] == key), None)
+    eb = next((e for e in b["ents"] if e["k"] == key), None)
+    if ea is None or "x" not in ea:
+        return None
+    if eb is None or b is a:
+        return ea["x"], ea["y"]
+    f = (render_time - a["time"]) / (b["time"] - a["time"])
+    return ea["x"] + (eb["x"] - ea["x"]) * f, ea["y"] + (eb["y"] - ea["y"]) * f
+
+
+def parse_status(text: str):
+    status = {"puppets": []}
+    for line in text.splitlines():
+        words = line.split(" ")
+        fields = dict(w.split("=", 1) for w in words[1:] if "=" in w)
+        if words[0] == "view":
+            status["view"] = fields
+        elif words[0] == "puppet":
+            status["puppets"].append(fields)
+    return status
+
+
+def angle_at(snaps, render_time: float, key: str):
+    before = [s for s in snaps if s["time"] <= render_time]
+    later = [s for s in snaps if s["time"] > render_time]
+    if not before:
+        return None
+    a = before[-1]
+    b = later[0] if later else a
+    ea = next((e for e in a["ents"] if e["k"] == key), None)
+    eb = next((e for e in b["ents"] if e["k"] == key), None)
+    if ea is None or ea.get("a") is None:
+        return None
+    if eb is None or b is a or eb.get("a") is None:
+        return ea["a"] % 360
+    f = (render_time - a["time"]) / (b["time"] - a["time"])
+    delta = (eb["a"] - ea["a"] + 180) % 360 - 180
+    return (ea["a"] + delta * f) % 360
+
+
+def check(args) -> int:
+    """Compares the engine readback in view-status.txt with the trace at the same render time (D038)."""
+    header, records = read_trace(Path(args.trace))
+    snaps = snapshots(records)
+    status = parse_status(Path(args.status).read_text(encoding="utf-8"))
+    render_time = float(status["view"]["renderTime"])
+    render_tick = float(status["view"]["renderTick"])
+    seat = header["seat"]
+    current = [s for s in snaps if s["time"] <= render_time][-1]
+    clips, live, moving = {}, {}, {}
+    # The view's rule (client/view.lua): an anim event sets the clip; a hero's
+    # authority velocity switching between moving and still sets Run/Idle.
+    for _, _, msg in records:
+        if msg.get("t") == "snap2" and msg.get("room") and msg["time"] <= current["time"]:
+            for ent in msg["ents"]:
+                if ent["c"] == "hero":
+                    now = (ent.get("vx") or 0) != 0 or (ent.get("vy") or 0) != 0
+                    if moving.get(ent["k"]) != now:
+                        moving[ent["k"]] = now
+                        clips[ent["k"]] = "MelinoeRun" if now else "MelinoeIdle"
+        if msg.get("t") != "ev2" or msg["tick"] > render_tick:
+            continue
+        for ev in msg["list"]:
+            if ev["k"] == "anim":
+                clips[ev["e"]] = ev["clip"]
+            elif ev["k"] == "proj":
+                live[ev["p"]] = ev
+            elif ev["k"] == "pend":
+                live.pop(ev["p"], None)
+    puppets = {p["k"]: p for p in status["puppets"]}
+    rows, worst, failures = [], 0.0, []
+    for ent in current["ents"]:
+        k = ent["k"]
+        if ent["c"] == "hero" and ent.get("s") == seat:
+            continue
+        p = puppets.get(k)
+        row = {"k": k, "c": ent["c"], "n": ent.get("n")}
+        if p is None:
+            row["missing"] = True
+            failures.append(f"{k} has no puppet")
+            rows.append(row)
+            continue
+        row["exists"] = p.get("gexists")
+        if p.get("gexists") != "true":
+            failures.append(f"{k} Thing missing")
+        if ent["c"] in ("hero", "unit"):
+            expected = trace_position(snaps, render_time, k)
+            gx, gy = float(p["gx"]), float(p["gy"])
+            error = math.hypot(gx - expected[0], gy - expected[1])
+            worst = max(worst, error)
+            row.update(expected=[round(v, 3) for v in expected], thing=[gx, gy], error=round(error, 4))
+            ea = angle_at(snaps, render_time, k)
+            if ea is not None and p.get("ga") not in (None, "nil", "none"):
+                angle_error = abs((float(p["ga"]) - ea + 180) % 360 - 180)
+                row.update(expectedAngle=round(ea, 2), thingAngle=float(p["ga"]), angleError=round(angle_error, 3))
+                if angle_error > 1.0:
+                    failures.append(f"{k} angle off by {angle_error:.2f}")
+            if k in clips:
+                row.update(expectedClip=clips[k], clip=p.get("clip"), engineGraphic=p.get("ggraphic"))
+                if p.get("clip") != clips[k]:
+                    failures.append(f"{k} clip {p.get('clip')} != {clips[k]}")
+        elif ent["c"] == "obj":
+            row.update(expectedState=ent.get("st"), state=p.get("st"), native=p.get("native"))
+            if ent.get("st") and p.get("st") != ent.get("st"):
+                failures.append(f"{k} state {p.get('st')} != {ent.get('st')}")
+            if "x" in ent and p.get("gx") not in (None, "none"):
+                error = math.hypot(float(p["gx"]) - ent["x"], float(p["gy"]) - ent["y"])
+                worst = max(worst, error)
+                row.update(error=round(error, 4))
+        rows.append(row)
+    keys = {e["k"] for e in current["ents"] if not (e["c"] == "hero" and e.get("s") == seat)}
+    extra = [k for k, p in puppets.items() if p.get("c") != "proj" and k not in keys]
+    projectiles = {"expected": sorted(live), "puppets": sorted(k for k, p in puppets.items() if p.get("c") == "proj")}
+    if extra:
+        failures.append(f"puppets not in the snapshot: {extra}")
+    if projectiles["expected"] != projectiles["puppets"]:
+        failures.append(f"projectiles {projectiles}")
+    if worst > 1.0:
+        failures.append(f"position error {worst:.3f} > 1")
+    result = {"renderTime": render_time, "renderTick": render_tick, "snapshotTick": current["tick"], "rows": rows,
+              "projectiles": projectiles, "worst": round(worst, 4), "failures": failures, "pass": not failures}
+    print(json.dumps(result, indent=2))
+    return 0 if not failures else 1
+
+
+def info(args) -> int:
+    header, records = read_trace(Path(args.trace))
+    kinds = {}
+    for _, _, msg in records:
+        kinds[msg.get("t")] = kinds.get(msg.get("t"), 0) + 1
+    snaps = snapshots(records)
+    print(json.dumps({"header": header, "records": len(records), "kinds": kinds,
+                      "durationMs": records[-1][0] if records else 0,
+                      "ticks": [snaps[0]["tick"], snaps[-1]["tick"]] if snaps else None,
+                      "room": snaps[0]["room"] if snaps else None}, indent=2))
+    return 0
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    s = sub.add_parser("synth")
+    s.add_argument("out")
+    s.add_argument("--scenario", choices=sorted(SCENARIOS), default="main")
+    s.add_argument("--seat", type=int, default=2)
+    s.add_argument("--max-players", type=int, default=4)
+    s.add_argument("--room", default="F_Combat01")
+    s.add_argument("--origin", default="0,0", help="local hero start X,Y")
+    s.add_argument("--door-id", type=int, default=0)
+    s.add_argument("--door-name", default="ErebusExitDoor")
+    s.add_argument("--proj", default="BrawlerMelee", help="projectile name")
+    s.add_argument("--reward", default="MaxHealthDrop")
+    i = sub.add_parser("info")
+    i.add_argument("trace")
+    r = sub.add_parser("replay")
+    r.add_argument("trace")
+    r.add_argument("--port", type=int, default=27780)
+    r.add_argument("--state")
+    r.add_argument("--hold", type=float, default=900)
+    r.add_argument("--wait", type=float, default=120)
+    c = sub.add_parser("check")
+    c.add_argument("trace")
+    c.add_argument("status")
+    args = parser.parse_args(argv)
+    if args.command == "synth":
+        if not 1 <= args.seat <= args.max_players:
+            parser.error("seat must be within max players")
+        start_tick, records = synthesize(args)
+        if Path(args.out).is_dir():
+            args.out = str(Path(args.out) / f"{args.scenario}.h2ttrace")
+        write_trace(Path(args.out), args.seat, start_tick, args.max_players, records)
+        print(json.dumps({"out": str(Path(args.out).resolve()), "records": len(records), "scenario": args.scenario}))
+        return 0
+    return {"info": info, "replay": replay, "check": check}[args.command](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
