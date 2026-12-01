@@ -158,12 +158,13 @@ function Game:BoundGuestUnit(playerId)
   if not state or not state.actor then return end
   local game = rom.game
   local room = self:ActiveRoom(game)
-  local run = game.CurrentRun
-  if not room or room ~= state.room or run.Hero ~= state.hero
+  -- The primary hero table, not the running task's seat (seat context).
+  local primary = self:PrimaryHero()
+  if not room or room ~= state.room or primary ~= state.hero
       or not game.SessionState or game.SessionState.MapLoads ~= state.load then return end
   local bound = GuestInput.actor(rom.data, playerId)
   if bound and bound.id == state.id and bound.actor == state.actor and bound.load == state.load
-    and state.actor.ObjectId == state.id and state.actor ~= run.Hero then
+    and state.actor.ObjectId == state.id and state.actor ~= primary then
     return state.actor
   end
 end

@@ -351,6 +351,14 @@ eq(stock.CurrentRun.Hero, host, "top-level Damage scope restored")
 tick(1.5)
 eq(guest.InvulnerableFlags.Frame, nil, "top-level Damage scope: frame thread ended as the guest")
 
+-- H2T's own seat lookups inside a guest task: the binding still resolves.
+local inside
+engineDispatch(function() inside = { hero = stock.CurrentRun.Hero, bound = game:BoundGuestUnit(2), primary = game:PrimaryHero() } end,
+  { Victim = guest })
+eq(inside.hero, guest, "guest task context")
+eq(inside.bound, guest, "BoundGuestUnit inside a guest task")
+eq(inside.primary, host, "PrimaryHero inside a guest task")
+
 ------------------------------------------------------------------------------
 -- 4. Errors: restored and re-raised; `caught` counts guest-context errors.
 local errorsBefore, caughtBefore = s.n.error or 0, s.n.caught or 0
