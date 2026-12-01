@@ -6,7 +6,7 @@
 .\tools\h2t.ps1 dual start
 .\tools\h2t.ps1 dual god all on
 .\tools\h2t.ps1 dual enter F_Combat01
-.\tools\h2t.ps1 bots start [--seats 1,2] [--seconds N]   # 后台运行，默认 1,2 与 120 s，最多 1200 s
+.\tools\h2t.ps1 bots start [--seats 1,2] [--seconds N] [--mouse off|keep] [--no-aim-gate]   # 后台运行，默认 1,2 与 120 s，最多 1200 s
 .\tools\h2t.ps1 bots status    # 每席目标、距离、模式、出招次数与最近出招时刻、命中/伤害/击杀
 .\tools\h2t.ps1 bots stop
 ```
@@ -33,12 +33,34 @@ watch 连接权威（`hello view = 2, watch = true`；dual 权威包 `allowWatch
 - 距离 > 200：满杆朝目标走；
 - 进入 200 后切到攻击模式，直到距离 > 250 才回到行走（滞回）；
 - 攻击模式：摇杆 0.2 × 指向目标的单位向量（保持朝向；`fight.lua` 同样用 0.2），Attack2 按 0.2 s、松 0.2 s，每 0.4 s 一次挥杖；
+- 对准门（`aim_gate`，默认开，`--no-aim-gate` 关）：到了该按下的时刻，若快照里英雄朝向（snap2 `a`，原版 `GetAngle`）与目标方向相差超过 15°（`aim_tolerance`），这一步不按，只用 0.2 摇杆转向，等待超过 0.2 s（`turn_after`）改用 0.6（`turn_scale`），对准后再按。最多等 0.5 s（`aim_wait_max`），超时照常按下并计入 `unaligned`，避免朝向读不动时卡住。已经按下的一次不因朝向变化而中断。没有朝向读数时照旧直接按；
 - `retreat_hp`（默认 0，不启用）：HP 比例低于它时背向目标走。
 
 依据（零售数据）：
 
 - 法杖挥击 `WeaponStaffSwing/2/3` 的 `Control = "Attack2"`，`FullyAutomatic = false`（每次挥击都要重新按下），`ChargeTime` 0.06/0.11/0.36，`LockTriggerForCharge = true`（`Content/Game/Weapons/PlayerWeapons.sjson`）。按住 0.2 s 覆盖前两段的蓄力；0.2 s 也是访客 `own-input.txt` 两个读取周期，保证访客看到每个按下/松开沿。
 - `ProjectileStaffSwing1/2`：`Range 430`、`Speed 4000`；第三段 `DamageRadius 240`（`Content/Game/Projectiles/PlayerProjectiles.sjson`）。430 是弹体行程，不是实际命中距离：实测（2026-12-01 第 3 次实机）席 1 在 244–266 出招大多落空，命中都发生在 150–240。所以取 200 进入、250 退出（第 4 次实机席 1 命中 3 → 8）。
+
+## 出招方向（攻击朝向）
+
+原版英雄武器的出招方向就是英雄当前朝向。配置项 `UseMouse` 为真时，原版让英雄朝鼠标光标出招（`WeaponLogic.lua`、`SpellLogic.lua` 读 `GetConfigOptionValue({ Name = "UseMouse" })`；`Debug.lua` 的 `AutoPlayOn` 为脚本驱动把它设为 false）；为假时朝向跟随移动摇杆。瞄准轴不进原版：协议 `Messages.input` 虽有 `aimX/aimY`，首席与访客采样器都只接受零（`src/hack/host_input.lua`、`guest_input.lua`，`native/host-input/active-sample-core.hpp` 的 `Frame`），见 `docs/input.md`。
+
+dual 两个实例都以 `/AllowControlHotSwap=false` 启动（访客席采样器要求）。这时原版不按“最后使用的设备”切换，虚拟手柄的输入不会把 `UseMouse` 改成 false。权威的首席（席 1，原版 Player 0）于是朝光标出招：镜头跟随英雄，光标停在窗口里一个固定位置，所以席 1 无论目标在哪都朝同一个方向挥杖。访客席在权威上是第二个 handler，只有手柄，按摇杆转向，不受影响。
+
+证据（2026-12-01 第 4 次实机 `runs\20261201-193223\bots-live.h2tt`，权威轨迹离线分析）：席 1 的 13 发 `ProjectileStaffSwing*` 角度全在 147–149°，出招时英雄 `GetAngle` 也是 148°；行走时朝向等于速度方向（40°、120°、330° 等），一停下出招就回到 148°；与最近敌人方向相差 28–176°。同一轨迹里席 2 的近距出招与目标方向差 0–1°。
+
+处理（只在测试工具里，`src/` 未改）：
+
+- `tools/dual/aim.lua`（`prepare` 复制为两个实例的 `dual_aim.lua`，两边探针每步调用）：权威读 `<profile>\Hades2Together\dual-aim.txt` 的 `usemouse on|off`，调用原版 `SetConfigOption({ Name = "UseMouse", Value = … })` 与 `UpdateConfigOptionCache()`；两边都把原版 `GetConfigOptionValue` 的读回每 0.5 s 写进 `dual-aim-state.txt`（`useMouse=… applied=… commands=… error=…`）。
+- 访客只读不切换：访客默认拒绝门禁把 `SetConfigOption UseMouse`（玩家设置）拒掉并计入 `gatePersist`（第 1 次实机写过两次，`gatePersist SetConfigOption=2`、`gateConfig refused=UseMouse:2`，读回一直是 true）。席 2 的伤害由权威上的访客席单位造成，它只有手柄，不受 `UseMouse` 影响；访客窗口里本地英雄的挥杖方向仍跟随访客窗口的光标，这只是本地画面，见“没解决的”。
+- `bots start` 默认 `--mouse off`：启动时向权威写一行 `usemouse off`，结束时若运行前读回为 true 就写 `usemouse on` 恢复，之后正常退出也不会把 false 写回设置；`--mouse keep` 不动。`bots status` 的 `aim.useMouseBefore` / `aim.useMouse` 是两边运行前与当前的读回。
+- 对准门见上节“行动”。
+
+真实玩家：H2T 房主启动脚本（`tools/party/host.ps1`）同样带 `/AllowControlHotSwap=false`。房主若用实体手柄而 `UseMouse` 仍为真，按原版逻辑也会朝光标出招；这一点没有实机验证，也没有改发行代码（房主用键鼠时朝光标正是原版行为）。
+
+### 出招方向统计
+
+bots 从 watch 连接收到的每个 ev2 `proj`，若 `o` 是某席英雄，就与该席此刻目标的方向比较（`AimTally`）：`projAngle`（原版弹体 Angle）、`facing`（英雄 snap2 `a`）、`targetAngle`、`distance`、`diff`（0–180°）。逐发写进 `aim-<run>.jsonl`；`bots status` 的 `aim.seats.<n>` 给出 `fired`、`untargeted`（出招时该席没有目标）、`median`、`p90`、`max`、`within15`、`within30`、`waits`（因未对准而推迟按下的步数）、`unaligned`。角度用原版坐标：世界 y 向下，90° 指向屏幕上方（`policy.screen_angle`）。
 
 ## 输出
 
@@ -82,3 +104,28 @@ hit <socket.gettime> <seat> <AttackerId> <victimId> <victimName> <amount> <Sourc
 - 席 2 本地：`padSeq = padApplied = 414`，本地原版开火 `fired` +9，访客 `ownProjSkipped = 9`；权威端 `AttackerId = 1000002`（访客席单位）造成 13 次伤害。
 - 访客隔离：`gatePersist total=0`、`gatePlatform total=0`、`viewLocal foreign=0 subset=true`、`viewSend refused=none`；真实 Saved Games 15 个文件前后哈希一致。
 - 观察：席 2（权威上的访客席单位）的挥击伤害远高于席 1（对 Brawler 首击 200，席 1 为 20/25/60），所以敌人大多被席 2 一两下打死。原因未查，不属于本工具。
+
+## 实机记录：出招方向（2026-12-01，F_Combat01，`dual god all on`）
+
+同一对 dual 进程连打两场：A 用旧策略（`bots start --mouse keep --no-aim-gate`，原版 `UseMouse` 不动），B 用默认（权威 `UseMouse=false` + 对准门）。两场都清场（`reason = cleared`）。结束时两个实例先走正常关闭（`CloseMainWindow`），再 `dual stop`。
+
+| 读回 | 第 1 次 A | 第 1 次 B | 第 2 次 A | 第 2 次 B |
+| --- | --- | --- | --- | --- |
+| 权威 `UseMouse`（运行中） | true | false | true | false |
+| 席 1 出招数，夹角中位数 / p90 | 32，98.8° / 168.8° | 21，0.0° / 0.0° | 43，141.1° / 172.9° | 20，0.0° / 0.0° |
+| 席 2 出招数，夹角中位数 / p90 | 20，0.0° / 4.9° | 18，0.0° / 54.4° | 27，0.0° / 62.2° | 19，0.0° / 5.0° |
+| 席 1 命中 / 按键 | 21/38 = 0.55 | 25/26 = 0.96 | 18/50 = 0.36 | 19/23 = 0.83 |
+| 席 2 命中 / 按键 | 23/26 = 0.88 | 27/26 = 1.04 | 30/32 = 0.94 | 31/24 = 1.29 |
+| 清场用时 | 31.5 s | 29.9 s | 37.6 s | 27.3 s |
+
+- A 中席 1 的弹体角恒为 147.5–149.9°（`facing` 相同），与目标方向无关，复现了“首席只朝一个方向攻击”。
+- 第 1 次的脚本也向访客写了 `usemouse off`：访客门禁拒绝并计数（`gatePersist SetConfigOption=2`，`gateConfig refused=UseMouse:2`）。之后改成只写权威、访客只读；第 2 次 `gatePersist total=0`、`gatePlatform total=0`、`viewLocal foreign=0 subset=true`、`viewSend refused=none`。
+- 第 1 次 B 中，席 2 有 3 发在等满 0.5 s 后仍未对准（距离 66–140，朝向 1.8 s 停在 223.8°），所以加了 `turn_after`/`turn_scale`。第 2 次 B 两席都是 `waits = 0`，这一步没有被用到。
+- 命中可以多于按键：一次挥杖可以打中多个敌人，第三段是范围伤害。第 2 次 B 中席 2 每发弹体平均命中 1.6 次，席 1 是 0.95 次，所以席 1 的命中/按键只有席 2 的 64%（第 1 次是 92%）。
+- 真实 `Saved Games\Hades II\GlobalSettingsWin.sjson` 在两次正常关闭前后哈希相同，没有写回 `UseMouse`（bots 结束时已恢复为 true）。两个包的 profile 只多了 NVIDIA `DXCache` 文件。真实 Saved Games 的 13 个文件前后哈希一致。
+- 视频：`aim-20261201-203728.mp4`（第 1 次）、`aim-20261201-204655.mp4`（第 2 次）。运行文件在 aim 任务临时目录 `live\run1`、`live\run2`。
+
+## 没解决的
+
+- 访客窗口里的本地英雄（本席预测）仍朝访客窗口的光标挥杖：访客的 `UseMouse` 是玩家设置，门禁不允许改。席 2 在权威上的伤害不受影响，只有访客本地画面里的挥杖方向不对。
+- 真实房主用实体手柄、而 `UseMouse` 为真时，是否也会朝光标出招，没有实机验证。

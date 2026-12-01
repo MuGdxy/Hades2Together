@@ -59,6 +59,8 @@ function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bo
         $files['dual_hits.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/hits.lua")
         $files['dual_reset.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/reset.lua")
     }
+    # Stock UseMouse switch (authority) and readback (guest) for h2t.ps1 bots (docs/bots.md).
+    $files['dual_aim.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/aim.lua")
     # Last: every sync changes it, so a dual reload always reruns main.lua.
     $synced = [DateTime]::UtcNow.ToString('o')
     $files['dual_build.lua'] = $utf8.GetBytes("return { commit = `"$Build`", synced = `"$synced`" }`n")

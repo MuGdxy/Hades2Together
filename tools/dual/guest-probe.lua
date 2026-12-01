@@ -296,4 +296,17 @@ do
     end
   end
 end
+-- Stock aim mode readback (test-only, docs/bots.md): dual-aim-state.txt only;
+-- the guest gate refuses SetConfigOption UseMouse, so no command file here.
+do
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local Aim = import("dual_aim.lua")
+  local aimStep = Play.step
+  local aim = Aim.new()
+
+  function Play:step(game, menuOpen)
+    aimStep(self, game, menuOpen)
+    pcall(Aim.step, aim, rom.game, root, os.clock(), nil, true)
+  end
+end
 -- END tools/dual/guest-probe.lua

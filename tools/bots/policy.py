@@ -25,6 +25,20 @@ class Params:
     # While swinging, a small stick deflection keeps the hero facing the
     # target (the swing fires along the facing; fight.lua uses 0.2).
     face_scale: float = 0.2
+    # Aim gate: a new press starts only once the snapshot facing (snap2 `a`,
+    # stock GetAngle) is within aim_tolerance degrees of the target
+    # direction; until then the stick (face_scale) turns the hero. After
+    # aim_wait_max seconds unaligned the press goes ahead anyway (counted in
+    # Seat.unaligned) so a stuck facing cannot stall the seat. A hero
+    # without a facing reading presses as before.
+    aim_gate: bool = True
+    aim_tolerance: float = 15.0
+    aim_wait_max: float = 0.5
+    # A wait longer than turn_after uses turn_scale instead of face_scale:
+    # live (docs/bots.md) seat 2 once kept its facing for 1.8 s at 66-140
+    # units while the small stick was held, and swung three times unaligned.
+    turn_after: float = 0.2
+    turn_scale: float = 0.6
     # WeaponStaffSwing* are not FullyAutomatic (one press per swing) and need
     # ChargeTime 0.06 / 0.11 / 0.36 with LockTriggerForCharge (Weapons
     # PlayerWeapons.sjson). Hold 0.2 s, release 0.2 s: one swing per 0.4 s;
@@ -53,11 +67,26 @@ class Seat:
     presses: int = 0
     last_press: float | None = None
     switches: int = 0
+    aim_waits: int = 0        # steps a due press waited for the facing
+    unaligned: int = 0        # presses started after aim_wait_max unaligned
+    wait_since: float | None = None
     extra: dict = field(default_factory=dict)
 
 
 def distance(a, b) -> float:
     return math.hypot(b[0] - a[0], b[1] - a[1])
+
+
+def screen_angle(a, b) -> float:
+    """Degrees of the direction a -> b in the stock angle frame (GetAngle,
+    projectile Angle): world y grows downward, so 90 is up the screen
+    (world_view.lua moves projectiles by x + cos, y - sin)."""
+    return math.degrees(math.atan2(-(b[1] - a[1]), b[0] - a[0])) % 360.0
+
+
+def angle_diff(a: float, b: float) -> float:
+    """Absolute difference of two angles in degrees, 0..180."""
+    return abs((a - b + 180.0) % 360.0 - 180.0)
 
 
 def enemies_of(ents) -> dict:
@@ -76,12 +105,16 @@ def enemies_of(ents) -> dict:
 
 
 def heroes_of(ents) -> dict:
-    """Seat heroes of a snap2 entity list: seat -> (x, y, hp, mhp)."""
+    """Seat heroes of a snap2 entity list: seat -> (x, y, hp, mhp, facing).
+
+    facing is snap2 `a` (stock GetAngle, degrees) or None."""
     out = {}
     for e in ents or ():
         if e.get("c") == "hero" and isinstance(e.get("s"), int) and isinstance(e.get("x"), (int, float)) \
                 and isinstance(e.get("y"), (int, float)):
-            out[e["s"]] = (float(e["x"]), float(e["y"]), e.get("hp"), e.get("mhp"))
+            a = e.get("a")
+            out[e["s"]] = (float(e["x"]), float(e["y"]), e.get("hp"), e.get("mhp"),
+                           float(a) if isinstance(a, (int, float)) else None)
     return out
 
 
@@ -151,7 +184,10 @@ def decide(hero, target, state: Seat, now: float, p: Params) -> tuple[float, flo
     Walk at full stick toward the target until within attack_enter; then face
     it (face_scale) and press Attack2 (mask 2) for `press` seconds every
     `press + release` seconds; walk again once beyond attack_leave. With
-    retreat_hp > 0 and the hero below it, walk straight away instead.
+    aim_gate, a due press waits (stick still turning the hero) until the
+    hero's facing (hero[4]) is within aim_tolerance of the target direction,
+    at most aim_wait_max seconds. With retreat_hp > 0 and the hero below it,
+    walk straight away instead.
     """
     if hero is None or target is None:
         state.mode = "idle"
@@ -178,8 +214,20 @@ def decide(hero, target, state: Seat, now: float, p: Params) -> tuple[float, flo
         state.mode = "approach"
     if state.mode == "approach":
         state.press_until = -1.0
+        state.wait_since = None
         return dx, dy, 0
     if now >= state.next_press and now >= state.press_until:
+        facing = hero[4] if len(hero) >= 5 else None
+        aligned = facing is None or angle_diff(facing, screen_angle(hero, target)) <= p.aim_tolerance
+        if p.aim_gate and not aligned:
+            if state.wait_since is None:
+                state.wait_since = now
+            if now - state.wait_since < p.aim_wait_max:
+                state.aim_waits += 1
+                scale = p.turn_scale if now - state.wait_since >= p.turn_after else p.face_scale
+                return dx * scale, dy * scale, 0
+            state.unaligned += 1
+        state.wait_since = None
         state.press_until = now + p.press
         state.next_press = state.press_until + p.release
         state.presses += 1

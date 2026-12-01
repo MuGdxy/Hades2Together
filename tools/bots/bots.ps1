@@ -7,19 +7,22 @@ function Invoke-BotsAction([string[]]$Words) {
     $op = if ($Words.Count -ge 1) { $Words[0] } else { '' }
     $arguments = @()
     if ($op -ceq 'start') {
-        $seats = '1,2'; $seconds = '120'
+        $seats = '1,2'; $seconds = '120'; $mouse = 'off'; $gate = $true
         for ($i = 1; $i -lt $Words.Count; $i++) {
             if ($Words[$i] -ceq '--seats' -and $i + 1 -lt $Words.Count) { $seats = ($Words[++$i] -replace '[\s,]+', ',').Trim(',') }  # PowerShell passes an unquoted 1,2 as the array "1 2"
             elseif ($Words[$i] -ceq '--seconds' -and $i + 1 -lt $Words.Count) { $seconds = $Words[++$i] }
-            else { throw 'usage: h2t.ps1 bots start [--seats 1,2] [--seconds N]' }
+            elseif ($Words[$i] -ceq '--mouse' -and $i + 1 -lt $Words.Count -and $Words[$i + 1] -cin 'off', 'keep') { $mouse = $Words[++$i] }
+            elseif ($Words[$i] -ceq '--no-aim-gate') { $gate = $false }
+            else { throw 'usage: h2t.ps1 bots start [--seats 1,2] [--seconds N] [--mouse off|keep] [--no-aim-gate]' }
         }
         if ($seats -cnotmatch '\A[12](,[12])?\z') { throw 'seats must be 1, 2 or 1,2.' }
         if ($seconds -cnotmatch '\A[1-9][0-9]{0,3}\z' -or [int]$seconds -gt 1200) { throw 'seconds must be 1-1200.' }
-        $arguments = @('start', '--seats', $seats, '--seconds', $seconds)
+        $arguments = @('start', '--seats', $seats, '--seconds', $seconds, '--mouse', $mouse)
+        if (!$gate) { $arguments += '--no-aim-gate' }
     } elseif ($op -cin 'status', 'stop' -and $Words.Count -eq 1) {
         $arguments = @($op)
     } else {
-        throw 'usage: h2t.ps1 bots start [--seats 1,2] [--seconds N] | status | stop'
+        throw 'usage: h2t.ps1 bots start [--seats 1,2] [--seconds N] [--mouse off|keep] [--no-aim-gate] | status | stop'
     }
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'

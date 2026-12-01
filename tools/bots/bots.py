@@ -19,6 +19,11 @@ Hits per seat come from the authority probe's dual-hits.tsv (stock
 DamageEnemy, triggerArgs.AttackerId -> seat; tools/dual/hits.lua); ev2 `dmg`
 totals are kept as a cross-check. Local fires of seat 2 come from the guest
 probe's dual-probe-state.txt (CurrentRun.WeaponsFiredRecord, padSeq/padApplied).
+Aim: every ev2 `proj` owned by a seat hero is compared with the direction
+to that seat's target (AimTally, aim-<run>.jsonl). `--mouse off` (default)
+writes `usemouse off` to the authority's dual-aim.txt first: stock aims at
+the cursor while UseMouse is true, and /AllowControlHotSwap=false keeps it
+there for a virtual pad (tools/dual/aim.lua).
 No window input, no GUI.
 """
 
@@ -27,6 +32,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import math
 import os
 import socket
 import struct
@@ -270,6 +276,56 @@ def read_fields(path: Path) -> dict:
 # ----------------------------------------------------------------- tallies ----
 
 
+def percentile(values, q: float):
+    """Linear-interpolated percentile of a list (None when empty)."""
+    if not values:
+        return None
+    v = sorted(values)
+    pos = (len(v) - 1) * q
+    lo = int(math.floor(pos))
+    hi = min(lo + 1, len(v) - 1)
+    return v[lo] + (v[hi] - v[lo]) * (pos - lo)
+
+
+class AimTally:
+    """Per seat: the angle between each fired hero projectile (ev2 `proj`
+    `a`, the stock projectile Angle) and the direction from the hero to the
+    seat's target at that moment; also the hero facing (snap2 `a`)."""
+
+    def __init__(self, seats):
+        self.rows = {s: [] for s in seats}
+        self.untargeted = {s: 0 for s in seats}
+
+    def fired(self, event: dict, hero_keys: dict, heroes: dict, enemies: dict, targets: dict, t: float):
+        seat = hero_keys.get(event.get("o"))
+        if seat not in self.rows:
+            return None
+        a = event.get("a")
+        hero = heroes.get(seat)
+        key = targets.get(seat)
+        target = enemies.get(key) if key else None
+        if not isinstance(a, (int, float)) or hero is None or target is None:
+            self.untargeted[seat] += 1
+            return None
+        want = policy.screen_angle(hero, target)
+        facing = hero[4] if len(hero) >= 5 else None
+        row = {"t": round(t, 3), "seat": seat, "proj": event.get("n"), "projAngle": round(float(a) % 360.0, 1),
+               "facing": None if facing is None else round(facing % 360.0, 1), "targetAngle": round(want, 1),
+               "target": key, "distance": round(policy.distance(hero, target), 1),
+               "diff": round(policy.angle_diff(float(a), want), 1)}
+        self.rows[seat].append(row)
+        return row
+
+    def summary(self, seat) -> dict:
+        diffs = [r["diff"] for r in self.rows.get(seat, [])]
+
+        def r1(v):
+            return None if v is None else round(v, 1)
+        return {"fired": len(diffs), "untargeted": self.untargeted.get(seat, 0), "median": r1(percentile(diffs, 0.5)),
+                "p90": r1(percentile(diffs, 0.9)), "max": r1(max(diffs) if diffs else None),
+                "within15": sum(1 for d in diffs if d <= 15), "within30": sum(1 for d in diffs if d <= 30)}
+
+
 class Tally:
     """Per seat hits from dual-hits.tsv, ev2 dmg totals, the distinct-target clock."""
 
@@ -337,6 +393,18 @@ def parse_seats(text: str) -> list[int]:
     return seats
 
 
+def set_mouse(info: dict, mode: str, only=("authority",)):
+    """Queue `usemouse on|off` for the authority's aim probe (tools/dual/aim.lua).
+
+    Only the authority: the guest's default-deny gate refuses SetConfigOption
+    UseMouse (a player setting) and counts it in gatePersist, and the guest's
+    local hero does not deal the seat's damage. The guest probe only reads
+    the value back."""
+    for name in only:
+        with open(info[name] / "dual-aim.txt", "a", encoding="ascii") as f:
+            f.write(f"usemouse {mode}\n")
+
+
 def write_json(path: Path, value):
     temp = path.with_suffix(path.suffix + ".tmp")
     temp.write_text(json.dumps(value, indent=1, sort_keys=False), encoding="utf-8")
@@ -357,7 +425,7 @@ def run(args) -> int:
     stop_path = out_dir / "stop.txt"
     if stop_path.exists():
         stop_path.unlink()
-    p = policy.Params()
+    p = policy.Params(aim_gate=not args.no_aim_gate)
     seats = {s: policy.Seat() for s in seats_wanted}
     outputs = {}
     if 1 in seats:
@@ -370,6 +438,14 @@ def run(args) -> int:
     probe_path = info["guest"] / "dual-probe-state.txt"
     probe_start = read_fields(probe_path)
     tally = Tally(seats_wanted)
+    aim = AimTally(seats_wanted)
+    aim_path = out_dir / f"aim-{run_id}.jsonl"
+    aim_state = {"authority": info["authority"] / "dual-aim-state.txt", "guest": info["guest"] / "dual-aim-state.txt"}
+    # The stock value before this run; restored at the end so a later normal
+    # game exit cannot write UseMouse=false back into the settings file.
+    mouse_before = {k: read_fields(v).get("useMouse") for k, v in aim_state.items()}
+    if args.mouse == "off":
+        set_mouse(info, "off")
     watch = Watch(info["host"], info["port"])
     started = time.time()
     t0 = time.monotonic()
@@ -380,6 +456,8 @@ def run(args) -> int:
     distances = {s: None for s in seats}
     room = None
     timeline = open(timeline_path, "a", encoding="utf-8")
+    aim_log = open(aim_path, "a", encoding="utf-8")
+    targets: dict = {}
 
     def status(now_m: float, final: bool = False) -> dict:
         probe = read_fields(probe_path)
@@ -423,6 +501,10 @@ def run(args) -> int:
                 tally.time["twoPlusAttackingDistinct"] / tally.time["twoPlusAttackingBoth"], 3)
             if tally.time["twoPlusAttackingBoth"] > 0 else None,
             "guest": guest, "timeline": str(timeline_path), "params": vars(p),
+            "aim": {"mouse": args.mouse, "file": str(aim_path), "useMouseBefore": mouse_before,
+                    "useMouse": {k: read_fields(v).get("useMouse") for k, v in aim_state.items()},
+                    "seats": {str(s): dict(aim.summary(s), waits=seats[s].aim_waits, unaligned=seats[s].unaligned)
+                              for s in seats}},
         }
 
     try:
@@ -447,9 +529,16 @@ def run(args) -> int:
             # Every unit key, alive or not: a dmg event may name a unit that
             # dies before it is ever seen alive.
             enemy_keys |= {e["k"] for e in ents if e.get("c") == "unit" and "k" in e}
+            heroes = policy.heroes_of(ents)
+            hero_keys = {e["k"]: e["s"] for e in ents if e.get("c") == "hero" and isinstance(e.get("s"), int)}
             for e in events:
                 if e.get("k") == "dmg":
                     tally.dmg(e, enemy_keys)
+                elif e.get("k") == "proj":
+                    # The targets of the previous step: the press that fired this.
+                    row = aim.fired(e, hero_keys, heroes, enemies, targets, now - t0)
+                    if row:
+                        aim_log.write(json.dumps(row) + "\n")
             for line in hits_tail.lines():
                 h = parse_hit(line)
                 if h:
@@ -466,7 +555,6 @@ def run(args) -> int:
                     break
             else:
                 cleared_at = None
-            heroes = policy.heroes_of(ents)
             waiting = r.get("sync") == "waiting"
             targets = policy.assign(heroes, {} if waiting else enemies, seats, now - t0, p)
             for s, state in seats.items():
@@ -490,6 +578,8 @@ def run(args) -> int:
                 timeline.flush()
             time.sleep(max(0.0, STEP - (time.monotonic() - now)))
     finally:
+        if args.mouse == "off":
+            set_mouse(info, "on", only=[k for k in ("authority",) if mouse_before.get(k) == "true"])
         for s, out in outputs.items():
             try:
                 if s == 2:
@@ -509,6 +599,7 @@ def run(args) -> int:
         write_json(state_path, final)
         timeline.write(json.dumps({"final": final}) + "\n")
         timeline.close()
+        aim_log.close()
     print(json.dumps(final, indent=1))
     return 0
 
@@ -548,8 +639,9 @@ def start(args) -> int:
     flags = 0
     if os.name == "nt":
         flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW
+    extra = ["--mouse", args.mouse] + (["--no-aim-gate"] if args.no_aim_gate else [])
     process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "run", "--seats", args.seats,
-                                "--seconds", str(args.seconds)], stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+                                "--seconds", str(args.seconds)] + extra, stdout=log, stderr=log, stdin=subprocess.DEVNULL,
                                creationflags=flags, close_fds=True)
     pid_path.write_text(f"{process.pid}\n")
     print(json.dumps({"started": True, "pid": process.pid, "seats": parse_seats(args.seats), "seconds": args.seconds,
@@ -613,6 +705,9 @@ def main(argv=None) -> int:
         sp = sub.add_parser(name)
         sp.add_argument("--seats", default="1,2")
         sp.add_argument("--seconds", type=float, default=120.0)
+        sp.add_argument("--mouse", choices=("off", "keep"), default="off",
+                        help="off: stock UseMouse false on both instances first (default); keep: leave it")
+        sp.add_argument("--no-aim-gate", action="store_true", help="press without waiting for the facing (old policy)")
     sub.add_parser("status")
     sub.add_parser("stop")
     args = parser.parse_args(argv)

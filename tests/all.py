@@ -127,6 +127,7 @@ MANIFEST: list[Test] = [
     Test("lua/trace_info", "offline", [[LUA, "tests/trace_info.lua", "{tmp}"]]),
     lua("dual_god"),
     lua("dual_hits"),
+    lua("dual_aim"),
     lua("dual_reset"),
     Test(
         "powershell/dual_fastloop",

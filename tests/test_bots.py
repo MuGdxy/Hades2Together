@@ -108,7 +108,9 @@ class AssignTest(unittest.TestCase):
         ]
         self.assertEqual(sorted(policy.enemies_of(ents)), ["1:3"])
         self.assertEqual(policy.enemies_of(ents)["1:3"], (1.0, 2.0, 50, 50, "Brawler"))
-        self.assertEqual(policy.heroes_of(ents), {1: (10.0, 20.0, 30, 30), 2: (30.0, 40.0, None, None)})
+        self.assertEqual(policy.heroes_of(ents), {1: (10.0, 20.0, 30, 30, None), 2: (30.0, 40.0, None, None, None)})
+        ents[0]["a"] = 147.5
+        self.assertEqual(policy.heroes_of(ents)[1], (10.0, 20.0, 30, 30, 147.5))
 
 
 class DecideTest(unittest.TestCase):
@@ -166,6 +168,111 @@ class DecideTest(unittest.TestCase):
         # Retreat off by default even at low HP.
         mx, _, _ = policy.decide((0.0, 0.0, 5, 30), (100.0, 0.0), policy.Seat(), 1.0, self.p)
         self.assertAlmostEqual(mx, 0.2)
+
+
+class AimTest(unittest.TestCase):
+    """Stock angle frame and the aim gate (docs/bots.md, Aim)."""
+
+    def setUp(self):
+        self.p = policy.Params()
+
+    def test_screen_angle_frame(self):
+        # world y grows downward; stock angle 90 is up the screen.
+        self.assertAlmostEqual(policy.screen_angle((0, 0), (10, 0)), 0.0)
+        self.assertAlmostEqual(policy.screen_angle((0, 0), (0, -10)), 90.0)
+        self.assertAlmostEqual(policy.screen_angle((0, 0), (-10, 0)), 180.0)
+        self.assertAlmostEqual(policy.screen_angle((0, 0), (0, 10)), 270.0)
+        self.assertAlmostEqual(policy.angle_diff(350, 10), 20.0)
+        self.assertAlmostEqual(policy.angle_diff(148, -28), 176.0)
+        self.assertAlmostEqual(policy.angle_diff(0, 180), 180.0)
+
+    def test_unaligned_facing_turns_without_pressing(self):
+        s = policy.Seat()
+        # Target straight right (angle 0); hero faces 148 (the live seat 1 cursor angle).
+        mx, my, b = policy.decide((0.0, 0.0, 30, 30, 148.0), (150.0, 0.0), s, 5.0, self.p)
+        self.assertEqual(s.mode, "attack")
+        self.assertEqual(b, 0)
+        self.assertAlmostEqual(mx, self.p.face_scale)
+        self.assertAlmostEqual(my, 0.0)
+        self.assertEqual((s.presses, s.aim_waits), (0, 1))
+        # Facing now within tolerance: the press starts this step.
+        mx, my, b = policy.decide((0.0, 0.0, 30, 30, 10.0), (150.0, 0.0), s, 5.05, self.p)
+        self.assertEqual(b, 2)
+        self.assertEqual((s.presses, s.unaligned, s.wait_since), (1, 0, None))
+        # A press already held is not cut by a later facing change.
+        self.assertEqual(policy.decide((0.0, 0.0, 30, 30, 90.0), (150.0, 0.0), s, 5.15, self.p)[2], 2)
+
+    def test_long_wait_turns_harder(self):
+        s = policy.Seat()
+        hero = (0.0, 0.0, 30, 30, 148.0)
+        mx, _, b = policy.decide(hero, (150.0, 0.0), s, 1.0, self.p)
+        self.assertAlmostEqual(mx, self.p.face_scale)
+        mx, _, b = policy.decide(hero, (150.0, 0.0), s, 1.0 + self.p.turn_after + 1e-6, self.p)
+        self.assertEqual(b, 0)
+        self.assertAlmostEqual(mx, self.p.turn_scale)
+        # Aligned again: the press goes out with the small facing stick.
+        mx, _, b = policy.decide((0.0, 0.0, 30, 30, 5.0), (150.0, 0.0), s, 1.3, self.p)
+        self.assertEqual(b, 2)
+        self.assertAlmostEqual(mx, self.p.face_scale)
+
+    def test_wait_is_bounded(self):
+        s = policy.Seat()
+        hero = (0.0, 0.0, 30, 30, 148.0)
+        self.assertEqual(policy.decide(hero, (150.0, 0.0), s, 1.0, self.p)[2], 0)
+        self.assertEqual(policy.decide(hero, (150.0, 0.0), s, 1.0 + self.p.aim_wait_max - 0.01, self.p)[2], 0)
+        self.assertEqual(policy.decide(hero, (150.0, 0.0), s, 1.0 + self.p.aim_wait_max, self.p)[2], 2)
+        self.assertEqual((s.presses, s.unaligned), (1, 1))
+
+    def test_gate_off_or_unknown_facing_presses_at_once(self):
+        s = policy.Seat()
+        off = policy.Params(aim_gate=False)
+        self.assertEqual(policy.decide((0.0, 0.0, 30, 30, 148.0), (150.0, 0.0), s, 1.0, off)[2], 2)
+        s = policy.Seat()
+        self.assertEqual(policy.decide((0.0, 0.0, 30, 30, None), (150.0, 0.0), s, 1.0, self.p)[2], 2)
+
+    def test_approach_clears_a_pending_wait(self):
+        s = policy.Seat()
+        policy.decide((0.0, 0.0, 30, 30, 148.0), (150.0, 0.0), s, 1.0, self.p)
+        self.assertIsNotNone(s.wait_since)
+        policy.decide((0.0, 0.0, 30, 30, 148.0), (400.0, 0.0), s, 1.1, self.p)
+        self.assertEqual(s.mode, "approach")
+        self.assertIsNone(s.wait_since)
+
+    def test_aim_tally(self):
+        tally = bots.AimTally([1, 2])
+        heroes = {1: (0.0, 0.0, 30, 30, 148.0), 2: (0.0, 0.0, 30, 30, 0.0)}
+        enemies = {"e1": (100.0, 0.0, 10, 10, "Brawler"), "e2": (0.0, 100.0, 10, 10, "Guard")}
+        keys = {"2:1": 1, "2:41": 2}
+        targets = {1: "e1", 2: "e2"}
+        row = tally.fired({"k": "proj", "o": "2:1", "a": 148.0, "n": "ProjectileStaffSwing1"}, keys, heroes, enemies,
+                          targets, 1.0)
+        self.assertEqual((row["seat"], row["diff"], row["targetAngle"], row["facing"]), (1, 148.0, 0.0, 148.0))
+        tally.fired({"o": "2:41", "a": 265.0, "n": "ProjectileStaffSwing1"}, keys, heroes, enemies, targets, 1.1)
+        tally.fired({"o": "2:41", "a": 275.0}, keys, heroes, enemies, targets, 1.2)
+        tally.fired({"o": "2:41", "a": 300.0}, keys, heroes, enemies, targets, 1.3)
+        self.assertIsNone(tally.fired({"o": "2:9", "a": 0.0}, keys, heroes, enemies, targets, 1.4))  # not a seat
+        self.assertIsNone(tally.fired({"o": "2:41", "a": 0.0}, keys, heroes, enemies, {2: None}, 1.5))
+        two = tally.summary(2)
+        self.assertEqual((two["fired"], two["untargeted"], two["median"], two["within15"], two["within30"]),
+                         (3, 1, 5.0, 2, 3))
+        self.assertAlmostEqual(two["p90"], 5 + (30 - 5) * 0.8)
+        self.assertEqual(tally.summary(1)["median"], 148.0)
+        self.assertIsNone(bots.percentile([], 0.5))
+
+
+class MouseSwitchTest(unittest.TestCase):
+    def test_set_mouse_appends_authority_commands_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            info = {"authority": Path(d) / "a", "guest": Path(d) / "g"}
+            for p in info.values():
+                p.mkdir()
+            bots.set_mouse(info, "off")
+            bots.set_mouse(info, "on")
+            self.assertEqual((info["authority"] / "dual-aim.txt").read_text(), "usemouse off\nusemouse on\n")
+            # The guest gate refuses SetConfigOption UseMouse: never written.
+            self.assertFalse((info["guest"] / "dual-aim.txt").exists())
+            bots.set_mouse(info, "on", only=[])
+            self.assertEqual((info["authority"] / "dual-aim.txt").read_text(), "usemouse off\nusemouse on\n")
 
 
 class OutputTest(unittest.TestCase):

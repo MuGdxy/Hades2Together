@@ -20,6 +20,8 @@
 
 协议 V1 的唯一运行时动作表是 [src/protocol/actions.lua](../src/protocol/actions.lua)。位值依次为 `Attack1=1`、`Attack2=2`、`Attack3=4`、`Rush=8`、`Use=16`、`Shout=32`、`Select=64`、`Cancel=128`。这些名字在 Steam v1.143476 安装目录的 `Content/Scripts/MetaUpgradeCardUpgradeScreenLogic.lua` 中作为控制名出现。本机读回采样数字方向、`Attack1`、`Attack2` 和 `Use`。瞄准轴及未采集的轴用零表示。
 
+出招方向由原版决定，就是英雄的当前朝向。`aimX/aimY` 不进入原版：两个采样器都拒绝非零瞄准轴。原版配置项 `UseMouse` 为假时，朝向跟随移动摇杆；为真时，原版让英雄朝鼠标光标出招（`WeaponLogic.lua`、`SpellLogic.lua`）。H2T 以 `/AllowControlHotSwap=false` 启动，原版不再按最后使用的设备切换 `UseMouse`。所以首席用 `input 1 …` 驱动虚拟手柄时，如果 `UseMouse` 仍为真，就会一直朝光标方向出招。访客席在权威上只有手柄，按摇杆转向。真实首席用键鼠时朝鼠标出招是原版行为，不改。测试工具 `bots` 在 dual 中临时关掉 `UseMouse`，运行结束后恢复，见[两席自动打怪](bots.md)“出招方向”。
+
 首席倒下时，已连接且存活的访客可走到出口或开门所需的奖励旁，按 `Use` 交互。权威选择 150 单位内最近的可用目标，出口仍由原版检查清怪、奖励和费用。玩家终端使用 `input 0 0 Use`，再发 `input 0 0` 松开。若拾取打开原版祝福菜单，按住上或下并按 `Use` 可移动一项，单按 `Use` 确认当前项。
 
 客户端通过 `Input.frame` 构造同一种状态。权威按连接检查席位，拒绝未知位、额外字段及重复或倒序序号，再用自己的 tick 提交给 `Engine.PushInput`。本地 `input` 和 `play` 也经 `Input.frame` 提交给该引擎入口。同一席位的本地序号在两种命令间连续。播放文件继续使用 `席位 moveX moveY 秒数` 与可选的 `name 席位 名字`，格式错误或轴值越界的播放行会被跳过。
