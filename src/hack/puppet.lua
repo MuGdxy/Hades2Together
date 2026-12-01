@@ -117,8 +117,10 @@ local function loadPackages(state, g, name)
   end
 end
 
+-- H2TView marks a view spawn for the guest gate's spawn watch (Gate.SPAWN_WATCH
+-- strips it before the engine sees the arguments).
 local function spawnObstacle(g, name, x, y)
-  return g.SpawnObstacle({ Name = name, Group = "Standing", LocationX = x, LocationY = y })
+  return g.SpawnObstacle({ Name = name, Group = "Standing", LocationX = x, LocationY = y, H2TView = true })
 end
 
 -- Only an existing local id whose name reads back equal to the authority's.
@@ -139,12 +141,13 @@ function Puppet.drawable(ent)
 end
 
 local function create(state, g, ent, anchor)
-  local p = { k = ent.k, c = ent.c, n = ent.n, authorityId = ent.id, animCalls = 0, clips = {} }
+  local p = { k = ent.k, c = ent.c, n = ent.n, sub = ent.sub, authorityId = ent.id, animCalls = 0, clips = {} }
   if ent.c == "obj" and nativeObject(state, g, ent) then
     -- A map object: never created or destroyed by the view.
     p.id, p.native = ent.id, true
     try(state, "Activate", g.Activate, { Id = ent.id })
     p.isolation = Puppet.disarm(state, g, ent.id)
+    Puppet.nativeBody(state, g, p, ent.st)
     return p
   end
   if ent.c == "obj" and not (ent.n and ent.x and ent.y) then
@@ -161,7 +164,7 @@ local function create(state, g, ent, anchor)
   if state.report then state.report(("spawn k=%s c=%s n=%s"):format(ent.k, ent.c, tostring(ent.n))) end
   if ent.c == "unit" then
     loadPackages(state, g, ent.n)
-    id = g.SpawnUnit({ Name = ent.n, Group = "Standing", DestinationId = anchor })
+    id = g.SpawnUnit({ Name = ent.n, Group = "Standing", DestinationId = anchor, H2TView = true })
   elseif ent.c == "hero" then
     id = spawnObstacle(g, "BlankObstacle", x, y)
     if present(g, id) then
@@ -191,7 +194,7 @@ end
 -- name label, the local hero the seat arrow, both made by hack/nameplates.lua
 -- and attached to that Thing. A label goes with its Thing.
 local function dropLabel(g, label)
-  if label and present(g, label.id) then g.Destroy({ Id = label.id }) end
+  if label and present(g, label.id) and type(g.Destroy) == "function" then pcall(g.Destroy, { Id = label.id }) end
 end
 
 local function makeLabel(state, g, target, text, kind)
@@ -205,9 +208,17 @@ local function makeLabel(state, g, target, text, kind)
   return { id = id, text = text, attachedTo = target, kind = kind }
 end
 
--- The name label of a peer hero puppet; replaced when the name changes.
+-- The name label of a peer hero puppet; replaced when the name changes and
+-- removed when the seat has no name any more.
 function Puppet.label(state, g, p, text)
-  if type(text) ~= "string" then return end
+  if type(text) ~= "string" then
+    if p.label then
+      dropLabel(g, p.label)
+      p.label = nil
+      state.labelsDropped = (state.labelsDropped or 0) + 1
+    end
+    return
+  end
   local label = p.label
   if label and (label.text ~= text or label.attachedTo ~= p.id or not present(g, label.id)) then
     dropLabel(g, label)
@@ -219,6 +230,12 @@ end
 
 -- The seat arrow on the local hero (as the stock nameplates' arrowOnly).
 function Puppet.ownMarker(state, g, heroId, text)
+  if type(text) ~= "string" and state.own then
+    -- The seat lost its name: its arrow goes too (R9).
+    dropLabel(g, state.own)
+    state.own = nil
+    state.labelsDropped = (state.labelsDropped or 0) + 1
+  end
   if type(text) ~= "string" or not present(g, heroId) then return end
   local own = state.own
   if own and (own.attachedTo ~= heroId or not present(g, own.id)) then
@@ -331,10 +348,50 @@ function Puppet.place(state, g, p, x, y, angle)
   end
 end
 
+-- Resource names a loaded stock data record of this entity names: every
+-- string value of its record (two levels deep). Lua cannot list the SJSON
+-- animations; a clip its own stock data names is the check available.
+local DATA = { unit = { "EnemyData" }, obj = { "ObstacleData", "ConsumableData", "LootData" } }
+function Puppet.dataNames(state, g, p)
+  state.dataNames = state.dataNames or {}
+  local key = tostring(p.c) .. ":" .. tostring(p.n)
+  local names = state.dataNames[key]
+  if names then return names end
+  names = {}
+  local function collect(value, depth)
+    if type(value) == "string" then names[value] = true
+    elseif type(value) == "table" and depth > 0 then
+      for _, child in pairs(value) do collect(child, depth - 1) end
+    end
+  end
+  for _, tableName in ipairs(DATA[p.c] or {}) do
+    local data = type(g[tableName]) == "table" and type(p.n) == "string" and g[tableName][p.n]
+    if type(data) == "table" then collect(data, 2) end
+  end
+  state.dataNames[key] = names
+  return names
+end
+
+-- Verified: named by the entity's stock data (Puppet.dataNames). An unverified
+-- clip only plays on a Thing the view spawned itself; a native map object
+-- taken over by the view never gets one (refused nativeClip).
+function Puppet.verifiedClip(state, g, p, clip)
+  return type(clip) == "string" and Puppet.dataNames(state, g, p)[clip] == true
+end
+
 -- Animations restart on SetAnimation, so only a clip change calls it.
 function Puppet.anim(state, g, p, clip, speed)
-  if p.clip == clip then return false end
-  state.clipsUnverified = (state.clipsUnverified or 0) + 1
+  if p.clip == clip or type(clip) ~= "string" then return false end
+  local verified = Puppet.verifiedClip(state, g, p, clip)
+  if not verified and p.native then
+    refused(state, "nativeClip")
+    return false
+  end
+  if verified then
+    state.clipsVerified = (state.clipsVerified or 0) + 1
+  else
+    state.clipsUnverified = (state.clipsUnverified or 0) + 1
+  end
   local args = { DestinationId = p.id, Name = clip }
   if speed and speed ~= 1 then args.SpeedMultiplier = speed end
   g.SetAnimation(args)
@@ -346,7 +403,13 @@ end
 
 -- fx events (docs/view-protocol.md): op create/stop/alpha/scale/color.
 function Puppet.effect(state, g, p, ev)
+  if p.native then refused(state, "nativeFx"); return end
   local op, fn, args = ev.op or "create", nil, nil
+  if op == "create" or op == "stop" then
+    -- Only on a view-spawned Thing; counted verified or not (Puppet.dataNames).
+    local field = Puppet.verifiedClip(state, g, p, ev.name) and "fxVerified" or "fxUnverified"
+    state[field] = (state[field] or 0) + 1
+  end
   if op == "create" then fn, args = g.CreateAnimation, { Name = ev.name, DestinationId = p.id, Group = ev.g }
   elseif op == "stop" then fn, args = g.StopAnimation, { Name = ev.name, DestinationId = p.id }
   elseif op == "alpha" then fn, args = g.SetAlpha, { Id = p.id, Fraction = ev.val, Duration = ev.dur }
@@ -363,11 +426,36 @@ end
 
 -- Object state such as an exit door's lock. The unlocked look is the stock
 -- UnlockedAnimation of that obstacle.
+-- R6: a native map object taken over by the view takes no local hit (the
+-- authority settles hits: TriggerOnHit off on a breakable, the one kind with
+-- a Life block, 1_BaseVulnerableObstacle) and once the authority reports it
+-- broken it is hidden and stops neither units nor projectiles.
+function Puppet.nativeBody(state, g, p, st)
+  if not p.native then return end
+  local body = p.body or {}
+  p.body = body
+  if p.sub == "breakable" and body.triggerOnHit == nil then
+    if state.report then state.report(("native body k=%s id=%s TriggerOnHit off"):format(p.k, tostring(p.id))) end
+    local done = try(state, "SetLifeProperty", g.SetLifeProperty,
+      { DestinationId = p.id, Property = "TriggerOnHit", Value = false, DataValue = true })
+    body.triggerOnHit = not done
+  end
+  if st == "broken" and not body.broken then
+    body.broken = true
+    body.stopsUnits = not try(state, "SetThingProperty", g.SetThingProperty,
+      { DestinationId = p.id, Property = "StopsUnits", Value = false })
+    body.stopsProjectiles = not try(state, "SetThingProperty", g.SetThingProperty,
+      { DestinationId = p.id, Property = "StopsProjectiles", Value = false })
+    body.hidden = try(state, "SetAlpha", g.SetAlpha, { Id = p.id, Fraction = 0, Duration = 0 })
+  end
+end
+
 function Puppet.objectState(state, g, p, st)
   if st == nil or st == p.st then return end
   local previous = p.st
   p.st = st
   p.stateChanges = (p.stateChanges or 0) + (previous ~= nil and 1 or 0)
+  Puppet.nativeBody(state, g, p, st)
   local data = type(g.ObstacleData) == "table" and g.ObstacleData[p.n]
   if st == "unlocked" and type(data) == "table" and data.UnlockedAnimation then
     Puppet.anim(state, g, p, data.UnlockedAnimation)
@@ -404,6 +492,9 @@ function Puppet.projectileGraphic(state, g, name)
   state.graphics[name] = graphic or name
   state.graphicSource = state.graphicSource or {}
   state.graphicSource[name] = graphic and "data" or "name"
+  -- The fallback (the projectile name as a clip) is unverified; it only plays
+  -- on the view's own BlankObstacle.
+  if not graphic then state.graphicsUnverified = (state.graphicsUnverified or 0) + 1 end
   return state.graphics[name]
 end
 
@@ -450,6 +541,18 @@ function Puppet.readback(g, p)
     scale = read(g, "GetThingDataValue", { Id = p.id, Property = "Scale" }) }
 end
 
+-- Engine readback of a native object's collision and hit switches (R6).
+function Puppet.bodyFields(g, p)
+  local stopsUnits = read(g, "GetThingDataValue", { Id = p.id, Property = "StopsUnits" })
+  local stopsProjectiles = read(g, "GetThingDataValue", { Id = p.id, Property = "StopsProjectiles" })
+  local triggerOnHit = "none"
+  if p.sub == "breakable" then triggerOnHit = tostring(read(g, "GetLifeDataValue", { Id = p.id, Property = "TriggerOnHit" })) end
+  local body = p.body or {}
+  return ("sub=%s gStopsUnits=%s gStopsProjectiles=%s gTriggerOnHit=%s bodyBroken=%s bodyHidden=%s"):format(
+    tostring(p.sub), tostring(stopsUnits), tostring(stopsProjectiles), triggerOnHit, tostring(body.broken == true),
+    tostring(body.hidden == true))
+end
+
 -- Label text in a status line: spaces, '%' and '=' are percent-encoded.
 local function encode(text)
   return (tostring(text):gsub("[%%%s=]", function(c) return ("%%%02X"):format(c:byte()) end))
@@ -475,9 +578,10 @@ function Puppet.lines(state, g, lines)
   local refusals = {}
   for why, n in pairs(state.refused or {}) do refusals[#refusals + 1] = why .. ":" .. n end
   table.sort(refusals)
-  lines[#lines + 1] = ("puppets count=%d spawned=%d destroyed=%d rebuilds=%d inst=%s corrections=%d refused=%s clipsUnverified=%d"):format(
+  lines[#lines + 1] = ("puppets count=%d spawned=%d destroyed=%d rebuilds=%d inst=%s corrections=%d refused=%s clipsUnverified=%d clipsVerified=%d fxVerified=%d fxUnverified=%d graphicsUnverified=%d labelsDropped=%d"):format(
     #keys, state.spawned, state.destroyed, state.rebuilds, tostring(state.inst), state.corrections or 0,
-    #refusals > 0 and table.concat(refusals, ",") or "none", state.clipsUnverified or 0)
+    #refusals > 0 and table.concat(refusals, ",") or "none", state.clipsUnverified or 0, state.clipsVerified or 0,
+    state.fxVerified or 0, state.fxUnverified or 0, state.graphicsUnverified or 0, state.labelsDropped or 0)
   for _, k in ipairs(keys) do
     local p = state.byKey[k]
     local r = Puppet.readback(g, p)
@@ -493,6 +597,7 @@ function Puppet.lines(state, g, lines)
       num(r.angle, "%.1f"), tostring(r.exists), tostring(r.graphic), num(r.scale, "%.3f"),
       tostring(p.clip), p.animCalls, tostring(p.st), tostring(p.graphic and (p.graphic .. "/" .. state.graphicSource[p.n])), #isolation > 0 and table.concat(isolation, ",") or "none")
       .. (p.c == "hero" and (" " .. Puppet.labelFields(g, p.label, p.id)) or "")
+      .. (p.native and (" " .. Puppet.bodyFields(g, p)) or "")
   end
   if state.ownHero then
     lines[#lines + 1] = ("ownHero id=%s %s"):format(tostring(state.ownHero), Puppet.labelFields(g, state.own, state.ownHero))

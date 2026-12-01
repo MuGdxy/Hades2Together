@@ -9,6 +9,26 @@ local View = import("client/view.lua")
 local Client = {}
 Client.__index = Client
 
+-- D040: the only message types a play client sends to the authority, by
+-- purpose. Any other type is refused before it reaches the socket and
+-- counted (view status line viewSend).
+Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", boon = "choice", wallet = "choice",
+  ["hub-quest"] = "choice" }
+
+-- Wraps stream:send with the whitelist and the per-type counts.
+function Client.guard(stream, sent)
+  local send = stream.send
+  stream.send = function(self, t, msg, ...)
+    if not Client.SEND[t] then
+      sent.refused[tostring(t)] = (sent.refused[tostring(t)] or 0) + 1
+      return nil, "message type not allowed: " .. tostring(t)
+    end
+    sent.allowed[t] = (sent.allowed[t] or 0) + 1
+    return send(self, t, msg, ...)
+  end
+  return stream
+end
+
 -- view: a client/view.lua state. The client then declares view=2 in hello and
 -- hands snap2/ev2 to it.
 function Client.connect(socket, port, name, address, background, view)
@@ -20,13 +40,15 @@ function Client.connect(socket, port, name, address, background, view)
   if not stream then
     return nil, err
   end
+  local sent = { allowed = {}, refused = {} }
+  Client.guard(stream, sent)
   stream:send("hello", hello)
   if not stream.connectBy then stream:flush() end
   if stream.closed then
     return nil, stream.closed
   end
-  if view then View.reset(view) end
-  local client = setmetatable({ transport = stream, socket = socket, seq = 0, tick = 0, view = view }, Client)
+  if view then View.reset(view); view.sent = sent end
+  local client = setmetatable({ transport = stream, socket = socket, seq = 0, tick = 0, view = view, sent = sent }, Client)
   -- Room-entry barrier (D036): view.lua reports each frame in which the local
   -- map matches the newest authority room; poll sends roomReady once the local
   -- load of that room also finished (GuestStartRoom).
@@ -175,15 +197,18 @@ function Client:poll()
 end
 
 -- Sends roomReady for an authority room instance this client received in
--- snap2 once the local copy of that room finished loading: Gate.follow's
--- LoadMap ran and GuestStartRoom marked the current room record
--- (Gate.started). Once per instance. The seat alignment is not required: the
--- authority spawns this seat's unit only after its StartRoom input block ends.
+-- snap2 once the local copy of that room finished loading for that instance:
+-- the view bound the record of its Gate.follow to the instance and stream
+-- (Gate.bind) and GuestStartRoom finished with every critical step
+-- (Gate.started). A failed hero setup or a record of an earlier instance of
+-- the same map never qualifies. Once per instance. The seat alignment is not
+-- required: the authority spawns this seat's unit only after its StartRoom
+-- input block ends.
 function Client:checkRoomReady()
   local pending = self.loadedRoom
   if not pending or not self.playerId then return end
   if self.roomReadyInst == pending.inst then self.loadedRoom = nil; return end
-  if not Gate.started(pending.g, pending.name) then return end
+  if not Gate.started(pending.g, pending.name, pending.inst, self.view and self.view.stream) then return end
   if self:sendRoomReady(pending.inst) then
     self.roomReadyInst, self.roomReadyAt, self.loadedRoom = pending.inst, self.socket.gettime(), nil
   end

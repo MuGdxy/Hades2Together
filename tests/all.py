@@ -174,6 +174,7 @@ MANIFEST: list[Test] = [
     lua("stock_primary_down", SCRIPTS),
     lua("stock_quest_cashout", SCRIPTS),
     lua("challenge_guest_gate", SCRIPTS),
+    lua("challenge_guest_gate_recheck", SCRIPTS),
     lua("guest_gate_retail", SCRIPTS),
     # ---- tests that need evidence this repository cannot ship --------------
     skip("lua/campaign_chaos_secret_exit", "local", FROZEN_LEDGER),

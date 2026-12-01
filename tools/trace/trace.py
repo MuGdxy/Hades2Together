@@ -422,9 +422,39 @@ def parse_status(text: str):
             status["puppets"].append(fields)
         elif words[0] == "ownHero":
             status["ownHero"] = fields
-        elif words[0] in ("ownSeat", "ownInput"):
+        elif words[0] in ("ownSeat", "ownInput", "viewLocal", "viewSend", "gatePersist", "gatePlatform", "gateLocal",
+                          "gateConfig", "gateStart"):
             status[words[0]] = fields
     return status
+
+
+def isolation(status, records, seat):
+    """D040 readbacks of one view-status.txt: display only from the authority
+    (local visible gameplay objects are the local hero, puppets or native
+    objects the view took over), zero persistence and zero platform calls,
+    and only whitelisted message types sent. Returns (summary, failures)."""
+    failures = []
+    local = status.get("viewLocal")
+    if local is None:
+        failures.append("no viewLocal line (local objects not read back)")
+    elif local.get("subset") != "true":
+        failures.append(f"local gameplay objects not from the authority: {local.get('ids')}")
+    for line in ("gatePersist", "gatePlatform"):
+        fields = status.get(line)
+        if fields is None:
+            failures.append(f"no {line} line")
+        elif fields.get("total") != "0":
+            failures.append(f"{line} total {fields.get('total')}: {fields}")
+    send = status.get("viewSend")
+    if send is not None and send.get("refused") not in (None, "none"):
+        failures.append(f"messages refused by the whitelist: {send.get('refused')}")
+    return {"local": local, "persist": status.get("gatePersist"), "platform": status.get("gatePlatform"),
+            "send": send, "config": status.get("gateConfig"), "localSpawn": status.get("gateLocal")}, failures
+
+
+def own_hero_keys(records, seat):
+    return {e["k"] for _, _, msg in records if msg.get("t") == "snap2"
+            for e in msg.get("ents", []) if e.get("c") == "hero" and e.get("s") == seat}
 
 
 def own_check(status) -> tuple[dict | None, list[str]]:
@@ -520,6 +550,7 @@ def check(args) -> int:
     render_tick = float(status["view"]["renderTick"])
     seat = header["seat"]
     current = [s for s in snaps if s["time"] <= render_time][-1]
+    own_keys = own_hero_keys(records, seat)
     clips, live, moving = {}, {}, {}
     # The view's rule (client/view.lua): an anim event sets the clip; a hero's
     # authority velocity switching between moving and still sets Run/Idle.
@@ -537,7 +568,10 @@ def check(args) -> int:
             if ev["k"] == "anim":
                 clips[ev["e"]] = ev["clip"]
             elif ev["k"] == "proj":
-                live[ev["p"]] = ev
+                # The seat's own projectiles are the local hero's (prediction
+                # display): the view draws no puppet for them.
+                if ev.get("o") is None or ev.get("o") not in own_keys:
+                    live[ev["p"]] = ev
             elif ev["k"] == "pend":
                 live.pop(ev["p"], None)
     puppets = {p["k"]: p for p in status["puppets"]}
@@ -598,6 +632,15 @@ def check(args) -> int:
             row.update(expectedState=ent.get("st"), state=p.get("st"), native=p.get("native"))
             if ent.get("st") and p.get("st") != ent.get("st"):
                 failures.append(f"{k} state {p.get('st')} != {ent.get('st')}")
+            if p.get("native") == "true" and ent.get("st") == "broken":
+                # R6: a broken native object lets everything through (engine readback).
+                body = {f: p.get(f) for f in ("gStopsUnits", "gStopsProjectiles", "gTriggerOnHit", "bodyHidden")}
+                row.update(body=body)
+                for field in ("gStopsUnits", "gStopsProjectiles"):
+                    if body[field] not in ("false", "nil"):
+                        failures.append(f"{k} broken but {field}={body[field]}")
+                if body["gTriggerOnHit"] == "true":
+                    failures.append(f"{k} broken but TriggerOnHit=true")
             if "x" in ent and p.get("gx") not in (None, "none"):
                 error = math.hypot(float(p["gx"]) - ent["x"], float(p["gy"]) - ent["y"])
                 worst = max(worst, error)
@@ -612,11 +655,14 @@ def check(args) -> int:
         failures.append(f"projectiles {projectiles}")
     if worst > 1.0:
         failures.append(f"position error {worst:.3f} > 1")
+    isolated, isolation_failures = isolation(status, records, seat)
+    failures.extend(isolation_failures)
     own, own_failures = own_check(status)
     failures.extend(own_failures)
     result = {"ownSeat": own, "renderTime": render_time, "renderTick": render_tick, "snapshotTick": current["tick"], "rows": rows,
               "labels": labels if names else "no v1 snap names in the trace",
-              "projectiles": projectiles, "worst": round(worst, 4), "failures": failures, "pass": not failures}
+              "projectiles": projectiles, "isolation": isolated, "worst": round(worst, 4), "failures": failures,
+              "pass": not failures}
     print(json.dumps(result, indent=2))
     return 0 if not failures else 1
 

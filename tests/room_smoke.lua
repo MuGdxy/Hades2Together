@@ -177,7 +177,13 @@ local function play()
 
     if seat == 1 and phase == 7 then
       local obsolete = { t = "reward_claim", roomId = 1, encounterId = 1, rewardId = 1, playerId = 1 }
-      assert(client.transport:send(obsolete.t, obsolete))
+      -- The client's send whitelist (D040, Client.SEND) refuses it first; the
+      -- server's own rejection is tested through the raw stream method.
+      local refused, why = client.transport:send(obsolete.t, obsolete)
+      equal(refused, nil, "client whitelist refuses an obsolete type")
+      equal(why, "message type not allowed: reward_claim", "whitelist reason")
+      equal(client.sent.refused.reward_claim, 1, "refusal counted")
+      assert(getmetatable(client.transport).__index.send(client.transport, obsolete.t, obsolete))
       waitFor("obsolete claim rejection", function()
         for _, item in ipairs(poll()) do
           if item.kind == "error" then
