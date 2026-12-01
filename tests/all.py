@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -51,7 +52,8 @@ DEFAULT_TIMEOUT = 600
 ADAPTER_BEFORE_POM_FIX = "b6af420^"  # before "Recover a still-unclaimed required Pom"
 ADAPTER_BEFORE_ANOMALY_EXIT = "654ae53^"  # before "Continue native anomaly door dialogue"
 
-LUA = "{lua}"
+LUA = "{lua}"  # expands to the interpreter argv (possibly several words)
+LUA1 = "{lua1}"  # one executable path, for programs that take --lua <exe>
 SCRIPTS = "{scripts}"
 ADAPTER = ADAPTER_PATH
 
@@ -79,22 +81,12 @@ def skip(name: str, tier: str, why: str) -> Test:
 
 
 FROZEN_LEDGER = (
-    "needs a frozen campaign ledger (events.jsonl, 20-500 MiB, over the 2 MiB fixture limit); "
-    "originals were under agent-server/data/tmp/XjG34vAm6H23/ (chat-local, may be gone)"
+    "frozen campaign evidence was deleted; the stage CLI must regenerate an equivalent scenario "
+    "before this test can be rewritten around a standalone fixture"
 )
 PREPARED_PACKAGE = (
     "needs a stage package prepared by the public stage CLI from the installed game "
     "(tools/stage-control.ps1 prepare ...); not reproducible without a game launch"
-)
-
-LOCAL_INPUT_DRIFT = (
-    "tests/local_input.lua:29 expects ReadLocalInput to read Right,Left,Down,Up,Attack1,Attack2; "
-    "src/hack/game.lua now also reads Use, so the read-list assertion fails (test not updated)"
-)
-QUEST_CASHOUT_DRIFT = (
-    "the installed RequirementsLogic.lua:32 increments SessionMapState.RequirementChecksThisFrame, "
-    "which tests/stock_quest_cashout.lua reset() leaves nil (SessionMapState = {}); "
-    "the fixture predates this installed game version (fix would be RequirementChecksThisFrame = 0)"
 )
 
 MANIFEST: list[Test] = [
@@ -115,7 +107,7 @@ MANIFEST: list[Test] = [
     lua("hub_party", "room", label="lua/hub_party room"),
     lua("hub_party", "seats", label="lua/hub_party seats", needs=("luasocket",)),
     lua("hub_party", "reconnect", label="lua/hub_party reconnect", needs=("luasocket",)),
-    lua("local_input", known_failure=LOCAL_INPUT_DRIFT),
+    lua("local_input"),
     lua("world_night"),
     lua("stage_player_defeat"),
     lua("read_actors", label="lua/read_actors (repo only)"),
@@ -128,11 +120,11 @@ MANIFEST: list[Test] = [
         ],
     ),
     lua("observer", needs=("luasocket",)),
-    Test("python/net_smoke", "offline", [["{py}", "tests/net_smoke.py", "--lua", LUA]], needs=("luasocket",)),
+    Test("python/net_smoke", "offline", [["{py}", "tests/net_smoke.py", "--lua", LUA1]], needs=("luasocket",)),
     Test(
         "python/net_smoke --stock-room",
         "offline",
-        [["{py}", "tests/net_smoke.py", "--lua", LUA, "--stock-room"]],
+        [["{py}", "tests/net_smoke.py", "--lua", LUA1, "--stock-room"]],
         needs=("luasocket",),
     ),
     # ---- local: installed game Content/Scripts -----------------------------
@@ -161,12 +153,12 @@ MANIFEST: list[Test] = [
     lua("stock_guest_splash", SCRIPTS),
     lua("stock_hub_source", SCRIPTS),
     lua("stock_primary_down", SCRIPTS),
-    lua("stock_quest_cashout", SCRIPTS, known_failure=QUEST_CASHOUT_DRIFT),
+    lua("stock_quest_cashout", SCRIPTS),
     # ---- tests that need evidence this repository cannot ship --------------
-    skip("lua/campaign_chaos_secret_exit", "local", FROZEN_LEDGER + "; also a geometry readback file"),
-    skip("lua/campaign_free_god_loot", "local", FROZEN_LEDGER + "; also older adapters and geometry data"),
+    skip("lua/campaign_chaos_secret_exit", "local", FROZEN_LEDGER),
+    skip("lua/campaign_free_god_loot", "local", FROZEN_LEDGER),
     skip("lua/campaign_party_heart", "local", FROZEN_LEDGER),
-    skip("lua/campaign_required_npc", "local", FROZEN_LEDGER + "; also older adapters"),
+    skip("lua/campaign_required_npc", "local", FROZEN_LEDGER),
     skip("lua/campaign_milestone_cauldron", "local", PREPARED_PACKAGE + " (Hub_Main package, per milestone)"),
     skip("lua/guardian_typhon_reward", "local", PREPARED_PACKAGE + " (Guardian stage)"),
     skip("lua/stage_prerequisites", "local", PREPARED_PACKAGE + " (Moros package)"),
@@ -193,7 +185,7 @@ LUA_HELPERS = {
 
 @dataclass
 class Context:
-    lua: str | None
+    lua: list[str] | None  # interpreter argv prefix, e.g. ["lua5.4"] or ["luatex", "--luaonly"]
     scripts: Path | None
     luasocket: bool
     scratch: Path
@@ -217,14 +209,34 @@ class Context:
         return self.adapters[commit]
 
 
-def find_lua(explicit: str | None) -> str | None:
+def lua_argv(spec: str) -> list[str] | None:
+    """Turn a --lua / H2T_LUA value into an argv prefix.
+
+    The value is one executable (a path may contain spaces) or an executable
+    followed by options, e.g. "luatex --luaonly".  luatex is texlua only with
+    --luaonly, so that option is added when it is missing.
+    """
+    if Path(spec).exists() or shutil.which(spec):
+        argv = [shutil.which(spec) or spec]
+    else:
+        argv = shlex.split(spec, posix=os.name != "nt")
+        argv = [part.strip(chr(34)) for part in argv]
+        if not argv or not (Path(argv[0]).exists() or shutil.which(argv[0])):
+            return None
+        argv[0] = shutil.which(argv[0]) or argv[0]
+    if Path(argv[0]).stem.lower().startswith("luatex") and "--luaonly" not in argv:
+        argv.insert(1, "--luaonly")
+    return argv
+
+
+def find_lua(explicit: str | None) -> list[str] | None:
     for candidate in (explicit, os.environ.get("H2T_LUA")):
         if candidate:
-            return shutil.which(candidate) or (candidate if Path(candidate).exists() else None)
+            return lua_argv(candidate)
     for name in LUA_CANDIDATES:
         found = shutil.which(name)
         if found:
-            return found
+            return lua_argv(found)
     return None
 
 
@@ -236,15 +248,29 @@ def find_scripts(explicit: str | None) -> Path | None:
     return STEAM_SCRIPTS if STEAM_SCRIPTS.is_dir() else None
 
 
-def has_luasocket(lua_exe: str | None) -> bool:
-    if not lua_exe:
+def has_luasocket(argv: list[str] | None, scratch: Path) -> bool:
+    if not argv:
         return False
+    probe = scratch / "probe_socket.lua"
+    probe.write_text("require('socket')\n")
     try:
-        return subprocess.run(
-            [lua_exe, "-e", "require('socket')"], cwd=ROOT, capture_output=True, timeout=30
-        ).returncode == 0
+        return subprocess.run([*argv, str(probe)], cwd=ROOT, capture_output=True, timeout=30).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+def single_lua(ctx: Context) -> str:
+    """One executable path for programs that take --lua <exe>: a wrapper when options are needed."""
+    if len(ctx.lua) == 1:
+        return ctx.lua[0]
+    if os.name == "nt":
+        wrapper = ctx.scratch / "lua-wrapper.cmd"
+        wrapper.write_text("@echo off\r\n" + subprocess.list2cmdline(ctx.lua) + " %*\r\n")
+    else:
+        wrapper = ctx.scratch / "lua-wrapper.sh"
+        wrapper.write_text("#!/bin/sh\nexec " + " ".join(shlex.quote(a) for a in ctx.lua) + " \"$@\"\n")
+        wrapper.chmod(0o755)
+    return str(wrapper)
 
 
 def tokens_of(test: Test) -> set[str]:
@@ -256,7 +282,7 @@ def missing(test: Test, ctx: Context) -> str:
     if test.skip:
         return test.skip
     tokens = tokens_of(test)
-    if ctx.lua is None and any(t == LUA for t in tokens):
+    if ctx.lua is None and tokens & {LUA, LUA1}:
         return "no Lua interpreter (use --lua, H2T_LUA, or put lua5.4/lua5.3/lua5.2/lua52/lua/texlua on PATH)"
     if SCRIPTS in tokens and ctx.scripts is None:
         return "installed game scripts not found (use --scripts or H2T_GAME_SCRIPTS)"
@@ -273,8 +299,8 @@ def missing(test: Test, ctx: Context) -> str:
 
 
 def resolve(token: str, ctx: Context, tmp: Path) -> str:
-    if token == "{lua}":
-        return ctx.lua or "lua"
+    if token == "{lua1}":
+        return single_lua(ctx)
     if token == "{py}":
         return sys.executable
     if token == "{scripts}":
@@ -290,15 +316,25 @@ def resolve(token: str, ctx: Context, tmp: Path) -> str:
     return token
 
 
+def expand(step: list[str], ctx: Context, tmp: Path) -> list[str]:
+    argv: list[str] = []
+    for token in step:
+        if token == LUA:
+            argv.extend(ctx.lua or ["lua"])
+        else:
+            argv.append(resolve(token, ctx, tmp))
+    return argv
+
+
 def command_text(step: list[str], ctx: Context, tmp: Path) -> str:
-    return " ".join(f'"{a}"' if " " in a else a for a in (resolve(t, ctx, tmp) for t in step))
+    return " ".join(f'"{a}"' if " " in a else a for a in expand(step, ctx, tmp))
 
 
 def run_test(test: Test, ctx: Context) -> tuple[bool, str]:
     tmp = Path(tempfile.mkdtemp(prefix="h2t-", dir=ctx.scratch))
     output = []
     for step in test.steps:
-        argv = [resolve(t, ctx, tmp) for t in step]
+        argv = expand(step, ctx, tmp)
         try:
             done = subprocess.run(
                 argv,
@@ -339,7 +375,7 @@ def check_manifest() -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run every Hades2Together test.")
     parser.add_argument("--tier", choices=("offline", "local", "all"), default="all")
-    parser.add_argument("--lua", help="Lua interpreter (else $H2T_LUA, else lua5.4 ... texlua on PATH)")
+    parser.add_argument("--lua", help="Lua interpreter, may include options, e.g. \"luatex --luaonly\" (else $H2T_LUA, else lua5.4 ... texlua on PATH)")
     parser.add_argument("--scripts", help="installed <Hades II>/Content/Scripts (else $H2T_GAME_SCRIPTS, else the Steam default)")
     parser.add_argument("-k", dest="pattern", help="run only tests whose name contains this substring")
     parser.add_argument("--list", action="store_true", help="print the manifest and whether each test can run here")
@@ -353,12 +389,12 @@ def main() -> int:
     lua_exe = find_lua(options.lua)
     scripts = find_scripts(options.scripts)
     scratch = Path(tempfile.mkdtemp(prefix="h2t-all-"))
-    ctx = Context(lua_exe, scripts, has_luasocket(lua_exe), scratch)
+    ctx = Context(lua_exe, scripts, has_luasocket(lua_exe, scratch), scratch)
     tests = select(options.tier, options.pattern)
 
     try:
         if options.list:
-            print(f"lua:     {lua_exe or '(none)'}")
+            print(f"lua:     {' '.join(lua_exe) if lua_exe else '(none)'}")
             print(f"scripts: {scripts or '(none)'}")
             print(f"luasocket: {'yes' if ctx.luasocket else 'no'}")
             for test in tests:

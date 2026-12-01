@@ -26,7 +26,7 @@ local function expect(x, y, buttons)
   local state = assert(capture:ReadLocalInput())
   assert(state.moveX == x and state.moveY == y and state.buttons == buttons)
   assert(state.aimX == nil and state.aimY == nil)
-  assert(table.concat(reads, ",") == "Right,Left,Down,Up,Attack1,Attack2")
+  assert(table.concat(reads, ",") == "Right,Left,Down,Up,Attack1,Attack2,Use")
   return state
 end
 
