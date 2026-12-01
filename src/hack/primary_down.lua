@@ -53,18 +53,6 @@ local function anySurvivor(game, stock, connected)
   end
 end
 
-function Down.connectedSurvivor(game, stock, load, seat)
-  local down = Down.active(game, stock)
-  if not down or down.wipeQueued or down.room ~= load.room
-    or down.generation ~= load.generation or down.mapState ~= load.mapState then return end
-  for _, candidate in ipairs(Guest.seats(game.hostSeat, game.session.slots)) do
-    if not seat or seat == candidate then
-      local actor, slot = survivor(game, stock, candidate, true)
-      if actor then return actor, slot, candidate end
-    end
-  end
-end
-
 local function begin(game, stock, load, hero, args)
   game.primaryDown = { session = game.session, run = stock.CurrentRun, hero = hero,
     room = load.room, generation = load.generation, mapState = load.mapState, lethal = args }
@@ -175,7 +163,7 @@ function Down.update(game, stock)
   local load, hero = world(game, stock)
   if not load or load.room ~= down.room or load.mapState ~= down.mapState then return end
   hero.Health = 0
-  if not down.wipeQueued and not (down.usePending and down.usePending.InUse) and not anySurvivor(game, stock) then
+  if not down.wipeQueued and not anySurvivor(game, stock) then
     down.wipeQueued = true
     stock.thread(function()
       if Down.active(game, stock) ~= down then return end
@@ -188,139 +176,6 @@ function Down.update(game, stock)
       game.primaryDownHooks.Kill(hero, down.lethal)
     end)
   end
-end
-
-local useDistance = 150
-
-local function offeredDoor(stock, target)
-  if target.InUse then return false, "stock_object_busy" end
-  if not target.ReadyToUse then return false, "stock_door_not_ready" end
-  if not target.Room then return false, "stock_door_destination_unavailable" end
-  if not stock.CheckRoomExitsReady(stock.CurrentRun.CurrentRoom) then return false, "stock_room_exits_locked" end
-  if stock.CheckSpecialDoorRequirement(target) ~= nil then return false, "stock_special_door_locked" end
-  for _, event in ipairs(target.OnUseEvents or {}) do
-    if event.FunctionName == "AttemptUseDoor" then return true end
-  end
-  return false, "stock_door_handler_unsupported"
-end
-
-local function eachUseTarget(stock, consider)
-  local map = stock.MapState
-  for id, door in pairs(map.OfferedExitDoors or {}) do
-    local ready, reason = offeredDoor(stock, door)
-    if ready then consider(id, door, "AttemptUseDoor") end
-  end
-  for id, object in pairs(map.RoomRequiredObjects or {}) do
-    local handler = object.OnUsedFunctionName
-    if (handler == "UseLoot" or handler == "UseConsumableItem" or handler == "UseHealthFountain")
-      and not (object.RoomRequiredGameStateRequirements
-        and not stock.IsGameStateEligible(object, object.RoomRequiredGameStateRequirements)) then
-      consider(id, object, handler)
-    end
-  end
-end
-
-local function targetFor(stock, actor, targetId)
-  local best, distance = nil, useDistance
-  local function consider(id, target)
-    if (not targetId or targetId == id) and target.ObjectId == id and not target.IsDead
-      and stock.IdExists({ Id = id }) and stock.IsUseable({ Id = id }) then
-      local d = stock.GetDistance({ Id = actor.ObjectId, DestinationId = id })
-      if type(d) == "number" and d >= 0 and d <= distance and (d ~= distance or not best or id < best.ObjectId) then
-        best, distance = target, d
-      end
-    end
-  end
-  eachUseTarget(stock, consider)
-  return best
-end
-
-local function dispatch(stock, target, actor)
-  -- The stock OnUsed callback dispatches these original events and handler
-  -- for the host's target. The secondary native lane has no Use mapping.
-  local id = target.ObjectId
-  if not target.ManualRecordUse then stock.RecordUse(id, target.Name) end
-  if stock.SessionMapState.SprintActive and stock.SessionMapState.WaitUntilAutoSprintInput then
-    stock.EndAutoSprint({ Halt = true, EndWeapon = true })
-  end
-  stock.RunEventsGeneric(target.OnUseEvents, target)
-  if target.DisableOnUse then stock.UseableOff({ Id = id }) end
-  if target.UseSound then stock.PlaySound({ Name = target.UseSound, Id = id }) end
-  if target.ShakeSelf then stock.Shake({ Id = id, Distance = 2, Speed = 300, Duration = 0.15 }) end
-  if target.OnUsedVoiceLines then stock.thread(stock.PlayVoiceLines, target.OnUsedVoiceLines, true) end
-  if target.OnUsedGlobalVoiceLines then
-    stock.thread(stock.PlayVoiceLines, stock.GlobalVoiceLines[target.OnUsedGlobalVoiceLines], true)
-  end
-  if target.OnUsedFunctionName then
-    stock.CallFunctionName(target.OnUsedFunctionName, target, target.OnUsedFunctionArgs, actor)
-  end
-  if target.NotifyName then stock.notifyExistingWaiters(target.NotifyName) end
-end
-
-function Down.use(game, stock, seat, targetId)
-  local down = Down.active(game, stock)
-  local load = down and world(game, stock)
-  if not load or load.room ~= down.room or load.mapState ~= down.mapState or down.usePending
-    or down.wipeQueued or not game:InputAllowed() then return false, "downed primary room unavailable" end
-  local actor, slot = survivor(game, stock, seat, true)
-  if not actor then return false, "living connected survivor required" end
-
-  down.hero.Health = 0
-  local target = targetFor(stock, actor, targetId)
-  if not target or (target.OnUsedGameStateRequirements
-    and not stock.IsGameStateEligible(target, target.OnUsedGameStateRequirements)) then
-    return false, "no eligible exit or required pickup in reach"
-  end
-  local generation = slot.connectionGeneration or 1
-  down.usePending = target
-  local scheduled, failure = pcall(stock.thread, function()
-    local ok, err = pcall(function()
-      if Down.active(game, stock) ~= down or world(game, stock) ~= load then return end
-      local current, member = survivor(game, stock, seat, true)
-      if actor == current and slot == member and generation == (slot.connectionGeneration or 1)
-        and game:InputAllowed() and targetFor(stock, actor, target.ObjectId) == target
-        and (not target.OnUsedGameStateRequirements
-          or stock.IsGameStateEligible(target, target.OnUsedGameStateRequirements)) then
-        dispatch(stock, target, actor)
-      end
-    end)
-    down.usePending = nil
-    if not ok then error(err, 0) end
-  end)
-  if not scheduled then
-    down.usePending = nil
-    return false, "stock use scheduling failed: " .. tostring(failure)
-  end
-  return true
-end
-
-function Down.choose(game, stock, seat, direction)
-  local down = Down.active(game, stock)
-  local screen = stock.ScreenAnchors and stock.ScreenAnchors.ChoiceScreen
-  if not down or not down.usePending or not screen or screen.Source ~= down.usePending
-    or not screen.KeepOpen or screen.ChoiceMade or stock.GetTopScreen() ~= screen
-    or not game:InputAllowed() or not survivor(game, stock, seat, true) then return end
-  local event = "ScreenInput" .. screen.Name
-  if not stock.HasWaitUntil(event) then return end
-  local buttons = screen.UpgradeButtons or {}
-  local focused = stock.GetUseTargetId({})
-  local index = 1
-  for i, button in ipairs(buttons) do
-    if button.Id == focused then index = i; break end
-  end
-  if direction < 0 then index = math.max(1, index - 1) end
-  if direction > 0 then index = math.min(#buttons, index + 1) end
-  local button = buttons[index]
-  if not button or button.OnPressedFunctionName ~= "HandleUpgradeChoiceSelection"
-    or not stock.IsUseable({ Id = button.Id }) then return end
-  if direction ~= 0 then
-    stock.TeleportCursor({ DestinationId = button.Id, ForceUseCheck = true })
-  else
-    stock.CancelNotify({ Name = event })
-    stock.NotifyResultsTable[event] = button.Id
-    stock.notifyExistingWaiters(event)
-  end
-  return true
 end
 
 return Down

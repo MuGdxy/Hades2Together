@@ -163,7 +163,6 @@ for _, callbackFirst in ipairs({ true, false }) do
   game:Step(0, 1)
   pump()
   assert(not stock.ends and hero.Health == 0, "the living offline body remains in the night")
-  assert(not game:UseWhilePrimaryDown(2, 3))
   assert(Session.join(session, "Guest") == 2)
   state.connectionGeneration, state.token, state.ready = 2, 2, true
   enter(room, callbackFirst)
@@ -174,21 +173,9 @@ for _, callbackFirst in ipairs({ true, false }) do
   local door = { ObjectId = 3, Name = "ErebusExitDoor", ReadyToUse = true,
     Room = nextRoom, OnUseEvents = { { FunctionName = "AttemptUseDoor" } } }
   stock.MapState.OfferedExitDoors[3] = door
-  stock.MapState.OfferedExitDoors[99] = setmetatable({ ObjectId = 99 }, { __index = door })
-  local loot = { ObjectId = 4, Name = "PoseidonUpgrade", OnUsedFunctionName = "UseLoot" }
-  stock.MapState.RoomRequiredObjects[4] = loot
-  assert(not game:UseWhilePrimaryDown(2, 3), "stock required pickup was skipped")
-  assert(game:PushInput(2, Input.frame(2, 2, { buttons = 16 }, 1)))
-  pump()
-  assert(stock.usedPickup == loot and not stock.leaves)
-  assert(game:PushInput(2, Input.frame(3, 2, {}, 2)))
-  assert(not game:UseWhilePrimaryDown(2, 99), "distant exit was usable")
-  door.HealthCost = 1
-  assert(not game:UseWhilePrimaryDown(2, 3), "stock health cost was skipped")
-  door.HealthCost = nil
-  assert(game:PushInput(2, Input.frame(4, 2, { buttons = 16 }, 3)))
-  assert(not game:UseWhilePrimaryDown(2, 3), "simultaneous dispatch was permitted")
-  pump()
+  -- The team leaves (D039 exit vote: the stock door use on the authority).
+  door.InUse = true
+  stock.LeaveRoom(stock.CurrentRun, door)
   assert(stock.leaves == 1 and hero.Health == 0 and game:NightStatus().phase == "transition")
   enter(nextRoom, callbackFirst)
   primary = game:ReadHeroes()[1]
@@ -231,48 +218,6 @@ do
   assert(game.primaryDown, "regular lethal should allow team continuation")
   damage({ IgnoreLastStand = true })
   assert(stock.ends == 1 and not game.primaryDown, "forced damage diverged from stock")
-end
-
-do
-  local game, stock, session, state, _, _, _, pump, _, damage = fixture()
-  damage()
-  local loot = { ObjectId = 4, Name = "PoseidonUpgrade", OnUsedFunctionName = "UseLoot" }
-  stock.MapState.RoomRequiredObjects[4] = loot
-  local thread = stock.thread
-  stock.thread = function() error("fixture scheduling error") end
-  assert(not game:UseWhilePrimaryDown(2, 4))
-  stock.thread = thread
-  local handler = stock.UseLoot
-  stock.UseLoot = function() error("fixture handler error") end
-  assert(game:UseWhilePrimaryDown(2, 4))
-  local ok, err = pcall(pump)
-  assert(not ok and err:find("fixture handler error", 1, true))
-  stock.UseLoot = handler
-  assert(game:UseWhilePrimaryDown(2, 4))
-  Session.release(session, 2)
-  assert(Session.join(session, "Guest") == 2)
-  state.connectionGeneration = 2
-  pump()
-  assert(not stock.usedPickup, "queued use survived a connection change")
-
-  stock.choice = { Name = "BoonMenu", KeepOpen = true, UpgradeButtons = {
-    { Id = 50, OnPressedFunctionName = "HandleUpgradeChoiceSelection" },
-  } }
-  stock.ScreenAnchors = { ChoiceScreen = stock.choice }
-  stock.GetTopScreen = function() return stock.choice end
-  stock.HasWaitUntil = function(event) return event == "ScreenInputBoonMenu" and stock.picker ~= nil end
-  stock.GetUseTargetId = function() return 50 end
-  stock.CancelNotify = function() end
-  stock.NotifyResultsTable = {}
-  stock.notifyExistingWaiters = function(event)
-    local ok, cause = coroutine.resume(stock.picker, stock.NotifyResultsTable[event])
-    assert(ok, cause)
-  end
-  assert(game:UseWhilePrimaryDown(2, 4))
-  pump()
-  assert(not stock.usedPickup and game.primaryDown.usePending == loot)
-  assert(game:PushInput(2, Input.frame(1, 2, { buttons = 16 }, 1)))
-  assert(stock.usedPickup == loot and not game.primaryDown.usePending)
 end
 
 do

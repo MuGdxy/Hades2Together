@@ -29,7 +29,7 @@ assert(HubRoom.name == "Hub_Main" and type(HubRoom.install) == "function"
   "hack/hub_room.lua is incomplete")
 assert(type(WorldNight.observe) == "function", "hack/world_night.lua is missing night observation")
 for _, method in ipairs({ "active", "kill", "killHero", "damage", "health", "target",
-  "heroSetup", "confirm", "update", "use", "choose" }) do
+  "heroSetup", "confirm", "update" }) do
   assert(type(PrimaryDown[method]) == "function", "hack/primary_down.lua is missing " .. method)
 end
 
@@ -737,33 +737,8 @@ function Game:PushInput(playerId, frame)
   if not self.session or not Messages.validInput(frame, Session.capacity(self.session)) or frame.playerId ~= playerId then
     return false, "invalid input frame for host seat"
   end
-  if guest then
-    local down = PrimaryDown.active(self, rom.game)
-    if down then
-      local use = Actions.bit("Use")
-      local slot = self.session.slots[playerId]
-      local generation = slot and (slot.connectionGeneration or 1)
-      down.guestUse = down.guestUse or {}
-      local old = down.guestUse[playerId]
-      local pressed = frame.buttons >= use and frame.buttons <= use + 3 and frame.aimX == 0 and frame.aimY == 0
-      down.guestUse[playerId] = pressed and { slot = slot, generation = generation } or nil
-      if pressed then
-        local edge = not old or old.slot ~= slot or old.generation ~= generation
-        if edge and PrimaryDown.choose(self, rom.game, playerId, frame.moveY) then return true end
-        local move = Input.frame(frame.tick, playerId, { moveX = frame.moveX, moveY = frame.moveY,
-          buttons = frame.buttons - use }, frame.seq)
-        local accepted, reason = GuestInput.submit(self, move)
-        if not accepted or not edge then return accepted, reason end
-        return self:UseWhilePrimaryDown(playerId)
-      end
-    end
-    return GuestInput.submit(self, frame)
-  end
+  if guest then return GuestInput.submit(self, frame) end
   return HostInput.submit(self, frame)
-end
-
-function Game:UseWhilePrimaryDown(seat, targetId)
-  return PrimaryDown.use(self, rom.game, seat, targetId)
 end
 
 function Game:InputOwner()
