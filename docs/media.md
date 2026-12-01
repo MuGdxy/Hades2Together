@@ -3,7 +3,7 @@
 `tools/media/` 用 OBS 录下同机双实例（`docs/dual-instance.md`）里的 Hades II 窗口，作展示材料。验收仍以 CLI 读回为准（D038），视频不作判定依据。不碰游戏输入，也不操作 OBS 界面：全部经 obs-websocket v5（`127.0.0.1:4455`，不需要密码）。
 
 ```powershell
-.\tools\h2t.ps1 record start <标签> [--layout dual|guest|authority] [--out <目录>]
+.\tools\h2t.ps1 record start <标签> [--layout dual|guest|authority] [--dir <目录>]
 .\tools\h2t.ps1 record status
 .\tools\h2t.ps1 record stop          # 返回文件、时长（ffprobe）、大小、3 帧平均亮度
 .\tools\h2t.ps1 record probe <视频>  # 同上，只读文件

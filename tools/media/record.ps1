@@ -25,11 +25,11 @@ function Invoke-RecordAction([string[]]$Words) {
             $label = $null; $layout = 'dual'; $out = Join-Path (Get-RecordStore) 'recordings'
             for ($i = 1; $i -lt $Words.Count; $i++) {
                 if ($Words[$i] -ceq '--layout' -and $i + 1 -lt $Words.Count) { $layout = $Words[++$i] }
-                elseif ($Words[$i] -ceq '--out' -and $i + 1 -lt $Words.Count) { $out = $Words[++$i] }
+                elseif ($Words[$i] -ceq '--dir' -and $i + 1 -lt $Words.Count) { $out = $Words[++$i] }
                 elseif (!$label -and $Words[$i] -cnotmatch '\A--') { $label = $Words[$i] }
                 else { throw "Unexpected argument: $($Words[$i])" }
             }
-            if (!$label -or $label -cnotmatch '\A[A-Za-z0-9_-]{1,40}\z') { throw 'Use record start <label> [--layout dual|guest|authority] [--out <dir>]; label is letters, digits, - or _.' }
+            if (!$label -or $label -cnotmatch '\A[A-Za-z0-9_-]{1,40}\z') { throw 'Use record start <label> [--layout dual|guest|authority] [--dir <dir>]; label is letters, digits, - or _.' }
             if ($layout -cnotin 'dual', 'guest', 'authority') { throw 'layout is dual, guest or authority.' }
             $info = Get-DualCurrent
             $argList = @('start', '--state', $state, '--label', $label, '--layout', $layout, '--out', $out)
@@ -46,7 +46,7 @@ function Invoke-RecordAction([string[]]$Words) {
             return Invoke-RecordPython @('probe', (Resolve-Path -LiteralPath $Words[1]).Path)
         }
         default {
-            return [ordered]@{ usage = 'record start <label> [--layout dual|guest|authority] [--out <dir>] | stop | status | probe <video>' }
+            return [ordered]@{ usage = 'record start <label> [--layout dual|guest|authority] [--dir <dir>] | stop | status | probe <video>' }
         }
     }
 }
