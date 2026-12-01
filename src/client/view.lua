@@ -484,7 +484,7 @@ function View.localObjects(view, g, gateState)
   local hidden = gateState and gateState.localSpawned or {}
   for id in pairs(hidden) do add(id, "localSpawn") end
   table.sort(order)
-  local hero = g.CurrentRun and g.CurrentRun.Hero and g.CurrentRun.Hero.ObjectId
+  local hero = view and view.puppets and view.puppets.ownHero -- the local hero id View.update was given
   local byId = view and view.puppets and view.puppets.byId or {}
   local natives = {}
   for _, p in pairs(view and view.puppets and view.puppets.byKey or {}) do
