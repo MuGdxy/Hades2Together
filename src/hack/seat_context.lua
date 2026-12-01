@@ -689,6 +689,21 @@ local function sortedKeys(t)
   return keys
 end
 
+-- One row of what a hero table carries between rooms (`seatctx integrity`).
+function Ctx.heroSummary(hero)
+  if type(hero) ~= "table" then return "none" end
+  local traits, weapons = {}, {}
+  for _, trait in ipairs(type(hero.Traits) == "table" and hero.Traits or {}) do
+    if type(trait) == "table" then traits[#traits + 1] = tostring(trait.Name) .. ":" .. tostring(trait.Rarity) end
+  end
+  for name, on in pairs(type(hero.Weapons) == "table" and hero.Weapons or {}) do if on then weapons[#weapons + 1] = tostring(name) end end
+  table.sort(traits)
+  table.sort(weapons)
+  return ("id=%s hp=%s/%s mana=%s/%s dead=%s traits=%s weapons=%s"):format(tostring(hero.ObjectId), tostring(hero.Health),
+    tostring(hero.MaxHealth), tostring(hero.Mana), tostring(hero.MaxMana), tostring(hero.IsDead == true),
+    #traits > 0 and table.concat(traits, ",") or "none", #weapons > 0 and table.concat(weapons, ",") or "none")
+end
+
 -- Rows for `seatctx integrity`: one per difference, unexplained ones marked.
 function Ctx.integrityRows(primary, hero)
   local result = Ctx.integrity(primary, hero)

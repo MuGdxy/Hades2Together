@@ -1970,7 +1970,7 @@ function Game:SeatContextCommand(words)
     return reply("OK seatctx clear")
   elseif verb == "integrity" and (n == 2 or n == 3) then
     -- Key sets of the primary hero table and each bound guest seat hero (P2).
-    local out = { "OK seatctx integrity" .. tail }
+    local out = { "OK seatctx integrity" .. tail, "  primary " .. SeatContext.heroSummary(self:PrimaryHero()) }
     local seats = {}
     for seat in pairs(GuestInput.states(self)) do
       if n == 2 or tostring(seat) == words[3] then seats[#seats + 1] = seat end
@@ -1978,7 +1978,7 @@ function Game:SeatContextCommand(words)
     table.sort(seats)
     for _, seat in ipairs(seats) do
       local unit = self:BoundGuestUnit(seat)
-      out[#out + 1] = "  seat" .. seat .. (unit and (" hero=" .. tostring(unit.ObjectId)) or " unbound")
+      out[#out + 1] = "  seat" .. seat .. " " .. (unit and SeatContext.heroSummary(unit) or "unbound")
       for _, row in ipairs(unit and SeatContext.integrityRows(self:PrimaryHero(), unit) or {}) do
         out[#out + 1] = "    " .. row
       end

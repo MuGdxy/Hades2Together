@@ -78,6 +78,15 @@ end
 --   door <map>              (D039 test preparation) the room behind every
 --                           offered exit door becomes CreateRoom(RoomData[map]),
 --                           as enter does; status in dual-door-status.txt
+--   loot <LootName>|none    (D035 pre-state, D047 P2) the next enter/door room
+--                           rewards that god's boon (ChosenRewardType Boon,
+--                           ForceLootName); status in dual-loot-status.txt
+--   strike <seat> <amount> [special]
+--                           one stock Damage (what OnHit calls) on the nearest
+--                           required-kill enemy from that seat's hero, staff
+--                           attack (or special) as weapon and projectile; the
+--                           effects and projectiles the seat's unit applied
+--                           during the call; status in dual-strike-status.txt
 -- A finished or failed enter also releases. Progress: dual-enter-status.txt
 -- (requested/leaving/loaded/failed), dual-reset-status.txt (Reset.line),
 -- dual-checkpoint-status.txt; seat state: dual-god-status.txt; the readback
@@ -134,7 +143,54 @@ do
       local target, resetId = line:match("^reset ([%w_]+) (%d+)$")
       local saveName, saveId = line:match("^checkpoint save ([%w_]+) (%d+)$")
       local hurtSeat, hurtAmount = line:match("^hurt (%d+) (%d+)$")
-      if hurtSeat then
+      local strikeSeat, strikeAmount, strikeKind = line:match("^strike (%d+) (%d+)%s*(%a*)$")
+      local lootName = line:match("^loot ([%w_]+)$")
+      if lootName then
+        local known = lootName == "none" or (type(g.LootData) == "table" and type(g.LootData[lootName]) == "table")
+        d.nextLoot = known and lootName ~= "none" and lootName or nil
+        write("dual-loot-status.txt", known and ("loot next=%s tick=%d"):format(lootName, server.tick)
+          or ("failed loot=%s reason=unknown"):format(lootName))
+      elseif strikeSeat then
+        local ok, result = pcall(function()
+          local s, amount = tonumber(strikeSeat), tonumber(strikeAmount)
+          local unit
+          if s == (server.game.hostSeat or 1) then unit = server.game:PrimaryHero() else unit = server.game:BoundGuestUnit(s) end
+          if type(unit) ~= "table" or type(unit.ObjectId) ~= "number" then return "no unit for seat " .. s end
+          local pool = next(g.RequiredKillEnemies or {}) and g.RequiredKillEnemies or g.ActiveEnemies
+          local enemy, best
+          for id, e in pairs(pool or {}) do
+            if type(e) == "table" and not e.IsDead and type(id) == "number" then
+              local dist = g.GetDistance({ Id = unit.ObjectId, DestinationId = id })
+              if type(dist) == "number" and (not best or dist < best) then enemy, best = e, dist end
+            end
+          end
+          if not enemy then return "no live enemy" end
+          local weapon, projectile = "WeaponStaffSwing", "ProjectileStaffSwing1"
+          if strikeKind == "special" then weapon, projectile = "WeaponStaffBall", "ProjectileStaffBall" end
+          local effects, shots = {}, {}
+          local applyEffect, fromUnit = g.ApplyEffect, g.CreateProjectileFromUnit
+          g.ApplyEffect = function(args, ...)
+            if type(args) == "table" and args.Id == unit.ObjectId then effects[#effects + 1] = tostring(args.EffectName) end
+            return applyEffect(args, ...)
+          end
+          g.CreateProjectileFromUnit = function(args, ...)
+            if type(args) == "table" and args.Id == unit.ObjectId then shots[#shots + 1] = tostring(args.Name) end
+            return fromUnit(args, ...)
+          end
+          d.strikes = (d.strikes or 0) + 1
+          local before = enemy.Health
+          local okHit, err = pcall(g.Damage, enemy, { AttackerTable = unit, AttackerId = unit.ObjectId, DamageAmount = amount,
+            SourceWeapon = weapon, SourceProjectile = projectile, ProjectileId = -d.strikes, ImpactAngle = 0 })
+          g.ApplyEffect, g.CreateProjectileFromUnit = applyEffect, fromUnit
+          if not okHit then error(err, 0) end
+          local dealt = type(before) == "number" and type(enemy.Health) == "number" and before - enemy.Health or nil
+          return ("seat=%d unit=%d victim=%d:%s weapon=%s base=%d before=%s after=%s dealt=%s effects=%s projectiles=%s tick=%d"):format(
+            s, unit.ObjectId, enemy.ObjectId, tostring(enemy.Name), weapon, amount, tostring(before), tostring(enemy.Health),
+            tostring(dealt), #effects > 0 and table.concat(effects, ",") or "none", #shots > 0 and table.concat(shots, ",") or "none",
+            server.tick)
+        end)
+        write("dual-strike-status.txt", (ok and "" or "failed ") .. tostring(result):gsub("%c", " "):sub(1, 300))
+      elseif hurtSeat then
         -- Test-only: the stock Damage (CombatLogic.lua:1138, what OnHit calls)
         -- on a seat's hero from the nearest live enemy, so the seat takes a
         -- real hit (the stock AI only targets CurrentRun.Hero).
@@ -157,8 +213,9 @@ do
           if not enemy then return "no live enemy" end
           local before = unit.Health
           g.Damage(unit, { AttackerTable = enemy, AttackerId = enemy.ObjectId, DamageAmount = amount, SourceWeapon = enemy.WeaponName })
-          return ("seat=%d unit=%d attacker=%d:%s before=%s after=%s tick=%d"):format(s, unit.ObjectId, enemy.ObjectId,
-            tostring(enemy.Name), tostring(before), tostring(unit.Health), server.tick)
+          local frame = type(unit.InvulnerableFlags) == "table" and unit.InvulnerableFlags.Frame
+          return ("seat=%d unit=%d attacker=%d:%s before=%s after=%s frame=%s tick=%d"):format(s, unit.ObjectId, enemy.ObjectId,
+            tostring(enemy.Name), tostring(before), tostring(unit.Health), tostring(frame or false), server.tick)
         end)
         write("dual-hurt-status.txt", (ok and "" or "failed ") .. tostring(result):gsub("%c", " "):sub(1, 200))
       elseif seat and (mode == "on" or mode == "off" or mode == "lock") and (seat == "all" or tonumber(seat)) then
@@ -224,6 +281,12 @@ do
       end
       if not pick then return end
       pick.Room = g.CreateRoom(g.RoomData[request.map])
+      local d = dualState(server)
+      if d.nextLoot then
+        -- loot <LootName>: the room's reward is that god's boon (RewardLogic reads these).
+        pick.Room.ChosenRewardType, pick.Room.ForceLootName = "Boon", d.nextLoot
+        d.nextLoot = nil
+      end
       request.phase, request.from, request.door = "leaving", room.Name, pick.ObjectId
       write("dual-enter-status.txt", ("leaving map=%s from=%s door=%d requestTick=%d"):format(
         request.map, room.Name, pick.ObjectId, request.tick))

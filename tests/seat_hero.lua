@@ -215,6 +215,11 @@ eq(type(guest.ManaRegenSources.Innate), type(host.ManaRegenSources.Innate), "inn
 local check = Ctx.integrity(host, guest)
 eq(check.unexplained, 0, "integrity: no unexplained key difference")
 for _, row in ipairs(Ctx.integrityRows(host, guest)) do print("integrity " .. row) end
+local integrityReply = game:SeatContextCommand({ "seatctx", "integrity", "2" })
+assert(integrityReply:find("OK seatctx integrity\n  primary id=40000 hp=", 1, true)
+  and integrityReply:find("\n  seat2 id=1000002 hp=", 1, true)
+  and integrityReply:find("missing=0 extra=0 unexplained=0", 1, true), integrityReply)
+print(integrityReply)
 game:RefreshSeatContext()
 assert(table.concat(Ctx.lines(s), "\n"):find("setups:1,", 1, true), "setup once per room load")
 
