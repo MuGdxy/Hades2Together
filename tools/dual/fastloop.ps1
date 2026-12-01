@@ -254,6 +254,13 @@ function ConvertTo-DualFlat($Value, [string]$Prefix) {
     return $flat
 }
 
+$script:DualAmbientEnemies = @('ShadeMerc')
+function Test-DualAmbientOnly([string]$Names) {
+    if (!$Names -or $Names -ceq 'none') { return $true }
+    foreach ($entry in $Names -split ',') { if ($script:DualAmbientEnemies -cnotcontains ($entry -split ':')[0]) { return $false } }
+    return $true
+}
+
 # Differences between two fingerprints (Get-DualFingerprint objects or their
 # JSON round trip) outside the allowed fields. Combat: also allow the per-fight counts.
 function Compare-DualFingerprint($Reference, $Current, [switch]$Combat) {
@@ -267,6 +274,10 @@ function Compare-DualFingerprint($Reference, $Current, [switch]$Combat) {
         $keys = @($ref.Keys) + @($cur.Keys) | Select-Object -Unique
         foreach ($key in $keys) {
             if ($ref[$key] -ceq $cur[$key]) { continue }
+            # F_Reprieve01 places a random number of ambient ShadeMerc on every
+            # StartRoom (also at boot); compared only when other enemies are present.
+            if ($side -eq 'authority' -and $key -in 'enemies', 'enemyNames' -and
+                (Test-DualAmbientOnly $ref['enemyNames']) -and (Test-DualAmbientOnly $cur['enemyNames'])) { $allowedCount++; continue }
             # Deltas since a reset exist only after one (a fresh start has none).
             if ($key -like 'sinceReset.*' -and ($null -eq $ref[$key] -or $null -eq $cur[$key])) { $allowedCount++; continue }
             if ($allowed -ccontains ($key -split '\.')[0]) { $allowedCount++; continue }

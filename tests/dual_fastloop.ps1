@@ -27,6 +27,15 @@ $same = Compare-DualFingerprint $saved $reset
 Assert-True $same.equal "reload, instance and cumulative counters are allowed ($($same.differences | ConvertTo-Json -Compress))"
 Assert-True ($same.allowedDifferences -ge 10) "allowed differences counted ($($same.allowedDifferences))"
 
+# Ambient ShadeMerc in the safe room vary per StartRoom; other enemies do not.
+$saved.authority | Add-Member -NotePropertyName enemyNames -NotePropertyValue 'ShadeMerc:7' -Force
+$reset.authority.enemies = '3'; $reset.authority.enemyNames = 'ShadeMerc:3'
+$saved.authority.enemies = '7'
+Assert-True (Compare-DualFingerprint $saved $reset).equal 'ambient ShadeMerc count allowed'
+$reset.authority.enemyNames = 'ShadeMerc:2,Brawler:1'
+Assert-True (!(Compare-DualFingerprint $saved $reset).equal) 'a real enemy is a difference'
+$reset.authority.enemyNames = 'ShadeMerc:3'
+
 $reset.authority.seat2 = '18/30/1'
 $reset.guest.sinceReset.gatePersist = 1
 $diff = Compare-DualFingerprint $saved $reset

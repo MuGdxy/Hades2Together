@@ -117,7 +117,7 @@ Steam 客户端未运行时，`Hades2.exe` 会以退出码 53 退出，并以 `s
 
 权威 `fp`：`room`、`seats`、`seat<n>=HP/最大HP/祝福数`、`enemies`、`requiredKill`、`doors`、`exitsUnlocked`、`encounter`、`encounterDone`、`rewards`、`depth`、`history`、`money`、`sync`、`hits`/`hurts`/`hitErrors`、`worldView`/`hitsTop`/`seatScope`、`exitVote`、`god`。访客：连接与席号、`localRoom`、视图房间与对齐、木偶数、`gateInstalled`、`gateHashEqual`、`viewLocalForeign`/`Subset`、`viewSendRefused`、门禁计数与 `sinceReset` 增量、`gateTop`。
 
-`dual fingerprint compare` 允许的差异：代码相关（`reload*`、`rebound`、`build`、`synced`、`probe`）；只增不减的实例号（`roomId`、`viewInst`、`alignedInst`）；进程内累计（`mapLoads`、`syncHolds`、`resets`、`viewReceived`、`ownSamples`、门禁累计 `counters`）。`combat` 另外允许 `hits`、`hurts`。
+`dual fingerprint compare` 允许的差异：代码相关（`reload*`、`rebound`、`build`、`synced`、`probe`）；只增不减的实例号（`roomId`、`viewInst`、`alignedInst`）；进程内累计（`mapLoads`、`syncHolds`、`resets`、`viewReceived`、`ownSamples`、门禁累计 `counters`）。`combat` 另外允许 `hits`、`hurts`。`enemies`/`enemyNames` 只有在两边都只有 F_Reprieve01 的环境单位 `ShadeMerc` 时才允许不同：它们的数量在每次 `StartRoom` 随机（实测 3–8，首次启动也一样随机）。访客 `gateHashEqual` 允许不同，`gateHashOther` 严格比较：门禁审计的变化路径只有 `CurrentRun/GameState.WeaponsFiredRecord`（访客本席开火时原版 `OnWeaponFired` 处理器计数，审计本身标为 `role=diagnostic`），与 reset 无关。
 
 ### 不能用 Lua 恢复的引擎侧状态
 
