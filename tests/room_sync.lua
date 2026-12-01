@@ -457,7 +457,7 @@ test("a held room left for another load is reported as abandoned", function()
 end)
 
 -- ---------------------------------------------------------------- guest
-test("guest sends roomReady once, after GuestStartRoom and the alignment", function()
+test("guest sends roomReady once the local load finished, before its seat unit exists", function()
   local sent, now = {}, 50
   local inbox = ""
   local api = { gettime = function() return now end }
@@ -491,10 +491,13 @@ test("guest sends roomReady once, after GuestStartRoom and the alignment", funct
   local function push(msg) local bytes = Codec.encode(msg); inbox = inbox .. header(#bytes) .. bytes end
   push({ t = "welcome", protocol = 1, playerId = 2, maxPlayers = 2 })
   local tick = 0
-  local function snap(name, inst)
+  -- withSeat = false: the authority holds StartRoom and has not spawned seat 2 yet.
+  local function snap(name, inst, withSeat)
     tick = tick + 1
-    push(Messages.snap2(tick, tick * 0.05, { name = name, inst = inst, exits = false, combat = false, sync = "waiting", wait = { 2 } },
-      { 0, 0 }, { { k = inst .. ":1", c = "hero", s = 2, x = 100 + inst, y = 200 } }, { false, false }))
+    local ents = { { k = inst .. ":1", c = "hero", s = 1, x = 50, y = 60 } }
+    if withSeat then ents[2] = { k = inst .. ":2", c = "hero", s = 2, x = 100 + inst, y = 200 } end
+    push(Messages.snap2(tick, tick * 0.05, { name = name, inst = inst, exits = false, combat = false,
+      sync = withSeat and "running" or "waiting", wait = withSeat and {} or { 2 } }, { 0, 0 }, ents, { false, false }))
   end
   local function roomReadies()
     local out = {}
@@ -509,28 +512,42 @@ test("guest sends roomReady once, after GuestStartRoom and the alignment", funct
     assert(client:poll())
     View.update(view, local_, now, client.playerId, 40000, localRoom)
   end
-  for _ = 1, 6 do snap("F_Reprieve01", 3); step("F_Reprieve01") end
+  for _ = 1, 6 do snap("F_Reprieve01", 3, true); step("F_Reprieve01") end
   step("F_Reprieve01")
   eq(roomReadies(), "3", "joined a running room: one roomReady for its instance")
-  for _ = 1, 4 do snap("F_Reprieve01", 3); step("F_Reprieve01") end
+  for _ = 1, 4 do snap("F_Reprieve01", 3, true); step("F_Reprieve01") end
   eq(roomReadies(), "3", "once per instance")
 
-  -- The authority moves to F_Combat01 (inst 4). The guest follows: while
-  -- loading the local room record has no H2TGuestStarted.
+  -- The authority moves to F_Combat01 (inst 4) and holds it: no seat-2 hero yet.
   local_.CurrentRun.CurrentRoom = { Name = "F_Combat01" }
-  for _ = 1, 6 do snap("F_Combat01", 4); step(nil) end
-  eq(roomReadies(), "3", "no roomReady while loading")
-  -- Premature alignment: the local map name matches but GuestStartRoom has not finished.
-  for _ = 1, 4 do snap("F_Combat01", 4); step("F_Combat01") end
-  eq(view.alignedInst, 4, "aligned (early)")
-  eq(roomReadies(), "3", "not sent before GuestStartRoom")
-  local alignments = view.alignments
+  for _ = 1, 6 do snap("F_Combat01", 4, false); step(nil) end
+  eq(roomReadies(), "3", "no roomReady while Gate.follow loads")
+  for _ = 1, 4 do snap("F_Combat01", 4, false); step("F_Combat01") end
+  eq(roomReadies(), "3", "not before GuestStartRoom finished")
   local_.CurrentRun.CurrentRoom.H2TGuestStarted = true -- GuestStartRoom done
-  for _ = 1, 4 do snap("F_Combat01", 4); step("F_Combat01") end
-  eq(view.alignments, alignments + 1, "aligned again after GuestStartRoom")
+  for _ = 1, 4 do snap("F_Combat01", 4, false); step("F_Combat01") end
+  eq(roomReadies(), "3,4", "roomReady without the seat alignment")
+  eq(view.alignedInst, nil, "nothing to align to while held")
+  -- Released: the seat unit appears and the existing alignment follows.
+  for _ = 1, 4 do snap("F_Combat01", 4, true); step("F_Combat01") end
+  eq(view.alignedInst, 4, "aligned after the release")
   eq(objects[40000].X, 104, "on the seat's authority position")
-  eq(roomReadies(), "3,4", "roomReady for the new instance")
-  eq(client.roomReadyInst, 4)
+  eq(roomReadies(), "3,4", "still once per instance")
+end)
+
+test("after a release the first appearance of each awaited seat is recorded", function()
+  local sync = RoomSync.new()
+  RoomSync.hold(sync, { Name = "F_Combat01" }, 0, 1, 30)
+  RoomSync.update(sync, 4, { 2 }, 0.05, 2, { [1] = true })
+  RoomSync.ready(sync, 2, 4, 0.1)
+  RoomSync.update(sync, 4, { 2 }, 0.1, 3, { [1] = true })
+  RoomSync.released(sync, 0.11, 3)
+  RoomSync.update(sync, 4, { 2 }, 0.15, 4, { [1] = true })
+  eq(sync.appeared[2], nil, "not yet")
+  RoomSync.update(sync, 4, { 2 }, 0.9, 5, { [1] = true, [2] = true })
+  RoomSync.update(sync, 4, { 2 }, 0.95, 6, { [1] = true, [2] = true })
+  eq(sync.appeared[2], 0.9, "first appearance")
+  eq(RoomSync.line(sync):match("appeared=(%S+)"), "2@0.900")
 end)
 
 print(("room_sync: %d passed, %d failed"):format(passed, failures))

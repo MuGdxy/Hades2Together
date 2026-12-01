@@ -30,7 +30,7 @@
 权威加载新房后，原版 `StartRoom` 在调用 `SetupPreActivatedEnemies` 之前被挂起，直到所有在线访客报告已加载同一房间实例，再继续原版房间流程（地图预置敌人激活、遭遇、AI、伤害）。
 
 - 访客 → 权威：`{ t = "roomReady", inst = <int> }`（`Messages.roomReady`/`Messages.validRoomReady`；只允许这两个字段，`inst` ≥ 1 的整数；席位由连接决定）。只有声明 `view = 2` 的玩家连接可以发；未声明 v2 的连接发来回 `error "roomReady requires view 2"`，格式错误回 `error "invalid roomReady"`（都不断开）；watch 连接发任何消息都按只读规则断开。
-- 访客何时发：`Gate.follow` 的加载完成、`GuestStartRoom` 结束（`Gate.started`：当前房间记录名字相同且带 `H2TGuestStarted`），并且 `view.lua` 对该 `inst` 完成本席对齐（`view.onAligned(inst, name, g)` 回调）之后，每个 `inst` 一次。对齐早于 `GuestStartRoom` 结束时，连接清掉 `alignedInst` 让视图再对齐一次后再发。
+- 访客何时发（D036 的“已加载同一房间实例”）：收到该 `inst` 的 snap2、本地地图与之相同（`view.lua` 每帧调用 `view.onRoom(inst, name, g)`），且 `Gate.follow` 的加载完成、`GuestStartRoom` 结束（`Gate.started`：当前房间记录名字相同且带 `H2TGuestStarted`），每个 `inst` 一次。不要求本席对齐：权威端访客席单位要等首席输入绑定（`IsInputAllowed`），而原版 `StartRoom` 在屏障点之前已加了 `StartRoom` 输入块，到房间演出之后才移除，所以挂起期间席位单位不会出现（实机读回）。本席对齐照旧在放行、席位单位出现之后进行。
 - 需要等待的席位（每个服务器步重算）：拥有本席、连接未关闭、声明 `view = 2` 的玩家连接。离线席位（D022）、watch、未声明 v2 的连接不阻塞；等待中掉线的席位随即不再阻塞。
 - 放行：需要的席位都已对当前 `inst` 报告（原因 `ready`；没有需要的席位时为 `no guests`）；或超时（默认 30 秒，`config.roomSyncTimeout` 可改，原因 `timeout`，并记录缺席席位）；或服务器停止步进超过 2 秒（`server idle`）。没有玩家服务器（`Server.live` 未运行）时不挂起。
 - 忽略：`inst` 未知（权威还没读到被挂起的房间）、旧 `inst`、重复、房间已在运行（`running`，例如房间运行中才加入的访客）。忽略计数在状态行 `messages=`。
@@ -39,8 +39,10 @@
 状态（`h2t.ps1 status`，权威 `status.txt`）一行：
 
 ```
-roomSync phase=running inst=7 room=F_Combat01 ready=2@1733071234.512 wait=none startedAt=... startedTick=... decidedAt=... releasedAt=... releasedTick=... timedOut=false missing=none reason=ready timeout=30 holds=3 messages=counted:1 activeEnemies=4
+roomSync phase=running inst=7 room=F_Combat01 ready=2@1733071234.512 wait=none startedAt=... startedTick=... decidedAt=... releasedAt=... releasedTick=... timedOut=false missing=none reason=ready timeout=30 holds=3 appeared=2@1733071236.104 messages=counted:1 activeEnemies=4
 ```
+
+`appeared` = 放行后每个被等待席位的英雄第一次出现在权威快照中的时刻。
 
 时刻是 `socket.gettime` 秒（与访客探针同一墙钟）。`dual status` 的 `authority.roomSync` 是这一行的字段；控制页实时区和双实例面板显示同样的信息（只读）。
 

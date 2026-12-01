@@ -27,11 +27,12 @@ function Client.connect(socket, port, name, address, background, view)
   end
   if view then View.reset(view) end
   local client = setmetatable({ transport = stream, socket = socket, seq = 0, tick = 0, view = view }, Client)
-  -- Room-entry barrier (D036): view.lua reports each first alignment to a room
-  -- instance; poll sends roomReady once the local load is also complete.
+  -- Room-entry barrier (D036): view.lua reports each frame in which the local
+  -- map matches the newest authority room; poll sends roomReady once the local
+  -- load of that room also finished (GuestStartRoom).
   if view then
-    view.onAligned = function(inst, name, g)
-      client.alignedRoom = { inst = inst, name = name, g = g, started = Gate.started(g, name) }
+    view.onRoom = function(inst, name, g)
+      if client.roomReadyInst ~= inst then client.loadedRoom = { inst = inst, name = name, g = g } end
     end
   end
   return client
@@ -173,22 +174,18 @@ function Client:poll()
   return accepted, self.transport.closed, #batch
 end
 
--- Sends roomReady for the aligned authority room instance once the local copy
--- of that room finished loading: Gate.follow's LoadMap ran and GuestStartRoom
--- marked the current room record (Gate.started). Once per instance.
+-- Sends roomReady for an authority room instance this client received in
+-- snap2 once the local copy of that room finished loading: Gate.follow's
+-- LoadMap ran and GuestStartRoom marked the current room record
+-- (Gate.started). Once per instance. The seat alignment is not required: the
+-- authority spawns this seat's unit only after its StartRoom input block ends.
 function Client:checkRoomReady()
-  local pending = self.alignedRoom
+  local pending = self.loadedRoom
   if not pending or not self.playerId then return end
-  if self.roomReadyInst == pending.inst then self.alignedRoom = nil; return end
+  if self.roomReadyInst == pending.inst then self.loadedRoom = nil; return end
   if not Gate.started(pending.g, pending.name) then return end
-  if not pending.started then
-    -- Aligned before GuestStartRoom placed the hero: align once more, then send.
-    if self.view and self.view.alignedInst == pending.inst then self.view.alignedInst = nil end
-    self.alignedRoom = nil
-    return
-  end
   if self:sendRoomReady(pending.inst) then
-    self.roomReadyInst, self.roomReadyAt, self.alignedRoom = pending.inst, self.socket.gettime(), nil
+    self.roomReadyInst, self.roomReadyAt, self.loadedRoom = pending.inst, self.socket.gettime(), nil
   end
 end
 

@@ -204,5 +204,17 @@ do
     end
     return ok, err
   end
+
+  -- The seat alignment after a release (view.lua sets alignedInst in its
+  -- frame update; this step runs at 20 Hz, so the time is at most 50 ms late).
+  local readyStep = Play.step
+  function Play:step(game, menuOpen)
+    readyStep(self, game, menuOpen)
+    local view = self.view
+    if view and view.alignedInst and view.alignedInst ~= self.dualAlignedInst then
+      self.dualAlignedInst = view.alignedInst
+      append(("aligned\t%d\t%.6f\t%s"):format(view.alignedInst, self.socket.gettime(), tostring(view.alignedTick)))
+    end
+  end
 end
 -- END tools/dual/guest-probe.lua

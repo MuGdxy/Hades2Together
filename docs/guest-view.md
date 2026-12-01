@@ -28,7 +28,7 @@
 
 ### 进房同步（D036）
 
-对齐某个 `inst` 后，`view.lua` 调用 `view.onAligned(inst, name, g)`；`client/connection.lua` 在 `Gate.started(g, name)`（本地当前房间记录是该地图且 `GuestStartRoom` 已结束，`Gate.startRoom` 末尾设 `room.H2TGuestStarted = true`）成立后发送一次 `{ t = "roomReady", inst }`（`Client:sendRoomReady` 是唯一发送点，测试包包装它来延迟或丢弃）。权威据此放行被挂起的 `StartRoom`，见 `docs/view-protocol.md`“进房同步屏障”。
+本地地图与最新 snap2 的房间相同时，`view.lua` 每帧调用 `view.onRoom(inst, name, g)`；`client/connection.lua` 在 `Gate.started(g, name)`（本地当前房间记录是该地图且 `GuestStartRoom` 已结束，`Gate.startRoom` 末尾设 `room.H2TGuestStarted = true`）成立后发送一次 `{ t = "roomReady", inst }`（`Client:sendRoomReady` 是唯一发送点，测试包包装它来延迟或丢弃）。不等本席对齐：权威挂起期间本席单位还没有生成，对齐在放行后进行。权威据此放行被挂起的 `StartRoom`，见 `docs/view-protocol.md`“进房同步屏障”。
 
 ### 动画
 

@@ -274,10 +274,14 @@ function Server:roomSyncSeats()
   return seats
 end
 
-local function updateRoomSync(server, roomId)
+local function updateRoomSync(server, roomId, heroes)
   local game = server.game
   if game and type(game.UpdateRoomSync) == "function" then
-    game:UpdateRoomSync(server:roomSyncSeats(), server.clock(), server.tick, roomId)
+    local present = {}
+    for _, hero in ipairs(heroes or {}) do
+      if hero.playerId then present[hero.playerId] = true end
+    end
+    game:UpdateRoomSync(server:roomSyncSeats(), server.clock(), server.tick, roomId, present)
   end
 end
 
@@ -325,7 +329,7 @@ function Server:step(inputTick)
     assert(actors.room == nil or Room.valid(actors.room, Session.capacity(self.session)),
       "invalid observed room projection")
     self.tick = self.tick + 1
-    updateRoomSync(self, actors.room and actors.room.id)
+    updateRoomSync(self, actors.room and actors.room.id, actors.heroes)
     result = { snapshot = Messages.snapshot(self.tick, actors.heroes, actors.enemies, actors.room), commands = {} }
     if self.game then result.view = self:viewFrames(actors) end
   else

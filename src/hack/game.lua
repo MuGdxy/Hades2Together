@@ -1031,12 +1031,12 @@ end
 
 -- The player server, once per step: required = seats that must report
 -- roomReady, roomId = the room instance it read this step (or nil).
-function Game:UpdateRoomSync(required, now, tick, roomId)
+function Game:UpdateRoomSync(required, now, tick, roomId, present)
   local sync = self:RoomSync()
   local active = sync.phase == "waiting" and sync.room and self:ActiveRoom(rom.game)
   -- The held room was left (its coroutine killed by another load): stop reporting it.
   if active and active ~= sync.room then return RoomSync.abandon(sync, now, tick) end
-  RoomSync.update(sync, active and roomId or nil, required, now, tick)
+  RoomSync.update(sync, active and roomId or nil, required, now, tick, present)
 end
 
 -- Status line (h2t.ps1 status, dual status, control page).

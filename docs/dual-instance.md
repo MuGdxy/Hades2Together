@@ -57,7 +57,7 @@ Steam 客户端未运行时，`Hades2.exe` 会以退出码 53 退出，并以 `s
 
 不再临时开 god：权威的进房同步屏障（D036，`docs/view-protocol.md`）在新房的原版 `StartRoom` 激活敌人之前挂起，直到访客报告 `roomReady` 或超时。探针仍接受 `hold`/`release` 控制行，`dual enter` 不再写它们。返回值带 `roomSync`（权威状态行的字段）。
 
-`dual ready normal|drop|delay <秒>`（测试开关）：写访客的 `dual-ready-mode.txt`，访客探针包装 `Client:sendRoomReady`，`delay` 让每个 `roomReady` 在应发后再晚这么多秒，`drop` 不发（走权威超时路径）。访客记录写 `dual-ready.tsv`（`due/sent/dropped <inst> <时刻> <模式>`）和 `dual-ready-state.txt`；`dual status` 的 `guestRoomReady` 是后者的字段，`guestReadyMode` 是当前开关。
+`dual ready normal|drop|delay <秒>`（测试开关）：写访客的 `dual-ready-mode.txt`，访客探针包装 `Client:sendRoomReady`，`delay` 让每个 `roomReady` 在应发后再晚这么多秒，`drop` 不发（走权威超时路径）。访客记录写 `dual-ready.tsv`（`due/sent/dropped <inst> <时刻> <模式>`，以及本席对齐 `aligned <inst> <时刻> <tick>`，20 Hz 精度）和 `dual-ready-state.txt`；`dual status` 的 `guestRoomReady` 是后者的字段，`guestReadyMode` 是当前开关。
 
 `dual status` 的 `authority` 字段给出名册、最近一次 enter 结果和每席 god 状态与 HP（`seat1=on:30 seat2=off:23`，`-` 表示该席当前没有单位）。
 

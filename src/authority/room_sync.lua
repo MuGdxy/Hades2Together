@@ -33,6 +33,7 @@ function RoomSync.hold(sync, room, now, tick, timeout)
   sync.startedAt, sync.startedTick = now, tick
   sync.releasedAt, sync.releasedTick, sync.decidedAt = nil, nil, nil
   sync.release, sync.timedOut, sync.reason = nil, false, nil
+  sync.required, sync.awaited, sync.appeared = {}, {}, {}
   sync.timeoutSeconds = RoomSync.timeout(timeout)
   sync.holds = (sync.holds or 0) + 1
 end
@@ -40,6 +41,7 @@ end
 local function decide(sync, reason, now)
   if sync.release then return end
   sync.release, sync.reason, sync.decidedAt = true, reason, now
+  sync.awaited = { table.unpack(sync.required or {}) }
   if reason == "timeout" then
     sync.timedOut = true
     sync.missing = { table.unpack(sync.wait) }
@@ -48,9 +50,17 @@ end
 
 -- One server step. inst: the room instance id of the held room once the
 -- authority reads it (nil before). required: sorted seat list.
-function RoomSync.update(sync, inst, required, now, tick)
+-- present: set of seats whose hero is in this step's snapshot. After a
+-- release the first appearance of each awaited seat is recorded (appeared).
+function RoomSync.update(sync, inst, required, now, tick, present)
   sync.seen, sync.tick = now, tick
-  if sync.phase ~= "waiting" then return end
+  if sync.phase ~= "waiting" then
+    for _, seat in ipairs(sync.awaited or {}) do
+      if present and present[seat] and not sync.appeared[seat] then sync.appeared[seat] = now end
+    end
+    return
+  end
+  sync.required = required
   if inst and not sync.inst then sync.inst = inst end
   local wait = {}
   for _, seat in ipairs(required) do
@@ -133,12 +143,15 @@ function RoomSync.line(sync)
   if not sync or not sync.startedAt then return "roomSync phase=running inst=none holds=0" end
   local ready = {}
   for _, seat in ipairs(seats(sync.ready)) do ready[#ready + 1] = seat .. "@" .. stamp(sync.ready[seat]) end
-  return ("roomSync phase=%s inst=%s room=%s ready=%s wait=%s startedAt=%s startedTick=%s decidedAt=%s releasedAt=%s releasedTick=%s timedOut=%s missing=%s reason=%s timeout=%s holds=%d"):format(
+  local appeared = {}
+  for _, seat in ipairs(seats(sync.appeared or {})) do appeared[#appeared + 1] = seat .. "@" .. stamp(sync.appeared[seat]) end
+  return ("roomSync phase=%s inst=%s room=%s ready=%s wait=%s startedAt=%s startedTick=%s decidedAt=%s releasedAt=%s releasedTick=%s timedOut=%s missing=%s reason=%s timeout=%s holds=%d appeared=%s"):format(
     sync.phase, tostring(sync.inst or "none"), tostring(sync.name or "none"),
     #ready > 0 and table.concat(ready, ",") or "none", list(sync.wait),
     stamp(sync.startedAt), tostring(sync.startedTick or "none"), stamp(sync.decidedAt),
     stamp(sync.releasedAt), tostring(sync.releasedTick or "none"), tostring(sync.timedOut == true),
-    list(sync.missing), (tostring(sync.reason or "none"):gsub("%s", "_")), tostring(sync.timeoutSeconds), sync.holds or 0)
+    list(sync.missing), (tostring(sync.reason or "none"):gsub("%s", "_")), tostring(sync.timeoutSeconds), sync.holds or 0,
+    #appeared > 0 and table.concat(appeared, ",") or "none")
 end
 
 return RoomSync
