@@ -765,6 +765,43 @@ function Invoke-TrioAction([string[]]$Words) {
             if (!$done) { throw "trio god: the server did not report $($Words[2]) for seats $($seats -join ',') within 5 s (god=$god)." }
             return [ordered]@{ queued = "god $($Words[1]) $($Words[2])"; god = $god }
         }
+        'seatctx' {
+            # trio seatctx on|off|status|clear|integrity [seat]: the server's seat context (D047, docs/seat-context.md).
+            $ok = ($Words.Count -eq 2 -and $Words[1] -cin 'on', 'off', 'status', 'clear', 'integrity') -or
+                ($Words.Count -eq 3 -and $Words[1] -ceq 'integrity' -and $Words[2] -cmatch '\A[1-4]\z')
+            if (!$ok) { throw 'Use trio seatctx on|off|status|clear|integrity [seat].' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio seatctx: $($reply.header) $($reply.rows -join '; ')" }
+            return $reply
+        }
+        'loot' {
+            # trio loot <LootName>|none: the next enter/door room rewards that god's boon (D035 pre-state).
+            if ($Words.Count -ne 2 -or $Words[1] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw 'Use trio loot <LootName>|none.' }
+            $info = Get-TrioInfo
+            $path = "$(Get-TrioProfile $info 'server')\dual-loot-status.txt"
+            Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
+            Write-DualControl $info @("loot $($Words[1])") 'server'
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            while ([DateTime]::UtcNow -lt $deadline -and !(Test-Path -LiteralPath $path)) { Start-Sleep -Milliseconds 50 }
+            $line = Read-DualText $path
+            if ($line -cnotmatch '\Aloot next=') { throw "trio loot: $line" }
+            return [ordered]@{ loot = $line }
+        }
+        'strike' {
+            # trio strike <1|2> <amount> [special]: one stock Damage from that seat's hero on the nearest
+            # required-kill enemy; the damage dealt and the effects/projectiles the seat's unit applied.
+            if ($Words.Count -notin 3, 4 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotmatch '\A[1-9][0-9]{0,2}\z' -or
+                ($Words.Count -eq 4 -and $Words[3] -cne 'special')) { throw 'Use trio strike <1|2> <amount 1-999> [special].' }
+            $info = Get-TrioInfo
+            $path = "$(Get-TrioProfile $info 'server')\dual-strike-status.txt"
+            $before = if (Test-Path -LiteralPath $path) { (Get-Item -LiteralPath $path).LastWriteTimeUtc } else { [DateTime]::MinValue }
+            Write-DualControl $info @(($Words -join ' ')) 'server'
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            while ([DateTime]::UtcNow -lt $deadline -and !((Test-Path -LiteralPath $path) -and (Get-Item -LiteralPath $path).LastWriteTimeUtc -gt $before)) { Start-Sleep -Milliseconds 50 }
+            $line = Read-DualText $path
+            if ($line -cmatch '\Afailed ' -or !$line) { throw "trio strike: $line" }
+            return [ordered]@{ queued = ($Words -join ' '); result = $line }
+        }
         'hurt' {
             if ($Words.Count -ne 3 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotmatch '\A[1-9][0-9]{0,2}\z') { throw 'Use trio hurt <1|2> <amount 1-999>.' }
             $info = Get-TrioInfo
@@ -851,7 +888,7 @@ function Invoke-TrioAction([string[]]$Words) {
         default {
             return [ordered]@{ usage = 'trio run --owner <task> [--wait s] [--reset safe|<cp>] --cmd "<command>" | status | attach | lock | fingerprint | isolation | parity [out.md] | tile ' +
                 '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | reset [safe|<cp>] | checkpoint save <name> | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2] [aim <deg>] ' +
-                '| god <1|2|all> on|off|lock | hurt <1|2> <n> | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
+                '| god <1|2|all> on|off|lock | hurt <1|2> <n> | strike <1|2> <n> [special] | loot <LootName>|none | seatctx on|off|status|clear|integrity [seat] | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
         }
     }
 }
