@@ -54,6 +54,10 @@ function Menu.publish(control, game, state)
     if Session.isAuthority(game.session) then report:write(game:RoomSyncLine() .. "\n") end
     -- D044 control mode and aim facings (hack/aim.lua).
     if game.aimMode then report:write(game:AimModeLine() .. "\n") end
+    -- Seat context (D047): authority only.
+    if Session.isAuthority(game.session) and game.SeatContextLines then
+      for _, line in ipairs(game:SeatContextLines()) do report:write(line .. "\n") end
+    end
     -- Cross-room exit vote (D039): authority only.
     if Session.isAuthority(game.session) then
       for _, line in ipairs(game:ExitVoteLines()) do report:write(line .. "\n") end
@@ -140,6 +144,7 @@ function Menu.pump(control, game)
     return game:RunStageHubAction(words)
   end, function(words)
     if words[1] == "exit" then return game:ExitVoteCommand(words) end
+    if words[1] == "seatctx" then return game:SeatContextCommand(words) end
     return game:RewardCommand(words)
   end)
   if #results > 0 then

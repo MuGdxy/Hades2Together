@@ -144,8 +144,11 @@ do
           if s == (server.game.hostSeat or 1) then unit = g.CurrentRun and g.CurrentRun.Hero
           else unit = server.game:BoundGuestUnit(s) end
           if type(unit) ~= "table" or type(unit.ObjectId) ~= "number" then return "no unit for seat " .. s end
+          -- A combat enemy (required kill) when the room has one: the nearest
+          -- ActiveEnemies entry can be a DestructibleTree (p1 run 3: no damage).
+          local pool = next(g.RequiredKillEnemies or {}) and g.RequiredKillEnemies or g.ActiveEnemies
           local enemy, best
-          for id, e in pairs(g.ActiveEnemies or {}) do
+          for id, e in pairs(pool or {}) do
             if type(e) == "table" and not e.IsDead and type(id) == "number" then
               local d = g.GetDistance({ Id = unit.ObjectId, DestinationId = id })
               if type(d) == "number" and (not best or d < best) then enemy, best = e, d end
@@ -435,7 +438,13 @@ do
     local result, err = ctxStep(self, inputTick)
     if self.game then
       local s = self.dualSeatCtx
-      if not s then s = SeatCtx.new(); self.dualSeatCtx = s end
+      if not s then
+        s = SeatCtx.new()
+        -- The product seat context (src/hack/seat_context.lua) supersedes the
+        -- probe's own switch when the plugin has it.
+        if type(self.game.SeatContext) == "function" then s.product = self.game:SeatContext() end
+        self.dualSeatCtx = s
+      end
       local server = self
       local g = rom.game
       pcall(SeatCtx.install, s, g, function() return server.clock() end, function(line) append("dual-seatctx.tsv", line) end)

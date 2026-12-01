@@ -12,6 +12,7 @@
 #   .\tools\h2t.ps1 reward take 1 2000128
 #   .\tools\h2t.ps1 reward choose 1 ApolloWeaponBoon
 #   .\tools\h2t.ps1 exit start 1 [door] | exit confirm 2 | exit cancel 1 | exit status
+#   .\tools\h2t.ps1 seatctx on | off | status | clear | representative lowest-live|<seat>
 #   .\tools\h2t.ps1 input 1 0 0 Attack1
 #   .\tools\h2t.ps1 help
 #   .\tools\h2t.ps1 status
@@ -278,6 +279,19 @@ if ($Command -and $Command.Count -gt 0) {
         try {
             . "$PSScriptRoot/trace/view.ps1"
             Invoke-ViewAction @($Command | Select-Object -Skip 1) | ConvertTo-Json -Depth 8
+        } catch {
+            Write-Error $_.Exception.Message
+            exit 2
+        }
+        exit 0
+    }
+    if ($head -ceq 'seatctx') {
+        # D047 seat context (tools/seatctx, docs/seat-context.md): the authority control queue.
+        try {
+            . "$PSScriptRoot/seatctx/seatctx.ps1"
+            $result = Invoke-SeatContextAction @($Command | Select-Object -Skip 1) $control
+            $result | ConvertTo-Json -Depth 8
+            if (!$result.ok) { exit 1 }
         } catch {
             Write-Error $_.Exception.Message
             exit 2

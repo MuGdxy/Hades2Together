@@ -2,6 +2,8 @@
 
 研究任务 `seatctx`（coop b89e713d）。产出：本文、`tools/research/hero_refs.py`（可复跑的盘点）及其数据、测试探针 `tools/dual/seatctx.lua`（不进 `src/`）、离线测试 `tests/dual_seatctx.lua`。证据版本：已安装 Steam 版 `Content/Scripts`，摘要 `3bfc0b4f858fc28f…`（`hero_refs_summary.md` 首行给出完整值）。
 
+> **实施状态（P1，分支 h2t-seat-context-p1）**：§3.1 的 `resume` 切点（触发器主语、`thread` 继承、`wait` 后恢复、`notify`/嵌套派发）、`Damage` 同步作用域、泄漏/串写/`staleContext` 计数、§6 P1 已在产品模块 `src/hack/seat_context.lua` 实现，说明见 `docs/seat-context.md`。与本文的差异：没有主语的顶层任务取“代表席位”（D049，默认编号最小的存活席位），不再固定为首席；`dispatch` 识别在没有 `debug.getinfo` 时降级为调用形状（§8 第 6 条的替代方案）；§3.1 的守卫只保留存档与 HUD 雏形（P3）。P2–P7 未做。探针 `tools/dual/seatctx.lua` 在产品模块存在时不再自己切换，只保留 `grant`/`prep`/`watch`/`aggro` 等测试命令。
+
 ## 0. 结论
 
 1. **lead 的根因 1 成立，而且比“4870 处引用”更深。** 原版只有一张“那个英雄”的表 `CurrentRun.Hero`，而且原版脚本不是通过参数、而是通过全局状态去找它：
