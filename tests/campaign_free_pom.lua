@@ -1,6 +1,8 @@
 -- Offline adapter reload against a stock-shaped free, required Pom.
 package.path = "./src/?.lua;" .. package.path
 import = function(path) return require((path:gsub("%.lua$", ""):gsub("/", "."))) end
+-- D029: the Guardian scope ships only in stage packages.
+package.preload["hack.guardian_scope"] = function() return dofile("tools/stages/guardian-scope.lua") end
 
 local Session = import("protocol/session.lua")
 local oldAdapter = assert(arg[1], "pass the pre-fix campaign-actions.lua")

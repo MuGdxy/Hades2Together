@@ -1,6 +1,8 @@
 -- Exercise the original secret-door callback and separate room-arrival receipt.
 package.path = "./src/?.lua;" .. package.path
 import = function(path) return require((path:gsub("%.lua$", ""):gsub("/", "."))) end
+-- D029: the Guardian scope ships only in stage packages.
+package.preload["hack.guardian_scope"] = function() return dofile("tools/stages/guardian-scope.lua") end
 
 local Session = import("protocol/session.lua")
 local stock, base, frozen, geometry = assert(arg[1]), assert(arg[2]), assert(arg[3]), assert(arg[4])

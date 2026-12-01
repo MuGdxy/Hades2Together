@@ -29,7 +29,7 @@ end
 
 local function serve()
   local Server = import("authority/server.lua")
-  local Fake = import("hack/fake.lua")
+  local Fake = dofile("tests/fake.lua")
   local engine = Fake.new()
   local received = {}
   local server
@@ -45,7 +45,7 @@ local function serve()
     end
     return actors
   end
-  server = assert(Server.listen(socket, 0, engine, { lootPolicy = "killer" }))
+  server = assert(Server.listen(socket, 0, engine))
   equal(server.session.role, "serve", "role")
   equal(next(server.session.slots), nil, "no local seats")
   local enemy = engine:spawnEnemy("Guard", 100)
@@ -60,7 +60,7 @@ local function serve()
   end
   local initial = assert(server:step()).snapshot
   equal(initial.tick, 1, "initial authority tick")
-  equal(initial.enemies[1].hp, 325, "initial shared HP")
+  equal(initial.enemies[1].hp, 100, "initial shared HP")
 
   waitFor("accepted and rejected input evidence", function()
     assert(server:step())
@@ -100,11 +100,8 @@ local function serve()
   equal(#result.snapshot.enemies, 1, "shared enemy count")
   equal(result.snapshot.enemies[1].id, enemy, "shared enemy id")
   equal(result.snapshot.enemies[1].hp, 0, "shared HP")
-  equal(#result.commands, 1, "decision count")
-  equal(result.commands[1].type, "OfferLoot", "decision")
-  equal(engine.lastLoot.playerId, 4, "loot recipient")
-  equal(engine.lastLoot.reward.source, enemy, "loot source")
-  print(string.format("result tick=%d enemy=%d hp=0 loot=4", result.snapshot.tick, enemy))
+  equal(#result.commands, 0, "stock authority issues no decisions")
+  print(string.format("result tick=%d enemy=%d hp=0", result.snapshot.tick, enemy))
 
   engine.enemies[enemy] = nil
   local afterDespawn = assert(server:step()).snapshot
@@ -181,7 +178,7 @@ local function play()
     return client.snapshot
   end)
   -- The last client may already have read the initial snapshot with its welcome.
-  assert(client.tick >= 1 and client.snapshot.enemies[1].hp == 325)
+  assert(client.tick >= 1 and client.snapshot.enemies[1].hp == 100)
   if seat == 1 then
     expectRejection(Client, port, "Player5", "full")
     expectRejection(Client, port, name, "name already connected")
@@ -222,24 +219,19 @@ local function play()
     mark("rejections", true)
   end
 
-  local snapshots = {}
-  local decision = waitFor("authoritative decision", function()
+  -- The first snapshot that shows the defeated enemy is the authoritative result.
+  local snapshot = waitFor("authoritative result", function()
     local items, err = client:poll()
     assert(items and not err, err)
-    local result
     for _, item in ipairs(items) do
       local msg = item.msg
       if item.kind == "snap" and msg.enemies[1] and msg.enemies[1].hp == 0 then
-        snapshots[msg.tick] = msg
+        return msg
       elseif item.kind == "error" then
         error("unexpected rejection: " .. msg.reason)
-      elseif item.kind == "ev" and msg.commands[1].type == "OfferLoot" then
-        result = msg
       end
     end
-    return result
   end)
-  local snapshot = assert(snapshots[decision.tick], "missing snapshot for decision tick")
   equal(#snapshot.heroes, 4, "snapshot hero count")
   checkAction(snapshot.heroes[1])
   for id, hero in ipairs(snapshot.heroes) do
@@ -248,11 +240,8 @@ local function play()
   end
   equal(#snapshot.enemies, 1, "snapshot enemy count")
   equal(snapshot.enemies[1].id, 1, "snapshot enemy ID")
-  equal(snapshot.enemies[1].maxHp, 325, "snapshot enemy max HP")
-  equal(#decision.commands, 1, "decision count")
-  equal(decision.commands[1].playerId, 4, "decision recipient")
-  equal(decision.commands[1].reward.source, 1, "decision enemy ID")
-  print(string.format("seat=%d result tick=%d enemy=%d hp=%d loot=4", seat, snapshot.tick,
+  equal(snapshot.enemies[1].maxHp, 100, "snapshot enemy max HP")
+  print(string.format("seat=%d result tick=%d enemy=%d hp=%d", seat, snapshot.tick,
     snapshot.enemies[1].id, snapshot.enemies[1].hp))
 
   local replacement = waitFor("complete view after despawn", function()

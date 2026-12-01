@@ -363,6 +363,8 @@ end
 local function creditsProjection(env, loadedMap)
   package.path = "./src/?.lua;" .. package.path
   import = function(path) return require((path:gsub("%.lua$", ""):gsub("/", "."))) end
+  -- D029: the Guardian scope ships only in stage packages.
+  package.preload["hack.guardian_scope"] = function() return dofile("tools/stages/guardian-scope.lua") end
   local adapterEnv = setmetatable({
     config = { stageName = "Campaign", stageMap = "F_Opening01", stagePlayerSeats = {} },
     rom = { game = env },

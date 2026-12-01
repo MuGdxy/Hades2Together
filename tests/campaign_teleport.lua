@@ -1,6 +1,8 @@
 -- Run with texlua tests/campaign_teleport.lua <installed scripts> [G299 frozen frame] [old adapter] [G309 ledger].
 package.path = "./src/?.lua;" .. package.path
 import = function(path) return require((path:gsub("%.lua$", ""):gsub("/", "."))) end
+-- D029: the Guardian scope ships only in stage packages.
+package.preload["hack.guardian_scope"] = function() return dofile("tools/stages/guardian-scope.lua") end
 local Session = import("protocol/session.lua")
 local Game = import("hack/game.lua")
 local stock, archive = assert(arg[1]), arg[2]

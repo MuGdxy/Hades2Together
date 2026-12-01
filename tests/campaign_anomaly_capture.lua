@@ -1,6 +1,8 @@
 ﻿-- Exercise the native anomaly switch, proximity tracker and reward decision.
 package.path = "./src/?.lua;" .. package.path
 import = function(path) return require((path:gsub("%.lua$", ""):gsub("/", "."))) end
+-- D029: the Guardian scope ships only in stage packages.
+package.preload["hack.guardian_scope"] = function() return dofile("tools/stages/guardian-scope.lua") end
 local Campaign = dofile("tools/stages/campaign-actions.lua")
 local Session = import("protocol/session.lua")
 local stockPath = assert(arg[1])

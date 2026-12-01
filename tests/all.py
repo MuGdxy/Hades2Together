@@ -177,6 +177,7 @@ LUA_HELPERS = {
     "net_smoke": "worker launched by net_smoke.py",
     "room_smoke": "worker launched by net_smoke.py --stock-room",
     "net_smoke_support": "helper of net_smoke.lua / room_smoke.lua",
+    "fake": "offline engine double loaded by run.lua, observer.lua, net_smoke.lua and room_smoke.lua",
 }
 
 

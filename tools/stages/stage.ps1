@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory, Position = 0)][ValidateSet('start', 'status', 'stop', 'reload-campaign')][string]$Action,
-    [string]$CampaignAdapter
+    [string]$CampaignAdapter,
+    [string]$CampaignAuthority
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
@@ -36,11 +37,11 @@ $statusFile = "$profilePath\Hades2Together\status.txt"
 $endpoint = '127.0.0.1:27780'
 if ($Action -eq 'reload-campaign') {
     $cauldron = $stage -ceq 'Hub_Main' -and [IO.File]::Exists("$root/hub-state.txt") -and [IO.File]::ReadAllText("$root/hub-state.txt") -ceq 'Cauldron'
-    if (($stage -cnotin 'Campaign', 'Guardian', 'EndingCredits', 'HadesSpear' -and !$cauldron) -or !$CampaignAdapter) {
-        throw 'Use reload-campaign -CampaignAdapter <path> with a running Campaign, Guardian, Cauldron, EndingCredits or HadesSpear package.'
+    if (($stage -cnotin 'Campaign', 'Guardian', 'EndingCredits', 'HadesSpear' -and !$cauldron) -or !($CampaignAdapter -or $CampaignAuthority)) {
+        throw 'Use reload-campaign -CampaignAdapter <path> and/or -CampaignAuthority <path> with a running Campaign, Guardian, Cauldron, EndingCredits or HadesSpear package.'
     }
-} elseif ($CampaignAdapter) {
-    throw '-CampaignAdapter applies to reload-campaign.'
+} elseif ($CampaignAdapter -or $CampaignAuthority) {
+    throw '-CampaignAdapter and -CampaignAuthority apply to reload-campaign.'
 }
 
 if ($Action -eq 'start') {
@@ -117,26 +118,32 @@ if ($Action -eq 'stop') {
 }
 if ($Action -eq 'reload-campaign') {
     $plugin = "$ship/ReturnOfModding/plugins/MuGdxy-Hades2Together"
-    $target = Get-Item -LiteralPath "$plugin/hack/campaign_actions.lua"
-    if ($target.PSIsContainer -or ($target.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw 'The staged Campaign adapter must be a physical file.'
-    }
-    for ($directory = $target.Directory; $directory; $directory = $directory.Parent) {
-        if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            throw "Campaign adapter must have a physical parent: $($directory.FullName)"
+    # The authority module is reloaded together with hack/game.lua, which imports it.
+    $replacements = @()
+    if ($CampaignAuthority) { $replacements += , @($CampaignAuthority, 'campaign_authority.lua') }
+    if ($CampaignAdapter) { $replacements += , @($CampaignAdapter, 'campaign_actions.lua') }
+    foreach ($replacement in $replacements) {
+        $target = Get-Item -LiteralPath "$plugin/hack/$($replacement[1])"
+        if ($target.PSIsContainer -or ($target.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "The staged $($replacement[1]) must be a physical file."
+        }
+        for ($directory = $target.Directory; $directory; $directory = $directory.Parent) {
+            if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Campaign module must have a physical parent: $($directory.FullName)"
+            }
+        }
+        $source = Get-Item -LiteralPath $replacement[0]
+        $temporary = Join-Path $root ([Guid]::NewGuid().ToString('N') + '.tmp')
+        try {
+            [IO.File]::Copy($source.FullName, $temporary)
+            [IO.File]::Replace($temporary, $target.FullName, [System.Management.Automation.Language.NullString]::Value)
+            # ROM watches last-write changes, while File.Replace publishes a rename.
+            [IO.File]::SetLastWriteTimeUtc($target.FullName, [DateTime]::UtcNow)
+        } finally {
+            [IO.File]::Delete($temporary)
         }
     }
-    $source = Get-Item -LiteralPath $CampaignAdapter
-    $temporary = Join-Path $root ([Guid]::NewGuid().ToString('N') + '.tmp')
-    try {
-        [IO.File]::Copy($source.FullName, $temporary)
-        [IO.File]::Replace($temporary, $target.FullName, [System.Management.Automation.Language.NullString]::Value)
-        # ROM watches last-write changes, while File.Replace publishes a rename.
-        [IO.File]::SetLastWriteTimeUtc($target.FullName, [DateTime]::UtcNow)
-    } finally {
-        [IO.File]::Delete($temporary)
-    }
-    "stage=$stage state=reload-requested pid=$authorityId module=campaign_actions.lua"
+    "stage=$stage state=reload-requested pid=$authorityId module=$(($replacements | ForEach-Object { $_[1] }) -join ',')"
     return
 }
 "pid=$authorityId endpoint=$endpoint"

@@ -1,6 +1,8 @@
 -- Run with texlua tests/campaign_chronos_reveal.lua <installed scripts> [fixture output].
 package.path = "./src/?.lua;" .. package.path
 import = function(path) return require((path:gsub("%.lua$", ""):gsub("/", "."))) end
+-- D029: the Guardian scope ships only in stage packages.
+package.preload["hack.guardian_scope"] = function() return dofile("tools/stages/guardian-scope.lua") end
 local Session = import("protocol/session.lua")
 local stock, output, previous = assert(arg[1]), arg[2] and assert(io.open(arg[2], "w")), arg[3]
 local secondAdapter = arg[4]

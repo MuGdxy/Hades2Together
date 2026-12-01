@@ -1,6 +1,6 @@
 -- texlua tests/guardian_typhon_reward.lua "<retail Content/Scripts>" "<prepared Guardian stage>"
 package.path = "./src/?.lua;" .. package.path
-local Guardian = require("hack.guardian_scope")
+local Guardian = dofile("tools/stages/guardian-scope.lua")
 local scripts, packageRoot = assert(arg[1]), assert(arg[2])
 
 local function read(path)

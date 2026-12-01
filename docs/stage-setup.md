@@ -136,6 +136,8 @@ Moros 领取是另一项操作。使用游戏里的命运清单，选择 `QuestU
 & $campaign.StageCommand status
 ```
 
+战役和守卫的权威扩展 `tools/stages/campaign-authority.lua` 只由 `prepare-stage.ps1` 装进 Campaign、Guardian、Cauldron、EndingCredits 和 HadesSpear 场景包，成为 `hack/campaign_authority.lua`，并在配置中写入 `stageCampaignAuthority`；发行模组（`thunderstore.toml` 打包的 `src/`）不含此文件，相应请求回报 `unsupported`。用 `reload-campaign -CampaignAuthority ./tools/stages/campaign-authority.lua` 可在同一权威进程内替换它，可与 `-CampaignAdapter` 一起给出。
+
 `reload-requested` 表示文件已经替换。检查私有 `Ship/ReturnOfModding/LogOutput.log` 的 `Lua reloaded` 和后续状态，确认载入成功。
 
 月神赐礼沿用战役的 `stage env <id> campaign <requestId> <mapGeneration> <offeredToken>`。先使用当前 `SpellDrop` 的 `interact` 令牌，再按原版对白逐行使用当时可用的 `advance` 令牌。原版选咒界面打开后，CLI 和场景准备控制页会显示实际可用的 `spell` 选项及其特性名。每次操作都应使用最新状态中的令牌。完成回执 `stock_spell_selected` 记录所选按钮、赐礼物件、实际装备的咒语和特性，以及原版必拾物件登记的清除结果。当前装备的咒语也会出现在 `campaignFact=spell` 和控制页中。

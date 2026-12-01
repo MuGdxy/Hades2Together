@@ -51,7 +51,7 @@ def smoke(lua, directory, stock_room):
                 raise RuntimeError(f"{name} exited with code {process.returncode}")
         pattern = (
             r"result tick=(\d+) room=(\d+) previous=(\d+) consumed=(\d+)"
-            if stock_room else r"result tick=(\d+) enemy=(\d+) hp=(\d+) loot=(\d+)"
+            if stock_room else r"result tick=(\d+) enemy=(\d+) hp=(\d+)"
         )
         results = {name: re.findall(pattern, log) for name, log in output.items()}
         server_result = results["authority"]

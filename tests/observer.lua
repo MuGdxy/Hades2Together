@@ -77,7 +77,7 @@ Server = environment.import("authority/server.lua")
 local Session = environment.import("protocol/session.lua")
 local Console = environment.import("dev/console.lua")
 local Inputs = environment.import("dev/inputs.lua")
-local engine = environment.import("hack/fake.lua").new()
+local engine = assert(loadfile("tests/fake.lua", "t", environment))().new()
 local readActors = engine.ReadActors
 function engine:ReadActors()
   local actors = readActors(self)

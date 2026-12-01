@@ -1,6 +1,8 @@
 -- texlua tests/guardian_scylla_settlement.lua "<installed Content/Scripts>" [adapter] [replacement|reconnect|interact_point|no_focus] [trace]
 package.path = "./src/?.lua;" .. package.path
 import = function(path) return require((path:gsub("%.lua$", ""):gsub("/", "."))) end
+-- D029: the Guardian scope ships only in stage packages.
+package.preload["hack.guardian_scope"] = function() return dofile("tools/stages/guardian-scope.lua") end
 local Session, Actions = import("protocol/session.lua"), import("protocol/actions.lua")
 local campaign = dofile(arg[2] or "tools/stages/campaign-actions.lua")
 local stock = assert(arg[1], "installed scripts required")

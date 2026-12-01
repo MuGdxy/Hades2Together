@@ -47,7 +47,7 @@ local function fixtureRoom(phase)
 end
 
 local function serve()
-  local Fake = import("hack/fake.lua")
+  local Fake = dofile("tests/fake.lua")
   local Server = import("authority/server.lua")
   local engine = Fake.new()
   local room
