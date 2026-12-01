@@ -174,6 +174,24 @@ end)
 
 -- ------------------------------------------------------ persistent state ----
 
+test("DoPatches runs during the process bootstrap only, UpdateTimers never", function()
+  local g = stockGame()
+  g.DoPatches = function() g.GameState.Patched = (g.GameState.Patched or 0) + 1 end
+  g.UpdateTimers = function(dt) g.GameState.TotalTime = (g.GameState.TotalTime or 0) + dt end
+  local state = Gate.new()
+  Gate.install(state, g, "test")
+  g.DoPatches() -- first load, before the guest StartRoom
+  eq(g.GameState.Patched, 1)
+  g.StartRoom(g.CurrentRun, g.CurrentRun.CurrentRoom)
+  g.DoPatches() -- a later map load
+  g.UpdateTimers(0.016)
+  eq(g.GameState.Patched, 1)
+  eq(g.GameState.TotalTime, nil)
+  eq(state.rejected.DoPatches, 1); eq(state.rejected.UpdateTimers, 1)
+  eq(state.body.DoPatches, 1)
+  eq(#Gate.audit(state, g), 0)
+end)
+
 test("the state digest names a changed GameState key and ignores the listed exceptions", function()
   local g = stockGame()
   g.GameState.Cycle = { }

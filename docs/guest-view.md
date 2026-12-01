@@ -26,6 +26,9 @@
 
 | 行 | 内容 | 处理 |
 | --- | --- | --- |
+| 128–145（OnPreThingCreation） | RandomInit、GameStateInit、RunStateInit、SessionMapStateInit、SetupMap、NarrativeInit、CodexInit | 保留（只补缺省值） |
+| 140 | `DoPatches`（存档迁移：缓存、Patched* 标志、MetaUpgrade 布局） | 只在首次访客 StartRoom（哈希基线）之前放行，之后拒绝并计数（实机发现：跟随换图时它改写了约 20 个 GameState 键） |
+| Main.lua:481（每帧） | `UpdateTimers` | 拒绝（实机发现：它推进 GameState.TotalTime/GameplayTime 以及 run、biome、trait 计时） |
 | 178–179 | AudioStateInit、MapStateInit | 保留（每张图重建的表） |
 | 181–198 | 清空本地登记表、Validate* | 保留 |
 | 203–205 | `RunEventsGeneric(PreObstacleSetupEvents)` | 拒绝（`RunEventsGeneric` 只放行本地英雄的 `HeroData.SetupEvents`） |
@@ -34,7 +37,7 @@
 | 226 | `CheckProgressAchievements` | 拒绝（成就解锁） |
 | 228–232 | 解除输入块、`LoadCurrentRoomResources` | 保留 |
 | 233–237 | `RestoreUnlockRoomExits` / `StartRoom` | 改走 `Gate.startRoom` |
-| 241–246 | `StartNewGame` | 拒绝 |
+| 150, 243 | `StartNewGame`（没有 GameState 时） | 保留：进程没有读入存档（`/AllowSaveLoad=false`）时，它在内存中建立 GameState；保存一律被拒，哈希基线在它之后取（实机发现：拒绝它会在 RoomLogic.lua:152 报错） |
 | 248–252 | Hub `OnLoadEvents`（`StartDeathLoop` 等） | 整个列表拒绝（计数 `HubOnLoadEvents`），改走 `Gate.startRoom` 的 Hub 版本 |
 | 253–254 | `DeathAreaRoomTransition` | 计数后改走 `Gate.startRoom` 的 Hub 版本 |
 
@@ -50,7 +53,7 @@
 - `gateLoadPath`、`gatePlatform`、`gateInteract`：加载路径、平台、交互入口的拒绝次数。每次换图，`CheckQuestStatus`、`CheckProgressAchievements`、`SetupObstacle` 都会按预期计数。
 - `gateBody`：门禁转调原函数体的次数。门禁开启时只能出现 `Gate.ALLOWED` 里的路径，即 LoadMap（=follows）和 RunEventsGeneric（英雄 SetupEvents）。离线测试 `tests/guest_gate_retail.lua` 另用 debug 调用钩子统计原版函数对象被进入的次数，要求为 0。
 - `gateSession`：BlockSpawns 和 BlockHeroDeath 的当前值。卸载时恢复为门禁设置它们之前的值。
-- `gateHash`：对 `GameState` 和保存清单（SaveLogic.lua:1–15）中每张表，按第一层键做深度哈希。基线取自首次访客 StartRoom，之后每次 StartRoom 和每 5 s 复核一次。`equal=false` 时 `diff` 列出变化的路径。例外见 `Gate.HASH_EXCEPTIONS`：`CurrentRun.CurrentRoom`（跟随用的最小房间）、`CurrentRun.Hero`（本地英雄宿主）、`MapState`、`AudioState`、`_worldTime*`。
+- `gateHash`：对 `GameState` 和保存清单（SaveLogic.lua:1–15）中每张表，按第一层键做深度哈希。基线取自首次访客 StartRoom，之后每次 StartRoom 和每 5 s 复核一次。`equal=false` 时 `diff` 列出变化的路径。例外见 `Gate.HASH_EXCEPTIONS`：`CurrentRun.CurrentRoom`（跟随用的最小房间）、`CurrentRun.Hero` 与 `CurrentRun.TooltipHero*`（本地英雄宿主及其 HUD 缓存）、`MapState`、`AudioState`、`_worldTime*`。
 - `viewGuard`：tick 和实例高水位、等待换房的帧、本席无坐标的帧、绘制错误（同一帧只报一次）、丢帧原因（staleTick、staleInst、inconsistentParts、duplicateKey、frameTooLarge、lateEvents、lateParts）。
 
 ### 视图边界

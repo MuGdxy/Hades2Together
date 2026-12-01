@@ -44,6 +44,13 @@ Gate.REJECT = {
 -- = runs as stock; route = replaced by the guest version; refuse = refused
 -- and counted. The functions named in `wrap` are what the gate installs.
 Gate.LOAD_PATH = {
+  { line = "RoomLogic.lua:128-145 (OnPreThingCreation)", keep = "keep", what = "MapLoads, RandomInit, "
+      .. "GameStateInit, RunStateInit, SessionMapStateInit, SetupMap, NarrativeInit, CodexInit, ResetUI",
+    why = "process/session init that only fills missing defaults" },
+  { line = "RoomLogic.lua:140", keep = "route", what = "DoPatches",
+    wrap = "DoPatches", why = "save migration: allowed only before the first guest StartRoom, then refused and counted" },
+  { line = "Main.lua:481 (every frame)", keep = "refuse", what = "UpdateTimers",
+    wrap = "UpdateTimers", why = "GameState.TotalTime/GameplayTime, run, biome and trait timers" },
   { line = "RoomLogic.lua:178-179", keep = "keep", what = "AudioStateInit, MapStateInit",
     why = "per-map audio and MapState tables (rebuilt on every load, not progress)" },
   { line = "RoomLogic.lua:181-188", keep = "keep", what = "ActiveEnemies/RequiredKillEnemies/LootObjects reset",
@@ -65,8 +72,9 @@ Gate.LOAD_PATH = {
     why = "resources (voice banks, packages) of the minimal guest room" },
   { line = "RoomLogic.lua:233-237", keep = "route", what = "RestoreUnlockRoomExits / StartRoom",
     wrap = "StartRoom", why = "Gate.startRoom (Gate.START_ROOM table)" },
-  { line = "RoomLogic.lua:241-246", keep = "refuse", what = "StartNewGame (debug DirectLoad without GameState)",
-    wrap = "StartNewGame", why = "creates a new GameState" },
+  { line = "RoomLogic.lua:150, 243", keep = "keep", what = "StartNewGame when no GameState exists",
+    why = "bootstrap of a process without a loaded save (/AllowSaveLoad=false): builds the in-memory "
+      .. "GameState before the first load; nothing is saved (saves are refused) and the digest baseline comes after" },
   { line = "RoomLogic.lua:248-252", keep = "route", what = "hub OnLoadEvents (StartDeathLoop, HubPostBountyLoad, "
       .. "HubPostDreamLoad, DeathAreaRoomTransition; DeathLoopData.lua:24, 5533)",
     wrap = "RunEventsGeneric", why = "refused as a whole (counted HubOnLoadEvents); Gate.startRoom sets up the hub" },
@@ -84,7 +92,9 @@ Gate.LOAD_REJECT = {
   "StartDeathLoop", -- DeathLoopLogic.lua:268 GameState.BiomeVisits.Hub, DeathAreaRoomTransition
   "HubPostBountyLoad", -- DeathLoopLogic.lua:398 RestorePackagedBountyGameState, RichPresence
   "HubPostDreamLoad", -- DeathLoopLogic.lua:453 RichPresence, hub events
-  "StartNewGame", -- RunLogic.lua:312 new GameState (RoomLogic.lua:150, 243)
+  -- Per frame (Main.lua:481): GameState.TotalTime/GameplayTime, run, biome and
+  -- trait timers (RunLogic.lua:2602-2640). Found by the live state digest.
+  "UpdateTimers",
 }
 
 -- Engine entries that reach Steam or the profile (found by listing every
@@ -117,12 +127,13 @@ Gate.INTERACT = {
 
 -- Routed entries: replaced by a guest version (see route below).
 Gate.ROUTED = { "StartRoom", "RestoreUnlockRoomExits", "DeathAreaRoomTransition", "RunEventsGeneric",
-  "SetupObstacle", "LoadMap" }
+  "SetupObstacle", "LoadMap", "DoPatches" }
 
 -- Stock bodies the gate calls while it is on. Everything else stays at 0.
 Gate.ALLOWED = {
   LoadMap = "Gate.follow only",
   RunEventsGeneric = "HeroData.SetupEvents of the local hero (SetupHeroObject, RoomLogic.lua:1748)",
+  DoPatches = "process bootstrap only: before the first guest StartRoom (the digest baseline)",
 }
 
 -- Persistent state the guest must leave unchanged: GameState and every table
@@ -133,6 +144,8 @@ Gate.SAVED = { "GameState", "StoredGameState", "CurrentRun", "MapState", "AudioS
 Gate.HASH_EXCEPTIONS = {
   ["CurrentRun.CurrentRoom"] = "Gate.follow replaces it with the minimal room record of the followed map",
   ["CurrentRun.Hero"] = "local hero host: SetupHeroObject sets ObjectId, weapons, mana and flags on every map load",
+  ["CurrentRun.TooltipHeroHealth"] = "HUD tooltip cache of the local hero host's health (HUDLogic.lua:341, 435)",
+  ["CurrentRun.TooltipHeroMaxHealth"] = "HUD tooltip cache of the local hero host's health (HUDLogic.lua:342, 436)",
   MapState = "per-map runtime table, rebuilt by MapStateInit on every map load (RoomLogic.lua:179)",
   AudioState = "per-map audio state, AudioStateInit (RoomLogic.lua:178)",
   _worldTime = "game clock",
@@ -441,6 +454,15 @@ function route.SetupObstacle(state, g, obstacle)
   obstacleLook(state, g, obstacle)
 end
 
+-- Stock OnPreThingCreation (RoomLogic.lua:140) migrates GameState on every
+-- map load (PatchLogic.lua: caches, Patched* flags, meta upgrade layout).
+-- Only the bootstrap of this process may do that; after the first guest
+-- StartRoom the state is the session baseline and stays as it is.
+function route.DoPatches(state, g, ...)
+  if not state.hashBaseline then return stock(state, "DoPatches", ...) end
+  count(state, "DoPatches")
+end
+
 function route.LoadMap(state, g, args)
   -- Map changes come from Gate.follow only (it calls the stock body itself).
   count(state, "LoadMap")
@@ -706,8 +728,9 @@ function Gate.lines(state, g, lines)
   lines[#lines + 1] = ("gateFollow follows=%d following=%s already=%d error=%s"):format(state.follows,
     tostring(state.following), state.alreadyThere or 0, tostring(state.followError))
   lines[#lines + 1] = "gateRejected " .. counts(state, rejected, "rejected")
-  lines[#lines + 1] = "gateLoadPath " .. counts(state, { "HubOnLoadEvents", "DeathAreaRoomTransition", "RunEventsGeneric",
-    "SetupObstacle", "LoadMap", table.unpack(Gate.LOAD_REJECT) }, "rejected")
+  local loadPath = { "HubOnLoadEvents", "DeathAreaRoomTransition", "RunEventsGeneric", "SetupObstacle", "LoadMap", "DoPatches" }
+  for _, name in ipairs(Gate.LOAD_REJECT) do loadPath[#loadPath + 1] = name end
+  lines[#lines + 1] = "gateLoadPath " .. counts(state, loadPath, "rejected")
     .. " purged=" .. (state.purged or 0)
     .. " refusedMaps=" .. (#state.refusedLoads > 0 and table.concat(state.refusedLoads, ",") or "none")
   lines[#lines + 1] = "gatePlatform " .. counts(state, Gate.PLATFORM, "rejected")

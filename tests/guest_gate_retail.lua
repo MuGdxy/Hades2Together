@@ -90,7 +90,7 @@ local function world()
   g.ConfigOptionCache = {}
   g.Color = { Black = { 0, 0, 0, 1 } }
   -- Retail data the scripts read.
-  g.GameState = { QuestStatus = {}, QuestsCompleted = {}, AchievementsUnlocked = {}, BiomeVisits = {}, UseRecord = {},
+  g.GameState = { TotalTime = 0, GameplayTime = 0, QuestStatus = {}, QuestsCompleted = {}, AchievementsUnlocked = {}, BiomeVisits = {}, UseRecord = {},
     Resources = { MetaCurrency = 10 } }
   g.SessionState = { AchievementsUnlocked = {}, MapLoads = 1 }
   g.SessionMapState = {}
@@ -110,12 +110,12 @@ local function world()
   }
   g.GameData = { HubMapName = "Hub_Main", MissingPackages = {} }
   g.CombatControlsDefaults = { "Attack1" }
-  g.CurrentRun = { RoomCreations = {}, BiomesReached = {}, RoomHistory = {}, UseRecord = {}, BiomeUseRecord = {},
+  g.CurrentRun = { TotalTime = 0, GameplayTime = 0, BlockTimerFlags = {}, RoomCreations = {}, BiomesReached = {}, RoomHistory = {}, UseRecord = {}, BiomeUseRecord = {},
     TotalDamageTaken = 0, DamageTakenFromRecord = {},
     CurrentRoom = { Name = "F_Reprieve01", RoomCreations = {}, UseRecord = {} },
     Hero = { ObjectId = 40000, Health = 30, MaxHealth = 30, InvulnerableFlags = {}, Traits = {} } }
-  g.MapState = { ActiveObstacles = {}, RoomRequiredObjects = {} }
-  g.MapStateInit = function() g.MapState = { ActiveObstacles = {}, RoomRequiredObjects = {} } end
+  g.MapState = { ActiveObstacles = {}, RoomRequiredObjects = {}, BlockTimerFlags = {} }
+  g.MapStateInit = function() g.MapState = { ActiveObstacles = {}, RoomRequiredObjects = {}, BlockTimerFlags = {} } end
   g.ProbeRoomEvent = function() g.GameState.RoomEventRan = true end
   g.ProbeHeroSetup = function() g.heroSetupEvents = (g.heroSetupEvents or 0) + 1 end
   g.SetupHeroObject = function(room) g.RunEventsGeneric(g.HeroData.SetupEvents, g.CurrentRun.Hero) end
@@ -131,7 +131,7 @@ local function world()
     { "DeathLoopLogic.lua", "StartDeathLoop" }, { "DeathLoopLogic.lua", "DeathAreaRoomTransition" },
     { "DeathLoopLogic.lua", "DeathAreaSwitchRoom" },
     { "InteractLogic.lua", "RecordUse" }, { "InteractLogic.lua", "SacrificeHealth" },
-    { "WeaponLogic.lua", "CheckAutoSprint" },
+    { "WeaponLogic.lua", "CheckAutoSprint" }, { "RunLogic.lua", "UpdateTimers" },
     { "CombatLogic.lua", "SetPlayerInvulnerable" }, { "CombatLogic.lua", "SetPlayerVulnerable" },
     { "Main.lua", "LoadMap" },
   }) do retail(g, spec[1], spec[2]) end
@@ -188,6 +188,7 @@ local function session(g, follow)
   g.LoadMap({ Name = "Hub_Main" })
   g.UnlockAchievement({ Name = "AchievementEligible" })
   g.SetRichPresence({ Key = "status", Value = "x" })
+  g.UpdateTimers(0.5) -- one frame of the stock clock (Main.lua:481)
   follow("Hub_Main")
   g.OnAnyLoad({ name = "Hub_Main" })
   g.OnAnyLoad({ name = "Flashback_Hub" })
@@ -265,6 +266,8 @@ do
   check("hero HP", 30, g.CurrentRun.Hero.Health)
   check("CheckAutoSprint refused", 1, state.rejected.CheckAutoSprint)
   check("SprintAutoHoldDetected untouched", nil, g.GameState.SprintAutoHoldDetected)
+  check("UpdateTimers refused", 1, state.rejected.UpdateTimers)
+  check("GameState.TotalTime untouched", 0, g.GameState.TotalTime)
   -- Body proof: no retail original was entered.
   local entered = {}
   for name, n in pairs(body) do entered[#entered + 1] = name .. "=" .. n end
