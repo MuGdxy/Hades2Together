@@ -787,6 +787,19 @@ function Invoke-TrioAction([string[]]$Words) {
             if ($line -cnotmatch '\Aloot next=') { throw "trio loot: $line" }
             return [ordered]@{ loot = $line }
         }
+        'met' {
+            # trio met <LootName>: pre-state "this god was met in this run" (no pickup dialogue, D035).
+            if ($Words.Count -ne 2 -or $Words[1] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw 'Use trio met <LootName>.' }
+            $info = Get-TrioInfo
+            $path = "$(Get-TrioProfile $info 'server')\dual-met-status.txt"
+            Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
+            Write-DualControl $info @("met $($Words[1])") 'server'
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            while ([DateTime]::UtcNow -lt $deadline -and !(Test-Path -LiteralPath $path)) { Start-Sleep -Milliseconds 50 }
+            $line = Read-DualText $path
+            if ($line -cnotmatch '\Amet loot=') { throw "trio met: $line" }
+            return [ordered]@{ met = $line }
+        }
         'strike' {
             # trio strike <1|2> <amount> [special]: one stock Damage from that seat's hero on the nearest
             # required-kill enemy; the damage dealt and the effects/projectiles the seat's unit applied.
@@ -888,7 +901,7 @@ function Invoke-TrioAction([string[]]$Words) {
         default {
             return [ordered]@{ usage = 'trio run --owner <task> [--wait s] [--reset safe|<cp>] --cmd "<command>" | status | attach | lock | fingerprint | isolation | parity [out.md] | tile ' +
                 '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | reset [safe|<cp>] | checkpoint save <name> | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2] [aim <deg>] ' +
-                '| god <1|2|all> on|off|lock | hurt <1|2> <n> | strike <1|2> <n> [special] | loot <LootName>|none | seatctx on|off|status|clear|integrity [seat] | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
+                '| god <1|2|all> on|off|lock | hurt <1|2> <n> | strike <1|2> <n> [special] | loot <LootName>|none | met <LootName> | seatctx on|off|status|clear|integrity [seat] | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
         }
     }
 }

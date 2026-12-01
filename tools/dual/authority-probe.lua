@@ -81,6 +81,13 @@ end
 --   loot <LootName>|none    (D035 pre-state, D047 P2) the next enter/door room
 --                           rewards that god's boon (ChosenRewardType Boon,
 --                           ForceLootName); status in dual-loot-status.txt
+--   met <LootName>          (D035 pre-state: "this god was met in this run")
+--                           what a retail pickup leaves: RecordUse's
+--                           GameState/CurrentRun UseRecord[LootName] and every
+--                           PlayOnce pickup dialogue in TextLinesRecord, so the
+--                           pickup plays no dialogue (its chats require no
+--                           UseRecord this run); status dual-met-status.txt
+--                           with the retail-eligible dialogue count
 --   strike <seat> <amount> [special]
 --                           one stock Damage (what OnHit calls) on the nearest
 --                           required-kill enemy from that seat's hero, staff
@@ -145,7 +152,32 @@ do
       local hurtSeat, hurtAmount = line:match("^hurt (%d+) (%d+)$")
       local strikeSeat, strikeAmount, strikeKind = line:match("^strike (%d+) (%d+)%s*(%a*)$")
       local lootName = line:match("^loot ([%w_]+)$")
-      if lootName then
+      local metName = line:match("^met ([%w_]+)$")
+      if metName then
+        local ok, result = pcall(function()
+          local loot = type(g.LootData) == "table" and g.LootData[metName]
+          if type(loot) ~= "table" then return "failed met=" .. metName .. " reason=unknown" end
+          local run, state = g.CurrentRun, g.GameState
+          state.TextLinesRecord, run.TextLinesRecord = state.TextLinesRecord or {}, run.TextLinesRecord or {}
+          state.UseRecord, run.UseRecord = state.UseRecord or {}, run.UseRecord or {}
+          local marked = 0
+          for key, set in pairs(loot.InteractTextLineSets or {}) do
+            local name = type(set) == "table" and (set.Name or key) or key
+            if type(set) == "table" and set.PlayOnce then state.TextLinesRecord[name] = true; marked = marked + 1 end
+            if type(set) == "table" and set.PlayOnceThisRun then run.TextLinesRecord[name] = true; marked = marked + 1 end
+          end
+          state.UseRecord[metName] = math.max(state.UseRecord[metName] or 0, 1)
+          run.UseRecord[metName] = math.max(run.UseRecord[metName] or 0, 1)
+          local eligible = {}
+          for key, set in pairs(loot.InteractTextLineSets or {}) do
+            if type(set) == "table" and g.IsTextLineEligible(run, loot, set) then eligible[#eligible + 1] = tostring(set.Name or key) end
+          end
+          table.sort(eligible)
+          return ("met loot=%s marked=%d useRecord=%d eligible=%d names=%s tick=%d"):format(metName, marked,
+            run.UseRecord[metName], #eligible, #eligible > 0 and table.concat(eligible, ","):sub(1, 120) or "none", server.tick)
+        end)
+        write("dual-met-status.txt", ok and result or ("failed " .. tostring(result):gsub("%c", " "):sub(1, 200)))
+      elseif lootName then
         local known = lootName == "none" or (type(g.LootData) == "table" and type(g.LootData[lootName]) == "table")
         d.nextLoot = known and lootName ~= "none" and lootName or nil
         write("dual-loot-status.txt", known and ("loot next=%s tick=%d"):format(lootName, server.tick)

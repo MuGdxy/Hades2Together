@@ -5,8 +5,8 @@
 # Every test is "pre-state (created by CLI or restored from a checkpoint) ->
 # one action -> post-state readback" (D035). Waits poll state with a timeout
 # (trio wait, D053); nothing sleeps a fixed time to advance the game.
-#   T1 seat 1 claims an Apollo boon     pre: Apollo room cleared by env clear (reward up)
-#   T2 seat 2 claims a Zeus boon        pre: Zeus room cleared by env clear (reward up)
+#   T1 seat 1 claims an Apollo boon     pre: Apollo room, Apollo met this run (trio met), cleared by env clear (reward up)
+#   T2 seat 2 claims a Zeus boon        pre: Zeus room, Zeus met this run, cleared by env clear (reward up)
 #   T3 seat 2 carries it to a new room  pre: seat 2 holds Zeus; action: trio enter
 #   T4 effects, one strike/hurt each    pre: checkpoint p2held (both seats hold their boon)
 # Readbacks go to <Out>\live.md (each command and its JSON reply).
@@ -50,12 +50,7 @@ function Status([string]$Tag) {
 function Claim([int]$Seat, [string[]]$Prefer, [string[]]$Avoid) {
     $id = (Trio @('wait', 'reward', '--timeout', '30')).value
     $null = Trio @('reward', 'take', "$Seat", "$id")
-    # The retail pickup can play the god's dialogue before its menu (a first
-    # meeting): poll the server's PlayingTextLines (probe dual-dialogue.txt).
-    # A guest seat's share opens without a dialogue; then the first wait ends
-    # at its timeout and is noted as "no dialogue".
-    try { $null = Trio @('wait', 'dialogue=playing', '--timeout', '5') } catch { Note "seat $Seat`: no dialogue started within 5 s" }
-    $null = Trio @('wait', 'dialogue=idle', '--timeout', '60')
+    # Pre-state "this god was met in this run" (trio met): no pickup dialogue, the menu opens at once.
     $null = Trio @('wait', 'menu', "$Seat", '--timeout', '5')
     $list = Trio @('reward', 'list', "$Seat")
     $offered = @((Rows $list) | ForEach-Object { if ($_ -cmatch '\Aoption name=(\w+)') { $Matches[1] } })
@@ -83,7 +78,9 @@ try {
     if ($h0.keys -cnotmatch 'unexplained=0') { Note "integrity differences room 1: $($h0.rows -join ' | ')" }
 
     # ---- T1: seat 1 claims Apollo ---------------------------------------------------
-    Note "`n## T1 seat 1 claims an Apollo boon`npre: env clear (retail Kill), reward on the floor"
+    Note "`n## T1 seat 1 claims an Apollo boon`npre: Apollo met this run (no pickup dialogue), env clear (retail Kill), reward on the floor"
+    $met = Trio @('met', 'ApolloUpgrade')
+    if ($met.met -cnotmatch 'eligible=0 ') { Fail "T1 pre: Apollo pickup dialogue still eligible ($($met.met))" }
     $null = Trio @('env', 'clear')
     $null = Trio @('checkpoint', 'save', 'p2apollo')
     $null = Heroes 'T1 pre'
@@ -93,10 +90,12 @@ try {
     if ($t1.seat2 -cnotmatch 'traits=none') { Fail 'T1: seat 2 got a trait from seat 1 claim' }
 
     # ---- T2: seat 2 claims Zeus (next room, CLI room change) ------------------------
-    Note "`n## T2 seat 2 claims a Zeus boon`npre: Zeus room entered by CLI, env clear, reward on the floor"
+    Note "`n## T2 seat 2 claims a Zeus boon`npre: Zeus room entered by CLI, Zeus met this run, env clear, reward on the floor"
     $null = Trio @('loot', 'ZeusUpgrade')
     $null = Trio @('enter', 'F_Combat03')
     $null = Trio @('wait', 'barrier=running', '--timeout', '30')
+    $met = Trio @('met', 'ZeusUpgrade')
+    if ($met.met -cnotmatch 'eligible=0 ') { Fail "T2 pre: Zeus pickup dialogue still eligible ($($met.met))" }
     $null = Trio @('env', 'clear')
     $null = Trio @('checkpoint', 'save', 'p2zeus')
     $t2pre = Heroes 'T2 pre'
