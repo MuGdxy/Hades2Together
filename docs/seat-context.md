@@ -1,4 +1,4 @@
-# 席位上下文（D047 P1）
+# 席位上下文（D047 P1–P2）
 
 模块：`src/hack/seat_context.lua`，只在权威端安装，`hack/game.lua` 接线。研究、盘点与方案对比见 `docs/research/seat-context.md`。
 
@@ -20,12 +20,7 @@
 
 **代表席位（D049）**：`config.seatContextRepresentative`，默认 `"lowest-live"`，即编号最小的存活席位；也可以写席位号，该席存活时用它，否则退回 `lowest-live`（计 `representativeFallback`）。存活指英雄表存在、`IsDead` 不为真、`Health` 大于 0（首席倒地时 `primary_down` 把 `Health` 设为 0）。没有存活席位时用静止值。CLI：`seatctx representative lowest-live|<seat>`。
 
-**席位就绪与原版初始化（P2 的最小部分，拉进 P1）**：只有具备原版每英雄字段的英雄表才会被切成“那个英雄”。字段是 `Traits`、`TraitDictionary`、`HeroTraitValuesCache`（`PreCacheTraitValues` 的每个键都要有表，`HeroData.lua:261`），以及 `SetupHeroObject` 每房设置的 `InvulnerableFlags`、`UntargetableFlags`、`ImmuneToForceFlags`、`PhasingFlags`。模式为 `on` 时，每个绑定的访客席位英雄在每次进房（`SessionState.MapLoads` 变化）后的第一步，在**它自己的上下文里**执行一次原版初始化：
-
-- `SetupHeroObject` 对英雄表的每房部分（`RoomLogic.lua:1686–1709`：各标志表、语音队列、预留来源、`ActiveEffects`、`Frozen`/`Mute`/`Reloading`、连击状态等）；
-- 原版 `UpdateHeroTraitDictionary()`（`TraitLogic.lua:600`），它按 `CurrentRun.Hero` 重建特质字典和所有特质缓存。
-
-`SetupHeroObject` 的引擎部分（`AttachLua`、`HeroTeam`、装备武器、灯光、服装、手柄灯条）属于访客单位的绑定，不重复；特质的 setup 函数、法力回复、冷却属于 P2。初始化失败（计 `seatSetupError`，同一房间不重试）或字段仍缺，该席就不切换（计 `seatNotReady`，状态里列出缺的字段），它的命中走今天的路径（`seat_scope`、`guest_splash` 照常生效）。
+**席位就绪与原版初始化**：只有具备原版每英雄字段的英雄表才会被切成“那个英雄”。字段是 `Traits`、`TraitDictionary`、`HeroTraitValuesCache`（`PreCacheTraitValues` 的每个键都要有表，`HeroData.lua:261`），以及 `SetupHeroObject` 每房设置的 `InvulnerableFlags`、`UntargetableFlags`、`ImmuneToForceFlags`、`PhasingFlags`。模式为 `on` 时，每个绑定的访客席位英雄在每次进房（`SessionState.MapLoads` 变化）后的第一步，在**它自己的上下文里**执行原版 `SetupHeroObject` 与 `StartRoom` 的全部每英雄段（P2，逐段见 §9.2）。初始化失败（计 `seatSetupError`，同一房间不重试）或字段仍缺，该席就不切换（计 `seatNotReady`，状态里列出缺的字段），它的命中走今天的路径（`seat_scope`、`guest_splash` 照常生效）。
 
 来历：p1 实机 run2（2026-12-01 22:35:55）。上下文把一个没有原版初始化的访客英雄表切成“那个英雄”，引擎 `OnHit` 进入原版 `CheckOnDamagedPowers`，读到 `HeroTraitValuesCache.AddSummonWeaponsToTraits` 为 nil，`PowersLogic.lua:136 ipairs(nil)`，原版 `resume` 断言，引擎停在报错界面。回归：`tests/seat_context.lua` 第 2a 段。
 
@@ -40,13 +35,14 @@ P3 要补全 C 类入口（出发/结束、换房、补丁、剧情）与 D 类�
 
 ## 3. 不变量与计数
 
-`h2t.ps1 seatctx status` 和控制页的 `status.txt` 各给出五行：
+`h2t.ps1 seatctx status` 和控制页的 `status.txt` 各给出六行（逐键差异用 `seatctx integrity [seat]`，§9.4）：
 
 ```
 seatContext mode=on installed=true detect=getinfo representative=lowest-live repSeat=1 leak=0 foreignWrite=0 staleContext=0 openAtRefresh=0 detectMismatch=0 caught=0 error=0
 seatContextCounters dispatch=… dispatchSwitch=… taskStart=… taskStartGuest=… resume=… resumeToGuest=… damageScope=… yieldSeatScope=… yieldGuestSplash=… maxFrames=…
 seatContextSeats host=1 seats=1:<id>,2:<id> notReady=none|<seat>:<缺的字段> [detectWhy=…] [last=…]
-seatContextSetup seat2=load:<MapLoads>,setups:<次数>,setup:ok|error:<信息>|none,readyAfter:<进房后多少秒就绪>|never,guestTasks:<以该席为上下文的任务开始与继续次数>
+seatContextSetup seat2=load:<MapLoads>,setups:<次数>,setup:ok|error:<信息>|none,readyAfter:<进房后多少秒就绪>|never,guestTasks:<以该席为上下文的任务开始与继续次数>,roomSetups:<该席英雄表累计的每房初始化次数>
+seatContextIntegrity seat2=ready:yes|no,traits:<特质数>,keys:<该席键数>/<首席键数>,diff:<差异数>,unexplained:none|<m:键+e:键…>
 seatContextHandlers <文件:行>=<被切换次数>,…
 ```
 
@@ -127,7 +123,7 @@ H2T 自身的代码，在任务之外（静止值即首席）读 `CurrentRun.Her
 | 文件 | 位置 | 用法 |
 | --- | --- | --- |
 | `hack/game.lua` | `HeroId`（139）、`BoundGuestUnit`（162/166）、`ReadHeroes`（523/524/546）、`InputOwner`（846）、`ActorFor`（601/622）、977、1055、`OnMap`（1824）、hub 观察（269/270） | 首席 id、访客绑定有效性（`run.Hero ~= state.hero` 时不认访客）、快照中的首席 |
-| `hack/primary_down.lua` | `active`（10）、`kill`（80）、`killHero`（93） | 首席倒地识别：在访客上下文里访客倒地会被当成首席 |
+| `hack/primary_down.lua` | `world`（`InputOwner`） | 首席倒地识别；`active`、`kill`、`killHero` 已在 P2 改用首席表（§9.5） |
 | `hack/stock_boon.lua` | 138、327–333、351、411、480、509、535 | 首席菜单、授予确认 |
 | `hack/guest_gate.lua` | 8 处 | 访客端门禁（访客进程，不受权威上下文影响） |
 | `hack/stock_reward.lua` | 37 | 席 1 的单位 |
@@ -138,3 +134,103 @@ H2T 自身的代码，在任务之外（静止值即首席）读 `CurrentRun.Her
 | `tools/dual/hits.lua` | `seatOf` | 已改为 `Game:PrimaryHero()` |
 
 结构性的席 1 特例：`hostSeat` 的英雄就是 `CurrentRun.Hero` 的静止值；`serve+play` 的席 1 走本机输入而不是网络输入（根因 3，trio 处理）。
+
+
+## 9. 席位英雄完整性（D047 P2）
+
+目标：访客席的英雄表在原版意义上是一个完整的英雄。原版初始化、每房设置、祝福授予、武器与冷却、魔力回复都由原版函数在该席自己的上下文里完成，H2T 不再手工补字段。
+
+### 9.1 英雄表的生命周期
+
+原版的“那个英雄”只在下列时刻创建或重建：
+
+| 原版时刻 | 原版位置 | 对英雄表做什么 | 访客席（P2） |
+| --- | --- | --- | --- |
+| 新 run | `StartNewRun`（RunLogic.lua:439） | `CreateNewHero` 新表；信物、宠物、武器形态、塔罗、死亡挑战；`UpdateHeroTraitDictionary` | `SeatContext.seatHero`：该 run、该名册席位第一次绑定时 `CreateNewHero(nil, 默认武器)` + 该席上下文里的 `UpdateHeroTraitDictionary`；存档档案派生的装备不装（§9.2） |
+| 每次进房 | `StartRoom` → `SetupHeroObject`（RoomLogic.lua:1115、1647） | 同一张表绑定新单位，重做每房设置 | 同一张表绑定该席新单位（`Game:EnsureGuestActor`），之后在该席上下文里做 §9.2 的每英雄段 |
+| 读档 | `RunStateInit`（RunLogic.lua:434） | 清 `ObjectId`，表不变 | 不适用（`AllowSaveLoad=false`）；dual/trio 检查点复制各席英雄表（`tools/dual/reset.lua`） |
+| 回营地 | `DeathLoopLogic.lua:353/410/466` | 首席在营地 `SetupHeroObject` | 营地不是战斗 run（`GuestCombatRun` 为 nil）：访客仍用新的 `CreateNewHero`，与 P1 相同 |
+
+所以换房时访客席的祝福、HP、魔力、武器、冷却都在这张表上保留，不再有单独的“持有表”和恢复步骤。D026：在离开的房间倒下的席位，下一房以 1 HP 回到同一张表（`guest_transition.lua` 的 `arrive` 给出 `{hp=1}`，绑定时写入 `Health` 并清 `IsDead`）。
+
+### 9.2 原版初始化分段
+
+“做”：在该席上下文（`CurrentRun.Hero` = 该席英雄表）里按原版顺序调用；“不做”的理由在最后一列。
+
+| 段 | 原版位置 | 归属 | P2 |
+| --- | --- | --- | --- |
+| `CreateNewHero` | RunLogic.lua:1 | 每英雄，run 起点 | 做（每 run 每席一次） |
+| 信物 `EquipKeepsake`、宠物 `EquipFamiliar`、武器形态 `EquipWeaponUpgrade`、塔罗 `EquipMetaUpgrades`、`InitHeroLastStands` | RunLogic.lua:478–500 | 每英雄，但取自首席玩家的存档档案（`GameState`） | 不做：访客没有自己的档案在权威端；需要用户决定访客的局外成长来源 |
+| `UpdateHeroTraitDictionary`（run 起点） | RunLogic.lua:500 | 每英雄 | 做 |
+| 找 `_PlayerUnit`、`AttachLua`、`HeroTeam` | RoomLogic.lua:1650–1663 | 引擎绑定 | 不重复：访客单位由原生 `h2t_guest_owner` 生成，`EnsureGuestActor` 绑定 |
+| `room.HeroOverwrites` | RoomLogic.lua:1659 | 每英雄 | 做（`OverwriteSelf`） |
+| `GatherAndEquipWeapons`、`DisableWeapons`、`HandleWeaponAnimSwaps` | RoomLogic.lua:1665–1673 | 引擎武器装备 | 不重复：`EquipGuestStaff`（原生）装备默认法杖 |
+| 桂冠/进房动画、`SetupHeroLight` | RoomLogic.lua:1675–1684 | 呈现 | 不做（D 类） |
+| 每房状态块（各标志表、语音队列、预留来源、`ActiveEffects`、`Frozen`/`Mute`/`Reloading`、连击） | RoomLogic.lua:1686–1709 | 每英雄 | 做（逐项赋值，与原版相同的值） |
+| `ManaRegenSetup`（`BaseManaRegen > 0`） | RoomLogic.lua:1710 | 每英雄 | 做 |
+| 简单模式 `GodModeTrait` | RoomLogic.lua:1714 | 每英雄（世界配置决定开关） | 做 |
+| `UpdateHeroTraitDictionary`、`CheckActivatedTraits`、`ApplyTraitUpgrade`、`ApplyTraitSetupFunctions`、`ApplyAllTraitWeapons` | RoomLogic.lua:1722–1726 | 每英雄（属性变更作用于 `CurrentRun.Hero.ObjectId` 的武器） | 做；`ApplyTraitUpgrade` 的 `applyLuaUpgrades` 在该席第一次初始化时为真（原版为 run 的第一房） |
+| 冷却 `IncrementTraitCooldown` | RoomLogic.lua:1728–1735 | 每英雄 | 做 |
+| `ClampSprintSpeed` | RoomLogic.lua:1737 | 每英雄 | 做 |
+| `SetupCostume`、`CheckAttachmentTextures`、`SetLightBarColor` | RoomLogic.lua:1739–1746 | 呈现、手柄 | 不做（D 类、根因 3） |
+| `CheckPrevTraitsManaReserveShrineUpgrade` | RoomLogic.lua:1748 | 每英雄 | 做 |
+| `HeroData.SetupEvents` | RoomLogic.lua:1750 | 每英雄 | 做 |
+| `ValidateMaxHealth`、`ValidateMaxMana`（run 第一房） | RoomLogic.lua:1116 | 每英雄 | 做（该席第一次初始化） |
+| 武器 `StartRoomEvents` | RoomLogic.lua:1186 | 每英雄 | 做 |
+| `ApplyTraitSetupFunctions` 的 `StartRoom`/`EnterRoom` | RoomLogic.lua:1199–1200 | 每英雄 | 做 |
+| 区域起点信物（`EchoRepeatKeepsakeBoon`、`BonusMoneyKeepsake` 等） | RoomLogic.lua:1218–1280 | 每英雄（信物） | 不做：访客不装信物（见上） |
+| `RunTraitThreads`、`UpdateWeaponMana` | RoomLogic.lua:1294–1295 | 每英雄 | 做 |
+| 房间、遭遇、计时、存档、`SwitchActiveUnit` 等 | `StartRoom` 其余 | 每房/世界/C 类 | 不做（首席的 `StartRoom` 已做一次） |
+
+实现：`hack/seat_context.lua` 的 `roomSetup`（每房，`Ctx.setupSeat` 每次进房一次）与 `Ctx.seatHero`（每 run 一次）。失败时整房不切换该席，状态行给出原版的报错。
+
+### 9.3 祝福：原版抽取与授予
+
+见 `docs/room-rewards.md`“访客席的祝福”。要点：
+
+- 抽取：该席自己的掉落表副本 + 原版 `SetTraitsOnLoot`（重掷用 `RerollBoonLoot` 的参数）+ 原版封锁行 + 原版按钮数据，在该席上下文里，随机数换成该席私有的随机流（D001/D025：每人一份独立随机；不动世界随机序列）。
+- 授予：原版 `AddTraitToHero`（换装项先 `RemoveWeaponTrait`）+ `CheckNewTraitManaReserveShrineUpgrade`，在该席上下文里；回执失败用原版 `RemoveTraitData` 撤回。`reward` CLI 入口不变，后端改为这条原版路径，只领一次的语义由 `gameplay/boon.lua` 的回执保持。
+- 抽取与授予用 `SeatContext.scoped`，不依赖 `seatctx on`：`off` 时同样是原版授予，只是授予与初始化中派生的线程不保持该席上下文（P2 的每房初始化只在 `on` 时做）。
+
+### 9.4 完整性读回
+
+`SeatContext.integrity(primary, hero)` 比较两张表的键集合（值不为 nil 的键）：顶层，以及原版按英雄建立的嵌套表 `HeroTraitValuesCache`、`Elements`、`GodBoonRarities`、`BoonData`、`ManaData`、`ManaRegenSources`、`SlottedTraits`、`Weapons`。每个差异按 `Ctx.INTEGRITY_REASONS` 给出原因（档案派生的死亡挑战、首席单位的灯光、事件状态、按特质不同的槽位与武器等）；没有原因的计为 `unexplained`。
+
+- `seatctx status` 的 `seatContextIntegrity` 行：每席就绪、特质数、键数、差异数和未解释的键；
+- `seatctx integrity [seat]`：逐键列出 `missing`（首席有、该席无）与 `extra`，带原因或 `UNEXPLAINED`。
+
+离线（`tests/seat_hero.lua`，首席也经同样的每英雄段初始化）：顶层 121/121 键，差异 0。实机读回见 §9.7。
+
+### 9.5 访客席倒地
+
+`on` 时访客在自己的上下文里受到致命伤害，原版 `Kill` 会把它当成 `CurrentRun.Hero`，进而 `KillHero` 结束整个 run。`primary_down.lua` 的 `kill` 对“当前上下文是访客席”的情形改为在首席上下文里调用原版 `Kill`：访客单位按非英雄分支死亡（与 P1 之前相同），D026 在下一房以 1 HP 恢复。`active`、`killHero` 也改为与首席表比较（`Game:PrimaryHero()`），不再读当前上下文的 `CurrentRun.Hero`。
+
+### 9.6 删除或重写的旧代码
+
+| 位置 | 原来 | 现在 | 依据 |
+| --- | --- | --- | --- |
+| `hack/guest_boon.lua` `draw`、`rarityChances`、`hasDependencies`、`rarityPool`、`worldEligible`（约 200 行） | 手写的访客抽取：优先项、占槽、稀有度、依赖、补位 | 删除；原版 `SetTraitsOnLoot` 等在该席上下文里执行 | D050、D047 P2；保留 D001/D025 的独立随机（私有随机流） |
+| `hack/stock_boon.lua` `runHoldings`、`confirmedHolding`、`remember`、`restoreGuest`、`availableSlot`、`insertTrait` | 按玩家的持有表；新单位上手工复制特质 | 删除；英雄表随 run 保存（§9.1） | D050、D047 P2 |
+| `hack/stock_boon.lua` `grantGuest` 主体 | `GetProcessedTraitData` + 手工插入 `Traits`/`TraitDictionary`/`SlottedTraits` | 原版 `AddTraitToHero`（`GuestBoon.grant`）；回执与校验保留 | D050；D001/D025 只领一次 |
+| `hack/game.lua` `EnsureGuestActor` | 每房 `CreateNewHero` + 持有表恢复 | 战斗 run 内取该席的 run 英雄表 | D047 P2、D026 |
+| `hack/game.lua` `UpdateInputOwner`、`OnMap` 中的 `runHoldings` | 建立持有表 | 删除 | D050 |
+| `hack/seat_context.lua` `roomSetup` | P1 的每房块 + `UpdateHeroTraitDictionary` | §9.2 全部每英雄段 | D047 P2 |
+| `tools/dual/reset.lua` 检查点 `holdings` | 复制持有表 | 复制各席英雄表 | D047 P2、D051 |
+| `tools/stages/boundary-fixture.lua` | `restoreGuest` 写入预置特质 | 该席上下文里原版 `AddTraitToHero` | D050 |
+| `tests/stock_guest_boon_source.lua`（5 项） | 钉住手写抽取、持有表恢复、非英雄 `AddTrait` 的边界 | 删除；仍有意义的检查移到 `tests/seat_hero.lua` 与 `tests/reward_cli.lua` | D050 |
+
+### 9.7 实机读回
+
+（待 trio 合入后补：`trio run --owner p2`，F_Combat01，`seatctx on`。）
+
+### 9.8 留给后续阶段
+
+| 事项 | 阶段 | 说明 |
+| --- | --- | --- |
+| `CombatLogic.lua` 的文件级无敌帧伤害累计 `recentHeroDamage` 两席共用 | P4 | p1 挑战者线索 1，已核实：文件级局部变量，切换 `CurrentRun.Hero` 不影响它 |
+| `UpdateTimers` 每帧直接调用、不经 `resume` | P3 | p1 挑战者线索 2：在主线程里按静止值（首席）执行 |
+| `ManaRegen` 的命名等待 `ManaRegenStartup`/`ManaRegenInterval` 是全局名字 | P4 | 两席同时回魔时，后启动的一席因同名线程已存在而直接返回，可能不回魔 |
+| `AddTraitToHero`/`AddTraitData` 写 `GameState.LastPickedTraitName`、`GameState.TraitsTaken`；`CurrentRun.PickedTraits`、`BannedTraits` 仍按首席记录 | P3/P4 | C 类写入与按英雄的局内记录 |
+| `AddTraitData` 中 `TraitUIActivateTrait`、`MaxHealthIncreaseText`、`UpdateManaMeterUI` 等 HUD 调用（`SkipAddToHUD` 未覆盖） | P3 | D 类守卫 |
+| 访客的局外成长（信物、宠物、武器形态、塔罗、死亡挑战） | 需用户决定 | 原版取自首席存档档案 |
+| 访客席英雄的营地生命周期（营地仍是每次新建） | P3 | 营地属 C 类 |
