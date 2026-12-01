@@ -44,8 +44,8 @@ INPUTS = {"authority": "H2T authority", "guest": "H2T guest", "guest2": "H2T gue
 LAYOUTS = {
     # role -> cell (x, y, w, h) on the canvas; canvas size per layout
     "dual": ((1920, 540), {"authority": (0, 0, 960, 540), "guest": (960, 0, 960, 540)}),
-    # trio (tools/trio, D048): the two guests side by side, the server centred below.
-    "trio": ((1920, 1080), {"guest": (0, 0, 960, 540), "guest2": (960, 0, 960, 540), "authority": (480, 540, 960, 540)}),
+    # trio (tools/trio, D048): the two guests side by side, the server below (fit centres it).
+    "trio": ((1920, 1080), {"guest": (0, 0, 960, 540), "guest2": (960, 0, 960, 540), "authority": (0, 540, 1920, 540)}),
     "guest": ((1920, 1080), {"guest": (0, 0, 1920, 1080)}),
     "authority": ((1920, 1080), {"authority": (0, 0, 1920, 1080)}),
 }
