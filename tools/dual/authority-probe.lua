@@ -133,7 +133,32 @@ do
       local map = line:match("^enter ([%w_]+)$")
       local target, resetId = line:match("^reset ([%w_]+) (%d+)$")
       local saveName, saveId = line:match("^checkpoint save ([%w_]+) (%d+)$")
-      if seat and (mode == "on" or mode == "off" or mode == "lock") and (seat == "all" or tonumber(seat)) then
+      local hurtSeat, hurtAmount = line:match("^hurt (%d+) (%d+)$")
+      if hurtSeat then
+        -- Test-only: the stock Damage (CombatLogic.lua:1138, what OnHit calls)
+        -- on a seat's hero from the nearest live enemy, so the seat takes a
+        -- real hit (the stock AI only targets CurrentRun.Hero).
+        local ok, result = pcall(function()
+          local s, amount = tonumber(hurtSeat), tonumber(hurtAmount)
+          local unit
+          if s == (server.game.hostSeat or 1) then unit = g.CurrentRun and g.CurrentRun.Hero
+          else unit = server.game:BoundGuestUnit(s) end
+          if type(unit) ~= "table" or type(unit.ObjectId) ~= "number" then return "no unit for seat " .. s end
+          local enemy, best
+          for id, e in pairs(g.ActiveEnemies or {}) do
+            if type(e) == "table" and not e.IsDead and type(id) == "number" then
+              local d = g.GetDistance({ Id = unit.ObjectId, DestinationId = id })
+              if type(d) == "number" and (not best or d < best) then enemy, best = e, d end
+            end
+          end
+          if not enemy then return "no live enemy" end
+          local before = unit.Health
+          g.Damage(unit, { AttackerTable = enemy, AttackerId = enemy.ObjectId, DamageAmount = amount, SourceWeapon = enemy.WeaponName })
+          return ("seat=%d unit=%d attacker=%d:%s before=%s after=%s tick=%d"):format(s, unit.ObjectId, enemy.ObjectId,
+            tostring(enemy.Name), tostring(before), tostring(unit.Health), server.tick)
+        end)
+        write("dual-hurt-status.txt", (ok and "" or "failed ") .. tostring(result):gsub("%c", " "):sub(1, 200))
+      elseif seat and (mode == "on" or mode == "off" or mode == "lock") and (seat == "all" or tonumber(seat)) then
         God.set(d.god, g, server.game, seat == "all" and "all" or tonumber(seat), mode ~= "off", mode == "lock")
       elseif line == "hold" then
         God.push(d.god, g, server.game)
@@ -352,6 +377,7 @@ do
       local hits = self.dualHits
       if not hits then hits = Hits.new(); self.dualHits = hits end
       pcall(Hits.install, hits, rom.game, function() return server.game end, function() return server.clock() end, append)
+      pcall(Hits.installText, hits, rom.game, function() return server.game end, function() return server.clock() end, append)
       local now = os.clock()
       if now >= (self.dualHitsNext or 0) then
         self.dualHitsNext = now + 0.5

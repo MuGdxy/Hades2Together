@@ -29,9 +29,11 @@ eq(Hits.seatOf(game, g, 1000001), 2, "guest unit")
 eq(Hits.seatOf(game, g, 555), 0, "other attacker")
 eq(Hits.seatOf(game, g, nil), 0, "no attacker")
 
-local lines, now = {}, 100
+local lines, queuedLines, now = {}, {}, 100
 local state = Hits.new()
-eq(Hits.install(state, g, function() return game end, function() return now end, function(l) lines[#lines + 1] = l end), true)
+-- textq lines (damage number queue) are checked on their own below.
+local function sink(l) if l:find("^textq") then queuedLines[#queuedLines + 1] = l else lines[#lines + 1] = l end end
+eq(Hits.install(state, g, function() return game end, function() return now end, sink), true)
 eq(Hits.install(state, g, function() return game end, function() return now end, function() end), false, "idempotent")
 
 -- Seat 1 hit by AttackerId, original return values passed through.
@@ -58,9 +60,9 @@ local g2 = { DamageEnemy = g.DamageEnemy }
 Hits.install(broken, g2, function() error("boom") end, function() return 0 end, function() end)
 local v = { ObjectId = 504, Name = "X", Health = 5 }
 eq(select(1, g2.DamageEnemy(v, { AttackerId = 40000, DamageAmount = 1 })), "stock")
-eq(v.Health, 4); eq(broken.errors, 2) -- record and hurt each fail, counted
+eq(v.Health, 4); eq(broken.errors, 3) -- record, hurt and textq each fail, counted
 
-eq(Hits.line(state), "hits installed=true calls=5 hits=4 hurts=0 errors=0") -- g2 wraps the first wrapper
+eq(Hits.line(state), "hits installed=true calls=5 hits=4 hurts=0 errors=0 textQueued=0 queueBy=0:SkipDamageTextIfNoDamage=1,1:SkipDamageTextIfNoDamage=2,2:SkipDamageTextIfNoDamage=1 text=0 textBy=none") -- g2 wraps the first wrapper
 
 -- Damage intermediates: the stock Damage calls CalculateDamageMultipliers
 -- with the engine base in DamageAmount, then DamageEnemy with the result.
@@ -76,7 +78,7 @@ local function damage(victim, args)
   return g3.DamageEnemy(victim, args)
 end
 local s3, l3 = Hits.new(), {}
-Hits.install(s3, g3, function() return game end, function() return 7 end, function(l) l3[#l3 + 1] = l end)
+Hits.install(s3, g3, function() return game end, function() return 7 end, function(l) if not l:find("^textq") then l3[#l3 + 1] = l end end)
 damage({ ObjectId = 601, Name = "Brawler", Health = 255 }, { AttackerTable = guest, DamageAmount = 20, IsCrit = true,
   SourceWeapon = "WeaponStaffSwing" })
 eq(l3[1], "hit\t7.000000\t2\t1000001\t601\tBrawler\t200\tWeaponStaffSwing\t0\t20\t10\t1\t200")
@@ -92,7 +94,7 @@ eq(l3[4], "hurt\t7.000000\t1\t40000\t602\tBrawler\t10\tBrawlerPunch\t1\t10\t0")
 eq(heroHits, 1); eq(#l3, 4)
 eq(Hits.install(s3, g3, function() return game end, function() return 7 end, function() end), false, "idempotent")
 game.SeatScopeLine = function() return "seatScope enter=2 restore=2 error=0" end
-eq(Hits.line(s3, game), "hits installed=true calls=2 hits=2 hurts=2 errors=0 seatScope enter=2 restore=2 error=0")
+eq(Hits.line(s3, game), "hits installed=true calls=2 hits=2 hurts=2 errors=0 textQueued=0 queueBy=0:SkipDamageTextIfNoDamage=1,2:SkipDamageTextIfNoDamage=1 text=0 textBy=none seatScope enter=2 restore=2 error=0")
 -- dual reload: a second copy of the module on the same state wraps nothing
 -- again, and the installed wrappers call the newest copy.
 local Hits2 = assert(loadfile("tools/dual/hits.lua"))()
@@ -107,5 +109,41 @@ damage({ ObjectId = 603, Name = "Brawler", Health = 50 }, { AttackerId = 40000, 
 eq(recorded, 1, "wrapper dispatches to the new copy")
 -- dual reset: counters back to zero, wrappers stay.
 Hits2.clear(s3)
-eq(Hits2.line(s3, game), "hits installed=true calls=0 hits=0 hurts=0 errors=0 seatScope enter=2 restore=2 error=0")
+eq(Hits2.line(s3, game), "hits installed=true calls=0 hits=0 hurts=0 errors=0 textQueued=0 queueBy=none text=0 textBy=none seatScope enter=2 restore=2 error=0")
+
+-- Damage numbers: the stock DamageEnemy queues DisplayDamageText unless the
+-- victim skips it or the hit is Silent (CombatLogic.lua:1530-1537); the
+-- stock DisplayDamageText returns early in a fixed order (CombatPresentation.lua:1302).
+local g4 = { CurrentRun = { Hero = host }, SessionMapState = { PresentationQueue = {} },
+  ConfigOptionCache = { ShowDamageNumbers = true, ShowUIAnimations = true },
+  ProjectileData = { Quiet = { SkipDamageText = true } } }
+function g4.DamageEnemy(victim, args)
+  victim.Health = victim.Health - args.DamageAmount
+  if not victim.SkipDamageText and not args.Silent then
+    table.insert(g4.SessionMapState.PresentationQueue, { FunctionName = "DisplayDamageText", Source = victim, Args = args, Threaded = true })
+  end
+end
+local shown = 0
+function g4.DisplayDamageText(victim, args) shown = shown + 1; return "stock text" end
+local s4, l4 = Hits.new(), {}
+Hits.install(s4, g4, function() return game end, function() return 9 end, function(l) l4[#l4 + 1] = l end)
+eq(Hits.installText(s4, g4, function() return game end, function() return 9 end, function(l) l4[#l4 + 1] = l end), true)
+eq(Hits.installText(s4, g4, function() return game end, function() return 9 end, function() end), false, "idempotent")
+local enemy = { ObjectId = 701, Name = "Brawler", Health = 100, BlockDamageNumbersByGroups = { "EnemyTeam" } }
+g4.DamageEnemy(enemy, { AttackerTable = host, AttackerId = 40000, DamageAmount = 20 })
+eq(l4[#l4], "textq	9.000000	1	701	20	1	queued")
+g4.DamageEnemy(enemy, { AttackerTable = guest, DamageAmount = 25, Silent = true })
+eq(l4[#l4], "textq	9.000000	2	701	25	0	Silent")
+-- The queue runs it by name: the wrapper records the outcome and calls the original.
+local item = g4.SessionMapState.PresentationQueue[1]
+eq(g4[item.FunctionName](item.Source, item.Args), "stock text"); eq(shown, 1)
+eq(l4[#l4], "text	9.000000	1	40000	701	20	shown	-	EnemyTeam")
+-- An attacker in a blocked group (an enemy hitting an enemy) is blocked; so is a SkipDamageText projectile.
+g4.DisplayDamageText(enemy, { AttackerTable = { ObjectId = 702, Groups = { "GroundEnemies", "EnemyTeam" } }, DamageAmount = 3 })
+eq(l4[#l4], "text	9.000000	0	702	701	3	BlockDamageNumbersByGroups	EnemyTeam,GroundEnemies	EnemyTeam")
+g4.DisplayDamageText(enemy, { AttackerTable = guest, DamageAmount = 4, SourceProjectile = "Quiet" })
+eq(l4[#l4], "text	9.000000	2	1000001	701	4	ProjectileSkipDamageText	-	EnemyTeam")
+g4.ConfigOptionCache.ShowDamageNumbers = false
+eq(Hits.textGate(g4, enemy, {}), "ShowDamageNumbers")
+eq(Hits.line(s4), "hits installed=true calls=2 hits=2 hurts=0 errors=0 textQueued=1 queueBy=1:queued=1,2:Silent=1 text=3 textBy=0:BlockDamageNumbersByGroups=1,1:shown=1,2:ProjectileSkipDamageText=1")
 print("dual_hits ok")

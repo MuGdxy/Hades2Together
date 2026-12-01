@@ -19,6 +19,17 @@
 -- and DamageHero (the primary hero); amount = triggerArgs.DamageAmount.
 -- seat = the seat whose hero unit is the attacker (seat 1 = CurrentRun.Hero,
 -- guests = Game:BoundGuestUnit), 0 for anything else (traps, allies, enemies).
+-- Damage numbers (stock DisplayDamageText, CombatPresentation.lua:1302):
+--   textq <time> <seat> <victimId> <amount> <queued 0|1> <why>
+-- after every DamageEnemy that lowered Health: whether DamageEnemy put
+-- DisplayDamageText on SessionMapState.PresentationQueue (CombatLogic.lua:
+-- 1530-1537); why = queued | SkipDamageText | Silent | SkipDamageTextIfNoDamage.
+--   text <time> <seat> <attackerId> <victimId> <amount> <result> <attackerGroups> <victimBlockGroups>
+-- for every DisplayDamageText call (the queue calls it by global name, Main.lua
+-- 524): result = shown, or the first stock early return that ends it, in the
+-- stock order (ShowDamageNumbers, ShowUIAnimations, victim, SkipDamageText,
+-- BlockSelfDamageNumbers, BlockDamageNumbersByGroups, ProjectileSkipDamageText,
+-- EffectSkipDamageText).
 
 local Hits = {}
 
@@ -90,6 +101,86 @@ function Hits.record(state, game, g, victim, args, before, now)
     word(args.SourceWeapon or args.SourceProjectile), killed and 1 or 0, probe(args), num(args.DamageAmount))
 end
 
+local function containsAny(list, wanted)
+  if type(list) ~= "table" or type(wanted) ~= "table" then return false end
+  for _, a in pairs(list) do
+    for _, b in pairs(wanted) do if a == b then return true end end
+  end
+  return false
+end
+
+local function groups(list)
+  if type(list) ~= "table" then return "-" end
+  local out = {}
+  for _, v in pairs(list) do out[#out + 1] = tostring(v) end
+  table.sort(out)
+  return #out > 0 and table.concat(out, ",") or "empty"
+end
+
+-- The first stock DisplayDamageText early return for these arguments
+-- (CombatPresentation.lua:1302-1338, same order), or "shown".
+function Hits.textGate(g, victim, args)
+  local cache = type(g.ConfigOptionCache) == "table" and g.ConfigOptionCache or {}
+  if not cache.ShowDamageNumbers then return "ShowDamageNumbers" end
+  if not cache.ShowUIAnimations then return "ShowUIAnimations" end
+  if victim == nil then return "victim" end
+  if victim.SkipDamageText then return "SkipDamageText" end
+  if victim.BlockSelfDamageNumbers and args.AttackerId == victim.ObjectId then return "BlockSelfDamageNumbers" end
+  local attacker = args.AttackerTable
+  if victim.BlockDamageNumbersByGroups and attacker ~= nil and containsAny(attacker.Groups, victim.BlockDamageNumbersByGroups)
+    and not args.ProjectileDeflected and not attacker.UseUniqueDamageColors then return "BlockDamageNumbersByGroups" end
+  local projectiles = type(g.ProjectileData) == "table" and g.ProjectileData or {}
+  local p = args.SourceProjectile ~= nil and projectiles[args.SourceProjectile]
+  if type(p) == "table" and p.SkipDamageText then return "ProjectileSkipDamageText" end
+  local effects = type(g.EffectData) == "table" and g.EffectData or {}
+  local e = args.EffectName and effects[args.EffectName]
+  if type(e) == "table" and e.SkipDamageText then return "EffectSkipDamageText" end
+  return "shown"
+end
+
+local function attackerOf(args)
+  local attackerId = args.AttackerId
+  if type(attackerId) ~= "number" and type(args.AttackerTable) == "table" then attackerId = args.AttackerTable.ObjectId end
+  return attackerId
+end
+
+-- textq: did DamageEnemy queue the stock damage text for this hit?
+function Hits.queued(state, game, g, victim, args, before, now)
+  if type(victim) ~= "table" or type(args) ~= "table" or not finite(before) or not finite(victim.Health) then return nil end
+  local amount = before - victim.Health
+  if amount <= 0 then return nil end
+  local queue = type(g.SessionMapState) == "table" and g.SessionMapState.PresentationQueue
+  local queued = false
+  for _, item in pairs(type(queue) == "table" and queue or {}) do
+    if type(item) == "table" and item.FunctionName == "DisplayDamageText" and item.Args == args then queued = true end
+  end
+  local why = "queued"
+  if not queued then
+    if victim.SkipDamageText then why = "SkipDamageText"
+    elseif args.Silent then why = "Silent"
+    else why = "SkipDamageTextIfNoDamage" end
+  end
+  state.queued = (state.queued or 0) + (queued and 1 or 0)
+  local seat = Hits.seatOf(game, g, attackerOf(args))
+  state.queueBy = state.queueBy or {}
+  state.queueBy[seat .. ":" .. why] = (state.queueBy[seat .. ":" .. why] or 0) + 1
+  return ("textq\t%.6f\t%d\t%s\t%s\t%d\t%s"):format(now or 0, seat, word(victim.ObjectId), num(amount), queued and 1 or 0, why)
+end
+
+-- text: one stock DisplayDamageText call and its outcome.
+function Hits.text(state, game, g, victim, args, now)
+  args = type(args) == "table" and args or {}
+  local result = Hits.textGate(g, victim, args)
+  local seat = Hits.seatOf(game, g, attackerOf(args))
+  state.texts = (state.texts or 0) + 1
+  state.textBy = state.textBy or {}
+  state.textBy[seat .. ":" .. result] = (state.textBy[seat .. ":" .. result] or 0) + 1
+  return ("text\t%.6f\t%d\t%s\t%s\t%s\t%s\t%s\t%s"):format(now or 0, seat, word(attackerOf(args)),
+    word(type(victim) == "table" and victim.ObjectId or nil), num(args.DamageAmount), result,
+    word(groups(type(args.AttackerTable) == "table" and args.AttackerTable.Groups or nil)),
+    word(groups(type(victim) == "table" and victim.BlockDamageNumbersByGroups or nil)))
+end
+
 local function emit(state, sink, ok, line)
   if ok and line then pcall(sink, line) elseif not ok then state.errors = state.errors + 1 end
 end
@@ -129,6 +220,7 @@ function Hits.install(state, g, getGame, clock, sink)
     state.calls = state.calls + 1
     emit(state, sink, pcall(function() return state.module.record(state, getGame(), g, victim, args, before, clock()) end))
     emit(state, sink, pcall(function() return state.module.hurt(state, getGame(), g, victim, args, clock()) end))
+    emit(state, sink, pcall(function() return state.module.queued(state, getGame(), g, victim, args, before, clock()) end))
     return table.unpack(results, 1, results.n)
   end
   g.DamageEnemy = state.wrapper
@@ -138,6 +230,22 @@ end
 -- dual reset: counters back to zero; the wrappers stay.
 function Hits.clear(state)
   state.calls, state.hits, state.hurts, state.errors = 0, 0, 0, 0
+  state.queued, state.texts, state.queueBy, state.textBy = 0, 0, {}, {}
+end
+
+-- Wraps the global DisplayDamageText (the presentation queue calls it by
+-- name, Main.lua 524). Returns true when (re)wrapped.
+function Hits.installText(state, g, getGame, clock, sink)
+  state.module = Hits
+  local current = g.DisplayDamageText
+  if type(current) ~= "function" or current == state.textWrapper then return false end
+  local original = current
+  state.textWrapper = function(victim, args, ...)
+    emit(state, sink, pcall(function() return state.module.text(state, getGame(), g, victim, args, clock()) end))
+    return original(victim, args, ...)
+  end
+  g.DisplayDamageText = state.textWrapper
+  return true
 end
 
 function Hits.line(state, game)
@@ -146,8 +254,15 @@ function Hits.line(state, game)
     local ok, line = pcall(game.SeatScopeLine, game)
     if ok and type(line) == "string" then scope = " " .. line end
   end
-  return ("hits installed=%s calls=%d hits=%d hurts=%d errors=%d%s"):format(tostring(state.wrapper ~= nil), state.calls,
-    state.hits, state.hurts, state.errors, scope)
+  local function list(t)
+    local out = {}
+    for k, n in pairs(t or {}) do out[#out + 1] = k .. "=" .. n end
+    table.sort(out)
+    return #out > 0 and table.concat(out, ",") or "none"
+  end
+  return ("hits installed=%s calls=%d hits=%d hurts=%d errors=%d textQueued=%d queueBy=%s text=%d textBy=%s%s"):format(
+    tostring(state.wrapper ~= nil), state.calls, state.hits, state.hurts, state.errors, state.queued or 0, list(state.queueBy),
+    state.texts or 0, list(state.textBy), scope)
 end
 
 return Hits
