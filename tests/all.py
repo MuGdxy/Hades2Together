@@ -109,6 +109,9 @@ MANIFEST: list[Test] = [
     lua("hub_party", "reconnect", label="lua/hub_party reconnect", needs=("luasocket",)),
     lua("local_input"),
     lua("world_night"),
+    lua("world_view"),
+    Test("lua/trace_info", "offline", [[LUA, "tests/trace_info.lua", "{tmp}"]]),
+    lua("dual_god"),
     lua("stage_player_defeat"),
     lua("read_actors", label="lua/read_actors (repo only)"),
     Test(

@@ -3,6 +3,7 @@ local Actions = import("protocol/actions.lua")
 local Messages = {}
 
 Messages.PROTOCOL = 1
+Messages.VIEW = 2
 
 function Messages.accepts(protocol)
   return protocol == Messages.PROTOCOL
@@ -22,11 +23,15 @@ function Messages.input(tick, playerId, moveX, moveY, buttons, aimX, aimY, seq)
   }
 end
 
-function Messages.hello(name, protocol)
+-- view = 2 asks for snap2/ev2 next to v1 snap. watch = true asks for a
+-- seatless read-only connection; the authority accepts it only with allowWatch.
+function Messages.hello(name, protocol, view, watch)
   return {
     t = "hello",
     name = name,
     protocol = protocol or Messages.PROTOCOL,
+    view = view,
+    watch = watch,
   }
 end
 
@@ -59,6 +64,8 @@ end
 
 function Messages.validHello(msg)
   return Messages.accepts(msg.protocol) and Messages.validPlayerName(msg.name)
+    and (msg.view == nil or msg.view == 1 or msg.view == Messages.VIEW)
+    and (msg.watch == nil or msg.watch == true)
 end
 
 function Messages.validTick(tick)
@@ -171,6 +178,170 @@ function Messages.event(name, fields)
     end
   end
   return msg
+end
+
+-- Snapshot v2 and event stream (docs/research/guest-render.md section 9;
+-- implementation notes in docs/view-protocol.md).
+
+local VIEW_LIMITS = { ents = 1024, events = 1024, seats = 16, opts = 8 }
+Messages.VIEW_LIMITS = VIEW_LIMITS
+
+local function finiteNumber(value)
+  return type(value) == "number" and value == value and value > -math.huge and value < math.huge
+end
+
+-- Resource names are stock identifiers (animations, units, obstacles, boons).
+function Messages.validResourceName(name)
+  return type(name) == "string" and #name >= 1 and #name <= 64 and name:match("^[%w_]+$") ~= nil
+end
+
+function Messages.validEntityKey(key)
+  return type(key) == "string" and #key <= 32 and key:match("^%d+:p?%d+$") ~= nil
+end
+
+local function optional(value, check)
+  return value == nil or check(value)
+end
+
+local function onlyKeys(msg, allowed)
+  for key in pairs(msg) do
+    if not allowed[key] then return false end
+  end
+  return true
+end
+
+local function set(...)
+  local out = {}
+  for _, key in ipairs({ ... }) do out[key] = true end
+  return out
+end
+
+local function denseArray(list, maxCount, item)
+  if type(list) ~= "table" or #list > maxCount then return false end
+  local count = 0
+  for key, value in pairs(list) do
+    count = count + 1
+    if not integer(key, 1, #list) or not item(value) then return false end
+  end
+  return count == #list
+end
+
+local ENTITY_CLASSES = set("hero", "unit", "obj", "proj")
+local OBJECT_STATES = set("locked", "unlocked", "present", "intact", "broken")
+local OBJECT_KINDS = set("door", "loot", "pickup", "breakable")
+local ENTITY_FIELDS = set("k", "id", "c", "n", "s", "x", "y", "a", "vx", "vy", "hp", "mhp", "al", "vis", "sc", "st", "sub")
+local ENTITY_NUMBERS = { "x", "y", "a", "vx", "vy", "hp", "mhp", "vis", "sc" }
+local ROOM_FIELDS = set("name", "inst", "exits", "combat")
+local HUD_FIELDS = set("hp", "mhp", "mp", "mmp")
+local SNAP2_FIELDS = set("t", "v", "tick", "time", "room", "ack", "ents", "hud", "part", "parts")
+local EV2_FIELDS = set("t", "v", "tick", "list")
+
+local function isBoolean(value) return type(value) == "boolean" end
+local function isSeat(value) return integer(value, 1, VIEW_LIMITS.seats) end
+local function isId(value) return integer(value, 1, 9007199254740991) end
+
+function Messages.validViewEntity(e)
+  if type(e) ~= "table" or not onlyKeys(e, ENTITY_FIELDS)
+    or not Messages.validEntityKey(e.k) or not ENTITY_CLASSES[e.c]
+    or not optional(e.id, isId) or not optional(e.n, Messages.validResourceName)
+    or not optional(e.s, isSeat) or not optional(e.al, isBoolean)
+    or not optional(e.st, function(v) return OBJECT_STATES[v] == true end)
+    or not optional(e.sub, function(v) return OBJECT_KINDS[v] == true end) then return false end
+  for _, key in ipairs(ENTITY_NUMBERS) do
+    if not optional(e[key], finiteNumber) then return false end
+  end
+  return true
+end
+
+local function validRoom2(room)
+  return type(room) == "table" and onlyKeys(room, ROOM_FIELDS) and Messages.validResourceName(room.name)
+    and isId(room.inst) and type(room.exits) == "boolean" and type(room.combat) == "boolean"
+end
+
+local function validHud(value)
+  if value == false then return true end
+  if type(value) ~= "table" or not onlyKeys(value, HUD_FIELDS) then return false end
+  for key in pairs(HUD_FIELDS) do
+    if not finiteNumber(value[key]) then return false end
+  end
+  return true
+end
+
+-- ack and hud are arrays indexed by seat (length maxPlayers). An empty seat
+-- has ack 0 and hud false; the codec has no sparse arrays or number keys.
+function Messages.snap2(tick, time, room, ack, ents, hud)
+  return { t = "snap2", v = Messages.VIEW, tick = tick, time = time, room = room, ack = ack, ents = ents, hud = hud }
+end
+
+function Messages.validSnap2(msg)
+  if type(msg) ~= "table" or msg.t ~= "snap2" or msg.v ~= Messages.VIEW or not onlyKeys(msg, SNAP2_FIELDS)
+    or not Messages.validTick(msg.tick) or not finiteNumber(msg.time) then return false end
+  if msg.room ~= nil and not validRoom2(msg.room) then return false end
+  if msg.parts ~= nil or msg.part ~= nil then
+    if not integer(msg.parts, 1, 4096) or not integer(msg.part, 1, msg.parts) then return false end
+  end
+  return denseArray(msg.ack, VIEW_LIMITS.seats, Messages.validTick)
+    and denseArray(msg.hud, VIEW_LIMITS.seats, validHud)
+    and denseArray(msg.ents, VIEW_LIMITS.ents, Messages.validViewEntity)
+end
+
+local function validColor(color)
+  return denseArray(color, 4, finiteNumber) and #color == 4
+end
+
+local FX_OPS = set("create", "stop", "alpha", "scale", "color")
+local PROJECTILE_NUMBERS = { "x", "y", "a", "spd", "rng" }
+
+local function projectileKey(key)
+  return Messages.validEntityKey(key) and key:find(":p", 1, true) ~= nil
+end
+
+local EVENTS = {
+  anim = { fields = set("k", "e", "clip", "sp"), check = function(ev)
+    return Messages.validEntityKey(ev.e) and Messages.validResourceName(ev.clip) and optional(ev.sp, finiteNumber)
+  end },
+  fx = { fields = set("k", "e", "x", "y", "op", "name", "g", "val", "dur", "color"), check = function(ev)
+    if not FX_OPS[ev.op] then return false end
+    local anchored = Messages.validEntityKey(ev.e) and ev.x == nil and ev.y == nil
+    local placed = ev.e == nil and finiteNumber(ev.x) and finiteNumber(ev.y)
+    if not anchored and not placed then return false end
+    if (ev.op == "create" or ev.op == "stop") and not Messages.validResourceName(ev.name) then return false end
+    if (ev.op == "alpha" or ev.op == "scale") and not finiteNumber(ev.val) then return false end
+    if ev.op == "color" and not validColor(ev.color) then return false end
+    return optional(ev.name, Messages.validResourceName) and optional(ev.g, Messages.validResourceName)
+      and optional(ev.val, finiteNumber) and optional(ev.dur, finiteNumber) and optional(ev.color, validColor)
+  end },
+  proj = { fields = set("k", "p", "n", "o", "x", "y", "a", "spd", "rng"), check = function(ev)
+    if not projectileKey(ev.p) or not Messages.validResourceName(ev.n)
+      or not optional(ev.o, Messages.validEntityKey) then return false end
+    for _, key in ipairs(PROJECTILE_NUMBERS) do
+      if not optional(ev[key], finiteNumber) then return false end
+    end
+    return true
+  end },
+  pend = { fields = set("k", "p"), check = function(ev) return projectileKey(ev.p) end },
+  dmg = { fields = set("k", "e", "amt", "crit"), check = function(ev)
+    return Messages.validEntityKey(ev.e) and finiteNumber(ev.amt) and ev.amt >= 0 and optional(ev.crit, isBoolean)
+  end },
+  ui = { fields = set("k", "s", "kind", "op", "opts"), check = function(ev)
+    return isSeat(ev.s) and ev.kind == "boon" and Messages.boonScope(ev.op) ~= nil
+      and denseArray(ev.opts, VIEW_LIMITS.opts, Messages.validResourceName) and #ev.opts >= 1
+  end },
+}
+
+function Messages.validViewEvent(ev)
+  local spec = type(ev) == "table" and EVENTS[ev.k]
+  return spec and onlyKeys(ev, spec.fields) and spec.check(ev) == true or false
+end
+
+function Messages.ev2(tick, list)
+  return { t = "ev2", v = Messages.VIEW, tick = tick, list = list }
+end
+
+function Messages.validEv2(msg)
+  return type(msg) == "table" and msg.t == "ev2" and msg.v == Messages.VIEW and onlyKeys(msg, EV2_FIELDS)
+    and Messages.validTick(msg.tick) and denseArray(msg.list, VIEW_LIMITS.events, Messages.validViewEvent)
+    and #msg.list >= 1
 end
 
 return Messages

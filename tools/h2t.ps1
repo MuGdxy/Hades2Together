@@ -186,6 +186,25 @@ if ($Command -and $Command.Count -gt 0) {
         }
         exit 0
     }
+    if ($head -ceq 'trace') {
+        # Test-only: record or read a snapshot v2 trace (tools/trace, docs/view-protocol.md).
+        try {
+            . "$PSScriptRoot/trace/trace.ps1"
+            $op = if ($Command.Count -ge 2) { $Command[1] } else { '' }
+            if ($op -ceq 'record' -and $Command.Count -in 4, 5) {
+                $seat = if ($Command.Count -eq 5) { $Command[4] } else { '2' }
+                Invoke-TraceRecord $Command[2] $Command[3] $seat
+            } elseif ($op -ceq 'info' -and $Command.Count -eq 3) {
+                Invoke-TraceInfo $Command[2]
+            } else {
+                throw 'usage: h2t.ps1 trace record <seconds> <out> [seat] | trace info <file>'
+            }
+        } catch {
+            Write-Error $_.Exception.Message
+            exit 2
+        }
+        exit 0
+    }
     if ($head -ceq 'dual') {
         # Test-only: authority and guest Hades II on this machine (tools/dual).
         try {
@@ -239,7 +258,8 @@ if ($Command -and $Command.Count -gt 0) {
         Write-Output "boon <seat> <room/reward/round> <option>"
         Write-Output "env kill-all dispatches stock deaths to current hostiles on the local authority. Read the game receipt with status."
         Write-Output 'stage help lists the isolated stage commands.'
-        Write-Output 'dual prepare [Setup.exe] | start | status | stop | input <x> <y> [seconds] | rtt [count] (test-only two-instance probe, docs/dual-instance.md)'
+        Write-Output 'trace record <seconds> <out> [seat] | trace info <file> (test-only snapshot v2 recorder; authority needs allowWatch, docs/view-protocol.md)'
+        Write-Output 'dual prepare [Setup.exe] | start | status | enter <map> [timeout] | god <seat|all> on|off | stop | input <x> <y> [seconds] [Attack1|Attack2] | rtt [count] (test-only two-instance probe, docs/dual-instance.md)'
         Write-Output 'campaign help lists the automated four-player campaign and reports.'
         Write-Output 'profile create <name> [<seat1> <seat2> <seat3> <seat4>] | import <new-name> <checkpoint.0|checkpoint.1> | open <name> | status <name> | stop <name>'
         Write-Output "player remove <slot|name> marks the seat offline. Use player add <same name> to reconnect."
@@ -342,6 +362,7 @@ $assets = @{
     '/stages.js' = @('stages.js', 'text/javascript')
     '/profile.js' = @('profile.js', 'text/javascript')
     '/dual.js' = @('dual.js', 'text/javascript')
+    '/trace.js' = @('trace.js', 'text/javascript')
     '/stages.css' = @('stages.css', 'text/css')
 }
 
@@ -485,6 +506,42 @@ function Send-DualResponse($Context, [string]$Address) {
     }
 }
 
+# Test-only trace recorder (tools/trace): GET /api/trace lists recent traces,
+# POST /api/trace/action?op=record&seconds=N starts one, GET /api/trace?name=... prints its info.
+function Send-TraceResponse($Context, [string]$Address) {
+    $request = $Context.Request
+    $method = if ($request.Url.AbsolutePath -ceq '/api/trace/action') { 'POST' } else { 'GET' }
+    if ($request.HttpMethod -cne $method) {
+        $Context.Response.Headers['Allow'] = $method
+        Write-Response $Context 405 'text/plain' "ERR $method required"
+        return
+    }
+    if (($request.Headers['Origin'] -and $request.Headers['Origin'] -cne $Address) -or
+        $request.Headers['Sec-Fetch-Site'] -eq 'cross-site') {
+        Write-Response $Context 403 'text/plain' 'ERR local page required'
+        return
+    }
+    try {
+        $query = Get-WebQuery $request.Url
+        if ($null -eq $query -or $request.HasEntityBody) { throw 'Invalid trace arguments.' }
+        . "$PSScriptRoot/trace/trace.ps1"
+        if ($method -ceq 'POST') {
+            if ($query.op -cne 'record' -or -not $query.ContainsKey('seconds')) { throw 'Use op=record&seconds=N.' }
+            $seat = if ($query.ContainsKey('seat')) { $query.seat } else { '2' }
+            $result = Start-TraceRecord $query.seconds $seat
+        } elseif ($query.Count -eq 0) {
+            $result = Get-TraceList
+        } elseif ($query.Count -eq 1 -and $query.ContainsKey('name')) {
+            $result = Invoke-TraceWebInfo $query.name
+        } else {
+            throw 'Use no arguments or name=<trace>.'
+        }
+        Write-Response $Context 200 'application/json' ($result | ConvertTo-Json -Depth 6 -Compress)
+    } catch {
+        Write-Response $Context 400 'application/json' (@{ error = $_.Exception.Message } | ConvertTo-Json -Compress)
+    }
+}
+
 $listener = New-Object System.Net.HttpListener
 $address = "http://127.0.0.1:$Port"
 $listener.Prefixes.Add("$address/")
@@ -498,6 +555,8 @@ try {
         try {
             if ($path -cin @('/api/stage', '/api/stage/action')) {
                 Send-StageResponse $context $address
+            } elseif ($path -cin @('/api/trace', '/api/trace/action')) {
+                Send-TraceResponse $context $address
             } elseif ($path -cin @('/api/dual', '/api/dual/action')) {
                 Send-DualResponse $context $address
             } elseif ($path -cin @('/api/profile', '/api/profile/action')) {
