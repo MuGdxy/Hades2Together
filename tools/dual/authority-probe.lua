@@ -402,4 +402,66 @@ do
     return result, err
   end
 end
+-- Seat context probe (test-only, docs/research/seat-context.md): dual_seatctx.lua
+-- switches CurrentRun.Hero at the retail dispatch/resume boundaries.
+-- Commands: dual-seatctx.txt (one per line, see the module); results appended
+-- to dual-seatctx-status.txt, events to dual-seatctx.tsv, counters every
+-- 0.5 s in dual-seatctx-state.txt. State lives on the server object.
+do
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local SeatCtx = import("dual_seatctx.lua")
+  local ctxStep = Server.step
+
+  local function append(name, line)
+    local file = io.open(root .. name, "a")
+    if file then file:write(line, "\n"); file:close() end
+  end
+
+  local function bound(game)
+    local out = {}
+    local host = game.hostSeat or 1
+    for seat in pairs(game.session and game.session.slots or {}) do
+      if seat ~= host and type(game.BoundGuestUnit) == "function" then
+        local ok, unit = pcall(game.BoundGuestUnit, game, seat)
+        if ok and type(unit) == "table" then out[seat] = unit end
+      end
+    end
+    return out, host
+  end
+
+  function Server:step(inputTick)
+    local result, err = ctxStep(self, inputTick)
+    if self.game then
+      local s = self.dualSeatCtx
+      if not s then s = SeatCtx.new(); self.dualSeatCtx = s end
+      local server = self
+      local g = rom.game
+      pcall(SeatCtx.install, s, g, function() return server.clock() end, function(line) append("dual-seatctx.tsv", line) end)
+      local guests, host = bound(self.game)
+      local ok, failure = pcall(s.module.refresh, s, g, host, guests)
+      if not ok then s.last = "refresh: " .. tostring(failure) end
+      if self.dualHits and not self.dualHits.onBranch then
+        self.dualHits.onBranch = function(branch, victim, args) s.module.onBranch(s, g, branch, victim, args) end
+      end
+      local file = io.open(root .. "dual-seatctx.txt", "rb")
+      if file then
+        local text = file:read("*a") or ""
+        file:close()
+        os.remove(root .. "dual-seatctx.txt")
+        for line in text:gmatch("[^\r\n]+") do
+          local cmdOk, out = pcall(s.module.command, s, g, self.game, line)
+          append("dual-seatctx-status.txt", ("%d\t%s\t%s"):format(self.tick or 0, line,
+            tostring(cmdOk and out or ("error " .. tostring(out))):gsub("%c", " ")))
+        end
+      end
+      local now = os.clock()
+      if now >= (s.nextState or 0) then
+        s.nextState = now + 0.5
+        local f = io.open(root .. "dual-seatctx-state.txt", "w")
+        if f then f:write(s.module.line(s), "\n"); f:close() end
+      end
+    end
+    return result, err
+  end
+end
 -- END tools/dual/authority-probe.lua

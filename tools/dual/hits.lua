@@ -71,12 +71,15 @@ local function probe(args)
   return ("%s\t%s\t%d"):format(num(args.H2TProbeBase), num(args.H2TProbeMult), args.IsCrit and 1 or 0)
 end
 
--- Enemy (or anything not that seat) damaging a seat hero, or nil.
-function Hits.hurt(state, game, g, victim, args, now)
+-- Enemy (or anything not that seat) damaging a seat hero, or nil. branch =
+-- "DamageHero" | "DamageEnemy" (which retail branch of Damage ran); passed to
+-- state.onBranch(branch, victim, args) when a probe set it (seatctx).
+function Hits.hurt(state, game, g, victim, args, now, branch)
   if type(victim) ~= "table" or type(args) ~= "table" then return nil end
   local seat = Hits.seatOf(game, g, victim.ObjectId)
   local amount = args.DamageAmount
   if seat == 0 or not finite(amount) or amount <= 0 then return nil end
+  if branch and state.onBranch then pcall(state.onBranch, branch, victim, args) end
   local attacker = type(args.AttackerTable) == "table" and args.AttackerTable or nil
   local attackerId = args.AttackerId
   if type(attackerId) ~= "number" and attacker then attackerId = attacker.ObjectId end
@@ -206,7 +209,7 @@ function Hits.install(state, g, getGame, clock, sink)
   if type(g.DamageHero) == "function" and g.DamageHero ~= state.heroWrapper then
     local original = g.DamageHero
     state.heroWrapper = function(victim, args, ...)
-      emit(state, sink, pcall(function() return state.module.hurt(state, getGame(), g, victim, args, clock()) end))
+      emit(state, sink, pcall(function() return state.module.hurt(state, getGame(), g, victim, args, clock(), "DamageHero") end))
       return original(victim, args, ...)
     end
     g.DamageHero = state.heroWrapper
@@ -219,7 +222,7 @@ function Hits.install(state, g, getGame, clock, sink)
     local results = table.pack(original(victim, args, ...))
     state.calls = state.calls + 1
     emit(state, sink, pcall(function() return state.module.record(state, getGame(), g, victim, args, before, clock()) end))
-    emit(state, sink, pcall(function() return state.module.hurt(state, getGame(), g, victim, args, clock()) end))
+    emit(state, sink, pcall(function() return state.module.hurt(state, getGame(), g, victim, args, clock(), "DamageEnemy") end))
     emit(state, sink, pcall(function() return state.module.queued(state, getGame(), g, victim, args, before, clock()) end))
     return table.unpack(results, 1, results.n)
   end
