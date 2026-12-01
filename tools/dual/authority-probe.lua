@@ -168,4 +168,35 @@ do
     return result, err
   end
 end
+
+-- Hit attribution for `h2t.ps1 bots` (test-only, docs/bots.md): the stock
+-- DamageEnemy wrapped by dual_hits.lua; one `hit` line per damaging call in
+-- dual-hits.tsv (socket.gettime clock), totals in dual-hits-state.txt.
+do
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local Hits = import("dual_hits.lua")
+  local hitsStep = Server.step
+  local hits = Hits.new()
+  local server, nextState = nil, 0
+
+  local function append(line)
+    local file = io.open(root .. "dual-hits.tsv", "a")
+    if file then file:write(line, "\n"); file:close() end
+  end
+
+  function Server:step(inputTick)
+    local result, err = hitsStep(self, inputTick)
+    if self.game then
+      server = self
+      pcall(Hits.install, hits, rom.game, function() return server.game end, function() return server.clock() end, append)
+      local now = os.clock()
+      if now >= nextState then
+        nextState = now + 0.5
+        local file = io.open(root .. "dual-hits-state.txt", "w")
+        if file then file:write(Hits.line(hits), "\n"); file:close() end
+      end
+    end
+    return result, err
+  end
+end
 -- END tools/dual/authority-probe.lua

@@ -283,6 +283,17 @@ if ($Command -and $Command.Count -gt 0) {
         }
         exit 0
     }
+    if ($head -ceq 'bots') {
+        # Test-only: two seats chase and hit different enemies (tools/bots, docs/bots.md).
+        try {
+            . "$PSScriptRoot/bots/bots.ps1"
+            Invoke-BotsAction @($Command | Select-Object -Skip 1) | ConvertTo-Json -Depth 8
+        } catch {
+            Write-Error $_.Exception.Message
+            exit 2
+        }
+        exit 0
+    }
     if ($head -ceq 'stage') {
         try {
             if ($Command.Count -lt 2) { throw 'Use h2t.ps1 stage help.' }
@@ -329,6 +340,7 @@ if ($Command -and $Command.Count -gt 0) {
         Write-Output 'trace record <seconds> <out> [seat] | trace info <file> (test-only snapshot v2 recorder; authority needs allowWatch, docs/view-protocol.md)'
         Write-Output 'view synth <out> [options] | replay <trace> | stop | status | capture <label> | check <trace> | anim <k> <clip> [Key=Value ...] (test-only guest view, docs/guest-view.md)'
         Write-Output 'dual prepare [Setup.exe] [guestview] | start [guest] | status | enter <map> [timeout] | god <seat|all> on|off | ready normal|drop|delay <s> | stop | input <x> <y> [seconds] [Attack1|Attack2] | rtt [count] (test-only two-instance probe, docs/dual-instance.md)'
+        Write-Output 'bots start [--seats 1,2] [--seconds N] | status | stop (test-only duo bots on the dual package, docs/bots.md)'
         Write-Output 'campaign help lists the automated four-player campaign and reports.'
         Write-Output 'profile create <name> [<seat1> <seat2> <seat3> <seat4>] | import <new-name> <checkpoint.0|checkpoint.1> | open <name> | status <name> | stop <name>'
         Write-Output "player remove <slot|name> marks the seat offline. Use player add <same name> to reconnect."
@@ -447,6 +459,7 @@ $assets = @{
     '/profile.js' = @('profile.js', 'text/javascript')
     '/dual.js' = @('dual.js', 'text/javascript')
     '/trace.js' = @('trace.js', 'text/javascript')
+    '/bots.js' = @('bots.js', 'text/javascript')
     '/view.js' = @('view.js', 'text/javascript')
     '/reward.js' = @('reward.js', 'text/javascript')
     '/media.js' = @('media.js', 'text/javascript')
@@ -598,6 +611,49 @@ function Send-DualResponse($Context, [string]$Address) {
     }
 }
 
+# Test-only duo bots (tools/bots, docs/bots.md): GET /api/bots is `bots status`,
+# POST /api/bots/action?op=start[&seats=1,2][&seconds=N] | op=stop the same CLI backend.
+function Send-BotsResponse($Context, [string]$Address) {
+    $request = $Context.Request
+    $method = if ($request.Url.AbsolutePath -ceq '/api/bots/action') { 'POST' } else { 'GET' }
+    if ($request.HttpMethod -cne $method) {
+        $Context.Response.Headers['Allow'] = $method
+        Write-Response $Context 405 'text/plain' "ERR $method required"
+        return
+    }
+    if (($request.Headers['Origin'] -and $request.Headers['Origin'] -cne $Address) -or
+        $request.Headers['Sec-Fetch-Site'] -eq 'cross-site') {
+        Write-Response $Context 403 'text/plain' 'ERR local page required'
+        return
+    }
+    try {
+        $query = Get-WebQuery $request.Url
+        if ($null -eq $query -or $request.HasEntityBody) { throw 'Invalid bots arguments.' }
+        . "$PSScriptRoot/bots/bots.ps1"
+        if ($method -ceq 'POST') {
+            if ($query.op -ceq 'start') {
+                $words = @('start')
+                foreach ($key in $query.Keys) {
+                    if ($key -ceq 'seats' -or $key -ceq 'seconds') { $words += @("--$key", [string]$query[$key]) }
+                    elseif ($key -cne 'op') { throw "Unknown argument $key." }
+                }
+                $result = Invoke-BotsAction $words
+            } elseif ($query.op -ceq 'stop' -and $query.Count -eq 1) {
+                $result = Invoke-BotsAction @('stop')
+            } else {
+                throw 'Use op=start[&seats=1,2][&seconds=N] or op=stop.'
+            }
+        } elseif ($query.Count -eq 0) {
+            $result = Invoke-BotsAction @('status')
+        } else {
+            throw 'Status takes no arguments.'
+        }
+        Write-Response $Context 200 'application/json' ($result | ConvertTo-Json -Depth 8 -Compress)
+    } catch {
+        Write-Response $Context 400 'application/json' (@{ error = $_.Exception.Message } | ConvertTo-Json -Compress)
+    }
+}
+
 # Test-only trace recorder (tools/trace): GET /api/trace lists recent traces,
 # POST /api/trace/action?op=record&seconds=N starts one, GET /api/trace?name=... prints its info.
 function Send-TraceResponse($Context, [string]$Address) {
@@ -724,6 +780,8 @@ try {
                 Send-TraceResponse $context $address
             } elseif ($path -cin @('/api/dual', '/api/dual/action')) {
                 Send-DualResponse $context $address
+            } elseif ($path -cin @('/api/bots', '/api/bots/action')) {
+                Send-BotsResponse $context $address
             } elseif ($path -cin @('/api/view', '/api/view/action')) {
                 Send-ViewResponse $context $address
             } elseif ($path -ceq '/api/reward') {
