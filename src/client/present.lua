@@ -142,7 +142,8 @@ Present.field = field
 -- ------------------------------------------------------------------- data ----
 
 function Present.defaultReader(relative)
-  local rom = rawget(_G, "rom")
+  local ok, mod = pcall(function() return rom end)
+  local rom = ok and mod or nil
   local content = type(rom) == "table" and type(rom.paths) == "table" and type(rom.paths.Content) == "function"
     and rom.paths.Content()
   if type(content) ~= "string" then return nil end
