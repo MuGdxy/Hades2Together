@@ -64,7 +64,7 @@ function Test-TrioCondition($Info, [string]$Kind, [string]$Arg, $Start) {
         'exit' {
             $last = $st.exitLast
             $new = $last -and $last.id -and ($null -eq $Start.exitId -or [long]$last.id -gt [long]$Start.exitId)
-            return @(([bool]$new -and $last.result -ceq $Arg), "exitLast id=$($last.id) result=$($last.result) phase=$($st.exitVote.phase)")
+            return @(([bool]$new -and $last.result -ceq $Arg), "exitLast id=$($last.id) result=$($last.result) elapsed=$($last.elapsed) reason=$($last.reason) phase=$($st.exitVote.phase)")
         }
         'reward' {
             $list = Invoke-TrioRewardList $Info 1

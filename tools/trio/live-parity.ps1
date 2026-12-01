@@ -50,8 +50,7 @@ try {
     Step 'config' @('config')
     Step 'vote-enter' @('enter', $Map)
     Step 'vote-god' @('god', 'all', 'lock')
-    Step 'vote-kill' @('env', 'kill-all')
-    Step 'vote-cleared' @('wait', 'cleared', '--timeout', '30')
+    Step 'vote-clear' @('env', 'clear')
     Step 'vote-checkpoint' @('checkpoint', 'save', 'trioCleared')
     foreach ($case in @(@('timeout', '1', $null), @('go', '2', '1'))) {
         $tag = "vote-$($case[0])"
@@ -60,7 +59,7 @@ try {
         Step "$tag-reward" @('wait', 'reward', '--timeout', '30')
         $rewardId = ($script:LastText | ConvertFrom-Json).value
         Step "$tag-take" @('reward', 'take', '1', "$rewardId")
-        Step "$tag-menu" @('wait', 'menu', '1', '--timeout', '30')
+        Step "$tag-menu" @('wait', 'menu', '1', '--timeout', '90')
         Step "$tag-list" @('reward', 'list', '1')
         $option = @(($script:LastText | ConvertFrom-Json).rows | Where-Object { $_ -cmatch '\Aoption name=' } | ForEach-Object { ($_ -split ' ')[1].Substring(5) })[0]
         Step "$tag-choose" @('reward', 'choose', '1', "$option")

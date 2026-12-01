@@ -500,7 +500,30 @@ function Invoke-TrioAction([string[]]$Words) {
         'wait' { return Invoke-TrioWait $Words }
         'env' {
             # trio env kill-all: the server's stock kill of the room's enemies (CLI pre-state, D035).
-            if ($Words.Count -ne 2 -or $Words[1] -cne 'kill-all') { throw 'Use trio env kill-all.' }
+            if ($Words.Count -eq 2 -and $Words[1] -ceq 'clear') {
+                # Pre-state "cleared" (D035): the stock kill of every wave until the encounter completes.
+                $info = Get-TrioInfo
+                $begin = [DateTime]::UtcNow
+                $deadline = $begin.AddSeconds(60)
+                $kills = 0
+                while ([DateTime]::UtcNow -lt $deadline) {
+                    $fp = Read-DualFields ((Read-DualText "$(Get-TrioProfile $info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')
+                    if ($fp.encounterDone -ceq 'true') { return [ordered]@{ cleared = $true; killAll = $kills; ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds; room = $fp.room } }
+                    $path = "$(Get-TrioProfile $info 'server')\commands.txt"
+                    $stream = [IO.File]::Open($path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+                    try { $bytes = [Text.Encoding]::ASCII.GetBytes("env kill-all`n"); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+                    $kills++
+                    # Next wave or completion: poll the fingerprint (written every 0.5 s) for up to 2 s.
+                    $until = [DateTime]::UtcNow.AddSeconds(2)
+                    $enemies = $fp.enemies
+                    do {
+                        Start-Sleep -Milliseconds 100
+                        $now = Read-DualFields ((Read-DualText "$(Get-TrioProfile $info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')
+                    } while ([DateTime]::UtcNow -lt $until -and $now.encounterDone -cne 'true' -and $now.enemies -eq $enemies)
+                }
+                throw "trio env clear: encounter not completed after 60 s and $kills kill-all (room=$($fp.room) enemies=$($fp.enemies))."
+            }
+            if ($Words.Count -ne 2 -or $Words[1] -cne 'kill-all') { throw 'Use trio env kill-all | trio env clear.' }
             # The console takes no request token on this line: queue it; trio wait cleared reads the result.
             $path = "$(Get-TrioProfile (Get-TrioInfo) 'server')\commands.txt"
             $stream = [IO.File]::Open($path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
@@ -511,7 +534,7 @@ function Invoke-TrioAction([string[]]$Words) {
             # trio reward list|take|choose <seat> [rewardId|option]: the server's reward commands (docs/room-rewards.md).
             if ($Words.Count -notin 3, 4 -or $Words[1] -cnotin 'list', 'take', 'choose' -or $Words[2] -cnotin '1', '2' -or
                 ($Words[1] -cne 'list' -and ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,128}\z'))) { throw 'Use trio reward list <1|2> | take <1|2> <rewardId> | choose <1|2> <option>.' }
-            $reply = Invoke-TrioControl (Get-TrioInfo) (($Words | Select-Object -Skip 1) -join ' ') 15000
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 15000
             if (!$reply.ok) { throw "trio reward: $($reply.header) $($reply.rows -join '; ')" }
             return $reply
         }
