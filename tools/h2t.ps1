@@ -20,25 +20,16 @@
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [int]$Port = 27779,
-    [string[]]$Prerequisite,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$Command
 )
 
-if ($PSBoundParameters.ContainsKey('Prerequisite') -and
-    ($Command.Count -lt 2 -or $Command[0] -cne 'stage' -or $Command[1] -cne 'prepare')) {
-    Write-Error '-Prerequisite only applies to stage prepare.'
-    exit 2
-}
 
 $control = Join-Path $env:USERPROFILE "Hades2Together"
 $commandsPath = Join-Path $control "commands.txt"
 $statusPath = Join-Path $control "status.txt"
 $lastReadOnlyStatus = ""
-$campaignMilestones = $Command.Count -ge 2 -and $Command[0] -ceq 'campaign' -and $Command[1] -ceq 'milestones'
-if (!$campaignMilestones) {
-    New-Item -ItemType Directory -Force -Path $control | Out-Null
-}
+New-Item -ItemType Directory -Force -Path $control | Out-Null
 
 function Add-ControlCommand([string]$Line, [string]$Path = $commandsPath) {
     if ($Line -match '[\r\n]') {
@@ -160,7 +151,11 @@ function Get-ControlStatus {
     return $snapshot
 }
 
-. "$PSScriptRoot/stage-control.ps1"
+function Test-InputAxis([string]$Axis) {
+    $number = 0.0
+    return [double]::TryParse($Axis, [Globalization.NumberStyles]::Float,
+        [Globalization.CultureInfo]::InvariantCulture, [ref]$number) -and $number -ge -1 -and $number -le 1
+}
 
 if ($Command -and $Command.Count -gt 0) {
     foreach ($word in $Command) {
@@ -171,57 +166,6 @@ if ($Command -and $Command.Count -gt 0) {
     }
     $head = $Command[0]
     $action = if ($Command.Count -ge 2) { $Command[1] } else { "" }
-    if ($head -ceq 'campaign') {
-        try {
-            if ($action -ceq 'help' -and $Command.Count -eq 2) {
-                Write-Output 'campaign run <id> [main|epilogue] [--rooms <1..999>] | status <id> | report <id>'
-                Write-Output 'campaign kill-player <id> <seat> [mapGeneration]'
-                Write-Output 'campaign milestones [<id>] [--journal <directory>] [--segment <index.json>] [--prepared <milestone=directory>] [--json]'
-                Write-Output 'Run defaults to epilogue. A room limit produces diagnostic evidence. Repeat the same run command to resume its still-live world.'
-                Write-Output 'Milestones replays the journal and reads independent results without starting a stage or submitting actions.'
-                exit 0
-            }
-            if ($action -ceq 'milestones') {
-                $app = Get-CampaignPython
-                $arguments = @($Command | Select-Object -Skip 2)
-                & $app.python -B $app.runner milestones --store (Get-StageStore) @arguments
-                exit $LASTEXITCODE
-            }
-            $id = $Command[2]
-            if (-not (Test-StageId $id)) { throw 'Use h2t.ps1 campaign help. A valid stage ID is required.' }
-            if ($action -ceq 'run') {
-                if (Get-ReadOnlyMode (Get-ControlStatus)) { throw 'The current observer or play client is read-only.' }
-                $app = Get-CampaignPython
-                $store = Get-StageStore
-                $arguments = @($Command | Select-Object -Skip 3)
-                & $app.python -B $app.runner run $id --store $store @arguments
-                exit $LASTEXITCODE
-            }
-            if ($action -ceq 'kill-player') {
-                if (Get-ReadOnlyMode (Get-ControlStatus)) { throw 'The current observer or play client is read-only.' }
-                if ($Command.Count -notin 4, 5 -or $Command[3] -cnotmatch '\A[1-4]\z') {
-                    throw 'Use campaign kill-player <id> <seat> [mapGeneration].'
-                }
-                $app = Get-CampaignPython
-                $arguments = @($Command | Select-Object -Skip 3)
-                & $app.python -B $app.runner kill-player $id --store (Get-StageStore) @arguments
-                exit $LASTEXITCODE
-            }
-            if ($Command.Count -ne 3 -or $action -cnotin @('status', 'report')) { throw 'Use h2t.ps1 campaign help.' }
-            $result = Get-CampaignResult (Get-StageStore) $id
-            if ($result.status -ceq 'none') { throw 'This ID has no automated campaign record.' }
-            if ($action -ceq 'report') {
-                if (-not $result.summary) { throw 'The runner has not published a report yet.' }
-                Write-Output $result.summary
-            } else {
-                $result | ConvertTo-Json -Depth 8
-            }
-        } catch {
-            Write-Error $_.Exception.Message
-            exit 2
-        }
-        exit 0
-    }
     if ($head -ceq 'trace') {
         # Test-only: record or read a snapshot v2 trace (tools/trace, docs/view-protocol.md).
         try {
@@ -326,38 +270,6 @@ if ($Command -and $Command.Count -gt 0) {
         }
         exit 0
     }
-    if ($head -ceq 'stage') {
-        try {
-            if ($Command.Count -lt 2) { throw 'Use h2t.ps1 stage help.' }
-            if ($action -ceq 'help' -and $Command.Count -eq 2) {
-                Write-Output 'stage list | prepare <id> <preset> [variant] [-Prerequisite <entries>] | start <id> | stop <id> | status <id>'
-                Write-Output 'stage connect <id> <seat|all> | disconnect <id> <seat> | rejoin <id> <seat>'
-                Write-Output 'stage input <id> <seat> <x> <y> [action ...] | claim <id> <seat> <opportunity> <option>'
-                Write-Output 'stage prepare <id> RoomBoundary HandoffBefore|HandoffAfter|HandoffGuestDown|HandoffPrimaryDown'
-                Write-Output 'stage prepare <id> NightBoundary DepartureReady|Departed|Returned'
-                Write-Output 'stage env <id> enemy <type> <count> <hp> | boon <seed> <GodUpgrade> | door <id>'
-                Write-Output 'stage env <id> handoff [mapGeneration] | kill-all [mapGeneration]'
-                Write-Output 'stage env <id> kill-player <seat> [mapGeneration]'
-                Write-Output 'stage prepare <id> Campaign | stage env <id> campaign <requestId> <mapGeneration> <offeredToken>'
-                Write-Output 'stage prepare <id> EndingCredits (restored House farewell, credits and return)'
-                Write-Output 'stage prepare <id> HadesSpear -Prerequisite dialogue:ZagreusPastMeeting04_3'
-                Write-Output 'stage prepare <id> Guardian Hecate|Scylla|Cerberus|Chronos|Polyphemus|Eris|Prometheus|Typhon'
-                Write-Output 'stage env <id> guardian <requestId> <mapGeneration> <offeredToken>'
-                Write-Output 'stage prepare <id> Hub_Main Cauldron [-Prerequisite <items>] | stage env <id> cauldron <requestId> <mapGeneration> <offeredToken>'
-                Write-Output 'For HandoffPrimaryDown, connect a guest seat (2-4) after start. Use status to check handoffReady; the handoff places that survivor in range.'
-                Write-Output 'After handoff, status shows before, current room and players, and revival readback for the downed variants.'
-                Write-Output 'stage quest <id> status <quest> | cash-out <quest> | claim <seat> <quest>'
-                Write-Output 'stage wallet <id> quote <seat> gift:dora-first | spend <seat> gift:dora-first <quoteId>'
-                Write-Output 'stage garden <id> plant|harvest <plotId>'
-                exit 0
-            }
-            Invoke-StageAction $Command[1..($Command.Count - 1)] -Prerequisite $Prerequisite | ConvertTo-Json -Depth 8
-        } catch {
-            Write-Error $_.Exception.Message
-            exit 2
-        }
-        exit 0
-    }
     if ($head -in 'input', 'play', 'enter', 'player' -and (Get-ReadOnlyMode (Get-ControlStatus))) {
         Write-Error "The current observer or play client is read-only."
         exit 2
@@ -369,13 +281,11 @@ if ($Command -and $Command.Count -gt 0) {
         Write-Output "exit start <seat> [door] | exit confirm <seat> | exit cancel <seat> | exit status (D039 exit vote; host seat via the control queue, a guest seat via its own client)"
         Write-Output "boon <seat> <room/reward/round> <option> (obsolete scoped form of reward choose; same backend)"
         Write-Output "env kill-all dispatches stock deaths to current hostiles on the local authority. Read the game receipt with status."
-        Write-Output 'stage help lists the isolated stage commands.'
         Write-Output 'trace record <seconds> <out> [seat] | trace info <file> (test-only snapshot v2 recorder; authority needs allowWatch, docs/view-protocol.md)'
         Write-Output 'view synth <out> [options] | replay <trace> | stop | status | capture <label> | check <trace> | anim <k> <clip> [Key=Value ...] (test-only guest view, docs/guest-view.md)'
         Write-Output 'dual prepare [Setup.exe] [guestview] | start [guest] | status | enter <map> [timeout] | god <seat|all> on|off | ready normal|drop|delay <s> | stop | input <x> <y> [seconds] [Attack1|Attack2] | rtt [count] | mouse [passthrough on|off] (test-only two-instance probe, docs/dual-instance.md)'
         Write-Output 'trio run --owner <task> --expect <duration> [--wait s] --cmd "<command>" | status | attach | lock [extend --owner <task> --by <duration>] | parity | (inside run) start|recover|stop|reload|reset|enter|input|god|latency|mouse|bots|record (test-only resident server + two guests, docs/trio.md)'
         Write-Output 'bots start [--seats 1,2] [--seconds N] | status | stop (test-only duo bots on the dual package, docs/bots.md)'
-        Write-Output 'campaign help lists the automated four-player campaign and reports.'
         Write-Output "player remove <slot|name> marks the seat offline. Use player add <same name> to reconnect."
         if (Get-ReadOnlyMode (Get-ControlStatus)) {
             Write-Output "Read-only client. Run h2t.ps1 status to view the latest snapshot."
@@ -488,7 +398,6 @@ $assets = @{
     '/index.html' = @('index.html', 'text/html')
     '/control.css' = @('control.css', 'text/css')
     '/control.js' = @('control.js', 'text/javascript')
-    '/stages.js' = @('stages.js', 'text/javascript')
     '/dual.js' = @('dual.js', 'text/javascript')
     '/trio.js' = @('trio.js', 'text/javascript')
     '/trace.js' = @('trace.js', 'text/javascript')
@@ -497,7 +406,6 @@ $assets = @{
     '/reward.js' = @('reward.js', 'text/javascript')
     '/exit.js' = @('exit.js', 'text/javascript')
     '/media.js' = @('media.js', 'text/javascript')
-    '/stages.css' = @('stages.css', 'text/css')
 }
 
 function Write-Response($context, [int]$code, [string]$contentType, [string]$body) {
@@ -844,9 +752,7 @@ try {
         $request = $context.Request
         $path = $request.Url.AbsolutePath
         try {
-            if ($path -cin @('/api/stage', '/api/stage/action')) {
-                Send-StageResponse $context $address
-            } elseif ($path -cin @('/api/trace', '/api/trace/action')) {
+            if ($path -cin @('/api/trace', '/api/trace/action')) {
                 Send-TraceResponse $context $address
             } elseif ($path -cin @('/api/dual', '/api/dual/action')) {
                 Send-DualResponse $context $address

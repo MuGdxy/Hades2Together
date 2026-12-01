@@ -73,14 +73,6 @@ local function begin(game, stock, load, hero, args)
   if stock.Stop then stock.Stop({ Id = hero.ObjectId, StopRotation = true }) end
 end
 
-function Down.stage(game, stock, stageName)
-  local load, hero = world(game, stock)
-  if not load or load.name ~= stageName or not load.room.H2TStageEmptyRoom or Down.active(game, stock)
-    or not anySurvivor(game, stock, true) then return false, "primary or survivor not ready" end
-  begin(game, stock, load, hero, {})
-  return true
-end
-
 function Down.kill(game, stock, original, victim, args, ...)
   local run = stock.CurrentRun
   -- A guest seat hero killed in its own context: retail Kill would take it for
@@ -212,128 +204,23 @@ local function offeredDoor(stock, target)
   return false, "stock_door_handler_unsupported"
 end
 
-local function scyllaPearl(stock, id, object)
-  local run, map = stock.CurrentRun, stock.MapState
-  local room = run.CurrentRoom
-  local encounter = room.Encounter
-  return not run.IsDreamRun and encounter and encounter.Completed == true
-    and (room.Name == "G_Boss01" and encounter.Name == "BossScylla01"
-      or room.Name == "G_Boss02" and encounter.Name == "BossScylla02")
-    and object.Name == "MixerGBossDrop" and object.AddResources and object.AddResources.MixerGBoss == 1
-    and map.ActiveObstacles and map.ActiveObstacles[id] == object and type(stock.UseScyllaPearl) == "function"
-end
-
-local function spellDrop(stock, id, object)
-  local run, map = stock.CurrentRun, stock.MapState
-  local encounter = run.CurrentRoom.Encounter
-  return not run.IsDreamRun and encounter and encounter.Completed == true
-    and object.Name == "SpellDrop" and not object.RespawnAfterUse and not object.RotateAfterUse
-    and not object.Purchased and not object.BoughtFromShop
-    and (map.ActiveObstacles and map.ActiveObstacles[id] == object
-      or stock.LootObjects and stock.LootObjects[id] == object)
-    and type(stock.OpenSpellScreen) == "function"
-    and not (stock.HeroHasTrait and stock.HeroHasTrait("SuitHexAspect"))
-end
-
-local function eachUseTarget(stock, consider, reject, campaign)
+local function eachUseTarget(stock, consider)
   local map = stock.MapState
   for id, door in pairs(map.OfferedExitDoors or {}) do
     local ready, reason = offeredDoor(stock, door)
-    if ready then consider(id, door, "AttemptUseDoor")
-    elseif reject then reject(id, door, "AttemptUseDoor", reason) end
+    if ready then consider(id, door, "AttemptUseDoor") end
   end
   for id, object in pairs(map.RoomRequiredObjects or {}) do
     local handler = object.OnUsedFunctionName
-    if handler ~= "UseLoot" and handler ~= "UseConsumableItem" and handler ~= "UseHealthFountain"
-      and not (campaign and (handler == "UseScyllaPearl" and scyllaPearl(stock, id, object)
-        or handler == "OpenSpellScreen" and spellDrop(stock, id, object))) then
-      if reject then reject(id, object, handler, "stock_required_handler_unsupported") end
-    elseif object.RoomRequiredGameStateRequirements
-      and not stock.IsGameStateEligible(object, object.RoomRequiredGameStateRequirements) then
-      if reject then reject(id, object, handler, "stock_required_use_locked") end
-    else
+    if (handler == "UseLoot" or handler == "UseConsumableItem" or handler == "UseHealthFountain")
+      and not (object.RoomRequiredGameStateRequirements
+        and not stock.IsGameStateEligible(object, object.RoomRequiredGameStateRequirements)) then
       consider(id, object, handler)
     end
   end
 end
 
-local function zeroResourceCosts(stock, costs)
-  if costs == nil then return end
-  if type(costs) ~= "table" then return nil, "stock_resource_cost_invalid" end
-  local zero, paid = {}
-  for name, amount in pairs(costs) do
-    if type(name) ~= "string" or not name:match("^[%w_]+$")
-      or stock.ResourceData and not stock.ResourceData[name]
-      or type(amount) ~= "number" or amount < 0 or amount >= math.huge or amount ~= amount then
-      return nil, "stock_resource_cost_invalid"
-    end
-    if amount > 0 then paid = true end
-    zero[#zero + 1] = name .. "/0"
-  end
-  if paid then return nil, "stock_resource_cost_paid" end
-  if not stock.HasResources or stock.HasResources(costs) ~= true then return nil, "stock_resource_requirements_locked" end
-  if #zero == 0 then return end
-  table.sort(zero)
-  return table.concat(zero, "+")
-end
-
-function Down.campaignUseTargets(stock)
-  local targets, blocked = {}, {}
-  local room = stock.CurrentRun.CurrentRoom
-  local enemiesBlock
-  if not room.AlwaysAllowLootInteraction then
-    for _, enemy in pairs(stock.ActiveEnemies or {}) do
-      if enemy.BlocksLootInteraction then enemiesBlock = true break end
-    end
-  end
-  local function reject(id, object, handler, reason)
-    blocked[id] = { object = object, handler = handler, reason = reason }
-  end
-  local function check(id, object, handler)
-    if object.ObjectId ~= id then return "stock_object_identity_changed" end
-    if object.IsDead or not stock.IdExists({ Id = id }) then return "stock_object_unavailable" end
-    if object.InUse or object.BlockUse then return "stock_object_busy" end
-    if object.AutoActivate then return "stock_object_automatic" end
-    if not stock.IsUseable({ Id = id }) then return "stock_object_disabled" end
-    if object.OnUsedGameStateRequirements and not stock.IsGameStateEligible(object, object.OnUsedGameStateRequirements) then
-      return "stock_use_requirements_locked"
-    end
-    if enemiesBlock and (handler == "UseLoot" or handler == "UseScyllaPearl"
-      or handler == "OpenSpellScreen" or object.EnemiesBlockInteraction) then
-      return "stock_hostiles_block_use"
-    end
-    if object.PurchaseRequirements and not stock.IsGameStateEligible(object, object.PurchaseRequirements) then
-      return "stock_purchase_requirements_locked"
-    end
-    if handler == "AttemptUseDoor" then
-      if type(object.Room.Name) ~= "string" or object.ReturnToPreviousRoom or object.ReturnToPreviousRoomName then
-        return "stock_door_not_assigned"
-      end
-      if object.EncounterCost or object.HealthCost or object.SkipUnlock then return "stock_door_special_cost" end
-      local assigned
-      for _, event in ipairs(object.OnUseEvents) do
-        local ready = not event.GameStateRequirements or stock.IsGameStateEligible(event, event.GameStateRequirements, {})
-        if ready and event.FunctionName == handler then assigned = true break end
-        if ready and event.BreakIfPlayed then break end
-      end
-      if not assigned then return "stock_door_event_locked" end
-    end
-  end
-  eachUseTarget(stock, function(id, object, handler)
-    local reason = check(id, object, handler)
-    if reason then return reject(id, object, handler, reason) end
-    local zeroCosts, costReason = zeroResourceCosts(stock, object.ResourceCosts)
-    if costReason then return reject(id, object, handler, costReason) end
-    if handler == "UseScyllaPearl" or handler == "OpenSpellScreen" then
-      local _, baseCostReason = zeroResourceCosts(stock, object.BaseResourceCosts)
-      if baseCostReason then return reject(id, object, handler, baseCostReason) end
-    end
-    targets[id] = { object = object, handler = handler, zeroCosts = zeroCosts }
-  end, reject, true)
-  return targets, useDistance, blocked
-end
-
-local function targetFor(stock, actor, targetId, campaign)
+local function targetFor(stock, actor, targetId)
   local best, distance = nil, useDistance
   local function consider(id, target)
     if (not targetId or targetId == id) and target.ObjectId == id and not target.IsDead
@@ -344,7 +231,7 @@ local function targetFor(stock, actor, targetId, campaign)
       end
     end
   end
-  eachUseTarget(stock, consider, nil, campaign)
+  eachUseTarget(stock, consider)
   return best
 end
 
@@ -370,7 +257,7 @@ local function dispatch(stock, target, actor)
   if target.NotifyName then stock.notifyExistingWaiters(target.NotifyName) end
 end
 
-function Down.use(game, stock, seat, targetId, authorize)
+function Down.use(game, stock, seat, targetId)
   local down = Down.active(game, stock)
   local load = down and world(game, stock)
   if not load or load.room ~= down.room or load.mapState ~= down.mapState or down.usePending
@@ -378,12 +265,8 @@ function Down.use(game, stock, seat, targetId, authorize)
   local actor, slot = survivor(game, stock, seat, true)
   if not actor then return false, "living connected survivor required" end
 
-  if authorize then
-    if down.hero.Health ~= 0 then return false, "primary down health unconfirmed" end
-  else
-    down.hero.Health = 0
-  end
-  local target = targetFor(stock, actor, targetId, authorize ~= nil)
+  down.hero.Health = 0
+  local target = targetFor(stock, actor, targetId)
   if not target or (target.OnUsedGameStateRequirements
     and not stock.IsGameStateEligible(target, target.OnUsedGameStateRequirements)) then
     return false, "no eligible exit or required pickup in reach"
@@ -395,10 +278,9 @@ function Down.use(game, stock, seat, targetId, authorize)
       if Down.active(game, stock) ~= down or world(game, stock) ~= load then return end
       local current, member = survivor(game, stock, seat, true)
       if actor == current and slot == member and generation == (slot.connectionGeneration or 1)
-        and game:InputAllowed() and targetFor(stock, actor, target.ObjectId, authorize ~= nil) == target
+        and game:InputAllowed() and targetFor(stock, actor, target.ObjectId) == target
         and (not target.OnUsedGameStateRequirements
-          or stock.IsGameStateEligible(target, target.OnUsedGameStateRequirements))
-        and (not authorize or authorize(target, actor)) then
+          or stock.IsGameStateEligible(target, target.OnUsedGameStateRequirements)) then
         dispatch(stock, target, actor)
       end
     end)

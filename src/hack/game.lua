@@ -18,7 +18,6 @@ local Input = import("client/input.lua")
 local Inputs = import("dev/inputs.lua")
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
-local Scene = import("hack/scene.lua")
 local WorldView = import("hack/world_view.lua")
 local RoomSync = import("authority/room_sync.lua")
 local ExitVote = import("authority/exit_vote.lua")
@@ -29,14 +28,12 @@ assert(HubRoom.name == "Hub_Main" and type(HubRoom.install) == "function"
   and type(HubRoom.isMap) == "function",
   "hack/hub_room.lua is incomplete")
 assert(type(WorldNight.observe) == "function", "hack/world_night.lua is missing night observation")
-for _, method in ipairs({ "active", "stage", "kill", "killHero", "damage", "health", "target",
+for _, method in ipairs({ "active", "kill", "killHero", "damage", "health", "target",
   "heroSetup", "confirm", "update", "use", "choose" }) do
   assert(type(PrimaryDown[method]) == "function", "hack/primary_down.lua is missing " .. method)
 end
 
 local Game = { hostSeat = 1 } -- Default for instances retained across plugin reload.
--- Requests that only the stage-only campaign authority can serve (D029).
-local UNSUPPORTED = "unsupported"
 Game.ObserveTraitGrant = StockBoon.onGrant
 Game.GrantGuestBoon = StockBoon.grantGuest
 -- Reward CLI / control page backend (D037); boon choices end in Game:ClaimBoon.
@@ -45,8 +42,6 @@ Game.RewardTake = StockReward.take
 Game.RewardChoose = StockReward.choose
 Game.RewardCommand = StockReward.command
 Game.ApplyGuestSplash = GuestSplash.apply
-Game.PrepareScene = Scene.submit
-Game.SceneReceipts = Scene.receipts
 function Game.new(session, hostSeat)
   return setmetatable({
     session = session,
@@ -294,8 +289,7 @@ local function readRoom(self, game, room, rewardsOnly)
   local visibleReward
   local encounter = room.Encounter
   if type(encounter) == "table" and stockName(encounter.Name) then
-    local scene = load.sceneBoon
-    local reward, point = readAnchoredReward(game, room, encounter, scene or load.encounterDrop)
+    local reward, point = readAnchoredReward(game, room, encounter, load.encounterDrop)
     local hasCompletion = type(encounter.Completed) == "boolean"
     local id = load.encounters[encounter]
     if not id and (hasCompletion or reward) then
@@ -318,8 +312,7 @@ local function readRoom(self, game, room, rewardsOnly)
       if StockBoon.isBoonLoot(game, reward) and game.LootObjects and game.LootObjects[reward.ObjectId] == reward then
         if not load.boonOffer or load.boonOffer.source ~= reward or load.boonOffer.encounter ~= encounter then
           load.boonOffer = { source = reward, objectId = reward.ObjectId, encounter = encounter,
-            id = offerId, encounterId = id, point = encounter.Name ~= "HealthRestore" and point or nil,
-            scene = scene and scene.source == reward and scene or nil }
+            id = offerId, encounterId = id, point = encounter.Name ~= "HealthRestore" and point or nil }
           if firstObservation then StockBoon.openGuests(self, game, load) end
         end
       end
@@ -413,7 +406,7 @@ function Game:RoomRewards()
   local room = g.CurrentRun and g.CurrentRun.CurrentRoom
   local load = self.roomLoad
   if not room or not ((room.Encounter and room.Encounter.Name == "HealthRestore")
-    or (load and (load.sceneBoon or load.encounterDrop or load.boonClaims))) then return end
+    or (load and (load.encounterDrop or load.boonClaims))) then return end
   local view = readRoom(self, g, room, true)
   return view and view.rewards
 end
@@ -537,8 +530,7 @@ function Game:ReadActors()
   return actors
 end
 
--- Stock kill-all for the developer menu. Stage packages that install
--- hack/campaign_authority.lua extend it with the phase-aware campaign scope.
+-- Stock kill-all for the developer menu.
 local function killRoom(self)
   local g = rom.game
   local room = self:ActiveRoom(g)
@@ -630,10 +622,8 @@ local function killTargets(self, world)
   return targets
 end
 
--- Phase-aware campaign arguments need the stage-only extension.
-function Game:KillAll(campaignGeneration)
+function Game:KillAll()
   if not self.session or not Session.isAuthority(self.session) then return nil, "requires local authority" end
-  if campaignGeneration ~= nil then return nil, UNSUPPORTED end
   local prior = self:KillAllReceipt()
   if prior and prior.pending > 0 then return nil, "request=" .. prior.id .. " still scheduled" end
   local g = rom.game
@@ -772,15 +762,7 @@ function Game:PushInput(playerId, frame)
   return HostInput.submit(self, frame)
 end
 
-function Game:StagePrimaryDown()
-  if not config or config.stageName ~= "RoomBoundary" or config.stageBoundary ~= "HandoffPrimaryDown"
-    or not config.stagePlayerSeats then return false, "downed primary fixture required" end
-  return PrimaryDown.stage(self, rom.game, config.stageMap)
-end
-
--- A campaign survivor lease needs the stage-only extension.
-function Game:UseWhilePrimaryDown(seat, targetId, lease)
-  if lease then return false, UNSUPPORTED end
+function Game:UseWhilePrimaryDown(seat, targetId)
   return PrimaryDown.use(self, rom.game, seat, targetId)
 end
 
@@ -1961,30 +1943,6 @@ for _, name in ipairs(Engine.methods) do
   if Game[name] == nil then
     Game[name] = later(name)
   end
-end
-
--- D029 extension point. The release mod answers the campaign and Guardian
--- stage requests with "unsupported". A stage package that installs
--- hack/campaign_authority.lua sets config.stageCampaignAuthority; the module's
--- install(Game, kit) then replaces these methods and extends KillAll,
--- KillAllReceipt and UseWhilePrimaryDown. A reload imports it again with game.lua.
-for _, name in ipairs({ "CampaignPrimaryDown", "CampaignActorlessDownSeats", "CampaignKillTargets",
-  "CampaignEncounterTargets", "CampaignSurvivorUse" }) do
-  Game[name] = function() return nil, UNSUPPORTED end
-end
-
-function Game.InstallStageAuthority(module)
-  assert(type(module) == "table" and type(module.install) == "function",
-    "hack/campaign_authority.lua must export install")
-  return module.install(Game, {
-    gameCall = gameCall, finite = finite, stockId = stockId, stockName = stockName,
-    activeEnemy = activeEnemy, groupIds = groupIds, killRoom = killRoom, sameKillRoom = sameKillRoom,
-    killTarget = killTarget, settleKill = settleKill,
-  })
-end
-
-if config and config.stageCampaignAuthority then
-  Game.InstallStageAuthority(import("hack/campaign_authority.lua"))
 end
 
 return Game

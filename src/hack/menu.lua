@@ -32,7 +32,6 @@ end
 function Menu.publish(control, game, state)
   local killAllLine = Bridge.killAllLine(game:KillAllReceipt())
   local claims = Bridge.claimLines(game:RoomRewards())
-  local scenes = game:SceneReceipts()
   local boundIds = {}
   local heroes = game:ReadHeroes(boundIds)
   local night = game:NightStatus()
@@ -44,7 +43,6 @@ function Menu.publish(control, game, state)
       report:write(table.concat(control.results, "\n") .. "\n")
     end
     if killAllLine then report:write(killAllLine .. "\n") end
-    for _, line in ipairs(scenes) do report:write(line .. "\n") end
     report:write(("night=%s generation=%s room=%s roomGeneration=%s\n"):format(
       night.phase, night.generation or "none", night.room or "none", night.roomGeneration or "none"))
     report:write(night.roomId and ("room=%s id=%d\n"):format(night.room, night.roomId) or "room=unavailable\n")
@@ -112,19 +110,16 @@ function Menu.pump(control, game)
   local console = control.console
   local tick = (control.inputTick or 0) + 1
   control.inputTick = tick
-  local results = Bridge.sync(console, control.commandsPath, function(playerId, state)
-    return game:SubmitInput(tick, playerId, state)
-  end, function(seat, room, reward, round, choice)
-    return game:ClaimBoon(seat, room, reward, round, choice)
-  end, function()
-    return game:KillAll()
-  end, function(verb, words)
-    return game:PrepareScene(verb, words)
-  end, function(words)
-    if words[1] == "exit" then return game:ExitVoteCommand(words) end
-    if words[1] == "seatctx" then return game:SeatContextCommand(words) end
-    return game:RewardCommand(words)
-  end)
+  local results = Bridge.sync(console, control.commandsPath, {
+    input = function(playerId, state) return game:SubmitInput(tick, playerId, state) end,
+    boon = function(seat, room, reward, round, choice) return game:ClaimBoon(seat, room, reward, round, choice) end,
+    killAll = function() return game:KillAll() end,
+    command = function(words)
+      if words[1] == "exit" then return game:ExitVoteCommand(words) end
+      if words[1] == "seatctx" then return game:SeatContextCommand(words) end
+      return game:RewardCommand(words)
+    end,
+  })
   if #results > 0 then
     control.results = results
   end

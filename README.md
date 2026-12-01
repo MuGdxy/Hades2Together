@@ -17,9 +17,6 @@
 - [路线](docs/roadmap.md)：阶段 0 到 5 的顺序、完成标准和各自状态。
 - [当前卡点](docs/blockers.md)：未解决的问题和开发约定。
 - [控制页与 CLI](docs/cli.md)：游戏启动后用浏览器或命令行加入假玩家。
-- [独立开发场景](docs/stage-setup.md)：Crossroads、Moros 预言和战斗房的准备命令。
-- [四人实机流程](docs/four-player-run.md)：四条玩家连接、同场清敌、逐席领取与录像归档。
-- [守卫独立场景](docs/campaign-guardians.md)与[战役路线](docs/campaign-route.md)。
 - [网络](docs/network.md)、[输入](docs/input.md)、[房间奖励](docs/room-rewards.md)。
 
 ## 测试

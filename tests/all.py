@@ -20,8 +20,6 @@ Command tokens (resolved just before running):
     {py}                this Python interpreter
     {scripts}           the game's Content/Scripts directory
     {tmp}               a fresh scratch directory, shared by the steps of one test
-    {adapter:<commit>}  tools/stages/campaign-actions.lua as of <commit>,
-                        extracted with ``git show`` into a scratch directory
     {fixture:<path>}    a file under tests/fixtures/
 """
 
@@ -43,19 +41,11 @@ ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "tests" / "fixtures"
 STEAM_SCRIPTS = Path(r"C:\Program Files (x86)\Steam\steamapps\common\Hades II\Content\Scripts")
 LUA_CANDIDATES = ("lua5.4", "lua5.3", "lua5.2", "lua52", "lua", "texlua")
-ADAPTER_PATH = "tools/stages/campaign-actions.lua"
 DEFAULT_TIMEOUT = 600
-
-# Historical adapters.  Both tests compare an old adapter against the current
-# one, so any commit from before the fix works; these are the parents of the
-# fixing commits.
-ADAPTER_BEFORE_POM_FIX = "b6af420^"  # before "Recover a still-unclaimed required Pom"
-ADAPTER_BEFORE_ANOMALY_EXIT = "654ae53^"  # before "Continue native anomaly door dialogue"
 
 LUA = "{lua}"  # expands to the interpreter argv (possibly several words)
 LUA1 = "{lua1}"  # one executable path, for programs that take --lua <exe>
 SCRIPTS = "{scripts}"
-ADAPTER = ADAPTER_PATH
 
 
 @dataclass
@@ -72,22 +62,13 @@ class Test:
 def lua(name: str, *args: str, tier: str | None = None, label: str | None = None, **kw) -> Test:
     cmd = [LUA, f"tests/{name}.lua", *args]
     if tier is None:
-        tier = "local" if any(a == SCRIPTS or a.startswith("{adapter:") for a in args) else "offline"
+        tier = "local" if SCRIPTS in args else "offline"
     return Test(label or f"lua/{name}", tier, [cmd], **kw)
 
 
 def skip(name: str, tier: str, why: str) -> Test:
     return Test(name, tier, [], skip=why)
 
-
-FROZEN_LEDGER = (
-    "frozen campaign evidence was deleted; the stage CLI must regenerate an equivalent scenario "
-    "before this test can be rewritten around a standalone fixture"
-)
-PREPARED_PACKAGE = (
-    "needs a stage package prepared by the public stage CLI from the installed game "
-    "(tools/stage-control.ps1 prepare ...); not reproducible without a game launch"
-)
 
 MANIFEST: list[Test] = [
     # ---- offline: repository files only ------------------------------------
@@ -97,12 +78,7 @@ MANIFEST: list[Test] = [
         "offline",
         [["{py}", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"]],
     ),
-    Test("python/campaign_player_defeat", "offline", [["{py}", "tests/campaign_player_defeat.py"]], needs=("windows",)),
     lua("boon_command"),
-    lua("campaign_actions"),
-    lua("campaign_flashback"),
-    lua("campaign_garden_approach"),
-    lua("campaign_arachne", label="lua/campaign_arachne (repo only)"),
     lua("held_boons"),
     lua("hub_party", "room", label="lua/hub_party room"),
     lua("hub_party", "seats", label="lua/hub_party seats", needs=("luasocket",)),
@@ -148,7 +124,7 @@ MANIFEST: list[Test] = [
         "offline",
         [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/trio_lock.ps1"]],
         needs=("windows",),
-    ),    lua("stage_player_defeat"),
+    ),
     lua("read_actors", label="lua/read_actors (repo only)"),
     lua("observer", needs=("luasocket",)),
     Test("python/net_smoke", "offline", [["{py}", "tests/net_smoke.py", "--lua", LUA1]], needs=("luasocket",)),
@@ -159,22 +135,6 @@ MANIFEST: list[Test] = [
         needs=("luasocket",),
     ),
     # ---- local: installed game Content/Scripts -----------------------------
-    lua("campaign_anomaly_capture", SCRIPTS),
-    lua("campaign_anomaly_exit", SCRIPTS, "{adapter:" + ADAPTER_BEFORE_ANOMALY_EXIT + "}"),
-    lua("campaign_arachne", SCRIPTS, label="lua/campaign_arachne (installed scripts)"),
-    lua("campaign_chronos_reveal", SCRIPTS),
-    lua("campaign_mixed_clear", SCRIPTS),
-    lua("campaign_milestone_story", SCRIPTS, "all"),
-    lua("campaign_moros_death", SCRIPTS),
-    lua("campaign_teleport", SCRIPTS),
-    lua("campaign_trade_decline", SCRIPTS),
-    lua("campaign_free_pom", "{adapter:" + ADAPTER_BEFORE_POM_FIX + "}", tier="local"),
-    lua("guardian_start", SCRIPTS),
-    lua("guardian_scylla_settlement", SCRIPTS),
-    lua("guardian_scylla_settlement", SCRIPTS, ADAPTER, "replacement", label="lua/guardian_scylla_settlement replacement"),
-    lua("guardian_scylla_settlement", SCRIPTS, ADAPTER, "reconnect", label="lua/guardian_scylla_settlement reconnect"),
-    lua("guardian_scylla_settlement", SCRIPTS, ADAPTER, "interact_point", label="lua/guardian_scylla_settlement interact_point"),
-    lua("guardian_scylla_settlement", SCRIPTS, ADAPTER, "no_focus", label="lua/guardian_scylla_settlement no_focus"),
     lua("read_actors", SCRIPTS, label="lua/read_actors (installed scripts)"),
     lua("present", SCRIPTS, label="lua/present (installed data)"),
     lua("reward_cli", SCRIPTS, "ApolloUpgrade", label="lua/reward_cli ApolloUpgrade"),
@@ -192,18 +152,6 @@ MANIFEST: list[Test] = [
     lua("challenge_guest_gate", SCRIPTS),
     lua("challenge_guest_gate_recheck", SCRIPTS),
     lua("guest_gate_retail", SCRIPTS),
-    # ---- tests that need evidence this repository cannot ship --------------
-    skip("lua/campaign_chaos_secret_exit", "local", FROZEN_LEDGER),
-    skip("lua/campaign_free_god_loot", "local", FROZEN_LEDGER),
-    skip("lua/campaign_party_heart", "local", FROZEN_LEDGER),
-    skip("lua/campaign_required_npc", "local", FROZEN_LEDGER),
-    skip("lua/campaign_milestone_cauldron", "local", PREPARED_PACKAGE + " (Hub_Main package, per milestone)"),
-    skip("lua/guardian_typhon_reward", "local", PREPARED_PACKAGE + " (Guardian stage)"),
-    skip("lua/stage_prerequisites", "local", PREPARED_PACKAGE + " (Moros package)"),
-    # Drivers of a live game, not tests that can run on their own.
-    skip("python/campaign_cauldron_scene", "local", "driver for a live Hub stage run (prepare/drive/verify); needs the running game"),
-    skip("python/campaign_milestone_credits", "local", "driver for a live credits run; needs the running game and recorded evidence"),
-    skip("python/campaign_milestone_spear", "local", "driver for a live spear-room run; needs the running game and recorded evidence"),
 ]
 
 # Lua files in tests/ that are not tests of their own: loaded by another test.
@@ -211,7 +159,6 @@ LUA_HELPERS = {
     "tcp": "loaded by run.lua",
     "nameplates": "loaded by run.lua",
     "reload": "loaded by run.lua",
-    "campaign_boot": "loaded by run.lua",
     "net_smoke": "worker launched by net_smoke.py",
     "room_smoke": "worker launched by net_smoke.py --stock-room",
     "net_smoke_support": "helper of net_smoke.lua / room_smoke.lua",
@@ -228,25 +175,6 @@ class Context:
     scripts: Path | None
     luasocket: bool
     scratch: Path
-    adapters: dict[str, Path | None] = field(default_factory=dict)
-
-    def adapter(self, commit: str) -> Path | None:
-        if commit not in self.adapters:
-            result = subprocess.run(
-                ["git", "show", f"{commit}:{ADAPTER_PATH}"],
-                cwd=ROOT,
-                capture_output=True,
-            )
-            if result.returncode != 0:
-                self.adapters[commit] = None
-            else:
-                folder = self.scratch / "adapters"
-                folder.mkdir(exist_ok=True)
-                target = folder / f"campaign-actions-{re.sub(r'[^0-9A-Za-z]', '_', commit)}.lua"
-                target.write_bytes(result.stdout)
-                self.adapters[commit] = target
-        return self.adapters[commit]
-
 
 def lua_argv(spec: str) -> list[str] | None:
     """Turn a --lua / H2T_LUA value into an argv prefix.
@@ -326,13 +254,10 @@ def missing(test: Test, ctx: Context) -> str:
     if SCRIPTS in tokens and ctx.scripts is None:
         return "installed game scripts not found (use --scripts or H2T_GAME_SCRIPTS)"
     if "windows" in test.needs and os.name != "nt":
-        return "the campaign driver locks files with msvcrt, which exists only on Windows"
+        return "needs Windows (PowerShell test)"
     if "luasocket" in test.needs and not ctx.luasocket:
         return "the Lua interpreter cannot require('socket') (install luasocket)"
     for token in sorted(tokens):
-        match = re.fullmatch(r"\{adapter:(.+)\}", token)
-        if match and ctx.adapter(match.group(1)) is None:
-            return f"git cannot show {ADAPTER_PATH} at {match.group(1)} (history not available)"
         match = re.fullmatch(r"\{fixture:(.+)\}", token)
         if match and not (FIXTURES / match.group(1)).is_file():
             return f"fixture tests/fixtures/{match.group(1)} is missing"
@@ -348,9 +273,6 @@ def resolve(token: str, ctx: Context, tmp: Path) -> str:
         return str(ctx.scripts)
     if token == "{tmp}":
         return str(tmp)
-    match = re.fullmatch(r"\{adapter:(.+)\}", token)
-    if match:
-        return str(ctx.adapter(match.group(1)))
     match = re.fullmatch(r"\{fixture:(.+)\}", token)
     if match:
         return str(FIXTURES / match.group(1))

@@ -78,7 +78,10 @@ local function submitSample(words, submitInput, maxPlayers)
   return "OK input " .. seat
 end
 
-function Console.execute(console, line, submitInput, submitBoon, killAll, prepareScene, rewardAction)
+-- handlers (all optional): input(seat, sample), boon(seat, room, reward,
+-- round, choice), killAll(), command(words) for reward/exit/seatctx.
+function Console.execute(console, line, handlers)
+  handlers = handlers or {}
   if type(line) ~= "string" then
     return "ERR empty"
   end
@@ -96,7 +99,7 @@ function Console.execute(console, line, submitInput, submitBoon, killAll, prepar
 
   if head == "help" then
     return "OK commands: help | status | players | player add [name] | player remove <slot|name> | enter [map] | play"
-      .. " | env kill-all | env enemy <type> <count> <hp> | env boon <seed> <pool> | env door <id>"
+      .. " | env kill-all"
       .. " | reward list <seat> | reward take <seat> <rewardId> | reward choose <seat> <option>"
       .. " | exit start <seat> [door] | exit confirm <seat> | exit cancel <seat> | exit status"
       .. " | seatctx on|off|status|clear|integrity [seat] | seatctx representative lowest-live|<seat>"
@@ -105,53 +108,44 @@ function Console.execute(console, line, submitInput, submitBoon, killAll, prepar
   end
 
   if head == "input" then
-    return submitSample(words, submitInput, Session.capacity(session))
+    return submitSample(words, handlers.input, Session.capacity(session))
   end
 
   if head == "env" then
-    local verb = words[2]
-    if verb == "enemy" or verb == "boon" or verb == "door" or verb == "handoff"
-      or (verb == "kill-all" and #words > 2) then
-      local command = "env " .. verb
-      if not Session.isAuthority(session) or not prepareScene then return "ERR " .. command .. " requires local authority" end
-      local request, reason = prepareScene(verb, words)
-      if not request then return "ERR " .. command .. " reason=" .. reason end
-      return "OK " .. command .. " accepted request=" .. request
-    end
     if #words ~= 2 or words[2] ~= "kill-all" then return "ERR usage: env kill-all" end
-    if not Session.isAuthority(session) or not killAll then return "ERR env kill-all requires local authority" end
-    local request, reason = killAll()
+    if not Session.isAuthority(session) or not handlers.killAll then return "ERR env kill-all requires local authority" end
+    local request, reason = handlers.killAll()
     if not request then return "ERR env kill-all " .. reason end
     return "OK env kill-all accepted request=" .. request
   end
 
   if head == "reward" then
-    if not Session.isAuthority(session) or not rewardAction then return "ERR reward requires local authority" end
-    return rewardAction(words)
+    if not Session.isAuthority(session) or not handlers.command then return "ERR reward requires local authority" end
+    return handlers.command(words)
   end
 
-  -- D039 exit vote: the control queue's reward/exit callback dispatches on words[1].
+  -- D039 exit vote: handlers.command dispatches on words[1].
   if head == "exit" then
-    if not Session.isAuthority(session) or not rewardAction then return "ERR exit requires local authority" end
-    return rewardAction(words)
+    if not Session.isAuthority(session) or not handlers.command then return "ERR exit requires local authority" end
+    return handlers.command(words)
   end
 
   -- D047 seat context switch and readback (Game:SeatContextCommand).
   if head == "seatctx" then
-    if not Session.isAuthority(session) or not rewardAction then return "ERR seatctx requires local authority" end
-    return rewardAction(words)
+    if not Session.isAuthority(session) or not handlers.command then return "ERR seatctx requires local authority" end
+    return handlers.command(words)
   end
 
   -- Scoped form of "reward choose": both end in Game:ClaimBoon.
   if head == "boon" then
-    if not Session.isAuthority(session) or not submitBoon then return "ERR boon requires local authority" end
+    if not Session.isAuthority(session) or not handlers.boon then return "ERR boon requires local authority" end
     local seat = tonumber((words[2] or ""):match("^[1-9]%d*$") or "")
     local room, reward, round = Messages.boonScope(words[3])
     if #words ~= 4 or not Session.validSeat(seat, Session.capacity(session)) or not room
       or #words[4] > 128 or not words[4]:match("^[%w_]+$") then
       return "ERR usage: boon <seat> <room/reward/round> <option>"
     end
-    local id, reason = submitBoon(seat, room, reward, round, words[4])
+    local id, reason = handlers.boon(seat, room, reward, round, words[4])
     local request = "boon seat=" .. seat .. " opportunity=" .. words[3] .. " option=" .. words[4]
     if not id then return "ERR " .. request .. " " .. tostring(reason) end
     return "OK " .. request .. " instance=" .. id

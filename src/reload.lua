@@ -57,7 +57,7 @@ local function candidateRuntime()
       "Enter", "BeginPlayback", "PushInput", "SubmitInput", "UpdateInputOwner", "Step", "BodyReport", "RoomRewards", "ReadHeroes",
       "NightStatus",
       "SelectBoon", "GrantGuestBoon", "ClaimGuestBoon", "ClaimBoon", "ObserveTraitGrant", "ApplyGuestSplash",
-      "KillAll", "KillAllReceipt", "PrepareScene", "SceneReceipts",
+      "KillAll", "KillAllReceipt",
       "RewardCommand" },
     ["dev/bridge.lua"] = { "controlRoot", "sync", "statusText", "claimLines", "actorLine", "killAllLine" },
     ["dev/console.lua"] = { "new", "execute" },
@@ -307,8 +307,7 @@ local function startPlayers()
       end
     end
   else
-    playerServer = assert(active.Server.live(socket, config.playerPort, gameState,
-      config.bindAddress, config.stagePlayerSeats))
+    playerServer = assert(active.Server.live(socket, config.playerPort, gameState, config.bindAddress))
     rom.log.info("[Hades2Together] player listener " .. (config.bindAddress or "127.0.0.1") .. ":" .. playerServer:port())
   end
   playerClock = socket.gettime

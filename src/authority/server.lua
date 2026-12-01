@@ -66,14 +66,13 @@ function Server.observe(socket, port, readActors, maxPlayers)
   return server, err
 end
 
-function Server.live(socket, port, game, address, stagePlayerSeats)
+function Server.live(socket, port, game, address)
   assert(Session.isAuthority(game.session), "player listener requires an authority")
   local server, err = listen(socket, port, game.session, address)
   if server then
     server.game = game
     -- Room-entry barrier (D036): the held StartRoom polls on this clock.
     game.roomSyncClock = server.clock
-    server.stagePlayerSeats = stagePlayerSeats
     server.readActors = function() return game:ReadActors() end
     server.tick = 0
   end
@@ -126,8 +125,7 @@ function Server:join(peer, message, now)
   if reserved and self.session.slots[reserved].connected then
     return refuse(peer, "name already connected", now)
   end
-  local requested = self.stagePlayerSeats and self.stagePlayerSeats[message.name]
-  local playerId, status = Session.join(self.session, message.name, requested)
+  local playerId, status = Session.join(self.session, message.name)
   if not playerId then
     return refuse(peer, status, now)
   end

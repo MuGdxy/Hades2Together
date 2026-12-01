@@ -250,12 +250,10 @@ end)
 local nameplates = assert(loadfile(root .. "/tests/nameplates.lua"))()
 nameplates.run(test, eq)
 assert(loadfile(root .. "/tests/reload.lua"))()(root, test, eq, nameplates.viewport)
-assert(loadfile(root .. "/tests/campaign_boot.lua"))()(root, test)
 
 test("rules modules do not touch the game", function()
   local allowed = {
     ["hack/game.lua"] = true,
-    ["hack/scene.lua"] = true,
     ["hack/hub_room.lua"] = true,
     ["hack/world_night.lua"] = true,
     ["hack/world_view.lua"] = true,

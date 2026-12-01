@@ -23,7 +23,7 @@ import("client/input.lua")
 
 -- Older reload coordinators still import ready.lua before adopting Game.
 -- These methods are called by the retained wrappers in the stock globals.
-for _, method in ipairs({ "InstallPrimaryDown", "ObservePrimaryDown", "StagePrimaryDown", "UseWhilePrimaryDown",
+for _, method in ipairs({ "InstallPrimaryDown", "ObservePrimaryDown", "UseWhilePrimaryDown",
  }) do
   assert(type(Game[method]) == "function", "hack/game.lua is missing " .. method)
 end

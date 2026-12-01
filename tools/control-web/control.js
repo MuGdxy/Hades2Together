@@ -292,7 +292,7 @@ async function listHistory() {
 }
 
 function changeView(view) {
-  for (const [section, button] of [["live", "showLive"], ["stages", "showStages"], ["history", "showHistory"]]) {
+  for (const [section, button] of [["live", "showLive"], ["history", "showHistory"]]) {
     $(section).hidden = section !== view;
     $(button).setAttribute("aria-pressed", String(section === view));
   }
@@ -301,7 +301,6 @@ function changeView(view) {
 }
 
 $("showLive").addEventListener("click", () => changeView("live"));
-$("showStages").addEventListener("click", () => changeView("stages"));
 $("showHistory").addEventListener("click", () => changeView("history"));
 $("reloadHistory").addEventListener("click", listHistory);
 $("join").addEventListener("submit", (event) => {
