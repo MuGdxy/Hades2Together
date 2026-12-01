@@ -67,5 +67,14 @@ local s2 = Aim.new()
 eq(Aim.command(s2, broken, "usemouse off", 2.0), false, "failure returned")
 eq(s2.error ~= nil and s2.error:find("no_config", 1, true) ~= nil, true, "error recorded")
 
+-- readOnly (the guest probe): the command file is left alone, only the readback.
+local s3 = Aim.new()
+files["R\\dual-aim.txt"] = "usemouse off\n"
+options.UseMouse = true
+Aim.step(s3, g, "R\\", 3.0, fakeIo, true)
+eq(options.UseMouse, true, "read only: not switched")
+eq(files["R\\dual-aim.txt"], "usemouse off\n", "read only: command file kept")
+eq(files["R\\dual-aim-state.txt"], "useMouse=true applied=none appliedAt=none commands=0 error=none\n", "read only state")
+
 os.remove = realRemove
 print("dual_aim ok")

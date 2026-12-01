@@ -21,7 +21,7 @@ totals are kept as a cross-check. Local fires of seat 2 come from the guest
 probe's dual-probe-state.txt (CurrentRun.WeaponsFiredRecord, padSeq/padApplied).
 Aim: every ev2 `proj` owned by a seat hero is compared with the direction
 to that seat's target (AimTally, aim-<run>.jsonl). `--mouse off` (default)
-writes `usemouse off` to both instances' dual-aim.txt first: stock aims at
+writes `usemouse off` to the authority's dual-aim.txt first: stock aims at
 the cursor while UseMouse is true, and /AllowControlHotSwap=false keeps it
 there for a virtual pad (tools/dual/aim.lua).
 No window input, no GUI.
@@ -393,8 +393,13 @@ def parse_seats(text: str) -> list[int]:
     return seats
 
 
-def set_mouse(info: dict, mode: str, only=("authority", "guest")):
-    """Queue `usemouse on|off` for the instances' aim probes (tools/dual/aim.lua)."""
+def set_mouse(info: dict, mode: str, only=("authority",)):
+    """Queue `usemouse on|off` for the authority's aim probe (tools/dual/aim.lua).
+
+    Only the authority: the guest's default-deny gate refuses SetConfigOption
+    UseMouse (a player setting) and counts it in gatePersist, and the guest's
+    local hero does not deal the seat's damage. The guest probe only reads
+    the value back."""
     for name in only:
         with open(info[name] / "dual-aim.txt", "a", encoding="ascii") as f:
             f.write(f"usemouse {mode}\n")
@@ -574,7 +579,7 @@ def run(args) -> int:
             time.sleep(max(0.0, STEP - (time.monotonic() - now)))
     finally:
         if args.mouse == "off":
-            set_mouse(info, "on", only=[k for k, v in mouse_before.items() if v == "true"])
+            set_mouse(info, "on", only=[k for k in ("authority",) if mouse_before.get(k) == "true"])
         for s, out in outputs.items():
             try:
                 if s == 2:

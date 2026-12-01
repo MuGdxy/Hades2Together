@@ -34,6 +34,11 @@ class Params:
     aim_gate: bool = True
     aim_tolerance: float = 15.0
     aim_wait_max: float = 0.5
+    # A wait longer than turn_after uses turn_scale instead of face_scale:
+    # live (docs/bots.md) seat 2 once kept its facing for 1.8 s at 66-140
+    # units while the small stick was held, and swung three times unaligned.
+    turn_after: float = 0.2
+    turn_scale: float = 0.6
     # WeaponStaffSwing* are not FullyAutomatic (one press per swing) and need
     # ChargeTime 0.06 / 0.11 / 0.36 with LockTriggerForCharge (Weapons
     # PlayerWeapons.sjson). Hold 0.2 s, release 0.2 s: one swing per 0.4 s;
@@ -219,7 +224,8 @@ def decide(hero, target, state: Seat, now: float, p: Params) -> tuple[float, flo
                 state.wait_since = now
             if now - state.wait_since < p.aim_wait_max:
                 state.aim_waits += 1
-                return dx * p.face_scale, dy * p.face_scale, 0
+                scale = p.turn_scale if now - state.wait_since >= p.turn_after else p.face_scale
+                return dx * scale, dy * scale, 0
             state.unaligned += 1
         state.wait_since = None
         state.press_until = now + p.press

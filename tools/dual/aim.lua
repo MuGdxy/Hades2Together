@@ -52,9 +52,12 @@ function Aim.line(state, g)
 end
 
 -- Read and remove the command file, write the state file at most every 0.5 s.
-function Aim.step(state, g, root, now, io_)
+-- readOnly (the guest probe): no command file, only the readback. The guest's
+-- default-deny gate refuses SetConfigOption UseMouse and counts it in
+-- gatePersist, so the guest is never switched.
+function Aim.step(state, g, root, now, io_, readOnly)
   io_ = io_ or io
-  local file = io_.open(root .. "dual-aim.txt", "rb")
+  local file = (not readOnly) and io_.open(root .. "dual-aim.txt", "rb") or nil
   if file then
     local text = file:read("*a") or ""
     file:close()

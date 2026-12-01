@@ -202,6 +202,19 @@ class AimTest(unittest.TestCase):
         # A press already held is not cut by a later facing change.
         self.assertEqual(policy.decide((0.0, 0.0, 30, 30, 90.0), (150.0, 0.0), s, 5.15, self.p)[2], 2)
 
+    def test_long_wait_turns_harder(self):
+        s = policy.Seat()
+        hero = (0.0, 0.0, 30, 30, 148.0)
+        mx, _, b = policy.decide(hero, (150.0, 0.0), s, 1.0, self.p)
+        self.assertAlmostEqual(mx, self.p.face_scale)
+        mx, _, b = policy.decide(hero, (150.0, 0.0), s, 1.0 + self.p.turn_after + 1e-6, self.p)
+        self.assertEqual(b, 0)
+        self.assertAlmostEqual(mx, self.p.turn_scale)
+        # Aligned again: the press goes out with the small facing stick.
+        mx, _, b = policy.decide((0.0, 0.0, 30, 30, 5.0), (150.0, 0.0), s, 1.3, self.p)
+        self.assertEqual(b, 2)
+        self.assertAlmostEqual(mx, self.p.face_scale)
+
     def test_wait_is_bounded(self):
         s = policy.Seat()
         hero = (0.0, 0.0, 30, 30, 148.0)
@@ -248,16 +261,18 @@ class AimTest(unittest.TestCase):
 
 
 class MouseSwitchTest(unittest.TestCase):
-    def test_set_mouse_appends_probe_commands(self):
+    def test_set_mouse_appends_authority_commands_only(self):
         with tempfile.TemporaryDirectory() as d:
             info = {"authority": Path(d) / "a", "guest": Path(d) / "g"}
             for p in info.values():
                 p.mkdir()
             bots.set_mouse(info, "off")
-            # Restore only where the stock value was true before the run.
-            bots.set_mouse(info, "on", only=["authority"])
+            bots.set_mouse(info, "on")
             self.assertEqual((info["authority"] / "dual-aim.txt").read_text(), "usemouse off\nusemouse on\n")
-            self.assertEqual((info["guest"] / "dual-aim.txt").read_text(), "usemouse off\n")
+            # The guest gate refuses SetConfigOption UseMouse: never written.
+            self.assertFalse((info["guest"] / "dual-aim.txt").exists())
+            bots.set_mouse(info, "on", only=[])
+            self.assertEqual((info["authority"] / "dual-aim.txt").read_text(), "usemouse off\nusemouse on\n")
 
 
 class OutputTest(unittest.TestCase):
