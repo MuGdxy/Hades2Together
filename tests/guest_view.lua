@@ -381,8 +381,15 @@ test("the local hero is aligned once per room instance, then only its deviation 
   eq(g.objects[40000].X, 500)
 end)
 
-test("a peer hero without anim events runs or idles by the authority velocity", function()
-  local g, view = world(), View.new()
+-- PlayerUnits.sjson extract (D041 derivation: client/present.lua).
+local function heroData(relative)
+  if relative == "Game/Units/PlayerUnits.sjson" then
+    return '{ Units = [ { Name = "_PlayerUnit" MoveGraphic = "MelinoeRun" Thing = { Graphic = "MelinoeIdle" } } ] }'
+  end
+end
+
+test("a peer hero runs or idles by the derived velocity rule; an anim event outside the data is the fallback", function()
+  local g, view = world(), View.new(heroData)
   local moving = peer(0, 0); moving.vx, moving.vy = 120, 0
   drive(view, g, { snap(1, 10.0, 7, { moving }), snap(2, 10.05, 7, { moving }) }, 100.2)
   local p = view.puppets.byKey["7:3"]
@@ -392,10 +399,15 @@ test("a peer hero without anim events runs or idles by the authority velocity", 
   eq(p.animCalls, calls, "still running: no restart")
   drive(view, g, { snap(4, 10.15, 7, { peer(0, 0) }) }, 100.30)
   eq(g.objects[p.id].animation, "MelinoeIdle")
-  -- Once the authority sends anim events, they decide.
+  -- A clip the hero's data does not derive plays as the fallback until the
+  -- derived clip changes.
   View.events(view, { t = "ev2", v = 2, tick = 4, list = { { k = "anim", e = "7:3", clip = "Melinoe_Staff_Cast_Start" } } })
-  drive(view, g, { snap(5, 10.20, 7, { moving }) }, 100.40)
+  drive(view, g, { snap(5, 10.20, 7, { peer(0, 0) }) }, 100.40)
   eq(g.objects[p.id].animation, "Melinoe_Staff_Cast_Start")
+  eq(p.source, "event-fallback")
+  drive(view, g, { snap(6, 10.25, 7, { moving }), snap(7, 10.30, 7, { moving }), snap(8, 10.35, 7, { moving }) }, 100.55)
+  eq(g.objects[p.id].animation, "MelinoeRun")
+  eq(p.source, "derived")
 end)
 
 -- --------------------------------------------------------------- events ----

@@ -6,7 +6,7 @@
                    [--proj-graphic NAME] [--reward NAME]
     trace.py info <trace>
     trace.py replay <trace> [--port 27780] [--state <json>] [--hold SECONDS] [--wait SECONDS]
-    trace.py check <trace> <view-status.txt>
+    trace.py check <trace> <view-status.txt> [--content <Hades II/Content>]
     trace.py own <view-status.txt>          (own seat assertions only)
 
 Trace file: one ASCII header line ``H2T-TRACE 2 <seat> <start tick> <maxPlayers>``,
@@ -204,6 +204,19 @@ def scenario_main(ox: float, oy: float, args):
             {"k": "1:5", "id": 40388, "c": "unit", "n": "Brawler", "x": bx, "y": by,
              "a": angle_path(t, brawler_angle), "hp": 255, "mhp": 255, "al": True},
         ]
+        # D041 state: the Brawler's attack (act), its hit (hitT) and its
+        # projectile as an entity; the peer hero's staff swing.
+        if 5.0 <= t < 5.5:
+            out[2]["act"] = {"w": "BrawlerMelee", "ph": "charge", "t0": 1100}
+        elif 5.5 <= t < 6.0:
+            out[2]["act"] = {"w": "BrawlerMelee", "ph": "fire", "t0": 1110}
+        if t >= 6.5:
+            out[2]["hp"], out[2]["hitT"] = 243, 1130
+        if 4.0 <= t < 4.5:
+            out[0]["act"] = {"w": "WeaponStaffSwing", "ph": "fire", "t0": 1080}
+        if 5.5 <= t < 7.5:
+            out.append({"k": "1:p41", "c": "proj", "n": args.proj, "o": "1:5", "x": ox + 150.0 * (t - 5.5), "y": oy - 100,
+                        "a": 0.0, "spd": 150.0, "rng": 600.0, "t0": 1110})
         if args.door_id:
             out.append({"k": "1:12", "id": args.door_id, "c": "obj", "sub": "door", "n": args.door_name,
                         "st": "locked" if t < 6.0 else "unlocked"})
@@ -386,6 +399,119 @@ def replay(args) -> int:
     return 0
 
 
+# ----------------------------------------------------------------- SJSON ----
+
+STEAM_CONTENT = Path(r"C:\Program Files (x86)\Steam\steamapps\common\Hades II\Content")
+
+
+def parse_sjson(text: str):
+    """The SJSON subset of the stock data (same as client/present.lua)."""
+    i, n = 0, len(text)
+    if text.startswith("\ufeff"):
+        i = 1
+
+    def skip():
+        nonlocal i
+        while i < n:
+            while i < n and (text[i].isspace() or text[i] == ","):
+                i += 1
+            if text.startswith("//", i):
+                j = text.find("\n", i)
+                i = n if j < 0 else j + 1
+            elif text.startswith("/*", i):
+                j = text.find("*/", i + 2)
+                i = n if j < 0 else j + 2
+            else:
+                return
+
+    def word():
+        nonlocal i
+        j = i
+        while j < n and not text[j].isspace() and text[j] not in '=,{}[]"':
+            j += 1
+        if j == i:
+            raise ValueError(f"unexpected {text[i:i + 1]!r} at {i}")
+        w, i = text[i:j], j
+        if w in ("true", "false"):
+            return w == "true"
+        try:
+            return float(w)
+        except ValueError:
+            return w
+
+    def string():
+        nonlocal i
+        j = i + 1
+        while text[j] != '"':
+            j += 2 if text[j] == "\\" else 1
+        out, i = text[i + 1:j], j + 1
+        return out
+
+    def value():
+        nonlocal i
+        skip()
+        c = text[i:i + 1]
+        if c == "{":
+            i += 1
+            out = {}
+            while True:
+                skip()
+                if text[i:i + 1] == "}":
+                    i += 1
+                    return out
+                key = string() if text[i:i + 1] == '"' else word()
+                skip()
+                if text[i:i + 1] != "=":
+                    raise ValueError(f"expected = after {key}")
+                i += 1
+                out[key] = value()
+        if c == "[":
+            i += 1
+            out = []
+            while True:
+                skip()
+                if text[i:i + 1] == "]":
+                    i += 1
+                    return out
+                out.append(value())
+        if c == '"':
+            return string()
+        return word()
+
+    return value()
+
+
+def sjson_index(path: Path) -> dict:
+    try:
+        parsed = parse_sjson(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, IndexError):
+        return {}
+    return {r["Name"]: r for lst in parsed.values() if isinstance(lst, list)
+            for r in lst if isinstance(r, dict) and "Name" in r}
+
+
+def sjson_field(index: dict, name: str, field: str, depth: int = 0):
+    record = index.get(name)
+    if not isinstance(record, dict) or depth > 16:
+        return None
+    value = record.get(field)
+    if value is not None:
+        return None if value in ("null", "") else value
+    parents = record.get("InheritFrom")
+    for parent in [parents] if isinstance(parents, str) else (parents or []):
+        found = sjson_field(index, parent, field, depth + 1)
+        if found is not None:
+            return found
+    return None
+
+
+HERO_PHASE_FIELD = {"charge": "ChargeStartAnimation", "fire": "FireGraphic"}
+
+
+def act_text(act):
+    return "none" if not act else f"{act['w']}/{act['ph']}/{act['t0']}"
+
+
 # ----------------------------------------------------------------- check ----
 
 
@@ -418,6 +544,8 @@ def parse_status(text: str):
         fields = dict(w.split("=", 1) for w in words[1:] if "=" in w)
         if words[0] == "view":
             status["view"] = fields
+        elif words[0] == "present":
+            status["present"] = fields
         elif words[0] == "puppet":
             status["puppets"].append(fields)
         elif words[0] == "ownHero":
@@ -551,29 +679,30 @@ def check(args) -> int:
     seat = header["seat"]
     current = [s for s in snaps if s["time"] <= render_time][-1]
     own_keys = own_hero_keys(records, seat)
-    clips, live, moving = {}, {}, {}
-    # The view's rule (client/view.lua): an anim event sets the clip; a hero's
-    # authority velocity switching between moving and still sets Run/Idle.
+    # D041: clips are derived from the state (client/present.lua); anim events
+    # are the fallback only. Projectiles are snapshot entities; a proj event
+    # whose key no snapshot holds is the fallback until its pend.
+    content = Path(getattr(args, "content", None) or STEAM_CONTENT)
+    weapons = sjson_index(content / "Game" / "Weapons" / "PlayerWeapons.sjson")
+    snap_proj = {e["k"] for s in snaps for e in s["ents"] if e["c"] == "proj"}
+    clips, live = {}, {}
     for _, _, msg in records:
-        if msg.get("t") == "snap2" and msg.get("room") and msg["time"] <= current["time"]:
-            for ent in msg["ents"]:
-                if ent["c"] == "hero":
-                    now = (ent.get("vx") or 0) != 0 or (ent.get("vy") or 0) != 0
-                    if moving.get(ent["k"]) != now:
-                        moving[ent["k"]] = now
-                        clips[ent["k"]] = "MelinoeRun" if now else "MelinoeIdle"
         if msg.get("t") != "ev2" or msg["tick"] > render_tick:
             continue
         for ev in msg["list"]:
             if ev["k"] == "anim":
-                clips[ev["e"]] = ev["clip"]
-            elif ev["k"] == "proj":
+                clips.setdefault(ev["e"], set()).add(ev["clip"])
+            elif ev["k"] == "proj" and ev["p"] not in snap_proj:
                 # The seat's own projectiles are the local hero's (prediction
                 # display): the view draws no puppet for them.
                 if ev.get("o") is None or ev.get("o") not in own_keys:
                     live[ev["p"]] = ev
             elif ev["k"] == "pend":
                 live.pop(ev["p"], None)
+    for ent in current["ents"]:
+        if ent["c"] == "proj" and (ent.get("o") is None or ent.get("o") not in own_keys):
+            live[ent["k"]] = ent
+    sources = {}
     puppets = {p["k"]: p for p in status["puppets"]}
     rows, worst, failures = [], 0.0, []
     # Seat labels: every present hero (own seat included) has exactly one
@@ -600,8 +729,8 @@ def check(args) -> int:
         failures.append(f"a label Thing is shared: {attached}")
     for ent in current["ents"]:
         k = ent["k"]
-        if ent["c"] == "hero" and ent.get("s") == seat:
-            continue
+        if (ent["c"] == "hero" and ent.get("s") == seat) or ent["c"] == "proj":
+            continue  # projectiles: compared as a set below
         p = puppets.get(k)
         row = {"k": k, "c": ent["c"], "n": ent.get("n")}
         if p is None:
@@ -624,10 +753,27 @@ def check(args) -> int:
                 row.update(expectedAngle=round(ea, 2), thingAngle=float(p["ga"]), angleError=round(angle_error, 3))
                 if angle_error > 1.0:
                     failures.append(f"{k} angle off by {angle_error:.2f}")
-            if k in clips:
-                row.update(expectedClip=clips[k], clip=p.get("clip"), engineGraphic=p.get("ggraphic"))
-                if p.get("clip") != clips[k]:
-                    failures.append(f"{k} clip {p.get('clip')} != {clips[k]}")
+            src = p.get("src", "none")
+            sources[src] = sources.get(src, 0) + 1
+            row.update(act=act_text(ent.get("act")), puppetAct=p.get("act"), clip=p.get("clip"), derived=p.get("derived"),
+                       src=src, cause=p.get("cause"), field=p.get("field"))
+            if p.get("act") is not None and p.get("act") != act_text(ent.get("act")):
+                failures.append(f"{k} act {p.get('act')} != trace {act_text(ent.get('act'))}")
+            if src == "derived":
+                if p.get("clip") != p.get("derived"):
+                    failures.append(f"{k} clip {p.get('clip')} != derived {p.get('derived')}")
+                if p.get("field") in (None, "none"):
+                    failures.append(f"{k} derived clip {p.get('derived')} has no stock data field")
+            elif src == "event-fallback" and p.get("clip") not in clips.get(k, set()):
+                failures.append(f"{k} fallback clip {p.get('clip')} was not in any anim event")
+            act = ent.get("act")
+            if ent["c"] == "hero" and act and p.get("cause") == "act" and act["ph"] in HERO_PHASE_FIELD:
+                expected = sjson_field(weapons, act["w"], HERO_PHASE_FIELD[act["ph"]]) if weapons else None
+                row.update(expectedClip=expected)
+                if not weapons:
+                    row.update(expectedClip="PlayerWeapons.sjson unreadable")
+                elif p.get("clip") != expected:
+                    failures.append(f"{k} clip {p.get('clip')} != {act['w']}.{HERO_PHASE_FIELD[act['ph']]} {expected}")
         elif ent["c"] == "obj":
             row.update(expectedState=ent.get("st"), state=p.get("st"), native=p.get("native"))
             if ent.get("st") and p.get("st") != ent.get("st"):
@@ -659,7 +805,7 @@ def check(args) -> int:
     failures.extend(isolation_failures)
     own, own_failures = own_check(status)
     failures.extend(own_failures)
-    result = {"ownSeat": own, "renderTime": render_time, "renderTick": render_tick, "snapshotTick": current["tick"], "rows": rows,
+    result = {"present": status.get("present"), "sources": sources, "ownSeat": own, "renderTime": render_time, "renderTick": render_tick, "snapshotTick": current["tick"], "rows": rows,
               "labels": labels if names else "no v1 snap names in the trace",
               "projectiles": projectiles, "isolation": isolated, "worst": round(worst, 4), "failures": failures,
               "pass": not failures}
@@ -705,6 +851,7 @@ def main(argv=None) -> int:
     c = sub.add_parser("check")
     c.add_argument("trace")
     c.add_argument("status")
+    c.add_argument("--content", help="Hades II Content directory (PlayerWeapons.sjson for the hero act check)")
     o = sub.add_parser("own", help="own seat assertions only (no trace)")
     o.add_argument("status")
     args = parser.parse_args(argv)

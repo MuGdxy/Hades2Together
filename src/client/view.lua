@@ -2,7 +2,10 @@
 --
 -- Remote entities are interpolated on the authority clock `time`; the render
 -- time trails the newest snapshot by View.DELAY_PERIODS snapshot periods.
--- ev2 records play when the render timeline reaches their tick. The local
+-- Clips are derived from the snapshot state and the stock data
+-- (client/present.lua, D041); ev2 records play when the render timeline
+-- reaches their tick and only decorate: an anim the state already carries is
+-- ignored, other anim/proj events are the fallback. The local
 -- stock hero stays the seat's own character; client/own_seat.lua predicts and
 -- reconciles it, this module aligns it once per room instance and records the
 -- distance to the authority position of this seat.
@@ -11,6 +14,7 @@
 
 local Messages = import("protocol/messages.lua")
 local Puppet = import("hack/puppet.lua")
+local Present = import("client/present.lua")
 local Gate = import("hack/guest_gate.lua")
 
 local function finite(value)
@@ -41,9 +45,11 @@ function View.validEv2(msg, capacity)
   return true
 end
 
-function View.new()
+function View.new(reader)
   return { snaps = {}, events = {}, puppets = Puppet.new(), received = 0, played = 0,
-    eventCounts = {}, deviation = { samples = 0 }, ui = {}, instStart = {}, dropped = {}, stream = 1 }
+    eventCounts = {}, deviation = { samples = 0 }, ui = {}, instStart = {}, dropped = {}, stream = 1,
+    present = Present.new(reader), derived = {}, presentCalls = { derived = 0, fallback = 0 }, presentCovered = 0,
+    fallbackClips = {} }
 end
 
 local function drop(view, why, n)
@@ -65,6 +71,7 @@ function View.reset(view)
   clearBuffer(view)
   view.highTick, view.highInst, view.instStart, view.errorTick = nil, nil, {}, nil
   view.pendingClip, view.follow, view.ui, view.ownKey = nil, nil, {}, nil
+  view.derived, view.presentTick, view.presentInst, view.snapProj = {}, nil, nil, nil
   view.stream = (view.stream or 1) + 1
 end
 
@@ -269,13 +276,42 @@ local function recordDeviation(view, g, seat, heroId)
   d.localX, d.localY, d.authorityX, d.authorityY = x, y, own.x, own.y
 end
 
+-- An anim event on a puppet: ignored when the derivation of that entity can
+-- produce the clip (the state carries it), else played as the fallback until
+-- the derived clip changes.
+local function fallbackClip(view, g, p, clip, speed)
+  local puppets = view.puppets
+  if (p.c == "unit" or p.c == "hero") and Present.covers(view.present, g, p, clip) then
+    view.presentCovered = (view.presentCovered or 0) + 1
+    return
+  end
+  if p.c == "unit" or p.c == "hero" then
+    local name = tostring(p.n) .. ":" .. tostring(clip)
+    view.fallbackClips[name] = (view.fallbackClips[name] or 0) + 1
+  end
+  p.animEvent = true
+  if Puppet.anim(puppets, g, p, clip, speed) then
+    p.source = "event-fallback"
+    view.presentCalls.fallback = view.presentCalls.fallback + 1
+  end
+end
+
+-- A projectile key that a buffered snapshot holds: the state draws it.
+local function snapshotProjectile(view, key)
+  if view.snapProj and view.snapProj[key] then return true end
+  for _, snap in ipairs(view.snaps) do
+    if snap.byKey[key] then return true end
+  end
+  return false
+end
+
 local function play(view, g, item, renderTime)
   local ev, puppets = item.ev, view.puppets
   view.eventCounts[ev.k] = (view.eventCounts[ev.k] or 0) + 1
   view.played = view.played + 1
   if ev.k == "anim" then
     local p = puppets.byKey[ev.e]
-    if p then p.animEvent = true; Puppet.anim(puppets, g, p, ev.clip, ev.sp) else view.pendingClip = view.pendingClip or {}; view.pendingClip[ev.e] = ev end
+    if p then fallbackClip(view, g, p, ev.clip, ev.sp) else view.pendingClip = view.pendingClip or {}; view.pendingClip[ev.e] = ev end
   elseif ev.k == "fx" then
     -- Only on spawned puppets: map objects already get their stock setup locally.
     local p = ev.e and puppets.byKey[ev.e]
@@ -285,11 +321,16 @@ local function play(view, g, item, renderTime)
     -- display, fired by the engine): the authority's copy is not drawn again.
     if ev.o ~= nil and ev.o == view.ownKey then
       view.ownProjSkipped = (view.ownProjSkipped or 0) + 1
+    elseif snapshotProjectile(view, ev.p) then
+      view.projCovered = (view.projCovered or 0) + 1
     else
+      -- Died between two snapshots: only the event knows it (fallback).
+      view.projFallback = (view.projFallback or 0) + 1
       Puppet.projectile(puppets, g, ev, renderTime)
     end
   elseif ev.k == "pend" then
-    Puppet.endProjectile(puppets, g, ev.p)
+    local p = puppets.byKey[ev.p]
+    if p and not p.fromSnap then Puppet.endProjectile(puppets, g, ev.p) end
   elseif ev.k == "dmg" then
     view.lastDamage = ev
     local p = puppets.byKey[ev.e]
@@ -325,6 +366,51 @@ end
 -- localRoom the loaded local map (nil while a load runs). Returns the
 -- authority map name when the local map differs and must follow it.
 -- names: seat -> authority display name (v1 snap heroes) for the seat labels.
+-- Runs the derivation over every snapshot from the last derived one up to
+-- the render bracket's earlier snapshot a, in tick order, so the result does
+-- not depend on the draw rate. Keys that left the snapshot are forgotten.
+function View.derive(view, g, a, seat)
+  if view.presentInst ~= a.room.inst then view.derived, view.presentTick, view.presentInst = {}, nil, a.room.inst end
+  local derived = view.derived
+  for _, snap in ipairs(view.snaps) do
+    if snap.room and snap.room.inst == a.room.inst and snap.tick <= a.tick
+      and (not view.presentTick or snap.tick > view.presentTick) then
+      local seen = {}
+      for _, ent in ipairs(snap.ents) do
+        if (ent.c == "unit" or ent.c == "hero") and not (ent.c == "hero" and ent.s == seat) and type(ent.n) == "string" then
+          local prev = derived[ent.k]
+          if prev and prev.n ~= ent.n then prev = nil end
+          local rec = Present.step(view.present, g, ent, prev, snap.tick)
+          rec.n, rec.act = ent.n, ent.act
+          derived[ent.k] = rec
+          seen[ent.k] = true
+        end
+      end
+      for k in pairs(derived) do if not seen[k] then derived[k] = nil end end
+      view.presentTick = snap.tick
+    end
+  end
+  return derived
+end
+
+-- Applies the derived clip (and the death effect) of entity ent to puppet p.
+local function present(view, g, p, ent)
+  local rec = view.derived[ent.k]
+  p.act, p.rec = ent.act, rec
+  if not rec then return end
+  if rec.clip and rec.clip ~= p.derivedClip then
+    p.derivedClip = rec.clip
+    if Puppet.anim(view.puppets, g, p, rec.clip) then
+      view.presentCalls.derived = view.presentCalls.derived + 1
+    end
+    p.source = "derived"
+  end
+  if rec.deathFx and not p.deathFx and not p.native then
+    p.deathFx = rec.deathFx
+    Puppet.effect(view.puppets, g, p, { op = "create", name = rec.deathFx })
+  end
+end
+
 local update
 function View.update(view, g, now, seat, heroId, localRoom, names)
   local newest = view.snaps[#view.snaps]
@@ -373,7 +459,7 @@ update = function(view, g, now, seat, heroId, localRoom, names)
     return
   end
   local puppets = view.puppets
-  if Puppet.room(puppets, g, a.room.inst) then view.pendingClip, view.alignedInst = nil, nil end
+  if Puppet.room(puppets, g, a.room.inst) then view.pendingClip, view.alignedInst, view.snapProj = nil, nil, nil end
   View.align(view, g, newest, seat, heroId)
   for _, ent in ipairs(newest.ents) do
     if ent.c == "hero" and ent.s == seat then view.ownKey = ent.k end
@@ -381,29 +467,34 @@ update = function(view, g, now, seat, heroId, localRoom, names)
   names = type(names) == "table" and names or {}
   puppets.ownHero = heroId
   Puppet.ownMarker(puppets, g, heroId, names[seat])
+  View.derive(view, g, a, seat)
+  view.snapProj = view.snapProj or {}
   for _, ent in ipairs(a.ents) do
-    if ent.c ~= "proj" and not (ent.c == "hero" and ent.s == seat) and Puppet.drawable(ent) then
+    local own = ent.c == "hero" and ent.s == seat
+    if ent.c == "proj" then
+      view.snapProj[ent.k] = true
+      -- This seat's own projectiles are the local stock hero's (prediction display).
+      if ent.o ~= nil and ent.o == view.ownKey then
+        view.ownProjEnts = view.ownProjEnts or {}
+        if not view.ownProjEnts[ent.k] then
+          view.ownProjEnts[ent.k] = true
+          view.ownProjSkipped = (view.ownProjSkipped or 0) + 1
+        end
+        own = true
+      end
+    end
+    if not own and Puppet.drawable(ent) then
       local p = Puppet.ensure(puppets, g, ent, heroId)
       if p then
         local x, y, angle = View.sample(a, b, f, ent.k)
         Puppet.place(puppets, g, p, x, y, angle)
         if ent.c == "obj" then Puppet.objectState(puppets, g, p, ent.st) end
-        if ent.c == "hero" then
-          Puppet.label(puppets, g, p, names[ent.s])
-          -- Hero locomotion is engine driven and has no Lua anim event: when the
-          -- authority velocity starts or stops, Run/Idle follows. An anim event
-          -- in between (an attack, a hit) keeps its clip until the next change.
-          local moving = (ent.vx or 0) ~= 0 or (ent.vy or 0) ~= 0
-          if p.moving ~= moving then
-            p.moving = moving
-            Puppet.anim(puppets, g, p, moving and "MelinoeRun" or "MelinoeIdle")
-          end
-        end
+        if ent.c == "hero" then Puppet.label(puppets, g, p, names[ent.s]) end
+        if ent.c == "hero" or ent.c == "unit" then present(view, g, p, ent) end
         local pending = view.pendingClip and view.pendingClip[ent.k]
         if pending then
-          p.animEvent = true
-          Puppet.anim(puppets, g, p, pending.clip, pending.sp)
           view.pendingClip[ent.k] = nil
+          fallbackClip(view, g, p, pending.clip, pending.sp)
         end
       end
     end
@@ -431,6 +522,20 @@ function View.lines(view, g, lines)
   for kind, count in pairs(view.eventCounts) do counts[#counts + 1] = kind .. "=" .. count end
   table.sort(counts)
   lines[#lines + 1] = "viewEvents " .. (#counts > 0 and table.concat(counts, " ") or "none")
+  -- D041: SetAnimation calls on puppets by source, anim events the state
+  -- already carried (covered), and the fallback clips by unit.
+  local calls = view.presentCalls or { derived = 0, fallback = 0 }
+  local total = calls.derived + calls.fallback
+  local fallback = {}
+  for name, n in pairs(view.fallbackClips or {}) do fallback[#fallback + 1] = name .. "=" .. n end
+  table.sort(fallback)
+  local files = {}
+  for key, err in pairs(view.present and view.present.fileErrors or {}) do files[#files + 1] = key .. ":" .. tostring(err):gsub("%s", "_") end
+  table.sort(files)
+  lines[#lines + 1] = ("present derived=%d fallback=%d derivedShare=%s covered=%d projCovered=%d projFallback=%d dataErrors=%s fallbackClips=%s"):format(
+    calls.derived, calls.fallback, total > 0 and ("%.3f"):format(calls.derived / total) or "none", view.presentCovered or 0,
+    view.projCovered or 0, view.projFallback or 0, #files > 0 and table.concat(files, ",") or "none",
+    #fallback > 0 and table.concat(fallback, ",", 1, math.min(#fallback, 40)) or "none")
   local drops = {}
   for why, n in pairs(view.dropped or {}) do drops[#drops + 1] = why .. "=" .. n end
   table.sort(drops)

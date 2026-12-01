@@ -21,9 +21,38 @@
 | 实体 `st` | `"locked"` 等 | 门 `locked/unlocked`（`MapState.OfferedExitDoors[id].ReadyToUse`）；`loot`/`pickup` 为 `present`，消失即不再出现在 `ents`；可破坏物 `intact`，被毁后保留同一 `k`、最后位置和 `st = "broken"` 直到换房。 |
 | `vx/vy` | 速度 | 由相邻两份 snap2 的位置差和权威 `_worldTime` 差得出（不是引擎速度）。 |
 | `vis/sc` | 透明度/缩放 | 只在该对象被 `SetAlpha`/`SetScale` 调用过后出现，值为最后一次调用的 `Fraction`。 |
-| `proj` 实体 | `c = "proj"` | 弹体只走 `proj`/`pend` 事件，snap2 里没有 `c = "proj"` 的实体。 |
+| `proj` 实体 | `c = "proj"` | D041 起弹体是 snap2 实体，见下节“状态与装饰（D041）”。 |
+| `act`、`hitT` | 无 | D041：英雄和单位的当前动作、最近一次掉血的 tick，见下节。 |
 
 实体键 `k = "<inst>:<首见序号>"`：同一房间实例内，同一原生 id 只要还在快照中、且原版名字不变，就保持同一个键；id 离开快照后再出现，或被另一个原版名字的对象复用，会分到新键；`room.inst` 变化时序号从 1 重新开始。只在事件里出现、从未进入 `ents` 的 id（特效宿主等）也会分到键，访客找不到对应木偶时忽略即可。
+
+## 状态与装饰（D041）
+
+快照只带玩法状态；动画在每个窗口本地播放。访客按状态和随游戏版本走的原版数据表推出片段（`src/client/present.lua`，规则见 `docs/guest-view.md`“动画推导”）。ev2 的 `anim`/`fx`/`proj`/`pend` 降为装饰兜底：全部丢掉，推导出的片段不变（`tests/present.lua` 的回放对比）。
+
+| 类别 | 字段 | 来源（权威） |
+| --- | --- | --- |
+| 状态 | `x/y/a`、`vx/vy` | 见上表 |
+| 状态 | `hp`、`mhp`、`al` | `ReadActors` |
+| 状态 | `hitT` | 该实体最近一次 `hp` 下降时的 snap2 tick（相邻两份快照之间比较）；从未掉血则省略。 |
+| 状态 | `act = { w, ph, t0 }` | 当前动作：`w` 武器名（`spawn` 时为单位名），`ph` ∈ `charge`/`fire`/`recover`/`spawn`，`t0` 开始的 snap2 tick。没有动作时省略。 |
+| 状态 | `c = "proj"` 实体 | `k`（`<inst>:p<n>`，与 `proj` 事件的 `p` 相同）、`n`、`o`（发射者键）、`t0`（出生 tick）、`x/y`、`a`、`spd`、`rng`。 |
+| 状态 | 门、奖励、可破坏物 `st` | 见上表 |
+| 状态 | 界面 | `ui` 事件（每个机会只发一次，仍是唯一来源）、`hud` |
+| 装饰兜底 | `anim` | 访客只在该实体的推导表里没有这个片段时播放（自定义 AI 直接点名的片段），保持到推导结果下一次变化。 |
+| 装饰兜底 | `fx` | 照旧只在视图自建木偶上播放；死亡特效由状态推出（`DeathFx`）。 |
+| 装饰兜底 | `proj`/`pend` | 键出现在任一缓冲快照里时忽略；只有出生和消失都落在两份快照之间的弹体才由事件画出，`pend` 结束。 |
+| 装饰兜底 | `dmg` | 受击闪白；本席击退判断（`own_seat.lua`）。 |
+
+`act` 的来源：
+
+- **英雄**（不在 `ActiveEnemies` 的单位）：原版引擎触发器 `OnWeaponCharging` → `charge`，`OnWeaponFired` → `fire`（`triggerArgs.name` 为武器名，`OwnerTable.ObjectId` 或 `triggeredById` 为发射者）。引擎不报告动作结束，所以 `fire` 保持 `WorldView.HERO_FIRE_HOLD` = 0.5 s 游戏时间，`charge` 最长 `CHARGE_MAX` = 3 s。
+- **AI 敌人**：`SetAnimation` 包装器对 `ActiveEnemies[id]` 反查片段（`WorldView.classify`）：与原版 `GetWeaponAIData(enemy)`（`DefaultAIData` 合并当前 `WeaponName` 的 `AIData`）的 `PreAttackAnimation`/`PreFireAnimation` 相同 → `charge`，`FireAnimation` → `fire`，`PostAttackAnimation` → `recover`；`ActivateAnimation`/`SpawnAnimation` → `spawn`。`StunAnimations` 中的片段是受击（`act` 不变，受击由 `hitT` 表达）；`DeathAnimation` 是死亡（`al`）；`IdleAnimation`/`DisabledAnimation` 结束动作；其他片段（自定义 AI 直接点名）也结束动作，按 `单位:片段` 计数在 `game.worldView.custom`，访客照旧用 `anim` 兜底。
+- 结束：被新动作替换；`recover` 阶段单位先停下、再开始移动；任何动作超过 `ACT_MAX` = 6 s；实体离开快照。
+
+弹体实体的位置：发射时发射者的位置，沿 `a` 以 `spd` 前进（屏幕角度，y 向下），到 `rng` 停住。离开快照：`OnProjectileDeath`；或越过 `rng` 再加 0.25 s 的行程；或 `PROJ_MAX_AGE` = 8 s。本席英雄发射的弹体（`o` 为本席键）访客不画（本地原版英雄的预测显示）。
+
+片段名不再作为状态出现在快照里，没有兼容字段。
 
 ## 进房同步屏障（D036）
 
@@ -65,7 +94,7 @@ roomSync phase=running inst=7 room=F_Combat01 ready=2@1733071234.512 wait=none s
 
 ## 包装与热更新
 
-`world_view.lua` 在第一次产出 snap2 时（即第一个 `view = 2` 连接出现时）包装 `SetAnimation`、`CreateAnimation`、`StopAnimation`、`SetAlpha`、`SetScale`、`SetColor`、`Damage`、`CreateProjectileFromUnit`，并注册一次 `OnProjectileCreation`/`OnProjectileDeath` 处理器。包装器先记录再以原参数调用原函数，返回原函数的全部返回值；记录出错用 `pcall` 吞掉，不影响原版。只有权威会话（`Game:ViewSnapshot` 检查 `Session.isAuthority`）会安装。
+`world_view.lua` 在第一次产出 snap2 时（即第一个 `view = 2` 连接出现时）包装 `SetAnimation`、`CreateAnimation`、`StopAnimation`、`SetAlpha`、`SetScale`、`SetColor`、`Damage`、`CreateProjectileFromUnit`，并注册一次 `OnProjectileCreation`/`OnProjectileDeath` 与 `OnWeaponCharging`/`OnWeaponFired` 处理器（后两者是 D041 加的，旧状态热更新后也会补注册）。包装器先记录再以原参数调用原函数，返回原函数的全部返回值；记录出错用 `pcall` 吞掉，不影响原版。只有权威会话（`Game:ViewSnapshot` 检查 `Session.isAuthority`）会安装。
 
 状态挂在持久的 `Game` 实例上（`game.worldView`）。热更新后，`Game:Step` 每次更新调用 `WorldView.adopt`：发现安装者是旧模块副本时，先用旧副本的 `restore` 把每个全局恢复成原函数（若别人又包了一层，旧包装器改为直通），再由新副本重新包装。引擎触发器无法注销，处理器每次调用都转给当前模块副本。
 

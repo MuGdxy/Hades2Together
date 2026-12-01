@@ -230,8 +230,16 @@ end
 local ENTITY_CLASSES = set("hero", "unit", "obj", "proj")
 local OBJECT_STATES = set("locked", "unlocked", "present", "intact", "broken")
 local OBJECT_KINDS = set("door", "loot", "pickup", "breakable")
-local ENTITY_FIELDS = set("k", "id", "c", "n", "s", "x", "y", "a", "vx", "vy", "hp", "mhp", "al", "vis", "sc", "st", "sub")
-local ENTITY_NUMBERS = { "x", "y", "a", "vx", "vy", "hp", "mhp", "vis", "sc" }
+-- D041: act (current weapon action), hitT (tick of the last hp drop); a
+-- projectile entity (c = "proj") carries o (owner key), t0 (spawn tick), spd, rng.
+local ENTITY_FIELDS = set("k", "id", "c", "n", "s", "x", "y", "a", "vx", "vy", "hp", "mhp", "al", "vis", "sc", "st", "sub",
+  "act", "hitT", "o", "t0", "spd", "rng")
+local ENTITY_NUMBERS = { "x", "y", "a", "vx", "vy", "hp", "mhp", "vis", "sc", "spd", "rng" }
+-- Weapon phases: charge (pre-attack / charge start), fire, recover (post
+-- attack); spawn is the unit's own activation (w = the unit name).
+local ACT_PHASES = set("charge", "fire", "recover", "spawn")
+Messages.ACT_PHASES = ACT_PHASES
+local ACT_FIELDS = set("w", "ph", "t0")
 local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait")
 -- Room-entry barrier (D036): "waiting" until every online view = 2 guest sent
 -- roomReady for this inst (or the timeout), then "running".
@@ -244,9 +252,19 @@ local function isBoolean(value) return type(value) == "boolean" end
 local function isSeat(value) return integer(value, 1, VIEW_LIMITS.seats) end
 local function isId(value) return integer(value, 1, 9007199254740991) end
 
+function Messages.validAct(act)
+  return type(act) == "table" and onlyKeys(act, ACT_FIELDS) and Messages.validResourceName(act.w)
+    and ACT_PHASES[act.ph] == true and Messages.validTick(act.t0)
+end
+
 function Messages.validViewEntity(e)
   if type(e) ~= "table" or not onlyKeys(e, ENTITY_FIELDS)
     or not Messages.validEntityKey(e.k) or not ENTITY_CLASSES[e.c]
+    or not optional(e.act, Messages.validAct) or not optional(e.hitT, Messages.validTick)
+    or not optional(e.o, Messages.validEntityKey) or not optional(e.t0, Messages.validTick)
+    -- A projectile key is "<inst>:p<n>" and only a projectile has one.
+    or (e.c == "proj") ~= (e.k:find(":p", 1, true) ~= nil)
+    or (e.c ~= "proj" and (e.o ~= nil or e.t0 ~= nil or e.spd ~= nil or e.rng ~= nil))
     or not optional(e.id, isId) or not optional(e.n, Messages.validResourceName)
     or not optional(e.s, isSeat) or not optional(e.al, isBoolean)
     or not optional(e.st, function(v) return OBJECT_STATES[v] == true end)

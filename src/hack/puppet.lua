@@ -11,8 +11,11 @@
 -- engine: a unit only spawns when EnemyData or UnitSetData knows its name.
 -- Animation names cannot be checked in Lua (SJSON data); they only go to
 -- SetAnimation/CreateAnimation of view-owned Things and are counted.
---   proj  a BlankObstacle playing the projectile graphic, moved along its
---         angle and speed. Display only: no projectile is ever fired.
+--   proj  a BlankObstacle playing the projectile graphic. Display only: no
+--         projectile is ever fired. A snap2 projectile entity (D041) is placed
+--         like any entity and swept when it leaves the snapshot; an ev2 proj
+--         the snapshots never held (fallback) moves along its angle and speed
+--         until its pend.
 -- Every spawned puppet is isolated: no unit collision, StopsProjectiles off,
 -- out of the gameplay teams, not useable, invulnerable.
 -- Puppets are keyed by the authority entity key k. A new room instance
@@ -158,6 +161,17 @@ local function create(state, g, ent, anchor)
     refused(state, "unknownUnit")
     return nil
   end
+  if ent.c == "proj" then
+    local id = spawnObstacle(g, "BlankObstacle", ent.x, ent.y)
+    if not present(g, id) then return nil end
+    p.id, p.fromSnap, p.o, p.t0 = id, true, ent.o, ent.t0
+    state.byId[id] = p
+    state.spawned = state.spawned + 1
+    p.isolation = Puppet.isolate(state, g, id, false)
+    p.graphic = Puppet.projectileGraphic(state, g, ent.n)
+    Puppet.anim(state, g, p, p.graphic)
+    return p
+  end
   local x, y = ent.x or 0, ent.y or 0
   local id
   -- Creation is rare; the log line orders native calls before any engine fault.
@@ -300,10 +314,11 @@ function Puppet.ensure(state, g, ent, anchor)
   return p
 end
 
--- Removes every puppet not marked seen since the last call (proj excluded).
+-- Removes every puppet not marked seen since the last call (event-only
+-- projectiles excluded: their pend ends them).
 function Puppet.sweep(state, g)
   for k, p in pairs(state.byKey) do
-    if p.c ~= "proj" then
+    if p.c ~= "proj" or p.fromSnap then
       if not p.seen then destroy(state, g, p) end
       p.seen = nil
     end
@@ -508,7 +523,7 @@ end
 
 function Puppet.moveProjectiles(state, g, time)
   for _, p in pairs(state.byKey) do
-    if p.c == "proj" then
+    if p.c == "proj" and not p.fromSnap then
       local x, y = Puppet.projectilePosition(p, time)
       Puppet.place(state, g, p, x, y)
     end
@@ -590,12 +605,16 @@ function Puppet.lines(state, g, lines)
     for name, ok in pairs(p.isolation or {}) do isolation[#isolation + 1] = name .. "=" .. tostring(ok) end
     table.sort(isolation)
     local num = function(v, f) return type(v) == "number" and (f or "%.2f"):format(v) or tostring(v) end
-    lines[#lines + 1] = ("puppet k=%s c=%s n=%s id=%s authorityId=%s native=%s x=%s y=%s a=%s gx=%s gy=%s ga=%s gexists=%s ggraphic=%s gscale=%s clip=%s animCalls=%d st=%s graphic=%s isolation=%s"):format(
+    local act = type(p.act) == "table" and (tostring(p.act.w) .. "/" .. tostring(p.act.ph) .. "/" .. tostring(p.act.t0)) or "none"
+    local rec = p.rec or {}
+    lines[#lines + 1] = ("puppet k=%s c=%s n=%s id=%s authorityId=%s native=%s x=%s y=%s a=%s gx=%s gy=%s ga=%s gexists=%s ggraphic=%s gscale=%s clip=%s animCalls=%d st=%s graphic=%s isolation=%s act=%s derived=%s src=%s cause=%s field=%s proj=%s"):format(
       k, p.c, tostring(p.n), tostring(p.id), tostring(p.authorityId), tostring(p.native == true),
       p.x and ("%.2f"):format(p.x) or "none", p.y and ("%.2f"):format(p.y) or "none",
       p.a and ("%.1f"):format(p.a) or "none", gx and ("%.2f"):format(gx) or "none", gy and ("%.2f"):format(gy) or "none",
       num(r.angle, "%.1f"), tostring(r.exists), tostring(r.graphic), num(r.scale, "%.3f"),
-      tostring(p.clip), p.animCalls, tostring(p.st), tostring(p.graphic and (p.graphic .. "/" .. state.graphicSource[p.n])), #isolation > 0 and table.concat(isolation, ",") or "none")
+      tostring(p.clip), p.animCalls, tostring(p.st), tostring(p.graphic and (p.graphic .. "/" .. state.graphicSource[p.n])), #isolation > 0 and table.concat(isolation, ",") or "none",
+      act, tostring(rec.clip or "none"), tostring(p.source or "none"), tostring(rec.cause or "none"),
+      tostring(rec.field or "none"):gsub("[%s=]", "_"), p.c == "proj" and (p.fromSnap and "state" or "event-fallback") or "none")
       .. (p.c == "hero" and (" " .. Puppet.labelFields(g, p.label, p.id)) or "")
       .. (p.native and (" " .. Puppet.bodyFields(g, p)) or "")
   end

@@ -102,6 +102,10 @@ for frame = 0, 630 do
     if err > worst then worst = err end
     samples = samples + 1
   end
+  if frame == 7 * 60 then
+    local p = view.puppets.byKey["1:p41"]
+    check(p ~= nil and p.fromSnap == true, "projectile drawn from its snap2 entity (D041)")
+  end
   if frame == 9 * 60 then
     check(view.puppets.byKey["1:20"] ~= nil, "reward appeared")
     check(objects[view.puppets.byKey["1:20"].id].name == "MaxHealthDrop", "reward puppet")
@@ -112,6 +116,7 @@ check(client.playerId == 2, "welcome seat")
 check(view.received == 201, "snap2 received " .. view.received)
 check(view.eventCounts.anim == 8 and view.eventCounts.proj == 1 and view.eventCounts.pend == 1
   and view.eventCounts.dmg == 1, "events")
+check(view.projCovered == 1 and (view.projFallback or 0) == 0, "proj event covered by the snapshot entity")
 check(samples > 500 and worst < 1, ("brawler error %.4f over %d frames"):format(worst, samples))
 local brawler = view.puppets.byKey["1:5"]
 check(brawler.animCalls == 4, "brawler SetAnimation calls " .. brawler.animCalls)
