@@ -1,0 +1,314 @@
+-- Own seat prediction (src/client/own_seat.lua): ack alignment and error,
+-- smoothing numbers, threshold snap, pause/resume, HUD override and the CLI
+-- script (offline, repository only).
+--   lua tests/own_seat.lua
+local root = (arg and arg[0] or ""):match("^(.*)[/\\]tests[/\\]own_seat%.lua$") or "."
+
+local environment = setmetatable({}, { __index = _G })
+local modules = {}
+function environment.import(path)
+  if not modules[path] then
+    modules[path] = assert(loadfile(root .. "/src/" .. path, "t", environment))()
+  end
+  return modules[path]
+end
+local Own = environment.import("client/own_seat.lua")
+
+local failures, passed = 0, 0
+local function test(name, fn)
+  local ok, err = pcall(fn)
+  if ok then passed = passed + 1; print("ok   " .. name)
+  else failures = failures + 1; print("FAIL " .. name); print(tostring(err)) end
+end
+local function eq(actual, expected, label)
+  if actual ~= expected then
+    error((label or "assert") .. ": expected " .. tostring(expected) .. ", got " .. tostring(actual), 2)
+  end
+end
+local function near(actual, expected, label, tol)
+  if type(actual) ~= "number" or math.abs(actual - expected) > (tol or 1e-9) then
+    error((label or "assert") .. ": expected " .. tostring(expected) .. ", got " .. tostring(actual), 2)
+  end
+end
+
+local SEAT = 2
+local function snap(tick, ack, x, y, hud)
+  return { tick = tick, time = tick * 0.05, room = { name = "F_Combat01", inst = 3 },
+    ack = { 10, ack }, hud = { false, hud or { hp = 30, mhp = 30, mp = 50, mmp = 100 } },
+    ents = { { k = "3:1", c = "hero", s = 1, x = 0, y = 0 }, { k = "3:2", c = "hero", s = SEAT, x = x, y = y } } }
+end
+
+-- Records seq 1..5 moving right 10 units per step from x = 100.
+local function walked()
+  local own = Own.new({})
+  for seq = 1, 5 do Own.record(own, seq, 100 + 10 * (seq - 1), 200, seq * 0.05, true) end
+  return own
+end
+
+-- ------------------------------------------------------------ reconcile ----
+
+test("the ack selects the local record of that seq and the error is authority minus it", function()
+  local own = walked()
+  local action = Own.reconcile(own, snap(40, 3, 126, 204), SEAT, 1)
+  -- record 3 is (120, 200): error (6, 4), |e| = sqrt(52)
+  eq(action.kind, "smooth")
+  near(action.dx, 6, "dx"); near(action.dy, 4, "dy")
+  near(action.err, math.sqrt(52), "err")
+  near(own.localAtAckX, 120, "local at ack")
+  eq(own.samples, 1, "samples")
+  -- settled records are dropped, later ones shifted by the error
+  eq(own.history[3], nil, "record 3 dropped")
+  near(own.history[4].x, 136, "record 4 shifted"); near(own.history[4].y, 204)
+end)
+
+test("a missing exact seq uses the newest record before it", function()
+  local own = Own.new({})
+  Own.record(own, 2, 50, 50, 0.1); Own.record(own, 5, 80, 50, 0.25)
+  local rec, at = Own.lookup(own, 4)
+  eq(at, 2); near(rec.x, 50)
+  eq(Own.lookup(own, 1), nil, "nothing before the first record")
+end)
+
+test("an error within the deadband changes nothing", function()
+  local own = walked()
+  local action = Own.reconcile(own, snap(40, 2, 113, 200), SEAT, 1) -- record 2 = 110: error 3
+  eq(action.kind, "none")
+  near(own.history[3].x, 120, "later records not shifted")
+  eq(Own.schedule(own, action), nil)
+  eq(own.smoothed, 0)
+end)
+
+test("smoothing moves the hero by the error over the configured seconds", function()
+  local own = walked()
+  local action = Own.reconcile(own, snap(40, 3, 140, 200), SEAT, 1) -- error 20
+  Own.schedule(own, action)
+  eq(own.smoothed, 1)
+  local x1 = Own.step(own, 0.025) -- quarter of 0.1 s
+  near(x1, 5, "first quarter")
+  local x2 = Own.step(own, 0.025)
+  near(x2, 5, "second quarter")
+  local x3 = Own.step(own, 0.08) -- past the end: the rest
+  near(x3, 10, "rest")
+  local x4 = Own.step(own, 0.016)
+  eq(x4, 0, "done")
+  -- a record during the smoothing includes the still pending part
+  local own2 = walked()
+  Own.schedule(own2, Own.reconcile(own2, snap(40, 3, 140, 200), SEAT, 1))
+  Own.step(own2, 0.05) -- half applied, 10 pending
+  Own.record(own2, 6, 150, 200, 0.3)
+  near(own2.history[6].x, 160, "record = local + pending")
+end)
+
+test("the smoothing seconds, threshold and deadband come from config", function()
+  local own = Own.new({ ownSmoothSeconds = 0.2, ownSnapThreshold = 50, ownDeadband = 1 })
+  eq(own.smooth, 0.2); eq(own.threshold, 50); eq(own.deadband, 1)
+  for seq = 1, 3 do Own.record(own, seq, 0, 0, seq) end
+  Own.schedule(own, Own.reconcile(own, snap(5, 1, 10, 0), SEAT, 1))
+  near(Own.step(own, 0.05), 2.5, "a quarter of 0.2 s")
+  -- record 2 carries the first correction (+10): authority 70 is an error of 60 > 50
+  eq(Own.reconcile(own, snap(6, 2, 70, 0), SEAT, 1).kind, "snap", "60 > 50 snaps")
+end)
+
+test("an error above the threshold jumps at once, pending smoothing folded in", function()
+  local own = walked()
+  Own.schedule(own, Own.reconcile(own, snap(40, 2, 120, 200), SEAT, 1)) -- +10 smooth
+  local action = Own.reconcile(own, snap(41, 4, 130 + 10 + 150, 200), SEAT, 1)
+  -- record 4 was 130, shifted +10 to 140; authority 290: error 150 > 96
+  eq(action.kind, "snap"); eq(action.reason, "threshold")
+  near(action.dx, 150)
+  local jx = Own.schedule(own, action)
+  near(jx, 160, "jump = error + pending 10")
+  eq(own.snapped, 1)
+  eq(own.rx, 0); eq(Own.step(own, 0.05), 0, "nothing left to smooth")
+end)
+
+test("after a hit on the seat any error above the deadband snaps", function()
+  local own = walked()
+  own.hitUntil = 1.5
+  local action = Own.reconcile(own, snap(40, 3, 130, 200), SEAT, 1) -- error 10
+  eq(action.kind, "snap"); eq(action.reason, "hit")
+  own.hitUntil = 0.5
+  local own2 = walked(); own2.hitUntil = 0.5
+  eq(Own.reconcile(own2, snap(40, 3, 130, 200), SEAT, 1).kind, "smooth", "hit window over")
+end)
+
+test("down (hud hp 0) and an open menu pause; old acks and missing records skip", function()
+  local own = walked()
+  local action = Own.reconcile(own, snap(40, 3, 500, 600, { hp = 0, mhp = 30, mp = 0, mmp = 100 }), SEAT, 1)
+  eq(action.kind, "pause"); eq(action.reason, "down"); near(action.x, 500); near(action.y, 600)
+  eq(Own.reconcile(own, snap(41, 3, 500, 600), SEAT, 1, true).reason, "menu")
+  eq(Own.reconcile(own, snap(42, 3, 120, 200), SEAT, 1).kind, "none", "resumed")
+  eq(Own.reconcile(own, snap(43, 2, 120, 200), SEAT, 1).reason, "old ack")
+  eq(Own.reconcile(own, snap(44, 0, 120, 200), SEAT, 1).reason, "no ack")
+  local empty = Own.new({})
+  eq(Own.reconcile(empty, snap(45, 9, 1, 1), SEAT, 1).reason, "no record")
+  local s = snap(46, 4, 1, 1); s.ents[2].x = nil
+  eq(Own.reconcile(own, s, SEAT, 1).reason, "no authority position")
+end)
+
+test("percentiles use the nearest rank", function()
+  local list = { 5, 1, 4, 2, 3, 10, 9, 8, 7, 6 }
+  eq(Own.percentile(list, 0.5), 5); eq(Own.percentile(list, 0.95), 10); eq(Own.percentile(list, 1), 10)
+  eq(Own.percentile({}, 0.5), nil)
+end)
+
+-- ---------------------------------------------------------- engine frame ----
+
+local function engine(x, y)
+  local g = { calls = {}, pos = { x = x, y = y } }
+  g.CurrentRun = { Hero = { ObjectId = 40000, Health = 30, MaxHealth = 30, Mana = 100, MaxMana = 100, InvulnerableFlags = {} } }
+  g.GetLocation = function(args) return { X = g.pos.x, Y = g.pos.y } end
+  g.Teleport = function(args)
+    g.calls[#g.calls + 1] = ("Teleport %.1f %.1f"):format(args.OffsetX, args.OffsetY)
+    g.pos.x, g.pos.y = args.OffsetX, args.OffsetY
+  end
+  g.AddInputBlock = function(args) g.calls[#g.calls + 1] = "AddInputBlock " .. args.Name end
+  g.RemoveInputBlock = function(args) g.calls[#g.calls + 1] = "RemoveInputBlock " .. args.Name end
+  g.thread = function(fn, ...) return fn(...) end
+  g.UpdateHealthUI = function() g.CurrentRun.TooltipHeroHealth = g.CurrentRun.Hero.Health; g.calls[#g.calls + 1] = "UpdateHealthUI" end
+  g.UpdateManaMeterUI = function() g.calls[#g.calls + 1] = "UpdateManaMeterUI" end
+  for _, name in ipairs({ "Kill", "DamageHero", "KillHero", "HandleDeath", "SetupHeroObject" }) do
+    g[name] = function() error(name .. " must not run") end
+  end
+  return g
+end
+
+-- Same steps as Game:ApplyOwnHud (src/hack/game.lua) on the engine double.
+local function hudWriter(g)
+  return function(values)
+    local hero, writes = g.CurrentRun.Hero, 0
+    if hero.Health ~= values.hp or hero.MaxHealth ~= values.mhp then
+      hero.Health, hero.MaxHealth = values.hp, values.mhp
+      g.thread(g.UpdateHealthUI); writes = writes + 1
+    end
+    if values.mmp > 0 and (hero.Mana ~= values.mp or hero.MaxMana ~= values.mmp) then
+      hero.Mana, hero.MaxMana = values.mp, values.mmp
+      g.UpdateManaMeterUI(); writes = writes + 1
+    end
+    return { hp = hero.Health, mhp = hero.MaxHealth, mp = hero.Mana, mmp = hero.MaxMana,
+      tooltip = g.CurrentRun.TooltipHeroHealth }, writes
+  end
+end
+
+local function count(calls, prefix)
+  local n = 0
+  for _, c in ipairs(calls) do if c:sub(1, #prefix) == prefix then n = n + 1 end end
+  return n
+end
+
+test("a frame applies the smooth correction to the engine hero over the following frames", function()
+  local own = Own.new({})
+  local g = engine(120, 200)
+  Own.record(own, 3, 120, 200, 0)
+  local s = snap(40, 3, 140, 200)
+  Own.frame(own, g, 1.000, s, SEAT, 40000, false, nil, hudWriter(g))
+  eq(own.lastAction, "smooth")
+  for i = 1, 6 do Own.frame(own, g, 1.000 + i * 0.025, s, SEAT, 40000, false, nil, hudWriter(g)) end
+  near(g.pos.x, 140, "hero at local + error", 1e-6)
+  eq(count(g.calls, "Teleport"), 4, "four quarter steps")
+end)
+
+test("a frame pauses with an input block on down, puts the hero on the authority and resumes", function()
+  local own = Own.new({})
+  local g = engine(120, 200)
+  Own.record(own, 3, 120, 200, 0)
+  Own.frame(own, g, 1, snap(40, 3, 300, 310, { hp = 0, mhp = 30, mp = 0, mmp = 100 }), SEAT, 40000, false, nil, hudWriter(g))
+  eq(g.calls[#g.calls - 1] or g.calls[1], "AddInputBlock H2TOwnSeat")
+  eq(g.calls[#g.calls], "Teleport 300.0 310.0")
+  eq(own.blocked, true); eq(own.paused, 1); eq(own.pausedBy, "down")
+  eq(g.CurrentRun.Hero.Health, 0, "HUD shows the authority 0")
+  Own.frame(own, g, 1.05, snap(41, 3, 300, 310, { hp = 0, mhp = 30, mp = 0, mmp = 100 }), SEAT, 40000, false, nil, hudWriter(g))
+  eq(own.paused, 1, "one pause, not one per snapshot")
+  Own.frame(own, g, 1.10, snap(42, 3, 300, 310, { hp = 12, mhp = 30, mp = 0, mmp = 100 }), SEAT, 40000, false, nil, hudWriter(g))
+  eq(own.blocked, nil, "resumed")
+  eq(count(g.calls, "RemoveInputBlock H2TOwnSeat"), 1)
+end)
+
+test("an open menu pauses the same way", function()
+  local own = Own.new({})
+  local g = engine(0, 0)
+  Own.frame(own, g, 1, snap(40, 3, 5, 5), SEAT, 40000, true, nil, hudWriter(g))
+  eq(own.pausedBy, "menu"); eq(own.blocked, true)
+  Own.frame(own, g, 1.05, snap(41, 3, 5, 5), SEAT, 40000, false, nil, hudWriter(g))
+  eq(own.blocked, nil)
+end)
+
+test("HUD: the local hero shows hud[seat], redraws the stock HUD and runs no death path", function()
+  local own = Own.new({})
+  local g = engine(0, 0)
+  Own.frame(own, g, 1, snap(40, 0, 0, 0, { hp = 17, mhp = 30, mp = 40, mmp = 100 }), SEAT, 40000, false, nil, hudWriter(g))
+  local hero = g.CurrentRun.Hero
+  eq(hero.Health, 17); eq(hero.MaxHealth, 30); eq(hero.Mana, 40); eq(hero.MaxMana, 100)
+  eq(count(g.calls, "UpdateHealthUI"), 1); eq(count(g.calls, "UpdateManaMeterUI"), 1)
+  eq(g.CurrentRun.TooltipHeroHealth, 17, "stock HUD read the value")
+  eq(own.hudLocal.hp, own.hudAuthority.hp)
+  Own.frame(own, g, 1.05, snap(41, 0, 0, 0, { hp = 17, mhp = 30, mp = 40, mmp = 100 }), SEAT, 40000, false, nil, hudWriter(g))
+  eq(count(g.calls, "UpdateHealthUI"), 1, "no redraw without a change")
+  Own.frame(own, g, 1.10, snap(42, 0, 0, 0, { hp = 9, mhp = 30, mp = 40, mmp = 100 }), SEAT, 40000, false, nil, hudWriter(g))
+  eq(hero.Health, 9); eq(count(g.calls, "UpdateHealthUI"), 2)
+end)
+
+test("an ev2 hit on the own key (view.ownHits) opens the snap window", function()
+  local own = Own.new({})
+  local g = engine(120, 200)
+  local view = { alignedInst = 3, alignments = 1, ownHits = 0 }
+  Own.frame(own, g, 0.9, nil, SEAT, 40000, false, view, hudWriter(g))
+  Own.record(own, 3, 120, 200, 0)
+  view.ownHits = 1
+  Own.frame(own, g, 1, snap(40, 3, 130, 200), SEAT, 40000, false, view, hudWriter(g))
+  eq(own.hits, 1); eq(own.lastAction, "snap")
+  eq(g.pos.x, 130, "jumped")
+end)
+
+test("a new alignment drops the records of the previous room", function()
+  local own = walked()
+  local g = engine(0, 0)
+  Own.frame(own, g, 1, nil, SEAT, 40000, false, { alignedInst = 4, alignments = 2 }, hudWriter(g))
+  eq(#own.order, 0); eq(next(own.history), nil)
+end)
+
+-- ------------------------------------------------------------------ CLI ----
+
+test("the command file parses into segments and plays them in order", function()
+  local cmd = Own.parseCommand("17\n1 0 0 0.5\n0 0 2 0.1\n-0.5 0.5 0 1\n")
+  eq(cmd.id, 17); eq(#cmd.segments, 3); near(cmd.segments[3].moveX, -0.5)
+  eq(Own.parseCommand("x\n"), nil)
+  eq(select(2, Own.parseCommand("1\n2 0 0 1\n")), "bad segment line 2", "axis out of range")
+  eq(select(2, Own.parseCommand("1\n0 0 8 1\n")), "bad segment line 2", "unsupported button")
+  local own = Own.new({})
+  Own.start(own, cmd, 10)
+  eq(own.run, 17)
+  near(Own.sample(own, 10.2).moveX, 1)
+  eq(Own.sample(own, 10.55).buttons, 2)
+  near(Own.sample(own, 10.7).moveY, 0.5)
+  local last, ended = Own.sample(own, 11.7)
+  eq(ended, true); eq(last.moveX, 0); eq(last.buttons, 0)
+  eq(Own.sample(own, 11.75), nil, "script over")
+  local stop = Own.parseCommand("18\n")
+  Own.start(own, stop, 12)
+  eq(own.segments, nil, "id alone stops")
+end)
+
+test("poll starts a script only for a new id", function()
+  local path = os.tmpname()
+  local f = assert(io.open(path, "wb")); f:write("5\n1 0 0 1\n"); f:close()
+  local own = Own.new({})
+  eq(Own.poll(own, 1, path), true)
+  eq(Own.poll(own, 1.05, path), nil, "rate limited")
+  eq(Own.poll(own, 1.2, path), nil, "same id")
+  os.remove(path)
+end)
+
+test("status lines carry the own seat fields", function()
+  local own = walked()
+  Own.schedule(own, Own.reconcile(own, snap(40, 3, 140, 200), SEAT, 1))
+  local lines = {}
+  Own.lines(own, 5, lines)
+  assert(lines[1]:match("^ownSeat "), lines[1])
+  assert(lines[1]:match(" smooth=1 "), lines[1])
+  assert(lines[1]:match(" errMax=20.00 "), lines[1])
+  assert(lines[2]:match("^ownInput "), lines[2])
+end)
+
+print(("own_seat: %d passed, %d failed"):format(passed, failures))
+if failures > 0 then os.exit(1) end

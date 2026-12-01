@@ -53,6 +53,11 @@
         <button type="button" data-op="status">查看状态</button>
         <button type="button" data-op="stop" class="quiet">停止</button>
       </div>
+      <div class="input">
+        <label>往返延迟 ms <input id="dualRtt" type="number" min="0" max="2000" value="0" aria-label="往返延迟 ms"></label>
+        <label>抖动 ms <input id="dualJitter" type="number" min="0" max="2000" value="0" aria-label="抖动 ms"></label>
+        <button type="button" data-op="latency">设置延迟</button>
+      </div>
       <pre id="dualStatus" role="status" hidden></pre>
     </details>
     <details class="panel" id="viewPanel">

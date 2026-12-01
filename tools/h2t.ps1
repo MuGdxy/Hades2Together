@@ -561,7 +561,7 @@ function Get-WebCommand($Request) {
 }
 
 # Test-only two-instance probe (tools/dual): GET /api/dual reads status,
-# POST /api/dual/action?op=prepare|start|stop runs the same backend as the CLI.
+# POST /api/dual/action?op=prepare|start|stop|latency&rtt=<ms>&jitter=<ms> runs the same backend as the CLI.
 function Send-DualResponse($Context, [string]$Address) {
     $request = $Context.Request
     $method = if ($request.Url.AbsolutePath -ceq '/api/dual/action') { 'POST' } else { 'GET' }
@@ -580,8 +580,13 @@ function Send-DualResponse($Context, [string]$Address) {
         if ($null -eq $query -or $request.HasEntityBody) { throw 'Invalid dual arguments.' }
         . "$PSScriptRoot/dual/dual.ps1"
         if ($method -ceq 'POST') {
-            if ($query.Count -ne 1 -or $query.op -cnotin @('prepare', 'start', 'stop')) { throw 'Use op=prepare, start or stop.' }
-            $result = Invoke-DualAction @($query.op)
+            if ($query.op -ceq 'latency' -and $query.Count -eq 3 -and $query.rtt -cmatch '\A\d{1,4}(\.\d+)?\z' -and $query.jitter -cmatch '\A\d{1,4}(\.\d+)?\z') {
+                $result = Invoke-DualAction @('latency', $query.rtt, $query.jitter)
+            } elseif ($query.Count -ne 1 -or $query.op -cnotin @('prepare', 'start', 'stop')) {
+                throw 'Use op=prepare, start, stop or latency&rtt=<ms>&jitter=<ms>.'
+            } else {
+                $result = Invoke-DualAction @($query.op)
+            }
         } elseif ($query.Count -eq 0) {
             $result = Invoke-DualAction @('status')
         } else {

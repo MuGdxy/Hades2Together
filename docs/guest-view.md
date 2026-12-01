@@ -1,6 +1,6 @@
 # 访客视图 v2（guest view）
 
-访客窗口只呈现权威世界：本地原版房间被“默认拒绝”门禁挡住，权威的 snap2/ev2（`docs/research/guest-render.md` §9）由木偶呈现。本席角色就是本地原版英雄（不冻结、无敌），预测与对账留给下一个任务。
+访客窗口只呈现权威世界：本地原版房间被“默认拒绝”门禁挡住，权威的 snap2/ev2（`docs/research/guest-render.md` §9）由木偶呈现。本席角色就是本地原版英雄（不冻结、无敌），由它做本席预测（见“本席预测”）。
 
 启用：play 客户端的 `config.guestView = true`（`config.lua` 默认没有此项，即关闭；`tools/dual/prepare.ps1 -GuestView` 在访客副本中设置）。
 
@@ -77,6 +77,27 @@
 
 加入后、以及每个权威 `room.inst` 的第一份 snap2，本地英雄瞬移到本席权威位置（`seatAlign` 计数），之后只记录本地与权威的距离（`seatDeviation`）。所有木偶用权威绝对坐标，没有相对 origin。
 
+### 本席预测（`src/client/own_seat.lua`，§10）
+
+**输入。** 访客本地英雄由本地原版引擎直接驱动（移动、冲刺、出招立即可见）。真实设备照旧经原版采样；CLI 输入走同一条原版采样路径：访客进程里同样有 v0.0.2 加载器的一席虚拟手柄采样器（`rom.data.h2t_sampler_*`/`h2t_active_*`，`hack/host_input.lua`）。访客没有会话，`Game:UpdateLocalPad` 把本地原版英雄登记为采样器的 owner（`Game.localPad`；房间就绪的判据是门禁在 `Gate.startRoom` 末尾设的 `room.H2TGuestStarted`），每帧更新；换图后采样器按原有流程撤销、在新房重新绑定。脚本样本在 `Play:step`（20 Hz）里同时 (a) 经 `Game:SubmitLocalPad` 提交给本地虚拟手柄（原版下一个采样批次采用，`padApplied` 为原生回执），(b) 作为同一步的输入帧带 `seq` 发给权威。没有脚本时照旧读 `IsControlDown` 发送。不发 SendInput 或窗口消息。前提与一席相同：`/AllowSaveLoad=false`，进程里没有接入其他手柄。
+
+**命令文件。** `<USERPROFILE>\Hades2Together\own-input.txt`：第一行 id，之后每行一段 `moveX moveY buttons seconds`（buttons 为掩码：Attack1=1、Attack2=2、Use=16）。新 id 替换正在执行的脚本；只有 id 表示停止。脚本结束时发一次全零样本释放。
+
+**对账。** 每次发送记录 `seq` → 本地英雄位置（加上尚未平滑完的修正量）。每份对齐后的新 snap2：按 `ack[本席]` 取该 seq（没有就取之前最近的一条）的记录，误差 = 本席权威位置 − 记录位置。
+
+| 情况 | 处理 |
+| --- | --- |
+| 误差 ≤ `ownDeadband`（默认 4） | 不动 |
+| ≤ `ownSnapThreshold`（默认 96） | 在 `ownSmoothSeconds`（默认 0.1 s）内按帧线性移过这段误差（`Teleport` 到当前位置 + 本帧份额），计 `smooth` |
+| 超过阈值，或 0.5 s 内权威对本席发过 `dmg`（可能被击退） | 立即移过误差（含未完成的平滑量），计 `snap` |
+| 权威 `hud[本席].hp ≤ 0`（倒地）或本地菜单打开 | 原版 `AddInputBlock("H2TOwnSeat")` 暂停本地控制，每份新快照把英雄放到权威位置；条件结束即 `RemoveInputBlock`，计 `pause`（每次进入计一次） |
+
+修正后，ack 之后的记录都加上同一误差，不会重复修正；ack 及之前的记录丢弃。修正量作用在当前位置上（= 权威位置 + ack 之后尚未确认的本地位移），不是把英雄拉回 ack 时刻。新的房间实例或重新对齐时记录清空。三个参数是 `config.lua` 可选项（`ownSnapThreshold`、`ownDeadband`、`ownSmoothSeconds`）。
+
+**HUD。** 每份新快照把 `hud[本席]` 写进本地英雄表的 `Health/MaxHealth/Mana/MaxMana`（有变化才写），并调用原版 `UpdateHealthUI`（线程中）和 `UpdateManaMeterUI` 重绘。只写显示值，不调用任何伤害或死亡路径；本地英雄仍无敌，`BlockHeroDeath` 仍由门禁设置。`CurrentRun.Hero` 在门禁哈希例外中。
+
+**状态行。** `ownSeat`：脚本 run id、本地位置、权威位置、ack、最近一次按 ack 对齐的误差 `err`、此刻本地与最新权威位置的距离 `errNow`、本次 run 的误差样本数与中位/p95/最大、smooth/snap/pause/skipped 次数、是否暂停、`steady`（脚本结束且 1 s 无输入）、三个参数、HUD 本地值与权威值。`ownInput`：脚本是否进行、手柄阶段 `pad`、提交与原生回执序号、输入到本地画面变化（`localLatencyMs`，本地位置第一次变化的帧）、到快照 ack（`ackLatencyMs`）、到权威位置变化（`authLatencyMs`，均在访客墙钟上测，后两者含下行），格式 中位/p95/最大/n。`ownStarts`：本次 run 每次从静止起步的 `seq@发送时刻`（`socket.gettime`），可与权威探针 `dual-authority.tsv` 的 `recv`/`moved` 行配对得出上行与权威生效时刻。
+
 ### 进房同步（D036）
 
 本地地图与最新 snap2 的房间相同时，`view.lua` 每帧调用 `view.onRoom(inst, name, g)`；`client/connection.lua` 在 `Gate.started(g, name)`（本地当前房间记录是该地图且 `GuestStartRoom` 已结束，`Gate.startRoom` 末尾设 `room.H2TGuestStarted = true`）成立后发送一次 `{ t = "roomReady", inst }`（`Client:sendRoomReady` 是唯一发送点，测试包包装它来延迟或丢弃）。不等本席对齐：权威挂起期间本席单位还没有生成，对齐在放行后进行。权威据此放行被挂起的 `StartRoom`，见 `docs/view-protocol.md`“进房同步屏障”。
@@ -97,12 +118,16 @@
 .\tools\h2t.ps1 view replay <trace>      # 假权威：监听 playerPort，收 hello 后合成 welcome，按时间戳发记录
 .\tools\h2t.ps1 view status              # 门禁计数、登记表、木偶（键/id/位置/片段）、插值延迟、本席偏差、出口门
 .\tools\h2t.ps1 view capture <label>     # 访客窗口截图 + 同刻状态副本
-.\tools\h2t.ps1 view check <trace>       # 读回位置与轨迹（同一渲染时刻）的误差
+.\tools\h2t.ps1 view check <trace>       # 读回位置与轨迹（同一渲染时刻）的误差；状态里有 ownSeat 时也做本席断言
+.\tools\h2t.ps1 view check [own]         # 只做本席断言（不需要轨迹）
+.\tools\h2t.ps1 view input <x> <y> [buttons] [seconds]   # 本席一段输入：本地虚拟手柄 + 发给权威（buttons：0-3、16 或 Attack1+Attack2/Use）
+.\tools\h2t.ps1 view input stop
+.\tools\h2t.ps1 view script tools\dual\own-script-30s.txt   # 每行 x y buttons seconds，按顺序执行（固定 30 秒脚本）
 .\tools\h2t.ps1 view anim <k> <clip> [Key=Value ...]   # 测试：对木偶带额外参数 SetAnimation（seek 试验）
 .\tools\h2t.ps1 view stop
 ```
 
-控制页“访客视图回放（测试工具）”面板：回放轨迹 / 状态 / 截图，调用同一后端（`GET /api/view`、`POST /api/view/action?op=replay&trace=…|op=capture&label=…`）。
+控制页“访客视图回放（测试工具）”面板：回放轨迹 / 状态 / 截图（“状态”另显示本席预测，只读：位置、误差、修正次数、HUD 两边的值、输入延迟），调用同一后端（`GET /api/view`、`POST /api/view/action?op=replay&trace=…|op=capture&label=…`）。
 
 回放走访客真实的 `tcp.lua` → `connection.lua` 路径；`tests/guest_trace.lua` 离线做同样的事（合成轨迹 → 帧字节 → 假 socket → `Client:poll` → `View.update`）。
 
@@ -118,4 +143,4 @@
 
 ## 验收读回（D038）
 
-`view check <trace> [view-status.txt]` 用状态文件里的渲染时刻，把每个木偶的引擎读回（`GetLocation`、`GetAngle`、`IdExists`）与轨迹在同一时刻的插值比较，并核对片段（anim 事件 + 他席英雄速度切换规则）、对象状态（门 locked/unlocked、奖励 present、可破坏物 intact/broken）和在场弹体集合。位置误差 > 1 或角度误差 > 1° 即失败。截图只作附件。
+`view check <trace> [view-status.txt]` 用状态文件里的渲染时刻，把每个木偶的引擎读回（`GetLocation`、`GetAngle`、`IdExists`）与轨迹在同一时刻的插值比较，并核对片段（anim 事件 + 他席英雄速度切换规则）、对象状态（门 locked/unlocked、奖励 present、可破坏物 intact/broken）和在场弹体集合。位置误差 > 1 或角度误差 > 1° 即失败。本席断言（状态有 `ownSeat` 行时）：稳态（`steady=true`）下 `errNow` ≤ 阈值，HUD 的 hp/mhp 本地值等于权威值（权威 `mmp` 非 0 时 mp/mmp 也要相等）。截图只作附件。

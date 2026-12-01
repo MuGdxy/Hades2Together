@@ -72,7 +72,7 @@ function Host.update(game, native)
       state.failure, state.revokePending = state.revokePending, nil
     end
     local slot, room, hero, load = game:InputOwner()
-    if slot and game:LoadedRoom(room) and (load ~= state.load or room ~= state.room or hero ~= state.hero) then
+    if slot and (game.PadRoomReady and game:PadRoomReady(room) or not game.PadRoomReady and game:LoadedRoom(room)) and (load ~= state.load or room ~= state.room or hero ~= state.hero) then
       game.hostLastToken = state.lastToken or game.hostLastToken
       game.hostInput, state = nil, nil
     end
