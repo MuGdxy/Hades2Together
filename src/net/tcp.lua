@@ -1,10 +1,30 @@
 local Codec = import("protocol/codec.lua")
 
-local Tcp = { HOST = "127.0.0.1", MAX_MESSAGES = 16 }
+-- Length-prefixed Codec messages over a non-blocking TCP socket.
+--
+-- Sending (backpressure, audit B #3): each message is one queued frame. A
+-- state message (Tcp.LATEST: v1 snap, snap2 and its parts) replaces every
+-- queued frame of the same type with a lower tick that has not started on
+-- the wire, so a peer that reads slowly or not at all gets the newest state
+-- when it reads again instead of a growing backlog. Every other message
+-- (welcome, error, ev2, replies, inputs) is delivered in order and never
+-- dropped. A stream refuses a message only when the bytes it already holds
+-- reach MAX_PENDING (a peer that has not read for a long time; the server's
+-- silence timeout normally closes such a peer first).
+--
+-- Receiving: drain reads until the socket has no whole message left, or
+-- READ_BYTES were read, or READ_SECONDS passed (when the stream has a clock),
+-- whichever comes first: a per-call budget in bytes and time, not a count.
+local Tcp = {
+  HOST = "127.0.0.1",
+  READ_BYTES = 1024 * 1024,
+  READ_SECONDS = 0.004,
+  MAX_PENDING = 8 * 1024 * 1024,
+  LATEST = { snap = true, snap2 = true },
+}
 local Stream = {}
 Stream.__index = Stream
-
-local MAX_QUEUED_BYTES = 4 * (Codec.MAX_BYTES + 4)
+Tcp.Stream = Stream
 
 local function header(length)
   return string.char(
@@ -15,13 +35,34 @@ local function header(length)
   )
 end
 
-function Tcp.attach(socket)
+local function fresh(socket)
+  return setmetatable({ socket = socket, incoming = "", needed = 4, queue = {}, head = 1, offset = 0, queued = 0,
+    readBytes = 0, sentBytes = 0, replaced = 0, peak = 0 }, Stream)
+end
+
+function Tcp.attach(socket, clock)
   local ok, err = socket:settimeout(0)
   if not ok then
     socket:close()
     return nil, err
   end
-  return setmetatable({ socket = socket, incoming = "", needed = 4, outgoing = "" }, Stream)
+  local stream = fresh(socket)
+  stream.clock = clock
+  return stream
+end
+
+-- A stream made by an earlier copy of this module (hot reload, D051) gets the
+-- current class: its unsent bytes become one in-order frame. Returns stream.
+function Tcp.adopt(stream)
+  if type(stream) ~= "table" or getmetatable(stream) == Stream then return stream end
+  if stream.queue == nil then
+    local pending = type(stream.outgoing) == "string" and stream.outgoing or ""
+    stream.queue, stream.head, stream.offset, stream.queued = {}, 1, 0, #pending
+    if #pending > 0 then stream.queue[1] = { bytes = pending } end
+    stream.outgoing = nil
+    stream.readBytes, stream.sentBytes, stream.replaced, stream.peak = 0, 0, 0, #pending
+  end
+  return setmetatable(stream, Stream)
 end
 
 function Tcp.listen(api, port, address)
@@ -55,7 +96,7 @@ function Tcp.connect(api, port, address, background)
     ok, err = socket:connect(address or Tcp.HOST, port)
   end
   if background and err == "timeout" then
-    local stream, failure = Tcp.attach(socket)
+    local stream, failure = Tcp.attach(socket, api.gettime)
     if stream then stream.connectBy = api.gettime() + 2 end
     return stream, failure
   end
@@ -63,14 +104,42 @@ function Tcp.connect(api, port, address, background)
     socket:close()
     return nil, err
   end
-  return Tcp.attach(socket)
+  return Tcp.attach(socket, api.gettime)
 end
 
 function Stream:close(reason)
   if not self.closed then
     self.closed = reason or "closed"
     self.socket:close()
-    self.incoming, self.outgoing = "", ""
+    self.incoming, self.queue, self.head, self.offset, self.queued = "", {}, 1, 0, 0
+  end
+end
+
+-- Bytes queued and not yet handed to the socket.
+function Stream:pending()
+  return self.queued - self.offset
+end
+
+-- Drops the queued frames of kind with a tick below tick that have not
+-- started on the wire. A partly sent frame keeps every frame of its tick (the
+-- parts of one snap2 belong together).
+local function supersede(self, kind, tick)
+  local queue, head = self.queue, self.head
+  local started = self.offset > 0 and queue[head]
+  local keepTick = started and started.kind == kind and started.tick or nil
+  local kept, removed = {}, 0
+  for index = head, #queue do
+    local frame = queue[index]
+    if frame.kind == kind and frame.tick < tick and frame.tick ~= keepTick and frame ~= started then
+      self.queued = self.queued - #frame.bytes
+      removed = removed + 1
+    else
+      kept[#kept + 1] = frame
+    end
+  end
+  if removed > 0 then
+    self.queue, self.head = kept, 1
+    self.replaced = self.replaced + removed
   end
 end
 
@@ -85,22 +154,39 @@ function Stream:send(kind, msg)
   if #bytes > Codec.MAX_BYTES then
     return nil, "message byte limit"
   end
-  if #self.outgoing + 4 + #bytes > MAX_QUEUED_BYTES then
-    return nil, "send queue full"
+  local latest = Tcp.LATEST[kind] and type(msg.tick) == "number"
+  if latest then supersede(self, kind, msg.tick) end
+  if self:pending() + 4 + #bytes > Tcp.MAX_PENDING then
+    return nil, "send backlog full"
   end
-  self.outgoing = self.outgoing .. header(#bytes) .. bytes
+  local queue = self.queue
+  queue[#queue + 1] = { bytes = header(#bytes) .. bytes, kind = latest and kind or nil, tick = latest and msg.tick or nil }
+  self.queued = self.queued + 4 + #bytes
+  if self:pending() > self.peak then self.peak = self:pending() end
   return true
 end
 
+-- Hands queued frames to the socket in order until it would block.
 function Stream:flush()
-  if self.closed or self.outgoing == "" then
-    return
+  if self.closed then return end
+  local queue = self.queue
+  while queue[self.head] do
+    local frame = queue[self.head]
+    local data = self.offset > 0 and frame.bytes:sub(self.offset + 1) or frame.bytes
+    local sent, err, partial = self.socket:send(data)
+    local count = sent or partial or 0
+    self.sentBytes = self.sentBytes + count
+    if count >= #data then
+      self.queued = self.queued - #frame.bytes
+      queue[self.head] = nil
+      self.head, self.offset = self.head + 1, 0
+    else
+      self.offset = self.offset + count
+      if not sent and err ~= "timeout" then self:close(err) end
+      return
+    end
   end
-  local sent, err, partial = self.socket:send(self.outgoing)
-  self.outgoing = self.outgoing:sub((sent or partial or 0) + 1)
-  if not sent and err ~= "timeout" then
-    self:close(err)
-  end
+  self.queue, self.head, self.offset, self.queued = {}, 1, 0, 0
 end
 
 function Stream:finish(reason, deadline)
@@ -108,11 +194,17 @@ function Stream:finish(reason, deadline)
   self.deadline = deadline
 end
 
+-- Whole messages received since the last call, within the read budget.
 function Stream:drain()
   local items = {}
-  while not self.closed and not self.closing and #items < Tcp.MAX_MESSAGES do
+  local budget = Tcp.READ_BYTES
+  local clock = self.clock
+  local stopAt = clock and clock() + Tcp.READ_SECONDS
+  while not self.closed and not self.closing and budget > 0 do
     local data, err, partial = self.socket:receive(self.needed - #self.incoming)
-    self.incoming = self.incoming .. (data or partial or "")
+    local got = data or partial or ""
+    self.incoming = self.incoming .. got
+    self.readBytes, budget = self.readBytes + #got, budget - #got
     if not data then
       if err ~= "timeout" then
         self:close(err)
@@ -135,6 +227,10 @@ function Stream:drain()
       end
       items[#items + 1] = { kind = msg.t, msg = msg }
       self.readingBody, self.needed = false, 4
+      if stopAt and #items % 16 == 0 and clock() >= stopAt then
+        self.incoming = ""
+        break
+      end
     end
     self.incoming = ""
   end

@@ -222,7 +222,7 @@ function Gate.new()
   return { installed = false, originals = {}, wrappers = {}, rejected = {}, stock = {}, body = {}, seq = 0,
     startRoom = 0, steps = {}, failures = {}, log = {}, follows = 0, refusedLoads = {},
     config = {}, configRefused = {}, spawns = { view = 0, passed = 0, hidden = 0, destroyed = 0 }, localSpawned = {},
-    startFailed = 0, exitFromDoor = { uses = 0, sent = 0, failed = 0 } }
+    startFailed = 0, exitFromDoor = { uses = 0, sent = 0, failed = 0 }, followTimeouts = 0 }
 end
 
 -- A state made by an earlier release (hot reload) lacks the newer fields:
@@ -793,10 +793,21 @@ function Gate.minimalRoom(g, name)
   return room
 end
 
+-- Seconds a follow may load before it counts as failed (audit B #9). Below
+-- the room-entry barrier's 30 s, so a retry can still make the same room.
+-- config.followTimeout.
+Gate.FOLLOW_TIMEOUT = 20
+
+function Gate.followTimeout(value)
+  if type(value) == "number" and value == value and value > 0 and value < math.huge then return value end
+  return Gate.FOLLOW_TIMEOUT
+end
+
 -- Follows the authority to another map: a minimal room record becomes
 -- CurrentRoom, then the stock LoadMap runs; OnAnyLoad leads to Gate.startRoom
 -- as usual. Returns the follow state ("loading" while the load runs).
-function Gate.follow(state, g, name)
+-- now: the caller's clock (seconds), for the follow timeout (Gate.watchFollow).
+function Gate.follow(state, g, name, now)
   if state.following then return "loading" end
   if not state.installed then return "gate off" end
   Gate.migrate(state) -- a state from an earlier release (hot reload)
@@ -806,7 +817,8 @@ function Gate.follow(state, g, name)
   -- or a stock one is loaded again: a new instance of the same map needs a
   -- fresh local load and GuestStartRoom (D036, R2).
   if type(run) == "table" and state.roomName == name and type(run.CurrentRoom) == "table"
-    and run.CurrentRoom.Name == name and run.CurrentRoom.H2TGuestView == true and run.CurrentRoom.H2TGuestInst == nil then
+    and run.CurrentRoom.Name == name and run.CurrentRoom.H2TGuestView == true and run.CurrentRoom.H2TGuestInst == nil
+    and not run.CurrentRoom.H2TFollowTimedOut then
     state.alreadyThere = (state.alreadyThere or 0) + 1
     return "already"
   end
@@ -818,24 +830,55 @@ function Gate.follow(state, g, name)
   end
   local previous = run.CurrentRoom
   state.following, state.follows = name, state.follows + 1
+  -- This follow's token: a load that returns after its timeout (a newer
+  -- follow may be running) changes nothing.
+  local token = state.follows
+  state.followToken, state.followRoom = token, room
+  state.followStartedAt = type(now) == "number" and now or nil
   event(state, "follow LoadMap " .. name)
   run.CurrentRoom = room
   local started, err = pcall(g.thread, function()
     state.body.LoadMap = (state.body.LoadMap or 0) + 1
     local ok, err = pcall(load, { Name = name })
+    if state.followToken ~= token then
+      state.lateLoads = (state.lateLoads or 0) + 1
+      return
+    end
     if not ok then
       state.followError = tostring(err)
       if run.CurrentRoom == room then run.CurrentRoom = previous end
       pcall(g.RemoveInputBlock, { Name = "LoadMap" })
     end
-    state.following = nil
+    state.following, state.followToken, state.followRoom = nil, nil, nil
   end)
   if not started then
-    state.followError, state.following = tostring(err), nil
+    state.followError, state.following, state.followToken, state.followRoom = tostring(err), nil, nil, nil
     if run.CurrentRoom == room then run.CurrentRoom = previous end
     return state.followError
   end
   return "loading"
+end
+
+-- Per frame before the view update (audit B #9): a follow still loading after
+-- timeout seconds failed. It is counted and reported (gateFollow timeouts=,
+-- lastTimeout=, the event log), `following` ends, and its room record counts
+-- as stale (Gate.stale), so the view asks for a fresh follow of the newest
+-- authority room on its next update. Returns true when it timed out now.
+function Gate.watchFollow(state, g, now, timeout)
+  if not state.following or type(now) ~= "number" then return false end
+  if not state.followStartedAt then state.followStartedAt = now end -- a follow from an earlier release
+  local limit = Gate.followTimeout(timeout)
+  if now - state.followStartedAt < limit then return false end
+  local name, room = state.following, state.followRoom
+  state.followTimeouts = (state.followTimeouts or 0) + 1
+  state.followError = ("timeout %s after %.1fs"):format(tostring(name), now - state.followStartedAt)
+  state.lastTimeout = { name = name, at = now, seconds = now - state.followStartedAt }
+  state.following, state.followToken, state.followRoom = nil, nil, nil
+  if type(room) == "table" then room.H2TFollowTimedOut = true end
+  pcall(g.RemoveInputBlock, { Name = "LoadMap" })
+  event(state, "follow timeout " .. tostring(name))
+  if state.report then pcall(state.report, "follow timeout " .. tostring(name) .. " after " .. limit .. "s") end
+  return true
 end
 
 -- The view binds the record of a follow it asked for to the authority room
@@ -866,6 +909,10 @@ end
 function Gate.stale(g, name, inst, stream)
   local run = type(g) == "table" and g.CurrentRun
   local room = type(run) == "table" and run.CurrentRoom
+  -- A follow that timed out before its GuestStartRoom finished: load again.
+  if type(room) == "table" and room.Name == name and room.H2TFollowTimedOut and room.H2TGuestStarted ~= true then
+    return true
+  end
   if type(room) ~= "table" or room.Name ~= name or room.H2TGuestStarted == nil then return false end
   if room.H2TGuestView == true and room.H2TGuestInst == nil then return false end -- the view binds it
   return room.H2TGuestInst ~= inst or room.H2TGuestStream ~= stream
@@ -1013,8 +1060,11 @@ function Gate.lines(state, g, lines)
       and (state.firstStartRoomSeq == nil or state.startRoomInstalledSeq < state.firstStartRoomSeq)
       and (state.stock.StartRoom or 0) == 0)
   lines[#lines + 1] = ("gateHero id=%s hpAtStart=%s"):format(tostring(state.heroId), tostring(state.heroHp))
-  lines[#lines + 1] = ("gateFollow follows=%d following=%s already=%d error=%s"):format(state.follows,
-    tostring(state.following), state.alreadyThere or 0, tostring(state.followError))
+  local last = state.lastTimeout
+  lines[#lines + 1] = ("gateFollow follows=%d following=%s already=%d error=%s timeouts=%d lastTimeout=%s lateLoads=%d"):format(
+    state.follows, tostring(state.following), state.alreadyThere or 0, tostring(state.followError):gsub("%s", "_"),
+    state.followTimeouts or 0, last and ("%s@%.3f/%.1fs"):format(tostring(last.name), last.at, last.seconds) or "none",
+    state.lateLoads or 0)
   lines[#lines + 1] = "gateRejected " .. counts(state, rejected, "rejected")
   local loadPath = { "HubOnLoadEvents", "DeathAreaRoomTransition", "RunEventsGeneric", "SetupObstacle", "LoadMap", "DoPatches" }
   for _, name in ipairs(Gate.LOAD_REJECT) do loadPath[#loadPath + 1] = name end

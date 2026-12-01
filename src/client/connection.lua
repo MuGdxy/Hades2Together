@@ -15,16 +15,31 @@ Client.__index = Client
 Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", boon = "choice", wallet = "choice",
   ["hub-quest"] = "choice", exitVote = "choice" }
 
--- Wraps stream:send with the whitelist and the per-type counts.
+-- Wraps stream:send with the whitelist and the per-type counts. The wrapper
+-- calls the send of the stream's current class (net/tcp.lua after a reload).
 function Client.guard(stream, sent)
-  local send = stream.send
+  local own = rawget(stream, "send") -- a stream table with its own send (tests)
   stream.send = function(self, t, msg, ...)
     if not Client.SEND[t] then
       sent.refused[tostring(t)] = (sent.refused[tostring(t)] or 0) + 1
       return nil, "message type not allowed: " .. tostring(t)
     end
     sent.allowed[t] = (sent.allowed[t] or 0) + 1
-    return send(self, t, msg, ...)
+    local class = getmetatable(self)
+    return (class and class.send or own)(self, t, msg, ...)
+  end
+  stream.guardedBy = Client.guard
+  return stream
+end
+
+-- A transport made by an earlier copy of net/tcp.lua or of this module (hot
+-- reload): the current stream class and send guard.
+local function adopt(client)
+  local stream = client.transport
+  if getmetatable(stream) ~= Tcp.Stream or stream.guardedBy ~= Client.guard then
+    Tcp.adopt(stream)
+    stream.send = nil
+    Client.guard(stream, client.sent or { allowed = {}, refused = {} })
   end
   return stream
 end
@@ -171,7 +186,7 @@ local function sendRequest(client, request)
 end
 
 function Client:poll()
-  local stream = self.transport
+  local stream = adopt(self)
   if stream.connectBy and not stream.closed then
     local _, writable = self.socket.select({}, { stream.socket }, 0)
     if #writable > 0 and stream.socket:getpeername() then
