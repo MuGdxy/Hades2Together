@@ -118,6 +118,9 @@ MANIFEST: list[Test] = [
         ],
     ),
     lua("world_night"),
+    lua("world_view"),
+    Test("lua/trace_info", "offline", [[LUA, "tests/trace_info.lua", "{tmp}"]]),
+    lua("dual_god"),
     lua("stage_player_defeat"),
     lua("read_actors", label="lua/read_actors (repo only)"),
     Test(

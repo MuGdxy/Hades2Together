@@ -5,109 +5,35 @@
 -- ev2 records play when the render timeline reaches their tick. The local
 -- stock hero stays the seat's own character (no prediction yet); the distance
 -- between it and the authority position of this seat is recorded.
--- Message fields: docs/research/guest-render.md §9 (lead review: ack and hud
--- are arrays of length maxPlayers, an empty seat has ack=0 and hud=false).
+-- Message fields: docs/research/guest-render.md §9 and docs/view-protocol.md
+-- (ack/hud are arrays of length maxPlayers; a large snap2 comes in parts).
 
+local Messages = import("protocol/messages.lua")
 local Puppet = import("hack/puppet.lua")
-
-local View = { VERSION = 2, DELAY_PERIODS = 2, DEFAULT_PERIOD = 0.05, KEEP = 40, MAX_EVENTS = 512 }
-
-local CLASSES = { hero = true, unit = true, obj = true, proj = true }
 
 local function finite(value)
   return type(value) == "number" and value == value and math.abs(value) < math.huge
 end
 
-local function integer(value, min, max)
-  return finite(value) and value % 1 == 0 and value >= min and (not max or value <= max)
-end
+local View = { VERSION = Messages.VIEW, DELAY_PERIODS = 2, DEFAULT_PERIOD = 0.05, KEEP = 40, MAX_EVENTS = 8192 }
 
-local function name(value)
-  return type(value) == "string" and #value > 0 and #value <= 128 and value:match("^[%w_]+$") ~= nil
-end
-
-local function key(value)
-  return type(value) == "string" and #value > 0 and #value <= 40 and value:match("^[%w_:]+$") ~= nil
-end
-
-local function array(value, length)
-  if type(value) ~= "table" then return false end
-  local count = 0
-  for index in pairs(value) do
-    if not integer(index, 1, length) then return false end
-    count = count + 1
-  end
-  return count == #value and (length == nil or count == length)
-end
-
-local function optional(value, check, ...)
-  return value == nil or check(value, ...)
-end
-
-local function boolean(value) return type(value) == "boolean" end
-
-local function validEntity(ent, capacity)
-  if type(ent) ~= "table" or not key(ent.k) or not CLASSES[ent.c] then return false end
-  if not optional(ent.id, integer, 1) or not optional(ent.n, name) then return false end
-  for _, field in ipairs({ "x", "y", "a", "vx", "vy", "hp", "mhp", "vis", "sc" }) do
-    if not optional(ent[field], finite) then return false end
-  end
-  if not optional(ent.al, boolean) or not optional(ent.s, integer, 1, capacity) then return false end
-  if not optional(ent.st, name) then return false end
-  if ent.c == "hero" or ent.c == "unit" then
-    return name(ent.n) and finite(ent.x) and finite(ent.y)
-  end
-  return ent.c ~= "obj" or ent.id ~= nil or (name(ent.n) and finite(ent.x) and finite(ent.y))
-end
-
+-- Messages.validSnap2 plus what only the seat's client knows: ack and hud
+-- have one entry per seat of this session, entity keys are unique within a
+-- part and seats are within the session.
 function View.validSnap2(msg, capacity)
-  if type(msg) ~= "table" or msg.t ~= "snap2" or msg.v ~= View.VERSION then return false end
-  if not integer(msg.tick, 0, 9007199254740991) or not finite(msg.time) then return false end
-  local room = msg.room
-  if type(room) ~= "table" or not name(room.name) or not integer(room.inst, 0)
-    or not optional(room.exits, boolean) or not optional(room.combat, boolean) then return false end
-  if not array(msg.ack, capacity) or not array(msg.hud, capacity) then return false end
-  for seat = 1, capacity do
-    if not integer(msg.ack[seat], 0) then return false end
-    local hud = msg.hud[seat]
-    if hud ~= false then
-      if type(hud) ~= "table" then return false end
-      for _, field in ipairs({ "hp", "mhp", "mp", "mmp" }) do
-        if not optional(hud[field], finite) then return false end
-      end
-    end
-  end
-  if not array(msg.ents) or #msg.ents > 1024 then return false end
+  if not Messages.validSnap2(msg) or #msg.ack ~= capacity or #msg.hud ~= capacity then return false end
   local seen = {}
   for _, ent in ipairs(msg.ents) do
-    if not validEntity(ent, capacity) or seen[ent.k] then return false end
+    if seen[ent.k] or (ent.s ~= nil and ent.s > capacity) then return false end
     seen[ent.k] = true
   end
   return true
 end
 
-local EVENTS = {
-  anim = function(ev) return key(ev.e) and name(ev.clip) and optional(ev.sp, finite) end,
-  fx = function(ev)
-    return name(ev.name) and optional(ev.g, name) and (key(ev.e) or finite(ev.x) and finite(ev.y))
-  end,
-  proj = function(ev)
-    return key(ev.p) and name(ev.n) and optional(ev.o, key) and finite(ev.x) and finite(ev.y)
-      and optional(ev.a, finite) and optional(ev.spd, finite) and optional(ev.rng, finite) and optional(ev.g, name)
-  end,
-  pend = function(ev) return key(ev.p) end,
-  dmg = function(ev) return key(ev.e) and finite(ev.amt) and optional(ev.crit, boolean) end,
-  ui = function(ev, capacity) return integer(ev.s, 1, capacity) and name(ev.kind) end,
-}
-
 function View.validEv2(msg, capacity)
-  if type(msg) ~= "table" or msg.t ~= "ev2" or msg.v ~= View.VERSION then return false end
-  if not integer(msg.tick, 0, 9007199254740991) or not array(msg.list) or #msg.list > 256 then return false end
+  if not Messages.validEv2(msg) then return false end
   for _, ev in ipairs(msg.list) do
-    if type(ev) ~= "table" or type(ev.k) ~= "string" then return false end
-    local check = EVENTS[ev.k]
-    -- Unknown kinds are skipped, so a newer authority can add them.
-    if check and not check(ev, capacity) then return false end
+    if ev.k == "ui" and ev.s > capacity then return false end
   end
   return true
 end
@@ -129,8 +55,38 @@ local function index(snap)
   return snap
 end
 
--- Accepts a validated snap2. Returns nil for a stale one.
+-- Collects the parts of one tick; returns the whole snapshot once complete.
+local function assemble(view, msg)
+  if not msg.parts then return msg end
+  local partial = view.partial
+  if not partial or partial.tick ~= msg.tick then
+    if partial then view.droppedParts = (view.droppedParts or 0) + 1 end
+    partial = { tick = msg.tick, parts = msg.parts, got = {}, count = 0 }
+    view.partial = partial
+  end
+  if partial.parts ~= msg.parts or partial.got[msg.part] then return nil end
+  partial.got[msg.part], partial.count = msg, partial.count + 1
+  if partial.count < partial.parts then return nil end
+  view.partial = nil
+  local whole = { t = msg.t, v = msg.v, tick = msg.tick, time = msg.time, room = msg.room, ack = msg.ack, hud = msg.hud, ents = {} }
+  local seen = {}
+  for part = 1, partial.parts do
+    for _, ent in ipairs(partial.got[part].ents) do
+      if not seen[ent.k] then seen[ent.k] = true; whole.ents[#whole.ents + 1] = ent end
+    end
+  end
+  view.assembled = (view.assembled or 0) + 1
+  return whole
+end
+
+-- Accepts a validated snap2 (or one part). Returns nil for a stale one.
 function View.snapshot(view, msg, now)
+  local newestTick = view.snaps[#view.snaps] and view.snaps[#view.snaps].tick
+  if newestTick and msg.tick <= newestTick then return nil end
+  msg = assemble(view, msg)
+  if not msg then return true end
+  -- No loaded authority room (loading, title): nothing to present.
+  if not msg.room then view.noRoom = msg.tick; return true end
   local snaps = view.snaps
   local newest = snaps[#snaps]
   if newest and msg.tick <= newest.tick then return nil end
@@ -233,8 +189,9 @@ local function play(view, g, item, renderTime)
     local p = puppets.byKey[ev.e]
     if p then p.animEvent = true; Puppet.anim(puppets, g, p, ev.clip, ev.sp) else view.pendingClip = view.pendingClip or {}; view.pendingClip[ev.e] = ev end
   elseif ev.k == "fx" then
+    -- Only on spawned puppets: map objects already get their stock setup locally.
     local p = ev.e and puppets.byKey[ev.e]
-    if p then g.CreateAnimation({ Name = ev.name, DestinationId = p.id, Group = ev.g }) end
+    if p and not p.native then Puppet.effect(puppets, g, p, ev) end
   elseif ev.k == "proj" then
     Puppet.projectile(puppets, g, ev, renderTime)
   elseif ev.k == "pend" then
@@ -270,6 +227,8 @@ end
 -- authority map name when the local map differs and must follow it.
 function View.update(view, g, now, seat, heroId, localRoom)
   view.seat = seat
+  -- Without a seat (reconnecting) the own hero cannot be told from peers.
+  if not seat then return end
   local renderTime = View.renderTime(view, now)
   view.renderTime = renderTime
   if not renderTime then return end
@@ -288,7 +247,7 @@ function View.update(view, g, now, seat, heroId, localRoom)
   if Puppet.room(puppets, g, a.room.inst) then view.pendingClip, view.alignedInst = nil, nil end
   View.align(view, g, newest, seat, heroId)
   for _, ent in ipairs(a.ents) do
-    if ent.c ~= "proj" and not (ent.c == "hero" and ent.s == seat) then
+    if ent.c ~= "proj" and not (ent.c == "hero" and ent.s == seat) and Puppet.drawable(ent) then
       local p = Puppet.ensure(puppets, g, ent, heroId)
       if p then
         local x, y, angle = View.sample(a, b, f, ent.k)

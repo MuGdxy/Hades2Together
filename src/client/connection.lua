@@ -11,11 +11,10 @@ Client.__index = Client
 -- view: a client/view.lua state. The client then declares view=2 in hello and
 -- hands snap2/ev2 to it.
 function Client.connect(socket, port, name, address, background, view)
-  local hello = Messages.hello(name)
+  local hello = Messages.hello(name, nil, view and View.VERSION or nil)
   if not Messages.validHello(hello) then
     return nil, "invalid name"
   end
-  if view then hello.view = View.VERSION end
   local stream, err = Tcp.connect(socket, port, address, background)
   if not stream then
     return nil, err

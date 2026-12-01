@@ -62,4 +62,110 @@ do
     return result, err
   end
 end
+
+-- dual enter / dual god (test-only, D035/D036). tools/dual/dual.ps1 appends
+-- lines to dual-control.txt in the authority's control directory:
+--   god <seat|all> on|off   stock SetUnitInvulnerable + HP lock (dual_god.lua)
+--   hold                    remember god state, god on for every joined seat
+--   enter <map>             prepare the room behind one offered exit door of
+--                           the current room, then run the stock LeaveRoom
+--   release                 restore the god state from before hold
+-- A finished or failed enter also releases. Progress: dual-enter-status.txt
+-- (requested/leaving/loaded/failed); seat state: dual-god-status.txt.
+do
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local God = import("dual_god.lua")
+  local probeStep = Server.step
+  local god = God.new()
+  local request
+  local nextGodStatus = 0
+
+  local function write(name, line)
+    local file = io.open(root .. name, "w")
+    if file then file:write(line, "\n"); file:close() end
+  end
+
+  local function finish(server, line)
+    write("dual-enter-status.txt", line)
+    request = nil
+    God.pop(god, rom.game, server.game)
+  end
+
+  local function fail(server, reason)
+    finish(server, ("failed map=%s requestTick=%d reason=%s"):format(request.map, request.tick, reason))
+  end
+
+  local function readControl(server)
+    local file = io.open(root .. "dual-control.txt", "rb")
+    if not file then return end
+    local text = file:read("*a") or ""
+    file:close()
+    os.remove(root .. "dual-control.txt")
+    local g = rom.game
+    for line in text:gmatch("[^\r\n]+") do
+      local seat, mode = line:match("^god (%w+) (o[nf]f?)$")
+      local map = line:match("^enter ([%w_]+)$")
+      if seat and (mode == "on" or mode == "off") and (seat == "all" or tonumber(seat)) then
+        God.set(god, g, server.game, seat == "all" and "all" or tonumber(seat), mode == "on")
+      elseif line == "hold" then
+        God.push(god, g, server.game)
+      elseif line == "release" then
+        God.pop(god, g, server.game)
+      elseif map and not request then
+        request = { map = map, tick = server.tick, at = os.clock() }
+        write("dual-enter-status.txt", ("requested map=%s requestTick=%d"):format(map, server.tick))
+      else
+        write("dual-enter-status.txt", "failed reason=bad or overlapping request " .. line:gsub("%c", " "):sub(1, 80))
+      end
+    end
+  end
+
+  local function advance(server, snapshot)
+    local g = rom.game
+    local run = g.CurrentRun
+    local room = run and run.CurrentRoom
+    if request.phase == nil then
+      if type(g.RoomData) ~= "table" or not g.RoomData[request.map] then return fail(server, "unknown map") end
+      if os.clock() - request.at > 30 then return fail(server, "no offered exit door in " .. tostring(room and room.Name)) end
+      if not room or room.Leaving or not snapshot.room then return end
+      local doors = g.MapState and g.MapState.OfferedExitDoors or {}
+      local pick
+      for id, door in pairs(doors) do
+        if type(door) == "table" and door.ObjectId == id and (not pick or id < pick.ObjectId) then pick = door end
+      end
+      if not pick then return end
+      pick.Room = g.CreateRoom(g.RoomData[request.map])
+      request.phase, request.from, request.door = "leaving", room.Name, pick.ObjectId
+      write("dual-enter-status.txt", ("leaving map=%s from=%s door=%d requestTick=%d"):format(
+        request.map, room.Name, pick.ObjectId, request.tick))
+      g.thread(g.LeaveRoom, run, pick)
+    elseif request.phase == "leaving" then
+      if snapshot.room and snapshot.room.name == request.map then
+        finish(server, ("loaded map=%s from=%s door=%d requestTick=%d loadedTick=%d roomId=%d"):format(
+          request.map, request.from, request.door, request.tick, server.tick, snapshot.room.id))
+      elseif os.clock() - request.at > 60 then
+        fail(server, "room did not load within 60 s")
+      end
+    end
+  end
+
+  function Server:step(inputTick)
+    local result, err = probeStep(self, inputTick)
+    if self.game then
+      local ok, failure = pcall(readControl, self)
+      if not ok then write("dual-enter-status.txt", "failed reason=" .. tostring(failure):gsub("%c", " "):sub(1, 160)) end
+      if request and result and result.snapshot then
+        ok, failure = pcall(advance, self, result.snapshot)
+        if not ok and request then fail(self, tostring(failure):gsub("%c", " "):sub(1, 160)) end
+      end
+      pcall(God.update, god, rom.game, self.game)
+      local now = os.clock()
+      if now >= nextGodStatus then
+        nextGodStatus = now + 0.5
+        pcall(function() write("dual-god-status.txt", God.line(god, rom.game, self.game)) end)
+      end
+    end
+    return result, err
+  end
+end
 -- END tools/dual/authority-probe.lua

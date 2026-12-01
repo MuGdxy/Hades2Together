@@ -81,6 +81,15 @@ local function nativeObject(state, g, ent)
   return not ok or name == nil or name == ent.n
 end
 
+-- What an entity needs before it can be shown: a unit its stock name, a
+-- spawned object its name and place; a map object only its native id.
+function Puppet.drawable(ent)
+  if ent.c == "obj" and ent.id then return true end
+  local placed = type(ent.x) == "number" and type(ent.y) == "number"
+  if ent.c == "hero" then return placed end
+  return placed and type(ent.n) == "string"
+end
+
 local function create(state, g, ent, anchor)
   local p = { k = ent.k, c = ent.c, n = ent.n, authorityId = ent.id, animCalls = 0, clips = {} }
   if ent.c == "obj" and nativeObject(state, g, ent) then
@@ -89,6 +98,7 @@ local function create(state, g, ent, anchor)
     try(state, "Activate", g.Activate, { Id = ent.id })
     return p
   end
+  if ent.c == "obj" and not (ent.n and ent.x and ent.y) then return nil end
   local x, y = ent.x or 0, ent.y or 0
   local id
   -- Creation is rare; the log line orders native calls before any engine fault.
@@ -204,6 +214,23 @@ function Puppet.anim(state, g, p, clip, speed)
   return true
 end
 
+-- fx events (docs/view-protocol.md): op create/stop/alpha/scale/color.
+function Puppet.effect(state, g, p, ev)
+  local op, fn, args = ev.op or "create", nil, nil
+  if op == "create" then fn, args = g.CreateAnimation, { Name = ev.name, DestinationId = p.id, Group = ev.g }
+  elseif op == "stop" then fn, args = g.StopAnimation, { Name = ev.name, DestinationId = p.id }
+  elseif op == "alpha" then fn, args = g.SetAlpha, { Id = p.id, Fraction = ev.val, Duration = ev.dur }
+  elseif op == "scale" then
+    -- The hero replica keeps its model scale factor.
+    fn, args = g.SetScale, { Id = p.id, Fraction = ev.val * (p.c == "hero" and Puppet.HERO_SCALE or 1), Duration = ev.dur }
+  elseif op == "color" then fn, args = g.SetColor, { Id = p.id, Color = ev.color, Duration = ev.dur }
+  end
+  if type(fn) == "function" then
+    local ok = pcall(fn, args)
+    state.effects = (state.effects or 0) + (ok and 1 or 0)
+  end
+end
+
 -- Object state such as an exit door's lock. The unlocked look is the stock
 -- UnlockedAnimation of that obstacle.
 function Puppet.objectState(state, g, p, st)
@@ -227,9 +254,27 @@ function Puppet.projectile(state, g, ev, time)
   state.byKey[ev.p], state.byId[id] = p, p
   state.spawned = state.spawned + 1
   p.isolation = Puppet.isolate(state, g, id, false)
-  Puppet.anim(state, g, p, ev.g or ev.n)
+  p.graphic = Puppet.projectileGraphic(state, g, ev.n)
+  Puppet.anim(state, g, p, p.graphic)
   Puppet.place(state, g, p, ev.x, ev.y, ev.a)
   return p
+end
+
+-- The projectile's own animation: its data names it (Graphic); without a
+-- readable value the projectile name itself is tried as an animation.
+function Puppet.projectileGraphic(state, g, name)
+  state.graphics = state.graphics or {}
+  local known = state.graphics[name]
+  if known then return known end
+  local graphic
+  if type(g.GetProjectileDataValue) == "function" then
+    local ok, value = pcall(g.GetProjectileDataValue, { Name = name, Property = "Graphic" })
+    if ok and type(value) == "string" and value ~= "" and value ~= "null" then graphic = value end
+  end
+  state.graphics[name] = graphic or name
+  state.graphicSource = state.graphicSource or {}
+  state.graphicSource[name] = graphic and "data" or "name"
+  return state.graphics[name]
 end
 
 -- Screen angle: 0 points right, 90 up (world y grows downward).
@@ -260,6 +305,21 @@ function Puppet.location(g, p)
   if ok and type(point) == "table" then return point.X, point.Y end
 end
 
+local function read(g, name, args)
+  if type(g[name]) ~= "function" then return nil end
+  local ok, value = pcall(g[name], args)
+  if ok then return value end
+end
+
+-- Engine readback of one puppet Thing (D038: acceptance reads the engine).
+function Puppet.readback(g, p)
+  local x, y = Puppet.location(g, p)
+  return { x = x, y = y, exists = read(g, "IdExists", { Id = p.id }) == true,
+    angle = read(g, "GetAngle", { Id = p.id }),
+    graphic = read(g, "GetThingDataValue", { Id = p.id, Property = "Graphic" }),
+    scale = read(g, "GetThingDataValue", { Id = p.id, Property = "Scale" }) }
+end
+
 function Puppet.lines(state, g, lines)
   local keys = {}
   for k in pairs(state.byKey) do keys[#keys + 1] = k end
@@ -268,15 +328,18 @@ function Puppet.lines(state, g, lines)
     #keys, state.spawned, state.destroyed, state.rebuilds, tostring(state.inst))
   for _, k in ipairs(keys) do
     local p = state.byKey[k]
-    local gx, gy = Puppet.location(g, p)
+    local r = Puppet.readback(g, p)
+    local gx, gy = r.x, r.y
     local isolation = {}
     for name, ok in pairs(p.isolation or {}) do isolation[#isolation + 1] = name .. "=" .. tostring(ok) end
     table.sort(isolation)
-    lines[#lines + 1] = ("puppet k=%s c=%s n=%s id=%s authorityId=%s native=%s x=%s y=%s a=%s gx=%s gy=%s clip=%s animCalls=%d st=%s isolation=%s"):format(
+    local num = function(v, f) return type(v) == "number" and (f or "%.2f"):format(v) or tostring(v) end
+    lines[#lines + 1] = ("puppet k=%s c=%s n=%s id=%s authorityId=%s native=%s x=%s y=%s a=%s gx=%s gy=%s ga=%s gexists=%s ggraphic=%s gscale=%s clip=%s animCalls=%d st=%s graphic=%s isolation=%s"):format(
       k, p.c, tostring(p.n), tostring(p.id), tostring(p.authorityId), tostring(p.native == true),
       p.x and ("%.2f"):format(p.x) or "none", p.y and ("%.2f"):format(p.y) or "none",
       p.a and ("%.1f"):format(p.a) or "none", gx and ("%.2f"):format(gx) or "none", gy and ("%.2f"):format(gy) or "none",
-      tostring(p.clip), p.animCalls, tostring(p.st), #isolation > 0 and table.concat(isolation, ",") or "none")
+      num(r.angle, "%.1f"), tostring(r.exists), tostring(r.graphic), num(r.scale, "%.3f"),
+      tostring(p.clip), p.animCalls, tostring(p.st), tostring(p.graphic and (p.graphic .. "/" .. state.graphicSource[p.n])), #isolation > 0 and table.concat(isolation, ",") or "none")
   end
   local failures = {}
   for name, reason in pairs(state.failures) do failures[#failures + 1] = name .. ":" .. reason end

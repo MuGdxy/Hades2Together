@@ -35,15 +35,15 @@
 轨迹文件：头一行 `H2T-TRACE 2 <seat> <起始tick> <maxPlayers>`，随后每条 = 4 字节大端毫秒时间戳 + 原 TCP 帧（4 字节大端长度 + Codec 字节）。不含 welcome。
 
 ```powershell
-.\tools\h2t.ps1 dual prepare <Setup.exe> map=F_Combat01 guestview   # 访客副本 guestView=true + view-probe
-.\tools\h2t.ps1 dual start guest                                     # 只启动访客
+.\tools\h2t.ps1 dual prepare <Setup.exe> guestview   # 访客副本 guestView=true + view-probe；从安全房 F_Reprieve01 启动
+.\tools\h2t.ps1 dual start guest       # 只启动访客；snap2 的房间与本地不同时，访客在门禁下用原版 LoadMap 跟过去
+.\tools\h2t.ps1 dual start             # 权威 + 访客；dual enter <map> 让权威换房，访客自动跟随
 .\tools\h2t.ps1 view synth <out|目录> --origin X,Y --door-id N [--scenario main|static|clips]
 .\tools\h2t.ps1 view replay <trace>      # 假权威：监听 playerPort，收 hello 后合成 welcome，按时间戳发记录
 .\tools\h2t.ps1 view status              # 门禁计数、登记表、木偶（键/id/位置/片段）、插值延迟、本席偏差、出口门
 .\tools\h2t.ps1 view capture <label>     # 访客窗口截图 + 同刻状态副本
 .\tools\h2t.ps1 view check <trace>       # 读回位置与轨迹（同一渲染时刻）的误差
 .\tools\h2t.ps1 view anim <k> <clip> [Key=Value ...]   # 测试：对木偶带额外参数 SetAnimation（seek 试验）
-.\tools\h2t.ps1 view key <W|A|S|D|SPACE|CLICK[+...]> [秒]  # 测试：向访客窗口发真实键鼠输入
 .\tools\h2t.ps1 view stop
 ```
 

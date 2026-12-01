@@ -47,8 +47,10 @@ do
     local verb = words[2]
     if verb == "input" then
       local x, y, seconds = tonumber(words[3]), tonumber(words[4]), tonumber(words[5]) or 0.5
+      -- Optional Attack2 (staff swing, the only guest button besides Attack1).
+      local buttons = words[6] == "Attack2" and 2 or words[6] == "Attack1" and 1 or 0
       if x and y and math.abs(x) <= 1 and math.abs(y) <= 1 then
-        probe.mode = { kind = "input", sample = { moveX = x, moveY = y, buttons = 0 }, untilAt = now + seconds }
+        probe.mode = { kind = "input", sample = { moveX = x, moveY = y, buttons = buttons }, untilAt = now + seconds }
         append("dual-probe.tsv", ("command\t%.0f\tinput\t%s\t%s\t%.3f\t%.6f"):format(id, x, y, seconds, now))
       end
     elseif verb == "rtt" then

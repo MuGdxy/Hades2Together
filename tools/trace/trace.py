@@ -182,7 +182,7 @@ def scenario_main(ox: float, oy: float, args):
         3.0: [{"k": "anim", "e": "1:5", "clip": "Enemy_Brawler_Idle"}],
         4.0: [{"k": "anim", "e": "1:3", "clip": "MelinoeRun"}],
         5.0: [{"k": "anim", "e": "1:5", "clip": "Enemy_Brawler_Move"}],
-        5.5: [{"k": "proj", "p": "1:p41", "n": "BrawlerMelee", "g": args.proj_graphic, "o": "1:5",
+        5.5: [{"k": "proj", "p": "1:p41", "n": args.proj, "o": "1:5",
                "x": ox, "y": oy - 100, "a": 0.0, "spd": 150.0, "rng": 600.0}],
         6.0: [{"k": "anim", "e": "1:3", "clip": "MelinoeIdle"}],
         6.5: [{"k": "dmg", "e": "1:5", "amt": 12, "crit": False}],
@@ -204,10 +204,10 @@ def scenario_main(ox: float, oy: float, args):
              "a": angle_path(t, brawler_angle), "hp": 255, "mhp": 255, "al": True},
         ]
         if args.door_id:
-            out.append({"k": "1:12", "id": args.door_id, "c": "obj", "n": args.door_name,
+            out.append({"k": "1:12", "id": args.door_id, "c": "obj", "sub": "door", "n": args.door_name,
                         "st": "locked" if t < 6.0 else "unlocked"})
         if t >= 7.0:
-            out.append({"k": "1:20", "id": 610001, "c": "obj", "n": args.reward, "x": ox + 200, "y": oy - 250})
+            out.append({"k": "1:20", "id": 610001, "c": "obj", "sub": "pickup", "st": "present", "n": args.reward, "x": ox + 200, "y": oy - 250})
         return out
 
     return ents, events
@@ -422,28 +422,98 @@ def parse_status(text: str):
     return status
 
 
+def angle_at(snaps, render_time: float, key: str):
+    before = [s for s in snaps if s["time"] <= render_time]
+    later = [s for s in snaps if s["time"] > render_time]
+    if not before:
+        return None
+    a = before[-1]
+    b = later[0] if later else a
+    ea = next((e for e in a["ents"] if e["k"] == key), None)
+    eb = next((e for e in b["ents"] if e["k"] == key), None)
+    if ea is None or ea.get("a") is None:
+        return None
+    if eb is None or b is a or eb.get("a") is None:
+        return ea["a"] % 360
+    f = (render_time - a["time"]) / (b["time"] - a["time"])
+    delta = (eb["a"] - ea["a"] + 180) % 360 - 180
+    return (ea["a"] + delta * f) % 360
+
+
 def check(args) -> int:
-    _, records = read_trace(Path(args.trace))
+    """Compares the engine readback in view-status.txt with the trace at the same render time (D038)."""
+    header, records = read_trace(Path(args.trace))
     snaps = snapshots(records)
     status = parse_status(Path(args.status).read_text(encoding="utf-8"))
     render_time = float(status["view"]["renderTime"])
-    rows, worst = [], 0.0
-    for p in status["puppets"]:
-        if p.get("c") not in ("unit", "hero"):
+    render_tick = float(status["view"]["renderTick"])
+    seat = header["seat"]
+    current = [s for s in snaps if s["time"] <= render_time][-1]
+    clips, live = {}, {}
+    for _, _, msg in records:
+        if msg.get("t") != "ev2" or msg["tick"] > render_tick:
             continue
-        expected = trace_position(snaps, render_time, p["k"])
-        if expected is None:
+        for ev in msg["list"]:
+            if ev["k"] == "anim":
+                clips[ev["e"]] = ev["clip"]
+            elif ev["k"] == "proj":
+                live[ev["p"]] = ev
+            elif ev["k"] == "pend":
+                live.pop(ev["p"], None)
+    puppets = {p["k"]: p for p in status["puppets"]}
+    rows, worst, failures = [], 0.0, []
+    for ent in current["ents"]:
+        k = ent["k"]
+        if ent["c"] == "hero" and ent.get("s") == seat:
             continue
-        error = math.hypot(float(p["x"]) - expected[0], float(p["y"]) - expected[1])
-        thing = None
-        if p.get("gx") not in (None, "none"):
-            thing = math.hypot(float(p["gx"]) - expected[0], float(p["gy"]) - expected[1])
-        worst = max(worst, error, thing or 0.0)
-        rows.append({"k": p["k"], "n": p.get("n"), "renderTime": render_time, "expected": [round(v, 3) for v in expected],
-                     "puppet": [float(p["x"]), float(p["y"])], "thing": [p.get("gx"), p.get("gy")],
-                     "error": round(error, 4), "thingError": None if thing is None else round(thing, 4)})
-    print(json.dumps({"renderTime": render_time, "rows": rows, "worst": round(worst, 4), "pass": bool(rows) and worst <= 1.0}, indent=2))
-    return 0 if rows and worst <= 1.0 else 1
+        p = puppets.get(k)
+        row = {"k": k, "c": ent["c"], "n": ent.get("n")}
+        if p is None:
+            row["missing"] = True
+            failures.append(f"{k} has no puppet")
+            rows.append(row)
+            continue
+        row["exists"] = p.get("gexists")
+        if p.get("gexists") != "true":
+            failures.append(f"{k} Thing missing")
+        if ent["c"] in ("hero", "unit"):
+            expected = trace_position(snaps, render_time, k)
+            gx, gy = float(p["gx"]), float(p["gy"])
+            error = math.hypot(gx - expected[0], gy - expected[1])
+            worst = max(worst, error)
+            row.update(expected=[round(v, 3) for v in expected], thing=[gx, gy], error=round(error, 4))
+            ea = angle_at(snaps, render_time, k)
+            if ea is not None and p.get("ga") not in (None, "nil", "none"):
+                angle_error = abs((float(p["ga"]) - ea + 180) % 360 - 180)
+                row.update(expectedAngle=round(ea, 2), thingAngle=float(p["ga"]), angleError=round(angle_error, 3))
+                if angle_error > 1.0:
+                    failures.append(f"{k} angle off by {angle_error:.2f}")
+            if k in clips:
+                row.update(expectedClip=clips[k], clip=p.get("clip"), engineGraphic=p.get("ggraphic"))
+                if p.get("clip") != clips[k]:
+                    failures.append(f"{k} clip {p.get('clip')} != {clips[k]}")
+        elif ent["c"] == "obj":
+            row.update(expectedState=ent.get("st"), state=p.get("st"), native=p.get("native"))
+            if ent.get("st") and p.get("st") != ent.get("st"):
+                failures.append(f"{k} state {p.get('st')} != {ent.get('st')}")
+            if "x" in ent and p.get("gx") not in (None, "none"):
+                error = math.hypot(float(p["gx"]) - ent["x"], float(p["gy"]) - ent["y"])
+                worst = max(worst, error)
+                row.update(error=round(error, 4))
+        rows.append(row)
+    keys = {e["k"] for e in current["ents"] if not (e["c"] == "hero" and e.get("s") == seat)}
+    extra = [k for k, p in puppets.items() if p.get("c") != "proj" and k not in keys]
+    projectiles = {"expected": sorted(live), "puppets": sorted(k for k, p in puppets.items() if p.get("c") == "proj")}
+    if extra:
+        failures.append(f"puppets not in the snapshot: {extra}")
+    if projectiles["expected"] != projectiles["puppets"]:
+        failures.append(f"projectiles {projectiles}")
+    if worst > 1.0:
+        failures.append(f"position error {worst:.3f} > 1")
+    result = {"renderTime": render_time, "renderTick": render_tick, "snapshotTick": current["tick"], "rows": rows,
+              "projectiles": projectiles, "worst": round(worst, 4), "failures": failures, "pass": not failures}
+    print(json.dumps(result, indent=2))
+    return 0 if not failures else 1
 
 
 def info(args) -> int:
@@ -471,7 +541,7 @@ def main(argv=None) -> int:
     s.add_argument("--origin", default="0,0", help="local hero start X,Y")
     s.add_argument("--door-id", type=int, default=0)
     s.add_argument("--door-name", default="ErebusExitDoor")
-    s.add_argument("--proj-graphic", default="BrawlerSwipeBase")
+    s.add_argument("--proj", default="BrawlerMelee", help="projectile name")
     s.add_argument("--reward", default="MaxHealthDrop")
     i = sub.add_parser("info")
     i.add_argument("trace")

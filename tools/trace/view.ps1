@@ -57,56 +57,6 @@ function Read-ViewStatus([string]$Path) {
     return $status
 }
 
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class H2TViewInput {
-    [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr extra; }
-    [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx; public int dy; public uint data; public uint dwFlags; public uint time; public IntPtr extra; }
-    [StructLayout(LayoutKind.Explicit)] struct UNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
-    [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public UNION u; }
-    [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] inputs, int size);
-    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
-    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint mapType);
-    // Scan-code key presses (games read scan codes); KEYEVENTF_SCANCODE=8, KEYUP=2.
-    public static uint Key(ushort vk, bool up) {
-        var input = new INPUT { type = 1 };
-        input.u.ki = new KEYBDINPUT { wScan = (ushort)MapVirtualKey(vk, 0), dwFlags = 8u | (up ? 2u : 0u) };
-        return SendInput(1, new[] { input }, Marshal.SizeOf(typeof(INPUT)));
-    }
-    // Left button: DOWN=2, UP=4.
-    public static uint Mouse(bool up) {
-        var input = new INPUT { type = 0 };
-        input.u.mi = new MOUSEINPUT { dwFlags = up ? 4u : 2u };
-        return SendInput(1, new[] { input }, Marshal.SizeOf(typeof(INPUT)));
-    }
-}
-'@
-
-# Real keyboard/mouse input to the guest window: focus it, hold, release.
-function Send-ViewInput($Info, [string]$Keys, [double]$Seconds) {
-    $process = Get-DualProcess $Info 'guest'
-    if (!$process) { throw 'The guest instance is not running.' }
-    $window = @(Get-DualWindows $process.Id | Where-Object { $_.Title -eq 'Hades II' })
-    if ($window.Count -ne 1) { throw 'No single guest game window.' }
-    $handle = [IntPtr]$window[0].Handle
-    $null = [H2TViewInput]::SetForegroundWindow($handle)
-    Start-Sleep -Milliseconds 300
-    $focused = [H2TViewInput]::GetForegroundWindow() -eq $handle
-    $codes = @()
-    foreach ($key in ($Keys.ToUpperInvariant() -split '\+')) {
-        if ($key -cmatch '\A[A-Z]\z') { $codes += [uint16][char]$key }
-        elseif ($key -ceq 'SPACE') { $codes += [uint16]0x20 }
-        elseif ($key -ceq 'CLICK') { $codes += 'click' }
-        else { throw "Unsupported key $key (letters, SPACE, CLICK)." }
-    }
-    foreach ($code in $codes) { if ($code -eq 'click') { $null = [H2TViewInput]::Mouse($false) } else { $null = [H2TViewInput]::Key($code, $false) } }
-    Start-Sleep -Milliseconds ([int]($Seconds * 1000))
-    foreach ($code in $codes) { if ($code -eq 'click') { $null = [H2TViewInput]::Mouse($true) } else { $null = [H2TViewInput]::Key($code, $true) } }
-    return [ordered]@{ keys = $Keys; seconds = $Seconds; focused = $focused }
-}
-
 function Invoke-ViewAction([string[]]$Words) {
     $op = if ($Words.Count) { $Words[0] } else { 'help' }
     $python = { param([string[]]$ArgList) & (Get-ViewPython) "$PSScriptRoot/trace.py" @ArgList }
@@ -176,16 +126,8 @@ function Invoke-ViewAction([string[]]$Words) {
             Move-Item -LiteralPath "$path.tmp" -Destination $path -Force
             return [ordered]@{ queued = $id; line = ($Words -join ' ') }
         }
-        'key' {
-            $seconds = 1.0
-            if ($Words.Count -notin 2, 3 -or ($Words.Count -eq 3 -and (![double]::TryParse($Words[2], [Globalization.NumberStyles]::Float,
-                [Globalization.CultureInfo]::InvariantCulture, [ref]$seconds) -or $seconds -le 0 -or $seconds -gt 10))) {
-                throw 'Use view key <W|A|S|D|SPACE|CLICK[+...]> [seconds 0..10].'
-            }
-            return Send-ViewInput (Get-DualCurrent) $Words[1] $seconds
-        }
         default {
-            return [ordered]@{ usage = 'view synth <out> [options] | replay <trace> | stop | status | capture <label> | check <trace> [status] | anim <k> <clip> [Key=Value ...] | key <keys> [seconds]' }
+            return [ordered]@{ usage = 'view synth <out> [options] | replay <trace> | stop | status | capture <label> | check <trace> [status] | anim <k> <clip> [Key=Value ...]' }
         }
     }
 }

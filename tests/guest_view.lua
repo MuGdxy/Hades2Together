@@ -374,11 +374,14 @@ end)
 
 test("events play when the render timeline reaches their tick and anim only calls SetAnimation on a clip change", function()
   local g, view = world(), View.new()
+  g.GetProjectileDataValue = function(args)
+    if args.Name == "BrawlerMelee" and args.Property == "Graphic" then return "BrawlerSwipeBase" end
+  end
   local ents = { brawler("7:9", 0, 0, 0) }
   for i = 0, 6 do View.snapshot(view, snap(100 + i, 10 + i * 0.05, 7, ents), 100 + i * 0.05) end
   View.events(view, { t = "ev2", v = 2, tick = 103, list = {
     { k = "anim", e = "7:9", clip = "Enemy_Brawler_Move" },
-    { k = "proj", p = "7:p41", n = "BrawlerMelee", g = "BrawlerSwipeBase", o = "7:9", x = 0, y = 0, a = 90, spd = 100, rng = 600 } } })
+    { k = "proj", p = "7:p41", n = "BrawlerMelee", o = "7:9", x = 0, y = 0, a = 90, spd = 100, rng = 600 } } })
   View.events(view, { t = "ev2", v = 2, tick = 104, list = { { k = "anim", e = "7:9", clip = "Enemy_Brawler_Move" } } })
   View.events(view, { t = "ev2", v = 2, tick = 105, list = { { k = "anim", e = "7:9", clip = "Enemy_Brawler_Idle" },
     { k = "pend", p = "7:p41" }, { k = "dmg", e = "7:9", amt = 12, crit = false } } })
@@ -473,13 +476,24 @@ test("the client declares view=2 and validates snap2/ev2 on its real accept path
   eq(client:accept(badHud), false)
   local dup = snap(2, 5.05, 7, { brawler("7:9", 0, 0, 0), brawler("7:9", 0, 0, 0) })
   eq(client:accept(dup), false, "duplicate entity key")
-  local noName = snap(2, 5.05, 7, { { k = "7:9", c = "unit", x = 0, y = 0 } })
-  eq(client:accept(noName), false)
+  local bigSeat = snap(2, 5.05, 7, { own(0, 0) }); bigSeat.ents[1].s = 5
+  eq(client:accept(bigSeat), false, "seat beyond the session")
   eq(client:accept({ t = "ev2", v = 2, tick = 1, list = { { k = "anim", e = "7:9", clip = "Enemy_Brawler_Move" } } }), true)
   eq(client:accept({ t = "ev2", v = 2, tick = 1, list = { { k = "anim", e = "7:9" } } }), false)
-  eq(client:accept({ t = "ev2", v = 2, tick = 1, list = { { k = "future", x = 1 } } }), true, "unknown kinds skipped")
-  eq(#view.snaps, 1)
-  eq(#view.events, 2)
+  eq(client:accept({ t = "ev2", v = 2, tick = 1, list = { { k = "future", x = 1 } } }), false, "unknown kind")
+  -- A large snapshot arrives in parts of one tick; it counts once complete.
+  local p1 = snap(3, 5.10, 7, { brawler("7:9", 1, 2, 3) }); p1.part, p1.parts = 1, 2
+  local p2 = snap(3, 5.10, 7, { peer(4, 5) }); p2.part, p2.parts = 2, 2
+  eq(client:accept(p1), true)
+  eq(#view.snaps, 1, "first part alone is not a snapshot")
+  eq(client:accept(p2), true)
+  eq(#view.snaps, 2)
+  eq(#view.snaps[2].ents, 2, "parts merged")
+  eq(view.snaps[2].byKey["7:3"].x, 4)
+  -- An entity the authority could not name is accepted but not puppeted.
+  local noName = snap(4, 5.15, 7, { { k = "7:10", c = "unit", x = 0, y = 0 } })
+  eq(client:accept(noName), true)
+  eq(#view.events, 1)
   eq(plain:accept({ t = "welcome", protocol = 1, playerId = 2, maxPlayers = 4 }), true)
   eq(plain:accept(good), false, "a v1 client does not take snap2")
 end)

@@ -91,9 +91,10 @@ foreach ($name in $roles.Keys) {
     $plugin = "$plugins/MuGdxy-Hades2Together"
     Copy-Item -LiteralPath "$repo/src" -Destination $plugin -Recurse
     $config = "local config = (function()`n$defaults`nend)()`nconfig.role = `"$($spec.Role)`"`nconfig.playerName = `"$($spec.Name)`"`n" +
-        "config.playerPort = $PlayerPort`nconfig.bindAddress = `"127.0.0.1`"`nconfig.serverAddress = `"127.0.0.1`"`n"
-    if ($GuestView -and $name -eq 'guest') { $config += "config.guestView = true`n" }
-    $config += "return config`n"
+        "config.playerPort = $PlayerPort`nconfig.bindAddress = `"127.0.0.1`"`nconfig.serverAddress = `"127.0.0.1`"`nreturn config`n"
+    # The authority accepts the seatless trace recorder (tools/trace).
+    if ($spec.Role -ceq 'serve+play') { $config = $config.Replace("return config`n", "config.allowWatch = true`nreturn config`n") }
+    if ($GuestView -and $name -eq 'guest') { $config = $config.Replace("return config`n", "config.guestView = true`nreturn config`n") }
     [IO.File]::WriteAllText("$plugin/config.lua", $config, $utf8)
     $probeFile = "$plugin/$($spec.Probe)"
     $snippet = [IO.File]::ReadAllText("$PSScriptRoot/$($spec.Snippet)")
@@ -103,6 +104,8 @@ foreach ($name in $roles.Keys) {
         $text = Replace-Once $text $spec.Anchor ($viewProbe.Replace('$', '$$') + "`n" + '$0') 'client/play.lua return (view probe)'
     }
     [IO.File]::WriteAllText($probeFile, $text, $utf8)
+    # dual god / dual enter helper for the authority probe (imported as dual_god.lua).
+    if ($spec.Role -ceq 'serve+play') { Copy-Item -LiteralPath "$PSScriptRoot/god.lua" -Destination "$plugin/dual_god.lua" }
     $heartbeat = (New-Item -ItemType Directory "$plugins/H2T-DualProbe").FullName
     Copy-Item "$PSScriptRoot/heartbeat/main.lua", "$PSScriptRoot/heartbeat/manifest.json" $heartbeat
     $null = New-Item -ItemType Directory "$instance/profile/Hades2Together" -Force
