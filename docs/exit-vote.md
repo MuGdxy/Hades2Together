@@ -90,3 +90,14 @@ exitPromptText key=title id=... exists=true text=Exit vote by Host: door 557120 
 ## 离线测试
 
 `texlua tests/exit_vote.lua`（在 `tests/all.py`）：状态机全部分支（全员确认、全员取消、部分取消到点、重复发起不重置、离线席、投票中掉线/重连、门不可用、换房作废、`room.exit` 字段），协议与白名单，权威端三条跳转（访客发起首席确认；首席原版用门被拦截、两席取消作废；首席发起访客不表态到点传送），拒绝路径（锁着的门、无投票、带多余字段的消息、首席用锁着的门照旧走原版拒绝、进房屏障中、无玩家服务器时原版不变），访客本地用门 → 权威收到 start、本地无过门，访客出口门在 locked/unlocked 之间挂上与撤销交互表、本地“使用”经原版 OnUsed 模型发出 start 且原版函数体与拒绝计数都不增加，访客提示组件文字与倒计时、按钮调用同一函数。
+
+## 实机读回（2026-12-01，dual，D035/D038）
+
+前态：`dual start` → `dual enter F_Combat01` → `dual god all on` → 反复 `env kill-all` 到遭遇结束 → `reward take/choose`（首跑 Apollo）→ 出口解锁 → `dual door F_Combat01`（见 `docs/dual-instance.md`）。
+
+| 跳转 | 读回 |
+| --- | --- |
+| 访客本地用门 | 访客把本席英雄走到门前按 Use：`gateExitVote exitVoteFromDoor=1 sent=1`、`exitDoors bound=560570:useable uses=1`、`gateInteract` 全 0；权威 `exitVoting initiator=2 door=560570`，`exitRequest seat=2 source=guest status=started`。 |
+| (a) 席 2 发起、席 1 确认 | `exit start 2`（访客路径）tick 1432 → `exit confirm 1` → `result=go` decidedTick 1459（27 tick，1.51 s）；`arrived=F_Combat01#3 arrivedTick=1488`；进房屏障 startedTick 1488、`reason=ready`、releasedTick 1495。两窗口提示文字一致（标题、`Time left 29 s`、各席状态）。 |
+| (b) 席 1 发起、两席取消 | 单人取消后仍在投票；两席取消 `result=void reason=all_cancelled`，没有过门，房间仍是 `F_Combat01 id=2`；访客提示显示 `Result: cancelled by everyone` 后消失（`created=6 destroyed=6`）。 |
+| (c) 席 1 发起、席 2 不表态 | t+16 s 访客 `left=14.1`、`Time left 15 s`；`result=timeout elapsed=30.007`，startTick 1034 → decidedTick 1569；`teleport=1:147.1,2:147.1`（传送后到门的距离）；`arrived=F_Combat01#3 arrivedTick=1598`；屏障 startedTick 1598、`reason=ready`、releasedTick 1605。 |

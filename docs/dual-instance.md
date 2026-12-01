@@ -68,6 +68,8 @@ Steam 客户端未运行时，`Hades2.exe` 会以退出码 53 退出，并以 `s
 
 `dual status` 的 `authority` 字段给出名册、最近一次 enter 结果和每席 god 状态与 HP（`seat1=on:30 seat2=off:23`，`-` 表示该席当前没有单位）。
 
+`dual door <map>`（D039 测试准备）：探针把当前房间每扇已提供出口门的门后房间设为 `CreateRoom(RoomData[map])`（与 `enter` 的准备相同），写 `dual-door-status.txt`（`door map=... doors=<id,...> tick=...`）。dual 的 run 是从 `F_Reprieve01` 直接进的 `F_Combat01`，原版为门生成的门后房间（实测 `F_Opening01`）在 `ChooseEncounter` 里没有可用遭遇（`RunLogic.lua:1079` 报错），所以走原版过门之前先用它把门后房间设成能加载的房间。
+
 `dual god <seat|all> on|off`：探针对该席原版单位调用 `SetUnitInvulnerable(unit, "H2TDualGod", { Silent = true })`，并在每个权威步把 `Health` 抬回开启时的值；该席换了单位（换房）时标志跟到新单位上。off 调用 `SetUnitVulnerable(unit, "H2TDualGod")`，其他来源的无敌标志不受影响。录制要拿真实的受击和伤害事件，所以录制流程里不对全部席位开 god，只在需要时对个别席位开（见 `docs/view-protocol.md`）。
 
 推荐的录制流程：`dual start` → `trace record <秒> <文件>`（录制器等端口就绪后才开始）→ `dual enter F_Combat01`。

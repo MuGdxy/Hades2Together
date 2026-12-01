@@ -408,6 +408,17 @@ function Invoke-DualAction([string[]]$Words) {
             }
             throw "Timed out after $timeout s waiting for $($Words[1]) to load (last: $(Read-DualText $statusPath))."
         }
+        'door' {
+            # D039 test preparation: the room behind every offered exit door (as enter prepares it).
+            if ($Words.Count -ne 2 -or $Words[1] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw 'Use dual door <map>.' }
+            $info = Get-DualCurrent
+            if (!(Get-DualProcess $info 'authority')) { throw 'The authority instance is not running.' }
+            $path = "$($info.Root)\authority\profile\Hades2Together\dual-door-status.txt"
+            Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
+            Write-DualControl $info @("door $($Words[1])")
+            for ($i = 0; $i -lt 30 -and !(Test-Path -LiteralPath $path); $i++) { Start-Sleep -Milliseconds 100 }
+            return [ordered]@{ door = Read-DualText $path }
+        }
         'god' {
             if ($Words.Count -ne 3 -or $Words[1] -cnotmatch '\A(all|[1-9][0-9]?)\z' -or $Words[2] -cnotin 'on', 'off') { throw 'Use dual god <seat|all> on|off.' }
             $info = Get-DualCurrent
