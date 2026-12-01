@@ -50,7 +50,8 @@ function Status([string]$Tag) {
 function Claim([int]$Seat, [string[]]$Prefer, [string[]]$Avoid) {
     $id = (Trio @('wait', 'reward', '--timeout', '30')).value
     $null = Trio @('reward', 'take', "$Seat", "$id")
-    $null = Trio @('wait', 'menu', "$Seat", '--timeout', '15')
+    # A first meeting with a god plays its dialogue before the retail menu opens (about 21 s, coop log).
+    $null = Trio @('wait', 'menu', "$Seat", '--timeout', '60')
     $list = Trio @('reward', 'list', "$Seat")
     $offered = @((Rows $list) | ForEach-Object { if ($_ -cmatch '\Aoption name=(\w+)') { $Matches[1] } })
     $pick = @($Prefer | Where-Object { $offered -ccontains $_ })[0]

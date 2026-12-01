@@ -643,6 +643,15 @@ Ctx.INTEGRITY_REASONS = {
   ["Weapons.*"] = "equipped weapons differ per seat (guest: default staff)",
   ["ManaRegenSources.*"] = "regen sources follow held traits",
   IsDead = "seat down state", KillStealVictimId = "event state",
+  -- Retail sets these only for a hero that holds traits (live p2 run 1).
+  AllUpgradableHammers = "UpdateHeroTraitDictionary sets it only with held traits (TraitLogic.lua:658)",
+  UpgradableHammerCount = "UpdateHeroTraitDictionary sets it only with held traits (TraitLogic.lua:659)",
+  TraitAnimationAnchors = "created by AddTraitData with the first trait (TraitLogic.lua:884)",
+  -- On-demand lookup cache beyond PreCacheTraitValues (those keys are a readiness condition).
+  ["HeroTraitValuesCache.*"] = "GetHeroTraitValues caches a key when it is first read (TraitLogic.lua:416)",
+  -- Combat and voice state of the moment.
+  HealthBuffer = "combat state (CombatLogic.lua:1678)", HitShields = "combat state (CombatLogic.lua:4990)",
+  PlayingVoiceLine = "voice line playing now (cleared per room, RoomLogic.lua:1691)",
 }
 
 local function present(t)
