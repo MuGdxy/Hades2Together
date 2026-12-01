@@ -100,7 +100,10 @@ function Play:ownSent(game, now, state, scripted)
     own.starts[#own.starts + 1] = own.segmentStarted
   end
   own.wasMoving = move
-  if x then Own.record(own, seq, x, y, now, moving) end
+  local angle = game.LocalHeroFacing and game:LocalHeroFacing()
+  if x then Own.record(own, seq, x, y, now, moving, angle) end
+  -- D044 control mode readback (hack/aim.lua) for the status lines.
+  if game.AimModeLine and game.aimMode then own.aimLine = game:AimModeLine() end
 end
 
 function Play:chooseBoon(opportunity, option)

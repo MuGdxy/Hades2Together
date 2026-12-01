@@ -20,6 +20,8 @@
 --
 -- The functions without `g` are pure and tested offline (tests/own_seat.lua).
 
+local Aim = import("hack/aim.lua")
+
 local Own = {
   THRESHOLD = 96, -- units; config.ownSnapThreshold
   DEADBAND = 4, -- units; config.ownDeadband
@@ -28,6 +30,7 @@ local Own = {
   HISTORY = 256, -- seq records kept
   SAMPLES = 4096, -- error samples kept per run for the percentiles
   STEADY = 1.0, -- seconds without input before the steady state
+  TURN = 20, -- degrees; config.ownTurnThreshold: facing errors above it turn the local hero
   BLOCK = "H2TOwnSeat",
 }
 
@@ -39,6 +42,7 @@ function Own.new(config)
     threshold = tonumber(config.ownSnapThreshold) or Own.THRESHOLD,
     deadband = tonumber(config.ownDeadband) or Own.DEADBAND,
     smooth = tonumber(config.ownSmoothSeconds) or Own.SMOOTH,
+    turn = tonumber(config.ownTurnThreshold) or Own.TURN,
     history = {}, order = {}, rx = 0, ry = 0, rt = 0,
     commandId = nil, segments = nil,
   }
@@ -50,6 +54,9 @@ function Own.resetStats(own, run)
   own.run = run
   own.samples, own.errors = 0, {}
   own.smoothed, own.snapped, own.paused, own.skipped = 0, 0, 0, 0
+  -- Facing (D044): the authority hero `a` against the local facing recorded
+  -- for the same seq; turns = corrections applied.
+  own.angleSamples, own.angleErrors, own.turns = 0, {}, 0
   own.localLatency, own.ackLatency, own.authLatency = {}, {}, {}
   own.starts = {}
 end
@@ -66,10 +73,10 @@ function Own.predicted(own, x, y)
   return x + own.rx, y + own.ry
 end
 
-function Own.record(own, seq, x, y, now, moving)
+function Own.record(own, seq, x, y, now, moving, angle)
   if type(seq) ~= "number" or not finite(x) or not finite(y) then return end
   local px, py = Own.predicted(own, x, y)
-  own.history[seq] = { x = px, y = py, at = now, moving = moving }
+  own.history[seq] = { x = px, y = py, at = now, moving = moving, a = finite(angle) and angle or nil }
   local order = own.order
   order[#order + 1] = seq
   while #order > Own.HISTORY do own.history[table.remove(order, 1)] = nil end
@@ -95,13 +102,20 @@ local function forget(own, upTo)
   own.order = keep
 end
 
-local function shift(own, after, dx, dy)
+local function shift(own, after, dx, dy, da)
   for _, s in ipairs(own.order) do
     if s > after then
       local r = own.history[s]
       r.x, r.y = r.x + dx, r.y + dy
+      if da and r.a then r.a = (r.a + da) % 360 end
     end
   end
+end
+
+-- Signed smallest turn from a to b in degrees (-180, 180].
+function Own.turn(a, b)
+  local d = (b - a) % 360
+  return d > 180 and d - 360 or d
 end
 
 local function sample(own, e)
@@ -131,6 +145,7 @@ function Own.reconcile(own, snap, seat, now, menuOpen)
   if not ent or not finite(ent.x) or not finite(ent.y) then return { kind = "skip", reason = "no authority position" } end
   local down = hud and type(hud.hp) == "number" and hud.hp <= 0
   own.authX, own.authY, own.authTick, own.ack = ent.x, ent.y, snap.tick, ack
+  own.authA = finite(ent.a) and ent.a or nil
   if down or menuOpen then
     own.pausedBy = down and "down" or "menu"
     return { kind = "pause", reason = own.pausedBy, x = ent.x, y = ent.y }
@@ -147,13 +162,28 @@ function Own.reconcile(own, snap, seat, now, menuOpen)
   sample(own, err)
   -- The records up to the ack are settled; later ones carry the correction.
   forget(own, at)
+  -- Facing: the seat's facing is authority state (snap2 `a`). Above the turn
+  -- threshold the local hero turns by the error; later records carry it.
+  local turn
+  if finite(ent.a) and rec.a then
+    local da = Own.turn(rec.a, ent.a)
+    own.lastAngleErr = math.abs(da)
+    own.angleSamples = own.angleSamples + 1
+    local list = own.angleErrors
+    list[#list + 1] = math.abs(da)
+    if #list > Own.SAMPLES then table.remove(list, 1) end
+    if math.abs(da) > own.turn then
+      turn = da
+      shift(own, at, 0, 0, da)
+    end
+  end
   local hit = own.hitUntil and now < own.hitUntil
-  if err <= own.deadband then return { kind = "none", err = err } end
+  if err <= own.deadband then return { kind = "none", err = err, turn = turn } end
   shift(own, at, dx, dy)
   if err > own.threshold or hit then
-    return { kind = "snap", dx = dx, dy = dy, err = err, reason = hit and "hit" or "threshold" }
+    return { kind = "snap", dx = dx, dy = dy, err = err, reason = hit and "hit" or "threshold", turn = turn }
   end
-  return { kind = "smooth", dx = dx, dy = dy, err = err }
+  return { kind = "smooth", dx = dx, dy = dy, err = err, turn = turn }
 end
 
 -- Adds a correction to the pending one (smooth) or returns it whole (snap).
@@ -202,7 +232,8 @@ end
 ----------------------------------------------------------------- CLI input ----
 -- Command file (<USERPROFILE>\Hades2Together\own-input.txt, written by
 -- `h2t.ps1 view input|script`): first line `<id>`, then one segment per line
--- `<moveX> <moveY> <buttons> <seconds>`. A new id replaces the running script;
+-- `<moveX> <moveY> <buttons> <seconds> [<aimDegrees>]` (the aim: D044,
+-- hack/aim.lua, stock angle frame). A new id replaces the running script;
 -- `<id>` alone (no segments) stops it.
 function Own.parseCommand(text)
   if type(text) ~= "string" then return nil end
@@ -214,13 +245,15 @@ function Own.parseCommand(text)
   if not id then return nil end
   local segments = {}
   for i = 2, #lines do
-    local x, y, b, s = lines[i]:match("^%s*(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s*$")
+    local x, y, b, s, a = lines[i]:match("^%s*(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s*(%S*)%s*$")
     x, y, b, s = tonumber(x), tonumber(y), tonumber(b), tonumber(s)
-    if not (x and y and b and s) or math.abs(x) > 1 or math.abs(y) > 1 or s < 0 or s > 600
+    local aimX, aimY = 0, 0
+    if a and a ~= "" then aimX, aimY = Aim.axes(tonumber(a)) end
+    if not (x and y and b and s and aimX) or math.abs(x) > 1 or math.abs(y) > 1 or s < 0 or s > 600
         or b < 0 or b ~= math.floor(b) or (b > 3 and b ~= 16) then
       return nil, "bad segment line " .. i
     end
-    segments[#segments + 1] = { moveX = x, moveY = y, buttons = b, seconds = s }
+    segments[#segments + 1] = { moveX = x, moveY = y, buttons = b, seconds = s, aimX = aimX, aimY = aimY }
   end
   return { id = id, segments = segments }
 end
@@ -327,6 +360,7 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter)
   if type(heroId) ~= "number" then return end
   local x, y = location(g, heroId)
   own.localX, own.localY = x, y
+  own.localA = Aim.facing(g, heroId)
   -- Input to local motion: the first frame the hero is elsewhere after a
   -- scripted move segment started from rest.
   if own.segmentStarted and x and not own.segmentStarted.localAt then
@@ -368,6 +402,10 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter)
       if action.kind == "skip" then own.skipped = own.skipped + 1 end
       local jx, jy = Own.schedule(own, action)
       if jx then moveBy(g, heroId, jx, jy) end
+      if action.turn then
+        local a = Aim.facing(g, heroId)
+        if a and Aim.face(g, heroId, (a + action.turn) % 360) then own.turns = own.turns + 1 end
+      end
     end
   end
   if not own.blocked then
@@ -400,6 +438,12 @@ function Own.lines(own, now, lines)
     tostring(own.threshold), tostring(own.deadband), tostring(own.smooth),
     tostring(hl.hp), tostring(ha.hp), tostring(hl.mhp), tostring(ha.mhp), tostring(hl.mp), tostring(ha.mp),
     tostring(hl.mmp), tostring(ha.mmp), tostring(hl.tooltip), own.hudWrites or 0, own.hits or 0)
+  local angles = own.angleErrors
+  lines[#lines + 1] = ("ownFacing local=%s authority=%s angleErr=%s samples=%d angleMedian=%s angleP95=%s angleMax=%s turns=%d turnThreshold=%s"):format(
+    fmt(own.localA), fmt(own.authA), fmt(own.lastAngleErr), own.angleSamples,
+    fmt(Own.percentile(angles, 0.5)), fmt(Own.percentile(angles, 0.95)), fmt(Own.percentile(angles, 1)),
+    own.turns, tostring(own.turn))
+  if own.aimLine then lines[#lines + 1] = own.aimLine end
   local function lat(list)
     return ("%s/%s/%s/n%d"):format(fmt(Own.percentile(list, 0.5)), fmt(Own.percentile(list, 0.95)),
       fmt(Own.percentile(list, 1)), #list)

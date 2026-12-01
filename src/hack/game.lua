@@ -6,6 +6,7 @@ local HubRewards = import("dev/hub_rewards.lua")
 local GuestSplash = import("hack/guest_splash.lua")
 local SeatScope = import("hack/seat_scope.lua")
 local HostInput = import("hack/host_input.lua")
+local Aim = import("hack/aim.lua")
 local HubRoom = import("hack/hub_room.lua")
 local WorldNight = import("hack/world_night.lua")
 local PrimaryDown = import("hack/primary_down.lua")
@@ -1021,6 +1022,7 @@ end
 function Game:UpdateLocalPad()
   if self.session then return end
   self.localPad = self.localPad or { slot = { connected = true, connectionGeneration = 1 } }
+  self:EnforceAimMode()
   HostInput.update(self, rom.data)
   local state = self.hostInput
   return state and (state.failure or state.phase) or "waiting for a started room and hero", state and state.applied
@@ -1036,6 +1038,11 @@ function Game:LocalHeroLocation()
   if type(id) ~= "number" then return end
   local ok, p = pcall(rom.game.GetLocation, { Id = id })
   if ok and type(p) == "table" and finite(p.X) and finite(p.Y) then return p.X, p.Y end
+end
+
+-- The local hero's stock facing (GetAngle), for own seat reconciliation.
+function Game:LocalHeroFacing()
+  return Aim.facing(rom.game, self:HeroId())
 end
 
 -- Own seat HUD (client/own_seat.lua): shows the authority hud[seat] on the
@@ -1063,11 +1070,25 @@ end
 
 function Game:SubmitLocalPad(state, seq)
   if not self.localPad then return false, "no local pad" end
-  local frame = { seq = seq, moveX = state.moveX or 0, moveY = state.moveY or 0, aimX = 0, aimY = 0, buttons = state.buttons or 0 }
+  local frame = { seq = seq, moveX = state.moveX or 0, moveY = state.moveY or 0,
+    aimX = state.aimX or 0, aimY = state.aimY or 0, buttons = state.buttons or 0 }
   return HostInput.submit(self, frame)
 end
 
+-- D044 (hack/aim.lua): an H2T session runs with stock UseMouse false in
+-- memory, so stock never aims at the system cursor. Authority: every
+-- UpdateInputOwner of a session; guest view: every UpdateLocalPad.
+function Game:EnforceAimMode()
+  self.aimMode = self.aimMode or Aim.newMode()
+  return Aim.enforce(rom.game, self.aimMode)
+end
+
+function Game:AimModeLine()
+  return Aim.modeLine(self.aimMode, self.aimState)
+end
+
 function Game:UpdateInputOwner()
+  if self.session and Session.isAuthority(self.session) then self:EnforceAimMode() end
   if not self.guestBoonHoldings and self.roomLoad and self.roomLoad.boonClaims then
     StockBoon.runHoldings(self, rom.game.CurrentRun)
   end

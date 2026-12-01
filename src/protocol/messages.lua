@@ -157,7 +157,16 @@ function Messages.validInput(msg, maxPlayers)
     and Messages.validTick(msg.tick)
     and Messages.validAxis(msg.moveX) and Messages.validAxis(msg.moveY)
     and Messages.validAxis(msg.aimX) and Messages.validAxis(msg.aimY)
+    and Messages.validAim(msg.aimX, msg.aimY)
     and Actions.validMask(msg.buttons)
+end
+
+-- aimX/aimY: a world direction in the moveX/moveY frame (hack/aim.lua);
+-- both zero means no aim, otherwise the vector is at least AIM_MIN long.
+Messages.AIM_MIN = 0.05
+
+function Messages.validAim(aimX, aimY)
+  return (aimX == 0 and aimY == 0) or aimX * aimX + aimY * aimY >= Messages.AIM_MIN * Messages.AIM_MIN
 end
 
 function Messages.snapshot(tick, heroes, enemies, room)
