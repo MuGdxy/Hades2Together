@@ -17,8 +17,9 @@ Forms (what counts as "the hero"):
   helper    a call of a stock helper that reads CurrentRun.Hero without taking
             a unit (HeroHasTrait, GetTotalHeroTraitValue, ManaDelta,
             SetPlayerInvulnerable, ...; HELPERS below)
-  global    a global that holds one hero's state outside the hero table
-            (recentHeroDamage, ...; GLOBALS below)
+  global    a name that holds one hero's state outside the hero table
+            (recentHeroDamage is a file-local of CombatLogic.lua, shared by
+            every hero; GLOBALS below)
 
 Classes (docs/research/seat-context.md):
   A  subject    code handles one particular hero: its hit, shot, traits, HP,
@@ -33,7 +34,9 @@ Classes (docs/research/seat-context.md):
 
 The classifier is rule-based (file role, enclosing function name, line
 pattern; first matching rule wins) and each row names the rule that decided
-it. hero_refs_audit.tsv (hand-checked sample, see --audit) measures it.
+it. hero_refs_audit.tsv is a hand-checked sample (`--audit 100 --seed 99`
+writes the unchecked sample hero_refs_sample.tsv): 92/100 correct; most
+errors are per-hero rules in RoomLogic/EncounterLogic counted as C.
 """
 import collections
 import hashlib
