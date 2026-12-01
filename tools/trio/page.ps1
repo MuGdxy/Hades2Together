@@ -80,6 +80,7 @@ function Get-TrioPanel {
         # Seat context switch and counters (D047 P1): shown once the server probe reports them.
         seatContext = if ($fp.Contains('seatCtx')) { $fp.seatCtx } else { '未提供' }
         isolation = Get-TrioIsolation $info
+        config = Get-TrioConfigView $info
     }
 }
 
@@ -91,14 +92,15 @@ function Get-TrioPageWords($Query) {
         'mouse' { if ($Query.Count -eq 2 -and $Query.on -cin 'on', 'off') { return @('mouse', 'passthrough', $Query.on) } }
         'reload' { if ($Query.Count -eq 1) { return @('reload') } }
         'recover' { if ($Query.Count -eq 1) { return @('recover') } }
+        'config' { if ($Query.Count -eq 3 -and $Query.key -cin 'exitVoteSeconds', 'roomSyncTimeout') { return @('config', 'set', $Query.key, $Query.value) } }
     }
-    throw 'Use op=reset[&target=safe] | enter&map=<map> | latency&seat=1|2|all&rtt=<ms>&jitter=<ms> | mouse&on=on|off | reload | recover.'
+    throw 'Use op=reset[&target=safe] | enter&map=<map> | latency&seat=1|2|all&rtt=<ms>&jitter=<ms> | mouse&on=on|off | reload | recover | config&key=<exitVoteSeconds|roomSyncTimeout>&value=<s>.'
 }
 
 # A page button: the same backend as the CLI. Only reload needs the lock
 # (D051): the page takes it for that one action and fails at once when a task holds it.
 function Invoke-TrioPageAction([string[]]$Words) {
-    if ($Words[0] -cne 'reload') { return [ordered]@{ action = $Words -join ' '; result = Invoke-TrioAction $Words } }
+    if ($Words[0] -cnotin 'reload', 'config') { return [ordered]@{ action = $Words -join ' '; result = Invoke-TrioAction $Words } }
     $store = Get-TrioStore
     $lock = Enter-TrioLock $store 'page' 0 $PID $null
     $saved = $env:H2T_TRIO_LOCK; $savedRepo = $env:H2T_TRIO_REPO

@@ -113,6 +113,9 @@ try {
         if ($name -cin 'server', 'authority') { Check ($files.Contains('dual_god.lua') -and $files.Contains('dual_reset.lua')) "$name gets the authority helpers" }
         else { Check (!$files.Contains('dual_god.lua')) "$name has no authority helpers" }
     }
+    Check ($configs.server -match 'config.exitVoteSeconds = 1\n' -and $configs.guest1 -notmatch 'exitVoteSeconds') 'server: test exit vote 1 s'
+    $over = [Text.Encoding]::UTF8.GetString((Get-DualPluginFiles $repo 'server' 27780 $true 'test' ([ordered]@{ exitVoteSeconds = 2.5; roomSyncTimeout = 7 }))['config.lua'])
+    Check ($over -match 'config.exitVoteSeconds = 2.5\n' -and $over -match 'config.roomSyncTimeout = 7\n') 'server: config overrides (trio config set)'
     Check ($configs.server -match 'config.role = "serve"\n' -and $configs.server -match 'allowWatch = true' -and $configs.server -match 'playerPort = 27780') 'server: serve, allowWatch, 27780'
     Check ($configs.guest1 -match 'role = "play"' -and $configs.guest1 -match 'playerName = "Guest1"' -and $configs.guest1 -match 'playerPort = 27781' -and $configs.guest1 -match 'guestView = true') 'guest1: play, Guest1, relay 27781, guest view'
     Check ($configs.guest2 -match 'playerName = "Guest2"' -and $configs.guest2 -match 'playerPort = 27782' -and $configs.guest2 -match 'guestView = true') 'guest2: Guest2, relay 27782, guest view'

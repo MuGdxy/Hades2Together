@@ -281,7 +281,7 @@ function Invoke-TrioReload($Info) {
     $started = [DateTime]::UtcNow
     $written = [ordered]@{}
     foreach ($name in $script:TrioNames) {
-        $files = Get-DualPluginFiles $repo $name $port $true $build
+        $files = Get-DualPluginFiles $repo $name $port $true $build (Get-TrioConfig)
         $written[$name] = @(Write-DualPluginFiles (Get-DualPluginPath $Info $name) $files)
     }
     [IO.File]::WriteAllText((Join-Path (Get-TrioStore) 'build.json'), ([ordered]@{ branch = $git.branch; commit = $build; repo = $repo
@@ -380,6 +380,32 @@ function Get-TrioFingerprint($Info) {
     return $result
 }
 
+# ---------------------------------------------------------------- config ----
+# Configurable durations of the server (D039/D036): <store>\config.json holds
+# the test overrides on top of the package defaults (exitVoteSeconds = 1);
+# trio config set writes it and reloads (src/main.lua rereads these keys).
+$script:TrioConfigKeys = @('exitVoteSeconds', 'roomSyncTimeout')
+
+function Get-TrioConfig {
+    $path = Join-Path (Get-TrioStore) 'config.json'
+    $settings = [ordered]@{}
+    $text = Read-DualText $path
+    if ($text) { ($text | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $settings[$_.Name] = [double]$_.Value } }
+    return $settings
+}
+
+function Get-TrioConfigView($Info) {
+    $fp = Read-DualFields ((Read-DualText "$(Get-TrioProfile $Info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')
+    $staged = Read-DualText "$(Get-DualPluginPath $Info 'server')\config.lua"
+    $overrides = Get-TrioConfig
+    $rows = [ordered]@{}
+    foreach ($key in $script:TrioConfigKeys) {
+        $file = if ($staged -cmatch "(?m)^config\.$key = (\S+)") { $Matches[1] } else { 'default (src/config.lua)' }
+        $rows[$key] = [ordered]@{ effective = $fp[$key]; packageFile = $file; override = $overrides[$key] }
+    }
+    return $rows
+}
+
 # -------------------------------------------------------------------- run ----
 
 function Invoke-TrioRun([string[]]$Words) {
@@ -448,6 +474,21 @@ function Invoke-TrioAction([string[]]$Words) {
     switch -CaseSensitive ($op) {
         'run' { return Invoke-TrioRun $Words }
         'wait' { return Invoke-TrioWait $Words }
+        'config' {
+            if ($Words.Count -eq 1) { return Get-TrioConfigView (Get-TrioInfo) }
+            if ($Words.Count -lt 4 -or $Words[1] -cne 'set' -or $Words[2] -cnotin $script:TrioConfigKeys) { throw "Use trio config | trio config set <$($script:TrioConfigKeys -join '|')> <seconds> [--owner <task>]." }
+            $value = ConvertTo-TrioNumber $Words[3] 0.1 600 $Words[2]
+            $store = Get-TrioStore
+            $path = Join-Path $store 'config.json'
+            $before = Read-DualText $path
+            $settings = Get-TrioConfig
+            $settings[$Words[2]] = $value
+            [IO.File]::WriteAllText($path, ($settings | ConvertTo-Json -Compress))
+            # Same backend as reload (and its lock): the staged config.lua changes, main.lua rereads it.
+            try { $reload = Invoke-TrioAction (@('reload') + @($Words | Select-Object -Skip 4)) }
+            catch { if ($before) { [IO.File]::WriteAllText($path, $before) } else { Remove-Item -LiteralPath $path }; throw }
+            return [ordered]@{ set = "$($Words[2])=$value"; reload = $reload.state; config = Get-TrioConfigView (Get-TrioInfo) }
+        }
         'lock' { return Get-TrioLockState (Get-TrioStore) }
         'prepare' {
             if ($Words.Count -gt 2) { throw 'Use trio prepare [Setup.exe].' }

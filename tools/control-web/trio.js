@@ -38,6 +38,9 @@ function renderTrio(r) {
     lines.push(`${name} 隔离：rejected=${dash(d.gateRejected)} persist=${dash(d.gatePersist)} platform=${dash(d.gatePlatform)} ` +
       `foreign=${dash(iso.viewLocalForeign)} sendRefused=${dash(iso.viewSendRefused)}`);
   }
+  for (const [key, c] of Object.entries(r.config ?? {})) {
+    lines.push(`配置 ${key}：生效=${dash(c.effective)}s 包内=${dash(c.packageFile)} 覆盖=${dash(c.override)}`);
+  }
   lines.push(`网页：${dash(r.web?.url)} 在线=${r.web?.online}`);
   return lines.join("\n");
 }
@@ -60,6 +63,7 @@ trioPanel?.addEventListener("click", async (event) => {
   if (op === "latency") query = { op, seat: document.getElementById("trioSeat").value,
     rtt: document.getElementById("trioRtt").value || "0", jitter: document.getElementById("trioJitter").value || "0" };
   if (op === "mouse-on" || op === "mouse-off") query = { op: "mouse", on: op === "mouse-on" ? "on" : "off" };
+  if (op === "config") query = { op, key: document.getElementById("trioConfigKey").value, value: document.getElementById("trioConfigValue").value };
   const buttons = [...trioPanel.querySelectorAll("button")];
   buttons.forEach((b) => { b.disabled = true; });
   trioBusy = true;
