@@ -1083,6 +1083,13 @@ function Game:EnforceAimMode()
   return Aim.enforce(rom.game, self.aimMode)
 end
 
+-- Turn a seat's unit to an input frame's aim before its press is sampled
+-- (hack/host_input.lua, hack/guest_input.lua). Counts in self.aimState.
+function Game:FaceUnit(id, angle)
+  self.aimState = self.aimState or {}
+  return Aim.face(rom.game, id, angle, self.aimState)
+end
+
 function Game:AimModeLine()
   return Aim.modeLine(self.aimMode, self.aimState)
 end

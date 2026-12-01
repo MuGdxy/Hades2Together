@@ -168,7 +168,7 @@ local function hostGame(g)
   function game:InputOwner() return slot, room, hero, 5 end
   function game:PrimaryAlive() return true end
   function game:InputAllowed() return true end
-  env.rom = { game = g }
+  function game:FaceUnit(id, angle) self.aimState = self.aimState or {}; return Aim.face(g, id, angle, self.aimState) end
   return game, submitted
 end
 
@@ -196,7 +196,6 @@ end)
 
 test("guest sampler: the seat's unit turns to the aim before the press", function()
   local g = stock()
-  env.rom = { game = g }
   local slot = { connected = true, connectionGeneration = 1 }
   local room, hero = {}, { ObjectId = 40 }
   local submitted = {}
@@ -205,6 +204,7 @@ test("guest sampler: the seat's unit turns to the aim before the press", functio
   local game = { session = { slots = { [2] = slot } } }
   function game:InputOwner() return slot, room, hero, 5 end
   function game:InputAllowed() return true end
+  function game:FaceUnit(id, angle) self.aimState = self.aimState or {}; return Aim.face(g, id, angle, self.aimState) end
   Guest.states(game)[2] = { seatId = 2, id = 77, slot = slot, load = 5, room = room, hero = hero, native = native,
     publication = 3, token = 1, connectionGeneration = 1, ready = true, actor = { ObjectId = 77 }, staffStatus = "equipped" }
   eq(Guest.submit(game, Messages.input(1, 2, -1, 0, 2, 1, 0, 4)), true)

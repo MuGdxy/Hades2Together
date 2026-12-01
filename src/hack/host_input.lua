@@ -153,10 +153,7 @@ function Host.submit(game, frame)
   if (sample.buttons ~= 0 or sample.moveX ~= 0 or sample.moveY ~= 0) and not game:InputAllowed() then
     return false, "stock input blocked"
   end
-  if angle then
-    game.aimState = game.aimState or {}
-    Aim.face(rom.game, state.id, angle, game.aimState)
-  end
+  if angle then game:FaceUnit(state.id, angle) end
   if not state.native.h2t_active_submit(state.token, sample.seq, sample.moveX, sample.moveY,
       sample.aimX, sample.aimY, sample.buttons) then
     return false, "native owner, sequence or sample refused"

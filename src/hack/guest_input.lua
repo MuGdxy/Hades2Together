@@ -234,10 +234,7 @@ function Guest.submit(game, frame)
   if sample.buttons >= Actions.bit("Attack2") and state.staffStatus ~= "equipped" and not checkStaff(game, state) then
     return false, state.staffStatus
   end
-  if angle then
-    game.aimState = game.aimState or {}
-    Aim.face(rom.game, state.id, angle, game.aimState)
-  end
+  if angle then game:FaceUnit(state.id, angle) end
   if not call(state.native, seat, "h2t_guest_submit", load, state.publication, state.token, sample.seq, sample.moveX, sample.moveY,
       sample.aimX, sample.aimY, sample.buttons) then return false, "secondary sample refused" end
   return true
