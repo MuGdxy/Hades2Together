@@ -1,5 +1,15 @@
 # 访客原生呈现可行性研究（D028）
 
+> **Lead 复核（2026-12-01，以本节为准）。** 下文 §1–§8 是研究者原稿，保留作证据索引；与本节冲突处以本节为准。依据是用户的联机要求：每人在自己的窗口里看到并操控同一个权威原版世界，按公网设计（D031），先在本机跑多客户端（D032），先做覆盖各类内容的可行性探针（D034）。
+>
+> 1. **引用修正。** `StartEncounter` 另有门遭遇入口 `RoomLogic.lua:789`；`SetupPreActivatedEnemies` 另有 `RoomLogic.lua:1500` 调用点。`EncounterLogic.lua:14-38` 的 Artemis 例子在 `IgnoreAI` setup 之后又 `thread(SetupAI, newUnit)`，只能说明 IgnoreAI 推迟了 AI，不能证明单位惰性。`SetupUnit` 在 `RoomLogic.lua:3465` 负责 `LoadPackages` 和语音库，不经 setup 的木偶遇到带 `LoadPackages` 的单位（Boss 等）时，访客端要自己加载资源包。`BlankObstacle + Melinoe_Mesh` 已用于名牌副本（`src/hack/nameplates.lua`），英雄木偶的剩余风险只在战斗片段、武器附件和镜头目标。
+> 2. **抑制本地模拟改为默认拒绝（取代 §2.2 的七个门禁黑名单）。** guest 模式下整体替换 `StartRoom`：只做地图、本地英雄宿主、镜头和输入初始化，不进入任何 encounter、奖励、出口、`PostCombatEvents` 或 RoomEvents。另外全局包装 `StartEncounter`、`SetupUnit`、`Kill`、`SpawnRoomReward`、`UnlockRoomExits`、`RequestSave`、`SaveCheckpoint` 一类写持久状态的入口，guest 模式下拒绝并计数，验收要求全部为 0。漏掉一个 `RoomEvents` 入口只会少一点演出，而不会悄悄开战或写档。
+> 3. **覆盖面（取代 §4 的“第二期”划分）。** 可行性探针按类别各验一个代表：单位（敌人、英雄）；世界物件状态（出口门锁/解锁、奖励物出现/消失、一个可破坏物）；敌方弹体和攻击预警；本席 HUD（HP、魔力）；一个交互 UI（祝福选择：权威给出本席选项，访客在自己窗口里用原版界面选，选择经 CLI 同一后端回到权威，按用户“UI 只做呈现、逻辑可无界面调用”的边界）。任何一类卡死都要在这一阶段暴露。
+> 4. **动画与特效优先走 Lua 可见事件，原生读取器只补缺。** 原生片段读取器绑定 exe 哈希，游戏一更新就失效。先在权威端包装 `SetAnimation`、`CreateAnimation`、`StopAnimation`、`CreateProjectileFromUnit`、`FireWeaponFromUnit`、`SetAlpha`、`SetScale`、`SetColor` 等 Lua 入口记录事件，量化一段真实战斗中能覆盖的片段比例；引擎内部驱动的片段（移动、武器动作）才考虑原生读取。
+> 5. **本席角色用访客本地原版英雄做预测（取代 §2.3 的“隐藏冻结本地英雄”）。** 见 §10。
+> 6. **快照 v2 与轨迹格式** 见 §9，为后续实现的固定接口。
+
+
 结论：**有条件可行，推荐“同房间 + 真实 Thing 木偶 + 完整权威快照 + 本地模拟硬抑制”路线。** 不再尝试无宿主模型；敌人优先用未经 `SetupUnit` 的 `SpawnUnit`，英雄优先用带 `Melinoe_Mesh` 的装饰 `SpawnObstacle`。在首个实机探针证明木偶确实不进入玩法、动画可接受、英雄模型可完整播放之前，不应接入正式 `ApplySnapshot`。
 
 证据版本为 Steam Ship v1.143476；旧原生探针及哈希见 `docs/blockers.md:20-26`。下文“未证实”均表示源码足以提出候选，但尚无本版本实机结果。
@@ -218,3 +228,56 @@ LockCamera({ Id = ownPuppetId, Duration = 0, Retarget = true })
 | 完整快照在大量敌人/弹体时超限 | 逐对象长键名、30+ 敌人及大量 projectile | 用录制的大房间离线编码；接近 64 KiB 前先字典化和拆 actor/projectile 通道。 |
 
 最大的三个未证实点是：① 未经 `SetupUnit` 的 Brawler 是否在零售实机中既可完整渲染又绝对惰性；② 骨骼动画是否存在可用 seek，以及无 seek 时 10 秒相位误差；③ `BlankObstacle + Melinoe_Mesh` 是否能稳定播放完整英雄战斗片段、附件并作为持续镜头目标。
+
+## 9. 快照 v2 与轨迹格式（lead 定稿，后续实现的固定接口）
+
+权威到每个访客有两类消息，都走现有 `Codec` 和 TCP 分帧：
+
+```lua
+-- 完整状态，20 Hz。键名短，减少重复（见 §5.3）。
+{ t = "snap2", v = 2, tick = 1234, time = 61.85,          -- time：权威游戏秒，插值用
+  room = { name = "F_Combat01", inst = 7,                  -- inst：权威地图加载序号；变化即全部重建
+           exits = false, combat = true },
+  ack  = { [1] = 880, [2] = 412 },                         -- 每席最后一个已应用的输入 seq（§10 对账用）
+  ents = {                                                 -- 当前可见的全部实体
+    { k = "7:3", id = 40211, c = "hero", n = "_PlayerUnit", s = 2,   -- k：房间实例:首见序号；c：hero|unit|obj|proj
+      x = 1520.0, y = 830.5, a = 270.0, vx = 0, vy = 0,
+      hp = 30, mhp = 30, al = true, vis = 1.0, sc = 1.0 },
+    { k = "7:9", id = 40388, c = "unit", n = "Brawler", x = 0, y = 0, a = 90, hp = 255, mhp = 255, al = true },
+    { k = "7:12", id = 557401, c = "obj", n = "ExitDoor", st = "locked" },
+  },
+  hud = { [2] = { hp = 30, mhp = 30, mp = 60, mmp = 60 } },  -- 本席 HUD 所需字段，按席
+}
+
+-- 一次性事件，可靠有序，带产生它的 tick；访客在插值时间轴到达该 tick 时播放。
+{ t = "ev2", v = 2, tick = 1235, list = {
+    { k = "anim", e = "7:9", clip = "Enemy_Brawler_Attack", sp = 1.0 },
+    { k = "fx",   e = "7:9", name = "BrawlerSwipeFx", g = "FX_Standing_Top" },     -- 或用 x/y 代替 e
+    { k = "proj", p = "7:p41", n = "BrawlerShockwave", o = "7:9", x = 0, y = 0, a = 90, spd = 900, rng = 600 },
+    { k = "pend", p = "7:p41" },
+    { k = "dmg",  e = "7:3", amt = 12, crit = false },
+    { k = "ui",   s = 2, kind = "boon", op = "7/1/1", opts = { "PoseidonWeaponBoon", "PoseidonSpecialBoon" } },
+} }
+```
+
+- 实体键 `k` 由权威在本房间实例首次见到该对象时分配，访客按 `k` 而不是原生 `id` 维护木偶，防止 ID 复用串线。`room.inst` 变化时访客销毁全部木偶并重建。
+- 访客对远端实体按 `time` 插值，渲染时间落后最新快照约 2 个周期；对本席英雄走 §10 预测。
+- `anim` 事件来自权威端包装的 Lua 动画入口（复核第 4 点）。Lua 层看不到的片段，在探针量化覆盖率后再决定是否加原生读取字段 `an = { clip, t }`。
+- 弹体按 `proj`/`pend` 事件生成和结束，访客端在木偶层沿 `a`、`spd` 外推，只做显示。
+- 版本：`v = 2` 与现有 `snapshot` 并存，访客在 hello 里声明支持的版本；未声明的旧客户端继续收 v1。
+
+**轨迹文件就是录下来的权威 → 单个访客字节流**：文件头一行 `H2T-TRACE 2 <seat> <起始 tick>`，之后逐条为现有 TCP 帧（长度前缀 + Codec 字节），外加每帧的接收时间戳（毫秒）。回放器按时间戳把这些帧喂进访客真实的连接处理路径，所以回放验证的就是线上路径。
+
+## 10. 本席角色预测（D031：按公网设计）
+
+不再隐藏冻结访客本地的 `_PlayerUnit`，而是让它成为本席角色的预测体：
+
+1. **本地原版操作**：访客的物理输入照常驱动本地英雄。移动、冲刺、武器动作和自身弹体由本地原版引擎立即呈现，碰撞也用同一张地图，延迟为 0。同一份输入带 `seq` 发给权威（现有 `Messages.input` 已有 `seq`）。
+2. **本地无战斗后果**：本地没有敌人（木偶不在 `EnemyTeam`、不拦弹、不可受击），本地英雄无敌，本地弹体打不中任何东西；guest 门禁（复核第 2 点）保证不发奖、不开门、不写档。HP 和魔力的显示以权威 `hud` 为准。
+3. **对账**：访客记录每个 `seq` 发送时本地英雄的位置。快照带回 `ack[本席]` 和权威位置后，比较该 `seq` 时刻的本地位置。误差小于阈值时在约 100 ms 内平滑修正；超过阈值，或权威判定本席被击退、眩晕、拉拽、倒地、进入菜单时，直接瞬移到权威位置，必要时用 `FreezePlayerUnit` 暂停本地控制，直到权威恢复。
+4. **装备同步**：本席武器、形态和祝福在进房和变化时由权威下发，访客以 guest 门禁保护的方式在本地英雄上复现，只为让本地动作预测和权威一致。首探针只用默认武器、不带祝福。
+5. **他席英雄**：仍用 `BlankObstacle + Melinoe_Mesh` 木偶，按快照插值，动作按 `anim` 事件播放。
+
+探针要量化：在本机双实例上人为注入 0 / 50 / 100 / 150 ms 往返延迟，执行一段固定的 30 秒输入脚本，记录本地预测位置和权威位置的误差分布、修正次数和瞬移次数。
+
+这条路线同时绕开了 §2.3 的“冻结后 `IsControlDown` 是否还能采样”问题，因为本地英雄本来就不冻结。新增风险：本地英雄的武器动作会触发本地 Lua 事件（例如命中回调、魔力消耗），必须确认 guest 门禁下这些都只影响本地显示。
