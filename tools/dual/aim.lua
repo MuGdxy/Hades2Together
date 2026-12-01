@@ -10,15 +10,19 @@
 --   readback, how many steps it was seen true (`trueSteps`, must stay 0
 --   after the first H2T step) and the product line `Game:AimModeLine()`.
 -- dual-ownfire.tsv (guest only): one line per local stock fire of the own
---   seat hero, `fire <socket.gettime> <localFacing> <authorityFacing> <fired>`,
---   localFacing = stock GetAngle of the local hero at the step the stock
---   WeaponsFiredRecord sum grew, authorityFacing = the seat's snap2 `a` the
---   own seat last saw (client/own_seat.lua own.authA).
+--   seat hero, written SETTLE seconds after it:
+--   `fire <socket.gettime> <facingAtCount> <authorityFacing> <fired> <facingSettled>`,
+--   facingAtCount = stock GetAngle of the local hero at the step the stock
+--   WeaponsFiredRecord sum grew (live: this can still be the facing before
+--   the fire's own turn), facingSettled = GetAngle SETTLE seconds later
+--   (the staff swing blocks movement, so the swing keeps it),
+--   authorityFacing = the seat's snap2 `a` the own seat last saw
+--   (client/own_seat.lua own.authA).
 
-local Aim = {}
+local Aim = { SETTLE = 0.1 }
 
 function Aim.new()
-  return { nextState = 0, steps = 0, trueSteps = 0, fired = nil, fires = 0 }
+  return { nextState = 0, steps = 0, trueSteps = 0, fired = nil, fires = 0, pending = {} }
 end
 
 -- The stock value, or nil when it cannot be read.
@@ -67,15 +71,27 @@ function Aim.step(state, g, root, now, opts)
     local fired = Aim.firedCount(g)
     if state.fired and fired > state.fired then
       state.fires = state.fires + 1
-      local a, auth = Aim.facing(g), opts.own.authA
-      local out = io_.open(root .. "dual-ownfire.tsv", "a")
-      if out then
-        out:write(("fire\t%.3f\t%s\t%s\t%d\n"):format(opts.clock or now, a and ("%.1f"):format(a) or "none",
-          type(auth) == "number" and ("%.1f"):format(auth) or "none", fired))
-        out:close()
-      end
+      -- Wall clock when given (os.clock is process CPU time in game).
+      state.pending[#state.pending + 1] = { at = opts.clock or now, clock = opts.clock or now, a = Aim.facing(g),
+        auth = opts.own.authA, fired = fired }
     end
     state.fired = fired
+    local keep = {}
+    for _, f in ipairs(state.pending) do
+      if (opts.clock or now) - f.at >= Aim.SETTLE then
+        local settled = Aim.facing(g)
+        local out = io_.open(root .. "dual-ownfire.tsv", "a")
+        if out then
+          out:write(("fire\t%.3f\t%s\t%s\t%d\t%s\n"):format(f.clock, f.a and ("%.1f"):format(f.a) or "none",
+            type(f.auth) == "number" and ("%.1f"):format(f.auth) or "none", f.fired,
+            settled and ("%.1f"):format(settled) or "none"))
+          out:close()
+        end
+      else
+        keep[#keep + 1] = f
+      end
+    end
+    state.pending = keep
   end
   if now >= state.nextState then
     state.nextState = now + 0.5

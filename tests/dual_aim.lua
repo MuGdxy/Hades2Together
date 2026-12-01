@@ -41,18 +41,25 @@ eq(files["R\\dual-aim-state.txt"], "useMouse=false steps=3 trueSteps=1 fires=0 a
 eq(sets, 0, "the probe never sets a config option")
 eq(files["R\\dual-ownfire.tsv"], nil, "no fire log without own")
 
--- Guest: a growth of WeaponsFiredRecord logs the local facing and the
--- authority facing the own seat last saw.
+-- Guest: a growth of WeaponsFiredRecord logs, SETTLE (0.1) wall seconds
+-- later, the facing at the count, the authority facing the own seat last saw
+-- and the settled facing.
 local guest, own = Aim.new(), { authA = 50 }
 Aim.step(guest, g, "G\\", 2.0, { io = fakeIo, own = own, clock = 100.5 })
 eq(files["G\\dual-ownfire.tsv"], nil, "first step: baseline only")
 g.CurrentRun.WeaponsFiredRecord.WeaponStaffSwing = 3
 Aim.step(guest, g, "G\\", 2.05, { io = fakeIo, own = own, clock = 100.55 })
-eq(files["G\\dual-ownfire.tsv"], "fire\t100.550\t45.0\t50.0\t3\n", "fire line")
-own.authA, angle = nil, 400
+eq(files["G\\dual-ownfire.tsv"], nil, "not settled yet")
+angle = 60 -- the fire's own turn lands after the count
+own.authA = nil
 g.CurrentRun.WeaponsFiredRecord.WeaponStaffSwing2 = 1
-Aim.step(guest, g, "G\\", 2.1, { io = fakeIo, own = own, clock = 100.6 })
-eq(files["G\\dual-ownfire.tsv"], "fire\t100.550\t45.0\t50.0\t3\nfire\t100.600\t40.0\tnone\t4\n", "second fire")
+Aim.step(guest, g, "G\\", 2.1, { io = fakeIo, own = own, clock = 100.60 })
+eq(files["G\\dual-ownfire.tsv"], nil, "0.05 s: still pending")
+angle = 400
+Aim.step(guest, g, "G\\", 2.2, { io = fakeIo, own = own, clock = 100.66 })
+eq(files["G\\dual-ownfire.tsv"], "fire\t100.550\t45.0\t50.0\t3\t40.0\n", "first settled")
+Aim.step(guest, g, "G\\", 2.3, { io = fakeIo, own = own, clock = 100.71 })
+eq(files["G\\dual-ownfire.tsv"], "fire\t100.550\t45.0\t50.0\t3\t40.0\nfire\t100.600\t60.0\tnone\t4\t40.0\n", "second fire")
 eq(guest.fires, 2, "fires")
 
 print("dual_aim ok")

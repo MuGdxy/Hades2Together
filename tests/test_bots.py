@@ -270,7 +270,9 @@ class AimTest(unittest.TestCase):
 
     def test_parse_fire(self):
         self.assertEqual(bots.parse_fire("fire\t100.250\t45.0\tnone\t7\n"),
-                         {"utc": 100.25, "local": 45.0, "authority": None, "fired": 7.0})
+                         {"utc": 100.25, "local": 45.0, "atCount": 45.0, "authority": None, "fired": 7.0})
+        # The settled facing (6th field) is the local facing when present.
+        self.assertEqual(bots.parse_fire("fire\t1.0\t10.0\t50.0\t3\t48.0")["local"], 48.0)
         self.assertIsNone(bots.parse_fire("bogus\t1"))
 
     def test_tally_aim_and_local_pairing(self):
@@ -281,15 +283,21 @@ class AimTest(unittest.TestCase):
         row = tally.fired({"o": "h2", "a": 2.0, "n": "P"}, {"h2": 2}, heroes, enemies, {2: "e"}, 1.0, 100.0)
         self.assertEqual(row["diffAim"], 2.0)
         self.assertEqual(row["diff"], 88.0)
-        self.assertIsNone(tally.local_fire(200.0, 10.0))  # nothing within the window
-        pair = tally.local_fire(99.9, 80.0)
-        self.assertEqual(pair["diffLocal"], 10.0)  # local facing vs the authority facing 90
-        self.assertEqual(pair["localDt"], -0.1)
-        self.assertIsNone(tally.local_fire(100.0, 80.0))  # each shot pairs once
+        tally.local_fire({"utc": 200.0, "local": 10.0})  # nothing within the window
+        tally.local_fire({"utc": 99.7, "local": 10.0})   # further than the next one
+        tally.local_fire({"utc": 99.95, "local": 80.0})  # nearest: pairs
         summary = tally.summary(2)
+        row = tally.rows[2][0]
+        self.assertEqual(row["diffLocal"], 10.0)  # local facing vs the authority facing 90
+        self.assertEqual(row["localDt"], -0.05)
         self.assertEqual(summary["aim"]["median"], 2.0)
         self.assertEqual(summary["local"]["n"], 1)
         self.assertEqual(tally.unpaired_local, 2)
+        # A later shot nearer to the early fire: global nearest-first pairing.
+        tally.fired({"o": "h2", "a": 2.0, "n": "P"}, {"h2": 2}, heroes, enemies, {2: "e"}, 1.0, 99.72)
+        tally.summary(2)
+        self.assertEqual(tally.rows[2][1]["localDt"], -0.02)
+        self.assertEqual(tally.unpaired_local, 1)
 
     def test_skew_turns_attack_stick_only(self):
         p = policy.Params(skew=90.0, aim_gate=False)

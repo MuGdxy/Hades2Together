@@ -295,7 +295,8 @@ def percentile(values, q: float):
 
 
 def parse_fire(line: str):
-    """A dual-ownfire.tsv line: fire <utc> <localFacing> <authorityFacing> <fired>."""
+    """A dual-ownfire.tsv line: fire <utc> <facingAtCount> <authorityFacing> <fired> [<facingSettled>].
+    `local` is the settled facing when present (tools/dual/aim.lua)."""
     parts = line.rstrip("\r\n").split("\t")
     if len(parts) < 5 or parts[0] != "fire":
         return None
@@ -308,7 +309,10 @@ def parse_fire(line: str):
     utc = num(parts[1])
     if utc is None:
         return None
-    return {"utc": utc, "local": num(parts[2]), "authority": num(parts[3]), "fired": num(parts[4])}
+    at_count = num(parts[2])
+    settled = num(parts[5]) if len(parts) > 5 else None
+    return {"utc": utc, "local": settled if settled is not None else at_count, "atCount": at_count,
+            "authority": num(parts[3]), "fired": num(parts[4])}
 
 
 class AimTally:
@@ -321,6 +325,7 @@ class AimTally:
         self.untargeted = {s: 0 for s in seats}
         self.aims = {s: None for s in seats}  # the aim (degrees) each seat sent last
         self.unpaired_local = 0
+        self.local_fires = []  # guest local fires (parse_fire), paired in pair_local
 
     def fired(self, event: dict, hero_keys: dict, heroes: dict, enemies: dict, targets: dict, t: float,
               utc: float | None = None):
@@ -347,29 +352,43 @@ class AimTally:
         self.rows[seat].append(row)
         return row
 
-    def local_fire(self, utc: float, local_facing, seat: int = 2, window: float = 0.6):
-        """Pair a guest local fire (dual-ownfire.tsv) with the nearest
-        unpaired authority shot of the seat within `window` seconds; the
-        difference is the local facing against the authority seat facing
-        (snap2 `a`, else the projectile angle)."""
-        best = None
-        for r in self.rows.get(seat, []):
-            if r.get("utc") is None or "localFacing" in r:
+    def local_fire(self, fire: dict):
+        self.local_fires.append(fire)
+
+    def pair_local(self, seat: int = 2, window: float = 0.6):
+        """Pair the guest local fires (dual-ownfire.tsv) with the authority
+        shots of the seat: globally nearest |dt| first, each shot and each
+        fire at most once, |dt| <= window. The difference is the local facing
+        against the authority seat facing (snap2 `a`, else the projectile
+        angle). Recomputed from scratch on every call."""
+        rows = self.rows.get(seat, [])
+        for r in rows:
+            for k in ("localFacing", "localDt", "diffLocal", "diffLocalProj"):
+                r.pop(k, None)
+        cands = []
+        for i, f in enumerate(self.local_fires):
+            if f.get("local") is None:
                 continue
-            dt = abs(r["utc"] - utc)
-            if dt <= window and (best is None or dt < abs(best["utc"] - utc)):
-                best = r
-        if best is None or local_facing is None:
-            self.unpaired_local += 1
-            return None
-        auth = best["facing"] if best["facing"] is not None else best["projAngle"]
-        best["localFacing"] = round(local_facing, 1)
-        best["localDt"] = round(utc - best["utc"], 3)
-        best["diffLocal"] = round(policy.angle_diff(local_facing, auth), 1)
-        best["diffLocalProj"] = round(policy.angle_diff(local_facing, best["projAngle"]), 1)
-        return best
+            for j, r in enumerate(rows):
+                if r.get("utc") is not None and abs(r["utc"] - f["utc"]) <= window:
+                    cands.append((abs(r["utc"] - f["utc"]), i, j))
+        used_f, used_r = set(), set()
+        for _, i, j in sorted(cands):
+            if i in used_f or j in used_r:
+                continue
+            used_f.add(i)
+            used_r.add(j)
+            f, r = self.local_fires[i], rows[j]
+            auth = r["facing"] if r["facing"] is not None else r["projAngle"]
+            r["localFacing"] = round(f["local"], 1)
+            r["localDt"] = round(f["utc"] - r["utc"], 3)
+            r["diffLocal"] = round(policy.angle_diff(f["local"], auth), 1)
+            r["diffLocalProj"] = round(policy.angle_diff(f["local"], r["projAngle"]), 1)
+        self.unpaired_local = len(self.local_fires) - len(used_f)
 
     def summary(self, seat) -> dict:
+        if seat == 2 and self.local_fires:
+            self.pair_local(seat)
         rows = self.rows.get(seat, [])
         diffs = [r["diff"] for r in rows]
 
@@ -592,8 +611,8 @@ def run(args) -> int:
             for line in fires_tail.lines() if fires_tail else []:
                 f = parse_fire(line)
                 if f:
-                    pair = aim.local_fire(f["utc"], f["local"])
-                    aim_log.write(json.dumps({"localFire": f, "paired": pair}) + "\n")
+                    aim.local_fire(f)
+                    aim_log.write(json.dumps({"localFire": f}) + "\n")
             for line in hits_tail.lines():
                 h = parse_hit(line)
                 if h:
@@ -651,6 +670,9 @@ def run(args) -> int:
             if h:
                 tally.hit(h)
         final = status(time.monotonic(), final=True)
+        for s in seats:
+            for r in aim.rows.get(s, []):
+                aim_log.write(json.dumps({"final": r}) + "\n")
         write_json(state_path, final)
         timeline.write(json.dumps({"final": final}) + "\n")
         timeline.close()
