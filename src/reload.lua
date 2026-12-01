@@ -188,6 +188,8 @@ local function frame()
   if playerClient and playerClient.view and active.View then
     local g = rom.game
     local room = g.CurrentRun and g.CurrentRun.CurrentRoom
+    playerClient.view.puppets.report = playerClient.view.puppets.report
+      or function(text) rom.log.info("[H2T-puppet] " .. text) end
     local loading = gateState and gateState.following
     local updated, reason = pcall(active.View.update, playerClient.view, g, now, playerClient.seat,
       gameState:HeroId(), not loading and room and room.Name or nil)

@@ -172,7 +172,7 @@ function Invoke-ViewAction([string[]]$Words) {
             $info = Get-DualCurrent
             $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             $path = "$(Get-ViewGuestProfile $info)\view-probe.txt"
-            [IO.File]::WriteAllText("$path.tmp", "$id $($Words[1..($Words.Count - 1)] -join ' ')`n")
+            [IO.File]::WriteAllText("$path.tmp", "$id $($Words -join ' ')`n")
             Move-Item -LiteralPath "$path.tmp" -Destination $path -Force
             return [ordered]@{ queued = $id; line = ($Words -join ' ') }
         }

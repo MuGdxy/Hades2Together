@@ -28,6 +28,7 @@ local function present(g, id)
 end
 
 local function try(state, label, fn, args)
+  if state.report then state.report(label) end
   if type(fn) ~= "function" then
     state.failures[label] = "missing"
     return false
@@ -53,7 +54,9 @@ function Puppet.isolate(state, g, id, unit)
     { DestinationId = id, Property = "StopsProjectiles", Value = false })
   done.teams = try(state, "RemoveFromGroup", g.RemoveFromGroup, { Id = id, Names = Puppet.TEAMS })
   done.useable = try(state, "UseableOff", g.UseableOff, { Id = id })
-  done.invulnerable = try(state, "SetInvulnerable", g.SetInvulnerable, { Id = id })
+  -- SetInvulnerable is a unit action: on an obstacle (BlankObstacle) the
+  -- retail engine crashes in Thing::RunScriptAction. Obstacles take no damage.
+  if unit then done.invulnerable = try(state, "SetInvulnerable", g.SetInvulnerable, { Id = id }) end
   return done
 end
 
@@ -88,6 +91,8 @@ local function create(state, g, ent, anchor)
   end
   local x, y = ent.x or 0, ent.y or 0
   local id
+  -- Creation is rare; the log line orders native calls before any engine fault.
+  if state.report then state.report(("spawn k=%s c=%s n=%s"):format(ent.k, ent.c, tostring(ent.n))) end
   if ent.c == "unit" then
     loadPackages(state, g, ent.n)
     id = g.SpawnUnit({ Name = ent.n, Group = "Standing", DestinationId = anchor })
@@ -107,6 +112,7 @@ local function create(state, g, ent, anchor)
   state.byId[id] = p
   state.spawned = state.spawned + 1
   p.isolation = Puppet.isolate(state, g, id, ent.c == "unit")
+  if state.report then state.report(("spawned k=%s id=%d"):format(ent.k, id)) end
   if ent.c == "hero" then Puppet.anim(state, g, p, "MelinoeIdle") end
   return p
 end
