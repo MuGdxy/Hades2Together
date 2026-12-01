@@ -239,6 +239,15 @@ H2T 自身的代码，在任务之外（静止值即首席）读 `CurrentRun.Her
 
 `detect=shape`：测试探针 `dual_seatctx.lua` 包装了 `dispatch`，模块按 §5 降级为调用形状识别。
 
+访客席倒地与 D026（`tools/seatctx/p2-down.ps1`，`trio run --owner p2 --expect 10m ...`）。run9（作业 JxNGF4GeD9IV，h2t-development 0be8f36 合入后，视频 `videos/p2-20261202-004357-470126.mp4`）：
+
+| 测试 | 前态（如何创造） | 动作 | 后态读回（轮询） |
+| --- | --- | --- | --- |
+| D1 访客席倒地 | `env clear`（房里无敌人）、`godkeep off`、`god all off`、席 2 领 ZeusWeaponBoon、`hp 2 1`、`hp 1 max` | `hurt 2 5`（原版 `Damage`，无攻击者） | `before=1 after=0 dead=true`，随后席 2 解绑；`run room=F_Combat03 handlingDeath=false hub=none primaryDown=false`（本夜继续）；首席 30/30 不变；两访客 `localRoom/viewRoom` 仍为 F_Combat03 |
+| D2 次房复活 | 席 2 倒下（D1 后态） | `enter F_Combat04` | 席 2 `hp=1/30 dead=false`，ZeusWeaponBoon 与最大生命保留；两访客进入 F_Combat04；不变量 0；存档目录哈希一致 |
+
+run8（视频 `videos/p2-20261202-004100-585216.mp4`）同样通过，但 `hurt` 在无必杀敌人时选到了房内 `SafeZone` 物件作攻击者；之后探针只从必杀敌人中选，没有就不带攻击者。
+
 过程中各轮（视频均已发布）：
 
 | 轮 | 结果 | 发现与处理 |
