@@ -318,8 +318,8 @@ end
 --   <id> drop             close this guest's connection (Play:step reconnects)
 --   <id> pause <seconds>  stop reading the socket that long (inputs still go out)
 -- net-test-reply.txt: <id> ok|err ...; net-test-state.txt (every 0.1 s): the
--- connection, the pause, the newest snap2 and the own seat's acks and errors
--- since the last drop.
+-- connection, the pause, the newest snap2 and the own seat's acks and the
+-- error stats of its current input run.
 do
   local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
   local netStep = Play.step
@@ -329,10 +329,11 @@ do
     if file then file:write(text, "\n"); file:close() end
   end
 
-  local function since(own, from)
-    local list, out = own and own.errors or {}, {}
-    local skip = math.max(0, #list - math.max(0, (own and own.samples or 0) - from))
-    for i = skip + 1, #list do out[#out + 1] = list[i] end
+  -- Error stats of the own seat's current run (each `trio input` script
+  -- starts a run and resets them, client/own_seat.lua Own.resetStats).
+  local function runStats(own)
+    local out = {}
+    for i, v in ipairs(own and own.errors or {}) do out[i] = v end
     table.sort(out)
     local function at(p) return #out > 0 and ("%.2f"):format(out[math.max(1, math.ceil(p * #out))]) or "none" end
     return #out, at(0.5), at(0.95), at(1)
@@ -352,7 +353,6 @@ do
         probe.id = id
         if verb == "drop" and self.client and self.connection == "joined" then
           probe.drops, probe.droppedAt, probe.dropConnects = probe.drops + 1, now, self.connects
-          probe.samplesAtDrop = self.own and self.own.samples or 0
           self.client:close()
           reply(("%s ok drop at=%.6f connects=%s"):format(id, now, tostring(self.connects)))
         elseif verb == "pause" and tonumber(arg) and self.client then
@@ -375,14 +375,14 @@ do
       probe.nextState = now + 0.1
       local own, view = self.own or {}, self.view or {}
       local stream = self.client and self.client.transport or {}
-      local n, median, p95, max = since(self.own, probe.samplesAtDrop or 0)
+      local n, median, p95, max = runStats(self.own)
       local errNow = "none"
       if own.localX and own.authX then
         errNow = ("%.2f"):format(math.sqrt((own.localX - own.authX) ^ 2 + (own.localY - own.authY) ^ 2))
       end
       local file = io.open(root .. "net-test-state.txt", "w")
       if file then
-        file:write(("id=%s connection=%s seat=%s connects=%s drops=%d droppedAt=%s pauses=%d paused=%s pausedAt=%s resumedAt=%s now=%.6f readBytes=%s highTick=%s newestAt=%s received=%s highInst=%s alignments=%s ownConnections=%s sentSeq=%s ack=%s lastAck=%s futureAcks=%s lastAction=%s errNow=%s errSinceDropN=%d errSinceDropMedian=%s errSinceDropP95=%s errSinceDropMax=%s skipped=%s\n"):format(
+        file:write(("id=%s connection=%s seat=%s connects=%s drops=%d droppedAt=%s pauses=%d paused=%s pausedAt=%s resumedAt=%s now=%.6f readBytes=%s highTick=%s newestAt=%s received=%s highInst=%s alignments=%s ownConnections=%s sentSeq=%s ack=%s lastAck=%s futureAcks=%s lastAction=%s errNow=%s run=%s runSamples=%d errMedian=%s errP95=%s errMax=%s smooth=%s snap=%s skipped=%s\n"):format(
           tostring(probe.id), tostring(self.connection), tostring(self.seat), tostring(self.connects), probe.drops,
           probe.droppedAt and ("%.6f"):format(probe.droppedAt) or "none", probe.pauses, tostring(paused),
           probe.pausedAt and ("%.6f"):format(probe.pausedAt) or "none",
@@ -390,7 +390,7 @@ do
           tostring(view.highTick), view.newestAt and ("%.6f"):format(view.newestAt) or "none", tostring(view.received),
           tostring(view.highInst), tostring(view.alignments), tostring(own.connections), tostring(own.sentSeq),
           tostring(own.ack), tostring(own.lastAck), tostring(own.futureAcks or 0), tostring(own.lastAction),
-          errNow, n, median, p95, max, tostring(own.skipped)))
+          errNow, tostring(own.run), n, median, p95, max, tostring(own.smoothed), tostring(own.snapped), tostring(own.skipped)))
         file:close()
       end
     end
