@@ -15,7 +15,8 @@ local function finite(value)
   return type(value) == "number" and value == value and math.abs(value) < math.huge
 end
 
-local View = { VERSION = Messages.VIEW, DELAY_PERIODS = 2, DEFAULT_PERIOD = 0.05, KEEP = 40, MAX_EVENTS = 8192, OFFSET_WINDOW = 20 }
+local View = { VERSION = Messages.VIEW, DELAY_PERIODS = 2, DEFAULT_PERIOD = 0.05, KEEP = 40, MAX_EVENTS = 8192, OFFSET_WINDOW = 20,
+  MAX_FRAME_ENTS = Messages.VIEW_LIMITS.frameEnts }
 
 -- Messages.validSnap2 plus what only the seat's client knows: ack and hud
 -- have one entry per seat of this session, entity keys are unique within a
@@ -40,13 +41,24 @@ end
 
 function View.new()
   return { snaps = {}, events = {}, puppets = Puppet.new(), received = 0, played = 0,
-    eventCounts = {}, deviation = { samples = 0 }, ui = {} }
+    eventCounts = {}, deviation = { samples = 0 }, ui = {}, instStart = {}, dropped = {} }
 end
 
--- Drops the buffered stream (a reconnect); puppets stay until the next room.
-function View.reset(view)
+local function drop(view, why, n)
+  view.dropped = view.dropped or {}
+  view.dropped[why] = (view.dropped[why] or 0) + (n or 1)
+end
+
+local function clearBuffer(view)
   view.snaps, view.events, view.offset, view.lastTime, view.alignedInst = {}, {}, nil, nil, nil
-  view.arrivals, view.rate = nil, nil
+  view.arrivals, view.rate, view.partial = nil, nil, nil
+end
+
+-- Drops the buffered stream (a reconnect: a new stream, so the order marks
+-- and any half-assembled frame go too); puppets stay until the next room.
+function View.reset(view)
+  clearBuffer(view)
+  view.highTick, view.highInst, view.instStart, view.errorTick = nil, nil, {}, nil
 end
 
 local function index(snap)
@@ -56,16 +68,40 @@ local function index(snap)
   return snap
 end
 
+local function same(a, b)
+  if type(a) ~= "table" or type(b) ~= "table" then return a == b end
+  for k, v in pairs(a) do if not same(v, b[k]) then return false end end
+  for k in pairs(b) do if a[k] == nil then return false end end
+  return true
+end
+
 -- Collects the parts of one tick; returns the whole snapshot once complete.
+-- Every part must repeat the same room, time, ack and hud; entity keys are
+-- unique across the parts and the whole frame holds at most MAX_FRAME_ENTS.
+-- A frame that breaks any of these is dropped as a whole.
 local function assemble(view, msg)
   if not msg.parts then return msg end
   local partial = view.partial
+  if partial and msg.tick < partial.tick then drop(view, "lateParts"); return nil end
   if not partial or partial.tick ~= msg.tick then
     if partial then view.droppedParts = (view.droppedParts or 0) + 1 end
-    partial = { tick = msg.tick, parts = msg.parts, got = {}, count = 0 }
+    partial = { tick = msg.tick, parts = msg.parts, got = {}, count = 0, ents = 0, first = msg }
     view.partial = partial
   end
+  local first = partial.first
   if partial.parts ~= msg.parts or partial.got[msg.part] then return nil end
+  if msg.time ~= first.time or not same(msg.room, first.room) or not same(msg.ack, first.ack)
+    or not same(msg.hud, first.hud) then
+    view.partial = nil
+    drop(view, "inconsistentParts")
+    return nil
+  end
+  partial.ents = partial.ents + #msg.ents
+  if partial.ents > View.MAX_FRAME_ENTS then
+    view.partial = nil
+    drop(view, "frameTooLarge")
+    return nil
+  end
   partial.got[msg.part], partial.count = msg, partial.count + 1
   if partial.count < partial.parts then return nil end
   view.partial = nil
@@ -73,25 +109,34 @@ local function assemble(view, msg)
   local seen = {}
   for part = 1, partial.parts do
     for _, ent in ipairs(partial.got[part].ents) do
-      if not seen[ent.k] then seen[ent.k] = true; whole.ents[#whole.ents + 1] = ent end
+      if seen[ent.k] then drop(view, "duplicateKey"); return nil end
+      seen[ent.k] = true
+      whole.ents[#whole.ents + 1] = ent
     end
   end
   view.assembled = (view.assembled or 0) + 1
   return whole
 end
 
--- Accepts a validated snap2 (or one part). Returns nil for a stale one.
+-- Accepts a validated snap2 (or one part). Returns nil for a stale one: a
+-- tick at or below the newest accepted frame (with or without a room) or a
+-- room instance below the newest one.
 function View.snapshot(view, msg, now)
-  local newestTick = view.snaps[#view.snaps] and view.snaps[#view.snaps].tick
-  if newestTick and msg.tick <= newestTick then return nil end
+  if view.highTick and msg.tick <= view.highTick then drop(view, "staleTick"); return nil end
+  if msg.room and view.highInst and msg.room.inst < view.highInst then drop(view, "staleInst"); return nil end
   msg = assemble(view, msg)
   if not msg then return true end
+  view.highTick = msg.tick
   -- No loaded authority room (loading, title): nothing to present.
   if not msg.room then view.noRoom = msg.tick; return true end
+  if not view.highInst or msg.room.inst > view.highInst then
+    view.highInst = msg.room.inst
+    view.instStart = view.instStart or {}
+    view.instStart[msg.room.inst] = msg.tick
+  end
   local snaps = view.snaps
   local newest = snaps[#snaps]
-  if newest and msg.tick <= newest.tick then return nil end
-  if newest and msg.time < newest.time then View.reset(view); snaps = view.snaps; newest = nil end
+  if newest and msg.time < newest.time then clearBuffer(view); snaps = view.snaps; newest = nil end
   snaps[#snaps + 1] = index(msg)
   if #snaps > View.KEEP then table.remove(snaps, 1) end
   view.received = view.received + 1
@@ -109,7 +154,15 @@ function View.snapshot(view, msg, now)
   return true
 end
 
+-- Events of a tick before a room instance started belong to a previous
+-- room: they are dropped, never played in the newer one.
+local function beforeInst(view, tick, inst)
+  local start = inst and view.instStart and view.instStart[inst]
+  return start ~= nil and tick < start
+end
+
 function View.events(view, msg)
+  if beforeInst(view, msg.tick, view.highInst) then drop(view, "lateEvents", #msg.list); return true end
   local queue = view.events
   for _, ev in ipairs(msg.list) do
     if #queue >= View.MAX_EVENTS then table.remove(queue, 1) end
@@ -196,8 +249,9 @@ local function recordDeviation(view, g, seat, heroId)
   for _, ent in ipairs(newest.ents) do
     if ent.c == "hero" and ent.s == seat then own = ent end
   end
+  if not own or not finite(own.x) or not finite(own.y) then return end
   local x, y = heroLocation(g, heroId)
-  if not own or not x then return end
+  if not x then return end
   local d = view.deviation
   local distance = math.sqrt((x - own.x) ^ 2 + (y - own.y) ^ 2)
   d.samples, d.last, d.tick = d.samples + 1, distance, newest.tick
@@ -238,6 +292,11 @@ end
 function View.align(view, g, snap, seat, heroId)
   if view.alignedInst == snap.room.inst then return end
   for _, ent in ipairs(snap.ents) do
+    if ent.c == "hero" and ent.s == seat and not (finite(ent.x) and finite(ent.y)) then
+      -- No authority position for this seat in this frame: no alignment.
+      view.ownMissing = (view.ownMissing or 0) + 1
+      return
+    end
     if ent.c == "hero" and ent.s == seat and type(heroId) == "number" and g.IdExists({ Id = heroId }) then
       g.Teleport({ Id = heroId, OffsetX = ent.x, OffsetY = ent.y })
       view.alignedInst, view.alignments = snap.room.inst, (view.alignments or 0) + 1
@@ -250,7 +309,22 @@ end
 -- Per draw frame. g is the game environment, now the local clock (seconds),
 -- localRoom the loaded local map (nil while a load runs). Returns the
 -- authority map name when the local map differs and must follow it.
-function View.update(view, g, now, seat, heroId, localRoom)
+-- names: seat -> authority display name (v1 snap heroes) for the seat labels.
+local update
+function View.update(view, g, now, seat, heroId, localRoom, names)
+  local newest = view.snaps[#view.snaps]
+  -- A frame that failed to draw is not drawn again: the same error once.
+  if newest and view.errorTick == newest.tick then
+    view.heldOnError = (view.heldOnError or 0) + 1
+    return
+  end
+  local ok, result = pcall(update, view, g, now, seat, heroId, localRoom, names)
+  if ok then return result end
+  view.errorTick, view.errors = newest and newest.tick, (view.errors or 0) + 1
+  error(result, 0)
+end
+
+update = function(view, g, now, seat, heroId, localRoom, names)
   view.seat = seat
   -- Without a seat (reconnecting) the own hero cannot be told from peers.
   if not seat then return end
@@ -263,16 +337,25 @@ function View.update(view, g, now, seat, heroId, localRoom)
   view.delay = newest.time - renderTime
   view.renderTick = a.tick + (b.tick - a.tick) * f
   -- The caller follows the authority room (Gate.follow) while this is set.
-  if localRoom ~= newest.room.name or a.room.name ~= newest.room.name then
+  if localRoom ~= newest.room.name then
     view.roomMismatch = newest.room.name .. "~=" .. tostring(localRoom)
     return newest.room.name
   end
   view.roomMismatch = nil
   -- Room-entry barrier (D036): the local map matches this authority room instance.
   if view.onRoom then view.onRoom(newest.room.inst, newest.room.name, g) end
+  -- The local map is already the newest one while the render time is still
+  -- in an earlier room: nothing to draw yet and nothing to follow.
+  if a.room.name ~= newest.room.name or a.room.inst ~= b.room.inst then
+    view.waitingRoom = (view.waitingRoom or 0) + 1
+    return
+  end
   local puppets = view.puppets
   if Puppet.room(puppets, g, a.room.inst) then view.pendingClip, view.alignedInst = nil, nil end
   View.align(view, g, newest, seat, heroId)
+  names = type(names) == "table" and names or {}
+  puppets.ownHero = heroId
+  Puppet.ownMarker(puppets, g, heroId, names[seat])
   for _, ent in ipairs(a.ents) do
     if ent.c ~= "proj" and not (ent.c == "hero" and ent.s == seat) and Puppet.drawable(ent) then
       local p = Puppet.ensure(puppets, g, ent, heroId)
@@ -281,6 +364,7 @@ function View.update(view, g, now, seat, heroId, localRoom)
         Puppet.place(puppets, g, p, x, y, angle)
         if ent.c == "obj" then Puppet.objectState(puppets, g, p, ent.st) end
         if ent.c == "hero" then
+          Puppet.label(puppets, g, p, names[ent.s])
           -- Hero locomotion is engine driven and has no Lua anim event: when the
           -- authority velocity starts or stops, Run/Idle follows. An anim event
           -- in between (an attack, a hit) keeps its clip until the next change.
@@ -302,7 +386,8 @@ function View.update(view, g, now, seat, heroId, localRoom)
   Puppet.sweep(puppets, g)
   local queue = view.events
   while queue[1] and queue[1].tick <= view.renderTick do
-    play(view, g, table.remove(queue, 1), renderTime)
+    local item = table.remove(queue, 1)
+    if beforeInst(view, item.tick, a.room.inst) then drop(view, "lateEvents") else play(view, g, item, renderTime) end
   end
   Puppet.moveProjectiles(puppets, g, renderTime)
   recordDeviation(view, g, seat, heroId)
@@ -321,6 +406,12 @@ function View.lines(view, g, lines)
   for kind, count in pairs(view.eventCounts) do counts[#counts + 1] = kind .. "=" .. count end
   table.sort(counts)
   lines[#lines + 1] = "viewEvents " .. (#counts > 0 and table.concat(counts, " ") or "none")
+  local drops = {}
+  for why, n in pairs(view.dropped or {}) do drops[#drops + 1] = why .. "=" .. n end
+  table.sort(drops)
+  lines[#lines + 1] = ("viewGuard highTick=%s highInst=%s waitingRoom=%d ownMissing=%d errors=%d heldOnError=%d drops=%s"):format(
+    tostring(view.highTick), tostring(view.highInst), view.waitingRoom or 0, view.ownMissing or 0, view.errors or 0,
+    view.heldOnError or 0, #drops > 0 and table.concat(drops, ",") or "none")
   local d = view.deviation
   lines[#lines + 1] = ("seatAlign count=%d inst=%s tick=%s"):format(view.alignments or 0,
     tostring(view.alignedInst), tostring(view.alignedTick))

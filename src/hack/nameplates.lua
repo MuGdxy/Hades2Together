@@ -184,4 +184,8 @@ function Nameplates.write(state, heroes, lines)
   end
 end
 
+-- The guest view (hack/puppet.lua) attaches the same label and arrow to its
+-- hero puppets and the local hero.
+Nameplates.addLabel, Nameplates.addArrow = addLabel, addArrow
+
 return Nameplates

@@ -3,8 +3,14 @@
 --   unit  SpawnUnit without SetupUnit: the stock model and animations, no Lua
 --         combat registration and no AI.
 --   hero  BlankObstacle with GrannyModel=Melinoe_Mesh (as the nameplate replica).
---   obj   a map object with the same native id is driven in place; any other
---         object (a reward) is a SpawnObstacle of its name.
+--   obj   a map object with the same native id and a readable, equal name is
+--         driven in place (made unusable and removed from the local gameplay
+--         registries); any other object (a reward) is a SpawnObstacle of its
+--         name when the stock data knows it, else a BlankObstacle.
+-- Resource names are checked against the stock data before they reach the
+-- engine: a unit only spawns when EnemyData or UnitSetData knows its name.
+-- Animation names cannot be checked in Lua (SJSON data); they only go to
+-- SetAnimation/CreateAnimation of view-owned Things and are counted.
 --   proj  a BlankObstacle playing the projectile graphic, moved along its
 --         angle and speed. Display only: no projectile is ever fired.
 -- Every spawned puppet is isolated: no unit collision, StopsProjectiles off,
@@ -13,6 +19,8 @@
 -- destroys them all; a new local map load forgets them (the scene unload
 -- already destroyed the Things and their ids may be reused).
 
+local Nameplates = import("hack/nameplates.lua")
+
 local Puppet = {}
 
 Puppet.HERO_SCALE = 0.7 -- same as the nameplate replica of Melinoe_Mesh
@@ -20,7 +28,33 @@ Puppet.TEAMS = { "EnemyTeam", "HeroTeam" }
 
 function Puppet.new()
   return { byKey = {}, byId = {}, loaded = {}, inst = nil, mapLoad = nil, mapState = nil,
-    spawned = 0, destroyed = 0, rebuilds = 0, failures = {} }
+    spawned = 0, destroyed = 0, rebuilds = 0, failures = {}, refused = {} }
+end
+
+local function refused(state, why)
+  state.refused = state.refused or {} -- a state from before a hot reload
+  state.refused[why] = (state.refused[why] or 0) + 1
+end
+
+-- A unit name the stock data defines (EnemyData or a UnitSetData set).
+function Puppet.knownUnit(g, name)
+  if type(name) ~= "string" then return false end
+  if type(g.EnemyData) == "table" and type(g.EnemyData[name]) == "table" then return true end
+  if type(g.UnitSetData) == "table" then
+    for _, set in pairs(g.UnitSetData) do
+      if type(set) == "table" and type(set[name]) == "table" then return true end
+    end
+  end
+  return false
+end
+
+-- An obstacle, loot or consumable name the stock data defines.
+function Puppet.knownObject(g, name)
+  if type(name) ~= "string" then return false end
+  for _, data in ipairs({ "ObstacleData", "LootData", "ConsumableData" }) do
+    if type(g[data]) == "table" and type(g[data][name]) == "table" then return true end
+  end
+  return false
 end
 
 local function present(g, id)
@@ -39,6 +73,19 @@ local function try(state, label, fn, args)
     return false
   end
   return true
+end
+
+-- A map object taken over by the view: not usable, in no local registry.
+function Puppet.disarm(state, g, id)
+  local done = try(state, "UseableOff", g.UseableOff, { Id = id })
+  local map = g.MapState
+  if type(map) == "table" then
+    for _, name in ipairs({ "ActiveObstacles", "RoomRequiredObjects" }) do
+      if type(map[name]) == "table" then map[name][id] = nil end
+    end
+  end
+  if type(g.LootObjects) == "table" then g.LootObjects[id] = nil end
+  return { useable = done }
 end
 
 -- Applies every isolation switch and records which ones the engine accepted.
@@ -74,11 +121,12 @@ local function spawnObstacle(g, name, x, y)
   return g.SpawnObstacle({ Name = name, Group = "Standing", LocationX = x, LocationY = y })
 end
 
+-- Only an existing local id whose name reads back equal to the authority's.
 local function nativeObject(state, g, ent)
   if not present(g, ent.id) or state.byId[ent.id] then return false end
-  if type(g.GetName) ~= "function" or not ent.n then return true end
+  if type(g.GetName) ~= "function" or type(ent.n) ~= "string" then return false end
   local ok, name = pcall(g.GetName, { Id = ent.id })
-  return not ok or name == nil or name == ent.n
+  return ok and name == ent.n
 end
 
 -- What an entity needs before it can be shown: a unit its stock name, a
@@ -96,9 +144,17 @@ local function create(state, g, ent, anchor)
     -- A map object: never created or destroyed by the view.
     p.id, p.native = ent.id, true
     try(state, "Activate", g.Activate, { Id = ent.id })
+    p.isolation = Puppet.disarm(state, g, ent.id)
     return p
   end
-  if ent.c == "obj" and not (ent.n and ent.x and ent.y) then return nil end
+  if ent.c == "obj" and not (ent.n and ent.x and ent.y) then
+    refused(state, "objNotNative")
+    return nil
+  end
+  if ent.c == "unit" and not Puppet.knownUnit(g, ent.n) then
+    refused(state, "unknownUnit")
+    return nil
+  end
   local x, y = ent.x or 0, ent.y or 0
   local id
   -- Creation is rare; the log line orders native calls before any engine fault.
@@ -114,7 +170,11 @@ local function create(state, g, ent, anchor)
     end
   else
     local ok
-    ok, id = pcall(spawnObstacle, g, ent.n or "BlankObstacle", x, y)
+    if Puppet.knownObject(g, ent.n) then
+      ok, id = pcall(spawnObstacle, g, ent.n, x, y)
+    else
+      refused(state, "unknownObject")
+    end
     if not ok or not present(g, id) then id = spawnObstacle(g, "BlankObstacle", x, y) end
   end
   if not present(g, id) then return nil end
@@ -127,7 +187,52 @@ local function create(state, g, ent, anchor)
   return p
 end
 
+-- Seat labels (docs/guest-view.md): a peer hero puppet carries the seat's
+-- name label, the local hero the seat arrow, both made by hack/nameplates.lua
+-- and attached to that Thing. A label goes with its Thing.
+local function dropLabel(g, label)
+  if label and present(g, label.id) then g.Destroy({ Id = label.id }) end
+end
+
+local function makeLabel(state, g, target, text, kind)
+  local add = kind == "arrow" and Nameplates.addArrow or Nameplates.addLabel
+  local ok, id = pcall(add, g, target, text)
+  if not ok or not present(g, id) then
+    state.failures["label " .. kind] = tostring(id):gsub("%c", " "):sub(1, 160)
+    return nil
+  end
+  state.labelsMade = (state.labelsMade or 0) + 1
+  return { id = id, text = text, attachedTo = target, kind = kind }
+end
+
+-- The name label of a peer hero puppet; replaced when the name changes.
+function Puppet.label(state, g, p, text)
+  if type(text) ~= "string" then return end
+  local label = p.label
+  if label and (label.text ~= text or label.attachedTo ~= p.id or not present(g, label.id)) then
+    dropLabel(g, label)
+    p.label, label = nil, nil
+  end
+  if not label then p.label = makeLabel(state, g, p.id, text, "label") end
+  return p.label
+end
+
+-- The seat arrow on the local hero (as the stock nameplates' arrowOnly).
+function Puppet.ownMarker(state, g, heroId, text)
+  if type(text) ~= "string" or not present(g, heroId) then return end
+  local own = state.own
+  if own and (own.attachedTo ~= heroId or not present(g, own.id)) then
+    dropLabel(g, own)
+    state.own, own = nil, nil
+  end
+  if not own then state.own = makeLabel(state, g, heroId, text, "arrow") end
+  if state.own then state.own.text = text end
+  return state.own
+end
+
 local function destroy(state, g, p)
+  dropLabel(g, p.label)
+  p.label = nil
   if not p.native and present(g, p.id) then
     g.Destroy({ Id = p.id })
     state.destroyed = state.destroyed + 1
@@ -147,12 +252,14 @@ function Puppet.room(state, g, inst)
   local load = g.SessionState and g.SessionState.MapLoads
   if state.mapLoad ~= load or state.mapState ~= g.SessionMapState then
     -- The scene unload destroyed the Things; their ids may belong to new ones.
-    state.byKey, state.byId, state.loaded = {}, {}, {}
+    state.byKey, state.byId, state.loaded, state.own = {}, {}, {}, nil
     state.mapLoad, state.mapState, state.inst = load, g.SessionMapState, inst
     return true
   end
   if state.inst ~= inst then
     Puppet.clear(state, g)
+    dropLabel(g, state.own)
+    state.own = nil
     state.inst = inst
     state.rebuilds = state.rebuilds + 1
     return true
@@ -227,6 +334,7 @@ end
 -- Animations restart on SetAnimation, so only a clip change calls it.
 function Puppet.anim(state, g, p, clip, speed)
   if p.clip == clip then return false end
+  state.clipsUnverified = (state.clipsUnverified or 0) + 1
   local args = { DestinationId = p.id, Name = clip }
   if speed and speed ~= 1 then args.SpeedMultiplier = speed end
   g.SetAnimation(args)
@@ -342,12 +450,34 @@ function Puppet.readback(g, p)
     scale = read(g, "GetThingDataValue", { Id = p.id, Property = "Scale" }) }
 end
 
+-- Label text in a status line: spaces, '%' and '=' are percent-encoded.
+local function encode(text)
+  return (tostring(text):gsub("[%%%s=]", function(c) return ("%%%02X"):format(c:byte()) end))
+end
+
+-- Readback of a seat label: its own Thing, the Thing it was attached to, the
+-- text, and the engine position of the label relative to that Thing.
+function Puppet.labelFields(g, label, target)
+  if not label then return "labelId=none labelAttachedTo=none labelText=none labelKind=none labelExists=false labelDx=none labelDy=none" end
+  local exists = present(g, label.id)
+  local lx, ly = Puppet.location(g, { id = label.id })
+  local tx, ty = Puppet.location(g, { id = target })
+  local dx = lx and tx and ("%.2f"):format(lx - tx) or "none"
+  local dy = ly and ty and ("%.2f"):format(ly - ty) or "none"
+  return ("labelId=%s labelAttachedTo=%s labelText=%s labelKind=%s labelExists=%s labelDx=%s labelDy=%s"):format(
+    tostring(label.id), tostring(label.attachedTo), encode(label.text), label.kind, tostring(exists), dx, dy)
+end
+
 function Puppet.lines(state, g, lines)
   local keys = {}
   for k in pairs(state.byKey) do keys[#keys + 1] = k end
   table.sort(keys)
-  lines[#lines + 1] = ("puppets count=%d spawned=%d destroyed=%d rebuilds=%d inst=%s corrections=%d"):format(
-    #keys, state.spawned, state.destroyed, state.rebuilds, tostring(state.inst), state.corrections or 0)
+  local refusals = {}
+  for why, n in pairs(state.refused or {}) do refusals[#refusals + 1] = why .. ":" .. n end
+  table.sort(refusals)
+  lines[#lines + 1] = ("puppets count=%d spawned=%d destroyed=%d rebuilds=%d inst=%s corrections=%d refused=%s clipsUnverified=%d"):format(
+    #keys, state.spawned, state.destroyed, state.rebuilds, tostring(state.inst), state.corrections or 0,
+    #refusals > 0 and table.concat(refusals, ",") or "none", state.clipsUnverified or 0)
   for _, k in ipairs(keys) do
     local p = state.byKey[k]
     local r = Puppet.readback(g, p)
@@ -362,6 +492,10 @@ function Puppet.lines(state, g, lines)
       p.a and ("%.1f"):format(p.a) or "none", gx and ("%.2f"):format(gx) or "none", gy and ("%.2f"):format(gy) or "none",
       num(r.angle, "%.1f"), tostring(r.exists), tostring(r.graphic), num(r.scale, "%.3f"),
       tostring(p.clip), p.animCalls, tostring(p.st), tostring(p.graphic and (p.graphic .. "/" .. state.graphicSource[p.n])), #isolation > 0 and table.concat(isolation, ",") or "none")
+      .. (p.c == "hero" and (" " .. Puppet.labelFields(g, p.label, p.id)) or "")
+  end
+  if state.ownHero then
+    lines[#lines + 1] = ("ownHero id=%s %s"):format(tostring(state.ownHero), Puppet.labelFields(g, state.own, state.ownHero))
   end
   local failures = {}
   for name, reason in pairs(state.failures) do failures[#failures + 1] = name .. ":" .. reason end

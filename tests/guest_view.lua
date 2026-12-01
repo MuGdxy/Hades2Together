@@ -179,7 +179,7 @@ end)
 local function world()
   local objects, nextId, calls = {}, 900000, { SetAnimation = {}, SetupUnit = 0 }
   local g = { objects = objects, calls = calls, SessionState = { MapLoads = 1 }, SessionMapState = {},
-    EnemyData = { Brawler = { LoadPackages = { "BiomeF" } } },
+    EnemyData = { Brawler = { LoadPackages = { "BiomeF" } }, Screamer = {} },
     ObstacleData = { ErebusExitDoor = { UnlockedAnimation = "ErebusExitDoorUnlocked" } } }
   local function spawn(kind, args)
     nextId = nextId + 1
