@@ -81,6 +81,48 @@ public static class H2TDualWindow {
             origin.X, origin.Y, c.Right, c.Bottom, caption && !covers, GetDpiForWindow(hwnd) });
     }
 
+    [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr hwnd, int index, int value);
+    [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint key, byte alpha, uint flags);
+    [DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(IntPtr hwnd, out uint key, out byte alpha, out uint flags);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder name, int length);
+    public const int Passthrough = 0x00000020 | 0x00080000 | 0x08000000; // WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE
+
+    // Mouse passthrough: only the extended style bits change (no message, no
+    // cursor move). A layered window is drawn with constant alpha 255.
+    public static int SetPassthrough(IntPtr hwnd, bool on) {
+        int ex = GetWindowLong(hwnd, -20); // GWL_EXSTYLE
+        int next = on ? ex | Passthrough : ex & ~Passthrough;
+        if (next != ex) SetWindowLong(hwnd, -20, next);
+        if (on) SetLayeredWindowAttributes(hwnd, 0, 255, 2); // LWA_ALPHA
+        return GetWindowLong(hwnd, -20);
+    }
+
+    // "exStyle alpha foreground hit": hit is where the system hit test at the client
+    // centre lands (WindowFromPoint, no message to another thread's window): "self" or
+    // "other:<root window class>". A locked session puts LockApp's CoreWindow over everything.
+    public static string Mouse(IntPtr hwnd) {
+        PhysicalPixels();
+        int ex = GetWindowLong(hwnd, -20);
+        uint key, flags; byte alpha;
+        string a = GetLayeredWindowAttributes(hwnd, out key, out alpha, out flags) && (flags & 2) != 0 ? alpha.ToString() : "-";
+        Rect c;
+        GetClientRect(hwnd, out c);
+        var centre = new Point(c.Right / 2, c.Bottom / 2);
+        ClientToScreen(hwnd, ref centre);
+        IntPtr hit = WindowFromPoint(centre);
+        IntPtr root = hit == IntPtr.Zero ? IntPtr.Zero : GetAncestor(hit, 2); // GA_ROOT
+        string what = "self";
+        if (root != hwnd) {
+            var name = new StringBuilder(128);
+            GetClassName(root, name, name.Capacity);
+            what = "other:" + (name.Length > 0 ? name.ToString().Replace(' ', '_') : "none");
+        }
+        return string.Join(" ", new object[] { ex, a, GetForegroundWindow() == hwnd, what });
+    }
+
     // Saves a PNG of the client area and returns its mean luminance (0..255)
     // and the share of non-black pixels, so a black frame is visible in the result.
     public static string Capture(IntPtr hwnd, string path) {
@@ -137,4 +179,19 @@ function Get-DualWindowState([long]$Handle) {
     [ordered]@{ x = [int]$f[0]; y = [int]$f[1]; width = [int]$f[2]; height = [int]$f[3]
         clientX = [int]$f[4]; clientY = [int]$f[5]; clientWidth = [int]$f[6]; clientHeight = [int]$f[7]
         windowed = $f[8] -eq 'True'; dpi = [int]$f[9] }
+}
+
+# Mouse passthrough readback (docs/dual-instance.md "鼠标穿透").
+function Get-DualMouseState([long]$Handle) {
+    $exStyle, $alpha, $foreground, $hit = [H2TDualWindow]::Mouse([IntPtr]$Handle) -split ' '
+    $ex = [int]$exStyle
+    [ordered]@{ exStyle = ('0x{0:X8}' -f $ex); transparent = [bool]($ex -band 0x20); layered = [bool]($ex -band 0x80000)
+        noActivate = [bool]($ex -band 0x08000000); alpha = $alpha; foreground = $foreground -eq 'True'; hitTest = $hit
+        passthrough = (($ex -band [H2TDualWindow]::Passthrough) -eq [H2TDualWindow]::Passthrough) }
+}
+
+function Set-DualMousePassthrough([long]$Handle, [bool]$On) {
+    $before = Get-DualMouseState $Handle
+    [void][H2TDualWindow]::SetPassthrough([IntPtr]$Handle, $On)
+    [ordered]@{ before = $before; after = (Get-DualMouseState $Handle) }
 }

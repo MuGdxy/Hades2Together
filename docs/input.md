@@ -42,8 +42,22 @@
 | `MouseTetherEnabled`、`ZeroMouseTether` | 原版配置项 | 只影响镜头跟随鼠标的牵引，与出招无关。原版界面脚本会把 `ZeroMouseTether` 设来设去（门禁已作为运行时项放行）。没有改。 |
 | `GamepadCursorControl`、`ForceHideCursor/ForceShowCursor` | 原版配置项/界面 | 只影响菜单光标与光标显示，不影响鼠标按键映射。没有改。 |
 | 原版 Lua 按键绑定 | Lua | 不可行。安装版脚本里没有任何绑定/重映射函数（没有 `Bind`/`Remap`/`KeyMap` 类调用），按键表由引擎 `Controls::LoadKeyMappings`、`RemappableControl::SetupScheme` 管理，不暴露给 Lua。Lua 能读的只有 `IsControlDown`（控制，不分设备）。 |
-| 窗口层（不让游戏窗口收到鼠标消息） | Win32 | 只作比较，未实现、未发送任何消息。原版输入走 SDL（`InputSystemImplSDL`），按 `EnableSDLRawInputDriver` 还可能用原始输入，不只靠窗口消息，所以子类化窗口过程不一定拦得住；同时会让 Hell2Modding 的 ImGui 窗口（exitvote 按钮、调试菜单，它们在窗口过程里取鼠标）一起失灵。 |
+| 窗口层（不让游戏窗口收到鼠标消息） | Win32 窗口样式 | **测试工具已实现**（`dual start` 默认，`docs/dual-instance.md`“鼠标穿透”）：两个游戏窗口加 `WS_EX_TRANSPARENT \| WS_EX_LAYERED \| WS_EX_NOACTIVATE`，只改样式位。系统命中测试跳过窗口，鼠标消息落到下层窗口，点击也不激活游戏。下面的调查表明零售版的鼠标只经窗口消息进入，没有漏网路径。代价：Hell2Modding 的 ImGui 窗口也点不到了（测试包里用 CLI 代替）。发行模组没有采用：真实玩家需要用鼠标操作自己的窗口。 |
 | 原生（加载器钩子） | C++ | 可行，需 lead 同意，只评估，见下。 |
+
+#### 鼠标会不会绕过窗口消息（反汇编证据）
+
+依据 Steam v1.143476 零售文件与 v0.0.2 加载器，用 capstone 反汇编，RVA 相对各自映像基址。
+
+- **`Hades2.exe` 自己建窗口、自己收鼠标消息。** `RegisterClassW`（`0x1AC4C`）、`CreateWindowExW`（`0x1AF03`）、`PeekMessageA` 消息循环。它从 `user32` 导入的输入相关函数只有 `SetCapture`/`ReleaseCapture`、`ClipCursor`、`SetCursorPos`、`GetKeyState`。两处 `GetKeyState` 读的是 `VK_LSHIFT`（`0x2F3DC3: mov ecx, 0xA0`）和相邻的 Shift 键。没有导入 `GetAsyncKeyState`、`GetCursorPos`、`RegisterRawInputDevices`、`GetRawInputData`、`SetWindowsHookEx`；整个文件里也没有这些名字的 ASCII/UTF-16 字符串，所以也不是用 `GetProcAddress` 动态取的。
+- **SDL2 只用于手柄，没有视频子系统。** `SDL2.dll` 版本 2.32.6。`Hades2.exe` 从它导入的函数是 `SDL_Init`、`SDL_PollEvent`、`SDL_EventState`、`SDL_SetHint`、`SDL_GameController*`/`SDL_Joystick*` 和错误、日志、版本、文件类辅助函数，没有 `SDL_CreateWindow` 或任何鼠标函数。`SDL_Init` 的参数是 `0x2200` 或 `0x3200`（`0x2F1E8F`/`0x2F1E94`，`GAMECONTROLLER|JOYSTICK`，另一种再加 `HAPTIC`），没有 `SDL_INIT_VIDEO`（0x20）。SDL 的鼠标代码都属于 Windows 视频驱动，并且只对 SDL 自己建的窗口工作，所以下面这些路径在 Hades II 里不会运行。即使运行，也不构成漏网：
+  - 鼠标原始输入（`0xF0170`，相对鼠标模式的 `ToggleRawInput`）：`RAWINPUTDEVICE` 为 `UsagePage=1 Usage=2 dwFlags=0 hwndTarget=NULL`（`mov qword [rsp+0x20], 0x20001`；关闭时 `dwFlags=1`，即 `RIDEV_REMOVE`），**没有 `RIDEV_INPUTSINK`**，窗口不在前台时收不到。
+  - `GetAsyncKeyState` 的三组调用：`0xE8820` 读 VK 1/2/4/5/6，只在按键**未按下**时补发“松开”；`0xE92D0` 先比较 `GetForegroundWindow()` 与窗口，只在窗口刚成为前台时同步按键状态；`0xE9530`（鼠标捕获更新）要求 SDL 键盘焦点窗口存在并带 `SDL_WINDOW_MOUSE_CAPTURE`（`test dword [rax+0x40], 0x4000`）。`0xF0640` 是 `SDL_GetGlobalMouseState` 的后端，Hades II 没有导入它。
+  - `SetWindowsHookExW`（`0xF4AEA`）的 idHook 是 13，即 `WH_KEYBOARD_LL`，用于键盘抓取，**不是鼠标钩子**（`WH_MOUSE_LL` 是 14）。
+  - 唯一带 `RIDEV_INPUTSINK` 的注册在手柄驱动里（`0x52C30`）：`UsagePage=1 Usage=5`（Game Pad），`dwFlags=0x2100`（`RIDEV_INPUTSINK|RIDEV_DEVNOTIFY`）。它接收的是实体手柄，不是鼠标：插着实体手柄时，两个实例在后台都会读到它，这与鼠标无关，测试中不接手柄。
+- **加载器 `d3d12.dll`（Hell2Modding）**：只导入 `GetCursorPos`、`GetForegroundWindow`、`SetWindowLongPtrW`，没有异步按键、原始输入或钩子。`0x560BAA` 先取 `GetForegroundWindow`，再在 `0x560C0E` 调 `GetCursorPos`，是 ImGui Win32 后端只在窗口在前台时更新光标位置的写法；点击经它挂接的窗口过程，穿透后收不到。
+
+结论：零售版的鼠标点击和移动只经窗口消息进入游戏，窗口级穿透之后没有漏网路径。剩下的是前台问题：游戏窗口启动时可能是前台，此时 ImGui 会跟随光标位置（只影响悬停显示），键盘也会进入游戏；用户在别处点一下前台就转走，`WS_EX_NOACTIVATE` 保证它不会因鼠标再回来。这一项和“请用户在窗口上点击和移动鼠标，确认游戏不受影响”一起留给用户最后人工确认。
 
 所以 Lua 层能做到的是：鼠标**移动**不影响出招方向。鼠标**点击**仍会经引擎的按键映射成为 `Attack` 等控制（未实机确认，按引擎结构判断；留给用户最后人工确认“点鼠标是否出招”）。模组的 ImGui 窗口不经原版 `UseMouse`：Hell2Modding 的 ImGui 在它挂接的窗口过程里取鼠标（按 Hell2Modding 的结构判断；本任务的实机没有点击它们，留给用户最后确认）。
 
