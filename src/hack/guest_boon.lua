@@ -101,8 +101,13 @@ local function draw(g, run, source, unit, random, previous, scene)
     and g.TableLength(assert(g.GameState.RunHistory)) == 0
   local pool = type(g.LootData) == "table" and g.LootData[source.Name]
   assert((source.GodLoot == true or type(pool) == "table" and pool.GodLoot == true) and not source.StackOnly and not source.UpgradeOnPick
-    and not source.TransformingTraits and not (room.ForcedReward and room.ForcedReward.ForcedUpgradeOptions)
-    and not (room.ForceLootTableFirstRun and firstRun and not scene), "special loot")
+    and not source.TransformingTraits and not (room.ForcedReward and room.ForcedReward.ForcedUpgradeOptions), "special loot")
+  -- SetTraitsOnLoot (TraitLogic.lua:1794-1806): in a first run the room's fixed
+  -- list (F_Combat01: Apollo Weapon/Sprint/Mana) replaces PriorityUpgrades in the
+  -- same GetPriorityTraits pass, with no exchange roll; an empty result falls back
+  -- to PriorityUpgrades. Stage scenes clear the fixed list while constructing.
+  local forced = not scene and firstRun and room.ForceLootTableFirstRun or nil
+  assert(forced == nil or type(forced) == "table", "unknown first-run loot table")
   local maximum = g.GetTotalLootChoices()
   assert(type(maximum) == "number" and maximum > 0 and maximum % 1 == 0, "unknown choice count")
   local occupied, restricted = {}, false
@@ -120,25 +125,32 @@ local function draw(g, run, source, unit, random, previous, scene)
     if data.IsElementalTrait and not worldEligible(g, data, g.TraitRarityData.ElementalGameStateRequirements) then return false end
     return worldEligible(g, data, data.GameStateRequirements)
   end
-  local free, guaranteed, conflict = {}, {}, false
-  local priority = assert(source.PriorityUpgrades, "missing priority pool")
-  for _, name in ipairs(priority) do
-    if eligible(name) then
-      local slot = assert(g.TraitData[name].Slot, "unknown priority slot")
-      if owned[name] or occupied[slot] then
-        conflict = true
-      else
-        free[#free + 1] = name
-        if slot == "Melee" or slot == "Secondary" then guaranteed[#guaranteed + 1] = name end
+  local function priorityPass(priority)
+    local free, guaranteed, conflict = {}, {}, false
+    for _, name in ipairs(priority) do
+      if eligible(name) then
+        local slot = assert(g.TraitData[name].Slot, "unknown priority slot")
+        if owned[name] or occupied[slot] then
+          conflict = true
+        else
+          free[#free + 1] = name
+          if slot == "Melee" or slot == "Secondary" then guaranteed[#guaranteed + 1] = name end
+        end
       end
     end
+    return free, guaranteed, conflict
+  end
+  local free, guaranteed, conflict
+  if forced then free, guaranteed, conflict = priorityPass(forced) end
+  if not free or #free == 0 then
+    free, guaranteed, conflict = priorityPass(assert(source.PriorityUpgrades, "missing priority pool"))
   end
   local common = unit.BoonData.ForceCommon or owned.ChaosCommonCurse
     and (source.GodLoot or source.TreatAsGodLootByShops) and not source.BlockForceCommon
   if room.BoonRaritiesOverride and unit.BoonData.AllowRarityOverride then common = false end
   if room.ForceCommonLootFirstRun and firstRun then common = true end
   local chances = common and {} or rarityChances(g, room, unit, source, previous)
-  if conflict and not common and worldEligible(g, source, unit.BoonData.GameStateRequirements)
+  if conflict and not common and not forced and worldEligible(g, source, unit.BoonData.GameStateRequirements)
     and random() < unit.BoonData.ReplaceChance then error("exchange roll outside ordinary additions") end
   local chosen = free
   if conflict then

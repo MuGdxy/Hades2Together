@@ -156,6 +156,7 @@ MANIFEST: list[Test] = [
     lua("reward_cli", SCRIPTS, "ApolloUpgrade", label="lua/reward_cli ApolloUpgrade"),
     lua("reward_cli", SCRIPTS, "PoseidonUpgrade", label="lua/reward_cli PoseidonUpgrade"),
     lua("reward_cli", SCRIPTS, "MaxHealthDrop", label="lua/reward_cli MaxHealthDrop"),
+    lua("reward_cli", SCRIPTS, "ApolloUpgrade", "first-run", label="lua/reward_cli ApolloUpgrade first-run"),
     lua("stock_guest_splash", SCRIPTS),
     lua("stock_hub_source", SCRIPTS),
     lua("stock_primary_down", SCRIPTS),

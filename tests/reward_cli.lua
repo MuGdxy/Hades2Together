@@ -8,6 +8,8 @@
 --   texlua tests/reward_cli.lua "<Hades II>/Content/Scripts" [ApolloUpgrade|PoseidonUpgrade|MaxHealthDrop]
 local scripts = assert(arg[1], "pass the installed Content/Scripts directory")
 local pool = arg[2] or "ApolloUpgrade"
+-- "first-run": F_Combat01's fixed first-run table (RoomDataF.lua:1296-1298), empty run history.
+local firstRun = arg[3] == "first-run"
 
 local function read(path)
   local file = assert(io.open(path, "rb"))
@@ -162,6 +164,8 @@ local door = { ObjectId = spawn("ErebusExitDoor"), Name = "ErebusExitDoor", Room
 local encounter = { Name = "GeneratedF", Completed = false }
 local room = { Name = "F_Combat01", Encounter = encounter, ChosenRewardType = isBoon and "Boon" or pool,
   ForceLootName = isBoon and pool or nil, SpawnPoints = {}, UseRecord = {}, ActiveEncounters = {} }
+local firstRunTable = { "ApolloWeaponBoon", "ApolloSprintBoon", "ApolloManaBoon" }
+if firstRun then room.ForceLootTableFirstRun, room.ForceCommonLootFirstRun = firstRunTable, true end
 local spawnPoint = spawn("SpawnPoint")
 g.GetClosest = function() return spawnPoint end
 -- Deterministic engine RNG object (Lua's stock helpers call rng:Random(low, high)).
@@ -344,5 +348,13 @@ assert(cli("reward choose 2 " .. guestOption):match("^ERR .*already claimed"), "
 guestList = cli("reward list 2")
 assert(guestList:find("state=consumed choice=" .. guestOption, 1, true)
   and guestList:find("held name=" .. guestOption .. " rarity=" .. guestRarity, 1, true))
-print(("reward-cli %s: primary %s/%s, seat 2 %s/%s (options %s); exits unlocked; repeats refused")
-  :format(pool, option, rarity, guestOption, guestRarity, guestOptions))
+if firstRun then
+  -- Both seats draw from the room's fixed first-run list, all Common (stock ForceCommonLootFirstRun).
+  local allowed = {}
+  for _, name in ipairs(firstRunTable) do allowed[name] = true end
+  for _, button in ipairs(screen.UpgradeButtons) do assert(allowed[button.Data.Name] and button.Data.Rarity == "Common") end
+  for name in guestOptions:gmatch("[%w_]+") do assert(allowed[name], "guest option outside the first-run table: " .. name) end
+  assert(guestRarity == "Common")
+end
+print(("reward-cli %s%s: primary %s/%s, seat 2 %s/%s (options %s); exits unlocked; repeats refused")
+  :format(pool, firstRun and " first-run" or "", option, rarity, guestOption, guestRarity, guestOptions))

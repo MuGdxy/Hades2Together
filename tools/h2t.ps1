@@ -104,6 +104,16 @@ function Invoke-RewardCommand([string]$Line, [int]$TimeoutSeconds = 15) {
     return [pscustomobject]@{ ok = $false; text = "ERR queued $Line req=$req; no reply within $TimeoutSeconds s (is the game polling?)" }
 }
 
+# The game rewrites status.txt on every poll; a read can land on a truncated
+# file. Retry briefly before refusing a reward command.
+function Wait-PollingAuthority([int]$Attempts = 20) {
+    for ($i = 0; $i -lt $Attempts; $i++) {
+        if (Test-PollingAuthority (Get-ControlStatus)) { return $true }
+        Start-Sleep -Milliseconds 100
+    }
+    return $false
+}
+
 function Test-PollingAuthority([string]$Snapshot) {
     return ($Snapshot -cmatch '(?m)^control=polling\r?$' -and $Snapshot -cmatch '(?m)^OK role=serve(?:\+play)? players=')
 }
@@ -334,7 +344,7 @@ if ($Command -and $Command.Count -gt 0) {
         exit 0
     }
     if ($head -ceq "reward") {
-        if (-not (Test-PollingAuthority (Get-ControlStatus))) {
+        if (-not (Wait-PollingAuthority)) {
             Write-Error "Reward commands require the local polling authority."
             exit 2
         }
@@ -627,7 +637,7 @@ try {
                 } elseif (($request.Headers['Origin'] -and $request.Headers['Origin'] -cne $address) -or
                           $request.Headers['Sec-Fetch-Site'] -eq 'cross-site') {
                     Write-Response $context 403 'text/plain' "ERR local page required`n"
-                } elseif (-not (Test-PollingAuthority (Get-ControlStatus))) {
+                } elseif (-not (Wait-PollingAuthority)) {
                     Write-Response $context 409 'text/plain' "ERR local polling authority required`n"
                 } elseif (-not $line) {
                     Write-Response $context 400 'text/plain' "ERR invalid command arguments`n"
