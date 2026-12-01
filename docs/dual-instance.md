@@ -46,6 +46,26 @@ Steam 客户端未运行时，`Hades2.exe` 会以退出码 53 退出，并以 `s
 
 `prepare` 每次新建 `dual-<时间>` 目录并更新 `current.txt`，不删除旧目录。旧目录里的 `Content` 子目录是指向安装目录的 junction，手工清理时先用 `cmd /c rmdir` 删除这些 junction，不要对整个目录做递归删除。
 
+## 鼠标穿透（D044，测试工具）
+
+用户的原则是操作只改变状态，与输入设备无关，游戏不能读用户本人的鼠标。`UseMouse=false` 已让光标位置不影响出招方向（`docs/input.md`），但鼠标点在游戏窗口上仍会经引擎按键映射变成攻击。所以 `dual start` 在把窗口放进平铺格之后，给两个游戏窗口加上：
+
+- `WS_EX_TRANSPARENT | WS_EX_LAYERED`（0x20 | 0x80000）：系统命中测试跳过该窗口，鼠标消息落到下层窗口。分层窗口用 `SetLayeredWindowAttributes(LWA_ALPHA, 255)` 保持完全不透明；
+- `WS_EX_NOACTIVATE`（0x08000000）：点击不会激活游戏窗口，它不会因为鼠标拿到前台和键盘焦点。
+
+只改扩展样式位（`SetWindowLong(GWL_EXSTYLE)`），不发送鼠标或键盘消息，不移动光标，不改位置大小。实现在 `tools/dual/window.ps1`（`SetPassthrough`、`Get-DualMouseState`、`Set-DualMousePassthrough`）。
+
+读回：`dual mouse`，以及 `dual status` 每个实例的 `mouse` 字段：
+
+- `exStyle`，`transparent`、`layered`、`noActivate`，三位都在时 `passthrough=true`；
+- `alpha`：分层窗口的常量透明度；
+- `foreground`：是否是前台窗口；
+- `hitTest`：用 `WindowFromPoint` 对客户区中心做系统命中测试的结果，`self` 或 `other:<顶层窗口类>`。`WindowFromPoint` 不向其他线程的窗口发消息。会话锁屏时 LockApp 的 `Windows.UI.Core.CoreWindow` 盖在所有窗口上，这一项就总是 `other:Windows.UI.Core.CoreWindow`，不能说明穿透。
+
+`dual mouse passthrough on|off` 对两个正在运行的窗口开关穿透，返回前后的读回，并在 `dual-events.txt` 记一行。`dual start` 的结果里 `window.mouse` 是开启前后的读回。离线测试 `tests/dual_mouse.ps1` 在一个不激活的临时窗口上检查样式位、alpha 255、命中测试（无遮挡时）和 off 恢复原样式。
+
+穿透只挡窗口消息这条路径。是否还有不经窗口消息的鼠标读取路径，见 `docs/input.md`“屏蔽鼠标”的调查：零售 Hades II 的鼠标只经窗口消息进入，穿透后游戏收不到。残留情况：刚启动时游戏窗口可能仍是前台（`foreground=true`），键盘输入会进去；第一次在别处点击后前台就转走，并且不会再回到游戏窗口。
+
 ## 延迟注入（测试工具）
 
 新准备的包里访客不直连权威：`dual start` 先在 `PlayerPort + 1`（默认 27781）启动 `tools/dual/latency.py`，访客配置的 `playerPort` 指向它，它转发到权威的 27780（trace 录制器仍直连 27780）。`dual.json` 的 `ProxyPort` 标明这一点；没有该字段的旧包照旧直连，`dual latency` 拒绝。

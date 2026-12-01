@@ -136,6 +136,12 @@ MANIFEST: list[Test] = [
         [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/dual_fastloop.ps1"]],
         needs=("windows",),
     ),
+    Test(
+        "powershell/dual_mouse",
+        "offline",
+        [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/dual_mouse.ps1"]],
+        needs=("windows",),
+    ),
     lua("stage_player_defeat"),
     lua("read_actors", label="lua/read_actors (repo only)"),
     Test(
