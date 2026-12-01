@@ -61,7 +61,7 @@ seatContextHandlers <文件:行>=<被切换次数>,…
 
 ## 4. 开关与并存
 
-- `config.seatContext = "off" | "on"`，默认 `"off"`，只决定启动时的模式；运行中用 `h2t.ps1 seatctx on|off` 切换（权威控制队列 `commands.txt` → `Game:SeatContextCommand`）。有 dual 包时 CLI 发给包的权威，否则发给本机。
+- `config.seatContext = "off" | "on"`，默认 `"on"`（P2 起，理由见 §9.9），只决定启动时的模式；运行中用 `h2t.ps1 seatctx on|off` 切换（权威控制队列 `commands.txt` → `Game:SeatContextCommand`）。有 dual 包时 CLI 发给包的权威，否则发给本机。
 - **从未打开过时不装任何包装**：`resume`、`Damage`、`RequestSave`、HUD 函数都是原函数，行为与 h2t-development 完全相同。第一次 `on` 时安装，之后 `off` 只是让包装直接放行。
 - **旧补丁让位**：模式为 `on` 时，`seat_scope`（`Game:SeatDamageMultipliers`）直接调用原版 `CalculateDamageMultipliers`，`guest_splash`（`CheckOnDamagedPowers` 包装）不再复刻波塞冬溅射，分别计入 `yieldSeatScope`、`yieldGuestSplash`。离线测试证明打开时溅射只发生一次（不叠加），`seat_scope` 不进入作用域。
 - 热加载：状态在 `Game` 实例上，包装调用 `s.module`（最新的模块副本），不重复包装。
@@ -221,7 +221,35 @@ H2T 自身的代码，在任务之外（静止值即首席）读 `CurrentRun.Her
 
 ### 9.7 实机读回
 
-（待 trio 合入后补：`trio run --owner p2`，F_Combat01，`seatctx on`。）
+常驻三实例（`docs/trio.md`），`.\tools\h2t.ps1 trio run --owner p2 --cmd "& .\tools\seatctx\p2-live.ps1 -Out <dir>"`：取锁、热更新本检出、`reset safe`，然后脚本按 D035 逐项“前态 → 一个动作 → 后态读回”，等待一律是带超时的状态轮询（D053）。席 1 是服务器上的原版 `CurrentRun.Hero`，席 2 是访客席。最终一轮 run7（作业 l1KW2BWsWt19，提交 76eb44e，视频 `videos/p2-20261202-000528-062545.mp4`）：
+
+| 测试 | 前态（如何创造） | 动作 | 后态读回 |
+| --- | --- | --- | --- |
+| 进房 | `seatctx on`、`god all lock`、`loot ApolloUpgrade` + `enter F_Combat02` | — | `seat2 setup:ok readyAfter:0.00s`；`seatctx integrity`：首席 131 键、席 2 123 键，12 个差异全部有原因，`unexplained=0`；两席武器相同（`WeaponBlink,WeaponCast,WeaponSprint,WeaponStaffBall,WeaponStaffSwing`） |
+| T1 席 1 领取 | `met ApolloUpgrade`（`marked=113 eligible=0`：拾取不播对话）、`env clear`（原版 Kill）、奖励在地上 | `reward take 1` → `wait menu 1`（`input=ready`）→ `reward choose 1 ApolloWeaponBoon` | 首席 `traits=ApolloWeaponBoon:Common,…`；席 2 `traits=none` |
+| T2 席 2 领取 | `loot ZeusUpgrade` + `enter F_Combat03`、`met ZeusUpgrade`（`eligible=0`）、`env clear` | `reward take 2` → `wait menu 2` → `reward choose 2 ZeusWeaponBoon` | 席 2 `traits=ZeusWeaponBoon:Common`（原版 `AddTraitToHero` 在席 2 上下文）；首席没有 |
+| T3 换房携带 | 席 2 持有 ZeusWeaponBoon、HP 30/30、魔力 50/50 | `enter F_Combat04` | 席 2 祝福、HP、魔力、武器逐项相同；`seat2 setup:ok`（新单位上重做原版每英雄初始化） |
+| E1 席 1 普攻 | `reset p2held`（F_Combat04 进房检查点，两席持有各自祝福，`godkeep on` 锁血） | `strike 1 20` | `dealt=28`（阿波罗 `ValidWeaponMultiplier` ×1.4），`effects=none` |
+| E2 席 2 普攻 | 同上 | `strike 2 20` | `dealt=20`，`effects=DamageEchoEffect`（由席 2 单位施加：宙斯命中触发） |
+| E3 席 1 同 E2 | 同上 | `strike 1 20` | `dealt=28`，无回响：席 2 的宙斯不作用于席 1 |
+| E4 席 2 同 E1 | 同上 | `strike 2 20` | `dealt=20`：席 1 的阿波罗倍率不作用于席 2；回响照常 |
+| E5 席 1 受击 | 同上 | `hurt 1 20` | `before=30 after=10 frame=true` |
+| E6 席 2 受击 | 同上 | `hurt 2 20` | `before=30 after=10 frame=true`（与首席对称） |
+| 结束 | — | — | `leak=0 foreignWrite=0 openAtRefresh=0 detectMismatch=0 caught=0 error=0`（`staleContext=12` 来自 6 次检查点恢复，换房后按代表席位继续，按设计）；两访客 `gateRejected/gatePersist/gatePlatform=0`、`viewLocalForeign=0`；真实存档目录 `isolation.py compare` exit 0 |
+
+`detect=shape`：测试探针 `dual_seatctx.lua` 包装了 `dispatch`，模块按 §5 降级为调用形状识别。
+
+过程中各轮（视频均已发布）：
+
+| 轮 | 结果 | 发现与处理 |
+| --- | --- | --- |
+| run1 `p2-20261201-234254` | 中止 | 首次见神对话期间等菜单超时；完整性 9 个未解释差异 → 核实后补原因（§9.4） |
+| run2 | 未开始（无视频） | 上一轮在原版 UseLoot 中途被 reset，引擎输入阻断残留，席 1 手柄识别不过、席 2 无出生点 → `reset` 清除全部输入阻断（与冷启动一致） |
+| run3 `p2-20261201-235125` | 中止 | 菜单刚出现尚未接受输入时 choose 被拒 → `reward list` 报 `input=ready|waiting`，`trio wait menu` 等 ready；用户更正：领取前态改为“本局已见过这位神”（`met`），不等对话 |
+| run4 `p2-20261201-235502` | 通过 | `hurt 10` 低于原版无敌帧阈值 max(30×0.25, 15)=15，两席同为 false → 改用 20 |
+| run5 `p2-20261201-235845` | E5 失败 | 检查点恢复时 god 被撤，恢复的房间里敌人把首席打到 0 HP → `godkeep on`，前态检查 HP |
+| run6 `p2-20261202-000226` | 通过 | 完整性显示席 2 缺 `WeaponStaffBall` → 席位英雄改用原版 `CreateNewHero` 默认分支 |
+| run7 `p2-20261202-000528` | 通过 | 见上表 |
 
 ### 9.8 留给后续阶段
 
@@ -234,3 +262,13 @@ H2T 自身的代码，在任务之外（静止值即首席）读 `CurrentRun.Her
 | `AddTraitData` 中 `TraitUIActivateTrait`、`MaxHealthIncreaseText`、`UpdateManaMeterUI` 等 HUD 调用（`SkipAddToHUD` 未覆盖） | P3 | D 类守卫 |
 | 访客的局外成长（信物、宠物、武器形态、塔罗、死亡挑战） | 需用户决定 | 原版取自首席存档档案 |
 | 访客席英雄的营地生命周期（营地仍是每次新建） | P3 | 营地属 C 类 |
+
+### 9.9 默认开启
+
+P2 完成后 `config.seatContext` 默认改为 `"on"`。理由：
+
+- 离线：`tests/seat_hero.lua`、`tests/seat_context.lua`、`tests/reward_cli.lua` 在已安装原版脚本上通过；全量测试无新增失败；`off` 对照组（`tests/seat_context.lua` 第 1 段）与 cdd4cb2 相同。
+- 实机：run7 的全部检查通过（§9.7）：领取、换房携带、伤害倍率与命中触发只作用于持有者、两席无敌帧对称、不变量与隔离计数为 0、存档目录未变。
+- 访客席英雄表经原版初始化，完整性只剩有原因的差异；未就绪的席位仍不切换（§2），`seatctx off` 可随时退回旧路径。
+
+仍未覆盖、开启后需注意的（§9.8）：两席同时回魔（命名等待共用）、两席无敌帧累计共用、营地中的访客席。
