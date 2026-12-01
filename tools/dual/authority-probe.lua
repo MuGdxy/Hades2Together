@@ -63,43 +63,65 @@ do
   end
 end
 
--- dual enter / dual god (test-only, D035/D036). tools/dual/dual.ps1 appends
--- lines to dual-control.txt in the authority's control directory:
+-- dual enter / dual god / dual reset / dual checkpoint (test-only, D035/D036).
+-- tools/dual/dual.ps1 appends lines to dual-control.txt in the authority's
+-- control directory:
 --   god <seat|all> on|off   stock SetUnitInvulnerable + HP lock (dual_god.lua)
 --   god <seat|all> lock     HP lock + CannotDieFromDamage, hits still land
 --   hold                    remember god state, god on for every joined seat
 --   enter <map>             prepare the room behind one offered exit door of
 --                           the current room, then run the stock LeaveRoom
 --   release                 restore the god state from before hold
+--   reset <safe|name> <id>  dual_reset.lua: stock map load of a new run or of
+--                           a saved room-entry checkpoint
+--   checkpoint save <name> <id>
 --   door <map>              (D039 test preparation) the room behind every
 --                           offered exit door becomes CreateRoom(RoomData[map]),
 --                           as enter does; status in dual-door-status.txt
 -- A finished or failed enter also releases. Progress: dual-enter-status.txt
--- (requested/leaving/loaded/failed); seat state: dual-god-status.txt.
+-- (requested/leaving/loaded/failed), dual-reset-status.txt (Reset.line),
+-- dual-checkpoint-status.txt; seat state: dual-god-status.txt; the readback
+-- fingerprint: dual-fingerprint.txt.
+-- State lives on the server object (server.dual), so a dual reload that
+-- re-imports this file keeps it and installs no second wrapper.
 do
   local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
   local God = import("dual_god.lua")
+  local ResetModule = import("dual_reset.lua")
+  local okBuild, build = pcall(import, "dual_build.lua")
+  if not okBuild or type(build) ~= "table" then build = {} end
+  -- Bumped when the probe's status format changes (dual reload readback).
+  local PROBE_REV = 1
   local probeStep = Server.step
-  local god = God.new()
-  local request
-  local nextGodStatus = 0
 
   local function write(name, line)
     local file = io.open(root .. name, "w")
     if file then file:write(line, "\n"); file:close() end
   end
 
+  local function dualState(server)
+    local d = server.dual
+    if not d then
+      d = { god = God.new(), request = nil, nextStatus = 0, reset = ResetModule.new() }
+      server.dual = d
+    end
+    return d
+  end
+
   local function finish(server, line)
+    local d = dualState(server)
     write("dual-enter-status.txt", line)
-    request = nil
-    God.pop(god, rom.game, server.game)
+    d.request = nil
+    God.pop(d.god, rom.game, server.game)
   end
 
   local function fail(server, reason)
+    local request = dualState(server).request
     finish(server, ("failed map=%s requestTick=%d reason=%s"):format(request.map, request.tick, reason))
   end
 
   local function readControl(server)
+    local d = dualState(server)
     local file = io.open(root .. "dual-control.txt", "rb")
     if not file then return end
     local text = file:read("*a") or ""
@@ -109,6 +131,8 @@ do
     for line in text:gmatch("[^\r\n]+") do
       local seat, mode = line:match("^god (%w+) (%a+)$")
       local map = line:match("^enter ([%w_]+)$")
+      local target, resetId = line:match("^reset ([%w_]+) (%d+)$")
+      local saveName, saveId = line:match("^checkpoint save ([%w_]+) (%d+)$")
       local hurtSeat, hurtAmount = line:match("^hurt (%d+) (%d+)$")
       if hurtSeat then
         -- Test-only: the stock Damage (CombatLogic.lua:1138, what OnHit calls)
@@ -135,28 +159,46 @@ do
         end)
         write("dual-hurt-status.txt", (ok and "" or "failed ") .. tostring(result):gsub("%c", " "):sub(1, 200))
       elseif seat and (mode == "on" or mode == "off" or mode == "lock") and (seat == "all" or tonumber(seat)) then
-        God.set(god, g, server.game, seat == "all" and "all" or tonumber(seat), mode ~= "off", mode == "lock")
+        God.set(d.god, g, server.game, seat == "all" and "all" or tonumber(seat), mode ~= "off", mode == "lock")
       elseif line == "hold" then
-        God.push(god, g, server.game)
+        God.push(d.god, g, server.game)
       elseif line == "release" then
-        God.pop(god, g, server.game)
+        God.pop(d.god, g, server.game)
       elseif line:match("^door [%w_]+$") then
-        local target = line:match("^door ([%w_]+)$")
+        local doorMap = line:match("^door ([%w_]+)$")
         local ids = {}
-        if type(g.RoomData) == "table" and g.RoomData[target] and g.MapState and g.MapState.OfferedExitDoors then
+        if type(g.RoomData) == "table" and g.RoomData[doorMap] and g.MapState and g.MapState.OfferedExitDoors then
           for id, door in pairs(g.MapState.OfferedExitDoors) do
             if type(door) == "table" and door.ObjectId == id then
-              door.Room = g.CreateRoom(g.RoomData[target])
+              door.Room = g.CreateRoom(g.RoomData[doorMap])
               ids[#ids + 1] = tostring(id)
             end
           end
         end
         table.sort(ids)
-        write("dual-door-status.txt", ("door map=%s doors=%s tick=%d"):format(target,
+        write("dual-door-status.txt", ("door map=%s doors=%s tick=%d"):format(doorMap,
           #ids > 0 and table.concat(ids, ",") or "none", server.tick))
-      elseif map and not request then
-        request = { map = map, tick = server.tick, at = os.clock() }
+      elseif map and not d.request then
+        d.request = { map = map, tick = server.tick, at = os.clock() }
         write("dual-enter-status.txt", ("requested map=%s requestTick=%d"):format(map, server.tick))
+      elseif target then
+        -- A reset ends any enter, drops god and zeroes the hit counters.
+        if d.request then
+          finish(server, ("failed map=%s requestTick=%d reason=reset"):format(d.request.map, d.request.tick))
+        end
+        God.set(d.god, g, server.game, "all", false)
+        d.god.saved = nil
+        if server.dualHits and server.dualHits.module then server.dualHits.module.clear(server.dualHits) end
+        local ok, failure = ResetModule.request(d.reset, g, server.game, target, resetId, server.clock())
+        if not ok then
+          write("dual-reset-status.txt", ("failed id=%s target=%s reason=%s"):format(resetId, target,
+            tostring(failure):gsub("%s", "_")))
+        end
+      elseif saveName then
+        local phase, failure = ResetModule.save(d.reset, g, saveName)
+        write("dual-checkpoint-status.txt", phase
+          and ("saved id=%s name=%s phase=%s map=%s"):format(saveId, saveName, phase, d.reset.entry.map)
+          or ("failed id=%s name=%s reason=%s"):format(saveId, saveName, tostring(failure):gsub("%s", "_")))
       else
         write("dual-enter-status.txt", "failed reason=bad or overlapping request " .. line:gsub("%c", " "):sub(1, 80))
       end
@@ -164,6 +206,7 @@ do
   end
 
   local function advance(server, snapshot)
+    local request = dualState(server).request
     local g = rom.game
     local run = g.CurrentRun
     local room = run and run.CurrentRoom
@@ -192,20 +235,121 @@ do
     end
   end
 
+  local function count(t)
+    local n = 0
+    for _ in pairs(type(t) == "table" and t or {}) do n = n + 1 end
+    return n
+  end
+
+  local function num(v)
+    if type(v) ~= "number" then return "-" end
+    return v == math.floor(v) and ("%d"):format(v) or ("%.1f"):format(v)
+  end
+
+  -- The readback compared between a fresh dual start and a dual reset
+  -- (docs/dual-instance.md, fingerprint).
+  function Server:dualFingerprint(snapshot)
+    local g, game = rom.game, self.game
+    local run = g.CurrentRun
+    local room = type(run) == "table" and run.CurrentRoom or nil
+    local encounter = room and type(room.Encounter) == "table" and room.Encounter or nil
+    local parts = {}
+    local function add(key, value) parts[#parts + 1] = key .. "=" .. tostring(value):gsub("%s", "_") end
+    local reload = H2TReload or {}
+    add("probe", PROBE_REV)
+    add("build", build.commit or "none")
+    add("synced", build.synced or "none")
+    add("reload", reload.generation or "none")
+    add("reloadAt", reload.at or "none")
+    add("rebound", (reload.rebound or "") ~= "" and reload.rebound or "none")
+    add("room", room and room.Name or "none")
+    add("roomId", snapshot and snapshot.room and snapshot.room.id or "none")
+    local seats = {}
+    for seat in pairs(game.session and game.session.slots or {}) do seats[#seats + 1] = seat end
+    table.sort(seats)
+    add("seats", #seats)
+    for _, seat in ipairs(seats) do
+      local unit
+      if seat == (game.hostSeat or 1) then
+        unit = type(run) == "table" and run.Hero or nil
+      elseif type(game.BoundGuestUnit) == "function" then
+        local ok, bound = pcall(game.BoundGuestUnit, game, seat)
+        unit = ok and bound or nil
+      end
+      add("seat" .. seat, type(unit) == "table" and ("%s/%s/%d"):format(num(unit.Health), num(unit.MaxHealth),
+        type(unit.Traits) == "table" and #unit.Traits or 0) or "none")
+    end
+    add("enemies", count(g.ActiveEnemies))
+    local names, list = {}, {}
+    for _, enemy in pairs(type(g.ActiveEnemies) == "table" and g.ActiveEnemies or {}) do
+      local name = type(enemy) == "table" and tostring(enemy.Name) or "?"
+      names[name] = (names[name] or 0) + 1
+    end
+    for name, n in pairs(names) do list[#list + 1] = name .. ":" .. n end
+    table.sort(list)
+    add("enemyNames", #list > 0 and table.concat(list, ",") or "none")
+    add("requiredKill", count(g.RequiredKillEnemies))
+    add("doors", count(g.MapState and g.MapState.OfferedExitDoors))
+    add("exitsUnlocked", room and room.ExitsUnlocked == true or false)
+    add("encounter", encounter and encounter.Name or "none")
+    add("encounterDone", encounter and encounter.Completed == true or false)
+    add("rewards", snapshot and snapshot.room and snapshot.room.rewards and #snapshot.room.rewards or 0)
+    add("depth", type(run) == "table" and run.RunDepthCache or "none")
+    add("history", type(run) == "table" and type(run.RoomHistory) == "table" and #run.RoomHistory or "none")
+    add("money", type(run) == "table" and run.Money or "none")
+    add("mapLoads", g.SessionState and g.SessionState.MapLoads or "none")
+    local sync = game.roomSync
+    add("sync", sync and sync.phase or "none")
+    add("syncHolds", sync and sync.holds or 0)
+    local hits = self.dualHits
+    add("hits", hits and hits.hits or 0)
+    add("hurts", hits and hits.hurts or 0)
+    add("hitErrors", hits and hits.errors or 0)
+    -- Wrappers after a reload: each world_view hook on top of its stock
+    -- function (top/hooks), the hit probe's DamageEnemy wrapper on top.
+    local wv, top, hooks = game.worldView, 0, 0
+    for name, hook in pairs(wv and wv.hooks or {}) do
+      hooks = hooks + 1
+      if g[name] == hook.wrapper then top = top + 1 end
+    end
+    add("worldView", ("%d/%d"):format(top, hooks))
+    add("hitsTop", hits ~= nil and hits.wrapper ~= nil and g.DamageEnemy == hits.wrapper)
+    add("seatScope", game.seatScopeOriginal ~= nil)
+    local ev = game.exitVote
+    add("exitVote", ev and ev.phase or "none")
+    add("god", count(self.dual and self.dual.god.seats))
+    add("resets", self.dual and self.dual.reset.done or 0)
+    return "fp " .. table.concat(parts, " ")
+  end
+
   function Server:step(inputTick)
     local result, err = probeStep(self, inputTick)
     if self.game then
+      local d = dualState(self)
+      local server = self
+      pcall(ResetModule.install, d.reset, rom.game, function() return server.game end)
       local ok, failure = pcall(readControl, self)
       if not ok then write("dual-enter-status.txt", "failed reason=" .. tostring(failure):gsub("%c", " "):sub(1, 160)) end
-      if request and result and result.snapshot then
+      if d.request and result and result.snapshot then
         ok, failure = pcall(advance, self, result.snapshot)
-        if not ok and request then fail(self, tostring(failure):gsub("%c", " "):sub(1, 160)) end
+        if not ok and d.request then fail(self, tostring(failure):gsub("%c", " "):sub(1, 160)) end
       end
-      pcall(God.update, god, rom.game, self.game)
+      local snapshot = result and result.snapshot
+      local reset = d.reset.request
+      if reset and not reset.reported then
+        ok, failure = pcall(ResetModule.update, d.reset, rom.game, self.game, snapshot, self.clock())
+        if not ok then reset.finished, reset.stage, reset.reason = true, "failed", tostring(failure) end
+        if reset.finished then reset.reported = true end
+        write("dual-reset-status.txt", ResetModule.line(d.reset))
+      end
+      pcall(God.update, d.god, rom.game, self.game)
       local now = os.clock()
-      if now >= nextGodStatus then
-        nextGodStatus = now + 0.5
-        pcall(function() write("dual-god-status.txt", God.line(god, rom.game, self.game)) end)
+      if now >= d.nextStatus then
+        d.nextStatus = now + 0.5
+        pcall(function() write("dual-god-status.txt", God.line(d.god, rom.game, self.game)) end)
+        local fpOk, line = pcall(self.dualFingerprint, self, snapshot)
+        write("dual-fingerprint.txt", fpOk and line or ("fp error=" .. tostring(line):gsub("%s", "_"):sub(1, 160)))
+        if not reset then write("dual-reset-status.txt", ResetModule.line(d.reset)) end
       end
     end
     return result, err
@@ -215,12 +359,11 @@ end
 -- Hit attribution for `h2t.ps1 bots` (test-only, docs/bots.md): the stock
 -- DamageEnemy wrapped by dual_hits.lua; one `hit` line per damaging call in
 -- dual-hits.tsv (socket.gettime clock), totals in dual-hits-state.txt.
+-- The state lives on the server object (server.dualHits) across dual reload.
 do
   local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
   local Hits = import("dual_hits.lua")
   local hitsStep = Server.step
-  local hits = Hits.new()
-  local server, nextState = nil, 0
 
   local function append(line)
     local file = io.open(root .. "dual-hits.tsv", "a")
@@ -230,12 +373,14 @@ do
   function Server:step(inputTick)
     local result, err = hitsStep(self, inputTick)
     if self.game then
-      server = self
+      local server = self
+      local hits = self.dualHits
+      if not hits then hits = Hits.new(); self.dualHits = hits end
       pcall(Hits.install, hits, rom.game, function() return server.game end, function() return server.clock() end, append)
       pcall(Hits.installText, hits, rom.game, function() return server.game end, function() return server.clock() end, append)
       local now = os.clock()
-      if now >= nextState then
-        nextState = now + 0.5
+      if now >= (self.dualHitsNext or 0) then
+        self.dualHitsNext = now + 0.5
         local file = io.open(root .. "dual-hits-state.txt", "w")
         if file then file:write(Hits.line(hits, self.game), "\n"); file:close() end
       end

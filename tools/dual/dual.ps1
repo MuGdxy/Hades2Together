@@ -3,6 +3,7 @@
 # over loopback TCP. Dot-source this file; Invoke-DualAction returns objects.
 . "$PSScriptRoot/mutex.ps1"
 . "$PSScriptRoot/window.ps1"
+. "$PSScriptRoot/fastloop.ps1"
 
 $script:DualNames = 'authority', 'guest'
 $script:DualSafeRooms = @('F_Reprieve01')
@@ -471,8 +472,25 @@ function Invoke-DualAction([string[]]$Words) {
             $id = Write-DualCommand $info "rtt $count"
             return [ordered]@{ queued = "rtt $count"; command = $id; note = 'Each sample takes about one second. Run dual rtt for the report.' }
         }
+        'reload' {
+            # Hot reload of the package's plugin from this checkout (src/ and the probes); no restart.
+            if ($Words.Count -ne 1) { throw 'Use dual reload.' }
+            return Invoke-DualReload (Get-DualCurrent)
+        }
+        'reset' {
+            # Both instances back to the state of a fresh dual start (safe) or of a checkpoint; no restart.
+            if ($Words.Count -gt 2 -or ($Words.Count -eq 2 -and $Words[1] -cnotmatch '\A[A-Za-z0-9_]{1,40}\z')) { throw 'Use dual reset [safe|<checkpoint>].' }
+            $target = if ($Words.Count -eq 2) { $Words[1] } else { 'safe' }
+            return Invoke-DualReset (Get-DualCurrent) $target
+        }
+        'checkpoint' {
+            return Invoke-DualCheckpoint (Get-DualCurrent) @($Words | Select-Object -Skip 1)
+        }
+        'fingerprint' {
+            return Invoke-DualFingerprint (Get-DualCurrent) @($Words | Select-Object -Skip 1)
+        }
         default {
-            return [ordered]@{ usage = 'dual prepare [Setup.exe] [guestview] | start [guest] | status | enter <map> [timeout] | god <seat|all> on|off|lock | ready normal|drop|delay <s> | latency <rttMs> [jitterMs] | stop | input <x> <y> [seconds] [Attack1|Attack2] | rtt [count]' }
+            return [ordered]@{ usage = 'dual prepare [Setup.exe] [guestview] | start [guest] | status | enter <map> [timeout] | god <seat|all> on|off|lock | ready normal|drop|delay <s> | latency <rttMs> [jitterMs] | stop | input <x> <y> [seconds] [Attack1|Attack2] | rtt [count] | reload | reset [safe|<checkpoint>] | checkpoint save <name>|list | fingerprint [save <name>|compare <name> [combat]]' }
         }
     }
 }

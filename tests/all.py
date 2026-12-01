@@ -128,6 +128,13 @@ MANIFEST: list[Test] = [
     lua("dual_god"),
     lua("dual_hits"),
     lua("dual_aim"),
+    lua("dual_reset"),
+    Test(
+        "powershell/dual_fastloop",
+        "offline",
+        [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/dual_fastloop.ps1"]],
+        needs=("windows",),
+    ),
     lua("stage_player_defeat"),
     lua("read_actors", label="lua/read_actors (repo only)"),
     Test(

@@ -13,6 +13,7 @@ param(
     [switch]$GuestView
 )
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/plugin.ps1"
 $LoaderHash = '0DCDA10241F337ADA6B41E9EE5E9AD1D30D4F03795386B388A8EBB24D8A6A6FB'  # v0.0.2 Ship/d3d12.dll
 $repo = (Get-Item "$PSScriptRoot/../..").FullName
 $game = (Resolve-Path -LiteralPath $GameRoot).Path.TrimEnd('\')
@@ -51,17 +52,9 @@ if (([BitConverter]::ToString($sha.ComputeHash($loader)) -replace '-') -ne $Load
 $dependencies = @($archive.Entries | Where-Object {
     $_.FullName -match '\AReturnOfModding/(plugins/(Hell2Modding-GLOBAL|LuaENVY-ENVY)/|config/)' -and $_.Name })
 
-function Replace-Once([string]$Text, [string]$Pattern, [string]$Replacement, [string]$Label) {
-    $anchor = [regex]$Pattern
-    if ($anchor.Matches($Text).Count -ne 1) { throw "Unsupported source layout: $Label" }
-    return $anchor.Replace($Text, $Replacement, 1)
-}
 $utf8 = New-Object Text.UTF8Encoding($false)
-$defaults = [IO.File]::ReadAllText("$repo/src/config.lua")
-$roles = [ordered]@{
-    authority = @{ Role = 'serve+play'; Name = 'Host'; Probe = 'authority/server.lua'; Anchor = '(?m)^return Server\s*\z'; Snippet = 'authority-probe.lua' }
-    guest = @{ Role = 'play'; Name = 'Guest'; Probe = 'client/play.lua'; Anchor = '(?m)^return Play\s*\z'; Snippet = 'guest-probe.lua' }
-}
+$build = Get-DualBuild $repo
+$roles = $script:DualPluginRoles
 $root = (New-Item -ItemType Directory -Path $outPath).FullName
 foreach ($name in $roles.Keys) {
     $spec = $roles[$name]
@@ -89,30 +82,10 @@ foreach ($name in $roles.Keys) {
         "[Logging]`r`n`r`nConsole Enabled = false`r`n", $utf8)
     $plugins = "$ship/ReturnOfModding/plugins"
     $plugin = "$plugins/MuGdxy-Hades2Together"
-    Copy-Item -LiteralPath "$repo/src" -Destination $plugin -Recurse
-    # The guest connects through the latency relay (tools/dual/latency.py, started
-    # by dual start on PlayerPort + 1; dual latency sets its delay, 0 by default).
-    $port = if ($name -eq 'guest') { $PlayerPort + 1 } else { $PlayerPort }
-    $config = "local config = (function()`n$defaults`nend)()`nconfig.role = `"$($spec.Role)`"`nconfig.playerName = `"$($spec.Name)`"`n" +
-        "config.playerPort = $port`nconfig.bindAddress = `"127.0.0.1`"`nconfig.serverAddress = `"127.0.0.1`"`nreturn config`n"
-    # The authority accepts the seatless trace recorder (tools/trace).
-    if ($spec.Role -ceq 'serve+play') { $config = $config.Replace("return config`n", "config.allowWatch = true`nreturn config`n") }
-    if ($GuestView -and $name -eq 'guest') { $config = $config.Replace("return config`n", "config.guestView = true`nreturn config`n") }
-    [IO.File]::WriteAllText("$plugin/config.lua", $config, $utf8)
-    $probeFile = "$plugin/$($spec.Probe)"
-    $snippet = [IO.File]::ReadAllText("$PSScriptRoot/$($spec.Snippet)")
-    $text = Replace-Once ([IO.File]::ReadAllText($probeFile)) $spec.Anchor ($snippet.Replace('$', '$$') + "`n" + '$0') "$($spec.Probe) return"
-    if ($GuestView -and $name -eq 'guest') {
-        $viewProbe = [IO.File]::ReadAllText("$repo/tools/trace/view-probe.lua")
-        $text = Replace-Once $text $spec.Anchor ($viewProbe.Replace('$', '$$') + "`n" + '$0') 'client/play.lua return (view probe)'
-    }
-    [IO.File]::WriteAllText($probeFile, $text, $utf8)
-    # dual god / dual enter helper for the authority probe (imported as dual_god.lua).
-    if ($spec.Role -ceq 'serve+play') { Copy-Item -LiteralPath "$PSScriptRoot/god.lua" -Destination "$plugin/dual_god.lua" }
-    # Hit attribution for h2t.ps1 bots (imported as dual_hits.lua, docs/bots.md).
-    if ($spec.Role -ceq 'serve+play') { Copy-Item -LiteralPath "$PSScriptRoot/hits.lua" -Destination "$plugin/dual_hits.lua" }
-    # Stock UseMouse switch for h2t.ps1 bots, both instances (imported as dual_aim.lua, docs/bots.md).
-    Copy-Item -LiteralPath "$PSScriptRoot/aim.lua" -Destination "$plugin/dual_aim.lua"
+    # src/, config.lua, the probes and the dual_*.lua helpers (tools/dual/plugin.ps1,
+    # shared with dual reload).
+    $files = Get-DualPluginFiles $repo $name $PlayerPort ([bool]$GuestView) $build
+    $null = Write-DualPluginFiles $plugin $files
     $heartbeat = (New-Item -ItemType Directory "$plugins/H2T-DualProbe").FullName
     Copy-Item "$PSScriptRoot/heartbeat/main.lua", "$PSScriptRoot/heartbeat/manifest.json" $heartbeat
     $null = New-Item -ItemType Directory "$instance/profile/Hades2Together" -Force

@@ -408,6 +408,43 @@ return function(root, test, eq, viewport)
       assert(not guest.public.chooseRemoteBoon(opportunity, option))
       eq(#guest.maps, 0)
       eq(guest.polls, 0)
+      -- dual reload (docs/dual-instance.md): a hot reload gives the live
+      -- server, play client and connection the new classes; the sockets,
+      -- seat and connection generation stay.
+      local function patch(source, class, code)
+        local text, n = source:gsub("\nreturn " .. class .. "%s*$", "\n" .. code .. "\nreturn " .. class .. "\n")
+        eq(n, 1)
+        return text
+      end
+      host.edits["authority/server.lua"] = patch(readSource(root, "authority/server.lua"), "Server",
+        "local markedStep = Server.step\nfunction Server:step(...) if not self.marked then self.marked = true; rom.log.info('mark server-v2') end return markedStep(self, ...) end")
+      guest.edits["client/play.lua"] = patch(readSource(root, "client/play.lua"), "Play",
+        "local markedStep = Play.step\nfunction Play:step(...) if not self.marked then self.marked = true; rom.log.info('mark play-v2') end return markedStep(self, ...) end")
+      guest.edits["client/connection.lua"] = patch(readSource(root, "client/connection.lua"), "Client",
+        "function Client:reloadMark() return 'client-v2' end")
+      local generationBefore = slot.connectionGeneration
+      for round = 1, 2 do
+        host:reload()
+        guest:reload()
+        eq(host.info[#host.info], ("[Hades2Together] Lua reloaded generation=%d rebound=server"):format(round))
+        eq(guest.info[#guest.info], ("[Hades2Together] Lua reloaded generation=%d rebound=play,client"):format(round))
+        eq(#host.frames, 1)
+        eq(#guest.frames, 1)
+      end
+      local inputsBefore = #host.inputs
+      guest.menuOpen = false
+      guest.game.IsControlDown = function(args) return args.Name == "Right" end
+      untilSeen(function() return #host.inputs > inputsBefore and host.inputs[#host.inputs].frame.moveX == 1 end)
+      eq(host.inputs[#host.inputs].seat, seat)
+      eq(slot.connectionGeneration, generationBefore)
+      eq(select(2, guest.public.getRemoteSnapshot()), seat)
+      local function count(lines, text)
+        local n = 0
+        for _, line in ipairs(lines) do if line == text then n = n + 1 end end
+        return n
+      end
+      eq(count(host.info, "mark server-v2"), 1)
+      eq(count(guest.info, "mark play-v2"), 1)
       primary:close()
       raw:close()
       listener:close()
@@ -719,7 +756,7 @@ return function(root, test, eq, viewport)
     eq(#mod.maps, 1)
     eq(mod.maps[1], onMap)
     eq(mod.polls, 2)
-    eq(mod.info[#mod.info], "[Hades2Together] Lua reloaded")
+    eq(mod.info[#mod.info], "[Hades2Together] Lua reloaded generation=2 rebound=")
 
     local updated = mod:poll(0.0625)
     assert(updated:find("bodies updated hero=99", 1, true), updated)
