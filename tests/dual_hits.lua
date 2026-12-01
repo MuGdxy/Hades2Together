@@ -38,19 +38,19 @@ eq(Hits.install(state, g, function() return game end, function() return now end,
 local brawler = { ObjectId = 501, Name = "Brawler", Health = 50 }
 local a, b = g.DamageEnemy(brawler, { AttackerId = 40000, DamageAmount = 20, SourceWeapon = "WeaponStaffSwing" })
 eq(a, "stock"); eq(b, 7); eq(stockCalls, 1); eq(brawler.Health, 30)
-eq(lines[1], "hit\t100.000000\t1\t40000\t501\tBrawler\t20\tWeaponStaffSwing\t0")
+eq(lines[1], "hit\t100.000000\t1\t40000\t501\tBrawler\t20\tWeaponStaffSwing\t0\t-\t-\t0\t20")
 
 -- Seat 2 via AttackerTable only; the kill flag when Health reaches 0.
 now = 101.5
 g.DamageEnemy(brawler, { AttackerTable = guest, DamageAmount = 45, SourceProjectile = "ProjectileStaffSwing3" })
 eq(brawler.Health, 0)
-eq(lines[2], "hit\t101.500000\t2\t1000001\t501\tBrawler\t30\tProjectileStaffSwing3\t1")
+eq(lines[2], "hit\t101.500000\t2\t1000001\t501\tBrawler\t30\tProjectileStaffSwing3\t1\t-\t-\t0\t45")
 
 -- No Health drop (e.g. a blocked hit): no line. Unknown attacker: seat 0.
 g.DamageEnemy({ ObjectId = 502, Name = "Wringer", Health = 10 }, { AttackerId = 40000, DamageAmount = 0 })
 eq(#lines, 2, "zero damage")
 g.DamageEnemy({ ObjectId = 503, Name = "Wringer", Health = 10 }, { AttackerId = 9, DamageAmount = 2.5 })
-eq(lines[3], "hit\t101.500000\t0\t9\t503\tWringer\t2.50\t-\t0")
+eq(lines[3], "hit\t101.500000\t0\t9\t503\tWringer\t2.50\t-\t0\t-\t-\t0\t2.5000")
 
 -- A failing sink or record does not break the stock call.
 local broken = Hits.new()
@@ -58,7 +58,39 @@ local g2 = { DamageEnemy = g.DamageEnemy }
 Hits.install(broken, g2, function() error("boom") end, function() return 0 end, function() end)
 local v = { ObjectId = 504, Name = "X", Health = 5 }
 eq(select(1, g2.DamageEnemy(v, { AttackerId = 40000, DamageAmount = 1 })), "stock")
-eq(v.Health, 4); eq(broken.errors, 1)
+eq(v.Health, 4); eq(broken.errors, 2) -- record and hurt each fail, counted
 
-eq(Hits.line(state), "hits installed=true calls=5 hits=4 errors=0") -- g2 wraps the first wrapper
+eq(Hits.line(state), "hits installed=true calls=5 hits=4 hurts=0 errors=0") -- g2 wraps the first wrapper
+
+-- Damage intermediates: the stock Damage calls CalculateDamageMultipliers
+-- with the engine base in DamageAmount, then DamageEnemy with the result.
+local g3 = { CurrentRun = { Hero = host } }
+function g3.CalculateDamageMultipliers(attacker, victim, weaponData, args) return 10 end
+function g3.DamageEnemy(victim, args) victim.Health = math.max(0, victim.Health - args.DamageAmount) end
+local heroHits = 0
+function g3.DamageHero(victim, args) heroHits = heroHits + 1 end
+local function damage(victim, args)
+  local m = g3.CalculateDamageMultipliers(args.AttackerTable, victim, nil, args)
+  args.DamageAmount = args.DamageAmount * m
+  if victim == g3.CurrentRun.Hero then return g3.DamageHero(victim, args) end
+  return g3.DamageEnemy(victim, args)
+end
+local s3, l3 = Hits.new(), {}
+Hits.install(s3, g3, function() return game end, function() return 7 end, function(l) l3[#l3 + 1] = l end)
+damage({ ObjectId = 601, Name = "Brawler", Health = 255 }, { AttackerTable = guest, DamageAmount = 20, IsCrit = true,
+  SourceWeapon = "WeaponStaffSwing" })
+eq(l3[1], "hit\t7.000000\t2\t1000001\t601\tBrawler\t200\tWeaponStaffSwing\t0\t20\t10\t1\t200")
+-- Enemy -> seat heroes: the guest through DamageEnemy, the primary hero through DamageHero.
+local brawler2 = { ObjectId = 602, Name = "Brawler" }
+guest.Health = 30
+damage(guest, { AttackerTable = brawler2, DamageAmount = 1, SourceWeapon = "BrawlerPunch" })
+-- The guest's Health drop is also a seat-0 `hit` (bots counts only seats >= 1).
+eq(l3[2], "hit\t7.000000\t0\t602\t1000001\t-\t10\tBrawlerPunch\t0\t1\t10\t0\t10")
+eq(l3[3], "hurt\t7.000000\t2\t1000001\t602\tBrawler\t10\tBrawlerPunch\t1\t10\t0")
+damage(host, { AttackerTable = brawler2, DamageAmount = 1, SourceWeapon = "BrawlerPunch" })
+eq(l3[4], "hurt\t7.000000\t1\t40000\t602\tBrawler\t10\tBrawlerPunch\t1\t10\t0")
+eq(heroHits, 1); eq(#l3, 4)
+eq(Hits.install(s3, g3, function() return game end, function() return 7 end, function() end), false, "idempotent")
+game.SeatScopeLine = function() return "seatScope enter=2 restore=2 error=0" end
+eq(Hits.line(s3, game), "hits installed=true calls=2 hits=2 hurts=2 errors=0 seatScope enter=2 restore=2 error=0")
 print("dual_hits ok")

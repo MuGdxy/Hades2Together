@@ -8,14 +8,22 @@
 -- attacking unit (OnHit, 3444). Damage then calls Kill when Health <= 0
 -- (1453). Hits wraps the global DamageEnemy (not Damage, which world_view.lua
 -- wraps) and records one line per call that lowered Health:
---   hit <time> <seat> <attackerId> <victimId> <victimName> <amount> <weapon> <killed>
+--   hit <time> <seat> <attackerId> <victimId> <victimName> <amount> <weapon> <killed> <base> <mult> <crit> <final>
+-- base = triggerArgs.DamageAmount the engine passed in (projectile Damage),
+-- mult = what stock CalculateDamageMultipliers returned for this hit (Damage,
+-- CombatLogic.lua:1170; wrapped outermost, after H2T's seat scope), crit =
+-- triggerArgs.IsCrit, final = triggerArgs.DamageAmount DamageEnemy applied.
+-- Enemy -> seat hero (seat parity, docs/four-player-run.md):
+--   hurt <time> <victimSeat> <victimId> <attackerId> <attackerName> <amount> <weapon> <base> <mult> <crit>
+-- from DamageEnemy (guest seat victims take the non-hero branch of Damage)
+-- and DamageHero (the primary hero); amount = triggerArgs.DamageAmount.
 -- seat = the seat whose hero unit is the attacker (seat 1 = CurrentRun.Hero,
 -- guests = Game:BoundGuestUnit), 0 for anything else (traps, allies, enemies).
 
 local Hits = {}
 
 function Hits.new()
-  return { wrapper = nil, calls = 0, hits = 0, errors = 0 }
+  return { wrapper = nil, multWrapper = nil, heroWrapper = nil, calls = 0, hits = 0, hurts = 0, errors = 0 }
 end
 
 local function finite(v) return type(v) == "number" and v == v and math.abs(v) < math.huge end
@@ -43,6 +51,29 @@ local function word(v)
   return text:sub(1, 64)
 end
 
+local function num(v)
+  if type(v) ~= "number" then return "-" end
+  return (v == math.floor(v)) and ("%d"):format(v) or ("%.4f"):format(v)
+end
+
+local function probe(args)
+  return ("%s\t%s\t%d"):format(num(args.H2TProbeBase), num(args.H2TProbeMult), args.IsCrit and 1 or 0)
+end
+
+-- Enemy (or anything not that seat) damaging a seat hero, or nil.
+function Hits.hurt(state, game, g, victim, args, now)
+  if type(victim) ~= "table" or type(args) ~= "table" then return nil end
+  local seat = Hits.seatOf(game, g, victim.ObjectId)
+  local amount = args.DamageAmount
+  if seat == 0 or not finite(amount) or amount <= 0 then return nil end
+  local attacker = type(args.AttackerTable) == "table" and args.AttackerTable or nil
+  local attackerId = args.AttackerId
+  if type(attackerId) ~= "number" and attacker then attackerId = attacker.ObjectId end
+  state.hurts = state.hurts + 1
+  return ("hurt\t%.6f\t%d\t%s\t%s\t%s\t%s\t%s\t%s"):format(now or 0, seat, word(victim.ObjectId), word(attackerId),
+    word(attacker and attacker.Name or args.AttackerName), num(amount), word(args.SourceWeapon or args.SourceProjectile), probe(args))
+end
+
 -- One record (or nil when Health did not drop).
 function Hits.record(state, game, g, victim, args, before, now)
   if type(victim) ~= "table" or not finite(before) or not finite(victim.Health) then return nil end
@@ -54,14 +85,38 @@ function Hits.record(state, game, g, victim, args, before, now)
   local seat = Hits.seatOf(game, g, attackerId)
   local killed = before > 0 and victim.Health <= 0
   state.hits = state.hits + 1
-  return ("hit\t%.6f\t%d\t%s\t%s\t%s\t%s\t%s\t%d"):format(now or 0, seat, word(attackerId), word(victim.ObjectId),
+  return ("hit\t%.6f\t%d\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s"):format(now or 0, seat, word(attackerId), word(victim.ObjectId),
     word(victim.Name), (amount == math.floor(amount)) and tostring(amount) or ("%.2f"):format(amount),
-    word(args.SourceWeapon or args.SourceProjectile), killed and 1 or 0)
+    word(args.SourceWeapon or args.SourceProjectile), killed and 1 or 0, probe(args), num(args.DamageAmount))
 end
 
--- Wraps g.DamageEnemy once (again only if something replaced the wrapper).
--- getGame() returns the H2T Game, clock() the time, sink(line) stores a line.
+local function emit(state, sink, ok, line)
+  if ok and line then pcall(sink, line) elseif not ok then state.errors = state.errors + 1 end
+end
+
+-- Wraps g.DamageEnemy, g.CalculateDamageMultipliers and g.DamageHero once
+-- each (again only if something replaced a wrapper). getGame() returns the
+-- H2T Game, clock() the time, sink(line) stores a line. Returns true when
+-- DamageEnemy was (re)wrapped.
 function Hits.install(state, g, getGame, clock, sink)
+  if type(g.CalculateDamageMultipliers) == "function" and g.CalculateDamageMultipliers ~= state.multWrapper then
+    local original = g.CalculateDamageMultipliers
+    state.multWrapper = function(attacker, victim, weaponData, args, ...)
+      local base = type(args) == "table" and args.DamageAmount or nil
+      local results = table.pack(original(attacker, victim, weaponData, args, ...))
+      if type(args) == "table" then args.H2TProbeBase, args.H2TProbeMult = base, results[1] end
+      return table.unpack(results, 1, results.n)
+    end
+    g.CalculateDamageMultipliers = state.multWrapper
+  end
+  if type(g.DamageHero) == "function" and g.DamageHero ~= state.heroWrapper then
+    local original = g.DamageHero
+    state.heroWrapper = function(victim, args, ...)
+      emit(state, sink, pcall(function() return Hits.hurt(state, getGame(), g, victim, args, clock()) end))
+      return original(victim, args, ...)
+    end
+    g.DamageHero = state.heroWrapper
+  end
   local current = g.DamageEnemy
   if type(current) ~= "function" or current == state.wrapper then return false end
   local original = current
@@ -69,16 +124,22 @@ function Hits.install(state, g, getGame, clock, sink)
     local before = type(victim) == "table" and victim.Health or nil
     local results = table.pack(original(victim, args, ...))
     state.calls = state.calls + 1
-    local ok, line = pcall(function() return Hits.record(state, getGame(), g, victim, args, before, clock()) end)
-    if ok and line then pcall(sink, line) elseif not ok then state.errors = state.errors + 1 end
+    emit(state, sink, pcall(function() return Hits.record(state, getGame(), g, victim, args, before, clock()) end))
+    emit(state, sink, pcall(function() return Hits.hurt(state, getGame(), g, victim, args, clock()) end))
     return table.unpack(results, 1, results.n)
   end
   g.DamageEnemy = state.wrapper
   return true
 end
 
-function Hits.line(state)
-  return ("hits installed=%s calls=%d hits=%d errors=%d"):format(tostring(state.wrapper ~= nil), state.calls, state.hits, state.errors)
+function Hits.line(state, game)
+  local scope = ""
+  if type(game) == "table" and type(game.SeatScopeLine) == "function" then
+    local ok, line = pcall(game.SeatScopeLine, game)
+    if ok and type(line) == "string" then scope = " " .. line end
+  end
+  return ("hits installed=%s calls=%d hits=%d hurts=%d errors=%d%s"):format(tostring(state.wrapper ~= nil), state.calls,
+    state.hits, state.hurts, state.errors, scope)
 end
 
 return Hits

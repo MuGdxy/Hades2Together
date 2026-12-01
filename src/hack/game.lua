@@ -4,6 +4,7 @@ local Engine = import("hack/engine.lua")
 local GuestInput = import("hack/guest_input.lua")
 local HubRewards = import("dev/hub_rewards.lua")
 local GuestSplash = import("hack/guest_splash.lua")
+local SeatScope = import("hack/seat_scope.lua")
 local HostInput = import("hack/host_input.lua")
 local HubRoom = import("hack/hub_room.lua")
 local WorldNight = import("hack/world_night.lua")
@@ -1554,6 +1555,39 @@ function Game:InstallHubObserver()
   HubRoom.install(self.hubObservation, rom.game)
 end
 
+-- Every seat is a stock hero under the same damage rules: retail
+-- CalculateDamageMultipliers runs with CurrentRun.Hero = the guest seat hero
+-- of the hit (hack/seat_scope.lua). Authority only.
+function Game:GuestSeatOf(unit)
+  for seat in pairs(GuestInput.states(self)) do
+    if self:BoundGuestUnit(seat) == unit then return seat end
+  end
+end
+
+function Game:SeatDamageMultipliers(original, attacker, victim, ...)
+  local g = rom.game
+  local run = g.CurrentRun
+  local primary = type(run) == "table" and run.Hero
+  if not primary then return original(attacker, victim, ...) end
+  self.seatScope = self.seatScope or SeatScope.new()
+  local seat = SeatScope.pick(primary, attacker, victim, function(unit) return self:GuestSeatOf(unit) end)
+  if not seat then return original(attacker, victim, ...) end
+  return SeatScope.call(self.seatScope, run, seat, original, attacker, victim, ...)
+end
+
+function Game:SeatScopeLine()
+  return SeatScope.line(self.seatScope or SeatScope.new())
+end
+
+function Game:InstallSeatScope()
+  local g = rom.game
+  if self.seatScopeOriginal or type(g.CalculateDamageMultipliers) ~= "function" then return end
+  local original = g.CalculateDamageMultipliers
+  self.seatScopeOriginal = original
+  -- Reload replaces this instance's methods while the wrapper stays installed.
+  g.CalculateDamageMultipliers = function(...) return self:SeatDamageMultipliers(original, ...) end
+end
+
 function Game:Install()
   self:InstallQuestHooks()
   self:InstallHubObserver()
@@ -1567,6 +1601,7 @@ function Game:Install()
       self.roomRewardObserver = true
     end
   end
+  if self.session and Session.isAuthority(self.session) then self:InstallSeatScope() end
   if self.session and Session.isAuthority(self.session) and not self.guestSplashInstalled then
     local g = rom.game
     local original = g.CheckOnDamagedPowers
