@@ -268,6 +268,8 @@ function View.update(view, g, now, seat, heroId, localRoom)
     return newest.room.name
   end
   view.roomMismatch = nil
+  -- Room-entry barrier (D036): the local map matches this authority room instance.
+  if view.onRoom then view.onRoom(newest.room.inst, newest.room.name, g) end
   local puppets = view.puppets
   if Puppet.room(puppets, g, a.room.inst) then view.pendingClip, view.alignedInst = nil, nil end
   View.align(view, g, newest, seat, heroId)

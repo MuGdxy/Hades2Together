@@ -231,7 +231,10 @@ local OBJECT_STATES = set("locked", "unlocked", "present", "intact", "broken")
 local OBJECT_KINDS = set("door", "loot", "pickup", "breakable")
 local ENTITY_FIELDS = set("k", "id", "c", "n", "s", "x", "y", "a", "vx", "vy", "hp", "mhp", "al", "vis", "sc", "st", "sub")
 local ENTITY_NUMBERS = { "x", "y", "a", "vx", "vy", "hp", "mhp", "vis", "sc" }
-local ROOM_FIELDS = set("name", "inst", "exits", "combat")
+local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait")
+-- Room-entry barrier (D036): "waiting" until every online view = 2 guest sent
+-- roomReady for this inst (or the timeout), then "running".
+local SYNC_STATES = set("waiting", "running")
 local HUD_FIELDS = set("hp", "mhp", "mp", "mmp")
 local SNAP2_FIELDS = set("t", "v", "tick", "time", "room", "ack", "ents", "hud", "part", "parts")
 local EV2_FIELDS = set("t", "v", "tick", "list")
@@ -256,6 +259,9 @@ end
 local function validRoom2(room)
   return type(room) == "table" and onlyKeys(room, ROOM_FIELDS) and Messages.validResourceName(room.name)
     and isId(room.inst) and type(room.exits) == "boolean" and type(room.combat) == "boolean"
+    and optional(room.sync, function(v) return SYNC_STATES[v] == true end)
+    and optional(room.wait, function(v) return denseArray(v, VIEW_LIMITS.seats, isSeat) end)
+    and (room.wait == nil or room.sync ~= nil)
 end
 
 local function validHud(value)
@@ -342,6 +348,16 @@ function Messages.validEv2(msg)
   return type(msg) == "table" and msg.t == "ev2" and msg.v == Messages.VIEW and onlyKeys(msg, EV2_FIELDS)
     and Messages.validTick(msg.tick) and denseArray(msg.list, VIEW_LIMITS.events, Messages.validViewEvent)
     and #msg.list >= 1
+end
+
+-- Guest -> authority: this seat has loaded and aligned to room instance inst
+-- (docs/view-protocol.md, room-entry barrier). The transport supplies the seat.
+function Messages.roomReady(inst)
+  return { t = "roomReady", inst = inst }
+end
+
+function Messages.validRoomReady(msg)
+  return type(msg) == "table" and msg.t == "roomReady" and isId(msg.inst) and onlyKeys(msg, set("t", "inst"))
 end
 
 return Messages

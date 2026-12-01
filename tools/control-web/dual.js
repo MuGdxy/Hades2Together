@@ -13,6 +13,14 @@ function renderDual(result) {
       `room=${row.room ?? "—"} frames=${row.frames ?? "—"} advancing=${row.advancing}`);
   }
   lines.push(`guest seat=${result.guestSeat ?? "—"} connection=${result.guestConnection ?? "—"} lastRoundTripMs=${result.lastRoundTripMs ?? "—"}`);
+  // Room-entry barrier (D036), read-only.
+  const sync = result.authority?.roomSync;
+  if (sync) {
+    lines.push(`进房同步 ${sync.phase} inst=${sync.inst} room=${sync.room} 就绪=${sync.ready} 等待=${sync.wait} ` +
+      `开始=${sync.startedAt} 放行=${sync.releasedAt} 超时=${sync.timedOut} 缺席=${sync.missing} 原因=${sync.reason}`);
+  }
+  const ready = result.guestRoomReady;
+  if (ready && ready.inst) lines.push(`访客 roomReady inst=${ready.inst} due=${ready.dueAt} sent=${ready.sentAt} mode=${ready.mode}`);
   return lines.join("\n");
 }
 

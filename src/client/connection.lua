@@ -1,3 +1,4 @@
+local Gate = import("hack/guest_gate.lua")
 local Input = import("client/input.lua")
 local Messages = import("protocol/messages.lua")
 local Room = import("protocol/room.lua")
@@ -25,7 +26,16 @@ function Client.connect(socket, port, name, address, background, view)
     return nil, stream.closed
   end
   if view then View.reset(view) end
-  return setmetatable({ transport = stream, socket = socket, seq = 0, tick = 0, view = view }, Client)
+  local client = setmetatable({ transport = stream, socket = socket, seq = 0, tick = 0, view = view }, Client)
+  -- Room-entry barrier (D036): view.lua reports each frame in which the local
+  -- map matches the newest authority room; poll sends roomReady once the local
+  -- load of that room also finished (GuestStartRoom).
+  if view then
+    view.onRoom = function(inst, name, g)
+      if client.roomReadyInst ~= inst then client.loadedRoom = { inst = inst, name = name, g = g } end
+    end
+  end
+  return client
 end
 
 local function records(value, key, fieldType)
@@ -128,6 +138,14 @@ function Client:accept(msg)
     and self.snapshot ~= nil and records(msg.commands, "type", "string")
 end
 
+local function sendRequest(client, request)
+  local ok, reason = client.transport:send(request.t, request)
+  if not ok then return nil, reason end
+  client.transport:flush()
+  if client.transport.closed then return nil, client.transport.closed end
+  return true
+end
+
 function Client:poll()
   local stream = self.transport
   if stream.connectBy and not stream.closed then
@@ -152,7 +170,30 @@ function Client:poll()
       accepted[#accepted + 1] = item
     end
   end
+  if not self.transport.closed then self:checkRoomReady() end
   return accepted, self.transport.closed, #batch
+end
+
+-- Sends roomReady for an authority room instance this client received in
+-- snap2 once the local copy of that room finished loading: Gate.follow's
+-- LoadMap ran and GuestStartRoom marked the current room record
+-- (Gate.started). Once per instance. The seat alignment is not required: the
+-- authority spawns this seat's unit only after its StartRoom input block ends.
+function Client:checkRoomReady()
+  local pending = self.loadedRoom
+  if not pending or not self.playerId then return end
+  if self.roomReadyInst == pending.inst then self.loadedRoom = nil; return end
+  if not Gate.started(pending.g, pending.name) then return end
+  if self:sendRoomReady(pending.inst) then
+    self.roomReadyInst, self.roomReadyAt, self.loadedRoom = pending.inst, self.socket.gettime(), nil
+  end
+end
+
+-- The one send point (test packages wrap it to delay or drop the message).
+function Client:sendRoomReady(inst)
+  local msg = Messages.roomReady(inst)
+  if not Messages.validRoomReady(msg) then return nil, "invalid roomReady" end
+  return sendRequest(self, msg)
 end
 
 function Client:sendInput(state)
@@ -177,14 +218,6 @@ end
 
 function Client:close()
   self.transport:close()
-end
-
-local function sendRequest(client, request)
-  local ok, reason = client.transport:send(request.t, request)
-  if not ok then return nil, reason end
-  client.transport:flush()
-  if client.transport.closed then return nil, client.transport.closed end
-  return true
 end
 
 function Client:claimHubQuest(quest, roomId)
