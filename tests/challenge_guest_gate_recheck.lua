@@ -144,6 +144,16 @@ g.SetConfigOption({ Name = "FullscreenEffectGroup", Value = "Vignette" })
 check("R4 EasyModeIncremented refused", engine["SetConfigOption:EasyModeIncremented"], nil)
 check("R4 FullscreenEffectGroup passes", engine["SetConfigOption:FullscreenEffectGroup"], true)
 check("R4 refused config counted", state.configRefused.EasyModeIncremented, 1)
+-- Menu navigation resets of the stock GamepadNavigationDefaults (found live).
+g.GamepadNavigationDefaults = { "FreeFormSelecSearchFromId", "TooltipHideDelay" }
+g.SetConfigOption({ Name = "FreeFormSelecSearchFromId", Value = 0 })
+g.SetConfigOption({ Name = "TooltipHideDelay", Value = 0 })
+check("R4 GamepadNavigationDefaults pass", engine["SetConfigOption:FreeFormSelecSearchFromId"] == true
+  and engine["SetConfigOption:TooltipHideDelay"] == true, true)
+check("R4 ShowGameplayTimer (player setting) refused", (function()
+  g.SetConfigOption({ Name = "ShowGameplayTimer", Value = false })
+  return engine["SetConfigOption:ShowGameplayTimer"]
+end)(), nil)
 
 -- R10 rewritten (D040). Was (report only): opening the codex writes
 -- GameState.CodexEntriesViewed. That write is in memory; the requirement is

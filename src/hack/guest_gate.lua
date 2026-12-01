@@ -142,7 +142,13 @@ Gate.CONFIG_RUNTIME = {
   BlockGameplayTimer = true, ScreenEdgeIndicatorOpacity = true, LuaGCStepSize = true,
   GamepadCursorControl = true, ZeroMouseTether = true, SubtitleASubString = true,
 }
-Gate.CONFIG_RUNTIME_PREFIX = "FreeFormSelect" -- gamepad navigation of menus (UIData.lua:2562)
+Gate.CONFIG_RUNTIME_PREFIX = "FreeFormSelect" -- gamepad navigation of menus
+-- The stock GamepadNavigationDefaults (UIData.lua:2562, reset on every screen
+-- close by OnScreenCloseFinished, UILogic.lua:658) are menu navigation state
+-- too, including the stock spelling FreeFormSelecSearchFromId (found live).
+function Gate.runtimeDefaults(g)
+  return type(g.GamepadNavigationDefaults) == "table" and g.GamepadNavigationDefaults or {}
+end
 
 -- D040 display only from the authority: stock functions that create a
 -- gameplay object (pickup, loot, money, unit) on the guest's own. Refused and
@@ -571,14 +577,20 @@ function route.DoPatches(state, g, ...)
 end
 
 -- SetConfigOption: only Gate.CONFIG_RUNTIME names reach the engine.
-function Gate.runtimeOption(name)
-  return type(name) == "string" and (Gate.CONFIG_RUNTIME[name] == true
-    or name:sub(1, #Gate.CONFIG_RUNTIME_PREFIX) == Gate.CONFIG_RUNTIME_PREFIX)
+function Gate.runtimeOption(name, g)
+  if type(name) ~= "string" then return false end
+  if Gate.CONFIG_RUNTIME[name] == true or name:sub(1, #Gate.CONFIG_RUNTIME_PREFIX) == Gate.CONFIG_RUNTIME_PREFIX then
+    return true
+  end
+  for _, default in ipairs(type(g) == "table" and Gate.runtimeDefaults(g) or {}) do
+    if default == name then return true end
+  end
+  return false
 end
 
 function route.SetConfigOption(state, g, args, ...)
   local name = type(args) == "table" and args.Name or nil
-  if Gate.runtimeOption(name) then
+  if Gate.runtimeOption(name, g) then
     state.config[name] = (state.config[name] or 0) + 1
     return state.originals.SetConfigOption(args, ...)
   end
