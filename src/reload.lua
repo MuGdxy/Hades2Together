@@ -23,6 +23,9 @@ local hudError
 -- Guest view (config.guestView on a play client). The gate state outlives a
 -- hot reload: it holds the stock originals the gate replaced.
 local gateState
+-- Hot reload count and time (os.time) of the last successful load; the
+-- rebound list names the live objects whose class changed to the new copy.
+local generation = 0
 local nextViewStatus = 0
 local nextGateAudit = 0
 local viewError
@@ -91,6 +94,22 @@ local function candidateRuntime()
     end
     for _, method in ipairs({ "update", "publish" }) do
       assert(type(candidate.View[method]) == "function", "client/view.lua is missing " .. method)
+    end
+  end
+  -- The live network objects keep their sockets, seats and state; a reload
+  -- swaps their classes for the new copies (rebind below), so a change to
+  -- server.lua, play.lua or connection.lua takes effect without a restart.
+  if config.playerPort and not config.observerSnapshots then
+    if config.role == "play" then
+      candidate.Play = env.import("client/play.lua")
+      candidate.Client = env.import("client/connection.lua")
+      assert(type(candidate.Play.new) == "function" and type(candidate.Play.step) == "function",
+        "client/play.lua is missing new or step")
+      assert(type(candidate.Client.connect) == "function", "client/connection.lua is missing connect")
+    else
+      candidate.Server = env.import("authority/server.lua")
+      assert(type(candidate.Server.live) == "function" and type(candidate.Server.step) == "function",
+        "authority/server.lua is missing live or step")
     end
   end
   if config.observerSnapshots or config.role == "play" then
@@ -281,7 +300,7 @@ end
 local function startPlayers()
   local socket = require("socket")
   if config.role == "play" then
-    playerClient = envyImport("client/play.lua").new(socket, config, function(line)
+    playerClient = active.Play.new(socket, config, function(line)
       rom.log.info("[H2T-play] " .. line)
     end)
     public.getRemoteSnapshot = function() return playerClient.snapshot, playerClient.seat end
@@ -300,7 +319,7 @@ local function startPlayers()
       end
     end
   else
-    playerServer = assert(envyImport("authority/server.lua").live(socket, config.playerPort, gameState,
+    playerServer = assert(active.Server.live(socket, config.playerPort, gameState,
       config.bindAddress, config.stagePlayerSeats))
     rom.log.info("[Hades2Together] player listener " .. (config.bindAddress or "127.0.0.1") .. ":" .. playerServer:port())
   end
@@ -326,18 +345,52 @@ local function armGate(previous, candidate)
   candidate.Gate.install(gateState, rom.game, "load")
 end
 
+-- Gives the live server or client the class of the new copy (sockets, seat
+-- and connection state stay in the object). An object whose class is not the
+-- previous copy's (set by someone else) is left alone. Returns the names
+-- rebound.
+local function rebind(previous, candidate)
+  local rebound = {}
+  local function swap(object, old, new, name)
+    if type(object) == "table" and new and getmetatable(object) ~= new and (not old or getmetatable(object) == old) then
+      setmetatable(object, new)
+      rebound[#rebound + 1] = name
+    end
+  end
+  if playerServer then swap(playerServer, previous and previous.Server, candidate.Server, "server") end
+  if playerClient then
+    swap(playerClient, previous and previous.Play, candidate.Play, "play")
+    swap(playerClient.client, previous and previous.Client, candidate.Client, "client")
+  end
+  return rebound
+end
+
+-- Reload facts for status lines (test probes read H2TReload): generation 0
+-- is the first load; gate = the guest gate state (read only), so a probe can
+-- check that each wrapped stock function is wrapped once.
+local function publishReload(rebound)
+  pluginEnv.H2TReload = { generation = generation, at = os.time and os.time() or nil, rebound = table.concat(rebound, ","),
+    gate = gateState }
+end
+
 function Reload.load()
   local ok, candidate, newControl, newGame, slot = pcall(prepare)
   if ok then
     local armed, armError = pcall(armGate, active, candidate)
     if not armed then rom.log.warning("[Hades2Together] guest gate failed: " .. tostring(armError)) end
+    local rebound = {}
     if gameState then
       -- OnAnyLoad still owns a callback with this instance as its receiver.
       setmetatable(gameState, { __index = candidate.Game })
+      generation = generation + 1
+      local swapped, result = pcall(rebind, active, candidate)
+      if swapped then rebound = result
+      else rom.log.warning("[Hades2Together] live object rebind failed: " .. tostring(result)) end
     else
       control, gameState = newControl, newGame
     end
     active = candidate
+    publishReload(rebound)
     frameError, observerError = nil, nil
   else
     rom.log.warning("[Hades2Together] Lua load failed: " .. tostring(candidate))
@@ -406,7 +459,8 @@ function Reload.load()
       gameState.session.role, tostring(slot), tostring(config.devPort)
     ))
   elseif ok then
-    rom.log.info("[Hades2Together] Lua reloaded")
+    rom.log.info(("[Hades2Together] Lua reloaded generation=%d rebound=%s"):format(generation,
+      pluginEnv.H2TReload and pluginEnv.H2TReload.rebound or ""))
   end
 end
 

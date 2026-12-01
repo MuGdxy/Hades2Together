@@ -6,6 +6,8 @@
 --   <id> input <moveX> <moveY> <seconds>   hold this move, then release
 --   <id> rtt <count>                       timed right/left steps from rest
 --   <id> stop                              release now
+--   <id> reset                             dual reset: release, then zero the
+--                                          view and own seat counters
 -- While a command is active, Game:ReadLocalInput on this instance returns the
 -- commanded sample instead of the local controls; the stock Play:step sends it.
 -- Timing (socket.gettime, the same wall clock as the authority probe):
@@ -17,6 +19,22 @@ do
   local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
   local stockStep = Play.step
   local zero = { moveX = 0, moveY = 0, buttons = 0 }
+  local okBuild, build = pcall(import, "dual_build.lua")
+  if not okBuild or type(build) ~= "table" then build = {} end
+  -- Bumped when the probe's status format changes (dual reload readback).
+  local PROBE_REV = 1
+
+  -- dual reset: the counters a fresh start begins with. The buffered stream,
+  -- puppets and alignment stay (the room change already replaced them); the
+  -- gate's counters are compared as deltas by dual.ps1.
+  local function clearCounters(play)
+    local view = play.view
+    if view then
+      view.received, view.played, view.eventCounts, view.deviation = 0, 0, {}, { samples = 0 }
+      view.dropped, view.presentCalls, view.presentCovered, view.fallbackClips = {}, { derived = 0, fallback = 0 }, 0, {}
+    end
+    if play.own then Own.resetStats(play.own, play.own.run) end
+  end
 
   local function append(name, line)
     local file = io.open(root .. name, "a")
@@ -61,6 +79,9 @@ do
       end
     elseif verb == "stop" then
       probe.mode = nil
+    elseif verb == "reset" then
+      if probe.mode then probe.release = true end
+      probe.mode, probe.lastRtt, probe.resetPending = nil, nil, id
     end
   end
 
@@ -112,6 +133,10 @@ do
     local ok, err = pcall(stockStep, self, game, menuOpen)
     if game then game.ReadLocalInput = nil end
     if not ok then error(err, 0) end
+    if probe.resetPending then
+      clearCounters(self)
+      probe.resetId, probe.resetPending = probe.resetPending, nil
+    end
     local mode = probe.mode
     if mode and mode.kind == "rtt" and self.seat then
       if mode.phase == "arm" and readAt then
@@ -146,12 +171,21 @@ do
           if type(count) == "number" then fired = fired + count end
         end
         local own = self.own or {}
-        file:write(("connection=%s seat=%s sentSeq=%s lastRttMs=%s command=%s active=%s x=%s y=%s utc=%.3f fired=%d padSeq=%s padApplied=%s ownRun=%s\n"):format(
+        local reload = H2TReload or {}
+        -- Gate wrappers after a reload: how many sit on top of their stock name.
+        local gate, gateTop, gateTotal = reload.gate, 0, 0
+        for name, wrapper in pairs(type(gate) == "table" and gate.wrappers or {}) do
+          gateTotal = gateTotal + 1
+          if rom.game[name] == wrapper then gateTop = gateTop + 1 end
+        end
+        file:write(("connection=%s seat=%s sentSeq=%s lastRttMs=%s command=%s active=%s x=%s y=%s utc=%.3f fired=%d padSeq=%s padApplied=%s ownRun=%s probe=%d build=%s reload=%s reloadAt=%s rebound=%s reset=%s gateTop=%d/%d\n"):format(
           tostring(self.connection), tostring(self.seat), tostring(self.sentSeq),
           probe.lastRtt and ("%.1f"):format(probe.lastRtt) or "none", tostring(probe.commandId),
           probe.mode and probe.mode.kind or "none", hero and ("%.1f"):format(hero.x) or "none",
           hero and ("%.1f"):format(hero.y) or "none", now, fired, tostring(own.padSeq or "none"),
-          tostring(own.padApplied or "none"), tostring(own.commandId or "none")))
+          tostring(own.padApplied or "none"), tostring(own.commandId or "none"), PROBE_REV, tostring(build.commit or "none"),
+          tostring(reload.generation or "none"), tostring(reload.at or "none"),
+          (reload.rebound or "") ~= "" and reload.rebound or "none", tostring(probe.resetId or "none"), gateTop, gateTotal))
         file:close()
       end
     end

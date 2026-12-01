@@ -1,0 +1,87 @@
+# Test-only: the staged MuGdxy-Hades2Together plugin of one dual instance as
+# a map of relative path -> bytes. prepare.ps1 writes all of it; dual reload
+# writes only what differs from the running package, so the loader (which
+# watches last-write times) reruns main.lua -> src/reload.lua.
+# Dot-source this file.
+
+$script:DualPluginRoles = [ordered]@{
+    authority = @{ Role = 'serve+play'; Name = 'Host'; Probe = 'authority/server.lua'; Anchor = '(?m)^return Server\s*\z'; Snippet = 'authority-probe.lua' }
+    guest = @{ Role = 'play'; Name = 'Guest'; Probe = 'client/play.lua'; Anchor = '(?m)^return Play\s*\z'; Snippet = 'guest-probe.lua' }
+}
+
+function Get-DualPluginReplace([string]$Text, [string]$Pattern, [string]$Replacement, [string]$Label) {
+    $anchor = [regex]$Pattern
+    if ($anchor.Matches($Text).Count -ne 1) { throw "Unsupported source layout: $Label" }
+    return $anchor.Replace($Text, $Replacement, 1)
+}
+
+# The commit of the repository the plugin comes from; "+dirty" when src/ or
+# tools/dual/ have uncommitted changes.
+function Get-DualBuild([string]$Repo) {
+    $commit = (& git -C $Repo rev-parse HEAD 2>$null)
+    if (!$commit) { $commit = 'unknown' }
+    $dirty = (& git -C $Repo status --porcelain -- src tools/dual tools/trace/view-probe.lua 2>$null)
+    if ($dirty) { $commit = "$commit+dirty" }
+    return $commit
+}
+
+# Name: authority | guest. Returns an ordered map relative path -> byte[].
+function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bool]$GuestView, [string]$Build) {
+    $spec = $script:DualPluginRoles[$Name]
+    if (!$spec) { throw "Unknown dual instance $Name." }
+    $utf8 = New-Object Text.UTF8Encoding($false)
+    $src = (Get-Item -LiteralPath "$Repo/src").FullName
+    $files = [ordered]@{}
+    foreach ($file in Get-ChildItem -LiteralPath $src -Recurse -File) {
+        $files[$file.FullName.Substring($src.Length + 1).Replace('\', '/')] = [IO.File]::ReadAllBytes($file.FullName)
+    }
+    $defaults = [IO.File]::ReadAllText("$src/config.lua")
+    # The guest connects through the latency relay (tools/dual/latency.py, started
+    # by dual start on PlayerPort + 1; dual latency sets its delay, 0 by default).
+    $port = if ($Name -eq 'guest') { $PlayerPort + 1 } else { $PlayerPort }
+    $config = "local config = (function()`n$defaults`nend)()`nconfig.role = `"$($spec.Role)`"`nconfig.playerName = `"$($spec.Name)`"`n" +
+        "config.playerPort = $port`nconfig.bindAddress = `"127.0.0.1`"`nconfig.serverAddress = `"127.0.0.1`"`nreturn config`n"
+    # The authority accepts the seatless trace recorder (tools/trace).
+    if ($spec.Role -ceq 'serve+play') { $config = $config.Replace("return config`n", "config.allowWatch = true`nreturn config`n") }
+    if ($GuestView -and $Name -eq 'guest') { $config = $config.Replace("return config`n", "config.guestView = true`nreturn config`n") }
+    $files['config.lua'] = $utf8.GetBytes($config)
+    $snippet = [IO.File]::ReadAllText("$PSScriptRoot/$($spec.Snippet)")
+    $text = Get-DualPluginReplace ([IO.File]::ReadAllText("$src/$($spec.Probe)")) $spec.Anchor ($snippet.Replace('$', '$$') + "`n" + '$0') "$($spec.Probe) return"
+    if ($GuestView -and $Name -eq 'guest') {
+        $viewProbe = [IO.File]::ReadAllText("$Repo/tools/trace/view-probe.lua")
+        $text = Get-DualPluginReplace $text $spec.Anchor ($viewProbe.Replace('$', '$$') + "`n" + '$0') 'client/play.lua return (view probe)'
+    }
+    $files[$spec.Probe] = $utf8.GetBytes($text)
+    if ($spec.Role -ceq 'serve+play') {
+        # dual god / dual enter helper, hit attribution (docs/bots.md) and
+        # dual reset / checkpoint (docs/dual-instance.md) for the authority probe.
+        $files['dual_god.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/god.lua")
+        $files['dual_hits.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/hits.lua")
+        $files['dual_reset.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/reset.lua")
+    }
+    # Last: every sync changes it, so a dual reload always reruns main.lua.
+    $synced = [DateTime]::UtcNow.ToString('o')
+    $files['dual_build.lua'] = $utf8.GetBytes("return { commit = `"$Build`", synced = `"$synced`" }`n")
+    return $files
+}
+
+# Writes the files that differ (all when the plugin is new). Returns the
+# relative paths written, dual_build.lua last.
+function Write-DualPluginFiles([string]$Plugin, $Files) {
+    $written = @()
+    $null = New-Item -ItemType Directory -Path $Plugin -Force
+    foreach ($relative in @($Files.Keys)) {
+        $target = Join-Path $Plugin $relative
+        $bytes = $Files[$relative]
+        if (Test-Path -LiteralPath $target -PathType Leaf) {
+            $old = [IO.File]::ReadAllBytes($target)
+            if ($old.Length -eq $bytes.Length -and [Linq.Enumerable]::SequenceEqual([byte[]]$old, [byte[]]$bytes)) { continue }
+        }
+        $null = New-Item -ItemType Directory -Path (Split-Path $target -Parent) -Force
+        [IO.File]::WriteAllBytes($target, $bytes)
+        # The loader watches last-write times.
+        [IO.File]::SetLastWriteTimeUtc($target, [DateTime]::UtcNow)
+        $written += $relative
+    }
+    return $written
+}
