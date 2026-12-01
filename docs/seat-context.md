@@ -20,6 +20,15 @@
 
 **代表席位（D049）**：`config.seatContextRepresentative`，默认 `"lowest-live"`，即编号最小的存活席位；也可以写席位号，该席存活时用它，否则退回 `lowest-live`（计 `representativeFallback`）。存活指英雄表存在、`IsDead` 不为真、`Health` 大于 0（首席倒地时 `primary_down` 把 `Health` 设为 0）。没有存活席位时用静止值。CLI：`seatctx representative lowest-live|<seat>`。
 
+**席位就绪与原版初始化（P2 的最小部分，拉进 P1）**：只有具备原版每英雄字段的英雄表才会被切成“那个英雄”。字段是 `Traits`、`TraitDictionary`、`HeroTraitValuesCache`（`PreCacheTraitValues` 的每个键都要有表，`HeroData.lua:261`），以及 `SetupHeroObject` 每房设置的 `InvulnerableFlags`、`UntargetableFlags`、`ImmuneToForceFlags`、`PhasingFlags`。模式为 `on` 时，每个绑定的访客席位英雄在每次进房（`SessionState.MapLoads` 变化）后的第一步，在**它自己的上下文里**执行一次原版初始化：
+
+- `SetupHeroObject` 对英雄表的每房部分（`RoomLogic.lua:1686–1709`：各标志表、语音队列、预留来源、`ActiveEffects`、`Frozen`/`Mute`/`Reloading`、连击状态等）；
+- 原版 `UpdateHeroTraitDictionary()`（`TraitLogic.lua:600`），它按 `CurrentRun.Hero` 重建特质字典和所有特质缓存。
+
+`SetupHeroObject` 的引擎部分（`AttachLua`、`HeroTeam`、装备武器、灯光、服装、手柄灯条）属于访客单位的绑定，不重复；特质的 setup 函数、法力回复、冷却属于 P2。初始化失败（计 `seatSetupError`，同一房间不重试）或字段仍缺，该席就不切换（计 `seatNotReady`，状态里列出缺的字段），它的命中走今天的路径（`seat_scope`、`guest_splash` 照常生效）。
+
+来历：p1 实机 run2（2026-12-01 22:35:55）。上下文把一个没有原版初始化的访客英雄表切成“那个英雄”，引擎 `OnHit` 进入原版 `CheckOnDamagedPowers`，读到 `HeroTraitValuesCache.AddSummonWeaponsToTraits` 为 nil，`PowersLogic.lua:136 ipairs(nil)`，原版 `resume` 断言，引擎停在报错界面。回归：`tests/seat_context.lua` 第 2a 段。
+
 **静止值**：任务之间（H2T 自己的 `Game:Step` 在这时运行）`CurrentRun.Hero` 仍是首席英雄表。P3 审计完 H2T 自身按静止值识别首席的地方（第 8 节）后，再把静止值也换成代表席位。
 
 **守卫（P3 雏形，未完成）**：
@@ -31,12 +40,13 @@ P3 要补全 C 类入口（出发/结束、换房、补丁、剧情）与 D 类�
 
 ## 3. 不变量与计数
 
-`h2t.ps1 seatctx status` 和控制页的 `status.txt` 各给出四行：
+`h2t.ps1 seatctx status` 和控制页的 `status.txt` 各给出五行：
 
 ```
 seatContext mode=on installed=true detect=getinfo representative=lowest-live repSeat=1 leak=0 foreignWrite=0 staleContext=0 openAtRefresh=0 detectMismatch=0 caught=0 error=0
 seatContextCounters dispatch=… dispatchSwitch=… taskStart=… taskStartGuest=… resume=… resumeToGuest=… damageScope=… yieldSeatScope=… yieldGuestSplash=… maxFrames=…
-seatContextSeats host=1 seats=1:<id>,2:<id> [detectWhy=…] [last=…]
+seatContextSeats host=1 seats=1:<id>,2:<id> notReady=none|<seat>:<缺的字段> [detectWhy=…] [last=…]
+seatContextSetup seat2=load:<MapLoads>,setups:<次数>,setup:ok|error:<信息>|none,readyAfter:<进房后多少秒就绪>|never,guestTasks:<以该席为上下文的任务开始与继续次数>
 seatContextHandlers <文件:行>=<被切换次数>,…
 ```
 
@@ -47,7 +57,8 @@ seatContextHandlers <文件:行>=<被切换次数>,…
 | `staleContext` | 任务继续时，它记下的席位英雄已离开，按代表席位继续 | 同一房间内为 0 |
 | `openAtRefresh` | 每步开头仍有切换帧或作用域没关闭 | 0 |
 | `detectMismatch` | 两种“触发器任务开始”识别方式不一致（第 5 节） | 0 |
-| `caught` | 在非首席上下文里原版报的错（已还原、照常重抛） | 单独报告 |
+| `caught` | 在非首席上下文里原版报的错（已还原、照常重抛；席位初始化的报错被捕获不重抛） | 单独报告 |
+| `seatNotReady`、`seatSetupError` | 不就绪的席位（变化时计一次）、原版初始化报错 | 0 |
 | `error` | 所有经过切换的报错 | 单独报告 |
 
 报错时：先把 `CurrentRun.Hero` 和作用域计数还原，再原样重抛（原版 `resume` 本来就 `assert`）。

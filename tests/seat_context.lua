@@ -495,6 +495,18 @@ assert(Ctx.install(bare, setmetatable({}, { __index = stock, __newindex = functi
 debug.getinfo = saved
 eq(bare.detect, "shape", "no debug.getinfo: shape detector chosen")
 eq(bare.detectWhy, "no debug.getinfo", "detector reason")
+-- Live the engine loads Main.lua as a string chunk named "Main" (p1 run 3:
+-- short_src `[string "Main"]`); that is still Main.lua's dispatch.
+local function detectorFor(chunkName)
+  local probe = Ctx.new("on")
+  local fake = setmetatable({ dispatch = assert(load("return function() end", chunkName))() },
+    { __index = stock, __newindex = function(t, k, v) rawset(t, k, v) end })
+  assert(Ctx.install(probe, fake))
+  return probe.detect, probe.detectWhy
+end
+eq(detectorFor("Main"), "getinfo", "string chunk \"Main\" is Main.lua")
+eq(detectorFor("@C:/game/Content/Scripts/Main.lua"), "getinfo", "file chunk Main.lua")
+eq(detectorFor("OtherMod"), "shape", "a dispatch from elsewhere falls back to the call shape")
 s.detect = "shape"
 seen = {}
 engineDispatch(function() record("sg"); stock.wait(0.1); record("sg1") end, { AttackerTable = guest })

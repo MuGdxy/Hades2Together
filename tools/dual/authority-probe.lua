@@ -144,8 +144,11 @@ do
           if s == (server.game.hostSeat or 1) then unit = g.CurrentRun and g.CurrentRun.Hero
           else unit = server.game:BoundGuestUnit(s) end
           if type(unit) ~= "table" or type(unit.ObjectId) ~= "number" then return "no unit for seat " .. s end
+          -- A combat enemy (required kill) when the room has one: the nearest
+          -- ActiveEnemies entry can be a DestructibleTree (p1 run 3: no damage).
+          local pool = next(g.RequiredKillEnemies or {}) and g.RequiredKillEnemies or g.ActiveEnemies
           local enemy, best
-          for id, e in pairs(g.ActiveEnemies or {}) do
+          for id, e in pairs(pool or {}) do
             if type(e) == "table" and not e.IsDead and type(id) == "number" then
               local d = g.GetDistance({ Id = unit.ObjectId, DestinationId = id })
               if type(d) == "number" and (not best or d < best) then enemy, best = e, d end

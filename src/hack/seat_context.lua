@@ -289,8 +289,10 @@ local function chooseDetector(s, g)
   if type(getinfo) == "function" and type(dispatch) == "function" then
     local ok, info = pcall(getinfo, dispatch, "S")
     local src = ok and type(info) == "table" and tostring(info.short_src or info.source or "") or ""
-    -- Live chunk names carry no ".lua" (research: "CombatLogic:3425").
-    local file = (src:match("([^/\\]+)$") or ""):gsub("%.lua$", "")
+    -- Live the engine loads Main.lua as a string chunk named "Main"
+    -- (short_src `[string "Main"]`, p1 run 3); offline loadfile gives a path.
+    local name = src:match('^%[string "(.-)"%]$') or src
+    local file = (name:match("([^/\\]+)$") or ""):gsub("%.lua$", "")
     if file == "Main" then
       s.detect, s.engineDispatch = "getinfo", dispatch
       return
