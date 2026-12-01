@@ -109,13 +109,13 @@ python tests/net_smoke.py --lua lua --stock-room
 
 聚焦复现命令为 `texlua tests/stock_guest_boon_source.lua "<游戏目录>/Content/Scripts" grant`。它用夹具绑定的第三席调用安装版授予函数，核对抽定的 Rare、共用历史的写入，以及严格调试断言触发时已经插入的访客实例。引擎的时钟、随机后缀和说明文字用的基础伤害由夹具提供。此次只验证授予边界。
 
-权威调用 `Game:GrantGuestBoon(roomId, rewardId, seat, selection)` 提交普通新增的 `PoseidonWeaponBoon`（`Melee`）或 `PoseidonSpecialBoon`（`Secondary`）。两者均在原版 `PoseidonUpgrade.PriorityUpgrades` 中。`grantOptions` 取当前轮候选中已抽定稀有度、可经该接口提交的子集；一份机会只确认一项。`selection` 来自同席的 `SelectBoon`。适配层从当前轮读取稀有度，使用原版 `GetProcessedTraitData` 为已绑定 Unit 加工一层特质，按该 Unit 的 `Traits`、`TraitDictionary` 和 `SlottedTraits` 核对新实例。匹配名称、稀有度和实例 ID 后，同一条选择变为 `consumed`。函数成功返回实例 ID，失败返回 `nil, reason`。同一机会和绑定下重提成功凭据返回原 ID。共享发现历史由原版维护，个人领取记录归属于该机会的席位与角色。
+权威调用 `Game:GrantGuestBoon(roomId, rewardId, seat, selection)` 提交该席当前轮里任一普通新增特质（任意神祇的 `GodLoot`，见下文“奖励 CLI”；最初只支持 `PoseidonWeaponBoon`/`PoseidonSpecialBoon`）。槽位取原版 `TraitData[name].Slot`，可以没有槽位。`grantOptions` 取当前轮候选中已抽定稀有度、可经该接口提交的子集；一份机会只确认一项。`selection` 来自同席的 `SelectBoon`。适配层从当前轮读取稀有度，使用原版 `GetProcessedTraitData` 为已绑定 Unit 加工一层特质，按该 Unit 的 `Traits`、`TraitDictionary` 和 `SlottedTraits` 核对新实例。匹配名称、稀有度和实例 ID 后，同一条选择变为 `consumed`。函数成功返回实例 ID，失败返回 `nil, reason`。同一机会和绑定下重提成功凭据返回原 ID。共享发现历史由原版维护，个人领取记录归属于该机会的席位与角色。
 
 运行 `texlua tests/stock_guest_boon_source.lua "<游戏目录>/Content/Scripts" unit-grant PoseidonSpecialBoon` 可复现特技祝福的授予与回读；省略末项可复现攻击祝福。原版脚本负责稀有度加工；原生席位绑定由夹具提供。用例覆盖换绑拒绝、确认冲突回滚、同凭据重试，以及同名宿主特质保持原数量。该接口的验收止于访客持有的实例。
 
 ### 同一 run 内的访客持有状态
 
-领取确认后，权威端按原版 `CurrentRun` 和名册中的玩家保存两种已支持的波塞冬祝福实例。普通换房会关闭原房机会。重建访客 Unit 时，绑定流程将已加工的特质复制到新 Unit 的私有特质表，保留实例 ID、稀有度、槽位及效果参数。离线持席使用同一流程，同房重连复用当前 Unit。原版 `StartNewRun` 创建新 run 表时，访客从空持有状态开始。宿主仍沿用原版生命周期。
+领取确认后，权威端按原版 `CurrentRun` 和名册中的玩家保存已确认的访客祝福实例（任意神祇）。普通换房会关闭原房机会。重建访客 Unit 时，绑定流程将已加工的特质复制到新 Unit 的私有特质表，保留实例 ID、稀有度、槽位及效果参数。离线持席使用同一流程，同房重连复用当前 Unit。原版 `StartNewRun` 创建新 run 表时，访客从空持有状态开始。宿主仍沿用原版生命周期。
 
 运行 `texlua tests/stock_guest_boon_source.lua "<游戏目录>/Content/Scripts" room-bind` 可复现离线换房、同房重连和新 run 的角色读回。原版脚本提供角色创建及特质加工，原生绑定由夹具提供。
 
@@ -140,6 +140,35 @@ Hell2Modding 1.0.125 将游戏全局表暴露为 `rom.game`，并向插件提供
 可信的场景控制可调用 `Game:CashOutQuest(questName)`，无需事先走到清单旁。该操作限于禁用存档的 `Hub_Main` 或 `QuestUnlockMoros` 场景。联机领取和场景操作都向原版输入等待器提交同一个实际按钮 ID。请求编号表示已排队；调用 `Game:QuestCashOutStatus(questName)` 查看原版 `status`、本次处理状态 `state`、各保留席位的 `receipts` 和当前 `balances`。玩家从权威的 `room.quests` 读取共享预言状态，只收到自己席位的回执和 `room.questBalances`。`screenEligibility` 表示该项可以提交给清单核验，实际领取仍须有对应按钮。CLI 玩家可用 `status` 查看。
 
 原版源码位置为 `QuestLogLogic.lua:1–118, 154–223, 586–627`、`ResourceLogic.lua:7–59`、`QuestPresentation.lua:349`、`UILogic.lua:883–932`、`StoryResetLogic.lua:110–114, 190–191` 及 `SaveLogic.lua:1–4, 224–241`。
+
+## 奖励 CLI：任意神祇的拾取与祝福选择（D037）
+
+所有奖励操作从 CLI 发起，不经游戏 GUI、不模拟按键；控制页“奖励”面板（`POST /api/reward?op=list|take|choose&seat=<n>&arg=<id|选项>`）调用同一后端 `hack/stock_reward.lua`。
+
+```powershell
+.\tools\h2t.ps1 reward list 1                     # 当前房间该席可拾取的奖励（id、类型、名字）、已打开菜单的选项（名、稀有度）、该席持有的祝福
+.\tools\h2t.ps1 reward take 1 2000128             # 以该席英雄为拾取者执行原版拾取
+.\tools\h2t.ps1 reward choose 1 ApolloWeaponBoon  # 以该席身份按下原版菜单按钮，走完原版授予、关菜单、出口解锁
+```
+
+命令写入控制队列时带一个 `req=<令牌>`，CLI 等待游戏在 `status.txt` 写出带同一令牌的 `OK`/`ERR` 回复（含缩进的明细行）后打印并以退出码返回（`ERR` 为 1）。需要本机轮询权威（`control=polling`）。同机双实例时把 `USERPROFILE` 指向权威实例的 `profile` 目录再调用。
+
+**原版调用链**（Steam v1.143476 `Content/Scripts`）：
+
+| 步骤 | 原版函数 |
+| --- | --- |
+| 拾取 | 引擎使用事件 → `OnUsed` 处理器（`InteractLogic.lua:303–353`：`RecordUse`、`OnUseEvents`、`OnUsedGameStateRequirements`、`CallFunctionName(usee.OnUsedFunctionName, usee, usee.OnUsedFunctionArgs, user)`）。祝福、锤子、石榴等 `LootData` 的 `OnUsedFunctionName = "UseLoot"`（`LootData.lua:23`） |
+| 打开菜单 | `UseLoot`（`InteractLogic.lua:621`）→ `HandleLootPickup`（693：`UseableOff`、`CurrentLootData`）→ `OpenUpgradeChoiceMenu`（`UpgradeChoiceLogic.lua:2`：`ScreenAnchors.ChoiceScreen`、`CreateBoonLootButtons` 113）→ `HandleScreenInput`（`UILogic.lua:883`，等待 `ScreenInput<screen.Name>`） |
+| 选择 | 按钮 `OnPressedFunctionName = "HandleUpgradeChoiceSelection"`（`UpgradeChoiceLogic.lua:499`）；`HandleScreenInput` 从 `NotifyResultsTable` 取被按组件，检查 `IsInputAllowed`/`IsUseable` 后调用 `HandleUpgradeChoiceSelection`（940）→ `AddTraitToHero`（`TraitLogic.lua:471`）→ `MapState.RoomRequiredObjects[source] = nil` → `CloseUpgradeChoiceScreen`（1073）→ `CheckRoomExitsReady`（`RoomLogic.lua:3100`）→ `UnlockRoomExits`（3778）→ `DoUnlockRoomExits`（3871） |
+| 非祝福奖励 | 房间消耗品（`MaxHealthDrop`、资源、金币等）由 `SpawnRoomReward`（`RewardLogic.lua:303`）经 `CreateConsumableItem` 生成，`IgnorePurchase = true`；`OnUsedFunctionName = "UseConsumableItem"`（`InteractLogic.lua:872`）。`UseConsumableItem`（979）对 `CurrentRun.Hero` 生效（如 `AddMaxHealth` → `RoomRewardMaxHealthTrait`，`RoomLogic.lua:2722`），清除必需对象并 `Destroy`，再 `CheckRoomExitsReady` → `UnlockRoomExits`（1147–1150） |
+
+`reward take` 在原版 `thread` 协程里执行与 `OnUsed` 处理器相同的序列，最终调用对象自己的 `OnUsedFunctionName`；不检查距离（引擎在发出使用事件前检查），其余检查（阻挡敌人、界面、价格）由原版函数自己做。`reward choose` 把按钮组件 ID 交给正在等待的原版 `HandleScreenInput`（与 `GiftLogic`、`CloseUpgradeChoiceScreen` 投递菜单事件的方式相同），之后的授予、关菜单与出口解锁全部是原版代码。已跟踪的祝福机会经 `Game:ClaimBoon` 记录该席回执；锤子、石榴等未跟踪的菜单直接按同一按钮。旧的 `boon <seat> <room/reward/round> <option>` 是同一后端（`Game:ClaimBoon`）的带作用域写法，已标为过时。
+
+**席位语义**：首席（权威本机英雄）驱动原版世界物件。访客席沿用“每人一份独立奖励”：奖励首次被观察到时，为每个已绑定的访客按自己的 Unit 独立抽取一份（`hack/guest_boon.lua`，现适用于任意 `GodLoot` 的 `PriorityUpgrades`/`WeaponUpgrades`/`Traits`）。访客 `reward take` 打开自己那份（不动原版物件），`reward choose` 经 `Game:ClaimBoon` 授予到访客自己的 Unit；每席每份机会只确认一次，重复 `choose` 返回 `ERR ... already claimed`。房间消耗品没有分席份额，访客 `take` 被拒（原版效果只作用于 `CurrentRun.Hero`）。
+
+**与原“波塞冬专用”的差异**：祝福机会的识别从 `Name == "PoseidonUpgrade"` 改为原版 `GodLoot`；访客可领取的特质从两项（`PoseidonWeaponBoon`/`PoseidonSpecialBoon`）扩展为该席当前轮里任一有 `TraitData` 的普通新增特质（含无槽位特质与 `PoseidonCastBoon` 等）；快照 `heldBoons` 从这两项扩展为任意 `GodLoot` 池中的特质；遭遇奖励观察（`SpawnRoomReward`）记录任意战利品对象或免费房间消耗品；`stage env boon <seed> <池>` 接受任意 `GodLoot` 池名。访客的效果派发（`guest_splash.lua`）仍只处理 `OnEnemyDamagedAction = CheckPoseidonSplash` 的特质：其他神祇的访客特质会被持有并读回，但其战斗效果尚未按访客派发。
+
+离线测试 `texlua tests/reward_cli.lua "<游戏目录>/Content/Scripts" ApolloUpgrade|PoseidonUpgrade|MaxHealthDrop` 加载安装版 Lua 与神祇数据，以原版 `SpawnRoomReward` 生成奖励，经 CLI 完成 list → take → choose，核对英雄持有的特质名与稀有度、必需对象清除、`CheckRoomExitsReady`/`ExitsUnlocked`、访客独立一份与重复选择被拒。
 
 ## 后续原版接入
 

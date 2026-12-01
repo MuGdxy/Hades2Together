@@ -21,6 +21,8 @@ rom = { game={ CurrentRun={ CurrentRoom=room, Hero=hero }, SessionState={ MapLoa
   GetName=function() return "_PlayerUnit" end, IsAlive=function() return true end,
   GetLocation=function() return { X=10, Y=20 } end },
   data={ h2t_guest_capacity=true, h2t_guest_actor=function(seat) assert(seat == 3); return binding end } }
+-- heldBoons lists traits offered by a GodLoot pool (stock LootData_<God>.lua).
+rom.game.LootData = { PoseidonUpgrade={ GodLoot=true, PriorityUpgrades={ weapon, special } } }
 local session = Session.new("serve+play")
 for seat, name in ipairs({ "Host", "Pending", "Guest" }) do Session.join(session, name, seat) end
 Session.release(session, 3)

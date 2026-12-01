@@ -1,5 +1,6 @@
--- Ordinary new Poseidon traits. All actor-dependent reads use the attached
--- beneficiary. Only deterministic world-only requirements go back to retail.
+-- Ordinary new traits from any GodLoot pool (ApolloUpgrade, PoseidonUpgrade,
+-- ...). The draw reads the pool's own PriorityUpgrades, WeaponUpgrades and
+-- Traits lists. All actor-dependent reads use the attached beneficiary. Only deterministic world-only requirements go back to retail.
 local Guest = {}
 
 function Guest.stream(salt, room, offer, seat, round)
@@ -98,7 +99,8 @@ local function draw(g, run, source, unit, random, previous, scene)
     "missing beneficiary data")
   local firstRun = (room.ForceLootTableFirstRun or room.ForceCommonLootFirstRun)
     and g.TableLength(assert(g.GameState.RunHistory)) == 0
-  assert(source.Name == "PoseidonUpgrade" and not source.StackOnly and not source.UpgradeOnPick
+  local pool = type(g.LootData) == "table" and g.LootData[source.Name]
+  assert((source.GodLoot == true or type(pool) == "table" and pool.GodLoot == true) and not source.StackOnly and not source.UpgradeOnPick
     and not source.TransformingTraits and not (room.ForcedReward and room.ForcedReward.ForcedUpgradeOptions)
     and not (room.ForceLootTableFirstRun and firstRun and not scene), "special loot")
   local maximum = g.GetTotalLootChoices()

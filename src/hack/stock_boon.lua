@@ -5,14 +5,52 @@ local GuestBoon = import("hack/guest_boon.lua")
 local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
 local Stock = {}
-local guestGrantSlots = { PoseidonWeaponBoon = "Melee", PoseidonSpecialBoon = "Secondary" }
+
+-- Any ordinary Olympian boon drop: a LootData entry with GodLoot (stock
+-- LootData_<God>.lua, e.g. ApolloUpgrade, PoseidonUpgrade). Created loot
+-- copies its LootData fields, so the object itself also carries GodLoot.
+function Stock.isBoonLoot(g, source)
+  if type(source) ~= "table" or type(source.Name) ~= "string" or source.StackOnly or source.TransformingTraits then
+    return false
+  end
+  local data = type(g.LootData) == "table" and g.LootData[source.Name]
+  return source.GodLoot == true or (type(data) == "table" and data.GodLoot == true)
+end
+
+-- Trait names offered by any GodLoot pool. Static data; cached per LootData table.
+local boonNameCache = setmetatable({}, { __mode = "k" })
+function Stock.boonTraitNames(g)
+  local data = g and g.LootData
+  if type(data) ~= "table" then return {} end
+  local names = boonNameCache[data]
+  if names then return names end
+  names = {}
+  for _, loot in pairs(data) do
+    if type(loot) == "table" and loot.GodLoot == true then
+      for _, key in ipairs({ "PriorityUpgrades", "WeaponUpgrades", "Traits" }) do
+        for _, name in ipairs(type(loot[key]) == "table" and loot[key] or {}) do names[name] = true end
+      end
+    end
+  end
+  boonNameCache[data] = names
+  return names
+end
+
+-- A guest grant is an ordinary new trait from the beneficiary's own roll.
+-- Its slot (possibly none) is the stock TraitData slot.
+local function grantDefinition(name)
+  local g = rom and rom.game
+  local data = type(name) == "string" and g and type(g.TraitData) == "table" and g.TraitData[name]
+  if type(data) == "table" then return data end
+end
 
 function Stock.readHeld(unit)
   if type(unit.Traits) ~= "table" then return end
+  local boons = Stock.boonTraitNames(rom and rom.game)
   local held = {}
   for _, trait in pairs(unit.Traits) do
     if type(trait) ~= "table" then return end
-    if guestGrantSlots[trait.Name] then
+    if boons[trait.Name] then
       -- Retail GetTraitCount(unit, { TraitData = trait }) defaults an unset StackNum to one.
       local stacks = trait.StackNum
       if stacks == nil then stacks = 1 end
@@ -28,7 +66,7 @@ end
 function Stock.guestGrantRound(reward, seat, option)
   local member = reward.guests and reward.guests[seat]
   local entry = reward.seats and reward.seats[seat]
-  if not guestGrantSlots[option] or not member or not entry or entry.slot ~= member.slot or not member.slot.connected
+  if not grantDefinition(option) or not member or not entry or entry.slot ~= member.slot or not member.slot.connected
     or (entry.selected and entry.selected ~= option) or (entry.consumed and entry.consumed ~= option) then return end
   local roll = member.rolls[member.round]
   if roll and roll.rarities and roll.rarities[option] then
@@ -57,7 +95,7 @@ function Stock.reward(load, id)
       return prior
     end
   end
-  offer.reward = { id = offer.id, kind = "PoseidonUpgrade", encounterId = offer.encounterId }
+  offer.reward = { id = offer.id, kind = offer.source.Name, encounterId = offer.encounterId }
   load.boonClaims[#load.boonClaims + 1] = offer.reward
   return offer.reward
 end
@@ -66,7 +104,7 @@ function Stock.current(g, load)
   local offer = load and load.boonOffer
   if not offer or load.room.Leaving or load.room.Encounter ~= offer.encounter then return end
   local source, map = offer.source, g.MapState
-  if source.Name == "PoseidonUpgrade" and source.ObjectId == offer.objectId
+  if Stock.isBoonLoot(g, source) and source.ObjectId == offer.objectId
     and map and map.RoomRequiredObjects and map.RoomRequiredObjects[offer.objectId] == source
     and map.RewardPointsUsed and map.RewardPointsUsed[offer.point or load.room.SpawnRewardOnId] == offer.objectId then
     return offer
@@ -157,16 +195,24 @@ function Stock.chooseHost(game, seat, room, rewardId, round, name)
   local menu = Stock.hostMenu(game, g, offer, true)
   local row = menu and menu.round == round and menu.buttons[name]
   if not row then return nil, "stock option no longer available" end
-  local event = "ScreenInput" .. menu.screen.Name
-  -- GiftLogic and CloseUpgradeChoiceScreen deliver stock Lua menu events by
-  -- writing the event payload and waking its current waiter. Here the payload
-  -- is an actual component ID; HandleScreenInput does its normal checks.
-  g.CancelNotify({ Name = event })
-  g.NotifyResultsTable[event] = row.id
-  g.notifyExistingWaiters(event)
+  Stock.pressButton(g, menu.screen, row.id)
   local entry = offer.reward.seats[seat]
   if entry.consumed == name then return entry.instanceId end
-  return nil, "stock selection dispatched; grant not confirmed"
+  -- Third value: the press reached the stock screen; the grant runs in its coroutine.
+  return nil, "stock selection dispatched; grant not confirmed", true
+end
+
+-- The stock menu button path: HandleScreenInput (UILogic.lua) waits on
+-- "ScreenInput<screen.Name>", reads NotifyResultsTable for the pressed
+-- component ID, checks IsInputAllowed/IsUseable and calls the button's
+-- OnPressedFunctionName (HandleUpgradeChoiceSelection for a boon row).
+-- GiftLogic and CloseUpgradeChoiceScreen deliver stock Lua menu events the
+-- same way: write the event payload and wake its current waiter.
+function Stock.pressButton(g, screen, componentId)
+  local event = "ScreenInput" .. screen.Name
+  g.CancelNotify({ Name = event })
+  g.NotifyResultsTable[event] = componentId
+  g.notifyExistingWaiters(event)
 end
 
 local function generatedOptions(g, offer)
@@ -300,13 +346,14 @@ end
 -- An upgrade can still recover confirmed receipts while their old Unit exists.
 local function confirmedHolding(game, run, seat, entry, member)
   local state = game.guestInputs and game.guestInputs[seat]
-  local name, slot = entry.consumed, guestGrantSlots[entry.consumed]
-  if not slot or not member or not state or state.hero ~= run.Hero or state.room ~= game.roomLoad.room
+  local name, definition = entry.consumed, grantDefinition(entry.consumed)
+  local slot = definition and definition.Slot
+  if not definition or not member or not state or state.hero ~= run.Hero or state.room ~= game.roomLoad.room
     or state.actor ~= member.unit or entry.actor ~= member.unit.ObjectId
     or entry.slot ~= member.slot or member.slot ~= game.session.slots[seat] then return end
   local unit = member.unit
   local owned = unit.TraitDictionary and unit.TraitDictionary[name]
-  if not owned or not unit.SlottedTraits or unit.SlottedTraits[slot] ~= name then return end
+  if not owned or (slot and (not unit.SlottedTraits or unit.SlottedTraits[slot] ~= name)) then return end
   for _, trait in ipairs(unit.Traits or {}) do
     if owned[1] == trait and trait.Id == entry.instanceId and trait.Name == name
       and trait.Rarity == entry.rarity and trait.Slot == slot then return trait end
@@ -338,9 +385,10 @@ local function availableSlot(unit, host, name, slot, id)
     or traits == host.Traits or dictionary == host.TraitDictionary or (slots and slots == host.SlottedTraits) then
     return nil, "missing private trait storage"
   end
-  if dictionary[name] or (slots and slots[slot]) then return nil, slot:lower() .. " slot occupied" end
+  if dictionary[name] then return nil, "trait already held" end
+  if slot and slots and slots[slot] then return nil, slot:lower() .. " slot occupied" end
   for _, owned in pairs(traits) do
-    if owned.Slot == slot or owned.Name == name or owned.Id == id then return nil, "trait conflict" end
+    if (slot and owned.Slot == slot) or owned.Name == name or owned.Id == id then return nil, "trait conflict" end
   end
   return true
 end
@@ -349,8 +397,10 @@ local function insertTrait(unit, trait)
   local index = #unit.Traits + 1
   rawset(unit.Traits, index, trait)
   rawset(unit.TraitDictionary, trait.Name, { trait })
-  if not unit.SlottedTraits then rawset(unit, "SlottedTraits", {}) end
-  rawset(unit.SlottedTraits, trait.Slot, trait.Name)
+  if trait.Slot then
+    if not unit.SlottedTraits then rawset(unit, "SlottedTraits", {}) end
+    rawset(unit.SlottedTraits, trait.Slot, trait.Name)
+  end
   return index
 end
 
@@ -392,9 +442,10 @@ function Stock.grantGuest(game, roomId, rewardId, seat, selection)
   if not bound() then return nil, "guest binding changed" end
   if entry.consumed and entry.grantedSelection == selection then return entry.instanceId end
   local name = entry.selected
-  local slot = guestGrantSlots[name]
+  local grantable = grantDefinition(name)
+  local slot = grantable and grantable.Slot
   local allowed, offer = available(game, g, load, reward)
-  if entry.pending ~= selection or not slot or not allowed
+  if entry.pending ~= selection or not grantable or not allowed
     or (offer and (offer.source.StackOnly or offer.source.UpgradeOnPick)) then
     return nil, "no matching ordinary selection"
   end
@@ -435,7 +486,7 @@ function Stock.grantGuest(game, roomId, rewardId, seat, selection)
   trait.Id, trait.SourceName = id, reward.kind
   local index = insertTrait(unit, trait)
   local added = unit.Traits[index]
-  if added == trait and unit.TraitDictionary[name][1] == added and unit.SlottedTraits[slot] == name
+  if added == trait and unit.TraitDictionary[name][1] == added and (not slot or unit.SlottedTraits[slot] == name)
     and added.Name == name and added.Rarity == rarity and added.Id == id and added.StackNum == 1 then
     local checked, confirmed = pcall(Boon.confirm, session, reward, selection, unit.ObjectId, added.Name, added.Id)
     if checked and confirmed then
@@ -446,8 +497,10 @@ function Stock.grantGuest(game, roomId, rewardId, seat, selection)
   end
   rawset(unit.Traits, index, nil)
   rawset(unit.TraitDictionary, name, nil)
-  rawset(unit.SlottedTraits, slot, nil)
-  if not slots then rawset(unit, "SlottedTraits", nil) end
+  if slot then
+    rawset(unit.SlottedTraits, slot, nil)
+    if not slots then rawset(unit, "SlottedTraits", nil) end
+  end
   return nil, "grant not confirmed"
 end
 
