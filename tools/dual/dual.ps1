@@ -1,0 +1,283 @@
+# Test-only backend for `h2t.ps1 dual`: two Hades II on one machine, an
+# authority (serve+play, seat 1 = its own hero) and a guest (play) that joins
+# over loopback TCP. Dot-source this file; Invoke-DualAction returns objects.
+. "$PSScriptRoot/mutex.ps1"
+. "$PSScriptRoot/window.ps1"
+
+$script:DualNames = 'authority', 'guest'
+
+function Get-DualStore {
+    $path = if ($env:H2T_DUAL_ROOT) { $env:H2T_DUAL_ROOT } else { Join-Path $env:USERPROFILE 'Hades2Together\dual' }
+    if ($path -notmatch '\A[A-Za-z]:[\\/]') { throw 'H2T_DUAL_ROOT must be an absolute local directory.' }
+    return $path
+}
+
+function Get-DualCurrent {
+    $pointer = Join-Path (Get-DualStore) 'current.txt'
+    if (!(Test-Path -LiteralPath $pointer)) { throw 'No dual package. Run h2t.ps1 dual prepare first.' }
+    $root = [IO.File]::ReadAllText($pointer).Trim()
+    $info = [IO.File]::ReadAllText("$root\dual.json") | ConvertFrom-Json
+    return $info
+}
+
+function Read-DualText([string]$Path) {
+    for ($attempt = 0; $attempt -lt 5; $attempt++) {
+        try { if (Test-Path -LiteralPath $Path) { return [IO.File]::ReadAllText($Path).Trim() } else { return $null } }
+        catch [IO.IOException] { Start-Sleep -Milliseconds 20 }
+    }
+    return $null
+}
+
+function Read-DualFields([string]$Line) {
+    $fields = [ordered]@{}
+    if ($Line) { foreach ($m in [regex]::Matches($Line, '(\w+)=(\S+)')) { $fields[$m.Groups[1].Value] = $m.Groups[2].Value } }
+    return $fields
+}
+
+# The recorded PID only counts while the same executable and start time run.
+function Get-DualProcess($Info, [string]$Name) {
+    $state = Read-DualText "$($Info.Root)\$Name.pid"
+    if (!$state) { return $null }
+    $id, $ticks = $state -split ' '
+    $process = Get-Process -Id ([int]$id) -ErrorAction SilentlyContinue
+    if (!$process) { return $null }
+    $exe = "$($Info.Root)\$Name\Ship\Hades2.exe"
+    if ($process.Path -ne $exe -or $process.StartTime.ToUniversalTime().Ticks -ne [long]$ticks) { return $null }
+    return $process
+}
+
+function Start-DualInstance($Info, [string]$Name, $Tile) {
+    $instance = "$($Info.Root)\$Name"
+    $ship = "$instance\Ship"
+    $profilePath = "$instance\profile"
+    $saved = @{}
+    foreach ($key in 'USERPROFILE', 'SteamAppId', 'H2T_SAMPLER_SCRATCH_SHIP', 'rom_enabled', 'rom_modding_root_folder') {
+        $saved[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
+    }
+    try {
+        $env:USERPROFILE = $profilePath
+        $env:SteamAppId = '1145350'
+        $env:H2T_SAMPLER_SCRATCH_SHIP = $ship
+        # The v0.0.2 loader runs only when explicitly enabled; the root holds ReturnOfModding.
+        $env:rom_enabled = 'true'
+        $env:rom_modding_root_folder = $ship
+        $options = @('/AllowSaveLoad=false', '/UseDevSaves=true', ('/DevSavePathStr="' + $profilePath + '"'),
+            "/DirectLoad=$($Info.Map)", '/DirectLoadShell=false', '/RequireFocusToUpdate=false',
+            '/AllowControlHotSwap=false', '/Windowed=true',
+            # Write Hades II.log next to this copy instead of the shared real Saved Games folder.
+            '/alternateloglocation=true')
+        $process = Start-Process -FilePath "$ship\Hades2.exe" -WorkingDirectory $ship -ArgumentList $options -PassThru
+    } finally {
+        foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key], 'Process') }
+    }
+    [IO.File]::WriteAllText("$($Info.Root)\$Name.pid", "$($process.Id) $($process.StartTime.ToUniversalTime().Ticks)")
+    # InitWindow creates the mutex first thing; close it as soon as it exists.
+    $deadline = [DateTime]::UtcNow.AddSeconds(90)
+    $closed = @()
+    while ([DateTime]::UtcNow -lt $deadline -and !$process.HasExited) {
+        $closed = @(Close-DualMutex $process.Id)
+        if ($closed.Count) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    if ($process.HasExited) { throw "$Name Hades II exited during startup with code $($process.ExitCode)." }
+    if (!$closed.Count) { throw "$Name Hades II did not create its instance mutex within 90 s." }
+    $log = "$($Info.Root)\dual-events.txt"
+    [IO.File]::AppendAllText($log, ("{0} start {1} pid={2} mutex={3}`r`n" -f [DateTime]::UtcNow.ToString('o'), $Name, $process.Id, ($closed -join ';')))
+    # Fit the game window into its tile once it exists. The game maximizes a
+    # /Windowed=true window over the whole work area, so both would overlap.
+    $deadline = [DateTime]::UtcNow.AddSeconds(90)
+    $placed = $null
+    while ([DateTime]::UtcNow -lt $deadline -and !$process.HasExited) {
+        $window = @(Get-DualWindows $process.Id | Where-Object { $_.Title -eq 'Hades II' })
+        if ($window.Count -eq 1) {
+            $before = Get-DualWindowState $window[0].Handle
+            [H2TDualWindow]::Fit([IntPtr]$window[0].Handle, $Tile.X, $Tile.Y, $Tile.Width, $Tile.Height)
+            Start-Sleep -Milliseconds 500
+            $placed = [ordered]@{ tile = $Tile; before = $before; after = (Get-DualWindowState $window[0].Handle) }
+            [IO.File]::AppendAllText($log, ("{0} placed {1} {2}`r`n" -f [DateTime]::UtcNow.ToString('o'), $Name, ($placed | ConvertTo-Json -Compress -Depth 4)))
+            break
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    return [ordered]@{ name = $Name; pid = $process.Id; mutex = $closed; window = $placed }
+}
+
+function Get-DualInstanceStatus($Info, [string]$Name) {
+    $process = Get-DualProcess $Info $Name
+    $profile = "$($Info.Root)\$Name\profile\Hades2Together"
+    $beat = Read-DualFields (Read-DualText "$profile\dual-heartbeat.txt")
+    $row = [ordered]@{ name = $Name; pid = $null; running = $false }
+    if ($process) {
+        $row.pid = $process.Id
+        $row.running = $true
+        $windows = @(Get-DualWindows $process.Id)
+        $row.windows = @($windows | ForEach-Object { $_.Title })
+        $game = @($windows | Where-Object { $_.Title -eq 'Hades II' })
+        if ($game.Count -eq 1) { $row.gameWindow = Get-DualWindowState $game[0].Handle }
+        # Any other titled window (a dialog such as "Hades II Already Running") is reported.
+        $row.otherWindows = @($windows | Where-Object { $_.Title -notin 'Hades II', 'Hell2Modding' } | ForEach-Object { $_.Title })
+        $row.mutexHeld = @(Get-DualMutex $process.Id)
+    }
+    # In-game error overlays are not windows; the game log records them.
+    $gameLog = "$($Info.Root)\$Name\Ship\Hades II.log"
+    $row.gameLog = if (Test-Path -LiteralPath $gameLog) { $gameLog } else { $null }
+    $row.logErrors = @(if ($row.gameLog) {
+        Select-String -LiteralPath $gameLog -Pattern 'Failed to create log file|SteamAPI failed|ERR\|' | Select-Object -Last 5 | ForEach-Object { $_.Line.Trim() } })
+    $row.room = $beat.room
+    $row.frames = $beat.frames
+    $row.worldTime = $beat.worldTime
+    $row.heartbeatAgeSeconds = if ($beat.utc) { [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$beat.utc } else { $null }
+    return $row
+}
+
+function Get-DualRttReport($Info) {
+    $guestLog = "$($Info.Root)\guest\profile\Hades2Together\dual-probe.tsv"
+    $authorityLog = "$($Info.Root)\authority\profile\Hades2Together\dual-authority.tsv"
+    if (!(Test-Path -LiteralPath $guestLog)) { throw 'No RTT samples yet. Run h2t.ps1 dual rtt <count>.' }
+    $lines = @([IO.File]::ReadAllLines($guestLog) | ForEach-Object { , ($_ -split "`t") })
+    $runs = @($lines | Where-Object { $_[0] -eq 'command' -and $_[2] -eq 'rtt' })
+    if (!$runs.Count) { throw 'No RTT run recorded.' }
+    $id = $runs[-1][1]
+    $samples = @($lines | Where-Object { $_[0] -eq 'sample' -and $_[1] -eq $id })
+    $timeouts = @($lines | Where-Object { $_[0] -eq 'timeout' -and $_[1] -eq $id }).Count
+    $recv = @{}; $moved = @{}
+    if (Test-Path -LiteralPath $authorityLog) {
+        foreach ($line in [IO.File]::ReadAllLines($authorityLog)) {
+            $f = $line -split "`t"
+            if ($f[0] -eq 'recv') { $recv["$($f[1]):$($f[2])"] = [double]$f[5] }
+            elseif ($f[0] -eq 'moved') { $moved["$($f[1]):$($f[2])"] = @([double]$f[4], [int]$f[3]) }
+        }
+    }
+    $total = New-Object Collections.Generic.List[double]
+    $up = New-Object Collections.Generic.List[double]
+    $authority = New-Object Collections.Generic.List[double]
+    $down = New-Object Collections.Generic.List[double]
+    foreach ($s in $samples) {
+        $t0 = [double]$s[4]; $t1 = [double]$s[5]; $key = "$($s[3]):$($s[7])"
+        $total.Add([double]$s[6])
+        if ($recv.ContainsKey($key) -and $moved.ContainsKey($key)) {
+            $up.Add(($recv[$key] - $t0) * 1000)
+            $authority.Add(($moved[$key][0] - $recv[$key]) * 1000)
+            $down.Add(($t1 - $moved[$key][0]) * 1000)
+        }
+    }
+    function Stat($values) {
+        if (!$values.Count) { return $null }
+        $sorted = @($values | Sort-Object)
+        $n = $sorted.Count
+        $median = if ($n % 2) { $sorted[($n - 1) / 2] } else { ($sorted[$n / 2 - 1] + $sorted[$n / 2]) / 2 }
+        $p95 = $sorted[[Math]::Max(0, [Math]::Ceiling(0.95 * $n) - 1)]
+        return [ordered]@{ n = $n; medianMs = [Math]::Round($median, 1); p95Ms = [Math]::Round($p95, 1)
+            minMs = [Math]::Round($sorted[0], 1); maxMs = [Math]::Round($sorted[-1], 1) }
+    }
+    return [ordered]@{
+        command = $id; samples = $samples.Count; timeouts = $timeouts
+        roundTrip = Stat $total
+        guestReadToAuthorityReceive = Stat $up
+        authorityReceiveToMovedSnapshotSent = Stat $authority
+        movedSnapshotSentToGuestPoll = Stat $down
+    }
+}
+
+function Write-DualCommand($Info, [string]$Line) {
+    $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $path = "$($Info.Root)\guest\profile\Hades2Together\dual-input.txt"
+    $temp = "$path.$id.tmp"
+    [IO.File]::WriteAllText($temp, "$id $Line`n")
+    if (Test-Path -LiteralPath $path) { [IO.File]::Replace($temp, $path, [System.Management.Automation.Language.NullString]::Value) } else { [IO.File]::Move($temp, $path) }
+    return $id
+}
+
+function Invoke-DualAction([string[]]$Words) {
+    $op = if ($Words.Count) { $Words[0] } else { 'help' }
+    switch -CaseSensitive ($op) {
+        'prepare' {
+            $setup = if ($Words.Count -ge 2) { $Words[1] } else { $env:H2T_DUAL_SETUP }
+            if (!$setup) { throw 'Use dual prepare <Hades2Together-Setup.exe> or set H2T_DUAL_SETUP.' }
+            $store = [IO.Directory]::CreateDirectory((Get-DualStore)).FullName
+            $pointer = "$store\current.txt"
+            if (Test-Path -LiteralPath $pointer) {
+                $old = Get-DualCurrent
+                foreach ($name in $script:DualNames) { if (Get-DualProcess $old $name) { throw 'Stop the running dual pair first.' } }
+            }
+            $arguments = @{ Out = "$store\dual-$([DateTime]::Now.ToString('yyyyMMdd-HHmmss'))"; SetupExe = $setup }
+            if ($env:H2T_STAGE_GAME_ROOT) { $arguments.GameRoot = $env:H2T_STAGE_GAME_ROOT }
+            $result = & "$PSScriptRoot/prepare.ps1" @arguments
+            [IO.File]::WriteAllText($pointer, $result.Root)
+            return $result
+        }
+        'start' {
+            $info = Get-DualCurrent
+            foreach ($name in $script:DualNames) { if (Get-DualProcess $info $name) { throw "The $name instance is already running." } }
+            $foreign = @(Get-Process Hades2 -ErrorAction SilentlyContinue)
+            if ($foreign.Count) { throw "Another Hades II is running (PID $($foreign.Id -join ', ')). Close it first." }
+            # Without a running Steam client Hades2.exe exits with code 53 and asks
+            # steam.exe to relaunch the installed game (no loader, real profile).
+            if (!(Get-Process steam -ErrorAction SilentlyContinue)) { throw 'Start the Steam client first: without it Hades II relaunches itself through Steam from the install directory.' }
+            $tiles = @(Get-DualLayout 2)
+            $authority = Start-DualInstance $info 'authority' $tiles[0]
+            # The authority opens TCP 27780 after its plugin loads; play retries every second.
+            $guest = Start-DualInstance $info 'guest' $tiles[1]
+            return [ordered]@{ state = 'starting'; root = $info.Root; map = $info.Map; endpoint = $info.Endpoint; instances = @($authority, $guest) }
+        }
+        'status' {
+            $info = Get-DualCurrent
+            $first = @(foreach ($name in $script:DualNames) { Get-DualInstanceStatus $info $name })
+            Start-Sleep -Milliseconds 1200
+            $rows = @(foreach ($name in $script:DualNames) { Get-DualInstanceStatus $info $name })
+            for ($i = 0; $i -lt $rows.Count; $i++) {
+                $rows[$i].advancing = [bool]($rows[$i].frames -and $first[$i].frames -and [long]$rows[$i].frames -gt [long]$first[$i].frames -and
+                    $rows[$i].heartbeatAgeSeconds -le 30)
+            }
+            $probe = Read-DualFields (Read-DualText "$($info.Root)\guest\profile\Hades2Together\dual-probe-state.txt")
+            return [ordered]@{
+                root = $info.Root; map = $info.Map; endpoint = $info.Endpoint
+                instances = $rows
+                guestConnection = $probe.connection; guestSeat = $probe.seat; guestSentSeq = $probe.sentSeq
+                guestSeatX = $probe.x; guestSeatY = $probe.y
+                lastRoundTripMs = $probe.lastRttMs
+                lockNameExists = Test-DualMutexName
+                lockClosed = !(Test-DualMutexName) -and !($rows | Where-Object { $_.mutexHeld })
+            }
+        }
+        'stop' {
+            $info = Get-DualCurrent
+            $stopped = @()
+            foreach ($name in $script:DualNames) {
+                $process = Get-DualProcess $info $name
+                if ($process) {
+                    $process.Kill()
+                    if (!$process.WaitForExit(10000)) { throw "Cannot confirm exit of $name PID $($process.Id)." }
+                    $stopped += "$name=$($process.Id)"
+                }
+            }
+            [IO.File]::AppendAllText("$($info.Root)\dual-events.txt", ("{0} stop {1}`r`n" -f [DateTime]::UtcNow.ToString('o'), ($stopped -join ' ')))
+            return [ordered]@{ state = 'stopped'; stopped = $stopped; remaining = @(Get-Process Hades2 -ErrorAction SilentlyContinue | ForEach-Object Id) }
+        }
+        'input' {
+            if ($Words.Count -notin 3, 4) { throw 'Use dual input <moveX> <moveY> [seconds].' }
+            $x = 0.0; $y = 0.0; $seconds = 0.6
+            if (![double]::TryParse($Words[1], [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$x) -or
+                ![double]::TryParse($Words[2], [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$y) -or
+                [Math]::Abs($x) -gt 1 -or [Math]::Abs($y) -gt 1) { throw 'moveX and moveY must be numbers in [-1, 1].' }
+            if ($Words.Count -eq 4 -and (![double]::TryParse($Words[3], [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$seconds) -or $seconds -le 0 -or $seconds -gt 5)) {
+                throw 'seconds must be in (0, 5].'
+            }
+            $info = Get-DualCurrent
+            $line = 'input {0} {1} {2}' -f $x.ToString([Globalization.CultureInfo]::InvariantCulture), $y.ToString([Globalization.CultureInfo]::InvariantCulture), $seconds.ToString([Globalization.CultureInfo]::InvariantCulture)
+            $id = Write-DualCommand $info $line
+            return [ordered]@{ queued = $line; command = $id }
+        }
+        'rtt' {
+            $info = Get-DualCurrent
+            if ($Words.Count -eq 1) { return Get-DualRttReport $info }
+            $count = 0
+            if ($Words.Count -ne 2 -or ![int]::TryParse($Words[1], [ref]$count) -or $count -lt 1 -or $count -gt 1000) { throw 'Use dual rtt [count 1..1000].' }
+            $id = Write-DualCommand $info "rtt $count"
+            return [ordered]@{ queued = "rtt $count"; command = $id; note = 'Each sample takes about one second. Run dual rtt for the report.' }
+        }
+        default {
+            return [ordered]@{ usage = 'dual prepare [Setup.exe] | start | status | stop | input <x> <y> [seconds] | rtt [count]' }
+        }
+    }
+}
