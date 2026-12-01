@@ -5,17 +5,19 @@
 -- "Seat context": while retail Lua runs for one seat's hero, CurrentRun.Hero
 -- IS that hero. The switch happens at the boundaries where a unit enters Lua,
 -- not inside the rules:
---   dispatch(func, triggerArgs)   Main.lua:246, every engine trigger handler
---                                 (OnHit, OnWeaponFired, ...). The subject is
---                                 the seat hero named by triggerArgs (Victim,
---                                 AttackerTable, OwnerTable, TriggeredByTable,
---                                 then ids). No seat hero named: no switch.
 --   resume(co, table, func, ...)  Main.lua:157, the one place every Lua task
---                                 starts (thread, dispatch) or continues after
---                                 wait / waitUntil / notify (update 501,
---                                 notify 261). A starting task records the
---                                 context it was started in; a continuing task
---                                 runs in the context it recorded.
+--                                 starts (thread 413, dispatch 246) or continues
+--                                 after wait / waitUntil / notify (update 501,
+--                                 notify 261). The context is a per-task value:
+--                                 set on entry, remembered at the yield, the
+--                                 caller's put back after.
+--     start from dispatch         (the engine's trigger entry: OnHit,
+--                                 OnWeaponFired, OnUsed, ...): the seat hero
+--                                 triggerArgs names (Victim, AttackerTable,
+--                                 OwnerTable, UserTable, TriggeredByTable, then
+--                                 ids); none named: the caller's context.
+--     start from thread()         the starting task's context.
+--     continue                    the context in effect where it yielded.
 --   Damage(victim, args)          CombatLogic.lua:1138, call scope for Lua that
 --                                 damages a seat hero synchronously (traps,
 --                                 retaliation, `dual hurt`).
@@ -44,7 +46,7 @@
 --   branch <t> <seat> DamageHero|DamageEnemy <amount> <ctxSeat>
 --   iframe <t> <seat> on|off
 --   effect <t> <srcSeat> <effect> <destId> <ctxSeat>
---   grant <t> <seat> <trait> <ok> <count>
+--   grant <t> <seat> <trait> <ok> <count> <primaryCount>  (held copies after the grant)
 --   view <t> <fn> <ctxSeat>       a D function entered under a guest context (guarded)
 --   save <t> <ctxSeat>            RequestSave under a guest context (guarded)
 --   error <t> <ctxSeat> <message> retail error under a guest context (catch on)
@@ -78,7 +80,7 @@ end
 -- -> dispatch) must switch back to the primary for a primary-subject event.
 function Ctx.subject(s, args)
   if type(args) ~= "table" then return nil end
-  for _, key in ipairs({ "Victim", "AttackerTable", "OwnerTable", "TriggeredByTable" }) do
+  for _, key in ipairs({ "Victim", "AttackerTable", "OwnerTable", "UserTable", "TriggeredByTable" }) do
     local unit = args[key]
     if unit ~= nil and (s.guests[unit] or unit == s.primary) then return unit end
   end
@@ -138,16 +140,6 @@ local function stockRun(g)
   if type(run) == "table" and type(run.Hero) == "table" then return run end
 end
 
--- The context a parked task continues in, or nil (leave as is).
-local function wanted(s, co, run)
-  local hero = s.ctxOf[co]
-  if hero ~= nil then
-    if s.guests[hero] then return hero end
-    bump(s, "staleContext") -- the seat's hero left (room change): primary
-  end
-  if run == s.primaryRun then return s.primary end
-end
-
 -- Wraps g[name] once per probe state and never again: other probes re-wrap
 -- whatever is not on top (hits.lua does it every step), so "rewrap when not on
 -- top" would stack a layer per step.
@@ -167,6 +159,9 @@ end
 -- its onBranch hook instead.
 function Ctx.install(s, g, clock, sink)
   s.module, s.clock, s.sink = Ctx, clock or os.clock, sink or function() end
+  -- The function Main.lua defined as dispatch (what the engine calls): a task
+  -- start whose caller is it is an engine trigger.
+  if s.engineDispatch == nil and type(g.dispatch) == "function" then s.engineDispatch = g.dispatch end
   wrap(s, g, "dispatch", function(original)
     return function(func, args, ...)
       if not s.on then return original(func, args, ...) end
@@ -176,7 +171,8 @@ function Ctx.install(s, g, clock, sink)
   wrap(s, g, "resume", function(original)
     return function(co, threads, func, ...)
       if not s.on then return original(co, threads, func, ...) end
-      return s.module.onResume(s, g, original, co, threads, func, ...)
+      local fromDispatch = func ~= nil and debug.getinfo(2, "f").func == s.engineDispatch
+      return s.module.onResume(s, g, original, fromDispatch, co, threads, func, ...)
     end
   end)
   wrap(s, g, "Damage", function(original)
@@ -224,38 +220,69 @@ function Ctx.event(s, line)
   pcall(s.sink, line)
 end
 
+-- The global dispatch is only counted: live (2026-12-01 run 1) the engine
+-- never called it by name (it keeps the function Main.lua defined), so the
+-- subject switch happens where dispatch starts its task: in resume, below.
 function Ctx.onDispatch(s, g, original, func, args, ...)
-  bump(s, "dispatch")
-  if s.depth > 0 then bump(s, "dispatchNested") end
-  local run = stockRun(g)
-  local subject = run and Ctx.subject(s, args)
-  if not subject or run.Hero == subject or (subject == s.primary and run ~= s.primaryRun) then
-    return original(func, args, ...)
-  end
-  bump(s, "dispatchSwitch")
-  local name = handlerName(func)
-  s.byHandler[name] = (s.byHandler[name] or 0) + 1
-  return Ctx.scoped(s, run, subject, original, func, args, ...)
+  bump(s, "dispatchByName")
+  return original(func, args, ...)
 end
 
-function Ctx.onResume(s, g, original, co, threads, func, ...)
+-- Every task start and every continuation. The context is a per-task
+-- variable: set CurrentRun.Hero to the task's hero, run it until it yields
+-- or ends, remember the hero in effect at that point (a yield inside an
+-- inner call scope keeps that scope's hero), put the caller's hero back.
+--   start from dispatch (engine trigger): the seat hero its triggerArgs name,
+--                                         else the caller's context
+--   start from thread():                  the starting task's context
+--   continue (wait/waitUntil/notify):     the context remembered at the yield
+function Ctx.onResume(s, g, original, fromDispatch, co, threads, func, ...)
   local run = stockRun(g)
+  if not run then return original(co, threads, func, ...) end
+  local previous = run.Hero
+  local want = previous
   if func ~= nil then
-    -- A task starts (thread / dispatch): it keeps the context it started in.
     bump(s, "taskStart")
-    if run and s.guests[run.Hero] then
-      s.ctxOf[co] = run.Hero
-      bump(s, "taskStartGuest")
-    else
-      s.ctxOf[co] = nil
+    if fromDispatch then
+      bump(s, "dispatch")
+      if s.depth > 0 then bump(s, "dispatchNested") end
+      local subject = Ctx.subject(s, (...))
+      if subject and not (subject == s.primary and run ~= s.primaryRun) then want = subject end
+      if want ~= previous then
+        bump(s, "dispatchSwitch")
+        local name = handlerName(func)
+        s.byHandler[name] = (s.byHandler[name] or 0) + 1
+      end
     end
-    return original(co, threads, func, ...)
+    if s.guests[want] then bump(s, "taskStartGuest") end
+  else
+    bump(s, "resume")
+    local saved = s.ctxOf[co]
+    if saved ~= nil and saved ~= s.primary and not s.guests[saved] then
+      bump(s, "staleContext") -- the seat's hero left (room change): primary
+      saved = nil
+    end
+    if saved ~= nil then want = saved elseif run == s.primaryRun and s.primary then want = s.primary end
+    if want ~= previous then bump(s, s.guests[want] and "resumeToGuest" or "resumeToPrimary") end
   end
-  bump(s, "resume")
-  local want = run and wanted(s, co, run)
-  if not want or run.Hero == want then return original(co, threads, func, ...) end
-  bump(s, want == s.primary and "resumeToPrimary" or "resumeToGuest")
-  return Ctx.scoped(s, run, want, original, co, threads, func, ...)
+  run.Hero = want
+  local results = table.pack(pcall(original, co, threads, func, ...))
+  local at = run.Hero
+  if at ~= want then bump(s, "scopeAcrossYield") end -- a scope open at the yield, or closed after it
+  s.ctxOf[co] = s.guests[at] and at or nil
+  run.Hero = previous
+  if not results[1] then
+    bump(s, "scopeError")
+    s.last = tostring(results[2]):sub(1, 160)
+    if s.catch and (s.guests[want] or s.guests[at]) then
+      bump(s, "caught")
+      Ctx.event(s, ("error\t%.4f\t%d\t%s"):format(s.clock(), seatOf(s, s.guests[at] and at or want),
+        tostring(results[2]):gsub("%s+", " "):sub(1, 240)))
+      return
+    end
+    error(results[2], 0)
+  end
+  return table.unpack(results, 2, results.n)
 end
 
 function Ctx.onDamage(s, g, original, victim, args, ...)
@@ -314,7 +341,6 @@ function Ctx.refresh(s, g, hostSeat, bound)
   if run ~= s.primaryRun or run.Hero ~= s.primary then
     s.primary, s.primaryRun = run.Hero, run
   end
-  if s.depth ~= 0 then bump(s, "depthLeak"); s.depth = 0 end
   -- Invulnerability-frame transitions (SetPlayerInvulnerable("Frame")).
   local heroes = { [hostSeat] = run.Hero }
   for seat, hero in pairs(seats) do heroes[seat] = hero end
@@ -411,9 +437,18 @@ function Ctx.command(s, g, game, line)
     if not hero or not run or type(g.AddTraitToHero) ~= "function" then return "grant: no hero/run for " .. rest end
     local ok, err = pcall(Ctx.scoped, s, run, hero, g.AddTraitToHero,
       { TraitName = trait, Rarity = rarity ~= "" and rarity or "Common", SkipUIUpdate = true })
-    local count = type(hero.TraitDictionary) == "table" and hero.TraitDictionary[trait] and #hero.TraitDictionary[trait] or 0
-    Ctx.event(s, ("grant\t%.4f\t%d\t%s\t%s\t%d"):format(s.clock(), seat, trait, tostring(ok), count))
-    return ("grant seat=%d trait=%s ok=%s count=%d%s"):format(seat, trait, tostring(ok), count,
+    -- Count in the hero's own Traits list (retail AddTraitData appends there;
+    -- TraitDictionary is rebuilt later by UpdateHeroTraitDictionary).
+    local count = 0
+    for _, held in ipairs(type(hero.Traits) == "table" and hero.Traits or {}) do
+      if type(held) == "table" and held.Name == trait then count = count + 1 end
+    end
+    local primaryCount = 0
+    for _, held in ipairs(s.primary and type(s.primary.Traits) == "table" and s.primary.Traits or {}) do
+      if type(held) == "table" and held.Name == trait then primaryCount = primaryCount + 1 end
+    end
+    Ctx.event(s, ("grant\t%.4f\t%d\t%s\t%s\t%d\t%d"):format(s.clock(), seat, trait, tostring(ok), count, primaryCount))
+    return ("grant seat=%d trait=%s ok=%s count=%d primaryCount=%d%s"):format(seat, trait, tostring(ok), count, primaryCount,
       ok and "" or (" err=" .. tostring(err):gsub("%s", "_"):sub(1, 120)))
   elseif word == "aggro" then
     if rest == "off" then clearAggro(s, g); return "aggro off" end
@@ -446,7 +481,7 @@ function Ctx.line(s)
   local guests = {}
   for seat, hero in pairs(s.seats) do guests[#guests + 1] = seat .. ":" .. tostring(hero.ObjectId) end
   table.sort(guests)
-  return ("seatctx on=%s catch=%s bypass=%s aggro=%s guests=%s depth=%d maxDepth=%d events=%d %s handlers=%s%s"):format(
+  return ("seatctx on=%s catch=%s bypass=%s aggro=%s guests=%s openScopes=%d maxDepth=%d events=%d %s handlers=%s%s"):format(
     tostring(s.on), tostring(s.catch == true), tostring(s.bypass), tostring(s.aggro or "-"), #guests > 0 and table.concat(guests, ",") or "none",
     s.depth, s.maxDepth, s.events, table.concat(parts, " "), #handlers > 0 and table.concat(handlers, ",") or "none",
     s.last and (" last=" .. tostring(s.last):gsub("%s", "_")) or "")

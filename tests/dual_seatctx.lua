@@ -100,6 +100,9 @@ for _, name in ipairs({ "DamageHero", "DamageEnemy" }) do
   end
 end
 local now = 0
+-- The engine keeps the dispatch Main.lua defined (live: the global is never
+-- called by name), so the fixture's "engine" calls that function.
+local engineDispatch = stock.dispatch
 Ctx.install(s, stock, function() return now end, function(line) events[#events + 1] = line end)
 Ctx.install(s, stock, function() return now end, function(line) events[#events + 1] = line end) -- once only
 local bound = { [2] = guest }
@@ -114,7 +117,7 @@ local function clearBranches() for i = #branches, 1, -1 do branches[i] = nil end
 -- The engine's OnHit handler, reduced to its Damage call (CombatLogic.lua:3424 -> Damage).
 local function onHit(args) return select(2, assert(xpcall(stock.Damage, debug.traceback, args.Victim, args))) end
 local function hit(victim, attacker, amount, weapon, projectile)
-  stock.dispatch(onHit, { Victim = victim, AttackerTable = attacker, AttackerId = attacker.ObjectId,
+  engineDispatch(onHit, { Victim = victim, AttackerTable = attacker, AttackerId = attacker.ObjectId,
     DamageAmount = amount, SourceWeapon = weapon, SourceProjectile = projectile, ProjectileId = nextId })
   eq(stock.CurrentRun.Hero, host, "CurrentRun.Hero after a dispatch")
 end
@@ -195,6 +198,19 @@ local order = table.concat(seen, " ")
 print("interleave: " .. order)
 eq(order, "g0=guest h0=host h1=host g1=guest g2=guest h2=host g3=guest nestedHost=host nestedNone=guest g4=guest",
   "every task continues in its own seat context")
+-- A wait inside a synchronous call scope (live run 1: retail Damage yielded
+-- inside the probe's Damage scope and left the guest in CurrentRun.Hero):
+-- the task keeps the inner hero across the wait, nobody else sees it.
+seen = {}
+stock.thread(function()
+  record("t0")
+  Ctx.scoped(s, stock.CurrentRun, guest, function() record("in0"); stock.wait(0.1); record("in1") end)
+  record("t1")
+end)
+eq(stock.CurrentRun.Hero, host, "a yield inside a scope does not leak")
+tick(0.2)
+eq(table.concat(seen, " "), "t0=host in0=guest in1=guest t1=host", "inner scope hero kept across the wait")
+assert(Ctx.line(s):find("scopeAcrossYield=2", 1, true), Ctx.line(s)) -- opened before the wait, closed after it
 -- A guest task that starts a thread: the child inherits the guest.
 seen = {}
 stock.dispatch(function() stock.thread(function() stock.wait(0.1); record("child") end) end, { OwnerTable = guest })
