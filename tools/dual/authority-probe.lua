@@ -214,9 +214,9 @@ do
           local unit
           if s == (server.game.hostSeat or 1) then unit = server.game:PrimaryHero() else unit = server.game:BoundGuestUnit(s) end
           if type(unit) ~= "table" or type(unit.ObjectId) ~= "number" then return "no unit for seat " .. s end
-          local pool = next(g.RequiredKillEnemies or {}) and g.RequiredKillEnemies or g.ActiveEnemies
+          local pool = g.RequiredKillEnemies or {} -- a combat enemy, not an obstacle (SafeZone, trees)
           local enemy, best
-          for id, e in pairs(pool or {}) do
+          for id, e in pairs(pool) do
             if type(e) == "table" and not e.IsDead and type(id) == "number" then
               local dist = g.GetDistance({ Id = unit.ObjectId, DestinationId = id })
               if type(dist) == "number" and (not best or dist < best) then enemy, best = e, dist end
@@ -258,9 +258,10 @@ do
           if s == (server.game.hostSeat or 1) then unit = g.CurrentRun and g.CurrentRun.Hero
           else unit = server.game:BoundGuestUnit(s) end
           if type(unit) ~= "table" or type(unit.ObjectId) ~= "number" then return "no unit for seat " .. s end
-          -- A combat enemy (required kill) when the room has one: the nearest
-          -- ActiveEnemies entry can be a DestructibleTree (p1 run 3: no damage).
-          local pool = next(g.RequiredKillEnemies or {}) and g.RequiredKillEnemies or g.ActiveEnemies
+          -- A combat enemy (required kill) when the room has one: an
+          -- ActiveEnemies entry can be a DestructibleTree (p1 run 3: no damage)
+          -- or a SafeZone (p2 run 8). None: an attackerless stock Damage.
+          local pool = g.RequiredKillEnemies or {}
           local enemy, best
           for id, e in pairs(pool or {}) do
             if type(e) == "table" and not e.IsDead and type(id) == "number" then
