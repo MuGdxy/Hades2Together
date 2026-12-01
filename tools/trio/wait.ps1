@@ -13,6 +13,7 @@
 #   door=unlocked         exits unlocked (fingerprint exitsUnlocked)
 #   seat-ready <seat>     the barrier has that seat's roomReady (roomSync ready=<seat>@...)
 #   exit=<go|void|timeout> a new exit vote decision with that result (exitLast)
+#   idle <seat>           guest: own-seat script ended and the seat is steady
 
 function Read-TrioServerStatus($Info) {
     $text = Read-DualText "$(Get-TrioProfile $Info 'server')\status.txt"
@@ -24,11 +25,15 @@ function Read-TrioServerStatus($Info) {
 }
 
 # One `reward list <seat>` round trip through the server's control queue.
-function Invoke-TrioRewardList($Info, [int]$Seat, [int]$TimeoutMs = 1500) {
+function Invoke-TrioRewardList($Info, [int]$Seat, [int]$TimeoutMs = 1500) { return Invoke-TrioControl $Info "reward list $Seat" $TimeoutMs }
+
+# One control line (h2t.ps1 command syntax) with a request token through the
+# server's commands.txt; the reply is the OK/ERR line with the token and its rows.
+function Invoke-TrioControl($Info, [string]$Line, [int]$TimeoutMs = 1500) {
     $profile = Get-TrioProfile $Info 'server'
     $req = [Guid]::NewGuid().ToString('N').Substring(0, 12)
     $stream = [IO.File]::Open("$profile\commands.txt", [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
-    try { $bytes = [Text.Encoding]::UTF8.GetBytes("reward list $Seat req=$req`n"); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+    try { $bytes = [Text.Encoding]::UTF8.GetBytes("$Line req=$req`n"); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
     $deadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMs)
     while ([DateTime]::UtcNow -lt $deadline) {
         Start-Sleep -Milliseconds 50
@@ -67,6 +72,12 @@ function Test-TrioCondition($Info, [string]$Kind, [string]$Arg, $Start) {
             if ($row -and $row -cmatch '\Areward id=(\d+)') { return @($true, $Matches[1]) }
             return @($false, ($list.rows -join '; '))
         }
+        'idle' {
+            # Guest readback: its own-seat script ended and the seat is steady (no input for 1 s).
+            $view = Get-DualViewStatus $Info "guest$Arg"
+            $idle = $view -and $view.ownInput.active -ceq 'false' -and $view.ownSeat.steady -ceq 'true'
+            return @([bool]$idle, "active=$($view.ownInput.active) steady=$($view.ownSeat.steady)")
+        }
         'menu' {
             $list = Invoke-TrioRewardList $Info ([int]$Arg)
             $open = @($list.rows | Where-Object { $_ -cmatch '\A(menu source=|option name=)' }).Count -gt 0
@@ -82,12 +93,12 @@ function Invoke-TrioWait([string[]]$Words) {
     for ($i = 1; $i -lt $Words.Count; $i++) {
         if ($Words[$i] -ceq '--timeout' -and $i + 1 -lt $Words.Count) { $timeout = [double]$Words[++$i] } else { $rest += $Words[$i] }
     }
-    $usage = 'Use trio wait room=<map> | barrier=<phase> | cleared | reward | menu <seat> | door=unlocked | seat-ready <seat> | exit=<go|void|timeout> [--timeout s].'
+    $usage = 'Use trio wait room=<map> | barrier=<phase> | cleared | reward | menu <seat> | door=unlocked | seat-ready <seat> | idle <seat> | exit=<go|void|timeout> [--timeout s].'
     if (!$rest.Count -or $timeout -le 0 -or $timeout -gt 3600) { throw $usage }
     $kind = $null; $arg = $null
     if ($rest[0] -cmatch '\A(room|barrier|door|exit)=([A-Za-z0-9_]+)\z' -and $rest.Count -eq 1) { $kind = $Matches[1]; $arg = $Matches[2] }
     elseif ($rest[0] -cin 'cleared', 'reward' -and $rest.Count -eq 1) { $kind = $rest[0] }
-    elseif ($rest[0] -cin 'menu', 'seat-ready' -and $rest.Count -eq 2 -and $rest[1] -cmatch '\A[1-4]\z') { $kind = $rest[0]; $arg = $rest[1] }
+    elseif ($rest[0] -cin 'menu', 'seat-ready', 'idle' -and $rest.Count -eq 2 -and $rest[1] -cmatch '\A[1-4]\z') { $kind = $rest[0]; $arg = $rest[1] }
     if (!$kind -or ($kind -ceq 'door' -and $arg -cne 'unlocked') -or ($kind -ceq 'exit' -and $arg -cnotin 'go', 'void', 'timeout')) { throw $usage }
     $info = Get-TrioInfo
     $st = Read-TrioServerStatus $info

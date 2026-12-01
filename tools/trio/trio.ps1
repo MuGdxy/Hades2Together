@@ -474,6 +474,34 @@ function Invoke-TrioAction([string[]]$Words) {
     switch -CaseSensitive ($op) {
         'run' { return Invoke-TrioRun $Words }
         'wait' { return Invoke-TrioWait $Words }
+        'reward' {
+            # trio reward list|take|choose <seat> [rewardId|option]: the server's reward commands (docs/room-rewards.md).
+            if ($Words.Count -notin 3, 4 -or $Words[1] -cnotin 'list', 'take', 'choose' -or $Words[2] -cnotin '1', '2' -or
+                ($Words[1] -cne 'list' -and ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,128}\z'))) { throw 'Use trio reward list <1|2> | take <1|2> <rewardId> | choose <1|2> <option>.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) (($Words | Select-Object -Skip 1) -join ' ') 15000
+            if (!$reply.ok) { throw "trio reward: $($reply.header) $($reply.rows -join '; ')" }
+            return $reply
+        }
+        'moves' {
+            # trio moves <1|2|all> [count]: latency probe, the same script on each seat's own-seat path:
+            # count moves from rest (0.4 s, alternating right/left) with 1.2 s rests, so client/own_seat.lua
+            # measures input -> local picture / ack / authority movement for every move.
+            if ($Words.Count -notin 2, 3 -or $Words[1] -cnotin '1', '2', 'all' -or ($Words.Count -eq 3 -and $Words[2] -cnotmatch '\A([1-9]|[1-3][0-9]|40)\z')) { throw 'Use trio moves <1|2|all> [count 1-40].' }
+            $count = if ($Words.Count -eq 3) { [int]$Words[2] } else { 10 }
+            $segments = @()
+            for ($i = 0; $i -lt $count; $i++) { $segments += "$(if ($i % 2) { -1 } else { 1 }) 0 0 0.4"; $segments += '0 0 0 1.2' }
+            $info = Get-TrioInfo
+            $guests = if ($Words[1] -ceq 'all') { $script:TrioGuests } else { @("guest$($Words[1])") }
+            $ids = [ordered]@{}
+            foreach ($guest in $guests) { $ids[$guest] = Write-DualOwnInput $info $segments $guest }
+            # Return once each guest runs the new script (so a following wait idle sees it end, D053).
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            foreach ($guest in $guests) {
+                while ([DateTime]::UtcNow -lt $deadline -and (Get-DualViewStatus $info $guest).ownInput.run -cne "$($ids[$guest])") { Start-Sleep -Milliseconds 50 }
+                if ((Get-DualViewStatus $info $guest).ownInput.run -cne "$($ids[$guest])") { throw "$guest did not pick up the move script within 5 s." }
+            }
+            return [ordered]@{ moves = $count; seconds = [Math]::Round($count * 1.6, 1); ownScripts = $ids; next = "trio wait idle <seat>" }
+        }
         'exit' {
             # trio exit <1|2> start|confirm|cancel [door]: that seat's guest Client:exitVote (guest-probe.lua), both seats alike.
             if ($Words.Count -notin 3, 4 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotin 'start', 'confirm', 'cancel' -or

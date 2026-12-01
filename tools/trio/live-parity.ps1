@@ -19,6 +19,7 @@ function Step([string]$Name, [string[]]$Arguments) {
     $row = [ordered]@{ step = $Name; args = ($Arguments -join ' '); code = $code; ms = [int]([DateTime]::UtcNow - $began).TotalMilliseconds; at = $began.ToString('o') }
     [IO.File]::AppendAllText($log, (($row | ConvertTo-Json -Compress) + "`n"))
     [IO.File]::WriteAllText("$Out\$Name.json", $text)
+    $script:LastText = $text
     Write-Output ("{0,-16} code={1} ms={2}" -f $Name, $code, $row.ms)
     if ($code -ne 0) { throw "$Name failed: $text" }
 }
@@ -38,7 +39,26 @@ try {
         Step "status-$round" @('status')
         Step "reset-$round" @('reset', 'safe')
     }
+    # Latency probe: the same move script on both seats from rest (client/own_seat.lua latencies).
+    Step 'moves' @('moves', 'all', '10')
+    Step 'idle-1' @('wait', 'idle', '1', '--timeout', '40')
+    Step 'idle-2' @('wait', 'idle', '2', '--timeout', '40')
+    Step 'parity-latency' @('parity', "$Out\parity-latency.md")
+    # Exit vote with the test duration (exitVoteSeconds = 1): an unlocked door needs the
+    # cleared room's reward taken; seat 1 starts the vote, seat 2 never answers.
     Step 'config' @('config')
+    Step 'vote-enter' @('enter', $Map)
+    Step 'vote-bots' @('bots', 'start', '--seconds', "$BotSeconds", '--aim', 'target')
+    Step 'vote-cleared' @('wait', 'cleared', '--timeout', "$($BotSeconds + 20)")
+    Step 'vote-bots-stop' @('bots', 'stop')
+    Step 'reward' @('wait', 'reward', '--timeout', '30')
+    $rewardId = ($script:LastText | ConvertFrom-Json).value
+    Step 'reward-take' @('reward', 'take', '1', "$rewardId")
+    Step 'menu' @('wait', 'menu', '1', '--timeout', '30')
+    Step 'reward-list' @('reward', 'list', '1')
+    $option = @(($script:LastText | ConvertFrom-Json).rows | Where-Object { $_ -cmatch '\Aoption name=(\S+)' } | ForEach-Object { ($_ -split ' ')[1].Substring(5) })[0]
+    Step 'reward-choose' @('reward', 'choose', '1', "$option")
+    Step 'door' @('wait', 'door=unlocked', '--timeout', '30')
     Step 'vote-start' @('exit', '1', 'start')
     Step 'vote-timeout' @('wait', 'exit=timeout', '--timeout', '20')
     Step 'status-after' @('status')

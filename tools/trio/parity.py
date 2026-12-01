@@ -24,6 +24,7 @@ import importlib.util
 import json
 import math
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -233,7 +234,13 @@ def main(argv=None) -> int:
     if isinstance(bots.get("state"), dict):  # a `bots status` reply wraps the state
         bots = bots["state"]
     seats = {s: seat_block(root, s, bots, store) for s in GUESTS}
-    server_status = read(root / "server" / "profile" / "Hades2Together" / "status.txt")
+    # The server rewrites status.txt on every poll: retry a read that lands mid-write.
+    server_status = ""
+    for _ in range(20):
+        server_status = read(root / "server" / "profile" / "Hades2Together" / "status.txt")
+        if "roomSync " in server_status:
+            break
+        time.sleep(0.05)
     ready = ready_times(server_status)
     rows = rows_of(seats, ready, authority_text(root))
     failures = verdict(seats)
