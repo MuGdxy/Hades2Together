@@ -20,10 +20,15 @@ DamageEnemy, triggerArgs.AttackerId -> seat; tools/dual/hits.lua); ev2 `dmg`
 totals are kept as a cross-check. Local fires of seat 2 come from the guest
 probe's dual-probe-state.txt (CurrentRun.WeaponsFiredRecord, padSeq/padApplied).
 Aim: every ev2 `proj` owned by a seat hero is compared with the direction
-to that seat's target (AimTally, aim-<run>.jsonl). `--mouse off` (default)
-writes `usemouse off` to the authority's dual-aim.txt first: stock aims at
-the cursor while UseMouse is true, and /AllowControlHotSwap=false keeps it
-there for a virtual pad (tools/dual/aim.lua).
+to that seat's target and with the aim the seat sent (AimTally,
+aim-<run>.jsonl). D044: both instances hold stock UseMouse false in memory
+(src/hack/aim.lua); `--aim off` (default) sends pad samples without aim (the
+hero faces its stick), `--aim target` sends `aim <degrees>` toward the target
+with every sample, and `--skew D` turns the attack-mode stick D degrees away
+from the target so the move direction differs from the aim. The guest
+probe's dual-ownfire.tsv (local fires of seat 2 with the local facing) is
+paired with the authority's seat 2 projectiles (`aim.seats.2.local`).
+`--mouse` is accepted and ignored (the old test-only UseMouse switch).
 No window input, no GUI.
 """
 
@@ -94,8 +99,8 @@ class HostOutput:
         self.path, self.seat = control / "commands.txt", seat
         self.last, self.sent_at, self.lines = None, -1.0, 0
 
-    def send(self, mx: float, my: float, buttons: int, now: float, force: bool = False):
-        line = host_line(self.seat, mx, my, buttons)
+    def send(self, mx: float, my: float, buttons: int, now: float, force: bool = False, aim=None):
+        line = host_line(self.seat, mx, my, buttons, aim)
         if not force and line == self.last and now - self.sent_at < HOST_REFRESH:
             return
         with open(self.path, "ab") as f:
@@ -103,9 +108,10 @@ class HostOutput:
         self.last, self.sent_at, self.lines = line, now, self.lines + 1
 
 
-def host_line(seat: int, mx: float, my: float, buttons: int) -> str:
+def host_line(seat: int, mx: float, my: float, buttons: int, aim=None) -> str:
     action = " Attack2" if buttons & 2 else (" Attack1" if buttons & 1 else "")
-    return f"input {seat} {mx:.3f} {my:.3f}{action}"
+    tail = "" if aim is None else f" aim {aim:.1f}"
+    return f"input {seat} {mx:.3f} {my:.3f}{action}{tail}"
 
 
 class GuestOutput:
@@ -116,11 +122,11 @@ class GuestOutput:
         self.id = int(time.time() * 1000)
         self.written_at, self.writes, self.failures = -1.0, 0, 0
 
-    def send(self, mx: float, my: float, buttons: int, now: float, force: bool = False):
+    def send(self, mx: float, my: float, buttons: int, now: float, force: bool = False, aim=None):
         if not force and now - self.written_at < GUEST_PERIOD - 1e-3:
             return
         self.id = max(self.id + 1, int(time.time() * 1000))
-        self._replace(guest_command(self.id, mx, my, buttons))
+        self._replace(guest_command(self.id, mx, my, buttons, aim))
         self.written_at = now
 
     def stop(self):
@@ -145,8 +151,9 @@ class GuestOutput:
             pass
 
 
-def guest_command(command_id: int, mx: float, my: float, buttons: int) -> str:
-    return f"{command_id}\n{mx:.3f} {my:.3f} {int(buttons)} {GUEST_SEGMENT}\n"
+def guest_command(command_id: int, mx: float, my: float, buttons: int, aim=None) -> str:
+    tail = "" if aim is None else f" {aim:.1f}"
+    return f"{command_id}\n{mx:.3f} {my:.3f} {int(buttons)} {GUEST_SEGMENT}{tail}\n"
 
 
 # ------------------------------------------------------------- perception ----
@@ -287,6 +294,23 @@ def percentile(values, q: float):
     return v[lo] + (v[hi] - v[lo]) * (pos - lo)
 
 
+def parse_fire(line: str):
+    """A dual-ownfire.tsv line: fire <utc> <localFacing> <authorityFacing> <fired>."""
+    parts = line.rstrip("\r\n").split("\t")
+    if len(parts) < 5 or parts[0] != "fire":
+        return None
+
+    def num(v):
+        try:
+            return float(v)
+        except ValueError:
+            return None
+    utc = num(parts[1])
+    if utc is None:
+        return None
+    return {"utc": utc, "local": num(parts[2]), "authority": num(parts[3]), "fired": num(parts[4])}
+
+
 class AimTally:
     """Per seat: the angle between each fired hero projectile (ev2 `proj`
     `a`, the stock projectile Angle) and the direction from the hero to the
@@ -295,8 +319,11 @@ class AimTally:
     def __init__(self, seats):
         self.rows = {s: [] for s in seats}
         self.untargeted = {s: 0 for s in seats}
+        self.aims = {s: None for s in seats}  # the aim (degrees) each seat sent last
+        self.unpaired_local = 0
 
-    def fired(self, event: dict, hero_keys: dict, heroes: dict, enemies: dict, targets: dict, t: float):
+    def fired(self, event: dict, hero_keys: dict, heroes: dict, enemies: dict, targets: dict, t: float,
+              utc: float | None = None):
         seat = hero_keys.get(event.get("o"))
         if seat not in self.rows:
             return None
@@ -312,18 +339,52 @@ class AimTally:
         row = {"t": round(t, 3), "seat": seat, "proj": event.get("n"), "projAngle": round(float(a) % 360.0, 1),
                "facing": None if facing is None else round(facing % 360.0, 1), "targetAngle": round(want, 1),
                "target": key, "distance": round(policy.distance(hero, target), 1),
-               "diff": round(policy.angle_diff(float(a), want), 1)}
+               "diff": round(policy.angle_diff(float(a), want), 1), "utc": None if utc is None else round(utc, 3)}
+        aim = self.aims.get(seat)
+        if aim is not None:
+            row["aim"] = round(aim, 1)
+            row["diffAim"] = round(policy.angle_diff(float(a), aim), 1)
         self.rows[seat].append(row)
         return row
 
+    def local_fire(self, utc: float, local_facing, seat: int = 2, window: float = 0.6):
+        """Pair a guest local fire (dual-ownfire.tsv) with the nearest
+        unpaired authority shot of the seat within `window` seconds; the
+        difference is the local facing against the authority seat facing
+        (snap2 `a`, else the projectile angle)."""
+        best = None
+        for r in self.rows.get(seat, []):
+            if r.get("utc") is None or "localFacing" in r:
+                continue
+            dt = abs(r["utc"] - utc)
+            if dt <= window and (best is None or dt < abs(best["utc"] - utc)):
+                best = r
+        if best is None or local_facing is None:
+            self.unpaired_local += 1
+            return None
+        auth = best["facing"] if best["facing"] is not None else best["projAngle"]
+        best["localFacing"] = round(local_facing, 1)
+        best["localDt"] = round(utc - best["utc"], 3)
+        best["diffLocal"] = round(policy.angle_diff(local_facing, auth), 1)
+        best["diffLocalProj"] = round(policy.angle_diff(local_facing, best["projAngle"]), 1)
+        return best
+
     def summary(self, seat) -> dict:
-        diffs = [r["diff"] for r in self.rows.get(seat, [])]
+        rows = self.rows.get(seat, [])
+        diffs = [r["diff"] for r in rows]
 
         def r1(v):
             return None if v is None else round(v, 1)
+
+        def stats(values):
+            return {"n": len(values), "median": r1(percentile(values, 0.5)), "p90": r1(percentile(values, 0.9)),
+                    "max": r1(max(values) if values else None)}
         return {"fired": len(diffs), "untargeted": self.untargeted.get(seat, 0), "median": r1(percentile(diffs, 0.5)),
                 "p90": r1(percentile(diffs, 0.9)), "max": r1(max(diffs) if diffs else None),
-                "within15": sum(1 for d in diffs if d <= 15), "within30": sum(1 for d in diffs if d <= 30)}
+                "within15": sum(1 for d in diffs if d <= 15), "within30": sum(1 for d in diffs if d <= 30),
+                "aim": stats([r["diffAim"] for r in rows if "diffAim" in r]),
+                "local": stats([r["diffLocal"] for r in rows if "diffLocal" in r]),
+                "localProj": stats([r["diffLocalProj"] for r in rows if "diffLocalProj" in r])}
 
 
 class Tally:
@@ -393,18 +454,6 @@ def parse_seats(text: str) -> list[int]:
     return seats
 
 
-def set_mouse(info: dict, mode: str, only=("authority",)):
-    """Queue `usemouse on|off` for the authority's aim probe (tools/dual/aim.lua).
-
-    Only the authority: the guest's default-deny gate refuses SetConfigOption
-    UseMouse (a player setting) and counts it in gatePersist, and the guest's
-    local hero does not deal the seat's damage. The guest probe only reads
-    the value back."""
-    for name in only:
-        with open(info[name] / "dual-aim.txt", "a", encoding="ascii") as f:
-            f.write(f"usemouse {mode}\n")
-
-
 def write_json(path: Path, value):
     temp = path.with_suffix(path.suffix + ".tmp")
     temp.write_text(json.dumps(value, indent=1, sort_keys=False), encoding="utf-8")
@@ -425,7 +474,9 @@ def run(args) -> int:
     stop_path = out_dir / "stop.txt"
     if stop_path.exists():
         stop_path.unlink()
-    p = policy.Params(aim_gate=not args.no_aim_gate)
+    # With an aim the seat's unit is turned to it before the press
+    # (src/hack/aim.lua): the facing gate has nothing to wait for.
+    p = policy.Params(aim_gate=not args.no_aim_gate and args.aim == "off", skew=args.skew)
     seats = {s: policy.Seat() for s in seats_wanted}
     outputs = {}
     if 1 in seats:
@@ -441,11 +492,8 @@ def run(args) -> int:
     aim = AimTally(seats_wanted)
     aim_path = out_dir / f"aim-{run_id}.jsonl"
     aim_state = {"authority": info["authority"] / "dual-aim-state.txt", "guest": info["guest"] / "dual-aim-state.txt"}
-    # The stock value before this run; restored at the end so a later normal
-    # game exit cannot write UseMouse=false back into the settings file.
     mouse_before = {k: read_fields(v).get("useMouse") for k, v in aim_state.items()}
-    if args.mouse == "off":
-        set_mouse(info, "off")
+    fires_tail = Tail(info["guest"] / "dual-ownfire.tsv") if 2 in seats else None
     watch = Watch(info["host"], info["port"])
     started = time.time()
     t0 = time.monotonic()
@@ -501,8 +549,10 @@ def run(args) -> int:
                 tally.time["twoPlusAttackingDistinct"] / tally.time["twoPlusAttackingBoth"], 3)
             if tally.time["twoPlusAttackingBoth"] > 0 else None,
             "guest": guest, "timeline": str(timeline_path), "params": vars(p),
-            "aim": {"mouse": args.mouse, "file": str(aim_path), "useMouseBefore": mouse_before,
+            "aim": {"mode": args.aim, "skew": args.skew, "file": str(aim_path), "useMouseBefore": mouse_before,
                     "useMouse": {k: read_fields(v).get("useMouse") for k, v in aim_state.items()},
+                    "readback": {k: read_fields(v) for k, v in aim_state.items()},
+                    "unpairedLocal": aim.unpaired_local,
                     "seats": {str(s): dict(aim.summary(s), waits=seats[s].aim_waits, unaligned=seats[s].unaligned)
                               for s in seats}},
         }
@@ -536,9 +586,14 @@ def run(args) -> int:
                     tally.dmg(e, enemy_keys)
                 elif e.get("k") == "proj":
                     # The targets of the previous step: the press that fired this.
-                    row = aim.fired(e, hero_keys, heroes, enemies, targets, now - t0)
+                    row = aim.fired(e, hero_keys, heroes, enemies, targets, now - t0, time.time())
                     if row:
                         aim_log.write(json.dumps(row) + "\n")
+            for line in fires_tail.lines() if fires_tail else []:
+                f = parse_fire(line)
+                if f:
+                    pair = aim.local_fire(f["utc"], f["local"])
+                    aim_log.write(json.dumps({"localFire": f, "paired": pair}) + "\n")
             for line in hits_tail.lines():
                 h = parse_hit(line)
                 if h:
@@ -563,7 +618,9 @@ def run(args) -> int:
                 state.extra["name"] = target[4] if target else None
                 distances[s] = policy.distance(hero, target) if hero and target else None
                 mx, my, buttons = policy.decide(hero, target, state, now - t0, p)
-                outputs[s].send(mx, my, buttons, now)
+                want = policy.screen_angle(hero, target) if args.aim == "target" and hero and target else None
+                aim.aims[s] = want
+                outputs[s].send(mx, my, buttons, now, aim=want)
             tally.clock(now - last_step, seats, targets, alive=len(enemies))
             last_step = now
             if now >= next_state:
@@ -578,8 +635,6 @@ def run(args) -> int:
                 timeline.flush()
             time.sleep(max(0.0, STEP - (time.monotonic() - now)))
     finally:
-        if args.mouse == "off":
-            set_mouse(info, "on", only=[k for k in ("authority",) if mouse_before.get(k) == "true"])
         for s, out in outputs.items():
             try:
                 if s == 2:
@@ -639,7 +694,7 @@ def start(args) -> int:
     flags = 0
     if os.name == "nt":
         flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW
-    extra = ["--mouse", args.mouse] + (["--no-aim-gate"] if args.no_aim_gate else [])
+    extra = ["--aim", args.aim, "--skew", str(args.skew)] + (["--no-aim-gate"] if args.no_aim_gate else [])
     process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "run", "--seats", args.seats,
                                 "--seconds", str(args.seconds)] + extra, stdout=log, stderr=log, stdin=subprocess.DEVNULL,
                                creationflags=flags, close_fds=True)
@@ -706,7 +761,11 @@ def main(argv=None) -> int:
         sp.add_argument("--seats", default="1,2")
         sp.add_argument("--seconds", type=float, default=120.0)
         sp.add_argument("--mouse", choices=("off", "keep"), default="off",
-                        help="off: stock UseMouse false on both instances first (default); keep: leave it")
+                        help="ignored (D044: src/hack/aim.lua holds UseMouse false in both instances)")
+        sp.add_argument("--aim", choices=("off", "target"), default="off",
+                        help="off: pad samples without aim (default); target: aim <degrees> toward the target")
+        sp.add_argument("--skew", type=float, default=0.0,
+                        help="degrees the attack-mode stick turns away from the target (move != aim)")
         sp.add_argument("--no-aim-gate", action="store_true", help="press without waiting for the facing (old policy)")
     sub.add_parser("status")
     sub.add_parser("stop")

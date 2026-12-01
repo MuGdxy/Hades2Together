@@ -55,6 +55,10 @@ class Params:
     candidates: int = 6
     # Retreat below this HP fraction (0 = never; the live run uses god mode).
     retreat_hp: float = 0.0
+    # Degrees the attack-mode stick turns away from the target (counter-
+    # clockwise on screen). 0: face the target. With an aim (bots --aim
+    # target) a nonzero skew makes the move direction differ from the aim.
+    skew: float = 0.0
 
 
 @dataclass
@@ -233,4 +237,9 @@ def decide(hero, target, state: Seat, now: float, p: Params) -> tuple[float, flo
         state.presses += 1
         state.last_press = now
     buttons = 2 if now < state.press_until else 0
-    return dx * p.face_scale, dy * p.face_scale, buttons
+    fx, fy = dx, dy
+    if p.skew:
+        # y grows downward: counter-clockwise on screen is -skew in (x, y).
+        r = math.radians(-p.skew)
+        fx, fy = dx * math.cos(r) - dy * math.sin(r), dx * math.sin(r) + dy * math.cos(r)
+    return fx * p.face_scale, fy * p.face_scale, buttons

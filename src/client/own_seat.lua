@@ -438,12 +438,6 @@ function Own.lines(own, now, lines)
     tostring(own.threshold), tostring(own.deadband), tostring(own.smooth),
     tostring(hl.hp), tostring(ha.hp), tostring(hl.mhp), tostring(ha.mhp), tostring(hl.mp), tostring(ha.mp),
     tostring(hl.mmp), tostring(ha.mmp), tostring(hl.tooltip), own.hudWrites or 0, own.hits or 0)
-  local angles = own.angleErrors
-  lines[#lines + 1] = ("ownFacing local=%s authority=%s angleErr=%s samples=%d angleMedian=%s angleP95=%s angleMax=%s turns=%d turnThreshold=%s"):format(
-    fmt(own.localA), fmt(own.authA), fmt(own.lastAngleErr), own.angleSamples,
-    fmt(Own.percentile(angles, 0.5)), fmt(Own.percentile(angles, 0.95)), fmt(Own.percentile(angles, 1)),
-    own.turns, tostring(own.turn))
-  if own.aimLine then lines[#lines + 1] = own.aimLine end
   local function lat(list)
     return ("%s/%s/%s/n%d"):format(fmt(Own.percentile(list, 0.5)), fmt(Own.percentile(list, 0.95)),
       fmt(Own.percentile(list, 1)), #list)
@@ -460,6 +454,13 @@ function Own.lines(own, now, lines)
     starts[#starts + 1] = ("%d@%.3f"):format(own.starts[i].seq, own.starts[i].at)
   end
   lines[#lines + 1] = "ownStarts " .. (#starts > 0 and table.concat(starts, ",") or "none")
+  -- Facing (D044): error against the acked authority `a`, turns applied.
+  local angles = own.angleErrors
+  lines[#lines + 1] = ("ownFacing local=%s authority=%s angleErr=%s samples=%d angleMedian=%s angleP95=%s angleMax=%s turns=%d turnThreshold=%s"):format(
+    fmt(own.localA), fmt(own.authA), fmt(own.lastAngleErr), own.angleSamples,
+    fmt(Own.percentile(angles, 0.5)), fmt(Own.percentile(angles, 0.95)), fmt(Own.percentile(angles, 1)),
+    own.turns, tostring(own.turn))
+  if own.aimLine then lines[#lines + 1] = own.aimLine end
 end
 
 return Own

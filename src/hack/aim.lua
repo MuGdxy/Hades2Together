@@ -46,12 +46,12 @@ function Aim.angle(aimX, aimY)
   return math.deg(atan2(-aimY, aimX)) % 360
 end
 
--- Aim axes (unit, 4 decimals) of a stock angle in degrees.
+-- Aim axes (unit, 6 decimals) of a stock angle in degrees.
 function Aim.axes(degrees)
   if not finite(degrees) then return nil end
   local r = math.rad(degrees)
   local function round(v)
-    local s = math.floor(v * 10000 + 0.5) / 10000
+    local s = math.floor(v * 1000000 + 0.5) / 1000000
     return s == 0 and 0 or s -- no -0
   end
   return round(math.cos(r)), round(-math.sin(r))
