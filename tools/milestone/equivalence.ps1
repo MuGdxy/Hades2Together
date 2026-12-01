@@ -40,7 +40,7 @@ try {
     foreach ($p in $pairs) {
         Note "`n## $($p.class): $($p.map)"
         $null = Trio @('reset', 'new', $p.map)
-        $null = Trio @('wait', 'guests=' + $p.map, '--timeout', '60')
+        $null = Trio @('wait', "guests=$($p.map)", '--timeout', '60')
         $direct = Snapshot "direct $($p.map)"
         if (!$p.from) {
             Row "G1 $($p.map)" 'cold boot' "trio reset new $($p.map)" (($direct.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ' ') ($direct['map'] -ceq $p.map)
@@ -48,9 +48,9 @@ try {
             continue
         }
         $null = Trio @('reset', 'new', $p.from)
-        $null = Trio @('wait', 'guests=' + $p.from, '--timeout', '60')
+        $null = Trio @('wait', "guests=$($p.from)", '--timeout', '60')
         $null = Trio @('enter', $p.map)
-        $null = Trio @('wait', 'guests=' + $p.map, '--timeout', '60')
+        $null = Trio @('wait', "guests=$($p.map)", '--timeout', '60')
         $stock = Snapshot "stock door $($p.from) -> $($p.map)"
         $same = @(); $differ = @()
         foreach ($k in $direct.Keys) {
