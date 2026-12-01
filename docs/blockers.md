@@ -4,7 +4,7 @@
 
 ## 访客呈现
 
-访客是 CLI 终端，不呈现权威世界。`play` 只发送输入，并在本地世界给同伴画名牌（`src/client/play.lua`、`src/hack/nameplates.lua`）。`SuppressLocalSim`、`ApplySnapshot` 在 `src/hack/game.lua` 没有实现，只有 `src/hack/fake.lua` 有。
+访客是 CLI 终端，不呈现权威世界。`play` 只发送输入，并在本地世界给同伴画名牌（`src/client/play.lua`、`src/hack/nameplates.lua`）。`SuppressLocalSim`、`ApplySnapshot` 在 `src/hack/game.lua` 没有实现，只有 `tests/fake.lua` 有。
 
 主要阻塞是无宿主的原版模型无法创建（决定 D010）。原生工厂 `AnimationManager::Create`（RVA `0x25ba80`）允许部分动画没有宿主，`ModelAnimation::Init`（RVA `0x2715c0`）在宿主为空时跳过挂接，但仍调用 `CreateResources`。它在加载模型资源前直接解引用宿主的模型字段（RVA `0x2719df`），素材配置无法绕过。已检查的原版 Ghost 会生成世界对象，Lua FX 句柄经过浮点转换而有精度损失，GUI 动画和缩略图入口分别使用屏幕坐标或消费已有绘制记录，Granny 子模型依赖已有父模型。未构建或试运行呈现探针。
 

@@ -10,7 +10,7 @@
 | `src/authority/loop.lua` | 权威 | 取输入，问 gameplay 要命令，交给 hack 执行，再读出快照。 |
 | `src/authority/server.lua` | 权威 | 接入 TCP、分配席位和验证输入，调用权威循环并广播完整快照。 |
 | `src/hack/engine.lua` | 两边 | hack 接口的方法表。不调用游戏。 |
-| `src/hack/fake.lua` | 测试 | 同一套方法的假世界。一只怪一条血。 |
+| `tests/fake.lua` | 测试 | 同一套方法的假世界。一只怪一条血。 |
 | `src/hack/game.lua` | 游戏进程 | 原版运行状态和引擎调用的入口。 |
 | `src/client/` | 客人 | 把本机操作编成 `Input`，接收权威裁决并用完整快照替换视图。 |
 | `src/dev/console.lua` | 权威 | 开发命令。只改席位，不碰游戏。 |
@@ -65,7 +65,7 @@
 
 ## 边界
 
-`gameplay`、`authority`、`protocol`、`net`、`client`、`hack/engine.lua`、`hack/fake.lua` 里不能出现这些字样：
+`gameplay`、`authority`、`protocol`、`net`、`client`、`hack/engine.lua`、`tests/fake.lua` 里不能出现这些字样：
 
 `CurrentRun`、`Path.Wrap`、`Path.Override`、`modutil`、`rom.game`、`rom.log`
 
