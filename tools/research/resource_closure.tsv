@@ -1,0 +1,14 @@
+seed	kind	name	depth	cost
+WorldUpgradeAltRunDoor	WU	WorldUpgradeAltRunDoor	0	MixerFBoss=1 MixerShadow=1 PlantFMoly=3
+WorldUpgradeAltRunDoor	TOTAL	1 items, 0 text lines		MixerFBoss=1 MixerShadow=1 PlantFMoly=3
+WorldUpgradeQuestLog	WU	WorldUpgradeQuestLog	0	MetaCardPointsCommon=2 OreFSilver=1 PlantFMoly=2
+WorldUpgradeQuestLog	TOTAL	1 items, 0 text lines		MetaCardPointsCommon=2 OreFSilver=1 PlantFMoly=2
+WorldUpgradeMorosUnlock	WU	WorldUpgradeMorosUnlock	0	MetaFabric=3 PlantFNightshade=1
+WorldUpgradeMorosUnlock	TOTAL	1 items, 0 text lines		MetaFabric=3 PlantFNightshade=1
+WorldUpgradeSurfacePenaltyCure	WU	WorldUpgradeSurfacePenaltyCure	0	PlantChaosThalamus=2 PlantFNightshade=2 PlantGLotus=2 PlantNMoss=2
+WorldUpgradeSurfacePenaltyCure	TL	MorosGrantsSurfacePenaltyCure01	1	
+WorldUpgradeSurfacePenaltyCure	TOTAL	1 items, 1 text lines		PlantChaosThalamus=2 PlantFNightshade=2 PlantGLotus=2 PlantNMoss=2
+WorldUpgradeStormStop	WU	WorldUpgradeStormStop	0	HadesSpearPoints=1 MixerIBoss=1 MixerQBoss=4
+WorldUpgradeStormStop	TOTAL	1 items, 0 text lines		HadesSpearPoints=1 MixerIBoss=1 MixerQBoss=4
+WorldUpgradeTimeStop	WU	WorldUpgradeTimeStop	0	MixerIBoss=7 MixerMythic=1
+WorldUpgradeTimeStop	TOTAL	1 items, 0 text lines		MixerIBoss=7 MixerMythic=1
