@@ -60,11 +60,12 @@
 
 ## 阶段 4：专用服务器
 
-未开始。同一套 `serve`，玩家席为 0。`SetFocusTick` 没有真实实现，窗口不在前台时游戏停止模拟。`serve` 角色本身已存在（[architecture.md](architecture.md)），`docs/blockers.md` 的「后台模拟」是这一阶段的前置。
+部分完成。同一套 `serve`，玩家席为 0。后台继续模拟由启动参数 `/RequireFocusToUpdate=false` 满足（`tools/party/host.ps1`、`tools/stages/stage.ps1`），`SetFocusTick` 因此未实现，目前不需要。
 
-- 权威进程没有本地英雄，客人仍能打同一只怪：未验收。
-- 把权威窗口切到后台后，客人的输入仍被结算：未开始。
+- 权威进程没有本地玩家席，客人仍能打同一只怪：已完成。四个独立 CLI 连接一个 `serve` 游戏共同清场，见 [four-player-run.md](four-player-run.md)「实机结果」。
+- 权威窗口在后台时，客人的输入仍被结算：已完成，同一实机流程在后台窗口下运行，启动参数见上。
 - 断线的名字回到原来的席位：已完成。[architecture.md](architecture.md)「席位」，`tests/net_smoke.py`。
+- 没有显卡的专用机器：不支持，`serve` 仍需要窗口和 D3D12 设备。
 
 ## 阶段 5：手感
 

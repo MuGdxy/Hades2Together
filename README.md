@@ -1,4 +1,4 @@
-# Hades2Together
+﻿# Hades2Together
 
 四个人在同一局哈迪斯 2 里打同一批怪物。权威是一个正在运行的游戏进程：主机玩家的进程，或者一台不占玩家席的专用进程。
 
@@ -6,7 +6,7 @@
 
 一个权威 Hades II 进程里的四个原生席位，已能各自接收输入、移动、攻击、领取各自的祝福、换房重新绑定、倒地后同夜 1 HP 复活、全灭返营。见 [四人实机流程](docs/four-player-run.md)。访客目前是 CLI 终端：`input <x> <y> [动作]`、`boon ...` 经 TCP 27780 连接。`play` 客户端只发送输入，并在本地世界里给同伴画名牌、给自己画金色箭头，不呈现权威世界。
 
-还不能做的：访客看不到权威世界（`SetCamera`、`SetAggroTargets`、`SetFocusTick`、`ApplySnapshot`、`SuppressLocalSim` 在 `src/hack/game.lua` 里尚未实现）；权威窗口在后台时模拟会停；Steam 好友邀请和四台电脑联机未验收。见 [当前卡点](docs/blockers.md)。
+还不能做的：访客看不到权威世界（`SetCamera`、`SetAggroTargets`、`ApplySnapshot`、`SuppressLocalSim` 在 `src/hack/game.lua` 里尚未实现）；Steam 好友邀请和四台电脑联机未验收。见 [当前卡点](docs/blockers.md)。
 
 发布：[v0.0.2](https://github.com/MuGdxy/Hades2Together/releases/tag/v0.0.2)（pre-release）。下载页 <https://mugdxy.github.io/Hades2Together/>。玩家快捷方式启动本机主机进入 `F_Combat02`，禁用存档。
 

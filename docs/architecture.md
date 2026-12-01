@@ -18,7 +18,7 @@
 | `serve` | 这台机器是权威，本机玩家席为 0。这是专用服务器。 |
 | `play` | 独立客户端进程读取自己的玩家输入、发送操作并按快照呈现。 |
 
-`serve` 仍然要启动 `Hades2.exe`，并创建窗口和 D3D12 设备。没有显卡的机器不能当权威。窗口不在前台时游戏会停止模拟；让它在后台继续跑需要 `SetFocusTick`，它在 hack 接口里有定义，真实适配层 `src/hack/game.lua` 尚未实现，只有 `src/hack/fake.lua` 有。
+`serve` 仍然要启动 `Hades2.exe`，并创建窗口和 D3D12 设备。没有显卡的机器不能当权威。窗口在后台继续模拟靠启动参数 `/RequireFocusToUpdate=false`（`tools/party/host.ps1`），所以 hack 接口里的 `SetFocusTick` 在 `src/hack/game.lua` 未实现，目前不需要。
 
 客人进程不跑遭遇、不掷怪物、不裁定命中。命中以权威快照为准。目前访客是 CLI 终端，只发送输入，不呈现权威世界；`ApplySnapshot`、`SuppressLocalSim` 同样只在 `fake.lua` 实现，见 [当前卡点](blockers.md)。
 

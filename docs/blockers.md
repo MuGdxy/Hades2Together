@@ -18,19 +18,16 @@
 
 `SetAggroTargets` 没有在 `src/hack/game.lua` 实现。倒地席位的目标过滤在 `src/hack/primary_down.lua`，四个席位同时作为敌人目标尚未单独验证。
 
-## 后台模拟
-
-窗口不在前台时游戏停止模拟。`SetFocusTick` 没有真实实现。专用服务器（阶段 4）依赖它。`serve` 仍需要窗口和 D3D12 设备。
-
 ## Steam 邀请与跨机联机
 
-Steam 好友邀请未验证。四台电脑联机未验收，目前只有本机多进程和局域网地址的私有进度档流程（[private-crossroads.md](private-crossroads.md)）。身份认证未做，名字只用于重连和归属。
+Steam 好友邀请未验证。四条 TCP 连接只在本机回环实测；`tools/party/prepare.ps1 -Address` 与私有进度档的 `H2T_PROFILE_BIND_ADDRESS` 可指定局域网地址，跨机未实测。身份认证未做，名字只用于重连和归属。`serve` 仍需要窗口和 D3D12 设备，没有显卡的机器不能当权威。
 
 ## 已解决
 
 - 标题画面无法派发命令：玩家快捷方式和 `tools/party/host.ps1` 用 `/DirectLoad=F_Combat02 /DirectLoadShell=false` 直接进图，见 [cli.md](cli.md)。
 - 原生移动输入：席 2–4 见 `src/hack/guest_input.lua`，首席走虚拟手柄采样器，见 `native/host-input/README.md`。
 - 多席位原生角色生命周期：`native/host-input/private-player.hpp`、`secondary-owner.hpp`，流程见 [four-player-run.md](four-player-run.md)。
+- 后台模拟：启动参数 `/RequireFocusToUpdate=false`（`tools/stages/stage.ps1`、`tools/party/host.ps1`、`tools/party/guest.ps1`、`tools/profile-control.ps1`）。`SetFocusTick` 因此未实现，目前不需要。标题画面不触发 Lua 更新只针对标题画面，直接进图正常。
 - 换房重新绑定：`src/hack/guest_transition.lua`。
 - 倒地同夜复活与全灭返营：`src/hack/primary_down.lua`、`src/hack/world_night.lua`。
 - 各席领取各自祝福：`src/hack/guest_boon.lua`。
