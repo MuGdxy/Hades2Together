@@ -18,9 +18,9 @@
 -- * Control mode: with stock UseMouse true the hero swings toward the system
 --   cursor, the player's own desktop mouse (WeaponLogic.lua, SpellLogic.lua).
 --   An H2T session sets UseMouse false in memory in both processes (Aim.enforce)
---   and re-sets it when something changes it back. The stock config file is
---   written only by the options screen (the engine; no stock script saves
---   it), checked with file hashes (docs/input.md).
+--   and re-sets it when something changes it back. No stock script saves
+--   the config; live, the real GlobalSettingsWin.sjson kept its hash across
+--   runs and a normal close with UseMouse still false (docs/bots.md).
 
 local Aim = {
   MIN = 0.05, -- shortest nonzero aim vector

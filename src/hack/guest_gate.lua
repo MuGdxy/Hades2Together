@@ -593,8 +593,8 @@ end
 -- D044 (hack/aim.lua): an H2T session holds stock UseMouse false in memory so
 -- stock never aims at the system cursor. Only that value passes (counted in
 -- gateConfig as UseMouse); UseMouse true stays a refused player setting.
--- SetConfigOption only changes the running config: the engine writes
--- GlobalSettingsWin.sjson from its options screen, no stock script saves it.
+-- No stock script saves the config; live, GlobalSettingsWin.sjson kept its
+-- hash across runs and a normal close (docs/bots.md "实机记录：D044").
 function Gate.runtimeValue(name, value)
   return name == "UseMouse" and value == false
 end
