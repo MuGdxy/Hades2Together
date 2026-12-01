@@ -109,6 +109,8 @@ foreach ($name in $roles.Keys) {
     [IO.File]::WriteAllText($probeFile, $text, $utf8)
     # dual god / dual enter helper for the authority probe (imported as dual_god.lua).
     if ($spec.Role -ceq 'serve+play') { Copy-Item -LiteralPath "$PSScriptRoot/god.lua" -Destination "$plugin/dual_god.lua" }
+    # Hit attribution for h2t.ps1 bots (imported as dual_hits.lua, docs/bots.md).
+    if ($spec.Role -ceq 'serve+play') { Copy-Item -LiteralPath "$PSScriptRoot/hits.lua" -Destination "$plugin/dual_hits.lua" }
     $heartbeat = (New-Item -ItemType Directory "$plugins/H2T-DualProbe").FullName
     Copy-Item "$PSScriptRoot/heartbeat/main.lua", "$PSScriptRoot/heartbeat/manifest.json" $heartbeat
     $null = New-Item -ItemType Directory "$instance/profile/Hades2Together" -Force

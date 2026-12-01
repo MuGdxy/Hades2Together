@@ -13,6 +13,7 @@
   <script src="/view.js" defer></script>
   <script src="/media.js" defer></script>
   <script src="/trace.js" defer></script>
+  <script src="/bots.js" defer></script>
   <script src="/reward.js" defer></script>
 </head>
 <body>
@@ -95,6 +96,17 @@
         <button type="button" data-op="list" class="quiet">列出轨迹</button>
       </div>
       <pre id="traceStatus" role="status" hidden></pre>
+    </details>
+    <details class="panel" id="botsPanel">
+      <summary>两席自动打怪（测试工具）</summary>
+      <div class="input">
+        <label>席位 <input id="botsSeats" type="text" value="1,2" maxlength="3" aria-label="席位"></label>
+        <label>秒数 <input id="botsSeconds" type="number" min="1" max="1200" value="120" aria-label="秒数"></label>
+        <button type="button" data-op="start">开始</button>
+        <button type="button" data-op="status">状态</button>
+        <button type="button" data-op="stop" class="quiet">停止</button>
+      </div>
+      <pre id="botsStatus" role="status" hidden></pre>
     </details>
     <details class="panel" id="rewardPanel">
       <summary>奖励（拾取与祝福选择）</summary>

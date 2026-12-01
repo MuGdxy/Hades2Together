@@ -137,11 +137,21 @@ do
       local hero = seatHero(self)
       local file = io.open(root .. "dual-probe-state.txt", "w")
       if file then
-        file:write(("connection=%s seat=%s sentSeq=%s lastRttMs=%s command=%s active=%s x=%s y=%s utc=%.3f\n"):format(
+        -- Local stock fires of the own seat's hero (read only; the stock
+        -- OnWeaponFired handler counts them, CombatLogic.lua:3196) and the
+        -- own seat pad receipts, for h2t.ps1 bots (docs/bots.md).
+        local fired, run = 0, type(rom) == "table" and rom.game and rom.game.CurrentRun
+        local record = type(run) == "table" and run.WeaponsFiredRecord
+        for _, count in pairs(type(record) == "table" and record or {}) do
+          if type(count) == "number" then fired = fired + count end
+        end
+        local own = self.own or {}
+        file:write(("connection=%s seat=%s sentSeq=%s lastRttMs=%s command=%s active=%s x=%s y=%s utc=%.3f fired=%d padSeq=%s padApplied=%s ownRun=%s\n"):format(
           tostring(self.connection), tostring(self.seat), tostring(self.sentSeq),
           probe.lastRtt and ("%.1f"):format(probe.lastRtt) or "none", tostring(probe.commandId),
           probe.mode and probe.mode.kind or "none", hero and ("%.1f"):format(hero.x) or "none",
-          hero and ("%.1f"):format(hero.y) or "none", now))
+          hero and ("%.1f"):format(hero.y) or "none", now, fired, tostring(own.padSeq or "none"),
+          tostring(own.padApplied or "none"), tostring(own.commandId or "none")))
         file:close()
       end
     end
