@@ -111,6 +111,8 @@ foreach ($name in $roles.Keys) {
     if ($spec.Role -ceq 'serve+play') { Copy-Item -LiteralPath "$PSScriptRoot/god.lua" -Destination "$plugin/dual_god.lua" }
     # Hit attribution for h2t.ps1 bots (imported as dual_hits.lua, docs/bots.md).
     if ($spec.Role -ceq 'serve+play') { Copy-Item -LiteralPath "$PSScriptRoot/hits.lua" -Destination "$plugin/dual_hits.lua" }
+    # Stock UseMouse switch for h2t.ps1 bots, both instances (imported as dual_aim.lua, docs/bots.md).
+    Copy-Item -LiteralPath "$PSScriptRoot/aim.lua" -Destination "$plugin/dual_aim.lua"
     $heartbeat = (New-Item -ItemType Directory "$plugins/H2T-DualProbe").FullName
     Copy-Item "$PSScriptRoot/heartbeat/main.lua", "$PSScriptRoot/heartbeat/manifest.json" $heartbeat
     $null = New-Item -ItemType Directory "$instance/profile/Hades2Together" -Force

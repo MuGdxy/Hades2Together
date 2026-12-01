@@ -200,4 +200,18 @@ do
     return result, err
   end
 end
+-- Stock aim mode (test-only, docs/bots.md): dual-aim.txt `usemouse on|off`
+-- -> stock SetConfigOption UseMouse; readback in dual-aim-state.txt.
+do
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local Aim = import("dual_aim.lua")
+  local aimStep = Server.step
+  local aim = Aim.new()
+
+  function Server:step(inputTick)
+    local result, err = aimStep(self, inputTick)
+    pcall(Aim.step, aim, rom.game, root, os.clock())
+    return result, err
+  end
+end
 -- END tools/dual/authority-probe.lua

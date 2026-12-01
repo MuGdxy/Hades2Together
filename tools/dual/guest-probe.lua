@@ -227,4 +227,17 @@ do
     end
   end
 end
+-- Stock aim mode (test-only, docs/bots.md): dual-aim.txt `usemouse on|off`
+-- -> stock SetConfigOption UseMouse; readback in dual-aim-state.txt.
+do
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local Aim = import("dual_aim.lua")
+  local aimStep = Play.step
+  local aim = Aim.new()
+
+  function Play:step(game, menuOpen)
+    aimStep(self, game, menuOpen)
+    pcall(Aim.step, aim, rom.game, root, os.clock())
+  end
+end
 -- END tools/dual/guest-probe.lua
