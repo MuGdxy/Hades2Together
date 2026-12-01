@@ -88,11 +88,37 @@ seatContextHandlers <文件:行>=<被切换次数>,…
 | on，不切换 | 约 3.9 µs |
 | on，切换 | 约 5.1 µs |
 
-即每次任务开始或继续多 2–3 µs。实机数字见第 7 节。
+即每次任务开始或继续多 2–3 µs。
+
+实机（run4，on 场从 `seatctx clear` 到战斗结束约 48 s）：任务开始 3739 次（其中以访客开始 1495 次），继续 741 次（切到访客 149 次），触发器派发 2802 次（其中切换 1209 次）。按每次 3 µs 估算，共约 13 ms，平均每秒约 0.3 ms，每帧约 0.002 ms（141 fps）。实测帧率（心跳插件，bots 两席战斗的 33 s 窗口）：
+
+| 场次 | off | on |
+| --- | --- | --- |
+| run3 | 141.8 fps | 142.5 fps |
+| run4 | 141.1 fps | 141.2 fps |
+
+差异在测量噪声内。
 
 ## 7. 验收读回
 
-离线：`tests/seat_context.lua`（`tests/all.py` 中的 `lua/seat_context`），用已安装的原版 `Main.lua`、`CombatLogic`、`TraitLogic`、`PowersLogic`、波塞冬数据和真实的 `hack/game.lua` 安装。实机：见第 9 节（P1 实机读回）。
+离线：`tests/seat_context.lua`（`tests/all.py` 中的 `lua/seat_context`），用已安装的原版 `Main.lua`、`CombatLogic`、`TraitLogic`、`PowersLogic`、波塞冬数据和真实的 `hack/game.lua` 安装。
+
+实机（dual，F_Combat01，两席 `god lock`，`dual hurt` + 探针 `grant 2 ZeusWeaponBoon` + bots 两席清场；脚本 `tools/seatctx/live.ps1`；off 与 on 之间用 `seatctx on` + `dual reset` 切换）。run4，提交 af525c9：
+
+| 读回 | off | on | 研究 run2（on） |
+| --- | --- | --- | --- |
+| 访客 `dual hurt 2 20` 走哪一支 | `DamageEnemy` | `DamageHero` | `DamageHero` |
+| 访客无敌帧 | 无 | `iframe:2` on→off 1.43 s，访客自己的标志 | on/off 约 1.3 s |
+| 首席受击 | `DamageHero` + `iframe:1` | 同左 | 同左 |
+| 两席同招伤害（`hits.tsv` 的 mult 列） | 两席全部 1（`seat_scope` 承担，enter=25） | 两席全部 1，`seat_scope` 让位 30 次 | 1 |
+| 访客宙斯（`DamageEchoEffect` 施加者） | — | 访客 19 次，首席 0 次；授予读回 `count=1 primaryCount=0` | 访客 10 次 |
+| 不变量 | 未安装 | `leak=0 foreignWrite=0 staleContext=0 openAtRefresh=0 detectMismatch=0 caught=0 error=0` | 全 0 |
+| 识别方式 | — | `detect=getinfo`，与调用形状 3739 次一致 | — |
+| 访客席就绪 | — | `seat2 setup:ok readyAfter:0.00s guestTasks:1664` | 探针 `prep` |
+| 访客隔离（D040，`dual fingerprint` 访客端） | `viewLocalForeign=0`，`gatePersist=0 gatePlatform=0 gateRejected=0`，`viewSendRefused=none`，`gateHashOther=none` | 同左 | — |
+| 真实存档目录 | `isolation.py compare` exit 0（前后各一次快照，覆盖两场） | | |
+
+run2 的 on 场崩溃与修复见第 2 节“席位就绪”。四轮视频：`videos/p1-20261201-224000.mp4`、`-224001`（run2，on 场崩溃）、`-224750`、`-224751`（run3）、`-225209`（run4 off）、`-225153`（run4 on）。
 
 ## 8. 仍假设“席 1 / 静止值即首席”的位置（P3 待消除）
 
