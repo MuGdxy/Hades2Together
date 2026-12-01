@@ -49,7 +49,15 @@ function View.new(reader)
   return { snaps = {}, events = {}, puppets = Puppet.new(), received = 0, played = 0,
     eventCounts = {}, deviation = { samples = 0 }, ui = {}, instStart = {}, dropped = {}, stream = 1,
     present = Present.new(reader), derived = {}, presentCalls = { derived = 0, fallback = 0 }, presentCovered = 0,
-    fallbackClips = {} }
+    fallbackClips = {}, damageText = View.newDamageText() }
+end
+
+-- D041 damage numbers: the hp seen in snap2 (and hud[seat] for the own hero),
+-- the ev2 dmg records (crit decoration, uncovered fallback), the drops waiting
+-- for their puppet, counters and a bounded log of the numbers shown.
+function View.newDamageText()
+  return { hp = {}, own = nil, pending = {}, events = {}, windows = {}, log = {}, seq = 0,
+    counts = { state = 0, event = 0, own = 0, crit = 0, covered = 0, noPuppet = 0, errors = 0 } }
 end
 
 local function drop(view, why, n)
@@ -59,7 +67,7 @@ end
 
 local function clearBuffer(view)
   view.snaps, view.events, view.offset, view.lastTime, view.alignedInst = {}, {}, nil, nil, nil
-  view.arrivals, view.rate, view.partial = nil, nil, nil
+  view.arrivals, view.rate, view.partial, view.lastRender = nil, nil, nil, nil
 end
 
 -- Drops the buffered stream (a reconnect: a new stream, so the order marks,
@@ -72,6 +80,9 @@ function View.reset(view)
   view.highTick, view.highInst, view.instStart, view.errorTick = nil, nil, {}, nil
   view.pendingClip, view.follow, view.ui, view.ownKey = nil, nil, {}, nil
   view.derived, view.presentTick, view.presentInst, view.snapProj = {}, nil, nil, nil
+  local text = view.damageText or View.newDamageText()
+  text.hp, text.own, text.pending, text.events, text.windows = {}, nil, {}, {}, {}
+  view.damageText = text
   view.stream = (view.stream or 1) + 1
 end
 
@@ -181,6 +192,13 @@ function View.events(view, msg)
   for _, ev in ipairs(msg.list) do
     -- The own seat's hits count on arrival (client/own_seat.lua: knockback).
     if ev.k == "dmg" and view.ownKey and ev.e == view.ownKey then view.ownHits = (view.ownHits or 0) + 1 end
+    -- Damage numbers: the crit of an hp drop, or the fallback number.
+    if ev.k == "dmg" then
+      local text = view.damageText
+      local list = text.events[ev.e] or {}
+      text.events[ev.e] = list
+      list[#list + 1] = { tick = msg.tick, amt = ev.amt, crit = ev.crit }
+    end
     if #queue >= View.MAX_EVENTS then table.remove(queue, 1) end
     queue[#queue + 1] = { tick = msg.tick, ev = ev }
   end
@@ -197,6 +215,10 @@ function View.period(view)
 end
 
 -- Never past the newest snapshot: without data the view holds, it does not guess.
+-- Never backward within a stream: a jittered arrival can lower the estimate
+-- (a new rate, a new anchor), but the world on screen does not run back in
+-- time, and the clips derived up to the render bracket (View.derive, which
+-- only moves forward) stay those of the snapshot the bracket reads.
 function View.authorityNow(view, now)
   local best
   for _, arrival in ipairs(view.arrivals or {}) do
@@ -214,6 +236,11 @@ function View.renderTime(view, now)
     view.starved = (view.starved or 0) + 1
     t = newest.time
   end
+  if view.lastRender and t < view.lastRender then
+    view.renderHeld = (view.renderHeld or 0) + 1
+    t = view.lastRender
+  end
+  view.lastRender = t
   return t
 end
 
@@ -362,6 +389,139 @@ function View.align(view, g, snap, seat, heroId)
   end
 end
 
+-- D041 damage numbers from state: an hp drop of a unit or a peer hero between
+-- two consecutive snapshots of one room instance (hud[seat].hp for the own
+-- hero) is one number, amount = the drop. Not a number: the first snapshot
+-- of a key or of a room instance (no baseline), a rise (heal), a key that
+-- left and came back (baseline forgotten), anything after al = false or hp 0
+-- (a dead unit takes no hits; the drop to the dead record is the killing hit).
+function View.hpDrops(view, snap, seat)
+  local text = view.damageText
+  local last, seen = text.hp, {}
+  for _, ent in ipairs(snap.ents) do
+    if (ent.c == "unit" or ent.c == "hero") and not (ent.c == "hero" and ent.s == seat) and finite(ent.hp) then
+      local prev = last[ent.k]
+      if prev and prev.n == ent.n and prev.al and ent.hp < prev.hp then
+        text.pending[#text.pending + 1] = { k = ent.k, amount = prev.hp - ent.hp, from = prev.tick, tick = snap.tick }
+      end
+      last[ent.k] = { hp = ent.hp, n = ent.n, al = ent.al ~= false and ent.hp > 0, tick = snap.tick }
+      seen[ent.k] = true
+    end
+  end
+  for k in pairs(last) do if not seen[k] then last[k] = nil end end
+  local hud = seat and snap.hud[seat]
+  if type(hud) == "table" and finite(hud.hp) then
+    local prev = text.own
+    if prev and prev.hp > 0 and hud.hp < prev.hp then
+      text.pending[#text.pending + 1] = { own = true, amount = prev.hp - hud.hp, from = prev.tick, tick = snap.tick, mhp = hud.mhp }
+    end
+    text.own = { hp = hud.hp, tick = snap.tick }
+  else
+    text.own = nil
+  end
+end
+
+-- The stock record of a puppet's kind (SkipDamageText, HealthBarOffsetY, ...).
+local function stockRecord(g, p)
+  if p.c == "hero" then return type(g.HeroData) == "table" and g.HeroData or nil end
+  for _, name in ipairs({ "EnemyData", "ObstacleData" }) do
+    local data = type(g[name]) == "table" and g[name] or nil
+    if data and type(data[p.n]) == "table" then return data[p.n] end
+  end
+end
+
+-- One stock damage number: DisplayDamageText on a puppet (the victim is the
+-- stock record of its kind seen through a table with the puppet's id), the
+-- stock player number DisplayPlayerDamageText on the own local hero. Both
+-- run in a stock thread, as the stock presentation queue runs them.
+local function showText(view, g, entry, heroId)
+  local text = view.damageText
+  local ok, err
+  if entry.own then
+    if type(heroId) ~= "number" then
+      text.counts.noPuppet = text.counts.noPuppet + 1
+      return
+    end
+    local args = { triggeredById = heroId, DamageAmount = entry.amount, IsCrit = entry.crit or nil }
+    if finite(entry.mhp) and entry.mhp > 0 then args.PercentMaxDealt = entry.amount / entry.mhp end
+    ok, err = pcall(g.thread, g.DisplayPlayerDamageText, args)
+    entry.id = heroId
+  else
+    local p = view.puppets.byKey[entry.k]
+    if not p or type(p.id) ~= "number" then
+      text.counts.noPuppet = text.counts.noPuppet + 1
+      return
+    end
+    local victim = setmetatable({ ObjectId = p.id }, { __index = stockRecord(g, p) })
+    ok, err = pcall(g.thread, g.DisplayDamageText, victim, { DamageAmount = entry.amount, IsCrit = entry.crit or nil })
+    entry.id = p.id
+  end
+  if not ok then
+    text.counts.errors, text.lastError = text.counts.errors + 1, tostring(err)
+    return
+  end
+  text.counts[entry.src] = text.counts[entry.src] + 1
+  if entry.crit then text.counts.crit = text.counts.crit + 1 end
+  text.seq = text.seq + 1
+  entry.seq = text.seq
+  text.log[#text.log + 1] = entry
+  if #text.log > 256 then table.remove(text.log, 1) end
+end
+
+-- Shows the hp drops derived up to the render bracket's snapshot, each
+-- decorated by the ev2 dmg records inside its window (from, tick] (crit);
+-- then every dmg record up to that snapshot that no drop covered (the state
+-- never showed it, e.g. the hp came back within one snapshot period) as the
+-- fallback. One number per drop or uncovered record, never both.
+function View.damageNumbers(view, g, presentTick, heroId)
+  local text = view.damageText
+  for _, entry in ipairs(text.pending) do
+    local key = entry.own and view.ownKey or entry.k
+    if key then
+      local windows = text.windows[key] or {}
+      text.windows[key] = windows
+      windows[#windows + 1] = { from = entry.from, tick = entry.tick }
+      for _, ev in ipairs(text.events[key] or {}) do
+        if not ev.done and ev.tick > entry.from and ev.tick <= entry.tick then
+          ev.done = true
+          text.counts.covered = text.counts.covered + 1
+          if ev.crit then entry.crit = true end
+        end
+      end
+    end
+    entry.src = entry.own and "own" or "state"
+    showText(view, g, entry, heroId)
+  end
+  text.pending = {}
+  for key, list in pairs(text.events) do
+    local keep = {}
+    for _, ev in ipairs(list) do
+      if not ev.done and presentTick and ev.tick <= presentTick then
+        ev.done = true
+        local covered = false
+        for _, w in ipairs(text.windows[key] or {}) do
+          if ev.tick > w.from and ev.tick <= w.tick then covered = true end
+        end
+        if covered then
+          text.counts.covered = text.counts.covered + 1
+        elseif finite(ev.amt) and ev.amt > 0 then
+          local own = view.ownKey ~= nil and key == view.ownKey
+          showText(view, g, { k = key, own = own or nil, amount = ev.amt, crit = ev.crit, tick = ev.tick, src = "event" }, heroId)
+        end
+      end
+      if not ev.done then keep[#keep + 1] = ev end
+    end
+    text.events[key] = #keep > 0 and keep or nil
+  end
+  -- Windows older than the buffered snapshots cover no record that can still arrive.
+  local oldest = view.snaps[1] and view.snaps[1].tick
+  for key, windows in pairs(text.windows) do
+    local keep = {}
+    for _, w in ipairs(windows) do if not oldest or w.tick >= oldest then keep[#keep + 1] = w end end
+    text.windows[key] = #keep > 0 and keep or nil
+  end
+end
+
 -- Per draw frame. g is the game environment, now the local clock (seconds),
 -- localRoom the loaded local map (nil while a load runs). Returns the
 -- authority map name when the local map differs and must follow it.
@@ -370,7 +530,12 @@ end
 -- the render bracket's earlier snapshot a, in tick order, so the result does
 -- not depend on the draw rate. Keys that left the snapshot are forgotten.
 function View.derive(view, g, a, seat)
-  if view.presentInst ~= a.room.inst then view.derived, view.presentTick, view.presentInst = {}, nil, a.room.inst end
+  if view.presentInst ~= a.room.inst then
+    view.derived, view.presentTick, view.presentInst = {}, nil, a.room.inst
+    -- A new room instance: no hp of the previous room is a baseline.
+    local text = view.damageText
+    text.hp, text.own, text.pending, text.windows = {}, nil, {}, {}
+  end
   local derived = view.derived
   for _, snap in ipairs(view.snaps) do
     if snap.room and snap.room.inst == a.room.inst and snap.tick <= a.tick
@@ -387,6 +552,7 @@ function View.derive(view, g, a, seat)
         end
       end
       for k in pairs(derived) do if not seen[k] then derived[k] = nil end end
+      View.hpDrops(view, snap, seat)
       view.presentTick = snap.tick
     end
   end
@@ -500,6 +666,7 @@ update = function(view, g, now, seat, heroId, localRoom, names)
     end
   end
   Puppet.sweep(puppets, g)
+  View.damageNumbers(view, g, view.presentTick, heroId)
   local queue = view.events
   while queue[1] and queue[1].tick <= view.renderTick do
     local item = table.remove(queue, 1)
@@ -511,8 +678,8 @@ end
 
 function View.lines(view, g, lines)
   local newest = view.snaps[#view.snaps]
-  lines[#lines + 1] = ("view rate=%.4f starved=%d received=%d buffered=%d played=%d queued=%d period=%.4f delay=%s renderTime=%s renderTick=%s newestTick=%s room=%s inst=%s mismatch=%s"):format(
-    view.rate or 1, view.starved or 0, view.received, #view.snaps, view.played, #view.events, View.period(view),
+  lines[#lines + 1] = ("view rate=%.4f starved=%d renderHeld=%d received=%d buffered=%d played=%d queued=%d period=%.4f delay=%s renderTime=%s renderTick=%s newestTick=%s room=%s inst=%s mismatch=%s"):format(
+    view.rate or 1, view.starved or 0, view.renderHeld or 0, view.received, #view.snaps, view.played, #view.events, View.period(view),
     view.delay and ("%.4f"):format(view.delay) or "none",
     view.renderTime and ("%.4f"):format(view.renderTime) or "none",
     view.renderTick and ("%.2f"):format(view.renderTick) or "none",
@@ -542,6 +709,18 @@ function View.lines(view, g, lines)
   lines[#lines + 1] = ("viewGuard highTick=%s highInst=%s waitingRoom=%d ownMissing=%d errors=%d heldOnError=%d drops=%s"):format(
     tostring(view.highTick), tostring(view.highInst), view.waitingRoom or 0, view.ownMissing or 0, view.errors or 0,
     view.heldOnError or 0, #drops > 0 and table.concat(drops, ",") or "none")
+  local text = view.damageText
+  if text then
+    local c = text.counts
+    local recent = {}
+    for i = math.max(1, #text.log - 7), #text.log do
+      local e = text.log[i]
+      recent[#recent + 1] = ("%s@%s:%s:%s%s"):format(e.own and "own" or tostring(e.k), tostring(e.tick), tostring(e.amount),
+        e.src, e.crit and ":crit" or "")
+    end
+    lines[#lines + 1] = ("dmgText seq=%d state=%d own=%d event=%d crit=%d covered=%d noPuppet=%d errors=%d recent=%s"):format(
+      text.seq, c.state, c.own, c.event, c.crit, c.covered, c.noPuppet, c.errors, #recent > 0 and table.concat(recent, ",") or "none")
+  end
   local d = view.deviation
   lines[#lines + 1] = ("seatAlign count=%d inst=%s tick=%s"):format(view.alignments or 0,
     tostring(view.alignedInst), tostring(view.alignedTick))
