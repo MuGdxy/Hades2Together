@@ -1,10 +1,12 @@
 # Test-only: the control page of the resident trio (D052, docs/trio.md).
-# The server instance comes with the control page (tools/h2t.ps1 on 27779)
+# The server instance comes with the control page (tools/h2t.ps1 on 27790)
 # pointed at the server's profile. It runs from a snapshot of tools/ under
 # <store>\web (a task's worktree may be removed while the page runs).
 # Dot-sourced by trio.ps1.
 
-$script:TrioWebPort = 27779
+# 27779 (the h2t.ps1 default) is often taken by another control page on this
+# machine; the resident trio page has its own port (H2T_TRIO_WEB_PORT overrides).
+$script:TrioWebPort = if ($env:H2T_TRIO_WEB_PORT) { [int]$env:H2T_TRIO_WEB_PORT } else { 27790 }
 
 function Get-TrioWeb {
     $store = Get-TrioStore
@@ -16,28 +18,36 @@ function Get-TrioWeb {
         $alive = [bool]($process -and $process.StartTime.ToUniversalTime().Ticks -eq [long]$ticks)
     }
     $url = "http://127.0.0.1:$($script:TrioWebPort)/"
-    $online = $false
+    $online = $false; $busy = $false
+    # The page itself answers this readback: it must not request itself (one listener thread).
+    if ($env:H2T_TRIO_PAGE -ceq '1') { return [ordered]@{ url = $url; pid = $PID; process = $true; online = $true; portBusy = $false } }
     try {
-        $request = [Net.WebRequest]::Create("$($url)index.html")
-        $request.Timeout = 1500
+        # Our page answers /api/trio with JSON (an error JSON counts: the page is up).
+        $request = [Net.WebRequest]::Create("$($url)api/trio")
+        $request.Timeout = 8000
         $response = $request.GetResponse(); $response.Close(); $online = $true
-    } catch [Net.WebException] { $online = [bool]$_.Exception.Response }  # any HTTP answer means listening
-    return [ordered]@{ url = $url; pid = if ($id) { [int]$id } else { $null }; process = $alive; online = $online }
+    } catch [Net.WebException] {
+        $r = $_.Exception.Response
+        $online = [bool]($r -and $r.ContentType -like 'application/json*')
+        $busy = [bool]$r -and !$online
+    }
+    return [ordered]@{ url = $url; pid = if ($id) { [int]$id } else { $null }; process = $alive; online = $online; portBusy = [bool]$busy }
 }
 
 function Start-TrioWeb($Info) {
     $web = Get-TrioWeb
     if ($web.process -and $web.online) { $web.state = 'reused'; return $web }
-    if ($web.online) { $web.state = 'port busy (another control page answers on 27779)'; return $web }
+    if ($web.online -or $web.portBusy) { $web.state = "port $($script:TrioWebPort) answered by another server"; return $web }
     $store = Get-TrioStore
     $snapshot = "$store\web\tools"
     if (Test-Path -LiteralPath $snapshot) { Remove-Item -LiteralPath $snapshot -Recurse -Force }
     $null = New-Item -ItemType Directory -Path $snapshot -Force
     Copy-Item -Path "$PSScriptRoot\..\*" -Destination $snapshot -Recurse -Force
     $saved = @{}
-    foreach ($key in 'USERPROFILE', 'H2T_TRIO_ROOT') { $saved[$key] = [Environment]::GetEnvironmentVariable($key, 'Process') }
+    foreach ($key in 'USERPROFILE', 'H2T_TRIO_ROOT', 'H2T_TRIO_PAGE') { $saved[$key] = [Environment]::GetEnvironmentVariable($key, 'Process') }
     try {
         $env:H2T_TRIO_ROOT = $store
+        $env:H2T_TRIO_PAGE = '1'
         $env:USERPROFILE = "$($Info.Root)\server\profile"
         $process = Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -PassThru -ArgumentList @(
             '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$snapshot\h2t.ps1`"", '-Port', "$($script:TrioWebPort)")

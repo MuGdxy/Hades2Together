@@ -474,6 +474,25 @@ function Invoke-TrioAction([string[]]$Words) {
     switch -CaseSensitive ($op) {
         'run' { return Invoke-TrioRun $Words }
         'wait' { return Invoke-TrioWait $Words }
+        'exit' {
+            # trio exit <1|2> start|confirm|cancel [door]: that seat's guest Client:exitVote (guest-probe.lua), both seats alike.
+            if ($Words.Count -notin 3, 4 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotin 'start', 'confirm', 'cancel' -or
+                ($Words.Count -eq 4 -and $Words[3] -cnotmatch '\A\d{1,12}\z')) { throw 'Use trio exit <1|2> start|confirm|cancel [door].' }
+            $profile = Get-TrioProfile (Get-TrioInfo) "guest$($Words[1])"
+            $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            $line = "$id $($Words[2])" + $(if ($Words.Count -eq 4) { " $($Words[3])" } else { '' })
+            [IO.File]::WriteAllText("$profile\exit-vote.txt", "$line`n")
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            while ([DateTime]::UtcNow -lt $deadline) {
+                $reply = Read-DualText "$profile\exit-vote-reply.txt"
+                if ($reply -and $reply.StartsWith("$id ")) {
+                    if ($reply -cmatch "\A$id err ") { throw "trio exit: $reply" }
+                    return [ordered]@{ seat = [int]$Words[1]; reply = $reply }
+                }
+                Start-Sleep -Milliseconds 50
+            }
+            throw "trio exit: no reply from guest$($Words[1]) within 5 s."
+        }
         'config' {
             if ($Words.Count -eq 1) { return Get-TrioConfigView (Get-TrioInfo) }
             if ($Words.Count -lt 4 -or $Words[1] -cne 'set' -or $Words[2] -cnotin $script:TrioConfigKeys) { throw "Use trio config | trio config set <$($script:TrioConfigKeys -join '|')> <seconds> [--owner <task>]." }

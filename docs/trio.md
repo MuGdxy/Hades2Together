@@ -72,7 +72,7 @@
 
 ## 控制页（D052）
 
-`trio start`/`recover` 启动服务器时自动带起 `http://127.0.0.1:27779/`（`h2t.ps1` 的控制页，`USERPROFILE` 指向服务器 profile，从 `web\tools` 快照运行）；已在运行就复用，`status.web` 读回地址与是否在线。首屏“服务器”面板每 3 秒读 `GET /api/trio`：三实例 PID/角色/席/心跳/build/穿透，名单，两席连接、输入→权威/输入→本地/回执延迟、本席误差与朝向中位数、中转往返与抖动，当前房间、敌人、进房屏障、跨图投票、伤害作用域、席位上下文（服务器探针报出 `seatCtx` 前显示“未提供”），两名访客的隔离计数，锁的持有者与时长。按钮 `reset`、`enter`、`latency`、`mouse`、`reload`、`recover` 走 `POST /api/trio/action`，与 CLI 同一后端；`reload` 由页面取锁、做完即释放，锁被占用时返回 409 并报出持有者。
+`trio start`/`recover` 启动服务器时自动带起 `http://127.0.0.1:27790/`（`h2t.ps1` 的控制页；27779 是 h2t.ps1 默认端口，本机常被别的长期作业占用，所以常驻页用 27790，`H2T_TRIO_WEB_PORT` 可改；`USERPROFILE` 指向服务器 profile，从 `web\tools` 快照运行）；已在运行就复用，`status.web` 读回地址与是否在线。首屏“服务器”面板每 3 秒读 `GET /api/trio`：三实例 PID/角色/席/心跳/build/穿透，名单，两席连接、输入→权威/输入→本地/回执延迟、本席误差与朝向中位数、中转往返与抖动，当前房间、敌人、进房屏障、跨图投票、伤害作用域、席位上下文（服务器探针报出 `seatCtx` 前显示“未提供”），两名访客的隔离计数，锁的持有者与时长。按钮 `reset`、`enter`、`latency`、`mouse`、`reload`、`recover` 走 `POST /api/trio/action`，与 CLI 同一后端；`reload` 由页面取锁、做完即释放，锁被占用时返回 409 并报出持有者。
 
 ## 对等性读回
 
