@@ -6,11 +6,16 @@ on:
 
 jobs:
   lua:
-    name: Phase 0 rules
+    name: Offline tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Install Lua
         run: sudo apt-get update && sudo apt-get install -y lua5.4
+      - name: Install luasocket (optional; tests that need it are skipped without it)
+        run: sudo apt-get install -y lua-socket || echo "luasocket unavailable"
       - name: Run tests
-        run: lua5.4 tests/run.lua
+        run: python tests/all.py --tier offline --lua lua5.4

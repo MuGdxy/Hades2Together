@@ -52,7 +52,7 @@ local function reset(role, primarySeat)
   }
   -- Stock hub entry can leave the ended run's combat room in CurrentRun.
   g.CurrentHubRoom, g.SessionState = { Name = "Hub_Main" }, { MapLoads = 2 }
-  g.SessionMapState, g.ActiveScreens, g.ScreenAnchors = {}, {}, {}
+  g.SessionMapState, g.ActiveScreens, g.ScreenAnchors = { RequirementChecksThisFrame = 0 }, {}, {}
   g.CurrentRun = { CurrentRoom = { Name = "F_Combat01" }, Hero = { ObjectId = 40000 },
     TextLinesRecord = {}, ResourcesGained = {}, ResourcesSpent = {} }
   game = { session = Session.new(role, 8), hostSeat = primarySeat,

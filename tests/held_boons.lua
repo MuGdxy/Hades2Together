@@ -1,3 +1,8 @@
+local function tmpname() -- Windows tmpname() yields an unwritable "\name" in the drive root.
+  local name = os.tmpname()
+  if name:match("^[\\/][^\\/]*$") then name = (os.getenv("TEMP") or os.getenv("TMP") or ".") .. name end
+  return name
+end
 -- State after an offline guest acquired a replacement room Unit. No grant or input callbacks.
 package.path = "src/?.lua;" .. package.path
 function import(path) return require((path:gsub("%.lua$", ""):gsub("/", "."))) end
@@ -38,7 +43,7 @@ assert(a.name == special and a.rarity == "Common" and a.stacks == 1)
 assert(b.name == weapon and b.rarity == "Rare" and b.stacks == 2)
 
 local control = Menu.new(session)
-control.statusPath = arg[1] and (arg[1] .. "/polling.txt") or os.tmpname()
+control.statusPath = arg[1] and (arg[1] .. "/polling.txt") or tmpname()
 Menu.publish(control, game, "polling")
 local report = assert(io.open(control.statusPath, "rb"))
 local polling = report:read("*a")

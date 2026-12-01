@@ -1,3 +1,8 @@
+local function tmpname() -- Windows tmpname() yields an unwritable "\name" in the drive root.
+  local name = os.tmpname()
+  if name:match("^[\\/][^\\/]*$") then name = (os.getenv("TEMP") or os.getenv("TMP") or ".") .. name end
+  return name
+end
 local environment = setmetatable({}, { __index = _G })
 local modules = {}
 
@@ -689,7 +694,7 @@ do
   assert(line:find("seat=1 state=consumed choice=PoseidonWeaponBoon", 1, true))
   assert(environment.import("dev/observer_status.lua").format(wire):find(line, 1, true))
   capture.session.slots[2].name = "Guest"
-  local path = os.tmpname()
+  local path = tmpname()
   local console = environment.import("dev/console.lua").new(capture.session)
   environment.import("hack/menu.lua").publish({ console = console, statusPath = path }, capture, "polling")
   local report = assert(io.open(path, "rb"))
