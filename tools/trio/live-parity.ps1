@@ -64,6 +64,7 @@ try {
         $option = @(($script:LastText | ConvertFrom-Json).rows | Where-Object { $_ -cmatch '\Aoption name=' } | ForEach-Object { ($_ -split ' ')[1].Substring(5) })[0]
         Step "$tag-choose" @('reward', 'choose', '1', "$option")
         Step "$tag-door" @('wait', 'door=unlocked', '--timeout', '30')
+        Step "$tag-nextroom" @('door', $Map)  # the room behind the doors (D039 preparation)
         # Tested action: one seat starts; timeout case: the other never answers; go case: it confirms.
         Step "$tag-start" @('exit', $case[1], 'start')
         if ($case[2]) { Step "$tag-confirm" @('exit', $case[2], 'confirm') }

@@ -530,6 +530,20 @@ function Invoke-TrioAction([string[]]$Words) {
             try { $bytes = [Text.Encoding]::ASCII.GetBytes("env kill-all`n"); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
             return [ordered]@{ queued = 'env kill-all'; next = 'trio wait cleared' }
         }
+        'door' {
+            # trio door <map>: D039 test preparation, the room behind every offered exit door of the
+            # current room (as enter prepares it); a vote's go or timeout then moves through a real door.
+            if ($Words.Count -ne 2 -or $Words[1] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw 'Use trio door <map>.' }
+            $info = Get-TrioInfo
+            $path = "$(Get-TrioProfile $info 'server')\dual-door-status.txt"
+            Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
+            Write-DualControl $info @("door $($Words[1])") 'server'
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            while ([DateTime]::UtcNow -lt $deadline -and !(Test-Path -LiteralPath $path)) { Start-Sleep -Milliseconds 50 }
+            $line = Read-DualText $path
+            if ($line -cnotmatch 'doors=\d') { throw "trio door: $line" }
+            return [ordered]@{ door = $line }
+        }
         'reward' {
             # trio reward list|take|choose <seat> [rewardId|option]: the server's reward commands (docs/room-rewards.md).
             if ($Words.Count -notin 3, 4 -or $Words[1] -cnotin 'list', 'take', 'choose' -or $Words[2] -cnotin '1', '2' -or

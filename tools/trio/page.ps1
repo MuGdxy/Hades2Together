@@ -92,7 +92,8 @@ function Get-TrioPanel {
         room = $fp.room; roomId = $fp.roomId; enemies = $fp.enemies; roomSync = $status.roomSync; exitVote = $fp.exitVote; god = $status.god
         seatScope = [ordered]@{ installed = $fp.seatScope; counters = $hits }
         # Seat context switch and counters (D047 P1): shown once the server probe reports them.
-        seatContext = if ($fp.Contains('seatCtx')) { $fp.seatCtx } else { '未提供' }
+        # null until the server probe reports it; the page shows its "not provided" text (keep this file ASCII: Windows PowerShell reads it as ANSI).
+        seatContext = if ($fp.Contains('seatCtx')) { $fp.seatCtx } else { $null }
         isolation = Get-TrioIsolation $info
         config = Get-TrioConfigView $info
     }

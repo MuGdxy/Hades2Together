@@ -31,7 +31,7 @@ function renderTrio(r) {
   lines.push(`房间：${dash(r.room)} id=${dash(r.roomId)} 敌人=${dash(r.enemies)} 跨图投票=${dash(r.exitVote)} god=${dash(r.god)}`);
   const sync = r.roomSync;
   if (sync) lines.push(`进房屏障：${sync.phase} inst=${dash(sync.inst)} 就绪=${dash(sync.ready)} 等待=${dash(sync.wait)} 放行=${dash(sync.releasedAt)} 超时=${dash(sync.timedOut)}`);
-  lines.push(`席位上下文：${typeof r.seatContext === "string" ? r.seatContext : JSON.stringify(r.seatContext)}；伤害作用域 installed=${dash(r.seatScope?.installed)}`);
+  lines.push(`席位上下文：${r.seatContext ?? "未提供"}；伤害作用域 installed=${dash(r.seatScope?.installed)}`);
   for (const [name, iso] of Object.entries(r.isolation ?? {})) {
     if (!iso) { lines.push(`${name} 隔离：未提供`); continue; }
     const d = iso.sinceReset ?? iso.counters ?? {};
