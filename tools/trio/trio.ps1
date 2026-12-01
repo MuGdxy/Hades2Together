@@ -371,7 +371,7 @@ function Invoke-TrioReset($Info, [string]$Target, [int]$TimeoutSeconds = 150) {
         $until = [DateTime]::UtcNow.AddSeconds(10)
         while ([DateTime]::UtcNow -lt $until -and (Read-DualFields (Read-DualText "$(Get-TrioProfile $Info $guest)\dual-probe-state.txt")).reset -cne "$command") { Start-Sleep -Milliseconds 150 }
         # The next view-status write after the counter reset is the baseline (written every 0.25 s).
-        $statusPath = "$(Get-TrioProfile $Info $guest)iew-status.txt"
+        $statusPath = "$(Get-TrioProfile $Info $guest)\view-status.txt"
         $stamp = (Get-Item -LiteralPath $statusPath).LastWriteTimeUtc
         $until = [DateTime]::UtcNow.AddSeconds(5)
         while ([DateTime]::UtcNow -lt $until -and (Get-Item -LiteralPath $statusPath).LastWriteTimeUtc -le $stamp) { Start-Sleep -Milliseconds 50 }

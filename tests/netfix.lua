@@ -554,5 +554,31 @@ test("B9: a follow of an earlier release (no start time) gets one on the first w
   eq(Gate.watchFollow(state, gg, 520, 20), true)
 end)
 
+-- ------------------------------------------------------ test-only probes ----
+
+-- tools/dual/plugin.ps1 inserts the probes before the module's final return;
+-- a syntax error there only shows as a failed reload in the game.
+test("staged play.lua and server.lua with their probes compile", function()
+  local function read(path)
+    local file = assert(io.open(path, "rb"))
+    local text = file:read("*a")
+    file:close()
+    return text
+  end
+  for _, case in ipairs({
+    { "src/client/play.lua", "return Play", { "tools/dual/guest-probe.lua", "tools/trace/view-probe.lua" } },
+    { "src/authority/server.lua", "return Server", { "tools/dual/authority-probe.lua" } },
+  }) do
+    local text = read(case[1])
+    local at = text:find(case[2] .. "%s*$")
+    assert(at, case[1] .. ": no final return")
+    local parts = { text:sub(1, at - 1) }
+    for _, probe in ipairs(case[3]) do parts[#parts + 1] = read(probe) .. "\n" end
+    parts[#parts + 1] = text:sub(at)
+    local chunk, err = load(table.concat(parts), "=" .. case[1] .. "+probes", "t", env)
+    assert(chunk, err)
+  end
+end)
+
 print(("netfix: %d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

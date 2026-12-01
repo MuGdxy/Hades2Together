@@ -120,6 +120,25 @@ roomSync phase=running inst=7 room=F_Combat01 ready=2@1733071234.512 wait=none s
 
 权威把客户端的 `seq` 交给 `Game:SubmitInput`，后者用自己的序号提交给原生采样器。服务端记录 (自有序号 → 客户端 seq) 对照表；`ack[席]` = 原生回执（首席 `hostInput.applied`，访客 `guestInputs[席].sequence`）已覆盖的最大客户端 seq。没有原生回执时退化为“权威已接受提交的最后一个客户端 seq”。原生回执表示采样批次采用了该序号，不等于该帧移动已经在快照位置上体现，可能早一帧。
 
+重连（审计 B #4）：新连接的 seq 从 1 重新开始。权威在该席重新 `join` 时清空它的对照表，所以 `ack[席]` 从新连接第一条被原生采样采用的输入起、按新连接的编号报告（之前为 0）；状态行 `net seat=<席> ... ack=<seq> ackConn=<连接号>` 中 `ackConn` 总是当前连接的 `conn`。访客每次新建连接调用 `Own.reconnect`（清空记录、`sentSeq = 0`），并拒收大于本连接已发送最大 seq 的 ack（`future ack`，计数在 `ownNet futureAcks=`），本席对账从新连接的第一条 ack 起恢复，不必等到下一个房间。
+
+## 传输与背压（审计 B #3）
+
+`net/tcp.lua` 每条消息一帧排队，按序写出：
+
+- 状态类（`Tcp.LATEST`：v1 `snap`、`snap2` 及其分片）：入队时，同类型、tick 更小、还没开始写出的帧被替换掉（已写出一部分的那一 tick 的全部分片保留）。对端读得慢或停读时，恢复后收到的是最新状态，不是越积越多的旧快照。v1 与 v2 同时发给视图连接的那部分重复，因此也只各占一份。
+- 其余消息（`welcome`、`error`、`ev2`、各种回复、输入）按序必达，不丢。
+- 每连接待发字节上限 `Tcp.MAX_PENDING` = 8 MB，只有必达消息积压到这个量才拒收（权威随即断开）；正常的事件流在下面的静默超时内远到不了。
+- 读取：每次 `drain` 读到没有完整消息，或读满 `Tcp.READ_BYTES` = 1 MB，或用掉 `Tcp.READ_SECONDS` = 4 ms 为止（按字节/时间预算，不再是 16 条）。权威每步每连接最多保留 `Server.MAX_REQUESTS` = 64 条请求；超出时丢最旧的输入（停顿后只有最新采样有意义，计数 `inputsDropped`），其他请求回 `error "input queue full"`。
+- 断线：权威只在连接双向静默 `config.peerSilentSeconds`（默认 15 s：既没读到任何字节，欠它的数据也一个字节都写不出去）时以 `peer silent` 关闭。停读但仍在发输入的访客不算失联。
+
+权威状态行（`status.txt`）每个入座连接一行，外加最近关闭的连接：
+
+```
+net seat=2 tick=812 conn=5 firstSeq=1 seq=930 ack=928 ackConn=5 pending=0 peak=196608 replaced=388 read=93120 sent=4410112 inputsDropped=0 idle=0.00 closedBefore=1
+netClosed 2:4:closed@1733071234.512
+```
+
 ## 轨迹文件（录制器）
 
 格式（lead 定稿）：

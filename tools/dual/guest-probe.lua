@@ -321,7 +321,7 @@ end
 -- connection, the pause, the newest snap2 and the own seat's acks and errors
 -- since the last drop.
 do
-  local root = (os.getenv("USERPROFILE") or ".") .. "\Hades2Together\\"
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
   local netStep = Play.step
 
   local function reply(text)
