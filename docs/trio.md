@@ -83,7 +83,7 @@
 
 只读：`status`（三个 PID、角色、席号、tick 是否推进、窗口、鼠标穿透、build、锁、网页）、`attach`（同 status，附平铺方案）、`lock`、`fingerprint`、`isolation`、`parity [out.md]`。
 
-操作：`prepare [Setup.exe]`、`start`/`recover`、`stop`、`tile`、`reload --owner <task> --expect <时长>`、`release --owner <task>`、`lock extend --owner <task> --by <时长>`、`reset [safe|<checkpoint>]`、`checkpoint save <name>`、`enter <map> [timeout]`、`input <1|2> <x> <y> [seconds] [Attack1|Attack2] [aim <deg>]`（写对应访客的 `own-input.txt`，走它的本席路径）、`god <1|2|all> on|off|lock`、`hurt <1|2> <n>`（回读 `frame=` 无敌帧）、`strike <1|2> <n> [special]`（该席英雄对最近的必杀敌人一次原版 `Damage`，回读伤害与该席单位施加的效果、弹体）、`loot <LootName>|none`（下一次 `enter`/`door` 的房间奖励为该神祇的祝福，D035 前态）、`met <LootName>`（前态“本局已见过这位神”：写入原版拾取留下的 `UseRecord` 与该神全部 `PlayOnce` 拾取对话的 `TextLinesRecord`；原版闲聊要求本局 `UseRecord` 为空，所以拾取不再播对话；回读原版判定仍可播的对话数 `eligible`）、`godkeep on|off`（前态保护：`reset` 不撤 god，检查点恢复期间房间里的敌人照常行动时席位仍锁血）、`seatctx on|off|status|clear|integrity [seat]`（D047，`docs/seat-context.md`）、`latency <1|2|all> <rttMs> [jitterMs]`（每个访客一个中转，可分别设置）、`ready <1|2> normal|drop|delay <s>`、`mouse [passthrough on|off]`、`bots start|status|stop ...`、`record start <label>|stop`。
+操作：`prepare [Setup.exe]`、`start`/`recover`、`stop`、`tile`、`reload --owner <task> --expect <时长>`、`release --owner <task>`、`lock extend --owner <task> --by <时长>`、`reset [safe|<checkpoint>]`、`checkpoint save <name>`、`enter <map> [timeout]`、`input <1|2> <x> <y> [seconds] [Attack1|Attack2] [aim <deg>]`（写对应访客的 `own-input.txt`，走它的本席路径）、`god <1|2|all> on|off|lock`、`hurt <1|2> <n>`（回读 `frame=` 无敌帧）、`strike <1|2> <n> [special]`（该席英雄对最近的必杀敌人一次原版 `Damage`，回读伤害与该席单位施加的效果、弹体）、`loot <LootName>|none`（下一次 `enter`/`door` 的房间奖励为该神祇的祝福，D035 前态）、`met <LootName>`（前态“本局已见过这位神”：写入原版拾取留下的 `UseRecord` 与该神全部 `PlayOnce` 拾取对话的 `TextLinesRecord`；原版闲聊要求本局 `UseRecord` 为空，所以拾取不再播对话；回读原版判定仍可播的对话数 `eligible`）、`godkeep on|off`（前态保护：`reset` 不撤 god，检查点恢复期间房间里的敌人照常行动时席位仍锁血）、`seatctx on|off|status|clear|integrity [seat]`（D047，`docs/seat-context.md`）、`latency <1|2|all> <rttMs> [jitterMs]`（每个访客一个中转，可分别设置）、`ready <1|2> normal|drop|delay <s>`、`net <1|2> [drop|pause <s>]`（见下“网络健壮性”）、`mouse [passthrough on|off]`、`bots start|status|stop ...`、`record start <label>|stop`。
 
 - 前态与读回：`env clear`（原版逐波 kill-all 到遭遇完成）、`env kill-all`、`reward list|take|choose <席> [...]`、`door <map>`（门后房间，D039 准备）、`exit <1|2> start|confirm|cancel`（经该席访客）、`moves <1|2|all> [n]`（两席同一移动脚本，测延迟）、`config [set <exitVoteSeconds|roomSyncTimeout> <秒> --owner <task> --expect <时长>]`（写配置后 reload，status/网页显示生效值；服务器包默认 `exitVoteSeconds = 1`）、`wait ...`（见下）。
 - `reset` 与冷启动等价：GameState/CurrentRun 置空的同时把 hub 会话全局恢复为 `/DirectLoad` 冷启动值（`CurrentHubRoom`、`PreviousDeathAreaRoom` 为 nil，`BlockGameplayTimer` false），所以从 run 结束后的 Hub 也能 reset。
@@ -134,6 +134,15 @@
 | `dialogue=idle` / `dialogue=playing` | 服务器探针 `dual-dialogue.txt`：原版 `PlayingTextLines`（NarrativeLogic.lua:243/302）为 false / true；行内带最近一次 `PlayTextLines` 的 `textLines.Name`、状态变化的 tick 和累计次数。领奖：`reward take` → `wait dialogue=playing --timeout 5`（未播放则超时，记为无对话）→ `wait dialogue=idle` → `wait menu <席> --timeout 5` |
 | `seat-ready <席>` | `roomSync ready=` 含该席 |
 | `exit=<go\|void\|timeout>` | 等待开始后出现的新 `exitLast`，且 `result` 相同 |
+
+## 网络健壮性（测试开关，审计 B #3/#4）
+
+`trio net <席>` 只读：服务器 `net seat=<席>`/`netClosed`/`roomSync` 行、房间，和该访客的 `net-test-state.txt`（`tools/dual/guest-probe.lua` 写：连接、重连次数、暂停、最新 snap2 tick、本席 ack 与当前输入脚本（run）的误差统计）。
+
+- `trio net <席> drop`：该访客关闭自己的连接（`Play:step` 1 s 后自动重连）。轮询到访客重新 `joined`、服务器该席的 `conn` 变了、且 `ackConn == conn`（ack 属于新连接）才返回，20 s 超时失败。
+- `trio net <席> pause <秒>`：该访客停读 socket 这么久（输入照发）；同时服务器对该席连接停止写出同样久（`net-stall.txt`，`tools/dual/authority-probe.lua`，读照常）。后者是必要的：每个访客前面的延迟中转（`tools/dual/latency.py`）无限缓冲，访客只停读时服务器端一个字节也不会积压（实机 #4：`pending` 始终 0）。轮询到两边都结束、访客的 `highTick` 追上服务器 tick（差 ≤ 5）才返回；结果里 `lastPaused` 是暂停末尾的读回，`stall` 是服务器侧的 `peakPending`、`replaced`、`closedDuring`。
+
+整套实机读回：`h2t.ps1 trio run --owner <task> --expect 15m --cmd "& .\tools\trio\live-netfix.ps1 -Out <dir>"`。
 
 ## 实机读回（2026-12-01，`bb7f8e7`，`tools/trio/live-parity.ps1`，视频 trio 最终读回）
 

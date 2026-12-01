@@ -20,6 +20,12 @@ return {
   exitVoteSeconds = 30,
   -- D036: seconds the room-entry barrier waits for every seat's roomReady.
   roomSyncTimeout = 30,
+  -- Guest view: seconds a map follow may load before it fails and is retried
+  -- (below roomSyncTimeout, so the retry can still make the same room).
+  followTimeout = 20,
+  -- Authority: seconds a player connection may stay silent both ways (nothing
+  -- read, nothing owed written) before it is closed as lost.
+  peerSilentSeconds = 15,
   devPort = 27779,
   -- Seat context (D047, hack/seat_context.lua): "off" | "on". Authority only;
   -- h2t.ps1 seatctx on|off switches it at run time. On by default since P2

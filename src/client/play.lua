@@ -23,6 +23,10 @@ function Play:step(game, menuOpen)
     self.client, failure = Connection.connect(self.socket, self.config.playerPort,
       self.config.playerName, self.config.serverAddress, true, self.view)
     self.connection, self.welcomeBy = "connecting", now + 4
+    self.connects = (self.connects or 0) + 1
+    -- Audit B #4: seq numbers restart with the new connection; the own seat
+    -- reconciles from this connection's first ack on.
+    if self.own then Own.reconnect(self.own) end
   end
   if self.client then
     local items

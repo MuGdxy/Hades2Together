@@ -637,4 +637,68 @@ do
     return result, err
   end
 end
+-- Network test switch, server side (test-only, audit B #3; `trio net <seat>
+-- pause <s>`). In trio each guest sits behind tools/dual/latency.py, whose
+-- buffer is unbounded: a guest that stops reading never pushes back on the
+-- server. So the pause also writes <USERPROFILE>\Hades2Together\net-stall.txt
+-- here:  <id> <seat> <seconds>
+-- and for that long nothing is flushed to the seat's connection (as when the
+-- kernel send buffer is full); reads go on. net-stall-state.txt (each step):
+-- the stall and the connection's pending/peak/replaced bytes.
+do
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local stallStep = Server.step
+  local function noFlush() end
+
+  local function peerOf(server, seat)
+    for _, peer in ipairs(server.peers) do
+      if peer.playerId == seat and not peer.watch then return peer end
+    end
+  end
+
+  function Server:step(inputTick)
+    local now = self.clock()
+    local stall = self.netStall
+    if not stall then stall = { stalls = 0 }; self.netStall = stall end
+    if now >= (stall.nextRead or 0) then
+      stall.nextRead = now + 0.1
+      local file = io.open(root .. "net-stall.txt", "r")
+      local line = file and file:read("*l") or ""
+      if file then file:close() end
+      local id, seat, seconds = line:match("^(%d+) (%d+) ([%d%.]+)$")
+      if id and id ~= stall.id then
+        stall.id, stall.seat, stall.untilAt, stall.startedAt, stall.endedAt = id, tonumber(seat), now + tonumber(seconds), now, nil
+        stall.stalls, stall.peakPending, stall.closedDuring = stall.stalls + 1, 0, nil
+        local peer = peerOf(self, stall.seat)
+        stall.conn, stall.replacedAtStart = peer and peer.conn, peer and peer.stream.replaced or 0
+      end
+    end
+    local active = stall.untilAt and now < stall.untilAt
+    local peer = stall.seat and peerOf(self, stall.seat)
+    if active and peer then
+      peer.stream.flush = noFlush
+    elseif peer and rawget(peer.stream, "flush") == noFlush then
+      peer.stream.flush = nil
+      stall.endedAt = now
+    end
+    local result, err = stallStep(self, inputTick)
+    peer = stall.seat and peerOf(self, stall.seat)
+    if active then
+      if not peer or peer.conn ~= stall.conn then stall.closedDuring = true end
+      if peer and peer.stream.pending then stall.peakPending = math.max(stall.peakPending, peer.stream:pending()) end
+    end
+    local stream = peer and peer.stream or {}
+    local file = io.open(root .. "net-stall-state.txt", "w")
+    if file then
+      file:write(("id=%s seat=%s stalls=%d active=%s startedAt=%s untilAt=%s endedAt=%s conn=%s connNow=%s closedDuring=%s peakPending=%d pending=%s replacedAtStart=%s replaced=%s tick=%s now=%.6f\n"):format(
+        tostring(stall.id), tostring(stall.seat), stall.stalls, tostring(active == true),
+        stall.startedAt and ("%.6f"):format(stall.startedAt) or "none", stall.untilAt and ("%.6f"):format(stall.untilAt) or "none",
+        stall.endedAt and ("%.6f"):format(stall.endedAt) or "none", tostring(stall.conn), tostring(peer and peer.conn),
+        tostring(stall.closedDuring == true), stall.peakPending or 0, tostring(stream.pending and stream:pending()),
+        tostring(stall.replacedAtStart), tostring(stream.replaced), tostring(self.tick), now))
+      file:close()
+    end
+    return result, err
+  end
+end
 -- END tools/dual/authority-probe.lua
