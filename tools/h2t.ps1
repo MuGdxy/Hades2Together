@@ -11,6 +11,7 @@
 #   .\tools\h2t.ps1 reward list 1
 #   .\tools\h2t.ps1 reward take 1 2000128
 #   .\tools\h2t.ps1 reward choose 1 ApolloWeaponBoon
+#   .\tools\h2t.ps1 exit start 1 [door] | exit confirm 2 | exit cancel 1 | exit status
 #   .\tools\h2t.ps1 input 1 0 0 Attack1
 #   .\tools\h2t.ps1 help
 #   .\tools\h2t.ps1 status
@@ -283,6 +284,20 @@ if ($Command -and $Command.Count -gt 0) {
         }
         exit 0
     }
+    if ($head -ceq 'exit') {
+        # D039 cross-room exit vote (tools/exit, docs/exit-vote.md): host seat via
+        # the control queue, a guest seat via its own client.
+        try {
+            . "$PSScriptRoot/exit/exit.ps1"
+            $result = Invoke-ExitAction @($Command | Select-Object -Skip 1) $control
+            $result | ConvertTo-Json -Depth 8
+            if (($result.Contains('ok') -and !$result.ok) -or ($result.Contains('accepted') -and !$result.accepted)) { exit 1 }
+        } catch {
+            Write-Error $_.Exception.Message
+            exit 2
+        }
+        exit 0
+    }
     if ($head -ceq 'bots') {
         # Test-only: two seats chase and hit different enemies (tools/bots, docs/bots.md).
         try {
@@ -334,6 +349,7 @@ if ($Command -and $Command.Count -gt 0) {
         if (-not (Get-ReadOnlyMode (Get-ControlStatus))) { Add-ControlCommand "help" }
         Write-Output "input <seat> <moveX> <moveY> [action ...]"
         Write-Output "reward list <seat> | reward take <seat> <rewardId> | reward choose <seat> <option> (any god's boon or room reward; waits for the game's reply)"
+        Write-Output "exit start <seat> [door] | exit confirm <seat> | exit cancel <seat> | exit status (D039 exit vote; host seat via the control queue, a guest seat via its own client)"
         Write-Output "boon <seat> <room/reward/round> <option> (obsolete scoped form of reward choose; same backend)"
         Write-Output "env kill-all dispatches stock deaths to current hostiles on the local authority. Read the game receipt with status."
         Write-Output 'stage help lists the isolated stage commands.'
@@ -462,6 +478,7 @@ $assets = @{
     '/bots.js' = @('bots.js', 'text/javascript')
     '/view.js' = @('view.js', 'text/javascript')
     '/reward.js' = @('reward.js', 'text/javascript')
+    '/exit.js' = @('exit.js', 'text/javascript')
     '/media.js' = @('media.js', 'text/javascript')
     '/stages.css' = @('stages.css', 'text/css')
 }
@@ -784,6 +801,29 @@ try {
                 Send-BotsResponse $context $address
             } elseif ($path -cin @('/api/view', '/api/view/action')) {
                 Send-ViewResponse $context $address
+            } elseif ($path -ceq '/api/exit') {
+                # Exit vote panel (D039): POST /api/exit?op=start|confirm|cancel|status[&seat=<n>][&door=<id>]
+                # runs the same backend as h2t.ps1 exit and returns its JSON.
+                $query = Get-WebQuery $request.Url
+                if ($request.HttpMethod -ne 'POST') {
+                    $context.Response.Headers['Allow'] = 'POST'
+                    Write-Response $context 405 'text/plain' "ERR POST required`n"
+                } elseif (($request.Headers['Origin'] -and $request.Headers['Origin'] -cne $address) -or
+                          $request.Headers['Sec-Fetch-Site'] -eq 'cross-site') {
+                    Write-Response $context 403 'text/plain' "ERR local page required`n"
+                } else {
+                    try {
+                        if ($null -eq $query) { throw 'Invalid exit arguments.' }
+                        $words = @([string]$query['op'])
+                        if ($query['seat']) { $words += [string]$query['seat'] }
+                        if ($query['door']) { $words += [string]$query['door'] }
+                        . "$PSScriptRoot/exit/exit.ps1"
+                        $result = Invoke-ExitAction $words $control
+                        Write-Response $context 200 'application/json' ($result | ConvertTo-Json -Depth 8 -Compress)
+                    } catch {
+                        Write-Response $context 400 'application/json' (@{ error = $_.Exception.Message } | ConvertTo-Json -Compress)
+                    }
+                }
             } elseif ($path -ceq '/api/reward') {
                 # Reward panel: POST /api/reward?op=list|take|choose&seat=<n>[&arg=<rewardId|option>]
                 # runs the same game command as h2t.ps1 reward and returns its reply.

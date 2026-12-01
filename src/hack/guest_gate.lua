@@ -222,7 +222,7 @@ function Gate.new()
   return { installed = false, originals = {}, wrappers = {}, rejected = {}, stock = {}, body = {}, seq = 0,
     startRoom = 0, steps = {}, failures = {}, log = {}, follows = 0, refusedLoads = {},
     config = {}, configRefused = {}, spawns = { view = 0, passed = 0, hidden = 0, destroyed = 0 }, localSpawned = {},
-    startFailed = 0 }
+    startFailed = 0, exitFromDoor = { uses = 0, sent = 0, failed = 0 } }
 end
 
 -- A state made by an earlier release (hot reload) lacks the newer fields:
@@ -543,6 +543,8 @@ function route.DeathAreaRoomTransition(state, g, source)
 end
 
 function route.RunEventsGeneric(state, g, events, source, ...)
+  -- EventLogic.lua:23-25: no events, nothing runs (the D039 door table's OnUsed).
+  if events == nil then return end
   local run = g.CurrentRun
   if type(g.HeroData) == "table" and events ~= nil and events == g.HeroData.SetupEvents
     and run and source == run.Hero then
@@ -668,7 +670,32 @@ local refuse = {
   SetupUnit = function(state, g, unit)
     if type(unit) == "table" then Gate.disarm(g, unit.ObjectId) end
   end,
+  -- D039: the local door use stays refused (no local LeaveRoom); the door id
+  -- becomes an exit vote start sent to the authority through the same
+  -- function as the CLI and the prompt (Client:exitVote, set by reload.lua as
+  -- state.exitVoteFromDoor). The gateInteract count above is unchanged.
+  AttemptUseDoor = function(state, g, door)
+    Gate.exitVoteFromDoor(state, type(door) == "table" and door.ObjectId or nil)
+  end,
 }
+
+-- D039: a local door use (the refused AttemptUseDoor above, or the door
+-- table hack/puppet.lua binds to an unlocked exit) becomes an exit vote start
+-- through state.exitVoteFromDoor (Client:exitVote, the CLI's function).
+function Gate.exitVoteFromDoor(state, id)
+  Gate.migrate(state)
+  local counts = state.exitFromDoor
+  counts.uses = counts.uses + 1
+  local send = state.exitVoteFromDoor
+  if type(id) ~= "number" or type(send) ~= "function" then
+    counts.failed, counts.last = counts.failed + 1, type(send) ~= "function" and "no client" or "no door id"
+    return nil, counts.last
+  end
+  local sent, reason = send("start", id)
+  if sent then counts.sent, counts.last = counts.sent + 1, "start door=" .. id
+  else counts.failed, counts.last = counts.failed + 1, tostring(reason) end
+  return sent, reason
+end
 
 -- original stays in the closure: a wrapper someone retained (a coroutine,
 -- another mod's upvalue) still reaches the stock body after Gate.uninstall
@@ -1008,6 +1035,9 @@ function Gate.lines(state, g, lines)
   lines[#lines + 1] = ("gateStart failed=%d error=%s migrated=%d"):format(state.startFailed or 0,
     state.startError and tostring(state.startError):gsub("%s", "_") or "none", state.migrated or 0)
   lines[#lines + 1] = "gateInteract " .. counts(state, Gate.INTERACT, "rejected")
+  local fromDoor = state.exitFromDoor
+  lines[#lines + 1] = ("gateExitVote exitVoteFromDoor=%d sent=%d failed=%d last=%s"):format(fromDoor.uses, fromDoor.sent,
+    fromDoor.failed, fromDoor.last and (tostring(fromDoor.last):gsub("%s", "_")) or "none")
   -- Stock bodies run through the gate (while on: only Gate.ALLOWED paths).
   local bodies = {}
   for name, n in pairs(state.body) do bodies[#bodies + 1] = ("%s=%d"):format(name, n) end

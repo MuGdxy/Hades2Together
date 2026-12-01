@@ -240,7 +240,12 @@ local ENTITY_NUMBERS = { "x", "y", "a", "vx", "vy", "hp", "mhp", "vis", "sc", "s
 local ACT_PHASES = set("charge", "fire", "recover", "spawn")
 Messages.ACT_PHASES = ACT_PHASES
 local ACT_FIELDS = set("w", "ph", "t0")
-local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait")
+local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit")
+-- Cross-room exit vote (D039, authority/exit_vote.lua): the prompt is state.
+local EXIT_FIELDS = set("id", "door", "to", "reward", "initiator", "t0", "deadline", "left", "votes", "res")
+local EXIT_VOTES = set("confirm", "cancel", "pending", "offline")
+local EXIT_RESULTS = set("go", "void", "timeout")
+Messages.EXIT_OPS = set("start", "confirm", "cancel")
 -- Room-entry barrier (D036): "waiting" until every online view = 2 guest sent
 -- roomReady for this inst (or the timeout), then "running".
 local SYNC_STATES = set("waiting", "running")
@@ -275,8 +280,18 @@ function Messages.validViewEntity(e)
   return true
 end
 
+function Messages.validExit(exit)
+  return type(exit) == "table" and onlyKeys(exit, EXIT_FIELDS) and isId(exit.id) and isId(exit.door)
+    and optional(exit.to, Messages.validResourceName) and optional(exit.reward, Messages.validResourceName)
+    and isSeat(exit.initiator) and finiteNumber(exit.t0) and finiteNumber(exit.deadline) and exit.deadline >= exit.t0
+    and finiteNumber(exit.left) and exit.left >= 0
+    and denseArray(exit.votes, VIEW_LIMITS.seats, function(v) return EXIT_VOTES[v] == true end) and #exit.votes >= 1
+    and optional(exit.res, function(v) return EXIT_RESULTS[v] == true end)
+end
+
 local function validRoom2(room)
   return type(room) == "table" and onlyKeys(room, ROOM_FIELDS) and Messages.validResourceName(room.name)
+    and optional(room.exit, Messages.validExit)
     and isId(room.inst) and type(room.exits) == "boolean" and type(room.combat) == "boolean"
     and optional(room.sync, function(v) return SYNC_STATES[v] == true end)
     and optional(room.wait, function(v) return denseArray(v, VIEW_LIMITS.seats, isSeat) end)
@@ -377,6 +392,19 @@ end
 
 function Messages.validRoomReady(msg)
   return type(msg) == "table" and msg.t == "roomReady" and isId(msg.inst) and onlyKeys(msg, set("t", "inst"))
+end
+
+-- Guest -> authority (D039): start an exit vote at a door (door optional:
+-- the authority picks the usable door), or confirm/cancel the running one.
+-- The transport supplies the seat.
+function Messages.exitVote(op, door)
+  return { t = "exitVote", op = op, door = door }
+end
+
+function Messages.validExitVote(msg)
+  return type(msg) == "table" and msg.t == "exitVote" and Messages.EXIT_OPS[msg.op] == true
+    and onlyKeys(msg, set("t", "op", "door")) and optional(msg.door, isId)
+    and (msg.door == nil or msg.op == "start")
 end
 
 return Messages

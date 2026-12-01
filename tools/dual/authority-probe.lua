@@ -71,6 +71,9 @@ end
 --   enter <map>             prepare the room behind one offered exit door of
 --                           the current room, then run the stock LeaveRoom
 --   release                 restore the god state from before hold
+--   door <map>              (D039 test preparation) the room behind every
+--                           offered exit door becomes CreateRoom(RoomData[map]),
+--                           as enter does; status in dual-door-status.txt
 -- A finished or failed enter also releases. Progress: dual-enter-status.txt
 -- (requested/leaving/loaded/failed); seat state: dual-god-status.txt.
 do
@@ -137,6 +140,20 @@ do
         God.push(god, g, server.game)
       elseif line == "release" then
         God.pop(god, g, server.game)
+      elseif line:match("^door [%w_]+$") then
+        local target = line:match("^door ([%w_]+)$")
+        local ids = {}
+        if type(g.RoomData) == "table" and g.RoomData[target] and g.MapState and g.MapState.OfferedExitDoors then
+          for id, door in pairs(g.MapState.OfferedExitDoors) do
+            if type(door) == "table" and door.ObjectId == id then
+              door.Room = g.CreateRoom(g.RoomData[target])
+              ids[#ids + 1] = tostring(id)
+            end
+          end
+        end
+        table.sort(ids)
+        write("dual-door-status.txt", ("door map=%s doors=%s tick=%d"):format(target,
+          #ids > 0 and table.concat(ids, ",") or "none", server.tick))
       elseif map and not request then
         request = { map = map, tick = server.tick, at = os.clock() }
         write("dual-enter-status.txt", ("requested map=%s requestTick=%d"):format(map, server.tick))

@@ -227,4 +227,39 @@ do
     end
   end
 end
+-- Exit vote CLI for this guest seat (D039, D037). `h2t.ps1 exit start|confirm|cancel
+-- <guest seat> [door]` writes <USERPROFILE>\Hades2Together\exit-vote.txt:
+--   <id> <start|confirm|cancel> [door]
+-- The step calls Client:exitVote, the same function as the prompt buttons and
+-- the refused local door use, and writes exit-vote-reply.txt:
+--   <id> ok|err seat=<n> op=<op> door=<id|none> at=<socket.gettime> [reason=...]
+do
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local exitStep = Play.step
+  function Play:step(game, menuOpen)
+    exitStep(self, game, menuOpen)
+    local now = self.socket.gettime()
+    if now < (self.dualExitNext or 0) then return end
+    self.dualExitNext = now + 0.1
+    local file = io.open(root .. "exit-vote.txt", "r")
+    if not file then return end
+    local line = file:read("*l") or ""
+    file:close()
+    local id, op, door = line:match("^(%d+) (%a+) ?(%d*)$")
+    if not id or id == self.dualExitId then return end
+    self.dualExitId = id
+    local ok, reason
+    if self.connection ~= "joined" or not self.client then
+      ok, reason = nil, "seat not connected"
+    else
+      ok, reason = self.client:exitVote(op, tonumber(door))
+    end
+    local out = io.open(root .. "exit-vote-reply.txt", "w")
+    if out then
+      out:write(("%s %s seat=%s op=%s door=%s at=%.6f%s\n"):format(id, ok and "ok" or "err", tostring(self.seat), op,
+        door ~= "" and door or "none", now, ok and "" or (" reason=" .. tostring(reason):gsub("%s", "_"))))
+      out:close()
+    end
+  end
+end
 -- END tools/dual/guest-probe.lua

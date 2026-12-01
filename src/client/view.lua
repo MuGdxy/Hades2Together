@@ -16,6 +16,7 @@ local Messages = import("protocol/messages.lua")
 local Puppet = import("hack/puppet.lua")
 local Present = import("client/present.lua")
 local Gate = import("hack/guest_gate.lua")
+local ExitPrompt = import("client/exit_prompt.lua")
 
 local function finite(value)
   return type(value) == "number" and value == value and math.abs(value) < math.huge
@@ -49,7 +50,7 @@ function View.new(reader)
   return { snaps = {}, events = {}, puppets = Puppet.new(), received = 0, played = 0,
     eventCounts = {}, deviation = { samples = 0 }, ui = {}, instStart = {}, dropped = {}, stream = 1,
     present = Present.new(reader), derived = {}, presentCalls = { derived = 0, fallback = 0 }, presentCovered = 0,
-    fallbackClips = {}, damageText = View.newDamageText() }
+    fallbackClips = {}, exitPrompt = ExitPrompt.new(), damageText = View.newDamageText() }
 end
 
 -- D041 damage numbers: the hp seen in snap2 (and hud[seat] for the own hero),
@@ -163,6 +164,7 @@ function View.snapshot(view, msg, now)
   local newest = snaps[#snaps]
   if newest and msg.time < newest.time then clearBuffer(view); snaps = view.snaps; newest = nil end
   snaps[#snaps + 1] = index(msg)
+  view.newestAt = now -- D039: the exit prompt counts down from this arrival.
   if #snaps > View.KEEP then table.remove(snaps, 1) end
   view.received = view.received + 1
   -- Clock: the last OFFSET_WINDOW arrivals give the rate of authority time
@@ -618,6 +620,9 @@ update = function(view, g, now, seat, heroId, localRoom, names)
   view.roomMismatch = nil
   -- Room-entry barrier (D036): the local map matches this authority room instance.
   if view.onRoom then view.onRoom(newest.room.inst, newest.room.name, g) end
+  -- Cross-room exit vote prompt (D039): the newest room.exit state.
+  view.exitPrompt = view.exitPrompt or ExitPrompt.new()
+  ExitPrompt.update(view.exitPrompt, g, newest.room.exit, seat, now, view.newestAt, names)
   -- The local map is already the newest one while the render time is still
   -- in an earlier room: nothing to draw yet and nothing to follow.
   if a.room.name ~= newest.room.name or a.room.inst ~= b.room.inst then
@@ -685,6 +690,17 @@ function View.lines(view, g, lines)
     view.renderTick and ("%.2f"):format(view.renderTick) or "none",
     newest and tostring(newest.tick) or "none", newest and newest.room.name or "none",
     newest and tostring(newest.room.inst) or "none", tostring(view.roomMismatch or "none"))
+  -- D039: the exit vote state of the newest snapshot, the last request sent and the prompt.
+  local exit = newest and newest.room.exit
+  lines[#lines + 1] = exit and ("exitState id=%d door=%d to=%s reward=%s initiator=%d left=%.1f votes=%s res=%s"):format(
+    exit.id, exit.door, tostring(exit.to or "none"), tostring(exit.reward or "none"), exit.initiator, exit.left,
+    table.concat(exit.votes, ","), tostring(exit.res or "none")) or "exitState none"
+  local sent = view.exitSent
+  lines[#lines + 1] = sent and ("exitSent n=%d op=%s door=%s ok=%s reason=%s at=%.3f"):format(sent.n, sent.op,
+    tostring(sent.door or "none"), tostring(sent.ok), sent.reason and (tostring(sent.reason):gsub("%s", "_")) or "none",
+    sent.at) or "exitSent none"
+  ExitPrompt.lines(view.exitPrompt, g, lines)
+  Puppet.doorLines(view.puppets, lines)
   local counts = {}
   for kind, count in pairs(view.eventCounts) do counts[#counts + 1] = kind .. "=" .. count end
   table.sort(counts)
