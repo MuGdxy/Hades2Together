@@ -162,6 +162,12 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
     peer.pending[#peer.pending + 1] = msg
     return
   end
+  if msg.t == "exitVote" then
+    if not server.game or type(server.game.ExitVote) ~= "function" then return reject(peer, "exitVote unavailable") end
+    if not Messages.validExitVote(msg) then return reject(peer, "invalid exitVote") end
+    peer.pending[#peer.pending + 1] = Messages.exitVote(msg.op, msg.door)
+    return
+  end
   if msg.t == "boon" then
     if not server.game then return reject(peer, "boon unavailable") end
     if not Messages.validBoon(msg) then return reject(peer, "invalid boon request") end
@@ -313,6 +319,10 @@ function Server:step(inputTick)
               or ("rejected reason=" .. tostring(failure):gsub("%c", " "):sub(1, 240))
             reply(peer, { t = "hub-quest-result", line = "questResult=" .. request.quest .. " " .. line })
             accepted = true
+          elseif request.t == "exitVote" then
+            -- D039: the same authority function as the CLI and the host's door use.
+            local status, why = self.game:ExitVote(peer.playerId, request.op, request.door, "guest")
+            accepted, reason = status ~= nil, status == nil and ("exitVote " .. request.op .. ": " .. tostring(why)) or nil
           elseif request.t == "boon" then
             local room, reward, round = Messages.boonScope(request.opportunity)
             accepted, reason = self.game:ClaimBoon(peer.playerId, room, reward, round, request.option)

@@ -572,6 +572,8 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
     local sync, wait = RoomSync.view(game.roomSync, room.id)
     view = { name = room.name, inst = room.id, exits = room.exitsUnlocked == true,
       combat = type(encounter) == "table" and encounter.completed == false, sync = sync, wait = wait }
+    -- Cross-room exit vote (D039): the prompt is state (D041).
+    if type(game.ExitVoteView) == "function" then view.exit = game:ExitVoteView(room.id, maxPlayers) end
     local seen = {}
     local function add(e, id)
       ents[#ents + 1] = e
