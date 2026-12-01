@@ -1,12 +1,11 @@
 # Test-only: the control page of the resident trio (D052, docs/trio.md).
-# The server instance comes with the control page (tools/h2t.ps1 on 27790)
+# The server instance comes with the control page (tools/h2t.ps1 on 27779)
 # pointed at the server's profile. It runs from a snapshot of tools/ under
 # <store>\web (a task's worktree may be removed while the page runs).
 # Dot-sourced by trio.ps1.
 
-# 27779 (the h2t.ps1 default) is often taken by another control page on this
-# machine; the resident trio page has its own port (H2T_TRIO_WEB_PORT overrides).
-$script:TrioWebPort = if ($env:H2T_TRIO_WEB_PORT) { [int]$env:H2T_TRIO_WEB_PORT } else { 27790 }
+# The h2t.ps1 default port (D052); H2T_TRIO_WEB_PORT overrides it.
+$script:TrioWebPort = if ($env:H2T_TRIO_WEB_PORT) { [int]$env:H2T_TRIO_WEB_PORT } else { 27779 }
 
 function Get-TrioWeb {
     $store = Get-TrioStore
@@ -37,6 +36,11 @@ function Get-TrioWeb {
 function Start-TrioWeb($Info) {
     $web = Get-TrioWeb
     if ($web.process -and $web.online) { $web.state = 'reused'; return $web }
+    if ($web.process -and !$web.online -and $web.pid) {
+        # Our page process answers elsewhere (an old port) or hangs: replace it.
+        Stop-Process -Id $web.pid -Force -ErrorAction SilentlyContinue
+        $web = Get-TrioWeb
+    }
     if ($web.online -or $web.portBusy) { $web.state = "port $($script:TrioWebPort) answered by another server"; return $web }
     $store = Get-TrioStore
     $snapshot = "$store\web\tools"

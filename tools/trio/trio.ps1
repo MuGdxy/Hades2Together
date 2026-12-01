@@ -234,6 +234,17 @@ function Start-Trio($Info) {
     $memory = [ordered]@{ freeMB = [int]($os.FreePhysicalMemory / 1024); totalMB = [int]($os.TotalVisibleMemorySize / 1024) }
     $started = @()
     $tiles = Get-TrioLayout
+    # A process whose game thread stopped (a stock script error dialog, a hang) keeps running
+    # but its heartbeat (H2T-DualProbe, every frame batch) goes stale: restart it like a crash.
+    foreach ($name in $script:TrioNames) {
+        $process = Get-DualProcess $Info $name
+        if (!$process) { continue }
+        $age = (Get-DualInstanceStatus $Info $name).heartbeatAgeSeconds
+        if ($null -ne $age -and $age -gt 20) {
+            $process.Kill(); $null = $process.WaitForExit(10000)
+            $started += "killed-stale:$name=$($process.Id) heartbeatAge=$age"
+        }
+    }
     $serverUp = [bool](Get-DualProcess $Info 'server')
     if (!$serverUp) {
         # Guests of an old server hold seats it no longer knows: restart them in order.
@@ -322,6 +333,11 @@ function Invoke-TrioReload($Info) {
 # Server back to the safe room (or a checkpoint); both guests follow and align.
 function Invoke-TrioReset($Info, [string]$Target, [int]$TimeoutSeconds = 150) {
     foreach ($name in $script:TrioNames) { if (!(Get-DualProcess $Info $name)) { throw "The $name instance is not running." } }
+    # After the stock hero (seat 1) died the run ends in the hub. A reset from there leaves the
+    # stock CurrentHubRoom set, and the next stock Kill indexes CurrentHubRoom.Kills (nil) and
+    # stops the game with a script error. Refuse: restart instead (trio stop; trio start).
+    $night = (@((Read-DualText "$(Get-TrioProfile $Info 'server')\status.txt") -split "\r?\n") | Where-Object { $_ -cmatch '\Anight=' } | Select-Object -First 1)
+    if ($night -cmatch '\Anight=(retired|hub) ') { throw "The server's run has ended ($night): a reset from the hub breaks the next room. Use trio stop then trio start." }
     $started = [DateTime]::UtcNow
     $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $before = @{}
