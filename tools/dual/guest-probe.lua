@@ -1,0 +1,148 @@
+
+-- BEGIN tools/dual/guest-probe.lua (test-only; inserted by tools/dual/prepare.ps1
+-- into the guest's staged copy of client/play.lua, never into src/).
+-- `h2t.ps1 dual input|rtt` writes one command line to
+-- <USERPROFILE>\Hades2Together\dual-input.txt:
+--   <id> input <moveX> <moveY> <seconds>   hold this move, then release
+--   <id> rtt <count>                       timed right/left steps from rest
+--   <id> stop                              release now
+-- While a command is active, Game:ReadLocalInput on this instance returns the
+-- commanded sample instead of the local controls; the stock Play:step sends it.
+-- Timing (socket.gettime, the same wall clock as the authority probe):
+--   t0 = the step whose ReadLocalInput first returns the new nonzero sample
+--   t1 = start of the first later step whose polled snapshot shows this seat's
+--        x/y different from the position before t0.
+do
+  local DualProbe = {}
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local stockStep = Play.step
+  local zero = { moveX = 0, moveY = 0, buttons = 0 }
+
+  local function append(name, line)
+    local file = io.open(root .. name, "a")
+    if file then file:write(line, "\n"); file:close() end
+  end
+
+  local function seatHero(play)
+    local snapshot = play.snapshot
+    for _, hero in ipairs(snapshot and snapshot.heroes or {}) do
+      if hero.playerId == play.seat and type(hero.x) == "number" and type(hero.y) == "number" then
+        return hero, snapshot.tick
+      end
+    end
+  end
+
+  local function readCommand(probe, now)
+    if now < (probe.nextRead or 0) then return end
+    probe.nextRead = now + 0.1
+    local file = io.open(root .. "dual-input.txt", "r")
+    if not file then return end
+    local line = file:read("*l") or ""
+    file:close()
+    local words = {}
+    for word in line:gmatch("%S+") do words[#words + 1] = word end
+    local id = tonumber(words[1])
+    if not id or id == probe.commandId then return end
+    probe.commandId = id
+    local verb = words[2]
+    if verb == "input" then
+      local x, y, seconds = tonumber(words[3]), tonumber(words[4]), tonumber(words[5]) or 0.5
+      if x and y and math.abs(x) <= 1 and math.abs(y) <= 1 then
+        probe.mode = { kind = "input", sample = { moveX = x, moveY = y, buttons = 0 }, untilAt = now + seconds }
+        append("dual-probe.tsv", ("command\t%.0f\tinput\t%s\t%s\t%.3f\t%.6f"):format(id, x, y, seconds, now))
+      end
+    elseif verb == "rtt" then
+      local count = math.floor(tonumber(words[3]) or 0)
+      if count > 0 then
+        probe.mode = { kind = "rtt", count = count, done = 0, failed = 0, phase = "rest", restSince = now }
+        append("dual-probe.tsv", ("command\t%.0f\trtt\t%d\t%.6f"):format(id, count, now))
+      end
+    elseif verb == "stop" then
+      probe.mode = nil
+    end
+  end
+
+  -- The sample this step should report, or nil for the local controls.
+  local function desired(probe, play, now)
+    local mode = probe.mode
+    if not mode then return nil end
+    if mode.kind == "input" then
+      if now >= mode.untilAt then probe.mode = nil; probe.release = true; return zero end
+      return mode.sample
+    end
+    local hero = seatHero(play)
+    if mode.phase == "rest" then
+      -- Wait for a stable position: unchanged for 0.4 s of snapshots.
+      if hero and (not mode.restX or hero.x ~= mode.restX or hero.y ~= mode.restY) then
+        mode.restX, mode.restY, mode.restSince = hero.x, hero.y, now
+      end
+      if hero and now - mode.restSince >= 0.4 then
+        mode.phase, mode.direction = "arm", (mode.done + mode.failed) % 2 == 0 and 1 or -1
+        mode.baseX, mode.baseY = hero.x, hero.y
+        return { moveX = mode.direction, moveY = 0, buttons = 0 }
+      end
+      return zero
+    end
+    if mode.phase == "hold" then
+      if now >= mode.releaseAt then
+        mode.phase, mode.restX, mode.restSince = "rest", nil, now
+        if mode.done + mode.failed >= mode.count then
+          probe.mode = nil
+          append("dual-probe.tsv", ("rttdone\t%.0f\t%d\t%d\t%.6f"):format(probe.commandId, mode.done, mode.failed, now))
+        end
+        return zero
+      end
+    end
+    return { moveX = mode.direction, moveY = 0, buttons = 0 }
+  end
+
+  function Play:step(game, menuOpen)
+    local now = self.socket.gettime()
+    local probe = self.dualProbe
+    if not probe then probe = {}; self.dualProbe = probe end
+    readCommand(probe, now)
+    local sample = self.connection == "joined" and desired(probe, self, now) or nil
+    if probe.release then probe.release = nil; sample = sample or zero end
+    local readAt
+    if sample and game then
+      game.ReadLocalInput = function() readAt = self.socket.gettime(); return sample end
+    end
+    local ok, err = pcall(stockStep, self, game, menuOpen)
+    if game then game.ReadLocalInput = nil end
+    if not ok then error(err, 0) end
+    local mode = probe.mode
+    if mode and mode.kind == "rtt" and self.seat then
+      if mode.phase == "arm" and readAt then
+        mode.phase, mode.t0, mode.seq = "wait", readAt, self.sentSeq
+      elseif mode.phase == "wait" then
+        local hero, tick = seatHero(self)
+        if hero and (hero.x ~= mode.baseX or hero.y ~= mode.baseY) then
+          mode.done = mode.done + 1
+          mode.phase, mode.releaseAt = "hold", now + 0.25
+          probe.lastRtt = (now - mode.t0) * 1000
+          append("dual-probe.tsv", ("sample\t%.0f\t%d\t%d\t%.6f\t%.6f\t%.3f\t%d\t%d\t%.1f\t%.1f\t%.1f\t%.1f"):format(
+            probe.commandId, mode.done, self.seat, mode.t0, now, probe.lastRtt, mode.seq, tick or -1,
+            mode.baseX, mode.baseY, hero.x, hero.y))
+        elseif now - mode.t0 > 3 then
+          mode.failed = mode.failed + 1
+          mode.phase, mode.releaseAt = "hold", now
+          append("dual-probe.tsv", ("timeout\t%.0f\t%d\t%.6f"):format(probe.commandId, mode.seq, mode.t0))
+        end
+      end
+    end
+    if now >= (probe.nextState or 0) then
+      probe.nextState = now + 0.25
+      local hero = seatHero(self)
+      local file = io.open(root .. "dual-probe-state.txt", "w")
+      if file then
+        file:write(("connection=%s seat=%s sentSeq=%s lastRttMs=%s command=%s active=%s x=%s y=%s utc=%.3f\n"):format(
+          tostring(self.connection), tostring(self.seat), tostring(self.sentSeq),
+          probe.lastRtt and ("%.1f"):format(probe.lastRtt) or "none", tostring(probe.commandId),
+          probe.mode and probe.mode.kind or "none", hero and ("%.1f"):format(hero.x) or "none",
+          hero and ("%.1f"):format(hero.y) or "none", now))
+        file:close()
+      end
+    end
+  end
+end
+-- END tools/dual/guest-probe.lua

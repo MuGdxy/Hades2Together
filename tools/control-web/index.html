@@ -9,6 +9,7 @@
   <script src="/control.js" defer></script>
   <script src="/stages.js" defer></script>
   <script src="/profile.js" defer></script>
+  <script src="/dual.js" defer></script>
 </head>
 <body>
   <header>
@@ -39,6 +40,16 @@
         </fieldset>
       </form>
       <pre id="profileStatus" role="status" hidden></pre>
+    </details>
+    <details class="panel" id="dualPanel">
+      <summary>同机双实例（测试工具）</summary>
+      <div class="input">
+        <button type="button" data-op="prepare">准备</button>
+        <button type="button" data-op="start">启动</button>
+        <button type="button" data-op="status">查看状态</button>
+        <button type="button" data-op="stop" class="quiet">停止</button>
+      </div>
+      <pre id="dualStatus" role="status" hidden></pre>
     </details>
     <section id="live">
       <div class="summary">

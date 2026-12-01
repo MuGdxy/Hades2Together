@@ -186,6 +186,17 @@ if ($Command -and $Command.Count -gt 0) {
         }
         exit 0
     }
+    if ($head -ceq 'dual') {
+        # Test-only: authority and guest Hades II on this machine (tools/dual).
+        try {
+            . "$PSScriptRoot/dual/dual.ps1"
+            Invoke-DualAction @($Command | Select-Object -Skip 1) | ConvertTo-Json -Depth 6
+        } catch {
+            Write-Error $_.Exception.Message
+            exit 2
+        }
+        exit 0
+    }
     if ($head -ceq 'stage') {
         try {
             if ($Command.Count -lt 2) { throw 'Use h2t.ps1 stage help.' }
@@ -228,6 +239,7 @@ if ($Command -and $Command.Count -gt 0) {
         Write-Output "boon <seat> <room/reward/round> <option>"
         Write-Output "env kill-all dispatches stock deaths to current hostiles on the local authority. Read the game receipt with status."
         Write-Output 'stage help lists the isolated stage commands.'
+        Write-Output 'dual prepare [Setup.exe] | start | status | stop | input <x> <y> [seconds] | rtt [count] (test-only two-instance probe, docs/dual-instance.md)'
         Write-Output 'campaign help lists the automated four-player campaign and reports.'
         Write-Output 'profile create <name> [<seat1> <seat2> <seat3> <seat4>] | import <new-name> <checkpoint.0|checkpoint.1> | open <name> | status <name> | stop <name>'
         Write-Output "player remove <slot|name> marks the seat offline. Use player add <same name> to reconnect."
@@ -329,6 +341,7 @@ $assets = @{
     '/control.js' = @('control.js', 'text/javascript')
     '/stages.js' = @('stages.js', 'text/javascript')
     '/profile.js' = @('profile.js', 'text/javascript')
+    '/dual.js' = @('dual.js', 'text/javascript')
     '/stages.css' = @('stages.css', 'text/css')
 }
 
@@ -439,6 +452,39 @@ function Get-WebCommand($Request) {
     }
 }
 
+# Test-only two-instance probe (tools/dual): GET /api/dual reads status,
+# POST /api/dual/action?op=prepare|start|stop runs the same backend as the CLI.
+function Send-DualResponse($Context, [string]$Address) {
+    $request = $Context.Request
+    $method = if ($request.Url.AbsolutePath -ceq '/api/dual/action') { 'POST' } else { 'GET' }
+    if ($request.HttpMethod -cne $method) {
+        $Context.Response.Headers['Allow'] = $method
+        Write-Response $Context 405 'text/plain' "ERR $method required"
+        return
+    }
+    if (($request.Headers['Origin'] -and $request.Headers['Origin'] -cne $Address) -or
+        $request.Headers['Sec-Fetch-Site'] -eq 'cross-site') {
+        Write-Response $Context 403 'text/plain' 'ERR local page required'
+        return
+    }
+    try {
+        $query = Get-WebQuery $request.Url
+        if ($null -eq $query -or $request.HasEntityBody) { throw 'Invalid dual arguments.' }
+        . "$PSScriptRoot/dual/dual.ps1"
+        if ($method -ceq 'POST') {
+            if ($query.Count -ne 1 -or $query.op -cnotin @('prepare', 'start', 'stop')) { throw 'Use op=prepare, start or stop.' }
+            $result = Invoke-DualAction @($query.op)
+        } elseif ($query.Count -eq 0) {
+            $result = Invoke-DualAction @('status')
+        } else {
+            throw 'Status takes no arguments.'
+        }
+        Write-Response $Context 200 'application/json' ($result | ConvertTo-Json -Depth 6 -Compress)
+    } catch {
+        Write-Response $Context 400 'application/json' (@{ error = $_.Exception.Message } | ConvertTo-Json -Compress)
+    }
+}
+
 $listener = New-Object System.Net.HttpListener
 $address = "http://127.0.0.1:$Port"
 $listener.Prefixes.Add("$address/")
@@ -452,6 +498,8 @@ try {
         try {
             if ($path -cin @('/api/stage', '/api/stage/action')) {
                 Send-StageResponse $context $address
+            } elseif ($path -cin @('/api/dual', '/api/dual/action')) {
+                Send-DualResponse $context $address
             } elseif ($path -cin @('/api/profile', '/api/profile/action')) {
                 Send-PrivateProfileResponse $context $address
             } elseif ($path -in '/api/player/add', '/api/player/remove', '/api/input', '/api/enter', '/api/play', '/api/boon', '/api/env/kill-all') {
