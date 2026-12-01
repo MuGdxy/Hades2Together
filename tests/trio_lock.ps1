@@ -1,4 +1,5 @@
-# Offline test of the resident trio lock (tools/trio/lock.ps1, D051) and the
+# Offline test of the resident trio lock (tools/trio/lock.ps1, D051; time limit,
+# extend and reminders with an injected clock and sender) and the
 # trio package roles (tools/dual/plugin.ps1, D048). No game: H2T_TRIO_FAKE_GAME=1
 # turns the reload into a timed no-op and trio run into take/command/release.
 $ErrorActionPreference = 'Stop'
@@ -14,6 +15,9 @@ $null = New-Item -ItemType Directory -Path $store
 $env:H2T_TRIO_ROOT = $store
 $env:H2T_TRIO_FAKE_GAME = '1'
 $env:H2T_TRIO_FAKE_RELOAD_MS = '2500'
+$env:H2T_TRIO_NO_WATCH = '1'  # no watcher process (its reminders are tested in-process below)
+$env:H2T_TRIO_REMIND_EVERY = ''
+$savedSession = $env:AGENT_SERVER_SESSION
 . "$repo/tools/trio/lock.ps1"
 
 function Start-Trio([string[]]$Arguments, [string]$Tag) {
@@ -40,8 +44,8 @@ function Wait-Lock([string]$Owner, [int]$Seconds = 20) {
 
 try {
     # 1. Two concurrent reloads: exactly one takes the lock.
-    $a = Start-Trio @('reload', '--owner', 'taskA') 'a'
-    $b = Start-Trio @('reload', '--owner', 'taskB') 'b'
+    $a = Start-Trio @('reload', '--owner', 'taskA', '--expect', '10m') 'a'
+    $b = Start-Trio @('reload', '--owner', 'taskB', '--expect', '10m') 'b'
     $a.WaitForExit(); $b.WaitForExit()
     $codes = @($a.ExitCode, $b.ExitCode) | Sort-Object
     Check ($codes[0] -eq 0 -and $codes[1] -ne 0) "concurrent reloads: one wins, one is refused (codes $($a.ExitCode), $($b.ExitCode))"
@@ -68,41 +72,149 @@ try {
     [IO.File]::WriteAllText("$store\lock.json", ($stale | ConvertTo-Json -Compress))
     Check ((Get-TrioLockState $store).stale) 'status reports the dead holder as stale'
     $env:H2T_TRIO_FAKE_RELOAD_MS = '0'
-    $r = Invoke-Trio @('reload', '--owner', 'taskC')
+    $r = Invoke-Trio @('reload', '--owner', 'taskC', '--expect', '10m')
     Check ($r.code -eq 0) "reload reclaims the stale lock ($($r.text))"
     Check ((Get-Content -Raw "$store\lock-events.txt") -match 'reclaimed stale owner=ghost') 'reclaim recorded in lock-events.txt'
     $null = Invoke-Trio @('release', '--owner', 'taskC')
 
     # 3. trio run releases on a failing or throwing command.
     foreach ($case in @(@('exit 3', 3), @("throw 'boom'", 1))) {
-        $r = Invoke-Trio @('run', '--owner', 'taskD', '--cmd', $case[0])
+        $r = Invoke-Trio @('run', '--owner', 'taskD', '--expect', '10m', '--cmd', $case[0])
         $json = ($r.text -split "`n" | Where-Object { $_ -notmatch '^\s*boom|At line|CategoryInfo|FullyQualified|^\s*\+' }) -join "`n"
         Check (!(Test-Path "$store\lock.json")) "run '$($case[0])': lock released"
         Check ($r.code -eq $case[1] -and $r.text -match "`"exitCode`":\s+$($case[1])") "run '$($case[0])': exit code $($case[1]) reported"
     }
     # Two concurrent runs: one runs, the other is refused at once (--wait 0).
-    $long = Start-Trio @('run', '--owner', 'taskE', '--cmd', 'Start-Sleep -Seconds 4') 'e'
+    $long = Start-Trio @('run', '--owner', 'taskE', '--expect', '10m', '--cmd', 'Start-Sleep -Seconds 4') 'e'
     $held = Wait-Lock 'taskE'
     Check ([bool]$held) 'run takes the lock'
-    $r = Invoke-Trio @('run', '--owner', 'taskF', '--cmd', 'exit 0')
+    $r = Invoke-Trio @('run', '--owner', 'taskF', '--expect', '10m', '--cmd', 'exit 0')
     Check ($r.code -ne 0 -and $r.text -match 'held by taskE') "a second run is refused while the first holds ($($r.code) $($r.text))"
     $long.WaitForExit()
     Check (!(Test-Path "$store\lock.json")) 'the first run released at its end'
     # --wait: the second run waits for the first.
-    $long = Start-Trio @('run', '--owner', 'taskG', '--cmd', 'Start-Sleep -Seconds 2') 'g'
+    $long = Start-Trio @('run', '--owner', 'taskG', '--expect', '10m', '--cmd', 'Start-Sleep -Seconds 2') 'g'
     $null = Wait-Lock 'taskG'
-    $r = Invoke-Trio @('run', '--owner', 'taskH', '--wait', '30', '--cmd', 'exit 0')
+    $r = Invoke-Trio @('run', '--owner', 'taskH', '--expect', '10m', '--wait', '30', '--cmd', 'exit 0')
     Check ($r.code -eq 0) 'run --wait takes the lock after the holder releases'
     $long.WaitForExit()
     # A killed run leaves a stale lock that the next taker reclaims.
-    $killed = Start-Trio @('run', '--owner', 'taskK', '--cmd', 'Start-Sleep -Seconds 60') 'k'
+    $killed = Start-Trio @('run', '--owner', 'taskK', '--expect', '10m', '--cmd', 'Start-Sleep -Seconds 60') 'k'
     $lock = Wait-Lock 'taskK'
     Check ([int]$lock.pid -eq $killed.Id) 'the run process is the recorded holder'
     & taskkill.exe /PID $killed.Id /T /F | Out-Null
     $null = $killed.WaitForExit(10000)
-    $r = Invoke-Trio @('reload', '--owner', 'taskL')
+    $r = Invoke-Trio @('reload', '--owner', 'taskL', '--expect', '10m')
     Check ($r.code -eq 0 -and (Get-Content -Raw "$store\lock-events.txt") -match 'reclaimed stale owner=taskK') 'a killed run is reclaimed by the next reload'
     $null = Invoke-Trio @('release', '--owner', 'taskL')
+
+    # 5. Time limit: --expect, deadline, extend, reminders (injected clock and sender, no waiting).
+    $r = Invoke-Trio @('run', '--owner', 'taskN', '--cmd', 'exit 0')
+    Check ($r.code -ne 0 -and $r.text -match '--expect <duration>' -and !(Test-Path "$store\lock.json")) "run without --expect is refused with the usage ($($r.text))"
+    $r = Invoke-Trio @('reload', '--owner', 'taskN')
+    Check ($r.code -ne 0 -and $r.text -match '--expect' -and !(Test-Path "$store\lock.json")) 'reload --owner without --expect is refused'
+    $r = Invoke-Trio @('run', '--owner', 'taskN', '--expect', '5s', '--cmd', 'exit 0')
+    Check ($r.code -ne 0 -and $r.text -match 'outside 10 s') 'an --expect under 10 s is refused'
+    $parsed = @('20s', '15m', '1h30m', '90', '1h5m10s') | ForEach-Object { ConvertFrom-TrioDuration $_ }
+    Check (($parsed -join ',') -ceq '20,900,5400,90,3910') "durations parse ($($parsed -join ','))"
+    $bad = 0; foreach ($t in 'abc', '', '15x', '13h') { try { $null = ConvertFrom-TrioDuration $t } catch { $bad++ } }
+    Check ($bad -eq 4) "bad durations refused ($bad/4)"
+
+    $env:AGENT_SERVER_SESSION = 'chatT'
+    $r = Invoke-Trio @('reload', '--owner', 'taskT', '--expect', '15m')
+    $lock = Read-TrioLockFile "$store\lock.json"
+    $span = ((ConvertTo-TrioUtc $lock.deadline) - (ConvertTo-TrioUtc $lock.startedAt)).TotalSeconds
+    Check ($r.code -eq 0 -and $lock.expectSeconds -eq 900 -and $span -eq 900 -and $lock.holderChat -ceq 'chatT' -and $lock.remindEverySeconds -eq 600 -and $lock.command -match 'trio reload --owner') `
+        "deadline = start + expect (expect=$($lock.expectSeconds) span=$span chat=$($lock.holderChat) every=$($lock.remindEverySeconds))"
+    Check ([int]$lock.pid -eq $PID) 'the reload --owner holder is the calling process (this test)'
+    $deadline = ConvertTo-TrioUtc $lock.deadline
+
+    # Extend: only the holder.
+    $r = Invoke-Trio @('lock', 'extend', '--owner', 'intruder', '--by', '5m')
+    Check ($r.code -ne 0 -and $r.text -match 'only the holder extends' -and (Read-TrioLockFile "$store\lock.json").deadline -ceq $lock.deadline) 'extend by another owner is refused, deadline unchanged'
+    $r = Invoke-Trio @('lock', 'extend', '--owner', 'taskT')
+    Check ($r.code -ne 0 -and $r.text -match 'Use trio lock') 'extend without --by is refused'
+    $r = Invoke-Trio @('lock', 'extend', '--owner', 'taskT', '--by', '5m')
+    $after = Read-TrioLockFile "$store\lock.json"
+    $moved = ((ConvertTo-TrioUtc $after.deadline) - $deadline).TotalSeconds
+    Check ($r.code -eq 0 -and $moved -eq 300 -and @($after.extensions).Count -eq 1 -and $after.token -ceq $lock.token) "extend by the holder moves the deadline +300 s (moved=$moved extensions=$(@($after.extensions).Count))"
+    Check ((Get-Content -Raw "$store\lock-events.txt") -match 'extended owner=taskT by=300s') 'extension recorded in lock-events.txt'
+    $deadline = ConvertTo-TrioUtc $after.deadline
+
+    # Reminders: none before the deadline, exactly one at it, the next after the interval.
+    $outbox = New-Object Collections.Generic.List[object]
+    $send = { param($Chat, $Text) $outbox.Add([pscustomobject]@{ chat = $Chat; text = $Text }) }
+    $null = Invoke-TrioLockReminder $store $deadline.AddSeconds(-1) $send
+    Check ($outbox.Count -eq 0) 'no reminder before the deadline'
+    $first = Invoke-TrioLockReminder $store $deadline.AddSeconds(1) $send
+    Check ($outbox.Count -eq 1 -and $outbox[0].chat -ceq 'chatT' -and $first.count -eq 1 -and $first.sent -ceq 'ok') "one reminder at the deadline to the holder chat ($($outbox.Count) $($first.sent))"
+    $text = $outbox[0].text
+    Check ($text -match "as 'taskT'" -and $text -match 'held: ' -and $text -match 'expected 15m00s' -and $text -match 'running: trio reload --owner' -and
+        $text -match 'trio lock extend --owner taskT' -and $text -match 'trio release --owner taskT' -and $text -match 'NOT released') "reminder names hold, expectation, command, extend and release"
+    foreach ($s in 2, 30, 300, 599) { $null = Invoke-TrioLockReminder $store $deadline.AddSeconds(1 + $s) $send }
+    Check ($outbox.Count -eq 1) "no repeat within the interval ($($outbox.Count))"
+    $state = Get-TrioLockState $store $deadline.AddSeconds(150)
+    Check ($state.held -and $state.overdue -and $state.overdueMinutes -eq 2 -and $state.due -match 'OVERDUE by 2 min' -and $state.reminders.count -eq 1 -and (Test-Path "$store\lock.json")) `
+        "status: overdue 2 min, reminded once, lock kept ($($state.due))"
+    $second = Invoke-TrioLockReminder $store $deadline.AddSeconds(601) $send
+    Check ($outbox.Count -eq 2 -and $second.count -eq 2) "the next reminder after the interval ($($outbox.Count))"
+    $null = Invoke-TrioLockReminder $store $deadline.AddSeconds(700) $send
+    Check ($outbox.Count -eq 2) 'none again right after'
+    # Extending an overdue lock counts from now; the reminder comes again at the new deadline.
+    $ext = Add-TrioLockTime $store 'taskT' 1800 $deadline.AddSeconds(700)
+    $newDeadline = ConvertTo-TrioUtc $ext.deadline
+    Check (($newDeadline - $deadline).TotalSeconds -eq 2500) 'an overdue extend counts from now'
+    $null = Invoke-TrioLockReminder $store $deadline.AddSeconds(800) $send
+    Check ($outbox.Count -eq 2 -and !(Get-TrioLockState $store $deadline.AddSeconds(800)).overdue) 'no reminder (and not overdue) after the extension'
+    $third = Invoke-TrioLockReminder $store $newDeadline.AddSeconds(1) $send
+    Check ($outbox.Count -eq 3 -and $third.count -eq 3 -and $outbox[2].text -match '\+2 extension') 'reminded at the extended deadline'
+    # A failed send is recorded and not retried at once.
+    $failed = Invoke-TrioLockReminder $store $newDeadline.AddSeconds(700) { param($Chat, $Text) throw 'server down' }
+    $again = Invoke-TrioLockReminder $store $newDeadline.AddSeconds(710) $send
+    Check ($failed.sent -match 'error: server down' -and !$again -and $outbox.Count -eq 3) 'a failed send is logged, not repeated at once'
+    $events = @(Get-Content "$store\lock-events.txt" | Where-Object { $_ -match 'remind owner=taskT chat=chatT' })
+    Check ($events.Count -eq 4) "each reminder recorded in lock-events.txt ($($events.Count))"
+    # Release: no more reminders.
+    $r = Invoke-Trio @('release', '--owner', 'taskT')
+    $null = Invoke-TrioLockReminder $store $newDeadline.AddSeconds(5000) $send
+    Check ($r.code -eq 0 -and $outbox.Count -eq 3 -and !(Test-Path "$store\lock-remind.json")) 'no reminder after release'
+
+    # No holder chat: nothing sent, the event says so.
+    $env:AGENT_SERVER_SESSION = ''
+    $r = Invoke-Trio @('reload', '--owner', 'taskU', '--expect', '10s')
+    $lock = Read-TrioLockFile "$store\lock.json"
+    $none = Invoke-TrioLockReminder $store (ConvertTo-TrioUtc $lock.deadline).AddSeconds(1) $send
+    Check (!$lock.holderChat -and $none.sent -match 'no chat' -and $outbox.Count -eq 3) 'no holder chat: no send, recorded'
+    # --wait names the holder, its deadline and whether it is overdue; the refusal too.
+    $r = Invoke-Trio @('run', '--owner', 'taskV', '--expect', '1m', '--wait', '2', '--cmd', 'exit 0')
+    Check ($r.code -ne 0 -and $r.text -match 'waiting up to' -and $r.text -match 'held by taskU' -and $r.text -match 'deadline \S+' -and $r.text -match '(OVERDUE|left)') "--wait shows holder, deadline, overdue ($($r.text))"
+    $null = Invoke-Trio @('release', '--owner', 'taskU')
+    $env:AGENT_SERVER_SESSION = $savedSession
+
+    # A stale lock past its deadline is not reminded, and is reclaimed as before.
+    $dead = Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile', '-Command', 'exit 0' -PassThru -WindowStyle Hidden
+    $dead.WaitForExit()
+    $stale = [ordered]@{ token = 'stale2'; owner = 'ghost2'; branch = 'x'; commit = 'y'; repo = $null; pid = $dead.Id; pidStart = $dead.StartTime.ToUniversalTime().Ticks
+        startedAt = [DateTime]::UtcNow.AddHours(-1).ToString('o'); expectSeconds = 60; deadline = [DateTime]::UtcNow.AddMinutes(-59).ToString('o'); holderChat = 'chatG'; remindEverySeconds = 600 }
+    [IO.File]::WriteAllText("$store\lock.json", ($stale | ConvertTo-Json -Compress))
+    Check (!(Invoke-TrioLockReminder $store ([DateTime]::UtcNow) $send) -and $outbox.Count -eq 3) 'a stale lock is not reminded'
+    $r = Invoke-Trio @('reload', '--owner', 'taskW', '--expect', '1m')
+    Check ($r.code -eq 0 -and (Get-Content -Raw "$store\lock-events.txt") -match 'reclaimed stale owner=ghost2') 'the stale overdue lock is reclaimed'
+    $null = Invoke-Trio @('release', '--owner', 'taskW')
+
+    # The watcher: one per store (the second exits), it never releases a lock.
+    $env:H2T_TRIO_NO_WATCH = ''
+    $w1 = Start-TrioLockWatch $store
+    $deadlineW = [DateTime]::UtcNow.AddSeconds(15)
+    while ([DateTime]::UtcNow -lt $deadlineW -and !(Get-TrioLockWatch $store).running) { Start-Sleep -Milliseconds 100 }
+    Remove-Item -LiteralPath "$store\watch.pid" -ErrorAction SilentlyContinue
+    $w2 = Start-TrioLockWatch $store
+    $p2 = Get-Process -Id $w2.pid -ErrorAction SilentlyContinue
+    if ($p2) { $null = $p2.WaitForExit(15000) }
+    $alive1 = [bool](Get-Process -Id $w1.pid -ErrorAction SilentlyContinue)
+    Check ($w1.state -ceq 'started' -and $alive1 -and (!$p2 -or $p2.HasExited)) "a second watcher of the same store exits (first $($w1.pid) alive=$alive1)"
+    Stop-Process -Id $w1.pid -Force -ErrorAction SilentlyContinue
+    $env:H2T_TRIO_NO_WATCH = '1'
 
     # 4. Package roles (D048): server serve, guests play + guest view, one relay port each.
     . "$repo/tools/dual/plugin.ps1"
@@ -130,6 +242,9 @@ try {
     Check ($inside -and !$overlap) "three tiles inside the work area without overlap ($($tiles | ConvertTo-Json -Compress))"
 } finally {
     Get-Process powershell -ErrorAction SilentlyContinue | Where-Object { $_.Id -in @($a.Id, $b.Id, $long.Id, $killed.Id) } | Stop-Process -Force -ErrorAction SilentlyContinue
+    $env:AGENT_SERVER_SESSION = $savedSession
+    $w = Get-TrioLockWatch $store
+    if ($w.pid -and $w.running) { Stop-Process -Id $w.pid -Force -ErrorAction SilentlyContinue }
     Remove-Item -LiteralPath $store -Recurse -Force -ErrorAction SilentlyContinue
 }
 if ($failures.Count) { Write-Output "FAILED $($failures.Count)"; exit 1 }

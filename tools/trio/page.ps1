@@ -117,7 +117,8 @@ function Get-TrioPageWords($Query) {
 function Invoke-TrioPageAction([string[]]$Words) {
     if ($Words[0] -cnotin 'reload', 'config') { return [ordered]@{ action = $Words -join ' '; result = Invoke-TrioAction $Words } }
     $store = Get-TrioStore
-    $lock = Enter-TrioLock $store 'page' 0 $PID $null
+    # A page reload or config set takes a few seconds: 5 min expected, no chat to remind (the page is nobody's chat).
+    $lock = Enter-TrioLock $store 'page' 0 $PID $null -ExpectSeconds 300 -Command "page $($Words -join ' ')" -HolderChat ''
     $saved = $env:H2T_TRIO_LOCK; $savedRepo = $env:H2T_TRIO_REPO
     try {
         $env:H2T_TRIO_LOCK = $lock.token

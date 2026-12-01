@@ -1,5 +1,5 @@
 # Test-only live readback of D048 seat parity (docs/trio.md). Run it inside
-# the lock:  h2t.ps1 trio run --owner <task> --cmd "& .\tools\trio\live-parity.ps1 -Out <dir>"
+# the lock:  h2t.ps1 trio run --owner <task> --expect 15m --cmd "& .\tools\trio\live-parity.ps1 -Out <dir>"
 # Steps advance on state (trio wait, D053), never on fixed sleeps. Per round:
 #   enter F_Combat01 (barrier) -> bots on both seats via their guests until
 #   cleared -> parity table (before any reset clears the counters) -> reset safe.
