@@ -17,6 +17,7 @@ function renderTrio(r) {
   lines.push(lock.held
     ? `锁：${lock.owner}（${lock.branch} ${lock.commit}）已持有 ${lock.heldSeconds}s，自 ${lock.startedAt}`
     : `锁：空闲${lock.stale ? "（陈旧锁待回收）" : ""}；上次 ${dash(lock.lastHolder?.owner)} ${dash(lock.lastHolder?.branch)} 释放于 ${dash(lock.lastHolder?.releasedAt)}`);
+  if (lock.held) lines.push(trioLockDeadline(lock));
   lines.push(`build：${dash(r.build?.branch)} ${dash(r.build?.commit)} 同步于 ${dash(r.build?.syncedAt)} 由 ${dash(r.build?.by)}`);
   for (const i of r.instances ?? []) {
     lines.push(`${i.name}: pid=${dash(i.pid)} 在线=${i.running} 角色=${dash(i.role)} 席=${dash(i.seat)}${i.expectedSeat ? "/" + i.expectedSeat : ""} ` +
@@ -43,6 +44,18 @@ function renderTrio(r) {
   }
   lines.push(`网页：${dash(r.web?.url)} 在线=${r.web?.online}`);
   return lines.join("\n");
+}
+
+// Time limit of the hold (docs/trio.md): expected duration, deadline, overdue, reminders sent.
+function trioLockDeadline(lock) {
+  if (!lock.deadline) return "锁时限：未预估（旧锁记录）";
+  const expect = lock.expectSeconds ? `${Math.round(lock.expectSeconds / 60 * 10) / 10} 分钟` : "—";
+  const ext = lock.extensions?.length ? `，已延长 ${lock.extensions.length} 次` : "";
+  const state = lock.overdue
+    ? `已超时 ${lock.overdueMinutes} 分钟（${lock.overdueSeconds}s），已提醒 ${lock.reminders?.count ?? 0} 次` +
+      `${lock.reminders?.lastAt ? "，最近 " + lock.reminders.lastAt : ""}`
+    : `剩余 ${Math.max(0, Math.round((Date.parse(lock.deadline) - Date.now()) / 1000))}s`;
+  return `锁时限：预估 ${expect}${ext}，截止 ${lock.deadline}，${state}；提醒 chat=${dash(lock.holderChat)}；在跑：${dash(lock.command)}`;
 }
 
 async function refreshTrio() {

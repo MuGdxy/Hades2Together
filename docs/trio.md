@@ -19,7 +19,7 @@
 固定包目录 `%USERPROFILE%\Hades2Together\trio-shared`（`H2T_TRIO_ROOT` 可改）：
 
 - `package\`：三个实例（`server`、`guest1`、`guest2`，各有 `Ship`、`Content`、`profile`），`trio.json`，`dual-events.txt`（启动、重载、重置事件），`latency-guest<N>.txt`。
-- `lock.json`：当前锁；`lock-events.txt`：取锁、释放、回收陈旧锁的记录；`last-holder.json`：上次持锁者。
+- `lock.json`：当前锁（含 `expectSeconds`、`deadline`、`holderChat`、`command`、`extensions`）；`lock-events.txt`：取锁、延长、提醒、释放、回收陈旧锁的记录；`last-holder.json`：上次持锁者；`lock-remind.json`：当前锁已发的提醒（次数、时间）；`watch.pid`、`watch\`：锁提醒进程及其脚本快照。
 - `build.json`：最近一次 reload 的分支、提交、检出目录、时间与持锁者。
 - `web\tools\`：控制页运行用的 `tools/` 快照；`web.pid`。
 - `bots\`：`trio bots` 的状态与时间线。
@@ -32,8 +32,10 @@
 
 ```powershell
 # 推荐：一次作业包住全部读回。取锁 → reload 本检出的 src → reset safe → 命令 → reset safe → 释放
-.\tools\h2t.ps1 trio run --owner p1 --wait 600 --cmd ".\tools\h2t.ps1 trio enter F_Combat01; .\tools\h2t.ps1 trio bots start --seconds 60"
+.\tools\h2t.ps1 trio run --owner p1 --expect 10m --wait 600 --cmd ".\tools\h2t.ps1 trio enter F_Combat01; .\tools\h2t.ps1 trio bots start --seconds 60"
 ```
+
+- `--expect <时长>`（必填，`20s`、`15m`、`1h30m`，10 秒到 12 小时）：预估持锁多久，锁记录 `deadline = 取锁时刻 + expect`。缺少时拒绝并给出用法。按整段命令（含 reload、两次 reset）的实际耗时估，宁可略宽。
 
 - `--cmd` 是一条 PowerShell 命令行（`;` 串多条，或 `& .\my-check.ps1`），在持锁的 `trio run` 进程下运行；`trio run` 以它的退出码结束。
 - `--wait <秒>`：锁被占用时等待；默认 0，立即失败并报出持锁者。
@@ -43,7 +45,7 @@
 不方便包成一条命令时（分多步交互）：
 
 ```powershell
-.\tools\h2t.ps1 trio reload --owner p1           # 取锁（持有者 = 调用它的 shell）并热更新本检出的 src
+.\tools\h2t.ps1 trio reload --owner p1 --expect 20m   # 取锁（持有者 = 调用它的 shell）并热更新本检出的 src
 .\tools\h2t.ps1 trio reset                       # 其余子命令不检查锁
 ...                                              # 读回
 .\tools\h2t.ps1 trio reset safe
@@ -51,6 +53,23 @@
 ```
 
 `status` 和控制页显示当前持锁者、分支/提交、开始时间、已持有秒数，以及 `build.json`，便于看清现在跑的是谁的代码。
+
+### 锁的时限、延长与到点提醒
+
+- 锁记录 `expectSeconds`、`deadline`、`holderChat`（取锁进程的 `AGENT_SERVER_SESSION`，不在 agent-server chat 里取锁则为空）、`command`（`trio run` 的 `--cmd`；`reload --owner` 记为多步持有）。
+- **跑长任务时提前延长**，不要等提醒：
+
+  ```powershell
+  .\tools\h2t.ps1 trio lock extend --owner p1 --by 15m   # 只有持有者（同 owner、持有进程还在）能延长
+  ```
+
+  截止时间未到时从原截止时间往后加；已超时时从现在算起（`--by` 就是还需要的时间）。每次延长记进锁记录的 `extensions` 和 `lock-events.txt`。
+- **到点提醒**：超过 `deadline` 仍未释放时，锁提醒进程往持有者 chat 发一条消息（agent-server 消息卡片：正在跑的回合里插入，空闲时唤起一个回合），内容为已持有多久、预估多久、在跑什么、`extend`/`release` 的命令。之后每 `remindEverySeconds` 再提醒一次（默认 10 分钟；取锁时由环境变量 `H2T_TRIO_REMIND_EVERY` 设定，如 `5m`，1 分钟到 12 小时）。延长后到新截止时间再提醒。每次提醒写进 `lock-events.txt`（`remind owner=... chat=... count=... overdue=...s sent=ok`）。
+- **超时不自动释放**：持有者可能还在正常工作，收到提醒的一方自己决定延长或结束。陈旧锁（持有进程已不在）照旧由下一个取锁者回收，陈旧锁不提醒。
+- `trio status`/`trio lock` 的 `lock` 读回 `deadline`、`overdue`、`overdueMinutes`、`due`（如 `OVERDUE by 3 min ...` 或 `12m30s left`）、`reminders.count/lastAt`、`watch`；控制页“服务器”面板显示“已超时 N 分钟”和已提醒次数。
+- 等锁的一方：`--wait` 时在 stderr 打出 `waiting up to ... for <持有者> (..., deadline ..., OVERDUE by ... | ... left)`；等不到时的报错同样带截止时间和是否超时。
+
+提醒由谁发：轻量常驻进程 `tools/trio/lock-watch.ps1`（每 10 秒查一次锁）。`trio start`/`recover` 启动它，每次取锁也确保它在运行（实例早已常开、没人跑 `recover` 时也有提醒）。它从 `<store>\watch\` 的快照运行（任务检出可能被删），用命名互斥量保证每个 store 只有一个；`lock-remind.json` 记录每个锁令牌发过几次、最后一次何时，先记状态再发送，所以进程重启后不重复提醒，发送失败只记录、到下个间隔再试。不放在 27779 网页进程里：网页是单线程 `HttpListener` 阻塞等请求，加定时器要改 `h2t.ps1` 的主循环，而且网页不在运行时也应提醒。发送走 agent-server 消息接口 `POST $AGENT_SERVER_URL/api/sessions/<holderChat>/messages`（与 `agent_chat send` 同样的消息体）：`agent_chat send`、`agent_coop post --to` 都拒绝发给自己所在的 chat，而提醒进程继承取锁者的环境，正是在持有者 chat 里。离线测试设 `H2T_TRIO_NO_WATCH=1`，不起提醒进程。
 
 ### 崩溃或必须重启
 
@@ -64,9 +83,9 @@
 
 只读：`status`（三个 PID、角色、席号、tick 是否推进、窗口、鼠标穿透、build、锁、网页）、`attach`（同 status，附平铺方案）、`lock`、`fingerprint`、`isolation`、`parity [out.md]`。
 
-操作：`prepare [Setup.exe]`、`start`/`recover`、`stop`、`tile`、`reload --owner <task>`、`release --owner <task>`、`reset [safe|<checkpoint>]`、`checkpoint save <name>`、`enter <map> [timeout]`、`input <1|2> <x> <y> [seconds] [Attack1|Attack2] [aim <deg>]`（写对应访客的 `own-input.txt`，走它的本席路径）、`god <1|2|all> on|off|lock`、`hurt <1|2> <n>`（回读 `frame=` 无敌帧）、`strike <1|2> <n> [special]`（该席英雄对最近的必杀敌人一次原版 `Damage`，回读伤害与该席单位施加的效果、弹体）、`loot <LootName>|none`（下一次 `enter`/`door` 的房间奖励为该神祇的祝福，D035 前态）、`met <LootName>`（前态“本局已见过这位神”：写入原版拾取留下的 `UseRecord` 与该神全部 `PlayOnce` 拾取对话的 `TextLinesRecord`；原版闲聊要求本局 `UseRecord` 为空，所以拾取不再播对话；回读原版判定仍可播的对话数 `eligible`）、`godkeep on|off`（前态保护：`reset` 不撤 god，检查点恢复期间房间里的敌人照常行动时席位仍锁血）、`seatctx on|off|status|clear|integrity [seat]`（D047，`docs/seat-context.md`）、`latency <1|2|all> <rttMs> [jitterMs]`（每个访客一个中转，可分别设置）、`ready <1|2> normal|drop|delay <s>`、`mouse [passthrough on|off]`、`bots start|status|stop ...`、`record start <label>|stop`。
+操作：`prepare [Setup.exe]`、`start`/`recover`、`stop`、`tile`、`reload --owner <task> --expect <时长>`、`release --owner <task>`、`lock extend --owner <task> --by <时长>`、`reset [safe|<checkpoint>]`、`checkpoint save <name>`、`enter <map> [timeout]`、`input <1|2> <x> <y> [seconds] [Attack1|Attack2] [aim <deg>]`（写对应访客的 `own-input.txt`，走它的本席路径）、`god <1|2|all> on|off|lock`、`hurt <1|2> <n>`（回读 `frame=` 无敌帧）、`strike <1|2> <n> [special]`（该席英雄对最近的必杀敌人一次原版 `Damage`，回读伤害与该席单位施加的效果、弹体）、`loot <LootName>|none`（下一次 `enter`/`door` 的房间奖励为该神祇的祝福，D035 前态）、`met <LootName>`（前态“本局已见过这位神”：写入原版拾取留下的 `UseRecord` 与该神全部 `PlayOnce` 拾取对话的 `TextLinesRecord`；原版闲聊要求本局 `UseRecord` 为空，所以拾取不再播对话；回读原版判定仍可播的对话数 `eligible`）、`godkeep on|off`（前态保护：`reset` 不撤 god，检查点恢复期间房间里的敌人照常行动时席位仍锁血）、`seatctx on|off|status|clear|integrity [seat]`（D047，`docs/seat-context.md`）、`latency <1|2|all> <rttMs> [jitterMs]`（每个访客一个中转，可分别设置）、`ready <1|2> normal|drop|delay <s>`、`mouse [passthrough on|off]`、`bots start|status|stop ...`、`record start <label>|stop`。
 
-- 前态与读回：`env clear`（原版逐波 kill-all 到遭遇完成）、`env kill-all`、`reward list|take|choose <席> [...]`、`door <map>`（门后房间，D039 准备）、`exit <1|2> start|confirm|cancel`（经该席访客）、`moves <1|2|all> [n]`（两席同一移动脚本，测延迟）、`config [set <exitVoteSeconds|roomSyncTimeout> <秒> --owner <task>]`（写配置后 reload，status/网页显示生效值；服务器包默认 `exitVoteSeconds = 1`）、`wait ...`（见下）。
+- 前态与读回：`env clear`（原版逐波 kill-all 到遭遇完成）、`env kill-all`、`reward list|take|choose <席> [...]`、`door <map>`（门后房间，D039 准备）、`exit <1|2> start|confirm|cancel`（经该席访客）、`moves <1|2|all> [n]`（两席同一移动脚本，测延迟）、`config [set <exitVoteSeconds|roomSyncTimeout> <秒> --owner <task> --expect <时长>]`（写配置后 reload，status/网页显示生效值；服务器包默认 `exitVoteSeconds = 1`）、`wait ...`（见下）。
 - `reset` 与冷启动等价：GameState/CurrentRun 置空的同时把 hub 会话全局恢复为 `/DirectLoad` 冷启动值（`CurrentHubRoom`、`PreviousDeathAreaRoom` 为 nil，`BlockGameplayTimer` false），所以从 run 结束后的 Hub 也能 reset。
 - `enter` 等两名访客都在席后让服务器进房；返回服务器 `roomSync`（D036 屏障：两席各自 `ready=<seat>@<t>`）和每个访客自动跟随的结果。
 - `bots` 与 `h2t.ps1 bots` 同参数；trio 下两席都写各自访客的 `own-input.txt`，两席都做本地出招配对（`aim.seats.<s>.local`）。
@@ -74,7 +93,7 @@
 
 ## 控制页（D052）
 
-`trio start`/`recover` 启动服务器时自动带起 `http://127.0.0.1:27779/`（`h2t.ps1` 的控制页，`H2T_TRIO_WEB_PORT` 可改端口；端口被别的服务占着时 `status.web.state` 报出，不抢占；`USERPROFILE` 指向服务器 profile，从 `web\tools` 快照运行）；已在运行就复用，`status.web` 读回地址与是否在线。首屏“服务器”面板每 3 秒读 `GET /api/trio`：三实例 PID/角色/席/心跳/build/穿透，名单，两席连接、输入→权威/输入→本地/回执延迟、本席误差与朝向中位数、中转往返与抖动，当前房间、敌人、进房屏障、跨图投票、伤害作用域、席位上下文（服务器探针报出 `seatCtx` 前显示“未提供”），两名访客的隔离计数，锁的持有者与时长。按钮 `reset`、`enter`、`latency`、`mouse`、`reload`、`recover` 走 `POST /api/trio/action`，与 CLI 同一后端；`reload` 由页面取锁、做完即释放，锁被占用时返回 409 并报出持有者。
+`trio start`/`recover` 启动服务器时自动带起 `http://127.0.0.1:27779/`（`h2t.ps1` 的控制页，`H2T_TRIO_WEB_PORT` 可改端口；端口被别的服务占着时 `status.web.state` 报出，不抢占；`USERPROFILE` 指向服务器 profile，从 `web\tools` 快照运行）；已在运行就复用，`status.web` 读回地址与是否在线。首屏“服务器”面板每 3 秒读 `GET /api/trio`：三实例 PID/角色/席/心跳/build/穿透，名单，两席连接、输入→权威/输入→本地/回执延迟、本席误差与朝向中位数、中转往返与抖动，当前房间、敌人、进房屏障、跨图投票、伤害作用域、席位上下文（服务器探针报出 `seatCtx` 前显示“未提供”），两名访客的隔离计数，锁的持有者与时长。按钮 `reset`、`enter`、`latency`、`mouse`、`reload`、`recover` 走 `POST /api/trio/action`，与 CLI 同一后端；`reload` 由页面取锁（owner `page`，预估 5 分钟，无提醒 chat）、做完即释放，锁被占用时返回 409 并报出持有者与截止时间。
 
 ## 对等性读回
 
@@ -89,7 +108,7 @@
 
 ## 测试
 
-- `tests/trio_lock.ps1`（离线，`H2T_TRIO_FAKE_GAME=1`）：两个并发 reload 只有一个拿到锁、未带 `--owner` 的 reload 被拒、他人不能释放、陈旧锁回收并记录、`trio run` 在命令失败/抛错时释放并传出退出码、并发两个 run 只有一个执行、`--wait` 等到释放、被杀的 run 由下一个取锁者回收；三个角色的插件配置（`serve`/`play`、端口 27780/27781/27782、`guestView`）与 dual 角色不变；三块平铺在工作区内互不重叠。
+- `tests/trio_lock.ps1`（离线，`H2T_TRIO_FAKE_GAME=1`）：两个并发 reload 只有一个拿到锁、未带 `--owner` 的 reload 被拒、他人不能释放、陈旧锁回收并记录、`trio run` 在命令失败/抛错时释放并传出退出码、并发两个 run 只有一个执行、`--wait` 等到释放、被杀的 run 由下一个取锁者回收；缺少 `--expect` 被拒、时长解析、`deadline = 开始 + expect`、只有持有者能 `extend`（超时后从现在算）、到点恰好提醒一次、间隔到了再提醒、延长后到新截止再提醒、发送失败不立即重发、释放后不再提醒、无 chat 不发送、`--wait` 提示带截止时间、陈旧锁不提醒且照旧回收、同一 store 第二个提醒进程退出（注入时钟与发送函数，不真等待）；三个角色的插件配置（`serve`/`play`、端口 27780/27781/27782、`guestView`）与 dual 角色不变；三块平铺在工作区内互不重叠。
 - `tests/test_trio_parity.py`（离线）：合成的三实例文件上，对等时表格完整且判定通过；席 2 误差超限或有持久化写入时只报席 2。
 
 ## 按状态等待（D053）

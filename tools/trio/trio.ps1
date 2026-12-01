@@ -3,7 +3,7 @@
 # server (role serve, seats nobody) and two equal guests (play, guest view)
 # that take seat 1 and seat 2 over loopback TCP, each through its own latency
 # relay. The instances stay running between tasks; a task takes them with
-# `trio run --owner <task> --cmd "..."` (lock.ps1): reload of its checkout's
+# `trio run --owner <task> --expect <duration> --cmd "..."` (lock.ps1): reload of its checkout's
 # src + reset, the command, reset safe, release.
 # Dot-source this file; Invoke-TrioAction returns objects.
 . "$PSScriptRoot/../dual/dual.ps1"
@@ -31,7 +31,7 @@ function Get-TrioRepo {
 
 function Get-TrioInfo {
     $root = Join-Path (Get-TrioStore) 'package'
-    if (!(Test-Path -LiteralPath "$root\trio.json")) { throw 'No trio package. Run trio run --owner <task> --cmd "h2t.ps1 trio prepare <Setup.exe>" first.' }
+    if (!(Test-Path -LiteralPath "$root\trio.json")) { throw 'No trio package. Run trio run --owner <task> --expect 30m --cmd "h2t.ps1 trio prepare <Setup.exe>" first.' }
     return [IO.File]::ReadAllText("$root\trio.json") | ConvertFrom-Json
 }
 
@@ -262,8 +262,9 @@ function Start-Trio($Info) {
         }
     }
     $web = Start-TrioWeb $Info
+    $watch = Start-TrioLockWatch (Get-TrioStore)
     Write-TrioEvent $Info "start freeMB=$($memory.freeMB) started=$(@($started | ForEach-Object { if ($_ -is [string]) { $_ } else { "$($_.name)=$($_.pid)" } }) -join ',')"
-    return [ordered]@{ state = 'running'; memoryBefore = $memory; started = $started; web = $web; tiles = Set-TrioTiles $Info }
+    return [ordered]@{ state = 'running'; memoryBefore = $memory; started = $started; web = $web; lockWatch = $watch; tiles = Set-TrioTiles $Info }
 }
 
 function Stop-Trio($Info) {
@@ -439,9 +440,10 @@ function Get-TrioConfigView($Info) {
 # -------------------------------------------------------------------- run ----
 
 function Invoke-TrioRun([string[]]$Words) {
-    $owner = $null; $wait = 0; $command = $null; $target = 'safe'; $rest = @()
+    $owner = $null; $wait = 0; $command = $null; $target = 'safe'; $rest = @(); $expect = $null
     for ($i = 1; $i -lt $Words.Count; $i++) {
         if ($Words[$i] -ceq '--owner' -and $i + 1 -lt $Words.Count) { $owner = $Words[++$i] }
+        elseif ($Words[$i] -ceq '--expect' -and $i + 1 -lt $Words.Count) { $expect = $Words[++$i] }
         elseif ($Words[$i] -ceq '--wait' -and $i + 1 -lt $Words.Count) { $wait = [int]$Words[++$i] }
         elseif ($Words[$i] -ceq '--cmd' -and $i + 1 -lt $Words.Count) { $command = $Words[++$i] }
         elseif ($Words[$i] -ceq '--reset' -and $i + 1 -lt $Words.Count) { $target = $Words[++$i] }
@@ -449,13 +451,14 @@ function Invoke-TrioRun([string[]]$Words) {
         else { $rest = @($Words | Select-Object -Skip $i); break }
     }
     if (!$command -and $rest.Count) { $command = $rest -join ' ' }
-    if (!$owner -or !$command) { throw 'Use trio run --owner <task> [--wait <seconds>] [--reset safe|<checkpoint>] --cmd "<command line>".' }
+    if (!$owner -or !$command -or !$expect) { throw "Use trio run --owner <task> --expect <duration> [--wait <seconds>] [--reset safe|<checkpoint>] --cmd `"<command line>`"; $($script:TrioLockUsage)." }
     if ($wait -lt 0 -or $wait -gt 7200) { throw '--wait is 0-7200 seconds.' }
+    $expectSeconds = ConvertFrom-TrioDuration $expect
     $store = Get-TrioStore
     $repo = Get-TrioRepo
-    $lock = Enter-TrioLock $store $owner $wait $PID $repo
+    $lock = Enter-TrioLock $store $owner $wait $PID $repo -ExpectSeconds $expectSeconds -Command "trio run: $command"
     $fake = $env:H2T_TRIO_FAKE_GAME -ceq '1'  # offline tests: no game steps (tests/trio_lock.ps1)
-    $result = [ordered]@{ owner = $owner; branch = $lock.branch; commit = $lock.commit; startedAt = $lock.startedAt }
+    $result = [ordered]@{ owner = $owner; branch = $lock.branch; commit = $lock.commit; startedAt = $lock.startedAt; expectSeconds = $expectSeconds; deadline = $lock.deadline }
     $savedLock = $env:H2T_TRIO_LOCK; $savedOwner = $env:H2T_TRIO_OWNER
     try {
         $env:H2T_TRIO_LOCK = $lock.token; $env:H2T_TRIO_OWNER = $owner
@@ -612,7 +615,18 @@ function Invoke-TrioAction([string[]]$Words) {
             catch { if ($before) { [IO.File]::WriteAllText($path, $before) } else { Remove-Item -LiteralPath $path }; throw }
             return [ordered]@{ set = "$($Words[2])=$value"; reload = $reload.state; config = Get-TrioConfigView (Get-TrioInfo) }
         }
-        'lock' { return Get-TrioLockState (Get-TrioStore) }
+        'lock' {
+            if ($Words.Count -eq 1) { return Get-TrioLockState (Get-TrioStore) }
+            # trio lock extend --owner <task> --by <duration>: the holder moves its deadline (lock.ps1).
+            $owner = $null; $by = $null
+            for ($i = 2; $i -lt $Words.Count; $i++) {
+                if ($Words[$i] -ceq '--owner' -and $i + 1 -lt $Words.Count) { $owner = $Words[++$i] }
+                elseif ($Words[$i] -ceq '--by' -and $i + 1 -lt $Words.Count) { $by = $Words[++$i] }
+                else { $owner = $null; break }
+            }
+            if ($Words[1] -cne 'extend' -or !$owner -or !$by) { throw 'Use trio lock | trio lock extend --owner <task> --by <duration, e.g. 15m>.' }
+            return Add-TrioLockTime (Get-TrioStore) $owner (ConvertFrom-TrioDuration $by 10 43200 '--by')
+        }
         'prepare' {
             if ($Words.Count -gt 2) { throw 'Use trio prepare [Setup.exe].' }
             $setup = if ($Words.Count -eq 2) { $Words[1] } else { $env:H2T_DUAL_SETUP }
@@ -649,12 +663,15 @@ function Invoke-TrioAction([string[]]$Words) {
             # D051: a hot reload needs the lock. Inside trio run it holds it; otherwise
             # --owner takes it for the calling shell (the parent of this process) until
             # trio release or until that shell ends (stale, reclaimed by the next taker).
-            $owner = $null; $wait = 0
+            $owner = $null; $wait = 0; $expect = $null
+            $usage = "Use trio reload [--owner <task> --expect <duration> [--wait <seconds>]] (inside trio run: no options); $($script:TrioLockUsage)."
             for ($i = 1; $i -lt $Words.Count; $i++) {
                 if ($Words[$i] -ceq '--owner' -and $i + 1 -lt $Words.Count) { $owner = $Words[++$i] }
                 elseif ($Words[$i] -ceq '--wait' -and $i + 1 -lt $Words.Count) { $wait = [int]$Words[++$i] }
-                else { throw 'Use trio reload [--owner <task> [--wait <seconds>]] (inside trio run: no options).' }
+                elseif ($Words[$i] -ceq '--expect' -and $i + 1 -lt $Words.Count) { $expect = $Words[++$i] }
+                else { throw $usage }
             }
+            if ($owner -and !$expect) { throw $usage }
             $store = Get-TrioStore
             $taken = $null
             if (!(Test-TrioLockToken $store $env:H2T_TRIO_LOCK)) {
@@ -663,7 +680,7 @@ function Invoke-TrioAction([string[]]$Words) {
                 $current = Read-TrioLockFile (Get-TrioLockPath $store)
                 # The same owner reloading again from the same shell keeps its hold.
                 if ($current -and $current.owner -ceq $owner -and [int]$current.pid -eq $parent -and (Test-TrioHolderAlive $current)) { $taken = $current }
-                else { $taken = Enter-TrioLock $store $owner $wait $parent (Get-TrioRepo) }
+                else { $taken = Enter-TrioLock $store $owner $wait $parent (Get-TrioRepo) -ExpectSeconds (ConvertFrom-TrioDuration $expect) -Command 'trio reload --owner: multi-step hold (reload, then commands of the holder shell)' }
             }
             if ($env:H2T_TRIO_FAKE_GAME -ceq '1') {
                 # Offline tests (tests/trio_lock.ps1): no game, the reload just takes time.
@@ -671,7 +688,8 @@ function Invoke-TrioAction([string[]]$Words) {
                 Start-Sleep -Milliseconds ([int]$env:H2T_TRIO_FAKE_RELOAD_MS)
                 $result = [ordered]@{ state = 'fake' }
             } else { $result = Invoke-TrioReload (Get-TrioInfo) }
-            if ($taken) { $result.lock = [ordered]@{ owner = $taken.owner; holderPid = $taken.pid; release = "trio release --owner $($taken.owner)" } }
+            if ($taken) { $result.lock = [ordered]@{ owner = $taken.owner; holderPid = $taken.pid; deadline = $taken.deadline; holderChat = $taken.holderChat
+                extend = "trio lock extend --owner $($taken.owner) --by <duration>"; release = "trio release --owner $($taken.owner)" } }
             return $result
         }
         'release' {
@@ -911,7 +929,7 @@ function Invoke-TrioAction([string[]]$Words) {
             throw 'Use trio record start <label> | trio record stop.'
         }
         default {
-            return [ordered]@{ usage = 'trio run --owner <task> [--wait s] [--reset safe|<cp>] --cmd "<command>" | status | attach | lock | fingerprint | isolation | parity [out.md] | tile ' +
+            return [ordered]@{ usage = 'trio run --owner <task> --expect <duration> [--wait s] [--reset safe|<cp>] --cmd "<command>" | status | attach | lock | lock extend --owner <task> --by <duration> | release --owner <task> | fingerprint | isolation | parity [out.md] | tile ' +
                 '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | reset [safe|<cp>] | checkpoint save <name> | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2] [aim <deg>] ' +
                 '| god <1|2|all> on|off|lock | hurt <1|2> <n> | strike <1|2> <n> [special] | loot <LootName>|none | met <LootName> | godkeep on|off | seatctx on|off|status|clear|integrity [seat] | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
         }
