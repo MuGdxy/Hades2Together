@@ -37,6 +37,8 @@
 --                                 context (its GetTargetId reads that hero)
 --   aggro off                     enemy AI tasks back to the primary context
 --   watch <EffectName>            log ApplyEffect calls of that effect
+--   catch on | off                log (not raise) retail errors raised under a
+--                                 guest context (default off)
 --   clear                         zero counters and logs
 -- Readback: dual-seatctx-state.txt (Ctx.line), events in dual-seatctx.tsv:
 --   branch <t> <seat> DamageHero|DamageEnemy <amount> <ctxSeat>
@@ -45,6 +47,7 @@
 --   grant <t> <seat> <trait> <ok> <count>
 --   view <t> <fn> <ctxSeat>       a D function entered under a guest context (guarded)
 --   save <t> <ctxSeat>            RequestSave under a guest context (guarded)
+--   error <t> <ctxSeat> <message> retail error under a guest context (catch on)
 local Ctx = {}
 
 local WATCH_DEFAULT = "DamageEchoEffect"
@@ -115,6 +118,16 @@ function Ctx.scoped(s, run, hero, f, ...)
   if not results[1] then
     bump(s, "scopeError")
     s.last = tostring(results[2]):sub(1, 160)
+    if s.catch and hero ~= s.primary then
+      -- Live probe (`catch on`): a retail error raised while a guest hero is
+      -- "the hero" is logged, not passed to the engine (Main.lua resume
+      -- asserts; the task is already dead). Which retail code still fails as
+      -- a guest is part of the evidence.
+      bump(s, "caught")
+      Ctx.event(s, ("error\t%.4f\t%d\t%s"):format(s.clock(), seatOf(s, hero),
+        tostring(results[2]):gsub("%s+", " "):sub(1, 240)))
+      return
+    end
     error(results[2], 0)
   end
   return table.unpack(results, 2, results.n)
@@ -408,6 +421,9 @@ function Ctx.command(s, g, game, line)
     s.aggro = tonumber(rest)
     Ctx.applyAggro(s, g)
     return "aggro seat=" .. rest
+  elseif word == "catch" then
+    s.catch = rest == "on"
+    return "catch " .. (s.catch and "on" or "off")
   elseif word == "watch" then
     s.watch[rest] = true
     return "watch " .. rest
@@ -430,8 +446,8 @@ function Ctx.line(s)
   local guests = {}
   for seat, hero in pairs(s.seats) do guests[#guests + 1] = seat .. ":" .. tostring(hero.ObjectId) end
   table.sort(guests)
-  return ("seatctx on=%s bypass=%s aggro=%s guests=%s depth=%d maxDepth=%d events=%d %s handlers=%s%s"):format(
-    tostring(s.on), tostring(s.bypass), tostring(s.aggro or "-"), #guests > 0 and table.concat(guests, ",") or "none",
+  return ("seatctx on=%s catch=%s bypass=%s aggro=%s guests=%s depth=%d maxDepth=%d events=%d %s handlers=%s%s"):format(
+    tostring(s.on), tostring(s.catch == true), tostring(s.bypass), tostring(s.aggro or "-"), #guests > 0 and table.concat(guests, ",") or "none",
     s.depth, s.maxDepth, s.events, table.concat(parts, " "), #handlers > 0 and table.concat(handlers, ",") or "none",
     s.last and (" last=" .. tostring(s.last):gsub("%s", "_")) or "")
 end

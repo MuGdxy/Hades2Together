@@ -211,6 +211,12 @@ eq(saw.hud, host, "UpdateHealthUI runs as the window's own hero")
 local ok = pcall(stock.dispatch, function() error("boom") end, { Victim = guest })
 eq(ok, false, "error re-raised")
 eq(stock.CurrentRun.Hero, host, "primary restored after an error")
+-- `catch on` (live probe): the same error under a guest context is logged.
+s.catch = true
+eq(pcall(stock.dispatch, function() error("boom2") end, { Victim = guest }), true, "catch: not raised")
+eq(stock.CurrentRun.Hero, host, "catch: primary restored")
+assert(events[#events]:match("^error	.*	2	.*boom2"), events[#events])
+s.catch = false
 -- A parked guest task whose seat left resumes as the primary hero.
 seen = {}
 stock.dispatch(function() stock.wait(0.1); record("orphan") end, { Victim = guest })
@@ -240,7 +246,7 @@ local offUs, onUs = bench(false), bench(true)
 s.on = false
 local line = Ctx.line(s)
 print(line)
-for _, key in ipairs({ "leak=1", "scopeError=1", "staleContext=1", "saveGuard=1", "viewGuard=1" }) do
+for _, key in ipairs({ "leak=1", "scopeError=2", "caught=1", "staleContext=1", "saveGuard=1", "viewGuard=1" }) do
   assert(line:find(key, 1, true), "expected " .. key .. " in " .. line)
 end
 assert(not line:find("foreignWrite", 1, true), "no CurrentRun.Hero assignment inside a scope")
