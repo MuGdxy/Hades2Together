@@ -4,6 +4,8 @@ import = function(path) return require((path:gsub("%.lua$", ""):gsub("/", ".")))
 
 local Campaign = dofile("tools/stages/campaign-actions.lua")
 local Game = import("hack/game.lua")
+-- D029: the campaign authority ships only in stage packages.
+Game.InstallStageAuthority(dofile("tools/stages/campaign-authority.lua"))
 local Session = import("protocol/session.lua")
 local session = Session.new("serve")
 for i = 1, 4 do assert(Session.join(session, "Player" .. i, i)) end

@@ -361,6 +361,8 @@ if ($stockActions) {
     if ($Stage -eq 'Campaign') {
         Copy-Item -LiteralPath "$PSScriptRoot/stages/campaign-boot.lua" -Destination "$plugin/hack/campaign_boot.lua"
     }
+    # D029: the campaign and Guardian authority is stage-only and never ships in src/.
+    Copy-Item -LiteralPath "$PSScriptRoot/stages/campaign-authority.lua" -Destination "$plugin/hack/campaign_authority.lua"
     $adapter = "$PSScriptRoot/stages/campaign-actions.lua"
     if (Test-Path -LiteralPath $adapter -PathType Leaf) {
         Copy-Item -LiteralPath $adapter -Destination "$plugin/hack/campaign_actions.lua"
@@ -395,6 +397,7 @@ $(if ($Stage -eq 'Campaign') { "config.stageWorldId = `"$([Guid]::NewGuid().ToSt
 $(if ($guardianPreset) { "config.stageGuardian = { name = `"$Guardian`", encounter = `"$($guardianPreset.Encounter)`" }" })
 $(if ($Cauldron) { 'config.stageCauldron = true' })
 $(if ($killPlayer) { 'config.stageKillPlayer = true' })
+$(if ($stockActions) { 'config.stageCampaignAuthority = true' })
 return config
 "@
 [IO.File]::WriteAllText("$plugin/config.lua", $authorityConfig)

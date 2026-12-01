@@ -3,6 +3,8 @@ package.path = "./src/?.lua;" .. package.path
 import = function(path) return require((path:gsub("%.lua$", ""):gsub("/", "."))) end
 local Campaign = dofile("tools/stages/campaign-actions.lua")
 local Game = import("hack/game.lua")
+-- D029: the campaign authority ships only in stage packages.
+Game.InstallStageAuthority(dofile("tools/stages/campaign-authority.lua"))
 local Session = import("protocol/session.lua")
 local PrimaryDown = import("hack/primary_down.lua")
 
