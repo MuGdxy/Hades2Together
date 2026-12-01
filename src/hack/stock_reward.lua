@@ -134,7 +134,10 @@ function Reward.list(game, seat)
     end
     local screen = openMenu(g)
     if screen then
-      add("menu source=" .. tostring(screen.Source and screen.Source.Name))
+      -- input=ready once the stock HandleScreenInput waits on this screen and
+      -- input is allowed (a press before that is not taken: menu opening).
+      local ready = g.HasWaitUntil("ScreenInput" .. screen.Name) and g.IsInputAllowed({})
+      add("menu source=" .. tostring(screen.Source and screen.Source.Name) .. " input=" .. (ready and "ready" or "waiting"))
       for _, row in ipairs(menuRows(g, screen)) do
         add(("option name=%s rarity=%s%s%s"):format(row.name, tostring(row.rarity),
           row.blocked and " blocked=true" or "", row.replaces and (" replaces=" .. tostring(row.replaces)) or ""))

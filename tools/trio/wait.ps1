@@ -90,7 +90,9 @@ function Test-TrioCondition($Info, [string]$Kind, [string]$Arg, $Start) {
         }
         'menu' {
             $list = Invoke-TrioRewardList $Info ([int]$Arg)
-            $open = @($list.rows | Where-Object { $_ -cmatch '\A(menu source=|option name=)' }).Count -gt 0
+            # The primary's stock menu takes a choice once it reports input=ready (stock_reward.lua).
+            $open = @($list.rows | Where-Object { $_ -cmatch '\A(menu source=|option name=)' }).Count -gt 0 -and
+                @($list.rows | Where-Object { $_ -cmatch '\Amenu source=.* input=waiting' }).Count -eq 0
             return @($open, ($list.rows -join '; '))
         }
     }

@@ -291,6 +291,7 @@ listed = cli("reward list 1")
 local screen = g.ScreenAnchors.ChoiceScreen
 assert(screen and g.ActiveScreens[screen.Name] == screen and screen.Source == reward and screen.KeepOpen)
 assert(g.HasWaitUntil("ScreenInput" .. screen.Name), "stock HandleScreenInput is not waiting")
+assert(listed:find("menu source=" .. pool .. " input=ready", 1, true), "menu not reported ready for input")
 assert(not g.IsUseable({ Id = reward.ObjectId }), "HandleLootPickup leaves the object useable")
 local picked = screen.UpgradeButtons[1]
 local option, rarity = picked.Data.Name, picked.Data.Rarity

@@ -110,7 +110,7 @@
 | `barrier=<phase>` | 服务器 `status.txt` 的 `roomSync phase`（`running`、`waiting` 等） |
 | `cleared` | 遭遇完成（`encounterDone=true`） |
 | `reward` | `reward list 1` 中第一行 `reward id=`，返回该 id |
-| `menu <席>` | `reward list <席>` 出现 `menu source=`（席 1 原版菜单）或 `option name=`（访客席份额已打开） |
+| `menu <席>` | `reward list <席>` 出现 `menu source=… input=ready`（席 1 原版菜单已在等输入且允许输入；`input=waiting` 时按下不被接受）或 `option name=`（访客席份额已打开） |
 | `door=unlocked` | `exitsUnlocked=true` |
 | `dialogue=idle` / `dialogue=playing` | 服务器探针 `dual-dialogue.txt`：原版 `PlayingTextLines`（NarrativeLogic.lua:243/302）为 false / true；行内带最近一次 `PlayTextLines` 的 `textLines.Name`、状态变化的 tick 和累计次数。领奖：`reward take` → `wait dialogue=playing --timeout 5`（未播放则超时，记为无对话）→ `wait dialogue=idle` → `wait menu <席> --timeout 5` |
 | `seat-ready <席>` | `roomSync ready=` 含该席 |

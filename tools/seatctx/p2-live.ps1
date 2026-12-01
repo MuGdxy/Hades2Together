@@ -20,8 +20,12 @@ $utf8 = New-Object Text.UTF8Encoding $false
 function Note([string]$Text) { [IO.File]::AppendAllText($log, "$Text`n", $utf8); Write-Host $Text }
 
 function Trio([string[]]$Words) {
+    # A failing trio command writes its error (Write-Error): keep it in the log.
+    $ErrorActionPreference = 'Continue'
     $text = (& "$Repo\tools\h2t.ps1" trio @Words 2>&1 | Out-String)
     $code = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if (!$code -and $text -cmatch 'WriteErrorException') { $code = 1 }
     Note ("``trio $($Words -join ' ')``  exit=$code`n``````json`n$($text.Trim())`n``````")
     if ($code) { throw "trio $($Words -join ' ') failed: $text" }
     try { return $text | ConvertFrom-Json } catch { return $text }
