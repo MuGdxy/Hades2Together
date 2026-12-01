@@ -61,6 +61,7 @@ g.SpawnUnit, g.SpawnObstacle = spawn, spawn
 g.Destroy = function(args) objects[args.Id] = nil end
 g.Teleport = function(args) objects[args.Id].X, objects[args.Id].Y = args.OffsetX, args.OffsetY end
 g.SetAngle = function(args) objects[args.Id].angle = args.Angle end
+g.SetGoalAngle = g.SetAngle
 g.SetAnimation = function(args) setAnimation[#setAnimation + 1] = args.Name; objects[args.DestinationId].clip = args.Name end
 g.GetName = function(args) return objects[args.Id] and objects[args.Id].name end
 g.GetLocation = function(args) local o = objects[args.Id]; return o and { X = o.X, Y = o.Y } end

@@ -197,7 +197,8 @@ local function world()
     local o = objects[args.Id]
     o.X, o.Y, o.teleports = args.OffsetX, args.OffsetY, (o.teleports or 0) + 1
   end
-  g.SetAngle = function(args) objects[args.Id].angle = args.Angle end
+  g.SetAngle = function(args) assert(objects[args.Id].kind ~= "unit", "SetAngle on a unit"); objects[args.Id].angle = args.Angle end
+  g.SetGoalAngle = function(args) assert(args.CompleteAngle); objects[args.Id].angle = args.Angle end
   g.SetAnimation = function(args)
     objects[args.DestinationId].animation = args.Name
     calls.SetAnimation[#calls.SetAnimation + 1] = args.DestinationId .. ":" .. args.Name
@@ -301,6 +302,21 @@ test("puppets keep their Thing per entity key, rebuild on a new key or room inst
   if g.objects[kept] == nil then error("destroyed a possibly reused id after map load") end
 end)
 
+test("a unit Thing moved or turned by its own clip is put back on the authority pose", function()
+  local g, view = world(), View.new()
+  local still = { brawler("7:9", 100, 200, 90) }
+  drive(view, g, { snap(1, 10.0, 7, still), snap(2, 10.05, 7, still) }, 100.2)
+  local o = g.objects[view.puppets.byKey["7:9"].id]
+  g.GetAngle = function(args) return g.objects[args.Id].angle end
+  o.X, o.angle = 175, 255 -- the attack clip lunged and turned the Thing
+  drive(view, g, { snap(3, 10.10, 7, still) }, 100.25)
+  eq(o.X, 100); eq(o.Y, 200); eq(o.angle, 90)
+  eq(view.puppets.corrections, 1)
+  local teleports = o.teleports
+  drive(view, g, { snap(4, 10.15, 7, still) }, 100.30)
+  eq(o.teleports, teleports, "no teleport while the Thing stays on the pose")
+end)
+
 -- -------------------------------------------------------- interpolation ----
 
 test("interpolation trails two periods and blends position and shortest angle", function()
@@ -311,7 +327,7 @@ test("interpolation trails two periods and blends position and shortest angle", 
     snap(12, 10.10, 7, { brawler("7:9", 200, -80, 30) }),
   }
   drive(view, g, snaps, 100.125)
-  near(view.offset, -90, "clock offset")
+  near(View.authorityNow(view, 100.125), 10.125, "authority clock")
   near(View.period(view), 0.05, "period")
   near(view.renderTime, 10.025, "render time")
   near(view.delay, 0.075, "delay behind the newest snapshot")
@@ -325,6 +341,18 @@ test("interpolation trails two periods and blends position and shortest angle", 
   near(o.X, 200); near(o.Y, -80)
   -- A late (older) snapshot is ignored.
   eq(View.snapshot(view, snap(11, 10.05, 7, { brawler("7:9", 999, 999, 0) }), 101), nil)
+end)
+
+test("authority time running faster than the wall keeps two periods of buffer", function()
+  local g, view = world(), View.new()
+  local ents = { brawler("7:9", 0, 0, 0) }
+  -- 20 Hz on the wall, 0.0556 s of authority game time per step (rate 1.112).
+  for i = 0, 30 do View.snapshot(view, snap(100 + i, 10 + i * 0.0556, 7, ents), 50 + i * 0.05) end
+  near(view.rate, 0.0556 / 0.05, "rate")
+  local now = 50 + 30 * 0.05 + 0.02
+  View.update(view, g, now, 2, 40000, "F_Combat01")
+  near(view.delay, 2 * 0.0556 - 0.02 * view.rate, "delay in authority seconds")
+  eq(view.starved, nil, "never ran past the newest snapshot")
 end)
 
 test("the local hero is aligned once per room instance, then only its deviation is recorded", function()

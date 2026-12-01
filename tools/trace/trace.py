@@ -449,8 +449,17 @@ def check(args) -> int:
     render_tick = float(status["view"]["renderTick"])
     seat = header["seat"]
     current = [s for s in snaps if s["time"] <= render_time][-1]
-    clips, live = {}, {}
+    clips, live, moving = {}, {}, {}
+    # The view's rule (client/view.lua): an anim event sets the clip; a hero's
+    # authority velocity switching between moving and still sets Run/Idle.
     for _, _, msg in records:
+        if msg.get("t") == "snap2" and msg.get("room") and msg["time"] <= current["time"]:
+            for ent in msg["ents"]:
+                if ent["c"] == "hero":
+                    now = (ent.get("vx") or 0) != 0 or (ent.get("vy") or 0) != 0
+                    if moving.get(ent["k"]) != now:
+                        moving[ent["k"]] = now
+                        clips[ent["k"]] = "MelinoeRun" if now else "MelinoeIdle"
         if msg.get("t") != "ev2" or msg["tick"] > render_tick:
             continue
         for ev in msg["list"]:

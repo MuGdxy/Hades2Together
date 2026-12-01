@@ -190,14 +190,36 @@ local function angleDifference(a, b)
   return math.abs((a - b + 180) % 360 - 180)
 end
 
+-- A unit's own animation can move or turn its Thing (root motion of an
+-- attack, a turn in a clip). Units are therefore compared with the engine.
+local function drifted(g, p, x, y, angle)
+  if p.c ~= "unit" or not p.x then return false, false end
+  local gx, gy = Puppet.location(g, p)
+  local moved = gx ~= nil and x ~= nil and (math.abs(gx - x) > 0.5 or math.abs(gy - y) > 0.5)
+  local turned = false
+  if angle and type(g.GetAngle) == "function" then
+    local ok, ga = pcall(g.GetAngle, { Id = p.id })
+    turned = ok and type(ga) == "number" and math.abs((ga - angle + 180) % 360 - 180) > 0.5
+  end
+  return moved, turned
+end
+
 function Puppet.place(state, g, p, x, y, angle)
   if p.native then return end
+  local moved, turned = drifted(g, p, x, y, angle)
+  if moved then p.x = nil; state.corrections = (state.corrections or 0) + 1 end
+  if turned then p.a = nil end
   if x and y and (not p.x or math.abs(p.x - x) > 0.01 or math.abs(p.y - y) > 0.01) then
     g.Teleport({ Id = p.id, OffsetX = x, OffsetY = y })
     p.x, p.y = x, y
   end
   if angle and (not p.a or angleDifference(p.a, angle) > 0.01) then
-    g.SetAngle({ Id = p.id, Angle = angle })
+    if p.c == "unit" then
+      -- A unit turns toward its goal angle; SetAngle alone is overridden.
+      g.SetGoalAngle({ Id = p.id, Angle = angle, CompleteAngle = true })
+    else
+      g.SetAngle({ Id = p.id, Angle = angle })
+    end
     p.a = angle
   end
 end
@@ -324,8 +346,8 @@ function Puppet.lines(state, g, lines)
   local keys = {}
   for k in pairs(state.byKey) do keys[#keys + 1] = k end
   table.sort(keys)
-  lines[#lines + 1] = ("puppets count=%d spawned=%d destroyed=%d rebuilds=%d inst=%s"):format(
-    #keys, state.spawned, state.destroyed, state.rebuilds, tostring(state.inst))
+  lines[#lines + 1] = ("puppets count=%d spawned=%d destroyed=%d rebuilds=%d inst=%s corrections=%d"):format(
+    #keys, state.spawned, state.destroyed, state.rebuilds, tostring(state.inst), state.corrections or 0)
   for _, k in ipairs(keys) do
     local p = state.byKey[k]
     local r = Puppet.readback(g, p)

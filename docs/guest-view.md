@@ -50,3 +50,17 @@
 控制页“访客视图回放（测试工具）”面板：回放轨迹 / 状态 / 截图，调用同一后端（`GET /api/view`、`POST /api/view/action?op=replay&trace=…|op=capture&label=…`）。
 
 回放走访客真实的 `tcp.lua` → `connection.lua` 路径；`tests/guest_trace.lua` 离线做同样的事（合成轨迹 → 帧字节 → 假 socket → `Client:poll` → `View.update`）。
+
+## 实机得到的约束（2026-12-01）
+
+- `SetInvulnerable` 只能对单位调用：对 `BlankObstacle` 调用时零售引擎在 `Thing::RunScriptAction` 访问冲突退出。障碍物木偶不受伤害，不需要它。
+- 单位木偶的朝向用 `SetGoalAngle({ CompleteAngle = true })`；`SetAngle` 对未经 setup 的单位不生效（读回 `GetAngle` 不变）。障碍物（英雄木偶、弹体、奖励）用 `SetAngle`。
+- 单位自己的片段会带根运动或转身（Brawler 的攻击前冲约 75 单位）。视图每帧比对单位 Thing 的 `GetLocation/GetAngle`，偏离权威姿态超过 0.5 就拉回（状态行 `corrections`）。
+- 权威 `time` 是游戏时间，不与墙钟同速。视图用最近 20 份到达估计“权威秒/本地秒”的速率，渲染时刻 = 最少延迟的到达外推 − 2 个周期，且不超过最新快照（不外推，`starved` 计数）。
+- `GetThingDataValue(Graphic)` 读到的是 Thing 的默认图形（英雄木偶为 `Blank`，Brawler 恒为 `Enemy_Brawler_Idle`），不随 `SetAnimation` 变化；当前片段只能读视图自己的记录。
+- `StartFrameFraction`、`StartFrame`、`SpeedMultiplier` 传给角色 `SetAnimation` 都不报错；截图上看不出 `StartFrameFraction`/`StartFrame` 的效果（同参数多次结果不一），按“没有可用 seek”处理。
+- 热更新时 `client/play.lua` 与 `client/connection.lua` 不重载（`Play` 在启动时创建），连接仍用旧的 `view.lua` 写缓冲；改了 `view.lua` 要重连（重启访客或重新回放）。
+
+## 验收读回（D038）
+
+`view check <trace> [view-status.txt]` 用状态文件里的渲染时刻，把每个木偶的引擎读回（`GetLocation`、`GetAngle`、`IdExists`）与轨迹在同一时刻的插值比较，并核对片段（anim 事件 + 他席英雄速度切换规则）、对象状态（门 locked/unlocked、奖励 present、可破坏物 intact/broken）和在场弹体集合。位置误差 > 1 或角度误差 > 1° 即失败。截图只作附件。

@@ -15,7 +15,7 @@ local function finite(value)
   return type(value) == "number" and value == value and math.abs(value) < math.huge
 end
 
-local View = { VERSION = Messages.VIEW, DELAY_PERIODS = 2, DEFAULT_PERIOD = 0.05, KEEP = 40, MAX_EVENTS = 8192 }
+local View = { VERSION = Messages.VIEW, DELAY_PERIODS = 2, DEFAULT_PERIOD = 0.05, KEEP = 40, MAX_EVENTS = 8192, OFFSET_WINDOW = 20 }
 
 -- Messages.validSnap2 plus what only the seat's client knows: ack and hud
 -- have one entry per seat of this session, entity keys are unique within a
@@ -46,6 +46,7 @@ end
 -- Drops the buffered stream (a reconnect); puppets stay until the next room.
 function View.reset(view)
   view.snaps, view.events, view.offset, view.lastTime, view.alignedInst = {}, {}, nil, nil, nil
+  view.arrivals, view.rate = nil, nil
 end
 
 local function index(snap)
@@ -94,9 +95,17 @@ function View.snapshot(view, msg, now)
   snaps[#snaps + 1] = index(msg)
   if #snaps > View.KEEP then table.remove(snaps, 1) end
   view.received = view.received + 1
-  -- The least delayed snapshot defines the local -> authority clock offset.
-  local offset = msg.time - now
-  if not view.offset or offset > view.offset then view.offset = offset end
+  -- Clock: the last OFFSET_WINDOW arrivals give the rate of authority time
+  -- per local second (game time can run faster or slower than the wall) and
+  -- the least delayed arrival anchors it.
+  local window = view.arrivals or {}
+  view.arrivals = window
+  window[#window + 1] = { now = now, time = msg.time }
+  if #window > View.OFFSET_WINDOW then table.remove(window, 1) end
+  local first, last = window[1], window[#window]
+  view.rate = 1
+  if last.now - first.now > 0.2 and last.time > first.time then view.rate = (last.time - first.time) / (last.now - first.now) end
+  view.offset = true
   return true
 end
 
@@ -118,9 +127,25 @@ function View.period(view)
   return gaps[math.floor((#gaps + 1) / 2)]
 end
 
+-- Never past the newest snapshot: without data the view holds, it does not guess.
+function View.authorityNow(view, now)
+  local best
+  for _, arrival in ipairs(view.arrivals or {}) do
+    local t = arrival.time + (now - arrival.now) * view.rate
+    if not best or t > best then best = t end
+  end
+  return best
+end
+
 function View.renderTime(view, now)
-  if not view.offset then return nil end
-  return now + view.offset - View.DELAY_PERIODS * View.period(view)
+  if not view.offset or not view.arrivals then return nil end
+  local t = View.authorityNow(view, now) - View.DELAY_PERIODS * View.period(view)
+  local newest = view.snaps[#view.snaps]
+  if newest and t > newest.time then
+    view.starved = (view.starved or 0) + 1
+    t = newest.time
+  end
+  return t
 end
 
 -- The snapshot pair around time t: a.time <= t <= b.time, or the newest one.
@@ -253,10 +278,15 @@ function View.update(view, g, now, seat, heroId, localRoom)
         local x, y, angle = View.sample(a, b, f, ent.k)
         Puppet.place(puppets, g, p, x, y, angle)
         if ent.c == "obj" then Puppet.objectState(puppets, g, p, ent.st) end
-        if ent.c == "hero" and not p.animEvent then
-          -- No anim event for this hero yet: the authority velocity picks the clip.
+        if ent.c == "hero" then
+          -- Hero locomotion is engine driven and has no Lua anim event: when the
+          -- authority velocity starts or stops, Run/Idle follows. An anim event
+          -- in between (an attack, a hit) keeps its clip until the next change.
           local moving = (ent.vx or 0) ~= 0 or (ent.vy or 0) ~= 0
-          Puppet.anim(puppets, g, p, moving and "MelinoeRun" or "MelinoeIdle")
+          if p.moving ~= moving then
+            p.moving = moving
+            Puppet.anim(puppets, g, p, moving and "MelinoeRun" or "MelinoeIdle")
+          end
         end
         local pending = view.pendingClip and view.pendingClip[ent.k]
         if pending then
@@ -278,8 +308,8 @@ end
 
 function View.lines(view, g, lines)
   local newest = view.snaps[#view.snaps]
-  lines[#lines + 1] = ("view received=%d buffered=%d played=%d queued=%d period=%.4f delay=%s renderTime=%s renderTick=%s newestTick=%s room=%s inst=%s mismatch=%s"):format(
-    view.received, #view.snaps, view.played, #view.events, View.period(view),
+  lines[#lines + 1] = ("view rate=%.4f starved=%d received=%d buffered=%d played=%d queued=%d period=%.4f delay=%s renderTime=%s renderTick=%s newestTick=%s room=%s inst=%s mismatch=%s"):format(
+    view.rate or 1, view.starved or 0, view.received, #view.snaps, view.played, #view.events, View.period(view),
     view.delay and ("%.4f"):format(view.delay) or "none",
     view.renderTime and ("%.4f"):format(view.renderTime) or "none",
     view.renderTick and ("%.2f"):format(view.renderTick) or "none",
