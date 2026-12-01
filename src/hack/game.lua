@@ -5,6 +5,7 @@ local GuestInput = import("hack/guest_input.lua")
 local HubRewards = import("dev/hub_rewards.lua")
 local GuestSplash = import("hack/guest_splash.lua")
 local SeatScope = import("hack/seat_scope.lua")
+local SeatContext = import("hack/seat_context.lua")
 local HostInput = import("hack/host_input.lua")
 local Aim = import("hack/aim.lua")
 local HubRoom = import("hack/hub_room.lua")
@@ -1628,6 +1629,7 @@ function Game:Step(dt, tick)
   GuestInput.check(self)
   PrimaryDown.update(self, rom.game)
   HubGarden.update(self, rom.game)
+  if self.session and Session.isAuthority(self.session) then self:RefreshSeatContext() end
   if not self.playing or not self.script then
     return
   end
@@ -1872,6 +1874,8 @@ function Game:GuestSeatOf(unit)
 end
 
 function Game:SeatDamageMultipliers(original, attacker, victim, ...)
+  -- The seat context (hack/seat_context.lua) owns the switch while it is on.
+  if self:SeatContextYield("seatScope") then return original(attacker, victim, ...) end
   local g = rom.game
   local run = g.CurrentRun
   local primary = type(run) == "table" and run.Hero
@@ -1895,6 +1899,83 @@ function Game:InstallSeatScope()
   g.CalculateDamageMultipliers = function(...) return self:SeatDamageMultipliers(original, ...) end
 end
 
+-- Seat context (D047 P1, hack/seat_context.lua). Authority only; the state
+-- lives on this instance and survives a reload (the wrappers call the newest
+-- module). config.seatContext = "off" | "on" is the start mode; the control
+-- queue switches it (seatctx on|off|status).
+function Game:SeatContext()
+  if not self.seatContext then
+    self.seatContext = SeatContext.new(config and config.seatContext or "off",
+      config and config.seatContextRepresentative or "lowest-live")
+  end
+  self.seatContext.module = SeatContext
+  return self.seatContext
+end
+
+-- True when the seat context is on: the per-symptom patch named `which`
+-- (seatScope, guestSplash) passes straight through and is counted.
+function Game:SeatContextYield(which)
+  local s = self.seatContext
+  if not SeatContext.active(s) then return false end
+  s.n["yield:" .. which] = (s.n["yield:" .. which] or 0) + 1
+  return true
+end
+
+-- Once per step, outside every task: the seat heroes of this room.
+function Game:RefreshSeatContext()
+  local s = self.seatContext
+  if not s or not s.installed then return end
+  SeatContext.repair(s, rom.game)
+  local bound = {}
+  for seat in pairs(GuestInput.states(self)) do
+    local unit = self:BoundGuestUnit(seat)
+    if type(unit) == "table" then bound[seat] = unit end
+  end
+  SeatContext.refresh(s, rom.game, self.hostSeat, bound)
+end
+
+-- The primary hero table whatever the running task's seat (tools, status).
+function Game:PrimaryHero()
+  return SeatContext.primaryHero(self.seatContext, rom.game)
+end
+
+function Game:SeatContextLines()
+  return SeatContext.lines(self:SeatContext())
+end
+
+-- Console: seatctx on|off|status | seatctx representative lowest-live|<seat>
+-- | seatctx clear [req=<token>].
+function Game:SeatContextCommand(words)
+  local req = words[#words] and words[#words]:match("^req=([%w_%-]+)$")
+  local n = req and #words - 1 or #words
+  local tail = req and (" req=" .. req) or ""
+  local s = self:SeatContext()
+  local function reply(head)
+    local out = { head .. tail }
+    for _, line in ipairs(SeatContext.lines(s)) do out[#out + 1] = "  " .. line end
+    return table.concat(out, "\n")
+  end
+  local verb = words[2]
+  if not self.session or not Session.isAuthority(self.session) then return "ERR seatctx requires the authority" .. tail end
+  if (verb == "on" or verb == "off") and n == 2 then
+    local ok, why = SeatContext.setMode(s, rom.game, verb)
+    if not ok then return reply("ERR seatctx " .. verb .. " " .. tostring(why)) end
+    self:RefreshSeatContext()
+    return reply("OK seatctx " .. verb)
+  elseif verb == "status" and n == 2 then
+    return reply("OK seatctx status")
+  elseif verb == "clear" and n == 2 then
+    SeatContext.clear(s)
+    return reply("OK seatctx clear")
+  elseif verb == "representative" and n == 3 then
+    local ok, why = SeatContext.setRepresentative(s, words[3])
+    if not ok then return reply("ERR seatctx representative " .. tostring(why)) end
+    self:RefreshSeatContext()
+    return reply("OK seatctx representative " .. words[3])
+  end
+  return "ERR usage: seatctx on | off | status | clear | representative lowest-live|<seat>" .. tail
+end
+
 function Game:Install()
   self:InstallQuestHooks()
   self:InstallHubObserver()
@@ -1908,13 +1989,19 @@ function Game:Install()
       self.roomRewardObserver = true
     end
   end
-  if self.session and Session.isAuthority(self.session) then self:InstallSeatScope() end
+  if self.session and Session.isAuthority(self.session) then
+    self:InstallSeatScope()
+    local s = self:SeatContext()
+    -- Start mode "on" (config): install once the retail scheduler exists.
+    if s.mode == "on" and not s.installed and SeatContext.install(s, rom.game) then self:RefreshSeatContext() end
+  end
   if self.session and Session.isAuthority(self.session) and not self.guestSplashInstalled then
     local g = rom.game
     local original = g.CheckOnDamagedPowers
     if type(original) == "function" then
       g.CheckOnDamagedPowers = function(victim, attacker, args, ...)
-        if not attacker or attacker == g.CurrentRun.Hero or not attacker.TraitDictionary then
+        if self:SeatContextYield("guestSplash") or not attacker or attacker == g.CurrentRun.Hero
+          or not attacker.TraitDictionary then
           return original(victim, attacker, args, ...)
         end
         local results = table.pack(original(victim, attacker, args, ...))

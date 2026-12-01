@@ -1,0 +1,480 @@
+-- Seat context product module (src/hack/seat_context.lua, D047 P1) against
+-- the installed retail scheduler, damage and boon rules: Main.lua's thread /
+-- dispatch / resume / wait / notify / update, CombatLogic's Damage /
+-- DamageHero / DamageEnemy / CheckInvulnerabilityFrameTrigger /
+-- CalculateDamageMultipliers, PowersLogic's CheckOnDamagedPowers and the
+-- Poseidon boon data run unchanged; only engine leaves are fixtures. H2T is
+-- the real hack/game.lua install (seat_scope, guest_splash, the seat context
+-- wiring and its console command).
+--   arg[1] = installed Content/Scripts
+local scripts = assert(arg[1], "pass the installed Content/Scripts directory")
+local function noop() end
+local loading = true
+local function auto() return setmetatable({}, { __index = function(t, k) local v = auto(); rawset(t, k, v); return v end }) end
+local stock = setmetatable({}, { __index = function(t, key)
+  if key:match("^On%u") then return noop end -- engine trigger registration
+  if _G[key] ~= nil then return _G[key] end
+  if loading and key:match("^%u") then local v = auto(); rawset(t, key, v); return v end
+end })
+stock._G, stock.Import = stock, noop
+stock.Color = setmetatable({}, { __index = function() return {} end })
+stock.TraitData, stock.TraitSetData, stock.LootData = {}, {}, { TrialUpgrade = { PermanentTraits = {} } }
+stock.ToLookup = function(list)
+  local lookup = {}
+  for _, value in ipairs(list) do lookup[value] = true end
+  return lookup
+end
+for _, script in ipairs({ "UtilityLogic", "EventLogic", "WeaponSets", "WeaponLogic", "TraitLogic", "TraitData",
+    "TraitData_Poseidon", "CombatLogic", "PowersLogic", "RunLogic", "HeroData", "EnemyData", "EnemyData_Brawler",
+    "Main" }) do
+  assert(loadfile(scripts .. "/" .. script .. ".lua", "t", stock))()
+end
+loading = false
+
+-- Engine / presentation leaves.
+stock.MetaUpgradeData = { EnemyDamageShrineUpgrade = { ChangeValue = 1 } }
+stock.ConfigOptionCache = { DamageMultiplier = 1.0, DamageTakenMultiplier = 1.0 }
+stock.SessionState = { MapLoads = 1, GlobalCooldowns = {}, GlobalCounts = {} }
+stock.SessionMapState = { FirstHitRecord = {}, ExProjectileIds = {}, DashVolleys = {}, AmmoVolleys = {},
+  PulseAmmoVolleys = {}, SummonFirstHitRecord = {}, ConsecutiveMoonBeamHits = {}, LobGunSpecialHits = {},
+  DoubleStrikeProjectiles = {}, ElapsedTimeMultiplierIgnores = {}, PresentationQueue = {}, DestroyRequests = {},
+  ChargeStageManaSpend = {} }
+stock.MapState = { SpellSummons = {} }
+stock.GameState = { DamageDealtByHeroRecord = {}, DamageDealtByEnemiesRecord = {},
+  DamageDealtByCharmedEnemiesRecord = {}, WeaponsUnlocked = {}, WeaponsTouched = {} }
+stock.ScreenState = { ActiveObjectives = {} }
+stock.FrameState, stock.ActiveScreens = {}, {}
+stock.WeaponData = { WeaponStaffSwing = { Name = "WeaponStaffSwing" }, WeaponStaffBall = { Name = "WeaponStaffBall" } }
+stock.ProjectileData = { ProjectileStaffSwing1 = { Name = "ProjectileStaffSwing1" },
+  BrawlerPunch = { Name = "BrawlerPunch" }, ProjectileStaffBall = { Name = "ProjectileStaffBall" } }
+stock.EffectData = {}
+stock.WeaponSetLookups = { HeroSpellWeapons = {} }
+stock.FieldLootData = {}
+stock.RandomChance = function() return false end -- crit / double damage off: deterministic
+for _, name in ipairs({ "GenericDamagePresentation", "CreateHealthBar", "UpdateHealthBar", "SetAnimation",
+    "BlockedDamageInvulnerablePresentation", "CalculateManaGain", "CancelFishing",
+    "Kill", "Shake", "PlaySound", "CreateAnimation", "InvulnerabilityFramePresentationStart",
+    "InvulnerabilityFramePresentationEnd", "PlayVoiceLines", "HeroDamagePresentation", "draw", "DebugPrint",
+    "MarkObjectiveFailed", "DebugAssert", "UpdateTimers", "ValidateCheckpoint", "SpecialHitPresentation",
+    "DamagePresentation", "PerfectClearObjectiveFailedPresentation", "CheckLastStand" }) do
+  stock[name] = noop
+end
+stock.IsScreenOpen = function() return false end
+stock.AddLinkedWeapons = function(list) return list end
+stock.TraitElementData = rawget(stock, "TraitElementData") or {}
+stock.TraitRarityData = rawget(stock, "TraitRarityData") or { RarityValues = {} }
+stock.IsCharmed = function() return false end
+local engineInvulnerable = {}
+stock.SetInvulnerable = function(args) engineInvulnerable[args.Id] = true end
+stock.SetVulnerable = function(args) engineInvulnerable[args.Id] = nil end
+local shots = {}
+stock.CreateProjectileFromUnit = function(args) shots[#shots + 1] = args end
+-- Retail RequestSave / UpdateHealthUI leaves: record which hero they saw.
+local saw = {}
+stock.RequestSave = function() saw.save = stock.CurrentRun.Hero end
+stock.UpdateHealthUI = function() saw.hud = stock.CurrentRun.Hero end
+
+local host = stock.CreateNewHero(nil, { WeaponName = stock.HeroData.DefaultWeapon })
+local guest = stock.CreateNewHero(nil, { WeaponName = stock.HeroData.DefaultWeapon })
+host.ObjectId, guest.ObjectId = 40000, 1000002
+for _, hero in ipairs({ host, guest }) do hero.MaxHealth, hero.Health = 100, 100 end
+local room = { Name = "F_Combat01", Encounter = {} }
+local run = { Hero = host, CurrentRoom = room, DamageDealtByHeroRecord = {},
+  DamageDealtByEnemiesRecord = {}, DamageDealtByCharmedEnemiesRecord = {}, TotalDamageTaken = 0 }
+stock.CurrentRun = run
+stock.ActiveEnemies = {}
+local nextId = 80
+local function brawler()
+  nextId = nextId + 1
+  local data = stock.EnemyData.Brawler
+  local unit = { ObjectId = nextId, Name = "Brawler", MaxHealth = data.MaxHealth, Health = data.MaxHealth,
+    EarlyExit = true, SkipDamageText = true, SkipDamagePresentation = true, TriggersOnDamageEffects = true,
+    IncomingDamageModifiers = stock.DeepCopyTable(stock.EnemyData.BaseVulnerableEnemy.IncomingDamageModifiers) }
+  stock.ActiveEnemies[nextId] = unit
+  return unit
+end
+
+-- Which retail branch of Damage a hero hit took.
+local branches = {}
+for _, name in ipairs({ "DamageHero", "DamageEnemy" }) do
+  local original = stock[name]
+  stock[name] = function(victim, args, ...)
+    branches[#branches + 1] = (victim == guest and "guest" or victim == host and "host" or "enemy") .. ":" .. name
+    return original(victim, args, ...)
+  end
+end
+-- Poseidon splash admissions (both the retail path and H2T's guest_splash
+-- record the hit before they fire): a second admission is a doubled boon.
+local admissions, recordHit = {}, stock.ProjectileRecordUnitHit
+stock.ProjectileRecordUnitHit = function(id, key)
+  if key == "CheckPoseidonSplash" then admissions[id] = (admissions[id] or 0) + 1 end
+  return recordHit(id, key)
+end
+
+-- The H2T authority, seat 2 bound to `guest` in this room.
+local config = { seatContext = "off" }
+local env = setmetatable({ config = config, rom = { game = stock, log = { warning = error, info = noop }, data = {
+  h2t_guest_capacity = true, h2t_guest_actor = function(seat)
+    if seat == 2 then return { actor = guest, id = guest.ObjectId, load = 1 } end
+  end,
+} } }, { __index = _G })
+local modules = {}
+function env.import(path)
+  if not modules[path] then modules[path] = assert(loadfile("src/" .. path, "t", env))() end
+  return modules[path]
+end
+local Session = env.import("protocol/session.lua")
+local session = Session.new("serve+play")
+assert(Session.join(session, "Host") == 1)
+local game = env.import("hack/game.lua").new(session, 1)
+assert(Session.join(session, "Guest2", 2))
+game.guestInputs = { [2] = { seatId = 2, actor = guest, id = guest.ObjectId, hero = host, room = room, load = 1,
+  slot = session.slots[2], session = session } }
+assert(game:ActiveRoom(stock) == room and game:BoundGuestUnit(2) == guest, "fixture: guest not bound")
+local retail = { resume = stock.resume, Damage = stock.Damage, RequestSave = stock.RequestSave,
+  UpdateHealthUI = stock.UpdateHealthUI, CalculateDamageMultipliers = stock.CalculateDamageMultipliers,
+  CheckOnDamagedPowers = stock.CheckOnDamagedPowers }
+game:Install()
+game:Install() -- idempotent (plugin reload)
+-- What the off install leaves (primary_down wraps Damage, world hooks...).
+local h2t = { resume = stock.resume, Damage = stock.Damage, RequestSave = stock.RequestSave,
+  UpdateHealthUI = stock.UpdateHealthUI }
+local Ctx = modules["hack/seat_context.lua"]
+local s = game:SeatContext()
+
+local function eq(a, b, what) if a ~= b then error(("%s: expected %s, got %s"):format(what, tostring(b), tostring(a)), 2) end end
+local function console(line)
+  local words = {}
+  for w in line:gmatch("%S+") do words[#words + 1] = w end
+  return game:SeatContextCommand(words)
+end
+local function clearBranches() for i = #branches, 1, -1 do branches[i] = nil end end
+local now = 0
+local function tick(dt)
+  now = (stock._worldTime or 0) + dt
+  stock.update(now, now)
+  eq(stock.CurrentRun.Hero, host, "CurrentRun.Hero at rest after update")
+  game:RefreshSeatContext()
+end
+-- The engine keeps the dispatch Main.lua defined (the global is never called by name).
+local engineDispatch = stock.dispatch
+-- The engine's OnHit handler reduced to its Damage call (CombatLogic.lua:3424).
+local function onHit(args) return select(2, assert(xpcall(stock.Damage, debug.traceback, args.Victim, args))) end
+local projectileId = 1000
+local function hit(victim, attacker, amount, weapon, projectile)
+  projectileId = projectileId + 1
+  engineDispatch(onHit, { Victim = victim, AttackerTable = attacker, AttackerId = attacker.ObjectId,
+    DamageAmount = amount, SourceWeapon = weapon, SourceProjectile = projectile, ProjectileId = projectileId,
+    ImpactAngle = 30 })
+  eq(stock.CurrentRun.Hero, host, "CurrentRun.Hero at rest after a dispatch")
+  return projectileId
+end
+local function swing(attacker)
+  local victim = brawler()
+  local before = victim.Health
+  hit(victim, attacker, 20, "WeaponStaffSwing", "ProjectileStaffSwing1")
+  return before - victim.Health
+end
+
+-- Retail trait caches: SetupHeroObject builds them for the primary; a guest
+-- seat hero gets the same retail UpdateHeroTraitDictionary in its context
+-- (P2 makes this part of the seat binding).
+stock.UpdateHeroTraitDictionary()
+Ctx.scoped(Ctx.new(), run, guest, stock.UpdateHeroTraitDictionary)
+eq(stock.CurrentRun.Hero, host, "fixture scope restored")
+
+-- Poseidon (retail data): RunData prepares these lookups at boot.
+local poseidon = "PoseidonWeaponBoon"
+do
+  local data = stock.TraitData[poseidon]
+  data.Name = poseidon
+  local action = data.OnEnemyDamagedAction
+  action.ValidWeaponsLookup = stock.ToLookup(action.ValidWeapons)
+  for _, key in ipairs({ "MultihitWeaponWhitelist", "MultihitProjectileWhitelist" }) do
+    action.Args[key .. "Lookup"] = stock.ToLookup(action.Args[key])
+  end
+end
+-- Held boon: the trait list and dictionary as retail AddTraitToHero leaves
+-- them (the full UpdateHeroTraitDictionary needs the HUD scripts).
+local function equip(unit, name)
+  local trait = stock.GetProcessedTraitData({ Unit = unit, TraitName = name, StackNum = 1, Rarity = "Rare" })
+  unit.Traits[#unit.Traits + 1] = trait
+  unit.TraitDictionary[name] = { trait }
+end
+local function unequip(unit, name)
+  for i = #unit.Traits, 1, -1 do if unit.Traits[i].Name == name then table.remove(unit.Traits, i) end end
+  unit.TraitDictionary[name] = nil
+end
+local function splash(attacker)
+  local before = #shots
+  local victim = brawler()
+  stock._worldTime = (stock._worldTime or 10) + 5 -- past the splash cooldown
+  local id = hit(victim, attacker, 20, "WeaponStaffSwing", "ProjectileStaffSwing1")
+  local fired = {}
+  for i = before + 1, #shots do fired[#fired + 1] = shots[i] end
+  return admissions[id] or 0, fired
+end
+
+------------------------------------------------------------------------------
+-- 1. Off (the control group): nothing of the seat context is installed and
+-- the H2T per-symptom patches give today's h2t-development result.
+eq(s.mode, "off", "config default")
+eq(s.installed, false, "off: no wrapper installed")
+eq(stock.resume, retail.resume, "off: retail resume untouched")
+eq(h2t.resume, retail.resume, "off: nothing in H2T wraps resume")
+eq(h2t.RequestSave, retail.RequestSave, "off: retail RequestSave untouched")
+eq(h2t.UpdateHealthUI, retail.UpdateHealthUI, "off: retail UpdateHealthUI untouched")
+eq(stock.Damage, h2t.Damage, "off: Damage as h2t-development installs it")
+assert(stock.CalculateDamageMultipliers ~= retail.CalculateDamageMultipliers, "off: seat_scope installed")
+assert(stock.CheckOnDamagedPowers ~= retail.CheckOnDamagedPowers, "off: guest_splash installed")
+local e = brawler()
+hit(guest, e, 30, nil, "BrawlerPunch")
+eq(branches[1], "guest:DamageEnemy", "off: a guest hit takes the non-hero branch (as h2t-development)")
+eq(guest.InvulnerableFlags.Frame, nil, "off: no invulnerability frame for the guest")
+local scopeBefore = tonumber(game:SeatScopeLine():match("enter=(%d+)"))
+local offGuestSwing, offHostSwing = swing(guest), swing(host)
+eq(offGuestSwing, 20, "off: guest swing x1 through seat_scope")
+eq(offHostSwing, 20, "off: primary swing")
+assert(tonumber(game:SeatScopeLine():match("enter=(%d+)")) > scopeBefore, "off: seat_scope scoped the guest hit")
+equip(guest, poseidon)
+local offAdmit, offShots = splash(guest)
+eq(offAdmit, 1, "off: guest Poseidon splash admitted once (guest_splash)")
+eq(#offShots, 1, "off: one splash projectile")
+eq(offShots[1].Id, guest.ObjectId, "off: splash from the guest")
+local hostAdmit = splash(host)
+eq(hostAdmit, 0, "off: the primary holds no Poseidon: no splash")
+print(("off: guest hit branch=%s frame=%s; swing guest=%d host=%d; guest splash admissions=%d shots=%d"):format(
+  branches[1], tostring(guest.InvulnerableFlags.Frame), offGuestSwing, offHostSwing, offAdmit, #offShots))
+
+------------------------------------------------------------------------------
+-- 2. On through the console (the control queue path).
+local reply = console("seatctx on req=t1")
+assert(reply:match("^OK seatctx on req=t1\n"), reply)
+assert(reply:find("seatContext mode=on installed=true detect=getinfo representative=lowest-live repSeat=1", 1, true), reply)
+assert(stock.resume ~= retail.resume and stock.Damage ~= h2t.Damage, "on: wrappers installed")
+clearBranches()
+guest.Health = 100
+hit(guest, e, 30, nil, "BrawlerPunch")
+eq(branches[1], "guest:DamageHero", "on: a guest hit takes the hero branch")
+eq(guest.Health, 70, "on: guest HP")
+eq(guest.InvulnerableFlags.Frame, true, "on: the guest's own frame")
+eq(engineInvulnerable[guest.ObjectId], true, "on: engine SetInvulnerable on the guest unit")
+eq(host.InvulnerableFlags.Frame, nil, "on: the primary has no frame")
+eq(engineInvulnerable[host.ObjectId], nil, "on: the primary unit not invulnerable")
+-- CheckInvulnerabilityFrameTrigger waits 1.3 s and continues as the guest.
+tick(1.0)
+eq(guest.InvulnerableFlags.Frame, true, "on: frame still up at 1.0 s")
+tick(0.5)
+eq(guest.InvulnerableFlags.Frame, nil, "on: the guest's frame ends after the wait")
+eq(engineInvulnerable[guest.ObjectId], nil, "on: engine SetVulnerable on the guest unit")
+eq(host.InvulnerableFlags.Frame, nil, "on: the primary untouched")
+clearBranches()
+host.Health = 100
+hit(host, e, 30, nil, "BrawlerPunch")
+eq(branches[1], "host:DamageHero", "on: primary branch unchanged")
+eq(host.Health, 70, "on: primary HP")
+eq(host.InvulnerableFlags.Frame, true, "on: primary frame")
+eq(guest.InvulnerableFlags.Frame, nil, "on: guest not affected by the primary's hit")
+tick(1.5)
+eq(host.InvulnerableFlags.Frame, nil, "on: primary frame ends")
+-- Damage multiplier 1 for the guest; seat_scope yields (no scope entered).
+scopeBefore = tonumber(game:SeatScopeLine():match("enter=(%d+)"))
+local onGuestSwing, onHostSwing = swing(guest), swing(host)
+eq(onGuestSwing, 20, "on: guest swing x1")
+eq(onHostSwing, 20, "on: primary swing")
+eq(tonumber(game:SeatScopeLine():match("enter=(%d+)")), scopeBefore, "on: seat_scope entered no scope")
+assert((s.n["yield:seatScope"] or 0) >= 2, "on: seat_scope yielded")
+-- ... and the same without seat_scope at all: the retail function itself.
+local wrapped = stock.CalculateDamageMultipliers
+stock.CalculateDamageMultipliers = retail.CalculateDamageMultipliers
+eq(swing(guest), 20, "on: guest swing x1 with retail CalculateDamageMultipliers (no seat_scope)")
+stock.CalculateDamageMultipliers = wrapped
+-- On-hit boon: retail CheckOnDamagedPowers reads the guest's own traits; the
+-- H2T guest_splash copy yields, so the splash happens once (not stacked).
+local onAdmit, onShots = splash(guest)
+eq(onAdmit, 1, "on: guest Poseidon splash admitted once (retail only, guest_splash yielded)")
+eq(#onShots, 1, "on: exactly one splash projectile")
+eq(onShots[1].Id, guest.ObjectId, "on: splash fired from the guest")
+assert((s.n["yield:guestSplash"] or 0) >= 1, "on: guest_splash yielded")
+eq(splash(host), 0, "on: the primary (no Poseidon) gets no splash")
+-- The primary's boon is the primary's only.
+unequip(guest, poseidon); equip(host, poseidon)
+eq(splash(guest), 0, "on: the primary's Poseidon does not fire on a guest hit")
+local hostOwn, hostShots = splash(host)
+eq(hostOwn, 1, "on: the primary's own Poseidon fires once")
+eq(hostShots[1].Id, host.ObjectId, "on: primary splash from the primary")
+unequip(host, poseidon)
+print(("on: guest hit branch=DamageHero frame own on/off; swing guest=%d host=%d (seat_scope enter unchanged, yield=%d); guest splash admissions=%d shots=%d from %d"):format(
+  onGuestSwing, onHostSwing, s.n["yield:seatScope"], onAdmit, #onShots, onShots[1].Id))
+
+------------------------------------------------------------------------------
+-- 3. Tasks: both seats interleave across waits, notify, nested dispatch.
+local seen = {}
+local function record(tag)
+  local hero = stock.CurrentRun.Hero
+  seen[#seen + 1] = tag .. "=" .. (hero == guest and "guest" or hero == host and "host" or "?")
+end
+engineDispatch(function()
+  record("g0"); stock.wait(0.2); record("g1"); stock.wait(0.2); record("g2")
+  stock.notify("H2TTestEvent"); record("g3")
+  engineDispatch(function() record("nestedHost") end, { Victim = host })
+  engineDispatch(function() record("nestedNone") end, { Victim = e })
+  stock.thread(function() record("child0"); stock.wait(0.05); record("child1") end)
+  record("g4")
+end, { AttackerTable = guest })
+stock.thread(function() record("h0"); stock.wait(0.1); record("h1"); stock.waitUntil("H2TTestEvent"); record("h2") end)
+eq(stock.CurrentRun.Hero, host, "after starting both tasks")
+tick(0.15); tick(0.1); tick(0.25); tick(0.1)
+local order = table.concat(seen, " ")
+print("interleave: " .. order)
+eq(order, "g0=guest h0=host h1=host g1=guest g2=guest h2=host g3=guest nestedHost=host nestedNone=guest child0=guest g4=guest child1=guest",
+  "every task continues in its own seat context")
+-- A wait inside a synchronous scope: kept for that task, invisible to others.
+seen = {}
+stock.thread(function()
+  record("t0")
+  Ctx.scoped(s, stock.CurrentRun, guest, function() record("in0"); stock.wait(0.1); record("in1") end)
+  record("t1")
+end)
+stock.thread(function() stock.wait(0.05); record("other") end)
+eq(stock.CurrentRun.Hero, host, "a yield inside a scope does not leak")
+game:RefreshSeatContext()
+tick(0.07); tick(0.1)
+eq(table.concat(seen, " "), "t0=host in0=guest other=host in1=guest t1=host", "inner scope hero kept across the wait")
+-- The Damage scope from the top level (as `dual hurt`): retail DamageHero
+-- starts the frame thread inside the scope; it continues as the guest.
+guest.Health = 100
+stock.Damage(guest, { AttackerTable = e, AttackerId = e.ObjectId, DamageAmount = 30 })
+eq(guest.Health, 70, "top-level Damage scope: guest HP")
+eq(guest.InvulnerableFlags.Frame, true, "top-level Damage scope: guest frame")
+eq(stock.CurrentRun.Hero, host, "top-level Damage scope restored")
+tick(1.5)
+eq(guest.InvulnerableFlags.Frame, nil, "top-level Damage scope: frame thread ended as the guest")
+
+------------------------------------------------------------------------------
+-- 4. Errors: restored and re-raised; `caught` counts guest-context errors.
+local errorsBefore, caughtBefore = s.n.error or 0, s.n.caught or 0
+local ok, err = pcall(engineDispatch, function() error("boom") end, { Victim = guest })
+eq(ok, false, "error re-raised")
+assert(tostring(err):find("boom", 1, true), tostring(err))
+eq(stock.CurrentRun.Hero, host, "primary restored after an error in a guest task")
+ok = pcall(stock.Damage, guest, { AttackerTable = e, DamageAmount = "x" })
+eq(ok, false, "error inside a Damage scope re-raised")
+eq(stock.CurrentRun.Hero, host, "primary restored after an error in a Damage scope")
+eq(s.mainScopes, 0, "scope depth restored after an error")
+ok = pcall(engineDispatch, function() error("boom-host") end, { Victim = host })
+eq(ok, false, "primary task error re-raised")
+eq((s.n.error or 0) - errorsBefore >= 3, true, "errors counted")
+eq((s.n.caught or 0) - caughtBefore, 2, "guest-context errors counted as caught")
+eq(s.n.leak, nil, "no leak after errors")
+
+------------------------------------------------------------------------------
+-- 5. Stale context and leak repair.
+seen = {}
+engineDispatch(function() stock.wait(0.1); record("orphan") end, { Victim = guest })
+game.guestInputs[2].actor = nil -- seat 2 unbound (room change)
+game:RefreshSeatContext()
+tick(0.2)
+eq(seen[1], "orphan=host", "a task whose seat left continues as the representative seat")
+eq(s.n.staleContext, 1, "staleContext counted")
+game.guestInputs[2].actor = guest
+game:RefreshSeatContext()
+stock.CurrentRun.Hero = guest -- a leaked swap (what research run 1 hit)
+game:RefreshSeatContext()
+eq(stock.CurrentRun.Hero, host, "leak repaired at refresh")
+eq(s.n.leak, 1, "leak counted")
+
+------------------------------------------------------------------------------
+-- 6. Representative seat (D049): tasks with no subject at the top level.
+seen = {}
+host.Health = 0 -- seat 1 down: the lowest live seat is 2
+game:RefreshSeatContext()
+eq(s.repSeat, 2, "lowest-live skips a seat with no health")
+stock.thread(function() record("noSubject") end)
+engineDispatch(function() record("noSubjectTrigger") end, { Victim = e })
+stock.thread(function() stock.wait(0.05); record("later") end)
+host.Health = 100
+game:RefreshSeatContext()
+eq(s.repSeat, 1, "seat 1 back")
+tick(0.1)
+eq(table.concat(seen, " "), "noSubject=guest noSubjectTrigger=guest later=guest", "no-subject tasks take the representative")
+assert(console("seatctx representative 2"):match("^OK seatctx representative 2"), "numeric representative")
+eq(s.repSeat, 2, "representative 2")
+seen = {}
+stock.thread(function() record("rep2") end)
+assert(console("seatctx representative 5"):match("^OK"), "representative 5")
+eq(s.repSeat, 1, "an unbound representative falls back to lowest-live")
+assert(console("seatctx representative lowest-live"):match("^OK"))
+eq(seen[1], "rep2=guest", "numeric representative applies")
+eq(stock.CurrentRun.Hero, host, "rest value stays the primary (P1)")
+
+------------------------------------------------------------------------------
+-- 7. Guards (P3 seeds): save with the rest hero, HUD with the window's seat.
+saw = {}
+engineDispatch(function() stock.RequestSave(); stock.UpdateHealthUI() end, { Victim = guest })
+eq(saw.save, host, "RequestSave runs with the rest (primary) hero")
+eq(saw.hud, host, "UpdateHealthUI runs with the window's own seat")
+
+------------------------------------------------------------------------------
+-- 8. The detector without debug.getinfo: the call shape gives the same tasks.
+eq(s.detect, "getinfo", "detector")
+eq(s.n.detectMismatch, nil, "getinfo and call shape agreed on every task start")
+-- Without debug.getinfo the module picks the call shape.
+local saved = debug.getinfo
+debug.getinfo = nil
+local bare = Ctx.new("on")
+assert(Ctx.install(bare, setmetatable({}, { __index = stock, __newindex = function() end })))
+debug.getinfo = saved
+eq(bare.detect, "shape", "no debug.getinfo: shape detector chosen")
+eq(bare.detectWhy, "no debug.getinfo", "detector reason")
+s.detect = "shape"
+seen = {}
+engineDispatch(function() record("sg"); stock.wait(0.1); record("sg1") end, { AttackerTable = guest })
+stock.thread(function() record("sh") end)
+tick(0.15)
+eq(table.concat(seen, " "), "sg=guest sh=host sg1=guest", "shape detector")
+s.detect = "getinfo"
+
+------------------------------------------------------------------------------
+-- 9. Off again: the wrappers pass through, nothing is counted.
+local counters = Ctx.line(s)
+local taskStarts = s.n.taskStart
+assert(console("seatctx off"):match("^OK seatctx off"))
+clearBranches()
+hit(guest, e, 5, nil, "BrawlerPunch")
+eq(branches[1], "guest:DamageEnemy", "off again: retail non-hero branch")
+eq(s.n.taskStart, taskStarts, "off again: no bookkeeping")
+eq(swing(guest), 20, "off again: seat_scope serves the guest again")
+local reply2 = console("seatctx status req=x")
+assert(reply2:match("^OK seatctx status req=x\n  seatContext mode=off installed=true"), reply2)
+
+-- Invariant counters of the whole run: leak 1 (the injected one), staleContext 1,
+-- errors as provoked, nothing else.
+local line = Ctx.line(s)
+print(line)
+for _, key in ipairs({ "leak=1", "foreignWrite=0", "staleContext=1", "openAtRefresh=0", "detectMismatch=0", "caught=2" }) do
+  assert(line:find(key, 1, true), "expected " .. key .. " in " .. line)
+end
+for _, row in ipairs(Ctx.lines(s)) do print(row) end
+
+------------------------------------------------------------------------------
+-- 10. Cost per task start and per continuation (informative): retail only,
+-- installed but off, on without a switch, on with a switch.
+local function bench(label, setup)
+  setup()
+  local t0 = os.clock()
+  for _ = 1, 20000 do engineDispatch(noop, { Victim = guest }) end
+  local start = (os.clock() - t0) / 20000 * 1e6
+  local t1 = os.clock()
+  for _ = 1, 20000 do engineDispatch(noop, { Victim = e }) end
+  local same = (os.clock() - t1) / 20000 * 1e6
+  print(("cost %-14s dispatch with switch %.2f us, without %.2f us"):format(label, start, same))
+  return start, same
+end
+bench("retail", function() stock.resume = retail.resume end)
+stock.resume = s.wrapped.resume.wrapper
+bench("installed-off", function() s.mode = "off" end)
+bench("on", function() s.mode = "on" end)
+s.mode = "off"
+assert(counters)
+print("seat context: passed")

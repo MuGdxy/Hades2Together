@@ -99,6 +99,7 @@ function Console.execute(console, line, submitInput, submitBoon, killAll, prepar
       .. " | env kill-all | env enemy <type> <count> <hp> | env boon <seed> <pool> | env door <id>"
       .. " | reward list <seat> | reward take <seat> <rewardId> | reward choose <seat> <option>"
       .. " | exit start <seat> [door] | exit confirm <seat> | exit cancel <seat> | exit status"
+      .. " | seatctx on|off|status|clear | seatctx representative lowest-live|<seat>"
       .. " | boon <seat> <room/reward/round> <option> (scoped form of reward choose) | input <seat> <moveX> <moveY> [action ...]; V" .. Actions.VERSION .. " actions: " .. Actions.names()
       .. "; player remove marks the seat offline; player add with the same name reconnects it"
   end
@@ -140,6 +141,12 @@ function Console.execute(console, line, submitInput, submitBoon, killAll, prepar
   -- D039 exit vote: the control queue's reward/exit callback dispatches on words[1].
   if head == "exit" then
     if not Session.isAuthority(session) or not rewardAction then return "ERR exit requires local authority" end
+    return rewardAction(words)
+  end
+
+  -- D047 seat context switch and readback (Game:SeatContextCommand).
+  if head == "seatctx" then
+    if not Session.isAuthority(session) or not rewardAction then return "ERR seatctx requires local authority" end
     return rewardAction(words)
   end
 

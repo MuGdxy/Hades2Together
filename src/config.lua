@@ -16,4 +16,9 @@ return {
   hpPerExtraPlayer = 0.75,
   lootPolicy = "round_robin",
   devPort = 27779,
+  -- Seat context (D047, hack/seat_context.lua): "off" | "on". Authority only;
+  -- h2t.ps1 seatctx on|off switches it at run time.
+  seatContext = "off",
+  -- Context of Lua tasks with no subject (D049): "lowest-live" or a seat number.
+  seatContextRepresentative = "lowest-live",
 }
