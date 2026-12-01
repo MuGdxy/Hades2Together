@@ -255,6 +255,14 @@ do
         type(unit.Traits) == "table" and #unit.Traits or 0) or "none")
     end
     add("enemies", count(g.ActiveEnemies))
+    local names, list = {}, {}
+    for _, enemy in pairs(type(g.ActiveEnemies) == "table" and g.ActiveEnemies or {}) do
+      local name = type(enemy) == "table" and tostring(enemy.Name) or "?"
+      names[name] = (names[name] or 0) + 1
+    end
+    for name, n in pairs(names) do list[#list + 1] = name .. ":" .. n end
+    table.sort(list)
+    add("enemyNames", #list > 0 and table.concat(list, ",") or "none")
     add("requiredKill", count(g.RequiredKillEnemies))
     add("doors", count(g.MapState and g.MapState.OfferedExitDoors))
     add("exitsUnlocked", room and room.ExitsUnlocked == true or false)

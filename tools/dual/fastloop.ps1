@@ -13,10 +13,13 @@ function Get-DualViewStatus($Info) {
     if (!$text -or $text -notmatch '(?m)^viewStatus=complete') { return $null }
     foreach ($line in $text -split "\r?\n") {
         if ($line -cmatch '\A(\w+)(?:=(\S+))?(?: (.*))?\z') {
+            # "view=2 utc=..." (first line) and "view rate=..." share a key: a
+            # "<key> <fields>" line wins over a "<key>=<value>" line.
             $key = $Matches[1]
-            if ($lines.ContainsKey($key)) { continue }
+            $valueForm = [bool]$Matches[2]
             $fields = Read-DualFields $line
-            if ($Matches[2]) { $fields['value'] = $Matches[2] }
+            if ($valueForm) { $fields['value'] = $Matches[2] }
+            if ($lines.ContainsKey($key) -and ($valueForm -or !$lines[$key].Contains('value'))) { continue }
             $lines[$key] = $fields
         }
     }
@@ -60,6 +63,10 @@ function Get-DualFingerprint($Info) {
         $guest.ownSamples = $view.ownSeat.samples
         $guest.gateInstalled = $view.gate.installed
         $guest.gateHashEqual = $view.gateHash.equal
+        # The audit's changed paths other than WeaponsFiredRecord, which the
+        # guest's own stock OnWeaponFired handler counts (diagnostic, D040 doc).
+        $other = @(($view.gateHash.diff -split ',') | Where-Object { $_ -and $_ -cne 'none' -and $_ -notmatch 'WeaponsFiredRecord' })
+        $guest.gateHashOther = if ($other.Count) { $other -join ',' } else { 'none' }
         $guest.viewLocalForeign = $view.viewLocal.foreign
         $guest.viewLocalSubset = $view.viewLocal.subset
         $guest.viewSendRefused = $view.viewSend.refused
@@ -223,9 +230,12 @@ function Invoke-DualCheckpoint($Info, [string[]]$Words) {
 #   reset                                    id of the last guest counter reset
 #   viewReceived, ownSamples, counters       cumulative since the process start
 #                                            (sinceReset carries the deltas)
+#   gateHashEqual                            the guest's stock fire handler counts
+#                                            WeaponsFiredRecord; gateHashOther (any
+#                                            other changed path) is compared
 $script:DualFingerprintAllowed = @{
     authority = @('reload', 'reloadAt', 'rebound', 'build', 'synced', 'probe', 'roomId', 'mapLoads', 'syncHolds', 'resets')
-    guest = @('reload', 'rebound', 'build', 'probe', 'reset', 'viewInst', 'alignedInst', 'viewReceived', 'ownSamples', 'counters')
+    guest = @('reload', 'rebound', 'build', 'probe', 'reset', 'viewInst', 'alignedInst', 'viewReceived', 'ownSamples', 'counters', 'gateHashEqual')
 }
 # After a fight the per-fight counts differ from round to round.
 $script:DualFingerprintCombat = @{ authority = @('hits', 'hurts'); guest = @() }
@@ -257,6 +267,8 @@ function Compare-DualFingerprint($Reference, $Current, [switch]$Combat) {
         $keys = @($ref.Keys) + @($cur.Keys) | Select-Object -Unique
         foreach ($key in $keys) {
             if ($ref[$key] -ceq $cur[$key]) { continue }
+            # Deltas since a reset exist only after one (a fresh start has none).
+            if ($key -like 'sinceReset.*' -and ($null -eq $ref[$key] -or $null -eq $cur[$key])) { $allowedCount++; continue }
             if ($allowed -ccontains ($key -split '\.')[0]) { $allowedCount++; continue }
             $differences += [ordered]@{ field = "$side.$key"; reference = $ref[$key]; current = $cur[$key] }
         }

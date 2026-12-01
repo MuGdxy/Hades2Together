@@ -74,6 +74,79 @@ Steam 客户端未运行时，`Hades2.exe` 会以退出码 53 退出，并以 `s
 
 推荐的录制流程：`dual start` → `trace record <秒> <文件>`（录制器等端口就绪后才开始）→ `dual enter F_Combat01`。
 
+## 快速循环：热加载、重置与检查点（不重启游戏）
+
+每轮验证不必 `dual stop` + `dual start`（约 30–60 s，还要重新加入、重新进房）。同一对进程上：
+
+```powershell
+.\tools\h2t.ps1 dual reload                  # 本检出的 src/ 与探针同步进包，两端热加载；读回代号、提交、包装
+.\tools\h2t.ps1 dual reset                   # = dual reset safe：两端回到“刚 dual start 完”的等价状态
+.\tools\h2t.ps1 dual checkpoint save cleared # 记下当前房间的进房检查点（清场后存则阶段为 cleared）
+.\tools\h2t.ps1 dual reset cleared           # 回到该检查点（cleared：原版 Kill 逐波清场到奖励出现）
+.\tools\h2t.ps1 dual checkpoint list
+.\tools\h2t.ps1 dual fingerprint             # 读回指纹（权威 + 访客）
+.\tools\h2t.ps1 dual fingerprint save fresh  # 存一份；compare fresh 比较，compare <名> combat 允许每场战斗的计数不同
+```
+
+### dual reload
+
+1. `tools/dual/plugin.ps1` 生成两个实例的插件文件（`src/`、实例 `config.lua`、插入探针后的 `authority/server.lua` / `client/play.lua`、权威的 `dual_god.lua` `dual_hits.lua` `dual_reset.lua`），与 `prepare` 用同一函数；只写内容变化的文件，最后写 `dual_build.lua`（`commit` = 本检出 HEAD，`src/`、`tools/dual/` 有未提交改动时带 `+dirty`；`synced` = 时间），所以每次至少有一个文件变化。
+2. 加载器按文件修改时间重跑 `main.lua` → `src/reload.lua`。热加载在新环境重新导入运行模块；除了原有的 Game/Menu 元表替换，现在还把存活的 `playerServer`（权威）、`playerClient` 和它的 `client`（访客）的元表换成新导入的 `authority/server.lua`、`client/play.lua`、`client/connection.lua` 类表。套接字、席号、连接代数、视图缓冲都在对象里，不动；所以改服务端、客户端或探针代码不需要重启。
+3. 读回：权威 `dual-fingerprint.txt` 与访客 `dual-probe-state.txt` 的 `reload=`（热加载代号，首装为 0）、`reloadAt=`、`rebound=`（换了类的对象）、`build=`、`probe=`（探针版本号）；包装检查：权威 `worldView=<在顶层的包装>/<包装数>`、`hitsTop=true`（命中探针的 `DamageEnemy` 包装在顶层）、`seatScope=true`；访客 `gateTop=<在顶层>/<门禁包装数>`。日志 `LogOutput.log` 写 `Lua reloaded generation=N rebound=...`，失败写 `Lua load failed`（`dual reload` 返回 `state=failed`）。
+4. 探针状态挂在服务端对象上（`server.dual`、`server.dualHits`），包装用 `state.module` 调最新副本，所以重复热加载不重复包装、不丢 god / 检查点。
+
+做不到热加载、必须重启的情况：改 `main.lua`、`reload.lua`、`config.lua`、`def.lua`（入口与配置只在首装读取）；改原生代码、加载器或 `H2TGuest.bin`；改 `dual prepare` 的包参数（地图、guestview、端口）或心跳插件；游戏崩溃或卡死；Lua 已改坏了存活状态的数据结构。`reload.lua` 本身的改动要先 `prepare` + `start` 一次才生效。
+
+### dual reset safe（原版依据）
+
+权威：`tools/dual/reset.lua`（复制为 `dual_reset.lua`）在原版 `LoadMap(F_Reprieve01)` 的 `OnPreThingCreation` 第一句 `RandomInit()`（`RoomLogic.lua:136`）里把 `GameState`、`CurrentRun` 置空、`NextSeeds[1]` 清掉。随后原版处理器发现 `GameState == nil`，走 `StartNewGame(map)` → `StartNewRun`（`RunLogic.lua:312`），然后 `OnAnyLoad` → `StartRoom`，与 `/DirectLoad=F_Reprieve01` 启动走的是同一条路径。进房仍经 D036 屏障，访客按原有 `Gate.follow` 跟进安全房。
+
+一并清掉（测试探针做，不加 src 入口）：god（全部关闭）、进行中的 `dual enter`、命中探针计数（`Hits.clear`）、`Game.killAllRequest`、`Game.roomSync`（下次进房新建）、`Game.exitVote`（D039，`Game:ExitVoteState` 下次新建 `ExitVote.new()`）。按新 run 自然清零的：主英雄 HP 与祝福（新 `CurrentRun.Hero`），访客席 HP 与祝福（`guest_transition` 的 HP 和 `StockBoon.runHoldings` 都按 run 表身份携带），`world_view` 实体键（按房间实例重置）。访客：本席脚本停止（写只有 id 的 `own-input.txt`），探针 `reset` 命令清零视图计数（`received`、`played`、事件、偏差、呈现计数）和本席统计（`Own.resetStats`）；木偶与缓冲在换房时已按原逻辑重建。门禁计数不改（它们是 D040 的证据），`dual fingerprint` 给出相对 reset 结束时基线的增量 `sinceReset`。
+
+### 检查点（D035 前态）
+
+原版只在 `LeaveRoom` 末尾 `RequestSave({ StartNextMap = 下一房 })`（`RoomLogic.lua:4403`，此时已选定下一房、遭遇、`RandomSetNextInitSeed`）和 `UnlockRoomExits` 时存档；读档时 `OnAnyLoad` 要么 `StartRoom`（重打遭遇），要么 `RestoreUnlockRoomExits`（直接开门）。“清场后、奖励未拾取”不是原版可恢复的状态。所以：
+
+- 权威探针包装 `RequestSave`，每次带 `StartNextMap` 的调用都留一份 `CurrentRun`、`GameState`（保持共享引用与环的深拷贝）、`NextSeeds[1]`、访客祝福持有表——即原版检查点的内容；
+- `dual checkpoint save <名>` 把“当前房间的进房检查点”存为该名；当前房间遭遇已完成则阶段为 `cleared`，否则 `start`；出口已解锁时拒绝；
+- `dual reset <名>`：在 `RandomInit` 换入检查点的副本（每次重新复制，检查点本身不变）后跑原版 `LoadMap` → `StartRoom`；`cleared` 阶段再每 0.5 s 调一次 `Game:KillAll`（原版 `Kill`）直到遭遇完成、奖励出现在房间里且出口仍锁着，然后报告就绪。
+
+界线：用原版 `Kill` 清场只是“准备前态”。被测动作本身是战斗（伤害、受击、敌人行为、击杀奖励的掉落过程）时，仍须真实战斗（`bots`），不能从 `cleared` 检查点开始。检查点只在内存里，进程退出即丢失。
+
+### 指纹与允许的差异
+
+权威 `fp`：`room`、`seats`、`seat<n>=HP/最大HP/祝福数`、`enemies`、`requiredKill`、`doors`、`exitsUnlocked`、`encounter`、`encounterDone`、`rewards`、`depth`、`history`、`money`、`sync`、`hits`/`hurts`/`hitErrors`、`worldView`/`hitsTop`/`seatScope`、`exitVote`、`god`。访客：连接与席号、`localRoom`、视图房间与对齐、木偶数、`gateInstalled`、`gateHashEqual`、`viewLocalForeign`/`Subset`、`viewSendRefused`、门禁计数与 `sinceReset` 增量、`gateTop`。
+
+`dual fingerprint compare` 允许的差异：代码相关（`reload*`、`rebound`、`build`、`synced`、`probe`）；只增不减的实例号（`roomId`、`viewInst`、`alignedInst`）；进程内累计（`mapLoads`、`syncHolds`、`resets`、`viewReceived`、`ownSamples`、门禁累计 `counters`）。`combat` 另外允许 `hits`、`hurts`。
+
+### 不能用 Lua 恢复的引擎侧状态
+
+- 引擎对象 id 计数只增（新房间的对象 id、`roomId`、视图实例号与 reset 前不同）；测试按名字和席位比较，不按 id。
+- `SessionState`（`MapLoads` 等会话计数）、已登记的原版触发器（`OnWeaponFired`、`OnProjectileCreation` 等由 `world_view` 首次登记，无法注销；它们经 `s.module` 调最新模块，不重复登记）和 H2T 的 `rom.on_import` / `OnAnyLoad` 回调都留在进程里。
+- 引擎侧已加载的资源包、语音库、音频状态只增不减（不影响逻辑，会影响加载耗时）。
+- 访客的 `GameState` 不重建（门禁保证它不被写，`gateHash` 基线保持首次的值）。
+- `safe` 用时钟种子，与首次启动一样每次不同；检查点用存下的 `NextSeeds[1]`，但引擎侧其它随机流（物理、动画）不受控，同一检查点两次的敌人生成位置可能不同。
+- 检查点恢复后访客席 HP 为满值（访客 HP 携带按 run 表身份，副本是新表）；祝福持有表随检查点恢复。
+
+### 推荐工作流
+
+```powershell
+# 一次：准备并启动（改了 reload.lua / main.lua / 原生 / 包参数时才需要再来一次）
+.\tools\h2t.ps1 dual prepare <Setup.exe> guestview
+.\tools\h2t.ps1 dual start
+.\tools\h2t.ps1 dual fingerprint save fresh
+# 每次改完 Lua：
+.\tools\h2t.ps1 dual reload        # state=reloaded，两端 reload 代号 +1，build 是本次提交
+.\tools\h2t.ps1 dual reset         # 回到起点；dual fingerprint compare fresh 应 equal=true
+.\tools\h2t.ps1 dual god all on    # reset 会关掉 god
+.\tools\h2t.ps1 dual enter F_Combat01
+.\tools\h2t.ps1 bots start --seats 1,2   # 被测动作是战斗时必须真打
+# 读回（dual fingerprint / bots status / reward list ...）
+# 只测清场后的动作（拾取、出门）时：清场一次后 checkpoint save cleared，之后每轮 dual reset cleared
+```
+
+真的要重启：游戏崩溃或卡死；`dual reload` 返回 `failed`/`timeout` 且修正后仍不恢复；改了上面“做不到热加载”列出的文件；`dual reset` 失败（`dual-reset-status.txt` 为 `failed`）且原因不是测试代码本身。
+
 ## 测试专用的插件改动
 
 `prepare` 只修改各实例 staged 插件副本，`src/` 不变：
@@ -81,6 +154,7 @@ Steam 客户端未运行时，`Hades2.exe` 会以退出码 53 退出，并以 `s
 - 访客 `client/play.lua` 末尾插入 `tools/dual/guest-probe.lua`：存在 `<profile>\Hades2Together\dual-input.txt` 命令时，`Game:ReadLocalInput` 返回命令里的移动样本，由原有 `Play:step` 发出；并记录往返计时到 `dual-probe.tsv`；
 - 权威 `authority/server.lua` 末尾插入 `tools/dual/authority-probe.lua`：记录从静止起步的远端输入到达时刻和首个显示该席坐标变化的快照发出时刻到 `dual-authority.tsv`；
 - 权威探针另外处理 `dual-control.txt`（`god`、`hold`、`enter`、`release`），进度写 `dual-enter-status.txt`、`dual-god-status.txt`；god 逻辑在 `tools/dual/god.lua`，复制为权威插件里的 `dual_god.lua`；
+- 权威探针还处理 `reset <safe|名> <id>`、`checkpoint save <名> <id>`（`tools/dual/reset.lua` → `dual_reset.lua`），写 `dual-reset-status.txt`、`dual-checkpoint-status.txt`，每 0.5 s 写 `dual-fingerprint.txt`；两端探针都读 `dual_build.lua`（提交哈希）和 `H2TReload`（热加载代号）；
 - 访客探针的 `input` 命令接受可选的第 4 个参数 `Attack1`/`Attack2`；
 - 访客探针包装 `Client:sendRoomReady`，按 `dual-ready-mode.txt` 延迟或丢弃 `roomReady`（`dual ready`）；
 - 两个实例都装一个 `H2T-DualProbe` 心跳插件（`tools/dual/heartbeat`），每 0.5 秒写帧数、`_worldTime` 和房间名；

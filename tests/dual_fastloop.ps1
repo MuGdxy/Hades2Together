@@ -39,6 +39,22 @@ $reset.authority.hits = '48'
 Assert-True (!(Compare-DualFingerprint $saved $reset).equal) 'hits differ without combat'
 Assert-True (Compare-DualFingerprint $saved $reset -Combat).equal 'hits allowed after a fight'
 
+# view-status.txt: the first line "view=2 utc=..." and the line "view rate=..." share a key.
+function Read-DualText([string]$Path) { if (Test-Path -LiteralPath $Path) { return [IO.File]::ReadAllText($Path).Trim() } }
+$root = Join-Path ([IO.Path]::GetTempPath()) ("h2t-view-" + [Guid]::NewGuid().ToString('N'))
+try {
+    $null = New-Item -ItemType Directory "$root\guest\profile\Hades2Together" -Force
+    $nl = [char]10
+    [IO.File]::WriteAllText("$root\guest\profile\Hades2Together/view-status.txt", (@('view=2 utc=1.000', 'gate installed=true startRoom=1',
+        'gatePersist RequestSave=0 Save=0 total=0', 'gateRejected StartEncounter=2 Kill=3', 'localRoom=F_Reprieve01 mapLoads=2',
+        'view rate=1.0 received=225 room=F_Reprieve01 inst=4 mismatch=none', 'seatAlign count=1 inst=4 tick=7', 'viewStatus=complete') -join $nl))
+    $view = Get-DualViewStatus ([pscustomobject]@{ Root = $root })
+    Assert-True ($view.view.room -ceq 'F_Reprieve01' -and $view.view.inst -ceq '4') "view line wins ($($view.view | ConvertTo-Json -Compress))"
+    Assert-True ($view.localRoom.value -ceq 'F_Reprieve01') 'value form'
+    $c = Get-DualGuestCounters $view
+    Assert-True ($c.gateRejected -eq 5 -and $c.gatePersist -eq 0) "counters $($c | ConvertTo-Json -Compress)"
+} finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+
 # dual reload's sync: the staged plugin = src + probes + helpers; a second
 # sync only rewrites dual_build.lua, and a changed source file is written.
 $repo = (Get-Item "$PSScriptRoot/..").FullName
