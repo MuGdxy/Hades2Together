@@ -1,5 +1,6 @@
 local Connection = import("client/connection.lua")
 local View = import("client/view.lua")
+local Own = import("client/own_seat.lua")
 
 local Play = {}
 Play.__index = Play
@@ -8,7 +9,9 @@ function Play.new(socket, config, report)
   -- config.guestView: present snap2/ev2 with puppets (client/view.lua).
   return setmetatable({ socket = socket, config = config, retryAt = 0,
     connection = "connecting", sentSeq = 0, report = report,
-    view = config.guestView and View.new() or nil }, Play)
+    view = config.guestView and View.new() or nil,
+    -- The own seat's prediction (client/own_seat.lua), guest view only.
+    own = config.guestView and Own.new(config) or nil }, Play)
 end
 
 function Play:step(game, menuOpen)
@@ -37,11 +40,18 @@ function Play:step(game, menuOpen)
       self.walletResult = self.client.walletResult
       -- A missing local hero/control reader releases the last held sample.
       local state, unavailable
-      if not menuOpen then state, unavailable = game:ReadLocalInput() end
+      local own = self.own
+      local scripted = own and self:ownSample(now, menuOpen)
+      if scripted then
+        state = scripted
+      elseif not menuOpen then
+        state, unavailable = game:ReadLocalInput()
+      end
       if unavailable then self.reason = unavailable end
       local ok, err = self.client:sendInput(state or {})
       if not ok then failure = err end
       self.sentSeq = self.client.seq
+      if ok and own then self:ownSent(game, now, state, scripted) end
       local buttons = state and state.buttons or 0
       if ok and self.report and buttons ~= (self.sentButtons or 0) then
         self.report(("sent_input seat=%d seq=%d buttons=%d"):format(self.seat, self.sentSeq, buttons))
@@ -58,6 +68,39 @@ function Play:step(game, menuOpen)
     self.connection, self.retryAt, self.sentSeq = "retrying", now + 1, 0
     if failure ~= "closed" or not self.reason then self.reason = failure end
   end
+end
+
+-- Guest view: the CLI script sample for this step (nil: the local controls).
+-- The same sample goes to the local stock pad sampler (Game:SubmitLocalPad)
+-- and, with its seq, to the authority.
+function Play:ownSample(now, menuOpen)
+  local own = self.own
+  Own.poll(own, now, (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\own-input.txt")
+  local sample = Own.sample(own, now)
+  if sample and menuOpen then sample = { moveX = 0, moveY = 0, buttons = 0 } end
+  return sample
+end
+
+function Play:ownSent(game, now, state, scripted)
+  local own, seq = self.own, self.client.seq
+  own.sentSeq = seq
+  local moving = state and ((state.moveX or 0) ~= 0 or (state.moveY or 0) ~= 0 or (state.buttons or 0) ~= 0)
+  local x, y
+  if game.LocalHeroLocation then x, y = game:LocalHeroLocation() end
+  if scripted and game.SubmitLocalPad then
+    own.padSeq = (own.padSeq or 0) + 1
+    local accepted, reason = game:SubmitLocalPad(state, own.padSeq)
+    own.padRefused = not accepted and reason or nil
+  end
+  if moving then own.lastInputAt = now end
+  -- A move from rest: the latency marks (Own.frame) start here.
+  local move = state and ((state.moveX or 0) ~= 0 or (state.moveY or 0) ~= 0)
+  if move and not own.wasMoving and x then
+    own.segmentStarted = { at = now, seq = seq, x = x, y = y }
+    own.starts[#own.starts + 1] = own.segmentStarted
+  end
+  own.wasMoving = move
+  if x then Own.record(own, seq, x, y, now, moving) end
 end
 
 function Play:chooseBoon(opportunity, option)

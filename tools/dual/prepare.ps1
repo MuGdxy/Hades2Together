@@ -90,8 +90,11 @@ foreach ($name in $roles.Keys) {
     $plugins = "$ship/ReturnOfModding/plugins"
     $plugin = "$plugins/MuGdxy-Hades2Together"
     Copy-Item -LiteralPath "$repo/src" -Destination $plugin -Recurse
+    # The guest connects through the latency relay (tools/dual/latency.py, started
+    # by dual start on PlayerPort + 1; dual latency sets its delay, 0 by default).
+    $port = if ($name -eq 'guest') { $PlayerPort + 1 } else { $PlayerPort }
     $config = "local config = (function()`n$defaults`nend)()`nconfig.role = `"$($spec.Role)`"`nconfig.playerName = `"$($spec.Name)`"`n" +
-        "config.playerPort = $PlayerPort`nconfig.bindAddress = `"127.0.0.1`"`nconfig.serverAddress = `"127.0.0.1`"`nreturn config`n"
+        "config.playerPort = $port`nconfig.bindAddress = `"127.0.0.1`"`nconfig.serverAddress = `"127.0.0.1`"`nreturn config`n"
     # The authority accepts the seatless trace recorder (tools/trace).
     if ($spec.Role -ceq 'serve+play') { $config = $config.Replace("return config`n", "config.allowWatch = true`nreturn config`n") }
     if ($GuestView -and $name -eq 'guest') { $config = $config.Replace("return config`n", "config.guestView = true`nreturn config`n") }
@@ -112,7 +115,7 @@ foreach ($name in $roles.Keys) {
 }
 $archive.Dispose()
 $prepared = [ordered]@{
-    Root = $root; Map = $Map; GuestView = [bool]$GuestView; Endpoint = "127.0.0.1:$PlayerPort"; LoaderSha256 = $LoaderHash
+    Root = $root; Map = $Map; GuestView = [bool]$GuestView; Endpoint = "127.0.0.1:$PlayerPort"; ProxyPort = $PlayerPort + 1; LoaderSha256 = $LoaderHash
     SetupSha256 = (Get-FileHash -LiteralPath $SetupExe).Hash
     Authority = "$root\authority"; Guest = "$root\guest"
 }

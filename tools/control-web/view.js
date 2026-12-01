@@ -17,6 +17,16 @@ function renderView(result) {
   if (view.gateStock) lines.push("stock " + Object.entries(view.gateStock).map(([k, v]) => `${k}=${v}`).join(" "));
   if (view.view) lines.push(`view delay=${view.view.delay} renderTick=${view.view.renderTick} received=${view.view.received}`);
   if (view.seatDeviation) lines.push(`seat deviation last=${view.seatDeviation.last} max=${view.seatDeviation.max}`);
+  // Own seat prediction (src/client/own_seat.lua), read-only.
+  const own = view.ownSeat;
+  if (own) {
+    lines.push(`本席 本地=${own.local} 权威=${own.authority} ack=${own.ack} 当前误差=${own.errNow} ` +
+      `误差中位/p95/最大=${own.errMedian}/${own.errP95}/${own.errMax} 平滑=${own.smooth} 瞬移=${own.snap} 暂停=${own.pause} 稳态=${own.steady}`);
+    lines.push(`本席 HUD 本地 hp=${own.hudLocalHp}/${own.hudLocalMhp} mp=${own.hudLocalMp}/${own.hudLocalMmp} · ` +
+      `权威 hp=${own.hudAuthHp}/${own.hudAuthMhp} mp=${own.hudAuthMp}/${own.hudAuthMmp}`);
+  }
+  const input = view.ownInput;
+  if (input) lines.push(`本席输入 脚本=${input.run} 进行中=${input.active} 手柄=${input.pad} 本地延迟=${input.localLatencyMs} 权威延迟=${input.authLatencyMs}`);
   for (const p of view.puppets ?? []) lines.push(`puppet ${p.k} ${p.c} ${p.n} id=${p.id} x=${p.x} y=${p.y} clip=${p.clip}`);
   return lines.length ? lines.join("\n") : JSON.stringify(result, null, 2);
 }

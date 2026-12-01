@@ -1,0 +1,25 @@
+# Own seat test script (h2t.ps1 view script): x y buttons seconds, 30 s total.
+# Moves, stops, turns, a reversal, Attack1/Attack2 presses, ends with 3.2 s rest.
+1 0 0 2
+0 0 0 1
+0 1 0 2
+-1 0 0 2
+0 0 2 0.3
+0 0 0 0.7
+0 -1 0 2
+0.7 0.7 0 2
+0 0 0 1
+-0.7 -0.7 0 1.5
+0 0 1 0.3
+0 0 0 0.7
+1 0 0 1.5
+-1 0 0 1.5
+0 1 0 1
+0 0 2 0.3
+0 0 0 0.7
+0.5 -0.5 0 2
+0 0 0 1
+-1 0.3 0 2
+0 0 2 0.3
+1 0 2 1
+0 0 0 3.2

@@ -7,6 +7,7 @@
     trace.py info <trace>
     trace.py replay <trace> [--port 27780] [--state <json>] [--hold SECONDS] [--wait SECONDS]
     trace.py check <trace> <view-status.txt>
+    trace.py own <view-status.txt>          (own seat assertions only)
 
 Trace file: one ASCII header line ``H2T-TRACE 2 <seat> <start tick> <maxPlayers>``,
 then records of a 4-byte big-endian uint32 receive time (ms from the start)
@@ -421,7 +422,48 @@ def parse_status(text: str):
             status["puppets"].append(fields)
         elif words[0] == "ownHero":
             status["ownHero"] = fields
+        elif words[0] in ("ownSeat", "ownInput"):
+            status[words[0]] = fields
     return status
+
+
+def own_check(status) -> tuple[dict | None, list[str]]:
+    """The own seat (src/client/own_seat.lua): in the steady state (no input for
+    1 s) the local hero is within the snap threshold of the seat's authority
+    position, and the local HUD shows the authority hud[seat]."""
+    own = status.get("ownSeat")
+    if own is None:
+        return None, []
+    failures = []
+    if own.get("steady") != "true":
+        failures.append("own seat not steady (input within the last second)")
+    threshold = float(own.get("threshold", "nan"))
+    err = own.get("errNow")
+    if err in (None, "none"):
+        failures.append("own seat has no local/authority position pair")
+    elif not float(err) <= threshold:
+        failures.append(f"own seat error {float(err):.2f} > threshold {threshold:g}")
+    hud = {}
+    for key in ("Hp", "Mhp", "Mp", "Mmp"):
+        local, auth = own.get(f"hudLocal{key}"), own.get(f"hudAuth{key}")
+        hud[key.lower()] = {"local": local, "authority": auth}
+        if key in ("Mp", "Mmp") and own.get("hudAuthMmp") in ("0", "nil", None):
+            continue  # the authority seat has no mana pool
+        if auth in (None, "nil") or local != auth:
+            failures.append(f"own seat HUD {key.lower()} local {local} != authority {auth}")
+    result = {"local": own.get("local"), "authority": own.get("authority"), "errNow": err,
+              "threshold": threshold, "steady": own.get("steady"), "hud": hud,
+              "smooth": own.get("smooth"), "snap": own.get("snap"), "pass": not failures, "failures": failures}
+    return result, failures
+
+
+def check_own(args) -> int:
+    status = parse_status(Path(args.status).read_text(encoding="utf-8"))
+    result, failures = own_check(status)
+    if result is None:
+        result, failures = {"failures": ["no ownSeat line in the status"]}, ["no ownSeat line"]
+    print(json.dumps(result, indent=2))
+    return 0 if not failures else 1
 
 
 def seat_names(records, tick):
@@ -570,7 +612,9 @@ def check(args) -> int:
         failures.append(f"projectiles {projectiles}")
     if worst > 1.0:
         failures.append(f"position error {worst:.3f} > 1")
-    result = {"renderTime": render_time, "renderTick": render_tick, "snapshotTick": current["tick"], "rows": rows,
+    own, own_failures = own_check(status)
+    failures.extend(own_failures)
+    result = {"ownSeat": own, "renderTime": render_time, "renderTick": render_tick, "snapshotTick": current["tick"], "rows": rows,
               "labels": labels if names else "no v1 snap names in the trace",
               "projectiles": projectiles, "worst": round(worst, 4), "failures": failures, "pass": not failures}
     print(json.dumps(result, indent=2))
@@ -615,6 +659,8 @@ def main(argv=None) -> int:
     c = sub.add_parser("check")
     c.add_argument("trace")
     c.add_argument("status")
+    o = sub.add_parser("own", help="own seat assertions only (no trace)")
+    o.add_argument("status")
     args = parser.parse_args(argv)
     if args.command == "synth":
         if not 1 <= args.seat <= args.max_players:
@@ -625,7 +671,7 @@ def main(argv=None) -> int:
         write_trace(Path(args.out), args.seat, start_tick, args.max_players, records)
         print(json.dumps({"out": str(Path(args.out).resolve()), "records": len(records), "scenario": args.scenario}))
         return 0
-    return {"info": info, "replay": replay, "check": check}[args.command](args)
+    return {"info": info, "replay": replay, "check": check, "own": check_own}[args.command](args)
 
 
 if __name__ == "__main__":
