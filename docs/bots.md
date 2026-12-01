@@ -33,7 +33,7 @@ watch 连接权威（`hello view = 2, watch = true`；dual 权威包 `allowWatch
 - 距离 > 200：满杆朝目标走；
 - 进入 200 后切到攻击模式，直到距离 > 250 才回到行走（滞回）；
 - 攻击模式：摇杆 0.2 × 指向目标的单位向量（保持朝向；`fight.lua` 同样用 0.2），Attack2 按 0.2 s、松 0.2 s，每 0.4 s 一次挥杖；
-- 对准门（`aim_gate`，默认开，`--no-aim-gate` 关）：到了该按下的时刻，若快照里英雄朝向（snap2 `a`，原版 `GetAngle`）与目标方向相差超过 15°（`aim_tolerance`），这一步不按，只用 0.2 摇杆转向，对准后再按。最多等 0.5 s（`aim_wait_max`），超时照常按下并计入 `unaligned`，避免朝向读不动时卡住。已经按下的一次不因朝向变化而中断。没有朝向读数时照旧直接按；
+- 对准门（`aim_gate`，默认开，`--no-aim-gate` 关）：到了该按下的时刻，若快照里英雄朝向（snap2 `a`，原版 `GetAngle`）与目标方向相差超过 15°（`aim_tolerance`），这一步不按，只用 0.2 摇杆转向，等待超过 0.2 s（`turn_after`）改用 0.6（`turn_scale`），对准后再按。最多等 0.5 s（`aim_wait_max`），超时照常按下并计入 `unaligned`，避免朝向读不动时卡住。已经按下的一次不因朝向变化而中断。没有朝向读数时照旧直接按；
 - `retreat_hp`（默认 0，不启用）：HP 比例低于它时背向目标走。
 
 依据（零售数据）：
@@ -51,8 +51,9 @@ dual 两个实例都以 `/AllowControlHotSwap=false` 启动（访客席采样器
 
 处理（只在测试工具里，`src/` 未改）：
 
-- `tools/dual/aim.lua`（`prepare` 复制为两个实例的 `dual_aim.lua`，权威与访客探针每步调用）：读 `<profile>\Hades2Together\dual-aim.txt` 的 `usemouse on|off`，调用原版 `SetConfigOption({ Name = "UseMouse", Value = … })` 与 `UpdateConfigOptionCache()`；`dual-aim-state.txt` 每 0.5 s 写原版 `GetConfigOptionValue` 的读回（`useMouse=… applied=… commands=… error=…`）。
-- `bots start` 默认 `--mouse off`：启动时向两个实例各写一行 `usemouse off`；`--mouse keep` 不动。`bots status` 的 `aim.useMouse` 是两边的读回。
+- `tools/dual/aim.lua`（`prepare` 复制为两个实例的 `dual_aim.lua`，两边探针每步调用）：权威读 `<profile>\Hades2Together\dual-aim.txt` 的 `usemouse on|off`，调用原版 `SetConfigOption({ Name = "UseMouse", Value = … })` 与 `UpdateConfigOptionCache()`；两边都把原版 `GetConfigOptionValue` 的读回每 0.5 s 写进 `dual-aim-state.txt`（`useMouse=… applied=… commands=… error=…`）。
+- 访客只读不切换：访客默认拒绝门禁把 `SetConfigOption UseMouse`（玩家设置）拒掉并计入 `gatePersist`（第 1 次实机写过两次，`gatePersist SetConfigOption=2`、`gateConfig refused=UseMouse:2`，读回一直是 true）。席 2 的伤害由权威上的访客席单位造成，它只有手柄，不受 `UseMouse` 影响；访客窗口里本地英雄的挥杖方向仍跟随访客窗口的光标，这只是本地画面，见“没解决的”。
+- `bots start` 默认 `--mouse off`：启动时向权威写一行 `usemouse off`，结束时若运行前读回为 true 就写 `usemouse on` 恢复，之后正常退出也不会把 false 写回设置；`--mouse keep` 不动。`bots status` 的 `aim.useMouseBefore` / `aim.useMouse` 是两边运行前与当前的读回。
 - 对准门见上节“行动”。
 
 真实玩家：H2T 房主启动脚本（`tools/party/host.ps1`）同样带 `/AllowControlHotSwap=false`。房主若用实体手柄而 `UseMouse` 仍为真，按原版逻辑也会朝光标出招；这一点没有实机验证，也没有改发行代码（房主用键鼠时朝光标正是原版行为）。
