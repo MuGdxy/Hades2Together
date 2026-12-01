@@ -281,8 +281,14 @@ function Stop-Trio($Info) {
     return [ordered]@{ state = 'stopped'; stopped = $stopped; remaining = @(Get-Process Hades2 -ErrorAction SilentlyContinue | ForEach-Object Id) }
 }
 
+# All three run and update (heartbeat at most 20 s old; a stock script error dialog
+# leaves the process alive with its game thread stopped).
 function Test-TrioRunning($Info) {
-    foreach ($name in $script:TrioNames) { if (!(Get-DualProcess $Info $name)) { return $false } }
+    foreach ($name in $script:TrioNames) {
+        if (!(Get-DualProcess $Info $name)) { return $false }
+        $age = (Get-DualInstanceStatus $Info $name).heartbeatAgeSeconds
+        if ($null -ne $age -and $age -gt 20) { return $false }
+    }
     return $true
 }
 
