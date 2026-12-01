@@ -21,6 +21,7 @@ local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
 local Scene = import("hack/scene.lua")
 local Profile = import("hack/crossroads_profile.lua")
+local WorldView = import("hack/world_view.lua")
 
 assert(HubRoom.name == "Hub_Main" and type(HubRoom.install) == "function"
   and type(HubRoom.adopt) == "function" and type(HubRoom.observe) == "function"
@@ -1009,6 +1010,17 @@ function Game:UpdateInputOwner()
   GuestInput.update(self, rom.data)
 end
 
+-- Snapshot v2 for view = 2 connections (authority only). The first call
+-- installs the Lua event wrappers; WorldView.drain(self) takes their events.
+function Game:ViewSnapshot(actors, tick, ack)
+  if not self.session or not Session.isAuthority(self.session) then return nil end
+  return WorldView.snapshot(self, rom.game, actors, tick, Session.capacity(self.session), ack)
+end
+
+function Game:ViewEvents()
+  return WorldView.drain(self)
+end
+
 function Game:UpdatePrivateCrossroads()
   Profile.update(self.privateCrossroads, self, rom.game)
 end
@@ -1158,6 +1170,7 @@ function Game:BeginPlayback(script)
 end
 
 function Game:Step(dt, tick)
+  if self.worldView then WorldView.adopt(self, rom.game) end
   StockQuest.update(self, rom.game)
   -- Console commands can drop and replace the slot within a single pump.
   HostInput.checkOwner(self)

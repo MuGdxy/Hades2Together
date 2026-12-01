@@ -89,6 +89,8 @@ foreach ($name in $roles.Keys) {
     Copy-Item -LiteralPath "$repo/src" -Destination $plugin -Recurse
     $config = "local config = (function()`n$defaults`nend)()`nconfig.role = `"$($spec.Role)`"`nconfig.playerName = `"$($spec.Name)`"`n" +
         "config.playerPort = $PlayerPort`nconfig.bindAddress = `"127.0.0.1`"`nconfig.serverAddress = `"127.0.0.1`"`nreturn config`n"
+    # The authority accepts the seatless trace recorder (tools/trace).
+    if ($spec.Role -ceq 'serve+play') { $config = $config.Replace("return config`n", "config.allowWatch = true`nreturn config`n") }
     [IO.File]::WriteAllText("$plugin/config.lua", $config, $utf8)
     $probeFile = "$plugin/$($spec.Probe)"
     $snippet = [IO.File]::ReadAllText("$PSScriptRoot/$($spec.Snippet)")

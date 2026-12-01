@@ -10,6 +10,7 @@
   <script src="/stages.js" defer></script>
   <script src="/profile.js" defer></script>
   <script src="/dual.js" defer></script>
+  <script src="/trace.js" defer></script>
 </head>
 <body>
   <header>
@@ -50,6 +51,16 @@
         <button type="button" data-op="stop" class="quiet">停止</button>
       </div>
       <pre id="dualStatus" role="status" hidden></pre>
+    </details>
+    <details class="panel" id="tracePanel">
+      <summary>快照 v2 轨迹（测试工具）</summary>
+      <div class="input">
+        <label>秒数 <input id="traceSeconds" type="number" min="1" max="3600" value="30"></label>
+        <label>回放席位 <input id="traceSeat" type="number" min="1" max="16" value="2"></label>
+        <button type="button" data-op="record">录制轨迹</button>
+        <button type="button" data-op="list" class="quiet">列出轨迹</button>
+      </div>
+      <pre id="traceStatus" role="status" hidden></pre>
     </details>
     <section id="live">
       <div class="summary">

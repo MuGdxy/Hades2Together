@@ -3,11 +3,21 @@ local Messages = import("protocol/messages.lua")
 local Room = import("protocol/room.lua")
 local Session = import("protocol/session.lua")
 local Tcp = import("net/tcp.lua")
+local WorldView = import("hack/world_view.lua")
 
 local Server = {}
 Server.__index = Server
 
 local HANDSHAKE_SECONDS = 2
+local MAX_WATCHERS = 4
+local INPUT_MAP_LIMIT = 256
+
+-- Seatless read-only connections (hello watch = true) are a test capability.
+-- server.allowWatch overrides the plugin config (tests use it).
+local function allowsWatch(server)
+  if server.allowWatch ~= nil then return server.allowWatch == true end
+  return type(config) == "table" and config.allowWatch == true
+end
 
 local function listen(socket, port, session, address)
   local listener, err = Tcp.listen(socket, port, address)
@@ -74,9 +84,26 @@ local function refuse(peer, reason, now)
   peer.stream:finish(reason, now + HANDSHAKE_SECONDS)
 end
 
+local function watchers(server)
+  local total = 0
+  for _, other in ipairs(server.peers) do
+    if other.watch then total = total + 1 end
+  end
+  return total
+end
+
 function Server:join(peer, message, now)
   if message.t ~= "hello" or not Messages.validHello(message) then
     return refuse(peer, "invalid hello or protocol", now)
+  end
+  if message.watch then
+    if not allowsWatch(self) then return refuse(peer, "watch connections are disabled", now) end
+    if not self.game then return refuse(peer, "watch requires the live authority", now) end
+    if watchers(self) >= MAX_WATCHERS then return refuse(peer, "too many watch connections", now) end
+    peer.watch = true
+    peer.view = message.view == Messages.VIEW and Messages.VIEW or nil
+    reply(peer, { t = "welcome", protocol = Messages.PROTOCOL, watch = true })
+    return
   end
   local reserved = Session.findSeat(self.session, message.name)
   local private = self.game and self.game.privateCrossroads
@@ -104,6 +131,7 @@ function Server:join(peer, message, now)
   peer.playerId = playerId
   peer.slot = self.session.slots[playerId]
   peer.generation = peer.slot.connectionGeneration or 1
+  peer.view = message.view == Messages.VIEW and self.game and Messages.VIEW or nil
   local maxPlayers = Session.capacity(self.session)
   reply(peer, Messages.welcome(playerId, maxPlayers ~= Session.MAX_PLAYERS and maxPlayers or nil))
 end
@@ -152,7 +180,7 @@ function Server:poll()
   local now = self.clock()
   local maxPlayers = Session.capacity(self.session)
   -- Keep room for handshakes without allowing an unbounded accept pass.
-  local available = 2 * maxPlayers - #self.peers
+  local available = 2 * maxPlayers - (#self.peers - watchers(self))
   for _ = 1, math.min(available, Tcp.MAX_MESSAGES) do
     local raw, err = self.listener:accept()
     if not raw then
@@ -174,14 +202,16 @@ function Server:poll()
     if peer.playerId and not ownsSeat(self, peer) then
       stream:close("seat disconnected")
     end
-    if not peer.playerId and not stream.closing and now >= peer.joinedBy then
+    if not peer.playerId and not peer.watch and not stream.closing and now >= peer.joinedBy then
       refuse(peer, "hello timeout", now)
     end
     for _, item in ipairs(stream:drain()) do
       if stream.closed or stream.closing then
         break
       end
-      if not peer.playerId then
+      if peer.watch then
+        refuse(peer, "watch connection is read-only", now)
+      elseif not peer.playerId then
         self:join(peer, item.msg, now)
       elseif self.readActors and not self.game then
         reject(peer, "observer connection is read-only")
@@ -249,6 +279,7 @@ function Server:step(inputTick)
             if not accepted then reason = "boon " .. request.opportunity .. " " .. request.option .. ": " .. tostring(reason) end
           else
             accepted, reason = self.game:SubmitInput(inputTick or self.tick + 1, peer.playerId, request)
+            if accepted then self:mapInput(peer.playerId, request.seq) end
           end
           if not accepted then reject(peer, reason) end
         end
@@ -259,11 +290,16 @@ function Server:step(inputTick)
       "invalid observed room projection")
     self.tick = self.tick + 1
     result = { snapshot = Messages.snapshot(self.tick, actors.heroes, actors.enemies, actors.room), commands = {} }
+    if self.game then result.view = self:viewFrames(actors) end
   else
     result = solve(self)
   end
   for _, peer in ipairs(self.peers) do
-    if ownsSeat(self, peer) then
+    if peer.watch and not peer.stream.closing then
+      reply(peer, result.snapshot)
+      self:sendView(peer, result.view)
+      peer.stream:flush()
+    elseif ownsSeat(self, peer) then
       local snapshot = result.snapshot
       local room = self.game and snapshot.room
       if room and room.name == "Hub_Main" then
@@ -282,10 +318,73 @@ function Server:step(inputTick)
         end
       end
       reply(peer, snapshot)
+      self:sendView(peer, result.view)
       peer.stream:flush()
     end
   end
   return result
+end
+
+-- ack: client seq -> the authority's own SubmitInput seq, so the stock
+-- sampler receipt (WorldView.applied) can be reported in the client's numbering.
+function Server:mapInput(seat, clientSeq)
+  local sequences = self.game.inputSequences
+  local internal = sequences and sequences[seat]
+  if not Messages.validTick(internal) or not Messages.validTick(clientSeq) then return end
+  self.inputMap = self.inputMap or {}
+  local map = self.inputMap[seat] or {}
+  self.inputMap[seat] = map
+  map[#map + 1] = { internal = internal, client = clientSeq }
+  if #map > INPUT_MAP_LIMIT then table.remove(map, 1) end
+end
+
+function Server:acks()
+  local ack = {}
+  for seat, map in pairs(self.inputMap or {}) do
+    local applied = WorldView.applied(self.game, seat)
+    local best, keep = 0, 1
+    for index, entry in ipairs(map) do
+      -- Without a native receipt, fall back to the last accepted submission.
+      if applied == nil or entry.internal <= applied then best, keep = entry.client, index end
+    end
+    -- Keep the matched entry; older ones can never be reported again.
+    if applied ~= nil and keep > 1 then
+      for _ = 1, keep - 1 do table.remove(map, 1) end
+    end
+    ack[seat] = best
+  end
+  return ack
+end
+
+-- Build once per step, shared by every view = 2 connection.
+function Server:viewFrames(actors)
+  local wanted = false
+  for _, peer in ipairs(self.peers) do
+    if peer.view == Messages.VIEW then wanted = true end
+  end
+  if not wanted or type(self.game.ViewSnapshot) ~= "function" then return nil end
+  local snap = self.game:ViewSnapshot(actors, self.tick, self:acks())
+  if not snap then return nil end
+  local events = {}
+  for _, message in ipairs(self.game:ViewEvents()) do events[#events + 1] = message end
+  return { snap = WorldView.split(snap), events = events }
+end
+
+local function seatEvents(message, seat)
+  local list = {}
+  for _, ev in ipairs(message.list) do
+    if ev.k ~= "ui" or seat == nil or ev.s == seat then list[#list + 1] = ev end
+  end
+  if #list == 0 then return {} end
+  return WorldView.split(Messages.ev2(message.tick, list))
+end
+
+function Server:sendView(peer, view)
+  if not view or peer.view ~= Messages.VIEW then return end
+  for _, part in ipairs(view.snap) do reply(peer, part) end
+  for _, message in ipairs(view.events) do
+    for _, part in ipairs(seatEvents(message, not peer.watch and peer.playerId or nil)) do reply(peer, part) end
+  end
 end
 
 function Server:close()

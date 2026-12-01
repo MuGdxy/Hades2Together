@@ -1,0 +1,513 @@
+-- Authority-only world view: snapshot v2 (snap2) and the Lua-visible event
+-- stream (ev2). See docs/research/guest-render.md section 9 and
+-- docs/view-protocol.md for the wire format and its implementation notes.
+--
+-- The stock rules are untouched. Wrappers record a call and then run the
+-- original with the same arguments and results. Their state lives on the Game
+-- instance (game.worldView), which survives a Lua reload; the first call into
+-- a newer copy of this module restores every original before it wraps again.
+
+local Codec = import("protocol/codec.lua")
+local Messages = import("protocol/messages.lua")
+
+local WorldView = {}
+
+WorldView.PERIOD = 0.05
+WorldView.MAX_EVENTS = 4096
+-- Wrapped stock Lua entries. Engine triggers (OnProjectileCreation and
+-- OnProjectileDeath) cannot be unregistered; their handlers check the state.
+WorldView.WRAPPED = { "SetAnimation", "CreateAnimation", "StopAnimation", "SetAlpha", "SetScale", "SetColor",
+  "Damage", "CreateProjectileFromUnit" }
+-- Leave room for the TCP length header and the snap2 envelope fields.
+WorldView.FRAME_LIMIT = Codec.MAX_BYTES - 1024
+
+local function finite(value)
+  return type(value) == "number" and value == value and value > -math.huge and value < math.huge
+end
+
+local function stockId(value)
+  return finite(value) and value > 0 and value % 1 == 0 and value <= 9007199254740991
+end
+
+local function resourceName(value)
+  if Messages.validResourceName(value) then return value end
+end
+
+local function call(g, name, args)
+  local fn = g[name]
+  if type(fn) ~= "function" then return nil end
+  local ok, result = pcall(fn, args)
+  if ok then return result end
+end
+
+local function location(g, id)
+  local point = call(g, "GetLocation", { Id = id })
+  if type(point) == "table" then
+    local x, y = point.X or point.x, point.Y or point.y
+    if finite(x) and finite(y) then return x, y end
+  end
+end
+
+function WorldView.state(game)
+  local s = game.worldView
+  if not s then
+    s = { hooks = {}, events = {}, dropped = 0, rejected = 0, tick = 0, uiSent = {},
+      keys = { serial = 0, ids = {} }, projectiles = { serial = 0, ids = {} },
+      present = {}, intact = {}, broken = {}, looks = {}, last = {}, counts = {} }
+    game.worldView = s
+  end
+  return s
+end
+
+local function resetRoom(s, inst)
+  s.keys = { inst = inst, serial = 0, ids = {} }
+  s.projectiles = { serial = 0, ids = {} }
+  s.present, s.intact, s.broken, s.looks, s.last = {}, {}, {}, {}, {}
+end
+
+-- k = "<inst>:<first-seen serial>". A reused native id with a different stock
+-- name, or an id that left the snapshot and came back, gets a new key.
+function WorldView.key(s, id, name)
+  local keys = s.keys
+  if not keys.inst or not stockId(id) then return nil end
+  local entry = keys.ids[id]
+  if entry and (name == nil or entry.n == nil or entry.n == name) then
+    entry.n = entry.n or name
+    return entry.k
+  end
+  keys.serial = keys.serial + 1
+  entry = { k = keys.inst .. ":" .. keys.serial, n = name }
+  keys.ids[id] = entry
+  return entry.k
+end
+
+local function count(s, name)
+  s.counts[name] = (s.counts[name] or 0) + 1
+end
+
+local function push(s, ev)
+  if not s.keys.inst then return end -- No loaded room: nothing to anchor the event to.
+  if not Messages.validViewEvent(ev) then
+    s.rejected = s.rejected + 1
+    count(s, "rejected:" .. tostring(ev.k))
+    return
+  end
+  local events = s.events
+  events[#events + 1] = { tick = s.tick + 1, ev = ev }
+  count(s, ev.k)
+  if #events > WorldView.MAX_EVENTS then
+    table.remove(events, 1)
+    s.dropped = s.dropped + 1
+  end
+end
+
+local function targets(args)
+  local ids = {}
+  if type(args) ~= "table" then return ids end
+  local one = args.DestinationId or args.Id
+  if stockId(one) then ids[#ids + 1] = one end
+  local many = args.DestinationIds or args.Ids
+  if type(many) == "table" then
+    for _, id in ipairs(many) do
+      if stockId(id) then ids[#ids + 1] = id end
+    end
+  end
+  return ids
+end
+
+local function look(s, id)
+  s.looks[id] = s.looks[id] or {}
+  return s.looks[id]
+end
+
+local recorders = {}
+
+function recorders.SetAnimation(s, args)
+  local clip = type(args) == "table" and args.Name
+  for _, id in ipairs(targets(args)) do
+    push(s, { k = "anim", e = WorldView.key(s, id), clip = clip,
+      sp = finite(args.SpeedMultiplier) and args.SpeedMultiplier or nil })
+  end
+end
+
+local function fx(s, op, args, extra)
+  local ids = targets(args)
+  if #ids == 0 and type(args) == "table" and finite(args.LocationX) and finite(args.LocationY) then
+    local ev = { k = "fx", op = op, x = args.LocationX, y = args.LocationY }
+    for key, value in pairs(extra) do ev[key] = value end
+    push(s, ev)
+  end
+  for _, id in ipairs(ids) do
+    local ev = { k = "fx", op = op, e = WorldView.key(s, id) }
+    for key, value in pairs(extra) do ev[key] = value end
+    push(s, ev)
+    if op == "alpha" then look(s, id).vis = extra.val end
+    if op == "scale" then look(s, id).sc = extra.val end
+  end
+end
+
+function recorders.CreateAnimation(s, args)
+  fx(s, "create", args, { name = args.Name, g = resourceName(args.Group) })
+end
+
+function recorders.StopAnimation(s, args)
+  fx(s, "stop", args, { name = args.Name })
+end
+
+local function duration(args)
+  return finite(args.Duration) and args.Duration or nil
+end
+
+function recorders.SetAlpha(s, args)
+  fx(s, "alpha", args, { val = args.Fraction, dur = duration(args) })
+end
+
+function recorders.SetScale(s, args)
+  fx(s, "scale", args, { val = args.Fraction, dur = duration(args) })
+end
+
+function recorders.SetColor(s, args)
+  local color = args.Color
+  if type(color) == "table" then
+    color = { color[1] or color.R or color.r, color[2] or color.G or color.g,
+      color[3] or color.B or color.b, color[4] or color.A or color.a or 255 }
+  end
+  fx(s, "color", args, { color = color, dur = duration(args) })
+end
+
+local function projectile(s, g, pid, name, ownerId, angle)
+  local list = s.projectiles
+  if not s.keys.inst or not stockId(pid) or list.ids[pid] then return end
+  list.serial = list.serial + 1
+  local key = s.keys.inst .. ":p" .. list.serial
+  list.ids[pid] = key
+  local x, y
+  if stockId(ownerId) then
+    x, y = location(g, ownerId)
+    if not finite(angle) then angle = call(g, "GetAngle", { Id = ownerId }) end
+  end
+  local speed = call(g, "GetProjectileDataValue", { Id = pid, Property = "Speed" })
+  local range = call(g, "GetProjectileDataValue", { Id = pid, Property = "Range" })
+  push(s, { k = "proj", p = key, n = name, o = stockId(ownerId) and WorldView.key(s, ownerId) or nil,
+    x = x, y = y, a = finite(angle) and angle or nil,
+    spd = finite(speed) and speed or nil, rng = finite(range) and range or nil })
+end
+
+-- AI projectiles come from Lua (AIFireProjectile -> CreateProjectileFromUnit).
+function recorders.CreateProjectileFromUnit(s, args, results, g)
+  if type(args) ~= "table" then return end
+  projectile(s, g, results[1], args.Name, args.Id, args.Angle)
+end
+
+function recorders.Damage(s, victim, before, triggerArgs)
+  if type(victim) ~= "table" or not finite(before) or not finite(victim.Health) then return end
+  local amount = before - victim.Health
+  if amount <= 0 then return end
+  push(s, { k = "dmg", e = WorldView.key(s, victim.ObjectId), amt = amount,
+    crit = type(triggerArgs) == "table" and triggerArgs.IsCrit == true or nil })
+end
+
+function WorldView.onProjectileCreated(s, g, args)
+  if type(args) ~= "table" then return end
+  projectile(s, g, args.ProjectileId, args.name, args.triggeredById, args.Angle)
+end
+
+function WorldView.onProjectileDeath(s, _, args)
+  if type(args) ~= "table" or not stockId(args.ProjectileId) then return end
+  local key = s.projectiles.ids[args.ProjectileId]
+  if key then
+    s.projectiles.ids[args.ProjectileId] = nil
+    push(s, { k = "pend", p = key })
+  end
+end
+
+local function wrap(s, g, name)
+  local original = g[name]
+  if type(original) ~= "function" then return end
+  local hook = { original = original }
+  local record = recorders[name]
+  if name == "Damage" then
+    hook.wrapper = function(victim, triggerArgs, ...)
+      if hook.disabled or type(victim) ~= "table" then return original(victim, triggerArgs, ...) end
+      local before = victim.Health
+      local results = table.pack(original(victim, triggerArgs, ...))
+      pcall(record, s, victim, before, triggerArgs)
+      return table.unpack(results, 1, results.n)
+    end
+  elseif name == "CreateProjectileFromUnit" then
+    hook.wrapper = function(args, ...)
+      local results = table.pack(original(args, ...))
+      if not hook.disabled then pcall(record, s, args, results, g) end
+      return table.unpack(results, 1, results.n)
+    end
+  else
+    hook.wrapper = function(args, ...)
+      if not hook.disabled and type(args) == "table" then pcall(record, s, args) end
+      return original(args, ...)
+    end
+  end
+  g[name] = hook.wrapper
+  s.hooks[name] = hook
+end
+
+local function registerTriggers(s, g)
+  if s.triggers then return end
+  local created, ended = g.OnProjectileCreation, g.OnProjectileDeath
+  if type(created) ~= "function" or type(ended) ~= "function" then return end
+  s.triggers = true
+  created({ function(args)
+    local module = s.module
+    if module then pcall(module.onProjectileCreated, s, g, args) end
+  end })
+  ended({ function(args)
+    local module = s.module
+    if module then pcall(module.onProjectileDeath, s, g, args) end
+  end })
+end
+
+-- Put every original back. A wrapper that someone else wrapped again stays in
+-- their chain but passes straight through from now on.
+function WorldView.restore(s, g)
+  for name, hook in pairs(s.hooks) do
+    hook.disabled = true
+    if g[name] == hook.wrapper then g[name] = hook.original end
+  end
+  s.hooks = {}
+  s.module = nil
+end
+
+function WorldView.install(game, g)
+  local s = WorldView.state(game)
+  if s.module == WorldView then return s end
+  if s.module then s.module.restore(s, g) end
+  for _, name in ipairs(WorldView.WRAPPED) do wrap(s, g, name) end
+  s.module = WorldView
+  registerTriggers(s, g)
+  return s
+end
+
+-- Called every game update. After a reload, swap the old wrappers for this copy.
+function WorldView.adopt(game, g)
+  local s = game.worldView
+  if s and s.module and s.module ~= WorldView then WorldView.install(game, g) end
+end
+
+local function velocity(s, e, id, time)
+  local last = s.last[id]
+  if last and time > last.time and e.x and e.y then
+    local dt = time - last.time
+    e.vx, e.vy = (e.x - last.x) / dt, (e.y - last.y) / dt
+  end
+  if e.x and e.y then s.next[id] = { x = e.x, y = e.y, time = time } end
+end
+
+local function actorEntity(s, actor, class, time)
+  local name = resourceName(actor.kind)
+  local e = { k = WorldView.key(s, actor.id, name), id = actor.id, c = class, n = name,
+    x = actor.x, y = actor.y, a = actor.facing, hp = actor.hp, mhp = actor.maxHp, al = actor.alive }
+  if class == "hero" and Messages.validTick(actor.playerId) and actor.playerId >= 1 then e.s = actor.playerId end
+  local looks = s.looks[actor.id]
+  if looks then e.vis, e.sc = looks.vis, looks.sc end
+  velocity(s, e, actor.id, time)
+  return e
+end
+
+local function sortedIds(map)
+  local ids = {}
+  for id, value in pairs(type(map) == "table" and map or {}) do
+    if stockId(id) and type(value) == "table" then ids[#ids + 1] = id end
+  end
+  table.sort(ids)
+  return ids
+end
+
+local function breakable(value)
+  return value.GenusName == "Breakable" or value.BreakableValueOptions ~= nil
+end
+
+-- Doors, room rewards, pickups and breakables. Map-placed objects keep their
+-- native id; the guest loads the same map (see docs/view-protocol.md).
+local function readObjects(s, g, add)
+  local map = type(g.MapState) == "table" and g.MapState or {}
+  local exists = function(id) return call(g, "IdExists", { Id = id }) == true end
+  local function object(id, value, sub, st)
+    if not exists(id) then return end
+    local name = resourceName(value.Name) or resourceName(call(g, "GetName", { Id = id }))
+    local x, y = location(g, id)
+    add({ k = WorldView.key(s, id, name), id = id, c = "obj", n = name, sub = sub, st = st, x = x, y = y }, id)
+    return true
+  end
+  for _, id in ipairs(sortedIds(map.OfferedExitDoors)) do
+    local door = map.OfferedExitDoors[id]
+    object(id, door, "door", door.ReadyToUse == true and "unlocked" or "locked")
+  end
+  for _, id in ipairs(sortedIds(g.LootObjects)) do object(id, g.LootObjects[id], "loot", "present") end
+  local function scan(list)
+    for _, id in ipairs(sortedIds(list)) do
+      local value = list[id]
+      if breakable(value) then
+        if object(id, value, "breakable", "intact") then s.intact[id] = true end
+      elseif value.OnUsedFunctionName == "UseConsumableItem" then
+        object(id, value, "pickup", "present")
+      end
+    end
+  end
+  scan(map.ActiveObstacles)
+  scan(g.ActiveEnemies)
+end
+
+local function hudFor(unit, actor)
+  if not actor then return false end
+  local mana, maxMana = 0, 0
+  if type(unit) == "table" then
+    mana = finite(unit.Mana) and unit.Mana or 0
+    maxMana = finite(unit.MaxMana) and unit.MaxMana or 0
+  end
+  return { hp = actor.hp, mhp = actor.maxHp, mp = mana, mmp = maxMana }
+end
+
+local function seatUnit(game, g, seat)
+  if seat == game.hostSeat then
+    return type(g.CurrentRun) == "table" and g.CurrentRun.Hero or nil
+  end
+  if type(game.BoundGuestUnit) == "function" then
+    local ok, unit = pcall(game.BoundGuestUnit, game, seat)
+    if ok then return unit end
+  end
+end
+
+local function readUi(s, room)
+  for _, row in ipairs(room and room.rewards or {}) do
+    for _, claim in ipairs(row.claims or {}) do
+      local options = claim.grantOptions or {}
+      local scope = claim.opportunity and (claim.playerId .. "|" .. claim.opportunity)
+      if scope and #options > 0 and claim.state ~= "consumed" and not s.uiSent[scope] then
+        s.uiSent[scope] = true
+        local opts = {}
+        for index = 1, math.min(#options, Messages.VIEW_LIMITS.opts) do opts[index] = options[index] end
+        push(s, { k = "ui", s = claim.playerId, kind = "boon", op = claim.opportunity, opts = opts })
+      end
+    end
+  end
+end
+
+-- actors is the same Game:ReadActors() projection the v1 snapshot used this step.
+-- ack is an array indexed by seat. Returns one snap2 message (not yet split).
+function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
+  local s = WorldView.install(game, g)
+  s.tick = tick
+  local time = finite(g._worldTime) and g._worldTime or os.clock()
+  local room = actors and actors.room
+  local view, ents = nil, {}
+  if room and stockId(room.id) and resourceName(room.name) then
+    if s.keys.inst ~= room.id then resetRoom(s, room.id) end
+    local encounter = room.encounter
+    view = { name = room.name, inst = room.id, exits = room.exitsUnlocked == true,
+      combat = type(encounter) == "table" and encounter.completed == false }
+    local seen = {}
+    local function add(e, id)
+      ents[#ents + 1] = e
+      seen[id] = true
+    end
+    s.next = {}
+    for _, hero in ipairs(actors.heroes or {}) do add(actorEntity(s, hero, "hero", time), hero.id) end
+    for _, enemy in ipairs(actors.enemies or {}) do add(actorEntity(s, enemy, "unit", time), enemy.id) end
+    readObjects(s, g, add)
+    for id in pairs(s.intact) do
+      if not seen[id] and not s.broken[id] then
+        local entry = s.keys.ids[id]
+        local last = s.lastObjects and s.lastObjects[id]
+        if entry then
+          s.broken[id] = { k = entry.k, id = id, c = "obj", n = entry.n, sub = "breakable", st = "broken",
+            x = last and last.x, y = last and last.y }
+        end
+        s.intact[id] = nil
+      end
+    end
+    local brokenIds = sortedIds(s.broken)
+    for _, id in ipairs(brokenIds) do ents[#ents + 1] = s.broken[id] end
+    s.lastObjects = {}
+    for _, e in ipairs(ents) do
+      if e.c == "obj" and e.id then s.lastObjects[e.id] = { x = e.x, y = e.y } end
+    end
+    -- An id that left the snapshot gets a fresh key if it returns.
+    for id in pairs(s.present) do
+      if not seen[id] and not s.broken[id] then s.keys.ids[id] = nil end
+    end
+    s.present, s.last = seen, s.next
+    readUi(s, room)
+  elseif s.keys.inst then
+    resetRoom(s, nil)
+  end
+  local heroes = {}
+  for _, hero in ipairs(actors and actors.heroes or {}) do
+    if Messages.validTick(hero.playerId) then heroes[hero.playerId] = hero end
+  end
+  local hud, acks = {}, {}
+  for seat = 1, maxPlayers do
+    hud[seat] = heroes[seat] and hudFor(seatUnit(game, g, seat), heroes[seat]) or false
+    acks[seat] = ack and Messages.validTick(ack[seat]) and ack[seat] or 0
+  end
+  return Messages.snap2(tick, time, view, acks, ents, hud)
+end
+
+-- Last input sequence (the authority's SubmitInput numbering) that the stock
+-- sampler reported as consumed for a seat, or nil when no receipt exists.
+function WorldView.applied(game, seat)
+  if seat == game.hostSeat then
+    local host = game.hostInput
+    return host and Messages.validTick(host.applied) and host.applied or nil
+  end
+  local guests = game.guestInputs
+  local state = guests and guests[seat]
+  return state and Messages.validTick(state.sequence) and state.sequence or nil
+end
+
+-- Take every event recorded since the last call, one ev2 per tick.
+function WorldView.drain(game)
+  local s = game.worldView
+  if not s or #s.events == 0 then return {} end
+  local messages, current = {}, nil
+  for _, item in ipairs(s.events) do
+    if not current or current.tick ~= item.tick then
+      current = Messages.ev2(item.tick, {})
+      messages[#messages + 1] = current
+    end
+    current.list[#current.list + 1] = item.ev
+  end
+  s.events = {}
+  return messages
+end
+
+local function fits(msg, limit)
+  return #Codec.encode(msg) <= limit
+end
+
+-- Split a message by its array field until each part encodes within limit.
+-- A snap2 part carries part/parts; every part repeats tick, time, room, ack and hud.
+function WorldView.split(msg, limit)
+  limit = limit or WorldView.FRAME_LIMIT
+  if fits(msg, limit) then return { msg } end
+  local field = msg.t == "snap2" and "ents" or "list"
+  local items = msg[field]
+  local chunks, pending = {}, { { first = 1, last = #items } }
+  while #pending > 0 do
+    local span = table.remove(pending, 1)
+    local part = {}
+    for key, value in pairs(msg) do part[key] = value end
+    part[field] = { table.unpack(items, span.first, span.last) }
+    if fits(part, limit) then
+      chunks[#chunks + 1] = part
+    elseif span.last > span.first then
+      local middle = math.floor((span.first + span.last) / 2)
+      table.insert(pending, 1, { first = middle + 1, last = span.last })
+      table.insert(pending, 1, { first = span.first, last = middle })
+    end -- A single item over the limit is dropped.
+  end
+  if msg.t == "snap2" then
+    for index, part in ipairs(chunks) do part.part, part.parts = index, #chunks end
+  end
+  return chunks
+end
+
+return WorldView
