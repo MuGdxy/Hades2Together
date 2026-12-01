@@ -112,3 +112,29 @@
 | `door=unlocked` | `exitsUnlocked=true` |
 | `seat-ready <席>` | `roomSync ready=` 含该席 |
 | `exit=<go\|void\|timeout>` | 等待开始后出现的新 `exitLast`，且 `result` 相同 |
+
+## 实机读回（2026-12-01，`bb7f8e7`，`tools/trio/live-parity.ps1`，视频 trio 最终读回）
+
+每项按 D035 写成“前态 → 一个被测动作 → 后态读回”：
+
+| 测试 | 前态 | 动作 | 后态读回 |
+| --- | --- | --- | --- |
+| 进房屏障 | `reset safe`（F_Reprieve01，两席在席） | `trio enter F_Combat01` | `roomSync reason=ready`：两席就绪 +0.38 s（三轮 0.38/0.38、0.38/0.33、0.38/0.38），等两席都 ready 才放行；两访客都自动跟随并对齐同一 inst |
+| 战斗对等（bots 只用于战斗指标） | 进房后 `god all lock` | `trio bots start --aim target`，到清场 | 三轮：本席位置误差中位 0.00、朝向误差中位 0°（一轮席 2 13.1°）、出招与目标夹角中位 0°（p90 0–47°）、`view check own` 两席通过、他席名牌 1/1 与本席箭头、隔离 rejected/persist/platform/foreign 两席 0、服务器伤害数字 shown = 命中数；命中/击杀数轮间互有高低，无系统差 |
+| 延迟 | 安全房、两席静止 | `trio moves all 10`（同一移动脚本） | 输入→本地画面 7.1/7.0 ms，输入→权威 112.3/111.9 ms（p95 167.3/167.1），两席一致 |
+| 投票超时 | 检查点 `trioCleared`（`env clear` 后存）→ 席 1 领奖 → `wait door=unlocked` → `trio door` | 席 1 `exit 1 start`，席 2 不表态 | `exitLast result=timeout elapsed=1.005 reason=deadline`（`exitVoteSeconds=1`），过门 |
+| 投票通过 | 同上（`reset trioCleared` 恢复） | 席 2 发起、席 1 确认 | `result=go elapsed=0.896 reason=all_confirmed`，过门 |
+
+三窗口平铺、鼠标穿透（`exStyle 0x08080120`）、三个 tick 推进、席位读回 guest1→1、guest2→2 见 `trio status`。
+
+### 席 1 仍与席 2 不同构的地方（待消除项，D049）
+
+两名访客在客户端完全同构（同一 `play`/访客视图/本席预测/门禁代码，表中所有客户端指标一致）。差异都在服务器侧：席 1 是原版 `CurrentRun.Hero`，席 2 是 `EnsureGuestActor` 的访客英雄。
+
+1. 输入路径：席 1 进 `HostInput.submit`（原版首席采样器 `h2t_active_*`），席 2 进 `GuestInput.submit`（次席采样器）。回执也分两路（`world_view.lua` `WorldView.applied`）。
+2. 敌人 AI 只瞄准 `CurrentRun.Hero`：实机只有席 1 被打（无 god 的轮次席 1 本席伤害数字 3–6 次、席 2 为 0），席 1 死亡会结束整局（回 Hub）。
+3. 奖励：席 1 拾取原版物件并走原版菜单（`reward take 1` 原版 `UseLoot`），席 2 用自己那份（`guest_boon.lua`）；出口解锁只由席 1 的原版拾取触发。
+4. 伤害作用域：`seat_scope.lua` 只对访客席把 `CurrentRun.Hero` 临时换成该席英雄。
+5. 服务器镜头跟随 `CurrentRun.Hero`（席 1）。
+
+这些需要 D049 的“服务器轮换 `CurrentRun.Hero`”在 `src/` 里统一，不在本任务（测试工具）范围。
