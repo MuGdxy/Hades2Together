@@ -82,12 +82,12 @@ try {
     $list = Trio @('reward', 'list', '1')
     $v = Read-State @('CurrentRun.CurrentRoom.Encounter.Completed', 'GameState.EncountersCompletedCache.FIntroFight', 'map')
     $g = Guests
-    $rows = (@($list.rows) -join '; ')
+    $rewardRows = (@($list.rows) -join '; ')
     $ok = @((Check ($v['CurrentRun.CurrentRoom.Encounter.Completed'] -ceq 'true' -and $v['GameState.EncountersCompletedCache.FIntroFight'] -ceq '1') '0.3 FIntroFight completed and recorded'),
-        (Check ($rows -cmatch 'ApolloUpgrade') "0.3 the forced Apollo reward is in the room ($rows)"),
+        (Check ($rewardRows -cmatch 'ApolloUpgrade') "0.3 the forced Apollo reward is in the room ($rewardRows)"),
         (Check ($g.guest1 -cmatch 'room=F_Combat01/F_Combat01' -and $g.guest2 -cmatch 'room=F_Combat01/F_Combat01') '0.3 both guests in the cleared room')) -notcontains $false
     Row '0.3' "checkpoint mprimFCombat01 from file (fromFile=$fromFile): encounter=$($pre['CurrentRun.CurrentRoom.Encounter.Name']) completed=$($pre['CurrentRun.CurrentRoom.Encounter.Completed']); god all lock" 'trio env clear (stock Kill per wave)' ("server encounter completed=$($v['CurrentRun.CurrentRoom.Encounter.Completed']) " +
-        "FIntroFight=$($v['GameState.EncountersCompletedCache.FIntroFight']) reward id=$($reward.value) [$rows]; G1 $($g.guest1); G2 $($g.guest2)") $ok
+        "FIntroFight=$($v['GameState.EncountersCompletedCache.FIntroFight']) reward id=$($reward.value) [$rewardRows]; G1 $($g.guest1); G2 $($g.guest2)") $ok
 } finally {
     Save-Rows
     if (!$NoRecord) { $null = Trio @('record', 'stop') -Soft }
