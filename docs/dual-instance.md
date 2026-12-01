@@ -51,10 +51,13 @@ Steam 客户端未运行时，`Hades2.exe` 会以退出码 53 退出，并以 `s
 
 `dual enter <map> [超时秒数，默认 90]`：
 
-1. 向权威探针写 `hold`：记下当前 god 状态，然后所有已加入席位 god on（等待加入和换房加载期间防止被打死）；
-2. 等权威 `status.txt` 的名册里两席都是 `up`，且访客心跳帧数在增长；超时则写 `release` 恢复 god 并报错；
-3. 写 `enter <map>`：探针在当前房间取 `MapState.OfferedExitDoors` 中 id 最小的门，把 `door.Room` 设为 `CreateRoom(RoomData[map])`，再在原版协程里调用 `LeaveRoom(CurrentRun, door)`，即原版过门流程，只预设了门后房间。`h2t.ps1 enter`（`Game:Enter`）在已有 run 时拒绝，所以不能复用；
-4. 权威快照的房间变为 `<map>` 时探针写 `loaded map=... from=... door=... requestTick=... loadedTick=... roomId=...`，并自动 `release`，god 恢复为第 1 步之前的状态；失败（未知地图、30 秒内没有可用门、60 秒内未加载）写 `failed ... reason=...`，同样恢复。
+1. 等权威 `status.txt` 的名册里两席都是 `up`，且访客心跳帧数在增长；超时则报错；
+2. 写 `enter <map>`：探针在当前房间取 `MapState.OfferedExitDoors` 中 id 最小的门，把 `door.Room` 设为 `CreateRoom(RoomData[map])`，再在原版协程里调用 `LeaveRoom(CurrentRun, door)`，即原版过门流程，只预设了门后房间。`h2t.ps1 enter`（`Game:Enter`）在已有 run 时拒绝，所以不能复用；
+3. 权威快照的房间变为 `<map>` 时探针写 `loaded map=... from=... door=... requestTick=... loadedTick=... roomId=...`；失败（未知地图、30 秒内没有可用门、60 秒内未加载）写 `failed ... reason=...`。
+
+不再临时开 god：权威的进房同步屏障（D036，`docs/view-protocol.md`）在新房的原版 `StartRoom` 激活敌人之前挂起，直到访客报告 `roomReady` 或超时。探针仍接受 `hold`/`release` 控制行，`dual enter` 不再写它们。返回值带 `roomSync`（权威状态行的字段）。
+
+`dual ready normal|drop|delay <秒>`（测试开关）：写访客的 `dual-ready-mode.txt`，访客探针包装 `Client:sendRoomReady`，`delay` 让每个 `roomReady` 在应发后再晚这么多秒，`drop` 不发（走权威超时路径）。访客记录写 `dual-ready.tsv`（`due/sent/dropped <inst> <时刻> <模式>`）和 `dual-ready-state.txt`；`dual status` 的 `guestRoomReady` 是后者的字段，`guestReadyMode` 是当前开关。
 
 `dual status` 的 `authority` 字段给出名册、最近一次 enter 结果和每席 god 状态与 HP（`seat1=on:30 seat2=off:23`，`-` 表示该席当前没有单位）。
 
@@ -70,6 +73,7 @@ Steam 客户端未运行时，`Hades2.exe` 会以退出码 53 退出，并以 `s
 - 权威 `authority/server.lua` 末尾插入 `tools/dual/authority-probe.lua`：记录从静止起步的远端输入到达时刻和首个显示该席坐标变化的快照发出时刻到 `dual-authority.tsv`；
 - 权威探针另外处理 `dual-control.txt`（`god`、`hold`、`enter`、`release`），进度写 `dual-enter-status.txt`、`dual-god-status.txt`；god 逻辑在 `tools/dual/god.lua`，复制为权威插件里的 `dual_god.lua`；
 - 访客探针的 `input` 命令接受可选的第 4 个参数 `Attack1`/`Attack2`；
+- 访客探针包装 `Client:sendRoomReady`，按 `dual-ready-mode.txt` 延迟或丢弃 `roomReady`（`dual ready`）；
 - 两个实例都装一个 `H2T-DualProbe` 心跳插件（`tools/dual/heartbeat`），每 0.5 秒写帧数、`_worldTime` 和房间名；
 - 加载器的日志控制台关闭（`Hell2Modding-Hell2Modding-General.cfg` 的 `Console Enabled = false`）。
 

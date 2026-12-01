@@ -203,10 +203,13 @@ function Get-DualAuthorityFacts($Info) {
     $profile = "$($Info.Root)\authority\profile\Hades2Together"
     $status = Read-DualText "$profile\status.txt"
     $roster = if ($status -match '(?m)^OK role=\S+ players=(\d+) roster=([^\r\n]*)') { @{ players = [int]$Matches[1]; roster = $Matches[2] } } else { @{ players = 0; roster = '' } }
+    # Room-entry barrier (D036): the roomSync line of the authority status.
+    $sync = if ($status -match '(?m)^roomSync ([^\r\n]*)') { Read-DualFields $Matches[1] } else { $null }
     return [ordered]@{
         players = $roster.players; roster = $roster.roster
         enter = Read-DualText "$profile\dual-enter-status.txt"
         god = Read-DualText "$profile\dual-god-status.txt"
+        roomSync = $sync
     }
 }
 
@@ -288,6 +291,8 @@ function Invoke-DualAction([string[]]$Words) {
                 guestConnection = $probe.connection; guestSeat = $probe.seat; guestSentSeq = $probe.sentSeq
                 guestSeatX = $probe.x; guestSeatY = $probe.y
                 lastRoundTripMs = $probe.lastRttMs
+                guestRoomReady = Read-DualFields (Read-DualText "$($info.Root)\guest\profile\Hades2Together\dual-ready-state.txt")
+                guestReadyMode = Read-DualText "$($info.Root)\guest\profile\Hades2Together\dual-ready-mode.txt"
                 lockNameExists = Test-DualMutexName
                 lockClosed = !(Test-DualMutexName) -and !($rows | Where-Object { $_.mutexHeld })
                 authority = Get-DualAuthorityFacts $info
@@ -331,27 +336,21 @@ function Invoke-DualAction([string[]]$Words) {
             foreach ($name in $script:DualNames) { if (!(Get-DualProcess $info $name)) { throw "The $name instance is not running." } }
             $statusPath = "$($info.Root)\authority\profile\Hades2Together\dual-enter-status.txt"
             Remove-Item -LiteralPath $statusPath -ErrorAction SilentlyContinue
-            # D036: god on for every seat while waiting and loading; restored afterwards.
-            Write-DualControl $info @('hold')
-            try {
-                $joined = Wait-DualJoined $info 2 $timeout
-            } catch {
-                Write-DualControl $info @('release')
-                throw
-            }
+            # D036: the authority's room-entry barrier holds the new room until the
+            # guest reports roomReady (or the timeout); no temporary god.
+            $joined = Wait-DualJoined $info 2 $timeout
             Write-DualControl $info @("enter $($Words[1])")
             $deadline = [DateTime]::UtcNow.AddSeconds($timeout)
             while ([DateTime]::UtcNow -lt $deadline) {
                 $line = Read-DualText $statusPath
                 if ($line -cmatch '\A(loaded|failed) ') {
                     $facts = Get-DualAuthorityFacts $info
-                    $result = [ordered]@{ enter = $line; joinedRoster = $joined.roster; god = $facts.god }
+                    $result = [ordered]@{ enter = $line; joinedRoster = $joined.roster; god = $facts.god; roomSync = $facts.roomSync }
                     if ($line -cmatch '\Afailed ') { throw "dual enter failed: $line" }
                     return $result
                 }
                 Start-Sleep -Milliseconds 300
             }
-            Write-DualControl $info @('release')
             throw "Timed out after $timeout s waiting for $($Words[1]) to load (last: $(Read-DualText $statusPath))."
         }
         'god' {
@@ -362,6 +361,17 @@ function Invoke-DualAction([string[]]$Words) {
             Start-Sleep -Milliseconds 1200
             return [ordered]@{ queued = "god $($Words[1]) $($Words[2])"; god = (Get-DualAuthorityFacts $info).god }
         }
+        'ready' {
+            # Test switch for the guest's roomReady (tools/dual/guest-probe.lua).
+            if (!($Words.Count -eq 2 -and $Words[1] -cin 'normal', 'drop') -and
+                !($Words.Count -eq 3 -and $Words[1] -ceq 'delay' -and $Words[2] -cmatch '\A\d{1,3}(\.\d+)?\z')) {
+                throw 'Use dual ready normal|drop|delay <seconds>.'
+            }
+            $info = Get-DualCurrent
+            $line = ($Words | Select-Object -Skip 1) -join ' '
+            [IO.File]::WriteAllText("$($info.Root)\guest\profile\Hades2Together\dual-ready-mode.txt", "$line`n")
+            return [ordered]@{ readyMode = $line }
+        }
         'rtt' {
             $info = Get-DualCurrent
             if ($Words.Count -eq 1) { return Get-DualRttReport $info }
@@ -371,7 +381,7 @@ function Invoke-DualAction([string[]]$Words) {
             return [ordered]@{ queued = "rtt $count"; command = $id; note = 'Each sample takes about one second. Run dual rtt for the report.' }
         }
         default {
-            return [ordered]@{ usage = 'dual prepare [Setup.exe] [guestview] | start [guest] | status | enter <map> [timeout] | god <seat|all> on|off | stop | input <x> <y> [seconds] [Attack1|Attack2] | rtt [count]' }
+            return [ordered]@{ usage = 'dual prepare [Setup.exe] [guestview] | start [guest] | status | enter <map> [timeout] | god <seat|all> on|off | ready normal|drop|delay <s> | stop | input <x> <y> [seconds] [Attack1|Attack2] | rtt [count]' }
         }
     }
 }

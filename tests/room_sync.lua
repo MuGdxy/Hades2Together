@@ -1,0 +1,516 @@
+-- Room-entry barrier (D036): roomReady validation, the pure barrier state,
+-- the authority path (real hack/game.lua hold inside a modeled stock
+-- StartRoom coroutine + real authority/server.lua + snap2 room.sync) and the
+-- guest path (real client/connection.lua + client/view.lua alignment).
+--   texlua tests/room_sync.lua
+-- Runs without a game or luasocket: the stock Lua API and sockets are modeled.
+
+local logs = {}
+local g -- the modeled stock game of the current test
+local env = setmetatable({
+  _PLUGIN = { plugins_mod_folder_path = "src" },
+  config = {},
+  rom = { log = { info = function(text) logs[#logs + 1] = text end, warning = function(text) logs[#logs + 1] = "W " .. text end },
+    data = {} },
+}, { __index = _G })
+env._G = env
+local modules = {}
+function env.import(path)
+  if not modules[path] then modules[path] = assert(loadfile("src/" .. path, "t", env))() end
+  return modules[path]
+end
+
+local Codec = env.import("protocol/codec.lua")
+local Messages = env.import("protocol/messages.lua")
+local Session = env.import("protocol/session.lua")
+local RoomSync = env.import("authority/room_sync.lua")
+local WorldView = env.import("hack/world_view.lua")
+local Server = env.import("authority/server.lua")
+local Game = env.import("hack/game.lua")
+local Connection = env.import("client/connection.lua")
+local View = env.import("client/view.lua")
+
+local failures, passed = 0, 0
+local function test(name, fn)
+  local ok, err = pcall(fn)
+  if ok then
+    passed = passed + 1
+    print("ok   " .. name)
+  else
+    failures = failures + 1
+    print("FAIL " .. name .. "\n" .. tostring(err))
+  end
+end
+
+local function eq(actual, expected, label)
+  if actual ~= expected then
+    error((label or "assert") .. ": expected " .. tostring(expected) .. ", got " .. tostring(actual), 2)
+  end
+end
+
+local function list(values)
+  local out = {}
+  for _, value in ipairs(values or {}) do out[#out + 1] = tostring(value) end
+  return table.concat(out, ",")
+end
+
+-- ------------------------------------------------------------------ messages
+test("roomReady validation", function()
+  eq(Messages.validRoomReady(Messages.roomReady(7)), true, "valid")
+  eq(Messages.validRoomReady({ t = "roomReady", inst = 0 }), false, "inst 0")
+  eq(Messages.validRoomReady({ t = "roomReady", inst = 1.5 }), false, "fractional inst")
+  eq(Messages.validRoomReady({ t = "roomReady", inst = "7" }), false, "string inst")
+  eq(Messages.validRoomReady({ t = "roomReady" }), false, "missing inst")
+  eq(Messages.validRoomReady({ t = "roomReady", inst = 7, seat = 2 }), false, "seat is not on the wire")
+  eq(Messages.validRoomReady({ t = "ready", inst = 7 }), false, "type")
+  eq(Messages.validRoomReady(nil), false, "nil")
+  local decoded = Codec.decode(Codec.encode(Messages.roomReady(9)))
+  eq(Messages.validRoomReady(decoded), true, "codec round trip")
+end)
+
+test("snap2 room.sync and room.wait validation", function()
+  local function snap(room) return Messages.snap2(1, 0, room, { 0, 0 }, {}, { false, false }) end
+  local base = { name = "F_Combat01", inst = 3, exits = false, combat = false }
+  eq(Messages.validSnap2(snap(base)), true, "without sync (older traces)")
+  local function with(sync, wait)
+    local room = { sync = sync, wait = wait }
+    for key, value in pairs(base) do room[key] = value end
+    return snap(room)
+  end
+  eq(Messages.validSnap2(with("waiting", { 2, 3 })), true, "waiting")
+  eq(Messages.validSnap2(with("running", {})), true, "running, empty wait")
+  local decoded = Codec.decode(Codec.encode(with("running", {})))
+  eq(Messages.validSnap2(decoded), true, "empty wait survives the codec")
+  eq(Messages.validSnap2(with("paused", {})), false, "unknown state")
+  eq(Messages.validSnap2(with("waiting", { 0 })), false, "seat 0")
+  eq(Messages.validSnap2(with("waiting", { 17 })), false, "seat over 16")
+  eq(Messages.validSnap2(with(nil, { 2 })), false, "wait without sync")
+  eq(Messages.validSnap2(with("waiting", "2")), false, "wait not a list")
+end)
+
+-- -------------------------------------------------------------- pure state
+test("barrier state: all ready, partial, stale, duplicate, timeout", function()
+  local sync = RoomSync.new()
+  RoomSync.hold(sync, { Name = "F_Combat01" }, 100, 50, 30)
+  eq(select(2, RoomSync.ready(sync, 2, 7, 100.1)), "instance unknown", "before the server read the room")
+  RoomSync.update(sync, 7, { 2, 3 }, 100.2, 51)
+  eq(sync.inst, 7)
+  eq(list(sync.wait), "2,3")
+  eq(RoomSync.ready(sync, 2, 7, 100.3), true, "seat 2")
+  eq(select(2, RoomSync.ready(sync, 2, 7, 100.31)), "duplicate")
+  eq(select(2, RoomSync.ready(sync, 3, 6, 100.32)), "stale instance")
+  RoomSync.update(sync, 7, { 2, 3 }, 100.35, 52)
+  eq(list(sync.wait), "3", "one ready keeps waiting")
+  eq(RoomSync.holding(sync, 100.36), true)
+  local s, w = RoomSync.view(sync, 7)
+  eq(s, "waiting"); eq(list(w), "3")
+  eq((RoomSync.view(sync, 8)), "running", "another instance is not reported as held")
+  RoomSync.ready(sync, 3, 7, 100.4)
+  RoomSync.update(sync, 7, { 2, 3 }, 100.4, 53)
+  eq(RoomSync.holding(sync, 100.41), false, "both ready")
+  RoomSync.released(sync, 100.42, 53)
+  eq(sync.phase, "running"); eq(sync.reason, "ready"); eq(sync.timedOut, false)
+  eq(select(2, RoomSync.ready(sync, 2, 7, 101)), "running", "after release")
+
+  RoomSync.hold(sync, { Name = "F_Combat02" }, 200, 60, 30)
+  RoomSync.update(sync, 9, { 2, 3 }, 200.1, 61)
+  RoomSync.ready(sync, 2, 9, 205)
+  RoomSync.update(sync, 9, { 2, 3 }, 229.9, 62)
+  eq(RoomSync.holding(sync, 229.95), true, "before the timeout")
+  RoomSync.update(sync, 9, { 2, 3 }, 230, 63)
+  eq(RoomSync.holding(sync, 230.01), false, "timeout")
+  RoomSync.released(sync, 230.02, 63)
+  eq(sync.timedOut, true); eq(list(sync.missing), "3"); eq(sync.reason, "timeout")
+  local line = RoomSync.line(sync)
+  eq(line:match("timedOut=(%S+)"), "true"); eq(line:match("missing=(%S+)"), "3")
+  eq(line:match("ready=(%S+)"), "2@205.000")
+end)
+
+test("barrier state: no server step ends the hold", function()
+  local sync = RoomSync.new()
+  RoomSync.hold(sync, { Name = "F_Combat01" }, 10, 1, nil)
+  eq(sync.timeoutSeconds, 30, "default timeout")
+  sync.seen = 10
+  eq(RoomSync.holding(sync, 11), true)
+  eq(RoomSync.holding(sync, 12.5), false, "idle server")
+  eq(sync.reason, "server idle")
+end)
+
+-- ------------------------------------------------------- authority (live)
+local function header(length)
+  return string.char(math.floor(length / 16777216), math.floor(length / 65536) % 256,
+    math.floor(length / 256) % 256, length % 256)
+end
+
+local function frame(msg)
+  local bytes = Codec.encode(msg)
+  return header(#bytes) .. bytes
+end
+
+local function frames(data)
+  local out, index = {}, 1
+  while index + 3 <= #data do
+    local a, b, c, d = data:byte(index, index + 3)
+    local length = ((a * 256 + b) * 256 + c) * 256 + d
+    out[#out + 1] = assert(Codec.decode(data:sub(index + 4, index + 3 + length)))
+    index = index + 4 + length
+  end
+  return out
+end
+
+local function socketApi()
+  local api = { queue = {}, now = 100 }
+  function api.gettime() return api.now end
+  function api.tcp()
+    local listener = {}
+    function listener:bind() return true end
+    function listener:listen() return true end
+    function listener:settimeout() return true end
+    function listener:getsockname() return "127.0.0.1", 27780 end
+    function listener:close() end
+    function listener:accept()
+      local client = table.remove(api.queue, 1)
+      if client then return client end
+      return nil, "timeout"
+    end
+    return listener
+  end
+  function api.connect(msg)
+    local conn = { incoming = msg and frame(msg) or "", sent = "" }
+    function conn:settimeout() return true end
+    function conn:receive(n)
+      if self.closed then return nil, "closed" end
+      local bytes = self.incoming:sub(1, n)
+      self.incoming = self.incoming:sub(#bytes + 1)
+      if #bytes == n then return bytes end
+      return nil, "timeout", bytes
+    end
+    function conn:send(data) self.sent = self.sent .. data; return #data end
+    function conn:close() self.closed = true end
+    function conn:read()
+      local out = frames(self.sent)
+      self.sent = ""
+      return out
+    end
+    api.queue[#api.queue + 1] = conn
+    return conn
+  end
+  return api
+end
+
+-- Modeled stock: StartRoom calls the global SetupPreActivatedEnemies, which
+-- activates one map-placed enemy; wait() yields the StartRoom coroutine.
+local function stockGame()
+  local stock = { ActiveEnemies = {}, MapState = { OfferedExitDoors = {}, ActiveObstacles = {} }, LootObjects = {},
+    _worldTime = 10, activated = 0 }
+  for _, name in ipairs(WorldView.WRAPPED) do stock[name] = function() end end
+  function stock.GetLocation() return { X = 0, Y = 0 } end
+  function stock.IdExists() return true end
+  function stock.OnProjectileCreation() end
+  function stock.OnProjectileDeath() end
+  function stock.wait() coroutine.yield() end
+  function stock.SetupPreActivatedEnemies(room)
+    stock.activated = stock.activated + 1
+    stock.ActiveEnemies[50] = { ObjectId = 50, Name = "Brawler" }
+    room.preActivated = true
+  end
+  function stock.StartRoom(run, room)
+    run.Hero.ObjectId = 40000 -- SetupHeroObject
+    stock.SetupPreActivatedEnemies(room)
+    room.started = true
+  end
+  return stock
+end
+
+local function authority(timeout)
+  local api = socketApi()
+  g = stockGame()
+  env.rom.game = g
+  env.config.roomSyncTimeout = timeout
+  local session = Session.new("serve+play", 4)
+  local seat = Session.join(session, "Host")
+  local game = Game.new(session, seat)
+  game.inputSequences = {}
+  local room = { Name = "F_Combat01" }
+  game.current = { room = room, inst = 7 }
+  function game:ActiveRoom() return self.current.room end
+  function game:BoundGuestUnit() return nil end
+  function game:ReadActors()
+    local heroes = {}
+    for slotSeat, slot in pairs(self.session.slots) do
+      if slot.connected then heroes[#heroes + 1] = { id = 40000 + slotSeat, kind = "_PlayerUnit", x = 1, y = 2,
+        hp = 30, maxHp = 30, alive = true, playerId = slotSeat, facing = 0 } end
+    end
+    local enemies = {}
+    for id in pairs(g.ActiveEnemies) do enemies[#enemies + 1] = { id = id, kind = "Brawler", x = 5, y = 6, hp = 255,
+      maxHp = 255, alive = true, facing = 0 } end
+    return { heroes = heroes, enemies = enemies,
+      room = { id = self.current.inst, name = self.current.room.Name, exitsUnlocked = false, leaving = false } }
+  end
+  function game:SubmitInput(_, s) self.inputSequences[s] = (self.inputSequences[s] or 0) + 1; return true end
+  function game:ViewSnapshot(actors, tick, ack) return WorldView.snapshot(self, g, actors, tick, 4, ack) end
+  local server = assert(Server.live(api, 27780, game))
+  game:InstallRoomSync()
+  return server, api, game, room
+end
+
+-- Starts the stock StartRoom of room in its own coroutine (as OnAnyLoad does).
+local function startRoom(room)
+  local run = { Hero = {} }
+  local co = coroutine.create(function() g.StartRoom(run, room) end)
+  assert(coroutine.resume(co))
+  return co
+end
+
+-- One 60 Hz frame; the server steps every third frame (20 Hz).
+local function frames60(server, api, co, count)
+  for _ = 1, count do
+    api.now = api.now + 1 / 60
+    server.frame = (server.frame or 0) + 1
+    -- The engine resumes waiting threads in its update; the plugin's draw callback steps the server after.
+    if co and coroutine.status(co) == "suspended" then assert(coroutine.resume(co)) end
+    if server.frame % 3 == 0 then assert(server:step()) end
+  end
+end
+
+local function lastSnap2(conn)
+  local last
+  for _, msg in ipairs(conn:read()) do if msg.t == "snap2" then last = msg end end
+  return last
+end
+
+local function errors(conn)
+  local out = {}
+  for _, msg in ipairs(conn:read()) do if msg.t == "error" then out[#out + 1] = msg.reason end end
+  return table.concat(out, ";")
+end
+
+local function joined(server, api, name, view, watch)
+  local conn = api.connect(Messages.hello(name, nil, view, watch))
+  assert(server:step())
+  conn:read()
+  return conn
+end
+
+test("two v2 guests: held until both report roomReady; watch and v1 do not block", function()
+  local server, api, game, room = authority(30)
+  local p2 = joined(server, api, "P2", 2)
+  local p3 = joined(server, api, "P3", 2)
+  local v1 = joined(server, api, "Old", nil)
+  server.allowWatch = true
+  local watch = joined(server, api, "Recorder", 2, true)
+  eq(list(server:roomSyncSeats()), "2,3", "required seats")
+  local co = startRoom(room)
+  eq(coroutine.status(co), "suspended", "StartRoom held")
+  eq(g.activated, 0, "SetupPreActivatedEnemies not yet called")
+  frames60(server, api, co, 30)
+  local snap = lastSnap2(p2)
+  eq(snap.room.inst, 7); eq(snap.room.sync, "waiting"); eq(list(snap.room.wait), "2,3")
+  eq(#snap.ents, 4, "four heroes (host, P2, P3, v1 seat 4), no enemy while held")
+  eq(lastSnap2(watch).room.sync, "waiting", "watch sees the barrier")
+  eq(next(g.ActiveEnemies), nil, "ActiveEnemies empty while held")
+
+  p2.incoming = frame(Messages.roomReady(7))
+  frames60(server, api, co, 30)
+  snap = lastSnap2(p3)
+  eq(snap.room.sync, "waiting", "one of two ready keeps waiting"); eq(list(snap.room.wait), "3")
+  eq(g.activated, 0)
+
+  p3.incoming = frame(Messages.roomReady(6))
+  frames60(server, api, co, 6)
+  eq(game.roomSync.phase, "waiting", "stale instance ignored")
+  eq(game.roomSync.readyMessages["stale instance"], 1)
+  p3.incoming = frame(Messages.roomReady(7))
+  local readyFrame = server.frame
+  frames60(server, api, co, 6)
+  eq(coroutine.status(co), "dead", "StartRoom continued")
+  eq(g.activated, 1, "SetupPreActivatedEnemies ran once after the release")
+  eq(room.started, true)
+  local sync = game.roomSync
+  eq(sync.phase, "running"); eq(sync.reason, "ready"); eq(sync.timedOut, false)
+  local readyAt = sync.ready[3]
+  eq(sync.releasedAt > readyAt, true, "released after the last ready")
+  eq(sync.releasedAt - readyAt <= WorldView.PERIOD, true, ("release %.4f s after ready"):format(sync.releasedAt - readyAt))
+  eq(server.frame - readyFrame <= 6, true)
+  frames60(server, api, nil, 3)
+  snap = lastSnap2(p2)
+  eq(snap.room.sync, "running"); eq(#snap.room.wait, 0)
+  eq(#snap.ents, 5, "the activated enemy appears after the release")
+  local line = game:RoomSyncLine()
+  eq(line:match("phase=(%S+)"), "running"); eq(line:match("inst=(%S+)"), "7")
+  eq(line:match("timedOut=(%S+)"), "false"); eq(line:match("missing=(%S+)"), "none")
+  eq(line:match("ready=(%S+)"):match("^2@") ~= nil, true, "ready lists seats with times")
+  eq(errors(v1), "", "the v1 client got no error")
+end)
+
+test("timeout releases and reports the missing seat", function()
+  local server, api, game, room = authority(2)
+  local p2 = joined(server, api, "P2", 2)
+  local p3 = joined(server, api, "P3", 2)
+  local co = startRoom(room)
+  frames60(server, api, co, 3)
+  p2.incoming = frame(Messages.roomReady(7))
+  frames60(server, api, co, 57) -- 1 s
+  eq(coroutine.status(co), "suspended", "still held at 1 s")
+  frames60(server, api, co, 66) -- 2.1 s
+  eq(coroutine.status(co), "dead", "released by the timeout")
+  local sync = game.roomSync
+  eq(sync.timedOut, true); eq(list(sync.missing), "3"); eq(sync.reason, "timeout")
+  eq(sync.releasedAt - sync.startedAt >= 2, true)
+  eq(g.activated, 1)
+  eq(game:RoomSyncLine():match("missing=(%S+)"), "3")
+  p3:read()
+end)
+
+test("a guest that goes offline while held stops blocking", function()
+  local server, api, game, room = authority(30)
+  local p2 = joined(server, api, "P2", 2)
+  local p3 = joined(server, api, "P3", 2)
+  local co = startRoom(room)
+  frames60(server, api, co, 6)
+  p2.incoming = frame(Messages.roomReady(7))
+  frames60(server, api, co, 6)
+  eq(coroutine.status(co), "suspended")
+  p3:close()
+  frames60(server, api, co, 9)
+  eq(coroutine.status(co), "dead", "released without the offline seat")
+  eq(game.roomSync.reason, "ready"); eq(game.roomSync.timedOut, false)
+  eq(game.session.slots[3].connected, false, "seat 3 kept offline (D022)")
+end)
+
+test("no connected guest: the room starts at once", function()
+  local server, api, game, room = authority(30)
+  local co = startRoom(room)
+  frames60(server, api, co, 4)
+  eq(coroutine.status(co), "dead")
+  eq(game.roomSync.reason, "no guests")
+end)
+
+test("without a player server StartRoom never holds", function()
+  local _, _, game, room = authority(30)
+  game.roomSyncClock = nil
+  local co = startRoom(room)
+  eq(coroutine.status(co), "dead")
+  eq(g.activated, 1)
+  eq(game.roomSync, nil)
+end)
+
+test("a guest joining a running room does not hold it; bad roomReady is rejected", function()
+  local server, api, game, room = authority(30)
+  local co = startRoom(room)
+  frames60(server, api, co, 4)
+  eq(coroutine.status(co), "dead")
+  local late = joined(server, api, "Late", 2)
+  late.incoming = frame(Messages.roomReady(7))
+  frames60(server, api, nil, 3)
+  eq(game.roomSync.phase, "running")
+  eq(game.roomSync.readyMessages.running, 1, "counted as ignored")
+  eq(lastSnap2(late).room.sync, "running")
+  eq(g.activated, 1, "no second StartRoom")
+  late.incoming = frame({ t = "roomReady", inst = 7, seat = 2 })
+  frames60(server, api, nil, 3)
+  eq(errors(late), "invalid roomReady")
+  local old = joined(server, api, "Old", nil)
+  old.incoming = frame(Messages.roomReady(7))
+  frames60(server, api, nil, 3)
+  eq(errors(old), "roomReady requires view 2")
+end)
+
+test("only the StartRoom path holds: a bare SetupPreActivatedEnemies call does not", function()
+  local server, api, game, room = authority(30)
+  joined(server, api, "P2", 2)
+  local co = coroutine.create(function() g.SetupPreActivatedEnemies(room) end)
+  assert(coroutine.resume(co))
+  eq(coroutine.status(co), "dead")
+  eq(game.roomSync.holds, 0, "never held")
+end)
+
+test("a held room left for another load is reported as abandoned", function()
+  local server, api, game, room = authority(30)
+  joined(server, api, "P2", 2)
+  local co = startRoom(room)
+  frames60(server, api, co, 6)
+  game.current = { room = { Name = "F_Combat02" }, inst = 8 }
+  frames60(server, api, nil, 3)
+  eq(game.roomSync.phase, "running"); eq(game.roomSync.reason, "abandoned")
+end)
+
+-- ---------------------------------------------------------------- guest
+test("guest sends roomReady once, after GuestStartRoom and the alignment", function()
+  local sent, now = {}, 50
+  local inbox = ""
+  local api = { gettime = function() return now end }
+  api.tcp = function()
+    return {
+      settimeout = function() return 1 end,
+      connect = function() return 1 end,
+      send = function(_, bytes) sent[#sent + 1] = bytes; return #bytes end,
+      close = function() end,
+      receive = function(_, n)
+        if #inbox == 0 then return nil, "timeout", "" end
+        local take = inbox:sub(1, n)
+        inbox = inbox:sub(#take + 1)
+        if #take < n then return nil, "timeout", take end
+        return take
+      end,
+    }
+  end
+  local objects = { [40000] = { X = 0, Y = 0 } }
+  local local_ = { CurrentRun = { CurrentRoom = { Name = "F_Reprieve01", H2TGuestStarted = true } } }
+  local_.IdExists = function(args) return objects[args.Id] ~= nil end
+  local_.Teleport = function(args) objects[args.Id].X, objects[args.Id].Y = args.OffsetX, args.OffsetY end
+  for _, name in ipairs({ "SetThingProperty", "SetUnitProperty", "SetScale", "RemoveFromGroup", "UseableOff",
+    "SetInvulnerable", "Activate", "LoadPackages", "CreateAnimation", "SetAnimation", "SetAngle", "SetGoalAngle",
+    "Destroy" }) do local_[name] = function() end end
+  local_.SpawnUnit = function() return 41000 end
+  local_.SpawnObstacle = local_.SpawnUnit
+
+  local view = View.new()
+  local client = assert(Connection.connect(api, 27780, "Guest", "127.0.0.1", false, view))
+  local function push(msg) local bytes = Codec.encode(msg); inbox = inbox .. header(#bytes) .. bytes end
+  push({ t = "welcome", protocol = 1, playerId = 2, maxPlayers = 2 })
+  local tick = 0
+  local function snap(name, inst)
+    tick = tick + 1
+    push(Messages.snap2(tick, tick * 0.05, { name = name, inst = inst, exits = false, combat = false, sync = "waiting", wait = { 2 } },
+      { 0, 0 }, { { k = inst .. ":1", c = "hero", s = 2, x = 100 + inst, y = 200 } }, { false, false }))
+  end
+  local function roomReadies()
+    local out = {}
+    for _, bytes in ipairs(sent) do
+      local msg = Codec.decode(bytes:sub(5))
+      if msg.t == "roomReady" then out[#out + 1] = msg.inst end
+    end
+    return list(out)
+  end
+  local function step(localRoom)
+    now = now + 0.05
+    assert(client:poll())
+    View.update(view, local_, now, client.playerId, 40000, localRoom)
+  end
+  for _ = 1, 6 do snap("F_Reprieve01", 3); step("F_Reprieve01") end
+  step("F_Reprieve01")
+  eq(roomReadies(), "3", "joined a running room: one roomReady for its instance")
+  for _ = 1, 4 do snap("F_Reprieve01", 3); step("F_Reprieve01") end
+  eq(roomReadies(), "3", "once per instance")
+
+  -- The authority moves to F_Combat01 (inst 4). The guest follows: while
+  -- loading the local room record has no H2TGuestStarted.
+  local_.CurrentRun.CurrentRoom = { Name = "F_Combat01" }
+  for _ = 1, 6 do snap("F_Combat01", 4); step(nil) end
+  eq(roomReadies(), "3", "no roomReady while loading")
+  -- Premature alignment: the local map name matches but GuestStartRoom has not finished.
+  for _ = 1, 4 do snap("F_Combat01", 4); step("F_Combat01") end
+  eq(view.alignedInst, 4, "aligned (early)")
+  eq(roomReadies(), "3", "not sent before GuestStartRoom")
+  local alignments = view.alignments
+  local_.CurrentRun.CurrentRoom.H2TGuestStarted = true -- GuestStartRoom done
+  for _ = 1, 4 do snap("F_Combat01", 4); step("F_Combat01") end
+  eq(view.alignments, alignments + 1, "aligned again after GuestStartRoom")
+  eq(objects[40000].X, 104, "on the seat's authority position")
+  eq(roomReadies(), "3,4", "roomReady for the new instance")
+  eq(client.roomReadyInst, 4)
+end)
+
+print(("room_sync: %d passed, %d failed"):format(passed, failures))
+if failures > 0 then os.exit(1) end

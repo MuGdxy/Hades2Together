@@ -242,6 +242,7 @@ function View.align(view, g, snap, seat, heroId)
       g.Teleport({ Id = heroId, OffsetX = ent.x, OffsetY = ent.y })
       view.alignedInst, view.alignments = snap.room.inst, (view.alignments or 0) + 1
       view.alignedTick = snap.tick
+      if view.onAligned then view.onAligned(snap.room.inst, snap.room.name, g) end
       return true
     end
   end

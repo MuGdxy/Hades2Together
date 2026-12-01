@@ -50,6 +50,8 @@ function Menu.publish(control, game, state)
       night.phase, night.generation or "none", night.room or "none", night.roomGeneration or "none"))
     report:write(night.roomId and ("room=%s id=%d\n"):format(night.room, night.roomId) or "room=unavailable\n")
     report:write(game:BodyReport() .. "\n")
+    -- Room-entry barrier (D036): authority only.
+    if Session.isAuthority(game.session) then report:write(game:RoomSyncLine() .. "\n") end
     for _, hero in ipairs(heroes) do report:write(Bridge.actorLine("hero", hero) .. "\n") end
     local plates = {}
     Nameplates.write(game.nameplates, heroes, plates)

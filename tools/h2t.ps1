@@ -271,7 +271,7 @@ if ($Command -and $Command.Count -gt 0) {
         Write-Output 'stage help lists the isolated stage commands.'
         Write-Output 'trace record <seconds> <out> [seat] | trace info <file> (test-only snapshot v2 recorder; authority needs allowWatch, docs/view-protocol.md)'
         Write-Output 'view synth <out> [options] | replay <trace> | stop | status | capture <label> | check <trace> | anim <k> <clip> [Key=Value ...] (test-only guest view, docs/guest-view.md)'
-        Write-Output 'dual prepare [Setup.exe] [guestview] | start [guest] | status | enter <map> [timeout] | god <seat|all> on|off | stop | input <x> <y> [seconds] [Attack1|Attack2] | rtt [count] (test-only two-instance probe, docs/dual-instance.md)'
+        Write-Output 'dual prepare [Setup.exe] [guestview] | start [guest] | status | enter <map> [timeout] | god <seat|all> on|off | ready normal|drop|delay <s> | stop | input <x> <y> [seconds] [Attack1|Attack2] | rtt [count] (test-only two-instance probe, docs/dual-instance.md)'
         Write-Output 'campaign help lists the automated four-player campaign and reports.'
         Write-Output 'profile create <name> [<seat1> <seat2> <seat3> <seat4>] | import <new-name> <checkpoint.0|checkpoint.1> | open <name> | status <name> | stop <name>'
         Write-Output "player remove <slot|name> marks the seat offline. Use player add <same name> to reconnect."

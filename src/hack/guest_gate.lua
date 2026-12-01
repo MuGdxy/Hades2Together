@@ -195,6 +195,9 @@ function Gate.startRoom(state, g, run, room)
   call(state, g, "CheckDashOverride", room)
   heroGuard(state, g) -- again: stock helpers above may reset hero flags
   state.roomName = room.Name
+  -- client/connection.lua sends roomReady (D036) only for a room record that
+  -- got here: Gate.follow creates a fresh record for every load.
+  room.H2TGuestStarted = true
   event(state, "GuestStartRoom done")
 end
 
@@ -288,6 +291,14 @@ function Gate.follow(state, g, name)
     state.following = nil
   end)
   return "loading"
+end
+
+-- True once the local current room record is map `name` and GuestStartRoom
+-- finished for it (the room-entry barrier's roomReady waits for this).
+function Gate.started(g, name)
+  local run = type(g) == "table" and g.CurrentRun
+  local room = type(run) == "table" and run.CurrentRoom
+  return type(room) == "table" and room.Name == name and room.H2TGuestStarted == true
 end
 
 -- Local registries that must hold no unit: no local enemy, no puppet.

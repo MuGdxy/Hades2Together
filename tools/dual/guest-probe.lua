@@ -147,4 +147,62 @@ do
     end
   end
 end
+
+-- Room-entry barrier test switch (D036). `h2t.ps1 dual ready <mode>` writes
+-- <USERPROFILE>\Hades2Together\dual-ready-mode.txt:
+--   normal           stock behaviour (also when the file is absent)
+--   delay <seconds>  send each roomReady that many seconds after it is first due
+--   drop             never send roomReady (the authority's timeout path)
+-- dual-ready.tsv gets due/sent/dropped <inst> <socket.gettime> <mode>;
+-- dual-ready-state.txt the latest instance.
+do
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local stockSend = Connection.sendRoomReady
+  local due, dropped = {}, {}
+
+  local function append(line)
+    local file = io.open(root .. "dual-ready.tsv", "a")
+    if file then file:write(line, "\n"); file:close() end
+  end
+
+  local function mode()
+    local file = io.open(root .. "dual-ready-mode.txt", "r")
+    local text = file and file:read("*l") or "normal"
+    if file then file:close() end
+    local seconds = tonumber(text:match("^delay ([%d%.]+)$") or "")
+    if seconds then return { kind = "delay", seconds = seconds, text = "delay:" .. seconds } end
+    if text:match("^drop") then return { kind = "drop", text = "drop" } end
+    return { kind = "normal", text = "normal" }
+  end
+
+  local function state(inst, line)
+    local file = io.open(root .. "dual-ready-state.txt", "w")
+    if file then file:write(("inst=%d %s\n"):format(inst, line)); file:close() end
+  end
+
+  function Connection.sendRoomReady(client, inst)
+    local now = client.socket.gettime()
+    local m = mode()
+    if not due[inst] then
+      due[inst] = now
+      append(("due\t%d\t%.6f\t%s"):format(inst, now, m.text))
+      state(inst, ("dueAt=%.6f mode=%s sentAt=none"):format(now, m.text))
+    end
+    if m.kind == "drop" then
+      if not dropped[inst] then
+        dropped[inst] = true
+        append(("dropped\t%d\t%.6f\t%s"):format(inst, now, m.text))
+        state(inst, ("dueAt=%.6f mode=%s sentAt=dropped"):format(due[inst], m.text))
+      end
+      return nil, "dropped by the test switch"
+    end
+    if m.kind == "delay" and now - due[inst] < m.seconds then return nil, "delayed by the test switch" end
+    local ok, err = stockSend(client, inst)
+    if ok then
+      append(("sent\t%d\t%.6f\t%s"):format(inst, now, m.text))
+      state(inst, ("dueAt=%.6f mode=%s sentAt=%.6f"):format(due[inst], m.text, now))
+    end
+    return ok, err
+  end
+end
 -- END tools/dual/guest-probe.lua

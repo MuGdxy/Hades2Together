@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | `ack` | `{ [1] = 880, [2] = 412 }` | 长度为 `maxPlayers` 的数组，空席为 `0`（Codec 没有稀疏数组和数字键对象）。 |
 | `hud` | `{ [2] = {...} }` | 长度为 `maxPlayers` 的数组，空席为 `false`；有英雄的席为 `{ hp, mhp, mp, mmp }`。`mp/mmp` 取该席单位表的 `Mana/MaxMana`，没有则为 0。 |
-| `room` | 必有 | 权威没有已加载房间（读图中、标题）时省略，`ents` 为空。`combat` = 本房遭遇存在且 `Completed == false`；`exits` = `room.ExitsUnlocked`。 |
+| `room` | 必有 | 权威没有已加载房间（读图中、标题）时省略，`ents` 为空。`combat` = 本房遭遇存在且 `Completed == false`；`exits` = `room.ExitsUnlocked`。另有 `sync = "waiting" \| "running"` 与 `wait = { 席, ... }`（进房同步屏障，见下节；权威总是发送，校验时两者可省略以兼容旧轨迹，`wait` 出现时 `sync` 必须出现）。 |
 | `part`、`parts` | 无 | 超过 `Codec.MAX_BYTES - 1024` 字节或 1024 个实体时按 `ents` 二分拆片，每片带 `part`（1 起）和 `parts`，并重复 `tick/time/room/ack/hud`。访客按同一 `tick` 合并全部分片。未拆分时不带这两个字段。 |
 | 实体 `id` | 地图对象另给 | 所有实体都带原生 `id`（英雄、敌人也带，便于调试）。访客只对地图自带对象用 `id` 直接作用到本地对象。 |
 | 实体 `sub` | 无 | `obj` 的种类：`door`、`loot`（`LootObjects`，祝福等奖励）、`pickup`（`MapState.ActiveObstacles` 中 `OnUsedFunctionName == "UseConsumableItem"` 的消耗品）、`breakable`（`GenusName == "Breakable"` 或带 `BreakableValueOptions`）。 |
@@ -24,6 +24,32 @@
 | `proj` 实体 | `c = "proj"` | 弹体只走 `proj`/`pend` 事件，snap2 里没有 `c = "proj"` 的实体。 |
 
 实体键 `k = "<inst>:<首见序号>"`：同一房间实例内，同一原生 id 只要还在快照中、且原版名字不变，就保持同一个键；id 离开快照后再出现，或被另一个原版名字的对象复用，会分到新键；`room.inst` 变化时序号从 1 重新开始。只在事件里出现、从未进入 `ents` 的 id（特效宿主等）也会分到键，访客找不到对应木偶时忽略即可。
+
+## 进房同步屏障（D036）
+
+权威加载新房后，原版 `StartRoom` 在调用 `SetupPreActivatedEnemies` 之前被挂起，直到所有在线访客报告已加载同一房间实例，再继续原版房间流程（地图预置敌人激活、遭遇、AI、伤害）。
+
+- 访客 → 权威：`{ t = "roomReady", inst = <int> }`（`Messages.roomReady`/`Messages.validRoomReady`；只允许这两个字段，`inst` ≥ 1 的整数；席位由连接决定）。只有声明 `view = 2` 的玩家连接可以发；未声明 v2 的连接发来回 `error "roomReady requires view 2"`，格式错误回 `error "invalid roomReady"`（都不断开）；watch 连接发任何消息都按只读规则断开。
+- 访客何时发：`Gate.follow` 的加载完成、`GuestStartRoom` 结束（`Gate.started`：当前房间记录名字相同且带 `H2TGuestStarted`），并且 `view.lua` 对该 `inst` 完成本席对齐（`view.onAligned(inst, name, g)` 回调）之后，每个 `inst` 一次。对齐早于 `GuestStartRoom` 结束时，连接清掉 `alignedInst` 让视图再对齐一次后再发。
+- 需要等待的席位（每个服务器步重算）：拥有本席、连接未关闭、声明 `view = 2` 的玩家连接。离线席位（D022）、watch、未声明 v2 的连接不阻塞；等待中掉线的席位随即不再阻塞。
+- 放行：需要的席位都已对当前 `inst` 报告（原因 `ready`；没有需要的席位时为 `no guests`）；或超时（默认 30 秒，`config.roomSyncTimeout` 可改，原因 `timeout`，并记录缺席席位）；或服务器停止步进超过 2 秒（`server idle`）。没有玩家服务器（`Server.live` 未运行）时不挂起。
+- 忽略：`inst` 未知（权威还没读到被挂起的房间）、旧 `inst`、重复、房间已在运行（`running`，例如房间运行中才加入的访客）。忽略计数在状态行 `messages=`。
+- 挂起期间权威照常每 0.05 秒发送 snap/snap2/ev2，`room` 是新房间，`room.sync = "waiting"`，`room.wait` = 尚未就绪的席位。挂起中的协程每帧检查一次，放行时刻（`releasedAt`）在最后一个 `roomReady` 到达后最多一帧。
+
+状态（`h2t.ps1 status`，权威 `status.txt`）一行：
+
+```
+roomSync phase=running inst=7 room=F_Combat01 ready=2@1733071234.512 wait=none startedAt=... startedTick=... decidedAt=... releasedAt=... releasedTick=... timedOut=false missing=none reason=ready timeout=30 holds=3 messages=counted:1 activeEnemies=4
+```
+
+时刻是 `socket.gettime` 秒（与访客探针同一墙钟）。`dual status` 的 `authority.roomSync` 是这一行的字段；控制页实时区和双实例面板显示同样的信息（只读）。
+
+### 屏障点的选择
+
+- 原版 `OnAnyLoad`（`RoomLogic.lua` 180–236）在 `StartRoom` 之前已经做完 `MapStateInit`、清空 `ActiveEnemies`、延迟障碍物初始化，并移除 `MapLoad` 输入块。引擎对每个触发回调各开一个协程（`Main.lua` `dispatch`），所以挂起原版回调不影响本模组自己的 `OnAnyLoad`（`Game:OnMap` 登记房间，snap2 才有新房间）。
+- 不能在 `StartRoom` 之前挂起：`LeaveRoom` 清空了 `Hero.ObjectId`，`SetupHeroObject`（`StartRoom` 内，1647 行）才绑定新地图的英雄；权威端访客席单位要等首席英雄和输入绑定后才生成（`hack/guest_input.lua`：`InputOwner` 需要 `hero.ObjectId`）。在此之前 snap2 没有访客席的英雄，访客无法对齐，屏障只能等到超时。
+- 所以挂在 `StartRoom` 内 `SetupPreActivatedEnemies`（1128 行）之前：此时已执行 `SetupHeroObject`、`SwitchActiveUnit`，并加了 `StartRoom` 输入块与计时块；还没有激活任何地图预置单位、没有 `DisableRoomTraps`/`AssignObstacles`、没有开始遭遇。`Game:InstallRoomSync`（只在权威）包装 `StartRoom` 记下本次房间，再包装 `SetupPreActivatedEnemies`，只有参数是这次 `StartRoom` 的房间时才挂起（`RestoreUnlockRoomExits` 路径和其他调用不挂起）。挂起用原版 `wait`（协程让出），放行后继续原版 `StartRoom` 剩余部分。
+- 挂起期间画面仍是 `LeaveRoom` 的黑屏淡出（`StartRoomPresentation` 才淡入），英雄在原版输入块下不能动。
 
 ## ev2 与 §9 的差异
 
