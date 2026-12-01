@@ -132,8 +132,8 @@ try {
         @{ name = 'E2 seat 2 attack/special (Zeus on hit)'; words = @('strike', '2', '20') + @($kind | Where-Object { $_ }) },
         @{ name = 'E3 seat 1 same action as E2'; words = @('strike', '1', '20') + @($kind | Where-Object { $_ }) },
         @{ name = 'E4 seat 2 attack (no multiplier boon)'; words = @('strike', '2', '20') },
-        @{ name = 'E5 seat 1 hurt (invulnerability frame)'; words = @('hurt', '1', '10') },
-        @{ name = 'E6 seat 2 hurt (invulnerability frame)'; words = @('hurt', '2', '10') }
+        @{ name = 'E5 seat 1 hurt (invulnerability frame)'; words = @('hurt', '1', '20') },
+        @{ name = 'E6 seat 2 hurt (invulnerability frame)'; words = @('hurt', '2', '20') }
     )
     foreach ($t in $tests) {
         Note "`n## $($t.name)`npre: reset p2held (both seats hold their boon, enemies alive), god lock"
@@ -143,6 +143,14 @@ try {
         if ($pre.seat2 -cnotmatch "$zeus" -or $pre.primary -cnotmatch "$apollo") { Fail "$($t.name): checkpoint lost a boon" }
         $r = Trio $t.words
         Note "post $($t.name): $($r.result)"
+        # Retail frames a hit of at least max(MaxHealth x 0.25, 15) (HeroData.lua:42-43, CombatLogic.lua:1917).
+        if ($t.words[0] -ceq 'hurt' -and $r.result -cnotmatch 'frame=true') { Fail "$($t.name): no invulnerability frame ($($r.result))" }
+        if ($t.words[0] -ceq 'strike') {
+            $dealt = [double](Field $r.result 'dealt'); $echo = $r.result -cmatch 'effects=\S*DamageEchoEffect'
+            # Seat 1 holds the Apollo multiplier, seat 2 the Zeus echo (DamageEchoEffect applied by its own unit).
+            if ($t.words[1] -ceq '1' -and ($dealt -le 20 -or $echo)) { Fail "$($t.name): seat 1 expected dealt > 20 and no echo ($($r.result))" }
+            if ($t.words[1] -ceq '2' -and ($dealt -ne 20 -or !$echo)) { Fail "$($t.name): seat 2 expected dealt = 20 and its own echo ($($r.result))" }
+        }
     }
     $end = Status 'end'
     foreach ($inv in 'leak', 'foreignWrite', 'caught', 'error', 'openAtRefresh', 'detectMismatch') {

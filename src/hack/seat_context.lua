@@ -650,7 +650,9 @@ Ctx.INTEGRITY_REASONS = {
   -- On-demand lookup cache beyond PreCacheTraitValues (those keys are a readiness condition).
   ["HeroTraitValuesCache.*"] = "GetHeroTraitValues caches a key when it is first read (TraitLogic.lua:416)",
   -- Combat and voice state of the moment.
+  OutgoingDamageModifiers = "created by AddTraitData for a trait with damage modifiers (TraitLogic.lua:975)",
   HealthBuffer = "combat state (CombatLogic.lua:1678)", HitShields = "combat state (CombatLogic.lua:4990)",
+  Hits = "hit counter of the victim (CombatLogic.lua:3558)",
   PlayingVoiceLine = "voice line playing now (cleared per room, RoomLogic.lua:1691)",
 }
 
