@@ -11,8 +11,14 @@
 --     Gate.startRoom; SetupObstacle keeps only its look (no Lua binding, no
 --     registry); LoadMap only runs for Gate.follow;
 --   * wraps the stock entry points of Gate.REJECT, Gate.LOAD_REJECT,
---     Gate.PLATFORM and Gate.INTERACT: while the gate is on each call is
---     refused (the stock body never runs) and counted;
+--     Gate.PLATFORM, Gate.PERSIST, Gate.LOCAL_SPAWN and Gate.INTERACT: while
+--     the gate is on each call is refused (the stock body never runs) and
+--     counted; SetConfigOption passes only runtime presentation options and
+--     the engine spawns are watched (Gate.SPAWN_WATCH);
+--   * D040: the acceptance invariants are zero persistence (Gate.PERSIST),
+--     zero platform calls (Gate.PLATFORM) and display only from the
+--     authority (Gate.LOCAL_SPAWN, Gate.SPAWN_WATCH, view.lua viewLocal); the
+--     in-memory state digest (gateHash) is a diagnostic;
 --   * counts every call of a stock body made through the gate (state.body):
 --     while the gate is on only the allowed paths of Gate.ALLOWED appear;
 --   * restores every original function and the session flags it set on
@@ -97,15 +103,69 @@ Gate.LOAD_REJECT = {
   "UpdateTimers",
 }
 
--- Engine entries that reach Steam or the profile (found by listing every
--- capitalized call of Content/Scripts that no script defines).
+-- Engine entries that reach Steam (found by listing every call of
+-- Content/Scripts, upper or lower case, that no script defines: 320 engine
+-- names; docs/guest-view.md "零持久化与零平台副作用").
 Gate.PLATFORM = {
   "UnlockAchievement", -- engine; AchievementLogic.lua:23, 50
   "SetRichPresence", -- engine; RoomLogic.lua:1092-1093, DeathLoopLogic.lua:356-357, 413-414, 469-470
   "SendProgressionEvents", -- engine; RunLogic.lua:1969 (run end statistics)
-  "SaveProfile", -- engine; Debug.lua:646
+  "ClipEvent", -- engine (Steam timeline); CombatLogic.lua:4097, CombatPresentation.lua:2619, 4690, PresentationBiome*.lua
+  "SaveProfile", -- engine; Debug.lua:646 (profile write; also in Gate.PERSIST)
   "LoadCheckpoint", -- engine; Debug.lua:20
 }
+
+-- D040 zero persistence: every save and disk-write entry. The scripts never
+-- write a file themselves; these six engine natives and their Lua gateways
+-- are all of it (no Lua quit/exit or options-menu handler exists). Refused
+-- and counted while the gate is on.
+Gate.PERSIST = {
+  "RequestSave", -- RunLogic.lua:2717, the gateway of all 9 Lua save requests
+  "SaveCheckpoint", -- engine; RunLogic.lua:2722
+  "Save", -- SaveLogic.lua:207, the engine calls it to build the save table
+  "savebinary", -- engine; SaveLogic.lua:244 (inside Save), the only serialization
+  "ValidateCheckpoint", -- engine; RunLogic.lua:2701, RoomLogic.lua:3838, 4404, DeathLoopLogic.lua:599
+  "InvalidateCheckpoint", -- RunLogic.lua:2700, 20 callers, ends in ValidateCheckpoint
+  "SaveProfile", -- engine; Debug.lua:646
+  "SetConfigOption", -- engine; only Gate.CONFIG_RUNTIME names pass (route below)
+}
+
+-- SetConfigOption names that only change the running presentation: the stock
+-- scripts set them around a screen, a room or a cutscene and set them back
+-- (UILogic.lua, RoomPresentation.lua:17, RoomLogic.lua:174 ...), and none of
+-- them is a player setting. Every other name is refused and counted: the
+-- gameplay ones (EasyModeIncremented in DoPatches/KillHero, SprintAutoHold in
+-- CheckAutoSprint), player settings (ShowGameplayTimer, TooltipShowDelay) and
+-- the debug ones (Debug.lua, TestPerf.lua).
+Gate.CONFIG_RUNTIME = {
+  FullscreenEffectGroup = true, UseOcclusion = true, ExclusiveInteractGroup = true, FlipMapThings = true,
+  BlockGameplayTimer = true, ScreenEdgeIndicatorOpacity = true, LuaGCStepSize = true,
+  GamepadCursorControl = true, ZeroMouseTether = true, SubtitleASubString = true,
+}
+Gate.CONFIG_RUNTIME_PREFIX = "FreeFormSelect" -- gamepad navigation of menus (UIData.lua:2562)
+
+-- D040 display only from the authority: stock functions that create a
+-- gameplay object (pickup, loot, money, unit) on the guest's own. Refused and
+-- counted; the authority's copy arrives as a puppet. The local hero's lob
+-- ammo is the reachable one (WeaponData_Lob.lua:64 OnProjectileDeathFunction).
+Gate.LOCAL_SPAWN = {
+  "WeaponLobAmmoDrop", -- WeaponLogic.lua:2080 LobAmmoPack with AttachedTable
+  "CreateConsumableItem", -- InteractLogic.lua:819
+  "CreateConsumableItemFromData", -- InteractLogic.lua:861
+  "CreateLoot", -- RoomLogic.lua:2240
+  "CreateStackLoot", -- RoomLogic.lua:2075
+  "GiveLoot", -- RoomLogic.lua:2059
+  "DropMoney", -- RoomLogic.lua:2602
+  "SpawnObstacleOnProjectileDeath", -- projectile OnDeath spawns
+  "ProjectileSpawnUnitOnDeath",
+}
+
+-- Engine spawns watched as a safety net (any other path to a gameplay
+-- object). A spawn the view makes for a puppet carries H2TView = true.
+-- Otherwise SpawnObstacle of a Lua-bound object (AttachedTable) or of a
+-- ConsumableData/LootData name, and every SpawnUnit, is hidden at once
+-- (alpha 0, no collision, not usable); an obstacle is destroyed right after.
+Gate.SPAWN_WATCH = { "SpawnObstacle", "SpawnUnit" }
 
 -- Local interaction and direct health costs. The stock OnUsed handler
 -- (InteractLogic.lua:303-353) only dispatches on a Lua table bound by
@@ -127,7 +187,7 @@ Gate.INTERACT = {
 
 -- Routed entries: replaced by a guest version (see route below).
 Gate.ROUTED = { "StartRoom", "RestoreUnlockRoomExits", "DeathAreaRoomTransition", "RunEventsGeneric",
-  "SetupObstacle", "LoadMap", "DoPatches" }
+  "SetupObstacle", "LoadMap", "DoPatches", "SetConfigOption", "SpawnObstacle", "SpawnUnit" }
 
 -- Stock bodies the gate calls while it is on. Everything else stays at 0.
 Gate.ALLOWED = {
@@ -136,7 +196,7 @@ Gate.ALLOWED = {
   DoPatches = "process bootstrap only: before the first guest StartRoom (the digest baseline)",
 }
 
--- Persistent state the guest must leave unchanged: GameState and every table
+-- Diagnostic (D040: reported, never a failure): GameState and every table
 -- of the stock save list (SaveLogic.lua:1-15). Each exception is a local
 -- presentation record the stock map load or the follow rewrites.
 Gate.SAVED = { "GameState", "StoredGameState", "CurrentRun", "MapState", "AudioState", "CurrentHubRoom",
@@ -154,7 +214,28 @@ Gate.HASH_EXCEPTIONS = {
 
 function Gate.new()
   return { installed = false, originals = {}, wrappers = {}, rejected = {}, stock = {}, body = {}, seq = 0,
-    startRoom = 0, steps = {}, failures = {}, log = {}, follows = 0, refusedLoads = {} }
+    startRoom = 0, steps = {}, failures = {}, log = {}, follows = 0, refusedLoads = {},
+    config = {}, configRefused = {}, spawns = { view = 0, passed = 0, hidden = 0, destroyed = 0 }, localSpawned = {},
+    startFailed = 0 }
+end
+
+-- A state made by an earlier release (hot reload) lacks the newer fields:
+-- every field of Gate.new() that is missing gets its default; counters that
+-- exist are kept.
+function Gate.migrate(state)
+  local migrated = 0
+  for key, value in pairs(Gate.new()) do
+    if state[key] == nil then
+      state[key] = value
+      migrated = migrated + 1
+    elseif type(value) == "table" and type(state[key]) == "table" then
+      for field, default in pairs(value) do
+        if state[key][field] == nil then state[key][field] = default end
+      end
+    end
+  end
+  if migrated > 0 then state.migrated = (state.migrated or 0) + migrated end
+  return migrated
 end
 
 local function event(state, text)
@@ -167,20 +248,28 @@ local function event(state, text)
 end
 
 -- Calls a stock helper when this build defines it. A missing or failing helper
--- is recorded and the remaining steps still run.
+-- is recorded and the remaining steps still run. state.stepErrors collects
+-- the failures of the GuestStartRoom in progress.
 local function call(state, g, name, ...)
   local fn = g[name]
   if type(fn) ~= "function" then
     state.failures[name] = "missing"
+    if state.stepErrors then state.stepErrors[name] = "missing" end
     return
   end
   local ok, result = pcall(fn, ...)
   if not ok then
     state.failures[name] = tostring(result):gsub("%c", " "):sub(1, 160)
+    if state.stepErrors then state.stepErrors[name] = state.failures[name] end
     return
   end
   return result
 end
+
+-- GuestStartRoom steps without which the local room is not ready: D036
+-- roomReady is withheld and the error reported (the local hero host and the
+-- input routed to it).
+Gate.CRITICAL = { "SetupHeroObject", "SwitchActiveUnit" }
 
 -- Stock StartRoom (Content/Scripts/RoomLogic.lua:1067-1342), section by
 -- section. keep=true sections run here (with stock helpers); keep=false are
@@ -305,6 +394,7 @@ local digest
 -- hub: the HubRoomData record when the load took the hub path.
 function Gate.startRoom(state, g, run, room, hub)
   state.startRoom = state.startRoom + 1
+  state.stepErrors = {}
   local name = hub and (hub.Name or state.following or (room and room.Name)) or (room and room.Name)
   local seq = event(state, ("GuestStartRoom room=%s%s"):format(tostring(name), hub and " hub" or ""))
   if not state.firstStartRoomSeq then state.firstStartRoomSeq = seq end
@@ -365,9 +455,23 @@ function Gate.startRoom(state, g, run, room, hub)
   heroGuard(state, g) -- again: stock helpers above may reset hero flags
   state.roomName = name
   -- client/connection.lua sends roomReady (D036) only for a room record that
-  -- got here: Gate.follow creates a fresh record for every load.
-  room.H2TGuestStarted = true
-  event(state, "GuestStartRoom done")
+  -- got here with every Gate.CRITICAL step done, and only for the authority
+  -- room instance the record was loaded for (Gate.started).
+  local errors = {}
+  for _, step in ipairs(Gate.CRITICAL) do
+    if state.stepErrors[step] then errors[#errors + 1] = step .. ":" .. state.stepErrors[step] end
+  end
+  state.stepErrors = nil
+  if #errors > 0 then
+    room.H2TGuestStarted = false
+    state.startFailed = (state.startFailed or 0) + 1
+    state.startError = table.concat(errors, " | ")
+    event(state, "GuestStartRoom failed " .. state.startError)
+  else
+    room.H2TGuestStarted = true
+    state.startError = nil
+    event(state, "GuestStartRoom done")
+  end
   Gate.audit(state, g)
 end
 
@@ -466,6 +570,79 @@ function route.DoPatches(state, g, ...)
   count(state, "DoPatches")
 end
 
+-- SetConfigOption: only Gate.CONFIG_RUNTIME names reach the engine.
+function Gate.runtimeOption(name)
+  return type(name) == "string" and (Gate.CONFIG_RUNTIME[name] == true
+    or name:sub(1, #Gate.CONFIG_RUNTIME_PREFIX) == Gate.CONFIG_RUNTIME_PREFIX)
+end
+
+function route.SetConfigOption(state, g, args, ...)
+  local name = type(args) == "table" and args.Name or nil
+  if Gate.runtimeOption(name) then
+    state.config[name] = (state.config[name] or 0) + 1
+    return state.originals.SetConfigOption(args, ...)
+  end
+  count(state, "SetConfigOption")
+  local key = tostring(name):gsub("[%s=,]", "_"):sub(1, 40)
+  state.configRefused[key] = (state.configRefused[key] or 0) + 1
+end
+
+local function gameplayObject(g, args)
+  if type(args) ~= "table" then return false end
+  if args.AttachedTable ~= nil then return true end
+  for _, data in ipairs({ "ConsumableData", "LootData" }) do
+    if type(g[data]) == "table" and type(args.Name) == "string" and type(g[data][args.Name]) == "table" then return true end
+  end
+  return false
+end
+
+-- Hides a local gameplay Thing at once; an obstacle is destroyed on the next
+-- scheduler step (the stock caller still uses the id in this one). A unit
+-- (a stock summon) stays hidden: its Lua threads may still address it.
+local function hideLocal(state, g, id, name, unit)
+  if type(id) ~= "number" or id <= 0 then return end
+  state.localSpawned[id] = { name = tostring(name), unit = unit }
+  pcall(g.SetAlpha, { Id = id, Fraction = 0, Duration = 0 })
+  pcall(g.UseableOff, { Id = id })
+  pcall(g.SetThingProperty, { DestinationId = id, Property = "StopsUnits", Value = false })
+  pcall(g.SetThingProperty, { DestinationId = id, Property = "StopsProjectiles", Value = false })
+  state.spawns.hidden = state.spawns.hidden + 1
+  if unit or type(g.Destroy) ~= "function" then return end
+  local function destroy()
+    if type(g.IdExists) ~= "function" or g.IdExists({ Id = id }) then pcall(g.Destroy, { Id = id }) end
+    state.localSpawned[id] = nil
+    state.spawns.destroyed = state.spawns.destroyed + 1
+  end
+  if type(g.thread) == "function" and type(g.wait) == "function" then
+    pcall(g.thread, function() g.wait(0.02); destroy() end)
+  else
+    destroy()
+  end
+end
+
+-- Gate.SPAWN_WATCH: a view spawn (H2TView) and a presentation spawn pass;
+-- a local gameplay spawn is counted and hidden.
+local function watchSpawn(state, g, name, args, ...)
+  local original = state.originals[name]
+  if type(args) == "table" and args.H2TView then
+    args.H2TView = nil
+    state.spawns.view = state.spawns.view + 1
+    return original(args, ...)
+  end
+  local unit = name == "SpawnUnit"
+  if not unit and not gameplayObject(g, args) then
+    state.spawns.passed = state.spawns.passed + 1
+    return original(args, ...)
+  end
+  local id = original(args, ...)
+  count(state, name)
+  hideLocal(state, g, id, type(args) == "table" and args.Name, unit)
+  return id
+end
+
+function route.SpawnObstacle(state, g, ...) return watchSpawn(state, g, "SpawnObstacle", ...) end
+function route.SpawnUnit(state, g, ...) return watchSpawn(state, g, "SpawnUnit", ...) end
+
 function route.LoadMap(state, g, args)
   -- Map changes come from Gate.follow only (it calls the stock body itself).
   count(state, "LoadMap")
@@ -481,13 +658,18 @@ local refuse = {
   end,
 }
 
-local function wrap(state, g, name)
+-- original stays in the closure: a wrapper someone retained (a coroutine,
+-- another mod's upvalue) still reaches the stock body after Gate.uninstall
+-- cleared state.originals.
+local function wrap(state, g, name, original)
   local routed = route[name]
   local extra = refuse[name]
   return function(...)
     if not state.installed then
       state.stock[name] = (state.stock[name] or 0) + 1
-      return stock(state, name, ...)
+      local args = ...
+      if type(args) == "table" and (name == "SpawnObstacle" or name == "SpawnUnit") then args.H2TView = nil end
+      return original(...)
     end
     if routed then return routed(state, g, ...) end
     count(state, name)
@@ -497,9 +679,12 @@ local function wrap(state, g, name)
 end
 
 local function targets()
-  local names = {}
-  for _, list in ipairs({ Gate.ROUTED, Gate.REJECT, Gate.LOAD_REJECT, Gate.PLATFORM, Gate.INTERACT }) do
-    for _, name in ipairs(list) do names[#names + 1] = name end
+  local names, seen = {}, {}
+  for _, list in ipairs({ Gate.ROUTED, Gate.REJECT, Gate.LOAD_REJECT, Gate.PLATFORM, Gate.INTERACT, Gate.PERSIST,
+    Gate.LOCAL_SPAWN }) do
+    for _, name in ipairs(list) do
+      if not seen[name] then names[#names + 1], seen[name] = name, true end
+    end
   end
   return names
 end
@@ -508,12 +693,13 @@ end
 -- stock script that defines (or redefines) a target later is wrapped on the
 -- next call. `where` names the import or caller for the order evidence.
 function Gate.install(state, g, where)
+  Gate.migrate(state)
   state.installed = true
   for _, name in ipairs(targets()) do
     local current = g[name]
     if type(current) == "function" and current ~= state.wrappers[name] then
       state.originals[name] = current
-      state.wrappers[name] = wrap(state, g, name)
+      state.wrappers[name] = wrap(state, g, name, current)
       g[name] = state.wrappers[name]
       local seq = event(state, ("installed %s via %s"):format(name, tostring(where)))
       -- The first installation is the audit point; a hot reload reinstalls.
@@ -565,9 +751,14 @@ end
 function Gate.follow(state, g, name)
   if state.following then return "loading" end
   if not state.installed then return "gate off" end
+  Gate.migrate(state) -- a state from an earlier release (hot reload)
   local run = g.CurrentRun
+  -- Already there: the record of this gate's own follow, not yet bound to an
+  -- authority room instance (the view binds it, Gate.bind). A bound record
+  -- or a stock one is loaded again: a new instance of the same map needs a
+  -- fresh local load and GuestStartRoom (D036, R2).
   if type(run) == "table" and state.roomName == name and type(run.CurrentRoom) == "table"
-    and run.CurrentRoom.Name == name then
+    and run.CurrentRoom.Name == name and run.CurrentRoom.H2TGuestView == true and run.CurrentRoom.H2TGuestInst == nil then
     state.alreadyThere = (state.alreadyThere or 0) + 1
     return "already"
   end
@@ -578,10 +769,10 @@ function Gate.follow(state, g, name)
     return state.followError
   end
   local previous = run.CurrentRoom
-  run.CurrentRoom = room
   state.following, state.follows = name, state.follows + 1
   event(state, "follow LoadMap " .. name)
-  g.thread(function()
+  run.CurrentRoom = room
+  local started, err = pcall(g.thread, function()
     state.body.LoadMap = (state.body.LoadMap or 0) + 1
     local ok, err = pcall(load, { Name = name })
     if not ok then
@@ -591,15 +782,45 @@ function Gate.follow(state, g, name)
     end
     state.following = nil
   end)
+  if not started then
+    state.followError, state.following = tostring(err), nil
+    if run.CurrentRoom == room then run.CurrentRoom = previous end
+    return state.followError
+  end
   return "loading"
 end
 
--- True once the local current room record is map `name` and GuestStartRoom
--- finished for it (the room-entry barrier's roomReady waits for this).
-function Gate.started(g, name)
+-- The view binds the record of a follow it asked for to the authority room
+-- instance (and stream) it asked for. Only a record of Gate.follow that is
+-- not bound yet.
+function Gate.bind(g, name, inst, stream)
+  local run = type(g) == "table" and g.CurrentRun
+  local room = type(run) == "table" and run.CurrentRoom
+  if type(room) ~= "table" or room.Name ~= name or room.H2TGuestView ~= true or room.H2TGuestInst ~= nil then return false end
+  room.H2TGuestInst, room.H2TGuestStream = inst, stream
+  return true
+end
+
+-- True once the local current room record is map `name`, was loaded for the
+-- authority room instance `inst` of stream `stream` (Gate.bind) and its
+-- GuestStartRoom finished with every Gate.CRITICAL step (the room-entry
+-- barrier's roomReady waits for this).
+function Gate.started(g, name, inst, stream)
   local run = type(g) == "table" and g.CurrentRun
   local room = type(run) == "table" and run.CurrentRoom
   return type(room) == "table" and room.Name == name and room.H2TGuestStarted == true
+    and room.H2TGuestInst ~= nil and room.H2TGuestInst == inst and room.H2TGuestStream == stream
+end
+
+-- The local record no longer fits the authority room `inst` of `stream`: a
+-- record the gate started (H2TGuestStarted set, so the gate is on) that is
+-- not bound to it. The view then asks for a follow of the same map.
+function Gate.stale(g, name, inst, stream)
+  local run = type(g) == "table" and g.CurrentRun
+  local room = type(run) == "table" and run.CurrentRoom
+  if type(room) ~= "table" or room.Name ~= name or room.H2TGuestStarted == nil then return false end
+  if room.H2TGuestView == true and room.H2TGuestInst == nil then return false end -- the view binds it
+  return room.H2TGuestInst ~= inst or room.H2TGuestStream ~= stream
 end
 
 -- Local registries that must hold no unit: no local enemy, no puppet.
@@ -725,7 +946,15 @@ local function counts(state, names, field)
   return table.concat(out, " ")
 end
 
+-- Refusals over a list of entry names (each name counted once).
+function Gate.total(state, names)
+  local n = 0
+  for _, name in ipairs(names) do n = n + ((state.rejected or {})[name] or 0) end
+  return n
+end
+
 function Gate.lines(state, g, lines)
+  Gate.migrate(state)
   local rejected = {}
   for _, name in ipairs(Gate.REJECT) do rejected[#rejected + 1] = name end
   rejected[#rejected + 1] = "RestoreUnlockRoomExits"
@@ -745,6 +974,27 @@ function Gate.lines(state, g, lines)
     .. " purged=" .. (state.purged or 0)
     .. " refusedMaps=" .. (#state.refusedLoads > 0 and table.concat(state.refusedLoads, ",") or "none")
   lines[#lines + 1] = "gatePlatform " .. counts(state, Gate.PLATFORM, "rejected")
+    .. " total=" .. Gate.total(state, Gate.PLATFORM)
+  -- D040: attempts refused (the stock body never ran); total must stay 0 in
+  -- a guest session that only presents (an attempt is refused, never written).
+  lines[#lines + 1] = "gatePersist " .. counts(state, Gate.PERSIST, "rejected")
+    .. " total=" .. Gate.total(state, Gate.PERSIST)
+  local config, refusedConfig = {}, {}
+  for name, n in pairs(state.config or {}) do config[#config + 1] = name .. ":" .. n end
+  for name, n in pairs(state.configRefused or {}) do refusedConfig[#refusedConfig + 1] = name .. ":" .. n end
+  table.sort(config); table.sort(refusedConfig)
+  lines[#lines + 1] = ("gateConfig runtime=%s refused=%s"):format(#config > 0 and table.concat(config, ",") or "none",
+    #refusedConfig > 0 and table.concat(refusedConfig, ",") or "none")
+  local live = {}
+  for id, spawn in pairs(state.localSpawned or {}) do live[#live + 1] = id .. ":" .. spawn.name end
+  table.sort(live)
+  local spawns = state.spawns or {}
+  lines[#lines + 1] = ("gateLocal %s view=%d passed=%d hidden=%d destroyed=%d hiddenLive=%s"):format(
+    counts(state, Gate.LOCAL_SPAWN, "rejected") .. " " .. counts(state, Gate.SPAWN_WATCH, "rejected"),
+    spawns.view or 0, spawns.passed or 0, spawns.hidden or 0, spawns.destroyed or 0,
+    #live > 0 and table.concat(live, ",") or "none")
+  lines[#lines + 1] = ("gateStart failed=%d error=%s migrated=%d"):format(state.startFailed or 0,
+    state.startError and tostring(state.startError):gsub("%s", "_") or "none", state.migrated or 0)
   lines[#lines + 1] = "gateInteract " .. counts(state, Gate.INTERACT, "rejected")
   -- Stock bodies run through the gate (while on: only Gate.ALLOWED paths).
   local bodies = {}
@@ -758,7 +1008,9 @@ function Gate.lines(state, g, lines)
   local base, paths = total(state.hashBaseline)
   local current = state.hashCurrent and total(state.hashCurrent) or "none"
   local diff = state.hashDiff or {}
-  lines[#lines + 1] = ("gateHash baseline=%s current=%s paths=%d equal=%s audits=%d ms=%.1f diff=%s"):format(
+  -- D040: a diagnostic of the in-memory saved tables (the local hero runs stock
+  -- code that writes them); persistence is gatePersist and the file hashes.
+  lines[#lines + 1] = ("gateHash baseline=%s current=%s paths=%d equal=%s audits=%d ms=%.1f diff=%s role=diagnostic"):format(
     state.hashBaseline and base or "none", current, state.hashBaseline and paths or 0,
     tostring(state.hashBaseline ~= nil and state.hashCurrent ~= nil and #diff == 0), state.audits or 0,
     state.auditMs or 0, #diff > 0 and table.concat(diff, ",", 1, math.min(#diff, 20)) or "none")

@@ -41,7 +41,7 @@
 | 248–252 | Hub `OnLoadEvents`（`StartDeathLoop` 等） | 整个列表拒绝（计数 `HubOnLoadEvents`），改走 `Gate.startRoom` 的 Hub 版本 |
 | 253–254 | `DeathAreaRoomTransition` | 计数后改走 `Gate.startRoom` 的 Hub 版本 |
 
-平台入口（引擎函数）：`UnlockAchievement`、`SetRichPresence`、`SendProgressionEvents`、`SaveProfile`、`LoadCheckpoint`，全部拒绝并计数。找法：列出 Content/Scripts 里所有首字母大写、但没有脚本定义的调用。交互入口：`RecordUse`、`UseLoot`、`UseConsumableItem`、`AttemptUseDoor`、`UseNPC`、`UseHealthFountain`、`UseShrineObject`、`UseEscapeDoor`、`DeathAreaSwitchRoom`、`SacrificeHealth`、`CheckAutoSprint`，全部拒绝。
+平台入口（引擎函数）：`UnlockAchievement`、`SetRichPresence`、`SendProgressionEvents`、`ClipEvent`、`SaveProfile`、`LoadCheckpoint`，全部拒绝并计数。保存与写盘入口见下文“访客隔离不变量（D040）”。交互入口：`RecordUse`、`UseLoot`、`UseConsumableItem`、`AttemptUseDoor`、`UseNPC`、`UseHealthFountain`、`UseShrineObject`、`UseEscapeDoor`、`DeathAreaSwitchRoom`、`SacrificeHealth`、`CheckAutoSprint`，全部拒绝。
 
 ### 跟随
 
@@ -53,7 +53,7 @@
 - `gateLoadPath`、`gatePlatform`、`gateInteract`：加载路径、平台、交互入口的拒绝次数。每次换图，`CheckQuestStatus`、`CheckProgressAchievements`、`SetupObstacle` 都会按预期计数。
 - `gateBody`：门禁转调原函数体的次数。门禁开启时只能出现 `Gate.ALLOWED` 里的路径，即 LoadMap（=follows）和 RunEventsGeneric（英雄 SetupEvents）。离线测试 `tests/guest_gate_retail.lua` 另用 debug 调用钩子统计原版函数对象被进入的次数，要求为 0。
 - `gateSession`：BlockSpawns 和 BlockHeroDeath 的当前值。卸载时恢复为门禁设置它们之前的值。
-- `gateHash`：对 `GameState` 和保存清单（SaveLogic.lua:1–15）中每张表，按第一层键做深度哈希。基线取自首次访客 StartRoom，之后每次 StartRoom 和每 5 s 复核一次。`equal=false` 时 `diff` 列出变化的路径。例外见 `Gate.HASH_EXCEPTIONS`：`CurrentRun.CurrentRoom`（跟随用的最小房间）、`CurrentRun.Hero` 与 `CurrentRun.TooltipHero*`（本地英雄宿主及其 HUD 缓存）、`MapState`、`AudioState`、`_worldTime*`。
+- `gateHash`（`role=diagnostic`，D040 起只作诊断，不判失败）：对 `GameState` 和保存清单（SaveLogic.lua:1–15）中每张表，按第一层键做深度哈希。基线取自首次访客 StartRoom，之后每次 StartRoom 和每 5 s 复核一次。`equal=false` 时 `diff` 列出变化的路径。例外见 `Gate.HASH_EXCEPTIONS`：`CurrentRun.CurrentRoom`（跟随用的最小房间）、`CurrentRun.Hero` 与 `CurrentRun.TooltipHero*`（本地英雄宿主及其 HUD 缓存）、`MapState`、`AudioState`、`_worldTime*`。
 - `viewGuard`：tick 和实例高水位、等待换房的帧、本席无坐标的帧、绘制错误（同一帧只报一次）、丢帧原因（staleTick、staleInst、inconsistentParts、duplicateKey、frameTooLarge、lateEvents、lateParts）。
 
 ### 视图边界
@@ -79,11 +79,39 @@
 
 ### 进房同步（D036）
 
+D040 复审修复 R2：就绪标记按房间实例记录。`Gate.follow` 每次新建最小房间记录；视图在下一帧用 `Gate.bind` 把它绑定到发起跟随时的权威 `room.inst` 与流号 `view.stream`（`View.reset` 时加一）。`Gate.startRoom` 只有在 `Gate.CRITICAL`（`SetupHeroObject`、`SwitchActiveUnit`）全部成功时才写 `H2TGuestStarted = true`，否则写 `false`，计 `gateStart failed`，并在门禁日志报 `GuestStartRoom failed`。`Gate.started(g, name, inst, stream)` 要求名字、实例、流号都对上且初始化成功，`roomReady` 才发。本地记录未绑定到最新实例（启动时原版加载的记录，或同名地图的上一个实例）时，`Gate.stale` 成立，视图请求重新跟随同一张图，重新完成加载与 GuestStartRoom。
+
 本地地图与最新 snap2 的房间相同时，`view.lua` 每帧调用 `view.onRoom(inst, name, g)`；`client/connection.lua` 在 `Gate.started(g, name)`（本地当前房间记录是该地图且 `GuestStartRoom` 已结束，`Gate.startRoom` 末尾设 `room.H2TGuestStarted = true`）成立后发送一次 `{ t = "roomReady", inst }`（`Client:sendRoomReady` 是唯一发送点，测试包包装它来延迟或丢弃）。不等本席对齐：权威挂起期间本席单位还没有生成，对齐在放行后进行。权威据此放行被挂起的 `StartRoom`，见 `docs/view-protocol.md`“进房同步屏障”。
 
 ### 动画
 
 只在片段改变时调用 `SetAnimation`。他席英雄在收到第一个 `anim` 事件前，按权威速度 `vx/vy` 是否非零在 `MelinoeRun`/`MelinoeIdle` 间切换。
+
+## 访客隔离不变量（D040）
+
+访客为做本席预测必须运行原版本地英雄，原版在开火、图鉴等路径上会写内存中的 GameState。D040 起验收只看四条不变量；内存 GameState 的本地变化由 `gateHash` 报告，不判失败。
+
+1. **零持久化。** 找法：扫描 Content/Scripts 全部 479 个脚本，收集脚本定义的函数名（4338 个），再列出所有未被定义、也不是 Lua 标准库的调用（大小写都算，共 320 个引擎名），按关键词逐个分类。脚本自己从不写文件，写盘只经过以下入口；Lua 中没有退出时或设置菜单的保存处理（设置菜单在引擎里）。`Gate.PERSIST` 全部拒绝并计数（`gatePersist ... total=`）：
+   - `RequestSave`（RunLogic.lua:2717，9 处 Lua 保存请求都经过它）、`SaveCheckpoint`（引擎，2722）；
+   - `Save`（SaveLogic.lua:207，引擎在保存时调用它构造存档表）、`savebinary`（引擎，SaveLogic.lua:244，唯一的序列化）；
+   - `ValidateCheckpoint`（引擎）、`InvalidateCheckpoint`；`SaveProfile`（引擎，Debug.lua:646）；
+   - `SetConfigOption`：只放行 `Gate.CONFIG_RUNTIME` 中纯呈现、运行时的选项（`FullscreenEffectGroup`、`UseOcclusion`、`ExclusiveInteractGroup`、`FlipMapThings`、`BlockGameplayTimer`、`ScreenEdgeIndicatorOpacity`、`LuaGCStepSize`、`GamepadCursorControl`、`ZeroMouseTether`、`SubtitleASubString`、`FreeFormSelect*`）。依据：原版脚本在打开/关闭界面、进房或过场时设置它们，随后又改回去，它们都不是玩家设置项。其余一律拒绝并按名计数（`gateConfig refused=`），包括玩法写入（`EasyModeIncremented`：DoPatches、KillHero；`SprintAutoHold`：CheckAutoSprint）、玩家设置（`ShowGameplayTimer`、`TooltipShowDelay`）和调试项。
+   引擎是否在退出时自行写配置，Lua 层看不到；实机用三个时刻的文件哈希读回。
+2. **零平台副作用。** `Gate.PLATFORM`：`UnlockAchievement`、`SetRichPresence`、`SendProgressionEvents`、`ClipEvent`（Steam 时间线）、`SaveProfile`、`LoadCheckpoint`。脚本里没有排行榜、云存储或统计类的引擎调用。`gatePlatform ... total=` 必须为 0。
+3. **对权威只发允许的消息。** `Client.SEND` 白名单：`hello`（加入）、`in`（输入）、`roomReady`（就绪）、`boon`/`wallet`/`hub-quest`（选择或确认）。其他类型在进入 socket 之前就被拒绝并计数。状态行：`viewSend hello=1 in=… roomReady=… refused=none`。
+4. **显示只来自权威。**
+   - `Gate.LOCAL_SPAWN`：原版在本地生成玩法对象的函数（`WeaponLobAmmoDrop`、`CreateConsumableItem(FromData)`、`CreateLoot`、`CreateStackLoot`、`GiveLoot`、`DropMoney`、`SpawnObstacleOnProjectileDeath`、`ProjectileSpawnUnitOnDeath`），一律拒绝并计数。
+   - 兜底 `Gate.SPAWN_WATCH`：包装引擎的 `SpawnObstacle` 和 `SpawnUnit`。木偶生成时带 `H2TView = true`（包装器会剥掉这个字段）。其余调用中，带 `AttachedTable` 或名字在 `ConsumableData`/`LootData` 里的障碍物，以及所有单位，生成后立刻隐藏（alpha 0、关闭碰撞、不可用）；障碍物在下一调度步销毁。状态行为 `gateLocal`。
+   - 本席弹体：本地原版英雄开火产生的引擎弹体，属于预测显示。权威 ev2 `proj` 的 `o` 等于本席英雄键时，视图不再为它建木偶（计数 `ownProjSkipped`），所以不会重复显示。
+   - 读回 `viewLocal`：本地可见玩法对象取自 `EnemyTeam`/`HeroTeam`/`ExitDoors` 分组，`LootObjects`、`ActiveEnemies`、`RequiredKillEnemies`、`MapState.ActiveObstacles`/`RoomRequiredObjects`，以及门禁记录的本地生成。每个都必须是本地英雄、木偶或视图接管的原生对象，否则列为 `foreign`。`subset=true` 表示“本地可见玩法对象 ⊆ 权威投影”。例外：本地英雄本身；本席弹体（引擎弹体没有 Thing id，不在枚举里）。
+   - `view check` 断言：`viewLocal subset=true`，`gatePersist total=0`，`gatePlatform total=0`，`viewSend refused=none`；本席弹体不计入期望的弹体木偶。
+
+复审其他修复：
+- R3：`Gate.install`/`Gate.follow`/`Gate.lines` 先调用 `Gate.migrate`，补齐旧版状态缺少的字段（`follows`、`body`、`refusedLoads` 等），已有计数保留（`gateStart migrated=`）。包装器在闭包里保存原函数，卸载后被别处保留的包装器仍能调用原版函数体。
+- R6：被接管的原生可破坏物关闭 `TriggerOnHit`（`SetLifeProperty`，与 EnemyAILogic.lua:6440 相同写法），本地弹体不会触发命中结算。权威报告 `broken` 后，再关闭 `StopsUnits`、`StopsProjectiles`，并设 alpha 0。puppet 行读回 `gStopsUnits`/`gStopsProjectiles`（`GetThingDataValue`）和 `gTriggerOnHit`（`GetLifeDataValue`），`view check` 对已破坏的原生对象核对这些值。
+- R7：片段名能在该实体自己的原版数据（`EnemyData`/`ObstacleData`/`ConsumableData`/`LootData` 的记录，取两层内的字符串值）里找到才算已核验。已接管的原生对象只播已核验片段（否则计 `refused nativeClip`），也不接受 fx（`nativeFx`）。视图自建木偶可以播未核验片段，分别计 `clipsUnverified`、`fxUnverified`；弹体图形回退计 `graphicsUnverified`。
+- R8：`View.reset` 同时清空 `pendingClip`、待跟随记录和 ui，并把流号加一。
+- R9：席位名消失时移除他席名牌和本席箭头（`labelsDropped`）。
 
 ## 轨迹与回放（测试工具，`tools/trace/`）
 

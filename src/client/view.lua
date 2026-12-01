@@ -10,6 +10,7 @@
 
 local Messages = import("protocol/messages.lua")
 local Puppet = import("hack/puppet.lua")
+local Gate = import("hack/guest_gate.lua")
 
 local function finite(value)
   return type(value) == "number" and value == value and math.abs(value) < math.huge
@@ -41,7 +42,7 @@ end
 
 function View.new()
   return { snaps = {}, events = {}, puppets = Puppet.new(), received = 0, played = 0,
-    eventCounts = {}, deviation = { samples = 0 }, ui = {}, instStart = {}, dropped = {} }
+    eventCounts = {}, deviation = { samples = 0 }, ui = {}, instStart = {}, dropped = {}, stream = 1 }
 end
 
 local function drop(view, why, n)
@@ -54,11 +55,16 @@ local function clearBuffer(view)
   view.arrivals, view.rate, view.partial = nil, nil, nil
 end
 
--- Drops the buffered stream (a reconnect: a new stream, so the order marks
--- and any half-assembled frame go too); puppets stay until the next room.
+-- Drops the buffered stream (a reconnect: a new stream, so the order marks,
+-- any half-assembled frame and every delayed record of the old stream go
+-- too: clips waiting for their puppet, ui records, the pending follow). The
+-- stream number changes, so a local room bound to an instance of the old
+-- stream needs a fresh load (Gate.stale). Puppets stay until the next room.
 function View.reset(view)
   clearBuffer(view)
   view.highTick, view.highInst, view.instStart, view.errorTick = nil, nil, {}, nil
+  view.pendingClip, view.follow, view.ui, view.ownKey = nil, nil, {}, nil
+  view.stream = (view.stream or 1) + 1
 end
 
 local function index(snap)
@@ -272,7 +278,13 @@ local function play(view, g, item, renderTime)
     local p = ev.e and puppets.byKey[ev.e]
     if p and not p.native then Puppet.effect(puppets, g, p, ev) end
   elseif ev.k == "proj" then
-    Puppet.projectile(puppets, g, ev, renderTime)
+    -- This seat's own projectiles are the local stock hero's (prediction
+    -- display, fired by the engine): the authority's copy is not drawn again.
+    if ev.o ~= nil and ev.o == view.ownKey then
+      view.ownProjSkipped = (view.ownProjSkipped or 0) + 1
+    else
+      Puppet.projectile(puppets, g, ev, renderTime)
+    end
   elseif ev.k == "pend" then
     Puppet.endProjectile(puppets, g, ev.p)
   elseif ev.k == "dmg" then
@@ -336,9 +348,16 @@ update = function(view, g, now, seat, heroId, localRoom, names)
   local newest = view.snaps[#view.snaps]
   view.delay = newest.time - renderTime
   view.renderTick = a.tick + (b.tick - a.tick) * f
+  -- R2: the record of a follow this view asked for is bound to the authority
+  -- room instance it was asked for; a local record of the same map that is
+  -- not bound to the newest instance is loaded again (Gate.stale).
+  if view.follow and Gate.bind(g, view.follow.name, view.follow.inst, view.stream) then view.follow = nil end
+  local stale = localRoom == newest.room.name and Gate.stale(g, localRoom, newest.room.inst, view.stream)
   -- The caller follows the authority room (Gate.follow) while this is set.
-  if localRoom ~= newest.room.name then
-    view.roomMismatch = newest.room.name .. "~=" .. tostring(localRoom)
+  if localRoom ~= newest.room.name or stale then
+    view.roomMismatch = newest.room.name .. "~=" .. tostring(localRoom) .. (stale and "(stale)" or "")
+    view.follow = { name = newest.room.name, inst = newest.room.inst }
+    if stale then view.staleFollows = (view.staleFollows or 0) + 1 end
     return newest.room.name
   end
   view.roomMismatch = nil
@@ -357,6 +376,7 @@ update = function(view, g, now, seat, heroId, localRoom, names)
   puppets.ownHero = heroId
   Puppet.ownMarker(puppets, g, heroId, names[seat])
   for _, ent in ipairs(a.ents) do
+    if ent.c == "hero" and ent.s == seat then view.ownKey = ent.k end
     if ent.c ~= "proj" and not (ent.c == "hero" and ent.s == seat) and Puppet.drawable(ent) then
       local p = Puppet.ensure(puppets, g, ent, heroId)
       if p then
@@ -430,6 +450,87 @@ function View.lines(view, g, lines)
   Puppet.lines(view.puppets, g, lines)
 end
 
+local function ids(g, group)
+  if type(g.GetIds) ~= "function" then return {} end
+  local ok, result = pcall(g.GetIds, { Name = group })
+  return ok and type(result) == "table" and result or {}
+end
+
+-- D040 display only from the authority. The gameplay objects the local
+-- engine shows: units of the gameplay teams, active exit doors, entries of
+-- the local gameplay registries and the gate's watched local spawns. Each
+-- must be the local hero, a puppet (spawned for an authority entity) or a
+-- native map object the view took over (an authority obj with that id);
+-- anything else is reported as foreign. Hidden local spawns (alpha 0, the
+-- gate's spawn watch) are not visible. The local hero's own projectiles are
+-- engine projectiles without a Thing id: the prediction exception.
+function View.localObjects(view, g, gateState)
+  local candidates, order = {}, {}
+  local function add(id, source)
+    if type(id) ~= "number" or id <= 0 or candidates[id] then return end
+    candidates[id] = source
+    order[#order + 1] = id
+  end
+  for _, group in ipairs({ "EnemyTeam", "HeroTeam", "ExitDoors" }) do
+    for _, id in ipairs(ids(g, group)) do add(id, group) end
+  end
+  for _, name in ipairs({ "LootObjects", "ActiveEnemies", "RequiredKillEnemies" }) do
+    for id in pairs(type(g[name]) == "table" and g[name] or {}) do add(id, name) end
+  end
+  local map = type(g.MapState) == "table" and g.MapState or {}
+  for _, name in ipairs({ "ActiveObstacles", "RoomRequiredObjects" }) do
+    for id in pairs(type(map[name]) == "table" and map[name] or {}) do add(id, name) end
+  end
+  local hidden = gateState and gateState.localSpawned or {}
+  for id in pairs(hidden) do add(id, "localSpawn") end
+  table.sort(order)
+  local hero = g.CurrentRun and g.CurrentRun.Hero and g.CurrentRun.Hero.ObjectId
+  local byId = view and view.puppets and view.puppets.byId or {}
+  local natives = {}
+  for _, p in pairs(view and view.puppets and view.puppets.byKey or {}) do
+    if p.native and p.id then natives[p.id] = p end
+  end
+  local result = { checked = 0, hero = 0, puppet = 0, native = 0, hidden = 0, foreign = {} }
+  for _, id in ipairs(order) do
+    local exists = type(g.IdExists) ~= "function" or g.IdExists({ Id = id }) == true
+    if exists then
+      result.checked = result.checked + 1
+      if id == hero then result.hero = result.hero + 1
+      elseif byId[id] then result.puppet = result.puppet + 1
+      elseif natives[id] then result.native = result.native + 1
+      elseif hidden[id] then result.hidden = result.hidden + 1
+      else
+        local name
+        if type(g.GetName) == "function" then
+          local ok, value = pcall(g.GetName, { Id = id })
+          name = ok and value or nil
+        end
+        result.foreign[#result.foreign + 1] = ("%d:%s:%s"):format(id, tostring(name), candidates[id])
+      end
+    end
+  end
+  return result
+end
+
+function View.localLines(view, g, gateState, lines)
+  local r = View.localObjects(view, g, gateState)
+  lines[#lines + 1] = ("viewLocal checked=%d hero=%d puppet=%d native=%d hidden=%d foreign=%d subset=%s ownProjSkipped=%d ids=%s"):format(
+    r.checked, r.hero, r.puppet, r.native, r.hidden, #r.foreign, tostring(#r.foreign == 0),
+    view and view.ownProjSkipped or 0, #r.foreign > 0 and table.concat(r.foreign, ",", 1, math.min(#r.foreign, 20)) or "none")
+  -- D040 messages to the authority (client/connection.lua send whitelist).
+  local sent = view and view.sent
+  if sent then
+    local parts = {}
+    for t, n in pairs(sent.allowed) do parts[#parts + 1] = t .. "=" .. n end
+    table.sort(parts)
+    local refused = {}
+    for t, n in pairs(sent.refused) do refused[#refused + 1] = t .. "=" .. n end
+    table.sort(refused)
+    lines[#lines + 1] = ("viewSend %s refused=%s"):format(#parts > 0 and table.concat(parts, " ") or "none",
+      #refused > 0 and table.concat(refused, ",") or "none")
+  end
+end
+
 -- Optional gate state is the module in hack/guest_gate.lua.
 function View.publish(path, view, g, gate, gateState, extra)
   local lines = { ("view=2 utc=%.3f"):format(os.time()) }
@@ -437,6 +538,8 @@ function View.publish(path, view, g, gate, gateState, extra)
   if gate and gateState then gate.lines(gateState, g, lines) end
   Puppet.localLines(g, lines)
   if view then View.lines(view, g, lines) end
+  local ok, err = pcall(View.localLines, view, g, gateState, lines)
+  if not ok then lines[#lines + 1] = "viewLocal error=" .. tostring(err):gsub("%s", "_"):sub(1, 160) end
   lines[#lines + 1] = "viewStatus=complete"
   local file, err = io.open(path, "wb")
   if not file then return nil, err end

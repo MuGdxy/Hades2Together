@@ -28,7 +28,16 @@ def status(peer_label, own_label):
         "view renderTime=1.0 renderTick=10",
         "puppet k=1:3 c=hero n=_PlayerUnit id=900001 gexists=true gx=5.00 gy=6.00 ga=none clip=MelinoeIdle " + peer_label,
         "ownHero id=40000 " + own_label,
-    ])
+    ] + ISOLATED)
+
+
+# D040 readbacks of a clean guest session (tools/trace/trace.py isolation()).
+ISOLATED = [
+    "gatePlatform UnlockAchievement=0 SetRichPresence=0 total=0",
+    "gatePersist RequestSave=0 SaveCheckpoint=0 total=0",
+    "viewLocal checked=1 hero=1 puppet=0 native=0 hidden=0 foreign=0 subset=true ownProjSkipped=0 ids=none",
+    "viewSend hello=1 in=40 roomReady=1 refused=none",
+]
 
 
 GOOD_PEER = "labelId=900002 labelAttachedTo=900001 labelText=Host labelKind=label labelExists=true labelDx=0.00 labelDy=-164.00"

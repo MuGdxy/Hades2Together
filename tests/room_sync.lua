@@ -457,7 +457,7 @@ test("a held room left for another load is reported as abandoned", function()
 end)
 
 -- ---------------------------------------------------------------- guest
-test("guest sends roomReady once the local load finished, before its seat unit exists", function()
+test("guest sends roomReady once the local load for that instance finished, before its seat unit exists", function()
   local sent, now = {}, 50
   local inbox = ""
   local api = { gettime = function() return now end }
@@ -477,6 +477,8 @@ test("guest sends roomReady once the local load finished, before its seat unit e
     }
   end
   local objects = { [40000] = { X = 0, Y = 0 } }
+  -- The boot record: GuestStartRoom ran for the stock load, bound to no
+  -- authority room instance (D040 R2: it does not qualify for roomReady).
   local local_ = { CurrentRun = { CurrentRoom = { Name = "F_Reprieve01", H2TGuestStarted = true } } }
   local_.IdExists = function(args) return objects[args.Id] ~= nil end
   local_.Teleport = function(args) objects[args.Id].X, objects[args.Id].Y = args.OffsetX, args.OffsetY end
@@ -507,20 +509,32 @@ test("guest sends roomReady once the local load finished, before its seat unit e
     end
     return list(out)
   end
+  -- reload.lua: the view's answer starts Gate.follow (a fresh record of the
+  -- followed map, not started) unless a load runs; `loading` holds it.
+  local follows, loading = 0, false
   local function step(localRoom)
     now = now + 0.05
     assert(client:poll())
-    View.update(view, local_, now, client.playerId, 40000, localRoom)
+    local follow = View.update(view, local_, now, client.playerId, 40000, localRoom)
+    if follow and not loading then
+      local_.CurrentRun.CurrentRoom = { Name = follow, H2TGuestView = true }
+      follows, loading = follows + 1, true
+    end
   end
   for _ = 1, 6 do snap("F_Reprieve01", 3, true); step("F_Reprieve01") end
+  eq(follows, 1, "the boot record of the same map is loaded again for instance 3")
+  eq(roomReadies(), "", "not while that load runs")
+  loading = false
+  local_.CurrentRun.CurrentRoom.H2TGuestStarted = true -- GuestStartRoom done
   step("F_Reprieve01")
   eq(roomReadies(), "3", "joined a running room: one roomReady for its instance")
   for _ = 1, 4 do snap("F_Reprieve01", 3, true); step("F_Reprieve01") end
   eq(roomReadies(), "3", "once per instance")
 
   -- The authority moves to F_Combat01 (inst 4) and holds it: no seat-2 hero yet.
-  local_.CurrentRun.CurrentRoom = { Name = "F_Combat01" }
-  for _ = 1, 6 do snap("F_Combat01", 4, false); step(nil) end
+  for _ = 1, 6 do snap("F_Combat01", 4, false); step(loading and nil or local_.CurrentRun.CurrentRoom.Name) end
+  eq(follows, 2, "followed to F_Combat01")
+  loading = false
   eq(roomReadies(), "3", "no roomReady while Gate.follow loads")
   for _ = 1, 4 do snap("F_Combat01", 4, false); step("F_Combat01") end
   eq(roomReadies(), "3", "not before GuestStartRoom finished")
@@ -533,6 +547,33 @@ test("guest sends roomReady once the local load finished, before its seat unit e
   eq(view.alignedInst, 4, "aligned after the release")
   eq(objects[40000].X, 104, "on the seat's authority position")
   eq(roomReadies(), "3,4", "still once per instance")
+  -- A new instance (5) of the same map: the record bound to 4 is loaded again
+  -- and roomReady 5 waits for that load's GuestStartRoom.
+  for _ = 1, 4 do snap("F_Combat01", 5, false); step(loading and nil or "F_Combat01") end
+  eq(follows, 3, "same map, new instance: loaded again")
+  eq(roomReadies(), "3,4", "no roomReady 5 from the record of instance 4")
+  loading = false
+  local_.CurrentRun.CurrentRoom.H2TGuestStarted = true
+  for _ = 1, 2 do snap("F_Combat01", 5, false); step("F_Combat01") end
+  eq(roomReadies(), "3,4,5", "roomReady 5 after the fresh load")
+end)
+
+test("guest withholds roomReady when a critical GuestStartRoom step failed", function()
+  local Gate = env.import("hack/guest_gate.lua")
+  local room = { Name = "F_Combat01", H2TGuestView = true }
+  local gg = setmetatable({ CurrentRun = { Hero = { ObjectId = 1, InvulnerableFlags = {} }, CurrentRoom = room },
+    SetupHeroObject = function() error("hero setup failed") end }, { __index = function(_, key)
+    -- Engine and stock helpers are no-ops; data tables are absent.
+    if key:match("Data$") or key:match("State$") or key == "Color" or key:match("Defaults$") then return nil end
+    return function() end
+  end })
+  local state = Gate.new()
+  Gate.bind(gg, "F_Combat01", 7, 1)
+  Gate.startRoom(state, gg, gg.CurrentRun, room)
+  eq(room.H2TGuestStarted, false, "record marked failed")
+  eq(Gate.started(gg, "F_Combat01", 7, 1), false, "not started")
+  eq(state.startFailed, 1, "failure counted")
+  eq((state.startError or ""):match("^SetupHeroObject") ~= nil, true, "error reported")
 end)
 
 test("after a release the first appearance of each awaited seat is recorded", function()
