@@ -416,6 +416,27 @@ test("a guest joining a running room does not hold it; bad roomReady is rejected
   eq(errors(old), "roomReady requires view 2")
 end)
 
+test("holds without coroutine.isyieldable (the game's Lua 5.2)", function()
+  local server, api, game, room = authority(30)
+  joined(server, api, "P2", 2)
+  local saved = coroutine.isyieldable
+  coroutine.isyieldable = nil
+  local ok, err = pcall(function()
+    local co = startRoom(room)
+    eq(coroutine.status(co), "suspended", "held")
+    eq(g.activated, 0)
+  end)
+  coroutine.isyieldable = saved
+  assert(ok, err)
+end)
+
+test("a StartRoom outside a coroutine is not held", function()
+  local _, _, game, room = authority(30)
+  g.StartRoom({ Hero = {} }, room)
+  eq(g.activated, 1)
+  eq(game.roomSync, nil)
+end)
+
 test("only the StartRoom path holds: a bare SetupPreActivatedEnemies call does not", function()
   local server, api, game, room = authority(30)
   joined(server, api, "P2", 2)

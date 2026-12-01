@@ -1068,8 +1068,11 @@ end
 function Game:HoldRoomStart(room)
   local g = rom.game
   local clock = self.roomSyncClock
+  -- The game's Lua 5.2 has no coroutine.isyieldable: inside a stock thread
+  -- coroutine.running() returns that coroutine and false (not the main one).
+  local co, main = coroutine.running()
   if not clock or not Session.isAuthority(self.session) or type(g.wait) ~= "function"
-    or not coroutine.isyieldable() then return end
+    or not co or main then return end
   local sync = self:RoomSync()
   RoomSync.hold(sync, room, clock(), sync.tick, config and config.roomSyncTimeout)
   sync.seen = clock() -- the server step that follows refreshes it
