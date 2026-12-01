@@ -9,6 +9,7 @@
 . "$PSScriptRoot/../dual/dual.ps1"
 . "$PSScriptRoot/lock.ps1"
 . "$PSScriptRoot/page.ps1"
+. "$PSScriptRoot/wait.ps1"
 
 $script:TrioNames = 'server', 'guest1', 'guest2'
 $script:TrioGuests = 'guest1', 'guest2'
@@ -446,6 +447,7 @@ function Invoke-TrioAction([string[]]$Words) {
     $inv = [Globalization.CultureInfo]::InvariantCulture
     switch -CaseSensitive ($op) {
         'run' { return Invoke-TrioRun $Words }
+        'wait' { return Invoke-TrioWait $Words }
         'lock' { return Get-TrioLockState (Get-TrioStore) }
         'prepare' {
             if ($Words.Count -gt 2) { throw 'Use trio prepare [Setup.exe].' }

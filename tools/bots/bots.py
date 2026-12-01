@@ -655,13 +655,11 @@ def run(args) -> int:
                     "sync": r.get("sync"), "tick": snap.get("tick")}
             if r.get("combat"):
                 combat_seen = True
+            # D053: end at the first snapshot that shows the room cleared (no fixed wait).
             if combat_seen and not r.get("combat") and not enemies:
-                cleared_at = cleared_at or now
-                if now - cleared_at >= 2.0:
-                    reason = "cleared"
-                    break
-            else:
-                cleared_at = None
+                cleared_at = now
+                reason = "cleared"
+                break
             waiting = r.get("sync") == "waiting"
             targets = policy.assign(heroes, {} if waiting else enemies, seats, now - t0, p)
             for s, state in seats.items():

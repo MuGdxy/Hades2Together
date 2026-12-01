@@ -89,3 +89,26 @@
 
 - `tests/trio_lock.ps1`（离线，`H2T_TRIO_FAKE_GAME=1`）：两个并发 reload 只有一个拿到锁、未带 `--owner` 的 reload 被拒、他人不能释放、陈旧锁回收并记录、`trio run` 在命令失败/抛错时释放并传出退出码、并发两个 run 只有一个执行、`--wait` 等到释放、被杀的 run 由下一个取锁者回收；三个角色的插件配置（`serve`/`play`、端口 27780/27781/27782、`guestView`）与 dual 角色不变；三块平铺在工作区内互不重叠。
 - `tests/test_trio_parity.py`（离线）：合成的三实例文件上，对等时表格完整且判定通过；席 2 误差超限或有持久化写入时只报席 2。
+
+## 按状态等待（D053）
+
+实机脚本禁止用固定 `sleep`/`Start-Sleep` 推进游戏流程，只能用 `trio wait`：每 100 ms 轮询读回，条件成立立即返回（`ms` 为耗时、`value` 为读回值），超时以退出码 2 失败并打印当时的读回。
+
+```powershell
+.\tools\h2t.ps1 trio enter F_Combat01
+.\tools\h2t.ps1 trio wait barrier=running --timeout 30
+.\tools\h2t.ps1 trio bots start --seconds 120     # 清场的第一帧就结束（不跑满 --seconds）
+.\tools\h2t.ps1 trio wait cleared --timeout 120
+.\tools\h2t.ps1 trio wait reward                  # value = 奖励 id
+```
+
+| 条件 | 读回 |
+| --- | --- |
+| `room=<名>` | 服务器 `dual-fingerprint.txt` 的 `room` |
+| `barrier=<phase>` | 服务器 `status.txt` 的 `roomSync phase`（`running`、`waiting` 等） |
+| `cleared` | 遭遇完成（`encounterDone=true`） |
+| `reward` | `reward list 1` 中第一行 `reward id=`，返回该 id |
+| `menu <席>` | `reward list <席>` 出现 `menu source=`（席 1 原版菜单）或 `option name=`（访客席份额已打开） |
+| `door=unlocked` | `exitsUnlocked=true` |
+| `seat-ready <席>` | `roomSync ready=` 含该席 |
+| `exit=<go\|void\|timeout>` | 等待开始后出现的新 `exitLast`，且 `result` 相同 |
