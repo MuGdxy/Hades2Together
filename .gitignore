@@ -3,3 +3,4 @@ packages/
 *.cfg
 tcli.exe
 .control/
+__pycache__/
