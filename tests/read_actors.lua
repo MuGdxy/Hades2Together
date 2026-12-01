@@ -108,7 +108,10 @@ do
   game.HeroData = { DefaultWeapon = "WeaponStaffSwing" }
   game.WeaponSets = { HeroWeaponSets = { WeaponStaffSwing = {
     "WeaponStaffSwing2", "WeaponStaffSwing3", "WeaponStaffSwing5", "WeaponStaffBall", "WeaponStaffDash" } } }
-  game.CreateNewHero = function(_, args) return { Weapons={ [args.WeaponName]=true } } end
+  -- Retail CreateNewHero(prevRun, args): no weapon argument = the default weapon (and its secondary).
+  game.CreateNewHero = function(_, args)
+    return { Weapons={ [args and args.WeaponName or game.HeroData.DefaultWeapon]=true } }
+  end
   game.AttachLua = function(args) assert(args.Id == 900) actor = args.Table end
   environment.rom.data = {
     h2t_active_submit = function() error("unexpected primary sample") end,
@@ -137,8 +140,8 @@ do
     assert(unit.ObjectId == id and load == game.SessionState.MapLoads and publication == controller.guestInputs[seat].publication)
     assert(linked == game.WeaponSets.HeroWeaponSets.WeaponStaffSwing)
     if not capacity then return "insufficient stock gun capacity" end
-    assert(not equips[unit], "equipped the same publication twice")
-    equips[unit] = true
+    assert(not equips[seat .. "/" .. publication], "equipped the same publication twice")
+    equips[seat .. "/" .. publication] = unit
     return "equipped"
   end
   local function update() Guest.update(controller, environment.rom.data) end
@@ -152,7 +155,7 @@ do
   assert(not accepted and detail:find("insufficient stock gun capacity", 1, true))
   assert(controller:SubmitInput(1, 2, { buttons=0 }))
   capacity = true
-  assert(controller:SubmitInput(1, 2, { buttons=2 }) and equips[actor])
+  assert(controller:SubmitInput(1, 2, { buttons=2 }) and equips["2/12"] == actor)
   Session.release(session, 2)
   controller:Step(0, 1)
   update()
@@ -242,8 +245,10 @@ do
   game.SessionMapState.DeferredObstacleInitializationFinished = true
   controller:UpdateInputOwner()
   controller:UpdateInputOwner()
-  assert(published and actor ~= oldActor and controller:BindHero(2) == 900)
-  assert(equips[actor] and equips[oldActor])
+  -- D047 P2: the seat keeps the run's hero table; the next room binds its new
+  -- unit (publication 13) to the same table, as retail does for CurrentRun.Hero.
+  assert(published and actor == oldActor and controller:BindHero(2) == 900)
+  assert(equips["2/12"] == oldActor and equips["2/13"] == actor)
   actor.Health, actor.MaxHealth = 30, 30
   assert(controller:ReadActors().heroes[2].hp == 30)
   assert(controller:BodyReport():find("load=8 publication=13", 1, true))
@@ -308,7 +313,7 @@ do
   controller:Step(0.05, 3)
   assert(not controller.playing and samples[2]==0)
   assert(controller:BindHero(2)==900 and controller:ReadActors().heroes[3].id==905)
-  assert(equips[fifth] and controller:SubmitInput(4, 5, { buttons=2 }) and controller:SubmitInput(5, 5, { buttons=0 }))
+  assert(equips["5/14"] == fifth and controller:SubmitInput(4, 5, { buttons=2 }) and controller:SubmitInput(5, 5, { buttons=0 }))
   assert(masks[3]==2 and masks[4]==0)
   names[905], alive[905] = nil,nil
   game.CurrentRun.CurrentRoom = oldRoom

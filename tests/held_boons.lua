@@ -31,8 +31,8 @@ game:OnMap(room.Name)
 game.guestInputs = { [2]={ id=899, load=7, publication=10, reason="retiring" },
   [3]={ session=session, slot=session.slots[3], room=room, hero=hero, load=8,
   publication=13, id=900, actor=guest, reason="offline" } }
--- Deliberately disagree with both the bound Unit and its stack count.
-game.guestBoonHoldings.players[session.slots[3]] = { { Name=weapon, Rarity="Epic", StackNum=9 } }
+-- Held boons are read from the bound seat hero table itself (D047 P2: the
+-- run's seat hero keeps its traits; there is no separate holdings record).
 local actors = game:ReadActors()
 local msg = assert(Codec.decode(Codec.encode(Messages.snapshot(1, actors.heroes, actors.enemies, actors.room))))
 local client = setmetatable({ playerId=1, maxPlayers=4 }, Client)

@@ -78,6 +78,28 @@ end
 --   door <map>              (D039 test preparation) the room behind every
 --                           offered exit door becomes CreateRoom(RoomData[map]),
 --                           as enter does; status in dual-door-status.txt
+--   loot <LootName>|none    (D035 pre-state, D047 P2) the next enter/door room
+--                           rewards that god's boon (ChosenRewardType Boon,
+--                           ForceLootName); status in dual-loot-status.txt
+--   hp <seat> <n|max>       (D035 pre-state) write that seat hero's HP (1..max);
+--                           status dual-hp-status.txt
+--   godkeep on|off          (D035 pre-state) a reset keeps the god state, so a
+--                           seat stays protected while the restored room's
+--                           enemies act during the reset (default off: a
+--                           reset drops god)
+--   met <LootName>          (D035 pre-state: "this god was met in this run")
+--                           what a retail pickup leaves: RecordUse's
+--                           GameState/CurrentRun UseRecord[LootName] and every
+--                           PlayOnce pickup dialogue in TextLinesRecord, so the
+--                           pickup plays no dialogue (its chats require no
+--                           UseRecord this run); status dual-met-status.txt
+--                           with the retail-eligible dialogue count
+--   strike <seat> <amount> [special]
+--                           one stock Damage (what OnHit calls) on the nearest
+--                           required-kill enemy from that seat's hero, staff
+--                           attack (or special) as weapon and projectile; the
+--                           effects and projectiles the seat's unit applied
+--                           during the call; status in dual-strike-status.txt
 -- A finished or failed enter also releases. Progress: dual-enter-status.txt
 -- (requested/leaving/loaded/failed), dual-reset-status.txt (Reset.line),
 -- dual-checkpoint-status.txt; seat state: dual-god-status.txt; the readback
@@ -134,7 +156,99 @@ do
       local target, resetId = line:match("^reset ([%w_]+) (%d+)$")
       local saveName, saveId = line:match("^checkpoint save ([%w_]+) (%d+)$")
       local hurtSeat, hurtAmount = line:match("^hurt (%d+) (%d+)$")
-      if hurtSeat then
+      local strikeSeat, strikeAmount, strikeKind = line:match("^strike (%d+) (%d+)%s*(%a*)$")
+      local lootName = line:match("^loot ([%w_]+)$")
+      local metName = line:match("^met ([%w_]+)$")
+      local godKeep = line:match("^godkeep (%a+)$")
+      local hpSeat, hpValue = line:match("^hp (%d+) (%w+)$")
+      if hpSeat then
+        -- Test-only pre-state (D035): write a seat hero's HP (a number or max).
+        local ok, result = pcall(function()
+          local s = tonumber(hpSeat)
+          local unit
+          if s == (server.game.hostSeat or 1) then unit = server.game:PrimaryHero() else unit = server.game:BoundGuestUnit(s) end
+          if type(unit) ~= "table" or type(unit.MaxHealth) ~= "number" then return "failed no unit for seat " .. s end
+          local value = hpValue == "max" and unit.MaxHealth or tonumber(hpValue)
+          if not value or value < 1 or value > unit.MaxHealth then return "failed hp must be 1..max or max" end
+          unit.Health = value
+          if g.FrameState then g.FrameState.RequestUpdateHealthUI = true end
+          return ("hp seat=%d unit=%d hp=%s/%s tick=%d"):format(s, unit.ObjectId, tostring(unit.Health), tostring(unit.MaxHealth), server.tick)
+        end)
+        write("dual-hp-status.txt", ok and result or ("failed " .. tostring(result):gsub("%c", " "):sub(1, 200)))
+      end
+      if godKeep == "on" or godKeep == "off" then
+        d.godKeep = godKeep == "on" or nil
+        write("dual-godkeep-status.txt", "godkeep=" .. godKeep .. " " .. God.line(d.god, g, server.game))
+      elseif metName then
+        local ok, result = pcall(function()
+          local loot = type(g.LootData) == "table" and g.LootData[metName]
+          if type(loot) ~= "table" then return "failed met=" .. metName .. " reason=unknown" end
+          local run, state = g.CurrentRun, g.GameState
+          state.TextLinesRecord, run.TextLinesRecord = state.TextLinesRecord or {}, run.TextLinesRecord or {}
+          state.UseRecord, run.UseRecord = state.UseRecord or {}, run.UseRecord or {}
+          local marked = 0
+          for key, set in pairs(loot.InteractTextLineSets or {}) do
+            local name = type(set) == "table" and (set.Name or key) or key
+            if type(set) == "table" and set.PlayOnce then state.TextLinesRecord[name] = true; marked = marked + 1 end
+            if type(set) == "table" and set.PlayOnceThisRun then run.TextLinesRecord[name] = true; marked = marked + 1 end
+          end
+          state.UseRecord[metName] = math.max(state.UseRecord[metName] or 0, 1)
+          run.UseRecord[metName] = math.max(run.UseRecord[metName] or 0, 1)
+          local eligible = {}
+          for key, set in pairs(loot.InteractTextLineSets or {}) do
+            if type(set) == "table" and g.IsTextLineEligible(run, loot, set) then eligible[#eligible + 1] = tostring(set.Name or key) end
+          end
+          table.sort(eligible)
+          return ("met loot=%s marked=%d useRecord=%d eligible=%d names=%s tick=%d"):format(metName, marked,
+            run.UseRecord[metName], #eligible, #eligible > 0 and table.concat(eligible, ","):sub(1, 120) or "none", server.tick)
+        end)
+        write("dual-met-status.txt", ok and result or ("failed " .. tostring(result):gsub("%c", " "):sub(1, 200)))
+      elseif lootName then
+        local known = lootName == "none" or (type(g.LootData) == "table" and type(g.LootData[lootName]) == "table")
+        d.nextLoot = known and lootName ~= "none" and lootName or nil
+        write("dual-loot-status.txt", known and ("loot next=%s tick=%d"):format(lootName, server.tick)
+          or ("failed loot=%s reason=unknown"):format(lootName))
+      elseif strikeSeat then
+        local ok, result = pcall(function()
+          local s, amount = tonumber(strikeSeat), tonumber(strikeAmount)
+          local unit
+          if s == (server.game.hostSeat or 1) then unit = server.game:PrimaryHero() else unit = server.game:BoundGuestUnit(s) end
+          if type(unit) ~= "table" or type(unit.ObjectId) ~= "number" then return "no unit for seat " .. s end
+          local pool = g.RequiredKillEnemies or {} -- a combat enemy, not an obstacle (SafeZone, trees)
+          local enemy, best
+          for id, e in pairs(pool) do
+            if type(e) == "table" and not e.IsDead and type(id) == "number" then
+              local dist = g.GetDistance({ Id = unit.ObjectId, DestinationId = id })
+              if type(dist) == "number" and (not best or dist < best) then enemy, best = e, dist end
+            end
+          end
+          if not enemy then return "no live enemy" end
+          local weapon, projectile = "WeaponStaffSwing", "ProjectileStaffSwing1"
+          if strikeKind == "special" then weapon, projectile = "WeaponStaffBall", "ProjectileStaffBall" end
+          local effects, shots = {}, {}
+          local applyEffect, fromUnit = g.ApplyEffect, g.CreateProjectileFromUnit
+          g.ApplyEffect = function(args, ...)
+            if type(args) == "table" and args.Id == unit.ObjectId then effects[#effects + 1] = tostring(args.EffectName) end
+            return applyEffect(args, ...)
+          end
+          g.CreateProjectileFromUnit = function(args, ...)
+            if type(args) == "table" and args.Id == unit.ObjectId then shots[#shots + 1] = tostring(args.Name) end
+            return fromUnit(args, ...)
+          end
+          d.strikes = (d.strikes or 0) + 1
+          local before = enemy.Health
+          local okHit, err = pcall(g.Damage, enemy, { AttackerTable = unit, AttackerId = unit.ObjectId, DamageAmount = amount,
+            SourceWeapon = weapon, SourceProjectile = projectile, ProjectileId = -d.strikes, ImpactAngle = 0 })
+          g.ApplyEffect, g.CreateProjectileFromUnit = applyEffect, fromUnit
+          if not okHit then error(err, 0) end
+          local dealt = type(before) == "number" and type(enemy.Health) == "number" and before - enemy.Health or nil
+          return ("seat=%d unit=%d victim=%d:%s weapon=%s base=%d before=%s after=%s dealt=%s effects=%s projectiles=%s tick=%d"):format(
+            s, unit.ObjectId, enemy.ObjectId, tostring(enemy.Name), weapon, amount, tostring(before), tostring(enemy.Health),
+            tostring(dealt), #effects > 0 and table.concat(effects, ",") or "none", #shots > 0 and table.concat(shots, ",") or "none",
+            server.tick)
+        end)
+        write("dual-strike-status.txt", (ok and "" or "failed ") .. tostring(result):gsub("%c", " "):sub(1, 300))
+      elseif hurtSeat then
         -- Test-only: the stock Damage (CombatLogic.lua:1138, what OnHit calls)
         -- on a seat's hero from the nearest live enemy, so the seat takes a
         -- real hit (the stock AI only targets CurrentRun.Hero).
@@ -144,9 +258,10 @@ do
           if s == (server.game.hostSeat or 1) then unit = g.CurrentRun and g.CurrentRun.Hero
           else unit = server.game:BoundGuestUnit(s) end
           if type(unit) ~= "table" or type(unit.ObjectId) ~= "number" then return "no unit for seat " .. s end
-          -- A combat enemy (required kill) when the room has one: the nearest
-          -- ActiveEnemies entry can be a DestructibleTree (p1 run 3: no damage).
-          local pool = next(g.RequiredKillEnemies or {}) and g.RequiredKillEnemies or g.ActiveEnemies
+          -- A combat enemy (required kill) when the room has one: an
+          -- ActiveEnemies entry can be a DestructibleTree (p1 run 3: no damage)
+          -- or a SafeZone (p2 run 8). None: an attackerless stock Damage.
+          local pool = g.RequiredKillEnemies or {}
           local enemy, best
           for id, e in pairs(pool or {}) do
             if type(e) == "table" and not e.IsDead and type(id) == "number" then
@@ -154,11 +269,18 @@ do
               if type(d) == "number" and (not best or d < best) then enemy, best = e, d end
             end
           end
-          if not enemy then return "no live enemy" end
           local before = unit.Health
-          g.Damage(unit, { AttackerTable = enemy, AttackerId = enemy.ObjectId, DamageAmount = amount, SourceWeapon = enemy.WeaponName })
-          return ("seat=%d unit=%d attacker=%d:%s before=%s after=%s tick=%d"):format(s, unit.ObjectId, enemy.ObjectId,
-            tostring(enemy.Name), tostring(before), tostring(unit.Health), server.tick)
+          if enemy then
+            g.Damage(unit, { AttackerTable = enemy, AttackerId = enemy.ObjectId, DamageAmount = amount, SourceWeapon = enemy.WeaponName })
+          else
+            -- No enemy in the room (a cleared pre-state): stock Damage without an
+            -- attacker, as environment damage (CalculateBaseDamage guards nil).
+            g.Damage(unit, { DamageAmount = amount })
+          end
+          local frame = type(unit.InvulnerableFlags) == "table" and unit.InvulnerableFlags.Frame
+          return ("seat=%d unit=%d attacker=%s before=%s after=%s frame=%s dead=%s tick=%d"):format(s, unit.ObjectId,
+            enemy and (enemy.ObjectId .. ":" .. tostring(enemy.Name)) or "none", tostring(before), tostring(unit.Health),
+            tostring(frame or false), tostring(unit.IsDead == true), server.tick)
         end)
         write("dual-hurt-status.txt", (ok and "" or "failed ") .. tostring(result):gsub("%c", " "):sub(1, 200))
       elseif seat and (mode == "on" or mode == "off" or mode == "lock") and (seat == "all" or tonumber(seat)) then
@@ -189,8 +311,10 @@ do
         if d.request then
           finish(server, ("failed map=%s requestTick=%d reason=reset"):format(d.request.map, d.request.tick))
         end
-        God.set(d.god, g, server.game, "all", false)
-        d.god.saved = nil
+        if not d.godKeep then
+          God.set(d.god, g, server.game, "all", false)
+          d.god.saved = nil
+        end
         if server.dualHits and server.dualHits.module then server.dualHits.module.clear(server.dualHits) end
         local ok, failure = ResetModule.request(d.reset, g, server.game, target, resetId, server.clock())
         if not ok then
@@ -224,6 +348,12 @@ do
       end
       if not pick then return end
       pick.Room = g.CreateRoom(g.RoomData[request.map])
+      local d = dualState(server)
+      if d.nextLoot then
+        -- loot <LootName>: the room's reward is that god's boon (RewardLogic reads these).
+        pick.Room.ChosenRewardType, pick.Room.ForceLootName = "Boon", d.nextLoot
+        d.nextLoot = nil
+      end
       request.phase, request.from, request.door = "leaving", room.Name, pick.ObjectId
       write("dual-enter-status.txt", ("leaving map=%s from=%s door=%d requestTick=%d"):format(
         request.map, room.Name, pick.ObjectId, request.tick))
@@ -328,6 +458,34 @@ do
     return "fp " .. table.concat(parts, " ")
   end
 
+  -- Dialogue readback (test-only, D035/D053 waits; D056 takes it into the
+  -- snapshot later): retail PlayingTextLines is true while a dialogue plays
+  -- (NarrativeLogic.lua:243/302, RoomLogic.lua:743 waits on it), the name is
+  -- the textLines.Name passed to PlayTextLines (NarrativeLogic.lua:190).
+  -- dual-dialogue.txt: dialogue playing=<true|false> name=<last> since=<tick of the change> count=<started>
+  local function dialogue(server)
+    local d, g = dualState(server), rom.game
+    if type(g.PlayTextLines) == "function" and g.PlayTextLines ~= d.dialogueWrapper then
+      local original = g.PlayTextLines
+      d.dialogueWrapper = function(source, textLines, ...)
+        d.dialogueName = type(textLines) == "table" and tostring(textLines.Name or "?") or "?"
+        d.dialogueCount = (d.dialogueCount or 0) + 1
+        return original(source, textLines, ...)
+      end
+      g.PlayTextLines = d.dialogueWrapper
+    end
+    local playing = g.PlayingTextLines == true
+    if playing ~= d.dialoguePlaying or d.dialogueSince == nil then
+      d.dialoguePlaying, d.dialogueSince = playing, server.tick
+    end
+    local line = ("dialogue playing=%s name=%s since=%d count=%d"):format(tostring(playing),
+      tostring(d.dialogueName or "none"), d.dialogueSince, d.dialogueCount or 0)
+    if line ~= d.dialogueLine then
+      d.dialogueLine = line
+      write("dual-dialogue.txt", line)
+    end
+  end
+
   function Server:step(inputTick)
     local result, err = probeStep(self, inputTick)
     if self.game then
@@ -349,6 +507,7 @@ do
         write("dual-reset-status.txt", ResetModule.line(d.reset))
       end
       pcall(God.update, d.god, rom.game, self.game)
+      pcall(dialogue, self)
       local now = os.clock()
       if now >= d.nextStatus then
         d.nextStatus = now + 0.5

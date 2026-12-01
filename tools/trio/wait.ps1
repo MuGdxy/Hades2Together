@@ -57,6 +57,13 @@ function Test-TrioCondition($Info, [string]$Kind, [string]$Arg, $Start) {
         'barrier' { return @(($st.roomSync.phase -ceq $Arg), $st.roomSync.phase) }
         'cleared' { return @(($fp.encounterDone -ceq 'true'), "encounter=$($fp.encounter) done=$($fp.encounterDone) enemies=$($fp.enemies)") }
         'door' { return @(($fp.exitsUnlocked -ceq 'true'), "exitsUnlocked=$($fp.exitsUnlocked)") }
+        'dialogue' {
+            # Retail PlayingTextLines on the server (probe dual-dialogue.txt): idle = no dialogue playing.
+            $line = Read-DualText "$(Get-TrioProfile $Info 'server')\dual-dialogue.txt"
+            $fields = Read-DualFields ($line -replace '\Adialogue ', '')
+            $playing = $fields.playing -ceq 'true'
+            return @(($(if ($Arg -ceq 'playing') { $playing } else { $line -and !$playing })), $line)
+        }
         'seat-ready' {
             $ready = [string]$st.roomSync.ready
             return @(($ready -cmatch "(\A|,)$Arg@"), "ready=$ready phase=$($st.roomSync.phase)")
@@ -83,7 +90,9 @@ function Test-TrioCondition($Info, [string]$Kind, [string]$Arg, $Start) {
         }
         'menu' {
             $list = Invoke-TrioRewardList $Info ([int]$Arg)
-            $open = @($list.rows | Where-Object { $_ -cmatch '\A(menu source=|option name=)' }).Count -gt 0
+            # The primary's stock menu takes a choice once it reports input=ready (stock_reward.lua).
+            $open = @($list.rows | Where-Object { $_ -cmatch '\A(menu source=|option name=)' }).Count -gt 0 -and
+                @($list.rows | Where-Object { $_ -cmatch '\Amenu source=.* input=waiting' }).Count -eq 0
             return @($open, ($list.rows -join '; '))
         }
     }
@@ -99,13 +108,14 @@ function Invoke-TrioWait([string[]]$Words) {
         elseif ($Words[$i] -ceq '--after' -and $i + 1 -lt $Words.Count) { $after = [double]::Parse($Words[++$i], [Globalization.CultureInfo]::InvariantCulture) }
         else { $rest += $Words[$i] }
     }
-    $usage = 'Use trio wait room=<map> | barrier=<phase> | cleared | reward | menu <seat> | door=unlocked | seat-ready <seat> | idle <seat> | exit=<go|void|timeout> [--after unixSeconds] [--timeout s].'
+    $usage = 'Use trio wait room=<map> | barrier=<phase> | cleared | reward | menu <seat> | door=unlocked | dialogue=idle|playing | seat-ready <seat> | idle <seat> | exit=<go|void|timeout> [--after unixSeconds] [--timeout s].'
     if (!$rest.Count -or $timeout -le 0 -or $timeout -gt 3600) { throw $usage }
     $kind = $null; $arg = $null
-    if ($rest[0] -cmatch '\A(room|barrier|door|exit)=([A-Za-z0-9_]+)\z' -and $rest.Count -eq 1) { $kind = $Matches[1]; $arg = $Matches[2] }
+    if ($rest[0] -cmatch '\A(room|barrier|door|exit|dialogue)=([A-Za-z0-9_]+)\z' -and $rest.Count -eq 1) { $kind = $Matches[1]; $arg = $Matches[2] }
     elseif ($rest[0] -cin 'cleared', 'reward' -and $rest.Count -eq 1) { $kind = $rest[0] }
     elseif ($rest[0] -cin 'menu', 'seat-ready', 'idle' -and $rest.Count -eq 2 -and $rest[1] -cmatch '\A[1-4]\z') { $kind = $rest[0]; $arg = $rest[1] }
-    if (!$kind -or ($kind -ceq 'door' -and $arg -cne 'unlocked') -or ($kind -ceq 'exit' -and $arg -cnotin 'go', 'void', 'timeout')) { throw $usage }
+    if (!$kind -or ($kind -ceq 'door' -and $arg -cne 'unlocked') -or ($kind -ceq 'exit' -and $arg -cnotin 'go', 'void', 'timeout') -or
+        ($kind -ceq 'dialogue' -and $arg -cnotin 'idle', 'playing')) { throw $usage }
     $info = Get-TrioInfo
     $st = Read-TrioServerStatus $info
     $start = @{ exitId = if ($st.exitLast) { $st.exitLast.id } else { $null }; after = $after }

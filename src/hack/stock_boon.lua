@@ -2,6 +2,7 @@
 -- authority data. Menu objects never leave this adapter.
 local Boon = import("gameplay/boon.lua")
 local GuestBoon = import("hack/guest_boon.lua")
+local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
 local Stock = {}
@@ -261,7 +262,7 @@ end
 
 local function rollGuest(game, g, load, offer, seat, member, round)
   local previous = member.rolls[round - 1]
-  member.rolls[round] = GuestBoon.roll(g, g.CurrentRun, offer, member.unit,
+  member.rolls[round] = GuestBoon.roll(game, g, g.CurrentRun, offer, member.unit,
     game.guestBoonSeed or 1, load.id, seat, round, previous)
   member.round = round
 end
@@ -338,90 +339,6 @@ function Stock.readOptions(game, g, load, reward)
   return reward
 end
 
-local function remember(players, slot, trait)
-  players[slot] = players[slot] or {}
-  table.insert(players[slot], trait)
-end
-
--- An upgrade can still recover confirmed receipts while their old Unit exists.
-local function confirmedHolding(game, run, seat, entry, member)
-  local state = game.guestInputs and game.guestInputs[seat]
-  local name, definition = entry.consumed, grantDefinition(entry.consumed)
-  local slot = definition and definition.Slot
-  if not definition or not member or not state or state.hero ~= run.Hero or state.room ~= game.roomLoad.room
-    or state.actor ~= member.unit or entry.actor ~= member.unit.ObjectId
-    or entry.slot ~= member.slot or member.slot ~= game.session.slots[seat] then return end
-  local unit = member.unit
-  local owned = unit.TraitDictionary and unit.TraitDictionary[name]
-  if not owned or (slot and (not unit.SlottedTraits or unit.SlottedTraits[slot] ~= name)) then return end
-  for _, trait in ipairs(unit.Traits or {}) do
-    if owned[1] == trait and trait.Id == entry.instanceId and trait.Name == name
-      and trait.Rarity == entry.rarity and trait.Slot == slot then return trait end
-  end
-end
-
--- LeaveRoom changes CurrentRun.CurrentRoom; StartNewRun creates a new CurrentRun.
--- The reserved roster slot survives disconnects. Neither ObjectId nor the
--- connection generation identifies the owner of a run's inventory.
-function Stock.runHoldings(game, run)
-  local held = game.guestBoonHoldings
-  if held and held.run == run and held.session == game.session then return held.players end
-  local players = {}
-  if not held and run and game.roomLoad and game.session then
-    for _, reward in ipairs(game.roomLoad.boonClaims or {}) do
-      for seat, entry in pairs(reward.seats or {}) do
-        local trait = confirmedHolding(game, run, seat, entry, reward.guests and reward.guests[seat])
-        if trait then remember(players, entry.slot, trait) end
-      end
-    end
-  end
-  game.guestBoonHoldings = { run = run, session = game.session, players = players }
-  return players
-end
-
-local function availableSlot(unit, host, name, slot, id)
-  local traits, dictionary, slots = unit.Traits, unit.TraitDictionary, unit.SlottedTraits
-  if type(traits) ~= "table" or type(dictionary) ~= "table" or (slots ~= nil and type(slots) ~= "table")
-    or traits == host.Traits or dictionary == host.TraitDictionary or (slots and slots == host.SlottedTraits) then
-    return nil, "missing private trait storage"
-  end
-  if dictionary[name] then return nil, "trait already held" end
-  if slot and slots and slots[slot] then return nil, slot:lower() .. " slot occupied" end
-  for _, owned in pairs(traits) do
-    if (slot and owned.Slot == slot) or owned.Name == name or owned.Id == id then return nil, "trait conflict" end
-  end
-  return true
-end
-
-local function insertTrait(unit, trait)
-  local index = #unit.Traits + 1
-  rawset(unit.Traits, index, trait)
-  rawset(unit.TraitDictionary, trait.Name, { trait })
-  if trait.Slot then
-    if not unit.SlottedTraits then rawset(unit, "SlottedTraits", {}) end
-    rawset(unit.SlottedTraits, trait.Slot, trait.Name)
-  end
-  return index
-end
-
--- Only called on a fresh, still private CreateNewHero result. A conflict
--- discards that candidate before AttachLua can publish a partially filled Unit.
-function Stock.restoreGuest(game, g, state, unit, held)
-  if state.session ~= game.session or state.slot ~= game.session.slots[state.seatId]
-    or state.hero ~= g.CurrentRun.Hero or state.room ~= g.CurrentRun.CurrentRoom then
-    return nil, "guest binding changed"
-  end
-  local restored = {}
-  for _, trait in ipairs(held) do
-    local ok, reason = availableSlot(unit, state.hero, trait.Name, trait.Slot, trait.Id)
-    if not ok then return nil, reason end
-    local copy = g.DeepCopyTable(trait)
-    insertTrait(unit, copy)
-    table.insert(restored, copy)
-  end
-  return restored
-end
-
 -- Authority-only commit of the selection issued by Game:SelectBoon. The
 -- caller supplies no actor, rarity or instance data.
 function Stock.grantGuest(game, roomId, rewardId, seat, selection)
@@ -442,71 +359,38 @@ function Stock.grantGuest(game, roomId, rewardId, seat, selection)
   if not bound() then return nil, "guest binding changed" end
   if entry.consumed and entry.grantedSelection == selection then return entry.instanceId end
   local name = entry.selected
-  local grantable = grantDefinition(name)
-  local slot = grantable and grantable.Slot
   local allowed, offer = available(game, g, load, reward)
-  if entry.pending ~= selection or not grantable or not allowed
+  if entry.pending ~= selection or not grantDefinition(name) or not allowed
     or (offer and (offer.source.StackOnly or offer.source.UpgradeOnPick)) then
     return nil, "no matching ordinary selection"
   end
   local roll = member.rolls[member.round]
-  local rarity = roll.rarities and roll.rarities[name]
-  if not rarity then return nil, "missing rolled rarity" end
-  local definition = g.TraitData and g.TraitData[name]
-  local level = definition and definition.RarityLevels and definition.RarityLevels[rarity]
-  -- The duration-adjustment branch of ProcessTraitData uses the host cache.
-  -- This ordinary boon has no duration and has a fixed multiplier per rarity.
-  if not level or type(level.Multiplier) ~= "number" or definition.RemainingUses ~= nil then
-    return nil, "unsupported trait definition"
-  end
+  if not (roll.data and roll.data[name]) then return nil, "missing rolled option" end
   if entry.preparing then return nil, "grant in progress" end
 
+  -- Retail AddTraitToHero with CurrentRun.Hero = the seat's hero table
+  -- (hack/guest_boon.lua). quiet: the authority window's HUD shows its own seat.
   local unit = member.unit
   entry.preparing = true
-  local ok, trait = pcall(g.GetProcessedTraitData, { Unit = unit, TraitName = name, Rarity = rarity, StackNum = 1 })
-  entry.preparing = nil
-  if not ok then return nil, tostring(trait) end
-  if type(trait) ~= "table" or trait.Name ~= name or trait.Rarity ~= rarity or trait.Slot ~= slot
-    or trait.RarityMultiplier ~= level.Multiplier or trait.StackNum ~= 1 or trait.Id ~= nil or trait == definition then
-    return nil, "invalid processed trait"
-  end
-  if game.session ~= session or not Session.isAuthority(session) or not g.CurrentRun
-    or game:LoadedRoom(g.CurrentRun.CurrentRoom) ~= load or not available(game, g, load, reward)
-    or not bound() or entry.pending ~= selection or entry.selected ~= name or member.rolls[member.round] ~= roll then
-    return nil, "selection changed during processing"
-  end
-
   local id = table.concat({ "h2t", roomId, rewardId, seat, unit.ObjectId }, "/")
-  local available, reason = availableSlot(unit, g.CurrentRun.Hero, name, slot, id)
-  if not available then return nil, reason end
-  local players = Stock.runHoldings(game, g.CurrentRun)
-  local slots = unit.SlottedTraits
-  -- These are the attached Unit's Lua tables. Finish all stock calls before
-  -- publishing into them; preserve the table identities used by other readers.
-  trait.Id, trait.SourceName = id, reward.kind
-  local index = insertTrait(unit, trait)
-  local added = unit.Traits[index]
-  if added == trait and unit.TraitDictionary[name][1] == added and (not slot or unit.SlottedTraits[slot] == name)
-    and added.Name == name and added.Rarity == rarity and added.Id == id and added.StackNum == 1 then
-    local checked, confirmed = pcall(Boon.confirm, session, reward, selection, unit.ObjectId, added.Name, added.Id)
-    if checked and confirmed then
-      entry.grantedSelection, entry.rarity = selection, added.Rarity
-      remember(players, member.slot, added)
-      return added.Id
-    end
+  local trait, why = GuestBoon.grant(game, g, g.CurrentRun, unit, roll, name, true, id)
+  entry.preparing = nil
+  if not trait then return nil, why end
+  local checked, confirmed = pcall(Boon.confirm, session, reward, selection, unit.ObjectId, trait.Name, trait.Id)
+  if checked and confirmed then
+    entry.grantedSelection, entry.rarity = selection, trait.Rarity
+    return trait.Id
   end
-  rawset(unit.Traits, index, nil)
-  rawset(unit.TraitDictionary, name, nil)
-  if slot then
-    rawset(unit.SlottedTraits, slot, nil)
-    if not slots then rawset(unit, "SlottedTraits", nil) end
-  end
+  -- No receipt: take the trait back the retail way, in the same context.
+  pcall(SeatContext.scoped, game:SeatContext(), g.CurrentRun, unit, g.RemoveTraitData, unit, trait)
   return nil, "grant not confirmed"
 end
 
 local function selected(game, g, unit, data, args)
   local run = g.CurrentRun
-  if not run or not unit or unit ~= run.Hero or type(data) ~= "table"
+  -- The primary's stock menu only (a guest seat's retail grant runs with
+  -- CurrentRun.Hero = that seat, hack/guest_boon.lua).
+  if not run or not unit or unit ~= run.Hero or unit ~= game:PrimaryHero() or type(data) ~= "table"
     or args.TraitData ~= data or data.TraitToReplace then return end
   local load = game:LoadedRoom(run.CurrentRoom)
   if not load then return end

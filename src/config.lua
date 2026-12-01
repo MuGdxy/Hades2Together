@@ -28,8 +28,9 @@ return {
   peerSilentSeconds = 15,
   devPort = 27779,
   -- Seat context (D047, hack/seat_context.lua): "off" | "on". Authority only;
-  -- h2t.ps1 seatctx on|off switches it at run time.
-  seatContext = "off",
+  -- h2t.ps1 seatctx on|off switches it at run time. On by default since P2
+  -- (every guest seat hero is a complete retail hero; docs/seat-context.md §9).
+  seatContext = "on",
   -- Context of Lua tasks with no subject (D049): "lowest-live" or a seat number.
   seatContextRepresentative = "lowest-live",
 }
