@@ -32,18 +32,25 @@ Steam 客户端未运行时，`Hades2.exe` 会以退出码 53 退出，并以 `s
 .\tools\h2t.ps1 dual prepare C:\path\to\Hades2Together-Setup.exe   # 或设置 H2T_DUAL_SETUP
 .\tools\h2t.ps1 dual start      # 启动权威，关锁，启动访客，关锁，按主显示器工作区左右平铺
 .\tools\h2t.ps1 dual status     # 两个 PID、窗口标题与位置大小、房间、Lua tick 是否推进、访客席号、最近往返时间、锁状态
-.\tools\h2t.ps1 dual input 1 0 0.6   # 访客席按住向右 0.6 秒（测试用输入覆盖）；第 4 个参数可加 Attack1/Attack2
+.\tools\h2t.ps1 dual input 1 0 0.6   # 访客席按住向右 0.6 秒（测试用输入覆盖）；第 4 个参数可加 Attack1/Attack2。guestview 包改写本席脚本（同 view input），同时驱动访客本地英雄
 .\tools\h2t.ps1 dual enter F_Combat01   # 等两席都 joined 且访客在推进，再让权威经原版过门流程进入该房间
 .\tools\h2t.ps1 dual god 1 on         # 席 1 原版无敌并锁 HP；all 表示全部已加入席位；off 关闭
 .\tools\h2t.ps1 dual rtt 120    # 访客自动做 120 次从静止起步的往返测量
 .\tools\h2t.ps1 dual rtt        # 最近一次测量的中位数、p95 和分段
-.\tools\h2t.ps1 dual stop       # 结束两个进程并确认退出
+.\tools\h2t.ps1 dual latency 100 20   # 访客与权威之间注入往返 100 ms、抖动 ±20 ms（默认 0 0）
+.\tools\h2t.ps1 dual stop       # 结束两个进程（和延迟中转）并确认退出
 .\tools\dual\capture.ps1 -Label t000   # 两个游戏窗口的客户区截图（PrintWindow），附平均亮度
 ```
 
-控制页（`.\tools\h2t.ps1` 后打开 `http://127.0.0.1:27779/`）的“同机双实例（测试工具）”面板提供 准备 / 启动 / 查看状态 / 停止 四个按钮，调用同一后端（`GET /api/dual`，`POST /api/dual/action?op=prepare|start|stop`）。
+控制页（`.\tools\h2t.ps1` 后打开 `http://127.0.0.1:27779/`）的“同机双实例（测试工具）”面板提供 准备 / 启动 / 查看状态 / 停止 四个按钮和延迟设置，调用同一后端（`GET /api/dual`，`POST /api/dual/action?op=prepare|start|stop`）。
 
 `prepare` 每次新建 `dual-<时间>` 目录并更新 `current.txt`，不删除旧目录。旧目录里的 `Content` 子目录是指向安装目录的 junction，手工清理时先用 `cmd /c rmdir` 删除这些 junction，不要对整个目录做递归删除。
+
+## 延迟注入（测试工具）
+
+新准备的包里访客不直连权威：`dual start` 先在 `PlayerPort + 1`（默认 27781）启动 `tools/dual/latency.py`，访客配置的 `playerPort` 指向它，它转发到权威的 27780（trace 录制器仍直连 27780）。`dual.json` 的 `ProxyPort` 标明这一点；没有该字段的旧包照旧直连，`dual latency` 拒绝。
+
+`dual latency <往返ms> [抖动ms]` 写包根目录的 `latency.txt`，中转每 0.2 s 重读。每个读到的数据块在 `往返/2 + u` 毫秒后写到另一端，`u` 在 ±抖动/2 内均匀分布，两个方向各自独立，所以往返落在 往返 ± 抖动 内；同一方向的数据块不早于前一块写出（保持 TCP 顺序，抖动只会让块挤在一起，不会乱序）。`latency-state.txt` 给出当前设置、连接数、每个方向自中转启动以来累计的块数、计划延迟与实测延迟（均值/最大）；`dual status` 的 `latency` 字段是它。Windows 上中转用 `perf_counter` 计时并把定时器精度设为 1 ms（`loop.time()` 只有约 15.6 ms 的步长）。控制页双实例面板有“往返延迟 / 抖动 / 设置延迟”，调用同一后端（`POST /api/dual/action?op=latency&rtt=…&jitter=…`）。
 
 ## 先进安全房，再进战斗房（D035）
 

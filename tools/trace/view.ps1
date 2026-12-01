@@ -44,6 +44,9 @@ function Read-ViewStatus([string]$Path) {
             'seatAlign' { $status.seatAlign = $fields }
             'seatDeviation' { $status.seatDeviation = $fields }
             'seatHud' { $status.seatHud = $fields }
+            'ownSeat' { $status.ownSeat = $fields }
+            'ownInput' { $status.ownInput = $fields }
+            'ownStarts' { $status.ownStarts = $rest }
             'puppets' { $status.puppetSummary = $fields }
             'puppet' { $status.puppets += $fields }
             'puppetFailures' { $status.puppetFailures = $rest }
@@ -55,6 +58,21 @@ function Read-ViewStatus([string]$Path) {
         }
     }
     return $status
+}
+
+# One own seat segment `x y buttons seconds`; buttons is a mask (0-3, 16) or
+# Attack1/Attack2/Use names joined with '+'.
+function ConvertTo-OwnSegment([string]$TextX, [string]$TextY, [string]$Buttons, [string]$Seconds) {
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $x = 0.0; $y = 0.0; $s = 0.0
+    if (![double]::TryParse($TextX, [Globalization.NumberStyles]::Float, $inv, [ref]$x) -or ![double]::TryParse($TextY, [Globalization.NumberStyles]::Float, $inv, [ref]$y) -or
+        [Math]::Abs($x) -gt 1 -or [Math]::Abs($y) -gt 1) { throw 'x and y must be numbers in [-1, 1].' }
+    if (![double]::TryParse($Seconds, [Globalization.NumberStyles]::Float, $inv, [ref]$s) -or $s -lt 0 -or $s -gt 600) { throw 'seconds must be in [0, 600].' }
+    $mask = 0
+    if ($Buttons -match '\A\d+\z') { $mask = [int]$Buttons }
+    else { foreach ($name in $Buttons -split '\+') { $bit = @{ Attack1 = 1; Attack2 = 2; Use = 16 }[$name]; if ($null -eq $bit) { throw "Unknown button $name (Attack1, Attack2, Use)." }; $mask = $mask -bor $bit } }
+    if ($mask -notin 0, 1, 2, 3, 16) { throw 'buttons: 0-3 (Attack1/Attack2) or 16 (Use).' }
+    return '{0} {1} {2} {3}' -f $x.ToString($inv), $y.ToString($inv), $mask, $s.ToString($inv)
 }
 
 function Invoke-ViewAction([string[]]$Words) {
@@ -108,11 +126,43 @@ function Invoke-ViewAction([string[]]$Words) {
             return [ordered]@{ capture = $shot; status = $statusCopy; view = Read-ViewStatus $statusCopy }
         }
         'check' {
-            if ($Words.Count -notin 2, 3) { throw 'Use view check <trace> [view-status.txt].' }
+            if ($Words.Count -notin 1, 2, 3) { throw 'Use view check [<trace>|own] [view-status.txt].' }
             $info = Get-DualCurrent
+            if ($Words.Count -eq 1 -or $Words[1] -ceq 'own') {
+                # Own seat only (no trace): steady-state position and HUD (client/own_seat.lua).
+                $status = if ($Words.Count -eq 3) { $Words[2] } else { "$(Get-ViewGuestProfile $info)\view-status.txt" }
+                $out = & $python @('own', $status)
+                return ($out -join "`n" | ConvertFrom-Json)
+            }
             $status = if ($Words.Count -eq 3) { $Words[2] } else { "$(Get-ViewGuestProfile $info)\view-status.txt" }
             $out = & $python @('check', $Words[1], $status)
             return ($out -join "`n" | ConvertFrom-Json)
+        }
+        'input' {
+            # The own seat (client/own_seat.lua): one segment through the local stock pad and to the authority.
+            $info = Get-DualCurrent
+            if (!$info.GuestView) { throw 'view input needs a guest view package (dual prepare ... guestview).' }
+            if ($Words.Count -eq 2 -and $Words[1] -ceq 'stop') { return [ordered]@{ ownScript = (Write-DualOwnInput $info @()); stopped = $true } }
+            if ($Words.Count -notin 3, 4, 5) { throw 'Use view input <x> <y> [buttons] [seconds] | view input stop.' }
+            $segment = ConvertTo-OwnSegment $Words[1] $Words[2] $(if ($Words.Count -ge 4) { $Words[3] } else { '0' }) $(if ($Words.Count -eq 5) { $Words[4] } else { '0.6' })
+            return [ordered]@{ queued = $segment; ownScript = (Write-DualOwnInput $info @($segment)) }
+        }
+        'script' {
+            # A file of `x y buttons seconds` lines (# comments allowed), played in order.
+            if ($Words.Count -ne 2) { throw 'Use view script <file>.' }
+            $info = Get-DualCurrent
+            if (!$info.GuestView) { throw 'view script needs a guest view package (dual prepare ... guestview).' }
+            $segments = @()
+            foreach ($line in [IO.File]::ReadAllLines((Resolve-Path -LiteralPath $Words[1]).Path)) {
+                $text = ($line -replace '#.*$', '').Trim()
+                if (!$text) { continue }
+                $w = @($text -split '\s+')
+                if ($w.Count -ne 4) { throw "Bad script line: $line" }
+                $segments += ConvertTo-OwnSegment $w[0] $w[1] $w[2] $w[3]
+            }
+            if (!$segments.Count) { throw 'The script has no segments.' }
+            $total = ($segments | ForEach-Object { [double](($_ -split ' ')[3]) } | Measure-Object -Sum).Sum
+            return [ordered]@{ ownScript = (Write-DualOwnInput $info $segments); segments = $segments.Count; seconds = $total }
         }
         'anim' {
             if ($Words.Count -lt 3 -or $Words[1] -cnotmatch '\A[A-Za-z0-9_:]+\z' -or $Words[2] -cnotmatch '\A[A-Za-z0-9_]+\z' -or
@@ -127,7 +177,7 @@ function Invoke-ViewAction([string[]]$Words) {
             return [ordered]@{ queued = $id; line = ($Words -join ' ') }
         }
         default {
-            return [ordered]@{ usage = 'view synth <out> [options] | replay <trace> | stop | status | capture <label> | check <trace> [status] | anim <k> <clip> [Key=Value ...]' }
+            return [ordered]@{ usage = 'view synth <out> [options] | replay <trace> | stop | status | capture <label> | check [<trace>|own] [status] | input <x> <y> [buttons] [seconds] | input stop | script <file> | anim <k> <clip> [Key=Value ...]' }
         }
     }
 }

@@ -189,6 +189,51 @@ function Write-DualCommand($Info, [string]$Line) {
     return $id
 }
 
+# Latency relay between the guest and the authority (tools/dual/latency.py).
+# Packages prepared before the relay (no ProxyPort) connect directly.
+function Stop-DualProxy($Info) {
+    $pidFile = "$($Info.Root)\latency.pid"
+    $text = Read-DualText $pidFile
+    if (!$text) { return $null }
+    $id, $ticks = $text -split ' '
+    $process = Get-Process -Id ([int]$id) -ErrorAction SilentlyContinue
+    $stopped = $null
+    if ($process -and $process.StartTime.ToUniversalTime().Ticks -eq [long]$ticks) {
+        $process.Kill(); $null = $process.WaitForExit(5000); $stopped = [int]$id
+    }
+    Remove-Item -LiteralPath $pidFile
+    return $stopped
+}
+
+function Start-DualProxy($Info) {
+    if (!$Info.ProxyPort) { return $null }
+    $null = Stop-DualProxy $Info
+    $python = (Get-Command python.exe -ErrorAction Stop).Source
+    $target = $Info.Endpoint
+    $arguments = @("`"$PSScriptRoot\latency.py`"", '--listen', $Info.ProxyPort, '--target', $target,
+        '--config', "`"$($Info.Root)\latency.txt`"", '--state', "`"$($Info.Root)\latency-state.txt`"")
+    $process = Start-Process -FilePath $python -ArgumentList $arguments -WindowStyle Hidden -PassThru
+    [IO.File]::WriteAllText("$($Info.Root)\latency.pid", "$($process.Id) $($process.StartTime.ToUniversalTime().Ticks)")
+    [IO.File]::AppendAllText("$($Info.Root)\dual-events.txt", ("{0} latency relay pid={1} listen={2} target={3}`r`n" -f [DateTime]::UtcNow.ToString('o'), $process.Id, $Info.ProxyPort, $target))
+    return $process.Id
+}
+
+function Get-DualLatency($Info) {
+    if (!$Info.ProxyPort) { return $null }
+    return [ordered]@{ setting = Read-DualText "$($Info.Root)\latency.txt"; relay = Read-DualFields (Read-DualText "$($Info.Root)\latency-state.txt") }
+}
+
+# The own seat's CLI script (src/client/own_seat.lua): first line the id, then
+# `moveX moveY buttons seconds` per segment. Only guest view packages read it.
+function Write-DualOwnInput($Info, [string[]]$Segments) {
+    $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $path = "$($Info.Root)\guest\profile\Hades2Together\own-input.txt"
+    $temp = "$path.$id.tmp"
+    [IO.File]::WriteAllText($temp, ((@("$id") + $Segments | ForEach-Object { "$_`n" }) -join ''))
+    if (Test-Path -LiteralPath $path) { [IO.File]::Replace($temp, $path, [System.Management.Automation.Language.NullString]::Value) } else { [IO.File]::Move($temp, $path) }
+    return $id
+}
+
 # Test-only control lines for the authority probe (god, hold, enter, release).
 function Write-DualControl($Info, [string[]]$Lines) {
     $path = "$($Info.Root)\authority\profile\Hades2Together\dual-control.txt"
@@ -265,6 +310,7 @@ function Invoke-DualAction([string[]]$Words) {
             # Without a running Steam client Hades2.exe exits with code 53 and asks
             # steam.exe to relaunch the installed game (no loader, real profile).
             if (!(Get-Process steam -ErrorAction SilentlyContinue)) { throw 'Start the Steam client first: without it Hades II relaunches itself through Steam from the install directory.' }
+            $relay = Start-DualProxy $info
             if ($only) {
                 $guest = Start-DualInstance $info 'guest' @(Get-DualLayout 1)[0]
                 return [ordered]@{ state = 'starting'; root = $info.Root; map = $info.Map; endpoint = $info.Endpoint; instances = @($guest) }
@@ -273,7 +319,7 @@ function Invoke-DualAction([string[]]$Words) {
             $authority = Start-DualInstance $info 'authority' $tiles[0]
             # The authority opens TCP 27780 after its plugin loads; play retries every second.
             $guest = Start-DualInstance $info 'guest' $tiles[1]
-            return [ordered]@{ state = 'starting'; root = $info.Root; map = $info.Map; endpoint = $info.Endpoint; instances = @($authority, $guest) }
+            return [ordered]@{ state = 'starting'; root = $info.Root; map = $info.Map; endpoint = $info.Endpoint; latencyRelay = $relay; instances = @($authority, $guest) }
         }
         'status' {
             $info = Get-DualCurrent
@@ -296,6 +342,7 @@ function Invoke-DualAction([string[]]$Words) {
                 lockNameExists = Test-DualMutexName
                 lockClosed = !(Test-DualMutexName) -and !($rows | Where-Object { $_.mutexHeld })
                 authority = Get-DualAuthorityFacts $info
+                latency = Get-DualLatency $info
             }
         }
         'stop' {
@@ -309,6 +356,8 @@ function Invoke-DualAction([string[]]$Words) {
                     $stopped += "$name=$($process.Id)"
                 }
             }
+            $relay = Stop-DualProxy $info
+            if ($relay) { $stopped += "latency=$relay" }
             [IO.File]::AppendAllText("$($info.Root)\dual-events.txt", ("{0} stop {1}`r`n" -f [DateTime]::UtcNow.ToString('o'), ($stopped -join ' ')))
             return [ordered]@{ state = 'stopped'; stopped = $stopped; remaining = @(Get-Process Hades2 -ErrorAction SilentlyContinue | ForEach-Object Id) }
         }
@@ -325,6 +374,12 @@ function Invoke-DualAction([string[]]$Words) {
             $info = Get-DualCurrent
             $line = 'input {0} {1} {2}' -f $x.ToString([Globalization.CultureInfo]::InvariantCulture), $y.ToString([Globalization.CultureInfo]::InvariantCulture), $seconds.ToString([Globalization.CultureInfo]::InvariantCulture)
             if ($Words.Count -eq 5) { $line += " $($Words[4])" }
+            if ($info.GuestView) {
+                # Guest view: the own seat's script drives the local stock pad and the authority.
+                $buttons = if ($Words.Count -eq 5) { @{ Attack1 = 1; Attack2 = 2 }[$Words[4]] } else { 0 }
+                $segment = '{0} {1} {2} {3}' -f $x.ToString([Globalization.CultureInfo]::InvariantCulture), $y.ToString([Globalization.CultureInfo]::InvariantCulture), $buttons, $seconds.ToString([Globalization.CultureInfo]::InvariantCulture)
+                return [ordered]@{ queued = $segment; ownScript = (Write-DualOwnInput $info @($segment)) }
+            }
             $id = Write-DualCommand $info $line
             return [ordered]@{ queued = $line; command = $id }
         }
@@ -361,6 +416,22 @@ function Invoke-DualAction([string[]]$Words) {
             Start-Sleep -Milliseconds 1200
             return [ordered]@{ queued = "god $($Words[1]) $($Words[2])"; god = (Get-DualAuthorityFacts $info).god }
         }
+        'latency' {
+            # Test tool: round trip and jitter (ms) the relay adds between guest and authority.
+            $rtt = 0.0; $jitter = 0.0
+            $inv = [Globalization.CultureInfo]::InvariantCulture
+            if ($Words.Count -notin 2, 3 -or ![double]::TryParse($Words[1], [Globalization.NumberStyles]::Float, $inv, [ref]$rtt) -or
+                ($Words.Count -eq 3 -and ![double]::TryParse($Words[2], [Globalization.NumberStyles]::Float, $inv, [ref]$jitter)) -or
+                $rtt -lt 0 -or $rtt -gt 2000 -or $jitter -lt 0 -or $jitter -gt $rtt) { throw 'Use dual latency <rttMs 0-2000> [jitterMs <= rtt].' }
+            $info = Get-DualCurrent
+            if (!$info.ProxyPort) { throw 'This package connects the guest directly; prepare again for the latency relay.' }
+            $line = '{0} {1}' -f $rtt.ToString($inv), $jitter.ToString($inv)
+            [IO.File]::WriteAllText("$($info.Root)\latency.txt", "$line`n")
+            $deadline = [DateTime]::UtcNow.AddSeconds(3)
+            do { Start-Sleep -Milliseconds 250; $state = Read-DualFields (Read-DualText "$($info.Root)\latency-state.txt") }
+            while ([DateTime]::UtcNow -lt $deadline -and ($state.rttMs -ne $rtt.ToString($inv) -or $state.jitterMs -ne $jitter.ToString($inv)))
+            return [ordered]@{ latency = $line; relay = $state; applied = ($state.rttMs -eq $rtt.ToString($inv) -and $state.jitterMs -eq $jitter.ToString($inv)) }
+        }
         'ready' {
             # Test switch for the guest's roomReady (tools/dual/guest-probe.lua).
             if (!($Words.Count -eq 2 -and $Words[1] -cin 'normal', 'drop') -and
@@ -381,7 +452,7 @@ function Invoke-DualAction([string[]]$Words) {
             return [ordered]@{ queued = "rtt $count"; command = $id; note = 'Each sample takes about one second. Run dual rtt for the report.' }
         }
         default {
-            return [ordered]@{ usage = 'dual prepare [Setup.exe] [guestview] | start [guest] | status | enter <map> [timeout] | god <seat|all> on|off | ready normal|drop|delay <s> | stop | input <x> <y> [seconds] [Attack1|Attack2] | rtt [count]' }
+            return [ordered]@{ usage = 'dual prepare [Setup.exe] [guestview] | start [guest] | status | enter <map> [timeout] | god <seat|all> on|off | ready normal|drop|delay <s> | latency <rttMs> [jitterMs] | stop | input <x> <y> [seconds] [Attack1|Attack2] | rtt [count]' }
         }
     }
 }

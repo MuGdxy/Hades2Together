@@ -3,8 +3,9 @@
 -- Remote entities are interpolated on the authority clock `time`; the render
 -- time trails the newest snapshot by View.DELAY_PERIODS snapshot periods.
 -- ev2 records play when the render timeline reaches their tick. The local
--- stock hero stays the seat's own character (no prediction yet); the distance
--- between it and the authority position of this seat is recorded.
+-- stock hero stays the seat's own character; client/own_seat.lua predicts and
+-- reconciles it, this module aligns it once per room instance and records the
+-- distance to the authority position of this seat.
 -- Message fields: docs/research/guest-render.md §9 and docs/view-protocol.md
 -- (ack/hud are arrays of length maxPlayers; a large snap2 comes in parts).
 
@@ -171,6 +172,8 @@ function View.events(view, msg)
   if beforeInst(view, msg.tick, view.highInst) then drop(view, "lateEvents", #msg.list); return true end
   local queue = view.events
   for _, ev in ipairs(msg.list) do
+    -- The own seat's hits count on arrival (client/own_seat.lua: knockback).
+    if ev.k == "dmg" and view.ownKey and ev.e == view.ownKey then view.ownHits = (view.ownHits or 0) + 1 end
     if #queue >= View.MAX_EVENTS then table.remove(queue, 1) end
     queue[#queue + 1] = { tick = msg.tick, ev = ev }
   end
@@ -372,11 +375,13 @@ update = function(view, g, now, seat, heroId, localRoom, names)
   local puppets = view.puppets
   if Puppet.room(puppets, g, a.room.inst) then view.pendingClip, view.alignedInst = nil, nil end
   View.align(view, g, newest, seat, heroId)
+  for _, ent in ipairs(newest.ents) do
+    if ent.c == "hero" and ent.s == seat then view.ownKey = ent.k end
+  end
   names = type(names) == "table" and names or {}
   puppets.ownHero = heroId
   Puppet.ownMarker(puppets, g, heroId, names[seat])
   for _, ent in ipairs(a.ents) do
-    if ent.c == "hero" and ent.s == seat then view.ownKey = ent.k end
     if ent.c ~= "proj" and not (ent.c == "hero" and ent.s == seat) and Puppet.drawable(ent) then
       local p = Puppet.ensure(puppets, g, ent, heroId)
       if p then
