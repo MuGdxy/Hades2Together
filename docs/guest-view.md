@@ -9,7 +9,7 @@
 | 文件 | 作用 |
 | --- | --- |
 | `src/hack/guest_gate.lua` | 门禁。整个地图加载路径（`OnAnyLoad`）按白名单走：`StartRoom`、`RestoreUnlockRoomExits`、Hub 的 OnLoadEvents 和 `DeathAreaRoomTransition` 都改走 `Gate.startRoom`；`SetupObstacle` 只保留外观；`LoadMap` 只给 `Gate.follow` 用。`Gate.REJECT`、`LOAD_REJECT`、`PLATFORM`、`INTERACT` 中的入口在门禁开启时拒绝并计数。`Gate.uninstall` 恢复全部原函数和会话标志。 |
-| `src/hack/puppet.lua` | 木偶。unit=`SpawnUnit` 不 `SetupUnit`，仅当 `EnemyData`/`UnitSetData` 有此名；hero=`BlankObstacle`+`Melinoe_Mesh`；obj=本地 id 存在且 `GetName` 读回同名的地图对象才接管（`UseableOff`，移出 `ActiveObstacles`/`RoomRequiredObjects`/`LootObjects`），否则 `ObstacleData`/`LootData`/`ConsumableData` 有此名时 `SpawnObstacle(n)`，没有就用 `BlankObstacle`；proj=`BlankObstacle` 播放弹体图形，只做显示。全部隔离：无单位碰撞、`StopsProjectiles=false`、移出 EnemyTeam/HeroTeam、`UseableOff`、`SetInvulnerable`。 |
+| `src/hack/puppet.lua` | 木偶。unit=`SpawnUnit` 不 `SetupUnit`，仅当 `EnemyData`/`UnitSetData` 有此名；hero=`BlankObstacle`+`Melinoe_Mesh`；obj=本地 id 存在且 `GetName` 读回同名的地图对象才接管（`UseableOff`，移出 `ActiveObstacles`/`RoomRequiredObjects`/`LootObjects`），否则 `ObstacleData`/`LootData`/`ConsumableData` 有此名时 `SpawnObstacle(n)`，没有就用 `BlankObstacle`；proj=`BlankObstacle` 播放弹体图形，只做显示（D041 起按 snap2 弹体实体建、按快照插值放置、离开快照即销毁；只有事件知道的弹体按事件兜底）。全部隔离：无单位碰撞、`StopsProjectiles=false`、移出 EnemyTeam/HeroTeam、`UseableOff`、`SetInvulnerable`。 |
 | `src/client/view.lua` | snap2/ev2 校验、缓冲、按 `time` 插值（渲染时刻落后最新快照 2 个周期）、事件按 tick 播放、本席对齐与偏差记录、`view-status.txt`。 |
 | `src/client/connection.lua` | 有 view 时 hello 带 `view = 2`，`accept` 把 snap2/ev2 交给 view。 |
 | `src/reload.lua` | 接线：首装时经 `rom.on_import.post` 在每个脚本导入后安装门禁（StartRoom 一定义就被替换）；热更新时旧模块 `uninstall`、新模块 `install` 到同一状态（计数保留）；每帧 `View.update`，每 0.25 s 写状态；视图启用时不画名牌副本。 |
@@ -104,9 +104,31 @@ D040 复审修复 R2：就绪标记按房间实例记录。`Gate.follow` 每次�
 
 本地地图与最新 snap2 的房间相同时，`view.lua` 每帧调用 `view.onRoom(inst, name, g)`；`client/connection.lua` 在 `Gate.started(g, name)`（本地当前房间记录是该地图且 `GuestStartRoom` 已结束，`Gate.startRoom` 末尾设 `room.H2TGuestStarted = true`）成立后发送一次 `{ t = "roomReady", inst }`（`Client:sendRoomReady` 是唯一发送点，测试包包装它来延迟或丢弃）。不等本席对齐：权威挂起期间本席单位还没有生成，对齐在放行后进行。权威据此放行被挂起的 `StartRoom`，见 `docs/view-protocol.md`“进房同步屏障”。
 
-### 动画
+### 动画推导（D041，`src/client/present.lua`）
 
-只在片段改变时调用 `SetAnimation`。他席英雄在收到第一个 `anim` 事件前，按权威速度 `vx/vy` 是否非零在 `MelinoeRun`/`MelinoeIdle` 间切换。
+快照只带状态（`docs/view-protocol.md`“状态与装饰”），访客按状态和原版数据表在本地推出片段。只在推导结果变化时调用 `SetAnimation`。
+
+数据来源（随游戏版本走，不绑定 exe）：
+- Lua 表（访客进程里原版脚本已加载）：`EnemyData[n]`（`DeathAnimation`、`DeathFx`、`StunAnimations`、`ActivateAnimation`/`SpawnAnimation`、`DefaultAIData`、`WeaponOptions`、`SwapAnimations`）、`WeaponData[w].AIData`、`HeroData.DamagedAnimation`。
+- SJSON（Lua 表里没有）：`Content/Game/Units/Enemies.sjson`、`PlayerUnits.sjson`（`MoveGraphic`/`StartGraphic`/`StopGraphic`/`Thing.Graphic`，按 `InheritFrom` 继承）、`Content/Game/Weapons/PlayerWeapons.sjson`（`ChargeStartAnimation`/`FireGraphic`）。用 `rom.paths.Content()` 只读打开（`io.open(..., "rb")`），`present.lua` 自带的 SJSON 子集解析器解析一次并缓存；值为 `"null"` 视为没有。读不到时状态行 `present dataErrors=` 列出文件。
+
+| 状态 | 数据字段 | 片段 |
+| --- | --- | --- |
+| `vx/vy` 由 0 变非 0 | `StartGraphic`（没有就 `MoveGraphic`） | 起步，引擎按动画 `ChainTo` 接移动 |
+| 一直在动（含刚加入） | `MoveGraphic` | 移动 |
+| `vx/vy` 由非 0 变 0 | `StopGraphic`（没有就待机） | 停步，引擎接待机 |
+| 静止（含刚加入、动作结束后） | 单位 `Thing.Graphic`，否则 `DefaultAIData.IdleAnimation` | 待机 |
+| 单位 `act.ph = charge/fire/recover` | 合并后的 `AIData.PreAttackAnimation`（或 `PreFireAnimation`）/`FireAnimation`/`PostAttackAnimation` | 前摇/攻击/收招 |
+| 英雄 `act.ph = charge/fire` | `PlayerWeapons.sjson` 中 `act.w` 的 `ChargeStartAnimation`/`FireGraphic` | 蓄力/开火（法杖、冲刺、施法） |
+| `act.ph = spawn` | `ActivateAnimation`/`SpawnAnimation` | 出生 |
+| `hitT` | 单位 `StunAnimations.Default`；英雄 `HeroData.DamagedAnimation` | 受击 |
+| `al` 由 true 变 false | `DeathAnimation` + `CreateAnimation(DeathFx)`（只在看到变化时放一次特效） | 死亡 |
+
+取舍：`al = false` 优先；其余取原因 tick 最新的一个（`act.t0`、`hitT`、视图看到的最近一次速度变化的 snap2 tick），同 tick 时 动作 > 受击 > 移动。字段缺失（如 Mage 没有 `PostAttackAnimation`、`WeaponCast` 的 `FireGraphic` 为 null）时，该原因不产生片段，落到下一个。推导按 snap2 的 tick 顺序逐份执行（`View.derive`，与绘制帧率无关）；刚加入或重连时第一份快照就能推出当前片段（没有看到速度变化：直接移动或待机）。
+
+兜底：`anim` 事件的片段若在该实体的推导表里（`Present.covers`），忽略（计 `covered`）；否则作为 `event-fallback` 播放，保持到推导结果下一次变化，按 `单位:片段` 计数（`fallbackClips`）。本席英雄仍由本地引擎播放，不推导。
+
+读回：`present derived=<推导调用数> fallback=<兜底调用数> derivedShare=<推导占比> covered=… projCovered=… projFallback=… dataErrors=… fallbackClips=…`；每个 `puppet` 行加 `act=w/ph/t0`、`derived=`、`src=derived|event-fallback|none`、`cause=act|hit|move|still|death`、`field=`（片段所在的原版数据字段）、`proj=state|event-fallback`。
 
 ## 访客隔离不变量（D040）
 
@@ -171,4 +193,4 @@ D040 复审修复 R2：就绪标记按房间实例记录。`Gate.follow` 每次�
 
 ## 验收读回（D038）
 
-`view check <trace> [view-status.txt]` 用状态文件里的渲染时刻，把每个木偶的引擎读回（`GetLocation`、`GetAngle`、`IdExists`）与轨迹在同一时刻的插值比较，并核对片段（anim 事件 + 他席英雄速度切换规则）、对象状态（门 locked/unlocked、奖励 present、可破坏物 intact/broken）和在场弹体集合。位置误差 > 1 或角度误差 > 1° 即失败。本席断言（状态有 `ownSeat` 行时）：稳态（`steady=true`）下 `errNow` ≤ 阈值，HUD 的 hp/mhp 本地值等于权威值（权威 `mmp` 非 0 时 mp/mmp 也要相等）。截图只作附件。
+`view check <trace> [view-status.txt]` 用状态文件里的渲染时刻，把每个木偶的引擎读回（`GetLocation`、`GetAngle`、`IdExists`）与轨迹在同一时刻的插值比较，并核对片段与状态（D041：木偶的 `act` 等于轨迹在该帧的 `act`；`src=derived` 时木偶片段等于推导片段，且 `field` 非空，即片段来自该单位的原版数据；他席英雄 `cause=act` 时片段等于 `PlayerWeapons.sjson` 里该武器该阶段的字段，`--content` 可指定 Content 目录；`src=event-fallback` 时片段必须出现在该实体的 anim 事件中）、对象状态（门 locked/unlocked、奖励 present、可破坏物 intact/broken）和在场弹体集合（当前帧的弹体实体，加上从未进入快照、尚未 `pend` 的事件弹体；本席弹体除外）。输出带 `present`（推导占比）和 `sources`（此刻各来源的木偶数）。“丢掉全部 ev2 后推导结果不变”在离线测试 `tests/present.lua` 里证明。位置误差 > 1 或角度误差 > 1° 即失败。本席断言（状态有 `ownSeat` 行时）：稳态（`steady=true`）下 `errNow` ≤ 阈值，HUD 的 hp/mhp 本地值等于权威值（权威 `mmp` 非 0 时 mp/mmp 也要相等）。截图只作附件。

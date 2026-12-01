@@ -23,6 +23,19 @@ WorldView.WRAPPED = { "SetAnimation", "CreateAnimation", "StopAnimation", "SetAl
 WorldView.FRAME_LIMIT = Codec.MAX_BYTES - 1024
 -- One ev2 stays under half of MAX_BYTES (a room load emitted 1216 events, 57 KB).
 WorldView.EVENT_LIMIT = 32 * 1024
+-- D041 action state (game seconds). A hero's engine weapon reports charge and
+-- fire through the stock triggers but no end: the fire phase is held this long.
+WorldView.HERO_FIRE_HOLD = 0.5
+-- A charge without a fire (released early) ends after this long.
+WorldView.CHARGE_MAX = 3
+-- Any act older than this is stale (an AI thread that died mid attack).
+WorldView.ACT_MAX = 6
+-- A dead unit leaves ReadActors at once (alive only); it stays in snap2 with
+-- al = false this long (game seconds) while its Thing exists, so the guest
+-- sees the death as state (the stock death animation runs about this long).
+WorldView.DEATH_HOLD = 1.5
+-- A projectile entity without a reported death leaves after this long.
+WorldView.PROJ_MAX_AGE = 8
 
 local function finite(value)
   return type(value) == "number" and value == value and value > -math.huge and value < math.huge
@@ -55,8 +68,8 @@ function WorldView.state(game)
   local s = game.worldView
   if not s then
     s = { hooks = {}, events = {}, dropped = 0, rejected = 0, tick = 0, uiSent = {},
-      keys = { serial = 0, ids = {} }, projectiles = { serial = 0, ids = {} },
-      present = {}, intact = {}, broken = {}, looks = {}, last = {}, counts = {} }
+      keys = { serial = 0, ids = {} }, projectiles = { serial = 0, ids = {}, live = {} },
+      present = {}, intact = {}, broken = {}, looks = {}, last = {}, counts = {}, acts = {}, hits = {}, custom = {} }
     game.worldView = s
   end
   return s
@@ -64,8 +77,9 @@ end
 
 local function resetRoom(s, inst)
   s.keys = { inst = inst, serial = 0, ids = {} }
-  s.projectiles = { serial = 0, ids = {} }
+  s.projectiles = { serial = 0, ids = {}, live = {} }
   s.present, s.intact, s.broken, s.looks, s.last = {}, {}, {}, {}, {}
+  s.acts, s.hits, s.dead, s.dying, s.lastUnits = {}, {}, {}, {}, {}
 end
 
 -- k = "<inst>:<first-seen serial>". A reused native id with a different stock
@@ -125,12 +139,88 @@ end
 
 local recorders = {}
 
-function recorders.SetAnimation(s, args)
+local function gameTime(s, g)
+  return finite(g._worldTime) and g._worldTime or s.time or 0
+end
+
+-- Which weapon phase of an AI enemy a stock clip is (D041). The aiData is the
+-- stock GetWeaponAIData merge (DefaultAIData + the weapon's AIData) for the
+-- enemy's current WeaponName. Returns "act", phase, weapon; or a role without
+-- an act ("idle", "hit", "death"); or "custom" for a clip no data field names.
+function WorldView.classify(g, enemy, clip)
+  if type(enemy) ~= "table" or type(clip) ~= "string" then return "custom" end
+  if clip == enemy.ActivateAnimation or clip == enemy.SpawnAnimation then return "act", "spawn", enemy.Name end
+  if clip == enemy.DeathAnimation then return "death" end
+  for _, stun in pairs(type(enemy.StunAnimations) == "table" and enemy.StunAnimations or {}) do
+    if stun == clip then return "hit" end
+  end
+  local aiData = enemy.DefaultAIData
+  if type(g.GetWeaponAIData) == "function" and enemy.WeaponName then
+    local ok, merged = pcall(g.GetWeaponAIData, enemy)
+    if ok and type(merged) == "table" then aiData = merged end
+  end
+  aiData = type(aiData) == "table" and aiData or {}
+  local weapon = resourceName(aiData.WeaponName or enemy.WeaponName)
+  if weapon then
+    if clip == aiData.PreAttackAnimation or clip == aiData.PreFireAnimation then return "act", "charge", weapon end
+    if clip == aiData.FireAnimation then return "act", "fire", weapon end
+    if clip == aiData.PostAttackAnimation then return "act", "recover", weapon end
+  end
+  local default = type(enemy.DefaultAIData) == "table" and enemy.DefaultAIData or {}
+  if clip == aiData.IdleAnimation or clip == default.IdleAnimation or clip == aiData.DisabledAnimation then return "idle" end
+  return "custom"
+end
+
+local function setAct(s, id, w, ph, time)
+  s.acts[id] = { w = w, ph = ph, t0 = s.tick + 1, time = time }
+  return s.acts[id]
+end
+
+function recorders.SetAnimation(s, args, g)
   local clip = type(args) == "table" and args.Name
   for _, id in ipairs(targets(args)) do
     push(s, { k = "anim", e = WorldView.key(s, id), clip = clip,
       sp = finite(args.SpeedMultiplier) and args.SpeedMultiplier or nil })
+    local enemy = g and type(g.ActiveEnemies) == "table" and g.ActiveEnemies[id]
+    -- The stock kill removes the unit from ActiveEnemies before its
+    -- DeathAnimation plays: match the clip against the last snapshot's unit.
+    local last = s.lastUnits and s.lastUnits[id]
+    local data = last and g and type(g.EnemyData) == "table" and g.EnemyData[last.n]
+    if type(data) == "table" and clip ~= nil and clip == data.DeathAnimation then
+      s.dying = s.dying or {}
+      s.dying[id] = true
+    end
+    if type(enemy) == "table" and s.keys.inst then
+      local role, ph, w = WorldView.classify(g, enemy, clip)
+      count(s, "clip:" .. role)
+      if role == "death" then
+        s.dying = s.dying or {}
+        s.dying[id] = true
+      end
+      if role == "act" and resourceName(w) then
+        setAct(s, id, w, ph, gameTime(s, g))
+      elseif role ~= "hit" then
+        -- A clip outside every weapon phase ends the act; an unnamed one stays on ev2 anim.
+        s.acts[id] = nil
+        if role == "custom" and type(clip) == "string" then
+          local name = tostring(enemy.Name) .. ":" .. clip
+          s.custom[name] = (s.custom[name] or 0) + 1
+        end
+      end
+    end
   end
+end
+
+-- Stock OnWeaponCharging/OnWeaponFired (engine weapons: the heroes' staff,
+-- cast, dash). Only non-enemies take these acts; AI enemies are classified by clip.
+function WorldView.onWeapon(s, g, args, ph)
+  if type(args) ~= "table" or not s.keys.inst then return end
+  local owner = type(args.OwnerTable) == "table" and args.OwnerTable.ObjectId or args.triggeredById
+  local w = resourceName(args.name)
+  if not stockId(owner) or not w then return end
+  if type(g.ActiveEnemies) == "table" and g.ActiveEnemies[owner] then return end
+  setAct(s, owner, w, ph, gameTime(s, g)).hero = true
+  count(s, "weapon:" .. ph)
 end
 
 local function fx(s, op, args, extra)
@@ -191,9 +281,16 @@ local function projectile(s, g, pid, name, ownerId, angle)
   end
   local speed = call(g, "GetProjectileDataValue", { Id = pid, Property = "Speed" })
   local range = call(g, "GetProjectileDataValue", { Id = pid, Property = "Range" })
-  push(s, { k = "proj", p = key, n = name, o = stockId(ownerId) and WorldView.key(s, ownerId) or nil,
+  local ev = { k = "proj", p = key, n = name, o = stockId(ownerId) and WorldView.key(s, ownerId) or nil,
     x = x, y = y, a = finite(angle) and angle or nil,
-    spd = finite(speed) and speed or nil, rng = finite(range) and range or nil })
+    spd = finite(speed) and speed or nil, rng = finite(range) and range or nil }
+  push(s, ev)
+  -- D041: the projectile is also an entity of the following snapshots until
+  -- its death (OnProjectileDeath), its range or PROJ_MAX_AGE.
+  if Messages.validResourceName(name) and finite(x) and finite(y) then
+    list.live[pid] = { k = key, n = name, o = ev.o, x0 = x, y0 = y, a = ev.a or 0, spd = ev.spd, rng = ev.rng,
+      t0 = s.tick + 1, time = gameTime(s, g) }
+  end
 end
 
 -- AI projectiles come from Lua (AIFireProjectile -> CreateProjectileFromUnit).
@@ -205,6 +302,10 @@ end
 function recorders.Damage(s, victim, before, triggerArgs)
   if type(victim) ~= "table" or not finite(before) or not finite(victim.Health) then return end
   local amount = before - victim.Health
+  if victim.Health <= 0 and stockId(victim.ObjectId) then
+    s.dying = s.dying or {}
+    s.dying[victim.ObjectId] = true
+  end
   if amount <= 0 then return end
   push(s, { k = "dmg", e = WorldView.key(s, victim.ObjectId), amt = amount,
     crit = type(triggerArgs) == "table" and triggerArgs.IsCrit == true or nil })
@@ -220,6 +321,7 @@ function WorldView.onProjectileDeath(s, _, args)
   local key = s.projectiles.ids[args.ProjectileId]
   if key then
     s.projectiles.ids[args.ProjectileId] = nil
+    s.projectiles.live[args.ProjectileId] = nil
     push(s, { k = "pend", p = key })
   end
 end
@@ -245,7 +347,7 @@ local function wrap(s, g, name)
     end
   else
     hook.wrapper = function(args, ...)
-      if not hook.disabled and type(args) == "table" then pcall(record, s, args) end
+      if not hook.disabled and type(args) == "table" then pcall(record, s, args, g) end
       return original(args, ...)
     end
   end
@@ -253,7 +355,23 @@ local function wrap(s, g, name)
   s.hooks[name] = hook
 end
 
+local function registerWeaponTriggers(s, g)
+  if s.weaponTriggers then return end
+  local charging, fired = g.OnWeaponCharging, g.OnWeaponFired
+  if type(charging) ~= "function" or type(fired) ~= "function" then return end
+  s.weaponTriggers = true
+  charging({ function(args)
+    local module = s.module
+    if module and module.onWeapon then pcall(module.onWeapon, s, g, args, "charge") end
+  end })
+  fired({ function(args)
+    local module = s.module
+    if module and module.onWeapon then pcall(module.onWeapon, s, g, args, "fire") end
+  end })
+end
+
 local function registerTriggers(s, g)
+  registerWeaponTriggers(s, g)
   if s.triggers then return end
   local created, ended = g.OnProjectileCreation, g.OnProjectileDeath
   if type(created) ~= "function" or type(ended) ~= "function" then return end
@@ -312,7 +430,52 @@ local function actorEntity(s, actor, class, time)
   local looks = s.looks[actor.id]
   if looks then e.vis, e.sc = looks.vis, looks.sc end
   velocity(s, e, actor.id, time)
+  -- hitT: the tick of the last hp drop seen between two snapshots.
+  s.acts, s.hits = s.acts or {}, s.hits or {} -- a state from before a reload
+  local hit = s.hits[actor.id]
+  if not hit then hit = {}; s.hits[actor.id] = hit end
+  if finite(actor.hp) and finite(hit.hp) and actor.hp < hit.hp then hit.t = s.tick end
+  hit.hp = actor.hp
+  e.hitT = hit.t
+  e.act = WorldView.act(s, actor.id, e, time)
   return e
+end
+
+-- The entity's act, or nil once it is over (D041).
+function WorldView.act(s, id, e, time)
+  local act = s.acts[id]
+  if not act then return nil end
+  local age = time - (act.time or time)
+  local moving = (e.vx or 0) ~= 0 or (e.vy or 0) ~= 0
+  local over = age > WorldView.ACT_MAX or age < 0
+    or (act.hero and act.ph == "fire" and age > WorldView.HERO_FIRE_HOLD)
+    or (act.ph == "charge" and age > WorldView.CHARGE_MAX)
+    -- A unit back on its feet after the recovery: locomotion again.
+    or (not act.hero and act.ph == "recover" and moving and act.still)
+  if act.ph == "recover" and not moving then act.still = true end
+  if over then s.acts[id] = nil; return nil end
+  return { w = act.w, ph = act.ph, t0 = act.t0 }
+end
+
+-- Live projectiles as entities: launch point + speed along the angle (screen
+-- angle, y grows downward), held at the range.
+local function projectileEntities(s, time, add)
+  local ids = {}
+  for pid in pairs(s.projectiles.live or {}) do ids[#ids + 1] = pid end
+  table.sort(ids)
+  for _, pid in ipairs(ids) do
+    local p = s.projectiles.live[pid]
+    local age = math.max(0, time - p.time)
+    local distance = age * (p.spd or 0)
+    if age > WorldView.PROJ_MAX_AGE or (p.rng and p.spd and p.spd > 0 and distance > p.rng + p.spd * 0.25) then
+      s.projectiles.live[pid] = nil
+    else
+      if p.rng then distance = math.min(distance, p.rng) end
+      local radians = math.rad(p.a)
+      add({ k = p.k, c = "proj", n = p.n, o = p.o, x = p.x0 + math.cos(radians) * distance,
+        y = p.y0 - math.sin(radians) * distance, a = p.a, spd = p.spd, rng = p.rng, t0 = p.t0 })
+    end
+  end
 end
 
 local function sortedIds(map)
@@ -400,6 +563,7 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
   local s = WorldView.install(game, g)
   s.tick = tick
   local time = finite(g._worldTime) and g._worldTime or os.clock()
+  s.time = time
   local room = actors and actors.room
   local view, ents = nil, {}
   if room and stockId(room.id) and resourceName(room.name) then
@@ -415,7 +579,31 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
     end
     s.next = {}
     for _, hero in ipairs(actors.heroes or {}) do add(actorEntity(s, hero, "hero", time), hero.id) end
-    for _, enemy in ipairs(actors.enemies or {}) do add(actorEntity(s, enemy, "unit", time), enemy.id) end
+    local units = {}
+    for _, enemy in ipairs(actors.enemies or {}) do
+      local e = actorEntity(s, enemy, "unit", time)
+      add(e, enemy.id)
+      units[enemy.id] = e
+    end
+    -- D041 death as state: a unit that died (Damage to 0 hp or its stock
+    -- DeathAnimation) and left ReadActors stays with al = false.
+    s.dead, s.dying, s.lastUnits = s.dead or {}, s.dying or {}, s.lastUnits or {}
+    for id, last in pairs(s.lastUnits) do
+      if not units[id] and not s.dead[id] and s.dying[id] then
+        s.dead[id] = { e = { k = last.k, id = id, c = "unit", n = last.n, x = last.x, y = last.y, a = last.a, hp = 0,
+          mhp = last.mhp, al = false, hitT = last.hitT, vis = last.vis, sc = last.sc }, time = time }
+      end
+    end
+    for _, id in ipairs(sortedIds(s.dead)) do
+      local dead = s.dead[id]
+      if units[id] or time - dead.time > WorldView.DEATH_HOLD or call(g, "IdExists", { Id = id }) == false then
+        s.dead[id] = nil
+      else
+        add(dead.e, id)
+      end
+    end
+    for id in pairs(s.dying) do if not units[id] and not s.lastUnits[id] then s.dying[id] = nil end end
+    s.lastUnits = units
     readObjects(s, g, add)
     for id in pairs(s.intact) do
       if not seen[id] and not s.broken[id] then
@@ -430,13 +618,14 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
     end
     local brokenIds = sortedIds(s.broken)
     for _, id in ipairs(brokenIds) do ents[#ents + 1] = s.broken[id] end
+    projectileEntities(s, time, function(e) ents[#ents + 1] = e end)
     s.lastObjects = {}
     for _, e in ipairs(ents) do
       if e.c == "obj" and e.id then s.lastObjects[e.id] = { x = e.x, y = e.y } end
     end
     -- An id that left the snapshot gets a fresh key if it returns.
     for id in pairs(s.present) do
-      if not seen[id] and not s.broken[id] then s.keys.ids[id] = nil end
+      if not seen[id] and not s.broken[id] then s.keys.ids[id] = nil; s.acts[id] = nil; s.hits[id] = nil end
     end
     s.present, s.last = seen, s.next
     readUi(s, room)
