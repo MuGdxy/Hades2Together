@@ -64,6 +64,15 @@
 - 早于当前房间实例起始 tick 的 ev2，在到达时或播放时丢弃。
 - 本席英雄没有成对的有限坐标时，不对齐，也不计算偏差。
 
+### 席位标识
+
+- 每个他席英雄木偶头上挂该席的名牌：`Nameplates.addLabel`，与原名牌同字体同样式，Attach 到木偶 Thing，OffsetY −164。
+- 本席本地英雄挂本席箭头：`Nameplates.addArrow`，与原 nameplates 的 arrowOnly 一致，OffsetY −182。
+- 显示名取自访客收到的 v1 `snap.heroes`，按 playerId 对应 snap2 的 `ent.s`。读不到名字就不挂，不猜。
+- 名牌随木偶走：木偶销毁时一起销毁；改名时替换；`room.inst` 变化时随木偶重建；换图后连同木偶的 id 一起遗忘（场景卸载已销毁它们）。
+- 读回：英雄的 `puppet` 行和 `ownHero` 行带 `labelId`、`labelAttachedTo`、`labelText`（URL 编码）、`labelKind`（label/arrow）、`labelExists`，以及引擎读回的 `labelDx/labelDy`（标签相对目标 Thing 的位置）。
+- `view check` 断言：trace 里有 v1 snap 显示名时，每个在场英雄（含本席）都恰有一个标签挂在对应 Thing 上，文字等于显示名，且标签 Thing 不共用。
+
 ### 本席对齐
 
 加入后、以及每个权威 `room.inst` 的第一份 snap2，本地英雄瞬移到本席权威位置（`seatAlign` 计数），之后只记录本地与权威的距离（`seatDeviation`）。所有木偶用权威绝对坐标，没有相对 origin。

@@ -309,21 +309,22 @@ end
 -- Per draw frame. g is the game environment, now the local clock (seconds),
 -- localRoom the loaded local map (nil while a load runs). Returns the
 -- authority map name when the local map differs and must follow it.
+-- names: seat -> authority display name (v1 snap heroes) for the seat labels.
 local update
-function View.update(view, g, now, seat, heroId, localRoom)
+function View.update(view, g, now, seat, heroId, localRoom, names)
   local newest = view.snaps[#view.snaps]
   -- A frame that failed to draw is not drawn again: the same error once.
   if newest and view.errorTick == newest.tick then
     view.heldOnError = (view.heldOnError or 0) + 1
     return
   end
-  local ok, result = pcall(update, view, g, now, seat, heroId, localRoom)
+  local ok, result = pcall(update, view, g, now, seat, heroId, localRoom, names)
   if ok then return result end
   view.errorTick, view.errors = newest and newest.tick, (view.errors or 0) + 1
   error(result, 0)
 end
 
-update = function(view, g, now, seat, heroId, localRoom)
+update = function(view, g, now, seat, heroId, localRoom, names)
   view.seat = seat
   -- Without a seat (reconnecting) the own hero cannot be told from peers.
   if not seat then return end
@@ -350,6 +351,9 @@ update = function(view, g, now, seat, heroId, localRoom)
   local puppets = view.puppets
   if Puppet.room(puppets, g, a.room.inst) then view.pendingClip, view.alignedInst = nil, nil end
   View.align(view, g, newest, seat, heroId)
+  names = type(names) == "table" and names or {}
+  puppets.ownHero = heroId
+  Puppet.ownMarker(puppets, g, heroId, names[seat])
   for _, ent in ipairs(a.ents) do
     if ent.c ~= "proj" and not (ent.c == "hero" and ent.s == seat) and Puppet.drawable(ent) then
       local p = Puppet.ensure(puppets, g, ent, heroId)
@@ -358,6 +362,7 @@ update = function(view, g, now, seat, heroId, localRoom)
         Puppet.place(puppets, g, p, x, y, angle)
         if ent.c == "obj" then Puppet.objectState(puppets, g, p, ent.st) end
         if ent.c == "hero" then
+          Puppet.label(puppets, g, p, names[ent.s])
           -- Hero locomotion is engine driven and has no Lua anim event: when the
           -- authority velocity starts or stops, Run/Idle follows. An anim event
           -- in between (an attack, a hit) keeps its clip until the next change.

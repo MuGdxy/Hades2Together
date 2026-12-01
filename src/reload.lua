@@ -192,8 +192,13 @@ local function frame()
     playerClient.view.puppets.report = playerClient.view.puppets.report
       or function(text) rom.log.info("[H2T-puppet] " .. text) end
     local loading = gateState and gateState.following
+    -- Seat labels: the display names of the v1 snapshot heroes by seat.
+    local names = {}
+    for _, hero in ipairs(playerClient.snapshot and playerClient.snapshot.heroes or {}) do
+      if hero.playerId and type(hero.displayName) == "string" then names[hero.playerId] = hero.displayName end
+    end
     local updated, reason = pcall(active.View.update, playerClient.view, g, now, playerClient.seat,
-      gameState:HeroId(), not loading and room and room.Name or nil)
+      gameState:HeroId(), not loading and room and room.Name or nil, names)
     if updated and reason and gateState and not loading then
       local followed, failure = pcall(active.Gate.follow, gateState, g, reason)
       if not followed then rom.log.warning("[Hades2Together] guest view follow: " .. tostring(failure)) end

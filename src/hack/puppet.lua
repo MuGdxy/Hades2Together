@@ -19,6 +19,8 @@
 -- destroys them all; a new local map load forgets them (the scene unload
 -- already destroyed the Things and their ids may be reused).
 
+local Nameplates = import("hack/nameplates.lua")
+
 local Puppet = {}
 
 Puppet.HERO_SCALE = 0.7 -- same as the nameplate replica of Melinoe_Mesh
@@ -185,7 +187,52 @@ local function create(state, g, ent, anchor)
   return p
 end
 
+-- Seat labels (docs/guest-view.md): a peer hero puppet carries the seat's
+-- name label, the local hero the seat arrow, both made by hack/nameplates.lua
+-- and attached to that Thing. A label goes with its Thing.
+local function dropLabel(g, label)
+  if label and present(g, label.id) then g.Destroy({ Id = label.id }) end
+end
+
+local function makeLabel(state, g, target, text, kind)
+  local add = kind == "arrow" and Nameplates.addArrow or Nameplates.addLabel
+  local ok, id = pcall(add, g, target, text)
+  if not ok or not present(g, id) then
+    state.failures["label " .. kind] = tostring(id):gsub("%c", " "):sub(1, 160)
+    return nil
+  end
+  state.labelsMade = (state.labelsMade or 0) + 1
+  return { id = id, text = text, attachedTo = target, kind = kind }
+end
+
+-- The name label of a peer hero puppet; replaced when the name changes.
+function Puppet.label(state, g, p, text)
+  if type(text) ~= "string" then return end
+  local label = p.label
+  if label and (label.text ~= text or label.attachedTo ~= p.id or not present(g, label.id)) then
+    dropLabel(g, label)
+    p.label, label = nil, nil
+  end
+  if not label then p.label = makeLabel(state, g, p.id, text, "label") end
+  return p.label
+end
+
+-- The seat arrow on the local hero (as the stock nameplates' arrowOnly).
+function Puppet.ownMarker(state, g, heroId, text)
+  if type(text) ~= "string" or not present(g, heroId) then return end
+  local own = state.own
+  if own and (own.attachedTo ~= heroId or not present(g, own.id)) then
+    dropLabel(g, own)
+    state.own, own = nil, nil
+  end
+  if not own then state.own = makeLabel(state, g, heroId, text, "arrow") end
+  if state.own then state.own.text = text end
+  return state.own
+end
+
 local function destroy(state, g, p)
+  dropLabel(g, p.label)
+  p.label = nil
   if not p.native and present(g, p.id) then
     g.Destroy({ Id = p.id })
     state.destroyed = state.destroyed + 1
@@ -205,12 +252,14 @@ function Puppet.room(state, g, inst)
   local load = g.SessionState and g.SessionState.MapLoads
   if state.mapLoad ~= load or state.mapState ~= g.SessionMapState then
     -- The scene unload destroyed the Things; their ids may belong to new ones.
-    state.byKey, state.byId, state.loaded = {}, {}, {}
+    state.byKey, state.byId, state.loaded, state.own = {}, {}, {}, nil
     state.mapLoad, state.mapState, state.inst = load, g.SessionMapState, inst
     return true
   end
   if state.inst ~= inst then
     Puppet.clear(state, g)
+    dropLabel(g, state.own)
+    state.own = nil
     state.inst = inst
     state.rebuilds = state.rebuilds + 1
     return true
@@ -401,6 +450,24 @@ function Puppet.readback(g, p)
     scale = read(g, "GetThingDataValue", { Id = p.id, Property = "Scale" }) }
 end
 
+-- Label text in a status line: spaces, '%' and '=' are percent-encoded.
+local function encode(text)
+  return (tostring(text):gsub("[%%%s=]", function(c) return ("%%%02X"):format(c:byte()) end))
+end
+
+-- Readback of a seat label: its own Thing, the Thing it was attached to, the
+-- text, and the engine position of the label relative to that Thing.
+function Puppet.labelFields(g, label, target)
+  if not label then return "labelId=none labelAttachedTo=none labelText=none labelKind=none labelExists=false labelDx=none labelDy=none" end
+  local exists = present(g, label.id)
+  local lx, ly = Puppet.location(g, { id = label.id })
+  local tx, ty = Puppet.location(g, { id = target })
+  local dx = lx and tx and ("%.2f"):format(lx - tx) or "none"
+  local dy = ly and ty and ("%.2f"):format(ly - ty) or "none"
+  return ("labelId=%s labelAttachedTo=%s labelText=%s labelKind=%s labelExists=%s labelDx=%s labelDy=%s"):format(
+    tostring(label.id), tostring(label.attachedTo), encode(label.text), label.kind, tostring(exists), dx, dy)
+end
+
 function Puppet.lines(state, g, lines)
   local keys = {}
   for k in pairs(state.byKey) do keys[#keys + 1] = k end
@@ -425,6 +492,10 @@ function Puppet.lines(state, g, lines)
       p.a and ("%.1f"):format(p.a) or "none", gx and ("%.2f"):format(gx) or "none", gy and ("%.2f"):format(gy) or "none",
       num(r.angle, "%.1f"), tostring(r.exists), tostring(r.graphic), num(r.scale, "%.3f"),
       tostring(p.clip), p.animCalls, tostring(p.st), tostring(p.graphic and (p.graphic .. "/" .. state.graphicSource[p.n])), #isolation > 0 and table.concat(isolation, ",") or "none")
+      .. (p.c == "hero" and (" " .. Puppet.labelFields(g, p.label, p.id)) or "")
+  end
+  if state.ownHero then
+    lines[#lines + 1] = ("ownHero id=%s %s"):format(tostring(state.ownHero), Puppet.labelFields(g, state.own, state.ownHero))
   end
   local failures = {}
   for name, reason in pairs(state.failures) do failures[#failures + 1] = name .. ":" .. reason end

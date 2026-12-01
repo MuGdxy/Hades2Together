@@ -419,7 +419,36 @@ def parse_status(text: str):
             status["view"] = fields
         elif words[0] == "puppet":
             status["puppets"].append(fields)
+        elif words[0] == "ownHero":
+            status["ownHero"] = fields
     return status
+
+
+def seat_names(records, tick):
+    """Display names by seat from the newest v1 snap at or before tick (what the guest labels show)."""
+    names = {}
+    for _, _, msg in records:
+        if msg.get("t") == "snap" and msg.get("tick", 0) <= tick:
+            names = {h["playerId"]: h["displayName"] for h in msg.get("heroes", [])
+                     if h.get("playerId") and isinstance(h.get("displayName"), str)}
+    return names
+
+
+def check_label(fields, target, name, kind):
+    """Failures of one seat label readback (puppet or ownHero line)."""
+    from urllib.parse import unquote
+    out = []
+    if fields is None or fields.get("labelId") in (None, "none"):
+        return [f"no {kind} on {target}"]
+    if fields.get("labelAttachedTo") != str(target):
+        out.append(f"{kind} attached to {fields.get('labelAttachedTo')} != {target}")
+    if fields.get("labelExists") != "true":
+        out.append(f"{kind} {fields.get('labelId')} Thing missing")
+    if fields.get("labelKind") != kind:
+        out.append(f"label kind {fields.get('labelKind')} != {kind}")
+    if unquote(fields.get("labelText", "")) != name:
+        out.append(f"{kind} text {unquote(fields.get('labelText', ''))!r} != {name!r}")
+    return out
 
 
 def angle_at(snaps, render_time: float, key: str):
@@ -471,6 +500,28 @@ def check(args) -> int:
                 live.pop(ev["p"], None)
     puppets = {p["k"]: p for p in status["puppets"]}
     rows, worst, failures = [], 0.0, []
+    # Seat labels: every present hero (own seat included) has exactly one
+    # label on its Thing whose text is the authority display name.
+    names = seat_names(records, current["tick"])
+    labels = []
+    for ent in current["ents"]:
+        if ent["c"] != "hero" or ent.get("s") not in names:
+            continue
+        name = names[ent["s"]]
+        if ent.get("s") == seat:
+            own = status.get("ownHero")
+            problems = check_label(own, own and own.get("id"), name, "arrow")
+            labels.append({"k": ent["k"], "seat": ent["s"], "name": name, "own": True,
+                           "labelId": own and own.get("labelId"), "problems": problems})
+        else:
+            p = puppets.get(ent["k"])
+            problems = check_label(p, p and p.get("id"), name, "label")
+            labels.append({"k": ent["k"], "seat": ent["s"], "name": name,
+                           "labelId": p and p.get("labelId"), "problems": problems})
+        failures.extend(f"{ent['k']}: {x}" for x in problems)
+    attached = [r["labelId"] for r in labels if r["labelId"] not in (None, "none")]
+    if len(attached) != len(set(attached)):
+        failures.append(f"a label Thing is shared: {attached}")
     for ent in current["ents"]:
         k = ent["k"]
         if ent["c"] == "hero" and ent.get("s") == seat:
@@ -520,6 +571,7 @@ def check(args) -> int:
     if worst > 1.0:
         failures.append(f"position error {worst:.3f} > 1")
     result = {"renderTime": render_time, "renderTick": render_tick, "snapshotTick": current["tick"], "rows": rows,
+              "labels": labels if names else "no v1 snap names in the trace",
               "projectiles": projectiles, "worst": round(worst, 4), "failures": failures, "pass": not failures}
     print(json.dumps(result, indent=2))
     return 0 if not failures else 1

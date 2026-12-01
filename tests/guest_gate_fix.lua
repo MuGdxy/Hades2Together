@@ -358,5 +358,85 @@ test("F10: an own hero without a position is not aligned, not subtracted, and an
   eq(view.errors, 1)
 end)
 
+-- ----------------------------------------------------------- seat labels ----
+
+local function labelWorld()
+  local g = viewWorld()
+  g.Attach = function(args)
+    local o, t = g.objects[args.Id], g.objects[args.DestinationId]
+    o.attachedTo, o.X, o.Y = args.DestinationId, t.X + (args.OffsetX or 0), t.Y + (args.OffsetY or 0)
+  end
+  g.CreateTextBox = function(args) g.objects[args.Id].text = args.RawText end
+  g.SetColor, g.AddOutline = function() end, function() end
+  g.Destroy = function(args) g.objects[args.Id] = nil end
+  return g
+end
+
+local function heroEnt(k, s, x, y) return { k = k, c = "hero", n = "_PlayerUnit", s = s, x = x, y = y, a = 0 } end
+
+local function labels(g)
+  local out = {}
+  for id, o in pairs(g.objects) do
+    if o.attachedTo then out[#out + 1] = { id = id, target = o.attachedTo, text = o.text, arrow = o.animation == "Arrow_DownHighlight" } end
+  end
+  table.sort(out, function(a, b) return a.id < b.id end)
+  return out
+end
+
+test("seat labels: one name label per peer hero puppet, the seat arrow on the local hero, rebuilt per instance", function()
+  local g, view = labelWorld(), View.new()
+  local names = { "Host", "Guest Two", "Third" }
+  local function frame(tick, inst, ents, now, who)
+    View.snapshot(view, snap(tick, tick * 0.05, inst, "A", ents), tick * 0.05)
+    View.update(view, g, now, 2, 40000, "A", who or names)
+  end
+  local ents = { heroEnt("1:3", 1, 100, 100), heroEnt("1:4", 2, 1, 2), heroEnt("1:5", 3, 300, 300) }
+  for i = 1, 3 do frame(i, 1, ents, 0.2) end
+  local list = labels(g)
+  eq(#list, 3, "two peer labels and one arrow")
+  local peer = view.puppets.byKey["1:3"]
+  eq(peer.label.attachedTo, peer.id)
+  eq(g.objects[peer.label.id].text, "Host")
+  eq(g.objects[peer.label.id].attachedTo, peer.id)
+  eq(view.puppets.own.attachedTo, 40000)
+  eq(g.objects[view.puppets.own.id].animation, "Arrow_DownHighlight")
+  eq(view.puppets.own.kind, "arrow")
+  -- Readback lines.
+  local lines = {}
+  View.lines(view, g, lines)
+  local text = table.concat(lines, "\n")
+  assert(text:find(("labelId=%d labelAttachedTo=%d labelText=Host labelKind=label labelExists=true labelDx=0.00 labelDy=-164.00")
+    :format(peer.label.id, peer.id), 1, true), text)
+  assert(text:find("ownHero id=40000 labelId=%d+ labelAttachedTo=40000 labelText=Guest%%20Two labelKind=arrow labelExists=true"), text)
+  -- Steady frames make nothing new.
+  local made = view.puppets.labelsMade
+  for i = 4, 6 do frame(i, 1, ents, 0.3) end
+  eq(view.puppets.labelsMade, made, "no relabel while nothing changes")
+  -- A renamed seat: the label is replaced, still exactly one.
+  frame(7, 1, ents, 0.4, { "Host2", "Guest Two", "Third" })
+  eq(g.objects[peer.label.id].text, "Host2")
+  eq(#labels(g), 3)
+  -- A peer leaves: its puppet and label go.
+  local gone = view.puppets.byKey["1:5"].label.id
+  frame(8, 1, { ents[1], ents[2] }, 0.5)
+  eq(g.objects[gone], nil, "label destroyed with its puppet")
+  eq(#labels(g), 2)
+  -- New room instance: puppets and labels rebuilt, one each again.
+  local oldPeerLabel, oldArrow = view.puppets.byKey["1:3"].label.id, view.puppets.own.id
+  for i = 9, 12 do frame(i, 2, { heroEnt("2:3", 1, 50, 50), heroEnt("2:4", 2, 1, 2) }, 0.65) end
+  eq(g.objects[oldPeerLabel], nil); eq(g.objects[oldArrow], nil)
+  local after = labels(g)
+  eq(#after, 2)
+  eq(view.puppets.byKey["2:3"].label.attachedTo, view.puppets.byKey["2:3"].id)
+  eq(view.puppets.own.attachedTo, 40000)
+  -- Without a known name nothing is attached (no guessed label).
+  local g2, view2 = labelWorld(), View.new()
+  for i = 1, 3 do
+    View.snapshot(view2, snap(i, i * 0.05, 1, "A", ents), i * 0.05)
+    View.update(view2, g2, 0.2, 2, 40000, "A", {})
+  end
+  eq(#labels(g2), 0)
+end)
+
 print(("%d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end
