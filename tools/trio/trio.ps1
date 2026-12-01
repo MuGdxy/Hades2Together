@@ -805,6 +805,19 @@ function Invoke-TrioAction([string[]]$Words) {
             if ($line -cnotmatch '\Aloot next=') { throw "trio loot: $line" }
             return [ordered]@{ loot = $line }
         }
+        'hp' {
+            # trio hp <1|2> <n|max>: write a seat hero's HP (D035 pre-state).
+            if ($Words.Count -ne 3 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotmatch '\A([1-9][0-9]{0,3}|max)\z') { throw 'Use trio hp <1|2> <n|max>.' }
+            $info = Get-TrioInfo
+            $path = "$(Get-TrioProfile $info 'server')\dual-hp-status.txt"
+            Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
+            Write-DualControl $info @("hp $($Words[1]) $($Words[2])") 'server'
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            while ([DateTime]::UtcNow -lt $deadline -and !(Test-Path -LiteralPath $path)) { Start-Sleep -Milliseconds 50 }
+            $line = Read-DualText $path
+            if ($line -cnotmatch '\Ahp seat=') { throw "trio hp: $line" }
+            return [ordered]@{ hp = $line }
+        }
         'godkeep' {
             # trio godkeep on|off: a reset keeps the god state (pre-state protection through a checkpoint restore).
             if ($Words.Count -ne 2 -or $Words[1] -cnotin 'on', 'off') { throw 'Use trio godkeep on|off.' }
@@ -931,7 +944,7 @@ function Invoke-TrioAction([string[]]$Words) {
         default {
             return [ordered]@{ usage = 'trio run --owner <task> --expect <duration> [--wait s] [--reset safe|<cp>] --cmd "<command>" | status | attach | lock | lock extend --owner <task> --by <duration> | release --owner <task> | fingerprint | isolation | parity [out.md] | tile ' +
                 '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | reset [safe|<cp>] | checkpoint save <name> | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2] [aim <deg>] ' +
-                '| god <1|2|all> on|off|lock | hurt <1|2> <n> | strike <1|2> <n> [special] | loot <LootName>|none | met <LootName> | godkeep on|off | seatctx on|off|status|clear|integrity [seat] | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
+                '| god <1|2|all> on|off|lock | hurt <1|2> <n> | strike <1|2> <n> [special] | loot <LootName>|none | met <LootName> | godkeep on|off | hp <1|2> <n|max> | seatctx on|off|status|clear|integrity [seat] | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
         }
     }
 }

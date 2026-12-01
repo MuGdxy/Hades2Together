@@ -81,6 +81,8 @@ end
 --   loot <LootName>|none    (D035 pre-state, D047 P2) the next enter/door room
 --                           rewards that god's boon (ChosenRewardType Boon,
 --                           ForceLootName); status in dual-loot-status.txt
+--   hp <seat> <n|max>       (D035 pre-state) write that seat hero's HP (1..max);
+--                           status dual-hp-status.txt
 --   godkeep on|off          (D035 pre-state) a reset keeps the god state, so a
 --                           seat stays protected while the restored room's
 --                           enemies act during the reset (default off: a
@@ -158,6 +160,22 @@ do
       local lootName = line:match("^loot ([%w_]+)$")
       local metName = line:match("^met ([%w_]+)$")
       local godKeep = line:match("^godkeep (%a+)$")
+      local hpSeat, hpValue = line:match("^hp (%d+) (%w+)$")
+      if hpSeat then
+        -- Test-only pre-state (D035): write a seat hero's HP (a number or max).
+        local ok, result = pcall(function()
+          local s = tonumber(hpSeat)
+          local unit
+          if s == (server.game.hostSeat or 1) then unit = server.game:PrimaryHero() else unit = server.game:BoundGuestUnit(s) end
+          if type(unit) ~= "table" or type(unit.MaxHealth) ~= "number" then return "failed no unit for seat " .. s end
+          local value = hpValue == "max" and unit.MaxHealth or tonumber(hpValue)
+          if not value or value < 1 or value > unit.MaxHealth then return "failed hp must be 1..max or max" end
+          unit.Health = value
+          if g.FrameState then g.FrameState.RequestUpdateHealthUI = true end
+          return ("hp seat=%d unit=%d hp=%s/%s tick=%d"):format(s, unit.ObjectId, tostring(unit.Health), tostring(unit.MaxHealth), server.tick)
+        end)
+        write("dual-hp-status.txt", ok and result or ("failed " .. tostring(result):gsub("%c", " "):sub(1, 200)))
+      end
       if godKeep == "on" or godKeep == "off" then
         d.godKeep = godKeep == "on" or nil
         write("dual-godkeep-status.txt", "godkeep=" .. godKeep .. " " .. God.line(d.god, g, server.game))
@@ -250,12 +268,18 @@ do
               if type(d) == "number" and (not best or d < best) then enemy, best = e, d end
             end
           end
-          if not enemy then return "no live enemy" end
           local before = unit.Health
-          g.Damage(unit, { AttackerTable = enemy, AttackerId = enemy.ObjectId, DamageAmount = amount, SourceWeapon = enemy.WeaponName })
+          if enemy then
+            g.Damage(unit, { AttackerTable = enemy, AttackerId = enemy.ObjectId, DamageAmount = amount, SourceWeapon = enemy.WeaponName })
+          else
+            -- No enemy in the room (a cleared pre-state): stock Damage without an
+            -- attacker, as environment damage (CalculateBaseDamage guards nil).
+            g.Damage(unit, { DamageAmount = amount })
+          end
           local frame = type(unit.InvulnerableFlags) == "table" and unit.InvulnerableFlags.Frame
-          return ("seat=%d unit=%d attacker=%d:%s before=%s after=%s frame=%s tick=%d"):format(s, unit.ObjectId, enemy.ObjectId,
-            tostring(enemy.Name), tostring(before), tostring(unit.Health), tostring(frame or false), server.tick)
+          return ("seat=%d unit=%d attacker=%s before=%s after=%s frame=%s dead=%s tick=%d"):format(s, unit.ObjectId,
+            enemy and (enemy.ObjectId .. ":" .. tostring(enemy.Name)) or "none", tostring(before), tostring(unit.Health),
+            tostring(frame or false), tostring(unit.IsDead == true), server.tick)
         end)
         write("dual-hurt-status.txt", (ok and "" or "failed ") .. tostring(result):gsub("%c", " "):sub(1, 200))
       elseif seat and (mode == "on" or mode == "off" or mode == "lock") and (seat == "all" or tonumber(seat)) then

@@ -218,7 +218,7 @@ local check = Ctx.integrity(host, guest)
 eq(check.unexplained, 0, "integrity: no unexplained key difference")
 for _, row in ipairs(Ctx.integrityRows(host, guest)) do print("integrity " .. row) end
 local integrityReply = game:SeatContextCommand({ "seatctx", "integrity", "2" })
-assert(integrityReply:find("OK seatctx integrity\n  primary id=40000 hp=", 1, true)
+assert(integrityReply:find("OK seatctx integrity\n  run room=F_Combat01 handlingDeath=false hub=none primaryDown=false\n  primary id=40000 hp=", 1, true)
   and integrityReply:find("\n  seat2 id=1000002 hp=", 1, true)
   and integrityReply:find("missing=0 extra=0 unexplained=0", 1, true), integrityReply)
 print(integrityReply)

@@ -14,57 +14,7 @@ param([string]$Out = "$env:TEMP\h2t-p2-live", [string]$Label = 'p2')
 $ErrorActionPreference = 'Stop'
 $Repo = (Resolve-Path "$PSScriptRoot\..\..").Path
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
-$log = Join-Path $Out 'live.md'
-$utf8 = New-Object Text.UTF8Encoding $false
-[IO.File]::WriteAllText($log, "# P2 live $(Get-Date -Format s)`n", $utf8)
-function Note([string]$Text) { [IO.File]::AppendAllText($log, "$Text`n", $utf8); Write-Host $Text }
-
-function Trio([string[]]$Words) {
-    # A failing trio command writes its error (Write-Error): keep it in the log.
-    $ErrorActionPreference = 'Continue'
-    $text = (& "$Repo\tools\h2t.ps1" trio @Words 2>&1 | Out-String)
-    $code = $LASTEXITCODE
-    $ErrorActionPreference = 'Stop'
-    if (!$code -and $text -cmatch 'WriteErrorException') { $code = 1 }
-    Note ("``trio $($Words -join ' ')``  exit=$code`n``````json`n$($text.Trim())`n``````")
-    if ($code) { throw "trio $($Words -join ' ') failed: $text" }
-    try { return $text | ConvertFrom-Json } catch { return $text }
-}
-function Rows($Reply) { return @($Reply.rows) + @($Reply.reply) | Where-Object { $_ } }
-function Field([string]$Line, [string]$Key) { if ($Line -cmatch "(?:\A|\s)$Key=(\S+)") { return $Matches[1] } }
-function Fail([string]$Why) { Note "**FAIL** $Why"; $script:failures += $Why }
-$script:failures = @()
-
-# Integrity and the two heroes' HP, mana, traits and weapons (seatctx integrity).
-function Heroes([string]$Tag) {
-    $r = Trio @('seatctx', 'integrity')
-    $rows = Rows $r
-    $primary = @($rows | Where-Object { $_ -cmatch '\Aprimary ' })[0]
-    $seat2 = @($rows | Where-Object { $_ -cmatch '\Aseat2 ' })[0]
-    $keys = @($rows | Where-Object { $_ -cmatch '\Akeys ' })[0]
-    Note "readback $Tag`: primary: $primary | seat2: $seat2 | $keys"
-    return [ordered]@{ primary = $primary; seat2 = $seat2; keys = $keys; rows = $rows }
-}
-function Status([string]$Tag) {
-    $r = Trio @('seatctx', 'status')
-    Note "status $Tag`: $((Rows $r) -join ' | ')"
-    return (Rows $r) -join "`n"
-}
-# The reward on the floor, take it for a seat, wait for its menu, choose by preference.
-function Claim([int]$Seat, [string[]]$Prefer, [string[]]$Avoid) {
-    $id = (Trio @('wait', 'reward', '--timeout', '30')).value
-    $null = Trio @('reward', 'take', "$Seat", "$id")
-    # Pre-state "this god was met in this run" (trio met): no pickup dialogue, the menu opens at once.
-    $null = Trio @('wait', 'menu', "$Seat", '--timeout', '5')
-    $list = Trio @('reward', 'list', "$Seat")
-    $offered = @((Rows $list) | ForEach-Object { if ($_ -cmatch '\Aoption name=(\w+)') { $Matches[1] } })
-    $pick = @($Prefer | Where-Object { $offered -ccontains $_ })[0]
-    if (!$pick) { $pick = @($offered | Where-Object { $Avoid -cnotcontains $_ })[0] }
-    if (!$pick) { $pick = $offered[0] }
-    Note "seat $Seat offered: $($offered -join ',') -> choose $pick"
-    $null = Trio @('reward', 'choose', "$Seat", $pick)
-    return $pick
-}
+. "$PSScriptRoot\p2-common.ps1"
 
 python "$Repo\tools\trace\isolation.py" snapshot (Join-Path $Out 'saved-before.json') before | Out-Null
 $null = Trio @('record', 'start', $Label)

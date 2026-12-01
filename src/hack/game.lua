@@ -1970,7 +1970,14 @@ function Game:SeatContextCommand(words)
     return reply("OK seatctx clear")
   elseif verb == "integrity" and (n == 2 or n == 3) then
     -- Key sets of the primary hero table and each bound guest seat hero (P2).
-    local out = { "OK seatctx integrity" .. tail, "  primary " .. SeatContext.heroSummary(self:PrimaryHero()) }
+    local g = rom.game
+    local run, map = g.CurrentRun, g.SessionMapState
+    local out = { "OK seatctx integrity" .. tail,
+      ("  run room=%s handlingDeath=%s hub=%s primaryDown=%s"):format(
+        tostring(type(run) == "table" and run.CurrentRoom and run.CurrentRoom.Name or "none"),
+        tostring(type(map) == "table" and map.HandlingDeath == true), tostring(g.CurrentHubRoom and g.CurrentHubRoom.Name or "none"),
+        tostring(PrimaryDown.active(self, g) ~= nil)),
+      "  primary " .. SeatContext.heroSummary(self:PrimaryHero()) }
     local seats = {}
     for seat in pairs(GuestInput.states(self)) do
       if n == 2 or tostring(seat) == words[3] then seats[#seats + 1] = seat end
