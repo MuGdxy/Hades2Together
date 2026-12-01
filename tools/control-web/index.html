@@ -8,7 +8,6 @@
   <link rel="stylesheet" href="/stages.css">
   <script src="/control.js" defer></script>
   <script src="/stages.js" defer></script>
-  <script src="/profile.js" defer></script>
   <script src="/dual.js" defer></script>
   <script src="/trio.js" defer></script>
   <script src="/view.js" defer></script>
@@ -54,24 +53,6 @@
         <button type="button" data-op="config">写入并 reload</button>
       </div>
       <pre id="trioAction" role="status" hidden></pre>
-    </details>
-    <details class="panel" id="privateCrossroads">
-      <summary>十字路口私有进度档</summary>
-      <form class="input" id="profileForm">
-        <label>进度档名 <input name="profile" required maxlength="48" pattern="[a-z0-9][a-z0-9_\-]{0,47}"></label>
-        <button name="action" value="status">查看状态</button>
-        <button name="action" value="open">重开</button>
-        <button name="action" value="stop" class="quiet">保存并停止</button>
-        <fieldset>
-          <legend>创建进度档</legend>
-          <label>席位 1（原版英雄）<input name="seat1" value="PlayerA" maxlength="64"></label>
-          <label>席位 2 <input name="seat2" value="PlayerB" maxlength="64"></label>
-          <label>席位 3 <input name="seat3" value="PlayerC" maxlength="64"></label>
-          <label>席位 4 <input name="seat4" value="PlayerD" maxlength="64"></label>
-          <button name="action" value="create">创建并启动</button>
-        </fieldset>
-      </form>
-      <pre id="profileStatus" role="status" hidden></pre>
     </details>
     <details class="panel" id="dualPanel">
       <summary>同机双实例（测试工具）</summary>

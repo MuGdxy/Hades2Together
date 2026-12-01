@@ -12,8 +12,7 @@ Client.__index = Client
 -- D040: the only message types a play client sends to the authority, by
 -- purpose. Any other type is refused before it reaches the socket and
 -- counted (view status line viewSend).
-Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", boon = "choice", wallet = "choice",
-  ["hub-quest"] = "choice", exitVote = "choice" }
+Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", boon = "choice", exitVote = "choice" }
 
 -- Wraps stream:send with the whitelist and the per-type counts. The wrapper
 -- calls the send of the stream's current class (net/tcp.lua after a reload).
@@ -136,14 +135,6 @@ function Client:accept(msg)
     end
     return false
   end
-  if msg.t == "wallet-result" then
-    if not Messages.validWalletResult(msg) then return false end
-    local room = self.snapshot and self.snapshot.room
-    if not room or msg.generation ~= room.hubGeneration then return nil end
-    self.walletResult = msg
-    return true
-  end
-  if msg.t == "hub-quest-result" then return Messages.validHubQuestResult(msg) end
   if self.view and msg.t == "snap2" then
     if not View.validSnap2(msg, self.maxPlayers) then return false end
     local applied = View.snapshot(self.view, msg, self.socket.gettime())
@@ -156,7 +147,7 @@ function Client:accept(msg)
   end
   if msg.t == "snap" and Messages.validTick(msg.tick)
     and validHeroes(msg.heroes, self.maxPlayers) and records(msg.enemies, "id", "number")
-    and (msg.room == nil or Room.valid(msg.room, self.maxPlayers) and Messages.validHubRows(msg.room)) then
+    and (msg.room == nil or Room.valid(msg.room, self.maxPlayers)) then
     if self.snapshot and msg.tick <= self.tick then
       return nil
     end
@@ -168,9 +159,6 @@ function Client:accept(msg)
     end
     -- One complete view replaces the previous one, including absent actors.
     self.tick, self.snapshot = msg.tick, msg
-    if self.walletResult and (not msg.room or self.walletResult.generation ~= msg.room.hubGeneration) then
-      self.walletResult = nil
-    end
     return true
   end
   return msg.t == "ev" and msg.e == "decisions" and msg.tick == self.tick
@@ -274,27 +262,6 @@ end
 
 function Client:close()
   self.transport:close()
-end
-
-function Client:claimHubQuest(quest, roomId)
-  local room = self.snapshot and self.snapshot.room
-  if not self.playerId or not room or room.name ~= "Hub_Main" or room.leaving or not room.hubGeneration then
-    return nil, "no current Crossroads player snapshot"
-  end
-  if roomId and roomId ~= room.id then return nil, "stale Crossroads instance" end
-  local request = { t = "hub-quest", quest = quest, room = room.id }
-  if not Messages.validHubQuest(request) then return nil, "invalid quest request" end
-  return sendRequest(self, request)
-end
-
-function Client:wallet(op, action, quote, generation)
-  local room = self.snapshot and self.snapshot.room
-  if not self.playerId or not room or room.name ~= "Hub_Main" or room.leaving
-    or not room.hubGeneration then return nil, "no current Crossroads player snapshot" end
-  if generation and generation ~= room.hubGeneration then return nil, "stale Hub_Main generation" end
-  local request = { t = "wallet", op = op, action = action, quote = quote, generation = room.hubGeneration }
-  if not Messages.validWallet(request) then return nil, "invalid wallet request" end
-  return sendRequest(self, request)
 end
 
 local function offersGrant(claim, option)

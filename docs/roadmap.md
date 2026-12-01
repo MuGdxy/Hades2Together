@@ -55,7 +55,7 @@
 - 一人倒下时其他人能继续打同一只怪：已完成。倒地同夜 1 HP 复活见 `src/hack/primary_down.lua`、`src/hack/world_night.lua`。
 - 全灭返营：已完成，同上两个文件。结束由原版处理，权威循环只观察。
 - 一次祝福只发给指定的那个席位：已完成。`src/hack/guest_boon.lua`、`src/hack/stock_boon.lua`、`src/client/boon_menu.lua`，实机结果见 [four-player-run.md](four-player-run.md)，规则见 [room-rewards.md](room-rewards.md)。
-- 十字路口共享任务、分席钱包、花园、私有进度档：已完成。[private-crossroads.md](private-crossroads.md)、`src/hack/hub_wallet.lua`、`src/hack/hub_garden.lua`、`src/hack/crossroads_profile.lua`。
+- 十字路口共享任务、分席钱包、花园、私有进度档：已删除（D060-1），由 perseat 按 D058 重做。
 - 开门、选路线与守卫战役：独立场景与工具已有，见 [campaign-route.md](campaign-route.md)、[campaign-guardians.md](campaign-guardians.md)；整局连续通关未验收。
 
 ## 阶段 4：专用服务器

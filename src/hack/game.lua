@@ -2,7 +2,6 @@
 
 local Engine = import("hack/engine.lua")
 local GuestInput = import("hack/guest_input.lua")
-local HubRewards = import("dev/hub_rewards.lua")
 local GuestSplash = import("hack/guest_splash.lua")
 local SeatScope = import("hack/seat_scope.lua")
 local SeatContext = import("hack/seat_context.lua")
@@ -11,20 +10,15 @@ local Aim = import("hack/aim.lua")
 local HubRoom = import("hack/hub_room.lua")
 local WorldNight = import("hack/world_night.lua")
 local PrimaryDown = import("hack/primary_down.lua")
-local HubGarden = import("hack/hub_garden.lua")
-local HubWallet = import("hack/hub_wallet.lua")
-local HubWalletGift = import("hack/hub_wallet_gift.lua")
 local Boon = import("gameplay/boon.lua")
 local StockBoon = import("hack/stock_boon.lua")
 local StockReward = import("hack/stock_reward.lua")
-local StockQuest = import("hack/stock_quest.lua")
 local Actions = import("protocol/actions.lua")
 local Input = import("client/input.lua")
 local Inputs = import("dev/inputs.lua")
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
 local Scene = import("hack/scene.lua")
-local Profile = import("hack/crossroads_profile.lua")
 local WorldView = import("hack/world_view.lua")
 local RoomSync = import("authority/room_sync.lua")
 local ExitVote = import("authority/exit_vote.lua")
@@ -34,7 +28,6 @@ assert(HubRoom.name == "Hub_Main" and type(HubRoom.install) == "function"
   and type(HubRoom.adopt) == "function" and type(HubRoom.observe) == "function"
   and type(HubRoom.isMap) == "function",
   "hack/hub_room.lua is incomplete")
-assert(type(Profile.update) == "function", "hack/crossroads_profile.lua is missing update")
 assert(type(WorldNight.observe) == "function", "hack/world_night.lua is missing night observation")
 for _, method in ipairs({ "active", "stage", "kill", "killHero", "damage", "health", "target",
   "heroSetup", "confirm", "update", "use", "choose" }) do
@@ -54,49 +47,6 @@ Game.RewardCommand = StockReward.command
 Game.ApplyGuestSplash = GuestSplash.apply
 Game.PrepareScene = Scene.submit
 Game.SceneReceipts = Scene.receipts
-Game.ReadGiftResource = HubWalletGift.hasResource
-Game.PayGiftResources = HubWalletGift.spendResources
-Game.ObserveWalletGiftDialogue = HubWalletGift.observeDialogue
-
-function Game:HubWalletBalance(seat, resource)
-  return HubWallet.balance(self, rom.game, seat, resource)
-end
-
-function Game:HubWalletReceipt(seat, eventId)
-  return HubGarden.receipt(self, rom.game, seat, eventId)
-end
-
-function Game:QuoteHubWalletSpend(seat, action)
-  return HubWalletGift.quote(self, rom.game, seat, action)
-end
-
-function Game:SpendHubWallet(seat, action, quoteId)
-  return HubWalletGift.spend(self, rom.game, seat, action, quoteId)
-end
-
-function Game:HubWalletSpendReceipt(seat, action)
-  return HubWalletGift.receipt(self, rom.game, seat, action)
-end
-
-Game.ObserveGardenPlant = HubGarden.onPlant
-Game.ObserveGardenSpend = HubGarden.onSpend
-Game.ObserveGardenUse = HubGarden.onUse
-Game.ObserveGardenSynchronize = HubGarden.onSynchronize
-Game.ObserveGardenBonus = HubGarden.onBonus
-Game.ObserveGardenBonusResource = HubGarden.onBonusResource
-
-function Game:GardenPlotStatus(plotId)
-  return HubGarden.status(self, rom.game, plotId)
-end
-
-function Game:PlantMysterySeed(plotId)
-  return HubGarden.submit(self, rom.game, "plant", plotId)
-end
-
-function Game:HarvestGardenPlot(plotId)
-  return HubGarden.submit(self, rom.game, "harvest", plotId)
-end
-
 function Game.new(session, hostSeat)
   return setmetatable({
     session = session,
@@ -332,17 +282,14 @@ local function projectOptions(roomId, reward, claim, menu)
   end
 end
 
-local function readRoom(self, game, room, rewardsOnly, includeQuestWallet)
+local function readRoom(self, game, room, rewardsOnly)
   local load = self:LoadedRoom(room)
   if not load then return nil end
   local view = {
     id = roomInstance(self, load), name = load.name,
     leaving = room.Leaving == true, exitsUnlocked = room.ExitsUnlocked == true,
   }
-  if HubRoom.isMap(game, load.name) then
-    if load.name == MAIN_HUB then StockQuest.project(self, game, view, includeQuestWallet) end
-    return view
-  end
+  if HubRoom.isMap(game, load.name) then return view end
   if not rewardsOnly then view.exits = readExits(game.MapState) end
   local visibleReward
   local encounter = room.Encounter
@@ -560,14 +507,12 @@ local function activeEnemy(activeEnemies, id)
   if type(unit) == "table" and unit.ObjectId == id and not unit.IsDead then return unit end
 end
 
--- Only the live sender requests wallet rows and scopes them to each peer.
--- A retained older sender uses the default public projection after reload.
-function Game:ReadActors(includeQuestWallet)
+function Game:ReadActors()
   local actors = { heroes = self:ReadHeroes(), enemies = {} }
   local game = rom and rom.game
   local room = self:ActiveRoom(game)
   if not room then return actors end
-  actors.room = readRoom(self, game, room, false, includeQuestWallet)
+  actors.room = readRoom(self, game, room, false)
   if HubRoom.isMap(game, room.Name) then return actors end
   local activeEnemies = game.ActiveEnemies
   local teamRead, teamIds = gameCall("GetIds", { Name = "EnemyTeam" })
@@ -1466,10 +1411,6 @@ function Game:InterceptDoorUse(original, door, args, ...)
   if not status and rom.log then rom.log.info("[H2T-exit] host door use: " .. tostring(why)) end
 end
 
-function Game:UpdatePrivateCrossroads()
-  Profile.update(self.privateCrossroads, self, rom.game)
-end
-
 function Game:SubmitInput(tick, playerId, state)
   local slot = self.session.slots[playerId]
   if not slot or not slot.connected then
@@ -1516,25 +1457,6 @@ function Game:IsRoomReady(mapName)
     or (self.map and not self:LoadedRoom(room)) then return false end
   local hero = self:HeroId()
   return stockId(hero) and self:location(hero) ~= nil
-end
-
-function Game:HubRewardGeneration()
-  return HubRewards.generation(self, rom.game)
-end
-
-function Game:HubRewardLines(viewer)
-  local stock = rom.game
-  if not HubRewards.generation(self, stock) then return {} end
-  local quests = not viewer and StockQuest.stageStatuses(self, stock)
-  return HubRewards.lines(self, stock, viewer, quests)
-end
-
-function Game:HubWalletRequest(seat, request)
-  return HubRewards.walletResult(self, rom.game, seat, request)
-end
-
-function Game:RunStageHubAction(words)
-  return HubRewards.stageCommand(self, rom.game, config, words)
 end
 
 function Game:Enter(mapName, now)
@@ -1622,12 +1544,10 @@ function Game:Step(dt, tick)
     if not ok and err ~= self.exitVoteError then rom.log.warning("[H2T-exit] " .. tostring(err)) end
     self.exitVoteError = not ok and err or nil
   end
-  StockQuest.update(self, rom.game)
   -- Console commands can drop and replace the slot within a single pump.
   HostInput.checkOwner(self)
   GuestInput.check(self)
   PrimaryDown.update(self, rom.game)
-  HubGarden.update(self, rom.game)
   if self.session and Session.isAuthority(self.session) then self:RefreshSeatContext() end
   if not self.playing or not self.script then
     return
@@ -1774,32 +1694,9 @@ function Game:InstallPrimaryDown()
   end
 end
 
-Game.ObserveQuestCashOut = StockQuest.onCashOut
-Game.ObserveQuestResource = StockQuest.onAddResource
-Game.ObserveQuestCallback = StockQuest.onCallback
-Game.ObserveQuestPresentation = StockQuest.onPresentation
-Game.ObserveQuestScreenOpened = StockQuest.onScreenOpened
-
-function Game:InstallQuestHooks()
-  StockQuest.install(self, rom.game)
-end
-
-function Game:CashOutQuest(questName)
-  return StockQuest.submit(self, rom.game, questName)
-end
-
-function Game:ClaimHubQuest(seat, questName, roomId)
-  return StockQuest.claim(self, rom.game, seat, questName, roomId)
-end
-
-function Game:QuestCashOutStatus(questName)
-  return StockQuest.status(self, rom.game, questName)
-end
-
 function Game:OnMap(name)
   self:InstallRoomSync()
   self:InstallHubObserver()
-  self:InstallQuestHooks()
   self:InstallPrimaryDown()
   local game = rom.game
   local run, session, mapState = game.CurrentRun, game.SessionState, game.SessionMapState
@@ -2001,11 +1898,8 @@ function Game:SeatContextCommand(words)
 end
 
 function Game:Install()
-  self:InstallQuestHooks()
   self:InstallHubObserver()
   self:InstallPrimaryDown()
-  HubWalletGift.install(self, rom.game)
-  HubGarden.install(self, rom.game)
   if self.session and Session.isAuthority(self.session) and not self.roomRewardObserver then
     local original = rom.game.SpawnRoomReward
     if type(original) == "function" then

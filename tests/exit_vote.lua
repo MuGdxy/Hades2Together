@@ -421,7 +421,7 @@ test("(a) guest seat 2 starts, host confirms through the control queue: go at on
   eq(g.components[prompt.ids.timer].text:match("^Time left %d+ s$") ~= nil, true)
   -- The host's CLI: exit confirm 1 through the console and the control callback.
   local console = Console.new(game.session)
-  local reply = Console.execute(console, "exit confirm 1 req=abc", nil, nil, nil, nil, nil, function(words)
+  local reply = Console.execute(console, "exit confirm 1 req=abc", nil, nil, nil, nil, function(words)
     if words[1] == "exit" then return game:ExitVoteCommand(words) end
   end)
   eq(reply:match("^OK exit confirm seat=1 status=go req=abc"), "OK exit confirm seat=1 status=go req=abc", reply)

@@ -230,7 +230,7 @@ assert(game:BoundGuestUnit(2) == guest)
 game:Install()
 local console = Console.new(session)
 local function cli(line)
-  local reply = Console.execute(console, line, nil, nil, nil, nil, nil, function(words) return game:RewardCommand(words) end)
+  local reply = Console.execute(console, line, nil, nil, nil, nil, function(words) return game:RewardCommand(words) end)
   print("> " .. line .. "\n" .. reply)
   return reply
 end

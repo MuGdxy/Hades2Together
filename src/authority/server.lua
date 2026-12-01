@@ -74,7 +74,7 @@ function Server.live(socket, port, game, address, stagePlayerSeats)
     -- Room-entry barrier (D036): the held StartRoom polls on this clock.
     game.roomSyncClock = server.clock
     server.stagePlayerSeats = stagePlayerSeats
-    server.readActors = function() return game:ReadActors(true) end
+    server.readActors = function() return game:ReadActors() end
     server.tick = 0
   end
   return server, err
@@ -123,13 +123,6 @@ function Server:join(peer, message, now)
     return
   end
   local reserved = Session.findSeat(self.session, message.name)
-  local private = self.game and self.game.privateCrossroads
-  if private then
-    if not reserved then return refuse(peer, "name is not reserved on this private profile", now) end
-    if not private.entered then
-      return refuse(peer, "private Crossroads is still starting", now)
-    end
-  end
   if reserved and self.session.slots[reserved].connected then
     return refuse(peer, "name already connected", now)
   end
@@ -184,13 +177,6 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
     if msg.t ~= "in" or not oldest then return reject(peer, "input queue full") end
     table.remove(peer.pending, oldest)
     peer.inputsDropped = (peer.inputsDropped or 0) + 1
-  end
-  if msg.t == "wallet" or msg.t == "hub-quest" then
-    if not server.game then return reject(peer, "Crossroads action unavailable") end
-    local valid = msg.t == "wallet" and Messages.validWallet or Messages.validHubQuest
-    if not valid(msg) then return reject(peer, "invalid Crossroads request") end
-    peer.pending[#peer.pending + 1] = msg
-    return
   end
   if msg.t == "exitVote" then
     if not server.game or type(server.game.ExitVote) ~= "function" then return reject(peer, "exitVote unavailable") end
@@ -364,16 +350,7 @@ function Server:step(inputTick)
         for _, request in ipairs(pending) do
           if not ownsSeat(self, peer) then break end
           local accepted, reason
-          if request.t == "wallet" then
-            reply(peer, self.game:HubWalletRequest(peer.playerId, request))
-            accepted = true
-          elseif request.t == "hub-quest" then
-            local id, failure = self.game:ClaimHubQuest(peer.playerId, request.quest, request.room)
-            local line = id and ("accepted request=" .. id)
-              or ("rejected reason=" .. tostring(failure):gsub("%c", " "):sub(1, 240))
-            reply(peer, { t = "hub-quest-result", line = "questResult=" .. request.quest .. " " .. line })
-            accepted = true
-          elseif request.t == "exitVote" then
+          if request.t == "exitVote" then
             -- D039: the same authority function as the CLI and the host's door use.
             local status, why = self.game:ExitVote(peer.playerId, request.op, request.door, "guest")
             accepted, reason = status ~= nil, status == nil and ("exitVote " .. request.op .. ": " .. tostring(why)) or nil
@@ -405,24 +382,7 @@ function Server:step(inputTick)
       self:sendView(peer, result.view)
       peer.stream:flush()
     elseif ownsSeat(self, peer) then
-      local snapshot = result.snapshot
-      local room = self.game and snapshot.room
-      if room and room.name == "Hub_Main" then
-        local generation = self.game:HubRewardGeneration()
-        local projected = room.quests and Room.forQuestSeat(room, peer.playerId)
-        if generation then
-          if not projected then
-            projected = {}
-            for key, value in pairs(room) do projected[key] = value end
-          end
-          projected.hubGeneration = generation
-          projected.hubRows = self.game:HubRewardLines(peer.playerId)
-        end
-        if projected then
-          snapshot = Messages.snapshot(snapshot.tick, snapshot.heroes, snapshot.enemies, projected)
-        end
-      end
-      reply(peer, snapshot)
+      reply(peer, result.snapshot)
       self:sendView(peer, result.view)
       peer.stream:flush()
     end

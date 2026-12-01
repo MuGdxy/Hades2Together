@@ -150,14 +150,6 @@ MANIFEST: list[Test] = [
         needs=("windows",),
     ),    lua("stage_player_defeat"),
     lua("read_actors", label="lua/read_actors (repo only)"),
-    Test(
-        "lua/crossroads_checkpoint",
-        "offline",
-        [
-            [LUA, "tests/crossroads_checkpoint.lua", "write", "{tmp}"],
-            [LUA, "tests/crossroads_checkpoint.lua", "read", "{tmp}"],
-        ],
-    ),
     lua("observer", needs=("luasocket",)),
     Test("python/net_smoke", "offline", [["{py}", "tests/net_smoke.py", "--lua", LUA1]], needs=("luasocket",)),
     Test(
@@ -197,7 +189,6 @@ MANIFEST: list[Test] = [
     lua("seat_hero", SCRIPTS, label="lua/seat_hero (D047 P2 seat hero: retail setup, roll, grant, room change)"),
     lua("stock_hub_source", SCRIPTS),
     lua("stock_primary_down", SCRIPTS),
-    lua("stock_quest_cashout", SCRIPTS),
     lua("challenge_guest_gate", SCRIPTS),
     lua("challenge_guest_gate_recheck", SCRIPTS),
     lua("guest_gate_retail", SCRIPTS),

@@ -9,28 +9,6 @@ local function actorLines(lines, label, actors)
   end
 end
 
-local function questLines(lines, room)
-  for _, quest in ipairs(room.quests or {}) do
-    if quest.status ~= "Locked" or quest.quest == "QuestUnlockMoros" or quest.settlement then
-      local settlement = quest.settlement and " settlement=" .. quest.settlement or ""
-      lines[#lines + 1] = ("quest=%s status=%s resource=%s amount=%d%s"):format(
-        quest.quest, quest.status, quest.resource, quest.amount, settlement)
-      for _, receipt in ipairs(quest.receipts or {}) do
-        lines[#lines + 1] = ("questCredit=%s seat=%d status=%s resource=%s amount=%d"):format(
-          quest.quest, receipt.seat, receipt.status, quest.resource, quest.amount)
-      end
-    end
-  end
-  local resources = {}
-  for resource in pairs(room.questBalances or {}) do resources[#resources + 1] = resource end
-  table.sort(resources)
-  for _, resource in ipairs(resources) do
-    for _, row in ipairs(room.questBalances[resource]) do
-      lines[#lines + 1] = ("questBalance=%s seat=%d amount=%d"):format(resource, row.seat, row.amount)
-    end
-  end
-end
-
 local function roomLines(lines, room)
   if not room then
     lines[#lines + 1] = "room=unavailable"
@@ -62,8 +40,6 @@ local function roomLines(lines, room)
       .. " encounterId=" .. reward.encounterId .. object
   end
   for _, line in ipairs(Bridge.claimLines(room.rewards)) do lines[#lines + 1] = line end
-  questLines(lines, room)
-  for _, line in ipairs(room.hubRows or {}) do lines[#lines + 1] = line end
 end
 
 function ObserverStatus.format(snapshot, player)
@@ -72,8 +48,6 @@ function ObserverStatus.format(snapshot, player)
     lines = { "control=play", "connection=" .. player.connection, "sentSeq=" .. player.sentSeq }
     if player.seat then lines[#lines + 1] = "seat=" .. player.seat end
     if player.reason then lines[#lines + 1] = "reason=" .. player.reason:gsub("[%c]", " ") end
-    if player.questFeedback then lines[#lines + 1] = player.questFeedback end
-    if player.walletResult then lines[#lines + 1] = player.walletResult.line end
   end
   if snapshot then
     lines[#lines + 1] = string.format("tick=%.0f", snapshot.tick)

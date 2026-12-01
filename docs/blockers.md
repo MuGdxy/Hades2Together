@@ -27,11 +27,10 @@ Steam 好友邀请未验证。四条 TCP 连接只在本机回环实测；`tools
 - 标题画面无法派发命令：玩家快捷方式和 `tools/party/host.ps1` 用 `/DirectLoad=F_Combat02 /DirectLoadShell=false` 直接进图，见 [cli.md](cli.md)。
 - 原生移动输入：席 2–4 见 `src/hack/guest_input.lua`，首席走虚拟手柄采样器，见 `native/host-input/README.md`。
 - 多席位原生角色生命周期：`native/host-input/private-player.hpp`、`secondary-owner.hpp`，流程见 [four-player-run.md](four-player-run.md)。
-- 后台模拟：启动参数 `/RequireFocusToUpdate=false`（`tools/stages/stage.ps1`、`tools/party/host.ps1`、`tools/party/guest.ps1`、`tools/profile-control.ps1`）。`SetFocusTick` 因此未实现，目前不需要。标题画面不触发 Lua 更新只针对标题画面，直接进图正常。
+- 后台模拟：启动参数 `/RequireFocusToUpdate=false`（`tools/stages/stage.ps1`、`tools/party/host.ps1`、`tools/party/guest.ps1`）。`SetFocusTick` 因此未实现，目前不需要。标题画面不触发 Lua 更新只针对标题画面，直接进图正常。
 - 换房重新绑定：`src/hack/guest_transition.lua`。
 - 倒地同夜复活与全灭返营：`src/hack/primary_down.lua`、`src/hack/world_night.lua`。
 - 各席领取各自祝福：`src/hack/guest_boon.lua`。
-- 十字路口共享任务、分席钱包、花园、私有进度档：[private-crossroads.md](private-crossroads.md)。
 - 默认房 `F_Test` 缺少 `map_text`、会回退到会写存档的 `F_Opening01`：改用已有地图的房间并加 `/AllowSaveLoad=false`，见 [cli.md](cli.md)。
 
 ## 开发约定

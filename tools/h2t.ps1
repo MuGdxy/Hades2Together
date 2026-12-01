@@ -36,7 +36,7 @@ $commandsPath = Join-Path $control "commands.txt"
 $statusPath = Join-Path $control "status.txt"
 $lastReadOnlyStatus = ""
 $campaignMilestones = $Command.Count -ge 2 -and $Command[0] -ceq 'campaign' -and $Command[1] -ceq 'milestones'
-if (!$campaignMilestones -and (!$Command -or $Command[0] -cne 'profile')) {
+if (!$campaignMilestones) {
     New-Item -ItemType Directory -Force -Path $control | Out-Null
 }
 
@@ -161,7 +161,6 @@ function Get-ControlStatus {
 }
 
 . "$PSScriptRoot/stage-control.ps1"
-. "$PSScriptRoot/profile-control.ps1"
 
 if ($Command -and $Command.Count -gt 0) {
     foreach ($word in $Command) {
@@ -172,16 +171,6 @@ if ($Command -and $Command.Count -gt 0) {
     }
     $head = $Command[0]
     $action = if ($Command.Count -ge 2) { $Command[1] } else { "" }
-    if ($head -ceq 'profile') {
-        try {
-            $words = @($Command | Select-Object -Skip 1)
-            Invoke-PrivateProfile $words | ConvertTo-Json -Depth 6
-        } catch {
-            Write-Error $_.Exception.Message
-            exit 2
-        }
-        exit 0
-    }
     if ($head -ceq 'campaign') {
         try {
             if ($action -ceq 'help' -and $Command.Count -eq 2) {
@@ -387,7 +376,6 @@ if ($Command -and $Command.Count -gt 0) {
         Write-Output 'trio run --owner <task> --expect <duration> [--wait s] --cmd "<command>" | status | attach | lock [extend --owner <task> --by <duration>] | parity | (inside run) start|recover|stop|reload|reset|enter|input|god|latency|mouse|bots|record (test-only resident server + two guests, docs/trio.md)'
         Write-Output 'bots start [--seats 1,2] [--seconds N] | status | stop (test-only duo bots on the dual package, docs/bots.md)'
         Write-Output 'campaign help lists the automated four-player campaign and reports.'
-        Write-Output 'profile create <name> [<seat1> <seat2> <seat3> <seat4>] | import <new-name> <checkpoint.0|checkpoint.1> | open <name> | status <name> | stop <name>'
         Write-Output "player remove <slot|name> marks the seat offline. Use player add <same name> to reconnect."
         if (Get-ReadOnlyMode (Get-ControlStatus)) {
             Write-Output "Read-only client. Run h2t.ps1 status to view the latest snapshot."
@@ -501,7 +489,6 @@ $assets = @{
     '/control.css' = @('control.css', 'text/css')
     '/control.js' = @('control.js', 'text/javascript')
     '/stages.js' = @('stages.js', 'text/javascript')
-    '/profile.js' = @('profile.js', 'text/javascript')
     '/dual.js' = @('dual.js', 'text/javascript')
     '/trio.js' = @('trio.js', 'text/javascript')
     '/trace.js' = @('trace.js', 'text/javascript')
@@ -918,8 +905,6 @@ try {
                 }
             } elseif ($path -cin @('/api/record', '/api/record/action')) {
                 Send-RecordResponse $context $address
-            } elseif ($path -cin @('/api/profile', '/api/profile/action')) {
-                Send-PrivateProfileResponse $context $address
             } elseif ($path -in '/api/player/add', '/api/player/remove', '/api/input', '/api/enter', '/api/play', '/api/boon', '/api/env/kill-all') {
                 $snapshot = Get-ControlStatus
                 if ($request.HttpMethod -ne 'POST') {
