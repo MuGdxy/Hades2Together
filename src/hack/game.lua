@@ -980,7 +980,12 @@ function Game:GuestCombatRun(room)
 end
 
 -- The original Thing destructor releases its attached Lua registry reference.
--- CreateNewHero's explicit weapon argument initializes this table locally.
+-- The seat's hero table lives for the run (hack/seat_context.lua seatHero, D047
+-- P2): retail keeps CurrentRun.Hero across rooms and binds each room's unit to
+-- it (SetupHeroObject). Its traits, health, mana and weapons stay with it; a
+-- seat that went down in the room it left comes back with 1 HP (D026,
+-- hack/guest_transition.lua). Outside a combat run (hub) the table is a fresh
+-- CreateNewHero result, as before.
 function Game:EnsureGuestActor(state)
   local binding = GuestInput.actor(state.native, state.seatId)
   if not binding or binding.id ~= state.id or binding.load ~= state.load then return false end
@@ -988,30 +993,26 @@ function Game:EnsureGuestActor(state)
     local g = rom.game
     if type(g.HeroData) ~= "table" or not stockName(g.HeroData.DefaultWeapon) then return false end
     state.attachAttempted = true
-    local actor = g.CreateNewHero(nil, { WeaponName = g.HeroData.DefaultWeapon })
-    if type(actor) ~= "table" or actor.ObjectId ~= nil or actor == state.hero then return false end
-    actor.ObjectId = state.id
     local run = self:GuestCombatRun(state.room)
+    local actor
+    if run and state.run == run and state.slot then
+      actor = SeatContext.seatHero(self:SeatContext(), g, run, state.slot)
+    else
+      actor = g.CreateNewHero(nil, { WeaponName = g.HeroData.DefaultWeapon })
+    end
+    if type(actor) ~= "table" or actor == state.hero then return false end
+    actor.ObjectId = state.id
     if run and state.run == run and state.health then
       actor.Health = state.health.hp
       -- Old retained death records carried no maximum. In that case keep
-      -- CreateNewHero's default maximum.
+      -- the table's maximum.
       actor.MaxHealth = state.health.maxHp or actor.MaxHealth
-    end
-    local players = run and StockBoon.runHoldings(self, run)
-    local restored, reason
-    if players and players[state.slot] then
-      restored, reason = StockBoon.restoreGuest(self, g, state, actor, players[state.slot])
-      if not restored then
-        state.attachError = "guest boon restore: " .. reason
-        return false, state.attachError
-      end
+      if actor.Health and actor.Health > 0 then actor.IsDead = nil end
     end
     g.AttachLua({ Id = state.id, Table = actor })
     binding = GuestInput.actor(state.native, state.seatId)
     if not binding or binding.actor ~= actor or binding.id ~= state.id or binding.load ~= state.load then return false end
     state.actor = actor
-    if restored then players[state.slot] = restored end
   end
   return state.actor ~= nil and binding.actor == state.actor and binding.actor.ObjectId == state.id, state.attachError
 end
@@ -1098,9 +1099,6 @@ end
 
 function Game:UpdateInputOwner()
   if self.session and Session.isAuthority(self.session) then self:EnforceAimMode() end
-  if not self.guestBoonHoldings and self.roomLoad and self.roomLoad.boonClaims then
-    StockBoon.runHoldings(self, rom.game.CurrentRun)
-  end
   HostInput.update(self, rom.data)
   GuestInput.update(self, rom.data)
 end
@@ -1810,7 +1808,6 @@ function Game:OnMap(name)
   -- A repeated notification cannot replace the world already bound to this load.
   if load and load.generation == generation and load.mapState == mapState then return end
   self.map = name
-  StockBoon.runHoldings(self, run)
   self.roomLoad = nil
   if HubRoom.isMap(game, name) then
     self.mapGeneration, self.mapState = generation, mapState
@@ -1971,13 +1968,29 @@ function Game:SeatContextCommand(words)
   elseif verb == "clear" and n == 2 then
     SeatContext.clear(s)
     return reply("OK seatctx clear")
+  elseif verb == "integrity" and (n == 2 or n == 3) then
+    -- Key sets of the primary hero table and each bound guest seat hero (P2).
+    local out = { "OK seatctx integrity" .. tail }
+    local seats = {}
+    for seat in pairs(GuestInput.states(self)) do
+      if n == 2 or tostring(seat) == words[3] then seats[#seats + 1] = seat end
+    end
+    table.sort(seats)
+    for _, seat in ipairs(seats) do
+      local unit = self:BoundGuestUnit(seat)
+      out[#out + 1] = "  seat" .. seat .. (unit and (" hero=" .. tostring(unit.ObjectId)) or " unbound")
+      for _, row in ipairs(unit and SeatContext.integrityRows(self:PrimaryHero(), unit) or {}) do
+        out[#out + 1] = "    " .. row
+      end
+    end
+    return table.concat(out, "\n")
   elseif verb == "representative" and n == 3 then
     local ok, why = SeatContext.setRepresentative(s, words[3])
     if not ok then return reply("ERR seatctx representative " .. tostring(why)) end
     self:RefreshSeatContext()
     return reply("OK seatctx representative " .. words[3])
   end
-  return "ERR usage: seatctx on | off | status | clear | representative lowest-live|<seat>" .. tail
+  return "ERR usage: seatctx on | off | status | clear | integrity [seat] | representative lowest-live|<seat>" .. tail
 end
 
 function Game:Install()
