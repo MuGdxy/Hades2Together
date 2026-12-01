@@ -3,15 +3,19 @@ local Messages = import("protocol/messages.lua")
 local Room = import("protocol/room.lua")
 local Session = import("protocol/session.lua")
 local Tcp = import("net/tcp.lua")
+local View = import("client/view.lua")
 
 local Client = {}
 Client.__index = Client
 
-function Client.connect(socket, port, name, address, background)
+-- view: a client/view.lua state. The client then declares view=2 in hello and
+-- hands snap2/ev2 to it.
+function Client.connect(socket, port, name, address, background, view)
   local hello = Messages.hello(name)
   if not Messages.validHello(hello) then
     return nil, "invalid name"
   end
+  if view then hello.view = View.VERSION end
   local stream, err = Tcp.connect(socket, port, address, background)
   if not stream then
     return nil, err
@@ -21,7 +25,8 @@ function Client.connect(socket, port, name, address, background)
   if stream.closed then
     return nil, stream.closed
   end
-  return setmetatable({ transport = stream, socket = socket, seq = 0, tick = 0 }, Client)
+  if view then View.reset(view) end
+  return setmetatable({ transport = stream, socket = socket, seq = 0, tick = 0, view = view }, Client)
 end
 
 local function records(value, key, fieldType)
@@ -91,6 +96,16 @@ function Client:accept(msg)
     return true
   end
   if msg.t == "hub-quest-result" then return Messages.validHubQuestResult(msg) end
+  if self.view and msg.t == "snap2" then
+    if not View.validSnap2(msg, self.maxPlayers) then return false end
+    local applied = View.snapshot(self.view, msg, self.socket.gettime())
+    if applied then self.tick = math.max(self.tick, msg.tick) end
+    return applied
+  end
+  if self.view and msg.t == "ev2" then
+    if not View.validEv2(msg, self.maxPlayers) then return false end
+    return View.events(self.view, msg)
+  end
   if msg.t == "snap" and Messages.validTick(msg.tick)
     and validHeroes(msg.heroes, self.maxPlayers) and records(msg.enemies, "id", "number")
     and (msg.room == nil or Room.valid(msg.room, self.maxPlayers) and Messages.validHubRows(msg.room)) then

@@ -197,6 +197,17 @@ if ($Command -and $Command.Count -gt 0) {
         }
         exit 0
     }
+    if ($head -ceq 'view') {
+        # Test-only: guest view replay, status and capture (tools/trace, docs/guest-view.md).
+        try {
+            . "$PSScriptRoot/trace/view.ps1"
+            Invoke-ViewAction @($Command | Select-Object -Skip 1) | ConvertTo-Json -Depth 8
+        } catch {
+            Write-Error $_.Exception.Message
+            exit 2
+        }
+        exit 0
+    }
     if ($head -ceq 'stage') {
         try {
             if ($Command.Count -lt 2) { throw 'Use h2t.ps1 stage help.' }
@@ -239,7 +250,8 @@ if ($Command -and $Command.Count -gt 0) {
         Write-Output "boon <seat> <room/reward/round> <option>"
         Write-Output "env kill-all dispatches stock deaths to current hostiles on the local authority. Read the game receipt with status."
         Write-Output 'stage help lists the isolated stage commands.'
-        Write-Output 'dual prepare [Setup.exe] | start | status | stop | input <x> <y> [seconds] | rtt [count] (test-only two-instance probe, docs/dual-instance.md)'
+        Write-Output 'dual prepare [Setup.exe] [map=<Map>] [guestview] | start [guest] | status | stop | input <x> <y> [seconds] | rtt [count] (test-only two-instance probe, docs/dual-instance.md)'
+        Write-Output 'view synth <out> [options] | replay <trace> | stop | status | capture <label> | check <trace> | anim <k> <clip> [Key=Value ...] | key <keys> [seconds] (test-only guest view, docs/guest-view.md)'
         Write-Output 'campaign help lists the automated four-player campaign and reports.'
         Write-Output 'profile create <name> [<seat1> <seat2> <seat3> <seat4>] | import <new-name> <checkpoint.0|checkpoint.1> | open <name> | status <name> | stop <name>'
         Write-Output "player remove <slot|name> marks the seat offline. Use player add <same name> to reconnect."
@@ -342,6 +354,7 @@ $assets = @{
     '/stages.js' = @('stages.js', 'text/javascript')
     '/profile.js' = @('profile.js', 'text/javascript')
     '/dual.js' = @('dual.js', 'text/javascript')
+    '/view.js' = @('view.js', 'text/javascript')
     '/stages.css' = @('stages.css', 'text/css')
 }
 
@@ -485,6 +498,42 @@ function Send-DualResponse($Context, [string]$Address) {
     }
 }
 
+# Test-only guest view (tools/trace): GET /api/view reads status,
+# POST /api/view/action?op=replay&trace=<path> | op=capture&label=<label> runs the CLI backend.
+function Send-ViewResponse($Context, [string]$Address) {
+    $request = $Context.Request
+    $method = if ($request.Url.AbsolutePath -ceq '/api/view/action') { 'POST' } else { 'GET' }
+    if ($request.HttpMethod -cne $method) {
+        $Context.Response.Headers['Allow'] = $method
+        Write-Response $Context 405 'text/plain' "ERR $method required"
+        return
+    }
+    if (($request.Headers['Origin'] -and $request.Headers['Origin'] -cne $Address) -or
+        $request.Headers['Sec-Fetch-Site'] -eq 'cross-site') {
+        Write-Response $Context 403 'text/plain' 'ERR local page required'
+        return
+    }
+    try {
+        $query = Get-WebQuery $request.Url
+        if ($null -eq $query -or $request.HasEntityBody) { throw 'Invalid view arguments.' }
+        . "$PSScriptRoot/trace/view.ps1"
+        if ($method -ceq 'POST') {
+            if ($query.op -ceq 'replay' -and $query.Count -eq 2 -and $query.trace -and $query.trace -notmatch '[\x00-\x1F]') {
+                $result = Invoke-ViewAction @('replay', $query.trace)
+            } elseif ($query.op -ceq 'capture' -and $query.Count -eq 2 -and $query.label -cmatch '\A[A-Za-z0-9_-]{1,40}\z') {
+                $result = Invoke-ViewAction @('capture', $query.label)
+            } else { throw 'Use op=replay&trace=<path> or op=capture&label=<label>.' }
+        } elseif ($query.Count -eq 0) {
+            $result = Invoke-ViewAction @('status')
+        } else {
+            throw 'Status takes no arguments.'
+        }
+        Write-Response $Context 200 'application/json' ($result | ConvertTo-Json -Depth 8 -Compress)
+    } catch {
+        Write-Response $Context 400 'application/json' (@{ error = $_.Exception.Message } | ConvertTo-Json -Compress)
+    }
+}
+
 $listener = New-Object System.Net.HttpListener
 $address = "http://127.0.0.1:$Port"
 $listener.Prefixes.Add("$address/")
@@ -500,6 +549,8 @@ try {
                 Send-StageResponse $context $address
             } elseif ($path -cin @('/api/dual', '/api/dual/action')) {
                 Send-DualResponse $context $address
+            } elseif ($path -cin @('/api/view', '/api/view/action')) {
+                Send-ViewResponse $context $address
             } elseif ($path -cin @('/api/profile', '/api/profile/action')) {
                 Send-PrivateProfileResponse $context $address
             } elseif ($path -in '/api/player/add', '/api/player/remove', '/api/input', '/api/enter', '/api/play', '/api/boon', '/api/env/kill-all') {

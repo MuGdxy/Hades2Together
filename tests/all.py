@@ -108,6 +108,15 @@ MANIFEST: list[Test] = [
     lua("hub_party", "seats", label="lua/hub_party seats", needs=("luasocket",)),
     lua("hub_party", "reconnect", label="lua/hub_party reconnect", needs=("luasocket",)),
     lua("local_input"),
+    lua("guest_view"),
+    Test(
+        "lua/guest_trace",
+        "offline",
+        [
+            ["{py}", "tools/trace/trace.py", "synth", "{tmp}", "--origin", "1000,800", "--door-id", "557401"],
+            [LUA, "tests/guest_trace.lua", "{tmp}"],
+        ],
+    ),
     lua("world_night"),
     lua("stage_player_defeat"),
     lua("read_actors", label="lua/read_actors (repo only)"),

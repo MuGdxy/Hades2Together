@@ -20,6 +20,15 @@ local nextSnapshot = 0
 local nextObserverStatus = 0
 local nextHudUpdate = 0
 local hudError
+-- Guest view (config.guestView on a play client). The gate state outlives a
+-- hot reload: it holds the stock originals the gate replaced.
+local gateState
+local nextViewStatus = 0
+local viewError
+
+local function guestView()
+  return config.guestView == true and config.role == "play" and not config.observerSnapshots
+end
 
 local function candidateRuntime()
   local env = setmetatable({}, { __index = pluginEnv })
@@ -69,6 +78,16 @@ local function candidateRuntime()
     candidate.BoonMenu = env.import("client/boon_menu.lua")
     assert(type(candidate.BoonMenu.draw) == "function", "client/boon_menu.lua is missing draw")
   end
+  if guestView() then
+    candidate.Gate = env.import("hack/guest_gate.lua")
+    candidate.View = env.import("client/view.lua")
+    for _, method in ipairs({ "new", "install", "uninstall", "lines" }) do
+      assert(type(candidate.Gate[method]) == "function", "hack/guest_gate.lua is missing " .. method)
+    end
+    for _, method in ipairs({ "update", "publish" }) do
+      assert(type(candidate.View[method]) == "function", "client/view.lua is missing " .. method)
+    end
+  end
   if config.observerSnapshots or config.role == "play" then
     local ok, status = pcall(envyImport, "dev/observer_status.lua", env)
     if ok and type(status) == "table" and type(status.publish) == "function" then
@@ -98,7 +117,10 @@ local function updateHud(now, hostSnapshot)
   nextHudUpdate = now + 0.05
   local state = gameState.nameplates or {}
   gameState.nameplates = state
-  if playerClient then
+  if playerClient and playerClient.view then
+    -- Puppets replace the nameplate replicas; erase any left from before.
+    active.Nameplates.update(state, g, nil, {}, playerClient.seat, gameState:HeroId())
+  elseif playerClient then
     local snap = playerClient.snapshot
     local room = g.CurrentHubRoom or (g.CurrentRun and g.CurrentRun.CurrentRoom)
     playerClient.nameplates = state
@@ -163,6 +185,21 @@ local function frame()
   local ok, reason = pcall(updateHud, now, hostSnapshot)
   if not ok and reason ~= hudError then rom.log.warning("[Hades2Together] nameplates: " .. tostring(reason)) end
   hudError = not ok and reason or nil
+  if playerClient and playerClient.view and active.View then
+    local g = rom.game
+    local room = g.CurrentRun and g.CurrentRun.CurrentRoom
+    local updated, reason = pcall(active.View.update, playerClient.view, g, now, playerClient.seat,
+      gameState:HeroId(), room and room.Name)
+    if not updated and reason ~= viewError then rom.log.warning("[Hades2Together] guest view: " .. tostring(reason)) end
+    viewError = not updated and reason or nil
+    if now >= nextViewStatus then
+      nextViewStatus = now + 0.25
+      local extra = { "connection=" .. tostring(playerClient.connection) .. " seat=" .. tostring(playerClient.seat) }
+      if viewError then extra[#extra + 1] = "viewError=" .. tostring(viewError):gsub("%c", " "):sub(1, 200) end
+      pcall(active.View.publish, (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\view-status.txt",
+        playerClient.view, g, active.Gate, gateState, extra)
+    end
+  end
   if playerClient and now >= nextObserverStatus then
     nextObserverStatus = now + 0.25
     publishObserverStatus(playerClient.snapshot, playerClient)
@@ -223,9 +260,21 @@ local function startObserver()
   rom.log.info("[Hades2Together] observing on 127.0.0.1:" .. observer:port())
 end
 
+-- Restores the stock functions of the previous gate module, then (guest view
+-- on) installs the candidate's wrappers on the same state.
+local function armGate(previous, candidate)
+  if gateState and previous and previous.Gate then previous.Gate.uninstall(gateState, rom.game) end
+  if not (candidate.Gate and guestView()) then return end
+  gateState = gateState or candidate.Gate.new()
+  gateState.report = function(text) rom.log.info("[H2T-gate] " .. text) end
+  candidate.Gate.install(gateState, rom.game, "load")
+end
+
 function Reload.load()
   local ok, candidate, newControl, newGame, slot = pcall(prepare)
   if ok then
+    local armed, armError = pcall(armGate, active, candidate)
+    if not armed then rom.log.warning("[Hades2Together] guest gate failed: " .. tostring(armError)) end
     if gameState then
       -- OnAnyLoad still owns a callback with this instance as its receiver.
       setmetatable(gameState, { __index = candidate.Game })
@@ -259,6 +308,13 @@ function Reload.load()
       end)
     end
     if config.observerSnapshots or control then gameState:Install() end
+    if gateState then
+      -- Wrap each stock target as soon as its script defines it, so StartRoom
+      -- is replaced before OnAnyLoad first calls it.
+      rom.on_import.post(function(path)
+        if gateState.installed and active.Gate then active.Gate.install(gateState, rom.game, path) end
+      end)
+    end
     if config.playerPort and not config.observerSnapshots then
       local started, err = pcall(startPlayers)
       if not started then rom.log.warning("[Hades2Together] player network startup failed: " .. tostring(err)) end

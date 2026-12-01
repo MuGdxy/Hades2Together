@@ -1,11 +1,14 @@
 local Connection = import("client/connection.lua")
+local View = import("client/view.lua")
 
 local Play = {}
 Play.__index = Play
 
 function Play.new(socket, config, report)
+  -- config.guestView: present snap2/ev2 with puppets (client/view.lua).
   return setmetatable({ socket = socket, config = config, retryAt = 0,
-    connection = "connecting", sentSeq = 0, report = report }, Play)
+    connection = "connecting", sentSeq = 0, report = report,
+    view = config.guestView and View.new() or nil }, Play)
 end
 
 function Play:step(game, menuOpen)
@@ -15,7 +18,7 @@ function Play:step(game, menuOpen)
   if not self.client then
     self.reason = nil
     self.client, failure = Connection.connect(self.socket, self.config.playerPort,
-      self.config.playerName, self.config.serverAddress, true)
+      self.config.playerName, self.config.serverAddress, true, self.view)
     self.connection, self.welcomeBy = "connecting", now + 4
   end
   if self.client then

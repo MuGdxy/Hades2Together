@@ -7,7 +7,10 @@ param(
     [Parameter(Mandatory)][string]$SetupExe,
     [string]$GameRoot = 'C:\Program Files (x86)\Steam\steamapps\common\Hades II',
     [ValidatePattern('\A[A-Za-z0-9_]+\z')][string]$Map = 'F_Reprieve01',
-    [int]$PlayerPort = 27780
+    [int]$PlayerPort = 27780,
+    # Guest view v2 (docs/guest-view.md): the guest config sets guestView = true
+    # and its play.lua also gets tools/trace/view-probe.lua.
+    [switch]$GuestView
 )
 $ErrorActionPreference = 'Stop'
 $LoaderHash = '0DCDA10241F337ADA6B41E9EE5E9AD1D30D4F03795386B388A8EBB24D8A6A6FB'  # v0.0.2 Ship/d3d12.dll
@@ -88,11 +91,17 @@ foreach ($name in $roles.Keys) {
     $plugin = "$plugins/MuGdxy-Hades2Together"
     Copy-Item -LiteralPath "$repo/src" -Destination $plugin -Recurse
     $config = "local config = (function()`n$defaults`nend)()`nconfig.role = `"$($spec.Role)`"`nconfig.playerName = `"$($spec.Name)`"`n" +
-        "config.playerPort = $PlayerPort`nconfig.bindAddress = `"127.0.0.1`"`nconfig.serverAddress = `"127.0.0.1`"`nreturn config`n"
+        "config.playerPort = $PlayerPort`nconfig.bindAddress = `"127.0.0.1`"`nconfig.serverAddress = `"127.0.0.1`"`n"
+    if ($GuestView -and $name -eq 'guest') { $config += "config.guestView = true`n" }
+    $config += "return config`n"
     [IO.File]::WriteAllText("$plugin/config.lua", $config, $utf8)
     $probeFile = "$plugin/$($spec.Probe)"
     $snippet = [IO.File]::ReadAllText("$PSScriptRoot/$($spec.Snippet)")
     $text = Replace-Once ([IO.File]::ReadAllText($probeFile)) $spec.Anchor ($snippet.Replace('$', '$$') + "`n" + '$0') "$($spec.Probe) return"
+    if ($GuestView -and $name -eq 'guest') {
+        $viewProbe = [IO.File]::ReadAllText("$repo/tools/trace/view-probe.lua")
+        $text = Replace-Once $text $spec.Anchor ($viewProbe.Replace('$', '$$') + "`n" + '$0') 'client/play.lua return (view probe)'
+    }
     [IO.File]::WriteAllText($probeFile, $text, $utf8)
     $heartbeat = (New-Item -ItemType Directory "$plugins/H2T-DualProbe").FullName
     Copy-Item "$PSScriptRoot/heartbeat/main.lua", "$PSScriptRoot/heartbeat/manifest.json" $heartbeat
@@ -100,7 +109,7 @@ foreach ($name in $roles.Keys) {
 }
 $archive.Dispose()
 $prepared = [ordered]@{
-    Root = $root; Map = $Map; Endpoint = "127.0.0.1:$PlayerPort"; LoaderSha256 = $LoaderHash
+    Root = $root; Map = $Map; GuestView = [bool]$GuestView; Endpoint = "127.0.0.1:$PlayerPort"; LoaderSha256 = $LoaderHash
     SetupSha256 = (Get-FileHash -LiteralPath $SetupExe).Hash
     Authority = "$root\authority"; Guest = "$root\guest"
 }
