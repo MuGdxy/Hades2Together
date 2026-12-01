@@ -32,6 +32,8 @@ local function fixture()
     ConfigOptionCache = { DamageTakenMultiplier = 1 },
     SessionState = { MapLoads = 1 }, SessionMapState = { DeferredObstacleInitializationFinished = true },
     HubRoomData = { Hub_Main = {} },
+    -- heldBoons lists traits offered by a GodLoot pool.
+    LootData = { PoseidonUpgrade = { GodLoot = true, PriorityUpgrades = { "PoseidonWeaponBoon" } } },
     IdExists = function() return true end,
     IsAlive = function(args)
       if args.Id == hero.ObjectId then return hero.Health > 0 end

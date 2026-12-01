@@ -342,6 +342,8 @@ update = function(view, g, now, seat, heroId, localRoom, names)
     return newest.room.name
   end
   view.roomMismatch = nil
+  -- Room-entry barrier (D036): the local map matches this authority room instance.
+  if view.onRoom then view.onRoom(newest.room.inst, newest.room.name, g) end
   -- The local map is already the newest one while the render time is still
   -- in an earlier room: nothing to draw yet and nothing to follow.
   if a.room.name ~= newest.room.name or a.room.inst ~= b.room.inst then

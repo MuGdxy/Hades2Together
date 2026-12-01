@@ -198,6 +198,16 @@ async function refresh() {
       view.sent && "本机已发送序号 " + view.sent,
       view.reason
     ].filter(Boolean).join(" · ");
+    // Room-entry barrier (D036): the authority's roomSync line, read-only.
+    const syncLine = status.split(/\r?\n/).find((line) => line.startsWith("roomSync "));
+    $("roomSync").hidden = !syncLine;
+    if (syncLine) {
+      const sync = fields(syncLine.slice("roomSync ".length));
+      $("roomSync").textContent = ["进房同步 " + (sync.phase === "waiting" ? "等待访客" : "运行中"),
+        "inst " + sync.inst, sync.room, "就绪 " + sync.ready, "等待 " + sync.wait,
+        "开始 " + sync.startedAt, "放行 " + sync.releasedAt,
+        sync.timedOut === "true" ? "超时，缺席 " + sync.missing : "未超时"].join(" · ");
+    }
     $("receipts").textContent = view.receipts.join("\n") || "—";
     $("raw").textContent = status;
     if (changed) renderPlayers(view);

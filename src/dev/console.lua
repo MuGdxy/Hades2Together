@@ -78,7 +78,7 @@ local function submitSample(words, submitInput, maxPlayers)
   return "OK input " .. seat
 end
 
-function Console.execute(console, line, submitInput, submitBoon, killAll, prepareScene, hubAction)
+function Console.execute(console, line, submitInput, submitBoon, killAll, prepareScene, hubAction, rewardAction)
   if type(line) ~= "string" then
     return "ERR empty"
   end
@@ -97,7 +97,8 @@ function Console.execute(console, line, submitInput, submitBoon, killAll, prepar
   if head == "help" then
     return "OK commands: help | status | players | player add [name] | player remove <slot|name> | enter [map] | play"
       .. " | env kill-all | env enemy <type> <count> <hp> | env boon <seed> <pool> | env door <id>"
-      .. " | boon <seat> <room/reward/round> <option> | input <seat> <moveX> <moveY> [action ...]; V" .. Actions.VERSION .. " actions: " .. Actions.names()
+      .. " | reward list <seat> | reward take <seat> <rewardId> | reward choose <seat> <option>"
+      .. " | boon <seat> <room/reward/round> <option> (scoped form of reward choose) | input <seat> <moveX> <moveY> [action ...]; V" .. Actions.VERSION .. " actions: " .. Actions.names()
       .. "; player remove marks the seat offline; player add with the same name reconnects it"
   end
 
@@ -130,6 +131,12 @@ function Console.execute(console, line, submitInput, submitBoon, killAll, prepar
     return "OK env kill-all accepted request=" .. request
   end
 
+  if head == "reward" then
+    if not Session.isAuthority(session) or not rewardAction then return "ERR reward requires local authority" end
+    return rewardAction(words)
+  end
+
+  -- Scoped form of "reward choose": both end in Game:ClaimBoon.
   if head == "boon" then
     if not Session.isAuthority(session) or not submitBoon then return "ERR boon requires local authority" end
     local seat = tonumber((words[2] or ""):match("^[1-9]%d*$") or "")

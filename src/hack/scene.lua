@@ -26,8 +26,9 @@ local function parse(verb, words)
     return nil, "expected-Brawler-Guard-Mage-count-1..8-hp-1..1000000"
   elseif verb == "boon" and #words == 5 then
     local seed = decimal(words[3], 0, maxId)
-    if seed and words[4] == "PoseidonUpgrade" then return { seed = seed, pool = words[4] }, generation end
-    return nil, "expected-seed-0..2147483647-PoseidonUpgrade"
+    -- Any GodLoot pool name; boon() checks it against the stock LootData.
+    if seed and #words[4] <= 128 and words[4]:match("^[%a][%w_]*$") then return { seed = seed, pool = words[4] }, generation end
+    return nil, "expected-seed-0..2147483647-LootData-boon-name"
   elseif verb == "door" and #words == 4 then
     local id = decimal(words[3], 1, maxId)
     if id then return { object = id }, generation end
@@ -189,7 +190,9 @@ local function boon(game, g, request, world)
   if not pointValid(game, g, point) or map.RewardPointsUsed[point] then
     return "no-valid-unused-loot-point"
   end
-  if not g.IsGameStateEligible(g.LootData[request.pool], g.LootData[request.pool].GameStateRequirements) then
+  local pool = g.LootData[request.pool]
+  if type(pool) ~= "table" or pool.GodLoot ~= true then return "not-a-stock-boon-pool" end
+  if not g.IsGameStateEligible(pool, pool.GameStateRequirements) then
     return "stock-pool-ineligible"
   end
   local source, reason = createSeededLoot(g, world, game.hostSeat, request, point)

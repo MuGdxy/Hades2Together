@@ -56,6 +56,8 @@ function Server.live(socket, port, game, address, stagePlayerSeats)
   local server, err = listen(socket, port, game.session, address)
   if server then
     server.game = game
+    -- Room-entry barrier (D036): the held StartRoom polls on this clock.
+    game.roomSyncClock = server.clock
     server.stagePlayerSeats = stagePlayerSeats
     server.readActors = function() return game:ReadActors(true) end
     server.tick = 0
@@ -142,7 +144,16 @@ local function ownsSeat(server, peer)
     and (slot.connectionGeneration or 1) == peer.generation
 end
 
-local function acceptRequest(server, peer, msg, maxPlayers)
+-- roomReady counts at arrival (D036); it never enters the input queue.
+local function roomReady(server, peer, msg, now)
+  if not server.game or type(server.game.RoomSyncReady) ~= "function" then return reject(peer, "roomReady unavailable") end
+  if peer.view ~= Messages.VIEW then return reject(peer, "roomReady requires view 2") end
+  if not Messages.validRoomReady(msg) then return reject(peer, "invalid roomReady") end
+  server.game:RoomSyncReady(peer.playerId, msg.inst, now)
+end
+
+local function acceptRequest(server, peer, msg, maxPlayers, now)
+  if msg.t == "roomReady" then return roomReady(server, peer, msg, now) end
   if #peer.pending >= Tcp.MAX_MESSAGES then return reject(peer, "input queue full") end
   if msg.t == "wallet" or msg.t == "hub-quest" then
     if not server.game then return reject(peer, "Crossroads action unavailable") end
@@ -216,7 +227,7 @@ function Server:poll()
       elseif self.readActors and not self.game then
         reject(peer, "observer connection is read-only")
       else
-        acceptRequest(self, peer, item.msg, maxPlayers)
+        acceptRequest(self, peer, item.msg, maxPlayers, now)
       end
     end
     stream:flush()
@@ -248,13 +259,42 @@ local function solve(server)
   return Authority.step(server.authority, inputs)
 end
 
+-- Seats that hold the room-entry barrier: connected player connections that
+-- own their seat and declared view = 2. Watch, view-less and offline seats do not.
+function Server:roomSyncSeats()
+  local seats, seen = {}, {}
+  for _, peer in ipairs(self.peers) do
+    if peer.playerId and not peer.watch and peer.view == Messages.VIEW and not peer.stream.closing
+      and not peer.stream.closed and ownsSeat(self, peer) and not seen[peer.playerId] then
+      seen[peer.playerId] = true
+      seats[#seats + 1] = peer.playerId
+    end
+  end
+  table.sort(seats)
+  return seats
+end
+
+local function updateRoomSync(server, roomId, heroes)
+  local game = server.game
+  if game and type(game.UpdateRoomSync) == "function" then
+    local present = {}
+    for _, hero in ipairs(heroes or {}) do
+      if hero.playerId then present[hero.playerId] = true end
+    end
+    game:UpdateRoomSync(server:roomSyncSeats(), server.clock(), server.tick, roomId, present)
+  end
+end
+
 -- Poll alone during setup. Begin stepping when the authority starts the encounter.
 function Server:step(inputTick)
   local ok, err = self:poll()
   if not ok then
     return nil, err
   end
-  if self.game and #self.peers == 0 then return { commands = {} } end
+  if self.game and #self.peers == 0 then
+    updateRoomSync(self, nil)
+    return { commands = {} }
+  end
   local result
   if self.readActors then
     if self.game then
@@ -289,6 +329,7 @@ function Server:step(inputTick)
     assert(actors.room == nil or Room.valid(actors.room, Session.capacity(self.session)),
       "invalid observed room projection")
     self.tick = self.tick + 1
+    updateRoomSync(self, actors.room and actors.room.id, actors.heroes)
     result = { snapshot = Messages.snapshot(self.tick, actors.heroes, actors.enemies, actors.room), commands = {} }
     if self.game then result.view = self:viewFrames(actors) end
   else

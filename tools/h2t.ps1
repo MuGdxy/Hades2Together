@@ -8,6 +8,9 @@
 #   .\tools\h2t.ps1 player remove 2
 #   .\tools\h2t.ps1 enter
 #   .\tools\h2t.ps1 env kill-all
+#   .\tools\h2t.ps1 reward list 1
+#   .\tools\h2t.ps1 reward take 1 2000128
+#   .\tools\h2t.ps1 reward choose 1 ApolloWeaponBoon
 #   .\tools\h2t.ps1 input 1 0 0 Attack1
 #   .\tools\h2t.ps1 help
 #   .\tools\h2t.ps1 status
@@ -67,6 +70,48 @@ function Get-BoonCommand([string]$Seat, [string]$Opportunity, [string]$Option) {
         if ($id -cnotmatch '\A[1-9][0-9]{0,15}\z' -or [long]$id -gt 9007199254740991) { return }
     }
     return "boon $Seat $Opportunity $Option"
+}
+
+# reward list <seat> | take <seat> <rewardId> | choose <seat> <option> (D037).
+function Get-RewardCommand([string[]]$Words) {
+    if ($Words.Count -lt 2 -or $Words[1] -cnotmatch '\A[1-9][0-9]{0,15}\z') { return }
+    if ($Words[0] -ceq 'list' -and $Words.Count -eq 2) { return "reward list $($Words[1])" }
+    if ($Words[0] -cin @('take', 'choose') -and $Words.Count -eq 3 -and $Words[2] -cmatch '\A[A-Za-z0-9_]{1,128}\z') {
+        return "reward $($Words[0]) $($Words[1]) $($Words[2])"
+    }
+}
+
+# Queue one reward command with a request token and wait for the game's reply
+# in status.txt: the OK/ERR line carrying the token and its indented rows.
+function Invoke-RewardCommand([string]$Line, [int]$TimeoutSeconds = 15) {
+    $req = [Guid]::NewGuid().ToString('N').Substring(0, 12)
+    Add-ControlCommand "$Line req=$req"
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 100
+        $text = ''
+        try { $text = [IO.File]::ReadAllText($statusPath) } catch [IO.IOException] { continue }
+        $lines = $text -split "\r?\n"
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -cmatch "\A(OK|ERR) .* req=$req\z") {
+                $ok = $Matches[1] -ceq 'OK'
+                $reply = @($lines[$i])
+                for ($j = $i + 1; $j -lt $lines.Count -and $lines[$j].StartsWith('  '); $j++) { $reply += $lines[$j] }
+                return [pscustomobject]@{ ok = $ok; text = ($reply -join "`n") }
+            }
+        }
+    }
+    return [pscustomobject]@{ ok = $false; text = "ERR queued $Line req=$req; no reply within $TimeoutSeconds s (is the game polling?)" }
+}
+
+# The game rewrites status.txt on every poll; a read can land on a truncated
+# file. Retry briefly before refusing a reward command.
+function Wait-PollingAuthority([int]$Attempts = 20) {
+    for ($i = 0; $i -lt $Attempts; $i++) {
+        if (Test-PollingAuthority (Get-ControlStatus)) { return $true }
+        Start-Sleep -Milliseconds 100
+    }
+    return $false
 }
 
 function Test-PollingAuthority([string]$Snapshot) {
@@ -216,6 +261,17 @@ if ($Command -and $Command.Count -gt 0) {
         }
         exit 0
     }
+    if ($head -ceq 'record') {
+        # Test-only: OBS recording of the dual package windows (tools/media, docs/media.md).
+        try {
+            . "$PSScriptRoot/media/record.ps1"
+            Invoke-RecordAction @($Command | Select-Object -Skip 1) | ConvertTo-Json -Depth 8
+        } catch {
+            Write-Error $_.Exception.Message
+            exit 2
+        }
+        exit 0
+    }
     if ($head -ceq 'view') {
         # Test-only: guest view replay, status and capture (tools/trace, docs/guest-view.md).
         try {
@@ -236,7 +292,7 @@ if ($Command -and $Command.Count -gt 0) {
                 Write-Output 'stage input <id> <seat> <x> <y> [action ...] | claim <id> <seat> <opportunity> <option>'
                 Write-Output 'stage prepare <id> RoomBoundary HandoffBefore|HandoffAfter|HandoffGuestDown|HandoffPrimaryDown'
                 Write-Output 'stage prepare <id> NightBoundary DepartureReady|Departed|Returned'
-                Write-Output 'stage env <id> enemy <type> <count> <hp> | boon <seed> PoseidonUpgrade | door <id>'
+                Write-Output 'stage env <id> enemy <type> <count> <hp> | boon <seed> <GodUpgrade> | door <id>'
                 Write-Output 'stage env <id> handoff [mapGeneration] | kill-all [mapGeneration]'
                 Write-Output 'stage env <id> kill-player <seat> [mapGeneration]'
                 Write-Output 'stage prepare <id> Campaign | stage env <id> campaign <requestId> <mapGeneration> <offeredToken>'
@@ -266,12 +322,13 @@ if ($Command -and $Command.Count -gt 0) {
     if ($head -eq "help" -and $Command.Count -eq 1) {
         if (-not (Get-ReadOnlyMode (Get-ControlStatus))) { Add-ControlCommand "help" }
         Write-Output "input <seat> <moveX> <moveY> [action ...]"
-        Write-Output "boon <seat> <room/reward/round> <option>"
+        Write-Output "reward list <seat> | reward take <seat> <rewardId> | reward choose <seat> <option> (any god's boon or room reward; waits for the game's reply)"
+        Write-Output "boon <seat> <room/reward/round> <option> (obsolete scoped form of reward choose; same backend)"
         Write-Output "env kill-all dispatches stock deaths to current hostiles on the local authority. Read the game receipt with status."
         Write-Output 'stage help lists the isolated stage commands.'
         Write-Output 'trace record <seconds> <out> [seat] | trace info <file> (test-only snapshot v2 recorder; authority needs allowWatch, docs/view-protocol.md)'
         Write-Output 'view synth <out> [options] | replay <trace> | stop | status | capture <label> | check <trace> | anim <k> <clip> [Key=Value ...] (test-only guest view, docs/guest-view.md)'
-        Write-Output 'dual prepare [Setup.exe] [guestview] | start [guest] | status | enter <map> [timeout] | god <seat|all> on|off | stop | input <x> <y> [seconds] [Attack1|Attack2] | rtt [count] (test-only two-instance probe, docs/dual-instance.md)'
+        Write-Output 'dual prepare [Setup.exe] [guestview] | start [guest] | status | enter <map> [timeout] | god <seat|all> on|off | ready normal|drop|delay <s> | stop | input <x> <y> [seconds] [Attack1|Attack2] | rtt [count] (test-only two-instance probe, docs/dual-instance.md)'
         Write-Output 'campaign help lists the automated four-player campaign and reports.'
         Write-Output 'profile create <name> [<seat1> <seat2> <seat3> <seat4>] | import <new-name> <checkpoint.0|checkpoint.1> | open <name> | status <name> | stop <name>'
         Write-Output "player remove <slot|name> marks the seat offline. Use player add <same name> to reconnect."
@@ -307,6 +364,21 @@ if ($Command -and $Command.Count -gt 0) {
         }
         Add-ControlCommand $line
         Write-Output "queued $line"
+        exit 0
+    }
+    if ($head -ceq "reward") {
+        if (-not (Wait-PollingAuthority)) {
+            Write-Error "Reward commands require the local polling authority."
+            exit 2
+        }
+        $line = Get-RewardCommand @($Command | Select-Object -Skip 1)
+        if (-not $line) {
+            Write-Error "usage: h2t.ps1 reward list <seat> | reward take <seat> <rewardId> | reward choose <seat> <option>"
+            exit 2
+        }
+        $reply = Invoke-RewardCommand $line
+        Write-Output $reply.text
+        if (-not $reply.ok) { exit 1 }
         exit 0
     }
     if ($head -eq "input") {
@@ -359,7 +431,7 @@ if ($Command -and $Command.Count -gt 0) {
         Write-Output "queued $line"
         exit 0
     }
-    Write-Error "usage: h2t.ps1 [help | input <seat> <moveX> <moveY> [action ...] | boon <seat> <room/reward/round> <option> | env kill-all | enter [map] | play | status | players | player add [name] | player remove <slot|name>]"
+    Write-Error "usage: h2t.ps1 [help | input <seat> <moveX> <moveY> [action ...] | reward list|take|choose <seat> [id|option] | boon <seat> <room/reward/round> <option> | env kill-all | enter [map] | play | status | players | player add [name] | player remove <slot|name>]"
     exit 2
 }
 
@@ -376,6 +448,8 @@ $assets = @{
     '/dual.js' = @('dual.js', 'text/javascript')
     '/trace.js' = @('trace.js', 'text/javascript')
     '/view.js' = @('view.js', 'text/javascript')
+    '/reward.js' = @('reward.js', 'text/javascript')
+    '/media.js' = @('media.js', 'text/javascript')
     '/stages.css' = @('stages.css', 'text/css')
 }
 
@@ -591,6 +665,43 @@ function Send-ViewResponse($Context, [string]$Address) {
     }
 }
 
+# Test-only OBS recording (tools/media): GET /api/record reads status,
+# POST /api/record/action?op=start&label=<label>&layout=dual|guest|authority | op=stop runs the CLI backend.
+function Send-RecordResponse($Context, [string]$Address) {
+    $request = $Context.Request
+    $method = if ($request.Url.AbsolutePath -ceq '/api/record/action') { 'POST' } else { 'GET' }
+    if ($request.HttpMethod -cne $method) {
+        $Context.Response.Headers['Allow'] = $method
+        Write-Response $Context 405 'text/plain' "ERR $method required"
+        return
+    }
+    if (($request.Headers['Origin'] -and $request.Headers['Origin'] -cne $Address) -or
+        $request.Headers['Sec-Fetch-Site'] -eq 'cross-site') {
+        Write-Response $Context 403 'text/plain' 'ERR local page required'
+        return
+    }
+    try {
+        $query = Get-WebQuery $request.Url
+        if ($null -eq $query -or $request.HasEntityBody) { throw 'Invalid record arguments.' }
+        . "$PSScriptRoot/media/record.ps1"
+        if ($method -ceq 'POST') {
+            if ($query.op -ceq 'start' -and $query.Count -eq 3 -and $query.label -cmatch '\A[A-Za-z0-9_-]{1,40}\z' -and
+                $query.layout -cin 'dual', 'guest', 'authority') {
+                $result = Invoke-RecordAction @('start', $query.label, '--layout', $query.layout)
+            } elseif ($query.op -ceq 'stop' -and $query.Count -eq 1) {
+                $result = Invoke-RecordAction @('stop')
+            } else { throw 'Use op=start&label=<label>&layout=dual|guest|authority or op=stop.' }
+        } elseif ($query.Count -eq 0) {
+            $result = Invoke-RecordAction @('status')
+        } else {
+            throw 'Status takes no arguments.'
+        }
+        Write-Response $Context 200 'application/json' ($result | ConvertTo-Json -Depth 8 -Compress)
+    } catch {
+        Write-Response $Context 400 'application/json' (@{ error = $_.Exception.Message } | ConvertTo-Json -Compress)
+    }
+}
+
 $listener = New-Object System.Net.HttpListener
 $address = "http://127.0.0.1:$Port"
 $listener.Prefixes.Add("$address/")
@@ -610,6 +721,32 @@ try {
                 Send-DualResponse $context $address
             } elseif ($path -cin @('/api/view', '/api/view/action')) {
                 Send-ViewResponse $context $address
+            } elseif ($path -ceq '/api/reward') {
+                # Reward panel: POST /api/reward?op=list|take|choose&seat=<n>[&arg=<rewardId|option>]
+                # runs the same game command as h2t.ps1 reward and returns its reply.
+                $query = Get-WebQuery $request.Url
+                $words = $null
+                if ($query -and $query['op']) {
+                    $words = @([string]$query['op'], [string]$query['seat'])
+                    if ($query['arg']) { $words += [string]$query['arg'] }
+                }
+                $line = if ($words) { Get-RewardCommand $words }
+                if ($request.HttpMethod -ne 'POST') {
+                    $context.Response.Headers['Allow'] = 'POST'
+                    Write-Response $context 405 'text/plain' "ERR POST required`n"
+                } elseif (($request.Headers['Origin'] -and $request.Headers['Origin'] -cne $address) -or
+                          $request.Headers['Sec-Fetch-Site'] -eq 'cross-site') {
+                    Write-Response $context 403 'text/plain' "ERR local page required`n"
+                } elseif (-not (Wait-PollingAuthority)) {
+                    Write-Response $context 409 'text/plain' "ERR local polling authority required`n"
+                } elseif (-not $line) {
+                    Write-Response $context 400 'text/plain' "ERR invalid command arguments`n"
+                } else {
+                    $reply = Invoke-RewardCommand $line
+                    Write-Response $context 200 'text/plain' ($reply.text + "`n")
+                }
+            } elseif ($path -cin @('/api/record', '/api/record/action')) {
+                Send-RecordResponse $context $address
             } elseif ($path -cin @('/api/profile', '/api/profile/action')) {
                 Send-PrivateProfileResponse $context $address
             } elseif ($path -in '/api/player/add', '/api/player/remove', '/api/input', '/api/enter', '/api/play', '/api/boon', '/api/env/kill-all') {

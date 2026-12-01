@@ -9,6 +9,7 @@
 
 local Codec = import("protocol/codec.lua")
 local Messages = import("protocol/messages.lua")
+local RoomSync = import("authority/room_sync.lua")
 
 local WorldView = {}
 
@@ -404,8 +405,9 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
   if room and stockId(room.id) and resourceName(room.name) then
     if s.keys.inst ~= room.id then resetRoom(s, room.id) end
     local encounter = room.encounter
+    local sync, wait = RoomSync.view(game.roomSync, room.id)
     view = { name = room.name, inst = room.id, exits = room.exitsUnlocked == true,
-      combat = type(encounter) == "table" and encounter.completed == false }
+      combat = type(encounter) == "table" and encounter.completed == false, sync = sync, wait = wait }
     local seen = {}
     local function add(e, id)
       ents[#ents + 1] = e

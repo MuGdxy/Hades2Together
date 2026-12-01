@@ -11,7 +11,9 @@
   <script src="/profile.js" defer></script>
   <script src="/dual.js" defer></script>
   <script src="/view.js" defer></script>
+  <script src="/media.js" defer></script>
   <script src="/trace.js" defer></script>
+  <script src="/reward.js" defer></script>
 </head>
 <body>
   <header>
@@ -64,6 +66,21 @@
       </div>
       <pre id="viewStatus" role="status" hidden></pre>
     </details>
+    <details class="panel" id="recordPanel">
+      <summary>录制（OBS，测试工具）</summary>
+      <div class="input">
+        <input id="recordLabel" type="text" value="demo" maxlength="40" aria-label="录制标签">
+        <select id="recordLayout" aria-label="布局">
+          <option value="dual">双窗口（左权威、右访客）</option>
+          <option value="guest">只录访客</option>
+          <option value="authority">只录权威</option>
+        </select>
+        <button type="button" data-op="start">开始</button>
+        <button type="button" data-op="stop">停止</button>
+        <button type="button" data-op="status" class="quiet">状态</button>
+      </div>
+      <pre id="recordStatus" role="status" hidden></pre>
+    </details>
     <details class="panel" id="tracePanel">
       <summary>快照 v2 轨迹（测试工具）</summary>
       <div class="input">
@@ -74,6 +91,17 @@
       </div>
       <pre id="traceStatus" role="status" hidden></pre>
     </details>
+    <details class="panel" id="rewardPanel">
+      <summary>奖励（拾取与祝福选择）</summary>
+      <div class="input">
+        <label>席位 <input id="rewardSeat" type="number" min="1" max="16" value="1"></label>
+        <label>奖励 id / 选项 <input id="rewardArg" type="text" maxlength="128" placeholder="2000128 或 ApolloWeaponBoon"></label>
+        <button type="button" data-op="list">列出</button>
+        <button type="button" data-op="take">拾取</button>
+        <button type="button" data-op="choose">选择</button>
+      </div>
+      <pre id="rewardStatus" role="status" hidden></pre>
+    </details>
     <section id="live">
       <div class="summary">
         <div><span>当前模式</span><strong id="mode">等待读取</strong></div>
@@ -81,6 +109,7 @@
         <div><span>状态文件最后更新</span><strong id="updated">—</strong></div>
       </div>
       <p id="connection" hidden></p>
+      <p id="roomSync" hidden></p>
       <p id="liveError" role="status" hidden></p>
       <section class="panel">
         <div class="panel-heading">

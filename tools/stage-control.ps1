@@ -609,8 +609,9 @@ function Get-StageEnvLine([string[]]$Words, $View, [string]$ExpectedGeneration, 
         }
         'boon' {
             if ($Words.Count -eq 3 -and $Words[1] -cmatch '\A(0|[1-9][0-9]{0,9})\z' -and
-                [long]$Words[1] -le 2147483647 -and $Words[2] -ceq 'PoseidonUpgrade') {
-                "env boon $($Words[1]) PoseidonUpgrade"
+                [long]$Words[1] -le 2147483647 -and $Words[2] -cmatch '\A[A-Za-z][A-Za-z0-9_]{0,127}\z') {
+                # Any stock GodLoot pool (ApolloUpgrade, PoseidonUpgrade, ...); the game checks LootData.
+                "env boon $($Words[1]) $($Words[2])"
             }
         }
         'door' {
@@ -619,7 +620,7 @@ function Get-StageEnvLine([string[]]$Words, $View, [string]$ExpectedGeneration, 
         }
     }
     if (-not $line) {
-        throw 'Use enemy <Brawler|Guard|Mage> <1..8> <1..1000000>, boon <0..2147483647> PoseidonUpgrade, door <object ID> or kill-all.'
+        throw 'Use enemy <Brawler|Guard|Mage> <1..8> <1..1000000>, boon <0..2147483647> <GodUpgrade, e.g. ApolloUpgrade>, door <object ID> or kill-all.'
     }
     $variant = @{ enemy = 'Combat'; boon = 'BoonReady'; door = 'DoorReady' }[$verb]
     if ($View.preset -cne 'F_Combat01' -or $View.summary.map -cne 'F_Combat01' -or

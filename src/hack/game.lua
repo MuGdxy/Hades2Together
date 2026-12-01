@@ -13,6 +13,7 @@ local HubWallet = import("hack/hub_wallet.lua")
 local HubWalletGift = import("hack/hub_wallet_gift.lua")
 local Boon = import("gameplay/boon.lua")
 local StockBoon = import("hack/stock_boon.lua")
+local StockReward = import("hack/stock_reward.lua")
 local StockQuest = import("hack/stock_quest.lua")
 local Actions = import("protocol/actions.lua")
 local Input = import("client/input.lua")
@@ -22,6 +23,7 @@ local Session = import("protocol/session.lua")
 local Scene = import("hack/scene.lua")
 local Profile = import("hack/crossroads_profile.lua")
 local WorldView = import("hack/world_view.lua")
+local RoomSync = import("authority/room_sync.lua")
 
 assert(HubRoom.name == "Hub_Main" and type(HubRoom.install) == "function"
   and type(HubRoom.adopt) == "function" and type(HubRoom.observe) == "function"
@@ -39,6 +41,11 @@ local Game = { hostSeat = 1 } -- Default for instances retained across plugin re
 local UNSUPPORTED = "unsupported"
 Game.ObserveTraitGrant = StockBoon.onGrant
 Game.GrantGuestBoon = StockBoon.grantGuest
+-- Reward CLI / control page backend (D037); boon choices end in Game:ClaimBoon.
+Game.RewardList = StockReward.list
+Game.RewardTake = StockReward.take
+Game.RewardChoose = StockReward.choose
+Game.RewardCommand = StockReward.command
 Game.ApplyGuestSplash = GuestSplash.apply
 Game.PrepareScene = Scene.submit
 Game.SceneReceipts = Scene.receipts
@@ -355,7 +362,7 @@ local function readRoom(self, game, room, rewardsOnly, includeQuestWallet)
         offerId = load.offerSerial
         load.offers[reward] = offerId
       end
-      if reward.Name == "PoseidonUpgrade" and game.LootObjects and game.LootObjects[reward.ObjectId] == reward then
+      if StockBoon.isBoonLoot(game, reward) and game.LootObjects and game.LootObjects[reward.ObjectId] == reward then
         if not load.boonOffer or load.boonOffer.source ~= reward or load.boonOffer.encounter ~= encounter then
           load.boonOffer = { source = reward, objectId = reward.ObjectId, encounter = encounter,
             id = offerId, encounterId = id, point = encounter.Name ~= "HealthRestore" and point or nil,
@@ -1021,6 +1028,87 @@ function Game:ViewEvents()
   return WorldView.drain(self)
 end
 
+-- Room-entry barrier (D036, authority/room_sync.lua). State lives on this
+-- persistent instance and survives a Lua reload.
+function Game:RoomSync()
+  self.roomSync = self.roomSync or RoomSync.new()
+  return self.roomSync
+end
+
+-- The player server, once per step: required = seats that must report
+-- roomReady, roomId = the room instance it read this step (or nil).
+function Game:UpdateRoomSync(required, now, tick, roomId, present)
+  local sync = self:RoomSync()
+  local active = sync.phase == "waiting" and sync.room and self:ActiveRoom(rom.game)
+  -- The held room was left (its coroutine killed by another load): stop reporting it.
+  if active and active ~= sync.room then return RoomSync.abandon(sync, now, tick) end
+  RoomSync.update(sync, active and roomId or nil, required, now, tick, present)
+end
+
+-- Status line (h2t.ps1 status, dual status, control page).
+function Game:RoomSyncLine()
+  local sync = self.roomSync
+  local line = RoomSync.line(sync)
+  local counts = {}
+  for key, value in pairs(sync and sync.readyMessages or {}) do counts[#counts + 1] = key:gsub("%s", "_") .. ":" .. value end
+  table.sort(counts)
+  local enemies = 0
+  for _ in pairs(type(rom.game.ActiveEnemies) == "table" and rom.game.ActiveEnemies or {}) do enemies = enemies + 1 end
+  return line .. " messages=" .. (#counts > 0 and table.concat(counts, ",") or "none") .. " activeEnemies=" .. enemies
+end
+
+-- A guest's roomReady (Server:poll, arrival time now).
+function Game:RoomSyncReady(seat, inst, now)
+  local sync = self:RoomSync()
+  local counted, why = RoomSync.ready(sync, seat, inst, now)
+  local key = counted and "counted" or why
+  sync.readyMessages = sync.readyMessages or {}
+  sync.readyMessages[key] = (sync.readyMessages[key] or 0) + 1
+  return counted, why
+end
+
+-- Runs inside the stock StartRoom coroutine, right before
+-- SetupPreActivatedEnemies: the map is loaded, SetupHeroObject and
+-- SwitchActiveUnit ran, no map-placed unit is activated and no encounter has
+-- started. Only a player server (Server.live sets roomSyncClock) holds.
+function Game:HoldRoomStart(room)
+  local g = rom.game
+  local clock = self.roomSyncClock
+  -- The game's Lua 5.2 has no coroutine.isyieldable: inside a stock thread
+  -- coroutine.running() returns that coroutine and false (not the main one).
+  local co, main = coroutine.running()
+  if not clock or not Session.isAuthority(self.session) or type(g.wait) ~= "function"
+    or not co or main then return end
+  local sync = self:RoomSync()
+  RoomSync.hold(sync, room, clock(), sync.tick, config and config.roomSyncTimeout)
+  sync.seen = clock() -- the server step that follows refreshes it
+  while RoomSync.holding(sync, clock()) do g.wait(0.001, "H2TRoomSync") end
+  RoomSync.released(sync, clock(), sync.tick)
+  rom.log.info("[H2T-sync] " .. RoomSync.line(sync))
+end
+
+function Game:InstallRoomSync()
+  local g = rom.game
+  if self.roomSyncHooks or not self.session or not Session.isAuthority(self.session) then return end
+  local start, preActivate = g.StartRoom, g.SetupPreActivatedEnemies
+  if type(start) ~= "function" or type(preActivate) ~= "function" then return end
+  self.roomSyncHooks = true
+  -- Only the SetupPreActivatedEnemies call of this StartRoom holds; the
+  -- RestoreUnlockRoomExits path (exits already unlocked) never does.
+  g.StartRoom = function(run, room, ...)
+    self.roomSyncArmed = room
+    return start(run, room, ...)
+  end
+  g.SetupPreActivatedEnemies = function(source, ...)
+    if source ~= nil and self.roomSyncArmed == source then
+      self.roomSyncArmed = nil
+      local ok, err = pcall(self.HoldRoomStart, self, source)
+      if not ok then rom.log.warning("[H2T-sync] hold failed: " .. tostring(err)) end
+    end
+    return preActivate(source, ...)
+  end
+end
+
 function Game:UpdatePrivateCrossroads()
   Profile.update(self.privateCrossroads, self, rom.game)
 end
@@ -1345,6 +1433,7 @@ function Game:QuestCashOutStatus(questName)
 end
 
 function Game:OnMap(name)
+  self:InstallRoomSync()
   self:InstallHubObserver()
   self:InstallQuestHooks()
   self:InstallPrimaryDown()
@@ -1373,7 +1462,9 @@ function Game:OnMap(name)
 end
 
 -- A normal encounter passes itself to SpawnRoomReward. The stock function can
--- yield. Keep only its actual registered return in the same loaded room.
+-- yield. Keep only its actual registered return in the same loaded room: any
+-- loot object (boon of any god, hammer, pom, ...) or free room consumable
+-- (RewardLogic.lua SpawnRoomReward sets IgnorePurchase on the latter).
 function Game:ObserveRoomReward(original, encounter, ...)
   local g = rom.game
   local room = g.CurrentRun and g.CurrentRun.CurrentRoom
@@ -1383,9 +1474,12 @@ function Game:ObserveRoomReward(original, encounter, ...)
   end
   local result = table.pack(original(encounter, ...))
   local reward = result[1]
-  if type(reward) == "table" and reward.Name == "PoseidonUpgrade" and stockId(reward.ObjectId)
-    and g.CurrentRun and g.CurrentRun.CurrentRoom == room and self:LoadedRoom(room) == load
-    and not room.Leaving and room.Encounter == encounter and g.LootObjects and g.LootObjects[reward.ObjectId] == reward then
+  local registered = type(reward) == "table" and stockId(reward.ObjectId) and stockName(reward.Name)
+    and ((g.LootObjects and g.LootObjects[reward.ObjectId] == reward)
+      or (g.MapState and g.MapState.ActiveObstacles and g.MapState.ActiveObstacles[reward.ObjectId] == reward
+        and reward.IgnorePurchase == true and reward.PurchaseRequirements == nil))
+  if registered and g.CurrentRun and g.CurrentRun.CurrentRoom == room and self:LoadedRoom(room) == load
+    and not room.Leaving and room.Encounter == encounter then
     local map = g.MapState
     if map and map.RoomRequiredObjects and map.RoomRequiredObjects[reward.ObjectId] == reward then
       for point, id in pairs(map.RewardPointsUsed or {}) do
@@ -1446,6 +1540,7 @@ function Game:Install()
       self.boonObserver = true
     end
   end
+  self:InstallRoomSync()
   if self.installed then
     return
   end

@@ -3,7 +3,6 @@
 local GuestInput = import("hack/guest_input.lua")
 local Splash = {}
 local effects = setmetatable({}, { __mode = "k" })
-local splashSlots = { PoseidonWeaponBoon = "Melee", PoseidonSpecialBoon = "Secondary" }
 
 local function forAttacker(g, unit, seat)
   local original = g.CheckPoseidonSplash
@@ -40,10 +39,12 @@ local function forAttacker(g, unit, seat)
   return call
 end
 
+-- Any held trait whose stock OnEnemyDamagedAction is CheckPoseidonSplash
+-- (the data decides, not the trait name); its slot must match TraitData.
 local function applyTrait(g, victim, unit, seat, args, trait)
-  local slot = splashSlots[trait.Name]
-  local owned = slot and unit.TraitDictionary[trait.Name]
-  if not owned or owned[1] ~= trait or trait.Slot ~= slot then return end
+  local definition = type(trait.Name) == "string" and g.TraitData and g.TraitData[trait.Name]
+  local owned = definition and unit.TraitDictionary[trait.Name]
+  if not owned or owned[1] ~= trait or trait.Slot ~= definition.Slot then return end
   local action = trait.OnEnemyDamagedAction
   if not action or action.FunctionName ~= "CheckPoseidonSplash" or action.ValidEffectName
     or not action.Args or not action.ValidWeaponsLookup
