@@ -583,6 +583,32 @@ test("authority: projectiles are snap2 entities from launch to their death or ra
   eq(Messages.validViewEntity({ k = "7:1", c = "unit", n = "X", act = { w = "W", ph = "swing", t0 = 1 } }), false)
 end)
 
+test("authority: a dead unit stays in snap2 with al = false for DEATH_HOLD, same key", function()
+  local g, game = stockGame(), authority()
+  local brawler = { Name = "Brawler", ObjectId = 40388, Health = 10, DeathAnimation = "Enemy_Brawler_Death", DefaultAIData = {} }
+  g.ActiveEnemies[40388] = brawler
+  g.positions[40388] = { 5, 6 }
+  local enemyActor = { id = 40388, kind = "Brawler", x = 5, y = 6, hp = 10, maxHp = 255, alive = true, facing = 90 }
+  local s1 = WorldView.snapshot(game, g, actors({}, { enemyActor }), 1, 2, { 0, 0 })
+  local key = find(s1, 40388).k
+  -- Stock order (trace evidence): the kill removes the unit from
+  -- ActiveEnemies, then KillPresentation sets its DeathAnimation.
+  g.ActiveEnemies[40388] = nil
+  g.SetAnimation({ DestinationId = 40388, Name = "Enemy_Brawler_Death" })
+  -- ReadActors drops the dead unit (alive only).
+  g._worldTime = 10.05
+  local s2 = WorldView.snapshot(game, g, actors({}, {}), 2, 2, { 0, 0 })
+  assert(Messages.validSnap2(s2), "valid")
+  local dead = find(s2, 40388)
+  eq(dead and dead.k, key, "same key"); eq(dead.al, false); eq(dead.hp, 0); eq(dead.x, 5)
+  g._worldTime = 10.05 + WorldView.DEATH_HOLD + 0.01
+  eq(find(WorldView.snapshot(game, g, actors({}, {}), 3, 2, { 0, 0 }), 40388), nil, "gone after the hold")
+  -- A unit that leaves without dying (despawn) is not reported dead.
+  local other = { id = 40400, kind = "Guard", x = 1, y = 1, hp = 50, maxHp = 50, alive = true }
+  WorldView.snapshot(game, g, actors({}, { other }), 4, 2, { 0, 0 })
+  eq(find(WorldView.snapshot(game, g, actors({}, {}), 5, 2, { 0, 0 }), 40400), nil)
+end)
+
 -- --------------------------------------------------- installed data (local) --
 
 if scripts then

@@ -33,7 +33,7 @@
 | 类别 | 字段 | 来源（权威） |
 | --- | --- | --- |
 | 状态 | `x/y/a`、`vx/vy` | 见上表 |
-| 状态 | `hp`、`mhp`、`al` | `ReadActors` |
+| 状态 | `hp`、`mhp`、`al` | `ReadActors`。死去的敌人在 `ReadActors` 里立即消失（只读存活单位），所以权威在它离开后、收到它的死亡信号（`EnemyData[上一帧名字].DeathAnimation` 的 `SetAnimation`，或 `Damage` 把 `Health` 打到 0）时，用最后一帧的位置、同一个 `k`、`hp = 0`、`al = false` 继续放在 snap2 里 `WorldView.DEATH_HOLD` = 1.5 s（游戏时间，Thing 不存在则提前移除）。实机：原版先把单位移出 `ActiveEnemies`，紧接着下一 tick 前播放死亡片段。 |
 | 状态 | `hitT` | 该实体最近一次 `hp` 下降时的 snap2 tick（相邻两份快照之间比较）；从未掉血则省略。 |
 | 状态 | `act = { w, ph, t0 }` | 当前动作：`w` 武器名（`spawn` 时为单位名），`ph` ∈ `charge`/`fire`/`recover`/`spawn`，`t0` 开始的 snap2 tick。没有动作时省略。 |
 | 状态 | `c = "proj"` 实体 | `k`（`<inst>:p<n>`，与 `proj` 事件的 `p` 相同）、`n`、`o`（发射者键）、`t0`（出生 tick）、`x/y`、`a`、`spd`、`rng`。 |

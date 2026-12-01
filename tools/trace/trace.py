@@ -140,7 +140,11 @@ def read_trace(path: Path):
     records = []
     i = newline + 1
     while i < len(data):
+        if i + 8 > len(data):
+            break
         ms, length = struct.unpack(">II", data[i : i + 8])
+        if i + 8 + length > len(data):
+            break  # the recorder was stopped mid record (trace info reports "truncated")
         raw = data[i + 4 : i + 8 + length]
         records.append((ms, raw, decode(raw[4:])))
         i += 8 + length
@@ -677,7 +681,9 @@ def check(args) -> int:
     render_time = float(status["view"]["renderTime"])
     render_tick = float(status["view"]["renderTick"])
     seat = header["seat"]
-    current = [s for s in snaps if s["time"] <= render_time][-1]
+    # The view's bracket snapshot a: by tick (renderTick = a.tick + f * (b.tick - a.tick)),
+    # since renderTime is printed rounded to 0.1 ms and may fall just below a.time.
+    current = [s for s in snaps if s["tick"] <= render_tick + 1e-6][-1]
     own_keys = own_hero_keys(records, seat)
     # D041: clips are derived from the state (client/present.lua); anim events
     # are the fallback only. Projectiles are snapshot entities; a proj event

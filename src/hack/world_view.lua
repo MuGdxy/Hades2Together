@@ -30,6 +30,10 @@ WorldView.HERO_FIRE_HOLD = 0.5
 WorldView.CHARGE_MAX = 3
 -- Any act older than this is stale (an AI thread that died mid attack).
 WorldView.ACT_MAX = 6
+-- A dead unit leaves ReadActors at once (alive only); it stays in snap2 with
+-- al = false this long (game seconds) while its Thing exists, so the guest
+-- sees the death as state (the stock death animation runs about this long).
+WorldView.DEATH_HOLD = 1.5
 -- A projectile entity without a reported death leaves after this long.
 WorldView.PROJ_MAX_AGE = 8
 
@@ -75,7 +79,7 @@ local function resetRoom(s, inst)
   s.keys = { inst = inst, serial = 0, ids = {} }
   s.projectiles = { serial = 0, ids = {}, live = {} }
   s.present, s.intact, s.broken, s.looks, s.last = {}, {}, {}, {}, {}
-  s.acts, s.hits = {}, {}
+  s.acts, s.hits, s.dead, s.dying, s.lastUnits = {}, {}, {}, {}, {}
 end
 
 -- k = "<inst>:<first-seen serial>". A reused native id with a different stock
@@ -178,9 +182,21 @@ function recorders.SetAnimation(s, args, g)
     push(s, { k = "anim", e = WorldView.key(s, id), clip = clip,
       sp = finite(args.SpeedMultiplier) and args.SpeedMultiplier or nil })
     local enemy = g and type(g.ActiveEnemies) == "table" and g.ActiveEnemies[id]
+    -- The stock kill removes the unit from ActiveEnemies before its
+    -- DeathAnimation plays: match the clip against the last snapshot's unit.
+    local last = s.lastUnits and s.lastUnits[id]
+    local data = last and g and type(g.EnemyData) == "table" and g.EnemyData[last.n]
+    if type(data) == "table" and clip ~= nil and clip == data.DeathAnimation then
+      s.dying = s.dying or {}
+      s.dying[id] = true
+    end
     if type(enemy) == "table" and s.keys.inst then
       local role, ph, w = WorldView.classify(g, enemy, clip)
       count(s, "clip:" .. role)
+      if role == "death" then
+        s.dying = s.dying or {}
+        s.dying[id] = true
+      end
       if role == "act" and resourceName(w) then
         setAct(s, id, w, ph, gameTime(s, g))
       elseif role ~= "hit" then
@@ -286,6 +302,10 @@ end
 function recorders.Damage(s, victim, before, triggerArgs)
   if type(victim) ~= "table" or not finite(before) or not finite(victim.Health) then return end
   local amount = before - victim.Health
+  if victim.Health <= 0 and stockId(victim.ObjectId) then
+    s.dying = s.dying or {}
+    s.dying[victim.ObjectId] = true
+  end
   if amount <= 0 then return end
   push(s, { k = "dmg", e = WorldView.key(s, victim.ObjectId), amt = amount,
     crit = type(triggerArgs) == "table" and triggerArgs.IsCrit == true or nil })
@@ -559,7 +579,31 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
     end
     s.next = {}
     for _, hero in ipairs(actors.heroes or {}) do add(actorEntity(s, hero, "hero", time), hero.id) end
-    for _, enemy in ipairs(actors.enemies or {}) do add(actorEntity(s, enemy, "unit", time), enemy.id) end
+    local units = {}
+    for _, enemy in ipairs(actors.enemies or {}) do
+      local e = actorEntity(s, enemy, "unit", time)
+      add(e, enemy.id)
+      units[enemy.id] = e
+    end
+    -- D041 death as state: a unit that died (Damage to 0 hp or its stock
+    -- DeathAnimation) and left ReadActors stays with al = false.
+    s.dead, s.dying, s.lastUnits = s.dead or {}, s.dying or {}, s.lastUnits or {}
+    for id, last in pairs(s.lastUnits) do
+      if not units[id] and not s.dead[id] and s.dying[id] then
+        s.dead[id] = { e = { k = last.k, id = id, c = "unit", n = last.n, x = last.x, y = last.y, a = last.a, hp = 0,
+          mhp = last.mhp, al = false, hitT = last.hitT, vis = last.vis, sc = last.sc }, time = time }
+      end
+    end
+    for _, id in ipairs(sortedIds(s.dead)) do
+      local dead = s.dead[id]
+      if units[id] or time - dead.time > WorldView.DEATH_HOLD or call(g, "IdExists", { Id = id }) == false then
+        s.dead[id] = nil
+      else
+        add(dead.e, id)
+      end
+    end
+    for id in pairs(s.dying) do if not units[id] and not s.lastUnits[id] then s.dying[id] = nil end end
+    s.lastUnits = units
     readObjects(s, g, add)
     for id in pairs(s.intact) do
       if not seen[id] and not s.broken[id] then
