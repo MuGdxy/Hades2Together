@@ -409,7 +409,7 @@ function Invoke-DualAction([string[]]$Words) {
             throw "Timed out after $timeout s waiting for $($Words[1]) to load (last: $(Read-DualText $statusPath))."
         }
         'god' {
-            if ($Words.Count -ne 3 -or $Words[1] -cnotmatch '\A(all|[1-9][0-9]?)\z' -or $Words[2] -cnotin 'on', 'off') { throw 'Use dual god <seat|all> on|off.' }
+            if ($Words.Count -ne 3 -or $Words[1] -cnotmatch '\A(all|[1-9][0-9]?)\z' -or $Words[2] -cnotin 'on', 'off', 'lock') { throw 'Use dual god <seat|all> on|off|lock.' }
             $info = Get-DualCurrent
             if (!(Get-DualProcess $info 'authority')) { throw 'The authority instance is not running.' }
             Write-DualControl $info @("god $($Words[1]) $($Words[2])")
@@ -452,7 +452,7 @@ function Invoke-DualAction([string[]]$Words) {
             return [ordered]@{ queued = "rtt $count"; command = $id; note = 'Each sample takes about one second. Run dual rtt for the report.' }
         }
         default {
-            return [ordered]@{ usage = 'dual prepare [Setup.exe] [guestview] | start [guest] | status | enter <map> [timeout] | god <seat|all> on|off | ready normal|drop|delay <s> | latency <rttMs> [jitterMs] | stop | input <x> <y> [seconds] [Attack1|Attack2] | rtt [count]' }
+            return [ordered]@{ usage = 'dual prepare [Setup.exe] [guestview] | start [guest] | status | enter <map> [timeout] | god <seat|all> on|off|lock | ready normal|drop|delay <s> | latency <rttMs> [jitterMs] | stop | input <x> <y> [seconds] [Attack1|Attack2] | rtt [count]' }
         }
     }
 }

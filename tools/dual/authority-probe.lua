@@ -66,6 +66,7 @@ end
 -- dual enter / dual god (test-only, D035/D036). tools/dual/dual.ps1 appends
 -- lines to dual-control.txt in the authority's control directory:
 --   god <seat|all> on|off   stock SetUnitInvulnerable + HP lock (dual_god.lua)
+--   god <seat|all> lock     HP lock + CannotDieFromDamage, hits still land
 --   hold                    remember god state, god on for every joined seat
 --   enter <map>             prepare the room behind one offered exit door of
 --                           the current room, then run the stock LeaveRoom
@@ -103,10 +104,10 @@ do
     os.remove(root .. "dual-control.txt")
     local g = rom.game
     for line in text:gmatch("[^\r\n]+") do
-      local seat, mode = line:match("^god (%w+) (o[nf]f?)$")
+      local seat, mode = line:match("^god (%w+) (%a+)$")
       local map = line:match("^enter ([%w_]+)$")
-      if seat and (mode == "on" or mode == "off") and (seat == "all" or tonumber(seat)) then
-        God.set(god, g, server.game, seat == "all" and "all" or tonumber(seat), mode == "on")
+      if seat and (mode == "on" or mode == "off" or mode == "lock") and (seat == "all" or tonumber(seat)) then
+        God.set(god, g, server.game, seat == "all" and "all" or tonumber(seat), mode ~= "off", mode == "lock")
       elseif line == "hold" then
         God.push(god, g, server.game)
       elseif line == "release" then
@@ -193,7 +194,7 @@ do
       if now >= nextState then
         nextState = now + 0.5
         local file = io.open(root .. "dual-hits-state.txt", "w")
-        if file then file:write(Hits.line(hits), "\n"); file:close() end
+        if file then file:write(Hits.line(hits, self.game), "\n"); file:close() end
       end
     end
     return result, err

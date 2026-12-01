@@ -53,3 +53,19 @@ $party = Join-Path $env:AGENT_SERVER_TMP 'h2t-party-session'
 ## 实机结果
 
 `49b3856` 的四个独立 CLI 在一个权威游戏的 `F_Combat02` 中共同清场。原版记录了四席的法杖发射。席 2、3、4 的弹体有敌人受击记录，席 1 的已匹配受击对象是场景可破坏物。席 1 通过自己的连接使用掉落并在原版菜单选择了 `PoseidonSpecialBoon`，另三席各自选择了 `PoseidonWeaponBoon`。权威快照 tick 733 已记录四条 `consumed`，四个角色各持有对应的 Common 祝福一层。该录像在本房领奖后结束。控制页历史条目为 `h2t-party-team-stage`。
+
+## 席位伤害一致（seat parity）
+
+每个席位都是原版英雄，伤害规则对谁都一样。访客席英雄是原版 `CreateNewHero` 表（`Game:EnsureGuestActor`），但不是 `CurrentRun.Hero`。原版 `CalculateDamageMultipliers`（`CombatLogic.lua:500`）用 `unit == CurrentRun.Hero` 判断“玩家”，并通过 `CurrentRun.Hero` 读特质（`HeroHasTrait`、`GetTotalHeroTraitValue`）。
+
+**根因（2026-12-01）**：F 区敌人继承 `BaseVulnerableEnemy`，带 `IncomingDamageModifiers { Name = "BaseVulnerability", NonPlayerMultiplier = 10, Multiplicative = true }`（`EnemyData.lua:184`）。`attacker ~= CurrentRun.Hero` 时乘 10（`CombatLogic.lua:566`），所以访客法杖第一段 20 × 10 = 200。实机修复前读回（探针列 base/mult）：席 2 对 Brawler `base=20 mult=10 final=200`，Swing2 `25 × 10 = 250`；席 1 `mult=1`。反方向同源：敌人攻击者层 `PlayerMultiplier`（精英 ×2，`EnemyData.lua:338`；梦境 ×1.4–3）只认 `victim == CurrentRun.Hero`（`CombatLogic.lua:754`），`FriendMultiplier = 0`（如 `LovesickHeart` 地雷）会把对访客的伤害清零（745）。
+
+**修复**：`src/hack/seat_scope.lua` + `Game:InstallSeatScope`（仅权威端）。攻击者或受害者是本房间绑定的访客席英雄时，原版 `CalculateDamageMultipliers` 运行期间 `CurrentRun.Hero` = 该席英雄。函数同步无 `thread`/`wait`；`pcall` 包住原函数，任何返回或报错路径都恢复主英雄；进入时若已有作用域未退出则不叠加并计 error，退出时检查 `CurrentRun.Hero` 未在函数内被改、协程未变。计数 `seatScope enter/restore/error`（探针写入 `dual-hits-state.txt`）。两侧都是英雄时受害者优先：以受害者为“玩家”的规则是受伤规则（`PlayerMultiplier`、受害者 `UseTraitValue`），保护被打的一方；攻击另一名玩家的输出特质没有原版语义。受害者是主英雄时不切换。
+
+因此在这个函数里开始按该席自己的特质计算的类别：攻击者层 `UseTraitValue`（如 `DecayingBoostKeepsake` 的 `CurrentKeepsakeDamageBonus`）、`RequiredTrait`、`RequiredActivatedTraitName`、`ConditionalValidWeapon`、`ValidEnchantments`、`VengeanceMultiplier`、`PerUniqueGodMultiplier`、`SpentLastStandMultiplier`、`ConsecutivePercentDamage`、`ProximityThresholdExclusionBoon`，受害者层 `UseTraitValue`（受伤减免）；主英雄的这些特质不再算给访客。仍然不按席：`CalculateDamageMultipliers` 之外的一切（暴击/幸运 `CalculateCritChance`、`ActivatedDamageFloor`、`OnEnemyDamagedAction`/`CheckOnDamagedPowers`（波塞冬溅射另有 `guest_splash.lua`）、武器属性改写 `WeaponDataOverride`、法力、`DamageHero` 分支的减伤/护盾/无敌帧），以及读 run 级状态的 `ExRunDamagedThreshold`（`CurrentRun.TotalDamageTaken`）和 `NonExLowManaDamageMultiplier`（`GetHeroMaxAvailableMana()`）。
+
+已知仍不一致（另立任务）：原版敌人 AI 只瞄准 `CurrentRun.Hero`（`EnemyAILogic.lua:5375 GetTargetId`），访客只会被流弹打到；访客受击走 `Damage` 的非英雄分支（`DamageEnemy`），没有 `DamageHero` 的无敌帧、`ConfigOptionCache.DamageTakenMultiplier`/简单模式减伤。
+
+验证：`texlua tests/stock_seat_damage.lua "<游戏目录>/Content/Scripts" stock` 用原版脚本复现（host 20 / guest 200、精英 2/1、地雷 1/0）；不带 `stock` 时核对修复后一致、席位特质各算各的、报错路径恢复主英雄。实机用 `dual god <seat|all> lock`（测试用：HP 锁 + 原版 `CannotDieFromDamage`，不加无敌，伤害照常计算），探针 `dual-hits.tsv` 的 `hit` 行带 `base mult crit final`，`hurt` 行记录敌人打席位。
+
+实机（2026-12-01，`dual god all lock` + `bots start --seats 1,2`，F_Combat01）：修复前席 2 每击 `mult=10`（Brawler 200/250，Guard/Mage 被一击打满），席 1 `mult=1`；修复后两席全部 `mult=1`，Swing 20/20、Swing2 25/25、Swing3 60/60，`seatScope enter=29 restore=29 error=0`。敌人打席位只采到席 1（Mage `MageRanged` 每击 base 4 mult 1 = 4）：原版 AI 不瞄准访客。曾试过测试命令让敌人用 `FireWeaponFromUnit` 向指定席开火，两次都让权威在引擎 `ScriptAction::targets` 崩溃，已撤掉；反方向一致目前只有离线证据。

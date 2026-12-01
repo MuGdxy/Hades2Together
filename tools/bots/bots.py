@@ -245,7 +245,7 @@ class Tail:
 def parse_hit(line: str):
     """A dual-hits.tsv `hit` line -> dict, or None."""
     cols = line.split("\t")
-    if len(cols) != 9 or cols[0] != "hit":
+    if len(cols) < 9 or cols[0] != "hit":  # later columns: damage intermediates (tools/dual/hits.lua)
         return None
     try:
         return {"t": float(cols[1]), "seat": int(cols[2]), "attacker": cols[3], "victim": cols[4], "name": cols[5],

@@ -129,6 +129,10 @@ python tests/net_smoke.py --lua lua --stock-room
 
 Hell2Modding 1.0.125 将游戏全局表暴露为 `rom.game`，并向插件提供调试库。其 `sandbox_lua_state` 限制列表未包含这里使用的 `debug.getupvalue`、`string.dump` 或 `load`。LuaENVY 1.2.1 的模块导入使用文本模式；溅射适配器直接调用 Lua 的 `load(..., "b", env)` 装入同一 VM 生成的函数。独立 Lua 5.2.4 已重放该调用；游戏进程中的插件环境和实际弹体仍待实机验证。若正在运行已注册普攻回调的 `5f63be1`，更新后需重启宿主一次，以替换其中固化的普攻特质检查。
 
+### 访客祝福的伤害倍率（席位作用域）
+
+原版 `AddTraitData(unit, ...)` 把特质的 `AddOutgoingDamageModifiers`/`AddIncomingDamageModifiers` 放在该 Unit 自己的表上（`TraitLogic.lua:958–990`）。只看数据的条目（如 `ValidWeaponMultiplier`）对访客本来就按其 Unit 计算；依赖 `attacker/victim == CurrentRun.Hero`、`HeroHasTrait` 或 `GetTotalHeroTraitValue` 的条目以前对访客不成立。权威端的席位作用域（`hack/seat_scope.lua`，见 `docs/four-player-run.md` “席位伤害一致”）让原版 `CalculateDamageMultipliers` 在访客席参与的命中里以该席英雄为 `CurrentRun.Hero`，这些条目从此读该席自己的特质。`CalculateDamageMultipliers` 之外的祝福效果（`OnEnemyDamagedAction`、暴击/幸运、武器属性改写、法力、受击分支）仍只认主英雄，另立任务；上文“不得切换当前英雄”指奖励授予与选择，席位作用域只在一次同步的倍率计算内切换并无条件恢复。
+
 ## 十字路口命运清单
 
 原版清单按解锁、完成资格和已领取状态生成按钮。已解锁但未完成的项目没有领取动作。已领取项目只可能保留原版过场回放按钮。权威状态查询无需打开清单，直接读取 `GameState.QuestStatus`，缺项显示为 `Locked`。有 `SetupEvents` 的项目由原版清单决定当前显示名称和资格。查询在看到对应的原版领取按钮并核对当下条件后才报告可领取；清单关闭时仍可查询原版状态。适配器支持 `QuestOrderData` 中带固定正整数资源奖励的项目，包括 Moros 的 `GiftPoints × 1`。
