@@ -164,7 +164,9 @@ Hell2Modding 1.0.125 将游戏全局表暴露为 `rom.game`，并向插件提供
 
 `reward take` 在原版 `thread` 协程里执行与 `OnUsed` 处理器相同的序列，最终调用对象自己的 `OnUsedFunctionName`；不检查距离（引擎在发出使用事件前检查），其余检查（阻挡敌人、界面、价格）由原版函数自己做。`reward choose` 把按钮组件 ID 交给正在等待的原版 `HandleScreenInput`（与 `GiftLogic`、`CloseUpgradeChoiceScreen` 投递菜单事件的方式相同），之后的授予、关菜单与出口解锁全部是原版代码。已跟踪的祝福机会经 `Game:ClaimBoon` 记录该席回执；锤子、石榴等未跟踪的菜单直接按同一按钮。旧的 `boon <seat> <room/reward/round> <option>` 是同一后端（`Game:ClaimBoon`）的带作用域写法，已标为过时。
 
-**席位语义**：首席（权威本机英雄）驱动原版世界物件。访客席沿用“每人一份独立奖励”：奖励首次被观察到时，为每个已绑定的访客按自己的 Unit 独立抽取一份（`hack/guest_boon.lua`，现适用于任意 `GodLoot` 的 `PriorityUpgrades`/`WeaponUpgrades`/`Traits`）。访客 `reward take` 打开自己那份（不动原版物件），`reward choose` 经 `Game:ClaimBoon` 授予到访客自己的 Unit；每席每份机会只确认一次，重复 `choose` 返回 `ERR ... already claimed`。房间消耗品没有分席份额，访客 `take` 被拒（原版效果只作用于 `CurrentRun.Hero`）。
+**席位语义**：首席（权威本机英雄）驱动原版世界物件。访客席沿用“每人一份独立奖励”：奖励首次被观察到时，为每个已绑定的访客按自己的 Unit 独立抽取一份（`hack/guest_boon.lua`，现适用于任意 `GodLoot` 的 `PriorityUpgrades`/`WeaponUpgrades`/`Traits`）。访客 `reward take` 打开自己那份（不动原版物件），`reward choose` 经 `Game:ClaimBoon` 授予到访客自己的 Unit；每席每份机会只确认一次，重复 `choose` 返回 `ERR ... already claimed`。房间消耗品没有分席份额，访客 `take` 被拒（原版效果只作用于 `CurrentRun.Hero`）。首跑（`RunHistory` 为空）的 `F_Combat01` 带固定奖励表 `ForceLootTableFirstRun = { ApolloWeaponBoon, ApolloSprintBoon, ApolloManaBoon }` 和 `ForceCommonLootFirstRun`（`RoomDataF.lua:1296–1298`）：原版 `SetTraitsOnLoot`（`TraitLogic.lua:1794–1806`）用它代替 `PriorityUpgrades` 走同一 `GetPriorityTraits`，不掷交换、全为 Common、结果为空时回到 `PriorityUpgrades`；访客抽取照此处理，所以首跑时各席候选来自同一固定表，但仍按各自 Unit 独立抽取与领取。
+
+首席拾取某位神祇的第一次会播放原版会面对话（`GodLootPickupPresentation`），菜单在对话结束后才打开；`reward list` 出现 `menu`/`option` 行之前 `choose` 会返回 `no open reward menu`。
 
 **与原“波塞冬专用”的差异**：祝福机会的识别从 `Name == "PoseidonUpgrade"` 改为原版 `GodLoot`；访客可领取的特质从两项（`PoseidonWeaponBoon`/`PoseidonSpecialBoon`）扩展为该席当前轮里任一有 `TraitData` 的普通新增特质（含无槽位特质与 `PoseidonCastBoon` 等）；快照 `heldBoons` 从这两项扩展为任意 `GodLoot` 池中的特质；遭遇奖励观察（`SpawnRoomReward`）记录任意战利品对象或免费房间消耗品；`stage env boon <seed> <池>` 接受任意 `GodLoot` 池名。访客的效果派发（`guest_splash.lua`）仍只处理 `OnEnemyDamagedAction = CheckPoseidonSplash` 的特质：其他神祇的访客特质会被持有并读回，但其战斗效果尚未按访客派发。
 
