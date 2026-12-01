@@ -24,6 +24,7 @@ local hudError
 -- hot reload: it holds the stock originals the gate replaced.
 local gateState
 local nextViewStatus = 0
+local nextGateAudit = 0
 local viewError
 
 local function guestView()
@@ -199,6 +200,12 @@ local function frame()
     end
     if not updated and reason ~= viewError then rom.log.warning("[Hades2Together] guest view: " .. tostring(reason)) end
     viewError = not updated and reason or nil
+    if gateState and gateState.installed and not loading and now >= nextGateAudit and active.Gate.audit then
+      -- Persistent state against the baseline of the first guest StartRoom.
+      nextGateAudit = now + 5
+      local audited, failure = pcall(active.Gate.audit, gateState, g)
+      if not audited then rom.log.warning("[Hades2Together] guest gate audit: " .. tostring(failure)) end
+    end
     if now >= nextViewStatus then
       nextViewStatus = now + 0.25
       local extra = { "connection=" .. tostring(playerClient.connection) .. " seat=" .. tostring(playerClient.seat) }

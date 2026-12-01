@@ -183,7 +183,8 @@ end
 -- Snapshot v2 and event stream (docs/research/guest-render.md section 9;
 -- implementation notes in docs/view-protocol.md).
 
-local VIEW_LIMITS = { ents = 1024, events = 1024, seats = 16, opts = 8 }
+-- frameEnts: entities of one whole snap2 (all parts together).
+local VIEW_LIMITS = { ents = 1024, events = 1024, seats = 16, opts = 8, frameEnts = 4096 }
 Messages.VIEW_LIMITS = VIEW_LIMITS
 
 local function finiteNumber(value)

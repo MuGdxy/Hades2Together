@@ -3,8 +3,14 @@
 --   unit  SpawnUnit without SetupUnit: the stock model and animations, no Lua
 --         combat registration and no AI.
 --   hero  BlankObstacle with GrannyModel=Melinoe_Mesh (as the nameplate replica).
---   obj   a map object with the same native id is driven in place; any other
---         object (a reward) is a SpawnObstacle of its name.
+--   obj   a map object with the same native id and a readable, equal name is
+--         driven in place (made unusable and removed from the local gameplay
+--         registries); any other object (a reward) is a SpawnObstacle of its
+--         name when the stock data knows it, else a BlankObstacle.
+-- Resource names are checked against the stock data before they reach the
+-- engine: a unit only spawns when EnemyData or UnitSetData knows its name.
+-- Animation names cannot be checked in Lua (SJSON data); they only go to
+-- SetAnimation/CreateAnimation of view-owned Things and are counted.
 --   proj  a BlankObstacle playing the projectile graphic, moved along its
 --         angle and speed. Display only: no projectile is ever fired.
 -- Every spawned puppet is isolated: no unit collision, StopsProjectiles off,
@@ -20,7 +26,33 @@ Puppet.TEAMS = { "EnemyTeam", "HeroTeam" }
 
 function Puppet.new()
   return { byKey = {}, byId = {}, loaded = {}, inst = nil, mapLoad = nil, mapState = nil,
-    spawned = 0, destroyed = 0, rebuilds = 0, failures = {} }
+    spawned = 0, destroyed = 0, rebuilds = 0, failures = {}, refused = {} }
+end
+
+local function refused(state, why)
+  state.refused = state.refused or {} -- a state from before a hot reload
+  state.refused[why] = (state.refused[why] or 0) + 1
+end
+
+-- A unit name the stock data defines (EnemyData or a UnitSetData set).
+function Puppet.knownUnit(g, name)
+  if type(name) ~= "string" then return false end
+  if type(g.EnemyData) == "table" and type(g.EnemyData[name]) == "table" then return true end
+  if type(g.UnitSetData) == "table" then
+    for _, set in pairs(g.UnitSetData) do
+      if type(set) == "table" and type(set[name]) == "table" then return true end
+    end
+  end
+  return false
+end
+
+-- An obstacle, loot or consumable name the stock data defines.
+function Puppet.knownObject(g, name)
+  if type(name) ~= "string" then return false end
+  for _, data in ipairs({ "ObstacleData", "LootData", "ConsumableData" }) do
+    if type(g[data]) == "table" and type(g[data][name]) == "table" then return true end
+  end
+  return false
 end
 
 local function present(g, id)
@@ -39,6 +71,19 @@ local function try(state, label, fn, args)
     return false
   end
   return true
+end
+
+-- A map object taken over by the view: not usable, in no local registry.
+function Puppet.disarm(state, g, id)
+  local done = try(state, "UseableOff", g.UseableOff, { Id = id })
+  local map = g.MapState
+  if type(map) == "table" then
+    for _, name in ipairs({ "ActiveObstacles", "RoomRequiredObjects" }) do
+      if type(map[name]) == "table" then map[name][id] = nil end
+    end
+  end
+  if type(g.LootObjects) == "table" then g.LootObjects[id] = nil end
+  return { useable = done }
 end
 
 -- Applies every isolation switch and records which ones the engine accepted.
@@ -74,11 +119,12 @@ local function spawnObstacle(g, name, x, y)
   return g.SpawnObstacle({ Name = name, Group = "Standing", LocationX = x, LocationY = y })
 end
 
+-- Only an existing local id whose name reads back equal to the authority's.
 local function nativeObject(state, g, ent)
   if not present(g, ent.id) or state.byId[ent.id] then return false end
-  if type(g.GetName) ~= "function" or not ent.n then return true end
+  if type(g.GetName) ~= "function" or type(ent.n) ~= "string" then return false end
   local ok, name = pcall(g.GetName, { Id = ent.id })
-  return not ok or name == nil or name == ent.n
+  return ok and name == ent.n
 end
 
 -- What an entity needs before it can be shown: a unit its stock name, a
@@ -96,9 +142,17 @@ local function create(state, g, ent, anchor)
     -- A map object: never created or destroyed by the view.
     p.id, p.native = ent.id, true
     try(state, "Activate", g.Activate, { Id = ent.id })
+    p.isolation = Puppet.disarm(state, g, ent.id)
     return p
   end
-  if ent.c == "obj" and not (ent.n and ent.x and ent.y) then return nil end
+  if ent.c == "obj" and not (ent.n and ent.x and ent.y) then
+    refused(state, "objNotNative")
+    return nil
+  end
+  if ent.c == "unit" and not Puppet.knownUnit(g, ent.n) then
+    refused(state, "unknownUnit")
+    return nil
+  end
   local x, y = ent.x or 0, ent.y or 0
   local id
   -- Creation is rare; the log line orders native calls before any engine fault.
@@ -114,7 +168,11 @@ local function create(state, g, ent, anchor)
     end
   else
     local ok
-    ok, id = pcall(spawnObstacle, g, ent.n or "BlankObstacle", x, y)
+    if Puppet.knownObject(g, ent.n) then
+      ok, id = pcall(spawnObstacle, g, ent.n, x, y)
+    else
+      refused(state, "unknownObject")
+    end
     if not ok or not present(g, id) then id = spawnObstacle(g, "BlankObstacle", x, y) end
   end
   if not present(g, id) then return nil end
@@ -227,6 +285,7 @@ end
 -- Animations restart on SetAnimation, so only a clip change calls it.
 function Puppet.anim(state, g, p, clip, speed)
   if p.clip == clip then return false end
+  state.clipsUnverified = (state.clipsUnverified or 0) + 1
   local args = { DestinationId = p.id, Name = clip }
   if speed and speed ~= 1 then args.SpeedMultiplier = speed end
   g.SetAnimation(args)
@@ -346,8 +405,12 @@ function Puppet.lines(state, g, lines)
   local keys = {}
   for k in pairs(state.byKey) do keys[#keys + 1] = k end
   table.sort(keys)
-  lines[#lines + 1] = ("puppets count=%d spawned=%d destroyed=%d rebuilds=%d inst=%s corrections=%d"):format(
-    #keys, state.spawned, state.destroyed, state.rebuilds, tostring(state.inst), state.corrections or 0)
+  local refusals = {}
+  for why, n in pairs(state.refused or {}) do refusals[#refusals + 1] = why .. ":" .. n end
+  table.sort(refusals)
+  lines[#lines + 1] = ("puppets count=%d spawned=%d destroyed=%d rebuilds=%d inst=%s corrections=%d refused=%s clipsUnverified=%d"):format(
+    #keys, state.spawned, state.destroyed, state.rebuilds, tostring(state.inst), state.corrections or 0,
+    #refusals > 0 and table.concat(refusals, ",") or "none", state.clipsUnverified or 0)
   for _, k in ipairs(keys) do
     local p = state.byKey[k]
     local r = Puppet.readback(g, p)

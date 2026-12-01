@@ -109,6 +109,7 @@ MANIFEST: list[Test] = [
     lua("hub_party", "reconnect", label="lua/hub_party reconnect", needs=("luasocket",)),
     lua("local_input"),
     lua("guest_view"),
+    lua("guest_gate_fix"),
     Test(
         "lua/guest_trace",
         "offline",
@@ -166,6 +167,8 @@ MANIFEST: list[Test] = [
     lua("stock_hub_source", SCRIPTS),
     lua("stock_primary_down", SCRIPTS),
     lua("stock_quest_cashout", SCRIPTS),
+    lua("challenge_guest_gate", SCRIPTS),
+    lua("guest_gate_retail", SCRIPTS),
     # ---- tests that need evidence this repository cannot ship --------------
     skip("lua/campaign_chaos_secret_exit", "local", FROZEN_LEDGER),
     skip("lua/campaign_free_god_loot", "local", FROZEN_LEDGER),

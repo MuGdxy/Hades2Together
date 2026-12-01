@@ -53,7 +53,8 @@ end
 
 -- A tiny engine double with the calls the puppets make.
 local objects, nextId, setAnimation = {}, 900000, {}
-local g = { SessionState = { MapLoads = 1 }, SessionMapState = {}, EnemyData = {},
+-- Stock data the puppets check names against (F8).
+local g = { SessionState = { MapLoads = 1 }, SessionMapState = {}, EnemyData = { Brawler = {} }, ConsumableData = { MaxHealthDrop = {} },
   ObstacleData = { ErebusExitDoor = { UnlockedAnimation = "ErebusExitDoorUnlocked" } } }
 local function spawn(args) nextId = nextId + 1; objects[nextId] = { name = args.Name, X = args.LocationX, Y = args.LocationY }; return nextId end
 g.IdExists = function(args) return objects[args.Id] ~= nil end

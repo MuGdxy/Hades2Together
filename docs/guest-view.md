@@ -8,8 +8,8 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `src/hack/guest_gate.lua` | 门禁。整体替换 `StartRoom`（及 `RestoreUnlockRoomExits`）为 `Gate.startRoom`；包装 `Gate.REJECT` 中的入口，门禁开启时拒绝并计数；`Gate.uninstall` 恢复全部原函数。 |
-| `src/hack/puppet.lua` | 木偶。unit=`SpawnUnit` 不 `SetupUnit`；hero=`BlankObstacle`+`Melinoe_Mesh`；obj=本地同 id 地图对象直接驱动，否则 `SpawnObstacle(n)`；proj=`BlankObstacle` 播放弹体图形，只做显示。全部隔离：无单位碰撞、`StopsProjectiles=false`、移出 EnemyTeam/HeroTeam、`UseableOff`、`SetInvulnerable`。 |
+| `src/hack/guest_gate.lua` | 门禁。整个地图加载路径（`OnAnyLoad`）按白名单走：`StartRoom`、`RestoreUnlockRoomExits`、Hub 的 OnLoadEvents 和 `DeathAreaRoomTransition` 都改走 `Gate.startRoom`；`SetupObstacle` 只保留外观；`LoadMap` 只给 `Gate.follow` 用。`Gate.REJECT`、`LOAD_REJECT`、`PLATFORM`、`INTERACT` 中的入口在门禁开启时拒绝并计数。`Gate.uninstall` 恢复全部原函数和会话标志。 |
+| `src/hack/puppet.lua` | 木偶。unit=`SpawnUnit` 不 `SetupUnit`，仅当 `EnemyData`/`UnitSetData` 有此名；hero=`BlankObstacle`+`Melinoe_Mesh`；obj=本地 id 存在且 `GetName` 读回同名的地图对象才接管（`UseableOff`，移出 `ActiveObstacles`/`RoomRequiredObjects`/`LootObjects`），否则 `ObstacleData`/`LootData`/`ConsumableData` 有此名时 `SpawnObstacle(n)`，没有就用 `BlankObstacle`；proj=`BlankObstacle` 播放弹体图形，只做显示。全部隔离：无单位碰撞、`StopsProjectiles=false`、移出 EnemyTeam/HeroTeam、`UseableOff`、`SetInvulnerable`。 |
 | `src/client/view.lua` | snap2/ev2 校验、缓冲、按 `time` 插值（渲染时刻落后最新快照 2 个周期）、事件按 tick 播放、本席对齐与偏差记录、`view-status.txt`。 |
 | `src/client/connection.lua` | 有 view 时 hello 带 `view = 2`，`accept` 把 snap2/ev2 交给 view。 |
 | `src/reload.lua` | 接线：首装时经 `rom.on_import.post` 在每个脚本导入后安装门禁（StartRoom 一定义就被替换）；热更新时旧模块 `uninstall`、新模块 `install` 到同一状态（计数保留）；每帧 `View.update`，每 0.25 s 写状态；视图启用时不画名牌副本。 |
@@ -21,6 +21,45 @@
 ### StartRoom 保留/拒绝
 
 逐段理由见 `Gate.START_ROOM`（行号对应 `Content/Scripts/RoomLogic.lua` 1067–1342）。保留：CameraWalls、StartRoom 输入块、`SetupHeroObject`、`SwitchActiveUnit`、`DisableRoomTraps`、`LoadSpawnPackages`、FadeOut/FadeIn、`SetupRoomArt`、镜头（clamp、LockCamera 英雄、HeroStartPoint、缩放）、`UpdateWeaponMana`/`RefillMana`、`ToggleCombatControl`/`ShowCombatUI`/`CheckDashOverride`。另加：英雄 `SetPlayerInvulnerable("H2TGuest")`、`SessionState.BlockSpawns/BlockHeroDeath=true`、清空 `DeferredUnitInitialization`。其余（统计、计时、RNG、RoomEvents、遭遇、出口、奖励、PostCombatEvents）全部拒绝。
+
+### 地图加载路径保留/拒绝（`Gate.LOAD_PATH`，RoomLogic.lua OnAnyLoad 174–257）
+
+| 行 | 内容 | 处理 |
+| --- | --- | --- |
+| 178–179 | AudioStateInit、MapStateInit | 保留（每张图重建的表） |
+| 181–198 | 清空本地登记表、Validate* | 保留 |
+| 203–205 | `RunEventsGeneric(PreObstacleSetupEvents)` | 拒绝（`RunEventsGeneric` 只放行本地英雄的 `HeroData.SetupEvents`） |
+| 207–217 | 预置对象 `SetupObstacle` | 改走只保留外观的版本：Activate、贴图、动画、`UseableOff`；不 AttachLua，不登记 |
+| 225 | `CheckQuestStatus` | 拒绝（会完成预言） |
+| 226 | `CheckProgressAchievements` | 拒绝（成就解锁） |
+| 228–232 | 解除输入块、`LoadCurrentRoomResources` | 保留 |
+| 233–237 | `RestoreUnlockRoomExits` / `StartRoom` | 改走 `Gate.startRoom` |
+| 241–246 | `StartNewGame` | 拒绝 |
+| 248–252 | Hub `OnLoadEvents`（`StartDeathLoop` 等） | 整个列表拒绝（计数 `HubOnLoadEvents`），改走 `Gate.startRoom` 的 Hub 版本 |
+| 253–254 | `DeathAreaRoomTransition` | 计数后改走 `Gate.startRoom` 的 Hub 版本 |
+
+平台入口（引擎函数）：`UnlockAchievement`、`SetRichPresence`、`SendProgressionEvents`、`SaveProfile`、`LoadCheckpoint`，全部拒绝并计数。找法：列出 Content/Scripts 里所有首字母大写、但没有脚本定义的调用。交互入口：`RecordUse`、`UseLoot`、`UseConsumableItem`、`AttemptUseDoor`、`UseNPC`、`UseHealthFountain`、`UseShrineObject`、`UseEscapeDoor`、`DeathAreaSwitchRoom`、`SacrificeHealth`、`CheckAutoSprint`，全部拒绝。
+
+### 跟随
+
+`Gate.follow` 不调用 `CreateRoom`。它用 `RoomData[name]` 或 `HubRoomData[name]` 构造最小房间（Name、Encounter=`H2TGuestView`、CameraWalls、HeroUnitName、HeroStartPoint、Flipped=false），然后直接调原版 `LoadMap`，所以不会动 run 计数，也不会消耗 RNG。`LoadMap` 失败时恢复原来的 `CurrentRoom`。如果已经在目标图上，返回 `already`。其他来源的 `LoadMap` 一律拒绝，被拒的图名记在 `refusedMaps`。
+
+### 状态行（view-status.txt）
+
+- `gateRejected`：玩法入口拒绝次数，正常访客会话应全为 0。
+- `gateLoadPath`、`gatePlatform`、`gateInteract`：加载路径、平台、交互入口的拒绝次数。每次换图，`CheckQuestStatus`、`CheckProgressAchievements`、`SetupObstacle` 都会按预期计数。
+- `gateBody`：门禁转调原函数体的次数。门禁开启时只能出现 `Gate.ALLOWED` 里的路径，即 LoadMap（=follows）和 RunEventsGeneric（英雄 SetupEvents）。离线测试 `tests/guest_gate_retail.lua` 另用 debug 调用钩子统计原版函数对象被进入的次数，要求为 0。
+- `gateSession`：BlockSpawns 和 BlockHeroDeath 的当前值。卸载时恢复为门禁设置它们之前的值。
+- `gateHash`：对 `GameState` 和保存清单（SaveLogic.lua:1–15）中每张表，按第一层键做深度哈希。基线取自首次访客 StartRoom，之后每次 StartRoom 和每 5 s 复核一次。`equal=false` 时 `diff` 列出变化的路径。例外见 `Gate.HASH_EXCEPTIONS`：`CurrentRun.CurrentRoom`（跟随用的最小房间）、`CurrentRun.Hero`（本地英雄宿主）、`MapState`、`AudioState`、`_worldTime*`。
+- `viewGuard`：tick 和实例高水位、等待换房的帧、本席无坐标的帧、绘制错误（同一帧只报一次）、丢帧原因（staleTick、staleInst、inconsistentParts、duplicateKey、frameTooLarge、lateEvents、lateParts）。
+
+### 视图边界
+
+- tick 不能回退，包括无房间的加载帧。`room.inst` 也不能回退。
+- 本地已在最新一帧的房间里、但渲染时刻还在旧房时，不发起跟随，也不绘制。
+- 分片在 `reset`/重连时清空。各片的 room、time、ack、hud 必须一致；实体键跨片唯一；整帧实体不超过 `VIEW_LIMITS.frameEnts`=4096。违反任一条，整帧丢弃。
+- 早于当前房间实例起始 tick 的 ev2，在到达时或播放时丢弃。
+- 本席英雄没有成对的有限坐标时，不对齐，也不计算偏差。
 
 ### 本席对齐
 
