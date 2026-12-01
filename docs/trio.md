@@ -1,0 +1,91 @@
+# 常驻三实例：专用服务器 + 两名对等访客（测试工具）
+
+`tools/trio`（`h2t.ps1 trio ...`）在本机常开三个 Hades II，作为所有任务共用的实机测试环境（D048、D051、D052）：
+
+| 实例 | 角色 | 席位 | 端口 |
+| --- | --- | --- | --- |
+| `server` | `serve`，本机不坐人 | — | 监听 TCP 27780 |
+| `guest1` | `play`，`guestView = true`，名 `Guest1` | 席 1 | 经延迟中转 27781 |
+| `guest2` | `play`，`guestView = true`，名 `Guest2` | 席 2 | 经延迟中转 27782 |
+
+两名访客都只经网络提交输入，都走本席预测、门禁和访客视图（D040），地位对等。席号按加入顺序分配（`Session.join`），所以启动时先等 `guest1` 拿到席 1 再启动 `guest2`；席位按名字保留，单个访客重启后取回原席。
+
+为什么是新目录而不是扩展 `tools/dual`：dual 的每个命令都写死了 `authority`/`guest` 两个实例和“席 1 = 权威本机”，而 trio 是常驻、多任务共享、带锁和网页的另一种生命周期。trio 复用 dual 中按实例名参数化的部分（启动、互斥锁处理、窗口、插件暂存、重载/重置的读回函数），`tools/dual/plugin.ps1` 多了 `server`/`guest1`/`guest2` 三个角色，`prepare.ps1` 多了 `-Topology trio`。dual 的行为不变。
+
+服务器镜头：`serve` 角色下原版 `CurrentRun.Hero` 是席 1 的英雄，镜头保持原版行为（跟随席 1）。框住全员属于 D047 P5，未做。
+
+## 目录
+
+固定包目录 `%USERPROFILE%\Hades2Together\trio-shared`（`H2T_TRIO_ROOT` 可改）：
+
+- `package\`：三个实例（`server`、`guest1`、`guest2`，各有 `Ship`、`Content`、`profile`），`trio.json`，`dual-events.txt`（启动、重载、重置事件），`latency-guest<N>.txt`。
+- `lock.json`：当前锁；`lock-events.txt`：取锁、释放、回收陈旧锁的记录；`last-holder.json`：上次持锁者。
+- `build.json`：最近一次 reload 的分支、提交、检出目录、时间与持锁者。
+- `web\tools\`：控制页运行用的 `tools/` 快照；`web.pid`。
+- `bots\`：`trio bots` 的状态与时间线。
+
+沿用 dual 的做法：每实例独立 `USERPROFILE`，`/alternateloglocation=true /AllowSaveLoad=false /UseDevSaves=true`，启动后立刻关闭多实例互斥锁，启动前检查 Steam 在运行，不允许包外的 Hades II 同时运行（例如某个 dual 包）。
+
+## 接手与释放（所有实现者的实机读回都这样做）
+
+三实例常开，不要 `stop`。锁只绑在热更新上（D051）：
+
+```powershell
+# 推荐：一次作业包住全部读回。取锁 → reload 本检出的 src → reset safe → 命令 → reset safe → 释放
+.\tools\h2t.ps1 trio run --owner p1 --wait 600 --cmd ".\tools\h2t.ps1 trio enter F_Combat01; .\tools\h2t.ps1 trio bots start --seconds 60"
+```
+
+- `--cmd` 是一条 PowerShell 命令行（`;` 串多条，或 `& .\my-check.ps1`），在持锁的 `trio run` 进程下运行；`trio run` 以它的退出码结束。
+- `--wait <秒>`：锁被占用时等待；默认 0，立即失败并报出持锁者。
+- `--reset <checkpoint>`：接手后的重置目标（默认 `safe`）。结束时总是 `reset safe`。
+- 命令失败、抛错时照样 `reset safe` 并释放。`trio run` 被杀时锁留下，但持有进程已不在，下一个取锁者把它当陈旧锁回收并写进 `lock-events.txt`。
+
+不方便包成一条命令时（分多步交互）：
+
+```powershell
+.\tools\h2t.ps1 trio reload --owner p1           # 取锁（持有者 = 调用它的 shell）并热更新本检出的 src
+.\tools\h2t.ps1 trio reset                       # 其余子命令不检查锁
+...                                              # 读回
+.\tools\h2t.ps1 trio reset safe
+.\tools\h2t.ps1 trio release --owner p1          # 释放；调用 shell 结束后锁也视为陈旧
+```
+
+`status` 和控制页显示当前持锁者、分支/提交、开始时间、已持有秒数，以及 `build.json`，便于看清现在跑的是谁的代码。
+
+### 崩溃或必须重启
+
+```powershell
+.\tools\h2t.ps1 trio recover      # 与 start 相同：只启动缺的实例，再把三个窗口平铺并设鼠标穿透
+```
+
+服务器还在时只重启缺的访客（按名字取回原席）；服务器不在时先停掉两个访客，按 server → guest1（等席 1）→ guest2（等席 2）顺序重启。`trio run` 开头发现实例不全也会自动 recover。窗口被挪乱时 `trio tile` 只重新平铺。
+
+## 命令
+
+只读：`status`（三个 PID、角色、席号、tick 是否推进、窗口、鼠标穿透、build、锁、网页）、`attach`（同 status，附平铺方案）、`lock`、`fingerprint`、`isolation`、`parity [out.md]`。
+
+操作：`prepare [Setup.exe]`、`start`/`recover`、`stop`、`tile`、`reload --owner <task>`、`release --owner <task>`、`reset [safe|<checkpoint>]`、`checkpoint save <name>`、`enter <map> [timeout]`、`input <1|2> <x> <y> [seconds] [Attack1|Attack2] [aim <deg>]`（写对应访客的 `own-input.txt`，走它的本席路径）、`god <1|2|all> on|off|lock`、`hurt <1|2> <n>`、`latency <1|2|all> <rttMs> [jitterMs]`（每个访客一个中转，可分别设置）、`ready <1|2> normal|drop|delay <s>`、`mouse [passthrough on|off]`、`bots start|status|stop ...`、`record start <label>|stop`。
+
+- `enter` 等两名访客都在席后让服务器进房；返回服务器 `roomSync`（D036 屏障：两席各自 `ready=<seat>@<t>`）和每个访客自动跟随的结果。
+- `bots` 与 `h2t.ps1 bots` 同参数；trio 下两席都写各自访客的 `own-input.txt`，两席都做本地出招配对（`aim.seats.<s>.local`）。
+- `record start <label>` 用 OBS 三窗口布局 `trio`（1920×1080：上排两访客各 960×540，下方居中服务器 960×540）。
+
+## 控制页（D052）
+
+`trio start`/`recover` 启动服务器时自动带起 `http://127.0.0.1:27779/`（`h2t.ps1` 的控制页，`USERPROFILE` 指向服务器 profile，从 `web\tools` 快照运行）；已在运行就复用，`status.web` 读回地址与是否在线。首屏“服务器”面板每 3 秒读 `GET /api/trio`：三实例 PID/角色/席/心跳/build/穿透，名单，两席连接、输入→权威/输入→本地/回执延迟、本席误差与朝向中位数、中转往返与抖动，当前房间、敌人、进房屏障、跨图投票、伤害作用域、席位上下文（服务器探针报出 `seatCtx` 前显示“未提供”），两名访客的隔离计数，锁的持有者与时长。按钮 `reset`、`enter`、`latency`、`mouse`、`reload`、`recover` 走 `POST /api/trio/action`，与 CLI 同一后端；`reload` 由页面取锁、做完即释放，锁被占用时返回 409 并报出持有者。
+
+## 对等性读回
+
+`trio parity [out.md]` 从文件读回（不调用游戏），把两席放进同一张表，并按 D048 判定：
+
+- 本席误差（`ownSeat errMedian/P95`）、本席朝向误差（`ownFacing angleMedian`）、瞄准夹角（bots `aim.seats.<s>` 中位/p90）、本地出招与权威朝向差；
+- 输入→本地画面、输入→权威生效、回执延迟（`ownInput localLatencyMs/authLatencyMs/ackLatencyMs`）；
+- `view check own`（`tools/trace/trace.py own_check`）、他席名牌和本席箭头（`puppet`/`ownHero` 的 label 字段）、隔离计数（自上次 reset 的增量）、伤害数字（访客 `dmgText` 与服务器 `textBy`）；
+- 进房屏障中两席各自的就绪时间（服务器 `roomSync ready=<seat>@<t>` − `startedAt`）。
+
+判定：每席位置误差中位数 ≤ 1，瞄准夹角中位数 < 15°，`gatePersist`/`gatePlatform` 增量 0，`viewLocal foreign` 0。
+
+## 测试
+
+- `tests/trio_lock.ps1`（离线，`H2T_TRIO_FAKE_GAME=1`）：两个并发 reload 只有一个拿到锁、未带 `--owner` 的 reload 被拒、他人不能释放、陈旧锁回收并记录、`trio run` 在命令失败/抛错时释放并传出退出码、并发两个 run 只有一个执行、`--wait` 等到释放、被杀的 run 由下一个取锁者回收；三个角色的插件配置（`serve`/`play`、端口 27780/27781/27782、`guestView`）与 dual 角色不变；三块平铺在工作区内互不重叠。
+- `tests/test_trio_parity.py`（离线）：合成的三实例文件上，对等时表格完整且判定通过；席 2 误差超限或有持久化写入时只报席 2。
