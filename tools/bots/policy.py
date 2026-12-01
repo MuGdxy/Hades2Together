@@ -16,11 +16,12 @@ from dataclasses import dataclass, field
 @dataclass
 class Params:
     # Staff swing reach. ProjectileStaffSwing1/2 have Range 430 (Speed 4000,
-    # STRAIGHT) and the third swing DamageRadius 240 (PlayerProjectiles.sjson);
-    # tools/trace/fight.lua hits at 260. Swing from 280, walk again past 340
+    # STRAIGHT) and the third swing DamageRadius 240 (PlayerProjectiles.sjson),
+    # but live (docs/bots.md) seat 1 swinging from 244-266 mostly missed while
+    # hits landed from 150-240. Swing from 200, walk again past 250
     # (hysteresis so the hero does not alternate at the edge).
-    attack_enter: float = 280.0
-    attack_leave: float = 340.0
+    attack_enter: float = 200.0
+    attack_leave: float = 250.0
     # While swinging, a small stick deflection keeps the hero facing the
     # target (the swing fires along the facing; fight.lua uses 0.2).
     face_scale: float = 0.2
@@ -101,11 +102,16 @@ def assign(heroes: dict, enemies: dict, seats: dict, now: float, p: Params) -> d
         for s in seats:
             _set_target(seats[s], None, now)
         return result
+    pinned = {s for s in present if seats[s].target in enemies and now - seats[s].since < p.min_hold}
+    if len(enemies) >= len(present):
+        # A pin never keeps two seats on one enemy while another is alive.
+        shared = {s for s in pinned if any(o != s and seats[o].target == seats[s].target for o in present)}
+        pinned -= shared
     options = {}
     for s in present:
         state = seats[s]
         hx, hy = heroes[s][0], heroes[s][1]
-        if state.target in enemies and now - state.since < p.min_hold:
+        if s in pinned:
             options[s] = [state.target]
             continue
         ranked = sorted(enemies, key=lambda k: (distance((hx, hy), enemies[k]), k))

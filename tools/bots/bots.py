@@ -278,7 +278,9 @@ class Tally:
                           "victims": {}} for s in seats}
         self.other = {"hits": 0, "damage": 0.0, "kills": 0}
         self.ev2 = {"dmg": 0, "amount": 0.0, "enemyDmg": 0, "enemyAmount": 0.0}
-        self.time = {"both": 0.0, "assignedDistinct": 0.0, "attackingBoth": 0.0, "attackingDistinct": 0.0}
+        self.time = {"both": 0.0, "assignedDistinct": 0.0, "attackingBoth": 0.0, "attackingDistinct": 0.0,
+                     "twoPlus": 0.0, "twoPlusDistinct": 0.0, "twoPlusAttackingBoth": 0.0,
+                     "twoPlusAttackingDistinct": 0.0}
 
     def hit(self, h: dict):
         row = self.seats.get(h["seat"])
@@ -302,20 +304,27 @@ class Tally:
             self.ev2["enemyDmg"] += 1
             self.ev2["enemyAmount"] += amount
 
-    def clock(self, dt: float, seats: dict, targets: dict, pair=(1, 2)):
+    def clock(self, dt: float, seats: dict, targets: dict, pair=(1, 2), alive: int = 0):
+        """Distinct-target time. The twoPlus* clocks count only while at least
+        two enemies are alive (with one enemy the seats must share it)."""
         a, b = pair
         if a not in seats or b not in seats:
             return
         ta, tb = targets.get(a), targets.get(b)
         if ta is None or tb is None:
             return
-        self.time["both"] += dt
-        if ta != tb:
-            self.time["assignedDistinct"] += dt
-        if seats[a].mode == "attack" and seats[b].mode == "attack":
-            self.time["attackingBoth"] += dt
-            if ta != tb:
-                self.time["attackingDistinct"] += dt
+        distinct = ta != tb
+        attacking = seats[a].mode == "attack" and seats[b].mode == "attack"
+        time = self.time
+        time["both"] += dt
+        time["assignedDistinct"] += dt if distinct else 0.0
+        time["attackingBoth"] += dt if attacking else 0.0
+        time["attackingDistinct"] += dt if attacking and distinct else 0.0
+        if alive >= 2:
+            time["twoPlus"] += dt
+            time["twoPlusDistinct"] += dt if distinct else 0.0
+            time["twoPlusAttackingBoth"] += dt if attacking else 0.0
+            time["twoPlusAttackingDistinct"] += dt if attacking and distinct else 0.0
 
 
 # --------------------------------------------------------------------- run ----
@@ -377,10 +386,14 @@ def run(args) -> int:
         guest = {}
         if 2 in seats:
             def delta(key):
-                try:
-                    return int(probe.get(key)) - int(probe_start.get(key) or 0)
-                except (TypeError, ValueError):
+                def number(v):
+                    try:
+                        return int(v)
+                    except (TypeError, ValueError):
+                        return 0
+                if key not in probe:
                     return None
+                return number(probe.get(key)) - number(probe_start.get(key))
             guest = {"firedLocal": delta("fired"), "padSeq": probe.get("padSeq"), "padApplied": probe.get("padApplied"),
                      "padSeqDelta": delta("padSeq"), "ownRun": probe.get("ownRun"),
                      "writes": outputs[2].writes, "writeFailures": outputs[2].failures}
@@ -393,7 +406,7 @@ def run(args) -> int:
                 "target": seats[s].target, "targetName": seats[s].extra.get("name"),
                 "distance": None if distances[s] is None else round(distances[s], 1), "mode": seats[s].mode,
                 "presses": seats[s].presses,
-                "lastPressAt": None if seats[s].last_press is None else round(started + seats[s].last_press - t0, 3),
+                "lastPressAt": None if seats[s].last_press is None else round(started + seats[s].last_press, 3),
                 "switches": seats[s].switches,
                 "hits": tally.seats[s]["hits"], "damage": tally.seats[s]["damage"], "kills": tally.seats[s]["kills"],
                 "victims": tally.seats[s]["victims"],
@@ -404,6 +417,11 @@ def run(args) -> int:
             "distinctAttackingFraction": round(tally.time["attackingDistinct"] / tally.time["attackingBoth"], 3)
             if tally.time["attackingBoth"] > 0 else None,
             "distinctAssignedFraction": round(tally.time["assignedDistinct"] / both, 3) if both > 0 else None,
+            "twoPlusDistinctFraction": round(tally.time["twoPlusDistinct"] / tally.time["twoPlus"], 3)
+            if tally.time["twoPlus"] > 0 else None,
+            "twoPlusAttackingDistinctFraction": round(
+                tally.time["twoPlusAttackingDistinct"] / tally.time["twoPlusAttackingBoth"], 3)
+            if tally.time["twoPlusAttackingBoth"] > 0 else None,
             "guest": guest, "timeline": str(timeline_path), "params": vars(p),
         }
 
@@ -426,7 +444,9 @@ def run(args) -> int:
                 continue
             ents = snap.get("ents") or []
             enemies = policy.enemies_of(ents)
-            enemy_keys |= set(enemies)
+            # Every unit key, alive or not: a dmg event may name a unit that
+            # dies before it is ever seen alive.
+            enemy_keys |= {e["k"] for e in ents if e.get("c") == "unit" and "k" in e}
             for e in events:
                 if e.get("k") == "dmg":
                     tally.dmg(e, enemy_keys)
@@ -456,7 +476,7 @@ def run(args) -> int:
                 distances[s] = policy.distance(hero, target) if hero and target else None
                 mx, my, buttons = policy.decide(hero, target, state, now - t0, p)
                 outputs[s].send(mx, my, buttons, now)
-            tally.clock(now - last_step, seats, targets)
+            tally.clock(now - last_step, seats, targets, alive=len(enemies))
             last_step = now
             if now >= next_state:
                 next_state = now + STATE_PERIOD

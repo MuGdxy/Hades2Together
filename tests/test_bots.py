@@ -63,6 +63,16 @@ class AssignTest(unittest.TestCase):
         got = policy.assign(heroes, {"A": (500.0, 0.0), "B": (10.0, 0.0)}, s, 1.5, self.p)
         self.assertEqual(got[1], "B")
 
+    def test_shared_pin_released_when_a_second_enemy_appears(self):
+        heroes = {1: (0.0, 0.0), 2: (100.0, 0.0)}
+        s = seats(1, 2)
+        policy.assign(heroes, {"A": (50.0, 0.0)}, s, 0.0, self.p)
+        self.assertEqual((s[1].target, s[2].target), ("A", "A"))
+        # B appears at t=0.3, inside min_hold: the shared pin does not hold
+        # both seats on A; seat 2 (nearer to B) takes it.
+        got = policy.assign(heroes, {"A": (50.0, 0.0), "B": (400.0, 0.0)}, s, 0.3, self.p)
+        self.assertEqual(got, {1: "A", 2: "B"})
+
     def test_switch_margin_hysteresis(self):
         heroes = {1: (0.0, 0.0)}
         s = seats(1)
@@ -115,8 +125,8 @@ class DecideTest(unittest.TestCase):
 
     def test_in_range_faces_and_presses_on_cadence(self):
         s = policy.Seat()
-        # 200 units straight down: attack mode, stick 0.2 toward the target.
-        mx, my, b = policy.decide((0.0, 0.0), (0.0, 200.0), s, 10.0, self.p)
+        # 180 units straight down: attack mode, stick 0.2 toward the target.
+        mx, my, b = policy.decide((0.0, 0.0), (0.0, 180.0), s, 10.0, self.p)
         self.assertEqual(s.mode, "attack")
         self.assertAlmostEqual(mx, 0.0)
         self.assertAlmostEqual(my, 0.2)
@@ -133,15 +143,15 @@ class DecideTest(unittest.TestCase):
 
     def test_attack_range_hysteresis(self):
         s = policy.Seat()
-        policy.decide((0, 0), (300, 0), s, 0.0, self.p)
-        self.assertEqual(s.mode, "approach")  # 300 > attack_enter 280
-        policy.decide((0, 0), (270, 0), s, 0.1, self.p)
+        policy.decide((0, 0), (220, 0), s, 0.0, self.p)
+        self.assertEqual(s.mode, "approach")  # 220 > attack_enter 200
+        policy.decide((0, 0), (195, 0), s, 0.1, self.p)
         self.assertEqual(s.mode, "attack")
-        # Target steps back to 320 (< attack_leave 340): keep swinging.
-        mx, _, _ = policy.decide((0, 0), (320, 0), s, 0.2, self.p)
+        # Target steps back to 240 (< attack_leave 250): keep swinging.
+        mx, _, _ = policy.decide((0, 0), (240, 0), s, 0.2, self.p)
         self.assertEqual(s.mode, "attack")
         self.assertAlmostEqual(mx, 0.2)
-        mx, _, b = policy.decide((0, 0), (350, 0), s, 0.3, self.p)
+        mx, _, b = policy.decide((0, 0), (260, 0), s, 0.3, self.p)
         self.assertEqual(s.mode, "approach")
         self.assertEqual((mx, b), (1.0, 0))
 
@@ -214,12 +224,14 @@ class TallyTest(unittest.TestCase):
         self.assertEqual(t.other["hits"], 1)
         s = seats(1, 2)
         s[1].mode = s[2].mode = "attack"
-        t.clock(0.5, s, {1: "A", 2: "B"})
-        t.clock(0.25, s, {1: "A", 2: "A"})
+        t.clock(0.5, s, {1: "A", 2: "B"}, alive=2)
+        t.clock(0.25, s, {1: "A", 2: "A"}, alive=1)
         s[2].mode = "approach"
-        t.clock(0.25, s, {1: "A", 2: "B"})
-        t.clock(1.0, s, {1: "A", 2: None})
-        self.assertEqual(t.time, {"both": 1.0, "assignedDistinct": 0.75, "attackingBoth": 0.75, "attackingDistinct": 0.5})
+        t.clock(0.25, s, {1: "A", 2: "B"}, alive=3)
+        t.clock(1.0, s, {1: "A", 2: None}, alive=2)
+        self.assertEqual(t.time, {"both": 1.0, "assignedDistinct": 0.75, "attackingBoth": 0.75, "attackingDistinct": 0.5,
+                                  "twoPlus": 0.75, "twoPlusDistinct": 0.75, "twoPlusAttackingBoth": 0.5,
+                                  "twoPlusAttackingDistinct": 0.5})
         t.dmg({"k": "dmg", "e": "1:3", "amt": 20}, {"1:3"})
         t.dmg({"k": "dmg", "e": "1:1", "amt": 5}, {"1:3"})
         self.assertEqual(t.ev2, {"dmg": 2, "amount": 25, "enemyDmg": 1, "enemyAmount": 20})

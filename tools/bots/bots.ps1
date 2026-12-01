@@ -9,7 +9,7 @@ function Invoke-BotsAction([string[]]$Words) {
     if ($op -ceq 'start') {
         $seats = '1,2'; $seconds = '120'
         for ($i = 1; $i -lt $Words.Count; $i++) {
-            if ($Words[$i] -ceq '--seats' -and $i + 1 -lt $Words.Count) { $seats = $Words[++$i] }
+            if ($Words[$i] -ceq '--seats' -and $i + 1 -lt $Words.Count) { $seats = ($Words[++$i] -replace '[\s,]+', ',').Trim(',') }  # PowerShell passes an unquoted 1,2 as the array "1 2"
             elseif ($Words[$i] -ceq '--seconds' -and $i + 1 -lt $Words.Count) { $seconds = $Words[++$i] }
             else { throw 'usage: h2t.ps1 bots start [--seats 1,2] [--seconds N]' }
         }
