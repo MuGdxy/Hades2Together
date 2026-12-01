@@ -99,6 +99,9 @@ end
 -- H2T Game, clock() the time, sink(line) stores a line. Returns true when
 -- DamageEnemy was (re)wrapped.
 function Hits.install(state, g, getGame, clock, sink)
+  -- The wrappers call the newest copy (a dual reload re-imports this file
+  -- while the wrappers stay installed).
+  state.module = Hits
   if type(g.CalculateDamageMultipliers) == "function" and g.CalculateDamageMultipliers ~= state.multWrapper then
     local original = g.CalculateDamageMultipliers
     state.multWrapper = function(attacker, victim, weaponData, args, ...)
@@ -112,7 +115,7 @@ function Hits.install(state, g, getGame, clock, sink)
   if type(g.DamageHero) == "function" and g.DamageHero ~= state.heroWrapper then
     local original = g.DamageHero
     state.heroWrapper = function(victim, args, ...)
-      emit(state, sink, pcall(function() return Hits.hurt(state, getGame(), g, victim, args, clock()) end))
+      emit(state, sink, pcall(function() return state.module.hurt(state, getGame(), g, victim, args, clock()) end))
       return original(victim, args, ...)
     end
     g.DamageHero = state.heroWrapper
@@ -124,12 +127,17 @@ function Hits.install(state, g, getGame, clock, sink)
     local before = type(victim) == "table" and victim.Health or nil
     local results = table.pack(original(victim, args, ...))
     state.calls = state.calls + 1
-    emit(state, sink, pcall(function() return Hits.record(state, getGame(), g, victim, args, before, clock()) end))
-    emit(state, sink, pcall(function() return Hits.hurt(state, getGame(), g, victim, args, clock()) end))
+    emit(state, sink, pcall(function() return state.module.record(state, getGame(), g, victim, args, before, clock()) end))
+    emit(state, sink, pcall(function() return state.module.hurt(state, getGame(), g, victim, args, clock()) end))
     return table.unpack(results, 1, results.n)
   end
   g.DamageEnemy = state.wrapper
   return true
+end
+
+-- dual reset: counters back to zero; the wrappers stay.
+function Hits.clear(state)
+  state.calls, state.hits, state.hurts, state.errors = 0, 0, 0, 0
 end
 
 function Hits.line(state, game)

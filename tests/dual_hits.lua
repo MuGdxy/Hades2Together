@@ -93,4 +93,19 @@ eq(heroHits, 1); eq(#l3, 4)
 eq(Hits.install(s3, g3, function() return game end, function() return 7 end, function() end), false, "idempotent")
 game.SeatScopeLine = function() return "seatScope enter=2 restore=2 error=0" end
 eq(Hits.line(s3, game), "hits installed=true calls=2 hits=2 hurts=2 errors=0 seatScope enter=2 restore=2 error=0")
+-- dual reload: a second copy of the module on the same state wraps nothing
+-- again, and the installed wrappers call the newest copy.
+local Hits2 = assert(loadfile("tools/dual/hits.lua"))()
+local recorded = 0
+local record = Hits2.record
+Hits2.record = function(...) recorded = recorded + 1; return record(...) end
+local wrapper = g3.DamageEnemy
+eq(Hits2.install(s3, g3, function() return game end, function() return 7 end, function() end), false, "reload idempotent")
+eq(g3.DamageEnemy, wrapper, "one wrapper")
+eq(s3.module, Hits2, "newest copy")
+damage({ ObjectId = 603, Name = "Brawler", Health = 50 }, { AttackerId = 40000, DamageAmount = 5, SourceWeapon = "WeaponStaffSwing" })
+eq(recorded, 1, "wrapper dispatches to the new copy")
+-- dual reset: counters back to zero, wrappers stay.
+Hits2.clear(s3)
+eq(Hits2.line(s3, game), "hits installed=true calls=0 hits=0 hurts=0 errors=0 seatScope enter=2 restore=2 error=0")
 print("dual_hits ok")
