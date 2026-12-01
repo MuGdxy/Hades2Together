@@ -12,6 +12,7 @@
   <script src="/dual.js" defer></script>
   <script src="/view.js" defer></script>
   <script src="/trace.js" defer></script>
+  <script src="/reward.js" defer></script>
 </head>
 <body>
   <header>
@@ -73,6 +74,17 @@
         <button type="button" data-op="list" class="quiet">列出轨迹</button>
       </div>
       <pre id="traceStatus" role="status" hidden></pre>
+    </details>
+    <details class="panel" id="rewardPanel">
+      <summary>奖励（拾取与祝福选择）</summary>
+      <div class="input">
+        <label>席位 <input id="rewardSeat" type="number" min="1" max="16" value="1"></label>
+        <label>奖励 id / 选项 <input id="rewardArg" type="text" maxlength="128" placeholder="2000128 或 ApolloWeaponBoon"></label>
+        <button type="button" data-op="list">列出</button>
+        <button type="button" data-op="take">拾取</button>
+        <button type="button" data-op="choose">选择</button>
+      </div>
+      <pre id="rewardStatus" role="status" hidden></pre>
     </details>
     <section id="live">
       <div class="summary">

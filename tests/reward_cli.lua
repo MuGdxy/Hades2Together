@@ -1,0 +1,360 @@
+-- Reward CLI (D037) against the installed game's Lua: a room reward spawned by
+-- stock SpawnRoomReward, "reward take" running the stock OnUsed -> UseLoot ->
+-- HandleLootPickup -> OpenUpgradeChoiceMenu -> HandleScreenInput chain, and
+-- "reward choose" pressing the stock button (HandleUpgradeChoiceSelection ->
+-- AddTraitToHero -> CloseUpgradeChoiceScreen -> CheckRoomExitsReady ->
+-- UnlockRoomExits). Engine (C++) calls are doubles; every Lua function and the
+-- boon/trait data come from <scripts>.
+--   texlua tests/reward_cli.lua "<Hades II>/Content/Scripts" [ApolloUpgrade|PoseidonUpgrade|MaxHealthDrop]
+local scripts = assert(arg[1], "pass the installed Content/Scripts directory")
+local pool = arg[2] or "ApolloUpgrade"
+-- "first-run": F_Combat01's fixed first-run table (RoomDataF.lua:1296-1298), empty run history.
+local firstRun = arg[3] == "first-run"
+
+local function read(path)
+  local file = assert(io.open(path, "rb"))
+  local text = file:read("*a")
+  file:close()
+  return text
+end
+
+-- ---- stock Lua world ------------------------------------------------------
+local nextId = 3000000
+local objects = {}          -- id -> { name, useable, alive }
+local engineCalls = {}
+local function noop() end
+local g
+g = setmetatable({}, { __index = function(_, key)
+  local value = _G[key]
+  if value ~= nil then return value end
+  -- Unknown capitalized globals are engine (C++) entry points: presentation,
+  -- audio, input blocks. They do nothing here.
+  if type(key) == "string" and key:match("^%u") then
+    engineCalls[key] = true
+    return noop
+  end
+end })
+g._G = g
+g._istool = function() return true end
+g.Import = noop
+g.Color = setmetatable({}, { __index = function() return { 0, 0, 0, 255 } end })
+local function spawn(name)
+  nextId = nextId + 1
+  objects[nextId] = { name = name, useable = true }
+  return nextId
+end
+g.SpawnObstacle = function(args) return spawn(args.Name) end
+g.SpawnScreenObstacle = function(args) return spawn(args.Name or "Component") end
+g.IdExists = function(args) return objects[args.Id] ~= nil end
+g.IsUseable = function(args) return objects[args.Id] ~= nil and objects[args.Id].useable end
+g.UseableOff = function(args)
+  for _, id in ipairs(args.Ids or { args.Id }) do if objects[id] then objects[id].useable = false end end
+end
+g.UseableOn = function(args) if objects[args.Id] then objects[args.Id].useable = true end end
+g.Destroy = function(args)
+  for _, id in ipairs(args.Ids or { args.Id }) do objects[id] = nil end
+end
+g.GetName = function(args) return objects[args.Id] and objects[args.Id].name end
+g.GetLocation = function() return { X = 0, Y = 0 } end
+g.IsAlive = function(args) return objects[args.Id] ~= nil end
+g.GetConfigOptionValue = function() return false end
+g.IsInputAllowed = function() return true end
+g.GetIdsByType = function() return {} end
+g.GetIds = function() return {} end
+g.GetClosestIds = function() return {} end
+g.GetAngleBetween = function() return 0 end
+g.RandomFloat = function() return 0.5 end
+g.RandomInt = function(low) return low end
+g.RandomChance = function() return false end
+g.GetDistance = function() return 100 end
+g.GetDisplayName = function(args) return args.Text end
+g.GetTextBoxWidth = function() return 0 end
+g.GetTraitTooltip = function() return "" end
+
+for _, name in ipairs({ "Main", "EventLogic", "UtilityLogic", "UILogic", "TraitLogic", "UpgradeChoiceLogic",
+  "InteractLogic", "RoomLogic", "RewardLogic", "RunLogic", "ResourceLogic" }) do
+  assert(loadfile(scripts .. "/" .. name .. ".lua", "t", g))()
+end
+
+-- Data: the gods' LootData_<God>.lua / TraitData_<God>.lua with stock inheritance.
+local runData = read(scripts .. "/RunData.lua")
+local inherit = runData:sub(assert(runData:find("function ProcessDataInheritance(", 1, true)),
+  assert(runData:find("function DeepInheritData(", 1, true)) - 1)
+local deep = runData:sub((assert(runData:find("function DeepInheritData(", 1, true))))
+deep = deep:sub(1, (assert(deep:find("\nend%s")))) .. "\nend\n"
+g.inheritanceIgnores = { "DebugOnly" } -- RunData.lua local of the same name
+-- Main.lua resume() asserts on a failed thread; keep the thread's traceback.
+local stockResume = g.resume
+g.resume = function(thread, ...)
+  local ok, err = pcall(stockResume, thread, ...)
+  if not ok then error(tostring(err) .. "\n" .. debug.traceback(thread), 0) end
+end
+assert(load(inherit .. deep, "RunData inheritance", "t", g))()
+
+g.LootSetData, g.TraitSetData, g.LootData, g.TraitData = {}, {}, {}, {}
+-- Data tables the god files only read while defining voice lines and presets.
+local bagMeta = {}
+local function bag() return setmetatable({}, bagMeta) end
+local function zero() return 0 end
+bagMeta.__index = function(t, k) local v = bag(); rawset(t, k, v); return v end
+bagMeta.__add, bagMeta.__sub, bagMeta.__mul, bagMeta.__div, bagMeta.__unm = zero, zero, zero, zero, zero
+bagMeta.__concat = function() return "" end
+bagMeta.__lt, bagMeta.__le = function() return false end, function() return false end
+for _, name in ipairs({ "GameData", "PresetEventArgs", "GlobalVoiceLines", "HeroVoiceLines", "WeaponSets",
+  "LinkedTraitData", "ScreenData", "EffectData", "WeaponData", "ProjectileData", "MetaUpgradeData",
+  "HeroData", "UIData", "EnemyData", "ResourceData", "WorldUpgradeData", "NamedRequirementsData",
+  "HUDScreen", "ConfigOptionCache", "CombatUI", "ShowingCombatUI", "TraitTrayData", "WeaponSetLookups",
+  "PercentFormatNamesLookup", "PropertyOrderingValuesLookup", "TextFormats", "Keywords", "HotLoadInfo",
+  "GamepadNavigationDefaults" }) do
+  g[name] = bag()
+end
+-- Shrine settings read by the stock roll and choice: none active.
+g.MetaUpgradeData.BanUnpickedBoonsShrineUpgrade.ChangeValue = 0
+g.MetaUpgradeData.EnemyDamageShrineUpgrade.ChangeValue = 0
+g.RoomData = { F_Combat01 = {} } -- plain room data: no loot-point override
+g.EncounterData = {}
+for _, name in ipairs({ "LootData", "LootData_Apollo", "LootData_Poseidon", "LootData_Zeus", "LootData_Hera",
+  "LootData_Demeter", "LootData_Aphrodite", "LootData_Hestia", "LootData_Hephaestus", "LootData_Ares" }) do
+  assert(loadfile(scripts .. "/" .. name .. ".lua", "t", g))()
+end
+for _, name in ipairs({ "ScreenCenterX", "ScreenCenterY", "ScreenWidth", "ScreenHeight", "ScreenCenterNativeOffsetX",
+  "ScreenCenterNativeOffsetY", "ScreenScaleX", "ScreenScaleY", "ScreenWidthOverride", "ScreenHeightOverride" }) do
+  g[name] = 0
+end
+g.LootData.TrialUpgrade =g.LootData.TrialUpgrade or { PermanentTraits = {} }
+for _, name in ipairs({ "WeaponSets", "TraitData", "TraitData_Apollo", "TraitData_Poseidon", "TraitData_Zeus",
+  "TraitData_Hera", "TraitData_Demeter", "TraitData_Aphrodite", "TraitData_Hestia", "TraitData_Hephaestus",
+  "TraitData_Ares", "TraitData_Duo", "TraitData_Elementals", "TraitData_Staff", "HeroData", "ConsumableData",
+  "RewardData", "UpgradeChoiceData" }) do
+  local ok, err = pcall(assert(loadfile(scripts .. "/" .. name .. ".lua", "t", g)))
+  if not ok then print("load " .. name .. ": " .. tostring(err)) end
+end
+-- RunData's ProcessDataStore(ScreenData) names each screen after its key.
+assert(rawget(g.ScreenData, "UpgradeChoice"), "UpgradeChoiceData.lua did not define ScreenData.UpgradeChoice")
+g.ScreenData.UpgradeChoice.Name = g.ScreenData.UpgradeChoice.Name or "UpgradeChoice"
+for _, store in ipairs({ g.TraitData, g.LootData, g.ConsumableData }) do
+  for name, data in pairs(store) do if type(data) == "table" then data.Name = name end end
+  for _, data in pairs(store) do if type(data) == "table" then g.ProcessDataInheritance(data, store) end end
+end
+-- RunData.lua:928-972 TraitIndex per loot (read by IsGodTrait).
+for _, data in pairs(g.LootData) do
+  if type(data) == "table" then
+    data.TraitIndex = {}
+    for _, key in ipairs({ "WeaponUpgrades", "Traits", "PermanentTraits", "TemporaryTraits" }) do
+      for _, name in pairs(data[key] or {}) do data.TraitIndex[name] = true end
+    end
+  end
+end
+g.FieldLootData = {}
+local lootData = g.LootData[pool] or g.ConsumableData[pool]
+assert(lootData, "unknown reward " .. pool)
+local isBoon = lootData.GodLoot == true
+if isBoon then assert(lootData.OnUsedFunctionName == "UseLoot" and #lootData.PriorityUpgrades > 0) end
+
+-- ---- run, room and the mod -------------------------------------------------
+local function newHero()
+  local hero = g.CreateNewHero(nil, { WeaponName = "WeaponStaffSwing" })
+  hero.ObjectId = spawn("_PlayerUnit")
+  hero.UntargetableFlags = hero.UntargetableFlags or {}
+  return hero
+end
+local host, guest = newHero(), newHero()
+local door = { ObjectId = spawn("ErebusExitDoor"), Name = "ErebusExitDoor", Room = { Name = "F_Combat02" },
+  OnUseEvents = { { FunctionName = "AttemptUseDoor" } } }
+local encounter = { Name = "GeneratedF", Completed = false }
+local room = { Name = "F_Combat01", Encounter = encounter, ChosenRewardType = isBoon and "Boon" or pool,
+  ForceLootName = isBoon and pool or nil, SpawnPoints = {}, UseRecord = {}, ActiveEncounters = {} }
+local firstRunTable = { "ApolloWeaponBoon", "ApolloSprintBoon", "ApolloManaBoon" }
+if firstRun then room.ForceLootTableFirstRun, room.ForceCommonLootFirstRun = firstRunTable, true end
+local spawnPoint = spawn("SpawnPoint")
+g.GetClosest = function() return spawnPoint end
+-- Deterministic engine RNG object (Lua's stock helpers call rng:Random(low, high)).
+local seed = pool == "PoseidonUpgrade" and 17 or 5
+local rng = { Random = function(_, low, high)
+  seed = (seed * 48271) % 2147483647
+  local n = (seed - 1) / 2147483646
+  if low == nil then return n end
+  if high == nil then low, high = 1, low end
+  if high < low then return low end
+  return low + math.floor(n * (high - low + 1))
+end }
+g.GetGlobalRng = function() return rng end
+g.CurrentRun = { Hero = host, CurrentRoom = room, LootTypeHistory = {}, LootBiomeRecord = {}, PickedTraits = {},
+  BannedTraits = {}, ConsumableRecord = {}, RoomHistory = {}, NumRerolls = 0, BiomeRewardsSpawned = 0,
+  TextLinesRecord = {}, EnemyUpgrades = {}, BlockTimerFlags = {}, UseRecord = {}, BiomeUseRecord = {}, ScreenViewRecord = {} }
+g.GameState = { TraitsTaken = {}, LootPickups = {}, UseRecord = {}, ItemInteractions = {}, Resources = {},
+  RunHistory = {}, TextLinesRecord = {}, Flags = {}, ScreensViewed = {}, TraitsSeen = {}, StoreItemPins = {}, ClearedRunsCache = 0 }
+g.MapState = { RoomRequiredObjects = {}, RewardPointsUsed = {}, ActiveObstacles = {},
+  OfferedExitDoors = { [door.ObjectId] = door }, EquippedWeapons = {}, BlockTimerFlags = {} }
+g.SessionState = { MapLoads = 1 }
+g.SessionMapState = { DeferredObstacleInitializationFinished = true, ElapsedTimeMultiplierIgnores = {},
+  PresentationQueue = {}, DestroyRequests = {}, PlayerControlBlocks = {} }
+-- Per-frame block and record tables the stock UI code creates on demand in a live game.
+setmetatable(g.SessionMapState, { __index = function(t, k)
+  if type(k) == "string" and (k:match("Blocks$") or k:match("Flags$") or k:match("Record$")) then
+    local v = {}; rawset(t, k, v); return v
+  end
+end })
+g.FrameState = {}
+-- Main.lua's draw() presentation flushes are engine-side here.
+g.DeferredCombatPresentation, g.DeferredUIScripts, g.DeferredAudioScripts = noop, noop, noop
+g.UpdateTimers = noop -- run clock (RunLogic), unrelated to rewards
+g.ExtractValues, g.SetTraitTextData = noop, noop -- tooltip text (reads engine weapon data)
+g.GetShopCostMultiplier = function() return 1 end -- StoreLogic shop pricing (no shop traits)
+g.ScreenState, g.ActiveScreenOrder, g.GamepadCursorRequests = {}, {}, {}
+-- Screen layout (UILogic CreateScreenFromData) is presentation: one component per entry.
+g.CreateScreenFromData = function(screen, componentData)
+  screen.Components = screen.Components or {}
+  for name in pairs(componentData or {}) do screen.Components[name] = { Id = spawn(name) } end
+end
+g.LootObjects, g.ActiveEnemies, g.ActiveScreens, g.ScreenAnchors = {}, {}, {}, {}
+
+local native = { h2t_guest_capacity = true, h2t_guest_actor = function(seat)
+  if seat == 2 then return { actor = guest, id = guest.ObjectId, load = 1 } end
+end }
+local env = setmetatable({ rom = { game = g, data = native, log = { warning = print } } }, { __index = _G })
+local modules = {}
+function env.import(path)
+  if not modules[path] then modules[path] = assert(loadfile("src/" .. path, "t", env))() end
+  return modules[path]
+end
+local Session, Game, Console = env.import("protocol/session.lua"), env.import("hack/game.lua"), env.import("dev/console.lua")
+local session = Session.new("serve+play")
+assert(Session.join(session, "Host", 1) and Session.join(session, "Guest", 2))
+local game = Game.new(session, 1)
+game.guestBoonSeed = 4242
+game:OnMap(room.Name)
+game.guestInputs = { [2] = { session = session, slot = session.slots[2], hero = host, room = room, load = 1,
+  actor = guest, id = guest.ObjectId } }
+assert(game:BoundGuestUnit(2) == guest)
+game:Install()
+local console = Console.new(session)
+local function cli(line)
+  local reply = Console.execute(console, line, nil, nil, nil, nil, nil, function(words) return game:RewardCommand(words) end)
+  print("> " .. line .. "\n" .. reply)
+  return reply
+end
+
+-- DoUnlockRoomExits (RoomLogic.lua:3871) rolls the next rooms' rewards and
+-- opens the doors; this test ends at the stock call into it.
+local unlocked = 0
+g.DoUnlockRoomExits = function(run, unlockedRoom)
+  assert(run == g.CurrentRun and unlockedRoom == room)
+  unlocked = unlocked + 1
+  door.ReadyToUse = true
+end
+
+local clock = 0
+local function advance(seconds)
+  for _ = 1, math.floor((seconds or 3) / 0.05) do
+    clock = clock + 0.05
+    g.update(clock, clock)
+  end
+end
+
+-- The encounter's stock room reward.
+g.thread(g.SpawnRoomReward, encounter)
+advance(1)
+encounter.Completed = true
+
+-- ---- list / take / choose for the primary seat --------------------------------
+local reward
+for id, object in pairs(g.MapState.RoomRequiredObjects) do reward = object end
+assert(reward and reward.Name == pool, "stock SpawnRoomReward did not place " .. pool)
+local listed = cli("reward list 1")
+assert(listed:find("reward id=" .. reward.ObjectId .. " type=" .. (isBoon and "boon" or "consumable") .. " name=" .. pool, 1, true))
+assert(g.CheckRoomExitsReady(room) == false, "exits are ready before the reward is taken")
+print("exits ready before take: false")
+if not isBoon then
+  assert(cli("reward take 2 " .. reward.ObjectId):find("has no per-seat share", 1, true), "seat 2 took the primary's consumable")
+end
+assert(cli("reward take 1 " .. reward.ObjectId):match("^OK reward take"))
+advance(3)
+if not isBoon then
+  -- Room consumable: the stock UseConsumableItem applies to the primary hero,
+  -- clears the required object and unlocks the exits; it has no per-seat share.
+  local trait = host.TraitDictionary.RoomRewardMaxHealthTrait
+  trait = trait and trait[1]
+  assert(pool ~= "MaxHealthDrop" or (trait and trait.PropertyChanges[1].ChangeValue == lootData.AddMaxHealth),
+    "MaxHealthDrop trait missing on the primary hero")
+  assert(g.MapState.RoomRequiredObjects[reward.ObjectId] == nil and not g.IdExists({ Id = reward.ObjectId }))
+  assert(g.CheckRoomExitsReady(room) == true and room.ExitsUnlocked == true)
+  advance(3)
+  assert(unlocked == 1 and door.ReadyToUse == true)
+  assert(cli("reward take 2 " .. reward.ObjectId):match("^ERR "), "seat 2 took a consumable")
+  assert(cli("reward take 1 " .. reward.ObjectId):match("^ERR "), "consumable taken twice")
+  print(("reward-cli %s: stock UseConsumableItem on the primary hero (%s); exits unlocked; repeats refused")
+    :format(pool, trait and ("RoomRewardMaxHealthTrait +" .. trait.PropertyChanges[1].ChangeValue) or "no trait"))
+  return
+end
+listed = cli("reward list 1")
+local screen = g.ScreenAnchors.ChoiceScreen
+assert(screen and g.ActiveScreens[screen.Name] == screen and screen.Source == reward and screen.KeepOpen)
+assert(g.HasWaitUntil("ScreenInput" .. screen.Name), "stock HandleScreenInput is not waiting")
+assert(not g.IsUseable({ Id = reward.ObjectId }), "HandleLootPickup leaves the object useable")
+local picked = screen.UpgradeButtons[1]
+local option, rarity = picked.Data.Name, picked.Data.Rarity
+assert(picked.OnPressedFunctionName == "HandleUpgradeChoiceSelection")
+assert(listed:find("option name=" .. option .. " rarity=" .. rarity, 1, true))
+for _, button in ipairs(screen.UpgradeButtons) do
+  local god = pool:gsub("Upgrade$", "")
+  assert(button.Data.Name:find(god, 1, true) or g.LootData[pool].TraitIndex[button.Data.Name], "foreign option " .. button.Data.Name)
+end
+
+-- Seat 2 takes its own share while the primary's menu is open.
+local guestList = cli("reward list 2")
+assert(guestList:find("type=boon name=" .. pool .. " share=seat2 round=1 state=available", 1, true), "no guest share")
+assert(cli("reward choose 2 " .. option):match("^ERR .*take the reward first"))
+local opened = cli("reward take 2 " .. reward.ObjectId)
+local guestOptions = assert(opened:match("^OK reward take seat=2 id=%d+ opened name=" .. pool .. " options=([%w_,]+)"), opened)
+guestList = cli("reward list 2")
+local guestOption, guestRarity
+for name, level in guestList:gmatch("option name=([%w_]+) rarity=(%w+)") do
+  -- Prefer an option the primary is not taking, to show the shares are separate.
+  if not guestOption or (guestOption == option and name ~= option) then guestOption, guestRarity = name, level end
+end
+assert(guestOption and guestRarity ~= "nil", "guest roll has no rarity")
+assert(cli("reward choose 2 NotAnOption"):match("^ERR "))
+
+-- Primary chooses: the stock button press, then the stock grant and exit unlock.
+local beforeHost = #host.Traits
+local chose = cli("reward choose 1 " .. option)
+assert(chose:match("^OK reward choose seat=1 option=" .. option .. " state="), chose)
+advance(3)
+local held = host.TraitDictionary[option] and host.TraitDictionary[option][1]
+assert(held and held.Name == option and held.Rarity == rarity, "primary does not hold " .. option)
+assert(#host.Traits == beforeHost + 1)
+assert(g.MapState.RoomRequiredObjects[reward.ObjectId] == nil, "reward still required")
+assert(not g.ActiveScreens[screen.Name] and screen.ChoiceMade, "menu not closed")
+assert(g.CheckRoomExitsReady(room) == true and room.ExitsUnlocked == true, "exits not unlocked")
+advance(3)
+assert(unlocked == 1 and door.ReadyToUse == true, "stock UnlockRoomExits did not reach DoUnlockRoomExits")
+print(("primary holds %s/%s; RoomRequiredObjects cleared; CheckRoomExitsReady=true ExitsUnlocked=true door.ReadyToUse=%s")
+  :format(held.Name, held.Rarity, tostring(door.ReadyToUse)))
+listed = cli("reward list 1")
+assert(listed:find("held name=" .. option .. " rarity=" .. rarity .. " stacks=1", 1, true))
+assert(cli("reward choose 1 " .. option):match("^ERR .*already claimed choice=" .. option), "repeat primary choose accepted")
+assert(cli("reward take 1 " .. reward.ObjectId):match("^ERR "), "taken reward taken twice")
+
+-- Seat 2's share is unaffected by the primary's grant and is granted once.
+local hostTraits = #host.Traits
+local granted = cli("reward choose 2 " .. guestOption)
+assert(granted:match("^OK reward choose seat=2 option=" .. guestOption .. " state=granted instance="), granted)
+local guestHeld = guest.TraitDictionary[guestOption] and guest.TraitDictionary[guestOption][1]
+assert(guestHeld and guestHeld.Rarity == guestRarity and #host.Traits == hostTraits)
+assert(not host.TraitDictionary[guestOption] or host.TraitDictionary[guestOption][1] ~= guestHeld)
+assert(not guest.TraitDictionary[option] or option == guestOption, "primary grant leaked to seat 2")
+assert(cli("reward choose 2 " .. guestOption):match("^ERR .*already claimed"), "repeat guest choose accepted")
+guestList = cli("reward list 2")
+assert(guestList:find("state=consumed choice=" .. guestOption, 1, true)
+  and guestList:find("held name=" .. guestOption .. " rarity=" .. guestRarity, 1, true))
+if firstRun then
+  -- Both seats draw from the room's fixed first-run list, all Common (stock ForceCommonLootFirstRun).
+  local allowed = {}
+  for _, name in ipairs(firstRunTable) do allowed[name] = true end
+  for _, button in ipairs(screen.UpgradeButtons) do assert(allowed[button.Data.Name] and button.Data.Rarity == "Common") end
+  for name in guestOptions:gmatch("[%w_]+") do assert(allowed[name], "guest option outside the first-run table: " .. name) end
+  assert(guestRarity == "Common")
+end
+print(("reward-cli %s%s: primary %s/%s, seat 2 %s/%s (options %s); exits unlocked; repeats refused")
+  :format(pool, firstRun and " first-run" or "", option, rarity, guestOption, guestRarity, guestOptions))

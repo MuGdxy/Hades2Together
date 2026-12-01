@@ -13,6 +13,7 @@ local HubWallet = import("hack/hub_wallet.lua")
 local HubWalletGift = import("hack/hub_wallet_gift.lua")
 local Boon = import("gameplay/boon.lua")
 local StockBoon = import("hack/stock_boon.lua")
+local StockReward = import("hack/stock_reward.lua")
 local StockQuest = import("hack/stock_quest.lua")
 local Actions = import("protocol/actions.lua")
 local Input = import("client/input.lua")
@@ -39,6 +40,11 @@ local Game = { hostSeat = 1 } -- Default for instances retained across plugin re
 local UNSUPPORTED = "unsupported"
 Game.ObserveTraitGrant = StockBoon.onGrant
 Game.GrantGuestBoon = StockBoon.grantGuest
+-- Reward CLI / control page backend (D037); boon choices end in Game:ClaimBoon.
+Game.RewardList = StockReward.list
+Game.RewardTake = StockReward.take
+Game.RewardChoose = StockReward.choose
+Game.RewardCommand = StockReward.command
 Game.ApplyGuestSplash = GuestSplash.apply
 Game.PrepareScene = Scene.submit
 Game.SceneReceipts = Scene.receipts
@@ -355,7 +361,7 @@ local function readRoom(self, game, room, rewardsOnly, includeQuestWallet)
         offerId = load.offerSerial
         load.offers[reward] = offerId
       end
-      if reward.Name == "PoseidonUpgrade" and game.LootObjects and game.LootObjects[reward.ObjectId] == reward then
+      if StockBoon.isBoonLoot(game, reward) and game.LootObjects and game.LootObjects[reward.ObjectId] == reward then
         if not load.boonOffer or load.boonOffer.source ~= reward or load.boonOffer.encounter ~= encounter then
           load.boonOffer = { source = reward, objectId = reward.ObjectId, encounter = encounter,
             id = offerId, encounterId = id, point = encounter.Name ~= "HealthRestore" and point or nil,
@@ -1373,7 +1379,9 @@ function Game:OnMap(name)
 end
 
 -- A normal encounter passes itself to SpawnRoomReward. The stock function can
--- yield. Keep only its actual registered return in the same loaded room.
+-- yield. Keep only its actual registered return in the same loaded room: any
+-- loot object (boon of any god, hammer, pom, ...) or free room consumable
+-- (RewardLogic.lua SpawnRoomReward sets IgnorePurchase on the latter).
 function Game:ObserveRoomReward(original, encounter, ...)
   local g = rom.game
   local room = g.CurrentRun and g.CurrentRun.CurrentRoom
@@ -1383,9 +1391,12 @@ function Game:ObserveRoomReward(original, encounter, ...)
   end
   local result = table.pack(original(encounter, ...))
   local reward = result[1]
-  if type(reward) == "table" and reward.Name == "PoseidonUpgrade" and stockId(reward.ObjectId)
-    and g.CurrentRun and g.CurrentRun.CurrentRoom == room and self:LoadedRoom(room) == load
-    and not room.Leaving and room.Encounter == encounter and g.LootObjects and g.LootObjects[reward.ObjectId] == reward then
+  local registered = type(reward) == "table" and stockId(reward.ObjectId) and stockName(reward.Name)
+    and ((g.LootObjects and g.LootObjects[reward.ObjectId] == reward)
+      or (g.MapState and g.MapState.ActiveObstacles and g.MapState.ActiveObstacles[reward.ObjectId] == reward
+        and reward.IgnorePurchase == true and reward.PurchaseRequirements == nil))
+  if registered and g.CurrentRun and g.CurrentRun.CurrentRoom == room and self:LoadedRoom(room) == load
+    and not room.Leaving and room.Encounter == encounter then
     local map = g.MapState
     if map and map.RoomRequiredObjects and map.RoomRequiredObjects[reward.ObjectId] == reward then
       for point, id in pairs(map.RewardPointsUsed or {}) do

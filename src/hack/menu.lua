@@ -130,6 +130,8 @@ function Menu.pump(control, game)
     return game:PrepareScene(verb, words)
   end, function(words)
     return game:RunStageHubAction(words)
+  end, function(words)
+    return game:RewardCommand(words)
   end)
   if #results > 0 then
     control.results = results

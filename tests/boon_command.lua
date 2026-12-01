@@ -6,11 +6,14 @@ end
 -- Command boundary with the production selection logic and a fixture grant result.
 local unit = { ObjectId = 300 }
 local room = { Name = "F_Reprieve01", SpawnRewardOnId = 55, Encounter = { Name = "HealthRestore" } }
-local source = { ObjectId = 90, Name = "PoseidonUpgrade" }
+local source = { ObjectId = 90, Name = "PoseidonUpgrade", GodLoot = true }
 local env = setmetatable({ rom = { game = {
   CurrentRun = { CurrentRoom = room, Hero = { ObjectId = 100 } }, SessionState = { MapLoads = 1 },
   SessionMapState = { DeferredObstacleInitializationFinished = true },
-  MapState = { RoomRequiredObjects = { [90] = source }, RewardPointsUsed = { [55] = 90 } }
+  MapState = { RoomRequiredObjects = { [90] = source }, RewardPointsUsed = { [55] = 90 } },
+  -- Any rolled ordinary trait with stock TraitData is grantable (not only two Poseidon names).
+  TraitData = { PoseidonWeaponBoon = { Slot = "Melee" }, PoseidonSpecialBoon = { Slot = "Secondary" },
+    PoseidonCastBoon = { Slot = "Ranged" } },
 } } }, { __index = _G })
 local modules = {}
 function env.import(path)
@@ -59,9 +62,9 @@ end
 Menu.publish(control, game, "polling")
 local wireClaim = game:ReadActors().room.rewards[1].claims[1]
 assert(wireClaim.playerId == 3 and wireClaim.opportunity == "7/2/4" and wireClaim.grantOption == "PoseidonWeaponBoon")
-assert(table.concat(wireClaim.grantOptions, ",") == "PoseidonWeaponBoon,PoseidonSpecialBoon")
+assert(table.concat(wireClaim.grantOptions, ",") == "PoseidonWeaponBoon,PoseidonSpecialBoon,PoseidonCastBoon")
 assert(report():find("options=PoseidonWeaponBoon,PoseidonSpecialBoon,PoseidonCastBoon opportunity=7/2/4 "
-  .. "grantOption=PoseidonWeaponBoon grantOptions=PoseidonWeaponBoon,PoseidonSpecialBoon", 1, true))
+  .. "grantOption=PoseidonWeaponBoon grantOptions=PoseidonWeaponBoon,PoseidonSpecialBoon,PoseidonCastBoon", 1, true))
 local function pump(command)
   local file = assert(io.open(control.commandsPath, "wb"))
   file:write(command .. "\n")
@@ -71,7 +74,7 @@ local function pump(command)
 end
 local cmd = "boon 3 7/2/4 " .. name
 for _, bad in ipairs({ cmd .. " Rare", "boon 3 7/2/3 " .. name, "boon 1 7/2/4 " .. name,
-    "boon 3 7/2/4 PoseidonCastBoon", "boon 3 8/2/4 " .. name }) do
+    "boon 3 7/2/4 ApolloWeaponBoon", "boon 3 8/2/4 " .. name }) do
   assert(pump(bad):match("^ERR ") and not reward.seats[3].pending and calls == 0)
 end
 assert(pump(cmd):find("fixture refusal", 1, true) and calls == 1 and not reward.seats[3].consumed)
