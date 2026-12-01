@@ -7,6 +7,8 @@ param(
     [Parameter(Mandatory)][string]$SetupExe,
     [string]$GameRoot = 'C:\Program Files (x86)\Steam\steamapps\common\Hades II',
     [ValidatePattern('\A[A-Za-z0-9_]+\z')][string]$Map = 'F_Reprieve01',
+    # Optional start map of the authority only (dual.ps1 allows Hub_Main); the guest starts in $Map.
+    [ValidatePattern('\A[A-Za-z0-9_]*\z')][string]$AuthorityMap = '',
     [int]$PlayerPort = 27780,
     # Guest view v2 (docs/guest-view.md): the guest config sets guestView = true
     # and its play.lua also gets tools/trace/view-probe.lua.
@@ -23,7 +25,8 @@ $parent = Get-Item -LiteralPath (Split-Path $outPath -Parent)
 for ($directory = $parent; $directory; $directory = $directory.Parent) {
     if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Output must have a physical parent: $($directory.FullName)" }
 }
-foreach ($path in "$game/Ship/Hades2.exe", "$game/Content/Maps/$Map.map_text", "$game/Content/Maps/bin/$Map.thing_bin") {
+$maps = @($Map) + @($AuthorityMap | Where-Object { $_ })
+foreach ($path in @("$game/Ship/Hades2.exe") + @($maps | ForEach-Object { "$game/Content/Maps/$_.map_text", "$game/Content/Maps/bin/$_.thing_bin" })) {
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing retail file: $path" }
 }
 
@@ -112,7 +115,7 @@ foreach ($name in $roles.Keys) {
 }
 $archive.Dispose()
 $prepared = [ordered]@{
-    Root = $root; Map = $Map; GuestView = [bool]$GuestView; Endpoint = "127.0.0.1:$PlayerPort"; LoaderSha256 = $LoaderHash
+    Root = $root; Map = $Map; AuthorityMap = $(if ($AuthorityMap) { $AuthorityMap } else { $Map }); GuestView = [bool]$GuestView; Endpoint = "127.0.0.1:$PlayerPort"; LoaderSha256 = $LoaderHash
     SetupSha256 = (Get-FileHash -LiteralPath $SetupExe).Hash
     Authority = "$root\authority"; Guest = "$root\guest"
 }
