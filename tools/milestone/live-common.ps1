@@ -1,4 +1,4 @@
-# Shared helpers of the milestone live scripts (live-s0.ps1, equivalence.ps1):
+﻿# Shared helpers of the milestone live scripts (live-s0.ps1, equivalence.ps1):
 # a transcript of every trio call with its JSON reply, and readback rows in
 # the "pre-state -> action -> post-state" form (D035) for the video page
 # (publish.py --readbacks). Dot-source after setting $Repo and $Out.
@@ -58,5 +58,5 @@ function Row([string]$Edge, [string]$Pre, [string]$Action, [string]$Post, [bool]
 }
 
 function Save-Rows {
-    [IO.File]::WriteAllText((Join-Path $Out 'readbacks.json'), (ConvertTo-Json -InputObject @($script:rows) -Depth 5), $utf8)
+    [IO.File]::WriteAllText((Join-Path $Out 'readbacks.json'), (ConvertTo-Json -InputObject $script:rows.ToArray() -Depth 5), $utf8)
 }
