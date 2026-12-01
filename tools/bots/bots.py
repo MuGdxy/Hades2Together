@@ -30,6 +30,10 @@ probe's dual-ownfire.tsv (local fires of seat 2 with the local facing) is
 paired with the authority's seat 2 projectiles (`aim.seats.2.local`).
 `--mouse` is accepted and ignored (the old test-only UseMouse switch).
 No window input, no GUI.
+
+Trio package (H2T_BOTS_PACKAGE=trio, `h2t.ps1 trio bots ...`, docs/trio.md):
+a dedicated server and two guests; both seats go through their guest's own
+seat file (seat 1 = guest1, seat 2 = guest2), both get local-fire pairing.
 """
 
 from __future__ import annotations
@@ -65,13 +69,31 @@ STATE_PERIOD = 0.25
 # ------------------------------------------------------------------ paths ----
 
 
+def trio_store() -> Path:
+    return Path(os.environ.get("H2T_TRIO_ROOT") or Path(os.environ["USERPROFILE"]) / "Hades2Together" / "trio-shared")
+
+
 def bots_dir() -> Path:
-    path = Path(os.environ.get("H2T_BOTS_DIR") or Path(os.environ["USERPROFILE"]) / "Hades2Together" / "bots")
+    default = (trio_store() / "bots") if os.environ.get("H2T_BOTS_PACKAGE") == "trio" else \
+        Path(os.environ["USERPROFILE"]) / "Hades2Together" / "bots"
+    path = Path(os.environ.get("H2T_BOTS_DIR") or default)
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
 def dual_info() -> dict:
+    if os.environ.get("H2T_BOTS_PACKAGE") == "trio":
+        root = trio_store() / "package"
+        if not (root / "trio.json").exists():
+            raise SystemExit("No trio package. Run h2t.ps1 trio prepare first.")
+        info = json.loads((root / "trio.json").read_text(encoding="utf-8-sig"))
+        host, _, port = str(info.get("Endpoint") or "127.0.0.1:27780").partition(":")
+
+        def profile(name):
+            return root / name / "profile" / "Hades2Together"
+        return {"root": root, "host": host or "127.0.0.1", "port": int(port or 27780), "package": "trio",
+                "authority": profile("server"), "guest": profile("guest2"), "guestView": True,
+                "seatDirs": {1: profile("guest1"), 2: profile("guest2")}}
     store = Path(os.environ.get("H2T_DUAL_ROOT") or Path(os.environ["USERPROFILE"]) / "Hades2Together" / "dual")
     pointer = store / "current.txt"
     if not pointer.exists():
@@ -86,6 +108,8 @@ def dual_info() -> dict:
         "authority": root / "authority" / "profile" / "Hades2Together",
         "guest": root / "guest" / "profile" / "Hades2Together",
         "guestView": bool(info.get("GuestView")),
+        "package": "dual",
+        "seatDirs": {2: root / "guest" / "profile" / "Hades2Together"},
     }
 
 
@@ -324,8 +348,8 @@ class AimTally:
         self.rows = {s: [] for s in seats}
         self.untargeted = {s: 0 for s in seats}
         self.aims = {s: None for s in seats}  # the aim (degrees) each seat sent last
-        self.unpaired_local = 0
-        self.local_fires = []  # guest local fires (parse_fire), paired in pair_local
+        self.unpaired_local = {s: 0 for s in seats}
+        self.local_fires = {s: [] for s in seats}  # guest local fires per seat (parse_fire), paired in pair_local
 
     def fired(self, event: dict, hero_keys: dict, heroes: dict, enemies: dict, targets: dict, t: float,
               utc: float | None = None):
@@ -352,8 +376,8 @@ class AimTally:
         self.rows[seat].append(row)
         return row
 
-    def local_fire(self, fire: dict):
-        self.local_fires.append(fire)
+    def local_fire(self, fire: dict, seat: int = 2):
+        self.local_fires.setdefault(seat, []).append(fire)
 
     def pair_local(self, seat: int = 2, window: float = 0.6):
         """Pair the guest local fires (dual-ownfire.tsv) with the authority
@@ -365,8 +389,9 @@ class AimTally:
         for r in rows:
             for k in ("localFacing", "localDt", "diffLocal", "diffLocalProj"):
                 r.pop(k, None)
+        fires = self.local_fires.get(seat, [])
         cands = []
-        for i, f in enumerate(self.local_fires):
+        for i, f in enumerate(fires):
             if f.get("local") is None:
                 continue
             for j, r in enumerate(rows):
@@ -378,16 +403,16 @@ class AimTally:
                 continue
             used_f.add(i)
             used_r.add(j)
-            f, r = self.local_fires[i], rows[j]
+            f, r = fires[i], rows[j]
             auth = r["facing"] if r["facing"] is not None else r["projAngle"]
             r["localFacing"] = round(f["local"], 1)
             r["localDt"] = round(f["utc"] - r["utc"], 3)
             r["diffLocal"] = round(policy.angle_diff(f["local"], auth), 1)
             r["diffLocalProj"] = round(policy.angle_diff(f["local"], r["projAngle"]), 1)
-        self.unpaired_local = len(self.local_fires) - len(used_f)
+        self.unpaired_local[seat] = len(fires) - len(used_f)
 
     def summary(self, seat) -> dict:
-        if seat == 2 and self.local_fires:
+        if self.local_fires.get(seat):
             self.pair_local(seat)
         rows = self.rows.get(seat, [])
         diffs = [r["diff"] for r in rows]
@@ -469,7 +494,7 @@ class Tally:
 def parse_seats(text: str) -> list[int]:
     seats = sorted({int(s) for s in text.split(",") if s.strip()})
     if not seats or any(s not in (1, 2) for s in seats):
-        raise SystemExit("--seats takes 1, 2 or 1,2 (seat 1 = authority host, seat 2 = guest own seat)")
+        raise SystemExit("--seats takes 1, 2 or 1,2 (dual: seat 1 = authority host, seat 2 = guest; trio: guest1, guest2)")
     return seats
 
 
@@ -498,21 +523,26 @@ def run(args) -> int:
     p = policy.Params(aim_gate=not args.no_aim_gate and args.aim == "off", skew=args.skew)
     seats = {s: policy.Seat() for s in seats_wanted}
     outputs = {}
-    if 1 in seats:
-        outputs[1] = HostOutput(info["authority"])
-    if 2 in seats:
-        if not info["guestView"]:
-            raise SystemExit("seat 2 needs a guest view package (dual prepare ... guestview)")
-        outputs[2] = GuestOutput(info["guest"])
+    seat_dirs = info["seatDirs"]
+    for s in seats:
+        if s in seat_dirs:
+            if not info["guestView"]:
+                raise SystemExit(f"seat {s} needs a guest view package (dual prepare ... guestview)")
+            outputs[s] = GuestOutput(seat_dirs[s])
+        else:
+            outputs[s] = HostOutput(info["authority"], s)
+    guest_seats = [s for s in seats if s in seat_dirs]
     hits_tail = Tail(info["authority"] / "dual-hits.tsv")
-    probe_path = info["guest"] / "dual-probe-state.txt"
-    probe_start = read_fields(probe_path)
+    probe_paths = {s: seat_dirs[s] / "dual-probe-state.txt" for s in guest_seats}
+    probe_starts = {s: read_fields(path) for s, path in probe_paths.items()}
     tally = Tally(seats_wanted)
     aim = AimTally(seats_wanted)
     aim_path = out_dir / f"aim-{run_id}.jsonl"
-    aim_state = {"authority": info["authority"] / "dual-aim-state.txt", "guest": info["guest"] / "dual-aim-state.txt"}
+    aim_state = {"authority": info["authority"] / "dual-aim-state.txt"}
+    for s in guest_seats:
+        aim_state["guest" if info["package"] == "dual" else f"guest{s}"] = seat_dirs[s] / "dual-aim-state.txt"
     mouse_before = {k: read_fields(v).get("useMouse") for k, v in aim_state.items()}
-    fires_tail = Tail(info["guest"] / "dual-ownfire.tsv") if 2 in seats else None
+    fires_tails = {s: Tail(seat_dirs[s] / "dual-ownfire.tsv") for s in guest_seats}
     watch = Watch(info["host"], info["port"])
     started = time.time()
     t0 = time.monotonic()
@@ -527,10 +557,11 @@ def run(args) -> int:
     targets: dict = {}
 
     def status(now_m: float, final: bool = False) -> dict:
-        probe = read_fields(probe_path)
-        guest = {}
-        if 2 in seats:
-            def delta(key):
+        guests = {}
+        for gs in guest_seats:
+            probe, probe_start = read_fields(probe_paths[gs]), probe_starts[gs]
+
+            def delta(key, probe=probe, probe_start=probe_start):
                 def number(v):
                     try:
                         return int(v)
@@ -539,9 +570,10 @@ def run(args) -> int:
                 if key not in probe:
                     return None
                 return number(probe.get(key)) - number(probe_start.get(key))
-            guest = {"firedLocal": delta("fired"), "padSeq": probe.get("padSeq"), "padApplied": probe.get("padApplied"),
-                     "padSeqDelta": delta("padSeq"), "ownRun": probe.get("ownRun"),
-                     "writes": outputs[2].writes, "writeFailures": outputs[2].failures}
+            guests[str(gs)] = {"firedLocal": delta("fired"), "padSeq": probe.get("padSeq"), "padApplied": probe.get("padApplied"),
+                               "padSeqDelta": delta("padSeq"), "ownRun": probe.get("ownRun"),
+                               "writes": outputs[gs].writes, "writeFailures": outputs[gs].failures}
+        guest = guests.get("2", {})
         both = tally.time["both"]
         return {
             "run": run_id, "pid": os.getpid(), "state": "finished" if final else "running", "reason": reason if final else None,
@@ -567,7 +599,7 @@ def run(args) -> int:
             "twoPlusAttackingDistinctFraction": round(
                 tally.time["twoPlusAttackingDistinct"] / tally.time["twoPlusAttackingBoth"], 3)
             if tally.time["twoPlusAttackingBoth"] > 0 else None,
-            "guest": guest, "timeline": str(timeline_path), "params": vars(p),
+            "package": info["package"], "guest": guest, "guests": guests, "timeline": str(timeline_path), "params": vars(p),
             "aim": {"mode": args.aim, "skew": args.skew, "file": str(aim_path), "useMouseBefore": mouse_before,
                     "useMouse": {k: read_fields(v).get("useMouse") for k, v in aim_state.items()},
                     "readback": {k: read_fields(v) for k, v in aim_state.items()},
@@ -608,11 +640,12 @@ def run(args) -> int:
                     row = aim.fired(e, hero_keys, heroes, enemies, targets, now - t0, time.time())
                     if row:
                         aim_log.write(json.dumps(row) + "\n")
-            for line in fires_tail.lines() if fires_tail else []:
-                f = parse_fire(line)
-                if f:
-                    aim.local_fire(f)
-                    aim_log.write(json.dumps({"localFire": f}) + "\n")
+            for fs, tail in fires_tails.items():
+                for line in tail.lines():
+                    f = parse_fire(line)
+                    if f:
+                        aim.local_fire(f, fs)
+                        aim_log.write(json.dumps({"localFire": f, "seat": fs}) + "\n")
             for line in hits_tail.lines():
                 h = parse_hit(line)
                 if h:
@@ -656,7 +689,7 @@ def run(args) -> int:
     finally:
         for s, out in outputs.items():
             try:
-                if s == 2:
+                if isinstance(out, GuestOutput):
                     out.stop()
                 else:
                     out.send(0, 0, 0, time.monotonic(), force=True)

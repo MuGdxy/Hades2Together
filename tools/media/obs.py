@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Test-only OBS recorder for the Hades II windows of a dual package (docs/media.md).
 
-    obs.py start  --state <file> --label <label> --layout dual|guest|authority --out <dir>
-                  [--authority-pid N] [--guest-pid N]
+    obs.py start  --state <file> --label <label> --layout dual|trio|guest|authority --out <dir>
+                  [--authority-pid N] [--guest-pid N] [--guest2-pid N]
     obs.py stop   --state <file>
     obs.py status --state <file>
     obs.py probe  <video>
@@ -40,10 +40,12 @@ OBS_EXE = Path(r"C:\Program Files\obs-studio\bin\64bit\obs64.exe")
 OBS_HOST, OBS_PORT = "127.0.0.1", 4455
 GAME_TITLE = "Hades II"
 GAME_EXE = "Hades2.exe"
-INPUTS = {"authority": "H2T authority", "guest": "H2T guest"}
+INPUTS = {"authority": "H2T authority", "guest": "H2T guest", "guest2": "H2T guest2"}
 LAYOUTS = {
     # role -> cell (x, y, w, h) on the canvas; canvas size per layout
     "dual": ((1920, 540), {"authority": (0, 0, 960, 540), "guest": (960, 0, 960, 540)}),
+    # trio (tools/trio, D048): the two guests side by side, the server centred below.
+    "trio": ((1920, 1080), {"guest": (0, 0, 960, 540), "guest2": (960, 0, 960, 540), "authority": (480, 540, 960, 540)}),
     "guest": ((1920, 1080), {"guest": (0, 0, 1920, 1080)}),
     "authority": ((1920, 1080), {"authority": (0, 0, 1920, 1080)}),
 }
@@ -566,7 +568,7 @@ def cmd_start(args) -> dict:
             if active:
                 raise ObsError(f"already recording '{old.get('label')}'; run record stop first")
     _, cells = LAYOUTS[args.layout]
-    pids = {"authority": args.authority_pid, "guest": args.guest_pid}
+    pids = {"authority": args.authority_pid, "guest": args.guest_pid, "guest2": args.guest2_pid}
     physical_pixels()
     windows = {}
     for role in cells:
@@ -695,6 +697,7 @@ def main(argv=None) -> int:
     s.add_argument("--out", required=True)
     s.add_argument("--authority-pid", type=int, default=0)
     s.add_argument("--guest-pid", type=int, default=0)
+    s.add_argument("--guest2-pid", type=int, default=0)
     for name in ("stop", "status"):
         sub.add_parser(name).add_argument("--state", required=True)
     p = sub.add_parser("probe")

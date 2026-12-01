@@ -186,9 +186,9 @@ function Get-DualRttReport($Info) {
     }
 }
 
-function Write-DualCommand($Info, [string]$Line) {
+function Write-DualCommand($Info, [string]$Line, [string]$Guest = 'guest') {
     $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    $path = "$($Info.Root)\guest\profile\Hades2Together\dual-input.txt"
+    $path = "$($Info.Root)\$Guest\profile\Hades2Together\dual-input.txt"
     $temp = "$path.$id.tmp"
     [IO.File]::WriteAllText($temp, "$id $Line`n")
     if (Test-Path -LiteralPath $path) { [IO.File]::Replace($temp, $path, [System.Management.Automation.Language.NullString]::Value) } else { [IO.File]::Move($temp, $path) }
@@ -231,9 +231,9 @@ function Get-DualLatency($Info) {
 
 # The own seat's CLI script (src/client/own_seat.lua): first line the id, then
 # `moveX moveY buttons seconds` per segment. Only guest view packages read it.
-function Write-DualOwnInput($Info, [string[]]$Segments) {
+function Write-DualOwnInput($Info, [string[]]$Segments, [string]$Guest = 'guest') {
     $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    $path = "$($Info.Root)\guest\profile\Hades2Together\own-input.txt"
+    $path = "$($Info.Root)\$Guest\profile\Hades2Together\own-input.txt"
     $temp = "$path.$id.tmp"
     [IO.File]::WriteAllText($temp, ((@("$id") + $Segments | ForEach-Object { "$_`n" }) -join ''))
     if (Test-Path -LiteralPath $path) { [IO.File]::Replace($temp, $path, [System.Management.Automation.Language.NullString]::Value) } else { [IO.File]::Move($temp, $path) }
@@ -241,8 +241,8 @@ function Write-DualOwnInput($Info, [string[]]$Segments) {
 }
 
 # Test-only control lines for the authority probe (god, hold, enter, release).
-function Write-DualControl($Info, [string[]]$Lines) {
-    $path = "$($Info.Root)\authority\profile\Hades2Together\dual-control.txt"
+function Write-DualControl($Info, [string[]]$Lines, [string]$Authority = 'authority') {
+    $path = "$($Info.Root)\$Authority\profile\Hades2Together\dual-control.txt"
     $stream = [IO.File]::Open($path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
     try {
         $bytes = [Text.Encoding]::ASCII.GetBytes((($Lines | ForEach-Object { $_ + "`n" }) -join ''))
@@ -250,8 +250,8 @@ function Write-DualControl($Info, [string[]]$Lines) {
     } finally { $stream.Dispose() }
 }
 
-function Get-DualAuthorityFacts($Info) {
-    $profile = "$($Info.Root)\authority\profile\Hades2Together"
+function Get-DualAuthorityFacts($Info, [string]$Authority = 'authority') {
+    $profile = "$($Info.Root)\$Authority\profile\Hades2Together"
     $status = Read-DualText "$profile\status.txt"
     $roster = if ($status -match '(?m)^OK role=\S+ players=(\d+) roster=([^\r\n]*)') { @{ players = [int]$Matches[1]; roster = $Matches[2] } } else { @{ players = 0; roster = '' } }
     # Room-entry barrier (D036): the roomSync line of the authority status.

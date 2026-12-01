@@ -10,6 +10,7 @@
   <script src="/stages.js" defer></script>
   <script src="/profile.js" defer></script>
   <script src="/dual.js" defer></script>
+  <script src="/trio.js" defer></script>
   <script src="/view.js" defer></script>
   <script src="/media.js" defer></script>
   <script src="/trace.js" defer></script>
@@ -29,6 +30,26 @@
     </div>
   </header>
   <main class="frame">
+    <details class="panel" id="trioPanel" open>
+      <summary>服务器（常驻三实例：专用服务器 + 两名访客）</summary>
+      <pre id="trioView" role="status">正在读取…</pre>
+      <div class="input">
+        <button type="button" data-op="reset">reset safe</button>
+        <label>地图 <input id="trioMap" value="F_Combat01" maxlength="64" aria-label="地图"></label>
+        <button type="button" data-op="enter">enter</button>
+        <button type="button" data-op="reload">reload</button>
+        <button type="button" data-op="recover">recover</button>
+      </div>
+      <div class="input">
+        <label>席位 <select id="trioSeat" aria-label="席位"><option value="all">全部</option><option value="1">1</option><option value="2">2</option></select></label>
+        <label>往返延迟 ms <input id="trioRtt" type="number" min="0" max="2000" value="0" aria-label="往返延迟 ms"></label>
+        <label>抖动 ms <input id="trioJitter" type="number" min="0" max="2000" value="0" aria-label="抖动 ms"></label>
+        <button type="button" data-op="latency">设置延迟</button>
+        <button type="button" data-op="mouse-on">鼠标穿透 开</button>
+        <button type="button" data-op="mouse-off" class="quiet">鼠标穿透 关</button>
+      </div>
+      <pre id="trioAction" role="status" hidden></pre>
+    </details>
     <details class="panel" id="privateCrossroads">
       <summary>十字路口私有进度档</summary>
       <form class="input" id="profileForm">
