@@ -130,6 +130,32 @@ D040 复审修复 R2：就绪标记按房间实例记录。`Gate.follow` 每次�
 
 读回：`present derived=<推导调用数> fallback=<兜底调用数> derivedShare=<推导占比> covered=… projCovered=… projFallback=… dataErrors=… fallbackClips=…`；每个 `puppet` 行加 `act=w/ph/t0`、`derived=`、`src=derived|event-fallback|none`、`cause=act|hit|move|still|death`、`field=`（片段所在的原版数据字段）、`proj=state|event-fallback`。
 
+### 伤害数字（D041，`src/client/view.lua`）
+
+伤害数字是由状态推出的呈现，两个窗口都用原版函数显示：
+
+- **状态。** `View.derive` 按 tick 顺序处理每份快照时，`View.hpDrops` 比较同一房间实例中相邻两份快照里同一键的 `hp`：单位和他席英雄 `hp` 下降一次就是一个数字，伤害量 = 降幅。本席英雄看 `hud[本席].hp`。
+- **显示。** 渲染括号推进到该快照时显示（`View.damageNumbers`）：
+  - 木偶：原版 `DisplayDamageText(victim, { DamageAmount, IsCrit })`。`victim` 是以该类原版记录（`EnemyData[n]`/`ObstacleData[n]`，英雄为 `HeroData`）为 `__index`、`ObjectId` 为木偶 id 的表，所以 `SkipDamageText`、`HealthBarOffsetY` 等照原版生效。
+  - 本席本地英雄：原版玩家伤害数字 `DisplayPlayerDamageText({ triggeredById, DamageAmount, IsCrit, PercentMaxDealt })`，与原版主英雄受伤的显示相同。
+  - 两者都经原版 `thread` 运行，和原版呈现队列一样。
+- **ev2 `dmg` 只作装饰或兜底。**
+  - 记录 tick 落在某次下降的窗口（上一份快照 tick，本快照 tick］内：只把 `crit` 加到那个数字上（`covered`），不另显示。
+  - 推导已越过记录的 tick、却没有任何下降覆盖它（例如 HP 在一个快照周期内被抬回）：按事件的 `amt` 显示一次（`event`）。
+  - 每次掉血只有一个数字。
+- **不出数字的情况。**
+  - 键或房间实例的第一份快照（没有基线）。新 `room.inst` 时清空全部基线，所以换房帧不会报数字。
+  - `hp` 上升（治疗）。
+  - 离开快照后又回来的键：基线已遗忘。
+  - `al = false` 或 `hp ≤ 0` 之后的任何变化：死者不再受击。打到死亡记录的那一次下降是致死一击，照常显示。
+  - 本席 `hud.hp` 上一份为 0 时。
+- **对敌人互伤不拦截。** 原版对敌人互伤按攻击者 `Groups` 拦截（`BlockDamageNumbersByGroups`），快照不带攻击者，所以视图不拦这种情况。
+- **读回。**
+  - 状态行 `dmgText seq= state= own= event= crit= covered= noPuppet= errors= recent=<键@tick:量:来源>`。
+  - 测试探针 `tools/trace/view-probe.lua` 把访客进程内每次原版 `DisplayDamageText`/`DisplayPlayerDamageText` 调用（`call`）和视图的每个数字（`view`）追加到 `view-dmgtext.tsv`。
+  - `python tools/trace/trace.py dmgtext <权威轨迹> <view-dmgtext.tsv> [--seat 2]` 用与视图相同的规则从轨迹算出每次下降，要求每次都恰有一个同量数字、没有多余和重复，且调用数等于数字数。
+- **离线测试。** `tests/present.lua`“damage numbers” 各项和 `tests/test_trace_dmgtext.py`。
+
 ## 访客隔离不变量（D040）
 
 访客为做本席预测必须运行原版本地英雄，原版在开火、图鉴等路径上会写内存中的 GameState。D040 起验收只看四条不变量；内存 GameState 的本地变化由 `gateHash` 报告，不判失败。
@@ -186,7 +212,7 @@ D040 复审修复 R2：就绪标记按房间实例记录。`Gate.follow` 每次�
 - `SetInvulnerable` 只能对单位调用：对 `BlankObstacle` 调用时零售引擎在 `Thing::RunScriptAction` 访问冲突退出。障碍物木偶不受伤害，不需要它。
 - 单位木偶的朝向用 `SetGoalAngle({ CompleteAngle = true })`；`SetAngle` 对未经 setup 的单位不生效（读回 `GetAngle` 不变）。障碍物（英雄木偶、弹体、奖励）用 `SetAngle`。
 - 单位自己的片段会带根运动或转身（Brawler 的攻击前冲约 75 单位）。视图每帧比对单位 Thing 的 `GetLocation/GetAngle`，偏离权威姿态超过 0.5 就拉回（状态行 `corrections`）。
-- 权威 `time` 是游戏时间，不与墙钟同速。视图用最近 20 份到达估计“权威秒/本地秒”的速率，渲染时刻 = 最少延迟的到达外推 − 2 个周期，且不超过最新快照（不外推，`starved` 计数）。
+- 权威 `time` 是游戏时间，不与墙钟同速。视图用最近 20 份到达估计“权威秒/本地秒”的速率，渲染时刻 = 最少延迟的到达外推 − 2 个周期，且不超过最新快照（不外推，`starved` 计数）。渲染时刻在同一缓冲流内不回退（`renderHeld` 计数）：抖动的到达会让速率或锚点的估计变小，例如离线复现里一份新到达把速率从 1.0207 改成 0.9738，外推值从 11.7027 降到 11.6941，渲染括号从 tick 132 退回 131；而 `View.derive` 只向前推进，木偶的片段就属于比 `act` 新一份的快照（A3 中 `act=WeaponStaffSwing2/fire` 配 `WeaponStaffSwing3.ChargeStartAnimation` 的那个样本）。现在估计变小时保持上一帧的渲染时刻，推导所用的快照始终就是渲染括号的快照 a。新流（`View.reset`、时间回退清空缓冲）从头开始。
 - `GetThingDataValue(Graphic)` 读到的是 Thing 的默认图形（英雄木偶为 `Blank`，Brawler 恒为 `Enemy_Brawler_Idle`），不随 `SetAnimation` 变化；当前片段只能读视图自己的记录。
 - `StartFrameFraction`、`StartFrame`、`SpeedMultiplier` 传给角色 `SetAnimation` 都不报错；截图上看不出 `StartFrameFraction`/`StartFrame` 的效果（同参数多次结果不一），按“没有可用 seek”处理。
 - 热更新时 `client/play.lua` 与 `client/connection.lua` 不重载（`Play` 在启动时创建），连接仍用旧的 `view.lua` 写缓冲；改了 `view.lua` 要重连（重启访客或重新回放）。

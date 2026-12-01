@@ -69,3 +69,26 @@ $party = Join-Path $env:AGENT_SERVER_TMP 'h2t-party-session'
 验证：`texlua tests/stock_seat_damage.lua "<游戏目录>/Content/Scripts" stock` 用原版脚本复现（host 20 / guest 200、精英 2/1、地雷 1/0）；不带 `stock` 时核对修复后一致、席位特质各算各的、报错路径恢复主英雄。实机用 `dual god <seat|all> lock`（测试用：HP 锁 + 原版 `CannotDieFromDamage`，不加无敌，伤害照常计算），探针 `dual-hits.tsv` 的 `hit` 行带 `base mult crit final`，`hurt` 行记录敌人打席位。
 
 实机（2026-12-01，`dual god all lock` + `bots start --seats 1,2`，F_Combat01）：修复前席 2 每击 `mult=10`（Brawler 200/250，Guard/Mage 被一击打满），席 1 `mult=1`；修复后两席全部 `mult=1`，Swing 20/20、Swing2 25/25、Swing3 60/60，`seatScope enter=29 restore=29 error=0`。敌人打席位只采到席 1（Mage `MageRanged` 每击 base 4 mult 1 = 4）：原版 AI 不瞄准访客。曾试过测试命令让敌人用 `FireWeaponFromUnit` 向指定席开火，两次都让权威在引擎 `ScriptAction::targets` 崩溃，已撤掉；反方向一致目前只有离线证据。
+
+## 席位伤害数字（权威窗口）
+
+原版 `DamageEnemy`（`CombatLogic.lua:1530–1537`）把 `DisplayDamageText` 排进 `SessionMapState.PresentationQueue`，再由 `Main.lua:524` 按函数名调用。`DisplayDamageText`（`CombatPresentation.lua:1302`）按以下顺序拦截：`ShowDamageNumbers`、`ShowUIAnimations`、`SkipDamageText`、`BlockSelfDamageNumbers`、`BlockDamageNumbersByGroups`（敌人为 `{"EnemyTeam"}`，`EnemyData.lua:130`）、弹体/效果 `SkipDamageText`。
+
+测试探针 `tools/dual/hits.lua` 在 `dual-hits.tsv` 中加两类行：
+- `textq`：每次扣血后是否入队。没入队时给出原因：`SkipDamageText`、`Silent` 或 `SkipDamageTextIfNoDamage`。
+- `text`：每次原版调用的结果（`shown` 或第一条拦截条件），以及攻击者 `Groups`、受害者 `BlockDamageNumbersByGroups`。
+
+`dual-hits-state.txt` 给出按席的 `queueBy`/`textBy`。
+
+实机（2026-12-01，F_Combat01，bots 两席）：
+- run1（`dual god all lock`）：席 1 命中 20、入队 20、显示 20；席 2 命中 28、入队 28、显示 28。
+- run2（只锁席 1）：席 1 15/15/15，席 2 32/32/32。
+- 两席英雄的 `AttackerTable.Groups` 都为空，不被拦截。
+
+结论：权威窗口两席都有原版伤害数字。A3 里“第二席没有数字”指的是访客窗口：访客视图当时对 ev2 `dmg` 只做闪白。现在已改为按快照 hp 下降推出数字，见 `docs/guest-view.md`“伤害数字”。
+
+`dual hurt <席> <量>`（测试用）让权威对该席英雄调用一次原版 `Damage`，攻击者取离它最近的 `ActiveEnemies` 成员（`dual-hurt-status.txt` 记录前后 HP）。原版敌人 AI 只瞄准主英雄，这条命令用来让访客席受伤。
+
+注意：
+- `ActiveEnemies` 里也有可破坏的树。树作为攻击者时伤害为 0（实机读回 before=after）。
+- `god lock` 会在同一步把 HP 抬回，快照看不到下降。这时访客的本席数字走 ev2 兜底。

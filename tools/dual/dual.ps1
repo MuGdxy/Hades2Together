@@ -427,6 +427,15 @@ function Invoke-DualAction([string[]]$Words) {
             Start-Sleep -Milliseconds 1200
             return [ordered]@{ queued = "god $($Words[1]) $($Words[2])"; god = (Get-DualAuthorityFacts $info).god }
         }
+        'hurt' {
+            # Test-only: the stock Damage on a seat's hero from the nearest enemy (docs/guest-view.md damage numbers).
+            if ($Words.Count -ne 3 -or $Words[1] -cnotmatch '\A[1-9][0-9]?\z' -or $Words[2] -cnotmatch '\A[1-9][0-9]{0,2}\z') { throw 'Use dual hurt <seat> <amount 1-999>.' }
+            $info = Get-DualCurrent
+            if (!(Get-DualProcess $info 'authority')) { throw 'The authority instance is not running.' }
+            Write-DualControl $info @("hurt $($Words[1]) $($Words[2])")
+            Start-Sleep -Milliseconds 800
+            return [ordered]@{ queued = "hurt $($Words[1]) $($Words[2])"; result = Read-DualText "$($info.Authority)\profile\Hades2Together\dual-hurt-status.txt" }
+        }
         'latency' {
             # Test tool: round trip and jitter (ms) the relay adds between guest and authority.
             $rtt = 0.0; $jitter = 0.0

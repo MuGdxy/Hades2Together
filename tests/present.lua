@@ -461,6 +461,238 @@ test("projectile entities: puppet while in the snapshot, own seat skipped, event
   eq(view.ownProjSkipped, 2, "own projectile: entity and event, once each")
 end)
 
+-- Network jitter: snapshots leave every 0.05 s and arrive after 100 ± 20 ms
+-- (in order, TCP), drawn at 60 Hz. The derivation applied to a puppet must
+-- belong to the same snapshot as the act the render bracket reads.
+local function jitterPlay(seed, frames, g)
+  g = g or world()
+  local view = View.new(fixtureReader)
+  local rng = seed
+  local function rand() rng = (rng * 1103515245 + 12345) % 2147483648; return rng / 2147483648 end
+  local arrive, last = {}, 0
+  for i, frame in ipairs(frames) do
+    last = math.max(last, 90 + frame.time + 0.1 + (rand() - 0.5) * 0.04)
+    arrive[i] = last
+  end
+  local stats = { frames = 0, compared = 0, mismatched = {}, backward = 0 }
+  local nextFrame, lastA = 1, nil
+  for step = 0, math.floor((arrive[#arrive] - 100 + 0.5) * 60) do
+    local now = 100 + step / 60
+    while frames[nextFrame] and arrive[nextFrame] <= now do
+      View.snapshot(view, copy(frames[nextFrame]), arrive[nextFrame]); nextFrame = nextFrame + 1
+    end
+    View.update(view, g, now, 2, 40000, "F_Combat01")
+    if view.renderTime then
+      local a = View.bracket(view, view.renderTime)
+      if a then
+        stats.frames = stats.frames + 1
+        if lastA and a.tick < lastA then stats.backward = stats.backward + 1 end
+        lastA = a.tick
+        for k, p in pairs(view.puppets.byKey) do
+          if p.c == "hero" or p.c == "unit" then
+            stats.compared = stats.compared + 1
+            local ent = a.byKey[k]
+            local act = ent and ent.act and (ent.act.w .. "/" .. ent.act.ph .. "/" .. ent.act.t0) or "none"
+            local rec = p.rec and p.rec.act and (p.rec.act.w .. "/" .. p.rec.act.ph .. "/" .. p.rec.act.t0) or "none"
+            local pact = p.act and (p.act.w .. "/" .. p.act.ph .. "/" .. p.act.t0) or "none"
+            if act ~= rec or pact ~= act or (p.rec and p.rec.tick ~= a.tick) then
+              stats.mismatched[#stats.mismatched + 1] = ("step %d a=%d %s act=%s derivedAct=%s derivedTick=%s"):format(
+                step, a.tick, k, act, rec, tostring(p.rec and p.rec.tick))
+            end
+          end
+        end
+      end
+    end
+  end
+  return stats, view
+end
+
+-- The peer hero chains three swings back to back (A3: Swing2/fire then Swing3 charge).
+local function combo()
+  local frames = {}
+  for i = 0, 120 do
+    local tick = 100 + i
+    local peer = { k = "7:3", id = 40211, c = "hero", n = "_PlayerUnit", s = 1, x = 300, y = 300, a = 0, hp = 30, mhp = 30, al = true }
+    local phase = i % 12
+    local swing = ({ "WeaponStaffSwing", "WeaponStaffSwing2", "WeaponStaffSwing3" })[math.floor(i / 12) % 3 + 1]
+    local base = tick - phase
+    if phase < 2 then peer.act = { w = swing, ph = "charge", t0 = base }
+    elseif phase < 10 then peer.act = { w = swing, ph = "fire", t0 = base + 2 } end
+    local brawler = { k = "7:9", id = 40388, c = "unit", n = "Brawler", x = 100, y = 200, a = 90, hp = 255, mhp = 255, al = true }
+    if i % 7 < 3 then brawler.vx = 20 end
+    if i % 20 >= 10 and i % 20 < 14 then brawler.act = { w = "BrawlerMelee", ph = "charge", t0 = tick - i % 20 + 10 } end
+    frames[#frames + 1] = snap(tick, { peer, brawler, { k = "7:4", id = 40212, c = "hero", n = "_PlayerUnit", s = 2, x = 0, y = 0, a = 0, hp = 30, mhp = 30, al = true } })
+  end
+  return frames
+end
+
+test("jitter replay: the derived clip belongs to the render bracket's snapshot (act 100% aligned)", function()
+  local total, backward = 0, 0
+  for seed = 1, 20 do
+    local stats = jitterPlay(seed, combo())
+    if #stats.mismatched > 0 then
+      error(("seed %d: %d of %d puppet frames misaligned (render bracket stepped back %d times), first: %s"):format(
+        seed, #stats.mismatched, stats.compared, stats.backward, stats.mismatched[1]))
+    end
+    total, backward = total + stats.compared, backward + stats.backward
+  end
+  if total < 5000 then error("only " .. total .. " puppet frames compared") end
+  print(("     %d puppet frames compared, bracket stepped back %d times"):format(total, backward))
+end)
+
+-- ------------------------------------------------------- damage numbers --
+-- D041: a number is an hp drop seen in the state (snap2 hp, hud[seat].hp for
+-- the own hero), shown with the stock DisplayDamageText on the puppet (the
+-- stock DisplayPlayerDamageText on the own hero); ev2 dmg only adds the crit
+-- or, when no drop covers it, is the fallback number.
+
+local function textWorld()
+  local g = world()
+  g.EnemyData.Brawler.HealthBarOffsetY = -150
+  g.HeroData.HealthBarOffsetY = nil
+  g.texts, g.playerTexts = {}, {}
+  g.thread = function(f, ...) return f(...) end
+  g.DisplayDamageText = function(victim, args)
+    g.texts[#g.texts + 1] = { id = victim.ObjectId, amount = args.DamageAmount, crit = args.IsCrit, offset = victim.HealthBarOffsetY }
+  end
+  g.DisplayPlayerDamageText = function(args)
+    g.playerTexts[#g.playerTexts + 1] = { id = args.triggeredById, amount = args.DamageAmount, crit = args.IsCrit, pct = args.PercentMaxDealt }
+  end
+  return g
+end
+
+-- Plays frames (and ev2 lists by tick) at 60 Hz; snap i arrives at 90 + time.
+local function textPlay(frames, events, g)
+  g = g or textWorld()
+  local view = View.new(fixtureReader)
+  local nextFrame = 1
+  for step = 0, math.floor((frames[#frames].time - 10 + 0.5) * 60) + 30 do
+    local now = 100 + step / 60
+    while frames[nextFrame] and 90 + frames[nextFrame].time <= now do
+      local frame = frames[nextFrame]
+      View.snapshot(view, copy(frame), 90 + frame.time)
+      if events and events[frame.tick] then View.events(view, { t = "ev2", v = 2, tick = frame.tick, list = copy(events[frame.tick]) }) end
+      nextFrame = nextFrame + 1
+    end
+    View.update(view, g, now, 2, 40000, "F_Combat01")
+  end
+  return view, g
+end
+
+local function unitAt(tick, hp, extra)
+  local e = { k = "7:9", id = 40388, c = "unit", n = "Brawler", x = 100, y = 200, a = 90, hp = hp, mhp = 255, al = true }
+  for k, v in pairs(extra or {}) do e[k] = v end
+  return e
+end
+
+local function ownHero() return { k = "7:4", id = 40212, c = "hero", n = "_PlayerUnit", s = 2, x = 0, y = 0, a = 0, hp = 30, mhp = 30, al = true } end
+
+test("damage numbers: each hp drop is one stock DisplayDamageText on the puppet, amount = the drop; a heal is none", function()
+  local frames = {}
+  local hps = { 255, 255, 235, 235, 210, 210, 250, 250, 190, 190 }
+  for i, hp in ipairs(hps) do frames[#frames + 1] = snap(99 + i, { unitAt(99 + i, hp), ownHero() }) end
+  local view, g = textPlay(frames)
+  local p = view.puppets.byKey["7:9"]
+  eq(#g.texts, 3, "three drops")
+  eq(g.texts[1].id, p.id); eq(g.texts[1].amount, 20); eq(g.texts[2].amount, 25); eq(g.texts[3].amount, 60)
+  eq(g.texts[1].offset, -150, "the victim reads the stock record of its kind")
+  eq(g.texts[1].crit, nil)
+  eq(view.damageText.counts.state, 3); eq(view.damageText.counts.event, 0)
+end)
+
+test("damage numbers: an ev2 dmg inside a drop's window only adds the crit (one number, not two)", function()
+  local frames = {}
+  for i, hp in ipairs({ 255, 255, 195, 195, 175, 175 }) do frames[#frames + 1] = snap(99 + i, { unitAt(99 + i, hp), ownHero() }) end
+  local events = { [102] = { { k = "dmg", e = "7:9", amt = 60, crit = true } }, [104] = { { k = "dmg", e = "7:9", amt = 20 } } }
+  local view, g = textPlay(frames, events)
+  eq(#g.texts, 2, "one number per drop")
+  eq(g.texts[1].amount, 60); eq(g.texts[1].crit, true, "crit from the event")
+  eq(g.texts[2].amount, 20); eq(g.texts[2].crit, nil)
+  eq(view.damageText.counts.covered, 2); eq(view.damageText.counts.event, 0); eq(view.damageText.counts.crit, 1)
+end)
+
+test("damage numbers: a dmg the state never shows (hp back within a period) is the event fallback, once", function()
+  local frames = {}
+  for i = 1, 8 do frames[#frames + 1] = snap(99 + i, { unitAt(99 + i, 255), ownHero() }) end
+  local events = { [103] = { { k = "dmg", e = "7:9", amt = 25 } } }
+  local view, g = textPlay(frames, events)
+  eq(#g.texts, 1); eq(g.texts[1].amount, 25)
+  eq(view.damageText.counts.event, 1); eq(view.damageText.counts.state, 0)
+end)
+
+test("damage numbers: the killing hit is one number; the dead hold and its end are none", function()
+  local frames = {}
+  local function at(i, ents) frames[#frames + 1] = snap(99 + i, ents) end
+  at(1, { unitAt(100, 40), ownHero() }); at(2, { unitAt(101, 40), ownHero() })
+  -- Killed: the stock unit leaves, the dead record (hp 0, al false) stays DEATH_HOLD.
+  for i = 3, 8 do at(i, { unitAt(99 + i, 0, { al = false }), ownHero() }) end
+  for i = 9, 12 do at(i, { ownHero() }) end
+  local events = { [102] = { { k = "dmg", e = "7:9", amt = 40 } } }
+  local view, g = textPlay(frames, events)
+  eq(#g.texts, 1, "one number for the killing hit"); eq(g.texts[1].amount, 40)
+  eq(view.damageText.counts.event, 0)
+  -- A dead record whose hp changes again is no hit either.
+  frames = {}
+  at(1, { unitAt(100, 40), ownHero() }); at(2, { unitAt(101, 0, { al = false }), ownHero() })
+  at(3, { unitAt(102, 0, { al = false, hp = -5 }), ownHero() })
+  local _, g2 = textPlay(frames)
+  eq(#g2.texts, 1)
+end)
+
+test("damage numbers: a new room instance is no baseline (no number on the change), a key that came back neither", function()
+  local frames = {}
+  frames[1] = snap(100, { unitAt(100, 255), ownHero() })
+  frames[2] = snap(101, { unitAt(101, 255), ownHero() })
+  for i = 3, 6 do
+    local f = snap(99 + i, { unitAt(99 + i, 100), ownHero() })
+    f.room = { name = "F_Combat01", inst = 8, exits = false, combat = true }
+    f.hud[2] = { hp = 12, mhp = 30, mp = 0, mmp = 0 }
+    frames[i] = f
+  end
+  local view, g = textPlay(frames)
+  eq(#g.texts, 0, "hp of the previous room is no baseline"); eq(#g.playerTexts, 0)
+  frames = {}
+  frames[1] = snap(100, { unitAt(100, 255), ownHero() })
+  frames[2] = snap(101, { ownHero() })
+  frames[3] = snap(102, { unitAt(102, 200), ownHero() })
+  frames[4] = snap(103, { unitAt(103, 200), ownHero() })
+  local _, g2 = textPlay(frames)
+  eq(#g2.texts, 0, "a key that left lost its baseline")
+end)
+
+test("damage numbers: the own hero's hud hp drop is the stock player number on the local hero", function()
+  local frames = {}
+  for i, hp in ipairs({ 30, 30, 26, 26, 30, 30, 21, 21 }) do
+    local f = snap(99 + i, { unitAt(99 + i, 255), ownHero() })
+    f.hud[2] = { hp = hp, mhp = 30, mp = 0, mmp = 0 }
+    frames[i] = f
+  end
+  local events = { [102] = { { k = "dmg", e = "7:4", amt = 4 } }, [106] = { { k = "dmg", e = "7:4", amt = 9, crit = true } } }
+  local view, g = textPlay(frames, events)
+  eq(#g.playerTexts, 2); eq(#g.texts, 0)
+  eq(g.playerTexts[1].id, 40000, "the local stock hero"); eq(g.playerTexts[1].amount, 4)
+  eq(math.abs(g.playerTexts[1].pct - 4 / 30) < 1e-9, true)
+  eq(g.playerTexts[2].amount, 9); eq(g.playerTexts[2].crit, true)
+  eq(view.damageText.counts.own, 2); eq(view.damageText.counts.event, 0); eq(view.damageText.counts.covered, 2)
+end)
+
+test("damage numbers under jitter: one number per drop, none twice", function()
+  local frames = combo()
+  local drops = 0
+  for i, f in ipairs(frames) do
+    for _, e in ipairs(f.ents) do
+      if e.k == "7:9" then e.hp = 255 - math.floor((i - 1) / 9) * 5 end
+    end
+    if i > 1 and (i - 1) % 9 == 0 then drops = drops + 1 end
+  end
+  for seed = 1, 10 do
+    local g = textWorld()
+    jitterPlay(seed, frames, g)
+    eq(#g.texts, drops, "seed " .. seed)
+    for _, t in ipairs(g.texts) do eq(t.amount, 5) end
+  end
+end)
+
 -- ------------------------------------------------------------ the authority --
 
 local function stockGame()

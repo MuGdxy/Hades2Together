@@ -43,8 +43,48 @@ do
     end
   end
 
+  -- Damage numbers (docs/guest-view.md): every call of the stock
+  -- DisplayDamageText / DisplayPlayerDamageText in this process, and every
+  -- number the view showed (its log, by seq), appended to view-dmgtext.tsv:
+  --   call <function> <objectId> <amount> <crit 0|1> <socket time>
+  --   view <seq> <key|own> <tick> <amount> <src> <crit 0|1> <objectId>
+  local textWrapped, textSeen = {}, 0
+  local function textAppend(line)
+    local file = io.open(probeRoot .. "view-dmgtext.tsv", "a")
+    if file then file:write(line, "\n"); file:close() end
+  end
+  local function probeText(play)
+    local g = rom.game
+    for _, name in ipairs({ "DisplayDamageText", "DisplayPlayerDamageText" }) do
+      local original = g[name]
+      if type(original) == "function" and not textWrapped[original] then
+        local wrapper = function(a, b, ...)
+          pcall(function()
+            local player = name == "DisplayPlayerDamageText"
+            local args = player and a or b
+            textAppend(("call\t%s\t%s\t%s\t%d\t%.3f"):format(name, tostring(player and a and a.triggeredById or (a and a.ObjectId)),
+              tostring(args and args.DamageAmount), args and args.IsCrit and 1 or 0, play.socket.gettime()))
+          end)
+          return original(a, b, ...)
+        end
+        textWrapped[wrapper] = true
+        g[name] = wrapper
+      end
+    end
+    local text = play.view and play.view.damageText
+    for _, e in ipairs(text and text.log or {}) do
+      if e.seq > textSeen then
+        textSeen = e.seq
+        textAppend(("view\t%d\t%s\t%s\t%s\t%s\t%d\t%s"):format(e.seq, e.own and "own" or tostring(e.k), tostring(e.tick),
+          tostring(e.amount), tostring(e.src), e.crit and 1 or 0, tostring(e.id)))
+      end
+    end
+  end
+
   function Play:step(game, menuOpen)
     probeStep(self, game, menuOpen)
+    local okText, errText = pcall(probeText, self)
+    if not okText then probeAppend("error\ttext " .. tostring(errText)) end
     local now = self.socket.gettime()
     if now >= nextRead then
       nextRead = now + 0.1

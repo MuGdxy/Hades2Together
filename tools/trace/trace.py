@@ -819,6 +819,105 @@ def check(args) -> int:
     return 0 if not failures else 1
 
 
+def whole_snapshots(records):
+    """snap2 frames with their parts joined (same tick), in tick order."""
+    out, partial = [], {}
+    for _, _, msg in records:
+        if msg.get("t") != "snap2":
+            continue
+        if not msg.get("parts"):
+            out.append(msg)
+            continue
+        got = partial.setdefault(msg["tick"], {})
+        got[msg["part"]] = msg
+        if len(got) == msg["parts"]:
+            first = got[1]
+            whole = dict(first)
+            whole["ents"] = [e for p in range(1, msg["parts"] + 1) for e in got[p]["ents"]]
+            out.append(whole)
+            del partial[msg["tick"]]
+    out.sort(key=lambda s: s["tick"])
+    return out
+
+
+def expected_drops(snaps, seat):
+    """The hp drops the guest view shows as numbers (client/view.lua View.hpDrops):
+    {(key|'own', tick): amount} between consecutive snapshots of one room instance."""
+    drops, last, own, inst = {}, {}, None, None
+    for snap in snaps:
+        room = snap.get("room")
+        if not room:
+            continue
+        if room["inst"] != inst:
+            inst, last, own = room["inst"], {}, None
+        seen = {}
+        for e in snap["ents"]:
+            if e.get("c") not in ("unit", "hero") or (e.get("c") == "hero" and e.get("s") == seat):
+                continue
+            hp = e.get("hp")
+            if not isinstance(hp, (int, float)):
+                continue
+            prev = last.get(e["k"])
+            if prev and prev["n"] == e.get("n") and prev["al"] and hp < prev["hp"]:
+                drops[(e["k"], snap["tick"])] = prev["hp"] - hp
+            seen[e["k"]] = {"hp": hp, "n": e.get("n"), "al": e.get("al") is not False and hp > 0}
+        last = seen
+        hud = snap["hud"][seat - 1] if len(snap.get("hud", [])) >= seat else None
+        if isinstance(hud, dict) and isinstance(hud.get("hp"), (int, float)):
+            if own is not None and own > 0 and hud["hp"] < own:
+                drops[("own", snap["tick"])] = own - hud["hp"]
+            own = hud["hp"]
+        else:
+            own = None
+    return drops
+
+
+def dmgtext(args) -> int:
+    """Guest damage numbers vs the authority state: every hp drop in the trace
+    inside the guest's logged tick range is one view number with the same
+    amount (src state/own); no drop is shown twice; every view number has one
+    stock call (call lines of view-dmgtext.tsv)."""
+    header, records = read_trace(Path(args.trace))
+    seat = args.seat or header["seat"]
+    drops = expected_drops(whole_snapshots(records), seat)
+    views, calls = [], []
+    for line in Path(args.log).read_text(encoding="utf-8").splitlines():
+        cols = line.split("\t")
+        if cols[0] == "view" and len(cols) >= 8:
+            views.append({"seq": int(cols[1]), "key": cols[2], "tick": int(float(cols[3])), "amount": float(cols[4]),
+                          "src": cols[5], "crit": cols[6] == "1", "id": cols[7]})
+        elif cols[0] == "call" and len(cols) >= 6:
+            calls.append({"fn": cols[1], "id": cols[2], "amount": float(cols[3]), "crit": cols[4] == "1"})
+    state = [v for v in views if v["src"] in ("state", "own")]
+    lo = min((v["tick"] for v in views), default=None) if args.from_tick is None else args.from_tick
+    hi = max((v["tick"] for v in views), default=None) if args.to_tick is None else args.to_tick
+    shown = {}
+    duplicates = []
+    for v in state:
+        k = (v["key"], v["tick"])
+        if k in shown:
+            duplicates.append(k)
+        shown[k] = v
+    expected = {k: a for k, a in drops.items() if lo is not None and lo <= k[1] <= hi}
+    missing = sorted(f"{k[0]}@{k[1]}:{a}" for k, a in expected.items() if k not in shown)
+    wrong = sorted(f"{k[0]}@{k[1]}:{shown[k]['amount']}!={a}" for k, a in expected.items()
+                   if k in shown and abs(shown[k]["amount"] - a) > 1e-6)
+    extra = sorted(f"{k[0]}@{k[1]}" for k in shown if k not in drops)
+    by_src = {}
+    for v in views:
+        by_src[v["src"]] = by_src.get(v["src"], 0) + 1
+    by_fn = {}
+    for c in calls:
+        by_fn[c["fn"]] = by_fn.get(c["fn"], 0) + 1
+    result = {"seat": seat, "ticks": [lo, hi], "expectedDrops": len(expected),
+              "expectedOwn": sum(1 for k in expected if k[0] == "own"),
+              "shownState": len(state), "views": by_src, "stockCalls": by_fn, "callsEqualViews": len(calls) == len(views),
+              "missing": missing[:40], "wrongAmount": wrong[:40], "extra": extra[:40], "duplicates": [f"{k[0]}@{k[1]}" for k in duplicates][:40]}
+    result["pass"] = bool(expected) and not missing and not wrong and not extra and not duplicates and result["callsEqualViews"]
+    print(json.dumps(result, indent=2))
+    return 0 if result["pass"] else 1
+
+
 def info(args) -> int:
     header, records = read_trace(Path(args.trace))
     kinds = {}
@@ -860,6 +959,12 @@ def main(argv=None) -> int:
     c.add_argument("--content", help="Hades II Content directory (PlayerWeapons.sjson for the hero act check)")
     o = sub.add_parser("own", help="own seat assertions only (no trace)")
     o.add_argument("status")
+    d = sub.add_parser("dmgtext", help="guest damage numbers (view-dmgtext.tsv) vs the hp drops of the trace")
+    d.add_argument("trace")
+    d.add_argument("log")
+    d.add_argument("--seat", type=int)
+    d.add_argument("--from-tick", type=int)
+    d.add_argument("--to-tick", type=int)
     args = parser.parse_args(argv)
     if args.command == "synth":
         if not 1 <= args.seat <= args.max_players:
@@ -870,7 +975,7 @@ def main(argv=None) -> int:
         write_trace(Path(args.out), args.seat, start_tick, args.max_players, records)
         print(json.dumps({"out": str(Path(args.out).resolve()), "records": len(records), "scenario": args.scenario}))
         return 0
-    return {"info": info, "replay": replay, "check": check, "own": check_own}[args.command](args)
+    return {"info": info, "replay": replay, "check": check, "own": check_own, "dmgtext": dmgtext}[args.command](args)
 
 
 if __name__ == "__main__":
