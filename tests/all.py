@@ -65,7 +65,7 @@ class Test:
     steps: list[list[str]]  # each step is one command; all must succeed
     skip: str = ""  # static, always-skipped, with the reason
     known_failure: str = ""  # runs, but a failure is counted separately
-    needs: tuple[str, ...] = ()  # extra prerequisites: "luasocket"
+    needs: tuple[str, ...] = ()  # extra prerequisites: "luasocket", "windows"
     timeout: int = DEFAULT_TIMEOUT
 
 
@@ -97,7 +97,7 @@ MANIFEST: list[Test] = [
         "offline",
         [["{py}", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"]],
     ),
-    Test("python/campaign_player_defeat", "offline", [["{py}", "tests/campaign_player_defeat.py"]]),
+    Test("python/campaign_player_defeat", "offline", [["{py}", "tests/campaign_player_defeat.py"]], needs=("windows",)),
     lua("boon_command"),
     lua("campaign_actions"),
     lua("campaign_flashback"),
@@ -286,6 +286,8 @@ def missing(test: Test, ctx: Context) -> str:
         return "no Lua interpreter (use --lua, H2T_LUA, or put lua5.4/lua5.3/lua5.2/lua52/lua/texlua on PATH)"
     if SCRIPTS in tokens and ctx.scripts is None:
         return "installed game scripts not found (use --scripts or H2T_GAME_SCRIPTS)"
+    if "windows" in test.needs and os.name != "nt":
+        return "the campaign driver locks files with msvcrt, which exists only on Windows"
     if "luasocket" in test.needs and not ctx.luasocket:
         return "the Lua interpreter cannot require('socket') (install luasocket)"
     for token in sorted(tokens):
