@@ -108,7 +108,10 @@ do
   game.HeroData = { DefaultWeapon = "WeaponStaffSwing" }
   game.WeaponSets = { HeroWeaponSets = { WeaponStaffSwing = {
     "WeaponStaffSwing2", "WeaponStaffSwing3", "WeaponStaffSwing5", "WeaponStaffBall", "WeaponStaffDash" } } }
-  game.CreateNewHero = function(_, args) return { Weapons={ [args.WeaponName]=true } } end
+  -- Retail CreateNewHero(prevRun, args): no weapon argument = the default weapon (and its secondary).
+  game.CreateNewHero = function(_, args)
+    return { Weapons={ [args and args.WeaponName or game.HeroData.DefaultWeapon]=true } }
+  end
   game.AttachLua = function(args) assert(args.Id == 900) actor = args.Table end
   environment.rom.data = {
     h2t_active_submit = function() error("unexpected primary sample") end,
