@@ -80,6 +80,7 @@ local function candidateRuntime()
     assert(type(candidate.Game.ReadLocalInput) == "function", "hack/game.lua is missing ReadLocalInput")
     candidate.BoonMenu = env.import("client/boon_menu.lua")
     assert(type(candidate.BoonMenu.draw) == "function", "client/boon_menu.lua is missing draw")
+    candidate.ExitPrompt = env.import("client/exit_prompt.lua")
   end
   if guestView() then
     candidate.Gate = env.import("hack/guest_gate.lua")
@@ -285,6 +286,13 @@ local function startPlayers()
     end)
     public.getRemoteSnapshot = function() return playerClient.snapshot, playerClient.seat end
     public.chooseRemoteBoon = function(opportunity, option) return playerClient:chooseBoon(opportunity, option) end
+    -- D039/D037: the one guest entry for an exit vote (prompt buttons, the
+    -- refused local door use, the test CLI probe).
+    public.exitVote = function(op, door)
+      if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
+      return playerClient.client:exitVote(op, door)
+    end
+    if gateState then gateState.exitVoteFromDoor = public.exitVote end
   else
     playerServer = assert(envyImport("authority/server.lua").live(socket, config.playerPort, gameState,
       config.bindAddress, config.stagePlayerSeats))
@@ -335,6 +343,16 @@ function Reload.load()
     if active.BoonMenu and not config.observerSnapshots then
       rom.gui.add_imgui(function()
         if playerClient then active.BoonMenu.draw(playerClient, ImGui) end
+        -- D039 prompt buttons: the same Client:exitVote as the CLI and the door use.
+        if playerClient and playerClient.view and active.ExitPrompt then
+          active.ExitPrompt.draw(playerClient.view.exitPrompt, ImGui, public.exitVote)
+        end
+      end)
+    end
+    if control and not config.observerSnapshots then
+      -- D039 prompt buttons of the authority window: Game:ExitVote, as the CLI.
+      rom.gui.add_imgui(function()
+        if gameState and gameState.DrawExitPrompt then gameState:DrawExitPrompt(ImGui) end
       end)
     end
   end

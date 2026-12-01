@@ -52,6 +52,10 @@ function Menu.publish(control, game, state)
     report:write(game:BodyReport() .. "\n")
     -- Room-entry barrier (D036): authority only.
     if Session.isAuthority(game.session) then report:write(game:RoomSyncLine() .. "\n") end
+    -- Cross-room exit vote (D039): authority only.
+    if Session.isAuthority(game.session) then
+      for _, line in ipairs(game:ExitVoteLines()) do report:write(line .. "\n") end
+    end
     for _, hero in ipairs(heroes) do report:write(Bridge.actorLine("hero", hero) .. "\n") end
     local plates = {}
     Nameplates.write(game.nameplates, heroes, plates)
@@ -133,6 +137,7 @@ function Menu.pump(control, game)
   end, function(words)
     return game:RunStageHubAction(words)
   end, function(words)
+    if words[1] == "exit" then return game:ExitVoteCommand(words) end
     return game:RewardCommand(words)
   end)
   if #results > 0 then
