@@ -422,6 +422,9 @@ function Read-TrioNet($Info, [int]$Seat) {
         roomSync = $sync; server = $server; netClosed = $closed; guest = $guest }
 }
 
+# A readback number; a field the live objects lack (made before a reload) counts 0.
+function ConvertTo-TrioCount($Value) { if ("$Value" -cmatch '\A\d+\z') { return [long]"$Value" } else { return 0 } }
+
 function Send-TrioNet($Info, [int]$Seat, [string]$Command) {
     $profile = Get-TrioProfile $Info "guest$Seat"
     $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -873,7 +876,7 @@ function Invoke-TrioAction([string[]]$Words) {
                     Start-Sleep -Milliseconds 100
                     $now = Read-TrioNet $info $seat
                     $g = $now.guest; $sv = $now.server
-                    $met = $g.connection -ceq 'joined' -and [int]$g.connects -gt [int]$before.guest.connects -and $sv -and
+                    $met = $g.connection -ceq 'joined' -and (ConvertTo-TrioCount $g.connects) -gt (ConvertTo-TrioCount $before.guest.connects) -and $sv -and
                         $sv.conn -ne $before.server.conn -and $sv.ackConn -eq $sv.conn
                 } while (!$met -and [DateTime]::UtcNow -lt $deadline)
                 if (!$met) { throw "trio net drop: seat $seat not rejoined with a new-connection ack within 20 s: $($now | ConvertTo-Json -Depth 4 -Compress)" }
@@ -889,8 +892,8 @@ function Invoke-TrioAction([string[]]$Words) {
                     $now = Read-TrioNet $info $seat
                     $g = $now.guest
                     if ($g.paused -ceq 'true') { $during = $now }
-                    $met = $g.paused -ceq 'false' -and $g.resumedAt -cne 'none' -and [int]$g.pauses -gt [int]$before.guest.pauses -and
-                        $now.server -and [int]$g.highTick -ge [int]$now.server.tick - 5
+                    $met = $g.paused -ceq 'false' -and $g.resumedAt -cne 'none' -and (ConvertTo-TrioCount $g.pauses) -gt (ConvertTo-TrioCount $before.guest.pauses) -and
+                        $now.server -and (ConvertTo-TrioCount $g.highTick) -ge (ConvertTo-TrioCount $now.server.tick) - 5
                 } while (!$met -and [DateTime]::UtcNow -lt $deadline)
                 if (!$met) { throw "trio net pause: seat $seat did not catch up within $($seconds + 15) s: $($now | ConvertTo-Json -Depth 4 -Compress)" }
                 return [ordered]@{ action = 'pause'; seconds = $seconds; ms = [int]([DateTime]::UtcNow - $began).TotalMilliseconds; reply = $reply
