@@ -2,6 +2,7 @@
 local Session = import("protocol/session.lua")
 local GuestInput = import("hack/guest_input.lua")
 local StockBoon = import("hack/stock_boon.lua")
+local SeatContext = import("hack/seat_context.lua")
 local Bridge = import("dev/bridge.lua")
 
 local Boundary = {}
@@ -39,7 +40,6 @@ end
 local function seed(game, stock, fixture, load)
   local run = stock.CurrentRun
   local units, prepared = {}, {}
-  local inputs = GuestInput.states(game)
   for seat, row in ipairs(seats) do
     local unit = seat == game.hostSeat and run.Hero or game:BoundGuestUnit(seat)
     if not unit or unit.IsDead or not game:BindHero(seat) then return end
@@ -58,11 +58,15 @@ local function seed(game, stock, fixture, load)
     assert(held and #held == 1 and held[1].name == weapon and held[1].rarity == "Rare", "primary fixture boon unavailable")
     if scoped(game, stock) ~= load or stock.CurrentRun ~= run then return end
   end
-  local held = StockBoon.runHoldings(game, run)
   for seat, row in ipairs(seats) do
     local unit = units[seat]
     if seat ~= game.hostSeat then
-      held[game.session.slots[seat]] = assert(StockBoon.restoreGuest(game, stock, inputs[seat], unit, prepared[seat]))
+      -- A guest seat's hero table keeps its traits for the run (D047 P2): grant
+      -- them the retail way, in that seat's context.
+      for _, trait in ipairs(prepared[seat]) do
+        SeatContext.scoped(game:SeatContext(), run, unit, stock.AddTraitToHero,
+          { TraitData = trait, PreProcessedForDisplay = true, SkipAddToHUD = true, SkipNewTraitHighlight = true })
+      end
     end
     unit.Health, unit.MaxHealth = row[1], row[2]
   end
