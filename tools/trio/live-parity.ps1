@@ -27,10 +27,10 @@ $recording = $false
 try {
     Step 'status-before' @('status')
     Step 'record-start' @('record', 'start', $Label); $recording = $true
-    Step 'god' @('god', 'all', 'lock')
     for ($round = 1; $round -le $Rounds; $round++) {
         Step "enter-$round" @('enter', $Map)
         Step "barrier-$round" @('wait', 'barrier=running', '--timeout', '30')
+        Step "god-$round" @('god', 'all', 'lock')  # a reset drops god; seat 1 is the stock hero the enemies target
         Step "bots-start-$round" @('bots', 'start', '--seconds', "$BotSeconds", '--aim', 'target')
         Step "cleared-$round" @('wait', 'cleared', '--timeout', "$($BotSeconds + 20)")
         Step "bots-stop-$round" @('bots', 'stop')
@@ -44,23 +44,33 @@ try {
     Step 'idle-1' @('wait', 'idle', '1', '--timeout', '40')
     Step 'idle-2' @('wait', 'idle', '2', '--timeout', '40')
     Step 'parity-latency' @('parity', "$Out\parity-latency.md")
-    # Exit vote with the test duration (exitVoteSeconds = 1): an unlocked door needs the
-    # cleared room's reward taken; seat 1 starts the vote, seat 2 never answers.
+    # Exit votes with the test duration (exitVoteSeconds = 1). Pre-state by CLI (D035): enter,
+    # stock kill-all -> checkpoint trioCleared; each test restores it, seat 1 takes the reward
+    # (stock pickup) and the door unlocks, then one tested action and the post-state readback.
     Step 'config' @('config')
     Step 'vote-enter' @('enter', $Map)
-    Step 'vote-bots' @('bots', 'start', '--seconds', "$BotSeconds", '--aim', 'target')
-    Step 'vote-cleared' @('wait', 'cleared', '--timeout', "$($BotSeconds + 20)")
-    Step 'vote-bots-stop' @('bots', 'stop')
-    Step 'reward' @('wait', 'reward', '--timeout', '30')
-    $rewardId = ($script:LastText | ConvertFrom-Json).value
-    Step 'reward-take' @('reward', 'take', '1', "$rewardId")
-    Step 'menu' @('wait', 'menu', '1', '--timeout', '30')
-    Step 'reward-list' @('reward', 'list', '1')
-    $option = @(($script:LastText | ConvertFrom-Json).rows | Where-Object { $_ -cmatch '\Aoption name=(\S+)' } | ForEach-Object { ($_ -split ' ')[1].Substring(5) })[0]
-    Step 'reward-choose' @('reward', 'choose', '1', "$option")
-    Step 'door' @('wait', 'door=unlocked', '--timeout', '30')
-    Step 'vote-start' @('exit', '1', 'start')
-    Step 'vote-timeout' @('wait', 'exit=timeout', '--timeout', '20')
+    Step 'vote-god' @('god', 'all', 'lock')
+    Step 'vote-kill' @('env', 'kill-all')
+    Step 'vote-cleared' @('wait', 'cleared', '--timeout', '30')
+    Step 'vote-checkpoint' @('checkpoint', 'save', 'trioCleared')
+    foreach ($case in @(@('timeout', '1', $null), @('go', '2', '1'))) {
+        $tag = "vote-$($case[0])"
+        Step "$tag-restore" @('reset', 'trioCleared')
+        Step "$tag-god" @('god', 'all', 'lock')
+        Step "$tag-reward" @('wait', 'reward', '--timeout', '30')
+        $rewardId = ($script:LastText | ConvertFrom-Json).value
+        Step "$tag-take" @('reward', 'take', '1', "$rewardId")
+        Step "$tag-menu" @('wait', 'menu', '1', '--timeout', '30')
+        Step "$tag-list" @('reward', 'list', '1')
+        $option = @(($script:LastText | ConvertFrom-Json).rows | Where-Object { $_ -cmatch '\Aoption name=' } | ForEach-Object { ($_ -split ' ')[1].Substring(5) })[0]
+        Step "$tag-choose" @('reward', 'choose', '1', "$option")
+        Step "$tag-door" @('wait', 'door=unlocked', '--timeout', '30')
+        # Tested action: one seat starts; timeout case: the other never answers; go case: it confirms.
+        Step "$tag-start" @('exit', $case[1], 'start')
+        if ($case[2]) { Step "$tag-confirm" @('exit', $case[2], 'confirm') }
+        Step "$tag-result" @('wait', "exit=$($case[0])", '--timeout', '20')
+        Step "$tag-status" @('status')
+    }
     Step 'status-after' @('status')
 } finally {
     if ($recording) { Step 'record-stop' @('record', 'stop') }

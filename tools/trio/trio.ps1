@@ -177,7 +177,16 @@ function Get-TrioGuestFacts($Info, [string]$Guest) {
 
 function Get-TrioStatus($Info, [switch]$Quick) {
     $first = @{}
-    if (!$Quick) { foreach ($name in $script:TrioNames) { $first[$name] = Get-DualInstanceStatus $Info $name }; Start-Sleep -Milliseconds 1200 }
+    if (!$Quick) {
+        foreach ($name in $script:TrioNames) { $first[$name] = Get-DualInstanceStatus $Info $name }
+        # D053: poll until every running instance's heartbeat frame counter moved (5 s timeout).
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        do {
+            $pending = @($script:TrioNames | Where-Object { $first[$_].running -and $first[$_].frames -and
+                [long](Read-DualFields (Read-DualText "$($Info.Root)\$_\profile\Hades2Together\dual-heartbeat.txt")).frames -le [long]$first[$_].frames })
+            if ($pending.Count) { Start-Sleep -Milliseconds 100 }
+        } while ($pending.Count -and [DateTime]::UtcNow -lt $deadline)
+    }
     $instances = [ordered]@{}
     foreach ($name in $script:TrioNames) {
         $row = Get-DualInstanceStatus $Info $name
@@ -343,7 +352,11 @@ function Invoke-TrioReset($Info, [string]$Target, [int]$TimeoutSeconds = 150) {
         $command = Write-DualCommand $Info 'reset' $guest
         $until = [DateTime]::UtcNow.AddSeconds(10)
         while ([DateTime]::UtcNow -lt $until -and (Read-DualFields (Read-DualText "$(Get-TrioProfile $Info $guest)\dual-probe-state.txt")).reset -cne "$command") { Start-Sleep -Milliseconds 150 }
-        Start-Sleep -Milliseconds 300
+        # The next view-status write after the counter reset is the baseline (written every 0.25 s).
+        $statusPath = "$(Get-TrioProfile $Info $guest)iew-status.txt"
+        $stamp = (Get-Item -LiteralPath $statusPath).LastWriteTimeUtc
+        $until = [DateTime]::UtcNow.AddSeconds(5)
+        while ([DateTime]::UtcNow -lt $until -and (Get-Item -LiteralPath $statusPath).LastWriteTimeUtc -le $stamp) { Start-Sleep -Milliseconds 50 }
         [IO.File]::WriteAllText("$($Info.Root)\$guest-baseline.json", ((Get-DualGuestCounters (Get-DualViewStatus $Info $guest)) | ConvertTo-Json -Compress))
     }
     $done = [DateTime]::UtcNow
@@ -474,6 +487,15 @@ function Invoke-TrioAction([string[]]$Words) {
     switch -CaseSensitive ($op) {
         'run' { return Invoke-TrioRun $Words }
         'wait' { return Invoke-TrioWait $Words }
+        'env' {
+            # trio env kill-all: the server's stock kill of the room's enemies (CLI pre-state, D035).
+            if ($Words.Count -ne 2 -or $Words[1] -cne 'kill-all') { throw 'Use trio env kill-all.' }
+            # The console takes no request token on this line: queue it; trio wait cleared reads the result.
+            $path = "$(Get-TrioProfile (Get-TrioInfo) 'server')\commands.txt"
+            $stream = [IO.File]::Open($path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+            try { $bytes = [Text.Encoding]::ASCII.GetBytes("env kill-all`n"); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+            return [ordered]@{ queued = 'env kill-all'; next = 'trio wait cleared' }
+        }
         'reward' {
             # trio reward list|take|choose <seat> [rewardId|option]: the server's reward commands (docs/room-rewards.md).
             if ($Words.Count -notin 3, 4 -or $Words[1] -cnotin 'list', 'take', 'choose' -or $Words[2] -cnotin '1', '2' -or
@@ -678,15 +700,26 @@ function Invoke-TrioAction([string[]]$Words) {
             if ($Words.Count -ne 3 -or $Words[1] -cnotmatch '\A(all|[12])\z' -or $Words[2] -cnotin 'on', 'off', 'lock') { throw 'Use trio god <1|2|all> on|off|lock.' }
             $info = Get-TrioInfo
             Write-DualControl $info @("god $($Words[1]) $($Words[2])") 'server'
-            Start-Sleep -Milliseconds 1200
-            return [ordered]@{ queued = "god $($Words[1]) $($Words[2])"; god = (Get-DualAuthorityFacts $info 'server').god }
+            # D053: poll the god status line until every addressed seat shows the mode.
+            $seats = if ($Words[1] -ceq 'all') { @(1, 2) } else { @([int]$Words[1]) }
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            do {
+                $god = (Get-DualAuthorityFacts $info 'server').god
+                $done = @($seats | Where-Object { [string]$god -cnotmatch "seat$($_)=$($Words[2]):" }).Count -eq 0
+                if (!$done) { Start-Sleep -Milliseconds 100 }
+            } while (!$done -and [DateTime]::UtcNow -lt $deadline)
+            if (!$done) { throw "trio god: the server did not report $($Words[2]) for seats $($seats -join ',') within 5 s (god=$god)." }
+            return [ordered]@{ queued = "god $($Words[1]) $($Words[2])"; god = $god }
         }
         'hurt' {
             if ($Words.Count -ne 3 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotmatch '\A[1-9][0-9]{0,2}\z') { throw 'Use trio hurt <1|2> <amount 1-999>.' }
             $info = Get-TrioInfo
+            $path = "$(Get-TrioProfile $info 'server')\dual-hurt-status.txt"
+            $before = if (Test-Path -LiteralPath $path) { (Get-Item -LiteralPath $path).LastWriteTimeUtc } else { [DateTime]::MinValue }
             Write-DualControl $info @("hurt $($Words[1]) $($Words[2])") 'server'
-            Start-Sleep -Milliseconds 800
-            return [ordered]@{ queued = "hurt $($Words[1]) $($Words[2])"; result = Read-DualText "$(Get-TrioProfile $info 'server')\dual-hurt-status.txt" }
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            while ([DateTime]::UtcNow -lt $deadline -and !((Test-Path -LiteralPath $path) -and (Get-Item -LiteralPath $path).LastWriteTimeUtc -gt $before)) { Start-Sleep -Milliseconds 50 }
+            return [ordered]@{ queued = "hurt $($Words[1]) $($Words[2])"; result = Read-DualText $path }
         }
         'latency' {
             # trio latency <1|2|all> <rttMs> [jitterMs]: each guest has its own relay.
@@ -697,10 +730,15 @@ function Invoke-TrioAction([string[]]$Words) {
             $line = '{0} {1}' -f $rtt.ToString($inv), $jitter.ToString($inv)
             $guests = if ($Words[1] -ceq 'all') { $script:TrioGuests } else { @("guest$($Words[1])") }
             foreach ($guest in $guests) { [IO.File]::WriteAllText("$($info.Root)\latency-$guest.txt", "$line`n") }
-            Start-Sleep -Milliseconds 1500
             $rows = [ordered]@{}
             foreach ($guest in $guests) {
-                $state = Read-DualFields (Read-DualText "$($info.Root)\latency-$guest-state.txt")
+                # D053: poll the relay state until it reports the new setting (5 s timeout).
+                $deadline = [DateTime]::UtcNow.AddSeconds(5)
+                do {
+                    $state = Read-DualFields (Read-DualText "$($info.Root)\latency-$guest-state.txt")
+                    $ok = $state.rttMs -eq $rtt.ToString($inv) -and $state.jitterMs -eq $jitter.ToString($inv)
+                    if (!$ok) { Start-Sleep -Milliseconds 100 }
+                } while (!$ok -and [DateTime]::UtcNow -lt $deadline)
                 $rows[$guest] = [ordered]@{ relay = $state; applied = ($state.rttMs -eq $rtt.ToString($inv) -and $state.jitterMs -eq $jitter.ToString($inv)) }
             }
             return [ordered]@{ latency = $line; guests = $rows }
