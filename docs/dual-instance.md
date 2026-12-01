@@ -64,6 +64,8 @@ Steam 客户端未运行时，`Hades2.exe` 会以退出码 53 退出，并以 `s
 
 `dual mouse passthrough on|off` 对两个正在运行的窗口开关穿透，返回前后的读回，并在 `dual-events.txt` 记一行。`dual start` 的结果里 `window.mouse` 是开启前后的读回。离线测试 `tests/dual_mouse.ps1` 在一个不激活的临时窗口上检查样式位、alpha 255、命中测试（无遮挡时）和 off 恢复原样式。
 
+实机读回（2026-12-01，guestview 包，视频 `nomouse-20261201-214945.mp4`）：两个窗口 `exStyle` 从 `0x00000100` 变为 `0x08080120`，`alpha=255`，`foreground=false`；平铺格 `0,0` 与 `1920,0`（各 1920×1120）在开启后和运行结束时不变。安全房和 F_Combat01 里两端 `advancing=true`，`view check own` 通过（`errNow=0.00`）。PrintWindow 截图不是黑屏（平均亮度 27–76），OBS 60 s 录像 `notBlack=true`。中途 `passthrough off`、`on` 各一次，样式位按预期往返，画面不受影响。运行时会话处于锁屏，`hitTest` 一直是 LockApp。真实 Saved Games 的 13 个文件前后哈希一致。实际点击和移动鼠标留给用户人工确认。
+
 穿透只挡窗口消息这条路径。是否还有不经窗口消息的鼠标读取路径，见 `docs/input.md`“屏蔽鼠标”的调查：零售 Hades II 的鼠标只经窗口消息进入，穿透后游戏收不到。残留情况：刚启动时游戏窗口可能仍是前台（`foreground=true`），键盘输入会进去；第一次在别处点击后前台就转走，并且不会再回到游戏窗口。
 
 ## 延迟注入（测试工具）
