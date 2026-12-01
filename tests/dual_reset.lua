@@ -201,6 +201,10 @@ do
     local currentRoom = g.CurrentHubRoom or g.CurrentRun.CurrentRoom
     currentRoom.Kills[name] = (currentRoom.Kills[name] or 0) + 1
   end
+  -- Engine input blocks left by a task the reset cut off (a stock UseLoot or
+  -- dialogue mid way): a cold boot has none (p2 live run 2).
+  local blocks = { UseLoot = true, PlayTextLines = true }
+  function g.RemoveInputBlock(args) if args.All then blocks = {} else blocks[args.Name] = nil end end
   g.CurrentHubRoom = { Name = "Hub_Main" }
   g.PreviousDeathAreaRoom = { Name = "Hub_PreRun" }
   options.BlockGameplayTimer = true
@@ -209,6 +213,7 @@ do
   eq(g.CurrentHubRoom, nil, "no hub room after reset safe (cold boot)")
   eq(g.PreviousDeathAreaRoom, nil, "no previous death area room")
   eq(options.BlockGameplayTimer, false, "gameplay timer unblocked as at a run start")
+  eq(next(blocks), nil, "no input block left after reset safe (cold boot)")
   eq(g.CurrentRun.CurrentRoom.Name, "F_Reprieve01")
   local ok, err = pcall(stockKill, "Brawler")
   assert(ok, "stock Kill after reset safe from the hub: " .. tostring(err))

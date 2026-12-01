@@ -79,6 +79,13 @@ function Reset.apply(state, g, game)
   -- CurrentHubRoom.Kills (CombatLogic.lua:3854, nil for Hub_Main) and stop the game.
   g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil
   if type(g.SetConfigOption) == "function" then pcall(g.SetConfigOption, { Name = "BlockGameplayTimer", Value = false }) end
+  -- Input blocks are engine state and survive a map load; a cold boot has
+  -- none. A task cut off by the reset (e.g. a stock UseLoot or dialogue mid
+  -- way: AddInputBlock "UseLoot", "PlayTextLines") would keep IsInputAllowed
+  -- false, so the first seat's pad is never recognised and no guest seat gets
+  -- a spawn point (p2 live run 2). Retail clears them all the same way
+  -- (Debug.lua:953); the next StartRoom adds and removes its own.
+  if type(g.RemoveInputBlock) == "function" then pcall(g.RemoveInputBlock, { All = true }) end
   local seeds = g.NextSeeds
   if pending.kind == "new" then
     g.GameState, g.CurrentRun = nil, nil
