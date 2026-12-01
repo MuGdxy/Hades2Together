@@ -1,6 +1,7 @@
 -- Lifecycle of the checked Hell2Modding single-owner sampler. All native
 -- operations run from the original game update. Input receipts live in C++.
 local Host = {}
+local Aim = import("hack/aim.lua")
 
 local required = {
   "h2t_sampler_install", "h2t_sampler_observe", "h2t_sampler_arm",
@@ -142,14 +143,19 @@ function Host.submit(game, frame)
   if not state then return false, "host sampler is waiting for a save-disabled room and hero" end
   if not Host.checkOwner(game) then return false, state.failure end
   if state.phase ~= "ready" then return false, state.phase end
-  if frame.aimX ~= 0 or frame.aimY ~= 0 or (frame.buttons > 3 and (frame.buttons < 16 or frame.buttons > 19)) then
+  if frame.buttons > 3 and (frame.buttons < 16 or frame.buttons > 19) then
     return false, "host sampler supports movement, Attack1, Attack2 and Use"
   end
-  if (frame.buttons ~= 0 or frame.moveX ~= 0 or frame.moveY ~= 0) and not game:InputAllowed() then
+  -- Aim (hack/aim.lua): the hero turns to it before stock samples the press;
+  -- the sampler itself gets aim 0.
+  local sample, angle, aimError = Aim.prepare(frame)
+  if not sample then return false, aimError end
+  if (sample.buttons ~= 0 or sample.moveX ~= 0 or sample.moveY ~= 0) and not game:InputAllowed() then
     return false, "stock input blocked"
   end
-  if not state.native.h2t_active_submit(state.token, frame.seq, frame.moveX, frame.moveY,
-      frame.aimX, frame.aimY, frame.buttons) then
+  if angle then game:FaceUnit(state.id, angle) end
+  if not state.native.h2t_active_submit(state.token, sample.seq, sample.moveX, sample.moveY,
+      sample.aimX, sample.aimY, sample.buttons) then
     return false, "native owner, sequence or sample refused"
   end
   return true

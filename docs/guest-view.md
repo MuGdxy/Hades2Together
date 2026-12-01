@@ -94,6 +94,8 @@
 
 修正后，ack 之后的记录都加上同一误差，不会重复修正；ack 及之前的记录丢弃。修正量作用在当前位置上（= 权威位置 + ack 之后尚未确认的本地位移），不是把英雄拉回 ack 时刻。新的房间实例或重新对齐时记录清空。三个参数是 `config.lua` 可选项（`ownSnapThreshold`、`ownDeadband`、`ownSmoothSeconds`）。
 
+**朝向（D044）。** 朝向是权威状态（snap2 英雄 `a`）。每次发送同时记录本地英雄的原版 `GetAngle`；对账时把按 `ack` 取到的记录朝向与权威 `a` 比较（取最短转角），超过 `ownTurnThreshold`（默认 20°）就把本地英雄从当前朝向转过这段误差（原版 `SetAngle` + `SetGoalAngle{CompleteAngle=true}`），计 `turns`；ack 之后的记录同样加上这段转角。出招方向本身两边按同一输入帧决定：带瞄准的帧在本地和权威都先把英雄转到瞄准方向（`hack/aim.lua`，见[输入](input.md)“出招方向”），没有瞄准时两边都按摇杆。状态行 `ownFacing`：本地与最新权威朝向、最近一次对齐误差 `angleErr`、样本数、中位/p95/最大、`turns`、阈值；其后是本进程的 `aimMode` 行（`UseMouse` 读回与设定次数）。注意：`Own.start` 每个新脚本 id 都清零统计，bots 每 0.1 s 换一个 id，所以 bots 运行中 `ownFacing` 只覆盖最近一段；每次出招的两边朝向对比用 bots 的 `aim.seats.2.local`（[两席自动打怪](bots.md)）。
+
 **HUD。** 每份新快照把 `hud[本席]` 写进本地英雄表的 `Health/MaxHealth/Mana/MaxMana`（有变化才写），并调用原版 `UpdateHealthUI`（线程中）和 `UpdateManaMeterUI` 重绘。只写显示值，不调用任何伤害或死亡路径；本地英雄仍无敌，`BlockHeroDeath` 仍由门禁设置。`CurrentRun.Hero` 在门禁哈希例外中。
 
 **状态行。** `ownSeat`：脚本 run id、本地位置、权威位置、ack、最近一次按 ack 对齐的误差 `err`、此刻本地与最新权威位置的距离 `errNow`、本次 run 的误差样本数与中位/p95/最大、smooth/snap/pause/skipped 次数、是否暂停、`steady`（脚本结束且 1 s 无输入）、三个参数、HUD 本地值与权威值。`ownInput`：脚本是否进行、手柄阶段 `pad`、提交与原生回执序号、输入到本地画面变化（`localLatencyMs`，本地位置第一次变化的帧）、到快照 ack（`ackLatencyMs`）、到权威位置变化（`authLatencyMs`，均在访客墙钟上测，后两者含下行），格式 中位/p95/最大/n。`ownStarts`：本次 run 每次从静止起步的 `seq@发送时刻`（`socket.gettime`），可与权威探针 `dual-authority.tsv` 的 `recv`/`moved` 行配对得出上行与权威生效时刻。
@@ -196,7 +198,7 @@ D040 复审修复 R2：就绪标记按房间实例记录。`Gate.follow` 每次�
 .\tools\h2t.ps1 view capture <label>     # 访客窗口截图 + 同刻状态副本
 .\tools\h2t.ps1 view check <trace>       # 读回位置与轨迹（同一渲染时刻）的误差；状态里有 ownSeat 时也做本席断言
 .\tools\h2t.ps1 view check [own]         # 只做本席断言（不需要轨迹）
-.\tools\h2t.ps1 view input <x> <y> [buttons] [seconds]   # 本席一段输入：本地虚拟手柄 + 发给权威（buttons：0-3、16 或 Attack1+Attack2/Use）
+.\tools\h2t.ps1 view input <x> <y> [buttons] [seconds] [aim <角度>]   # 本席一段输入：本地虚拟手柄 + 发给权威（buttons：0-3、16 或 Attack1+Attack2/Use；aim：原版角度，90 向上，D044）
 .\tools\h2t.ps1 view input stop
 .\tools\h2t.ps1 view script tools\dual\own-script-30s.txt   # 每行 x y buttons seconds，按顺序执行（固定 30 秒脚本）
 .\tools\h2t.ps1 view anim <k> <clip> [Key=Value ...]   # 测试：对木偶带额外参数 SetAnimation（seek 试验）

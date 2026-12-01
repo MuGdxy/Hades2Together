@@ -73,7 +73,9 @@ function Read-ViewStatus([string]$Path) {
 
 # One own seat segment `x y buttons seconds`; buttons is a mask (0-3, 16) or
 # Attack1/Attack2/Use names joined with '+'.
-function ConvertTo-OwnSegment([string]$TextX, [string]$TextY, [string]$Buttons, [string]$Seconds) {
+# Optional $Aim: degrees in the stock angle frame (0 = right, 90 = up the
+# screen), the 5th field of the own seat segment (src/hack/aim.lua).
+function ConvertTo-OwnSegment([string]$TextX, [string]$TextY, [string]$Buttons, [string]$Seconds, [string]$Aim = '') {
     $inv = [Globalization.CultureInfo]::InvariantCulture
     $x = 0.0; $y = 0.0; $s = 0.0
     if (![double]::TryParse($TextX, [Globalization.NumberStyles]::Float, $inv, [ref]$x) -or ![double]::TryParse($TextY, [Globalization.NumberStyles]::Float, $inv, [ref]$y) -or
@@ -83,7 +85,14 @@ function ConvertTo-OwnSegment([string]$TextX, [string]$TextY, [string]$Buttons, 
     if ($Buttons -match '\A\d+\z') { $mask = [int]$Buttons }
     else { foreach ($name in $Buttons -split '\+') { $bit = @{ Attack1 = 1; Attack2 = 2; Use = 16 }[$name]; if ($null -eq $bit) { throw "Unknown button $name (Attack1, Attack2, Use)." }; $mask = $mask -bor $bit } }
     if ($mask -notin 0, 1, 2, 3, 16) { throw 'buttons: 0-3 (Attack1/Attack2) or 16 (Use).' }
-    return '{0} {1} {2} {3}' -f $x.ToString($inv), $y.ToString($inv), $mask, $s.ToString($inv)
+    $segment = '{0} {1} {2} {3}' -f $x.ToString($inv), $y.ToString($inv), $mask, $s.ToString($inv)
+    if ($Aim) {
+        $a = 0.0
+        if (![double]::TryParse($Aim, [Globalization.NumberStyles]::Float, $inv, [ref]$a) -or [double]::IsNaN($a) -or [double]::IsInfinity($a)) { throw 'aim must be an angle in degrees.' }
+        $a = (($a % 360) + 360) % 360
+        $segment += ' ' + $a.ToString($inv)
+    }
+    return $segment
 }
 
 function Invoke-ViewAction([string[]]$Words) {
@@ -154,12 +163,18 @@ function Invoke-ViewAction([string[]]$Words) {
             $info = Get-DualCurrent
             if (!$info.GuestView) { throw 'view input needs a guest view package (dual prepare ... guestview).' }
             if ($Words.Count -eq 2 -and $Words[1] -ceq 'stop') { return [ordered]@{ ownScript = (Write-DualOwnInput $info @()); stopped = $true } }
-            if ($Words.Count -notin 3, 4, 5) { throw 'Use view input <x> <y> [buttons] [seconds] | view input stop.' }
-            $segment = ConvertTo-OwnSegment $Words[1] $Words[2] $(if ($Words.Count -ge 4) { $Words[3] } else { '0' }) $(if ($Words.Count -eq 5) { $Words[4] } else { '0.6' })
+            # Trailing `aim <degrees>`: a mouse-mode sample (D044, src/hack/aim.lua).
+            $aim = ''
+            if ($Words.Count -ge 5 -and $Words[$Words.Count - 2] -ceq 'aim') {
+                $aim = $Words[$Words.Count - 1]
+                $Words = @($Words | Select-Object -First ($Words.Count - 2))
+            }
+            if ($Words.Count -notin 3, 4, 5) { throw 'Use view input <x> <y> [buttons] [seconds] [aim <degrees>] | view input stop.' }
+            $segment = ConvertTo-OwnSegment $Words[1] $Words[2] $(if ($Words.Count -ge 4) { $Words[3] } else { '0' }) $(if ($Words.Count -eq 5) { $Words[4] } else { '0.6' }) $aim
             return [ordered]@{ queued = $segment; ownScript = (Write-DualOwnInput $info @($segment)) }
         }
         'script' {
-            # A file of `x y buttons seconds` lines (# comments allowed), played in order.
+            # A file of `x y buttons seconds [aimDegrees]` lines (# comments allowed), played in order.
             if ($Words.Count -ne 2) { throw 'Use view script <file>.' }
             $info = Get-DualCurrent
             if (!$info.GuestView) { throw 'view script needs a guest view package (dual prepare ... guestview).' }
@@ -168,8 +183,8 @@ function Invoke-ViewAction([string[]]$Words) {
                 $text = ($line -replace '#.*$', '').Trim()
                 if (!$text) { continue }
                 $w = @($text -split '\s+')
-                if ($w.Count -ne 4) { throw "Bad script line: $line" }
-                $segments += ConvertTo-OwnSegment $w[0] $w[1] $w[2] $w[3]
+                if ($w.Count -notin 4, 5) { throw "Bad script line: $line" }
+                $segments += ConvertTo-OwnSegment $w[0] $w[1] $w[2] $w[3] $(if ($w.Count -eq 5) { $w[4] } else { '' })
             }
             if (!$segments.Count) { throw 'The script has no segments.' }
             $total = ($segments | ForEach-Object { [double](($_ -split ' ')[3]) } | Measure-Object -Sum).Sum

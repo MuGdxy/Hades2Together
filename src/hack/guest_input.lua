@@ -1,6 +1,7 @@
 -- The room owns the actor. Only the input connection follows roster changes.
 local Guest = {}
 local Actions = import("protocol/actions.lua")
+local Aim = import("hack/aim.lua")
 local Transition = import("hack/guest_transition.lua")
 
 assert(type(Transition.capture) == "function" and type(Transition.arrive) == "function"
@@ -222,15 +223,20 @@ function Guest.submit(game, frame)
   if not state or not state.id or not slot or slot ~= state.slot or load ~= state.load
       or room ~= state.room or hero ~= state.hero then return false, state and state.reason or "guest owner unavailable" end
   if not sync(state, slot) or not state.ready then return false, state.reason end
-  if frame.aimX ~= 0 or frame.aimY ~= 0 or frame.buttons > 3 then return false, "unsupported secondary input" end
-  if (frame.buttons ~= 0 or frame.moveX ~= 0 or frame.moveY ~= 0) and not game:InputAllowed() then
+  if frame.buttons > 3 then return false, "unsupported secondary input" end
+  -- Aim (hack/aim.lua): this seat's unit turns to it before stock samples the
+  -- press; the native guest sampler itself gets aim 0.
+  local sample, angle, aimError = Aim.prepare(frame)
+  if not sample then return false, aimError end
+  if (sample.buttons ~= 0 or sample.moveX ~= 0 or sample.moveY ~= 0) and not game:InputAllowed() then
     return false, "stock input blocked"
   end
-  if frame.buttons >= Actions.bit("Attack2") and state.staffStatus ~= "equipped" and not checkStaff(game, state) then
+  if sample.buttons >= Actions.bit("Attack2") and state.staffStatus ~= "equipped" and not checkStaff(game, state) then
     return false, state.staffStatus
   end
-  if not call(state.native, seat, "h2t_guest_submit", load, state.publication, state.token, frame.seq, frame.moveX, frame.moveY,
-      frame.aimX, frame.aimY, frame.buttons) then return false, "secondary sample refused" end
+  if angle then game:FaceUnit(state.id, angle) end
+  if not call(state.native, seat, "h2t_guest_submit", load, state.publication, state.token, sample.seq, sample.moveX, sample.moveY,
+      sample.aimX, sample.aimY, sample.buttons) then return false, "secondary sample refused" end
   return true
 end
 

@@ -260,19 +260,56 @@ class AimTest(unittest.TestCase):
         self.assertIsNone(bots.percentile([], 0.5))
 
 
-class MouseSwitchTest(unittest.TestCase):
-    def test_set_mouse_appends_authority_commands_only(self):
-        with tempfile.TemporaryDirectory() as d:
-            info = {"authority": Path(d) / "a", "guest": Path(d) / "g"}
-            for p in info.values():
-                p.mkdir()
-            bots.set_mouse(info, "off")
-            bots.set_mouse(info, "on")
-            self.assertEqual((info["authority"] / "dual-aim.txt").read_text(), "usemouse off\nusemouse on\n")
-            # The guest gate refuses SetConfigOption UseMouse: never written.
-            self.assertFalse((info["guest"] / "dual-aim.txt").exists())
-            bots.set_mouse(info, "on", only=[])
-            self.assertEqual((info["authority"] / "dual-aim.txt").read_text(), "usemouse off\nusemouse on\n")
+class AimTest(unittest.TestCase):
+    """D044: the aim travels in the samples; the tally compares shots with it
+    and pairs guest local fires with the authority's shots."""
+
+    def test_aim_formats(self):
+        self.assertEqual(bots.host_line(1, 0.2, 0.0, 2, 90.0), "input 1 0.200 0.000 Attack2 aim 90.0")
+        self.assertEqual(bots.guest_command(17, 0.2, 0.0, 2, 359.94), "17\n0.200 0.000 2 0.35 359.9\n")
+
+    def test_parse_fire(self):
+        self.assertEqual(bots.parse_fire("fire\t100.250\t45.0\tnone\t7\n"),
+                         {"utc": 100.25, "local": 45.0, "atCount": 45.0, "authority": None, "fired": 7.0})
+        # The settled facing (6th field) is the local facing when present.
+        self.assertEqual(bots.parse_fire("fire\t1.0\t10.0\t50.0\t3\t48.0")["local"], 48.0)
+        self.assertIsNone(bots.parse_fire("bogus\t1"))
+
+    def test_tally_aim_and_local_pairing(self):
+        tally = bots.AimTally([2])
+        heroes = {2: (0.0, 0.0, 10, 10, 90.0)}
+        enemies = {"e": (0.0, -100.0, 10, 10, "Brawler")}  # straight up the screen: 90 degrees
+        tally.aims[2] = 0.0  # aimed right, away from the target
+        row = tally.fired({"o": "h2", "a": 2.0, "n": "P"}, {"h2": 2}, heroes, enemies, {2: "e"}, 1.0, 100.0)
+        self.assertEqual(row["diffAim"], 2.0)
+        self.assertEqual(row["diff"], 88.0)
+        tally.local_fire({"utc": 200.0, "local": 10.0})  # nothing within the window
+        tally.local_fire({"utc": 99.7, "local": 10.0})   # further than the next one
+        tally.local_fire({"utc": 99.95, "local": 80.0})  # nearest: pairs
+        summary = tally.summary(2)
+        row = tally.rows[2][0]
+        self.assertEqual(row["diffLocal"], 10.0)  # local facing vs the authority facing 90
+        self.assertEqual(row["localDt"], -0.05)
+        self.assertEqual(summary["aim"]["median"], 2.0)
+        self.assertEqual(summary["local"]["n"], 1)
+        self.assertEqual(tally.unpaired_local, 2)
+        # A later shot nearer to the early fire: global nearest-first pairing.
+        tally.fired({"o": "h2", "a": 2.0, "n": "P"}, {"h2": 2}, heroes, enemies, {2: "e"}, 1.0, 99.72)
+        tally.summary(2)
+        self.assertEqual(tally.rows[2][1]["localDt"], -0.02)
+        self.assertEqual(tally.unpaired_local, 1)
+
+    def test_skew_turns_attack_stick_only(self):
+        p = policy.Params(skew=90.0, aim_gate=False)
+        seat = policy.Seat()
+        hero, target = (0.0, 0.0), (100.0, 0.0)
+        mx, my, b = policy.decide(hero, target, seat, 0.0, p)
+        self.assertEqual(b, 2)
+        # Target to the right; 90 degrees counter-clockwise on screen is up (y < 0).
+        self.assertAlmostEqual(mx, 0.0, places=6)
+        self.assertAlmostEqual(my, -p.face_scale, places=6)
+        far = policy.decide(hero, (1000.0, 0.0), policy.Seat(), 0.0, p)
+        self.assertEqual(far, (1.0, 0.0, 0))  # approach is not skewed
 
 
 class OutputTest(unittest.TestCase):

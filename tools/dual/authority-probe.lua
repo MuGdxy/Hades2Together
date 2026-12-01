@@ -388,8 +388,8 @@ do
     return result, err
   end
 end
--- Stock aim mode (test-only, docs/bots.md): dual-aim.txt `usemouse on|off`
--- -> stock SetConfigOption UseMouse; readback in dual-aim-state.txt.
+-- Attack direction readback (test-only, docs/bots.md, D044): stock UseMouse
+-- and the product aim line in dual-aim-state.txt. Nothing is set here.
 do
   local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
   local Aim = import("dual_aim.lua")
@@ -398,7 +398,9 @@ do
 
   function Server:step(inputTick)
     local result, err = aimStep(self, inputTick)
-    pcall(Aim.step, aim, rom.game, root, os.clock())
+    local game = self.game
+    pcall(Aim.step, aim, rom.game, root, os.clock(),
+      { modeLine = game and game.AimModeLine and game.aimMode and game:AimModeLine() or nil })
     return result, err
   end
 end

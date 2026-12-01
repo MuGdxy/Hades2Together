@@ -111,6 +111,7 @@ MANIFEST: list[Test] = [
     lua("guest_view"),
     lua("guest_gate_fix"),
     lua("own_seat"),
+    lua("aim"),
     Test(
         "lua/guest_trace",
         "offline",
