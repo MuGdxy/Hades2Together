@@ -13,7 +13,7 @@ Client.__index = Client
 -- purpose. Any other type is refused before it reaches the socket and
 -- counted (view status line viewSend).
 Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", boon = "choice", wallet = "choice",
-  ["hub-quest"] = "choice" }
+  ["hub-quest"] = "choice", exitVote = "choice" }
 
 -- Wraps stream:send with the whitelist and the per-type counts.
 function Client.guard(stream, sent)
@@ -56,6 +56,8 @@ function Client.connect(socket, port, name, address, background, view)
     view.onRoom = function(inst, name, g)
       if client.roomReadyInst ~= inst then client.loadedRoom = { inst = inst, name = name, g = g } end
     end
+    -- D039/D037: the prompt buttons, the local door use (Gate) and the CLI all call this.
+    view.exitVote = function(op, door) return client:exitVote(op, door) end
   end
   return client
 end
@@ -219,6 +221,20 @@ function Client:sendRoomReady(inst)
   local msg = Messages.roomReady(inst)
   if not Messages.validRoomReady(msg) then return nil, "invalid roomReady" end
   return sendRequest(self, msg)
+end
+
+-- D039 exit vote: op = "start" (door optional) | "confirm" | "cancel". The
+-- one guest entry for the prompt buttons, the local door use and the CLI.
+-- The authority answers through room.exit in snap2 (or an error message).
+function Client:exitVote(op, door)
+  if not self.playerId then return nil, "seat not assigned" end
+  local msg = Messages.exitVote(op, door)
+  if not Messages.validExitVote(msg) then return nil, "invalid exitVote" end
+  local ok, reason = sendRequest(self, msg)
+  self.exitSent = { op = op, door = door, at = self.socket.gettime(), ok = ok == true, reason = reason,
+    n = ((self.exitSent and self.exitSent.n) or 0) + 1 }
+  if self.view then self.view.exitSent = self.exitSent end
+  return ok, reason
 end
 
 function Client:sendInput(state)

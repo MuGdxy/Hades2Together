@@ -15,6 +15,7 @@
   <script src="/trace.js" defer></script>
   <script src="/bots.js" defer></script>
   <script src="/reward.js" defer></script>
+  <script src="/exit.js" defer></script>
 </head>
 <body>
   <header>
@@ -118,6 +119,18 @@
         <button type="button" data-op="choose">选择</button>
       </div>
       <pre id="rewardStatus" role="status" hidden></pre>
+    </details>
+    <details class="panel" id="exitPanel">
+      <summary>过门投票（D039）</summary>
+      <div class="input">
+        <label>席位 <input id="exitSeat" type="number" min="1" max="16" value="1"></label>
+        <label>门 id（发起时可选） <input id="exitDoor" type="text" maxlength="16" placeholder="默认：可用的门"></label>
+        <button type="button" data-op="start">发起</button>
+        <button type="button" data-op="confirm">确认</button>
+        <button type="button" data-op="cancel">取消</button>
+        <button type="button" data-op="status">状态</button>
+      </div>
+      <pre id="exitStatus" role="status" hidden></pre>
     </details>
     <section id="live">
       <div class="summary">

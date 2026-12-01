@@ -63,7 +63,7 @@ end
 
 local g = fakeGame()
 local session = {}
-local game = { session = session, roomSync = { phase = "running" }, killAllRequest = { id = 3 } }
+local game = { session = session, roomSync = { phase = "running" }, killAllRequest = { id = 3 }, exitVote = { phase = "voting" } }
 g.StartNewGame("F_Reprieve01")
 local state = Reset.new()
 Reset.install(state, g, function() return game end)
@@ -116,6 +116,7 @@ end
 local req = assert(Reset.request(state, g, game, "safe", "1", 100))
 eq(game.killAllRequest, nil, "kill request dropped")
 eq(game.roomSync, nil, "barrier state dropped")
+eq(game.exitVote, nil, "exit vote dropped")
 eq(g.loads[#g.loads], "F_Reprieve01")
 eq(g.GameState.fresh, true, "StartNewGame ran")
 eq(g.CurrentRun.CurrentRoom.Name, "F_Reprieve01")

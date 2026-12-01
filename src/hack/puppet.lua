@@ -288,6 +288,7 @@ function Puppet.room(state, g, inst)
     return true
   end
   if state.inst ~= inst then
+    for _, p in pairs(state.byKey) do Puppet.unbindDoor(state, g, p) end
     Puppet.clear(state, g)
     dropLabel(g, state.own)
     state.own = nil
@@ -465,7 +466,62 @@ function Puppet.nativeBody(state, g, p, st)
   end
 end
 
+-- D039: a native exit door the authority reports unlocked becomes usable
+-- for the local hero. The stock SetupObstacle binding stays refused; the door
+-- gets a minimal interaction table instead: the stock OnUsed handler
+-- (InteractLogic.lua:303-353) skips RecordUse (ManualRecordUse), runs no
+-- OnUseEvents and calls OnUsedFunctionName = Puppet.DOOR_HANDLER, which hands
+-- the door id to state.doorUse (Client:exitVote("start", id), the CLI's
+-- function, counted by the gate). No stock AttemptUseDoor/LeaveRoom runs.
+-- Locked again, or the room changed: UseableOff and an inert table.
+Puppet.DOOR_HANDLER = "H2TGuestExitDoor"
+
+local function doorHandler(g)
+  if g[Puppet.DOOR_HANDLER] then return end
+  g[Puppet.DOOR_HANDLER] = function(usee)
+    if type(usee) == "table" and type(usee.H2TExitDoor) == "function" then return usee.H2TExitDoor() end
+  end
+end
+
+function Puppet.unbindDoor(state, g, p)
+  if not p.doorTable then return end
+  p.doorTable.H2TExitDoor = nil
+  try(state, "UseableOff", g.UseableOff, { Id = p.id })
+  try(state, "AttachLua", g.AttachLua, { Id = p.id, Table = { ObjectId = p.id, ManualRecordUse = true } })
+  p.doorTable, p.doorUseable = nil, false
+  state.doorsUnbound = (state.doorsUnbound or 0) + 1
+end
+
+function Puppet.exitDoor(state, g, p, st)
+  if not p.native or p.sub ~= "door" then return end
+  if st ~= "unlocked" then return Puppet.unbindDoor(state, g, p) end
+  if p.doorTable or type(state.doorUse) ~= "function" then return end
+  doorHandler(g)
+  local id = p.id
+  local tbl = { ObjectId = id, Name = p.n, ManualRecordUse = true, OnUsedFunctionName = Puppet.DOOR_HANDLER }
+  tbl.H2TExitDoor = function()
+    state.doorUses = (state.doorUses or 0) + 1
+    if type(state.doorUse) == "function" then return state.doorUse(id) end
+  end
+  if try(state, "AttachLua", g.AttachLua, { Id = id, Table = tbl }) then
+    p.doorTable = tbl
+    p.doorUseable = try(state, "UseableOn", g.UseableOn, { Id = id })
+    state.doorsBound = (state.doorsBound or 0) + 1
+  end
+end
+
+function Puppet.doorLines(state, lines)
+  local bound = {}
+  for _, p in pairs(state.byKey) do
+    if p.doorTable then bound[#bound + 1] = tostring(p.id) .. (p.doorUseable and ":useable" or ":notUseable") end
+  end
+  table.sort(bound)
+  lines[#lines + 1] = ("exitDoors bound=%s binds=%d unbinds=%d uses=%d"):format(
+    #bound > 0 and table.concat(bound, ",") or "none", state.doorsBound or 0, state.doorsUnbound or 0, state.doorUses or 0)
+end
+
 function Puppet.objectState(state, g, p, st)
+  if st ~= nil then Puppet.exitDoor(state, g, p, st) end
   if st == nil or st == p.st then return end
   local previous = p.st
   p.st = st

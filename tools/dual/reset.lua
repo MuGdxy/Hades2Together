@@ -153,6 +153,8 @@ function Reset.request(state, g, game, target, id, now)
   if type(game) == "table" then
     game.killAllRequest = nil
     game.roomSync = nil
+    -- D039 exit vote: Game:ExitVoteState creates a fresh ExitVote.new() on next use.
+    game.exitVote = nil
   end
   g.thread(g.LoadMap, { Name = map })
   return state.request

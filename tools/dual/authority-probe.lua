@@ -75,6 +75,9 @@ end
 --   reset <safe|name> <id>  dual_reset.lua: stock map load of a new run or of
 --                           a saved room-entry checkpoint
 --   checkpoint save <name> <id>
+--   door <map>              (D039 test preparation) the room behind every
+--                           offered exit door becomes CreateRoom(RoomData[map]),
+--                           as enter does; status in dual-door-status.txt
 -- A finished or failed enter also releases. Progress: dual-enter-status.txt
 -- (requested/leaving/loaded/failed), dual-reset-status.txt (Reset.line),
 -- dual-checkpoint-status.txt; seat state: dual-god-status.txt; the readback
@@ -136,6 +139,20 @@ do
         God.push(d.god, g, server.game)
       elseif line == "release" then
         God.pop(d.god, g, server.game)
+      elseif line:match("^door [%w_]+$") then
+        local doorMap = line:match("^door ([%w_]+)$")
+        local ids = {}
+        if type(g.RoomData) == "table" and g.RoomData[doorMap] and g.MapState and g.MapState.OfferedExitDoors then
+          for id, door in pairs(g.MapState.OfferedExitDoors) do
+            if type(door) == "table" and door.ObjectId == id then
+              door.Room = g.CreateRoom(g.RoomData[doorMap])
+              ids[#ids + 1] = tostring(id)
+            end
+          end
+        end
+        table.sort(ids)
+        write("dual-door-status.txt", ("door map=%s doors=%s tick=%d"):format(doorMap,
+          #ids > 0 and table.concat(ids, ",") or "none", server.tick))
       elseif map and not d.request then
         d.request = { map = map, tick = server.tick, at = os.clock() }
         write("dual-enter-status.txt", ("requested map=%s requestTick=%d"):format(map, server.tick))
@@ -265,6 +282,8 @@ do
     add("worldView", ("%d/%d"):format(top, hooks))
     add("hitsTop", hits ~= nil and hits.wrapper ~= nil and g.DamageEnemy == hits.wrapper)
     add("seatScope", game.seatScopeOriginal ~= nil)
+    local ev = game.exitVote
+    add("exitVote", ev and ev.phase or "none")
     add("god", count(self.dual and self.dual.god.seats))
     add("resets", self.dual and self.dual.reset.done or 0)
     return "fp " .. table.concat(parts, " ")

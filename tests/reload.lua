@@ -386,7 +386,11 @@ return function(root, test, eq, viewport)
           return label == special .. "##" .. opportunity
         end,
       }
-      assert(not host.drawMenu)
+      -- The authority's only menu is the exit vote prompt (D039): nothing without a vote.
+      if host.drawMenu then
+        host.public.ImGui = { Begin = function() error("host drew a window without a vote") end }
+        host.drawMenu()
+      end
       guest.menuOpen = true
       guest.drawMenu()
       eq(table.concat(buttons, ","), option .. "##" .. opportunity .. "," .. special .. "##" .. opportunity)
