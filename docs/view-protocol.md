@@ -82,6 +82,24 @@ roomSync phase=running inst=7 room=F_Combat01 ready=2@1733071234.512 wait=none s
 - 所以挂在 `StartRoom` 内 `SetupPreActivatedEnemies`（1128 行）之前：此时已执行 `SetupHeroObject`、`SwitchActiveUnit`，并加了 `StartRoom` 输入块与计时块；还没有激活任何地图预置单位、没有 `DisableRoomTraps`/`AssignObstacles`、没有开始遭遇。`Game:InstallRoomSync`（只在权威）包装 `StartRoom` 记下本次房间，再包装 `SetupPreActivatedEnemies`，只有参数是这次 `StartRoom` 的房间时才挂起（`RestoreUnlockRoomExits` 路径和其他调用不挂起）。挂起用原版 `wait`（协程让出），放行后继续原版 `StartRoom` 剩余部分。
 - 挂起期间画面仍是 `LeaveRoom` 的黑屏淡出（`StartRoomPresentation` 才淡入），英雄在原版输入块下不能动。
 
+## 跨图全员确认（D039）
+
+规则、原版依据与 CLI 见 [exit-vote.md](exit-vote.md)。
+
+- 访客 → 权威：`{ t = "exitVote", op = "start"|"confirm"|"cancel", door = <int>? }`（`Messages.exitVote`/`Messages.validExitVote`）。只允许这三个字段；`door` ≥ 1 的整数，只能和 `start` 一起出现（没有时权威取 id 最小的可用门）；席位由连接决定。在访客发送白名单（`Client.SEND.exitVote = "choice"`）。权威在下一个服务器步以该连接的席位调用 `Game:ExitVote`；格式错误回 `error "invalid exitVote"`，被拒绝回 `error "exitVote <op>: <原因>"`（都不断开）。
+- snap2 `room.exit`（D041：提示是状态）。没有投票时省略；投票结束后同一房间实例内带 `res` 保留 3 秒（`ExitVote.SHOW_RESULT`）。
+
+| 字段 | 含义 |
+| --- | --- |
+| `id` | 投票序号（权威会话内递增） |
+| `door` | 门的原生对象 id（`MapState.OfferedExitDoors` 的键；地图自带对象，访客本地同 id） |
+| `to`、`reward` | 可选预告：门后房间名 `door.Room.Name`、奖励 `door.Room.ForceLootName` 或 `ChosenRewardType`（原版资源名） |
+| `initiator` | 发起席位 |
+| `t0`、`deadline` | 发起时刻与到点时刻，权威墙钟秒（`socket.gettime`，与 `roomSync` 时刻同一时钟） |
+| `left` | 本快照时的剩余秒数（0.1 s 精度）；访客以它为准往下数，不比较两端时钟 |
+| `votes` | 长度 `maxPlayers` 的数组：`confirm`、`cancel`、`pending`（未表态）、`offline` |
+| `res` | 只在结束后出现：`go`（全员确认）、`void`（作废）、`timeout`（到点传送并过门） |
+
 ## ev2 与 §9 的差异
 
 - 每条 `ev2` 只含同一 `tick` 的事件，`tick` = 产生事件时下一份要发的 snap2 的 tick。单条超过 32 KB（`WorldView.EVENT_LIMIT`，`MAX_BYTES` 的一半）或 1024 条时按 `list` 二分拆成多条同 tick 的 `ev2`。实测最大的一条出现在换房加载瞬间：1216 条事件、56.9 KB，其中 1198 条是 `fx/alpha`（55.6 KB，新地图对象的 `SetAlpha`），现在会拆成两条约 28 KB。

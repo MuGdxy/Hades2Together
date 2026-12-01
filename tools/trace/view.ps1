@@ -52,6 +52,17 @@ function Read-ViewStatus([string]$Path) {
             'puppetFailures' { $status.puppetFailures = $rest }
             'localHero' { $status.localHero = $fields }
             'door' { $status.doors += $fields }
+            # D039 exit vote: room.exit of the newest snapshot, the last request sent, the prompt.
+            'exitState' { $status.exitState = $fields }
+            'exitSent' { $status.exitSent = $fields }
+            'exitPrompt' { $status.exitPrompt = $fields }
+            'exitPromptText' {
+                if ($rest -cmatch '\Akey=(\S+) id=(\d+) exists=(\S+) text=(.*)\z') {
+                    if (!$status.exitPromptTexts) { $status.exitPromptTexts = @() }
+                    $status.exitPromptTexts += [ordered]@{ key = $Matches[1]; id = [long]$Matches[2]; exists = $Matches[3] -ceq 'true'; text = $Matches[4] }
+                }
+            }
+            'gateExitVote' { $status.gateExitVote = $fields }
             default {
                 if ($line -match '\A(localRoom|connection|viewError)=') { foreach ($k in (Read-DualFields $line).Keys) { $status[$k] = (Read-DualFields $line)[$k] } }
             }
