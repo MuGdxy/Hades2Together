@@ -81,6 +81,10 @@ end
 --   loot <LootName>|none    (D035 pre-state, D047 P2) the next enter/door room
 --                           rewards that god's boon (ChosenRewardType Boon,
 --                           ForceLootName); status in dual-loot-status.txt
+--   godkeep on|off          (D035 pre-state) a reset keeps the god state, so a
+--                           seat stays protected while the restored room's
+--                           enemies act during the reset (default off: a
+--                           reset drops god)
 --   met <LootName>          (D035 pre-state: "this god was met in this run")
 --                           what a retail pickup leaves: RecordUse's
 --                           GameState/CurrentRun UseRecord[LootName] and every
@@ -153,7 +157,11 @@ do
       local strikeSeat, strikeAmount, strikeKind = line:match("^strike (%d+) (%d+)%s*(%a*)$")
       local lootName = line:match("^loot ([%w_]+)$")
       local metName = line:match("^met ([%w_]+)$")
-      if metName then
+      local godKeep = line:match("^godkeep (%a+)$")
+      if godKeep == "on" or godKeep == "off" then
+        d.godKeep = godKeep == "on" or nil
+        write("dual-godkeep-status.txt", "godkeep=" .. godKeep .. " " .. God.line(d.god, g, server.game))
+      elseif metName then
         local ok, result = pcall(function()
           local loot = type(g.LootData) == "table" and g.LootData[metName]
           if type(loot) ~= "table" then return "failed met=" .. metName .. " reason=unknown" end
@@ -278,8 +286,10 @@ do
         if d.request then
           finish(server, ("failed map=%s requestTick=%d reason=reset"):format(d.request.map, d.request.tick))
         end
-        God.set(d.god, g, server.game, "all", false)
-        d.god.saved = nil
+        if not d.godKeep then
+          God.set(d.god, g, server.game, "all", false)
+          d.god.saved = nil
+        end
         if server.dualHits and server.dualHits.module then server.dualHits.module.clear(server.dualHits) end
         local ok, failure = ResetModule.request(d.reset, g, server.game, target, resetId, server.clock())
         if not ok then

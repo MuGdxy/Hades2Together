@@ -135,11 +135,16 @@ try {
         @{ name = 'E5 seat 1 hurt (invulnerability frame)'; words = @('hurt', '1', '20') },
         @{ name = 'E6 seat 2 hurt (invulnerability frame)'; words = @('hurt', '2', '20') }
     )
+    # Both seats stay god-locked (HP lock, hits land) through every checkpoint restore:
+    # the restored room's enemies act during the reset (live run 5: the primary was down before E5).
+    $null = Trio @('god', 'all', 'lock')
+    $null = Trio @('godkeep', 'on')
     foreach ($t in $tests) {
         Note "`n## $($t.name)`npre: reset p2held (both seats hold their boon, enemies alive), god lock"
         $null = Trio @('reset', 'p2held')
         $null = Trio @('god', 'all', 'lock')
         $pre = Heroes "$($t.name) pre"
+        foreach ($h in $pre.primary, $pre.seat2) { if ((Field $h 'hp') -cmatch '\A0/') { Fail "$($t.name): pre-state has a seat at 0 HP ($h)" } }
         if ($pre.seat2 -cnotmatch "$zeus" -or $pre.primary -cnotmatch "$apollo") { Fail "$($t.name): checkpoint lost a boon" }
         $r = Trio $t.words
         Note "post $($t.name): $($r.result)"
@@ -152,6 +157,7 @@ try {
             if ($t.words[1] -ceq '2' -and ($dealt -ne 20 -or !$echo)) { Fail "$($t.name): seat 2 expected dealt = 20 and its own echo ($($r.result))" }
         }
     }
+    $null = Trio @('godkeep', 'off')
     $end = Status 'end'
     foreach ($inv in 'leak', 'foreignWrite', 'caught', 'error', 'openAtRefresh', 'detectMismatch') {
         if ($end -cmatch "$inv=(\d+)" -and $Matches[1] -ne '0') { Fail "invariant $inv=$($Matches[1])" }
