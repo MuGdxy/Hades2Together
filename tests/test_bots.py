@@ -247,6 +247,19 @@ class AimTest(unittest.TestCase):
         self.assertIsNone(bots.percentile([], 0.5))
 
 
+class MouseSwitchTest(unittest.TestCase):
+    def test_set_mouse_appends_probe_commands(self):
+        with tempfile.TemporaryDirectory() as d:
+            info = {"authority": Path(d) / "a", "guest": Path(d) / "g"}
+            for p in info.values():
+                p.mkdir()
+            bots.set_mouse(info, "off")
+            # Restore only where the stock value was true before the run.
+            bots.set_mouse(info, "on", only=["authority"])
+            self.assertEqual((info["authority"] / "dual-aim.txt").read_text(), "usemouse off\nusemouse on\n")
+            self.assertEqual((info["guest"] / "dual-aim.txt").read_text(), "usemouse off\n")
+
+
 class OutputTest(unittest.TestCase):
     def test_formats(self):
         self.assertEqual(bots.host_line(1, 0.6, -0.8, 0), "input 1 0.600 -0.800")

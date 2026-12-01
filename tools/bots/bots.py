@@ -393,6 +393,13 @@ def parse_seats(text: str) -> list[int]:
     return seats
 
 
+def set_mouse(info: dict, mode: str, only=("authority", "guest")):
+    """Queue `usemouse on|off` for the instances' aim probes (tools/dual/aim.lua)."""
+    for name in only:
+        with open(info[name] / "dual-aim.txt", "a", encoding="ascii") as f:
+            f.write(f"usemouse {mode}\n")
+
+
 def write_json(path: Path, value):
     temp = path.with_suffix(path.suffix + ".tmp")
     temp.write_text(json.dumps(value, indent=1, sort_keys=False), encoding="utf-8")
@@ -429,10 +436,11 @@ def run(args) -> int:
     aim = AimTally(seats_wanted)
     aim_path = out_dir / f"aim-{run_id}.jsonl"
     aim_state = {"authority": info["authority"] / "dual-aim-state.txt", "guest": info["guest"] / "dual-aim-state.txt"}
+    # The stock value before this run; restored at the end so a later normal
+    # game exit cannot write UseMouse=false back into the settings file.
+    mouse_before = {k: read_fields(v).get("useMouse") for k, v in aim_state.items()}
     if args.mouse == "off":
-        for name in ("authority", "guest"):
-            with open(info[name] / "dual-aim.txt", "a", encoding="ascii") as f:
-                f.write("usemouse off\n")
+        set_mouse(info, "off")
     watch = Watch(info["host"], info["port"])
     started = time.time()
     t0 = time.monotonic()
@@ -488,7 +496,7 @@ def run(args) -> int:
                 tally.time["twoPlusAttackingDistinct"] / tally.time["twoPlusAttackingBoth"], 3)
             if tally.time["twoPlusAttackingBoth"] > 0 else None,
             "guest": guest, "timeline": str(timeline_path), "params": vars(p),
-            "aim": {"mouse": args.mouse, "file": str(aim_path),
+            "aim": {"mouse": args.mouse, "file": str(aim_path), "useMouseBefore": mouse_before,
                     "useMouse": {k: read_fields(v).get("useMouse") for k, v in aim_state.items()},
                     "seats": {str(s): dict(aim.summary(s), waits=seats[s].aim_waits, unaligned=seats[s].unaligned)
                               for s in seats}},
@@ -565,6 +573,8 @@ def run(args) -> int:
                 timeline.flush()
             time.sleep(max(0.0, STEP - (time.monotonic() - now)))
     finally:
+        if args.mouse == "off":
+            set_mouse(info, "on", only=[k for k, v in mouse_before.items() if v == "true"])
         for s, out in outputs.items():
             try:
                 if s == 2:
