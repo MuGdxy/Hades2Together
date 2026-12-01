@@ -59,7 +59,7 @@ local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
 local Codec = import("protocol/codec.lua")
 local Engine = import("hack/engine.lua")
-local Fake = import("hack/fake.lua")
+local Fake = dofile(root .. "/tests/fake.lua")
 local Game = import("hack/game.lua").new()
 local Loopback = import("net/loopback.lua")
 local Transport = import("net/transport.lua")
@@ -255,7 +255,6 @@ assert(loadfile(root .. "/tests/campaign_boot.lua"))()(root, test)
 test("rules modules do not touch the game", function()
   local allowed = {
     ["hack/game.lua"] = true,
-    ["hack/guardian_scope.lua"] = true,
     ["hack/scene.lua"] = true,
     ["hack/hub_room.lua"] = true,
     ["hack/world_night.lua"] = true,

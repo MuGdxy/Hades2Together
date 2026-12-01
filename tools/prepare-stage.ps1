@@ -363,6 +363,7 @@ if ($stockActions) {
     }
     # D029: the campaign and Guardian authority is stage-only and never ships in src/.
     Copy-Item -LiteralPath "$PSScriptRoot/stages/campaign-authority.lua" -Destination "$plugin/hack/campaign_authority.lua"
+    Copy-Item -LiteralPath "$PSScriptRoot/stages/guardian-scope.lua" -Destination "$plugin/hack/guardian_scope.lua"
     $adapter = "$PSScriptRoot/stages/campaign-actions.lua"
     if (Test-Path -LiteralPath $adapter -PathType Leaf) {
         Copy-Item -LiteralPath $adapter -Destination "$plugin/hack/campaign_actions.lua"

@@ -1,6 +1,8 @@
 -- Isolated authority and retail-port doubles. Run with texlua from the repo root.
 package.path = "./src/?.lua;" .. package.path
 import = function(path) return require((path:gsub("%.lua$", ""):gsub("/", "."))) end
+-- D029: the Guardian scope ships only in stage packages.
+package.preload["hack.guardian_scope"] = function() return dofile("tools/stages/guardian-scope.lua") end
 
 local Campaign = dofile("tools/stages/campaign-actions.lua")
 local Game = import("hack/game.lua")

@@ -262,10 +262,6 @@ function Server:step(inputTick)
   else
     result = solve(self)
   end
-  local decisions
-  if #result.commands > 0 then
-    decisions = Messages.event("decisions", { tick = result.snapshot.tick, commands = result.commands })
-  end
   for _, peer in ipairs(self.peers) do
     if ownsSeat(self, peer) then
       local snapshot = result.snapshot
@@ -286,9 +282,6 @@ function Server:step(inputTick)
         end
       end
       reply(peer, snapshot)
-      if decisions then
-        reply(peer, decisions)
-      end
       peer.stream:flush()
     end
   end

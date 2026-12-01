@@ -1,6 +1,8 @@
 -- Run with texlua tests/campaign_moros_death.lua <installed scripts> [fixture output].
 package.path = "./src/?.lua;" .. package.path
 import = function(path) return require((path:gsub("%.lua$", ""):gsub("/", "."))) end
+-- D029: the Guardian scope ships only in stage packages.
+package.preload["hack.guardian_scope"] = function() return dofile("tools/stages/guardian-scope.lua") end
 local Session = import("protocol/session.lua")
 local stock, output = assert(arg[1]), arg[2] and assert(io.open(arg[2], "w"))
 local title, event = "MorosPostRunAboutMorosKeepsake02", "NarrativeLineNextInput"

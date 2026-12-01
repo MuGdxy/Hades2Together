@@ -29,7 +29,7 @@ end
 
 local function serve()
   local Server = import("authority/server.lua")
-  local Fake = import("hack/fake.lua")
+  local Fake = dofile("tests/fake.lua")
   local engine = Fake.new()
   local received = {}
   local server
