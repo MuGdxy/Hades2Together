@@ -191,6 +191,7 @@ MANIFEST: list[Test] = [
     lua("stock_guest_splash", SCRIPTS),
     lua("stock_seat_damage", SCRIPTS, label="lua/stock_seat_damage (H2T seat scope)"),
     lua("stock_seat_damage", SCRIPTS, "stock", label="lua/stock_seat_damage stock (retail x10 reproduced)"),
+    lua("dual_seatctx", SCRIPTS, label="lua/dual_seatctx (seat context probe, retail scheduler)"),
     lua("stock_hub_source", SCRIPTS),
     lua("stock_primary_down", SCRIPTS),
     lua("stock_quest_cashout", SCRIPTS),

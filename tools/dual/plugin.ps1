@@ -58,6 +58,8 @@ function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bo
         $files['dual_god.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/god.lua")
         $files['dual_hits.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/hits.lua")
         $files['dual_reset.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/reset.lua")
+        # Seat-context research probe (docs/research/seat-context.md).
+        $files['dual_seatctx.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/seatctx.lua")
     }
     # Stock UseMouse switch (authority) and readback (guest) for h2t.ps1 bots (docs/bots.md).
     $files['dual_aim.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/aim.lua")

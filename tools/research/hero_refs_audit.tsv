@@ -1,0 +1,101 @@
+#	file	line	form	func	field	identity	class	sub	rule	text	audit	auditClass
+1	RoomLogic.lua	897	run	GetDoorHealAmount	Health	0	C	run	global-file:fn	if CurrentRun.Hero.Health / CurrentRun.Hero.MaxHealth >= roomHealFullThreshold then	wrong	A
+2	PresentationBiomeP.lua	331	run	OlympusSkyExitPresentation	ObjectId	0	C	story	presentation:story	SetAnimation({ Name = unequipAnimation, DestinationId = CurrentRun.Hero.ObjectId, SpeedMultiplier = 1.8 })	ok	C
+3	HealthLogic.lua	106	run	Heal	Health	0	A	rule	subject-file	if thresholdData ~= nil and CurrentRun.Hero.Health/CurrentRun.Hero.MaxHealth >= thresholdData.PercentThreshold and (CurrentRun.Hero.Health - triggerArgs.ActualH	ok	A
+4	HUDLogic.lua	435	run	ResetUI	Health	0	D	view	view	CurrentRun.TooltipHeroHealth = CurrentRun.Hero.Health	ok	D
+5	InteractLogic.lua	1248	run	GetRampedConsumableData	-	0	A	rule	subject-file	local processedTraitData =  GetProcessedTraitData({ Unit = CurrentRun.Hero, TraitName = rampedData.UseFunctionArgs.TraitName })	ok	A
+6	ManaLogic.lua	13	run	<top>	AllLinkedWeaponsCache	0	A	rule	subject-file	local weaponNames = CurrentRun.Hero.AllLinkedWeaponsCache or {}	ok	A
+7	EventPresentation.lua	2849	run	DaggerBlockTriggeredPresentation	ObjectId	0	A	fx	presentation:subject	CreateAnimation({ Name = "ArtemisParryFlare", DestinationId = CurrentRun.Hero.ObjectId, GroupName = "FX_Standing_Add" }) --nopkg	ok	A
+8	EncounterLogic.lua	1656	run	TriggerPostBossEvents	Traits	0	C	run	global-file:default	for k, trait in ipairs( CurrentRun.Hero.Traits ) do	wrong	A
+9	ManaLogic.lua	123	run	SetWeaponManaDisallowedFire	ObjectId	0	A	rule	subject-file	SetWeaponProperty({ WeaponName = weaponName, DestinationId = CurrentRun.Hero.ObjectId, Property = "AllowFire", Value = true })	ok	A
+10	PresentationBiomeP.lua	811	run	OlympusEagleSpawnPresentation	ObjectId	0	C	story	presentation:default	Teleport({ Id = eagle.ObjectId, DestinationId = CurrentRun.Hero.ObjectId, OffsetX = -2000, OffsetY = 1750 })	ok	C
+11	UpgradeLogic.lua	211	run	ApplyUnitPropertyChange	Mana	0	A	rule	subject-file	CurrentRun.Hero.Mana = CurrentRun.Hero.Mana + changeValue	ok	A
+12	WeaponLogic.lua	350	run	OnRamWeaponComplete	ObjectId	0	A	fx	subject-file:fx	PlaySound({ Name = equippedWeaponData.SprintEndSound, Id = CurrentRun.Hero.ObjectId })	ok	A
+13	EncounterLogic.lua	2693	run	TrackChronosPolymorphChallengeProgressReal	ObjectId	0	A	rule	global-file:subject-fn	NotifyWithinDistance({ Id = CurrentRun.Hero.ObjectId, DestinationId = encounter.CapturePointId, Distance = encounter.CapturePointRadius or 450, ScaleY = 0.5, No	wrong	B
+14	SpellPresentation.lua	432	run	SpellChargeEndPresentation	ObjectId	0	A	fx	presentation:subject	StopAnimation({ Name = spellAnim, DestinationId = CurrentRun.Hero.ObjectId })	ok	A
+15	HealthLogic.lua	101	run	Heal	MaxHealth	0	A	rule	subject-file	if thresholdData ~= nil and thresholdData.ThresholdFraction ~= nil and CurrentRun.Hero.Health/CurrentRun.Hero.MaxHealth > thresholdData.ThresholdFraction and (C	ok	A
+16	RoomPresentation.lua	1217	run	MaxHealthIncreaseText	-	0	A	fx	presentation:subject	local traitData = GetProcessedTraitData({ Unit = CurrentRun.Hero, TraitName = args.MaxHealthTraitName })	ok	A
+17	HubPresentation.lua	4377	run	UseHadesFountain	ObjectId	0	C	story	presentation:default	SetAnimation({ Name = "MelinoeSalute", DestinationId = CurrentRun.Hero.ObjectId })	ok	C
+18	PresentationBiomeI.lua	2507	run	SummonNeoChronos	ObjectId	0	C	story	presentation:default	local destId = CurrentRun.Hero.ObjectId	ok	C
+19	PresentationBiomeQ.lua	720	run	FortressMainDoorOpenPresentation	ObjectId	0	C	story	presentation:story	SetUnitProperty({ DestinationId = CurrentRun.Hero.ObjectId, Property = "CollideWithObstacles", Value = false })	ok	C
+20	HubPresentation.lua	3279	run	StartNewRunPresentation	ObjectId	0	C	story	presentation:story	SetUnitProperty({ DestinationId = CurrentRun.Hero.ObjectId, Property = "CollideWithObstacles", Value = false })	ok	C
+21	FamiliarLogic.lua	931	run	HoundFamiliarAI	ObjectId	0	B	nearest	line:nearest	if IsInputAllowed({ }) and not IsWithinDistance({ Id = familiar.ObjectId, DestinationId = CurrentRun.Hero.ObjectId, Distance = followDistance, ScaleY = familiar	ok	B
+22	SpellLogic.lua	1391	run	UpdateTalentPointInvestedCache	SlottedSpell	0	A	rule	subject-file	if not CurrentRun.Hero.SlottedSpell then	ok	A
+23	HUDLogic.lua	502	run	ShowAmmoUI	Weapons	0	D	view	view	if not CurrentRun.Hero.Weapons.WeaponLob or HasHeroTraitValue( "UnlimitedAmmo" ) then	ok	D
+24	WeaponLogic.lua	2619	run	SuitSeekThread	Mana	0	A	rule	subject-file	if CurrentRun.Hero.Mana < nextCost and not LastMomentManaRestoreEligible( nextCost ) then	ok	A
+25	PowersLogic.lua	6345	run	TorchPrimaryAutofire	ObjectId	0	A	rule	subject-file	local closestUrnId = GetClosest({ Id = CurrentRun.Hero.ObjectId, DestinationIds = CurrentRun.CurrentRoom.HighValueBreakableIds, Distance = distanceToEnemy })	ok	A
+26	EffectLogic.lua	1317	run	CheckOverheatConsecutiveDamage	ActiveEffects	0	A	rule	subject-file	if CurrentRun.Hero.ActiveEffects[args.EffectName] then	ok	A
+27	UpgradeChoiceLogic.lua	352	run	CreateUpgradeChoiceButton	-	0	D	view	view	local curseData = GetProcessedTraitData({ Unit = CurrentRun.Hero, TraitName = itemData.SecondaryItemName, Rarity = itemData.Rarity })	ok	D
+28	EncounterLogic.lua	2350	run	TrackHeraclesChallengeProgress	-	0	C	run	global-file:default	killer = CurrentRun.Hero	ok	C
+29	SpellLogic.lua	1845	run	LaserSpellFire	-	0	A	rule	subject-file	AddOutgoingDamageModifier( CurrentRun.Hero, weaponData )	ok	A
+30	PowersLogic.lua	3977	run	CheckClearCastManaRefund	ObjectId	0	A	fx	subject-file:fx	CreateAnimation({ Name = functionArgs.AnimationName, DestinationId = CurrentRun.Hero.ObjectId })	ok	A
+31	RoomLogic.lua	637	run	ValidateMaxHealth	MaxHealth	0	A	rule	global-file:subject-fn	CurrentRun.Hero.Health = math.max(1, math.min( CurrentRun.Hero.Health, CurrentRun.Hero.MaxHealth ))	ok	A
+32	CombatPresentation.lua	888	run	BlockDeathLastStandPresentationStart	ObjectId	0	B	camera	line:camera	PanCamera({ Id = CurrentRun.Hero.ObjectId, Duration = 0.01 })	ok	B
+33	NarrativeLogic.lua	682	run	DisplayTextLine	-	0	D	view	view	source = CurrentRun.Hero	ok	D
+34	WeaponLogic.lua	1848	run	TorchExEmpowerSetup	ObjectId	0	A	rule	subject-file	ApplyEffect({DestinationId = CurrentRun.Hero.ObjectId, Id = CurrentRun.Hero.ObjectId, EffectName = speedEffectName, DataProperties = dataProperties })	ok	A
+35	CombatLogic.lua	745	run	CalculateDamageMultipliers	-	1	A	rule	subject-file	if modifierData.FriendMultiplier and ( victim == attacker or ( attacker.Charmed and victim == CurrentRun.Hero ) or ( not attacker.Charmed and victim ~= CurrentR	ok	A
+36	RoomPresentation.lua	1891	run	SendCritters	ObjectId	0	C	story	presentation:default	local startId = args.StartId or CurrentRun.Hero.ObjectId	ok	C
+37	HubPresentation.lua	403	run	HubPostDreamStartPresentation	ObjectId	0	B	camera	line:camera	PanCamera({ Id = CurrentRun.Hero.ObjectId, OffsetY = 100, Duration = 0.0, Retarget = true, EaseIn = 0, EaseOut = 0.1 })	ok	B
+38	PresentationBiomeI.lua	982	run	HouseFrontDoorUsedPresentation	ObjectId	0	C	story	presentation:story	StopAnimation({ Name = "MelHPostBossHandFxRightB", DestinationId = CurrentRun.Hero.ObjectId })	ok	C
+39	WeaponLogic.lua	93	run	OnWeaponFired	Mana	0	A	rule	subject-file	if CurrentRun.Hero.Mana > 0 and ( not weaponData.DrainManaEffect.RequiredStartMana or CurrentRun.Hero.Mana >= weaponData.DrainManaEffect.RequiredStartMana ) the	ok	A
+40	EffectLogic.lua	987	run	AddSuitWeaponLockLayer	ObjectId	0	A	rule	subject-file	SetWeaponProperty({ WeaponName = "WeaponSuit", DestinationId = CurrentRun.Hero.ObjectId, Property = "AllowMultiFireRequest", Value = true})	ok	A
+41	SpellLogic.lua	1444	run	SpellTransform	ObjectId	0	A	rule	subject-file	SetWeaponProperty({ WeaponName = weaponName, DestinationId = CurrentRun.Hero.ObjectId, Property = "Enabled", Value = true })	ok	A
+42	TraitLogic.lua	2353	run	FormatExtractedValue	Health	0	D	view	view	value = value * (CurrentRun.Hero.MaxHealth - CurrentRun.Hero.Health)	ok	D
+43	HealthLogic.lua	33	run	ClearHealthReserve	ReserveHealthExtra	0	A	rule	subject-file	Heal( CurrentRun.Hero, { HealAmount = CurrentRun.Hero.ReserveHealthExtra, Silent = true })	ok	A
+44	SpellLogic.lua	1460	run	SpellTransform	ObjectId	0	A	rule	subject-file	SetWeaponProperty({ WeaponName = linkedWeaponName, DestinationId = CurrentRun.Hero.ObjectId, Property = "Enabled", Value = false })	ok	A
+45	CombatPresentation.lua	4299	run	HandleManaChargeIndicator	ObjectId	0	D	view	view	NotifyOnWeaponCharge({ Id = CurrentRun.Hero.ObjectId, Notify = notifyName, WeaponName = weaponName, ChargeFraction = 0.0, Comparison = "<=", Timeout = duckCharg	ok	D
+46	PresentationBiomeI.lua	464	run	RoomEntranceChronos	ObjectId	0	C	story	presentation:story	CreateAnimation({ Name = "MelSandEmitterA", DestinationId = CurrentRun.Hero.ObjectId  })	ok	C
+47	EventPresentation.lua	2095	run	PlayEmoteAnimFromSource	ObjectId	0	B	target	line:target	targetId = CurrentRun.Hero.ObjectId	wrong	C
+48	HubPresentation.lua	4220	run	UseExorcisedGhostsPreRun	ObjectId	0	C	story	presentation:default	AngleTowardTarget({ Id = CurrentRun.Hero.ObjectId, DestinationId = usee.ObjectId })	ok	C
+49	FamiliarPresentation.lua	498	run	RavenFamiliarSpecialInteractUnlockedInHub	ObjectId	0	C	story	presentation:story	SetAnimation({ Name = GetEquippedWeaponValue( "UnequipAnimation" ), DestinationId = CurrentRun.Hero.ObjectId })	ok	C
+50	RoomPresentation.lua	3727	run	ContractExitPresentation	ObjectId	0	C	story	presentation:story	PlaySound({ Name = "/SFX/Enemy Sounds/Chronos/ChronosTeleport", Id = CurrentRun.Hero.ObjectId })	ok	C
+51	HUDLogic.lua	333	run	UpdateHealthUI	-	0	D	view	view	local unit = CurrentRun.Hero	ok	D
+52	TraitLogic.lua	403	run	GetHeroTraitValues	HeroTraitValuesCache	0	A	rule	subject-file	return CurrentRun.Hero.HeroTraitValuesCache[propertyName]	ok	A
+53	GiftPresentation.lua	162	run	ReceivedGiftPresentation	ObjectId	0	C	story	presentation:story	SetAnimation({ Name = "MelTalkGifting01", DestinationId = CurrentRun.Hero.ObjectId })	ok	C
+54	CombatPresentation.lua	698	run	PlayerLastStandPresentationStart	ObjectId	0	A	fx	presentation:subject	ScreenAnchors.LastStandVignette = SpawnObstacle({ Name = "BlankObstacle", DestinationId = CurrentRun.Hero.ObjectId, Group = "FX_Standing_Top" })	ok	A
+55	EventLogic.lua	1163	run	CirceBlessingChoice	-	0	C	run	global-file:default	local newFamiliarTrait = GetProcessedTraitData({ Unit = CurrentRun.Hero, TraitName = familiarTrait.Name, StackNum = ( familiarTrait.StackNum or 1 ) * multiplier	wrong	A
+56	CombatLogic.lua	2456	run	HasLastStand	HeroTraitValuesCache	0	A	rule	subject-file	if CurrentRun.Hero.HeroTraitValuesCache.BlockDeathTimer and CurrentRun.Hero.HeroTraitValuesCache.BlockDeathTimer[1] ~= nil and not MapState.UsedBlockDeath then	ok	A
+57	FlashbackPresentation.lua	716	run	SetupFlashbackPlayerUnitHades	ObjectId	0	C	story	presentation:story	EquipWeapon({ Name = "FlashbackHadesBlink", DestinationId = CurrentRun.Hero.ObjectId, LoadPackages = not GameData.MissingPackages["FlashbackHadesBlink"] })	ok	C
+58	SpellLogic.lua	2163	run	SetupSpellLeap	ObjectId	0	A	rule	subject-file	SetUnitProperty({ DestinationId = CurrentRun.Hero.ObjectId, Property = "CollideWithObstacles", Value = false })	ok	A
+59	RoomPresentation.lua	366	run	DoorEntranceAnimation	ObjectId	0	C	story	presentation:story	local doorId = GetClosest({ Id = CurrentRun.Hero.ObjectId, DestinationIds = GetIdsByType({ Name = args.DoorType }) })	ok	C
+60	EffectLogic.lua	994	run	RemoveSuitWeaponLockLayer	ObjectId	0	A	rule	subject-file	SetWeaponProperty({ WeaponName = "WeaponSuit", DestinationId = CurrentRun.Hero.ObjectId, Property = "LockTriggerForFireOnRelease", Value = false})	ok	A
+61	RoomPresentation.lua	2011	run	UpgradeAcquiredPresentation	ObjectId	0	A	fx	presentation:subject	SetAnimation({ Name = screen.Source.UpgradeAcquiredAnimation or "MelinoeBoonInteractPowerUp", DestinationId = CurrentRun.Hero.ObjectId })	ok	A
+62	EncounterLogic.lua	1273	run	IsSpawnPointEligible	ObjectId	0	B	nearest	line:nearest	distanceToHero = distanceToHero or GetDistance({ Id = CurrentRun.Hero.ObjectId, DestinationId = spawnPointId })	ok	B
+63	EventPresentation.lua	3682	run	MoneyShieldDeactivatedPresentation	ObjectId	0	A	fx	presentation:subject	thread( InCombatText, CurrentRun.Hero.ObjectId, "OutOfMoney", 0.8 )	ok	A
+64	PowersLogic.lua	3398	run	WeakCrowdMana	IsDead	0	A	rule	subject-file	while CurrentRun and CurrentRun.CurrentRoom and CurrentRun.Hero and not CurrentRun.Hero.IsDead and HeroHasTrait("AphroditeManaBoon") do	ok	A
+65	CombatLogic.lua	138	run	RecordSpeedModifier	IsDead	0	A	rule	subject-file	if CurrentRun.Hero.IsDead or not duration then	ok	A
+66	PresentationBiomeP.lua	337	run	OlympusSkyExitPresentation	ObjectId	0	C	story	presentation:story	SetAnimation({ Name = "Melinoe_CrossCast_Start_Fast", DestinationId = CurrentRun.Hero.ObjectId, })	ok	C
+67	PowersLogic.lua	5274	run	CheckSkullImpulseStart	ObjectId	0	A	rule	subject-file	FireWeaponFromUnit({ Weapon = "WeaponSkullImpulse", Id = CurrentRun.Hero.ObjectId })	ok	A
+68	EventPresentation.lua	2978	run	BonusHealthAndManaPresentation	ObjectId	0	A	fx	presentation:subject	PlaySound({ Name = "/Leftovers/SFX/PlayerProjectileDeflect", Id = CurrentRun.Hero.ObjectId })	ok	A
+69	TraitLogic.lua	2870	run	UpdateUpgradableTraitCount	Traits	0	A	rule	subject-file	for i, traitData in ipairs( CurrentRun.Hero.Traits ) do	ok	A
+70	RoomLogic.lua	1200	run	StartRoom	-	0	C	run	global-file:default	ApplyTraitSetupFunctions( CurrentRun.Hero, { Context = "StartRoom" } )	wrong	A
+71	HubPresentation.lua	49	run	LeaveHubRoomPresentation	ObjectId	0	C	story	presentation:story	ClearEffect({ Id = CurrentRun.Hero.ObjectId, Name = "RushWeaponDisableCancelable" })	ok	C
+72	CombatPresentation.lua	4945	run	ZagreusKillPresentation	ObjectId	0	A	fx	presentation:subject	SetThingProperty({ Property = "AllowAnyFire", Value = true, DestinationId = CurrentRun.Hero.ObjectId, DataValue = false })	ok	A
+73	HubPresentation.lua	3254	run	SetFixedDashPresentationValues	ObjectId	0	A	fx	presentation:subject	SessionState.BlinkChargeDuration = GetWeaponDataValue({ Id = CurrentRun.Hero.ObjectId, WeaponName = "WeaponBlink", Property = "ChargeTime" })	ok	A
+74	RunLogic.lua	462	run	StartNewRun	Weapons	0	C	run	global-file:fn	if prevRun ~= nil and prevRun.BonusUnusedWeaponName ~= nil and CurrentRun.Hero.Weapons[prevRun.BonusUnusedWeaponName] then	ok	C
+75	ManaLogic.lua	524	run	DrainManaPerSecond	ManaDrain	0	A	rule	subject-file	CurrentRun.Hero.ManaDrain = CurrentRun.Hero.ManaDrain or {}	ok	A
+76	WeaponLogic.lua	1124	run	DoWeaponCharge	ObjectId	0	A	rule	subject-file	NotifyOnWeaponCharge({ Id = CurrentRun.Hero.ObjectId, Notify = notifyName, WeaponName = weaponName, ChargeFraction = 0.0, Comparison = "<=" })	ok	A
+77	RoomLogic.lua	897	run	GetDoorHealAmount	MaxHealth	0	C	run	global-file:fn	if CurrentRun.Hero.Health / CurrentRun.Hero.MaxHealth >= roomHealFullThreshold then	ok	C
+78	EventPresentation.lua	1735	run	RunStartChaosBlessingPresentation	Traits	0	A	fx	presentation:subject-file	for i,  trait in ipairs( CurrentRun.Hero.Traits ) do	ok	A
+79	PresentationBiomeI.lua	191	run	ChronosGigarosKillPresentation	ObjectId	0	A	fx	presentation:subject	AdjustZLocation({ Id = CurrentRun.Hero.ObjectId, Distance = 1200 - GetZLocation({ Id = CurrentRun.Hero.ObjectId }), Duration = 1.30 })	wrong	C
+80	SpellLogic.lua	2218	run	SetupSpellLeap	ObjectId	0	A	fx	subject-file:fx	SetAnimation({ Name = weaponData.LeapLandingAnimation, DestinationId = CurrentRun.Hero.ObjectId })	ok	A
+81	CosmeticsPresentation.lua	22	run	CosmeticsShopScreenClosedPresentation	ObjectId	0	D	view	view	SetAnimation({ Name = "MelTalkBrooding01ReturnToIdle", DestinationId = CurrentRun.Hero.ObjectId })	ok	D
+82	EventPresentation.lua	2688	run	EncounterStartInvulnerableWarnPresentation	ObjectId	0	A	fx	presentation:subject	PlaySound({ Name = "/SFX/HexEndingWarning", Id = CurrentRun.Hero.ObjectId })	ok	A
+83	FamiliarLogic.lua	409	run	FrogFamiliarGetRecoveryTime	ObjectId	0	B	nearest	line:nearest	elseif not IsWithinDistance({ Id = familiar.ObjectId, DestinationId = CurrentRun.Hero.ObjectId, Distance = familiar.LeapFastRecoveryDistance, ScaleY = familiar.	ok	B
+84	RoomLogic.lua	2064	run	GiveLoot	Traits	0	C	run	global-file:default	for k, trait in ipairs( CurrentRun.Hero.Traits ) do	wrong	A
+85	EventPresentation.lua	1566	run	RandomStoreItemPresentation	ObjectId	0	A	fx	presentation:subject-file	thread( InCombatTextArgs, { TargetId = CurrentRun.Hero.ObjectId, Text = "RandomStoreItem_CombatText", SkipRise = false, SkipFlash = false, Duration = 1.5, Shado	ok	A
+86	EncounterPresentation.lua	1989	run	HeraclesBountySpawnPresentation	ObjectId	0	C	story	presentation:story	thread( InCombatTextArgs, { PreDelay = 0.5, Text = "BountyTarget", TargetId = CurrentRun.Hero.ObjectId, Duration = 2.5, OffsetY = -180, SkipRise = true } )	ok	C
+87	EventPresentation.lua	1048	run	TimedBuffExpiredPresentation	ObjectId	0	A	fx	presentation:subject-file	PlaySound({ Name = "/SFX/WrathOver", Id = CurrentRun.Hero.ObjectId })	ok	A
+88	EventPresentation.lua	3720	run	LowHealthBonusBuffStatePresentation	ObjectId	0	A	fx	presentation:subject	PlaySound({ Name = "/Leftovers/SFX/OutOfAmmo", Id = CurrentRun.Hero.ObjectId })	ok	A
+89	PowersLogic.lua	1746	run	ZeusSprintZap	ObjectId	0	A	rule	subject-file	SourceId = functionArgs.TargetId or CurrentRun.Hero.ObjectId,	ok	A
+90	GhostAdminPresentation.lua	215	run	CauldronIncantationPresentation	-	0	C	story	presentation:default	local user = CurrentRun.Hero	ok	C
+91	RoomLogic.lua	2666	run	ClearUpgrades	LastStands	0	A	rule	global-file:subject-fn	CurrentRun.Hero.LastStands = {}	ok	A
+92	FamiliarCostumePresentation.lua	2	run	<top>	ObjectId	0	C	story	presentation:default	AngleTowardTarget({ Id = CurrentRun.Hero.ObjectId, DestinationId = screen.OpenedFrom.ObjectId })	ok	C
+93	HubPresentation.lua	2331	run	BecomingCloserNemesisPresentation	ObjectId	0	C	story	presentation:default	AngleTowardTarget({ Id = CurrentRun.Hero.ObjectId, DestinationId = source.ObjectId })	ok	C
+94	WeaponLogic.lua	2055	run	ResetFireSequence	ObjectId	0	A	rule	subject-file	SetWeaponProperty({ WeaponName = weaponData.Name, DestinationId = CurrentRun.Hero.ObjectId, Property = propertyName, Value = propertyValue })	ok	A
+95	PowersLogic.lua	4228	run	DropOriginMarker	ObjectId	0	A	rule	subject-file	SetNextWaveTime({ WeaponName = "WeaponStaffSwing5", DestinationId = CurrentRun.Hero.ObjectId, Value = 0 })	ok	A
+96	TalentScreenLogic.lua	421	run	HighlightTalentButton	-	0	D	view	view	local newTraitData =  GetProcessedTraitData({ Unit = CurrentRun.Hero, TraitName = button.Data.Name, Rarity = button.Data.Rarity, ForBoonInfo = true })	ok	D
+97	InteractPresentation.lua	67	run	PreNarrativeUnequipAnimation	ObjectId	0	C	story	presentation:story	SetAnimation({ Name = "MelinoeIdleWeaponless", DestinationId = CurrentRun.Hero.ObjectId })	ok	C
+98	EventPresentation.lua	911	run	DirectionHintPresentation	ObjectId	0	D	view	view	local distance = GetDistance({ Id = CurrentRun.Hero.ObjectId, DestinationId = goal.ObjectId })	ok	D
+99	PresentationBiomeI.lua	960	run	HouseFrontDoorUsedPresentation	ObjectId	0	C	story	presentation:story	CreateAnimation({ Name = "MelHPostBossHandFxLeftB", DestinationId = CurrentRun.Hero.ObjectId, Group = "FX_Standing_Add" })	ok	C
+100	HarvestLogic.lua	960	run	ExorcismSequence	ObjectId	0	C	run	global-file:default	CreateAnimation({ Name = "ExorcismSuccessHandLeft", DestinationId = CurrentRun.Hero.ObjectId })	ok	C
