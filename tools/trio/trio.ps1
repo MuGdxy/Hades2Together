@@ -418,8 +418,10 @@ function Read-TrioNet($Info, [int]$Seat) {
     }
     $fp = Read-DualFields ((Read-DualText "$(Get-TrioProfile $Info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')
     $guest = Read-DualFields (Read-DualText "$(Get-TrioProfile $Info "guest$Seat")\net-test-state.txt")
+    # The server-side stall of `trio net pause` (tools/dual/authority-probe.lua).
+    $stall = Read-DualFields (Read-DualText "$(Get-TrioProfile $Info 'server')\net-stall-state.txt")
     return [ordered]@{ seat = $Seat; at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0; room = $fp.room
-        roomSync = $sync; server = $server; netClosed = $closed; guest = $guest }
+        roomSync = $sync; server = $server; netClosed = $closed; guest = $guest; stall = $stall }
 }
 
 # A readback number; a field the live objects lack (made before a reload) counts 0.
@@ -861,7 +863,7 @@ function Invoke-TrioAction([string[]]$Words) {
         'net' {
             # trio net <1|2> [drop | pause <seconds>] (test-only, audit B #3/#4). Polls the readback (D053):
             # drop  -> the guest joined again on a new connection whose input the server's ack reports;
-            # pause -> the guest read nothing for <seconds>, then caught up to the server's tick.
+            # pause -> the guest read nothing and the server wrote nothing to it for <seconds>, then it caught up.
             $usage = 'Use trio net <1|2> [drop | pause <seconds>].'
             if ($Words.Count -lt 2 -or $Words[1] -cnotin '1', '2') { throw $usage }
             $seat = [int]$Words[1]
@@ -885,19 +887,24 @@ function Invoke-TrioAction([string[]]$Words) {
             if ($Words.Count -eq 4 -and $Words[2] -ceq 'pause' -and $Words[3] -cmatch '\A\d{1,2}(\.\d+)?\z') {
                 $seconds = [double]::Parse($Words[3], [Globalization.CultureInfo]::InvariantCulture)
                 $reply = Send-TrioNet $info $seat "pause $($Words[3])"
+                # The latency relay in front of each guest buffers without limit, so the guest's pause alone never
+                # backs up the server: the server also stops flushing to this seat for the same time (authority-probe.lua).
+                $stallId = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                [IO.File]::WriteAllText("$(Get-TrioProfile $info 'server')\net-stall.txt", "$stallId $seat $($Words[3])`n")
                 $deadline = $began.AddSeconds($seconds + 15)
                 $during = $null
                 do {
                     Start-Sleep -Milliseconds 100
                     $now = Read-TrioNet $info $seat
-                    $g = $now.guest
-                    if ($g.paused -ceq 'true') { $during = $now }
+                    $g = $now.guest; $st = $now.stall
+                    if ($g.paused -ceq 'true' -or ($st.id -ceq "$stallId" -and $st.active -ceq 'true')) { $during = $now }
                     $met = $g.paused -ceq 'false' -and $g.resumedAt -cne 'none' -and (ConvertTo-TrioCount $g.pauses) -gt (ConvertTo-TrioCount $before.guest.pauses) -and
+                        $st.id -ceq "$stallId" -and $st.active -ceq 'false' -and $st.endedAt -cne 'none' -and
                         $now.server -and (ConvertTo-TrioCount $g.highTick) -ge (ConvertTo-TrioCount $now.server.tick) - 5
                 } while (!$met -and [DateTime]::UtcNow -lt $deadline)
                 if (!$met) { throw "trio net pause: seat $seat did not catch up within $($seconds + 15) s: $($now | ConvertTo-Json -Depth 4 -Compress)" }
                 return [ordered]@{ action = 'pause'; seconds = $seconds; ms = [int]([DateTime]::UtcNow - $began).TotalMilliseconds; reply = $reply
-                    before = $before; lastPaused = $during; after = $now }
+                    stallId = "$stallId"; before = $before; lastPaused = $during; after = $now }
             }
             throw $usage
         }
