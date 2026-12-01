@@ -590,9 +590,18 @@ function Gate.runtimeOption(name, g)
   return false
 end
 
+-- D044 (hack/aim.lua): an H2T session holds stock UseMouse false in memory so
+-- stock never aims at the system cursor. Only that value passes (counted in
+-- gateConfig as UseMouse); UseMouse true stays a refused player setting.
+-- No stock script saves the config; live, GlobalSettingsWin.sjson kept its
+-- hash across runs and a normal close (docs/bots.md "实机记录：D044").
+function Gate.runtimeValue(name, value)
+  return name == "UseMouse" and value == false
+end
+
 function route.SetConfigOption(state, g, args, ...)
   local name = type(args) == "table" and args.Name or nil
-  if Gate.runtimeOption(name, g) then
+  if Gate.runtimeOption(name, g) or Gate.runtimeValue(name, type(args) == "table" and args.Value) then
     state.config[name] = (state.config[name] or 0) + 1
     return state.originals.SetConfigOption(args, ...)
   end

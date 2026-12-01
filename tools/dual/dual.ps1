@@ -96,6 +96,8 @@ function Start-DualInstance($Info, [string]$Name, $Tile) {
             [H2TDualWindow]::Fit([IntPtr]$window[0].Handle, $Tile.X, $Tile.Y, $Tile.Width, $Tile.Height)
             Start-Sleep -Milliseconds 500
             $placed = [ordered]@{ tile = $Tile; before = $before; after = (Get-DualWindowState $window[0].Handle) }
+            # The user's mouse falls through to the window below and never activates the game (D044).
+            $placed.mouse = Set-DualMousePassthrough $window[0].Handle $true
             [IO.File]::AppendAllText($log, ("{0} placed {1} {2}`r`n" -f [DateTime]::UtcNow.ToString('o'), $Name, ($placed | ConvertTo-Json -Compress -Depth 4)))
             break
         }
@@ -115,7 +117,10 @@ function Get-DualInstanceStatus($Info, [string]$Name) {
         $windows = @(Get-DualWindows $process.Id)
         $row.windows = @($windows | ForEach-Object { $_.Title })
         $game = @($windows | Where-Object { $_.Title -eq 'Hades II' })
-        if ($game.Count -eq 1) { $row.gameWindow = Get-DualWindowState $game[0].Handle }
+        if ($game.Count -eq 1) {
+            $row.gameWindow = Get-DualWindowState $game[0].Handle
+            $row.mouse = Get-DualMouseState $game[0].Handle
+        }
         # Any other titled window (a dialog such as "Hades II Already Running") is reported.
         $row.otherWindows = @($windows | Where-Object { $_.Title -notin 'Hades II', 'Hell2Modding' } | ForEach-Object { $_.Title })
         $row.mutexHeld = @(Get-DualMutex $process.Id)
@@ -472,6 +477,26 @@ function Invoke-DualAction([string[]]$Words) {
             $id = Write-DualCommand $info "rtt $count"
             return [ordered]@{ queued = "rtt $count"; command = $id; note = 'Each sample takes about one second. Run dual rtt for the report.' }
         }
+        'mouse' {
+            # Test tool: window-level mouse passthrough of both game windows (style bits only).
+            if (!($Words.Count -eq 1 -or ($Words.Count -eq 3 -and $Words[1] -ceq 'passthrough' -and $Words[2] -cin 'on', 'off'))) {
+                throw 'Use dual mouse [passthrough on|off].'
+            }
+            $info = Get-DualCurrent
+            $rows = [ordered]@{}
+            foreach ($name in $script:DualNames) {
+                $process = Get-DualProcess $info $name
+                if (!$process) { continue }
+                $game = @(Get-DualWindows $process.Id | Where-Object { $_.Title -eq 'Hades II' })
+                if ($game.Count -ne 1) { $rows[$name] = "game windows=$($game.Count)"; continue }
+                $rows[$name] = if ($Words.Count -eq 3) { Set-DualMousePassthrough $game[0].Handle ($Words[2] -ceq 'on') } else { Get-DualMouseState $game[0].Handle }
+            }
+            if (!$rows.Count) { throw 'No dual instance is running.' }
+            if ($Words.Count -eq 3) {
+                [IO.File]::AppendAllText("$($info.Root)\dual-events.txt", ("{0} mouse passthrough {1}`r`n" -f [DateTime]::UtcNow.ToString('o'), $Words[2]))
+            }
+            return $rows
+        }
         'reload' {
             # Hot reload of the package's plugin from this checkout (src/ and the probes); no restart.
             if ($Words.Count -ne 1) { throw 'Use dual reload.' }
@@ -490,7 +515,7 @@ function Invoke-DualAction([string[]]$Words) {
             return Invoke-DualFingerprint (Get-DualCurrent) @($Words | Select-Object -Skip 1)
         }
         default {
-            return [ordered]@{ usage = 'dual prepare [Setup.exe] [guestview] | start [guest] | status | enter <map> [timeout] | god <seat|all> on|off|lock | ready normal|drop|delay <s> | latency <rttMs> [jitterMs] | stop | input <x> <y> [seconds] [Attack1|Attack2] | rtt [count] | reload | reset [safe|<checkpoint>] | checkpoint save <name>|list | fingerprint [save <name>|compare <name> [combat]]' }
+            return [ordered]@{ usage = 'dual prepare [Setup.exe] [guestview] | start [guest] | status | enter <map> [timeout] | god <seat|all> on|off|lock | ready normal|drop|delay <s> | latency <rttMs> [jitterMs] | stop | input <x> <y> [seconds] [Attack1|Attack2] | rtt [count] | mouse [passthrough on|off] | reload | reset [safe|<checkpoint>] | checkpoint save <name>|list | fingerprint [save <name>|compare <name> [combat]]' }
         }
     }
 }

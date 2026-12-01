@@ -111,6 +111,7 @@ MANIFEST: list[Test] = [
     lua("guest_view"),
     lua("guest_gate_fix"),
     lua("own_seat"),
+    lua("aim"),
     Test(
         "lua/guest_trace",
         "offline",
@@ -133,6 +134,12 @@ MANIFEST: list[Test] = [
         "powershell/dual_fastloop",
         "offline",
         [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/dual_fastloop.ps1"]],
+        needs=("windows",),
+    ),
+    Test(
+        "powershell/dual_mouse",
+        "offline",
+        [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/dual_mouse.ps1"]],
         needs=("windows",),
     ),
     lua("stage_player_defeat"),

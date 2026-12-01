@@ -296,8 +296,9 @@ do
     end
   end
 end
--- Stock aim mode readback (test-only, docs/bots.md): dual-aim-state.txt only;
--- the guest gate refuses SetConfigOption UseMouse, so no command file here.
+-- Attack direction readback (test-only, docs/bots.md, D044): stock UseMouse,
+-- the product aim line, and dual-ownfire.tsv (each local fire of the own
+-- seat hero with its local facing). Nothing is set here.
 do
   local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
   local Aim = import("dual_aim.lua")
@@ -306,7 +307,9 @@ do
 
   function Play:step(game, menuOpen)
     aimStep(self, game, menuOpen)
-    pcall(Aim.step, aim, rom.game, root, os.clock(), nil, true)
+    pcall(Aim.step, aim, rom.game, root, os.clock(), {
+      modeLine = game and game.AimModeLine and game.aimMode and game:AimModeLine() or nil,
+      own = self.own, clock = self.socket and self.socket.gettime() or nil })
   end
 end
 -- END tools/dual/guest-probe.lua
