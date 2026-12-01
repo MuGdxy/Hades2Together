@@ -73,8 +73,16 @@ end
 --                           the current room, then run the stock LeaveRoom
 --   release                 restore the god state from before hold
 --   reset <safe|name> <id>  dual_reset.lua: stock map load of a new run or of
---                           a saved room-entry checkpoint
---   checkpoint save <name> <id>
+--                           a saved room-entry checkpoint (memory, else its file)
+--   reset new <map> <id> [preset=<name>] [set=<path=value>]...
+--                           cold boot into <map> with preset writes (M0 G1/G2)
+--   checkpoint save <name> <id>   also written to milestone\checkpoints\<name>.h2tcp
+-- Milestone state (docs/milestone.md, M0 G2): dual-state-control.txt lines
+-- "<id> get|set|apply|dump ..." (dual_state.lua State.command) and
+-- "<id> forget <checkpoint>"; the reply is dual-state-reply-<id>.txt (first
+-- line ok|failed and a summary, then rows indented by two spaces). Presets are
+-- read from milestone\presets\ (trio copies tools/milestone/presets there),
+-- dumps go to milestone\dumps\.
 --   door <map>              (D039 test preparation) the room behind every
 --                           offered exit door becomes CreateRoom(RoomData[map]),
 --                           as enter does; status in dual-door-status.txt
@@ -88,6 +96,72 @@ do
   local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
   local God = import("dual_god.lua")
   local ResetModule = import("dual_reset.lua")
+  local okState, StateModule = pcall(import, "dual_state.lua")
+  if not okState or type(StateModule) ~= "table" then StateModule = nil end
+  local okPersist, Persist = pcall(import, "dual_persist.lua")
+  if not okPersist or type(Persist) ~= "table" then Persist = nil end
+  local milestone = root .. "milestone\\"
+
+  local function readFile(path)
+    local file = io.open(path, "rb")
+    if not file then return nil end
+    local text = file:read("*a")
+    file:close()
+    return text
+  end
+
+  -- Whole file or nothing: written next to it, then renamed over it.
+  local function writeFile(path, text)
+    local tmp = path .. ".tmp"
+    local file, err = io.open(tmp, "wb")
+    if not file then return nil, err end
+    file:write(text)
+    file:close()
+    os.remove(path)
+    local ok, rerr = os.rename(tmp, path)
+    if not ok then return nil, rerr end
+    return true
+  end
+
+  local function readPreset(name)
+    if type(name) ~= "string" or not name:match("^[%w_%-]+$") then return nil end
+    return readFile(milestone .. "presets\\" .. name .. ".lua")
+  end
+
+  -- Checkpoint files for dual_reset.lua (M0 G3; only this server writes them, D040).
+  local checkpointStore = Persist and {
+    encode = Persist.encode, decode = Persist.decode,
+    write = function(name, text) return writeFile(milestone .. "checkpoints\\" .. name .. ".h2tcp", text) end,
+    read = function(name) return readFile(milestone .. "checkpoints\\" .. name .. ".h2tcp") end,
+  } or nil
+
+  local function words(text)
+    local out = {}
+    for w in tostring(text or ""):gmatch("%S+") do out[#out + 1] = w end
+    return out
+  end
+
+  -- reset new options: preset=<name> (the cumulative chain), set=<path=value>.
+  local function resetWrites(options)
+    if not StateModule then return nil, nil, "no dual_state.lua" end
+    local writes, preset = {}, nil
+    for _, w in ipairs(words(options)) do
+      local name, assignment = w:match("^preset=(.+)$"), w:match("^set=(.+)$")
+      if name then
+        local chain, err = StateModule.loadPreset(readPreset, name)
+        if not chain then return nil, nil, err end
+        for _, x in ipairs(chain.writes) do writes[#writes + 1] = x end
+        preset = table.concat(chain.names, ">")
+      elseif assignment then
+        local x, err = StateModule.parseAssignment(assignment)
+        if not x then return nil, nil, err end
+        writes[#writes + 1] = x
+      else
+        return nil, nil, "unknown reset option " .. w
+      end
+    end
+    return writes, preset
+  end
   local okBuild, build = pcall(import, "dual_build.lua")
   if not okBuild or type(build) ~= "table" then build = {} end
   -- Bumped when the probe's status format changes (dual reload readback).
@@ -132,6 +206,12 @@ do
       local seat, mode = line:match("^god (%w+) (%a+)$")
       local map = line:match("^enter ([%w_]+)$")
       local target, resetId = line:match("^reset ([%w_]+) (%d+)$")
+      local newMap, newId, newOptions = line:match("^reset new ([%w_]+) (%d+)(.*)$")
+      local resetOpts
+      if newMap then
+        local writes, preset, failure = resetWrites(newOptions)
+        target, resetId, resetOpts = "new", newId, { map = newMap, writes = writes, preset = preset, failure = failure }
+      end
       local saveName, saveId = line:match("^checkpoint save ([%w_]+) (%d+)$")
       local hurtSeat, hurtAmount = line:match("^hurt (%d+) (%d+)$")
       if hurtSeat then
@@ -192,18 +272,60 @@ do
         God.set(d.god, g, server.game, "all", false)
         d.god.saved = nil
         if server.dualHits and server.dualHits.module then server.dualHits.module.clear(server.dualHits) end
-        local ok, failure = ResetModule.request(d.reset, g, server.game, target, resetId, server.clock())
+        local ok, failure
+        if resetOpts and resetOpts.failure then ok, failure = nil, resetOpts.failure
+        else ok, failure = ResetModule.request(d.reset, g, server.game, target, resetId, server.clock(), resetOpts) end
         if not ok then
           write("dual-reset-status.txt", ("failed id=%s target=%s reason=%s"):format(resetId, target,
             tostring(failure):gsub("%s", "_")))
         end
       elseif saveName then
-        local phase, failure = ResetModule.save(d.reset, g, saveName)
+        local phase, failure, stored, skipped = ResetModule.save(d.reset, g, saveName)
         write("dual-checkpoint-status.txt", phase
-          and ("saved id=%s name=%s phase=%s map=%s"):format(saveId, saveName, phase, d.reset.entry.map)
+          and ("saved id=%s name=%s phase=%s map=%s stored=%s skipped=%s"):format(saveId, saveName, phase, d.reset.entry.map,
+            tostring(stored):gsub("%s", "_"), tostring(skipped or 0))
           or ("failed id=%s name=%s reason=%s"):format(saveId, saveName, tostring(failure):gsub("%s", "_")))
       else
         write("dual-enter-status.txt", "failed reason=bad or overlapping request " .. line:gsub("%c", " "):sub(1, 80))
+      end
+    end
+  end
+
+  -- The milestone state channel. The control file is renamed before it is
+  -- read: a writer holding it open makes the rename fail (retried next step),
+  -- and a line appended after the rename starts a new file, so none is lost.
+  local function stateChannel(server)
+    local path = root .. "dual-state-control.txt"
+    local taking = path .. ".taking"
+    os.remove(taking)
+    if not os.rename(path, taking) then return end
+    local text = readFile(taking) or ""
+    os.remove(taking)
+    local d = dualState(server)
+    for line in text:gmatch("[^\r\n]+") do
+      local id, rest = line:match("^([%w_%-]+) (.+)$")
+      if id then
+        local ok, summary, rows
+        local w = words(rest)
+        if w[1] == "forget" and w[2] then
+          -- trio checkpoint delete: drop the in-memory copy (the CLI removes the file).
+          ok = d.reset.checkpoints[w[2]] ~= nil
+          d.reset.checkpoints[w[2]] = nil
+          summary, rows = "forget " .. w[2] .. " inMemory=" .. tostring(ok), {}
+          ok = true
+        elseif not StateModule then
+          ok, summary, rows = false, "no dual_state.lua", {}
+        else
+          local called, a, b, c = pcall(StateModule.command, rom.game, w, {
+            readPreset = readPreset,
+            writeDump = function(name, dump) return writeFile(milestone .. "dumps\\" .. name .. ".lua", dump) end,
+            now = function() return os.date("!%Y-%m-%dT%H:%M:%SZ") end,
+          })
+          if called then ok, summary, rows = a, b, c else ok, summary, rows = false, "error " .. tostring(a), {} end
+        end
+        local out = { (ok and "ok " or "failed ") .. tostring(summary):gsub("[\r\n]", " ") .. (" tick=%d"):format(server.tick or 0) }
+        for _, row in ipairs(rows or {}) do out[#out + 1] = "  " .. tostring(row):gsub("[\r\n]", " ") end
+        writeFile(root .. "dual-state-reply-" .. id .. ".txt", table.concat(out, "\n") .. "\n")
       end
     end
   end
@@ -333,9 +455,13 @@ do
     if self.game then
       local d = dualState(self)
       local server = self
+      -- The newest state module and checkpoint store (a reload brings new ones).
+      d.reset.State, d.reset.store = StateModule, checkpointStore
       pcall(ResetModule.install, d.reset, rom.game, function() return server.game end)
       local ok, failure = pcall(readControl, self)
       if not ok then write("dual-enter-status.txt", "failed reason=" .. tostring(failure):gsub("%c", " "):sub(1, 160)) end
+      ok, failure = pcall(stateChannel, self)
+      if not ok then write("dual-state-error.txt", tostring(failure):gsub("%c", " "):sub(1, 300)) end
       if d.request and result and result.snapshot then
         ok, failure = pcall(advance, self, result.snapshot)
         if not ok and d.request then fail(self, tostring(failure):gsub("%c", " "):sub(1, 160)) end

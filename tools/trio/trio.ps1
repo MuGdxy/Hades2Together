@@ -10,6 +10,7 @@
 . "$PSScriptRoot/lock.ps1"
 . "$PSScriptRoot/page.ps1"
 . "$PSScriptRoot/wait.ps1"
+. "$PSScriptRoot/state.ps1"
 
 $script:TrioNames = 'server', 'guest1', 'guest2'
 $script:TrioGuests = 'guest1', 'guest2'
@@ -337,15 +338,20 @@ function Invoke-TrioReload($Info) {
     return $result
 }
 
-# Server back to the safe room (or a checkpoint); both guests follow and align.
-function Invoke-TrioReset($Info, [string]$Target, [int]$TimeoutSeconds = 150) {
+# Server back to the safe room, a checkpoint, or a cold boot into -Map (Target
+# new, -Options preset=<name> / set=<path=value>, docs/milestone.md); both
+# guests follow and align.
+function Invoke-TrioReset($Info, [string]$Target, [int]$TimeoutSeconds = 150, [string]$Map = '', [string[]]$Options = @()) {
     foreach ($name in $script:TrioNames) { if (!(Get-DualProcess $Info $name)) { throw "The $name instance is not running." } }
     $started = [DateTime]::UtcNow
     $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $before = @{}
     foreach ($guest in $script:TrioGuests) { $before[$guest] = Get-TrioGuestFacts $Info $guest; $null = Write-DualOwnInput $Info @() $guest }
     $statusPath = "$(Get-TrioProfile $Info 'server')\dual-reset-status.txt"
-    Write-DualControl $Info @("reset $Target $id") 'server'
+    # A named checkpoint may be read from its file (M0 G3): make sure the directory exists.
+    if ($Target -cne 'safe') { $null = Initialize-TrioMilestoneDir $Info }
+    $line = if ($Target -ceq 'new') { (@("reset new $Map $id") + $Options) -join ' ' } else { "reset $Target $id" }
+    Write-DualControl $Info @($line) 'server'
     $deadline = $started.AddSeconds($TimeoutSeconds)
     $status = $null
     while ([DateTime]::UtcNow -lt $deadline) {
@@ -701,13 +707,18 @@ function Invoke-TrioAction([string[]]$Words) {
             if ($lock.owner -cne $Words[2]) { throw "trio is held by $($lock.owner), not $($Words[2])." }
             return [ordered]@{ released = (Exit-TrioLock $store $lock.token); owner = $lock.owner }
         }
+        'state' { return Invoke-TrioStateAction $Words }
         'reset' {
-            if ($Words.Count -gt 2 -or ($Words.Count -eq 2 -and $Words[1] -cnotmatch '\A[A-Za-z0-9_]{1,40}\z')) { throw 'Use trio reset [safe|<checkpoint>].' }
+            if ($Words.Count -ge 2 -and $Words[1] -ceq 'new') { return Invoke-TrioResetNew $Words }
+            if ($Words.Count -gt 2 -or ($Words.Count -eq 2 -and $Words[1] -cnotmatch '\A[A-Za-z0-9_]{1,40}\z')) { throw 'Use trio reset [safe|<checkpoint>] | reset new <map> [--preset <name>] [--set <path=value>]...' }
             return Invoke-TrioReset (Get-TrioInfo) $(if ($Words.Count -eq 2) { $Words[1] } else { 'safe' })
         }
         'checkpoint' {
-            if ($Words.Count -ne 3 -or $Words[1] -cne 'save' -or $Words[2] -cnotmatch '\A[A-Za-z0-9_]{1,40}\z' -or $Words[2] -ceq 'safe') { throw 'Use trio checkpoint save <name>.' }
+            if ($Words.Count -ge 2 -and $Words[1] -cin 'list', 'delete') { return Invoke-TrioCheckpointFiles $Words }
+            if ($Words.Count -ne 3 -or $Words[1] -cne 'save' -or $Words[2] -cnotmatch '\A[A-Za-z0-9_]{1,40}\z' -or $Words[2] -cin 'safe', 'new') { throw 'Use trio checkpoint save <name> | list | delete <name>.' }
             $info = Get-TrioInfo
+            # Saved checkpoints are also written to the server's milestone\checkpoints (M0 G3).
+            $null = Initialize-TrioMilestoneDir $info
             $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             $path = "$(Get-TrioProfile $info 'server')\dual-checkpoint-status.txt"
             Write-DualControl $info @("checkpoint save $($Words[2]) $id") 'server'
@@ -868,7 +879,7 @@ function Invoke-TrioAction([string[]]$Words) {
         }
         default {
             return [ordered]@{ usage = 'trio run --owner <task> --expect <duration> [--wait s] [--reset safe|<cp>] --cmd "<command>" | status | attach | lock | lock extend --owner <task> --by <duration> | release --owner <task> | fingerprint | isolation | parity [out.md] | tile ' +
-                '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | reset [safe|<cp>] | checkpoint save <name> | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2] [aim <deg>] ' +
+                '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | reset [safe|<cp>] | reset new <map> [--preset <p>] [--set <path=value>]... | checkpoint save <name>|list|delete <name> | state get|set|apply|dump ... | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2] [aim <deg>] ' +
                 '| god <1|2|all> on|off|lock | hurt <1|2> <n> | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
         }
     }

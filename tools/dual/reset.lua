@@ -3,12 +3,21 @@
 -- authority's staged plugin as dual_reset.lua; authority-probe.lua drives it.
 -- Never part of src/ (D029).
 --
--- Both resets end in the stock map load (Main.lua LoadMap -> RoomLogic.lua
+-- Every reset ends in the stock map load (Main.lua LoadMap -> RoomLogic.lua
 -- OnPreThingCreation -> OnAnyLoad -> StartRoom), the same path the game takes
 -- at boot and when it resumes a checkpoint:
 --   safe     GameState and CurrentRun become nil at the first statement of
 --            OnPreThingCreation (RandomInit), so the stock handler runs
 --            StartNewGame(map) -> StartNewRun exactly as for /DirectLoad.
+--   new <map> [writes]
+--            the same cold boot into any RoomData map (M0 G1; safe is new
+--            F_Reprieve01). Preset writes (tools/milestone/state.lua, M0 G2)
+--            are applied around the stock StartNewRun that StartNewGame calls
+--            (RoomLogic.lua:303-322): GameState writes after GameStateInit and
+--            before StartNewRun (so CreateRoom's encounter and reward choice
+--            and the room's requirements see them), CurrentRun writes right
+--            after it, all before OnAnyLoad -> StartRoom. Hub maps are not
+--            RoomData; entering the hub is the hub mechanism (M0 G4).
 --   <name>   GameState, CurrentRun and the RNG seed become copies of the ones
 --            the stock LeaveRoom passed to RequestSave (RoomLogic.lua:4403,
 --            the retail checkpoint: next room chosen, encounter chosen,
@@ -20,12 +29,25 @@
 --            the room: retail cannot resume a room between clear and pickup
 --            (OnAnyLoad either starts the room again or restores it with exits
 --            unlocked), so this is the D035 preparation of that pre-state.
+-- Checkpoints are also written to disk through state.store (M0 G3; the probe
+-- sets it: tools/milestone/persist.lua files in the server profile) and read
+-- back by name when they are not in memory, e.g. after a restart.
 -- Status: Reset.line; the probe writes it to dual-reset-status.txt.
 
 local Reset = { SAFE = "F_Reprieve01", NAME = "^[%w_]+$" }
 
 function Reset.new()
   return { checkpoints = {}, entry = nil, request = nil, pending = nil, done = 0, captures = 0 }
+end
+
+-- A target map of reset new. g: the game globals.
+function Reset.checkMap(g, map)
+  if type(map) ~= "string" or not map:match(Reset.NAME) then return nil, "bad map name" end
+  if type(g.HubRoomData) == "table" and g.HubRoomData[map] ~= nil then
+    return nil, map .. " is a hub map: a cold boot cannot enter the hub (DeathAreaRoomTransition needs a finished run, M0 G4 hub)"
+  end
+  if type(g.RoomData) ~= "table" or g.RoomData[map] == nil then return nil, "no RoomData for " .. map end
+  return true
 end
 
 -- Deep copy that keeps shared references and cycles (the stock DeepCopyTable
@@ -79,6 +101,8 @@ function Reset.apply(state, g, game)
     g.GameState, g.CurrentRun = nil, nil
     -- Boot: no next seed yet, RandomInit takes the clock seed.
     if type(seeds) == "table" then seeds[1] = nil end
+    -- The stock StartNewGame -> StartNewRun of this load applies the writes.
+    state.newRun = pending.writes and #pending.writes > 0 and pending or nil
   else
     local cp = pending.checkpoint
     g.GameState, g.CurrentRun = Reset.copy(cp.gameState), Reset.copy(cp.run)
@@ -91,10 +115,40 @@ function Reset.apply(state, g, game)
   if state.request then state.request.applied = true end
 end
 
--- Wraps RequestSave and RandomInit once each; a wrapper calls the newest
--- module (state.module), so a reload changes behaviour without a new wrapper.
+-- One phase of the preset writes of a reset new (state.State: the milestone
+-- state module). A violation fails the reset with its reasons.
+function Reset.applyWrites(state, g, pending, root)
+  local StateModule = state.State
+  local failure
+  if not StateModule then
+    failure = "no state module"
+  else
+    local ok, result, errors = pcall(StateModule.apply, StateModule.env(g), pending.writes, { root = root })
+    if not ok then failure = root .. ": " .. tostring(result)
+    elseif not result then failure = root .. ": " .. table.concat(errors, "; ")
+    else pending.applied = (pending.applied or 0) + result.writes end
+  end
+  if failure and state.request then state.request.failure = state.request.failure or failure end
+  if root == "CurrentRun" and state.request then state.request.written = pending.applied or 0 end
+end
+
+-- Wraps RequestSave, StartNewRun and RandomInit once each; a wrapper calls the
+-- newest module (state.module), so a reload changes behaviour without a new wrapper.
 function Reset.install(state, g, getGame)
   state.module = Reset
+  if type(g.StartNewRun) == "function" and g.StartNewRun ~= state.runWrapper then
+    local original = g.StartNewRun
+    state.runWrapper = function(...)
+      local pending = state.newRun
+      if not pending then return original(...) end
+      state.newRun = nil
+      state.module.applyWrites(state, g, pending, "GameState")
+      local run = original(...)
+      state.module.applyWrites(state, g, pending, "CurrentRun")
+      return run
+    end
+    g.StartNewRun = state.runWrapper
+  end
   if type(g.RequestSave) == "function" and g.RequestSave ~= state.saveWrapper then
     local original = g.RequestSave
     state.saveWrapper = function(args, ...)
@@ -127,7 +181,7 @@ end
 -- Saves the entry checkpoint of the current room under name. Phase cleared
 -- when the room's encounter has completed, start otherwise.
 function Reset.save(state, g, name)
-  if type(name) ~= "string" or not name:match(Reset.NAME) or name == "safe" then return nil, "bad checkpoint name" end
+  if type(name) ~= "string" or not name:match(Reset.NAME) or name == "safe" or name == "new" then return nil, "bad checkpoint name" end
   local room = currentRoom(g)
   local entry = state.entry
   if not room then return nil, "no current room" end
@@ -137,25 +191,67 @@ function Reset.save(state, g, name)
   local encounter = type(room.Encounter) == "table" and room.Encounter or {}
   local phase = encounter.Completed and "cleared" or "start"
   if room.ExitsUnlocked then return nil, "exits already unlocked; save before the reward is taken" end
-  state.checkpoints[name] = { map = entry.map, run = entry.run, gameState = entry.gameState, seed = entry.seed,
+  local checkpoint = { map = entry.map, run = entry.run, gameState = entry.gameState, seed = entry.seed,
     holdings = entry.holdings, phase = phase, serial = entry.serial }
-  return phase
+  state.checkpoints[name] = checkpoint
+  return phase, nil, Reset.store(state, name, checkpoint)
 end
 
--- Starts a reset; target is "safe" or a checkpoint name. game: the H2T Game.
-function Reset.request(state, g, game, target, id, now)
+-- Writes a checkpoint through state.store ({ encode, decode, write, read });
+-- returns "file", "memory" (no store) or "failed:<why>".
+function Reset.store(state, name, checkpoint)
+  local store = state.store
+  if not store then return "memory" end
+  local ok, text, skipped = pcall(store.encode, checkpoint)
+  if not ok then return "failed:" .. tostring(text) end
+  local written, err = store.write(name, text)
+  if not written then return "failed:" .. tostring(err) end
+  return "file", skipped
+end
+
+-- The named checkpoint from memory, else from its file (state.store).
+function Reset.lookup(state, name)
+  local checkpoint = state.checkpoints[name]
+  if checkpoint or not state.store then return checkpoint end
+  local text = state.store.read(name)
+  if not text then return nil end
+  local value, err = state.store.decode(text)
+  if type(value) ~= "table" or type(value.run) ~= "table" or type(value.gameState) ~= "table" or type(value.map) ~= "string" then
+    return nil, "checkpoint file " .. name .. " unreadable: " .. tostring(err)
+  end
+  value.loaded = true
+  state.checkpoints[name] = value
+  return value
+end
+
+-- Starts a reset; target is "safe", "new" (opts.map, opts.writes, opts.preset
+-- for the status) or a checkpoint name. game: the H2T Game.
+function Reset.request(state, g, game, target, id, now, opts)
+  opts = opts or {}
   if state.request and not state.request.finished then return nil, "reset " .. state.request.id .. " in progress" end
-  local checkpoint
-  if target ~= "safe" then
-    checkpoint = state.checkpoints[target]
-    if not checkpoint then return nil, "no checkpoint " .. tostring(target) end
+  local checkpoint, map, writes = nil, Reset.SAFE, nil
+  if target == "new" then
+    local ok, err = Reset.checkMap(g, opts.map)
+    if not ok then return nil, err end
+    map, writes = opts.map, opts.writes
+    if writes and #writes > 0 then
+      -- Rejected before anything loads: the same transaction on a fresh state.
+      if not state.State then return nil, "no state module for preset writes" end
+      local valid, errors = state.State.validate(writes, state.State.env(g).data)
+      if not valid then return nil, "preset rejected: " .. table.concat(errors, "; ") end
+    end
+  elseif target ~= "safe" then
+    local err
+    checkpoint, err = Reset.lookup(state, target)
+    if not checkpoint then return nil, err or ("no checkpoint " .. tostring(target)) end
+    map = checkpoint.map
   end
   if type(g.LoadMap) ~= "function" or type(g.thread) ~= "function" then return nil, "stock LoadMap unavailable" end
   local room = currentRoom(g)
-  local map = checkpoint and checkpoint.map or Reset.SAFE
-  state.pending = checkpoint and { kind = "checkpoint", checkpoint = checkpoint } or { kind = "new" }
+  state.pending = checkpoint and { kind = "checkpoint", checkpoint = checkpoint } or { kind = "new", writes = writes }
   state.request = { id = id, target = target, map = map, phase = checkpoint and checkpoint.phase or "start",
-    from = room and room.Name or "none", at = now, stage = "loading" }
+    from = room and room.Name or "none", at = now, stage = "loading", preset = opts.preset,
+    writes = writes and #writes or 0, fromFile = checkpoint and checkpoint.loaded or nil }
   -- Per-run H2T state that a new run would otherwise inherit.
   if type(game) == "table" then
     game.killAllRequest = nil
@@ -185,8 +281,11 @@ function Reset.update(state, g, game, snapshot, now)
     if stage == "ready" then state.done = state.done + 1 end
   end
   if now - request.at > 120 then return finish("failed", "timeout in " .. request.stage) end
+  if request.failure then return finish("failed", request.failure) end
   if request.stage == "loading" then
     if not request.applied then return end
+    -- Preset writes: both phases ran in the stock StartNewRun of this load.
+    if request.writes > 0 and request.written == nil then return end
     -- The stock StartRoom of the new room was held by the room-entry barrier
     -- (D036) after this request and has been released.
     local sync = type(game) == "table" and game.roomSync
@@ -226,7 +325,9 @@ function Reset.line(state)
   if not r then return "idle " .. base end
   return ("%s id=%s target=%s map=%s phase=%s from=%s ms=%s kills=%d reason=%s %s"):format(r.stage, tostring(r.id),
     r.target, r.map, r.phase, r.from, r.ms and tostring(r.ms) or "-", r.kills or 0,
-    r.reason and r.reason:gsub("%s", "_") or "none", base) .. (r.timedOut and " barrierTimedOut=true" or "")
+    r.reason and r.reason:gsub("%s", "_"):sub(1, 400) or "none", base) .. (r.timedOut and " barrierTimedOut=true" or "")
+    .. (r.preset and (" preset=" .. r.preset) or "") .. (r.writes > 0 and (" writes=" .. r.writes .. " written=" .. tostring(r.written)) or "")
+    .. (r.fromFile and " fromFile=true" or "")
 end
 
 return Reset
