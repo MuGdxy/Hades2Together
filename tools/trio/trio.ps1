@@ -405,6 +405,39 @@ function Get-TrioIsolation($Info) {
     return $rows
 }
 
+# Network readback of one seat (audit B #3/#4, `trio net`): the server's
+# `net seat=<n>` and `netClosed` lines, roomSync, the room, and the guest's
+# net-test-state.txt (tools/dual/guest-probe.lua).
+function Read-TrioNet($Info, [int]$Seat) {
+    $text = Read-DualText "$(Get-TrioProfile $Info 'server')\status.txt"
+    $server = $null; $closed = $null; $sync = $null
+    foreach ($line in ($text -split "\r?\n")) {
+        if ($line -cmatch "\Anet seat=$Seat ") { $server = Read-DualFields $line }
+        elseif ($line -cmatch '\AnetClosed ') { $closed = $line.Substring(10) }
+        elseif ($line -cmatch '\AroomSync ') { $sync = Read-DualFields $line }
+    }
+    $fp = Read-DualFields ((Read-DualText "$(Get-TrioProfile $Info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')
+    $guest = Read-DualFields (Read-DualText "$(Get-TrioProfile $Info "guest$Seat")\net-test-state.txt")
+    return [ordered]@{ seat = $Seat; at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0; room = $fp.room
+        roomSync = $sync; server = $server; netClosed = $closed; guest = $guest }
+}
+
+function Send-TrioNet($Info, [int]$Seat, [string]$Command) {
+    $profile = Get-TrioProfile $Info "guest$Seat"
+    $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    [IO.File]::WriteAllText("$profile\net-test.txt", "$id $Command`n")
+    $deadline = [DateTime]::UtcNow.AddSeconds(5)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $reply = Read-DualText "$profile\net-test-reply.txt"
+        if ($reply -and $reply.StartsWith("$id ")) {
+            if ($reply -cmatch "\A$id err ") { throw "trio net: $reply" }
+            return $reply
+        }
+        Start-Sleep -Milliseconds 50
+    }
+    throw "trio net: no reply from guest$Seat within 5 s (is the test probe staged?)."
+}
+
 function Get-TrioFingerprint($Info) {
     $result = [ordered]@{ server = Read-DualFields ((Read-DualText "$(Get-TrioProfile $Info 'server')\dual-fingerprint.txt") -replace '\Afp ', '') }
     foreach ($guest in $script:TrioGuests) { $result[$guest] = Get-TrioGuestFacts $Info $guest }
@@ -822,6 +855,49 @@ function Invoke-TrioAction([string[]]$Words) {
             [IO.File]::WriteAllText("$(Get-TrioProfile (Get-TrioInfo) "guest$($Words[1])")\dual-ready-mode.txt", "$mode`n")
             return [ordered]@{ seat = [int]$Words[1]; readyMode = $mode }
         }
+        'net' {
+            # trio net <1|2> [drop | pause <seconds>] (test-only, audit B #3/#4). Polls the readback (D053):
+            # drop  -> the guest joined again on a new connection whose input the server's ack reports;
+            # pause -> the guest read nothing for <seconds>, then caught up to the server's tick.
+            $usage = 'Use trio net <1|2> [drop | pause <seconds>].'
+            if ($Words.Count -lt 2 -or $Words[1] -cnotin '1', '2') { throw $usage }
+            $seat = [int]$Words[1]
+            $info = Get-TrioInfo
+            if ($Words.Count -eq 2) { return Read-TrioNet $info $seat }
+            $before = Read-TrioNet $info $seat
+            $began = [DateTime]::UtcNow
+            if ($Words.Count -eq 3 -and $Words[2] -ceq 'drop') {
+                $reply = Send-TrioNet $info $seat 'drop'
+                $deadline = $began.AddSeconds(20)
+                do {
+                    Start-Sleep -Milliseconds 100
+                    $now = Read-TrioNet $info $seat
+                    $g = $now.guest; $sv = $now.server
+                    $met = $g.connection -ceq 'joined' -and [int]$g.connects -gt [int]$before.guest.connects -and $sv -and
+                        $sv.conn -ne $before.server.conn -and $sv.ackConn -eq $sv.conn
+                } while (!$met -and [DateTime]::UtcNow -lt $deadline)
+                if (!$met) { throw "trio net drop: seat $seat not rejoined with a new-connection ack within 20 s: $($now | ConvertTo-Json -Depth 4 -Compress)" }
+                return [ordered]@{ action = 'drop'; ms = [int]([DateTime]::UtcNow - $began).TotalMilliseconds; reply = $reply; before = $before; after = $now }
+            }
+            if ($Words.Count -eq 4 -and $Words[2] -ceq 'pause' -and $Words[3] -cmatch '\A\d{1,2}(\.\d+)?\z') {
+                $seconds = [double]::Parse($Words[3], [Globalization.CultureInfo]::InvariantCulture)
+                $reply = Send-TrioNet $info $seat "pause $($Words[3])"
+                $deadline = $began.AddSeconds($seconds + 15)
+                $during = $null
+                do {
+                    Start-Sleep -Milliseconds 100
+                    $now = Read-TrioNet $info $seat
+                    $g = $now.guest
+                    if ($g.paused -ceq 'true') { $during = $now }
+                    $met = $g.paused -ceq 'false' -and $g.resumedAt -cne 'none' -and [int]$g.pauses -gt [int]$before.guest.pauses -and
+                        $now.server -and [int]$g.highTick -ge [int]$now.server.tick - 5
+                } while (!$met -and [DateTime]::UtcNow -lt $deadline)
+                if (!$met) { throw "trio net pause: seat $seat did not catch up within $($seconds + 15) s: $($now | ConvertTo-Json -Depth 4 -Compress)" }
+                return [ordered]@{ action = 'pause'; seconds = $seconds; ms = [int]([DateTime]::UtcNow - $began).TotalMilliseconds; reply = $reply
+                    before = $before; lastPaused = $during; after = $now }
+            }
+            throw $usage
+        }
         'mouse' {
             if (!($Words.Count -eq 1 -or ($Words.Count -eq 3 -and $Words[1] -ceq 'passthrough' -and $Words[2] -cin 'on', 'off'))) { throw 'Use trio mouse [passthrough on|off].' }
             $info = Get-TrioInfo
@@ -869,7 +945,7 @@ function Invoke-TrioAction([string[]]$Words) {
         default {
             return [ordered]@{ usage = 'trio run --owner <task> --expect <duration> [--wait s] [--reset safe|<cp>] --cmd "<command>" | status | attach | lock | lock extend --owner <task> --by <duration> | release --owner <task> | fingerprint | isolation | parity [out.md] | tile ' +
                 '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | reset [safe|<cp>] | checkpoint save <name> | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2] [aim <deg>] ' +
-                '| god <1|2|all> on|off|lock | hurt <1|2> <n> | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
+                '| god <1|2|all> on|off|lock | hurt <1|2> <n> | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | net <1|2> [drop|pause <s>] | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
         }
     }
 }

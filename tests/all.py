@@ -124,6 +124,7 @@ MANIFEST: list[Test] = [
     lua("world_view"),
     lua("present", label="lua/present (repo only)"),
     lua("room_sync"),
+    lua("netfix"),
     lua("exit_vote"),
     Test("lua/trace_info", "offline", [[LUA, "tests/trace_info.lua", "{tmp}"]]),
     lua("dual_god"),

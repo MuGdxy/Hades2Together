@@ -214,6 +214,11 @@ local function frame()
     local room = g.CurrentRun and g.CurrentRun.CurrentRoom
     playerClient.view.puppets.report = playerClient.view.puppets.report
       or function(text) rom.log.info("[H2T-puppet] " .. text) end
+    -- Audit B #9: a follow that loads too long fails, is reported and retried.
+    if gateState and active.Gate.watchFollow then
+      local watched, failure = pcall(active.Gate.watchFollow, gateState, g, now, config.followTimeout)
+      if not watched then rom.log.warning("[Hades2Together] guest view follow watch: " .. tostring(failure)) end
+    end
     local loading = gateState and gateState.following
     -- Seat labels: the display names of the v1 snapshot heroes by seat.
     local names = {}
@@ -223,7 +228,7 @@ local function frame()
     local updated, reason = pcall(active.View.update, playerClient.view, g, now, playerClient.seat,
       gameState:HeroId(), not loading and room and room.Name or nil, names)
     if updated and reason and gateState and not loading then
-      local followed, failure = pcall(active.Gate.follow, gateState, g, reason)
+      local followed, failure = pcall(active.Gate.follow, gateState, g, reason, now)
       if not followed then rom.log.warning("[Hades2Together] guest view follow: " .. tostring(failure)) end
     end
     if not updated and reason ~= viewError then rom.log.warning("[Hades2Together] guest view: " .. tostring(reason)) end
