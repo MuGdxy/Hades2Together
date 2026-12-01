@@ -142,7 +142,12 @@ MANIFEST: list[Test] = [
         [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/dual_mouse.ps1"]],
         needs=("windows",),
     ),
-    lua("stage_player_defeat"),
+    Test(
+        "powershell/trio_lock",
+        "offline",
+        [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/trio_lock.ps1"]],
+        needs=("windows",),
+    ),    lua("stage_player_defeat"),
     lua("read_actors", label="lua/read_actors (repo only)"),
     Test(
         "lua/crossroads_checkpoint",

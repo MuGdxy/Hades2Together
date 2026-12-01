@@ -6,7 +6,16 @@
 
 $script:DualPluginRoles = [ordered]@{
     authority = @{ Role = 'serve+play'; Name = 'Host'; Probe = 'authority/server.lua'; Anchor = '(?m)^return Server\s*\z'; Snippet = 'authority-probe.lua' }
-    guest = @{ Role = 'play'; Name = 'Guest'; Probe = 'client/play.lua'; Anchor = '(?m)^return Play\s*\z'; Snippet = 'guest-probe.lua' }
+    guest = @{ Role = 'play'; Name = 'Guest'; Probe = 'client/play.lua'; Anchor = '(?m)^return Play\s*\z'; Snippet = 'guest-probe.lua'; ProxyOffset = 1 }
+}
+# Three instances (tools/trio, docs/trio.md, D048): a dedicated server that
+# seats nobody and two equal guests; each guest has its own latency relay.
+$script:TrioPluginRoles = [ordered]@{
+    # Test environment durations (D039/D053): an exit vote times out after 1 s.
+    server = @{ Role = 'serve'; Name = 'Server'; Probe = 'authority/server.lua'; Anchor = '(?m)^return Server\s*\z'; Snippet = 'authority-probe.lua'
+        Config = [ordered]@{ exitVoteSeconds = 1 } }
+    guest1 = @{ Role = 'play'; Name = 'Guest1'; Probe = 'client/play.lua'; Anchor = '(?m)^return Play\s*\z'; Snippet = 'guest-probe.lua'; ProxyOffset = 1 }
+    guest2 = @{ Role = 'play'; Name = 'Guest2'; Probe = 'client/play.lua'; Anchor = '(?m)^return Play\s*\z'; Snippet = 'guest-probe.lua'; ProxyOffset = 2 }
 }
 
 function Get-DualPluginReplace([string]$Text, [string]$Pattern, [string]$Replacement, [string]$Label) {
@@ -25,10 +34,14 @@ function Get-DualBuild([string]$Repo) {
     return $commit
 }
 
-# Name: authority | guest. Returns an ordered map relative path -> byte[].
-function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bool]$GuestView, [string]$Build) {
+# Name: authority | guest (dual) or server | guest1 | guest2 (trio). Returns
+# an ordered map relative path -> byte[].
+# Overrides: config key -> number, after the role's Config (trio config set).
+function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bool]$GuestView, [string]$Build, $Overrides) {
     $spec = $script:DualPluginRoles[$Name]
+    if (!$spec) { $spec = $script:TrioPluginRoles[$Name] }
     if (!$spec) { throw "Unknown dual instance $Name." }
+    $authority = $spec.Role -cin 'serve', 'serve+play'
     $utf8 = New-Object Text.UTF8Encoding($false)
     $src = (Get-Item -LiteralPath "$Repo/src").FullName
     $files = [ordered]@{}
@@ -36,23 +49,31 @@ function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bo
         $files[$file.FullName.Substring($src.Length + 1).Replace('\', '/')] = [IO.File]::ReadAllBytes($file.FullName)
     }
     $defaults = [IO.File]::ReadAllText("$src/config.lua")
-    # The guest connects through the latency relay (tools/dual/latency.py, started
-    # by dual start on PlayerPort + 1; dual latency sets its delay, 0 by default).
-    $port = if ($Name -eq 'guest') { $PlayerPort + 1 } else { $PlayerPort }
+    # A guest connects through its latency relay (tools/dual/latency.py, started
+    # by dual/trio start on PlayerPort + ProxyOffset; latency sets its delay, 0 by default).
+    $port = if ($spec.Role -ceq 'play') { $PlayerPort + $spec.ProxyOffset } else { $PlayerPort }
     $config = "local config = (function()`n$defaults`nend)()`nconfig.role = `"$($spec.Role)`"`nconfig.playerName = `"$($spec.Name)`"`n" +
         "config.playerPort = $port`nconfig.bindAddress = `"127.0.0.1`"`nconfig.serverAddress = `"127.0.0.1`"`nreturn config`n"
     # The authority accepts the seatless trace recorder (tools/trace).
-    if ($spec.Role -ceq 'serve+play') { $config = $config.Replace("return config`n", "config.allowWatch = true`nreturn config`n") }
-    if ($GuestView -and $Name -eq 'guest') { $config = $config.Replace("return config`n", "config.guestView = true`nreturn config`n") }
+    if ($authority) { $config = $config.Replace("return config`n", "config.allowWatch = true`nreturn config`n") }
+    if ($GuestView -and $spec.Role -ceq 'play') { $config = $config.Replace("return config`n", "config.guestView = true`nreturn config`n") }
+    $settings = [ordered]@{}
+    if ($spec.Config) { foreach ($key in $spec.Config.Keys) { $settings[$key] = $spec.Config[$key] } }
+    if ($Overrides -and $authority) { foreach ($key in @($Overrides.Keys)) { $settings[$key] = $Overrides[$key] } }
+    foreach ($key in $settings.Keys) {
+        if ($key -cnotmatch '\A[A-Za-z]\w{0,40}\z' -or $settings[$key] -isnot [ValueType]) { throw "Bad config override $key." }
+        $value = ([double]$settings[$key]).ToString([Globalization.CultureInfo]::InvariantCulture)
+        $config = $config.Replace("return config`n", "config.$key = $value`nreturn config`n")
+    }
     $files['config.lua'] = $utf8.GetBytes($config)
     $snippet = [IO.File]::ReadAllText("$PSScriptRoot/$($spec.Snippet)")
     $text = Get-DualPluginReplace ([IO.File]::ReadAllText("$src/$($spec.Probe)")) $spec.Anchor ($snippet.Replace('$', '$$') + "`n" + '$0') "$($spec.Probe) return"
-    if ($GuestView -and $Name -eq 'guest') {
+    if ($GuestView -and $spec.Role -ceq 'play') {
         $viewProbe = [IO.File]::ReadAllText("$Repo/tools/trace/view-probe.lua")
         $text = Get-DualPluginReplace $text $spec.Anchor ($viewProbe.Replace('$', '$$') + "`n" + '$0') 'client/play.lua return (view probe)'
     }
     $files[$spec.Probe] = $utf8.GetBytes($text)
-    if ($spec.Role -ceq 'serve+play') {
+    if ($authority) {
         # dual god / dual enter helper, hit attribution (docs/bots.md) and
         # dual reset / checkpoint (docs/dual-instance.md) for the authority probe.
         $files['dual_god.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/god.lua")

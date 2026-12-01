@@ -1,0 +1,857 @@
+# Test-only backend for `h2t.ps1 trio` (docs/trio.md, D048/D051): the shared
+# resident test environment of three Hades II on this machine -- a dedicated
+# server (role serve, seats nobody) and two equal guests (play, guest view)
+# that take seat 1 and seat 2 over loopback TCP, each through its own latency
+# relay. The instances stay running between tasks; a task takes them with
+# `trio run --owner <task> --cmd "..."` (lock.ps1): reload of its checkout's
+# src + reset, the command, reset safe, release.
+# Dot-source this file; Invoke-TrioAction returns objects.
+. "$PSScriptRoot/../dual/dual.ps1"
+. "$PSScriptRoot/lock.ps1"
+. "$PSScriptRoot/page.ps1"
+. "$PSScriptRoot/wait.ps1"
+
+$script:TrioNames = 'server', 'guest1', 'guest2'
+$script:TrioGuests = 'guest1', 'guest2'
+$script:TrioSeat = @{ guest1 = 1; guest2 = 2 }
+$script:TrioPlayer = @{ guest1 = 'Guest1'; guest2 = 'Guest2' }
+
+function Get-TrioStore {
+    $path = if ($env:H2T_TRIO_ROOT) { $env:H2T_TRIO_ROOT } else { Join-Path $env:USERPROFILE 'Hades2Together\trio-shared' }
+    if ($path -notmatch '\A[A-Za-z]:[\\/]') { throw 'H2T_TRIO_ROOT must be an absolute local directory.' }
+    return $path
+}
+
+# The checkout whose src a reload syncs: this one, or H2T_TRIO_REPO (the page
+# reloads the checkout of the last sync; its tools snapshot has no src).
+function Get-TrioRepo {
+    if ($env:H2T_TRIO_REPO) { return (Get-Item -LiteralPath $env:H2T_TRIO_REPO).FullName }
+    return (Get-Item "$PSScriptRoot/../..").FullName
+}
+
+function Get-TrioInfo {
+    $root = Join-Path (Get-TrioStore) 'package'
+    if (!(Test-Path -LiteralPath "$root\trio.json")) { throw 'No trio package. Run trio run --owner <task> --cmd "h2t.ps1 trio prepare <Setup.exe>" first.' }
+    return [IO.File]::ReadAllText("$root\trio.json") | ConvertFrom-Json
+}
+
+function Get-TrioProfile($Info, [string]$Name) { return "$($Info.Root)\$Name\profile\Hades2Together" }
+
+function Write-TrioEvent($Info, [string]$Text) {
+    [IO.File]::AppendAllText("$($Info.Root)\dual-events.txt", ('{0} {1}' -f [DateTime]::UtcNow.ToString('o'), $Text) + "`r`n")
+}
+
+# Guests side by side across the top of the primary work area (16:9 each),
+# the server below them, centred and as large as the rest allows.
+function Get-TrioLayout {
+    $x, $y, $w, $h = [H2TDualWindow]::WorkArea() -split ' ' | ForEach-Object { [int]$_ }
+    $caption = 40
+    $gw = [Math]::Floor($w / 2); $gh = [Math]::Floor($gw * 9 / 16) + $caption
+    $maxGuest = [Math]::Floor($h * 0.62)
+    if ($gh -gt $maxGuest) { $gh = $maxGuest; $gw = [Math]::Floor(($gh - $caption) * 16 / 9) }
+    $sh = $h - $gh; $sw = [Math]::Floor(($sh - $caption) * 16 / 9)
+    if ($sw -gt $w) { $sw = $w; $sh = [Math]::Floor($sw * 9 / 16) + $caption }
+    $left = $x + [Math]::Floor(($w - 2 * $gw) / 2)
+    return [ordered]@{
+        guest1 = [pscustomobject]@{ X = $left; Y = $y; Width = $gw; Height = $gh }
+        guest2 = [pscustomobject]@{ X = $left + $gw; Y = $y; Width = $gw; Height = $gh }
+        server = [pscustomobject]@{ X = $x + [Math]::Floor(($w - $sw) / 2); Y = $y + $gh; Width = $sw; Height = $sh }
+    }
+}
+
+function Get-TrioGameWindow($Info, [string]$Name) {
+    $process = Get-DualProcess $Info $Name
+    if (!$process) { return $null }
+    $game = @(Get-DualWindows $process.Id | Where-Object { $_.Title -eq 'Hades II' })
+    if ($game.Count -ne 1) { return $null }
+    return $game[0]
+}
+
+function Set-TrioTiles($Info) {
+    $tiles = Get-TrioLayout
+    $placed = [ordered]@{}
+    foreach ($name in $script:TrioNames) {
+        $window = Get-TrioGameWindow $Info $name
+        if (!$window) { $placed[$name] = 'no game window'; continue }
+        $t = $tiles[$name]
+        [H2TDualWindow]::Fit([IntPtr]$window.Handle, $t.X, $t.Y, $t.Width, $t.Height)
+        $null = Set-DualMousePassthrough $window.Handle $true
+        $placed[$name] = [ordered]@{ tile = $t; window = Get-DualWindowState $window.Handle; mouse = (Get-DualMouseState $window.Handle).passthrough }
+    }
+    return $placed
+}
+
+# ---------------------------------------------------------------- relays ----
+
+function Stop-TrioProxy($Info, [string]$Guest) {
+    $pidFile = "$($Info.Root)\latency-$Guest.pid"
+    $text = Read-DualText $pidFile
+    if (!$text) { return $null }
+    $id, $ticks = $text -split ' '
+    $process = Get-Process -Id ([int]$id) -ErrorAction SilentlyContinue
+    $stopped = $null
+    if ($process -and $process.StartTime.ToUniversalTime().Ticks -eq [long]$ticks) {
+        $process.Kill(); $null = $process.WaitForExit(5000); $stopped = [int]$id
+    }
+    Remove-Item -LiteralPath $pidFile
+    return $stopped
+}
+
+function Test-TrioProxy($Info, [string]$Guest) {
+    $text = Read-DualText "$($Info.Root)\latency-$Guest.pid"
+    if (!$text) { return $false }
+    $id, $ticks = $text -split ' '
+    $process = Get-Process -Id ([int]$id) -ErrorAction SilentlyContinue
+    return [bool]($process -and $process.StartTime.ToUniversalTime().Ticks -eq [long]$ticks)
+}
+
+function Start-TrioProxy($Info, [string]$Guest) {
+    if (Test-TrioProxy $Info $Guest) { return $null }
+    $null = Stop-TrioProxy $Info $Guest
+    $python = (Get-Command python.exe -ErrorAction Stop).Source
+    $config = "$($Info.Root)\latency-$Guest.txt"
+    if (!(Test-Path -LiteralPath $config)) { [IO.File]::WriteAllText($config, "0 0`n") }
+    $arguments = @("`"$PSScriptRoot\..\dual\latency.py`"", '--listen', $Info.ProxyPorts.$Guest, '--target', $Info.Endpoint,
+        '--config', "`"$config`"", '--state', "`"$($Info.Root)\latency-$Guest-state.txt`"")
+    $process = Start-Process -FilePath $python -ArgumentList $arguments -WindowStyle Hidden -PassThru
+    [IO.File]::WriteAllText("$($Info.Root)\latency-$Guest.pid", "$($process.Id) $($process.StartTime.ToUniversalTime().Ticks)")
+    Write-TrioEvent $Info "latency relay $Guest pid=$($process.Id) listen=$($Info.ProxyPorts.$Guest) target=$($Info.Endpoint)"
+    return $process.Id
+}
+
+function Get-TrioLatency($Info, [string]$Guest) {
+    return [ordered]@{ setting = Read-DualText "$($Info.Root)\latency-$Guest.txt"
+        relay = Read-DualFields (Read-DualText "$($Info.Root)\latency-$Guest-state.txt"); running = Test-TrioProxy $Info $Guest }
+}
+
+# -------------------------------------------------------------- readback ----
+
+function Get-TrioRoster($Info) {
+    $facts = Get-DualAuthorityFacts $Info 'server'
+    $seats = [ordered]@{}
+    foreach ($m in [regex]::Matches([string]$facts.roster, '(\d+):([^:,\s]+):(up|down)')) { $seats[$m.Groups[1].Value] = "$($m.Groups[2].Value):$($m.Groups[3].Value)" }
+    return [ordered]@{ facts = $facts; seats = $seats }
+}
+
+function Test-TrioSeatUp($Info, [string]$Guest) {
+    $roster = Get-TrioRoster $Info
+    return $roster.seats["$($script:TrioSeat[$Guest])"] -ceq "$($script:TrioPlayer[$Guest]):up"
+}
+
+function Wait-TrioSeat($Info, [string]$Guest, [int]$TimeoutSeconds = 150) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if (Test-TrioSeatUp $Info $Guest) { return $true }
+        if (!(Get-DualProcess $Info $Guest)) { throw "$Guest exited while joining." }
+        Start-Sleep -Milliseconds 700
+    }
+    throw "Timed out after $TimeoutSeconds s waiting for $Guest at seat $($script:TrioSeat[$Guest]) (roster=$((Get-TrioRoster $Info).facts.roster))."
+}
+
+function Get-TrioBuild($Info, [string]$Name) {
+    $text = Read-DualText "$(Get-DualPluginPath $Info $Name)\dual_build.lua"
+    $fields = [ordered]@{}
+    if ($text) { foreach ($m in [regex]::Matches($text, '(\w+) = "([^"]*)"')) { $fields[$m.Groups[1].Value] = $m.Groups[2].Value } }
+    return $fields
+}
+
+function Get-TrioRole($Info, [string]$Name) {
+    $text = Read-DualText "$(Get-DualPluginPath $Info $Name)\config.lua"
+    if ($text -cmatch 'config\.role = "([^"]+)"') { return $Matches[1] }
+}
+
+function Get-TrioGuestFacts($Info, [string]$Guest) {
+    $profile = Get-TrioProfile $Info $Guest
+    $probe = Read-DualFields (Read-DualText "$profile\dual-probe-state.txt")
+    $view = Get-DualViewStatus $Info $Guest
+    $row = [ordered]@{ connection = $probe.connection; seat = $probe.seat; reload = $probe.reload; build = $probe.build; reset = $probe.reset
+        readyState = Read-DualFields (Read-DualText "$profile\dual-ready-state.txt") }
+    if ($view) {
+        $row.localRoom = $view.localRoom.value; $row.viewRoom = $view.view.room; $row.viewInst = $view.view.inst; $row.alignedInst = $view.seatAlign.inst
+        $row.ownSteady = $view.ownSeat.steady; $row.ownErrNow = $view.ownSeat.errNow
+        $row.counters = Get-DualGuestCounters $view
+        $row.viewLocalForeign = $view.viewLocal.foreign; $row.viewLocalSubset = $view.viewLocal.subset; $row.viewSendRefused = $view.viewSend.refused
+    }
+    return $row
+}
+
+function Get-TrioStatus($Info, [switch]$Quick) {
+    $first = @{}
+    if (!$Quick) {
+        foreach ($name in $script:TrioNames) { $first[$name] = Get-DualInstanceStatus $Info $name }
+        # D053: poll until every running instance's heartbeat frame counter moved (5 s timeout).
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        do {
+            $pending = @($script:TrioNames | Where-Object { $first[$_].running -and $first[$_].frames -and
+                [long](Read-DualFields (Read-DualText "$($Info.Root)\$_\profile\Hades2Together\dual-heartbeat.txt")).frames -le [long]$first[$_].frames })
+            if ($pending.Count) { Start-Sleep -Milliseconds 100 }
+        } while ($pending.Count -and [DateTime]::UtcNow -lt $deadline)
+    }
+    $instances = [ordered]@{}
+    foreach ($name in $script:TrioNames) {
+        $row = Get-DualInstanceStatus $Info $name
+        if (!$Quick) {
+            $row.advancing = [bool]($row.frames -and $first[$name].frames -and [long]$row.frames -gt [long]$first[$name].frames -and $row.heartbeatAgeSeconds -le 30)
+        }
+        $row.role = Get-TrioRole $Info $name
+        $row.build = Get-TrioBuild $Info $name
+        if ($name -cne 'server') {
+            $row.expectedSeat = $script:TrioSeat[$name]
+            $row.guest = Get-TrioGuestFacts $Info $name
+            $row.latency = Get-TrioLatency $Info $name
+        }
+        $instances[$name] = $row
+    }
+    $roster = Get-TrioRoster $Info
+    $sync = Read-DualText "$(Join-Path (Get-TrioStore) 'build.json')"
+    return [ordered]@{
+        root = $Info.Root; map = $Info.Map; endpoint = $Info.Endpoint
+        lock = Get-TrioLockState (Get-TrioStore)
+        build = if ($sync) { $sync | ConvertFrom-Json } else { $null }
+        instances = $instances
+        roster = $roster.facts.roster; players = $roster.facts.players; roomSync = $roster.facts.roomSync
+        enter = $roster.facts.enter; god = $roster.facts.god
+        seatsOk = [bool]((Test-TrioSeatUp $Info 'guest1') -and (Test-TrioSeatUp $Info 'guest2') -and
+            $instances.guest1.guest.seat -ceq '1' -and $instances.guest2.guest.seat -ceq '2')
+        lockNameExists = Test-DualMutexName
+        web = Get-TrioWeb
+    }
+}
+
+# ------------------------------------------------------------- lifecycle ----
+
+# Starts what is missing and tiles all three. The server first; guest1 joins
+# before guest2 so seat numbers follow join order (Session.join). A seat is
+# reserved by name, so a restarted guest takes its old seat back; after a
+# server restart both guests rejoin from scratch (in order).
+function Start-Trio($Info) {
+    if ($Info.Map -cnotin $script:DualSafeRooms) { throw "The trio package starts in $($Info.Map); prepare again (safe room: $($script:DualSafeRooms -join ', '))." }
+    $ours = @($script:TrioNames | ForEach-Object { Get-DualProcess $Info $_ } | Where-Object { $_ } | ForEach-Object { $_.Id })
+    $foreign = @(Get-Process Hades2 -ErrorAction SilentlyContinue | Where-Object { $ours -notcontains $_.Id })
+    if ($foreign.Count) { throw "Another Hades II is running (PID $($foreign.Id -join ', ')): close it (dual stop) first." }
+    if (!(Get-Process steam -ErrorAction SilentlyContinue)) { throw 'Start the Steam client first: without it Hades II relaunches itself through Steam from the install directory.' }
+    $os = Get-CimInstance Win32_OperatingSystem
+    $memory = [ordered]@{ freeMB = [int]($os.FreePhysicalMemory / 1024); totalMB = [int]($os.TotalVisibleMemorySize / 1024) }
+    $started = @()
+    $tiles = Get-TrioLayout
+    # A process whose game thread stopped (a stock script error dialog, a hang) keeps running
+    # but its heartbeat (H2T-DualProbe, every frame batch) goes stale: restart it like a crash.
+    foreach ($name in $script:TrioNames) {
+        $process = Get-DualProcess $Info $name
+        if (!$process) { continue }
+        $age = (Get-DualInstanceStatus $Info $name).heartbeatAgeSeconds
+        if ($null -ne $age -and $age -gt 20) {
+            $process.Kill(); $null = $process.WaitForExit(10000)
+            $started += "killed-stale:$name=$($process.Id) heartbeatAge=$age"
+        }
+    }
+    $serverUp = [bool](Get-DualProcess $Info 'server')
+    if (!$serverUp) {
+        # Guests of an old server hold seats it no longer knows: restart them in order.
+        foreach ($guest in $script:TrioGuests) {
+            $process = Get-DualProcess $Info $guest
+            if ($process) { $process.Kill(); $null = $process.WaitForExit(10000); $started += "stopped:$guest=$($process.Id)" }
+        }
+        $started += (Start-DualInstance $Info 'server' $tiles.server)
+    }
+    foreach ($guest in $script:TrioGuests) {
+        $null = Start-TrioProxy $Info $guest
+        if (!(Get-DualProcess $Info $guest)) {
+            $started += (Start-DualInstance $Info $guest $tiles[$guest])
+            $null = Wait-TrioSeat $Info $guest
+        }
+    }
+    $web = Start-TrioWeb $Info
+    Write-TrioEvent $Info "start freeMB=$($memory.freeMB) started=$(@($started | ForEach-Object { if ($_ -is [string]) { $_ } else { "$($_.name)=$($_.pid)" } }) -join ',')"
+    return [ordered]@{ state = 'running'; memoryBefore = $memory; started = $started; web = $web; tiles = Set-TrioTiles $Info }
+}
+
+function Stop-Trio($Info) {
+    $stopped = @()
+    foreach ($name in @('guest2', 'guest1', 'server')) {
+        $process = Get-DualProcess $Info $name
+        if ($process) {
+            $process.Kill()
+            if (!$process.WaitForExit(10000)) { throw "Cannot confirm exit of $name PID $($process.Id)." }
+            $stopped += "$name=$($process.Id)"
+        }
+    }
+    foreach ($guest in $script:TrioGuests) { $relay = Stop-TrioProxy $Info $guest; if ($relay) { $stopped += "latency-$guest=$relay" } }
+    Write-TrioEvent $Info "stop $($stopped -join ' ')"
+    return [ordered]@{ state = 'stopped'; stopped = $stopped; remaining = @(Get-Process Hades2 -ErrorAction SilentlyContinue | ForEach-Object Id) }
+}
+
+# All three run and update (heartbeat at most 20 s old; a stock script error dialog
+# leaves the process alive with its game thread stopped).
+function Test-TrioRunning($Info) {
+    foreach ($name in $script:TrioNames) {
+        if (!(Get-DualProcess $Info $name)) { return $false }
+        $age = (Get-DualInstanceStatus $Info $name).heartbeatAgeSeconds
+        if ($null -ne $age -and $age -gt 20) { return $false }
+    }
+    return $true
+}
+
+# Hot reload of the three plugins from this checkout (src/ and the probes).
+function Invoke-TrioReload($Info) {
+    $repo = Get-TrioRepo
+    $build = Get-DualBuild $repo
+    $git = Get-TrioGitFacts $repo
+    $port = [int]($Info.Endpoint -split ':')[1]
+    $before = [ordered]@{
+        server = (Read-DualFields ((Read-DualText "$(Get-TrioProfile $Info 'server')\dual-fingerprint.txt") -replace '\Afp ', ''))
+    }
+    foreach ($guest in $script:TrioGuests) { $before[$guest] = Read-DualFields (Read-DualText "$(Get-TrioProfile $Info $guest)\dual-probe-state.txt") }
+    $offsets = @{}
+    foreach ($name in $script:TrioNames) { $offsets[$name] = Get-DualLogLength $Info $name }
+    $started = [DateTime]::UtcNow
+    $written = [ordered]@{}
+    foreach ($name in $script:TrioNames) {
+        $files = Get-DualPluginFiles $repo $name $port $true $build (Get-TrioConfig)
+        $written[$name] = @(Write-DualPluginFiles (Get-DualPluginPath $Info $name) $files)
+    }
+    [IO.File]::WriteAllText((Join-Path (Get-TrioStore) 'build.json'), ([ordered]@{ branch = $git.branch; commit = $build; repo = $repo
+        syncedAt = [DateTime]::UtcNow.ToString('o'); by = $env:H2T_TRIO_OWNER } | ConvertTo-Json -Compress))
+    $result = [ordered]@{ build = $build; branch = $git.branch; written = $written }
+    if (!(Test-TrioRunning $Info)) { $result.state = 'synced'; $result.note = 'Not all three run; the files take effect at the next start.'; return $result }
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    do {
+        Start-Sleep -Milliseconds 300
+        $after = [ordered]@{ server = (Read-DualFields ((Read-DualText "$(Get-TrioProfile $Info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')) }
+        foreach ($guest in $script:TrioGuests) { $after[$guest] = Read-DualFields (Read-DualText "$(Get-TrioProfile $Info $guest)\dual-probe-state.txt") }
+        $done = [ordered]@{
+            server = $after.server.reload -cmatch '\A\d+\z' -and $after.server.reload -ne $before.server.reload -and $after.server.build -ceq $build
+            guest1 = $after.guest1.reload -cmatch '\A\d+\z' -and $after.guest1.reload -ne $before.guest1.reload
+            guest2 = $after.guest2.reload -cmatch '\A\d+\z' -and $after.guest2.reload -ne $before.guest2.reload
+        }
+    } while ([DateTime]::UtcNow -lt $deadline -and !($done.server -and $done.guest1 -and $done.guest2))
+    $result.ms = [int]([DateTime]::UtcNow - $started).TotalMilliseconds
+    $result.reload = [ordered]@{}
+    foreach ($name in $script:TrioNames) { $result.reload[$name] = "$($before[$name].reload)->$($after[$name].reload)" }
+    $result.log = [ordered]@{}
+    foreach ($name in $script:TrioNames) { $result.log[$name] = @(Get-DualLogTail $Info $name $offsets[$name] | Select-Object -Last 6) }
+    $failed = @($result.log.Values | ForEach-Object { $_ } | Where-Object { $_ -match 'Lua load failed|rebind failed' })
+    $result.state = if (!($done.server -and $done.guest1 -and $done.guest2)) { 'timeout' } elseif ($failed.Count) { 'failed' } else { 'reloaded' }
+    Write-TrioEvent $Info "reload $($result.state) build=$build branch=$($git.branch) ms=$($result.ms)"
+    return $result
+}
+
+# Server back to the safe room (or a checkpoint); both guests follow and align.
+function Invoke-TrioReset($Info, [string]$Target, [int]$TimeoutSeconds = 150) {
+    foreach ($name in $script:TrioNames) { if (!(Get-DualProcess $Info $name)) { throw "The $name instance is not running." } }
+    $started = [DateTime]::UtcNow
+    $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $before = @{}
+    foreach ($guest in $script:TrioGuests) { $before[$guest] = Get-TrioGuestFacts $Info $guest; $null = Write-DualOwnInput $Info @() $guest }
+    $statusPath = "$(Get-TrioProfile $Info 'server')\dual-reset-status.txt"
+    Write-DualControl $Info @("reset $Target $id") 'server'
+    $deadline = $started.AddSeconds($TimeoutSeconds)
+    $status = $null
+    while ([DateTime]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 200
+        $status = Read-DualText $statusPath
+        if ($status -cmatch "\A(ready|failed) id=$id ") { break }
+    }
+    if ($status -cnotmatch "\Aready id=$id ") { throw "trio reset $Target did not get ready: $status" }
+    $serverReady = [DateTime]::UtcNow
+    $fields = Read-DualFields $status
+    $aligned = [ordered]@{}
+    foreach ($guest in $script:TrioGuests) {
+        while ([DateTime]::UtcNow -lt $deadline) {
+            $g = Get-TrioGuestFacts $Info $guest
+            if ($g.connection -ceq 'joined' -and $g.localRoom -ceq $fields.map -and $g.viewRoom -ceq $fields.map -and
+                $g.viewInst -and $g.viewInst -cne $before[$guest].viewInst -and $g.alignedInst -ceq $g.viewInst) { $aligned[$guest] = [int]([DateTime]::UtcNow - $started).TotalMilliseconds; break }
+            Start-Sleep -Milliseconds 200
+        }
+        if (!$aligned.Contains($guest)) { throw "$guest did not follow into $($fields.map) (last: $((Get-TrioGuestFacts $Info $guest) | ConvertTo-Json -Compress -Depth 4))." }
+    }
+    foreach ($guest in $script:TrioGuests) {
+        $command = Write-DualCommand $Info 'reset' $guest
+        $until = [DateTime]::UtcNow.AddSeconds(10)
+        while ([DateTime]::UtcNow -lt $until -and (Read-DualFields (Read-DualText "$(Get-TrioProfile $Info $guest)\dual-probe-state.txt")).reset -cne "$command") { Start-Sleep -Milliseconds 150 }
+        # The next view-status write after the counter reset is the baseline (written every 0.25 s).
+        $statusPath = "$(Get-TrioProfile $Info $guest)iew-status.txt"
+        $stamp = (Get-Item -LiteralPath $statusPath).LastWriteTimeUtc
+        $until = [DateTime]::UtcNow.AddSeconds(5)
+        while ([DateTime]::UtcNow -lt $until -and (Get-Item -LiteralPath $statusPath).LastWriteTimeUtc -le $stamp) { Start-Sleep -Milliseconds 50 }
+        [IO.File]::WriteAllText("$($Info.Root)\$guest-baseline.json", ((Get-DualGuestCounters (Get-DualViewStatus $Info $guest)) | ConvertTo-Json -Compress))
+    }
+    $done = [DateTime]::UtcNow
+    Write-TrioEvent $Info "reset $Target id=$id ms=$([int]($done - $started).TotalMilliseconds)"
+    return [ordered]@{ state = 'ready'; target = $Target; id = $id; map = $fields.map
+        ms = [ordered]@{ server = [int]($serverReady - $started).TotalMilliseconds; guest1 = $aligned.guest1; guest2 = $aligned.guest2; total = [int]($done - $started).TotalMilliseconds }
+        serverStatus = $status }
+}
+
+# Isolation and gate counters of both guests, deltas since the last reset (D040).
+function Get-TrioIsolation($Info) {
+    $rows = [ordered]@{}
+    foreach ($guest in $script:TrioGuests) {
+        $view = Get-DualViewStatus $Info $guest
+        if (!$view) { $rows[$guest] = $null; continue }
+        $counters = Get-DualGuestCounters $view
+        $row = [ordered]@{ counters = $counters; viewLocalForeign = $view.viewLocal.foreign; viewLocalSubset = $view.viewLocal.subset
+            viewSendRefused = $view.viewSend.refused; gateHashEqual = $view.gateHash.equal }
+        $baseline = "$($Info.Root)\$guest-baseline.json"
+        if (Test-Path -LiteralPath $baseline) {
+            $b = [IO.File]::ReadAllText($baseline) | ConvertFrom-Json
+            $delta = [ordered]@{}
+            foreach ($key in @($counters.Keys)) { $delta[$key] = $counters[$key] - [int]$b.$key }
+            $row.sinceReset = $delta
+        }
+        $rows[$guest] = $row
+    }
+    return $rows
+}
+
+function Get-TrioFingerprint($Info) {
+    $result = [ordered]@{ server = Read-DualFields ((Read-DualText "$(Get-TrioProfile $Info 'server')\dual-fingerprint.txt") -replace '\Afp ', '') }
+    foreach ($guest in $script:TrioGuests) { $result[$guest] = Get-TrioGuestFacts $Info $guest }
+    return $result
+}
+
+# ---------------------------------------------------------------- config ----
+# Configurable durations of the server (D039/D036): <store>\config.json holds
+# the test overrides on top of the package defaults (exitVoteSeconds = 1);
+# trio config set writes it and reloads (src/main.lua rereads these keys).
+$script:TrioConfigKeys = @('exitVoteSeconds', 'roomSyncTimeout')
+
+function Get-TrioConfig {
+    $path = Join-Path (Get-TrioStore) 'config.json'
+    $settings = [ordered]@{}
+    $text = Read-DualText $path
+    if ($text) { ($text | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $settings[$_.Name] = [double]$_.Value } }
+    return $settings
+}
+
+function Get-TrioConfigView($Info) {
+    $fp = Read-DualFields ((Read-DualText "$(Get-TrioProfile $Info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')
+    $staged = Read-DualText "$(Get-DualPluginPath $Info 'server')\config.lua"
+    $overrides = Get-TrioConfig
+    $rows = [ordered]@{}
+    foreach ($key in $script:TrioConfigKeys) {
+        $file = if ($staged -cmatch "(?m)^config\.$key = (\S+)") { $Matches[1] } else { 'default (src/config.lua)' }
+        $rows[$key] = [ordered]@{ effective = $fp[$key]; packageFile = $file; override = $overrides[$key] }
+    }
+    return $rows
+}
+
+# -------------------------------------------------------------------- run ----
+
+function Invoke-TrioRun([string[]]$Words) {
+    $owner = $null; $wait = 0; $command = $null; $target = 'safe'; $rest = @()
+    for ($i = 1; $i -lt $Words.Count; $i++) {
+        if ($Words[$i] -ceq '--owner' -and $i + 1 -lt $Words.Count) { $owner = $Words[++$i] }
+        elseif ($Words[$i] -ceq '--wait' -and $i + 1 -lt $Words.Count) { $wait = [int]$Words[++$i] }
+        elseif ($Words[$i] -ceq '--cmd' -and $i + 1 -lt $Words.Count) { $command = $Words[++$i] }
+        elseif ($Words[$i] -ceq '--reset' -and $i + 1 -lt $Words.Count) { $target = $Words[++$i] }
+        elseif ($Words[$i] -ceq '--') { $rest = @($Words | Select-Object -Skip ($i + 1)); break }
+        else { $rest = @($Words | Select-Object -Skip $i); break }
+    }
+    if (!$command -and $rest.Count) { $command = $rest -join ' ' }
+    if (!$owner -or !$command) { throw 'Use trio run --owner <task> [--wait <seconds>] [--reset safe|<checkpoint>] --cmd "<command line>".' }
+    if ($wait -lt 0 -or $wait -gt 7200) { throw '--wait is 0-7200 seconds.' }
+    $store = Get-TrioStore
+    $repo = Get-TrioRepo
+    $lock = Enter-TrioLock $store $owner $wait $PID $repo
+    $fake = $env:H2T_TRIO_FAKE_GAME -ceq '1'  # offline tests: no game steps (tests/trio_lock.ps1)
+    $result = [ordered]@{ owner = $owner; branch = $lock.branch; commit = $lock.commit; startedAt = $lock.startedAt }
+    $savedLock = $env:H2T_TRIO_LOCK; $savedOwner = $env:H2T_TRIO_OWNER
+    try {
+        $env:H2T_TRIO_LOCK = $lock.token; $env:H2T_TRIO_OWNER = $owner
+        if ($fake) {
+            [IO.File]::AppendAllText("$store\fake-steps.txt", "take $owner`r`n")
+        } else {
+            $info = Get-TrioInfo
+            if (!(Test-TrioRunning $info)) { $result.recover = Start-Trio $info }
+            $result.reload = Invoke-TrioReload $info
+            if ($result.reload.state -cne 'reloaded') { throw "trio reload $($result.reload.state): $($result.reload.log | ConvertTo-Json -Compress)" }
+            $r = Invoke-TrioReset $info $target
+            $result.reset = [ordered]@{ target = $target; ms = $r.ms }
+        }
+        $begin = [DateTime]::UtcNow
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command $command | Out-Host
+        $result.exitCode = $LASTEXITCODE
+        $result.commandSeconds = [Math]::Round(([DateTime]::UtcNow - $begin).TotalSeconds, 1)
+    } finally {
+        try {
+            if ($fake) { [IO.File]::AppendAllText("$store\fake-steps.txt", "release $owner`r`n") }
+            else {
+                $info = Get-TrioInfo
+                if (Test-TrioRunning $info) { $null = Invoke-TrioReset $info 'safe'; $result.released = 'reset safe' }
+                else { $result.released = 'instances not all running (no reset)' }
+            }
+        } catch { $result.releaseError = $_.Exception.Message }
+        $env:H2T_TRIO_LOCK = $savedLock; $env:H2T_TRIO_OWNER = $savedOwner
+        $null = Exit-TrioLock $store $lock.token
+    }
+    return $result
+}
+
+# ----------------------------------------------------------------- action ----
+
+function ConvertTo-TrioNumber([string]$Text, [double]$Min, [double]$Max, [string]$What) {
+    $value = 0.0
+    if (![double]::TryParse($Text, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$value) -or $value -lt $Min -or $value -gt $Max) {
+        throw "$What must be a number in [$Min, $Max]."
+    }
+    return $value
+}
+
+function Invoke-TrioAction([string[]]$Words) {
+    $op = if ($Words.Count) { $Words[0] } else { 'help' }
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    switch -CaseSensitive ($op) {
+        'run' { return Invoke-TrioRun $Words }
+        'wait' { return Invoke-TrioWait $Words }
+        'env' {
+            # trio env kill-all: the server's stock kill of the room's enemies (CLI pre-state, D035).
+            if ($Words.Count -eq 2 -and $Words[1] -ceq 'clear') {
+                # Pre-state "cleared" (D035): the stock kill of every wave until the encounter completes.
+                $info = Get-TrioInfo
+                $begin = [DateTime]::UtcNow
+                $deadline = $begin.AddSeconds(60)
+                $kills = 0
+                while ([DateTime]::UtcNow -lt $deadline) {
+                    $fp = Read-DualFields ((Read-DualText "$(Get-TrioProfile $info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')
+                    if ($fp.encounterDone -ceq 'true') { return [ordered]@{ cleared = $true; killAll = $kills; ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds; room = $fp.room } }
+                    $path = "$(Get-TrioProfile $info 'server')\commands.txt"
+                    $stream = [IO.File]::Open($path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+                    try { $bytes = [Text.Encoding]::ASCII.GetBytes("env kill-all`n"); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+                    $kills++
+                    # Next wave or completion: poll the fingerprint (written every 0.5 s) for up to 2 s.
+                    $until = [DateTime]::UtcNow.AddSeconds(2)
+                    $enemies = $fp.enemies
+                    do {
+                        Start-Sleep -Milliseconds 100
+                        $now = Read-DualFields ((Read-DualText "$(Get-TrioProfile $info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')
+                    } while ([DateTime]::UtcNow -lt $until -and $now.encounterDone -cne 'true' -and $now.enemies -eq $enemies)
+                }
+                throw "trio env clear: encounter not completed after 60 s and $kills kill-all (room=$($fp.room) enemies=$($fp.enemies))."
+            }
+            if ($Words.Count -ne 2 -or $Words[1] -cne 'kill-all') { throw 'Use trio env kill-all | trio env clear.' }
+            # The console takes no request token on this line: queue it; trio wait cleared reads the result.
+            $path = "$(Get-TrioProfile (Get-TrioInfo) 'server')\commands.txt"
+            $stream = [IO.File]::Open($path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+            try { $bytes = [Text.Encoding]::ASCII.GetBytes("env kill-all`n"); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+            return [ordered]@{ queued = 'env kill-all'; next = 'trio wait cleared' }
+        }
+        'door' {
+            # trio door <map>: D039 test preparation, the room behind every offered exit door of the
+            # current room (as enter prepares it); a vote's go or timeout then moves through a real door.
+            if ($Words.Count -ne 2 -or $Words[1] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw 'Use trio door <map>.' }
+            $info = Get-TrioInfo
+            $path = "$(Get-TrioProfile $info 'server')\dual-door-status.txt"
+            Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
+            Write-DualControl $info @("door $($Words[1])") 'server'
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            while ([DateTime]::UtcNow -lt $deadline -and !(Test-Path -LiteralPath $path)) { Start-Sleep -Milliseconds 50 }
+            $line = Read-DualText $path
+            if ($line -cnotmatch 'doors=\d') { throw "trio door: $line" }
+            return [ordered]@{ door = $line }
+        }
+        'reward' {
+            # trio reward list|take|choose <seat> [rewardId|option]: the server's reward commands (docs/room-rewards.md).
+            if ($Words.Count -notin 3, 4 -or $Words[1] -cnotin 'list', 'take', 'choose' -or $Words[2] -cnotin '1', '2' -or
+                ($Words[1] -cne 'list' -and ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,128}\z'))) { throw 'Use trio reward list <1|2> | take <1|2> <rewardId> | choose <1|2> <option>.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 15000
+            if (!$reply.ok) { throw "trio reward: $($reply.header) $($reply.rows -join '; ')" }
+            return $reply
+        }
+        'moves' {
+            # trio moves <1|2|all> [count]: latency probe, the same script on each seat's own-seat path:
+            # count moves from rest (0.4 s, alternating right/left) with 1.2 s rests, so client/own_seat.lua
+            # measures input -> local picture / ack / authority movement for every move.
+            if ($Words.Count -notin 2, 3 -or $Words[1] -cnotin '1', '2', 'all' -or ($Words.Count -eq 3 -and $Words[2] -cnotmatch '\A([1-9]|[1-3][0-9]|40)\z')) { throw 'Use trio moves <1|2|all> [count 1-40].' }
+            $count = if ($Words.Count -eq 3) { [int]$Words[2] } else { 10 }
+            $segments = @()
+            for ($i = 0; $i -lt $count; $i++) { $segments += "$(if ($i % 2) { -1 } else { 1 }) 0 0 0.4"; $segments += '0 0 0 1.2' }
+            $info = Get-TrioInfo
+            $guests = if ($Words[1] -ceq 'all') { $script:TrioGuests } else { @("guest$($Words[1])") }
+            $ids = [ordered]@{}
+            foreach ($guest in $guests) { $ids[$guest] = Write-DualOwnInput $info $segments $guest }
+            # Return once each guest runs the new script (so a following wait idle sees it end, D053).
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            foreach ($guest in $guests) {
+                while ([DateTime]::UtcNow -lt $deadline -and (Get-DualViewStatus $info $guest).ownInput.run -cne "$($ids[$guest])") { Start-Sleep -Milliseconds 50 }
+                if ((Get-DualViewStatus $info $guest).ownInput.run -cne "$($ids[$guest])") { throw "$guest did not pick up the move script within 5 s." }
+            }
+            return [ordered]@{ moves = $count; seconds = [Math]::Round($count * 1.6, 1); ownScripts = $ids; next = "trio wait idle <seat>" }
+        }
+        'exit' {
+            # trio exit <1|2> start|confirm|cancel [door]: that seat's guest Client:exitVote (guest-probe.lua), both seats alike.
+            if ($Words.Count -notin 3, 4 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotin 'start', 'confirm', 'cancel' -or
+                ($Words.Count -eq 4 -and $Words[3] -cnotmatch '\A\d{1,12}\z')) { throw 'Use trio exit <1|2> start|confirm|cancel [door].' }
+            $profile = Get-TrioProfile (Get-TrioInfo) "guest$($Words[1])"
+            $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            $line = "$id $($Words[2])" + $(if ($Words.Count -eq 4) { " $($Words[3])" } else { '' })
+            [IO.File]::WriteAllText("$profile\exit-vote.txt", "$line`n")
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            while ([DateTime]::UtcNow -lt $deadline) {
+                $reply = Read-DualText "$profile\exit-vote-reply.txt"
+                if ($reply -and $reply.StartsWith("$id ")) {
+                    if ($reply -cmatch "\A$id err ") { throw "trio exit: $reply" }
+                    return [ordered]@{ seat = [int]$Words[1]; reply = $reply }
+                }
+                Start-Sleep -Milliseconds 50
+            }
+            throw "trio exit: no reply from guest$($Words[1]) within 5 s."
+        }
+        'config' {
+            if ($Words.Count -eq 1) { return Get-TrioConfigView (Get-TrioInfo) }
+            if ($Words.Count -lt 4 -or $Words[1] -cne 'set' -or $Words[2] -cnotin $script:TrioConfigKeys) { throw "Use trio config | trio config set <$($script:TrioConfigKeys -join '|')> <seconds> [--owner <task>]." }
+            $value = ConvertTo-TrioNumber $Words[3] 0.1 600 $Words[2]
+            $store = Get-TrioStore
+            $path = Join-Path $store 'config.json'
+            $before = Read-DualText $path
+            $settings = Get-TrioConfig
+            $settings[$Words[2]] = $value
+            [IO.File]::WriteAllText($path, ($settings | ConvertTo-Json -Compress))
+            # Same backend as reload (and its lock): the staged config.lua changes, main.lua rereads it.
+            try { $reload = Invoke-TrioAction (@('reload') + @($Words | Select-Object -Skip 4)) }
+            catch { if ($before) { [IO.File]::WriteAllText($path, $before) } else { Remove-Item -LiteralPath $path }; throw }
+            return [ordered]@{ set = "$($Words[2])=$value"; reload = $reload.state; config = Get-TrioConfigView (Get-TrioInfo) }
+        }
+        'lock' { return Get-TrioLockState (Get-TrioStore) }
+        'prepare' {
+            if ($Words.Count -gt 2) { throw 'Use trio prepare [Setup.exe].' }
+            $setup = if ($Words.Count -eq 2) { $Words[1] } else { $env:H2T_DUAL_SETUP }
+            if (!$setup) { throw 'Use trio prepare <Hades2Together-Setup.exe> or set H2T_DUAL_SETUP.' }
+            $store = [IO.Directory]::CreateDirectory((Get-TrioStore)).FullName
+            $root = "$store\package"
+            if (Test-Path -LiteralPath "$root\trio.json") {
+                $old = Get-TrioInfo
+                foreach ($name in $script:TrioNames) { if (Get-DualProcess $old $name) { throw 'Stop the running trio first (trio stop).' } }
+            }
+            # The package junctions Content into the install: never delete it recursively, retire it by rename.
+            if (Test-Path -LiteralPath $root) { Rename-Item -LiteralPath $root -NewName "retired-$([DateTime]::Now.ToString('yyyyMMdd-HHmmss'))" }
+            $arguments = @{ Out = $root; SetupExe = $setup; Topology = 'trio' }
+            if ($env:H2T_STAGE_GAME_ROOT) { $arguments.GameRoot = $env:H2T_STAGE_GAME_ROOT }
+            return & "$PSScriptRoot/../dual/prepare.ps1" @arguments
+        }
+        { $_ -cin 'start', 'recover' } {
+            if ($Words.Count -ne 1) { throw "Use trio $op." }
+            return Start-Trio (Get-TrioInfo)
+        }
+        'stop' { return Stop-Trio (Get-TrioInfo) }
+        { $_ -cin 'status', 'attach' } {
+            # attach: the same readback; the resident instances are found by their recorded PIDs.
+            $info = Get-TrioInfo
+            $status = Get-TrioStatus $info
+            if ($op -ceq 'attach') { $status.tiles = (Get-TrioLayout) }
+            return $status
+        }
+        'tile' {
+            # Window placement and passthrough of the running three (after a manual move).
+            return Set-TrioTiles (Get-TrioInfo)
+        }
+        'reload' {
+            # D051: a hot reload needs the lock. Inside trio run it holds it; otherwise
+            # --owner takes it for the calling shell (the parent of this process) until
+            # trio release or until that shell ends (stale, reclaimed by the next taker).
+            $owner = $null; $wait = 0
+            for ($i = 1; $i -lt $Words.Count; $i++) {
+                if ($Words[$i] -ceq '--owner' -and $i + 1 -lt $Words.Count) { $owner = $Words[++$i] }
+                elseif ($Words[$i] -ceq '--wait' -and $i + 1 -lt $Words.Count) { $wait = [int]$Words[++$i] }
+                else { throw 'Use trio reload [--owner <task> [--wait <seconds>]] (inside trio run: no options).' }
+            }
+            $store = Get-TrioStore
+            $taken = $null
+            if (!(Test-TrioLockToken $store $env:H2T_TRIO_LOCK)) {
+                if (!$owner) { $null = Assert-TrioLock $store }
+                $parent = [int](Get-CimInstance Win32_Process -Filter "ProcessId = $PID").ParentProcessId
+                $current = Read-TrioLockFile (Get-TrioLockPath $store)
+                # The same owner reloading again from the same shell keeps its hold.
+                if ($current -and $current.owner -ceq $owner -and [int]$current.pid -eq $parent -and (Test-TrioHolderAlive $current)) { $taken = $current }
+                else { $taken = Enter-TrioLock $store $owner $wait $parent (Get-TrioRepo) }
+            }
+            if ($env:H2T_TRIO_FAKE_GAME -ceq '1') {
+                # Offline tests (tests/trio_lock.ps1): no game, the reload just takes time.
+                [IO.File]::AppendAllText("$store\fake-steps.txt", "reload $owner $PID`r`n")
+                Start-Sleep -Milliseconds ([int]$env:H2T_TRIO_FAKE_RELOAD_MS)
+                $result = [ordered]@{ state = 'fake' }
+            } else { $result = Invoke-TrioReload (Get-TrioInfo) }
+            if ($taken) { $result.lock = [ordered]@{ owner = $taken.owner; holderPid = $taken.pid; release = "trio release --owner $($taken.owner)" } }
+            return $result
+        }
+        'release' {
+            # Ends a hold taken by trio reload --owner (trio run releases by itself).
+            if ($Words.Count -ne 3 -or $Words[1] -cne '--owner') { throw 'Use trio release --owner <task>.' }
+            $store = Get-TrioStore
+            $lock = Read-TrioLockFile (Get-TrioLockPath $store)
+            if (!$lock) { return [ordered]@{ released = $false; reason = 'not held' } }
+            if ($lock.owner -cne $Words[2]) { throw "trio is held by $($lock.owner), not $($Words[2])." }
+            return [ordered]@{ released = (Exit-TrioLock $store $lock.token); owner = $lock.owner }
+        }
+        'reset' {
+            if ($Words.Count -gt 2 -or ($Words.Count -eq 2 -and $Words[1] -cnotmatch '\A[A-Za-z0-9_]{1,40}\z')) { throw 'Use trio reset [safe|<checkpoint>].' }
+            return Invoke-TrioReset (Get-TrioInfo) $(if ($Words.Count -eq 2) { $Words[1] } else { 'safe' })
+        }
+        'checkpoint' {
+            if ($Words.Count -ne 3 -or $Words[1] -cne 'save' -or $Words[2] -cnotmatch '\A[A-Za-z0-9_]{1,40}\z' -or $Words[2] -ceq 'safe') { throw 'Use trio checkpoint save <name>.' }
+            $info = Get-TrioInfo
+            $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            $path = "$(Get-TrioProfile $info 'server')\dual-checkpoint-status.txt"
+            Write-DualControl $info @("checkpoint save $($Words[2]) $id") 'server'
+            $deadline = [DateTime]::UtcNow.AddSeconds(10)
+            while ([DateTime]::UtcNow -lt $deadline) {
+                Start-Sleep -Milliseconds 200
+                $line = Read-DualText $path
+                if ($line -cmatch "\A(saved|failed) id=$id ") { return [ordered]@{ checkpoint = $line } }
+            }
+            throw 'The server did not answer the checkpoint request within 10 s.'
+        }
+        'enter' {
+            if ($Words.Count -notin 2, 3 -or $Words[1] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw 'Use trio enter <map> [timeoutSeconds].' }
+            $timeout = 90
+            if ($Words.Count -eq 3 -and (![int]::TryParse($Words[2], [ref]$timeout) -or $timeout -lt 5 -or $timeout -gt 600)) { throw 'timeoutSeconds must be 5-600.' }
+            $info = Get-TrioInfo
+            foreach ($name in $script:TrioNames) { if (!(Get-DualProcess $info $name)) { throw "The $name instance is not running." } }
+            foreach ($guest in $script:TrioGuests) { $null = Wait-TrioSeat $info $guest $timeout }
+            $statusPath = "$(Get-TrioProfile $info 'server')\dual-enter-status.txt"
+            Remove-Item -LiteralPath $statusPath -ErrorAction SilentlyContinue
+            $requested = [DateTime]::UtcNow
+            Write-DualControl $info @("enter $($Words[1])") 'server'
+            $deadline = $requested.AddSeconds($timeout)
+            $line = $null
+            while ([DateTime]::UtcNow -lt $deadline) {
+                $line = Read-DualText $statusPath
+                if ($line -cmatch '\A(loaded|failed) ') { break }
+                Start-Sleep -Milliseconds 300
+            }
+            if ($line -cnotmatch '\Aloaded ') { throw "trio enter failed: $line" }
+            # Both guests follow on their own (Gate.follow) and report roomReady to the barrier.
+            $follow = [ordered]@{}
+            foreach ($guest in $script:TrioGuests) {
+                while ([DateTime]::UtcNow -lt $deadline) {
+                    $g = Get-TrioGuestFacts $info $guest
+                    if ($g.localRoom -ceq $Words[1] -and $g.viewRoom -ceq $Words[1] -and $g.alignedInst -and $g.alignedInst -ceq $g.viewInst) { break }
+                    Start-Sleep -Milliseconds 250
+                }
+                $follow[$guest] = [ordered]@{ localRoom = $g.localRoom; viewRoom = $g.viewRoom; alignedInst = $g.alignedInst; ready = $g.readyState
+                    followedMs = [int]([DateTime]::UtcNow - $requested).TotalMilliseconds }
+            }
+            $facts = Get-DualAuthorityFacts $info 'server'
+            return [ordered]@{ enter = $line; roomSync = $facts.roomSync; follow = $follow; roster = $facts.roster }
+        }
+        'input' {
+            # trio input <seat> <x> <y> [seconds] [Attack1|Attack2] [aim <degrees>]: that seat's guest own-seat script.
+            $aim = ''
+            if ($Words.Count -ge 6 -and $Words[$Words.Count - 2] -ceq 'aim') {
+                $aim = ' ' + (ConvertTo-TrioNumber $Words[$Words.Count - 1] -360 360 'aim').ToString($inv)
+                $Words = @($Words | Select-Object -First ($Words.Count - 2))
+            }
+            if ($Words.Count -notin 4, 5, 6 -or $Words[1] -cnotin '1', '2') { throw 'Use trio input <seat 1|2> <x> <y> [seconds] [Attack1|Attack2] [aim <degrees>].' }
+            if ($Words.Count -eq 6 -and $Words[5] -cnotin 'Attack1', 'Attack2') { throw 'The optional button is Attack1 or Attack2.' }
+            $x = ConvertTo-TrioNumber $Words[2] -1 1 'moveX'; $y = ConvertTo-TrioNumber $Words[3] -1 1 'moveY'
+            $seconds = if ($Words.Count -ge 5) { ConvertTo-TrioNumber $Words[4] 0.01 5 'seconds' } else { 0.6 }
+            $buttons = if ($Words.Count -eq 6) { @{ Attack1 = 1; Attack2 = 2 }[$Words[5]] } else { 0 }
+            $guest = "guest$($Words[1])"
+            $segment = '{0} {1} {2} {3}{4}' -f $x.ToString($inv), $y.ToString($inv), $buttons, $seconds.ToString($inv), $aim
+            return [ordered]@{ seat = [int]$Words[1]; guest = $guest; queued = $segment; ownScript = (Write-DualOwnInput (Get-TrioInfo) @($segment) $guest) }
+        }
+        'god' {
+            if ($Words.Count -ne 3 -or $Words[1] -cnotmatch '\A(all|[12])\z' -or $Words[2] -cnotin 'on', 'off', 'lock') { throw 'Use trio god <1|2|all> on|off|lock.' }
+            $info = Get-TrioInfo
+            Write-DualControl $info @("god $($Words[1]) $($Words[2])") 'server'
+            # D053: poll the god status line until every addressed seat shows the mode.
+            $seats = if ($Words[1] -ceq 'all') { @(1, 2) } else { @([int]$Words[1]) }
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            do {
+                $god = (Get-DualAuthorityFacts $info 'server').god
+                $done = @($seats | Where-Object { [string]$god -cnotmatch "seat$($_)=$($Words[2]):" }).Count -eq 0
+                if (!$done) { Start-Sleep -Milliseconds 100 }
+            } while (!$done -and [DateTime]::UtcNow -lt $deadline)
+            if (!$done) { throw "trio god: the server did not report $($Words[2]) for seats $($seats -join ',') within 5 s (god=$god)." }
+            return [ordered]@{ queued = "god $($Words[1]) $($Words[2])"; god = $god }
+        }
+        'hurt' {
+            if ($Words.Count -ne 3 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotmatch '\A[1-9][0-9]{0,2}\z') { throw 'Use trio hurt <1|2> <amount 1-999>.' }
+            $info = Get-TrioInfo
+            $path = "$(Get-TrioProfile $info 'server')\dual-hurt-status.txt"
+            $before = if (Test-Path -LiteralPath $path) { (Get-Item -LiteralPath $path).LastWriteTimeUtc } else { [DateTime]::MinValue }
+            Write-DualControl $info @("hurt $($Words[1]) $($Words[2])") 'server'
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            while ([DateTime]::UtcNow -lt $deadline -and !((Test-Path -LiteralPath $path) -and (Get-Item -LiteralPath $path).LastWriteTimeUtc -gt $before)) { Start-Sleep -Milliseconds 50 }
+            return [ordered]@{ queued = "hurt $($Words[1]) $($Words[2])"; result = Read-DualText $path }
+        }
+        'latency' {
+            # trio latency <1|2|all> <rttMs> [jitterMs]: each guest has its own relay.
+            if ($Words.Count -notin 3, 4 -or $Words[1] -cnotin '1', '2', 'all') { throw 'Use trio latency <1|2|all> <rttMs 0-2000> [jitterMs <= rtt].' }
+            $rtt = ConvertTo-TrioNumber $Words[2] 0 2000 'rttMs'
+            $jitter = if ($Words.Count -eq 4) { ConvertTo-TrioNumber $Words[3] 0 $rtt 'jitterMs' } else { 0.0 }
+            $info = Get-TrioInfo
+            $line = '{0} {1}' -f $rtt.ToString($inv), $jitter.ToString($inv)
+            $guests = if ($Words[1] -ceq 'all') { $script:TrioGuests } else { @("guest$($Words[1])") }
+            foreach ($guest in $guests) { [IO.File]::WriteAllText("$($info.Root)\latency-$guest.txt", "$line`n") }
+            $rows = [ordered]@{}
+            foreach ($guest in $guests) {
+                # D053: poll the relay state until it reports the new setting (5 s timeout).
+                $deadline = [DateTime]::UtcNow.AddSeconds(5)
+                do {
+                    $state = Read-DualFields (Read-DualText "$($info.Root)\latency-$guest-state.txt")
+                    $ok = $state.rttMs -eq $rtt.ToString($inv) -and $state.jitterMs -eq $jitter.ToString($inv)
+                    if (!$ok) { Start-Sleep -Milliseconds 100 }
+                } while (!$ok -and [DateTime]::UtcNow -lt $deadline)
+                $rows[$guest] = [ordered]@{ relay = $state; applied = ($state.rttMs -eq $rtt.ToString($inv) -and $state.jitterMs -eq $jitter.ToString($inv)) }
+            }
+            return [ordered]@{ latency = $line; guests = $rows }
+        }
+        'ready' {
+            if ($Words.Count -lt 3 -or $Words[1] -cnotin '1', '2') { throw 'Use trio ready <1|2> normal|drop|delay <seconds>.' }
+            $mode = ($Words | Select-Object -Skip 2) -join ' '
+            if ($mode -cnotmatch '\A(normal|drop|delay \d{1,3}(\.\d+)?)\z') { throw 'Use trio ready <1|2> normal|drop|delay <seconds>.' }
+            [IO.File]::WriteAllText("$(Get-TrioProfile (Get-TrioInfo) "guest$($Words[1])")\dual-ready-mode.txt", "$mode`n")
+            return [ordered]@{ seat = [int]$Words[1]; readyMode = $mode }
+        }
+        'mouse' {
+            if (!($Words.Count -eq 1 -or ($Words.Count -eq 3 -and $Words[1] -ceq 'passthrough' -and $Words[2] -cin 'on', 'off'))) { throw 'Use trio mouse [passthrough on|off].' }
+            $info = Get-TrioInfo
+            $rows = [ordered]@{}
+            foreach ($name in $script:TrioNames) {
+                $window = Get-TrioGameWindow $info $name
+                if (!$window) { $rows[$name] = 'no game window'; continue }
+                $rows[$name] = if ($Words.Count -eq 3) { Set-DualMousePassthrough $window.Handle ($Words[2] -ceq 'on') } else { Get-DualMouseState $window.Handle }
+            }
+            return $rows
+        }
+        'fingerprint' { return Get-TrioFingerprint (Get-TrioInfo) }
+        'isolation' { return Get-TrioIsolation (Get-TrioInfo) }
+        'bots' {
+            . "$PSScriptRoot/../bots/bots.ps1"
+            $env:H2T_BOTS_PACKAGE = 'trio'
+            try { return Invoke-BotsAction @($Words | Select-Object -Skip 1) } finally { $env:H2T_BOTS_PACKAGE = $null }
+        }
+        'parity' {
+            # Read-only: the per-seat comparison table (tools/trio/parity.py).
+            $info = Get-TrioInfo
+            $python = (Get-Command python.exe -ErrorAction Stop).Source
+            $argList = @("$PSScriptRoot/parity.py", '--root', $info.Root)
+            if ($Words.Count -ge 2) { $argList += @('--out', $Words[1]) }
+            $out = & $python @argList
+            if ($LASTEXITCODE -ne 0) { throw ($out -join "`n") }
+            return (($out -join "`n") | ConvertFrom-Json)
+        }
+        'record' {
+            . "$PSScriptRoot/../media/record.ps1"
+            $info = Get-TrioInfo
+            $state = Join-Path (Get-RecordStore) 'record-state.json'
+            if ($Words.Count -ge 2 -and $Words[1] -ceq 'start') {
+                if ($Words.Count -ne 3 -or $Words[2] -cnotmatch '\A[A-Za-z0-9_-]{1,40}\z') { throw 'Use trio record start <label> | trio record stop.' }
+                $argList = @('start', '--state', $state, '--label', $Words[2], '--layout', 'trio', '--out', (Join-Path (Get-RecordStore) 'recordings'))
+                foreach ($pair in @(@('authority', 'server'), @('guest', 'guest1'), @('guest2', 'guest2'))) {
+                    $process = Get-DualProcess $info $pair[1]
+                    if ($process) { $argList += @("--$($pair[0])-pid", "$($process.Id)") }
+                }
+                return Invoke-RecordPython $argList
+            }
+            if ($Words.Count -eq 2 -and $Words[1] -ceq 'stop') { return Invoke-RecordPython @('stop', '--state', $state) }
+            throw 'Use trio record start <label> | trio record stop.'
+        }
+        default {
+            return [ordered]@{ usage = 'trio run --owner <task> [--wait s] [--reset safe|<cp>] --cmd "<command>" | status | attach | lock | fingerprint | isolation | parity [out.md] | tile ' +
+                '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | reset [safe|<cp>] | checkpoint save <name> | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2] [aim <deg>] ' +
+                '| god <1|2|all> on|off|lock | hurt <1|2> <n> | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
+        }
+    }
+}

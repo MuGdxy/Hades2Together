@@ -15,6 +15,11 @@ return {
   maxPlayers = 4,
   hpPerExtraPlayer = 0.75,
   lootPolicy = "round_robin",
+  -- D039: seconds an exit vote waits for every seat before it times out
+  -- (authority; a reload applies it to votes started afterwards).
+  exitVoteSeconds = 30,
+  -- D036: seconds the room-entry barrier waits for every seat's roomReady.
+  roomSyncTimeout = 30,
   devPort = 27779,
   -- Seat context (D047, hack/seat_context.lua): "off" | "on". Authority only;
   -- h2t.ps1 seatctx on|off switches it at run time.

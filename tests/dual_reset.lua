@@ -177,6 +177,43 @@ end
 -- The stored checkpoint itself never changes.
 eq(state.checkpoints.cleared.run.CurrentRoom.Encounter.Completed, nil)
 
+-- The run ended in the hub (the stock hero died): stock DeathAreaRoomTransition set
+-- CurrentHubRoom (Hub_Main data has no Kills), PreviousDeathAreaRoom and
+-- BlockGameplayTimer. reset safe must leave the same session globals as a cold
+-- /DirectLoad boot, so the stock Kill (CombatLogic.lua: local currentRoom =
+-- CurrentHubRoom or CurrentRun.CurrentRoom; currentRoom.Kills[name] = ...) counts
+-- into the new run's room again instead of erroring.
+do
+  local options = {}
+  function g.SetConfigOption(args) options[args.Name] = args.Value end
+  local stockStartNewGame = g.StartNewGame
+  function g.StartNewGame(map)
+    stockStartNewGame(map)
+    g.CurrentRun.CurrentRoom.Kills = {} -- stock StartNewRun (RunLogic.lua: room.Kills = room.Kills or {})
+  end
+  local function stockKill(name)
+    local currentRoom = g.CurrentHubRoom or g.CurrentRun.CurrentRoom
+    currentRoom.Kills[name] = (currentRoom.Kills[name] or 0) + 1
+  end
+  g.CurrentHubRoom = { Name = "Hub_Main" }
+  g.PreviousDeathAreaRoom = { Name = "Hub_PreRun" }
+  options.BlockGameplayTimer = true
+  assert(not pcall(stockKill, "Brawler"), "the stock Kill errors while the hub room is current")
+  req = assert(Reset.request(state, g, game, "safe", "hub", 1200))
+  eq(g.CurrentHubRoom, nil, "no hub room after reset safe (cold boot)")
+  eq(g.PreviousDeathAreaRoom, nil, "no previous death area room")
+  eq(options.BlockGameplayTimer, false, "gameplay timer unblocked as at a run start")
+  eq(g.CurrentRun.CurrentRoom.Name, "F_Reprieve01")
+  local ok, err = pcall(stockKill, "Brawler")
+  assert(ok, "stock Kill after reset safe from the hub: " .. tostring(err))
+  eq(g.CurrentRun.CurrentRoom.Kills.Brawler, 1)
+  barrier(1201)
+  roomId = roomId + 1
+  Reset.update(state, g, game, snapshot(), 1202)
+  eq(req.stage, "ready")
+  g.StartNewGame = stockStartNewGame
+end
+
 -- Failures.
 eq(select(2, Reset.request(state, g, game, "missing", "20", 900)), "no checkpoint missing")
 req = assert(Reset.request(state, g, game, "safe", "21", 1000))
