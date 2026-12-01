@@ -252,6 +252,44 @@ local reply = console("seatctx on req=t1")
 assert(reply:match("^OK seatctx on req=t1\n"), reply)
 assert(reply:find("seatContext mode=on installed=true detect=getinfo representative=lowest-live repSeat=1", 1, true), reply)
 assert(stock.resume ~= retail.resume and stock.Damage ~= h2t.Damage, "on: wrappers installed")
+
+-- 2a. Regression (live p1 run 2, 2026-12-01 22:35:55): a guest hero table
+-- without the retail per-hero setup. Forced to be "the hero", retail
+-- CheckOnDamagedPowers fails exactly as the engine reported...
+local savedCache = guest.HeroTraitValuesCache.AddSummonWeaponsToTraits
+guest.HeroTraitValuesCache.AddSummonWeaponsToTraits = nil
+local raw = Ctx.new()
+local okRaw, errRaw = pcall(Ctx.scoped, raw, run, guest, function(...) return select(2, assert(xpcall(stock.CheckOnDamagedPowers, debug.traceback, ...))) end, brawler(), guest,
+  { SourceWeapon = "WeaponStaffSwing", SourceProjectile = "ProjectileStaffSwing1", DamageAmount = 1, ProjectileId = 999, AttackerTable = guest, AttackerId = guest.ObjectId })
+eq(okRaw, false, "unprepared guest as the hero: retail error")
+-- (the game's Lua 5.2 says "bad argument #1 to 'ipairs'"; luatex's 5.3 indexes nil in the same loop)
+assert(tostring(errRaw):find("PowersLogic.lua:136", 1, true), tostring(errRaw))
+eq(stock.CurrentRun.Hero, host, "restored after the forced error")
+-- ... while the product never switches to it: the seat is listed notReady,
+-- its hits take today's path (seat_scope still serves it) and nothing errors.
+game:RefreshSeatContext()
+local seatsRow = Ctx.lines(s)[3]
+assert(seatsRow:find("seats=1:40000 ", 1, true) and seatsRow:find("notReady=2:", 1, true), seatsRow)
+local errorsBefore0 = s.n.error or 0
+clearBranches()
+guest.Health = 100
+hit(guest, e, 30, nil, "BrawlerPunch")
+eq(branches[1], "guest:DamageEnemy", "not ready: guest hit keeps the non-hero branch")
+local unreadyAdmit = splash(guest)
+eq(unreadyAdmit, 1, "not ready: guest Poseidon via guest_splash, once")
+eq(swing(guest), 20, "not ready: seat_scope still serves the guest")
+eq(s.n.error or 0, errorsBefore0, "not ready: no error")
+eq(s.n.yieldSeatScope, nil, "not ready: seat_scope did not yield")
+-- Retail setup for the seat (what P2 does through SetupHeroObject and
+-- UpdateHeroTraitDictionary; the live probe's `prep`).
+guest.HeroTraitValuesCache.AddSummonWeaponsToTraits = savedCache
+for _, key in ipairs({ "InvulnerableFlags", "UntargetableFlags", "ImmuneToForceFlags", "PhasingFlags" }) do
+  guest[key] = guest[key] or {}
+end
+game:RefreshSeatContext()
+assert(Ctx.lines(s)[3]:find("seats=1:40000,2:1000002 notReady=none", 1, true), Ctx.lines(s)[3])
+guest.Health = 100
+guest.InvulnerableFlags = {}
 clearBranches()
 guest.Health = 100
 hit(guest, e, 30, nil, "BrawlerPunch")

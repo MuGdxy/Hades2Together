@@ -1875,15 +1875,16 @@ function Game:GuestSeatOf(unit)
 end
 
 function Game:SeatDamageMultipliers(original, attacker, victim, ...)
-  -- The seat context (hack/seat_context.lua) owns the switch while it is on.
-  if self:SeatContextYield("SeatScope") then return original(attacker, victim, ...) end
   local g = rom.game
   local run = g.CurrentRun
-  local primary = type(run) == "table" and run.Hero
+  -- The primary hero table, also inside a task running for another seat.
+  local primary = type(run) == "table" and run.Hero and self:PrimaryHero()
   if not primary then return original(attacker, victim, ...) end
   self.seatScope = self.seatScope or SeatScope.new()
   local seat = SeatScope.pick(primary, attacker, victim, function(unit) return self:GuestSeatOf(unit) end)
   if not seat then return original(attacker, victim, ...) end
+  -- The seat context (hack/seat_context.lua) owns this seat while it is on.
+  if self:SeatContextYield("SeatScope", seat) then return original(attacker, victim, ...) end
   return SeatScope.call(self.seatScope, run, seat, original, attacker, victim, ...)
 end
 
@@ -1913,11 +1914,13 @@ function Game:SeatContext()
   return self.seatContext
 end
 
--- True when the seat context is on: the per-symptom patch named `which`
--- (SeatScope, GuestSplash) passes straight through and is counted.
-function Game:SeatContextYield(which)
+-- True when the seat context is on and switches for `unit` (the seat hero the
+-- patch would serve): the per-symptom patch named `which` (SeatScope,
+-- GuestSplash) passes straight through and is counted. A seat the context
+-- does not handle (its hero is not retail-ready) keeps the old patch.
+function Game:SeatContextYield(which, unit)
   local s = self.seatContext
-  if not SeatContext.active(s) then return false end
+  if not SeatContext.handles(s, unit) or unit == self:PrimaryHero() then return false end
   s.n["yield" .. which] = (s.n["yield" .. which] or 0) + 1
   return true
 end
@@ -2001,8 +2004,8 @@ function Game:Install()
     local original = g.CheckOnDamagedPowers
     if type(original) == "function" then
       g.CheckOnDamagedPowers = function(victim, attacker, args, ...)
-        if self:SeatContextYield("GuestSplash") or not attacker or attacker == g.CurrentRun.Hero
-          or not attacker.TraitDictionary then
+        if not attacker or not attacker.TraitDictionary or self:SeatContextYield("GuestSplash", attacker)
+          or attacker == g.CurrentRun.Hero then
           return original(victim, attacker, args, ...)
         end
         local results = table.pack(original(victim, attacker, args, ...))

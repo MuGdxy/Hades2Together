@@ -33,6 +33,10 @@
 -- hero table, as retail. P3 moves the rest value to the representative seat
 -- once H2T's own readers of CurrentRun.Hero are rewritten.
 --
+-- Seats: the primary hero and every bound guest seat hero that has the
+-- retail per-hero fields (Ctx.ready); a seat hero without them is never
+-- switched to (counted as seatNotReady, listed as notReady).
+--
 -- Guards (P3 seeds, not complete): RequestSave runs with the rest hero (the
 -- save holds CurrentRun); UpdateHealthUI / UpdateManaMeterUI / UpdateLifePips
 -- run with the authority window's own seat hero.
@@ -83,7 +87,7 @@ function Ctx.new(mode, representative)
     primary = nil, primaryRun = nil, hostSeat = nil, rep = nil, repSeat = nil,
     seatOf = {}, idHero = {}, seats = {},
     ctxOf = setmetatable({}, { __mode = "k" }),
-    frames = 0, mainScopes = 0, maxFrames = 0,
+    notReady = {}, frames = 0, mainScopes = 0, maxFrames = 0,
     n = {}, byHandler = {}, last = nil,
   }
 end
@@ -359,6 +363,39 @@ function Ctx.repair(s, g)
   end
 end
 
+-- The retail per-hero fields a hero table needs before retail rules may run
+-- with it as "the hero": SetupHeroObject's per-room flag tables
+-- (RoomLogic.lua:1687) and UpdateHeroTraitDictionary's caches, one table per
+-- PreCacheTraitValues key (HeroData.lua:261). Live 2026-12-01 (p1 run 2): a
+-- guest hero without them, switched in by an OnHit, raised
+-- PowersLogic.lua:136 ipairs(nil) in retail CheckOnDamagedPowers and the
+-- engine stopped on the script error. A seat whose hero is not ready is not
+-- switched to (P2 makes every seat hero ready through retail setup).
+local READY_TABLES = { "Traits", "TraitDictionary", "HeroTraitValuesCache", "InvulnerableFlags", "UntargetableFlags",
+  "ImmuneToForceFlags", "PhasingFlags" }
+
+function Ctx.ready(g, hero)
+  if type(hero) ~= "table" then return false, "hero" end
+  for _, key in ipairs(READY_TABLES) do
+    if type(hero[key]) ~= "table" then return false, key end
+  end
+  local cache = hero.HeroTraitValuesCache
+  if type(g.PreCacheTraitValues) == "table" then
+    local missing
+    for key in pairs(g.PreCacheTraitValues) do
+      if type(cache[key]) ~= "table" and (not missing or key < missing) then missing = key end
+    end
+    if missing then return false, "HeroTraitValuesCache." .. missing end
+  end
+  return true
+end
+
+-- True when the context switches for this hero (the primary, or a ready
+-- guest seat hero registered at the last refresh).
+function Ctx.handles(s, hero)
+  return Ctx.active(s) and hero ~= nil and isSeatHero(s, hero)
+end
+
 local function live(hero)
   return type(hero) == "table" and not hero.IsDead and (type(hero.Health) ~= "number" or hero.Health > 0)
 end
@@ -370,10 +407,18 @@ function Ctx.refresh(s, g, hostSeat, bound)
   if not s.installed then return end
   Ctx.repair(s, g)
   local run = stockRun(g)
-  local seats, seatOf, idHero = {}, {}, {}
+  local seats, seatOf, idHero, notReady = {}, {}, {}, {}
   for seat, hero in pairs(bound or {}) do
-    if type(hero) == "table" and seat ~= hostSeat then seats[seat] = hero end
+    if type(hero) == "table" and seat ~= hostSeat then
+      local ok, missing = Ctx.ready(g, hero)
+      if ok then seats[seat] = hero
+      else
+        notReady[seat] = missing
+        if not (s.notReady and s.notReady[seat] == missing) then bump(s, "seatNotReady") end
+      end
+    end
   end
+  s.notReady = notReady
   s.hostSeat = hostSeat
   if run then
     s.primary, s.primaryRun = run.Hero, run
@@ -461,7 +506,11 @@ function Ctx.lines(s)
   local seats = {}
   for seat, hero in pairs(s.seats) do seats[#seats + 1] = seat .. ":" .. tostring(hero.ObjectId) end
   table.sort(seats)
+  local waiting = {}
+  for seat, missing in pairs(s.notReady or {}) do waiting[#waiting + 1] = seat .. ":" .. missing end
+  table.sort(waiting)
   out[#out + 1] = "seatContextSeats host=" .. tostring(s.hostSeat or "-") .. " seats=" .. (#seats > 0 and table.concat(seats, ",") or "none")
+    .. " notReady=" .. (#waiting > 0 and table.concat(waiting, ",") or "none")
     .. (s.detectWhy and (" detectWhy=" .. s.detectWhy:gsub("%s", "_")) or "")
     .. (s.last and (" last=" .. tostring(s.last):gsub("%s", "_")) or "")
   local handlers = {}
