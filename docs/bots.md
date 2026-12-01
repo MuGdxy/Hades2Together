@@ -6,7 +6,7 @@
 .\tools\h2t.ps1 dual start
 .\tools\h2t.ps1 dual god all on
 .\tools\h2t.ps1 dual enter F_Combat01
-.\tools\h2t.ps1 bots start [--seats 1,2] [--seconds N]   # 后台运行，默认 1,2 与 120 s，最多 1200 s
+.\tools\h2t.ps1 bots start [--seats 1,2] [--seconds N] [--mouse off|keep] [--no-aim-gate]   # 后台运行，默认 1,2 与 120 s，最多 1200 s
 .\tools\h2t.ps1 bots status    # 每席目标、距离、模式、出招次数与最近出招时刻、命中/伤害/击杀
 .\tools\h2t.ps1 bots stop
 ```
@@ -33,12 +33,33 @@ watch 连接权威（`hello view = 2, watch = true`；dual 权威包 `allowWatch
 - 距离 > 200：满杆朝目标走；
 - 进入 200 后切到攻击模式，直到距离 > 250 才回到行走（滞回）；
 - 攻击模式：摇杆 0.2 × 指向目标的单位向量（保持朝向；`fight.lua` 同样用 0.2），Attack2 按 0.2 s、松 0.2 s，每 0.4 s 一次挥杖；
+- 对准门（`aim_gate`，默认开，`--no-aim-gate` 关）：到了该按下的时刻，若快照里英雄朝向（snap2 `a`，原版 `GetAngle`）与目标方向相差超过 15°（`aim_tolerance`），这一步不按，只用 0.2 摇杆转向，对准后再按。最多等 0.5 s（`aim_wait_max`），超时照常按下并计入 `unaligned`，避免朝向读不动时卡住。已经按下的一次不因朝向变化而中断。没有朝向读数时照旧直接按；
 - `retreat_hp`（默认 0，不启用）：HP 比例低于它时背向目标走。
 
 依据（零售数据）：
 
 - 法杖挥击 `WeaponStaffSwing/2/3` 的 `Control = "Attack2"`，`FullyAutomatic = false`（每次挥击都要重新按下），`ChargeTime` 0.06/0.11/0.36，`LockTriggerForCharge = true`（`Content/Game/Weapons/PlayerWeapons.sjson`）。按住 0.2 s 覆盖前两段的蓄力；0.2 s 也是访客 `own-input.txt` 两个读取周期，保证访客看到每个按下/松开沿。
 - `ProjectileStaffSwing1/2`：`Range 430`、`Speed 4000`；第三段 `DamageRadius 240`（`Content/Game/Projectiles/PlayerProjectiles.sjson`）。430 是弹体行程，不是实际命中距离：实测（2026-12-01 第 3 次实机）席 1 在 244–266 出招大多落空，命中都发生在 150–240。所以取 200 进入、250 退出（第 4 次实机席 1 命中 3 → 8）。
+
+## 出招方向（攻击朝向）
+
+原版英雄武器的出招方向就是英雄当前朝向。配置项 `UseMouse` 为真时，原版让英雄朝鼠标光标出招（`WeaponLogic.lua`、`SpellLogic.lua` 读 `GetConfigOptionValue({ Name = "UseMouse" })`；`Debug.lua` 的 `AutoPlayOn` 为脚本驱动把它设为 false）；为假时朝向跟随移动摇杆。瞄准轴不进原版：协议 `Messages.input` 虽有 `aimX/aimY`，首席与访客采样器都只接受零（`src/hack/host_input.lua`、`guest_input.lua`，`native/host-input/active-sample-core.hpp` 的 `Frame`），见 `docs/input.md`。
+
+dual 两个实例都以 `/AllowControlHotSwap=false` 启动（访客席采样器要求）。这时原版不按“最后使用的设备”切换，虚拟手柄的输入不会把 `UseMouse` 改成 false。权威的首席（席 1，原版 Player 0）于是朝光标出招：镜头跟随英雄，光标停在窗口里一个固定位置，所以席 1 无论目标在哪都朝同一个方向挥杖。访客席在权威上是第二个 handler，只有手柄，按摇杆转向，不受影响。
+
+证据（2026-12-01 第 4 次实机 `runs\20261201-193223\bots-live.h2tt`，权威轨迹离线分析）：席 1 的 13 发 `ProjectileStaffSwing*` 角度全在 147–149°，出招时英雄 `GetAngle` 也是 148°；行走时朝向等于速度方向（40°、120°、330° 等），一停下出招就回到 148°；与最近敌人方向相差 28–176°。同一轨迹里席 2 的近距出招与目标方向差 0–1°。
+
+处理（只在测试工具里，`src/` 未改）：
+
+- `tools/dual/aim.lua`（`prepare` 复制为两个实例的 `dual_aim.lua`，权威与访客探针每步调用）：读 `<profile>\Hades2Together\dual-aim.txt` 的 `usemouse on|off`，调用原版 `SetConfigOption({ Name = "UseMouse", Value = … })` 与 `UpdateConfigOptionCache()`；`dual-aim-state.txt` 每 0.5 s 写原版 `GetConfigOptionValue` 的读回（`useMouse=… applied=… commands=… error=…`）。
+- `bots start` 默认 `--mouse off`：启动时向两个实例各写一行 `usemouse off`；`--mouse keep` 不动。`bots status` 的 `aim.useMouse` 是两边的读回。
+- 对准门见上节“行动”。
+
+真实玩家：H2T 房主启动脚本（`tools/party/host.ps1`）同样带 `/AllowControlHotSwap=false`。房主若用实体手柄而 `UseMouse` 仍为真，按原版逻辑也会朝光标出招；这一点没有实机验证，也没有改发行代码（房主用键鼠时朝光标正是原版行为）。
+
+### 出招方向统计
+
+bots 从 watch 连接收到的每个 ev2 `proj`，若 `o` 是某席英雄，就与该席此刻目标的方向比较（`AimTally`）：`projAngle`（原版弹体 Angle）、`facing`（英雄 snap2 `a`）、`targetAngle`、`distance`、`diff`（0–180°）。逐发写进 `aim-<run>.jsonl`；`bots status` 的 `aim.seats.<n>` 给出 `fired`、`untargeted`（出招时该席没有目标）、`median`、`p90`、`max`、`within15`、`within30`、`waits`（因未对准而推迟按下的步数）、`unaligned`。角度用原版坐标：世界 y 向下，90° 指向屏幕上方（`policy.screen_angle`）。
 
 ## 输出
 
