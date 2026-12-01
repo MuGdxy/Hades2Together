@@ -1,0 +1,18 @@
+stage	name	cost	why
+story	WorldUpgradeToolsShop	PlantFMoly=1	opens the Silver Pool tool tab (WeaponShop_Tools requires it)
+story	ToolPickaxe	MetaCardPointsCommon=1	silver for the Spade; ore for later items
+story	ToolShovel	OreFSilver=8	Thalamus seed comes only from Chaos dig points (ShovelPointData)
+story	WorldUpgradeGarden	PlantFMoly=1	grows the Thalamus seed into PlantChaosThalamus
+story	WorldUpgradeMixerShadow	MemPointsCommon=30 MetaCardPointsCommon=30 MetaFabric=3	the only source of MixerShadow for the ward
+story	WorldUpgradeAltRunDoor	MixerFBoss=1 MixerShadow=1 PlantFMoly=3	opens the surface route
+story	WorldUpgradeQuestLog	MetaCardPointsCommon=2 OreFSilver=1 PlantFMoly=2	Fated List; viewing QuestUnlockMoros is a Moros gate
+story	WorldUpgradeMorosUnlock	MetaFabric=3 PlantFNightshade=1	Moros at the Crossroads, then MorosGrantsSurfacePenaltyCure01
+story	WorldUpgradeSurfacePenaltyCure	PlantChaosThalamus=2 PlantFNightshade=2 PlantGLotus=2 PlantNMoss=2	lifts the surface curse
+story	WorldUpgradeStormStop	HadesSpearPoints=1 MixerIBoss=1 MixerQBoss=4	Typhon with Storm Stop drops the single MixerMythic
+story	WorldUpgradeTimeStop	MixerIBoss=7 MixerMythic=1	true ending
+epilogue	WorldUpgradeTaverna	GiftPoints=2 PlantNGarlic=2	Hecate/Moros Taverna gift lines (HecateGift08 needs HecateTaverna02)
+epilogue	WorldUpgradeBathHouse	PlantFMoly=2 PlantFNightshade=2 PlantGLotus=2	HecateBathHouse02 for HecateFishing02
+epilogue	ToolFishingRod	MetaFabric=2 OreNBronze=1	needed by WorldUpgradeFishingPoint
+epilogue	WorldUpgradeFishingPoint	PlantGCattail=2 PlantODriftwood=4	HecateFishing02 for the relationship activities
+story	TOTAL	HadesSpearPoints=1 MemPointsCommon=30 MetaCardPointsCommon=33 MetaFabric=6 MixerFBoss=1 MixerIBoss=8 MixerMythic=1 MixerQBoss=4 MixerShadow=1 OreFSilver=9 PlantChaosThalamus=2 PlantFMoly=7 PlantFNightshade=3 PlantGLotus=2 PlantNMoss=2	
+epilogue	TOTAL	GiftPoints=2 MetaFabric=2 OreNBronze=1 PlantFMoly=2 PlantFNightshade=2 PlantGCattail=2 PlantGLotus=2 PlantNGarlic=2 PlantODriftwood=4	gift lines not included

@@ -1,0 +1,494 @@
+kind	name	category	cost	requires_all	requires_any	resource_thresholds
+WU	Cosmetic_AmbientCats	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=600 GiftPoints=1			
+WU	Cosmetic_AmbientDogs	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=700 GiftPoints=1			
+WU	Cosmetic_AmbientFrogs	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=180 GiftPoints=1			
+WU	Cosmetic_ApolloLyre	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=650 MixerPBoss=1			
+WU	Cosmetic_Aquarium	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=500 MixerGBoss=1	WorldUpgradeFishingPoint		
+WU	Cosmetic_ArachneTapestry	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=600 MetaFabric=5	ArachneGift09		
+WU	Cosmetic_ArtemisAmaranthus	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=250	ArtemisGift04 ArtemisHubSinging01		
+WU	Cosmetic_ArtemisFlowerCircle01	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=150	ArtemisGift02 ArtemisHubSinging01		
+WU	Cosmetic_ArtemisFlowerCircle01a	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=150	ArtemisGift02 ArtemisHubSinging01		
+WU	Cosmetic_ArtemisFlowerCircle01b	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=200	ArtemisGift02 ArtemisHubSinging01		
+WU	Cosmetic_ArtemisLyre	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=250	ArtemisHubSingingEndTheme01		
+WU	Cosmetic_ArtemisTarget	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=200	ArtemisGift10		
+WU	Cosmetic_AsteriusPlush	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=150 DreamPoints=7	HypnosDreamGift01		
+WU	Cosmetic_BathChangingScreens	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=150	WorldUpgradeBathHouse		GameState.LifetimeResourcesSpent.GiftPointsEpic>=2
+WU	Cosmetic_BathSoaps	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=180 GiftPointsRare=1	WorldUpgradeBathHouse		GameState.LifetimeResourcesSpent.GiftPointsEpic>=3
+WU	Cosmetic_BathTowelRacks	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=150 MixerGBoss=1	WorldUpgradeBathHouse		GameState.LifetimeResourcesSpent.GiftPointsEpic>=2
+WU	Cosmetic_BirdHouse	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=650 GiftPoints=1			
+WU	Cosmetic_BrokerLantern01	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=120 MixerFBoss=1	WorldUpgradeMarket		
+WU	Cosmetic_BrokerRug	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=90	WorldUpgradeMarket		
+WU	Cosmetic_BrokerWagon01	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=800 GiftPoints=4	WorldUpgradeMarket		
+WU	Cosmetic_BrokerWagon02	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=900 PlantQSnakereed=2	Cosmetic_BrokerWagon01 WorldUpgradeMarket		
+WU	Cosmetic_CardDeck01	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=300	WorldUpgradeMetaUpgradeSaveLayout WorldUpgradeSurfacePenaltyCure		
+WU	Cosmetic_CardDeck02	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=400 Mixer6Common=1	Cosmetic_CardDeck01 WeaponAxe WeaponDagger WeaponLob WeaponStaffSwing WeaponSuit WeaponTorch		
+WU	Cosmetic_CardDeck03	Cosmetics:CosmeticsShop_PreRun	CardUpgradePoints=1 CosmeticsPoints=500	AxeArmCastAspect Cosmetic_CardDeck02 DaggerBlockAspect LobCloseAttackAspect StaffClearCastAspect SuitHexAspect TorchDetonateAspect		
+WU	Cosmetic_CardDeck04	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=600 MixerIBoss=1	AxePerfectCriticalAspect Cosmetic_CardDeck03 DaggerHomingThrowAspect LobImpulseAspect StaffSelfHitAspect SuitMarkCritAspect TorchSprintRecallAspect		
+WU	Cosmetic_CardDeck05	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=900 FamiliarPoints=1	Cosmetic_CardDeck01		
+WU	Cosmetic_CardDeck06	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=1000 MixerShadow=1	Cosmetic_CardDeck01		
+WU	Cosmetic_CardDeck07	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=2000 MixerShadow=1	AxeRallyAspect Cosmetic_CardDeck04 DaggerTripleAspect LobGunAspect StaffRaiseDeadAspect SuitComboAspect TorchAutofireAspect		
+WU	Cosmetic_CardDeck08	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=700 MixerShadow=1	Cosmetic_CardDeck01		
+WU	Cosmetic_CatScratcher	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=650 MixerNBoss=1			
+WU	Cosmetic_Cauldron01	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=50			
+WU	Cosmetic_Cauldron01a	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=1900 Mixer5Common=5			
+WU	Cosmetic_Cauldron01b	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=2000 MixerShadow=1			
+WU	Cosmetic_CauldronPillars01	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=50			
+WU	Cosmetic_CauldronPillars01a	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=300 Mixer6Common=1			
+WU	Cosmetic_CauldronPillars01b	Cosmetics:CosmeticsShop_Main	CardUpgradePoints=1 CosmeticsPoints=300			
+WU	Cosmetic_CauldronPillars01c	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=400 MixerIBoss=1			
+WU	Cosmetic_CauldronRing01	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=50			
+WU	Cosmetic_CauldronRing01a	Cosmetics:CosmeticsShop_Main	CardUpgradePoints=1 CosmeticsPoints=250			
+WU	Cosmetic_CauldronRing01b	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=250 MixerOBoss=1			
+WU	Cosmetic_CharonOar	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=400	CharonGift08		
+WU	Cosmetic_ChronosHourglass	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=1000 MixerIBoss=1	NeoChronosGift04		
+WU	Cosmetic_CollectableArtemis	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=799	ArtemisGift10		
+WU	Cosmetic_CollectableCharon	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=799	CharonGift08		
+WU	Cosmetic_CollectableDora	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=799	DoraBathHouse03		
+WU	Cosmetic_CollectableEris	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=799	ErisTaverna02		
+WU	Cosmetic_CollectableHecate	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=799	HecateBathHouseEpilogue01		
+WU	Cosmetic_CollectableHypnos	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=799 DreamPoints=10	HypnosDreamAboutWorries01		
+WU	Cosmetic_CollectableIcarus	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=799	IcarusGift10		
+WU	Cosmetic_CollectableMoros	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=799	MorosTaverna02		
+WU	Cosmetic_CollectableNemesis	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=799	NemesisBathHouse03		
+WU	Cosmetic_CollectableOdysseus	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=799	OdysseusFishing02		
+WU	Cosmetic_CollectableSelene	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=799	SeleneGift09		
+WU	Cosmetic_CollectableShelf	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=50			
+WU	Cosmetic_CollectableSkelly	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=799	SkellyGift09		
+WU	Cosmetic_DoraBench01	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=50			
+WU	Cosmetic_DoraBench02	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=40 DreamPoints=1			
+WU	Cosmetic_DreamRug	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=70 DreamPoints=2			
+WU	Cosmetic_EmployeeOfTheMonth	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=350			
+WU	Cosmetic_ErisJerkyShelf	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=150	ErisTaverna02		
+WU	Cosmetic_ErisRug	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=40	ErisBecomingCloser01		
+WU	Cosmetic_ErisTrashcan	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=200 MixerOBoss=1	ErisGift02		GameState.LifetimeResourcesGained.TrashPoints>=20
+WU	Cosmetic_ErisWarningSign01	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=450 MixerOBoss=1			
+WU	Cosmetic_ExitCharm	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=450 WeaponPointsRare=1			
+WU	Cosmetic_ExitCharm02	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=450 WeaponPointsRare=1			
+WU	Cosmetic_ExitCharm03	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=450 WeaponPointsRare=1			
+WU	Cosmetic_ExitCharm04	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=450 WeaponPointsRare=1			
+WU	Cosmetic_ExitCharm05	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=450 WeaponPointsRare=1			
+WU	Cosmetic_FallenLeaves01	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=150			
+WU	Cosmetic_FallenLeaves02	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=180			
+WU	Cosmetic_FamiliarEffigy01	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=400 GiftPoints=1			
+WU	Cosmetic_FamiliarEffigy01a	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=400 GiftPoints=1			
+WU	Cosmetic_FamiliarEffigy01b	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=450 GiftPoints=1			
+WU	Cosmetic_FanPoster01	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=280 MixerGBoss=1			
+WU	Cosmetic_FanPoster01a	Cosmetics:CosmeticsShop_Tent	CardUpgradePoints=1 CosmeticsPoints=300	SeleneGift02		
+WU	Cosmetic_FanPoster01b	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=300 MixerPBoss=1	HeraclesGift02		
+WU	Cosmetic_FarmBench01	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=120			
+WU	Cosmetic_FarmGardenTools01	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=110	WorldUpgradeGardenT3		
+WU	Cosmetic_FarmPillars01	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=200			
+WU	Cosmetic_FarmWell01	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=450			
+WU	Cosmetic_FishingSign01	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=400 MixerHBoss=1	WorldUpgradeFishingPoint		GameState.LifetimeResourcesGained.FishHCommon>=3
+WU	Cosmetic_FishingSign01a	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=400 MixerIBoss=1	WorldUpgradeFishingPoint		GameState.LifetimeResourcesGained.FishIRare>=3
+WU	Cosmetic_FishingSign01b	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=400 MixerNBoss=1	WorldUpgradeFishingPoint		GameState.LifetimeResourcesGained.FishNCommon>=3
+WU	Cosmetic_FrinosRock01	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=50			
+WU	Cosmetic_FrinosRock01a	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=300			
+WU	Cosmetic_FrinosRock01b	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=280 PlantGCattail=1			
+WU	Cosmetic_HecateKey	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=800	HecateFishing02		
+WU	Cosmetic_HermesShoes	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=700 MixerPBoss=1	HermesGift08		
+WU	Cosmetic_HypnosLanterns01	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=50			
+WU	Cosmetic_HypnosLanterns01a	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=100	HypnosGift01		
+WU	Cosmetic_HypnosLanterns01b	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=100 MixerOBoss=1	HypnosGift01		
+WU	Cosmetic_HypnosPedestal01	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=50			
+WU	Cosmetic_HypnosPedestal01a	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=250	HypnosGift01		
+WU	Cosmetic_HypnosPedestal01b	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=250	HypnosGift01		
+WU	Cosmetic_HypnosPillars01	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=50			
+WU	Cosmetic_HypnosPillars01a	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=300 MixerHBoss=1	HypnosGift01		
+WU	Cosmetic_HypnosRug	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=150 MixerNBoss=1	HypnosGift01		
+WU	Cosmetic_HypnosStatue	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=1000 DreamPoints=10			GameState.LifetimeResourcesGained.DreamPoints>=30
+WU	Cosmetic_IcarusBombs01	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=200	IcarusGift02 IcarusHomeFirstMeeting		
+WU	Cosmetic_IcarusMaps	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=250	IcarusHomeFirstMeeting		
+WU	Cosmetic_IcarusRug01	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=100	IcarusHomeFirstMeeting		
+WU	Cosmetic_IcarusRug02	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=150	IcarusHomeFirstMeeting		
+WU	Cosmetic_IcarusTable01	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=400	IcarusGift03 IcarusHomeFirstMeeting		
+WU	Cosmetic_IcarusWings	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=900 MixerPBoss=1	IcarusGift10		
+WU	Cosmetic_MainHangingRope01	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=50			
+WU	Cosmetic_MainHangingRope01a	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=200			
+WU	Cosmetic_MainHangingTassles01	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=50			
+WU	Cosmetic_MainHangingTassles01a	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=90			
+WU	Cosmetic_MainHangingTassles01b	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=80			
+WU	Cosmetic_MainLanterns01	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=50			
+WU	Cosmetic_MainLanterns01a	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=160 MixerPBoss=1			
+WU	Cosmetic_MainLanterns01b	Cosmetics:CosmeticsShop_Main	CardUpgradePoints=1 CosmeticsPoints=160			
+WU	Cosmetic_MainTeaLights	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=800 Mixer5Common=1 MixerFBoss=1			
+WU	Cosmetic_MorosChaise	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=300 MetaFabric=1	MorosGift02		
+WU	Cosmetic_MorosRug	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=200 MetaFabric=1	MorosGift02		
+WU	Cosmetic_MorosScrolls	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=300 MetaFabric=3	MorosGift03		
+WU	Cosmetic_MorosSpools	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=500 MetaFabric=1		(MorosBathHouse01|MorosFishing01)	
+WU	Cosmetic_MorosTentCanopy	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=280 MetaFabric=1	MorosGift02		
+WU	Cosmetic_MorosTerrain	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=150	MorosTaverna02		
+WU	Cosmetic_NemesisBraziers	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=400 MixerFBoss=1		(NemesisBathHouse01|NemesisFishing01)	
+WU	Cosmetic_NemesisChair	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=400 MixerHBoss=1	NemesisGift03		
+WU	Cosmetic_NemesisGrindstone	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=250 MixerHBoss=1	NemesisTaverna01		
+WU	Cosmetic_NemesisRug	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=200 MixerNBoss=1	NemesisGift03		
+WU	Cosmetic_NemesisScales	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=400	NemesisBathHouse03		
+WU	Cosmetic_OdysseusRug	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=120 MixerNBoss=1			
+WU	Cosmetic_OdysseusRug02	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=150			
+WU	Cosmetic_OdysseusTable01	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=50			
+WU	Cosmetic_OdysseusTable01a	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=500 MixerOBoss=1		(OdysseusBathHouse01|OdysseusFishing01)	
+WU	Cosmetic_OdysseusTrojanHorse	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=1000	OdysseusFishing02		
+WU	Cosmetic_OdysseusVase	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=280 MetaCardPointsCommon=10		(OdysseusGift04|OdysseusGift04_B)	
+WU	Cosmetic_PandoraJar	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=700 MixerShadow=1	DoraBathHouse03		
+WU	Cosmetic_Poppies	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=60 DreamPoints=1			
+WU	Cosmetic_RespawnCircleFlowers	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=400 MixerFBoss=1			
+WU	Cosmetic_RiverLanterns	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=180 MixerFBoss=2			
+WU	Cosmetic_RiverLanterns02	Cosmetics:CosmeticsShop_Main	CardUpgradePoints=1 CosmeticsPoints=180 MixerFBoss=1			
+WU	Cosmetic_SkellyFloor01	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=50			
+WU	Cosmetic_SkellyFloor01a	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=120 MixerHBoss=1			
+WU	Cosmetic_SkellyFloor01b	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=150 MixerFBoss=1			
+WU	Cosmetic_SkellyFloor01c	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=50 DreamPoints=2			
+WU	Cosmetic_SkellyZagreusStatue	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=2000 Mixer6Common=1			
+WU	Cosmetic_StarJar	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=125 DreamPoints=6	HypnosDreamAboutDreamPoints01		GameState.LifetimeResourcesGained.DreamPoints>=1
+WU	Cosmetic_SunMoonTimeSculpture01	Cosmetics:CosmeticsShop_Main	CosmeticsPoints=50			
+WU	Cosmetic_TavernaCauldron01	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=50			
+WU	Cosmetic_TavernaCauldron02	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=180			
+WU	Cosmetic_TavernaChairs01	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=50			
+WU	Cosmetic_TavernaChairs01a	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=120	WorldUpgradeTaverna		
+WU	Cosmetic_TavernaChairs01b	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=150	WorldUpgradeTaverna		
+WU	Cosmetic_TavernaChairs01c	Cosmetics:CosmeticsShop_Taverna	CardUpgradePoints=1 CosmeticsPoints=160	WorldUpgradeTaverna		
+WU	Cosmetic_TavernaMusicStage01	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=180 MixerOBoss=1	AxeRallyAspect DaggerTripleAspect LobGunAspect StaffRaiseDeadAspect SuitComboAspect TorchAutofireAspect		
+WU	Cosmetic_TavernaMusicStage02	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=200 MixerHBoss=1	AxeRallyAspect DaggerTripleAspect LobGunAspect StaffRaiseDeadAspect SuitComboAspect TorchAutofireAspect		
+WU	Cosmetic_TavernaShrimpCocktails	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=110			GameState.LifetimeResourcesGained.FishOCommon>=1
+WU	Cosmetic_TavernaStarMosaic	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=800 MixerFBoss=1 MixerHBoss=1	WorldUpgradeTaverna		
+WU	Cosmetic_TavernaTables01	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=50			
+WU	Cosmetic_TavernaTables01a	Cosmetics:CosmeticsShop_Taverna	CosmeticsPoints=500 SuperGiftPoints=1	WorldUpgradeTaverna		
+WU	Cosmetic_TavernaTables01b	Cosmetics:CosmeticsShop_Taverna	CardUpgradePoints=1 CosmeticsPoints=600	WorldUpgradeTaverna		
+WU	Cosmetic_TavernaTables01c	Cosmetics:CosmeticsShop_Taverna	CardUpgradePoints=1 CosmeticsPoints=500	WorldUpgradeTaverna		
+WU	Cosmetic_TentBlanket01	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=50			
+WU	Cosmetic_TentBlanket01a	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=90			
+WU	Cosmetic_TentBlanket01b	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=120			
+WU	Cosmetic_TentBlanket01c	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=120 MixerNBoss=1			
+WU	Cosmetic_TentCandle01	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=50			
+WU	Cosmetic_TentCandle01a	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=70 MixerFBoss=1			
+WU	Cosmetic_TentCandle01b	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=100 MixerFBoss=1			
+WU	Cosmetic_TentHangingOrnaments01	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=50			
+WU	Cosmetic_TentQuilt	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=100			
+WU	Cosmetic_TentRug	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=100 MixerNBoss=1			
+WU	Cosmetic_TentShelf01	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=50			
+WU	Cosmetic_TentShelf01a	Cosmetics:CosmeticsShop_Tent	CardUpgradePoints=1 CosmeticsPoints=180			
+WU	Cosmetic_TentShelf01b	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=300 MixerOBoss=1			
+WU	Cosmetic_TentTable01	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=50			
+WU	Cosmetic_TentTable01a	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=360			
+WU	Cosmetic_TentTable01b	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=180			
+WU	Cosmetic_TentTable01c	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=180			
+WU	Cosmetic_ThanCutout	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=200 DreamPoints=8	AxePerfectCriticalAspect		
+WU	Cosmetic_ThanPoster	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=600 MixerHBoss=1			
+WU	Cosmetic_TrainingDummy01	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=50			
+WU	Cosmetic_TrainingDummy01a	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=1000 MixerIBoss=1			
+WU	Cosmetic_TrainingDummy01b	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=900 MixerPBoss=1	SkellyGift06		
+WU	Cosmetic_TrainingDummy01c	Cosmetics:CosmeticsShop_PreRun	CosmeticsPoints=100 DreamPoints=4			
+WU	Cosmetic_WitchTrinkets01	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=90			
+WU	Cosmetic_WitchTrinkets02	Cosmetics:CosmeticsShop_Tent	CosmeticsPoints=100			
+WU	DefaultHubItem					
+WU	DefaultInstantItem					
+WU	DefaultMajorItem					
+WU	DefaultMinorItem					
+WU	EndGameItem					
+WU	FamiliarCostume_CatChaos	FamiliarCostume:CatFamiliar	CosmeticsPoints=1100 DreamPoints=12			
+WU	FamiliarCostume_CatChthonic	FamiliarCostume:CatFamiliar	CosmeticsPoints=700 Mixer6Common=1			
+WU	FamiliarCostume_CatDefault	FamiliarCostume:CatFamiliar	CosmeticsPoints=50			
+WU	FamiliarCostume_CatHell	FamiliarCostume:CatFamiliar	CosmeticsPoints=1300 MixerHBoss=2			
+WU	FamiliarCostume_CatMoon	FamiliarCostume:CatFamiliar	CardUpgradePoints=3 CosmeticsPoints=1900			
+WU	FamiliarCostume_CatNightmare	FamiliarCostume:CatFamiliar	CosmeticsPoints=3100 WeaponPointsRare=4			
+WU	FamiliarCostume_FrogChthonic	FamiliarCostume:FrogFamiliar	CosmeticsPoints=900 MixerHBoss=1			
+WU	FamiliarCostume_FrogCute	FamiliarCostume:FrogFamiliar	CosmeticsPoints=1400 SuperGiftPoints=2			
+WU	FamiliarCostume_FrogDefault	FamiliarCostume:FrogFamiliar	CosmeticsPoints=50			
+WU	FamiliarCostume_FrogHell	FamiliarCostume:FrogFamiliar	CosmeticsPoints=1200 DreamPoints=8			
+WU	FamiliarCostume_FrogMoon	FamiliarCostume:FrogFamiliar	CardUpgradePoints=3 CosmeticsPoints=2200			
+WU	FamiliarCostume_FrogNightmare	FamiliarCostume:FrogFamiliar	CosmeticsPoints=3400 WeaponPointsRare=4			
+WU	FamiliarCostume_HoundChaos	FamiliarCostume:HoundFamiliar	CosmeticsPoints=700 OreChaosProtoplasm=1			
+WU	FamiliarCostume_HoundCute	FamiliarCostume:HoundFamiliar	CosmeticsPoints=1300 DreamPoints=10			
+WU	FamiliarCostume_HoundDefault	FamiliarCostume:HoundFamiliar	CosmeticsPoints=50			
+WU	FamiliarCostume_HoundHell	FamiliarCostume:HoundFamiliar	CosmeticsPoints=1700 MixerHBoss=2			
+WU	FamiliarCostume_HoundMoon	FamiliarCostume:HoundFamiliar	CardUpgradePoints=3 CosmeticsPoints=2700			
+WU	FamiliarCostume_HoundNightmare	FamiliarCostume:HoundFamiliar	CosmeticsPoints=3700 WeaponPointsRare=4			
+WU	FamiliarCostume_PolecatChthonic	FamiliarCostume:PolecatFamiliar	CosmeticsPoints=300 PlantIPoppy=1			
+WU	FamiliarCostume_PolecatCute	FamiliarCostume:PolecatFamiliar	CosmeticsPoints=600 SuperGiftPoints=2			
+WU	FamiliarCostume_PolecatDefault	FamiliarCostume:PolecatFamiliar	CosmeticsPoints=50			
+WU	FamiliarCostume_PolecatHell	FamiliarCostume:PolecatFamiliar	CosmeticsPoints=1200 MixerFBoss=3			
+WU	FamiliarCostume_PolecatMoon	FamiliarCostume:PolecatFamiliar	CosmeticsPoints=1200 DreamPoints=6			
+WU	FamiliarCostume_PolecatNightmare	FamiliarCostume:PolecatFamiliar	CosmeticsPoints=3500 WeaponPointsRare=4			
+WU	FamiliarCostume_RavenChthonic	FamiliarCostume:RavenFamiliar	CosmeticsPoints=400 Mixer6Common=1			
+WU	FamiliarCostume_RavenCute	FamiliarCostume:RavenFamiliar	CosmeticsPoints=1100 SuperGiftPoints=2			
+WU	FamiliarCostume_RavenDefault	FamiliarCostume:RavenFamiliar	CosmeticsPoints=50			
+WU	FamiliarCostume_RavenHell	FamiliarCostume:RavenFamiliar	CosmeticsPoints=900 DreamPoints=10			
+WU	FamiliarCostume_RavenMoon	FamiliarCostume:RavenFamiliar	CardUpgradePoints=3 CosmeticsPoints=1500			
+WU	FamiliarCostume_RavenNightmare	FamiliarCostume:RavenFamiliar	CosmeticsPoints=2700 WeaponPointsRare=4			
+WU	Song_ApolloSong		CosmeticsPoints=250 SuperGiftPoints=1	ApolloGift02 ZeusPalaceAboutTyphonDeath01		
+WU	Song_ArachneTheme		CosmeticsPoints=150 MetaFabric=1	ArachneGift03		
+WU	Song_ArtemisSong		CosmeticsPoints=250 SuperGiftPoints=1	ArtemisGift02 ArtemisHubSinging01		
+WU	Song_ArtemisTheme		CosmeticsPoints=150	ArtemisGift03		
+WU	Song_BiomeStartOlympus		CosmeticsPoints=400 MixerOBoss=1			
+WU	Song_ChaosTheme		CosmeticsPoints=100	ChaosGift03		
+WU	Song_CharonShopTheme		CharonPoints=1 CosmeticsPoints=100	CharonGift03		
+WU	Song_ChronosBossFightMusic		CosmeticsPoints=1200 MixerIBoss=1			
+WU	Song_ChronosBossFightMusicAlt		CosmeticsPoints=1500 MixerIBoss=1			
+WU	Song_CirceTheme		CosmeticsPoints=150	CirceGift02		
+WU	Song_ClockworkTartarusMiniboss		CosmeticsPoints=200 MixerIBoss=1			
+WU	Song_ClockworkTartarusRegular		CosmeticsPoints=200 MixerIBoss=1			
+WU	Song_DionysusMusic		CosmeticsPoints=300 SuperGiftPoints=1	DionysusGift02		
+WU	Song_EchoTheme		CosmeticsPoints=150	EchoGift02		
+WU	Song_EndThemeAcoustic		CosmeticsPoints=300		(HadesFirstMeeting|HadesFirstMeeting_B|HadesFirstMeeting_C) (HadesGiftDecline01) (ChronosNightmare01)	
+WU	Song_EndThemeOrchestral		CosmeticsPoints=700	HadesWithPersephone01		
+WU	Song_Ephyra2		CosmeticsPoints=250 MixerNBoss=1			
+WU	Song_Ephyra3		CosmeticsPoints=250 MixerNBoss=1			
+WU	Song_Erebus2		CosmeticsPoints=200 MixerFBoss=1			
+WU	Song_Exploration1		CosmeticsPoints=200 MixerFBoss=1			
+WU	Song_Exploration2		CosmeticsPoints=200 MixerFBoss=1	HecateGift03		
+WU	Song_FilthyArp		CosmeticsPoints=250 MixerNBoss=1			
+WU	Song_FishingMusicLoop		CosmeticsPoints=150			
+WU	Song_HeraclesTheme		CosmeticsPoints=150	HeraclesGift02		
+WU	Song_HypnosMusic		CosmeticsPoints=300 PlantIPoppy=1	HypnosWakeUp02		
+WU	Song_IcarusTheme		CosmeticsPoints=150	IcarusGift02		
+WU	Song_IrisEndTheme		CosmeticsPoints=1300			
+WU	Song_IrisEndThemeAcoustic		CosmeticsPoints=1000	ArtemisHubSingingEndTheme01 Song_IrisEndTheme		
+WU	Song_MainTheme		CosmeticsPoints=100			
+WU	Song_MedeaTheme		CosmeticsPoints=150	MedeaGift02		
+WU	Song_MinibossTheme		CosmeticsPoints=150			
+WU	Song_MourningFields1		CosmeticsPoints=150 MixerHBoss=1			
+WU	Song_MourningFields2		CosmeticsPoints=150 MixerHBoss=1			
+WU	Song_MusicTyphon1		CosmeticsPoints=600 MixerPBoss=1			
+WU	Song_MusicTyphon2		CosmeticsPoints=1200 MixerQBoss=1			
+WU	Song_MusicTyphon2b		CosmeticsPoints=1100 MixerQBoss=1			
+WU	Song_NarcissusTheme		CosmeticsPoints=150	NarcissusGift02		
+WU	Song_NemesisTheme		CosmeticsPoints=150	NemesisCombatFirstIntro NemesisGift03		
+WU	Song_Olympus1		CosmeticsPoints=400 MixerPBoss=1			
+WU	Song_Olympus2		CosmeticsPoints=400 MixerPBoss=1			
+WU	Song_RunStart		CosmeticsPoints=100			
+WU	Song_Scylla1a		CosmeticsPoints=100 MixerGBoss=1			
+WU	Song_Scylla1b		CosmeticsPoints=250 MixerGBoss=1			
+WU	Song_Scylla2a		CosmeticsPoints=100 MixerGBoss=1	ScyllaAboutSongs01		
+WU	Song_Scylla2b		CosmeticsPoints=250 MixerGBoss=1	ScyllaAboutSongs01		
+WU	Song_Scylla3a		CosmeticsPoints=200 MixerGBoss=1			
+WU	Song_Scylla3b		CosmeticsPoints=400 MixerGBoss=1			
+WU	Song_Scylla4a		CosmeticsPoints=200 MixerGBoss=1	ScyllaAboutBallad02		
+WU	Song_Scylla4b		CosmeticsPoints=400 MixerGBoss=1	ScyllaAboutBallad02		
+WU	Song_Ships1		CosmeticsPoints=200 MixerOBoss=1			
+WU	Song_Ships2		CosmeticsPoints=200 MixerOBoss=1			
+WU	Song_TimedEncounter		CosmeticsPoints=150			
+WU	Song_ZagreusTheme		CosmeticsPoints=1100 Mixer6Common=1	ZagreusBossOutro01		
+WU	WorldUpgradeAltRunDoor	Cauldron:WorldUpgradeScreen_Critical	MixerFBoss=1 MixerShadow=1 PlantFMoly=3		(HecateAboutHermes01|HecateBossAboutHermes02)	
+WU	WorldUpgradeAmbrosia	Cauldron:WorldUpgradeScreen_Repeatable	Mixer5Common=1 MixerOBoss=1 PlantHMyrtle=1 PlantPIris=1	DemeterPalacePostTrueEnding01		
+WU	WorldUpgradeAutoHarvestOnExit	Cauldron:WorldUpgradeScreen_Critical	CardUpgradePoints=3 PlantPOlive=3 PlantQSnakereed=3			GameState.LifetimeResourcesSpent.FamiliarPoints>=30 GameState.LifetimeResourcesGained>=24
+WU	WorldUpgradeBadgeSeller	Cauldron:WorldUpgradeScreen_Critical	CosmeticsPoints=250 MixerShadow=1	HecateGrantsBadgeSeller01		
+WU	WorldUpgradeBathHouse	Cauldron:WorldUpgradeScreen_Critical	PlantFMoly=2 PlantFNightshade=2 PlantGLotus=2	WorldUpgradeMorosUnlock		GameState.LifetimeResourcesSpent.GiftPoints>=6
+WU	WorldUpgradeBoonList	Cauldron:WorldUpgradeScreen_Critical	MetaFabric=3 SuperGiftPoints=1	AphroditeGift01 ApolloGift01 ChaosGift01 DemeterGift01 HephaestusGift01 HeraGift01 HermesGift01 HestiaGift01 PoseidonGift01 ZeusGift01		
+WU	WorldUpgradeBossDifficultyT2	Cauldron:WorldUpgradeScreen_Critical	MixerGBoss=2 MixerOBoss=2			
+WU	WorldUpgradeBossDifficultyT3	Cauldron:WorldUpgradeScreen_Critical	MixerHBoss=2 MixerPBoss=2			
+WU	WorldUpgradeBossDifficultyT4	Cauldron:WorldUpgradeScreen_Critical	Mixer6Common=1 MixerIBoss=2 MixerQBoss=2		(NeoChronosAboutTartarus01|NeoChronosAboutTartarus01_B) (NeoChronosAboutOlympus01|NeoChronosAboutOlympus01_B)	
+WU	WorldUpgradeBountyBoard	Cauldron:WorldUpgradeScreen_Critical	MetaFabric=2 MixerGBoss=2 PlantFNightshade=2	ChaosGrantsBountyBoard01		
+WU	WorldUpgradeBountyBoardRepeat	Cauldron:WorldUpgradeScreen_Critical	MetaFabric=2 Mixer6Common=1 PlantFMoly=6	WorldUpgradeBountyBoard		
+WU	WorldUpgradeBreakableValue1	Cauldron:WorldUpgradeScreen_Critical	MetaFabric=1 OreGLime=1	WorldUpgradePostBossGiftRack		GameState.LifetimeResourcesGained.Money>=2000
+WU	WorldUpgradeCardUpgradePoints2	Cauldron:WorldUpgradeScreen_Repeatable	Mixer5Common=1			GameState.LifetimeResourcesGained.FamiliarPoints>=1 GameState.LifetimeResourcesSpent.Mixer5Common>=3
+WU	WorldUpgradeCardUpgradeSystem	Cauldron:WorldUpgradeScreen_Critical	MetaCardPointsCommon=6 MetaFabric=6 MixerFBoss=1	HecateBossGrantsCardUpgradeSystem01		
+WU	WorldUpgradeChallengeSwitches1	Cauldron:WorldUpgradeScreen_Critical	OreGLime=5 PlantFNightshade=1	WorldUpgradeErebusReprieve WorldUpgradeMarket WorldUpgradePostBossGiftRack WorldUpgradePostBossWellShops WorldUpgradeToolsShop		
+WU	WorldUpgradeChallengeSwitchesExtra1	Cauldron:WorldUpgradeScreen_Critical	OreHGlassrock=2 OrePAdamant=2	WorldUpgradeChallengeSwitches1 WorldUpgradeChallengeSwitchesSurface1		
+WU	WorldUpgradeChallengeSwitchesSurface1	Cauldron:WorldUpgradeScreen_Critical	OreGLime=1 OreOIron=2	WorldUpgradeChallengeSwitches1 WorldUpgradeSurfacePenaltyCure		
+WU	WorldUpgradeChangeNextRunRNG	Cauldron:WorldUpgradeScreen_Critical	MetaFabric=7 MixerIBoss=7 MixerQBoss=7	TrophyQuestComplete02 WorldUpgradeBoonList WorldUpgradeKeepsakeSaveFirst WorldUpgradeMetaUpgradeSaveLayout		
+WU	WorldUpgradeDoraMemory	Cauldron:WorldUpgradeScreen_Critical	Mixer5Common=2 Mixer6Common=2 PlantGCattail=4	DoraAboutPrometheus03 DoraAboutPrometheus04 DoraGrantsCosmeticsShop01		
+WU	WorldUpgradeDoubleAdvanceKeepsakes	Cauldron:WorldUpgradeScreen_Critical	GiftPointsEpic=1 PlantNMoss=4			
+WU	WorldUpgradeElementalBoons	Cauldron:WorldUpgradeScreen_Critical	MemPointsCommon=5	ZeusFirstPickUp		
+WU	WorldUpgradeEphyraZoomOut	Cauldron:WorldUpgradeScreen_Critical	PlantNMoss=3 TrashPoints=3	WorldUpgradeSurfacePenaltyCure		
+WU	WorldUpgradeErebusReprieve	Cauldron:WorldUpgradeScreen_Critical	OreFSilver=3 PlantFMoly=1	WorldUpgradePinning WorldUpgradeQuestLog WorldUpgradeResourceFinder WorldUpgradeToolsShop		
+WU	WorldUpgradeErebusSafeZones	Cauldron:WorldUpgradeScreen_Critical	OreFSilver=2 PlantPIris=2	WorldUpgradeChallengeSwitches1 WorldUpgradePostBossSurfaceShops WorldUpgradeShadeMercs WorldUpgradeSurfaceShops WorldUpgradeUnusedWeaponBonus		
+WU	WorldUpgradeErisTrashPickup	Cauldron:WorldUpgradeScreen_Critical	PlantNGarlic=3 PlantNMoss=3	Cosmetic_ErisTrashcan ErisGift07		GameState.LifetimeResourcesGained.TrashPoints>=40
+WU	WorldUpgradeExchangeShop	Cauldron:WorldUpgradeScreen_Critical	MetaCurrency=100			
+WU	WorldUpgradeFamiliarCostumeSystem	Cauldron:WorldUpgradeScreen_Critical	MetaFabric=6 MixerNBoss=6 OreChaosProtoplasm=1	CirceGrantsFamiliarCostumes01		
+WU	WorldUpgradeFamiliarPoints	Cauldron:WorldUpgradeScreen_Repeatable	GiftPoints=1 Mixer5Common=1	WorldUpgradeBountyBoard WorldUpgradeFamiliarSystem		
+WU	WorldUpgradeFamiliarSystem	Cauldron:WorldUpgradeScreen_Critical	GiftPoints=2 PlantGLotus=1	HecateBossGrantsFamiliarSystem01		
+WU	WorldUpgradeFamiliarUpgradeSystem	Cauldron:WorldUpgradeScreen_Critical	MixerNBoss=1 PlantHWheat=3	WorldUpgradeFamiliarSystem		GameState.LifetimeResourcesSpent.FamiliarPoints>=4
+WU	WorldUpgradeFieldsRewardFinder	Cauldron:WorldUpgradeScreen_Critical	PlantHMyrtle=1			
+WU	WorldUpgradeFishingPoint	Cauldron:WorldUpgradeScreen_Critical	PlantGCattail=2 PlantODriftwood=4	ToolFishingRod		GameState.LifetimeResourcesSpent.GiftPoints>=12
+WU	WorldUpgradeFountainUpgrade1	Cauldron:WorldUpgradeScreen_Critical	PlantFMoly=1 PlantGCattail=1	WorldUpgradeErebusReprieve		
+WU	WorldUpgradeFountainUpgrade2	Cauldron:WorldUpgradeScreen_Critical	PlantFNightshade=1 PlantGCattail=3	WorldUpgradeFountainUpgrade1		
+WU	WorldUpgradeGameStats	Cauldron:WorldUpgradeScreen_Critical	MetaFabric=4 PlantIShaderot=1	WorldUpgradeMarket WorldUpgradeTaverna		
+WU	WorldUpgradeGarden	Cauldron:WorldUpgradeScreen_Critical	PlantFMoly=1			GameState.LifetimeResourcesGained.PlantFMoly>=6
+WU	WorldUpgradeGardenHarvestAll	Cauldron:WorldUpgradeScreen_Critical	PlantHWheat=2 PlantQSnakereed=1	WorldUpgradeGardenT3 WorldUpgradeHarvestUpgrade		GameState.LifetimeResourcesSpent>=90
+WU	WorldUpgradeGardenMultiPlant	Cauldron:WorldUpgradeScreen_Critical	PlantIPoppy=1 PlantPOlive=2	WorldUpgradeGardenT3 WorldUpgradeHarvestUpgrade		GameState.LifetimeResourcesSpent>=90
+WU	WorldUpgradeGardenT2	Cauldron:WorldUpgradeScreen_Critical	PlantGCattail=3	WorldUpgradeGarden		GameState.LifetimeResourcesGained.PlantFNightshade>=4 GameState.LifetimeResourcesGained.PlantGCattail>=1
+WU	WorldUpgradeGardenT3	Cauldron:WorldUpgradeScreen_Critical	PlantHWheat=1 PlantNGarlic=1	WorldUpgradeGardenT2		GameState.LifetimeResourcesGained.PlantIPoppy>=4 GameState.LifetimeResourcesGained.PlantPOlive>=1 GameState.LifetimeResourcesGained.PlantNGarlic>=4 GameState.LifetimeResourcesGained.PlantOMandrake>=4
+WU	WorldUpgradeGiftDropRunProgress	Cauldron:WorldUpgradeScreen_Critical	GiftPoints=2 Mixer5Common=1 PlantNGarlic=8			GameState.LifetimeResourcesGained.MetaCardPointsCommon>=800 GameState.LifetimeResourcesGained.MetaCurrency>=7500 GameState.LifetimeResourcesGained.GiftPoints>=50
+WU	WorldUpgradeGiftsShop	Cauldron:WorldUpgradeScreen_Critical	MetaCurrency=60	WorldUpgradeMarket WorldUpgradeToolsShop		
+WU	WorldUpgradeHarvestUpgrade	Cauldron:WorldUpgradeScreen_Critical	PlantHWheat=4 PlantNMoss=4	ToolExorcismBook ToolFishingRod ToolPickaxe ToolShovel WorldUpgradeGardenT3 WorldUpgradeToolUpgradeSystem		
+WU	WorldUpgradeKeepsakeSaveFirst	Cauldron:WorldUpgradeScreen_Critical	PlantIShaderot=2 PlantPIris=2			
+WU	WorldUpgradeMarket	Cauldron:WorldUpgradeScreen_Critical	MetaCurrency=10			
+WU	WorldUpgradeMedeaTears	Cauldron:WorldUpgradeScreen_Critical	MixerHBoss=1			
+WU	WorldUpgradeMetaCardPointsCommonRunProgress	Cauldron:WorldUpgradeScreen_Critical	MetaCardPointsCommon=60 Mixer5Common=1 PlantGCattail=4			GameState.LifetimeResourcesGained.MetaCardPointsCommon>=800 GameState.LifetimeResourcesGained.MetaCurrency>=7500 GameState.LifetimeResourcesGained.GiftPoints>=50
+WU	WorldUpgradeMetaCurrencyRunProgress	Cauldron:WorldUpgradeScreen_Critical	MetaFabric=10 Mixer5Common=1 PlantHWheat=2			GameState.LifetimeResourcesGained.MetaCardPointsCommon>=800 GameState.LifetimeResourcesGained.MetaCurrency>=7500 GameState.LifetimeResourcesGained.GiftPoints>=50
+WU	WorldUpgradeMetaRewardStands	Cauldron:WorldUpgradeScreen_Critical	OreHGlassrock=6 OreQScales=6			
+WU	WorldUpgradeMetaUpgradeSaveLayout	Cauldron:WorldUpgradeScreen_Critical	MetaCardPointsCommon=30 PlantPOlive=2	WorldUpgradeCardUpgradeSystem		GameState.LifetimeResourcesSpent.CardUpgradePoints>=15
+WU	WorldUpgradeMixerShadow	Cauldron:WorldUpgradeScreen_Repeatable	MemPointsCommon=30 MetaCardPointsCommon=30 MetaFabric=3			
+WU	WorldUpgradeMorosUnlock	Cauldron:WorldUpgradeScreen_Critical	MetaFabric=3 PlantFNightshade=1			
+WU	WorldUpgradeMusicPlayer	Cauldron:WorldUpgradeScreen_Critical	MixerHBoss=1 PlantGLotus=2	DoraGrantsCosmeticsShop01 WorldUpgradeTaverna		GameState.LifetimeResourcesSpent.CosmeticsPoints>=500
+WU	WorldUpgradeMusicPlayerShuffle	Cauldron:WorldUpgradeScreen_Critical	PlantIShaderot=1 PlantQFang=1 SeedMystery=2	WorldUpgradeMusicPlayer		
+WU	WorldUpgradeNarcissusWaters	Cauldron:WorldUpgradeScreen_Critical	Mixer5Common=2 PlantGCattail=3 PlantOMandrake=3	NarcissusAboutWaters04_2		
+WU	WorldUpgradeNectar	Cauldron:WorldUpgradeScreen_Repeatable	Mixer5Common=1 MixerOBoss=1	AphroditeAboutNectar01		
+WU	WorldUpgradeOceanusReprieve	Cauldron:WorldUpgradeScreen_Critical	OreGLime=3 PlantGLotus=3	WorldUpgradeErebusReprieve		
+WU	WorldUpgradeOlympusReprieve	Cauldron:WorldUpgradeScreen_Critical	OrePAdamant=3 PlantPIris=3	WorldUpgradeThessalyReprieve		
+WU	WorldUpgradeOlympusStatues	Cauldron:WorldUpgradeScreen_Critical	MixerFBoss=1 OreQScales=4	WorldUpgradeOlympusReprieve		
+WU	WorldUpgradePauseChronosFight	Cauldron:WorldUpgradeScreen_Critical	MixerIBoss=3 WeaponPointsRare=1		(ChronosBossAboutAltFight01)	
+WU	WorldUpgradePinning	Cauldron:WorldUpgradeScreen_Critical	PlantFMoly=1	WorldUpgradeGarden WorldUpgradeQuestLog WorldUpgradeToolsShop		
+WU	WorldUpgradePinningBoons	Cauldron:WorldUpgradeScreen_Critical	MetaFabric=2 PlantQSnakereed=2	WorldUpgradeBoonList WorldUpgradePinning		
+WU	WorldUpgradePostBossGiftRack	Cauldron:WorldUpgradeScreen_Critical	OreGLime=4 PlantFMoly=2 PlantGLotus=1	WorldUpgradeErebusReprieve		
+WU	WorldUpgradePostBossSellTraitShops	Cauldron:WorldUpgradeScreen_Critical	CharonPoints=2 MixerGBoss=1			
+WU	WorldUpgradePostBossSurfaceShops	Cauldron:WorldUpgradeScreen_Critical	MetaFabric=2 PlantNGarlic=2 PlantOMandrake=2	WorldUpgradeSurfaceShops		GameState.LifetimeResourcesGained.Money>=6000
+WU	WorldUpgradePostBossWellShops	Cauldron:WorldUpgradeScreen_Critical	OreHGlassrock=1 PlantFMoly=3	WorldUpgradeFountainUpgrade1 WorldUpgradeWellShops		GameState.LifetimeResourcesGained.Money>=3000
+WU	WorldUpgradeQuestLog	Cauldron:WorldUpgradeScreen_Critical	MetaCardPointsCommon=2 OreFSilver=1 PlantFMoly=2			
+WU	WorldUpgradeRelationshipBar	Cauldron:WorldUpgradeScreen_Critical	MetaFabric=1 PlantHMyrtle=3			GameState.LifetimeResourcesGained.PlantHMyrtle>=4
+WU	WorldUpgradeResourceFinder	Cauldron:WorldUpgradeScreen_Critical	PlantFMoly=1	ToolPickaxe WorldUpgradeToolsShop		GameState.LifetimeResourcesGained.OreFSilver>=5
+WU	WorldUpgradeRestoreSellTraitShop	Cauldron:WorldUpgradeScreen_Critical	OreOIron=1 PlantIShaderot=2			
+WU	WorldUpgradeReviveIcarus	Cauldron:WorldUpgradeScreen_Repeatable	MixerShadow=1 PlantIShaderot=2	IcarusGift09		GameState.LifetimeResourcesGained.IcarusPoints<=0
+WU	WorldUpgradeReviveIcarusRepeatable	Cauldron:WorldUpgradeScreen_Repeatable	MixerShadow=1 PlantIShaderot=2	IcarusAboutBecomingCloser01		
+WU	WorldUpgradeRunHistory	Cauldron:WorldUpgradeScreen_Critical	MixerHBoss=1 OreIMarble=1	WorldUpgradeMarket WorldUpgradeTaverna		
+WU	WorldUpgradeSafeZoneSpellCharge	Cauldron:WorldUpgradeScreen_Critical	PlantFNightshade=4 PlantOMandrake=1	SeleneFirstPickUp WorldUpgradeErebusSafeZones		
+WU	WorldUpgradeSellShop	Cauldron:WorldUpgradeScreen_Critical	MetaFabric=3 PlantNGarlic=1	WorldUpgradeGarden WorldUpgradeMarket WorldUpgradeToolsShop		
+WU	WorldUpgradeShadeMercs	Cauldron:WorldUpgradeScreen_Critical	MemPointsCommon=5 PlantFNightshade=5	WorldUpgradeErebusReprieve WorldUpgradeUnusedWeaponBonus		
+WU	WorldUpgradeSkellyHealth	Cauldron:WorldUpgradeScreen_Critical	MixerShadow=1 OreGLime=10 OrePAdamant=10 WeaponPointsRare=2	SkellyAboutHealthQuest01		
+WU	WorldUpgradeStormStop	Cauldron:WorldUpgradeScreen_Critical	HadesSpearPoints=1 MixerIBoss=1 MixerQBoss=4			
+WU	WorldUpgradeStoryReset	Cauldron:WorldUpgradeScreen_Critical	MetaFabric=3 Mixer5Common=1			
+WU	WorldUpgradeSurfacePenaltyCure	Cauldron:WorldUpgradeScreen_Critical	PlantChaosThalamus=2 PlantFNightshade=2 PlantGLotus=2 PlantNMoss=2	MorosGrantsSurfacePenaltyCure01		
+WU	WorldUpgradeSurfaceShops	Cauldron:WorldUpgradeScreen_Critical	MetaFabric=3 MixerNBoss=1 PlantODriftwood=2	WorldUpgradeEphyraZoomOut WorldUpgradeSurfacePenaltyCure WorldUpgradeWellShops		
+WU	WorldUpgradeTartarusReprieve	Cauldron:WorldUpgradeScreen_Critical	OreIMarble=3 PlantIShaderot=3	WorldUpgradeOceanusReprieve WorldUpgradeSellShop		
+WU	WorldUpgradeTaverna	Cauldron:WorldUpgradeScreen_Critical	GiftPoints=2 PlantNGarlic=2	HecateHideAndSeek01		GameState.LifetimeResourcesSpent.GiftPoints>=12
+WU	WorldUpgradeThessalyReprieve	Cauldron:WorldUpgradeScreen_Critical	OreOIron=3 PlantODriftwood=3	WorldUpgradeOceanusReprieve WorldUpgradeSurfacePenaltyCure		
+WU	WorldUpgradeTimeSlowChronosFight	Cauldron:WorldUpgradeScreen_Critical	MetaFabric=7 PlantFMoly=2 PlantIShaderot=2			
+WU	WorldUpgradeTimeStop	Cauldron:WorldUpgradeScreen_Critical	MixerIBoss=7 MixerMythic=1			
+WU	WorldUpgradeToolUpgradeSystem	Cauldron:WorldUpgradeScreen_Critical	OreHGlassrock=4 OreIMarble=4 OreOIron=4	ToolExorcismBook ToolFishingRod ToolPickaxe ToolShovel WorldUpgradeElementalBoons WorldUpgradeWeaponUpgradeSystem		
+WU	WorldUpgradeToolsShop	Cauldron:WorldUpgradeScreen_Critical	PlantFMoly=1			
+WU	WorldUpgradeUnusedWeaponBonus	Cauldron:WorldUpgradeScreen_Critical	OreGLime=2	WeaponDagger WorldUpgradeMarket WorldUpgradeResourceFinder		
+WU	WorldUpgradeUnusedWeaponBonusT2	Cauldron:WorldUpgradeScreen_Critical	MetaFabric=3 OreIMarble=2	WorldUpgradeExchangeShop		GameState.LifetimeResourcesSpent.CosmeticsPoints>=100
+WU	WorldUpgradeWakeHypnos	Cauldron:WorldUpgradeScreen_Critical	PlantFMoly=1 PlantIPoppy=3 PlantOMandrake=2	HypnosAboutPoppies01		
+WU	WorldUpgradeWakeHypnosT2	Cauldron:WorldUpgradeScreen_Critical	PlantFMoly=1 PlantIPoppy=2 PlantOMandrake=3	MedeaGrantsHypnosSpell01		
+WU	WorldUpgradeWakeHypnosT3	Cauldron:WorldUpgradeScreen_Critical	DeathAreaPoints=1 PlantIPoppy=2 PlantIShaderot=1	MedeaGrantsHypnosSpell02		
+WU	WorldUpgradeWeaponUpgradeSystem	Cauldron:WorldUpgradeScreen_Critical	OreNBronze=5 PlantFNightshade=1		(HecateBossGrantsWeaponUpgradeSystem01|HecateGrantsWeaponUpgradeSystem01)	
+WU	WorldUpgradeWellShops	Cauldron:WorldUpgradeScreen_Critical	PlantFMoly=1 PlantFNightshade=2			GameState.LifetimeResourcesGained.CharonPoints>=1 GameState.LifetimeResourcesGained.Money>=1840
+WS	AxeArmCastAspect	SilverPool:WeaponShop_AxeUpgrades	CharonPoints=3 MixerGBoss=3	WorldUpgradeWeaponUpgradeSystem		
+WS	AxeArmCastAspect2	SilverPool:WeaponShop_AxeUpgrades	WeaponPointsRare=1	AxeArmCastAspect		
+WS	AxeArmCastAspect3	SilverPool:WeaponShop_AxeUpgrades	WeaponPointsRare=1	AxeArmCastAspect2		
+WS	AxeArmCastAspect4	SilverPool:WeaponShop_AxeUpgrades	WeaponPointsRare=1	AxeArmCastAspect3		
+WS	AxeArmCastAspect5	SilverPool:WeaponShop_AxeUpgrades	WeaponPointsRare=2	AxeArmCastAspect4		
+WS	AxePerfectCriticalAspect	SilverPool:WeaponShop_AxeUpgrades	OreHGlassrock=4 PlantFNightshade=4	WorldUpgradeWeaponUpgradeSystem		
+WS	AxePerfectCriticalAspect2	SilverPool:WeaponShop_AxeUpgrades	WeaponPointsRare=1	AxePerfectCriticalAspect		
+WS	AxePerfectCriticalAspect3	SilverPool:WeaponShop_AxeUpgrades	WeaponPointsRare=1	AxePerfectCriticalAspect2		
+WS	AxePerfectCriticalAspect4	SilverPool:WeaponShop_AxeUpgrades	WeaponPointsRare=1	AxePerfectCriticalAspect3		
+WS	AxePerfectCriticalAspect5	SilverPool:WeaponShop_AxeUpgrades	WeaponPointsRare=2	AxePerfectCriticalAspect4		
+WS	AxeRallyAspect	SilverPool:WeaponShop_AxeUpgrades	OreOIron=12 OreQScales=5	CharonGrantsHiddenAspect01 WorldUpgradeWeaponUpgradeSystem		
+WS	AxeRallyAspect2	SilverPool:WeaponShop_AxeUpgrades	WeaponPointsRare=2	AxeRallyAspect		
+WS	AxeRallyAspect3	SilverPool:WeaponShop_AxeUpgrades	WeaponPointsRare=2	AxeRallyAspect2		
+WS	AxeRallyAspect4	SilverPool:WeaponShop_AxeUpgrades	WeaponPointsRare=2	AxeRallyAspect3		
+WS	AxeRallyAspect5	SilverPool:WeaponShop_AxeUpgrades	WeaponPointsRare=3	AxeRallyAspect4		
+WS	AxeRecoveryAspect2	SilverPool:WeaponShop_AxeUpgrades	OreFSilver=2 OreNBronze=2	WeaponAxe		
+WS	AxeRecoveryAspect3	SilverPool:WeaponShop_AxeUpgrades	OreFSilver=3 OreNBronze=3	AxeRecoveryAspect2		
+WS	AxeRecoveryAspect4	SilverPool:WeaponShop_AxeUpgrades	OreFSilver=4 OreNBronze=4	AxeRecoveryAspect3		
+WS	AxeRecoveryAspect5	SilverPool:WeaponShop_AxeUpgrades	OreFSilver=12 OreNBronze=12	AxeRecoveryAspect4		
+WS	BaseStaffAspect2	SilverPool:WeaponShop_StaffUpgrades	MemPointsCommon=10 OreFSilver=2			
+WS	BaseStaffAspect3	SilverPool:WeaponShop_StaffUpgrades	MemPointsCommon=20 OreFSilver=3	BaseStaffAspect2		
+WS	BaseStaffAspect4	SilverPool:WeaponShop_StaffUpgrades	MemPointsCommon=30 OreFSilver=4	BaseStaffAspect3		
+WS	BaseStaffAspect5	SilverPool:WeaponShop_StaffUpgrades	MemPointsCommon=50 OreFSilver=10	BaseStaffAspect4		
+WS	BaseSuitAspect2	SilverPool:WeaponShop_SuitUpgrades	MixerFBoss=1 OrePAdamant=4			
+WS	BaseSuitAspect3	SilverPool:WeaponShop_SuitUpgrades	MixerFBoss=1 OrePAdamant=6	BaseSuitAspect2		
+WS	BaseSuitAspect4	SilverPool:WeaponShop_SuitUpgrades	MixerFBoss=1 OrePAdamant=8	BaseSuitAspect3		
+WS	BaseSuitAspect5	SilverPool:WeaponShop_SuitUpgrades	MixerFBoss=1 OrePAdamant=15	BaseSuitAspect4		
+WS	BaseWeaponUpgrade					
+WS	DaggerBackstabAspect2	SilverPool:WeaponShop_DaggerUpgrades	MetaFabric=1 OreFSilver=2			
+WS	DaggerBackstabAspect3	SilverPool:WeaponShop_DaggerUpgrades	MetaFabric=1 OreFSilver=4	DaggerBackstabAspect2		
+WS	DaggerBackstabAspect4	SilverPool:WeaponShop_DaggerUpgrades	MetaFabric=1 OreFSilver=6	DaggerBackstabAspect3		
+WS	DaggerBackstabAspect5	SilverPool:WeaponShop_DaggerUpgrades	MetaFabric=5 OreFSilver=10	DaggerBackstabAspect4		
+WS	DaggerBlockAspect	SilverPool:WeaponShop_DaggerUpgrades	OreFSilver=15 OreHGlassrock=1	WorldUpgradeWeaponUpgradeSystem		
+WS	DaggerBlockAspect2	SilverPool:WeaponShop_DaggerUpgrades	WeaponPointsRare=1	DaggerBlockAspect		
+WS	DaggerBlockAspect3	SilverPool:WeaponShop_DaggerUpgrades	WeaponPointsRare=1	DaggerBlockAspect2		
+WS	DaggerBlockAspect4	SilverPool:WeaponShop_DaggerUpgrades	WeaponPointsRare=1	DaggerBlockAspect3		
+WS	DaggerBlockAspect5	SilverPool:WeaponShop_DaggerUpgrades	WeaponPointsRare=2	DaggerBlockAspect4		
+WS	DaggerHomingThrowAspect	SilverPool:WeaponShop_DaggerUpgrades	MixerNBoss=2 PlantIShaderot=2	WorldUpgradeWeaponUpgradeSystem		
+WS	DaggerHomingThrowAspect2	SilverPool:WeaponShop_DaggerUpgrades	WeaponPointsRare=1	DaggerHomingThrowAspect		
+WS	DaggerHomingThrowAspect3	SilverPool:WeaponShop_DaggerUpgrades	WeaponPointsRare=1	DaggerHomingThrowAspect2		
+WS	DaggerHomingThrowAspect4	SilverPool:WeaponShop_DaggerUpgrades	WeaponPointsRare=1	DaggerHomingThrowAspect3		
+WS	DaggerHomingThrowAspect5	SilverPool:WeaponShop_DaggerUpgrades	WeaponPointsRare=2	DaggerHomingThrowAspect4		
+WS	DaggerTripleAspect	SilverPool:WeaponShop_DaggerUpgrades	MixerPBoss=2 OreOIron=8	ArtemisGrantsHiddenAspect01 WorldUpgradeWeaponUpgradeSystem		
+WS	DaggerTripleAspect2	SilverPool:WeaponShop_DaggerUpgrades	WeaponPointsRare=2	DaggerTripleAspect		
+WS	DaggerTripleAspect3	SilverPool:WeaponShop_DaggerUpgrades	WeaponPointsRare=2	DaggerTripleAspect2		
+WS	DaggerTripleAspect4	SilverPool:WeaponShop_DaggerUpgrades	WeaponPointsRare=2	DaggerTripleAspect3		
+WS	DaggerTripleAspect5	SilverPool:WeaponShop_DaggerUpgrades	WeaponPointsRare=3	DaggerTripleAspect4		
+WS	LobAmmoBoostAspect2	SilverPool:WeaponShop_LobUpgrades	MetaCardPointsCommon=5 OreGLime=1	WeaponLob		
+WS	LobAmmoBoostAspect3	SilverPool:WeaponShop_LobUpgrades	MetaCardPointsCommon=10 OreGLime=2	LobAmmoBoostAspect2		
+WS	LobAmmoBoostAspect4	SilverPool:WeaponShop_LobUpgrades	MetaCardPointsCommon=15 OreGLime=3	LobAmmoBoostAspect3		
+WS	LobAmmoBoostAspect5	SilverPool:WeaponShop_LobUpgrades	MetaCardPointsCommon=25 OreGLime=10	LobAmmoBoostAspect4		
+WS	LobCloseAttackAspect	SilverPool:WeaponShop_LobUpgrades	OreOIron=4 PlantOMandrake=1	WorldUpgradeWeaponUpgradeSystem		
+WS	LobCloseAttackAspect2	SilverPool:WeaponShop_LobUpgrades	WeaponPointsRare=1	LobCloseAttackAspect		
+WS	LobCloseAttackAspect3	SilverPool:WeaponShop_LobUpgrades	WeaponPointsRare=1	LobCloseAttackAspect2		
+WS	LobCloseAttackAspect4	SilverPool:WeaponShop_LobUpgrades	WeaponPointsRare=1	LobCloseAttackAspect3		
+WS	LobCloseAttackAspect5	SilverPool:WeaponShop_LobUpgrades	WeaponPointsRare=2	LobCloseAttackAspect4		
+WS	LobGunAspect	SilverPool:WeaponShop_LobUpgrades	OrePAdamant=12 PlantQSnakereed=2	MedeaGrantsHiddenAspect01 WorldUpgradeWeaponUpgradeSystem		
+WS	LobGunAspect2	SilverPool:WeaponShop_LobUpgrades	WeaponPointsRare=2	LobGunAspect		
+WS	LobGunAspect3	SilverPool:WeaponShop_LobUpgrades	WeaponPointsRare=2	LobGunAspect2		
+WS	LobGunAspect4	SilverPool:WeaponShop_LobUpgrades	WeaponPointsRare=2	LobGunAspect3		
+WS	LobGunAspect5	SilverPool:WeaponShop_LobUpgrades	WeaponPointsRare=3	LobGunAspect4		
+WS	LobImpulseAspect	SilverPool:WeaponShop_LobUpgrades	PlantIPoppy=5 PlantNMoss=1	WorldUpgradeWeaponUpgradeSystem		
+WS	LobImpulseAspect2	SilverPool:WeaponShop_LobUpgrades	WeaponPointsRare=1	LobImpulseAspect		
+WS	LobImpulseAspect3	SilverPool:WeaponShop_LobUpgrades	WeaponPointsRare=1	LobImpulseAspect2		
+WS	LobImpulseAspect4	SilverPool:WeaponShop_LobUpgrades	WeaponPointsRare=1	LobImpulseAspect3		
+WS	LobImpulseAspect5	SilverPool:WeaponShop_LobUpgrades	WeaponPointsRare=2	LobImpulseAspect4		
+WS	StaffClearCastAspect	SilverPool:WeaponShop_StaffUpgrades	OreIMarble=5 PlantGLotus=5	WorldUpgradeWeaponUpgradeSystem		
+WS	StaffClearCastAspect2	SilverPool:WeaponShop_StaffUpgrades	WeaponPointsRare=1	StaffClearCastAspect		
+WS	StaffClearCastAspect3	SilverPool:WeaponShop_StaffUpgrades	WeaponPointsRare=1	StaffClearCastAspect2		
+WS	StaffClearCastAspect4	SilverPool:WeaponShop_StaffUpgrades	WeaponPointsRare=1	StaffClearCastAspect3		
+WS	StaffClearCastAspect5	SilverPool:WeaponShop_StaffUpgrades	WeaponPointsRare=2	StaffClearCastAspect4		
+WS	StaffRaiseDeadAspect	SilverPool:WeaponShop_StaffUpgrades	MixerHBoss=5 PlantQFang=2	CirceGrantsHiddenAspect01 WorldUpgradeWeaponUpgradeSystem		
+WS	StaffRaiseDeadAspect2	SilverPool:WeaponShop_StaffUpgrades	WeaponPointsRare=2	StaffRaiseDeadAspect		
+WS	StaffRaiseDeadAspect3	SilverPool:WeaponShop_StaffUpgrades	WeaponPointsRare=2	StaffRaiseDeadAspect2		
+WS	StaffRaiseDeadAspect4	SilverPool:WeaponShop_StaffUpgrades	WeaponPointsRare=2	StaffRaiseDeadAspect3		
+WS	StaffRaiseDeadAspect5	SilverPool:WeaponShop_StaffUpgrades	WeaponPointsRare=3	StaffRaiseDeadAspect4		
+WS	StaffSelfHitAspect	SilverPool:WeaponShop_StaffUpgrades	MixerGBoss=1 OreGLime=3	WorldUpgradeWeaponUpgradeSystem		
+WS	StaffSelfHitAspect2	SilverPool:WeaponShop_StaffUpgrades	WeaponPointsRare=1	StaffSelfHitAspect		
+WS	StaffSelfHitAspect3	SilverPool:WeaponShop_StaffUpgrades	WeaponPointsRare=1	StaffSelfHitAspect2		
+WS	StaffSelfHitAspect4	SilverPool:WeaponShop_StaffUpgrades	WeaponPointsRare=1	StaffSelfHitAspect3		
+WS	StaffSelfHitAspect5	SilverPool:WeaponShop_StaffUpgrades	WeaponPointsRare=2	StaffSelfHitAspect4		
+WS	SuitComboAspect	SilverPool:WeaponShop_SuitUpgrades	OreHGlassrock=12 WeaponPointsRare=4	SeleneGrantsHiddenAspect01 WorldUpgradeWeaponUpgradeSystem		
+WS	SuitComboAspect2	SilverPool:WeaponShop_SuitUpgrades	WeaponPointsRare=2	SuitComboAspect		
+WS	SuitComboAspect3	SilverPool:WeaponShop_SuitUpgrades	WeaponPointsRare=2	SuitComboAspect2		
+WS	SuitComboAspect4	SilverPool:WeaponShop_SuitUpgrades	WeaponPointsRare=2	SuitComboAspect3		
+WS	SuitComboAspect5	SilverPool:WeaponShop_SuitUpgrades	WeaponPointsRare=3	SuitComboAspect4		
+WS	SuitHexAspect	SilverPool:WeaponShop_SuitUpgrades	CardUpgradePoints=4 OreFSilver=4	WorldUpgradeWeaponUpgradeSystem		
+WS	SuitHexAspect2	SilverPool:WeaponShop_SuitUpgrades	WeaponPointsRare=1	SuitHexAspect		
+WS	SuitHexAspect3	SilverPool:WeaponShop_SuitUpgrades	WeaponPointsRare=1	SuitHexAspect2		
+WS	SuitHexAspect4	SilverPool:WeaponShop_SuitUpgrades	WeaponPointsRare=1	SuitHexAspect3		
+WS	SuitHexAspect5	SilverPool:WeaponShop_SuitUpgrades	WeaponPointsRare=2	SuitHexAspect4		
+WS	SuitMarkCritAspect	SilverPool:WeaponShop_SuitUpgrades	Mixer6Common=1 OreChaosProtoplasm=4	WorldUpgradeWeaponUpgradeSystem		
+WS	SuitMarkCritAspect2	SilverPool:WeaponShop_SuitUpgrades	WeaponPointsRare=1	SuitMarkCritAspect		
+WS	SuitMarkCritAspect3	SilverPool:WeaponShop_SuitUpgrades	WeaponPointsRare=1	SuitMarkCritAspect2		
+WS	SuitMarkCritAspect4	SilverPool:WeaponShop_SuitUpgrades	WeaponPointsRare=1	SuitMarkCritAspect3		
+WS	SuitMarkCritAspect5	SilverPool:WeaponShop_SuitUpgrades	WeaponPointsRare=2	SuitMarkCritAspect4		
+WS	ToolExorcismBook	SilverPool:WeaponShop_Tools	OreFSilver=4			
+WS	ToolExorcismBook2	SilverPool:WeaponShop_Tools	MetaCardPointsCommon=30 OreIMarble=3	ToolExorcismBook WorldUpgradeToolUpgradeSystem		
+WS	ToolFishingRod	SilverPool:WeaponShop_Tools	MetaFabric=2 OreNBronze=1			
+WS	ToolFishingRod2	SilverPool:WeaponShop_Tools	OreQScales=2 PlantODriftwood=2	ToolFishingRod WorldUpgradeToolUpgradeSystem		
+WS	ToolPickaxe	SilverPool:WeaponShop_Tools	MetaCardPointsCommon=1			
+WS	ToolPickaxe2	SilverPool:WeaponShop_Tools	OreHGlassrock=4 OreOIron=2	ToolPickaxe WorldUpgradeToolUpgradeSystem		
+WS	ToolShovel	SilverPool:WeaponShop_Tools	OreFSilver=8			
+WS	ToolShovel2	SilverPool:WeaponShop_Tools	OreNBronze=2 PlantPOlive=2	ToolShovel WorldUpgradeToolUpgradeSystem		
+WS	TorchAutofireAspect	SilverPool:WeaponShop_TorchUpgrades	MixerShadow=6 OreIMarble=16	MorosGrantsHiddenAspect01 WorldUpgradeWeaponUpgradeSystem		
+WS	TorchAutofireAspect2	SilverPool:WeaponShop_TorchUpgrades	WeaponPointsRare=2	TorchAutofireAspect		
+WS	TorchAutofireAspect3	SilverPool:WeaponShop_TorchUpgrades	WeaponPointsRare=2	TorchAutofireAspect2		
+WS	TorchAutofireAspect4	SilverPool:WeaponShop_TorchUpgrades	WeaponPointsRare=2	TorchAutofireAspect3		
+WS	TorchAutofireAspect5	SilverPool:WeaponShop_TorchUpgrades	WeaponPointsRare=3	TorchAutofireAspect4		
+WS	TorchDetonateAspect	SilverPool:WeaponShop_TorchUpgrades	MixerHBoss=4 OreNBronze=6	WorldUpgradeWeaponUpgradeSystem		
+WS	TorchDetonateAspect2	SilverPool:WeaponShop_TorchUpgrades	WeaponPointsRare=1	TorchDetonateAspect		
+WS	TorchDetonateAspect3	SilverPool:WeaponShop_TorchUpgrades	WeaponPointsRare=1	TorchDetonateAspect2		
+WS	TorchDetonateAspect4	SilverPool:WeaponShop_TorchUpgrades	WeaponPointsRare=1	TorchDetonateAspect3		
+WS	TorchDetonateAspect5	SilverPool:WeaponShop_TorchUpgrades	WeaponPointsRare=2	TorchDetonateAspect4		
+WS	TorchSpecialDurationAspect2	SilverPool:WeaponShop_TorchUpgrades	MixerFBoss=1 OreFSilver=2	WeaponTorch		
+WS	TorchSpecialDurationAspect3	SilverPool:WeaponShop_TorchUpgrades	MixerFBoss=1 OreFSilver=3	TorchSpecialDurationAspect2		
+WS	TorchSpecialDurationAspect4	SilverPool:WeaponShop_TorchUpgrades	MixerFBoss=2 OreFSilver=4	TorchSpecialDurationAspect3		
+WS	TorchSpecialDurationAspect5	SilverPool:WeaponShop_TorchUpgrades	MixerFBoss=3 OreFSilver=10	TorchSpecialDurationAspect4		
+WS	TorchSprintRecallAspect	SilverPool:WeaponShop_TorchUpgrades	MixerOBoss=2 PlantODriftwood=2	WorldUpgradeWeaponUpgradeSystem		
+WS	TorchSprintRecallAspect2	SilverPool:WeaponShop_TorchUpgrades	WeaponPointsRare=1	TorchSprintRecallAspect		
+WS	TorchSprintRecallAspect3	SilverPool:WeaponShop_TorchUpgrades	WeaponPointsRare=1	TorchSprintRecallAspect2		
+WS	TorchSprintRecallAspect4	SilverPool:WeaponShop_TorchUpgrades	WeaponPointsRare=1	TorchSprintRecallAspect3		
+WS	TorchSprintRecallAspect5	SilverPool:WeaponShop_TorchUpgrades	WeaponPointsRare=2	TorchSprintRecallAspect4		
+WS	WeaponAxe	SilverPool:WeaponShop_Weapons	OreFSilver=10			
+WS	WeaponDagger	SilverPool:WeaponShop_Weapons	OreFSilver=1			
+WS	WeaponLob	SilverPool:WeaponShop_Weapons	OreHGlassrock=2 OreNBronze=1	WeaponAxe WeaponDagger WeaponTorch		
+WS	WeaponStaffSwing	SilverPool:WeaponShop_Weapons				
+WS	WeaponSuit	SilverPool:WeaponShop_Weapons	MixerFBoss=2 OrePAdamant=2	WeaponAxe WeaponDagger WeaponLob WeaponTorch		
+WS	WeaponTorch	SilverPool:WeaponShop_Weapons	MixerFBoss=2 OreFSilver=2			
