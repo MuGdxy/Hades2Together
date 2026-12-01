@@ -104,3 +104,28 @@ hit <socket.gettime> <seat> <AttackerId> <victimId> <victimName> <amount> <Sourc
 - 席 2 本地：`padSeq = padApplied = 414`，本地原版开火 `fired` +9，访客 `ownProjSkipped = 9`；权威端 `AttackerId = 1000002`（访客席单位）造成 13 次伤害。
 - 访客隔离：`gatePersist total=0`、`gatePlatform total=0`、`viewLocal foreign=0 subset=true`、`viewSend refused=none`；真实 Saved Games 15 个文件前后哈希一致。
 - 观察：席 2（权威上的访客席单位）的挥击伤害远高于席 1（对 Brawler 首击 200，席 1 为 20/25/60），所以敌人大多被席 2 一两下打死。原因未查，不属于本工具。
+
+## 实机记录：出招方向（2026-12-01，F_Combat01，`dual god all on`）
+
+同一对 dual 进程连打两场：A 用旧策略（`bots start --mouse keep --no-aim-gate`，原版 `UseMouse` 不动），B 用默认（权威 `UseMouse=false` + 对准门）。两场都清场（`reason = cleared`）。结束时两个实例先走正常关闭（`CloseMainWindow`），再 `dual stop`。
+
+| 读回 | 第 1 次 A | 第 1 次 B | 第 2 次 A | 第 2 次 B |
+| --- | --- | --- | --- | --- |
+| 权威 `UseMouse`（运行中） | true | false | true | false |
+| 席 1 出招数，夹角中位数 / p90 | 32，98.8° / 168.8° | 21，0.0° / 0.0° | 43，141.1° / 172.9° | 20，0.0° / 0.0° |
+| 席 2 出招数，夹角中位数 / p90 | 20，0.0° / 4.9° | 18，0.0° / 54.4° | 27，0.0° / 62.2° | 19，0.0° / 5.0° |
+| 席 1 命中 / 按键 | 21/38 = 0.55 | 25/26 = 0.96 | 18/50 = 0.36 | 19/23 = 0.83 |
+| 席 2 命中 / 按键 | 23/26 = 0.88 | 27/26 = 1.04 | 30/32 = 0.94 | 31/24 = 1.29 |
+| 清场用时 | 31.5 s | 29.9 s | 37.6 s | 27.3 s |
+
+- A 中席 1 的弹体角恒为 147.5–149.9°（`facing` 相同），与目标方向无关，复现了“首席只朝一个方向攻击”。
+- 第 1 次的脚本也向访客写了 `usemouse off`：访客门禁拒绝并计数（`gatePersist SetConfigOption=2`，`gateConfig refused=UseMouse:2`）。之后改成只写权威、访客只读；第 2 次 `gatePersist total=0`、`gatePlatform total=0`、`viewLocal foreign=0 subset=true`、`viewSend refused=none`。
+- 第 1 次 B 中，席 2 有 3 发在等满 0.5 s 后仍未对准（距离 66–140，朝向 1.8 s 停在 223.8°），所以加了 `turn_after`/`turn_scale`。第 2 次 B 两席都是 `waits = 0`，这一步没有被用到。
+- 命中可以多于按键：一次挥杖可以打中多个敌人，第三段是范围伤害。第 2 次 B 中席 2 每发弹体平均命中 1.6 次，席 1 是 0.95 次，所以席 1 的命中/按键只有席 2 的 64%（第 1 次是 92%）。
+- 真实 `Saved Games\Hades II\GlobalSettingsWin.sjson` 在两次正常关闭前后哈希相同，没有写回 `UseMouse`（bots 结束时已恢复为 true）。两个包的 profile 只多了 NVIDIA `DXCache` 文件。真实 Saved Games 的 13 个文件前后哈希一致。
+- 视频：`aim-20261201-203728.mp4`（第 1 次）、`aim-20261201-204655.mp4`（第 2 次）。运行文件在 aim 任务临时目录 `live\run1`、`live\run2`。
+
+## 没解决的
+
+- 访客窗口里的本地英雄（本席预测）仍朝访客窗口的光标挥杖：访客的 `UseMouse` 是玩家设置，门禁不允许改。席 2 在权威上的伤害不受影响，只有访客本地画面里的挥杖方向不对。
+- 真实房主用实体手柄、而 `UseMouse` 为真时，是否也会朝光标出招，没有实机验证。
