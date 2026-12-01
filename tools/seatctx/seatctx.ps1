@@ -17,6 +17,7 @@ function ConvertFrom-SeatContextLines([string[]]$Lines) {
             'seatContext' { $out.state = Read-DualFields $rest }
             'seatContextCounters' { $out.counters = Read-DualFields $rest }
             'seatContextSeats' { $out.seats = Read-DualFields $rest }
+            'seatContextSetup' { $out.setup = Read-DualFields $rest }
             'seatContextHandlers' { $out.handlers = $rest }
         }
     }
@@ -37,5 +38,5 @@ function Invoke-SeatContextAction([string[]]$Words, [string]$LocalControl) {
     $reply = Invoke-ExitControl $targets.control $line
     $parsed = ConvertFrom-SeatContextLines @($reply.lines | Select-Object -Skip 1)
     return [ordered]@{ ok = $reply.ok; command = $line; reply = $reply.lines[0]; control = $targets.control
-        state = $parsed.state; counters = $parsed.counters; seats = $parsed.seats; handlers = $parsed.handlers }
+        state = $parsed.state; counters = $parsed.counters; seats = $parsed.seats; setup = $parsed.setup; handlers = $parsed.handlers }
 }

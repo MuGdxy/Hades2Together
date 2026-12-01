@@ -41,7 +41,7 @@ stock.SessionMapState = { FirstHitRecord = {}, ExProjectileIds = {}, DashVolleys
   ChargeStageManaSpend = {} }
 stock.MapState = { SpellSummons = {} }
 stock.GameState = { DamageDealtByHeroRecord = {}, DamageDealtByEnemiesRecord = {},
-  DamageDealtByCharmedEnemiesRecord = {}, WeaponsUnlocked = {}, WeaponsTouched = {} }
+  DamageDealtByCharmedEnemiesRecord = {}, WeaponsUnlocked = {}, WeaponsTouched = {}, RunHistory = {} }
 stock.ScreenState = { ActiveObjectives = {} }
 stock.FrameState, stock.ActiveScreens = {}, {}
 stock.WeaponData = { WeaponStaffSwing = { Name = "WeaponStaffSwing" }, WeaponStaffBall = { Name = "WeaponStaffBall" } }
@@ -60,6 +60,7 @@ for _, name in ipairs({ "GenericDamagePresentation", "CreateHealthBar", "UpdateH
   stock[name] = noop
 end
 stock.IsScreenOpen = function() return false end
+stock.IsShownInHUD = function() return true end -- HUD leaf of retail UpdateHeroTraitDictionary
 stock.AddLinkedWeapons = function(list) return list end
 stock.TraitElementData = rawget(stock, "TraitElementData") or {}
 stock.TraitRarityData = rawget(stock, "TraitRarityData") or { RarityValues = {} }
@@ -265,11 +266,24 @@ eq(okRaw, false, "unprepared guest as the hero: retail error")
 -- (the game's Lua 5.2 says "bad argument #1 to 'ipairs'"; luatex's 5.3 indexes nil in the same loop)
 assert(tostring(errRaw):find("PowersLogic.lua:136", 1, true), tostring(errRaw))
 eq(stock.CurrentRun.Hero, host, "restored after the forced error")
--- ... while the product never switches to it: the seat is listed notReady,
--- its hits take today's path (seat_scope still serves it) and nothing errors.
+-- ... while the product never switches to it as it is. When its retail
+-- setup fails, the seat stays notReady: listed with the missing field, its
+-- hits take today's path (seat_scope still serves it) and nothing errors.
+-- A new room load (the guest's binding follows it).
+local boundData = env.rom.data.h2t_guest_actor
+local function setLoad(n)
+  stock.SessionState.MapLoads = n
+  game.guestInputs[2].load = n
+  env.rom.data.h2t_guest_actor = function(seat) local b = boundData(seat); if b then b.load = n end; return b end
+end
+for _, key in ipairs({ "PhasingFlags", "ImmuneToForceFlags" }) do guest[key] = nil end
+local retailUpdate = stock.UpdateHeroTraitDictionary
+stock.UpdateHeroTraitDictionary = function() error("setup refused (test)") end
+setLoad(2)
 game:RefreshSeatContext()
 local seatsRow = Ctx.lines(s)[3]
-assert(seatsRow:find("seats=1:40000 ", 1, true) and seatsRow:find("notReady=2:", 1, true), seatsRow)
+assert(seatsRow:find("seats=1:40000 ", 1, true) and seatsRow:find("notReady=2:HeroTraitValuesCache.AddSummonWeaponsToTraits", 1, true), seatsRow)
+assert(Ctx.lines(s)[4]:find("seat2=load:2,setups:1,setup:error:", 1, true) and Ctx.lines(s)[4]:find("readyAfter:never", 1, true), Ctx.lines(s)[4])
 local errorsBefore0 = s.n.error or 0
 clearBranches()
 guest.Health = 100
@@ -280,14 +294,22 @@ eq(unreadyAdmit, 1, "not ready: guest Poseidon via guest_splash, once")
 eq(swing(guest), 20, "not ready: seat_scope still serves the guest")
 eq(s.n.error or 0, errorsBefore0, "not ready: no error")
 eq(s.n.yieldSeatScope, nil, "not ready: seat_scope did not yield")
--- Retail setup for the seat (what P2 does through SetupHeroObject and
--- UpdateHeroTraitDictionary; the live probe's `prep`).
-guest.HeroTraitValuesCache.AddSummonWeaponsToTraits = savedCache
-for _, key in ipairs({ "InvulnerableFlags", "UntargetableFlags", "ImmuneToForceFlags", "PhasingFlags" }) do
-  guest[key] = guest[key] or {}
-end
+-- The normal case: the next room load (MapLoads 3) runs the retail setup in
+-- the guest's own context (per-room hero block + UpdateHeroTraitDictionary)
+-- and the seat is ready at once.
+stock.UpdateHeroTraitDictionary = retailUpdate
+setLoad(3)
+guest.Frozen = true -- a stale per-room value
 game:RefreshSeatContext()
 assert(Ctx.lines(s)[3]:find("seats=1:40000,2:1000002 notReady=none", 1, true), Ctx.lines(s)[3])
+assert(Ctx.lines(s)[4]:find("seat2=load:3,setups:1,setup:ok,readyAfter:0.00s", 1, true), Ctx.lines(s)[4])
+eq(type(guest.HeroTraitValuesCache.AddSummonWeaponsToTraits), "table", "retail UpdateHeroTraitDictionary rebuilt the cache")
+eq(type(guest.PhasingFlags), "table", "per-room flags set")
+eq(guest.Frozen, false, "per-room values reset as retail does")
+eq(stock.CurrentRun.Hero, host, "setup scope restored")
+eq(host.Frozen, nil, "the primary untouched by the guest's setup")
+game:RefreshSeatContext()
+assert(Ctx.lines(s)[4]:find("setups:1,", 1, true), "setup once per room load")
 guest.Health = 100
 guest.InvulnerableFlags = {}
 clearBranches()
@@ -495,10 +517,10 @@ local reply2 = console("seatctx status req=x")
 assert(reply2:match("^OK seatctx status req=x\n  seatContext mode=off installed=true"), reply2)
 
 -- Invariant counters of the whole run: leak 1 (the injected one), staleContext 1,
--- errors as provoked, nothing else.
-local line = Ctx.line(s)
+-- errors as provoked (2 guest tasks + the refused guest setup = caught 3), nothing else.
+local line = table.concat(Ctx.lines(s), " ")
 print(line)
-for _, key in ipairs({ "leak=1", "foreignWrite=0", "staleContext=1", "openAtRefresh=0", "detectMismatch=0", "caught=2" }) do
+for _, key in ipairs({ "leak=1", "foreignWrite=0", "staleContext=1", "openAtRefresh=0", "detectMismatch=0", "caught=3", "seatSetupError=1" }) do
   assert(line:find(key, 1, true), "expected " .. key .. " in " .. line)
 end
 for _, row in ipairs(Ctx.lines(s)) do print(row) end

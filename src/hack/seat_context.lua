@@ -87,7 +87,7 @@ function Ctx.new(mode, representative)
     primary = nil, primaryRun = nil, hostSeat = nil, rep = nil, repSeat = nil,
     seatOf = {}, idHero = {}, seats = {},
     ctxOf = setmetatable({}, { __mode = "k" }),
-    notReady = {}, frames = 0, mainScopes = 0, maxFrames = 0,
+    notReady = {}, seatInfo = {}, frames = 0, mainScopes = 0, maxFrames = 0,
     n = {}, byHandler = {}, last = nil,
   }
 end
@@ -198,7 +198,11 @@ function Ctx.onResume(s, g, original, fromDispatch, co, threads, func, ...)
         s.byHandler[name] = (s.byHandler[name] or 0) + 1
       end
     end
-    if isGuest(s, want) then bump(s, "taskStartGuest") end
+    if isGuest(s, want) then
+      bump(s, "taskStartGuest")
+      local info = s.seatInfo[s.seatOf[want]]
+      if info then info.switches = info.switches + 1 end
+    end
   else
     bump(s, "resume")
     local saved = s.ctxOf[co]
@@ -208,6 +212,10 @@ function Ctx.onResume(s, g, original, fromDispatch, co, threads, func, ...)
     end
     want = saved or representativeHero(s, run)
     if want ~= previous then bump(s, isGuest(s, want) and "resumeToGuest" or "resumeToPrimary") end
+    if isGuest(s, want) then
+      local info = s.seatInfo[s.seatOf[want]]
+      if info then info.switches = info.switches + 1 end
+    end
   end
   run.Hero = want
   s.frames = s.frames + 1
@@ -396,6 +404,52 @@ function Ctx.handles(s, hero)
   return Ctx.active(s) and hero ~= nil and isSeatHero(s, hero)
 end
 
+-- P2 minimum (pulled into P1): what retail SetupHeroObject does for the hero
+-- table at every room start (RoomLogic.lua:1686-1709, the per-room block)
+-- and retail UpdateHeroTraitDictionary (TraitLogic.lua:600), run for a guest
+-- seat hero in its own context, once per room load. The engine-side part of
+-- SetupHeroObject (AttachLua, HeroTeam, weapons, light, costume, light bar)
+-- belongs to the guest unit's binding and is not repeated here; trait setup
+-- functions, mana regen and cooldowns are P2.
+local ROOM_RESET = {
+  InvulnerableFlags = function() return {} end, UntargetableFlags = function() return {} end,
+  ImmuneToForceFlags = function() return {} end, PhasingFlags = function() return {} end,
+  QueuedVoiceLines = function() return {} end, ReserveManaSources = function() return {} end,
+  ReserveHealthSources = function() return {} end, ActiveEffects = function() return {} end,
+  SpeechParams = function(hero) return hero.SpeechParams or {} end,
+  ReserveHealthExtra = function(hero) return hero.ReserveHealthExtra or 0 end,
+  Frozen = function() return false end, Mute = function() return false end, Reloading = function() return false end,
+  ComboCount = function() return 0 end, ComboReady = function() return false end, VacuumRush = function() return false end,
+}
+local ROOM_CLEAR = { "PlayingVoiceLine", "StatusAnimation", "PrevStatusAnimation", "BlockStatusAnimations",
+  "KillStealVictimId", "KillStolenFromId" }
+
+local function roomSetup(g, hero)
+  for key, value in pairs(ROOM_RESET) do hero[key] = value(hero) end
+  for _, key in ipairs(ROOM_CLEAR) do hero[key] = nil end
+  g.UpdateHeroTraitDictionary()
+end
+
+function Ctx.setupSeat(s, g, run, seat, hero)
+  local load = type(g.SessionState) == "table" and g.SessionState.MapLoads or 0
+  local info = s.seatInfo[seat]
+  if not info or info.hero ~= hero or info.load ~= load then
+    info = { hero = hero, load = load, boundAt = tonumber(g._worldTime) or 0, setups = 0, switches = 0 }
+    s.seatInfo[seat] = info
+  end
+  if info.setupDone or info.setupFailed or type(g.UpdateHeroTraitDictionary) ~= "function" then return info end
+  local ok, err = pcall(Ctx.scoped, s, run, hero, roomSetup, g, hero)
+  info.setups = info.setups + 1
+  bump(s, ok and "seatSetup" or "seatSetupError")
+  if ok then info.setupDone = true
+  else
+    info.setupFailed = true
+    info.setupError = tostring(err):gsub("%s+", " "):sub(1, 120)
+    s.last = "seat setup: " .. info.setupError
+  end
+  return info
+end
+
 local function live(hero)
   return type(hero) == "table" and not hero.IsDead and (type(hero.Health) ~= "number" or hero.Health > 0)
 end
@@ -410,8 +464,11 @@ function Ctx.refresh(s, g, hostSeat, bound)
   local seats, seatOf, idHero, notReady = {}, {}, {}, {}
   for seat, hero in pairs(bound or {}) do
     if type(hero) == "table" and seat ~= hostSeat then
+      local info = run and s.mode == "on" and Ctx.setupSeat(s, g, run, seat, hero)
       local ok, missing = Ctx.ready(g, hero)
-      if ok then seats[seat] = hero
+      if ok then
+        seats[seat] = hero
+        if info and not info.readyAt then info.readyAt = tonumber(g._worldTime) or 0 end
       else
         notReady[seat] = missing
         if not (s.notReady and s.notReady[seat] == missing) then bump(s, "seatNotReady") end
@@ -513,6 +570,14 @@ function Ctx.lines(s)
     .. " notReady=" .. (#waiting > 0 and table.concat(waiting, ",") or "none")
     .. (s.detectWhy and (" detectWhy=" .. s.detectWhy:gsub("%s", "_")) or "")
     .. (s.last and (" last=" .. tostring(s.last):gsub("%s", "_")) or "")
+  local infos = {}
+  for seat, info in pairs(s.seatInfo or {}) do
+    infos[#infos + 1] = ("seat%d=load:%s,setups:%d,setup:%s,readyAfter:%s,guestTasks:%d"):format(seat, tostring(info.load),
+      info.setups, info.setupDone and "ok" or (info.setupFailed and ("error:" .. tostring(info.setupError):gsub("[%s,]", "_")) or "none"),
+      info.readyAt and ("%.2fs"):format(info.readyAt - info.boundAt) or "never", info.switches)
+  end
+  table.sort(infos)
+  out[#out + 1] = "seatContextSetup " .. (#infos > 0 and table.concat(infos, " ") or "none")
   local handlers = {}
   for k, v in pairs(s.byHandler) do handlers[#handlers + 1] = k .. "=" .. v end
   table.sort(handlers)
