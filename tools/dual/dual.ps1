@@ -5,6 +5,7 @@
 . "$PSScriptRoot/window.ps1"
 
 $script:DualNames = 'authority', 'guest'
+$script:DualSafeRooms = @('F_Reprieve01')
 
 function Get-DualStore {
     $path = if ($env:H2T_DUAL_ROOT) { $env:H2T_DUAL_ROOT } else { Join-Path $env:USERPROFILE 'Hades2Together\dual' }
@@ -62,7 +63,7 @@ function Start-DualInstance($Info, [string]$Name, $Tile) {
         $env:rom_enabled = 'true'
         $env:rom_modding_root_folder = $ship
         $options = @('/AllowSaveLoad=false', '/UseDevSaves=true', ('/DevSavePathStr="' + $profilePath + '"'),
-            "/DirectLoad=$($Info.Map)", '/DirectLoadShell=false', '/RequireFocusToUpdate=false',
+            "/DirectLoad=$($Info.Map)", '/DirectLoadShell=false', '/AutoAdvanceNarration=true', '/RequireFocusToUpdate=false',
             '/AllowControlHotSwap=false', '/Windowed=true',
             # Write Hades II.log next to this copy instead of the shared real Saved Games folder.
             '/alternateloglocation=true')
@@ -188,6 +189,43 @@ function Write-DualCommand($Info, [string]$Line) {
     return $id
 }
 
+# Test-only control lines for the authority probe (god, hold, enter, release).
+function Write-DualControl($Info, [string[]]$Lines) {
+    $path = "$($Info.Root)\authority\profile\Hades2Together\dual-control.txt"
+    $stream = [IO.File]::Open($path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+    try {
+        $bytes = [Text.Encoding]::ASCII.GetBytes((($Lines | ForEach-Object { $_ + "`n" }) -join ''))
+        $stream.Write($bytes, 0, $bytes.Length)
+    } finally { $stream.Dispose() }
+}
+
+function Get-DualAuthorityFacts($Info) {
+    $profile = "$($Info.Root)\authority\profile\Hades2Together"
+    $status = Read-DualText "$profile\status.txt"
+    $roster = if ($status -match '(?m)^OK role=\S+ players=(\d+) roster=([^\r\n]*)') { @{ players = [int]$Matches[1]; roster = $Matches[2] } } else { @{ players = 0; roster = '' } }
+    return [ordered]@{
+        players = $roster.players; roster = $roster.roster
+        enter = Read-DualText "$profile\dual-enter-status.txt"
+        god = Read-DualText "$profile\dual-god-status.txt"
+    }
+}
+
+# Every expected seat joined (roster up) and the guest's frame counter advancing.
+function Wait-DualJoined($Info, [int]$Seats, [int]$TimeoutSeconds) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    $lastFrames = $null
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $facts = Get-DualAuthorityFacts $Info
+        $up = @([regex]::Matches($facts.roster, '\d+:[^:]+:up')).Count
+        $guest = Get-DualInstanceStatus $Info 'guest'
+        $advancing = $lastFrames -and $guest.frames -and [long]$guest.frames -gt [long]$lastFrames
+        if ($up -ge $Seats -and $advancing) { return $facts }
+        $lastFrames = $guest.frames
+        Start-Sleep -Milliseconds 700
+    }
+    throw "Timed out after $TimeoutSeconds s waiting for $Seats joined seats and an advancing guest (roster=$((Get-DualAuthorityFacts $Info).roster))."
+}
+
 function Invoke-DualAction([string[]]$Words) {
     $op = if ($Words.Count) { $Words[0] } else { 'help' }
     switch -CaseSensitive ($op) {
@@ -208,6 +246,8 @@ function Invoke-DualAction([string[]]$Words) {
         }
         'start' {
             $info = Get-DualCurrent
+            # D035: start in a safe room; combat rooms load later with dual enter <map>.
+            if ($info.Map -cnotin $script:DualSafeRooms) { throw "This package starts in $($info.Map). dual start loads a safe room ($($script:DualSafeRooms -join ', ')); prepare again and use dual enter <map>." }
             foreach ($name in $script:DualNames) { if (Get-DualProcess $info $name) { throw "The $name instance is already running." } }
             $foreign = @(Get-Process Hades2 -ErrorAction SilentlyContinue)
             if ($foreign.Count) { throw "Another Hades II is running (PID $($foreign.Id -join ', ')). Close it first." }
@@ -238,6 +278,7 @@ function Invoke-DualAction([string[]]$Words) {
                 lastRoundTripMs = $probe.lastRttMs
                 lockNameExists = Test-DualMutexName
                 lockClosed = !(Test-DualMutexName) -and !($rows | Where-Object { $_.mutexHeld })
+                authority = Get-DualAuthorityFacts $info
             }
         }
         'stop' {
@@ -255,18 +296,59 @@ function Invoke-DualAction([string[]]$Words) {
             return [ordered]@{ state = 'stopped'; stopped = $stopped; remaining = @(Get-Process Hades2 -ErrorAction SilentlyContinue | ForEach-Object Id) }
         }
         'input' {
-            if ($Words.Count -notin 3, 4) { throw 'Use dual input <moveX> <moveY> [seconds].' }
+            if ($Words.Count -notin 3, 4, 5) { throw 'Use dual input <moveX> <moveY> [seconds] [Attack1|Attack2].' }
+            if ($Words.Count -eq 5 -and $Words[4] -cnotin 'Attack1', 'Attack2') { throw 'The optional button is Attack1 or Attack2.' }
             $x = 0.0; $y = 0.0; $seconds = 0.6
             if (![double]::TryParse($Words[1], [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$x) -or
                 ![double]::TryParse($Words[2], [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$y) -or
                 [Math]::Abs($x) -gt 1 -or [Math]::Abs($y) -gt 1) { throw 'moveX and moveY must be numbers in [-1, 1].' }
-            if ($Words.Count -eq 4 -and (![double]::TryParse($Words[3], [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$seconds) -or $seconds -le 0 -or $seconds -gt 5)) {
+            if ($Words.Count -ge 4 -and (![double]::TryParse($Words[3], [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$seconds) -or $seconds -le 0 -or $seconds -gt 5)) {
                 throw 'seconds must be in (0, 5].'
             }
             $info = Get-DualCurrent
             $line = 'input {0} {1} {2}' -f $x.ToString([Globalization.CultureInfo]::InvariantCulture), $y.ToString([Globalization.CultureInfo]::InvariantCulture), $seconds.ToString([Globalization.CultureInfo]::InvariantCulture)
+            if ($Words.Count -eq 5) { $line += " $($Words[4])" }
             $id = Write-DualCommand $info $line
             return [ordered]@{ queued = $line; command = $id }
+        }
+        'enter' {
+            if ($Words.Count -notin 2, 3 -or $Words[1] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw 'Use dual enter <map> [timeoutSeconds].' }
+            $timeout = 90
+            if ($Words.Count -eq 3 -and (![int]::TryParse($Words[2], [ref]$timeout) -or $timeout -lt 5 -or $timeout -gt 600)) { throw 'timeoutSeconds must be 5-600.' }
+            $info = Get-DualCurrent
+            foreach ($name in $script:DualNames) { if (!(Get-DualProcess $info $name)) { throw "The $name instance is not running." } }
+            $statusPath = "$($info.Root)\authority\profile\Hades2Together\dual-enter-status.txt"
+            Remove-Item -LiteralPath $statusPath -ErrorAction SilentlyContinue
+            # D036: god on for every seat while waiting and loading; restored afterwards.
+            Write-DualControl $info @('hold')
+            try {
+                $joined = Wait-DualJoined $info 2 $timeout
+            } catch {
+                Write-DualControl $info @('release')
+                throw
+            }
+            Write-DualControl $info @("enter $($Words[1])")
+            $deadline = [DateTime]::UtcNow.AddSeconds($timeout)
+            while ([DateTime]::UtcNow -lt $deadline) {
+                $line = Read-DualText $statusPath
+                if ($line -cmatch '\A(loaded|failed) ') {
+                    $facts = Get-DualAuthorityFacts $info
+                    $result = [ordered]@{ enter = $line; joinedRoster = $joined.roster; god = $facts.god }
+                    if ($line -cmatch '\Afailed ') { throw "dual enter failed: $line" }
+                    return $result
+                }
+                Start-Sleep -Milliseconds 300
+            }
+            Write-DualControl $info @('release')
+            throw "Timed out after $timeout s waiting for $($Words[1]) to load (last: $(Read-DualText $statusPath))."
+        }
+        'god' {
+            if ($Words.Count -ne 3 -or $Words[1] -cnotmatch '\A(all|[1-9][0-9]?)\z' -or $Words[2] -cnotin 'on', 'off') { throw 'Use dual god <seat|all> on|off.' }
+            $info = Get-DualCurrent
+            if (!(Get-DualProcess $info 'authority')) { throw 'The authority instance is not running.' }
+            Write-DualControl $info @("god $($Words[1]) $($Words[2])")
+            Start-Sleep -Milliseconds 1200
+            return [ordered]@{ queued = "god $($Words[1]) $($Words[2])"; god = (Get-DualAuthorityFacts $info).god }
         }
         'rtt' {
             $info = Get-DualCurrent
@@ -277,7 +359,7 @@ function Invoke-DualAction([string[]]$Words) {
             return [ordered]@{ queued = "rtt $count"; command = $id; note = 'Each sample takes about one second. Run dual rtt for the report.' }
         }
         default {
-            return [ordered]@{ usage = 'dual prepare [Setup.exe] | start | status | stop | input <x> <y> [seconds] | rtt [count]' }
+            return [ordered]@{ usage = 'dual prepare [Setup.exe] | start | status | enter <map> [timeout] | god <seat|all> on|off | stop | input <x> <y> [seconds] [Attack1|Attack2] | rtt [count]' }
         }
     }
 }

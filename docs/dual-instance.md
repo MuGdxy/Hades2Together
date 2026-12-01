@@ -32,7 +32,9 @@ Steam 客户端未运行时，`Hades2.exe` 会以退出码 53 退出，并以 `s
 .\tools\h2t.ps1 dual prepare C:\path\to\Hades2Together-Setup.exe   # 或设置 H2T_DUAL_SETUP
 .\tools\h2t.ps1 dual start      # 启动权威，关锁，启动访客，关锁，按主显示器工作区左右平铺
 .\tools\h2t.ps1 dual status     # 两个 PID、窗口标题与位置大小、房间、Lua tick 是否推进、访客席号、最近往返时间、锁状态
-.\tools\h2t.ps1 dual input 1 0 0.6   # 访客席按住向右 0.6 秒（测试用输入覆盖）
+.\tools\h2t.ps1 dual input 1 0 0.6   # 访客席按住向右 0.6 秒（测试用输入覆盖）；第 4 个参数可加 Attack1/Attack2
+.\tools\h2t.ps1 dual enter F_Combat01   # 等两席都 joined 且访客在推进，再让权威经原版过门流程进入该房间
+.\tools\h2t.ps1 dual god 1 on         # 席 1 原版无敌并锁 HP；all 表示全部已加入席位；off 关闭
 .\tools\h2t.ps1 dual rtt 120    # 访客自动做 120 次从静止起步的往返测量
 .\tools\h2t.ps1 dual rtt        # 最近一次测量的中位数、p95 和分段
 .\tools\h2t.ps1 dual stop       # 结束两个进程并确认退出
@@ -43,12 +45,31 @@ Steam 客户端未运行时，`Hades2.exe` 会以退出码 53 退出，并以 `s
 
 `prepare` 每次新建 `dual-<时间>` 目录并更新 `current.txt`，不删除旧目录。旧目录里的 `Content` 子目录是指向安装目录的 junction，手工清理时先用 `cmd /c rmdir` 删除这些 junction，不要对整个目录做递归删除。
 
+## 先进安全房，再进战斗房（D035）
+
+`dual start` 只接受安全房包（`F_Reprieve01`，`prepare` 的默认值）；包的地图是别的房间时拒绝启动。两个进程顺序启动，访客要几十秒才加入，若权威直接进战斗房，访客进来时首席往往已经倒下。启动参数带原版选项 `/AutoAdvanceNarration=true`（与 `tools/party/host.ps1` 相同），首跑台词不会挡住输入。
+
+`dual enter <map> [超时秒数，默认 90]`：
+
+1. 向权威探针写 `hold`：记下当前 god 状态，然后所有已加入席位 god on（等待加入和换房加载期间防止被打死）；
+2. 等权威 `status.txt` 的名册里两席都是 `up`，且访客心跳帧数在增长；超时则写 `release` 恢复 god 并报错；
+3. 写 `enter <map>`：探针在当前房间取 `MapState.OfferedExitDoors` 中 id 最小的门，把 `door.Room` 设为 `CreateRoom(RoomData[map])`，再在原版协程里调用 `LeaveRoom(CurrentRun, door)`，即原版过门流程，只预设了门后房间。`h2t.ps1 enter`（`Game:Enter`）在已有 run 时拒绝，所以不能复用；
+4. 权威快照的房间变为 `<map>` 时探针写 `loaded map=... from=... door=... requestTick=... loadedTick=... roomId=...`，并自动 `release`，god 恢复为第 1 步之前的状态；失败（未知地图、30 秒内没有可用门、60 秒内未加载）写 `failed ... reason=...`，同样恢复。
+
+`dual status` 的 `authority` 字段给出名册、最近一次 enter 结果和每席 god 状态与 HP（`seat1=on:30 seat2=off:23`，`-` 表示该席当前没有单位）。
+
+`dual god <seat|all> on|off`：探针对该席原版单位调用 `SetUnitInvulnerable(unit, "H2TDualGod", { Silent = true })`，并在每个权威步把 `Health` 抬回开启时的值；该席换了单位（换房）时标志跟到新单位上。off 调用 `SetUnitVulnerable(unit, "H2TDualGod")`，其他来源的无敌标志不受影响。录制要拿真实的受击和伤害事件，所以录制流程里不对全部席位开 god，只在需要时对个别席位开（见 `docs/view-protocol.md`）。
+
+推荐的录制流程：`dual start` → `trace record <秒> <文件>`（录制器等端口就绪后才开始）→ `dual enter F_Combat01`。
+
 ## 测试专用的插件改动
 
 `prepare` 只修改各实例 staged 插件副本，`src/` 不变：
 
 - 访客 `client/play.lua` 末尾插入 `tools/dual/guest-probe.lua`：存在 `<profile>\Hades2Together\dual-input.txt` 命令时，`Game:ReadLocalInput` 返回命令里的移动样本，由原有 `Play:step` 发出；并记录往返计时到 `dual-probe.tsv`；
 - 权威 `authority/server.lua` 末尾插入 `tools/dual/authority-probe.lua`：记录从静止起步的远端输入到达时刻和首个显示该席坐标变化的快照发出时刻到 `dual-authority.tsv`；
+- 权威探针另外处理 `dual-control.txt`（`god`、`hold`、`enter`、`release`），进度写 `dual-enter-status.txt`、`dual-god-status.txt`；god 逻辑在 `tools/dual/god.lua`，复制为权威插件里的 `dual_god.lua`；
+- 访客探针的 `input` 命令接受可选的第 4 个参数 `Attack1`/`Attack2`；
 - 两个实例都装一个 `H2T-DualProbe` 心跳插件（`tools/dual/heartbeat`），每 0.5 秒写帧数、`_worldTime` 和房间名；
 - 加载器的日志控制台关闭（`Hell2Modding-Hell2Modding-General.cfg` 的 `Console Enabled = false`）。
 

@@ -259,7 +259,7 @@ if ($Command -and $Command.Count -gt 0) {
         Write-Output "env kill-all dispatches stock deaths to current hostiles on the local authority. Read the game receipt with status."
         Write-Output 'stage help lists the isolated stage commands.'
         Write-Output 'trace record <seconds> <out> [seat] | trace info <file> (test-only snapshot v2 recorder; authority needs allowWatch, docs/view-protocol.md)'
-        Write-Output 'dual prepare [Setup.exe] | start | status | stop | input <x> <y> [seconds] | rtt [count] (test-only two-instance probe, docs/dual-instance.md)'
+        Write-Output 'dual prepare [Setup.exe] | start | status | enter <map> [timeout] | god <seat|all> on|off | stop | input <x> <y> [seconds] [Attack1|Attack2] | rtt [count] (test-only two-instance probe, docs/dual-instance.md)'
         Write-Output 'campaign help lists the automated four-player campaign and reports.'
         Write-Output 'profile create <name> [<seat1> <seat2> <seat3> <seat4>] | import <new-name> <checkpoint.0|checkpoint.1> | open <name> | status <name> | stop <name>'
         Write-Output "player remove <slot|name> marks the seat offline. Use player add <same name> to reconnect."

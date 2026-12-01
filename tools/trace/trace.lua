@@ -38,9 +38,18 @@ local function record(seconds, out, seat, port, address)
   seat = tonumber(seat or 2) or fail("seat must be a number")
   port = tonumber(port or 27780) or fail("port must be a number")
   address = address or "127.0.0.1"
-  local conn = socket.tcp()
-  conn:settimeout(5)
-  local ok, err = conn:connect(address, port)
+  -- Wait up to two minutes for the authority to open its player port.
+  local conn, ok, err
+  local connectBy = socket.gettime() + 120
+  repeat
+    conn = socket.tcp()
+    conn:settimeout(2)
+    ok, err = conn:connect(address, port)
+    if not ok then
+      conn:close()
+      socket.sleep(0.5)
+    end
+  until ok or socket.gettime() > connectBy
   if not ok then fail("connect " .. address .. ":" .. port .. " failed: " .. tostring(err)) end
   local hello = Codec.encode(Messages.hello("TraceRecorder", nil, Messages.VIEW, true))
   assert(conn:send(u32(#hello) .. hello))
@@ -68,7 +77,9 @@ local function record(seconds, out, seat, port, address)
     local head, failure = receive(4)
     if not head then
       if failure == "done" then break end
-      fail("connection ended: " .. tostring(failure) .. " after " .. count .. " frames")
+      if not started then fail("connection ended before the first snap2: " .. tostring(failure)) end
+      io.stderr:write("trace: connection ended early: " .. tostring(failure) .. "\n")
+      break
     end
     local length = readU32(head, 1)
     if length > Codec.MAX_BYTES then fail("frame of " .. length .. " bytes") end
@@ -121,18 +132,21 @@ local function info(path)
   local maxBytes, snap2Sizes, invalid = 0, {}, 0
   local classKeys, names, objStates, doors, firstLoot = {}, {}, {}, {}, {}
   local events, fxOps, clipsByName, fxByName, dmgByName = {}, {}, {}, {}, {}
-  local keyName, keyClass = {}, {}
+  local keyName, keyClass, allEvents, maxMsg = {}, {}, {}, nil
   local partial = 0
   while index <= #data do
-    if index + 7 > #data then fail("truncated record at byte " .. index) end
-    local ms = readU32(data, index)
-    local length = readU32(data, index + 4)
-    local body = data:sub(index + 8, index + 7 + length)
-    if #body ~= length then fail("truncated frame at byte " .. index) end
+    local ms = index + 7 <= #data and readU32(data, index)
+    local length = ms and readU32(data, index + 4)
+    local body = length and data:sub(index + 8, index + 7 + length)
+    if not body or #body ~= length then
+      -- A recording in progress (or cut off) ends mid-record.
+      print(("truncated at byte %d of %d"):format(index, #data))
+      break
+    end
     index = index + 8 + length
     frames, lastMs = frames + 1, ms
-    if length > maxBytes then maxBytes = length end
     local msg = assert(Codec.decode(body))
+    if length > maxBytes then maxBytes, maxMsg = length, msg end
     kinds[msg.t] = (kinds[msg.t] or 0) + 1
     if msg.t == "snap2" then
       if not Messages.validSnap2(msg) then invalid = invalid + 1 end
@@ -170,20 +184,34 @@ local function info(path)
       maxTick = math.max(maxTick or msg.tick, msg.tick)
       for _, ev in ipairs(msg.list) do
         events[ev.k] = (events[ev.k] or 0) + 1
-        local owner = ev.e and ((keyClass[ev.e] or "untracked") .. ":" .. (keyName[ev.e] or "?")) or "placed"
-        if ev.k == "fx" then
-          fxOps[ev.op] = (fxOps[ev.op] or 0) + 1
-          if ev.name then
-            fxByName[owner] = fxByName[owner] or {}
-            fxByName[owner][ev.op .. ":" .. ev.name] = (fxByName[owner][ev.op .. ":" .. ev.name] or 0) + 1
-          end
-        elseif ev.k == "anim" then
-          clipsByName[owner] = clipsByName[owner] or {}
-          clipsByName[owner][ev.clip] = (clipsByName[owner][ev.clip] or 0) + 1
-        elseif ev.k == "dmg" then
-          dmgByName[owner] = (dmgByName[owner] or 0) + 1
-        end
+        allEvents[#allEvents + 1] = ev
       end
+    end
+  end
+  -- Label events by the entity their key names anywhere in the trace (a spawn
+  -- animation arrives before its unit enters the snapshot).
+  local function ownerOf(key)
+    if not key then return "placed" end
+    return (keyClass[key] or "untracked") .. ":" .. (keyName[key] or "?")
+  end
+  local projByName = {}
+  for _, ev in ipairs(allEvents) do
+    local owner = ownerOf(ev.e)
+    if ev.k == "fx" then
+      fxOps[ev.op] = (fxOps[ev.op] or 0) + 1
+      if ev.name then
+        fxByName[owner] = fxByName[owner] or {}
+        fxByName[owner][ev.op .. ":" .. ev.name] = (fxByName[owner][ev.op .. ":" .. ev.name] or 0) + 1
+      end
+    elseif ev.k == "anim" then
+      clipsByName[owner] = clipsByName[owner] or {}
+      clipsByName[owner][ev.clip] = (clipsByName[owner][ev.clip] or 0) + 1
+    elseif ev.k == "dmg" then
+      dmgByName[owner] = (dmgByName[owner] or 0) + 1
+    elseif ev.k == "proj" then
+      local from = ownerOf(ev.o)
+      projByName[from] = projByName[from] or {}
+      projByName[from][ev.n] = (projByName[from][ev.n] or 0) + 1
     end
   end
   print(("frames=%d durationMs=%d ticks=%s..%s invalid=%d splitSnap2=%d"):format(
@@ -235,6 +263,27 @@ local function info(path)
     print(("  fxname %s %s"):format(owner, table.concat(list, " ")))
   end
   for _, owner in ipairs(sortedKeys(dmgByName)) do print(("  dmg %s x%d"):format(owner, dmgByName[owner])) end
+  for _, owner in ipairs(sortedKeys(projByName)) do
+    local list = {}
+    for _, name in ipairs(sortedKeys(projByName[owner])) do list[#list + 1] = name .. "x" .. projByName[owner][name] end
+    print(("  proj %s %s"):format(owner, table.concat(list, " ")))
+  end
+  -- What the largest frame is made of: item count and encoded bytes per kind.
+  if maxMsg then
+    local items = maxMsg.t == "snap2" and maxMsg.ents or maxMsg.list or {}
+    local groups = {}
+    for _, item in ipairs(items) do
+      local label = maxMsg.t == "snap2" and (item.c .. "/" .. (item.sub or "-")) or (item.k .. (item.op and ("/" .. item.op) or ""))
+      local group = groups[label] or { count = 0, bytes = 0 }
+      groups[label] = group
+      group.count, group.bytes = group.count + 1, group.bytes + #Codec.encode(item)
+    end
+    local parts = {}
+    for _, label in ipairs(sortedKeys(groups)) do
+      parts[#parts + 1] = ("%s=%d/%dB"):format(label, groups[label].count, groups[label].bytes)
+    end
+    print(("maxFrame t=%s tick=%s bytes=%d items=%d %s"):format(maxMsg.t, tostring(maxMsg.tick), maxBytes, #items, table.concat(parts, " ")))
+  end
 end
 
 local command = arg[1]

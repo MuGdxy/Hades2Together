@@ -16,6 +16,20 @@ function Get-TraceLuaExe {
     return $exe
 }
 
+# Run texlua; success is its exit code alone. stderr lines are kept for the
+# error message except MiKTeX's "check for updates" notice, which is not ours.
+function Invoke-TraceLua([string[]]$Arguments) {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $lines = & (Get-TraceLuaExe) $script:TraceLua @Arguments 2>&1 | ForEach-Object { "$_" } |
+            Where-Object { $_ -notmatch 'major issue: So far, you have not checked for MiKTeX updates' }
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $previous }
+    if ($code -ne 0) { throw (($lines | Out-String).Trim()) }
+    return $lines
+}
+
 function Test-TraceSeconds([string]$Value) {
     return $Value -cmatch '\A[1-9][0-9]{0,3}\z' -and [int]$Value -le 3600
 }
@@ -26,17 +40,13 @@ function Invoke-TraceRecord([string]$Seconds, [string]$Out, [string]$Seat = '2',
     if ($Seat -cnotmatch '\A[1-9][0-9]?\z') { throw 'seat must be a positive integer.' }
     if ($Port -cnotmatch '\A[1-9][0-9]{0,4}\z') { throw 'port must be a TCP port.' }
     $full = [IO.Path]::GetFullPath($Out)
-    $output = & (Get-TraceLuaExe) $script:TraceLua record $Seconds $full $Seat $Port 2>&1
-    if ($LASTEXITCODE -ne 0) { throw (($output | Out-String).Trim()) }
-    return $output
+    return Invoke-TraceLua @('record', $Seconds, $full, $Seat, $Port)
 }
 
 function Invoke-TraceInfo([string]$Path) {
     $full = [IO.Path]::GetFullPath($Path)
     if (!(Test-Path -LiteralPath $full -PathType Leaf)) { throw "No trace file: $full" }
-    $output = & (Get-TraceLuaExe) $script:TraceLua info $full 2>&1
-    if ($LASTEXITCODE -ne 0) { throw (($output | Out-String).Trim()) }
-    return $output
+    return Invoke-TraceLua @('info', $full)
 }
 
 # Control page: start a recording in the background into the traces folder.

@@ -20,6 +20,8 @@ WorldView.WRAPPED = { "SetAnimation", "CreateAnimation", "StopAnimation", "SetAl
   "Damage", "CreateProjectileFromUnit" }
 -- Leave room for the TCP length header and the snap2 envelope fields.
 WorldView.FRAME_LIMIT = Codec.MAX_BYTES - 1024
+-- One ev2 stays under half of MAX_BYTES (a room load emitted 1216 events, 57 KB).
+WorldView.EVENT_LIMIT = 32 * 1024
 
 local function finite(value)
   return type(value) == "number" and value == value and value > -math.huge and value < math.huge
@@ -480,13 +482,16 @@ function WorldView.drain(game)
 end
 
 local function fits(msg, limit)
-  return #Codec.encode(msg) <= limit
+  local items = msg.t == "snap2" and msg.ents or msg.list
+  local most = msg.t == "snap2" and Messages.VIEW_LIMITS.ents or Messages.VIEW_LIMITS.events
+  return #items <= most and #Codec.encode(msg) <= limit
 end
 
--- Split a message by its array field until each part encodes within limit.
+-- Split a message by its array field until each part encodes within limit
+-- and holds at most Messages.VIEW_LIMITS items.
 -- A snap2 part carries part/parts; every part repeats tick, time, room, ack and hud.
 function WorldView.split(msg, limit)
-  limit = limit or WorldView.FRAME_LIMIT
+  limit = limit or (msg.t == "ev2" and WorldView.EVENT_LIMIT or WorldView.FRAME_LIMIT)
   if fits(msg, limit) then return { msg } end
   local field = msg.t == "snap2" and "ents" or "list"
   local items = msg[field]

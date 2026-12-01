@@ -362,12 +362,18 @@ test("oversized frames split by entity and every part stays under MAX_BYTES", fu
   local events = WorldView.split(Messages.ev2(6, list))
   local count = 0
   for _, part in ipairs(events) do
-    if #Codec.encode(part) >= Codec.MAX_BYTES then error("ev2 part too big") end
+    if #Codec.encode(part) > WorldView.EVENT_LIMIT then error("ev2 part over 32 KB: " .. #Codec.encode(part)) end
     eq(Messages.validEv2(part), true, "ev2 part valid")
     count = count + #part.list
   end
   eq(count, 1000)
   eq(#WorldView.split(Messages.ev2(6, { list[1] })), 1, "small frame unchanged")
+  -- Small events over the item limit split too (1216 alpha events seen at a live hub load).
+  local many = {}
+  for index = 1, 1216 do many[index] = { k = "fx", e = "2:" .. index, op = "alpha", val = 1 } end
+  local burst = WorldView.split(Messages.ev2(7, many))
+  eq(#burst, 2, "split by count")
+  for _, part in ipairs(burst) do eq(Messages.validEv2(part), true, "count-split part valid") end
 end)
 
 -- ------------------------------------------------------------- server / watch
