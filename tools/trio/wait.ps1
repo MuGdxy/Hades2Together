@@ -63,7 +63,10 @@ function Test-TrioCondition($Info, [string]$Kind, [string]$Arg, $Start) {
         }
         'exit' {
             $last = $st.exitLast
-            $new = $last -and $last.id -and ($null -eq $Start.exitId -or [long]$last.id -gt [long]$Start.exitId)
+            # New: started at or after --after (unix seconds, e.g. the at= of trio exit start), else a
+            # higher id than at the wait start (ids restart at 1 after a reset).
+            $new = if ($null -ne $Start.after) { $last -and $last.t0 -and [double]$last.t0 -ge $Start.after - 0.5 }
+                else { $last -and $last.id -and ($null -eq $Start.exitId -or [long]$last.id -gt [long]$Start.exitId) }
             return @(([bool]$new -and $last.result -ceq $Arg), "exitLast id=$($last.id) result=$($last.result) elapsed=$($last.elapsed) reason=$($last.reason) phase=$($st.exitVote.phase)")
         }
         'reward' {
@@ -89,11 +92,14 @@ function Test-TrioCondition($Info, [string]$Kind, [string]$Arg, $Start) {
 
 function Invoke-TrioWait([string[]]$Words) {
     $timeout = 60.0
+    $after = $null
     $rest = @()
     for ($i = 1; $i -lt $Words.Count; $i++) {
-        if ($Words[$i] -ceq '--timeout' -and $i + 1 -lt $Words.Count) { $timeout = [double]$Words[++$i] } else { $rest += $Words[$i] }
+        if ($Words[$i] -ceq '--timeout' -and $i + 1 -lt $Words.Count) { $timeout = [double]$Words[++$i] }
+        elseif ($Words[$i] -ceq '--after' -and $i + 1 -lt $Words.Count) { $after = [double]::Parse($Words[++$i], [Globalization.CultureInfo]::InvariantCulture) }
+        else { $rest += $Words[$i] }
     }
-    $usage = 'Use trio wait room=<map> | barrier=<phase> | cleared | reward | menu <seat> | door=unlocked | seat-ready <seat> | idle <seat> | exit=<go|void|timeout> [--timeout s].'
+    $usage = 'Use trio wait room=<map> | barrier=<phase> | cleared | reward | menu <seat> | door=unlocked | seat-ready <seat> | idle <seat> | exit=<go|void|timeout> [--after unixSeconds] [--timeout s].'
     if (!$rest.Count -or $timeout -le 0 -or $timeout -gt 3600) { throw $usage }
     $kind = $null; $arg = $null
     if ($rest[0] -cmatch '\A(room|barrier|door|exit)=([A-Za-z0-9_]+)\z' -and $rest.Count -eq 1) { $kind = $Matches[1]; $arg = $Matches[2] }
@@ -102,7 +108,7 @@ function Invoke-TrioWait([string[]]$Words) {
     if (!$kind -or ($kind -ceq 'door' -and $arg -cne 'unlocked') -or ($kind -ceq 'exit' -and $arg -cnotin 'go', 'void', 'timeout')) { throw $usage }
     $info = Get-TrioInfo
     $st = Read-TrioServerStatus $info
-    $start = @{ exitId = if ($st.exitLast) { $st.exitLast.id } else { $null } }
+    $start = @{ exitId = if ($st.exitLast) { $st.exitLast.id } else { $null }; after = $after }
     $begin = [DateTime]::UtcNow
     $deadline = $begin.AddSeconds($timeout)
     $polls = 0

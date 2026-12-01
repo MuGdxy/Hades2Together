@@ -67,8 +67,9 @@ try {
         Step "$tag-nextroom" @('door', $Map)  # the room behind the doors (D039 preparation)
         # Tested action: one seat starts; timeout case: the other never answers; go case: it confirms.
         Step "$tag-start" @('exit', $case[1], 'start')
+        $startedAt = [regex]::Match((($script:LastText | ConvertFrom-Json).reply), 'at=([0-9.]+)').Groups[1].Value
         if ($case[2]) { Step "$tag-confirm" @('exit', $case[2], 'confirm') }
-        Step "$tag-result" @('wait', "exit=$($case[0])", '--timeout', '20')
+        Step "$tag-result" @('wait', "exit=$($case[0])", '--after', $startedAt, '--timeout', '20')
         Step "$tag-status" @('status')
     }
     Step 'status-after' @('status')
