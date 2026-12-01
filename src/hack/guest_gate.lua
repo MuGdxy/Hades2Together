@@ -259,6 +259,37 @@ function Gate.uninstall(state, g)
   event(state, "uninstalled")
 end
 
+-- Follows the authority to another map: a fresh room record (no encounter or
+-- reward is chosen, so no RNG or run record is touched) becomes CurrentRoom,
+-- then the stock LoadMap runs; OnAnyLoad leads to Gate.startRoom as usual.
+-- Returns the follow state ("loading" while the load runs).
+function Gate.follow(state, g, name)
+  if state.following then return "loading" end
+  if not state.installed then return "gate off" end
+  local data = type(g.RoomData) == "table" and g.RoomData[name]
+  local run = g.CurrentRun
+  if type(data) ~= "table" or type(run) ~= "table" or type(g.CreateRoom) ~= "function"
+    or type(g.LoadMap) ~= "function" or type(g.thread) ~= "function" then
+    state.followError = "cannot follow to " .. tostring(name)
+    return state.followError
+  end
+  local room = g.CreateRoom(data, { SkipChooseReward = true, SkipChooseEncounter = true })
+  -- Stock load helpers read room.Encounter.Name; no EncounterData has this name.
+  room.Encounter = room.Encounter or { Name = "H2TGuestView" }
+  run.CurrentRoom = room
+  state.following, state.follows = name, (state.follows or 0) + 1
+  event(state, "follow LoadMap " .. name)
+  g.thread(function()
+    local ok, err = pcall(g.LoadMap, { Name = name })
+    if not ok then
+      state.followError = tostring(err)
+      pcall(g.RemoveInputBlock, { Name = "LoadMap" })
+    end
+    state.following = nil
+  end)
+  return "loading"
+end
+
 -- Local registries that must hold no unit: no local enemy, no puppet.
 function Gate.registries(g)
   local result = {}
@@ -294,6 +325,8 @@ function Gate.lines(state, g, lines)
       and (state.firstStartRoomSeq == nil or state.startRoomInstalledSeq < state.firstStartRoomSeq)
       and (state.stock.StartRoom or 0) == 0)
   lines[#lines + 1] = ("gateHero id=%s hpAtStart=%s"):format(tostring(state.heroId), tostring(state.heroHp))
+  lines[#lines + 1] = ("gateFollow follows=%d following=%s error=%s"):format(state.follows or 0,
+    tostring(state.following), tostring(state.followError))
   lines[#lines + 1] = "gateRejected " .. table.concat(rejected, " ")
   lines[#lines + 1] = "gateStock " .. table.concat(stock, " ")
   local registries = Gate.registries(g)

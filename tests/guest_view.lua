@@ -407,6 +407,42 @@ test("events play when the render timeline reaches their tick and anim only call
   eq(view.puppets.byKey["7:9"].animCalls, 2)
 end)
 
+test("the guest follows the authority map with a stock LoadMap and rebuilds after the load", function()
+  local g, view = world(), View.new()
+  local state = Gate.new()
+  local loads = {}
+  g.RoomData = { F_Combat01 = { Name = "F_Combat01" }, F_Reprieve01 = { Name = "F_Reprieve01" } }
+  g.CurrentRun = { CurrentRoom = { Name = "F_Reprieve01" }, Hero = { ObjectId = 40000 } }
+  g.CreateRoom = function(data, args)
+    eq(args.SkipChooseReward, true); eq(args.SkipChooseEncounter, true)
+    return { Name = data.Name }
+  end
+  local pending
+  g.thread = function(fn) pending = fn end
+  g.LoadMap = function(args) loads[#loads + 1] = args.Name end
+  Gate.install(state, g, "test")
+  local ents = { brawler("7:9", 1, 2, 0), own(1100, 900) }
+  for i = 1, 3 do View.snapshot(view, snap(i, 10 + i * 0.05, 7, ents), 100 + i * 0.05) end
+  local follow = View.update(view, g, 100.3, 2, 40000, g.CurrentRun.CurrentRoom.Name)
+  eq(follow, "F_Combat01")
+  eq(next(view.puppets.byKey), nil, "no puppets on the wrong map")
+  eq(Gate.follow(state, g, follow), "loading")
+  eq(g.CurrentRun.CurrentRoom.Name, "F_Combat01")
+  eq(g.CurrentRun.CurrentRoom.Encounter.Name, "H2TGuestView")
+  eq(Gate.follow(state, g, follow), "loading", "one load at a time")
+  pending()
+  eq(#loads, 1); eq(loads[1], "F_Combat01")
+  eq(state.following, nil)
+  eq(state.follows, 1)
+  -- The map load ran OnAnyLoad -> guest StartRoom; the view now draws and aligns.
+  g.SessionState.MapLoads = 2
+  eq(View.update(view, g, 100.31, 2, 40000, "F_Combat01"), nil)
+  eq(view.alignments, 1)
+  eq(g.objects[40000].X, 1100)
+  eq(g.objects[view.puppets.byKey["7:9"].id].name, "Brawler")
+  for _, name in ipairs(Gate.REJECT) do eq(state.rejected[name], nil, name) end
+end)
+
 -- ----------------------------------------------------------- connection ----
 
 test("the client declares view=2 and validates snap2/ev2 on its real accept path", function()

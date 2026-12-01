@@ -188,8 +188,13 @@ local function frame()
   if playerClient and playerClient.view and active.View then
     local g = rom.game
     local room = g.CurrentRun and g.CurrentRun.CurrentRoom
+    local loading = gateState and gateState.following
     local updated, reason = pcall(active.View.update, playerClient.view, g, now, playerClient.seat,
-      gameState:HeroId(), room and room.Name)
+      gameState:HeroId(), not loading and room and room.Name or nil)
+    if updated and reason and gateState and not loading then
+      local followed, failure = pcall(active.Gate.follow, gateState, g, reason)
+      if not followed then rom.log.warning("[Hades2Together] guest view follow: " .. tostring(failure)) end
+    end
     if not updated and reason ~= viewError then rom.log.warning("[Hades2Together] guest view: " .. tostring(reason)) end
     viewError = not updated and reason or nil
     if now >= nextViewStatus then

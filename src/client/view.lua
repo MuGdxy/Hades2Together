@@ -265,7 +265,9 @@ function View.align(view, g, snap, seat, heroId)
   end
 end
 
--- Per draw frame. g is the game environment, now the local clock (seconds).
+-- Per draw frame. g is the game environment, now the local clock (seconds),
+-- localRoom the loaded local map (nil while a load runs). Returns the
+-- authority map name when the local map differs and must follow it.
 function View.update(view, g, now, seat, heroId, localRoom)
   view.seat = seat
   local renderTime = View.renderTime(view, now)
@@ -276,13 +278,14 @@ function View.update(view, g, now, seat, heroId, localRoom)
   local newest = view.snaps[#view.snaps]
   view.delay = newest.time - renderTime
   view.renderTick = a.tick + (b.tick - a.tick) * f
-  if localRoom and a.room.name ~= localRoom then
-    view.roomMismatch = a.room.name .. "~=" .. localRoom
-    return
+  -- The caller follows the authority room (Gate.follow) while this is set.
+  if localRoom ~= newest.room.name or a.room.name ~= newest.room.name then
+    view.roomMismatch = newest.room.name .. "~=" .. tostring(localRoom)
+    return newest.room.name
   end
   view.roomMismatch = nil
   local puppets = view.puppets
-  if Puppet.room(puppets, g, a.room.inst) then view.pendingClip = nil end
+  if Puppet.room(puppets, g, a.room.inst) then view.pendingClip, view.alignedInst = nil, nil end
   View.align(view, g, newest, seat, heroId)
   for _, ent in ipairs(a.ents) do
     if ent.c ~= "proj" and not (ent.c == "hero" and ent.s == seat) then
