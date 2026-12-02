@@ -339,9 +339,11 @@ function Game:SeatUse(seat, target)
   return result, why
 end
 
--- Presentation freeze (D047-3): while a seat's use task runs and retail has
--- frozen "the player" (an input block, or FreezePlayerUnit's Move block),
--- every seat holds still. One reason of Game:SeatInputBlock.
+-- Presentation freeze (D047-3): a seat's use task runs and retail, in that
+-- task, stopped or held the user (FreezePlayerUnit, an input block: recorded
+-- for the user's seat since P7, Game:SeatStockBlocks, hack/seat_block.lua).
+-- Then every seat holds still (reason cutscene of Game:SeatInputBlock).
+-- Returns frozen and the running task.
 function Game:CutsceneBlock()
   local st = self.useState
   if not st then return false end
@@ -350,21 +352,8 @@ function Game:CutsceneBlock()
     if task.running and task.kind ~= "pickup" then running = task end
   end
   if not running then return false end
-  local g = rom.game
-  local blocked = type(g.IsInputAllowed) == "function" and g.IsInputAllowed({}) == false
-  local map = g.SessionMapState
-  -- FreezePlayerUnit: TogglePlayerMove(false, flag) (InteractLogic.lua:1539)
-  -- and ToggleCombatControl(..., false, flag) on Move.
-  local moveBlocks = type(map) == "table" and map.PlayerMoveBlocks
-  if not blocked and type(moveBlocks) == "table" and next(moveBlocks) ~= nil then blocked = true end
-  local controls = type(map) == "table" and map.PlayerControlBlocks
-  local move = type(controls) == "table" and controls.Move
-  if not blocked and type(move) == "table" then
-    for flag in pairs(move) do
-      if flag ~= "H2TNativeInput" then blocked = true end
-    end
-  end
-  return blocked, running
+  local block = type(self.SeatStockBlocks) == "function" and self:SeatStockBlocks(running.seat)
+  return block ~= nil and (block.stop or block.move) == true, running
 end
 
 function Game:UseLines()

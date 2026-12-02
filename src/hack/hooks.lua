@@ -51,6 +51,9 @@ Hooks.PRIORITY = {
   guestSplash = 45,
   worldView = 50,
   aggro = 60,
+  -- Inside talk (default 60): a dialogue task's blocks are the talker's (talk
+  -- intercepts them first); every other retail block is recorded per seat.
+  seatBlock = 70,
   seatDown = 90,
   gate = 10,
 }

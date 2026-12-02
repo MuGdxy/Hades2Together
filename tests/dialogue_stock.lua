@@ -155,6 +155,7 @@ local Session = env.import("protocol/session.lua")
 local Messages = env.import("protocol/messages.lua")
 local Npc = env.import("test/npc.lua")
 local Dialogue = env.import("authority/dialogue.lua")
+local Personal = env.import("hack/seat_personal.lua")
 local session = Session.new("serve")
 assert(Session.join(session, "Host") == 1)
 local Game = env.import("hack/game.lua")
@@ -212,9 +213,15 @@ test("seat 2 uses the NPC: retail UseNPC/PlayTextLines in seat 2's context, talk
   eq(reply:match("^OK talk use seat=2 status=npc NPC_Test_01 started") ~= nil, true, reply)
   eq(session(2).current.talker, 2)
   eq(stock.PlayingTextLines, true)
-  eq(stock.GameState.TextLinesRecord.TestTalk01, true); eq(run.TextLinesRecord.TestTalk01, true)
+  -- D068-1 (perseat): a private, non-main-story line is recorded in the talker's
+  -- own partition (GameState and the night's CurrentRun copy); the room's is world.
+  local P = game:SeatContext().personal
+  local function seatValue(seat, root, key) return Personal.value(P, stock, seat, root, key) end
+  eq(seatValue(2, "GameState", "TextLinesRecord").TestTalk01, true, "seat 2's record")
+  eq(seatValue(2, "CurrentRun", "TextLinesRecord").TestTalk01, true, "seat 2's night record")
+  eq(seatValue(1, "GameState", "TextLinesRecord").TestTalk01, nil, "seat 1 has not heard it")
   eq(room.TextLinesRecord.TestTalk01, true, "room record (NarrativeLogic.lua:361)")
-  eq(stock.GameState.NPCInteractions.NPC_Test_01, 1)
+  eq(seatValue(2, "GameState", "NPCInteractions").NPC_Test_01, 1)
   eq(stock.uses, 1, "stock RecordUse once")
   eq(stock.CurrentRun.Hero, host, "rest value")
   -- NarrativeLogic.lua:218 marks CurrentRun.Hero untargetable: seat 2's hero (D047-3), not the host.
@@ -247,8 +254,9 @@ test("seat 2 uses the NPC: retail UseNPC/PlayTextLines in seat 2's context, talk
   eq(frozen[1], nil, "no engine freeze; the seat is blocked through SeatInputBlock")
   eq(guest.UntargetableFlags.PlayTextLines, nil, "cleared on seat 2's hero after the waits (its context kept, :301)")
   eq(game:TalkBlocks(2), false)
-  -- PlayOnce: the stock check now refuses queueing it again.
-  local again, reason = game:TestNpcQueue("NPC_Test_01", "TestTalk01")
+  -- PlayOnce: the stock check, in seat 2's context, now refuses queueing it
+  -- again for seat 2 (D068-1: seat 1 has not heard it and still may).
+  local again, reason = game:TestNpcQueue("NPC_Test_01", "TestTalk01", 2)
   eq(again, nil); eq(reason, "not eligible (stock IsTextLineEligible): PlayOnce")
 end)
 
@@ -280,7 +288,10 @@ test("D063: seats 1 and 2 talk at once on the retail narrative; each moves only 
   eq(ok, nil); eq(why, "seat 1 has no choice to make")
   eq(game:Talk(2, "vote", 2, "guest"), "decided")
   frames(30)
-  eq(stock.GameState.TextLinesChoiceRecord.TestChoice01, "Choice_TestAccept", "the talker's option")
+  -- D068-1 (perseat): a non-main-story choice is the talker's own record.
+  local P = game:SeatContext().personal
+  eq(Personal.value(P, stock, 2, "GameState", "TextLinesChoiceRecord").TestChoice01, "Choice_TestAccept", "the talker's option")
+  eq(Personal.value(P, stock, 1, "GameState", "TextLinesChoiceRecord").TestChoice01, nil, "not seat 1's")
   eq(session(2).lastLine.reason, "talker choice")
   eq(session(2).line.key, "Mel_0002", "the accept branch line")
   eq(game:Talk(2, "advance", nil, "guest"), "advance")

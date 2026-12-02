@@ -153,8 +153,10 @@ check("world object: the retail OnUsed runs once as the user's seat; others free
   local WorldView = modules["hack/world_view.lua"]
   local snap = WorldView.snapshot(game, g, { heroes = { { playerId = 1, hp = 30, maxHp = 30 }, { playerId = 2, hp = 30, maxHp = 30 } } },
     5, 2, { 0, 0 })
-  eq(snap.hud[1] and snap.hud[1].blk, true, "seat 1 hud.blk")
-  eq(snap.hud[2] and snap.hud[2].blk, true, "seat 2 hud.blk")
+  for seat = 1, 2 do
+    local blk = snap.hud[seat] and snap.hud[seat].blk
+    assert(type(blk) == "table" and table.concat(blk, ","):find("cutscene", 1, true), "seat " .. seat .. " hud.blk lists cutscene")
+  end
   for _ = 1, 15 do tick(0.1) end
   eq(game:SeatInputBlock(1), nil, "free after the presentation")
   eq(g.CurrentRun.Hero, host, "rest value")

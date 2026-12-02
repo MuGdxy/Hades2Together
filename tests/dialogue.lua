@@ -222,7 +222,7 @@ test("protocol: talk message, room.dlg list, hud.blk, the send whitelist", funct
     ch = { "Choice_TestDecline", "Choice_TestAccept" }, vote = { left = 3.5, votes = { 1, 0 } } }
   local other = { id = 2, name = "TestTalk01", by = 1, n = 1, key = "Test_0001", wait = "advance" }
   local snap = Messages.snap2(10, 1.5, { name = "F_Story01", inst = 3, exits = false, combat = false, dlg = { other, dlg } },
-    { 0, 0 }, {}, { { hp = 30, mhp = 30, mp = 0, mmp = 0, blk = true }, false }, { "Guest1", false })
+    { 0, 0 }, {}, { { hp = 30, mhp = 30, mp = 0, mmp = 0, blk = { "talk" } }, false }, { "Guest1", false })
   eq(Messages.validSnap2(snap), true)
   local decoded = assert(Codec.decode(Codec.encode(snap)))
   eq(Messages.validSnap2(decoded), true, "codec round trip")
@@ -249,7 +249,20 @@ test("protocol: talk message, room.dlg list, hud.blk, the send whitelist", funct
   eq(Messages.validSnap2(snap), false, "an empty list is left out instead")
   snap.room.dlg = { dlg }
   snap.hud[1].blk = false
-  eq(Messages.validSnap2(snap), false, "blk is only ever true")
+  eq(Messages.validSnap2(snap), false, "blk is a list of reasons")
+  snap.hud[1].blk = {}
+  eq(Messages.validSnap2(snap), false, "an empty list is left out instead")
+  snap.hud[1].blk = { "talk", "stock:PolyphemusPlayerGrab" }
+  eq(Messages.validSnap2(snap), true, "talk and a retail block (P7)")
+  snap.hud[1].bmv = true
+  eq(Messages.validSnap2(snap), true, "bmv: the seat may still move")
+  snap.hud[1].bmv = false
+  eq(Messages.validSnap2(snap), false, "bmv is only ever true")
+  snap.hud[1].blk, snap.hud[1].bmv = nil, true
+  eq(Messages.validSnap2(snap), false, "bmv only with blk")
+  snap.hud[1].bmv = nil
+  snap.hud[1].blk = { "bad reason" }
+  eq(Messages.validSnap2(snap), false, "a reason is a name")
   eq(Connection.SEND.talk, "choice", "whitelisted as a choice")
 end)
 
@@ -532,7 +545,7 @@ test("D063: seat 2 talks on its own: only seat 2 is blocked; seat 1's advance is
     local snap = lastSnap2(conn)
     local dlg = snap.room.dlg
     eq(#dlg, 1); eq(dlg[1].by, 2); eq(dlg[1].name, "TestTalk01"); eq(dlg[1].key, "Test_0001"); eq(dlg[1].pt, "Portrait_Test_01")
-    eq(snap.hud[1].blk, nil, "seat 1 is not blocked (D063)"); eq(snap.hud[2].blk, true, "seat 2 is")
+    eq(snap.hud[1].blk, nil, "seat 1 is not blocked (D063)"); eq(table.concat(snap.hud[2].blk, ","), "talk", "seat 2 is")
   end
   eq(game:SeatInputBlock(1), nil); eq(game:SeatInputBlock(2).reasons.talk, true)
   eq(game:SeatInputBlockLine(), "seatInputBlock 2:talk neutralInputs=0")
@@ -714,7 +727,7 @@ test("D064: a shared dialogue blocks and shows to every seat; only its talker mo
   game:RunSharedDialogue(2, function() assert(game:SeatUse(2, "NPC_Test_01")) end)
   frames60(server, api, game, 3)
   local snap = lastSnap2(p1)
-  eq(snap.room.dlg[1].sh, true); eq(snap.hud[1].blk, true); eq(snap.hud[2].blk, true)
+  eq(snap.room.dlg[1].sh, true); eq(table.concat(snap.hud[1].blk, ","), "talk"); eq(table.concat(snap.hud[2].blk, ","), "talk")
   eq(DialogueView.pick(snap.room.dlg, 1).name, "TestTalk01", "seat 1's window draws it")
   p1.incoming = frame(Messages.talk("advance"))
   frames60(server, api, game, 3)
@@ -753,7 +766,7 @@ test("D066: a main story dialogue gathers the team (talking, far) and then plays
   local snap = lastSnap2(p1)
   eq(snap.room.gat, nil, "gathered")
   eq(#snap.room.dlg, 1); eq(snap.room.dlg[1].by, 2); eq(snap.room.dlg[1].sh, true)
-  eq(snap.hud[1].blk, true); eq(snap.hud[2].blk, true)
+  eq(table.concat(snap.hud[1].blk, ","), "talk"); eq(table.concat(snap.hud[2].blk, ","), "talk")
   eq(list(g.records), "OtherTalk01,TestTalk01")
   eq(game.talk.counts.gathered, 1)
   local lines = game:TalkLines()
@@ -959,7 +972,7 @@ test("guest: Client:talk sends the whitelisted talk message; hud.blk pauses the 
   -- Own seat: hud.blk pauses at the authority position.
   local own = Own.new()
   local snap = { tick = 5, ents = { { k = "7:1", c = "hero", s = 2, x = 10, y = 20 } }, ack = { 0, 3 },
-    hud = { false, { hp = 30, mhp = 30, mp = 0, mmp = 0, blk = true } } }
+    hud = { false, { hp = 30, mhp = 30, mp = 0, mmp = 0, blk = { "talk" } } } }
   local action = Own.reconcile(own, snap, 2, 1, false)
   eq(action.kind, "pause"); eq(own.pausedBy, "blocked"); eq(action.x, 10)
 end)

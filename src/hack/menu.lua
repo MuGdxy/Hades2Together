@@ -55,6 +55,10 @@ function Menu.publish(control, game, state)
     if Session.isAuthority(game.session) and game.HookLines then
       for _, line in ipairs(game:HookLines()) do report:write(line .. "\n") end
     end
+    -- Retail input blocks per seat (combat-risk M1, hack/seat_block.lua).
+    if Session.isAuthority(game.session) and game.SeatBlockLines then
+      for _, line in ipairs(game:SeatBlockLines()) do report:write(line .. "\n") end
+    end
     -- Cross-room exit vote (D039): authority only.
     if Session.isAuthority(game.session) then
       for _, line in ipairs(game:ExitVoteLines()) do report:write(line .. "\n") end
@@ -87,6 +91,7 @@ function Menu.pump(control, game)
       if words[1] == "seatctx" then return game:SeatContextCommand(words) end
       if words[1] == "aggro" then return game:AggroCommand(words) end
       if words[1] == "use" then return game:UseCommand(words) end
+      if words[1] == "wallet" then return game:WalletCommand(words) end
       if words[1] == "talk" then return game:TalkCommand(words) end
       return game:RewardCommand(words)
     end,

@@ -18,6 +18,7 @@
 local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
 local GuestInput = import("hack/guest_input.lua")
+local Personal = import("hack/seat_personal.lua")
 local SeatContext = import("hack/seat_context.lua")
 local SeatConfig = import("gameplay/seat_config.lua")
 
@@ -527,6 +528,33 @@ function Authority.trait(console, words, handlers)
   local ok, weapon, traits = pcall(game.TestTrait, game, seat, op, name, rarity)
   if not ok or not weapon then return "ERR trait " .. (tostring(traits or weapon):gsub("%s", "_")) .. tail end
   return ("OK trait seat=%d %s %s weapon=%s traits=%s%s"):format(seat, op, name, weapon, traits, tail)
+end
+
+-- wallet set <seat> <Resource> <n> (pre-state, perseat): writes the amount
+-- into that seat's own wallet, or into the world inventory for a story key
+-- (hack/seat_personal.lua). Every other wallet form is the release readback.
+function Authority.wallet(console, words, handlers)
+  if words[2] ~= "set" then
+    if not Session.isAuthority(console.session) or not handlers.command then return "ERR wallet requires local authority" end
+    return handlers.command(words)
+  end
+  local tail
+  words, tail = request(words)
+  local game, seat, name, amount = handlers.game, tonumber(words[3]), words[4], tonumber(words[5])
+  if #words ~= 5 or not seat or not SeatConfig.validName(name) or not amount or amount < 0 then
+    return "ERR usage: wallet set <seat> <ResourceName> <n>" .. tail
+  end
+  if not Session.isAuthority(console.session) or not game then return "ERR wallet requires local authority" .. tail end
+  local ok, where, why = pcall(game.TestWalletSet, game, seat, name, amount)
+  if not ok or not where then return "ERR wallet set " .. (tostring(why or where):gsub("%s", "_")) .. tail end
+  return ("OK wallet set seat=%d %s=%s in=%s%s"):format(seat, name, tostring(amount), where, tail)
+end
+
+function Game:TestWalletSet(seat, name, amount)
+  local s = self:SeatContext()
+  if not (s and s.personal and s.mode == "on") then return nil, "seat context is off (no per-seat wallets)" end
+  if not self.session.slots[seat] then return nil, "seat " .. seat .. " is not in the roster" end
+  return Personal.setResource(s.personal, rom.game, seat, name, amount)
 end
 
 -- Test-only (P4 item 4): retail ApplyBurn (PowersLogic.lua:2443) on enemies,

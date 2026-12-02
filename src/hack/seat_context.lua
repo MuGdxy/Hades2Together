@@ -95,6 +95,7 @@
 -- nils included). With getinfo both are computed and a disagreement is counted.
 local Hooks = import("hack/hooks.lua")
 local Fields = import("hack/seat_fields.lua")
+local Personal = import("hack/seat_personal.lua")
 local Ctx = {}
 
 Ctx.MODES = { off = true, on = true }
@@ -126,6 +127,9 @@ local function setHero(s, run, hero)
   local g = s.g
   if g and s.fields and s.mode == "on" and s.installed and run == g.CurrentRun and hero ~= nil then
     Fields.switch(s.fields, g, run, hero, originalOf(s, g))
+    -- perseat: the seat's personal GameState/CurrentRun keys (hack/seat_personal.lua).
+    local seat = s.seatOf[hero] or (hero == s.stock and s.stockSeat) or nil
+    if seat ~= nil and s.personal then Personal.switch(s.personal, g, seat) end
   end
   run.Hero = hero
 end
@@ -151,6 +155,8 @@ function Ctx.new(mode, representative)
     n = {}, byHandler = {}, last = nil,
     -- P4: the per-seat world fields (hack/seat_fields.lua) that go with CurrentRun.Hero.
     fields = Fields.new(),
+    -- perseat: personal GameState/CurrentRun keys per player (hack/seat_personal.lua).
+    personal = Personal.new(),
   }
 end
 
@@ -1080,9 +1086,11 @@ end
 -- unit belongs to (nil before anyone joined); bound = { [seat] = hero } for
 -- the other seats bound in this room; online = { [seat] = true } for the
 -- connected seats.
-function Ctx.refresh(s, g, stockSeat, bound, online)
+function Ctx.refresh(s, g, stockSeat, bound, online, identities)
   s.g = g
   s.fields = s.fields or Fields.new()
+  s.personal = s.personal or Personal.new()
+  Personal.bind(s.personal, g, identities)
   Fields.ensureIgnores(g)
   Ctx.repair(s, g)
   local run = stockRun(g)
@@ -1189,6 +1197,8 @@ function Ctx.setMode(s, g, mode, reg)
     local run = stockRun(g)
     -- (the world's per-seat fields back to the stock hero's while still on)
     if run and run == s.run and s.stock then setHero(s, run, s.stock); s.rest = s.stock end
+    -- perseat: the save's own personal values back (the template, world entries merged).
+    if s.personal then Personal.detach(s.personal, g) end
   end
   s.mode = mode
   return true
@@ -1372,6 +1382,7 @@ function Ctx.lines(s)
   for k, v in pairs(s.byHandler) do handlers[#handlers + 1] = k .. "=" .. v end
   table.sort(handlers)
   out[#out + 1] = "seatContextHandlers " .. (#handlers > 0 and table.concat(handlers, ",") or "none")
+  out[#out + 1] = Personal.line(s.personal or Personal.new())
   local F = s.fields
   local owner = F and F.owner and (s.seatOf[F.owner] or (F.owner == s.stock and s.stockSeat)) or nil
   out[#out + 1] = s.g and Fields.line(F, s.g, originalOf(s, s.g), owner) or Fields.line(F, {}, nil, owner)

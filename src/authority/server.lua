@@ -6,6 +6,7 @@ local WorldView = import("hack/world_view.lua")
 local Edges = import("authority/input_edges.lua")
 local Actions = import("protocol/actions.lua")
 local SeatConfig = import("gameplay/seat_config.lua")
+local SeatWallet = import("gameplay/seat_wallet.lua")
 local Presence = import("protocol/presence.lua")
 
 local Server = {}
@@ -468,6 +469,13 @@ function Server:viewFrames(actors)
       SeatConfig.track(self.ownConfigs, seat, cfg)
     end
   end
+  -- Each seat's wallet (gameplay/seat_wallet.lua, perseat), versioned.
+  if type(self.game.SeatWallets) == "function" then
+    self.ownWallets = self.ownWallets or {}
+    for seat, wallet in pairs(self.game:SeatWallets(Session.capacity(self.session)) or {}) do
+      SeatWallet.track(self.ownWallets, seat, wallet)
+    end
+  end
   return { snap = WorldView.split(snap, WorldView.FRAME_LIMIT - SeatConfig.BUDGET), events = events }
 end
 
@@ -475,15 +483,22 @@ end
 -- configuration version, and the configuration itself when new or due.
 local function ownPart(server, peer, part)
   local record = server.ownConfigs and server.ownConfigs[peer.playerId]
-  if peer.watch or not record then return part end
-  peer.cfgSent = peer.cfgSent or {}
+  local walRecord = server.ownWallets and server.ownWallets[peer.playerId]
+  if peer.watch or not (record or walRecord) then return part end
+  peer.cfgSent, peer.walSent = peer.cfgSent or {}, peer.walSent or {}
   local own = SeatConfig.ownField(record, peer.playerId, peer.cfgSent, server.clock())
+    or { s = peer.playerId, v = 1 }
+  own.wal = SeatWallet.ownField(walRecord, peer.walSent, server.clock())
   local out = {}
   for key, value in pairs(part) do out[key] = value end
   out.own = own
   if own.cfg and #Codec.encode(out) > Codec.MAX_BYTES then
     own.cfg, peer.cfgSent.v = nil, nil
     server.cfgTooLarge = (server.cfgTooLarge or 0) + 1
+  end
+  if own.wal and own.wal.r and #Codec.encode(out) > Codec.MAX_BYTES then
+    own.wal.r, peer.walSent.v = nil, nil
+    server.walTooLarge = (server.walTooLarge or 0) + 1
   end
   return out
 end
