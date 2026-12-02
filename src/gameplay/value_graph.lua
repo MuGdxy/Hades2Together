@@ -2,7 +2,8 @@
 -- kept) as text. One format for every state H2T writes to disk: the
 -- authority's own save (hack/h2t_save.lua) and the test checkpoints
 -- (tools/milestone/persist.lua reuses this module, staged as dual_persist.lua).
--- Only the authority writes these files (guests persist nothing, D040).
+-- The authority writes these files; a play window writes only its player's
+-- closure (D088, client/closure_file.lua; otherwise guests persist nothing, D040).
 --
 -- Like the stock save (SaveLogic.lua:224-236) only data is kept: functions,
 -- userdata and threads are left out (counted in `skipped`), metatables dropped.

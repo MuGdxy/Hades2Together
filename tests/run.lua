@@ -246,6 +246,7 @@ test("rules modules do not touch the game", function()
     ["hack/aggro.lua"] = true, ["hack/seat_use.lua"] = true, ["hack/camera.lua"] = true, -- D047 P5
     ["hack/reward_kinds.lua"] = true, -- lead 1B: reward kinds decided per seat
     ["hack/enemy_scale.lua"] = true, -- D058-7: enemy health/damage by the online count
+    ["hack/closure_link.lua"] = true, -- D088: players carry their own closure in and out
     -- The guest's local private dialogue (D075) runs the stock narrative in its own process.
     ["client/talk_local.lua"] = true,
     ["def.lua"] = true,

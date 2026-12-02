@@ -5,6 +5,7 @@ local Session = import("protocol/session.lua")
 local Tcp = import("net/tcp.lua")
 local View = import("client/view.lua")
 local TalkLocal = import("client/talk_local.lua")
+local Closure = import("gameplay/closure.lua")
 
 local Client = {}
 Client.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the live connection and its send guard
@@ -18,7 +19,9 @@ Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote 
   -- effects for the authority, its personal records, its end.
   talkEffect = "dialogue", seatDelta = "dialogue", seatCommit = "dialogue", talkDone = "dialogue",
   -- D080: the minimal upstream stream frame (Client:keepStream).
-  up = "stream" }
+  up = "stream",
+  -- D088: the player's own closure it brings on joining, and its leave.
+  closure = "closure", leave = "closure" }
 
 
 -- Wraps stream:send with the whitelist and the per-type counts. The wrapper
@@ -119,6 +122,20 @@ function Client:accept(msg)
     if not View.validEv2(msg, self.maxPlayers) then return false end
     return View.events(self.view, msg)
   end
+  -- D088: this seat's closure on leaving (parts), the receipt of the one brought.
+  if msg.t == "closure" then
+    if not Messages.validClosurePart(msg) then return false end
+    self.closureIn = self.closureIn or {}
+    local text, why = Closure.receive(self.closureIn, msg.id, msg.i, msg.n, msg.s)
+    if why then return false end
+    if text then self.closureText = text end
+    return true
+  end
+  if msg.t == "closureAck" then
+    if not Messages.validClosureAck(msg) then return false end
+    self.closureAck = msg
+    return true
+  end
   -- D075: a private dialogue to play here, and the authority's receipt of its records.
   if (msg.t == "talkLocal" and Messages.validTalkLocal(msg)) or (msg.t == "seatAck" and Messages.validSeatAck(msg)) then
     self.view.talkLocal = self.view.talkLocal or TalkLocal.new()
@@ -132,6 +149,20 @@ local function sendRequest(client, request)
   client.transport:flush()
   if client.transport.closed then return nil, client.transport.closed end
   return true
+end
+
+-- D088: the closure this player brings (whole text, sent in parts) and its leave.
+function Client:sendClosure(text, id)
+  local parts = Closure.parts(text)
+  for i, s in ipairs(parts) do
+    local ok, why = sendRequest(self, Messages.closurePart(id, i, #parts, s))
+    if not ok then return nil, why end
+  end
+  return #parts
+end
+
+function Client:sendLeave()
+  return sendRequest(self, Messages.leave())
 end
 
 function Client:poll()

@@ -256,7 +256,57 @@ test("G: Game:JoinFacts reads the crossroads map, the brand-new world, an H2T re
   eq(game:JoinFacts("X").hub, true, "the crossroads")
 end)
 
+-- ------------------------------------------------------- closure (D088) ----
+
+test("L: the window's closure parts are assembled, adopted in the step, acknowledged", function()
+  local server, api, game = authority({ fresh = true })
+  local got
+  function game:AdoptClosure(seat, text) got = { seat = seat, text = text }; return { applied = 3, refused = 0, dropped = 2 } end
+  local conn = hello(api, "Bob")
+  step(server, api)
+  eq(conn:read()[1].t, "welcome")
+  conn.incoming = conn.incoming .. frame(Messages.closurePart(5, 1, 2, "abc")) .. frame(Messages.closurePart(5, 2, 2, "def"))
+  step(server, api, 2)
+  eq(got and got.text, "abcdef", "the whole closure"); eq(got.seat, 1, "the seat's own")
+  local ack
+  for _, m in ipairs(conn:read()) do if m.t == "closureAck" then ack = m end end
+  assert(ack, "closureAck sent")
+  eq(ack.id, 5); eq(ack.result, "adopted"); eq(ack.applied, 3); eq(ack.dropped, 2)
+  eq(Messages.validClosureAck(ack), true)
+  eq(Messages.validClosurePart({ t = "closure", id = 1, i = 3, n = 2, s = "x" }), false, "part beyond its count")
+end)
+
+test("L: leave sends the seat's closure to its window only, then the connection ends and the seat goes offline", function()
+  local server, api, game = authority({ fresh = true })
+  function game:ClosureParts(seat) return 9, { "seat" .. seat .. "-a", "b" } end
+  local bob = hello(api, "Bob")
+  step(server, api)
+  local amy = hello(api, "Amy")
+  step(server, api)
+  bob:read(); amy:read()
+  bob.incoming = bob.incoming .. frame(Messages.leave())
+  step(server, api, 3)
+  local parts = {}
+  for _, m in ipairs(bob:read()) do if m.t == "closure" then parts[#parts + 1] = m end end
+  eq(#parts, 2, "two parts"); eq(parts[1].s .. parts[2].s, "seat1-ab", "Bob's closure"); eq(parts[1].n, 2)
+  for _, m in ipairs(amy:read()) do assert(m.t ~= "closure", "Amy gets no closure") end
+  eq(bob.closed, true, "connection ended")
+  eq(Session.online(server.session, 1), false, "Bob offline")
+  eq(Session.online(server.session, 2), true, "Amy stays")
+end)
+
 -- ----------------------------------------------------------------- client ----
+
+test("C: the client assembles the leave closure and keeps the closure receipt", function()
+  local client = setmetatable({ view = {}, playerId = 2, maxPlayers = 4 }, Connection)
+  eq(client:accept(Messages.closurePart(4, 1, 2, "ab")), true)
+  eq(client.closureText, nil, "not yet whole")
+  eq(client:accept(Messages.closurePart(4, 2, 2, "cd")), true)
+  eq(client.closureText, "abcd", "whole")
+  eq(client:accept(Messages.closureAck(3, "adopted", 1, 0, 0)), true)
+  eq(client.closureAck.result, "adopted")
+  eq(client:accept({ t = "closureAck", id = 3, result = "maybe", applied = 0, refused = 0, dropped = 0 }), false, "invalid receipt")
+end)
 
 test("C: the client takes the queue message and keeps waiting; the welcome seats it", function()
   local view = { onRoom = nil }

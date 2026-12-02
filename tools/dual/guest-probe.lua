@@ -420,8 +420,15 @@ do
           -- Play:step returns before its own bookkeeping while retryAt is in the future.
           self.connection = "left"
           reply(("%s ok leave at=%.6f connects=%s"):format(id, now, tostring(self.connects)))
-        elseif verb == "rejoin" and probe.left then
-          probe.left, self.retryAt, self.connection = false, 0, "retrying"
+        elseif verb == "depart" and self.client and self.connection == "joined" then
+          -- D088: leave the session the product way (Play:leave, the same function as a
+          -- leave button): the authority sends this seat's closure, the window writes it.
+          local ok, why = self:leave()
+          reply(("%s %s depart at=%.6f%s"):format(id, ok and "ok" or "err", now, ok and "" or (" " .. tostring(why))))
+        elseif verb == "rejoin" and (probe.left or self.left) then
+          probe.left = false
+          if self.left then self:rejoin() end
+          self.retryAt, self.connection = 0, "retrying"
           reply(("%s ok rejoin at=%.6f"):format(id, now))
         elseif verb == "scripterror" then
           -- shotiso (D040): one stock script error on this guest (tools/testpkg/fault.lua).

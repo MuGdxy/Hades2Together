@@ -120,6 +120,16 @@ function Guest.publish(state, ctx)
   local play, m = ctx.play, ctx.modules
   local extra = { "connection=" .. tostring(play.connection) .. " seat=" .. tostring(play.seat),
     ("guestPipeline generation=%s migrations=%d"):format(tostring(state.generation), state.migrations or 0) }
+  -- D088: the player's own closure file (client/closure_file.lua, Play:closureStep).
+  local c = play.closure
+  if c then
+    local w, a = c.written, c.ack
+    extra[#extra + 1] = ("closureFile state=%s sentId=%s sentBytes=%s sentDigest=%s ack=%s path=%s bytes=%s digest=%s keys=%s why=%s"):format(
+      tostring(c.state), tostring(c.id or "none"), tostring(c.bytes or "none"), tostring(c.digest or "none"),
+      a and ("%s:applied=%d:refused=%d:dropped=%d"):format(a.result, a.applied, a.refused, a.dropped) or "none",
+      tostring(w and w.path or "none"):gsub("%s", "_"), tostring(w and w.bytes or "none"), tostring(w and w.digest or "none"),
+      tostring(w and w.keys or "none"), tostring(c.why or c.pending or "none"):gsub("%s", "_"))
+  end
   if state.viewError then
     extra[#extra + 1] = "viewError=" .. tostring(state.viewError):gsub("%c", " "):sub(1, 200)
     if play.view.errorTrace then extra[#extra + 1] = "viewErrorTrace=" .. tostring(play.view.errorTrace):gsub("%c+", " | "):sub(1, 600) end

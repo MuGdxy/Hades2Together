@@ -1603,6 +1603,33 @@ function Invoke-TrioAction([string[]]$Words) {
             if (!$reply.ok) { throw "trio player: $($reply.header)" }
             return $reply
         }
+        'leave' {
+            # trio leave <1|2>: the guest leaves the session the product way (Play:leave, D088): the authority
+            # sends that seat's personal closure, the window writes its H2T closure file, the connection ends and
+            # the window stays away until `trio net <seat> rejoin`. Polls (D053) until the guest is left, the
+            # server has no connection for the seat and the guest's closureFile line reports the write.
+            if ($Words.Count -ne 2 -or $Words[1] -cnotin '1', '2') { throw 'Use trio leave <1|2>.' }
+            $seat = [int]$Words[1]
+            $info = Get-TrioInfo
+            $reply = Send-TrioNet $info $seat 'depart'
+            $deadline = [DateTime]::UtcNow.AddSeconds(20)
+            do {
+                Start-Sleep -Milliseconds 100
+                $net = Read-TrioNet $info $seat
+                $view = Get-DualViewStatus $info "guest$seat"
+                $file = if ($view) { $view.closureFile } else { $null }
+                $met = $net.guest.connection -ceq 'left' -and !$net.server -and $file -and $file.state -cin 'written', 'write-failed'
+            } while (!$met -and [DateTime]::UtcNow -lt $deadline)
+            if (!$met) { throw "trio leave: seat $seat not left with its closure written within 20 s: $(@{ net = $net; closureFile = $file } | ConvertTo-Json -Depth 4 -Compress)" }
+            return [ordered]@{ reply = $reply; closureFile = $file; guest = $net.guest; netClosed = $net.netClosed }
+        }
+        'clone' {
+            # trio clone <name> <seat|identity|random>: whom a brand-new identity clones (D088-4, Game:CloneCommand).
+            if ($Words.Count -ne 3 -or $Words[1] -cnotmatch '\A[A-Za-z0-9_]{1,32}\z' -or $Words[2] -cnotmatch '\A[A-Za-z0-9_]{1,32}\z') { throw 'Use trio clone <name> <seat|identity|random>.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio clone: $($reply.header)" }
+            return $reply
+        }
         'scale' {
             # trio scale status [--timeout s]: enemy health by the online count (D058-7, tools/trio/scale.ps1).
             return Invoke-TrioScaleAction $Words

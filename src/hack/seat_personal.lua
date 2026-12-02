@@ -120,8 +120,17 @@ end
 
 -- D058-7: the online player a new identity copies, chosen at random but the
 -- same way for the same identity (a hash of it), so a rejoin is stable and
--- tests are reproducible. nil: no online player has state yet.
+-- tests are reproducible; D088-4: or the one the CLI picked (P.cloneFrom).
+-- nil: no online player has state yet.
 local function copySource(P, id)
+  -- D088-4: a source picked by CLI (`clone <name> <seat|identity>`, Game:CloneCommand)
+  -- when that player is online with state; else the random choice below.
+  local chosen = P.cloneFrom and P.cloneFrom[id]
+  if chosen and chosen ~= id and P.players[chosen] and not Personal.isPlaceholder(P, chosen) then
+    for seat in pairs(P.online or {}) do
+      if identity(P, seat) == chosen then return chosen end
+    end
+  end
   local candidates = {}
   for seat in pairs(P.online or {}) do
     local other = identity(P, seat)

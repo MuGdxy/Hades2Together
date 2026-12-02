@@ -114,7 +114,7 @@ function Console.execute(console, line, handlers)
       .. " | exit start <seat> [door] | exit confirm <seat> | exit cancel <seat> | exit status"
       .. " | talk use <seat> [npc] | talk advance <seat> | talk vote <seat> <k> | talk status"
       .. " | seatctx on|off|status|clear|integrity [seat] | seatctx representative lowest-live|<seat>"
-      .. " | use <seat> [objectId|name] | use list <seat> | aggro status|clear|seed <n> | scale status"
+      .. " | use <seat> [objectId|name] | use list <seat> | aggro status|clear|seed <n> | scale status | clone <name> <seat|identity|random>"
       .. " | wallet [seat] [resource ...] | wallet set <seat> <resource> <n> (test package)"
       .. " | buy start <seat> <WorldUpgrade> | buy confirm|cancel <seat> | buy status | gift <seat> <npc> <resource> [amount] | gift status"
       .. " | h2tsave status | h2tsave digests | h2tsave now [map]"
@@ -165,6 +165,12 @@ function Console.execute(console, line, handlers)
   -- D047 P5 a seat's use of any object (Game:UseCommand; the seat's Use press is the same function).
   if head == "use" then
     if not Session.isAuthority(session) or not handlers.command then return "ERR use requires local authority" end
+    return handlers.command(words)
+  end
+
+  -- D088-4: whom a brand-new identity clones (Game:CloneCommand).
+  if head == "clone" then
+    if not Session.isAuthority(session) or not handlers.command then return "ERR clone requires local authority" end
     return handlers.command(words)
   end
 

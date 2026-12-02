@@ -8,6 +8,7 @@ local Actions = import("protocol/actions.lua")
 local SeatConfig = import("gameplay/seat_config.lua")
 local SeatWallet = import("gameplay/seat_wallet.lua")
 local Presence = import("protocol/presence.lua")
+local Closure = import("gameplay/closure.lua")
 
 local Server = {}
 Server.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the live server: peers, seats, edge queues
@@ -190,6 +191,22 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
     if msg.t ~= "in" or not oldest then return reject(peer, "input queue full") end
     table.remove(peer.pending, oldest)
     peer.inputsDropped = (peer.inputsDropped or 0) + 1
+  end
+  -- D088: the closure the window brings (parts, assembled here; adopted in step) and its leave.
+  if msg.t == "closure" then
+    if not server.game or type(server.game.AdoptClosure) ~= "function" then return reject(peer, "closure unavailable") end
+    if not Messages.validClosurePart(msg) then return reject(peer, "invalid closure") end
+    peer.closureIn = peer.closureIn or {}
+    local text, why = Closure.receive(peer.closureIn, msg.id, msg.i, msg.n, msg.s)
+    if why then return reject(peer, "closure: " .. why) end
+    if text then peer.pending[#peer.pending + 1] = { t = "closure", id = msg.id, text = text } end
+    return
+  end
+  if msg.t == "leave" then
+    if not server.game or type(server.game.ClosureParts) ~= "function" then return reject(peer, "leave unavailable") end
+    if not Messages.validLeave(msg) then return reject(peer, "invalid leave") end
+    peer.pending[#peer.pending + 1] = { t = "leave" }
+    return
   end
   if msg.t == "exitVote" then
     if not server.game or type(server.game.ExitVote) ~= "function" then return reject(peer, "exitVote unavailable") end
@@ -376,6 +393,22 @@ function Server:step(inputTick)
       elseif LOCAL_TALK[request.t] then
         local status, why = self.game:TalkLocalMessage(peer.playerId, request)
         if status == nil then reject(peer, request.t .. ": " .. tostring(why)) end
+      elseif request.t == "closure" then
+        -- D088: written over this identity's personal record (world entries dropped).
+        local result = self.game:AdoptClosure(peer.playerId, request.text)
+        peer.stream:send("closureAck", Messages.closureAck(request.id, result and "adopted" or "refused",
+          result and result.applied or 0, result and result.refused or 0, result and result.dropped or 0))
+      elseif request.t == "leave" then
+        -- D088: the seat's personal closure to its window only, then the connection ends
+        -- (the seat goes offline, closed); nothing else of the world leaves.
+        local id, parts = self.game:ClosureParts(peer.playerId)
+        if id then
+          for i, s in ipairs(parts) do peer.stream:send("closure", Messages.closurePart(id, i, #parts, s)) end
+        else
+          reject(peer, "leave: " .. tostring(parts))
+        end
+        peer.stream:finish("left", now + HANDSHAKE_SECONDS)
+        break
       else
         Edges.push(edges, request, self:nativeButtons(peer.playerId))
       end
