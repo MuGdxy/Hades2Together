@@ -302,7 +302,7 @@ P2 完成后 `config.seatContext` 默认改为 `"on"`。理由：
 | `exitVote` | `AttemptUseDoor` |
 | `reward` | `SpawnRoomReward`、`UseLoot` |
 | `hubRoom` | `SetupHeroObject` |
-| `seatScope`、`guestSplash` | `CalculateDamageMultipliers`、`CheckOnDamagedPowers`（P6 删除） |
+| `seatScope`、`guestSplash` | 已在 P6 删除（见 §16） |
 | `worldView` | `Damage`、`CreateProjectileFromUnit`、`SetAnimation` 等快照记录 |
 | `seatDown` | `Kill`、`KillHero`、`Damage`、`Heal`（`GetTargetId` 在 P5 交给 `aggro`） |
 | `aggro`（P5） | `SetAI`、`GetTargetId`、`Damage`、`IsAIActive` |
@@ -1268,3 +1268,33 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 提丰的普通版本（无誓约，`Q_Boss01`）没有假死：第 4 段 0 线就是击杀，D081-1 只作用于誓约版。
 
 **D6 诊断（lead：带攻击者时誓约提丰头几乎不掉血）**：测试包 `bossmp damage <单位> <席|none> <量>` 在攻击者的席位上下文里算原版 `CalculateDamageMultipliers`、做一次原版 `Damage`，并读回原版的每个伤害关口（第 17、18 轮，视频 key `bossmp/D6`）。结论：**不是我们的问题**。第 1 段席 1（原版单位那一席 = 原版单人的英雄）、席 2（访客）、无攻击者倍率都是 1，1000 都全额落下；头的 `BaseVulnerability NonPlayerMultiplier = 10` 只对非玩家攻击者（同阵营的克洛诺斯）生效，席位伤害作用域让攻击的席就是 `CurrentRun.Hero`，与单人一致。第 2–4 段打不动的那几下都是**命中护盾**：誓约战里克洛诺斯的战旗 `BattleStandardAoE` 命中时 `AddEnemyHitShield`（ProjectileData_Traps.lua:370），头带 `HitShields=1` 时下一次攻击整次被吃掉（`ProcessHealthBuffer`，CombatLogic.lua:1647），与攻击者是谁无关、原版单人相同。“无攻击者每次越线约掉 5000”也不是单次上限：我们的越线被护盾吃掉，那段时间掉的血来自克洛诺斯自己的攻击（×10）。boss 探针随之改为把被护盾吃掉的一击计为 `shields` 并继续出手（原版等价：一击去一层护盾），不再读成 `blocked`。回归：`tests/bossmp_stock.lua`（经席位伤害作用域，原版倍率对席 1、席 2 都是 1、对克洛诺斯是 10）、`tests/boss.lua`（护盾吃掉两击后命中）。
+
+## 16. 删除旧补丁与冷却按席隔离（D047 P6）
+
+### 16.1 冷却按席隔离（`CheckCooldown` 族）
+
+原版 `UtilityLogic.lua` 的 5 个冷却与计数窗函数（`CheckCooldown`、`CheckCooldownNoTrigger`、`TriggerCooldown`、`ResetCooldown`、`CheckCountInWindow`）读写世界表 `SessionState.GlobalCooldowns` 与 `SessionState.GlobalCounts`。若整表随席交换，敌人 AI 冷却（如 `NewOilSpawned`、`PrometheusForesight`）会在切换目标席时被拆分。
+
+实现（`src/hack/seat_context.lua` `Ctx.cooldownKey`、`src/hack/aggro.lua` `SetAI` 标记）：
+- 在 `Ctx.hooks` 中钩住上述 5 个原版函数；当席位上下文开启、任务有英雄席位主语（非世界任务、非 C/D 类世界作用域、非敌人 AI 任务及派生子线程）时，将冷却键加前缀 `"H2T/seat/<seat>/" .. tostring(name)`（计数 `cooldownSeat`），使每席祝福与动作冷却互不阻塞；世界与敌人 AI 冷却保持共享键。
+- `tools/research/seat_fields.py` 跟踪上述 5 个助手函数，将 `SessionState.GlobalCooldowns` / `SessionState.GlobalCounts` 纳入 `seat_fields.tsv` 并在 `seat_world.tsv` 显式归类；5 个函数摘要写入 `src/hack/seat_fields.lua` 的 `RETAIL_BASIS`（`seat_fields_check.py` `drift=0`）。
+- `src/hack/hub_claim.lua` 的收获任务在席位上下文内调用 `ResetCooldown("UsedGardenPlot")` 清除本席防抖。
+
+### 16.2 删除的旧补丁与残留（D050）
+
+| 删除项 | 说明 |
+| --- | --- |
+| `src/hack/guest_splash.lua`、`src/hack/seat_scope.lua` | 已被席位上下文与按席冷却隔离取代；同时删除 `seat_context_game.lua` 中的 `SeatDamageMultipliers`、`SeatScopeLine`、`ObserveDamagedPowers`、`ApplyGuestSplash`、`SeatContextYield` 及 `hooks.lua` 中的 `seatScope`/`guestSplash` 优先级 |
+| `src/gameplay/boon.lua` 旧 `reward.claim` 残留 | 已被每席份额表 `reward.seats` 取代，移除无调用方的旧单席回执分支 |
+| `tests/stock_guest_splash.lua` 及测试/工具中 `seatScope`/`guestSplash`/`yield*` 残留 | `tests/stock_seat_damage.lua` 改为验证席位上下文下的原版 `Damage` 伤害倍率一致性；`tests/seat_context.lua` 移除旧补丁对照组断言并补充双席同帧波塞冬溅射与全套冷却函数隔离单测 |
+
+### 16.3 实机读回（trio，`tools/seatctx/p6-live.ps1`）
+
+`.\tools\h2t.ps1 trio run --owner p6 --expect 25m --wait 900 --cmd "& .\tools\seatctx\p6-live.ps1 -Out <dir> -Label p6"`。run 4（合并 `h2t-development` `a84f3eb` 后，视频 key `p6/live`，26.2 s）全部通过：
+
+| 检查项 | 读回 |
+| --- | --- |
+| T0 注册表钩子 | `hooks names=125` 无 `seatScope`/`guestSplash`/`CalculateDamageMultipliers`/`CheckOnDamagedPowers`；`CheckCooldown`/`CheckCooldownNoTrigger`/`TriggerCooldown`/`ResetCooldown`/`CheckCountInWindow` 均为 `seatContext` |
+| T1 祝福领取与跨房 | `F_Combat02` 席 1 领 `PoseidonWeaponBoon:Rare`、席 2 领 `PoseidonSpecialBoon:Common`；跨房到 `F_Combat01` 后两席 `traits/hp/mana/weapons` 完全保留，`seat2=load:12,setups:1,setup:ok` |
+| T2 双席命中与冷却隔离 | `F_Combat01` 席 1 `strike 1 20`（`Brawler`，`dealt=20`，`projectiles=PoseidonSplashSplinter`，tick 3582）与席 2 `strike 2 20 special`（`Brawler`，`dealt=20`，`projectiles=PoseidonSplashSplinter`，tick 3584）相隔 2 tick 各自触发溅射，`cooldownSeat=10`；两席 `hurt` 均 `before=30 after=10 frame=true` |
+| 不变量与访客呈现 | 权威 `leak=0 foreignWrite=0 staleContext=0 openAtRefresh=0 detectMismatch=0 caught=0 error=0`；两访客木偶 18、`viewGuardErrors+0`、`hudLocalHp=30/hudAuthHp=30`、隔离计数全 0；真实 `Saved Games\Hades II`（13 个文件）`equal=true` |
