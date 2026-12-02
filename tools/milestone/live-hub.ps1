@@ -4,7 +4,7 @@
 # docs/testing.md rule 9: puppets drawn, viewGuard errors +0).
 #   .\tools\h2t.ps1 trio run --owner hub --expect 20m --cmd "& .\tools\milestone\live-hub.ps1 -Out <dir> [-Only explore,...]"
 # Output: <Out>\live.md, <Out>\readbacks.json, <Out>\videos.json, <Out>\files\ (status files at each step).
-param([string]$Out = "$env:TEMP\h2t-hub", [string[]]$Only = @('explore'), [switch]$NoRecord)
+param([string]$Out = "$env:TEMP\h2t-hub", [string[]]$Only = @('explore'), [switch]$NoRecord, [switch]$Restart)
 $ErrorActionPreference = 'Stop'
 $Repo = (Resolve-Path "$PSScriptRoot\..\..").Path
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
@@ -13,6 +13,14 @@ New-Item -ItemType Directory -Force -Path (Join-Path $Out 'files') | Out-Null
 $package = Join-Path ($(if ($env:H2T_TRIO_ROOT) { $env:H2T_TRIO_ROOT } else { "$env:USERPROFILE\Hades2Together\trio-shared" })) 'package'
 $videos = New-Object Collections.Generic.List[object]
 if ($Only.Count -eq 1 -and $Only[0] -match ',') { $Only = $Only[0] -split ',' }
+# -Restart: stop and start the three instances first, so no live state of another
+# branch's code (hot reload keeps live objects, e.g. session slots) is left.
+if ($Restart) {
+    $null = Trio @('stop')
+    $null = Trio @('start')
+    $null = Trio @('reset', 'safe')
+    Note "restarted the trio before the sections"
+}
 
 # A status file the game may be writing right now: shared read, retried for up to 2 s.
 function ProfileFile([string]$Instance, [string]$Name) {
