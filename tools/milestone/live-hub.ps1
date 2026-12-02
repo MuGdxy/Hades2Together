@@ -373,7 +373,7 @@ Section 'h6' {
     $w = Trio @('wait', "guests=$room", '--timeout', '60') -Soft
     $l1, $l2 = (GuestLocal 'guest1'), (GuestLocal 'guest2')
     $mergeLine = @((ProfileFile 'server' 'status.txt') -split "`r?`n" | Where-Object { $_.StartsWith('hubMerge ', [StringComparison]::Ordinal) })[-1]
-    $ok = @((Check ($dl -cmatch 'state=done' -and $dl -cmatch 'used=true' -and $room -and $room -cnotmatch '\AHub_') "H6b the authority used the departure door and is in the new night's room ($dl)"),
+    $ok = @((Check ($dl -cmatch 'state=done' -and $dl -cmatch 'used=true' -and $room -and $room -cne 'none' -and $room -cnotmatch '\AHub_') "H6b the authority used the departure door and is in the new night's room ($dl)"),
         (Check ($mergeLine -cmatch 'seats=1,2 ' -and $mergeLine -cmatch 'state=done') "H6b both seats' increments went up first ($mergeLine)"),
         (Check ($l1.mode -ceq 'view' -and $l2.mode -ceq 'view' -and $l1.gateMode -ceq 'view' -and $l2.gateMode -ceq 'view') "H6b both guests back in puppet mode, gate default deny (G1 $(LocalText $l1); G2 $(LocalText $l2))"),
         (Check ($w -and $w.met) "H6b both guests follow the new night's room $room ($($w.value))"))
@@ -382,7 +382,9 @@ Section 'h6' {
 
 # ---- H5: world write requests (docs/research/hub-local.md §1.3 (a), §6 H5) ----
 $Plot = 558335 # a garden plot WorldUpgradeGarden activates in Hub_Main (WorldUpgradeData.lua ActivateRoomObstacleIds)
-$RipePlot = @('--set', 'GameState.WorldUpgrades.WorldUpgradeGarden=true', '--set', 'GameState.WorldUpgradesAdded.WorldUpgradeGarden=true',
+# A world upgrade is Added only after it was Viewed (the preset check: retail AddWorldUpgrade asserts it, GhostAdminLogic.lua:550; live run 16).
+$RipePlot = @('--set', 'GameState.WorldUpgradesViewed.WorldUpgradeGarden=true', '--set', 'GameState.WorldUpgrades.WorldUpgradeGarden=true',
+    '--set', 'GameState.WorldUpgradesAdded.WorldUpgradeGarden=true',
     '--set', "GameState.GardenPlots[$Plot]={}", '--set', "GameState.GardenPlots[$Plot].SeedName=SeedMystery",
     '--set', "GameState.GardenPlots[$Plot].OutcomeKey=1", '--set', "GameState.GardenPlots[$Plot].ReadyForHarvest=true",
     '--set', "GameState.GardenPlots[$Plot].GrowTimeRemaining=0")
@@ -415,7 +417,7 @@ Section 'h5' {
     Row 'H5a 世界申请：批准' "两访客本地 Hub_Main，花园地块 $Plot 成熟（$p1）" "席1 本地用地块（trio hub use 1 $Plot：本地门禁把原版 UseGardenPlot 收获转为申请）（$($u.reply)）" ("权威 $cl；权威席1 PlantFNightshade $n1->$a1、席2 $n2->$a2；访客地块 $s1 / $s2；访客1 钱包 $w1；$g1；$g2") (@($ok) -notcontains $false)
 
     Note "## H5b both seats claim the same ripe plot at once: one is served, the other denied by retail's own condition"
-    $null = Trio (@('state', 'set') + @($RipePlot | Where-Object { $_ -ne '--set' } | Select-Object -Skip 2))
+    $null = Trio (@('state', 'set') + @($RipePlot | Where-Object { $_ -ne '--set' } | Select-Object -Skip 3))
     $until = [DateTime]::UtcNow.AddSeconds(40)
     do {
         $r1 = (Trio @('hub', 'get', '1', "GardenPlots.$Plot.ReadyForHarvest")).reply; $r2 = (Trio @('hub', 'get', '2', "GardenPlots.$Plot.ReadyForHarvest")).reply

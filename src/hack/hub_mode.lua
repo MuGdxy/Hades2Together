@@ -557,7 +557,9 @@ function Game:HubDepartStepExecute(now)
   if not d or d.state ~= "executing" then return end
   local g = rom.game
   local room = self:ActiveRoom(g)
-  if not room or not HubRoom.isMap(g, room.Name) then
+  -- Between two maps there is no room yet (live run 16: done was read there, room=none).
+  if not room then return end
+  if not HubRoom.isMap(g, room.Name) then
     d.state, d.doneAt = "done", now
     d.ms = math.floor(((now or 0) - (d.started or 0)) * 1000 + 0.5)
     d.room = room and room.Name
