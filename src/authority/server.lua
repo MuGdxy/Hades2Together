@@ -289,6 +289,18 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
     peer.pending[#peer.pending + 1] = Messages.talk(msg.op, msg.k)
     return
   end
+  if msg.t == "boon" then
+    if not server.game or type(server.game.ChooseBoon) ~= "function" then return reject(peer, "boon unavailable") end
+    if not Messages.validBoon(msg) then return reject(peer, "invalid boon") end
+    peer.pending[#peer.pending + 1] = Messages.boon(msg.op, msg.choice)
+    return
+  end
+  if msg.t == "runClear" then
+    if not server.game or type(server.game.RunClearClose) ~= "function" then return reject(peer, "runClear unavailable") end
+    if not Messages.validRunClearMsg(msg) then return reject(peer, "invalid runClear") end
+    peer.pending[#peer.pending + 1] = Messages.runClear(msg.op)
+    return
+  end
   -- D075 local private dialogue: its line effects, the seat's personal
   -- records (perseat ops) and its end (hack/dialogue.lua Game:TalkLocalMessage).
   local localCheck = LOCAL_TALK[msg.t] or SEAT_UPLINK[msg.t]
@@ -463,6 +475,14 @@ function Server:step(inputTick)
         -- D056/D057: the same authority function as the CLI and the host's buttons.
         local status, why = self.game:Talk(peer.playerId, request.op, request.k, "guest")
         if status == nil then reject(peer, "talk " .. request.op .. ": " .. tostring(why)) end
+      elseif request.t == "boon" then
+        -- D037: the same StockReward.choose path as CLI `reward choose`.
+        local instance, why = self.game:ChooseBoon(peer.playerId, request.choice, request.op)
+        if not instance then reject(peer, "boon " .. tostring(request.choice) .. ": " .. tostring(why)) end
+      elseif request.t == "runClear" then
+        -- D061-2: the same Game:RunClearClose path as CLI `runclear close`.
+        local status, why = self.game:RunClearClose(peer.playerId, "guest")
+        if status == nil then reject(peer, "runClear " .. tostring(request.op) .. ": " .. tostring(why)) end
       elseif LOCAL_TALK[request.t] then
         local status, why = self.game:TalkLocalMessage(peer.playerId, request)
         if status == nil then reject(peer, request.t .. ": " .. tostring(why)) end
@@ -660,19 +680,26 @@ function Server:viewFrames(actors)
       SeatWallet.track(self.ownWallets, seat, wallet)
     end
   end
+  -- Each seat's open boon choice and latest confirmed reward grant (D041, guestui).
+  self.ownBoons = type(self.game.SeatBoons) == "function" and (self.game:SeatBoons(Session.capacity(self.session)) or {}) or {}
+  self.ownGrants = type(self.game.SeatGrants) == "function" and (self.game:SeatGrants(Session.capacity(self.session)) or {}) or {}
   return { snap = WorldView.split(snap, WorldView.FRAME_LIMIT - SeatConfig.BUDGET), events = events }
 end
 
 -- The first snap2 part for a seated connection carries `own`: its seat's
--- configuration version, and the configuration itself when new or due.
+-- configuration version, wallet, open boon offer and last grant.
 local function ownPart(server, peer, part)
   local record = server.ownConfigs and server.ownConfigs[peer.playerId]
   local walRecord = server.ownWallets and server.ownWallets[peer.playerId]
-  if peer.watch or not (record or walRecord) then return part end
+  local boonRecord = server.ownBoons and server.ownBoons[peer.playerId]
+  local grantRecord = server.ownGrants and server.ownGrants[peer.playerId]
+  if peer.watch or not (record or walRecord or boonRecord or grantRecord) then return part end
   peer.cfgSent, peer.walSent = peer.cfgSent or {}, peer.walSent or {}
   local own = SeatConfig.ownField(record, peer.playerId, peer.cfgSent, server.clock())
     or { s = peer.playerId, v = 1 }
   own.wal = SeatWallet.ownField(walRecord, peer.walSent, server.clock())
+  if boonRecord then own.boon = boonRecord end
+  if grantRecord then own.gr = grantRecord end
   local out = {}
   for key, value in pairs(part) do out[key] = value end
   out.own = own
@@ -683,6 +710,10 @@ local function ownPart(server, peer, part)
   if own.wal and own.wal.r and #Codec.encode(out) > Codec.MAX_BYTES then
     own.wal.r, peer.walSent.v = nil, nil
     server.walTooLarge = (server.walTooLarge or 0) + 1
+  end
+  if own.boon and #Codec.encode(out) > Codec.MAX_BYTES then
+    own.boon = nil
+    server.boonTooLarge = (server.boonTooLarge or 0) + 1
   end
   return out
 end

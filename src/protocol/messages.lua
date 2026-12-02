@@ -75,7 +75,28 @@ function Messages.validPlayerName(name)
 end
 
 function Messages.validHello(msg)
-  return Messages.accepts(msg.protocol) and Messages.validPlayerName(msg.name)
+  -- Guest -> authority (D037/D041): choose one option from this seat's open
+-- boon/hammer/pom share (same StockReward.choose path as CLI `reward choose`).
+function Messages.boon(op, choice)
+  return { t = "boon", op = op, choice = choice }
+end
+
+function Messages.validBoon(msg)
+  return type(msg) == "table" and msg.t == "boon" and onlyKeys(msg, set("t", "op", "choice"))
+    and Messages.boonScope(msg.op) ~= nil and Messages.validResourceName(msg.choice)
+end
+
+-- Guest -> authority (D061-2): this seat closes its run-clear screen.
+function Messages.runClear(op)
+  return { t = "runClear", op = op or "close" }
+end
+
+function Messages.validRunClearMsg(msg)
+  return type(msg) == "table" and msg.t == "runClear" and onlyKeys(msg, set("t", "op"))
+    and Messages.RUN_CLEAR_OPS[msg.op] == true
+end
+
+return Messages.accepts(msg.protocol) and Messages.validPlayerName(msg.name)
     and msg.view == Messages.VIEW
     and (msg.watch == nil or msg.watch == true)
 end
@@ -232,7 +253,15 @@ Messages.ACT_PHASES = ACT_PHASES
 local ACT_FIELDS = set("w", "ph", "t0")
 -- mode: "local" while the room is the Crossroads in local mode (D068,
 -- docs/research/hub-local.md): each seat runs its own Crossroads.
-local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "mode", "tm", "fb", "cr")
+-- boss: active guardian/boss health bars (D041); clear: per-seat run-clear
+-- screen state (D061-2).
+local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "mode", "tm", "fb", "cr", "boss", "clear")
+local BOSS_BAR_FIELDS = set("id", "name", "hp", "mhp", "arm", "marm", "sh", "st", "sts", "ph", "phs", "grp", "inv")
+Messages.MAX_BOSS_BARS = 8
+local CLEAR_FIELDS = set("id", "kind", "time", "shrine", "msg", "left", "closed")
+local CLEAR_KINDS = set("underworld", "surface", "dream")
+local CLEAR_SEATS = set("open", "closed", "offline")
+Messages.RUN_CLEAR_OPS = set("close")
 -- The story scenes (M0 G12/G13, docs/story.md): the remembrance (hack/flashback.lua:
 -- by = the seat playing the form, ph = on | back) and the end credits
 -- (hack/credits.lua: ph, el = scroll seconds so far, dur = the schedule's length).
@@ -254,8 +283,12 @@ local HUD_FIELDS = set("hp", "mhp", "mp", "mmp", "blk", "bmv")
 local HUD_NUMBERS = { "hp", "mhp", "mp", "mmp" }
 local SNAP2_FIELDS = set("t", "v", "tick", "time", "room", "ack", "ents", "hud", "names", "part", "parts", "own")
 -- own: the receiving seat's prediction configuration (gameplay/seat_config.lua),
--- only in the snap2 sent to that seat's connection.
-local OWN_FIELDS = set("s", "v", "cfg", "wal")
+-- wallet (gameplay/seat_wallet.lua), open boon choice (D041) and last reward
+-- grant (guestui local presentation), only in the snap2 sent to that seat's connection.
+local OWN_FIELDS = set("s", "v", "cfg", "wal", "boon", "gr")
+local OWN_BOON_FIELDS = set("op", "loot", "stack", "opts")
+local OWN_BOON_OPT_FIELDS = set("n", "r", "l", "rep")
+local OWN_GRANT_FIELDS = set("seq", "loot", "n")
 -- wal: the receiving seat's wallet (gameplay/seat_wallet.lua): v, and r (resource -> amount) when new or due.
 local WAL_FIELDS = set("v", "r")
 Messages.MAX_WALLET = 256
@@ -354,12 +387,41 @@ function Messages.validCredits(cr)
     and optional(cr.dur, function(v) return finiteNumber(v) and v >= 0 end)
 end
 
+-- Active guardian/boss health bar state (D041, guestui): stock HealthBarTextId
+-- or unit name key, current/max health, optional armor/hit shields/stage/phase.
+function Messages.validBossBar(bar)
+  return type(bar) == "table" and onlyKeys(bar, BOSS_BAR_FIELDS) and isId(bar.id)
+    and Messages.validResourceName(bar.name)
+    and finiteNumber(bar.hp) and bar.hp >= 0 and finiteNumber(bar.mhp) and bar.mhp > 0
+    and optional(bar.arm, function(v) return finiteNumber(v) and v >= 0 end)
+    and optional(bar.marm, function(v) return finiteNumber(v) and v > 0 end)
+    and optional(bar.sh, function(v) return integer(v, 0, 99) end)
+    and optional(bar.st, function(v) return integer(v, 1, 99) end)
+    and optional(bar.sts, function(v) return integer(v, 1, 99) end)
+    and optional(bar.ph, function(v) return integer(v, 1, 99) end)
+    and optional(bar.phs, function(v) return integer(v, 1, 99) end)
+    and optional(bar.grp, function(v) return v == true end)
+    and optional(bar.inv, function(v) return v == true end)
+end
+
+-- Per-seat run-clear screen state (D061-2, D039 timer once first seat closes).
+function Messages.validRunClear(c)
+  return type(c) == "table" and onlyKeys(c, CLEAR_FIELDS) and isId(c.id)
+    and CLEAR_KINDS[c.kind] == true and finiteNumber(c.time) and c.time >= 0
+    and optional(c.shrine, function(v) return integer(v, 0, 999) end)
+    and optional(c.msg, Messages.validResourceName)
+    and optional(c.left, function(v) return finiteNumber(v) and v >= 0 end)
+    and denseArray(c.closed, VIEW_LIMITS.seats, function(v) return CLEAR_SEATS[v] == true end) and #c.closed >= 1
+end
+
 local function validRoom2(room)
   return type(room) == "table" and onlyKeys(room, ROOM_FIELDS) and Messages.validResourceName(room.name)
     and optional(room.fb, Messages.validFlashback)
     and optional(room.cr, Messages.validCredits)
     and optional(room.exit, Messages.validExit)
     and optional(room.gat, Messages.validGather)
+    and optional(room.boss, function(v) return denseArray(v, Messages.MAX_BOSS_BARS, Messages.validBossBar) and #v >= 1 end)
+    and optional(room.clear, Messages.validRunClear)
     -- D075: the one shared dialogue (private dialogues play on their seat's guest).
     and optional(room.dlg, Messages.validDialogue)
     and isId(room.inst) and type(room.exits) == "boolean" and type(room.combat) == "boolean"
@@ -406,9 +468,27 @@ function Messages.validWallet(wal)
   return true
 end
 
+local function validBoonOption(o)
+  return type(o) == "table" and onlyKeys(o, OWN_BOON_OPT_FIELDS) and Messages.validResourceName(o.n)
+    and optional(o.r, Messages.validResourceName) and optional(o.l, function(l) return integer(l, 1, 99) end)
+    and optional(o.rep, Messages.validResourceName)
+end
+
+function Messages.validOwnBoon(b)
+  return type(b) == "table" and onlyKeys(b, OWN_BOON_FIELDS) and Messages.boonScope(b.op) ~= nil
+    and Messages.validResourceName(b.loot) and optional(b.stack, function(v) return v == true end)
+    and denseArray(b.opts, VIEW_LIMITS.opts, validBoonOption) and #b.opts >= 1
+end
+
+function Messages.validOwnGrant(gr)
+  return type(gr) == "table" and onlyKeys(gr, OWN_GRANT_FIELDS) and isId(gr.seq)
+    and Messages.validResourceName(gr.loot) and optional(gr.n, Messages.validResourceName)
+end
+
 function Messages.validOwn(own)
   return type(own) == "table" and onlyKeys(own, OWN_FIELDS) and isSeat(own.s) and isId(own.v)
     and optional(own.cfg, Messages.validOwnConfig) and optional(own.wal, Messages.validWallet)
+    and optional(own.boon, Messages.validOwnBoon) and optional(own.gr, Messages.validOwnGrant)
 end
 
 -- ack, hud and names are arrays indexed by seat (length maxPlayers). An empty
@@ -444,12 +524,54 @@ local FX_OPS = set("create", "stop", "alpha", "scale", "color")
 local PROJECTILE_NUMBERS = { "x", "y", "a", "spd", "rng" }
 
 local function projectileKey(key)
-  return Messages.validEntityKey(key) and key:find(":p", 1, true) ~= nil
+  -- Guest -> authority (D037/D041): choose one option from this seat's open
+-- boon/hammer/pom share (same StockReward.choose path as CLI `reward choose`).
+function Messages.boon(op, choice)
+  return { t = "boon", op = op, choice = choice }
+end
+
+function Messages.validBoon(msg)
+  return type(msg) == "table" and msg.t == "boon" and onlyKeys(msg, set("t", "op", "choice"))
+    and Messages.boonScope(msg.op) ~= nil and Messages.validResourceName(msg.choice)
+end
+
+-- Guest -> authority (D061-2): this seat closes its run-clear screen.
+function Messages.runClear(op)
+  return { t = "runClear", op = op or "close" }
+end
+
+function Messages.validRunClearMsg(msg)
+  return type(msg) == "table" and msg.t == "runClear" and onlyKeys(msg, set("t", "op"))
+    and Messages.RUN_CLEAR_OPS[msg.op] == true
+end
+
+return Messages.validEntityKey(key) and key:find(":p", 1, true) ~= nil
 end
 
 local EVENTS = {
   anim = { fields = set("k", "e", "clip", "sp"), check = function(ev)
-    return Messages.validEntityKey(ev.e) and Messages.validResourceName(ev.clip) and optional(ev.sp, finiteNumber)
+    -- Guest -> authority (D037/D041): choose one option from this seat's open
+-- boon/hammer/pom share (same StockReward.choose path as CLI `reward choose`).
+function Messages.boon(op, choice)
+  return { t = "boon", op = op, choice = choice }
+end
+
+function Messages.validBoon(msg)
+  return type(msg) == "table" and msg.t == "boon" and onlyKeys(msg, set("t", "op", "choice"))
+    and Messages.boonScope(msg.op) ~= nil and Messages.validResourceName(msg.choice)
+end
+
+-- Guest -> authority (D061-2): this seat closes its run-clear screen.
+function Messages.runClear(op)
+  return { t = "runClear", op = op or "close" }
+end
+
+function Messages.validRunClearMsg(msg)
+  return type(msg) == "table" and msg.t == "runClear" and onlyKeys(msg, set("t", "op"))
+    and Messages.RUN_CLEAR_OPS[msg.op] == true
+end
+
+return Messages.validEntityKey(ev.e) and Messages.validResourceName(ev.clip) and optional(ev.sp, finiteNumber)
   end },
   fx = { fields = set("k", "e", "x", "y", "op", "name", "g", "val", "dur", "color"), check = function(ev)
     if not FX_OPS[ev.op] then return false end
@@ -472,7 +594,28 @@ local EVENTS = {
   end },
   pend = { fields = set("k", "p"), check = function(ev) return projectileKey(ev.p) end },
   dmg = { fields = set("k", "e", "amt", "crit"), check = function(ev)
-    return Messages.validEntityKey(ev.e) and finiteNumber(ev.amt) and ev.amt >= 0 and optional(ev.crit, isBoolean)
+    -- Guest -> authority (D037/D041): choose one option from this seat's open
+-- boon/hammer/pom share (same StockReward.choose path as CLI `reward choose`).
+function Messages.boon(op, choice)
+  return { t = "boon", op = op, choice = choice }
+end
+
+function Messages.validBoon(msg)
+  return type(msg) == "table" and msg.t == "boon" and onlyKeys(msg, set("t", "op", "choice"))
+    and Messages.boonScope(msg.op) ~= nil and Messages.validResourceName(msg.choice)
+end
+
+-- Guest -> authority (D061-2): this seat closes its run-clear screen.
+function Messages.runClear(op)
+  return { t = "runClear", op = op or "close" }
+end
+
+function Messages.validRunClearMsg(msg)
+  return type(msg) == "table" and msg.t == "runClear" and onlyKeys(msg, set("t", "op"))
+    and Messages.RUN_CLEAR_OPS[msg.op] == true
+end
+
+return Messages.validEntityKey(ev.e) and finiteNumber(ev.amt) and ev.amt >= 0 and optional(ev.crit, isBoolean)
   end },
   ui = { fields = set("k", "s", "kind", "op", "opts"), check = function(ev)
     return isSeat(ev.s) and ev.kind == "boon" and Messages.boonScope(ev.op) ~= nil
@@ -875,6 +1018,27 @@ function Messages.validSeatAck(msg)
   return type(msg) == "table" and msg.t == "seatAck" and onlyKeys(msg, set("t", "v", "resend", "why"))
     and integer(msg.v, 0, 9007199254740991) and optional(msg.resend, function(v) return v == true end)
     and optional(msg.why, Messages.validResourceName)
+end
+
+-- Guest -> authority (D037/D041): choose one option from this seat's open
+-- boon/hammer/pom share (same StockReward.choose path as CLI `reward choose`).
+function Messages.boon(op, choice)
+  return { t = "boon", op = op, choice = choice }
+end
+
+function Messages.validBoon(msg)
+  return type(msg) == "table" and msg.t == "boon" and onlyKeys(msg, set("t", "op", "choice"))
+    and Messages.boonScope(msg.op) ~= nil and Messages.validResourceName(msg.choice)
+end
+
+-- Guest -> authority (D061-2): this seat closes its run-clear screen.
+function Messages.runClear(op)
+  return { t = "runClear", op = op or "close" }
+end
+
+function Messages.validRunClearMsg(msg)
+  return type(msg) == "table" and msg.t == "runClear" and onlyKeys(msg, set("t", "op"))
+    and Messages.RUN_CLEAR_OPS[msg.op] == true
 end
 
 return Messages

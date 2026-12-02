@@ -112,6 +112,7 @@ function Console.execute(console, line, handlers)
       .. " | env kill-all (test package)"
       .. " | reward list <seat> | reward take <seat> <rewardId> | reward choose <seat> <option>"
       .. " | exit start <seat> [door] | exit confirm <seat> | exit cancel <seat> | exit status"
+      .. " | runclear status | runclear close <seat>"
       .. " | talk use <seat> [npc] | talk advance <seat> | talk vote <seat> <k> | talk status"
       .. " | seatctx on|off|status|clear|integrity [seat] | seatctx representative lowest-live|<seat>"
       .. " | use <seat> [objectId|name] | use list <seat> | aggro status|clear|seed <n> | scale status | clone <name> <seat|identity|random>"
@@ -134,6 +135,12 @@ function Console.execute(console, line, handlers)
   -- D039 exit vote: handlers.command dispatches on words[1].
   if head == "exit" then
     if not Session.isAuthority(session) or not handlers.command then return "ERR exit requires local authority" end
+    return handlers.command(words)
+  end
+
+  -- D061-2 per-seat run-clear screen (Game:RunClearCommand; testpkg may extend `runclear open`).
+  if head == "runclear" and not Console.extensions.runclear then
+    if not Session.isAuthority(session) or not handlers.command then return "ERR runclear requires local authority" end
     return handlers.command(words)
   end
 

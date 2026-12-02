@@ -536,6 +536,76 @@ local function hudFor(unit, actor)
   return { hp = actor.hp, mhp = actor.maxHp, mp = mana, mmp = maxMana }
 end
 
+-- Active guardian/boss health bars in the current room (D041, guestui).
+-- Reads live stock boss/group health bar fields; returns nil when none active.
+function WorldView.readBossBars(g)
+  if type(g) ~= "table" then return nil end
+  local run = type(g.CurrentRun) == "table" and g.CurrentRun or nil
+  local room = type(run) == "table" and type(run.CurrentRoom) == "table" and run.CurrentRoom or nil
+  local enc = type(room) == "table" and type(room.Encounter) == "table" and room.Encounter or nil
+  local out = {}
+  -- Group boss health bar (e.g. Scylla & the Sirens).
+  if enc and enc.UseGroupHealthBar and finite(enc.GroupMaxHealth) and enc.GroupMaxHealth > 0 then
+    local anyAlive = false
+    local owner
+    for _, uid in pairs(type(enc.HealthBarUnitIds) == "table" and enc.HealthBarUnitIds or {}) do
+      local u = type(g.ActiveEnemies) == "table" and g.ActiveEnemies[uid] or nil
+      if type(u) == "table" and not u.IsDead then
+        anyAlive = true
+        if u.GroupHealthBarOwner or not owner then owner = u end
+      end
+    end
+    if anyAlive then
+      local encData = type(g.EncounterData) == "table" and g.EncounterData[enc.Name] or enc
+      local name = resourceName(encData and encData.HealthBarTextId) or resourceName(enc.Name)
+      if name then
+        local hp = finite(enc.GroupHealth) and math.max(0, enc.GroupHealth) or enc.GroupMaxHealth
+        local bar = { id = owner and stockId(owner.ObjectId) and owner.ObjectId or 1, name = name,
+          hp = hp, mhp = enc.GroupMaxHealth, grp = true }
+        if owner and type(owner.AIStageActive) == "number" and owner.AIStageActive >= 1 then
+          bar.st = math.floor(owner.AIStageActive)
+        end
+        if owner and type(owner.AIStages) == "table" and #owner.AIStages >= 1 then bar.sts = #owner.AIStages end
+        out[#out + 1] = bar
+      end
+    end
+  end
+  if #out == 0 then
+    local seen, units = {}, {}
+    for _, listName in ipairs({ "ActiveEnemies", "RequiredKillEnemies" }) do
+      for id, u in pairs(type(g[listName]) == "table" and g[listName] or {}) do
+        if stockId(id) and type(u) == "table" and not u.IsDead and not seen[id]
+          and u.UseBossHealthBar == true and u.HideHealthBar ~= true
+          and finite(u.MaxHealth) and u.MaxHealth > 0 then
+          seen[id] = true
+          units[#units + 1] = u
+        end
+      end
+    end
+    table.sort(units, function(a, b) return (a.ObjectId or 0) < (b.ObjectId or 0) end)
+    for _, u in ipairs(units) do
+      if #out >= Messages.MAX_BOSS_BARS then break end
+      local name = resourceName(u.HealthBarTextId) or resourceName(u.Name)
+      if name then
+        local hp = finite(u.Health) and math.max(0, u.Health) or u.MaxHealth
+        local bar = { id = u.ObjectId, name = name, hp = hp, mhp = u.MaxHealth }
+        if finite(u.HealthBuffer) and u.HealthBuffer > 0 then
+          bar.arm = u.HealthBuffer
+          bar.marm = finite(u.MaxHealthBuffer) and u.MaxHealthBuffer > 0 and u.MaxHealthBuffer or u.HealthBuffer
+        end
+        if finite(u.HitShields) and u.HitShields > 0 then bar.sh = math.min(99, math.floor(u.HitShields)) end
+        if finite(u.AIStageActive) and u.AIStageActive >= 1 then bar.st = math.min(99, math.floor(u.AIStageActive)) end
+        if type(u.AIStages) == "table" and #u.AIStages >= 1 then bar.sts = math.min(99, #u.AIStages) end
+        if finite(u.CurrentPhase) and u.CurrentPhase >= 1 then bar.ph = math.min(99, math.floor(u.CurrentPhase)) end
+        if finite(u.Phases) and u.Phases >= 1 then bar.phs = math.min(99, math.floor(u.Phases)) end
+        if type(u.InvulnerableFlags) == "table" and next(u.InvulnerableFlags) ~= nil then bar.inv = true end
+        out[#out + 1] = bar
+      end
+    end
+  end
+  return #out > 0 and out or nil
+end
+
 local function seatUnit(game, g, seat)
   if type(game.SeatHero) == "function" then
     local ok, unit = pcall(game.SeatHero, game, seat)
@@ -584,6 +654,9 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
     -- The story scenes as state (M0 G12/G13): the remembrance and the end credits.
     if type(game.FlashbackView) == "function" then view.fb = game:FlashbackView() end
     if type(game.CreditsView) == "function" then view.cr = game:CreditsView() end
+    -- Active guardian/boss health bars and per-seat run-clear screen (D041, D061-2).
+    view.boss = WorldView.readBossBars(g)
+    if type(game.RunClearView) == "function" then view.clear = game:RunClearView(room.id, maxPlayers) end
     -- bossmp M4: the world time scale the seats' units run at (Chronos' time slow, sim speed).
     if type(game.SeatTimeScaleView) == "function" then view.tm = game:SeatTimeScaleView() end
     local seen = {}
