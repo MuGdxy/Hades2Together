@@ -192,6 +192,12 @@ local SEAT_UPLINK = {
 
 local function acceptRequest(server, peer, msg, maxPlayers, now)
   if msg.t == "roomReady" then return roomReady(server, peer, msg, now) end
+  if msg.t == "cutscene" then
+    if not server.game or type(server.game.CutsceneReport) ~= "function" then return reject(peer, "cutscene unavailable") end
+    if not Messages.validCutscene(msg) then return reject(peer, "invalid cutscene") end
+    server.game:CutsceneReport(peer.playerId, msg.id, msg.op, now, "guest")
+    return
+  end
   if msg.t == "hubAck" or msg.t == "hubNack" then return hubReceipt(server, peer, msg, now) end
   if msg.t == "hubPos" then
     if not server.game or type(server.game.HubPosition) ~= "function" then return reject(peer, "hub presence unavailable") end
@@ -454,6 +460,9 @@ function Server:step(inputTick)
   end
   if #self.peers == 0 then
     updateRoomSync(self, nil)
+    if self.game and type(self.game.UpdateCutsceneBarrier) == "function" then
+      pcall(self.game.UpdateCutsceneBarrier, self.game)
+    end
     if self.game then self.game.netLines = self:netLines(self.clock()) end
     return { commands = {} }
   end
@@ -758,6 +767,7 @@ end
 function Server:close()
   -- D036/D079: a held room start is released by this signal, not by the server's silence.
   if self.game and type(self.game.RoomSyncClosed) == "function" then pcall(self.game.RoomSyncClosed, self.game, self.clock()) end
+  if self.game and type(self.game.CutsceneClosed) == "function" then pcall(self.game.CutsceneClosed, self.game, self.clock()) end
   if self.listener then
     self.listener:close()
     self.listener = nil

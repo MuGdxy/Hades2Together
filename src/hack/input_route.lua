@@ -313,6 +313,11 @@ function Game:SeatInputBlock(seat)
     reasons.flashback = true
     stop = true
   end
+  if type(self.CutsceneBarrierBlocks) == "function" and self:CutsceneBarrierBlocks(seat) then
+    reasons = reasons or {}
+    reasons.cutsceneBarrier = true
+    stop = true
+  end
   if type(self.CutsceneBlock) == "function" then
     local frozen, by = self:CutsceneBlock()
     if frozen then
@@ -322,7 +327,7 @@ function Game:SeatInputBlock(seat)
     end
   end
   if not reasons then return nil end
-  local first = reasons.talk and "talk" or reasons.flashback and "flashback" or reasons.cutscene and "cutscene"
+  local first = reasons.talk and "talk" or reasons.cutsceneBarrier and "cutsceneBarrier" or reasons.flashback and "flashback" or reasons.cutscene and "cutscene"
   if not first then
     for name in pairs(reasons) do if not first or name < first then first = name end end
   end

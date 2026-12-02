@@ -256,13 +256,17 @@ local ACT_FIELDS = set("w", "ph", "t0")
 -- ld: with mode, the authority's map load (its commits name the load they belong to).
 -- boss: active guardian/boss health bars (D041); clear: per-seat run-clear
 -- screen state (D061-2).
-local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "mode", "ld", "tm", "fb", "cr", "boss", "clear")
+local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "mode", "ld", "tm", "fb", "cr", "boss", "clear", "cut")
 local BOSS_BAR_FIELDS = set("id", "name", "hp", "mhp", "arm", "marm", "sh", "st", "sts", "ph", "phs", "grp", "inv")
 Messages.MAX_BOSS_BARS = 8
 local CLEAR_FIELDS = set("id", "kind", "time", "shrine", "msg", "left", "closed")
 local CLEAR_KINDS = set("underworld", "surface", "dream")
 local CLEAR_SEATS = set("open", "closed", "offline")
 Messages.RUN_CLEAR_OPS = set("close")
+-- Locking cutscene / presentation global barrier (D093, authority/cutscene.lua).
+local CUT_FIELDS = set("id", "kind", "states", "left")
+local CUT_STATES = set("watching", "done", "skipped")
+Messages.CUTSCENE_OPS = set("done", "skip")
 -- The story scenes (M0 G12/G13, docs/story.md): the remembrance (hack/flashback.lua:
 -- by = the seat playing the form, ph = on | back) and the end credits
 -- (hack/credits.lua: ph, el = scroll seconds so far, dur = the schedule's length).
@@ -415,6 +419,22 @@ function Messages.validRunClear(c)
     and denseArray(c.closed, VIEW_LIMITS.seats, function(v) return CLEAR_SEATS[v] == true end) and #c.closed >= 1
 end
 
+-- Locking cutscene / presentation barrier state (D093, authority/cutscene.lua).
+function Messages.validCutsceneState(cut)
+  if type(cut) ~= "table" or not onlyKeys(cut, CUT_FIELDS) or not isId(cut.id)
+    or not Messages.validResourceName(cut.kind)
+    or not (finiteNumber(cut.left) and cut.left >= 0)
+    or type(cut.states) ~= "table" then
+    return false
+  end
+  local count = 0
+  for seat, state in pairs(cut.states) do
+    count = count + 1
+    if not isSeat(seat) or CUT_STATES[state] ~= true or count > VIEW_LIMITS.seats then return false end
+  end
+  return count >= 1
+end
+
 local function validRoom2(room)
   return type(room) == "table" and onlyKeys(room, ROOM_FIELDS) and Messages.validResourceName(room.name)
     and optional(room.fb, Messages.validFlashback)
@@ -423,6 +443,7 @@ local function validRoom2(room)
     and optional(room.gat, Messages.validGather)
     and optional(room.boss, function(v) return denseArray(v, Messages.MAX_BOSS_BARS, Messages.validBossBar) and #v >= 1 end)
     and optional(room.clear, Messages.validRunClear)
+    and optional(room.cut, Messages.validCutsceneState)
     -- D075: the one shared dialogue (private dialogues play on their seat's guest).
     and optional(room.dlg, Messages.validDialogue)
     and isId(room.inst) and type(room.exits) == "boolean" and type(room.combat) == "boolean"
@@ -674,6 +695,17 @@ function Messages.validExitVote(msg)
   return type(msg) == "table" and msg.t == "exitVote" and Messages.EXIT_OPS[msg.op] == true
     and onlyKeys(msg, set("t", "op", "door")) and optional(msg.door, isId)
     and (msg.door == nil or msg.op == "start")
+end
+
+-- Guest -> authority (D093): this seat finished or skipped the active cutscene
+-- barrier `id` (op = "done" | "skip"). The transport supplies the seat.
+function Messages.cutscene(id, op)
+  return { t = "cutscene", id = id, op = op }
+end
+
+function Messages.validCutscene(msg)
+  return type(msg) == "table" and msg.t == "cutscene" and onlyKeys(msg, set("t", "id", "op"))
+    and isId(msg.id) and Messages.CUTSCENE_OPS[msg.op] == true
 end
 
 -- The Crossroads local mode (D068) state stream (D074, docs/research/hub-local.md

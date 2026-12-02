@@ -91,6 +91,10 @@ function Menu.publish(control, game, state)
       if game.RunClearLines then
         for _, line in ipairs(game:RunClearLines()) do report:write(line .. "\n") end
       end
+      -- Locking cutscene / presentation global barrier (D093, hack/cutscene.lua).
+      if game.CutsceneLines then
+        for _, line in ipairs(game:CutsceneLines()) do report:write(line .. "\n") end
+      end
       if game.GuestUiLine then report:write(game:GuestUiLine() .. "\n") end
       -- Built-in HTTP status & ops server (D055, authority/web.lua).
       if control.authWebLine then report:write(control.authWebLine .. "\n") end
@@ -118,6 +122,7 @@ function Menu.handlers(game, tick, cfg)
     command = function(words)
       if words[1] == "exit" then return game:ExitVoteCommand(words) end
       if words[1] == "runclear" then return game:RunClearCommand(words) end
+      if words[1] == "cutscene" then return game:CutsceneCommand(words) end
       if words[1] == "seatctx" then return game:SeatContextCommand(words) end
       if words[1] == "aggro" then return game:AggroCommand(words) end
       if words[1] == "use" then return game:UseCommand(words) end

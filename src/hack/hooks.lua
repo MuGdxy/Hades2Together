@@ -48,6 +48,7 @@ Hooks.PRIORITY = {
   viewGuard = 20,
   roomSync = 30,
   exitVote = 30,
+  cutscene = 35,
   reward = 40,
   hubRoom = 40,
   worldView = 50,
