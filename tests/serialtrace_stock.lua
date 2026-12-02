@@ -263,6 +263,7 @@ function H2TTestSpend() GameState.Resources.MetaCurrency = GameState.Resources.M
 function H2TTestReadA() return GameState.Flags.a end
 function H2TTestOnHit(triggerArgs) triggerArgs.AttackerName = "Brawler"; return GameState.Resources.MetaCurrency end
 function H2TTestNothing() return 1 end
+function H2TTestHooked(name) GameState.Flags[name] = true end
 -- an enemy AI task of seat 2 that retargets seat 1 (P5, hack/aggro.lua) and starts a
 -- thread in the same slice that writes a personal key (retail PlayVoiceLines: SpeechRecord)
 function H2TTestRetargetAI(retarget)
@@ -508,6 +509,21 @@ test("trace check: the same retarget recorded and checked has no out-of-bounds w
   end
   assert(found, "the child's wallet write is in the trace")
   cmd("serialtrace off")
+end)
+
+test("a hook chain's nextFn handed to a seat scope is named by the retail original (story's flashback hooks)", function()
+  local Hooks = env.import("hack/hooks.lua")
+  Hooks.set(game:Hooks(), stock, "H2TTestHooked", "test.alias", function(nextFn, ...)
+    return game:InSeatContext(2, nextFn, ...)
+  end)
+  cmd("serialtrace on run=hookalias")
+  stock.H2TTestHooked("viaHook")
+  local T = game:SerialTrace()
+  local a = T.actions[#T.actions]
+  eq(a and a.name, "H2TTestHooked", "the action is the retail function, not the chain's closure")
+  eq(a.seat, 2, "in the hook's seat")
+  cmd("serialtrace off")
+  Hooks.remove(game:Hooks(), stock, "H2TTestHooked", "test.alias")
 end)
 
 test("off while an action's task is waiting: nothing is hollowed or left open afterwards (live run 5)", function()

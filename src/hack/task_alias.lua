@@ -3,7 +3,9 @@
 -- H2T wraps a retail function f in a closure of its own before handing it to
 -- thread() or a seat scope (Game:ThreadInSeatContext's personal hold, the
 -- dialogue's task marks, the all-seats entry mark, a dialogue line function's
--- arguments). Whoever wraps declares it here, so the runtime trace names that
+-- arguments, the hub claims' retail tasks, every link of a hook chain - a
+-- hook's nextFn that story's flashback hands to a seat scope - and the quest
+-- log's requirement check). Whoever wraps declares it here, so the runtime trace names that
 -- task by f (an action's identity is the retail work it runs); a wrapper that
 -- forgets to declare shows up under its own file:line, which the trace tests
 -- catch by name. Weak keys: a wrapper lives as long as its task.

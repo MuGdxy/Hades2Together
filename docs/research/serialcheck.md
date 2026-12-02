@@ -11,7 +11,7 @@ D071 的正确性标准是可串行化：多人并行执行的结果必须等于
 - 访客（hub 本地模式，`serialtrace guest <席> on`）：本地模式期间开始的每个原版任务（经访客门禁的注册表挂 `resume`），席位为本席；每个上行批次（`SeatUplink.send`）是一个 `Uplink.send` 行为，写集即它发出的个人与可交换增量操作。
 - 权威的 hub 部分：申请的判定（`HubClaim.judge:<kind>`，按到达顺序读地块）、上行的归约（`Uplink.apply`：该席的个人操作与可交换增量，提交位置 +1，事件 `uplink {seat, v, pos}`）。
 
-**行为的身份**：行为按它运行的原版函数命名。H2T 把原版函数包一层再交给 `thread()`/席位作用域的地方（`ThreadInSeatContext` 的个人保持、对话的任务标记与对白行函数、全员入口标记、hub 申请的收获/种植任务）在包装处用 `hack/task_alias.lua` 的 `TaskAlias.wrap(wrapper, inner)` 显式声明；记录器只查这张表，查不到就用 debug 名（`文件:行`），不猜。新增的包装点漏了声明，按名字找行为的测试会直接失败。
+**行为的身份**：行为按它运行的原版函数命名。H2T 把原版函数包一层再交给 `thread()`/席位作用域的地方（`ThreadInSeatContext` 的个人保持、对话的任务标记与对白行函数、全员入口标记、hub 申请的收获/种植任务、钩子链的每一环——story 的闪回把钩子的 `nextFn` 交给席位作用域——以及任务日志的完成条件检查）在包装处用 `hack/task_alias.lua` 的 `TaskAlias.wrap(wrapper, inner)` 显式声明；记录器只查这张表，查不到就用 debug 名（`文件:行`），不猜。新增的包装点漏了声明，按名字找行为的测试会直接失败。
 
 **事件参数**：引擎触发（`dispatch`）的 `triggerArgs` 与原版 `Damage(victim, args)` 的 `args` 是为这次事件新建的参数，处理函数会改它（`OnUnitCollision` 写 `AttackerName`）、传给它起的线程；它们不是状态，不算“参数表被改写”的盲区（第 1 段 L2 的 372/422 大多是这类）。
 

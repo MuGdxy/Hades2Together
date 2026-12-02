@@ -39,6 +39,7 @@
 local SeatContext = import("hack/seat_context.lua")
 local Personal = import("hack/seat_personal.lua")
 local Session = import("protocol/session.lua")
+local TaskAlias = import("hack/task_alias.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -134,9 +135,9 @@ function Game:QuestLog(seat, op, quest)
   -- finds it complete makes it ready.
   if where == "incomplete" then
     for _, s in ipairs(self:OnlineSeats()) do
-      if s ~= seat and seatActs(self, s) and self:InSeatContext(s, function()
+      if s ~= seat and seatActs(self, s) and self:InSeatContext(s, TaskAlias.wrap(function()
         return g.IsGameStateEligible(data, data.CompleteGameStateRequirements)
-      end) then
+      end, g.IsGameStateEligible)) then
         where, rec.completeBy = "ready", s
         break
       end
