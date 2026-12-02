@@ -347,8 +347,13 @@ do
   function h.StartNewRun(prevRun, args)
     h.CurrentRun = { TextLinesRecord = {}, RoomHistory = {}, BiomesReached = {}, BiomeVisitOrder = {}, EnteredBiomes = 0,
       Hero = { Health = 30, MaxHealth = 30, Traits = {} } }
-    h.CurrentRun.CurrentRoom = { Name = args.RoomName, Encounter = { Name = "Boss" } }
+    h.CurrentRun.CurrentRoom = h.CreateRoom(h.RoomData[args.RoomName], args)
     return h.CurrentRun
+  end
+  -- The stock CreateRoom chooses the encounter: the difficulty variant when EnteredBiomes is 0
+  -- (BossChronos02 requires BossDifficultyActive, ShrineLogic.lua:939-963).
+  function h.CreateRoom(data, args)
+    return { Name = args.RoomName, Encounter = { Name = h.CurrentRun.EnteredBiomes == 0 and "BossVariant02" or "Boss01" } }
   end
   function h.StartNewGame(map)
     h.GameState = { RunHistory = {}, TextLinesRecord = {}, CompletedRunsCache = 0, ClearedRunsCache = 0, BiomeVisits = {} }
@@ -362,6 +367,8 @@ do
   eq(h.CurrentRun.EnteredBiomes, 3, "H guardian: third biome of the night")
   eq(h.CurrentRun.BiomesReached.F and h.CurrentRun.BiomesReached.G, true)
   eq(r.derived, "EnteredBiomes=3 BiomesReached=F+G")
+  eq(h.CurrentRun.CurrentRoom.Encounter.Name, "Boss01", "CreateRoom chose the encounter with the night position")
+  eq(h.CreateRoom ~= nil and debug.getinfo(h.CreateRoom).short_src:find("dual_reset") ~= nil, true, "the stock CreateRoom is back")
   hgame.roomSync = { phase = "running", startedAt = 10.5 }
   Reset.update(s, h, hgame, { room = { id = 95, name = "H_Boss01", leaving = false, rewards = {} } }, 11)
   assert(Reset.line(s):match("derived=EnteredBiomes=3,BiomesReached=F%+G"), Reset.line(s))
@@ -374,6 +381,7 @@ do
   Reset.update(s, h, hgame, { room = { id = 96, name = "H_Boss01", leaving = false, rewards = {} } }, 21)
   r = assert(Reset.request(s, h, hgame, "safe", "b3", 30))
   eq(h.CurrentRun.CurrentRoom.Name, "F_Reprieve01"); eq(h.CurrentRun.EnteredBiomes, 0, "reset safe derives nothing"); eq(r.derived, nil)
+  eq(h.CurrentRun.CurrentRoom.Encounter.Name, "BossVariant02", "reset safe: the bare cold boot")
 end
 
 -- Checkpoint files (M0 G3): saved through the store, found again after a restart.

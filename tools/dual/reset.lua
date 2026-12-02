@@ -18,8 +18,9 @@
 --            and the room's requirements see them), CurrentRun writes right
 --            after it, all before OnAnyLoad -> StartRoom. Hub maps are not
 --            RoomData; entering the hub is the hub mechanism (M0 G4).
---            Before the preset's CurrentRun writes (so --set still overrides)
---            the night's biome position is derived from the map's biome:
+--            Right before the stock CreateRoom of the map (it chooses the
+--            encounter) the night's biome position is derived from the map's biome
+--            (the preset's CurrentRun writes come after and still override):
 --            Reset.nightPosition, the fields the stock StartRoom writes per
 --            biome on the way to that room (a cold boot has none of them).
 --   <name>   GameState, CurrentRun and the RNG seed become copies of the ones
@@ -219,11 +220,28 @@ function Reset.startNewRun(state, g, inner, ...)
   state.freshPending, state.newRun = nil, nil
   if not pending then return inner(...) end
   if pending.writes and #pending.writes > 0 then Reset.applyWrites(state, g, pending, "GameState") end
-  local run = inner(...)
-  if pending.map then
+  -- The night position goes in right before the stock CreateRoom of the
+  -- target room (StartNewRun RunLogic.lua:439-515: RunStateInit, then
+  -- CreateRoom(RoomData[args.RoomName])), because CreateRoom already chooses
+  -- the encounter from it: I_Boss01's BossChronos02 requires the
+  -- BossDifficultyActive named requirement (EncounterData_Boss.lua:736-751).
+  local create, derivedDone = g.CreateRoom, false
+  local function derive()
+    derivedDone = true
     local derived = Reset.nightPosition(g, pending.map)
     if state.request then state.request.derived = derived or "none" end
   end
+  if pending.map and type(create) == "function" then
+    g.CreateRoom = function(...)
+      g.CreateRoom = create
+      if not derivedDone then derive() end
+      return create(...)
+    end
+  end
+  local ok, run = pcall(inner, ...)
+  if pending.map and g.CreateRoom ~= create then g.CreateRoom = create end
+  if not ok then error(run, 0) end
+  if pending.map and not derivedDone then derive() end
   if pending.writes and #pending.writes > 0 then Reset.applyWrites(state, g, pending, "CurrentRun") end
   return run
 end

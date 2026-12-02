@@ -157,20 +157,31 @@ try {
         $res = Read-State @("GameState.Resources.$($g.resource)", "GameState.EncountersCompletedCache.$($g.encounter)", "CurrentRun.EnemyKills.$($g.boss)")
         $k = Trio @('boss', 'kill', '--unit', $g.boss, '--timeout', '20') -Soft
         if ($k) {
-            $null = Trio @('wait', 'boss', 'completed', '==', 'true', '--unit', $g.boss, '--timeout', '90') -Soft
+            # Chronos: ChronosKillPresentation opens the run-clear screen first; the encounter
+            # completes after the screen closes (checked in the runclear edge).
             if ($g.runclear) { $null = Trio @('wait', 'boss', 'runClear', '==', 'true', '--timeout', '90') -Soft }
-            else { $null = Trio @('wait', 'reward', '--timeout', '60') -Soft }
+            else {
+                $null = Trio @('wait', 'boss', 'completed', '==', 'true', '--unit', $g.boss, '--timeout', '90') -Soft
+                $null = Trio @('wait', 'reward', '--timeout', '60') -Soft
+            }
             $after = Trio @('boss', 'status', '--unit', $g.boss, '--timeout', '5')
             $u = Main-Unit $after $g.boss
             $list = Trio @('reward', 'list', '1') -Soft
             $rewards = (@($list.rows) -join '; ')
             $v = Read-State @("GameState.EncountersCompletedCache.$($g.encounter)", "CurrentRun.EncountersCompletedCache.$($g.encounter)",
                 "CurrentRun.EnemyKills.$($g.boss)", "GameState.EnemyKills.$($g.boss)", 'CurrentRun.Cleared', 'CurrentRun.CurrentRoom.ExitsUnlocked')
+            $kills = "$key kill: CurrentRun.EnemyKills.$($g.boss) $($res["CurrentRun.EnemyKills.$($g.boss)"]) -> $($v["CurrentRun.EnemyKills.$($g.boss)"])"
             $ok = @((Check ($u.dead -ceq 'true') "$key kill: $($g.boss) dead"),
-                (Check ($after.server.room.completed -ceq 'true') "$key kill: encounter completed"),
-                (Check ([int]("0" + $v["GameState.EncountersCompletedCache.$($g.encounter)"] -replace 'nil', '0') -gt [int]("0" + $res["GameState.EncountersCompletedCache.$($g.encounter)"] -replace 'nil', '0')) "$key kill: GameState.EncountersCompletedCache.$($g.encounter) $($res["GameState.EncountersCompletedCache.$($g.encounter)"]) -> $($v["GameState.EncountersCompletedCache.$($g.encounter)"])"),
+                (Check ([int]("0" + ($v["CurrentRun.EnemyKills.$($g.boss)"] -replace 'nil', '0')) -gt [int]("0" + ($res["CurrentRun.EnemyKills.$($g.boss)"] -replace 'nil', '0'))) $kills),
                 (Check ($after.guestsMatch -eq $true) "$key kill: guests show it dead ($(Guest-Text $after))")) -notcontains $false
-            if (!$g.runclear) { $ok = (Check ($rewards -cmatch $g.drop) "$key kill: $($g.drop) in the room ($rewards)") -and $ok }
+            if ($g.runclear) {
+                $ok = @((Check ($v['CurrentRun.Cleared'] -ceq 'true') "$key kill: CurrentRun.Cleared (RecordRunCleared)"),
+                    (Check ($after.server.screen.runClear -ceq 'true') "$key kill: run-clear screen open"), $ok) -notcontains $false
+            } else {
+                $ok = @((Check ($after.server.room.completed -ceq 'true') "$key kill: encounter completed"),
+                    (Check ([int]("0" + ($v["GameState.EncountersCompletedCache.$($g.encounter)"] -replace 'nil', '0')) -gt [int]("0" + ($res["GameState.EncountersCompletedCache.$($g.encounter)"] -replace 'nil', '0'))) "$key kill: GameState.EncountersCompletedCache.$($g.encounter) $($res["GameState.EncountersCompletedCache.$($g.encounter)"]) -> $($v["GameState.EncountersCompletedCache.$($g.encounter)"])"),
+                    (Check ($rewards -cmatch $g.drop) "$key kill: $($g.drop) in the room ($rewards)"), $ok) -notcontains $false
+            }
             Row "$key kill" "checkpoint $($g.cp) + CLI pushes: $(Unit-Text $pre); records $(($res.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ' ')" "boss kill --unit $($g.boss)" ("$(Unit-Text $u); room completed=$($after.server.room.completed) exitsUnlocked=$($after.server.room.exitsUnlocked) cleared=$($after.server.room.cleared); " +
                 "$(($v.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ' '); rewards [$rewards]; screen runClear=$($after.server.screen.runClear); $(Guest-Text $after)") $ok
 
@@ -178,11 +189,16 @@ try {
                 # ---- runclear: the server's run-clear screen (D061-2 per-seat screens are a gap) -----
                 Note "`n## $key runclear`npre: the kill's post-state, run-clear screen open; action: screen close runclear"
                 $c = Trio @('screen', 'close', 'runclear', '--timeout', '15') -Soft
+                $null = Trio @('wait', 'boss', 'completed', '==', 'true', '--unit', $g.boss, '--timeout', '60') -Soft
                 $null = Trio @('wait', 'reward', '--timeout', '60') -Soft
+                $room = (Trio @('boss', 'status', '--unit', $g.boss, '--timeout', '2')).server.room
                 $list = Trio @('reward', 'list', '1') -Soft
                 $rewards = (@($list.rows) -join '; ')
-                $v = Read-State @('CurrentRun.Cleared', 'GameState.ClearedRunsCache', 'CurrentRun.CurrentRoom.ExitsUnlocked')
+                $v = Read-State @('CurrentRun.Cleared', 'GameState.ClearedRunsCache', 'GameState.ClearedUnderworldRunsCache', 'CurrentRun.CurrentRoom.ExitsUnlocked',
+                    "GameState.EncountersCompletedCache.$($g.encounter)", "CurrentRun.EncountersCompletedCache.$($g.encounter)")
                 $ok = @((Check ($c -and $c.after.runClear -ceq 'false') "$key runclear: screen closed ($($c.ms) ms)"),
+                    (Check ($room.completed -ceq 'true') "$key runclear: encounter completed after the close"),
+                    (Check ([int]("0" + ($v["GameState.EncountersCompletedCache.$($g.encounter)"] -replace 'nil', '0')) -gt [int]("0" + ($res["GameState.EncountersCompletedCache.$($g.encounter)"] -replace 'nil', '0'))) "$key runclear: GameState.EncountersCompletedCache.$($g.encounter) $($res["GameState.EncountersCompletedCache.$($g.encounter)"]) -> $($v["GameState.EncountersCompletedCache.$($g.encounter)"])"),
                     (Check ($rewards -cmatch $g.drop) "$key runclear: $($g.drop) in the room ($rewards)")) -notcontains $false
                 Row "$key runclear" "run-clear screen open: $(if ($c) { $c.before | ConvertTo-Json -Compress } else { 'n/a' })" 'screen close runclear' ("after: $(if ($c) { $c.after | ConvertTo-Json -Compress } else { 'failed' }); guests' own screens: $(if ($c) { $c.guests | ConvertTo-Json -Compress } else { '' }); " +
                     "$(($v.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ' '); rewards [$rewards]") $ok
