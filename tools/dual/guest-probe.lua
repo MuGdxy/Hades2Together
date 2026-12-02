@@ -304,9 +304,10 @@ end
 -- Dialogue CLI for this guest seat (D056/D057, D037). `h2t.ps1 trio talk <seat>
 -- advance|vote <k>|choose <k>` writes <USERPROFILE>\Hades2Together\talk.txt:
 --   <id> <op> [k]
--- The step calls Client:talk, the same function as the dialogue buttons, and
--- writes talk-reply.txt:
---   <id> ok|err seat=<n> op=<op> k=<k|none> at=<socket.gettime> [reason=...]
+-- The step calls Client:talk, the same function as the dialogue buttons (D075:
+-- it goes to this seat's private dialogue while one plays here, else to the
+-- authority), and writes talk-reply.txt:
+--   <id> ok|err seat=<n> op=<op> k=<k|none> to=local|authority at=<socket.gettime> [reason=...]
 do
   local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
   local talkStep = Play.step
@@ -330,8 +331,10 @@ do
     end
     local out = io.open(root .. "talk-reply.txt", "w")
     if out then
-      out:write(("%s %s seat=%s op=%s k=%s at=%.6f%s\n"):format(id, ok and "ok" or "err", tostring(self.seat), op,
-        k ~= "" and k or "none", now, ok and "" or (" reason=" .. tostring(reason):gsub("%s", "_"))))
+      local sent = self.client and self.client.talkSent
+      out:write(("%s %s seat=%s op=%s k=%s to=%s at=%.6f%s\n"):format(id, ok and "ok" or "err", tostring(self.seat), op,
+        k ~= "" and k or "none", sent and sent.local_ and "local" or "authority", now,
+        ok and "" or (" reason=" .. tostring(reason):gsub("%s", "_"))))
       out:close()
     end
   end

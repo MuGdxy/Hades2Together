@@ -42,4 +42,13 @@ return {
   seatContext = "on",
   -- Context of Lua tasks with no subject (D049): "lowest-live" or a seat number.
   seatContextRepresentative = "lowest-live",
+  -- D078 (debug switch): the authority shows nothing at run time; true runs the
+  -- stock display of a shared dialogue on the authority window too (its
+  -- dialogue box, screen, line presentation functions). World state is the
+  -- same either way (tests/dialogue_stock.lua runs both).
+  authorityPresentation = false,
+  -- D079: seconds a shared dialogue's auto line waits for its reporting window
+  -- (the initiator, else the representative seat) before the authority moves
+  -- it on (timeout guard, readback auto-timeout). Not a presentation time.
+  talkAutoTimeout = 30,
 }

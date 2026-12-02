@@ -1,0 +1,40 @@
+"""Line functions of the stock narrative by what they change (D075,
+tools/research/talk_effects.py) against the installed stock scripts."""
+
+import os
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools" / "research"))
+import talk_effects  # noqa: E402
+
+SCRIPTS = Path(os.environ.get("H2T_GAME_SCRIPTS") or talk_effects.DEFAULT_SCRIPTS)
+
+
+@unittest.skipUnless((SCRIPTS / "NarrativeLogic.lua").is_file(), "installed Hades II scripts not found")
+class TalkEffectTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.rows = talk_effects.build(SCRIPTS)
+        cls.kind = {name: kind for name, kind, _, _ in cls.rows}
+
+    def test_known_functions(self):
+        self.assertEqual(self.kind["NPCRewardDrop"], "A", "the Nemesis drop is a room object")
+        # It fills in NPCRewardDrop's arguments (SelectedIndex): it runs where its reader runs (live run 21).
+        self.assertEqual(self.kind["NPCRewardDropPreProcess"], "A")
+        self.assertEqual(self.kind["ApplyErisCurse"], "A", "a hero trait")
+        self.assertEqual(self.kind["ArtemisExitPresentation"], "exit")
+        self.assertEqual(self.kind["HeraclesExit"], "exit")
+        self.assertEqual(self.kind["IcarusBenefitChoice"], "menu")
+        for name in ("PlayCharacterAnim", "GenericPresentation", "BoonInteractPresentation", "PlayEmoteAnimFromSource"):
+            self.assertEqual(self.kind[name], "L", f"{name} is presentation")
+
+    def test_written_files_are_current(self):
+        self.assertEqual(talk_effects.OUT_LUA.read_text(encoding="utf-8"), talk_effects.render_lua(self.rows))
+        self.assertEqual(talk_effects.OUT_DOC.read_text(encoding="utf-8"), talk_effects.render_doc(self.rows))
+
+
+if __name__ == "__main__":
+    unittest.main()
