@@ -493,6 +493,96 @@ function Get-TrioConfigView($Info) {
     return $rows
 }
 
+# ----------------------------------------------------------------- health ----
+# trio run and trio reload --owner check the resident three right after taking
+# the lock, and trio run leaves them clean at its end, also after a failing or
+# throwing command (lead, after doorfid live run 1: a direct load stopped the
+# server's game thread in a stock script error, the run ended with "instances
+# not all running (no reset)" and the next holder's reset safe timed out).
+# Healthy: every instance runs and updates (heartbeat at most 20 s old, as
+# Test-TrioRunning) and both guests hold their seats. An unhealthy trio is
+# stopped and started again (Start-Trio joins the guests to their seats); a
+# reset that fails (timeout, stopped game) recovers the same way and is tried
+# once more. Every recovery is in the readback: recovered = [ "<when>: <reason>" ].
+# Offline tests (H2T_TRIO_FAKE_GAME=1, tests/trio_health.ps1) script the game
+# with files in the store: fake-health.txt = the reason the trio is unhealthy
+# (a recovery deletes it), fake-reset-fail.txt = how many resets still fail;
+# every step is appended to fake-steps.txt.
+function Test-TrioFake { return $env:H2T_TRIO_FAKE_GAME -ceq '1' }
+function Add-TrioFakeStep([string]$Step) { [IO.File]::AppendAllText((Join-Path (Get-TrioStore) 'fake-steps.txt'), "$Step`r`n") }
+function Add-TrioRecovered($Result, [string]$Reason) {
+    $Result.recovered = @(@($Result.recovered | Where-Object { $_ }) + $Reason)
+}
+
+# $null when healthy, else why not.
+function Get-TrioUnhealthy($Info) {
+    if (Test-TrioFake) {
+        $path = Join-Path (Get-TrioStore) 'fake-health.txt'
+        $reason = if (Test-Path -LiteralPath $path) { ([IO.File]::ReadAllText($path)).Trim() } else { '' }
+        Add-TrioFakeStep "health $(if ($reason) { $reason } else { 'ok' })"
+        if ($reason) { return $reason }
+        return $null
+    }
+    foreach ($name in $script:TrioNames) {
+        if (!(Get-DualProcess $Info $name)) { return "$name not running" }
+        $age = (Get-DualInstanceStatus $Info $name).heartbeatAgeSeconds
+        if ($null -ne $age -and $age -gt 20) { return "$name heartbeat $age s old (game thread stopped)" }
+    }
+    foreach ($guest in $script:TrioGuests) {
+        if (!(Test-TrioSeatUp $Info $guest)) { return "$guest not at seat $($script:TrioSeat[$guest]) (roster=$((Get-TrioRoster $Info).facts.roster))" }
+    }
+    return $null
+}
+
+# Stop and start the three; returns the fresh info.
+function Repair-Trio($Info, [string]$Reason) {
+    if (Test-TrioFake) {
+        Add-TrioFakeStep "recover $Reason"
+        Remove-Item -LiteralPath (Join-Path (Get-TrioStore) 'fake-health.txt') -ErrorAction SilentlyContinue
+        return $null
+    }
+    Write-TrioEvent $Info "recover reason=$($Reason -replace '\s+', '_')"
+    $null = Stop-Trio $Info
+    $info = Get-TrioInfo
+    $null = Start-Trio $info
+    return $info
+}
+
+function Invoke-TrioResetStep($Info, [string]$Target) {
+    if (Test-TrioFake) {
+        Add-TrioFakeStep "reset $Target"
+        $path = Join-Path (Get-TrioStore) 'fake-reset-fail.txt'
+        $left = if (Test-Path -LiteralPath $path) { [int]([IO.File]::ReadAllText($path).Trim()) } else { 0 }
+        if ($left -gt 0) {
+            [IO.File]::WriteAllText($path, "$($left - 1)")
+            throw "trio reset $Target did not get ready: loading (fake)"
+        }
+        return [ordered]@{ ms = [ordered]@{ total = 0 } }
+    }
+    return Invoke-TrioReset $Info $Target
+}
+
+# A reset that recovers once: a failed reset restarts the trio and resets again
+# (a second failure throws). Returns @(reset result, info).
+function Invoke-TrioResetRecovering($Info, [string]$Target, $Result, [string]$When) {
+    try { return @((Invoke-TrioResetStep $Info $Target), $Info) }
+    catch {
+        $reason = "$When`: reset $Target failed: $(($_.Exception.Message -replace '\s+', ' '))"
+        if ($reason.Length -gt 300) { $reason = $reason.Substring(0, 300) }
+        Add-TrioRecovered $Result $reason
+        $Info = Repair-Trio $Info $reason
+        return @((Invoke-TrioResetStep $Info $Target), $Info)
+    }
+}
+
+# After taking the lock: an unhealthy trio is restarted before anything else.
+function Invoke-TrioHealthCheck($Info, $Result, [string]$When) {
+    $reason = Get-TrioUnhealthy $Info
+    if (!$reason) { return $Info }
+    Add-TrioRecovered $Result "$When`: $reason"
+    return Repair-Trio $Info $reason
+}
+
 # -------------------------------------------------------------------- run ----
 
 function Invoke-TrioRun([string[]]$Words) {
@@ -513,34 +603,34 @@ function Invoke-TrioRun([string[]]$Words) {
     $store = Get-TrioStore
     $repo = Get-TrioRepo
     $lock = Enter-TrioLock $store $owner $wait $PID $repo -ExpectSeconds $expectSeconds -Command "trio run: $command"
-    $fake = $env:H2T_TRIO_FAKE_GAME -ceq '1'  # offline tests: no game steps (tests/trio_lock.ps1)
+    $fake = Test-TrioFake  # offline tests: scripted game steps (tests/trio_lock.ps1, tests/trio_health.ps1)
     $result = [ordered]@{ owner = $owner; branch = $lock.branch; commit = $lock.commit; startedAt = $lock.startedAt; expectSeconds = $expectSeconds; deadline = $lock.deadline }
     $savedLock = $env:H2T_TRIO_LOCK; $savedOwner = $env:H2T_TRIO_OWNER
     try {
         $env:H2T_TRIO_LOCK = $lock.token; $env:H2T_TRIO_OWNER = $owner
-        if ($fake) {
-            [IO.File]::AppendAllText("$store\fake-steps.txt", "take $owner`r`n")
-        } else {
-            $info = Get-TrioInfo
-            if (!(Test-TrioRunning $info)) { $result.recover = Start-Trio $info }
+        $info = $null
+        if ($fake) { Add-TrioFakeStep "take $owner" } else { $info = Get-TrioInfo }
+        $info = Invoke-TrioHealthCheck $info $result 'start'
+        if (!$fake) {
             $result.reload = Invoke-TrioReload $info
             if ($result.reload.state -cnotin 'reloaded', 'restarted') { throw "trio reload $($result.reload.state): $($result.reload.log | ConvertTo-Json -Compress)" }
-            $r = Invoke-TrioReset $info $target
-            $result.reset = [ordered]@{ target = $target; ms = $r.ms }
+            $info = Get-TrioInfo
         }
+        $r, $info = Invoke-TrioResetRecovering $info $target $result 'start'
+        $result.reset = [ordered]@{ target = $target; ms = $r.ms }
         $begin = [DateTime]::UtcNow
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command $command | Out-Host
         $result.exitCode = $LASTEXITCODE
         $result.commandSeconds = [Math]::Round(([DateTime]::UtcNow - $begin).TotalSeconds, 1)
     } finally {
+        # Always leave a clean trio: healthy (else restarted) and in the safe room.
         try {
-            if ($fake) { [IO.File]::AppendAllText("$store\fake-steps.txt", "release $owner`r`n") }
-            else {
-                $info = Get-TrioInfo
-                if (Test-TrioRunning $info) { $null = Invoke-TrioReset $info 'safe'; $result.released = 'reset safe' }
-                else { $result.released = 'instances not all running (no reset)' }
-            }
-        } catch { $result.releaseError = $_.Exception.Message }
+            $info = if ($fake) { $null } else { Get-TrioInfo }
+            $info = Invoke-TrioHealthCheck $info $result 'end'
+            $null = Invoke-TrioResetRecovering $info 'safe' $result 'end'
+            $result.released = 'reset safe'
+            if ($fake) { Add-TrioFakeStep "release $owner" }
+        } catch { $result.releaseError = $_.Exception.Message; if ($fake) { Add-TrioFakeStep "release $owner (error)" } }
         $env:H2T_TRIO_LOCK = $savedLock; $env:H2T_TRIO_OWNER = $savedOwner
         $null = Exit-TrioLock $store $lock.token
     }
@@ -738,12 +828,20 @@ function Invoke-TrioAction([string[]]$Words) {
                 if ($current -and $current.owner -ceq $owner -and [int]$current.pid -eq $parent -and (Test-TrioHolderAlive $current)) { $taken = $current }
                 else { $taken = Enter-TrioLock $store $owner $wait $parent (Get-TrioRepo) -ExpectSeconds (ConvertFrom-TrioDuration $expect) -Command 'trio reload --owner: multi-step hold (reload, then commands of the holder shell)' }
             }
-            if ($env:H2T_TRIO_FAKE_GAME -ceq '1') {
+            # Taking the lock checks the trio first (an unhealthy one is restarted, then reset safe after the reload).
+            $health = [ordered]@{}
+            $info = if (Test-TrioFake) { $null } else { Get-TrioInfo }
+            if ($taken) { $info = Invoke-TrioHealthCheck $info $health 'take' }
+            if (Test-TrioFake) {
                 # Offline tests (tests/trio_lock.ps1): no game, the reload just takes time.
                 [IO.File]::AppendAllText("$store\fake-steps.txt", "reload $owner $PID`r`n")
                 Start-Sleep -Milliseconds ([int]$env:H2T_TRIO_FAKE_RELOAD_MS)
                 $result = [ordered]@{ state = 'fake' }
-            } else { $result = Invoke-TrioReload (Get-TrioInfo) }
+            } else { $result = Invoke-TrioReload $info }
+            if ($health.recovered) {
+                $result.recovered = $health.recovered
+                $null = Invoke-TrioResetRecovering $(if (Test-TrioFake) { $null } else { Get-TrioInfo }) 'safe' $result 'take'
+            }
             if ($taken) { $result.lock = [ordered]@{ owner = $taken.owner; holderPid = $taken.pid; deadline = $taken.deadline; holderChat = $taken.holderChat
                 extend = "trio lock extend --owner $($taken.owner) --by <duration>"; release = "trio release --owner $($taken.owner)" } }
             return $result
