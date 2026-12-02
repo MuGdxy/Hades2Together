@@ -4,19 +4,23 @@ D071 的正确性标准是可串行化：多人并行执行的结果必须等于
 
 ## 1. 运行时轨迹（测试包，默认关）
 
-**行为**：权威在某席上下文里运行的一段原版工作，即每次 `SeatContext.scoped`（`InSeatContext`、祝福抽取与授予、席位 use、世界购买、敌人选目标、伤害作用域……），以及在这种作用域里起的线程（线程在 `wait` 之后的后续片段、它再起的线程都算同一个行为）。席位 = 作用域的英雄所属席；段 = 当时的房间（D072）。
+**行为**：权威在某席上下文里运行的一段原版工作：
+- 席位作用域：每次 `SeatContext.scoped`（`InSeatContext`、祝福抽取与授予、席位 use、世界购买、敌人选目标、伤害作用域……），以及在这种作用域里起的线程；
+- 任务：在席位上下文里开始的原版任务（引擎触发或 `thread()`，席位上下文在 `resume` 处切换的那些：敌人 AI、抓取、出口解锁……），`where = task:trigger|task:thread`。
+
+行为在 `wait` 之后的后续片段、它再起的线程都算同一个行为。席位 = 作用域/任务的英雄所属席（没有主语的世界任务算代表席）；段 = 当时的房间（D072）。长时间运行的任务（AI、跟随循环）只记前 `slices` 个片段（默认 100），之后不再记录，标 `long`。
 
 **片段（slice）**：行为不让出地运行的一段。行为开始或其协程恢复时打开，在下一次 `wait`/`waitUnmodified`/`waitUntil`、开始嵌套行为或线程、行为结束时关闭。同一时刻最多一个片段打开（Lua 单协程），所有记录只在片段打开期间发生，片段外原版与 H2T 看到的都是真表。
 
-**读集**：片段打开时 `GameState`、`CurrentRun` 换成代理：
+**读集**：片段打开时 `GameState`、`CurrentRun`（以及被访问到的第一层散列表、各单位的 `ActiveEffects`）被“挖空”：表还是原来那个对象（身份不变——实机第 3 轮用代理对象时，H2T 代码在片段里取到的 `g.CurrentRun` 代理与真表不相等，导致席 2 的绑定被退役），条目暂存到影子表，表上挂元表记录每次访问；片段关闭时条目放回（片段内 `rawset` 的条目优先）。已有元表的表不挖空。原版的 `next`（`IsEmpty`、`DeepCopyTable`）在片段内换成能走影子表的版本。粒度：
 - 顶层键：`GameState.X`（标量）记为表 `GameState.X`、键 `*`。
 - 第一层散列表：`GameState.X[k]` 记为表 `GameState.X`、键 `k`；更深的读计为对 `X.k` 的读（与 `tests/lib/rw_trace.lua` 同一粒度）。
-- 数组（`[1]` 非空，原版会 `table.insert`：Lua 5.2 的 table 库走原始操作，代理会被写坏）、`CurrentRun.CurrentRoom`、单位表：整表粒度（键 `*`），不代理。
-- 空表：按键比较写入，但不代理（它可能变成列表），读记为整表读。
-- 单位的 `ActiveEffects`（各席英雄与 `ActiveEnemies`）：代理，键级读写，`kind = effect`；英雄的记为 `Hero.ActiveEffects`（个人，属主为该英雄的席），敌人的记为 `Unit.<名>#<id>.ActiveEffects`（世界互斥、本图可达）。
+- 数组（`[1]` 非空，原版会 `table.insert`：Lua 5.2 的 table 库走原始操作，挖空的表会被写坏）、`CurrentRun.CurrentRoom`、单位表：整表粒度（键 `*`），不挖空。
+- 空表：按键比较写入，但不挖空（它可能变成列表），读记为整表读。
+- 单位的 `ActiveEffects`（各席英雄与 `ActiveEnemies`）：挖空，键级读写，`kind = effect`；英雄的记为 `Hero.ActiveEffects`（个人，属主为该英雄的席），敌人的记为 `Unit.<名>#<id>.ActiveEffects`（世界互斥、本图可达）。
 - `pairs`/`next` 遍历散列表：整表读，记读到的提交位置。
 
-**写集**：片段内第一次触及的顶层键先编码一份（散列表逐键编码），片段关闭时与现值比较，得出表+键粒度的写（含旧值→新值的摘要，供检查 2 类写法）。行为之后的片段会重新复制它触及过的所有键（行为可能跨 `wait` 持有局部引用）。表参数若是 `GameState`/`CurrentRun` 的第一或第二层（如花园地块），开始时就触及并记一次读。
+**写集**：片段内第一次触及的顶层键先留一份前像（散列表只记键集合，条目在片段第一次读写它时才编码；整表与标量编码，表编码到第 3 层），片段关闭时与现值比较，得出表+键粒度的写（含旧值→新值的摘要，供检查 2 类写法）。行为之后的片段会重新复制它触及过的整表键与表条目（行为可能跨 `wait` 持有局部引用）。表参数若是 `GameState`/`CurrentRun` 的第一或第二层（如花园地块），开始时就触及并记一次读。
 
 **个人键的属主**：行为片段内 `GameState` 里装的是哪一席的个人分区（`seat_personal` 的 `P.owner`）。正常时等于行为的席；`serialtrace fault personal on` 关掉个人分区切换后，席 2 的行为会写到席 1 的分区里（第 5 节的故意违例）。
 
@@ -26,7 +30,7 @@ D071 的正确性标准是可串行化：多人并行执行的结果必须等于
 
 **截断**：每段最多记 `cap` 个行为（默认 2000），其余计入 `truncated`；`include=`/`exclude=` 按行为名（Lua 模式）过滤。开销读回：`slices`、`ms`、`maxMs`（`serialtrace status`）。
 
-H2T 自己的簿记模块（`SeatState`、`seat_personal`、`seat_fields`、`seat_context` 除 `scoped` 外）按身份比较 `g.GameState`/`g.CurrentRun`、用原始 `next` 遍历：它们的函数在行为内被调用时片段暂停（关闭再打开），始终看到真表；它们的写是 H2T 的，不算行为的原版写。
+H2T 自己的簿记模块（`SeatState`、`seat_personal`、`seat_fields`、`seat_context` 除 `scoped`/`onResume` 外）用原始 `next`/`rawget` 遍历：它们的函数在行为内被调用时片段暂停（关闭再打开，表放回），始终看到装满的真表；它们的写是 H2T 的，不算行为的原版写。记录器自己从不让游戏线程报错：意外留下的片段被丢弃并计数（`stale`）。
 
 ### 1.1 盲区（报告与页面里单列“读集不完整”）
 
@@ -35,15 +39,17 @@ H2T 自己的簿记模块（`SeatState`、`seat_personal`、`seat_fields`、`sea
 - 本席英雄自己的 `ActiveEffects` 以外字段：个人状态，不能给两席排序，不标。
 - `GameState`/`CurrentRun` 以外的全局（`MapState`、`SessionState`）：不在分区表里，不追踪。
 - 遍历顶层 `GameState`/`CurrentRun`：标 `iterRoot`。
+- 长时间运行的任务超过片段上限后：标 `long`。
+- 片段内对挖空表的 `rawget`/原始 `next`（H2T 未暂停的代码）看到的是空表：不在读集里。
 
 检查器把这些行为在报告里单列（“读集不完整的行为”），页面节点说明里也写明；盲区里的读不在冲突图里，所以“无违例”只对完整的部分成立，不能当作这些行为无冲突。
 
 ### 1.2 命令
 
 ```
-trio serialtrace on [run=<名>] [cap=<n>] [include=<模式>] [exclude=<模式>]   # 新轨迹，装钩子
+trio serialtrace on [run=<名>] [cap=<n>] [slices=<n>] [tasks=on|off] [include=<模式>] [exclude=<模式>]   # 新轨迹，装钩子
 trio serialtrace pause | resume        # 钩子保留，暂停记录（行为之间的 CLI 前态）
-trio serialtrace status                # actions pos slices ms maxMs truncated segment open
+trio serialtrace status                # actions pos slices ms maxMs truncated stale segment open copyMs(前像最贵的三张表)
 trio serialtrace dump <目录>           # 服务器写 serialtrace-authority.json 并拷到 <目录>
 trio serialtrace fault personal on|off # 测试用故意违例：关掉个人分区切换
 trio serialtrace off                   # 卸钩子

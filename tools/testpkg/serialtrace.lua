@@ -4,9 +4,11 @@
 -- An action is one seat's piece of retail work the authority runs in that
 -- seat's context: every SeatContext.scoped call (InSeatContext, a boon draw
 -- and grant, a seat use, a world purchase, an enemy's choice of target, a
--- damage scope ...) and every thread started in such a scope (the task's
--- later slices after its waits belong to the same action, and so do threads
--- it starts). For each action the trace keeps its seat, segment (the room),
+-- damage scope ...) and every thread started in such a scope, and every
+-- retail task the seat context starts in a seat's context at resume (engine
+-- triggers, thread(): enemy AI, a grab ...). An action's later slices after
+-- its waits belong to it, and so do threads it starts; a long-lived task is
+-- recorded for its first `slices` slices (default 100). For each action the trace keeps its seat, segment (the room),
 -- the keys it read with the version it saw and the keys it wrote with the
 -- version it overwrote, at the partition's "table + key" grain
 -- (gameplay/seat_state.lua), and the authority's commit position.
@@ -16,16 +18,18 @@
 -- waitUnmodified, waitUntil), when it starts a nested action or thread, and
 -- at its end. Only one slice is open at a time (Lua runs one coroutine), and
 -- only while it is open:
---   reads   g.GameState and g.CurrentRun are proxies: the top level, and the
---           first level of hash tables (GameState.X[k]); a first-level table
---           that is an array, CurrentRun.CurrentRoom and the other tables of
---           units are read at the "X *" grain; deeper reads count as a read
---           of their first-level key. Units' ActiveEffects (the seat heroes,
---           the active enemies) are proxies too (effect keys, D071 supplement).
---   writes  each top-level key the slice touched is copied (encoded) at its
---           first touch and compared when the slice closes (key grain for
---           hash tables, else the whole key); effect writes are recorded by
---           the ActiveEffects proxies. A table argument of the action that is
+--   reads   GameState and CurrentRun are hollowed (same objects: their entries
+--           move to a shadow store under a recording metatable, back at the
+--           slice's close): the top level, and the first level of hash tables
+--           (GameState.X[k]), hollowed when navigated; a first-level table that
+--           is an array, CurrentRun.CurrentRoom and units are read at the
+--           "X *" grain; deeper reads count as a read of their first-level key.
+--           Units' ActiveEffects (the seat heroes, the active enemies) are
+--           hollowed too (effect keys, D071 supplement).
+--   writes  each top-level key the slice touched keeps a before-image (hash
+--           tables: the key set, an entry encoded when the slice first reads
+--           or writes it), compared when the slice closes; effect writes are
+--           recorded by the ActiveEffects metatables. A table argument of the action that is
 --           an entry of GameState/CurrentRun (a garden plot) touches its key.
 -- Blind spots (the checker lists such actions as "read set incomplete"):
 --   * tables reached through a reference taken before the slice that the
@@ -507,7 +511,7 @@ end
 local rawNext = next
 local function install(T, f)
   local g = rom.game
-  T.savedNext = rawget(g, "next")
+  if not T.nextInstalled then T.savedNext, T.nextInstalled = rawget(g, "next"), true end
   for _, rootName in ipairs({ "GameState", "CurrentRun" }) do
     local root = g[rootName]
     if type(root) == "table" then attachRoot(T, f, root, rootName) end
@@ -533,8 +537,8 @@ local function uninstall(T, f)
   local list = f and f.hollowed or {}
   for i = #list, 1, -1 do refill(list[i]) end
   if f then f.hollowed = {} end
-  if T.savedNext ~= nil or rawget(g, "next") ~= nil then g.next = T.savedNext end
-  T.savedNext = nil
+  -- live run 4: a second uninstall (serialtrace off after the slice closed) set next to nil
+  if T.nextInstalled then g.next, T.savedNext, T.nextInstalled = T.savedNext, nil, false end
 end
 
 local function dropSlice(T)

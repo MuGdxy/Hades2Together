@@ -206,6 +206,8 @@ local function cmd(line)
   assert(reply:sub(1, 2) == "OK", reply)
   return reply
 end
+-- In the game `next` is a global of the game's own table (rom.game): live run 4 lost it.
+rawset(stock, "next", next)
 local realGS, realRun, realNext = stock.GameState, stock.CurrentRun, rawget(stock, "next")
 local enemy = { ObjectId = 500, Name = "Brawler", ActiveEffects = {}, Health = 100 }
 stock.ActiveEnemies[500] = enemy
@@ -222,7 +224,7 @@ end
 local function clean()
   eq(stock.GameState, realGS, "GameState real outside slices")
   eq(stock.CurrentRun, realRun, "CurrentRun real outside slices")
-  eq(rawget(stock, "next"), realNext, "next restored")
+  eq(rawget(stock, "next"), realNext, "next restored"); assert(realNext ~= nil, "next present")
   eq(getmetatable(enemy.ActiveEffects), nil, "enemy effects refilled")
   eq(getmetatable(realGS), nil, "GameState refilled"); eq(getmetatable(realRun), nil, "CurrentRun refilled")
   eq(getmetatable(realGS.GardenPlots), nil, "first-level table refilled")
