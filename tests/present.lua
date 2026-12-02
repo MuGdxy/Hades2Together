@@ -236,6 +236,12 @@ test("rule: an hp drop (hitT) plays the hit clip, a newer act or move replaces i
   eq(r[7].clip, "Enemy_Brawler_Death"); eq(r[7].deathFx, nil, "fx only on the change")
   local hero = run({ { k = "7:3", c = "hero", n = "_PlayerUnit", s = 1, hp = 20, hitT = 100, al = true } })
   eq(hero[1].clip, "MelinoeGetHit"); eq(hero[1].field, "HeroData.DamagedAnimation")
+  -- A down seat (D026): retail heroes have no death clip; the puppet hides, and shows when alive again.
+  local down = run({ { k = "7:3", c = "hero", n = "_PlayerUnit", s = 1, hp = 1, al = true },
+    { k = "7:3", c = "hero", n = "_PlayerUnit", s = 1, hp = 0, hitT = 101, al = false },
+    { k = "7:3", c = "hero", n = "_PlayerUnit", s = 1, hp = 1, al = true } })
+  eq(down[1].hidden, nil); eq(down[2].hidden, true, "down hero hidden"); eq(down[2].cause, "down")
+  eq(down[3].hidden, nil, "alive again: shown")
 end)
 
 test("join: the first snapshot alone gives the current clip, without any event", function()
