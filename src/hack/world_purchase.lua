@@ -214,7 +214,10 @@ function Game:WorldBuyExecute()
   -- (retail AddWorldUpgrade asserts it, GhostAdminLogic.lua:550).
   g.GameState.WorldUpgradesViewed[data.Name] = true
   -- 3./4. the world effect once, in the initiator's task
-  local ok, err = pcall(self.ThreadInSeatContext, self, initiator, worldEffect, g, data, paid, self)
+  local ok, err = pcall(self.ThreadInSeatContext, self, initiator, function(...)
+    worldEffect(...)
+    last.effectDone = true -- the world effect's task ended (hub H7: then the seats get the world)
+  end, g, data, paid, self)
   if not ok then last.effectError = tostring(err):gsub("%s+", " "):sub(1, 160) end
   return last
 end
@@ -266,6 +269,9 @@ function Game:UpdateWorldBuy(now)
   for _, s in ipairs(online) do
     if not p.confirmed[s] then return p end
   end
+  -- In the Crossroads local mode every seat's increments go up first (their
+  -- wallets are what pays; hub H7, hack/hub_talk.lua HubBuyBeforeExecute).
+  if type(self.HubBuyBeforeExecute) == "function" and self:HubBuyBeforeExecute(p, now) then return p end
   return self:WorldBuyExecute()
 end
 

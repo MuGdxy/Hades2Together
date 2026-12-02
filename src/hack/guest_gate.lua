@@ -199,7 +199,7 @@ end
 
 -- World write requests (hub H5, §1.3 (a)): retail's data part runs on the
 -- authority; in local mode the use becomes a claim (route below).
-Gate.LOCAL_CLAIMS = { "UseGardenPlot", "GardenPlantSeed" }
+Gate.LOCAL_CLAIMS = { "UseGardenPlot", "GardenPlantSeed", "HandleGhostAdminPurchase" }
 function Gate.localKept(name)
   for _, list in ipairs({ Gate.PERSIST, Gate.PLATFORM, Gate.SYNC_ENTRIES, Gate.LOCAL_CLAIMS }) do
     for _, kept in ipairs(list) do if kept == name then return true end end
@@ -567,6 +567,23 @@ function route.GardenPlantSeed(state, g, screen, button, args)
   if ok then c.plant, c.last = (c.plant or 0) + 1, "plant plot=" .. plot.ObjectId .. " seed=" .. seed
   else c.refused, c.last = c.refused + 1, tostring(why) end
   if type(g.CloseInventoryScreen) == "function" then pcall(g.CloseInventoryScreen, screen, button) end
+  return nil
+end
+
+-- A cauldron purchase on the local screen (retail HandleGhostAdminPurchase,
+-- GhostAdminLogic.lua): a world purchase is the team's (perseat D061-6, hub
+-- H7): in local mode it becomes a purchase start; every online seat
+-- confirms and pays its own price on the authority. Puppet mode: refused.
+function route.HandleGhostAdminPurchase(state, g, screen, button)
+  count(state, "HandleGhostAdminPurchase")
+  state.buys = state.buys or { sent = 0, refused = 0 }
+  local c = state.buys
+  local item = type(button) == "table" and type(button.Data) == "table" and button.Data.Name or nil
+  if state.mode ~= "local" or type(item) ~= "string" then c.refused = c.refused + 1; return nil end
+  local send = state.hubBuy
+  if type(send) ~= "function" then c.refused, c.last = c.refused + 1, "no client"; return nil end
+  local ok, why = send("start", item)
+  if ok then c.sent, c.last = c.sent + 1, "start " .. item else c.refused, c.last = c.refused + 1, tostring(why) end
   return nil
 end
 

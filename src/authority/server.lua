@@ -162,6 +162,13 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
     server.game:HubPosition(peer.playerId, msg, now)
     return
   end
+  if msg.t == "hubBuy" then
+    if not server.game or type(server.game.WorldBuy) ~= "function" then return reject(peer, "world purchase unavailable") end
+    if not Messages.validHubBuy(msg) then return reject(peer, "invalid hubBuy") end
+    local status, why = server.game:WorldBuy(msg.op, peer.playerId, msg.item)
+    if status == nil then reject(peer, "hubBuy: " .. tostring(why)) end
+    return
+  end
   if msg.t == "hubTalk" then
     if not server.game or type(server.game.HubTalk) ~= "function" then return reject(peer, "hub talk unavailable") end
     if not Messages.validHubTalk(msg) then return reject(peer, "invalid hubTalk") end

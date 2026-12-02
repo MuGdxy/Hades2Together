@@ -398,6 +398,16 @@ do
       local ok, why = pcall(g.GardenPlantSeed, { Args = { PlantTarget = plot } }, { ResourceData = data }, {})
       return reply((ok and "ok" or ("err " .. tostring(why))) .. " plant=" .. plantId .. " seed=" .. seed)
     end
+    -- <id> buy <WorldUpgrade>: the cauldron screen's purchase button for that item, as
+    -- retail's screen calls it (HandleGhostAdminPurchase(screen, button)); the guest
+    -- gate turns it into a world purchase start (H7).
+    local buyItem = line:match("^%d+ buy ([%w_]+)$")
+    if buyItem then
+      local data = g.WorldUpgradeData and g.WorldUpgradeData[buyItem]
+      if type(data) ~= "table" then return reply("err no WorldUpgradeData." .. buyItem) end
+      local ok, why = pcall(g.HandleGhostAdminPurchase, {}, { Data = data })
+      return reply((ok and "ok" or ("err " .. tostring(why))) .. " buy=" .. buyItem)
+    end
     -- <id> near <UnitName>: this guest's local hero next to that unit (an NPC of this Crossroads).
     -- <id> talk <NpcName> <TextLines>: that NPC's line set played here as retail's UseNPC
     -- would (PlayTextLines(npc, lines)); the guest gate decides what a local play becomes (H7).

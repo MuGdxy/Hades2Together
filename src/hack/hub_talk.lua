@@ -148,6 +148,59 @@ function Game:HubTalkFinish(now)
   d.ms = math.floor(((now or 0) - (d.started or 0)) * 1000 + 0.5)
 end
 
+-- ---- a world purchase in the local Crossroads (H7; perseat hack/world_purchase.lua) ----
+-- perseat's purchase (start, every online seat confirms, each pays its own
+-- price, the world effect once) asks here before it runs: in local mode the
+-- seats first hold and send their increments (their wallets pay); after it
+-- ran (or was refused) every seat gets the world and its own partition and
+-- its hold ends. Returns true while the purchase must wait.
+function Game:HubBuyBeforeExecute(p, now)
+  if self:HubMode() ~= "local" then return false end
+  self.hubBuy = self.hubBuy or { done = 0 }
+  local b = self.hubBuy
+  local _, map = self:HubMode()
+  if not b.current or b.current.p ~= p then
+    b.current = { p = p, state = "flush", item = p.item, initiator = p.initiator }
+    b.current.merge = self:HubMergeStart(map, self:OnlineSeats(), now, "buy")
+    return true
+  end
+  if b.current.state == "flush" then return true end
+  if b.current.state == "ready" then b.current.state = "executing"; return false end
+  return false
+end
+
+function Game:HubBuyReady(rec, now)
+  local b = self.hubBuy
+  if b and b.current and b.current.state == "flush" then b.current.state, b.current.rec = "ready", rec end
+end
+
+-- After perseat ran it: its result, then (for a done purchase) the end of its
+-- world effect's task; then the world and each seat's partition to every seat.
+function Game:HubBuyStep(now)
+  local b = self.hubBuy
+  local d = b and b.current
+  if not d or d.state ~= "executing" then return end
+  local last = self.worldBuyLast
+  if self.worldBuy == d.p or not last then return end
+  if last.result == "done" and not last.effectDone then return end
+  local st = self:HubLocalState()
+  local _, map = self:HubMode()
+  local rec = d.rec
+  for _, seat in ipairs(self:OnlineSeats()) do
+    local v = self:MirrorCommit(seat, { kind = "reinstall", part = "all", map = map }, now)
+    if v and rec then
+      rec.done[seat] = v
+      self:SeatSend(seat, Messages.hubMergeDone(rec.id, v))
+    end
+  end
+  if rec then
+    rec.state = "done"
+    if st.mergesOpen then st.mergesOpen[rec.id] = nil end
+  end
+  d.state, d.result = "done", last.result
+  b.done = b.done + 1
+end
+
 function Game:HubTalkLines(lines)
   lines = lines or {}
   local s = self:HubTalkState()
@@ -164,6 +217,11 @@ function Game:HubTalkLines(lines)
     tostring(d and d.initiator or "none"), tostring(d and d.state or "none"), #ok > 0 and table.concat(ok, ",") or "none",
     #missing > 0 and table.concat(missing, ",") or "none", tostring(d and d.gatherMs or "none"), tostring(d and d.merge or "none"),
     tostring(d and d.use or "none"), tostring(d and d.ms or "none"), tostring(d and d.why or "none"):gsub("%s", "_"))
+  local b = self.hubBuy
+  local d = b and b.current
+  lines[#lines + 1] = ("hubBuy done=%d item=%s initiator=%s state=%s merge=%s result=%s"):format(b and b.done or 0,
+    tostring(d and d.item or "none"), tostring(d and d.initiator or "none"), tostring(d and d.state or "none"),
+    tostring(d and d.merge or "none"), tostring(d and d.result or "none"))
   return lines
 end
 

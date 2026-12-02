@@ -847,6 +847,44 @@ test("talk sync: gather by positions -> every seat holds and flushes -> dialog's
   assert(game:HubTalkLines()[1]:match("^hubTalk served=1 .* state=done "), game:HubTalkLines()[1])
 end)
 
+test("world purchase in local mode: everyone confirmed -> holds and flush -> perseat runs it -> after its world effect, world+personal to all, holds end", function()
+  local Talk = env.import("hack/hub_talk.lua").methods
+  local g, game = authority()
+  env.rom.game = g
+  local mt = getmetatable(game)
+  setmetatable(game, { __index = function(t, k) return Talk[k] or mt.__index(t, k) end })
+  g.hubRoom = g.HubRoomData.Hub_Main
+  game.OnlineSeats = function(self) return Session.onlineSeats(self.session) end
+  local commits = {}
+  game.MirrorCommit = function(_, seat, info) commits[#commits + 1] = seat .. ":" .. info.part; return 60 + #commits end
+  local p = { item = "WorldUpgradeToolsShop", initiator = 2, confirmed = { [1] = true, [2] = true } }
+  game.worldBuy = p
+  eq(game:HubBuyBeforeExecute(p, 1), true, "waits: the seats flush first")
+  eq(game:HubBuyBeforeExecute(p, 1), true, "still flushing")
+  local reqs = {}
+  for seat = 1, 2 do for _, msg in ipairs(game:TakeSeatMessages(seat) or {}) do if msg.t == "hubMergeReq" then reqs[seat] = msg.id end end end
+  assert(reqs[1] and reqs[2], "both seats hold and flush")
+  game:HubMergeReady(1, Messages.hubMergeReady(reqs[1], 0), 2)
+  game:HubMergeReady(2, Messages.hubMergeReady(reqs[2], 0), 2)
+  eq(game:HubBuyBeforeExecute(p, 3), false, "every increment up: perseat runs it now")
+  -- perseat ran it: paid, its world effect still running.
+  game.worldBuy, game.worldBuyLast = nil, { result = "done" }
+  game:HubBuyStep(4)
+  eq(#commits, 0, "waits for the world effect's task")
+  game.worldBuyLast.effectDone = true
+  game:HubBuyStep(5)
+  eq(table.concat(commits, ","), "1:all,2:all", "the world and each seat's wallet to every seat")
+  local done = 0
+  for seat = 1, 2 do for _, msg in ipairs(game:TakeSeatMessages(seat) or {}) do if msg.t == "hubMergeDone" then done = done + 1 end end end
+  eq(done, 2, "both holds end")
+  local line
+  for _, l in ipairs(game:HubTalkLines()) do if l:match("^hubBuy ") then line = l end end
+  assert(line:match("^hubBuy done=1 item=WorldUpgradeToolsShop initiator=2 state=done "), line)
+  assert(Messages.validHubBuy(Messages.hubBuy("start", "WorldUpgradeToolsShop")))
+  assert(Messages.validHubBuy(Messages.hubBuy("confirm")))
+  assert(not Messages.validHubBuy(Messages.hubBuy("start")), "a start names its item")
+end)
+
 -- ---- presence relay (H3, D073 display data) ---------------------------------------------
 test("presence: the authority relays the other seats' newest positions, only when changed", function()
   local g, game = authority()

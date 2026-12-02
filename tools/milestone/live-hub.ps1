@@ -594,6 +594,46 @@ Section 'h7' {
     Row 'H7c 主线对话：结束' 'H7b 的后态（对话中）' "发起者推进到结束（trio talk 1 advance × $adv）" ("权威 $tl；$ev；访客记录 $r1 / $r2；保持 $m1 / $m2；两访客仍是本地模式") (@($ok) -notcontains $false)
 }
 
+# ---- H7 (world purchase): perseat's world purchase in local mode (docs/research/hub-local.md §4) ----
+Section 'h7buy' {
+    $item = 'WorldUpgradeToolsShop'; $res = 'PlantFMoly'
+    Note "## H7d pre-state: both guests local in Hub_Main; $item not bought; seat 1 has 1 $res, seat 2 has 2"
+    $null = Trio @('reset', 'new', 'Hub_Main', '--preset', 'P1-pre', '--night', 'F_Combat05')
+    $null = Trio @('wait', 'guests=Hub_Main', '--timeout', '60')
+    $null = Trio @('state', 'set', "GameState.WorldUpgrades.$item=nil", "GameState.WorldUpgradesAdded.$item=nil")
+    $null = Trio @('wallet', 'set', '1', $res, '1'); $null = Trio @('wallet', 'set', '2', $res, '2')
+    # The guests' copies take the new wallets through the sync check's repair.
+    $c1 = WaitCheck 1 { param($c) $c.checks -ge 3 } 60
+    $c2 = WaitCheck 2 { param($c) $c.checks -ge 3 } 60
+    $before = StatusLine 'server' 'status.txt' 'hubBuy '
+
+    Note "## H7d seat 1 buys $item on its local cauldron screen, seat 2 confirms"
+    $b = Trio @('hub', 'buy', '1', $item)
+    # Seat 2 confirms once the start reached the authority (perseat's buy confirm refuses before).
+    $until = [DateTime]::UtcNow.AddSeconds(15)
+    do { $cf = Trio @('buy', 'confirm', '2') -Soft; if ($cf) { break }; Start-Sleep -Milliseconds 300 } while ([DateTime]::UtcNow -lt $until)
+    $until = [DateTime]::UtcNow.AddSeconds(40)
+    do { $hb = StatusLine 'server' 'status.txt' 'hubBuy '; if ([int](Field $hb 'done') -gt [int](Field $before 'done')) { break }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $until)
+    $until = [DateTime]::UtcNow.AddSeconds(30)
+    do {
+        $m1, $m2 = (GuestLine 1 'hubMerge '), (GuestLine 2 'hubMerge ')
+        $u1 = (Trio @('hub', 'get', '1', "WorldUpgrades.$item")).reply; $u2 = (Trio @('hub', 'get', '2', "WorldUpgrades.$item")).reply
+        if ((Field $m1 'open') -ceq 'none' -and (Field $m2 'open') -ceq 'none' -and "$u1" -cmatch 'value=true' -and "$u2" -cmatch 'value=true') { break }
+        Start-Sleep -Milliseconds 300
+    } while ([DateTime]::UtcNow -lt $until)
+    $a1, $a2 = (Wallet 1 $res), (Wallet 2 $res)
+    $o1, $o2 = (Trio @('hub', 'get', '1', "Resources.$res")).reply, (Trio @('hub', 'get', '2', "Resources.$res")).reply
+    $world = (Trio @('state', 'get', "GameState.WorldUpgrades.$item")).values."GameState.WorldUpgrades.$item"
+    $l1, $l2 = (GuestLocal 'guest1'), (GuestLocal 'guest2')
+    $ok = @((Check ($hb -cmatch 'state=done' -and $hb -cmatch 'result=done') "H7d the purchase ran after every seat's flush ($hb)"),
+        (Check ("$world" -ceq 'true') "H7d the authority's world has $item ($world)"),
+        (Check ($a1 -eq 0 -and $a2 -eq 1) "H7d each seat paid the price once (seat 1 1 -> $a1, seat 2 2 -> $a2)"),
+        (Check ("$u1" -cmatch 'value=true' -and "$u2" -cmatch 'value=true') "H7d both guests hold the upgrade ($u1; $u2)"),
+        (Check ("$o1" -cmatch 'value=0\b' -and "$o2" -cmatch 'value=1\b') "H7d each guest holds its own wallet ($o1; $o2)"),
+        (Check ((Field $m1 'open') -ceq 'none' -and (Field $m2 'open') -ceq 'none' -and $l1.mode -ceq 'local' -and $l2.mode -ceq 'local') "H7d holds ended, both still local ($m1; $m2)"))
+    Row 'H7d 世界购买（本地模式）' "两访客本地 Hub_Main；$item 未买；席1 $res=1、席2 $res=2（trio wallet set）" "席1 在本地釜界面买 $item（trio hub buy 1：原版 HandleGhostAdminPurchase 被本地门禁转为世界购买发起）（$($b.reply)）；席2 确认（trio buy confirm 2）" ("权威 $hb；权威世界 $item=$world；席1 $res 1->$a1、席2 2->$a2；访客升级 $u1 / $u2；访客钱包 $o1 / $o2；保持 $m1 / $m2") (@($ok) -notcontains $false)
+}
+
 # ---- H3: presence relay (docs/research/hub-local.md §3, §6 H3; D073 display data) ----
 Section 'h3' {
     Note "## H3 pre-state: both guests local in Hub_Main"

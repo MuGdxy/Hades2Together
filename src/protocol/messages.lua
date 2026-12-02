@@ -659,6 +659,15 @@ function Messages.validHubTalk(msg)
     and Messages.validResourceName(msg.npc) and Messages.validResourceName(msg.lines)
 end
 
+-- A world purchase from the local Crossroads (hub H7, perseat D061-6): the
+-- seat's local cauldron purchase starts it, the other seats confirm or cancel.
+Messages.HUB_BUY_OPS = set("start", "confirm", "cancel")
+function Messages.hubBuy(op, item) return { t = "hubBuy", op = op, item = item } end
+function Messages.validHubBuy(msg)
+  return type(msg) == "table" and msg.t == "hubBuy" and onlyKeys(msg, set("t", "op", "item")) and Messages.HUB_BUY_OPS[msg.op] == true
+    and (msg.item == nil or Messages.validResourceName(msg.item)) and (msg.op ~= "start" or msg.item ~= nil)
+end
+
 function Messages.validHubReceipt(msg)
   return type(msg) == "table" and (msg.t == "hubAck" or msg.t == "hubNack") and onlyKeys(msg, set("t", "v")) and isId(msg.v)
 

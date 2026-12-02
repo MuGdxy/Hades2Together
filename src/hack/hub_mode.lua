@@ -283,6 +283,7 @@ function Game:HubStreamStep(seat, conn, now, dt)
   if departing then self:HubDepartStepExecute(now) end
   if self.hubClaims and self.hubClaims.queue[1] then self:HubClaimStep(now) end
   if self.hubTalk and self.hubTalk.current then self:HubTalkStep(now) end
+  if self.hubBuy and self.hubBuy.current then self:HubBuyStep(now) end
   local load = g.SessionState and g.SessionState.MapLoads
   local commit = st.commits[seat]
   -- (Not while the departure runs: the authority's own way to the door is not the guests' map.)
@@ -431,6 +432,14 @@ local function mergeTry(self, rec, now)
     else
       rec.dropped[s] = true
     end
+  end
+  if rec.kind == "buy" then
+    -- Every seat holds and its increments are up: the purchase runs on perseat's next step.
+    if rec.state ~= "running" then
+      rec.state = "running"
+      self:HubBuyReady(rec, now)
+    end
+    return true
   end
   if rec.kind == "talk" then
     -- Every seat holds and its increments are up: the dialogue runs; the
