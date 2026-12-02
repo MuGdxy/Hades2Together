@@ -60,6 +60,7 @@ function Seats {
     foreach ($row in (Rows $r)) {
         if ($row -cmatch '\AbossmpSeat seat=(\d+) ') { $out[[int]$Matches[1]] = $row }
         if ($row -cmatch '\A(seatWorld|seatTimeScale) ') { $out[$Matches[1]] = $row }
+        if ($row -cmatch '\AseatBlock') { $out['seatBlock'] = "$($out['seatBlock']) | $row" }
     }
     return $out
 }
@@ -132,6 +133,8 @@ function MoveBoth([double]$Seconds = 0.6) {
         $deadline = (Get-Date).AddSeconds(5)
         do { $after = Body $seat } while ((Get-Date) -lt $deadline -and $after.applied -lt $sent)
         $out[$seat] = ($after.x - $before[$seat].x) * $script:dir[$seat]
+        $own = ViewLine $seat 'ownSeat'
+        Note "  seat $seat dir=$($script:dir[$seat]): server x $($before[$seat].x) -> $($after.x) sentSeq=$sent appliedSeq=$($after.applied) input=$($after.input) | guest local=$(Field $own 'local') authority=$(Field $own 'authority') pausedBy=$(Field $own 'pausedBy')"
         if ($out[$seat] -ge 30) { $script:dir[$seat] = -$script:dir[$seat] }
     }
     Note "probe both ($Seconds s): seat1 dx=$($out[1]) seat2 dx=$($out[2])"
@@ -193,7 +196,7 @@ function StopRecord {
     $r = TrioSoft @('record', 'stop')
     $script:videos += [ordered]@{ item = $item; file = $(if ($r) { $r.file } else { $null }) }
 }
-function Seats-Note([string]$Tag) { $s = Seats; Note "seats $Tag`: 1: $($s[1]) | 2: $($s[2]) | $($s.seatWorld) | $($s.seatTimeScale)"; return $s }
+function Seats-Note([string]$Tag) { $s = Seats; Note "seats $Tag`: 1: $($s[1]) | 2: $($s[2]) | $($s.seatWorld) | $($s.seatTimeScale) | blocks: $($s.seatBlock)"; return $s }
 
 python "$Repo\tools\trace\isolation.py" snapshot (Join-Path $Out 'saved-before.json') before | Out-Null
 try {
@@ -334,7 +337,7 @@ try {
         $u1 = (BossUnit 'FogEmitter_Elite')
         $mid = Seats-Note 'L4 seat 2 in fog'
         Check 'L4' 'action: seat 2 alone enters the fog: emitter vulnerable (notifyAny)' $in "invulnerable=$($u1.invulnerable) $($mid.seatWorld)"
-        $hit = Trio @('boss', 'hp', '90%', '--unit', 'FogEmitter_Elite', '--seat', '2')
+        $hit = Trio @('boss', 'hp', "$([int][double]$u1.hp - 50)", '--unit', 'FogEmitter_Elite', '--seat', '2')
         $u2 = (BossUnit 'FogEmitter_Elite')
         Check 'L4' 'post: seat 2''s hit lands (hp dropped)' ([double]$u2.hp -lt [double]$u1.hp) "hp $($u1.hp) -> $($u2.hp)"
         $null = Trio @('teleport', '2', "$([int]($p1[0] + 3200)),$([int]$p1[1])")
@@ -356,11 +359,11 @@ try {
         $null = Trio @('teleport', '1', 'near', 'Chronos', '500')
         $null = Trio @('teleport', '2', 'near', 'seat:1', '300')
         FreeDirections
-        $base = MoveBoth 0.6
+        $base = MoveBoth 1.5
         StartRecord 'L5'
         # Native layer: HeroTeam's engine multiplier alone (past every hook and the Lua state).
         $null = Trio @('bossmp', 'heroteam', '0.3')
-        $native = MoveBoth 0.6
+        $native = MoveBoth 1.5
         $null = Trio @('bossmp', 'heroteam', '1')
         $r1 = if ($base[1]) { $native[1] / $base[1] } else { 0 }; $r2 = if ($base[2]) { $native[2] / $base[2] } else { 0 }
         Note ("L5 native HeroTeam 0.3: seat1 ratio {0:N2} seat2 ratio {1:N2} (base {2}/{3}, slowed {4}/{5})" -f $r1, $r2, $base[1], $base[2], $native[1], $native[2])
@@ -379,7 +382,7 @@ try {
             $ok = Until { (Field (ViewLine $seat 'ownTimeScale') 'value') -ceq '0.3' } 5
             Check 'L5' "post: guest $seat's local hero runs at 0.3 (snap2 room.tm)" $ok "$(ViewLine $seat 'ownTimeScale')"
         }
-        $slowed = MoveBoth 0.6
+        $slowed = MoveBoth 1.5
         $q1 = if ($base[1]) { $slowed[1] / $base[1] } else { 0 }; $q2 = if ($base[2]) { $slowed[2] / $base[2] } else { 0 }
         Check 'L5' 'post: both seats move at about 0.3 (same input, ratio < 0.6)' ($q1 -lt 0.6 -and $q2 -lt 0.6 -and $q1 -gt 0 -and $q2 -gt 0) ("seat1 {0:N2} seat2 {1:N2}" -f $q1, $q2)
         GuestRule9 'L5' -OwnSettled

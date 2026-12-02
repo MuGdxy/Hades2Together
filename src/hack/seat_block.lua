@@ -154,13 +154,25 @@ function Game:SeatBlockInAll()
   return (st.allCo[co] or 0) > 0
 end
 
-local function enterAll(st, by)
+-- name: the entry entered (readback of where an all-seats holding came from).
+local function enterAll(st, by, name)
   local co, main = coroutine.running()
-  if co == nil or main then st.allMain = st.allMain + by
+  st.allName = st.allName or setmetatable({}, { __mode = "k" })
+  if co == nil or main then
+    st.allMain = st.allMain + by
+    if by > 0 and st.allMain == 1 then st.allMainName = name end
   else
     local depth = (st.allCo[co] or 0) + by
     st.allCo[co] = depth > 0 and depth or nil
+    if by > 0 and depth == 1 then st.allName[co] = name elseif depth <= 0 then st.allName[co] = nil end
   end
+end
+
+-- The all-seats entry the running code is inside (for the readback).
+local function entryName(st)
+  local co, main = coroutine.running()
+  if co == nil or main then return st.allMainName end
+  return st.allName and st.allName[co]
 end
 
 -- The seat of the running task's hero (the seat context's subject), or nil
@@ -194,7 +206,7 @@ local function passing(st, fn, ...)
 end
 
 local function note(st, verb, key, target)
-  st.last = verb .. ":" .. key .. "@" .. tostring(target)
+  st.last = verb .. ":" .. key .. "@" .. tostring(target) .. (target == "all" and ("(" .. tostring(entryName(st)) .. ")") or "")
 end
 
 -- AddInputBlock / RemoveInputBlock ({ Name = ... }).
@@ -324,9 +336,13 @@ end
 -- A class C all-seats entry: every block call inside it (and in the threads
 -- it starts) goes to every seat.
 function Game:SeatBlockAllEntry(nextFn, ...)
+  return self:SeatBlockNamedEntry("entry", nextFn, ...)
+end
+
+function Game:SeatBlockNamedEntry(name, nextFn, ...)
   local st = self:SeatBlockState()
   bump(st, "allEntry")
-  enterAll(st, 1)
+  enterAll(st, 1, name)
   local results = table.pack(pcall(nextFn, ...))
   enterAll(st, -1)
   if not results[1] then error(results[2], 0) end
@@ -345,8 +361,9 @@ function Game:SeatBlockThread(nextFn, func, ...)
   if st == nil or type(func) ~= "function" or not self:SeatBlockInAll() then return nextFn(func, ...) end
   if func == rom.game.SetAI then bump(st, "allThreadAi"); return nextFn(func, ...) end
   bump(st, "allThread")
+  local name = entryName(st)
   local function inside(...)
-    enterAll(st, 1)
+    enterAll(st, 1, name)
     local results = table.pack(pcall(func, ...))
     enterAll(st, -1)
     if not results[1] then error(results[2], 0) end
@@ -389,7 +406,7 @@ function Game:SeatBlockHooks()
     { "thread", function(nextFn, ...) return self:SeatBlockThread(nextFn, ...) end },
   }
   for _, name in ipairs(Part.ALL_ENTRIES) do
-    specs[#specs + 1] = { name, function(nextFn, ...) return self:SeatBlockAllEntry(nextFn, ...) end }
+    specs[#specs + 1] = { name, function(nextFn, ...) return self:SeatBlockNamedEntry(name, nextFn, ...) end }
   end
   return specs
 end

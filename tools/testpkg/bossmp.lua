@@ -169,6 +169,7 @@ function Game:TestBossmpRows()
     end
   end
   for _, line in ipairs(self:SeatWorldLines()) do rows[#rows + 1] = line end
+  for _, line in ipairs(self:SeatBlockLines()) do rows[#rows + 1] = line end
   local st = self.bossmpNotify
   if st then
     rows[#rows + 1] = ("bossmpNotify kind=%s fired=%s timeout=%s after=%s"):format(st.kind, tostring(st.fired),
