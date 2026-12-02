@@ -89,7 +89,7 @@ TSV，表头：`table, key, part, merge, of, where, why`，可选 `reach, layer,
                  "desc": "…", "trace": [{"seq": 1, "seat": 1, "action": "Garden.plant", "op": "read", "key": "…", "version": 7}]}]}
 ```
 
-serialcheck 也可以单独给违例文件 `{"source", "sample", "violations": [...]}`，用 `--violations <文件>` 传入（可多个）。
+serialcheck（`tools/research/serialcheck.py`，`docs/research/serialcheck.md`）由运行时轨迹产出一份追踪结果（每个“运行/行为@席”一个 action，读写集为实测，跨席效果键的写后读为 fence，换房为同步点）和一份违例文件；越界读写违例所指的那条边不触发 §2.2 的“图内可达”校验（它就是被报告的违例）。serialcheck 也可以单独给违例文件 `{"source", "sample", "violations": [...]}`，用 `--violations <文件>` 传入（可多个）。
 
 - 每项的 `part`/`merge`/`reach`/`layer`/`kind` 可省，省略时按分区表补；查不到为 `unknown`。
 - `class` 可省；给了就必须与写集算出的一致，否则导出失败。

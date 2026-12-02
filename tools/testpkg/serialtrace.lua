@@ -72,21 +72,21 @@ local function keyLess(a, b)
 end
 
 -- Content encoding for change detection: depth-capped, units by id, cycles cut.
-local function enc(v, depth, seen, out)
+local function enc(v, depth, seen, out, cap)
   local t = type(v)
   if t == "table" then
     local id = rawget(v, "ObjectId")
     if type(id) == "number" and depth > 0 then out[#out + 1] = "u" .. id; return end
-    if depth >= 6 or seen[v] then out[#out + 1] = "~"; return end
+    if depth >= cap or seen[v] then out[#out + 1] = "~"; return end
     seen[v] = true
     local keys = {}
     for k in next, v do keys[#keys + 1] = k end
     table.sort(keys, keyLess)
     out[#out + 1] = "{"
     for _, k in ipairs(keys) do
-      enc(k, depth + 1, seen, out)
+      enc(k, depth + 1, seen, out, cap)
       out[#out + 1] = "="
-      enc(rawget(v, k), depth + 1, seen, out)
+      enc(rawget(v, k), depth + 1, seen, out, cap)
       out[#out + 1] = ";"
     end
     out[#out + 1] = "}"
@@ -97,9 +97,9 @@ local function enc(v, depth, seen, out)
   elseif t == "nil" then out[#out + 1] = "-"
   else out[#out + 1] = "?" .. t end
 end
-local function encode(v)
+local function encode(v, cap)
   local out = {}
-  enc(v, 0, {}, out)
+  enc(v, 0, {}, out, cap or 6)
   return table.concat(out)
 end
 ST.encode = encode
@@ -183,7 +183,7 @@ function ST.new(host, seat)
     on = false, host = host or "authority", seat = seat, run = "", cfg = { cap = 2000 },
     actions = {}, events = {}, pos = 0, nextId = 0,
     lastWriter = {}, lastEnc = {}, extN = {},
-    frames = setmetatable({}, { __mode = "k" }), open = nil,
+    frames = setmetatable({}, { __mode = "k" }), open = nil, childFns = setmetatable({}, { __mode = "k" }),
     proxies = setmetatable({}, { __mode = "k" }), reals = setmetatable({}, { __mode = "k" }),
     grain = {}, segCount = {}, truncated = {}, segment = nil,
     stats = { slices = 0, ms = 0, maxMs = 0, actions = 0 }, names = nil,
@@ -287,14 +287,17 @@ end
 local function keyGrain(v) return rawget(v, 1) == nil end
 local function proxiable(v) return rawget(v, 1) == nil and next(v) ~= nil end
 
--- The snapshot of top-level key `top` of root `root` (first touch in the slice).
+-- The snapshot of top-level key `k` of root `real` (first touch in the slice).
+-- Key-grain tables are copied lazily: their key set now, and an entry's
+-- encoding when the slice first reads or writes it (entryBefore); a whole
+-- (*) table or a scalar is encoded at once (tables to depth 3).
 local function touch(T, f, rootName, real, k)
   local tbl = rootName .. "." .. tostring(k)
   local snap = f.touched[tbl]
   if snap then return snap, tbl end
   local v = real[k]
   if rootName == "CurrentRun" and k == "Hero" then return nil, tbl end
-  snap = { root = real, key = k, value = v }
+  snap = { root = real, key = k, value = v, rootName = rootName }
   if type(v) == "table" then
     local grain = T.grain[tbl]
     if grain == nil then
@@ -304,10 +307,10 @@ local function touch(T, f, rootName, real, k)
     end
     snap.grain = grain
     if grain == "key" then
-      snap.enc, snap.sum = {}, {}
-      for ek, ev in next, v do snap.enc[ek] = encode(ev); snap.sum[ek] = summary(ev) end
+      snap.enc, snap.sum, snap.keys = {}, {}, {}
+      for ek in next, v do snap.keys[ek] = true end
     else
-      snap.enc, snap.sum = encode(v), summary(v)
+      snap.enc, snap.sum = encode(v, 3), summary(v)
     end
   else
     snap.grain = "scalar"
@@ -316,37 +319,62 @@ local function touch(T, f, rootName, real, k)
   f.touched[tbl] = snap
   f.touchOrder[#f.touchOrder + 1] = tbl
   -- every later slice of the action copies it too: the action may keep a
-  -- reference across its waits (a local, a table argument)
+  -- reference to it across its waits (a local, a table argument)
   local pins = f.a.pins
-  if not pins[tbl] then pins[tbl] = true; pins[#pins + 1] = { rootName, real, k } end
+  if snap.grain ~= "key" and not pins[tbl] then pins[tbl] = true; pins[#pins + 1] = { rootName, real, k } end
   return snap, tbl
+end
+
+-- The before-image of entry `k` of a key-grain snapshot (once per slice).
+-- A table entry is pinned: later slices of the action copy it again.
+local function entryBefore(T, f, snap, tbl, k)
+  local e = snap.enc[k]
+  if e ~= nil then return e end
+  local v = type(snap.value) == "table" and snap.value[k] or nil
+  e = encode(v)
+  snap.enc[k], snap.sum[k] = e, summary(v)
+  if type(v) == "table" then
+    local id = tbl .. "\0" .. tostring(k)
+    local pins = f.a.pins
+    if not pins[id] then pins[id] = true; pins[#pins + 1] = { snap.rootName, snap.root, snap.key, k } end
+  end
+  return e
 end
 
 local proxyOf
 
-local function firstLevel(T, real, tbl)
+-- A first-level hash table GameState.X / CurrentRun.X (top = X of root rootReal).
+local function firstLevel(T, real, tbl, rootName, rootReal, top)
   local p = T.proxies[real]
   if p then return p end
+  local function snapOf(f)
+    local snap = touch(T, f, rootName, rootReal, top)
+    if snap and snap.grain == "key" and snap.value == real then return snap end
+  end
   p = setmetatable({}, {
     __index = function(_, k)
       local v = real[k]
       local f = recording(T)
       if f then
-        local snap = f.touched[tbl]
-        readItem(T, f, tbl, k, snap and snap.value == real and snap.enc[k] or encode(v))
+        local snap = snapOf(f)
+        readItem(T, f, tbl, k, snap and entryBefore(T, f, snap, tbl, k) or encode(v))
       end
       return v
     end,
     __newindex = function(_, k, v)
       local f = recording(T)
       v = realOf(T, v)
-      if f and not (f.touched[tbl] and f.touched[tbl].value == real) then
-        -- a proxy kept from an earlier slice: no first-touch copy, record the write itself
-        local old = real[k]
-        real[k] = v
-        local oe, ne = encode(old), encode(v)
-        if oe ~= ne then writeItem(T, f, tbl, k, oe, ne, summary(old), summary(v)) end
-        return
+      if f then
+        local snap = snapOf(f)
+        if snap then entryBefore(T, f, snap, tbl, k)
+        else
+          -- the table is no longer GameState.X: record the write itself
+          local old = real[k]
+          real[k] = v
+          local oe, ne = encode(old), encode(v)
+          if oe ~= ne then writeItem(T, f, tbl, k, oe, ne, summary(old), summary(v)) end
+          return
+        end
       end
       real[k] = v
     end,
@@ -373,11 +401,11 @@ proxyOf = function(T, real, rootName)
       local snap, tbl = touch(T, f, rootName, real, k)
       if not snap then return v end -- CurrentRun.Hero: the unit's effects are their own proxies
       if snap.grain == "key" and type(v) == "table" and snap.value == v then
-        if proxiable(v) then return firstLevel(T, v, tbl) end
+        if proxiable(v) then return firstLevel(T, v, tbl, rootName, real, k) end
         readItem(T, f, tbl, "*", nil, { pos = true })
         return v
       end
-      readItem(T, f, tbl, "*", snap.value == v and snap.enc or encode(v))
+      readItem(T, f, tbl, "*", snap.value == v and type(snap.enc) == "string" and snap.enc or encode(v, 3))
       return v
     end,
     __newindex = function(_, k, v)
@@ -488,7 +516,11 @@ local function openSlice(T, f)
     end
   end
   local pins = f.a.pins
-  for i = 1, #pins do touch(T, f, pins[i][1], pins[i][2], pins[i][3]) end
+  for i = 1, #pins do
+    local pin = pins[i]
+    local snap, tbl = touch(T, f, pin[1], pin[2], pin[3])
+    if pin[4] ~= nil and snap and snap.grain == "key" then entryBefore(T, f, snap, tbl, pin[4]) end
+  end
 end
 
 local function closeSlice(T, f)
@@ -504,20 +536,26 @@ local function closeSlice(T, f)
     local snap = f.touched[tbl]
     local now = snap.root[snap.key]
     if snap.grain == "key" then
-      local seen, nilEnc = {}, encode(nil)
-      if type(now) == "table" then
-        for k, v in next, now do
-          seen[k] = true
-          local e, oe = encode(v), snap.enc[k] or nilEnc
-          if oe ~= e then writeItem(T, f, tbl, k, oe, e, snap.sum[k], summary(v)) end
-        end
+      local nilEnc = encode(nil)
+      local nowT = type(now) == "table" and now or {}
+      if now ~= snap.value and type(snap.value) == "table" then
+        -- the table itself was replaced: every old entry is compared
+        for k in next, snap.value do entryBefore(T, f, snap, tbl, k) end
       end
+      -- entries the slice read or wrote (or holds), and entries added or removed
       for k, oe in pairs(snap.enc) do
-        if not seen[k] then writeItem(T, f, tbl, k, oe, nilEnc, snap.sum[k], nil) end
+        local e = encode(nowT[k])
+        if oe ~= e then writeItem(T, f, tbl, k, oe, e, snap.sum[k], summary(nowT[k])) end
+      end
+      for k, v in next, nowT do
+        if snap.enc[k] == nil and not snap.keys[k] then writeItem(T, f, tbl, k, nilEnc, encode(v), nil, summary(v)) end
+      end
+      for k in pairs(snap.keys) do
+        if snap.enc[k] == nil and nowT[k] == nil then writeItem(T, f, tbl, k, "?", nilEnc, "<removed>", nil) end
       end
     else
-      local e = encode(now)
-      local oe = type(snap.enc) == "string" and snap.enc or encode(snap.value)
+      local e = encode(now, 3)
+      local oe = type(snap.enc) == "string" and snap.enc or encode(snap.value, 3)
       if e ~= oe then writeItem(T, f, tbl, "*", oe, e, type(snap.enc) == "string" and snap.sum or summary(snap.value), summary(now)) end
     end
   end
@@ -549,8 +587,9 @@ local function nameOf(T, fn)
     end
     T.names = names
   end
-  local n = T.names[fn]
+  local n = T.names[fn] or (T.wrapperNames and T.wrapperNames[fn])
   if n then return n end
+  if type(fn) ~= "function" then return "<" .. type(fn) .. ">" end
   local info = debug.getinfo(fn, "S")
   return info and ((info.short_src or "?"):match("([^/\\]+)$") or "?") .. ":" .. tostring(info.linedefined) or "?"
 end
@@ -588,19 +627,25 @@ local function scanArgs(T, f, args, n)
     if type(v) == "table" then
       local id = rawget(v, "ObjectId")
       if type(id) == "number" then
+        -- another seat's hero or an enemy: its fields other than ActiveEffects are not traced
         local own = s and (s.seatOf and s.seatOf[v] or (v == s.stock and s.stockSeat))
-        if own ~= f.a.seat then f.a.partial.unit = true end
-      else
+        local enemies = rom.game.ActiveEnemies
+        if (own ~= nil and own ~= f.a.seat) or (type(enemies) == "table" and enemies[id] == v) then f.a.partial.unit = true end
+      elseif v ~= rom.game then
         idx = idx or argIndex(T)
         local at = idx[v]
         if at then
           local rootName, k, k2, root = at[1], at[2], at[3], at[4]
           local snap, tbl = touch(T, f, rootName, root, k)
-          if snap and snap.grain == "key" and k2 ~= nil then readItem(T, f, tbl, k2, snap.enc[k2] or encode(nil))
+          if snap and snap.grain == "key" and k2 ~= nil then readItem(T, f, tbl, k2, entryBefore(T, f, snap, tbl, k2))
           elseif snap and snap.grain == "key" then readItem(T, f, tbl, "*", nil, { pos = true })
           elseif snap then readItem(T, f, tbl, "*", snap.enc) end
         elseif next(v) ~= nil then
-          f.a.partial.args = true
+          -- not state of the partition, or state reached by a path we do not trace: a write
+          -- into it by the action's end makes the action's sets incomplete (static data never changes)
+          local snaps = f.a.argSnaps
+          if not snaps then snaps = {}; f.a.argSnaps = snaps end
+          snaps[#snaps + 1] = { v, encode(v) }
         end
       end
     end
@@ -666,6 +711,10 @@ local function runAction(T, a, fn, ...)
   local results = table.pack(pcall(fn, ...))
   closeSlice(T, f)
   popFrame(T, f)
+  for _, snap in ipairs(a.argSnaps or {}) do
+    if encode(snap[1]) ~= snap[2] then a.partial.args = true end
+  end
+  a.argSnaps = nil
   if not results[1] then error(results[2], 0) end
   return table.unpack(results, 2, results.n)
 end
@@ -686,13 +735,23 @@ local function scopedHook(T, orig)
     local outer = T.open
     if outer then closeSlice(T, outer) end
     local seat = s and s.seatOf and (s.seatOf[hero] or (hero == s.stock and s.stockSeat)) or nil
-    local info = debug.getinfo(2, "Sl")
-    local where = info and (((info.short_src or "?"):match("([^/\\]+)$") or "?") .. ":" .. tostring(info.currentline)) or ""
+    -- the caller: the first Lua frame outside the scope machinery (callers often pcall it)
+    local where = ""
+    for level = 2, 8 do
+      local info = debug.getinfo(level, "Sl")
+      if not info then break end
+      local file = (info.short_src or "?"):match("([^/\\]+)$") or "?"
+      if info.what ~= "C" and file ~= "serialtrace.lua" and file ~= "seat_context.lua" then
+        where = file .. ":" .. tostring(info.currentline)
+        break
+      end
+    end
     local results
     if isThread(T, f) and type((...)) == "function" then
       local fn = (...)
       local a = beginAction(T, fn, seat, where)
       local wrapped = function(...) return runAction(T, a, fn, ...) end
+      T.childFns[wrapped] = true
       results = table.pack(pcall(orig, s, run, hero, f, wrapped, select(2, ...)))
     else
       local a = beginAction(T, f, seat, where)
@@ -715,6 +774,35 @@ local function waitHook(T)
   end
 end
 
+-- Task actions: a retail task (engine trigger or thread) that starts in a
+-- seat's context (the seat context switched CurrentRun.Hero at resume) is an
+-- action of that seat. Threads started inside an action and the thread of a
+-- traced seat scope are that action's already (T.childFns).
+local function resumeHook(T, orig)
+  return function(s, g, original, fromDispatch, co, threads, func, ...)
+    if not T.on or type(func) ~= "function" or T.cfg.tasks == false or T.childFns[func] then
+      return orig(s, g, original, fromDispatch, co, threads, func, ...)
+    end
+    local fn = func
+    local wrapped = function(...)
+      local run = realOf(T, rom.game.CurrentRun)
+      local hero = type(run) == "table" and run.Hero or nil
+      local seat = s.seatOf and (s.seatOf[hero] or (hero == s.stock and s.stockSeat)) or nil
+      if seat == nil or T.open ~= nil then return fn(...) end
+      local a = beginAction(T, fn, seat, fromDispatch and "task:trigger" or "task:thread")
+      a.task = true
+      return runAction(T, a, fn, ...)
+    end
+    T.childFns[wrapped] = true
+    local outer = T.open
+    if outer then closeSlice(T, outer) end
+    local results = table.pack(pcall(orig, s, g, original, fromDispatch, co, threads, wrapped, ...))
+    if outer then openSlice(T, outer) end
+    if not results[1] then error(results[2], 0) end
+    return table.unpack(results, 2, results.n)
+  end
+end
+
 local function threadHook(T)
   return function(nextFn, fn, ...)
     local parent = T.open
@@ -731,6 +819,7 @@ local function threadHook(T)
       if not results[1] then error(results[2], 0) end
       return table.unpack(results, 2, results.n)
     end
+    T.childFns[child] = true
     local results = table.pack(pcall(nextFn, child, ...))
     openSlice(T, parent)
     if not results[1] then error(results[2], 0) end
@@ -749,9 +838,11 @@ local function pauseModules(T)
   for _, m in ipairs(PAUSED) do
     local module = m[2]
     for name, fn in pairs(module) do
-      if type(fn) == "function" and not (module == SeatContext and name == "scoped") then
+      if type(fn) == "function" and not (module == SeatContext and (name == "scoped" or name == "onResume")) then
         T.pausedFns[#T.pausedFns + 1] = { module, name, fn }
-        module[name] = function(...)
+        T.wrapperNames = T.wrapperNames or {}
+        local wrapper
+        wrapper = function(...)
           local f = T.open
           if not (f and f.co == coroutine.running()) then return fn(...) end
           closeSlice(T, f)
@@ -760,6 +851,9 @@ local function pauseModules(T)
           if not results[1] then error(results[2], 0) end
           return table.unpack(results, 2, results.n)
         end
+        module[name] = wrapper
+        T.wrapperNames[wrapper] = m[1] .. "." .. name
+        T.wrapperNames[fn] = m[1] .. "." .. name
       end
     end
   end
@@ -780,6 +874,8 @@ local function hookAll(T)
     T.scopedOrig = SeatContext.scoped
     T.scopedModule = SeatContext
     SeatContext.scoped = scopedHook(T, T.scopedOrig)
+    T.resumeOrig = SeatContext.onResume
+    SeatContext.onResume = resumeHook(T, T.resumeOrig)
   end
   pauseModules(T)
 end
@@ -790,6 +886,8 @@ local function unhookAll(T)
   unpauseModules(T)
   if T.scopedOrig then
     T.scopedModule.scoped = T.scopedOrig
+    T.scopedModule.onResume = T.resumeOrig
+    T.resumeOrig = nil
     T.scopedOrig, T.scopedModule = nil, nil
   end
   if T.open then closeSlice(T, T.open) end
@@ -875,6 +973,7 @@ function ST.console(console, words, handlers)
       elseif k == "include" then fresh.cfg.include = v
       elseif k == "exclude" then fresh.cfg.exclude = v
       elseif k == "run" then fresh.run = v
+      elseif k == "tasks" and (v == "on" or v == "off") then fresh.cfg.tasks = v == "on"
       else return "ERR usage: serialtrace on [run=<label>] [cap=<n>] [include=<pattern>] [exclude=<pattern>]" .. tail end
     end
     if T.on then unhookAll(T) end

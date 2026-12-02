@@ -9,7 +9,7 @@
 | 包 | 内容 | 谁装 |
 | --- | --- | --- |
 | 发行包 `src/` | 下表各模块 | 玩家（Thunderstore） |
-| 测试包 `tools/testpkg/*.lua` → 插件内 `test/*.lua` | `test/authority.lua`：`env kill-all`（原版 Kill 清场）、`enter F_Test|F_Combat01`（无 run 直接进图）及其状态行；`test/own_input.lua`：访客 `own-input.txt` CLI 脚本输入（`trio input`）；`test/npc.lua`：对话前态 `npc queue|spawn|bring|list`（`docs/dialogue.md`）；`test/bossmp.lua`：`aggro force`、`effect`、`bossmp status|heroteam|notify`（`docs/seat-context.md` §15）；`test/init.lua` 把它们装到候选模块上 | `tools/dual/plugin.ps1`（dual/trio 的 prepare 与 reload），同时写 `config.testPackage = true`、`config.diagnostics = true` |
+| 测试包 `tools/testpkg/*.lua` → 插件内 `test/*.lua` | `test/authority.lua`：`env kill-all`（原版 Kill 清场）、`enter F_Test|F_Combat01`（无 run 直接进图）及其状态行；`test/own_input.lua`：访客 `own-input.txt` CLI 脚本输入（`trio input`）；`test/npc.lua`：对话前态 `npc queue|spawn|bring|list`（`docs/dialogue.md`）；`test/bossmp.lua`：`aggro force`、`effect`、`bossmp status|heroteam|notify`（`docs/seat-context.md` §15）；`test/serialtrace.lua`：运行时执行轨迹 `serialtrace on|pause|resume|status|dump|fault|off`（D076，`docs/research/serialcheck.md`）；`test/init.lua` 把它们装到候选模块上 | `tools/dual/plugin.ps1`（dual/trio 的 prepare 与 reload），同时写 `config.testPackage = true`、`config.diagnostics = true` |
 | 测试探针 | `tools/dual/authority-probe.lua`、`guest-probe.lua`、`tools/trace/view-probe.lua` 插在暂存副本的 `server.lua`/`play.lua` 末尾；`dual_god.lua`、`dual_hits.lua`、`dual_reset.lua`、`dual_seatctx.lua`、`dual_aim.lua`、`tools/milestone/*` | 同上 |
 | 离线测试辅助 | `tests/lib/loopback.lua`、`tests/lib/transport.lua` | 只在 `tests/` 里 |
 

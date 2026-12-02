@@ -89,6 +89,8 @@ try {
         Check 'S1' 'pre: Zeus met' ($met.met -cmatch 'eligible=0 ') "$($met.met)"
         $null = Trio @('env', 'clear')
         $null = Trio @('checkpoint', 'save', 'sczeus')
+        $h0 = Heroes 'S1 pre (trace paused)'
+        Note "S1 pre: seat 2 binding before the traced claims: $($h0.seat2)"
         if (Want 'S1') {
             $null = Trio @('serialtrace', 'resume')
             $zeus = Claim 2 @('ZeusWeaponBoon', 'ZeusSpecialBoon') @()

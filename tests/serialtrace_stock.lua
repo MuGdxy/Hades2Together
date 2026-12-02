@@ -292,6 +292,7 @@ test("a thread action across a wait: plot argument indexed, interleaved writer i
   local h = actionsNamed(T, "^H2TTestHarvest$")[1]
   local t = actionsNamed(T, "^H2TTestTouchPlot$")[1]
   assert(h and t, "both recorded")
+  eq(#actionsNamed(T, "^H2TTestHarvest$"), 1, "the scope's thread is one action, not a second task action")
   eq(h.seat, 1, "harvest seat")
   local r = item(h.reads, "GameState.GardenPlots", 7)
   assert(r, "the plot argument is a read of GardenPlots 7")
@@ -347,6 +348,18 @@ test("a value changed by untraced code is an ext version", function()
   local b = actionsNamed(T, "^H2TTestReadA$")[1]
   local r = item(b.reads, "GameState.Flags", "a")
   assert(r and r.saw:match("^ext:%d+$"), "ext version, got " .. tostring(r and r.saw))
+end)
+
+test("a task started at the top level runs in the representative seat's context: a task action", function()
+  local T = game:SerialTrace()
+  stock.thread(stock.H2TTestFlag, "task")
+  clean()
+  local a = actionsNamed(T, "^H2TTestFlag$")
+  a = a[#a]
+  eq(a.task, true, "task action")
+  eq(a.where, "task:thread", "started by thread()")
+  eq(a.seat, s.stockSeat or 1, "the representative seat")
+  assert(item(a.writes, "GameState.Flags", "task"), "its write")
 end)
 
 local function dump(name)
