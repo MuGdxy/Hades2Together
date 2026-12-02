@@ -88,9 +88,15 @@ function ShowGuest($S) {
     Note "  - ``$own``"
     Note "  - puppets=$($S.puppets) viewGuard.errors=$($S.errors) ``$($S.gate)``"
 }
+# status.txt is rewritten every step: a read can catch it mid-write (empty); retry for up to 2 s.
 function ServerTalk() {
-    $text = ReadShared "$package\server\profile\Hades2Together\status.txt"
-    $lines = @($text -split "`r?`n" | Where-Object { $_ -cmatch '\Atalk' })
+    $deadline = [DateTime]::UtcNow.AddSeconds(2)
+    do {
+        $text = ReadShared "$package\server\profile\Hades2Together\status.txt"
+        $lines = @($text -split "`r?`n" | Where-Object { $_ -cmatch '\Atalk' })
+        if (@($lines | Where-Object { $_ -cmatch '\AtalkStock ' }).Count) { return $lines }
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $deadline)
     return $lines
 }
 function TalkLine([string]$Prefix) { return @(ServerTalk | Where-Object { $_.StartsWith("$Prefix ", [StringComparison]::Ordinal) })[0] }
@@ -121,7 +127,8 @@ function GuestsShow([string]$Phase, [int]$N, $Before) {
 function Pickups() {
     $r = Trio @('npc', 'list')
     $row = @($r.rows | Where-Object { $_ -is [string] -and $_.StartsWith('pickups ') })[0]
-    return [ordered]@{ count = [int](Num $r.header 'pickups'); row = "$row drops=$(Num $r.header 'drops') last=$(Field $r.header 'dropLast')"; drops = [int](Num $r.header 'drops') }
+    return [ordered]@{ count = [int](Num $r.header 'pickups'); drops = [int](Num $r.header 'drops'); uses = [int](Num $r.header 'dropUses')
+        row = "$row drops=$(Num $r.header 'drops') last=$(Field $r.header 'dropLast') uses=$(Num $r.header 'dropUses') useLast=$(Field $r.header 'dropUseLast')" }
 }
 function SetVote([double]$Seconds) {
     $null = Trio @('config', 'set', 'exitVoteSeconds', "$Seconds", '--owner', $Owner, '--expect', $Expect)
@@ -185,12 +192,14 @@ function FinishChoice([string]$Phase, $Prep, [int]$Expected, [string]$Reason) {
     if ($Expected -eq 1) {
         # Decline: NPCRewardDrop (PostLineThreadedFunctionName) drops one consumable.
         $deadline = [DateTime]::UtcNow.AddSeconds(8)
-        do { $p = Pickups; if ($p.count -gt $Prep.pickups.count) { break }; Start-Sleep -Milliseconds 500 } while ([DateTime]::UtcNow -lt $deadline)
+        do { $p = Pickups; if ($p.count -gt $Prep.pickups.count -or $p.uses -gt $Prep.pickups.uses) { break }; Start-Sleep -Milliseconds 500 } while ([DateTime]::UtcNow -lt $deadline)
         Start-Sleep -Seconds 2 # a second drop would come within the stock Interval (0.5 s)
         $p = Pickups
         Check $Phase 'branch reward function ran once (NPCRewardDrop)' ($p.drops -eq $Prep.pickups.drops + 1) "$($Prep.pickups.drops) -> $($p.drops) $($p.row)"
-        Check $Phase 'branch reward dropped once' ($p.count -eq $Prep.pickups.count + 1) "$($Prep.pickups.count) -> $($p.count) $($p.row)"
-        if ($p.count -ne $Prep.pickups.count + 1) { $null = Trio @('talk', 'status') }
+        # The one drop is either still on the floor or was used once (a heal drop auto-activates on the hero).
+        $onFloor = $p.count - $Prep.pickups.count; $used = $p.uses - $Prep.pickups.uses
+        Check $Phase 'branch reward took effect once (on the floor or used)' ($onFloor + $used -eq 1) "floor +$onFloor used +$used $($p.row)"
+        if ($onFloor + $used -ne 1) { $null = Trio @('talk', 'status') }
     }
     Check $Phase 'choice record unchanged after the end' ((StateGet "GameState.TextLinesChoiceRecord.$Choice") -cmatch $want) 'once'
 }

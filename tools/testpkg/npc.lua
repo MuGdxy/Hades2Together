@@ -92,6 +92,18 @@ function Game:TestDropHook()
     self.testDropLast = ("%s:%s"):format(tostring(index or "none"), tostring(pick))
     return nextFn(source, args, ...)
   end)
+  -- A dropped consumable can be used at once (a heal drop flies to the hero and
+  -- auto-activates, InteractLogic.lua OnUsed DidAutoActivate): count the uses of
+  -- NPC drops with their item and the user's seat.
+  if type(g.UseConsumableItem) == "function" then
+    Hooks.set(self:Hooks(), g, "UseConsumableItem", "testNpc", function(nextFn, item, args, user, ...)
+      if type(item) == "table" and item.NPCDrop == true then
+        self.testDropUses = (self.testDropUses or 0) + 1
+        self.testDropUseLast = ("%s:seat%s"):format(tostring(item.Name), tostring(self:SeatOfHero(user) or "?"))
+      end
+      return nextFn(item, args, user, ...)
+    end)
+  end
 end
 
 function Game:TestNpcSpawn(name, seat, variant)
@@ -177,8 +189,8 @@ function Npc.npc(console, words, handlers)
   if verb == "list" and #words == 2 then
     local ok, rows, pickups = pcall(game.TestNpcList, game)
     if not ok then return "ERR npc list " .. tostring(rows):gsub("%s", "_") .. tail end
-    local out = { ("OK npc list n=%d pickups=%d drops=%d dropLast=%s%s"):format(#rows, #pickups, game.testDrops or 0,
-      tostring(game.testDropLast or "none"), tail),
+    local out = { ("OK npc list n=%d pickups=%d drops=%d dropLast=%s dropUses=%d dropUseLast=%s%s"):format(#rows, #pickups,
+      game.testDrops or 0, tostring(game.testDropLast or "none"), game.testDropUses or 0, tostring(game.testDropUseLast or "none"), tail),
       "  pickups " .. (#pickups > 0 and table.concat(pickups, ",") or "none") }
     for _, row in ipairs(rows) do out[#out + 1] = "  " .. row end
     return table.concat(out, "\n")
