@@ -444,6 +444,7 @@ do
             readPreset = readPreset,
             writeDump = function(name, dump) return writeFile(milestone .. "dumps\\" .. name .. ".lua", dump) end,
             now = function() return os.date("!%Y-%m-%dT%H:%M:%SZ") end,
+            fresh = d.reset.fresh,
           })
           if called then ok, summary, rows = a, b, c else ok, summary, rows = false, "error " .. tostring(a), {} end
         end

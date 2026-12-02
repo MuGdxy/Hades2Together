@@ -636,13 +636,23 @@ local function diff(current, base, prefix, dropped)
 end
 
 -- Preset file text for the current state. opts: name, base (name), baseWrites
--- (the resolved base chain), run, paths, header (comment lines).
+-- (the resolved base chain), fresh (the GameState of a cold boot before any
+-- write), run, paths, header (comment lines).
+-- What a cold boot plus the base chain already gives is left out: the base is
+-- built the way reset new builds it (fresh GameState, the base writes applied
+-- with the same normalisation), so stock automatic unlocks and the tables
+-- RunStateInit adds to RunHistory entries do not reappear in the dump.
 function State.dump(env, opts)
   opts = opts or {}
   local captured = State.capture(env, opts)
   local preset, dropped = {}, {}
-  if opts.baseWrites then
-    local base = State.build(opts.baseWrites)
+  if opts.baseWrites or opts.fresh then
+    local baseEnv = { GameState = copy(opts.fresh or {}), CurrentRun = {}, runStateInit = env.runStateInit }
+    if opts.baseWrites then
+      local ok, errors = State.apply(baseEnv, opts.baseWrites)
+      if not ok then error("base preset does not apply to a fresh state: " .. table.concat(errors, "; "), 0) end
+    end
+    local base = State.capture(baseEnv, opts)
     for _, root in ipairs({ "GameState", "CurrentRun" }) do
       if captured[root] then preset[root] = diff(captured[root], base[root], root, dropped) end
     end
@@ -669,7 +679,8 @@ end
 --   set <path=value>...                 one transaction
 --   apply <preset> [<path=value>...]    the preset chain, then the writes, one transaction
 --   dump <name> [base=<preset>] [run] [path=<path>]...
--- io: { readPreset(name) -> text|nil, writeDump(name, text) -> ok, err, now() -> text }.
+-- io: { readPreset(name) -> text|nil, writeDump(name, text) -> ok, err, now() -> text,
+--       fresh = the GameState of the last cold boot (dump base) }.
 -- Returns ok (boolean), summary (one line), rows (list of lines).
 function State.command(g, words, io)
   local op = words[1]
@@ -729,8 +740,9 @@ function State.command(g, words, io)
       elseif w == "run" then opts.run = true
       else return false, "unknown dump option " .. w, {} end
     end
-    opts.header = { ("%s: trio state dump %s at %s in %s"):format(name, table.concat(words, " ", 2), io.now and io.now() or "?",
-      State.VIEWS.map(g)) }
+    opts.fresh = io.fresh
+    opts.header = { ("%s: trio state dump %s at %s in %s%s"):format(name, table.concat(words, " ", 2), io.now and io.now() or "?",
+      State.VIEWS.map(g), io.fresh and "" or " (no cold-boot baseline: stock defaults included)") }
     local text, info = State.dump(env, opts)
     local ok, err = io.writeDump(name, text)
     if not ok then return false, "dump not written: " .. tostring(err), {} end

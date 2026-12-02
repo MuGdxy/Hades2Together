@@ -284,6 +284,8 @@ do
   eq(h.CurrentRun.TextLinesRecord.HecateFirstMeeting, true, "CurrentRun writes after StartNewRun")
   eq(type(h.GameState.RunHistory[1].ActivationRecord), "table", "stock RunStateInit on the stub")
   eq(r.written, #all, "every write applied")
+  eq(s.fresh.TextLinesRecord.ApolloFirstPickUp, nil, "the dump base is the cold boot before the preset writes")
+  eq(s.fresh.CompletedRunsCache, 0)
   game.roomSync = nil
   hgame.roomSync = { phase = "running", startedAt = 20.5 }
   Reset.update(s, h, hgame, { room = { id = 90, name = "F_Opening01", leaving = false, rewards = {} } }, 21)

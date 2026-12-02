@@ -230,6 +230,32 @@ do
   assert(withRun:find("PlantFMoly = 4", 1, true), withRun)
 end
 
+-- Dump against a cold boot: stock automatic unlocks and the tables RunStateInit
+-- adds to RunHistory entries are part of the base, not of the dump.
+do
+  local function boot()
+    local e = fresh(true)
+    e.GameState.WorldUpgrades.Cosmetic_Auto = true
+    e.GameState.WorldUpgradesAdded.Cosmetic_Auto = true
+    e.GameState.WorldUpgradesViewed.Cosmetic_Auto = true
+    e.GameState.CookStatus = {}
+    return e
+  end
+  local freshState = State.copy(boot().GameState)
+  local chain = assert(State.loadPreset(readPreset, "P2"))
+  local env = boot()
+  assert(State.apply(env, chain.writes))
+  assert(State.apply(env, writes("GameState.TextLinesRecord.HecateAboutHermes01=true")))
+  local text = State.dump(env, { base = "P2", baseWrites = chain.writes, fresh = freshState })
+  assert(text:find("HecateAboutHermes01 = true", 1, true), text)
+  assert(not text:find("Cosmetic_Auto", 1, true), "stock unlocks are in the base:\n" .. text)
+  assert(not text:find("ActivationRecord", 1, true) and not text:find("RunDepthCache", 1, true), "normalised stubs are in the base:\n" .. text)
+  assert(not text:find("CookStatus", 1, true), "empty GameStateInit tables are in the base")
+  -- Without a base preset the cold boot alone is the base.
+  local plain = State.dump(env, { fresh = freshState })
+  assert(plain:find("ApolloFirstPickUp = true", 1, true) and not plain:find("Cosmetic_Auto", 1, true), plain)
+end
+
 -- State.command: the probe channel's get/set/apply/dump on game globals, and the views.
 do
   local g = { GameState = { TextLinesRecord = { A = true }, Resources = { PlantFMoly = 2 }, RunHistory = {}, CompletedRunsCache = 0,

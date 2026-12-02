@@ -57,8 +57,7 @@ try {
         $refusals += [ordered]@{ set = ($set -join ' '); refused = ($null -eq $res) }
     }
     # Error records wrap mid-word at the console width: join the lines before matching.
-    $logText = [IO.File]::ReadAllText($script:log) -replace '?
-', ''
+    $logText = [IO.File]::ReadAllText($script:log) -replace '\r?\n', ''
     $after = Read-State @('CurrentRun.TextLinesRecord.NotSaid', 'GameState.CompletedRunsCache', 'GameState.WorldUpgrades.WorldUpgradeAltRunDoor', 'GameState.Resources.PlantFMoly')
     $ok = @((Check (@($refusals | Where-Object { !$_.refused }).Count -eq 0) 'P3 all four refused'),
         (Check ($logText -cmatch 'CurrentRun.TextLinesRecord.NotSaid=true exceeds GameState.TextLinesRecord.NotSaid=nil' -and $logText -cmatch 'derived from RunHistory' -and
@@ -88,7 +87,8 @@ try {
     $d = Trio @('state', 'dump', 'P3x', '--base', 'P2', '--out', $file, '--force')
     $text = [IO.File]::ReadAllText($file)
     $ok = @((Check ($text -cmatch 'base = "P2"' -and $text -cmatch 'HecateAboutHermes01 = true' -and $text -cmatch 'WorldUpgradeAltRunDoor = true') 'P5 the dump has the new fields'),
-        (Check ($text -cnotmatch 'ApolloFirstPickUp' -and $text -cnotmatch 'PlantFMoly' -and $text -cnotmatch 'CompletedRunsCache') 'P5 base fields, resources and derived caches are not repeated')) -notcontains $false
+        (Check ($text -cnotmatch 'ApolloFirstPickUp' -and $text -cnotmatch 'PlantFMoly' -and $text -cnotmatch 'CompletedRunsCache') 'P5 base fields, resources and derived caches are not repeated'),
+        (Check ($text -cnotmatch 'Cosmetic_' -and $text -cnotmatch 'BiomeStateChangeCount' -and $text -cnotmatch 'no cold-boot baseline') 'P5 stock cold-boot defaults (automatic unlocks, RunStateInit tables) are not repeated')) -notcontains $false
     Row 'P5' 'P2 + P4 writes' 'trio state dump P3x --base P2' ("$($d.state); " + (($text -split "`n" | Where-Object { $_ -cmatch '= true|base' }) -join ' ').Trim()) $ok
 } finally {
     Save-Rows

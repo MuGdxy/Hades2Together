@@ -115,6 +115,7 @@ function Reset.apply(state, g, game)
     if type(seeds) == "table" then seeds[1] = nil end
     -- The stock StartNewGame -> StartNewRun of this load applies the writes.
     state.newRun = pending.writes and #pending.writes > 0 and pending or nil
+    state.freshPending = true
   else
     local cp = pending.checkpoint
     g.GameState, g.CurrentRun = Reset.copy(cp.gameState), Reset.copy(cp.run)
@@ -154,6 +155,10 @@ function Reset.install(state, g, getGame)
     local original = g.StartNewRun
     state.runWrapper = function(...)
       local pending = state.newRun
+      -- The GameState of a cold boot right after GameStateInit (stock automatic
+      -- unlocks included), before any preset write: the base of state dump.
+      if state.freshPending and type(g.GameState) == "table" then state.fresh = Reset.copy(g.GameState) end
+      state.freshPending = nil
       if not pending then return original(...) end
       state.newRun = nil
       state.module.applyWrites(state, g, pending, "GameState")
