@@ -175,7 +175,14 @@ function commitNow(self, seat, conn, info, now)
   local g = rom.game
   local stream = self:HubStreamOf(seat, conn)
   local names, encode = unitsOf(self, seat)
-  local ok, err = pcall(Stream.commitNow, stream, names(), encode, info, now)
+  local list, partial = names(), nil
+  if info.kind == "reinstall" and info.part == "world" then
+    -- The world part is in the GameState units only.
+    local only = {}
+    for _, name in ipairs(list) do if name:sub(1, 2) == "G." then only[#only + 1] = name end end
+    list, partial = only, true
+  end
+  local ok, err = pcall(Stream.commitNow, stream, list, encode, info, now, partial)
   local st = self:HubLocalState()
   if not ok then st.errors, st.lastError = st.errors + 1, "commit " .. seat .. ": " .. tostring(err); return end
   -- A mirror commit is not a local-mode install of this load.

@@ -209,6 +209,19 @@ test("guest: versions are staged, invisible until the commit; a corrupt chunk is
   assert(lines[2]:match("^hubStream v=%d+ committed=%d+ .* nacks=1$"), lines[2])
 end)
 
+test("stream: a partial commit (a world reinstall: GameState units only) sends the named units and removes nothing", function()
+  local st = Stream.new()
+  local texts = { ["G.A"] = "a1", ["G.B"] = "b1", R = "r1" }
+  local function enc(name) return texts[name] end
+  Stream.commitNow(st, { "G.A", "G.B", "R" }, enc, { kind = "entry", map = "Hub_Main" }, 0)
+  local full = st.v
+  texts["G.A"], texts.R = "a2", "r2"
+  Stream.commitNow(st, { "G.A", "G.B" }, enc, { kind = "reinstall", part = "world", map = "Hub_Main" }, 1, true)
+  eq(st.v, full + 1, "a new version")
+  eq(table.concat(st.lastUnits, ","), "G.A", "only the changed GameState unit")
+  assert(st.digests.R ~= nil, "the CurrentRun unit keeps its version (not removed)")
+end)
+
 -- ---- authority: the state a seat installs (hack/hub_mode.lua) ---------------------------
 local function authority()
   local g = { HubRoomData = { Hub_Main = { Name = "Hub_Main" }, Hub_PreRun = { Name = "Hub_PreRun" } },

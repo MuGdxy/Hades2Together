@@ -80,7 +80,10 @@ function Stream.close(st)
   local cycle = st.cycle
   st.cycle, st.cycles = nil, st.cycles + 1
   local removed = {}
-  for name in pairs(st.digests) do if not cycle.seen[name] then removed[#removed + 1] = name end end
+  -- A partial cycle (some units only) removes nothing: the others keep their versions.
+  if not cycle.partial then
+    for name in pairs(st.digests) do if not cycle.seen[name] then removed[#removed + 1] = name end end
+  end
   table.sort(removed)
   if #cycle.changed == 0 and #removed == 0 then return nil end
   local base = st.v
@@ -133,8 +136,13 @@ end
 
 -- A sync point: a full cycle now (one consistent version of this moment),
 -- then its commit. info: { kind, map, current, previous }.
-function Stream.commitNow(st, names, encode, info, now)
+-- partial: `names` is a subset (a world reinstall needs the GameState units
+-- only; live run 15: the CurrentRun unit, changed every frame, made each merge
+-- commit about 4 s at the budget). The version is still a full one: units not
+-- named keep their last version on the guest.
+function Stream.commitNow(st, names, encode, info, now, partial)
   Stream.begin(st, names)
+  st.cycle.partial = partial or nil
   for _, name in ipairs(st.cycle.names) do
     local text = encode(name)
     if text then Stream.unit(st, name, text) end

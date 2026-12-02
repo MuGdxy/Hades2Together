@@ -180,8 +180,9 @@ Section 'h2' {
 # A guest's hubCheck counters (view-status.txt) and the server's line for its seat.
 function CheckState([int]$Seat) {
     $guest = "guest$Seat"
-    $line = @((ProfileFile $guest 'view-status.txt') -split "`r?`n" | Where-Object { $_.StartsWith('hubCheck ', [StringComparison]::Ordinal) })[0]
-    $server = @((ProfileFile 'server' 'status.txt') -split "`r?`n" | Where-Object { $_.StartsWith("hubCheck seat=$Seat ", [StringComparison]::Ordinal) })[0]
+    # Polled reads (a file being rewritten can miss a line; live run 15: "seat 1 world untouched ()" passed on an empty line).
+    $line = StatusLine $guest 'view-status.txt' 'hubCheck '
+    $server = StatusLine 'server' 'status.txt' "hubCheck seat=$Seat "
     return [ordered]@{ checks = [int](Field $line 'checks'); reinstalls = [int](Field $line 'reinstalls')
         mismatches = [int](Field $server 'mismatches'); personal = [int](Field $server 'personal'); world = [int](Field $server 'world')
         serverLine = $server; guestLine = $line }
@@ -236,7 +237,7 @@ Section 'h25' {
     $c2 = WaitCheck 2 { param($c) $c.reinstalls -gt $b2.reinstalls -and $c.checks -gt $b2.checks + 1 }
     $c1 = CheckState 1
     $ok = @((Check ($c2.world -eq $b2.world + 1 -and $c2.reinstalls -eq $b2.reinstalls + 1) "H2.5c seat 2 world mismatch found and reinstalled ($($c2.serverLine); $($c2.guestLine))"),
-        (Check ($c1.world -eq $b1.world) "H2.5c seat 1 world untouched ($($c1.serverLine))"))
+        (Check ($c1.serverLine -and $c1.world -eq $b1.world) "H2.5c seat 1 world untouched ($($c1.serverLine))"))
     $after = WaitCheck 2 { param($c) $c.checks -ge $c2.checks + 1 }
     $ok += Check ($after.world -eq $c2.world) "H2.5c seat 2 world consistent at the next check ($($after.serverLine))"
     Row 'H2.5c 世界分区注入' "两访客本地 Hub_Main；trio hub corrupt 2 ShrineUpgrades.EnemyDamageShrineUpgrade 3（誓约，不可交换世界键）（$($r.reply)）" '下一次固定帧检验' ("席2 世界不一致 $($b2.world)->$($c2.world)、重装 $($b2.reinstalls)->$($c2.reinstalls)（只换世界分区）、下一次检验世界一致；席1 世界不一致 $($c1.world) 不变") (@($ok) -notcontains $false)
