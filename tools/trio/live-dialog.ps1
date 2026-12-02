@@ -16,7 +16,7 @@
 #   gather      D066: NemesisFirstMeeting marked main story; seat 2 talks privately
 #               far away, seat 1 starts the main story line at its NPC ->
 #               gathering (2: talking); seat 2 ends -> (2: far); seat 2 walks
-#               back (CLI input) -> gathered, played shared (both windows, both blocked).
+#               back (CLI teleport, rule 8) -> gathered, played shared (both windows, both blocked).
 # Every guest readback also checks puppets > 0, viewGuard errors delta 0, gate PlayTextLines=0.
 #   powershell -File tools	rio\live-dialog.ps1 -Out <dir> [-Owner dialog] [-Phases concurrent,own,vote] [-Publish]
 [CmdletBinding()]
@@ -308,7 +308,7 @@ try {
         $prep = PrepareChoice $phase
         $null = Trio @('talk', 'mainline', $Choice, 'on')
         # D066: a main story dialogue gathers the team first: seat 1 stands at the NPC.
-        $null = Trio @('npc', 'bring', '1', $prep.id)
+        $null = Trio @('teleport', '1', 'near', $prep.id, '100')
         OpenChoice $phase $prep
         $line = (SeatTalk 2).line
         Check $phase 'choice line is a main story vote' ((Field $line 'mainline') -ceq 'true') "mainline=$(Field $line 'mainline') votes=$(Field $line 'votes')"
@@ -327,12 +327,11 @@ try {
         Note "`n## gather: a main story dialogue gathers the team (D066): seat 2 talking -> far -> near -> shared"
         $null = Trio @('reset', 'new', 'F_Story01')
         $m = SpawnNpc 2
-        $null = Trio @('npc', 'bring', '1', $m)
+        $null = Trio @('teleport', '1', 'near', $m, '100')
         $null = Trio @('npc', 'queue', $m, 'NemesisFirstMeeting', '1')
         $null = Trio @('talk', 'mainline', 'NemesisFirstMeeting', 'on')
-        # Seat 2 walks away from the main story NPC and talks privately to another Nemesis there.
-        $null = Trio @('input', '2', '-1', '0', '2.0')
-        $null = Trio @('wait', 'idle', '2', '--timeout', '20')
+        # Seat 2 is placed far from the main story NPC (testing.md rule 8) and talks privately to another Nemesis there.
+        $null = Trio @('teleport', '2', 'near', $m, '900')
         $p = SpawnNpc 2
         $null = Trio @('npc', 'queue', $p, 'NemesisAboutWaiting01', '2')
         $null = Trio @('npc', 'list')
@@ -370,14 +369,10 @@ try {
         $gv = @(([IO.File]::ReadAllText("$package\guest1\profile\Hades2Together\view-status.txt") -split "`r?`n") | Where-Object { $_ -cmatch '\AtalkGatherView ' })[0]
         Note "guest1 ``$gv``"
         Check $phase 'guest1 shows the gathering prompt (far)' ((Field $gv 'shown') -ceq 'true' -and (Field $gv 'wait') -cmatch '\Aok,far') "$gv"
-        # Action: seat 2 walks back (CLI input); the dialogue starts, shared.
-        $null = Trio @('input', '2', '1', '0', '2.0')
-        $gathered = Trio @('wait', 'talkgather', 'none', '--timeout', '20') -MayFail
-        for ($try = 0; $gathered.code -and $try -lt 4; $try++) {
-            $null = Trio @('npc', 'list')
-            $null = Trio @('input', '2', '1', '0', '0.3')
-            $gathered = Trio @('wait', 'talkgather', 'none', '--timeout', '5') -MayFail
-        }
+        # Action: seat 2 comes near (CLI teleport, rule 8); the dialogue starts, shared.
+        $tp = Trio @('teleport', '2', 'near', $m, '100')
+        Check $phase 'seat 2 placed within use reach' ($tp.teleport -cmatch 'inReach=true') "$($tp.teleport)"
+        $gathered = Trio @('wait', 'talkgather', 'none', '--timeout', '10') -MayFail
         Check $phase 'gathered once seat 2 came near' ($gathered.code -eq 0) "$(TalkLine 'talkGather')"
         $null = Trio @('wait', 'talkseat', '1', 'advance', '--timeout', '15')
         $t1 = SeatTalk 1
