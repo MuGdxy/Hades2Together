@@ -3,6 +3,7 @@
 # a retail Kill of a stage's spawns, or the kill of the other band members.
 # Needs Trio and Note (live-common.ps1); $g = { boss, line }.
 
+function Unit-Text($u) { if (!$u) { return 'none' }; return "$($u.name)#$($u.id) hp=$($u.hp)/$($u.maxHp) stage=$($u.stage)/$($u.stages) end=$($u.end) phase=$($u.phase)/$($u.phases) inv=$($u.invulnerable) dead=$($u.dead) spawned=$($u.spawnedEncounter):$($u.spawnedAlive)" }
 function Main-Unit($rb, [string]$Name) { return @($rb.server.units | Where-Object { $_.name -ceq $Name }) | Select-Object -First 1 }
 
 # Start of a guardian room: the encounter running (stage >= 1), no dialogue playing.
