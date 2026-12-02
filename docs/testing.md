@@ -19,7 +19,7 @@
 
 发行包只有 `src/`（`thunderstore.toml`）。测试前态命令与诊断都在测试包或开关后面，dual/trio 的 `prepare`/`reload`（`tools/dual/plugin.ps1`）自动装上：
 
-- `tools/testpkg/` → 插件内 `test/*.lua`，`config.testPackage = true`：`env kill-all`、`enter F_Test|F_Combat01`、访客 `own-input.txt` CLI 输入（`view input|script`、`trio input`）。没装测试包的进程对这些命令回 `ERR unknown command`。
+- `tools/testpkg/` → 插件内 `test/*.lua`，`config.testPackage = true`：`env kill-all`、`enter F_Test|F_Combat01`、访客 `own-input.txt` CLI 输入（`trio input`）。没装测试包的进程对这些命令回 `ERR unknown command`。
 - `config.diagnostics = true`：访客写 `view-status.txt`（视图、本席、木偶、门禁读回）。发行默认关。
 - 测试探针（`tools/dual/*-probe.lua`、`dual_*.lua`、`tools/milestone/*`）照旧插在暂存副本里。
 

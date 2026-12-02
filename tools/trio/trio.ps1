@@ -1086,8 +1086,7 @@ function Invoke-TrioAction([string[]]$Words) {
         'isolation' { return Get-TrioIsolation (Get-TrioInfo) }
         'bots' {
             . "$PSScriptRoot/../bots/bots.ps1"
-            $env:H2T_BOTS_PACKAGE = 'trio'
-            try { return Invoke-BotsAction @($Words | Select-Object -Skip 1) } finally { $env:H2T_BOTS_PACKAGE = $null }
+            return Invoke-BotsAction @($Words | Select-Object -Skip 1)
         }
         'parity' {
             # Read-only: the per-seat comparison table (tools/trio/parity.py).

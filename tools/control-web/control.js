@@ -34,29 +34,27 @@ function readStatus(status) {
   const roster = rosterLine.split(" roster=")[1] || "";
   const players = [...roster.matchAll(/(?:^| )(\d+):([^\r\n]+?):(up|down)(?= |$)/g)]
     .map(([, seat, name, connection]) => ({ seat, name, connection }));
-  const host = body.match(/\bhero=(\d+)(?::x=(-?\d+):y=(-?\d+))?/);
   const map = body.match(/(?:^| )map=(\S+)/)?.[1];
   const committedRoom = fields(lines.find((line) => line.startsWith("room=")) || "");
   const night = fields(lines.find((line) => line.startsWith("night=")) || "");
-  const hostStatus = body.match(/\bhostInput=(.*?)(?= appliedSeq=| map=| \d+:|$)/)?.[1];
-  const guests = players.map((player) => {
+  // One field per roster seat, the same for every seat (D049, dev/status.lua Game:BodyReport):
+  // <seat>:<name>:<input> [id=<unit>:x=..:y=..] [appliedSeq=..] ...
+  const rows = players.map((player) => {
     const prefix = " " + player.seat + ":" + player.name + ":";
     const start = body.indexOf(prefix);
     return { player, start, end: start + prefix.length };
-  }).filter((guest) => guest.start >= 0).sort((a, b) => a.start - b.start);
-  const guestRows = new Map(guests.map(({ player, end }, index) =>
-    [player, body.slice(end, guests[index + 1]?.start)]));
+  }).filter((row) => row.start >= 0).sort((a, b) => a.start - b.start);
+  const seatRows = new Map(rows.map(({ player, end }, index) =>
+    [player, body.slice(end, rows[index + 1]?.start)]));
   const claims = lines.filter((line) => line.startsWith("claim reward=")).map(fields);
   const heroes = lines.filter((line) => line.startsWith("hero id=")).map(fields);
   const unbound = new Set(lines.filter((line) => line.startsWith("unbound seat=")).map((line) => fields(line).seat));
-  const hostInfo = body.slice(0, guests[0]?.start);
   for (const player of players) {
-    const guest = guestRows.get(player);
-    const isHost = guest === undefined && player.seat === "1" && !rosterLine.startsWith("OK role=serve ");
-    const actor = guest?.match(/(?:^| )id=(\d+)(?::x=(-?\d+):y=(-?\d+))?/);
-    const info = guest ?? (isHost ? hostInfo : "");
-    const id = unbound.has(player.seat) ? undefined : actor || (isHost ? host : undefined);
-    const hero = heroes.find((row) => row.seat === player.seat || (!row.seat && row.id === id?.[1]));
+    const row = seatRows.get(player);
+    const actor = row?.match(/(?:^| )id=(\d+)(?::x=(-?\d+):y=(-?\d+))?/);
+    const info = row ?? "";
+    const id = unbound.has(player.seat) ? undefined : actor;
+    const hero = heroes.find((entry) => entry.seat === player.seat || (!entry.seat && entry.id === id?.[1]));
     player.actor = hero?.id ?? id?.[1];
     player.hp = hero?.hp;
     player.alive = hero?.alive;
@@ -67,10 +65,10 @@ function readStatus(status) {
     player.offline = info.match(/\bofflineBatch=(\d+)/)?.[1];
     player.load = info.match(/\bload=(\d+)/)?.[1];
     player.publication = info.match(/\bpublication=(\d+)/)?.[1];
-    player.staff = guest?.match(/(?:^| )staff=(.+)$/)?.[1];
-    player.state = guest?.split(" id=")[0] ?? (isHost ? hostStatus : undefined);
+    player.staff = row?.match(/(?:^| )staff=(.+)$/)?.[1];
+    player.state = row?.split(" id=")[0];
   }
-  return { mode, authority: /^OK role=serve(?:\+play)? players=/.test(rosterLine),
+  return { mode, authority: /^OK role=serve players=/.test(rosterLine),
     room: committedRoom.room || (night.night ? undefined : map), roomId: committedRoom.id,
     night, tick: field("tick"), players, claims,
     connection: field("connection"), seat: field("seat"), sent: field("sentSeq"), reason: field("reason"),

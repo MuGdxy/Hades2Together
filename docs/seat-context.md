@@ -94,7 +94,7 @@ seatContextHandlers <文件:行>=<被切换次数>,…
 
 离线：`tests/seat_context.lua`（`tests/all.py` 中的 `lua/seat_context`），用已安装的原版 `Main.lua`、`CombatLogic`、`TraitLogic`、`PowersLogic`、波塞冬数据和真实的 `hack/game.lua` 安装。
 
-实机（dual，F_Combat01，两席 `god lock`，`dual hurt` + 探针 `grant 2 ZeusWeaponBoon` + bots 两席清场；脚本 `tools/seatctx/live.ps1`；off 与 on 之间用 `seatctx on` + `dual reset` 切换）。run4，提交 af525c9：
+实机（dual，F_Combat01，两席 `god lock`，`dual hurt` + 探针 `grant 2 ZeusWeaponBoon` + bots 两席清场；脚本 `tools/seatctx/live.ps1`，已随双实例拓扑删除（D062-2）；off 与 on 之间用 `seatctx on` + `dual reset` 切换）。run4，提交 af525c9：
 
 | 读回 | off | on | 研究 run2（on） |
 | --- | --- | --- | --- |

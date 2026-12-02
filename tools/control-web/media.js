@@ -1,7 +1,7 @@
 "use strict";
 
 // Test-only OBS recording (tools/media, docs/media.md). Same backend as
-// `h2t.ps1 record start|stop|status`.
+// `h2t.ps1 record stop|status`; a recording starts with `trio record start`.
 const recordPanel = document.getElementById("recordPanel");
 const recordStatus = document.getElementById("recordStatus");
 
@@ -34,10 +34,6 @@ recordPanel?.addEventListener("click", async (event) => {
     let response;
     if (op === "status") {
       response = await fetch("/api/record");
-    } else if (op === "start") {
-      const label = document.getElementById("recordLabel").value.trim() || "demo";
-      const layout = document.getElementById("recordLayout").value;
-      response = await fetch(`/api/record/action?${new URLSearchParams({ op, label, layout })}`, { method: "POST" });
     } else {
       response = await fetch(`/api/record/action?${new URLSearchParams({ op })}`, { method: "POST" });
     }
