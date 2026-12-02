@@ -34,6 +34,22 @@ function Line([string]$Head) { return @((ServerStatus) -split "`n" | Where-Objec
 function SeatRow($H, [int]$Seat) { if ($Seat -eq 1) { return $H.primary } else { return $H.seat2 } }
 function Count([string]$Row) { $t = Field $Row 'traits'; if (!$t -or $t -ceq 'none') { return 0 } else { return @($t -split ',').Count } }
 $mirror = [ordered]@{}
+# Starts an exit vote from a seat's own client and polls the server's own
+# readback (exitLast with a new id) for its result; a refused start (the
+# doors' ReadyToUse comes after the retail unlock presentation, later than
+# the room's ExitsUnlocked) is logged with its reason and sent again.
+function StartVote([int]$Seat) {
+    $prev = Field (Line 'exitLast') 'id'
+    $deadline = (Get-Date).AddSeconds(25)
+    do {
+        $null = Trio @('exit', "$Seat", 'start')
+        $until = (Get-Date).AddSeconds(4)
+        do { Start-Sleep -Milliseconds 200; $last = Line 'exitLast' } while ((Get-Date) -lt $until -and (Field $last 'id') -ceq $prev)
+        Note "exit start seat $Seat`: $(Line "exitRequest seat=$Seat") | $(Line 'exitVote')"
+    } while ((Field $last 'id') -ceq $prev -and (Get-Date) -lt $deadline)
+    if ((Field $last 'id') -ceq $prev) { Fail "seat $Seat could not start an exit vote within 25 s" }
+    return $last
+}
 
 python "$Repo\tools\trace\isolation.py" snapshot (Join-Path $Out 'saved-before.json') before | Out-Null
 $null = Trio @('record', 'start', $Label)
@@ -73,9 +89,7 @@ try {
         # (trio's test config exitVoteSeconds=1: the vote times out, D039 rule 5 gathers
         # every online hero at the door and the stock door use runs).
         Note "`n## X$seat seat $seat starts the exit vote, seat $other silent`npre: exits unlocked (R$seat post)"
-        $null = Trio @('exit', "$seat", 'start')
-        $null = Trio @('wait', 'exit=timeout', '--timeout', '15')
-        $last = Line 'exitLast'
+        $last = StartVote $seat
         Note "X$seat exitLast: $last"
         $initiator = Field $last 'initiator'
         $null = Trio @('wait', 'barrier=running', '--timeout', '60')
@@ -150,8 +164,9 @@ try {
     $postL = Heroes 'L claim post'
     if ((Count $postL.seat2) -ne (Count $preL.seat2) + 1) { Fail "L: seat 2 claim did not grant ($($postL.seat2))" }
     # Seat 2 alone starts the exit vote: it is the only online seat, so it goes at once.
-    $null = Trio @('exit', '2', 'start')
-    $go = Trio @('wait', 'exit=go', '--timeout', '15')
+    $go = StartVote 2
+    Note "L exitLast: $go"
+    if ((Field $go 'result') -cne 'go') { Fail "L: seat 2 alone did not go at once ($go)" }
     $next = Trio @('wait', 'barrier=running', '--timeout', '60')
     $room = (Trio @('net', '2')).room
     Note "L seat 2 left the room alone: exit=go, now in $room"
