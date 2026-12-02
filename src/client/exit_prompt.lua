@@ -6,8 +6,8 @@
 -- stock screens use), in the stock HUD group Combat_UI. Stock buttons are only
 -- pressed through an open stock screen (UILogic.lua HandleScreenInput 883-932),
 -- which would take the controls away for the whole countdown; the Confirm and
--- Cancel buttons are therefore in the mod's in-game ImGui window (the same
--- surface as client/boon_menu.lua), and call the function given to draw():
+-- Cancel buttons are therefore in the mod's in-game ImGui window, and call
+-- the function given to draw():
 -- the same function the CLI reaches (Client:exitVote on a guest,
 -- Game:ExitVote on the authority; D037).
 

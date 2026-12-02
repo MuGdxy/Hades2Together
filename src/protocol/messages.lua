@@ -81,16 +81,6 @@ function Messages.boonScope(opportunity)
   end
 end
 
--- The transport supplies the owner. No seat, actor or result is on this wire.
-function Messages.validBoon(msg)
-  if type(msg) ~= "table" or msg.t ~= "boon" or not Messages.boonScope(msg.opportunity)
-    or type(msg.option) ~= "string" or #msg.option > 128 or not msg.option:match("^[%w_]+$") then return false end
-  for key in pairs(msg) do
-    if key ~= "t" and key ~= "opportunity" and key ~= "option" then return false end
-  end
-  return true
-end
-
 local inputFields = {
   t = true, tick = true, playerId = true, seq = true,
   moveX = true, moveY = true, aimX = true, aimY = true, buttons = true,

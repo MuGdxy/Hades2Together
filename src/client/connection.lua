@@ -12,7 +12,7 @@ Client.__index = Client
 -- D040: the only message types a play client sends to the authority, by
 -- purpose. Any other type is refused before it reaches the socket and
 -- counted (view status line viewSend).
-Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", boon = "choice", exitVote = "choice" }
+Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote = "choice" }
 
 -- Wraps stream:send with the whitelist and the per-type counts. The wrapper
 -- calls the send of the stream's current class (net/tcp.lua after a reload).
@@ -262,29 +262,6 @@ end
 
 function Client:close()
   self.transport:close()
-end
-
-local function offersGrant(claim, option)
-  if not claim.grantOptions then return claim.grantOption == option end
-  for _, name in ipairs(claim.grantOptions) do
-    if name == option then return true end
-  end
-  return false
-end
-
-function Client:chooseBoon(opportunity, option)
-  local request = { t = "boon", opportunity = opportunity, option = option }
-  if not Messages.validBoon(request) then return nil, "invalid boon request" end
-  local room = self.snapshot and self.snapshot.room
-  if not self.playerId or not room or room.leaving then return nil, "no current room offer" end
-  for _, reward in ipairs(room.rewards or {}) do
-    for _, claim in ipairs(reward.claims or {}) do
-      if claim.playerId == self.playerId and claim.opportunity == opportunity and offersGrant(claim, option) then
-        return sendRequest(self, request)
-      end
-    end
-  end
-  return nil, "option unavailable in this seat's snapshot"
 end
 
 return Client

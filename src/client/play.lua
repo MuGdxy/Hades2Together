@@ -66,7 +66,7 @@ function Play:step(game, menuOpen)
   if failure then
     if self.client then self.client:close() end
     self.client, self.seat, self.snapshot = nil, nil, nil
-    self.boonFeedback, self.sentButtons = nil, nil
+    self.sentButtons = nil
     self.connection, self.retryAt, self.sentSeq = "retrying", now + 1, 0
     if failure ~= "closed" or not self.reason then self.reason = failure end
   end
@@ -106,15 +106,6 @@ function Play:ownSent(game, now, state, scripted)
   if x then Own.record(own, seq, x, y, now, moving, angle) end
   -- D044 control mode readback (hack/aim.lua) for the status lines.
   if game.AimModeLine and game.aimMode then own.aimLine = game:AimModeLine() end
-end
-
-function Play:chooseBoon(opportunity, option)
-  if self.connection ~= "joined" then return nil, "seat not connected" end
-  local sent, reason = self.client:chooseBoon(opportunity, option)
-  if sent and self.report then
-    self.report(("sent_boon seat=%d opportunity=%s option=%s"):format(self.seat, opportunity, option))
-  end
-  return sent, reason
 end
 
 return Play

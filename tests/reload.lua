@@ -351,22 +351,12 @@ return function(root, test, eq, viewport)
       eq(found.Remote, nil)
       assert(arrow and guest:status():find("target=777 label=none arrow=" .. arrow .. " name=Remote", 1, true))
       assert(game.session.slots[3].name == "Other")
-      assert(not guest.public.chooseRemoteBoon("7/2/2", option))
-      assert(not guest.public.chooseRemoteBoon(opportunity, "PoseidonCastBoon"))
-      -- Even a hand-written frame cannot name a different beneficiary.
-      local writer = assert(import("net/tcp.lua").attach(raw))
-      assert(writer:send("boon", { t = "boon", playerId = 3, opportunity = opportunity, option = option }))
-      writer:flush()
-      untilSeen(function() return guest:status():find("invalid boon request", 1, true) end)
-      eq(selections, 0)
-      assert(guest.public.chooseRemoteBoon(opportunity, option))
       -- An old socket may already have bytes pending when the CLI replaces its generation.
       previous = #host.inputs
       host:queue("player remove Remote\nplayer add Remote\n")
       untilSeen(function() return guest:status():find("connection=retrying", 1, true) end)
       eq(objects[arrow], nil)
       eq(#host.inputs, previous)
-      eq(selections, 0)
       assert(slot.connected and slot.connectionGeneration == 3)
       claim.options = { option, special, "PoseidonCastBoon" }
       claim.grantOptions = { option, special }
@@ -375,37 +365,18 @@ return function(root, test, eq, viewport)
       untilSeen(function()
         return guest:status():find("nameplate seat=2 actor=82 target=777 label=none arrow=%d+ name=Remote") ~= nil
       end)
-      local own = remoteClaim()
-      assert(not guest.public.chooseRemoteBoon(own.opportunity, "PoseidonCastBoon"))
-      local labels, buttons = {}, {}
-      guest.public.ImGui = {
-        Begin = function() return true end, End = function() end,
-        TextUnformatted = function(label) labels[label] = true end,
-        Button = function(label)
-          buttons[#buttons+1] = label
-          return label == special .. "##" .. opportunity
-        end,
-      }
       -- The authority's only menu is the exit vote prompt (D039): nothing without a vote.
       if host.drawMenu then
         host.public.ImGui = { Begin = function() error("host drew a window without a vote") end }
         host.drawMenu()
       end
+      -- The guest's only menu is the exit vote prompt too.
+      guest.public.ImGui = { Begin = function() error("guest drew a window without a vote") end }
+      guest.drawMenu()
+      -- An open overlay sends neutral input.
       guest.menuOpen = true
-      guest.drawMenu()
-      eq(table.concat(buttons, ","), option .. "##" .. opportunity .. "," .. special .. "##" .. opportunity)
-      untilSeen(function()
-        return remoteClaim() and remoteClaim().state == "consumed" and host.inputs[#host.inputs].frame.moveX == 0
-      end)
-      buttons = {}
-      guest.drawMenu()
-      eq(#buttons, 0)
-      assert(labels[special] and labels["PoseidonUpgrade #2 | consumed"])
-      eq(selections, 1)
-      eq(remoteClaim().playerId, seat)
-      eq(remoteClaim().choice, special)
-      eq(guest.public.getRemoteSnapshot().room.rewards[1].claims[2].state, "eligible")
-      assert(not guest.public.chooseRemoteBoon(opportunity, option))
+      untilSeen(function() return host.inputs[#host.inputs].frame.moveX == 0 end)
+      eq(selections, 0)
       eq(#guest.maps, 0)
       eq(guest.polls, 0)
       -- dual reload (docs/dual-instance.md): a hot reload gives the live

@@ -78,8 +78,6 @@ local function candidateRuntime()
   end
   if config.role == "play" then
     assert(type(candidate.Game.ReadLocalInput) == "function", "hack/game.lua is missing ReadLocalInput")
-    candidate.BoonMenu = env.import("client/boon_menu.lua")
-    assert(type(candidate.BoonMenu.draw) == "function", "client/boon_menu.lua is missing draw")
     candidate.ExitPrompt = env.import("client/exit_prompt.lua")
   end
   if guestView() then
@@ -292,7 +290,6 @@ local function startPlayers()
       rom.log.info("[H2T-play] " .. line)
     end)
     public.getRemoteSnapshot = function() return playerClient.snapshot, playerClient.seat end
-    public.chooseRemoteBoon = function(opportunity, option) return playerClient:chooseBoon(opportunity, option) end
     -- D039/D037: the one guest entry for an exit vote (prompt buttons, the
     -- refused local door use, the test CLI probe).
     public.exitVote = function(op, door)
@@ -386,9 +383,8 @@ function Reload.load()
   if active then
     -- The loader cleared these even when the candidate could not load.
     rom.gui.add_always_draw_imgui(frame)
-    if active.BoonMenu and not config.observerSnapshots then
+    if active.ExitPrompt and not config.observerSnapshots then
       rom.gui.add_imgui(function()
-        if playerClient then active.BoonMenu.draw(playerClient, ImGui) end
         -- D039 prompt buttons: the same Client:exitVote as the CLI and the door use.
         if playerClient and playerClient.view and active.ExitPrompt then
           active.ExitPrompt.draw(playerClient.view.exitPrompt, ImGui, public.exitVote)
