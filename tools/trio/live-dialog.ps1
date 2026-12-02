@@ -407,12 +407,12 @@ try {
         $last = (SeatTalk 2).lastLine
         Note "server ``$last``"
         Check $phase 'tie -> the initiator''s option 1' ((Field $last 'result') -ceq '1' -and (Field $last 'reason') -ceq 'tie_talker') "$last"
-        $rec = @(ServerTalk | Where-Object { $_ -cmatch "\AtalkRecord id=\d+ seat=2 kind=shared name=$Choice " })[-1]
-        Note "server ``$rec``"
-        Check $phase "TextLinesChoiceRecord.$Choice is world: every seat reads the decided option" ((Field $rec 'choice') -ceq '1:Choice_NemesisDecline,2:Choice_NemesisDecline') "$rec"
         WaitView 'guest2' 3
         $null = Trio @('talk', '2', 'advance')
         $null = Trio @('wait', 'talk=idle', '--timeout', '20')
+        $rec = @(ServerTalk | Where-Object { $_ -cmatch "\AtalkRecord id=\d+ seat=2 kind=shared name=$Choice " })[-1]
+        Note "server ``$rec``"
+        Check $phase "TextLinesChoiceRecord.$Choice is world: every seat reads the decided option" ((Field $rec 'choice') -ceq '1:Choice_NemesisDecline,2:Choice_NemesisDecline') "$rec"
         DropOnce $phase $prep
         $null = Trio @('talk', 'mainline', 'clear')
         StopRecord
