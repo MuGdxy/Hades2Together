@@ -139,8 +139,10 @@ function Game:TestNpcList()
   local pickups = {}
   for id, obstacle in pairs(type(g.MapState) == "table" and type(g.MapState.ActiveObstacles) == "table"
       and g.MapState.ActiveObstacles or {}) do
-    if type(obstacle) == "table" and obstacle.OnUsedFunctionName == "UseConsumableItem" then
-      pickups[#pickups + 1] = tostring(obstacle.Name) .. ":" .. tostring(id)
+    -- Any consumable of the room (stock CreateConsumableItem); a dialogue branch's drop has NPCDrop = true
+    -- (InteractLogic.lua NPCRewardDrop).
+    if type(obstacle) == "table" and (obstacle.OnUsedFunctionName == "UseConsumableItem" or obstacle.NPCDrop == true) then
+      pickups[#pickups + 1] = tostring(obstacle.Name) .. ":" .. tostring(id) .. (obstacle.NPCDrop == true and ":npcdrop" or "")
     end
   end
   table.sort(pickups)

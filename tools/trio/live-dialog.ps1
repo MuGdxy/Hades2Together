@@ -152,6 +152,7 @@ function PrepareChoice([string]$Phase) {
     $null = Trio @('npc', 'queue', 'NPC_Nemesis_01', $Choice)
     $before = @($guests | ForEach-Object { Sample $_ })
     $pick0 = Pickups
+    $delivered = if ((Field (TalkLine 'talk') 'counts') -cmatch 'deliveredChoice:(\d+)') { [int]$Matches[1] } else { 0 }
     $null = Trio @('talk', '2', 'use', 'NPC_Nemesis_01')
     $null = Trio @('wait', 'talk=advance', '--timeout', '15')
     $null = Trio @('talk', '2', 'advance')
@@ -159,11 +160,13 @@ function PrepareChoice([string]$Phase) {
     $null = GuestsShow $Phase 2 $before
     $all = @($guests | ForEach-Object { Sample $_ })
     foreach ($s in $all) { Check $Phase "$($s.guest) shows both choices" ((Field $s.talk 'choices') -ceq 'Choice_NemesisDecline|Choice_NemesisAccept') (Field $s.talk 'choices') }
-    return [ordered]@{ before = $before; pickups = $pick0 }
+    return [ordered]@{ before = $before; pickups = $pick0; delivered = $delivered }
 }
 # After the decision: the result, the record, the branch line and its drop (once).
 function FinishChoice([string]$Phase, $Prep, [int]$Expected, [string]$Reason) {
     $null = Trio @('wait', 'talk=decided', '--timeout', '30')
+    # The choice line ends when the stock shows the chosen branch (line 3): read its result then.
+    $null = Trio @('wait', 'talkline=3', '--timeout', '15')
     $last = TalkLine 'talkLastLine'
     Note "server ``$last``"
     Check $Phase "vote result option $Expected" ((Field $last 'result') -ceq "$Expected") "$(Field $last 'result')"
@@ -171,10 +174,11 @@ function FinishChoice([string]$Phase, $Prep, [int]$Expected, [string]$Reason) {
     $record = StateGet "GameState.TextLinesChoiceRecord.$Choice"
     $want = @('Choice_NemesisDecline', 'Choice_NemesisAccept')[$Expected - 1]
     Check $Phase "TextLinesChoiceRecord.$Choice" ($record -cmatch $want) $record
+    # The counters are per server session (they add up over the phases): one more than before this phase.
     $counts = TalkLine 'talk'
-    Check $Phase 'choice delivered once' ((Field $counts 'counts') -cmatch 'deliveredChoice:1(,|\z)') (Field $counts 'counts')
+    $after = if ((Field $counts 'counts') -cmatch 'deliveredChoice:(\d+)') { [int]$Matches[1] } else { 0 }
+    Check $Phase 'choice delivered once' ($after -eq $Prep.delivered + 1) "deliveredChoice $($Prep.delivered) -> $after"
     # The branch line (Melinoe) waits for its initiator; then the dialogue ends.
-    $null = Trio @('wait', 'talkline=3', '--timeout', '15')
     $null = GuestsShow $Phase 3 $Prep.before
     $null = Trio @('talk', '2', 'advance')
     $null = Trio @('wait', 'talk=idle', '--timeout', '20')
