@@ -1,18 +1,19 @@
 # 录制（OBS，测试工具）
 
-`tools/media/` 用 OBS 录下同机双实例（`docs/dual-instance.md`）里的 Hades II 窗口，作展示材料。验收仍以 CLI 读回为准（D038），视频不作判定依据。不碰游戏输入，也不操作 OBS 界面：全部经 obs-websocket v5（`127.0.0.1:4455`，不需要密码）。
+`tools/media/` 用 OBS 录下常驻三实例（`docs/trio.md`）的 Hades II 窗口，作展示材料。验收仍以 CLI 读回为准（D038），视频不作判定依据。不碰游戏输入，也不操作 OBS 界面：全部经 obs-websocket v5（`127.0.0.1:4455`，不需要密码）。
 
 ```powershell
-.\tools\h2t.ps1 record start <标签> [--layout dual|guest|authority] [--dir <目录>]
+.\tools\h2t.ps1 trio record start <标签>   # trio run 内；布局 trio
+.\tools\h2t.ps1 trio record stop
 .\tools\h2t.ps1 record status
 .\tools\h2t.ps1 record stop          # 返回文件、时长（ffprobe）、大小、3 帧平均亮度
 .\tools\h2t.ps1 record probe <视频>  # 同上，只读文件
 ```
 
-- `dual`：画布 1920×540，左权威、右访客，各自等比缩放进 960×540。`guest` / `authority`：画布 1920×1080，只录一个窗口。30 fps，x264 8 Mbps，MP4。
+- 布局只有 `trio`（`docs/trio.md`）：画布 1920×1080，上排两访客各 960×540，下方服务器。30 fps，x264 8 Mbps，MP4。双实例的 `dual`/`guest`/`authority` 布局与 `h2t.ps1 record start` 随双实例拓扑删除（P3、D062-2）。
 - 默认输出 `%USERPROFILE%\Hades2Together\media\recordings\<标签>-<日期>_<时间>.mp4`；状态文件 `...\media\record-state.json`（`H2T_MEDIA_ROOT` 可改根目录）。
-- 窗口来自当前 dual 包的 PID 文件（`dual start` / `dual start guest` 启动的实例）。
-- 控制页“录制（OBS，测试工具）”面板：开始 / 停止 / 状态，调用同一后端（`GET /api/record`、`POST /api/record/action?op=start&label=…&layout=…|op=stop`）。
+- 窗口来自 trio 包的 PID 文件（`trio start` 启动的三个实例）。
+- 控制页“录制（OBS，测试工具）”面板：停止 / 状态，调用同一后端（`GET /api/record`、`POST /api/record/action?op=stop`）；开始录制用 `trio record start`。
 
 ## OBS 配置的边界
 

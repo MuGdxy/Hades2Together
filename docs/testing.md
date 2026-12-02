@@ -11,7 +11,7 @@
 4. **动作只有一个**，通过 CLI 触发原版入口。GUI 只需调用同一函数（D037）。
 5. **不用固定等待。** 一律带超时轮询状态变化（`trio wait ...`），超时也打印读回（D053）。
 6. **验收以数据读回为准**（权威 + 各访客），截图/视频只是附件（D038）。
-7. **每次实机跑都录像发布**，失败也发布（D042）。
+7. **每次实机跑都录像发布**，失败也发布（D042）。展示页的标题与说明一律用**中文**书写（代码名、地图名、数值可保留原文），`publish.py` 会拒绝非中文的简述（用户要求，2026-12-02）。
 8. bots 只用于被测对象就是战斗本身的时候。
 9. **访客相关的跳转必须读回访客端实际呈现**，不只读权威或快照数据：至少木偶数 >0、`viewGuard errors` 增量为 0、本席误差在阈值内（`view-status.txt`）。purge-1 的回归（访客每帧报错、不画任何木偶）就是因为只读了权威端而漏掉。
 
@@ -19,7 +19,7 @@
 
 发行包只有 `src/`（`thunderstore.toml`）。测试前态命令与诊断都在测试包或开关后面，dual/trio 的 `prepare`/`reload`（`tools/dual/plugin.ps1`）自动装上：
 
-- `tools/testpkg/` → 插件内 `test/*.lua`，`config.testPackage = true`：`env kill-all`、`enter F_Test|F_Combat01`、访客 `own-input.txt` CLI 输入（`view input|script`、`trio input`）。没装测试包的进程对这些命令回 `ERR unknown command`。
+- `tools/testpkg/` → 插件内 `test/*.lua`，`config.testPackage = true`：`env kill-all`、`enter F_Test|F_Combat01`、访客 `own-input.txt` CLI 输入（`trio input`）。没装测试包的进程对这些命令回 `ERR unknown command`。
 - `config.diagnostics = true`：访客写 `view-status.txt`（视图、本席、木偶、门禁读回）。发行默认关。
 - 测试探针（`tools/dual/*-probe.lua`、`dual_*.lua`、`tools/milestone/*`）照旧插在暂存副本里。
 

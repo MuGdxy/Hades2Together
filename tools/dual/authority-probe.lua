@@ -267,7 +267,8 @@ do
         target, resetId, resetOpts = "new", newId, { map = newMap, writes = writes, preset = preset, failure = failure }
       end
       local saveName, saveId = line:match("^checkpoint save ([%w_]+) (%d+)$")
-      local hurtSeat, hurtAmount = line:match("^hurt (%d+) (%d+)$")
+      -- hurt <seat> <n> [<seat> <n> ...]: the hits in order, in this one step (P4: same frame).
+      local hurtPairs = line:match("^hurt (%d+ %d+[%d ]*)$")
       local strikeSeat, strikeAmount, strikeKind = line:match("^strike (%d+) (%d+)%s*(%a*)$")
       local lootName = line:match("^loot ([%w_]+)$")
       local metName = line:match("^met ([%w_]+)$")
@@ -360,14 +361,15 @@ do
             server.tick)
         end)
         write("dual-strike-status.txt", (ok and "" or "failed ") .. tostring(result):gsub("%c", " "):sub(1, 300))
-      elseif hurtSeat then
+      elseif hurtPairs then
         -- Test-only: the stock Damage (CombatLogic.lua:1138, what OnHit calls)
         -- on a seat's hero from the nearest live enemy, so the seat takes a
-        -- real hit (the stock AI only targets CurrentRun.Hero).
-        local ok, result = pcall(function()
-          local s, amount = tonumber(hurtSeat), tonumber(hurtAmount)
-          local unit
-          unit = server.game:SeatHero(s)
+        -- real hit (the stock AI only targets CurrentRun.Hero). Several
+        -- <seat> <n> pairs run one after another in this step; the reply has
+        -- one part per hit and, at the end, each seat's per-seat
+        -- invulnerability-frame damage sum (recentHeroDamage, D047 P4).
+        local function hurtOne(s, amount)
+          local unit = server.game:SeatHero(s)
           if type(unit) ~= "table" or type(unit.ObjectId) ~= "number" then return "no unit for seat " .. s end
           -- A combat enemy (required kill) when the room has one: an
           -- ActiveEnemies entry can be a DestructibleTree (p1 run 3: no damage)
@@ -389,11 +391,25 @@ do
             g.Damage(unit, { DamageAmount = amount })
           end
           local frame = type(unit.InvulnerableFlags) == "table" and unit.InvulnerableFlags.Frame
-          return ("seat=%d unit=%d attacker=%s before=%s after=%s frame=%s dead=%s tick=%d"):format(s, unit.ObjectId,
+          return ("seat=%d unit=%d attacker=%s before=%s after=%s frame=%s dead=%s"):format(s, unit.ObjectId,
             enemy and (enemy.ObjectId .. ":" .. tostring(enemy.Name)) or "none", tostring(before), tostring(unit.Health),
-            tostring(frame or false), tostring(unit.IsDead == true), server.tick)
+            tostring(frame or false), tostring(unit.IsDead == true))
+        end
+        local ok, result = pcall(function()
+          local parts, n = {}, {}
+          for w in hurtPairs:gmatch("%d+") do n[#n + 1] = tonumber(w) end
+          if #n % 2 ~= 0 then return "usage: hurt <seat> <n> [<seat> <n> ...]" end
+          for i = 1, #n, 2 do parts[#parts + 1] = hurtOne(n[i], n[i + 1]) end
+          local sums = "-"
+          if type(server.game.SeatContextCommand) == "function" then
+            local reply = server.game:SeatContextCommand({ "seatctx", "fields", "recentHeroDamage" })
+            local rows = {}
+            for seat, value in tostring(reply):gmatch("seat(%d+) recentHeroDamage=(%S+)") do rows[#rows + 1] = seat .. ":" .. value end
+            sums = #rows > 0 and table.concat(rows, ",") or "-"
+          end
+          return table.concat(parts, " | ") .. (" recent=%s tick=%d"):format(sums, server.tick)
         end)
-        write("dual-hurt-status.txt", (ok and "" or "failed ") .. tostring(result):gsub("%c", " "):sub(1, 200))
+        write("dual-hurt-status.txt", (ok and "" or "failed ") .. tostring(result):gsub("%c", " "):sub(1, 600))
       elseif seat and (mode == "on" or mode == "off" or mode == "lock") and (seat == "all" or tonumber(seat)) then
         God.set(d.god, g, server.game, seat == "all" and "all" or tonumber(seat), mode ~= "off", mode == "lock")
       elseif line == "hold" then

@@ -10,20 +10,6 @@
 $script:DualNames = 'authority', 'guest'
 $script:DualSafeRooms = @('F_Reprieve01')
 
-function Get-DualStore {
-    $path = if ($env:H2T_DUAL_ROOT) { $env:H2T_DUAL_ROOT } else { Join-Path $env:USERPROFILE 'Hades2Together\dual' }
-    if ($path -notmatch '\A[A-Za-z]:[\\/]') { throw 'H2T_DUAL_ROOT must be an absolute local directory.' }
-    return $path
-}
-
-function Get-DualCurrent {
-    $pointer = Join-Path (Get-DualStore) 'current.txt'
-    if (!(Test-Path -LiteralPath $pointer)) { throw 'No dual package. Run h2t.ps1 dual prepare first.' }
-    $root = [IO.File]::ReadAllText($pointer).Trim()
-    $info = [IO.File]::ReadAllText("$root\dual.json") | ConvertFrom-Json
-    return $info
-}
-
 function Read-DualText([string]$Path) {
     for ($attempt = 0; $attempt -lt 5; $attempt++) {
         try { if (Test-Path -LiteralPath $Path) { return [IO.File]::ReadAllText($Path).Trim() } else { return $null } }

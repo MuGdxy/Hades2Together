@@ -1002,10 +1002,11 @@ function Invoke-TrioAction([string[]]$Words) {
             return [ordered]@{ queued = "god $($Words[1]) $($Words[2])"; god = $god }
         }
         'seatctx' {
-            # trio seatctx on|off|status|clear|integrity [seat]: the server's seat context (D047, docs/seat-context.md).
-            $ok = ($Words.Count -eq 2 -and $Words[1] -cin 'on', 'off', 'status', 'clear', 'integrity') -or
-                ($Words.Count -eq 3 -and $Words[1] -ceq 'integrity' -and $Words[2] -cmatch '\A[1-4]\z')
-            if (!$ok) { throw 'Use trio seatctx on|off|status|clear|integrity [seat].' }
+            # trio seatctx on|off|status|clear|integrity [seat]|fields [seat] [key ...]: the server's seat context (D047, docs/seat-context.md).
+            $ok = ($Words.Count -eq 2 -and $Words[1] -cin 'on', 'off', 'status', 'clear', 'integrity', 'fields') -or
+                ($Words.Count -eq 3 -and $Words[1] -ceq 'integrity' -and $Words[2] -cmatch '\A[1-4]\z') -or
+                ($Words.Count -ge 3 -and $Words[1] -ceq 'fields' -and @($Words | Select-Object -Skip 2 | Where-Object { $_ -cnotmatch '\A[A-Za-z0-9_.]{1,64}\z' }).Count -eq 0)
+            if (!$ok) { throw 'Use trio seatctx on|off|status|clear|integrity [seat]|fields [seat] [key ...].' }
             $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
             if (!$reply.ok) { throw "trio seatctx: $($reply.header) $($reply.rows -join '; ')" }
             return $reply
@@ -1077,14 +1078,21 @@ function Invoke-TrioAction([string[]]$Words) {
             return [ordered]@{ queued = ($Words -join ' '); result = $line }
         }
         'hurt' {
-            if ($Words.Count -ne 3 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotmatch '\A[1-9][0-9]{0,2}\z') { throw 'Use trio hurt <1|2> <amount 1-999>.' }
+            # trio hurt <1|2> <n> [<1|2> <n> ...]: stock Damage on each seat in order, all in one server step (P4).
+            $pairs = @($Words | Select-Object -Skip 1)
+            $ok = $pairs.Count -ge 2 -and $pairs.Count % 2 -eq 0 -and $pairs.Count -le 8
+            for ($i = 0; $ok -and $i -lt $pairs.Count; $i += 2) {
+                $ok = $pairs[$i] -cin '1', '2' -and $pairs[$i + 1] -cmatch '\A[1-9][0-9]{0,2}\z'
+            }
+            if (!$ok) { throw 'Use trio hurt <1|2> <amount 1-999> [<1|2> <amount> ...] (up to 4 hits in one step).' }
             $info = Get-TrioInfo
             $path = "$(Get-TrioProfile $info 'server')\dual-hurt-status.txt"
             $before = if (Test-Path -LiteralPath $path) { (Get-Item -LiteralPath $path).LastWriteTimeUtc } else { [DateTime]::MinValue }
-            Write-DualControl $info @("hurt $($Words[1]) $($Words[2])") 'server'
+            $line = "hurt $($pairs -join ' ')"
+            Write-DualControl $info @($line) 'server'
             $deadline = [DateTime]::UtcNow.AddSeconds(5)
             while ([DateTime]::UtcNow -lt $deadline -and !((Test-Path -LiteralPath $path) -and (Get-Item -LiteralPath $path).LastWriteTimeUtc -gt $before)) { Start-Sleep -Milliseconds 50 }
-            return [ordered]@{ queued = "hurt $($Words[1]) $($Words[2])"; result = Read-DualText $path }
+            return [ordered]@{ queued = $line; result = Read-DualText $path }
         }
         'latency' {
             # trio latency <1|2|all> <rttMs> [jitterMs]: each guest has its own relay.
@@ -1195,8 +1203,7 @@ function Invoke-TrioAction([string[]]$Words) {
         'isolation' { return Get-TrioIsolation (Get-TrioInfo) }
         'bots' {
             . "$PSScriptRoot/../bots/bots.ps1"
-            $env:H2T_BOTS_PACKAGE = 'trio'
-            try { return Invoke-BotsAction @($Words | Select-Object -Skip 1) } finally { $env:H2T_BOTS_PACKAGE = $null }
+            return Invoke-BotsAction @($Words | Select-Object -Skip 1)
         }
         'parity' {
             # Read-only: the per-seat comparison table (tools/trio/parity.py).
@@ -1227,7 +1234,7 @@ function Invoke-TrioAction([string[]]$Words) {
         default {
             return [ordered]@{ usage = 'trio run --owner <task> --expect <duration> [--wait s] [--reset safe|<cp>] --cmd "<command>" | status | attach | lock | lock extend --owner <task> --by <duration> | release --owner <task> | fingerprint | isolation | parity [out.md] | tile ' +
                 '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | reset [safe|<cp>] | reset new <map> [--preset <p>] [--set <path=value>]... | checkpoint save|forget|delete <name> | checkpoint list | state get|set|apply|dump ... | boss status|hp|phase|kill|spawns ... | screen status|close runclear | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2|Attack3|Rush|Use|Shout...] [aim <deg>] | input <1|2> script <x>,<y>,<A+B|0>,<s>[,<aim>]... | weapon <1|2> <Weapon> | trait <1|2> add <Trait> [Rarity] | trait <1|2> remove <Trait> ' +
-                '| god <1|2|all> on|off|lock | hurt <1|2> <n> | strike <1|2> <n> [special] | loot <LootName>|none | met <LootName> | godkeep on|off | hp <1|2> <n|max> | seatctx on|off|status|clear|integrity [seat] | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | net <1|2> [drop|pause <s>] | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
+                '| god <1|2|all> on|off|lock | hurt <1|2> <n> [<1|2> <n> ...] | strike <1|2> <n> [special] | loot <LootName>|none | met <LootName> | godkeep on|off | hp <1|2> <n|max> | seatctx on|off|status|clear|integrity [seat]|fields [seat] [key ...] | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | net <1|2> [drop|pause <s>] | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
         }
     }
 }
