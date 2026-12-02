@@ -1090,6 +1090,15 @@ function Invoke-TrioAction([string[]]$Words) {
             if (!$reply.ok) { throw "trio wallet: $($reply.header) $($reply.rows -join '; ')" }
             return $reply
         }
+        'perseat' {
+            # trio perseat savewithseats on|off | save | load (test package; phase 3 item 4: a live
+            # save -> load of the host world while seats are online, hack/seat_personal.lua Personal.saveWith).
+            $ok = ($Words.Count -eq 3 -and $Words[1] -ceq 'savewithseats' -and $Words[2] -cin 'on', 'off') -or ($Words.Count -eq 2 -and $Words[1] -cin 'save', 'load')
+            if (!$ok) { throw 'Use trio perseat savewithseats on|off | save | load.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 15000
+            if (!$reply.ok) { throw "trio perseat: $($reply.header) $($reply.rows -join '; ')" }
+            return $reply
+        }
         'gift' {
             # trio gift <seat> <npc> <resource> [amount] | gift status: a gift; a main story tier is a team event
             # (every online seat pays, records for every seat; perseat phase 2, hack/team_gift.lua; D064/D066).

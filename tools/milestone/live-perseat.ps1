@@ -199,6 +199,35 @@ try {
         Row 'buy ok' "$item not bought; seat1 $res=1 seat2 $res=2" "buy start 2 $item; buy confirm 1" ("$($st.rows); seat1 $res=$(Amount $w1 1 $res) seat2 $res=$(Amount $w1 2 $res); WorldUpgrades.$item=$($b1["GameState.WorldUpgrades.$item"]) Added=$($b1["GameState.WorldUpgradesAdded.$item"]); HUD [$($h[0].wallet)] / [$($h[1].wallet)]; puppets $p1/$p2") $ok
     }
 
+    if ($Only -contains 'save') {
+        # ---- save: save -> load of the host world while seats are online (phase 3 item 4; D058-4, D060-3) ----
+        Note "`n## save`npre: reset safe; wallet set 1 MetaCurrency 11, wallet set 2 MetaCurrency 22, state set --seat 2 GameState.PrimaryWeaponName=WeaponAxe; perseat savewithseats on; action: perseat save, then perseat load"
+        $null = Trio @('reset', 'safe')
+        $null = Trio @('wait', 'guests=F_Reprieve01', '--timeout', '60') -Soft
+        $null = Trio @('wallet', 'set', '1', 'MetaCurrency', '11'); $null = Trio @('wallet', 'set', '2', 'MetaCurrency', '22')
+        $null = Trio @('state', 'set', '--seat', '2', 'GameState.PrimaryWeaponName=WeaponAxe')
+        $w0 = Wait-Wallets { param($w) (Amount $w 1 'MetaCurrency') -eq 11 -and (Amount $w 2 'MetaCurrency') -eq 22 } 10
+        $null = Trio @('perseat', 'savewithseats', 'on')
+        $sv = Trio @('perseat', 'save')
+        $ns = Read-State @('GameState.H2TPersonal')
+        $null = Trio @('perseat', 'load')
+        # the load reloads the saved map; both guests follow, seats bind again
+        $null = Trio @('wait', 'guests=F_Reprieve01', '--timeout', '90') -Soft
+        $w1 = Wait-Wallets { param($w) $w[1] -and $w[2] -and $w.line -cmatch 'imported=[1-9]' } 60
+        $ns1 = Read-State @('GameState.H2TPersonal')
+        $wp = Trio @('state', 'get', '--seat', '2', 'GameState.PrimaryWeaponName')
+        $h = @((Guest-Line 1 'walletHud'), (Guest-Line 2 'walletHud'))
+        $null = Trio @('perseat', 'savewithseats', 'off')
+        $ok = @((Check ("$($sv.header)" -cmatch 'withSeats=1' -and "$($sv.header)" -cmatch 'reason=perseat') "save: written by the save guard with the seats online ($($sv.header))"),
+            (Check ($ns['GameState.H2TPersonal'] -ceq 'nil') "save: no namespace left in the live state after the save ($($ns['GameState.H2TPersonal']))"),
+            (Check ($w1.line -cmatch 'imported=[1-9]') "load: the players came back from the save ($($w1.line))"),
+            (Check ($w1[1].digest -ceq $w0[1].digest -and $w1[2].digest -ceq $w0[2].digest) "load: each seat's partition digest = before the save (seat1 $($w0[1].digest)/$($w1[1].digest), seat2 $($w0[2].digest)/$($w1[2].digest))"),
+            (Check ((Amount $w1 1 'MetaCurrency') -eq 11 -and (Amount $w1 2 'MetaCurrency') -eq 22) "load: wallets 11 / 22"),
+            (Check ("$($wp.values.'GameState.PrimaryWeaponName')" -ceq 'WeaponAxe') "load: seat 2's weapon choice ($($wp.values.'GameState.PrimaryWeaponName'))"),
+            (Check ($ns1['GameState.H2TPersonal'] -ceq 'nil') "load: the namespace is removed from the live state")) -notcontains $false
+        Row 'save' "seat1 MetaCurrency=11 digest=$($w0[1].digest); seat2 MetaCurrency=22 weapon=WeaponAxe digest=$($w0[2].digest)" 'perseat save (SaveCheckpoint via the save guard); perseat load (LoadCheckpoint)' ("$($sv.header); after load: seat1 digest=$($w1[1].digest) MetaCurrency=$(Amount $w1 1 'MetaCurrency'); seat2 digest=$($w1[2].digest) MetaCurrency=$(Amount $w1 2 'MetaCurrency') weapon=$($wp.values.'GameState.PrimaryWeaponName'); $($w1.line); HUD [$($h[0].wallet)] / [$($h[1].wallet)]") $ok
+    }
+
     if ($Drop) {
         # ---- drop: the boss material, one per seat (D058-3, needs p5use per-seat pickups) ------
         Note "`n## drop`npre: checkpoint $($g.cp), Hecate at her last stage, both wallets read; action: boss kill; then each seat takes its share"
