@@ -118,7 +118,11 @@ end
 -- DebugOnly "Append" requirement again, RoomDataI.lua:425-437; requirement
 -- evaluation fills in FunctionArgs defaults), so a room copy differs by what
 -- this process ran before it was copied.
-local IGNORE = { "%.ObjectId$", "Time$", "%.SessionId", "%.RunSeed", "^%.CurrentRun%.RoomHistory%.%d+%..*Requirements%." }
+-- Hero.AllLinkedWeaponsCache is a derived list the load rebuilds by walking a
+-- hash table with pairs: its order is the hash order (randomized per process
+-- in Lua 5.3, so an intermittent order-only difference), not state.
+local IGNORE = { "%.ObjectId$", "Time$", "%.SessionId", "%.RunSeed", "^%.CurrentRun%.RoomHistory%.%d+%..*Requirements%.",
+  "^%.CurrentRun%.Hero%.AllLinkedWeaponsCache%." }
 local function ignored(path)
   for _, p in ipairs(IGNORE) do if path:match(p) then return true end end
 end
