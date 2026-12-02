@@ -1,0 +1,214 @@
+-- The one place H2T hooks retail global functions (audit A X5).
+--
+-- Every retail global H2T hooks gets exactly one layer: a dispatcher that
+-- calls the hooks of that name in a fixed order and then the retail
+-- original. A hook is fn(nextFn, ...): it calls nextFn(...) to go on down the
+-- chain (or does not, to refuse the call). Hooks have an owner (one hook per
+-- owner and name) and an explicit priority: a lower priority is further out
+-- (called first); equal priorities are ordered by owner name. The order is
+-- therefore the same whatever order the modules registered in, and after
+-- any number of hot reloads.
+--
+-- State lives in a registry table the caller keeps across reloads (the Game
+-- instance on the authority, the gate state on a guest). The dispatcher
+-- installed in the global reads the chain from that table, so a reload that
+-- re-registers the hooks rebuilds the chain without stacking a layer.
+--
+--   Hooks.new()                         a registry
+--   Hooks.set(reg, g, name, owner, fn [, priority])
+--                                       add or replace owner's hook on name
+--                                       (installs the dispatcher once the
+--                                       global exists)
+--   Hooks.remove(reg, g, name, owner)   unhook; the last hook of a name puts
+--                                       the retail original back
+--   Hooks.sync(reg, g, owner, specs)    replace every hook of owner by specs
+--                                       ({ name, fn [, priority] } list)
+--   Hooks.ensure(reg, g)                wrap names whose global appeared or was
+--                                       redefined since (a script import)
+--   Hooks.uninstall(reg, g)             every original back, registry empty
+--   Hooks.original(reg, g, name)        the retail function under the chain
+--   Hooks.chain(reg, name)              owners in call order
+--   Hooks.depth(reg, g, name)           dispatcher layers on top of the
+--                                       original (1 when hooked, 0 when not)
+--   Hooks.lines(reg, g)                 status rows
+local Hooks = {}
+
+-- Default priorities by owner (lower = further out). The seat context is
+-- outermost on Damage: it decides whose hero the rest of the chain runs as
+-- (audit A F1); the snapshot recorder sees the health change the down rule
+-- produced; the down rule is innermost, next to retail.
+Hooks.PRIORITY = {
+  seatContext = 10,
+  saveGuard = 15,
+  viewGuard = 20,
+  roomSync = 30,
+  exitVote = 30,
+  reward = 40,
+  stockBoon = 40,
+  hubRoom = 40,
+  seatScope = 45,
+  guestSplash = 45,
+  worldView = 50,
+  seatDown = 90,
+  gate = 10,
+}
+local DEFAULT_PRIORITY = 60
+
+function Hooks.new()
+  return { chains = {}, dispatchers = setmetatable({}, { __mode = "k" }), n = { redefined = 0, restored = 0 } }
+end
+
+local function priorityOf(owner, priority)
+  return priority or Hooks.PRIORITY[owner] or DEFAULT_PRIORITY
+end
+
+-- The call chain of a name, from its sorted hooks down to the original.
+local function rebuild(chain)
+  local list = {}
+  for owner, hook in pairs(chain.hooks) do list[#list + 1] = { owner = owner, fn = hook.fn, priority = hook.priority } end
+  table.sort(list, function(a, b)
+    if a.priority ~= b.priority then return a.priority < b.priority end
+    return a.owner < b.owner
+  end)
+  local original = chain.original
+  local call = function(...) return original(...) end
+  for i = #list, 1, -1 do
+    local fn, nextFn = list[i].fn, call
+    call = function(...) return fn(nextFn, ...) end
+  end
+  chain.call, chain.order = call, list
+end
+
+local function dispatcherFor(reg, chain)
+  if not chain.dispatcher then
+    chain.dispatcher = function(...) return chain.call(...) end
+    reg.dispatchers[chain.dispatcher] = chain.name
+  end
+  return chain.dispatcher
+end
+
+-- Puts the dispatcher on the global when the global exists. A global that is
+-- not our dispatcher is the (new) original: a retail script defined or
+-- redefined it. Another registry's dispatcher is never taken as an original
+-- of ours twice: it would be a second layer.
+local function attach(reg, g, chain)
+  local current = g[chain.name]
+  local dispatcher = dispatcherFor(reg, chain)
+  if current == dispatcher then return true end
+  if type(current) ~= "function" then return false end
+  if chain.original and chain.original ~= current then reg.n.redefined = reg.n.redefined + 1 end
+  chain.original = current
+  rebuild(chain)
+  g[chain.name] = dispatcher
+  return true
+end
+
+local function chainOf(reg, name)
+  local chain = reg.chains[name]
+  if not chain then
+    chain = { name = name, hooks = {}, order = {} }
+    reg.chains[name] = chain
+  end
+  return chain
+end
+
+local function detach(reg, g, name)
+  local chain = reg.chains[name]
+  if not chain then return end
+  if chain.dispatcher and g[name] == chain.dispatcher then g[name] = chain.original end
+  -- A retained dispatcher (a coroutine, another mod's upvalue) still reaches retail.
+  local original = chain.original
+  chain.call = function(...) return original(...) end
+  if chain.dispatcher then reg.dispatchers[chain.dispatcher] = nil end
+  reg.chains[name] = nil
+  reg.n.restored = reg.n.restored + 1
+end
+
+function Hooks.set(reg, g, name, owner, fn, priority)
+  assert(type(name) == "string" and type(owner) == "string" and type(fn) == "function", "Hooks.set(name, owner, fn)")
+  local chain = chainOf(reg, name)
+  chain.hooks[owner] = { fn = fn, priority = priorityOf(owner, priority) }
+  if chain.original then rebuild(chain) end
+  return attach(reg, g, chain)
+end
+
+function Hooks.remove(reg, g, name, owner)
+  local chain = reg.chains[name]
+  if not chain or not chain.hooks[owner] then return end
+  chain.hooks[owner] = nil
+  if next(chain.hooks) == nil then return detach(reg, g, name) end
+  if chain.original then rebuild(chain) end
+end
+
+-- specs: { { name, fn [, priority] }, ... }. Names of owner not in specs are
+-- unhooked. Returns how many names are attached now.
+function Hooks.sync(reg, g, owner, specs)
+  local wanted = {}
+  for _, spec in ipairs(specs) do wanted[spec[1]] = spec end
+  for name, chain in pairs(reg.chains) do
+    if chain.hooks[owner] and not wanted[name] then Hooks.remove(reg, g, name, owner) end
+  end
+  local attached = 0
+  for name, spec in pairs(wanted) do
+    if Hooks.set(reg, g, name, owner, spec[2], spec[3]) then attached = attached + 1 end
+  end
+  return attached
+end
+
+function Hooks.ensure(reg, g)
+  for _, chain in pairs(reg.chains) do attach(reg, g, chain) end
+end
+
+function Hooks.uninstall(reg, g)
+  local names = {}
+  for name in pairs(reg.chains) do names[#names + 1] = name end
+  for _, name in ipairs(names) do detach(reg, g, name) end
+end
+
+function Hooks.original(reg, g, name)
+  local chain = reg.chains[name]
+  if chain and chain.original then return chain.original end
+  return g[name]
+end
+
+function Hooks.has(reg, name, owner)
+  local chain = reg.chains[name]
+  return chain ~= nil and chain.hooks[owner] ~= nil and chain.original ~= nil
+end
+
+function Hooks.chain(reg, name)
+  local chain = reg.chains[name]
+  local owners = {}
+  for _, hook in ipairs(chain and chain.order or {}) do owners[#owners + 1] = hook.owner end
+  return owners
+end
+
+-- Layers between the global and the retail original: our dispatcher counts
+-- one; an original that is itself a dispatcher of this registry would be a
+-- second (never, by construction; the test asserts it).
+function Hooks.depth(reg, g, name)
+  local fn, depth, seen = g[name], 0, {}
+  while type(fn) == "function" and reg.dispatchers[fn] and not seen[fn] do
+    seen[fn] = true
+    depth = depth + 1
+    local chain = reg.chains[reg.dispatchers[fn]]
+    fn = chain and chain.original
+  end
+  return depth
+end
+
+function Hooks.lines(reg, g)
+  local names = {}
+  for name in pairs(reg.chains) do names[#names + 1] = name end
+  table.sort(names)
+  local rows = {}
+  for _, name in ipairs(names) do
+    local chain = reg.chains[name]
+    rows[#rows + 1] = ("%s=%s%s"):format(name, table.concat(Hooks.chain(reg, name), ">"),
+      (chain.original and g[name] == chain.dispatcher) and "" or "(pending)")
+  end
+  return { ("hooks names=%d redefined=%d restored=%d %s"):format(#names, reg.n.redefined, reg.n.restored,
+    #rows > 0 and table.concat(rows, " ") or "none") }
+end
+
+return Hooks

@@ -78,6 +78,7 @@ MANIFEST: list[Test] = [
         "offline",
         [["{py}", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"]],
     ),
+    lua("hooks"),
     lua("boon_command"),
     lua("held_boons"),
     lua("hub_party", "room", label="lua/hub_party room"),
