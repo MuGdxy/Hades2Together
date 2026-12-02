@@ -5,7 +5,7 @@
 # layout), then runs the existing regressions and the hot reload check, each
 # recorded (D042):
 #   p2-live   tools/seatctx/p2-live.ps1    two seats claim different gods, carry, effects
-#   p2-down   tools/seatctx/p2-down.ps1    guest seat down in its own context, D026 next room
+#   down      tools/trio/live-down.ps1     down seats, night end, revival, offline (D026, D061-3, D080)
 #   netfix    tools/trio/live-netfix.ps1   reconnect and backlog (audit B #3/#4)
 #   hotreload tools/trio/live-hotreload.ps1  edited guest pipeline reloads, no restart
 # Every step resets to safe first; the lock is released at the end.
@@ -32,7 +32,7 @@ function Trio([string[]]$Words) {
 $steps = [ordered]@{
     # Child processes (clean exit codes); they take no lock themselves.
     'p2-live' = { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\tools\seatctx\p2-live.ps1" -Out "$Out\p2-live" -Label "$Owner-p2-live" | Out-Host }
-    'p2-down' = { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\tools\seatctx\p2-down.ps1" -Out "$Out\p2-down" -Label "$Owner-p2-down" | Out-Host }
+    'down' = { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\tools\trio\live-down.ps1" -Out "$Out\down" -Label "$Owner-down" | Out-Host }
     'netfix' = { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\tools\trio\live-netfix.ps1" -Out "$Out\netfix" -Label "$Owner-netfix" | Out-Host }
     # In this process: its trio reload --owner must come from the lock holder.
     'hotreload' = { & "$PSScriptRoot\live-hotreload.ps1" -Out "$Out\hotreload" -Owner $Owner -Expect $Expect -Label "$Owner-hotreload" | Out-Host }

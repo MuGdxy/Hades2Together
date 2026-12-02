@@ -1,5 +1,6 @@
--- Down seats (D026, hack/down.lua): their registry hooks and the alive check.
--- Part of the Game class (hack/game.lua).
+-- Down seats (D026, D061-3, D080; hack/down.lua): their registry hooks, the
+-- alive check and the readback. One rule for every seat. Part of the Game
+-- class (hack/game.lua).
 
 local HubRoom = import("hack/hub_room.lua")
 local Down = import("hack/down.lua")
@@ -20,10 +21,22 @@ function Game:HeroStands(room, hero)
   return ok and alive == true
 end
 
--- The down seat of `seat`'s hero, if any (status, readbacks).
+-- True when `seat`'s hero is held down in this night.
 function Game:SeatIsDown(seat)
   local hero = self:SeatHero(seat)
   return hero ~= nil and Down.active(self, rom.game, hero) ~= nil
+end
+
+-- The down seats, sorted (readbacks).
+function Game:DownSeats()
+  return Down.seats(self, rom.game)
+end
+
+-- down seats=<seat:standing|unbound|down|down+offline|offline|dead,...>
+-- inert=<seat:down|offline,...> downs=<n> revived=<n> lastRevived=<seat>
+-- ended=<seat>:<all-down|forced|retail>|none killHero=<n> killHeroAs=<seat>|none
+function Game:DownLine()
+  return Down.line(self, rom.game)
 end
 
 -- Registry hooks (owner "seatDown", Game:InstallHooks).
@@ -35,7 +48,8 @@ function Game:SeatDownHooks()
   return specs
 end
 
--- Retail Kill under every hook (the wipe after the last seat went down).
+-- Retail Kill under every hook (the night's end once every online seat is
+-- down, hack/down.lua).
 function Game:RetailKill(...)
   return Hooks.original(self:Hooks(), rom.game, "Kill")(...)
 end

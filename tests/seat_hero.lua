@@ -218,7 +218,7 @@ local check = Ctx.integrity(host, guest)
 eq(check.unexplained, 0, "integrity: no unexplained key difference")
 for _, row in ipairs(Ctx.integrityRows(host, guest)) do print("integrity " .. row) end
 local integrityReply = game:SeatContextCommand({ "seatctx", "integrity", "2" })
-assert(integrityReply:find("OK seatctx integrity\n  run room=F_Combat01 handlingDeath=false hub=none down=false representative=1\n  stock seat1 id=40000 hp=", 1, true)
+assert(integrityReply:find("OK seatctx integrity\n  run room=F_Combat01 handlingDeath=false hub=none down=none representative=1\n  down seats=1:standing,2:standing inert=none downs=0 revived=0 lastRevived=none ended=none killHero=0 killHeroAs=none\n  stock seat1 id=40000 hp=", 1, true)
   and integrityReply:find("\n  seat2 id=1000002 hp=", 1, true)
   and integrityReply:find("missing=0 extra=0 unexplained=0", 1, true), integrityReply)
 print(integrityReply)
@@ -412,25 +412,31 @@ print(("room 2: same table, HP=%d mana=%d, boons=%d, %s"):format(guest.Health, g
   lines:match("roomSetups:%d+")))
 
 ------------------------------------------------------------------------------
--- 7. D026: a seat down in the room it left comes back with 1 HP, boons kept.
-guest.Health, guest.IsDead = 0, true
-guest = arrive(3, 1000020, { hp = 1, maxHp = guest.MaxHealth })
-eq(guest, guestTable, "same table after going down")
-eq(guest.Health, 1, "1 HP in the next room")
-eq(guest.IsDead, nil, "no longer dead")
+-- 7. The seat's health lives on its run hero table: a rebind in the next
+-- room keeps it (no per-room health record; hack/down.lua brings a down seat
+-- back with 1 HP, tests/stock_seat_down.lua).
+guest.Health = 9
+guest = arrive(3, 1000020)
+eq(guest, guestTable, "same table in the next room")
+eq(guest.Health, 9, "health carried by the table")
 eq(#guest.Traits, 2, "boons kept")
 game:RefreshSeatContext()
 
 ------------------------------------------------------------------------------
--- 8. A guest killed in its own context is not taken for the primary: retail
--- Kill runs with the primary as CurrentRun.Hero (the unit dies, the run goes on).
+-- 8. Seat 2's lethal hit in its own context while seat 1 is alive: seat 2 is
+-- held down (D026, lead A-Q7), retail Kill does not run, seat 1 is untouched.
 local killedAs
 local probe = function(victim) killedAs = stock.CurrentRun.Hero end
 local Down = modules["hack/down.lua"]
+local hpBefore = host.Health
+guest.Health = 0
 Ctx.scoped(s, run, guest, function() Down.kill(game, stock, probe, guest, { Killed = true }) end)
-eq(killedAs, host, "retail Kill ran with the stock hero as CurrentRun.Hero")
+eq(killedAs, nil, "retail Kill did not run")
+eq(game:SeatIsDown(2), true, "seat 2 is down")
 eq(game:SeatIsDown(1), false, "seat 1 is not down")
-eq(stock.CurrentRun.Hero, host, "rest value after the guest's death")
+eq(host.Health, hpBefore, "seat 1 untouched")
+eq(guest.IsDead, nil, "seat 2's hero table stays")
+eq(stock.CurrentRun.Hero, host, "rest value after the seat's down")
 eq(table.concat(modules["hack/hooks.lua"].chain(game:Hooks(), "Kill"), ","), "seatDown", "Kill hooked once")
 
 ------------------------------------------------------------------------------
