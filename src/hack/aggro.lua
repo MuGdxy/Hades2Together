@@ -190,7 +190,7 @@ function Game:AggroActive(nextFn, ...)
     if rep and rep ~= hero and SeatContext.live(rep) then
       local st = self:AggroState()
       st.activeLive = (st.activeLive or 0) + 1
-      return SeatContext.scoped(s, run, rep, nextFn, ...)
+      return SeatContext.worldScoped(s, run, rep, nextFn, ...)
     end
   end
   return nextFn(...)

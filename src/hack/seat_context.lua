@@ -151,6 +151,12 @@ function Ctx.new(mode, representative)
     stock = nil, run = nil, rest = nil, stockSeat = nil, windowSeat = nil, rep = nil, repSeat = nil,
     seatOf = {}, idHero = {}, seats = {}, online = {},
     ctxOf = setmetatable({}, { __mode = "k" }),
+    -- World tasks (bossmp, combat-risk M3/M6): tasks with no seat subject (a
+    -- top-level start without a trigger subject, or started inside such a
+    -- task outside every subject scope). worldOf[co] = true; subjectIn[co]
+    -- the subject scopes open in that coroutine (a scope may stay open
+    -- across a wait), mainSubject those on the main thread.
+    worldOf = setmetatable({}, { __mode = "k" }), subjectIn = setmetatable({}, { __mode = "k" }), mainSubject = 0,
     notReady = {}, seatInfo = {}, frames = 0, mainScopes = 0, maxFrames = 0,
     n = {}, byHandler = {}, last = nil,
     -- P4: the per-seat world fields (hack/seat_fields.lua) that go with CurrentRun.Hero.
@@ -158,6 +164,24 @@ function Ctx.new(mode, representative)
     -- perseat: personal GameState/CurrentRun keys per player (hack/seat_personal.lua).
     personal = Personal.new(),
   }
+end
+
+-- Fields a state made by an older copy lacks (hot reload): bossmp's world tasks.
+function Ctx.adopt(s)
+  if s.worldOf == nil then s.worldOf = setmetatable({}, { __mode = "k" }) end
+  if s.subjectIn == nil then s.subjectIn = setmetatable({}, { __mode = "k" }) end
+  if s.mainSubject == nil then s.mainSubject = 0 end
+end
+
+-- Subject scopes open in the running coroutine (+by).
+local function subjectOpen(s, by)
+  local co, main = coroutine.running()
+  if co == nil or main then
+    s.mainSubject = (s.mainSubject or 0) + by
+  else
+    local n = (s.subjectIn[co] or 0) + by
+    s.subjectIn[co] = n > 0 and n or nil
+  end
 end
 
 function Ctx.active(s) return type(s) == "table" and s.mode == "on" and s.installed == true end
@@ -233,7 +257,7 @@ end
 -- f(...) with run.Hero = hero; the previous value is put back on every
 -- return and error path. Scopes nest. A wait inside a scope is safe: the
 -- task's context is remembered by onResume at the yield.
-function Ctx.scoped(s, run, hero, f, ...)
+local function scopedAs(s, run, hero, world, f, ...)
   local previous = run.Hero
   local main = inMain()
   -- The outermost scope remembers the rest value, so Ctx.stockHero answers
@@ -244,7 +268,9 @@ function Ctx.scoped(s, run, hero, f, ...)
   s.scopeDepth = (s.scopeDepth or 0) + 1
   if previous ~= hero then setHero(s, run, hero) end
   if main then s.mainScopes = s.mainScopes + 1 end
+  if not world then subjectOpen(s, 1) end
   local results = table.pack(pcall(f, ...))
+  if not world then subjectOpen(s, -1) end
   if main then s.mainScopes = s.mainScopes - 1 end
   s.scopeDepth = s.scopeDepth - 1
   if outermost then s.scopeRest, s.scopeRun = nil, nil end
@@ -256,6 +282,34 @@ function Ctx.scoped(s, run, hero, f, ...)
   if previous ~= hero then setHero(s, run, previous) end
   if not results[1] then fail(s, results[2], isGuest(s, hero)) end
   return table.unpack(results, 2, results.n)
+end
+
+-- f(...) with run.Hero = hero, a subject scope: the code inside (and the
+-- tasks it starts) runs for that seat.
+function Ctx.scoped(s, run, hero, f, ...) return scopedAs(s, run, hero, false, f, ...) end
+
+-- The same as a world scope: hero only stands for "no subject" (a class C
+-- guard runs as the representative or the retail unit's seat; a dead
+-- task's question asked as the live representative). Tasks started inside
+-- stay world tasks.
+function Ctx.worldScoped(s, run, hero, f, ...) return scopedAs(s, run, hero, true, f, ...) end
+
+-- A seat hero that is up for a task to follow: live and its seat online.
+local function up(s, hero)
+  if not live(hero) then return false end
+  local seat = s.seatOf[hero] or (hero == s.stock and s.stockSeat) or nil
+  return seat == nil or s.online[seat] == true
+end
+Ctx.up = up
+
+-- Is the running code a world task: no seat subject (bossmp, combat-risk
+-- M3/M6)? On the main thread: outside every subject scope. In a task: the
+-- task is a world task and no subject scope opened since it resumed.
+function Ctx.inWorld(s)
+  if type(s) ~= "table" or s.worldOf == nil then return false end
+  local co, main = coroutine.running()
+  if co == nil or main then return (s.mainSubject or 0) == 0 end
+  return s.worldOf[co] == true and s.subjectIn[co] == nil
 end
 
 -- Every task start and continuation while the mode is on.
@@ -276,6 +330,9 @@ function Ctx.onResume(s, g, original, fromDispatch, co, threads, func, ...)
     if subject then want = subject
     elseif nested then want = previous
     else want = representativeHero(s, run) end
+    -- A world task: no trigger subject, and started at the top level or
+    -- inside a world task outside every subject scope.
+    s.worldOf[co] = (not subject and (not nested or Ctx.inWorld(s))) or nil
     if want ~= previous then
       bump(s, fromDispatch and "dispatchSwitch" or "threadSwitch")
       if fromDispatch then
@@ -293,15 +350,21 @@ function Ctx.onResume(s, g, original, fromDispatch, co, threads, func, ...)
       bump(s, "staleContext") -- that seat's hero left (room change, new run)
       saved = nil
     end
-    -- An enemy AI task follows its target (Ctx.retask, P5): a target that is
-    -- no longer live (dead, down) hands the task to the live representative,
-    -- so retail's "cut on hero death" checks (StagedAI, IsAIActive) only fire
-    -- once every seat is down.
+    -- An enemy AI task follows its target (Ctx.retask, P5), and a world task
+    -- its representative (bossmp M6): a seat that is no longer up (dead,
+    -- down, offline) hands the task to the live representative, so retail's
+    -- "cut on hero death" checks (StagedAI, IsAIActive, a room thread's
+    -- CurrentRun.Hero.IsDead) only fire once every seat is down.
     local target = s.retasked and s.retasked[co]
-    if saved ~= nil and target == saved and not Ctx.live(saved) and s.rep and s.rep ~= saved and Ctx.live(s.rep) then
-      bump(s, "aiFollowLive")
+    local follows = (target ~= nil and target == saved) or s.worldOf[co] == true
+    if saved ~= nil and follows and not up(s, saved) and s.rep and s.rep ~= saved and up(s, s.rep) then
+      if target == saved then
+        bump(s, "aiFollowLive")
+        s.retasked[co] = s.rep
+      else
+        bump(s, "repFollowLive")
+      end
       saved = s.rep
-      s.retasked[co] = saved
     end
     want = saved or representativeHero(s, run)
     if want ~= previous then bump(s, isGuest(s, want) and "resumeToGuest" or "resumeToStock") end
@@ -330,6 +393,7 @@ function Ctx.onResume(s, g, original, fromDispatch, co, threads, func, ...)
   if run.Hero ~= previous then setHero(s, run, previous) end
   if not results[1] then
     s.ctxOf[co] = nil
+    s.worldOf[co] = nil
     fail(s, results[2], isGuest(s, want) or isGuest(s, at))
   end
   return table.unpack(results, 2, results.n)
@@ -348,7 +412,9 @@ function Ctx.retask(s, g, hero)
   s.retasked = s.retasked or setmetatable({}, { __mode = "k" })
   if run.Hero ~= hero then bump(s, "retask") end
   run.Hero = hero
-  s.retasked[coroutine.running()] = hero
+  local co = coroutine.running()
+  s.retasked[co] = hero
+  s.worldOf[co] = nil -- the task has a subject now (its target)
   return true
 end
 
@@ -366,7 +432,7 @@ local function guarded(s, g, key, hero, original, ...)
   local run = stockRun(g)
   if run and run == s.run and hero and run.Hero ~= hero then
     bump(s, key)
-    return Ctx.scoped(s, run, hero, original, ...)
+    return Ctx.worldScoped(s, run, hero, original, ...)
   end
   return original(...)
 end
@@ -912,8 +978,9 @@ function Ctx.repair(s, g)
   if not s.installed then return end
   if s.frames ~= 0 or s.mainScopes ~= 0 then
     bump(s, "openAtRefresh")
-    s.frames, s.mainScopes = 0, 0
+    s.frames, s.mainScopes, s.mainSubject = 0, 0, 0
   end
+  Ctx.adopt(s)
   local run = stockRun(g)
   if run and run == s.run and s.rest and run.Hero ~= s.rest and isSeatHero(s, run.Hero) then
     bump(s, "leak")
