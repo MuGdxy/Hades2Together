@@ -1,0 +1,508 @@
+"""Offline unit tests for H2T D094 Pure-Player Agent System (tools/player/)."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import struct
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+PLAYER_DIR = ROOT / "tools" / "player"
+if str(PLAYER_DIR) not in sys.path:
+    sys.path.insert(0, str(PLAYER_DIR))
+
+import agy_client  # noqa: E402
+import blackboard  # noqa: E402
+import cli  # noqa: E402
+import run_dual_brain as dual  # noqa: E402
+import voice_stream  # noqa: E402
+import window_capture  # noqa: E402
+
+
+def _make_tone_pcm(freq_hz: float, duration_sec: float, amp: int, sample_rate: int = 16000) -> bytes:
+    n = int(sample_rate * duration_sec)
+    samples = [int(amp * math.sin(2.0 * math.pi * freq_hz * i / sample_rate)) for i in range(n)]
+    return struct.pack(f"<{n}h", *samples)
+
+
+class TestBlackboard(unittest.TestCase):
+    def test_plan_stance_and_overhead_thought_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            bb = blackboard.Blackboard(Path(td) / "state")
+            p0 = bb.read_plan()
+            self.assertEqual(p0["combatTactic"]["stance"], "balanced")
+            self.assertEqual(p0["persona"], "gemini_community")
+
+            p1 = bb.write_plan(
+                {
+                    "combatTactic": {"stance": "dodge", "keepDistance": 240},
+                    "thought": "先拉开身位躲弹幕，稳住再反打~",
+                    "thoughtStance": "dodge_first",
+                },
+                source="slow-brain",
+            )
+            self.assertEqual(p1["combatTactic"]["stance"], "dodge_first")
+            self.assertEqual(p1["combatTactic"]["keepDistance"], 240)
+            self.assertEqual(p1["version"], 2)
+
+            guest_dir = Path(td) / "guest1"
+            res = blackboard.write_thought_file(guest_dir, "冲呀！这波直接火力全开~", stance="high_dps", ttl=15.0, thought_id=1001)
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["text"].startswith("(高输出)"))
+            raw = (guest_dir / "player-thought.txt").read_text(encoding="utf-8")
+            lines = raw.splitlines()
+            self.assertEqual(lines[0], "1001 high_dps 15.0")
+            self.assertIn("火力全开", lines[1])
+
+            res_clear = blackboard.write_thought_file(guest_dir, "", stance="clear", ttl=0.0, thought_id=1002)
+            self.assertEqual(res_clear["stance"], "clear")
+            self.assertEqual((guest_dir / "player-thought.txt").read_text(encoding="utf-8").splitlines()[0], "1002 clear 0.0")
+
+    def test_independent_cursors_and_concurrency(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            bb = blackboard.Blackboard(Path(td))
+            bb.push_event("combat_start", "开战")
+            bb.push_event("boon_modal", "祝福弹出", priority="critical")
+            e_slow = bb.read_events(consumer="slow", advance=True)
+            self.assertEqual(len(e_slow), 2)
+            self.assertEqual(len(bb.read_events(consumer="slow", advance=True)), 0)
+            # Fast consumer still sees both events independently
+            self.assertEqual(len(bb.read_events(consumer="fast", advance=True)), 2)
+
+            bb.append_voice_segment(Path(td) / "a.wav", -10.0, -18.0, 0.8)
+            self.assertEqual(len(bb.read_voice_segments(consumer="fast", advance=True)), 1)
+            self.assertEqual(len(bb.read_voice_segments(consumer="fast", advance=True)), 0)
+            self.assertEqual(len(bb.read_voice_segments(consumer="slow", advance=True)), 1)
+
+            errors: list[Exception] = []
+
+            def writer(idx: int) -> None:
+                try:
+                    for i in range(15):
+                        bb.write_plan({"combatTactic": {"stance": "high_dps" if i % 2 else "dodge_first"}}, source=f"w{idx}")
+                        bb.push_event("tick", f"{idx}-{i}")
+                except Exception as exc:
+                    errors.append(exc)
+
+            def reader() -> None:
+                try:
+                    for _ in range(25):
+                        p = bb.read_plan()
+                        self.assertIn(p["combatTactic"]["stance"], blackboard.VALID_STANCES)
+                        bb.read_events(limit=5)
+                except Exception as exc:
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=writer, args=(0,)), threading.Thread(target=writer, args=(1,)), threading.Thread(target=reader)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            self.assertEqual(errors, [])
+
+
+class TestVoiceStream(unittest.TestCase):
+    def test_dbfs_filtering_and_wav_roundtrip(self) -> None:
+        silence = _make_tone_pcm(440.0, 0.1, amp=4)     # ~ -78 dBFS
+        speech = _make_tone_pcm(440.0, 0.1, amp=12000)  # ~ -11.7 dBFS
+        s_rms, _ = voice_stream.pcm16_levels_db(silence)
+        v_rms, v_peak = voice_stream.pcm16_levels_db(speech)
+        self.assertLess(s_rms, -55.0)
+        self.assertGreater(v_rms, -20.0)
+        self.assertGreater(v_peak, -12.0)
+
+        with tempfile.TemporaryDirectory() as td:
+            bb = blackboard.Blackboard(Path(td) / "bb")
+            cfg = voice_stream.VoiceFilterConfig(
+                sample_rate=16000,
+                chunk_ms=100,
+                threshold_db=-35.0,
+                pre_roll_chunks=1,
+                hangover_chunks=2,
+                min_duration_sec=0.25,
+            )
+            seg = voice_stream.VoiceSegmenter(bb, config=cfg)
+
+            # 5 silent chunks -> all dropped, 0 segments saved
+            for _ in range(5):
+                self.assertIsNone(seg.feed(silence))
+            self.assertEqual(seg.segments_saved, 0)
+            self.assertEqual(seg.frames_dropped_silent, 5)
+
+            # 4 speech chunks + 2 silent hangover chunks -> flushes 1 WAV segment
+            for _ in range(4):
+                self.assertIsNone(seg.feed(speech))
+            self.assertIsNone(seg.feed(silence))
+            entry = seg.feed(silence)
+            self.assertIsNotNone(entry)
+            assert entry is not None
+            self.assertTrue(Path(entry["wavPath"]).is_file())
+            self.assertGreater(entry["rmsDb"], -35.0)
+            self.assertGreaterEqual(entry["durationSec"], 0.25)
+
+            # Verify WAV file round-trips via read_wav_chunks
+            sr, chunks = voice_stream.read_wav_chunks(Path(entry["wavPath"]), chunk_ms=100)
+            self.assertEqual(sr, 16000)
+            self.assertGreaterEqual(len(chunks), 3)
+
+
+class TestPurePlayerCliAndCapture(unittest.TestCase):
+    def test_relative_observation_and_anti_cheat_guard(self) -> None:
+        raw = {
+            "schema": 1,
+            "connection": "joined",
+            "seat": 1,
+            "tick": 120,
+            "room": {"name": "F_Combat01", "inst": 2, "encounterActive": True, "encounterDone": False, "exitsUnlocked": False},
+            "hero": {"seat": 1, "x": 100.0, "y": 200.0, "hp": 35, "maxHp": 50, "weapon": "WeaponStaffSwing", "alive": True},
+            "enemies": [
+                {"key": "e_far", "type": "Wretch", "x": 400.0, "y": 200.0, "hp": 60, "maxHp": 60, "alive": True},
+                {"key": "e_near", "type": "Brawler", "x": 100.0, "y": 100.0, "hp": 80, "maxHp": 80, "alive": True},
+                {"key": "e_dead", "type": "Wretch", "x": 110.0, "y": 200.0, "hp": 0, "maxHp": 60, "alive": False},
+            ],
+            "npcs": [{"key": "n1", "type": "NPC_Hecate_01", "x": 160.0, "y": 200.0, "interactable": True}],
+            "rewards": [{"key": "r1", "type": "ApolloUpgrade", "state": "present", "x": 100.0, "y": 320.0, "interactable": True}],
+            "doors": [{"key": "d1", "id": 555001, "type": "ErebusDoor", "state": "locked", "x": 600.0, "y": 200.0, "interactable": False}],
+            "modals": {},
+        }
+        view = cli.build_player_view(raw)
+        self.assertEqual(view["enemyCount"], 2)
+        self.assertEqual(view["enemies"][0]["key"], "e_near")
+        self.assertEqual(view["enemies"][0]["dist"], 100.0)
+        self.assertEqual(view["enemies"][0]["angleDeg"], 90.0)  # straight up (dy = -100)
+        self.assertEqual(view["enemies"][1]["key"], "e_far")
+        self.assertEqual(view["enemies"][1]["angleDeg"], 0.0)   # straight right (dx = +300)
+        self.assertAlmostEqual(view["hero"]["hpPct"], 0.7)
+        txt = cli.format_observe_text(view)
+        self.assertIn("F_Combat01", txt)
+        self.assertIn("Brawler", txt)
+        self.assertIn("ApolloUpgrade", txt)
+
+        for forbidden in ("god", "kill-all", "teleport", "reward-take", "state-set"):
+            with self.assertRaises(SystemExit):
+                cli._reject_cheat_if_any(["--seat", "1", forbidden])
+
+    def test_png_encoder_produces_valid_png(self) -> None:
+        rgb = bytes([255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255])  # 2x2
+        png = window_capture.encode_png_rgb(2, 2, rgb)
+        self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertIn(b"IHDR", png)
+        self.assertIn(b"IDAT", png)
+        self.assertTrue(png.endswith(b"IEND\xaeB`\x82"))
+
+
+class TestAgyClientAccountRouting(unittest.TestCase):
+    def test_gemini_dir_forwarding_and_json_extraction(self) -> None:
+        fake_dir = r"C:\accounts\personal\.gemini"
+        cmd, env = agy_client.build_acp_launch(
+            env_in={"AGENT_ANTIGRAVITY_GEMINI_DIR": fake_dir},
+            agy_bin="agy.exe",
+        )
+        self.assertEqual(cmd[:2], ["agy.exe", "acp"])
+        self.assertIn("--gemini-dir", cmd)
+        self.assertEqual(cmd[cmd.index("--gemini-dir") + 1], fake_dir)
+        self.assertIn("--app-data-dir", cmd)
+        self.assertEqual(cmd[cmd.index("--app-data-dir") + 1], "antigravity-cli")
+        self.assertEqual(env.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"), "1")
+
+        cmd_default, _ = agy_client.build_acp_launch(env_in={}, agy_bin="agy.exe")
+        self.assertNotIn("--gemini-dir", cmd_default)
+
+        p_env = agy_client.build_print_env({"AGENT_ANTIGRAVITY_GEMINI_DIR": fake_dir})
+        self.assertEqual(p_env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"], "1")
+        self.assertTrue(p_env["USERPROFILE"].endswith("personal"))
+
+        self.assertEqual(agy_client.extract_json_object('```json\n{"a": 1, "b": "ok"}\n```'), {"a": 1, "b": "ok"})
+        self.assertEqual(agy_client.extract_json_object('Sure! {"stance":"dodge_first"} thanks'), {"stance": "dodge_first"})
+
+
+class TestSlowBrainDecisionsAndPersona(unittest.TestCase):
+    def test_gemini_persona_and_boon_shop_door_decisions(self) -> None:
+        self.assertIn("Gemini 社区形象人设", dual.GEMINI_SLOW_SYSTEM_PROMPT)
+        self.assertIn("dodge_first", dual.GEMINI_SLOW_SYSTEM_PROMPT)
+        self.assertIn("high_dps", dual.GEMINI_SLOW_SYSTEM_PROMPT)
+        self.assertIn("boonDecision", dual.GEMINI_SLOW_SYSTEM_PROMPT)
+        self.assertIn("shopDecision", dual.GEMINI_SLOW_SYSTEM_PROMPT)
+        self.assertIn("doorDecision", dual.GEMINI_SLOW_SYSTEM_PROMPT)
+
+        with tempfile.TemporaryDirectory() as td:
+            bb = blackboard.Blackboard(Path(td))
+            # 1. Boon 3-choose-1 decision
+            boon_view = {
+                "room": {"name": "F_Combat01", "encounterActive": False, "encounterDone": True},
+                "hero": {"hp": 42, "maxHp": 50, "hpPct": 0.84, "weapon": "WeaponStaffSwing"},
+                "modals": {
+                    "boon": {
+                        "opportunity": "1/2/3",
+                        "loot": "ApolloUpgrade",
+                        "options": [
+                            {"index": 1, "name": "ApolloSprintBoon", "rarity": "Common"},
+                            {"index": 2, "name": "ApolloWeaponBoon", "rarity": "Epic"},
+                            {"index": 3, "name": "ApolloCastBoon", "rarity": "Rare"},
+                        ],
+                    }
+                },
+            }
+            updated = dual.apply_slow_decision(
+                bb,
+                {
+                    "thought": "史诗阿波罗主攻太香啦，星光钦点第2个！",
+                    "thoughtStance": "decision",
+                    "combatTactic": {"stance": "high_dps", "advice": "拿到史诗主攻后放心打满连招"},
+                    "boonDecision": {"opportunity": "1/2/3", "index": 2, "name": "ApolloWeaponBoon", "reason": "史诗主攻契合法杖"},
+                },
+                boon_view,
+                trigger="boon_modal",
+            )
+            self.assertEqual(updated["boonDecision"]["index"], 2)
+            self.assertEqual(updated["boonDecision"]["name"], "ApolloWeaponBoon")
+            self.assertTrue(updated["thought"].startswith("(星光决策)"))
+
+            # 2. Shop / Cauldron purchase decision (explicit D094 unit-test requirement)
+            shop_view = {
+                "room": {"name": "F_Shop01", "encounterActive": False, "encounterDone": True},
+                "hero": {"hp": 22, "maxHp": 50, "hpPct": 0.44, "weapon": "WeaponStaffSwing"},
+                "wallet": {"Money": 180},
+                "shopItems": [
+                    {"key": "s1", "id": 7001, "type": "RoomRewardHealDrop", "cost": 50, "dx": 80.0, "dy": 0.0, "dist": 80.0, "interactable": True},
+                    {"key": "s2", "id": 7002, "type": "ZeusUpgrade", "cost": 150, "dx": 180.0, "dy": 0.0, "dist": 180.0, "interactable": True},
+                ],
+                "modals": {},
+            }
+            prompt = dual.build_slow_prompt(shop_view, updated, trigger="shop_modal", events=[], voice_segments=[], shop_context={"items": shop_view["shopItems"], "gold": 180})
+            self.assertIn("shopDecision", prompt)
+            self.assertIn("RoomRewardHealDrop", prompt)
+            shop_plan = dual.apply_slow_decision(
+                bb,
+                {
+                    "thought": "血量有点告急，先买回血再囤宙斯祝福，稳稳哒~",
+                    "thoughtStance": "decision",
+                    "combatTactic": {"stance": "dodge_first"},
+                    "shopDecision": {"action": "buy", "index": 1, "item": "RoomRewardHealDrop", "cost": 50, "reason": "半血优先回血保续航"},
+                },
+                shop_view,
+                trigger="shop_modal",
+            )
+            self.assertEqual(shop_plan["shopDecision"]["action"], "buy")
+            self.assertEqual(shop_plan["shopDecision"]["item"], "RoomRewardHealDrop")
+            # Motor actuator executes shop purchase via pure-player Use when standing next to chosen item
+            ms = dual.MotorState()
+            step = dual.compute_motor_step(shop_view, shop_plan, {"intent": "buy_shop"}, ms, now=10.0)
+            self.assertEqual(step["type"], "pad")
+            self.assertEqual(step["buttons"], cli.BUTTON_BITS["use"])
+            self.assertEqual(step["reason"], "buy_shop_item")
+
+            # 3. Door decision
+            door_view = {
+                "room": {"name": "F_Combat01", "encounterActive": False, "encounterDone": True, "exitsUnlocked": True},
+                "hero": {"hp": 45, "maxHp": 50, "hpPct": 0.9, "alive": True},
+                "doors": [{"key": "d1", "id": 557401, "type": "ErebusDoor", "state": "unlocked", "interactable": True, "dx": 200, "dy": 0, "dist": 200}],
+                "modals": {},
+            }
+            door_plan = dual.apply_slow_decision(
+                bb,
+                {
+                    "thought": "左边这扇门通往祝福房，走起！",
+                    "thoughtStance": "decision",
+                    "combatTactic": {"stance": "balanced"},
+                    "doorDecision": {"doorId": 557401, "reason": "优先拿祝福强化构筑"},
+                },
+                door_view,
+                trigger="room_clear",
+            )
+            step_door = dual.compute_motor_step(door_view, door_plan, {"intent": "vote_door"}, dual.MotorState(), now=12.0)
+            self.assertEqual(step_door["type"], "door_vote")
+            self.assertEqual(step_door["doorId"], 557401)
+
+
+class TestFastBrainStanceAndEndToEndLoop(unittest.TestCase):
+    def test_stance_changes_combat_behavior(self) -> None:
+        base_view = {
+            "hero": {"hp": 40, "maxHp": 50, "hpPct": 0.8, "alive": True, "facing": 0.0},
+            "enemies": [{"key": "e1", "type": "Wretch", "dx": 175.0, "dy": 0.0, "dist": 175.0, "angleDeg": 0.0, "alive": True}],
+            "hostileProjectiles": [],
+            "modals": {},
+        }
+        plan_dodge = {"combatTactic": {"stance": "dodge_first", "keepDistance": 290, "useDash": True, "useCast": False, "useSpecial": True}}
+        plan_dps = {"combatTactic": {"stance": "high_dps", "keepDistance": 185, "useDash": True, "useCast": False, "useSpecial": False}}
+
+        step_dodge = dual.compute_motor_step(base_view, plan_dodge, {"intent": "kite_dodge"}, dual.MotorState(), now=5.0)
+        self.assertEqual(step_dodge["buttons"], cli.BUTTON_BITS["dash"])
+        self.assertEqual(step_dodge["reason"], "dash_dodge_first")
+        self.assertLess(step_dodge["moveX"], 0.0)  # dashes AWAY from close enemy
+
+        step_dps = dual.compute_motor_step(base_view, plan_dps, {"intent": "burst_combo"}, dual.MotorState(), now=5.0)
+        self.assertEqual(step_dps["buttons"], cli.BUTTON_BITS["primary"])
+        self.assertEqual(step_dps["reason"], "attack_high_dps")
+        self.assertGreater(step_dps["moveX"], 0.0)  # leans IN toward enemy
+
+    def test_dual_brain_runner_full_combat_reward_boon_flow(self) -> None:
+        class MockFastBrain:
+            model_id = "mock-hydrogen-low"
+
+            def ask_json(self, prompt_text: str, image_path: Any = None) -> dict[str, Any]:
+                return {
+                    "ok": True,
+                    "latencyMs": 12.0,
+                    "data": {"intent": "engage", "attackKind": "combo", "strafeSign": 1, "reason": "ok"},
+                }
+
+            def close(self) -> None:
+                pass
+
+        class MockSlowBrain:
+            model_id = "mock-neon-high"
+
+            def __init__(self) -> None:
+                self.n = 0
+
+            def ask_json(self, prompt_text: str, image_path: Any = None) -> dict[str, Any]:
+                self.n += 1
+                if "boon_modal" in prompt_text:
+                    return {
+                        "ok": True,
+                        "latencyMs": 20.0,
+                        "data": {
+                            "thought": "史诗阿波罗主攻太帅啦，马上选第2个！",
+                            "thoughtStance": "decision",
+                            "combatTactic": {"stance": "high_dps"},
+                            "boonDecision": {"opportunity": "1/10/20", "index": 2, "name": "ApolloWeaponBoon", "reason": "史诗主攻"},
+                        },
+                    }
+                return {
+                    "ok": True,
+                    "latencyMs": 18.0,
+                    "data": {
+                        "thought": "先拉开距离稳一手，看准破绽再冲~",
+                        "thoughtStance": "dodge_first",
+                        "combatTactic": {"stance": "dodge_first", "keepDistance": 235},
+                    },
+                }
+
+            def close(self) -> None:
+                pass
+
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "guest1"
+            prof.mkdir(parents=True, exist_ok=True)
+            state_dir = Path(td) / "state"
+            client = cli.PlayerSeatClient(seat=1, profile_dir=prof, state_dir=state_dir)
+
+            phase = {"stage": "combat", "attacks": 0}
+
+            def write_obs() -> None:
+                if phase["stage"] == "combat":
+                    obs = {
+                        "schema": 1, "connection": "joined", "seat": 1, "tick": 10,
+                        "room": {"name": "F_Combat01", "inst": 1, "encounterActive": True, "encounterDone": False},
+                        "hero": {"seat": 1, "x": 100, "y": 100, "hp": 45, "maxHp": 50, "alive": True},
+                        "enemies": [{"key": "e1", "type": "Wretch", "x": 220, "y": 100, "hp": 40, "maxHp": 40, "alive": True}],
+                        "rewards": [], "doors": [], "modals": {},
+                    }
+                elif phase["stage"] == "reward":
+                    obs = {
+                        "schema": 1, "connection": "joined", "seat": 1, "tick": 20,
+                        "room": {"name": "F_Combat01", "inst": 1, "encounterActive": False, "encounterDone": True},
+                        "hero": {"seat": 1, "x": 100, "y": 100, "hp": 45, "maxHp": 50, "alive": True},
+                        "enemies": [],
+                        "rewards": [{"key": "r1", "type": "ApolloUpgrade", "state": "present", "x": 150, "y": 100, "interactable": True}],
+                        "doors": [], "modals": {},
+                    }
+                elif phase["stage"] == "boon":
+                    obs = {
+                        "schema": 1, "connection": "joined", "seat": 1, "tick": 30,
+                        "room": {"name": "F_Combat01", "inst": 1, "encounterActive": False, "encounterDone": True},
+                        "hero": {"seat": 1, "x": 150, "y": 100, "hp": 45, "maxHp": 50, "alive": True},
+                        "enemies": [], "rewards": [], "doors": [],
+                        "modals": {
+                            "boon": {
+                                "opportunity": "1/10/20",
+                                "loot": "ApolloUpgrade",
+                                "options": [
+                                    {"index": 1, "name": "ApolloCastBoon", "rarity": "Common"},
+                                    {"index": 2, "name": "ApolloWeaponBoon", "rarity": "Epic"},
+                                ],
+                            }
+                        },
+                    }
+                else:
+                    obs = {
+                        "schema": 1, "connection": "joined", "seat": 1, "tick": 40,
+                        "room": {"name": "F_Combat01", "inst": 1, "encounterActive": False, "encounterDone": True},
+                        "hero": {"seat": 1, "x": 150, "y": 100, "hp": 45, "maxHp": 50, "alive": True},
+                        "enemies": [], "rewards": [], "doors": [],
+                        "modals": {"lastGrant": {"seq": 1, "loot": "ApolloUpgrade", "name": "ApolloWeaponBoon"}},
+                    }
+                (prof / "player-observe.json").write_text(json.dumps(obs), encoding="utf-8")
+
+            # Intercept send_pad & boon_choose to advance simulated game state
+            orig_pad = client.send_pad
+
+            def sim_pad(mx: float, my: float, buttons: int = 0, seconds: float = 0.35, aim_deg: Any = None) -> dict[str, Any]:
+                res = orig_pad(mx, my, buttons=buttons, seconds=seconds, aim_deg=aim_deg)
+                if phase["stage"] == "combat":
+                    phase["attacks"] += 1
+                    if phase["attacks"] >= 3:
+                        phase["stage"] = "reward"
+                        write_obs()
+                elif phase["stage"] == "reward" and (buttons & cli.BUTTON_BITS["use"]):
+                    phase["stage"] = "boon"
+                    write_obs()
+                return res
+
+            def sim_boon(choice: Any, opportunity: Any = None, timeout: float = 3.0) -> dict[str, Any]:
+                self.assertEqual(int(choice), 2)
+                phase["stage"] = "granted"
+                write_obs()
+                return {"ok": True, "reply": "1 ok"}
+
+            client.send_pad = sim_pad  # type: ignore[method-assign]
+            client.boon_choose = sim_boon  # type: ignore[method-assign]
+            write_obs()
+
+            runner = dual.DualBrainRunner(
+                client=client,
+                fast_brain=MockFastBrain(),
+                slow_brain=MockSlowBrain(),
+                goal="clear_and_boon",
+                max_seconds=12.0,
+                slow_interval=1.0,
+                fast_interval=0.4,
+                boon_display_pause=0.1,
+                enable_voice=False,
+            )
+            summary = runner.run()
+            self.assertTrue(summary["goalAchieved"], summary)
+            self.assertTrue(summary["roomCleared"])
+            self.assertTrue(summary["rewardInteracted"])
+            self.assertTrue(summary["boonModalSeen"])
+            self.assertTrue(summary["boonChosen"])
+            self.assertEqual(summary["boonGranted"]["name"], "ApolloWeaponBoon")
+            self.assertIn("dodge_first", summary["stancesObserved"])
+            self.assertGreaterEqual(len(summary["thoughtsShown"]), 3)
+            self.assertTrue((prof / "player-thought.txt").is_file())
+
+
+class TestGuestProbeIntegrity(unittest.TestCase):
+    def test_guest_probe_lua_exports_observe_and_overhead_thought_no_bom(self) -> None:
+        probe_path = ROOT / "tools" / "dual" / "guest-probe.lua"
+        raw = probe_path.read_bytes()
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), "guest-probe.lua must not have UTF-8 BOM")
+        text = raw.decode("utf-8")
+        self.assertIn("player-observe.json", text)
+        self.assertIn("player-thought.txt", text)
+        self.assertIn("Combat_UI_World", text)
+        self.assertIn("CreateTextBox", text)
+        self.assertIn("OutlineThickness", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -826,11 +826,501 @@ do
       else
         ok, why = nil, "unknown click target"
       end
+    elseif verb == "cutscene" and words[3] == "skip" then
+      if type(self.client.cutsceneSkip) == "function" then
+        ok, why = self.client:cutsceneSkip()
+      elseif type(self.client.cutscene) == "function" then
+        ok, why = self.client:cutscene("skip")
+      else
+        ok, why = nil, "cutscene_skip_unavailable"
+      end
     else
       ok, why = nil, "unknown guestui verb"
     end
     reply((ok and "ok" or "err") .. (" seat=%s verb=%s"):format(tostring(self.seat), tostring(verb))
       .. (ok and "" or (" reason=" .. tostring(why):gsub("%s", "_"))))
+  end
+end
+-- Pure-player read-only observation exporter (D094, tools/player/):
+-- Reads ONLY this guest seat's own synced view/own/client state (never peeks
+-- authority-only fields, never mutates gameplay/persistence/platform state, D040).
+-- Writes <USERPROFILE>\Hades2Together\player-observe.json every 0.1 s.
+do
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local obsStep = Play.step
+
+  local function isFinite(v)
+    return type(v) == "number" and v == v and v > -math.huge and v < math.huge
+  end
+
+  local function jsonEscape(s)
+    return (tostring(s):gsub('[\\"%c]', function(c)
+      local b = c:byte()
+      if c == '\\' then return '\\\\'
+      elseif c == '"' then return '\\"'
+      elseif b == 8 then return '\\b'
+      elseif b == 12 then return '\\f'
+      elseif b == 10 then return '\\n'
+      elseif b == 13 then return '\\r'
+      elseif b == 9 then return '\\t'
+      else return ("\\u%04x"):format(b) end
+    end))
+  end
+
+  local function isArray(t)
+    local n = #t
+    local count = 0
+    for k in pairs(t) do
+      if type(k) ~= "number" or k < 1 or k > n or k % 1 ~= 0 then return false end
+      count = count + 1
+    end
+    return count == n
+  end
+
+  local function encodeJson(v, depth)
+    depth = depth or 0
+    if depth > 10 then return "null" end
+    local tv = type(v)
+    if v == nil then return "null"
+    elseif tv == "boolean" then return v and "true" or "false"
+    elseif tv == "number" then
+      if not isFinite(v) then return "null" end
+      if v % 1 == 0 and math.abs(v) < 9007199254740992 then
+        return ("%.0f"):format(v)
+      end
+      return ("%.3f"):format(v)
+    elseif tv == "string" then
+      return '"' .. jsonEscape(v) .. '"'
+    elseif tv == "table" then
+      if v._jsonEmptyArray then return "[]" end
+      if v._jsonEmptyObject then return "{}" end
+      if isArray(v) and #v > 0 then
+        local out = {}
+        for i = 1, #v do out[i] = encodeJson(v[i], depth + 1) end
+        return "[" .. table.concat(out, ",") .. "]"
+      end
+      local keys = {}
+      for k in pairs(v) do
+        if type(k) == "string" or type(k) == "number" then keys[#keys + 1] = k end
+      end
+      if #keys == 0 then return "{}" end
+      table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+      local out = {}
+      for _, k in ipairs(keys) do
+        out[#out + 1] = '"' .. jsonEscape(tostring(k)) .. '":' .. encodeJson(v[k], depth + 1)
+      end
+      return "{" .. table.concat(out, ",") .. "}"
+    end
+    return "null"
+  end
+
+  local function arr(t)
+    if #t == 0 then return { _jsonEmptyArray = true } end
+    return t
+  end
+
+  local function buildObserve(play, now)
+    local view = type(play.view) == "table" and play.view or {}
+    local own = type(play.own) == "table" and play.own or {}
+    local snaps = type(view.snaps) == "table" and view.snaps or {}
+    local snap = snaps[#snaps]
+    local seat = play.seat
+    local room = type(snap) == "table" and type(snap.room) == "table" and snap.room or nil
+    local hud = type(snap) == "table" and type(snap.hud) == "table" and seat and snap.hud[seat] or nil
+    if type(hud) ~= "table" then hud = nil end
+
+    local bossById = {}
+    local bossBars = {}
+    if room and type(room.boss) == "table" then
+      for _, b in ipairs(room.boss) do
+        if type(b) == "table" then
+          if type(b.id) == "number" then bossById[b.id] = b end
+          bossBars[#bossBars + 1] = {
+            id = b.id, name = b.name, hp = b.hp, maxHp = b.mhp,
+            armor = b.arm or 0, maxArmor = b.marm or 0,
+            shields = b.sh or 0, stage = b.st, stages = b.sts,
+            phase = b.ph, phases = b.phs, group = b.grp == true,
+            invulnerable = b.inv == true,
+          }
+        end
+      end
+    end
+
+    local heroEnt, heroKey = nil, nil
+    local allies, enemies, npcs, rewards, doors, shopItems, breakables, projectiles = {}, {}, {}, {}, {}, {}, {}, {}
+    local ents = type(snap) == "table" and type(snap.ents) == "table" and snap.ents or {}
+    for _, e in ipairs(ents) do
+      if type(e) == "table" then
+        if e.c == "hero" and e.s == seat then
+          heroEnt, heroKey = e, e.k
+        end
+      end
+    end
+
+    for _, e in ipairs(ents) do
+      if type(e) == "table" then
+        if e.c == "hero" and e.s ~= seat then
+          local ahud = type(snap.hud) == "table" and e.s and snap.hud[e.s] or nil
+          if type(ahud) ~= "table" then ahud = nil end
+          allies[#allies + 1] = {
+            seat = e.s, key = e.k, id = e.id, x = e.x, y = e.y, facing = e.a,
+            hp = ahud and ahud.hp or e.hp, maxHp = ahud and ahud.mhp or e.mhp,
+            alive = (e.al ~= false) and not (ahud and type(ahud.hp) == "number" and ahud.hp <= 0),
+          }
+        elseif e.c == "unit" then
+          local isEnemy = (type(e.hp) == "number" or type(e.mhp) == "number")
+          if isEnemy then
+            local bar = type(e.id) == "number" and bossById[e.id] or nil
+            local alive = (e.al ~= false) and (type(e.hp) ~= "number" or e.hp > 0)
+            enemies[#enemies + 1] = {
+              key = e.k, id = e.id, type = e.n or "Unknown",
+              x = e.x, y = e.y, vx = e.vx or 0, vy = e.vy or 0, facing = e.a,
+              hp = e.hp, maxHp = e.mhp,
+              armor = bar and bar.arm or 0, maxArmor = bar and bar.marm or 0,
+              shields = bar and bar.sh or 0, invulnerable = bar and bar.inv == true or false,
+              alive = alive,
+              act = type(e.act) == "table" and { weapon = e.act.w, phase = e.act.ph, t0 = e.act.t0 } or nil,
+            }
+          else
+            npcs[#npcs + 1] = {
+              key = e.k, id = e.id, type = e.n or "NPC",
+              x = e.x, y = e.y, facing = e.a, interactable = true,
+            }
+          end
+        elseif e.c == "obj" then
+          if e.sub == "door" then
+            doors[#doors + 1] = {
+              key = e.k, id = e.id, type = e.n or "Door", sub = e.sub,
+              state = e.st, x = e.x, y = e.y, interactable = (e.st == "unlocked"),
+            }
+          elseif e.sub == "loot" or e.sub == "pickup" then
+            rewards[#rewards + 1] = {
+              key = e.k, id = e.id, type = e.n or e.sub, sub = e.sub,
+              state = e.st, x = e.x, y = e.y, interactable = (e.st == "present"),
+            }
+          elseif e.sub == "breakable" and e.st == "intact" then
+            breakables[#breakables + 1] = {
+              key = e.k, id = e.id, type = e.n or "Breakable",
+              state = e.st, x = e.x, y = e.y, interactable = false,
+            }
+          elseif e.sub == "shop" or e.sub == "well" or e.sub == "fountain" or e.st == "available" then
+            shopItems[#shopItems + 1] = {
+              key = e.k, id = e.id, type = e.n or e.sub or "Interactable", sub = e.sub,
+              state = e.st, x = e.x, y = e.y, interactable = (e.st == "present" or e.st == "unlocked" or e.st == "available"),
+            }
+          end
+        elseif e.c == "proj" then
+          projectiles[#projectiles + 1] = {
+            key = e.k, type = e.n or "Projectile", owner = e.o,
+            hostile = (heroKey == nil or e.o ~= heroKey),
+            x = e.x, y = e.y, angle = e.a, speed = e.spd, range = e.rng,
+          }
+        end
+      end
+    end
+
+    local traits = {}
+    local weapon = nil
+    local cfg = type(view.ownConfig) == "table" and type(view.ownConfig.cfg) == "table" and view.ownConfig.cfg or nil
+    if cfg then
+      weapon = cfg.w
+      for _, tr in ipairs(type(cfg.tr) == "table" and cfg.tr or {}) do
+        if type(tr) == "table" and type(tr.n) == "string" then
+          traits[#traits + 1] = { name = tr.n, rarity = tr.r, level = tr.l }
+        end
+      end
+    end
+
+    local wallet = {}
+    local wal = type(view.ownWallet) == "table" and view.ownWallet or nil
+    local resMap = wal and (type(wal.resources) == "table" and wal.resources or (type(wal.r) == "table" and wal.r)) or nil
+    if type(resMap) == "table" then
+      for k, v in pairs(resMap) do
+        if type(k) == "string" and isFinite(v) then wallet[k] = v end
+      end
+    end
+
+    local function displayNameOf(key)
+      if type(key) ~= "string" or key == "" then return nil end
+      local g = type(rom) == "table" and rom.game or nil
+      if type(g) == "table" and type(g.GetDisplayName) == "function" then
+        local ok, txt = pcall(g.GetDisplayName, { Text = key })
+        if ok and type(txt) == "string" and txt ~= "" and txt ~= key then return txt end
+      end
+      return nil
+    end
+
+    local boonModal = nil
+    if type(view.ownBoon) == "table" and type(view.ownBoon.opts) == "table" and #view.ownBoon.opts > 0 then
+      local opts = {}
+      for i, o in ipairs(view.ownBoon.opts) do
+        opts[#opts + 1] = {
+          index = i, name = o.n, displayName = displayNameOf(o.n),
+          rarity = o.r or "Common", level = o.l or 1, replaces = o.rep,
+        }
+      end
+      boonModal = {
+        opportunity = view.ownBoon.op,
+        loot = view.ownBoon.loot,
+        lootDisplayName = displayNameOf(view.ownBoon.loot),
+        stack = view.ownBoon.stack == true,
+        options = arr(opts),
+      }
+    end
+
+    local lastGrant = nil
+    if type(view.ownGrant) == "table" then
+      lastGrant = { seq = view.ownGrant.seq, loot = view.ownGrant.loot, name = view.ownGrant.n }
+    end
+
+    local dlgModal = nil
+    if room and type(room.dlg) == "table" then
+      dlgModal = { shared = true, data = room.dlg }
+    elseif type(view.talkLocal) == "table" and view.talkLocal.active then
+      dlgModal = { shared = false, active = true }
+    end
+
+    local exitModal = room and type(room.exit) == "table" and room.exit or nil
+    local clearModal = room and type(room.clear) == "table" and room.clear or nil
+    local cutsceneLock = (hud and hud.blk == "cutscene") or (room and (room.fb ~= nil or room.cr ~= nil or room.cut ~= nil or room.cs ~= nil)) or false
+
+    local heroObj = nil
+    if heroEnt or hud then
+      local hp = hud and hud.hp or (heroEnt and heroEnt.hp) or nil
+      local mhp = hud and hud.mhp or (heroEnt and heroEnt.mhp) or nil
+      heroObj = {
+        seat = seat,
+        key = heroKey,
+        id = heroEnt and heroEnt.id or nil,
+        x = heroEnt and heroEnt.x or own.authX or own.localX,
+        y = heroEnt and heroEnt.y or own.authY or own.localY,
+        localX = own.localX,
+        localY = own.localY,
+        facing = heroEnt and heroEnt.a or own.authA,
+        hp = hp, maxHp = mhp,
+        mana = hud and hud.mp or 0, maxMana = hud and hud.mmp or 0,
+        weapon = weapon,
+        traits = arr(traits),
+        alive = not (type(hp) == "number" and hp <= 0) and (not heroEnt or heroEnt.al ~= false),
+        blocked = hud and hud.blk or nil,
+        blockMoveOnly = hud and hud.bmv == true or false,
+        act = heroEnt and type(heroEnt.act) == "table" and { weapon = heroEnt.act.w, phase = heroEnt.act.ph, t0 = heroEnt.act.t0 } or nil,
+      }
+    end
+
+    local encounterActive = room and room.combat == true or false
+    local encounterDone = room and room.combat == false or false
+
+    return {
+      schema = 1,
+      ts = now,
+      connection = tostring(play.connection or "none"),
+      seat = seat,
+      tick = snap and snap.tick or nil,
+      time = snap and snap.time or nil,
+      room = room and {
+        name = room.name,
+        inst = room.inst,
+        encounterActive = encounterActive,
+        encounterDone = encounterDone,
+        exitsUnlocked = room.exits == true,
+        hubLocal = room.mode == "local",
+        sync = room.sync,
+        timeScale = room.tm or 1,
+      } or nil,
+      hero = heroObj,
+      wallet = next(wallet) ~= nil and wallet or { _jsonEmptyObject = true },
+      allies = arr(allies),
+      enemies = arr(enemies),
+      npcs = arr(npcs),
+      rewards = arr(rewards),
+      doors = arr(doors),
+      shopItems = arr(shopItems),
+      breakables = arr(breakables),
+      projectiles = arr(projectiles),
+      bossBars = arr(bossBars),
+      thought = type(play.playerThought) == "table" and {
+        id = play.playerThought.id,
+        stance = play.playerThought.stance,
+        text = play.playerThought.text,
+        active = play.playerThought.active == true,
+        obstacleId = play.playerThought.obstacleId,
+      } or nil,
+      modals = {
+        boon = boonModal,
+        lastGrant = lastGrant,
+        dialogue = dlgModal,
+        exitVote = exitModal,
+        runClear = clearModal,
+        cutsceneLock = cutsceneLock,
+      },
+    }
+  end
+
+  function Play:step(game, menuOpen)
+    obsStep(self, game, menuOpen)
+    local now = self.socket.gettime()
+    if now < (self.playerObsNext or 0) then return end
+    self.playerObsNext = now + 0.1
+    local ok, payload = pcall(buildObserve, self, now)
+    if not ok or type(payload) ~= "table" then return end
+    local okEnc, jsonStr = pcall(encodeJson, payload, 0)
+    if not okEnc or type(jsonStr) ~= "string" then return end
+    local file = io.open(root .. "player-observe.json", "wb")
+    if file then
+      file:write(jsonStr, "\n")
+      file:close()
+    end
+  end
+end
+-- Pure-local overhead thought & combat-stance display on ownHero (D094):
+-- Reads <USERPROFILE>\Hades2Together\player-thought.txt every 0.1 s:
+--   Line 1: <id> <stance> <ttlSeconds>   (stance: dodge_first|high_dps|balanced|decision|clear)
+--   Line 2: <UTF-8 short Chinese thought text>
+-- Renders a native Combat_UI_World CreateTextBox attached above ownHero's
+-- nameplate/arrow (OffsetY = -215, black outline for crisp OBS readability).
+-- Strictly local visual only: zero gameplay/persistence/platform mutation (D040).
+do
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local thoughtStep = Play.step
+  local GROUP = "Combat_UI_World"
+  local OFFSET_Y = -240
+  local STANCE_COLOR = {
+    dodge_first = { 0.55, 0.98, 1.0, 1 },
+    high_dps    = { 1.0, 0.80, 0.30, 1 },
+    balanced    = { 0.92, 0.96, 1.0, 1 },
+    decision    = { 1.0, 0.96, 0.50, 1 },
+  }
+
+  local function present(g, id)
+    return type(id) == "number" and id > 0 and type(g.IdExists) == "function" and g.IdExists({ Id = id }) == true
+  end
+
+  local function destroyBubble(g, st)
+    if st.obstacleId and present(g, st.obstacleId) then
+      pcall(g.Destroy, { Id = st.obstacleId })
+    end
+    st.obstacleId = nil
+    st.attachedTo = nil
+    st.active = false
+  end
+
+  local function writeThoughtState(st)
+    local out = io.open(root .. "player-thought-state.txt", "wb")
+    if out then
+      out:write(("id=%s stance=%s active=%s heroId=%s obstacleId=%s text=%s\n"):format(
+        tostring(st.id or "none"), tostring(st.stance or "none"), tostring(st.active == true),
+        tostring(st.attachedTo or "none"), tostring(st.obstacleId or "none"),
+        tostring(st.text or ""):gsub("[\r\n]", " ")))
+      out:close()
+    end
+  end
+
+  local function spawnBubble(g, heroId, stance, text)
+    if type(g.SpawnObstacle) ~= "function" or type(g.Attach) ~= "function" or type(g.CreateTextBox) ~= "function" then
+      return nil
+    end
+    local id = g.SpawnObstacle({ Name = "BlankObstacleNoTimeModifier", Group = GROUP, DestinationId = heroId })
+    if not present(g, id) then return nil end
+    local color = STANCE_COLOR[stance] or STANCE_COLOR.balanced
+    local ok, err = pcall(function()
+      g.Attach({ Id = id, DestinationId = heroId, OffsetY = OFFSET_Y })
+      g.CreateTextBox({
+        Id = id,
+        RawText = text,
+        Font = "LatoBold",
+        FontSize = 26,
+        Width = 960,
+        Justification = "Center",
+        VerticalJustification = "Bottom",
+        Color = color,
+        OutlineThickness = 4,
+        OutlineColor = { 0.02, 0.04, 0.06, 1 },
+        ShadowOffset = { 0, 2 },
+        ShadowColor = { 0, 0, 0, 1 },
+        Group = GROUP,
+        AutoSetDataProperties = false,
+      })
+    end)
+    if not ok then
+      if present(g, id) then pcall(g.Destroy, { Id = id }) end
+      return nil, err
+    end
+    return id
+  end
+
+  local function updateThought(play, now)
+    local g = type(rom) == "table" and rom.game or nil
+    if type(g) ~= "table" then return end
+    local st = play.playerThought
+    if not st then
+      st = { id = nil, stance = nil, text = "", ttl = 0, shownAt = 0, obstacleId = nil, attachedTo = nil, active = false }
+      play.playerThought = st
+    end
+
+    -- Forget old native obstacle id across scene unload (never destroy recycled IDs).
+    local load = g.SessionState and g.SessionState.MapLoads
+    if st.mapLoad ~= load or st.mapState ~= g.SessionMapState then
+      st.obstacleId, st.attachedTo, st.active = nil, nil, false
+      st.mapLoad, st.mapState = load, g.SessionMapState
+    end
+
+    -- Poll player-thought.txt for new thought / stance updates.
+    local file = io.open(root .. "player-thought.txt", "rb")
+    if file then
+      local raw = file:read("*a") or ""
+      file:close()
+      local first, rest = raw:match("^([^\r\n]+)\r?\n?(.*)$")
+      if first then
+        local id, stance, ttl = first:match("^%s*(%S+)%s+(%S+)%s*(%S*)%s*$")
+        if id and id ~= st.id then
+          st.id = id
+          st.stance = stance or "balanced"
+          st.ttl = tonumber(ttl) or 20
+          st.text = (rest or ""):gsub("[\r\n]+$", "")
+          st.shownAt = now
+          st.dirty = true
+        end
+      end
+    end
+
+    local expired = st.ttl and st.ttl > 0 and st.shownAt > 0 and (now - st.shownAt) > st.ttl
+    local wantShow = (st.stance ~= "clear") and (st.text ~= "") and (not expired)
+
+    local heroId = play.view and play.view.puppets and play.view.puppets.ownHero
+    if not present(g, heroId) then
+      local localHero = g.CurrentRun and g.CurrentRun.Hero
+      heroId = localHero and localHero.ObjectId or nil
+    end
+    if not wantShow or not present(g, heroId) then
+      if st.obstacleId or st.dirty then
+        destroyBubble(g, st)
+        st.dirty = false
+        writeThoughtState(st)
+      end
+      return
+    end
+
+    local needRespawn = st.dirty or (not present(g, st.obstacleId)) or (st.attachedTo ~= heroId)
+    if needRespawn then
+      destroyBubble(g, st)
+      local id = spawnBubble(g, heroId, st.stance, st.text)
+      if id then
+        st.obstacleId = id
+        st.attachedTo = heroId
+        st.active = true
+      end
+      st.dirty = false
+      writeThoughtState(st)
+    end
+  end
+
+  function Play:step(game, menuOpen)
+    thoughtStep(self, game, menuOpen)
+    local now = self.socket.gettime()
+    if now < (self.playerThoughtNext or 0) then return end
+    self.playerThoughtNext = now + 0.1
+    pcall(updateThought, self, now)
   end
 end
 -- END tools/dual/guest-probe.lua

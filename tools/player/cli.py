@@ -1,0 +1,658 @@
+"""Pure-player perspective CLI and client library for H2T D094.
+
+Strict player-perspective contract:
+  1. ZERO cheat primitives: never touches authority commands (god, kill-all,
+     teleport, state set, reward take) or authority-only status files.
+  2. 100% pure-player observation: reads ONLY this guest seat's own synced view
+     (`<guestN>/profile/Hades2Together/player-observe.json`, exported read-only
+     by tools/dual/guest-probe.lua) + optional screenshot of ONLY this guest's
+     own game window (tools/player/window_capture.py).
+  3. 100% pure-player actions: drives ONLY stock player input/UI channels:
+     - own-input.txt (moveX, moveY, buttons bitmask, duration, aimDegrees)
+     - guestui-cmd.txt (boon click/choose, runclear close, cutscene skip)
+     - exit-vote.txt (door vote start/confirm/cancel)
+     - talk.txt (dialogue advance/vote/choose)
+     - player-thought.txt (pure local overhead thought display, D040-safe)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import sys
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from blackboard import (  # noqa: E402
+    Blackboard,
+    default_state_dir,
+    normalize_stance,
+    write_thought_file,
+)
+from window_capture import capture_window_png, find_guest_window  # noqa: E402
+
+# Stock protocol/actions.lua bitmask values
+BUTTON_BITS: dict[str, int] = {
+    "cast": 1,       # Attack1
+    "attack1": 1,
+    "primary": 2,    # Attack2
+    "attack2": 2,
+    "attack": 2,
+    "special": 4,    # Attack3
+    "attack3": 4,
+    "dash": 8,       # Rush
+    "rush": 8,
+    "use": 16,       # Use
+    "interact": 16,
+    "shout": 32,     # Shout
+    "hex": 32,
+}
+
+FORBIDDEN_CHEAT_VERBS: frozenset[str] = frozenset({
+    "god",
+    "kill-all",
+    "kill_all",
+    "killall",
+    "teleport",
+    "tp",
+    "reward-take",
+    "reward_take",
+    "state-set",
+    "state_set",
+    "noclip",
+    "cheat",
+})
+
+
+def default_trio_root() -> Path:
+    env = os.environ.get("H2T_TRIO_ROOT")
+    if env:
+        return Path(env)
+    return Path(os.environ.get("USERPROFILE", ".")) / "Hades2Together" / "trio-shared"
+
+
+def resolve_guest_profile(seat: int, trio_root: str | Path | None = None,
+                          profile_dir: str | Path | None = None) -> tuple[Path, Path | None]:
+    """Return (guest_h2t_dir, package_root) for the target guest seat ONLY."""
+    if profile_dir is not None:
+        return Path(profile_dir), None
+    if seat not in (1, 2):
+        raise ValueError(f"Guest seat must be 1 or 2, got {seat}")
+    store = Path(trio_root) if trio_root is not None else default_trio_root()
+    pkg = store / "package"
+    guest_dir = pkg / f"guest{seat}" / "profile" / "Hades2Together"
+    return guest_dir, pkg
+
+
+def screen_angle_deg(dx: float, dy: float) -> float:
+    """Stock Hades II angle frame: 0=right, 90=up (world y grows downward)."""
+    return round(math.degrees(math.atan2(-dy, dx)) % 360.0, 1)
+
+
+def normalize_vec(dx: float, dy: float) -> tuple[float, float]:
+    mag = math.hypot(dx, dy)
+    if mag < 1e-6:
+        return 0.0, 0.0
+    return max(-1.0, min(1.0, dx / mag)), max(-1.0, min(1.0, dy / mag))
+
+
+def _annotate_relative(items: list[dict[str, Any]], hx: float | None, hy: float | None) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        row = dict(item)
+        ix, iy = item.get("x"), item.get("y")
+        if hx is not None and hy is not None and isinstance(ix, (int, float)) and isinstance(iy, (int, float)):
+            dx = float(ix) - hx
+            dy = float(iy) - hy
+            row["dx"] = round(dx, 1)
+            row["dy"] = round(dy, 1)
+            row["dist"] = round(math.hypot(dx, dy), 1)
+            row["angleDeg"] = screen_angle_deg(dx, dy)
+        else:
+            row["dist"] = 999999.0
+        out.append(row)
+    out.sort(key=lambda r: (r.get("dist", 999999.0), str(r.get("key") or r.get("id") or "")))
+    return out
+
+
+def build_player_view(raw: dict[str, Any], screenshot_info: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Transform raw guest-probe observation into pure-player relative perspective."""
+    hero = raw.get("hero") if isinstance(raw.get("hero"), dict) else None
+    hx = float(hero["x"]) if hero and isinstance(hero.get("x"), (int, float)) else None
+    hy = float(hero["y"]) if hero and isinstance(hero.get("y"), (int, float)) else None
+
+    enemies_all = _annotate_relative(raw.get("enemies") or [], hx, hy)
+    alive_enemies = [e for e in enemies_all if e.get("alive", True)]
+    allies = _annotate_relative(raw.get("allies") or [], hx, hy)
+    npcs = _annotate_relative(raw.get("npcs") or [], hx, hy)
+    rewards = _annotate_relative(raw.get("rewards") or [], hx, hy)
+    doors = _annotate_relative(raw.get("doors") or [], hx, hy)
+    shop_items = _annotate_relative(raw.get("shopItems") or [], hx, hy)
+    projectiles = _annotate_relative(
+        [p for p in (raw.get("projectiles") or []) if isinstance(p, dict) and p.get("hostile", True)],
+        hx,
+        hy,
+    )
+
+    hero_summary = None
+    if hero:
+        hp = hero.get("hp")
+        mhp = hero.get("maxHp")
+        hp_pct = round(float(hp) / float(mhp), 3) if isinstance(hp, (int, float)) and isinstance(mhp, (int, float)) and mhp > 0 else None
+        hero_summary = {
+            "seat": hero.get("seat"),
+            "x": hero.get("x"),
+            "y": hero.get("y"),
+            "facing": hero.get("facing"),
+            "hp": hp,
+            "maxHp": mhp,
+            "hpPct": hp_pct,
+            "mana": hero.get("mana"),
+            "maxMana": hero.get("maxMana"),
+            "weapon": hero.get("weapon"),
+            "traits": hero.get("traits") or [],
+            "alive": hero.get("alive", True),
+            "blocked": hero.get("blocked"),
+        }
+
+    modals = raw.get("modals") if isinstance(raw.get("modals"), dict) else {}
+    view: dict[str, Any] = {
+        "schema": raw.get("schema", 1),
+        "ts": raw.get("ts"),
+        "connection": raw.get("connection"),
+        "seat": raw.get("seat"),
+        "tick": raw.get("tick"),
+        "room": raw.get("room"),
+        "hero": hero_summary,
+        "wallet": raw.get("wallet") or {},
+        "enemyCount": len(alive_enemies),
+        "enemies": alive_enemies,
+        "npcs": npcs,
+        "rewards": rewards,
+        "doors": doors,
+        "shopItems": shop_items,
+        "allies": allies,
+        "hostileProjectiles": projectiles,
+        "bossBars": raw.get("bossBars") or [],
+        "modals": modals,
+        "thought": raw.get("thought"),
+    }
+    if screenshot_info is not None:
+        view["screenshot"] = screenshot_info
+    return view
+
+
+def format_observe_text(view: dict[str, Any]) -> str:
+    """Compact pure-player text representation for terminal & LLM prompts."""
+    room = view.get("room") or {}
+    hero = view.get("hero") or {}
+    lines = [
+        f"Seat {view.get('seat')} | Conn={view.get('connection')} | Room={room.get('name')} (inst={room.get('inst')}, combat={room.get('encounterActive')}, done={room.get('encounterDone')}, exitsUnlocked={room.get('exitsUnlocked')})",
+        f"Hero: HP={hero.get('hp')}/{hero.get('maxHp')} ({hero.get('hpPct')}) Mana={hero.get('mana')}/{hero.get('maxMana')} Weapon={hero.get('weapon')} Facing={hero.get('facing')} Alive={hero.get('alive')} Blocked={hero.get('blocked')}",
+    ]
+    if view.get("wallet"):
+        wallet_str = ", ".join(f"{k}={v}" for k, v in sorted(view["wallet"].items()))
+        lines.append(f"Wallet: {wallet_str}")
+    enemies = view.get("enemies") or []
+    if enemies:
+        lines.append(f"Enemies ({len(enemies)}, sorted by dist):")
+        for e in enemies[:8]:
+            act = e.get("act")
+            act_s = f" act={act.get('weapon')}/{act.get('phase')}" if isinstance(act, dict) and act.get("weapon") else ""
+            lines.append(
+                f"  - {e.get('type')} dist={e.get('dist')} rel=({e.get('dx')},{e.get('dy')}) ang={e.get('angleDeg')} hp={e.get('hp')}/{e.get('maxHp')} arm={e.get('armor', 0)}{act_s}"
+            )
+    else:
+        lines.append("Enemies: none")
+    rewards = view.get("rewards") or []
+    if rewards:
+        lines.append("Rewards: " + "; ".join(
+            f"{r.get('type')}(st={r.get('state')}, dist={r.get('dist')}, rel=({r.get('dx')},{r.get('dy')}), ang={r.get('angleDeg')})"
+            for r in rewards[:6]
+        ))
+    npcs = view.get("npcs") or []
+    if npcs:
+        lines.append("NPCs: " + "; ".join(
+            f"{n.get('type')}(dist={n.get('dist')}, rel=({n.get('dx')},{n.get('dy')}))"
+            for n in npcs[:6]
+        ))
+    doors = view.get("doors") or []
+    if doors:
+        lines.append("Doors: " + "; ".join(
+            f"{d.get('type')}#{d.get('id')}(st={d.get('state')}, dist={d.get('dist')}, rel=({d.get('dx')},{d.get('dy')}))"
+            for d in doors[:6]
+        ))
+    modals = view.get("modals") or {}
+    if modals.get("boon"):
+        bm = modals["boon"]
+        opts = ", ".join(
+            f"[{o.get('index')}] {o.get('displayName') or o.get('name')} ({o.get('name')}, {o.get('rarity')})"
+            for o in (bm.get("options") or [])
+        )
+        lines.append(f"MODAL BOON ({bm.get('lootDisplayName') or bm.get('loot')}): {opts}")
+    if modals.get("dialogue"):
+        lines.append("MODAL DIALOGUE: active")
+    if modals.get("exitVote"):
+        lines.append(f"MODAL EXIT_VOTE: {modals['exitVote']}")
+    if modals.get("cutsceneLock"):
+        lines.append("MODAL CUTSCENE_LOCK: active")
+    return "\n".join(lines)
+
+
+def _atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    tmp.write_bytes(text.encode(encoding))
+    for attempt in range(30):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 29:
+                tmp.unlink(missing_ok=True)
+                raise
+            time.sleep(0.008)
+
+
+def _read_json_retry(path: Path, attempts: int = 15) -> dict[str, Any] | None:
+    if not path.exists():
+        return None
+    for idx in range(attempts):
+        try:
+            raw = path.read_text(encoding="utf-8")
+            if raw.strip():
+                data = json.loads(raw)
+                if isinstance(data, dict):
+                    return data
+        except (PermissionError, OSError, json.JSONDecodeError):
+            pass
+        if idx < attempts - 1:
+            time.sleep(0.015)
+    return None
+
+
+class PlayerSeatClient:
+    """Pure-player controller bound to ONE guest seat (never touches authority)."""
+
+    def __init__(
+        self,
+        seat: int = 1,
+        trio_root: str | Path | None = None,
+        profile_dir: str | Path | None = None,
+        state_dir: str | Path | None = None,
+    ):
+        self.seat = int(seat)
+        self.profile_dir, self.package_root = resolve_guest_profile(self.seat, trio_root, profile_dir)
+        self.blackboard = Blackboard(state_dir or default_state_dir())
+        self._cmd_id = int(time.time() * 1000)
+
+    def _next_id(self) -> int:
+        self._cmd_id = max(self._cmd_id + 1, int(time.time() * 1000))
+        return self._cmd_id
+
+    # ----------------------------------------------------------- observation --
+
+    def read_raw_observe(self) -> dict[str, Any]:
+        obs_path = self.profile_dir / "player-observe.json"
+        data = _read_json_retry(obs_path)
+        if data is None:
+            raise FileNotFoundError(
+                f"Pure-player observation file not found or unreadable: {obs_path}. "
+                "Ensure trio is running and reloaded with guest-probe.lua."
+            )
+        return data
+
+    def observe(self, capture: bool = False, screenshot_path: Path | None = None,
+                max_width: int = 640) -> dict[str, Any]:
+        raw = self.read_raw_observe()
+        shot = None
+        if capture:
+            shot = self.capture_screenshot(out_path=screenshot_path, max_width=max_width)
+        return build_player_view(raw, screenshot_info=shot)
+
+    def capture_screenshot(self, out_path: Path | None = None, max_width: int = 640) -> dict[str, Any]:
+        hwnd, title = find_guest_window(self.package_root, self.seat)
+        if hwnd is None:
+            return {"ok": False, "error": f"guest{self.seat}_window_not_found"}
+        target = out_path or (self.blackboard.root / "screenshots" / f"guest{self.seat}_{int(time.time() * 1000)}.png")
+        res = capture_window_png(hwnd, target, max_width=max_width)
+        res["windowTitle"] = title
+        return res
+
+    # ------------------------------------------------------ pure-player pad --
+
+    def send_pad(
+        self,
+        move_x: float,
+        move_y: float,
+        buttons: int = 0,
+        seconds: float = 0.35,
+        aim_deg: float | None = None,
+    ) -> dict[str, Any]:
+        mx = max(-1.0, min(1.0, float(move_x)))
+        my = max(-1.0, min(1.0, float(move_y)))
+        btn = int(buttons)
+        if btn < 0 or btn > 63:
+            raise ValueError(f"Invalid pure-player combat button mask: {btn}")
+        sec = max(0.02, min(10.0, float(seconds)))
+        cid = self._next_id()
+        tail = f" {float(aim_deg) % 360.0:.1f}" if aim_deg is not None else ""
+        text = f"{cid}\n{mx:.3f} {my:.3f} {btn} {sec:.3f}{tail}\n"
+        _atomic_write_text(self.profile_dir / "own-input.txt", text, encoding="ascii")
+        return {
+            "ok": True,
+            "id": cid,
+            "moveX": round(mx, 3),
+            "moveY": round(my, 3),
+            "buttons": btn,
+            "seconds": round(sec, 3),
+            "aimDeg": round(float(aim_deg) % 360.0, 1) if aim_deg is not None else None,
+        }
+
+    def send_pad_segments(self, segments: list[tuple[float, float, int, float, float | None]]) -> dict[str, Any]:
+        """Write a multi-segment pure-player input script to own-input.txt."""
+        cid = self._next_id()
+        lines = [str(cid)]
+        for mx, my, btn, sec, aim in segments:
+            mx_c = max(-1.0, min(1.0, float(mx)))
+            my_c = max(-1.0, min(1.0, float(my)))
+            btn_i = int(btn)
+            if btn_i < 0 or btn_i > 63:
+                raise ValueError(f"Invalid button mask: {btn_i}")
+            sec_c = max(0.02, min(10.0, float(sec)))
+            tail = f" {float(aim) % 360.0:.1f}" if aim is not None else ""
+            lines.append(f"{mx_c:.3f} {my_c:.3f} {btn_i} {sec_c:.3f}{tail}")
+        _atomic_write_text(self.profile_dir / "own-input.txt", "\n".join(lines) + "\n", encoding="ascii")
+        return {"ok": True, "id": cid, "segments": len(segments)}
+
+    def stop(self) -> dict[str, Any]:
+        cid = self._next_id()
+        _atomic_write_text(self.profile_dir / "own-input.txt", f"{cid}\n", encoding="ascii")
+        return {"ok": True, "id": cid, "stopped": True}
+
+    def move(self, dx: float, dy: float, seconds: float = 0.35, aim_deg: float | None = None,
+             dash: bool = False) -> dict[str, Any]:
+        nx, ny = normalize_vec(dx, dy)
+        btn = BUTTON_BITS["dash"] if dash else 0
+        return self.send_pad(nx, ny, buttons=btn, seconds=seconds, aim_deg=aim_deg)
+
+    def attack(self, kind: str = "primary", dx: float = 0.0, dy: float = 0.0,
+               aim_deg: float | None = None, seconds: float = 0.22) -> dict[str, Any]:
+        k = kind.strip().lower()
+        if k not in BUTTON_BITS:
+            raise ValueError(f"Unknown attack/button kind: {kind}")
+        nx, ny = normalize_vec(dx, dy)
+        if aim_deg is None and (abs(nx) > 1e-3 or abs(ny) > 1e-3):
+            aim_deg = screen_angle_deg(nx, ny)
+        # Keep slight facing deflection along aim while swinging/casting
+        return self.send_pad(nx * 0.25, ny * 0.25, buttons=BUTTON_BITS[k], seconds=seconds, aim_deg=aim_deg)
+
+    def use(self, seconds: float = 0.25) -> dict[str, Any]:
+        return self.send_pad(0.0, 0.0, buttons=BUTTON_BITS["use"], seconds=seconds)
+
+    # ---------------------------------------------------- pure-player modals --
+
+    def _send_file_rpc(self, cmd_file: str, reply_file: str, body: str,
+                       timeout: float = 3.0) -> dict[str, Any]:
+        cid = self._next_id()
+        line = f"{cid} {body}\n"
+        _atomic_write_text(self.profile_dir / cmd_file, line, encoding="ascii")
+        reply_path = self.profile_dir / reply_file
+        deadline = time.monotonic() + timeout
+        prefix = f"{cid} "
+        while time.monotonic() < deadline:
+            if reply_path.exists():
+                try:
+                    txt = reply_path.read_text(encoding="utf-8", errors="replace").strip()
+                    if txt.startswith(prefix):
+                        rest = txt[len(prefix):]
+                        return {"ok": rest.startswith("ok"), "id": cid, "reply": txt}
+                except OSError:
+                    pass
+            time.sleep(0.04)
+        return {"ok": False, "id": cid, "reply": "timeout"}
+
+    def boon_choose(self, choice: str | int, opportunity: str | None = None,
+                    timeout: float = 3.0) -> dict[str, Any]:
+        """Choose a boon option purely through this guest's BoonMenu/Client:chooseBoon."""
+        s = str(choice).strip()
+        if s.isdigit():
+            return self._send_file_rpc("guestui-cmd.txt", "guestui-reply.txt", f"click boon {s}", timeout=timeout)
+        body = f"boon {s}" + (f" {opportunity}" if opportunity else "")
+        return self._send_file_rpc("guestui-cmd.txt", "guestui-reply.txt", body, timeout=timeout)
+
+    def door_vote(self, op: str, door_id: int | None = None, timeout: float = 3.0) -> dict[str, Any]:
+        op_clean = op.strip().lower()
+        if op_clean not in ("start", "confirm", "cancel"):
+            raise ValueError(f"door_vote op must be start|confirm|cancel, got {op}")
+        body = op_clean if door_id is None else f"{op_clean} {int(door_id)}"
+        return self._send_file_rpc("exit-vote.txt", "exit-vote-reply.txt", body, timeout=timeout)
+
+    def talk(self, op: str = "advance", k: int | None = None, timeout: float = 3.0) -> dict[str, Any]:
+        op_clean = op.strip().lower()
+        if op_clean not in ("advance", "vote", "choose"):
+            raise ValueError(f"talk op must be advance|vote|choose, got {op}")
+        body = op_clean if k is None else f"{op_clean} {int(k)}"
+        return self._send_file_rpc("talk.txt", "talk-reply.txt", body, timeout=timeout)
+
+    def cutscene_skip(self, timeout: float = 3.0) -> dict[str, Any]:
+        return self._send_file_rpc("guestui-cmd.txt", "guestui-reply.txt", "cutscene skip", timeout=timeout)
+
+    def runclear_close(self, timeout: float = 3.0) -> dict[str, Any]:
+        return self._send_file_rpc("guestui-cmd.txt", "guestui-reply.txt", "runclear close", timeout=timeout)
+
+    # ---------------------------------------------- local overhead thought --
+
+    def set_thought(self, text: str, stance: str = "balanced", ttl: float = 20.0) -> dict[str, Any]:
+        cid = self._next_id()
+        return write_thought_file(self.profile_dir, text=text, stance=stance, ttl=ttl, thought_id=cid)
+
+    def clear_thought(self) -> dict[str, Any]:
+        cid = self._next_id()
+        return write_thought_file(self.profile_dir, text="", stance="clear", ttl=0.0, thought_id=cid)
+
+
+def _reject_cheat_if_any(argv: list[str]) -> None:
+    for token in argv:
+        low = token.strip().lower()
+        if low in FORBIDDEN_CHEAT_VERBS:
+            raise SystemExit(
+                f"REFUSED: '{token}' is a cheat/authority primitive forbidden in pure-player CLI (D094)."
+            )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="player",
+        description="H2T D094 Pure-Player Perspective CLI (strictly zero cheat primitives).",
+    )
+    parser.add_argument("--seat", type=int, default=1, choices=(1, 2), help="Guest seat number (1 or 2)")
+    parser.add_argument("--trio-root", default=None, help="Override trio root directory")
+    parser.add_argument("--profile-dir", default=None, help="Override guest Hades2Together directory")
+    parser.add_argument("--state-dir", default=None, help="Override blackboard state directory")
+
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_obs = sub.add_parser("observe", help="Read pure-player view from this guest seat")
+    p_obs.add_argument("--capture", action="store_true", help="Also capture this guest's own window PNG")
+    p_obs.add_argument("--out", default=None, help="Optional screenshot PNG path")
+    p_obs.add_argument("--format", choices=("json", "text"), default="json")
+
+    p_shot = sub.add_parser("screenshot", help="Capture ONLY this guest seat's own game window PNG")
+    p_shot.add_argument("--out", default=None)
+    p_shot.add_argument("--max-width", type=int, default=640)
+
+    p_move = sub.add_parser("move", help="Send pure-player stick movement (optionally with Rush dash)")
+    p_move.add_argument("--dx", type=float, required=True)
+    p_move.add_argument("--dy", type=float, required=True)
+    p_move.add_argument("--seconds", type=float, default=0.35)
+    p_move.add_argument("--aim", type=float, default=None)
+    p_move.add_argument("--dash", action="store_true")
+
+    p_atk = sub.add_parser("attack", help="Send pure-player combat button input")
+    p_atk.add_argument("--kind", default="primary", choices=sorted(set(BUTTON_BITS.keys())))
+    p_atk.add_argument("--dx", type=float, default=0.0)
+    p_atk.add_argument("--dy", type=float, default=0.0)
+    p_atk.add_argument("--aim", type=float, default=None)
+    p_atk.add_argument("--seconds", type=float, default=0.22)
+
+    p_use = sub.add_parser("use", help="Press stock Use/Interact button")
+    p_use.add_argument("--seconds", type=float, default=0.25)
+
+    sub.add_parser("stop", help="Release all movement and combat inputs")
+
+    p_boon = sub.add_parser("boon", help="Choose a boon option via guest UI")
+    p_boon.add_argument("action", choices=("choose",))
+    p_boon.add_argument("choice", help="1-based option index or boon trait name")
+    p_boon.add_argument("--opportunity", default=None)
+
+    p_door = sub.add_parser("door", help="Vote on exit door via guest exit-vote channel")
+    p_door.add_argument("op", choices=("start", "confirm", "cancel"))
+    p_door.add_argument("door_id", nargs="?", type=int, default=None)
+
+    p_talk = sub.add_parser("talk", help="Advance or vote in dialogue")
+    p_talk.add_argument("op", choices=("advance", "vote", "choose"))
+    p_talk.add_argument("choice", nargs="?", type=int, default=None)
+
+    p_cut = sub.add_parser("cutscene", help="Skip active cutscene via guest UI")
+    p_cut.add_argument("action", choices=("skip",))
+
+    p_th = sub.add_parser("thought", help="Update pure-local overhead thought & stance display on ownHero")
+    p_th.add_argument("action", choices=("set", "clear"))
+    p_th.add_argument("--text", default="")
+    p_th.add_argument("--stance", default="balanced")
+    p_th.add_argument("--ttl", type=float, default=20.0)
+
+    p_plan = sub.add_parser("plan", help="Read or patch shared blackboard strategic plan")
+    p_plan.add_argument("action", choices=("read", "write"))
+    p_plan.add_argument("--json", dest="patch_json", default=None)
+    p_plan.add_argument("--stance", default=None)
+    p_plan.add_argument("--thought", default=None)
+    p_plan.add_argument("--sync-overhead", action="store_true")
+
+    p_ev = sub.add_parser("event", help="Push or read shared blackboard events")
+    p_ev.add_argument("action", choices=("push", "read"))
+    p_ev.add_argument("--kind", default="note")
+    p_ev.add_argument("--summary", default="")
+    p_ev.add_argument("--priority", default="normal")
+    p_ev.add_argument("--consumer", default=None)
+    p_ev.add_argument("--advance", action="store_true")
+
+    p_voice = sub.add_parser("voice", help="Read high-dBFS voice segments from blackboard")
+    p_voice.add_argument("--consumer", default="fast")
+    p_voice.add_argument("--advance", action="store_true")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    _reject_cheat_if_any(raw_argv)
+    parser = build_parser()
+    args = parser.parse_args(raw_argv)
+
+    client = PlayerSeatClient(
+        seat=args.seat,
+        trio_root=args.trio_root,
+        profile_dir=args.profile_dir,
+        state_dir=args.state_dir,
+    )
+
+    if args.cmd == "observe":
+        view = client.observe(
+            capture=args.capture,
+            screenshot_path=Path(args.out) if args.out else None,
+        )
+        if args.format == "text":
+            print(format_observe_text(view))
+        else:
+            print(json.dumps(view, ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "screenshot":
+        res = client.capture_screenshot(
+            out_path=Path(args.out) if args.out else None,
+            max_width=args.max_width,
+        )
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+    if args.cmd == "move":
+        res = client.move(args.dx, args.dy, seconds=args.seconds, aim_deg=args.aim, dash=args.dash)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+    if args.cmd == "attack":
+        res = client.attack(args.kind, dx=args.dx, dy=args.dy, aim_deg=args.aim, seconds=args.seconds)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+    if args.cmd == "use":
+        res = client.use(seconds=args.seconds)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+    if args.cmd == "stop":
+        print(json.dumps(client.stop(), ensure_ascii=False))
+        return 0
+    if args.cmd == "boon":
+        res = client.boon_choose(args.choice, opportunity=args.opportunity)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+    if args.cmd == "door":
+        res = client.door_vote(args.op, door_id=args.door_id)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+    if args.cmd == "talk":
+        res = client.talk(args.op, k=args.choice)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+    if args.cmd == "cutscene":
+        res = client.cutscene_skip()
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+    if args.cmd == "thought":
+        if args.action == "clear":
+            res = client.clear_thought()
+        else:
+            res = client.set_thought(args.text, stance=args.stance, ttl=args.ttl)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+    if args.cmd == "plan":
+        if args.action == "read":
+            print(json.dumps(client.blackboard.read_plan(), ensure_ascii=False, indent=2))
+            return 0
+        patch: dict[str, Any] = json.loads(args.patch_json) if args.patch_json else {}
+        if args.stance:
+            patch.setdefault("combatTactic", {})["stance"] = normalize_stance(args.stance)
+            patch["thoughtStance"] = normalize_stance(args.stance)
+        if args.thought:
+            patch["thought"] = args.thought
+        updated = client.blackboard.write_plan(patch, source="cli")
+        if args.sync_overhead and updated.get("thought"):
+            st = updated.get("thoughtStance") or (updated.get("combatTactic") or {}).get("stance", "balanced")
+            client.set_thought(updated["thought"], stance=st, ttl=float(updated.get("thoughtTtl") or 20.0))
+        print(json.dumps(updated, ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "event":
+        if args.action == "push":
+            ev = client.blackboard.push_event(args.kind, args.summary, priority=args.priority)
+            print(json.dumps(ev, ensure_ascii=False))
+            return 0
+        rows = client.blackboard.read_events(consumer=args.consumer, advance=args.advance)
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "voice":
+        rows = client.blackboard.read_voice_segments(consumer=args.consumer, advance=args.advance)
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
