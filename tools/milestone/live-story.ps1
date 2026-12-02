@@ -1,4 +1,4 @@
-# Story scenes live readbacks on the resident trio (M0 G11-G13, docs/story.md).
+﻿# Story scenes live readbacks on the resident trio (M0 G11-G13, docs/story.md).
 # Every edge is pre-state (reset new / state set / CLI pre-state, D035) -> one
 # action -> post-state polled back on the server and both guests (D038/D053;
 # docs/testing.md rule 9: puppets drawn, viewGuard errors +0).
