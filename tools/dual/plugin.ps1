@@ -29,7 +29,7 @@ function Get-DualPluginReplace([string]$Text, [string]$Pattern, [string]$Replace
 function Get-DualBuild([string]$Repo) {
     $commit = (& git -C $Repo rev-parse HEAD 2>$null)
     if (!$commit) { $commit = 'unknown' }
-    $dirty = (& git -C $Repo status --porcelain -- src tools/dual tools/milestone/state.lua tools/milestone/persist.lua tools/trace/view-probe.lua 2>$null)
+    $dirty = (& git -C $Repo status --porcelain -- src tools/dual tools/milestone/state.lua tools/milestone/persist.lua tools/milestone/boss.lua tools/trace/view-probe.lua 2>$null)
     if ($dirty) { $commit = "$commit+dirty" }
     return $commit
 }
@@ -82,6 +82,8 @@ function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bo
         # Milestone pre-states and checkpoint files (docs/milestone.md, M0 G2/G3).
         $files['dual_state.lua'] = [IO.File]::ReadAllBytes("$Repo/tools/milestone/state.lua")
         $files['dual_persist.lua'] = [IO.File]::ReadAllBytes("$Repo/tools/milestone/persist.lua")
+        # Guardian phases and the run-clear screen (docs/milestone.md section 7, M0 G8/G9).
+        $files['dual_boss.lua'] = [IO.File]::ReadAllBytes("$Repo/tools/milestone/boss.lua")
         # Seat-context research probe (docs/research/seat-context.md).
         $files['dual_seatctx.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/seatctx.lua")
     }

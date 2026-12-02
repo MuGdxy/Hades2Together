@@ -82,7 +82,9 @@ end
 -- "<id> forget <checkpoint>"; the reply is dual-state-reply-<id>.txt (first
 -- line ok|failed and a summary, then rows indented by two spaces). Presets are
 -- read from milestone\presets\ (trio copies tools/milestone/presets there),
--- dumps go to milestone\dumps\.
+-- dumps go to milestone\dumps\. The same channel takes "<id> boss ..." and
+-- "<id> screen ..." (dual_boss.lua Boss.command: guardian phases through retail
+-- Damage, the run-clear screen; docs/milestone.md §7).
 --   door <map>              (D039 test preparation) the room behind every
 --                           offered exit door becomes CreateRoom(RoomData[map]),
 --                           as enter does; status in dual-door-status.txt
@@ -122,6 +124,8 @@ do
   if not okState or type(StateModule) ~= "table" then StateModule = nil end
   local okPersist, Persist = pcall(import, "dual_persist.lua")
   if not okPersist or type(Persist) ~= "table" then Persist = nil end
+  local okBoss, BossModule = pcall(import, "dual_boss.lua")
+  if not okBoss or type(BossModule) ~= "table" then BossModule = nil end
   local milestone = root .. "milestone\\"
 
   local function readFile(path)
@@ -437,6 +441,18 @@ do
           d.reset.checkpoints[w[2]] = nil
           summary, rows = "forget " .. w[2] .. " inMemory=" .. tostring(ok), {}
           ok = true
+        elseif w[1] == "boss" or w[1] == "screen" then
+          -- Guardian phases and the run-clear screen (M0 G8/G9, dual_boss.lua).
+          if not BossModule then ok, summary, rows = false, "no dual_boss.lua", {}
+          else
+            d.boss = d.boss or {}
+            local game = server.game
+            local called, a, b, c = pcall(BossModule.command, rom.game, w, { state = d.boss, seatUnit = function(seat)
+              if seat == (game.hostSeat or 1) then return game:PrimaryHero() end
+              return game:BoundGuestUnit(seat)
+            end })
+            if called then ok, summary, rows = a, b, c else ok, summary, rows = false, "error " .. tostring(a), {} end
+          end
         elseif not StateModule then
           ok, summary, rows = false, "no dual_state.lua", {}
         else

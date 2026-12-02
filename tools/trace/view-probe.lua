@@ -81,8 +81,47 @@ do
     end
   end
 
+  -- Guardians in the view (docs/milestone.md §7, M0 G8): the unit entities of
+  -- the newest snapshot whose retail EnemyData is a boss, with their puppet,
+  -- written to view-boss.txt every 0.2 s:
+  --   viewBoss tick=<t> inst=<i> room=<map> count=<n> screens=<this guest's ActiveScreens>
+  --   boss k=<key> id=<authority id> n=<name> hp=<hp> mhp=<max> al=<alive> puppet=<id|none>
+  local bossNext, bossLast = 0, nil
+  local function probeBoss(play, now)
+    if now < bossNext then return end
+    bossNext = now + 0.2
+    local view = play.view
+    local snap = view and view.snaps and view.snaps[#view.snaps]
+    local data = rom.game.EnemyData or {}
+    local rows = {}
+    for _, ent in ipairs(snap and snap.ents or {}) do
+      local def = ent.c == "unit" and data[ent.n]
+      if type(def) == "table" and def.IsBoss then
+        local p = view.puppets and view.puppets.byKey[ent.k]
+        rows[#rows + 1] = ("boss k=%s id=%s n=%s hp=%s mhp=%s al=%s puppet=%s"):format(tostring(ent.k), tostring(ent.id), tostring(ent.n), tostring(ent.hp),
+          tostring(ent.mhp), tostring(ent.al ~= false), tostring(p and p.id or "none"))
+      end
+    end
+    table.sort(rows)
+    -- This guest's own retail screens (a run-clear screen of its own is D061-2).
+    local screens = {}
+    for name in pairs(type(rom.game.ActiveScreens) == "table" and rom.game.ActiveScreens or {}) do screens[#screens + 1] = tostring(name) end
+    table.sort(screens)
+    local text = ("viewBoss tick=%s inst=%s room=%s count=%d screens=%s
+"):format(tostring(snap and snap.tick), tostring(snap and snap.room and snap.room.inst),
+      tostring(snap and snap.room and snap.room.name), #rows, #screens > 0 and table.concat(screens, ",") or "none") .. (#rows > 0 and (table.concat(rows, "
+") .. "
+") or "")
+    if text == bossLast then return end
+    bossLast = text
+    local file = io.open(probeRoot .. "view-boss.txt", "w")
+    if file then file:write(text); file:close() end
+  end
+
   function Play:step(game, menuOpen)
     probeStep(self, game, menuOpen)
+    local okBoss, errBoss = pcall(probeBoss, self, self.socket.gettime())
+    if not okBoss then probeAppend("error	boss " .. tostring(errBoss)) end
     local okText, errText = pcall(probeText, self)
     if not okText then probeAppend("error\ttext " .. tostring(errText)) end
     local now = self.socket.gettime()
