@@ -244,14 +244,21 @@ Section 'credits' {
     $gh = Trio @('wait', 'guests=Hub_Main', '--timeout', '120') -Soft
     Snap 'C2'
     $v = Read-State @('CurrentRun.PlayedTrueEnding', 'GameState.ReachedTrueEnding', 'GameState.WorldUpgrades.Cosmetic_SunMoonTimeSculpture01', 'map')
-    $l1, $l2 = (GuestLine 1 'storyCreditsLast '), (GuestLine 2 'storyCreditsLast ')
+    # this room's own credits record on each window: the current one, or the last one once the window left
+    # the room (a window in the Crossroads' local mode may still hold it as current; live C2 run 3 read a stale last)
+    $inst = Field $c1 'inst'
+    function ThisCredits([int]$Seat) {
+        foreach ($p in 'storyCredits ', 'storyCreditsLast ') { $l = GuestLine $Seat $p; if ((Field $l 'inst') -ceq $inst) { return $l } }
+        return "no record of inst=$inst"
+    }
+    $l1, $l2 = (ThisCredits 1), (ThisCredits 2)
     $crow = ($rowsDone -replace '.*?(credits n=)', '$1')
     $sec = Num (Field ($rowsDone -replace '.*?(credits n=)', '$1') 'scrollSeconds'); $exp = Num (Field ($rowsDone -replace '.*?(credits n=)', '$1') 'expected')
     $ok = @((Check ([bool]$done) "C2 credits=done on every end ($(if ($done) { $done.value }))"),
         (Check ($v['CurrentRun.PlayedTrueEnding'] -ceq 'true' -and $v['GameState.ReachedTrueEnding'] -ceq 'true' -and $v['GameState.WorldUpgrades.Cosmetic_SunMoonTimeSculpture01'] -ceq 'true') "C2 true ending records"),
         (Check ((Num (Field $crow 'spawned')) -eq (Num (Field $crow 'of')) -and [math]::Abs($sec - $exp) -le (Num (Field $crow 'of')) / 30.0) "C2 D078: every entry spawned on the schedule's game time; the scroll $sec s vs the schedule $exp s within one frame per wait ($(Num (Field $crow 'of')) waits)"),
         (Check ([bool]$hub -and [bool]$gh) "C2 the server and both guests in Hub_Main ($($v.map); $(if ($gh) { $gh.value }))"),
-        (Check ($l1 -cmatch 'local=ended' -and $l2 -cmatch 'local=ended') "C2 both windows' scroll ran to its end ($l1; $l2)")) -notcontains $false
+        (Check ($l1 -cmatch 'local=ended' -and $l2 -cmatch 'local=ended' -and $l1 -cmatch 'spawned=(\d+) of=\1\b' -and $l2 -cmatch 'spawned=(\d+) of=\1\b') "C2 both windows' scroll of this room (inst=$inst) ran to its end ($l1; $l2)")) -notcontains $false
     Row 'C2 10.2 片尾结束' "C1 后态（滚动中）" "等原版 CreditsScrollEnded 与歌曲（trio wait credits=done，超时 1200 s，权威的游戏时间在滚动中约为墙钟的 0.58 倍）" "$rowsDone；PlayedTrueEnding=$($v['CurrentRun.PlayedTrueEnding']) ReachedTrueEnding=$($v['GameState.ReachedTrueEnding']) 雕像=$($v['GameState.WorldUpgrades.Cosmetic_SunMoonTimeSculpture01'])；map=$($v.map)；访客1 $l1；访客2 $l2" $ok
 }
 

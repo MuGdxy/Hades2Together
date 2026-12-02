@@ -134,6 +134,13 @@ function Reset.apply(state, g, game)
   -- false). Left set after a run ended in the hub, the stock Kill would count into
   -- CurrentHubRoom.Kills (CombatLogic.lua:3854, nil for Hub_Main) and stop the game.
   g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil
+  -- Story modes of the session: a cold boot's SessionState (RoomLogic.lua:109)
+  -- has neither; a reset that cut off a remembrance or a dream left them set
+  -- (story live run: InFlashback still true in Hub_Main after the credits),
+  -- and retail reads them for the hub save (DeathLoopLogic.lua:309), the codex
+  -- and the dream run. Only these two: H2T keeps its own counters in
+  -- SessionState (MapLoads).
+  if type(g.SessionState) == "table" then g.SessionState.InFlashback, g.SessionState.InDreamSequence = nil, nil end
   if type(g.SetConfigOption) == "function" then pcall(g.SetConfigOption, { Name = "BlockGameplayTimer", Value = false }) end
   -- Input blocks are engine state and survive a map load; a cold boot has
   -- none. A task cut off by the reset (e.g. a stock UseLoot or dialogue mid

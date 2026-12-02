@@ -215,12 +215,18 @@ do
   g.CurrentHubRoom = { Name = "Hub_Main" }
   g.PreviousDeathAreaRoom = { Name = "Hub_PreRun" }
   options.BlockGameplayTimer = true
+  -- a remembrance or a dream cut off by a reset (story live run)
+  g.SessionState = g.SessionState or {}
+  g.SessionState.InFlashback, g.SessionState.InDreamSequence, g.SessionState.MapLoads = true, true, 7
   assert(not pcall(stockKill, "Brawler"), "the stock Kill errors while the hub room is current")
   req = assert(Reset.request(state, g, game, "safe", "hub", 1200))
   eq(g.CurrentHubRoom, nil, "no hub room after reset safe (cold boot)")
   eq(g.PreviousDeathAreaRoom, nil, "no previous death area room")
   eq(options.BlockGameplayTimer, false, "gameplay timer unblocked as at a run start")
   eq(next(blocks), nil, "no input block left after reset safe (cold boot)")
+  eq(g.SessionState.InFlashback, nil, "no remembrance after reset safe (cold boot)")
+  eq(g.SessionState.InDreamSequence, nil, "no dream after reset safe (cold boot)")
+  eq((g.SessionState.MapLoads or 0) >= 7, true, "H2T's own session counter kept (the load counts on)")
   eq(g.CurrentRun.CurrentRoom.Name, "F_Reprieve01")
   local ok, err = pcall(stockKill, "Brawler")
   assert(ok, "stock Kill after reset safe from the hub: " .. tostring(err))
