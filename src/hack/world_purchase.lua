@@ -69,12 +69,18 @@ end
 function Game:InSeatContext(seat, f, ...)
   local g = rom.game
   local hero = self:SeatHero(seat)
-  if type(hero) ~= "table" then return nil end
-  -- In the Crossroads local mode the authority's own tables are parked (no
-  -- seat): the task lifts it for its duration (hub; Personal.hold).
   local P = ctx(self) and ctx(self).personal
-  if P then Personal.hold(P, g, ctx(self).stockSeat) end
-  local out = table.pack(pcall(SeatContext.scoped, ctx(self), g.CurrentRun, hero, f, ...))
+  -- In the Crossroads local mode the authority's own tables are parked (no
+  -- seat): the task lifts it with this seat's tables live (hub;
+  -- Personal.hold). A guest seat has no unit (no hero) on the authority
+  -- there: its data task runs on its own tables without a hero switch (hub
+  -- live run 34: seat 2 was listed as paid but never charged).
+  local parkedNoHero = type(hero) ~= "table" and P ~= nil and P.parked == true
+  if type(hero) ~= "table" and not parkedNoHero then return nil end
+  if P then Personal.hold(P, g, seat) end
+  local out
+  if parkedNoHero then out = table.pack(pcall(f, ...))
+  else out = table.pack(pcall(SeatContext.scoped, ctx(self), g.CurrentRun, hero, f, ...)) end
   if P then Personal.release(P, g) end
   if not out[1] then error(out[2], 0) end
   return table.unpack(out, 2, out.n)
@@ -85,12 +91,13 @@ end
 function Game:ThreadInSeatContext(seat, f, ...)
   local g = rom.game
   local hero = self:SeatHero(seat)
-  if type(hero) ~= "table" then return false end
-  -- Park lifted until the task ends (see InSeatContext).
   local P = ctx(self) and ctx(self).personal
+  -- Park lifted until the task ends, with this seat's tables live (see InSeatContext).
+  local parkedNoHero = type(hero) ~= "table" and P ~= nil and P.parked == true
+  if type(hero) ~= "table" and not parkedNoHero then return false end
   local task = f
   if P then
-    Personal.hold(P, g, ctx(self).stockSeat)
+    Personal.hold(P, g, seat)
     task = function(...)
       local out = table.pack(pcall(f, ...))
       Personal.release(P, g)
@@ -98,7 +105,9 @@ function Game:ThreadInSeatContext(seat, f, ...)
       return table.unpack(out, 2, out.n)
     end
   end
-  local ok, err = pcall(SeatContext.scoped, ctx(self), g.CurrentRun, hero, g.thread, task, ...)
+  local ok, err
+  if parkedNoHero then ok, err = pcall(g.thread, task, ...)
+  else ok, err = pcall(SeatContext.scoped, ctx(self), g.CurrentRun, hero, g.thread, task, ...) end
   if not ok then
     if P then Personal.release(P, g) end
     error(err, 0)

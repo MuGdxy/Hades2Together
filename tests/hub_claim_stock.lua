@@ -200,5 +200,28 @@ check("a world purchase while the authority is parked (local mode) charges every
   eq(P.parked, true, "parked again after the purchase")
 end)
 
+check("local mode: a guest seat whose hub hero is not the seat context's still pays from its own wallet (live run 34)", function()
+  local item = "WorldUpgradeToolsShop"
+  g.GameState.WorldUpgrades[item], g.GameState.WorldUpgradesAdded[item] = nil, nil
+  if P.parked then Personal.unpark(P, g, 1) end
+  Personal.setResource(P, g, 1, "PlantFMoly", 1)
+  Personal.setResource(P, g, 2, "PlantFMoly", 2)
+  Personal.park(P, g)
+  -- In the Crossroads a guest seat's unit carries a plain hero table the seat
+  -- context does not map to the seat (live run 34: seat 2 listed as paid, never charged).
+  local hubHero = g.CreateNewHero(nil, { WeaponName = g.HeroData.DefaultWeapon })
+  hubHero.ObjectId = 40092
+  local bound = game.SeatHero
+  game.SeatHero = function(self, seat) if seat == 2 then return hubHero end return bound(self, seat) end
+  game.worldBuy, game.worldBuyLast = nil, nil
+  assert(game:WorldBuy("start", 1, item))
+  local r = game:WorldBuy("confirm", 2)
+  game.SeatHero = bound
+  eq(r and r.result, "done", "bought: " .. tostring(r and (r.reason or r.result)))
+  eq(amount(1, "PlantFMoly"), 0, "seat 1 paid 1")
+  eq(amount(2, "PlantFMoly"), 1, "seat 2 paid 1 from its own wallet")
+  eq(P.parked, true, "parked again"); eq(P.pin, nil, "no seat pinned after the tasks")
+end)
+
 print(("hub_claim_stock: %d passed, %d failed"):format(passed, failed))
 if failed > 0 then os.exit(1) end

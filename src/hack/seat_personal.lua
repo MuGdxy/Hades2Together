@@ -235,6 +235,8 @@ function Personal.switch(P, g, seat)
   if seat == nil or not Personal.attach(P, g) then return end
   -- Parked (below): the process holds no seat until unpark.
   if P.parked then P.n.parkedSwitch = (P.n.parkedSwitch or 0) + 1; return end
+  -- A seat task holds its seat while park is lifted (Personal.hold).
+  if P.pin ~= nil and seat ~= P.pin then P.n.pinnedSwitch = (P.n.pinnedSwitch or 0) + 1; return end
   runCheck(P, g)
   if P.owner == seat then return end
   local gs, run = g.GameState, g.CurrentRun
@@ -320,18 +322,26 @@ end
 -- that seat sets no other hero (its hero already is CurrentRun.Hero), so the
 -- rest seat's tables are put live here; a task of another seat switches as
 -- usual (hub claim stock test: a seat-1 task saw the scratch copy).
-function Personal.hold(P, g, restSeat)
+-- seat: the task's seat; its tables are put live and pinned while park is
+-- lifted: a switch to another seat (the seat context restoring its rest hero
+-- between a task's waits; a guest seat has no hero on the authority in local
+-- mode) is ignored until the last task ends (hub live run 34).
+function Personal.hold(P, g, seat)
   P.holds = (P.holds or 0) + 1
   if P.parked then
     P.parked, P.parkSuspended = nil, true
-    if restSeat ~= nil then Personal.switch(P, g, restSeat) end
+    if seat ~= nil then
+      P.pin = nil
+      Personal.switch(P, g, seat)
+      P.pin = seat
+    end
   end
 end
 
 function Personal.release(P, g)
   P.holds = math.max(0, (P.holds or 1) - 1)
   if P.holds == 0 and P.parkSuspended then
-    P.parkSuspended = nil
+    P.parkSuspended, P.pin = nil, nil
     Personal.park(P, g)
   end
 end
