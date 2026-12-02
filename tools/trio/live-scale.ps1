@@ -22,8 +22,9 @@
 #                       online 3 -> the guardian maxHp = base x 2.0, pct unchanged
 #   C2 copy       pre: C1                                     action: wallet set 3 MetaCurrency 5
 #                 post: seat 3 has 5, the source seat unchanged (a copy, not shared)
-#   C3 timeout    pre: C1 (seat 3 sends no stream)            action: none (presence timeout, D080)
+#   C3 offline    pre: C1 (3 online)                          action: player remove Newcomer (offline message, D080)
 #                 post: seat 3 offline, online 2 -> maxHp = base x 1.5, pct unchanged
+#                 (a console seat has no stream, so the heartbeat timeout never applies to it: gap=none)
 # Run inside the lock:
 #   .\tools\h2t.ps1 trio run --owner scale --expect 30m --wait 1800 --cmd "& .\tools\trio\live-scale.ps1 -Out <dir> -Publish"
 param([string]$Out = "$env:TEMP\h2t-scale-live", [switch]$Publish, [switch]$NoRecord)
@@ -225,13 +226,14 @@ try {
     Row 'C2 复制而非共享' 'C1 后态' "trio wallet set $seat MetaCurrency 5" "seat$seat MetaCurrency=$($w2[$seat].MetaCurrency); 来源席 $srcSeat MetaCurrency=$(if ($srcSeat) { $w2[$srcSeat].MetaCurrency })" $ok
     $null = Check $ok "C2: seat $seat 5, source seat $srcSeat unchanged"
 
-    Note "`n## C3 timeout`npre: C1 (seat $seat sends no stream); action: none, the presence timeout (D080)"
-    $null = Trio @('wait', "presence", "$seat", 'offline', '--timeout', '30') -Soft
-    $r = Scale { param($r) $r.server.fields.online -ceq '2' } 30
+    Note "`n## C3 offline`npre: C1 (3 online); action: trio player remove Newcomer (offline message, D080: offline at once)"
+    $null = Trio @('player', 'remove', 'Newcomer'); $script:seat3 = $false
+    $null = Trio @('wait', 'presence', "$seat", 'offline/offline-msg', '--timeout', '10') -Soft
+    $r = Scale { param($r) $r.server.fields.online -ceq '2' } 20
     $hb2 = Main-Unit (Trio @('boss', 'status', '--unit', 'Hecate')) 'Hecate'
     $ok = $r.server.fields.online -ceq '2' -and (Close $hb2.maxHp $hb0.maxHp 0.01) -and (Close $hb2.pct $hb1.pct 0.0002)
-    Row 'C3 无客户端的席心跳超时 → 回到 2 席系数' 'C1 后态' '无（在线状态超时，D080）' "$($r.server.line); $(Unit-Text $hb2)" $ok
-    $null = Check $ok "C3: online 2, Hecate maxHp back to $($hb2.maxHp), pct kept"
+    Row 'C3 席 3 离线 → 回到 2 席系数' "C1 后态，3 席在线，$(Unit-Text $hb1)" 'trio player remove Newcomer（离线消息，D080）' "$($r.server.line); $(Unit-Text $hb2)" $ok
+    $null = Check $ok "C3: online 2, Hecate maxHp $($hb1.maxHp) -> $($hb2.maxHp), pct kept"
 } catch {
     Note "**ERROR** $_`n$($_.ScriptStackTrace)"
     $script:failures += "error: $_"
