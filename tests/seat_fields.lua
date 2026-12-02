@@ -77,8 +77,9 @@ local host = stock.CreateNewHero(nil, { WeaponName = stock.HeroData.DefaultWeapo
 local guest = stock.CreateNewHero(nil, { WeaponName = stock.HeroData.DefaultWeapon })
 host.ObjectId, guest.ObjectId = 40000, 1000002
 for _, hero in ipairs({ host, guest }) do hero.MaxHealth, hero.Health = 30, 30 end
-local room = { Name = "F_Combat01", Encounter = {}, BloodDropCount = 0, BloodDropBonus = 0 }
-local run = { Hero = host, CurrentRoom = room, DamageDealtByHeroRecord = {}, DamageDealtByEnemiesRecord = {},
+local room = { Name = "F_Combat01", Encounter = {}, ChallengeEncounter = {}, BloodDropCount = 0, BloodDropBonus = 0 }
+local previous = { Name = "F_Opening01", BloodDropCount = 0, BloodDropBonus = 0 }
+local run = { Hero = host, CurrentRoom = room, RoomHistory = { previous }, DamageDealtByHeroRecord = {}, DamageDealtByEnemiesRecord = {},
   DamageDealtByCharmedEnemiesRecord = {}, TotalDamageTaken = 0, SpellCharge = 0, BlockTimerFlags = {} }
 stock.CurrentRun = run
 stock.ActiveEnemies = {}
@@ -178,8 +179,7 @@ end)
 -- Every field, table-driven: seat 1 writes A, seat 2 starts at retail's
 -- value and writes B, each seat then reads its own.
 local function containerOf(spec)
-  if spec[1] == "CurrentRoom" then return stock.CurrentRun.CurrentRoom end
-  return stock[spec[1]]
+  return assert(Fields.containers(stock)[spec[1]], "fixture has no " .. spec[1])
 end
 local function get(spec)
   if spec[1] == "local" then return (recent()) end
@@ -412,6 +412,79 @@ check("per-seat tags: trait-named tags and the time-multiplier ignore table", fu
   game:RefreshSeatContext()
   eq(stock.SessionMapState.ElapsedTimeMultiplierIgnores["SupayAttackAutofire@seat2"], true, "suffix reads the base entry")
   eq(stock.SessionMapState.ElapsedTimeMultiplierIgnores["Other@seat2"], nil, "absent stays absent")
+end)
+
+check("took damage per seat (lead item 1A): retail DamageHero marks only the hit seat's encounter flag", function()
+  local room = stock.CurrentRun.CurrentRoom
+  room.ChallengeEncounter = room.ChallengeEncounter or {}
+  room.Encounter.InProgress, room.ChallengeEncounter.InProgress = true, true
+  hit(guest, 5)
+  eq(fieldsRow(2, "Encounter.PlayerTookDamage"), "Encounter.PlayerTookDamage=true", "seat 2 took damage")
+  eq(fieldsRow(1, "Encounter.PlayerTookDamage"), "Encounter.PlayerTookDamage=nil", "seat 1 did not")
+  eq(fieldsRow(2, "ChallengeEncounter.PlayerTookDamage"), "ChallengeEncounter.PlayerTookDamage=true", "challenge flag too")
+  eq(room.Encounter.PlayerTookDamage, nil, "rest (seat 1): the world shows seat 1's")
+  room.Encounter.InProgress, room.ChallengeEncounter.InProgress = nil, nil
+  inScope(guest, function() room.Encounter.PlayerTookDamage, room.ChallengeEncounter.PlayerTookDamage = nil, nil end)
+  guest.Health = 30
+  tick(2.0)
+end)
+
+check("the room left behind: retail CarryOverBloodDropBonus in each seat reads its own previous-room value", function()
+  stock.UpdateBloodDropSpeed = noop
+  stock.ConsumableData = { BloodDrop = { SpeedBonus = 0.01 } }
+  local current = stock.CurrentRun.CurrentRoom
+  current.BloodDropCount = 3
+  inScope(guest, function() stock.CurrentRun.CurrentRoom.BloodDropCount = 7 end)
+  -- Room change: the current room goes to the history, a new room starts at 0 (RunLogic.lua:585).
+  table.insert(stock.CurrentRun.RoomHistory, current)
+  stock.CurrentRun.CurrentRoom = { Name = "F_Combat03", Encounter = {}, BloodDropCount = 0, BloodDropBonus = 0 }
+  local args = { Multiplier = 1, Cap = 20 } -- TraitData_Duo.lua:1428
+  inScope(guest, function() stock.CarryOverBloodDropBonus(guest, args) end)
+  inScope(host, function() stock.CarryOverBloodDropBonus(host, args) end)
+  eq(stock.CurrentRun.CurrentRoom.BloodDropCount, 3, "seat 1 carried its own 3")
+  inScope(guest, function() eq(stock.CurrentRun.CurrentRoom.BloodDropCount, 7, "seat 2 carried its own 7") end)
+  inScope(guest, function() eq(stock.GetPreviousRoom(stock.CurrentRun).BloodDropCount, 0, "retail cleared seat 2's previous value") end)
+  eq(current.BloodDropCount, 0, "and seat 1's")
+  stock.CurrentRun.CurrentRoom = current
+  table.remove(stock.CurrentRun.RoomHistory)
+  current.BloodDropCount = 0
+  inScope(guest, function() stock.CurrentRun.CurrentRoom.BloodDropCount = 0 end)
+end)
+
+check("LeaveRoom carry: every other seat's timed-buff start times go into its own value of the next room", function()
+  inScope(guest, function() stock.SessionMapState.TimedBuffStartTimes = { 11.5 } end)
+  stock.SessionMapState.TimedBuffStartTimes = {}
+  local nextRoom = { Name = "F_Combat04", Encounter = {}, BloodDropCount = 0, BloodDropBonus = 0 }
+  local retailRanAs
+  Ctx.onLeaveRoom(s, stock, function() retailRanAs = stock.CurrentRun.Hero end, stock.CurrentRun, { Room = nextRoom })
+  eq(retailRanAs, host, "retail LeaveRoom as the representative")
+  assert(table.concat(Hooks.chain(game:Hooks(), "LeaveRoom"), ","):find("seatContext", 1, true), "LeaveRoom hooked")
+  local current = stock.CurrentRun.CurrentRoom
+  stock.CurrentRun.CurrentRoom = nextRoom
+  eq(nextRoom.TimedBuffStartTimes, nil, "seat 1 had none")
+  inScope(guest, function() eq(stock.CurrentRun.CurrentRoom.TimedBuffStartTimes[1], 11.5, "seat 2's carried") end)
+  stock.CurrentRun.CurrentRoom = current
+  inScope(guest, function() stock.SessionMapState.TimedBuffStartTimes = {} end)
+end)
+
+check("retail StartEncounterEffects once, its per-hero segments for every other seat in that seat's context", function()
+  local saw = {}
+  stock.H2TTestEncounterStart = function(hero) saw[#saw + 1] = (hero == guest and "guest" or "host") .. ":" ..
+    (stock.CurrentRun.Hero == guest and "guest" or "host") end
+  local trait = { Name = "H2TTestTrait", OnEncounterStartFunction = { Name = "H2TTestEncounterStart" } }
+  table.insert(guest.Traits, trait)
+  host.HitShields, guest.HitShields = 4, 4
+  stock.SessionMapState.SpellUsed = true
+  inScope(guest, function() stock.SessionMapState.SpellUsed = true end)
+  local encounter = { Name = "TestEncounter", EncounterType = "Default" }
+  stock.StartEncounterEffects(encounter)
+  tick(0.05)
+  eq(host.HitShields .. "/" .. guest.HitShields, "0/0", "both seats' hit shields reset")
+  eq(stock.SessionMapState.SpellUsed, nil, "seat 1's spell-used reset")
+  inScope(guest, function() eq(stock.SessionMapState.SpellUsed, nil, "seat 2's spell-used reset") end)
+  eq(table.concat(saw, " "), "guest:guest", "seat 2's trait ran once, for seat 2, in its context")
+  assert(Ctx.lines(s)[2]:find("encounterStartSeat=1", 1, true), Ctx.lines(s)[2])
+  table.remove(guest.Traits)
 end)
 
 check("retail surface curse (D061-4): each seat's SurfaceHealthPenalty grows its own cumulative damage", function()

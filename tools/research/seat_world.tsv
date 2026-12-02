@@ -38,7 +38,6 @@ field	SessionMapState.ValidSuperchargeCastIds	世界	按弹体 id 记
 field	SessionState.EarlyDetonationProjectileIds	世界	按弹体 id 记
 field	SessionState.FreeSeekProjectileIds	世界	按弹体 id 记
 field	SessionState.BlinkChargeDuration	世界	营地固定冲刺演出（C 类剧情）
-field	SessionMapState.ReverseBurn	待定	海克斯状态，但读点 `HandleBurnTicks` 在敌人灼烧效果的任务里：随席要求该任务带施加者的上下文，须实机核实
 local	Randoms	世界	世界随机序列（RandomLogic.lua:38）；每席的独立随机已有私有随机流（D001/D025）
 tag	PolyphemusBoulderManager	世界	遭遇的落石管理线程（RoomLogic.lua:5460），遭遇结束时由 OnAllEnemiesDead 设置
 field	SessionMapState.MarkImages	世界	按敌人 id 记的标记图像，敌人清理时移除

@@ -165,6 +165,12 @@ end
 local function isGuest(s, hero) return hero ~= nil and hero ~= s.stock and s.seatOf[hero] ~= nil end
 local function isSeatHero(s, hero) return hero ~= nil and (hero == s.stock or s.seatOf[hero] ~= nil) end
 
+-- A seat hero that is up: its table exists, not dead, health above 0
+-- (hack/down.lua sets 0 when the retail unit's seat is down).
+local function live(hero)
+  return type(hero) == "table" and not hero.IsDead and (type(hero.Health) ~= "number" or hero.Health > 0)
+end
+
 local function inMain()
   local _, main = coroutine.running()
   return main == true
@@ -332,6 +338,123 @@ end
 -- Class C: start/end of a night, room change, save patches.
 function Ctx.onRepresentative(s, g, original, ...)
   return guarded(s, g, "repGuard", s.rep or s.stock, original, ...)
+end
+
+-- The other online seats this step (not `hero`, the one retail runs as).
+local function otherSeats(s, hero)
+  local list = {}
+  for seat, seatHero in pairs(s.seats) do
+    if seatHero ~= hero and s.online[seat] and live(seatHero) then list[#list + 1] = { seat = seat, hero = seatHero } end
+  end
+  table.sort(list, function(a, b) return a.seat < b.seat end)
+  return list
+end
+
+-- What retail LeaveRoom carries from the hero it runs as into the next room
+-- (Fields.CARRY, RoomLogic.lua:4308): done here for every other seat, from
+-- its own value, into its own value of the next room.
+function Ctx.carryOnLeave(s, g, hero, door)
+  local nextRoom = type(door) == "table" and type(door.Room) == "table" and door.Room or nil
+  if not nextRoom or not s.fields then return 0 end
+  local carried = 0
+  for _, other in ipairs(otherSeats(s, hero)) do
+    for _, carry in ipairs(Fields.CARRY) do
+      local i = Fields.index(carry.from)
+      local value = i and Fields.value(s.fields, g, other.hero, i, originalOf(s, g))
+      if type(value) == "table" and next(value) ~= nil then
+        local copy = {}
+        for k, v in pairs(value) do copy[k] = v end
+        Fields.put(s.fields, other.hero, nextRoom, carry.to, copy)
+        carried = carried + 1
+      end
+    end
+  end
+  return carried
+end
+
+function Ctx.onLeaveRoom(s, g, original, currentRun, door, ...)
+  local hero = s.rep or s.stock
+  local run = stockRun(g)
+  if run and run == s.run then Ctx.carryOnLeave(s, g, hero, door) end
+  return guarded(s, g, "repGuard", hero, original, currentRun, door, ...)
+end
+
+-- The per-hero segments of retail StartEncounterEffects (RoomLogic.lua:2795),
+-- run with CurrentRun.Hero == hero. The world segments (the encounter's start
+-- time, the skip-encounter presentation, the familiar, the EncounterStart
+-- notify) and the spell hint presentation (D) are left to the one retail
+-- call.
+local function encounterStartForHero(g, hero, encounter)
+  hero.HitShields = 0                                                                            -- 2798
+  if g.SessionMapState then g.SessionMapState.SpellUsed = nil end                                -- 2799
+  for _, traitData in pairs(hero.Traits or {}) do                                                -- 2810
+    if traitData.EncounterStartWeapon then
+      g.FireWeaponFromUnit({ Weapon = traitData.EncounterStartWeapon, Id = hero.ObjectId, DestinationId = hero.ObjectId })
+    end
+    if traitData.EncounterStartEffect then
+      local dataProperties = g.MergeTables(g.EffectData[traitData.EncounterStartEffect.Name].EffectData,
+        traitData.EncounterStartEffect.EffectData)
+      g.ApplyEffect({ DestinationId = hero.ObjectId, Id = hero.ObjectId, EffectName = traitData.EncounterStartEffect.Name,
+        DataProperties = dataProperties })
+    end
+    if traitData.OnEncounterStartFunction then
+      g.thread(g.CallFunctionName, traitData.OnEncounterStartFunction.Name, hero, traitData.OnEncounterStartFunction.Args)
+    end
+    if traitData.SetupFunction and traitData.SetupFunction.RepeatOnEncounterStart then
+      g.thread(g.CallFunctionName, traitData.SetupFunction.Name, hero, traitData.SetupFunction.Args)
+    end
+    if g.IsTraitActive(traitData) and traitData.UniqueEncounterArgs
+      and g.IsGameStateEligible(traitData, traitData.UniqueEncounterArgs.GameStateRequirements) then
+      g.thread(g.CallFunctionName, traitData.UniqueEncounterArgs.EncounterThreadedFunctions.FunctionName, encounter,
+        traitData.UniqueEncounterArgs.EncounterThreadedFunctions.Args)
+    end
+    if encounter.EncounterType == "Boss" and not encounter.SkipBossTraits and traitData.BossEncounterShieldHits then -- 2834
+      g.MapState.BossShieldTriggers = traitData.BossEncounterShieldHits
+      g.MapState.BossShieldFx = traitData.BossShieldFx
+      if g.MapState.BossShieldFx then g.CreateAnimation({ Name = traitData.BossShieldFx, DestinationId = hero.ObjectId }) end
+    end
+  end
+  for _, traitData in ipairs(hero.Traits or {}) do                                               -- 2848
+    if not encounter.SkipBossTraits and traitData.EncounterPreDamage and g.IsTraitActive(traitData) then
+      local damageData, validEnemy = traitData.EncounterPreDamage, false
+      if damageData.EnemyType == "Boss" or g.Contains(damageData.ValidRooms, g.CurrentRun.CurrentRoom.Name) then
+        for _, unit in pairs(g.ShallowCopyTable(g.ActiveEnemies or {})) do
+          if unit.IsBoss then
+            g.thread(g.PreDamageBoss, unit, unit.MaxHealth * damageData.PreDamage, damageData)
+            validEnemy = true
+          end
+        end
+        if validEnemy then g.ReduceTraitUses(traitData) end
+      end
+    end
+    if traitData.RepeatSpawnEffectOnBoss and traitData.OnEnemySpawnFunction then
+      for _, unit in pairs(g.ShallowCopyTable(g.ActiveEnemies or {})) do
+        if unit.IsBoss then
+          g.thread(g.CallFunctionName, traitData.OnEnemySpawnFunction.FunctionName, unit, traitData.OnEnemySpawnFunction.Args, true)
+        end
+      end
+    end
+  end
+end
+Ctx.encounterStartForHero = encounterStartForHero
+
+-- Retail StartEncounterEffects runs once, as the running task's hero; its
+-- per-hero segments then run once for every other online seat, in that
+-- seat's context.
+function Ctx.onEncounterStart(s, g, original, encounter, ...)
+  local results = table.pack(original(encounter, ...))
+  local run = stockRun(g)
+  if run and run == s.run then
+    local enc = encounter or (run.CurrentRoom and run.CurrentRoom.Encounter)
+    if type(enc) == "table" then
+      for _, other in ipairs(otherSeats(s, run.Hero)) do
+        local ok, err = pcall(Ctx.scoped, s, run, other.hero, encounterStartForHero, g, other.hero, enc)
+        bump(s, ok and "encounterStartSeat" or "encounterStartSeatError")
+        if not ok then s.last = "encounter start seat" .. other.seat .. ": " .. tostring(err):gsub("%s+", " "):sub(1, 120) end
+      end
+    end
+  end
+  return table.unpack(results, 1, results.n)
 end
 
 -- The retail player unit's per-room setup.
@@ -530,6 +653,20 @@ function Ctx.hooks(s, g)
     end
   end
   add(Ctx.REPRESENTATIVE, "onRepresentative")
+  -- P4 phase 2: the per-seat halves of retail functions that act for one
+  -- hero inside a world step (§11.9).
+  for i, spec in ipairs(specs) do
+    if spec[1] == "LeaveRoom" then
+      specs[i] = { "LeaveRoom", function(nextFn, ...)
+        if s.mode ~= "on" then return nextFn(...) end
+        return s.module.onLeaveRoom(s, g, nextFn, ...)
+      end }
+    end
+  end
+  specs[#specs + 1] = { "StartEncounterEffects", function(nextFn, ...)
+    if s.mode ~= "on" then return nextFn(...) end
+    return s.module.onEncounterStart(s, g, nextFn, ...)
+  end }
   add(Ctx.STOCK_UNIT, "onStockUnit")
   add(Ctx.VIEW_REFRESH, "onView")
   add(Ctx.VIEW_EVENT, "onViewEvent")
@@ -729,9 +866,6 @@ function Ctx.setupSeat(s, g, run, seat, hero)
   return info
 end
 
-local function live(hero)
-  return type(hero) == "table" and not hero.IsDead and (type(hero.Health) ~= "number" or hero.Health > 0)
-end
 
 -- Once per authority step, outside every task, whatever the mode (the
 -- accessors below answer from it). stockSeat = the seat the retail player
