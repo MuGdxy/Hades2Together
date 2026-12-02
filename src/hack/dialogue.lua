@@ -74,9 +74,21 @@ Part.LOCAL_TIMEOUT = 600
 local NEXT = "NarrativeLineNextInput"
 local CHOICE = "NarrativeLineChoiceInput"
 
+-- A state kept over a hot reload from an earlier shape (stage 1's per-seat
+-- sessions) is replaced: its fields are not this module's.
 function Game:TalkState()
-  self.talk = self.talk or Dialogue.new()
+  local t = self.talk
+  if type(t) ~= "table" or type(t.shared) ~= "table" or type(t.open) ~= "table" or type(t.calls) ~= "table" then
+    self.talk = Dialogue.new()
+    self.talkSharedTasks = nil
+  end
   return self.talk
+end
+
+-- The map load in progress (stock SessionState.MapLoads): a dialogue belongs to it.
+local function mapLoad()
+  local state = rom.game.SessionState
+  return type(state) == "table" and state.MapLoads or nil
 end
 
 local function clock(self)
@@ -417,7 +429,7 @@ function Game:TalkGather(seat, source, textLines)
     self.talkRestore = { npc = source, lines = textLines }
     return false
   end
-  gt.source, gt.lines = source, textLines
+  gt.source, gt.lines, gt.load = source, textLines, mapLoad()
   Dialogue.gatherUpdate(t, self:TalkGatherReasons(source), clock(self), tick(self))
   while not gt.result do g.wait(0.1) end
   Dialogue.gatherEnd(t)
@@ -450,6 +462,7 @@ function Game:TalkPlay(original, source, textLines, args, ...)
     (not mainline and not sharedSeat) and "shared" or nil)
   local cur = Dialogue.start(t, by, name(textLines.Name) or "Unnamed",
     type(source) == "table" and name(source.Name) or nil, clock(self), tick(self), mainline)
+  cur.load = mapLoad()
   local co = coroutine.running()
   self.talkSharedTasks = setmetatable({ [co] = true }, { __mode = "k" })
   local results = table.pack(pcall(original, source, textLines, args, ...))
@@ -471,6 +484,7 @@ function Game:TalkRemote(seat, source, textLines, args)
   end
   local lines = name(textLines.Name) or "Unnamed"
   local call = Dialogue.localStart(t, seat, lines, name(source.Name), source.ObjectId, clock(self), tick(self))
+  call.load = mapLoad()
   call.unit, call.lines, call.ran = source, textLines, {}
   call.event = "H2TTalkDone#" .. call.id
   local hero = self:SeatHero(seat)
@@ -663,7 +677,7 @@ end
 -- the same path). The authority keeps no presentation time; a silent
 -- reporter only meets the timeout guard (config.talkAutoTimeout, auto-timeout).
 function Game:TalkLine(original, screen, source, line, parentLine, nextLine, args, ...)
-  local t = self.talk
+  local t = self.talk and self:TalkState()
   if not t or not Dialogue.playing(t) or not self:TalkSharedTask() or type(line) ~= "table" then
     return original(screen, source, line, parentLine, nextLine, args, ...)
   end
@@ -713,7 +727,7 @@ end
 
 -- Delivers the decided advance or choice once the stock line waits for it.
 function Game:DeliverTalk()
-  local t = self.talk
+  local t = self.talk and self:TalkState()
   if not t then return end
   local g = rom.game
   for _, p in ipairs(Dialogue.take(t)) do
@@ -738,8 +752,31 @@ end
 
 -- Once per update (Game:Step).
 function Game:UpdateTalk()
-  local t = self.talk
-  if not t then return end
+  if not self.talk then return end
+  local t = self:TalkState()
+  -- A map load ends the dialogues of the map left (p5use 9fdf00d, class 3):
+  -- stock drops their tasks with the map, so a PlayTextLines or a waiting
+  -- UseNPC never returns to end them, and their seats would stay blocked.
+  local load = mapLoad()
+  if load ~= nil then
+    local function left(x) return x and x.load ~= nil and x.load ~= load end
+    if left(t.shared.current) then
+      Dialogue.finish(t, clock(self), tick(self))
+      self.talkSharedTasks = nil
+      t.counts.mapEnded = (t.counts.mapEnded or 0) + 1
+    end
+    for _, call in pairs(t.open) do
+      if left(call) then
+        Dialogue.localEnd(t, call, "aborted", clock(self), tick(self), "map")
+        t.counts.mapEnded = (t.counts.mapEnded or 0) + 1
+      end
+    end
+    if t.gather and not t.gather.result and left(t.gather) then
+      t.gather.result = "map"
+      Dialogue.gatherEnd(t)
+      t.counts.mapEnded = (t.counts.mapEnded or 0) + 1
+    end
+  end
   local on = online(self)
   for s in pairs(on) do
     if t.onlinePrev and not t.onlinePrev[s] then self:TalkMainlineCatchUp(s) end
@@ -808,19 +845,19 @@ end
 -- The reason talk of Game:SeatInputBlock: the shared dialogue blocks every
 -- seat; a seat's own dialogue (played on its guest) blocks that seat.
 function Game:TalkBlocks(seat)
-  local t = self.talk
+  local t = self.talk and self:TalkState()
   return t ~= nil and (Dialogue.playing(t) or Dialogue.localOpen(t, seat) ~= nil)
 end
 
 function Game:TalkView(maxPlayers)
   if not self.talk then return nil end
-  return Dialogue.view(self.talk, clock(self), maxPlayers, self:ExitVoteOnline())
+  return Dialogue.view(self:TalkState(), clock(self), maxPlayers, self:ExitVoteOnline())
 end
 
 -- snap2 room.gat (D066).
 function Game:TalkGatherView(maxPlayers)
   if not self.talk then return nil end
-  return Dialogue.gatherView(self.talk, maxPlayers)
+  return Dialogue.gatherView(self:TalkState(), maxPlayers)
 end
 
 -- The stock NPCs of the loaded room a seat can use (stock OnUsedFunctionName
@@ -905,7 +942,7 @@ function Game:UseNpc(seat, npc)
 end
 
 function Game:TalkLines()
-  local t = self.talk
+  local t = self.talk and self:TalkState()
   local cap = Session.capacity(self.session)
   local lines = Dialogue.lines(t, clock(self), cap)
   lines[#lines + 1] = Dialogue.gatherLine(t, cap)

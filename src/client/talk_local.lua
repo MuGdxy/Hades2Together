@@ -145,7 +145,19 @@ end
 
 -- Every frame on the guest: starts a queued dialogue, finishes a played one.
 -- send(msg) -> ok (Client:sendLocal); gate: the guest gate state.
+local function mapLoad(g)
+  local state = g.SessionState
+  return type(state) == "table" and state.MapLoads or nil
+end
+
 function TalkLocal.frame(st, g, send, Gate, gate, puppets)
+  -- A map load ends this window's private dialogue (stock drops its task
+  -- with the map; its PlayTextLines never returns).
+  local playing = st.current
+  if playing and playing.state == "playing" and playing.load ~= nil and mapLoad(g) ~= nil and playing.load ~= mapLoad(g) then
+    playing.state, playing.played, playing.why = "ended", false, "map"
+    bump(st, "mapEnded")
+  end
   if st.resendFrom and st.last and st.last.ops and #st.last.ops > 0 and st.last.state == "sent" then
     st.v = st.resendFrom
     st.resendFrom = nil
@@ -197,6 +209,7 @@ function TalkLocal.frame(st, g, send, Gate, gate, puppets)
   end
   call = { id = msg.id, name = msg.name, npc = msg.npc, source = source, lines = lines, state = "playing",
     effects = {}, sentOcc = {}, speaker = source.ObjectId, before = SeatState.extract(g.GameState or {}, g.CurrentRun or {}) }
+  call.load = mapLoad(g)
   st.current = call
   wrapEffects(st, g, send, gate and gate.hooks)
   bump(st, "started")

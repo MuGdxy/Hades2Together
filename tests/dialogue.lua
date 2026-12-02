@@ -884,6 +884,44 @@ test("D066 + lead ③: a seat offline during a shared dialogue gets its records 
   back:read()
 end)
 
+test("a map load ends the dialogues of the map left (p5use 9fdf00d): local call, shared, gather; an old-shape state is replaced", function()
+  local server, api, game, p1, p2 = twoSeats()
+  g.SessionState = { MapLoads = 4 }
+  queue(game, "TestTalk01", nil, 2)
+  assert(game:SeatUse(2, "NPC_Test_01"))
+  roomEvent(game, "OtherTalk01", g.npc2)
+  frames60(server, api, game, 3)
+  eq(game.talk.open[2] ~= nil, true); eq(Dialogue.playing(game.talk), true)
+  eq(game:TalkBlocks(1), true); eq(game:TalkBlocks(2), true)
+  g.SessionState.MapLoads = 5 -- a reset / room change: stock drops those tasks
+  frames60(server, api, game, 3)
+  eq(game.talk.open[2], nil, "the local call ended"); eq(Dialogue.playing(game.talk), false, "the shared one ended")
+  eq(game.talk.counts.mapEnded, 2); eq(game:TalkBlocks(1), false); eq(game:TalkBlocks(2), false, "nobody blocked in the next room")
+  -- A state kept from stage 1's shape (per-seat sessions) over a hot reload.
+  game.talk = { serial = 3, lines = 1, counts = {}, sessions = { [2] = { current = { id = 3 } } } }
+  eq(game:TalkBlocks(2), false, "replaced, not misread")
+  eq(type(game.talk.shared), "table")
+  frames60(server, api, game, 3)
+end)
+
+test("guest: a map load ends this window's private dialogue (talkDone played=false)", function()
+  local TalkLocal = env.import("client/talk_local.lua")
+  local gg = { SessionState = { MapLoads = 2 }, GameState = {}, CurrentRun = {}, EnemyData = { NPC_Test_01 = { Name = "NPC_Test_01",
+    InteractTextLineSets = { T = { Name = "T", { Cue = "/VO/X", Text = "x" } } } } } }
+  function gg.DeepCopyTable(t) local o = {} for k, v in pairs(t) do o[k] = v end return o end
+  function gg.thread(fn) local co = coroutine.create(fn); assert(coroutine.resume(co)) end
+  function gg.PlayTextLines() coroutine.yield() end -- waits forever (its map goes)
+  local st, out = TalkLocal.new(), {}
+  local function send(msg) out[#out + 1] = msg; return true end
+  TalkLocal.receive(st, Messages.talkLocal(4, "T", 500, "NPC_Test_01", nil, 0))
+  TalkLocal.frame(st, gg, send, nil, nil, { byKey = { a = { authorityId = 500, id = 77 } } })
+  eq(st.current.state, "playing")
+  gg.SessionState.MapLoads = 3
+  TalkLocal.frame(st, gg, send, nil, nil, {})
+  TalkLocal.frame(st, gg, send, nil, nil, {})
+  eq(st.current, nil); eq(out[#out].t, "talkDone"); eq(out[#out].played, false); eq(out[#out].why, "map")
+end)
+
 test("console: out of reach, roster, status", function()
   local server, api, game = twoSeats()
   queue(game, "TestTalk01")
