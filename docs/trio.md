@@ -185,7 +185,18 @@
 - 命令只做动作，读回用 `trio wait presence <席> <状态>[/<原因>]` 轮询。挂起或强杀后先强杀（或 resume）再 `trio recover`，让常驻三实例回到健康状态（被挂起的访客心跳文件不再更新，`trio run` 结束时的健康检查也会把它重启）。
 - `trio config set presenceSuspectSeconds|presenceOfflineSeconds <秒> --owner <task> --expect <时长>` 改超时（与 `exitVoteSeconds` 同一机制）。
 
-离线测试 `tests/trio_presence.ps1`；实机 `tools/trio/live-presence.ps1`（挂起、强杀、离开、换房四项，见下文“在线状态实机读回”）。
+离线测试 `tests/trio_presence.ps1`；实机 `tools/trio/live-presence.ps1`（挂起、强杀、离开、换房四项）。
+
+### 在线状态实机读回（2026-12-02，`8c04640`，第 4 轮，视频“在线状态第 4 轮”）
+
+| 测试 | 前态 | 动作 | 后态读回 |
+| --- | --- | --- | --- |
+| 卡死（心跳超时） | `enter F_Combat01` → `env clear` → 席 1 领奖 → `door=unlocked`；两席 online | `trio crash 2 freeze` | 席 2 `trail=online:joined,suspect:heartbeat-timeout,offline:heartbeat-timeout`（挂起后约 3 s suspect、再约 7 s offline）；`netClosed 2:2:heartbeat_timeout`；席 1 转换次数不变；代表席 1；随后席 1 单独 `exit 1 start` → `result=go reason=all_confirmed`，下一房屏障 `ready=1@… wait=none timedOut=false`。结束：强杀 + `trio recover`，席 2 `online/joined` |
+| 强杀 | 两席 online | `trio crash 2 kill` | 24 ms 内 `offline/closed`（同机 Windows 关 socket，中转随即关服务器侧）；`trio recover` |
+| 正常离开 | 两席 online | `trio net 2 leave` | 立即 `offline/closed`；`trio net 2 rejoin` 后 `online/joined` |
+| 读图 | 检查点 `presenceCleared` → 席 1 领奖 → `door=unlocked` | 席 1 `exit 1 start`（1 s 到点，两席过门、两访客都读下一房） | 两席转换次数不变（1→1、8→8），出门后没有 ≥ 0.5 s 的到达间隔（`longGaps` 无新条目），`maxGap=0.382`：读图期间访客帧回调与上行流都不停（审计 B #9 的疑问由此读回关闭） |
+
+第 1 轮：前三项通过，读图项脚本等错了投票结果（trio 包 `exitVoteSeconds = 1`，应等 `timeout`）。第 2、3 轮：别的分支热更新到本分支的席位对象上导致 reload 超时，脚本未运行（见[模块](modules.md#常驻状态格式热更新边界)）。
 
 ## 网络健壮性（测试开关，审计 B #3/#4）
 
