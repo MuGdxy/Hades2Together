@@ -99,7 +99,10 @@ function Enter-Boss {
     $r = Trio @('reset', $g.cp) -Soft
     if (!$r) {
         Note "checkpoint $($g.cp) missing: reset new $($g.pre) --preset P2, enter $($g.map), save it"
-        $null = Trio @('reset', 'new', $g.pre, '--preset', 'P2')
+        # Pre-state excludes the boss intro line (testing.md rule 2): Hecate's first appearance
+        # (HecateBossFirstAppearance) waits for its talker's Continue and holds BossIntro, so the
+        # stock seat's sampler never binds and seat 2's unit never spawns (p5use diagnosis).
+        $null = Trio @('reset', 'new', $g.pre, '--preset', 'P2', '--set', 'GameState.TextLinesRecord.HecateBossFirstAppearance=true')
         $null = Trio @('wait', "guests=$($g.pre)", '--timeout', '60')
         $null = Trio @('god', 'all', 'lock')
         $null = Trio @('enter', $g.map)
