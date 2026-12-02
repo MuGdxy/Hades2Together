@@ -219,9 +219,21 @@ try {
     Note "L arrived: $arrived"
     Note "L seat 2 left the room alone: exit=go, now in $room"
     if ($room -ceq 'F_Combat05') { Fail 'L: the room did not change after seat 2 exit vote' }
-    $ctx2 = Line 'seatContext'
-    Note "L after room change: $ctx2 | $(Line 'seatContextSeats') | $(Line 'seatContextSetup')"
+    # Seat 2's unit is bound again in the new room (it spawns next to the
+    # retail unit, whose seat is offline): poll for it, then the representative.
+    $deadline = (Get-Date).AddSeconds(20)
+    do {
+        Start-Sleep -Milliseconds 250
+        $ctx2 = Line 'seatContext'; $seats2 = Line 'seatContextSeats'
+    } while ((Get-Date) -lt $deadline -and ((Field $ctx2 'repSeat') -cne '2' -or $seats2 -cnotmatch 'seats=\S*2:'))
+    Note "L after room change: $ctx2 | $seats2 | $(Line 'seatContextSetup') | $((Body 2).line)"
     if ((Field $ctx2 'repSeat') -cne '2') { Fail "L: representative after the room change is $(Field $ctx2 'repSeat')" }
+    $before = Body 2
+    $null = Trio @('input', '2', '1', '0', '0.6')
+    $deadline = (Get-Date).AddSeconds(6)
+    do { Start-Sleep -Milliseconds 200; $after = Body 2 } while ((Get-Date) -lt $deadline -and !($after.x -ge $before.x + 60))
+    Note "L seat 2 moves in the new room: dx=$($after.x - $before.x)"
+    if ($after.x -lt $before.x + 60) { Fail 'L: seat 2 did not move in the new room while seat 1 is away' }
     $rejoin = Trio @('net', '1', 'rejoin')
     $ctx3 = Line 'seatContext'
     Note "L rejoin: $($rejoin.reply) | $ctx3"
