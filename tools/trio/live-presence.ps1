@@ -9,12 +9,14 @@
 #           end  guest2 killed, trio recover, seat 2 online again.
 #   kill:   pre  both online; act trio crash 2 kill (no goodbye); read offline at once, reason closed; recover.
 #   leave:  pre  both online; act trio net 2 leave; read offline at once, reason closed; rejoin.
-#   load:   pre  cleared room, reward taken, door unlocked; act seat 1 starts and seat 2 confirms the exit
-#           (both load the next room); read neither seat left online (transitions unchanged) and the
+#   load:   pre  cleared room, reward taken, door unlocked; act seat 1 starts the exit and nobody else
+#           answers: at the deadline (trio package exitVoteSeconds = 1) both heroes go through the door
+#           and both guests load the next room; read neither seat left online (transitions unchanged) and the
 #           arrival gaps during the room change (longGaps) stay under presenceSuspectSeconds.
 # The whole run is recorded (D042).
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Out, [string]$Map = 'F_Combat01', [string]$Label = 'presence')
+param([Parameter(Mandatory)][string]$Out, [string]$Map = 'F_Combat01', [string]$Label = 'presence',
+    [string[]]$Cases = @('freeze', 'kill', 'leave', 'load'))
 $ErrorActionPreference = 'Stop'
 $h2t = "$PSScriptRoot\..\h2t.ps1"
 $null = New-Item -ItemType Directory -Path $Out -Force
@@ -72,12 +74,14 @@ try {
     Step 'config' @('config')
     Step 'record-start' @('record', 'start', $Label); $recording = $true
 
-    # ---------------------------------------------------------- freeze ----
     Step 'enter' @('enter', $Map)
     Step 'barrier' @('wait', 'barrier=running', '--timeout', '30')
     Step 'god' @('god', 'all', 'lock')
     Step 'clear' @('env', 'clear')
     Step 'checkpoint' @('checkpoint', 'save', 'presenceCleared')
+
+    # ---------------------------------------------------------- freeze ----
+    if ($Cases -contains 'freeze') {
     ClearedRoomWithDoor 'freeze'
     Step 'freeze-pre' @('presence')
     $pre = Json
@@ -107,8 +111,10 @@ try {
     Step 'freeze-end-kill' @('crash', '2', 'kill')
     Step 'freeze-end-recover' @('recover')
     Step 'freeze-end-online' @('wait', 'presence', '2', 'online/joined', '--timeout', '120')
+    }
 
     # ------------------------------------------------------------ kill ----
+    if ($Cases -contains 'kill') {
     Step 'kill-pre' @('presence')
     Check 'kill pre: seat 2 online' ((Seat (Json) 2).state -ceq 'online') ''
     Step 'kill-act' @('crash', '2', 'kill')
@@ -119,8 +125,10 @@ try {
     Check 'kill: offline at once (closed)' ($k.state -ceq 'offline' -and $k.reason -ceq 'closed' -and $killMs -lt 2000) "afterMs=$killMs trail=$($k.trail)"
     Step 'kill-end-recover' @('recover')
     Step 'kill-end-online' @('wait', 'presence', '2', 'online/joined', '--timeout', '120')
+    }
 
     # ----------------------------------------------------------- leave ----
+    if ($Cases -contains 'leave') {
     Step 'leave-pre' @('presence')
     Step 'leave-act' @('net', '2', 'leave')
     Step 'leave-offline' @('wait', 'presence', '2', 'offline/closed', '--timeout', '2')
@@ -130,8 +138,10 @@ try {
     Check 'leave: offline at once (closed)' ($l.state -ceq 'offline' -and $l.reason -ceq 'closed') "waitMs=$leaveMs trail=$($l.trail)"
     Step 'leave-end-rejoin' @('net', '2', 'rejoin')
     Step 'leave-end-online' @('wait', 'presence', '2', 'online/joined', '--timeout', '20')
+    }
 
     # ------------------------------------------------------------ load ----
+    if ($Cases -contains 'load') {
     Step 'load-restore' @('reset', 'presenceCleared')
     Step 'load-god' @('god', 'all', 'lock')
     ClearedRoomWithDoor 'load'
@@ -141,8 +151,7 @@ try {
     $lp = Json
     Step 'load-vote' @('exit', '1', 'start')
     $startedAt = [regex]::Match(((Json).reply), 'at=([0-9.]+)').Groups[1].Value
-    Step 'load-confirm' @('exit', '2', 'confirm')
-    Step 'load-vote-result' @('wait', 'exit=go', '--after', $startedAt, '--timeout', '20')
+    Step 'load-vote-result' @('wait', 'exit=timeout', '--after', $startedAt, '--timeout', '40')
     $loadRoom = WaitNewRoom 'load' $inst 60
     Step 'load-guests' @('wait', "guests=$Map", '--timeout', '30')
     Step 'load-post' @('presence')
@@ -155,6 +164,7 @@ try {
         $peak = if ($gaps.Count) { ($gaps | Measure-Object -Property gap -Maximum).Maximum } else { 0 }
         Check "load: seat $n never suspect during the room change" ($a.state -ceq 'online' -and $a.transitions -eq $b.transitions -and $peak -lt $suspect) `
             "transitions $($b.transitions)->$($a.transitions) longGapsSinceVote=$(($gaps | ForEach-Object { '{0:N3}' -f $_.gap }) -join ',') peak=$peak suspect=$suspect maxGap=$($a.maxGap) barrier ready=$($loadRoom.ready)"
+    }
     }
     Step 'status-after' @('status')
 } finally {
