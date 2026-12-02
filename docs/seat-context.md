@@ -843,6 +843,7 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 | run2 `p4-20261202-063726` | M、T、S2 通过；B 失败 | 席 2 的敌人被增长的灼烧打死，2.5 s 后读到 0；改为每 0.25 s 采样 |
 | run3 `p4-20261202-065906` | **全部通过**（exit 0） | M 6.0/s 与 6.0/s；B 每 0.25 s：席 1 的敌人 0 层，席 2 的敌人 53→103→136 层后死亡；S2 两席都带诅咒、各计 1；不变量 `leak/foreignWrite/openAtRefresh/detectMismatch/caught/error` 全 0；存档目录一致 |
 | 第三段 run1（视频 p4 第三段） | **全部通过**（exit 0） | 读回全部改为轮询（D079）。M 两席各 4.3/s（“回魔开始”轮询的解析写错，窗口含原版 1 s 冷却，已修）；B 席 1 的敌人 20→4、席 2 的 20→36；S2 两席都带诅咒；每次清场的遭遇结束 `encounterEndSeat=2`（原版一次 + 席 2 的每英雄部分），不变量 0 |
+| 返工 run3（视频 p4 返工） | **全部通过**（exit 0） | 新增 R1：前态 `seatfield NumRerolls` 席 1 4、席 2 1，动作 `trio rerolls 1 -1 2 3`（同一步原版 `AddRerolls`），后态 3 / 4（共享时都是 7）；R2：`reset new N_Opening01` 后两席 `NumRerolls` 都等于各自英雄的 `GetTotalHeroTraitValue("RerollCount")`（本预设两者都是 0，不同总值的情形只在离线测试里）。M 回魔开始后各 6.2/s；其余同上 |
 
 ## 12. 每席输入封锁（P7，combat-risk M1/R2）
 
