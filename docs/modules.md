@@ -9,7 +9,7 @@
 | 包 | 内容 | 谁装 |
 | --- | --- | --- |
 | 发行包 `src/` | 下表各模块 | 玩家（Thunderstore） |
-| 测试包 `tools/testpkg/*.lua` → 插件内 `test/*.lua` | `test/authority.lua`：`env kill-all`（原版 Kill 清场）、`enter F_Test|F_Combat01`（无 run 直接进图）及其状态行；`test/own_input.lua`：访客 `own-input.txt` CLI 脚本输入（`trio input`）；`test/init.lua` 把它们装到候选模块上 | `tools/dual/plugin.ps1`（dual/trio 的 prepare 与 reload），同时写 `config.testPackage = true`、`config.diagnostics = true` |
+| 测试包 `tools/testpkg/*.lua` → 插件内 `test/*.lua` | `test/authority.lua`：`env kill-all`（原版 Kill 清场）、`enter F_Test|F_Combat01`（无 run 直接进图）及其状态行；`test/own_input.lua`：访客 `own-input.txt` CLI 脚本输入（`trio input`）；`test/npc.lua`：对话前态 `npc queue|spawn|bring|list`（`docs/dialogue.md`）；`test/init.lua` 把它们装到候选模块上 | `tools/dual/plugin.ps1`（dual/trio 的 prepare 与 reload），同时写 `config.testPackage = true`、`config.diagnostics = true` |
 | 测试探针 | `tools/dual/authority-probe.lua`、`guest-probe.lua`、`tools/trace/view-probe.lua` 插在暂存副本的 `server.lua`/`play.lua` 末尾；`dual_god.lua`、`dual_hits.lua`、`dual_reset.lua`、`dual_seatctx.lua`、`dual_aim.lua`、`tools/milestone/*` | 同上 |
 | 离线测试辅助 | `tests/lib/loopback.lua`、`tests/lib/transport.lua` | 只在 `tests/` 里 |
 
@@ -23,12 +23,13 @@
 | `src/reload.lua` | 全部 | 协调器：构建候选模块图并校验、门禁卸装、活对象换类（`rebind`）、每帧调度（控制队列、服务器网络步、权威窗口名牌、访客帧管线）。它本身不能热更新。 |
 | `src/config.lua` | 全部 | 角色、端口、时长、`seatContext`、`diagnostics`（默认关）。 |
 | `src/migrate.lua` | 全部 | 热更新的状态迁移：按新模块的 `new()` 补齐活状态缺的字段。 |
-| `src/protocol/` | 两边 | `messages.lua`（hello 必须 `view = 2`；snap2/ev2、roomReady、exitVote）、`codec.lua`、`actions.lua`、`session.lua`。 |
+| `src/protocol/` | 两边 | `messages.lua`（hello 必须 `view = 2`；snap2/ev2、roomReady、exitVote、talk）、`codec.lua`、`actions.lua`、`session.lua`。 |
 | `src/net/tcp.lua` | 两边 | 长度前缀的非阻塞 TCP，最新状态优先的发送队列。 |
 | `src/authority/server.lua` | 权威 | 接入、分席、验证输入，每步把 `Game:ReadActors()` 投影成 snap2/ev2 发给每个视图连接（无 v1 快照）。 |
-| `src/authority/room_sync.lua`、`exit_vote.lua` | 权威 | 进房屏障（D036）与跨图投票（D039）的纯状态机。 |
+| `src/authority/room_sync.lua`、`exit_vote.lua`、`dialogue.lua` | 权威 | 进房屏障（D036）、跨图投票（D039）、对话状态与选项投票（D056/D057）的纯状态机。 |
 | `src/authority/input_edges.lua` | 权威（访客本地手柄同用） | 输入按下边沿队列：短按不丢、原生不支持的键去掉并计数（审计 B #2）。 |
 | `src/gameplay/seat_config.lua` | 两端 | 本席配置：读取、版本、访客本地建哪些特质（审计 B #1）。 |
+| `src/gameplay/mainline_choices.lua` | 权威 | 主线对白选择与送礼档位清单（`tools/research/choice_gates.py` 生成，D063/D064）。 |
 | `src/hack/game.lua` | 游戏进程 | Game 类的组装：`Game.PARTS` 各部分的方法并入 Game；构造、`Install`、`Step`、`OnMap`。 |
 | `src/hack/room_track.lua` | 游戏进程 | 每次地图加载跟踪的原版房间（战斗房与 Hub）。 |
 | `src/hack/actors.lua` | 权威 | 英雄、敌人、房间（出口、遭遇、奖励与每席认领）的投影，snap2 来源。 |
@@ -39,6 +40,7 @@
 | `src/hack/hub_mode.lua` | 权威 | 十字路口本地模式（D068，`docs/research/hub-local.md`）：Hub 里给每席发一次要装入的状态（死亡回营时取原版 `StartDeathLoop` 之前的状态），snap2 标 `room.mode = "local"`。 |
 | `src/client/hub_local.lua` | 访客 | 十字路口本地模式：拼装 `hubState`，在内存里装入后按原版 Hub 加载路径载自己的图；房间不再是本地模式时回木偶模式。 |
 | `src/protocol/graph_codec.lua` | 共用 | Lua 值图（共享表与环）的文本编码：`hubState` 与测试检查点文件（`tools/milestone/persist.lua` 返回它）。 |
+| `src/hack/dialogue.lua` | 权威 | 对话（D056/D057）：原版 `PlayTextLines`/`DisplayTextLine`/`AutoAdvanceNarration` 的钩子（注册表 owner `talk`）、发起者推进与投票交付、席位对 NPC 的 Use（`UseNpc`，由 `SeatUse` 调用）、snap2 `room.dlg`、对话中输入阻断。 |
 | `src/hack/room_sync_hook.lua` | 权威 | 在原版 StartRoom 里按屏障等待。 |
 | `src/hack/seat_context_game.lua` | 权威 | 原版包装注册表的登记（`InstallHooks`）、席位访问器（`StockHero`、`Representative`、`SeatOfHero`）、存档守卫、席位上下文（D047，`seat_context.lua`）的 Game 方法，及它让位的旧补丁（`seat_scope.lua`、`guest_splash.lua`，P6 删除）。 |
 | `src/hack/seat_down.lua` | 权威 | 按席倒地（D026，`down.lua`）的注册表钩子与 `HeroStands`、`SeatIsDown`。 |
@@ -47,9 +49,9 @@
 | `src/client/local_seat.lua` | 访客 | 本地英雄：本席手柄采样器、位置与朝向、本席 HUD。 |
 | `src/dev/status.lua` | 游戏进程 | status.txt 的夜晚与 bodies 行。 |
 | `src/dev/console.lua`、`bridge.lua`、`src/hack/menu.lua` | 权威 | 控制队列：`commands.txt` → 控制台 → Game；写 `status.txt`。 |
-| `src/client/play.lua`、`connection.lua` | 访客 | 连接、发送白名单（D040）、输入、roomReady、exitVote。 |
+| `src/client/play.lua`、`connection.lua` | 访客 | 连接、发送白名单（D040）、输入、roomReady、exitVote、talk。 |
 | `src/client/guest.lua` | 访客 | 访客帧管线（可热更新）：网络步、跟随看门狗、视图、本席、诊断文件。 |
-| `src/client/view.lua`、`present.lua`、`own_seat.lua`、`exit_prompt.lua`、`input.lua` | 访客 | snap2 插值与推导、本席预测、出门提示、输入帧。 |
+| `src/client/view.lua`、`present.lua`、`own_seat.lua`、`exit_prompt.lua`、`dialogue_view.lua`、`input.lua` | 访客 | snap2 插值与推导、本席预测、出门提示、对话界面与按钮、输入帧。 |
 | `src/hack/guest_gate.lua` | 访客 | 默认拒绝门禁（D040）；状态行在 `guest_gate_status.lua`（`config.diagnostics`）。 |
 | `src/hack/puppet.lua`、`nameplates.lua` | 访客 / 权威窗口 | 木偶；席位名牌与本席箭头。 |
 | `src/hack/world_view.lua` | 权威 | snap2/ev2 的原版事件与状态采集。 |

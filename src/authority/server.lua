@@ -6,6 +6,7 @@ local WorldView = import("hack/world_view.lua")
 local Edges = import("authority/input_edges.lua")
 local Actions = import("protocol/actions.lua")
 local SeatConfig = import("gameplay/seat_config.lua")
+local SeatWallet = import("gameplay/seat_wallet.lua")
 
 local Server = {}
 Server.__index = Server
@@ -178,6 +179,12 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
     peer.pending[#peer.pending + 1] = Messages.exitVote(msg.op, msg.door)
     return
   end
+  if msg.t == "talk" then
+    if not server.game or type(server.game.Talk) ~= "function" then return reject(peer, "talk unavailable") end
+    if not Messages.validTalk(msg) then return reject(peer, "invalid talk") end
+    peer.pending[#peer.pending + 1] = Messages.talk(msg.op, msg.k)
+    return
+  end
   if msg.t ~= "in" or not Messages.validInput(msg, maxPlayers) then
     return reject(peer, "invalid input")
   end
@@ -329,6 +336,10 @@ function Server:step(inputTick)
         -- D039: the same authority function as the CLI and the host's door use.
         local status, why = self.game:ExitVote(peer.playerId, request.op, request.door, "guest")
         if status == nil then reject(peer, "exitVote " .. request.op .. ": " .. tostring(why)) end
+      elseif request.t == "talk" then
+        -- D056/D057: the same authority function as the CLI and the host's buttons.
+        local status, why = self.game:Talk(peer.playerId, request.op, request.k, "guest")
+        if status == nil then reject(peer, "talk " .. request.op .. ": " .. tostring(why)) end
       else
         Edges.push(edges, request, self:nativeButtons(peer.playerId))
       end
@@ -470,6 +481,13 @@ function Server:viewFrames(actors)
       SeatConfig.track(self.ownConfigs, seat, cfg)
     end
   end
+  -- Each seat's wallet (gameplay/seat_wallet.lua, perseat), versioned.
+  if type(self.game.SeatWallets) == "function" then
+    self.ownWallets = self.ownWallets or {}
+    for seat, wallet in pairs(self.game:SeatWallets(Session.capacity(self.session)) or {}) do
+      SeatWallet.track(self.ownWallets, seat, wallet)
+    end
+  end
   return { snap = WorldView.split(snap, WorldView.FRAME_LIMIT - SeatConfig.BUDGET), events = events }
 end
 
@@ -477,15 +495,22 @@ end
 -- configuration version, and the configuration itself when new or due.
 local function ownPart(server, peer, part)
   local record = server.ownConfigs and server.ownConfigs[peer.playerId]
-  if peer.watch or not record then return part end
-  peer.cfgSent = peer.cfgSent or {}
+  local walRecord = server.ownWallets and server.ownWallets[peer.playerId]
+  if peer.watch or not (record or walRecord) then return part end
+  peer.cfgSent, peer.walSent = peer.cfgSent or {}, peer.walSent or {}
   local own = SeatConfig.ownField(record, peer.playerId, peer.cfgSent, server.clock())
+    or { s = peer.playerId, v = 1 }
+  own.wal = SeatWallet.ownField(walRecord, peer.walSent, server.clock())
   local out = {}
   for key, value in pairs(part) do out[key] = value end
   out.own = own
   if own.cfg and #Codec.encode(out) > Codec.MAX_BYTES then
     own.cfg, peer.cfgSent.v = nil, nil
     server.cfgTooLarge = (server.cfgTooLarge or 0) + 1
+  end
+  if own.wal and own.wal.r and #Codec.encode(out) > Codec.MAX_BYTES then
+    own.wal.r, peer.walSent.v = nil, nil
+    server.walTooLarge = (server.walTooLarge or 0) + 1
   end
   return out
 end

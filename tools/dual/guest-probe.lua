@@ -367,6 +367,41 @@ do
     end
   end
 end
+-- Dialogue CLI for this guest seat (D056/D057, D037). `h2t.ps1 trio talk <seat>
+-- advance|vote <k>|choose <k>` writes <USERPROFILE>\Hades2Together\talk.txt:
+--   <id> <op> [k]
+-- The step calls Client:talk, the same function as the dialogue buttons, and
+-- writes talk-reply.txt:
+--   <id> ok|err seat=<n> op=<op> k=<k|none> at=<socket.gettime> [reason=...]
+do
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local talkStep = Play.step
+  function Play:step(game, menuOpen)
+    talkStep(self, game, menuOpen)
+    local now = self.socket.gettime()
+    if now < (self.dualTalkNext or 0) then return end
+    self.dualTalkNext = now + 0.1
+    local file = io.open(root .. "talk.txt", "r")
+    if not file then return end
+    local line = file:read("*l") or ""
+    file:close()
+    local id, op, k = line:match("^(%d+) (%a+) ?(%d*)$")
+    if not id or id == self.dualTalkId then return end
+    self.dualTalkId = id
+    local ok, reason
+    if self.connection ~= "joined" or not self.client then
+      ok, reason = nil, "seat not connected"
+    else
+      ok, reason = self.client:talk(op, tonumber(k))
+    end
+    local out = io.open(root .. "talk-reply.txt", "w")
+    if out then
+      out:write(("%s %s seat=%s op=%s k=%s at=%.6f%s\n"):format(id, ok and "ok" or "err", tostring(self.seat), op,
+        k ~= "" and k or "none", now, ok and "" or (" reason=" .. tostring(reason):gsub("%s", "_"))))
+      out:close()
+    end
+  end
+end
 -- Attack direction readback (test-only, docs/bots.md, D044): stock UseMouse,
 -- the product aim line, and dual-ownfire.tsv (each local fire of the own
 -- seat hero with its local facing). Nothing is set here.

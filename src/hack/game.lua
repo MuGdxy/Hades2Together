@@ -36,6 +36,7 @@ Game.PARTS = {
   "hack/reward.lua", -- reward CLI, boon claims, reward observation
   "hack/exit_door.lua", -- cross-room exit vote (D039)
   "hack/hub_mode.lua", -- the Crossroads local mode (D068): hub state for the seats
+  "hack/dialogue.lua", -- dialogue as state, initiator advance, choice vote, NPC use (D056/D057)
   "hack/room_sync_hook.lua", -- room-entry barrier (D036)
   "hack/seat_context_game.lua", -- seat context (D047) and the seat damage patches
   "hack/seat_down.lua", -- downed primary (D026)
@@ -78,6 +79,7 @@ function Game:Step(dt, tick)
   if self.session and Session.isAuthority(self.session) then
     local ok, err = pcall(self.UpdateExitVote, self)
     if ok then ok, err = pcall(self.UpdateExitPrompt, self) end
+    if ok then ok, err = pcall(self.UpdateTalk, self) end
     if not ok and err ~= self.exitVoteError then rom.log.warning("[H2T-exit] " .. tostring(err)) end
     self.exitVoteError = not ok and err or nil
   end

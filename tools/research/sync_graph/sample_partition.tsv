@@ -1,0 +1,33 @@
+table	key	part	merge	of	where	why	reach	layer
+GameState.TextLinesRecord	*	personal				样例：非主线句的对白记录按席存，每人各看一遍（D068 细则 1）		
+GameState.TextLinesRecord	<主线句>	world	once		NarrativeLogic.lua:355	样例：主线句（被主线门槛读取）世界一份；只会从 nil 置 true，一次性标记，任意顺序结果相同		
+CurrentRun.TextLinesRecord	*	personal			NarrativeLogic.lua:356	样例：本夜对白记录随 GameState.TextLinesRecord 同分区		
+CurrentRun.HubTextLinesRecord	*	personal			NarrativeLogic.lua:358	样例：Hub 内本夜对白记录，同上		
+GameState.GiftRecord	*	personal			GiftLogic.lua:208	样例：送礼与好感随席（D064）		
+GameState.GiftResourceRecord	*	personal			GiftLogic.lua:204	样例：送礼资源计数随席（D064）		
+GameState.GiftTextLinesOrderRecord	*	personal			GiftLogic.lua:229	样例：送礼对白顺序随席（D064）		
+GameState.Resources	*	personal			ResourceLogic.lua:7	样例：钱包随席（D058-2）		
+GameState.UseRecord	*	world	sum		InteractLogic.lua:295	样例：RecordUse 只做 +1，计数相加可交换		
+CurrentRun.UseRecord	*	world	sum		InteractLogic.lua:296	样例：同上，本夜计数		
+GameState.QuestsViewed	*	world	once		BountyLogic.lua:316	样例：已查看标记只置 true，主线门槛会读（M0 4.3）		
+GameState.QuestStatus	*	world	exclusive		QuestLogLogic.lua:222	样例（同 perseat）：CashedOut 同时发奖，重复领会重复发，领奖走申请（D068-3），不可交换		
+GameState.ShrineUpgrades	*	world	exclusive		ShrineLogic.lua:450	样例：誓约等级 +1/-1 且受上限截断，结果依赖顺序，不可交换（D068 细则 2）	map:Hub_PreRun	
+GameState.GardenPlots	*	world	exclusive		GardenLogic.lua:6	样例：地块整表覆盖（种子、成熟、收获），后写覆盖先写，不可交换	map:Hub_Main	
+GameState.GardenLastSeedPlanted	*	personal			GardenLogic.lua:124	样例：最近种下的种子名，只影响本席界面默认项		
+GameState.WorldUpgrades	*	world	once		GhostAdminLogic.lua:477	样例：世界咒语解锁标记，只置 true		
+GameState.WorldUpgradesAdded	*	world	once		GhostAdminLogic.lua:237	样例：同上		
+GameState.WorldUpgradesRevealed	*	world	once		WeaponShopLogic.lua:90	样例：商店栏位已揭示标记，只置 true		
+GameState.Flags	*	world	once		GardenLogic.lua:151	样例：教程/剧情标记，只置 true		
+GameState.WeaponsUnlocked	*	personal			CombatLogic.lua:4720	样例：个人进度（per-seat-resources §3）		
+GameState.WeaponsTouched	*	personal			CombatLogic.lua:4723	样例：个人进度		
+GameState.PrimaryWeaponName	*	personal			CombatLogic.lua:4718	样例：本席当前武器		
+GameState.EquippedFamiliar	*	personal			FamiliarLogic.lua:165	样例：本席当前使魔		
+GameState.FamiliarCostumes	*	personal			FamiliarLogic.lua:44	样例：使魔外观随席		
+GameState.LastAwardTrait	*	personal			KeepsakeLogic.lua:582	样例：本席装备的信物		
+GameState.KeepsakeChambers	*	personal			KeepsakeLogic.lua:29	样例：信物经验随席		
+GameState.MetaUpgradeState	*	personal			MetaUpgradeLogic.lua	样例：塔罗（阿尔卡纳）随席		
+GameState.FishCaught	*	world	sum		HarvestLogic.lua:1191	样例（同 perseat）：钓鱼记录世界计数，只做 +1		
+GameState.RunHistory	*	world	exclusive		RunLogic.lua:1849	样例：一夜记录 table.insert 追加，顺序相关；只在出发屏障内写		
+CurrentRun.NextHeroStartPoint	*	personal			DeathLoopLogic.lua:293	样例：本席在 Hub 内的落点		
+CurrentRun	*	derived			RunLogic.lua:439	样例：一夜状态整体由 StartNewRun 重建，派生		
+Display.HeroPosition	*	personal			H2T 位置中转	样例：他席看到的位置/朝向/动画，显示数据（D073）	personal	display

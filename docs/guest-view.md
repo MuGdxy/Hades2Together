@@ -209,6 +209,7 @@ D040 复审修复 R2：就绪标记按房间实例记录。`Gate.follow` 每次�
    - `ValidateCheckpoint`（引擎）、`InvalidateCheckpoint`；`SaveProfile`（引擎，Debug.lua:646）；
    - `SetConfigOption`：只放行 `Gate.CONFIG_RUNTIME` 中纯呈现、运行时的选项（`FullscreenEffectGroup`、`UseOcclusion`、`ExclusiveInteractGroup`、`FlipMapThings`、`BlockGameplayTimer`、`ScreenEdgeIndicatorOpacity`、`LuaGCStepSize`、`GamepadCursorControl`、`ZeroMouseTether`、`SubtitleASubString`、`FreeFormSelect*`，以及原版 `GamepadNavigationDefaults`（UIData.lua:2562）里的全部名字：每次关闭界面时 `OnScreenCloseFinished`（UILogic.lua:658）都会把它们重置；其中 `FreeFormSelecSearchFromId`（原版拼写如此）和 `TooltipHideDelay` 是实机 run A 发现的，当时被拒 6 次，没有一次到达引擎）。依据：原版脚本在打开/关闭界面、进房或过场时设置它们，随后又改回去，它们都不是玩家设置项。其余一律拒绝并按名计数（`gateConfig refused=`），包括玩法写入（`EasyModeIncremented`：DoPatches、KillHero；`SprintAutoHold`：CheckAutoSprint）、玩家设置（`ShowGameplayTimer`、`TooltipShowDelay`）和调试项。
    引擎是否在退出时自行写配置，Lua 层看不到；实机用三个时刻的文件哈希读回。
+   - 原版叙事：`PlayTextLines`、`PlayTextLine`（NarrativeLogic.lua:190/350，写 `TextLinesRecord`、`NPCInteractions`、语音记录并运行句末函数）在 `Gate.REJECT` 里，访客本地一律拒绝并计数。对话只按 snap2 `room.dlg` 画（`client/dialogue_view.lua`，D056，`docs/dialogue.md`）。
 2. **零平台副作用。** `Gate.PLATFORM`：`UnlockAchievement`、`SetRichPresence`、`SendProgressionEvents`、`ClipEvent`（Steam 时间线）、`SaveProfile`、`LoadCheckpoint`。脚本里没有排行榜、云存储或统计类的引擎调用。`gatePlatform ... total=` 必须为 0。
 3. **对权威只发允许的消息。** `Client.SEND` 白名单：`hello`（加入）、`in`（输入）、`roomReady`（就绪）、`boon`/`wallet`/`hub-quest`（选择或确认）。其他类型在进入 socket 之前就被拒绝并计数。状态行：`viewSend hello=1 in=… roomReady=… refused=none`。
 4. **显示只来自权威。**
@@ -264,4 +265,6 @@ H2T 自己的上屏文字（出门投票提示与按钮、倒计时、结果、�
 - `Text.line()`：读回行 `uiText lang=<id> missing=<n> keys=...`（访客 `view-status.txt`、服务器 `status.txt` 的出门提示行之后）。
 
 访客与服务器窗口用同一张表，窗口语言不同时同一投票各显示各的语言。原版文本框（`CreateTextBox`）的中文由原版 zh-CN 字体显示；ImGui 窗口由 Hell2Modding 加载的系统字体（`%SYSTEMROOT%\Fonts\msyh.ttc`，微软雅黑）显示中文。名牌显示的是玩家名，不是文案。
+
+**已知缺口**（lead 2026-12-02，第 (3) 类，归 guestui 任务）：H2T 的 ImGui 窗口（出门投票的确认/取消按钮）只在 Hell2Modding 的 GUI 打开时才画，默认关闭，所以玩家默认只看到原版文本框里的投票提示、看不到按钮；ImGui 中文字体（msyh）也因此没有实机看到。改为原版样式界面后这一条失效。
 

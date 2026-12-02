@@ -47,6 +47,11 @@ Gate.REJECT = {
   "SetupPreActivatedEnemies", -- RoomLogic.lua:1635 map-placed units would be SetupUnit'ed
   "LeaveRoom", -- RoomLogic.lua:4159 door use: run history, next room, LoadMap
   "DamageHero", -- CombatLogic.lua:1730 the local hero never takes local damage
+  -- D056/D040: the dialogue is the authority's; the guest draws room.dlg
+  -- (client/dialogue_view.lua) and never runs the stock narrative, which
+  -- writes TextLinesRecord, NPCInteractions, SpeechRecord and runs line functions.
+  "PlayTextLines", -- NarrativeLogic.lua:190
+  "PlayTextLine", -- NarrativeLogic.lua:350 TextLinesRecord 356-362
 }
 
 -- Further load-path entries refused and counted (reachable from the load

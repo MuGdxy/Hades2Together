@@ -5,10 +5,13 @@
 #   launch   pre: language.txt zh-CN for all three; action: trio stop + recover
 #            (the stock /lang=zh-CN launch option); readback: stock GetLanguage and
 #            the engine log "SetLang = zh-CN" of every window, no glyph errors.
-#   combat   pre: trio loot ZeusUpgrade (first meeting: the pickup dialogue plays);
+#   loot     pre: trio loot ZeusUpgrade; action: trio enter F_Combat01 -> refused:
+#            on a save with no completed run F_Combat01 offers its stock first-run
+#            table (Apollo boons) whatever god drops (lang review (a)).
+#   combat   pre: trio loot none (the stock first-run reward, ApolloUpgrade);
 #            action: trio enter F_Combat01 -> each window zh-CN.
 #   dialogue pre: env clear, reward in the room; action: reward take 1; the played
-#            textLines (dual-dialogue.txt) or else the stock set ZeusFirstPickUp:
+#            textLines (dual-dialogue.txt) or else the stock set ApolloFirstPickUp:
 #            every window resolves its lines (Cue ids) with the stock
 #            GetDisplayName in its own language.
 #   menu     action: wait menu 1 -> the offered boons (reward list 1) resolved in
@@ -96,14 +99,21 @@ try {
     Note "`n## combat"
     Rec 'lang-combat'
     $null = Trio @('loot', 'ZeusUpgrade')
+    $refused = Trio @('enter', 'F_Combat01') -Soft
+    $fp = Trio @('fingerprint')
+    $enterText = [IO.File]::ReadAllText("$package\server\profile\Hades2Together\dual-enter-status.txt").Trim()
+    $ok = (Check ($null -eq $refused -and $enterText -cmatch 'unreachable') "enter refused the unreachable loot ($enterText)") -and
+        (Check ($fp.server.room -cne 'F_Combat01') "not moved to F_Combat01 ($($fp.server.room))")
+    Row 'loot pre-state' 'safe room, 0 completed runs; trio loot ZeusUpgrade' 'trio enter F_Combat01' "$enterText; room $($fp.server.room)" $ok
+    $null = Trio @('loot', 'none')
     $null = Trio @('enter', 'F_Combat01')
     $null = Trio @('wait', 'barrier=running', '--timeout', '30')
     $null = Trio @('wait', 'guests=F_Combat01', '--timeout', '30') -Soft
     $s = LangState
     $ok = AllIn $s $all
-    Row 'combat' 'safe room, all windows zh-CN, next reward ZeusUpgrade' 'trio enter F_Combat01' ("room F_Combat01; " + (Langs $s)) $ok
+    Row 'combat' 'safe room, all windows zh-CN, stock first-run reward' 'trio enter F_Combat01' ("room F_Combat01; " + (Langs $s)) $ok
 
-    # ---- dialogue (stock Zeus pickup lines) -----------------------------------
+    # ---- dialogue (stock Apollo pickup lines) -----------------------------------
     Note "`n## dialogue"
     $null = Trio @('env', 'clear')
     $rid = Trio @('wait', 'reward', '--timeout', '30')
@@ -116,9 +126,9 @@ try {
     Note "dialogue: $dlg"
     # The CLI reward take opens the seat's boon menu without the stock pickup dialogue
     # (no textLines played on h2t-development; the guest dialogue view is the dialog
-    # task's). The readback is the stock first-meeting set ZeusFirstPickUp (or the set
+    # task's). The readback is the stock first-meeting set ApolloFirstPickUp (or the set
     # that played): every window resolves its line keys in its own language.
-    $textLines = if ($played -cne 'none') { $played } else { 'ZeusFirstPickUp' }
+    $textLines = if ($played -cne 'none') { $played } else { 'ApolloFirstPickUp' }
     $script:dialogueLines = $textLines
     $r = Trio @('lang', 'lines', 'all', $textLines)
     $res = Resolved $r $all
@@ -134,9 +144,9 @@ try {
     if ($ok) {
         $r = Trio (@('lang', 'show', 'all') + $opts)
         $res = Resolved $r $all
-        Row 'menu (zh-CN)' 'Zeus boon menu open for seat 1' "reward list 1 -> lang show all $($opts -join ' ')" $res[1] ($res[0] -and $ok)
+        Row 'menu (zh-CN)' 'Apollo boon menu open for seat 1' "reward list 1 -> lang show all $($opts -join ' ')" $res[1] ($res[0] -and $ok)
         $null = Trio @('reward', 'choose', '1', $opts[0]) -Soft
-    } else { Row 'menu (zh-CN)' 'Zeus boon menu' 'reward list 1' (@($list.rows) -join '; ') $false }
+    } else { Row 'menu (zh-CN)' 'Apollo boon menu' 'reward list 1' (@($list.rows) -join '; ') $false }
 
     # ---- exit vote: the same vote, zh-CN windows, then a mixed pair ----------
     Note "`n## exitvote"

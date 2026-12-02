@@ -577,6 +577,10 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
     if type(game.ExitVoteView) == "function" then view.exit = game:ExitVoteView(room.id, maxPlayers) end
     -- The Crossroads local mode (D068): each seat runs its own Crossroads.
     if type(game.HubMode) == "function" and game:HubMode() == "local" then view.mode = "local" end
+    -- Dialogue (D056) and its choice vote (D057): state as well.
+    if type(game.TalkView) == "function" then view.dlg = game:TalkView(maxPlayers) end
+    -- D066: a main story dialogue waiting for the team to gather.
+    if type(game.TalkGatherView) == "function" then view.gat = game:TalkGatherView(maxPlayers) end
     local seen = {}
     local function add(e, id)
       ents[#ents + 1] = e
@@ -642,10 +646,19 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
     if Messages.validTick(hero.playerId) then heroes[hero.playerId] = hero end
   end
   local hud, acks, names = {}, {}, {}
+  -- A seat's name is a roster fact (the player who holds the seat), not a fact of
+  -- its hero: it stays while the hero cannot be read (a door transition) or the
+  -- seat is offline. Without a session (tests), the hero's display name.
+  local slots = type(game.session) == "table" and game.session.slots or {}
   for seat = 1, maxPlayers do
     hud[seat] = heroes[seat] and hudFor(seatUnit(game, g, seat), heroes[seat]) or false
+    -- Audit B #5: the authority blocks this seat's input (Game:SeatInputBlock): state, so
+    -- the guest's local hero stands still instead of being pulled back.
+    if hud[seat] and type(game.SeatInputBlock) == "function" and game:SeatInputBlock(seat) then hud[seat].blk = true end
     acks[seat] = ack and Messages.validTick(ack[seat]) and ack[seat] or 0
-    names[seat] = heroes[seat] and Messages.validPlayerName(heroes[seat].displayName) and heroes[seat].displayName or false
+    local slot = slots[seat]
+    local name = slot and slot.name or (heroes[seat] and heroes[seat].displayName)
+    names[seat] = Messages.validPlayerName(name) and name or false
   end
   return Messages.snap2(tick, time, view, acks, ents, hud, names)
 end

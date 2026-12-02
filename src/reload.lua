@@ -77,6 +77,7 @@ local function candidateRuntime()
   if config.role == "play" then
     assert(type(candidate.Game.ReadLocalInput) == "function", "hack/game.lua is missing ReadLocalInput")
     candidate.ExitPrompt = env.import("client/exit_prompt.lua")
+    candidate.DialogueView = env.import("client/dialogue_view.lua")
   end
   if guestView() then
     candidate.Gate = env.import("hack/guest_gate.lua")
@@ -207,6 +208,11 @@ local function startPlayers()
       -- The door table hack/puppet.lua binds to an unlocked exit: counted by the gate, then Client:exitVote.
       playerClient.view.puppets.doorUse = function(id) return active.Gate.exitVoteFromDoor(gateState, id) end
     end
+    -- D056/D057/D037: the one guest entry for a dialogue advance or vote (dialogue buttons, test CLI probe).
+    public.talk = function(op, k)
+      if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
+      return playerClient.client:talk(op, k)
+    end
   else
     playerServer = assert(active.Server.live(socket, config.playerPort, gameState, config.bindAddress))
     rom.log.info("[Hades2Together] player listener " .. (config.bindAddress or "127.0.0.1") .. ":" .. playerServer:port())
@@ -283,6 +289,10 @@ function Reload.load()
         -- D039 prompt buttons: the same Client:exitVote as the CLI and the door use.
         if playerClient and active.ExitPrompt then
           active.ExitPrompt.draw(playerClient.view.exitPrompt, ImGui, public.exitVote)
+        end
+        -- D056/D057 dialogue buttons: the same Client:talk as the CLI.
+        if playerClient and active.DialogueView and playerClient.view.talkView then
+          active.DialogueView.draw(playerClient.view.talkView, ImGui, public.talk)
         end
       end)
     end

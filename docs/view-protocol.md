@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | `ack` | `{ [1] = 880, [2] = 412 }` | 长度为 `maxPlayers` 的数组，空席为 `0`（Codec 没有稀疏数组和数字键对象）。 |
 | `hud` | `{ [2] = {...} }` | 长度为 `maxPlayers` 的数组，空席为 `false`；有英雄的席为 `{ hp, mhp, mp, mmp }`。`mp/mmp` 取该席单位表的 `Mana/MaxMana`，没有则为 0。 |
-| `room` | 必有 | 权威没有已加载房间（读图中、标题）时省略，`ents` 为空。`combat` = 本房遭遇存在且 `Completed == false`；`exits` = `room.ExitsUnlocked`。另有 `sync = "waiting" \| "running"` 与 `wait = { 席, ... }`（进房同步屏障，见下节；权威总是发送，校验时两者可省略以兼容旧轨迹，`wait` 出现时 `sync` 必须出现）。 |
+| `room` | 必有 | 权威没有已加载房间（读图中、标题）时省略，`ents` 为空。对话状态 `room.dlg` 见下节“对话与选项投票”。`combat` = 本房遭遇存在且 `Completed == false`；`exits` = `room.ExitsUnlocked`。另有 `sync = "waiting" \| "running"` 与 `wait = { 席, ... }`（进房同步屏障，见下节；权威总是发送，校验时两者可省略以兼容旧轨迹，`wait` 出现时 `sync` 必须出现）。 |
 | `part`、`parts` | 无 | 超过 `Codec.MAX_BYTES - 1024` 字节或 1024 个实体时按 `ents` 二分拆片，每片带 `part`（1 起）和 `parts`，并重复 `tick/time/room/ack/hud`。访客按同一 `tick` 合并全部分片。未拆分时不带这两个字段。 |
 | 实体 `id` | 地图对象另给 | 所有实体都带原生 `id`（英雄、敌人也带，便于调试）。访客只对地图自带对象用 `id` 直接作用到本地对象。 |
 | 实体 `sub` | 无 | `obj` 的种类：`door`、`loot`（`LootObjects`，祝福等奖励）、`pickup`（`MapState.ActiveObstacles` 中 `OnUsedFunctionName == "UseConsumableItem"` 的消耗品）、`breakable`（`GenusName == "Breakable"` 或带 `BreakableValueOptions`）。 |
@@ -120,6 +120,14 @@ roomSync phase=running inst=7 room=F_Combat01 ready=2@1733071234.512 wait=none s
 | `votes` | 长度 `maxPlayers` 的数组：`confirm`、`cancel`、`pending`（未表态）、`offline` |
 | `res` | 只在结束后出现：`go`（全员确认）、`void`（作废）、`timeout`（到点传送并过门） |
 
+## NPC 对话与主线投票（D056/D057/D063）
+
+规则、原版依据与 CLI 见 [dialogue.md](dialogue.md)。
+
+- 访客 → 权威：`{ t = "talk", op = "advance"|"vote", k = <1..8>? }`（`Messages.talk`/`validTalk`；`k` 只随 `vote` 且必须有；席位由连接决定）。在访客发送白名单（`Client.SEND.talk = "choice"`）。权威在下一个服务器步以该连接的席位调用 `Game:Talk`；格式错误回 `error "invalid talk"`，被拒绝回 `error "talk <op>: <原因>"`（都不断开）。
+- snap2 `room.dlg`：列表，每个正在对话的席一项（D063 各自对话；`by` 交互者，`sh` 共享对话 D064）。每项：`id`、`name`、`by`、`src`、`n` 行号、`sp`/`key`/`raw`/`pt`/`box`/`nar` 这一行的说话者、文本键或原文、头像、框、旁白、`wait` = `advance`/`choice`/`none`、`ch` 选项键、`vote = { left, votes, res, dec }`（只在主线选择），`votes` 每席 `k`/`0` 未投/`-1` 离线）。没有对话时省略。校验 `Messages.validDialogue`。只带键，不带本地化后的字符串（D065）。
+- `hud[席].blk = true`：权威阻断该席输入（`Game:SeatInputBlock`；对话只阻断交互者本席）；访客本地英雄暂停在权威位置（`ownSeat pausedBy=blocked`）。不阻断时省略。
+
 ## ev2 与 §9 的差异
 
 - 每条 `ev2` 只含同一 `tick` 的事件，`tick` = 产生事件时下一份要发的 snap2 的 tick。单条超过 32 KB（`WorldView.EVENT_LIMIT`，`MAX_BYTES` 的一半）或 1024 条时按 `list` 二分拆成多条同 tick 的 `ev2`。实测最大的一条出现在换房加载瞬间：1216 条事件、56.9 KB，其中 1198 条是 `fx/alpha`（55.6 KB，新地图对象的 `SetAlpha`），现在会拆成两条约 28 KB。
@@ -201,7 +209,7 @@ texlua tools/trace/fight.lua <控制目录> <秒数> [seat]   # 测试用：该�
 | ev2 `anim.clip`、`fx.name/g`、`proj.n` | 原版动画/特效/弹体名 | 同上 |
 | 实体 `k`、`o`，`ui.op` | 实体键、领奖机会 | 专用格式 |
 | `c`、`st`、`sub`、`act.ph`、`sync`、`exit.votes[]`、`exit.res` | 枚举 | 固定集合 |
-| snap2 `names[]`、`hello.name` | 玩家名（用户数据，不是原版文本，任何文字都可） | `validPlayerName` |
+| snap2 `names[]`、`hello.name` | 玩家名（用户数据，不是原版文本，任何文字都可）。`names[席]` 取自名册（该席的玩家名），英雄不在房间或读不到（过门）、席位离线时都保留；空席为 `false` | `validPlayerName` |
 | `error.reason` | 诊断码（只写日志，不上屏） | — |
 
 所以现状已经满足“只传键”，本任务没有改协议字段。改动在呈现端：出门投票提示原来把奖励键原样显示、把英文写死在代码里，现在每个窗口按本窗口语言取 H2T 文案表（`src/ui/strings.lua`）并用原版本地化解析奖励键。对话快照（dialog 任务，D063）同样只传 textLines 名与行键（原版 `Cue` id），访客用原版 `GetDisplayName` 取本语言字串。

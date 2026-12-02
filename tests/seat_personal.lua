@@ -248,6 +248,43 @@ check("streaming: versioned ops in parts, assembled in any order, published by t
   eq(#SeatState.diff(v2, v2), 0, "no ops between equal versions")
 end)
 
+check("writeEach: a shared non-main-story record goes into every listed seat's partition", function()
+  local n = Personal.writeEach(P, g, { 1, 2 }, "GameState", "TextLinesRecord", "HecateBossIntro01", true)
+  eq(n, 2, "written for both seats")
+  eq(as(1, function() return g.GameState.TextLinesRecord.HecateBossIntro01 end), true, "seat 1 record")
+  eq(as(2, function() return g.GameState.TextLinesRecord.HecateBossIntro01 end), true, "seat 2 record")
+  Personal.writeEach(P, g, { 2 }, "CurrentRun", "TextLinesRecord", "OnlySeat2Line", true)
+  eq(as(1, function() return g.CurrentRun.TextLinesRecord.OnlySeat2Line end), nil, "seat 1 not listed")
+  eq(as(2, function() return g.CurrentRun.TextLinesRecord.OnlySeat2Line end), true, "seat 2 night record")
+end)
+
+check("applyOps: a seat's local result applied on the authority; world paths refused and counted", function()
+  -- The seat's process ran retail locally on a composed copy (dialog talkLocal,
+  -- hub local mode): its partition before and after -> ops.
+  local before = Personal.partition(P, g, 2)
+  local world = SeatState.worldOf(as(2, function() return g.GameState end), as(2, function() return g.CurrentRun end))
+  local gs, run2 = SeatState.compose(world, before)
+  gs.TextLinesRecord.HecateLocal01 = true
+  gs.NPCInteractions.NPC_Hecate_01 = 2
+  gs.Resources.PlantFMoly = (gs.Resources.PlantFMoly or 0) + 2
+  run2.TextLinesRecord.HecateLocal01 = true
+  local ops = SeatState.diff(before, SeatState.extract(gs, run2))
+  -- and two writes a seat may not make: a story key and a world key
+  ops[#ops + 1] = { op = "set", path = { "GameState", "Resources", "HadesSpearPoints" }, value = 9 }
+  ops[#ops + 1] = { op = "set", path = { "GameState", "WorldUpgrades", "WorldUpgradeX" }, value = true }
+  local r = Personal.applyOps(P, g, 2, ops)
+  eq(r.applied, #ops - 2, "personal ops applied")
+  eq(#r.refused, 2, "world ops refused: " .. table.concat(r.refused, "; "))
+  eq(amount(2, "PlantFMoly"), 5, "seat 2 wallet")
+  eq(as(2, function() return g.GameState.TextLinesRecord.HecateLocal01 end), true, "seat 2 record")
+  eq(as(1, function() return g.GameState.TextLinesRecord.HecateLocal01 end), nil, "not seat 1's")
+  eq(as(2, function() return g.CurrentRun.TextLinesRecord.HecateLocal01 end), true, "seat 2 night record")
+  eq(amount(1, "HadesSpearPoints"), 0, "the inventory untouched")
+  eq(as(1, function() return g.GameState.WorldUpgrades.WorldUpgradeX end), nil, "world untouched")
+  eq(r.digest, SeatState.digest(SeatState.extract(gs, run2)), "authority digest = the seat's local digest (D069-3)")
+  assert(Personal.line(P):find("applyRefused=2", 1, true), Personal.line(P))
+end)
+
 check("readback line", function()
   local line = Personal.line(P)
   assert(line:find("attached=true", 1, true) and line:find("players=2", 1, true) and line:find("HadesSpearPoints=0", 1, true), line)

@@ -4,9 +4,12 @@
       "area": "combat",
       "class": 1,
       "desc": "房间资源奖励进交互者钱包（每席一份，D058-3/D062）",
+      "eventWait": [],
+      "fixedWait": 0,
       "label": "领取资源",
       "map": "F_Boss01",
       "name": "Wallet.AddResource",
+      "presentationOnly": false,
       "reads": [
         {
           "key": "MetaCurrency",
@@ -99,9 +102,12 @@
       "area": "hub",
       "class": 1,
       "desc": "个人购买从本席钱包扣（银池、塔罗、经纪人等）",
+      "eventWait": [],
+      "fixedWait": 0,
       "label": "个人花费",
       "map": "Hub_Main",
       "name": "Wallet.SpendResource",
+      "presentationOnly": false,
       "reads": [
         {
           "key": "MetaCurrency",
@@ -157,9 +163,12 @@
       "area": "run",
       "class": 2,
       "desc": "矛之精华进世界库存（D058-1），任一席读到同一份",
+      "eventWait": [],
+      "fixedWait": 0,
       "label": "获得剧情钥匙",
       "map": "I_Boss01",
       "name": "Wallet.StoryKey",
+      "presentationOnly": false,
       "reads": [
         {
           "key": "HadesSpearPoints",
@@ -258,9 +267,12 @@
       "area": "combat",
       "class": 2,
       "desc": "守卫材料：每席在自己上下文里用原版 UseConsumableItem 领一份（D058-3）",
+      "eventWait": [],
+      "fixedWait": 0.20000000000000001,
       "label": "领 Boss 材料",
       "map": "F_Boss01",
       "name": "Drop.BossMaterial",
+      "presentationOnly": false,
       "reads": [
         {
           "key": "MixerFBossDrop",
@@ -383,9 +395,12 @@
       "area": "combat",
       "class": 3,
       "desc": "示例：在敌人效果状态上写入（叠层/易伤）",
+      "eventWait": [],
+      "fixedWait": 0,
       "label": "示例：施加易伤",
       "map": "F_Boss01",
       "name": "Demo.ApplyVulnerable",
+      "presentationOnly": false,
       "reads": [],
       "segment": "F_Boss01",
       "serial": "写不可交换的世界键（Unit.Brawler.ActiveEffects.Vulnerable）：并行时靠读版本校验或租约排出冲突顺序，冲突者拒绝并走原版回退，因而等价于按提交顺序的串行执行",
@@ -404,11 +419,14 @@
     },
     {
       "area": "combat",
-      "class": 1,
-      "desc": "示例：伤害结算读敌人效果状态",
+      "class": 3,
+      "desc": "示例：伤害结算读敌人效果状态并扣血",
+      "eventWait": [],
+      "fixedWait": 0,
       "label": "示例：读易伤结算伤害",
       "map": "F_Boss01",
       "name": "Demo.ReadVulnerable",
+      "presentationOnly": false,
       "reads": [
         {
           "key": "Vulnerable",
@@ -417,11 +435,45 @@
           "part": "world",
           "reach": "map:F_Boss01",
           "table": "Unit.Brawler.ActiveEffects"
+        },
+        {
+          "key": "*",
+          "kind": "effect",
+          "merge": "exclusive",
+          "part": "world",
+          "reach": "map:F_Boss01",
+          "table": "Unit.Brawler.Health"
         }
       ],
       "segment": "F_Boss01",
-      "serial": "写集只在本席个人分区（及本席英雄）：与他席行为的写集不相交，任意交错等价于串行",
+      "serial": "写不可交换的世界键（Unit.Brawler.Health.*）：并行时靠读版本校验或租约排出冲突顺序，冲突者拒绝并走原版回退，因而等价于按提交顺序的串行执行",
       "where": "（示例）",
+      "why": "写不可交换的世界键（Unit.Brawler.Health.*）：并行时靠读版本校验或租约排出冲突顺序，冲突者拒绝并走原版回退，因而等价于按提交顺序的串行执行",
+      "writes": [
+        {
+          "key": "*",
+          "kind": "effect",
+          "merge": "exclusive",
+          "part": "world",
+          "reach": "map:F_Boss01",
+          "table": "Unit.Brawler.Health"
+        }
+      ]
+    },
+    {
+      "area": "combat",
+      "class": 1,
+      "desc": "资源获得的飞字与图标演出：只演出，不写状态（D078）",
+      "eventWait": [],
+      "fixedWait": 0.5,
+      "label": "资源获得演出",
+      "map": "F_Boss01",
+      "name": "Present.ResourceGain",
+      "presentationOnly": true,
+      "reads": [],
+      "segment": "F_Boss01",
+      "serial": "写集只在本席个人分区（及本席英雄）：与他席行为的写集不相交，任意交错等价于串行",
+      "where": "ResourcePresentation.lua:459 ResourceGainPresentation",
       "why": "写集只在本席个人分区（及本席英雄）：与他席行为的写集不相交，任意交错等价于串行",
       "writes": []
     }

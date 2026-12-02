@@ -309,6 +309,124 @@ function Personal.wallet(P, g, seat)
   return out
 end
 
+-- Writes the same entry into each listed seat's own table of personal key
+-- `key` (root "GameState" | "CurrentRun"): a shared, non-main-story event
+-- recorded in every online seat's partition (lead 2026-12-02, dialog ③).
+-- entry nil: the key itself is set (a scalar key). Offline seats are the
+-- caller's ledger (D066 supplement, second part).
+function Personal.writeEach(P, g, seats, root, key, entry, value)
+  if not Personal.attach(P, g) then return 0 end
+  runCheck(P, g)
+  local n = 0
+  for _, seat in ipairs(seats) do
+    if P.owner ~= seat then playerOf(P, identity(P, seat)) end
+    local t = Personal.value(P, g, seat, root, key)
+    if root == "CurrentRun" and t == nil and P.owner ~= seat then
+      -- the seat has no table of this night yet: give it one now
+      local player = playerOf(P, identity(P, seat))
+      player.run = g.CurrentRun
+      for _, k in ipairs(RUN_KEYS) do player.CurrentRun[k] = fresh(P, "CurrentRun", k) end
+      t = player.CurrentRun[key]
+    end
+    if entry == nil then
+      if P.owner == seat then (root == "GameState" and g.GameState or g.CurrentRun)[key] = value
+      else playerOf(P, identity(P, seat))[root][key] = value end
+      n = n + 1
+    elseif type(t) == "table" then
+      t[entry] = value
+      n = n + 1
+    end
+  end
+  return n
+end
+
+-- The one write entry into a seat's personal partition (lead 2026-12-02:
+-- dialog's local private talk results and hub's personal deltas both come
+-- here). ops: SeatState.diff ops ({ op = "set"|"del", path = { root, top
+-- [, entry] }, value }). Each path is classified; only the seat's own
+-- personal entries are written (into its live tables, whether or not the
+-- seat holds the world now); a world path (a story key, a tool, a main story
+-- line, any non-personal key) is refused and counted. After the writes the
+-- seat's version grows by one and its digest is computed again.
+-- Returns { applied, refused = { "<path>: <why>", ... }, version, digest }.
+function Personal.applyOps(P, g, seat, ops)
+  local result = { applied = 0, refused = {} }
+  if not Personal.attach(P, g) then
+    result.refused[1] = "*: no GameState"
+    return result
+  end
+  runCheck(P, g)
+  local player = playerOf(P, identity(P, seat))
+  P.n.applyRefused = P.n.applyRefused or 0
+  for _, op in ipairs(type(ops) == "table" and ops or {}) do
+    local path = type(op) == "table" and op.path or nil
+    local root, top, entry = path and path[1], path and path[2], path and path[3]
+    local name = tostring(root) .. "." .. tostring(top) .. (entry ~= nil and ("." .. tostring(entry)) or "")
+    local why
+    if (root ~= "GameState" and root ~= "CurrentRun") or type(top) ~= "string" or (op.op ~= "set" and op.op ~= "del") then
+      why = "bad op"
+    else
+      local part = SeatState.classify(root .. "." .. top, entry)
+      local row = rowOf(root, top)
+      if not row or SeatState.home(row) ~= "personal" then why = "not a personal key"
+      elseif part ~= "personal" and part ~= "derived" then why = "world entry"
+      elseif entry == nil and row.split then why = "a split table is written by entry"
+      elseif root == "CurrentRun" and type(g.CurrentRun) ~= "table" then why = "no night" end
+    end
+    if why then
+      result.refused[#result.refused + 1] = name .. ": " .. why
+      P.n.applyRefused = P.n.applyRefused + 1
+    else
+      local value = op.op == "set" and SeatState.deepcopy(op.value) or nil
+      if root == "CurrentRun" and P.owner ~= seat and player.run ~= g.CurrentRun then
+        player.run = g.CurrentRun
+        for _, k in ipairs(RUN_KEYS) do player.CurrentRun[k] = fresh(P, "CurrentRun", k) end
+      end
+      local live = P.owner == seat and (root == "GameState" and g.GameState or g.CurrentRun) or player[root]
+      if entry == nil then
+        live[top] = value
+      else
+        if type(live[top]) ~= "table" then
+          live[top] = rowOf(root, top).split and wrap(P, root, top, {}) or {}
+        end
+        rawset(live[top], entry, value)
+      end
+      result.applied = result.applied + 1
+    end
+  end
+  player.version = (player.version or 0) + 1
+  P.n.applied = (P.n.applied or 0) + result.applied
+  result.version = player.version
+  result.digest = Personal.digest(P, g, seat)
+  return result
+end
+
+-- What the seat's retail code sees as its wallet: its own entries and the
+-- world inventory (sent to the seat's window, gameplay/seat_wallet.lua).
+function Personal.walletView(P, g, seat)
+  local out = Personal.wallet(P, g, seat)
+  for k, v in pairs(Personal.inventory(P, g)) do out[k] = v end
+  return out
+end
+
+-- Pre-state writer (test package): sets `name` in the seat's own wallet, or
+-- in the world inventory for a world key. Returns the table written.
+function Personal.setResource(P, g, seat, name, amount)
+  if not Personal.attach(P, g) then return nil, "no GameState" end
+  local isWorld = SeatState.SPLITS.resources.world
+  if isWorld(name) then
+    P.world.GameState.Resources = P.world.GameState.Resources or {}
+    P.world.GameState.Resources[name] = amount
+    return "world"
+  end
+  local t = Personal.value(P, g, seat, "GameState", "Resources")
+  if P.owner ~= seat and not P.players[identity(P, seat)] then
+    playerOf(P, identity(P, seat)); t = Personal.value(P, g, seat, "GameState", "Resources")
+  end
+  rawset(t, name, amount)
+  return "seat"
+end
+
 function Personal.line(P)
   local players = 0
   for _ in pairs(P.players or {}) do players = players + 1 end
@@ -318,9 +436,9 @@ function Personal.line(P)
   for k in pairs(w) do names[#names + 1] = k end
   table.sort(names)
   for _, k in ipairs(names) do inv[#inv + 1] = k .. "=" .. tostring(w[k]) end
-  return ("seatPersonal keys=%d runKeys=%d attached=%s owner=%s players=%d swaps=%d created=%d attach=%d wrapped=%d runReset=%d inventory=%s"):format(
+  return ("seatPersonal keys=%d runKeys=%d attached=%s owner=%s players=%d swaps=%d created=%d attach=%d wrapped=%d runReset=%d applied=%d applyRefused=%d inventory=%s"):format(
     #GAME_KEYS, #RUN_KEYS, tostring(P.attached), tostring(P.owner or "-"), players, P.n.swaps, P.n.created, P.n.attach,
-    P.n.wrapped, P.n.runReset, #inv > 0 and table.concat(inv, ",") or "none")
+    P.n.wrapped, P.n.runReset, P.n.applied or 0, P.n.applyRefused or 0, #inv > 0 and table.concat(inv, ",") or "none")
 end
 
 return Personal

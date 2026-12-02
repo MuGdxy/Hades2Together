@@ -302,7 +302,8 @@ do
   check("status gateLoadPath line", true, text:find("gateLoadPath HubOnLoadEvents=1 DeathAreaRoomTransition=1", 1, true) ~= nil)
   check("status gateRejected all zero", true,
     text:find("gateRejected StartEncounter=0 SetupUnit=0 Kill=0 SpawnRoomReward=0 UnlockRoomExits=0 RequestSave=0 "
-      .. "SaveCheckpoint=0 Save=0 ValidateCheckpoint=0 SetupPreActivatedEnemies=0 LeaveRoom=0 DamageHero=0 RestoreUnlockRoomExits=0", 1, true) ~= nil)
+      .. "SaveCheckpoint=0 Save=0 ValidateCheckpoint=0 SetupPreActivatedEnemies=0 LeaveRoom=0 DamageHero=0 PlayTextLines=0 PlayTextLine=0 "
+      .. "RestoreUnlockRoomExits=0", 1, true) ~= nil)
   Gate.uninstall(state, g)
   check("uninstall restores retail StartDeathLoop", true, watched[rawget(g, "StartDeathLoop")] == "StartDeathLoop")
 end
