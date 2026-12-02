@@ -73,7 +73,8 @@ local function mockLoader(root)
       add_imgui = function(fn) mock.drawMenu = fn end,
       is_open = function() return mock.menuOpen end,
     },
-    on_import = { pre = function(fn) mock.imports[#mock.imports + 1] = fn end },
+    on_import = { pre = function(fn) mock.imports[#mock.imports + 1] = fn end,
+      post = function(fn) mock.postImports = (mock.postImports or 0) + 1 end },
     mods = { ["LuaENVY-ENVY"] = { auto = function()
       -- ENVY binds each entry chunk to the same private environment on reload.
       local fn = debug.getinfo(2, "f").func
@@ -178,7 +179,7 @@ end
 return function(root, test, eq, viewport)
   local hasSocket, socket = pcall(require, "socket")
   if hasSocket then
-    test("play input and boon requests use the current TCP seat and receive authoritative snapshots", function()
+    test("play input uses the current TCP seat, snap2 carries seat names, reload rebinds the live objects", function()
       local host, guest = mockLoader(root), mockLoader(root)
       host.edits["config.lua"] = 'return {role="serve", playerPort=0}'
       host.edits["hack/game.lua"] = readSource(root, "hack/game.lua")
@@ -201,7 +202,7 @@ return function(root, test, eq, viewport)
           local run = host.game.CurrentRun
           game.guestInputs[seat] = { actor = actor, id = actor.ObjectId, hero = run.Hero,
             room = run.CurrentRoom, load = host.game.SessionState.MapLoads,
-            slot = game.session.slots[seat], session = game.session }
+            slot = game.session.slots[seat], session = game.session, publication = 1 }
         end
         host.locations[82] = { X = frame.moveX, Y = frame.moveY }
         return capture(seat, frame)
@@ -211,17 +212,19 @@ return function(root, test, eq, viewport)
         listener = assert(socket.tcp())
         return listener
       end }, { __index = socket })
+      host.game.SessionMapState = { DeferredObstacleInitializationFinished = true }
       host:reload()
+      host.maps[1]({ name = "F_Combat01" })
       local port = assert(table.concat(host.info, "\n"):match("player listener 127%.0%.0%.1:(%d+)"))
-      -- A serve instance starts empty. Its first real connection owns the stock hero.
+      -- A serve instance starts empty. Its first real connection takes seat 1.
+      -- Every player connection is a view = 2 connection.
       local primaryName = "渡鸦 甲"
-      local primary = assert(import("client/connection.lua").connect(socket, port, primaryName))
+      local View = import("client/view.lua")
+      local primaryView = View.new()
+      local primary = assert(import("client/connection.lua").connect(socket, port, primaryName, nil, nil, primaryView))
       host:poll(0)
       assert(primary:poll())
       eq(primary.playerId, 1)
-      eq(primary.snapshot.heroes[1].playerId, primary.playerId)
-      eq(primary.snapshot.heroes[1].id, 40000)
-      eq(primary.snapshot.heroes[1].displayName, primaryName)
       guest.edits["config.lua"] = 'return {role="play",playerName="Remote",playerPort=' .. port .. '}'
       local raw
       guest.observerSocket = setmetatable({ tcp = function()
@@ -239,24 +242,31 @@ return function(root, test, eq, viewport)
           local now = socket.gettime()
           guest:poll(now)
           host:poll(now)
+          assert(primary:poll())
           if predicate() then return end
           socket.sleep(0.005)
         until socket.gettime() > deadline
-        error("network timeout: " .. table.concat(host.warnings, "/") )
+        error("network timeout: " .. table.concat(host.warnings, "/") .. " | guest: "
+          .. table.concat(guest.warnings, "/") .. " | " .. table.concat(guest.info, "/"))
       end
-      untilSeen(function()
-        local snap = guest.public.getRemoteSnapshot()
-        return snap and snap.heroes[2] and snap.heroes[2].x == 1
-      end)
-      local snapshot, seat = guest.public.getRemoteSnapshot()
+      local function joined(log)
+        local seat
+        for _, line in ipairs(log) do seat = line:match("joined name=Remote seat=(%d+)") or seat end
+        return tonumber(seat)
+      end
+      untilSeen(function() return #host.inputs > 0 and host.inputs[1].frame.moveX == 1 end)
+      local seat = joined(guest.info)
       eq(seat, 2)
-      eq(snapshot.heroes[1].id, 40000)
-      eq(snapshot.heroes[1].hp, 17)
-      eq(snapshot.heroes[2].id, 82)
-      eq(snapshot.heroes[2].playerId, seat)
       eq(host.inputs[1].seat, seat)
-      eq(host.inputs[1].frame.moveX, 1)
       eq(host.inputs[1].frame.buttons, 2)
+      -- snap2 names: the display name of each seat whose hero is in the room.
+      untilSeen(function()
+        local newest = primaryView.snaps[#primaryView.snaps]
+        return newest and newest.names and newest.names[2] == "Remote"
+      end)
+      local names = View.names(primaryView.snaps[#primaryView.snaps])
+      eq(names[1], primaryName)
+      eq(names[2], "Remote")
       guest.game.IsControlDown = function() return false end
       untilSeen(function() return host.inputs[#host.inputs].frame.moveX == 0 end)
       eq(host.inputs[#host.inputs].frame.buttons, 0)
@@ -264,80 +274,19 @@ return function(root, test, eq, viewport)
       local slot = host.observedGame.session.slots[seat]
       raw:close()
       untilSeen(function() return not slot.connected end)
-      untilSeen(function() return slot.connected and slot.connectionGeneration == 2
-        and guest.public.getRemoteSnapshot() and host.inputs[#host.inputs].seat == seat end)
+      untilSeen(function() return slot.connected and slot.connectionGeneration == 2 and host.inputs[#host.inputs].seat == seat end)
       local previous = #host.inputs
       guest.game.IsControlDown = function(args) return args.Name == "Left" end
       untilSeen(function() return #host.inputs > previous and host.inputs[#host.inputs].frame.moveX == -1 end)
       eq(host.inputs[#host.inputs].seat, seat)
       assert(host.inputs[#host.inputs].frame.seq > lastSeq)
       assert(host.observedGame.session.slots[seat] == slot)
-      -- Only the game-side offer and grant result are fixtures. Both plugin
-      -- endpoints, the authenticated request and the snapshot use real TCP.
-      local game = host.observedGame
-      host:queue("player add Other\n")
-      local option, opportunity = "PoseidonWeaponBoon", "7/2/1"
-      local special = "PoseidonSpecialBoon"
-      local claim = { playerId = seat, state = "eligible", options = { option },
-        opportunity = opportunity, grantOption = option }
-      local other = { playerId = 3, state = "eligible", options = { option },
-        opportunity = "7/2/2", grantOption = option }
-      local readActors = game.ReadActors
-      function game:ReadActors()
-        local actors = readActors(self)
-        actors.room = { id = 7, name = "F_Combat01", leaving = false, exitsUnlocked = false,
-          rewards = { { id = 2, encounterId = 1, kind = "PoseidonUpgrade", claims = { claim, other } } } }
-        return actors
-      end
-      local token, selections = {}, 0
-      function game:SelectBoon(room, reward, beneficiary, choice, round)
-        assert(room == 7 and reward == 2 and round == 1 and beneficiary == seat and choice == special)
-        selections = selections + 1
-        return token
-      end
-      function game:GrantGuestBoon(room, reward, beneficiary, selection)
-        assert(room == 7 and reward == 2 and beneficiary == seat and selection == token)
-        claim.state, claim.choice = "consumed", special
-        claim.opportunity, claim.grantOption, claim.grantOptions = nil, nil, nil
-        return "fixture-instance"
-      end
-      local function remoteClaim()
-        local snap = guest.public.getRemoteSnapshot()
-        return snap and snap.room and snap.room.rewards and snap.room.rewards[1].claims[1]
-      end
-      untilSeen(function() return remoteClaim() and remoteClaim().opportunity == opportunity end)
-      local function arrowOn(target)
-        for id, obj in pairs(objects) do
-          if obj.animation == "Arrow_DownHighlight" and obj.parent == target then return id end
-        end
-      end
-      untilSeen(function() return arrowOn(777) ~= nil end)
-      local found, arrow = {}
-      for id, obj in pairs(objects) do
-        if obj.text then found[obj.text] = obj.parent end
-        if obj.animation == "Arrow_DownHighlight" then
-          eq(arrow, nil)
-          eq(obj.parent, 777)
-          arrow = id
-        end
-      end
-      assert(found[primaryName] and found[primaryName] ~= 40000)
-      eq(objects[found[primaryName]].GrannyModel, "Melinoe_Mesh")
-      eq(found.Remote, nil)
-      assert(arrow)
-      assert(game.session.slots[3].name == "Other")
       -- An old socket may already have bytes pending when the CLI replaces its generation.
-      previous = #host.inputs
       host:queue("player remove Remote\nplayer add Remote\n")
-      untilSeen(function() return guest.public.getRemoteSnapshot() == nil end)
-      eq(objects[arrow], nil)
-      eq(#host.inputs, previous)
-      assert(slot.connected and slot.connectionGeneration == 3)
-      claim.options = { option, special, "PoseidonCastBoon" }
-      claim.grantOptions = { option, special }
+      untilSeen(function() return slot.connected and slot.connectionGeneration == 3 end)
+      -- The console holds the seat now; once it lets go the client takes it back.
       host:queue("player remove Remote\n")
-      untilSeen(function() return slot.connectionGeneration == 4 and remoteClaim() and remoteClaim().opportunity end)
-      untilSeen(function() return arrowOn(777) ~= nil end)
+      untilSeen(function() return slot.connected and slot.connectionGeneration == 4 end)
       -- The authority's only menu is the exit vote prompt (D039): nothing without a vote.
       if host.drawMenu then
         host.public.ImGui = { Begin = function() error("host drew a window without a vote") end }
@@ -349,7 +298,6 @@ return function(root, test, eq, viewport)
       -- An open overlay sends neutral input.
       guest.menuOpen = true
       untilSeen(function() return host.inputs[#host.inputs].frame.moveX == 0 end)
-      eq(selections, 0)
       eq(#guest.maps, 0)
       eq(guest.polls, 0)
       -- dual reload (docs/dual-instance.md): a hot reload gives the live
@@ -381,7 +329,6 @@ return function(root, test, eq, viewport)
       untilSeen(function() return #host.inputs > inputsBefore and host.inputs[#host.inputs].frame.moveX == 1 end)
       eq(host.inputs[#host.inputs].seat, seat)
       eq(slot.connectionGeneration, generationBefore)
-      eq(select(2, guest.public.getRemoteSnapshot()), seat)
       local function count(lines, text)
         local n = 0
         for _, line in ipairs(lines) do if line == text then n = n + 1 end end

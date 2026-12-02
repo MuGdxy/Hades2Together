@@ -56,7 +56,6 @@ function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bo
         "config.playerPort = $port`nconfig.bindAddress = `"127.0.0.1`"`nconfig.serverAddress = `"127.0.0.1`"`nreturn config`n"
     # The authority accepts the seatless trace recorder (tools/trace).
     if ($authority) { $config = $config.Replace("return config`n", "config.allowWatch = true`nreturn config`n") }
-    if ($GuestView -and $spec.Role -ceq 'play') { $config = $config.Replace("return config`n", "config.guestView = true`nreturn config`n") }
     $settings = [ordered]@{}
     if ($spec.Config) { foreach ($key in $spec.Config.Keys) { $settings[$key] = $spec.Config[$key] } }
     if ($Overrides -and $authority) { foreach ($key in @($Overrides.Keys)) { $settings[$key] = $Overrides[$key] } }
@@ -68,7 +67,7 @@ function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bo
     $files['config.lua'] = $utf8.GetBytes($config)
     $snippet = [IO.File]::ReadAllText("$PSScriptRoot/$($spec.Snippet)")
     $text = Get-DualPluginReplace ([IO.File]::ReadAllText("$src/$($spec.Probe)")) $spec.Anchor ($snippet.Replace('$', '$$') + "`n" + '$0') "$($spec.Probe) return"
-    if ($GuestView -and $spec.Role -ceq 'play') {
+    if ($spec.Role -ceq 'play') {
         $viewProbe = [IO.File]::ReadAllText("$Repo/tools/trace/view-probe.lua")
         $text = Get-DualPluginReplace $text $spec.Anchor ($viewProbe.Replace('$', '$$') + "`n" + '$0') 'client/play.lua return (view probe)'
     }

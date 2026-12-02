@@ -8,7 +8,6 @@ package.path = "src/?.lua;" .. package.path
 function import(path) return require((path:gsub("%.lua$", ""):gsub("/", "."))) end
 local Session, Game = import("protocol/session.lua"), import("hack/game.lua")
 local Menu = import("hack/menu.lua")
-local Client, Messages, Codec = import("client/connection.lua"), import("protocol/messages.lua"), import("protocol/codec.lua")
 local weapon, special = "PoseidonWeaponBoon", "PoseidonSpecialBoon"
 local hero = { ObjectId=40000, Health=20, MaxHealth=30, Traits={} }
 local guest = { ObjectId=900, Health=24, MaxHealth=30, Traits={
@@ -34,10 +33,8 @@ game.guestInputs = { [2]={ id=899, load=7, publication=10, reason="retiring" },
 -- Held boons are read from the bound seat hero table itself (D047 P2: the
 -- run's seat hero keeps its traits; there is no separate holdings record).
 local actors = game:ReadActors()
-local msg = assert(Codec.decode(Codec.encode(Messages.snapshot(1, actors.heroes, actors.enemies, actors.room))))
-local client = setmetatable({ playerId=1, maxPlayers=4 }, Client)
-assert(client:accept(msg) and #msg.heroes == 2 and not msg.room.rewards)
-local host, remote = table.unpack(msg.heroes)
+assert(#actors.heroes == 2 and not actors.room.rewards)
+local host, remote = table.unpack(actors.heroes)
 assert(host.playerId == 1 and #host.heldBoons == 0)
 assert(remote.playerId == 3 and remote.id == 900 and remote.connected == false and #remote.heldBoons == 2)
 local a, b = table.unpack(remote.heldBoons)

@@ -618,12 +618,12 @@ test("guest prompt: view shows room.exit with stock text boxes and counts down l
   gg.SpawnObstacle = function() nextId = nextId + 1; comps[nextId] = {}; return nextId end
   gg.SpawnUnit = gg.SpawnObstacle
   local tick = 0
-  local function snap(exit)
+  local function snap(exit, names)
     tick = tick + 1
     push(Messages.snap2(tick, tick * 0.05, { name = "F_Combat01", inst = 7, exits = true, combat = false,
       sync = "running", wait = {}, exit = exit }, { 0, 0 },
       { { k = "7:1", c = "hero", s = 1, x = 50, y = 60 }, { k = "7:2", c = "hero", s = 2, x = 100, y = 200 } },
-      { false, false }))
+      { false, false }, names or { "Host", "Guest" }))
   end
   local exit = { id = 4, door = 300, to = "F_Combat02", reward = "ZeusUpgrade", initiator = 1, t0 = 100, deadline = 130,
     left = 25, votes = { "confirm", "pending" } }
@@ -631,17 +631,17 @@ test("guest prompt: view shows room.exit with stock text boxes and counts down l
   local function step(names)
     advance(0.05)
     assert(client:poll())
-    local follow = View.update(view, gg, now(), 2, 40000, gg.CurrentRun.CurrentRoom.Name, names)
+    local follow = View.update(view, gg, now(), 2, 40000, gg.CurrentRun.CurrentRoom.Name)
     if follow then gg.CurrentRun.CurrentRoom = { Name = follow, H2TGuestView = true, H2TGuestStarted = true } end
   end
-  for _ = 1, 8 do snap(exit); step({ "Host", "Guest" }) end
+  for _ = 1, 8 do snap(exit); step() end
   local p = view.exitPrompt
   eq(p.shown, true)
   eq(comps[p.ids.title].text, "Exit vote by Host: door 300 -> F_Combat02 (ZeusUpgrade)")
   eq(comps[p.ids.votes].text, "Host confirmed | Guest (you) undecided")
   eq(comps[p.ids.timer].text, "Time left 25 s")
   advance(3.2)
-  View.update(view, gg, now(), 2, 40000, "F_Combat01", { "Host", "Guest" })
+  View.update(view, gg, now(), 2, 40000, "F_Combat01")
   eq(comps[p.ids.timer].text, "Time left 22 s", "counts down from the snapshot's arrival")
   -- The prompt's Confirm button calls the same function as the CLI.
   local pressed = {}
@@ -705,7 +705,7 @@ test("guest door: unlocked exit gets a minimal use table; local Use sends exitVo
   local function step()
     advance(0.05)
     assert(client:poll())
-    local follow = View.update(view, gg, now(), 2, 40000, gg.CurrentRun.CurrentRoom.Name, {})
+    local follow = View.update(view, gg, now(), 2, 40000, gg.CurrentRun.CurrentRoom.Name)
     if follow then gg.CurrentRun.CurrentRoom = { Name = follow, H2TGuestView = true, H2TGuestStarted = true } end
   end
   for _ = 1, 8 do snap("locked"); step() end

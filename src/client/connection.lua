@@ -1,7 +1,6 @@
 local Gate = import("hack/guest_gate.lua")
 local Input = import("client/input.lua")
 local Messages = import("protocol/messages.lua")
-local Room = import("protocol/room.lua")
 local Session = import("protocol/session.lua")
 local Tcp = import("net/tcp.lua")
 local View = import("client/view.lua")
@@ -43,10 +42,11 @@ local function adopt(client)
   return stream
 end
 
--- view: a client/view.lua state. The client then declares view=2 in hello and
--- hands snap2/ev2 to it.
+-- view: the client/view.lua state the client hands snap2/ev2 to (required:
+-- the authority only serves view 2 connections).
 function Client.connect(socket, port, name, address, background, view)
-  local hello = Messages.hello(name, nil, view and View.VERSION or nil)
+  assert(type(view) == "table", "Client.connect requires a view state")
+  local hello = Messages.hello(name, nil, View.VERSION)
   if not Messages.validHello(hello) then
     return nil, "invalid name"
   end
@@ -61,61 +61,17 @@ function Client.connect(socket, port, name, address, background, view)
   if stream.closed then
     return nil, stream.closed
   end
-  if view then View.reset(view); view.sent = sent end
+  View.reset(view); view.sent = sent
   local client = setmetatable({ transport = stream, socket = socket, seq = 0, tick = 0, view = view, sent = sent }, Client)
   -- Room-entry barrier (D036): view.lua reports each frame in which the local
   -- map matches the newest authority room; poll sends roomReady once the local
   -- load of that room also finished (GuestStartRoom).
-  if view then
-    view.onRoom = function(inst, name, g)
-      if client.roomReadyInst ~= inst then client.loadedRoom = { inst = inst, name = name, g = g } end
-    end
-    -- D039/D037: the prompt buttons, the local door use (Gate) and the CLI all call this.
-    view.exitVote = function(op, door) return client:exitVote(op, door) end
+  view.onRoom = function(inst, name, g)
+    if client.roomReadyInst ~= inst then client.loadedRoom = { inst = inst, name = name, g = g } end
   end
+  -- D039/D037: the prompt buttons, the local door use (Gate) and the CLI all call this.
+  view.exitVote = function(op, door) return client:exitVote(op, door) end
   return client
-end
-
-local function records(value, key, fieldType)
-  if type(value) ~= "table" then
-    return false
-  end
-  local length = #value
-  for index, record in pairs(value) do
-    if type(index) ~= "number" or index < 1 or index > length
-      or type(record) ~= "table" or type(record[key]) ~= fieldType then
-      return false
-    end
-  end
-  for index = 1, length do
-    if not value[index] then
-      return false
-    end
-  end
-  return true
-end
-
-local function validHeroes(heroes, capacity)
-  if not records(heroes, "id", "number") then return false end
-  local namedSeats, namedActors, names = {}, {}, {}
-  for _, hero in ipairs(heroes) do
-    if hero.playerId ~= nil and not Session.validSeat(hero.playerId, capacity) then return false end
-    local name = hero.displayName
-    if name ~= nil then
-      if not Messages.validPlayerName(name) or not hero.playerId or not Messages.validTick(hero.id) or hero.id == 0
-        or namedSeats[hero.playerId] or namedActors[hero.id] or names[name] then return false end
-      namedSeats[hero.playerId], namedActors[hero.id], names[name] = true, true, true
-    end
-    if hero.connected ~= nil and type(hero.connected) ~= "boolean" then return false end
-    if hero.heldBoons ~= nil then
-      if not records(hero.heldBoons, "name", "string") then return false end
-      for _, boon in ipairs(hero.heldBoons) do
-        if not boon.name:match("^[%w_]+$") or type(boon.rarity) ~= "string" or not boon.rarity:match("^[%w_]+$")
-          or not Messages.validTick(boon.stacks) or boon.stacks < 1 then return false end
-      end
-    end
-  end
-  return true
 end
 
 function Client:accept(msg)
@@ -135,36 +91,18 @@ function Client:accept(msg)
     end
     return false
   end
-  if self.view and msg.t == "snap2" then
+  if msg.t == "snap2" then
     if not View.validSnap2(msg, self.maxPlayers) then return false end
     local applied = View.snapshot(self.view, msg, self.socket.gettime())
     if applied then self.tick = math.max(self.tick, msg.tick) end
     return applied
   end
-  if self.view and msg.t == "ev2" then
+  if msg.t == "ev2" then
     if not View.validEv2(msg, self.maxPlayers) then return false end
     return View.events(self.view, msg)
   end
-  if msg.t == "snap" and Messages.validTick(msg.tick)
-    and validHeroes(msg.heroes, self.maxPlayers) and records(msg.enemies, "id", "number")
-    and (msg.room == nil or Room.valid(msg.room, self.maxPlayers)) then
-    if self.snapshot and msg.tick <= self.tick then
-      return nil
-    end
-    if msg.room then
-      if self.roomId and msg.room.id < self.roomId then
-        return nil
-      end
-      self.roomId = msg.room.id
-    end
-    -- One complete view replaces the previous one, including absent actors.
-    self.tick, self.snapshot = msg.tick, msg
-    return true
-  end
-  return msg.t == "ev" and msg.e == "decisions" and msg.tick == self.tick
-    and self.snapshot ~= nil and records(msg.commands, "type", "string")
+  return false
 end
-
 local function sendRequest(client, request)
   local ok, reason = client.transport:send(request.t, request)
   if not ok then return nil, reason end
@@ -213,7 +151,7 @@ function Client:checkRoomReady()
   local pending = self.loadedRoom
   if not pending or not self.playerId then return end
   if self.roomReadyInst == pending.inst then self.loadedRoom = nil; return end
-  if not Gate.started(pending.g, pending.name, pending.inst, self.view and self.view.stream) then return end
+  if not Gate.started(pending.g, pending.name, pending.inst, self.view.stream) then return end
   if self:sendRoomReady(pending.inst) then
     self.roomReadyInst, self.roomReadyAt, self.loadedRoom = pending.inst, self.socket.gettime(), nil
   end
@@ -236,7 +174,7 @@ function Client:exitVote(op, door)
   local ok, reason = sendRequest(self, msg)
   self.exitSent = { op = op, door = door, at = self.socket.gettime(), ok = ok == true, reason = reason,
     n = ((self.exitSent and self.exitSent.n) or 0) + 1 }
-  if self.view then self.view.exitSent = self.exitSent end
+  self.view.exitSent = self.exitSent
   return ok, reason
 end
 

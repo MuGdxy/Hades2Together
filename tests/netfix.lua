@@ -127,17 +127,17 @@ test("tcp: a state message with a lower tick never replaces a newer queued one",
   local s = socket()
   s.limit = 0
   local stream = assert(Tcp.attach(s))
-  assert(stream:send("snap", { t = "snap", tick = 6 }))
-  assert(stream:send("snap", { t = "snap", tick = 5 }))
-  assert(stream:send("snap2", { t = "snap2", tick = 5 })) -- another type: independent
+  assert(stream:send("snap2", { t = "snap2", tick = 6 }))
+  assert(stream:send("snap2", { t = "snap2", tick = 5 }))
+  assert(stream:send("ev2", { t = "ev2", tick = 5 })) -- not a state message: always kept
   eq(stream.replaced, 0)
-  assert(stream:send("snap", { t = "snap", tick = 7 }))
-  eq(stream.replaced, 2, "both lower snap ticks replaced by 7")
+  assert(stream:send("snap2", { t = "snap2", tick = 7 }))
+  eq(stream.replaced, 2, "both lower snap2 ticks replaced by 7")
   s.limit = math.huge
   stream:flush()
   local out = {}
   for _, msg in ipairs(s:read()) do out[#out + 1] = msg.t .. msg.tick end
-  eq(table.concat(out, ","), "snap25,snap7")
+  eq(table.concat(out, ","), "ev25,snap27")
 end)
 
 test("tcp: a partly sent state frame keeps every part of its tick", function()
@@ -321,7 +321,7 @@ test("B2: a guest that stops reading is not closed; it gets the newest state and
   eq(peer ~= nil, true, "still connected after 10 s without reading")
   eq(peer.stream.closed, nil)
   eq(peer.stream:pending() < 3 * 32 * 1024 + 200 * 1024, true, "backlog bounded: " .. peer.stream:pending())
-  eq(peer.stream.replaced >= 2 * 199, true, "older snap and snap2 replaced: " .. peer.stream.replaced)
+  eq(peer.stream.replaced >= 199, true, "older snap2 replaced: " .. peer.stream.replaced)
   eq(server.closedBySeat == nil or server.closedBySeat[seat] == nil, true, "no close recorded")
   local barrierSeats = table.concat(server:roomSyncSeats(), ",")
   eq(barrierSeats, "2", "the seat still holds the room-entry barrier")

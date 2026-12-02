@@ -292,11 +292,13 @@ local function joined(server, api, name, view, watch)
   return conn
 end
 
-test("two v2 guests: held until both report roomReady; watch and v1 do not block", function()
+test("two v2 guests: held until both report roomReady; watch does not block, a non-view hello is refused", function()
   local server, api, game, room = authority(30)
   local p2 = joined(server, api, "P2", 2)
   local p3 = joined(server, api, "P3", 2)
-  local v1 = joined(server, api, "Old", nil)
+  local old = api.connect(Messages.hello("Old"))
+  assert(server:step())
+  eq(errors(old), "invalid hello, protocol or view (view 2 required)")
   server.allowWatch = true
   local watch = joined(server, api, "Recorder", 2, true)
   eq(list(server:roomSyncSeats()), "2,3", "required seats")
@@ -306,7 +308,7 @@ test("two v2 guests: held until both report roomReady; watch and v1 do not block
   frames60(server, api, co, 30)
   local snap = lastSnap2(p2)
   eq(snap.room.inst, 7); eq(snap.room.sync, "waiting"); eq(list(snap.room.wait), "2,3")
-  eq(#snap.ents, 4, "four heroes (host, P2, P3, v1 seat 4), no enemy while held")
+  eq(#snap.ents, 3, "three heroes (host, P2, P3), no enemy while held")
   eq(lastSnap2(watch).room.sync, "waiting", "watch sees the barrier")
   eq(next(g.ActiveEnemies), nil, "ActiveEnemies empty while held")
 
@@ -335,12 +337,11 @@ test("two v2 guests: held until both report roomReady; watch and v1 do not block
   frames60(server, api, nil, 3)
   snap = lastSnap2(p2)
   eq(snap.room.sync, "running"); eq(#snap.room.wait, 0)
-  eq(#snap.ents, 5, "the activated enemy appears after the release")
+  eq(#snap.ents, 4, "the activated enemy appears after the release")
   local line = game:RoomSyncLine()
   eq(line:match("phase=(%S+)"), "running"); eq(line:match("inst=(%S+)"), "7")
   eq(line:match("timedOut=(%S+)"), "false"); eq(line:match("missing=(%S+)"), "none")
   eq(line:match("ready=(%S+)"):match("^2@") ~= nil, true, "ready lists seats with times")
-  eq(errors(v1), "", "the v1 client got no error")
 end)
 
 test("timeout releases and reports the missing seat", function()
@@ -410,10 +411,6 @@ test("a guest joining a running room does not hold it; bad roomReady is rejected
   late.incoming = frame({ t = "roomReady", inst = 7, seat = 2 })
   frames60(server, api, nil, 3)
   eq(errors(late), "invalid roomReady")
-  local old = joined(server, api, "Old", nil)
-  old.incoming = frame(Messages.roomReady(7))
-  frames60(server, api, nil, 3)
-  eq(errors(old), "roomReady requires view 2")
 end)
 
 test("holds without coroutine.isyieldable (the game's Lua 5.2)", function()

@@ -1,5 +1,4 @@
 local Messages = import("protocol/messages.lua")
-local Room = import("protocol/room.lua")
 local Session = import("protocol/session.lua")
 local Tcp = import("net/tcp.lua")
 local WorldView = import("hack/world_view.lua")
@@ -90,14 +89,14 @@ end
 
 function Server:join(peer, message, now)
   if message.t ~= "hello" or not Messages.validHello(message) then
-    return refuse(peer, "invalid hello or protocol", now)
+    return refuse(peer, "invalid hello, protocol or view (view 2 required)", now)
   end
   if message.watch then
     if not allowsWatch(self) then return refuse(peer, "watch connections are disabled", now) end
     if not self.game then return refuse(peer, "watch requires the live authority", now) end
     if watchers(self) >= MAX_WATCHERS then return refuse(peer, "too many watch connections", now) end
     peer.watch = true
-    peer.view = message.view == Messages.VIEW and Messages.VIEW or nil
+    peer.view = Messages.VIEW
     reply(peer, { t = "welcome", protocol = Messages.PROTOCOL, watch = true })
     return
   end
@@ -118,7 +117,7 @@ function Server:join(peer, message, now)
   if self.inputMap then self.inputMap[playerId] = nil end
   self.ackConn = self.ackConn or {}
   self.ackConn[playerId] = nil
-  peer.view = message.view == Messages.VIEW and self.game and Messages.VIEW or nil
+  peer.view = Messages.VIEW
   local maxPlayers = Session.capacity(self.session)
   reply(peer, Messages.welcome(playerId, maxPlayers ~= Session.MAX_PLAYERS and maxPlayers or nil))
 end
@@ -310,19 +309,14 @@ function Server:step(inputTick)
     end
   end
   local actors = self.readActors()
-  assert(actors.room == nil or Room.valid(actors.room, Session.capacity(self.session)),
-    "invalid observed room projection")
   self.tick = self.tick + 1
+  actors.tick = self.tick
   updateRoomSync(self, actors.room and actors.room.id, actors.heroes)
-  local result = { snapshot = Messages.snapshot(self.tick, actors.heroes, actors.enemies, actors.room), commands = {},
-    view = self:viewFrames(actors) }
+  -- actors: this step's authority projection (heroes, enemies, room) for the
+  -- authority window and test probes; only snap2/ev2 go on the wire.
+  local result = { actors = actors, commands = {}, view = self:viewFrames(actors) }
   for _, peer in ipairs(self.peers) do
-    if peer.watch and not peer.stream.closing then
-      reply(peer, result.snapshot)
-      self:sendView(peer, result.view)
-      peer.stream:flush()
-    elseif ownsSeat(self, peer) then
-      reply(peer, result.snapshot)
+    if (peer.watch and not peer.stream.closing) or ownsSeat(self, peer) then
       self:sendView(peer, result.view)
       peer.stream:flush()
     end

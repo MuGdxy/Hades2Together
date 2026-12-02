@@ -41,11 +41,13 @@ do
     if file then file:write(line, "\n"); file:close() end
   end
 
+  -- The seat's hero entity in the newest snap2 (x, y of the authority).
   local function seatHero(play)
-    local snapshot = play.snapshot
-    for _, hero in ipairs(snapshot and snapshot.heroes or {}) do
-      if hero.playerId == play.seat and type(hero.x) == "number" and type(hero.y) == "number" then
-        return hero, snapshot.tick
+    local snaps = play.view and play.view.snaps or {}
+    local snapshot = snaps[#snaps]
+    for _, ent in ipairs(snapshot and snapshot.ents or {}) do
+      if ent.c == "hero" and ent.s == play.seat and type(ent.x) == "number" and type(ent.y) == "number" then
+        return ent, snapshot.tick
       end
     end
   end

@@ -23,8 +23,8 @@ function Messages.input(tick, playerId, moveX, moveY, buttons, aimX, aimY, seq)
   }
 end
 
--- view = 2 asks for snap2/ev2 next to v1 snap. watch = true asks for a
--- seatless read-only connection; the authority accepts it only with allowWatch.
+-- view = 2 (required): the connection receives snap2/ev2. watch = true asks
+-- for a seatless read-only connection; the authority accepts it only with allowWatch.
 function Messages.hello(name, protocol, view, watch)
   return {
     t = "hello",
@@ -32,13 +32,6 @@ function Messages.hello(name, protocol, view, watch)
     protocol = protocol or Messages.PROTOCOL,
     view = view,
     watch = watch,
-  }
-end
-
-function Messages.roster(slots)
-  return {
-    t = "roster",
-    slots = slots,
   }
 end
 
@@ -64,7 +57,7 @@ end
 
 function Messages.validHello(msg)
   return Messages.accepts(msg.protocol) and Messages.validPlayerName(msg.name)
-    and (msg.view == nil or msg.view == 1 or msg.view == Messages.VIEW)
+    and msg.view == Messages.VIEW
     and (msg.watch == nil or msg.watch == true)
 end
 
@@ -110,26 +103,6 @@ Messages.AIM_MIN = 0.05
 
 function Messages.validAim(aimX, aimY)
   return (aimX == 0 and aimY == 0) or aimX * aimX + aimY * aimY >= Messages.AIM_MIN * Messages.AIM_MIN
-end
-
-function Messages.snapshot(tick, heroes, enemies, room)
-  return {
-    t = "snap",
-    tick = tick,
-    heroes = heroes,
-    enemies = enemies,
-    room = room,
-  }
-end
-
-function Messages.event(name, fields)
-  local msg = { t = "ev", e = name }
-  if fields then
-    for key, value in pairs(fields) do
-      msg[key] = value
-    end
-  end
-  return msg
 end
 
 -- Snapshot v2 and event stream (docs/research/guest-render.md section 9;
@@ -202,7 +175,7 @@ Messages.EXIT_OPS = set("start", "confirm", "cancel")
 -- roomReady for this inst (or the timeout), then "running".
 local SYNC_STATES = set("waiting", "running")
 local HUD_FIELDS = set("hp", "mhp", "mp", "mmp")
-local SNAP2_FIELDS = set("t", "v", "tick", "time", "room", "ack", "ents", "hud", "part", "parts")
+local SNAP2_FIELDS = set("t", "v", "tick", "time", "room", "ack", "ents", "hud", "names", "part", "parts")
 local EV2_FIELDS = set("t", "v", "tick", "list")
 
 local function isBoolean(value) return type(value) == "boolean" end
@@ -259,10 +232,13 @@ local function validHud(value)
   return true
 end
 
--- ack and hud are arrays indexed by seat (length maxPlayers). An empty seat
--- has ack 0 and hud false; the codec has no sparse arrays or number keys.
-function Messages.snap2(tick, time, room, ack, ents, hud)
-  return { t = "snap2", v = Messages.VIEW, tick = tick, time = time, room = room, ack = ack, ents = ents, hud = hud }
+-- ack, hud and names are arrays indexed by seat (length maxPlayers). An empty
+-- seat has ack 0, hud false and name false; the codec has no sparse arrays or
+-- number keys. names: the display name of each seat whose hero is in the room
+-- (seat labels, the exit prompt).
+function Messages.snap2(tick, time, room, ack, ents, hud, names)
+  return { t = "snap2", v = Messages.VIEW, tick = tick, time = time, room = room, ack = ack, ents = ents, hud = hud,
+    names = names }
 end
 
 function Messages.validSnap2(msg)
@@ -274,6 +250,9 @@ function Messages.validSnap2(msg)
   end
   return denseArray(msg.ack, VIEW_LIMITS.seats, Messages.validTick)
     and denseArray(msg.hud, VIEW_LIMITS.seats, validHud)
+    and (msg.names == nil or denseArray(msg.names, VIEW_LIMITS.seats, function(name)
+      return name == false or Messages.validPlayerName(name)
+    end))
     and denseArray(msg.ents, VIEW_LIMITS.ents, Messages.validViewEntity)
 end
 

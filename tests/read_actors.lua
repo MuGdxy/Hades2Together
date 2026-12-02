@@ -294,13 +294,13 @@ do
   environment.rom.data, game.SessionState, game.SessionMapState = nil, nil, nil
 end
 
-local encoded = Codec.encode(Messages.snapshot(1, first.heroes, first.enemies))
+local encoded = Codec.encode({ heroes = first.heroes, enemies = first.enemies })
 local restored = assert(Codec.decode(encoded))
 assert(restored.heroes[1].id == 40000 and restored.enemies[2].id == 21)
 
 team[1], team[2] = team[2], team[1]
 local reordered = capture:ReadActors()
-assert(Codec.encode(Messages.snapshot(1, reordered.heroes, reordered.enemies)) == encoded)
+assert(Codec.encode({ heroes = reordered.heroes, enemies = reordered.enemies }) == encoded)
 
 hero.Health = 0
 hero.IsDead = true
@@ -343,7 +343,6 @@ assert(#opened.exits == 2 and opened.exits[1].id == 41 and opened.exits[2].id ==
 assert(opened.exits[1].readyToUse and opened.exits[1].inUse and opened.exits[1].destination == "F_Combat02")
 assert(not opened.exits[2].readyToUse and not opened.exits[2].inUse and opened.exits[2].destination == nil)
 assert(opened.participants == nil and opened.rewards == nil)
-assert(environment.import("protocol/room.lua").valid(opened))
 
 combat.Completed = true
 room.ExitsUnlocked = true
@@ -383,7 +382,6 @@ assert(capture:ReadActors().room == nil)
 capture:OnMap("F_Combat01")
 local unavailableExits = assert(capture:ReadActors().room)
 assert(unavailableExits.id == 3 and unavailableExits.exits == nil)
-assert(environment.import("protocol/room.lua").valid(unavailableExits))
 
 local rewardEncounter = { Name = "HealthRestore" }
 local rewardRoom = {
@@ -423,7 +421,6 @@ local spawned = assert(beforeCompletion.rewards[1])
 assert(beforeCompletion.encounter == nil and spawned.encounterId == 1 and spawned.id == 1)
 assert(spawned.kind == "PoseidonUpgrade" and spawned.objectId == offer.ObjectId)
 assert(spawned.claims == nil and beforeCompletion.participants == nil)
-assert(environment.import("protocol/room.lua").valid(beforeCompletion))
 rewardEncounter.Completed = true
 local afterCompletion = capture:ReadActors().room
 assert(afterCompletion.encounter.completed and afterCompletion.encounter.id == spawned.encounterId)
@@ -662,9 +659,8 @@ do
   end
   game.MapState.RoomRequiredObjects[offer.ObjectId], game.LootObjects[offer.ObjectId] = nil, nil
   local roomView = capture:ReadActors().room
-  local wire = assert(Codec.decode(Codec.encode(Messages.snapshot(4, {}, {}, roomView))))
+  local wire = assert(Codec.decode(Codec.encode({ room = roomView })))
   local received = wire.room.rewards[1]
-  assert(environment.import("protocol/room.lua").valid(wire.room))
   assert(received.id == spawned.id and received.encounterId == spawned.encounterId and received.objectId == nil)
   assert(#received.claims == 1 and received.claims[1].state == "consumed"
     and received.claims[1].playerId == 1 and received.claims[1].choice == data.Name)

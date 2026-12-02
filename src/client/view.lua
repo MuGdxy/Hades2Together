@@ -117,7 +117,7 @@ local function assemble(view, msg)
   local first = partial.first
   if partial.parts ~= msg.parts or partial.got[msg.part] then return nil end
   if msg.time ~= first.time or not same(msg.room, first.room) or not same(msg.ack, first.ack)
-    or not same(msg.hud, first.hud) then
+    or not same(msg.hud, first.hud) or not same(msg.names, first.names) then
     view.partial = nil
     drop(view, "inconsistentParts")
     return nil
@@ -131,7 +131,8 @@ local function assemble(view, msg)
   partial.got[msg.part], partial.count = msg, partial.count + 1
   if partial.count < partial.parts then return nil end
   view.partial = nil
-  local whole = { t = msg.t, v = msg.v, tick = msg.tick, time = msg.time, room = msg.room, ack = msg.ack, hud = msg.hud, ents = {} }
+  local whole = { t = msg.t, v = msg.v, tick = msg.tick, time = msg.time, room = msg.room, ack = msg.ack, hud = msg.hud,
+    names = msg.names, ents = {} }
   local seen = {}
   for part = 1, partial.parts do
     for _, ent in ipairs(partial.got[part].ents) do
@@ -527,7 +528,6 @@ end
 -- Per draw frame. g is the game environment, now the local clock (seconds),
 -- localRoom the loaded local map (nil while a load runs). Returns the
 -- authority map name when the local map differs and must follow it.
--- names: seat -> authority display name (v1 snap heroes) for the seat labels.
 -- Runs the derivation over every snapshot from the last derived one up to
 -- the render bracket's earlier snapshot a, in tick order, so the result does
 -- not depend on the draw rate. Keys that left the snapshot are forgotten.
@@ -580,20 +580,29 @@ local function present(view, g, p, ent)
 end
 
 local update
-function View.update(view, g, now, seat, heroId, localRoom, names)
+function View.update(view, g, now, seat, heroId, localRoom)
   local newest = view.snaps[#view.snaps]
   -- A frame that failed to draw is not drawn again: the same error once.
   if newest and view.errorTick == newest.tick then
     view.heldOnError = (view.heldOnError or 0) + 1
     return
   end
-  local ok, result = pcall(update, view, g, now, seat, heroId, localRoom, names)
+  local ok, result = pcall(update, view, g, now, seat, heroId, localRoom)
   if ok then return result end
   view.errorTick, view.errors = newest and newest.tick, (view.errors or 0) + 1
   error(result, 0)
 end
 
-update = function(view, g, now, seat, heroId, localRoom, names)
+-- Seat display names of a snapshot (snap2 names: seat -> name or false).
+function View.names(snap)
+  local names = {}
+  for seat, name in ipairs(snap and snap.names or {}) do
+    if type(name) == "string" then names[seat] = name end
+  end
+  return names
+end
+
+update = function(view, g, now, seat, heroId, localRoom)
   view.seat = seat
   -- Without a seat (reconnecting) the own hero cannot be told from peers.
   if not seat then return end
@@ -622,6 +631,7 @@ update = function(view, g, now, seat, heroId, localRoom, names)
   if view.onRoom then view.onRoom(newest.room.inst, newest.room.name, g) end
   -- Cross-room exit vote prompt (D039): the newest room.exit state.
   view.exitPrompt = view.exitPrompt or ExitPrompt.new()
+  local names = View.names(newest)
   ExitPrompt.update(view.exitPrompt, g, newest.room.exit, seat, now, view.newestAt, names)
   -- The local map is already the newest one while the render time is still
   -- in an earlier room: nothing to draw yet and nothing to follow.
@@ -635,7 +645,6 @@ update = function(view, g, now, seat, heroId, localRoom, names)
   for _, ent in ipairs(newest.ents) do
     if ent.c == "hero" and ent.s == seat then view.ownKey = ent.k end
   end
-  names = type(names) == "table" and names or {}
   puppets.ownHero = heroId
   Puppet.ownMarker(puppets, g, heroId, names[seat])
   View.derive(view, g, a, seat)

@@ -16,7 +16,7 @@ local playerError
 local nextPlayerUpdate = 0
 local nextHudUpdate = 0
 local hudError
--- Guest view (config.guestView on a play client). The gate state outlives a
+-- Guest view (every play client). The gate state outlives a
 -- hot reload: it holds the stock originals the gate replaced.
 local gateState
 -- Hot reload count and time (os.time) of the last successful load; the
@@ -28,7 +28,7 @@ local viewError
 local ownError
 
 local function guestView()
-  return config.guestView == true and config.role == "play"
+  return config.role == "play"
 end
 
 local function candidateRuntime()
@@ -109,31 +109,23 @@ local function stepPlayers(now)
   if now < nextPlayerUpdate then return end
   nextPlayerUpdate = now + 0.05
   if playerServer then
-    return assert(playerServer:step(control.inputTick)).snapshot
+    return assert(playerServer:step(control.inputTick)).actors
   end
   playerClient:step(gameState, rom.gui.is_open())
 end
 
-local function updateHud(now, hostSnapshot)
+local function updateHud(now, hostActors)
   local g = rom.game
   if type(g.CreateTextBox) ~= "function" then return end
   if now < nextHudUpdate then return end
   nextHudUpdate = now + 0.05
   local state = gameState.nameplates or {}
   gameState.nameplates = state
-  if playerClient and playerClient.view then
-    -- Puppets replace the nameplate replicas; erase any left from before.
-    active.Nameplates.update(state, g, nil, {}, playerClient.seat, gameState:HeroId())
-  elseif playerClient then
-    local snap = playerClient.snapshot
-    local room = g.CurrentHubRoom or (g.CurrentRun and g.CurrentRun.CurrentRoom)
-    playerClient.nameplates = state
-    local remoteRoom = snap and snap.room
-    active.Nameplates.update(state, g, room, remoteRoom and snap.heroes or {}, playerClient.seat, gameState:HeroId(), remoteRoom)
-  elseif control then
+  -- A guest labels its puppets (hack/puppet.lua); the authority window its real heroes.
+  if control then
     local room = gameState:ActiveRoom(g)
-    local heroes = hostSnapshot and hostSnapshot.room and room and hostSnapshot.room.name == room.Name
-      and hostSnapshot.heroes or gameState:ReadHeroes()
+    local heroes = hostActors and hostActors.room and room and hostActors.room.name == room.Name
+      and hostActors.heroes or gameState:ReadHeroes()
     local viewer = config.role == "serve+play" and gameState.hostSeat or nil
     active.Nameplates.update(state, g, room, heroes, viewer, gameState:HeroId())
   end
@@ -148,19 +140,19 @@ local function frame()
     end
   end
   local now = playerClock and playerClock() or os.clock()
-  local hostSnapshot
+  local hostActors
   if playerClock then
     local ok, result = pcall(stepPlayers, now)
     if not ok and result ~= playerError then
       rom.log.warning("[Hades2Together] player network failed: " .. tostring(result))
     end
     playerError = not ok and result or nil
-    if ok then hostSnapshot = result end
+    if ok then hostActors = result end
   end
-  local ok, reason = pcall(updateHud, now, hostSnapshot)
+  local ok, reason = pcall(updateHud, now, hostActors)
   if not ok and reason ~= hudError then rom.log.warning("[Hades2Together] nameplates: " .. tostring(reason)) end
   hudError = not ok and reason or nil
-  if playerClient and playerClient.view and active.View then
+  if playerClient and active.View then
     local g = rom.game
     local room = g.CurrentRun and g.CurrentRun.CurrentRoom
     playerClient.view.puppets.report = playerClient.view.puppets.report
@@ -171,13 +163,8 @@ local function frame()
       if not watched then rom.log.warning("[Hades2Together] guest view follow watch: " .. tostring(failure)) end
     end
     local loading = gateState and gateState.following
-    -- Seat labels: the display names of the v1 snapshot heroes by seat.
-    local names = {}
-    for _, hero in ipairs(playerClient.snapshot and playerClient.snapshot.heroes or {}) do
-      if hero.playerId and type(hero.displayName) == "string" then names[hero.playerId] = hero.displayName end
-    end
     local updated, reason = pcall(active.View.update, playerClient.view, g, now, playerClient.seat,
-      gameState:HeroId(), not loading and room and room.Name or nil, names)
+      gameState:HeroId(), not loading and room and room.Name or nil)
     if updated and reason and gateState and not loading then
       local followed, failure = pcall(active.Gate.follow, gateState, g, reason, now)
       if not followed then rom.log.warning("[Hades2Together] guest view follow: " .. tostring(failure)) end
@@ -243,7 +230,6 @@ local function startPlayers()
     playerClient = active.Play.new(socket, config, function(line)
       rom.log.info("[H2T-play] " .. line)
     end)
-    public.getRemoteSnapshot = function() return playerClient.snapshot, playerClient.seat end
     -- D039/D037: the one guest entry for an exit vote (prompt buttons, the
     -- refused local door use, the test CLI probe).
     public.exitVote = function(op, door)
@@ -253,9 +239,7 @@ local function startPlayers()
     if gateState then
       gateState.exitVoteFromDoor = public.exitVote
       -- The door table hack/puppet.lua binds to an unlocked exit: counted by the gate, then Client:exitVote.
-      if playerClient.view then
-        playerClient.view.puppets.doorUse = function(id) return active.Gate.exitVoteFromDoor(gateState, id) end
-      end
+      playerClient.view.puppets.doorUse = function(id) return active.Gate.exitVoteFromDoor(gateState, id) end
     end
   else
     playerServer = assert(active.Server.live(socket, config.playerPort, gameState, config.bindAddress))
@@ -331,7 +315,7 @@ function Reload.load()
     if active.ExitPrompt then
       rom.gui.add_imgui(function()
         -- D039 prompt buttons: the same Client:exitVote as the CLI and the door use.
-        if playerClient and playerClient.view and active.ExitPrompt then
+        if playerClient and active.ExitPrompt then
           active.ExitPrompt.draw(playerClient.view.exitPrompt, ImGui, public.exitVote)
         end
       end)

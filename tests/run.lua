@@ -90,11 +90,10 @@ test("session seats stick to a name", function()
 end)
 
 test("codec roundtrips a snapshot", function()
-  local snapshot = Messages.snapshot(3, {
-    { id = 1, hp = 40, name = "a;b=c" },
-  }, {
-    { id = 9, hp = 0, kind = "Guard" },
-  })
+  local snapshot = Messages.snap2(3, 1.5, { name = "F_Combat01", inst = 2, exits = false, combat = true },
+    { 0, 4 }, { { k = "2:9", c = "unit", n = "Guard", hp = 0, x = 1, y = -2 } },
+    { false, { hp = 40, mhp = 40, mp = 0, mmp = 0 } }, { false, "a;b=c" })
+  eq(Messages.validSnap2(snapshot), true)
   local encoded = Codec.encode(snapshot)
   local decoded, err = Codec.decode(encoded)
   if not decoded then
@@ -178,8 +177,7 @@ test("two actors select from their own boon options and independently confirm gr
     rewards = { { id = reward.id, encounterId = reward.encounterId, kind = reward.kind } } }
   local function snapshot()
     room.rewards[1].claims = Boon.claims(reward)
-    local wire = Codec.decode(Codec.encode(Messages.snapshot(8, {}, {}, room)))
-    assert(import("protocol/room.lua").valid(wire.room))
+    local wire = Codec.decode(Codec.encode({ room = room }))
     return wire.room.rewards[1].claims
   end
   local choosing = snapshot()

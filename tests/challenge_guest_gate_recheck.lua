@@ -101,7 +101,7 @@ check("R1 view puppet spawn passes", state.spawns.view == 1 and state.localSpawn
 g.StartRoom(g.CurrentRun, room)
 assert(state.failures.SetupHeroObject:find("hero setup failed", 1, true))
 local sent
-local client = { playerId = 2, socket = { gettime = os.clock }, sendRoomReady = function(_, inst) sent = inst; return true end }
+local client = { playerId = 2, view = {}, socket = { gettime = os.clock }, sendRoomReady = function(_, inst) sent = inst; return true end }
 client.loadedRoom = { inst = 1, name = room.Name, g = g }
 Client.checkRoomReady(client)
 check("ready after hero setup error", sent, nil)

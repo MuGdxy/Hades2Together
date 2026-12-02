@@ -386,9 +386,12 @@ end
 test("seat labels: one name label per peer hero puppet, the seat arrow on the local hero, rebuilt per instance", function()
   local g, view = labelWorld(), View.new()
   local names = { "Host", "Guest Two", "Third" }
+  -- The seat names arrive in snap2 (names: seat -> name or false).
   local function frame(tick, inst, ents, now, who)
-    View.snapshot(view, snap(tick, tick * 0.05, inst, "A", ents), tick * 0.05)
-    View.update(view, g, now, 2, 40000, "A", who or names)
+    local msg = snap(tick, tick * 0.05, inst, "A", ents)
+    msg.names = who or names
+    View.snapshot(view, msg, tick * 0.05)
+    View.update(view, g, now, 2, 40000, "A")
   end
   local ents = { heroEnt("1:3", 1, 100, 100), heroEnt("1:4", 2, 1, 2), heroEnt("1:5", 3, 300, 300) }
   for i = 1, 3 do frame(i, 1, ents, 0.2) end
@@ -433,7 +436,7 @@ test("seat labels: one name label per peer hero puppet, the seat arrow on the lo
   local g2, view2 = labelWorld(), View.new()
   for i = 1, 3 do
     View.snapshot(view2, snap(i, i * 0.05, 1, "A", ents), i * 0.05)
-    View.update(view2, g2, 0.2, 2, 40000, "A", {})
+    View.update(view2, g2, 0.2, 2, 40000, "A")
   end
   eq(#labels(g2), 0)
 end)

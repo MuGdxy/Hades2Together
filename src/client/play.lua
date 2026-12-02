@@ -6,12 +6,11 @@ local Play = {}
 Play.__index = Play
 
 function Play.new(socket, config, report)
-  -- config.guestView: present snap2/ev2 with puppets (client/view.lua).
+  -- The guest view: snap2/ev2 presented with puppets (client/view.lua) and
+  -- the own seat's prediction (client/own_seat.lua).
   return setmetatable({ socket = socket, config = config, retryAt = 0,
     connection = "connecting", sentSeq = 0, report = report,
-    view = config.guestView and View.new() or nil,
-    -- The own seat's prediction (client/own_seat.lua), guest view only.
-    own = config.guestView and Own.new(config) or nil }, Play)
+    view = View.new(), own = Own.new(config) }, Play)
 end
 
 function Play:step(game, menuOpen)
@@ -26,7 +25,7 @@ function Play:step(game, menuOpen)
     self.connects = (self.connects or 0) + 1
     -- Audit B #4: seq numbers restart with the new connection; the own seat
     -- reconciles from this connection's first ack on.
-    if self.own then Own.reconnect(self.own) end
+    Own.reconnect(self.own)
   end
   if self.client then
     local items
@@ -39,7 +38,6 @@ function Play:step(game, menuOpen)
         self.report(("joined name=%s seat=%d"):format(self.config.playerName, self.client.playerId))
       end
       self.connection, self.seat = "joined", self.client.playerId
-      self.snapshot = self.client.snapshot
       -- A missing local hero/control reader releases the last held sample.
       local state, unavailable
       local own = self.own
@@ -65,7 +63,7 @@ function Play:step(game, menuOpen)
   end
   if failure then
     if self.client then self.client:close() end
-    self.client, self.seat, self.snapshot = nil, nil, nil
+    self.client, self.seat = nil, nil
     self.sentButtons = nil
     self.connection, self.retryAt, self.sentSeq = "retrying", now + 1, 0
     if failure ~= "closed" or not self.reason then self.reason = failure end

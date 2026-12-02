@@ -557,7 +557,7 @@ local function readUi(s, room)
   end
 end
 
--- actors is the same Game:ReadActors() projection the v1 snapshot used this step.
+-- actors is this step's Game:ReadActors() projection.
 -- ack is an array indexed by seat. Returns one snap2 message (not yet split).
 function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
   local s = WorldView.install(game, g)
@@ -638,12 +638,13 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
   for _, hero in ipairs(actors and actors.heroes or {}) do
     if Messages.validTick(hero.playerId) then heroes[hero.playerId] = hero end
   end
-  local hud, acks = {}, {}
+  local hud, acks, names = {}, {}, {}
   for seat = 1, maxPlayers do
     hud[seat] = heroes[seat] and hudFor(seatUnit(game, g, seat), heroes[seat]) or false
     acks[seat] = ack and Messages.validTick(ack[seat]) and ack[seat] or 0
+    names[seat] = heroes[seat] and Messages.validPlayerName(heroes[seat].displayName) and heroes[seat].displayName or false
   end
-  return Messages.snap2(tick, time, view, acks, ents, hud)
+  return Messages.snap2(tick, time, view, acks, ents, hud, names)
 end
 
 -- Last input sequence (the authority's SubmitInput numbering) that the stock

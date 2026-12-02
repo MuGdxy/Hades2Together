@@ -503,9 +503,8 @@ test("the client declares view=2 and validates snap2/ev2 on its real accept path
   local client = assert(Connection.connect(api, 27780, "Guest", "127.0.0.1", false, view))
   local hello = assert(Codec.decode(sent[1]:sub(5)))
   eq(hello.t, "hello"); eq(hello.view, 2)
-  local plain = assert(Connection.connect(api, 27780, "Guest", "127.0.0.1", false))
-  eq(assert(Codec.decode(sent[2]:sub(5))).view, nil, "v1 client")
-  eq(plain.view, nil)
+  -- Every client is a view client: none connects without a view state.
+  eq(pcall(Connection.connect, api, 27780, "Guest", "127.0.0.1", false), false, "client without a view")
   eq(client:accept({ t = "welcome", protocol = 1, playerId = 2, maxPlayers = 4 }), true)
   local good = snap(1, 5, 7, { brawler("7:9", 1, 2, 3) })
   eq(client:accept(good), true)
@@ -534,8 +533,8 @@ test("the client declares view=2 and validates snap2/ev2 on its real accept path
   local noName = snap(4, 5.15, 7, { { k = "7:10", c = "unit", x = 0, y = 0 } })
   eq(client:accept(noName), true)
   eq(#view.events, 1)
-  eq(plain:accept({ t = "welcome", protocol = 1, playerId = 2, maxPlayers = 4 }), true)
-  eq(plain:accept(good), false, "a v1 client does not take snap2")
+  -- A v1 snapshot is no message of this protocol: the connection closes.
+  eq(client:accept({ t = "snap", tick = 9, heroes = {}, enemies = {} }), false)
 end)
 
 print(("%d passed, %d failed"):format(passed, failures))
