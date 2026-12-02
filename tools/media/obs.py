@@ -14,6 +14,14 @@ with them (``--minimize-to-tray``); when it already runs with another
 collection or profile the command refuses.  Files OBS rewrites on exit
 (user.ini, global.ini, obs-websocket/config.json) are backed up before the launch and restored after.
 Every command prints one JSON object on stdout.
+
+Several trio sets (docs/trio.md, D082): ``--instance N`` (N > 1) records set N
+with its own OBS process (``--multi --websocket_port 4455+N-1``) and its own
+collection/profile/scene ``H2T-N``, so two sets record at the same time. The
+global files are backed up by the first OBS this tool launches and restored
+by whichever stop leaves no OBS running. Binding a window capture also
+retitles the other sets' game windows (all are "Hades II"); setups of
+different instances take turns (a lock file next to the state files).
 """
 
 from __future__ import annotations
@@ -35,7 +43,8 @@ from ctypes import wintypes
 from datetime import datetime, timezone
 from pathlib import Path
 
-NAME = "H2T"  # scene collection, profile and scene
+NAME = "H2T"  # scene collection, profile and scene (instance N > 1: H2T-N)
+INSTANCE = 1
 OBS_EXE = Path(r"C:\Program Files\obs-studio\bin\64bit\obs64.exe")
 OBS_HOST, OBS_PORT = "127.0.0.1", 4455
 GAME_TITLE = "Hades II"
@@ -285,6 +294,55 @@ def game_window(pid: int, role: str) -> dict:
     return {**windows[0], "pid": pid, "exe": image}
 
 
+def other_game_windows(exclude: set[int]) -> list[dict]:
+    """'Hades II' windows of Hades2.exe processes not in exclude (the other trio sets)."""
+    rows = []
+    proto = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def visit(hwnd, _):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value not in exclude and user32.IsWindowVisible(hwnd):
+            title = ctypes.create_unicode_buffer(256)
+            user32.GetWindowTextW(hwnd, title, 256)
+            if title.value == GAME_TITLE:
+                rows.append({"hwnd": int(hwnd), "pid": owner.value})
+        return True
+
+    user32.EnumWindows(proto(visit), 0)
+    return [r for r in rows if Path(process_image(r["pid"])).name.lower() == GAME_EXE.lower()]
+
+
+class SetupLock:
+    """Window binding of different instances takes turns (each retitles windows the other binds)."""
+
+    def __init__(self, folder: Path, timeout_s: float = 120.0):
+        self.path = folder / "obs-setup.lock"
+        self.timeout_s = timeout_s
+
+    def __enter__(self):
+        end = time.time() + self.timeout_s
+        while True:
+            try:
+                fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.write(fd, f"{os.getpid()} {INSTANCE}".encode())
+                os.close(fd)
+                return self
+            except FileExistsError:
+                try:
+                    if time.time() - self.path.stat().st_mtime > self.timeout_s:  # a crashed setup
+                        self.path.unlink(missing_ok=True)
+                        continue
+                except OSError:
+                    continue
+                if time.time() > end:
+                    raise ObsError(f"another OBS instance has been binding windows for {self.timeout_s:.0f} s ({self.path})")
+                time.sleep(0.2)
+
+    def __exit__(self, *exc):
+        self.path.unlink(missing_ok=True)
+
+
 def window_spec(title: str, cls: str, exe: str) -> str:
     """OBS window_capture 'window' setting: title:class:exe with ':' and '#' escaped."""
     def esc(s: str) -> str:
@@ -302,6 +360,16 @@ def fit(cell: tuple[int, int, int, int], width: int, height: int) -> dict:
 
 
 # ---------------------------------------------------------------- OBS config files
+
+def configure(instance: int) -> None:
+    """Select OBS instance N (trio set N): its collection/profile/scene name and websocket port."""
+    global NAME, OBS_PORT, INSTANCE
+    if instance < 1 or instance > 8:
+        raise ObsError("--instance is 1..8")
+    INSTANCE = instance
+    NAME = "H2T" if instance == 1 else f"H2T-{instance}"
+    OBS_PORT = 4455 + instance - 1
+
 
 def obs_config() -> Path:
     return Path(os.environ["APPDATA"]) / "obs-studio"
@@ -381,11 +449,45 @@ def restore_global(saved: dict) -> list[dict]:
     return rows
 
 
+def sibling_obs_pids(state_path: Path) -> set[int]:
+    """OBS processes launched by this tool for the other instances (record-state*.json next to ours)."""
+    pids = set()
+    for other in state_path.parent.glob("record-state*.json"):
+        if other.resolve() == state_path.resolve():
+            continue
+        try:
+            st = json.loads(other.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if st.get("launchedObs") and st.get("obsPid"):
+            pids.add(int(st["obsPid"]))
+    return pids
+
+
+def restore_global_shared(state_path: Path, saved: dict) -> list[dict] | dict:
+    """Restore the user's global files once no OBS runs. A stop that leaves another
+    instance's OBS running hands its backup over (obs-global-pending.json); the
+    last stop restores it."""
+    pending = state_path.parent / "obs-global-pending.json"
+    if obs_processes():
+        if saved:
+            pending.write_text(json.dumps(saved), encoding="utf-8")
+        return {"deferred": "another OBS instance still runs", "pending": bool(saved) or pending.exists()}
+    if not saved and pending.exists():
+        try:
+            saved = json.loads(pending.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            saved = {}
+    pending.unlink(missing_ok=True)
+    return restore_global(saved)
+
+
 def protected_hashes() -> dict:
     """Files of the user's own OBS setup this tool must never change."""
     base = obs_config() / "basic"
     files = sorted((base / "scenes").glob("*.json")) + sorted((base / "profiles").glob("*/basic.ini"))
-    return {str(p): sha256(p) for p in files if NAME not in (p.stem, p.parent.name)}
+    # Every H2T / H2T-N collection and profile is this tool's (other instances write theirs meanwhile).
+    return {str(p): sha256(p) for p in files if not any(n == "H2T" or n.startswith("H2T-") for n in (p.stem, p.parent.name))}
 
 
 # ---------------------------------------------------------------- OBS process
@@ -436,10 +538,14 @@ def obs_window_titles(pids: list[int]) -> list[str]:
 def launch_obs() -> int:
     if not OBS_EXE.exists():
         raise ObsError(f"OBS not found at {OBS_EXE}")
-    if not obs_processes():
+    others = obs_processes()
+    if not others:
         clear_stale_sentinels()
     args = [str(OBS_EXE), "--collection", NAME, "--profile", NAME, "--scene", NAME, "--minimize-to-tray",
             "--disable-shutdown-check", "--disable-updater", "--disable-missing-files-check"]
+    # Another OBS runs (another trio set records): a second process on its own port.
+    if others or INSTANCE > 1:
+        args += ["--multi", "--websocket_port", str(OBS_PORT)]
     process = subprocess.Popen(args, cwd=str(OBS_EXE.parent), creationflags=0x00000008 | 0x00000200)  # DETACHED | NEW_GROUP
     return process.pid
 
@@ -566,9 +672,11 @@ def setup_scene(obs: Obs, layout: str, windows: dict) -> list[dict]:
     # cannot tell apart. Retitle each other window while a source binds to
     # its window; a bound window_capture keeps its HWND afterwards.
     items = []
+    # The game windows of the other trio sets are "Hades II" too: held during every bind.
+    others = other_game_windows({w["pid"] for w in windows.values()})
     for role, cell in cells.items():
         window = windows[role]
-        held = [w for r, w in windows.items() if r != role]
+        held = [w for r, w in windows.items() if r != role] + others
         for w in held:
             set_title(w["hwnd"], hold_title("hold"))
         try:
@@ -631,12 +739,15 @@ def cmd_start(args) -> dict:
     obs = try_connect()
     if obs is None:
         running = obs_processes()
-        if running:
-            titles = obs_window_titles(running)
-            raise ObsError("OBS is running but obs-websocket does not answer on port 4455; OBS windows: "
+        # OBS processes this tool launched for other trio sets (their state files) are expected.
+        unknown = [pid for pid in running if pid not in sibling_obs_pids(state_path)]
+        if unknown:
+            titles = obs_window_titles(unknown)
+            raise ObsError(f"OBS is running but obs-websocket does not answer on port {OBS_PORT}; OBS windows: "
                            + ("; ".join(titles) or "none"))
         state["createdFiles"] += ensure_h2t_files(out_dir, LAYOUTS[args.layout][0])
-        state["globalBackup"] = backup_global(state_path.parent)
+        # Only the first OBS sees the user's own global files: the others leave the backup to it.
+        state["globalBackup"] = {} if running else backup_global(state_path.parent)
         state["obsPid"] = launch_obs()
         state["launchedObs"] = True
         write_state(state_path, state)
@@ -645,7 +756,8 @@ def cmd_start(args) -> dict:
         check_h2t(obs)
         if obs.call("GetRecordStatus")["outputActive"]:
             raise ObsError("OBS is already recording")
-        items = setup_scene(obs, args.layout, windows)
+        with SetupLock(state_path.parent):
+            items = setup_scene(obs, args.layout, windows)
         obs.call("SetProfileParameter", {"parameterCategory": "Output", "parameterName": "FilenameFormatting",
                                          "parameterValue": f"{args.label}-%CCYY-%MM-%DD_%hh-%mm-%ss"})
         obs.call("SetRecordDirectory", {"recordDirectory": out_dir})
@@ -701,7 +813,7 @@ def cmd_stop(args) -> dict:
         result.update({k: v for k, v in probe(result["file"]).items() if k in ("bytes", "duration", "frames", "notBlack")})
     if state.get("launchedObs") and state.get("obsPid"):
         result["obs"] = close_obs(state["obsPid"]) if state["obsPid"] in obs_processes() else "already exited"
-        result["globalConfig"] = restore_global(state.get("globalBackup", {}))
+        result["globalConfig"] = restore_global_shared(state_path, state.get("globalBackup", {}))
         state["launchedObs"], state["obsPid"], state["globalBackup"] = False, None, {}
     protected = state.get("protected") or {}
     if protected:
@@ -744,12 +856,17 @@ def main(argv=None) -> int:
     s.add_argument("--authority-pid", type=int, default=0)
     s.add_argument("--guest-pid", type=int, default=0)
     s.add_argument("--guest2-pid", type=int, default=0)
+    s.add_argument("--instance", type=int, default=1)
     for name in ("stop", "status"):
-        sub.add_parser(name).add_argument("--state", required=True)
+        q = sub.add_parser(name)
+        q.add_argument("--state", required=True)
+        q.add_argument("--instance", type=int, default=1)
     p = sub.add_parser("probe")
     p.add_argument("file")
     args = parser.parse_args(argv)
     try:
+        if getattr(args, "instance", 1) != 1:
+            configure(args.instance)
         if args.cmd == "start":
             if not all(c.isalnum() or c in "-_" for c in args.label) or not args.label:
                 raise ObsError("label must be letters, digits, - or _")
