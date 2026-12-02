@@ -183,8 +183,8 @@ function WaitNpcPuppet([string]$Name, [int]$Seconds = 10) {
     do {
         $all = $true
         foreach ($g in $guests) {
-            $text = ReadShared "$package\$g\profile\Hades2Togetheriew-status.txt"
-            if ($text -cnotmatch "(?m)^puppet k=\S+ c=unit n=$Name") { $all = $false }
+            $text = ReadShared "$package\$g\profile\Hades2Together\view-status.txt"
+            if ($text -cnotmatch "(?m)^puppet k=\S+ c=unit n=$Name\b") { $all = $false }
         }
         if ($all) { return $true }
         Start-Sleep -Milliseconds 200
