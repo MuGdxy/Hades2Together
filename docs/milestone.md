@@ -173,3 +173,40 @@ M0 表里用到而原来没有的条件，逐个列出：
 - `tests/boss.lua`（offline）：选择、段结束方式、`hp` 落点（`MinHealth`、倍率重试）、越线停止、无敌时 `blocked`、`phase` 的拒绝（错段、非血线段、最后一段要用 `kill`）、多相 0 血不击杀、斯库拉 `--unit all`、`spawns` 只杀召唤遭遇的单位、死后读回、结算画面的关闭条件与按键送达。
 - `tests/boss_stock.lua`（local，读已安装原版）：原版 `Damage`/`DamageEnemy`/`AIHealthThresholdReached` 在原版继承后的四位守卫数据上：越线落在线下 1 点并 `ReachedAIStageEnd`、`InvulnerableFlags.Generic`；无敌时被挡；最后一段原版 `Kill`；克洛诺斯第一相 0 血不死；斯库拉三人各越 0.5 线；四位守卫的血线表。
 - `tests/trio_boss.ps1`（offline，替身服务器状态机 + 两访客文件）：`status` 解析、`phase` 等原版转换、拒绝原因透传、`wait boss`、`spawns` 逐波、访客不跟时只报那一席、`kill`、`screen close runclear`、参数检查。
+
+### 实机结果（2026-12-02，常驻 trio，合并 purge1 后的代码，视频见 h2t-videos 页 task `boss`）
+
+`tools/milestone/live-boss.ps1`（`trio run --owner boss --cmd "& .\tools\milestone\live-boss.ps1 -Out <dir> [-Only F,G,H,I]"`）。每位守卫五条边，均为“前态 → 一个动作 → 读回”，读回服务器 + 两访客（`view-boss.txt`）；全程 `godkeep on` + `god all lock`（守卫只打席 1，见缺口 3）。
+
+| 边 | 前态 | 动作 | 赫卡忒 F_Boss01 | 斯库拉 G_Boss01 | 刻耳柏洛斯 H_Boss01 |
+| --- | --- | --- | --- | --- | --- |
+| enter | `reset new <X>_PreBoss01 --preset P2`（推导 `EnteredBiomes` 1/2/3） | `trio enter <X>_Boss01`（原版门） | `BossHecate01`，6050/6050，第 1 段（线 1:0.66、3:0.33、5:0）；两访客同血 | `BossScylla01`，斯库拉 7750、鼓手 7100、键盘手 5100，第 1 段；两访客三名成员同血 | `BossInfestedCerberus01`，21500，第 1 段（1:0.5、3:0）；两访客同血 |
+| 检查点 | enter 的后态 | `trio checkpoint save boss<X>` | `bossF` `stored=file` | `bossG` `stored=file` | `bossH` `stored=file` |
+| direct | 冷启动 + P2 | `reset new <X>_Boss01` | 同遭遇、同最大血量与血线（只差深度 1/0 与 2/2） | 同 | 同 |
+| line | `reset boss<X>`（第 1 段满血） | `boss phase 2`（斯库拉 `--unit all`） | 6050→3992（0.66 线下 1 点），93 ms 后第 2 段：召唤 `HecateSpawns01`、无敌；两访客 3992 | 三人各到自己 0.5 线下 1 点（3874/3549/2549），组血量越线，500 ms 后第 2 段（`group:0.5`）；两访客三人同血 | 21500→10749，63 ms 后第 2 段：召唤 `CerberusSpawns05`；两访客 10749 |
+| kill | `reset boss<X>` + CLI 推进到最后一段（越线、`boss spawns` 原版 `Kill` 召唤、斯库拉第 4 段杀两名塞壬） | `boss kill` | 死亡；遭遇完成；`GameState.EncountersCompletedCache.BossHecate01` 1→2，`EnemyKills.Hecate` 本夜 1/终身 2；`MixerFBossDrop` 在场；两访客显示死亡 | 同（`BossScylla01` 1→2，`MixerGBossDrop`） | 同（`BossInfestedCerberus01` 1→2，`MixerHBossDrop`） |
+| drop | 掉落在场 | `reward take 1 <id>` | 席 1 `MixerFBoss` nil→1，出口解锁；席 2 无 | 席 1 `MixerGBoss` 1，出口解锁；席 2 无 | 席 1 `MixerHBoss` 1，出口解锁；席 2 无 |
+
+克洛诺斯（I_Boss01，单独一轮，同一合并代码）：
+
+| 边 | 前态 | 动作 | 后态读回 |
+| --- | --- | --- | --- |
+| enter | `reset new I_PreBoss01 --preset P2`（推导 `EnteredBiomes=4`，`BiomesReached` F/G/H） | `trio enter I_Boss01` | `BossChronos01`，20000/20000，第 1 段，第 1/2 相（线 1:0.75、2:0.5、3:0.25、4:0、5:0.5、6:0）；两访客同血；`bossI` `stored=file` |
+| direct | 冷启动 + P2 | `reset new I_Boss01` | `BossChronos01`（推导前是誓约 `BossChronos02`），同最大血量与血线 |
+| line | `reset bossI` | `boss phase 2` | 20000→14999，92 ms 后第 2 段（0.5）；两访客 14999 |
+| kill | `reset bossI` + CLI 推进到第 6 段（第 4 段 0 血不死、`ChronosPhaseTransition` 回血到 16000、第 2 相） | `boss kill` | 死亡；`CurrentRun.Cleared=true`（`RecordRunCleared`），`EnemyKills.Chronos` 本夜 1/终身 2，结算画面打开（`RunClear`+`TraitTrayScreen`）；此时遭遇**尚未**完成、无掉落（原版在画面关闭后才继续） |
+| runclear | kill 的后态，画面打开 | `screen close runclear` | 画面与饰品栏关闭；遭遇完成，`GameState.EncountersCompletedCache.BossChronos01` 1→2，`ClearedRunsCache`/`ClearedUnderworldRunsCache` 2（`BiomesReached.F` 推导后记为冥界通关），`MixerIBossDrop` 在场；两访客 `ActiveScreens` 空（缺口 2） |
+| drop | 掉落在场 | `reward take 1 <id>` | 席 1 `MixerIBoss` 0→1，出口解锁；席 2 无 |
+
+**访客呈现受 purge1 回归影响**：合并 h2t-development（purge1）后，两访客的 `View.update` 每帧抛 `Optional has no value`（引擎异常），访客视图没有任何木偶（`puppets count=0`）。上表访客列比对的是访客收到的快照里守卫的 `hp/mhp/al`（全部一致），不是画面；`puppet=none` 即此回归。修复（purge1 `h2t-purge1-fix`）合入后补一轮访客读回（木偶数、访客视图里守卫的血量与阶段）。合并前的轮次（`boss-GHI1`、`boss-all3`）访客有守卫木偶（`puppet=1000001` 等）且同血。
+
+调试过程（每次都录像发布）：第 2 次赫卡忒是誓约版本（`EnteredBiomes=0`，见上节，改为 `reset new` 推导）；击杀前态曾因召唤段与第 4 段本身无敌而卡住（前态构造顺序，已改）；原版 `Kill` 在死亡演出里等待，必须在原版 `thread()` 里调（`attempt to yield from outside a coroutine`）；按名字读回死后的守卫；克洛诺斯直载曾选到 `BossChronos02`（推导写在 `CreateRoom` 之后，已提前）；结算画面打开演出期间 `KeepOpen=false`，关闭要重试到它接受输入。
+
+### 缺口（不在本任务改 src，交给对应任务）
+
+1. **D058-3 守卫材料每席一份**（perseat）：原版只生成一个 `Mixer?BossDrop`（RoomData `ForcedReward`，如 RoomDataF.lua:2090），`UseConsumableItem` 给 `GameState.Resources`，也就是 `CurrentRun.Hero` 那一席；实机席 1 +1，席 2 既无钱包也无份额。
+2. **D061-2 结算画面每席关闭 + D039 规则继续**（guestui/dialog）：结算画面只在服务器（原版 `OpenRunClearScreen`），两访客 `ActiveScreens` 为空（`view-boss.txt screens=none`），快照里没有画面状态、也没有访客的关闭输入。现在 `trio screen close runclear` 关闭服务器那一个；要做的是：画面状态进快照（D041），每席在自己窗口打开/关闭，首个关闭开始 D039 计时，全员关闭或到点时服务器走原版关闭（`CloseRunClearScreen` 之后遭遇才完成、掉落才出现）。
+3. **P5 守卫选目标**：原版 AI 只认 `CurrentRun.Hero`：`GetTargetId` 的 `TargetPlayerIfNoTarget`（EnemyAILogic.lua:5590-5592）、`StagedAI` 在 `CurrentRun.Hero.IsDead` 时整段停止（EnemyAILogic.lua:5603-5607）。席 2 不会被守卫当目标，席 1 倒下守卫 AI 停。
+4. **访客守卫血条**（guestui）：快照带守卫的 `hp/mhp`（两访客读回一致），但访客视图没有原版 Boss 血条（`UseBossHealthBar`，`CreateBossHealthBar`）与阶段动画的呈现。
+5. **房间中途检查点**（M0 缺机制）：击杀前态每次从房间入口检查点用 CLI 推进（越线、清召唤），可重复，但每次 1–2 分钟；中途检查点能把它变成一次恢复。
+6. **人数缩放**（scale，D058-7）：守卫血量不随人数放大；读回的绝对血量以 1 倍为准。
