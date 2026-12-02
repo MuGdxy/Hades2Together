@@ -447,28 +447,35 @@ function Get-TrioIsolation($Info) {
 # (App.cpp:721 "CheckBugReporter: screenshot was requested, but no screenshot
 # was captured."), written = screenshots the engine still saved ("Screenshot
 # marked ready: <path>" / "Saved Screenshot to <path>", with the paths),
-# scriptErrors = stock script errors ("Script error:", LuaExt.cpp). The
-# engine log is the instance's own Ship\Hades II.log (/alternateloglocation).
+# scriptErrors = stock script errors ("Script error:", LuaExt.cpp). Read from
+# the instance's own engine log Ship\Hades II.log (/alternateloglocation) and
+# the loader's copy (ReturnOfModding\LogOutput.log*), the larger count each.
 function Get-TrioShots($Info) {
     $rows = [ordered]@{}
     foreach ($name in $script:TrioNames) {
         $guard = if ($name -ceq 'server') {
             (Read-DualFields ((Read-DualText "$(Get-TrioProfile $Info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')).shotGuard
         } else { (Read-DualFields (Read-DualText "$(Get-TrioProfile $Info $name)\dual-probe-state.txt")).shotGuard }
-        $row = [ordered]@{ shotGuard = $guard; refused = 0; written = 0; writtenPaths = @(); scriptErrors = 0 }
-        $log = "$($Info.Root)\$name\Ship\Hades II.log"
-        if (Test-Path -LiteralPath $log) {
+        $row = [ordered]@{ shotGuard = $guard; refused = 0; written = 0; writtenPaths = @(); scriptErrors = 0; logs = @() }
+        # The engine log and the loader's copy of it (the larger count each: the engine may buffer).
+        $ship = "$($Info.Root)\$name\Ship"
+        $logs = @("$ship\Hades II.log") + @(Get-ChildItem -LiteralPath "$ship\ReturnOfModding" -Filter 'LogOutput.log*' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+        foreach ($log in $logs) {
+            if (!(Test-Path -LiteralPath $log)) { continue }
             $text = ''
             try {
                 $stream = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite, Delete')
                 try { $text = (New-Object IO.StreamReader($stream)).ReadToEnd() } finally { $stream.Dispose() }
-            } catch { $row.logError = $_.Exception.Message }
-            $row.refused = [regex]::Matches($text, 'screenshot was requested, but no screenshot was captured').Count
+            } catch { $row.logError = $_.Exception.Message; continue }
+            $row.logs += Split-Path $log -Leaf
+            $refused = [regex]::Matches($text, 'screenshot was requested, but no screenshot was captured').Count
             $written = @([regex]::Matches($text, '(?:Screenshot marked ready|Saved Screenshot to):? (\S[^\r\n]*)') | ForEach-Object { $_.Groups[1].Value.Trim() })
-            $row.written = $written.Count
-            $row.writtenPaths = $written
-            $row.scriptErrors = [regex]::Matches($text, 'Script error:').Count
-        } else { $row.logError = 'no Hades II.log' }
+            $errors = [regex]::Matches($text, 'Script error:').Count
+            if ($refused -gt $row.refused) { $row.refused = $refused }
+            if ($written.Count -gt $row.written) { $row.written = $written.Count; $row.writtenPaths = $written }
+            if ($errors -gt $row.scriptErrors) { $row.scriptErrors = $errors }
+        }
+        if (!$row.logs.Count) { $row.logError = 'no engine log' }
         $rows[$name] = $row
     }
     return $rows
