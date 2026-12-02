@@ -796,6 +796,54 @@ Section 'nightquest' {
     Row '回营主线句（D085）' "F_Combat02（木偶模式），世界已有 WorldUpgradeQuestLog，$lines 未播" "席1 倒地、席2 受致死（$($h.result)）→ 原版死亡演出到 Moros；席2 推进 $adv 次" ("$d；G1 $s1；G2 $s2；集合 $(if ($gat) { $gat } else { '无' })；$ev；之后 G1 $(LocalText $a1)、G2 $(LocalText $a2)；记录 $r1 / $r2") (@($ok) -notcontains $false)
 }
 
+# ---- The night's end into the first-death Crossroads (lead, scale report): retail's death load
+# picks Flashback_Hub_Main (DeathLoopLogic.lua:178 OnDeathLoadRequirements, Flashback01Unlocked:
+# two completed runs, F_Boss01 reached this night, HecateHideAndSeekIntro01 not heard) ----
+function ViewGuard([int]$Seat) {
+    $l = GuestLine $Seat 'viewGuard '
+    return [ordered]@{ line = $l; errors = [int](Field $l 'errors'); held = [int](Field $l 'heldOnError'); drops = "$(Field $l 'drops')" }
+}
+Section 'flashback' {
+    Note "## flashback pre-state: preset P2 (two completed runs), this night reached F_Boss01; F_Combat02 cleared, puppet mode"
+    $null = Trio @('reset', 'new', 'F_Combat02', '--preset', 'P2', '--set', 'CurrentRun.RoomCountCache.F_Boss01=1',
+        '--set', 'GameState.TextLinesRecord.HecateHideAndSeekIntro01=nil')
+    $null = Trio @('wait', 'guests=F_Combat02', '--timeout', '60')
+    $null = Trio @('god', 'all', 'lock'); $null = Trio @('godkeep', 'off')
+    $null = Trio @('env', 'clear'); $null = Trio @('god', 'all', 'off')
+    $null = Trio @('hp', '1', 'max'); $null = Trio @('hp', '2', 'max')
+    $e1, $e2 = (GuestLocal 'guest1'), (GuestLocal 'guest2')
+    $vg1, $vg2 = (ViewGuard 1), (ViewGuard 2)
+
+    Note "## flashback: seat 1 down, seat 2 lethal: the night ends; retail's death load picks Flashback_Hub_Main"
+    $null = Trio @('hp', '1', '1'); $null = Trio @('hurt', '1', '5')
+    $until = [DateTime]::UtcNow.AddSeconds(10)
+    do { $d = ServerLine 'down'; if ((Field $d 'seats') -cmatch '(\A|,)1:down') { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    $null = Trio @('hp', '2', '1')
+    $h = Trio @('hurt', '2', '5')
+    $until = [DateTime]::UtcNow.AddSeconds(90)
+    do { $hl = ServerLine 'hubLocal'; if ($hl -cmatch 'mode=local') { break }; $null = Trio @('talk', '2', 'advance') -Soft; Start-Sleep -Milliseconds 400 } while ([DateTime]::UtcNow -lt $until)
+    $d = ServerLine 'down'
+    $until = [DateTime]::UtcNow.AddSeconds(60)
+    do {
+        $a1, $a2 = (GuestLocal 'guest1'), (GuestLocal 'guest2')
+        $p1, $p2 = (GuestLine 1 'hubPeers '), (GuestLine 2 'hubPeers ')
+        if ($a1.mode -ceq 'local' -and $a2.mode -ceq 'local' -and [int](Field $p1 'drawn') -gt 0 -and [int](Field $p2 'drawn') -gt 0) { break }
+        Start-Sleep -Milliseconds 400
+    } while ([DateTime]::UtcNow -lt $until)
+    $wv1, $wv2 = (ViewGuard 1), (ViewGuard 2)
+    $hs = ServerLine 'hubStream'
+    Note "server: $hl | $hs"
+    Note "guest 1: $(LocalText $a1) | $(GuestLine 1 'hubStream ') | $($wv1.line)"
+    Note "guest 2: $(LocalText $a2) | $(GuestLine 2 'hubStream ') | $($wv2.line)"
+    $ok = @((Check ($e1.mode -ceq 'view' -and $e2.mode -ceq 'view') "flashback pre: both guests follow the combat room (G1 $($e1.mode), G2 $($e2.mode))"),
+        (Check ((Field $d 'ended') -cmatch '\A2:') "flashback: the night ended as seat 2 ($d)"),
+        (Check ($hl -cmatch 'mode=local' -and $hl -cmatch 'map=Flashback_Hub_Main') "flashback: the authority is in Flashback_Hub_Main, local mode ($hl)"),
+        (Check ($a1.mode -ceq 'local' -and $a2.mode -ceq 'local' -and $a1.localHub -ceq 'Flashback_Hub_Main' -and $a2.localHub -ceq 'Flashback_Hub_Main') "flashback: both guests in local mode in their own Flashback_Hub_Main (G1 $(LocalText $a1); G2 $(LocalText $a2))"),
+        (Check ([int](Field $p1 'drawn') -gt 0 -and [int](Field $p2 'drawn') -gt 0) "flashback: each guest draws the other seat ($p1; $p2)"),
+        (Check ($wv1.errors -eq $vg1.errors -and $wv1.held -eq $vg1.held -and $wv2.errors -eq $vg2.errors -and $wv2.held -eq $vg2.held -and $wv1.drops -ceq $vg1.drops -and $wv2.drops -ceq $vg2.drops) "flashback: viewGuard unchanged (G1 $($vg1.line) -> $($wv1.line); G2 $($vg2.line) -> $($wv2.line))"))
+    Row '一夜结束 → 首次死亡的十字路口（Flashback_Hub_Main）' 'F_Combat02（木偶模式），预设 P2，本夜到过 F_Boss01' "席1 倒地、席2 受致死（$($h.result)）" ("$d；权威 $hl；G1 $(LocalText $a1)；G2 $(LocalText $a2)；木偶 $p1 / $p2；viewGuard $($wv1.line) / $($wv2.line)") (@($ok) -notcontains $false)
+}
+
 Section 'night' {
     Note "## night pre-state: F_Combat02 cleared (puppet mode), both seats standing at full health"
     $null = Trio @('reset', 'new', 'F_Combat02', '--preset', 'P1-pre')
