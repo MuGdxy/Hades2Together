@@ -520,11 +520,21 @@ function Game:TalkRemote(seat, source, textLines, args)
 end
 
 -- Lead (D073): an NPC's exit waits until every online seat has talked with it.
+-- The record of one NPC of this map load (an object id is reused after a
+-- reset or in the next room: a record of an earlier load is not this NPC's).
+function Game:TalkNpcRecord(npc)
+  self.talkNpcs = self.talkNpcs or {}
+  local rec = self.talkNpcs[npc.ObjectId]
+  if not rec or rec.npc ~= npc or rec.load ~= mapLoad() then
+    rec = { talked = {}, exits = {}, npc = npc, load = mapLoad() }
+    self.talkNpcs[npc.ObjectId] = rec
+  end
+  return rec
+end
+
 function Game:TalkNpcTalked(npc, seat)
   if type(npc) ~= "table" or not npc.ObjectId then return end
-  self.talkNpcs = self.talkNpcs or {}
-  local rec = self.talkNpcs[npc.ObjectId] or { talked = {}, exits = {}, npc = npc }
-  self.talkNpcs[npc.ObjectId] = rec
+  local rec = self:TalkNpcRecord(npc)
   if seat then rec.talked[seat] = true end
   self:TalkRunExits(rec)
 end
@@ -595,9 +605,7 @@ function Game:TalkEffect(seat, msg)
   end
   call.ran[key] = true
   if kind == "exit" then
-    self.talkNpcs = self.talkNpcs or {}
-    local rec = self.talkNpcs[call.npc] or { talked = {}, exits = {}, npc = call.unit }
-    self.talkNpcs[call.npc] = rec
+    local rec = self:TalkNpcRecord(call.unit)
     rec.exits[#rec.exits + 1] = { seat = seat, fn = msg.fn, occurrence = occurrence, call = call }
     Dialogue.localEffect(t, call, msg.fn, kind, "deferred")
     return "deferred"
@@ -778,6 +786,9 @@ function Game:UpdateTalk()
       t.gather.result = "map"
       Dialogue.gatherEnd(t)
       t.counts.mapEnded = (t.counts.mapEnded or 0) + 1
+    end
+    for id, rec in pairs(self.talkNpcs or {}) do
+      if rec.load ~= load then self.talkNpcs[id] = nil end
     end
   end
   local on = online(self)

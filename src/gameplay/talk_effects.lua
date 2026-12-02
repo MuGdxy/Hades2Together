@@ -103,7 +103,7 @@ return {
   MuteSpeakerPermanent = { kind = "L", why = "presentation only (PresentationBiomeO.lua:391)" },
   NPCRewardDrop = { kind = "A", why = "creates a consumable (InteractLogic.lua:455)" },
   NPCRewardDropPostIntermission = { kind = "A", why = "via NPCRewardDrop: creates a consumable (InteractLogic.lua:455)" },
-  NPCRewardDropPreProcess = { kind = "L", why = "presentation only (InteractLogic.lua:439)" },
+  NPCRewardDropPreProcess = { kind = "A", why = "writes its line data that a later line function reads: via NPCRewardDropPreProcessArgs: consumables.SelectedIndex (InteractLogic.lua:381)" },
   NarcissusBenefitChoice = { kind = "menu", why = "opens a choice screen (OpenUpgradeChoiceMenu) (EventLogic.lua:1012)" },
   NemesisTeleportExitPresentation = { kind = "exit", why = "the NPC leaves (EncounterPresentation.lua:1882)" },
   NemesisTradeChoice = { kind = "L", why = "presentation only (EventLogic.lua:1252)" },

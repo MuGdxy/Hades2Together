@@ -111,6 +111,70 @@ def direct(body, worlds):
     return None
 
 
+# Parameters that are not the line's data: the speaker, the dialogue screen, the hero.
+NOT_LINE_DATA = {"source", "npc", "unit", "screen", "hero", "enemy", "self"}
+PARAMS_RE = re.compile(r"^function\s+[A-Za-z0-9_]+\s*\(([^)]*)\)")
+
+
+CALL_ARGS_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*)\s*\(([^()]*)\)")
+
+
+def params(body):
+    m = PARAMS_RE.match(body)
+    return [p.strip() for p in m.group(1).split(",")] if m else []
+
+
+def line_data_write(name, funcs, data, depth=0, stack=(), via=False):
+    """A write into another line function's arguments: `data` are the names in
+    function `name` that hold the line (its `line` parameter) or, once `via`,
+    the other function's argument table itself. Stock data the authority and
+    the guest each hold a copy of, so the function that fills it in
+    (NPCRewardDropPreProcess -> line.PostLineFunctionArgs...SelectedIndex, read
+    by NPCRewardDrop) must run where its reader runs (live run 21). A callee is
+    followed for the parameters given such a table (an argument naming a
+    *FunctionArgs field, or one already reached)."""
+    if name not in funcs or depth > DEPTH or name in stack or not data:
+        return None
+    body = funcs[name][0]
+    names = set(data)
+    joined = "|".join(map(re.escape, sorted(names)))
+    alias = re.compile(r"\blocal\s+([A-Za-z_]\w*)\s*=\s*(" + joined + r")\b([\w.\[\]\"']*)\s*$", re.M)
+    reached = set()
+    for a in alias.finditer(body):
+        if via or "FunctionArgs" in a.group(3):
+            reached.add(a.group(1))
+    write = re.compile(r"^\s*(" + joined + r")((?:\.\w+|\[[^\]]+\])+)\s*=[^=]", re.M)
+    for w in write.finditer(body):
+        if via or "FunctionArgs" in w.group(2):
+            return f"{w.group(1)}{w.group(2)} ({funcs[name][1]})"
+    if reached:
+        rw = re.compile(r"^\s*(" + "|".join(map(re.escape, sorted(reached))) + r")((?:\.\w+|\[[^\]]+\])+)\s*=[^=]", re.M)
+        w = rw.search(body)
+        if w:
+            return f"{w.group(1)}{w.group(2)} ({funcs[name][1]})"
+    starts = re.compile(r"^\s*(" + "|".join(map(re.escape, sorted(names | reached))) + r")\b")
+    for c in CALL_ARGS_RE.finditer(body):
+        callee = c.group(1)
+        if callee == name or callee not in funcs:
+            continue
+        cparams = params(funcs[callee][0])
+        passed = set()
+        for i, arg in enumerate(c.group(2).split(",")):
+            if i >= len(cparams) or not starts.match(arg):
+                continue
+            if via or "FunctionArgs" in arg or arg.strip() in reached:
+                passed.add(cparams[i])
+        found = line_data_write(callee, funcs, passed, depth + 1, stack + (name,), True)
+        if found:
+            return f"via {callee}: {found}"
+    return None
+
+
+def top_line_data(name, funcs):
+    """The line a line function is given (stock passes it as `line`, `playLine` ...)."""
+    return {p for p in params(funcs[name][0]) if re.fullmatch(r"\w*[Ll]ine\w*", p or "")}
+
+
 def classify(name, funcs, worlds, memo, depth=0, stack=()):
     if name in memo:
         return memo[name]
@@ -149,6 +213,10 @@ def build(scripts):
             rows.append((name, "exit", f"the NPC leaves ({funcs[name][1]})", uses))
             continue
         found = classify(name, funcs, worlds, memo)
+        if not found:
+            written = line_data_write(name, funcs, top_line_data(name, funcs))
+            if written:
+                found = ("A", f"writes its line data that a later line function reads: {written}")
         rows.append((name, found[0], found[1], uses) if found else (name, "L", f"presentation only ({funcs[name][1]})", uses))
     return rows
 
