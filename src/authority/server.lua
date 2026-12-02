@@ -84,6 +84,16 @@ local function watchers(server)
   return total
 end
 
+-- D087 readback: the last join decisions (name, how or queued:<reason>, seat).
+local function noteJoin(server, name, how, now, seat)
+  local list = server.joins or {}
+  server.joins = list
+  local last = list[#list]
+  if last and last.name == name and last.how == how then return end
+  list[#list + 1] = { name = name, how = how, seat = seat, at = now }
+  if #list > 8 then table.remove(list, 1) end
+end
+
 function Server:join(peer, message, now)
   if message.t ~= "hello" or not Messages.validHello(message) then
     return refuse(peer, "invalid hello, protocol or view (view 2 required)", now)
@@ -101,10 +111,27 @@ function Server:join(peer, message, now)
   if reserved and Session.online(self.session, reserved) then
     return refuse(peer, "name already connected", now)
   end
+  for _, other in ipairs(self.peers) do
+    if other ~= peer and other.queued and other.queued.name == message.name then
+      return refuse(peer, "name already queued", now)
+    end
+  end
+  -- D087: a new identity is held (queued) unless Session.admit lets it sit now.
+  local how, why = Session.admit(self.session, message.name, self.game and self.game.JoinFacts and self.game:JoinFacts(message.name) or nil)
+  if not how then
+    local first = not peer.queued
+    peer.queued = peer.queued or { name = message.name, hello = message, since = now }
+    peer.queued.reason = why
+    if first then reply(peer, Messages.queue(why)) end
+    noteJoin(self, message.name, "queued:" .. why, now)
+    return
+  end
+  peer.queued = nil
   local playerId, status = Session.join(self.session, message.name, nil, now)
   if not playerId then
     return refuse(peer, status, now)
   end
+  noteJoin(self, message.name, how, now, playerId)
   peer.playerId = playerId
   peer.slot = self.session.slots[playerId]
   peer.generation = peer.slot.connectionGeneration or 1
@@ -242,8 +269,12 @@ function Server:poll()
     if peer.playerId and not ownsSeat(self, peer) then
       stream:close("seat disconnected")
     end
-    if not peer.playerId and not peer.watch and not stream.closing and now >= peer.joinedBy then
+    if not peer.playerId and not peer.watch and not peer.queued and not stream.closing and now >= peer.joinedBy then
       refuse(peer, "hello timeout", now)
+    end
+    -- D087: a held hello is decided again every poll (the team may be at the crossroads now).
+    if peer.queued and not peer.playerId and not stream.closing and not stream.closed then
+      self:join(peer, peer.queued.hello, now)
     end
     for _, item in ipairs(stream:drain()) do
       if stream.closed or stream.closing then
@@ -251,6 +282,8 @@ function Server:poll()
       end
       if peer.watch then
         refuse(peer, "watch connection is read-only", now)
+      elseif peer.queued and not peer.playerId then
+        reject(peer, "queued: no seat yet")
       elseif not peer.playerId then
         self:join(peer, item.msg, now)
       else
@@ -419,6 +452,19 @@ function Server:netLines(now)
       item.reason:gsub("[%s,:@]", "_"), item.at)
   end
   lines[#lines + 1] = "netClosed " .. (#closed > 0 and table.concat(closed, ",") or "none")
+  -- D087: held hellos (new identities during a night) and the last join decisions
+  -- (how: known | hub | fresh-world, or queued:<reason>).
+  local queued, joins = {}, {}
+  for _, peer in ipairs(self.peers) do
+    if peer.queued and not peer.playerId then
+      queued[#queued + 1] = ("%s:%s:%.1f"):format(peer.queued.name:gsub("[%s,:]", "_"), peer.queued.reason, now - peer.queued.since)
+    end
+  end
+  for _, j in ipairs(self.joins or {}) do
+    joins[#joins + 1] = ("%s:%s%s"):format(j.name:gsub("[%s,:]", "_"), j.how, j.seat and (":" .. j.seat) or "")
+  end
+  lines[#lines + 1] = ("join queued=%s last=%s"):format(#queued > 0 and table.concat(queued, ",") or "none",
+    #joins > 0 and table.concat(joins, ",") or "none")
   -- D080: every roster seat's presence (the one online state), then the timeouts.
   local roster = {}
   for seat in pairs(self.session.slots) do roster[#roster + 1] = seat end

@@ -48,6 +48,20 @@ function Messages.error(reason)
   return { t = "error", reason = reason }
 end
 
+-- D087: the authority holds a new identity's hello unseated while the team is
+-- in a night (new players are seated only at the crossroads); the connection
+-- stays open and the authority seats it (welcome) when that changes.
+Messages.QUEUE_REASONS = { night = true, loading = true }
+function Messages.queue(reason)
+  return { t = "queue", reason = reason }
+end
+
+function Messages.validQueue(msg)
+  if type(msg) ~= "table" or msg.t ~= "queue" or not Messages.QUEUE_REASONS[msg.reason] then return false end
+  for k in pairs(msg) do if k ~= "t" and k ~= "reason" then return false end end
+  return true
+end
+
 local function integer(value, min, max)
   return type(value) == "number" and value >= min and value <= max and value % 1 == 0
 end

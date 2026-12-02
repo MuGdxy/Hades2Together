@@ -232,7 +232,7 @@ local function socketApi()
 end
 
 local function stockGame()
-  local stock = { ActiveEnemies = {}, MapState = { OfferedExitDoors = {}, ActiveObstacles = {} }, LootObjects = {},
+  local stock = { GameState = {}, ActiveEnemies = {}, MapState = { OfferedExitDoors = {}, ActiveObstacles = {} }, LootObjects = {},
     _worldTime = 10 }
   for _, name in ipairs(WorldView.WRAPPED) do stock[name] = function() end end
   function stock.GetLocation() return { X = 0, Y = 0 } end

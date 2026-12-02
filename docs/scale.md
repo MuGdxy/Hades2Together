@@ -1,6 +1,6 @@
 # 按人数缩放难度与中途加入复制（D058-7）
 
-依据：D058-7（用户定稿：难度随人数提高，敌人血量/攻击做成配置项，目前只按在线人数放大血量；中途加入的新玩家随机复制一名在线玩家的个人状态）、D080（唯一的在线状态）、D029（与已删除的旧遗留规则无关：新实现走配置、在权威端按原版数据乘系数）。原版出处为本机 Steam `Content/Scripts`（v1.143476）。
+依据：D058-7（用户定稿：难度随人数提高，敌人血量/攻击做成配置项，目前只按在线人数放大血量；中途加入的新玩家随机复制一名在线玩家的个人状态）、D086（系数在每场战斗开始时锁定，战斗中不调整）、D087（新玩家只在十字路口入座）、D080（唯一的在线状态）、D029（与已删除的旧遗留规则无关：新实现走配置、在权威端按原版数据乘系数）。原版出处为本机 Steam `Content/Scripts`（v1.143476）。
 
 ## 1. 配置
 
@@ -15,12 +15,12 @@ scale = {
 ```
 
 - 在线人数多于表长时用最后一项；缺项或非法值退回其下最近的一项，再不行为 1；无人在线按 1 人算（D084：权威保持原状等待）。`enabled = false` 时两个系数都是 1。
-- 热更新重读（`src/main.lua` 的可热改键）；新系数在下一个权威步生效，在场敌人随之按比例调整（见 §3）。
+- 热更新重读（`src/main.lua` 的可热改键）；新系数从下一场战斗开始生效（D086，见 §3）。
 - 读回：权威 `status.txt` 的 `scale` 行（控制页“实时”原文里可见），控制台/CLI `scale status` 另列每个敌人一行（`trio scale status` 同时读回两个访客视图里的同一批敌人）：
 
 ```
-scale enabled=true online=2 hp=1.500 damage=1 table=hp:1,1.500,2,2.500;damage:1,1,1,1 units=3 prepared=5 rescaled=6 changes=2 last=hp:1->1.500,damage:1->1,online:2,units:3
-unit id=<id> name=<名> hp=<Health> maxHp=<MaxHealth> pct=<Health/MaxHealth> armor=<HealthBuffer> maxArmor=<MaxHealthBuffer> base=<乘系数前的 MaxHealth 数据> k=<该单位当前系数> damage=<伤害系数> boss=<b> eligible=<规则是否适用>
+scale enabled=true online=<现在在线> table=hp:1,1.500,2,2.500;damage:1,1,1,1 battle=<进行中战斗的锁|none> locks=<锁id>:<房间>/<开战遭遇>:online=<开战时人数>:hp=<系数>:damage=<系数>:encounters=<共用此锁的遭遇数>:units=<用此锁的单位数>,... prepared=<n> pending=<n> applied=<n> inherited=<n>
+unit id=<id> name=<名> hp=<Health> maxHp=<MaxHealth> pct=<Health/MaxHealth> armor=<HealthBuffer> maxArmor=<MaxHealthBuffer> base=<乘系数前的 MaxHealth 数据> k=<该单位的系数> damage=<伤害系数> lock=<锁id|pending> boss=<b> eligible=<规则是否适用>
 ```
 
 ## 2. 血量：在原版 SetupUnit 的血量段之前乘数据
@@ -37,29 +37,33 @@ unit id=<id> name=<名> hp=<Health> maxHp=<MaxHealth> pct=<Health/MaxHealth> arm
   - 同一张单位表被原版再次 `SetupUnit` 时保持已有系数（`unit.H2TScale` 记录，不叠乘）。读回 `base=` 是乘系数前的 `MaxHealth` 数据（覆盖之后、誓约倍率之前；没有誓约时就是原版最终值）。
 - **守卫阶段血线不受影响**：阶段结束条件是 `MaxHealth` 的分数（`AIEndHealthThreshold`、`AIEndGroupHealthThreshold`），`boss` 工具的 `lines=` 读回也是分数。
 
-## 3. 人数变化：在场敌人按比例调整（保持百分比）
+## 3. 每场战斗开战时锁定（D086）
 
-设计：**已在场的敌人也调整**，当前血量、最大血量、护甲、最大护甲按同一比例（新系数/旧系数）缩放，血量与护甲百分比不变；之后生成的敌人直接用新系数。
+用户决定 D086：系数在战斗（遭遇）开始时按当时在线人数确定并锁定，这场战斗中的所有敌人（后续波次、召唤、守卫各阶段）都用它；战斗开始后血上限不再改变，中途退出或加入都不调整；下一场遭遇开始时再按当时人数定。（此前一版“人数变化时在场敌人按比例调整”已按 D086 删除。）
 
-理由：
-1. 原则是“难度随在线人数”，一房间里人数变了而敌人不变，会让中途掉线的剩余玩家面对按多人配置的满血敌人（或中途加入时敌人按少人配置），与规则本身矛盾；只影响新敌人时，守卫房（整房只有一个守卫、开局即生成）的缩放在中途加入/掉线时完全失效。
-2. 保持百分比不改变战斗进度：已经打掉的比例保留，阶段血线（分数）、群体血条比例、AI 的“血量低于某比例”判断（`EnemyAILogic.lua` 的 `ForceUnderHealthPercent` 等）都不跳变，不会因缩放触发或跳过换阶段。
-3. 原版自己有同样的就地缩放先例：萨蒂尔放大（`PowersLogic.lua` `PolymorphEnlargeApply/Clear`）同时乘 `MaxHealth`、`Health`、`MaxHealthBuffer`、`HealthBuffer`。
-
-实现：在线人数只读 D080 的唯一在线状态（`Game:OnlineSeats()`，含 suspect）。系数只在权威步（`Game:UpdateEnemyScale`）改变一处；其间原版生成的单位都按“当前生效系数”乘，所以场上单位始终是同一系数。系数变化时遍历 `ActiveEnemies` 中未死的已缩放单位，按各自记录的系数换算；遭遇的群体血条（`SetupGroupHealthBar` 对成员 `MaxHealth` 求和）的 `GroupMaxHealth`/`GroupHealth` 乘同一比例。死亡单位不动。
+- **一场战斗**：原版 `StartEncounter` 运行整场遭遇，期间该遭遇在 `CurrentRoom.ActiveEncounters` 里（`RoomLogic.lua` `StartEncounter`：开始时插入，结束时 `RemoveValueAndCollapse`）。包装注册表在 `StartEncounter` 之前一层（owner `scale`）：本房没有进行中的、已锁定的遭遇时，这次开始就是一场新战斗，按 D080 在线人数取锁（`online/hp/damage`）；有进行中的战斗时（守卫阶段召唤的 `SpawnedEncounter`，`EnemyAILogic.lua` 用 `thread(StartEncounter, ...)` 开始；同房的第二个遭遇），新遭遇共用这把锁（读回 `inherited`）。遭遇到锁的对应放在权威自己的弱键表里，不写进原版遭遇表（原版存档会带上它）。
+- **单位**：战斗进行中原版 `SetupUnit` 设置的单位，在 §2 的那一点按本场锁乘系数（`lock=<id>`）。没有战斗进行时设置的单位（预置单位、在遭遇开始前出场的守卫）标为 `pending`，保持原版血量；本房下一场战斗取锁时一次性套上（当前血量、最大血量、护甲、最大护甲、阶段 `NewMaxHealth` 乘同一系数，百分比不变，与原版萨蒂尔放大 `PolymorphEnlargeApply` 同样的就地缩放），之后不再改变（读回 `applied`）。
+- 人数变化不触发任何调整；`scale` 行的 `online` 只是现在的在线数，`locks` 是最近 8 把锁。
 
 ## 4. 伤害（配置项，默认不放大）
 
 系数不为 1 时在单位上加一条原版出伤修正 `{ Name = "H2TScaleDamage", PlayerMultiplier = d, Multiplicative = true }`（`CombatLogic.lua` `CalculateDamageMultipliers`）：只作用于受击者是英雄的伤害（席位上下文里 `CurrentRun.Hero` 就是受击席的英雄，D047 P1），乘法叠加不被其他加法修正稀释。人数变化时原地改这一条的倍率。
 
-## 5. 中途加入复制（perseat 已实现，本任务核对）
+## 5. 新玩家只在十字路口入座（D087）与中途加入复制（D058-7）
 
-`src/hack/seat_personal.lua`：新出现的身份第一次被用到时（`playerOf`），在在线的、已有状态的其他玩家中按身份哈希选一名（同一身份重来选同一人），深拷贝其个人分区（钱包、个人进度、装备……世界条目除外）；没有可复制的人时用模板（房主存档本人）。读回 `seatPersonal copied=<n> origins=<身份><来源>,...`（`trio wallet` 末行）。离线：`tests/seat_personal.lua`（第三人加入复制两人之一、复制非共享、选择稳定）。实机读回见 §7 C1–C2。
+用户决定 D087（修订版）：只有在十字路口（`Hub_Main`/`Hub_PreRun`）才能加入新玩家；一夜进行中的任何房间都只允许名册内身份断线重连，新身份排队直到队伍回到十字路口才入座，入座时按 D058-7 复制状态。lead 定的边界：名册 = 会话名册或房主世界里已建档的身份（D083 恢复、存档导入）；全新世界（本权威没有从 H2T 存档恢复、没有从存档导入身份、还没写过 H2T 存档）里最先到的身份组成队伍。
+
+- **规则**：`protocol/session.lua` `Session.admit(session, name, facts)` → `known`（名册或世界已建档，随时）| `hub`（权威在十字路口）| `fresh-world`（全新世界）| 排队原因 `night` / `loading`（权威还没有世界）。事实由 `Game:JoinFacts`（`hack/seat_context_game.lua`）给出：十字路口按权威当前地图（`HubRoom.isMap`），已建档按个人状态库（不含占位席），全新世界见上；判定前先完成一次 H2T 恢复判定，免得在随后会被恢复替换的世界上放人。
+- **服务器入座处**（`authority/server.lua`）：新身份的 hello 不入座，回 `queue {reason}`（`protocol/messages.lua`），连接保持（不算握手超时）；每次网络步重新判定，可以时入座并回 `welcome`。同名只排一个；排队中的连接发来的帧一律拒绝（`queued: no seat yet`）。读回 `status.txt` 的 `join queued=<名>:<原因>:<已等秒数>,... last=<名>:<known|hub|fresh-world|queued:<原因>>[:<席>],...`。
+- **客户端**（`client/connection.lua`、`client/play.lua`）：收到 `queue` 记下原因，不再按欢迎超时断开重连，连接状态 `queued`、原因 `queued:<原因>`；`welcome` 到达即入座。
+- 控制台 `player add`（开发用，无客户端的名册席）不经过这道门。
+- **复制**（perseat 已实现）：新身份第一次被用到时（`playerOf`），在在线、已有状态的其他玩家中按身份哈希选一名，深拷贝其个人分区（世界条目除外）；没有可复制的人时用模板。读回 `seatPersonal copied=<n> origins=<身份><来源>,...`（`trio wallet` 末行）。离线：`tests/seat_personal.lua`。
 
 ## 6. 测试
 
-- 离线（local 层，原版脚本）：`tests/enemy_scale.lua`（`python tests/all.py -k enemy_scale`）：配置取值；原版 `SetupUnit` 下 1/2/3 人的 `MaxHealth`、`SetupAI` 等待时已放大、与敌人生命誓约叠加、护甲与遭遇护甲加成、NPC 不缩放；克洛诺斯（`SetupEvents` 覆盖血量）的 `MaxHealth`、阶段 `NewMaxHealth` 与誓约版覆盖、血线分数不变、原版数据模板不变；人数变化时血量/护甲百分比与群体血条比例不变、新生成单位用生效系数、死亡单位不动；伤害系数经原版 `CalculateDamageMultipliers` 只放大打英雄的伤害；关闭时不缩放。
-- 实机：`tools/trio/live-scale.ps1`（`trio run` 内），见 §7。
+- 离线（local 层，原版脚本）：`tests/enemy_scale.lua`（`python tests/all.py -k enemy_scale`）：配置取值；原版 `SetupUnit` 下 1/2/3 人的 `MaxHealth`、`SetupAI` 等待时已放大、与敌人生命誓约叠加、护甲与遭遇护甲加成、NPC 不缩放；克洛诺斯（`SetupEvents` 覆盖血量）的 `MaxHealth`、阶段 `NewMaxHealth` 与誓约版覆盖、血线分数不变、原版数据模板不变；D086：开战按当时人数锁定、战斗中人数变化不改在场与后续波次、召唤遭遇共用锁、下一场重新锁定、开战前出场的单位在开战时一次性套上且百分比不变、死亡单位不动；伤害系数经原版 `CalculateDamageMultipliers` 只放大打英雄的伤害，每场固定；关闭时不缩放。
+- 离线：`tests/join_gate.lua`（`python tests/all.py -k join_gate`）：`Session.admit` 规则表；服务器把夜里的新身份挂起（`queue`、无席、不握手超时、读回）、回到十字路口即入座、名册内身份随时重连、排队中的帧被拒、同名只排一个、无世界时 `loading`；`Game:JoinFacts` 读十字路口、全新世界、H2T 恢复、首次保存；客户端收 `queue` 不断开、`welcome` 入座。
+- 实机：`tools/trio/live-scale.ps1`（`trio run` 内），见 §7。新身份用 `tools/trio/newcomer.lua`（texlua + luasocket 的真实网络客户端：真实 hello、排队/入座读回、入座后按 D080 持续发 `up` 帧）。
 
 ## 7. 实机读回
 

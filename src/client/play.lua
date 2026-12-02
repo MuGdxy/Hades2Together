@@ -74,6 +74,10 @@ function Play:step(game, menuOpen)
         local kept, why = self.client:keepStream(mark)
         if kept == nil and why then failure = why end
       end
+    elseif not failure and self.client.queued then
+      -- D087: the authority holds this new identity until the team is at the
+      -- crossroads; it seats it then (no welcome timeout while held).
+      self.connection, self.reason = "queued", "queued:" .. self.client.queued
     elseif not failure and now >= self.welcomeBy then
       failure = "welcome timeout"
     end

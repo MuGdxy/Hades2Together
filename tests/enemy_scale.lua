@@ -6,7 +6,7 @@
 -- ApplyEnemyTraits hook (inside retail SetupUnit) and step are the real Game part methods.
 --   luatex --luaonly tests/enemy_scale.lua <Content/Scripts>
 -- Every check is pre-state (written directly) -> one action (retail SetupUnit,
--- an online count change through the authority step, a retail damage
+-- an encounter start, an online count change mid-battle, a retail damage
 -- calculation) -> readback.
 local scripts = assert(arg[1], "pass the installed Content/Scripts directory")
 local g = dofile("tests/lib/stock_world.lua")(scripts)
@@ -52,7 +52,15 @@ g.MapState.RoomRequiredObjects, g.LootObjects, g.CombatPresentationDeferredHealt
 local hero = g.CreateNewHero(nil, { WeaponName = g.HeroData.DefaultWeapon })
 hero.ObjectId = 40000
 g.CurrentRun.Hero = hero
-g.CurrentRun.CurrentRoom = { Name = "F_Combat01", Encounter = { Name = "Generated" }, EliteAttributes = {} }
+g.CurrentRun.CurrentRoom = { Name = "F_Combat01", Encounter = { Name = "Generated" }, EliteAttributes = {}, ActiveEncounters = {} }
+local room = g.CurrentRun.CurrentRoom
+-- Retail StartEncounter runs a whole encounter (spawns, waves, waits); here only its
+-- lifecycle in the room: in ActiveEncounters from its start (RoomLogic.lua StartEncounter
+-- table.insert) until its end (RemoveValueAndCollapse), which is what a battle is.
+g.StartEncounter = function(_, r, enc) if not enc.Completed then table.insert(r.ActiveEncounters, enc) end end
+local function finish()
+  for i = #room.ActiveEncounters, 1, -1 do room.ActiveEncounters[i].Completed = true; table.remove(room.ActiveEncounters, i) end
+end
 
 -- ---- the authority: the Game part with an online roster ---------------------
 local online = { 1 }
@@ -78,14 +86,22 @@ local function retail(name)
   Hooks.sync(reg, g, "scale", game:EnemyScaleHooks())
   return unit
 end
+local battles = 0
+-- A new battle with `seats` online: the previous one ends, retail StartEncounter of a new
+-- encounter takes the lock (the authority's StartEncounter hook).
 local function step(seats)
+  finish()
   online = seats
-  game:UpdateEnemyScale()
+  battles = battles + 1
+  local enc = { Name = "Battle" .. battles }
+  g.StartEncounter(g.CurrentRun, room, enc)
+  return enc
 end
 local function reset(cfg)
   for k in pairs(config) do config[k] = nil end
   for k, v in pairs(cfg or {}) do config[k] = v end
   game.enemyScale = nil
+  finish()
   for id in pairs(g.ActiveEnemies) do g.ActiveEnemies[id] = nil end
   g.CurrentRun.CurrentRoom.Encounter = { Name = "Generated" }
 end
@@ -233,77 +249,91 @@ check("guardian: MaxHealth and stage NewMaxHealth (and the Vow of Pain override)
   near(boss.MaxHealth, base.AIStages[5].NewMaxHealth * 1.5, "phase 2 MaxHealth x factor")
 end)
 
-check("online count change: units in the room keep their health and armor percentages, group bar too", function()
+check("D086 battle lock: a count change mid-battle changes nothing; later waves and summons use the lock", function()
   reset()
-  step({ 1, 2 })
+  step({ 1 })
   local a = spawn("Brawler")
-  local e = spawn("Brawler_Elite")
-  local boss = spawn("Chronos")
-  local enc = g.CurrentRun.CurrentRoom.Encounter
-  enc.GroupMaxHealth = a.MaxHealth + e.MaxHealth
+  near(a.MaxHealth, 255, "1 online at the battle start: retail")
   a.Health = a.MaxHealth * 0.4
-  e.MaxHealthBuffer = e.HealthBuffer
-  e.HealthBuffer = e.MaxHealthBuffer * 0.25
-  enc.GroupHealth = a.Health + e.Health
-  local maxA, maxArmor, groupMax, groupFrac = a.MaxHealth, e.MaxHealthBuffer, enc.GroupMaxHealth, enc.GroupHealth / enc.GroupMaxHealth
-  -- One seat drops: 1.5 -> 1.0.
-  step({ 1 })
-  near(a.MaxHealth, maxA / 1.5, "MaxHealth back to retail")
-  near(a.Health / a.MaxHealth, 0.4, "health percentage kept")
-  near(e.MaxHealthBuffer, maxArmor / 1.5, "max armor")
-  near(e.HealthBuffer / e.MaxHealthBuffer, 0.25, "armor percentage kept")
-  near(enc.GroupMaxHealth, groupMax / 1.5, "group max")
-  near(enc.GroupHealth / enc.GroupMaxHealth, groupFrac, "group fraction kept")
-  near(boss.AIStages[5].NewMaxHealth, g.EnemyData.Chronos.AIStages[5].NewMaxHealth, "pending stage health follows")
-  eq(a.H2TScale.hp, 1.0, "unit factor")
+  online = { 1, 2 } -- seat 2 joins mid-battle
+  local b = spawn("Brawler") -- a later wave
+  eq(b.H2TScale.hp, 1, "later wave uses the battle's lock")
+  near(b.MaxHealth, 255, "later wave MaxHealth")
+  near(a.MaxHealth, 255, "unit in the room unchanged"); near(a.Health, 255 * 0.4, "health unchanged")
+  -- A guardian stage's summons start their own encounter during the battle: they share the lock.
+  local summons = { Name = "HecateSpawns01" }
+  g.StartEncounter(g.CurrentRun, room, summons)
+  local c = spawn("Brawler")
+  eq(c.H2TScale.lock, a.H2TScale.lock, "summons share the battle's lock")
+  near(c.MaxHealth, 255, "summon MaxHealth")
   local st = game:EnemyScale()
-  eq(st.changes, 1, "one change"); eq(st.rescaled, 3, "three units rescaled")
-  -- Two seats join: 1.0 -> 2.0 (3 online); a unit set up now gets 2.0 as well.
-  step({ 1, 2, 3 })
-  near(a.MaxHealth, maxA / 1.5 * 2, "MaxHealth at 3 online")
-  near(a.Health / a.MaxHealth, 0.4, "health percentage kept again")
-  local late = spawn("Brawler")
-  near(late.MaxHealth / a.MaxHealth, 1, "a unit set up now has the factor in force")
-  -- No change: nothing rescaled.
-  step({ 1, 2, 3 })
-  eq(game:EnemyScale().changes, 2, "a step without a count change rescales nothing")
-  -- A dead unit is left as it is.
-  a.IsDead = true
-  local before = a.MaxHealth
-  step({ 1 })
-  eq(a.MaxHealth, before, "dead unit untouched")
-  assert(game:EnemyScaleLine():match("^scale enabled=true online=1 hp=1 damage=1 table=hp:1,1%.500,2,2%.500;damage:1,1,1,1 "), game:EnemyScaleLine())
+  eq(#st.locks, 1, "one lock for the battle"); eq(st.inherited, 1, "the summons encounter inherited")
+  eq(st.locks[1].online, 1, "locked at 1 online"); eq(st.locks[1].encounters, 2, "two encounters in the battle")
+  -- Seat 2 leaves again: still nothing changes.
+  online = { 1 }
+  near(b.MaxHealth, 255, "unchanged after a leave")
+  -- The next battle locks at the count then.
+  local d0 = step({ 1, 2 })
+  local d = spawn("Brawler")
+  near(d.MaxHealth, 255 * 1.5, "next battle at 2 online")
+  near(a.MaxHealth, 255, "the old battle's unit still unchanged")
+  eq(#game:EnemyScale().locks, 2, "two locks")
+  local line = game:EnemyScaleLine()
+  assert(line:match("battle=2 ") and line:match("locks=1:F_Combat01/Battle%d+:online=1:hp=1:damage=1:encounters=2:units=3,2:F_Combat01/" .. d0.Name .. ":online=2:hp=1%.500:damage=1:encounters=1:units=1 "), line)
+  local rows = game:EnemyScaleRows()
+  assert(#rows == 4 and rows[4]:match("k=1%.500 damage=1 lock=2 boss=false eligible=true$"), rows[4])
 end)
 
-check("damage factor: a retail outgoing modifier on hero victims only, rescaled with the count", function()
+check("D086 units set up before the battle (pending) get its lock once at the battle start, percentages kept", function()
+  reset()
+  online = { 1, 2 }
+  local base = retail("Chronos")
+  local boss = spawn("Chronos") -- set up before its encounter starts (no battle in the room)
+  eq(boss.H2TScale.pending, true, "pending")
+  near(boss.MaxHealth, base.MaxHealth, "retail until the battle starts")
+  boss.Health = boss.MaxHealth * 0.9
+  local dead = spawn("Brawler"); dead.IsDead = true
+  local enc = { Name = "BossChronos01" }
+  g.StartEncounter(g.CurrentRun, room, enc)
+  near(boss.MaxHealth, base.MaxHealth * 1.5, "the lock applied at the battle start")
+  near(boss.Health / boss.MaxHealth, 0.9, "percentage kept")
+  near(boss.AIStages[5].NewMaxHealth, base.AIStages[5].NewMaxHealth * 1.5, "stage health")
+  eq(boss.H2TScale.pending, nil, "no longer pending"); eq(boss.H2TScale.lock, 1, "lock 1")
+  eq(dead.H2TScale.pending, true, "a dead unit is left as it is")
+  online = { 1 }
+  local later = spawn("Brawler")
+  near(later.MaxHealth, 255 * 1.5, "later unit uses the 2-online lock after a leave")
+  near(boss.MaxHealth, base.MaxHealth * 1.5, "guardian unchanged after a leave")
+  eq(game:EnemyScale().applied, 1, "one pending unit applied")
+end)
+
+check("damage factor: a retail outgoing modifier on hero victims only, fixed per battle", function()
   reset({ scale = { hp = { 1, 1 }, damage = { 1, 2, 3 } } })
   step({ 1 })
   local unit = spawn("Brawler")
   local other = spawn("Brawler")
-  local function hit(victim) return g.CalculateDamageMultipliers(unit, victim, nil, { SourceWeapon = "BrawlerPunch" }) end
-  local one = hit(hero)
-  local onEnemy = hit(other)
+  local function hit(attacker, victim) return g.CalculateDamageMultipliers(attacker, victim, nil, { SourceWeapon = "BrawlerPunch" }) end
+  local one = hit(unit, hero)
+  online = { 1, 2 }
+  near(hit(unit, hero), one, "mid-battle join: unchanged")
   step({ 1, 2 })
-  near(hit(hero), one * 2, "2 online: hits on a hero x2")
-  near(hit(other), onEnemy, "hits on a non-hero unchanged")
+  local two = spawn("Brawler")
+  near(hit(two, hero), one * 2, "2-online battle: hits on a hero x2")
+  near(hit(two, other), hit(unit, other), "hits on a non-hero unchanged")
   step({ 1, 2, 3 })
-  near(hit(hero), one * 3, "3 online: x3")
-  step({ 1 })
-  near(hit(hero), one, "back to 1 online")
+  near(hit(spawn("Brawler"), hero), one * 3, "3-online battle: x3")
   local mods = 0
-  for _, m in ipairs(unit.OutgoingDamageModifiers) do if m.Name == Scale.MODIFIER then mods = mods + 1 end end
-  eq(mods, 1, "one modifier, updated in place")
+  for _, m in ipairs(two.OutgoingDamageModifiers) do if m.Name == Scale.MODIFIER then mods = mods + 1 end end
+  eq(mods, 1, "one modifier")
   assert(g.EnemyData.Brawler.OutgoingDamageModifiers == nil or #g.EnemyData.Brawler.OutgoingDamageModifiers == 0, "EnemyData untouched")
 end)
 
-check("disabled: nothing scaled, nothing rescaled", function()
+check("disabled: nothing scaled", function()
   reset({ scale = { enabled = false } })
   step({ 1, 2, 3, 4 })
   local base = retail("Brawler")
   local unit = spawn("Brawler")
   near(unit.MaxHealth, base.MaxHealth, "MaxHealth retail")
-  step({ 1 })
-  eq(game:EnemyScale().changes, 0, "no change")
 end)
 
 print(("%d passed, %d failed"):format(passed, failed))

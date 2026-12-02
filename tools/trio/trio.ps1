@@ -1406,7 +1406,10 @@ function Invoke-TrioAction([string[]]$Words) {
             if ($Words.Count -eq 3 -and (![int]::TryParse($Words[2], [ref]$timeout) -or $timeout -lt 5 -or $timeout -gt 600)) { throw 'timeoutSeconds must be 5-600.' }
             $info = Get-TrioInfo
             foreach ($name in $script:TrioNames) { if (!(Get-DualProcess $info $name)) { throw "The $name instance is not running." } }
-            foreach ($guest in $script:TrioGuests) { $null = Wait-TrioSeat $info $guest $timeout }
+            # A guest left by `trio net <seat> leave` is offline by the test's own pre-state (it does not
+            # hold the room barrier either, D036/D080): enter waits only for the connected guests.
+            $present = @($script:TrioGuests | Where-Object { (Read-DualFields (Read-DualText "$(Get-TrioProfile $info $_)\net-test-state.txt")).connection -cne 'left' })
+            foreach ($guest in $present) { $null = Wait-TrioSeat $info $guest $timeout }
             $statusPath = "$(Get-TrioProfile $info 'server')\dual-enter-status.txt"
             Remove-Item -LiteralPath $statusPath -ErrorAction SilentlyContinue
             $requested = [DateTime]::UtcNow
@@ -1421,7 +1424,7 @@ function Invoke-TrioAction([string[]]$Words) {
             if ($line -cnotmatch '\Aloaded ') { throw "trio enter failed: $line" }
             # Both guests follow on their own (Gate.follow) and report roomReady to the barrier.
             $follow = [ordered]@{}
-            foreach ($guest in $script:TrioGuests) {
+            foreach ($guest in $present) {
                 while ([DateTime]::UtcNow -lt $deadline) {
                     $g = Get-TrioGuestFacts $info $guest
                     if ($g.localRoom -ceq $Words[1] -and $g.viewRoom -ceq $Words[1] -and $g.alignedInst -and $g.alignedInst -ceq $g.viewInst) { break }

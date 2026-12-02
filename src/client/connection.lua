@@ -91,6 +91,12 @@ function Client:accept(msg)
     return type(msg.reason) == "string"
   end
   if not self.playerId then
+    -- D087: held unseated (a new identity during a night); the welcome follows.
+    if msg.t == "queue" then
+      if not Messages.validQueue(msg) then return false end
+      self.queued = msg.reason
+      return true
+    end
     local id = msg.playerId
     local maxPlayers = msg.maxPlayers
     if maxPlayers == nil then
@@ -98,7 +104,7 @@ function Client:accept(msg)
     end
     if msg.t == "welcome" and Messages.accepts(msg.protocol)
       and Session.validSeat(maxPlayers) and Session.validSeat(id, maxPlayers) then
-      self.playerId, self.maxPlayers = id, maxPlayers
+      self.playerId, self.maxPlayers, self.queued = id, maxPlayers, nil
       return true
     end
     return false

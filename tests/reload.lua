@@ -245,6 +245,8 @@ return function(root, test, eq, viewport)
       host.game.GetName = function() return "_PlayerUnit" end
       host.game.IsAlive = function() return true end
       host.game.SessionState = { MapLoads = 1 }
+      -- The authority has a world before it seats anyone (D087 Game:JoinFacts).
+      host.game.GameState = {}
       local actor = { ObjectId = 82, Health = 24, MaxHealth = 30 }
       host.rom.data = { h2t_guest_actor = function() return { id = 82, load = 1, actor = actor } end }
       local capture = host.public.captureInput

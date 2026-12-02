@@ -1,7 +1,12 @@
--- Enemy difficulty by the number of online players (D058-7, user decision):
--- a non-retail rule the user asked for, configured (config.scale) and applied
--- on the authority to the retail data. The rule only, on plain unit tables;
--- hack/enemy_scale.lua hooks it into retail SetupUnit and the authority step.
+-- Enemy difficulty by the number of online players (D058-7, D086, user
+-- decisions): a non-retail rule the user asked for, configured (config.scale)
+-- and applied on the authority to the retail data. The rule only, on plain
+-- unit tables; hack/enemy_scale.lua hooks it into retail SetupUnit and
+-- StartEncounter.
+--
+-- D086: a battle's factors are fixed when it starts (a lock: online count,
+-- hp and damage factors) and every enemy of the battle uses them; health is
+-- never adjusted during a battle.
 --
 -- Health: inside retail SetupUnit, at its last step before the health block
 -- (ApplyEnemyTraits, RoomLogic.lua SetupUnit), the factor multiplies the
@@ -12,16 +17,17 @@
 -- (the enemy health vow, Health = MaxHealth, the armor multiplier and bonus)
 -- runs right after with nothing in between: the result is factor x retail.
 -- SetupUnit itself can wait (the spawn presentation before, SetupAI's
--- AIWakeDelay after), so the end of SetupUnit would be too late. Units scaled are exactly those retail's own enemy health
--- vow scales (UseShrineUpgrades, RoomLogic.lua SetupUnit): enemies and
--- guardians, never NPCs, allies or heroes.
+-- AIWakeDelay after), so the end of SetupUnit would be too late. Units scaled
+-- are exactly those retail's own enemy health vow scales (UseShrineUpgrades,
+-- RoomLogic.lua SetupUnit): enemies and guardians, never NPCs, allies or
+-- heroes.
 --
--- A change of the online count rescales the units already in the room in
--- place, the way retail's own Enlarge does (PowersLogic.lua
--- PolymorphEnlargeApply): MaxHealth, Health, MaxHealthBuffer and HealthBuffer
--- by the same ratio, so the health and armor percentages stay. Guardian stage
--- lines are fractions of MaxHealth (AIEndHealthThreshold), so they keep
--- their place.
+-- A unit set up before its battle starts (pending) gets the factor once when
+-- the battle takes its lock, the way retail's own Enlarge scales a live unit
+-- (PowersLogic.lua PolymorphEnlargeApply): MaxHealth, Health, MaxHealthBuffer
+-- and HealthBuffer by the same factor (the percentages stay), its stage
+-- health too. Guardian stage lines are fractions of MaxHealth
+-- (AIEndHealthThreshold), so they keep their place.
 --
 -- Damage: a retail outgoing damage modifier on the unit (PlayerMultiplier,
 -- Multiplicative: CombatLogic.lua CalculateDamageMultipliers), so it applies
@@ -32,10 +38,10 @@ Scale.DEFAULT = { enabled = true, hp = { 1.0, 1.5, 2.0, 2.5 }, damage = { 1.0, 1
 Scale.MODIFIER = "H2TScaleDamage"
 -- Health data scaled at setup (before retail's health block).
 Scale.DATA_FIELDS = { "MaxHealth", "HealthBuffer", "HealthBufferBonus" }
--- Health of a live unit (a rescale), and of each of its AI stages (retail sets MaxHealth =
--- aiStage.NewMaxHealth at a guardian's stage change, EventPresentation.lua,
--- PresentationBiomeI.lua/Q.lua; EMStageDataOverrides is copied over the
--- stage under the Vow of Pain, EnemyAILogic.lua StagedAI).
+-- Health of a live (pending) unit, and of each of its AI stages (retail sets
+-- MaxHealth = aiStage.NewMaxHealth at a guardian's stage change,
+-- EventPresentation.lua, PresentationBiomeI.lua/Q.lua; EMStageDataOverrides
+-- is copied over the stage under the Vow of Pain, EnemyAILogic.lua StagedAI).
 Scale.UNIT_FIELDS = { "MaxHealth", "Health", "MaxHealthBuffer", "HealthBuffer" }
 Scale.STAGE_FIELDS = { "NewMaxHealth" }
 
@@ -102,7 +108,7 @@ local function own(unit, key, template)
   return t
 end
 
-local function scaleStages(unit, ratio, template)
+local function scaleStages(unit, k, template)
   local stages = own(unit, "AIStages", template)
   if type(stages) ~= "table" then return end
   local tstages = type(template) == "table" and template.AIStages or nil
@@ -113,70 +119,64 @@ local function scaleStages(unit, ratio, template)
         stages[i] = stage
       end
       for _, field in ipairs(Scale.STAGE_FIELDS) do
-        if positive(stage[field]) then stage[field] = stage[field] * ratio end
+        if positive(stage[field]) then stage[field] = stage[field] * k end
       end
       local em = stage.EMStageDataOverrides
       if type(em) == "table" then
         for _, field in ipairs(Scale.STAGE_FIELDS) do
-          if positive(em[field]) then em[field] = em[field] * ratio end
+          if positive(em[field]) then em[field] = em[field] * k end
         end
       end
     end
   end
 end
 
-local function modifierOf(unit)
-  for _, m in ipairs(type(unit.OutgoingDamageModifiers) == "table" and unit.OutgoingDamageModifiers or {}) do
-    if type(m) == "table" and m.Name == Scale.MODIFIER then return m end
-  end
-end
-
 local function setDamage(unit, d, template)
-  local m = modifierOf(unit)
-  if m then m.PlayerMultiplier = d; return end
   if d == 1 then return end
   local mods = own(unit, "OutgoingDamageModifiers", template) or {}
   unit.OutgoingDamageModifiers = mods
   mods[#mods + 1] = { Name = Scale.MODIFIER, PlayerMultiplier = d, Multiplicative = true }
 end
 
--- A prepared unit to the factors hp, d (at its setup, or the online count
--- changed): health, max health, armor and max armor by the same ratio (the
--- percentages stay), its pending stage health too. Returns the health ratio
--- applied (nil: nothing to do).
-function Scale.rescale(unit, hp, d, template)
-  local rec = type(unit) == "table" and unit.H2TScale
-  if type(rec) ~= "table" then return nil end
-  local ratio
-  if positive(rec.hp) and rec.hp ~= hp then
-    ratio = hp / rec.hp
-    for _, field in ipairs(Scale.UNIT_FIELDS) do
-      if positive(unit[field]) then unit[field] = unit[field] * ratio end
+-- Before retail's health block, during a battle: the unit's health data (and
+-- its stages') times lock.hp, its damage factor lock.damage. A unit already
+-- scaled (a table retail sets up again) keeps its scale. base readback: the
+-- unit's MaxHealth data before the factor. Returns true when it scaled.
+function Scale.prepare(unit, lock, template)
+  if not Scale.eligible(unit) or type(unit.H2TScale) == "table" then return false end
+  unit.H2TScale = { hp = lock.hp, damage = lock.damage, base = unit.MaxHealth, lock = lock.id }
+  if lock.hp ~= 1 then
+    for _, field in ipairs(Scale.DATA_FIELDS) do
+      if positive(unit[field]) then unit[field] = unit[field] * lock.hp end
     end
-    scaleStages(unit, ratio, template)
-    rec.hp = hp
+    scaleStages(unit, lock.hp, template)
   end
-  if rec.damage ~= d then
-    setDamage(unit, d, template)
-    rec.damage = d
-  end
-  return ratio
+  setDamage(unit, lock.damage, template)
+  return true
 end
 
--- Before retail's health block: the unit's health data (and its stages')
--- times hp, its damage factor d. A unit already prepared (a table retail
--- sets up again) keeps its scale. base readback: the unit's MaxHealth data
--- before the factor. Returns true when it prepared the unit.
-function Scale.prepare(unit, hp, d, template)
+-- Before retail's health block, while no battle runs: the unit waits for the
+-- next lock (its retail health stays as is). Returns true when it marked it.
+function Scale.pend(unit)
   if not Scale.eligible(unit) or type(unit.H2TScale) == "table" then return false end
-  unit.H2TScale = { hp = hp, damage = d, base = unit.MaxHealth }
-  if hp ~= 1 then
-    for _, field in ipairs(Scale.DATA_FIELDS) do
-      if positive(unit[field]) then unit[field] = unit[field] * hp end
+  unit.H2TScale = { hp = 1, damage = 1, base = unit.MaxHealth, pending = true }
+  return true
+end
+
+-- A pending unit when its battle takes the lock: health, max health, armor,
+-- max armor and stage health times lock.hp (the percentages stay), its damage
+-- factor. Only pending units; returns true when it applied the lock.
+function Scale.apply(unit, lock, template)
+  local rec = type(unit) == "table" and unit.H2TScale
+  if type(rec) ~= "table" or not rec.pending then return false end
+  if lock.hp ~= 1 then
+    for _, field in ipairs(Scale.UNIT_FIELDS) do
+      if positive(unit[field]) then unit[field] = unit[field] * lock.hp end
     end
-    scaleStages(unit, hp, template)
+    scaleStages(unit, lock.hp, template)
   end
-  setDamage(unit, d, template)
+  setDamage(unit, lock.damage, template)
+  rec.hp, rec.damage, rec.lock, rec.pending = lock.hp, lock.damage, lock.id, nil
   return true
 end
 

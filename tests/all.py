@@ -109,6 +109,7 @@ MANIFEST: list[Test] = [
     lua("room_sync"),
     lua("netfix"),
     lua("presence"),
+    lua("join_gate"),
     lua("exit_vote"),
     lua("dialogue"),
     lua("lang"),

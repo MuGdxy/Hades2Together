@@ -201,7 +201,7 @@ end
 -- Modeled stock: StartRoom calls the global SetupPreActivatedEnemies, which
 -- activates one map-placed enemy; wait() yields the StartRoom coroutine.
 local function stockGame()
-  local stock = { ActiveEnemies = {}, MapState = { OfferedExitDoors = {}, ActiveObstacles = {} }, LootObjects = {},
+  local stock = { GameState = {}, ActiveEnemies = {}, MapState = { OfferedExitDoors = {}, ActiveObstacles = {} }, LootObjects = {},
     _worldTime = 10, activated = 0 }
   for _, name in ipairs(WorldView.WRAPPED) do stock[name] = function() end end
   function stock.GetLocation() return { X = 0, Y = 0 } end
