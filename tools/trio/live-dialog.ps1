@@ -1,4 +1,4 @@
-# Test-only live readback of dialogue as state (D056) and the choice vote
+﻿# Test-only live readback of dialogue as state (D056) and the choice vote
 # (D057) on trio (docs/dialogue.md). Takes the lock with a multi-step hold
 # (trio reload --owner, held by this script's process); every phase is one
 # pre-state (CLI only) + one action + polled readbacks, recorded (D042):
@@ -324,9 +324,12 @@ try {
             $rb = "$Out\readbacks-$($v.phase).json"
             [IO.File]::WriteAllText($rb, $(if ($phaseRows.Count) { ConvertTo-Json @($phaseRows) -Depth 4 } else { '[]' }), $utf8)
             $bad = @($phaseRows | Where-Object { !$_.ok }).Count
-            $status = if ($bad) { "FAIL $bad/$($phaseRows.Count)" } else { "PASS $($phaseRows.Count)" }
+            # Titles and descriptions on the page are in Chinese (user, 2026-12-02; publish.py checks).
+            $zh = @{ talk = '无选项对白：席 2 发起，只有发起者能推进'; tie = '选项投票平票：取发起者（席 2）的票'; same = '选项投票同票：多数决'
+                abstain = '选项投票一席不投：到点按已投的票'; none = '选项投票到点无人投：只等发起者决定' }
+            $status = if ($bad) { "失败 $bad/$($phaseRows.Count) 项" } else { "通过 $($phaseRows.Count) 项" }
             & python "C:\Users\81946\Projects\GenesisSimEngine\agent-server\data\tmp\Es3xLA5-iG7B\site\h2t-videos\publish.py" --video $v.file `
-                --title "dialog $($v.phase): $status" --desc "D056/D057 dialogue on trio, phase $($v.phase) (tools/trio/live-dialog.ps1). Pre-state by CLI, one action, readbacks of server and both guest windows." `
+                --title "对话 $($v.phase)：$($zh[$v.phase])，$status" --desc "D056/D057 对话作为状态与选项投票，trio 实机，阶段 $($v.phase)（tools/trio/live-dialog.ps1）。前态全用 CLI 写入（reset new F_Story01、npc spawn/queue），一个动作，读回服务器与两个访客窗口。" `
                 --task dialog --readbacks $rb --commit $sha 2>&1 | ForEach-Object { Note "publish: $_" }
         }
     }
