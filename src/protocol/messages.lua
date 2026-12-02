@@ -516,8 +516,8 @@ function Messages.hubNack(v) return { t = "hubNack", v = v } end
 -- Guest -> authority (D069-3): the digests of this seat's personal partition
 -- and of the world partition of its GameState at version v (the installed
 -- commit), at snap2 tick `tick`.
--- keys (optional): per top-level key digests ("P.GameState.<key>",
--- "P.CurrentRun.<key>", "W.<key>"), so a mismatch names the keys that differ.
+-- keys (optional): per top-level key digests ("P.<root>.<key>" for the personal
+-- partition of the saved state and of the run, "W.<key>"), so a mismatch names the keys that differ.
 Messages.HUB_CHECK_KEYS = 1024
 function Messages.hubCheck(tick, v, personal, world, keys)
   return { t = "hubCheck", tick = tick, v = v, personal = personal, world = world, keys = keys }
