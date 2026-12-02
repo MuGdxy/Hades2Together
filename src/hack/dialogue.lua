@@ -329,8 +329,8 @@ function Game:TalkLines()
       p.waiting or 0, p.failed and p.failed:gsub("%s", "_") or "none")
   end
   local g = rom.game
-  lines[#lines + 1] = ("talkStock playing=%s hooks=%s,%s"):format(tostring(g.PlayingTextLines == true),
-    tostring(self.talkPlayHook == true), tostring(self.talkLineHook == true))
+  lines[#lines + 1] = ("talkStock playing=%s hooks=%s,%s blockedInputs=%d"):format(tostring(g.PlayingTextLines == true),
+    tostring(self.talkPlayHook == true), tostring(self.talkLineHook == true), self.talkBlockedInputs or 0)
   return lines
 end
 

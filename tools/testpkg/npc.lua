@@ -18,7 +18,8 @@
 --       the stock Teleport of the seat's hero next to the NPC (within the
 --       stock use reach), so the seat's use reaches it.
 --   npc list
---       the room's stock NPCs: name, id, next conversation, distance to each seat.
+--       the room's stock NPCs: name, id, next conversation, distance to each seat;
+--       the room's consumable pickups (a dialogue branch's reward drop).
 -- <NPC> is a stock unit name (NPC_Arachne_01) or an object id.
 
 local Session = import("protocol/session.lua")
@@ -126,7 +127,17 @@ function Game:TestNpcList()
     end
   end
   table.sort(out)
-  return out
+  -- The room's consumable pickups (stock CreateConsumableItem, InteractLogic.lua:819): a dialogue
+  -- branch's reward drop (NPCRewardDrop) shows up here.
+  local pickups = {}
+  for id, obstacle in pairs(type(g.MapState) == "table" and type(g.MapState.ActiveObstacles) == "table"
+      and g.MapState.ActiveObstacles or {}) do
+    if type(obstacle) == "table" and obstacle.OnUsedFunctionName == "UseConsumableItem" then
+      pickups[#pickups + 1] = tostring(obstacle.Name) .. ":" .. tostring(id)
+    end
+  end
+  table.sort(pickups)
+  return out, pickups
 end
 
 function Npc.npc(console, words, handlers)
@@ -137,9 +148,10 @@ function Npc.npc(console, words, handlers)
   if not Session.isAuthority(console.session) or not game then return "ERR npc requires local authority" .. tail end
   local verb = words[2]
   if verb == "list" and #words == 2 then
-    local ok, rows = pcall(game.TestNpcList, game)
+    local ok, rows, pickups = pcall(game.TestNpcList, game)
     if not ok then return "ERR npc list " .. tostring(rows):gsub("%s", "_") .. tail end
-    local out = { "OK npc list n=" .. #rows .. tail }
+    local out = { ("OK npc list n=%d pickups=%d%s"):format(#rows, #pickups, tail),
+      "  pickups " .. (#pickups > 0 and table.concat(pickups, ",") or "none") }
     for _, row in ipairs(rows) do out[#out + 1] = "  " .. row end
     return table.concat(out, "\n")
   end
