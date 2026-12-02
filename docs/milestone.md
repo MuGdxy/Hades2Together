@@ -60,6 +60,17 @@ milestone（D059）的每条边 = 前态 + 一个原版动作 + 带超时轮询�
 
 H 区战斗房（`H_Combat*`）是 Fields 房：被动遭遇靠笼中奖励推进，第一段时 `trio env clear` 只逐波 `Kill`，做不出“已清场”前态（实机第 2 轮），所以上表 H 用的是 `H_MiniBoss01`。第二段给 `env clear` 加了开笼（下段），Fields 房出门的实机见“第二段实机”。
 
+第二段实机（2026-12-02，提交 97b5269，已合入 P4；视频 task `doorfid`，标题“第二段最终”）：
+
+| 边 | 前态 | 动作 | 后态读回（服务器 / 两访客） |
+| --- | --- | --- | --- |
+| D1 | `reset safe`（现在走桩，`RoomHistory[1]=F_Opening01`）；`loot ApolloUpgrade` + `enter F_Combat02`（`night=jump`）；见过阿波罗；`env clear`；席 1 拿阿波罗祝福 | 出门投票，原版门 | `F_Shop01`（`Shop`），无断言；木偶 30/30，`viewGuard` +0，本席误差 0/96 |
+| F | `reset new F_Combat05 --preset P2`（`walked:4`，深度 5/4） | 同上 | `F_MiniBoss01`（`MiniBossTreant`）；20/20，+0，0/96 |
+| G | `reset new G_Combat03 --preset P2`（`walked:19`，深度 20/6） | 同上 | `G_Combat12`（`GeneratedG`）；56/57，+0，0/96 |
+| H（Fields） | `reset new H_Combat04 --preset P2`（`walked:26`）；`env clear` 开并清完 2 个笼子（`cages=2/2/2`）；席 1 拿两份笼中奖励 | 同上 | `H_MiniBoss01`（`MiniBossVampire`）；21/21，+0，0/96 |
+| N（地表） | `reset new N_Combat01 --preset P2`（从 `N_Opening01` 走 3 间，`traits=SurfacePenalty`，载完 `granted=SurfacePenalty`）；`env clear` 清遭遇与灵塔 | 同上 | 经埃费拉回程门回到 `N_Hub`；37/37，+0，0/96 |
+| O（地表） | `reset new O_MiniBoss01 --preset P2`（走 25 间，经枢纽与六座灵塔，诅咒已加） | 同上 | `O_Combat10`（`GeneratedO_Intro01`）；32/32，+0，0/96 |
+
 **Fields 房的清场前态**（`trio env clear`，doorfid 第二段）：H 区战斗房的奖励在笼子里（每个 `CurrentRoom.CageRewards` 一个 `FieldsRewardCage`，SpawnRewardCages RoomLogic.lua:5683-5705）；被动主遭遇有 `ExitsDontRequireCompleted`，不挡出口；笼子的原版使用（`OnUsedFunctionName StartFieldsEncounter`，EncounterLogic.lua:2890-2945）开它的遭遇，清完奖励才能拿，全部笼中奖励拿完出口才开（CheckRoomExitsReady 3100-3131）。`env clear` 在有笼子的房里交替：测试包 `env cage` 用原版 `StartFieldsEncounter` 开下一个未开的笼子（同一时间只开一个，原版也拒绝并行），原版 `Kill` 逐波清它的遭遇，直到每个笼子的遭遇都完成；服务器指纹 `cages=<总数>/<已开>/<已完成>`。离线 `tests/env_cage.lua`。
 
 ### 缺口（路线外的房间，暂不实现）
