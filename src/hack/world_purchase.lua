@@ -528,6 +528,10 @@ function Game:PerseatHooks()
     { "DoStoryReset", function(nextFn, ...) return self:StoryResetEscrow(nextFn, ...) end },
     { "HubPostCreditsStartPresentation", function(nextFn, ...) return self:StoryResetReturn(nextFn, ...) end },
   }
+  -- the authority's own save at every retail autosave moment (hack/h2t_save.lua, D083)
+  if type(self.H2TAutoSave) == "function" then
+    specs[#specs + 1] = { "RequestSave", function(nextFn, ...) return self:H2TAutoSave(nextFn, ...) end }
+  end
   -- retail gifts on the authority go through the team gift (hack/team_gift.lua)
   if type(self.GiftHooks) == "function" then
     for _, spec in ipairs(self:GiftHooks()) do specs[#specs + 1] = spec end

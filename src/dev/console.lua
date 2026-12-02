@@ -116,6 +116,7 @@ function Console.execute(console, line, handlers)
       .. " | seatctx on|off|status|clear|integrity [seat] | seatctx representative lowest-live|<seat>"
       .. " | wallet [seat] [resource ...] | wallet set <seat> <resource> <n> (test package)"
       .. " | buy start <seat> <WorldUpgrade> | buy confirm|cancel <seat> | buy status | gift <seat> <npc> <resource> [amount] | gift status"
+      .. " | h2tsave status | h2tsave digests | h2tsave now [map]"
       .. " | boon <seat> <room/reward/round> <option> (scoped form of reward choose) | input <seat> <moveX> <moveY> [action ...]; V" .. Actions.VERSION .. " actions: " .. Actions.names()
       .. "; player remove marks the seat offline; player add with the same name reconnects it"
   end
@@ -149,7 +150,7 @@ function Console.execute(console, line, handlers)
 
   -- perseat: a world purchase paid by every online seat (Game:WorldBuyCommand),
   -- a gift (a main story tier as a team event, Game:TeamGiftCommand).
-  if head == "buy" or head == "gift" then
+  if head == "buy" or head == "gift" or head == "h2tsave" then
     if not Session.isAuthority(session) or not handlers.command then return "ERR buy requires local authority" end
     return handlers.command(words)
   end

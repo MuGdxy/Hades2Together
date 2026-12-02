@@ -1,0 +1,233 @@
+-- The authority's own save (D083; perseat phase 4; docs/perseat.md §8c).
+-- Part of the Game class. Authority only.
+--
+-- Saving does not go through the engine's save path (the trio's instances
+-- run with /AllowSaveLoad=false and the engine's save profile resolves to the
+-- player's real Saved Games, docs/perseat.md §8.6). At retail's own autosave
+-- moments - every retail RequestSave call: LeaveRoom, KillHero, the hub doors,
+-- the departure - the authority writes the world, every player's personal
+-- partition by identity and the night into H2T's own store:
+--   the save's own GameState (the template personal values, the world's
+--   entries in it) with GameState.H2TPersonal = every player's partition
+--   (hack/seat_personal.lua Personal.saveWith), CurrentRun (the night), the
+--   map the save continues in (RequestSave's StartNextMap), and digests
+--   (world, one per player) - one document in the H2T value graph
+--   (gameplay/value_graph.lua, the format of the test checkpoints too).
+-- Write: <dir>\h2tsave.tmp, then .cur -> .prev and .tmp -> .cur (a crash
+-- between the renames leaves .prev; the reader falls back to it). A path
+-- under a "Saved Games" folder is refused (the player's real saves).
+-- Restore: once per authority process, at the first seat context refresh:
+-- the newest readable file whose digests verify gives the world and the
+-- players back (attach -> Personal.importSave). The night is kept in the file
+-- but not restored yet (that needs a map load into the saved room: the
+-- checkpoint restore of tools/dual/reset.lua is the candidate to move here).
+local SeatContext = import("hack/seat_context.lua")
+local Personal = import("hack/seat_personal.lua")
+local Session = import("protocol/session.lua")
+local SeatState = import("gameplay/seat_state.lua")
+local Graph = import("gameplay/value_graph.lua")
+
+local Part = { methods = {} }
+local Game = Part.methods
+Part.VERSION, Part.KIND = 1, "h2tsave"
+
+local function cfg(key, default)
+  if config and config[key] ~= nil then return config[key] end
+  return default
+end
+
+-- The save directory: config.h2tSaveDir, else the authority's H2T folder in
+-- its profile (in a trio package: <package>\<instance>\profile\Hades2Together).
+function Game:H2TSaveDir()
+  local dir = cfg("h2tSaveDir", nil)
+  if type(dir) == "string" and dir ~= "" then return dir end
+  return (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together"
+end
+
+-- True when `path` may be written: never under a Saved Games folder.
+function Part.pathAllowed(path)
+  local p = tostring(path):gsub("/", "\\"):lower()
+  if p:find("\\saved games\\", 1, true) or p:match("\\saved games$") then return false, "under Saved Games" end
+  local home = ((os.getenv("HOMEDRIVE") or "") .. (os.getenv("HOMEPATH") or "")):gsub("/", "\\"):lower()
+  if home ~= "" and p:sub(1, #home + 13) == home .. "\\saved games" then return false, "under the user's Saved Games" end
+  return true
+end
+
+local function files(dir)
+  return { cur = dir .. "\\h2tsave.cur", prev = dir .. "\\h2tsave.prev", tmp = dir .. "\\h2tsave.tmp" }
+end
+
+local function readFile(path)
+  local f = io.open(path, "rb")
+  if not f then return nil end
+  local text = f:read("*a")
+  f:close()
+  return text
+end
+
+-- The world digest of a GameState (its world partition, the namespace left out).
+local function worldDigest(gs)
+  local plain = {}
+  for k, v in pairs(gs) do if k ~= Personal.SAVE_KEY then plain[k] = v end end
+  return SeatState.digest(SeatState.worldOf(plain, nil).GameState)
+end
+
+local function playerDigests(ns)
+  local out = {}
+  for id, entry in pairs(type(ns) == "table" and type(ns.players) == "table" and ns.players or {}) do
+    out[id] = SeatState.digest(entry.GameState or {})
+  end
+  return out
+end
+
+-- The digests H2T would save now: the world, and each player's personal
+-- GameState partition (live values, world entries left out).
+function Game:H2TSaveDigests()
+  local g = rom.game
+  local s = self:SeatContext()
+  local P = s and s.personal
+  if not (P and P.attached) then return nil end
+  local out = { world = worldDigest(g.GameState), players = {} }
+  for seat, id in pairs(P.seatId) do
+    if P.players[id] then out.players[id] = SeatState.digest(Personal.partition(P, g, seat).GameState) end
+  end
+  for id, player in pairs(P.players) do
+    if not out.players[id] then
+      local gs = {}
+      for _, key in ipairs(Personal.GAME_KEYS) do gs[key] = player.GameState[key] end
+      out.players[id] = SeatState.digest(SeatState.extract(gs, nil).GameState)
+    end
+  end
+  return out
+end
+
+-- Writes the save now. map: the map the save continues in. Returns the
+-- record or nil and why.
+function Game:H2TSave(map)
+  local g = rom.game
+  local s = self:SeatContext()
+  if not (s and SeatContext.active(s) and s.personal and s.personal.attached and s.stock) then
+    return nil, "seat context is off (no per-seat partitions)"
+  end
+  local dir = self:H2TSaveDir()
+  local f = files(dir)
+  local allowed, why = Part.pathAllowed(f.cur)
+  if not allowed then return nil, "refused " .. f.cur .. ": " .. why end
+  local seq = ((self.h2tSave and self.h2tSave.seq) or 0) + 1
+  local text, digests
+  -- In the retail unit's context with the save's own values in GameState and
+  -- the players under the namespace (the same step as the engine save).
+  SeatContext.scoped(s, g.CurrentRun, s.stock, Personal.saveWith, s.personal, g, function()
+    local gs = g.GameState
+    digests = { world = worldDigest(gs), players = playerDigests(gs[Personal.SAVE_KEY]) }
+    local doc = { version = Part.VERSION, kind = Part.KIND, seq = seq, savedAt = os.time(), map = map,
+      gameState = gs, run = g.CurrentRun, digests = digests }
+    text = Graph.encode(doc)
+  end)
+  local out = io.open(f.tmp, "wb")
+  if not out then return nil, "cannot write " .. f.tmp end
+  out:write(text)
+  out:close()
+  os.remove(f.prev)
+  os.rename(f.cur, f.prev)
+  local ok, err = os.rename(f.tmp, f.cur)
+  if not ok then return nil, "rename " .. tostring(err) end
+  local players = 0
+  for _ in pairs(digests.players) do players = players + 1 end
+  self.h2tSave = { seq = seq, path = f.cur, bytes = #text, map = map, world = digests.world, players = players,
+    digests = digests, at = os.time() }
+  return self.h2tSave
+end
+
+-- RequestSave (every retail autosave moment): H2T's save first, then retail
+-- (whose engine save is the save guard's, hack/seat_context_game.lua).
+function Game:H2TAutoSave(nextFn, args, ...)
+  if cfg("h2tSaveEnabled", true) and self.session and Session.isAuthority(self.session) then
+    local ok, result, why = pcall(self.H2TSave, self, type(args) == "table" and args.StartNextMap or nil)
+    if not ok then self.h2tSaveError = tostring(result):gsub("%s+", " "):sub(1, 160)
+    elseif not result then self.h2tSaveError = why else self.h2tSaveError = nil end
+    self.h2tSaveCount = (self.h2tSaveCount or 0) + ((ok and result) and 1 or 0)
+  end
+  return nextFn(args, ...)
+end
+
+-- Reads the newest file whose digests verify: cur, else prev.
+function Game:H2TSaveRead()
+  local f = files(self:H2TSaveDir())
+  local reasons = {}
+  for _, which in ipairs({ "cur", "prev" }) do
+    local text = readFile(f[which])
+    if text then
+      local doc, err = Graph.decode(text)
+      if type(doc) ~= "table" or doc.kind ~= Part.KIND or doc.version ~= Part.VERSION or type(doc.gameState) ~= "table" then
+        reasons[#reasons + 1] = which .. ": " .. tostring(err or "not an h2tsave")
+      else
+        local digests = doc.digests or {}
+        local bad = {}
+        if worldDigest(doc.gameState) ~= digests.world then bad[#bad + 1] = "world" end
+        local got = playerDigests(doc.gameState[Personal.SAVE_KEY])
+        for id, d in pairs(digests.players or {}) do if got[id] ~= d then bad[#bad + 1] = "player " .. id end end
+        if #bad == 0 then return doc, which end
+        reasons[#reasons + 1] = which .. ": digest mismatch " .. table.concat(bad, ",")
+      end
+    end
+  end
+  return nil, #reasons > 0 and table.concat(reasons, "; ") or "no save"
+end
+
+-- Once per authority process, at the first seat context refresh with a
+-- GameState: the world and the players from the newest verified save.
+function Game:H2TSaveRestoreOnce()
+  if self.h2tRestoreChecked or not cfg("h2tSaveRestore", true) then return end
+  if not self.session or not Session.isAuthority(self.session) then return end
+  local g = rom.game
+  if type(g.GameState) ~= "table" then return end
+  self.h2tRestoreChecked = true
+  local doc, from = self:H2TSaveRead()
+  if not doc then self.h2tRestore = { result = "none", reason = from }; return end
+  g.GameState = doc.gameState
+  local s = self:SeatContext()
+  if s and s.personal then Personal.attach(s.personal, g) end -- imports the players (Personal.importSave)
+  self.h2tRestore = { result = "restored", from = from, seq = doc.seq, map = doc.map, digests = doc.digests }
+end
+
+function Game:H2TSaveLine()
+  local last, r = self.h2tSave, self.h2tRestore
+  local players = {}
+  for id, d in pairs(last and last.digests and last.digests.players or {}) do players[#players + 1] = id .. ":" .. d end
+  table.sort(players)
+  return ("h2tSave saves=%d seq=%s bytes=%s map=%s world=%s players=%s error=%s restore=%s restoreFrom=%s restoreSeq=%s restoreReason=%s dir=%s"):format(
+    self.h2tSaveCount or 0, tostring(last and last.seq or "-"), tostring(last and last.bytes or "-"),
+    tostring(last and last.map or "-"), tostring(last and last.world or "-"), #players > 0 and table.concat(players, ",") or "-",
+    self.h2tSaveError and self.h2tSaveError:gsub("%s", "_") or "none", tostring(r and r.result or "-"),
+    tostring(r and r.from or "-"), tostring(r and r.seq or "-"), r and r.reason and tostring(r.reason):gsub("%s", "_") or "-",
+    self:H2TSaveDir():gsub("%s", "_"))
+end
+
+-- Console: h2tsave status | h2tsave now [map] (the same function as the
+-- autosave) | h2tsave digests (what a save would hold now) [req=<token>].
+function Game:H2TSaveCommand(words)
+  local req = words[#words] and words[#words]:match("^req=([%w_%-]+)$")
+  local n = req and #words - 1 or #words
+  local tail = req and (" req=" .. req) or ""
+  local op = words[2]
+  if op == "status" and n == 2 then return "OK h2tsave status" .. tail .. "\n  " .. self:H2TSaveLine() end
+  if op == "digests" and n == 2 then
+    local d = self:H2TSaveDigests()
+    if not d then return "ERR h2tsave digests: seat context is off" .. tail end
+    local out = { "OK h2tsave digests" .. tail, "  world=" .. d.world }
+    local ids = {}
+    for id in pairs(d.players) do ids[#ids + 1] = id end
+    table.sort(ids)
+    for _, id in ipairs(ids) do out[#out + 1] = "  player " .. id .. "=" .. d.players[id] end
+    return table.concat(out, "\n")
+  end
+  if op == "now" and (n == 2 or n == 3) then
+    local r, why = self:H2TSave(n == 3 and words[3] or nil)
+    if not r then return "ERR h2tsave now " .. tostring(why) .. tail end
+    return "OK h2tsave now seq=" .. r.seq .. tail .. "\n  " .. self:H2TSaveLine()
+  end
+  return "ERR usage: h2tsave status | digests | now [map]" .. tail
+end
+
+return Part

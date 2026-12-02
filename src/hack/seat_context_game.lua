@@ -201,6 +201,11 @@ end
 -- below answer from it).
 function Game:RefreshSeatContext()
   if not self.session or not Session.isAuthority(self.session) then return end
+  -- D083: once per authority process, the world and the players from H2T's own save.
+  if type(self.H2TSaveRestoreOnce) == "function" then
+    local ok, err = pcall(self.H2TSaveRestoreOnce, self)
+    if not ok then self.h2tRestore = { result = "error", reason = tostring(err):gsub("%s+", " "):sub(1, 160) } end
+  end
   local s = self:SeatContext()
   local bound, online = {}, {}
   for seat in pairs(GuestInput.states(self)) do
