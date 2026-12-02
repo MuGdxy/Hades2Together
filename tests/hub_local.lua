@@ -772,8 +772,8 @@ test("presence: the authority relays the other seats' newest positions, only whe
   eq(m2.peers[1].map, "Hub_PreRun", "the new map")
   eq(m2.peers[1].busy, "talk", "busy")
   Session.release(game.session, 1, "closed", 3)
-  game:HubPosition(2, Messages.hubPos("Hub_Main", 1, 1, 0), 3)
-  eq(#game:HubPeersFor(2).peers, 0, "an offline seat is not relayed")
+  local m3 = assert(game:HubPeersFor(2), "a seat going offline is a change, nothing moved")
+  eq(#m3.peers, 0, "an offline seat is not relayed")
   assert(not Messages.validHubPos(Messages.hubPos("Hub_Main", 0 / 0, 1, 0)), "NaN refused")
 end)
 

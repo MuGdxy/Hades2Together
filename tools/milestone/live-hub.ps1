@@ -467,7 +467,9 @@ Section 'h8' {
     Note "## H8b seat 2 rejoins: its new connection gets the current state and it runs its own Crossroads again"
     $b2 = GuestLocal 'guest2'
     $c2 = CheckState 2
-    $r = Trio @('net', '2', 'rejoin')
+    # trio net rejoin settles on input acks of the new connection; a local guest
+    # sends none (only its stream frames), so H8b reads its own readbacks.
+    $r = Trio @('net', '2', 'rejoin') -Soft
     $until = [DateTime]::UtcNow.AddSeconds(60)
     do { $a2 = GuestLocal 'guest2'; if ([int]$a2.installs -gt [int]$b2.installs -and $a2.mode -ceq 'local') { break }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $until)
     $after = WaitCheck 2 { param($c) $c.checks -ge 2 } 60

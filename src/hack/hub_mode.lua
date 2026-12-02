@@ -604,8 +604,13 @@ function Game:HubPeersFor(seat)
   local st = self:HubLocalState()
   if not st.positions or self:HubMode() ~= "local" then return nil end
   st.peersSent = st.peersSent or {}
-  if st.peersSent[seat] == st.posSerial then return nil end
-  st.peersSent[seat] = st.posSerial
+  -- What the list is made of: the positions and who is online (live run 23: a
+  -- seat that left kept being drawn, nothing had moved).
+  local online = self.session and Session.onlineSeats(self.session) or {}
+  table.sort(online)
+  local key = tostring(st.posSerial) .. "|" .. table.concat(online, ",")
+  if st.peersSent[seat] == key then return nil end
+  st.peersSent[seat] = key
   local peers = {}
   for other, pos in pairs(st.positions) do
     local slot = self.session and self.session.slots[other]
