@@ -116,8 +116,12 @@ function Server:join(peer, message, now)
       return refuse(peer, "name already queued", now)
     end
   end
-  -- D087: a new identity is held (queued) unless Session.admit lets it sit now.
-  local how, why = Session.admit(self.session, message.name, self.game and self.game.JoinFacts and self.game:JoinFacts(message.name) or nil)
+  -- D087: a new identity is held (queued) unless Session.admit lets it sit now. A
+  -- server without a game world to ask (network-only harnesses) does not gate: open.
+  local how, why = "open", nil
+  if self.game and type(self.game.JoinFacts) == "function" then
+    how, why = Session.admit(self.session, message.name, self.game:JoinFacts(message.name))
+  end
   if not how then
     local first = not peer.queued
     peer.queued = peer.queued or { name = message.name, hello = message, since = now }

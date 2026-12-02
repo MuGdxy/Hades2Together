@@ -24,6 +24,7 @@ local function place(id)
 end
 for _, id in ipairs({ 90, 91, 92, 93, 94, 101, 102, 103, 104 }) do place(id) end
 local stock = {
+  GameState = {}, -- the authority has a world before it seats anyone (D087 Game:JoinFacts)
   HubRoomData = { Hub_Main = hub },
   CurrentRun = run, SessionState = { MapLoads = 1 },
   SessionMapState = { DeferredObstacleInitializationFinished = true },
