@@ -40,6 +40,8 @@ local Puppet = import("hack/puppet.lua")
 -- mismatch, commits its state again (kind reinstall), which the guest puts
 -- in memory without a map load.
 
+local SeatUplink = import("client/seat_uplink.lua")
+
 local HubLocal = {}
 HubLocal.CHECK_TICKS = 100
 
@@ -88,10 +90,48 @@ function HubLocal.keyDigests(personal, world)
   return keys
 end
 
--- One sync check of the installed state (see CHECK_TICKS).
+-- This seat's personal changes go up (H4; client/seat_uplink.lua, the
+-- seat's one uplink): the personal partition is diffed against the one the
+-- authority holds (st.uplinkBase: the installed partition, then each
+-- acknowledged upload). One version in flight; the next waits for its
+-- receipt. Returns true when the authority holds this seat's partition as of
+-- st.uplinkBase (nothing in flight): the sync check can compare now.
+local function uplinkStep(st, up, g)
+  local sendFn = function(msg) send(st, msg) end
+  if up.resendFrom and up.inflight and up.inflight.owner == "hub" then
+    SeatUplink.resend(up, sendFn)
+    return false
+  end
+  if not SeatUplink.idle(up) then return false end
+  if st.uplinkSent then
+    -- The upload was acknowledged: its partition is the authority's.
+    st.uplinkBase, st.uplinkSent = st.uplinkSent, nil
+    return true
+  end
+  if not st.uplinkBase or type(g.GameState) ~= "table" then return true end
+  local after = SeatState.extract(g.GameState, g.CurrentRun)
+  local ops = SeatState.diff(st.uplinkBase, after)
+  if #ops == 0 then return true end
+  SeatUplink.send(up, ops, sendFn, "hub")
+  st.uplinkSent = after
+  st.uploads, st.uploadOps = (st.uploads or 0) + 1, (st.uploadOps or 0) + #ops
+  local paths = {}
+  for i, op in ipairs(ops) do
+    if i > 4 then break end
+    paths[#paths + 1] = table.concat(op.path, ".", 1, math.min(#op.path, 3))
+  end
+  st.lastUpload = table.concat(paths, ",")
+  return false
+end
+HubLocal.uplinkStep = uplinkStep
+
+-- One sync check of the installed state (see CHECK_TICKS). The personal part
+-- is the partition the authority acknowledged (every local change goes up
+-- before a check), so a personal mismatch is a real divergence of the two
+-- copies, not this seat's own play still on its way.
 function HubLocal.check(st, g, tick)
   if not st.installedId or type(g.GameState) ~= "table" then return end
-  local personalPart = SeatState.extract(g.GameState, g.CurrentRun)
+  local personalPart = st.uplinkBase or SeatState.extract(g.GameState, g.CurrentRun)
   local worldPart = HubLocal.checkedWorld(g.GameState)
   local personal, world = SeatState.digest(personalPart), SeatState.digest(worldPart)
   st.checks, st.lastCheck = st.checks + 1, tick
@@ -124,6 +164,8 @@ function HubLocal.reinstall(st, g)
       g.GameState[key] = value
     end
   end
+  -- The personal partition now is the authority's: the uplink builds on it.
+  if part ~= "world" then st.uplinkBase, st.uplinkSent = SeatState.extract(g.GameState, g.CurrentRun), nil end
   st.installedId, st.installedSerial = ready.id, ready.serial
   st.reinstalls = st.reinstalls + 1
   send(st, Messages.hubAck(ready.id))
@@ -242,6 +284,8 @@ function HubLocal.install(st, g, Gate, gateState)
   local head, value = ready.head, ready.value
   Gate.setMode(gateState, g, "local")
   g.GameState, g.CurrentRun = value.GameState, value.CurrentRun
+  -- The authority's copy of this seat's partition: the uplink diffs against it (H4).
+  st.uplinkBase, st.uplinkSent = SeatState.extract(value.GameState, value.CurrentRun), nil
   local hubs = type(g.HubRoomData) == "table" and g.HubRoomData or {}
   -- After a death the session has no hub room (StartDeathLoop runs);
   -- a resume enters as after a hub door (DeathAreaRoomTransition).
@@ -252,8 +296,10 @@ function HubLocal.install(st, g, Gate, gateState)
   send(st, Messages.hubAck(ready.id))
 end
 
--- Back to puppet mode (gate default deny).
-function HubLocal.leave(st, g, Gate, gateState)
+-- Back to puppet mode (gate default deny). The seat's last local changes go
+-- up first (one version, when none is in flight; its receipt comes as usual).
+function HubLocal.leave(st, g, Gate, gateState, up)
+  if up then pcall(uplinkStep, st, up, g) end
   if st.puppets then pcall(Puppet.clear, st.puppets, g) end
   Gate.setMode(gateState, g, "view")
   st.mode, st.installedId, st.installedSerial = "view", nil, nil
@@ -266,6 +312,8 @@ end
 -- never follows a hub map as a puppet room). Then the view neither follows
 -- nor aligns and the own seat does not reconcile.
 function HubLocal.frame(st, view, g, Gate, gateState)
+  view.uplink = view.uplink or SeatUplink.new()
+  local up = view.uplink
   local newest = view.snaps[#view.snaps]
   local localRoom = newest and newest.room and newest.room.mode == "local"
   local fresh = st.ready and st.ready.serial ~= st.installedSerial
@@ -278,7 +326,7 @@ function HubLocal.frame(st, view, g, Gate, gateState)
     if not ok then st.errors, st.error = st.errors + 1, "install: " .. tostring(err) end
     st.checkDue = true
   elseif newest and not localRoom and st.mode == "local" then
-    local ok, err = pcall(HubLocal.leave, st, g, Gate, gateState)
+    local ok, err = pcall(HubLocal.leave, st, g, Gate, gateState, up)
     if not ok then st.errors, st.error = st.errors + 1, "leave: " .. tostring(err) end
   end
   if st.mode == "local" then
@@ -289,9 +337,17 @@ function HubLocal.frame(st, view, g, Gate, gateState)
     local every = type(config) == "table" and tonumber(config.hubCheckTicks) or HubLocal.CHECK_TICKS
     local slot = math.floor(newest.tick / every)
     if st.checkDue or (st.checkSlot and slot ~= st.checkSlot) then
-      st.checkDue = nil
-      local ok, err = pcall(HubLocal.check, st, g, newest.tick)
-      if not ok then st.errors, st.error = st.errors + 1, "check: " .. tostring(err) end
+      -- At each check slot the seat's changes go up first; the check waits
+      -- for their receipt (polled each frame, D079: a receipt, not a time).
+      local okUp, ready = pcall(uplinkStep, st, up, g)
+      if not okUp then st.errors, st.error = st.errors + 1, "uplink: " .. tostring(ready); ready = true end
+      if ready then
+        st.checkDue = nil
+        local ok, err = pcall(HubLocal.check, st, g, newest.tick)
+        if not ok then st.errors, st.error = st.errors + 1, "check: " .. tostring(err) end
+      else
+        st.checkDue = true
+      end
     end
     st.checkSlot = slot
   end
@@ -358,6 +414,8 @@ function HubLocal.lines(st, g, out)
     st.stagedV, tostring(st.ready and st.ready.id or "none"), st.chunks, st.bytes, st.versions, st.commits,
     st.open and (st.open.v .. ":" .. st.open.need) or "none", st.nacks)
   out[#out + 1] = ("hubCheck checks=%d reinstalls=%d lastTick=%s"):format(st.checks, st.reinstalls, tostring(st.lastCheck or "none"))
+  out[#out + 1] = ("hubUplink uploads=%d ops=%d inflight=%s last=%s"):format(st.uploads or 0, st.uploadOps or 0,
+    tostring(st.uplinkSent ~= nil), tostring(st.lastUpload or "none"))
   local peers = {}
   for _, peer in ipairs(st.peers or {}) do
     peers[#peers + 1] = ("%d:%s:%d,%d%s"):format(peer.s, peer.map, math.floor(peer.x), math.floor(peer.y), peer.busy and (":" .. peer.busy) or "")

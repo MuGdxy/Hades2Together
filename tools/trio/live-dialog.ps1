@@ -8,7 +8,7 @@
 #           queued for seat 2. Seat 2 uses it: the authority hands the dialogue
 #           to guest2 (talkLocal), plays nothing itself; only guest2 plays it
 #           (stock narrative, gate talk task), only seat 2 is blocked, seat 1
-#           moves; guest2's records reach the authority (seatAck, talkPersonal).
+#           moves; guest2's records reach the authority (seatAck, seatUplink).
 #   effect  the Nemesis BecomingCloser choice (not main story) on guest2: seat 2
 #           chooses option 1 there; the branch's NPCRewardDrop (A) is sent up
 #           and run once by the authority (a drop on the floor or used).
@@ -101,7 +101,7 @@ function ServerTalk() {
     $deadline = [DateTime]::UtcNow.AddSeconds(2)
     do {
         $text = ReadShared "$package\server\profile\Hades2Together\status.txt"
-        $lines = @($text -split "`r?`n" | Where-Object { $_ -cmatch '\A(talk|seatInputBlock )' })
+        $lines = @($text -split "`r?`n" | Where-Object { $_ -cmatch '\A(talk|seatInputBlock |seatUplink )' })
         if (@($lines | Where-Object { $_ -cmatch '\AtalkStock ' }).Count) { return $lines }
         Start-Sleep -Milliseconds 100
     } while ([DateTime]::UtcNow -lt $deadline)
@@ -176,7 +176,7 @@ function BlockLine() { return TalkLine 'seatInputBlock' }
 # The server's last private dialogue call of a seat (talkLocal id= seat= ...).
 function LocalCall([int]$Seat) { return @(ServerTalk | Where-Object { $_ -cmatch "\AtalkLocal id=\d+ seat=$Seat " })[-1] }
 function NpcRow([string]$Id) { return @(ServerTalk | Where-Object { $_ -cmatch "\AtalkNpc id=$Id " })[0] }
-function Personal([int]$Seat) { return @(ServerTalk | Where-Object { $_ -cmatch "\AtalkPersonal seat=$Seat " })[0] }
+function Personal([int]$Seat) { return @(ServerTalk | Where-Object { $_ -cmatch "\AseatUplink seat=$Seat " })[0] }
 # D053: wait (state, not time) until every guest draws a puppet of that NPC (the speaker of a private dialogue).
 function WaitNpcPuppet([string]$Name, [int]$Seconds = 10) {
     $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)

@@ -6,6 +6,7 @@ local Tcp = import("net/tcp.lua")
 local View = import("client/view.lua")
 local HubLocal = import("client/hub_local.lua")
 local TalkLocal = import("client/talk_local.lua")
+local SeatUplink = import("client/seat_uplink.lua")
 
 local Client = {}
 Client.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the live connection and its send guard
@@ -22,8 +23,11 @@ Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote 
   -- The Crossroads presence relay (H3, display data).
   hubPos = "presence",
   -- D075: this seat's private dialogue (client/talk_local.lua): its line
-  -- effects for the authority, its personal records, its end.
-  talkEffect = "dialogue", seatDelta = "dialogue", seatCommit = "dialogue", talkDone = "dialogue",
+  -- effects for the authority, its end.
+  talkEffect = "dialogue", talkDone = "dialogue",
+  -- This seat's personal state changes (client/seat_uplink.lua: a dialogue's
+  -- records, the Crossroads local play).
+  seatDelta = "uplink", seatCommit = "uplink",
   -- D080: the minimal upstream stream frame (Client:keepStream).
   up = "stream" }
 
@@ -144,9 +148,15 @@ function Client:accept(msg)
     return HubLocal.receive(hub, msg, self.socket.gettime())
   end
   -- D075: a private dialogue to play here, and the authority's receipt of its records.
-  if (msg.t == "talkLocal" and Messages.validTalkLocal(msg)) or (msg.t == "seatAck" and Messages.validSeatAck(msg)) then
-    self.view.talkLocal = self.view.talkLocal or TalkLocal.new()
+  self.view.uplink = self.view.uplink or SeatUplink.new()
+  if msg.t == "talkLocal" and Messages.validTalkLocal(msg) then
+    self.view.talkLocal = self.view.talkLocal or TalkLocal.new(self.view.uplink)
     return TalkLocal.receive(self.view.talkLocal, msg)
+  end
+  -- The receipt of this seat's personal state changes (the one uplink).
+  if msg.t == "seatAck" and Messages.validSeatAck(msg) then
+    if self.view.talkLocal and msg.resend then self.view.talkLocal.counts.resend = (self.view.talkLocal.counts.resend or 0) + 1 end
+    return SeatUplink.receive(self.view.uplink, msg)
   end
   return false
 end

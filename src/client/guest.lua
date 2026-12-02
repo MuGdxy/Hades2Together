@@ -94,6 +94,9 @@ function Guest.frame(state, ctx)
   -- D075: this seat's private dialogue, played here with the stock narrative.
   if play.view.talkLocal and play.client then
     local client = play.client
+    -- One uplink per seat (a reload keeps the live objects: link them here).
+    play.view.uplink = play.view.uplink or play.view.talkLocal.uplink
+    play.view.talkLocal.uplink = play.view.uplink
     local talkOk, talkErr = pcall(TalkLocal.frame, play.view.talkLocal, g,
       function(msg) return client:sendLocal(msg) end, m.Gate, gateState, play.view.puppets)
     warn(ctx, state, "talkError", "private dialogue", talkOk, talkErr)

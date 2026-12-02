@@ -53,7 +53,9 @@
 | `src/hack/reward.lua` | 权威 | 奖励 CLI 后端（D037）、每席祝福选择与认领（同一路径）、`SeatUse`、原版奖励观察与 `UseLoot` 钩子。 |
 | `src/hack/exit_door.lua` | 权威 | 跨图投票接线（任何席的 CLI、门的使用者）与权威窗口提示（只显示）。 |
 | `src/hack/hub_mode.lua` | 权威 | 十字路口本地模式（D068，`docs/research/hub-local.md`）：Hub 里给每席发一次要装入的状态（死亡回营时取原版 `StartDeathLoop` 之前的状态），snap2 标 `room.mode = "local"`。 |
-| `src/client/hub_local.lua` | 访客 | 十字路口本地模式：拼装 `hubState`，在内存里装入后按原版 Hub 加载路径载自己的图；房间不再是本地模式时回木偶模式。 |
+| `src/client/hub_local.lua` | 访客 | 十字路口本地模式：收持续串流（D074），提交标记到达后在内存里装入并按原版 Hub 加载路径载自己的图；固定帧检验（D069-3）前先把本席个人增量经上行发出、等回执；位置中转与他席木偶（H3）；房间不再是本地模式时回木偶模式。 |
+| `src/hack/seat_uplink.lua` | 权威 | 每席个人增量的唯一接收端（H4、D075 共用）：按席版本收 `seatDelta` 分片与 `seatCommit`，组装、摘要校验、逐路径只收个人分区（世界路径拒收计数），经 perseat 的 `Game:SeatPersonalApply` 写入，回 `seatAck`（重发时给出权威版本）；每席发件箱 `SeatSend`/`TakeSeatMessages`。状态行 `seatUplink seat=`。 |
+| `src/client/seat_uplink.lua` | 访客 | 本席个人增量的唯一发送端：私聊记录（`client/talk_local.lua`）与十字路口本地游玩（`client/hub_local.lua`）共用一个版本计数；一次只有一个版本在途，重发回执时在权威版本上重建同一组增量（同一基版本只重建一次）。视图状态行 `seatUplink v=`。 |
 | `src/protocol/graph_codec.lua` | 共用 | Lua 值图（共享表与环）的文本编码：`hubState` 与测试检查点文件（`tools/milestone/persist.lua` 返回它）。 |
 | `src/hack/dialogue.lua` | 权威 | 对话（D056/D057）：原版 `PlayTextLines`/`DisplayTextLine`/`AutoAdvanceNarration` 的钩子（注册表 owner `talk`）、发起者推进与投票交付、席位对 NPC 的 Use（`UseNpc`，由 `SeatUse` 调用）、snap2 `room.dlg`、对话中输入阻断。 |
 | `src/hack/room_sync_hook.lua` | 权威 | 在原版 StartRoom 里按屏障等待。 |

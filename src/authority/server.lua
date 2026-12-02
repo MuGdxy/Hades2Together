@@ -141,10 +141,14 @@ local function hubReceipt(server, peer, msg, now)
   if not Messages.validHubReceipt(msg) then return reject(peer, "invalid " .. tostring(msg.t)) end
   server.game:HubStreamReceipt(peer.playerId, peer.conn, msg.t, msg.v, now)
 end
--- D075 guest -> authority messages of a local private dialogue.
+-- D075 guest -> authority messages of a local private dialogue, and the
+-- seat's personal state changes (the seat uplink, hack/seat_uplink.lua: a
+-- dialogue's records and the Crossroads local play).
 local LOCAL_TALK = {
   talkEffect = Messages.validTalkEffect,
   talkDone = Messages.validTalkDone,
+}
+local SEAT_UPLINK = {
   seatDelta = Messages.validSeatDelta,
   seatCommit = Messages.validSeatCommit,
 }
@@ -193,9 +197,10 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
   end
   -- D075 local private dialogue: its line effects, the seat's personal
   -- records (perseat ops) and its end (hack/dialogue.lua Game:TalkLocalMessage).
-  local localCheck = LOCAL_TALK[msg.t]
+  local localCheck = LOCAL_TALK[msg.t] or SEAT_UPLINK[msg.t]
   if localCheck then
-    if not server.game or type(server.game.TalkLocalMessage) ~= "function" then return reject(peer, msg.t .. " unavailable") end
+    local entry = LOCAL_TALK[msg.t] and "TalkLocalMessage" or "SeatUplinkMessage"
+    if not server.game or type(server.game[entry]) ~= "function" then return reject(peer, msg.t .. " unavailable") end
     if not localCheck(msg) then return reject(peer, "invalid " .. msg.t) end
     peer.pending[#peer.pending + 1] = msg
     return
@@ -360,6 +365,10 @@ function Server:step(inputTick)
         if status == nil then reject(peer, "talk " .. request.op .. ": " .. tostring(why)) end
       elseif LOCAL_TALK[request.t] then
         local status, why = self.game:TalkLocalMessage(peer.playerId, request)
+        if status == nil then reject(peer, request.t .. ": " .. tostring(why)) end
+      elseif SEAT_UPLINK[request.t] then
+        -- A refused version is answered (seatAck resend) and reported.
+        local status, why = self.game:SeatUplinkMessage(peer.playerId, request)
         if status == nil then reject(peer, request.t .. ": " .. tostring(why)) end
       else
         Edges.push(edges, request, self:nativeButtons(peer.playerId))

@@ -20,6 +20,9 @@ local GraphCodec = env.import("protocol/graph_codec.lua")
 local HubLocal = env.import("client/hub_local.lua")
 local Gate = env.import("hack/guest_gate.lua")
 local HubMode = env.import("hack/hub_mode.lua").methods
+local Uplink = env.import("hack/seat_uplink.lua").methods
+local SeatUplink = env.import("client/seat_uplink.lua")
+local SeatStateLib = env.import("gameplay/seat_state.lua")
 local Stream = env.import("authority/hub_stream.lua")
 local Session = env.import("protocol/session.lua")
 
@@ -214,8 +217,16 @@ local function authority()
   g.GameState = { Resources = { MetaCurrency = 12 }, TextLinesRecord = { HecateFirstMeeting = true }, a = shared, b = shared }
   g.CurrentRun = { Hero = { IsDead = true, Traits = {}, ObjectId = 40000 }, CurrentRoom = { Name = "F_Combat05" }, RoomHistory = {} }
   g.CurrentRun.RoomHistory[1] = g.CurrentRun.CurrentRoom
-  local game = setmetatable({ session = { slots = { Session.newSlot("one", 0), Session.newSlot("two", 0) } } }, { __index = HubMode })
+  local game = setmetatable({ session = { slots = { Session.newSlot("one", 0), Session.newSlot("two", 0) } } },
+    { __index = function(_, k) return HubMode[k] or Uplink[k] end })
   game.ActiveRoom = function() return g.hubRoom end
+  -- perseat's write entry, here on the live tables (no seat context in this fixture).
+  game.SeatPersonalApply = function(_, seat, ops)
+    local out = SeatStateLib.apply({ GameState = g.GameState, CurrentRun = g.CurrentRun }, ops)
+    for k, v in pairs(out.GameState or {}) do g.GameState[k] = v end
+    for k, v in pairs(out.CurrentRun or {}) do g.CurrentRun[k] = v end
+    return { applied = #ops, refused = {} }
+  end
   return g, game
 end
 
@@ -281,12 +292,11 @@ test("authority: streams while not in the hub, commits the entry state before St
 end)
 
 -- ---- fixed-frame sync check (D069-3, H2.5) ---------------------------------------------
-test("sync check: consistent -> ok; a corrupt personal or world key -> mismatch, reinstall in memory, then consistent", function()
+test("sync check with the uplink (H4): local personal play goes up; a corrupt copy -> mismatch, repaired from the authority", function()
   local g, game = authority()
   env.rom.game = g
   env.config.hubStreamPeriod = 0
   env.config.hubCheckTicks = 10
-  env.config.hubCheckPersonal = "repair" -- the personal repair (H4 makes it the default)
   g.hubRoom, g.CurrentHubRoom = g.HubRoomData.Hub_Main, g.HubRoomData.Hub_Main
   g.GameState.WorldUpgrades = { WorldUpgradeAltRunDoor = true } -- a commutative world key (once): not compared live
   g.GameState.ShrineUpgrades = { EnemyDamageShrineUpgrade = 1 } -- an exclusive world key (the vows)
@@ -303,12 +313,17 @@ test("sync check: consistent -> ok; a corrupt personal or world key -> mismatch,
   local view = { snaps = {} }
   guest.send = function(msg)
     if msg.t == "hubCheck" then game:HubCheck(1, 1, msg, tick * 0.05)
-    elseif msg.t == "hubAck" then game:HubStreamReceipt(1, 1, "hubAck", msg.v, tick * 0.05) end
+    elseif msg.t == "hubAck" then game:HubStreamReceipt(1, 1, "hubAck", msg.v, tick * 0.05)
+    elseif msg.t == "seatDelta" or msg.t == "seatCommit" then game:SeatUplinkMessage(1, msg) end
   end
   local function frame()
     tick = tick + 1
     view.snaps[1] = { tick = tick, room = { name = "Hub_Main", inst = 1, mode = "local" } }
     step(tick * 0.05)
+    -- the authority's receipts reach the guest
+    for _, msg in ipairs(game:TakeSeatMessages(1) or {}) do
+      if msg.t == "seatAck" then SeatUplink.receive(view.uplink, msg) end
+    end
     return HubLocal.frame(guest, view, gg, Gate, gs)
   end
   for _ = 1, 30 do frame() end
@@ -316,41 +331,76 @@ test("sync check: consistent -> ok; a corrupt personal or world key -> mismatch,
   local c = game:HubLocalState().checks[1]
   assert(c and c.checks >= 2, "checked after install and every 10 ticks")
   eq(c.mismatches, 0, "consistent")
-  -- Personal key corrupted on the guest (a wallet value).
-  gg.GameState.Resources.MetaCurrency = 999
+  -- The seat's own local play: personal values change here; they go up before the next check.
+  gg.GameState.Resources.MetaCurrency = 50
+  gg.GameState.TextLinesRecord.HecateLocal01 = true
+  local checksBefore = c.checks
+  for _ = 1, 30 do frame() end
+  eq(g.GameState.Resources.MetaCurrency, 50, "uploaded: the authority's copy of the seat's wallet")
+  eq(g.GameState.TextLinesRecord.HecateLocal01, true, "uploaded: the seat's record")
+  eq(game:SeatUplink(1).v, 1, "one version"); eq(view.uplink.v, 1, "acknowledged")
+  assert(c.checks > checksBefore, "checked after the receipt")
+  eq(c.mismatches, 0, "no mismatch: local play is not a divergence")
+  eq(guest.uploads, 1, "one upload")
+  -- The authority's copy diverges (not through the seat): found, named, repaired from the authority.
+  g.GameState.Resources.MetaCurrency = 999
   for _ = 1, 30 do frame() end
   eq(c.personal, 1, "personal mismatch found once")
   eq(table.concat(c.diff, ","), "P.GameState.Resources", "the differing key is named")
   eq(guest.reinstalls, 1, "reinstalled in memory")
-  eq(gg.GameState.Resources.MetaCurrency, 12, "the authority's value back")
+  eq(gg.GameState.Resources.MetaCurrency, 999, "the authority's value")
   local before = c.mismatches
   for _ = 1, 20 do frame() end
-  eq(c.mismatches, before, "consistent again")
-  -- World key corrupted.
+  eq(c.mismatches, before, "consistent again"); eq(guest.uploads, 1, "a repair is not uploaded back")
+  -- World key corrupted on the guest: the world part is repaired, never uploaded.
   gg.GameState.ShrineUpgrades.EnemyDamageShrineUpgrade = 3
   for _ = 1, 30 do frame() end
   eq(c.world, 1, "world mismatch found once")
   eq(table.concat(c.diff, ","), "W.ShrineUpgrades", "the differing world key is named")
   eq(gg.GameState.ShrineUpgrades.EnemyDamageShrineUpgrade, 1, "the authority's world value back")
+  eq(g.GameState.ShrineUpgrades.EnemyDamageShrineUpgrade, 1, "a world write never goes up as a personal delta")
   eq(guest.reinstalls, 2, "second reinstall")
   local lines = {}
   HubLocal.lines(guest, gg, lines)
   assert(lines[3]:match("^hubCheck checks=%d+ reinstalls=2 "), lines[3])
+  assert(lines[4]:match("^hubUplink uploads=1 ops=%d+ inflight=false "), lines[4])
   local server = game:HubLocalLines()
   assert(server[#server]:match("^hubCheck seat=1 .* personal=1 world=1 "), server[#server])
-  -- Report mode (the default before H4): a personal difference stays local; a
-  -- world difference in the same check is still repaired, and only the world
-  -- part is replaced (live run 7: the personal mismatch hid the world one).
-  env.config.hubCheckPersonal = nil
-  gg.GameState.Resources.MetaCurrency = 50 -- the seat's own local play
+  local uplinkLine = game:SeatUplinkLines()[1]
+  assert(uplinkLine:match("^seatUplink seat=1 v=1 commits=1 "), uplinkLine)
+  -- Report mode: a personal divergence is only reported; a world one in the same
+  -- check is still repaired, and only the world part is replaced (live run 7).
+  env.config.hubCheckPersonal = "report"
+  g.GameState.Resources.MetaCurrency = 7
   gg.GameState.ShrineUpgrades.EnemyDamageShrineUpgrade = 4
   local worldBefore, personalBefore = c.world, c.personal
   for _ = 1, 30 do frame() end
   assert(c.world > worldBefore, "world mismatch counted with a personal one")
   assert(c.personal > personalBefore, "personal mismatch reported")
   eq(gg.GameState.ShrineUpgrades.EnemyDamageShrineUpgrade, 1, "world repaired")
-  eq(gg.GameState.Resources.MetaCurrency, 50, "the seat's local personal value kept")
+  eq(gg.GameState.Resources.MetaCurrency, 999, "report mode: the seat's personal copy kept")
+  env.config.hubCheckPersonal = nil
   env.config.hubCheckTicks = nil
+end)
+
+test("uplink: a resend answer rebuilds the version in flight on the authority's version, once", function()
+  local up, out = SeatUplink.new(), {}
+  local function send(msg) out[#out + 1] = msg end
+  local ops = { { op = "set", path = { "GameState", "Resources", "MetaCurrency" }, value = 5 } }
+  eq(SeatUplink.send(up, ops, send, "hub"), 1, "version 1 on base 0")
+  eq(out[1].t, "seatDelta"); eq(out[#out].t, "seatCommit"); eq(SeatUplink.idle(up), false, "one in flight")
+  SeatUplink.receive(up, Messages.seatAck(4, true, "base_0_is_not_v4")) -- its parts refused
+  SeatUplink.receive(up, Messages.seatAck(4, true, "base_0_is_not_v4")) -- and its commit
+  out = {}
+  eq(SeatUplink.resend(up, send), 5, "rebuilt on 4")
+  eq(out[1].base, 4)
+  SeatUplink.receive(up, Messages.seatAck(4, true, "base_0_is_not_v4")) -- a late answer for the old one
+  eq(SeatUplink.resend(up, send), nil, "already rebuilt on 4: not again")
+  SeatUplink.receive(up, Messages.seatAck(5))
+  eq(up.v, 5); eq(SeatUplink.idle(up), true)
+  -- A resend answer with nothing in flight adopts the authority's version (a reconnect).
+  SeatUplink.receive(up, Messages.seatAck(9, true, "x"))
+  eq(up.v, 9); eq(SeatUplink.idle(up), true)
 end)
 
 -- ---- presence relay (H3, D073 display data) ---------------------------------------------
@@ -423,7 +473,7 @@ test("presence: a local guest sends its position when it changes and draws only 
   eq(st.puppets.byKey["peer:1"], nil, "its puppet removed")
   local lines = {}
   HubLocal.lines(st, g, lines)
-  assert(lines[4]:match("^hubPeers sent=2 "), lines[4])
+  assert(lines[5]:match("^hubPeers sent=2 "), lines[5])
 end)
 
 -- ---- guest gate: local policy -------------------------------------------------------

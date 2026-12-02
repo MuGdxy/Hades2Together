@@ -307,11 +307,10 @@ function Game:HubCheck(seat, conn, msg, now)
     c.diffSeen = c.diffSeen or {}
     for _, k in ipairs(diff) do c.diffSeen[k] = (c.diffSeen[k] or 0) + 1 end
   end
-  -- Until a seat's personal changes go up as deltas (H4), the authority's copy
-  -- of its personal partition is the one it installed: a personal mismatch is
-  -- the seat's own local play (voice lines, its next start point), not a fault.
-  -- It is reported, and repaired only when config.hubCheckPersonal == "repair".
-  local repairPersonal = personalBad and type(config) == "table" and config.hubCheckPersonal == "repair"
+  -- The seat's personal changes go up before its check (H4, the seat uplink),
+  -- so a personal mismatch is a real divergence: repaired from the authority's
+  -- copy like the world part (config.hubCheckPersonal = "report" only reports).
+  local repairPersonal = personalBad and not (type(config) == "table" and config.hubCheckPersonal == "report")
   if part then
     c.mismatches = c.mismatches + 1
     if personalBad then c.personal = c.personal + 1 end

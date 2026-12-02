@@ -786,12 +786,14 @@ function Invoke-TrioAction([string[]]$Words) {
             # Crossroads local mode test commands on a guest (test package, guest-probe.lua hub-test.txt):
             #   trio hub corrupt <1|2> <GameState path> <value>  the guest changes its local GameState in memory
             #                                                   (the sync check must find and repair it, D069-3)
+            #   trio hub get <1|2> <GameState path>             reads the guest's local GameState value
             #   trio hub teleport <1|2> <x> <y>                 the guest's local hero (its position is local, D068)
             #   trio hub switch <1|2> <map>                     the guest's local retail hub door to <map>
-            $usage = 'Use trio hub corrupt <1|2> <GameState path> <number|true|false|nil> | hub teleport <1|2> <x> <y> | hub switch <1|2> <map>.'
+            $usage = 'Use trio hub corrupt <1|2> <GameState path> <number|true|false|nil> | hub get <1|2> <GameState path> | hub teleport <1|2> <x> <y> | hub switch <1|2> <map>.'
             if ($Words.Count -lt 4 -or $Words[2] -cnotin '1', '2') { throw $usage }
             switch -CaseSensitive ($Words[1]) {
                 'corrupt' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_.]{1,120}\z' -or $Words[4] -cnotmatch '\A(-?[0-9.]+|true|false|nil)\z') { throw $usage } }
+                'get' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_.]{1,120}\z') { throw $usage } }
                 'teleport' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A-?[0-9.]+\z' -or $Words[4] -cnotmatch '\A-?[0-9.]+\z') { throw $usage } }
                 'switch' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
                 default { throw $usage }
@@ -803,7 +805,7 @@ function Invoke-TrioAction([string[]]$Words) {
             while ([DateTime]::UtcNow -lt $deadline) {
                 $reply = Read-DualText "$profile\hub-test-reply.txt"
                 if ($reply -and $reply.StartsWith("$id ")) {
-                    if ($reply -cmatch "\A$id err ") { throw "trio hub corrupt: $reply" }
+                    if ($reply -cmatch "\A$id err ") { throw "trio hub $($Words[1]): $reply" }
                     return [ordered]@{ seat = [int]$Words[2]; reply = $reply }
                 }
                 Start-Sleep -Milliseconds 50

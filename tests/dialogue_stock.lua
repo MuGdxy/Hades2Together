@@ -207,15 +207,15 @@ local TalkLocal = env.import("client/talk_local.lua")
 
 -- The guest's end of a private dialogue (client/talk_local.lua's messages) into the authority.
 local function guestEnds(seat, id, ops)
-  local p = game:TalkPersonal(seat)
+  local p = game:SeatUplink(seat)
   local base = p.v
   local v = base
   if #ops > 0 then
     v = base + 1
     for _, part in ipairs(SeatState.chunk(ops, { version = v, base = base })) do
-      assert(game:TalkLocalMessage(seat, Messages.seatDelta(part.v, part.base, part.i, part.n, part.ops)))
+      assert(game:SeatUplinkMessage(seat, Messages.seatDelta(part.v, part.base, part.i, part.n, part.ops)))
     end
-    assert(game:TalkLocalMessage(seat, Messages.seatCommit(v, base, SeatState.digest(ops))))
+    assert(game:SeatUplinkMessage(seat, Messages.seatCommit(v, base, SeatState.digest(ops))))
   end
   return game:TalkLocalMessage(seat, Messages.talkDone(id, v, true))
 end

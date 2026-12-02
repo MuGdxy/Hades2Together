@@ -60,6 +60,8 @@ function Menu.publish(control, game, state)
       for _, line in ipairs(game:ExitVoteLines()) do report:write(line .. "\n") end
       -- The Crossroads local mode (D068).
       for _, line in ipairs(game:HubLocalLines()) do report:write(line .. "\n") end
+      -- Each seat's personal state changes from its guest (H4).
+      for _, line in ipairs(game:SeatUplinkLines()) do report:write(line .. "\n") end
       -- Dialogue and its choice vote (D056/D057).
       for _, line in ipairs(game:TalkLines()) do report:write(line .. "\n") end
     end

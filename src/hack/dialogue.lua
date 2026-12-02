@@ -291,40 +291,13 @@ function Game:TalkGatherReasons(npc)
   return reasons
 end
 
--- Personal state of a seat (perseat; D058-4, D068-1): perseat's
--- hack/seat_personal.lua keeps one partition per player and swaps it with the
--- seat context. A local dialogue's records are written into the seat's
--- partition through its one write entry Game:SeatPersonalApply (world paths
--- refused and counted there too); the version the guest builds on is counted here.
-function Game:TalkPersonal(seat)
-  self.talkPersonal = self.talkPersonal or {}
-  local p = self.talkPersonal[seat]
-  if not p then
-    p = { v = 0, parts = {}, applied = 0, rejected = 0, resends = 0 }
-    self.talkPersonal[seat] = p
-  end
-  return p
-end
-
+-- A local dialogue's records reach the seat's partition through the seat's
+-- one uplink (hack/seat_uplink.lua: version, parts, perseat's write entry
+-- Game:SeatPersonalApply); shared dialogue records are written here with it.
 -- Returns { applied, refused, version, digest } or nil and why (perseat).
 function Game:TalkPersonalApply(seat, ops)
   if type(self.SeatPersonalApply) ~= "function" then return nil, "no per-seat partitions (perseat)" end
   return self:SeatPersonalApply(seat, ops)
-end
-
--- Messages to one seat's guest (taken by the server every step).
-function Game:TalkSend(seat, msg)
-  self.talkOut = self.talkOut or {}
-  self.talkOut[seat] = self.talkOut[seat] or {}
-  local out = self.talkOut[seat]
-  out[#out + 1] = msg
-end
-
-function Game:TakeSeatMessages(seat)
-  local out = self.talkOut and self.talkOut[seat]
-  if not out or #out == 0 then return nil end
-  self.talkOut[seat] = {}
-  return out
 end
 
 -- D066 ledger of team events: who was online, what it wrote. A seat offline
@@ -480,8 +453,8 @@ function Game:TalkRemote(seat, source, textLines, args)
     hero.UntargetableFlags.PlayTextLines = true
     onSeat(g.SetPlayerInvulnerable, "PlayTextLines")
   end
-  self:TalkSend(seat, Messages.talkLocal(call.id, lines, source.ObjectId, name(source.Name), name(source.H2TVariant),
-    self:TalkPersonal(seat).v))
+  self:SeatSend(seat, Messages.talkLocal(call.id, lines, source.ObjectId, name(source.Name), name(source.H2TVariant),
+    self:SeatUplink(seat).v))
   while call.state == "open" do
     if type(g.waitUntil) == "function" then g.waitUntil(call.event) else break end
   end
@@ -589,63 +562,12 @@ function Game:TalkEffect(seat, msg)
   return ok and "ran" or nil, ok and nil or (msg.fn .. " failed")
 end
 
--- seatDelta / seatCommit / talkDone from `seat`'s guest.
+-- talkEffect / talkDone from `seat`'s guest (its records come through the
+-- seat uplink, hack/seat_uplink.lua).
 function Game:TalkLocalMessage(seat, msg)
   local t = self:TalkState()
-  local p = self:TalkPersonal(seat)
+  local p = self:SeatUplink(seat)
   if msg.t == "talkEffect" then return self:TalkEffect(seat, msg) end
-  if msg.t == "seatDelta" then
-    if msg.base ~= p.v then
-      p.resends = p.resends + 1
-      self:TalkSend(seat, Messages.seatAck(p.v, true, "base_" .. msg.base .. "_is_not_v" .. p.v))
-      return nil, "base " .. msg.base .. " is not the seat's version " .. p.v
-    end
-    p.parts[msg.v] = p.parts[msg.v] or {}
-    p.parts[msg.v][#p.parts[msg.v] + 1] = msg
-    return "part"
-  end
-  if msg.t == "seatCommit" then
-    local parts = p.parts[msg.v]
-    p.parts[msg.v] = nil
-    local ops, why
-    if msg.base ~= p.v then why = "base " .. msg.base .. " is not the seat's version " .. p.v
-    else ops, why = SeatState.assemble(parts or {}) end
-    -- Transfer check: the digest of the ops (the state digest once hub's mirror gives the guest the authority's copy).
-    if ops and SeatState.digest(ops) ~= msg.digest then ops, why = nil, "digest mismatch" end
-    if not ops then
-      p.resends = p.resends + 1
-      self:TalkSend(seat, Messages.seatAck(p.v, true, (tostring(why):gsub("[^%w_]", "_"))))
-      return nil, why
-    end
-    -- Only the seat's own partition: a world path is refused and counted (D070: world writes are requests).
-    local accepted = {}
-    for _, op in ipairs(ops) do
-      local part = SeatState.classify(op.path[1] .. "." .. tostring(op.path[2]), op.path[3])
-      if part == "personal" then accepted[#accepted + 1] = op
-      else p.rejected = p.rejected + 1; p.lastRejected = table.concat(op.path, ".", 1, #op.path) end
-    end
-    local result, why = self:TalkPersonalApply(seat, accepted)
-    if result then
-      p.applied = p.applied + (result.applied or 0)
-      -- perseat lists the refused paths with their reason.
-      local refused = type(result.refused) == "table" and result.refused or {}
-      p.rejected = p.rejected + #refused
-      if refused[1] then p.lastRejected = tostring(refused[#refused]):gsub("%s", "_") end
-      p.digest, p.error = result.digest, nil
-    else
-      -- The partition did not take them (seat context off): refused, counted and reported.
-      p.rejected = p.rejected + #accepted
-      p.error = tostring(why)
-    end
-    p.v = msg.v
-    p.lastOps = {}
-    for i, op in ipairs(accepted) do
-      if i > 6 then break end
-      p.lastOps[#p.lastOps + 1] = op.op .. ":" .. table.concat(op.path, ".", 1, #op.path)
-    end
-    self:TalkSend(seat, Messages.seatAck(p.v))
-    return "applied"
-  end
   if msg.t == "talkDone" then
     local call = Dialogue.localCall(t, msg.id)
     if not call or call.seat ~= seat or call.state ~= "open" then return nil, "no open dialogue " .. tostring(msg.id) end
@@ -954,16 +876,6 @@ function Game:TalkLines()
       #event.absent > 0 and table.concat(event.absent, ",") or "none",
       event.records and #event.records > 0 and table.concat(event.records, "|") or "none",
       #event.perSeat > 0 and table.concat(event.perSeat, "|") or "none", #applied > 0 and table.concat(applied, ",") or "none")
-  end
-  local seats = {}
-  for seat in pairs(self.talkPersonal or {}) do seats[#seats + 1] = seat end
-  table.sort(seats)
-  for _, seat in ipairs(seats) do
-    local p = self.talkPersonal[seat]
-    lines[#lines + 1] = ("talkPersonal seat=%d v=%d applied=%d rejected=%d resends=%d digest=%s error=%s last=%s rejectedLast=%s"):format(
-      seat, p.v, p.applied, p.rejected, p.resends, tostring(p.digest or "none"),
-      p.error and p.error:gsub("%s", "_") or "none",
-      p.lastOps and #p.lastOps > 0 and table.concat(p.lastOps, ",") or "none", tostring(p.lastRejected or "none"))
   end
   -- D068-1: each seat's own record of the private lines that ended (perseat partitions).
   local ctx = self:SeatContext()

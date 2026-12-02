@@ -217,7 +217,7 @@ test("protocol: talk, room.dlg, D075 local messages, the send whitelist", functi
   eq(Messages.validSeatCommit(Messages.seatCommit(1, 0, "0123abcd0123abcd")), true)
   eq(Messages.validSeatCommit(Messages.seatCommit(1, 0, "not hex")), false)
   eq(Messages.validSeatAck(Messages.seatAck(4, true, "base_0_is_not_v4")), true)
-  eq(Connection.SEND.talk, "choice"); eq(Connection.SEND.seatDelta, "dialogue"); eq(Connection.SEND.talkDone, "dialogue")
+  eq(Connection.SEND.talk, "choice"); eq(Connection.SEND.seatDelta, "uplink"); eq(Connection.SEND.talkDone, "dialogue")
   eq(Connection.SEND.talkLocal, nil, "the guest never sends talkLocal")
 end)
 
@@ -621,8 +621,8 @@ test("D075 local: seat 2's private dialogue is handed to its guest; the authorit
   eq(game.talk.open[2], nil); eq(Dialogue.localCall(game.talk, msg.id).state, "done")
   eq(in2.snap.hud[2].blk, nil, "unblocked")
   local row
-  for _, l in ipairs(game:TalkLines()) do if l:find("^talkPersonal seat=2") then row = l end end
-  eq(row:find("talkPersonal seat=2 v=1 applied=2 rejected=0 resends=0", 1, true) ~= nil, true, row)
+  for _, l in ipairs(game:SeatUplinkLines()) do if l:find("^seatUplink seat=2") then row = l end end
+  eq(row:find("seatUplink seat=2 v=1 commits=1 applied=2 rejected=0 resends=0", 1, true) ~= nil, true, row)
   restore()
 end)
 
@@ -642,7 +642,7 @@ test("D075 local: two seats talk at once, each with its own call; records reach 
   guestEnds(p2, b.id, 0, recordOps("TestTalk01"))
   frames60(server, api, game, 3)
   eq(game.talk.open[2], nil); eq(g.afterUse, 2)
-  eq(game:TalkPersonal(1).v, 1); eq(game:TalkPersonal(2).v, 1)
+  eq(game:SeatUplink(1).v, 1); eq(game:SeatUplink(2).v, 1)
 end)
 
 test("D075 local: personal records only; a world path is refused and counted; a wrong base is sent back", function()
@@ -664,7 +664,7 @@ test("D075 local: personal records only; a world path is refused and counted; a 
   frames60(server, api, game, 3)
   eq(g.GameState.TextLinesRecord.TestTalk01, true)
   eq(g.GameState.Flags, nil, "a world write is a request, not a personal delta")
-  eq(game:TalkPersonal(2).rejected, 2); eq(g.MapState.TestKey, nil, "a non-partition root is refused too")
+  eq(game:SeatUplink(2).rejected, 2); eq(g.MapState.TestKey, nil, "a non-partition root is refused too")
   -- A done for records never committed is refused.
   local SeatState = env.import("gameplay/seat_state.lua")
   eq(SeatState.classify("GameState.TextLinesRecord", "TestTalk01"), "personal")
@@ -1110,18 +1110,23 @@ test("D075 guest: a private dialogue plays with the stock narrative here; A effe
   eq(commit.digest, SeatState.digest(delta.ops)); eq(done.v, 5); eq(done.played, true)
   eq(gate.talkTask, nil, "the gate closed again")
   eq(gg.PlayTextLines({ ObjectId = 1 }, { Name = "Y" }), nil); eq(gate.rejected.PlayTextLines, 2)
-  TalkLocal.receive(st, Messages.seatAck(5))
-  eq(st.v, 5)
-  local lines = {}
-  TalkLocal.lines(st, lines)
-  eq(lines[1]:find("talkLocalView v=5 acked=5 playing=false id=3 name=TestDrop01 npc=500 speaker=4242 state=sent played=true ops=2 commitV=5", 1, true) ~= nil,
-    true, lines[1])
-  eq(lines[1]:find("effects=NPCRewardDrop:A:sent,IcarusBenefitChoice:menu:refused", 1, true) ~= nil, true, lines[1])
-  -- The authority asks for a resend on its version.
+  -- The authority asks for a resend on its version (the seat's one uplink, client/seat_uplink.lua).
   TalkLocal.receive(st, Messages.seatAck(2, true, "base_4_is_not_v2"))
   out = {}
   TalkLocal.frame(st, gg, send, Gate, gate, puppets)
   eq(out[1].base, 2); eq(out[#out].t, "talkDone"); eq(out[#out].v, 3)
+  -- The same version's second resend answer (its commit) is not sent again.
+  TalkLocal.receive(st, Messages.seatAck(2, true, "base_4_is_not_v2"))
+  out = {}
+  TalkLocal.frame(st, gg, send, Gate, gate, puppets)
+  eq(#out, 0, "rebuilt once")
+  TalkLocal.receive(st, Messages.seatAck(3))
+  eq(st.uplink.v, 3); eq(st.uplink.inflight, nil)
+  local lines = {}
+  TalkLocal.lines(st, lines)
+  eq(lines[1]:find("talkLocalView v=3 acked=3 playing=false id=3 name=TestDrop01 npc=500 speaker=4242 state=sent played=true ops=2 commitV=3", 1, true) ~= nil,
+    true, lines[1])
+  eq(lines[1]:find("effects=NPCRewardDrop:A:sent,IcarusBenefitChoice:menu:refused", 1, true) ~= nil, true, lines[1])
   Gate.uninstall(gate, gg)
 end)
 

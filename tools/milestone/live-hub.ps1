@@ -202,7 +202,7 @@ Section 'h25' {
     # The authority decides the hub load's random world values before the entry commit
     # (NextBiomeStateName, hack/hub_mode.lua ENTRY_DECISIONS), so the world part must be
     # consistent from the first check: no world repair at all. Personal differences are
-    # this seat's own local play (voice lines, its next start point): reported, repaired with H4.
+    # this seat's own local play (voice lines, its next start point): it goes up before each check (H4).
     $c1 = WaitCheck 1 { param($c) $c.checks -ge 4 } 60
     $c2 = WaitCheck 2 { param($c) $c.checks -ge 4 } 60
     $w1, $w2 = $c1.world, $c2.world
@@ -210,15 +210,25 @@ Section 'h25' {
     $c2b = WaitCheck 2 { param($c) $c.checks -ge $c2.checks + 2 } 30
     $decided = Field (StatusLine 'server' 'status.txt' 'hubLocal ') 'lastDecided'
     $ok = @((Check ($w1 -eq 0 -and $w2 -eq 0) "H2.5a no world repair after the install (seat 1 world=$w1, seat 2 world=$w2; authority decided=$decided)"),
-        (Check ($c1b.world -eq 0 -and $c2b.world -eq 0) "H2.5a the world part stays consistent ($($c1b.serverLine); $($c2b.serverLine))"))
+        (Check ($c1b.world -eq 0 -and $c2b.world -eq 0) "H2.5a the world part stays consistent ($($c1b.serverLine); $($c2b.serverLine))"),
+        (Check ($c1b.personal -eq 0 -and $c2b.personal -eq 0) "H2.5a the personal part is consistent: local play went up first (H4)"))
     Row 'H2.5a 检验一致（世界）' '两访客本地 Hub_Main（刚装入）' '固定帧检验（每 100 tick 与装入后各一次）' ("席1 检验 $($c1b.checks) 次、世界修复 $($c1b.world) 次；席2 检验 $($c2b.checks) 次、世界修复 $($c2b.world) 次（权威装入前决定的随机世界值 $decided）；个人分区差异（本席本地游玩，H4 上传后修复）：席1 $(Field $c1b.serverLine 'diffSeen')；席2 $(Field $c2b.serverLine 'diffSeen')") (@($ok) -notcontains $false)
 
-    Note "## H2.5b personal corruption on seat 1: detected and named (repaired once H4 uploads personal changes)"
-    $b1 = CheckState 1
-    $r = Trio @('hub', 'corrupt', '1', 'Resources.MetaCurrency', '999')
-    $c1 = WaitCheck 1 { param($c) (Field $c.serverLine 'diff') -cmatch 'P\.GameState\.Resources' } 30
-    $ok = @((Check ((Field $c1.serverLine 'diff') -cmatch 'P\.GameState\.Resources') "H2.5b seat 1 check names P.GameState.Resources ($($c1.serverLine))"))
-    Row 'H2.5b 个人分区注入（检出）' "两访客本地 Hub_Main；trio hub corrupt 1 Resources.MetaCurrency 999（$($r.reply)）" '下一次固定帧检验' ("席1 检验读回差异键 $(Field $c1.serverLine 'diff')（个人分区按设计在 H4 增量上传后才修复）") (@($ok) -notcontains $false)
+    Note "## H2.5b the authority's copy of seat 1's partition diverges: detected, named, repaired from the authority"
+    # The seat's own writes go up before its check (H4), so a divergence is made on the
+    # authority's side: perseat's partition-aware state set writes seat 1's partition only.
+    $b1, $b2 = (CheckState 1), (CheckState 2)
+    $r = Trio @('state', 'set', '--seat', '1', 'GameState.Resources.MetaCurrency=1')
+    $c1 = WaitCheck 1 { param($c) $c.personal -gt $b1.personal -and $c.reinstalls -gt $b1.reinstalls } 30
+    $after = WaitCheck 1 { param($c) $c.checks -ge $c1.checks + 1 } 30
+    $c2 = CheckState 2
+    $g1 = Trio @('hub', 'get', '1', 'Resources.MetaCurrency')
+    $ok = @((Check ((Field $c1.serverLine 'diff') -cmatch 'P\.GameState\.Resources' -and $c1.personal -eq $b1.personal + 1) "H2.5b seat 1 check names P.GameState.Resources once ($($c1.serverLine))"),
+        (Check ($c1.reinstalls -eq $b1.reinstalls + 1) "H2.5b seat 1 personal part reinstalled ($($c1.guestLine))"),
+        (Check ("$($g1.reply)" -cmatch 'value=1\b') "H2.5b guest 1 holds the authority's value ($($g1.reply))"),
+        (Check ($after.personal -eq $c1.personal) "H2.5b seat 1 consistent at the next check ($($after.serverLine))"),
+        (Check ($c2.personal -eq $b2.personal -and $c2.reinstalls -eq $b2.reinstalls) "H2.5b seat 2 untouched ($($c2.serverLine))"))
+    Row 'H2.5b 权威端个人分区不一致' "两访客本地 Hub_Main；trio state set --seat 1 GameState.Resources.MetaCurrency=1（只改权威保存的席1 分区）" '下一次固定帧检验' ("席1 差异键 $(Field $c1.serverLine 'diff')、个人修复 $($b1.reinstalls)->$($c1.reinstalls)、访客读回 $($g1.reply)、下一次检验一致；席2 不受影响") (@($ok) -notcontains $false)
 
     Note "## H2.5c world corruption on seat 2"
     $b1, $b2 = (CheckState 1), (CheckState 2)
@@ -248,6 +258,42 @@ function ServerPos([int]$Seat) {
     $line = ServerLine 'hubPositions'
     if ($line -cmatch "(?:\A| )$Seat`:(\w+):(-?\d+),(-?\d+)") { return [ordered]@{ map = $Matches[1]; x = [int]$Matches[2]; y = [int]$Matches[3]; line = $line } }
     return [ordered]@{ map = $null; line = $line }
+}
+
+# ---- H4: personal changes go up (the seat uplink; docs/research/hub-local.md §3, §6 H4) ----
+function UplinkLine([int]$Seat) { return StatusLine 'server' 'status.txt' "seatUplink seat=$Seat " }
+function SeatValue([int]$Seat, [string]$Path) {
+    $r = Trio @('state', 'get', '--seat', "$Seat", $Path)
+    return "$($r.values.$Path)"
+}
+Section 'h4' {
+    Note "## H4 pre-state: both guests local in Hub_Main (reset new Hub_Main --preset P1-pre --night F_Combat05)"
+    $null = Trio @('reset', 'new', 'Hub_Main', '--preset', 'P1-pre', '--night', 'F_Combat05')
+    $null = Trio @('wait', 'guests=Hub_Main', '--timeout', '60')
+    $c1 = WaitCheck 1 { param($c) $c.checks -ge 3 } 60
+    $c2 = WaitCheck 2 { param($c) $c.checks -ge 3 } 60
+
+    Note "## H4a the stock hub load's own personal writes (voice lines, start point) went up"
+    $u1, $u2 = (UplinkLine 1), (UplinkLine 2)
+    $ok = @((Check ([int](Field $u1 'commits') -ge 1 -and [int](Field $u1 'rejected') -eq 0) "H4a seat 1 uploaded ($u1)"),
+        (Check ([int](Field $u2 'commits') -ge 1 -and [int](Field $u2 'rejected') -eq 0) "H4a seat 2 uploaded ($u2)"),
+        (Check ($c1.personal -eq 0 -and $c2.personal -eq 0) "H4a no personal mismatch in any check ($($c1.serverLine); $($c2.serverLine))"))
+    Row 'H4a 本地载入的个人写入上传' '两访客刚装入本地 Hub_Main' '原版 Hub 载入（回营演出的语音记录、出生点）在各自进程里写个人分区' ("席1 $(Field $u1 'commits') 个版本、写入 $(Field $u1 'applied') 项、拒收 $(Field $u1 'rejected')；席2 $(Field $u2 'commits') 个版本、写入 $(Field $u2 'applied') 项；两席检验个人不一致 $($c1.personal)/$($c2.personal)（第 10 轮未上传时每席 5 次）") (@($ok) -notcontains $false)
+
+    Note "## H4b a local personal write on seat 1 reaches only seat 1's partition on the authority"
+    $before1, $before2 = (SeatValue 1 'GameState.Resources.MetaCurrency'), (SeatValue 2 'GameState.Resources.MetaCurrency')
+    $b1 = CheckState 1
+    $commits = [int](Field (UplinkLine 1) 'commits')
+    $r = Trio @('hub', 'corrupt', '1', 'Resources.MetaCurrency', '77')
+    $until = [DateTime]::UtcNow.AddSeconds(30)
+    do { $u1 = UplinkLine 1; if ([int](Field $u1 'commits') -gt $commits) { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    $after1, $after2 = (SeatValue 1 'GameState.Resources.MetaCurrency'), (SeatValue 2 'GameState.Resources.MetaCurrency')
+    $c1 = WaitCheck 1 { param($c) $c.checks -ge $b1.checks + 1 } 30
+    $ok = @((Check ([int](Field $u1 'commits') -eq $commits + 1) "H4b seat 1 one more version ($u1)"),
+        (Check ($after1 -ceq '77') "H4b authority: seat 1's MetaCurrency $before1 -> $after1"),
+        (Check ($after2 -ceq $before2) "H4b authority: seat 2's MetaCurrency unchanged ($before2 -> $after2)"),
+        (Check ($c1.personal -eq $b1.personal) "H4b seat 1's next check: no personal mismatch ($($c1.serverLine))"))
+    Row 'H4b 本地个人写入上传' "两访客本地 Hub_Main；席1 本地写 Resources.MetaCurrency=77（trio hub corrupt，代替一次本地购买）（$($r.reply)）" '下一个检验时隙先上传增量、等回执再检验' ("权威席1 MetaCurrency $before1 -> $after1、席2 $before2 -> $after2；$u1；席1 下一次检验个人一致") (@($ok) -notcontains $false)
 }
 
 # ---- H3: presence relay (docs/research/hub-local.md §3, §6 H3; D073 display data) ----

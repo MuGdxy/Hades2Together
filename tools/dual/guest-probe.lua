@@ -304,6 +304,7 @@ end
 -- The Crossroads sync check injection (test-only, D069-3, docs/research/hub-local.md
 -- §3.1): `trio hub corrupt <seat> <path> <value>` writes hub-test.txt:
 --   <id> corrupt <GameState path a.b> <value: number | true | false | nil>
+--   <id> get <GameState path a.b>   (reads it: reply value=...)
 -- The step writes the value into this guest's local GameState (in memory) and
 -- hub-test-reply.txt: <id> ok|err path=... before=... after=...
 do
@@ -346,6 +347,12 @@ do
         end
       end
       return reply("err no hub door to " .. map)
+    end
+    local getPath = line:match("^%d+ get ([%w_%.]+)$")
+    if getPath then
+      local t = g.GameState
+      for k in getPath:gmatch("[^%.]+") do t = type(t) == "table" and t[k] or nil end
+      return reply(("ok path=%s value=%s"):format(getPath, type(t) == "table" and "table" or tostring(t)))
     end
     local _, path, text = line:match("^(%d+) corrupt ([%w_%.]+) (%S+)$")
     if not path then return reply("err usage") end
