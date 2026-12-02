@@ -1,13 +1,6 @@
 # 房间通行与原版奖励
 
-房间验证沿用一个零席的权威和四个独立客户端。从仓库根目录运行：
-
-```powershell
-lua tests/run.lua
-python tests/net_smoke.py --lua lua --stock-room
-```
-
-使用自带 LuaSocket 的 MiKTeX 时，也可以运行 `texlua tests/run.lua` 和 `python tests/net_smoke.py --lua texlua --stock-room`。依赖及原传输测试见 [五进程 TCP 验证](network.md)。加上 `--stock-room` 后，夹具用现有 Fake 引擎证明四席各自提交输入，随后观察敌人血量、奖励状态、已解锁和已可用的门、离开旧房及进入同名的新房实例。四个客户端看到相同权威 tick 和四份已消耗凭据。伤害、奖励状态及房间转换来自显式测试夹具。
+房间与奖励的离线验证在 `python tests/all.py`：`tests/reward_cli.lua`（任意神祇的 reward list/take/choose）、`tests/read_actors.lua`（房间投影、出口、奖励与每席认领）、`tests/seat_hero.lua`（访客席原版抽取与授予）。旧的五进程 `--stock-room` 夹具随假世界删除（D060-1）。
 
 ## 已确认的原版入口
 
@@ -38,7 +31,7 @@ python tests/net_smoke.py --lua lua --stock-room
 
 `Game:ReadActors()` 在原版 `OnAnyLoad` 通知的名称、房间表、`SessionState.MapLoads` 及 `SessionMapState` 一致，且原版已完成延后物件初始化时附带房间数据。对应原版顺序见 `RoomLogic.lua:126–175, 180–236, 295–359`。装载确认前省略房间作用域。同一地图的不同进图使用不同编号；同一进图中的主遭遇以原版遭遇表保持身份。Lua 热更新沿用同一游戏实例及已登记的加载回调。门来自 `MapState.OfferedExitDoors`，通过原版 `IdExists` 核对对象；读取不到门时省略 `exits`。
 
-关闭覆盖层且禁用存档的 `F_Combat01` 实机验证中，四个 localhost 观察端收到同一份房间、`FIntroFight` 和锁定的原版门 `560570`，热更新和重连后房间及遭遇编号不变。该次遭遇仍在进行。真实关卡完成、可用门的使用及原版奖励领取仍需验证。同名地图重访、装载窗口及不同遭遇的编号由 `texlua tests/read_actors.lua` 的夹具覆盖，只读传输用 `texlua tests/observer.lua` 检查。运行实机观察端见 [观察模式](network.md#实机只读观察模式)。
+关闭覆盖层且禁用存档的 `F_Combat01` 实机验证中，四个 localhost 观察端（只读观察模式，已在 D060-1 删除）收到同一份房间、`FIntroFight` 和锁定的原版门 `560570`，热更新和重连后房间及遭遇编号不变。该次遭遇仍在进行。真实关卡完成、可用门的使用及原版奖励领取仍需验证。同名地图重访、装载窗口及不同遭遇的编号由 `texlua tests/read_actors.lua` 的夹具覆盖，只读传输用 `texlua tests/observer.lua` 检查。运行实机观察端见 [观察模式](network.md#实机只读观察模式)。
 
 ### 已生成的原版奖励
 
@@ -106,7 +99,7 @@ Hell2Modding 1.0.125 将游戏全局表暴露为 `rom.game`，并向插件提供
 
 ### 访客祝福的伤害倍率（席位作用域）
 
-原版 `AddTraitData(unit, ...)` 把特质的 `AddOutgoingDamageModifiers`/`AddIncomingDamageModifiers` 放在该 Unit 自己的表上（`TraitLogic.lua:958–990`）。只看数据的条目（如 `ValidWeaponMultiplier`）对访客本来就按其 Unit 计算；依赖 `attacker/victim == CurrentRun.Hero`、`HeroHasTrait` 或 `GetTotalHeroTraitValue` 的条目以前对访客不成立。权威端的席位作用域（`hack/seat_scope.lua`，见 `docs/four-player-run.md` “席位伤害一致”）让原版 `CalculateDamageMultipliers` 在访客席参与的命中里以该席英雄为 `CurrentRun.Hero`，这些条目从此读该席自己的特质。`CalculateDamageMultipliers` 之外的祝福效果（`OnEnemyDamagedAction`、暴击/幸运、武器属性改写、法力、受击分支）仍只认主英雄，另立任务；上文“不得切换当前英雄”指奖励授予与选择，席位作用域只在一次同步的倍率计算内切换并无条件恢复。
+原版 `AddTraitData(unit, ...)` 把特质的 `AddOutgoingDamageModifiers`/`AddIncomingDamageModifiers` 放在该 Unit 自己的表上（`TraitLogic.lua:958–990`）。只看数据的条目（如 `ValidWeaponMultiplier`）对访客本来就按其 Unit 计算；依赖 `attacker/victim == CurrentRun.Hero`、`HeroHasTrait` 或 `GetTotalHeroTraitValue` 的条目以前对访客不成立。权威端的席位作用域（`hack/seat_scope.lua`，见 `tests/stock_seat_damage.lua`）让原版 `CalculateDamageMultipliers` 在访客席参与的命中里以该席英雄为 `CurrentRun.Hero`，这些条目从此读该席自己的特质。`CalculateDamageMultipliers` 之外的祝福效果（`OnEnemyDamagedAction`、暴击/幸运、武器属性改写、法力、受击分支）仍只认主英雄，另立任务；上文“不得切换当前英雄”指奖励授予与选择，席位作用域只在一次同步的倍率计算内切换并无条件恢复。
 
 ## 十字路口命运清单
 

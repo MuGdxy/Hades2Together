@@ -2,7 +2,7 @@
 
 访客窗口只呈现权威世界：本地原版房间被“默认拒绝”门禁挡住，权威的 snap2/ev2（`docs/research/guest-render.md` §9）由木偶呈现。本席角色就是本地原版英雄（不冻结、无敌），由它做本席预测（见“本席预测”）。
 
-启用：play 客户端的 `config.guestView = true`（`config.lua` 默认没有此项，即关闭；`tools/dual/prepare.ps1 -GuestView` 在访客副本中设置）。
+每个 play 客户端都是访客视图（R1；D060-1 删除了非视图 play 与 `config.guestView` 开关）。
 
 ## 模块
 
@@ -110,7 +110,7 @@
 - 显示名取自访客收到的 v1 `snap.heroes`，按 playerId 对应 snap2 的 `ent.s`。读不到名字就不挂，不猜。
 - 名牌随木偶走：木偶销毁时一起销毁；改名时替换；`room.inst` 变化时随木偶重建；换图后连同木偶的 id 一起遗忘（场景卸载已销毁它们）。
 - 读回：英雄的 `puppet` 行和 `ownHero` 行带 `labelId`、`labelAttachedTo`、`labelText`（URL 编码）、`labelKind`（label/arrow）、`labelExists`，以及引擎读回的 `labelDx/labelDy`（标签相对目标 Thing 的位置）。
-- `view check` 断言：trace 里有 v1 snap 显示名时，每个在场英雄（含本席）都恰有一个标签挂在对应 Thing 上，文字等于显示名，且标签 Thing 不共用。
+- `view check` 断言：trace 的 snap2 带 `names` 时，每个在场英雄（含本席）都恰有一个标签挂在对应 Thing 上，文字等于显示名，且标签 Thing 不共用。
 
 ### 本席对齐
 
@@ -199,7 +199,7 @@ D040 复审修复 R2：就绪标记按房间实例记录。`Gate.follow` 每次�
 
 ## 访客隔离不变量（D040）
 
-访客为做本席预测必须运行原版本地英雄，原版在开火、图鉴等路径上会写内存中的 GameState。D040 起验收只看四条不变量；内存 GameState 的本地变化由 `gateHash` 报告，不判失败。
+访客为做本席预测必须运行原版本地英雄，原版在开火、图鉴等路径上会写内存中的 GameState。D040 起验收只看四条不变量；内存 GameState 的本地变化不判失败，也不再计算哈希（purge-1 删除了 `gateHash` 诊断）。
 
 1. **零持久化。** 找法：扫描 Content/Scripts 全部 479 个脚本，收集脚本定义的函数名（4338 个），再列出所有未被定义、也不是 Lua 标准库的调用（大小写都算，共 320 个引擎名），按关键词逐个分类。脚本自己从不写文件，写盘只经过以下入口；Lua 中没有退出时或设置菜单的保存处理（设置菜单在引擎里）。`Gate.PERSIST` 全部拒绝并计数（`gatePersist ... total=`）：
    - `RequestSave`（RunLogic.lua:2717，9 处 Lua 保存请求都经过它）、`SaveCheckpoint`（引擎，2722）；
@@ -228,7 +228,7 @@ D040 复审修复 R2：就绪标记按房间实例记录。`Gate.follow` 每次�
 轨迹文件：头一行 `H2T-TRACE 2 <seat> <起始tick> <maxPlayers>`，随后每条 = 4 字节大端毫秒时间戳 + 原 TCP 帧（4 字节大端长度 + Codec 字节）。不含 welcome。
 
 ```powershell
-.\tools\h2t.ps1 dual prepare <Setup.exe> guestview   # 访客副本 guestView=true + view-probe；从安全房 F_Reprieve01 启动
+.\tools\h2t.ps1 dual prepare <Setup.exe> guestview   # 访客副本带 view-probe（每个 play 都是访客视图）；从安全房 F_Reprieve01 启动
 .\tools\h2t.ps1 dual start guest       # 只启动访客；snap2 的房间与本地不同时，访客在门禁下用原版 LoadMap 跟过去
 .\tools\h2t.ps1 dual start             # 权威 + 访客；dual enter <map> 让权威换房，访客自动跟随
 .\tools\h2t.ps1 view synth <out|目录> --origin X,Y --door-id N [--scenario main|static|clips]

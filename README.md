@@ -4,19 +4,21 @@
 
 ## 现状
 
-一个权威 Hades II 进程里的四个原生席位，已能各自接收输入、移动、攻击、领取各自的祝福、换房重新绑定、倒地后同夜 1 HP 复活、全灭返营。见 [四人实机流程](docs/four-player-run.md)。访客目前是 CLI 终端：`input <x> <y> [动作]`、`boon ...` 经 TCP 27780 连接。`play` 客户端只发送输入，并在本地世界里给同伴画名牌、给自己画金色箭头，不呈现权威世界。
+一台不坐人的权威进程（`serve`）运行唯一的原版世界；每个玩家是一个访客进程（`play`），用自己的窗口看权威世界（木偶 + 本席预测），只向权威发输入、进房就绪和跨图投票。进房屏障（D036）、跨图投票（D039）、席位上下文（D047）、每席祝福已在三实例（trio）实机验收。见 [访客视图](docs/guest-view.md)、[三实例](docs/trio.md)、[测试原则](docs/testing.md)。
 
-还不能做的：访客看不到权威世界（`SetCamera`、`SetAggroTargets`、`ApplySnapshot`、`SuppressLocalSim` 在 `src/hack/game.lua` 里尚未实现）；Steam 好友邀请和四台电脑联机未验收。见 [当前卡点](docs/blockers.md)。
+**每席资源（perseat）落地前，发行版只支持关存档联机**（启动参数 `/AllowSaveLoad=false`，D060-3）：十字路口的旧分席经济已删除，访客暂时没有自己的资源和付费操作；访客选祝福暂时只走权威 CLI（`reward choose`）。
+
+还不能做的：Steam 好友邀请与跨机联机未验收。见 [当前卡点](docs/blockers.md)。
 
 发布：[v0.0.2](https://github.com/MuGdxy/Hades2Together/releases/tag/v0.0.2)（pre-release）。下载页 <https://mugdxy.github.io/Hades2Together/>。玩家快捷方式启动本机主机进入 `F_Combat02`，禁用存档。
 
 ## 文档
 
 - [架构](docs/architecture.md)：已经定下的决定，以及数据怎么走。
-- [模块](docs/modules.md)：每层谁加载、hack 接口、哪些文件不许碰游戏。
+- [模块](docs/modules.md)：每层谁加载、发行包与测试包、热更新、哪些文件不许碰游戏。
 - [路线](docs/roadmap.md)：阶段 0 到 5 的顺序、完成标准和各自状态。
 - [当前卡点](docs/blockers.md)：未解决的问题和开发约定。
-- [控制页与 CLI](docs/cli.md)：游戏启动后用浏览器或命令行加入假玩家。
+- [控制页与 CLI](docs/cli.md)：游戏启动后用浏览器或命令行操作权威。
 - [网络](docs/network.md)、[输入](docs/input.md)、[房间奖励](docs/room-rewards.md)。
 
 ## 测试
