@@ -221,12 +221,15 @@ function Game:SubmitInput(tick, playerId, state)
   if not slot or not slot.connected then
     return false, "seat " .. playerId .. " is disconnected"
   end
-  -- D047-3: while a seat's use plays a retail presentation that freezes the
-  -- player, every seat holds still (hack/seat_use.lua).
-  if self:SeatFrozen() then
+  -- The seat's input block (hack/seat_use.lua Game:SeatInputBlock: a
+  -- presentation, D047-3): its input is neutral while blocked.
+  local block = self:SeatInputBlock(playerId)
+  if block then
     state = { moveX = 0, moveY = 0, buttons = 0, aimX = state and state.aimX, aimY = state and state.aimY }
     local st = self:UseState()
     st.frozenInputs = st.frozenInputs + 1
+    st.blockedBy = st.blockedBy or {}
+    st.blockedBy[block.first] = (st.blockedBy[block.first] or 0) + 1
   end
   self.inputSequences = self.inputSequences or {}
   local seq = (self.inputSequences[playerId] or 0) + 1

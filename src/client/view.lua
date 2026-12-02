@@ -126,7 +126,7 @@ local function assemble(view, msg)
   local first = partial.first
   if partial.parts ~= msg.parts or partial.got[msg.part] then return nil end
   if msg.time ~= first.time or not same(msg.room, first.room) or not same(msg.ack, first.ack)
-    or not same(msg.hud, first.hud) or not same(msg.names, first.names) then
+    or not same(msg.hud, first.hud) or not same(msg.names, first.names) or not same(msg.blk, first.blk) then
     view.partial = nil
     drop(view, "inconsistentParts")
     return nil
@@ -141,7 +141,7 @@ local function assemble(view, msg)
   if partial.count < partial.parts then return nil end
   view.partial = nil
   local whole = { t = msg.t, v = msg.v, tick = msg.tick, time = msg.time, room = msg.room, ack = msg.ack, hud = msg.hud,
-    names = msg.names, ents = {} }
+    names = msg.names, blk = msg.blk, ents = {} }
   local seen = {}
   for part = 1, partial.parts do
     for _, ent in ipairs(partial.got[part].ents) do

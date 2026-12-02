@@ -639,13 +639,17 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
   for _, hero in ipairs(actors and actors.heroes or {}) do
     if Messages.validTick(hero.playerId) then heroes[hero.playerId] = hero end
   end
-  local hud, acks, names = {}, {}, {}
+  local hud, acks, names, blk = {}, {}, {}, {}
+  local anyBlock = false
   for seat = 1, maxPlayers do
+    local block = type(game.SeatInputBlock) == "function" and game:SeatInputBlock(seat)
+    blk[seat] = block and Messages.BLOCK_REASONS[block.first] and block.first or false
+    anyBlock = anyBlock or blk[seat] ~= false
     hud[seat] = heroes[seat] and hudFor(seatUnit(game, g, seat), heroes[seat]) or false
     acks[seat] = ack and Messages.validTick(ack[seat]) and ack[seat] or 0
     names[seat] = heroes[seat] and Messages.validPlayerName(heroes[seat].displayName) and heroes[seat].displayName or false
   end
-  return Messages.snap2(tick, time, view, acks, ents, hud, names)
+  return Messages.snap2(tick, time, view, acks, ents, hud, names, anyBlock and blk or nil)
 end
 
 -- Last input sequence (the authority's SubmitInput numbering) that the stock

@@ -25,8 +25,8 @@
 --
 -- While a seat's use runs a retail presentation that freezes "the player"
 -- (FreezePlayerUnit / an input block), every seat is frozen: its input is
--- neutral (Game:SeatFrozen, input_route.lua), so the others hold still and
--- watch the initiator's presentation (D047-3).
+-- neutral (Game:SeatInputBlock reason "cutscene", input_route.lua), so the
+-- others hold still and watch the initiator's presentation (D047-3).
 
 local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")
@@ -181,7 +181,7 @@ Part.stockUse = stockUse
 
 -- The retail use of `object` by `seat` as a retail task in the seat's
 -- context (started inside the seat's scope, the task keeps that context).
--- The task is tracked (Game:SeatFrozen, the use rows) until it returns.
+-- The task is tracked (Game:CutsceneBlock, the use rows) until it returns.
 function Game:RunStockUse(seat, object, kind, usee)
   local g = rom.game
   local hero = self:SeatHero(seat)
@@ -372,8 +372,8 @@ end
 
 -- Presentation freeze (D047-3): while a seat's use task runs and retail has
 -- frozen "the player" (an input block, or FreezePlayerUnit's Move block),
--- every seat holds still.
-function Game:SeatFrozen()
+-- every seat holds still. One reason of Game:SeatInputBlock.
+function Game:CutsceneBlock()
   local st = self.useState
   if not st then return false end
   local running
@@ -398,11 +398,33 @@ function Game:SeatFrozen()
   return blocked, running
 end
 
+-- The one per-seat input block (lead decision, audit B #5): why `seat` may
+-- not act now, as { reasons = { <reason> = <detail>, ... }, first = <reason> }
+-- or nil. SubmitInput neutralizes a blocked seat's input; snap2 `blk` carries
+-- it so the seat's own window stops its local hero (client/own_seat.lua).
+-- Reasons: cutscene (a seat's use holds the player in a presentation,
+-- D047-3); talk (a dialogue, D056) once Game:TalkBlocks exists.
+Part.BLOCK_ORDER = { "cutscene", "talk" }
+function Game:SeatInputBlock(seat)
+  local reasons
+  local frozen, by = self:CutsceneBlock()
+  if frozen then reasons = { cutscene = by and (by.seat .. ":" .. tostring(by.name)) or true } end
+  if type(self.TalkBlocks) == "function" and self:TalkBlocks(seat) then
+    reasons = reasons or {}
+    reasons.talk = true
+  end
+  if not reasons then return nil end
+  for _, reason in ipairs(Part.BLOCK_ORDER) do
+    if reasons[reason] then return { reasons = reasons, first = reason } end
+  end
+  return { reasons = reasons, first = next(reasons) }
+end
+
 function Game:UseLines()
   local st = self.useState
   local lines = {}
   if not st then return { "use tasks=0 frozen=false frozenInputs=0" } end
-  local frozen, by = self:SeatFrozen()
+  local frozen, by = self:CutsceneBlock()
   lines[1] = ("use tasks=%d frozen=%s by=%s frozenInputs=%d"):format(st.serial, tostring(frozen),
     by and (by.seat .. ":" .. tostring(by.name)) or "none", st.frozenInputs)
   for _, task in ipairs(st.tasks) do

@@ -139,13 +139,24 @@ check("world object: the retail OnUsed runs once as the user's seat; others free
   eq(ran[1].hero, guest, "CurrentRun.Hero in the use is seat 2's")
   eq(ran[1].user, guest, "the user argument is seat 2's hero")
   eq(g.GameState.UseRecord.TestBed01, 1, "retail RecordUse")
-  eq(game:SeatFrozen(), true, "frozen while the presentation holds the player")
-  -- Seat 1's input is neutral while frozen.
+  -- One per-seat input block (Game:SeatInputBlock): every seat, reason cutscene.
+  for seat = 1, 2 do
+    local block = game:SeatInputBlock(seat)
+    eq(block and block.first, "cutscene", "seat " .. seat .. " blocked while the presentation holds the player")
+  end
+  -- Seat 1's input is neutral while blocked.
   local before = game:UseState().frozenInputs
   game:SubmitInput(1, 1, { moveX = 1, moveY = 0, buttons = 0 })
   eq(game:UseState().frozenInputs, before + 1, "seat 1 input neutralized")
+  eq(game:UseState().blockedBy.cutscene, 1, "counted by reason")
+  -- snap2 carries it (blk), and the message validates.
+  local Messages = modules["protocol/messages.lua"]
+  local snap = Messages.snap2(3, 0.15, nil, { 0, 0 }, {}, { false, false }, { false, false }, { "cutscene", "cutscene" })
+  eq(Messages.validSnap2(snap), true, "snap2 with blk")
+  snap.blk = { "dancing", false }
+  eq(Messages.validSnap2(snap), false, "unknown block reason")
   for _ = 1, 15 do tick(0.1) end
-  eq(game:SeatFrozen(), false, "free after the presentation")
+  eq(game:SeatInputBlock(1), nil, "free after the presentation")
   eq(g.CurrentRun.Hero, host, "rest value")
   local lines = table.concat(game:UseLines(), "\n")
   assert(lines:find("useTask n=1 seat=2 kind=object name=TestBed01 id=" .. bed.ObjectId .. " running=false ok=true", 1, true), lines)

@@ -195,7 +195,9 @@ Messages.EXIT_OPS = set("start", "confirm", "cancel")
 -- roomReady for this inst (or the timeout), then "running".
 local SYNC_STATES = set("waiting", "running")
 local HUD_FIELDS = set("hp", "mhp", "mp", "mmp")
-local SNAP2_FIELDS = set("t", "v", "tick", "time", "room", "ack", "ents", "hud", "names", "part", "parts", "own")
+local SNAP2_FIELDS = set("t", "v", "tick", "time", "room", "ack", "ents", "hud", "names", "part", "parts", "own", "blk")
+-- Per-seat input block reasons (Game:SeatInputBlock).
+Messages.BLOCK_REASONS = set("cutscene", "talk")
 -- own: the receiving seat's prediction configuration (gameplay/seat_config.lua),
 -- only in the snap2 sent to that seat's connection.
 local OWN_FIELDS = set("s", "v", "cfg")
@@ -277,9 +279,11 @@ end
 -- seat has ack 0, hud false and name false; the codec has no sparse arrays or
 -- number keys. names: the display name of each seat whose hero is in the room
 -- (seat labels, the exit prompt).
-function Messages.snap2(tick, time, room, ack, ents, hud, names)
+-- blk (optional): per seat false or the reason its input is blocked now
+-- (Game:SeatInputBlock); the seat's own window stops its local hero.
+function Messages.snap2(tick, time, room, ack, ents, hud, names, blk)
   return { t = "snap2", v = Messages.VIEW, tick = tick, time = time, room = room, ack = ack, ents = ents, hud = hud,
-    names = names }
+    names = names, blk = blk }
 end
 
 function Messages.validSnap2(msg)
@@ -294,6 +298,9 @@ function Messages.validSnap2(msg)
     and denseArray(msg.hud, VIEW_LIMITS.seats, validHud)
     and (msg.names == nil or denseArray(msg.names, VIEW_LIMITS.seats, function(name)
       return name == false or Messages.validPlayerName(name)
+    end))
+    and (msg.blk == nil or denseArray(msg.blk, VIEW_LIMITS.seats, function(reason)
+      return reason == false or Messages.BLOCK_REASONS[reason] == true
     end))
     and denseArray(msg.ents, VIEW_LIMITS.ents, Messages.validViewEntity)
 end

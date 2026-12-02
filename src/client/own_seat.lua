@@ -10,8 +10,8 @@
 --   SMOOTH seconds; above it (or right after the authority damaged the seat,
 --   a possible knockback) the hero jumps by the error at once. Records after
 --   the ack are shifted by the same error so it is never applied twice.
--- * Pause: while the authority has the seat down (hud hp <= 0) or a local menu
---   is open, local control is blocked (stock AddInputBlock) and the hero is put
+-- * Pause: while the authority has the seat down (hud hp <= 0), blocks the
+--   seat's input (snap2 blk: a presentation, a dialogue) or a local menu is open, local control is blocked (stock AddInputBlock) and the hero is put
 --   on the authority position of every new snapshot; released when both end.
 -- * HUD: the local hero's Health/MaxHealth/Mana/MaxMana show hud[seat].
 -- * CLI (test package, test/own_input.lua): a script of input segments; the
@@ -219,10 +219,12 @@ function Own.reconcile(own, snap, seat, now, menuOpen)
   local ent, hud, ack = Own.authority(snap, seat)
   if not ent or not finite(ent.x) or not finite(ent.y) then return { kind = "skip", reason = "no authority position" } end
   local down = hud and type(hud.hp) == "number" and hud.hp <= 0
+  -- The authority blocks this seat's input (snap2 blk: a presentation, a dialogue).
+  local blocked = type(snap.blk) == "table" and type(snap.blk[seat]) == "string" and snap.blk[seat] or nil
   own.authX, own.authY, own.authTick, own.ack = ent.x, ent.y, snap.tick, ack
   own.authA = finite(ent.a) and ent.a or nil
-  if down or menuOpen then
-    own.pausedBy = down and "down" or "menu"
+  if down or menuOpen or blocked then
+    own.pausedBy = down and "down" or menuOpen and "menu" or ("blocked:" .. blocked)
     return { kind = "pause", reason = own.pausedBy, x = ent.x, y = ent.y }
   end
   own.pausedBy = nil
