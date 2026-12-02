@@ -398,6 +398,29 @@ do
       local ok, why = pcall(g.GardenPlantSeed, { Args = { PlantTarget = plot } }, { ResourceData = data }, {})
       return reply((ok and "ok" or ("err " .. tostring(why))) .. " plant=" .. plantId .. " seed=" .. seed)
     end
+    -- <id> shrine up|down <Vow> | shrine reset | shrine close: the open vow altar screen's
+    -- buttons as retail presses them (ShrineLogic.lua: the item under the cursor is
+    -- screen.SelectedItem; ShrineScreenRankUp/Down, ShrineLogicResetAll, CloseShrineUpgradeScreen).
+    local shOp, shName = line:match("^%d+ shrine (%a+) ?([%w_]*)$")
+    if shOp then
+      local screen = g.ActiveScreens and g.ActiveScreens.Shrine
+      if type(screen) ~= "table" then return reply("err no open vow altar screen") end
+      local fn, button
+      if shOp == "up" or shOp == "down" then
+        for i = 1, screen.NumItems or 0 do
+          local b = screen.Components["ItemButton" .. i]
+          if b and b.Data and b.Data.Name == shName then button = b end
+        end
+        if not button then return reply("err no vow " .. shName .. " on the screen") end
+        screen.SelectedItem = button
+        fn = shOp == "up" and g.ShrineScreenRankUp or g.ShrineScreenRankDown
+      elseif shOp == "reset" then fn, button = g.ShrineLogicResetAll, screen.Components.ResetAllButton
+      elseif shOp == "close" then fn, button = g.CloseShrineUpgradeScreen, screen.Components.CloseButton
+      else return reply("err shrine up|down <Vow> | reset | close") end
+      local ok, why = pcall(g.thread, fn, screen, button)
+      local rank = shName ~= "" and g.GameState.ShrineUpgrades and g.GameState.ShrineUpgrades[shName] or nil
+      return reply((ok and "ok" or ("err " .. tostring(why))) .. " shrine=" .. shOp .. (shName ~= "" and (" " .. shName .. "=" .. tostring(rank)) or ""))
+    end
     -- <id> gift <NpcName> <Resource> <TextLines>: the gift menu's choice as retail calls it
     -- (GiveGift(npc, resource, 1, the NPC's GiftTextLineSets entry)); the guest gate turns
     -- a main story tier into a team gift request (H7).

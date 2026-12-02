@@ -635,15 +635,32 @@ end
 -- that carries the result (v), or denied with why.
 -- arg: the kind's argument (plant: the seed's resource name); multi: plant
 -- every empty plot too (retail's multi-plant button).
-Messages.HUB_CLAIM_KINDS = set("harvest", "plant")
-function Messages.hubClaim(id, kind, target, arg, multi)
-  return { t = "hubClaim", id = id, kind = kind, target = target, arg = arg, multi = multi or nil }
+-- shrine: the vow altar's lease (§1.3 (b)); shrineClose: its end, with the
+-- holder's screen actions (acts), executed on the authority as one commit.
+Messages.HUB_CLAIM_KINDS = set("harvest", "plant", "shrine", "shrineClose")
+Messages.SHRINE_ACTS = set("up", "down", "reset")
+Messages.SHRINE_ACTS_MAX = 64
+function Messages.validShrineActs(acts)
+  if type(acts) ~= "table" or #acts > Messages.SHRINE_ACTS_MAX then return false end
+  local n = 0
+  for _ in pairs(acts) do n = n + 1 end
+  if n ~= #acts then return false end
+  for _, a in ipairs(acts) do
+    if type(a) ~= "table" or not onlyKeys(a, set("op", "name")) or Messages.SHRINE_ACTS[a.op] ~= true then return false end
+    if a.op == "reset" then if a.name ~= nil then return false end
+    elseif not Messages.validResourceName(a.name) then return false end
+  end
+  return true
+end
+function Messages.hubClaim(id, kind, target, arg, multi, acts)
+  return { t = "hubClaim", id = id, kind = kind, target = target, arg = arg, multi = multi or nil, acts = acts }
 end
 function Messages.validHubClaim(msg)
-  return type(msg) == "table" and msg.t == "hubClaim" and onlyKeys(msg, set("t", "id", "kind", "target", "arg", "multi")) and isId(msg.id)
+  return type(msg) == "table" and msg.t == "hubClaim" and onlyKeys(msg, set("t", "id", "kind", "target", "arg", "multi", "acts")) and isId(msg.id)
     and Messages.HUB_CLAIM_KINDS[msg.kind] == true and isId(msg.target)
     and (msg.arg == nil or Messages.validResourceName(msg.arg)) and (msg.multi == nil or msg.multi == true)
     and (msg.kind ~= "plant" or msg.arg ~= nil)
+    and ((msg.kind == "shrineClose") == (msg.acts ~= nil)) and (msg.acts == nil or Messages.validShrineActs(msg.acts))
 end
 function Messages.hubClaimResult(id, ok, why, v)
   return { t = "hubClaimResult", id = id, ok = ok, why = why, v = v }

@@ -237,5 +237,99 @@ check("nested seat tasks (a team gift charges seat 2 while the giver's seat-1 ta
   eq(P.parked, true); eq(P.pin, nil)
 end)
 
+-- ---- the vow altar's lease (§1.3 (b)): its close runs the screen's data steps ----------------
+for _, name in ipairs({ "ShrineScreenUpdateSkellyText", "ShrineScreenRankUpPresentation", "ShrineScreenRankDownPresentation",
+    "ShrineScreenResetPresentation", "ShrineScreenAlreadyAtMaxPresentation", "ShrineScreenAlreadyAtMinPresentation" }) do
+  g[name] = noop
+end
+-- Three vows that rank up at least twice on a fresh world (retail's own eligibility).
+local vows = {}
+for _, name in ipairs(g.ShrineUpgradeOrder) do
+  local data = g.MetaUpgradeData[name]
+  if data and g.GetShrineUpgradeMaxRank(data) >= 2 and #vows < 3 then vows[#vows + 1] = name end
+end
+assert(#vows == 3, "three retail vows with two ranks")
+local A, B, C = vows[1], vows[2], vows[3]
+local acts = { { op = "up", name = A }, { op = "up", name = A }, { op = "up", name = B }, { op = "down", name = A },
+  { op = "down", name = C } }
+for _ = 1, 8 do acts[#acts + 1] = { op = "up", name = C } end -- past its max rank: retail clamps
+acts[#acts + 1] = { op = "reset" }
+acts[#acts + 1] = { op = "up", name = B }
+
+local function vowState()
+  local out = {}
+  for _, name in ipairs(g.ShrineUpgradeOrder) do
+    local rank = g.GameState.ShrineUpgrades[name]
+    if rank and rank ~= 0 then out[#out + 1] = name .. "=" .. rank end
+  end
+  return table.concat(out, ",") .. " spent=" .. tostring(g.GameState.SpentShrinePointsCache)
+end
+
+-- Retail's screen functions, pressed in the same order (the selected item is the button pressed).
+-- On a fresh world of its own (the seat context keeps the claims' world: restored after).
+local function freshWorld()
+  local saved = { gs = g.GameState, run = g.CurrentRun }
+  g.GameState, g.CurrentRun = {}, {}
+  g.GameStateInit(); g.RunStateInit()
+  return function() g.GameState, g.CurrentRun = saved.gs, saved.run end
+end
+local function retailVows()
+  local restore = freshWorld()
+  local screen = { Components = {}, NumItems = 0 }
+  for i, name in ipairs(g.ShrineUpgradeOrder) do
+    screen.Components["ItemButton" .. i] = { Data = g.MetaUpgradeData[name] or { Name = name } }
+    screen.NumItems = i
+  end
+  screen.Components.ResetAllButton = { Id = 1 }
+  local trail = {}
+  for _, act in ipairs(acts) do
+    if act.op == "reset" then g.ShrineLogicResetAll(screen, screen.Components.ResetAllButton)
+    else
+      screen.SelectedItem = { Data = g.MetaUpgradeData[act.name] }
+      if act.op == "up" then g.ShrineScreenRankUp(screen) else g.ShrineScreenRankDown(screen) end
+    end
+    trail[#trail + 1] = vowState()
+  end
+  restore()
+  return trail
+end
+
+check("the vow altar's close: each screen action's data steps write what retail's screen function writes", function()
+  local reference = retailVows()
+  local restore = freshWorld()
+  for i, act in ipairs(acts) do
+    Claim.shrineStep(g, act)
+    eq(vowState(), reference[i], "after action " .. i .. " (" .. act.op .. " " .. tostring(act.name) .. ")")
+  end
+  restore()
+  assert(reference[#reference]:find(B .. "=1", 1, true), reference[#reference])
+end)
+
+check("the vow altar's lease: one holder; a second seat is refused; the close runs its actions in its context, every seat gets the world", function()
+  g.GameState.ShrineUpgrades[A] = nil
+  sent, commits = {}, {}
+  local online = { 1, 2 }
+  game.OnlineSeats = function() return online end
+  eq(game:HubClaim(1, { id = 1, kind = "shrine", target = 589694 }, 1), "queued")
+  eq(sent[1].msg.ok, true, "seat 1 holds the lease"); eq(table.concat(commits, ","), "1:reinstall:world", "the holder gets the world only")
+  game:HubClaim(2, { id = 1, kind = "shrine", target = 589694 }, 2)
+  eq(sent[2].seat, 2); eq(sent[2].msg.ok, false); eq(sent[2].msg.why, "held by seat 1")
+  game:HubClaim(2, { id = 2, kind = "shrineClose", target = 589694, acts = { { op = "up", name = A } } }, 2)
+  eq(sent[3].msg.ok, false, "only the holder closes"); eq(g.GameState.ShrineUpgrades[A] or 0, 0)
+  commits = {}
+  game:HubClaim(1, { id = 2, kind = "shrineClose", target = 589694, acts = { { op = "up", name = A }, { op = "up", name = A } } }, 3)
+  eq(sent[4].seat, 1); eq(sent[4].msg.ok, true); eq(g.GameState.ShrineUpgrades[A], 2, "the holder's actions, by retail's data steps")
+  eq(table.concat(commits, ","), "1:reinstall:all,2:reinstall:world", "one commit for every seat")
+  assert(game:HubClaimLines()[1]:find("shrine=none leaseLast=1:closed:2/2", 1, true), game:HubClaimLines()[1])
+  -- A holder that goes offline releases it (no duration); the next seat gets it.
+  game:HubClaim(1, { id = 3, kind = "shrine", target = 589694 }, 4)
+  online = { 2 }
+  game:HubClaimStep(5)
+  assert(game:HubClaimLines()[1]:find("shrine=none leaseLast=1:released:offline", 1, true), game:HubClaimLines()[1])
+  game:HubClaim(2, { id = 3, kind = "shrine", target = 589694 }, 6)
+  eq(sent[#sent].seat, 2); eq(sent[#sent].msg.ok, true)
+  game.OnlineSeats = function() return { 1, 2 } end
+end)
+
 print(("hub_claim_stock: %d passed, %d failed"):format(passed, failed))
 if failed > 0 then os.exit(1) end

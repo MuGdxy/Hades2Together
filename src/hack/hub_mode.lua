@@ -281,7 +281,7 @@ function Game:HubStreamStep(seat, conn, now, dt)
   if st.mergesOpen and next(st.mergesOpen) then self:HubMergeStep(now) end
   if st.depart and st.depart.state == "gathering" then self:HubDepartStep(now) end
   if departing then self:HubDepartStepExecute(now) end
-  if self.hubClaims and self.hubClaims.queue[1] then self:HubClaimStep(now) end
+  if self.hubClaims and (self.hubClaims.queue[1] or self.hubClaims.shrine) then self:HubClaimStep(now) end
   if self.hubTalk and self.hubTalk.current then self:HubTalkStep(now) end
   if self.hubBuy and self.hubBuy.current then self:HubBuyStep(now) end
   local load = g.SessionState and g.SessionState.MapLoads
@@ -610,8 +610,19 @@ function Game:HubDepartStepExecute(now)
   -- left on the stock seat (seatInputBlock 1:stock:StartOver) and seat 2's
   -- unit did not appear in the new night's room.
   local args = obj.OnUsedFunctionArgs or {}
-  if type(self.ThreadInSeatContext) ~= "function" or not self:ThreadInSeatContext(d.initiator, fn, obj, args) then
-    g.thread(fn, obj, args)
+  -- The night's Chaos trial is world-derived (§1.3, lead's coupling 1): the
+  -- seats' local recomputations are their own display; here retail's own
+  -- recomputation (ShrinePresentation.lua:641 UpdateShrineRunDoorArrow) runs
+  -- once, on the world's vows and the initiator's weapon, before the door.
+  local function depart(o, a)
+    if type(g.UpdateShrineRunDoorArrow) == "function" then
+      local ok, err = pcall(g.UpdateShrineRunDoorArrow, nil, { SkipPresentation = true })
+      d.bounty = ok and tostring(g.GameState.ActiveShrineBounty or "none") or ("error:" .. tostring(err))
+    end
+    return fn(o, a)
+  end
+  if type(self.ThreadInSeatContext) ~= "function" or not self:ThreadInSeatContext(d.initiator, depart, obj, args) then
+    g.thread(depart, obj, args)
   end
 end
 
@@ -697,9 +708,9 @@ function Game:HubLocalLines()
     for _, seat in ipairs(seats) do
       if d.reasons[seat] == "ok" then ok[#ok + 1] = tostring(seat) else missing[#missing + 1] = seat .. ":" .. d.reasons[seat] end
     end
-    lines[#lines + 1] = ("hubDepart id=%d kind=%s door=%d map=%s initiator=%d state=%s ok=%s missing=%s gatherMs=%s merge=%s used=%s room=%s ms=%s why=%s"):format(d.id, d.kind,
+    lines[#lines + 1] = ("hubDepart id=%d kind=%s door=%d map=%s initiator=%d state=%s ok=%s missing=%s gatherMs=%s merge=%s used=%s bounty=%s room=%s ms=%s why=%s"):format(d.id, d.kind,
       d.door, d.map, d.initiator, d.state, #ok > 0 and table.concat(ok, ",") or "none", #missing > 0 and table.concat(missing, ",") or "none",
-      tostring(d.gatherMs or "none"), tostring(d.merge or "none"), tostring(d.used == true), tostring(d.room or "none"), tostring(d.ms or "none"),
+      tostring(d.gatherMs or "none"), tostring(d.merge or "none"), tostring(d.used == true), tostring(d.bounty or "none"):gsub("%s", "_"), tostring(d.room or "none"), tostring(d.ms or "none"),
       tostring(d.why or "none"):gsub("%s", "_"))
   end
   return lines

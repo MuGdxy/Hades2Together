@@ -215,10 +215,10 @@ end
 
 -- World write requests (hub H5, §1.3 (a)): retail's data part runs on the
 -- authority; in local mode the use becomes a claim (route below).
-Gate.LOCAL_CLAIMS = { "UseGardenPlot", "GardenPlantSeed", "HandleGhostAdminPurchase" }
+Gate.LOCAL_CLAIMS = { "UseGardenPlot", "GardenPlantSeed", "HandleGhostAdminPurchase", "UseShrineObject" }
 -- Hooked for the local mode's sync checks only (main story gift tiers, H7);
 -- any other call of them passes to retail in local mode.
-Gate.LOCAL_SYNC_HOOKS = { "GiveGift" }
+Gate.LOCAL_SYNC_HOOKS = { "GiveGift", "ShrineScreenRankUp", "ShrineScreenRankDown", "ShrineLogicResetAll", "CloseShrineUpgradeScreen" }
 function Gate.localKept(name)
   for _, list in ipairs({ Gate.PERSIST, Gate.PLATFORM, Gate.SYNC_ENTRIES, Gate.LOCAL_CLAIMS }) do
     for _, kept in ipairs(list) do if kept == name then return true end end
@@ -589,6 +589,59 @@ function route.GardenPlantSeed(state, g, screen, button, args)
   return nil
 end
 
+-- The vow altar (ShrineLogic.lua:1 UseShrineObject; §1.3 (b), D068 rule 2):
+-- one writer at a time. In local mode the use asks for the lease; once it is
+-- granted retail's own UseShrineObject opens the screen here, and the
+-- screen's rank actions are recorded (Gate.LOCAL_OBSERVE) until it closes;
+-- the close sends them, the authority runs their data steps. Denied (another
+-- seat holds it): nothing opens. Puppet mode: refused (D040).
+function route.UseShrineObject(state, g, usee, args)
+  count(state, "UseShrineObject")
+  state.shrine = state.shrine or { asked = 0, granted = 0, denied = 0, closed = 0, refused = 0 }
+  local c = state.shrine
+  if state.mode ~= "local" or type(usee) ~= "table" or type(usee.ObjectId) ~= "number" then c.refused = c.refused + 1; return nil end
+  if c.open or c.asking then return nil end
+  local send = state.hubClaim
+  if type(send) ~= "function" then c.refused, c.last = c.refused + 1, "no client"; return nil end
+  local use = original(state, g, "UseShrineObject")
+  local ok, why = send("shrine", usee.ObjectId, nil, nil, nil, function(msg)
+    c.asking = nil
+    if not msg.ok then c.denied, c.last = c.denied + 1, "denied:" .. tostring(msg.why); return end
+    c.granted, c.open, c.acts, c.target, c.last = c.granted + 1, true, {}, usee.ObjectId, "granted"
+    g.thread(use, usee, args)
+  end)
+  if ok then c.asked, c.asking, c.last = c.asked + 1, true, "asked" else c.refused, c.last = c.refused + 1, tostring(why) end
+  return nil
+end
+
+-- Observed in local mode before retail runs (they pass on): the lease's actions.
+Gate.LOCAL_OBSERVE = {}
+local function shrineAct(op)
+  return function(state, g, screen)
+    local c = state.shrine
+    if not (c and c.open) then return end
+    if op == "reset" then c.acts[#c.acts + 1] = { op = "reset" }; return end
+    local item = type(screen) == "table" and screen.SelectedItem
+    local name = type(item) == "table" and type(item.Data) == "table" and item.Data.Name or nil
+    if type(name) == "string" and #c.acts < 64 then c.acts[#c.acts + 1] = { op = op, name = name } end
+  end
+end
+Gate.LOCAL_OBSERVE.ShrineScreenRankUp = shrineAct("up")
+Gate.LOCAL_OBSERVE.ShrineScreenRankDown = shrineAct("down")
+Gate.LOCAL_OBSERVE.ShrineLogicResetAll = shrineAct("reset")
+function Gate.LOCAL_OBSERVE.CloseShrineUpgradeScreen(state, g)
+  local c = state.shrine
+  if not (c and c.open) then return end
+  c.open = nil
+  local send = state.hubClaim
+  local acts = c.acts or {}
+  c.acts = nil
+  local ok, why = type(send) == "function" and send("shrineClose", c.target, nil, nil, acts, function(msg)
+    c.last = (msg.ok and "closed:" or "close denied:") .. tostring(msg.why or #acts)
+  end)
+  if ok then c.closed, c.last = c.closed + 1, "closing:" .. #acts else c.last = "close not sent: " .. tostring(why) end
+end
+
 -- A cauldron purchase on the local screen (retail HandleGhostAdminPurchase,
 -- GhostAdminLogic.lua): a world purchase is the team's (perseat D061-6, hub
 -- H7): in local mode it becomes a purchase start; every online seat
@@ -769,6 +822,10 @@ local function hookFor(state, g, name)
         count(state, "PlayTextLines")
         return Gate.talkSync(state, g, source, textLines)
       end
+    end
+    if state.mode == "local" and Gate.LOCAL_OBSERVE[name] then
+      local ok, err = pcall(Gate.LOCAL_OBSERVE[name], state, g, ...)
+      if not ok then state.observeError = name .. ": " .. tostring(err) end
     end
     if state.mode == "local" and not Gate.localKept(name) and name ~= "SetConfigOption" then
       local args = ...

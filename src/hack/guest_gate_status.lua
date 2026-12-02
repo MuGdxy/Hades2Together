@@ -53,6 +53,11 @@ function Status.lines(state, g, lines)
   -- The Crossroads local mode (D068): entries passed to retail while local.
   lines[#lines + 1] = ("gateMode mode=%s local=%d view=%d localPassed=%d"):format(tostring(state.mode),
     state.modes["local"] or 0, state.modes.view or 0, state.localPassed or 0)
+  -- The vow altar's lease (hub H5, §1.3 (b)).
+  local sh = state.shrine or {}
+  lines[#lines + 1] = ("gateShrine asked=%d granted=%d denied=%d closed=%d refused=%d open=%s acts=%d last=%s observeError=%s"):format(
+    sh.asked or 0, sh.granted or 0, sh.denied or 0, sh.closed or 0, sh.refused or 0, tostring(sh.open == true), sh.acts and #sh.acts or 0,
+    tostring(sh.last or "none"):gsub("%s", "_"), tostring(state.observeError or "none"):gsub("%s", "_"))
   local last = state.lastTimeout
   lines[#lines + 1] = ("gateFollow follows=%d following=%s already=%d error=%s timeouts=%d lastTimeout=%s lateLoads=%d hubRefused=%d"):format(
     state.follows, tostring(state.following), state.alreadyThere or 0, tostring(state.followError):gsub("%s", "_"),

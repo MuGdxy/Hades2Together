@@ -19,6 +19,7 @@ local Messages = env.import("protocol/messages.lua")
 local GraphCodec = env.import("gameplay/value_graph.lua")
 local HubLocal = env.import("client/hub_local.lua")
 local Gate = env.import("hack/guest_gate.lua")
+local Status = env.import("hack/guest_gate_status.lua")
 local HubMode = env.import("hack/hub_mode.lua").methods
 local Uplink = env.import("hack/seat_uplink.lua").methods
 local SeatUplink = env.import("client/seat_uplink.lua")
@@ -725,6 +726,73 @@ test("claim: a local harvest becomes a claim (retail's debounce first); a seed c
   assert(Messages.validHubClaim(Messages.hubClaim(2, "plant", 558337, "SeedMystery", true)))
   assert(not Messages.validHubClaim(Messages.hubClaim(2, "plant", 558337)), "a plant claim names its seed")
   assert(Messages.validHubClaimResult(Messages.hubClaimResult(1, false, "not planted", 4)))
+end)
+
+test("vow altar lease: the local use asks for it; granted, retail's screen opens here and its actions are recorded; the close sends them", function()
+  local claims, opened, ranks = {}, 0, {}
+  local gg = { UseShrineObject = function() opened = opened + 1 end,
+    ShrineScreenRankUp = function(screen) ranks[#ranks + 1] = "up:" .. screen.SelectedItem.Data.Name end,
+    ShrineScreenRankDown = function(screen) ranks[#ranks + 1] = "down:" .. screen.SelectedItem.Data.Name end,
+    ShrineLogicResetAll = function() ranks[#ranks + 1] = "reset" end,
+    CloseShrineUpgradeScreen = function() ranks[#ranks + 1] = "close" end,
+    thread = function(fn, ...) return fn(...) end }
+  local gs = Gate.new()
+  Gate.install(gs, gg, "test")
+  gs.hubClaim = function(kind, target, arg, multi, acts, onAnswer)
+    claims[#claims + 1] = { kind = kind, target = target, acts = acts, onAnswer = onAnswer }
+    return true
+  end
+  local altar = { ObjectId = 589694 }
+  gg.UseShrineObject(altar, {})
+  eq(#claims, 0, "puppet mode: refused"); eq(opened, 0)
+  Gate.setMode(gs, gg, "local")
+  gg.UseShrineObject(altar, {})
+  eq(claims[1].kind, "shrine"); eq(claims[1].target, 589694); eq(opened, 0, "nothing opens before the grant")
+  gg.UseShrineObject(altar, {})
+  eq(#claims, 1, "one request at a time")
+  claims[1].onAnswer({ ok = true, id = 1 })
+  eq(opened, 1, "granted: retail's own UseShrineObject opens the screen here")
+  local screen = { SelectedItem = { Data = { Name = "EnemyDamageShrineUpgrade" } } }
+  gg.ShrineScreenRankUp(screen); gg.ShrineScreenRankUp(screen); gg.ShrineScreenRankDown(screen); gg.ShrineLogicResetAll(screen)
+  eq(table.concat(ranks, ","), "up:EnemyDamageShrineUpgrade,up:EnemyDamageShrineUpgrade,down:EnemyDamageShrineUpgrade,reset",
+    "retail's screen runs here (local UI)")
+  gg.CloseShrineUpgradeScreen(screen)
+  local close = claims[2]
+  eq(close.kind, "shrineClose"); eq(close.target, 589694)
+  local acts = {}
+  for _, a in ipairs(close.acts) do acts[#acts + 1] = a.op .. ":" .. tostring(a.name) end
+  eq(table.concat(acts, ","), "up:EnemyDamageShrineUpgrade,up:EnemyDamageShrineUpgrade,down:EnemyDamageShrineUpgrade,reset:nil")
+  assert(Messages.validHubClaim(Messages.hubClaim(2, "shrineClose", 589694, nil, nil, close.acts)))
+  assert(not Messages.validHubClaim(Messages.hubClaim(2, "shrineClose", 589694)), "a close carries its actions")
+  assert(not Messages.validHubClaim(Messages.hubClaim(2, "shrine", 589694, nil, nil, close.acts)), "an open carries none")
+  -- Denied (another seat holds it): nothing opens.
+  gg.UseShrineObject(altar, {})
+  claims[3].onAnswer({ ok = false, id = 3, why = "held by seat 2" })
+  eq(opened, 1)
+  local line
+  local out = {}
+  Status.lines(gs, gg, out)
+  for _, l in ipairs(out) do if l:find("^gateShrine ") then line = l end end
+  assert(line:find("gateShrine asked=2 granted=1 denied=1 closed=1 refused=1 open=false", 1, true), line)
+end)
+
+test("vow altar lease on the guest: no sync check while it holds the lease; the close's answer ends it", function()
+  local st = HubLocal.new()
+  local sent = {}
+  st.send = function(msg) sent[#sent + 1] = msg end
+  st.installedId = 4
+  local g = { GameState = { Resources = {}, ShrineUpgrades = {} }, CurrentRun = {} }
+  HubLocal.claimSent(st, 1, "shrine", 589694)
+  HubLocal.claimResult(st, Messages.hubClaimResult(1, true, nil, 5))
+  HubLocal.check(st, g, 100)
+  eq(#sent, 0, "the holder's vows differ by its open screen: not compared")
+  HubLocal.claimSent(st, 2, "shrineClose", 589694)
+  HubLocal.claimResult(st, Messages.hubClaimResult(2, true, nil, 6))
+  HubLocal.check(st, g, 200)
+  eq(#sent, 1); eq(sent[1].t, "hubCheck")
+  -- The Chaos trial is world-derived in local mode: not compared.
+  g.GameState.ActiveShrineBounty = "BountyA"
+  eq(HubLocal.checkedWorld(g.GameState).ActiveShrineBounty, nil)
 end)
 
 test("claim: after a world reinstall the guest sets its garden plots up again from the new world (retail SetupGardenPlot)", function()

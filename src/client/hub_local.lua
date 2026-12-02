@@ -67,11 +67,17 @@ end
 -- BiomeVisits ...) grows in every process between merges by design (class 2);
 -- it agrees only after the authority's reduction, so its live value is not
 -- compared (hub live run 6: TotalTime differed at every check).
+-- World-derived in local mode (lead's coupling 1, §1.3): a seat's local
+-- recomputation is its own display (a weapon change recomputes the Chaos
+-- trial from its own weapon); the authority computes it at the departure.
+-- Not compared.
+HubLocal.LOCAL_DERIVED = { ActiveShrineBounty = true }
+
 function HubLocal.checkedWorld(gs)
   local out = {}
   for k, v in pairs(SeatState.worldOf(gs, nil).GameState or {}) do
     local _, merge = SeatState.classify("GameState." .. tostring(k))
-    if merge == nil or merge == "exclusive" then out[k] = v end
+    if (merge == nil or merge == "exclusive") and not HubLocal.LOCAL_DERIVED[k] then out[k] = v end
   end
   return out
 end
@@ -145,6 +151,9 @@ HubLocal.uplinkStep = uplinkStep
 -- copies, not this seat's own play still on its way.
 function HubLocal.check(st, g, tick)
   if not st.installedId or type(g.GameState) ~= "table" then return end
+  -- The vow altar's lease is this seat's: its vows differ from the authority's
+  -- by its open screen until the close's commit (§1.3 (b)); no check meanwhile.
+  if st.lease then st.leaseSkips = (st.leaseSkips or 0) + 1; return end
   local personalPart = st.uplinkBase or SeatState.extract(g.GameState, g.CurrentRun)
   local worldPart = HubLocal.checkedWorld(g.GameState)
   local personal, world = SeatState.digest(personalPart), SeatState.digest(worldPart)
@@ -338,6 +347,8 @@ function HubLocal.claimSent(st, id, kind, target)
   st.claims = st.claims or { sent = 0, ok = 0, denied = 0 }
   st.claims.sent = st.claims.sent + 1
   st.claims.last = ("%d:%s:%s:sent"):format(id, kind, tostring(target))
+  st.claimKinds = st.claimKinds or {}
+  st.claimKinds[id] = kind
 end
 
 function HubLocal.claimResult(st, msg)
@@ -348,6 +359,12 @@ function HubLocal.claimResult(st, msg)
   -- The answer comes before its commit's chunks (a full state at the budget):
   -- the result is in memory once that version is installed (readback).
   c.waitV = msg.v
+  -- The vow altar's lease (§1.3 (b)): held from its grant until its close is answered.
+  local kind = st.claimKinds and st.claimKinds[msg.id]
+  if st.claimKinds then st.claimKinds[msg.id] = nil end
+  if kind == "shrine" and msg.ok then st.lease = msg.id
+  elseif kind == "shrineClose" or (kind == "shrine" and st.lease == msg.id) then st.lease = nil end
+  st.leaseLast = kind and kind:find("^shrine") and (kind .. ":" .. (msg.ok and "ok" or "denied")) or st.leaseLast
   return true
 end
 
@@ -627,8 +644,9 @@ function HubLocal.lines(st, g, out)
   out[#out + 1] = ("hubMirror mirrors=%d id=%s"):format(st.mirrors or 0, tostring(st.mirrorId or "none"))
   local c = st.claims or { sent = 0, ok = 0, denied = 0 }
   local installed = c.waitV == nil or (st.installedId ~= nil and st.installedId >= c.waitV)
-  out[#out + 1] = ("hubClaim sent=%d ok=%d denied=%d refreshed=%d installed=%s last=%s"):format(c.sent, c.ok, c.denied, st.refreshed or 0,
-    tostring(installed), tostring(c.last or "none"))
+  out[#out + 1] = ("hubClaim sent=%d ok=%d denied=%d refreshed=%d installed=%s last=%s lease=%s leaseLast=%s leaseSkips=%d"):format(c.sent,
+    c.ok, c.denied, st.refreshed or 0, tostring(installed), tostring(c.last or "none"), tostring(st.lease or "none"),
+    tostring(st.leaseLast or "none"), st.leaseSkips or 0)
   out[#out + 1] = ("hubMerge merges=%d last=%s open=%s held=%s mergeOps=%d"):format(st.merges or 0, tostring(st.lastMerge or "none"),
     st.merge and (st.merge.id .. ":" .. st.merge.state) or "none", st.mergeHeld and ("%.2f"):format(st.mergeHeld) or "none", st.mergeOps or 0)
   out[#out + 1] = ("hubUplink uploads=%d ops=%d inflight=%s rebased=%d last=%s"):format(st.uploads or 0, st.uploadOps or 0,
