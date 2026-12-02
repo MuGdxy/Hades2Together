@@ -686,9 +686,11 @@ Section 'h7gift' {
     $w1, $w2 = (Wallet 1 $res), (Wallet 2 $res)
 
     Note "## H7e seat 1 gives Hecate $lines (a main story tier) in its Crossroads: the team's gift, its dialogue shared"
+    $id0 = Field (TalkSyncLine) 'id'
     $gv = Trio @('hub', 'gift', '1', 'NPC_Hecate_01', $res, $lines)
+    # This request's own sync point (a new id; live run 40 read the previous one's state).
     $until = [DateTime]::UtcNow.AddSeconds(30)
-    do { $tl = TalkSyncLine; if ($tl -cmatch 'state=(playing|done|failed)') { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    do { $tl = TalkSyncLine; if ((Field $tl 'id') -cne $id0 -and $tl -cmatch 'state=(playing|done|failed)') { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
     $s1, $s2 = (GuestLine 1 'talkView '), (GuestLine 2 'talkView ')
     $adv = 0
     $until = [DateTime]::UtcNow.AddSeconds(60)
