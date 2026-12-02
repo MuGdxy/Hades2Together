@@ -9,6 +9,9 @@
 #       eligible), exits unlocked.
 #   F/G/H  reset new <combat room> --preset P2 (Night.forNew), the room reward
 #       written as an Apollo boon (CLI pre-state), env clear, seat 1 claims.
+#       H uses H_MiniBoss01: H_Combat rooms are Fields rooms whose passive
+#       encounter is cleared through the reward cages, not by killing waves
+#       (env clear cannot build that pre-state; their exits are covered offline).
 # Run inside the lock (it reloads this checkout first):
 #   .\tools\h2t.ps1 trio run --owner doorfid --expect 30m --cmd "& .\tools\milestone\live-doorfid.ps1 -Out <dir>"
 # Output: <Out>\live.md, <Out>\readbacks.json, <Out>\videos.json (one recording per edge).
@@ -114,7 +117,7 @@ try {
     }
 
     # ---- F/G/H: direct-loaded combat rooms -----------------------------------------
-    foreach ($case in @(@('F', 'F_Combat05'), @('G', 'G_Combat03'), @('H', 'H_Combat04'))) {
+    foreach ($case in @(@('F', 'F_Combat05'), @('G', 'G_Combat03'), @('H', 'H_MiniBoss01'))) {
         $edge, $room = $case[0], $case[1]
         if ($Only.Count -and $Only -cnotcontains $edge) { continue }
         Record "doorfid-$edge" {
