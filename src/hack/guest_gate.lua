@@ -705,6 +705,10 @@ end
 -- spawned it, which has yielded or ended by then). A unit (a stock summon)
 -- stays hidden: its Lua threads may still address it. D079: the destroy waits
 -- for that frame, not for a duration (it was a wait(0.02) thread).
+-- Convention (lead, flaky): a stock caller that waits in the same task and
+-- uses the id after that wait is not safe here (the obstacle may be gone by
+-- then, as it could after the old 0.02 s). No such stock path is known; one
+-- found later needs its own signal (the task's end), not a longer wait.
 local function hideLocal(state, g, id, name, unit)
   if type(id) ~= "number" or id <= 0 then return end
   state.localSpawned[id] = { name = tostring(name), unit = unit }
