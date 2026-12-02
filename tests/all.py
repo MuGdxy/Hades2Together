@@ -127,6 +127,7 @@ MANIFEST: list[Test] = [
     lua("join_gate"),
     lua("exit_vote"),
     lua("hub_local"),
+    lua("hub_stream_flow", label="lua/hub_stream_flow (D074/D076 netflow priority, preemption, shared encode cache, aggregate quota)"),
     lua("dialogue"),
     lua("guest_ui"),
     lua("lang"),
