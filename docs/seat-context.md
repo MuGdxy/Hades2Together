@@ -359,3 +359,20 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 | 各模块自己的包装安装（`InstallPrimaryDown`、`InstallRoomSync`、`InstallExitVote`、`InstallSeatScope`、`seat_context` 的 `wrap`、`world_view` 的 `wrap`、门禁的 `wrappers/originals`） | X5，统一由注册表 |
 | `primary_down.lua` | 改为按席的 `down.lua` |
 
+
+### 10.8 实机读回（trio，`tools/seatctx/p3-live.ps1`）
+
+`.\tools\h2t.ps1 trio run --owner p3 --expect 15m --cmd "& .\tools\seatctx\p3-live.ps1 -Out <dir>"`。每项“前态（CLI 造）→ 一个动作 → 带超时轮询的后态读回”。同一动作分别在席 1 与席 2 上从同一种前态做，结果并排比较。最终两轮 run8、run9（合入 purge1-fix 之后的代码，视频 `p3-20261202-035948-049658.mp4`、`p3-20261202-040245-130015.mp4`）全部通过：
+
+| 测试 | 前态 | 动作 | 席 1 | 席 2 |
+| --- | --- | --- | --- | --- |
+| R 领奖 | `loot ApolloUpgrade` + `enter`、`met ApolloUpgrade`、`env clear`（奖励在地上） | 该席 `reward take` → `reward choose` | 自己 +1 祝福，另一席 +0；第一次领取即 `door=unlocked`；另一席的份额仍 `available` | 同左（镜像） |
+| X 出门投票 | 出口已解锁、`trio door F_Combat01` | 该席 `exit <席> start`，另一席不表态（trio `exitVoteSeconds=1`） | `exitLast initiator=1 result=timeout`，两席都传送到门前（147.1），到达 F_Combat01 | `initiator=2`，其余同左 |
+| H 受伤 | 有敌人的房间，`god all lock` | `hurt <席> 20` | `before=30 after=10 frame=true` | 同左 |
+| M 移动 | 两席站立 | `input <席> 1 0 0.6` | 右移 ≥ 60 | 同左 |
+| L 席 1 断线 | F_Combat05 清场且奖励在地上 | `trio net 1 leave`（不重连） | — | 代表席 `repSeat=2`、`online=2`，`1:Guest1:offline ... stock`；服务器 tick 继续前进；席 2 能移动、领取（+1）、独自发起出门投票 `result=go reason=all_confirmed` 并进入 F_Combat01；新房里席 2 重新绑定、代表席仍为 2、能移动；`rejoin` 后代表席回到 1 |
+| S 存档守卫 | L 的前态 + `state set GameState.IllegalConversationModification=false`（trio 的安全态把它设为真，原版 `RequestSave` 会在 `SaveCheckpoint` 前返回） | 席 2 的出门投票走原版 `LeaveRoom` → `RequestSave` | — | `saveGuard refused=1 reason=seats-online seats=2`；换房照常（`LeaveRoom` 自己调 `LoadMap`，`StartNextMap` 只是存档里的起始图） |
+
+每轮还读回：两访客 `view-status.txt` 的木偶数 > 0（32/32、26/26、结束 26/25）、`viewGuard errors` 增量 0（`docs/testing.md` 第 9 条）；不变量 `leak/foreignWrite/caught/error/detectMismatch/openAtRefresh` 全 0；`hooks names=33`，每个名字一个分发器，`Damage=seatContext>worldView>seatDown`；两访客隔离计数 0；真实存档目录 `isolation.py compare` exit 0。
+
+过程中的失败（视频均已发布）：run1–2 脚本按 1 秒投票时限的竞争与 PowerShell 取行；run3–4 投票过门后原版 `RunLogic.lua:1079 ChooseEncounter` 报错停服——门的随机目的地在 CLI 造的一夜里没有合格遭遇（与 P3 无关，lead 另开 `doorfid`；测试先 `trio door`）；run4 在合并进行中取到锁；run5 读 `status.txt` 与游戏写入冲突；run6 探针在 `leave` 后仍报 `joined`；run7 换房后立即读回早于席 2 重新绑定。
