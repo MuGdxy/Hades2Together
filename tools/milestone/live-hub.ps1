@@ -412,8 +412,15 @@ Section 'h5' {
     $u = Trio @('hub', 'use', '1', "$Plot")
     $until = [DateTime]::UtcNow.AddSeconds(30)
     do { $cl = ClaimLine; if ([int](Field $cl 'served') -gt [int](Field $before 'served')) { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    # The answer comes before its commit (a full state at the budget, live run 27): wait for
+    # guest 1 to hold the answer's version and for the harvested plot on both guests.
     $until = [DateTime]::UtcNow.AddSeconds(30)
-    do { $g1 = GuestLine 1 'hubClaim '; $g2 = GuestLine 2 'hubClaim '; if ([int](Field $g1 'ok') -ge 1 -and [int](Field $g2 'refreshed') -ge 1) { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    do {
+        $g1 = GuestLine 1 'hubClaim '; $g2 = GuestLine 2 'hubClaim '
+        $h1 = (Trio @('hub', 'get', '1', "GardenPlots.$Plot.SeedName")).reply; $h2 = (Trio @('hub', 'get', '2', "GardenPlots.$Plot.SeedName")).reply
+        if ([int](Field $g1 'ok') -ge 1 -and (Field $g1 'installed') -ceq 'true' -and "$h1" -cmatch 'value=nil' -and "$h2" -cmatch 'value=nil') { break }
+        Start-Sleep -Milliseconds 300
+    } while ([DateTime]::UtcNow -lt $until)
     $a1, $a2 = (Wallet 1 'PlantFNightshade'), (Wallet 2 'PlantFNightshade')
     $s1, $s2 = (Trio @('hub', 'get', '1', "GardenPlots.$Plot.SeedName")).reply, (Trio @('hub', 'get', '2', "GardenPlots.$Plot.SeedName")).reply
     $w1 = (Trio @('hub', 'get', '1', 'Resources.PlantFNightshade')).reply
@@ -438,10 +445,14 @@ Section 'h5' {
     $until = [DateTime]::UtcNow.AddSeconds(30)
     do { $cl = ClaimLine; if ([int](Field $cl 'served') + [int](Field $cl 'denied') -ge [int](Field $before 'served') + [int](Field $before 'denied') + 2) { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
     $a1, $a2 = (Wallet 1 'PlantFNightshade'), (Wallet 2 'PlantFNightshade')
+    # The second seat is refused either by the authority (its claim arrived before the first
+    # answer) or by its own retail on the refreshed plot (it arrived after: no claim, retail's
+    # planting screen) - both are §1.3 (a) step 4.
+    $gc2 = GuestLine 2 'hubClaim '
     $ok = @((Check ("$r1" -cmatch 'value=true' -and "$r2" -cmatch 'value=true') "H5b pre: the plot is ripe again on both guests (the world repair brought it; $r1; $r2)"),
-        (Check ([int](Field $cl 'served') -eq [int](Field $before 'served') + 1 -and [int](Field $cl 'denied') -eq [int](Field $before 'denied') + 1) "H5b one claim served, one denied ($cl)"),
+        (Check ([int](Field $cl 'served') -eq [int](Field $before 'served') + 1) "H5b one claim served ($cl; guest 2: $gc2)"),
         (Check (($a1 - $n1) + ($a2 - $n2) -eq 1) "H5b one harvest in total (seat 1 $n1 -> $a1, seat 2 $n2 -> $a2)"))
-    Row 'H5b 世界申请：并发拒绝' "地块重新成熟（trio state set 权威世界，检验修复到两访客）（$r1 / $r2）" "两席几乎同时用同一地块（trio hub use 1 / 2 $Plot）" ("权威 $cl；收获总数 $(($a1 - $n1) + ($a2 - $n2))（席1 $n1->$a1、席2 $n2->$a2）；被拒的一席收到当前世界，原版再判时地块已收获") (@($ok) -notcontains $false)
+    Row 'H5b 世界申请：并发拒绝' "地块重新成熟（trio state set 权威世界，检验修复到两访客）（$r1 / $r2）" "两席几乎同时用同一地块（trio hub use 1 / 2 $Plot）" ("权威 $cl；访客2 $gc2；收获总数 $(($a1 - $n1) + ($a2 - $n2))（席1 $n1->$a1、席2 $n2->$a2）；被拒的一席收到当前世界，原版再判时地块已收获") (@($ok) -notcontains $false)
 
     Note "## H5c seat 1 plants an empty plot: the seed chosen on its local screen -> claim -> retail's planting data steps on the authority"
     $Empty = 558337

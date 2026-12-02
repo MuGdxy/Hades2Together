@@ -345,6 +345,9 @@ function HubLocal.claimResult(st, msg)
   local c = st.claims
   if msg.ok then c.ok = c.ok + 1 else c.denied = c.denied + 1 end
   c.last = ("%d:%s:v%s:%s"):format(msg.id, msg.ok and "ok" or "denied", tostring(msg.v), tostring(msg.why or ""):gsub("%s", "_"))
+  -- The answer comes before its commit's chunks (a full state at the budget):
+  -- the result is in memory once that version is installed (readback).
+  c.waitV = msg.v
   return true
 end
 
@@ -623,7 +626,9 @@ function HubLocal.lines(st, g, out)
   out[#out + 1] = ("hubCheck checks=%d reinstalls=%d lastTick=%s"):format(st.checks, st.reinstalls, tostring(st.lastCheck or "none"))
   out[#out + 1] = ("hubMirror mirrors=%d id=%s"):format(st.mirrors or 0, tostring(st.mirrorId or "none"))
   local c = st.claims or { sent = 0, ok = 0, denied = 0 }
-  out[#out + 1] = ("hubClaim sent=%d ok=%d denied=%d refreshed=%d last=%s"):format(c.sent, c.ok, c.denied, st.refreshed or 0, tostring(c.last or "none"))
+  local installed = c.waitV == nil or (st.installedId ~= nil and st.installedId >= c.waitV)
+  out[#out + 1] = ("hubClaim sent=%d ok=%d denied=%d refreshed=%d installed=%s last=%s"):format(c.sent, c.ok, c.denied, st.refreshed or 0,
+    tostring(installed), tostring(c.last or "none"))
   out[#out + 1] = ("hubMerge merges=%d last=%s open=%s held=%s mergeOps=%d"):format(st.merges or 0, tostring(st.lastMerge or "none"),
     st.merge and (st.merge.id .. ":" .. st.merge.state) or "none", st.mergeHeld and ("%.2f"):format(st.mergeHeld) or "none", st.mergeOps or 0)
   out[#out + 1] = ("hubUplink uploads=%d ops=%d inflight=%s rebased=%d last=%s"):format(st.uploads or 0, st.uploadOps or 0,
