@@ -47,6 +47,11 @@ function Menu.publish(control, game, state)
     if Session.isAuthority(game.session) and game.SeatContextLines then
       for _, line in ipairs(game:SeatContextLines()) do report:write(line .. "\n") end
     end
+    -- D047 P5 (hack/aggro.lua, hack/seat_use.lua, hack/camera.lua): authority only.
+    if Session.isAuthority(game.session) and game.P5Lines then
+      for _, line in ipairs(game:P5Lines()) do report:write(line .. "
+") end
+    end
     -- Retail wrapper registry (hack/hooks.lua): one chain per hooked global.
     if Session.isAuthority(game.session) and game.HookLines then
       for _, line in ipairs(game:HookLines()) do report:write(line .. "\n") end
@@ -79,6 +84,7 @@ function Menu.pump(control, game)
     command = function(words)
       if words[1] == "exit" then return game:ExitVoteCommand(words) end
       if words[1] == "seatctx" then return game:SeatContextCommand(words) end
+      if words[1] == "aggro" then return game:AggroCommand(words) end
       return game:RewardCommand(words)
     end,
   })

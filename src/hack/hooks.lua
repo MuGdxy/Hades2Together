@@ -50,6 +50,7 @@ Hooks.PRIORITY = {
   seatScope = 45,
   guestSplash = 45,
   worldView = 50,
+  aggro = 60,
   seatDown = 90,
   gate = 10,
 }

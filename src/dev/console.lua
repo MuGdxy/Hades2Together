@@ -138,6 +138,12 @@ function Console.execute(console, line, handlers)
     return handlers.command(words)
   end
 
+  -- D047 P5 enemy target choice readback (Game:AggroCommand).
+  if head == "aggro" then
+    if not Session.isAuthority(session) or not handlers.command then return "ERR aggro requires local authority" end
+    return handlers.command(words)
+  end
+
   -- Scoped form of "reward choose": both end in Game:ClaimBoon.
   if head == "boon" then
     if not Session.isAuthority(session) or not handlers.boon then return "ERR boon requires local authority" end

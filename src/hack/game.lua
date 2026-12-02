@@ -20,7 +20,7 @@ local gameCall = Util.gameCall
 assert(HubRoom.name == "Hub_Main" and type(HubRoom.observe) == "function" and type(HubRoom.isMap) == "function",
   "hack/hub_room.lua is incomplete")
 assert(type(WorldNight.observe) == "function", "hack/world_night.lua is missing night observation")
-for _, method in ipairs({ "active", "kill", "killHero", "damage", "health", "target",
+for _, method in ipairs({ "active", "kill", "killHero", "damage", "health",
   "heroSetup", "confirm", "update" }) do
   assert(type(Down[method]) == "function", "hack/down.lua is missing " .. method)
 end
@@ -35,6 +35,7 @@ Game.PARTS = {
   "hack/input_route.lua", -- seat input, input ownership, D044 control mode
   "hack/reward.lua", -- reward CLI, boon claims, reward observation
   "hack/exit_door.lua", -- cross-room exit vote (D039)
+  "hack/aggro.lua", -- enemy target choice among seats (D047 P5)
   "hack/room_sync_hook.lua", -- room-entry barrier (D036)
   "hack/seat_context_game.lua", -- seat context (D047) and the seat damage patches
   "hack/seat_down.lua", -- downed primary (D026)

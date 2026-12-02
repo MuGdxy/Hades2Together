@@ -158,6 +158,7 @@ MANIFEST: list[Test] = [
     lua("stock_seat_damage", SCRIPTS, "stock", label="lua/stock_seat_damage stock (retail x10 reproduced)"),
     lua("dual_seatctx", SCRIPTS, label="lua/dual_seatctx (seat context probe, retail scheduler)"),
     lua("seat_context", SCRIPTS, label="lua/seat_context (D047 P1 product module, retail scheduler)"),
+    lua("aggro", SCRIPTS, label="lua/aggro (D047 P5 enemy targets: retail scheduler and enemy AI)"),
     lua("seat_hero", SCRIPTS, label="lua/seat_hero (D047 P2 seat hero: retail setup, roll, grant, room change)"),
     lua("stock_hub_source", SCRIPTS),
     lua("stock_seat_down", SCRIPTS),

@@ -265,7 +265,7 @@ assert(reply:find("seatContext mode=on installed=true detect=getinfo representat
 -- the seat context is the outermost hook on it.
 local Hooks = modules["hack/hooks.lua"]
 assert(stock.resume ~= retail.resume and stock.Damage == h2t.Damage, "on: hooks installed in the registry")
-eq(table.concat(Hooks.chain(game:Hooks(), "Damage"), ","), "seatContext,seatDown", "Damage chain order")
+eq(table.concat(Hooks.chain(game:Hooks(), "Damage"), ","), "seatContext,aggro,seatDown", "Damage chain order")
 eq(Hooks.depth(game:Hooks(), stock, "Damage"), 1, "Damage: one layer")
 eq(Hooks.depth(game:Hooks(), stock, "resume"), 1, "resume: one layer")
 local installedResume = stock.resume

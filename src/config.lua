@@ -33,4 +33,7 @@ return {
   seatContext = "on",
   -- Context of Lua tasks with no subject (D049): "lowest-live" or a seat number.
   seatContextRepresentative = "lowest-live",
+  -- D047 P5 enemy targets (hack/aggro.lua): the chance an enemy picks the seat
+  -- that last damaged it at a decision; otherwise another live seat, uniformly.
+  aggroLastAttacker = 0.8,
 }

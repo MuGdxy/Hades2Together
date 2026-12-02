@@ -190,7 +190,7 @@ check("registry: one layer per hooked global, hot reload keeps it", function()
     eq(w.Hooks.depth(w.game:Hooks(), w.g, name), 1, name .. " one layer after reload")
     eq(w.g[name], before[name], name .. " same dispatcher after reload")
   end
-  eq(table.concat(w.Hooks.chain(w.game:Hooks(), "Damage"), ","), "seatContext,seatDown", "Damage order")
+  eq(table.concat(w.Hooks.chain(w.game:Hooks(), "Damage"), ","), "seatContext,aggro,seatDown", "Damage order")
 end)
 
 print(("seat_guards: %d passed"):format(passed))
