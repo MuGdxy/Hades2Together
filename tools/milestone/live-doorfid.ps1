@@ -64,10 +64,17 @@ function Claim {
 # The action: D039 exit vote through the stock door; then the post-state readback.
 function ExitAndRead([string]$Edge, [string]$From, [string]$PreText) {
     $view0 = @{ guest1 = GuestView 'guest1'; guest2 = GuestView 'guest2' }
-    $start = Trio @('exit', '1', 'start')
-    $null = Trio @('exit', '2', 'confirm')
-    $at = if ([string]$start.reply -cmatch ' at=([0-9.]+)') { $Matches[1] } else { throw "no at= in $($start.reply)" }
-    $null = Trio @('wait', 'exit=go', '--after', $at, '--timeout', '40')
+    # The doors take use (ReadyToUse) after the stock unlock presentation, later than
+    # ExitsUnlocked: a vote started before that does not go (door=none). Start again
+    # until it goes (the same retry as tools/seatctx/p3-live.ps1).
+    $went = $null
+    for ($try = 1; $try -le 5 -and !$went; $try++) {
+        $start = Trio @('exit', '1', 'start')
+        $null = Trio @('exit', '2', 'confirm')
+        $at = if ([string]$start.reply -cmatch ' at=([0-9.]+)') { $Matches[1] } else { throw "no at= in $($start.reply)" }
+        $went = Trio @('wait', 'exit=go', '--after', $at, '--timeout', '10') -Soft
+    }
+    if (!$went) { throw 'the exit vote did not go in 5 tries' }
     # The stock LeaveRoom chooses the encounter (the assert of the bug) and loads the next map.
     $moved = Trio @('wait', 'field', 'CurrentRun.CurrentRoom.Name', '!=', $From, '--timeout', '60') -Soft
     $v = Read-State @('map', 'CurrentRun.CurrentRoom.Encounter.Name', 'CurrentRun.CurrentRoom.Starting', 'CurrentRun.RoomHistory[1].Name',
