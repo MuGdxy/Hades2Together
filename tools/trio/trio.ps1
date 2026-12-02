@@ -8,6 +8,7 @@
 # Dot-source this file; Invoke-TrioAction returns objects.
 . "$PSScriptRoot/../dual/dual.ps1"
 . "$PSScriptRoot/lock.ps1"
+. "$PSScriptRoot/pool.ps1"
 . "$PSScriptRoot/page.ps1"
 . "$PSScriptRoot/wait.ps1"
 . "$PSScriptRoot/state.ps1"
@@ -20,10 +21,31 @@ $script:TrioGuests = 'guest1', 'guest2'
 $script:TrioSeat = @{ guest1 = 1; guest2 = 2 }
 $script:TrioPlayer = @{ guest1 = 'Guest1'; guest2 = 'Guest2' }
 
+# The store of this command: H2T_TRIO_ROOT (set by trio run for its command, or
+# by a test), else the extra set whose lock the calling shell holds (a
+# multi-step trio reload --owner the pool placed on set N), else the main set
+# (pool.ps1 Get-TrioPoolBase: the fixed trio-shared as before).
 function Get-TrioStore {
-    $path = if ($env:H2T_TRIO_ROOT) { $env:H2T_TRIO_ROOT } else { Join-Path $env:USERPROFILE 'Hades2Together\trio-shared' }
-    if ($path -notmatch '\A[A-Za-z]:[\\/]') { throw 'H2T_TRIO_ROOT must be an absolute local directory.' }
-    return $path
+    if ($env:H2T_TRIO_ROOT) {
+        $path = $env:H2T_TRIO_ROOT
+        if ($path -notmatch '\A[A-Za-z]:[\\/]') { throw 'H2T_TRIO_ROOT must be an absolute local directory.' }
+        return $path
+    }
+    if (!$script:TrioStoreResolved) { $script:TrioStoreResolved = Get-TrioHeldStore }
+    return $script:TrioStoreResolved
+}
+
+function Get-TrioHeldStore {
+    $base = Get-TrioPoolBase
+    $held = @()
+    for ($i = 2; $i -le (Get-TrioPoolMax); $i++) {
+        $lock = Read-TrioLockFile (Get-TrioLockPath (Get-TrioPoolStore $i))
+        if ($lock) { $held += , @($i, $lock) }
+    }
+    if (!$held.Count) { return $base }
+    $parent = [int](Get-CimInstance Win32_Process -Filter "ProcessId = $PID").ParentProcessId
+    foreach ($h in $held) { if ([int]$h[1].pid -eq $parent -and (Test-TrioHolderAlive $h[1])) { return Get-TrioPoolStore $h[0] } }
+    return $base
 }
 
 # The checkout whose src a reload syncs: this one, or H2T_TRIO_REPO (the page
@@ -66,9 +88,15 @@ function Get-TrioLayout {
 function Get-TrioGameWindow($Info, [string]$Name) {
     $process = Get-DualProcess $Info $Name
     if (!$process) { return $null }
-    $game = @(Get-DualWindows $process.Id | Where-Object { $_.Title -eq 'Hades II' })
+    $game = @(Get-DualWindows $process.Id | Where-Object { Test-DualGameTitle $_.Title })
     if ($game.Count -ne 1) { return $null }
     return $game[0]
+}
+
+# The unique title of an instance's window: "Hades II [<set>-<name>]" (set 1 outside the pool).
+function Get-TrioWindowTitle([string]$Name) {
+    $set = Get-TrioPoolIndex (Get-TrioStore)
+    return "Hades II [$(if ($set) { $set } else { 1 })-$Name]"
 }
 
 function Set-TrioTiles($Info) {
@@ -79,6 +107,8 @@ function Set-TrioTiles($Info) {
         if (!$window) { $placed[$name] = 'no game window'; continue }
         $t = $tiles[$name]
         [H2TDualWindow]::Fit([IntPtr]$window.Handle, $t.X, $t.Y, $t.Width, $t.Height)
+        # Its own window only (an instance started before the unique titles gets it here).
+        if ($window.Title -cne (Get-TrioWindowTitle $name)) { $null = [H2TDualTitle]::Set([IntPtr]$window.Handle, (Get-TrioWindowTitle $name)) }
         $null = Set-DualMousePassthrough $window.Handle $true
         $placed[$name] = [ordered]@{ tile = $t; window = Get-DualWindowState $window.Handle; mouse = (Get-DualMouseState $window.Handle).passthrough }
     }
@@ -210,7 +240,7 @@ function Get-TrioStatus($Info, [switch]$Quick) {
     $roster = Get-TrioRoster $Info
     $sync = Read-DualText "$(Join-Path (Get-TrioStore) 'build.json')"
     return [ordered]@{
-        root = $Info.Root; map = $Info.Map; endpoint = $Info.Endpoint
+        trio = Get-TrioPoolIndex (Get-TrioStore); root = $Info.Root; map = $Info.Map; endpoint = $Info.Endpoint
         lock = Get-TrioLockState (Get-TrioStore)
         build = if ($sync) { $sync | ConvertFrom-Json } else { $null }
         instances = $instances
@@ -232,8 +262,21 @@ function Get-TrioStatus($Info, [switch]$Quick) {
 function Start-Trio($Info) {
     if ($Info.Map -cnotin $script:DualSafeRooms) { throw "The trio package starts in $($Info.Map); prepare again (safe room: $($script:DualSafeRooms -join ', '))." }
     $ours = @($script:TrioNames | ForEach-Object { Get-DualProcess $Info $_ } | Where-Object { $_ } | ForEach-Object { $_.Id })
-    $foreign = @(Get-Process Hades2 -ErrorAction SilentlyContinue | Where-Object { $ours -notcontains $_.Id })
+    # The games of the other trio sets of the pool (pool.ps1) are not foreign.
+    $pool = Get-TrioProjectProcesses
+    $foreign = @(Get-Process Hades2 -ErrorAction SilentlyContinue | Where-Object { $ours -notcontains $_.Id -and !($pool.ContainsKey($_.Id) -and $pool[$_.Id].set -gt 0) })
     if ($foreign.Count) { throw "Another Hades II is running (PID $($foreign.Id -join ', ')): close it (dual stop) first." }
+    # Two sets starting at once race on the stock single-instance mutex (a new
+    # game exits while another one's "sg_Hades II" is not closed yet): starts are serialized.
+    $startMutex = New-Object Threading.Mutex($false, 'Local\H2T-TrioStart')
+    $ownsStart = $false
+    try { $ownsStart = $startMutex.WaitOne(600000) } catch [Threading.AbandonedMutexException] { $ownsStart = $true }
+    if (!$ownsStart) { throw 'Another trio set has been starting for 10 minutes (mutex H2T-TrioStart).' }
+    try { return Start-TrioLocked $Info }
+    finally { $startMutex.ReleaseMutex(); $startMutex.Dispose() }
+}
+
+function Start-TrioLocked($Info) {
     if (!(Get-Process steam -ErrorAction SilentlyContinue)) { throw 'Start the Steam client first: without it Hades II relaunches itself through Steam from the install directory.' }
     $os = Get-CimInstance Win32_OperatingSystem
     $memory = [ordered]@{ freeMB = [int]($os.FreePhysicalMemory / 1024); totalMB = [int]($os.TotalVisibleMemorySize / 1024) }
@@ -259,19 +302,43 @@ function Start-Trio($Info) {
             $process = Get-DualProcess $Info $guest
             if ($process) { $process.Kill(); $null = $process.WaitForExit(10000); $started += "stopped:$guest=$($process.Id)" }
         }
-        $started += (Start-DualInstance $Info 'server' $tiles.server)
+        $started += (Start-TrioInstance $Info 'server' $tiles.server)
     }
     foreach ($guest in $script:TrioGuests) {
         $null = Start-TrioProxy $Info $guest
         if (!(Get-DualProcess $Info $guest)) {
-            $started += (Start-DualInstance $Info $guest $tiles[$guest])
+            $started += (Start-TrioInstance $Info $guest $tiles[$guest])
             $null = Wait-TrioSeat $Info $guest
         }
     }
-    $web = Start-TrioWeb $Info
+    # One control page for the pool, run by the main set (it shows every set).
+    $web = if ((Get-TrioPoolIndex (Get-TrioStore)) -gt 1) { [ordered]@{ state = 'main set hosts the page'; web = Get-TrioWeb } } else { Start-TrioWeb $Info }
     $watch = Start-TrioLockWatch (Get-TrioStore)
     Write-TrioEvent $Info "start freeMB=$($memory.freeMB) started=$(@($started | ForEach-Object { if ($_ -is [string]) { $_ } else { "$($_.name)=$($_.pid)" } }) -join ',')"
     return [ordered]@{ state = 'running'; memoryBefore = $memory; started = $started; web = $web; lockWatch = $watch; tiles = Set-TrioTiles $Info }
+}
+
+# One instance with the pool's render settings (pool.ps1 Get-TrioRenderOptions) and its
+# unique window title; launch.txt records the options it started with.
+function Start-TrioInstance($Info, [string]$Name, $Tile) {
+    $options = @(Get-TrioRenderOptions $Name)
+    $row = Start-DualInstance $Info $Name $Tile $options (Get-TrioWindowTitle $Name)
+    [IO.File]::WriteAllText("$($Info.Root)\$Name\launch.txt", ($options -join ' '))
+    $row.options = $options -join ' '
+    return $row
+}
+
+# Instances that run with other render options than configured (launch.txt): name -> "had -> wants".
+function Get-TrioRenderDrift($Info) {
+    $drift = [ordered]@{}
+    foreach ($name in $script:TrioNames) {
+        if (!(Get-DualProcess $Info $name)) { continue }
+        $had = Read-DualText "$($Info.Root)\$name\launch.txt"
+        if ($null -eq $had) { $had = '' }
+        $wants = (@(Get-TrioRenderOptions $name)) -join ' '
+        if ($had -cne $wants) { $drift[$name] = "'$had' -> '$wants'" }
+    }
+    return $drift
 }
 
 function Stop-Trio($Info) {
@@ -441,6 +508,46 @@ function Get-TrioIsolation($Info) {
     return $rows
 }
 
+# D040 screenshot guard readback (shotiso, `trio shots`), per instance since it
+# started: shotGuard = armed:<why>|off:<why> (src/hack/shot_guard.lua via the
+# probes), refused = the engine's own count of refused screenshots
+# (App.cpp:721 "CheckBugReporter: screenshot was requested, but no screenshot
+# was captured."), written = screenshots the engine still saved ("Screenshot
+# marked ready: <path>" / "Saved Screenshot to <path>", with the paths),
+# scriptErrors = stock script errors ("Script error:", LuaExt.cpp). Read from
+# the instance's own engine log Ship\Hades II.log (/alternateloglocation) and
+# the loader's copy (ReturnOfModding\LogOutput.log*), the larger count each.
+function Get-TrioShots($Info) {
+    $rows = [ordered]@{}
+    foreach ($name in $script:TrioNames) {
+        $guard = if ($name -ceq 'server') {
+            (Read-DualFields ((Read-DualText "$(Get-TrioProfile $Info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')).shotGuard
+        } else { (Read-DualFields (Read-DualText "$(Get-TrioProfile $Info $name)\dual-probe-state.txt")).shotGuard }
+        $row = [ordered]@{ shotGuard = $guard; refused = 0; written = 0; writtenPaths = @(); scriptErrors = 0; logs = @() }
+        # The engine log and the loader's copy of it (the larger count each: the engine may buffer).
+        $ship = "$($Info.Root)\$name\Ship"
+        $logs = @("$ship\Hades II.log") + @(Get-ChildItem -LiteralPath "$ship\ReturnOfModding" -Filter 'LogOutput.log*' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+        foreach ($log in $logs) {
+            if (!(Test-Path -LiteralPath $log)) { continue }
+            $text = ''
+            try {
+                $stream = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite, Delete')
+                try { $text = (New-Object IO.StreamReader($stream)).ReadToEnd() } finally { $stream.Dispose() }
+            } catch { $row.logError = $_.Exception.Message; continue }
+            $row.logs += Split-Path $log -Leaf
+            $refused = [regex]::Matches($text, 'screenshot was requested, but no screenshot was captured').Count
+            $written = @([regex]::Matches($text, '(?:Screenshot marked ready|Saved Screenshot to):? (\S[^\r\n]*)') | ForEach-Object { $_.Groups[1].Value.Trim() })
+            $errors = [regex]::Matches($text, 'Script error:').Count
+            if ($refused -gt $row.refused) { $row.refused = $refused }
+            if ($written.Count -gt $row.written) { $row.written = $written.Count; $row.writtenPaths = $written }
+            if ($errors -gt $row.scriptErrors) { $row.scriptErrors = $errors }
+        }
+        if (!$row.logs.Count) { $row.logError = 'no engine log' }
+        $rows[$name] = $row
+    }
+    return $rows
+}
+
 # Network readback of one seat (audit B #3/#4, `trio net`): the server's
 # `net seat=<n>` and `netClosed` lines, roomSync, the room, and the guest's
 # net-test-state.txt (tools/dual/guest-probe.lua).
@@ -537,6 +644,8 @@ function Get-TrioUnhealthy($Info) {
     if (Test-TrioFake) {
         $path = Join-Path (Get-TrioStore) 'fake-health.txt'
         $reason = if (Test-Path -LiteralPath $path) { ([IO.File]::ReadAllText($path)).Trim() } else { '' }
+        # A stopped pool set (tests/trio_pool.ps1): the recovery starts it.
+        if (!$reason -and (Test-Path -LiteralPath (Join-Path (Get-TrioStore) 'fake-stopped.txt'))) { $reason = 'server not running (stopped set)' }
         Add-TrioFakeStep "health $(if ($reason) { $reason } else { 'ok' })"
         if ($reason) { return $reason }
         return $null
@@ -546,6 +655,9 @@ function Get-TrioUnhealthy($Info) {
         $age = (Get-DualInstanceStatus $Info $name).heartbeatAgeSeconds
         if ($null -ne $age -and $age -gt 20) { return "$name heartbeat $age s old (game thread stopped)" }
     }
+    # The render settings changed (trio config render): the next take restarts on them.
+    $drift = Get-TrioRenderDrift $Info
+    if ($drift.Count) { return "render settings changed ($(@($drift.Keys | ForEach-Object { "$_ $($drift[$_])" }) -join '; '))" }
     foreach ($guest in $script:TrioGuests) {
         if (!(Test-TrioSeatUp $Info $guest)) { return "$guest not at seat $($script:TrioSeat[$guest]) (roster=$((Get-TrioRoster $Info).facts.roster))" }
     }
@@ -556,7 +668,7 @@ function Get-TrioUnhealthy($Info) {
 function Repair-Trio($Info, [string]$Reason) {
     if (Test-TrioFake) {
         Add-TrioFakeStep "recover $Reason"
-        Remove-Item -LiteralPath (Join-Path (Get-TrioStore) 'fake-health.txt') -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Join-Path (Get-TrioStore) 'fake-health.txt'), (Join-Path (Get-TrioStore) 'fake-stopped.txt') -ErrorAction SilentlyContinue
         return $null
     }
     Write-TrioEvent $Info "recover reason=$($Reason -replace '\s+', '_')"
@@ -601,12 +713,277 @@ function Invoke-TrioHealthCheck($Info, $Result, [string]$When) {
     return Repair-Trio $Info $reason
 }
 
+# ------------------------------------------------------ real Saved Games ----
+# D040 guard (shotiso): no trio instance writes into the user's real Saved
+# Games\Hades II (the game resolves it with the known folder Saved Games, not
+# USERPROFILE; stock script errors used to leave screenshots there). Taking
+# the lock (trio run, trio reload --owner) hashes every file and lists every
+# folder there (tools/trace/isolation.py snapshot); the end of the run, or
+# trio release, compares. Any added, removed or changed file or folder fails
+# the run (exit 3 unless the command already failed) and the readback lists it
+# (savedGames.added/changed/removed/dirsAdded, savedGames.screenshots); both
+# snapshots stay in <store>\savedgames\violation-<utc>-*.json. A guard that
+# cannot run fails the same way. H2T_SAVED_GAMES_DIR points it elsewhere
+# (offline tests, tests/trio_savedgames.ps1).
+function Get-TrioSavedGamesPath([string]$Store, [string]$Token, [string]$Which) {
+    $dir = Join-Path $Store 'savedgames'
+    $null = New-Item -ItemType Directory -Path $dir -Force
+    return Join-Path $dir "$($Token -replace '[^\w-]', '_')-$Which.json"
+}
+
+function Invoke-TrioIsolationPy([string[]]$Arguments) {
+    $python = (Get-Command python.exe -ErrorAction Stop).Source
+    $script = (Resolve-Path "$PSScriptRoot/../trace/isolation.py").Path
+    $ErrorActionPreference = 'Continue'
+    $out = & $python -I $script @Arguments 2>&1 | ForEach-Object { "$_" }
+    return [pscustomobject]@{ code = $LASTEXITCODE; text = ($out -join "`n") }
+}
+
+# At lock take: the baseline. Returns the readback row (files counted) or an error row.
+function Save-TrioSavedGamesBaseline([string]$Store, [string]$Token) {
+    try {
+        $r = Invoke-TrioIsolationPy @('snapshot', (Get-TrioSavedGamesPath $Store $Token 'take'), "take $Token")
+        if ($r.code -ne 0) { throw "isolation.py snapshot exit $($r.code): $($r.text)" }
+        $row = $r.text | ConvertFrom-Json
+        return [ordered]@{ baseline = $row.savedGames }
+    } catch { return [ordered]@{ error = "baseline: $($_.Exception.Message)" } }
+}
+
+# At release: compare with the baseline of this lock token; the readback row.
+function Test-TrioSavedGames([string]$Store, [string]$Token) {
+    $take = Get-TrioSavedGamesPath $Store $Token 'take'
+    if (!(Test-Path -LiteralPath $take)) { return [ordered]@{ equal = $false; error = 'no baseline snapshot for this lock' } }
+    try {
+        $end = Get-TrioSavedGamesPath $Store $Token 'end'
+        $r = Invoke-TrioIsolationPy @('snapshot', $end, "release $Token")
+        if ($r.code -ne 0) { throw "isolation.py snapshot exit $($r.code): $($r.text)" }
+        $c = Invoke-TrioIsolationPy @('compare', $take, $end)
+        if ($c.code -notin 0, 1) { throw "isolation.py compare exit $($c.code): $($c.text)" }
+        $root = ($c.text | ConvertFrom-Json).roots.savedGames
+        $row = [ordered]@{ path = $root.path; files = $root.files; equal = [bool]$root.equal }
+        if ($root.equal) {
+            Remove-Item -LiteralPath $take, $end -ErrorAction SilentlyContinue
+        } else {
+            foreach ($key in 'added', 'changed', 'removed', 'dirsAdded', 'dirsRemoved', 'screenshots') { $row[$key] = @($root.$key) }
+            $stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
+            $kept = @()
+            foreach ($p in $take, $end) {
+                $to = Join-Path (Split-Path $p) "violation-$stamp-$(Split-Path $p -Leaf)"
+                Move-Item -LiteralPath $p -Destination $to
+                $kept += $to
+            }
+            $row.snapshots = $kept
+        }
+        return $row
+    } catch { return [ordered]@{ equal = $false; error = "compare: $($_.Exception.Message)" } }
+}
+
+# The release readback: savedGames, and savedGamesError when the guard failed.
+function Add-TrioSavedGamesCheck($Result, [string]$Store, [string]$Token) {
+    $row = Test-TrioSavedGames $Store $Token
+    $Result.savedGames = $row
+    if ($row.equal) { return $true }
+    $what = if ($row.error) { $row.error } else {
+        $names = @(@($row.added | ForEach-Object { $_.file }) + @($row.changed | ForEach-Object { $_.file }) + @($row.removed) +
+            @($row.dirsAdded | ForEach-Object { "$_\" }) + @($row.dirsRemoved | ForEach-Object { "-$_\" }))
+        "changed in $($row.path): $($names -join ', ')"
+    }
+    $Result.savedGamesError = "D040: real Saved Games $what"
+    return $false
+}
+
+# ------------------------------------------------------------------- pool ----
+# Several resident trios (pool.ps1, D082). A take without --trio and without
+# H2T_TRIO_ROOT is placed by Enter-TrioPoolLock: the first idle set that runs
+# (the main set counts as running: the health check after the take restarts
+# it), else a stopped extra set or a new one when the resource guard allows,
+# else it waits (--wait) for whichever set frees first.
+
+# The Setup.exe new sets are prepared from: pool.json (trio pool add --setup), else H2T_DUAL_SETUP.
+function Get-TrioPoolSetup {
+    $cfg = Read-TrioLockFile (Join-Path (Get-TrioPoolBase) 'pool.json')
+    if ($cfg -and $cfg.setup) { return $cfg.setup }
+    return $env:H2T_DUAL_SETUP
+}
+
+# Prepares set N (its lock is held by the caller): the package with the set's ports.
+function Initialize-TrioPoolSet([int]$Index) {
+    $store = [IO.Directory]::CreateDirectory((Get-TrioPoolStore $Index)).FullName
+    if (Test-Path -LiteralPath "$store\package\trio.json") { return $null }
+    if (Test-TrioFake) {
+        $null = [IO.Directory]::CreateDirectory("$store\package")
+        [IO.File]::WriteAllText("$store\package\trio.json", '{"Root":"fake"}')
+        [IO.File]::AppendAllText("$store\fake-steps.txt", "prepare $Index`r`n")
+        return 'fake'
+    }
+    $setup = Get-TrioPoolSetup
+    if (!$setup) { throw "trio $Index is not prepared and no Setup.exe is known: trio pool add --setup <Hades2Together-Setup.exe>." }
+    $arguments = @{ Out = "$store\package"; SetupExe = $setup; Topology = 'trio'; PlayerPort = Get-TrioPoolPort $Index }
+    if ($env:H2T_STAGE_GAME_ROOT) { $arguments.GameRoot = $env:H2T_STAGE_GAME_ROOT }
+    $null = & "$PSScriptRoot/../dual/prepare.ps1" @arguments
+    Write-TrioPoolEvent "prepared set=$Index port=$($arguments.PlayerPort)"
+    return 'prepared'
+}
+
+# The guard for one more set, measured at most every 30 s while waiting.
+function Get-TrioPoolGuardNow { return Test-TrioPoolGuard (Get-TrioResourceSample) 1 }
+
+function Format-TrioGuardRefusal($Guard) { return "resource guard refuses one more trio set (limit $($Guard.limitPercent)% of capacity): $($Guard.reasons -join '; ')" }
+
+# Takes a set's lock for $Owner. Returns @{ lock; store; trio; placed; guard }.
+# $Want > 0: that set (--trio N); a stopped or new extra set must pass the guard.
+function Enter-TrioPoolLock([string]$Owner, [int]$WaitSeconds, [int]$HolderPid, [string]$Repo, [int]$ExpectSeconds, [string]$Command, [int]$Want = 0) {
+    $take = { param($Store, $Wait) Enter-TrioLock $Store $Owner $Wait $HolderPid $Repo -ExpectSeconds $ExpectSeconds -Command $Command }
+    if (!$Want -and $env:H2T_TRIO_ROOT) {
+        # Pinned (inside a trio run, or a test's own store): that store, as before the pool.
+        $store = Get-TrioStore
+        return [ordered]@{ lock = (& $take $store $WaitSeconds); store = $store; trio = Get-TrioPoolIndex $store; placed = 'pinned' }
+    }
+    if ($Want) {
+        $store = Get-TrioPoolStore $Want
+        $state = Get-TrioPoolRunState $Want
+        $guard = $null
+        if ($Want -gt 1 -and $state -cin 'unprepared', 'stopped') {
+            $guard = Get-TrioPoolGuardNow
+            if (!$guard.allowed) { Write-TrioPoolEvent "refused set=$Want owner=$Owner $($guard.reasons -join '; ')"; throw (Format-TrioGuardRefusal $guard) }
+        }
+        $lock = & $take $store $WaitSeconds
+        try { $null = Initialize-TrioPoolSet $Want } catch { $null = Exit-TrioLock $store $lock.token; throw }
+        return [ordered]@{ lock = $lock; store = $store; trio = $Want; placed = "--trio $Want ($state)"; guard = $guard }
+    }
+    $max = Get-TrioPoolMax
+    $deadline = [DateTime]::UtcNow.AddSeconds($WaitSeconds)
+    $guard = $null; $guardAt = [DateTime]::MinValue; $announced = $null
+    while ($true) {
+        # 1. An idle set that runs; the main set first.
+        for ($i = 1; $i -le $max; $i++) {
+            if (!(Test-TrioPoolIdle $i)) { continue }
+            $state = Get-TrioPoolRunState $i
+            if ($i -gt 1 -and $state -cnotin 'running', 'partial') { continue }
+            try { $lock = & $take (Get-TrioPoolStore $i) 0 } catch { continue }
+            return [ordered]@{ lock = $lock; store = Get-TrioPoolStore $i; trio = $i; placed = "idle set $i ($state)" }
+        }
+        # 2. Grow: an idle stopped extra set, else the next unprepared one (a Setup.exe is known).
+        $grow = $null
+        for ($i = 2; $i -le $max -and !$grow; $i++) { if ((Get-TrioPoolRunState $i) -ceq 'stopped' -and (Test-TrioPoolIdle $i)) { $grow = $i } }
+        if (!$grow -and ((Get-TrioPoolSetup) -or (Test-TrioFake))) {
+            for ($i = 2; $i -le $max -and !$grow; $i++) { if (!(Test-TrioPoolPrepared $i) -and (Test-TrioPoolIdle $i)) { $grow = $i } }
+        }
+        if ($grow) {
+            if (([DateTime]::UtcNow - $guardAt).TotalSeconds -ge 30) {
+                $guard = Get-TrioPoolGuardNow; $guardAt = [DateTime]::UtcNow
+                if (!$guard.allowed) {
+                    Write-TrioPoolEvent "refused set=$grow owner=$Owner $($guard.reasons -join '; ')"
+                    [Console]::Error.WriteLine("trio pool: $(Format-TrioGuardRefusal $guard)")
+                }
+            }
+            if ($guard.allowed) {
+                $store = Get-TrioPoolStore $grow
+                $lock = $null
+                try { $lock = & $take $store 0 } catch { }
+                if ($lock) {
+                    $what = if (Test-TrioPoolPrepared $grow) { 'start' } else { 'prepare' }
+                    try { $null = Initialize-TrioPoolSet $grow } catch { $null = Exit-TrioLock $store $lock.token; throw }
+                    Write-TrioPoolEvent "grow set=$grow ($what) owner=$Owner"
+                    return [ordered]@{ lock = $lock; store = $store; trio = $grow; placed = "new set $grow ($what; guard allowed)"; guard = $guard }
+                }
+            }
+        }
+        # 3. Wait for any set (or fail at once without --wait).
+        $holders = @()
+        for ($i = 1; $i -le $max; $i++) {
+            $l = Read-TrioLockFile (Get-TrioLockPath (Get-TrioPoolStore $i))
+            if ($l -and (Test-TrioHolderAlive $l)) { $holders += "$(if ($i -gt 1) { "trio $i " })$(Format-TrioLockHolder $l)" }
+        }
+        $text = "trio is held by $($holders -join '; ')"
+        if ($guard -and !$guard.allowed) { $text += "; $(Format-TrioGuardRefusal $guard)" }
+        if ([DateTime]::UtcNow -ge $deadline) { throw "$text." }
+        $key = $holders -join '|'
+        if ($announced -cne $key) {
+            $announced = $key
+            [Console]::Error.WriteLine("trio lock: waiting up to $(Format-TrioDuration ($deadline - [DateTime]::UtcNow).TotalSeconds) for any trio set: $text")
+        }
+        Start-Sleep -Milliseconds 500
+    }
+}
+
+# Parses --trio <n> out of $Words; returns @(n or 0, remaining words).
+function Split-TrioPoolOption([string[]]$Words) {
+    $want = 0; $rest = @()
+    for ($i = 0; $i -lt $Words.Count; $i++) {
+        if ($Words[$i] -ceq '--trio' -and $i + 1 -lt $Words.Count) {
+            if ($Words[$i + 1] -cnotmatch '\A[1-8]\z' -or [int]$Words[$i + 1] -gt (Get-TrioPoolMax)) { throw "--trio: 1..$(Get-TrioPoolMax)." }
+            $want = [int]$Words[++$i]
+        } elseif ($Words[$i] -ceq '--cmd' -and $i + 1 -lt $Words.Count) { $rest += $Words[$i], $Words[++$i] }
+        else { $rest += $Words[$i] }
+    }
+    return @($want, $rest)
+}
+
+# trio pool status | guard | reap | add [--setup <exe>] | start <n> | stop <n>
+function Invoke-TrioPoolAction([string[]]$Words) {
+    $sub = if ($Words.Count -ge 2) { $Words[1] } else { 'status' }
+    switch -CaseSensitive ($sub) {
+        'status' { return Get-TrioPoolStatus }
+        'guard' { return Get-TrioPoolGuardNow }
+        'reap' { return Invoke-TrioPoolTick }
+        'add' {
+            # Records the Setup.exe and starts the next set when the guard allows (prepare if needed).
+            if ($Words.Count -eq 4 -and $Words[2] -ceq '--setup') {
+                $setup = (Resolve-Path -LiteralPath $Words[3]).Path
+                $null = [IO.Directory]::CreateDirectory((Get-TrioPoolBase))
+                Write-TrioJsonFile (Join-Path (Get-TrioPoolBase) 'pool.json') ([ordered]@{ setup = $setup })
+            } elseif ($Words.Count -ne 2) { throw 'Use trio pool add [--setup <Hades2Together-Setup.exe>].' }
+            $next = $null
+            for ($i = 2; $i -le (Get-TrioPoolMax) -and !$next; $i++) { if ((Get-TrioPoolRunState $i) -cin 'unprepared', 'stopped' -and (Test-TrioPoolIdle $i)) { $next = $i } }
+            if (!$next) { throw "trio pool add: all $(Get-TrioPoolMax) sets run (H2T_TRIO_POOL_MAX)." }
+            return Start-TrioPoolSet $next
+        }
+        'start' {
+            if ($Words.Count -ne 3 -or $Words[2] -cnotmatch '\A[2-8]\z') { throw 'Use trio pool start <n> (n >= 2; the main set: trio start).' }
+            return Start-TrioPoolSet ([int]$Words[2])
+        }
+        'stop' {
+            if ($Words.Count -ne 3 -or $Words[2] -cnotmatch '\A[2-8]\z') { throw 'Use trio pool stop <n> (n >= 2; the main set is resident).' }
+            $n = [int]$Words[2]
+            $store = Get-TrioPoolStore $n
+            $lock = Enter-TrioLock $store 'pool-stop' 0 $PID $null -ExpectSeconds 120 -Command "trio pool stop $n" -HolderChat ''
+            try { $stopped = Stop-TrioPoolSet $n; Write-TrioPoolEvent "stop set=$n stopped=$($stopped -join ',')"; return [ordered]@{ trio = $n; stopped = $stopped } }
+            finally { $null = Exit-TrioLock $store $lock.token }
+        }
+    }
+    throw 'Use trio pool status | guard | reap | add [--setup <exe>] | start <n> | stop <n>.'
+}
+
+# Starts extra set N under its lock after the guard (prepares it first when new).
+function Start-TrioPoolSet([int]$Index) {
+    if ($Index -lt 2) { throw 'The main set starts with trio start.' }
+    $state = Get-TrioPoolRunState $Index
+    $guard = $null
+    if ($state -cin 'unprepared', 'stopped') {
+        $guard = Get-TrioPoolGuardNow
+        if (!$guard.allowed) { Write-TrioPoolEvent "refused set=$Index (pool start) $($guard.reasons -join '; ')"; return [ordered]@{ trio = $Index; started = $false; refused = Format-TrioGuardRefusal $guard; guard = $guard } }
+    }
+    $store = Get-TrioPoolStore $Index
+    $lock = Enter-TrioLock $store 'pool-start' 0 $PID $null -ExpectSeconds 900 -Command "trio pool start $Index" -HolderChat ''
+    $saved = $env:H2T_TRIO_ROOT
+    try {
+        $prepared = Initialize-TrioPoolSet $Index
+        $env:H2T_TRIO_ROOT = $store
+        if (Test-TrioFake) { Remove-Item -LiteralPath (Join-Path $store 'fake-stopped.txt') -ErrorAction SilentlyContinue; $start = 'fake' }
+        else { $start = Start-Trio (Get-TrioInfo); $null = Invoke-TrioReset (Get-TrioInfo) 'safe' }
+        Write-TrioPoolEvent "start set=$Index prepared=$prepared"
+        return [ordered]@{ trio = $Index; started = $true; prepared = $prepared; start = $start; guard = $guard }
+    } finally { $env:H2T_TRIO_ROOT = $saved; $null = Exit-TrioLock $store $lock.token }
+}
+
 # -------------------------------------------------------------------- run ----
 
 function Invoke-TrioRun([string[]]$Words) {
-    $owner = $null; $wait = 0; $command = $null; $target = 'safe'; $rest = @(); $expect = $null
+    $owner = $null; $wait = 0; $command = $null; $target = 'safe'; $rest = @(); $expect = $null; $want = 0
     for ($i = 1; $i -lt $Words.Count; $i++) {
         if ($Words[$i] -ceq '--owner' -and $i + 1 -lt $Words.Count) { $owner = $Words[++$i] }
+        elseif ($Words[$i] -ceq '--trio' -and $i + 1 -lt $Words.Count) { $want = [int]((Split-TrioPoolOption @('--trio', $Words[++$i]))[0]) }
         elseif ($Words[$i] -ceq '--expect' -and $i + 1 -lt $Words.Count) { $expect = $Words[++$i] }
         elseif ($Words[$i] -ceq '--wait' -and $i + 1 -lt $Words.Count) { $wait = [int]$Words[++$i] }
         elseif ($Words[$i] -ceq '--cmd' -and $i + 1 -lt $Words.Count) { $command = $Words[++$i] }
@@ -615,17 +992,21 @@ function Invoke-TrioRun([string[]]$Words) {
         else { $rest = @($Words | Select-Object -Skip $i); break }
     }
     if (!$command -and $rest.Count) { $command = $rest -join ' ' }
-    if (!$owner -or !$command -or !$expect) { throw "Use trio run --owner <task> --expect <duration> [--wait <seconds>] [--reset safe|<checkpoint>] --cmd `"<command line>`"; $($script:TrioLockUsage)." }
+    if (!$owner -or !$command -or !$expect) { throw "Use trio run --owner <task> --expect <duration> [--trio <n>] [--wait <seconds>] [--reset safe|<checkpoint>] --cmd `"<command line>`"; $($script:TrioLockUsage)." }
     if ($wait -lt 0 -or $wait -gt 7200) { throw '--wait is 0-7200 seconds.' }
     $expectSeconds = ConvertFrom-TrioDuration $expect
-    $store = Get-TrioStore
     $repo = Get-TrioRepo
-    $lock = Enter-TrioLock $store $owner $wait $PID $repo -ExpectSeconds $expectSeconds -Command "trio run: $command"
+    # The pool places the run on an idle set (or --trio n); its command and every
+    # trio command under it work on that set through H2T_TRIO_ROOT.
+    $placed = Enter-TrioPoolLock $owner $wait $PID $repo $expectSeconds "trio run: $command" $want
+    $lock = $placed.lock; $store = $placed.store
     $fake = Test-TrioFake  # offline tests: scripted game steps (tests/trio_lock.ps1, tests/trio_health.ps1)
-    $result = [ordered]@{ owner = $owner; branch = $lock.branch; commit = $lock.commit; startedAt = $lock.startedAt; expectSeconds = $expectSeconds; deadline = $lock.deadline }
-    $savedLock = $env:H2T_TRIO_LOCK; $savedOwner = $env:H2T_TRIO_OWNER
+    $result = [ordered]@{ owner = $owner; trio = $placed.trio; placed = $placed.placed; store = $store; branch = $lock.branch; commit = $lock.commit; startedAt = $lock.startedAt; expectSeconds = $expectSeconds; deadline = $lock.deadline }
+    $savedLock = $env:H2T_TRIO_LOCK; $savedOwner = $env:H2T_TRIO_OWNER; $savedRoot = $env:H2T_TRIO_ROOT
+    # D040: the real Saved Games before anything runs (compared at the end).
+    $result.savedGamesTake = Save-TrioSavedGamesBaseline $store $lock.token
     try {
-        $env:H2T_TRIO_LOCK = $lock.token; $env:H2T_TRIO_OWNER = $owner
+        $env:H2T_TRIO_LOCK = $lock.token; $env:H2T_TRIO_OWNER = $owner; $env:H2T_TRIO_ROOT = $store
         $info = $null
         if ($fake) { Add-TrioFakeStep "take $owner" } else { $info = Get-TrioInfo }
         $info = Invoke-TrioHealthCheck $info $result 'start'
@@ -649,7 +1030,9 @@ function Invoke-TrioRun([string[]]$Words) {
             $result.released = 'reset safe'
             if ($fake) { Add-TrioFakeStep "release $owner" }
         } catch { $result.releaseError = $_.Exception.Message; if ($fake) { Add-TrioFakeStep "release $owner (error)" } }
-        $env:H2T_TRIO_LOCK = $savedLock; $env:H2T_TRIO_OWNER = $savedOwner
+        $env:H2T_TRIO_LOCK = $savedLock; $env:H2T_TRIO_OWNER = $savedOwner; $env:H2T_TRIO_ROOT = $savedRoot
+        # D040: after the instances are clean, compare the real Saved Games (a change fails the run).
+        if (!(Add-TrioSavedGamesCheck $result $store $lock.token) -and !$result.exitCode) { $result.exitCode = 3 }
         $null = Exit-TrioLock $store $lock.token
     }
     return $result
@@ -670,6 +1053,7 @@ function Invoke-TrioAction([string[]]$Words) {
     $inv = [Globalization.CultureInfo]::InvariantCulture
     switch -CaseSensitive ($op) {
         'run' { return Invoke-TrioRun $Words }
+        'pool' { return Invoke-TrioPoolAction $Words }
         'lang' { return Invoke-TrioLang (Get-TrioInfo) $Words }
         'wait' { return Invoke-TrioWait $Words }
         'env' {
@@ -780,6 +1164,18 @@ function Invoke-TrioAction([string[]]$Words) {
         'config' {
             if ($Words.Count -eq 1) { return Get-TrioConfigView (Get-TrioInfo) }
             # trio config language <lang> [server|guest1|guest2|all] (D065, lang.ps1).
+            # trio config render [server|guest|all <WxH|native>] (pool.ps1): the render settings of
+            # every set; instances running with others restart at their set's next take.
+            if ($Words[1] -ceq 'render') {
+                if ($Words.Count -eq 2) { return [ordered]@{ render = Get-TrioRender; key = Get-TrioRenderKey; options = [ordered]@{ server = (Get-TrioRenderOptions 'server') -join ' '; guest = (Get-TrioRenderOptions 'guest1') -join ' ' }; drift = Get-TrioRenderDrift (Get-TrioInfo) } }
+                if ($Words.Count -ne 4 -or $Words[2] -cnotin 'server', 'guest', 'all' -or !(Test-TrioRenderValue $Words[3])) { throw 'Use trio config render [server|guest|all <WxH|native>] (e.g. 960x540).' }
+                $render = Get-TrioRender
+                foreach ($k in @($(if ($Words[2] -ceq 'all') { 'server', 'guest' } else { $Words[2] }))) { $render[$k] = $Words[3] }
+                $null = [IO.Directory]::CreateDirectory((Get-TrioPoolBase))
+                Write-TrioJsonFile (Join-Path (Get-TrioPoolBase) 'render.json') $render
+                Write-TrioPoolEvent "render $($render.server)/$($render.guest)"
+                return [ordered]@{ render = $render; note = 'Running instances with other settings restart at their set''s next take (health check: render settings changed).' }
+            }
             if ($Words[1] -ceq 'language') {
                 if ($Words.Count -notin 3, 4) { throw 'Use trio config language <lang> [server|guest1|guest2|all].' }
                 return Set-TrioLanguage (Get-TrioInfo) $Words[2] $(if ($Words.Count -eq 4) { $Words[3] } else { 'all' })
@@ -822,6 +1218,9 @@ function Invoke-TrioAction([string[]]$Words) {
             # The package junctions Content into the install: never delete it recursively, retire it by rename.
             if (Test-Path -LiteralPath $root) { Rename-Item -LiteralPath $root -NewName "retired-$([DateTime]::Now.ToString('yyyyMMdd-HHmmss'))" }
             $arguments = @{ Out = $root; SetupExe = $setup; Topology = 'trio' }
+            # Set N of the pool listens on its own ports (pool.ps1 Get-TrioPoolPort).
+            $index = Get-TrioPoolIndex $store
+            if ($index) { $arguments.PlayerPort = Get-TrioPoolPort $index }
             if ($env:H2T_STAGE_GAME_ROOT) { $arguments.GameRoot = $env:H2T_STAGE_GAME_ROOT }
             return & "$PSScriptRoot/../dual/prepare.ps1" @arguments
         }
@@ -845,10 +1244,11 @@ function Invoke-TrioAction([string[]]$Words) {
             # D051: a hot reload needs the lock. Inside trio run it holds it; otherwise
             # --owner takes it for the calling shell (the parent of this process) until
             # trio release or until that shell ends (stale, reclaimed by the next taker).
-            $owner = $null; $wait = 0; $expect = $null
-            $usage = "Use trio reload [--owner <task> --expect <duration> [--wait <seconds>]] (inside trio run: no options); $($script:TrioLockUsage)."
+            $owner = $null; $wait = 0; $expect = $null; $want = 0
+            $usage = "Use trio reload [--owner <task> --expect <duration> [--trio <n>] [--wait <seconds>]] (inside trio run: no options); $($script:TrioLockUsage)."
             for ($i = 1; $i -lt $Words.Count; $i++) {
                 if ($Words[$i] -ceq '--owner' -and $i + 1 -lt $Words.Count) { $owner = $Words[++$i] }
+                elseif ($Words[$i] -ceq '--trio' -and $i + 1 -lt $Words.Count) { $want = [int]((Split-TrioPoolOption @('--trio', $Words[++$i]))[0]) }
                 elseif ($Words[$i] -ceq '--wait' -and $i + 1 -lt $Words.Count) { $wait = [int]$Words[++$i] }
                 elseif ($Words[$i] -ceq '--expect' -and $i + 1 -lt $Words.Count) { $expect = $Words[++$i] }
                 else { throw $usage }
@@ -862,7 +1262,17 @@ function Invoke-TrioAction([string[]]$Words) {
                 $current = Read-TrioLockFile (Get-TrioLockPath $store)
                 # The same owner reloading again from the same shell keeps its hold.
                 if ($current -and $current.owner -ceq $owner -and [int]$current.pid -eq $parent -and (Test-TrioHolderAlive $current)) { $taken = $current }
-                else { $taken = Enter-TrioLock $store $owner $wait $parent (Get-TrioRepo) -ExpectSeconds (ConvertFrom-TrioDuration $expect) -Command 'trio reload --owner: multi-step hold (reload, then commands of the holder shell)' }
+                else {
+                    # The pool places the hold (pool.ps1); later commands of the holder shell find
+                    # the set by its lock (Get-TrioStore), or set H2T_TRIO_ROOT = result.store.
+                    $placed = Enter-TrioPoolLock $owner $wait $parent (Get-TrioRepo) (ConvertFrom-TrioDuration $expect) 'trio reload --owner: multi-step hold (reload, then commands of the holder shell)' $want
+                    $taken = $placed.lock; $store = $placed.store; $env:H2T_TRIO_ROOT = $store
+                }
+            }
+            # D040: a fresh hold takes the real Saved Games baseline before anything runs; trio release compares.
+            $savedGamesTake = $null
+            if ($taken -and !(Test-Path -LiteralPath (Get-TrioSavedGamesPath $store $taken.token 'take'))) {
+                $savedGamesTake = Save-TrioSavedGamesBaseline $store $taken.token
             }
             # Taking the lock checks the trio first (an unhealthy one is restarted, then reset safe after the reload).
             $health = [ordered]@{}
@@ -878,7 +1288,9 @@ function Invoke-TrioAction([string[]]$Words) {
                 $result.recovered = $health.recovered
                 $null = Invoke-TrioResetRecovering $(if (Test-TrioFake) { $null } else { Get-TrioInfo }) 'safe' $result 'take'
             }
-            if ($taken) { $result.lock = [ordered]@{ owner = $taken.owner; holderPid = $taken.pid; deadline = $taken.deadline; holderChat = $taken.holderChat
+            if ($savedGamesTake) { $result.savedGamesTake = $savedGamesTake }
+            if ($taken) { $result.trio = Get-TrioPoolIndex $store; $result.store = $store; if ($placed) { $result.placed = $placed.placed }
+                $result.lock = [ordered]@{ owner = $taken.owner; holderPid = $taken.pid; deadline = $taken.deadline; holderChat = $taken.holderChat
                 extend = "trio lock extend --owner $($taken.owner) --by <duration>"; release = "trio release --owner $($taken.owner)" } }
             return $result
         }
@@ -889,7 +1301,11 @@ function Invoke-TrioAction([string[]]$Words) {
             $lock = Read-TrioLockFile (Get-TrioLockPath $store)
             if (!$lock) { return [ordered]@{ released = $false; reason = 'not held' } }
             if ($lock.owner -cne $Words[2]) { throw "trio is held by $($lock.owner), not $($Words[2])." }
-            return [ordered]@{ released = (Exit-TrioLock $store $lock.token); owner = $lock.owner }
+            $result = [ordered]@{ owner = $lock.owner }
+            # D040: compare the real Saved Games with the baseline of this hold (a change fails, exit 3).
+            if (!(Add-TrioSavedGamesCheck $result $store $lock.token)) { $result.exitCode = 3 }
+            $result.released = Exit-TrioLock $store $lock.token
+            return $result
         }
         'state' { return Invoke-TrioStateAction $Words }
         'boss' { return Invoke-TrioBossAction $Words }
@@ -1429,6 +1845,20 @@ function Invoke-TrioAction([string[]]$Words) {
         }
         'fingerprint' { return Get-TrioFingerprint (Get-TrioInfo) }
         'isolation' { return Get-TrioIsolation (Get-TrioInfo) }
+        'shots' { return Get-TrioShots (Get-TrioInfo) }
+        'fault' {
+            # trio fault server|1|2 scripterror: one stock script error on that instance (test package,
+            # tools/testpkg/fault.lua; shotiso pre-state). The instance's game thread stops afterwards
+            # (loader fatal error box): trio run's end health check restarts it.
+            if ($Words.Count -ne 3 -or $Words[1] -cnotin 'server', '1', '2' -or $Words[2] -cne 'scripterror') { throw 'Use trio fault server|1|2 scripterror.' }
+            $info = Get-TrioInfo
+            if ($Words[1] -ceq 'server') {
+                $reply = Invoke-TrioControl $info 'fault scripterror' 5000
+                if (!$reply.ok) { throw "trio fault: $($reply.header)" }
+                return [ordered]@{ instance = 'server'; fault = $reply.header }
+            }
+            return [ordered]@{ instance = "guest$($Words[1])"; fault = (Send-TrioNet $info ([int]$Words[1]) 'scripterror') }
+        }
         'bots' {
             . "$PSScriptRoot/../bots/bots.ps1"
             return Invoke-BotsAction @($Words | Select-Object -Skip 1)
@@ -1446,22 +1876,25 @@ function Invoke-TrioAction([string[]]$Words) {
         'record' {
             . "$PSScriptRoot/../media/record.ps1"
             $info = Get-TrioInfo
-            $state = Join-Path (Get-RecordStore) 'record-state.json'
+            # Set N > 1 of the pool records with its own OBS instance (obs.py --instance N, state record-state-N.json).
+            $instance = Get-TrioPoolIndex (Get-TrioStore)
+            if (!$instance) { $instance = 1 }
+            $state = Join-Path (Get-RecordStore) $(if ($instance -gt 1) { "record-state-$instance.json" } else { 'record-state.json' })
             if ($Words.Count -ge 2 -and $Words[1] -ceq 'start') {
                 if ($Words.Count -ne 3 -or $Words[2] -cnotmatch '\A[A-Za-z0-9_-]{1,40}\z') { throw 'Use trio record start <label> | trio record stop.' }
-                $argList = @('start', '--state', $state, '--label', $Words[2], '--layout', 'trio', '--out', (Join-Path (Get-RecordStore) 'recordings'))
+                $argList = @('start', '--state', $state, '--label', $Words[2], '--layout', 'trio', '--out', (Join-Path (Get-RecordStore) 'recordings'), '--instance', "$instance")
                 foreach ($pair in @(@('authority', 'server'), @('guest', 'guest1'), @('guest2', 'guest2'))) {
                     $process = Get-DualProcess $info $pair[1]
                     if ($process) { $argList += @("--$($pair[0])-pid", "$($process.Id)") }
                 }
                 return Invoke-RecordPython $argList
             }
-            if ($Words.Count -eq 2 -and $Words[1] -ceq 'stop') { return Invoke-RecordPython @('stop', '--state', $state) }
+            if ($Words.Count -eq 2 -and $Words[1] -ceq 'stop') { return Invoke-RecordPython @('stop', '--state', $state, '--instance', "$instance") }
             throw 'Use trio record start <label> | trio record stop.'
         }
         default {
-            return [ordered]@{ usage = 'trio run --owner <task> --expect <duration> [--wait s] [--reset safe|<cp>] --cmd "<command>" | status | attach | lock | lock extend --owner <task> --by <duration> | release --owner <task> | fingerprint | isolation | parity [out.md] | tile ' +
-                '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | reset [safe|<cp>] | reset new <map> [--preset <p>] [--set <path=value>]... | checkpoint save|forget|delete <name> | checkpoint list | state get|set|apply|dump ... | boss status|hp|phase|kill|spawns ... | screen status|close runclear | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2|Attack3|Rush|Use|Shout...] [aim <deg>] | input <1|2> script <x>,<y>,<A+B|0>,<s>[,<aim>]... | weapon <1|2> <Weapon> | trait <1|2> add <Trait> [Rarity] | trait <1|2> remove <Trait> ' +
+            return [ordered]@{ usage = 'trio run --owner <task> --expect <duration> [--wait s] [--reset safe|<cp>] --cmd "<command>" | status | attach | lock | lock extend --owner <task> --by <duration> | release --owner <task> | fingerprint | isolation | shots | parity [out.md] | tile ' +
+                '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | fault server|1|2 scripterror | reset [safe|<cp>] | reset new <map> [--preset <p>] [--set <path=value>]... | checkpoint save|forget|delete <name> | checkpoint list | state get|set|apply|dump ... | boss status|hp|phase|kill|spawns ... | screen status|close runclear | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2|Attack3|Rush|Use|Shout...] [aim <deg>] | input <1|2> script <x>,<y>,<A+B|0>,<s>[,<aim>]... | weapon <1|2> <Weapon> | trait <1|2> add <Trait> [Rarity] | trait <1|2> remove <Trait> ' +
                 '| god <1|2|all> on|off|lock | hurt <1|2> <n> [<1|2> <n> ...] | strike <1|2> <n> [special] | loot <LootName>|none | met <LootName> | talk <1|2> use [npc]|advance|cancel|choose <k>|vote <k> | talk status | talk mainline <TextLines> on|off|clear | npc queue <NPC> <TextLines> [seat]|spawn <NPC> [seat] [variant]|bring <1|2> <NPC>|list | godkeep on|off | hp <1|2> <n|max> | seatctx on|off|status|clear|integrity [seat]|fields [seat] [key ...] | wallet [seat] [Resource ...] | wallet set <seat> <Resource> <n> | buy start <seat> <WorldUpgrade> | buy confirm|cancel <seat> | buy status | gift <seat> <npc> <resource> [amount] | gift status | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | net <1|2> [drop|pause <s>] | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
         }
     }
