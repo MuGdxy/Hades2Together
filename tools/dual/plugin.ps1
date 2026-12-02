@@ -124,6 +124,18 @@ function Write-DualPluginFiles([string]$Plugin, $Files, [scriptblock]$OnStep = $
     [IO.File]::WriteAllText($hold, "$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())")
     try {
         if ($OnStep) { & $OnStep 'hold' }
+        # The loader reruns the main.lua on disk, so which main.lua is there during the sync
+        # decides whether a rerun waits. A package whose main.lua knows the hold puts it in right
+        # after the hold, before any delete or write: every later rerun waits, even when the
+        # package being replaced comes from a branch whose main.lua does not know the hold. A
+        # package whose main.lua does not know it (an older branch) puts it in last, just before
+        # the hold goes away: the main.lua on disk until then is the old one, and when the new one
+        # reruns, every other file is already in place.
+        $mainKnowsHold = $Files.Contains('main.lua') -and [Text.Encoding]::UTF8.GetString([byte[]]$Files['main.lua']).Contains('sync.hold')
+        if ($mainKnowsHold -and (Write-DualPluginFile $Plugin 'main.lua' $Files['main.lua'])) {
+            $written += 'main.lua'
+            if ($OnStep) { & $OnStep 'main.lua' }
+        }
         $keep = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
         foreach ($relative in @($Files.Keys)) { $null = $keep.Add($relative.Replace([char]92, [char]47)) }
         foreach ($file in @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter '*.lua')) {
@@ -141,12 +153,16 @@ function Write-DualPluginFiles([string]$Plugin, $Files, [scriptblock]$OnStep = $
         # finds an imported module that is new). dual_build.lua stays last, after the hold.
         $keys = @($Files.Keys)
         $fresh = @($keys | Where-Object { $_ -cne 'dual_build.lua' -and !(Test-Path -LiteralPath (Join-Path $Plugin $_) -PathType Leaf) })
-        $order = @($fresh) + @($keys | Where-Object { $fresh -cnotcontains $_ -and $_ -cne 'dual_build.lua' })
+        $order = @($fresh | Where-Object { $_ -cne 'main.lua' }) + @($keys | Where-Object { $fresh -cnotcontains $_ -and $_ -cne 'dual_build.lua' -and $_ -cne 'main.lua' })
         foreach ($relative in $order) {
             if (Write-DualPluginFile $Plugin $relative $Files[$relative]) {
                 $written += $relative
                 if ($OnStep) { & $OnStep $relative }
             }
+        }
+        if ($Files.Contains('main.lua') -and !$mainKnowsHold -and (Write-DualPluginFile $Plugin 'main.lua' $Files['main.lua'])) {
+            $written += 'main.lua'
+            if ($OnStep) { & $OnStep 'main.lua' }
         }
     } finally {
         Remove-Item -LiteralPath $hold -Force -ErrorAction SilentlyContinue
