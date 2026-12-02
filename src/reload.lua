@@ -19,12 +19,12 @@ local hudError
 -- Guest view (every play client). The gate state outlives a
 -- hot reload: it holds the stock originals the gate replaced.
 local gateState
+-- The guest pipeline's own state (client/guest.lua; migrated by it after a reload).
+local guestState
+local guestError
 -- Hot reload count and time (os.time) of the last successful load; the
 -- rebound list names the live objects whose class changed to the new copy.
 local generation = 0
-local nextViewStatus = 0
-local viewError
-local ownError
 
 local function guestView()
   return config.role == "play"
@@ -78,11 +78,14 @@ local function candidateRuntime()
     candidate.GateStatus = env.import("hack/guest_gate_status.lua")
     candidate.View = env.import("client/view.lua")
     candidate.Own = env.import("client/own_seat.lua")
+    candidate.Guest = env.import("client/guest.lua")
+    assert(type(candidate.Guest.frame) == "function" and type(candidate.Guest.new) == "function",
+      "client/guest.lua is missing frame or new")
     for _, method in ipairs({ "new", "install", "uninstall", "follow", "watchFollow" }) do
       assert(type(candidate.Gate[method]) == "function", "hack/guest_gate.lua is missing " .. method)
     end
     assert(type(candidate.GateStatus.lines) == "function", "hack/guest_gate_status.lua is missing lines")
-    for _, method in ipairs({ "update", "publish" }) do
+    for _, method in ipairs({ "update", "publish", "migrate" }) do
       assert(type(candidate.View[method]) == "function", "client/view.lua is missing " .. method)
     end
   end
@@ -112,13 +115,10 @@ local function candidateRuntime()
   return candidate
 end
 
-local function stepPlayers(now)
+local function stepServer(now)
   if now < nextPlayerUpdate then return end
   nextPlayerUpdate = now + 0.05
-  if playerServer then
-    return assert(playerServer:step(control.inputTick)).actors
-  end
-  playerClient:step(gameState, rom.gui.is_open())
+  return assert(playerServer:step(control.inputTick)).actors
 end
 
 local function updateHud(now, hostActors)
@@ -148,8 +148,8 @@ local function frame()
   end
   local now = playerClock and playerClock() or os.clock()
   local hostActors
-  if playerClock then
-    local ok, result = pcall(stepPlayers, now)
+  if playerServer then
+    local ok, result = pcall(stepServer, now)
     if not ok and result ~= playerError then
       rom.log.warning("[Hades2Together] player network failed: " .. tostring(result))
     end
@@ -159,52 +159,14 @@ local function frame()
   local ok, reason = pcall(updateHud, now, hostActors)
   if not ok and reason ~= hudError then rom.log.warning("[Hades2Together] nameplates: " .. tostring(reason)) end
   hudError = not ok and reason or nil
-  if playerClient and active.View then
-    local g = rom.game
-    local room = g.CurrentRun and g.CurrentRun.CurrentRoom
-    playerClient.view.puppets.report = playerClient.view.puppets.report
-      or function(text) rom.log.info("[H2T-puppet] " .. text) end
-    -- Audit B #9: a follow that loads too long fails, is reported and retried.
-    if gateState and active.Gate.watchFollow then
-      local watched, failure = pcall(active.Gate.watchFollow, gateState, g, now, config.followTimeout)
-      if not watched then rom.log.warning("[Hades2Together] guest view follow watch: " .. tostring(failure)) end
-    end
-    local loading = gateState and gateState.following
-    local updated, reason = pcall(active.View.update, playerClient.view, g, now, playerClient.seat,
-      gameState:HeroId(), not loading and room and room.Name or nil)
-    if updated and reason and gateState and not loading then
-      local followed, failure = pcall(active.Gate.follow, gateState, g, reason, now)
-      if not followed then rom.log.warning("[Hades2Together] guest view follow: " .. tostring(failure)) end
-    end
-    if not updated and reason ~= viewError then rom.log.warning("[Hades2Together] guest view: " .. tostring(reason)) end
-    viewError = not updated and reason or nil
-    local own = playerClient.own
-    if own and active.Own then
-      -- The own seat (client/own_seat.lua): the local stock pad sampler, then
-      -- reconciliation and HUD against the newest aligned snapshot.
-      local padOk, phase, applied = pcall(gameState.UpdateLocalPad, gameState)
-      own.padPhase = padOk and phase or ("error: " .. tostring(phase))
-      own.padApplied = padOk and applied or nil
-      local view = playerClient.view
-      local newest = view.snaps[#view.snaps]
-      local aligned = newest and not loading and room and newest.room.name == room.Name
-        and view.alignedInst == newest.room.inst and newest or nil
-      local ownOk, ownErr = pcall(active.Own.frame, own, g, now, aligned, playerClient.seat,
-        gameState:HeroId(), rom.gui.is_open(), view, function(values) return gameState:ApplyOwnHud(values) end)
-      if not ownOk and ownErr ~= ownError then rom.log.warning("[Hades2Together] own seat: " .. tostring(ownErr)) end
-      ownError = not ownOk and ownErr or nil
-    end
-    if config.diagnostics == true and now >= nextViewStatus then
-      nextViewStatus = now + 0.25
-      local extra = { "connection=" .. tostring(playerClient.connection) .. " seat=" .. tostring(playerClient.seat) }
-      if viewError then extra[#extra + 1] = "viewError=" .. tostring(viewError):gsub("%c", " "):sub(1, 200) end
-      if playerClient.own and active.Own then
-        pcall(active.Own.lines, playerClient.own, now, extra)
-        if ownError then extra[#extra + 1] = "ownError=" .. tostring(ownError):gsub("%c", " "):sub(1, 200) end
-      end
-      pcall(active.View.publish, (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\view-status.txt",
-        playerClient.view, g, active.GateStatus, gateState, extra)
-    end
+  -- The guest's frame pipeline (client/guest.lua, reloadable).
+  if playerClient and active.Guest then
+    guestState = guestState or active.Guest.new()
+    local ok, err = pcall(active.Guest.frame, guestState, { g = rom.game, play = playerClient, game = gameState,
+      gateState = gateState, modules = active, config = config, log = rom.log, gui = rom.gui,
+      generation = generation, now = now })
+    if not ok and err ~= guestError then rom.log.warning("[Hades2Together] guest frame: " .. tostring(err)) end
+    guestError = not ok and err or nil
   end
 end
 

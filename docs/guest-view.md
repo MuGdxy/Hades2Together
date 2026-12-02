@@ -12,7 +12,8 @@
 | `src/hack/puppet.lua` | 木偶。unit=`SpawnUnit` 不 `SetupUnit`，仅当 `EnemyData`/`UnitSetData` 有此名；hero=`BlankObstacle`+`Melinoe_Mesh`；obj=本地 id 存在且 `GetName` 读回同名的地图对象才接管（`UseableOff`，移出 `ActiveObstacles`/`RoomRequiredObjects`/`LootObjects`），否则 `ObstacleData`/`LootData`/`ConsumableData` 有此名时 `SpawnObstacle(n)`，没有就用 `BlankObstacle`；proj=`BlankObstacle` 播放弹体图形，只做显示（D041 起按 snap2 弹体实体建、按快照插值放置、离开快照即销毁；只有事件知道的弹体按事件兜底）。全部隔离：无单位碰撞、`StopsProjectiles=false`、移出 EnemyTeam/HeroTeam、`UseableOff`、`SetInvulnerable`。 |
 | `src/client/view.lua` | snap2/ev2 校验、缓冲、按 `time` 插值（渲染时刻落后最新快照 2 个周期）、事件按 tick 播放、本席对齐与偏差记录、`view-status.txt`。 |
 | `src/client/connection.lua` | 有 view 时 hello 带 `view = 2`，`accept` 把 snap2/ev2 交给 view。 |
-| `src/reload.lua` | 接线：首装时经 `rom.on_import.post` 在每个脚本导入后安装门禁（StartRoom 一定义就被替换）；热更新时旧模块 `uninstall`、新模块 `install` 到同一状态（计数保留）；每帧 `View.update`，每 0.25 s 写状态；视图启用时不画名牌副本。 |
+| `src/reload.lua` | 接线：首装时经 `rom.on_import.post` 在每个脚本导入后安装门禁（StartRoom 一定义就被替换）；热更新时旧模块 `uninstall`、新模块 `install` 到同一状态（计数保留）；每帧调用访客帧管线。 |
+| `src/client/guest.lua` | 访客帧管线（可热更新）：20 Hz 网络步、跟随看门狗、`View.update` 与跟随、本席（本地手柄、对账、HUD）、`config.diagnostics` 时每 0.25 s 写 view-status.txt；新加载后先迁移各活状态（`src/migrate.lua`）。 |
 
 ### 门禁安装时机
 
@@ -82,7 +83,7 @@
 
 `Gate.follow` 不调用 `CreateRoom`。它用 `RoomData[name]` 或 `HubRoomData[name]` 构造最小房间（Name、Encounter=`H2TGuestView`、CameraWalls、HeroUnitName、HeroStartPoint、Flipped=false），然后直接调原版 `LoadMap`，所以不会动 run 计数，也不会消耗 RNG。`LoadMap` 失败时恢复原来的 `CurrentRoom`。如果已经在目标图上，返回 `already`。其他来源的 `LoadMap` 一律拒绝，被拒的图名记在 `refusedMaps`。
 
-跟随超时（审计 B #9）：`Gate.follow(state, g, name, now)` 记下开始时刻；`reload.lua` 每帧先调 `Gate.watchFollow(state, g, now, config.followTimeout)`。加载超过 `followTimeout`（默认 20 s，低于进房屏障的 30 s）仍未返回时：计 `timeouts`、记 `lastTimeout=<图>@<时刻>/<秒>`、`error=timeout_<图>_after_<秒>s`、门禁日志 `follow timeout <图>`，结束 `following`，移除原版 `LoadMap` 输入块，并把这次的最小房间记录标为 `H2TFollowTimedOut`。该记录随即被 `Gate.stale` 判为过期，视图在下一帧按最新权威房间重新跟随（不会走 `already`）。超时后才返回的旧加载按令牌识别，不会结束新的跟随（计 `lateLoads`）。状态行 `gateFollow follows= following= already= error= timeouts= lastTimeout= lateLoads=`。`reload.lua` 不能热加载，这一项要在访客重启后才生效；`Gate.follow` 不带时刻（旧 reload.lua）时，第一次 `watchFollow` 开始计时。
+跟随超时（审计 B #9）：`Gate.follow(state, g, name, now)` 记下开始时刻；访客帧管线（`client/guest.lua`）每帧先调 `Gate.watchFollow(state, g, now, config.followTimeout)`。加载超过 `followTimeout`（默认 20 s，低于进房屏障的 30 s）仍未返回时：计 `timeouts`、记 `lastTimeout=<图>@<时刻>/<秒>`、`error=timeout_<图>_after_<秒>s`、门禁日志 `follow timeout <图>`，结束 `following`，移除原版 `LoadMap` 输入块，并把这次的最小房间记录标为 `H2TFollowTimedOut`。该记录随即被 `Gate.stale` 判为过期，视图在下一帧按最新权威房间重新跟随（不会走 `already`）。超时后才返回的旧加载按令牌识别，不会结束新的跟随（计 `lateLoads`）。状态行 `gateFollow follows= following= already= error= timeouts= lastTimeout= lateLoads=`。`Gate.follow` 不带时刻时，第一次 `watchFollow` 开始计时。
 
 ### 状态行（view-status.txt）
 
@@ -255,7 +256,7 @@ D040 复审修复 R2：就绪标记按房间实例记录。`Gate.follow` 每次�
 - 权威 `time` 是游戏时间，不与墙钟同速。视图用最近 20 份到达估计“权威秒/本地秒”的速率，渲染时刻 = 最少延迟的到达外推 − 2 个周期，且不超过最新快照（不外推，`starved` 计数）。渲染时刻在同一缓冲流内不回退（`renderHeld` 计数）：抖动的到达会让速率或锚点的估计变小，例如离线复现里一份新到达把速率从 1.0207 改成 0.9738，外推值从 11.7027 降到 11.6941，渲染括号从 tick 132 退回 131；而 `View.derive` 只向前推进，木偶的片段就属于比 `act` 新一份的快照（A3 中 `act=WeaponStaffSwing2/fire` 配 `WeaponStaffSwing3.ChargeStartAnimation` 的那个样本）。现在估计变小时保持上一帧的渲染时刻，推导所用的快照始终就是渲染括号的快照 a。新流（`View.reset`、时间回退清空缓冲）从头开始。
 - `GetThingDataValue(Graphic)` 读到的是 Thing 的默认图形（英雄木偶为 `Blank`，Brawler 恒为 `Enemy_Brawler_Idle`），不随 `SetAnimation` 变化；当前片段只能读视图自己的记录。
 - `StartFrameFraction`、`StartFrame`、`SpeedMultiplier` 传给角色 `SetAnimation` 都不报错；截图上看不出 `StartFrameFraction`/`StartFrame` 的效果（同参数多次结果不一），按“没有可用 seek”处理。
-- 热更新时 `client/play.lua` 与 `client/connection.lua` 不重载（`Play` 在启动时创建），连接仍用旧的 `view.lua` 写缓冲；改了 `view.lua` 要重连（重启访客或重新回放）。
+- 热更新（dual/trio reload）：`client/play.lua`、`client/connection.lua`、`authority/server.lua` 的活对象换成新类；访客帧管线在 `client/guest.lua`（网络步、跟随看门狗、视图、本席、诊断文件），同样随热更新生效。新加载后的第一帧，帧管线把视图、本席、木偶、出门提示和门禁状态按新模块的 `new()` 补齐缺的字段（`src/migrate.lua`，已有值保留）。只有 `src/reload.lua`（协调器本身）和 `src/main.lua` 的修改要重启。
 
 ## 验收读回（D038）
 

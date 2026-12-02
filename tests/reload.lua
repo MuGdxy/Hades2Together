@@ -318,6 +318,10 @@ return function(root, test, eq, viewport)
         "local markedStep = Play.step\nfunction Play:step(...) if not self.marked then self.marked = true; rom.log.info('mark play-v2') end return markedStep(self, ...) end")
       guest.edits["client/connection.lua"] = patch(readSource(root, "client/connection.lua"), "Client",
         "function Client:reloadMark() return 'client-v2' end")
+      -- The guest frame pipeline (client/guest.lua) is reloadable too: the edited
+      -- copy runs from the next frame, once per load it migrates the live states.
+      guest.edits["client/guest.lua"] = patch(readSource(root, "client/guest.lua"), "Guest",
+        "local markedFrame = Guest.frame\nfunction Guest.frame(state, ctx) if state.marked ~= ctx.generation then state.marked = ctx.generation; ctx.log.info('mark guest-v2 generation=' .. ctx.generation .. ' migrated=' .. tostring(state.generation ~= ctx.generation)) end return markedFrame(state, ctx) end")
       local generationBefore = slot.connectionGeneration
       for round = 1, 2 do
         host:reload()
@@ -340,6 +344,8 @@ return function(root, test, eq, viewport)
       end
       eq(count(host.info, "mark server-v2"), 1)
       eq(count(guest.info, "mark play-v2"), 1)
+      -- Both reloads ran before the next frame: one frame of the edited copy, migrated once.
+      eq(count(guest.info, "mark guest-v2 generation=2 migrated=true"), 1)
       primary:close()
       raw:close()
       listener:close()

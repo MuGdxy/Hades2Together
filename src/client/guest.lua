@@ -1,0 +1,103 @@
+-- The guest's per-frame pipeline (every play client, docs/guest-view.md):
+-- network step, follow watchdog, view update and follow, own seat (local pad,
+-- reconciliation, HUD) and the diagnostics file. It lives in its own module
+-- so a hot reload (dual/trio reload) changes it like any other module; only
+-- src/reload.lua, the coordinator that calls it, needs a restart (audit B #8).
+--
+-- The live states (view, own seat, puppets, exit prompt, gate) outlive a
+-- reload. On the first frame of a new load every one of them is migrated to
+-- the new modules' fields (src/migrate.lua) before anything reads it.
+
+local Migrate = import("migrate.lua")
+
+local Guest = {}
+
+Guest.NET_PERIOD = 0.05 -- seconds between network steps (20 Hz)
+Guest.STATUS_PERIOD = 0.25 -- seconds between view-status.txt writes (config.diagnostics)
+
+function Guest.new()
+  return { nextNet = 0, nextStatus = 0, viewError = nil, ownError = nil, netError = nil, generation = nil,
+    migrations = 0 }
+end
+
+-- The pipeline state itself and the client's live states, once per load.
+function Guest.migrate(state, ctx)
+  local added = Migrate.fill(state, Guest.new())
+  local play, m = ctx.play, ctx.modules
+  if play then
+    if play.view and m.View and m.View.migrate then added = added + m.View.migrate(play.view) end
+    if play.own and m.Own and m.Own.migrate then added = added + m.Own.migrate(play.own, ctx.config) end
+  end
+  if ctx.gateState and m.Gate and m.Gate.migrate then added = added + m.Gate.migrate(ctx.gateState) end
+  state.generation = ctx.generation
+  state.migrations = (state.migrations or 0) + added
+  return added
+end
+
+local function warn(ctx, state, key, label, ok, err)
+  if not ok and err ~= state[key] then ctx.log.warning("[Hades2Together] " .. label .. ": " .. tostring(err)) end
+  state[key] = not ok and err or nil
+end
+
+-- One draw frame. ctx: g (stock game), play (client/play.lua object), game
+-- (the play side Game), gateState, modules (the active Gate, GateStatus,
+-- View, Own), config, log, gui, generation (reload count), now.
+function Guest.frame(state, ctx)
+  if state.generation ~= ctx.generation then Guest.migrate(state, ctx) end
+  local g, play, game, gateState, m, now = ctx.g, ctx.play, ctx.game, ctx.gateState, ctx.modules, ctx.now
+  if now >= state.nextNet then
+    state.nextNet = now + Guest.NET_PERIOD
+    local ok, err = pcall(play.step, play, game, ctx.gui.is_open())
+    warn(ctx, state, "netError", "player network failed", ok, err)
+  end
+  local room = g.CurrentRun and g.CurrentRun.CurrentRoom
+  play.view.puppets.report = play.view.puppets.report or function(text) ctx.log.info("[H2T-puppet] " .. text) end
+  -- Audit B #9: a follow that loads too long fails, is reported and retried.
+  if gateState then
+    local watched, failure = pcall(m.Gate.watchFollow, gateState, g, now, ctx.config.followTimeout)
+    if not watched then ctx.log.warning("[Hades2Together] guest view follow watch: " .. tostring(failure)) end
+  end
+  local loading = gateState and gateState.following
+  local updated, reason = pcall(m.View.update, play.view, g, now, play.seat, game:HeroId(),
+    not loading and room and room.Name or nil)
+  if updated and reason and gateState and not loading then
+    local followed, failure = pcall(m.Gate.follow, gateState, g, reason, now)
+    if not followed then ctx.log.warning("[Hades2Together] guest view follow: " .. tostring(failure)) end
+  end
+  warn(ctx, state, "viewError", "guest view", updated, reason)
+  local own = play.own
+  if own then
+    -- The own seat (client/own_seat.lua): the local stock pad sampler, then
+    -- reconciliation and HUD against the newest aligned snapshot.
+    local padOk, phase, applied = pcall(game.UpdateLocalPad, game)
+    own.padPhase = padOk and phase or ("error: " .. tostring(phase))
+    own.padApplied = padOk and applied or nil
+    local view = play.view
+    local newest = view.snaps[#view.snaps]
+    local aligned = newest and not loading and room and newest.room.name == room.Name
+      and view.alignedInst == newest.room.inst and newest or nil
+    local ownOk, ownErr = pcall(m.Own.frame, own, g, now, aligned, play.seat, game:HeroId(), ctx.gui.is_open(), view,
+      function(values) return game:ApplyOwnHud(values) end)
+    warn(ctx, state, "ownError", "own seat", ownOk, ownErr)
+  end
+  if ctx.config.diagnostics == true and now >= state.nextStatus then
+    state.nextStatus = now + Guest.STATUS_PERIOD
+    Guest.publish(state, ctx)
+  end
+end
+
+-- view-status.txt (config.diagnostics): the view, own seat and gate lines.
+function Guest.publish(state, ctx)
+  local play, m = ctx.play, ctx.modules
+  local extra = { "connection=" .. tostring(play.connection) .. " seat=" .. tostring(play.seat),
+    ("guestPipeline generation=%s migrations=%d"):format(tostring(state.generation), state.migrations or 0) }
+  if state.viewError then extra[#extra + 1] = "viewError=" .. tostring(state.viewError):gsub("%c", " "):sub(1, 200) end
+  if play.own then
+    pcall(m.Own.lines, play.own, ctx.now, extra)
+    if state.ownError then extra[#extra + 1] = "ownError=" .. tostring(state.ownError):gsub("%c", " "):sub(1, 200) end
+  end
+  return pcall(m.View.publish, (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\view-status.txt",
+    play.view, ctx.g, m.GateStatus, ctx.gateState, extra)
+end
+
+return Guest

@@ -12,6 +12,7 @@
 -- Message fields: docs/research/guest-render.md §9 and docs/view-protocol.md
 -- (ack/hud are arrays of length maxPlayers; a large snap2 comes in parts).
 
+local Migrate = import("migrate.lua")
 local Messages = import("protocol/messages.lua")
 local Puppet = import("hack/puppet.lua")
 local Present = import("client/present.lua")
@@ -56,6 +57,12 @@ end
 -- D041 damage numbers: the hp seen in snap2 (and hud[seat] for the own hero),
 -- the ev2 dmg records (crit decoration, uncovered fallback), the drops waiting
 -- for their puppet, counters and a bounded log of the numbers shown.
+-- A view state from an earlier copy of this module (hot reload) gets the
+-- fields of View.new() it lacks (src/migrate.lua). Returns the count added.
+function View.migrate(view)
+  return Migrate.fill(view, View.new())
+end
+
 function View.newDamageText()
   return { hp = {}, own = nil, pending = {}, events = {}, windows = {}, log = {}, seq = 0,
     counts = { state = 0, event = 0, own = 0, crit = 0, covered = 0, noPuppet = 0, errors = 0 } }

@@ -538,5 +538,30 @@ test("the client declares view=2 and validates snap2/ev2 on its real accept path
   eq(client:accept({ t = "snap", tick = 9, heroes = {}, enemies = {} }), false)
 end)
 
+test("hot reload: a state from an earlier copy gets the new fields and keeps its own (audit B #8)", function()
+  local Own = env.import("client/own_seat.lua")
+  local Guest = env.import("client/guest.lua")
+  -- A view made by an older copy: no damage text, no exit prompt, a puppet
+  -- table without the refused counters; its own data stays.
+  local view = View.new()
+  view.damageText, view.exitPrompt, view.puppets.refused, view.received = nil, nil, nil, 41
+  local added = View.migrate(view)
+  eq(added >= 3, true, "fields added")
+  eq(type(view.damageText.counts), "table"); eq(type(view.exitPrompt.ids), "table")
+  eq(type(view.puppets.refused), "table"); eq(view.received, 41, "own value kept")
+  eq(View.migrate(view), 0, "nothing left to add")
+  local own = Own.new({})
+  own.turn, own.samples = nil, 7
+  Own.migrate(own, { ownTurnThreshold = 30 })
+  eq(own.turn, 30); eq(own.samples, 7)
+  -- The pipeline migrates once per load generation.
+  local state = { nextNet = 5 }
+  local ctx = { play = { view = view, own = own }, modules = { View = View, Own = Own, Gate = Gate }, config = {},
+    gateState = Gate.new(), generation = 3 }
+  ctx.gateState.followTimeouts = nil
+  Guest.migrate(state, ctx)
+  eq(state.generation, 3); eq(state.nextNet, 5); eq(state.nextStatus, 0); eq(ctx.gateState.followTimeouts, 0)
+end)
+
 print(("%d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

@@ -21,6 +21,7 @@
 -- The functions without `g` are pure and tested offline (tests/own_seat.lua).
 
 local Aim = import("hack/aim.lua")
+local Migrate = import("migrate.lua")
 
 local Own = {
   THRESHOLD = 96, -- units; config.ownSnapThreshold
@@ -48,6 +49,12 @@ function Own.new(config)
   }
   Own.resetStats(own)
   return own
+end
+
+-- An own seat state from an earlier copy (hot reload) gets the fields of
+-- Own.new(config) it lacks (src/migrate.lua). Returns the count added.
+function Own.migrate(own, config)
+  return Migrate.fill(own, Own.new(config))
 end
 
 function Own.resetStats(own, run)

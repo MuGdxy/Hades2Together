@@ -228,6 +228,7 @@ test("rules modules do not touch the game", function()
     ["hack/puppet.lua"] = true,
     ["main.lua"] = true,
     ["reload.lua"] = true,
+    ["client/guest.lua"] = true, -- the guest frame pipeline (moved out of reload.lua)
     ["def.lua"] = true,
     ["config.lua"] = true,
   }

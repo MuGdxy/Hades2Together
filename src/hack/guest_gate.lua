@@ -26,6 +26,8 @@
 -- load path is routed before OnAnyLoad first runs. The status lines are in
 -- hack/guest_gate_status.lua (config.diagnostics).
 
+local Migrate = import("migrate.lua")
+
 local Gate = {}
 
 -- Gameplay entry points (refused and counted; a normal guest session keeps
@@ -161,17 +163,7 @@ end
 -- every field of Gate.new() that is missing gets its default; counters that
 -- exist are kept.
 function Gate.migrate(state)
-  local migrated = 0
-  for key, value in pairs(Gate.new()) do
-    if state[key] == nil then
-      state[key] = value
-      migrated = migrated + 1
-    elseif type(value) == "table" and type(state[key]) == "table" then
-      for field, default in pairs(value) do
-        if state[key][field] == nil then state[key][field] = default end
-      end
-    end
-  end
+  local migrated = Migrate.fill(state, Gate.new(), 2)
   if migrated > 0 then state.migrated = (state.migrated or 0) + migrated end
   return migrated
 end
