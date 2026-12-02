@@ -4,6 +4,7 @@ local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
 local Tcp = import("net/tcp.lua")
 local View = import("client/view.lua")
+local TalkLocal = import("client/talk_local.lua")
 
 local Client = {}
 Client.__index = Client
@@ -11,7 +12,10 @@ Client.__index = Client
 -- D040: the only message types a play client sends to the authority, by
 -- purpose. Any other type is refused before it reaches the socket and
 -- counted (view status line viewSend).
-Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote = "choice", talk = "choice" }
+Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote = "choice", talk = "choice",
+  -- D075: this seat's private dialogue (client/talk_local.lua): its line
+  -- effects for the authority, its personal records, its end.
+  talkEffect = "dialogue", seatDelta = "dialogue", seatCommit = "dialogue", talkDone = "dialogue" }
 
 -- Wraps stream:send with the whitelist and the per-type counts. The wrapper
 -- calls the send of the stream's current class (net/tcp.lua after a reload).
@@ -103,6 +107,11 @@ function Client:accept(msg)
     if not View.validEv2(msg, self.maxPlayers) then return false end
     return View.events(self.view, msg)
   end
+  -- D075: a private dialogue to play here, and the authority's receipt of its records.
+  if (msg.t == "talkLocal" and Messages.validTalkLocal(msg)) or (msg.t == "seatAck" and Messages.validSeatAck(msg)) then
+    self.view.talkLocal = self.view.talkLocal or TalkLocal.new()
+    return TalkLocal.receive(self.view.talkLocal, msg)
+  end
   return false
 end
 local function sendRequest(client, request)
@@ -187,6 +196,15 @@ end
 function Client:talk(op, k)
   if not self.playerId then return nil, "seat not assigned" end
   if op == "choose" then op = "vote" end
+  -- D075: while this seat's private dialogue plays here, the input is for it.
+  local own = self.view.talkLocal
+  if own and own.current and own.current.state == "playing" then
+    local ok, reason = TalkLocal.input(own, op, k)
+    self.talkSent = { op = op, k = k, at = self.socket.gettime(), ok = ok == true, reason = reason, local_ = true,
+      n = ((self.talkSent and self.talkSent.n) or 0) + 1 }
+    self.view.talkSent = self.talkSent
+    return ok, reason
+  end
   local msg = Messages.talk(op, k)
   if not Messages.validTalk(msg) then return nil, "invalid talk" end
   local ok, reason = sendRequest(self, msg)
@@ -194,6 +212,12 @@ function Client:talk(op, k)
     n = ((self.talkSent and self.talkSent.n) or 0) + 1 }
   self.view.talkSent = self.talkSent
   return ok, reason
+end
+
+-- D075: one message of this seat's private dialogue (Client.SEND "dialogue").
+function Client:sendLocal(msg)
+  if not self.playerId then return nil, "seat not assigned" end
+  return sendRequest(self, msg)
 end
 
 function Client:sendInput(state)
