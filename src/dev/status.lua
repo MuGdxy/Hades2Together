@@ -64,6 +64,7 @@ function Game:BodyReport()
   parts[#parts + 1] = self:SaveGuardLine()
   if type(self.WorldBuyLine) == "function" then parts[#parts + 1] = self:WorldBuyLine():gsub("^worldBuy ", "worldBuy=") end
   if type(self.GiftLine) == "function" then parts[#parts + 1] = self:GiftLine():gsub("^teamGift ", "teamGift=") end
+  if type(self.H2TSaveLine) == "function" then parts[#parts + 1] = self:H2TSaveLine():gsub("^h2tSave ", "h2tSave=") end
   return table.concat(parts, " ")
 end
 

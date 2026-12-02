@@ -241,7 +241,7 @@ local ROWS = {
   { "FatedStatus", W, "exclusive", "命运状态（世界）" },
   { "OlympianFinalBattleAssists", W, "sum", "最终战援助次数（增量相加）" },
   { "LastRemembranceCompletedRunCount", W, "exclusive", "回忆房完成夜数（世界）" },
-  { "FrogPetRunCount", W, "exclusive", "青蛙抚摸夜数（世界）" },
+  { "FrogPetRunCount", W, "sum", "青蛙抚摸夜数（世界；(x or 0) + 1）" },
   { "ActiveLitter", W, "exclusive", "营地的猫（世界对象）" },
   { "ExorcisedNames", W, "union", "驱魔过的亡魂（集合并，任务读）" },
   { "FishCaught", W, "sum", "钓到的鱼（增量相加，任务读）" },
@@ -268,7 +268,7 @@ local ROWS = {
   { "UnlockedMusicPlayerSongs", W, "union", "点唱机曲目（世界购买，集合并）" },
   { "MusicPlayerSongName", W, "exclusive", "点唱机当前曲目（世界，一首）" },
   { "MusicPlayerPlaylist", W, "exclusive", "点唱机播放列表（世界）" },
-  { "EasyModeLevel", W, "exclusive", "神明模式等级（存档设置，世界）" },
+  { "EasyModeLevel", W, "sum", "神明模式等级（存档设置，世界；每夜结束加一）" },
   { "EasyModeHadMaxPresentation", W, "once", "神明模式满级演出（一次性）" },
   { "LifetimeRecordsBackCompatChecked", W, "once", "存档补丁标记（一次性）" },
   { "PatchedClearedWithRecords", W, "once", "存档补丁标记（一次性）" },
@@ -333,14 +333,14 @@ local ROWS = {
   { "DamageDealtByHeroRecord", W, "sum", "英雄伤害（增量相加）" },
   { "DamageDealtByEnemiesRecord", W, "sum", "敌人伤害（增量相加）" },
   { "DamageDealtByCharmedEnemiesRecord", W, "sum", "魅惑敌人伤害（增量相加）" },
-  { "HealthRecord", W, "exclusive", "生命记录（世界）" },
-  { "ActualHealthRecord", W, "exclusive", "实际生命记录（世界）" },
+  { "HealthRecord", W, "sum", "生命来源记录（世界；(x or 0) + n）" },
+  { "ActualHealthRecord", W, "sum", "实际回复记录（世界；(x or 0) + n）" },
   { "LastBossHealthBarRecord", W, "exclusive", "守卫血条记录（世界）" },
   { "LastBossDifficultyRecord", W, "exclusive", "守卫难度记录（世界）" },
   { "PolymorphRecord", W, "sum", "变形记录（增量相加）" },
   { "TriggerRecord", W, "sum", "触发记录（增量相加）" },
   { "LootPickups", W, "sum", "奖励拾取次数（第一席领取时记，增量相加）" },
-  { "SpellSummons", W, "exclusive", "召唤物记录（世界）" },
+  { "SpellSummons", W, "sum", "召唤物记录（世界；计数）" },
   { "NemesisTakeExitRecord", W, "sum", "复仇女神抢门记录（增量相加）" },
   { "NemesisTakeRoomExitRecord", W, "sum", "复仇女神抢房记录（增量相加）" },
   { "NemesisBetWinnings", W, "sum", "与复仇女神赌注（增量相加）" },
@@ -404,15 +404,27 @@ local RUN_ROWS = {
   { "WeaponsUnlocked", "tools" },
 }
 
--- Personal keys of the night without a GameState record.
+-- Personal keys of the night without a GameState record: the seat's own
+-- bookkeeping of the night (checked against retail, hub-local.md §1.3).
+-- Third column true: a value, not a record table (a new night starts it at
+-- nil; a record table starts empty).
 local RUN_PERSONAL = {
-  { "NextHeroStartPoint", "本席下一张图的出生点（DeathLoopLogic.lua:293 Hub 内换图写，HubPresentation.lua:4243 读）：Hub 内换图是个人行为（D067/D068）" },
+  { "NextHeroStartPoint", "本席下一张图的出生点（DeathLoopLogic.lua:293 Hub 内换图写，HubPresentation.lua:4243 读）：Hub 内换图是个人行为（D067/D068）", true },
+  { "NextHeroEndPoint", "本席换图的走位终点（与 NextHeroStartPoint 同写）：本席位置", true },
+  { "StoredHeroLocation", "本席英雄存放点（换图前记下、回图时读）：本席位置", true },
+  { "StoredHeroAngle", "本席英雄存放朝向（同上）", true },
+  { "BadgePurchased", "本夜本席买的第几枚徽章（置值，本席界面读）", true },
+  { "LineHistory", "本席最近说过的句子（table.insert，选句避重复）：本席对白" },
+  { "ScreenViewRecord", "本席打开各界面的次数（计数，本席界面）" },
+  { "MapStates", "各图离开时的图状态（RecordMapState：Destroyed、GiftedThisRun、ConversationThisRun、Animation），只在回到同一张图时重放；一夜内回到同一张图只发生在 Hub，Hub 各席本地运行（D068），故随席" },
 }
 
 -- World records of the night whose writes commute (D070): retail writes
--- them as `(x[k] or 0) + n` (counts) or `x[k] = true` (marks); found by the
--- tracer (tools/research/seat_trace.lua). Every other CurrentRun key is
--- exclusive (RUN_DEFAULT).
+-- them as `(x[k] or 0) + n` / `x = x + n` (counts and sums; a decrement is a
+-- negative increment), `math.max(x, v)` or `x[k] = true` (marks). Found by
+-- the tracer (tools/research/seat_trace.lua) and by the commutative-write
+-- scan (tools/research/seat_state.lua, which fails on such a key left to
+-- RUN_DEFAULT). Every other CurrentRun key is exclusive (RUN_DEFAULT).
 local RUN_WORLD = {
   { "ConsumableRecord", "sum", "本夜消耗品使用次数（InteractLogic.lua:976 计数，增量相加）" },
   { "TriggerRecord", "sum", "本夜触发次数（计数）" },
@@ -429,6 +441,79 @@ local RUN_WORLD = {
   { "FishCaught", "sum", "本夜钓到的鱼（计数）" },
   { "ExorcisedNames", "sum", "本夜驱魔（计数）" },
   { "ActivationRecord", "once", "本夜激活过的物件（置真）" },
+  { "HubPortraitCount", "max", "Hub 肖像数（DeathLoopLogic.lua:324 math.max）" },
+  { "HealthRecord", "sum", "本夜生命来源记录（(x or 0) + n）" },
+  { "ActualHealthRecord", "sum", "本夜实际回复记录（(x or 0) + n）" },
+  { "FishingSuccesses", "sum", "本夜钓鱼成功（计数）" },
+  { "FishingSuccessesManual", "sum", "本夜手动钓鱼成功（计数）" },
+  { "FishingSuccessesFamiliar", "sum", "本夜使魔钓鱼成功（计数）" },
+  { "FishingFails", "sum", "本夜钓鱼失败（计数）" },
+  { "ExorcismSuccesses", "sum", "本夜驱魔成功（计数）" },
+  { "ExorcismSuccessesManual", "sum", "本夜手动驱魔成功（计数）" },
+  { "ExorcismSuccessesFamiliar", "sum", "本夜使魔驱魔成功（计数）" },
+  { "ExorcismFails", "sum", "本夜驱魔失败（计数）" },
+  { "HarvestSuccesses", "sum", "本夜采集成功（计数）" },
+  { "HarvestSuccessesManual", "sum", "本夜手动采集成功（计数）" },
+  { "HarvestSuccessesFamiliar", "sum", "本夜使魔采集成功（计数）" },
+  { "PickaxeSuccesses", "sum", "本夜采矿成功（计数）" },
+  { "PickaxeSuccessesManual", "sum", "本夜手动采矿成功（计数）" },
+  { "PickaxeSuccessesFamiliar", "sum", "本夜使魔采矿成功（计数）" },
+  { "ShovelSuccesses", "sum", "本夜挖掘成功（计数）" },
+  { "ShovelSuccessesManual", "sum", "本夜手动挖掘成功（计数）" },
+  { "ShovelSuccessesFamiliar", "sum", "本夜使魔挖掘成功（计数）" },
+  { "BiomeHarvestPointsSeen", "sum", "本区域出现过的采集点（计数，刷点上限读）" },
+  { "ToolElementsSpawned", "sum", "本夜刷出的工具元素（计数）" },
+  { "ActiveBountyClears", "sum", "本夜誓约悬赏清除（计数）" },
+  { "BiomeBoonSkipCount", "sum", "本区域跳过祝福次数（ShrineLogic.lua:921 加一）" },
+  { "BiomeStateChangeCount", "sum", "本区域状态切换次数（计数）" },
+  { "BiomeMusicPlayCounts", "sum", "本区域曲目播放次数（计数）" },
+  { "MusicRecord", "sum", "本夜曲目播放（计数）" },
+  { "MusicEndRecord", "sum", "本夜曲目结束（计数）" },
+  { "EnemyKills", "sum", "本夜击杀（计数）" },
+  { "NemesisTakeExitRecord", "sum", "复仇女神抢门记录（计数）" },
+  { "NemesisTakeRoomExitRecord", "sum", "复仇女神抢房间门记录（计数）" },
+  { "NumGhostGroupsActive", "sum", "活动幽魂组数（加一减一）" },
+  { "NumSubRoomsSpawned", "sum", "本夜生成的子房间数（计数）" },
+  { "PoseidonDoubleRewardCount", "sum", "波塞冬双倍奖励次数（计数）" },
+  { "RemainingClockworkGoals", "sum", "发条目标剩余数（减一）" },
+  { "RoomCreations", "sum", "本夜各房间生成次数（计数）" },
+  { "ShadeMercsCollected", "sum", "本夜收集的亡魂佣兵（计数）" },
+  { "TraitCache", "sum", "本夜获得过的祝福（计数）" },
+  { "TraitsSold", "sum", "本夜卖出的祝福（计数）" },
+  { "WellShopPurchases", "sum", "本夜井商店各物品购买（计数）" },
+  { "WellPurchases", "sum", "本夜井商店购买次数（计数）" },
+  { "SurfaceShopPurchases", "sum", "本夜地表商店购买（计数，与 GameState 同名记录同写）" },
+  { "GameplayTime", "sum", "本夜游戏时间（累加）" },
+  { "TotalTime", "sum", "本夜总时间（累加）" },
+  { "BiomeTime", "sum", "本区域时间（累加；RoomLogic.lua:1211 先夹到 0 以上）" },
+}
+
+-- Derived values of the night: recomputed by the retail code that writes
+-- them, never sent (third column: the partition of their inputs).
+local RUN_DERIVED = {
+  { "BlockTimerFlags", W, "计时器暂停标记：动作内加了又删，净变化为空" },
+  { "ErisCurseDamageMultiplierDisplay", W, "由 ErisCurseDamageMultiplier 算出的显示值（ShrineLogic.lua:825）" },
+}
+
+-- CurrentRun tables with per-entry rows (the table itself stays the night's
+-- world state): classify("CurrentRun.CurrentRoom", "UseRecord") and
+-- classify("CurrentRun.CurrentRoom.UseRecord") answer the entry.
+local RUN_ENTRIES = {
+  CurrentRoom = {
+    { "UseRecord", W, "sum", "本房间物件使用次数（InteractLogic.lua:298，与 GameState/CurrentRun.UseRecord 同一次计数）" },
+    { "AcquiredSlot", D, W, "最近获得祝福的槽位（TraitLogic.lua:487 只写，原版无读）" },
+    { "EliteAttributeCount", W, "sum", "本房间精英词缀数（计数）" },
+    { "EncountersCleared", W, "sum", "本房间清掉的遭遇（计数）" },
+    { "LastStandsUsed", W, "sum", "本房间用掉的复活（按复活名计数；英雄自己的计数在 CurrentRun.Hero）" },
+    { "MusicRecord", W, "sum", "本房间曲目播放（计数）" },
+    { "MusicEndRecord", W, "sum", "本房间曲目结束（计数）" },
+    { "NemesisTakeExitRecord", W, "sum", "本房间复仇女神抢门（计数）" },
+    { "NemesisTakeRoomExitRecord", W, "sum", "本房间复仇女神抢房间门（计数）" },
+    { "PrometheusFireWavesHit", W, "sum", "本房间普罗米修斯火浪命中（计数）" },
+    { "RoomCreations", W, "sum", "本房间生成次数（计数）" },
+    { "StoreItemsPurchased", W, "sum", "本房间商店购买（计数）" },
+    { "TraitsSold", W, "sum", "本房间卖出的祝福（计数）" },
+  },
 }
 
 -- Built indexes.
@@ -451,14 +536,31 @@ for _, r in ipairs(RUN_ROWS) do
   table.insert(SeatState.ORDER.CurrentRun, r[1])
 end
 for _, r in ipairs(RUN_PERSONAL) do
-  -- scalar: a value, not a record table (a new night starts it at nil)
-  SeatState.RUN[r[1]] = { table = "CurrentRun", key = r[1], part = P, why = r[2], scalar = true }
+  SeatState.RUN[r[1]] = { table = "CurrentRun", key = r[1], part = P, why = r[2], scalar = r[3] or nil }
   table.insert(SeatState.ORDER.CurrentRun, r[1])
 end
 for _, r in ipairs(RUN_WORLD) do
   assert(SeatState.RUN[r[1]] == nil, "duplicate run row " .. r[1])
   SeatState.RUN[r[1]] = { table = "CurrentRun", key = r[1], part = W, merge = r[2], why = r[3] }
   table.insert(SeatState.ORDER.CurrentRun, r[1])
+end
+for _, r in ipairs(RUN_DERIVED) do
+  assert(SeatState.RUN[r[1]] == nil, "duplicate run row " .. r[1])
+  SeatState.RUN[r[1]] = { table = "CurrentRun", key = r[1], part = D, of = r[2], why = r[3] }
+  table.insert(SeatState.ORDER.CurrentRun, r[1])
+end
+for _, name in ipairs({ "CurrentRoom" }) do
+  assert(SeatState.RUN[name] == nil, "duplicate run row " .. name)
+  local row = { table = "CurrentRun", key = name, part = W, merge = "exclusive", entries = {}, entryOrder = {},
+    why = "本夜的世界状态（当前房间；逐项见下）" }
+  for _, e in ipairs(RUN_ENTRIES[name]) do
+    local entry = { table = "CurrentRun." .. name, key = e[1], part = e[2], why = e[4] }
+    if e[2] == D then entry.of = e[3] else entry.merge = e[3] end
+    row.entries[e[1]] = entry
+    row.entryOrder[#row.entryOrder + 1] = e[1]
+  end
+  SeatState.RUN[name] = row
+  table.insert(SeatState.ORDER.CurrentRun, name)
 end
 SeatState.RUN_DEFAULT = { table = "CurrentRun", key = "*", part = W, merge = "exclusive",
   why = "本夜的世界状态（房间、遭遇、奖励）由权威运行；随席的英雄字段见 P4" }
@@ -470,7 +572,13 @@ function SeatState.classify(tbl, key)
   local root, name = tostring(tbl):match("^(%a+)%.(.+)$")
   if not root then root, name = "GameState", tbl end
   local row
-  if root == "CurrentRun" then row = SeatState.RUN[name] or SeatState.RUN_DEFAULT
+  if root == "CurrentRun" then
+    -- an entry row, by a dotted name ("CurrentRoom.UseRecord") or by key
+    local top, sub = name:match("^([%w_]+)%.([%w_]+)$")
+    local parent = SeatState.RUN[top or name]
+    local entry = parent and parent.entries and parent.entries[sub or key]
+    if entry then row = entry; key = nil
+    else row = SeatState.RUN[name] or SeatState.RUN_DEFAULT end
   elseif root == "GameState" then row = SeatState.GAME[name]
   end
   if not row then return nil, nil, nil end
@@ -805,6 +913,11 @@ function SeatState.rows(sites)
       local why = row.why
       if row.merge then why = why .. "；" .. mergeWhy[row.merge] end
       add(root .. "." .. key, "*", row.part, row.merge, row.of, sites[root .. "." .. key], why, SeatState.reach(row))
+      for _, k in ipairs(row.entryOrder or {}) do
+        local e = row.entries[k]
+        add(root .. "." .. key, k, e.part, e.merge, e.of, sites[root .. "." .. key .. "." .. k] or sites[root .. "." .. key],
+          e.why .. (e.merge and ("；" .. mergeWhy[e.merge]) or ""), SeatState.reach(e))
+      end
       if row.split then
         local split = SeatState.SPLITS[row.split]
         local keys = {}

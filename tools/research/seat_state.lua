@@ -31,6 +31,31 @@ end
 pipe:close()
 table.sort(files)
 
+-- Hero fields outside CurrentRun.Hero (P4, src/hack/seat_fields.lua): they go
+-- with the hero, not with this table.
+local heroField = {}
+for _, spec in ipairs(dofile("src/hack/seat_fields.lua").LIST) do heroField[spec[1] .. "." .. spec[2]] = true end
+
+-- The kind of an assignment to a path under root: "commutative" (`X = (X or
+-- 0) + n`, `X = X - n`, `X = math.max(X, v)`, X the same path on both
+-- sides), "init" (`X = X or v`, `X = {}`: a start or reset) or "other".
+-- Returns the path and the kind, or nil.
+local function writeKind(code, root)
+  local lhs, rhs = code:match("^%s*(" .. root .. "%.[%w_%.%[%]\"]-)%s*=%s*([^=].*)$")
+  if not lhs then return nil end
+  rhs = rhs:gsub("%s+$", "")
+  if rhs == "{}" or rhs:sub(1, #lhs + 4) == lhs .. " or " then return lhs, "init" end
+  local isMax = rhs:match("^math%.max%(") ~= nil
+  local r = rhs:gsub("^math%.max%(%s*", ""):gsub("^%(%s*", "")
+  if r:sub(1, #lhs) == lhs then
+    local rest = r:sub(#lhs + 1)
+    if isMax or rest:match("^%s*or%s+0%s*%)%s*[%+%-]") or rest:match("^%s*[%+%-]") then return lhs, "commutative" end
+  end
+  return lhs, "other"
+end
+-- "CurrentRun.Key" or "CurrentRun.CurrentRoom.Key" -> { commutative = site, other = site }
+local writes = {}
+
 local found = { GameState = {}, CurrentRun = {} } -- key -> { write = site, use = site }
 local function note(root, key, site, isWrite)
   local e = found[root][key] or {}
@@ -52,6 +77,17 @@ for _, name in ipairs(files) do
         note(root, key, site, isWrite)
       end
       for key in code:gmatch('"' .. root .. '",%s*"(%u[%w_]*)"') do note(root, key, site, false) end
+      local path, kind = writeKind(code, root)
+      if path then
+        local key, sub = path:match("^%a+%.(%u[%w_]*)%.(%u[%w_]*)")
+        key = key or path:match("^%a+%.(%u[%w_]*)")
+        if key then
+          local name = (sub and key == "CurrentRoom") and (root .. "." .. key .. "." .. sub) or (root .. "." .. key)
+          local w = writes[name] or {}
+          writes[name] = w
+          w[kind] = w[kind] or site
+        end
+      end
     end
   end
   f:close()
@@ -70,6 +106,10 @@ table.sort(stale)
 local sites = {}
 for root, keys in pairs(found) do
   for key, e in pairs(keys) do sites[root .. "." .. key] = e.write or e.use end
+end
+-- entries of a CurrentRun table (CurrentRun.CurrentRoom.UseRecord): their first write
+for name, w in pairs(writes) do
+  if select(2, name:gsub("%.", "")) == 2 then sites[name] = w.commutative or w.other or w.init end
 end
 local lines = { "table\tkey\tpart\tmerge\tof\twhere\twhy\treach\tlayer" }
 local counts = { personal = 0, world = 0, derived = 0 }
@@ -97,7 +137,24 @@ do
   if f then f:close() end
 end
 if #toolsMissing > 0 then print("tools missing from SeatState.TOOLS: " .. table.concat(toolsMissing, " ")) end
-local ok = #missing == 0 and #stale == 0 and #toolsMissing == 0
+-- Commutative writes (hub-local.md §1.3): a key retail writes only as a
+-- count, sum or max (besides its start and reset) must not be left exclusive (RUN_DEFAULT or an exclusive
+-- row): exclusive turns every interaction that touches it into class 3.
+local exclusiveCounts, names = {}, {}
+for name, w in pairs(writes) do if w.commutative and not w.other then names[#names + 1] = name end end
+table.sort(names)
+for _, name in ipairs(names) do
+  local root, rest = name:match("^(%a+)%.(.+)$")
+  local key, sub = rest:match("^([%w_]+)%.?([%w_]*)$")
+  local p4 = heroField[root .. "." .. key] or (sub ~= "" and heroField[key .. "." .. sub]) or key == "Hero"
+  local part, merge = S.classify(name)
+  if not p4 and part == "world" and (merge == nil or merge == "exclusive") then
+    exclusiveCounts[#exclusiveCounts + 1] = name .. "@" .. writes[name].commutative
+  end
+end
+print(("commutativeWrites keys=%d leftExclusive=%d"):format(#names, #exclusiveCounts))
+if #exclusiveCounts > 0 then print("commutative writes left exclusive: " .. table.concat(exclusiveCounts, " ")) end
+local ok = #missing == 0 and #stale == 0 and #toolsMissing == 0 and #exclusiveCounts == 0
 
 if check then
   local f = io.open(out, "rb")
