@@ -35,19 +35,21 @@ public static class H2TDualTitle {
 # sharing violation (the probe or a scanner holding the file for a moment) is
 # read again until it opens; only one that lasts the whole guard is a failure,
 # and that throws (a read failure is not "no data").
-$script:DualReadGuardSeconds = 10
-function Read-DualText([string]$Path) {
-    $deadline = [DateTime]::UtcNow.AddSeconds($script:DualReadGuardSeconds)
+function Read-DualText([string]$Path, [double]$GuardSeconds = 10) {
+    # One catch that looks at the exception itself: Windows PowerShell 5.1 returned
+    # with $null from its typed catch clauses on a later call in the same process (flaky;
+    # observed in tests/trio_milestone.ps1, the exact construct not narrowed down).
+    $deadline = [DateTime]::UtcNow.AddSeconds($GuardSeconds)
     while ($true) {
-        try {
-            if (!(Test-Path -LiteralPath $Path)) { return $null }
-            return [IO.File]::ReadAllText($Path).Trim()
-        } catch [IO.FileNotFoundException] { return $null }
-        catch [IO.DirectoryNotFoundException] { return $null }
-        catch [IO.IOException], [UnauthorizedAccessException] {
-            if ([DateTime]::UtcNow -ge $deadline) { throw "Read-DualText $Path`: still unreadable after $($script:DualReadGuardSeconds) s: $($_.Exception.Message)" }
-            Start-Sleep -Milliseconds 20
-        }
+        if (!(Test-Path -LiteralPath $Path)) { return $null }
+        $text = $null; $failure = $null
+        try { $text = [IO.File]::ReadAllText($Path) } catch { $failure = $_.Exception }
+        if ($null -eq $failure) { return $text.Trim() }
+        while ($failure -is [Management.Automation.MethodInvocationException] -and $failure.InnerException) { $failure = $failure.InnerException }
+        if ($failure -is [IO.FileNotFoundException] -or $failure -is [IO.DirectoryNotFoundException]) { return $null }
+        if (!($failure -is [IO.IOException] -or $failure -is [UnauthorizedAccessException])) { throw $failure }
+        if ([DateTime]::UtcNow -ge $deadline) { throw "Read-DualText $Path`: still unreadable after $GuardSeconds s: $($failure.Message)" }
+        Start-Sleep -Milliseconds 20
     }
 }
 

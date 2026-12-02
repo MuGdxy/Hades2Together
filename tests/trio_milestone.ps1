@@ -139,11 +139,9 @@ try {
     # not "no data"; once released it reads.
     Check ($null -eq (Read-DualText "$profile\no-such-file.txt")) 'Read-DualText: a missing file is no data'
     [IO.File]::WriteAllText("$profile\held.txt", "held text`n")
-    $savedGuard = $script:DualReadGuardSeconds
-    $script:DualReadGuardSeconds = 0.3
     $holder = [IO.File]::Open("$profile\held.txt", [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
-    try { Check (Fails { Read-DualText "$profile\held.txt" } 'still unreadable after 0.3 s') 'Read-DualText: a file held past the guard throws' }
-    finally { $holder.Dispose(); $script:DualReadGuardSeconds = $savedGuard }
+    try { Check (Fails { Read-DualText "$profile\held.txt" -GuardSeconds 0.3 } 'still unreadable after 0.3 s') 'Read-DualText: a file held past the guard throws' }
+    finally { $holder.Dispose() }
     Check ((Read-DualText "$profile\held.txt") -ceq 'held text') 'Read-DualText: readable once released'
 
     # Checkpoint files: list (files + memory) and delete (file + server memory).

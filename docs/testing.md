@@ -68,7 +68,7 @@
 | `src/authority/input_edges.lua` 按键转变等原生回执 | 等满 `Edges.WAIT` = 0.5 s 就当作已采样，提交下一个 | 只有回执放行；超过 0.5 s 计一次 `timeouts`，继续等；离线 `tests/input_edges.lua` |
 | `src/authority/room_sync.lua` 进房屏障 | 服务器 2 s 没有步进就以 `server idle` 放开（权威卡顿会提前放开） | 玩家服务器关闭时由信号放开（`Server:close` → `RoomSync.closed`，`server closed`）；`server idle` 只作保护，`config.roomSyncIdleSeconds` 默认 30 s；读回 `roomSync ... idle=`；离线 `tests/room_sync.lua` |
 | `src/net/tcp.lua` 连接、`src/client/play.lua` 欢迎 | 连接 2 s、欢迎 4 s 写死 | `config.connectSeconds` 默认 10 s、`config.welcomeSeconds` 默认 20 s，都只做保护；离线 `tests/tcp.lua` |
-| `tools/dual/dual.ps1` `Read-DualText` | 共享冲突重试 100 ms 后返回空（和“没有数据”混在一起） | 文件不存在 = 没有数据（`$null`）；共享冲突在 10 s 保护内重试，仍读不了就抛出（读失败）；离线 `tests/trio_milestone.ps1` |
+| `tools/dual/dual.ps1` `Read-DualText` | 共享冲突重试 100 ms 后返回空（和“没有数据”混在一起） | 文件不存在 = 没有数据（`$null`）；共享冲突在 10 s 保护内重试（`-GuardSeconds`），仍读不了就抛出（读失败）；离线 `tests/trio_milestone.ps1`。注意：Windows PowerShell 5.1 里带类型的多个 catch 子句在同一进程的后续调用中返回了 `$null`（未定位到具体写法），所以改为单个 catch 自己判断异常类型 |
 | `tools/trio/wait.ps1` `Invoke-TrioControl` 与 `trio.ps1` 的 27 个调用 | 写 `commands.txt` 遇共享冲突直接失败；动作等回复 5/10/15 s | 写入在保护期内重试；动作保护 30 s；`trio wait` 条件里的短超时保留（没回复 = 本次未满足，wait 按自己的截止时间继续轮询） |
 | `tests/reward_cli.lua`、`tests/all.py` | 一次 600 s 卡死没有现场 | 测试内看门狗（保护 90 s）打印 Lua 调用栈、RNG 种子、本进程哈希顺序；`all.py` 超时时报告进程 CPU 的变化（增长 = 忙循环，不变 = 卡在 Lua 之外）并保留已有输出；reward_cli 单测超时 300 s |
 
