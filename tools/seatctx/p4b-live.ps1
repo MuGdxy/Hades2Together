@@ -95,13 +95,21 @@ try {
     } while (!$burn -and (Get-Date) -lt $deadline)
     if (!$burn) { Fail 'B: two live enemies never appeared' } else {
         Note "B action: $($burn.burn)"
-        Start-Sleep -Milliseconds 2500
-        $read = (Trio @('burn', 'read')).burn
-        $s1, $s2 = (Stacks $read 1), (Stacks $read 2)
-        Note "B result: $read (seat 1's enemy $s1, seat 2's enemy $s2; both started at 20)"
+        # Sampled for 2.5 s: a growing burn can kill its enemy (run 2), after which it reads 0.
+        $min1, $max2, $samples = 20.0, 0.0, @()
+        $deadline = (Get-Date).AddMilliseconds(2500)
+        do {
+            Start-Sleep -Milliseconds 250
+            $read = (Trio @('burn', 'read')).burn
+            $s1, $s2 = (Stacks $read 1), (Stacks $read 2)
+            $samples += "$s1/$s2"
+            if ($null -ne $s1 -and $read -cnotmatch 'seat1:enemy=\d+:stacks=[0-9.]+:dead=true') { $min1 = [math]::Min($min1, $s1) }
+            if ($null -ne $s2) { $max2 = [math]::Max($max2, $s2) }
+        } while ((Get-Date) -lt $deadline)
+        Note "B result: stacks seat 1 / seat 2 every 0.25 s: $($samples -join ' ') (both started at 20); last: $read"
         Note "B handlers: $(Line 'seatContextHandlers')"
-        if ($null -eq $s1 -or $s1 -ge 20) { Fail "B: seat 1's burn did not decrease ($s1)" }
-        if ($null -eq $s2 -or $s2 -le 20) { Fail "B: seat 2's reverse burn did not increase ($s2)" }
+        if ($min1 -ge 20) { Fail "B: seat 1's burn did not decrease (min $min1)" }
+        if ($max2 -le 20) { Fail "B: seat 2's reverse burn did not increase (max $max2)" }
     }
     $null = Trio @('seatfield', '2', 'ReverseBurn', 'nil')
     CheckGuests 'B post' $null
