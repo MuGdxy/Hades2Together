@@ -393,6 +393,18 @@ function Game:TalkPlay(original, source, textLines, args, ...)
   local t = self:TalkState()
   local seat = self:TalkActionSeat()
   local mainline = self:TalkMainlineDialogue(textLines.Name)
+  -- A main story dialogue a seat's use starts in another task of its own
+  -- (retail threads it: live story run F2, young Melinoe in the remembrance,
+  -- talkUse started=false) has no recorded user; the seat context carries
+  -- the user's hero into that task, so its seat is the initiator (D047-3).
+  -- Without a subject the task hero is the representative's: the same as below.
+  -- In the remembrance only the actor acts (D061-8, hack/flashback.lua): its
+  -- story lines are the actor's whichever task plays them.
+  if seat == nil and mainline then
+    local fb = type(self.Flashback) == "function" and self:Flashback() or nil
+    if fb then seat = fb.by
+    elseif type(self.SeatOfHero) == "function" then seat = self:SeatOfHero(SeatContext.taskHero(rom.game)) end
+  end
   local sharedSeat = self.talkSharedNext
   if seat and not mainline and not sharedSeat and online(self)[seat] and type(source) == "table" then
     return self:TalkRemote(seat, source, textLines, args)
