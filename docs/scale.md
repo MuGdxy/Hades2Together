@@ -122,7 +122,7 @@ D088（`tools/trio/live-closure.ps1`，5/5）：
 - D087 新玩家只在十字路口入座（§5）：离线 `tests/join_gate.lua`；实机同上 J1–J5。
 - D088 个人闭包进出（§8）：离线 `tests/closure.lua`、`tests/join_gate.lua` L/C；实机 `tools/trio/live-closure.ps1` 5/5（`scale/closure`）。
 - lead 审核后的补充：value_graph 头 `h2t-graph 2`，旧格式明确报 old format（`tests/h2t_save.lua`、`tests/closure.lua`）；闭包目录只走 Hell2Modding `rom.path.exists/create_directory`（d3d12.dll 中核实），读回 `dir=`，实机 K2 要求 `dir=created`（这一改动之后 live-closure 没有再跑一轮实机）；插件同步按目标 `main.lua` 是否认识 sync.hold 决定它最先或最后写入（`tools/dual/plugin.ps1`，`tests/dual_sync.ps1` 新增 A→C/C→A，旧顺序 5 项失败），第 1 套实测：同步 h2t-development（删掉本分支文件）与同步回本分支各 reload 一次成功，三实例日志无 `Lua load failed`，各有一次 `reload deferred`。
-- 全量 `python tests/all.py --tier all`：合并前最终树 94/0；合并后的全量（all-tests-5）收尾时仍在跑，结果见 coop 报告。
+- 全量 `python tests/all.py --tier all`：合并前最终树 94/0；合并后的全量（all-tests-5）101 PASS / 2 FAIL：`serialtrace_stock`（serialcheck 修）与 `dual_reset`（检查点文件头改为 h2t-graph 2，测试已在 53f3835 更新，单跑通过）。
 
 **做了一半 / 没做**：
 - h2t-development 之后又前进到 716cba4（serialcheck 二段等），本分支未再合并；lead 合入时可能在 server.lua/connection.lua/guest.lua/menu.lua/seat_context_game.lua/main.lua/tests/run.lua/docs 再有冲突，都是两边新增，按“都保留”解决（main.lua 的可热改键列表取并集，加 `scale`）。
