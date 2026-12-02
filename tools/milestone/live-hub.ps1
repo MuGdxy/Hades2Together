@@ -444,6 +444,43 @@ Section 'h5' {
     Row 'H5b 世界申请：并发拒绝' "地块重新成熟（trio state set 权威世界，检验修复到两访客）（$r1 / $r2）" "两席几乎同时用同一地块（trio hub use 1 / 2 $Plot）" ("权威 $cl；收获总数 $(($a1 - $n1) + ($a2 - $n2))（席1 $n1->$a1、席2 $n2->$a2）；被拒的一席收到当前世界，原版再判时地块已收获") (@($ok) -notcontains $false)
 }
 
+# ---- H8: a seat leaves and rejoins in local mode (docs/research/hub-local.md §6 H8) ----
+Section 'h8' {
+    Note "## H8 pre-state: both guests local in Hub_Main, each drawing the other"
+    $null = Trio @('reset', 'new', 'Hub_Main', '--preset', 'P1-pre', '--night', 'F_Combat05')
+    $null = Trio @('wait', 'guests=Hub_Main', '--timeout', '60')
+    $null = WaitCheck 1 { param($c) $c.checks -ge 2 } 60
+    $null = WaitCheck 2 { param($c) $c.checks -ge 2 } 60
+    $until = [DateTime]::UtcNow.AddSeconds(20)
+    do { $pe1 = GuestLine 1 'hubPeers '; if ([int](Field $pe1 'drawn') -ge 1) { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+
+    Note "## H8a seat 2 leaves (its connection closes, no reconnect)"
+    $l = Trio @('net', '2', 'leave')
+    $until = [DateTime]::UtcNow.AddSeconds(20)
+    do { $pa = GuestLine 1 'hubPeers '; if ([int](Field $pa 'drawn') -eq 0) { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    $netLine = StatusLine 'server' 'status.txt' 'presence seat=2 '
+    $ok = @((Check ([int](Field $pe1 'drawn') -ge 1) "H8a pre: seat 1 draws seat 2 ($pe1)"),
+        (Check ([int](Field $pa 'drawn') -eq 0 -and $pa -cnotmatch 'peers=2:') "H8a seat 1 no longer gets or draws seat 2 ($pa)"),
+        (Check ($netLine -cmatch 'state=offline') "H8a the server holds seat 2 offline ($netLine)"))
+    Row 'H8a 断线' "两访客本地 Hub_Main，互相可见（$pe1）" 'trio net 2 leave（席2 关闭连接、不重连）' ("服务器 $netLine；席1 $pa") (@($ok) -notcontains $false)
+
+    Note "## H8b seat 2 rejoins: its new connection gets the current state and it runs its own Crossroads again"
+    $b2 = GuestLocal 'guest2'
+    $c2 = CheckState 2
+    $r = Trio @('net', '2', 'rejoin')
+    $until = [DateTime]::UtcNow.AddSeconds(60)
+    do { $a2 = GuestLocal 'guest2'; if ([int]$a2.installs -gt [int]$b2.installs -and $a2.mode -ceq 'local') { break }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $until)
+    $after = WaitCheck 2 { param($c) $c.checks -ge 2 } 60
+    $more = WaitCheck 2 { param($c) $c.checks -ge $after.checks + 1 } 30
+    $until = [DateTime]::UtcNow.AddSeconds(20)
+    do { $pb1 = GuestLine 1 'hubPeers '; $pb2 = GuestLine 2 'hubPeers '; if ([int](Field $pb1 'drawn') -ge 1 -and [int](Field $pb2 'drawn') -ge 1) { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    $up2 = StatusLine 'server' 'status.txt' 'seatUplink seat=2 '
+    $ok = @((Check ([int]$a2.installs -gt [int]$b2.installs -and $a2.mode -ceq 'local' -and $a2.kind -ceq 'resume') "H8b guest 2 installed a resume commit and runs local again ($(LocalText $a2))"),
+        (Check ($more.world -eq $c2.world -and $more.personal -eq $c2.personal) "H8b seat 2's checks after the rejoin: no new mismatch ($($more.serverLine))"),
+        (Check ([int](Field $pb1 'drawn') -ge 1 -and [int](Field $pb2 'drawn') -ge 1) "H8b the two seats see each other again ($pb1; $pb2)"))
+    Row 'H8b 重连' 'H8a 的后态（席2 离线）' "trio net 2 rejoin（$($r | ConvertTo-Json -Compress -Depth 3)）" ("访客2 $(LocalText $a2)；检验 $($more.serverLine)；上行 $up2；互相可见 $(Field $pb1 'drawn')/$(Field $pb2 'drawn')") (@($ok) -notcontains $false)
+}
+
 # ---- H3: presence relay (docs/research/hub-local.md §3, §6 H3; D073 display data) ----
 Section 'h3' {
     Note "## H3 pre-state: both guests local in Hub_Main"
