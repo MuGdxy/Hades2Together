@@ -401,6 +401,24 @@ local function field(lines, head, key)
   end
 end
 
+test("snap2 names are the roster's seat names, also while a seat's hero is not readable in the room", function()
+  local server, api, game = authority()
+  local p2 = joined(server, api, "P2")
+  -- Seat 2's hero leaves the actor list (a door transition, a moment the stock unit
+  -- cannot be read): its name is a seat property and stays (lang review (b)).
+  local read = game.ReadActors
+  function game:ReadActors()
+    local actors = read(self)
+    for i = #actors.heroes, 1, -1 do if actors.heroes[i].playerId == 2 then table.remove(actors.heroes, i) end end
+    return actors
+  end
+  frames60(server, api, game, 6)
+  local snap = lastSnap2(p2)
+  eq(snap.names[1], "Host"); eq(snap.names[2], "P2", "seat 2 named without its hero")
+  eq(snap.names[3], false, "an empty seat has no name")
+  eq(snap.hud[2], false, "the hud still follows the hero")
+end)
+
 test("(a) guest seat 2 starts, host confirms through the control queue: go at once via the stock door use", function()
   local server, api, game = authority()
   local p2 = joined(server, api, "P2")

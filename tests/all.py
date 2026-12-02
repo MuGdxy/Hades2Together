@@ -108,6 +108,7 @@ MANIFEST: list[Test] = [
     lua("room_sync"),
     lua("netfix"),
     lua("exit_vote"),
+    lua("lang"),
     Test("lua/trace_info", "offline", [[LUA, "tests/trace_info.lua", "{tmp}"]]),
     lua("dual_god"),
     lua("dual_hits"),
@@ -119,10 +120,17 @@ MANIFEST: list[Test] = [
     lua("milestone_presets_stock", SCRIPTS),
     lua("boss_stock", SCRIPTS, label="lua/boss_stock (guardian phases on retail Damage and guardian data)"),
     lua("night_stock", SCRIPTS, label="lua/night_stock (CLI-built nights exit through the stock door, doorfid)"),
+    lua("hub_stock", SCRIPTS, label="lua/hub_stock (reset new Hub_Main|Hub_PreRun equals the stock death and hub door, M0 G4)"),
     Test(
         "powershell/trio_milestone",
         "offline",
         [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/trio_milestone.ps1"]],
+        needs=("windows",),
+    ),
+    Test(
+        "powershell/trio_lang",
+        "offline",
+        [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/trio_lang.ps1"]],
         needs=("windows",),
     ),
     Test(

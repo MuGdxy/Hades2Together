@@ -11,6 +11,8 @@
 -- the same function the CLI reaches (Client:exitVote on a guest,
 -- Game:ExitVote on the authority; D037).
 
+local Text = import("ui/text.lua")
+
 local ExitPrompt = { GROUP = "Combat_UI", X = 960, Y = 150, LINE = 34 }
 
 local KEYS = { "title", "timer", "votes" }
@@ -23,26 +25,29 @@ local function present(g, id)
   return type(id) == "number" and id > 0 and type(g.IdExists) == "function" and g.IdExists({ Id = id }) == true
 end
 
-local VOTE_TEXT = { confirm = "confirmed", cancel = "cancelled", pending = "undecided", offline = "offline" }
-local RESULT_TEXT = { go = "all confirmed - leaving", void = "cancelled by everyone", timeout = "time is up - everyone goes" }
+-- Every line comes from this window's language (D065, ui/text.lua): the
+-- snapshot carries the door id, the stock room and reward keys, vote enums and
+-- player names; the reward is the stock reward text of this window.
+local function seatLabel(names, s)
+  return (names and names[s]) or Text.get("seat.label", s)
+end
 
 -- The three prompt lines for one room.exit record. left: seconds remaining
 -- as shown now; names: display names by seat (optional).
 function ExitPrompt.texts(exit, left, seat, names)
-  local where = "door " .. exit.door
-  if exit.to then where = where .. " -> " .. exit.to end
-  if exit.reward then where = where .. " (" .. exit.reward .. ")" end
-  local who = (names and names[exit.initiator]) or ("Seat " .. exit.initiator)
-  local title = "Exit vote by " .. who .. ": " .. where
-  local timer = exit.res and ("Result: " .. RESULT_TEXT[exit.res])
-    or ("Time left " .. math.ceil(math.max(0, left)) .. " s")
+  local where = Text.get("exit.where.door", tostring(exit.door))
+  if exit.to then where = Text.get("exit.where.to", where, exit.to) end
+  if exit.reward then where = Text.get("exit.where.reward", where, Text.stock(exit.reward)) end
+  local title = Text.get("exit.title", seatLabel(names, exit.initiator), where)
+  local timer = exit.res and Text.get("exit.result", Text.get("exit.result." .. exit.res))
+    or Text.get("exit.timer", math.ceil(math.max(0, left)))
   local parts = {}
   for s, vote in ipairs(exit.votes) do
-    local label = (names and names[s]) or ("Seat " .. s)
-    if s == seat then label = label .. " (you)" end
-    parts[#parts + 1] = label .. " " .. VOTE_TEXT[vote]
+    local label = seatLabel(names, s)
+    if s == seat then label = Text.get("seat.you", label) end
+    parts[#parts + 1] = Text.get("exit.vote.entry", label, Text.get("exit.vote." .. vote))
   end
-  return { title = title, timer = timer, votes = table.concat(parts, " | ") }
+  return { title = title, timer = timer, votes = table.concat(parts, Text.get("exit.vote.separator")) }
 end
 
 local function clear(state, g)
@@ -96,24 +101,32 @@ function ExitPrompt.update(state, g, exit, seat, now, receivedAt, names)
   state.shown = ok and present(g, state.ids.title)
 end
 
--- ImGui buttons (rom.gui). call(op) -> sent, reason.
+-- A send failure in this window's language (known reasons; others verbatim).
+local REASON_KEYS = { ["seat not connected"] = "exit.error.offline", ["seat not assigned"] = "exit.error.offline" }
+local function failure(reason)
+  local key = REASON_KEYS[tostring(reason)]
+  return Text.get("exit.sent.failed", key and Text.get(key) or tostring(reason))
+end
+
+-- ImGui buttons (rom.gui). call(op) -> sent, reason. Labels follow the window's
+-- language; the ImGui ids after ## stay fixed.
 function ExitPrompt.draw(state, ui, call)
   local exit = state.exit
   if not exit or exit.res then return end
-  if ui.Begin("Hades2Together | Exit vote") then
+  if ui.Begin(Text.get("exit.window") .. "###H2TExitVote") then
     for _, key in ipairs(KEYS) do
       if state.texts[key] then ui.TextUnformatted(state.texts[key]) end
     end
     local mine = state.seat and exit.votes[state.seat]
-    if ui.Button("Confirm##H2TExit") then
+    if ui.Button(Text.get("exit.button.confirm") .. "##H2TExit") then
       local sent, reason = call("confirm")
-      state.feedback = sent and "Confirm sent" or tostring(reason)
+      state.feedback = sent and Text.get("exit.sent.confirm") or failure(reason)
     end
-    if ui.Button("Cancel##H2TExit") then
+    if ui.Button(Text.get("exit.button.cancel") .. "##H2TExitCancel") then
       local sent, reason = call("cancel")
-      state.feedback = sent and "Cancel sent" or tostring(reason)
+      state.feedback = sent and Text.get("exit.sent.cancel") or failure(reason)
     end
-    if mine then ui.TextUnformatted("Your vote: " .. mine) end
+    if mine then ui.TextUnformatted(Text.get("exit.mine", Text.get("exit.vote." .. mine))) end
     if state.feedback then ui.TextUnformatted(state.feedback) end
   end
   ui.End()
@@ -127,6 +140,7 @@ function ExitPrompt.lines(state, g, lines)
     state and state.left and ("%.1f"):format(state.left) or "none", state and state.created or 0,
     state and state.destroyed or 0, state and state.errors or 0,
     state and state.error and state.error:gsub("%s", "_"):sub(1, 120) or "none")
+  lines[#lines + 1] = Text.line()
   for _, key in ipairs(KEYS) do
     local id = state and state.ids[key]
     if id then

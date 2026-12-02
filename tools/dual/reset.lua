@@ -25,6 +25,18 @@
 --            depth caches, room and encounter counts, EnteredBiomes,
 --            BiomesReached), so the stock doors out of it choose as in a real
 --            night (the preset's CurrentRun writes come after and still override).
+--   new Hub_Main|Hub_PreRun [night=<room>] [cleared] [writes]
+--            the hub the way retail reaches it (M0 G4, tools/milestone/hub.lua):
+--            the stock StartNewGame(<hub>) of the cold boot becomes
+--            StartNewGame(<night room>) (the same preset writes and night walk
+--            as reset new <night room>), then Hub.endNight writes KillHero's
+--            death records of that night (cleared: a won night, the stock
+--            RecordRunCleared first) and the stock handler goes on as after a
+--            death: OnPreThingCreation returns for the dead hero, OnAnyLoad runs
+--            the hub's OnLoadEvents (StartDeathLoop -> DeathAreaRoomTransition).
+--            Hub_PreRun: Hub_Main entered and its PreRunExit door used first
+--            (Hub.switchedFrom). No StartRoom runs, so no barrier: the reset is
+--            ready once the hub's hero setup has been observed.
 --   <name>   GameState, CurrentRun and the RNG seed become copies of the ones
 --            the stock LeaveRoom passed to RequestSave (RoomLogic.lua:4403,
 --            the retail checkpoint: next room chosen, encounter chosen,
@@ -47,11 +59,16 @@ function Reset.new()
   return { checkpoints = {}, entry = nil, request = nil, pending = nil, done = 0, captures = 0 }
 end
 
--- A target map of reset new. g: the game globals.
-function Reset.checkMap(g, map)
+-- A target map of reset new. g: the game globals; Hub: tools/milestone/hub.lua
+-- (hub targets are entered the retail way, see the header). Returns true and
+-- "hub" for a hub target.
+function Reset.checkMap(g, map, Hub)
   if type(map) ~= "string" or not map:match(Reset.NAME) then return nil, "bad map name" end
   if type(g.HubRoomData) == "table" and g.HubRoomData[map] ~= nil then
-    return nil, map .. " is a hub map: a cold boot cannot enter the hub (DeathAreaRoomTransition needs a finished run, M0 G4 hub)"
+    if not Hub then return nil, map .. " is a hub map and the hub module (dual_hub.lua) is missing" end
+    local ok, err = Hub.checkTarget(g, map)
+    if not ok then return nil, err end
+    return true, "hub"
   end
   if type(g.RoomData) ~= "table" or g.RoomData[map] == nil then return nil, "no RoomData for " .. map end
   return true
@@ -92,7 +109,17 @@ function Reset.capture(state, g, game, map)
   if type(map) ~= "string" or type(g.CurrentRun) ~= "table" or type(g.GameState) ~= "table" then return end
   state.captures = state.captures + 1
   state.entry = { map = map, run = Reset.copy(g.CurrentRun), gameState = Reset.copy(g.GameState), seed = seed(g),
-    heroes = seatHeroes(game, g.CurrentRun), serial = state.captures }
+    heroes = seatHeroes(game, g.CurrentRun), serial = state.captures, hub = Reset.hubSession(g) }
+end
+
+-- The hub session globals a hub load reads (CurrentHubRoom decides which of
+-- its OnLoadEvents runs: StartDeathLoop after a death, DeathAreaRoomTransition
+-- after a hub door; DeathLoopData.lua:24-117, 5533-5570), by name.
+function Reset.hubSession(g)
+  local current, previous = g.CurrentHubRoom, g.PreviousDeathAreaRoom
+  if type(current) ~= "table" and type(previous) ~= "table" then return nil end
+  return { current = type(current) == "table" and current.Name or nil,
+    previous = type(previous) == "table" and previous.Name or nil }
 end
 
 -- Runs first in the stock OnPreThingCreation (RoomLogic.lua:136): swaps the
@@ -123,10 +150,15 @@ function Reset.apply(state, g, game)
     -- The stock StartNewGame -> StartNewRun of this load applies the writes.
     state.newRun = ((pending.writes and #pending.writes > 0) or pending.map) and pending or nil
     state.freshPending = true
+    -- A hub target: the stock StartNewGame(<hub>) becomes the night's (Reset.startNewGame).
+    state.hubNew = pending.hub
   else
     local cp = pending.checkpoint
     g.GameState, g.CurrentRun = Reset.copy(cp.gameState), Reset.copy(cp.run)
     if type(seeds) == "table" then seeds[1] = cp.seed end
+    -- A hub checkpoint: the session globals as its save point left them.
+    local hubs = type(g.HubRoomData) == "table" and g.HubRoomData or {}
+    if cp.hub then g.CurrentHubRoom, g.PreviousDeathAreaRoom = hubs[cp.hub.current], hubs[cp.hub.previous] end
     local s = type(game) == "table" and game.seatContext
     if type(s) == "table" then
       local byKey = {}
@@ -206,6 +238,46 @@ function Reset.startNewRun(state, g, inner, ...)
   return run
 end
 
+-- The stock StartNewGame of a hub target's cold boot (inner: the function the
+-- hook wraps; mapName: the hub). Runs the night's StartNewGame instead, then
+-- KillHero's records of that night (tools/milestone/hub.lua) and leaves the
+-- stock handler with a dead hero: OnPreThingCreation returns, OnAnyLoad runs
+-- the hub's OnLoadEvents. The state at this point is what a retail death save
+-- (KillHero's RequestSave, StartNextMap = the hub) loads: it is captured as
+-- the hub's entry checkpoint.
+function Reset.startNewGame(state, g, getGame, inner, mapName, ...)
+  local hub = state.hubNew
+  if not hub or mapName ~= hub.target then return inner(mapName, ...) end
+  state.hubNew = nil
+  local request = state.request
+  local function fail(why)
+    if request then request.failure = request.failure or why end
+  end
+  local ok, err = pcall(inner, hub.night, ...)
+  if not ok then fail("StartNewGame(" .. hub.night .. "): " .. tostring(err)); error(err, 0) end
+  local HubModule, run = state.Hub, g.CurrentRun
+  local status
+  ok, status = pcall(HubModule.endNight, g, run, state.Night, { cleared = hub.cleared })
+  if not ok then status = { result = "error", error = tostring(status), night = hub.night } end
+  status.cleared = hub.cleared
+  if status.result ~= "ended" then
+    fail("end of night: " .. HubModule.text(status))
+  elseif status.deathMap ~= hub.target then
+    if status.deathMap == HubModule.MAIN and hub.target == HubModule.PRERUN then
+      local switched, why = HubModule.switchedFrom(g, run, HubModule.MAIN, hub.target)
+      if switched then status.switched = HubModule.MAIN else fail(why) end
+    else
+      fail("the stock death map of this night is " .. tostring(status.deathMap) .. ", not " .. hub.target)
+    end
+  end
+  if request then request.hub = HubModule.text(status) end
+  -- The save point (loading it runs the load's initializers again, as here).
+  local okCapture, why = pcall(Reset.capture, state, g, getGame(), hub.target)
+  if not okCapture then state.error = tostring(why) end
+  local okInit, initErr = pcall(HubModule.loadInit, g)
+  if not okInit then fail("load initializers: " .. tostring(initErr)) end
+end
+
 -- The retail functions reset hooks, through the authority's hook registry
 -- (src/hack/hooks.lua, owner "test.reset"): one dispatcher layer per name
 -- however often the probe is reloaded. Each hook calls the newest module
@@ -213,8 +285,9 @@ end
 --   StartNewRun  the preset writes and the night walk around the stock run start
 --   RequestSave  the retail checkpoint (LeaveRoom's request) is captured first
 --   RandomInit   a pending reset swaps the run in before the stock map load
+--   StartNewGame a hub target's cold boot starts its night instead (Reset.startNewGame)
 Reset.OWNER, Reset.PRIORITY = "test.reset", 5 -- outermost: sees the stock call before any H2T hook
-Reset.HOOKED = { "StartNewRun", "RequestSave", "RandomInit" }
+Reset.HOOKED = { "StartNewRun", "RequestSave", "RandomInit", "StartNewGame" }
 
 function Reset.hookSpecs(state, g, getGame)
   return {
@@ -232,6 +305,9 @@ function Reset.hookSpecs(state, g, getGame)
         if not ok then state.error = tostring(err) end
       end
       return nextFn(...)
+    end, Reset.PRIORITY },
+    { "StartNewGame", function(nextFn, ...)
+      return state.module.startNewGame(state, g, getGame, nextFn, ...)
     end, Reset.PRIORITY },
   }
 end
@@ -290,8 +366,20 @@ end
 -- when the room's encounter has completed, start otherwise.
 function Reset.save(state, g, name)
   if type(name) ~= "string" or not name:match(Reset.NAME) or name == "safe" or name == "new" then return nil, "bad checkpoint name" end
-  local room = currentRoom(g)
   local entry = state.entry
+  -- In the hub: its entry is the save of the death or of the hub door that
+  -- loaded it (KillHero / DeathAreaSwitchRoom RequestSave, or reset new).
+  local hubRoom = g.CurrentHubRoom
+  if type(hubRoom) == "table" then
+    if not entry or entry.map ~= hubRoom.Name then
+      return nil, "no entry checkpoint for " .. tostring(hubRoom.Name) .. " (enter it by a death, a hub door or reset new)"
+    end
+    local checkpoint = { map = entry.map, run = entry.run, gameState = entry.gameState, seed = entry.seed,
+      heroes = entry.heroes, hub = entry.hub, phase = "hub", serial = entry.serial }
+    state.checkpoints[name] = checkpoint
+    return "hub", nil, Reset.store(state, name, checkpoint)
+  end
+  local room = currentRoom(g)
   if not room then return nil, "no current room" end
   if not entry or entry.map ~= room.Name then
     return nil, "no entry checkpoint for " .. tostring(room.Name) .. " (enter it with dual enter or a door)"
@@ -357,10 +445,20 @@ function Reset.request(state, g, game, target, id, now, opts)
   opts = opts or {}
   if state.request and not state.request.finished then return nil, "reset " .. state.request.id .. " in progress" end
   local checkpoint, map, writes = nil, Reset.SAFE, nil
+  local hub
   if target == "new" then
-    local ok, err = Reset.checkMap(g, opts.map)
-    if not ok then return nil, err end
+    local ok, kind = Reset.checkMap(g, opts.map, state.Hub)
+    if not ok then return nil, kind end
     map, writes = opts.map, opts.writes
+    if kind == "hub" then
+      local night = opts.night or state.Hub.DEFAULT_NIGHT
+      local okNight, why = Reset.checkMap(g, night)
+      if type(g.HubRoomData) == "table" and g.HubRoomData[night] ~= nil then okNight, why = nil, "a night ends in a RoomData room, not a hub map" end
+      if not okNight then return nil, "night room " .. tostring(night) .. ": " .. tostring(why) end
+      hub = { target = map, night = night, cleared = opts.cleared == true }
+    elseif opts.night or opts.cleared then
+      return nil, "night= and cleared are options of a hub target (reset new Hub_Main|Hub_PreRun)"
+    end
     if writes and #writes > 0 then
       -- Rejected before anything loads: the same transaction on a fresh state.
       if not state.State then return nil, "no state module for preset writes" end
@@ -378,10 +476,11 @@ function Reset.request(state, g, game, target, id, now, opts)
   -- reset new and reset safe (= reset new F_Reprieve01) walk the night to their map (Night.forNew):
   -- every CLI-built pre-state is a stock night (doorfid part 2).
   state.pending = checkpoint and { kind = "checkpoint", checkpoint = checkpoint }
-    or { kind = "new", writes = writes, map = map }
+    or { kind = "new", writes = writes, map = hub and hub.night or map, hub = hub }
   state.request = { id = id, target = target, map = map, phase = checkpoint and checkpoint.phase or "start",
     from = room and room.Name or "none", at = now, stage = "loading", preset = opts.preset,
-    writes = writes and #writes or 0, fromFile = checkpoint and checkpoint.loaded or nil }
+    writes = writes and #writes or 0, fromFile = checkpoint and checkpoint.loaded or nil,
+    night = hub and hub.night or nil, isHub = hub ~= nil or (checkpoint ~= nil and checkpoint.phase == "hub") or nil }
   -- Per-run H2T state that a new run would otherwise inherit.
   if type(game) == "table" then
     game.killAllRequest = nil
@@ -416,6 +515,16 @@ function Reset.update(state, g, game, snapshot, now)
     if not request.applied then return end
     -- Preset writes: both phases ran in the stock StartNewRun of this load.
     if request.writes > 0 and request.written == nil then return end
+    -- A hub has no StartRoom and no barrier: ready once the hub's hero setup
+    -- is observed (the snapshot reads the hub room only then, Game:LoadedRoom).
+    if request.isHub then
+      local hub = g.CurrentHubRoom
+      if room and room.name == request.map and type(hub) == "table" and hub.Name == request.map then
+        request.roomId = room.id
+        return finish("ready")
+      end
+      return
+    end
     -- The stock StartRoom of the new room was held by the room-entry barrier
     -- (D036) after this request and has been released.
     local sync = type(game) == "table" and game.roomSync
@@ -465,6 +574,7 @@ function Reset.line(state)
     .. (r.preset and (" preset=" .. r.preset) or "") .. (r.writes > 0 and (" writes=" .. r.writes .. " written=" .. tostring(r.written)) or "")
     .. (r.fromFile and " fromFile=true" or "") .. (r.derived and (" derived=" .. r.derived:gsub("%s", ",")) or "")
     .. ((r.granted and r.granted ~= "") and (" granted=" .. r.granted) or "")
+    .. (r.night and (" night=" .. r.night) or "") .. (r.hub and (" hub=" .. r.hub) or "")
 end
 
 return Reset

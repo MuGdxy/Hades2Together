@@ -25,7 +25,7 @@ function Get-DualPluginReplace([string]$Text, [string]$Pattern, [string]$Replace
 function Get-DualBuild([string]$Repo) {
     $commit = (& git -C $Repo rev-parse HEAD 2>$null)
     if (!$commit) { $commit = 'unknown' }
-    $dirty = (& git -C $Repo status --porcelain -- src tools/dual tools/testpkg tools/milestone/state.lua tools/milestone/persist.lua tools/milestone/boss.lua tools/trace/view-probe.lua 2>$null)
+    $dirty = (& git -C $Repo status --porcelain -- src tools/dual tools/testpkg tools/milestone/state.lua tools/milestone/persist.lua tools/milestone/boss.lua tools/milestone/hub.lua tools/trace/view-probe.lua 2>$null)
     if ($dirty) { $commit = "$commit+dirty" }
     return $commit
 }
@@ -89,11 +89,15 @@ function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bo
         $files['dual_persist.lua'] = [IO.File]::ReadAllBytes("$Repo/tools/milestone/persist.lua")
         # Guardian phases and the run-clear screen (docs/milestone.md section 7, M0 G8/G9).
         $files['dual_boss.lua'] = [IO.File]::ReadAllBytes("$Repo/tools/milestone/boss.lua")
+        # The Crossroads pre-state: a night's end and the hub doors (docs/milestone.md section 8, M0 G4).
+        $files['dual_hub.lua'] = [IO.File]::ReadAllBytes("$Repo/tools/milestone/hub.lua")
         # Seat-context research probe (docs/research/seat-context.md).
         $files['dual_seatctx.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/seatctx.lua")
     }
     # Stock UseMouse switch (authority) and readback (guest) for h2t.ps1 trio bots (docs/bots.md).
     $files['dual_aim.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/aim.lua")
+    # Window language switch and readback (D065, docs/trio.md).
+    $files['dual_lang.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/lang.lua")
     # Last: every sync changes it, so a dual reload always reruns main.lua.
     $synced = [DateTime]::UtcNow.ToString('o')
     $files['dual_build.lua'] = $utf8.GetBytes("return { commit = `"$Build`", synced = `"$synced`" }`n")
@@ -122,7 +126,13 @@ function Write-DualPluginFiles([string]$Plugin, $Files) {
     foreach ($dir in @(Get-ChildItem -LiteralPath $root -Recurse -Directory | Sort-Object { $_.FullName.Length } -Descending)) {
         if (!(Get-ChildItem -LiteralPath $dir.FullName -Force)) { Remove-Item -LiteralPath $dir.FullName -Force }
     }
-    foreach ($relative in @($Files.Keys)) {
+    # New files first: the loader reruns main.lua as soon as a watched file
+    # changes, so a changed module that imports a new one (e.g. ui/text.lua)
+    # must find it already there. dual_build.lua stays last.
+    $keys = @($Files.Keys)
+    $fresh = @($keys | Where-Object { $_ -cne 'dual_build.lua' -and !(Test-Path -LiteralPath (Join-Path $Plugin $_) -PathType Leaf) })
+    $order = @($fresh) + @($keys | Where-Object { $fresh -cnotcontains $_ -and $_ -cne 'dual_build.lua' }) + @($keys | Where-Object { $_ -ceq 'dual_build.lua' })
+    foreach ($relative in $order) {
         $target = Join-Path $Plugin $relative
         $bytes = $Files[$relative]
         if (Test-Path -LiteralPath $target -PathType Leaf) {

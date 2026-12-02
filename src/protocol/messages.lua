@@ -277,8 +277,8 @@ end
 
 -- ack, hud and names are arrays indexed by seat (length maxPlayers). An empty
 -- seat has ack 0, hud false and name false; the codec has no sparse arrays or
--- number keys. names: the display name of each seat whose hero is in the room
--- (seat labels, the exit prompt).
+-- number keys. names: the player name of each held seat (the roster, also while
+-- its hero is not in the room or the seat is offline; seat labels, the exit prompt).
 -- blk (optional): per seat false or the reason its input is blocked now
 -- (Game:SeatInputBlock); the seat's own window stops its local hero.
 function Messages.snap2(tick, time, room, ack, ents, hud, names, blk)

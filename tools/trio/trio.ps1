@@ -12,6 +12,7 @@
 . "$PSScriptRoot/wait.ps1"
 . "$PSScriptRoot/state.ps1"
 . "$PSScriptRoot/boss.ps1"
+. "$PSScriptRoot/lang.ps1"
 
 $script:TrioNames = 'server', 'guest1', 'guest2'
 $script:TrioGuests = 'guest1', 'guest2'
@@ -196,6 +197,7 @@ function Get-TrioStatus($Info, [switch]$Quick) {
             $row.advancing = [bool]($row.frames -and $first[$name].frames -and [long]$row.frames -gt [long]$first[$name].frames -and $row.heartbeatAgeSeconds -le 30)
         }
         $row.role = Get-TrioRole $Info $name
+        $row.language = Get-TrioLanguageState $Info $name
         $row.build = Get-TrioBuild $Info $name
         if ($name -cne 'server') {
             $row.expectedSeat = $script:TrioSeat[$name]
@@ -236,6 +238,8 @@ function Start-Trio($Info) {
     $memory = [ordered]@{ freeMB = [int]($os.FreePhysicalMemory / 1024); totalMB = [int]($os.TotalVisibleMemorySize / 1024) }
     $started = @()
     $tiles = Get-TrioLayout
+    # Each window's language (D065): language.txt, default zh-CN, passed as /lang=<id>.
+    Initialize-TrioLanguage $Info
     # A process whose game thread stopped (a stock script error dialog, a hang) keeps running
     # but its heartbeat (H2T-DualProbe, every frame batch) goes stale: restart it like a crash.
     foreach ($name in $script:TrioNames) {
@@ -652,6 +656,7 @@ function Invoke-TrioAction([string[]]$Words) {
     $inv = [Globalization.CultureInfo]::InvariantCulture
     switch -CaseSensitive ($op) {
         'run' { return Invoke-TrioRun $Words }
+        'lang' { return Invoke-TrioLang (Get-TrioInfo) $Words }
         'wait' { return Invoke-TrioWait $Words }
         'env' {
             # trio env kill-all: the server's stock kill of the room's enemies (CLI pre-state, D035).
@@ -783,6 +788,11 @@ function Invoke-TrioAction([string[]]$Words) {
         }
         'config' {
             if ($Words.Count -eq 1) { return Get-TrioConfigView (Get-TrioInfo) }
+            # trio config language <lang> [server|guest1|guest2|all] (D065, lang.ps1).
+            if ($Words[1] -ceq 'language') {
+                if ($Words.Count -notin 3, 4) { throw 'Use trio config language <lang> [server|guest1|guest2|all].' }
+                return Set-TrioLanguage (Get-TrioInfo) $Words[2] $(if ($Words.Count -eq 4) { $Words[3] } else { 'all' })
+            }
             if ($Words.Count -lt 4 -or $Words[1] -cne 'set' -or $Words[2] -cnotin $script:TrioConfigKeys) { throw "Use trio config | trio config set <$($script:TrioConfigKeys -join '|')> <seconds> [--owner <task>]." }
             $value = ConvertTo-TrioNumber $Words[3] 0.1 600 $Words[2]
             $store = Get-TrioStore
