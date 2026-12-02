@@ -1263,16 +1263,18 @@ function Invoke-TrioAction([string[]]$Words) {
             #   trio hub mainline <1|2> <TextLines> on|off|clear the guest treats the lines as main story (H7 test mark)
             #   trio hub near <1|2> <UnitName>                  the guest's local hero next to that unit
             #   trio hub buy <1|2> <WorldUpgrade>               the guest's local cauldron purchase (a world purchase start, H7)
+            #   trio hub gift <1|2> <Npc> <Resource> <TextLines> the guest's local gift (a main story tier: a team gift, H7)
             #   trio hub talk <1|2> <NpcName> <TextLines>       that NPC's lines played by the guest's local retail (H7)
             #   trio hub depart <1|2>                           ... and its local use of the door (a departure request, H6)
             #   trio hub teleport <1|2> <x> <y>                 the guest's local hero (its position is local, D068)
             #   trio hub switch <1|2> <map>                     the guest's local retail hub door to <map>
-            $usage = 'Use trio hub corrupt <1|2> <GameState path> <number|true|false|nil> | hub get <1|2> <GameState path> | hub goto <1|2> escape | hub depart <1|2> | hub use <1|2> <objectId> | hub plant <1|2> <plotId> <seed> | hub mainline <1|2> <TextLines> on|off|clear | hub near <1|2> <UnitName> | hub buy <1|2> <WorldUpgrade> | hub talk <1|2> <NpcName> <TextLines> | hub teleport <1|2> <x> <y> | hub switch <1|2> <map>.'
+            $usage = 'Use trio hub corrupt <1|2> <GameState path> <number|true|false|nil> | hub get <1|2> <GameState path> | hub goto <1|2> escape | hub depart <1|2> | hub use <1|2> <objectId> | hub plant <1|2> <plotId> <seed> | hub mainline <1|2> <TextLines> on|off|clear | hub near <1|2> <UnitName> | hub buy <1|2> <WorldUpgrade> | hub gift <1|2> <Npc> <Resource> <TextLines> | hub talk <1|2> <NpcName> <TextLines> | hub teleport <1|2> <x> <y> | hub switch <1|2> <map>.'
             if ($Words.Count -lt 3 -or $Words[2] -cnotin '1', '2') { throw $usage }
             switch -CaseSensitive ($Words[1]) {
                 'corrupt' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_.]{1,120}\z' -or $Words[4] -cnotmatch '\A(-?[0-9.]+|true|false|nil)\z') { throw $usage } }
                 'goto' { if ($Words.Count -ne 4 -or $Words[3] -cne 'escape') { throw $usage } }
                 'depart' { if ($Words.Count -ne 3) { throw $usage } }
+                'gift' { if ($Words.Count -ne 6 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z' -or $Words[4] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z' -or $Words[5] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
                 'buy' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
                 'near' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
                 'talk' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z' -or $Words[4] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }

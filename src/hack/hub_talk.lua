@@ -42,11 +42,19 @@ function Game:HubTalkState()
   return self.hubTalk
 end
 
+-- A main story gift (perseat Game:TeamGift: every online seat pays its own
+-- share, the giver's retail GiveGift plays its dialogue shared): the same
+-- gathering, flush and end as a main story dialogue.
+function Game:HubGift(seat, msg, now)
+  local status, why = self:HubTalk(seat, { npc = msg.npc, lines = msg.lines, gift = msg }, now)
+  return status, why
+end
+
 function Game:HubTalk(seat, msg, now)
   local s = self:HubTalkState()
   local mode, map = self:HubMode()
   if mode ~= "local" then return nil, "not in local mode" end
-  if type(self.TalkMainlineDialogue) ~= "function" or not self:TalkMainlineDialogue(msg.lines) then
+  if not msg.gift and (type(self.TalkMainlineDialogue) ~= "function" or not self:TalkMainlineDialogue(msg.lines)) then
     s.refused = s.refused + 1
     return nil, msg.lines .. " is not main story"
   end
@@ -62,7 +70,7 @@ function Game:HubTalk(seat, msg, now)
   if type(x) ~= "number" then s.refused = s.refused + 1; return nil, "no location for " .. msg.npc end
   s.serial = (s.serial or 0) + 1
   s.current = { id = s.serial, initiator = seat, npc = npc, name = msg.npc, lines = msg.lines, map = map, x = x, y = y,
-    load = g.SessionState and g.SessionState.MapLoads,
+    load = g.SessionState and g.SessionState.MapLoads, gift = msg.gift,
     reach = npc.InteractDistance or DEFAULT_REACH, state = "gathering", started = now, reasons = {} }
   self:HubTalkStep(now)
   return "opened"
@@ -115,7 +123,17 @@ function Game:HubTalkExecute(rec, now)
   d.rec = rec
   -- dialog's main story gathering is this one (Game:TalkGather reads it).
   self.talkGathered = { seat = d.initiator, npc = d.npc }
-  local status, why = self:UseNpc(d.initiator, d.npc)
+  local status, why
+  if d.gift then
+    local lines = type(d.npc.GiftTextLineSets) == "table" and d.npc.GiftTextLineSets[d.gift.lines] or nil
+    local r
+    r, why = self:TeamGift(d.initiator, d.npc, d.gift.resource, d.gift.amount, lines)
+    status = r and r.result == "given" and "given" or nil
+    why = why or (r and (r.reason or r.result))
+    d.giftResult = r
+  else
+    status, why = self:UseNpc(d.initiator, d.npc)
+  end
   if not status then
     self.talkGathered = nil
     d.state, d.why = "failed", tostring(why)
@@ -123,6 +141,8 @@ function Game:HubTalkExecute(rec, now)
     return
   end
   d.state, d.use = "playing", status
+  -- The dialogue may already be playing (retail's thread resumes at once): seen now.
+  if self.talk and Dialogue.playing(self.talk) then d.seen = true end
 end
 
 -- Every seat gets the world and its own partition; the holds end.

@@ -398,6 +398,18 @@ do
       local ok, why = pcall(g.GardenPlantSeed, { Args = { PlantTarget = plot } }, { ResourceData = data }, {})
       return reply((ok and "ok" or ("err " .. tostring(why))) .. " plant=" .. plantId .. " seed=" .. seed)
     end
+    -- <id> gift <NpcName> <Resource> <TextLines>: the gift menu's choice as retail calls it
+    -- (GiveGift(npc, resource, 1, the NPC's GiftTextLineSets entry)); the guest gate turns
+    -- a main story tier into a team gift request (H7).
+    local giftNpc, giftRes, giftLines = line:match("^%d+ gift ([%w_]+) ([%w_]+) ([%w_]+)$")
+    if giftNpc then
+      local unit
+      for _, u in pairs(g.ActiveEnemies or {}) do if type(u) == "table" and u.Name == giftNpc and u.ObjectId then unit = u end end
+      local lines = unit and type(unit.GiftTextLineSets) == "table" and unit.GiftTextLineSets[giftLines]
+      if type(lines) ~= "table" then return reply("err no " .. giftNpc .. " GiftTextLineSets." .. giftLines) end
+      local ok, why = pcall(g.thread, g.GiveGift, unit, giftRes, 1, lines)
+      return reply((ok and "ok" or ("err " .. tostring(why))) .. " gift=" .. giftNpc .. ":" .. giftLines)
+    end
     -- <id> buy <WorldUpgrade>: the cauldron screen's purchase button for that item, as
     -- retail's screen calls it (HandleGhostAdminPurchase(screen, button)); the guest
     -- gate turns it into a world purchase start (H7).

@@ -885,6 +885,52 @@ test("world purchase in local mode: everyone confirmed -> holds and flush -> per
   assert(not Messages.validHubBuy(Messages.hubBuy("start")), "a start names its item")
 end)
 
+test("gift sync: a main story gift tier given locally becomes a request; an ordinary gift stays local (personal)", function()
+  local given, asked = {}, {}
+  local gg = { GiveGift = function(target, resource, amount, lines) given[#given + 1] = lines.Name end }
+  local gs = Gate.new()
+  Gate.install(gs, gg, "test")
+  gs.hubGift = function(npc, resource, amount, lines) asked[#asked + 1] = table.concat({ npc, resource, amount, lines }, ":"); return true end
+  Gate.setMode(gs, gg, "local")
+  gg.GiveGift({ Name = "NPC_Hecate_01" }, "GiftPoints", 1, { Name = "HecateGift01" }) -- a tier before HecateGift08 (main story)
+  eq(table.concat(asked, ","), "NPC_Hecate_01:GiftPoints:1:HecateGift01", "a team gift request"); eq(#given, 0)
+  gg.GiveGift({ Name = "NPC_Hecate_01" }, "GiftPoints", 1, { Name = "SomePrivateGift" })
+  eq(table.concat(given, ","), "SomePrivateGift", "an ordinary gift is the seat's own: given here")
+  assert(Messages.validHubGift(Messages.hubGift("NPC_Hecate_01", "GiftPoints", 1, "HecateGift01")))
+end)
+
+test("gift sync: gathered and flushed, the authority gives it with perseat's TeamGift (the NPC's gift lines), world+personal to all at the end", function()
+  local Talk = env.import("hack/hub_talk.lua").methods
+  local g, game = authority()
+  env.rom.game = g
+  local mt = getmetatable(game)
+  setmetatable(game, { __index = function(t, k) return Talk[k] or mt.__index(t, k) end })
+  g.hubRoom = g.HubRoomData.Hub_Main
+  local lines = { Name = "HecateGift01" }
+  g.ActiveEnemies = { [500] = { Name = "NPC_Hecate_01", ObjectId = 500, GiftTextLineSets = { HecateGift01 = lines } } }
+  g.GetLocation = function() return { X = 100, Y = 200 } end
+  game.OnlineSeats = function(self) return Session.onlineSeats(self.session) end
+  local gave
+  game.TeamGift = function(self, seat, npc, resource, amount, l)
+    gave = { seat = seat, npc = npc.Name, resource = resource, amount = amount, lines = l }
+    self.talk = { shared = { current = { by = seat } } }
+    return { result = "given", team = true }
+  end
+  local commits = {}
+  game.MirrorCommit = function(_, seat, info) commits[#commits + 1] = seat .. ":" .. info.part; return 70 + #commits end
+  game:HubPosition(1, Messages.hubPos("Hub_Main", 110, 200, 0), 1)
+  game:HubPosition(2, Messages.hubPos("Hub_Main", 120, 200, 0), 1)
+  eq(game:HubGift(1, Messages.hubGift("NPC_Hecate_01", "GiftPoints", 1, "HecateGift01"), 1), "opened")
+  local reqs = {}
+  for seat = 1, 2 do for _, msg in ipairs(game:TakeSeatMessages(seat) or {}) do if msg.t == "hubMergeReq" then reqs[seat] = msg.id end end end
+  game:HubMergeReady(1, Messages.hubMergeReady(reqs[1], 0), 2)
+  game:HubMergeReady(2, Messages.hubMergeReady(reqs[2], 0), 2)
+  eq(gave and gave.seat, 1); eq(gave.lines, lines, "the NPC's own gift lines"); eq(gave.resource, "GiftPoints")
+  game.talk.shared.current = nil
+  game:HubTalkStep(3)
+  eq(table.concat(commits, ","), "1:all,2:all", "world and each seat's records and wallet to every seat")
+end)
+
 -- ---- presence relay (H3, D073 display data) ---------------------------------------------
 test("presence: the authority relays the other seats' newest positions, only when changed", function()
   local g, game = authority()

@@ -673,6 +673,39 @@ Section 'night' {
     Row '一夜结束 → 本地十字路口' 'F_Combat02（木偶模式），两席满血' "席1 倒地（hp 1 1；hurt 1 5），席2 受致死（hp 2 1；hurt 2 5）（$($h.result)）" ("$d；权威 $hl；G1 $(LocalText $a1)；G2 $(LocalText $a2)；本夜深度 $($auth['CurrentRun.RunDepthCache'])（访客 $c1 / $c2），凶手 $($auth['CurrentRun.KilledByName'])；英雄生命 $hp1 / $hp2") (@($ok) -notcontains $false)
 }
 
+# ---- H7 (main story gift): perseat's team gift in local mode (docs/research/hub-local.md §4) ----
+Section 'h7gift' {
+    $lines = 'HecateGift01'; $res = 'GiftPoints'
+    Note "## H7e pre-state: both guests local in Hub_Main next to Hecate; each seat holds 1 $res"
+    $null = Trio @('reset', 'new', 'Hub_Main', '--preset', 'P1-pre', '--night', 'F_Combat05')
+    $null = Trio @('wait', 'guests=Hub_Main', '--timeout', '60')
+    $null = Trio @('wallet', 'set', '1', $res, '1'); $null = Trio @('wallet', 'set', '2', $res, '1')
+    $null = WaitCheck 1 { param($c) $c.checks -ge 3 } 60
+    $null = WaitCheck 2 { param($c) $c.checks -ge 3 } 60
+    $null = Trio @('hub', 'near', '1', 'NPC_Hecate_01'); $null = Trio @('hub', 'near', '2', 'NPC_Hecate_01')
+    $w1, $w2 = (Wallet 1 $res), (Wallet 2 $res)
+
+    Note "## H7e seat 1 gives Hecate $lines (a main story tier) in its Crossroads: the team's gift, its dialogue shared"
+    $gv = Trio @('hub', 'gift', '1', 'NPC_Hecate_01', $res, $lines)
+    $until = [DateTime]::UtcNow.AddSeconds(30)
+    do { $tl = TalkSyncLine; if ($tl -cmatch 'state=(playing|done|failed)') { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    $s1, $s2 = (GuestLine 1 'talkView '), (GuestLine 2 'talkView ')
+    $adv = 0
+    $until = [DateTime]::UtcNow.AddSeconds(60)
+    do { $tl = TalkSyncLine; if ($tl -cmatch 'state=(done|failed)') { break }; $null = Trio @('talk', '1', 'advance') -Soft; $adv++; Start-Sleep -Milliseconds 400 } while ([DateTime]::UtcNow -lt $until)
+    $until = [DateTime]::UtcNow.AddSeconds(30)
+    do { $m1, $m2 = (GuestLine 1 'hubMerge '), (GuestLine 2 'hubMerge '); if ((Field $m1 'open') -ceq 'none' -and (Field $m2 'open') -ceq 'none') { break }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $until)
+    $gs = Trio @('gift', 'status') -Soft
+    $a1, $a2 = (Wallet 1 $res), (Wallet 2 $res)
+    $r1, $r2 = (Trio @('hub', 'get', '1', "TextLinesRecord.$lines")).reply, (Trio @('hub', 'get', '2', "TextLinesRecord.$lines")).reply
+    $ok = @((Check ($tl -cmatch 'state=done' -and $tl -cmatch "lines=$lines ") "H7e the team gift ran as a sync point ($tl; $adv advances)"),
+        (Check ((Field $s1 'shown') -ceq 'true' -and (Field $s2 'shown') -ceq 'true') "H7e both guests presented its dialogue ($s1; $s2)"),
+        (Check ($a1 -eq $w1 - 1 -and $a2 -eq $w2 - 1) "H7e each seat paid its share (seat 1 $w1 -> $a1, seat 2 $w2 -> $a2)"),
+        (Check ("$r1" -cmatch 'value=true' -and "$r2" -cmatch 'value=true') "H7e both guests hold the gift's dialogue record ($r1; $r2)"),
+        (Check ((Field $m1 'open') -ceq 'none' -and (Field $m2 'open') -ceq 'none') "H7e holds ended ($m1; $m2)"))
+    Row 'H7e 主线送礼（本地模式）' "两访客本地 Hub_Main 在赫卡忒旁；各有 1 $res" "席1 本地送 $lines（主线档，trio hub gift 1：原版 GiveGift 被本地门禁转为团队送礼请求）（$($gv.reply)）；席1 推进对话" ("权威 $tl；$($gs.rows -join ' ')；席1 $res $w1->$a1、席2 $w2->$a2；访客记录 $r1 / $r2；保持 $m1 / $m2") (@($ok) -notcontains $false)
+}
+
 # ---- H3: presence relay (docs/research/hub-local.md §3, §6 H3; D073 display data) ----
 Section 'h3' {
     Note "## H3 pre-state: both guests local in Hub_Main"

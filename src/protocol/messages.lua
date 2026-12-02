@@ -668,6 +668,17 @@ function Messages.validHubBuy(msg)
     and (msg.item == nil or Messages.validResourceName(msg.item)) and (msg.op ~= "start" or msg.item ~= nil)
 end
 
+-- A main story gift in the local Crossroads (hub H7, perseat D064): the
+-- seat's local gift chose a main story tier; it is the team's gift.
+function Messages.hubGift(npc, resource, amount, lines)
+  return { t = "hubGift", npc = npc, resource = resource, amount = amount, lines = lines }
+end
+function Messages.validHubGift(msg)
+  return type(msg) == "table" and msg.t == "hubGift" and onlyKeys(msg, set("t", "npc", "resource", "amount", "lines"))
+    and Messages.validResourceName(msg.npc) and Messages.validResourceName(msg.resource) and integer(msg.amount, 1, 999)
+    and Messages.validResourceName(msg.lines)
+end
+
 function Messages.validHubReceipt(msg)
   return type(msg) == "table" and (msg.t == "hubAck" or msg.t == "hubNack") and onlyKeys(msg, set("t", "v")) and isId(msg.v)
 

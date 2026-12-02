@@ -242,6 +242,11 @@ local function startPlayers()
         if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
         return playerClient.client:hubClaim(kind, target, arg, multi)
       end
+      -- H7: a main story gift from the local Crossroads.
+      gateState.hubGift = function(npc, resource, amount, lines)
+        if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
+        return playerClient.client:hubGift(npc, resource, amount, lines)
+      end
       -- H7: a world purchase from the local Crossroads.
       gateState.hubBuy = function(op, item)
         if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end

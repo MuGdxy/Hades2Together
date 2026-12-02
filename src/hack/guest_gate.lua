@@ -186,6 +186,22 @@ function Gate.localMainline(state, textLines)
   return Mainline.dialogues[name] == true or Mainline.gifts[name] ~= nil
 end
 
+-- Main story gift tiers (perseat team_gift: the gate tiers and the tiers before them).
+local mainlineGift = {}
+for tier, before in pairs(Mainline.gifts or {}) do
+  mainlineGift[tier] = true
+  for _, earlier in ipairs(before) do mainlineGift[earlier] = true end
+end
+function Gate.localMainlineGift(state, textLines)
+  local name = type(textLines) == "table" and textLines.Name or nil
+  if type(name) ~= "string" then return false end
+  if type(state.isMainlineTest) == "function" then
+    local marked = state.isMainlineTest(name)
+    if marked ~= nil then return marked end
+  end
+  return mainlineGift[name] == true
+end
+
 function Gate.talkSync(state, g, source, textLines)
   state.talkSync = state.talkSync or { sent = 0, failed = 0 }
   local c = state.talkSync
@@ -200,6 +216,9 @@ end
 -- World write requests (hub H5, §1.3 (a)): retail's data part runs on the
 -- authority; in local mode the use becomes a claim (route below).
 Gate.LOCAL_CLAIMS = { "UseGardenPlot", "GardenPlantSeed", "HandleGhostAdminPurchase" }
+-- Hooked for the local mode's sync checks only (main story gift tiers, H7);
+-- any other call of them passes to retail in local mode.
+Gate.LOCAL_SYNC_HOOKS = { "GiveGift" }
 function Gate.localKept(name)
   for _, list in ipairs({ Gate.PERSIST, Gate.PLATFORM, Gate.SYNC_ENTRIES, Gate.LOCAL_CLAIMS }) do
     for _, kept in ipairs(list) do if kept == name then return true end end
@@ -728,6 +747,22 @@ local function hookFor(state, g, name)
       if type(args) == "table" and (name == "SpawnObstacle" or name == "SpawnUnit") then args.H2TView = nil end
       return nextFn(...)
     end
+    -- A main story gift tier is the team's (retail GiveGift(target, resource, amount, lines)).
+    if state.mode == "local" and name == "GiveGift" then
+      local target, resource, amount, textLines = ...
+      if Gate.localMainlineGift(state, textLines) then
+        count(state, "GiveGift")
+        state.giftSync = state.giftSync or { sent = 0, failed = 0 }
+        local c, send = state.giftSync, state.hubGift
+        if type(send) == "function" and type(target) == "table" and type(target.Name) == "string" and type(resource) == "string" then
+          local ok, why = send(target.Name, resource, tonumber(amount) or 1, textLines.Name)
+          if ok then c.sent, c.last = c.sent + 1, target.Name .. ":" .. textLines.Name else c.failed, c.last = c.failed + 1, tostring(why) end
+        else
+          c.failed, c.last = c.failed + 1, "no client or target"
+        end
+        return nil
+      end
+    end
     if state.mode == "local" and name == "PlayTextLines" then
       local source, textLines = ...
       if Gate.localMainline(state, textLines) then
@@ -757,7 +792,7 @@ end
 local function targets()
   local names, seen = {}, {}
   for _, list in ipairs({ Gate.ROUTED, Gate.REJECT, Gate.LOAD_REJECT, Gate.PLATFORM, Gate.INTERACT, Gate.PERSIST,
-    Gate.LOCAL_SPAWN, Gate.SYNC_ENTRIES, Gate.LOCAL_CLAIMS }) do
+    Gate.LOCAL_SPAWN, Gate.SYNC_ENTRIES, Gate.LOCAL_CLAIMS, Gate.LOCAL_SYNC_HOOKS }) do
     for _, name in ipairs(list) do
       if not seen[name] then names[#names + 1], seen[name] = name, true end
     end

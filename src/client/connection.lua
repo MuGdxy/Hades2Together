@@ -32,6 +32,8 @@ Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote 
   hubTalk = "choice",
   -- A world purchase from the local Crossroads: start, confirm, cancel (H7).
   hubBuy = "choice",
+  -- A main story gift chosen in the local Crossroads (H7).
+  hubGift = "choice",
   -- D075: this seat's private dialogue (client/talk_local.lua): its line
   -- effects for the authority, its end.
   talkEffect = "dialogue", talkDone = "dialogue",
@@ -284,6 +286,12 @@ end
 function Client:hubDepart(kind, door, map, x, y, reach)
   if not self.playerId then return nil, "seat not assigned" end
   return sendRequest(self, Messages.hubDepart(kind, door, map, x, y, reach))
+end
+
+-- H7: a main story gift chosen locally (the gate's refused GiveGift).
+function Client:hubGift(npc, resource, amount, lines)
+  if not self.playerId then return nil, "seat not assigned" end
+  return sendRequest(self, Messages.hubGift(npc, resource, amount, lines))
 end
 
 -- H7: a world purchase (the gate's routed local cauldron purchase; a window's confirm).
