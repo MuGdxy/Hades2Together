@@ -107,11 +107,8 @@ do
     local screens = {}
     for name in pairs(type(rom.game.ActiveScreens) == "table" and rom.game.ActiveScreens or {}) do screens[#screens + 1] = tostring(name) end
     table.sort(screens)
-    local text = ("viewBoss tick=%s inst=%s room=%s count=%d screens=%s
-"):format(tostring(snap and snap.tick), tostring(snap and snap.room and snap.room.inst),
-      tostring(snap and snap.room and snap.room.name), #rows, #screens > 0 and table.concat(screens, ",") or "none") .. (#rows > 0 and (table.concat(rows, "
-") .. "
-") or "")
+    local text = ("viewBoss tick=%s inst=%s room=%s count=%d screens=%s\n"):format(tostring(snap and snap.tick), tostring(snap and snap.room and snap.room.inst),
+      tostring(snap and snap.room and snap.room.name), #rows, #screens > 0 and table.concat(screens, ",") or "none") .. (#rows > 0 and (table.concat(rows, "\n") .. "\n") or "")
     if text == bossLast then return end
     bossLast = text
     local file = io.open(probeRoot .. "view-boss.txt", "w")

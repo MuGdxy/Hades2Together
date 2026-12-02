@@ -311,6 +311,71 @@ do
   eq(r.stage, "ready")
 end
 
+-- reset new derives the night's biome position of the target map (what the
+-- stock StartRoom writes per biome on the way there); --set still overrides;
+-- reset safe stays a bare cold boot.
+do
+  -- Unit: the routes, a BiomeStartRoom counts itself in its own StartRoom.
+  local function run(map, data)
+    local g = { RoomData = { [map] = data }, CurrentRun = { BiomesReached = {} }, GameState = { BiomeVisits = { F = 3 } } }
+    return Reset.nightPosition(g, map), g
+  end
+  local summary, g = run("G_Boss01", { RoomSetName = "G" })
+  eq(summary, "EnteredBiomes=2 BiomesReached=F"); eq(g.CurrentRun.EnteredBiomes, 2)
+  eq(table.concat(g.CurrentRun.BiomeVisitOrder, ","), "F,G"); eq(g.CurrentRun.BiomesReached.F, true)
+  eq(g.CurrentRun.BiomesReached.G, nil, "the target biome is left to its StartRoom")
+  eq(g.GameState.BiomeVisits.F, 4, "lifetime visit counted with the night's first F room")
+  summary, g = run("G_Intro", { RoomSetName = "G", BiomeStartRoom = true })
+  eq(g.CurrentRun.EnteredBiomes, 1, "G_Intro counts itself in StartRoom"); eq(table.concat(g.CurrentRun.BiomeVisitOrder, ","), "F")
+  summary, g = run("F_Opening01", { RoomSetName = "F", BiomeStartRoom = true })
+  eq(summary, "EnteredBiomes=0 BiomesReached=none"); eq(#g.CurrentRun.BiomeVisitOrder, 0)
+  summary, g = run("F_Boss01", { RoomSetName = "F" })
+  eq(g.CurrentRun.EnteredBiomes, 1, "a non-intro F room: F was entered at F_Opening01")
+  summary, g = run("I_Boss01", { RoomSetName = "I" })
+  eq(summary, "EnteredBiomes=4 BiomesReached=F+G+H"); eq(g.CurrentRun.BiomesReached.F, true, "underworld for the clear records")
+  summary, g = run("Q_Boss01", { RoomSetName = "Q" })
+  eq(summary, "EnteredBiomes=4 BiomesReached=N+O+P"); eq(g.CurrentRun.BiomesReached.F, nil, "a surface night")
+  summary = run("N_Opening01", { RoomSetName = "N", BiomeStartRoom = true })
+  eq(summary, "EnteredBiomes=0 BiomesReached=none")
+  eq(run("Chaos_01", { RoomSetName = "Chaos" }), nil, "rooms off the two routes are left alone")
+
+  -- Through reset new: derived after the stock StartNewRun, before the preset's CurrentRun writes.
+  local h = fakeGame()
+  h.RoomData = { F_Reprieve01 = { RoomSetName = "F" }, H_Boss01 = { RoomSetName = "H" } }
+  h.EncounterData = {}
+  function h.RunStateInit() end
+  function h.StartNewRun(prevRun, args)
+    h.CurrentRun = { TextLinesRecord = {}, RoomHistory = {}, BiomesReached = {}, BiomeVisitOrder = {}, EnteredBiomes = 0,
+      Hero = { Health = 30, MaxHealth = 30, Traits = {} } }
+    h.CurrentRun.CurrentRoom = { Name = args.RoomName, Encounter = { Name = "Boss" } }
+    return h.CurrentRun
+  end
+  function h.StartNewGame(map)
+    h.GameState = { RunHistory = {}, TextLinesRecord = {}, CompletedRunsCache = 0, ClearedRunsCache = 0, BiomeVisits = {} }
+    if h.CurrentRun == nil then h.StartNewRun(nil, { RoomName = map }) end
+  end
+  local s = Reset.new()
+  s.State = State
+  local hgame = { session = {} }
+  Reset.install(s, h, function() return hgame end)
+  local r = assert(Reset.request(s, h, hgame, "new", "b1", 10, { map = "H_Boss01" }))
+  eq(h.CurrentRun.EnteredBiomes, 3, "H guardian: third biome of the night")
+  eq(h.CurrentRun.BiomesReached.F and h.CurrentRun.BiomesReached.G, true)
+  eq(r.derived, "EnteredBiomes=3 BiomesReached=F+G")
+  hgame.roomSync = { phase = "running", startedAt = 10.5 }
+  Reset.update(s, h, hgame, { room = { id = 95, name = "H_Boss01", leaving = false, rewards = {} } }, 11)
+  assert(Reset.line(s):match("derived=EnteredBiomes=3,BiomesReached=F%+G"), Reset.line(s))
+  -- --set overrides the derived value.
+  r = assert(Reset.request(s, h, hgame, "new", "b2", 20, { map = "H_Boss01", writes = { assert(State.parseAssignment("CurrentRun.EnteredBiomes=0")) } }))
+  eq(h.CurrentRun.EnteredBiomes, 0, "--set CurrentRun.EnteredBiomes wins"); eq(r.written, 1)
+  eq(h.CurrentRun.BiomesReached.G, true, "the other derived fields stay")
+  -- reset safe: the bare cold boot of F_Reprieve01, nothing derived.
+  hgame.roomSync = { phase = "running", startedAt = 20.5 }
+  Reset.update(s, h, hgame, { room = { id = 96, name = "H_Boss01", leaving = false, rewards = {} } }, 21)
+  r = assert(Reset.request(s, h, hgame, "safe", "b3", 30))
+  eq(h.CurrentRun.CurrentRoom.Name, "F_Reprieve01"); eq(h.CurrentRun.EnteredBiomes, 0, "reset safe derives nothing"); eq(r.derived, nil)
+end
+
 -- Checkpoint files (M0 G3): saved through the store, found again after a restart.
 do
   local files = {}

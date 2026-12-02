@@ -245,4 +245,33 @@ do
   assert(not ok, "only runclear")
 end
 
+-- With the retail scheduler: Kill waits in its death presentation (a yield),
+-- so Damage and Kill run in thread(); the health and the death land before the wait.
+do
+  local g = fakeGame()
+  local threads = {}
+  function g.thread(fn, ...)
+    local co = coroutine.create(fn)
+    assert(coroutine.resume(co, ...))
+    if coroutine.status(co) ~= "dead" then threads[#threads + 1] = co end
+  end
+  local kill = g.Kill
+  function g.Kill(unit, args) kill(unit, args); coroutine.yield() end
+  local hecate = unit(g, 500, "Hecate", 3000, { AIStages = hecateStages, AIStageActive = 5, AIEndHealthThreshold = 0 })
+  hecate.Health = 400
+  local spawn = unit(g, 700, "LightRanged", 50, { IsBoss = false, Encounter = { Name = "S" } })
+  hecate.SpawnedEncounter = spawn.Encounter
+  local ok, summary = Boss.command(g, { "boss", "spawns" }, {})
+  assert(ok and summary == "boss spawns killed=1", summary)
+  local rows
+  ok, summary, rows = Boss.command(g, { "boss", "kill" }, {})
+  assert(ok, summary)
+  eq(hecate.IsDead, true, "dead before the presentation's wait"); eq(field(has(rows, "^damage "), "stop"), "dead")
+  eq(#threads, 2, "both waits kept by the scheduler")
+end
+
+-- The guest view probe that writes view-boss.txt compiles (it is spliced into
+-- client/play.lua of each guest; a syntax error stops the guests' reload).
+assert(loadfile("tools/trace/view-probe.lua"))
+
 print("boss: ok")

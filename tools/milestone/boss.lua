@@ -39,6 +39,17 @@
 
 local Boss = {}
 
+-- Retail Damage and Kill can wait (Kill's death presentation, a guardian's
+-- OnDeathFunctionName), which needs a coroutine of the retail scheduler: the
+-- stock thread() starts the function at once and keeps the coroutine when it
+-- waits (as src/hack/game.lua's kill worker uses it). The health change and
+-- the stage-end call happen before any wait, so the readback right after sees
+-- them. Without a scheduler (offline tests) the call is direct.
+local function run(g, fn, ...)
+  if type(g.thread) == "function" then return g.thread(fn, ...) end
+  return fn(...)
+end
+
 local function num(v)
   if type(v) ~= "number" then return tostring(v) end
   if v == math.floor(v) then return ("%d"):format(v) end
@@ -232,7 +243,7 @@ function Boss.damage(g, unit, target, attacker, serial)
       args.SourceWeapon, args.SourceProjectile = "WeaponStaffSwing", "ProjectileStaffSwing1"
     end
     r.calls, r.requested = r.calls + 1, r.requested + need
-    g.Damage(unit, args)
+    run(g, g.Damage, unit, args)
     local dealt = before - (unit.Health or before)
     if unit.IsDead or (unit.Health or 1) <= 0 then r.stop = unit.IsDead and "dead" or "zero"; break end
     if dealt <= 0 then
@@ -379,7 +390,7 @@ function Boss.command(g, words, ctx)
     for _, u in ipairs(units) do
       local spawned, enc = Boss.spawned(g, u)
       for _, e in ipairs(spawned) do
-        g.Kill(e, {})
+        run(g, g.Kill, e, {})
         killed = killed + 1
       end
       rows[#rows + 1] = ("spawns id=%d encounter=%s killed=%d"):format(u.ObjectId, enc and tostring(enc.Name) or "none", #spawned)

@@ -12,7 +12,12 @@ milestone（D059）的每条边 = 前态 + 一个原版动作 + 带超时轮询�
 - 与 `reset safe` 同一条路：`OnPreThingCreation` 第一句（`RandomInit`）把 `GameState`、`CurrentRun` 置空，原版处理器调 `StartNewGame(<地图>)` → `GameStateInit` → `StartNewRun` → `CreateRoom(RoomData[地图])`，再 `OnAnyLoad` → `StartRoom`（RoomLogic.lua:125-255、303-322）。`reset safe` 就是 `reset new F_Reprieve01`。
 - 只接受 `RoomData` 里的地图。Hub 地图（`HubRoomData`）被拒：冷启动不能进 Hub，Hub 要一个已结束的 run（`DeathAreaRoomTransition`），属于 G4 hub 任务。
 - `--preset`/`--set` 的写入包在原版 `StartNewRun` 两侧：`GameState` 部分在 `GameStateInit` 之后、`StartNewRun` 之前写（`CreateRoom` 选遭遇、选奖励、房间的 `GameStateRequirements` 都看得到）；`CurrentRun` 部分在 `StartNewRun` 之后、`StartRoom` 之前写。写入在载图前先在空状态上整体校验一遍（与 §2 同一事务），违背不变量就拒绝，什么都不载。
-- 读回：`dual-reset-status.txt` 一行 `ready id=… target=new map=… preset=P0>P1-pre>P1 writes=N written=N`；两名访客跟随并对齐（同 `trio reset`）。
+- 本夜位置（`tools/dual/reset.lua` `Reset.nightPosition`）：冷启动没有原版 `StartRoom` 一路写下的按区字段，`reset new` 在原版 `StartNewRun` 之后、预设的 `CurrentRun` 写入之前（所以 `--set` 仍可覆盖）按目标房的区在原版路线里的位置补上：冥界 F→G→H→I、地表 N→O→P→Q（各区 `BiomeStartRoom`：F_Opening01 RoomDataF.lua:370、G_Intro RoomDataG.lua:1294、H_Intro RoomDataH.lua:508、I_Intro RoomDataI.lua:441、N_Opening01 RoomDataN.lua:425、O_Intro RoomDataO.lua:430、P_Intro RoomDataP.lua:424、Q_Intro RoomDataQ.lua:388）。逐个字段：
+  - `CurrentRun.EnteredBiomes`：原版只在 `BiomeStartRoom` 加一（RoomLogic.lua:1280-1281）。补成之前各区数，目标房不是区首房时再加本区（区首房由自己的 `StartRoom` 加）：F 区战斗房/守卫房 1、G 2、H 3、I 4；N–Q 同理。读它的原版：守卫难度 `IsBossDifficultyShrineUpgradeActive`（ShrineLogic.lua:939-963，0 时守卫变成誓约 EM 版本，见 §7）、守卫后的元升级掉落（CombatLogic.lua:3953）、梦境区等级（RoomLogic.lua:3295、DreamRunLogic.lua:73）。
+  - `CurrentRun.BiomeVisitOrder`：区首房的 `RoomSetName`（RoomLogic.lua:1282），与 `EnteredBiomes` 同步；梦境夜读（ShrineLogic.lua:954、DreamRunLogic.lua:31/76）。
+  - `CurrentRun.BiomesReached`：每个房间的 `RoomSetName`（RoomLogic.lua:1082-1085），补之前各区（本区由目标房自己写），同时按原版给终身 `GameState.BiomeVisits` 各加一。`BiomesReached.F` 决定结算记冥界还是地表（`RecordRunCleared` RunLogic.lua:2090、`OpenRunClearScreen` RunClearLogic.lua:16-22）：直载 `I_Boss01` 没有它就会把克洛诺斯记成地表通关。
+  - 不补：`RunDepthCache`/`BiomeDepthCache`（原版 `UpdateRunHistoryCache` 按 `RoomHistory` 重算，写了也没用）；`reset safe` 不补（仍是裸冷启动）；路线外的房间（Chaos 等）不补。
+- 读回：`dual-reset-status.txt` 一行 `ready id=… target=new map=… preset=P0>P1-pre>P1 writes=N written=N derived=EnteredBiomes=2,BiomesReached=F`；两名访客跟随并对齐（同 `trio reset`）。
 - 原版只有 `F_Opening01` 带 `GameStart = true`；直载其他地图时原版置 `GameState.IllegalConversationModification = true`（RoomLogic.lua:150-153），只影响存盘（`RequestSave` 跳过，RunLogic.lua:2718），trio 本来就关存档。
 
 ### 直载与原版进房是否等价（G17）
@@ -112,10 +117,59 @@ M0 表里用到而原来没有的条件，逐个列出：
 | 类别 | X（B 的前一房） | 相同 | 不同（A / B） |
 | --- | --- | --- | --- |
 | 新档开场 | F_Opening01（—） | 冷启动就是原版新档路径（`StartNewGame("F_Opening01")`） | — |
-| 战斗房 | F_Combat01（F_Opening01） | 地图、遭遇 `FIntroFight`、奖励类型与强制阿波罗、`NextRoomSet`、门数、英雄最大血量 | `RunDepthCache` 1/2、`BiomeDepthCache` 0/1、`EnteredBiomes` 0/1、`RoomHistory` 0/1、前一房的 `RoomCountCache`/`RoomsEntered`；`IllegalConversationModification` true/nil（A 不是 GameStart 图） |
-| 区首房 | G_Intro（F_PostBoss01） | 地图、遭遇 `Empty`、`EnteredBiomes=1`、门数 | 深度、历史、前一房计数，`BiomesReached` 少前一区 F |
+| 战斗房 | F_Combat01（F_Opening01） | 地图、遭遇 `FIntroFight`、奖励类型与强制阿波罗、`NextRoomSet`、门数、英雄最大血量 | `RunDepthCache` 1/2、`BiomeDepthCache` 0/1、`RoomHistory` 0/1、前一房的 `RoomCountCache`/`RoomsEntered`；`IllegalConversationModification` true/nil（A 不是 GameStart 图） |
+| 区首房 | G_Intro（F_PostBoss01） | 地图、遭遇 `Empty`、门数；`EnteredBiomes`、`BiomesReached` 已对齐（见下） | 深度、历史、前一房计数 |
 | 守卫房 | F_Boss01（F_PreBoss01） | 遭遇 `BossHecate01`、掉落 `MixerFBossDrop` | 深度（`BiomeDepthCache` 0/2）、历史、前一房计数 |
-| 带房间事件的区首房 | I_Intro（H_PostBoss01） | 遭遇 `Empty`、`RemainingClockworkGoals=5`（`InitClockworkGoalReward` 照常执行） | 深度、历史、前一房计数，`BiomesReached` 少 H |
+| 带房间事件的区首房 | I_Intro（H_PostBoss01） | 遭遇 `Empty`、`RemainingClockworkGoals=5`（`InitClockworkGoalReward` 照常执行）；`BiomesReached` 已对齐 | 深度、历史、前一房计数 |
 | 地表开场 | N_Opening01（—） | 冷启动进 N 区 Starting 房（与原版 `ChooseStartingRoom("N")` 同一个 `StartNewRun`） | 无预设时遭遇是 `OpeningEmpty`、强制奖励 `ZeusUpgrade`（原版新档没用过阿波罗）；真实地表夜要预设（至少 P1-pre），`OpeningGeneratedN` 与诅咒才出现 |
 
-结论：直载建出的房间内容（遭遇、奖励、房间事件、下一区、门）与原版走门进入相同；不同的只是“本夜走到哪了”：深度、`RoomHistory`、前一房计数、`BiomesReached`、非区首房的 `EnteredBiomes`。依赖这些的跳转（M0 2.4 H 区第 3 间强制 `H_Bridge01`、`F_PreBoss01` 在深度 10、按 `BiomeDepthCache` 的奖励几率）不能只靠直载：用检查点，或从前一房 `trio enter`/投票走门。`RunDepthCache`/`BiomeDepthCache` 由原版 `UpdateRunHistoryCache` 按 `RoomHistory` 重算，直接写缓存没有用。（`enemies` 只是读回那一刻的 `ActiveEnemies` 数，随生成节奏变化，不作比较项。）
+结论：直载建出的房间内容（遭遇、奖励、房间事件、下一区、门）与原版走门进入相同；不同的只是“本夜走到哪了”：深度、`RoomHistory`、前一房计数。**已对齐**：`EnteredBiomes`、`BiomeVisitOrder`、`BiomesReached`（含 `GameState.BiomeVisits`）由 `reset new` 按原版路线推导（§1“本夜位置”）。上表是 2026-12-02 推导之前的实测：当时直载非区首房 `EnteredBiomes=0`（A）而走门是 1（B），直载 G_Intro/I_Intro 的 `BiomesReached` 少前一区；推导后两边都是真实一夜的值（离线 `tests/dual_reset.lua`，原版房间数据 `tests/boss_stock.lua`，实机守卫房见 §7）。`EnteredBiomes` 不只是位置：它改变守卫内容（§7）。依赖这些的跳转（M0 2.4 H 区第 3 间强制 `H_Bridge01`、`F_PreBoss01` 在深度 10、按 `BiomeDepthCache` 的奖励几率）不能只靠直载：用检查点，或从前一房 `trio enter`/投票走门。`RunDepthCache`/`BiomeDepthCache` 由原版 `UpdateRunHistoryCache` 按 `RoomHistory` 重算，直接写缓存没有用。（`enemies` 只是读回那一刻的 `ActiveEnemies` 数，随生成节奏变化，不作比较项。）
+
+## 7. 守卫阶段与结算画面（M0 G8/G9）
+
+```powershell
+.\tools\h2t.ps1 trio boss status [--unit <sel>]
+.\tools\h2t.ps1 trio boss hp <n|p%> [--unit <sel>] [--seat 1|2]
+.\tools\h2t.ps1 trio boss phase <k> [--unit <sel>] [--seat 1|2] [--timeout s]
+.\tools\h2t.ps1 trio boss kill [--unit <sel>] [--seat 1|2] [--timeout s]
+.\tools\h2t.ps1 trio boss spawns [--unit <sel>] [--timeout s]
+.\tools\h2t.ps1 trio screen status | screen close runclear [--timeout s]
+.\tools\h2t.ps1 trio wait boss <field> <op> <value> [--unit <sel>]     # 如 stage >= 2、completed == true、runClear == true
+```
+
+- 代码：`tools/milestone/boss.lua`（服务器暂存为 `dual_boss.lua`，走 §2 的状态通道 `<id> boss ...`/`<id> screen ...`）、`tools/trio/boss.ps1`；访客读回由访客视图探针（`tools/trace/view-probe.lua`）每 0.2 s 写 `view-boss.txt`：最新快照里原版 `EnemyData[n].IsBoss` 的单位实体（权威 id、血量、最大血量、存活、木偶 id）与本机 `ActiveScreens`。都是测试工具，不进发行包（D029）。
+- 选择 `--unit`：缺省 = 主守卫（组血条持有者 `GroupHealthBarOwner`，即斯库拉；否则有 `AIStages` 的；否则最大血量），`all` = 房里所有存活守卫，或单位名（`SirenDrummer`）、对象 id。主守卫死后 `status` 仍读它（死后离开 `ActiveEnemies`）。
+- `--seat`：该席英雄为攻击者（`AttackerTable`，席位上下文照常生效），否则无攻击者（原版 `NonPlayerMultiplier` 只对非空攻击者生效，CombatLogic.lua:566）。
+
+### 前态：本夜的 `EnteredBiomes`
+
+原版的守卫难度判定 `IsBossDifficultyShrineUpgradeActive`（ShrineLogic.lua:939-963）是“`BossDifficultyShrineUpgrade`（未许愿为 0）< `EnteredBiomes` 则否，否则是”。直载非区首房在推导之前 `EnteredBiomes=0`，守卫就成了誓约（EM）版本：`StagedAI` 套用 `EMStageDataOverrides`（赫卡忒召唤 `HecateEMSpawns01`、最大血量 7250 而不是 6050；刻耳柏洛斯 0.65 线等）。实机第 2 次跑就是这样。现在 `reset new` 按原版路线补本夜位置（§1），守卫房前态不再手写 `--set`；实机脚本读回 `CurrentRun.EnteredBiomes` 确认（F 1、G 2、H 3、I 4）。
+
+### 只走原版
+
+不写任何阶段、血量字段；每次扣血是一次原版 `Damage`，每次转换都是原版脚本自己做的（Hades II v1.143476）：
+
+| 环节 | 原版 |
+| --- | --- |
+| 一次 `Damage` 最多越过一条血线 | `Damage`/`DamageEnemy` 把伤害截到当前 `AIEndHealthThreshold` 线下 1 点（CombatLogic.lua:1229-1235、1505-1514）。`hp` 的目标在线下时停在线下 1 点，读回 `stop=line`；一次动作不会连跨两段 |
+| 越线 → 下一段 | `DamageEnemy` 调 `AIHealthThresholdReached`：守卫无敌、`ReachedAIStageEnd`、唤醒 AI 线程（CombatLogic.lua:1556-1558、5098-5109）；`StagedAI` 执行下一段的 `TransitionFunction`、写 `AIStageActive`（EnemyAILogic.lua:5601-5760）。`phase <k>` 只在当前段 = k-1 且该段以血线结束时接受，然后轮询 `AIStageActive >= k` |
+| 组血线（斯库拉乐队） | 同一个 `DamageEnemy` 按 `MapState.GroupHealthWaiters` 检查组血量（CombatLogic.lua:1583-1594）；`phase 2 --unit all` 让三名成员各自越过 0.5 线 |
+| 线之间的目标 | `MinHealth` 是原版 `Damage` 参数（MetaUpgrades.lua:17、InteractLogic.lua:1292，DamageEnemy 1516-1518）；倍率不是 1 时按实测比例再请求（最多 8 次） |
+| 多相（克洛诺斯 `Phases=2`） | `CurrentPhase < Phases` 时 0 血不击杀，原版置无敌（CombatLogic.lua:1440-1445），下一段 `ChronosPhaseTransition` 加 `CurrentPhase` 并回血（PresentationBiomeI.lua:704-716）。`phase 5` 越过第一相的 0 线；`kill` 只在最后一段（0 线且无剩余相） |
+| 召唤阶段 | 赫卡忒、刻耳柏洛斯的间奏段以 `SpawnedEncounter.Completed` 结束（EnemyAILogic.lua:5823-5830）；召唤单位 `unit.Encounter == SpawnedEncounter`（EncounterLogic.lua:878/995）。`boss spawns` 用原版 `Kill` 逐波清掉直到遭遇完成或阶段推进：这是 D035 的“CLI 清怪”前态，不靠战斗 |
+| 结算画面 | `OpenRunClearScreen` 在原版 `HandleScreenInput` 里等 `ScreenInputRunClear`（RunClearLogic.lua:1-238，UILogic.lua:883-931）；`screen close runclear` 把它的 `CloseButton`（RunClearData.lua:1736，`CloseRunClearScreen`）交给这个等待者，等同一次按键，然后轮询 `ActiveScreens.RunClear` 消失 |
+
+### 守卫数据（离线读原版，`tests/boss_stock.lua`）
+
+| 守卫 | 房间/遭遇 | 段与血线（段号:阈值） | 段间 |
+| --- | --- | --- | --- |
+| 赫卡忒 | F_Boss01 / BossHecate01 | 1:0.66、3:0.33、5:0 | 2、4 是召唤间奏（`HecateSpawns01/02`，召唤遭遇完成才结束） |
+| 斯库拉 | G_Boss01 / BossScylla01 | 1:0.5、2:组 0.5、3:0.2、5:0 | 鼓手、键盘手各 1:0.5、2:组 0.5、3:0；斯库拉第 4 段等 `RequiredKillEnemies <= 1`（两名塞壬死亡） |
+| 刻耳柏洛斯 | H_Boss01 / BossInfestedCerberus01 | 1:0.5、3:0 | 2 是随机召唤段（`CerberusSpawns01-05`，20 s 超时也结束）；M0 写的 0.65 是 EM（`EMStageDataOverrides`）的值 |
+| 克洛诺斯 | I_Boss01 / BossChronos01 | 1:0.75、2:0.5、3:0.25、4:0（第一相）、5:0.5、6:0（第二相）；7、8 只在 `Phases=3` 的变体 | 5 的 `ChronosPhaseTransition` 回血、`CurrentPhase=2`；击杀后 `ChronosKillPresentation` → 结算画面 |
+
+### 测试
+
+- `tests/boss.lua`（offline）：选择、段结束方式、`hp` 落点（`MinHealth`、倍率重试）、越线停止、无敌时 `blocked`、`phase` 的拒绝（错段、非血线段、最后一段要用 `kill`）、多相 0 血不击杀、斯库拉 `--unit all`、`spawns` 只杀召唤遭遇的单位、死后读回、结算画面的关闭条件与按键送达。
+- `tests/boss_stock.lua`（local，读已安装原版）：原版 `Damage`/`DamageEnemy`/`AIHealthThresholdReached` 在原版继承后的四位守卫数据上：越线落在线下 1 点并 `ReachedAIStageEnd`、`InvulnerableFlags.Generic`；无敌时被挡；最后一段原版 `Kill`；克洛诺斯第一相 0 血不死；斯库拉三人各越 0.5 线；四位守卫的血线表。
+- `tests/trio_boss.ps1`（offline，替身服务器状态机 + 两访客文件）：`status` 解析、`phase` 等原版转换、拒绝原因透传、`wait boss`、`spawns` 逐波、访客不跟时只报那一席、`kill`、`screen close runclear`、参数检查。
