@@ -808,7 +808,7 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 
 ### 11.10 受伤标志随席，遭遇/房间给英雄的授予对每席各一份
 
-- **受伤标志**（lead 第二段第 1 项 A）：`Encounter.PlayerTookDamage`、`ChallengeEncounter.PlayerTookDamage` 随席（容器是这一房的遭遇表）。原版 `DamageHero` 只在受伤那席的上下文里写。读这两个标志决定奖励种类的地方（`SpawnPerfectClearRoomReward`、`HandleChallengeLoot`）每席求值一次、写入每席份额，等 p5use 把房间奖励份额收敛为一套后做（lead 决定，第 1 项 B）；挑战开关的 `LootDrops` 资源每席一份归 perseat（第 1 项 C）。
+- **受伤标志**（lead 第二段第 1 项 A）：`Encounter.PlayerTookDamage`、`ChallengeEncounter.PlayerTookDamage` 随席（容器是这一房的遭遇表）。原版 `DamageHero` 只在受伤那席的上下文里写。读这两个标志决定奖励种类的地方（`SpawnPerfectClearRoomReward`、`HandleChallengeLoot`）每席求值一次、写入每席份额（第 1 项 B，§11.14）；挑战开关的 `LootDrops` 资源每席一份归 perseat（第 1 项 C）。
 - **遭遇/房间给英雄的授予**（lead 追加，D061-4）：原版遭遇/房间事件表里有 3 个函数替“那个英雄”授予东西，只在运行事件的任务的英雄上执行一次：`AddTraitToHeroSource`（地表开局 `OpeningGeneratedN` 的诅咒 `SurfacePenalty`，`EncounterData_Opening.lua:34`）、`AwardContractTrait`（守卫遭遇的 `InfernalContractBoon`，`EncounterData_Boss.lua:1590`）、`CheckBiomeStateStart`（区域起始房的区域状态特质，`RoomDataF.lua:801`、`RoomDataN.lua:372`）。`seatContext` 挂这三个函数（`Ctx.HERO_EVENTS`）：原版照常运行一次；之后其他每个在线席在自己上下文里得到自己那份——`AddTraitToHero(args)`（等待与演出只播一次）、整个 `AwardContractTrait`、区域状态的每英雄部分（去掉旧区域状态特质、加上原版刚选的那个）。计数 `heroEventSeat`。这 3 个是扫描事件表（`EncounterData*`、`RoomData*`、`EncounterSets` 里的 `FunctionName`）、找函数体作用于 `CurrentRun.Hero` 的结果；其余命中的（`KillHero`、`SetupHeroForEnding`、`SpawnRoomReward`、`TriggerPostBossEvents` 等）属 C 类或奖励份额。
 
 ### 11.11 仍待定
@@ -821,7 +821,7 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 
 `Fields.RETAIL_BASIS`（`src/hack/seat_fields.lua`）逐项记下所依据的原版函数（文件、函数名、源码摘要：从 `function <名>(` 到第一个行首 `end` 的各行去掉行尾空白后的 sha256 前 16 位；`OnUsed{` 这类块到第一个行首 `}`）和跟随它的 H2T 代码。`python tools/research/seat_fields.py --check` 逐个重算摘要，不一致时报 `DRIFT: <文件> <函数> recorded <旧> now <新>: compare with <H2T 代码>` 并退出 1（`--drift <scripts>` 只跑这一部分）。对照原版改动、改好 H2T 代码后，把新摘要写回 `RETAIL_BASIS`。
 
-`tests/seat_fields_check.py`（`py/seat_fields_check`）证明：已安装脚本 20 项一致；复制的脚本里改动一个函数时，检查点名该函数并失败。
+`tests/seat_fields_check.py`（`py/seat_fields_check`）证明：已安装脚本各项（现 31 项，含 §11.14 的 4 项）一致；复制的脚本里改动一个函数时，检查点名该函数并失败。
 
 ### 11.12 第二段实机读回（trio，`tools/seatctx/p4b-live.ps1`）
 
@@ -845,6 +845,17 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 | run3 `p4-20261202-065906` | **全部通过**（exit 0） | M 6.0/s 与 6.0/s；B 每 0.25 s：席 1 的敌人 0 层，席 2 的敌人 53→103→136 层后死亡；S2 两席都带诅咒、各计 1；不变量 `leak/foreignWrite/openAtRefresh/detectMismatch/caught/error` 全 0；存档目录一致 |
 | 第三段 run1（视频 p4 第三段） | **全部通过**（exit 0） | 读回全部改为轮询（D079）。M 两席各 4.3/s（“回魔开始”轮询的解析写错，窗口含原版 1 s 冷却，已修）；B 席 1 的敌人 20→4、席 2 的 20→36；S2 两席都带诅咒；每次清场的遭遇结束 `encounterEndSeat=2`（原版一次 + 席 2 的每英雄部分），不变量 0 |
 | 返工 run3（视频 p4 返工） | **全部通过**（exit 0） | 新增 R1：前态 `seatfield NumRerolls` 席 1 4、席 2 1，动作 `trio rerolls 1 -1 2 3`（同一步原版 `AddRerolls`），后态 3 / 4（共享时都是 7）；R2：`reset new N_Opening01` 后两席 `NumRerolls` 都等于各自英雄的 `GetTotalHeroTraitValue("RerollCount")`（本预设两者都是 0，不同总值的情形只在离线测试里）。M 回魔开始后各 6.2/s；其余同上 |
+
+### 11.14 奖励种类每席求值（第 1 项 B，`src/hack/reward_kinds.lua`）
+
+根源（第 2 类）：原版按“那个玩家”的状态决定奖励种类——完美通关遭遇里受过伤就把房间奖励换成安慰奖（`SpawnPerfectClearRoomReward`，`RewardLogic.lua:460-466`：`ChangeReward = "RoomRewardConsolationPrize"`），完美通关挑战开关同理（`HandleChallengeLoot`，`EventLogic.lua:506-513`）。受伤标志已随席（§11.10），但决定只在运行事件的那个上下文里做一次，结果套给所有席。机制：决定每个在线席在自己上下文里各求值一次（`Game:SeatRewardKinds`，决定条件抄自原版、列入 `RETAIL_BASIS`）。
+
+- **房间奖励**（注册表主人 `rewardKind` 挂 `SpawnPerfectClearRoomReward`）：世界里仍是一个奖励物。任一席挣到正常奖励 → 走原版 `SpawnRoomReward` 的正常分支生成正常物；所有席都是安慰奖 → 原版原样（`ChangeReward`）。每席种类记进 p5use 的统一份额记录（`gameplay/shares.lua`）：`record.kinds[seat]`（`Shares.decide` 在奖励物生成前按遭遇记下，`Shares.new` 的 `fields.encounter` 让该遭遇的奖励记录取走；`Shares.kind`/`Shares.otherKind` 读）。祝福份额的 `reward.seats[seat]` 归 `Boon.setOptions` 管（槽位/actor 绑定），所以种类不放在那里。
+- **领取**：种类与奖励物不同的席（安慰席）领取时，在其上下文里对一个隐形替身跑原版消耗品使用——替身上按原版 `SpawnRoomReward` 造房间消耗品的方式造出该席的种类（`Game:SeatKindItem`：`CreateConsumableItem`、`IgnorePurchase`、`ApplyConsumableItemResourceMultiplier`，倍率是该席的），再由 `RunStockUse` 跑 `OnUsed` → `UseConsumableItem`（与 p5use pickup 的替身同一机制，`Game:UseOwnKind`）。首个领取释放房间要求，原版自己的 `CheckRoomExitsReady` 开门；奖励物留给其他席；最后一份领完后奖励物离开（消耗品按 `UseConsumableItem` 的移除，祝福走 `stock_boon` 的 `allClaimed`）。祝福份额对安慰席不掷选项（`Stock.share`），`reward list` 给它一行 `seatKind=RoomRewardConsolationPrize object=<奖励物>`；祝福的世界部分（`LastReward`、`LootPickups`、开门）在第一次祝福领取时做（`reward.lootClaimed`）。
+- **挑战开关**（挂 `HandleChallengeLoot`）：它没有份额记录，开箱是一次世界事件，产物是散落的金币/消耗品或直接治疗开箱者。每席求种类并读回；开箱者是安慰而另有席挣到正常奖励时，原版 `HandleChallengeLoot` 在最小号的这种席的上下文里跑（正常奖励按原版生成、落在该席）；否则原版在开箱者上下文里原样。安慰席单独的安慰奖与挑战掉落的按席领取属第 1 项 C（perseat）。（已向 lead 报告此设计。）
+- **读回**：status 的 `rewardKinds decision=... kinds=<席:种类,...> spawned=<物|retail> object=<id>`（挑战开关：`opener=`、`runsAs=`），份额行 `share ... kinds=... got=<席:所得,...>`。
+- **离线**：`lua/reward_cli ApolloUpgrade perfect-clear`、`MaxHealthDrop perfect-clear`（席 2 受伤：正常物生成，席 2 领到 +1 HP 安慰奖、在其上下文里、无祝福/最大生命；席 1 领正常奖励；祝福：安慰席先领开门、祝福留给席 1；消耗品：安慰席最后领、奖励物离开）、`ApolloUpgrade perfect-clear-all`（两席受伤：原版安慰物，两席各治疗一次）；`lua/seat_use` 的挑战开关检查（席 2 开箱且受伤、席 1 未受伤：原版以席 1 运行，治疗席 1，`RewardType` 不变）。
+- **实机**（`tools/seatctx/p4c-live.ps1`，§11.15）。
 
 ## 12. 每席输入封锁（P7，combat-risk M1/R2）
 

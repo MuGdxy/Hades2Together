@@ -6,10 +6,13 @@
 -- UnlockRoomExits). Engine (C++) calls are doubles; every Lua function and the
 -- boon/trait data come from <scripts>.
 --   texlua tests/reward_cli.lua "<Hades II>/Content/Scripts" [ApolloUpgrade|PoseidonUpgrade|MaxHealthDrop]
+--     [first-run|perfect-clear|perfect-clear-all]
 local scripts = assert(arg[1], "pass the installed Content/Scripts directory")
 local pool = arg[2] or "ApolloUpgrade"
 -- "first-run": F_Combat01's fixed first-run table (RoomDataF.lua:1296-1298), empty run history.
 local firstRun = arg[3] == "first-run"
+-- "perfect-clear" / "perfect-clear-all": the reward of a PerfectClear encounter (lead 1B).
+local perfectClear = arg[3] == "perfect-clear" or arg[3] == "perfect-clear-all"
 
 local function read(path)
   local file = assert(io.open(path, "rb"))
@@ -254,6 +257,125 @@ local function advance(seconds)
     clock = clock + 0.05
     g.update(clock, clock)
   end
+end
+
+-- lead 1B: a PerfectClear encounter's reward, the kind decided per seat
+-- (hack/reward_kinds.lua). "perfect-clear": seat 2 took damage, seat 1 did
+-- not; "perfect-clear-all": both did.
+if perfectClear then
+  local Ctx = env.import("hack/seat_context.lua")
+  local Shares = env.import("gameplay/shares.lua")
+  local s = game:SeatContext()
+  local all = arg[3] == "perfect-clear-all"
+  local consolation = "RoomRewardConsolationPrize"
+  -- HealthLogic.lua is not loaded: its Heal and multiplier are doubles that
+  -- record who was healed and in whose context.
+  local heals = {}
+  g.CalculateHealingMultiplier = function() return 1 end
+  g.Heal = function(unit, args)
+    heals[#heals + 1] = { unit = unit, hero = g.CurrentRun.Hero, amount = args.HealAmount }
+    unit.Health = math.min(unit.MaxHealth, unit.Health + args.HealAmount)
+  end
+  for _, unit in ipairs({ host, guest }) do unit.MaxHealth, unit.Health = 30, 25 end
+  -- Encounter.PlayerTookDamage is per seat (hack/seat_fields.lua): seat 2's
+  -- hit, written in its context; seat 1's only in the -all variant.
+  Ctx.scoped(s, g.CurrentRun, guest, function() encounter.PlayerTookDamage = true end)
+  if all then encounter.PlayerTookDamage = true end
+  assert(Ctx.scoped(s, g.CurrentRun, guest, function() return encounter.PlayerTookDamage end) == true, "seat 2 took damage")
+  assert((encounter.PlayerTookDamage == true) == all, "seat 1's own value")
+  g.thread(g.SpawnPerfectClearRoomReward, encounter)
+  advance(1)
+  encounter.Completed = true
+  local reward
+  for _, object in pairs(g.MapState.RoomRequiredObjects) do reward = object end
+  local kindLines = table.concat(game:RewardKindLines(), "\n")
+  print(kindLines)
+  local function healsOf(unit)
+    local list = {}
+    for _, heal in ipairs(heals) do
+      if heal.unit == unit then
+        assert(heal.hero == unit, "a heal ran outside the healed seat's context")
+        list[#list + 1] = heal.amount
+      end
+    end
+    return list
+  end
+  if all then
+    -- Every seat earned the consolation: retail as is (ChangeReward), one
+    -- consolation object, each seat its own (D062).
+    assert(reward and reward.Name == consolation, "retail consolation object, got " .. tostring(reward and reward.Name))
+    assert(room.ChangeReward == consolation, "retail ChangeReward")
+    assert(kindLines:find("kinds=1:" .. consolation .. ",2:" .. consolation .. " spawned=retail", 1, true), kindLines)
+    assert(cli("reward take 2 " .. reward.ObjectId):match("^OK reward take"))
+    advance(3)
+    assert(cli("reward take 1 " .. reward.ObjectId):match("^OK reward take"))
+    advance(3)
+    assert(#healsOf(guest) == 1 and #healsOf(host) == 1, "each seat healed once")
+    assert(not g.IdExists({ Id = reward.ObjectId }), "the last take removed the object")
+    assert(unlocked == 1, "exits unlocked once")
+    print(("reward-cli %s perfect-clear-all: retail consolation, seat 1 +%d, seat 2 +%d HP"):format(pool, healsOf(host)[1], healsOf(guest)[1]))
+    return
+  end
+  -- Seat 1 earned the normal reward: the normal object spawns; seat 2's
+  -- share is the consolation prize.
+  assert(reward and reward.Name == pool, "the normal object spawns, got " .. tostring(reward and reward.Name))
+  assert(room.ChangeReward == nil, "no retail ChangeReward")
+  assert(kindLines:find("kinds=1:" .. pool .. ",2:" .. consolation .. " spawned=" .. pool .. " object=" .. reward.ObjectId, 1, true), kindLines)
+  local list2 = cli("reward list 2")
+  assert(list2:find("seatKind=" .. consolation .. " object=" .. pool, 1, true), list2)
+  assert(not list2:find("share=seat2", 1, true), "seat 2 has no " .. pool .. " options")
+  local list1 = cli("reward list 1")
+  assert(not list1:find("seatKind=", 1, true), list1)
+  local function takeConsolation(last)
+    local before = #guest.Traits
+    local reply = cli("reward take 2 " .. reward.ObjectId)
+    assert(reply:match("^OK reward take seat=2 id=%d+ .*own kind=" .. consolation .. " object=" .. pool .. " seat=2 waiting="
+      .. (last and "none" or "1")), reply)
+    advance(3)
+    local got = healsOf(guest)
+    assert(#got == 1 and got[1] == 1 and guest.Health == 26, "seat 2 got the consolation heal (1) in its context")
+    assert(#guest.Traits == before, "seat 2 got nothing of " .. pool)
+    -- Refused: already taken (or, after the last share, the object is gone).
+    assert(cli("reward take 2 " .. reward.ObjectId):match(last and "^ERR " or "^ERR .*already%-taken"), "seat 2 took twice")
+  end
+  if isBoon then
+    -- Seat 2 (consolation) first: the requirement goes, the exits open, the
+    -- boon stays for seat 1.
+    takeConsolation(false)
+    assert(g.MapState.RoomRequiredObjects[reward.ObjectId] == nil, "the first take releases the requirement")
+    assert(unlocked == 1 and room.ExitsUnlocked == true, "exits unlocked by the first take")
+    assert(g.IdExists({ Id = reward.ObjectId }) and g.IsUseable({ Id = reward.ObjectId }), "the boon stays for seat 1")
+    assert(cli("reward take 1 " .. reward.ObjectId):match("^OK reward take seat=1 id=%d+ opened name=" .. pool))
+    local option = assert(cli("reward list 1"):match("option name=([%w_]+)"), "seat 1 options")
+    assert(cli("reward choose 1 " .. option):match("^OK reward choose seat=1 option=" .. option .. " state=granted"))
+    assert(host.TraitDictionary[option], "seat 1 holds " .. option)
+    assert(g.GameState.LootPickups[pool] == 1, "the boon's world part ran at its first loot claim")
+    advance(3)
+    assert(not g.IdExists({ Id = reward.ObjectId }), "every seat took its share: the boon is gone")
+    assert(#healsOf(host) == 0, "seat 1 got no consolation")
+  else
+    -- Seat 1 (normal) first on a stand-in; seat 2 (consolation) last: the
+    -- object leaves after its share.
+    local maxHealth = function(unit) return unit.TraitDictionary and unit.TraitDictionary.RoomRewardMaxHealthTrait end
+    assert(cli("reward take 1 " .. reward.ObjectId):match("^OK reward take seat=1 .* kept waiting=2"))
+    advance(3)
+    assert(pool ~= "MaxHealthDrop" or maxHealth(host), "seat 1 got " .. pool)
+    assert(g.IdExists({ Id = reward.ObjectId }), "the object stays for seat 2")
+    takeConsolation(true)
+    assert(pool ~= "MaxHealthDrop" or not maxHealth(guest), "seat 2 got no " .. pool)
+    assert(not g.IdExists({ Id = reward.ObjectId }), "the last share retired the object")
+    assert(g.MapState.ActiveObstacles[reward.ObjectId] == nil, "retired from ActiveObstacles")
+  end
+  assert(unlocked == 1, "exits unlocked once")
+  local record = Shares.find(game.roomLoad, reward.ObjectId)
+  local row = Shares.row(record, false)
+  print(row)
+  assert(row:find("kinds=1:" .. pool .. ",2:" .. consolation, 1, true) and row:find("2:" .. consolation, 1, true), row)
+  local useLines = table.concat(game:UseLines(), "\n")
+  assert(useLines:find("useTask n=%d+ seat=2 kind=pickup name=" .. pool .. " id=" .. reward.ObjectId .. " running=false ok=true"), useLines)
+  print(("reward-cli %s perfect-clear: object %s; seat 2 (took damage) +%d HP consolation in its context; seat 1 its %s")
+    :format(pool, reward.Name, healsOf(guest)[1], pool))
+  return
 end
 
 -- The encounter's stock room reward.

@@ -1157,7 +1157,14 @@ function Invoke-TrioAction([string[]]$Words) {
                 if ($receipt -cnotmatch 'state=(completed|empty)' -or $receipt -cnotmatch 'kept=(\d+):(\w+)') { throw "trio env keep-one: $receipt" }
                 return [ordered]@{ kept = [long]$Matches[1]; name = $Matches[2]; receipt = $receipt }
             }
-            if ($Words.Count -ne 2 -or $Words[1] -cne 'kill-all') { throw 'Use trio env kill-all | trio env clear | trio env keep-one.' }
+            if ($Words.Count -eq 2 -and $Words[1] -ceq 'perfectclear') {
+                # Pre-state (lead 1B): the running encounter ends with retail SpawnPerfectClearRoomReward
+                # (test package Game:TestPerfectClear); then trio env clear ends it.
+                $reply = Invoke-TrioControl (Get-TrioInfo) 'env perfectclear' 5000
+                if (!$reply.ok) { throw "trio env perfectclear: $($reply.header)" }
+                return [ordered]@{ perfectclear = $reply.header }
+            }
+            if ($Words.Count -ne 2 -or $Words[1] -cne 'kill-all') { throw 'Use trio env kill-all | trio env clear | trio env keep-one | trio env perfectclear.' }
             # The console takes no request token on this line: queue it; trio wait cleared reads the result.
             $path = "$(Get-TrioProfile (Get-TrioInfo) 'server')\commands.txt"
             $stream = [IO.File]::Open($path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)

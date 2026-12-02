@@ -125,7 +125,9 @@ function Stock.reward(load, id)
       return prior
     end
   end
-  offer.reward = Shares.new(load, "loot", offer.source, { id = offer.id, encounterId = offer.encounterId })
+  -- encounter: the per-seat kinds retail decided for its reward (lead 1B).
+  offer.reward = Shares.new(load, "loot", offer.source, { id = offer.id, encounterId = offer.encounterId,
+    encounter = offer.encounter })
   return offer.reward
 end
 
@@ -174,6 +176,9 @@ function Stock.share(game, g, load, seat)
   reward.shares = reward.shares or {}
   local member = reward.shares[seat]
   if member then return member, reward end
+  -- A seat whose share is another kind (lead 1B: the consolation prize)
+  -- takes that kind, no options (Game:UseOwnKind).
+  if Shares.otherKind(reward, seat) then return nil, reward end
   local slot, unit = game.session.slots[seat], game:SeatHero(seat)
   if not slot or type(unit) ~= "table" or not unit.ObjectId then return nil, reward end
   member = { slot = slot, unit = unit, actorId = unit.ObjectId, rolls = {} }
@@ -232,6 +237,7 @@ end
 -- After every online seat claimed: the object leaves the world (retail
 -- DestroyOnPickup).
 local function allClaimed(game, g, offer, reward)
+  if offer.gone then return true end
   for seat, slot in pairs(game.session.slots) do
     local entry = reward.seats and reward.seats[seat]
     if Session.slotOnline(slot) and game:SeatHero(seat) and not (entry and entry.consumed) then return false end
@@ -244,6 +250,18 @@ local function allClaimed(game, g, offer, reward)
     if g.LootObjects and g.LootObjects[source.ObjectId] == source then g.LootObjects[source.ObjectId] = nil end
   end
   return true
+end
+
+-- `seat` takes its share of the visible offer as another kind than the loot
+-- (lead 1B, Game:UseOwnKind): the retail consumable of its kind, then the
+-- object leaves when every online seat claimed. Returns what it did or nil
+-- and why.
+function Stock.takeOwnKind(game, seat, load)
+  local g = rom.game
+  local offer = Stock.current(g, load)
+  local reward = offer and Stock.reward(load)
+  if not reward or not Shares.otherKind(reward, seat) then return nil, "no share of another kind" end
+  return game:UseOwnKind(seat, reward, offer.source, function() pcall(allClaimed, game, g, offer, reward) end)
 end
 
 -- Authority-only commit of the selection issued by Game:SelectBoon. The
@@ -290,7 +308,11 @@ function Stock.grantSeat(game, roomId, rewardId, seat, selection)
   if checked and confirmed then
     entry.grantedSelection, entry.rarity = selection, trait.Rarity
     if offer then
-      if Shares.claim(reward, seat, trait.Name) then
+      Shares.claim(reward, seat, trait.Name)
+      -- The first loot claim does the world part (a seat that took another
+      -- kind first released the requirement only, Game:UseOwnKind).
+      if not reward.lootClaimed then
+        reward.lootClaimed = seat
         local ok, err = pcall(firstClaim, game, g, load, offer, reward)
         if not ok then reward.worldError = tostring(err):gsub("%s+", " "):sub(1, 160) end
       end

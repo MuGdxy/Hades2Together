@@ -128,6 +128,14 @@ function Reward.list(game, seat)
   game:RoomRewards() -- observe the stock object and open every seat's share first
   local lines = {}
   local function add(line) lines[#lines + 1] = "  " .. line end
+  -- The visible loot reward when the seat's share is another kind (lead 1B).
+  local offer = StockBoon.current(g, load)
+  local record = offer and StockBoon.reward(load)
+  if record and Shares.otherKind(record, seat) then
+    add(("reward id=%d type=consumable name=%s seatKind=%s object=%s state=%s"):format(offer.objectId,
+      tostring(Shares.kind(record, seat)), tostring(Shares.kind(record, seat)), tostring(record.kind),
+      Shares.taken(record, seat) and "taken" or "available"))
+  end
   for _, share in ipairs(seatShares(game, g, load, seat)) do
     local entry, member = share.entry, share.member
     local state = entry and entry.consumed and "consumed" or member.taken and "open" or "available"
@@ -146,12 +154,16 @@ function Reward.list(game, seat)
   end
   for _, row in ipairs(pickups(g, load)) do
     if not tracked(g, load, row.id) then
+      -- A room reward consumable's record (its per-seat kinds, lead 1B).
       local share = Shares.find(load, row.id)
+      if not share and row.required and row.kind == "consumable" then share = game:PickupRecord(load, row.object) end
       local taken = {}
       for _, other in ipairs(share and share.order or {}) do taken[#taken + 1] = other end
-      add(("reward id=%d type=%s name=%s useable=%s required=%s cost=%s taken=%s state=%s"):format(row.id, row.kind, row.name,
-        tostring(row.useable), tostring(row.required), tostring(row.cost), #taken > 0 and table.concat(taken, ",") or "none",
-        share and Shares.taken(share, seat) and "taken" or "available"))
+      local own = share and Shares.otherKind(share, seat) and Shares.kind(share, seat)
+      add(("reward id=%d type=%s name=%s useable=%s required=%s cost=%s taken=%s state=%s%s"):format(row.id, row.kind,
+        own or row.name, tostring(row.useable), tostring(row.required), tostring(row.cost),
+        #taken > 0 and table.concat(taken, ",") or "none", share and Shares.taken(share, seat) and "taken" or "available",
+        own and (" seatKind=" .. own .. " object=" .. row.name) or ""))
     end
   end
   for _, held in ipairs(StockBoon.readHeld(unit) or {}) do
@@ -168,6 +180,16 @@ function Reward.take(game, seat, id)
   local load = currentLoad(game, g)
   if not load then return nil, "no loaded room" end
   game:RoomRewards()
+  -- The visible loot reward taken as another kind (lead 1B): the retail
+  -- consumable of the seat's kind (Game:UseOwnKind), no options.
+  local offer = StockBoon.current(g, load)
+  local record = offer and StockBoon.reward(load)
+  if record and Shares.otherKind(record, seat) and (offer.objectId == id or ("offer" .. record.id) == tostring(id)) then
+    if Shares.taken(record, seat) then return nil, "already-taken seat=" .. seat end
+    local result, why = StockBoon.takeOwnKind(game, seat, load)
+    if not result then return nil, why end
+    return ("started handler=UseConsumableItem name=%s type=consumable %s"):format(tostring(Shares.kind(record, seat)), result)
+  end
   for _, share in ipairs(seatShares(game, g, load, seat)) do
     if share.objectId == id or ("offer" .. share.reward.id) == tostring(id) then
       if share.entry and share.entry.consumed then
