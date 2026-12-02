@@ -82,12 +82,14 @@ function Play:ownSent(game, now, state, scripted)
   local moving = state and ((state.moveX or 0) ~= 0 or (state.moveY or 0) ~= 0 or (state.buttons or 0) ~= 0)
   local x, y
   if game.LocalHeroLocation then x, y = game:LocalHeroLocation() end
-  if scripted and game.SubmitLocalPad then
+  local queued = own.padEdges and #own.padEdges.queue > 0
+  if (scripted or queued) and game.SubmitLocalPad then
     -- The local stock pad takes the same edges as the authority's sampler
     -- (authority/input_edges.lua): a press between two samples is held for
     -- one stock batch, and buttons without a native sampler are not executed.
+    -- What is still queued when the script ends keeps draining.
     own.padEdges = own.padEdges or Edges.new()
-    Edges.push(own.padEdges, state, Actions.NATIVE_FIRST)
+    if scripted then Edges.push(own.padEdges, state, Actions.NATIVE_FIRST) end
     local sample = Edges.take(own.padEdges, own.padApplied, now)
     if sample then
       own.padSeq = (own.padSeq or 0) + 1
