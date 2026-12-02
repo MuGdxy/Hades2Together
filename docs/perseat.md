@@ -24,6 +24,7 @@
 - **模板**：首次接入时存档自身的个人值是模板（房主世界的“存档本人”）；新玩家从模板深拷贝开始（D058-7 中途加入复制随机玩家是第二段）。`seatctx off` 把模板放回 GameState，世界条目并回模板表；再 on 时各席状态仍在。
 - **世界库存**：分拆表的每席表只存本席条目，元表把世界条目的读、写、`pairs` 转发到同一张世界表；任何席、任何上下文读 `GameState.Resources.HadesSpearPoints` 都是同一份，原版需求路径照常成立。已知边界：原版直接 `next(t)`（`IsEmpty`、`DeepCopyTable`）只看到本席条目。
 - **一夜**：CurrentRun 的个人记录按（玩家，这一夜的 CurrentRun）存；新的一夜（原版 `StartNewRun` 换了 CurrentRun）各席从空表开始，钱包等 GameState 值保留。
+- **唯一写入口**：`Game:SeatPersonalApply(seat, ops)` → `Personal.applyOps`（lead 2026-12-02：dialog 的本地私聊结果、hub 的个人增量都走它）。ops 为 `SeatState.diff` 的表+键操作；逐路径 classify，只写该席个人条目（写进该席的实时表，无论它此刻是否持有世界），世界路径（剧情钥匙、工具、主线句、任何非个人键）拒收并计数（`seatPersonal applied= applyRefused=`）；写完该席版本加一并重算摘要，返回 `{applied, refused, version, digest}`。
 - **共享对白记录写入每席**：`Personal.writeEach(P, g, seats, root, key, entry, value)`（dialog ③：非主线共享对白写入每个在线席；离线席补写是第二段）。
 - 读回：`wallet [seat] [资源 ...]`（发行包）：每席 `id owner digest walletDigest 资源=数量`、`inventory`、`seatPersonal keys attached owner players swaps created attach wrapped runReset inventory`；`seatctx status` 末尾也有 `seatPersonal` 行。测试包 `wallet set <席> <资源> <n>`（前态：写入该席钱包，剧情钥匙写入世界库存）。trio：`trio wallet ...`。
 

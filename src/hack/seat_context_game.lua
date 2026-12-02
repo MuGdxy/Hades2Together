@@ -214,6 +214,18 @@ function Game:SeatWallets(capacity)
   return out
 end
 
+-- The one write entry into a seat's personal partition (perseat; dialog's
+-- local private talk results, hub's personal deltas): SeatState.diff ops,
+-- world paths refused and counted (hack/seat_personal.lua Personal.applyOps).
+-- Returns { applied, refused, version, digest }, or nil and why.
+function Game:SeatPersonalApply(seat, ops)
+  if not self.session or not Session.isAuthority(self.session) then return nil, "requires the authority" end
+  if not (self.session.slots and self.session.slots[seat]) then return nil, "seat " .. tostring(seat) .. " is not in the roster" end
+  local s = self:SeatContext()
+  if not (s and s.personal and SeatContext.active(s)) then return nil, "seat context is off (no per-seat partitions)" end
+  return Personal.applyOps(s.personal, rom.game, seat, ops)
+end
+
 -- wallet [seat] [resource ...]: each seat's wallet (its own entries and the
 -- world inventory), the world inventory row and the seatPersonal line.
 function Game:WalletCommand(words)
