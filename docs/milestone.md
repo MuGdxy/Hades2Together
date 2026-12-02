@@ -29,7 +29,7 @@ milestone（D059）的每条边 = 前态 + 一个原版动作 + 带超时轮询�
 | 部分 | 怎么来（原版出处） |
 | --- | --- |
 | 路径起点 | 路线第一区的起始房，按 `ChooseStartingRoom` 的选法（RunLogic.lua:535-559：`Starting` 且合格，强制优先），原版 `CreateRoom` 建（带奖励） |
-| 每一步 | 当前房的一扇出口门，同 `DoUnlockRoomExits`（RoomLogic.lua:3906-3960）：`RandomSynchronize`、`ChooseNextRoomData`、`CreateRoom`（不选遭遇、不选奖励）、`ChooseNextRewardStore` + `ChooseRoomReward` + `SetupRoomReward` |
+| 每一步 | 当前房的一扇出口门，同 `DoUnlockRoomExits`（RoomLogic.lua:3906-3960）：`RandomSynchronize`、`ChooseNextRoomData`、`CreateRoom`（不选遭遇、不选奖励）、`ChooseNextRewardStore` + `ChooseRoomReward` + `SetupRoomReward`；H 区（Fields）房还有门给的笼中奖励（3933-3985，`MinDoorCageRewards..MaxDoorCageRewards`，`Night.cageRewards`） |
 | 跨区 | `NextRoomSet` 通向别的区的房间（`F_PostBoss01`→G 等）出口是下一区的起始房。这由地图上的门决定，不在 RoomData 里：只看脚本，旧区的 `BiomeDepthCache` 还会让 `G_PreBoss01`（`ForceAtBiomeDepthMin` 8）、`G_MiniBoss03` 也被强制 |
 | 停在哪 | 目标房第一次能被原版门选中的位置（`Night.offered`：同 `ChooseNextRoomData` 的候选——链接房、`NextRoomSet`、`IsRoomEligible`、`IsRoomForced`，按几率强制的算“可能”，必定强制的房间会挤掉其他房） |
 | 每间房的记录 | 进房 = `StartRoom` 的记录（RoomLogic.lua:1080-1087、1280-1283，房间的 `RunOverrides`，`StartUnthreadedEvents` 里只写记录的 `EndBiomeRecords`、`InitClockworkGoalReward`）；遭遇 = `LeaveRoom` 的 `ChooseEncounter`+`RecordEncounter`（4376-4383）、`StartEncounter` 的计数（1896-1902，`F_Combat05` 要 `BiomeEncounterDepth>=5`）、完成（1925-1927）；奖励出现（`SpawnRoomReward`：`BiomeRewardsSpawned`，钟表目标 `SpawnClockworkGoalReward`）；离开 = `RoomHistory` 插入 + `UpdateRunHistoryCache`（4372-4374）。每间房换种子同 `LeaveRoom`（`RandomSetNextInitSeed`/`RandomInit`） |
@@ -39,6 +39,8 @@ milestone（D059）的每条边 = 前态 + 一个原版动作 + 带超时轮询�
 
 - **遭遇按今天的状态选**：桩是事后补的，用的是现在的 `GameState`。某间走过的房此刻没有合格遭遇（例如阿波罗用过之后的 `F_Opening01`），就不记遭遇（`noEncounter=n`），而不是撞原版断言。
 - **内容门槛**：目标房自己的 `GameStateRequirements` 里，`GameState` 开头的（存档的解锁，如 `F_Reprieve01` 要 `WorldUpgradeErebusReprieve`）和读地图的（`RequiredMinExits` 数现场房间的门，`F_Shop01`）走多远都不会变；原版规则选不中时只按 `CurrentRun` 开头的条件（深度、本夜进过的房）找位置，标 `gated`。CLI 点名要这间房，门槛是测试自己的事。
+
+**目标房按它的门来建**：`reset new` 走过之后按门的顺序建目标房（`Night.createLikeDoor`：先奖励、笼中奖励，后遭遇）。原版冷启动的 `CreateRoom` 先选遭遇后选奖励、也不给笼子：`H_Bridge01` 的 `BridgeShop`（要求房间奖励 `Shop`）选不到会撞同一断言；直载 `H_Combat04` 没有 `CageRewards`，原版 `SpawnRewardCages`（RoomLogic.lua:5689）停住游戏（doorfid 实机第 1 次）。`trio enter`/`trio door` 的门后房间同样按门建（`Night.doorRoom`：不选遭遇，由原版 `LeaveRoom` 在记下离开的房间之后选；带奖励与笼中奖励）。
 
 **enter/door**（`Night.forEnter`，`trio enter`/`trio door` 在建门后房间之前调用，`dual-enter-status.txt`/`dual-door-status.txt` 末尾 `night=`）：
 
