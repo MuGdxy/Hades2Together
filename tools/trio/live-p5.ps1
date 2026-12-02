@@ -9,7 +9,7 @@
 #   A  aggro    pre: F_Combat01, env keep-one, god lock; strike <seat> 1;
 #               action: the enemy's own AI decides N times; post: share of
 #               decisions that targeted the striker (80/20), then the other seat strikes: flips
-#   C  camera   pre: both seats in the room; action: seat 1 walks left, seat 2 right;
+#   C  camera   pre: seat 2 teleported 200 from seat 1; action: seat 2 teleported 2000 away (trio teleport);
 #               post: every window's camera holds both seats (ids, fits, zoom)
 #   P  D062     pre: loot MaxHealthDrop|WeaponUpgrade + enter + env clear; action: use <seat> <id>;
 #               post: the seat's own grant, the object stays until the other seat took its own
@@ -125,23 +125,29 @@ try {
         CheckGuests 'A'
 
         # ---- C: frame-all camera ---------------------------------------------------
-        Note "`n## C frame-all camera`npre: both seats in F_Combat01 (A post); action: seat 1 walks left 1.2 s, seat 2 right 1.2 s"
-        $before = Trio @('camera')
-        Note "C before: $($before | ConvertTo-Json -Compress)"
-        $spread0 = [int](((Field $before.server 'spread') -split ',')[0])
-        $null = Trio @('input', '1', '-1', '0', '1.2')
-        $null = Trio @('input', '2', '1', '0', '1.2')
-        $ok = Until { $c = Trio @('camera'); [int](((Field $c.server 'spread') -split ',')[0]) -ge $spread0 + 300 } 10
-        $after = Trio @('camera')
-        Note "C after: $($after | ConvertTo-Json -Compress)"
-        if (!$ok) { Fail "C: the server camera's spread did not grow by 300 (before $spread0)" }
-        foreach ($window in 'server', 'guest1', 'guest2') {
-            $row = $after.$window
-            $ids = @((Field $row 'ids') -split ',')
-            if ((Field $row 'mode') -cne 'frame' -or $ids.Count -ne 2 -or (Field $row 'fits') -cne 'true' -or (Field $row 'hold') -cne 'none') {
-                Fail "C: $window camera does not frame both seats ($row)"
+        Note "`n## C frame-all camera`npre: seat 2 teleported 200 from seat 1 (trio teleport, testing.md rule 8); action: seat 2 teleported 2000 from seat 1"
+        $null = Trio @('teleport', '2', 'near', 'seat:1', '200')
+        $near = $null
+        $null = Until { $script:near = Trio @('camera'); [int](((Field $script:near.server 'spread') -split ',')[0]) -le 150 } 8
+        Note "C pre: $($script:near | ConvertTo-Json -Compress)"
+        $tp = Trio @('teleport', '2', 'near', 'seat:1', '2000')
+        Note "C action: $($tp | ConvertTo-Json -Compress)"
+        # Every window: both seats' units, spread ~1000 each side of the centre, zoomed out from the room's zoom, both inside.
+        $windowsOk = {
+            $c = Trio @('camera')
+            $script:after = $c
+            $all = $true
+            foreach ($window in 'server', 'guest1', 'guest2') {
+                $row = $c.$window
+                $spread = [int](((Field $row 'spread') -split ',')[0])
+                if ((Field $row 'mode') -cne 'frame' -or @((Field $row 'ids') -split ',').Count -ne 2 -or (Field $row 'fits') -cne 'true' -or
+                    $spread -lt 900 -or [double](Field $row 'fraction') -ge [double](Field $row 'base')) { $all = $false }
             }
+            $all
         }
+        $ok = Until $windowsOk 10
+        Note "C after: $($script:after | ConvertTo-Json -Compress)"
+        if (!$ok) { Fail "C: not every window frames both seats zoomed out after the 2000 separation" }
         CheckGuests 'C'
     }
 
