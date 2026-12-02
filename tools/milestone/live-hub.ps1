@@ -692,10 +692,23 @@ Section 'h7gift' {
     $s1, $s2 = (GuestLine 1 'talkView '), (GuestLine 2 'talkView ')
     $adv = 0
     $until = [DateTime]::UtcNow.AddSeconds(60)
-    do { $tl = TalkSyncLine; if ($tl -cmatch 'state=(done|failed)') { break }; $null = Trio @('talk', '1', 'advance') -Soft; $adv++; Start-Sleep -Milliseconds 400 } while ([DateTime]::UtcNow -lt $until)
+    # The initiator advances; a choice line takes every seat's vote (D057).
+    $statusMid = $null
+    do {
+        $tl = TalkSyncLine
+        if ($tl -cmatch 'state=(done|failed)') { break }
+        $null = Trio @('talk', '1', 'advance') -Soft
+        $null = Trio @('talk', '1', 'vote', '1') -Soft; $null = Trio @('talk', '2', 'vote', '1') -Soft
+        $adv++
+        if ($adv -eq 10) { $statusMid = Trio @('talk', 'status') -Soft }
+        Start-Sleep -Milliseconds 400
+    } while ([DateTime]::UtcNow -lt $until)
+    if ($statusMid) { Note ("dialog on the authority mid-way: " + "$($statusMid.header) | $($statusMid.rows -join ' | ')") }
     $until = [DateTime]::UtcNow.AddSeconds(30)
     do { $m1, $m2 = (GuestLine 1 'hubMerge '), (GuestLine 2 'hubMerge '); if ((Field $m1 'open') -ceq 'none' -and (Field $m2 'open') -ceq 'none') { break }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $until)
     $gs = Trio @('gift', 'status') -Soft
+    $ts = Trio @('talk', 'status') -Soft
+    Note ("dialog on the authority at the end: " + "$($ts.header) | $($ts.rows -join ' | ')")
     $a1, $a2 = (Wallet 1 $res), (Wallet 2 $res)
     $r1, $r2 = (Trio @('hub', 'get', '1', "TextLinesRecord.$lines")).reply, (Trio @('hub', 'get', '2', "TextLinesRecord.$lines")).reply
     $ok = @((Check ($tl -cmatch 'state=done' -and $tl -cmatch "lines=$lines ") "H7e the team gift ran as a sync point ($tl; $adv advances)"),
