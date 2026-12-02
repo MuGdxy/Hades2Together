@@ -3,7 +3,7 @@
 # each edge is pre-state (preset / checkpoint / CLI, D035) -> one action ->
 # post-state read back on the server and both guests (D038/D053):
 # reset new derives the night's biome position (EnteredBiomes F 1, G 2, H 3, I 4, BiomesReached
-# of the biomes before; tools/dual/reset.lua Reset.nightPosition): with EnteredBiomes 0 the retail
+# of the biomes before; tools/dual/night.lua Night.forNew walks the night): with EnteredBiomes 0 the retail
 # boss-difficulty check (ShrineLogic.lua:939-963) would turn the Vow-of-Pain (EM) guardian on.
 #   enter    pre: reset new <PreBoss> --preset P2           action: trio enter <Boss> (stock door)
 #            post: the encounter starts, both guests follow and see the guardian; checkpoint saved to file
