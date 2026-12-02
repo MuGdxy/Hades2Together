@@ -708,19 +708,38 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 
 ### 12.7 实机读回（trio，`tools/trio/live-p5.ps1`）
 
-`.\tools\h2t.ps1 trio run --owner p5use --expect 25m --cmd "& .\tools\trio\live-p5.ps1 -Out <dir>"`。每项“前态（CLI 造）→ 一个动作 → 带超时轮询的后态读回”，并读回两访客的呈现（木偶数 > 0、`viewGuard errors` 增量 0，`docs/testing.md` 第 9 条）。第 4 轮（合入 h2t-development 7d6ade8 后，视频 `p5use-20261202-060513-588153.mp4`）全部通过：
+`.\tools\h2t.ps1 trio run --owner p5use --expect 30m --cmd "& .\tools\trio\live-p5.ps1 -Out <dir>"`（`-Only A|C|P|W|X|O` 只跑某段）。每项“前态（CLI 造）→ 一个动作 → 带超时轮询的后态读回”，并读回两访客的呈现（木偶数 > 0、`viewGuard errors` 增量 0，`docs/testing.md` 第 9 条）。最终一轮 run8（合入 h2t-development fea4d30 后，提交 3d46da9，视频 `p5use-20261202-065754-853926.mp4`）全部通过：
 
 | 测试 | 前态 | 动作 | 后态读回 |
 | --- | --- | --- | --- |
-| A1 选目标 | F_Combat01，`god all lock`，`env keep-one`（只剩 Brawler 1000001），`strike 2 1` | 敌人自己的 AI 做 20 次决策（轮询 `aggroEnemy decisions`） | `last=2`，`targeted=1:4,2:16`：席 2 占 0.80（规则 p=0.80，阈值 ≥0.60） |
-| A2 翻转 | A1 后态，`strike 1 1` | 同上 | `last=1`，`targeted=1:15,2:5`：席 1 占 0.75 |
-| C 镜头 | 席 2 `teleport near seat:1 200`（三窗口 spread=100） | 席 2 `teleport near seat:1 2000` | 服务器与两访客都 `mode=frame ids=<两席单位> spread=1000,0 fraction=0.768 base=0.800 fits=true why=zoom` |
-| P1 生命上限每席一份 | `loot MaxHealthDrop` + `enter F_Combat02`、`env clear` | `use 1 <物件>`，再 `use 2 <物件>` | 席 1 后：席 1 MaxHealth 30→55、席 2 仍 30、`share share=pickup … taken=1 stands=true`、`door=unlocked`；席 2 后：席 2 55、`taken=1,2 stands=false`；再领 `ERR` |
-| P2 锤子每席一份 | `loot WeaponUpgrade` + `enter F_Combat03`、`env clear` | `use 1 <物件>` → `wait menu 1` → `reward choose 1`；`use 2 <副本>` → … | 席 1 `StaffExHealTrait`，原版留副本（`object=<副本> copies=1`，不占出口，`door=unlocked`）；席 2 `StaffAttackRecoveryTrait`，末领不再留副本，`stands=false` |
+| A1 选目标 | F_Combat01，`god all lock`，`env keep-one`（只剩 Brawler），`strike 2 1` | 敌人自己的 AI 做 20 次决策（轮询 `aggroEnemy decisions`） | `last=2`，`targeted=1:6,2:14`：席 2 占 0.70（规则 p=0.80，阈值 ≥0.60） |
+| A2 翻转 | A1 后态，`strike 1 1` | 同上 | `last=1`，`targeted=1:19,2:1`：席 1 占 0.95 |
+| C 镜头 | 席 2 `teleport 2 near seat:1 200`（三窗口 spread=100） | `teleport 2 near seat:1 2000` | 服务器与两访客都 `mode=frame ids=<两席单位> spread=1000,0 fraction=0.768 base=0.800 fits=true why=zoom` |
+| P1 生命上限每席一份 | `loot MaxHealthDrop` + `enter F_Combat02`、`env clear` | `use 1 <物件>`；再 `use 2 <物件>` | 席 1 后：席 1 MaxHealth 30→55、席 2 仍 30、`share share=pickup … taken=1 firstClaim=1 stands=true`、`door=unlocked`；席 2 后：席 2 55、`taken=1,2 stands=false`；再领 `ERR` |
+| P2 锤子每席一份 | `loot WeaponUpgrade` + `enter F_Combat03`、`env clear` | `use 1 <物件>` → `wait menu 1` → `reward choose 1`；`use 2 <副本>` → … | 席 1 得锤子特质，原版留副本（`object=<副本> copies=1`，不占出口，`door=unlocked`）；席 2 领副本得自己的锤子特质，末领不再留副本，`stands=false` |
 | W1 床 | `reset new I_PostBoss01` | `use 2 DreamBed01` | `UseRecord.DreamBed01` 0→1；`use frozen=true by=2:DreamBed01`；两访客 `ownSeat pausedBy=blocked:cutscene` |
 | W2 镜 | 同上 | `use 1 NightMirror01` | `UseRecord.NightMirror01` 0→1；`frozen=true by=1:NightMirror01`；两访客 `pausedBy=blocked:cutscene` |
+| X1 NPC | `reset new I_PostBoss01` | `use 1 NPC_Zagreus_Past_01` | `dialogue playing=true name=ZagreusPastFirstMeeting`；任务 `seat=1 kind=object` |
+| X2 笼 | `reset new H_Combat01`（门建房，笼奖励） | `use 2 <FieldsRewardCage>` | 原版 `StartFieldsEncounter` 以席 2 运行，敌人 96→97 |
+| X3 船舵投票（D061-1） | `reset new O_Combat01`，第一段 `env kill-all` 到下一段等船舵（指纹 `wheel=<id>`，`ShipsSteeringWheelLeft/Right` kind=vote） | `use 1 <船舵>`，`exit 2 confirm` | `exitLast door=<船舵> initiator=1 result=go reason=all_confirmed`；`useTask seat=1 kind=vote`（原版船舵以席 1 运行），新一段遭遇的敌人出现 |
+| O 船房清场出门 | `reset new O_Combat01`，`env clear`（`wheels=1 killAll=14`），席 1 领奖励（`met` 后 take/choose） | `exit 1 start`，`exit 2 confirm` | `result=go`，`arrived=O_Combat02`；两访客视图到 O_Combat02，木偶 23/24，`viewGuard` 增量 0 |
 | 结束 | — | — | `leak/foreignWrite/caught/error/openAtRefresh/detectMismatch=0`；`Damage=seatContext>worldView>aggro>seatDown`、`GetTargetId=aggro`、`CreateLoot=use`，每名一层；真实存档目录 `isolation.py compare` exit 0 |
 
-过程中的失败轮（视频均已发布）：run1 只有一个敌人时 `env keep-one` 回 `state=empty`，脚本误判；run2 读 `status.txt` 撞上游戏改写，读回缺行（脚本改为 2 s 内重读）；run3 镜头段用走动分开两席，两席本已分开反而靠近（改用 `trio teleport`，第 8 条），访客暂停读回过早（改为轮询）。
+过程中的失败轮（视频均已发布，task `p5use`）：
 
-尚未覆盖（实机）：镜（`TimeMirrorPresentation`）与床打开的是原版界面/长演出，任务一直 `running=true`，期间全员冻结；服务器不坐人，界面由谁关属访客界面任务（guestui，与 D061-2 结算画面同类，根源第 2 类）。
+| 轮 | 结果 | 发现与处理（根源分类，D046） |
+| --- | --- | --- |
+| run1 | 前态失败 | 只有一个敌人时 `env keep-one` 回 `state=empty`，脚本误判（测试工具） |
+| run2 | 读回缺行 | 读 `status.txt` 撞上游戏改写（测试工具：2 s 内重读） |
+| run3 | C、W 读回失败 | 镜头段用走动分开两席，违反第 8 条（改用 `trio teleport`）；访客暂停读回过早（改轮询） |
+| run4 | 通过（A/C/P/W） | — |
+| run5 | X3 失败 | O_Combat01 进房时没有船舵：原版只在第二段 `ShipsEncounterSetup` 打开（前态改为先清第一段） |
+| run6 | O 失败 | `env clear` 把第一段完成判为清场；run7 又因船舵段遭遇要等奖励被领才标记完成而超时 → 判据改为“无必杀、无等船舵、奖励已出现（或遭遇完成且出口解锁）” |
+| run8 | 全部通过 | 见上表 |
+
+尚未覆盖或已知局限：
+
+- 镜（`TimeMirrorPresentation`）与床打开的是原版界面/长演出，使用任务一直 `running=true`，期间全员冻结；服务器不坐人，界面由谁、在哪个窗口关属访客界面任务（与 D061-2 结算画面同类，根源第 2 类：原版界面只有一个玩家）。
+- 釜、矛、`EndRunBoon`、Hub 门在 Hub 里，`reset new` 不能进 Hub（G4 hub 任务）；它们走同一 `RunStockUse`（object）或投票（`UseEscapeDoor`、`DeathAreaSwitchRoom`），只有离线覆盖。
+- 船舵段之间若有奖励（O 区多段房），`env clear` 停在段奖励出现处（这正是“清场”的读回条件），之后要先领奖才会有下一段船舵。
+- 资源类消耗品写原版钱包 `GameState.Resources`，每席钱包属 perseat。
