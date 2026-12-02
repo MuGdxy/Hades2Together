@@ -26,6 +26,7 @@
 -- <NPC> is a stock unit name (NPC_Arachne_01) or an object id.
 
 local Session = import("protocol/session.lua")
+local Hooks = import("hack/hooks.lua")
 
 local Npc = {}
 local Game = {}
@@ -77,8 +78,25 @@ local function seatHeroId(self, seat)
   return type(hero) == "table" and hero.ObjectId or nil
 end
 
+-- Readback of a dialogue branch's reward (stock InteractLogic.lua NPCRewardDrop):
+-- each call and the consumable its PreProcess selected (args.Consumables.SelectedIndex).
+-- Test hook through the registry (owner testNpc), set again by every npc spawn.
+function Game:TestDropHook()
+  local g = rom.game
+  if type(g.NPCRewardDrop) ~= "function" then return end
+  Hooks.set(self:Hooks(), g, "NPCRewardDrop", "testNpc", function(nextFn, source, args, ...)
+    local list = type(args) == "table" and args.Consumables
+    local index = type(list) == "table" and list.SelectedIndex
+    local pick = index and type(list[index]) == "table" and list[index].Name or "none"
+    self.testDrops = (self.testDrops or 0) + 1
+    self.testDropLast = ("%s:%s"):format(tostring(index or "none"), tostring(pick))
+    return nextFn(source, args, ...)
+  end)
+end
+
 function Game:TestNpcSpawn(name, seat, variant)
   local g = rom.game
+  pcall(self.TestDropHook, self)
   local data = type(g.EnemyData) == "table" and g.EnemyData[name]
   if type(data) ~= "table" or data.OnUsedFunctionName ~= "UseNPC" then return nil, "no stock NPC " .. name end
   local variantData = variant and type(g.NPCVariantData) == "table" and g.NPCVariantData[variant]
@@ -159,7 +177,8 @@ function Npc.npc(console, words, handlers)
   if verb == "list" and #words == 2 then
     local ok, rows, pickups = pcall(game.TestNpcList, game)
     if not ok then return "ERR npc list " .. tostring(rows):gsub("%s", "_") .. tail end
-    local out = { ("OK npc list n=%d pickups=%d%s"):format(#rows, #pickups, tail),
+    local out = { ("OK npc list n=%d pickups=%d drops=%d dropLast=%s%s"):format(#rows, #pickups, game.testDrops or 0,
+      tostring(game.testDropLast or "none"), tail),
       "  pickups " .. (#pickups > 0 and table.concat(pickups, ",") or "none") }
     for _, row in ipairs(rows) do out[#out + 1] = "  " .. row end
     return table.concat(out, "\n")

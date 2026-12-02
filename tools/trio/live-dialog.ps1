@@ -121,7 +121,7 @@ function GuestsShow([string]$Phase, [int]$N, $Before) {
 function Pickups() {
     $r = Trio @('npc', 'list')
     $row = @($r.rows | Where-Object { $_ -is [string] -and $_.StartsWith('pickups ') })[0]
-    return [ordered]@{ count = [int](Num $r.header 'pickups'); row = $row }
+    return [ordered]@{ count = [int](Num $r.header 'pickups'); row = "$row drops=$(Num $r.header 'drops') last=$(Field $r.header 'dropLast')"; drops = [int](Num $r.header 'drops') }
 }
 function SetVote([double]$Seconds) {
     $null = Trio @('config', 'set', 'exitVoteSeconds', "$Seconds", '--owner', $Owner, '--expect', $Expect)
@@ -188,7 +188,9 @@ function FinishChoice([string]$Phase, $Prep, [int]$Expected, [string]$Reason) {
         do { $p = Pickups; if ($p.count -gt $Prep.pickups.count) { break }; Start-Sleep -Milliseconds 500 } while ([DateTime]::UtcNow -lt $deadline)
         Start-Sleep -Seconds 2 # a second drop would come within the stock Interval (0.5 s)
         $p = Pickups
+        Check $Phase 'branch reward function ran once (NPCRewardDrop)' ($p.drops -eq $Prep.pickups.drops + 1) "$($Prep.pickups.drops) -> $($p.drops) $($p.row)"
         Check $Phase 'branch reward dropped once' ($p.count -eq $Prep.pickups.count + 1) "$($Prep.pickups.count) -> $($p.count) $($p.row)"
+        if ($p.count -ne $Prep.pickups.count + 1) { $null = Trio @('talk', 'status') }
     }
     Check $Phase 'choice record unchanged after the end' ((StateGet "GameState.TextLinesChoiceRecord.$Choice") -cmatch $want) 'once'
 }
