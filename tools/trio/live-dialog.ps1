@@ -412,7 +412,7 @@ try {
         $null = Trio @('wait', 'talk=idle', '--timeout', '20')
         $rec = @(ServerTalk | Where-Object { $_ -cmatch "\AtalkRecord id=\d+ seat=2 kind=shared name=$Choice " })[-1]
         Note "server ``$rec``"
-        Check $phase "TextLinesChoiceRecord.$Choice is world: every seat reads the decided option" ((Field $rec 'choice') -ceq '1:Choice_NemesisDecline,2:Choice_NemesisDecline') "$rec"
+        Check $phase "TextLinesChoiceRecord.$Choice is world: every seat reads the decided option" ((Field $rec 'choice') -ceq 'world:Choice_NemesisDecline') "$rec"
         DropOnce $phase $prep
         $null = Trio @('talk', 'mainline', 'clear')
         StopRecord
@@ -463,7 +463,7 @@ try {
         $null = Trio @('wait', 'talk=idle', '--timeout', '20')
         $rec = @(ServerTalk | Where-Object { $_ -cmatch '\AtalkRecord id=\d+ seat=1 kind=shared name=NemesisFirstMeeting ' })[-1]
         Note "server ``$rec``"
-        Check $phase 'TextLinesRecord.NemesisFirstMeeting (main story, world): every seat reads it' ((Field $rec 'text') -ceq '1:true,2:true') "$rec"
+        Check $phase 'TextLinesRecord.NemesisFirstMeeting (main story, world): every seat reads it' ((Field $rec 'text') -ceq 'world:true') "$rec"
         $null = Trio @('talk', 'mainline', 'clear')
         StopRecord
     }

@@ -425,7 +425,7 @@ test("D066 + D057: a main story dialogue gathers (talking via a local call, far)
   -- A main story choice record is world (perseat's split, the test mark counts): every seat reads the decided option.
   local row
   for _, l in ipairs(game:TalkLines()) do if l:find("^talkRecord id=%d+ seat=2 kind=shared name=TestChoice01 ") then row = l end end
-  eq(row and row:match("choice=%S+"), "choice=1:Choice_TestAccept,2:Choice_TestAccept", row)
+  eq(row and row:match("choice=%S+"), "choice=world:Choice_TestAccept", row)
   game.talkMainlineTest = nil
   positions[40000] = { X = 0, Y = 0 }
 end)

@@ -977,16 +977,25 @@ function Game:TalkLines()
   if last then ended[#ended + 1] = { id = last.id, seat = last.by, name = last.name, kind = "shared" } end
   for _, call in ipairs(ended) do
     if P then
-      local texts, choices = {}, {}
       local roster = {}
       for s in pairs(self.session and self.session.slots or {}) do roster[#roster + 1] = s end
       table.sort(roster)
-      for _, s in ipairs(roster) do
-        local rec = Personal.value(P, rom.game, s, "GameState", "TextLinesRecord")
-        local cho = Personal.value(P, rom.game, s, "GameState", "TextLinesChoiceRecord")
-        texts[#texts + 1] = s .. ":" .. tostring(type(rec) == "table" and rec[call.name] or "none")
-        choices[#choices + 1] = s .. ":" .. tostring(type(cho) == "table" and cho[call.name] or "none")
+      -- A world entry (a main story line, perseat's split) is one value for the team, in
+      -- perseat's world table (every seat's table forwards it); a personal one is each seat's own.
+      local function read(key)
+        if SeatState.classify("GameState." .. key, call.name) == "world" then
+          -- perseat's world table itself (not a seat's own entries).
+          local w = type(P.world) == "table" and type(P.world.GameState) == "table" and P.world.GameState[key]
+          return "world:" .. tostring(type(w) == "table" and w[call.name] or "none")
+        end
+        local out = {}
+        for _, s in ipairs(roster) do
+          local rec = Personal.value(P, rom.game, s, "GameState", key)
+          out[#out + 1] = s .. ":" .. tostring(type(rec) == "table" and rec[call.name] or "none")
+        end
+        return table.concat(out, ",")
       end
+      local texts, choices = { read("TextLinesRecord") }, { read("TextLinesChoiceRecord") }
       lines[#lines + 1] = ("talkRecord id=%d seat=%d kind=%s name=%s text=%s choice=%s"):format(call.id, call.seat, call.kind,
         call.name, table.concat(texts, ","), table.concat(choices, ","))
     end
