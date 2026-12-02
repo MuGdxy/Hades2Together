@@ -72,7 +72,8 @@ function Get-TrioBossReadback($Info, [string]$Unit, [double]$TimeoutSeconds = 5)
             $view = Read-TrioGuestBoss $Info $guest
             $ok = $true
             foreach ($u in $server.units) { if (!(Test-TrioGuestBossMatch $u $view.units)) { $ok = $false } }
-            $guests[$guest] = [ordered]@{ match = $ok; tick = $view.header.tick; room = $view.header.room; units = $view.units }
+            $guests[$guest] = [ordered]@{ match = $ok; tick = $view.header.tick; room = $view.header.room; puppets = $view.header.puppets
+                errors = $view.header.errors; held = $view.header.held; units = $view.units }
             $match = $match -and $ok
         }
         if ($match) { break }
