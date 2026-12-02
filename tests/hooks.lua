@@ -90,7 +90,9 @@ eq(g.Kill, retailKill, "a name no owner hooks any more is restored")
 -- wrapped by ensure; the new definition becomes the original, one layer.
 local redefined = function(victim) log[#log + 1] = "retail2"; return victim end
 g.Damage = redefined
-Hooks.ensure(reg, g)
+Hooks.ensure(reg, g) -- a step: no redefinition taken outside an import
+eq(g.Damage, redefined, "a step leaves a replaced global alone")
+Hooks.ensure(reg, g, true) -- the install at the script import
 eq(Hooks.depth(reg, g, "Damage"), 1, "one layer after a redefinition")
 eq(Hooks.original(reg, g, "Damage"), redefined, "the redefinition is the original")
 eq((run("v")), "ctx25>view25>down>retail2", "chain over the redefinition")
@@ -104,6 +106,20 @@ Hooks.ensure(reg, g)
 for i = #log, 1, -1 do log[i] = nil end
 g.UpdateTimers()
 eq(table.concat(log, ">"), "timers>retailTimers", "pending hook attached")
+
+-- 7b. Someone wraps our dispatcher (a test probe): left on top, never taken
+-- as our original (that would make the chain call itself); calls go probe >
+-- chain > retail.
+local dispatcher = g.Damage
+local probe = function(...) log[#log + 1] = "probe"; return dispatcher(...) end
+g.Damage = probe
+for _ = 1, 3 do Hooks.ensure(reg, g); Hooks.ensure(reg, g, true) end
+Hooks.set(reg, g, "Damage", "worldView", tracer("view25"))
+eq(g.Damage, probe, "a wrapper over the dispatcher stays on top")
+eq(Hooks.original(reg, g, "Damage"), redefined, "the original is still retail")
+eq((run("v")), "probe>ctx25>view25>down>retail2", "probe over the chain, no loop")
+eq(reg.n.over, 1, "wrapper over the dispatcher counted once")
+g.Damage = dispatcher
 
 -- 8. Uninstall: every original back; a dispatcher someone retained reaches retail.
 local retained = g.Damage

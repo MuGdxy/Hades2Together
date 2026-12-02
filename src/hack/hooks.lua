@@ -23,8 +23,10 @@
 --                                       the retail original back
 --   Hooks.sync(reg, g, owner, specs)    replace every hook of owner by specs
 --                                       ({ name, fn [, priority] } list)
---   Hooks.ensure(reg, g)                wrap names whose global appeared or was
---                                       redefined since (a script import)
+--   Hooks.syncAll(reg, g, byOwner, keep) sync several owners; drop the others
+--   Hooks.ensure(reg, g [, redefine])   attach names whose global appeared
+--                                       (and, redefine, was redefined by a
+--                                       retail script import) since
 --   Hooks.uninstall(reg, g)             every original back, registry empty
 --   Hooks.original(reg, g, name)        the retail function under the chain
 --   Hooks.chain(reg, name)              owners in call order
@@ -44,7 +46,6 @@ Hooks.PRIORITY = {
   roomSync = 30,
   exitVote = 30,
   reward = 40,
-  stockBoon = 40,
   hubRoom = 40,
   seatScope = 45,
   guestSplash = 45,
@@ -87,17 +88,46 @@ local function dispatcherFor(reg, chain)
   return chain.dispatcher
 end
 
--- Puts the dispatcher on the global when the global exists. A global that is
--- not our dispatcher is the (new) original: a retail script defined or
--- redefined it. Another registry's dispatcher is never taken as an original
--- of ours twice: it would be a second layer.
-local function attach(reg, g, chain)
+-- True when `fn` is a wrapper someone put on top of `dispatcher` (it keeps
+-- the dispatcher as an upvalue, directly or in a table upvalue): taking it
+-- as our original would make the chain call itself.
+local function wrapsDispatcher(fn, dispatcher)
+  local getupvalue = debug and debug.getupvalue
+  if type(getupvalue) ~= "function" then return nil end
+  for i = 1, 60 do
+    local name, value = getupvalue(fn, i)
+    if name == nil then break end
+    if value == dispatcher then return true end
+    if type(value) == "table" then
+      for _, field in pairs(value) do if field == dispatcher then return true end end
+    end
+  end
+  return false
+end
+
+-- Puts the dispatcher on the global when the global exists. The first
+-- function found is the original. Later, a global that is not our dispatcher
+-- is either a retail script's redefinition (taken as the new original when
+-- `redefine`, an install at import time) or someone's wrapper over our
+-- dispatcher (a test probe, another mod): left on top, never re-wrapped.
+local function attach(reg, g, chain, redefine)
   local current = g[chain.name]
   local dispatcher = dispatcherFor(reg, chain)
   if current == dispatcher then return true end
   if type(current) ~= "function" then return false end
-  if chain.original and chain.original ~= current then reg.n.redefined = reg.n.redefined + 1 end
-  chain.original = current
+  if chain.original and chain.original ~= current then
+    local over = wrapsDispatcher(current, dispatcher)
+    if over ~= false or not redefine then
+      -- over: a wrapper on top of us; else a replacement seen outside an
+      -- import (left until the next install at import time).
+      local key = over and "over" or "displaced"
+      if chain.over ~= current then reg.n[key] = (reg.n[key] or 0) + 1 end
+      chain.over = current
+      return false
+    end
+    reg.n.redefined = reg.n.redefined + 1
+  end
+  chain.original, chain.over = current, nil
   rebuild(chain)
   g[chain.name] = dispatcher
   return true
@@ -129,7 +159,7 @@ function Hooks.set(reg, g, name, owner, fn, priority)
   local chain = chainOf(reg, name)
   chain.hooks[owner] = { fn = fn, priority = priorityOf(owner, priority) }
   if chain.original then rebuild(chain) end
-  return attach(reg, g, chain)
+  return attach(reg, g, chain, true)
 end
 
 function Hooks.remove(reg, g, name, owner)
@@ -155,8 +185,29 @@ function Hooks.sync(reg, g, owner, specs)
   return attached
 end
 
-function Hooks.ensure(reg, g)
-  for _, chain in pairs(reg.chains) do attach(reg, g, chain) end
+-- Every owner that has a hook now.
+function Hooks.owners(reg)
+  local owners = {}
+  for _, chain in pairs(reg.chains) do
+    for owner in pairs(chain.hooks) do owners[owner] = true end
+  end
+  return owners
+end
+
+-- Replaces the hooks of every owner in `byOwner` ({ [owner] = specs }) and
+-- unhooks every other owner not listed in `keep` (an owner the new code no
+-- longer has, after a hot reload).
+function Hooks.syncAll(reg, g, byOwner, keep)
+  for owner in pairs(Hooks.owners(reg)) do
+    if byOwner[owner] == nil and not (keep and keep[owner]) then Hooks.sync(reg, g, owner, {}) end
+  end
+  for owner, specs in pairs(byOwner) do Hooks.sync(reg, g, owner, specs) end
+end
+
+-- Attaches pending names; redefine: also take a retail redefinition as the
+-- new original (an install at script import time).
+function Hooks.ensure(reg, g, redefine)
+  for _, chain in pairs(reg.chains) do attach(reg, g, chain, redefine) end
 end
 
 function Hooks.uninstall(reg, g)
@@ -205,9 +256,10 @@ function Hooks.lines(reg, g)
   for _, name in ipairs(names) do
     local chain = reg.chains[name]
     rows[#rows + 1] = ("%s=%s%s"):format(name, table.concat(Hooks.chain(reg, name), ">"),
-      (chain.original and g[name] == chain.dispatcher) and "" or "(pending)")
+      chain.over and "(under)" or (chain.original and g[name] == chain.dispatcher) and "" or "(pending)")
   end
-  return { ("hooks names=%d redefined=%d restored=%d %s"):format(#names, reg.n.redefined, reg.n.restored,
+  return { ("hooks names=%d redefined=%d over=%d displaced=%d restored=%d %s"):format(#names, reg.n.redefined,
+    reg.n.over or 0, reg.n.displaced or 0, reg.n.restored,
     #rows > 0 and table.concat(rows, " ") or "none") }
 end
 
