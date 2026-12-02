@@ -516,12 +516,25 @@ function Messages.hubNack(v) return { t = "hubNack", v = v } end
 -- Guest -> authority (D069-3): the digests of this seat's personal partition
 -- and of the world partition of its GameState at version v (the installed
 -- commit), at snap2 tick `tick`.
-function Messages.hubCheck(tick, v, personal, world)
-  return { t = "hubCheck", tick = tick, v = v, personal = personal, world = world }
+-- keys (optional): per top-level key digests ("P.GameState.<key>",
+-- "P.CurrentRun.<key>", "W.<key>"), so a mismatch names the keys that differ.
+Messages.HUB_CHECK_KEYS = 1024
+function Messages.hubCheck(tick, v, personal, world, keys)
+  return { t = "hubCheck", tick = tick, v = v, personal = personal, world = world, keys = keys }
 end
 function Messages.validHubCheck(msg)
-  return type(msg) == "table" and msg.t == "hubCheck" and onlyKeys(msg, set("t", "tick", "v", "personal", "world"))
-    and Messages.validTick(msg.tick) and isId(msg.v) and digestText(msg.personal) and digestText(msg.world)
+  if type(msg) ~= "table" or msg.t ~= "hubCheck" or not onlyKeys(msg, set("t", "tick", "v", "personal", "world", "keys"))
+    or not Messages.validTick(msg.tick) or not isId(msg.v) or not digestText(msg.personal) or not digestText(msg.world) then
+    return false
+  end
+  if msg.keys == nil then return true end
+  if type(msg.keys) ~= "table" then return false end
+  local n = 0
+  for k, d in pairs(msg.keys) do
+    n = n + 1
+    if n > Messages.HUB_CHECK_KEYS or not unitName(k) or not digestText(d) then return false end
+  end
+  return true
 end
 
 -- The Crossroads presence relay (H3; D073: display data, eventually

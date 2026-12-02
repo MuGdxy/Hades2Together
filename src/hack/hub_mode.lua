@@ -32,6 +32,7 @@ local SeatState = import("gameplay/seat_state.lua")
 local Personal = import("hack/seat_personal.lua")
 local HubRoom = import("hack/hub_room.lua")
 local Stream = import("authority/hub_stream.lua")
+local HubLocal = import("client/hub_local.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -239,10 +240,11 @@ function Game:HubDigests(seat)
   local g = rom.game
   local s = self.seatContext
   local P = s and s.personal
-  local personal
-  if P and P.attached and P.gs == g.GameState then personal = Personal.digest(P, g, seat)
-  else personal = SeatState.digest(SeatState.extract(g.GameState, g.CurrentRun)) end
-  return personal, SeatState.digest(SeatState.worldOf(g.GameState, nil).GameState)
+  local personalPart
+  if P and P.attached and P.gs == g.GameState then personalPart = Personal.partition(P, g, seat)
+  else personalPart = SeatState.extract(g.GameState, g.CurrentRun) end
+  local worldPart = SeatState.worldOf(g.GameState, nil).GameState
+  return SeatState.digest(personalPart), SeatState.digest(worldPart), personalPart, worldPart
 end
 
 -- A guest's fixed-frame sync check (D069-3). A partition that differs is
@@ -262,10 +264,20 @@ function Game:HubCheck(seat, conn, msg, now)
     c.last = { tick = msg.tick, v = msg.v, part = "pending" }
     return true, "pending"
   end
-  local personal, world = self:HubDigests(seat)
+  local personal, world, personalPart, worldPart = self:HubDigests(seat)
   local part
   if personal ~= msg.personal then part = "personal" elseif world ~= msg.world then part = "world" end
   c.last = { tick = msg.tick, v = msg.v, part = part or "ok" }
+  -- The keys that differ (the guest sent its per-key digests).
+  if part and type(msg.keys) == "table" then
+    local mine, diff = HubLocal.keyDigests(personalPart, worldPart), {}
+    for k, d in pairs(mine) do if msg.keys[k] ~= d then diff[#diff + 1] = k end end
+    for k in pairs(msg.keys) do if mine[k] == nil then diff[#diff + 1] = k end end
+    table.sort(diff)
+    c.diff = diff
+    c.diffSeen = c.diffSeen or {}
+    for _, k in ipairs(diff) do c.diffSeen[k] = (c.diffSeen[k] or 0) + 1 end
+  end
   if part then
     c.mismatches, c[part] = c.mismatches + 1, c[part] + 1
     local mode, map = self:HubMode()
@@ -335,8 +347,13 @@ function Game:HubLocalLines()
   table.sort(checked)
   for _, seat in ipairs(checked) do
     local c = st.checks[seat]
-    lines[#lines + 1] = ("hubCheck seat=%d checks=%d mismatches=%d personal=%d world=%d pending=%d last=%s"):format(seat, c.checks,
-      c.mismatches, c.personal, c.world, c.pending or 0, c.last and (c.last.tick .. ":" .. c.last.v .. ":" .. c.last.part) or "none")
+    local seen = {}
+    for k, n in pairs(c.diffSeen or {}) do seen[#seen + 1] = k .. ":" .. n end
+    table.sort(seen)
+    lines[#lines + 1] = ("hubCheck seat=%d checks=%d mismatches=%d personal=%d world=%d pending=%d last=%s diff=%s diffSeen=%s"):format(seat, c.checks,
+      c.mismatches, c.personal, c.world, c.pending or 0, c.last and (c.last.tick .. ":" .. c.last.v .. ":" .. c.last.part) or "none",
+      c.diff and #c.diff > 0 and table.concat(c.diff, ",", 1, math.min(#c.diff, 12)) or "none",
+      #seen > 0 and table.concat(seen, ",", 1, math.min(#seen, 24)) or "none")
   end
   return lines
 end

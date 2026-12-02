@@ -59,13 +59,29 @@ local function send(st, msg)
   if type(st.send) == "function" then pcall(st.send, msg) end
 end
 
+-- Per top-level key digests of a personal partition ({ GameState, CurrentRun })
+-- and of a world GameState partition (the names both sides use).
+function HubLocal.keyDigests(personal, world)
+  local keys = {}
+  for _, root in ipairs({ "GameState", "CurrentRun" }) do
+    for k, v in pairs(personal and personal[root] or {}) do
+      if type(k) == "string" then keys["P." .. root .. "." .. k] = SeatState.digest(v) end
+    end
+  end
+  for k, v in pairs(world or {}) do
+    if type(k) == "string" then keys["W." .. k] = SeatState.digest(v) end
+  end
+  return keys
+end
+
 -- One sync check of the installed state (see CHECK_TICKS).
 function HubLocal.check(st, g, tick)
   if not st.installedId or type(g.GameState) ~= "table" then return end
-  local personal = SeatState.digest(SeatState.extract(g.GameState, g.CurrentRun))
-  local world = SeatState.digest(SeatState.worldOf(g.GameState, nil).GameState)
+  local personalPart = SeatState.extract(g.GameState, g.CurrentRun)
+  local worldPart = SeatState.worldOf(g.GameState, nil).GameState
+  local personal, world = SeatState.digest(personalPart), SeatState.digest(worldPart)
   st.checks, st.lastCheck = st.checks + 1, tick
-  send(st, Messages.hubCheck(tick, st.installedId, personal, world))
+  send(st, Messages.hubCheck(tick, st.installedId, personal, world, HubLocal.keyDigests(personalPart, worldPart)))
 end
 
 -- A reinstall commit while local: the partitions put in memory (top-level

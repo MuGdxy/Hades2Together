@@ -309,6 +309,7 @@ test("sync check: consistent -> ok; a corrupt personal or world key -> mismatch,
   gg.GameState.Resources.MetaCurrency = 999
   for _ = 1, 30 do frame() end
   eq(c.personal, 1, "personal mismatch found once")
+  eq(table.concat(c.diff, ","), "P.GameState.Resources", "the differing key is named")
   eq(guest.reinstalls, 1, "reinstalled in memory")
   eq(gg.GameState.Resources.MetaCurrency, 12, "the authority's value back")
   local before = c.mismatches
@@ -318,6 +319,7 @@ test("sync check: consistent -> ok; a corrupt personal or world key -> mismatch,
   gg.GameState.WorldUpgrades.WorldUpgradeAltRunDoor = nil
   for _ = 1, 30 do frame() end
   eq(c.world, 1, "world mismatch found once")
+  eq(table.concat(c.diff, ","), "W.WorldUpgrades", "the differing world key is named")
   eq(gg.GameState.WorldUpgrades.WorldUpgradeAltRunDoor, true, "the authority's world value back")
   eq(guest.reinstalls, 2, "second reinstall")
   local lines = {}
