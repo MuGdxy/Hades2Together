@@ -32,6 +32,11 @@ local function puppetReport(text) rom.log.info("[H2T-puppet] " .. text) end
 local generation = 0
 -- Hot reloads refused because the resident state schema changed (below).
 local refusals = 0
+-- D040 screenshot guard (hack/shot_guard.lua): armed once per process before
+-- the game scripts run. It holds the loader's patch object, which restores
+-- the stock bytes when collected, so it lives here (no hot reload replaces
+-- this file).
+local shotGuard
 
 -- Resident state schema (lead, after the presence live runs): the live
 -- objects outlive a hot reload (session slots, server peers, streams, view,
@@ -293,10 +298,25 @@ end
 local function publishReload(rebound)
   pluginEnv.H2TReload = { generation = generation, at = os.time and os.time() or nil, rebound = table.concat(rebound, ","),
     gate = gateState, schema = active and active.stateSchemaId, refused = refusals,
+    shotGuard = shotGuard and shotGuard.text,
     refusedSchema = pluginEnv.H2TReload and pluginEnv.H2TReload.refusedSchema }
 end
 
+local function armShotGuard()
+  if shotGuard then return end
+  local loaded, ShotGuard = pcall(envyImport, "hack/shot_guard.lua")
+  if not loaded or type(ShotGuard) ~= "table" then
+    shotGuard = { armed = false, text = "off:module_" .. tostring(ShotGuard):gsub("%s+", "_") }
+  else
+    shotGuard = ShotGuard.arm(rom.memory)
+    shotGuard.text = ShotGuard.describe(shotGuard)
+  end
+  local line = "[Hades2Together] screenshot guard " .. shotGuard.text
+  if shotGuard.armed then rom.log.info(line) else rom.log.warning(line) end
+end
+
 function Reload.load()
+  armShotGuard()
   local ok, candidate, newControl, newGame = pcall(prepare)
   local refused = ok and gameState and active and candidate.stateSchema ~= active.stateSchema
   if refused then

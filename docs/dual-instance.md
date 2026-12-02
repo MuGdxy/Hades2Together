@@ -23,6 +23,7 @@ Steam 客户端未运行时，`Hades2.exe` 会以退出码 53 退出，并以 `s
 - 两个实例读取真实的 `GlobalSettingsWin.sjson`（只读；用 `Kill` 停止，不触发退出时的设置写回）；
 - 不加 `/alternateloglocation=true` 时，`Hades II.log` 写进真实 Saved Games，第二个实例因文件被占用在画面上显示 “SaveLoad Error: Failed to create log file”（`ScreenManager::AddError` 叠加层，不是模态框，不阻塞更新）。`alternateloglocation` 是 `StartApp` 中早于日志初始化解析的布尔选项，它把日志目录（资源目录 9）从 Saved Games 改到实例自己的目录；
 - 存档不写（`AllowSaveLoad=false`）。
+- 截图（原版脚本报错时引擎的报错截图、截图键）原本写进真实 `Saved Games\Hades II\Screenshots`；插件启动时把 `App::RequestScreenshot` 改成直接返回（`src/hack/shot_guard.lua`），`trio run` 前后比对真实目录，见 [trio](trio.md)“真实 Saved Games 守卫”。
 
 测试前后对真实 `Saved Games\Hades II` 里的每个文件做哈希比对。
 
