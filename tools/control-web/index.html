@@ -7,10 +7,8 @@
   <link rel="stylesheet" href="/control.css">
   <script src="/control.js" defer></script>
   <script src="/trio.js" defer></script>
-  <script src="/view.js" defer></script>
   <script src="/media.js" defer></script>
   <script src="/trace.js" defer></script>
-  <script src="/bots.js" defer></script>
   <script src="/reward.js" defer></script>
   <script src="/exit.js" defer></script>
 </head>
@@ -50,27 +48,9 @@
       </div>
       <pre id="trioAction" role="status" hidden></pre>
     </details>
-    <details class="panel" id="viewPanel">
-      <summary>访客视图回放（测试工具）</summary>
-      <div class="input">
-        <input id="viewTrace" type="text" placeholder="轨迹文件路径 (.h2ttrace / .h2tt)" aria-label="轨迹文件">
-        <button type="button" data-op="replay">回放轨迹</button>
-        <button type="button" data-op="status">状态</button>
-        <input id="viewLabel" type="text" value="shot" aria-label="截图标签">
-        <button type="button" data-op="capture">截图</button>
-      </div>
-      <pre id="viewStatus" role="status" hidden></pre>
-    </details>
     <details class="panel" id="recordPanel">
-      <summary>录制（OBS，测试工具）</summary>
+      <summary>录制（OBS，测试工具；开始录制用 trio record start）</summary>
       <div class="input">
-        <input id="recordLabel" type="text" value="demo" maxlength="40" aria-label="录制标签">
-        <select id="recordLayout" aria-label="布局">
-          <option value="dual">双窗口（左权威、右访客）</option>
-          <option value="guest">只录访客</option>
-          <option value="authority">只录权威</option>
-        </select>
-        <button type="button" data-op="start">开始</button>
         <button type="button" data-op="stop">停止</button>
         <button type="button" data-op="status" class="quiet">状态</button>
       </div>
@@ -85,17 +65,6 @@
         <button type="button" data-op="list" class="quiet">列出轨迹</button>
       </div>
       <pre id="traceStatus" role="status" hidden></pre>
-    </details>
-    <details class="panel" id="botsPanel">
-      <summary>两席自动打怪（测试工具）</summary>
-      <div class="input">
-        <label>席位 <input id="botsSeats" type="text" value="1,2" maxlength="3" aria-label="席位"></label>
-        <label>秒数 <input id="botsSeconds" type="number" min="1" max="1200" value="120" aria-label="秒数"></label>
-        <button type="button" data-op="start">开始</button>
-        <button type="button" data-op="status">状态</button>
-        <button type="button" data-op="stop" class="quiet">停止</button>
-      </div>
-      <pre id="botsStatus" role="status" hidden></pre>
     </details>
     <details class="panel" id="rewardPanel">
       <summary>奖励（拾取与祝福选择）</summary>

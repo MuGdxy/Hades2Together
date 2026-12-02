@@ -91,7 +91,7 @@ function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bo
         # Seat-context research probe (docs/research/seat-context.md).
         $files['dual_seatctx.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/seatctx.lua")
     }
-    # Stock UseMouse switch (authority) and readback (guest) for h2t.ps1 bots (docs/bots.md).
+    # Stock UseMouse switch (authority) and readback (guest) for h2t.ps1 trio bots (docs/bots.md).
     $files['dual_aim.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/aim.lua")
     # Last: every sync changes it, so a dual reload always reruns main.lua.
     $synced = [DateTime]::UtcNow.ToString('o')

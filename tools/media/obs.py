@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Test-only OBS recorder for the Hades II windows of a dual package (docs/media.md).
+"""Test-only OBS recorder for the Hades II windows of the resident trio (docs/media.md).
 
-    obs.py start  --state <file> --label <label> --layout dual|trio|guest|authority --out <dir>
+    obs.py start  --state <file> --label <label> --layout trio --out <dir>
                   [--authority-pid N] [--guest-pid N] [--guest2-pid N]
     obs.py stop   --state <file>
     obs.py status --state <file>
@@ -43,11 +43,8 @@ GAME_EXE = "Hades2.exe"
 INPUTS = {"authority": "H2T authority", "guest": "H2T guest", "guest2": "H2T guest2"}
 LAYOUTS = {
     # role -> cell (x, y, w, h) on the canvas; canvas size per layout
-    "dual": ((1920, 540), {"authority": (0, 0, 960, 540), "guest": (960, 0, 960, 540)}),
     # trio (tools/trio, D048): the two guests side by side, the server below (fit centres it).
     "trio": ((1920, 1080), {"guest": (0, 0, 960, 540), "guest2": (960, 0, 960, 540), "authority": (0, 540, 1920, 540)}),
-    "guest": ((1920, 1080), {"guest": (0, 0, 1920, 1080)}),
-    "authority": ((1920, 1080), {"authority": (0, 0, 1920, 1080)}),
 }
 FPS = 30
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -713,7 +710,7 @@ def main(argv=None) -> int:
     s = sub.add_parser("start")
     s.add_argument("--state", required=True)
     s.add_argument("--label", required=True)
-    s.add_argument("--layout", choices=sorted(LAYOUTS), default="dual")
+    s.add_argument("--layout", choices=sorted(LAYOUTS), default="trio")
     s.add_argument("--out", required=True)
     s.add_argument("--authority-pid", type=int, default=0)
     s.add_argument("--guest-pid", type=int, default=0)

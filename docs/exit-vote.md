@@ -52,16 +52,15 @@
 ## CLI 与控制页
 
 ```powershell
-.\tools\h2t.ps1 exit start 1 [门id]   # 首席：权威控制队列；不给门 id 时取 id 最小的可用门
-.\tools\h2t.ps1 exit start 2 [门id]   # 访客席：经访客自己的客户端发 exitVote
-.\tools\h2t.ps1 exit confirm 2
+.\tools\h2t.ps1 exit start 1 [门id]   # 本机权威控制队列；不给门 id 时取 id 最小的可用门
+.\tools\h2t.ps1 exit confirm 1
 .\tools\h2t.ps1 exit cancel 1
-.\tools\h2t.ps1 exit status          # 权威状态；有 dual 包时附带访客窗口的提示读回
+.\tools\h2t.ps1 exit status          # 权威状态
+.\tools\h2t.ps1 trio exit <1|2> start|confirm|cancel [门id]   # 三实例：该席访客自己的客户端发 exitVote
 ```
 
-- 权威：有当前 dual 包时是包里的权威 profile，否则是本机控制队列（`%USERPROFILE%\Hades2Together`）。
-- 首席：写 `exit <op> <seat> [door] req=<令牌>`，等 `status.txt` 中带同一令牌的 `OK`/`ERR` 回复（缩进行是状态行）。控制队列只接受首席；访客席回 `ERR ... is a guest seat: it votes from its own client`，CLI 随即改走访客路径。
-- 访客席：写访客 profile 的 `exit-vote.txt`（`<id> <op> [door]`），dual 访客探针在 `Play:step` 里调用 `Client:exitVote`（与访客窗口按钮、本地用门转发同一个函数），写 `exit-vote-reply.txt`；CLI 再读权威 `exit status`，直到该席的 `exitRequest n=` 增加，输出权威对这次请求的结果。
+- `h2t.ps1 exit`：写本机控制队列（`%USERPROFILE%\Hades2Together`）的 `exit <op> <seat> [door] req=<令牌>`，等 `status.txt` 中带同一令牌的 `OK`/`ERR` 回复（缩进行是状态行）。控制队列不代其他进程里的席位投票，回 `ERR ... is a guest seat: it votes from its own client`。
+- 其他进程里的席位：`trio exit` 写该席访客 profile 的 `exit-vote.txt`（`<id> <op> [door]`），访客探针在 `Play:step` 里调用 `Client:exitVote`（与访客窗口按钮、本地用门转发同一个函数），写 `exit-vote-reply.txt`。双实例包的访客路径随该拓扑删除（P3、D062-2）。
 - 返回 JSON；首席 `ERR` 或访客请求被权威拒绝时退出码 1。
 - 控制页“过门投票（D039）”面板：席位、门 id、发起/确认/取消/状态四个按钮，`POST /api/exit?op=...&seat=...&door=...`，同一后端。
 
@@ -85,7 +84,7 @@ exitPrompt shown=true vote=4 left=21.3 created=3 destroyed=0 errors=0 error=none
 exitPromptText key=title id=... exists=true text=Exit vote by Host: door 557120 -> F_Combat02 (ZeusUpgrade)
 ```
 
-访客 `view-status.txt`（`view status` 的 `exitState`/`exitSent`/`exitPrompt`/`exitPromptTexts`/`gateExitVote`）：`exitState` 是最新快照的 `room.exit`，`exitPromptText` 是访客窗口中组件的 id、是否存在和文字。
+访客 `view-status.txt`（`exitState`/`exitSent`/`exitPrompt`/`exitPromptTexts`/`gateExitVote`）：`exitState` 是最新快照的 `room.exit`，`exitPromptText` 是访客窗口中组件的 id、是否存在和文字。
 
 ## 离线测试
 

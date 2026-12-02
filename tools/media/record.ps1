@@ -1,7 +1,8 @@
 # Test-only backend for `h2t.ps1 record` (docs/media.md): OBS recording of the
-# Hades II windows of the current dual package through obs-websocket v5
-# (tools/media/obs.py). Dot-source this file; Invoke-RecordAction returns objects.
-. "$PSScriptRoot/../dual/dual.ps1"
+# Hades II windows through obs-websocket v5 (tools/media/obs.py). Recording
+# starts with `trio record start <label>` (tools/trio/trio.ps1, layout trio);
+# this file gives stop | status | probe. Dot-source this file;
+# Invoke-RecordAction returns objects.
 
 function Get-RecordStore {
     $path = if ($env:H2T_MEDIA_ROOT) { $env:H2T_MEDIA_ROOT } else { Join-Path $env:USERPROFILE 'Hades2Together\media' }
@@ -21,24 +22,6 @@ function Invoke-RecordAction([string[]]$Words) {
     $op = if ($Words.Count) { $Words[0] } else { 'help' }
     $state = Join-Path (Get-RecordStore) 'record-state.json'
     switch -CaseSensitive ($op) {
-        'start' {
-            $label = $null; $layout = 'dual'; $out = Join-Path (Get-RecordStore) 'recordings'
-            for ($i = 1; $i -lt $Words.Count; $i++) {
-                if ($Words[$i] -ceq '--layout' -and $i + 1 -lt $Words.Count) { $layout = $Words[++$i] }
-                elseif ($Words[$i] -ceq '--dir' -and $i + 1 -lt $Words.Count) { $out = $Words[++$i] }
-                elseif (!$label -and $Words[$i] -cnotmatch '\A--') { $label = $Words[$i] }
-                else { throw "Unexpected argument: $($Words[$i])" }
-            }
-            if (!$label -or $label -cnotmatch '\A[A-Za-z0-9_-]{1,40}\z') { throw 'Use record start <label> [--layout dual|guest|authority] [--dir <dir>]; label is letters, digits, - or _.' }
-            if ($layout -cnotin 'dual', 'guest', 'authority') { throw 'layout is dual, guest or authority.' }
-            $info = Get-DualCurrent
-            $argList = @('start', '--state', $state, '--label', $label, '--layout', $layout, '--out', $out)
-            foreach ($name in $script:DualNames) {
-                $process = Get-DualProcess $info $name
-                if ($process) { $argList += @("--$name-pid", "$($process.Id)") }
-            }
-            return Invoke-RecordPython $argList
-        }
         'stop' { return Invoke-RecordPython @('stop', '--state', $state) }
         'status' { return Invoke-RecordPython @('status', '--state', $state) }
         'probe' {
@@ -46,7 +29,7 @@ function Invoke-RecordAction([string[]]$Words) {
             return Invoke-RecordPython @('probe', (Resolve-Path -LiteralPath $Words[1]).Path)
         }
         default {
-            return [ordered]@{ usage = 'record start <label> [--layout dual|guest|authority] [--dir <dir>] | stop | status | probe <video>' }
+            return [ordered]@{ usage = 'record stop | status | probe <video> (start: trio record start <label>)' }
         }
     }
 }

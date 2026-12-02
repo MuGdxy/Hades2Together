@@ -1,0 +1,409 @@
+-- Per-seat world fields (D047 P4, src/hack/seat_fields.lua,
+-- docs/seat-context.md §11) against the installed retail scripts: the
+-- scheduler (Main.lua), Damage / DamageHero / CheckInvulnerabilityFrameTrigger
+-- (CombatLogic.lua, its file-level recentHeroDamage), SurfaceHealthPenalty
+-- (MetaUpgrades.lua), MapStateInit / SessionMapStateInit (RoomLogic.lua) run
+-- unchanged; only engine leaves are fixtures. H2T is the real hack/game.lua
+-- install with the seat context on.
+--   arg[1] = installed Content/Scripts
+local scripts = assert(arg[1], "pass the installed Content/Scripts directory")
+local function noop() end
+local loading = true
+local function auto() return setmetatable({}, { __index = function(t, k) local v = auto(); rawset(t, k, v); return v end, __call = noop }) end
+local stock = setmetatable({}, { __index = function(t, key)
+  if key:match("^On%u") then return noop end -- engine trigger registration
+  if _G[key] ~= nil then return _G[key] end
+  if loading and key:match("^%u") then local v = auto(); rawset(t, key, v); return v end
+end })
+stock._G, stock.Import = stock, noop
+stock.Color = setmetatable({}, { __index = function() return {} end })
+stock.TraitData, stock.TraitSetData, stock.LootData = {}, {}, { TrialUpgrade = { PermanentTraits = {} } }
+stock.ToLookup = function(list)
+  local lookup = {}
+  for _, value in ipairs(list) do lookup[value] = true end
+  return lookup
+end
+stock._istool = function() return true end
+stock.GetConfigOptionValue = function() return false end
+for _, script in ipairs({ "UtilityLogic", "EventLogic", "WeaponSets", "WeaponLogic", "TraitLogic", "TraitData",
+    "CombatLogic", "PowersLogic", "RunLogic", "HeroData", "EnemyData", "EnemyData_Brawler", "UpgradeLogic",
+    "ManaLogic", "ShrineLogic", "RoomLogic", "RequirementsLogic", "MetaUpgrades", "Main" }) do
+  assert(loadfile(scripts .. "/" .. script .. ".lua", "t", stock))()
+end
+loading = false
+
+stock.MetaUpgradeData = { EnemyDamageShrineUpgrade = { ChangeValue = 1 } }
+stock.ConfigOptionCache = { DamageMultiplier = 1.0, DamageTakenMultiplier = 1.0 }
+stock.SessionState = { MapLoads = 1, GlobalCooldowns = {}, GlobalCounts = {},
+  PropertyChangeList = { WeaponChanges = {}, ProjectileChanges = {}, EffectChanges = {} } }
+stock.GameState = { DamageDealtByHeroRecord = {}, DamageDealtByEnemiesRecord = {}, CompletedRunsCache = 3,
+  DamageDealtByCharmedEnemiesRecord = {}, WeaponsUnlocked = {}, WeaponsTouched = {}, RunHistory = {} }
+stock.ScreenState = { ActiveObjectives = {} }
+stock.FrameState, stock.ActiveScreens = {}, {}
+stock.WeaponData = { WeaponStaffSwing = { Name = "WeaponStaffSwing" } }
+stock.ProjectileData = { BrawlerPunch = { Name = "BrawlerPunch" } }
+stock.EffectData = {}
+stock.WeaponSetLookups = { HeroSpellWeapons = {} }
+stock.FieldLootData = {}
+stock.RandomChance = function() return false end
+for _, name in ipairs({ "GenericDamagePresentation", "CreateHealthBar", "UpdateHealthBar", "SetAnimation",
+    "BlockedDamageInvulnerablePresentation", "CalculateManaGain", "CancelFishing", "Kill", "Shake", "PlaySound",
+    "CreateAnimation", "InvulnerabilityFramePresentationStart", "InvulnerabilityFramePresentationEnd",
+    "PlayVoiceLines", "HeroDamagePresentation", "draw", "DebugPrint", "MarkObjectiveFailed", "DebugAssert",
+    "UpdateTimers", "ValidateCheckpoint", "SpecialHitPresentation", "DamagePresentation",
+    "PerfectClearObjectiveFailedPresentation", "CheckLastStand", "SetWeaponProperty", "SetProjectileProperty",
+    "SetEffectProperty", "SetThingProperty", "SetUnitProperty", "UpdateWeaponMana", "LoadVoiceBank", "LoadPackages",
+    "EquipWeapon", "BiomeDamagePresentation", "StopSound", "RequestSave", "UpdateHealthUI" }) do
+  stock[name] = noop
+end
+stock.IsScreenOpen = function() return false end
+stock.GetBaseDataValue = function() return 1 end
+stock.GetWeaponDataValue = function() return 0 end
+stock.GetUnitDataValue = noop
+stock.GetResourceAmount = function() return 0 end -- MapStateInit's money UI
+stock.GetIds = function() return {} end
+stock.GetIdsByType = function() return {} end
+stock.IsShownInHUD = function() return true end
+stock.AddLinkedWeapons = function(list) return list end
+stock.TraitElementData = rawget(stock, "TraitElementData") or {}
+stock.TraitRarityData = rawget(stock, "TraitRarityData") or { RarityValues = {} }
+stock.IsCharmed = function() return false end
+stock.SetInvulnerable, stock.SetVulnerable = noop, noop
+
+-- A room: retail MapStateInit / SessionMapStateInit build the world tables.
+stock.MapStateInit()
+stock.SessionMapStateInit()
+local host = stock.CreateNewHero(nil, { WeaponName = stock.HeroData.DefaultWeapon })
+local guest = stock.CreateNewHero(nil, { WeaponName = stock.HeroData.DefaultWeapon })
+host.ObjectId, guest.ObjectId = 40000, 1000002
+for _, hero in ipairs({ host, guest }) do hero.MaxHealth, hero.Health = 30, 30 end
+local room = { Name = "F_Combat01", Encounter = {}, BloodDropCount = 0, BloodDropBonus = 0 }
+local run = { Hero = host, CurrentRoom = room, DamageDealtByHeroRecord = {}, DamageDealtByEnemiesRecord = {},
+  DamageDealtByCharmedEnemiesRecord = {}, TotalDamageTaken = 0, SpellCharge = 0, BlockTimerFlags = {} }
+stock.CurrentRun = run
+stock.ActiveEnemies = {}
+local e = { ObjectId = 81, Name = "Brawler", MaxHealth = 100, Health = 100 }
+stock.ActiveEnemies[81] = e
+
+local config = { seatContext = "off" }
+local env = setmetatable({ config = config, rom = { game = stock, log = { warning = error, info = noop }, data = {
+  h2t_guest_capacity = true, h2t_guest_actor = function(seat)
+    if seat == 2 then return { actor = guest, id = guest.ObjectId, load = 1 } end
+  end,
+} } }, { __index = _G })
+local modules = {}
+function env.import(path)
+  if not modules[path] then modules[path] = assert(loadfile("src/" .. path, "t", env))() end
+  return modules[path]
+end
+local Session = env.import("protocol/session.lua")
+local session = Session.new("serve")
+assert(Session.join(session, "P1") == 1)
+local game = env.import("hack/game.lua").new(session)
+assert(Session.join(session, "P2", 2))
+game.guestInputs = { [2] = { seatId = 2, actor = guest, id = guest.ObjectId, hero = host, room = room, load = 1,
+  slot = session.slots[2], session = session } }
+game:Install()
+local Ctx = modules["hack/seat_context.lua"]
+local Fields = modules["hack/seat_fields.lua"]
+local Hooks = modules["hack/hooks.lua"]
+local s = game:SeatContext()
+
+local passed = 0
+local function eq(a, b, what) if a ~= b then error(("%s: expected %s, got %s"):format(what, tostring(b), tostring(a)), 2) end end
+local function check(name, fn) fn(); passed = passed + 1; print("ok   " .. name) end
+local function console(line)
+  local words = {}
+  for w in line:gmatch("%S+") do words[#words + 1] = w end
+  return game:SeatContextCommand(words)
+end
+local function tick(dt)
+  local now = (stock._worldTime or 0) + dt
+  stock.update(now, now)
+  eq(stock.CurrentRun.Hero, host, "CurrentRun.Hero at rest after update")
+  game:RefreshSeatContext()
+end
+local engineDispatch = stock.dispatch
+local function onHit(args) return select(2, assert(xpcall(stock.Damage, debug.traceback, args.Victim, args))) end
+local function hit(victim, amount)
+  engineDispatch(onHit, { Victim = victim, AttackerTable = e, AttackerId = e.ObjectId, DamageAmount = amount,
+    SourceProjectile = "BrawlerPunch", ImpactAngle = 30 })
+end
+-- The retail function holding recentHeroDamage, under the hook chain.
+local function recent()
+  local fn = Hooks.original(game:Hooks(), stock, "CheckInvulnerabilityFrameTrigger")
+  for i = 1, 60 do
+    local name, value = debug.getupvalue(fn, i)
+    if name == "recentHeroDamage" then return value, fn, i end
+    if not name then break end
+  end
+  error("recentHeroDamage not found")
+end
+-- A seat's values through the console readback.
+local function fieldsRow(seat, ...)
+  local reply = console(("seatctx fields %d %s"):format(seat, table.concat({ ... }, " ")))
+  assert(reply:match("^OK seatctx fields"), reply)
+  return assert(reply:match("seat" .. seat .. " ([^\n]*)"), reply)
+end
+stock.UpdateHeroTraitDictionary()
+Ctx.scoped(Ctx.new(), run, guest, stock.UpdateHeroTraitDictionary)
+local reply = console("seatctx on")
+assert(reply:match("^OK seatctx on"), reply)
+eq(stock.CurrentRun.Hero, host, "rest: seat 1 (lowest live)")
+
+check("the list: every field is unique and its retail write site names it", function()
+  local seen = {}
+  for _, spec in ipairs(Fields.LIST) do
+    local key = spec[1] .. "." .. spec[2]
+    assert(not seen[key], "duplicate " .. key)
+    seen[key] = true
+    local file, line = spec[4]:match("^([%w_]+%.lua):(%d+)$")
+    local n, text = 0, nil
+    for l in io.lines(scripts .. "/" .. file) do
+      n = n + 1
+      if n == tonumber(line) then text = l; break end
+    end
+    assert(text and text:find(spec[2], 1, true), key .. ": " .. spec[4] .. " does not name it: " .. tostring(text))
+    if spec[3] == Fields.TABLE then assert(text:find("{%s*}"), key .. ": init {} but " .. text) end
+    if type(spec[3]) == "number" then
+      assert(text:find("=%s*" .. spec[3] .. "%s*$") or text:find("or " .. spec[3]), key .. ": init " .. spec[3] .. " but " .. text)
+    end
+  end
+  eq(Hooks.depth(game:Hooks(), stock, "CheckInvulnerabilityFrameTrigger"), 1, "the local's retail function: one hook layer")
+  eq(table.concat(Hooks.chain(game:Hooks(), "CheckInvulnerabilityFrameTrigger"), ","), "seatContext", "its chain")
+  local line = Ctx.lines(s)[#Ctx.lines(s)]
+  assert(line:find("seatFields fields=" .. #Fields.LIST, 1, true) and line:find("locals=ok", 1, true), line)
+end)
+
+-- Every field, table-driven: seat 1 writes A, seat 2 starts at retail's
+-- value and writes B, each seat then reads its own.
+local function containerOf(spec)
+  if spec[1] == "CurrentRoom" then return stock.CurrentRun.CurrentRoom end
+  return stock[spec[1]]
+end
+local function get(spec)
+  if spec[1] == "local" then return (recent()) end
+  return containerOf(spec)[spec[2]]
+end
+local function put(spec, value)
+  if spec[1] == "local" then local _, fn, i = recent(); debug.setupvalue(fn, i, value); return end
+  containerOf(spec)[spec[2]] = value
+end
+-- Same value, or two tables with the same keys and the same values (deep).
+local function same(a, b)
+  if type(a) ~= "table" or type(b) ~= "table" then return a == b end
+  for k, v in pairs(a) do if not same(v, b[k]) then return false end end
+  for k in pairs(b) do if a[k] == nil then return false end end
+  return true
+end
+local function startValue(spec)
+  if spec[3] == Fields.TABLE then return {} end
+  if type(spec[3]) == "function" then return spec[3]() end
+  return spec[3]
+end
+local function inScope(hero, f) return Ctx.scoped(s, stock.CurrentRun, hero, f) end
+
+check("each field: seat 1 and seat 2 do not disturb each other", function()
+  local A, B = {}, {}
+  -- Seat 2's own retail room setup (P2) already set some of its values
+  -- (UpdateHeroTraitDictionary: TorchPrimaryCacheDirty): start it at retail's.
+  inScope(guest, function() for _, spec in ipairs(Fields.LIST) do put(spec, startValue(spec)) end end)
+  for i, spec in ipairs(Fields.LIST) do
+    A[i], B[i] = { seat = 1, i = i }, { seat = 2, i = i }
+    put(spec, A[i])
+  end
+  inScope(guest, function()
+    for i, spec in ipairs(Fields.LIST) do
+      assert(same(get(spec), startValue(spec)), spec[2] .. ": seat 2 starts at retail's value, got " .. Fields.show(get(spec)))
+      put(spec, B[i])
+    end
+  end)
+  for i, spec in ipairs(Fields.LIST) do eq(get(spec), A[i], spec[2] .. ": seat 1's value back") end
+  inScope(guest, function()
+    for i, spec in ipairs(Fields.LIST) do eq(get(spec), B[i], spec[2] .. ": seat 2's value kept") end
+    -- nested: seat 1 inside seat 2's scope
+    inScope(host, function()
+      for i, spec in ipairs(Fields.LIST) do eq(get(spec), A[i], spec[2] .. ": seat 1 nested") end
+    end)
+    for i, spec in ipairs(Fields.LIST) do eq(get(spec), B[i], spec[2] .. ": seat 2 after the nested scope") end
+  end)
+  -- Back to retail's values for the rest of the test.
+  for _, spec in ipairs(Fields.LIST) do put(spec, startValue(spec)) end
+  inScope(guest, function() for _, spec in ipairs(Fields.LIST) do put(spec, startValue(spec)) end end)
+end)
+
+check("a task keeps its seat's values across a wait; another seat's task in between sees its own", function()
+  local seen = {}
+  engineDispatch(function()
+    stock.SessionMapState.SprintActive = "guest"
+    stock.wait(0.2)
+    seen[#seen + 1] = "guest:" .. tostring(stock.SessionMapState.SprintActive)
+  end, { Victim = guest })
+  eq(stock.SessionMapState.SprintActive, nil, "rest (seat 1): the guest's sprint is not seat 1's")
+  engineDispatch(function()
+    stock.SessionMapState.SprintActive = "host"
+    stock.wait(0.1)
+    seen[#seen + 1] = "host:" .. tostring(stock.SessionMapState.SprintActive)
+  end, { Victim = host })
+  tick(0.15); tick(0.1)
+  eq(table.concat(seen, " "), "host:host guest:guest", "each task reads its own seat's value after the wait")
+  eq(stock.SessionMapState.SprintActive, "host", "rest: seat 1's")
+  eq(fieldsRow(2, "SprintActive"), "SprintActive=guest", "console readback of seat 2")
+  eq(fieldsRow(1, "SprintActive"), "SprintActive=host", "console readback of seat 1")
+  stock.SessionMapState.SprintActive = nil
+  inScope(guest, function() stock.SessionMapState.SprintActive = nil end)
+end)
+
+check("retail invulnerability frames: two seats hit in the same frame each sum only their own damage", function()
+  local threshold = math.max(30 * host.InvulnerableFrameThreshold, host.InvulnerableFrameMinDamage or 0)
+  eq(threshold, 15, "retail threshold for 30 max HP (HeroData.lua:42-43)")
+  -- Seat 1 10, seat 2 10 in one frame: 10 + 10 would cross 15 if shared.
+  hit(host, 10); hit(guest, 10)
+  eq(host.InvulnerableFlags.Frame, nil, "seat 1: 10 < 15, no frame")
+  eq(guest.InvulnerableFlags.Frame, nil, "seat 2: its own 10 < 15, no frame (shared: 20 >= 15)")
+  eq(("%d/%d"):format(host.Health, guest.Health), "20/20", "both took their 10")
+  eq(fieldsRow(1, "recentHeroDamage") .. " " .. fieldsRow(2, "recentHeroDamage"),
+    "recentHeroDamage=10 recentHeroDamage=10", "each seat's sum")
+  -- Seat 1 again within the window: its own sum crosses the threshold.
+  hit(host, 10)
+  eq(host.InvulnerableFlags.Frame, true, "seat 1: 10 + 10 >= 15, frame")
+  eq(guest.InvulnerableFlags.Frame, nil, "seat 2 still without a frame")
+  eq(fieldsRow(1, "recentHeroDamage") .. " " .. fieldsRow(2, "recentHeroDamage"),
+    "recentHeroDamage=0 recentHeroDamage=10", "seat 1's sum reset by its frame, seat 2's kept")
+  -- After the cumulative window (0.6 s) seat 2's sum falls back to 0 in its own task.
+  tick(0.7)
+  eq(fieldsRow(2, "recentHeroDamage"), "recentHeroDamage=0", "seat 2's window ended in its own context")
+  tick(1.0)
+  eq(host.InvulnerableFlags.Frame, nil, "seat 1's frame ended")
+  local line = Ctx.lines(s)[#Ctx.lines(s)]
+  assert(tonumber(line:match("entry=(%d+)")) >= 3, line)
+  host.Health, guest.Health = 30, 30
+end)
+
+check("control: without the per-seat swap the shared sum gives seat 2 a frame (the bug P4 removes)", function()
+  local switch = Fields.switch
+  Fields.switch = function(F, g, run, to) F.owner, F.set, F.run = to, to, run end
+  hit(host, 10); hit(guest, 10)
+  eq(guest.InvulnerableFlags.Frame, true, "shared: seat 2's 10 crossed 15 with seat 1's 10")
+  tick(2.0)
+  Fields.switch = switch
+  host.Health, guest.Health = 30, 30
+  local _, fn, i = recent()
+  debug.setupvalue(fn, i, 0)
+  game:RefreshSeatContext()
+end)
+
+check("a new room: every seat starts the new MapState / SessionMapState / CurrentRoom at retail's values; run fields carry", function()
+  stock.MapState.WeaponCharge.WeaponStaffSwing = 2
+  stock.CurrentRun.SurfacePenaltyCumulativeDamage = 3
+  inScope(guest, function()
+    stock.MapState.WeaponCharge.WeaponStaffSwing = 1
+    stock.MapState.SprintShields = 4
+    stock.CurrentRun.CurrentRoom.BloodDropCount = 5
+    stock.CurrentRun.SurfacePenaltyCumulativeDamage = 7
+  end)
+  -- Room load: retail rebuilds the world tables (RoomLogic.lua:139/185) and a new room.
+  stock.MapStateInit(); stock.SessionMapStateInit()
+  stock.CurrentRun.CurrentRoom = { Name = "F_Combat02", Encounter = {}, BloodDropCount = 0, BloodDropBonus = 0 }
+  stock.SessionState.MapLoads = 2
+  -- seat 2's unit binds in the new room (its binding follows the load)
+  game.guestInputs[2].load, game.guestInputs[2].room = 2, stock.CurrentRun.CurrentRoom
+  env.rom.data.h2t_guest_actor = function(seat)
+    if seat == 2 then return { actor = guest, id = guest.ObjectId, load = 2 } end
+  end
+  game:RefreshSeatContext()
+  assert(Ctx.lines(s)[3]:find("seats=1:40000,2:1000002 ", 1, true), Ctx.lines(s)[3])
+  eq(next(stock.MapState.WeaponCharge), nil, "seat 1: retail's new WeaponCharge")
+  eq(stock.CurrentRun.SurfacePenaltyCumulativeDamage, 3, "seat 1: run field kept")
+  inScope(guest, function()
+    eq(next(stock.MapState.WeaponCharge), nil, "seat 2: the new room's WeaponCharge, not its old one")
+    eq(stock.MapState.SprintShields, 0, "seat 2: MapStateInit's SprintShields")
+    eq(stock.CurrentRun.CurrentRoom.BloodDropCount, 0, "seat 2: the new room's BloodDropCount")
+    eq(stock.CurrentRun.SurfacePenaltyCumulativeDamage, 7, "seat 2: its run field kept across the room")
+  end)
+  local line = Ctx.lines(s)[#Ctx.lines(s)]
+  assert(tonumber(line:match("reset=(%d+)")) >= 1, line)
+  stock.CurrentRun.SurfacePenaltyCumulativeDamage = nil
+  inScope(guest, function() stock.CurrentRun.SurfacePenaltyCumulativeDamage = nil end)
+end)
+
+check("a CurrentRun.Hero H2T did not set is adopted (new hero table from retail)", function()
+  local before = tonumber(Ctx.lines(s)[#Ctx.lines(s)]:match("adopt=(%d+)"))
+  local other = stock.CreateNewHero(nil, { WeaponName = stock.HeroData.DefaultWeapon })
+  other.ObjectId, other.MaxHealth, other.Health = 40001, 30, 30
+  stock.CurrentRun.Hero = other        -- as a hub load or a checkpoint restore does
+  stock.MapState.LobCharge = "other's"
+  game:RefreshSeatContext()            -- stock hero re-identified, the world adopted as its
+  inScope(guest, function() eq(stock.MapState.LobCharge, nil, "seat 2 does not see the new stock hero's value") end)
+  eq(stock.MapState.LobCharge, "other's", "the new stock hero keeps its value")
+  assert(tonumber(Ctx.lines(s)[#Ctx.lines(s)]:match("adopt=(%d+)")) > before, "adopt counted")
+  stock.MapState.LobCharge = nil
+  stock.CurrentRun.Hero = host
+  game:RefreshSeatContext()
+  eq(stock.CurrentRun.Hero, host, "back")
+end)
+
+check("off: no swap; switching off gives the world back to the stock hero", function()
+  inScope(guest, function() stock.SessionMapState.SpellInProgress = "guest" end)
+  stock.SessionMapState.SpellInProgress = "host"
+  local swaps = tonumber(Ctx.lines(s)[#Ctx.lines(s)]:match("swaps=(%d+)"))
+  inScope(guest, function() eq(stock.SessionMapState.SpellInProgress, "guest", "on: seat 2's") end)
+  eq(console("seatctx off"):match("^OK seatctx off") ~= nil, true, "off")
+  eq(stock.SessionMapState.SpellInProgress, "host", "off: the stock hero's value in the world")
+  local mid = tonumber(Ctx.lines(s)[#Ctx.lines(s)]:match("swaps=(%d+)"))
+  inScope(guest, function() eq(stock.SessionMapState.SpellInProgress, "host", "off: shared as retail") end)
+  hit(guest, 1)
+  eq(tonumber(Ctx.lines(s)[#Ctx.lines(s)]:match("swaps=(%d+)")), mid, "off: no swap")
+  assert(mid >= swaps + 2)
+  assert(console("seatctx on"):match("^OK seatctx on"))
+  inScope(guest, function() eq(stock.SessionMapState.SpellInProgress, "guest", "on again: seat 2's kept value") end)
+  stock.SessionMapState.SpellInProgress = nil
+  inScope(guest, function() stock.SessionMapState.SpellInProgress = nil end)
+  guest.Health = 30
+end)
+
+check("retail surface curse (D061-4): each seat's SurfaceHealthPenalty grows its own cumulative damage", function()
+  local args = { Damage = 1, Interval = 5.0, DamageIncrementPerTick = 1 } -- TraitData.lua:1225-1227
+  -- The trait's SetupFunction runs in each seat's own context (P2 room setup).
+  inScope(host, function() stock.StartSurfaceHealthPenalty(host, args) end)
+  inScope(guest, function() stock.StartSurfaceHealthPenalty(guest, args) end)
+  tick(0.2)  -- first tick of each: cumulative 1, damage 1 + 1
+  eq(("%d/%d"):format(host.Health, guest.Health), "28/28", "first tick: 2 each")
+  tick(5.1)  -- second: cumulative 2, damage 3
+  eq(("%d/%d"):format(host.Health, guest.Health), "25/25", "second tick: 3 each (shared: 4 and 5)")
+  eq(fieldsRow(1, "SurfacePenaltyCumulativeDamage") .. " " .. fieldsRow(2, "SurfacePenaltyCumulativeDamage"),
+    "SurfacePenaltyCumulativeDamage=2 SurfacePenaltyCumulativeDamage=2", "each seat's cumulative")
+  host.IsDead, guest.IsDead = true, true -- ends both loops (MetaUpgrades.lua:52)
+  tick(5.0)
+  host.IsDead, guest.IsDead = nil, nil
+end)
+
+check("hot reload: the hooks stay one layer, the per-seat values stay", function()
+  inScope(guest, function() stock.MapState.LobCharge = "kept" end)
+  for _ = 1, 5 do game:InstallHooks() end
+  eq(Hooks.depth(game:Hooks(), stock, "CheckInvulnerabilityFrameTrigger"), 1, "one layer after reloads")
+  inScope(guest, function() eq(stock.MapState.LobCharge, "kept", "seat 2's value") end)
+  inScope(guest, function() stock.MapState.LobCharge = nil end)
+end)
+
+check("invariants: no leak, no foreign write, no error", function()
+  local line = table.concat(Ctx.lines(s), " ")
+  for _, key in ipairs({ "leak=0", "foreignWrite=0", "openAtRefresh=0", "caught=0", "error=0" }) do
+    assert(line:find(key, 1, true), "expected " .. key .. " in " .. line)
+  end
+  print("  " .. Ctx.lines(s)[#Ctx.lines(s)])
+end)
+
+-- Cost of one swap (informative): every field out of the world and in.
+do
+  local F, n = s.fields, 5000
+  local t0 = os.clock()
+  for _ = 1, n do
+    Fields.switch(F, stock, stock.CurrentRun, guest, function(name) return Hooks.original(game:Hooks(), stock, name) end)
+    stock.CurrentRun.Hero = guest
+    Fields.switch(F, stock, stock.CurrentRun, host, function(name) return Hooks.original(game:Hooks(), stock, name) end)
+    stock.CurrentRun.Hero = host
+  end
+  print(("cost one swap of %d fields: %.1f us"):format(#Fields.LIST, (os.clock() - t0) / (2 * n) * 1e6))
+end
+print(("seat fields: %d passed"):format(passed))
