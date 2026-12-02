@@ -186,7 +186,7 @@ function ST.new(host, seat)
     frames = setmetatable({}, { __mode = "k" }), open = nil, childFns = setmetatable({}, { __mode = "k" }),
     proxies = setmetatable({}, { __mode = "k" }), reals = setmetatable({}, { __mode = "k" }),
     grain = {}, segCount = {}, truncated = {}, segment = nil,
-    stats = { slices = 0, ms = 0, maxMs = 0, actions = 0 }, names = nil,
+    stats = { slices = 0, ms = 0, maxMs = 0, actions = 0, stale = 0, touchMs = {} }, names = nil,
   }
 end
 
@@ -297,6 +297,7 @@ local function touch(T, f, rootName, real, k)
   if snap then return snap, tbl end
   local v = real[k]
   if rootName == "CurrentRun" and k == "Hero" then return nil, tbl end
+  local t0 = os.clock()
   snap = { root = real, key = k, value = v, rootName = rootName }
   if type(v) == "table" then
     local grain = T.grain[tbl]
@@ -318,6 +319,8 @@ local function touch(T, f, rootName, real, k)
   end
   f.touched[tbl] = snap
   f.touchOrder[#f.touchOrder + 1] = tbl
+  local cost = T.stats.touchMs
+  cost[tbl] = (cost[tbl] or 0) + (os.clock() - t0) * 1000
   -- every later slice of the action copies it too: the action may keep a
   -- reference to it across its waits (a local, a table argument)
   local pins = f.a.pins
@@ -499,8 +502,20 @@ local function uninstall(T)
   T.saved = nil
 end
 
+local function dropSlice(T, g)
+  -- a slice left open (never expected): put the real tables back, record nothing, count it
+  local f = T.open
+  T.open = nil
+  T.stats.stale = (T.stats.stale or 0) + 1
+  for _, sw in ipairs(f.swapped or {}) do
+    if rawget(sw[1], "ActiveEffects") == sw[2] then rawset(sw[1], "ActiveEffects", sw[3]) end
+  end
+  uninstall(T)
+end
+
 local function openSlice(T, f)
-  assert(T.open == nil, "serialtrace: a slice is already open")
+  -- test tooling never stops the game thread: a stale slice is dropped and counted
+  if T.open ~= nil then dropSlice(T) end
   f.t0 = os.clock()
   f.touched, f.touchOrder, f.written, f.wrote, f.swapped = {}, {}, {}, false, {}
   T.open = f
@@ -666,7 +681,7 @@ local function beginAction(T, fn, seat, where)
   local a = { id = T.nextId, name = name, seat = seat, segment = seg, where = where, reads = {}, writes = {}, order = {}, partial = {},
     pins = {} }
   local cfg = T.cfg
-  if (cfg.include and not name:match(cfg.include)) or (cfg.exclude and name:match(cfg.exclude)) then
+  if not T.on or (cfg.include and not name:match(cfg.include)) or (cfg.exclude and name:match(cfg.exclude)) then
     a.skip = true
   elseif (T.segCount[seg] or 0) >= cfg.cap then
     a.skip = true
@@ -766,7 +781,8 @@ end
 local function waitHook(T)
   return function(nextFn, ...)
     local f = T.open
-    if not (T.on and f and f.co == coroutine.running()) then return nextFn(...) end
+    -- also while paused: an action that began before the pause still closes its slice here
+    if not (f and f.co == coroutine.running()) then return nextFn(...) end
     closeSlice(T, f)
     local results = table.pack(nextFn(...))
     openSlice(T, f)
@@ -788,7 +804,7 @@ local function resumeHook(T, orig)
       local run = realOf(T, rom.game.CurrentRun)
       local hero = type(run) == "table" and run.Hero or nil
       local seat = s.seatOf and (s.seatOf[hero] or (hero == s.stock and s.stockSeat)) or nil
-      if seat == nil or T.open ~= nil then return fn(...) end
+      if seat == nil or T.open ~= nil or not T.on then return fn(...) end
       local a = beginAction(T, fn, seat, fromDispatch and "task:trigger" or "task:thread")
       a.task = true
       return runAction(T, a, fn, ...)
@@ -806,7 +822,7 @@ end
 local function threadHook(T)
   return function(nextFn, fn, ...)
     local parent = T.open
-    if not (T.on and parent and parent.co == coroutine.running()) or type(fn) ~= "function" then return nextFn(fn, ...) end
+    if not (parent and parent.co == coroutine.running()) or type(fn) ~= "function" then return nextFn(fn, ...) end
     local a = parent.a
     closeSlice(T, parent)
     local child = function(...)
@@ -937,9 +953,14 @@ end
 function ST.statusLine(T)
   local tr = 0
   for _, n in pairs(T.truncated) do tr = tr + n end
-  return ("serialtrace on=%s host=%s run=%s actions=%d pos=%d slices=%d ms=%.1f maxMs=%.2f truncated=%d segment=%s personalFault=%s open=%s"):format(
-    tostring(T.on), T.host, T.run, #T.actions, T.pos, T.stats.slices, T.stats.ms, T.stats.maxMs, tr,
-    tostring(T.segment), tostring(T.personalOrig ~= nil), tostring(T.open ~= nil))
+  local costly = {}
+  for tbl, ms in pairs(T.stats.touchMs or {}) do costly[#costly + 1] = { tbl, ms } end
+  table.sort(costly, function(a, b) return a[2] > b[2] end)
+  local top = {}
+  for i = 1, math.min(3, #costly) do top[i] = ("%s:%.0f"):format(costly[i][1], costly[i][2]) end
+  return ("serialtrace on=%s host=%s run=%s actions=%d pos=%d slices=%d ms=%.1f maxMs=%.2f truncated=%d stale=%d segment=%s personalFault=%s open=%s copyMs=%s"):format(
+    tostring(T.on), T.host, T.run, #T.actions, T.pos, T.stats.slices, T.stats.ms, T.stats.maxMs, tr, T.stats.stale or 0,
+    tostring(T.segment), tostring(T.personalOrig ~= nil), tostring(T.open ~= nil), #top > 0 and table.concat(top, ",") or "none")
 end
 
 -- ---------------------------------------------------------------- console

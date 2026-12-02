@@ -362,6 +362,23 @@ test("a task started at the top level runs in the representative seat's context:
   assert(item(a.writes, "GameState.Flags", "task"), "its write")
 end)
 
+test("pause: an action begun before the pause still closes its slices at its waits (live run 2 stopped the game)", function()
+  local T = game:SerialTrace()
+  local before = #T.actions
+  game:ThreadInSeatContext(1, stock.H2TTestHarvest, realGS.GardenPlots[8])
+  cmd("serialtrace pause")
+  clean()
+  game:InSeatContext(2, stock.H2TTestFlag, "paused") -- not recorded
+  frames(1)
+  clean()
+  cmd("serialtrace resume")
+  eq(#T.actions, before + 1, "only the harvest begun before the pause")
+  eq(T.stats.stale, 0, "no stale slice")
+  game:InSeatContext(2, stock.H2TTestFlag, "resumed")
+  eq(#T.actions, before + 2, "recording again")
+  clean()
+end)
+
 local function dump(name)
   local path = outDir .. "/" .. name
   local reply = cmd("serialtrace dump " .. path)
