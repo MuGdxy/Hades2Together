@@ -199,39 +199,78 @@ function Reset.startNewRun(state, g, inner, ...)
   return run
 end
 
--- Wraps RequestSave, StartNewRun and RandomInit once each; a wrapper calls the
--- newest module (state.module), so a reload changes behaviour without a new wrapper.
-function Reset.install(state, g, getGame)
-  state.module = Reset
-  -- runHook delegates everything to the module. (An earlier revision installed
-  -- state.runWrapper with its logic inside; a reload keeps that one under this
-  -- hook, where it only passes through because runHook clears state.newRun.)
-  if type(g.StartNewRun) == "function" and g.StartNewRun ~= state.runHook then
-    local inner = g.StartNewRun
-    state.runHook = function(...) return state.module.startNewRun(state, g, inner, ...) end
-    g.StartNewRun = state.runHook
-  end
-  if type(g.RequestSave) == "function" and g.RequestSave ~= state.saveWrapper then
-    local original = g.RequestSave
-    state.saveWrapper = function(args, ...)
+-- The retail functions reset hooks, through the authority's hook registry
+-- (src/hack/hooks.lua, owner "test.reset"): one dispatcher layer per name
+-- however often the probe is reloaded. Each hook calls the newest module
+-- (state.module), so a reload changes behaviour without touching the chain.
+--   StartNewRun  the preset writes and the night walk around the stock run start
+--   RequestSave  the retail checkpoint (LeaveRoom's request) is captured first
+--   RandomInit   a pending reset swaps the run in before the stock map load
+Reset.OWNER, Reset.PRIORITY = "test.reset", 5 -- outermost: sees the stock call before any H2T hook
+Reset.HOOKED = { "StartNewRun", "RequestSave", "RandomInit" }
+
+function Reset.hookSpecs(state, g, getGame)
+  return {
+    { "StartNewRun", function(nextFn, ...) return state.module.startNewRun(state, g, nextFn, ...) end, Reset.PRIORITY },
+    { "RequestSave", function(nextFn, args, ...)
       if type(args) == "table" and args.StartNextMap then
         local ok, err = pcall(state.module.capture, state, g, getGame(), args.StartNextMap)
         if not ok then state.error = tostring(err) end
       end
-      return original(args, ...)
-    end
-    g.RequestSave = state.saveWrapper
-  end
-  if type(g.RandomInit) == "function" and g.RandomInit ~= state.randomWrapper then
-    local original = g.RandomInit
-    state.randomWrapper = function(...)
+      return nextFn(args, ...)
+    end, Reset.PRIORITY },
+    { "RandomInit", function(nextFn, ...)
       if state.pending and select("#", ...) == 0 then
         local ok, err = pcall(state.module.apply, state, g, getGame())
         if not ok then state.error = tostring(err) end
       end
-      return original(...)
+      return nextFn(...)
+    end, Reset.PRIORITY },
+  }
+end
+
+-- Wrappers of earlier revisions were plain closures on the globals (state.runHook,
+-- state.saveWrapper, state.randomWrapper; state.runWrapper before them): put the
+-- function they wrapped back, so the registry hooks the retail function itself.
+local function unwrapOld(state, g)
+  for _, pair in ipairs({ { "StartNewRun", "runHook" }, { "StartNewRun", "runWrapper" }, { "RequestSave", "saveWrapper" },
+      { "RandomInit", "randomWrapper" } }) do
+    local name, field = pair[1], pair[2]
+    local wrapper = state[field]
+    if wrapper ~= nil then
+      for _ = 1, 3 do
+        if g[name] ~= wrapper or type(debug) ~= "table" or type(debug.getupvalue) ~= "function" then break end
+        local inner
+        for i = 1, 20 do
+          local upName, value = debug.getupvalue(wrapper, i)
+          if upName == nil then break end
+          if (upName == "inner" or upName == "original") and type(value) == "function" then inner = value end
+        end
+        if not inner then break end
+        g[name] = inner
+      end
+      state[field] = nil
     end
-    g.RandomInit = state.randomWrapper
+  end
+end
+
+-- hooks = { Hooks = <src/hack/hooks.lua>, reg = <the authority's registry> }.
+-- Idempotent: called every server step; sets the hooks once per registry.
+function Reset.install(state, g, getGame, hooks)
+  state.module = Reset
+  assert(type(hooks) == "table" and type(hooks.Hooks) == "table" and type(hooks.reg) == "table",
+    "Reset.install needs the hook registry ({ Hooks, reg })")
+  unwrapOld(state, g)
+  local H, reg = hooks.Hooks, hooks.reg
+  local missing = false
+  for _, name in ipairs(Reset.HOOKED) do
+    if not H.has(reg, name, Reset.OWNER) then missing = true end
+  end
+  if missing or state.hookReg ~= reg then
+    H.sync(reg, g, Reset.OWNER, Reset.hookSpecs(state, g, getGame))
+    state.hookReg = reg
+  else
+    H.ensure(reg, g)
   end
 end
 

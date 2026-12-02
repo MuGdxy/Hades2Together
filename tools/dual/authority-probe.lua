@@ -125,6 +125,8 @@ do
   local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
   local God = import("dual_god.lua")
   local ResetModule = import("dual_reset.lua")
+  local okHooks, Hooks = pcall(import, "hack/hooks.lua")
+  if not okHooks or type(Hooks) ~= "table" then Hooks = nil end
   local okState, StateModule = pcall(import, "dual_state.lua")
   if not okState or type(StateModule) ~= "table" then StateModule = nil end
   local okPersist, Persist = pcall(import, "dual_persist.lua")
@@ -652,7 +654,12 @@ do
       if checkpointStore and not checkpointStore.slots then
         checkpointStore.slots = function() return server.game and server.game.session and server.game.session.slots or {} end
       end
-      pcall(ResetModule.install, d.reset, rom.game, function() return server.game end)
+      -- reset's retail hooks go through the authority's hook registry (src/hack/hooks.lua, owner test.reset).
+      if Hooks and type(server.game.Hooks) == "function" then
+        local okInstall, why = pcall(ResetModule.install, d.reset, rom.game, function() return server.game end,
+          { Hooks = Hooks, reg = server.game:Hooks() })
+        if not okInstall then d.reset.error = tostring(why) end
+      end
       local ok, failure = pcall(readControl, self)
       if not ok then write("dual-enter-status.txt", "failed reason=" .. tostring(failure):gsub("%c", " "):sub(1, 160)) end
       ok, failure = pcall(stateChannel, self)

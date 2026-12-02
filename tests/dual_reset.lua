@@ -1,6 +1,13 @@
 -- tools/dual/reset.lua: dual reset / checkpoint on a fake stock game.
 --   texlua tests/dual_reset.lua
 local Reset = assert(loadfile("tools/dual/reset.lua"))()
+-- The authority's hook registry (src/hack/hooks.lua): one per fake game.
+local Hooks = assert(loadfile("src/hack/hooks.lua"))()
+local registries = setmetatable({}, { __mode = "k" })
+local function hooksFor(g)
+  registries[g] = registries[g] or { Hooks = Hooks, reg = Hooks.new() }
+  return registries[g]
+end
 
 local function eq(actual, expected, label)
   if actual ~= expected then
@@ -66,14 +73,14 @@ local session = {}
 local game = { session = session, roomSync = { phase = "running" }, killAllRequest = { id = 3 }, exitVote = { phase = "voting" } }
 g.StartNewGame("F_Reprieve01")
 local state = Reset.new()
-Reset.install(state, g, function() return game end)
+Reset.install(state, g, function() return game end, hooksFor(g))
 local saveWrapper, randomWrapper = g.RequestSave, g.RandomInit
-Reset.install(state, g, function() return game end)
-eq(g.RequestSave, saveWrapper, "RequestSave wrapped once")
-eq(g.RandomInit, randomWrapper, "RandomInit wrapped once")
+Reset.install(state, g, function() return game end, hooksFor(g))
+eq(g.RequestSave, saveWrapper, "RequestSave hooked once")
+eq(g.RandomInit, randomWrapper, "RandomInit hooked once")
 -- A reload: a new copy of the module on the same state wraps nothing again.
 local Reset2 = assert(loadfile("tools/dual/reset.lua"))()
-Reset2.install(state, g, function() return game end)
+Reset2.install(state, g, function() return game end, hooksFor(g))
 eq(g.RequestSave, saveWrapper, "reload keeps the wrapper")
 eq(state.module, Reset2, "wrappers call the newest copy")
 
@@ -255,16 +262,16 @@ do
   local s = Reset.new()
   s.State = State
   local hgame = { session = {} }
-  Reset.install(s, h, function() return hgame end)
+  Reset.install(s, h, function() return hgame end, hooksFor(h))
   local wrapper = h.StartNewRun
-  Reset.install(s, h, function() return hgame end)
+  Reset.install(s, h, function() return hgame end, hooksFor(h))
   eq(h.StartNewRun, wrapper, "StartNewRun wrapped once")
   -- A reload: the hook calls the newest module, no second hook.
   local ResetReloaded = assert(loadfile("tools/dual/reset.lua"))()
   local calls = 0
   local stockStart = ResetReloaded.startNewRun
   ResetReloaded.startNewRun = function(...) calls = calls + 1; return stockStart(...) end
-  ResetReloaded.install(s, h, function() return hgame end)
+  ResetReloaded.install(s, h, function() return hgame end, hooksFor(h))
   eq(h.StartNewRun, wrapper, "a reload keeps the hook")
 
   -- Hub maps and unknown maps are refused before anything loads.
@@ -311,6 +318,59 @@ do
   eq(r.stage, "ready")
 end
 
+-- The retail hooks go through the hook registry (owner test.reset): after N
+-- hot reloads of the probe and of src (Game:InstallHooks syncs every src owner
+-- and keeps the test package's "test.*" owners, src/hack/seat_context_game.lua
+-- HOOKED_ELSEWHERE) each of the three names is one dispatcher layer over the
+-- retail function, with test.reset once in its chain. Wrappers of the earlier
+-- revision (plain closures on the globals) are taken off first.
+do
+  local h = fakeGame()
+  local stock = { StartNewRun = function() return "stockRun" end, RequestSave = h.RequestSave, RandomInit = h.RandomInit }
+  h.StartNewRun = stock.StartNewRun
+  -- The old revision's wrappers on two names.
+  local s = Reset.new()
+  do
+    local inner = h.StartNewRun
+    s.runHook = function(...) return inner(...) end
+    h.StartNewRun = s.runHook
+    local original = h.RandomInit
+    s.randomWrapper = function(...) return original(...) end
+    h.RandomInit = s.randomWrapper
+  end
+  local hooks = { Hooks = Hooks, reg = Hooks.new() }
+  local keep = setmetatable({ seatContext = true, worldView = true }, { __index = function(_, owner)
+    return type(owner) == "string" and owner:match("^test%.") ~= nil or nil
+  end })
+  local hgame = { session = {} }
+  for i = 1, 6 do
+    local Module = assert(loadfile("tools/dual/reset.lua"))()
+    Module.install(s, h, function() return hgame end, hooks)
+    -- A src hot reload: Game:InstallHooks syncs its own owners (one here) and keeps test.*.
+    Hooks.syncAll(hooks.reg, h, { saveGuard = { { "RequestSave", function(nextFn, ...) return nextFn(...) end } } }, keep)
+    Module.install(s, h, function() return hgame end, hooks) -- every server step
+    eq(s.module, Module, "reload " .. i .. ": the hooks call the newest module")
+  end
+  for _, name in ipairs({ "StartNewRun", "RequestSave", "RandomInit" }) do
+    eq(Hooks.depth(hooks.reg, h, name), 1, name .. " is one layer after 6 reloads")
+    eq(Hooks.original(hooks.reg, h, name), stock[name], name .. " original is the retail function")
+    local owners = Hooks.chain(hooks.reg, name)
+    local n = 0
+    for _, owner in ipairs(owners) do if owner == "test.reset" then n = n + 1 end end
+    eq(n, 1, name .. " has test.reset once (" .. table.concat(owners, ">") .. ")")
+  end
+  eq(table.concat(Hooks.chain(hooks.reg, "RequestSave"), ">"), "test.reset>saveGuard", "test.reset is outermost (priority 5)")
+  eq(s.runHook, nil, "old StartNewRun wrapper taken off"); eq(s.randomWrapper, nil, "old RandomInit wrapper taken off")
+  -- The chain still works: a save request is captured, the retail save runs once.
+  h.StartNewGame("F_Reprieve01")
+  local saves = h.saves
+  h.LeaveRoom("F_Combat01", "GeneratedF")
+  eq(h.saves, saves + 1, "retail RequestSave ran once through the chain")
+  eq(s.entry and s.entry.map, "F_Combat01", "the checkpoint capture saw the request")
+  -- Without a registry install refuses (every retail hook goes through it).
+  assert(not pcall(Reset.install, Reset.new(), h, function() return hgame end), "install without the registry is refused")
+end
+
 -- reset new writes the night's room records (state.Night, tools/dual/night.lua
 -- Night.forNew) right before the stock CreateRoom of the target, so CreateRoom
 -- chooses with them; after a walk the room is made as through its door
@@ -353,7 +413,7 @@ do
   local s = Reset.new()
   s.State, s.Night = State, night
   local hgame = { session = {} }
-  Reset.install(s, h, function() return hgame end)
+  Reset.install(s, h, function() return hgame end, hooksFor(h))
   local r = assert(Reset.request(s, h, hgame, "new", "b1", 10, { map = "H_Boss01" }))
   eq(#calls, 1, "one walk"); eq(calls[1].map, "H_Boss01"); eq(calls[1].room, nil, "before the target room exists")
   eq(calls[1].door, true, "the target is made as through the walk's door")
@@ -397,7 +457,7 @@ do
   local slot2 = { name = "Guest2" }
   local hgame = { session = { slots = { [2] = slot2 } } }
   store.slots = function() return hgame.session.slots end
-  Reset.install(s, h, function() return hgame end)
+  Reset.install(s, h, function() return hgame end, hooksFor(h))
   h.CurrentRun.Hero.Traits = { { Name = "ApolloWeaponBoon" } }
   h.GameState.TextLinesRecord = { ApolloFirstPickUp = true }
   -- Seat 2's hero table of this run (seat_context.lua seatHero, keyed by the roster slot).
@@ -412,7 +472,7 @@ do
   hgame.seatContext = {}
   local s2 = Reset.new()
   s2.store = store
-  Reset.install(s2, h, function() return hgame end)
+  Reset.install(s2, h, function() return hgame end, hooksFor(h))
   h.CurrentRun.Hero.Health = 3
   local r = assert(Reset.request(s2, h, hgame, "disk1", "d1", 50))
   eq(r.fromFile, true)
@@ -433,7 +493,7 @@ do
   assert(select(2, Reset.request(s2, h, hgame, "junk", "d2", 60)):match("unreadable"))
   -- Without a store a save stays in memory.
   local s3 = Reset.new()
-  Reset.install(s3, h, function() return hgame end)
+  Reset.install(s3, h, function() return hgame end, hooksFor(h))
   h.LeaveRoom("F_Combat01", "GeneratedF")
   eq(select(3, Reset.save(s3, h, "mem")), "memory")
   -- A failing write is reported with the save.

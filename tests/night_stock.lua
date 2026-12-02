@@ -109,7 +109,7 @@ end
 local resetState = Reset.new()
 resetState.State, resetState.Night = State, Night
 local game = { session = {} }
-Reset.install(resetState, g, function() return game end)
+Reset.install(resetState, g, function() return game end, (function() local H = assert(loadfile("src/hack/hooks.lua"))(); return { Hooks = H, reg = H.new() } end)())
 local function readPreset(name)
   local f = io.open("tools/milestone/presets/" .. name .. ".lua", "rb")
   if not f then return nil end

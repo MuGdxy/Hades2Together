@@ -17,8 +17,12 @@ local Part = { methods = {} }
 local Game = Part.methods
 
 -- Owners that sync their own hooks (installed on demand): the seat context
--- once it is first on, the snapshot recorders at the first snapshot.
-local HOOKED_ELSEWHERE = { seatContext = true, worldView = true }
+-- once it is first on, the snapshot recorders at the first snapshot, and the
+-- test package's probes (owners "test.<name>", e.g. test.reset in
+-- tools/dual/reset.lua): a hot reload of src must not unhook them.
+local HOOKED_ELSEWHERE = setmetatable({ seatContext = true, worldView = true }, { __index = function(_, owner)
+  return type(owner) == "string" and owner:match("^test%.") ~= nil or nil
+end })
 
 -- The registry of every retail global this authority hooks. It lives on the
 -- instance, so a hot reload rebuilds the same chains (Game:InstallHooks).
