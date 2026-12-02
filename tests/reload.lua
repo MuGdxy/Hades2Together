@@ -65,31 +65,6 @@ local function mockLoader(root)
     assert(name == "socket")
     return mock.observerSocket
   end
-  public.bindObserver = function(socket, port, readActors, maxPlayers)
-    assert(socket == mock.observerSocket and port == 0)
-    mock.observerStarts = (mock.observerStarts or 0) + 1
-    mock.observerCapacity = maxPlayers
-    local function read()
-      mock.observed = readActors()
-      return mock.observed
-    end
-    if mock.observerFactory then
-      mock.liveObserver = assert(mock.observerFactory(socket, port, read, maxPlayers))
-      return mock.liveObserver
-    end
-    return {
-      port = function() return 12345 end,
-      clock = function() return mock.clock end,
-      step = function()
-        read()
-        mock.observerTick = (mock.observerTick or 0) + 1
-        return { snapshot = {
-          tick = mock.observerTick, heroes = mock.observed.heroes,
-          enemies = mock.observed.enemies, room = mock.observed.room,
-        } }
-      end,
-    }
-  end
   local private = setmetatable({ public = public }, { __index = public })
   public.rom = {
     game = game,
@@ -272,7 +247,7 @@ return function(root, test, eq, viewport)
           if predicate() then return end
           socket.sleep(0.005)
         until socket.gettime() > deadline
-        error("network timeout: " .. table.concat(host.warnings, "/") .. " " .. tostring(guest:status()))
+        error("network timeout: " .. table.concat(host.warnings, "/") )
       end
       untilSeen(function()
         local snap = guest.public.getRemoteSnapshot()
@@ -336,7 +311,12 @@ return function(root, test, eq, viewport)
         return snap and snap.room and snap.room.rewards and snap.room.rewards[1].claims[1]
       end
       untilSeen(function() return remoteClaim() and remoteClaim().opportunity == opportunity end)
-      untilSeen(function() return guest:status():find("nameplate seat=2 actor=82 target=777", 1, true) end)
+      local function arrowOn(target)
+        for id, obj in pairs(objects) do
+          if obj.animation == "Arrow_DownHighlight" and obj.parent == target then return id end
+        end
+      end
+      untilSeen(function() return arrowOn(777) ~= nil end)
       local found, arrow = {}
       for id, obj in pairs(objects) do
         if obj.text then found[obj.text] = obj.parent end
@@ -349,12 +329,12 @@ return function(root, test, eq, viewport)
       assert(found[primaryName] and found[primaryName] ~= 40000)
       eq(objects[found[primaryName]].GrannyModel, "Melinoe_Mesh")
       eq(found.Remote, nil)
-      assert(arrow and guest:status():find("target=777 label=none arrow=" .. arrow .. " name=Remote", 1, true))
+      assert(arrow)
       assert(game.session.slots[3].name == "Other")
       -- An old socket may already have bytes pending when the CLI replaces its generation.
       previous = #host.inputs
       host:queue("player remove Remote\nplayer add Remote\n")
-      untilSeen(function() return guest:status():find("connection=retrying", 1, true) end)
+      untilSeen(function() return guest.public.getRemoteSnapshot() == nil end)
       eq(objects[arrow], nil)
       eq(#host.inputs, previous)
       assert(slot.connected and slot.connectionGeneration == 3)
@@ -362,9 +342,7 @@ return function(root, test, eq, viewport)
       claim.grantOptions = { option, special }
       host:queue("player remove Remote\n")
       untilSeen(function() return slot.connectionGeneration == 4 and remoteClaim() and remoteClaim().opportunity end)
-      untilSeen(function()
-        return guest:status():find("nameplate seat=2 actor=82 target=777 label=none arrow=%d+ name=Remote") ~= nil
-      end)
+      untilSeen(function() return arrowOn(777) ~= nil end)
       -- The authority's only menu is the exit vote prompt (D039): nothing without a vote.
       if host.drawMenu then
         host.public.ImGui = { Begin = function() error("host drew a window without a vote") end }
@@ -421,270 +399,6 @@ return function(root, test, eq, viewport)
       listener:close()
     end)
   end
-  test("observer bootstrap preserves its listener and only reads the game", function()
-    local mod = mockLoader(root)
-    mod.observerSocket = {}
-    mod.edits["config.lua"] = "return { observerSnapshots = true, port = 0 }"
-    mod.edits["authority/server.lua"] = "return { observe = bindObserver }"
-    mod.edits["hack/menu.lua"] = [[
-      local function forbidden() error("observer used CLI game controls") end
-      return { new = forbidden, pump = forbidden, publish = forbidden }
-    ]]
-    local game = readSource(root, "hack/game.lua"):gsub("return Game\n", [[
-      local function forbidden() error("observer used a game write method") end
-      Game.BindHero, Game.PushInput, Game.Step = forbidden, forbidden, forbidden
-      local read = Game.ReadActors
-      Game.ReadActors = function(self)
-        local sample = read(self)
-        sample.version = VERSION
-        return sample
-      end
-      return Game
-    ]])
-    mod.edits["hack/game.lua"] = game:gsub("VERSION", '"first"')
-    mod:reload()
-    assert(mod:status():find("snapshot=waiting", 1, true))
-    mod.game.CurrentRun = { CurrentRoom = {
-      Name = "F_Combat01", Encounter = { Name = "FIntroFight", Completed = false },
-    } }
-    mod.game.SessionState = { MapLoads = 1 }
-    mod.game.SessionMapState = { DeferredObstacleInitializationFinished = true }
-    eq(#mod.maps, 1)
-    mod.maps[1]({ name = "F_Combat01" })
-    local firstStatus = mod:poll(0)
-    assert(firstStatus:find("Read-only observer\ntick=1\n", 1, true), firstStatus)
-    assert(firstStatus:find("room=F_Combat01 id=1", 1, true), firstStatus)
-    assert(firstStatus:find("encounter=FIntroFight id=1 completed=false", 1, true), firstStatus)
-    eq(mod.observed.version, "first")
-    eq(mod.observed.room.id, 1)
-    eq(mod.observed.room.encounter.id, 1)
-    eq(mod.observerStarts, 1)
-    eq(#mod.frames, 1)
-    eq(mod.polls, 0)
-    eq(#mod.warnings, 0)
-
-    mod.edits["hack/game.lua"] = game:gsub("VERSION", '"second"')
-    mod:reload()
-    mod:poll(0.01)
-    eq(mod.observed.version, "first")
-    mod:poll(0.06)
-    eq(mod.observed.version, "second")
-    eq(mod.observerTick, 2)
-    eq(mod:status(), firstStatus)
-    eq(mod.observed.room.id, 1)
-    eq(mod.observed.room.encounter.id, 1)
-    eq(mod.observerStarts, 1)
-    eq(#mod.frames, 1)
-    eq(#mod.maps, 1)
-    eq(mod.polls, 0)
-    eq(#mod.warnings, 0)
-    mod.statusError = "fixture status sink failed"
-    eq(mod:poll(0.26), firstStatus)
-    eq(mod.observerTick, 3)
-    eq(#mod.warnings, 0)
-    mod.statusError = nil
-    mod.edits["dev/observer_status.lua"] = "error('invalid optional status edit')"
-    mod:reload()
-    local recovered = mod:poll(0.52)
-    assert(recovered:find("tick=4\n", 1, true), recovered)
-    eq(#mod.warnings, 0)
-    eq(mod.observerStarts, 1)
-
-    mod.edits["dev/observer_status.lua"] = "return 17"
-    mod.edits["hack/game.lua"] = game:gsub("VERSION", '"third"')
-    mod:reload()
-    local afterMalformedReturn = mod:poll(0.78)
-    assert(afterMalformedReturn:find("tick=5\n", 1, true), afterMalformedReturn)
-    eq(mod.observed.version, "third")
-    eq(mod.observerStarts, 1)
-    eq(#mod.frames, 1)
-    eq(#mod.warnings, 0)
-  end)
-
-  test("authority CLI pumps every frame while its game publishes read-only snapshots", function()
-    local mod = mockLoader(root)
-    mod.observerSocket = {}
-    local socketAvailable, socket = pcall(require, "socket")
-    if socketAvailable then
-      mod.observerFactory = import("authority/server.lua").observe
-      mod.observerSocket = setmetatable({ gettime = function() return mod.clock end }, { __index = socket })
-    end
-    local function snapshotTick()
-      return mod.liveObserver and mod.liveObserver.tick or mod.observerTick
-    end
-    mod.edits["config.lua"] = 'return { role = "serve+play", cliSnapshots = true, port = 0, maxPlayers = 5 }'
-    mod.edits["authority/server.lua"] = "return { observe = bindObserver }"
-    mod.edits["dev/observer_status.lua"] = "error('CLI must own status.txt')"
-    mod.game.CurrentRun = {
-      Hero = { ObjectId = 99, Health = 30, MaxHealth = 30 },
-      CurrentRoom = { Name = "F_Combat01" },
-    }
-    mod.game.SessionState = { MapLoads = 1 }
-    mod.game.SessionMapState = { DeferredObstacleInitializationFinished = true }
-    mod.game.GetName = function() return "_PlayerUnit" end
-    mod.game.IsAlive = function() return true end
-    local game = readSource(root, "hack/game.lua"):gsub("return Game\n", [[
-      local step = Game.Step
-      Game.PushInput = function(self, seat, frame)
-        return captureInput(seat, frame)
-      end
-      function Game:Step(dt, tick)
-        self.compatibilityTick = tick
-        return step(self, dt, tick)
-      end
-      local read = Game.ReadActors
-      function Game:ReadActors()
-        captureObservedGame(self)
-        local sample = read(self)
-        sample.inputTick = self.compatibilityTick
-        sample.version = VERSION
-        return sample
-      end
-      return Game
-    ]])
-    mod.edits["hack/game.lua"] = game:gsub("VERSION", '"first"')
-
-    mod:reload()
-    local subscriber
-    if mod.liveObserver then
-      subscriber = assert(import("client/connection.lua").connect(socket, mod.liveObserver:port(), "Player"))
-    end
-    local function receive(tick, hp, expectedError)
-      if not subscriber then
-        return
-      end
-      local rejection
-      for _ = 1, 100 do
-        for _, item in ipairs(assert(subscriber:poll())) do
-          if item.kind == "error" then
-            rejection = item.msg.reason
-          end
-        end
-        if subscriber.tick == tick and rejection == expectedError then
-          eq(subscriber.snapshot.heroes[1].hp, hp)
-          return
-        end
-        socket.sleep(0.005)
-      end
-      error("subscriber did not receive the expected snapshot or error")
-    end
-    mod.maps[1]({ name = "F_Combat01" })
-    mod:setInputs("name 5 Fifth\n5 0.5 0 0.001\n")
-    mod:queue("play\n")
-    local status = mod:poll(0)
-    assert(status:find("control=polling", 1, true), status)
-    assert(status:find("OK play", 1, true), status)
-    assert(not status:find("control=observer", 1, true), status)
-    local instance = assert(mod.observedGame)
-    eq(instance.session.maxPlayers, 5)
-    eq(mod.observerCapacity, 5)
-    eq(mod.observed.inputTick, 1)
-    eq(mod.observed.heroes[1].id, 99)
-    eq(instance.session.slots[1].name, "Player")
-    for id = 2, 4 do eq(instance.session.slots[id], nil) end
-    eq(instance.session.slots[5].name, "Fifth")
-    eq(mod.inputs[1].seat, 5)
-    eq(mod.inputs[1].frame.playerId, 5)
-    eq(mod.inputs[1].frame.moveX, 0.5)
-    receive(1, 30)
-    if subscriber then
-      eq(subscriber.maxPlayers, 5)
-      assert(subscriber:sendInput({ moveX = 1, buttons = 1 }))
-    end
-
-    mod:queue("player add Guest\nplayer add Another\ninput 1 0.5 0 Attack2\n")
-    status = mod:poll(0.01)
-    assert(status:find("OK joined 3 Another", 1, true), status)
-    eq(mod.polls, 2)
-    eq(snapshotTick(), 1)
-    eq(#mod.inputs, 3)
-    eq(mod.inputs[2].seat, 1)
-    eq(mod.inputs[2].frame.tick, 2)
-    eq(mod.inputs[2].frame.moveX, 0.5)
-    eq(mod.inputs[2].frame.buttons, 2)
-    eq(mod.inputs[3].seat, 5)
-    eq(mod.inputs[3].frame.moveX, 0)
-
-    mod.observerFailure = "fixture reader failed"
-    mod:poll(0.06)
-    mod:poll(0.12)
-    eq(mod.polls, 4)
-    eq(snapshotTick(), 1)
-    eq(#mod.warnings, 1)
-    assert(mod.warnings[1]:find("snapshot sync failed: fixture reader failed", 1, true))
-    mod.observerFailure = nil
-
-    mod.edits["hack/game.lua"] = game:gsub("VERSION", '"second"')
-    mod:reload()
-    mod:reload()
-    eq(#mod.frames, 1)
-    eq(#mod.maps, 1)
-    eq(mod.observerStarts, 1)
-    eq(mod.observed.version, "first")
-    mod.game.CurrentRun.Hero.Health = 24
-    status = mod:poll(0.18)
-    eq(mod.observedGame, instance)
-    eq(snapshotTick(), 2)
-    eq(mod.observed.version, "second")
-    eq(mod.observed.inputTick, 5)
-    eq(mod.observed.heroes[1].hp, 24)
-    eq(instance.session.slots[3].name, "Another")
-    assert(status:find("control=polling", 1, true), status)
-    eq(#mod.inputs, 3)
-    receive(2, 24, "observer connection is read-only")
-    mod:setInputs("name 4 Reserved\nname 5 Reserved\n")
-    mod:queue("play\n")
-    status = mod:poll(0.20)
-    assert(status:find("name reserved at another seat", 1, true), status)
-    eq(instance.session.slots[4], nil)
-    mod:setInputs("name 5 Fifth\n5 1 0 0.1\n")
-    mod:queue("player remove Fifth\nplay\n")
-    mod:poll(0.22)
-    eq(instance.session.slots[5].connected, false)
-    eq(#mod.inputs, 3)
-    if subscriber then
-      subscriber:close()
-      mod.liveObserver:close()
-    end
-  end)
-
-  test("observer status formats only the fields supplied by the authoritative snapshot", function()
-    local Status = import("dev/observer_status.lua")
-    local snapshot = {
-      tick = 42, heroes = { { id = 40000, hp = 19.5, maxHp = 30 } },
-      enemies = { { id = 1000001, hp = 0, maxHp = 255, kind = "Brawler" } },
-      room = {
-        id = 2, name = "F_Combat01", leaving = false, exitsUnlocked = true,
-        exits = {
-          { id = 10, readyToUse = false, inUse = false },
-          { id = 20, readyToUse = true, inUse = true, destination = "F_Reprieve01" },
-        },
-      },
-    }
-    local first = Status.format(snapshot)
-    assert(first:find("tick=42\n", 1, true))
-    assert(first:find("encounter=unavailable\n", 1, true))
-    assert(first:find("hero id=40000 hp=19.5/30\n", 1, true))
-    assert(first:find("enemy id=1000001 hp=0/255 kind=Brawler\n", 1, true))
-    snapshot.heroes[1].x, snapshot.heroes[1].y = 21.5, -10
-    local remote = Status.format(snapshot, { connection = "joined", seat = 5, sentSeq = 7 })
-    assert(remote:find("hero id=40000 hp=19.5/30 x=21.5 y=-10\n", 1, true))
-    assert(first:find("door id=10 readyToUse=false inUse=false\n", 1, true))
-    assert(first:find("door id=20 readyToUse=true inUse=true destination=F_Reprieve01\n", 1, true))
-    eq(first:find("reward", 1, true), nil)
-    snapshot.room.rewards = { { id = 3, kind = "PoseidonUpgrade", encounterId = 2, objectId = 2000032 } }
-    local reward = Status.format(snapshot)
-    assert(reward:find("reward id=3 kind=PoseidonUpgrade encounterId=2 objectId=2000032\n", 1, true))
-    snapshot.room.exits = {}
-    assert(Status.format(snapshot):find("doors=none\n", 1, true))
-    snapshot.room = nil
-    local loading = Status.format(snapshot)
-    assert(loading:find("room=unavailable\n", 1, true))
-    assert(loading:match("observerStatus=complete\n$"))
-    eq(loading:find("door ", 1, true), nil)
-    eq(loading:find("reward", 1, true), nil)
-  end)
-
   test("loader reload preserves playback input frames and installs one control poll", function()
     local mod = mockLoader(root)
     mod.game.CurrentRun = { CurrentRoom = { Name = "F_Test" }, Hero = { ObjectId = 99 } }

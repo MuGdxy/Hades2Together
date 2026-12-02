@@ -28,7 +28,7 @@ else
 end
 
 -- Give both the bootstrap hook and the adopted Game the same persistent state.
-if not hubRoomObservation and (config.observerSnapshots or config.role ~= "play") then
+if not hubRoomObservation and config.role ~= "play" then
   hubRoomObservation = {}
 end
 

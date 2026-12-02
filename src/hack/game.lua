@@ -1,6 +1,5 @@
 -- Live game binding for the real hero and the local control queue.
 
-local Engine = import("hack/engine.lua")
 local GuestInput = import("hack/guest_input.lua")
 local GuestSplash = import("hack/guest_splash.lua")
 local SeatScope = import("hack/seat_scope.lua")
@@ -70,12 +69,6 @@ function Game:location(id)
     if type(x) == "number" and type(y) == "number" then
       return x, y
     end
-  end
-end
-
-local function later(name)
-  return function()
-    error("hack.game." .. name .. " is not implemented (phase 1)", 0)
   end
 end
 
@@ -465,31 +458,15 @@ function Game:ReadHeroes(boundIds)
   local primary = appendHero(self, heroes, run.Hero, host and self.hostSeat, host, HubRoom.isMap(game, room.Name))
   if primary and PrimaryDown.active(self, game) then primary.hp, primary.alive = 0, false end
 
-  local native = rom.data
+  -- The guest seats of the authority's session (a play client has none).
+  if not self.session or not Session.isAuthority(self.session) then return heroes end
   local states = GuestInput.states(self)
-  local seats
-  if self.session then
-    seats = GuestInput.seats(self.hostSeat, self.session.slots)
-  elseif native and native.h2t_guest_seats then
-    seats = native.h2t_guest_seats()
-    table.sort(seats)
-  else
-    seats = { 2 } -- The legacy observer DLL can publish a single guest.
-  end
-  for _, seat in ipairs(seats) do
+  for _, seat in ipairs(GuestInput.seats(self.hostSeat, self.session.slots)) do
     local state = states[seat]
-    if self.session and Session.isAuthority(self.session) then
-      if state and state.session == self.session and state.slot == slots[seat] then
-        local unit = self:BoundGuestUnit(seat)
-        if boundIds and unit then boundIds[seat] = unit.ObjectId end
-        appendHero(self, heroes, unit, seat, state.slot)
-      end
-    elseif not state or (state.room == room and state.hero == run.Hero) then
-      local guest = GuestInput.actor(native, seat)
-      if guest and guest.actor and guest.actor.ObjectId == guest.id and game.SessionState
-          and guest.load == game.SessionState.MapLoads then
-        appendHero(self, heroes, guest.actor, seat, slots and slots[seat])
-      end
+    if state and state.session == self.session and state.slot == slots[seat] then
+      local unit = self:BoundGuestUnit(seat)
+      if boundIds and unit then boundIds[seat] = unit.ObjectId end
+      appendHero(self, heroes, unit, seat, state.slot)
     end
   end
   return heroes
@@ -1912,12 +1889,6 @@ function Game:Install()
   onAnyLoad({ function(args)
     self:OnMap(args and args.name)
   end })
-end
-
-for _, name in ipairs(Engine.methods) do
-  if Game[name] == nil then
-    Game[name] = later(name)
-  end
 end
 
 return Game

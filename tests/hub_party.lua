@@ -191,7 +191,6 @@ end
 local socket = require("socket")
 local Server = env.import("authority/server.lua")
 local Client = env.import("client/connection.lua")
-local Status = env.import("dev/observer_status.lua")
 local server = assert(Server.live(socket, 0, authority))
 local clients = {}
 local function pumpUntil(check)
@@ -235,8 +234,7 @@ pumpUntil(function()
   return seesParty()
 end)
 for seat, client in ipairs(clients) do
-  local status = Status.format(client.snapshot, { connection = "joined", seat = client.playerId, sentSeq = client.seq })
-  assert(status:find("room=Hub_Main id=" .. opening.room.id, 1, true))
+  assert(client.snapshot.room.name == "Hub_Main" and client.snapshot.room.id == opening.room.id)
   assert(authority:BindHero(seat) == 89 + seat)
   assert(client:sendInput({ moveX = seat / 4, moveY = -seat / 4 }))
 end

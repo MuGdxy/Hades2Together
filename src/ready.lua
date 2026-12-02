@@ -15,9 +15,6 @@ assert(type(Game.GuestCombatRun) == "function", "hack/game.lua is missing guest 
 
 import("protocol/codec.lua")
 import("protocol/messages.lua")
-import("gameplay/party.lua")
-import("authority/loop.lua")
-import("hack/engine.lua")
 import("net/loopback.lua")
 import("client/input.lua")
 

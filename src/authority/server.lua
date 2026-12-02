@@ -1,4 +1,3 @@
-local Authority = import("authority/loop.lua")
 local Messages = import("protocol/messages.lua")
 local Room = import("protocol/room.lua")
 local Session = import("protocol/session.lua")
@@ -45,25 +44,6 @@ local function listen(socket, port, session, address)
     session = session,
     peers = {},
   }, Server)
-end
-
-function Server.listen(socket, port, engine, options)
-  local authority = Authority.start(engine, options)
-  local server, err = listen(socket, port, Session.new("serve", authority.party.maxPlayers))
-  if server then
-    server.authority = authority
-  end
-  return server, err
-end
-
-function Server.observe(socket, port, readActors, maxPlayers)
-  assert(type(readActors) == "function", "observer requires an actor reader")
-  local server, err = listen(socket, port, Session.new("serve", maxPlayers))
-  if server then
-    server.readActors = readActors
-    server.tick = 0
-  end
-  return server, err
 end
 
 function Server.live(socket, port, game, address)
@@ -128,13 +108,6 @@ function Server:join(peer, message, now)
   local playerId, status = Session.join(self.session, message.name)
   if not playerId then
     return refuse(peer, status, now)
-  end
-  if self.authority and status == "joined" then
-    local ok, err = Authority.addPlayer(self.authority, playerId, { name = message.name })
-    if not ok then
-      Session.drop(self.session, playerId)
-      return refuse(peer, err, now)
-    end
   end
   peer.playerId = playerId
   peer.slot = self.session.slots[playerId]
@@ -255,8 +228,6 @@ function Server:poll()
         refuse(peer, "watch connection is read-only", now)
       elseif not peer.playerId then
         self:join(peer, item.msg, now)
-      elseif self.readActors and not self.game then
-        reject(peer, "observer connection is read-only")
       else
         acceptRequest(self, peer, item.msg, maxPlayers, now)
       end
@@ -283,18 +254,6 @@ function Server:poll()
   end
   self.peers = active
   return true
-end
-
-local function solve(server)
-  local inputs = {}
-  for _, peer in ipairs(server.peers) do
-    for _, input in ipairs(peer.pending) do
-      input.tick = server.authority.tick + 1
-      inputs[#inputs + 1] = input
-    end
-    peer.pending = {}
-  end
-  return Authority.step(server.authority, inputs)
 end
 
 -- Seats that hold the room-entry barrier: connected player connections that
@@ -329,41 +288,34 @@ function Server:step(inputTick)
   if not ok then
     return nil, err
   end
-  if self.game and #self.peers == 0 then
+  if #self.peers == 0 then
     updateRoomSync(self, nil)
     return { commands = {} }
   end
-  local result
-  if self.readActors then
-    if self.game then
-      for _, peer in ipairs(self.peers) do
-        local pending = peer.pending
-        peer.pending = {}
-        for _, request in ipairs(pending) do
-          if not ownsSeat(self, peer) then break end
-          local accepted, reason
-          if request.t == "exitVote" then
-            -- D039: the same authority function as the CLI and the host's door use.
-            local status, why = self.game:ExitVote(peer.playerId, request.op, request.door, "guest")
-            accepted, reason = status ~= nil, status == nil and ("exitVote " .. request.op .. ": " .. tostring(why)) or nil
-          else
-            accepted, reason = self.game:SubmitInput(inputTick or self.tick + 1, peer.playerId, request)
-            if accepted then self:mapInput(peer.playerId, request.seq, peer.conn) end
-          end
-          if not accepted then reject(peer, reason) end
-        end
+  for _, peer in ipairs(self.peers) do
+    local pending = peer.pending
+    peer.pending = {}
+    for _, request in ipairs(pending) do
+      if not ownsSeat(self, peer) then break end
+      local accepted, reason
+      if request.t == "exitVote" then
+        -- D039: the same authority function as the CLI and the host's door use.
+        local status, why = self.game:ExitVote(peer.playerId, request.op, request.door, "guest")
+        accepted, reason = status ~= nil, status == nil and ("exitVote " .. request.op .. ": " .. tostring(why)) or nil
+      else
+        accepted, reason = self.game:SubmitInput(inputTick or self.tick + 1, peer.playerId, request)
+        if accepted then self:mapInput(peer.playerId, request.seq, peer.conn) end
       end
+      if not accepted then reject(peer, reason) end
     end
-    local actors = self.readActors()
-    assert(actors.room == nil or Room.valid(actors.room, Session.capacity(self.session)),
-      "invalid observed room projection")
-    self.tick = self.tick + 1
-    updateRoomSync(self, actors.room and actors.room.id, actors.heroes)
-    result = { snapshot = Messages.snapshot(self.tick, actors.heroes, actors.enemies, actors.room), commands = {} }
-    if self.game then result.view = self:viewFrames(actors) end
-  else
-    result = solve(self)
   end
+  local actors = self.readActors()
+  assert(actors.room == nil or Room.valid(actors.room, Session.capacity(self.session)),
+    "invalid observed room projection")
+  self.tick = self.tick + 1
+  updateRoomSync(self, actors.room and actors.room.id, actors.heroes)
+  local result = { snapshot = Messages.snapshot(self.tick, actors.heroes, actors.enemies, actors.room), commands = {},
+    view = self:viewFrames(actors) }
   for _, peer in ipairs(self.peers) do
     if peer.watch and not peer.stream.closing then
       reply(peer, result.snapshot)

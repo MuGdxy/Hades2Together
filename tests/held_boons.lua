@@ -7,7 +7,7 @@ end
 package.path = "src/?.lua;" .. package.path
 function import(path) return require((path:gsub("%.lua$", ""):gsub("/", "."))) end
 local Session, Game = import("protocol/session.lua"), import("hack/game.lua")
-local Status, Menu = import("dev/observer_status.lua"), import("hack/menu.lua")
+local Menu = import("hack/menu.lua")
 local Client, Messages, Codec = import("client/connection.lua"), import("protocol/messages.lua"), import("protocol/codec.lua")
 local weapon, special = "PoseidonWeaponBoon", "PoseidonSpecialBoon"
 local hero = { ObjectId=40000, Health=20, MaxHealth=30, Traits={} }
@@ -52,22 +52,10 @@ local polling = report:read("*a")
 report:close()
 assert(polling:find("unbound seat=2", 1, true))
 if not arg[1] then os.remove(control.statusPath) end
-local observer = Status.format(client.snapshot)
-local play = Status.format(client.snapshot, { connection="joined", seat=1, sentSeq=0 })
-for _, status in ipairs({ polling, observer, play }) do
+for _, status in ipairs({ polling }) do
   assert(status:find("seat=3 connected=false heldBoons=" .. special .. ":Common:1," .. weapon .. ":Rare:2", 1, true))
   assert(status:find("seat=1 connected=true heldBoons=none", 1, true) and not status:find("claim reward=", 1, true))
 end
 binding.load = 7
 assert(#game:ReadHeroes() == 1) -- old World, recycled numeric ID and a retained run inventory
-local old = Messages.snapshot(2, { { id=900, hp=24, maxHp=30 } }, {})
-assert(client:accept(old))
-local legacy = Status.format(client.snapshot)
-assert(not legacy:find("heldBoons=", 1, true))
-if arg[1] then
-  for name, status in pairs({ observer=observer, play=play, legacy=legacy }) do
-    local file = assert(io.open(arg[1] .. "/" .. name .. ".txt", "wb"))
-    assert(file:write(status)); assert(file:close())
-  end
-end
-print("held-boons: bound offline seat 3 Common x1 / Rare x2; host empty; stale binding excluded; legacy unknown")
+print("held-boons: bound offline seat 3 Common x1 / Rare x2; host empty; stale binding excluded")

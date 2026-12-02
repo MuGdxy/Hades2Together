@@ -126,14 +126,6 @@ MANIFEST: list[Test] = [
         needs=("windows",),
     ),
     lua("read_actors", label="lua/read_actors (repo only)"),
-    lua("observer", needs=("luasocket",)),
-    Test("python/net_smoke", "offline", [["{py}", "tests/net_smoke.py", "--lua", LUA1]], needs=("luasocket",)),
-    Test(
-        "python/net_smoke --stock-room",
-        "offline",
-        [["{py}", "tests/net_smoke.py", "--lua", LUA1, "--stock-room"]],
-        needs=("luasocket",),
-    ),
     # ---- local: installed game Content/Scripts -----------------------------
     lua("read_actors", SCRIPTS, label="lua/read_actors (installed scripts)"),
     lua("present", SCRIPTS, label="lua/present (installed data)"),
@@ -159,10 +151,6 @@ LUA_HELPERS = {
     "tcp": "loaded by run.lua",
     "nameplates": "loaded by run.lua",
     "reload": "loaded by run.lua",
-    "net_smoke": "worker launched by net_smoke.py",
-    "room_smoke": "worker launched by net_smoke.py --stock-room",
-    "net_smoke_support": "helper of net_smoke.lua / room_smoke.lua",
-    "fake": "offline engine double loaded by run.lua, observer.lua, net_smoke.lua and room_smoke.lua",
 }
 
 

@@ -53,13 +53,10 @@ local function deepEqual(a, b)
   return true
 end
 
-local Party = import("gameplay/party.lua")
 local Boon = import("gameplay/boon.lua")
 local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
 local Codec = import("protocol/codec.lua")
-local Engine = import("hack/engine.lua")
-local Fake = dofile(root .. "/tests/fake.lua")
 local Game = import("hack/game.lua").new()
 local Loopback = import("net/loopback.lua")
 local Transport = import("net/transport.lua")
@@ -67,18 +64,6 @@ local Input = import("client/input.lua")
 local Inputs = import("dev/inputs.lua")
 local Console = import("dev/console.lua")
 local Bridge = import("dev/bridge.lua")
-
-test("party holds four and refuses a fifth", function()
-  local party = Party.new()
-  for id = 1, 4 do
-    local ok = Party.add(party, id)
-    eq(ok, true)
-  end
-  local ok, err = Party.add(party, 5)
-  eq(ok, false)
-  eq(err, "party full")
-  eq(Party.aliveCount(party), 4)
-end)
 
 test("session seats stick to a name", function()
   local session = Session.new("serve+play")
@@ -136,17 +121,8 @@ test("loopback delivers an input to the authority side", function()
   eq(#client:drain(), 0)
 end)
 
-test("binding a seat outside the live game does not spawn", function()
-  eq(#Engine.check(Game), 0)
-  eq(#Engine.check(Fake.new()), 0)
+test("a play-side Game binds no seat", function()
   eq(Game:BindHero(2, { name = "Fake1" }), nil)
-  local ok, err = pcall(function()
-    Game:SetCamera({})
-  end)
-  eq(ok, false)
-  if not tostring(err):find("phase 1", 1, true) then
-    error("expected phase 1 refusal, got " .. tostring(err))
-  end
 end)
 
 test("dev console keeps an offline player's seat for their name", function()

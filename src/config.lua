@@ -8,13 +8,9 @@ return {
   playerPort = 27780, -- Shared by play and the live authority. false disables player networking.
   bindAddress = "127.0.0.1", -- Set to the authority's LAN address for remote players.
   serverAddress = "127.0.0.1", -- play connects here.
-  observerSnapshots = false, -- Run only the read-only observer.
-  cliSnapshots = false, -- Publish read-only snapshots alongside the authority CLI.
   allowWatch = false, -- Test only: accept seatless read-only view connections (tools/trace).
   playerName = "Player",
   maxPlayers = 4,
-  hpPerExtraPlayer = 0.75,
-  lootPolicy = "round_robin",
   -- D039: seconds an exit vote waits for every seat before it times out
   -- (authority; a reload applies it to votes started afterwards).
   exitVoteSeconds = 30,

@@ -65,33 +65,8 @@ assert(first.enemies[1].id == 12 and first.enemies[1].kind == "Brawler")
 assert(first.enemies[1].x == 12.5 and first.enemies[1].y == -2 and first.enemies[1].hp == 6)
 assert(first.enemies[2].id == 21 and first.enemies[2].facing == nil)
 assert(first.enemies[1].action == nil and first.enemies[1].phase == nil and first.enemies[1].actionInstance == nil)
--- A reserved guest remains a stock world actor while its connection is down.
+-- An unbound guest seat hero: a boon granted to seat 1 never reaches it.
 local guest = unit(1000002, 24, 30)
-names[guest.ObjectId], alive[guest.ObjectId] = "_PlayerUnit", true
-game.SessionState = { MapLoads = 1 }
-environment.rom.data = { h2t_guest_actor = function() return { id = guest.ObjectId, load = 1, actor = guest } end }
-capture.session.slots[2].connected = false
-local offline = capture:ReadActors()
-assert(offline.heroes[2].id == guest.ObjectId and offline.heroes[2].hp == 24)
-guest.Health = 19
-local oldLocation = game.GetLocation
-game.GetLocation = function(args)
-  if args.Id == guest.ObjectId then return { X = 11, Y = 22 } end
-  return oldLocation(args)
-end
-local later = capture:ReadActors()
-local received = assert(Codec.decode(Codec.encode(Messages.snapshot(2, later.heroes, later.enemies))))
-assert(received.heroes[2].id == guest.ObjectId and received.heroes[2].hp == 19 and received.heroes[2].x == 11)
-hero.Health = nil
-local onlyGuest = capture:ReadActors()
-local dense = assert(Codec.decode(Codec.encode(Messages.snapshot(3, onlyGuest.heroes, onlyGuest.enemies))))
-assert(#dense.heroes == 1 and dense.heroes[1].id == guest.ObjectId)
-hero.Health = 30
-capture.session.slots[2].connected = true
-assert(capture:ReadActors().heroes[2].y == 22)
-game.SessionState.MapLoads = 2
-assert(capture:ReadActors().heroes[2] == nil)
-environment.rom.data, game.SessionState, game.GetLocation = nil, nil, oldLocation
 
 -- Drive the normal Game API over a modeled published owner; the native callback
 -- replay separately exercises the original reader boundary and receipt latch.
@@ -697,7 +672,6 @@ do
     and received.claims[1].playerId == 1 and received.claims[1].choice == data.Name)
   local line = environment.import("dev/bridge.lua").claimLines(capture:RoomRewards())[1]
   assert(line:find("seat=1 state=consumed choice=PoseidonWeaponBoon", 1, true))
-  assert(environment.import("dev/observer_status.lua").format(wire):find(line, 1, true))
   capture.session.slots[2].name = "Guest"
   local path = tmpname()
   local console = environment.import("dev/console.lua").new(capture.session)

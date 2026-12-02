@@ -9,15 +9,11 @@ local active
 local control
 local gameState
 local frameError
-local observerError
-local observer
 local playerServer
 local playerClient
 local playerClock
 local playerError
 local nextPlayerUpdate = 0
-local nextSnapshot = 0
-local nextObserverStatus = 0
 local nextHudUpdate = 0
 local hudError
 -- Guest view (config.guestView on a play client). The gate state outlives a
@@ -32,7 +28,7 @@ local viewError
 local ownError
 
 local function guestView()
-  return config.guestView == true and config.role == "play" and not config.observerSnapshots
+  return config.guestView == true and config.role == "play"
 end
 
 local function candidateRuntime()
@@ -73,7 +69,7 @@ local function candidateRuntime()
   assert(candidate.Game == loaded["hack/game.lua"]
     and candidate.Menu == loaded["hack/menu.lua"]
     and candidate.Session == loaded["protocol/session.lua"], "ready.lua must return Game, Menu and Session")
-  if config.observerSnapshots or config.cliSnapshots or config.playerPort then
+  if config.playerPort then
     assert(type(candidate.Game.ReadActors) == "function", "hack/game.lua is missing ReadActors")
   end
   if config.role == "play" then
@@ -94,7 +90,7 @@ local function candidateRuntime()
   -- The live network objects keep their sockets, seats and state; a reload
   -- swaps their classes for the new copies (rebind below), so a change to
   -- server.lua, play.lua or connection.lua takes effect without a restart.
-  if config.playerPort and not config.observerSnapshots then
+  if config.playerPort then
     if config.role == "play" then
       candidate.Play = env.import("client/play.lua")
       candidate.Client = env.import("client/connection.lua")
@@ -105,14 +101,6 @@ local function candidateRuntime()
       candidate.Server = env.import("authority/server.lua")
       assert(type(candidate.Server.live) == "function" and type(candidate.Server.step) == "function",
         "authority/server.lua is missing live or step")
-    end
-  end
-  if config.observerSnapshots or config.role == "play" then
-    local ok, status = pcall(envyImport, "dev/observer_status.lua", env)
-    if ok and type(status) == "table" and type(status.publish) == "function" then
-      candidate.ObserverStatus = status
-    elseif active then
-      candidate.ObserverStatus = active.ObserverStatus
     end
   end
   return candidate
@@ -129,7 +117,7 @@ end
 
 local function updateHud(now, hostSnapshot)
   local g = rom.game
-  if config.observerSnapshots or type(g.CreateTextBox) ~= "function" then return end
+  if type(g.CreateTextBox) ~= "function" then return end
   if now < nextHudUpdate then return end
   nextHudUpdate = now + 0.05
   local state = gameState.nameplates or {}
@@ -152,41 +140,12 @@ local function updateHud(now, hostSnapshot)
   end
 end
 
-local function publishObserverStatus(snapshot, player)
-  -- Status is optional. Send the network snapshot first and tolerate a missing
-  -- control directory or a file that another process is reading.
-  if active.ObserverStatus then
-    pcall(active.ObserverStatus.publish, snapshot, player)
-  end
-end
-
-local function stepObserver()
-  local now = observer.clock()
-  if now < nextSnapshot then
-    return
-  end
-  nextSnapshot = now + 0.05
-  local result, failure = observer:step()
-  assert(result, failure)
-  if not control and now >= nextObserverStatus then
-    nextObserverStatus = now + 0.25
-    publishObserverStatus(result.snapshot)
-  end
-end
-
 local function frame()
   if control then
     local ok, err = pcall(active.Menu.pump, control, gameState)
     if not ok and not frameError then
       frameError = true
       rom.log.warning("[Hades2Together] control sync failed: " .. tostring(err))
-    end
-  end
-  if observer then
-    local ok, err = pcall(stepObserver)
-    if not ok and not observerError then
-      observerError = true
-      rom.log.warning("[Hades2Together] snapshot sync failed: " .. tostring(err))
     end
   end
   local now = playerClock and playerClock() or os.clock()
@@ -260,10 +219,6 @@ local function frame()
         playerClient.view, g, active.Gate, gateState, extra)
     end
   end
-  if playerClient and now >= nextObserverStatus then
-    nextObserverStatus = now + 0.25
-    publishObserverStatus(playerClient.snapshot, playerClient)
-  end
 end
 
 local function prepare()
@@ -272,7 +227,7 @@ local function prepare()
     return candidate
   end
 
-  if config.observerSnapshots or config.role == "play" then
+  if config.role == "play" then
     return candidate, nil, candidate.Game.new()
   end
   local session = candidate.Session.new(config.role, config.maxPlayers)
@@ -308,15 +263,6 @@ local function startPlayers()
     rom.log.info("[Hades2Together] player listener " .. (config.bindAddress or "127.0.0.1") .. ":" .. playerServer:port())
   end
   playerClock = socket.gettime
-end
-
-local function startObserver()
-  local Server = envyImport("authority/server.lua")
-  local maxPlayers = control and active.Session.capacity(gameState.session) or config.maxPlayers
-  observer = assert(Server.observe(require("socket"), config.port, function()
-    return gameState:ReadActors()
-  end, maxPlayers))
-  rom.log.info("[Hades2Together] observing on 127.0.0.1:" .. observer:port())
 end
 
 -- Restores the stock functions of the previous gate module, then (guest view
@@ -375,7 +321,7 @@ function Reload.load()
     end
     active = candidate
     publishReload(rebound)
-    frameError, observerError = nil, nil
+    frameError = nil
   else
     rom.log.warning("[Hades2Together] Lua load failed: " .. tostring(candidate))
   end
@@ -383,7 +329,7 @@ function Reload.load()
   if active then
     -- The loader cleared these even when the candidate could not load.
     rom.gui.add_always_draw_imgui(frame)
-    if active.ExitPrompt and not config.observerSnapshots then
+    if active.ExitPrompt then
       rom.gui.add_imgui(function()
         -- D039 prompt buttons: the same Client:exitVote as the CLI and the door use.
         if playerClient and playerClient.view and active.ExitPrompt then
@@ -391,7 +337,7 @@ function Reload.load()
         end
       end)
     end
-    if control and not config.observerSnapshots then
+    if control then
       -- D039 prompt buttons of the authority window: Game:ExitVote, as the CLI.
       rom.gui.add_imgui(function()
         if gameState and gameState.DrawExitPrompt then gameState:DrawExitPrompt(ImGui) end
@@ -399,7 +345,7 @@ function Reload.load()
     end
   end
   if newGame then
-    if config.observerSnapshots or control then gameState:Install() end
+    if control then gameState:Install() end
     if gateState then
       -- Wrap each stock target as soon as its script defines it, so StartRoom
       -- is replaced before OnAnyLoad first calls it.
@@ -407,20 +353,11 @@ function Reload.load()
         if gateState.installed and active.Gate then active.Gate.install(gateState, rom.game, path) end
       end)
     end
-    if config.playerPort and not config.observerSnapshots then
+    if config.playerPort then
       local started, err = pcall(startPlayers)
       if not started then rom.log.warning("[Hades2Together] player network startup failed: " .. tostring(err)) end
     end
-    if config.observerSnapshots or (config.cliSnapshots and control) then
-      local started, err = pcall(startObserver)
-      if not started then
-        rom.log.warning("[Hades2Together] observer startup failed: " .. tostring(err))
-      end
-    end
-    if not control then
-      if config.observerSnapshots then publishObserverStatus() end
-      return
-    end
+    if not control then return end
     active.Menu.publish(control, gameState, "waiting for first game update")
     print("[Hades2Together] status " .. control.statusPath)
     rom.log.info(string.format(
