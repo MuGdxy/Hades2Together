@@ -58,8 +58,14 @@ function Game:HubTalk(seat, msg, now)
     s.refused = s.refused + 1
     return nil, msg.lines .. " is not main story"
   end
-  if s.current and s.current.state ~= "done" and s.current.state ~= "failed" then return "open" end
   local g = rom.game
+  local loads = g.SessionState and g.SessionState.MapLoads
+  -- A sync point of an earlier map load is over (live run 38: one left
+  -- playing by an aborted run was joined after a reset).
+  if s.current and s.current.load ~= nil and s.current.load ~= loads and s.current.state ~= "done" then
+    s.current.state, s.current.why = "failed", "map reloaded"
+  end
+  if s.current and s.current.state ~= "done" and s.current.state ~= "failed" then return "open" end
   local npc = findNpc(g, msg.npc)
   if not npc then
     s.refused = s.refused + 1
@@ -90,12 +96,19 @@ function Game:HubTalkStep(now)
   local s = self:HubTalkState()
   local d = s.current
   if not d then return end
+  -- A sync point belongs to the map load it was opened in (live runs 31, 38:
+  -- one left open by an aborted run was joined after a reset).
+  do
+    local g = rom.game
+    if d.state ~= "done" and d.state ~= "failed" and d.load ~= nil and g.SessionState and g.SessionState.MapLoads ~= d.load then
+      d.state, d.why = "failed", "map reloaded"
+      local st = self:HubLocalState()
+      if d.merge and st.mergesOpen then st.mergesOpen[d.merge] = nil end
+      return
+    end
+  end
   if d.state == "gathering" then
     if not (self.session and Session.online(self.session, d.initiator)) then d.state, d.why = "failed", "initiator offline"; return end
-    -- A gathering belongs to the map load it was opened in (live run 31: one
-    -- left open by an aborted test was joined after a reset).
-    local g = rom.game
-    if d.load ~= nil and g.SessionState and g.SessionState.MapLoads ~= d.load then d.state, d.why = "failed", "map reloaded"; return end
     local all = true
     d.reasons = {}
     for _, seat in ipairs(self:OnlineSeats()) do
