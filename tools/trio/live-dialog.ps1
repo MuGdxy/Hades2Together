@@ -360,7 +360,7 @@ try {
         WaitView 'guest1' 1; WaitView 'guest2' 1
         $s1 = GuestView $phase 'guest1' $before['guest1'] $true 'own' 1 1
         $s2 = GuestView $phase 'guest2' $before['guest2'] $true 'shared' 1 1
-        Check $phase 'both windows played the line''s voice' ([int](Field $s1.voice 'voices') -ge 1 -and [int](Field $s2.voice 'voices') -ge 1) "$($s1.voice) | $($s2.voice)"
+        Check $phase 'both windows asked the stock to play the line''s voice (PlaySpeechCue)' ([int](Field $s1.voice 'calls') -ge 1 -and [int](Field $s2.voice 'calls') -ge 1) "$($s1.voice) | $($s2.voice)"
         $r2 = Trio @('talk', '2', 'advance') -MayFail
         Check $phase 'seat 2 cannot advance it' ($r2.code -ne 0 -and $r2.text -cmatch 'has.no.dialogue.line') (($r2.text -replace '\s+', ' ').Substring(0, [Math]::Min(200, $r2.text.Length)))
         for ($i = 0; $i -lt 6; $i++) {
@@ -384,7 +384,9 @@ try {
         $null = Trio @('teleport', '1', 'near', $prep.id, '100')
         StartRecord $phase
         $use = Trio @('talk', '2', 'use', $prep.id)
-        Check $phase 'a main story dialogue gathers' ($use.header -cmatch 'status=npc NPC_Nemesis_01 gathering') "$($use.header)"
+        # Seat 1 already stands at the NPC: the gathering is ready within the use (started) or a moment later.
+        $gr = TalkLine 'talkGather'
+        Check $phase 'a main story dialogue gathers (ready at once: every seat near)' ($use.header -cmatch 'status=npc NPC_Nemesis_01 (gathering|started)' -and (Field $gr 'result') -cin 'ready', 'none') "$($use.header) | $gr"
         $null = Trio @('wait', 'talkseat', '2', 'advance', '--timeout', '15')
         $null = Trio @('talk', '2', 'advance')
         $null = Trio @('wait', 'talkseat', '2', 'choice', '--timeout', '15')

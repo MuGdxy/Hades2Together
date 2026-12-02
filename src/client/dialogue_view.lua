@@ -187,6 +187,10 @@ local function voice(state, g, dlg, seat, now, talk)
   local cue = dlg.key and ("/VO/" .. dlg.key) or nil
   if cue and type(g.PlaySpeechCue) == "function" then
     local ok, id = pcall(g.PlaySpeechCue, cue, nil, nil, "Interrupt", false)
+    -- voiceCalls: the stock asked to play it; voices: the engine gave a speech id
+    -- (0 without sound, e.g. a muted test instance).
+    state.voiceCalls = (state.voiceCalls or 0) + 1
+    state.lastVoice = ok and tostring(id) or "error"
     state.speechId = ok and type(id) == "number" and id > 0 and id or nil
     state.voices = (state.voices or 0) + (state.speechId and 1 or 0)
   end
@@ -350,8 +354,9 @@ function DialogueView.lines(state, g, lines)
     state and state.created or 0, state and state.destroyed or 0, state and state.errors or 0,
     state and state.error and state.error:gsub("%s", "_"):sub(1, 120) or "none")
   local auto = state and state.autoReported
-  lines[#lines + 1] = ("talkViewVoice auto=%s reporter=%s voices=%d speech=%s autoReports=%d takeovers=%d lastAuto=%s"):format(
-    tostring(dlg and dlg.au == true), tostring(dlg and dlg.ad or "none"), state and state.voices or 0,
+  lines[#lines + 1] = ("talkViewVoice auto=%s reporter=%s calls=%d lastId=%s voices=%d speech=%s autoReports=%d takeovers=%d lastAuto=%s"):format(
+    tostring(dlg and dlg.au == true), tostring(dlg and dlg.ad or "none"), state and state.voiceCalls or 0,
+    tostring(state and state.lastVoice or "none"), state and state.voices or 0,
     tostring(state and state.speechId or "none"), state and state.autoReports or 0, state and state.takeovers or 0,
     auto and ("n%d:sent=%s:voice=%s"):format(auto.n, tostring(auto.sent), tostring(auto.voice)) or "none")
   local gs = state and state.gather
