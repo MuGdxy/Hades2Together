@@ -12,12 +12,13 @@
 #   F2  pre: F1 post with HP written back to 30/30 (sums 0)
 #       action: trio hurt 1 10 2 10 1 10
 #       post: seat 1's own 10+10 crosses 15 -> frame on its second hit; seat 2 none.
-#   S   pre: both seats hold SurfacePenalty (trio trait add, stock AddTraitToHero in the
-#       seat's context), god off, 30/30, cumulative unset
-#       action: enter F_Reprieve01 (retail per-room trait setup starts each seat's
-#       SurfaceHealthPenalty in its own context)
-#       post: after two ticks each seat's CurrentRun.SurfacePenaltyCumulativeDamage = 2 and
-#             HP 30-2-3 = 25 (shared: the seats would read 1,3 / 2,4 and lose 6 / 8).
+#   S   pre: god lock; both seats hold SurfacePenalty (trio trait add: stock AddTraitToHero
+#       runs the trait setup in the seat's context, its SurfaceHealthPenalty starts and
+#       ticks once), both cumulative equal (k), HP 30/30
+#       action: god all off
+#       post: two more ticks: both seats' cumulative equal and stepping by 1, each seat's
+#             HP loss = sum of (1 + cumulative) over its ticks after the action (shared:
+#             the value would step by 2 per round and the seats would lose different HP).
 param([string]$Out = "$env:TEMP\h2t-p4-live", [string]$Label = 'p4')
 $ErrorActionPreference = 'Stop'
 $Repo = (Resolve-Path "$PSScriptRoot\..\..").Path
@@ -141,23 +142,41 @@ try {
     $null = WaitField 'recentHeroDamage' { param($v) $v[2] -eq '0' } 5 'F2 window'
 
     # ---- S: the surface curse per seat (D061-4) ---------------------------------------
-    Note "`n## S surface curse`npre: god lock, both seats add SurfacePenalty, hp max, god off; action: enter F_Reprieve01"
+    # stock AddTraitToHero runs the trait's setup in the seat's context, so each
+    # seat's SurfaceHealthPenalty starts at its trait add (first tick at once).
+    Note "`n## S surface curse`npre: god lock, both seats add SurfacePenalty (each seat's curse starts), hp max; action: god all off"
     $null = Trio @('god', 'all', 'lock')
     $null = Trio @('trait', '1', 'add', 'SurfacePenalty')
     $null = Trio @('trait', '2', 'add', 'SurfacePenalty')
-    $c0 = SeatField 'SurfacePenaltyCumulativeDamage'
-    Note "S pre: cumulative 1:$($c0[1]) 2:$($c0[2])"
+    $c0 = WaitField 'SurfacePenaltyCumulativeDamage' { param($v) (Num $v[1]) -ge 1 -and (Num $v[2]) -ge 1 } 10 'S pre'
+    Note "S pre: cumulative 1:$($c0[1]) 2:$($c0[2]) (a shared value would read 1 and 2 after the two first ticks)"
+    if ($c0[1] -cne $c0[2]) { Fail "S pre: the seats' cumulative differ ($($c0[1])/$($c0[2]))" }
     $null = Trio @('hp', '1', 'max')
     $null = Trio @('hp', '2', 'max')
+    $before = SeatField 'SurfacePenaltyCumulativeDamage'
     $null = Trio @('god', 'all', 'off')
-    $null = Trio @('enter', 'F_Reprieve01')
-    $null = Trio @('wait', 'barrier=running', '--timeout', '60')
-    # Retail ticks every 5 s (TraitData.lua:1226): two ticks within 15 s.
-    $c = WaitField 'SurfacePenaltyCumulativeDamage' { param($v) (Num $v[1]) -ge 2 -and (Num $v[2]) -ge 2 } 20 'S'
-    $hp1, $hp2 = (Hp 1), (Hp 2)
-    Note "S result: cumulative 1:$($c[1]) 2:$($c[2]) hp $hp1/$hp2"
-    if ((Num $c[1]) -ne 2 -or (Num $c[2]) -ne 2) { Fail "S: cumulative 1:$($c[1]) 2:$($c[2]), expected 2 each" }
-    if ($hp1 -ne 25 -or $hp2 -ne 25) { Fail "S: hp $hp1/$hp2, expected 25/25 (2 + 3 each)" }
+    $after = SeatField 'SurfacePenaltyCumulativeDamage'
+    $kb, $ka = (Num $before[1]), (Num $after[1])
+    Note "S action (god off): cumulative before 1:$($before[1]) 2:$($before[2]), after 1:$($after[1]) 2:$($after[2])"
+    if ($before[1] -cne $before[2] -or $after[1] -cne $after[2]) { Fail "S: the seats' cumulative differ around the action" }
+    # Two more ticks after the action, every 5 s (TraitData.lua:1226): each +1, damage 1 + cumulative.
+    $target = $ka + 2
+    $null = WaitField 'SurfacePenaltyCumulativeDamage' { param($v) (Num $v[1]) -ge $target -and (Num $v[2]) -ge $target } 20 'S'
+    # HP with the cumulative read on both sides of it (a tick between the reads: read again).
+    for ($try = 0; $try -lt 5; $try++) {
+        Start-Sleep -Milliseconds 300
+        $x = SeatField 'SurfacePenaltyCumulativeDamage'; $hp1, $hp2 = (Hp 1), (Hp 2); $y = SeatField 'SurfacePenaltyCumulativeDamage'
+        if ($x[1] -ceq $y[1] -and $x[2] -ceq $y[2]) { break }
+    }
+    $cf = Num $x[1]
+    # Damage taken after the action: ticks k+1..cf; a tick between the two action reads
+    # (before/after differ) may or may not have hit: either loss is accepted.
+    function Loss([double]$From, [double]$To) { $sum = 0; for ($c = $From + 1; $c -le $To; $c++) { $sum += 1 + $c }; return $sum }
+    $expect = @(30 - (Loss $ka $cf), 30 - (Loss $kb $cf)) | Select-Object -Unique
+    Note "S result: cumulative 1:$($x[1]) 2:$($x[2]) hp $hp1/$hp2 (expected hp $($expect -join ' or '); a shared value would step by 2 and differ between the seats)"
+    if ($x[1] -cne $x[2]) { Fail "S: cumulative 1:$($x[1]) 2:$($x[2]) differ" }
+    if ($cf -lt $target) { Fail "S: cumulative $cf, expected at least $target" }
+    if ($expect -notcontains $hp1 -or $expect -notcontains $hp2) { Fail "S: hp $hp1/$hp2, expected $($expect -join ' or ') each" }
     CheckGuests 'S post' @{ 1 = $hp1; 2 = $hp2 }
     $null = Trio @('god', 'all', 'lock')
     $null = Trio @('trait', '1', 'remove', 'SurfacePenalty')
