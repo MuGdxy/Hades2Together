@@ -141,7 +141,8 @@ $Choice = 'NemesisBecomingCloserGetFreeItem01'
 function PrepareChoice([string]$Phase) {
     $null = Trio @('reset', 'new', 'F_Story01')
     $null = Trio @('state', 'set', 'GameState.TextLinesChoiceRecord.NemesisPostCombatBecomingCloser01=Choice_NemesisAccept')
-    $null = Trio @('npc', 'spawn', 'NPC_Nemesis_01', '2')
+    # The choice line is in the stock NemesisRandomEvent variant (EncounterData_Story.lua:1972).
+    $null = Trio @('npc', 'spawn', 'NPC_Nemesis_01', '2', 'NemesisRandomEvent')
     $null = Trio @('npc', 'queue', 'NPC_Nemesis_01', $Choice)
     $before = @($guests | ForEach-Object { Sample $_ })
     $pick0 = Pickups

@@ -995,9 +995,9 @@ function Invoke-TrioAction([string[]]$Words) {
             $name = '\A[A-Za-z0-9_]{1,64}\z'
             $ok = ($Words.Count -eq 2 -and $Words[1] -ceq 'list') -or
                 ($Words.Count -eq 4 -and $Words[1] -ceq 'queue' -and $Words[2] -cmatch $name -and $Words[3] -cmatch $name) -or
-                ($Words.Count -in 3, 4 -and $Words[1] -ceq 'spawn' -and $Words[2] -cmatch $name -and ($Words.Count -eq 3 -or $Words[3] -cin '1', '2')) -or
+                ($Words.Count -in 3, 4, 5 -and $Words[1] -ceq 'spawn' -and $Words[2] -cmatch $name -and ($Words.Count -eq 3 -or $Words[3] -cin '1', '2') -and ($Words.Count -lt 5 -or $Words[4] -cmatch $name)) -or
                 ($Words.Count -eq 4 -and $Words[1] -ceq 'bring' -and $Words[2] -cin '1', '2' -and $Words[3] -cmatch $name)
-            if (!$ok) { throw 'Use trio npc queue <NPC> <TextLines> | spawn <NPC> [seat] | bring <1|2> <NPC> | list.' }
+            if (!$ok) { throw 'Use trio npc queue <NPC> <TextLines> | spawn <NPC> [seat] [variant] | bring <1|2> <NPC> | list.' }
             $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
             if (!$reply.ok) { throw "trio npc: $($reply.header)" }
             return $reply
@@ -1164,7 +1164,7 @@ function Invoke-TrioAction([string[]]$Words) {
         default {
             return [ordered]@{ usage = 'trio run --owner <task> --expect <duration> [--wait s] [--reset safe|<cp>] --cmd "<command>" | status | attach | lock | lock extend --owner <task> --by <duration> | release --owner <task> | fingerprint | isolation | parity [out.md] | tile ' +
                 '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | reset [safe|<cp>] | reset new <map> [--preset <p>] [--set <path=value>]... | checkpoint save|forget|delete <name> | checkpoint list | state get|set|apply|dump ... | boss status|hp|phase|kill|spawns ... | screen status|close runclear | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2|Attack3|Rush|Use|Shout...] [aim <deg>] | input <1|2> script <x>,<y>,<A+B|0>,<s>[,<aim>]... | weapon <1|2> <Weapon> | trait <1|2> add <Trait> [Rarity] | trait <1|2> remove <Trait> ' +
-                '| god <1|2|all> on|off|lock | hurt <1|2> <n> | strike <1|2> <n> [special] | loot <LootName>|none | met <LootName> | talk <1|2> use [npc]|advance|choose <k>|vote <k> | talk status | npc queue <NPC> <TextLines>|spawn <NPC> [seat]|bring <1|2> <NPC>|list | godkeep on|off | hp <1|2> <n|max> | seatctx on|off|status|clear|integrity [seat] | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | net <1|2> [drop|pause <s>] | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
+                '| god <1|2|all> on|off|lock | hurt <1|2> <n> | strike <1|2> <n> [special] | loot <LootName>|none | met <LootName> | talk <1|2> use [npc]|advance|choose <k>|vote <k> | talk status | npc queue <NPC> <TextLines>|spawn <NPC> [seat] [variant]|bring <1|2> <NPC>|list | godkeep on|off | hp <1|2> <n|max> | seatctx on|off|status|clear|integrity [seat] | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | net <1|2> [drop|pause <s>] | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
         }
     }
 }

@@ -67,7 +67,7 @@
 ## CLI
 
 ```powershell
-.\tools\h2t.ps1 trio npc spawn NPC_Nemesis_01 2          # 前态（测试包）：原版 SpawnUnit+SetupUnit，放在席 2 英雄旁
+.\tools\h2t.ps1 trio npc spawn NPC_Nemesis_01 2 NemesisRandomEvent   # 前态（测试包）：原版 SpawnUnit+SetupUnit，放在席 2 英雄旁；可选变体 = 原版 OverwriteSelf(NPCVariantData[变体])
 .\tools\h2t.ps1 trio npc queue NPC_Arachne_01 ArachneFirstMeeting   # 前态：原版 IsTextLineEligible 通过才 SetNextInteractLines
 .\tools\h2t.ps1 trio npc bring 2 NPC_Arachne_01          # 前态：席 2 英雄传到 NPC 旁
 .\tools\h2t.ps1 trio npc list

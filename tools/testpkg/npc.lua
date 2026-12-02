@@ -9,11 +9,14 @@
 --       SetAvailableUseText (3640): the NPC's next conversation is this one,
 --       so a higher-priority line is excluded. An ineligible line is refused
 --       with the stock first failed requirement.
---   npc spawn <NPC> [seat]
+--   npc spawn <NPC> [seat] [variant]
 --       the stock way a script brings an NPC into a room (ShrineLogic.lua:755
 --       SpawnErisForCurse): its package (LoadPackages, Content/Packages/<Name>),
---       DeepCopyTable(EnemyData[NPC]), SpawnUnit next to the seat's hero (seat
---       1 by default), SetupUnit.
+--       DeepCopyTable(EnemyData[NPC]), the stock OverwriteSelf with
+--       NPCVariantData[variant] if given (the encounters' NPCVariantData, e.g.
+--       NemesisRandomEvent, EncounterData_Story.lua:1972, which holds that
+--       variant's InteractTextLineSets), SpawnUnit next to the seat's hero
+--       (seat 1 by default), SetupUnit.
 --   npc bring <seat> <NPC>
 --       the stock Teleport of the seat's hero next to the NPC (within the
 --       stock use reach), so the seat's use reaches it.
@@ -74,10 +77,12 @@ local function seatHeroId(self, seat)
   return type(hero) == "table" and hero.ObjectId or nil
 end
 
-function Game:TestNpcSpawn(name, seat)
+function Game:TestNpcSpawn(name, seat, variant)
   local g = rom.game
   local data = type(g.EnemyData) == "table" and g.EnemyData[name]
   if type(data) ~= "table" or data.OnUsedFunctionName ~= "UseNPC" then return nil, "no stock NPC " .. name end
+  local variantData = variant and type(g.NPCVariantData) == "table" and g.NPCVariantData[variant]
+  if variant and type(variantData) ~= "table" then return nil, "no stock NPCVariantData." .. variant end
   local heroId = seatHeroId(self, seat)
   if not heroId then return nil, "seat " .. seat .. " has no hero here" end
   local character = name:match("^NPC_(%a+)_")
@@ -87,6 +92,7 @@ function Game:TestNpcSpawn(name, seat)
     if type(data.LoadPackages) == "table" then pcall(g.LoadPackages, { Names = data.LoadPackages }) end
   end
   local unit = g.DeepCopyTable(data)
+  if variantData then g.OverwriteSelf(unit, variantData) end
   unit.ObjectId = g.SpawnUnit({ Name = data.Name, Group = "Standing", DestinationId = heroId, OffsetX = 160, OffsetY = 0 })
   if type(unit.ObjectId) ~= "number" or unit.ObjectId <= 0 then return nil, "SpawnUnit failed" end
   g.SetupUnit(unit, g.CurrentRun)
@@ -145,7 +151,7 @@ function Npc.npc(console, words, handlers)
   local tail
   words, tail = request(words)
   local game = handlers.game
-  local usage = "ERR usage: npc queue <NPC> <TextLines> | npc spawn <NPC> [seat] | npc bring <seat> <NPC> | npc list" .. tail
+  local usage = "ERR usage: npc queue <NPC> <TextLines> | npc spawn <NPC> [seat] [variant] | npc bring <seat> <NPC> | npc list" .. tail
   if not Session.isAuthority(console.session) or not game then return "ERR npc requires local authority" .. tail end
   local verb = words[2]
   if verb == "list" and #words == 2 then
@@ -162,12 +168,12 @@ function Npc.npc(console, words, handlers)
     return ("OK npc queue npc=%s id=%d lines=%s next=%s%s"):format(npc.Name, npc.ObjectId, words[4],
       tostring(npc.NextInteractLines and npc.NextInteractLines.Name), tail)
   end
-  if verb == "spawn" and (#words == 3 or #words == 4) and valid(words[3]) then
+  if verb == "spawn" and (#words >= 3 and #words <= 5) and valid(words[3]) and (#words < 5 or valid(words[5])) then
     local seat = tonumber(words[4] or "1")
     if not seat then return usage end
-    local ok, unit, why = pcall(game.TestNpcSpawn, game, words[3], seat)
+    local ok, unit, why = pcall(game.TestNpcSpawn, game, words[3], seat, words[5])
     if not ok or not unit then return "ERR npc spawn " .. (tostring(why or unit):gsub("%s", "_")) .. tail end
-    return ("OK npc spawn npc=%s id=%d seat=%d%s"):format(unit.Name, unit.ObjectId, seat, tail)
+    return ("OK npc spawn npc=%s id=%d seat=%d variant=%s%s"):format(unit.Name, unit.ObjectId, seat, tostring(words[5] or "none"), tail)
   end
   if verb == "bring" and #words == 4 and tonumber(words[3]) and valid(words[4]) then
     local seat = tonumber(words[3])
