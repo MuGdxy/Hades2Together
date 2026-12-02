@@ -14,8 +14,9 @@
 -- * take: the sample to submit this step. Queued samples with the same
 --   buttons collapse to the newest (movement keeps flowing); a change of
 --   buttons waits until the native receipt shows the previous change was
---   sampled (WAIT seconds at most), so every state lasts at least one stock
---   batch;
+--   sampled, so every state lasts at least one stock batch. D079: the
+--   receipt is the only release; a wait longer than WAIT seconds is counted
+--   once (timeouts) and goes on (it never counts as sampled);
 -- * submitted: records the transition the caller just submitted.
 --
 -- Pure (tested in tests/input_edges.lua).
@@ -23,7 +24,7 @@
 local Actions = import("protocol/actions.lua")
 
 local Edges = {
-  WAIT = 0.5, -- seconds a transition waits for its receipt (the native lease)
+  WAIT = 0.5, -- seconds after which a transition still waiting for its receipt is counted (timeouts); it keeps waiting
   MAX_QUEUE = 64,
 }
 
@@ -115,8 +116,13 @@ function Edges.take(e, applied, now)
   if #queue == 0 then return nil end
   local wait = e.wait
   if wait then
-    if applied ~= nil and applied < wait.internal and now - wait.at < Edges.WAIT then
-      -- Still unsampled: only the same buttons may replace it.
+    if applied ~= nil and applied < wait.internal then
+      -- Still unsampled: only the same buttons may replace it. Past WAIT the
+      -- wait is reported once; only the receipt ends it.
+      if not wait.reported and now - wait.at >= Edges.WAIT then
+        wait.reported = true
+        e.stats.timeouts = e.stats.timeouts + 1
+      end
       local last
       while queue[1] and queue[1].buttons == e.emitted do
         if last then e.stats.collapsed = e.stats.collapsed + 1 end
@@ -125,7 +131,6 @@ function Edges.take(e, applied, now)
       if not last then e.stats.waits = e.stats.waits + 1 end
       return last
     end
-    if applied ~= nil and applied < wait.internal then e.stats.timeouts = e.stats.timeouts + 1 end
     e.wait = nil
   end
   local first = table.remove(queue, 1)

@@ -233,7 +233,7 @@ Gate.ROUTED = { "StartRoom", "RestoreUnlockRoomExits", "DeathAreaRoomTransition"
 function Gate.new()
   return { installed = false, hooks = Hooks.new(), rejected = {}, seq = 0,
     startRoom = 0, failures = {}, log = {}, follows = 0, refusedLoads = {},
-    config = {}, configRefused = {}, spawns = { view = 0, passed = 0, hidden = 0, destroyed = 0 }, localSpawned = {},
+    config = {}, configRefused = {}, spawns = { view = 0, passed = 0, hidden = 0, destroyed = 0 }, localSpawned = {}, pendingDestroy = {}, frame = 0,
     startFailed = 0, exitFromDoor = { uses = 0, sent = 0, failed = 0 }, followTimeouts = 0,
     mode = "view", modes = { ["local"] = 0, view = 0 }, localPassed = 0 }
 end
@@ -647,9 +647,19 @@ local function gameplayObject(g, args)
   return false
 end
 
+-- Destroys the hidden obstacle id (if it still exists) and forgets it.
+local function destroyLocal(state, g, id)
+  if type(g.IdExists) ~= "function" or g.IdExists({ Id = id }) then pcall(g.Destroy, { Id = id }) end
+  state.localSpawned[id] = nil
+  if state.pendingDestroy then state.pendingDestroy[id] = nil end
+  state.spawns.destroyed = state.spawns.destroyed + 1
+end
+
 -- Hides a local gameplay Thing at once; an obstacle is destroyed on the next
--- scheduler step (the stock caller still uses the id in this one). A unit
--- (a stock summon) stays hidden: its Lua threads may still address it.
+-- guest frame (Gate.frame: the stock caller still uses the id in the code that
+-- spawned it, which has yielded or ended by then). A unit (a stock summon)
+-- stays hidden: its Lua threads may still address it. D079: the destroy waits
+-- for that frame, not for a duration (it was a wait(0.02) thread).
 local function hideLocal(state, g, id, name, unit)
   if type(id) ~= "number" or id <= 0 then return end
   state.localSpawned[id] = { name = tostring(name), unit = unit }
@@ -659,16 +669,23 @@ local function hideLocal(state, g, id, name, unit)
   pcall(g.SetThingProperty, { DestinationId = id, Property = "StopsProjectiles", Value = false })
   state.spawns.hidden = state.spawns.hidden + 1
   if unit or type(g.Destroy) ~= "function" then return end
-  local function destroy()
-    if type(g.IdExists) ~= "function" or g.IdExists({ Id = id }) then pcall(g.Destroy, { Id = id }) end
-    state.localSpawned[id] = nil
-    state.spawns.destroyed = state.spawns.destroyed + 1
+  -- No stock scheduler (a plain call, offline harnesses): nothing can still be using the id.
+  if type(g.thread) ~= "function" then return destroyLocal(state, g, id) end
+  state.pendingDestroy = state.pendingDestroy or {}
+  state.pendingDestroy[id] = state.frame or 0
+end
+
+-- Per guest frame (client/guest.lua, before the view update): the frame count
+-- moves on and every obstacle hidden in an earlier frame is destroyed.
+function Gate.frame(state, g)
+  state.frame = (state.frame or 0) + 1
+  local due = {}
+  for id, frame in pairs(state.pendingDestroy or {}) do
+    if frame < state.frame then due[#due + 1] = id end
   end
-  if type(g.thread) == "function" and type(g.wait) == "function" then
-    pcall(g.thread, function() g.wait(0.02); destroy() end)
-  else
-    destroy()
-  end
+  table.sort(due)
+  for _, id in ipairs(due) do destroyLocal(state, g, id) end
+  return #due
 end
 
 -- Gate.SPAWN_WATCH: a view spawn (H2TView) and a presentation spawn pass;

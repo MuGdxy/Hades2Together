@@ -101,12 +101,16 @@ test("a transition waits for the native receipt of the previous one", function()
   -- A new frame with the same buttons as the waiting press may replace it.
   local up = Edges.take(e, 7, 0.1)
   eq(up.buttons, 0, "after the receipt the release goes")
-  -- No receipt for WAIT seconds: the queue moves on and counts it.
+  -- D079: no receipt for WAIT seconds is counted once, and the wait goes on:
+  -- the next change is submitted only after the receipt, however late.
   Edges.submitted(e, up, 8, 0.1)
   Edges.push(e, frame(2, A1, nil), Actions.NATIVE_SECONDARY)
   eq(Edges.take(e, 7, 0.2), nil)
-  eq(Edges.take(e, 7, 0.1 + Edges.WAIT + 0.01).buttons, A1)
+  eq(Edges.take(e, 7, 0.1 + Edges.WAIT + 0.01), nil, "past WAIT: still waiting")
   eq(e.stats.timeouts, 1)
+  eq(Edges.take(e, 7, 0.1 + 10 * Edges.WAIT), nil, "still waiting much later")
+  eq(e.stats.timeouts, 1, "counted once per wait")
+  eq(Edges.take(e, 8, 0.1 + 10 * Edges.WAIT + 0.05).buttons, A1, "the receipt releases it")
 end)
 
 test("buttons without a native sampler are stripped and counted by name", function()

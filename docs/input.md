@@ -37,7 +37,7 @@
 输入帧 20 Hz，原版采样批次每帧一次且只采用最新样本，所以两次采样之间的按下—松开以前会整个丢掉（本地英雄却已出招）。现在：
 
 - **客户端**：真实设备每个绘制帧读一次控制（`Game:SampleLocalControls`，`client/guest.lua`），累计按下边沿；CLI 脚本在两次采样之间经过的每一段（可短于 50 ms，`trio input <席> script x,y,Rush,0.01 ...`）同样累计。下一帧带上 `taps`（每个动作位的按下次数，见[协议](view-protocol.md)“输入帧的按下边沿”）。本地 ImGui 菜单打开期间的按下丢弃。
-- **权威**（`src/authority/input_edges.lua`，`Server:step`）：把每帧按 `taps` 展开成依次的按键状态（例如“按下再松开”= 先一个按下态、再一个松开态），每步只提交一个；按键与上一次提交不同时，等原生回执显示上一次已被原版采样（最长 0.5 s，超时计 `timeouts`）再提交下一个；按键相同的连续帧合并成最新一帧（移动不受影响）。代价：每个额外的按键状态占一个 50 ms 的服务器步。
+- **权威**（`src/authority/input_edges.lua`，`Server:step`）：把每帧按 `taps` 展开成依次的按键状态（例如“按下再松开”= 先一个按下态、再一个松开态），每步只提交一个；按键与上一次提交不同时，等原生回执显示上一次已被原版采样再提交下一个（D079：只有回执放行；等待超过 `Edges.WAIT` = 0.5 s 时计一次 `timeouts`，继续等，不当作已采样）；按键相同的连续帧合并成最新一帧（移动不受影响）。代价：每个额外的按键状态占一个 50 ms 的服务器步。
 - **访客本地虚拟手柄**（CLI 驱动本地英雄时）走同一个队列，用本地手柄的回执，所以本地与权威看到同样的按下。
 - 读回：权威 `status.txt` `inputEdges seat=<席> frames= taps= presses= expanded= collapsed= submitted= waits= timeouts= dropped= unsupported=`；访客 `ownActions run= local=<武器:次数> authority=<武器:次数> match= presence= actions= snaps= padTaps= padExpanded= padWaits= padUnsupported=`（`local` 为本地原版 `WeaponsFiredRecord` 的增量，`authority` 为快照中本席英雄 `act.ph = fire` 的次数；`match` = 各武器 min/max 次数之和的比，`presence` = 两边都出过的武器 / 任一边出过的武器）。实机（pred2 run2）：权威每次按下报 2 次 `fire`（`act` 不同 `t0`），本地原版计数为 1，所以 `match` 偏低，按武器的 `presence` 更能反映是否同一动作；访客席按 `Attack1` 时本地英雄施法（`WeaponCast`），权威的访客席单位只有原生默认法杖六件（`guest-staff.hpp`，无 `WeaponCast`），不出招，这是原生装备限制，不在本任务。
 - 离线：`tests/input_edges.lua`、`tests/local_input.lua`。

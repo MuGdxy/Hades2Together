@@ -135,6 +135,17 @@ try {
     Check ($w.met -and $w.polls -eq 2) "wait polls until the state changes ($($w.ms) ms, $($w.polls) polls)"
     Check (Fails { Invoke-TrioAction @('wait', 'textline=Never', '--timeout', '0.5') } 'timed out after 0.5 s; last=TextLinesRecord.Never=nil') 'a timeout reports the last readback'
 
+    # Read-DualText (D079): missing = no data ($null); a file held past the guard is a read failure (throws),
+    # not "no data"; once released it reads.
+    Check ($null -eq (Read-DualText "$profile\no-such-file.txt")) 'Read-DualText: a missing file is no data'
+    [IO.File]::WriteAllText("$profile\held.txt", "held text`n")
+    $savedGuard = $script:DualReadGuardSeconds
+    $script:DualReadGuardSeconds = 0.3
+    $holder = [IO.File]::Open("$profile\held.txt", [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+    try { Check (Fails { Read-DualText "$profile\held.txt" } 'still unreadable after 0.3 s') 'Read-DualText: a file held past the guard throws' }
+    finally { $holder.Dispose(); $script:DualReadGuardSeconds = $savedGuard }
+    Check ((Read-DualText "$profile\held.txt") -ceq 'held text') 'Read-DualText: readable once released'
+
     # Checkpoint files: list (files + memory) and delete (file + server memory).
     $null = New-Item -ItemType Directory -Force "$profile\milestone\checkpoints"
     [IO.File]::WriteAllText("$profile\milestone\checkpoints\cpA.h2tcp", "h2t-graph 1`n1`n")

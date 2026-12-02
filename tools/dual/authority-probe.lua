@@ -721,6 +721,7 @@ do
     -- Configurable durations in effect (src/config.lua, refreshed by a reload).
     add("exitVoteSeconds", type(config) == "table" and config.exitVoteSeconds or "default")
     add("roomSyncTimeout", type(config) == "table" and config.roomSyncTimeout or "default")
+    add("roomSyncIdleSeconds", type(config) == "table" and config.roomSyncIdleSeconds or "default")
     add("presenceSuspectSeconds", type(config) == "table" and config.presenceSuspectSeconds or "default")
     add("presenceOfflineSeconds", type(config) == "table" and config.presenceOfflineSeconds or "default")
     return "fp " .. table.concat(parts, " ")

@@ -81,7 +81,7 @@
 - 访客 → 权威：`{ t = "roomReady", inst = <int> }`（`Messages.roomReady`/`Messages.validRoomReady`；只允许这两个字段，`inst` ≥ 1 的整数；席位由连接决定）。只有声明 `view = 2` 的玩家连接可以发；未声明 v2 的连接发来回 `error "roomReady requires view 2"`，格式错误回 `error "invalid roomReady"`（都不断开）；watch 连接发任何消息都按只读规则断开。
 - 访客何时发（D036 的“已加载同一房间实例”）：收到该 `inst` 的 snap2、本地地图与之相同（`view.lua` 每帧调用 `view.onRoom(inst, name, g)`），且 `Gate.follow` 的加载完成、`GuestStartRoom` 结束（`Gate.started`：当前房间记录名字相同且带 `H2TGuestStarted`），每个 `inst` 一次。不要求本席对齐：权威端访客席单位要等首席输入绑定（`IsInputAllowed`），而原版 `StartRoom` 在屏障点之前已加了 `StartRoom` 输入块，到房间演出之后才移除，所以挂起期间席位单位不会出现（实机读回）。本席对齐照旧在放行、席位单位出现之后进行。
 - 需要等待的席位（每个服务器步重算）：拥有本席、连接未关闭、声明 `view = 2` 的玩家连接。离线席位（D022）、watch、未声明 v2 的连接不阻塞；等待中掉线的席位随即不再阻塞。
-- 放行：需要的席位都已对当前 `inst` 报告（原因 `ready`；没有需要的席位时为 `no guests`）；或超时（默认 30 秒，`config.roomSyncTimeout` 可改，原因 `timeout`，并记录缺席席位）；或服务器停止步进超过 2 秒（`server idle`）。没有玩家服务器（`Server.live` 未运行）时不挂起。
+- 放行：需要的席位都已对当前 `inst` 报告（原因 `ready`；没有需要的席位时为 `no guests`）；或超时（默认 30 秒，`config.roomSyncTimeout` 可改，原因 `timeout`，并记录缺席席位）；或玩家服务器关闭（信号，`Server:close`，原因 `server closed`）。D079：权威卡顿（读图、机器负载）不放开屏障；只有完全没有服务器步进超过 `config.roomSyncIdleSeconds`（默认 30 秒，保护值）才以 `server idle` 放开。`roomSync` 读回行带 `idle=`。没有玩家服务器（`Server.live` 未运行）时不挂起。
 - 忽略：`inst` 未知（权威还没读到被挂起的房间）、旧 `inst`、重复、房间已在运行（`running`，例如房间运行中才加入的访客）。忽略计数在状态行 `messages=`。
 - 挂起期间权威照常每 0.05 秒发送 snap/snap2/ev2，`room` 是新房间，`room.sync = "waiting"`，`room.wait` = 尚未就绪的席位。挂起中的协程每帧检查一次，放行时刻（`releasedAt`）在最后一个 `roomReady` 到达后最多一帧。
 

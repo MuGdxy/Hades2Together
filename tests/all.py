@@ -67,6 +67,11 @@ class Test:
     timeout: int = DEFAULT_TIMEOUT
 
 
+# reward_cli runs in about 0.5 s; one run hung once under heavy load (flaky). Its own
+# watchdog dumps a Lua loop at 90 s; this guard catches a process blocked outside Lua.
+REWARD_CLI_TIMEOUT = 300
+
+
 def lua(name: str, *args: str, tier: str | None = None, label: str | None = None, **kw) -> Test:
     cmd = [LUA, f"tests/{name}.lua", *args]
     if tier is None:
@@ -207,16 +212,16 @@ MANIFEST: list[Test] = [
     # ---- local: installed game Content/Scripts -----------------------------
     lua("read_actors", SCRIPTS, label="lua/read_actors (installed scripts)"),
     lua("present", SCRIPTS, label="lua/present (installed data)"),
-    lua("reward_cli", SCRIPTS, "ApolloUpgrade", label="lua/reward_cli ApolloUpgrade"),
-    lua("reward_cli", SCRIPTS, "PoseidonUpgrade", label="lua/reward_cli PoseidonUpgrade"),
-    lua("reward_cli", SCRIPTS, "MaxHealthDrop", label="lua/reward_cli MaxHealthDrop"),
-    lua("reward_cli", SCRIPTS, "ApolloUpgrade", "first-run", label="lua/reward_cli ApolloUpgrade first-run"),
-    lua("reward_cli", SCRIPTS, "ApolloUpgrade", "perfect-clear", label="lua/reward_cli ApolloUpgrade perfect-clear (1B per-seat kind)"),
-    lua("reward_cli", SCRIPTS, "MaxHealthDrop", "perfect-clear", label="lua/reward_cli MaxHealthDrop perfect-clear (1B per-seat kind)"),
-    lua("reward_cli", SCRIPTS, "ApolloUpgrade", "perfect-clear-all", label="lua/reward_cli ApolloUpgrade perfect-clear-all (1B retail)"),
-    lua("reward_cli", SCRIPTS, "StackUpgrade", "challenge", label="lua/reward_cli StackUpgrade challenge (1B challenge switch shares)"),
-    lua("reward_cli", SCRIPTS, "MaxHealthDrop", "challenge", label="lua/reward_cli MaxHealthDrop challenge (1B challenge switch shares)"),
-    lua("reward_cli", SCRIPTS, "StackUpgrade", "challenge-all", label="lua/reward_cli StackUpgrade challenge-all (1B retail)"),
+    lua("reward_cli", SCRIPTS, "ApolloUpgrade", label="lua/reward_cli ApolloUpgrade", timeout=REWARD_CLI_TIMEOUT),
+    lua("reward_cli", SCRIPTS, "PoseidonUpgrade", label="lua/reward_cli PoseidonUpgrade", timeout=REWARD_CLI_TIMEOUT),
+    lua("reward_cli", SCRIPTS, "MaxHealthDrop", label="lua/reward_cli MaxHealthDrop", timeout=REWARD_CLI_TIMEOUT),
+    lua("reward_cli", SCRIPTS, "ApolloUpgrade", "first-run", label="lua/reward_cli ApolloUpgrade first-run", timeout=REWARD_CLI_TIMEOUT),
+    lua("reward_cli", SCRIPTS, "ApolloUpgrade", "perfect-clear", label="lua/reward_cli ApolloUpgrade perfect-clear (1B per-seat kind)", timeout=REWARD_CLI_TIMEOUT),
+    lua("reward_cli", SCRIPTS, "MaxHealthDrop", "perfect-clear", label="lua/reward_cli MaxHealthDrop perfect-clear (1B per-seat kind)", timeout=REWARD_CLI_TIMEOUT),
+    lua("reward_cli", SCRIPTS, "ApolloUpgrade", "perfect-clear-all", label="lua/reward_cli ApolloUpgrade perfect-clear-all (1B retail)", timeout=REWARD_CLI_TIMEOUT),
+    lua("reward_cli", SCRIPTS, "StackUpgrade", "challenge", label="lua/reward_cli StackUpgrade challenge (1B challenge switch shares)", timeout=REWARD_CLI_TIMEOUT),
+    lua("reward_cli", SCRIPTS, "MaxHealthDrop", "challenge", label="lua/reward_cli MaxHealthDrop challenge (1B challenge switch shares)", timeout=REWARD_CLI_TIMEOUT),
+    lua("reward_cli", SCRIPTS, "StackUpgrade", "challenge-all", label="lua/reward_cli StackUpgrade challenge-all (1B retail)", timeout=REWARD_CLI_TIMEOUT),
     lua("stock_guest_splash", SCRIPTS),
     lua("stock_seat_damage", SCRIPTS, label="lua/stock_seat_damage (H2T seat scope)"),
     lua("stock_seat_damage", SCRIPTS, "stock", label="lua/stock_seat_damage stock (retail x10 reproduced)"),
@@ -392,26 +397,41 @@ def command_text(step: list[str], ctx: Context, tmp: Path) -> str:
     return " ".join(f'"{a}"' if " " in a else a for a in expand(step, ctx, tmp))
 
 
+def process_cpu(pid: int) -> str:
+    """CPU seconds and threads of a running process (Windows), to tell a busy loop from a blocked wait."""
+    if os.name != "nt":
+        return "cpu unknown (not Windows)"
+    try:
+        probe = subprocess.run(["powershell", "-NoProfile", "-Command",
+                                f"$p = Get-Process -Id {pid} -ErrorAction Stop; '{{0:N1}} s cpu, {{1}} threads' -f $p.CPU, $p.Threads.Count"],
+                               capture_output=True, text=True, timeout=30)
+        return probe.stdout.strip() or probe.stderr.strip()
+    except (OSError, subprocess.SubprocessError) as error:
+        return f"cpu unknown ({error})"
+
+
 def run_test(test: Test, ctx: Context) -> tuple[bool, str]:
     tmp = Path(tempfile.mkdtemp(prefix="h2t-", dir=ctx.scratch))
     output = []
     for step in test.steps:
         argv = expand(step, ctx, tmp)
+        process = subprocess.Popen(argv, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True, encoding="utf-8", errors="replace")
         try:
-            done = subprocess.run(
-                argv,
-                cwd=ROOT,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=test.timeout,
-            )
+            stdout, stderr = process.communicate(timeout=test.timeout)
         except subprocess.TimeoutExpired:
-            return False, "".join(output) + f"\ntimeout after {test.timeout}s: {' '.join(argv)}\n"
-        output.append(f"$ {' '.join(argv)}\n{done.stdout}{done.stderr}")
-        if done.returncode != 0:
-            return False, "".join(output) + f"\nexit code {done.returncode}\n"
+            # The timeout is a guard (D079): say what the process was doing and keep what it printed.
+            first = process_cpu(process.pid)
+            time.sleep(3)
+            second = process_cpu(process.pid)
+            process.kill()
+            stdout, stderr = process.communicate()
+            return False, "".join(output) + (f"$ {' '.join(argv)}\n{stdout}{stderr}\ntimeout after {test.timeout}s "
+                                             f"(then {first}; 3 s later {second}: growing cpu = a busy loop, "
+                                             f"flat = blocked outside Lua): {' '.join(argv)}\n")
+        output.append(f"$ {' '.join(argv)}\n{stdout}{stderr}")
+        if process.returncode != 0:
+            return False, "".join(output) + f"\nexit code {process.returncode}\n"
     return True, "".join(output)
 
 

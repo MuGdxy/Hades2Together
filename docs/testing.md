@@ -59,3 +59,19 @@
 - `tools/dual/dual.ps1` `Read-DualText`：共享冲突只重试 100 ms，之后返回空（调用方当作“还没有数据”继续轮询，所以不是完成判据；单次读回的调用方会看到空值）。
 - `tests/reload.lua` 的模组按真实 `now` 轮询，在线状态的 suspect（3 s）/offline（10 s）阈值随墙钟走；机器停顿 3 s 以上时一席可能短暂 suspect。现有断言不读在线状态，所以不影响结果；要彻底去掉需要给 reload 测试注入假时钟。
 - `tools/bots/bots.py` `_replace`：访客占用 `own-input.txt` 时重试 100 ms 后丢弃这一帧输入（计 `failures`）。这是实时输入的设计（下一帧再写），不是完成判据；`tests/test_bots.py` 只在杀毒/索引长时间占用文件时受影响。
+
+### 产品代码按 D079 收口（flaky 第二段，lead 2026-12-02）
+
+| 位置 | 原来 | 现在 |
+| --- | --- | --- |
+| `src/hack/guest_gate.lua` 访客隐藏的本地生成物件 | `thread(wait(0.02); Destroy)`：用时长等原版调用方用完 id | 下一个访客帧销毁（`Gate.frame`，`client/guest.lua` 每帧调用；帧计数是信号，不是时长）；读回 `gateLocal ... pendingDestroy= frame=`；离线 `tests/guest_gate_fix.lua` |
+| `src/authority/input_edges.lua` 按键转变等原生回执 | 等满 `Edges.WAIT` = 0.5 s 就当作已采样，提交下一个 | 只有回执放行；超过 0.5 s 计一次 `timeouts`，继续等；离线 `tests/input_edges.lua` |
+| `src/authority/room_sync.lua` 进房屏障 | 服务器 2 s 没有步进就以 `server idle` 放开（权威卡顿会提前放开） | 玩家服务器关闭时由信号放开（`Server:close` → `RoomSync.closed`，`server closed`）；`server idle` 只作保护，`config.roomSyncIdleSeconds` 默认 30 s；读回 `roomSync ... idle=`；离线 `tests/room_sync.lua` |
+| `src/net/tcp.lua` 连接、`src/client/play.lua` 欢迎 | 连接 2 s、欢迎 4 s 写死 | `config.connectSeconds` 默认 10 s、`config.welcomeSeconds` 默认 20 s，都只做保护；离线 `tests/tcp.lua` |
+| `tools/dual/dual.ps1` `Read-DualText` | 共享冲突重试 100 ms 后返回空（和“没有数据”混在一起） | 文件不存在 = 没有数据（`$null`）；共享冲突在 10 s 保护内重试，仍读不了就抛出（读失败）；离线 `tests/trio_milestone.ps1` |
+| `tools/trio/wait.ps1` `Invoke-TrioControl` 与 `trio.ps1` 的 27 个调用 | 写 `commands.txt` 遇共享冲突直接失败；动作等回复 5/10/15 s | 写入在保护期内重试；动作保护 30 s；`trio wait` 条件里的短超时保留（没回复 = 本次未满足，wait 按自己的截止时间继续轮询） |
+| `tests/reward_cli.lua`、`tests/all.py` | 一次 600 s 卡死没有现场 | 测试内看门狗（保护 90 s）打印 Lua 调用栈、RNG 种子、本进程哈希顺序；`all.py` 超时时报告进程 CPU 的变化（增长 = 忙循环，不变 = 卡在 Lua 之外）并保留已有输出；reward_cli 单测超时 300 s |
+
+**保留（有理由，不是完成判据）。**
+- `src/client/talk_local.lua` `TalkLocal.CLOSE_WAIT = 0.3`：原版 `CloseDialogScreen` 在 `_Out`/`_Exit` 之后 `waitUnmodified(0.1)` + `waitUnmodified(0.2)`（NarrativeLogic.lua 266-282），属于 D079 澄清里“原版规则的游戏时间”，照原版呈现。
+- `src/client/own_seat.lua` `Own.STEADY = 1.0`：“玩家空闲”的语义定义（脚本结束且 1 s 无输入为稳态，用于稳态误差读回），不是某个动作完成的判据。

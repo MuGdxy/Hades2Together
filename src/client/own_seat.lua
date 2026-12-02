@@ -34,7 +34,8 @@ local Own = {
   HIT_HOLD = 0.5, -- seconds after an authority dmg on the seat: errors snap
   HISTORY = 256, -- seq records kept
   SAMPLES = 4096, -- error samples kept per run for the percentiles
-  STEADY = 1.0, -- seconds without input before the steady state
+  STEADY = 1.0, -- seconds without input before the steady state (kept by D079: the definition of
+               -- "the player is idle" for the steady-state error readback, not a completion test)
   TURN = 20, -- degrees; config.ownTurnThreshold: facing errors above it turn the local hero
   BLOCK = "H2TOwnSeat",
 }

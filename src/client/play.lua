@@ -23,8 +23,11 @@ function Play:step(game, menuOpen)
   if not self.client then
     self.reason = nil
     self.client, failure = Connection.connect(self.socket, self.config.playerPort,
-      self.config.playerName, self.config.serverAddress, true, self.view)
-    self.connection, self.welcomeBy = "connecting", now + 4
+      self.config.playerName, self.config.serverAddress, true, self.view, self.config.connectSeconds)
+    -- D079 guard: the welcome ends the connect; a server that never sends one fails after welcomeSeconds.
+    local welcome = self.config.welcomeSeconds
+    if type(welcome) ~= "number" or welcome ~= welcome or welcome <= 0 then welcome = 20 end
+    self.connection, self.welcomeBy = "connecting", now + welcome
     self.connects = (self.connects or 0) + 1
     -- Audit B #4: seq numbers restart with the new connection; the own seat
     -- reconciles from this connection's first ack on.

@@ -637,6 +637,8 @@ function Server:sendHubStream(peer, now)
 end
 
 function Server:close()
+  -- D036/D079: a held room start is released by this signal, not by the server's silence.
+  if self.game and type(self.game.RoomSyncClosed) == "function" then pcall(self.game.RoomSyncClosed, self.game, self.clock()) end
   if self.listener then
     self.listener:close()
     self.listener = nil

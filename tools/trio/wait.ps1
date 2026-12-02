@@ -103,12 +103,24 @@ function Invoke-TrioRewardList($Info, [int]$Seat, [int]$TimeoutMs = 1500) { retu
 
 # One control line (h2t.ps1 command syntax) with a request token through the
 # server's commands.txt; the reply is the OK/ERR line with the token and its rows.
+# D079: the reply line is the completion signal. TimeoutMs only guards a server that is gone:
+# actions pass 30 s; a `trio wait` condition passes a short one (no reply = not met yet, the
+# wait polls again until its own deadline). A sharing violation on commands.txt is retried.
 function Invoke-TrioControl($Info, [string]$Line, [int]$TimeoutMs = 1500) {
     $profile = Get-TrioProfile $Info 'server'
     $req = [Guid]::NewGuid().ToString('N').Substring(0, 12)
-    $stream = [IO.File]::Open("$profile\commands.txt", [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
-    try { $bytes = [Text.Encoding]::UTF8.GetBytes("$Line req=$req`n"); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
     $deadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMs)
+    $sent = $false
+    while (!$sent) {
+        try {
+            $stream = [IO.File]::Open("$profile\commands.txt", [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+            try { $bytes = [Text.Encoding]::UTF8.GetBytes("$Line req=$req`n"); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+            $sent = $true
+        } catch [IO.IOException] {
+            if ([DateTime]::UtcNow -ge $deadline) { return [ordered]@{ ok = $false; header = "could not write commands.txt: $($_.Exception.Message)"; rows = @() } }
+            Start-Sleep -Milliseconds 20
+        }
+    }
     while ([DateTime]::UtcNow -lt $deadline) {
         Start-Sleep -Milliseconds 50
         $lines = @((Read-DualText "$profile\status.txt") -split "\r?\n")
