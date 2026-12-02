@@ -23,6 +23,7 @@ local function world()
     g[name] = noop
   end
   g.wait, g.waitUntil = noop, noop
+  g.HUDScreen = { Components = { InventoryIcon = { Id = 1 } } }
   g.GameState = {}
   g.GameStateInit()
   g.CurrentRun = {}
@@ -37,6 +38,11 @@ local function world()
 end
 
 local g = world()
+-- The retail presentation itself (world() stubs it for the other actions).
+local stockResourceGainPresentation = assert(loadfile(scripts .. "/ResourcePresentation.lua", "t", setmetatable({}, { __index = g })))
+local presentEnv = setmetatable({}, { __index = g })
+assert(loadfile(scripts .. "/ResourcePresentation.lua", "t", presentEnv))()
+stockResourceGainPresentation = presentEnv.ResourceGainPresentation
 local T = Trace.new(g, SeatState)
 local enemy = { ObjectId = 81, Name = "Brawler", ActiveEffects = {} }
 local function item(name, id)
@@ -65,9 +71,17 @@ local cases = {
   { expect = 3, info = { name = "Demo.ApplyVulnerable", label = "示例：施加易伤", area = "combat", map = "F_Boss01",
       where = "（示例）", desc = "示例：在敌人效果状态上写入（叠层/易伤）" },
     fn = function() local e = Trace.unit(T, enemy, "Unit.Brawler"); e.ActiveEffects.Vulnerable = 1 end },
-  { expect = 1, info = { name = "Demo.ReadVulnerable", label = "示例：读易伤结算伤害", area = "combat", map = "F_Boss01",
-      where = "（示例）", desc = "示例：伤害结算读敌人效果状态" },
-    fn = function() local e = Trace.unit(T, enemy, "Unit.Brawler"); return e.ActiveEffects.Vulnerable end },
+  { expect = 3, info = { name = "Demo.ReadVulnerable", label = "示例：读易伤结算伤害", area = "combat", map = "F_Boss01",
+      where = "（示例）", desc = "示例：伤害结算读敌人效果状态并扣血" },
+    fn = function()
+      local e = Trace.unit(T, enemy, "Unit.Brawler")
+      local mult = e.ActiveEffects.Vulnerable and 1.5 or 1
+      e.Health = (e.Health or 100) - 10 * mult
+    end },
+  -- D078: a retail presentation function writes no state key (presentationOnly).
+  { expect = 1, presentation = true, info = { name = "Present.ResourceGain", label = "资源获得演出", area = "combat", map = "F_Boss01",
+      where = "ResourcePresentation.lua:459 ResourceGainPresentation", desc = "资源获得的飞字与图标演出：只演出，不写状态（D078）" },
+    fn = function() stockResourceGainPresentation("MixerFBoss", 1, { SkipOverheadText = true, PresentationDelay = 0.5 }) end },
 }
 local failures = 0
 for _, case in ipairs(cases) do
@@ -91,8 +105,12 @@ for i, a in ipairs(doc.actions) do
   local expect = cases[i].expect
   local w = {}
   for _, x in ipairs(a.writes) do w[#w + 1] = x.table .. "." .. x.key .. "(" .. tostring(x.part) .. (x.merge and ("/" .. x.merge) or "") .. ")" end
-  print(("%-22s class=%d writes=%s"):format(a.name, a.class, table.concat(w, " ")))
+  print(("%-22s class=%d presentationOnly=%s waited=%s writes=%s"):format(a.name, a.class, tostring(a.presentationOnly),
+    tostring(a.waited), table.concat(w, " ")))
   if check and expect and a.class ~= expect then failures = failures + 1; print("  expected class " .. expect) end
+  if check and (cases[i].presentation == true) ~= (a.presentationOnly == true) then
+    failures = failures + 1; print("  expected presentationOnly=" .. tostring(cases[i].presentation == true))
+  end
 end
 print(("fences=%d"):format(#doc.fences))
 if check and #doc.fences < 1 then failures = failures + 1; print("expected the demo fence") end

@@ -7,6 +7,7 @@
       "label": "领取资源",
       "map": "F_Boss01",
       "name": "Wallet.AddResource",
+      "presentationOnly": false,
       "reads": [
         {
           "key": "MetaCurrency",
@@ -62,6 +63,7 @@
       ],
       "segment": "F_Boss01",
       "serial": "写集只在本席个人分区（及本席英雄）：与他席行为的写集不相交，任意交错等价于串行",
+      "waited": 0,
       "where": "ResourceLogic.lua:AddResource",
       "why": "写集只在本席个人分区（及本席英雄）：与他席行为的写集不相交，任意交错等价于串行",
       "writes": [
@@ -102,6 +104,7 @@
       "label": "个人花费",
       "map": "Hub_Main",
       "name": "Wallet.SpendResource",
+      "presentationOnly": false,
       "reads": [
         {
           "key": "MetaCurrency",
@@ -127,6 +130,7 @@
       ],
       "segment": "Hub_Main",
       "serial": "写集只在本席个人分区（及本席英雄）：与他席行为的写集不相交，任意交错等价于串行",
+      "waited": 0,
       "where": "ResourceLogic.lua:SpendResource",
       "why": "写集只在本席个人分区（及本席英雄）：与他席行为的写集不相交，任意交错等价于串行",
       "writes": [
@@ -160,6 +164,7 @@
       "label": "获得剧情钥匙",
       "map": "I_Boss01",
       "name": "Wallet.StoryKey",
+      "presentationOnly": false,
       "reads": [
         {
           "key": "HadesSpearPoints",
@@ -218,6 +223,7 @@
       ],
       "segment": "I_Boss01",
       "serial": "世界写入只用可交换算子（GameState.Resources.HadesSpearPoints:sum、GameState.LifetimeResourcesGained.HadesSpearPoints:sum、CurrentRun.ResourcesGained.HadesSpearPoints:sum）：增量按算子归约与顺序无关，任意交错等价于某个串行顺序；其余写入只落在本席个人分区。前提：对 GameState.Resources.HadesSpearPoints、GameState.LifetimeResourcesGained.HadesSpearPoints、CurrentRun.ResourcesGained.HadesSpearPoints 的读只用于增量；若读作门槛（未用过才执行），则不可交换，应归 3 类",
+      "waited": 0,
       "where": "PresentationBiomeI.lua:1156",
       "why": "世界写入只用可交换算子（GameState.Resources.HadesSpearPoints:sum、GameState.LifetimeResourcesGained.HadesSpearPoints:sum、CurrentRun.ResourcesGained.HadesSpearPoints:sum）：增量按算子归约与顺序无关，任意交错等价于某个串行顺序；其余写入只落在本席个人分区。前提：对 GameState.Resources.HadesSpearPoints、GameState.LifetimeResourcesGained.HadesSpearPoints、CurrentRun.ResourcesGained.HadesSpearPoints 的读只用于增量；若读作门槛（未用过才执行），则不可交换，应归 3 类",
       "writes": [
@@ -261,6 +267,7 @@
       "label": "领 Boss 材料",
       "map": "F_Boss01",
       "name": "Drop.BossMaterial",
+      "presentationOnly": false,
       "reads": [
         {
           "key": "MixerFBossDrop",
@@ -331,6 +338,7 @@
       ],
       "segment": "F_Boss01",
       "serial": "世界写入只用可交换算子（CurrentRun.ConsumableRecord.MixerFBossDrop:sum）：增量按算子归约与顺序无关，任意交错等价于某个串行顺序；其余写入只落在本席个人分区。前提：对 CurrentRun.ConsumableRecord.MixerFBossDrop 的读只用于增量；若读作门槛（未用过才执行），则不可交换，应归 3 类",
+      "waited": 0.20000000000000001,
       "where": "InteractLogic.lua:979 UseConsumableItem",
       "why": "世界写入只用可交换算子（CurrentRun.ConsumableRecord.MixerFBossDrop:sum）：增量按算子归约与顺序无关，任意交错等价于某个串行顺序；其余写入只落在本席个人分区。前提：对 CurrentRun.ConsumableRecord.MixerFBossDrop 的读只用于增量；若读作门槛（未用过才执行），则不可交换，应归 3 类",
       "writes": [
@@ -386,9 +394,11 @@
       "label": "示例：施加易伤",
       "map": "F_Boss01",
       "name": "Demo.ApplyVulnerable",
+      "presentationOnly": false,
       "reads": [],
       "segment": "F_Boss01",
       "serial": "写不可交换的世界键（Unit.Brawler.ActiveEffects.Vulnerable）：并行时靠读版本校验或租约排出冲突顺序，冲突者拒绝并走原版回退，因而等价于按提交顺序的串行执行",
+      "waited": 0,
       "where": "（示例）",
       "why": "写不可交换的世界键（Unit.Brawler.ActiveEffects.Vulnerable）：并行时靠读版本校验或租约排出冲突顺序，冲突者拒绝并走原版回退，因而等价于按提交顺序的串行执行",
       "writes": [
@@ -404,11 +414,12 @@
     },
     {
       "area": "combat",
-      "class": 1,
-      "desc": "示例：伤害结算读敌人效果状态",
+      "class": 3,
+      "desc": "示例：伤害结算读敌人效果状态并扣血",
       "label": "示例：读易伤结算伤害",
       "map": "F_Boss01",
       "name": "Demo.ReadVulnerable",
+      "presentationOnly": false,
       "reads": [
         {
           "key": "Vulnerable",
@@ -417,11 +428,45 @@
           "part": "world",
           "reach": "map:F_Boss01",
           "table": "Unit.Brawler.ActiveEffects"
+        },
+        {
+          "key": "*",
+          "kind": "effect",
+          "merge": "exclusive",
+          "part": "world",
+          "reach": "map:F_Boss01",
+          "table": "Unit.Brawler.Health"
         }
       ],
       "segment": "F_Boss01",
-      "serial": "写集只在本席个人分区（及本席英雄）：与他席行为的写集不相交，任意交错等价于串行",
+      "serial": "写不可交换的世界键（Unit.Brawler.Health.*）：并行时靠读版本校验或租约排出冲突顺序，冲突者拒绝并走原版回退，因而等价于按提交顺序的串行执行",
+      "waited": 0,
       "where": "（示例）",
+      "why": "写不可交换的世界键（Unit.Brawler.Health.*）：并行时靠读版本校验或租约排出冲突顺序，冲突者拒绝并走原版回退，因而等价于按提交顺序的串行执行",
+      "writes": [
+        {
+          "key": "*",
+          "kind": "effect",
+          "merge": "exclusive",
+          "part": "world",
+          "reach": "map:F_Boss01",
+          "table": "Unit.Brawler.Health"
+        }
+      ]
+    },
+    {
+      "area": "combat",
+      "class": 1,
+      "desc": "资源获得的飞字与图标演出：只演出，不写状态（D078）",
+      "label": "资源获得演出",
+      "map": "F_Boss01",
+      "name": "Present.ResourceGain",
+      "presentationOnly": true,
+      "reads": [],
+      "segment": "F_Boss01",
+      "serial": "写集只在本席个人分区（及本席英雄）：与他席行为的写集不相交，任意交错等价于串行",
+      "waited": 0.5,
+      "where": "ResourcePresentation.lua:459 ResourceGainPresentation",
       "why": "写集只在本席个人分区（及本席英雄）：与他席行为的写集不相交，任意交错等价于串行",
       "writes": []
     }

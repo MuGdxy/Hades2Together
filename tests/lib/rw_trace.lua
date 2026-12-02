@@ -105,7 +105,13 @@ end
 
 function Trace.install(T)
   local g = T.g
-  T.saved = { GameState = g.GameState, CurrentRun = g.CurrentRun, next = rawget(g, "next") }
+  T.saved = { GameState = g.GameState, CurrentRun = g.CurrentRun, next = rawget(g, "next"), wait = rawget(g, "wait") }
+  -- D078: the seconds an action waits (presentation time an authority no-op must keep).
+  local wait = g.wait
+  rawset(g, "wait", function(seconds, ...)
+    if T.current and type(seconds) == "number" then T.current.waited = (T.current.waited or 0) + seconds end
+    if wait then return wait(seconds, ...) end
+  end)
   g.GameState = proxyOf(T, g.GameState, { root = "GameState", depth = 0, kind = "state" })
   g.CurrentRun = proxyOf(T, g.CurrentRun, { root = "CurrentRun", depth = 0, kind = "state" })
   rawset(g, "next", function(t, k)
@@ -124,6 +130,7 @@ function Trace.uninstall(T)
   local g = T.g
   g.GameState, g.CurrentRun = T.saved.GameState, T.saved.CurrentRun
   rawset(g, "next", T.saved.next)
+  rawset(g, "wait", T.saved.wait)
   T.installed = false
 end
 
@@ -249,9 +256,12 @@ function Trace.document(T, source, extra)
     end
     local reads, writes = items(a.reads), items(a.writes)
     local class, serial = classOf(writes, reads)
+    -- D078: an action whose write set holds no state or effect key only presents
+    -- (an authority may replace it by a no-op of the same duration, `waited`).
+    local presentationOnly = #writes == 0 and not a.error
     doc.actions[#doc.actions + 1] = { name = info.name, label = info.label, desc = info.desc, area = info.area,
       segment = info.map, map = info.map, where = info.where, class = class, serial = serial, why = serial,
-      reads = reads, writes = writes, error = a.error }
+      reads = reads, writes = writes, error = a.error, presentationOnly = presentationOnly, waited = a.waited or 0 }
   end
   doc.fences = Trace.fences(T)
   return doc
