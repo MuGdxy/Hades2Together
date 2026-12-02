@@ -193,8 +193,12 @@ test("host sampler: an aimed press turns the hero first, the native gets aim 0",
   eq(Host.submit(game, Messages.input(1, 1, 1, 0, 0, 0, -1, 9)), true)
   eq(g.angles[40], nil); eq(submitted[3][3], 1); eq(submitted[3][5], 0)
   eq(game.aimState.faced, 1)
-  -- Unsupported buttons stay refused.
-  local ok, reason = Host.submit(game, Messages.input(1, 1, 0, 0, 8, 0, 0, 10))
+  -- Attack3, Rush and Shout are supported; menu controls (Select = 64) stay refused.
+  eq(Host.submit(game, Messages.input(1, 1, 0, 0, 4, 0, -1, 10)), true)
+  eq(Host.submit(game, Messages.input(1, 1, 0, 0, 8, 0, 0, 11)), true)
+  eq(Host.submit(game, Messages.input(1, 1, 0, 0, 32, 0, 0, 12)), true)
+  eq(game.aimState.faced, 2, "Attack3 with aim also turns the hero")
+  local ok, reason = Host.submit(game, Messages.input(1, 1, 0, 0, 64, 0, 0, 13))
   eq(ok, false); assert(reason:find("pad sampler supports", 1, true))
 end)
 
@@ -219,7 +223,12 @@ test("guest sampler: the seat's unit turns to the aim before the press", functio
   eq(s[4], 4); eq(s[5], 1); eq(s[6], 0); eq(s[7], 0); eq(s[8], 0); eq(s[9], 2); eq(s[10], 2)
   eq(Guest.submit(game, Messages.input(1, 2, -1, 0, 2, 0, 0, 5)), true)
   eq(submitted[2][5], -1, "pad mode: the stick")
-  eq(game.aimState.faced, 1)
+  eq(Guest.submit(game, Messages.input(1, 2, 0, 0, 4, 0, -1, 6)), true)
+  eq(Guest.submit(game, Messages.input(1, 2, 0, 0, 8, 0, 0, 7)), true)
+  eq(Guest.submit(game, Messages.input(1, 2, 0, 0, 32, 0, 0, 8)), true)
+  eq(game.aimState.faced, 2)
+  local okGuest, guestReason = Guest.submit(game, Messages.input(1, 2, 0, 0, 64, 0, 0, 9))
+  eq(okGuest, false); assert(guestReason:find("guest sampler supports", 1, true))
 end)
 
 ------------------------------------------------------------------- CLI ----

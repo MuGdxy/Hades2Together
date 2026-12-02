@@ -13,11 +13,12 @@ param(
     # Guest view v2 (docs/guest-view.md): the guest config sets guestView = true
     # and its play.lua also gets tools/trace/view-probe.lua.
     [switch]$GuestView,
-    [ValidateSet('trio')][string]$Topology = 'trio'
+    [ValidateSet('trio')][string]$Topology = 'trio',
+    [string]$LoaderDll = ''
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/plugin.ps1"
-$LoaderHash = '0DCDA10241F337ADA6B41E9EE5E9AD1D30D4F03795386B388A8EBB24D8A6A6FB'  # v0.0.2 Ship/d3d12.dll
+$LoaderHash = 'F8290228E5EB8E8A19DECEC1BD2C5524F17FD55C85C6BBA8D418E4A1365AAE53'  # nativeinput Ship/d3d12.dll
 $repo = (Get-Item "$PSScriptRoot/../..").FullName
 $game = (Resolve-Path -LiteralPath $GameRoot).Path.TrimEnd('\')
 $outPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
@@ -33,7 +34,8 @@ foreach ($path in "$game/Ship/Hades2.exe", "$game/Content/Maps/$Map.map_text", "
 
 # Read the payload zip appended to Setup.exe without running the installer.
 Add-Type -AssemblyName System.IO.Compression
-$bytes = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $SetupExe).Path)
+$setupPath = (Resolve-Path -LiteralPath $SetupExe).Path
+$bytes = [IO.File]::ReadAllBytes($setupPath)
 $eocd = -1
 for ($i = $bytes.Length - 22; $i -ge [Math]::Max(0, $bytes.Length - 65557); $i--) {
     if ($bytes[$i] -eq 0x50 -and $bytes[$i + 1] -eq 0x4B -and $bytes[$i + 2] -eq 5 -and $bytes[$i + 3] -eq 6) { $eocd = $i; break }
@@ -49,9 +51,17 @@ function Get-PayloadBytes([string]$Name) {
     try { $reader.CopyTo($copy) } finally { $reader.Dispose() }
     return ,$copy.ToArray()
 }
-$loader = Get-PayloadBytes 'Ship/d3d12.dll'
 $sha = [Security.Cryptography.SHA256]::Create()
-if (([BitConverter]::ToString($sha.ComputeHash($loader)) -replace '-') -ne $LoaderHash) { throw 'Setup.exe does not carry the v0.0.2 loader.' }
+if ($LoaderDll) {
+    $loader = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $LoaderDll).Path)
+} else {
+    $loader = Get-PayloadBytes 'Ship/d3d12.dll'
+    if (([BitConverter]::ToString($sha.ComputeHash($loader)) -replace '-') -ne $LoaderHash) {
+        $companion = Join-Path (Split-Path $setupPath -Parent) "d3d12-$LoaderHash.dll"
+        if (Test-Path -LiteralPath $companion -PathType Leaf) { $loader = [IO.File]::ReadAllBytes($companion) }
+    }
+}
+if (([BitConverter]::ToString($sha.ComputeHash($loader)) -replace '-') -ne $LoaderHash) { throw "Loader DLL does not match pinned hash $LoaderHash." }
 $dependencies = @($archive.Entries | Where-Object {
     $_.FullName -match '\AReturnOfModding/(plugins/(Hell2Modding-GLOBAL|LuaENVY-ENVY)/|config/)' -and $_.Name })
 
@@ -93,6 +103,7 @@ foreach ($name in $roles.Keys) {
     $heartbeat = (New-Item -ItemType Directory "$plugins/H2T-DualProbe").FullName
     Copy-Item "$PSScriptRoot/heartbeat/main.lua", "$PSScriptRoot/heartbeat/manifest.json" $heartbeat
     $null = New-Item -ItemType Directory "$instance/profile/Hades2Together" -Force
+    $null = New-Item -ItemType Directory "$instance/SavedGames/Hades II" -Force
 }
 $archive.Dispose()
 $prepared = [ordered]@{

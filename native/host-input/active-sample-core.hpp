@@ -35,6 +35,17 @@ struct Proof {
     }
 };
 struct Frame { double x{},y{},aim_x{},aim_y{}; unsigned buttons{}; };
+struct StickAxes { double x{}, y{}; bool active{}; };
+inline StickAxes filter_stick(double raw_x, double raw_y, double deadzone, bool unit_direction) noexcept {
+    if (!std::isfinite(raw_x) || !std::isfinite(raw_y)) return {};
+    const double dz = std::isfinite(deadzone) && deadzone > 0.0 ? deadzone : 0.0;
+    const double len2 = raw_x * raw_x + raw_y * raw_y;
+    if (len2 == 0.0 || len2 < dz * dz) return {};
+    const double len = std::sqrt(len2);
+    if (unit_direction) return {raw_x / len, raw_y / len, true};
+    if (len > 1.0) return {raw_x / len, raw_y / len, true};
+    return {raw_x, raw_y, true};
+}
 struct Sample {
     std::array<std::int16_t,6> axes{};
     std::array<std::uint8_t,14> buttons{};
@@ -42,15 +53,22 @@ struct Sample {
 };
 inline std::optional<Sample> encode(const Frame& frame) noexcept {
     const auto in_range=[](double n){return std::isfinite(n) && n>=-1 && n<=1;};
+    // Supported protocol mask: Attack1(1) | Attack2(2) | Attack3(4) | Rush(8) | Use(16) | Shout(32) = 63.
     if (!in_range(frame.x) || !in_range(frame.y) || frame.aim_x!=0 || frame.aim_y!=0 ||
-        (frame.buttons & ~19u)) return {};
+        (frame.buttons & ~63u)) return {};
     Sample result;
     result.axes[0]=static_cast<std::int16_t>(std::lround(frame.x*32767.0));
     result.axes[1]=static_cast<std::int16_t>(std::lround(frame.y*32767.0));
-    // Ordinals after the six axes are exactly the stock list 0,1,2,3,9,10,4,6,7,8,11,12,13,14.
-    result.buttons[1]=static_cast<std::uint8_t>(frame.buttons & 1u);
+    // Controls::SetupControlScheme (model 2, Xbox layout):
+    //   Rush=50 -> buttons[0] (SDL A=0), Attack1=51 -> buttons[1] (SDL B=1),
+    //   Attack2=52 -> buttons[2] (SDL X=2), Attack3=53 -> buttons[3] (SDL Y=3),
+    //   Use=55 -> buttons[5] (SDL RB=10), Shout=57 -> axes[5] (SDL RT=axis 5).
+    result.buttons[0]=static_cast<std::uint8_t>((frame.buttons & 8u)!=0);
+    result.buttons[1]=static_cast<std::uint8_t>((frame.buttons & 1u)!=0);
     result.buttons[2]=static_cast<std::uint8_t>((frame.buttons & 2u)!=0);
+    result.buttons[3]=static_cast<std::uint8_t>((frame.buttons & 4u)!=0);
     result.buttons[5]=static_cast<std::uint8_t>((frame.buttons & 16u)!=0);
+    result.axes[5]=(frame.buttons & 32u) ? static_cast<std::int16_t>(32767) : static_cast<std::int16_t>(0);
     return result;
 }
 
@@ -209,5 +227,6 @@ public:
         return true;
     }
     Audit audit(unsigned t) const noexcept { return on(t) ? latest_ : Audit{}; }
+    bool active_session(unsigned t) const noexcept { return on(t) && generation_!=0 && session_ready_; }
 };
 }

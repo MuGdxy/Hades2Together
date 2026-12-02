@@ -33,6 +33,7 @@ function Menu.publish(control, game, state)
       night.phase, night.generation or "none", night.room or "none", night.roomGeneration or "none"))
     report:write(night.roomId and ("room=%s id=%d\n"):format(night.room, night.roomId) or "room=unavailable\n")
     report:write(game:BodyReport() .. "\n")
+    if game.SavedGamesRedirectLine then report:write(game:SavedGamesRedirectLine() .. "\n") end
     -- Lines of an installed test package (D029: env kill-all and enter receipts).
     if type(game.TestStatusLines) == "function" then
       for _, line in ipairs(game:TestStatusLines()) do report:write(line .. "\n") end

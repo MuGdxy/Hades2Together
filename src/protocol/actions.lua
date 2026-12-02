@@ -9,14 +9,14 @@ end
 local maxMask = 2 ^ #names - 1
 Actions.COUNT = #names
 
--- The buttons the native stock samplers of the v0.0.2 loader accept
--- (native/host-input/active-sample-core.hpp encode: Attack1, Attack2 and
--- Use on the first seat's sampler; Attack1 and Attack2 on a secondary seat).
--- Attack3, Rush and Shout reach the protocol but no native sampler yet
--- (docs/input.md support matrix): the authority strips and counts them and
--- the guest does not execute them locally either.
-Actions.NATIVE_FIRST = 1 + 2 + 16
-Actions.NATIVE_SECONDARY = 1 + 2
+-- The buttons the native stock samplers of the nativeinput loader accept
+-- (native/host-input/active-sample-core.hpp encode): Attack1, Attack2,
+-- Attack3, Rush, Use and Shout on the first seat's sampler; Attack1, Attack2,
+-- Attack3, Rush and Shout on a secondary seat's sampler (Use runs in Lua for
+-- every seat via Game:SeatUse, hack/input_route.lua). Menu controls Select
+-- and Cancel are never submitted to gameplay samplers.
+Actions.NATIVE_FIRST = 1 + 2 + 4 + 8 + 16 + 32
+Actions.NATIVE_SECONDARY = 1 + 2 + 4 + 8 + 32
 
 function Actions.names()
   return table.concat(names, " ")

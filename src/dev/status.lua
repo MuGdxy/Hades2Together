@@ -5,6 +5,7 @@ local GuestInput = import("hack/guest_input.lua")
 local Session = import("protocol/session.lua")
 local WorldNight = import("hack/world_night.lua")
 local Down = import("hack/down.lua")
+local ShotGuard = import("hack/shot_guard.lua")
 local Util = import("hack/game_util.lua")
 local stockId = Util.stockId
 local roomInstance = Util.roomInstance
@@ -66,6 +67,10 @@ function Game:BodyReport()
   if type(self.GiftLine) == "function" then parts[#parts + 1] = self:GiftLine():gsub("^teamGift ", "teamGift=") end
   if type(self.H2TSaveLine) == "function" then parts[#parts + 1] = self:H2TSaveLine():gsub("^h2tSave ", "h2tSave=") end
   return table.concat(parts, " ")
+end
+
+function Game:SavedGamesRedirectLine()
+  return ShotGuard.savedGamesLine(rom and rom.data)
 end
 
 

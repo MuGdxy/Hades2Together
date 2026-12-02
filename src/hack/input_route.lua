@@ -29,6 +29,23 @@ local function readControls(readControl)
   return buttons, held("Right") - held("Left"), held("Down") - held("Up")
 end
 
+local function unionButtons(a, b)
+  if not b or b == 0 then return a end
+  local out = a
+  for index = 1, #LOCAL_CONTROLS do
+    local bit = 2 ^ (index - 1)
+    if Actions.has(b, bit) and not Actions.has(out, bit) then out = out + bit end
+  end
+  return out
+end
+
+local function readLocalDevice()
+  local data = rom and rom.data
+  if type(data) ~= "table" or type(data.h2t_local_device) ~= "function" then return nil end
+  local ok, dev = pcall(data.h2t_local_device)
+  return ok and type(dev) == "table" and dev or nil
+end
+
 -- Every draw frame on a play client (client/guest.lua): the real device's
 -- press edges between two 20 Hz input samples (audit B #2). A press shorter
 -- than a sample period is counted here and sent as `taps`.
@@ -37,6 +54,10 @@ function Game:SampleLocalControls()
   local readControl = game and game.IsControlDown
   if type(readControl) ~= "function" then return end
   local buttons = readControls(readControl)
+  local dev = readLocalDevice()
+  if dev and dev.padConnected and type(dev.padButtons) == "number" then
+    buttons = unionButtons(buttons, dev.padButtons)
+  end
   local s = self.localControls or { held = 0 }
   self.localControls = s
   s.taps = Actions.edges(s.held, buttons, s.taps)
@@ -44,53 +65,99 @@ function Game:SampleLocalControls()
   s.frames = (s.frames or 0) + 1
 end
 
--- The real device sample for one input frame: held buttons, digital movement
--- and the press edges since the previous frame (taps). The stock Lua API has
--- no analog stick or aim readback (IsControlDown only), so a real device
--- sends digital movement and no aim; the CLI sends both (docs/input.md).
+-- The real device sample for one input frame: held buttons, movement (analog
+-- left stick when a physical controller is tilted, else digital eight-way),
+-- aim (right stick or foreground mouse cursor world direction when available),
+-- and the press edges since the previous frame (taps).
 function Game:ReadLocalInput()
   local game = rom and rom.game
   local readControl = game and game.IsControlDown
   if type(readControl) ~= "function" then
     return nil, "native control readback is unavailable"
   end
-  if not self:HeroId() then
+  local heroId = self:HeroId()
+  if not heroId then
     return nil, "local hero is unavailable"
   end
   local buttons, moveX, moveY = readControls(readControl)
+  local dev = readLocalDevice()
+  if dev and dev.padConnected then
+    if type(dev.padButtons) == "number" then
+      buttons = unionButtons(buttons, dev.padButtons)
+    end
+    if (dev.moveX or 0) ~= 0 or (dev.moveY or 0) ~= 0 then
+      moveX, moveY = dev.moveX, dev.moveY
+    end
+  end
   local s = self.localControls or { held = 0 }
   self.localControls = s
   local taps = Actions.edges(s.held, buttons, s.taps)
   s.held, s.taps = buttons, nil
-  return { moveX = moveX, moveY = moveY, buttons = buttons, taps = taps }
+
+  local aimX, aimY, aimAngle
+  if dev then
+    if dev.padConnected and ((dev.aimX or 0) ~= 0 or (dev.aimY or 0) ~= 0) then
+      aimAngle = Aim.angle(dev.aimX, dev.aimY)
+      if aimAngle then aimX, aimY = Aim.axes(aimAngle) end
+    elseif dev.mouseActive and type(dev.cursorWorldX) == "number" and type(dev.cursorWorldY) == "number" then
+      local hx, hy = self:location(heroId)
+      if hx and hy then
+        local dx, dy = dev.cursorWorldX - hx, dev.cursorWorldY - hy
+        local d2 = dx * dx + dy * dy
+        if d2 >= 1 then
+          local len = math.sqrt(d2)
+          aimAngle = Aim.angle(dx / len, dy / len)
+          if aimAngle then aimX, aimY = Aim.axes(aimAngle) end
+        end
+      end
+    end
+  end
+  if aimAngle then
+    local attackTap = taps and ((taps[1] or 0) + (taps[2] or 0) + (taps[3] or 0) > 0) or false
+    if Aim.attacking(buttons) or attackTap then self:FaceUnit(heroId, aimAngle) end
+  end
+  return { moveX = moveX, moveY = moveY, buttons = buttons, taps = taps, aimX = aimX, aimY = aimY }
 end
 
 -- The buttons the seat's input route takes (Actions.NATIVE_*), the same for
--- every seat (D049): Attack1 and Attack2 go to the seat's sampler (stock or
--- guest), Use is the seat's interaction (Game:SeatUse) on every channel.
+-- every seat (D049): Attack1, Attack2, Attack3, Rush and Shout go to the
+-- seat's sampler (stock or guest), Use is the seat's interaction (Game:SeatUse)
+-- on every channel.
 function Game:NativeButtons(seat)
   if not self:InputChannel(seat) then return Actions.NATIVE_SECONDARY end
   return Actions.NATIVE_FIRST
 end
 
--- Play client: the stock controls without a native sampler yet stay off for
--- the local hero, so the prediction never acts on what the authority cannot
--- (docs/input.md support matrix). Stock ToggleCombatControl with its own
--- flag; the map's SessionMapState is new after every load, so it is checked
--- every frame and set again. Returns the names blocked now.
-Part.UNSUPPORTED_CONTROLS = { "Attack3", "Rush", "Shout" }
+-- Play client: any stock control without a native sampler stays off for the
+-- local hero so prediction never diverges from authority (docs/input.md).
+-- With the nativeinput loader all combat controls (Attack1..3, Rush, Shout)
+-- are sampled natively, so UNSUPPORTED_CONTROLS is empty; any legacy block
+-- left on SessionMapState across a hot reload is lifted.
+Part.UNSUPPORTED_CONTROLS = {}
+Part.LEGACY_UNSUPPORTED_CONTROLS = { "Attack3", "Rush", "Shout" }
 Part.UNSUPPORTED_FLAG = "H2TNativeInput"
 function Game:BlockUnsupportedControls()
   local g = rom.game
   local blocks = g.SessionMapState and g.SessionMapState.PlayerControlBlocks
   if type(blocks) ~= "table" or type(g.ToggleCombatControl) ~= "function" then return end
+  local wanted = {}
   local missing = false
   for _, name in ipairs(Part.UNSUPPORTED_CONTROLS) do
+    wanted[name] = true
     if type(blocks[name]) ~= "table" or not blocks[name][Part.UNSUPPORTED_FLAG] then missing = true end
   end
   if missing then
     g.ToggleCombatControl(Part.UNSUPPORTED_CONTROLS, false, Part.UNSUPPORTED_FLAG)
     self.unsupportedBlocks = (self.unsupportedBlocks or 0) + 1
+  end
+  local lift = {}
+  for _, name in ipairs(Part.LEGACY_UNSUPPORTED_CONTROLS) do
+    if not wanted[name] and type(blocks[name]) == "table" and blocks[name][Part.UNSUPPORTED_FLAG] then
+      lift[#lift + 1] = name
+    end
+  end
+  if #lift > 0 then
+    g.ToggleCombatControl(lift, true, Part.UNSUPPORTED_FLAG)
   end
   return true
 end

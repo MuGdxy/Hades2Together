@@ -67,6 +67,13 @@ function Game:AdoptClosure(seat, text)
   local current = Personal.partition(P, rom.game, seat).GameState
   local result, err = self:SeatPersonalApply(seat, Closure.ops(current, personal))
   if not result then rec.lastAdopt = { result = "refused", why = err }; return nil, err end
+  if type(personal) == "table" and type(personal.PrimaryWeaponName) == "string"
+    and type(self.EquipSeatPrimaryWeapon) == "function" and type(self.SeatHero) == "function" then
+    local hero = self:SeatHero(seat)
+    if type(hero) == "table" and type(hero.Weapons) == "table" and not hero.Weapons[personal.PrimaryWeaponName] then
+      pcall(self.EquipSeatPrimaryWeapon, self, seat, personal.PrimaryWeaponName)
+    end
+  end
   rec.adopted = rec.adopted + 1
   rec.lastAdopt = { result = "adopted", identity = Personal.identity(P, seat), from = tostring(doc.identity),
     applied = result.applied, refused = #result.refused, dropped = #dropped, droppedKeys = dropped,

@@ -623,4 +623,123 @@ do
   environment.rom.game = originalGame
 end
 
+-- Arbitrary guest primary weapons (D058-4, nativeinput): h2t_guest_equip_weapon
+-- equips base hero weapons + any primary set, unequips prior primary sets,
+-- keeps MapState.EquippedWeapons per seat, and honours personal PrimaryWeaponName.
+do
+  local originalGame, originalData = environment.rom.game, environment.rom.data
+  local Session = environment.import("protocol/session.lua")
+  local session = Session.new("serve")
+  Session.join(session, "Alice")
+  Session.join(session, "Bob")
+  local loadedPackages, equipCalls = {}, {}
+  local hostHero = { ObjectId = 40000, Health = 50, MaxHealth = 50, Mana = 50, MaxMana = 50,
+    Weapons = { WeaponBlink = true, WeaponSprint = true, WeaponCast = true, WeaponStaffSwing = true, WeaponStaffBall = true },
+    Traits = {}, TraitDictionary = {}, HeroTraitValuesCache = {},
+    InvulnerableFlags = {}, UntargetableFlags = {}, ImmuneToForceFlags = {}, PhasingFlags = {} }
+  local guestBody = nil
+  local g
+  g = {
+    HeroData = { DefaultWeapon = "WeaponStaffSwing" },
+    GameData = { WeaponEquipOrder = { "WeaponBlink", "WeaponCast", "WeaponCastArm" },
+      MissingPackages = { WeaponSprint = true, WeaponCastArm = true, WeaponDaggerThrow = true } },
+    WeaponSets = {
+      HeroPrimaryWeapons = { "WeaponStaffSwing", "WeaponAxe", "WeaponDagger" },
+      HeroWeaponSets = {
+        WeaponStaffSwing = { "WeaponStaffSwing2", "WeaponStaffBall", "WeaponStaffDash" },
+        WeaponAxe = { "WeaponAxe2", "WeaponAxeSpecial", "WeaponAxeDash" },
+        WeaponDagger = { "WeaponDaggerThrow", "WeaponDaggerDash", "WeaponDagger2" },
+      },
+    },
+    WeaponData = {
+      WeaponStaffSwing = { Name = "WeaponStaffSwing", SecondaryWeapon = "WeaponStaffBall" },
+      WeaponAxe = { Name = "WeaponAxe", SecondaryWeapon = "WeaponAxeSpecial", SprintDisableEffectName = "AxeSprintDisable" },
+      WeaponDagger = { Name = "WeaponDagger", SecondaryWeapon = "WeaponDaggerThrow" },
+    },
+    GameState = { PrimaryWeaponName = "WeaponStaffSwing", Resources = {}, WeaponsUnlocked = {}, WeaponsTouched = {} },
+    SessionState = { MapLoads = 3 },
+    SessionMapState = { DeferredObstacleInitializationFinished = true },
+    MapState = { EquippedWeapons = { WeaponStaffSwing = true } },
+    ActiveEnemies = {},
+    GetConfigOptionValue = function() return false end,
+    IsInputAllowed = function() return true end,
+    LoadPackages = function(args) loadedPackages[args.Name] = true end,
+    CreateNewHero = function()
+      return { Health = 50, MaxHealth = 50, Mana = 50, MaxMana = 50,
+        Weapons = { WeaponBlink = true, WeaponSprint = true, WeaponCast = true, WeaponStaffSwing = true, WeaponStaffBall = true },
+        Traits = {}, TraitDictionary = {}, HeroTraitValuesCache = {},
+        InvulnerableFlags = {}, UntargetableFlags = {}, ImmuneToForceFlags = {}, PhasingFlags = {} }
+    end,
+    UpdateHeroTraitDictionary = function() end,
+    AttachLua = function(args) guestBody = args.Table end,
+    EquipPlayerWeapon = function(wdata)
+      g.GameState.PrimaryWeaponName = wdata.Name
+      g.CurrentRun.Hero.Weapons[wdata.Name] = true
+    end,
+    SetWeaponProperty = function() end,
+    OrderAndApplyPropertyChanges = function() end,
+    resume = function() return true end,
+    Damage = function() end,
+    UpdateTimers = function() end,
+  }
+  g.CurrentRun = { CurrentRoom = { Name = "F_Combat01", Encounter = {} }, Hero = hostHero, WeaponsUnlocked = {} }
+  environment.rom.game = g
+  local submittedButtons = {}
+  environment.rom.data = {
+    h2t_guest_capacity = function() return 4 end,
+    h2t_active_submit = function() return true end,
+    h2t_guest_owner = function(_, load, _, retain, _, seat)
+      assert(seat == 2 and load == 3 and retain)
+      return { id = 902, epoch = 3, publication = 5, inputBound = true, sequence = #submittedButtons }
+    end,
+    h2t_guest_actor = function(seat)
+      assert(seat == 2)
+      return { id = 902, load = 3, empty = guestBody == nil, actor = guestBody }
+    end,
+    h2t_guest_connection = function() return true end,
+    h2t_guest_clear = function() return true end,
+    h2t_guest_submit = function(_, _, _, _, _, _, _, _, buttons, seat)
+      assert(seat == 2)
+      submittedButtons[#submittedButtons + 1] = buttons
+      return true
+    end,
+    h2t_guest_equip_weapon = function(seat, load, pub, id, equipList, unequipList, pkg)
+      assert(seat == 2 and load == 3 and pub == 5 and id == 902)
+      if pkg and not loadedPackages[pkg] then return "weapon package not loaded" end
+      equipCalls[#equipCalls + 1] = { equip = equipList, unequip = unequipList, pkg = pkg }
+      return "equipped"
+    end,
+  }
+  local controller = environment.import("hack/game.lua").new(session)
+  local SeatContext = environment.import("hack/seat_context.lua")
+  local Personal = environment.import("hack/seat_personal.lua")
+  assert(SeatContext.setMode(controller:SeatContext(), g, "on", controller:Hooks()))
+  controller:RefreshSeatContext()
+  Personal.writeOne(controller:SeatContext().personal, g, 2, "GameState", "PrimaryWeaponName", nil, "WeaponDagger")
+
+  local Guest = environment.import("hack/guest_input.lua")
+  Guest.update(controller, environment.rom.data)
+  controller:RefreshSeatContext()
+  assert(guestBody and guestBody.Weapons.WeaponDagger and not guestBody.Weapons.WeaponStaffSwing,
+    "Bob's run hero adopted WeaponDagger from his personal PrimaryWeaponName")
+  assert(loadedPackages.WeaponDagger and #equipCalls == 1 and equipCalls[1].pkg == "WeaponDagger")
+
+  -- Switch Bob to WeaponAxe via Game:EquipSeatPrimaryWeapon; Alice's MapState.EquippedWeapons stays untouched!
+  assert(controller:EquipSeatPrimaryWeapon(2, "WeaponAxe"))
+  assert(loadedPackages.WeaponAxe and #equipCalls == 2 and equipCalls[2].pkg == "WeaponAxe")
+  assert(guestBody.Weapons.WeaponAxe and guestBody.Weapons.WeaponAxeSpecial and not guestBody.Weapons.WeaponDagger)
+  assert(g.MapState.EquippedWeapons.WeaponStaffSwing == true and g.MapState.EquippedWeapons.WeaponAxe == nil,
+    "Alice's MapState.EquippedWeapons was not overwritten by Bob's weapon switch")
+  SeatContext.scoped(controller:SeatContext(), g.CurrentRun, guestBody, function()
+    assert(g.MapState.EquippedWeapons.WeaponAxe == true and g.MapState.EquippedWeapons.WeaponDagger == nil,
+      "Bob's per-seat MapState.EquippedWeapons holds WeaponAxe")
+    assert(g.GameState.PrimaryWeaponName == "WeaponAxe", "Bob's personal PrimaryWeaponName updated to WeaponAxe")
+  end)
+
+  -- Rush (8), Attack3 (4) and Shout (32) submit cleanly to Bob's guest sampler.
+  assert(controller:SubmitInput(1, 2, { buttons = 4 + 8 + 32 }))
+  assert(submittedButtons[#submittedButtons] == 4 + 8 + 32)
+  environment.rom.game, environment.rom.data = originalGame, originalData
+end
+
 print("live actor projection passed")
