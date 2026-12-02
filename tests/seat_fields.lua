@@ -362,6 +362,58 @@ check("off: no swap; switching off gives the world back to the stock hero", func
   guest.Health = 30
 end)
 
+-- Retail mana regen (ManaLogic.lua:203/305): a spend kills "ManaRegenInterval"
+-- and starts ManaRegen, which returns when a thread named "ManaRegenStartup"
+-- already waits (SetThreadWait) or "ManaRegenInterval" runs (HasThread).
+local function manaRun(label)
+  for _, name in ipairs({ "UpdateManaMeterUI", "ManaRegenPresentation", "ChargeSpell", "UpdateWeaponMana" }) do
+    if rawget(stock, name) == nil or name ~= "UpdateWeaponMana" then stock[name] = noop end
+  end
+  stock.MapState.ManaChargeIndicatorIds = stock.MapState.ManaChargeIndicatorIds or {}
+  for _, hero in ipairs({ host, guest }) do
+    hero.MaxMana, hero.Mana, hero.ManaRegenSources, hero.ManaDrain = 100, 100, { Test = { Value = 10 } }, {}
+  end
+  inScope(host, function() stock.ManaDelta(-50) end)
+  inScope(guest, function() stock.ManaDelta(-50) end)
+  for _ = 1, 41 do tick(0.05) end -- 2.05 s: 1.0 s startup (HeroData.lua:28), then +1 every 0.1 s
+  local gained = { host.Mana - 50, guest.Mana - 50 }
+  print(("  %s: mana regen over 2.05 s seat 1 +%d, seat 2 +%d"):format(label, gained[1], gained[2]))
+  for _, hero in ipairs({ host, guest }) do hero.ManaRegenSources, hero.Mana = {}, 100 end
+  tick(0.2)
+  return gained
+end
+
+check("retail mana regen: each seat's named regen threads are its own (§9.8), both seats regenerate", function()
+  local before = tonumber(Ctx.lines(s)[#Ctx.lines(s)]:match("seatTags=(%d+)"))
+  local gained = manaRun("per-seat tags")
+  -- (a 0.1 s wait resumes on the first 0.05 s tick after it: about 6 in 1.05 s)
+  assert(gained[1] >= 4 and gained[1] <= 11, "seat 1 regenerated " .. gained[1])
+  assert(gained[2] >= 4 and gained[2] <= 11, "seat 2 regenerated " .. gained[2])
+  assert(math.abs(gained[1] - gained[2]) <= 1, "both seats at the same rate")
+  assert(tonumber(Ctx.lines(s)[#Ctx.lines(s)]:match("seatTags=(%d+)")) > before, "seat tags counted")
+  eq(Hooks.depth(game:Hooks(), stock, "wait"), 1, "wait: one hook layer")
+  -- Control: without per-seat tags the second seat's ManaRegen finds the
+  -- first seat's "ManaRegenStartup" thread and returns.
+  local isSeatTag = Fields.isSeatTag
+  Fields.isSeatTag = function() return false end
+  local shared = manaRun("shared tags (control)")
+  Fields.isSeatTag = isSeatTag
+  eq(shared[2], 0, "shared tags: seat 2 does not regenerate")
+end)
+
+check("per-seat tags: trait-named tags and the time-multiplier ignore table", function()
+  eq(Fields.isSeatTag(host, "ManaRegenInterval"), true, "listed tag")
+  eq(Fields.isSeatTag(host, "RoomThread"), false, "world tag")
+  host.TraitDictionary.TestTimedTrait = { {} }
+  eq(Fields.isSeatTag(host, "TestTimedTraitHUD"), true, "<Trait>HUD of a held trait")
+  eq(Fields.isSeatTag(guest, "TestTimedTraitHUD"), false, "not held by seat 2")
+  host.TraitDictionary.TestTimedTrait = nil
+  stock.SessionMapState.ElapsedTimeMultiplierIgnores = { SupayAttackAutofire = true }
+  game:RefreshSeatContext()
+  eq(stock.SessionMapState.ElapsedTimeMultiplierIgnores["SupayAttackAutofire@seat2"], true, "suffix reads the base entry")
+  eq(stock.SessionMapState.ElapsedTimeMultiplierIgnores["Other@seat2"], nil, "absent stays absent")
+end)
+
 check("retail surface curse (D061-4): each seat's SurfaceHealthPenalty grows its own cumulative damage", function()
   local args = { Damage = 1, Interval = 5.0, DamageIncrementPerTick = 1 } -- TraitData.lua:1225-1227
   -- The trait's SetupFunction runs in each seat's own context (P2 room setup).

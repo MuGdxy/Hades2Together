@@ -46,10 +46,13 @@ Fields.LIST = {
   { "CurrentRun", "LifestealUses", nil, "CombatLogic.lua:1100" },
   { "CurrentRun", "HasMoneyShield", nil, "CombatLogic.lua:1352" },
   { "CurrentRun", "DeathDefianceDamageBoonEligible", nil, "CombatLogic.lua:2212" },
+  { "CurrentRun", "PickedTraits", TABLE, "RunLogic.lua:367" },
+  { "CurrentRun", "BannedTraits", TABLE, "RunLogic.lua:369" },
   -- CurrentRun.CurrentRoom (one value per seat per room)
   { "CurrentRoom", "BloodDropCount", 0, "RunLogic.lua:585" },
   { "CurrentRoom", "BloodDropBonus", 0, "RunLogic.lua:586" },
   { "CurrentRoom", "UsedBlockDeath", nil, "CombatLogic.lua:2306" },
+  { "CurrentRoom", "InvisTargetId", nil, "PowersLogic.lua:5023" },
   -- MapState (MapStateInit, RoomLogic.lua:295)
   { "MapState", "WeaponCharge", TABLE, "RoomLogic.lua:343" },
   { "MapState", "HealthBufferSources", TABLE, "RoomLogic.lua:326" },
@@ -98,6 +101,17 @@ Fields.LIST = {
   { "MapState", "TimeSlowSpeedPropertyChanges", nil, "SpellLogic.lua:1369" },
   { "MapState", "MiasmaPropertyChanges", nil, "EffectLogic.lua:775" },
   { "MapState", "OverheatSpeedPropertyChanges", nil, "EffectLogic.lua:1307" },
+  { "MapState", "ManaChargeIndicatorIds", TABLE, "RoomLogic.lua:313" },
+  { "MapState", "ChargedManaWeapons", TABLE, "RoomLogic.lua:336" },
+  { "MapState", "CritVolleys", nil, "PowersLogic.lua:4136" },
+  { "MapState", "ManaChargeIndicatorData", nil, "CombatPresentation.lua:4351" },
+  { "MapState", "ShowManaChargeIndicator", nil, "CombatPresentation.lua:4348" },
+  { "MapState", "AdditionalMarkIds", nil, "WeaponLogic.lua:514" },
+  { "MapState", "AdditionalTargetIds", nil, "WeaponLogic.lua:513" },
+  { "MapState", "CastArmDisable", TABLE, "RoomLogic.lua:314" },
+  { "MapState", "TemporaryHealthBufferSources", TABLE, "RoomLogic.lua:344" },
+  { "MapState", "BloodDrops", TABLE, "RoomLogic.lua:317" },
+  { "MapState", "LastBlinkTimeUnmodified", 0, "RoomLogic.lua:338" },
   -- SessionMapState (SessionMapStateInit, RoomLogic.lua:356)
   { "SessionMapState", "OriginMarkers", TABLE, "RoomLogic.lua:362" },
   { "SessionMapState", "TorchOrbitIds", TABLE, "RoomLogic.lua:375" },
@@ -171,9 +185,93 @@ Fields.LIST = {
   { "SessionMapState", "PoseidonRegeneration", nil, "SpellLogic.lua:473" },
   { "SessionMapState", "PoseidonSprintSpent", nil, "PowersLogic.lua:1897" },
   { "SessionMapState", "ShivaMaxStackPresentation", nil, "EffectLogic.lua:1232" },
+  { "SessionMapState", "DrinkCritVolleys", TABLE, "RoomLogic.lua:422" },
+  { "SessionMapState", "LeapCritVolleys", TABLE, "RoomLogic.lua:431" },
+  { "SessionMapState", "DrinkCritProjectileIds", TABLE, "RoomLogic.lua:423" },
+  { "SessionMapState", "LeapCritProjectileIds", TABLE, "RoomLogic.lua:432" },
+  { "SessionMapState", "ManaDropId", nil, "PowersLogic.lua:1957" },
+  { "SessionMapState", "DrinkDropId", nil, "PowersLogic.lua:2058" },
+  { "SessionMapState", "QueuedEnemies", nil, "WeaponLogic.lua:2382" },
+  { "SessionMapState", "ManaIndicatorCustomColor", nil, "WeaponLogic.lua:2531" },
+  { "SessionMapState", "ManaIndicatorCustomHSV", nil, "WeaponLogic.lua:2532" },
+  { "SessionMapState", "LastExMove", nil, "PowersLogic.lua:5828" },
+  { "SessionMapState", "CurrentExProjectile", nil, "PowersLogic.lua:5360" },
+  { "SessionMapState", "ReadiedMassiveAttacks", TABLE, "RoomLogic.lua:389" },
+  { "SessionMapState", "ArmCast", nil, "MetaUpgradeLogic.lua:322" },
+  { "SessionMapState", "SpellHealWindow", 0, "RoomLogic.lua:413" },
+  { "SessionMapState", "CurrentExAttachedProjectiles", nil, "PowersLogic.lua:5362" },
+  { "SessionMapState", "ThrowWeaponCharged", nil, "WeaponLogic.lua:1559" },
+  { "SessionMapState", "LifeOnKillRecord", TABLE, "RoomLogic.lua:414" },
+  { "SessionMapState", "ConsecutiveMissileHits", TABLE, "RoomLogic.lua:429" },
+  { "SessionMapState", "ConsecutiveMoonBeamHits", TABLE, "RoomLogic.lua:430" },
+  { "SessionMapState", "InvalidRepeatCastIds", nil, "PowersLogic.lua:4397" },
+  { "SessionMapState", "SuitChargedAttackIds", TABLE, "RoomLogic.lua:421" },
+  { "SessionMapState", "OverrideProjectileStartColor", nil, "SpellLogic.lua:1819" },
+  { "SessionMapState", "OverrideProjectileColorName", nil, "SpellLogic.lua:1821" },
+  { "SessionMapState", "OverrideProjectileColor", nil, "SpellLogic.lua:1820" },
+  { "SessionMapState", "CastAttachTriggered", nil, "MetaUpgradeLogic.lua:315" },
+  { "SessionMapState", "BulletCount", 1, "RoomLogic.lua:463" },
+  { "SessionMapState", "NextPoseidonManaActiveTime", nil, "PowersLogic.lua:1813" },
   -- SessionState (RoomLogic.lua:108, once per session)
   { "SessionState", "PropertyChangeList", propertyChangeList, "RoomLogic.lua:119" },
 }
+
+-- Thread tags of "the hero" (D047 P4, §11.8): the scheduler's thread names
+-- (Main.lua wait / SetThreadWait / HasThread / killTaggedThreads) that retail
+-- uses for one hero's threads (mana regen, weapon and hex timers). One name
+-- for the whole world means two seats share one thread slot: the second
+-- seat's ManaRegen finds the first seat's thread and returns (§9.8). While a
+-- seat hero runs, these tags get the seat as a suffix (Fields.seatTag).
+-- tools/research/seat_fields.py --check keeps this list complete.
+Fields.TAGS = {
+  "EncounterInvulnerabilityFalloff", "PoseidonRegeneration", "RepeatCastThread", "RepeatWeaponThread",
+  "IdleManaRegen", "ManaRegenInterval", "RepeatSpecialThread", "SupayAttackAutofire", "TorchRepeatDetonationThread",
+  "SupaySpecialAutofire", "ChargeInterval", "LaserHoldDuration", "ManaRegenStartup", "SpellTransformTimer",
+  "DashWeapon", "DropStoredAmmoHero", "MovingManaRegen", "PoisonGasThread", "PoseidonManaInterval",
+  "WeaponTimeSlow", "CastCircleRegen", "DaggerBlockShield", "DemeterSprintThread", "LaserHoldDurationFalloff",
+  "NoSuitTarget", "SpeedModifierFalloff", "TorchExEmpower", "SuitFireThread",
+}
+local TAGSET = {}
+for _, tag in ipairs(Fields.TAGS) do TAGSET[tag] = true end
+-- Tags built from a held trait's name: the trait itself (MassiveAttackSetup,
+-- RemoveHealthBufferOnDelay), <Trait>HUD (ActivateTraitAfterDelay),
+-- <Trait>Final (RemoveHealthBufferOnDelay).
+local TRAIT_TAG_SUFFIXES = { "", "HUD", "Final" }
+
+-- True when `tag` names one hero's thread for `hero`.
+function Fields.isSeatTag(hero, tag)
+  if type(tag) ~= "string" then return false end
+  if TAGSET[tag] then return true end
+  local traits = type(hero) == "table" and hero.TraitDictionary
+  if type(traits) ~= "table" then return false end
+  for _, suffix in ipairs(TRAIT_TAG_SUFFIXES) do
+    if suffix == "" then
+      if traits[tag] then return true end
+    elseif #tag > #suffix and tag:sub(-#suffix) == suffix and traits[tag:sub(1, -#suffix - 1)] then
+      return true
+    end
+  end
+  return false
+end
+
+function Fields.seatTag(tag, seat) return tag .. "@seat" .. seat end
+
+function Fields.baseTag(tag)
+  return type(tag) == "string" and tag:match("^(.-)@seat%d+$") or nil
+end
+
+-- Retail looks up SessionMapState.ElapsedTimeMultiplierIgnores by the
+-- thread's tag (Main.lua:189/325/351); keys are written with the base name.
+-- A per-seat tag reads its base name's entry.
+local IGNORES_META = { __index = function(t, key)
+  local base = Fields.baseTag(key)
+  if base then return rawget(t, base) end
+end }
+function Fields.ensureIgnores(g)
+  local map = type(g.SessionMapState) == "table" and g.SessionMapState or nil
+  local ignores = map and map.ElapsedTimeMultiplierIgnores
+  if type(ignores) == "table" and getmetatable(ignores) == nil then setmetatable(ignores, IGNORES_META) end
+end
 
 -- File-level locals: the retail function whose upvalue holds each.
 Fields.LOCALS = { recentHeroDamage = "CheckInvulnerabilityFrameTrigger" }
@@ -185,7 +283,7 @@ function Fields.new()
     owner = nil, set = nil, run = nil,
     store = setmetatable({}, { __mode = "k" }),      -- hero -> { box = {container = table}, v = {i = value} }
     upIndex = setmetatable({}, { __mode = "k" }),    -- retail function -> upvalue index | false
-    n = { swaps = 0, adopt = 0, reset = 0, entry = 0 },
+    n = { swaps = 0, adopt = 0, reset = 0, entry = 0, tags = 0 },
   }
 end
 
@@ -379,8 +477,8 @@ function Fields.line(F, g, original, ownerSeat)
     if type(fn) == "function" and not upvalue(F, fn, name) then missing[#missing + 1] = name end
   end
   table.sort(missing)
-  return ("seatFields fields=%d owner=%s swaps=%d adopt=%d reset=%d entry=%d locals=%s"):format(#Fields.LIST,
-    tostring(ownerSeat or "-"), F.n.swaps, F.n.adopt, F.n.reset, F.n.entry,
+  return ("seatFields fields=%d tags=%d owner=%s swaps=%d adopt=%d reset=%d entry=%d seatTags=%d locals=%s"):format(
+    #Fields.LIST, #Fields.TAGS, tostring(ownerSeat or "-"), F.n.swaps, F.n.adopt, F.n.reset, F.n.entry, F.n.tags or 0,
     #missing > 0 and ("missing:" .. table.concat(missing, ",")) or "ok")
 end
 

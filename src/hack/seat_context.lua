@@ -400,6 +400,30 @@ function Ctx.onFieldEntry(s, g)
   setHero(s, run, run.Hero)
 end
 
+-- The tag a retail scheduler call uses: a hero tag while a seat hero runs
+-- is that seat's own (Fields.seatTag); anything else is unchanged.
+function Ctx.tagFor(s, g, tag)
+  if tag == nil or not s.installed then return tag end
+  local run = stockRun(g)
+  local hero = run and run.Hero
+  local seat = hero and s.seatOf[hero]
+  if not seat or not Fields.isSeatTag(hero, tag) then return tag end
+  s.fields.n.tags = (s.fields.n.tags or 0) + 1
+  return Fields.seatTag(tag, seat)
+end
+
+-- wait/waitUnmodified(duration, tag, persist), SetElapsedTimeMultiplier(m,
+-- tag, args): the tag is argument 2; SetThreadWait(tag, duration),
+-- HasThread, killTaggedThreads, hurryUpWaitingThreads: argument 1.
+function Ctx.onTag(s, g, nextFn, position, a, b, c)
+  if position == 1 then
+    if a == nil then return nextFn(a, b, c) end
+    return nextFn(Ctx.tagFor(s, g, a), b, c)
+  end
+  if b == nil then return nextFn(a, b, c) end
+  return nextFn(a, Ctx.tagFor(s, g, b), c)
+end
+
 -- "key=value ..." of a seat hero's per-seat world fields (`keys` = names, or
 -- nil for every field not at retail's start value).
 function Ctx.fieldsOf(s, g, hero, keys)
@@ -476,6 +500,16 @@ function Ctx.hooks(s, g)
       return s.module.onTimers(s, g, nextFn, ...)
     end },
   }
+  -- P4 (§11.8): the scheduler functions that take a thread tag. A hero tag
+  -- (Fields.isSeatTag) gets the running seat as a suffix, so each seat has
+  -- its own named threads (ManaRegenStartup, ManaRegenInterval, ...).
+  for name, position in pairs({ wait = 2, waitUnmodified = 2, SetElapsedTimeMultiplier = 2, SetThreadWait = 1,
+      HasThread = 1, killTaggedThreads = 1, hurryUpWaitingThreads = 1 }) do
+    specs[#specs + 1] = { name, function(nextFn, ...)
+      if s.mode ~= "on" then return nextFn(...) end
+      return s.module.onTag(s, g, nextFn, position, ...)
+    end }
+  end
   -- P4: the retail functions that read and write a file-level local of
   -- "the hero" (hack/seat_fields.lua LOCALS). The registry keeps the retail
   -- original, whose upvalue the context swaps per seat; on entry the world
@@ -707,6 +741,7 @@ end
 function Ctx.refresh(s, g, stockSeat, bound, online)
   s.g = g
   s.fields = s.fields or Fields.new()
+  Fields.ensureIgnores(g)
   Ctx.repair(s, g)
   local run = stockRun(g)
   local seats, seatOf, idHero, notReady = {}, {}, {}, {}
