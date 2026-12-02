@@ -28,6 +28,9 @@
 -- back with the world entries merged in (seatctx off; later the save).
 local SeatState = import("gameplay/seat_state.lua")
 local Personal = {}
+-- Resident state schema (src/reload.lua, docs/modules.md): the seat context's
+-- `personal` record (players, world tables, template).
+Personal.STATE_SCHEMA = 1
 
 local function deepcopy(v) return SeatState.deepcopy(v) end
 

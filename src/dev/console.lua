@@ -49,7 +49,7 @@ local function roster(session)
   table.sort(seats)
   for _, index in ipairs(seats) do
     local slot = session.slots[index]
-    local state = slot.connected and "up" or "down"
+    local state = Session.slotOnline(slot) and "up" or "down"
     parts[#parts + 1] = index .. ":" .. slot.name .. ":" .. state
   end
   if #parts == 0 then
@@ -204,7 +204,7 @@ function Console.execute(console, line, handlers)
       return "ERR not found"
     end
     local name = session.slots[slot].name
-    Session.release(session, slot)
+    Session.release(session, slot, "offline-msg")
     return string.format("OK offline %d %s", slot, name)
   end
 

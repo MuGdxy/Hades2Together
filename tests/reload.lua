@@ -166,6 +166,7 @@ local function mockLoader(root)
     end
   end
   private._G = private
+  mock.private = private -- the plugin environment (H2TReload)
 
   function mock:reload()
     -- Hell2Modding clears both loader callback lists, keeps the plugin
@@ -320,9 +321,10 @@ return function(root, test, eq, viewport)
       eq(host.inputs[#host.inputs].frame.buttons, 0)
       local lastSeq = host.inputs[#host.inputs].frame.seq
       local slot = host.observedGame.session.slots[seat]
+      local function online() return slot.presence.state ~= "offline" end -- D080 presence
       raw:close()
-      untilSeen(function() return not slot.connected end)
-      untilSeen(function() return slot.connected and slot.connectionGeneration == 2 and host.inputs[#host.inputs].seat == seat end)
+      untilSeen(function() return not online() end)
+      untilSeen(function() return online() and slot.connectionGeneration == 2 and host.inputs[#host.inputs].seat == seat end)
       local previous = #host.inputs
       guest.game.IsControlDown = function(args) return args.Name == "Left" end
       untilSeen(function() return #host.inputs > previous and host.inputs[#host.inputs].frame.moveX == -1 end)
@@ -331,10 +333,10 @@ return function(root, test, eq, viewport)
       assert(host.observedGame.session.slots[seat] == slot)
       -- An old socket may already have bytes pending when the CLI replaces its generation.
       host:queue("player remove Remote\nplayer add Remote\n")
-      untilSeen(function() return slot.connected and slot.connectionGeneration == 3 end)
+      untilSeen(function() return online() and slot.connectionGeneration == 3 end)
       -- The console holds the seat now; once it lets go the client takes it back.
       host:queue("player remove Remote\n")
-      untilSeen(function() return slot.connected and slot.connectionGeneration == 4 end)
+      untilSeen(function() return online() and slot.connectionGeneration == 4 end)
       -- The authority's only menu is the exit vote prompt (D039): nothing without a vote.
       if host.drawMenu then
         host.public.ImGui = { Begin = function() error("host drew a window without a vote") end }
@@ -640,6 +642,57 @@ return function(root, test, eq, viewport)
     mod:poll(0.125)
     eq(#mod.entered, 1)
     eq(#mod.warnings, 3)
+  end)
+
+  test("a hot reload across a changed resident state schema is refused; the running copy keeps working", function()
+    local mod = mockLoader(root)
+    mod:reload()
+    mod:queue("player add\n")
+    local first = mod:poll(0)
+    assert(first:find("2:Fake1:up", 1, true), first)
+    local schema = mod.private.H2TReload.schema
+    assert(type(schema) == "string" and #schema == 8, tostring(schema))
+    eq(mod.private.H2TReload.refused, 0)
+    -- Same schema: an ordinary reload.
+    mod.edits["dev/console.lua"] = readSource(root, "dev/console.lua"):gsub('"Fake"', '"Same"')
+    mod:reload()
+    eq(mod.info[#mod.info], "[Hades2Together] Lua reloaded generation=1 rebound=")
+    mod:queue("player add\n")
+    assert(mod:poll(0.03125):find("OK joined 3 Same2", 1, true))
+    -- A module bumps its STATE_SCHEMA (its live objects are no longer readable by
+    -- the other copy): refused, counted, the running copy stays and keeps polling.
+    local session = readSource(root, "protocol/session.lua")
+    mod.edits["protocol/session.lua"] = session:gsub("Session.STATE_SCHEMA = (%d+)", function(v) return "Session.STATE_SCHEMA = " .. (v + 1) end)
+    mod.edits["dev/console.lua"] = readSource(root, "dev/console.lua"):gsub('"Fake"', '"New"')
+    mod:reload()
+    eq(#mod.warnings, 1)
+    assert(mod.warnings[1]:find("Lua reload refused: resident state schema changed", 1, true), mod.warnings[1])
+    assert(mod.warnings[1]:find("protocol/session.lua=", 1, true), mod.warnings[1])
+    eq(mod.private.H2TReload.refused, 1)
+    eq(mod.private.H2TReload.schema, schema, "the running schema")
+    assert(mod.private.H2TReload.refusedSchema ~= schema)
+    eq(#mod.frames, 1, "the frame callback is registered again")
+    mod:queue("player add\n")
+    local kept = mod:poll(0.0625)
+    assert(kept:find("OK joined 4 Same3", 1, true), kept) -- the running console, not the refused one
+    -- Back to the running schema: reloads again.
+    mod.edits["protocol/session.lua"] = nil
+    mod:reload()
+    eq(mod.info[#mod.info], "[Hades2Together] Lua reloaded generation=2 rebound=")
+    eq(mod.private.H2TReload.refused, 1)
+    eq(#mod.warnings, 1)
+  end)
+
+  test("the resident state schema digest lists every declaration, sorted", function()
+    local mod = mockLoader(root)
+    mod:reload()
+    local Reload = mod.private.reloadRuntime
+    local text = Reload.stateSchema({ ["b.lua"] = { STATE_SCHEMA = 2 }, ["a.lua"] = { STATE_SCHEMA = 1 }, ["c.lua"] = {} })
+    eq(text, "a.lua=1,b.lua=2")
+    local _, id1 = Reload.stateSchema({ ["a.lua"] = { STATE_SCHEMA = 1 } })
+    local _, id2 = Reload.stateSchema({ ["a.lua"] = { STATE_SCHEMA = 2 } })
+    assert(id1 ~= id2 and #id1 == 8)
+    eq(select(1, Reload.stateSchema({})), "", "no declarations: the empty schema (builds before the mechanism)")
   end)
 
   test("a control poll failure warns once and later polls recover", function()

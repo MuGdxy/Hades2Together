@@ -91,12 +91,8 @@ end
 function Game:GuardSave(name, nextFn, ...)
   local guard = self.saveGuard or { refused = 0, allowed = 0 }
   self.saveGuard = guard
-  local online = {}
-  for seat, slot in pairs(self.session and self.session.slots or {}) do
-    if slot.connected then online[#online + 1] = seat end
-  end
+  local online = self:OnlineSeats()
   if #online > 0 then
-    table.sort(online)
     guard.refused = guard.refused + 1
     guard.last = ("refused entry=%s reason=seats-online seats=%s"):format(name, table.concat(online, ","))
     return nil
@@ -191,10 +187,10 @@ function Game:RefreshSeatContext()
     local unit = self:BoundGuestUnit(seat)
     if type(unit) == "table" then bound[seat] = unit end
   end
+  for _, seat in ipairs(self:OnlineSeats()) do online[seat] = true end
+  -- Player identity of each seat (D058-4, D060-4: the display name until net gives a Steam id).
   local identities = {}
   for seat, slot in pairs(self.session.slots) do
-    if slot.connected then online[seat] = true end
-    -- Player identity of the seat (D058-4, D060-4: the display name until net gives a Steam id).
     if type(slot.name) == "string" then identities[seat] = slot.name end
   end
   SeatContext.refresh(s, rom.game, self:StockSeat(), bound, online, identities)

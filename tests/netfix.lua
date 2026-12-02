@@ -1,7 +1,8 @@
 -- Network robustness regressions (audit B #3, #4, #9; docs/research/src-audit-B.md,
 -- the offline reproductions of docs/research/src-audit-B-repro.lua):
 --   B2  a peer that stops reading is not closed: state messages coalesce to
---       the newest, events stay in order, only a peer silent both ways is lost;
+--       the newest, events stay in order (a seat is lost only by its presence,
+--       D080, tests/presence.lua);
 --   B1  after a reconnect the seat's ack is in the new connection's seq
 --       numbering, and the own seat reconciles from its first ack;
 --   B9  a map follow that never returns times out, is reported and retried.
@@ -259,7 +260,7 @@ local function authority()
   function game:ReadActors()
     local heroes = {}
     for seat, slot in pairs(self.session.slots) do
-      if slot.connected then heroes[#heroes + 1] = { id = 40000 + seat, kind = "_PlayerUnit", x = 1, y = 2,
+      if Session.slotOnline(slot) then heroes[#heroes + 1] = { id = 40000 + seat, kind = "_PlayerUnit", x = 1, y = 2,
         hp = 30, maxHp = 30, alive = true, playerId = seat, facing = 0 } end
     end
     return { heroes = heroes, enemies = {},
@@ -342,29 +343,6 @@ test("B2: a guest that stops reading is not closed; it gets the newest state and
   for i = 1, #evs do eq(evs[i], evTicks[i], "ev2 order " .. i) end
   eq(errors, 0)
   eq(peer.stream.closed, nil)
-end)
-
-test("B2: only a connection silent both ways for SILENT_SECONDS is closed (peer silent)", function()
-  local server, api = authority()
-  local quiet, quietSeat = join(server, api, "Quiet")
-  local reader, readerSeat = join(server, api, "Reader")
-  quiet.limit = 0 -- reads nothing and sends nothing
-  local seq = 0
-  local steps = math.floor((Server.SILENT_SECONDS - 0.5) / 0.05)
-  for _ = 1, steps do
-    seq = seq + 1
-    input(reader, readerSeat, seq)
-    reader:read()
-    step(server, api)
-  end
-  eq(peerOf(server, quietSeat) ~= nil, true, "not yet: silent for under " .. Server.SILENT_SECONDS .. " s")
-  step(server, api, 20)
-  eq(peerOf(server, quietSeat), nil, "closed after the silence timeout")
-  eq(server.closedPeers[#server.closedPeers].reason, "peer silent")
-  eq(server.closedPeers[#server.closedPeers].seat, quietSeat)
-  eq(peerOf(server, readerSeat) ~= nil, true, "a reading peer stays")
-  local text = table.concat(server:netLines(api.now), "\n")
-  eq(text:match("netClosed (%S+)"):match("^" .. quietSeat .. ":%d+:peer_silent@") ~= nil, true, text)
 end)
 
 test("B2: inputs read after a stall keep the newest samples, without errors", function()

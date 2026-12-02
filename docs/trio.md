@@ -58,6 +58,8 @@
 
 ### 换分支布局（插件同步是镜像）
 
+热更新跨越常驻状态格式（`STATE_SCHEMA`，[模块](modules.md#常驻状态格式热更新边界)）时运行中的实例拒绝装入，`reload`/`run` 随即重启三实例（约 50 s），不会留下读不懂活对象的进程。
+
 `reload`、`run` 和 `prepare` 用 `tools/dual/plugin.ps1` 的 `Write-DualPluginFiles` 同步插件：先删掉包清单里没有的 `.lua` 文件和因此变空的目录（例如别的分支留下的 `test/init.lua`、`ready.lua`），再写入有变化的文件；非 Lua 文件（安装带的 `manifest.json`）保留。同步改到了协调器 `src/reload.lua`（`main.lua` 缓存它，热更新换不掉）时，`trio reload`/`run` 自动把三实例停掉再按新文件启动，返回 `state = restarted`（`run` 视同成功）；`dual reload` 返回 `restart-required`，需 `dual stop` + `dual start`。离线测试 `tests/dual_fastloop.ps1` 来回切换两种布局。
 
 ### 锁的时限、延长与到点提醒
@@ -91,7 +93,7 @@
 
 操作：`prepare [Setup.exe]`、`start`/`recover`、`stop`、`tile`、`reload --owner <task> --expect <时长>`、`release --owner <task>`、`lock extend --owner <task> --by <时长>`、`reset [safe|<checkpoint>]`、`reset new <map> [--preset <名>] [--set <path=value>]...`、`checkpoint save|forget|delete <name>`、`checkpoint list`、`state get|set|apply|dump ...`（milestone 前态原语，见 `docs/milestone.md`）、`boss status|hp|phase|kill|spawns ...`、`screen status|close runclear`（守卫阶段走原版 `Damage`、结算画面，见 `docs/milestone.md` §7）、`enter <map> [timeout]`、`input <1|2> <x> <y> [seconds] [Attack1|Attack2] [aim <deg>]`（写对应访客的 `own-input.txt`，走它的本席路径）、`god <1|2|all> on|off|lock`、`hurt <1|2> <n> [<1|2> <n> ...]`（同一服务器步内依次原版 `Damage`，回读每次的 `frame=` 无敌帧与各席 `recent=` 无敌帧累计，P4）、`strike <1|2> <n> [special]`（该席英雄对最近的必杀敌人一次原版 `Damage`，回读伤害与该席单位施加的效果、弹体）、`loot <LootName>|none`（下一次 `enter`/`door` 的房间奖励为该神祇的祝福，D035 前态；前态必须是原版能到达的：目标房间带原版首局祝福表 `ForceLootTableFirstRun`（如 F_Combat01 = 阿波罗三选项，RoomDataF.lua:1298）且存档 0 次通关时，原版 `SetTraitsOnLoot`（TraitLogic.lua:1794）无论哪位神都给这张表，`enter` 因此拒绝并报 `loot_<名>_unreachable`，不改任何状态；用 `loot none` 取原版首局奖励，或换房间/有通关记录的前态）、`met <LootName>`（前态“本局已见过这位神”：写入原版拾取留下的 `UseRecord` 与该神全部 `PlayOnce` 拾取对话的 `TextLinesRecord`；原版闲聊要求本局 `UseRecord` 为空，所以拾取不再播对话；回读原版判定仍可播的对话数 `eligible`）、`talk <1|2> use [npc]|advance|cancel|choose <k>|vote <k>`、`talk status`、`talk mainline <TextLines> on|off|clear`、`npc queue <NPC> <TextLines> [seat]|spawn <NPC> [seat] [variant]|bring <1|2> <NPC>|list`（对话 D056/D057/D063–D066 与其前态，见 `docs/dialogue.md`）、`godkeep on|off`（前态保护：`reset` 不撤 god，检查点恢复期间房间里的敌人照常行动时席位仍锁血）、`seatctx on|off|status|clear|integrity [seat]|fields [seat] [key ...]`（D047，`docs/seat-context.md`；`fields` 读回每席的世界表英雄字段，P4 §11）、`wallet [seat] [Resource ...]`（每席钱包、世界库存与 `seatPersonal` 行，perseat，`docs/perseat.md`）、`wallet set <seat> <Resource> <n>`（测试包前态：写入该席钱包，剧情钥匙写入世界库存）、`latency <1|2|all> <rttMs> [jitterMs]`（每个访客一个中转，可分别设置）、`ready <1|2> normal|drop|delay <s>`、`net <1|2> [drop|pause <s>]`（见下“网络健壮性”）、`mouse [passthrough on|off]`、`bots start|status|stop ...`、`record start <label>|stop`。
 
-- 前态与读回：`env clear`（原版逐波 kill-all 到遭遇完成）、`env kill-all`、`reward list|take|choose <席> [...]`、`door <map>`（门后房间，D039 准备）、`exit <1|2> start|confirm|cancel`（经该席访客）、`moves <1|2|all> [n]`（两席同一移动脚本，测延迟）、`config [set <exitVoteSeconds|roomSyncTimeout> <秒> --owner <task> --expect <时长>]`、`config language <lang> [server|guest1|guest2|all]`（见“界面语言”）、`lang [show|lines ...]`（写配置后 reload，status/网页显示生效值；服务器包默认 `exitVoteSeconds = 1`）、`wait ...`（见下）。
+- 前态与读回：`env clear`（原版逐波 kill-all 到遭遇完成）、`env kill-all`、`reward list|take|choose <席> [...]`、`door <map>`（门后房间，D039 准备）、`exit <1|2> start|confirm|cancel`（经该席访客）、`moves <1|2|all> [n]`（两席同一移动脚本，测延迟）、`config [set <exitVoteSeconds|roomSyncTimeout|presenceSuspectSeconds|presenceOfflineSeconds> <秒> --owner <task> --expect <时长>]`、`config language <lang> [server|guest1|guest2|all]`（见“界面语言”）、`lang [show|lines ...]`（写配置后 reload，status/网页显示生效值；服务器包默认 `exitVoteSeconds = 1`）、`wait ...`（见下）。
 - `reset` 与冷启动等价：GameState/CurrentRun 置空的同时把 hub 会话全局恢复为 `/DirectLoad` 冷启动值（`CurrentHubRoom`、`PreviousDeathAreaRoom` 为 nil，`BlockGameplayTimer` false），所以从 run 结束后的 Hub 也能 reset。
 - `enter` 等两名访客都在席后让服务器进房；返回服务器 `roomSync`（D036 屏障：两席各自 `ready=<seat>@<t>`）和每个访客自动跟随的结果。
 - `bots`（`docs/bots.md`）：两席都写各自访客的 `own-input.txt`，两席都做本地出招配对（`aim.seats.<s>.local`）。
@@ -165,6 +167,7 @@
 | `guests=<地图>` | 两名访客的本地房间、视图房间都是该地图且实例已对齐 |
 | `credits=done\|rolling\|none` | 片尾：`CurrentRun.PlayedTrueEnding`（PresentationBiomeI.lua:2465）/ 在 `EndCredits01` / 都不是 |
 | `vote=<phase>` | 服务器 `status.txt` 的 `exitVote phase`（`idle`、`voting`） |
+| `presence <席> <状态>[/<原因>]` | 服务器 `status.txt` 的 `presence seat=<席>`：`online`/`suspect`/`offline`，可带最近一次转换的原因（`joined`、`heartbeat`、`heartbeat-timeout`、`closed`、`offline-msg`），D080 |
 | `talk=<idle\|playing\|advance\|choice\|decided>` | 任一席：服务器 `talk phase` / 某席 `talkLine wait` / 某席的选择已有结果（`docs/dialogue.md`） |
 | `talkline=<n>` | 服务器上某一席的对话显示第 n 行 |
 | `talkseat <席> <状态>` | 该席自己的对话（D063）处于 idle/playing/advance/choice/decided |
@@ -172,12 +175,35 @@
 | `talkview <席> <n>` | 该访客窗口画出对话第 n 行（`view-status.txt` 的 `talkView shown=true n=<n>`） |
 | `boss <field> <op> <value> [--unit <sel>]` | 守卫单位行（`stage`、`hp`、`pct`、`dead`、`phase`、`invulnerable`、`spawnedDone` …），没有则房间行（`completed`、`exitsUnlocked`、`cleared` …），再没有则画面行（`runClear`）；`docs/milestone.md` §7 |
 
+## 在线状态（D080）
+
+服务器按每席上行流的最后到达判定在线（[network.md](network.md#上行流与在线状态d080)）。测试命令（测试工具，`tools/trio/presence.ps1`）：
+
+- `trio presence [<席>]`（只读）：服务器 `status.txt` 的 `presence` 行（`state`、`reason`、`last`、`gap`、`maxGap`、`transitions`、`trail`、`longGaps`）、`presenceConfig`（超时与在线席）和代表席（`bodies ... representative=`）。
+- `trio crash <1|2> freeze`：挂起该访客游戏进程的全部线程（`NtSuspendProcess`）。socket 保持打开，不再发出任何帧，也不发离线消息——等同原版报错对话框卡死；远端断电断网在服务器看来一样。只有心跳超时能发现它：`suspect` → `offline`（`heartbeat-timeout`），服务器随即关闭该连接。`trio crash <1|2> resume` 恢复。
+- `trio crash <1|2> kill`：强杀该访客进程，不发任何告别。同机时 Windows 替它关闭 socket，延迟中转随即关闭服务器侧连接，所以服务器立刻看到 `closed`（不改中转去伪造半开连接）。
+- 命令只做动作，读回用 `trio wait presence <席> <状态>[/<原因>]` 轮询。挂起或强杀后先强杀（或 resume）再 `trio recover`，让常驻三实例回到健康状态（被挂起的访客心跳文件不再更新，`trio run` 结束时的健康检查也会把它重启）。
+- `trio config set presenceSuspectSeconds|presenceOfflineSeconds <秒> --owner <task> --expect <时长>` 改超时（与 `exitVoteSeconds` 同一机制）。
+
+离线测试 `tests/trio_presence.ps1`；实机 `tools/trio/live-presence.ps1`（挂起、强杀、离开、换房四项）。
+
+### 在线状态实机读回（2026-12-02，`8c04640`，第 4 轮，视频“在线状态第 4 轮”）
+
+| 测试 | 前态 | 动作 | 后态读回 |
+| --- | --- | --- | --- |
+| 卡死（心跳超时） | `enter F_Combat01` → `env clear` → 席 1 领奖 → `door=unlocked`；两席 online | `trio crash 2 freeze` | 席 2 `trail=online:joined,suspect:heartbeat-timeout,offline:heartbeat-timeout`（挂起后约 3 s suspect、再约 7 s offline）；`netClosed 2:2:heartbeat_timeout`；席 1 转换次数不变；代表席 1；随后席 1 单独 `exit 1 start` → `result=go reason=all_confirmed`，下一房屏障 `ready=1@… wait=none timedOut=false`。结束：强杀 + `trio recover`，席 2 `online/joined` |
+| 强杀 | 两席 online | `trio crash 2 kill` | 24 ms 内 `offline/closed`（同机 Windows 关 socket，中转随即关服务器侧）；`trio recover` |
+| 正常离开 | 两席 online | `trio net 2 leave` | 立即 `offline/closed`；`trio net 2 rejoin` 后 `online/joined` |
+| 读图 | 检查点 `presenceCleared` → 席 1 领奖 → `door=unlocked` | 席 1 `exit 1 start`（1 s 到点，两席过门、两访客都读下一房） | 两席转换次数不变（1→1、8→8），出门后没有 ≥ 0.5 s 的到达间隔（`longGaps` 无新条目），`maxGap=0.382`：读图期间访客帧回调与上行流都不停（审计 B #9 的疑问由此读回关闭） |
+
+第 1 轮：前三项通过，读图项脚本等错了投票结果（trio 包 `exitVoteSeconds = 1`，应等 `timeout`）。第 2、3 轮：别的分支热更新到本分支的席位对象上导致 reload 超时，脚本未运行（见[模块](modules.md#常驻状态格式热更新边界)）。
+
 ## 网络健壮性（测试开关，审计 B #3/#4）
 
 `trio net <席>` 只读：服务器 `net seat=<席>`/`netClosed`/`roomSync` 行、房间，和该访客的 `net-test-state.txt`（`tools/dual/guest-probe.lua` 写：连接、重连次数、暂停、最新 snap2 tick、本席 ack 与当前输入脚本（run）的误差统计）。
 
 - `trio net <席> drop`：该访客关闭自己的连接（`Play:step` 1 s 后自动重连）。轮询到访客重新 `joined`、服务器该席的 `conn` 变了、且 `ackConn == conn`（ack 属于新连接）才返回，20 s 超时失败。
-- `trio net <席> leave` / `rejoin`：该访客关闭连接后**不再自动重连**（名册保留该席、离线），直到 `rejoin`。`leave` 轮询到服务器没有该席的连接、访客不在 `joined` 才返回；`rejoin` 轮询到访客重新 `joined` 且回执属于新连接。用于“某席断线不回来”的前态（P3 席 1 断线测试）。
+- `trio net <席> leave` / `rejoin`：该访客关闭连接后**不再自动重连**（名册保留该席、离线，在线状态立即 `offline`/`closed`），直到 `rejoin`。`leave` 轮询到服务器没有该席的连接、访客不在 `joined` 才返回；`rejoin` 轮询到访客重新 `joined` 且回执属于新连接。用于“某席断线不回来”的前态（P3 席 1 断线测试）。
 - `trio net <席> pause <秒>`：该访客停读 socket 这么久（输入照发）；同时服务器对该席连接停止写出同样久（`net-stall.txt`，`tools/dual/authority-probe.lua`，读照常）。后者是必要的：每个访客前面的延迟中转（`tools/dual/latency.py`）无限缓冲，访客只停读时服务器端一个字节也不会积压（实机 #4：`pending` 始终 0）。轮询到两边都结束、访客的 `highTick` 追上服务器 tick（差 ≤ 5）才返回；结果里 `lastPaused` 是暂停末尾的读回，`stall` 是服务器侧的 `peakPending`、`replaced`、`closedDuring`。
 
 整套实机读回：`h2t.ps1 trio run --owner <task> --expect 15m --cmd "& .\tools\trio\live-netfix.ps1 -Out <dir>"`。

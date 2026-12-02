@@ -33,7 +33,7 @@ function Game:SelectBoon(roomId, rewardId, seat, choice, round)
   local load = run and self:LoadedRoom(run.CurrentRoom)
   if not self.session or not Session.isAuthority(self.session) or not load or load.id ~= roomId then return nil end
   local slot = self.session.slots[seat]
-  if not slot or not slot.connected then return nil end
+  if not slot or not Session.slotOnline(slot) then return nil end
   local reward = StockBoon.reward(load, rewardId)
   if not reward or reward.id ~= rewardId or not StockBoon.readOptions(self, rom.game, load, reward) then return nil end
   if StockBoon.seatGrantRound(reward, seat, choice) ~= round then return nil end

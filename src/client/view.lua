@@ -28,6 +28,7 @@ end
 
 local View = { VERSION = Messages.VIEW, DELAY_PERIODS = 2, DEFAULT_PERIOD = 0.05, KEEP = 40, MAX_EVENTS = 8192, OFFSET_WINDOW = 20,
   MAX_FRAME_ENTS = Messages.VIEW_LIMITS.frameEnts }
+View.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the guest view state (View.migrate fills new fields)
 
 -- Messages.validSnap2 plus what only the seat's client knows: ack and hud
 -- have one entry per seat of this session, entity keys are unique within a

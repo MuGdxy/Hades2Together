@@ -11,6 +11,7 @@
 local Migrate = import("migrate.lua")
 
 local Guest = {}
+Guest.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the guest pipeline state (Guest.migrate)
 
 Guest.NET_PERIOD = 0.05 -- seconds between network steps (20 Hz)
 Guest.STATUS_PERIOD = 0.25 -- seconds between view-status.txt writes (config.diagnostics)

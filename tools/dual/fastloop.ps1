@@ -45,6 +45,9 @@ function Get-DualGuestCounters($View) {
     }
 }
 
+# A readback count; a field an older probe does not write counts 0.
+function ConvertTo-DualCount($Value) { if ("$Value" -cmatch '\A\d+\z') { return [long]"$Value" } else { return 0 } }
+
 function Get-DualFingerprint($Info) {
     $authority = Read-DualFields ((Read-DualText "$($Info.Root)\authority\profile\Hades2Together\dual-fingerprint.txt") -replace '\Afp ', '')
     $probe = Read-DualFields (Read-DualText "$($Info.Root)\guest\profile\Hades2Together\dual-probe-state.txt")
@@ -52,6 +55,7 @@ function Get-DualFingerprint($Info) {
     $guest = [ordered]@{
         connection = $probe.connection; seat = $probe.seat; probe = $probe.probe; build = $probe.build
         reload = $probe.reload; rebound = $probe.rebound; reset = $probe.reset; gateTop = $probe.gateTop
+        schema = $probe.schema; refused = $probe.refused
     }
     if ($view) {
         $guest.localRoom = $view.localRoom.value
@@ -134,7 +138,15 @@ function Invoke-DualReload($Info) {
         $authorityDone = $after.authority.reload -cmatch '\A\d+\z' -and $before.authority.reload -ne $after.authority.reload -and
             $after.authority.build -ceq $build -and $after.authority.synced -cne $before.authority.synced
         $guestDone = $after.guest.reload -cmatch '\A\d+\z' -and $before.guest.reload -ne $after.guest.reload
-    } while ([DateTime]::UtcNow -lt $deadline -and !($authorityDone -and $guestDone))
+        # The running copy refused the files: the resident state schema changed (src/reload.lua).
+        $refused = @('authority', 'guest' | Where-Object { (ConvertTo-DualCount $after[$_].refused) -gt (ConvertTo-DualCount $before[$_].refused) })
+    } while ([DateTime]::UtcNow -lt $deadline -and !($authorityDone -and $guestDone) -and !$refused.Count)
+    if ($refused.Count) {
+        $result.state = 'restart-required'
+        $result.refused = $refused
+        $result.note = 'resident state schema changed (src/reload.lua STATE_SCHEMA): the running copies refused the hot reload; run dual stop, then dual start, to load the synced files.'
+        return $result
+    }
     $result.ms = [int]([DateTime]::UtcNow - $started).TotalMilliseconds
     $result.before = [ordered]@{ authority = $before.authority.reload; guest = $before.guest.reload }
     $result.after = [ordered]@{ authority = $after.authority.reload; guest = $after.guest.reload }

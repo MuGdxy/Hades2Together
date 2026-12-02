@@ -496,6 +496,37 @@ check("retail StartEncounterEffects once, its per-hero segments for every other 
   table.remove(guest.Traits)
 end)
 
+check("retail EndEncounterEffects once, its per-hero segments for every other seat (phase 3)", function()
+  for _, name in ipairs({ "LaserHoldClear", "ClearEffect", "CheckCodexUnlock", "AdvanceKeepsake", "EncounterEndPresentation",
+      "EndSpellTransform", "RecreateLifePips", "ExpireProjectiles", "TraitUIUpdateText", "CheckChamberTraits",
+      "TraitUIRemove", "TraitUIAdd", "TraitUIActivateTrait", "RemoveHealthBufferSource", "UpdateHealthUI", "UpdateManaMeterUI" }) do
+    if rawget(stock, name) == nil then stock[name] = noop end
+  end
+  stock.CodexData = rawget(stock, "CodexData") or {}
+  stock.CalcNumCodexEntriesUnlocked = stock.CalcNumCodexEntriesUnlocked or function() return 0 end
+  local lifeCalls = {}
+  stock.SetLifeProperty = function(args) lifeCalls[#lifeCalls + 1] = args.DestinationId end
+  local room = stock.CurrentRun.CurrentRoom
+  for _, hero in ipairs({ host, guest }) do
+    table.insert(hero.Traits, { Name = "H2TEncounterUseTrait", RemainingUses = 1, UsesAsEncounters = true })
+  end
+  inScope(guest, function() stock.SessionMapState.SpellDodge = true; stock.MapState.ExCastCount = 3 end)
+  stock.SessionMapState.SpellDodge, stock.MapState.ExCastCount = nil, 5
+  stock.EndEncounterEffects(stock.CurrentRun, room, room.Encounter)
+  tick(0.05)
+  local function holds(hero)
+    for _, trait in ipairs(hero.Traits) do if trait.Name == "H2TEncounterUseTrait" then return true end end
+    return false
+  end
+  eq(holds(host), false, "seat 1's last encounter use spent (retail)")
+  eq(holds(guest), false, "seat 2's last encounter use spent (per seat)")
+  eq(table.concat(lifeCalls, ","), tostring(guest.ObjectId), "only seat 2 had a hex dodge buff to take back")
+  eq(stock.MapState.ExCastCount, 0, "seat 1's ex-cast count reset")
+  inScope(guest, function() eq(stock.MapState.ExCastCount, 0, "seat 2's ex-cast count reset") end)
+  inScope(guest, function() stock.SessionMapState.SpellDodge = nil end)
+  assert(Ctx.lines(s)[2]:find("encounterEndSeat=1", 1, true), Ctx.lines(s)[2])
+end)
+
 check("retail surface curse (D061-4): each seat's SurfaceHealthPenalty grows its own cumulative damage", function()
   local args = { Damage = 1, Interval = 5.0, DamageIncrementPerTick = 1 } -- TraitData.lua:1225-1227
   -- The trait's SetupFunction runs in each seat's own context (P2 room setup).

@@ -94,8 +94,9 @@ try {
     $target = $ka + 2
     $null = WaitField 'SurfacePenaltyCumulativeDamage' { param($v) (Num $v[1]) -ge $target -and (Num $v[2]) -ge $target } 20 'S'
     # HP with the cumulative read on both sides of it (a tick between the reads: read again).
+    # (a tick's Damage follows its increment inside the same retail task, so a
+    # read between frames sees both or neither: no wait, only the re-read)
     for ($try = 0; $try -lt 5; $try++) {
-        Start-Sleep -Milliseconds 300
         $x = SeatField 'SurfacePenaltyCumulativeDamage'; $hp1, $hp2 = (Hp 1), (Hp 2); $y = SeatField 'SurfacePenaltyCumulativeDamage'
         if ($x[1] -ceq $y[1] -and $x[2] -ceq $y[2]) { break }
     }

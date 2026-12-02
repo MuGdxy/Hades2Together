@@ -42,6 +42,7 @@ label { color: var(--muted); }
 .player { background: #1b1920; min-width: 0; padding: 12px; }
 .player h3 { line-height: 1.35; }
 .player .up { color: var(--online); }
+.player .suspect { color: #c58a00; }
 .player dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 9px; margin-block: 10px; }
 .player dd { margin: 0; overflow-wrap: anywhere; }
 .input, .columns, details.panel, .history, #boons { margin-top: 14px; }
