@@ -271,7 +271,14 @@ function DropOnce([string]$Phase, $Prep) {
 
 $script:recording = $null
 $config0 = $null
-$null = Trio @('reload', '--owner', $Owner, '--expect', $Expect, '--wait', "$Wait")
+$held = Trio @('reload', '--owner', $Owner, '--expect', $Expect, '--wait', "$Wait")
+# multitrio: the pool may place the hold on any idle set; every later trio command
+# of this script (child processes) and the package path go to that set's store.
+if ($held.store) {
+    $env:H2T_TRIO_ROOT = $held.store
+    $package = Join-Path $held.store 'package'
+    Note "held set trio=$($held.trio) store ``$($held.store)``"
+}
 try {
     $config0 = Trio @('config')
     $phaseList = $Phases -split ','
