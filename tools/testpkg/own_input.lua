@@ -4,7 +4,10 @@
 -- Command file (<USERPROFILE>\Hades2Together\own-input.txt, written by
 -- `h2t.ps1 view input|script` and `trio input`): first line `<id>`, then one
 -- segment per line `<moveX> <moveY> <buttons> <seconds> [<aimDegrees>]` (the
--- aim: D044, hack/aim.lua, stock angle frame). A new id replaces the running
+-- aim: D044, hack/aim.lua, stock angle frame; buttons: any action mask of
+-- protocol/actions.lua, e.g. Rush = 8, Attack3 = 4). A segment may be
+-- shorter than the 20 Hz sample period: its press edges still go out as
+-- `taps` with the next sample (audit B #2). A new id replaces the running
 -- script; `<id>` alone (no segments) stops it.
 --
 -- A scripted sample takes the path of a real pad (D037): Play sends it to the
@@ -15,6 +18,7 @@
 local Aim = import("hack/aim.lua")
 local HostInput = import("hack/host_input.lua")
 local Own = import("client/own_seat.lua")
+local Actions = import("protocol/actions.lua")
 
 local OwnInput = {}
 
@@ -33,7 +37,7 @@ function OwnInput.parseCommand(text)
     local aimX, aimY = 0, 0
     if a and a ~= "" then aimX, aimY = Aim.axes(tonumber(a)) end
     if not (x and y and b and s and aimX) or math.abs(x) > 1 or math.abs(y) > 1 or s < 0 or s > 600
-        or b < 0 or b ~= math.floor(b) or (b > 3 and b ~= 16) then
+        or not Actions.validMask(b) then
       return nil, "bad segment line " .. i
     end
     segments[#segments + 1] = { moveX = x, moveY = y, buttons = b, seconds = s, aimX = aimX, aimY = aimY }
@@ -63,6 +67,7 @@ end
 function OwnInput.start(own, command, now)
   own.commandId = command.id
   own.segments, own.segment, own.segmentAt = command.segments, 1, now
+  own.segmentFresh = true
   if #command.segments == 0 then own.segments = nil end
   Own.resetStats(own, command.id)
   own.lastInputAt, own.scriptStart = now, now
@@ -74,17 +79,25 @@ function OwnInput.sample(own, now)
   local segments = own.segments
   if not segments then return nil end
   local seg = segments[own.segment]
+  -- Press edges from the last sample's buttons through every segment passed
+  -- since (a segment shorter than the sample period is not lost).
+  local held, taps = own.scriptHeld or 0, nil
+  if seg and own.segmentFresh then taps = Actions.edges(held, seg.buttons, taps); held = seg.buttons end
+  own.segmentFresh = nil
   while seg and now - own.segmentAt >= seg.seconds do
     own.segmentAt = own.segmentAt + seg.seconds
     own.segment = own.segment + 1
     seg = segments[own.segment]
     own.segmentStarted = nil
+    if seg then taps = Actions.edges(held, seg.buttons, taps); held = seg.buttons end
   end
   if not seg then
-    own.segments, own.scriptEnd = nil, now
-    return { moveX = 0, moveY = 0, buttons = 0 }, true
+    own.segments, own.scriptEnd, own.scriptHeld = nil, now, 0
+    return { moveX = 0, moveY = 0, buttons = 0, taps = taps }, true
   end
-  return seg
+  own.scriptHeld = held
+  return { moveX = seg.moveX, moveY = seg.moveY, buttons = seg.buttons, seconds = seg.seconds,
+    aimX = seg.aimX, aimY = seg.aimY, taps = taps }
 end
 
 -- Play:scriptSample (client/play.lua asks for it every step): the CLI script
@@ -93,7 +106,7 @@ function OwnInput.playSample(play, now, menuOpen)
   local own = play.own
   OwnInput.poll(own, now, (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\own-input.txt")
   local sample = OwnInput.sample(own, now)
-  if sample and menuOpen then sample = { moveX = 0, moveY = 0, buttons = 0 } end
+  if sample and menuOpen then sample = { moveX = 0, moveY = 0, buttons = 0 } end -- taps dropped too
   return sample
 end
 

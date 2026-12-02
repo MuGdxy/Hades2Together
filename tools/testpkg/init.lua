@@ -33,6 +33,8 @@ function TestPackage.install(candidate)
   Game.SubmitLocalPad = OwnInput.submitLocalPad
   Console.extend("env", Authority.env)
   Console.extend("enter", Authority.enter)
+  Console.extend("weapon", Authority.weapon)
+  Console.extend("trait", Authority.trait)
   if candidate.Play then candidate.Play.scriptSample = OwnInput.playSample end
   return true
 end

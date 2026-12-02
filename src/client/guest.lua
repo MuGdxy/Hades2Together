@@ -17,7 +17,7 @@ Guest.STATUS_PERIOD = 0.25 -- seconds between view-status.txt writes (config.dia
 
 function Guest.new()
   return { nextNet = 0, nextStatus = 0, viewError = nil, ownError = nil, netError = nil, generation = nil,
-    migrations = 0 }
+    migrations = 0, configError = nil, inputError = nil }
 end
 
 -- The pipeline state itself and the client's live states, once per load.
@@ -41,7 +41,8 @@ end
 
 -- One draw frame. ctx: g (stock game), play (client/play.lua object), game
 -- (the play side Game), gateState, modules (the active Gate, GateStatus,
--- View, Own), config, log, gui, generation (reload count), now.
+-- View, Own), config, log (rom.log: warnings only), puppetReport (the
+-- coordinator's info logger for puppets), gui, generation (reload count), now.
 function Guest.frame(state, ctx)
   if state.generation ~= ctx.generation then Guest.migrate(state, ctx) end
   local g, play, game, gateState, m, now = ctx.g, ctx.play, ctx.game, ctx.gateState, ctx.modules, ctx.now
@@ -51,7 +52,11 @@ function Guest.frame(state, ctx)
     warn(ctx, state, "netError", "player network failed", ok, err)
   end
   local room = g.CurrentRun and g.CurrentRun.CurrentRoom
-  play.view.puppets.report = play.view.puppets.report or function(text) ctx.log.info("[H2T-puppet] " .. text) end
+  -- The puppet log is the coordinator's (ctx.puppetReport, src/reload.lua).
+  -- A closure here that only calls an upvalue has no _ENV, and Hell2Modding's
+  -- rom.log.* then raises "Optional has no value" (purge-1 regression: every
+  -- view frame failed, no puppet drawn). A report from an earlier copy is replaced.
+  if play.view.puppets.report ~= ctx.puppetReport then play.view.puppets.report = ctx.puppetReport end
   -- Audit B #9: a follow that loads too long fails, is reported and retried.
   if gateState then
     local watched, failure = pcall(m.Gate.watchFollow, gateState, g, now, ctx.config.followTimeout)
@@ -64,6 +69,9 @@ function Guest.frame(state, ctx)
     local followed, failure = pcall(m.Gate.follow, gateState, g, reason, now)
     if not followed then ctx.log.warning("[Hades2Together] guest view follow: " .. tostring(failure)) end
   end
+  if not updated and reason ~= state.viewError and play.view.errorTrace then
+    ctx.log.warning("[Hades2Together] guest view trace: " .. tostring(play.view.errorTrace))
+  end
   warn(ctx, state, "viewError", "guest view", updated, reason)
   local own = play.own
   if own then
@@ -73,6 +81,18 @@ function Guest.frame(state, ctx)
     own.padPhase = padOk and phase or ("error: " .. tostring(phase))
     own.padApplied = padOk and applied or nil
     local view = play.view
+    -- Real device press edges between two input samples (audit B #2), the
+    -- controls without a native sampler off for the local hero, and the
+    -- local hero built by the seat's configuration (hack/own_config.lua).
+    local inputOk, inputErr = pcall(function()
+      game:SampleLocalControls()
+      game:BlockUnsupportedControls()
+    end)
+    warn(ctx, state, "inputError", "own seat input", inputOk, inputErr)
+    local started = not loading and room and room.H2TGuestStarted == true
+    local cfgOk, cfgErr = pcall(game.UpdateOwnConfig, game, view.ownConfig, now, started)
+    warn(ctx, state, "configError", "own seat configuration", cfgOk, cfgErr)
+    pcall(m.Own.localActions, own, game:LocalWeaponFires())
     local newest = view.snaps[#view.snaps]
     local aligned = newest and not loading and room and newest.room.name == room.Name
       and view.alignedInst == newest.room.inst and newest or nil
@@ -91,9 +111,19 @@ function Guest.publish(state, ctx)
   local play, m = ctx.play, ctx.modules
   local extra = { "connection=" .. tostring(play.connection) .. " seat=" .. tostring(play.seat),
     ("guestPipeline generation=%s migrations=%d"):format(tostring(state.generation), state.migrations or 0) }
-  if state.viewError then extra[#extra + 1] = "viewError=" .. tostring(state.viewError):gsub("%c", " "):sub(1, 200) end
+  if state.viewError then
+    extra[#extra + 1] = "viewError=" .. tostring(state.viewError):gsub("%c", " "):sub(1, 200)
+    if play.view.errorTrace then extra[#extra + 1] = "viewErrorTrace=" .. tostring(play.view.errorTrace):gsub("%c+", " | "):sub(1, 600) end
+  end
   if play.own then
     pcall(m.Own.lines, play.own, ctx.now, extra)
+    local game = ctx.game
+    if game and game.OwnConfigLine then
+      local ok, line = pcall(game.OwnConfigLine, game)
+      extra[#extra + 1] = ok and line or ("ownConfig error=" .. tostring(line):gsub("%s", "_"):sub(1, 160))
+    end
+    if state.configError then extra[#extra + 1] = "configError=" .. tostring(state.configError):gsub("%c", " "):sub(1, 200) end
+    if state.inputError then extra[#extra + 1] = "inputError=" .. tostring(state.inputError):gsub("%c", " "):sub(1, 200) end
     if state.ownError then extra[#extra + 1] = "ownError=" .. tostring(state.ownError):gsub("%c", " "):sub(1, 200) end
   end
   return pcall(m.View.publish, (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\view-status.txt",

@@ -157,6 +157,15 @@ end
 -- room instance below the newest one.
 function View.snapshot(view, msg, now)
   if view.highTick and msg.tick <= view.highTick then drop(view, "staleTick"); return nil end
+  -- The own seat's configuration (gameplay/seat_config.lua): state of the
+  -- seat, independent of the room; the newest version wins.
+  local own = msg.own
+  if own and (not view.ownConfig or own.v >= view.ownConfig.v or own.s ~= view.ownConfig.s) then
+    local kept = view.ownConfig
+    local cfg = own.cfg or (kept and kept.s == own.s and kept.v == own.v and kept.cfg) or nil
+    view.ownConfig = { s = own.s, v = own.v, cfg = cfg }
+    view.ownConfigs = (view.ownConfigs or 0) + (own.cfg and 1 or 0)
+  end
   if msg.room and view.highInst and msg.room.inst < view.highInst then drop(view, "staleInst"); return nil end
   msg = assemble(view, msg)
   if not msg then return true end
@@ -594,10 +603,15 @@ function View.update(view, g, now, seat, heroId, localRoom)
     view.heldOnError = (view.heldOnError or 0) + 1
     return
   end
-  local ok, result = pcall(update, view, g, now, seat, heroId, localRoom)
+  -- The traceback of a failing frame (an engine error such as "Optional has no
+  -- value" names no Lua line): viewErrorTrace in the status, the log once per message.
+  local trace = type(debug) == "table" and debug.traceback or function(message) return message end
+  local ok, result = xpcall(update, function(message) return { message = message, trace = trace(tostring(message), 2) } end,
+    view, g, now, seat, heroId, localRoom)
   if ok then return result end
   view.errorTick, view.errors = newest and newest.tick, (view.errors or 0) + 1
-  error(result, 0)
+  view.errorTrace = result.trace
+  error(result.message, 0)
 end
 
 -- Seat display names of a snapshot (snap2 names: seat -> name or false).

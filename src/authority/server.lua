@@ -1,7 +1,11 @@
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
 local Tcp = import("net/tcp.lua")
+local Codec = import("protocol/codec.lua")
 local WorldView = import("hack/world_view.lua")
+local Edges = import("authority/input_edges.lua")
+local Actions = import("protocol/actions.lua")
+local SeatConfig = import("gameplay/seat_config.lua")
 
 local Server = {}
 Server.__index = Server
@@ -167,7 +171,7 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
   peer.firstSeq = peer.firstSeq or msg.seq
   -- Copy only the input fields. The authority assigns the tick in step().
   peer.pending[#peer.pending + 1] = Messages.input(
-    nil, peer.playerId, msg.moveX, msg.moveY, msg.buttons, msg.aimX, msg.aimY, msg.seq
+    nil, peer.playerId, msg.moveX, msg.moveY, msg.buttons, msg.aimX, msg.aimY, msg.seq, msg.taps
   )
 end
 
@@ -291,21 +295,33 @@ function Server:step(inputTick)
     updateRoomSync(self, nil)
     return { commands = {} }
   end
+  local now = self.clock()
   for _, peer in ipairs(self.peers) do
     local pending = peer.pending
     peer.pending = {}
+    local edges = ownsSeat(self, peer) and self:inputEdges(peer)
     for _, request in ipairs(pending) do
       if not ownsSeat(self, peer) then break end
-      local accepted, reason
       if request.t == "exitVote" then
         -- D039: the same authority function as the CLI and the host's door use.
         local status, why = self.game:ExitVote(peer.playerId, request.op, request.door, "guest")
-        accepted, reason = status ~= nil, status == nil and ("exitVote " .. request.op .. ": " .. tostring(why)) or nil
+        if status == nil then reject(peer, "exitVote " .. request.op .. ": " .. tostring(why)) end
       else
-        accepted, reason = self.game:SubmitInput(inputTick or self.tick + 1, peer.playerId, request)
-        if accepted then self:mapInput(peer.playerId, request.seq, peer.conn) end
+        Edges.push(edges, request, self:nativeButtons(peer.playerId))
       end
-      if not accepted then reject(peer, reason) end
+    end
+    -- One sample per step: press edges between two samples become their own
+    -- states, each sampled by stock before the next (authority/input_edges.lua).
+    local sample = edges and ownsSeat(self, peer) and Edges.take(edges, WorldView.applied(self.game, peer.playerId), now)
+    if sample then
+      local accepted, reason = self.game:SubmitInput(inputTick or self.tick + 1, peer.playerId, sample)
+      if accepted then
+        self:mapInput(peer.playerId, sample.seq, peer.conn)
+        local sequences = self.game.inputSequences
+        Edges.submitted(edges, sample, sequences and sequences[peer.playerId], now)
+      else
+        reject(peer, reason)
+      end
     end
   end
   local actors = self.readActors()
@@ -323,6 +339,24 @@ function Server:step(inputTick)
   end
   if self.game then self.game.netLines = self:netLines(self.clock()) end
   return result
+end
+
+-- The connection's edge queue; the counters stay with the seat.
+function Server:inputEdges(peer)
+  if not peer.edges then
+    self.edgeStats = self.edgeStats or {}
+    local stats = self.edgeStats[peer.playerId] or Edges.stats()
+    self.edgeStats[peer.playerId] = stats
+    peer.edges = Edges.new(stats)
+  end
+  return peer.edges
+end
+
+-- The buttons the seat's native stock sampler takes (Actions.NATIVE_*).
+function Server:nativeButtons(seat)
+  local game = self.game
+  if game and type(game.NativeButtons) == "function" then return game:NativeButtons(seat) end
+  return Actions.NATIVE_SECONDARY
 end
 
 -- Status lines (authority status.txt): one per seated connection, then the
@@ -348,6 +382,16 @@ function Server:netLines(now)
       item.reason:gsub("[%s,:@]", "_"), item.at)
   end
   lines[#lines + 1] = "netClosed " .. (#closed > 0 and table.concat(closed, ",") or "none")
+  local seats = {}
+  for seat in pairs(self.edgeStats or {}) do seats[#seats + 1] = seat end
+  table.sort(seats)
+  for _, seat in ipairs(seats) do lines[#lines + 1] = Edges.line(seat, self.edgeStats[seat]) end
+  local configs = {}
+  for seat, record in pairs(self.ownConfigs or {}) do
+    configs[#configs + 1] = ("%d:v%d:%s"):format(seat, record.v, record.cfg and record.cfg.w or "none")
+  end
+  table.sort(configs)
+  lines[#lines + 1] = "ownConfig " .. (#configs > 0 and table.concat(configs, ",") or "none")
   return lines
 end
 
@@ -395,7 +439,31 @@ function Server:viewFrames(actors)
   if not snap then return nil end
   local events = {}
   for _, message in ipairs(self.game:ViewEvents()) do events[#events + 1] = message end
-  return { snap = WorldView.split(snap), events = events }
+  -- Each seat's prediction configuration (gameplay/seat_config.lua), versioned.
+  if type(self.game.SeatConfigs) == "function" then
+    self.ownConfigs = self.ownConfigs or {}
+    for seat, cfg in pairs(self.game:SeatConfigs(Session.capacity(self.session)) or {}) do
+      SeatConfig.track(self.ownConfigs, seat, cfg)
+    end
+  end
+  return { snap = WorldView.split(snap, WorldView.FRAME_LIMIT - SeatConfig.BUDGET), events = events }
+end
+
+-- The first snap2 part for a seated connection carries `own`: its seat's
+-- configuration version, and the configuration itself when new or due.
+local function ownPart(server, peer, part)
+  local record = server.ownConfigs and server.ownConfigs[peer.playerId]
+  if peer.watch or not record then return part end
+  peer.cfgSent = peer.cfgSent or {}
+  local own = SeatConfig.ownField(record, peer.playerId, peer.cfgSent, server.clock())
+  local out = {}
+  for key, value in pairs(part) do out[key] = value end
+  out.own = own
+  if own.cfg and #Codec.encode(out) > Codec.MAX_BYTES then
+    own.cfg, peer.cfgSent.v = nil, nil
+    server.cfgTooLarge = (server.cfgTooLarge or 0) + 1
+  end
+  return out
 end
 
 local function seatEvents(message, seat)
@@ -409,7 +477,7 @@ end
 
 function Server:sendView(peer, view)
   if not view or peer.view ~= Messages.VIEW then return end
-  for _, part in ipairs(view.snap) do reply(peer, part) end
+  for index, part in ipairs(view.snap) do reply(peer, index == 1 and ownPart(self, peer, part) or part) end
   for _, message in ipairs(view.events) do
     for _, part in ipairs(seatEvents(message, not peer.watch and peer.playerId or nil)) do reply(peer, part) end
   end

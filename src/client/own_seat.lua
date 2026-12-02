@@ -66,6 +66,65 @@ function Own.resetStats(own, run)
   own.angleSamples, own.angleErrors, own.turns = 0, {}, 0
   own.localLatency, own.ackLatency, own.authLatency = {}, {}, {}
   own.starts = {}
+  -- Actions of this run (pred2 readback): weapon fires of the local hero
+  -- (stock WeaponsFiredRecord deltas, Game:LocalWeaponFires) and of the seat's hero on
+  -- the authority (snap2 act ph = fire, one per (w, t0)); snaps = new
+  -- snapshots seen.
+  own.localFires, own.authFires, own.authFireSeen, own.snapsSeen = {}, {}, {}, 0
+end
+
+-- Local weapon fires since the last call: record is the local run's stock
+-- WeaponsFiredRecord (Game:LocalWeaponFires, called by client/guest.lua). The
+-- first call takes the baseline; after it a weapon's first fire (a new key)
+-- counts too. A new record table (a new run) takes a new baseline.
+function Own.localActions(own, record)
+  if type(record) ~= "table" then return end
+  local baseline = own.firedRecord ~= record
+  if baseline then own.firedRecord, own.firedSeen = record, {} end
+  local seen = own.firedSeen
+  for weapon, n in pairs(record) do
+    if type(n) == "number" then
+      local before = seen[weapon] or 0
+      if not baseline and n > before then own.localFires[weapon] = (own.localFires[weapon] or 0) + (n - before) end
+      seen[weapon] = n
+    end
+  end
+end
+
+-- The seat's authority fire in a new snapshot (act ph = fire).
+function Own.authActions(own, ent)
+  local act = type(ent) == "table" and ent.act
+  if type(act) ~= "table" or act.ph ~= "fire" or type(act.w) ~= "string" then return end
+  local key = act.w .. "@" .. tostring(act.t0)
+  if own.authFireSeen[key] then return end
+  own.authFireSeen[key] = true
+  own.authFires[act.w] = (own.authFires[act.w] or 0) + 1
+end
+
+-- Weapons fired on both sides / weapons fired on either side (1 without).
+function Own.actionPresence(localFires, authFires)
+  local both, either = 0, 0
+  local names = {}
+  for w in pairs(localFires) do names[w] = true end
+  for w in pairs(authFires) do names[w] = true end
+  for w in pairs(names) do
+    either = either + 1
+    if (localFires[w] or 0) > 0 and (authFires[w] or 0) > 0 then both = both + 1 end
+  end
+  return either == 0 and 1 or both / either
+end
+
+-- Action agreement: sum of min over weapons / sum of max (1 without actions).
+function Own.actionMatch(localFires, authFires)
+  local matched, total = 0, 0
+  local names = {}
+  for w in pairs(localFires) do names[w] = true end
+  for w in pairs(authFires) do names[w] = true end
+  for w in pairs(names) do
+    local a, b = localFires[w] or 0, authFires[w] or 0
+    matched, total = matched + math.min(a, b), total + math.max(a, b)
+  end
+  return total == 0 and 1 or matched / total, total
 end
 
 -- Drops records and pending correction (a new room instance or alignment).
@@ -319,6 +378,8 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter)
   if snap and snap ~= own.snap then
     own.snap = snap
     local ent, hud, ack = Own.authority(snap, seat)
+    own.snapsSeen = own.snapsSeen + 1
+    Own.authActions(own, ent)
     if hud then Own.applyHud(own, hud, hudWriter) end
     own.lastHud = hud
     -- Input to authority: the first snapshot that acknowledges the segment's
@@ -411,6 +472,22 @@ function Own.lines(own, now, lines)
     fmt(Own.percentile(angles, 0.5)), fmt(Own.percentile(angles, 0.95)), fmt(Own.percentile(angles, 1)),
     own.turns, tostring(own.turn))
   if own.aimLine then lines[#lines + 1] = own.aimLine end
+  local function fires(map)
+    local list = {}
+    for w, n in pairs(map) do list[#list + 1] = w .. ":" .. n end
+    table.sort(list)
+    return #list > 0 and table.concat(list, ",") or "none"
+  end
+  local match, actions = Own.actionMatch(own.localFires, own.authFires)
+  local unsupported = {}
+  local pad = own.padEdges and own.padEdges.stats
+  for name, n in pairs(pad and pad.unsupported or {}) do unsupported[#unsupported + 1] = name .. ":" .. n end
+  table.sort(unsupported)
+  lines[#lines + 1] = ("ownActions run=%s local=%s authority=%s match=%.3f presence=%.3f actions=%d snaps=%d padTaps=%d padExpanded=%d padWaits=%d padUnsupported=%s"):format(
+    tostring(own.run or "none"), fires(own.localFires), fires(own.authFires), match,
+    Own.actionPresence(own.localFires, own.authFires), actions, own.snapsSeen,
+    pad and pad.taps or 0, pad and pad.expanded or 0, pad and pad.waits or 0,
+    #unsupported > 0 and table.concat(unsupported, ",") or "none")
 end
 
 return Own

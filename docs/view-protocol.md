@@ -23,8 +23,28 @@
 | `vis/sc` | 透明度/缩放 | 只在该对象被 `SetAlpha`/`SetScale` 调用过后出现，值为最后一次调用的 `Fraction`。 |
 | `proj` 实体 | `c = "proj"` | D041 起弹体是 snap2 实体，见下节“状态与装饰（D041）”。 |
 | `act`、`hitT` | 无 | D041：英雄和单位的当前动作、最近一次掉血的 tick，见下节。 |
+| `own` | 无 | 本席配置（pred2，审计 B #1），只出现在发给该席连接的 snap2 第一片，见下节“本席配置”。 |
 
 实体键 `k = "<inst>:<首见序号>"`：同一房间实例内，同一原生 id 只要还在快照中、且原版名字不变，就保持同一个键；id 离开快照后再出现，或被另一个原版名字的对象复用，会分到新键；`room.inst` 变化时序号从 1 重新开始。只在事件里出现、从未进入 `ents` 的 id（特效宿主等）也会分到键，访客找不到对应木偶时忽略即可。
+
+## 本席配置（pred2，审计 B #1）
+
+访客本地原版英雄是本席的预测，它要按**该席**的原版规则移动、冲刺、出招。权威把该席英雄的配置作为状态发给该席，访客用原版函数在本地英雄上重建（`src/gameplay/seat_config.lua`、`src/hack/own_config.lua`）。
+
+`own = { s = 席, v = 版本, cfg = { w = 主武器, tr = { { n = 特质, r = 稀有度, l = 等级 }, ... } } }`
+
+- **来源**：首席是原版 `CurrentRun.Hero`（`Game:PrimaryHero`），访客席是该席英雄表（`BoundGuestUnit`）。`w` = 原版 `WeaponSets.HeroPrimaryWeapons` 中英雄 `Weapons` 有的那一把；`tr` = 英雄 `Traits` 的每个实例（名字、`Rarity`、`StackNum`，等级 1 省略 `l`），排序后发送，最多 128 条。信物、武器形态在原版里也是特质，随 `tr` 走。最大生命、魔力已在 `hud[席]` 里，不重复。移动、冲刺、攻击相关的英雄字段（单位 Speed、冲刺速度、武器属性、蓄力段……）不复制：原版由武器与特质推出（`ProcessHeroTraitChanges`、`ApplyTraitUpgrade`、每房 `SetupHeroObject`），重建武器与特质即重建这些字段。
+- **只发给本席**：snap2 每步只建一次、所有连接共用；`own` 由 `Server:sendView` 按连接加在第一片上，watch 连接和其他席收不到。
+- **版本与发送**：权威每步读一次各席配置，内容（签名）变了版本 +1（`Config.track`）。每片 `own` 都带 `s`、`v`；`cfg` 只在该连接第一次、版本变化后第一份、以及每 `REFRESH` = 5 s 带一次（状态刷新）。为 `cfg` 预留 10 KB：snap2 按 `Codec.MAX_BYTES - 1024 - 10 KB` 拆片；万一仍超过上限，这一份只带版本并计 `cfgTooLarge`，下一份再发。
+- **校验**（`Messages.validOwn`）：只允许 `s/v/cfg`、`w/tr`、`n/r/l` 这些键；名字为原版标识符（`^[%w_]+$`，1–64），`l` 为 2–99 的整数，`tr` 为稠密数组。
+- **访客重建**（`Game:UpdateOwnConfig`，每帧；版本变了、本地英雄表换了或每 0.5 s 检查一次，房间已 `H2TGuestStarted` 且不在跟随中才动）：武器不同 → 原版 `EquipPlayerWeapon(WeaponData[w], { SkipPresentation, LoadPackages })`；特质按（名字、稀有度、等级）配对，多余或不同的用原版 `RemoveTraitData` 去掉，缺的用原版 `GetProcessedTraitData{ TraitName, Rarity, StackNum }` + `AddTraitToHero{ TraitData, SkipNewTraitHighlight, SkipQuestStatusCheck }` 加上。之后每个新房的原版 `SetupHeroObject` 照常在新单位上重做它们。
+- **只保留移动/动作相关效果**（理由见 `seat_config.lua`）：
+  - 不在本地建的特质：槽位 `Keepsake`（`TimedBuffKeepsake` 由 `UpdateTimers` 每帧计时，到点有自己的表现与次数）、`Spell`（咒术：召唤、蓄能和自己的范围效果）、`Mana`（魔力回复；该席魔力是权威状态 `hud.mp`），以及 `UpdateTimers` 直接驱动的 `ChaosTimeCurse`（到点 `SacrificeHealth`/`Heal`/移除特质）。状态行 `excluded=名字(原因)` 列出。
+  - 本地副本只留 `Config.KEEP_SETUP` 里的原版 setup 函数（换武器、蓄力时间、动画替换、冲刺/闪避、本席 HUD 等）；其余（`CheckZeusManaSpawn`、`CheckDrinkSpawn`、`CheckDemeterStormSpawn`、`RandomFogSpawn` 生成物件或弹体，`PeriodicMark`、`CharmCrowd` 作用于敌人，生命/魔力/护甲回复与计时）从副本上去掉，原版每房 `ApplyTraitSetupFunctions` 就不会派发它们。状态行 `setupDropped=特质.函数`。
+  - 本地命中类钩子（`OnEnemyDamaged` 等）不会触发：木偶不在 `EnemyTeam`、无敌、无碰撞；`DamageHero` 被门禁拒绝。本地英雄自己的弹体照旧是本席弹体例外（`viewLocal`）。
+- **D040**：上述原版路径不存盘、不调平台。离线 `tests/own_config.lua`（已安装原版脚本 + 真实门禁）：重建、换稀有度/等级、换武器后 `Gate.PERSIST`/`PLATFORM`/`REJECT`/`LOCAL_SPAWN`/`INTERACT` 计数全为 0、引擎生成 0；`EquipPlayerWeapon` 内的 `thread(CheckQuestStatus)` 被门禁按加载路径拒绝 1 次（与每次换图相同）。
+- **读回**：访客 `view-status.txt` 的 `ownConfig v= appliedV= match= weapon= localWeapon= traits= localTraits= excluded= setupDropped= applied= checks= weapons= added= removed= failed= waiting= errors=`；`match=match` 表示本地英雄的武器与（过滤后的）特质与权威一致。权威 `status.txt` 的 `ownConfig 席:v版本:武器,...`。
+- **测试前态 CLI**（测试包）：`trio weapon 1 <武器>`（原版 `EquipPlayerWeapon`；访客席单位只有原生默认法杖，拒绝）、`trio trait <席> add <特质> [稀有度]`、`trio trait <席> remove <特质>`（该席上下文里原版 `GetProcessedTraitData` + `AddTraitToHero` / `RemoveTrait`）。
 
 ## 状态与装饰（D041）
 
@@ -121,6 +141,10 @@ roomSync phase=running inst=7 room=F_Combat01 ready=2@1733071234.512 wait=none s
 权威把客户端的 `seq` 交给 `Game:SubmitInput`，后者用自己的序号提交给原生采样器。服务端记录 (自有序号 → 客户端 seq) 对照表；`ack[席]` = 原生回执（首席 `hostInput.applied`，访客 `guestInputs[席].sequence`）已覆盖的最大客户端 seq。没有原生回执时退化为“权威已接受提交的最后一个客户端 seq”。原生回执表示采样批次采用了该序号，不等于该帧移动已经在快照位置上体现，可能早一帧。
 
 重连（审计 B #4）：新连接的 seq 从 1 重新开始。权威在该席重新 `join` 时清空它的对照表，所以 `ack[席]` 从新连接第一条被原生采样采用的输入起、按新连接的编号报告（之前为 0）；状态行 `net seat=<席> ... ack=<seq> ackConn=<连接号>` 中 `ackConn` 总是当前连接的 `conn`。访客每次新建连接调用 `Own.reconnect`（清空记录、`sentSeq = 0`），并拒收大于本连接已发送最大 seq 的 ack（`future ack`，计数在 `ownNet futureAcks=`），本席对账从新连接的第一条 ack 起恢复，不必等到下一个房间。
+
+## 输入帧的按下边沿 `taps`（审计 B #2）
+
+输入帧可带 `taps`：自上一帧以来每个动作位的按下次数（长度 = 动作数 8，按 `protocol/actions.lua` 顺序，每项 0–15）；没有按下时省略。权威收到后按[输入](input.md)“短按”展开成依次的按键状态，每步只提交一个，按键变化等原生回执再提交下一个。所以 `ack[席]` 只覆盖已经提交给原生采样器的帧；同按键的连续帧合并为最新一帧（它的 seq 进对照表）。
 
 ## 传输与背压（审计 B #3）
 
