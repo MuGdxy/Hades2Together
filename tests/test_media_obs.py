@@ -143,5 +143,76 @@ class ClientTests(unittest.TestCase):
             self.connect(server)
 
 
+class SentinelTests(unittest.TestCase):
+    """OBS 30+ unclean-exit marks (%APPDATA%/obs-studio/.sentinel/run_*): a mark left by a
+    killed OBS made the next start show "Crash Detected" and keep obs-websocket down (live
+    2026-12-02, --disable-shutdown-check does not help)."""
+
+    def setUp(self):
+        import os
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old_appdata = os.environ.get("APPDATA")
+        os.environ["APPDATA"] = self.tmp.name
+        self.folder = Path(self.tmp.name) / "obs-studio" / ".sentinel"
+        self.folder.mkdir(parents=True)
+        for name in ("run_01ad81ac", "run_0fbd6988", "keep.txt"):
+            (self.folder / name).write_text("")
+        self.patched = {}
+
+    def patch(self, name, value):
+        self.patched[name] = getattr(obs, name)
+        setattr(obs, name, value)
+
+    def tearDown(self):
+        import os
+        for name, value in self.patched.items():
+            setattr(obs, name, value)
+        if self.old_appdata is None:
+            os.environ.pop("APPDATA", None)
+        else:
+            os.environ["APPDATA"] = self.old_appdata
+        self.tmp.cleanup()
+
+    def left(self):
+        return sorted(p.name for p in self.folder.iterdir())
+
+    def test_marks_cleared_only_without_a_running_obs(self):
+        self.assertEqual(obs.clear_sentinel(running=[4242]), [])
+        self.assertEqual(self.left(), ["keep.txt", "run_01ad81ac", "run_0fbd6988"])
+        self.assertEqual(obs.clear_sentinel(running=[]), ["run_01ad81ac", "run_0fbd6988"])
+        self.assertEqual(self.left(), ["keep.txt"], "only the run_* marks of this directory")
+        self.assertEqual(obs.clear_sentinel(running=[]), [])
+
+    def test_launch_clears_marks_first(self):
+        launched = []
+
+        class FakeProcess:
+            pid = 777
+
+        def fake_popen(args, **kwargs):
+            launched.append((args, self.left()))
+            return FakeProcess()
+
+        self.patch("obs_processes", lambda: [])
+        self.patch("OBS_EXE", Path(sys.executable))
+        import subprocess
+        old_popen = subprocess.Popen
+        subprocess.Popen = fake_popen
+        try:
+            self.assertEqual(obs.launch_obs(), 777)
+        finally:
+            subprocess.Popen = old_popen
+        self.assertEqual(launched[0][1], ["keep.txt"], "marks gone before OBS starts")
+        self.assertIn("--disable-shutdown-check", launched[0][0])
+
+    def test_wait_timeout_reports_the_obs_windows(self):
+        self.patch("try_connect", lambda timeout=2.0: None)
+        self.patch("obs_processes", lambda: [93516])
+        self.patch("obs_window_titles", lambda pids: [f"{pids[0]}:OBS Studio Crash Detected"])
+        with self.assertRaisesRegex(obs.ObsError, "OBS windows: 93516:OBS Studio Crash Detected"):
+            obs.wait_obs(0.05)
+
+
 if __name__ == "__main__":
     unittest.main()

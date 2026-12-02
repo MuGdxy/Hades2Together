@@ -399,9 +399,54 @@ def obs_processes() -> list[int]:
     return [int(line.split('","')[1]) for line in out.splitlines() if line.startswith('"obs64.exe"')]
 
 
+# OBS 30+ marks a running instance with a file in %APPDATA%\obs-studio\.sentinel
+# (run_<uuid>) and removes it on a clean exit. A file left by a killed OBS makes
+# the next start show "OBS Studio Crash Detected" (a modal that keeps
+# obs-websocket down); --disable-shutdown-check does not stop it (live
+# 2026-12-02). Only this directory is touched, and only while no OBS runs.
+def sentinel_dir() -> Path:
+    return obs_config() / ".sentinel"
+
+
+def clear_sentinel(running: list[int] | None = None) -> list[str]:
+    """Remove the unclean-exit marks (run_* files) when no obs64 runs. Returns the names removed."""
+    if running is None:
+        running = obs_processes()
+    if running:
+        return []
+    removed = []
+    folder = sentinel_dir()
+    if folder.is_dir():
+        for path in sorted(folder.glob("run_*")):
+            if path.is_file():
+                path.unlink(missing_ok=True)
+                removed.append(path.name)
+    return removed
+
+
+def obs_window_titles(pids: list[int]) -> list[str]:
+    """Top-level window titles of the given processes (why OBS does not answer)."""
+    proto = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    titles = []
+
+    def visit(hwnd, _):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value in pids:
+            title = ctypes.create_unicode_buffer(256)
+            user32.GetWindowTextW(hwnd, title, 256)
+            if title.value:
+                titles.append(f"{owner.value}:{title.value}")
+        return True
+
+    user32.EnumWindows(proto(visit), 0)
+    return titles
+
+
 def launch_obs() -> int:
     if not OBS_EXE.exists():
         raise ObsError(f"OBS not found at {OBS_EXE}")
+    clear_sentinel()
     args = [str(OBS_EXE), "--collection", NAME, "--profile", NAME, "--scene", NAME, "--minimize-to-tray",
             "--disable-shutdown-check", "--disable-updater", "--disable-missing-files-check"]
     process = subprocess.Popen(args, cwd=str(OBS_EXE.parent), creationflags=0x00000008 | 0x00000200)  # DETACHED | NEW_GROUP
@@ -415,7 +460,9 @@ def wait_obs(deadline_s: float = 60.0) -> Obs:
         if obs:
             return obs
         time.sleep(0.5)
-    raise ObsError(f"obs-websocket did not answer on port {OBS_PORT} within {deadline_s:.0f} s")
+    titles = obs_window_titles(obs_processes())
+    raise ObsError(f"obs-websocket did not answer on port {OBS_PORT} within {deadline_s:.0f} s; "
+                   f"OBS windows: {'; '.join(titles) or 'none'}")
 
 
 def close_obs(pid: int, timeout_s: float = 30.0) -> str:
@@ -443,7 +490,12 @@ def close_obs(pid: int, timeout_s: float = 30.0) -> str:
             return f"closed (WM_CLOSE to {len(targets)} window(s))"
         time.sleep(0.5)
     subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
-    return "killed after WM_CLOSE timeout"
+    # A killed OBS leaves its run mark: clear it now, so the next start is clean.
+    end = time.time() + 5
+    while time.time() < end and pid in obs_processes():
+        time.sleep(0.2)
+    removed = clear_sentinel()
+    return f"killed after WM_CLOSE timeout; sentinel cleared {len(removed)}"
 
 
 # ---------------------------------------------------------------- media probe
@@ -587,8 +639,11 @@ def cmd_start(args) -> dict:
              "createdFiles": old.get("createdFiles", [])}
     obs = try_connect()
     if obs is None:
-        if obs_processes():
-            raise ObsError("OBS is running but obs-websocket does not answer on port 4455")
+        running = obs_processes()
+        if running:
+            titles = obs_window_titles(running)
+            raise ObsError("OBS is running but obs-websocket does not answer on port 4455; OBS windows: "
+                           + ("; ".join(titles) or "none"))
         state["createdFiles"] += ensure_h2t_files(out_dir, LAYOUTS[args.layout][0])
         state["globalBackup"] = backup_global(state_path.parent)
         state["obsPid"] = launch_obs()
