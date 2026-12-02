@@ -524,6 +524,12 @@ Section 'h8' {
 
 # ---- H7: a main story dialogue as a sync point in local mode (docs/research/hub-local.md §4) ----
 function TalkSyncLine() { return StatusLine 'server' 'status.txt' 'hubTalk ' }
+function WaitOnMap([int]$Seat, [string]$Map) {
+    # A local map switch takes its load: wait for the relayed position on the new map.
+    $until = [DateTime]::UtcNow.AddSeconds(30)
+    do { $pos = ServerLine 'hubPositions'; if ($pos -cmatch "(\A| )${Seat}:${Map}:") { return $pos }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    return $pos
+}
 Section 'h7' {
     Note "## H7 pre-state: both guests local in Hub_Main; Hecate's next lines (retail's choice on the authority) marked main story everywhere"
     $null = Trio @('reset', 'new', 'Hub_Main', '--preset', 'P1-pre', '--night', 'F_Combat05')
@@ -541,6 +547,7 @@ Section 'h7' {
 
     Note "## H7a seat 1 plays Hecate's main story lines in its Crossroads while seat 2 is on another map: a gathering, nothing played"
     $null = Trio @('hub', 'switch', '2', 'Hub_PreRun')
+    $null = WaitOnMap 2 'Hub_PreRun'
     $null = Trio @('hub', 'near', '1', 'NPC_Hecate_01')
     $t1 = Trio @('hub', 'talk', '1', 'NPC_Hecate_01', $lines)
     $until = [DateTime]::UtcNow.AddSeconds(20)
@@ -552,7 +559,9 @@ Section 'h7' {
 
     Note "## H7b seat 2 comes to Hecate: gathered -> holds and flush -> the authority runs the shared dialogue -> both guests present it in their own Crossroads"
     $null = Trio @('hub', 'switch', '2', 'Hub_Main')
-    $null = Trio @('hub', 'near', '2', 'NPC_Hecate_01')
+    $null = WaitOnMap 2 'Hub_Main'
+    $until = [DateTime]::UtcNow.AddSeconds(20)
+    do { $nr = Trio @('hub', 'near', '2', 'NPC_Hecate_01') -Soft; if ($nr) { break }; Start-Sleep -Milliseconds 500 } while ([DateTime]::UtcNow -lt $until)
     $until = [DateTime]::UtcNow.AddSeconds(30)
     do { $tl = TalkSyncLine; $s1 = GuestLine 1 'talkView '; $s2 = GuestLine 2 'talkView '
         if ($tl -cmatch 'state=playing' -and (Field $s1 'shown') -ceq 'true' -and (Field $s2 'shown') -ceq 'true') { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
