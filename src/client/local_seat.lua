@@ -5,6 +5,7 @@
 local SeatContext = import("hack/seat_context.lua")
 local HostInput = import("hack/host_input.lua")
 local Aim = import("hack/aim.lua")
+local Session = import("protocol/session.lua")
 local Util = import("hack/game_util.lua")
 local finite = Util.finite
 
@@ -18,7 +19,7 @@ local Game = Part.methods
 -- local hero of the room the guest gate started (room.H2TGuestStarted).
 function Game:UpdateLocalPad()
   if self.session then return end
-  self.localPad = self.localPad or { slot = { connected = true, connectionGeneration = 1 } }
+  self.localPad = self.localPad or { slot = Session.newSlot("local") }
   self:EnforceAimMode()
   HostInput.update(self, rom.data)
   local state = self.hostInput

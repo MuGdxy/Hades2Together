@@ -9,6 +9,8 @@ $script:TrioWebPort = if ($env:H2T_TRIO_WEB_PORT) { [int]$env:H2T_TRIO_WEB_PORT 
 
 function Get-TrioWeb {
     $store = Get-TrioStore
+    # The main set runs the one page of the pool (pool.ps1).
+    if ((Get-TrioPoolIndex $store) -gt 1) { $store = Get-TrioPoolBase }
     $text = Read-DualText "$store\web.pid"
     $alive = $false; $id = $null
     if ($text) {
@@ -84,6 +86,8 @@ function Get-TrioPanel {
             relay = $row.latency.relay; exitState = $view.exitState; ready = $row.guest.readyState }
     }
     return [ordered]@{
+        # Every set of the pool and the resource guard (the lock watcher's last sample, pool.ps1).
+        pool = Get-TrioPoolStatus -Cached
         lock = $status.lock; build = $status.build; web = $status.web
         instances = @($script:TrioNames | ForEach-Object { $r = $status.instances[$_]; [ordered]@{ name = $_; pid = $r.pid; running = $r.running; role = $r.role
             expectedSeat = $r.expectedSeat; seat = $r.guest.seat; room = $r.room; heartbeatAgeSeconds = $r.heartbeatAgeSeconds; build = $r.build.commit

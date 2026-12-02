@@ -4,14 +4,22 @@ local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
 local Tcp = import("net/tcp.lua")
 local View = import("client/view.lua")
+local TalkLocal = import("client/talk_local.lua")
 
 local Client = {}
+Client.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the live connection and its send guard
 Client.__index = Client
 
 -- D040: the only message types a play client sends to the authority, by
 -- purpose. Any other type is refused before it reaches the socket and
 -- counted (view status line viewSend).
-Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote = "choice", talk = "choice" }
+Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote = "choice", talk = "choice",
+  -- D075: this seat's private dialogue (client/talk_local.lua): its line
+  -- effects for the authority, its personal records, its end.
+  talkEffect = "dialogue", seatDelta = "dialogue", seatCommit = "dialogue", talkDone = "dialogue",
+  -- D080: the minimal upstream stream frame (Client:keepStream).
+  up = "stream" }
+
 
 -- Wraps stream:send with the whitelist and the per-type counts. The wrapper
 -- calls the send of the stream's current class (net/tcp.lua after a reload).
@@ -23,6 +31,8 @@ function Client.guard(stream, sent)
       return nil, "message type not allowed: " .. tostring(t)
     end
     sent.allowed[t] = (sent.allowed[t] or 0) + 1
+    -- Every allowed frame is upstream stream data (D080, Client:keepStream).
+    sent.frames = (sent.frames or 0) + 1
     local class = getmetatable(self)
     return (class and class.send or own)(self, t, msg, ...)
   end
@@ -102,6 +112,11 @@ function Client:accept(msg)
   if msg.t == "ev2" then
     if not View.validEv2(msg, self.maxPlayers) then return false end
     return View.events(self.view, msg)
+  end
+  -- D075: a private dialogue to play here, and the authority's receipt of its records.
+  if (msg.t == "talkLocal" and Messages.validTalkLocal(msg)) or (msg.t == "seatAck" and Messages.validSeatAck(msg)) then
+    self.view.talkLocal = self.view.talkLocal or TalkLocal.new()
+    return TalkLocal.receive(self.view.talkLocal, msg)
   end
   return false
 end
@@ -187,6 +202,15 @@ end
 function Client:talk(op, k)
   if not self.playerId then return nil, "seat not assigned" end
   if op == "choose" then op = "vote" end
+  -- D075: while this seat's private dialogue plays here, the input is for it.
+  local own = self.view.talkLocal
+  if own and own.current and own.current.state == "playing" then
+    local ok, reason = TalkLocal.input(own, op, k)
+    self.talkSent = { op = op, k = k, at = self.socket.gettime(), ok = ok == true, reason = reason, local_ = true,
+      n = ((self.talkSent and self.talkSent.n) or 0) + 1 }
+    self.view.talkSent = self.talkSent
+    return ok, reason
+  end
   local msg = Messages.talk(op, k)
   if not Messages.validTalk(msg) then return nil, "invalid talk" end
   local ok, reason = sendRequest(self, msg)
@@ -194,6 +218,12 @@ function Client:talk(op, k)
     n = ((self.talkSent and self.talkSent.n) or 0) + 1 }
   self.view.talkSent = self.talkSent
   return ok, reason
+end
+
+-- D075: one message of this seat's private dialogue (Client.SEND "dialogue").
+function Client:sendLocal(msg)
+  if not self.playerId then return nil, "seat not assigned" end
+  return sendRequest(self, msg)
 end
 
 function Client:sendInput(state)
@@ -214,6 +244,25 @@ function Client:sendInput(state)
     return nil, self.transport.closed
   end
   return true
+end
+
+-- D080/D074: the upstream stream is continuous. Every network step sends at
+-- least one frame; the authority's seat presence is the arrival of any of
+-- them (authority/server.lua). mark: Client:streamMark() taken at the start
+-- of the step. When the step sent nothing else (the Crossroads local mode
+-- sends no input), the minimal `up` frame goes out.
+function Client:streamMark()
+  return self.sent.frames or 0
+end
+
+function Client:keepStream(mark)
+  if not self.playerId or self.transport.closed then return nil end
+  if (self.sent.frames or 0) ~= mark then return false end
+  local msg = Messages.up(self.tick or 0)
+  if not Messages.validUp(msg) then return nil, "invalid up" end
+  local ok, reason = sendRequest(self, msg)
+  if ok then self.upFrames = (self.upFrames or 0) + 1 end
+  return ok, reason
 end
 
 function Client:close()

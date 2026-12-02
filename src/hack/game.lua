@@ -26,6 +26,7 @@ for _, method in ipairs({ "active", "kill", "killHero", "damage", "health", "tar
 end
 
 local Game = {}
+Game.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the Game instance and its parts' fields
 
 -- The parts of the class, by responsibility.
 Game.PARTS = {
@@ -33,11 +34,14 @@ Game.PARTS = {
   "hack/actors.lua", -- authority projection: heroes, enemies, room, snap2 source
   "hack/seat_bind.lua", -- guest seat units and seat heroes
   "hack/input_route.lua", -- seat input, input ownership, D044 control mode
+  "hack/seat_block.lua", -- retail input blocks per seat (combat-risk M1/R2)
   "hack/reward.lua", -- reward CLI, boon claims, reward observation
   "hack/exit_door.lua", -- cross-room exit vote (D039)
   "hack/dialogue.lua", -- dialogue as state, initiator advance, choice vote, NPC use (D056/D057)
   "hack/room_sync_hook.lua", -- room-entry barrier (D036)
   "hack/seat_context_game.lua", -- seat context (D047) and the seat damage patches
+  "hack/world_purchase.lua", -- world purchases paid by every online seat, team views (perseat, D058-2/D061-6/D061-7)
+  "hack/team_gift.lua", -- gifts; main story gifts as team events, records for absent seats (perseat, D064/D066)
   "hack/seat_down.lua", -- downed primary (D026)
   "client/local_seat.lua", -- a play client's local hero
   "hack/own_config.lua", -- the seat's prediction configuration (export, local rebuild)
@@ -61,6 +65,14 @@ function Game.new(session)
   }, { __index = Game })
 end
 
+-- D080: the online seats (online or suspect presence, protocol/presence.lua),
+-- sorted. Every consumer (representative, votes, gatherings, the dialogue
+-- reporter, the save guard) reads this one state. A play client's Game has
+-- no session: nobody.
+function Game:OnlineSeats()
+  return self.session and Session.onlineSeats(self.session) or {}
+end
+
 function Game:location(id)
   local ok, point = gameCall("GetLocation", { Id = id })
   if ok and type(point) == "table" then
@@ -79,6 +91,7 @@ function Game:Step(dt, tick)
     local ok, err = pcall(self.UpdateExitVote, self)
     if ok then ok, err = pcall(self.UpdateExitPrompt, self) end
     if ok then ok, err = pcall(self.UpdateTalk, self) end
+    if ok then ok, err = pcall(self.UpdateWorldBuy, self) end
     if not ok and err ~= self.exitVoteError then rom.log.warning("[H2T-exit] " .. tostring(err)) end
     self.exitVoteError = not ok and err or nil
   end

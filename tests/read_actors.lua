@@ -21,7 +21,7 @@ local hero = unit(40000, 30, 40)
 local brawler = unit(12, 6, 255)
 local guard = unit(21, 60, 60)
 local team = { 21, 12, 21, 40000, 30, 31, 32, 33, 34, 35, 36, 37 }
-local names = { [40000] = "_PlayerUnit", [12] = "Brawler", [21] = "Guard",
+local names = { [40000] = "_PlayerUnit", [12] = "Brawler", [21] = "Guard", [500] = "NPC_Nemesis_01",
   [31] = "RemovedGuard", [32] = "Guard", [33] = "Guard", [34] = "Guard", [36] = "Guard", [37] = "Guard" }
 local alive = { [40000] = true, [12] = true, [21] = true, [31] = false,
   [32] = true, [33] = true, [34] = true, [35] = true, [36] = true, [37] = true }
@@ -38,6 +38,8 @@ local game = {
     [36] = unit(36, 60, 60), -- Invalid position.
     [37] = unit(37, -1, 60),
     [99] = unit(99, 15, 15), -- Tracked but outside EnemyTeam.
+    -- A room NPC (D075): outside EnemyTeam, no health, stock UseNPC.
+    [500] = { ObjectId = 500, OnUsedFunctionName = "UseNPC", Name = "NPC_Nemesis_01" },
   },
   GetIds = function(args)
     assert(args.Name == "EnemyTeam")
@@ -53,7 +55,7 @@ local game = {
   end,
 }
 environment.rom = { game = game }
-local capture = environment.import("hack/game.lua").new({ slots = { [2] = { connected = true } } })
+local capture = environment.import("hack/game.lua").new({ slots = { [2] = environment.import("protocol/session.lua").newSlot("Guest") } })
 local Codec = environment.import("protocol/codec.lua")
 local Messages = environment.import("protocol/messages.lua")
 
@@ -65,6 +67,9 @@ assert(first.enemies[1].id == 12 and first.enemies[1].kind == "Brawler")
 assert(first.enemies[1].x == 12.5 and first.enemies[1].y == -2 and first.enemies[1].hp == 6)
 assert(first.enemies[2].id == 21 and first.enemies[2].facing == nil)
 assert(first.enemies[1].action == nil and first.enemies[1].phase == nil and first.enemies[1].actionInstance == nil)
+-- D075: the room's NPC is read apart (the puppet a guest's private dialogue speaks through).
+assert(#first.npcs == 1 and first.npcs[1].id == 500 and first.npcs[1].kind == "NPC_Nemesis_01" and first.npcs[1].alive)
+assert(first.npcs[1].hp == nil and first.npcs[1].x == 500.5)
 -- An unbound guest seat hero: a boon granted to seat 1 never reaches it.
 local guest = unit(1000002, 24, 30)
 
@@ -227,7 +232,7 @@ do
   actor.Health, actor.MaxHealth = 30, 30
   assert(controller:ReadActors().heroes[2].hp == 30)
   assert(controller:BodyReport():find("load=8 publication=13", 1, true))
-  assert(session.slots[2] == slot and not slot.connected and slot.connectionGeneration == generation)
+  assert(session.slots[2] == slot and not Session.slotOnline(slot) and slot.connectionGeneration == generation)
   assert(controller.guestInputs[2].reason == "offline" and not send())
   native.h2t_guest_connection = function(load, pub, token, online)
     assert(load == 8 and pub == 13 and token == generation + 1 and online)
@@ -479,7 +484,7 @@ do
   local joining = {room=room,load=1}
   local controller = environment.import("hack/game.lua").new()
   controller.guestInputs = {
-    [2]={room=room,load=1,id=1000002,slot={connected=false}},
+    [2]={room=room,load=1,id=1000002,slot=(function() local Session = environment.import("protocol/session.lua"); local slot = Session.newSlot("Guest"); environment.import("protocol/presence.lua").leave(slot.presence, "closed"); return slot end)()},
     [3]={room=room,load=1,pendingSpawn=13}, [4]=joining,
   }
   assert(controller:GuestSpawnPoint(40000, joining) == 15)
@@ -524,7 +529,7 @@ do
     points[args.Id], names[args.Id] = nil, nil
   end
   local function guest(seat, id)
-    return {room=room,load=2,id=id,seatId=seat,slot={connected=true,connectionGeneration=1}}
+    return {room=room,load=2,id=id,seatId=seat,slot=environment.import("protocol/session.lua").newSlot("Guest")}
   end
   local b,c,d = guest(2,1000001), guest(3,1000002), guest(4)
   controller.guestInputs = { [2]=b, [3]=c, [4]=d }

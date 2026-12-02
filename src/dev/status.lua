@@ -2,6 +2,7 @@
 -- the bodies line. Part of the Game class (hack/game.lua).
 
 local GuestInput = import("hack/guest_input.lua")
+local Session = import("protocol/session.lua")
 local WorldNight = import("hack/world_night.lua")
 local Down = import("hack/down.lua")
 local Util = import("hack/game_util.lua")
@@ -50,7 +51,7 @@ function Game:BodyReport()
     local applied = self:InputApplied(seat)
     if hero and applied then field = field .. " appliedSeq=" .. applied end
     local guest = GuestInput.states(self)[seat]
-    if guest and hero and not slot.connected and guest.offlineBatch then field = field .. " offlineBatch=" .. guest.offlineBatch end
+    if guest and hero and not Session.slotOnline(slot) and guest.offlineBatch then field = field .. " offlineBatch=" .. guest.offlineBatch end
     if guest and hero and guest.load and guest.publication then
       field = field .. " load=" .. guest.load .. " publication=" .. guest.publication
     end
@@ -61,6 +62,8 @@ function Game:BodyReport()
   end
   parts[#parts + 1] = "representative=" .. tostring(self:RepresentativeSeat() or "none")
   parts[#parts + 1] = self:SaveGuardLine()
+  if type(self.WorldBuyLine) == "function" then parts[#parts + 1] = self:WorldBuyLine():gsub("^worldBuy ", "worldBuy=") end
+  if type(self.GiftLine) == "function" then parts[#parts + 1] = self:GiftLine():gsub("^teamGift ", "teamGift=") end
   return table.concat(parts, " ")
 end
 

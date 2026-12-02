@@ -680,11 +680,87 @@ end
 --   apply <preset> [<path=value>...]    the preset chain, then the writes, one transaction
 --   dump <name> [base=<preset>] [run] [path=<path>]...
 -- io: { readPreset(name) -> text|nil, writeDump(name, text) -> ok, err, now() -> text,
---       fresh = the GameState of the last cold boot (dump base) }.
+--       fresh = the GameState of the last cold boot (dump base),
+--       partition = the per-seat partition while the seat context is on (perseat,
+--       hack/seat_personal.lua Personal.stateIO): classify(root, keys) ->
+--       "personal"|"world", value(seat, root, keys), apply(seat, ops) ->
+--       { applied, refused }, view(seat) -> GameState, CurrentRun }.
+-- seat=<n> anywhere after the op names the seat a personal path belongs to
+-- (trio state ... --seat n). With a partition, a personal path without a seat
+-- is refused (it would write whichever seat holds the world now); a personal
+-- write goes to that seat's partition through Game:SeatPersonalApply, a world
+-- path as before (one transaction with the invariants). get reads the seat's
+-- values, dump exports the seat's view.
 -- Returns ok (boolean), summary (one line), rows (list of lines).
+
+-- A personal write -> one SeatState op at the "table + key" grain: deeper
+-- keys rewrite that entry (a copy of the seat's entry with the leaf set).
+local function personalOp(part, seat, w)
+  local root, top, entry = w.root, w.keys[1], w.keys[2]
+  if #w.keys == 1 then
+    if w.value == State.NIL then return { op = "del", path = { root, top } } end
+    return { op = "set", path = { root, top }, value = copy(w.value) }
+  end
+  if #w.keys == 2 then
+    if w.value == State.NIL then return { op = "del", path = { root, top, entry } } end
+    return { op = "set", path = { root, top, entry }, value = copy(w.value) }
+  end
+  local current = part.value(seat, root, { top, entry })
+  local value = type(current) == "table" and copy(current) or {}
+  local t = value
+  for i = 3, #w.keys - 1 do
+    local k = w.keys[i]
+    if type(t[k]) ~= "table" then t[k] = {} end
+    t = t[k]
+  end
+  local last = w.keys[#w.keys]
+  if w.value == State.NIL then t[last] = nil else t[last] = copy(w.value) end
+  return { op = "set", path = { root, top, entry }, value = value }
+end
+
+-- set/apply with a partition: world writes in one transaction, then the
+-- personal ops of the seat (a refusal rolls the world writes back).
+local function applyPartitioned(env, writes, part, seat)
+  local world, ops, errors = {}, {}, {}
+  for _, w in ipairs(writes) do
+    if part.classify(w.root, w.keys) == "personal" then
+      if not seat then errors[#errors + 1] = (w.text or State.pathText(w.root, w.keys)) .. ": a personal path needs --seat n (perseat)"
+      else ops[#ops + 1] = personalOp(part, seat, w) end
+    else
+      world[#world + 1] = w
+    end
+  end
+  if #errors > 0 then return nil, errors end
+  local result = { writes = 0, undo = {} }
+  if #world > 0 then
+    local r, errs = State.apply(env, world)
+    if not r then return nil, errs end
+    result = r
+  end
+  if #ops > 0 then
+    local r, why = part.apply(seat, ops)
+    if not r then rollback(result.undo); return nil, { "seat " .. seat .. ": " .. tostring(why) } end
+    if #r.refused > 0 then rollback(result.undo); return nil, r.refused end
+    result.writes = result.writes + r.applied
+    result.personal = r.applied
+  end
+  return result
+end
+
 function State.command(g, words, io)
   local op = words[1]
   local env = State.env(g)
+  local part = io and io.partition or nil
+  local seat
+  do
+    local kept = {}
+    for i, w in ipairs(words) do
+      local n = i > 1 and tostring(w):match("^seat=(%d+)$")
+      if n then seat = tonumber(n) else kept[#kept + 1] = w end
+    end
+    words = kept
+  end
+  if seat and not part then return false, "seat=" .. seat .. " needs the seat context on (perseat partition)", {} end
   if op == "get" then
     if #words < 2 then return false, "get needs a path", {} end
     local rows = {}
@@ -694,11 +770,16 @@ function State.command(g, words, io)
       else
         local path, err = State.parsePath(words[i])
         if not path then return false, err, rows end
-        local value = State.get(env, path)
+        local value
+        if part and seat and #path.keys > 0 and part.classify(path.root, path.keys) == "personal" then
+          value = part.value(seat, path.root, path.keys)
+        else
+          value = State.get(env, path)
+        end
         rows[#rows + 1] = path.text .. "=" .. (value == nil and "nil" or State.short(value))
       end
     end
-    return true, "get " .. (#words - 1), rows
+    return true, "get " .. (#words - 1) .. (seat and (" seat=" .. seat) or ""), rows
   end
   if op == "set" or op == "apply" then
     local writes, preset = {}, nil
@@ -718,9 +799,12 @@ function State.command(g, words, io)
       writes[#writes + 1] = w
     end
     if #writes == 0 then return false, op .. " has no writes", {} end
-    local result, errors = State.apply(env, writes)
+    local result, errors
+    if part then result, errors = applyPartitioned(env, writes, part, seat)
+    else result, errors = State.apply(env, writes) end
     if not result then return false, ("rejected %d writes: %d violations"):format(#writes, #errors), errors end
-    return true, ("%s writes=%d%s"):format(op, result.writes, preset and (" preset=" .. preset) or ""), {}
+    return true, ("%s writes=%d%s%s"):format(op, result.writes, preset and (" preset=" .. preset) or "",
+      result.personal and (" personal=%d seat=%d"):format(result.personal, seat) or ""), {}
   end
   if op == "dump" then
     local name = words[2]
@@ -743,6 +827,17 @@ function State.command(g, words, io)
     opts.fresh = io.fresh
     opts.header = { ("%s: trio state dump %s at %s in %s%s"):format(name, table.concat(words, " ", 2), io.now and io.now() or "?",
       State.VIEWS.map(g), io.fresh and "" or " (no cold-boot baseline: stock defaults included)") }
+    if seat then
+      -- The seat's view: its personal values with the world's (perseat).
+      local gs, run = part.view(seat)
+      env = { GameState = gs, CurrentRun = run, runStateInit = env.runStateInit, data = env.data }
+      opts.header[#opts.header + 1] = "seat " .. seat .. ": personal values of that seat (perseat partition)"
+      -- and every personal key of that seat (wallet, loadout, gifts, private records)
+      for _, key in ipairs(part.personalKeys and part.personalKeys() or {}) do
+        local p = State.parsePath("GameState." .. key)
+        if p then opts.paths[#opts.paths + 1] = p end
+      end
+    end
     local text, info = State.dump(env, opts)
     local ok, err = io.writeDump(name, text)
     if not ok then return false, "dump not written: " .. tostring(err), {} end

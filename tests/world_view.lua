@@ -171,6 +171,20 @@ test("v2 validation rejects injected resource names, bad keys and sparse seat ar
   eq(Messages.validHello(Messages.hello("A", nil, 2, "yes")), false, "hello watch string")
 end)
 
+-- ------------------------------------------------------------------ NPCs
+test("D075: the room's NPCs are units without health in a valid snapshot", function()
+  local g, game = stockGame(), authorityGame()
+  local actors = actorsIn(7, { hero(40, 1) }, { enemy(50) })
+  actors.npcs = { { id = 500, kind = "NPC_Nemesis_01", x = 10, y = 20, alive = true, npc = true, facing = 90 } }
+  local snap = WorldView.snapshot(game, g, actors, 1, 4, {})
+  eq(Messages.validSnap2(snap), true, "valid")
+  local e = entity(snap, 500)
+  eq(e.c, "unit"); eq(e.n, "NPC_Nemesis_01"); eq(e.hp, nil); eq(e.id, 500)
+  local again = WorldView.snapshot(game, g, actors, 2, 4, {})
+  eq(Messages.validSnap2(again), true, "still valid on the next snapshot")
+  eq(entity(again, 500).k, e.k, "same key")
+end)
+
 -- -------------------------------------------------------------- entity keys
 test("entity keys are stable within a room and renumber when inst changes", function()
   local g, game = stockGame(), authorityGame()
@@ -453,7 +467,7 @@ local function liveServer(allowWatch)
   function game:ReadActors()
     local heroes = {}
     for seat, slot in pairs(self.session.slots) do
-      if slot.connected then
+      if Session.slotOnline(slot) then
         heroes[#heroes + 1] = hero(40 + seat, seat)
         heroes[#heroes].displayName = slot.name -- as Game:ReadHeroes (appendHero)
       end

@@ -228,7 +228,7 @@ do
   local okBuild, build = pcall(import, "dual_build.lua")
   if not okBuild or type(build) ~= "table" then build = {} end
   -- Bumped when the probe's status format changes (dual reload readback).
-  local PROBE_REV = 1
+  local PROBE_REV = 2 -- 2: schema/refused (src/reload.lua resident state schema)
   local probeStep = Server.step
 
   local function write(name, line)
@@ -528,7 +528,19 @@ do
         elseif not StateModule then
           ok, summary, rows = false, "no dual_state.lua", {}
         else
+          -- perseat: personal paths belong to one seat's partition (trio state ... --seat n).
+          local partition
+          local game = server.game
+          if game and type(game.SeatContext) == "function" then
+            local okPersonal, Personal = pcall(import, "hack/seat_personal.lua")
+            local sc = game:SeatContext()
+            if okPersonal and type(Personal) == "table" and type(Personal.stateIO) == "function" and sc and sc.mode == "on"
+              and sc.installed and sc.personal and sc.personal.attached then
+              partition = Personal.stateIO(sc.personal, rom.game, function(seat, ops) return game:SeatPersonalApply(seat, ops) end)
+            end
+          end
           local called, a, b, c = pcall(StateModule.command, rom.game, w, {
+            partition = partition,
             readPreset = readPreset,
             writeDump = function(name, dump) return writeFile(milestone .. "dumps\\" .. name .. ".lua", dump) end,
             now = function() return os.date("!%Y-%m-%dT%H:%M:%SZ") end,
@@ -615,6 +627,11 @@ do
     add("reload", reload.generation or "none")
     add("reloadAt", reload.at or "none")
     add("rebound", (reload.rebound or "") ~= "" and reload.rebound or "none")
+    -- Resident state schema id and hot reloads refused for a changed schema (src/reload.lua).
+    add("schema", reload.schema or "none")
+    add("refused", reload.refused or 0)
+    -- D040 screenshot guard (src/hack/shot_guard.lua): armed:<why> | off:<why>.
+    add("shotGuard", reload.shotGuard or "none")
     add("room", room and room.Name or "none")
     add("roomId", snapshot and snapshot.room and snapshot.room.id or "none")
     local seats = {}
@@ -675,6 +692,8 @@ do
     -- Configurable durations in effect (src/config.lua, refreshed by a reload).
     add("exitVoteSeconds", type(config) == "table" and config.exitVoteSeconds or "default")
     add("roomSyncTimeout", type(config) == "table" and config.roomSyncTimeout or "default")
+    add("presenceSuspectSeconds", type(config) == "table" and config.presenceSuspectSeconds or "default")
+    add("presenceOfflineSeconds", type(config) == "table" and config.presenceOfflineSeconds or "default")
     return "fp " .. table.concat(parts, " ")
   end
 

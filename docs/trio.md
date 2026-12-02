@@ -26,6 +26,67 @@
 
 沿用 dual 的做法：每实例独立 `USERPROFILE`，`/alternateloglocation=true /AllowSaveLoad=false /UseDevSaves=true`，启动后立刻关闭多实例互斥锁，启动前检查 Steam 在运行，不允许包外的 Hades II 同时运行（例如某个 dual 包）。
 
+## 多套 trio 与资源守卫（D082，`tools/trio/pool.ps1`）
+
+用户决定：可以多开常驻三实例（服务器 + 2 访客为一套），在资源到 60% 之前尽量多开。
+
+| 套 | store | 端口（服务器/中转 1/中转 2） | OBS |
+| --- | --- | --- | --- |
+| 1（主套，常驻，不回收） | `trio-shared`（`H2T_TRIO_POOL` 可改） | 27780/27781/27782 | websocket 4455，集合/配置/场景 `H2T`，`media\record-state.json` |
+| N（额外套，N ≤ 4，`H2T_TRIO_POOL_MAX`） | `trio-shared-N` | 27780+10(N−1) 起 | 自己的 OBS 进程（`--multi --websocket_port 4455+N−1`），`H2T-N`，`record-state-N.json` |
+
+每套有自己的包、锁（`lock.json`）、锁提醒进程、`dual-events.txt`、`build.json`、`config.json` 与语言文件；锁互不干扰。控制页只有一个（主套带起，27779），首屏列出每套的状态、端口、持有者、build 和资源守卫，其余面板是主套。
+
+**分配**：
+
+- `trio run` / `trio reload --owner` 不带 `--trio`、也没有 `H2T_TRIO_ROOT` 时由池分配：先取第一套**空闲且在运行**的（主套优先；主套停了也算，取锁后的健康检查会重启它）；都占用时，若有停着的额外套或还能新建一套（已知 Setup.exe：`trio pool add --setup <exe>` 记进 `pool.json`，或 `H2T_DUAL_SETUP`）且资源守卫允许，就取它（新套先 `prepare`，健康检查启动它）；否则 `--wait` 时等任一套空闲（stderr 报 `waiting ... for any trio set: trio is held by ...; trio 2 ...`），不等则立即失败并列出各套持有者与守卫拒绝原因。
+- `--trio N` 指定一套（停着的或新的额外套同样要过守卫）。
+- `trio run` 把选中套的 store 放进命令的 `H2T_TRIO_ROOT`，所以 `--cmd` 里的 `h2t.ps1 trio ...` 和读 `H2T_TRIO_ROOT` 的现有 live 脚本不改就在那一套上运行。读回 `trio`（套号）、`placed`（怎么选的）、`store`。
+- 多步持有（`trio reload --owner`）被放到额外套时，同一个 shell 之后的 `trio ...` 命令按“哪一套的锁由本 shell 持有”找到它；也可以设 `H2T_TRIO_ROOT = <读回的 store>`。
+- `H2T_TRIO_ROOT` 已设置（在 `trio run` 内、或测试自己的 store）时不分配，行为与单套时完全相同。只有主套时，所有命令的行为与之前相同。
+
+**资源守卫**（启动一套额外套前）：容量 = 总量 − 非本项目进程的占用（系统、Docker、Slack 等不计入本项目）；本项目 = 池里各套的 Hades II（按可执行路径在套目录下）、OBS、我们的中转/网页/锁提醒进程（按 pid 文件）。四项：
+
+| 项 | 总量 | 本项目占用 |
+| --- | --- | --- |
+| `resident` 驻留内存 | 物理内存；已用 = 总量 − Available MBytes | 工作集 |
+| `commit` 提交 | Commit Limit；已用 = Committed Bytes | 私有字节（Private Bytes） |
+| `gpu` 显存 | `nvidia-smi` memory.total/used | 每进程 `\GPU Process Memory(*)\Dedicated Usage` |
+| `cpu` | 100% | 进程 CPU% ÷ 逻辑核数 |
+
+预测 = 本项目占用 + 一套的增量。一套的增量每项取三者最大：下限（本机测到的最大稳定套：驻留 5.6 GB、提交 21.2 GB、显存 14.6 GB、CPU 6.5%）、历史上测到的最大整套值（`pool-cost.json`，每次采样更新）、当前运行中整套的平均。**活动套**（有任一游戏进程，或锁被持有、正在启动）至少按一整套计，读回 `activeSets`/`paddedSets`：启动或重启中的套还没加载完，不能拉低预测（第一版就因此在主套重启时放行了第 3 套，2026-12-02）。任一项预测超过容量的 60% 就拒绝，读回每项 `total/otherUse/capacity/project/perSet/predicted/projectPercent/predictedPercent/ok` 和一句原因，例如 `gpu: predicted 29184MB of capacity 30459MB = 95.8% > 60% (other processes 2148MB, project now 14650MB, one set 14534MB)`；拒绝记进主套的 `pool-events.txt`。
+
+**回收**：主套的锁提醒进程每 30 s 采样一次（`pool-samples.json`，保留 10 分钟）；某项本项目占用在最近 60 s 的每个样本（至少 3 个、跨度 ≥ 40 s）都超过 60% 时，取锁后停掉编号最大的空闲额外套（占用中的套和主套不动），记进 `pool-events.txt` 与该套 `lock-events.txt`。持续超限时也不再新开（守卫的预测必然超限）。
+
+命令：
+
+```powershell
+.\tools\h2t.ps1 trio pool status               # 每套：状态、pid、端口、锁、build；资源四项与“再开一套”的判定；持续超限项
+.\tools\h2t.ps1 trio pool guard                # 只读：现在再开一套的判定与数值
+.\tools\h2t.ps1 trio pool add [--setup <exe>]  # 过守卫后准备并启动下一套额外套（拒绝时读回原因，不启动）
+.\tools\h2t.ps1 trio pool start <n> | stop <n> # 额外套；stop 先取该套锁（占用中则拒绝）
+.\tools\h2t.ps1 trio pool reap                 # 采样一次并按上面的规则回收
+.\tools\h2t.ps1 trio run --owner x --expect 10m --trio 2 --cmd "..."
+```
+
+同时启动两套会在原版单实例互斥量上竞争（新进程在别的实例关闭 `sg_Hades II` 之前看到它就退出）：`Start-Trio` 用命名互斥量 `Local\H2T-TrioStart` 串行。别的套的 Hades 不算“包外的 Hades II”。额外套的窗口与主套用同一平铺位置（叠在一起；录像用 Windows Graphics Capture，被遮挡也能录）。
+
+窗口标题：每个实例由本套启动时（`Start-DualInstance -Title`，平铺时补上）把**自己的**窗口改成唯一标题 `Hades II [<套号>-<实例>]`（如 `Hades II [1-guest2]`）；所有按标题找游戏窗口的地方都接受 `Hades II`、`Hades II [..]`（`Test-DualGameTitle`）。录像：`trio record start/stop` 在第 N 套上用第 N 个 OBS 进程，OBS 按本套窗口的唯一标题绑定，只碰本套窗口（按 pid 找到本套窗口，标题不是唯一标题时只改它自己）；从不改别的套的窗口。第一版曾在绑定时临时改名所有其他 Hades 窗口（`Hades II H2T-hold`），被杀掉的实例让恢复中断、留下残留标题，挡住了 perseat/shotiso/p5use/dialog 的录像，已删除。全局 `user.ini` 等由第一个启动的 OBS 备份，由最后一个退出的 `record stop` 恢复（`obs-global-pending.json` 交接）。
+
+离线测试 `tests/trio_pool.ps1`；实机 `tools/trio/live-pool.ps1`（在 `trio run --trio 1` 内）。
+
+### 实机读回（2026-12-02，`d8dbe6a`，视频“多套 trio：资源守卫拒绝第二套”）
+
+本机实测每套（3 个 Hades II + 中转/网页/提醒）：驻留约 5.1 GB、提交约 19.3 GB、显存约 13.0 GB（每个 Hades 专用显存约 4.3 GB）、CPU 约 6.5%。非本项目占用：内存约 33 GB、提交约 52 GB、显存约 2.2 GB。
+
+| 测试 | 前态 | 动作 | 后态读回 |
+| --- | --- | --- | --- |
+| 资源 | 主套由本任务持有 | `trio pool status` | 1 套 running；再开一套：驻留 35.3%、提交 88.5%、显存 85.6%、CPU 20.5% → 拒绝 |
+| 守卫拒绝 | 3 个 Hades 在跑，第 2 套未准备 | `trio pool add --setup <exe>` | `started=false`，`commit: predicted 39911MB of capacity 44801MB = 89.1% > 60%`、`gpu: predicted 26047MB of capacity 30426MB = 85.6% > 60%`；之后仍 3 个 Hades，第 2 套未准备 |
+| 第二个 owner | 主套被持有 | `trio run --owner multitrio-b`（不带 `--trio`） | 立即失败：`trio is held by multitrio (...); resource guard refuses one more trio set ...`（同上数值） |
+
+所以在 60% 规则下本机目前只能常驻一套，瓶颈是显存与提交；别的程序释放资源后，同样的命令会准备并启动第 2 套。
+
 ## 接手与释放（所有实现者的实机读回都这样做）
 
 三实例常开，不要 `stop`。锁只绑在热更新上（D051）：
@@ -58,7 +119,19 @@
 
 ### 换分支布局（插件同步是镜像）
 
+热更新跨越常驻状态格式（`STATE_SCHEMA`，[模块](modules.md#常驻状态格式热更新边界)）时运行中的实例拒绝装入，`reload`/`run` 随即重启三实例（约 50 s），不会留下读不懂活对象的进程。
+
 `reload`、`run` 和 `prepare` 用 `tools/dual/plugin.ps1` 的 `Write-DualPluginFiles` 同步插件：先删掉包清单里没有的 `.lua` 文件和因此变空的目录（例如别的分支留下的 `test/init.lua`、`ready.lua`），再写入有变化的文件；非 Lua 文件（安装带的 `manifest.json`）保留。同步改到了协调器 `src/reload.lua`（`main.lua` 缓存它，热更新换不掉）时，`trio reload`/`run` 自动把三实例停掉再按新文件启动，返回 `state = restarted`（`run` 视同成功）；`dual reload` 返回 `restart-required`，需 `dual stop` + `dual start`。离线测试 `tests/dual_fastloop.ps1` 来回切换两种布局。
+
+### 真实 Saved Games 守卫（D040，shotiso）
+
+游戏按 Windows 已知文件夹 Saved Games 定位档案根目录（不看实例的 `USERPROFILE`），截图写在 `<Saved Games>\Hades II\Screenshots`。2026-12-02 的 10 张误写截图全部来自 trio 实例（服务器与两访客）的原版脚本报错：`resume` 里的 `assert`（`Main.lua:169`）→ 引擎断言（`Program.cpp:966`）→ `App::ReportBug` → `App::RequestScreenshot` → `App::CheckBugReport` 记 “CheckBugReporter: screenshot was requested. Screenshot marked ready: C:\Users\…\Saved Games\Hades II\Screenshots\Hades II_<n>.png”（`App.cpp:717`，各实例 `ReturnOfModding\backup\*LogOutput.log*`；符号据 `Ship/Hades2.pdb`）。
+
+- **拦截（发行包，所有角色）**：`src/hack/shot_guard.lua` 在插件首次加载、原版脚本运行之前，用加载器自带的 `rom.memory` 字节补丁（`VirtualProtect` 后写入）把 `App::RequestScreenshot`（RVA `0x64860`）的第一个字节改成 `ret`；先核对该函数的 16 字节开头和两个调用点（`App::ReportBug+0x4ac`、截图键 `InputHandler::HandleInput+0x92`）都是钉死的 Steam v1.143476，不符就不改并报 `off:unpinned_build:...`。截图文件只能从这个请求开始（`SaveScreenshot` 只处理已排队的请求），所以报错截图和截图键都不再写文件；报错流程其余不变，引擎改记 “CheckBugReporter: screenshot was requested, but no screenshot was captured.”（`App.cpp:721`），这就是拒绝计数。加载器在补丁对象被回收时会还原字节，所以对象由协调器 `src/reload.lua` 持有（热更新不替换它）。状态：`H2TReload.shotGuard`，服务器指纹与访客 `dual-probe-state.txt` 的 `shotGuard=`。
+- **读回**：`trio shots` 每个实例给出 `shotGuard`、`refused`（上面那行的次数）、`written`/`writtenPaths`（仍写出的截图）、`scriptErrors`，取自该实例自己的 `Ship\Hades II.log`（本次启动以来）。
+- **守卫（测试工具）**：`trio run`、`trio reload --owner` 取锁时用 `tools/trace/isolation.py snapshot` 记下真实 `Saved Games\Hades II` 的每个文件（哈希、大小、时间，含 `Screenshots\` 等子目录）和每个目录；`trio run` 结束（实例恢复干净之后）或 `trio release` 时比对。任何新增、删除、内容变化的文件或目录都使这次 run 失败（退出码 3，命令本身失败时保留它的退出码），读回 `savedGames.added/changed/removed/dirsAdded/screenshots` 与 `savedGamesError`，两份快照留在 `<store>\savedgames\violation-<utc>-*.json`。守卫自己跑不了（例如基线丢失）同样失败。离线测试 `tests/trio_savedgames.ps1`（`H2T_SAVED_GAMES_DIR` 指向替身目录）。
+- **实机读回**（2026-12-02，`73ce545`，第 5 轮，`tools/trio/live-shotiso.ps1`，视频“截图隔离：原版脚本报错不再往真实 Saved Games 写截图”，key `shotiso/screenshot-refuse`）：三实例 `shotGuard=armed:patched`；`trio fault server scripterror` 后服务器 `scriptErrors=1 refused=1 written=0`，`trio fault 1 scripterror` 后访客 1 同样；两实例日志各一行 `App.cpp:721 CheckBugReporter: screenshot was requested, but no screenshot was captured.`；真实 `Saved Games\Hades II` 13 个文件在每次报错前后、整段命令前后以及 `trio run` 结束的守卫比对中都一致；18/18 通过。报错后实例停住，`trio run` 结束时健康检查重启（`recovered = end: reset safe failed ...`）。
+- **未做**：把已知文件夹 Saved Games 整体重定向到实例包内（拦截 `SHGetKnownFolderPath`，同时覆盖存档、`Data Dumps`、`Temp`、设置文件）只能在 `StartApp` 之前做，即重建加载器 `d3d12.dll`（Rust nightly + VS 工具链，换钉死的加载器哈希、发行安装器同步），本任务没有做；崩溃转储等其他写入由上面的守卫发现。
 
 ### 锁的时限、延长与到点提醒
 
@@ -87,11 +160,11 @@
 
 ## 命令
 
-只读：`status`（三个 PID、角色、席号、tick 是否推进、窗口、鼠标穿透、build、锁、网页）、`attach`（同 status，附平铺方案）、`lock`、`fingerprint`、`isolation`、`parity [out.md]`。
+只读：`status`（三个 PID、角色、席号、tick 是否推进、窗口、鼠标穿透、build、锁、网页）、`attach`（同 status，附平铺方案）、`lock`、`fingerprint`、`isolation`、`shots`（截图守卫，见下“真实 Saved Games 守卫”）、`parity [out.md]`。测试前态：`fault server|1|2 scripterror`（该实例一次原版脚本报错，`tools/testpkg/fault.lua`；之后该实例的游戏线程停住，`trio run` 结束时的健康检查会重启它）。
 
-操作：`prepare [Setup.exe]`、`start`/`recover`、`stop`、`tile`、`reload --owner <task> --expect <时长>`、`release --owner <task>`、`lock extend --owner <task> --by <时长>`、`reset [safe|<checkpoint>]`、`reset new <map> [--preset <名>] [--set <path=value>]...`、`checkpoint save|forget|delete <name>`、`checkpoint list`、`state get|set|apply|dump ...`（milestone 前态原语，见 `docs/milestone.md`）、`boss status|hp|phase|kill|spawns ...`、`screen status|close runclear`（守卫阶段走原版 `Damage`、结算画面，见 `docs/milestone.md` §7）、`enter <map> [timeout]`、`input <1|2> <x> <y> [seconds] [Attack1|Attack2] [aim <deg>]`（写对应访客的 `own-input.txt`，走它的本席路径）、`god <1|2|all> on|off|lock`、`hurt <1|2> <n> [<1|2> <n> ...]`（同一服务器步内依次原版 `Damage`，回读每次的 `frame=` 无敌帧与各席 `recent=` 无敌帧累计，P4）、`strike <1|2> <n> [special]`（该席英雄对最近的必杀敌人一次原版 `Damage`，回读伤害与该席单位施加的效果、弹体）、`loot <LootName>|none`（下一次 `enter`/`door` 的房间奖励为该神祇的祝福，D035 前态；前态必须是原版能到达的：目标房间带原版首局祝福表 `ForceLootTableFirstRun`（如 F_Combat01 = 阿波罗三选项，RoomDataF.lua:1298）且存档 0 次通关时，原版 `SetTraitsOnLoot`（TraitLogic.lua:1794）无论哪位神都给这张表，`enter` 因此拒绝并报 `loot_<名>_unreachable`，不改任何状态；用 `loot none` 取原版首局奖励，或换房间/有通关记录的前态）、`met <LootName>`（前态“本局已见过这位神”：写入原版拾取留下的 `UseRecord` 与该神全部 `PlayOnce` 拾取对话的 `TextLinesRecord`；原版闲聊要求本局 `UseRecord` 为空，所以拾取不再播对话；回读原版判定仍可播的对话数 `eligible`）、`talk <1|2> use [npc]|advance|cancel|choose <k>|vote <k>`、`talk status`、`talk mainline <TextLines> on|off|clear`、`npc queue <NPC> <TextLines> [seat]|spawn <NPC> [seat] [variant]|bring <1|2> <NPC>|list`（对话 D056/D057/D063–D066 与其前态，见 `docs/dialogue.md`）、`godkeep on|off`（前态保护：`reset` 不撤 god，检查点恢复期间房间里的敌人照常行动时席位仍锁血）、`seatctx on|off|status|clear|integrity [seat]|fields [seat] [key ...]`（D047，`docs/seat-context.md`；`fields` 读回每席的世界表英雄字段，P4 §11）、`latency <1|2|all> <rttMs> [jitterMs]`（每个访客一个中转，可分别设置）、`ready <1|2> normal|drop|delay <s>`、`net <1|2> [drop|pause <s>]`（见下“网络健壮性”）、`mouse [passthrough on|off]`、`bots start|status|stop ...`、`record start <label>|stop`。
+操作：`prepare [Setup.exe]`、`start`/`recover`、`stop`、`tile`、`reload --owner <task> --expect <时长>`、`release --owner <task>`、`lock extend --owner <task> --by <时长>`、`reset [safe|<checkpoint>]`、`reset new <map> [--preset <名>] [--set <path=value>]...`、`checkpoint save|forget|delete <name>`、`checkpoint list`、`state get|set|apply|dump [--seat <n>] ...`（milestone 前态原语，见 `docs/milestone.md`；个人路径须带 `--seat`，经 `Game:SeatPersonalApply` 写该席分区，见 `docs/perseat.md` §8.7）、`boss status|hp|phase|kill|spawns ...`、`screen status|close runclear`（守卫阶段走原版 `Damage`、结算画面，见 `docs/milestone.md` §7）、`enter <map> [timeout]`、`input <1|2> <x> <y> [seconds] [Attack1|Attack2] [aim <deg>]`（写对应访客的 `own-input.txt`，走它的本席路径）、`god <1|2|all> on|off|lock`、`hurt <1|2> <n> [<1|2> <n> ...]`（同一服务器步内依次原版 `Damage`，回读每次的 `frame=` 无敌帧与各席 `recent=` 无敌帧累计，P4）、`strike <1|2> <n> [special]`（该席英雄对最近的必杀敌人一次原版 `Damage`，回读伤害与该席单位施加的效果、弹体）、`loot <LootName>|none`（下一次 `enter`/`door` 的房间奖励为该神祇的祝福，D035 前态；前态必须是原版能到达的：目标房间带原版首局祝福表 `ForceLootTableFirstRun`（如 F_Combat01 = 阿波罗三选项，RoomDataF.lua:1298）且存档 0 次通关时，原版 `SetTraitsOnLoot`（TraitLogic.lua:1794）无论哪位神都给这张表，`enter` 因此拒绝并报 `loot_<名>_unreachable`，不改任何状态；用 `loot none` 取原版首局奖励，或换房间/有通关记录的前态）、`met <LootName>`（前态“本局已见过这位神”：写入原版拾取留下的 `UseRecord` 与该神全部 `PlayOnce` 拾取对话的 `TextLinesRecord`；原版闲聊要求本局 `UseRecord` 为空，所以拾取不再播对话；回读原版判定仍可播的对话数 `eligible`）、`talk <1|2> use [npc]|advance|cancel|choose <k>|vote <k>`、`talk status`、`talk mainline <TextLines> on|off|clear`、`npc queue <NPC> <TextLines> [seat]|spawn <NPC> [seat] [variant]|bring <1|2> <NPC>|list`（对话 D056/D057/D063–D066 与其前态，见 `docs/dialogue.md`）、`godkeep on|off`（前态保护：`reset` 不撤 god，检查点恢复期间房间里的敌人照常行动时席位仍锁血）、`seatctx on|off|status|clear|integrity [seat]|fields [seat] [key ...]`（D047，`docs/seat-context.md`；`fields` 读回每席的世界表英雄字段，P4 §11）、`wallet [seat] [Resource ...]`（每席钱包、世界库存与 `seatPersonal` 行，perseat，`docs/perseat.md`）、`wallet set <seat> <Resource> <n>`（测试包前态：写入该席钱包，剧情钥匙写入世界库存）、`buy start <seat> <WorldUpgrade>|confirm|cancel <seat>|status`（世界购买：在线各席确认后各付原价、世界效果一次，perseat 第二段）、`gift <seat> <npc> <resource> [amount]|status`（送礼；主线档为团队事件）、`latency <1|2|all> <rttMs> [jitterMs]`（每个访客一个中转，可分别设置）、`ready <1|2> normal|drop|delay <s>`、`net <1|2> [drop|pause <s>]`（见下“网络健壮性”）、`mouse [passthrough on|off]`、`bots start|status|stop ...`、`record start <label>|stop`。
 
-- 前态与读回：`env clear`（原版逐波 kill-all 到遭遇完成）、`env kill-all`、`reward list|take|choose <席> [...]`、`door <map>`（门后房间，D039 准备）、`exit <1|2> start|confirm|cancel`（经该席访客）、`moves <1|2|all> [n]`（两席同一移动脚本，测延迟）、`config [set <exitVoteSeconds|roomSyncTimeout> <秒> --owner <task> --expect <时长>]`、`config language <lang> [server|guest1|guest2|all]`（见“界面语言”）、`lang [show|lines ...]`（写配置后 reload，status/网页显示生效值；服务器包默认 `exitVoteSeconds = 1`）、`wait ...`（见下）。
+- 前态与读回：`env clear`（原版逐波 kill-all 到遭遇完成）、`env kill-all`、`reward list|take|choose <席> [...]`、`door <map>`（门后房间，D039 准备）、`exit <1|2> start|confirm|cancel`（经该席访客）、`moves <1|2|all> [n]`（两席同一移动脚本，测延迟）、`config [set <exitVoteSeconds|roomSyncTimeout|presenceSuspectSeconds|presenceOfflineSeconds> <秒> --owner <task> --expect <时长>]`、`config language <lang> [server|guest1|guest2|all]`（见“界面语言”）、`lang [show|lines ...]`（写配置后 reload，status/网页显示生效值；服务器包默认 `exitVoteSeconds = 1`）、`wait ...`（见下）。
 - `reset` 与冷启动等价：GameState/CurrentRun 置空的同时把 hub 会话全局恢复为 `/DirectLoad` 冷启动值（`CurrentHubRoom`、`PreviousDeathAreaRoom` 为 nil，`BlockGameplayTimer` false），所以从 run 结束后的 Hub 也能 reset。
 - `enter` 等两名访客都在席后让服务器进房；返回服务器 `roomSync`（D036 屏障：两席各自 `ready=<seat>@<t>`）和每个访客自动跟随的结果。
 - `bots`（`docs/bots.md`）：两席都写各自访客的 `own-input.txt`，两席都做本地出招配对（`aim.seats.<s>.local`）。
@@ -165,6 +238,7 @@
 | `guests=<地图>` | 两名访客的本地房间、视图房间都是该地图且实例已对齐 |
 | `credits=done\|rolling\|none` | 片尾：`CurrentRun.PlayedTrueEnding`（PresentationBiomeI.lua:2465）/ 在 `EndCredits01` / 都不是 |
 | `vote=<phase>` | 服务器 `status.txt` 的 `exitVote phase`（`idle`、`voting`） |
+| `presence <席> <状态>[/<原因>]` | 服务器 `status.txt` 的 `presence seat=<席>`：`online`/`suspect`/`offline`，可带最近一次转换的原因（`joined`、`heartbeat`、`heartbeat-timeout`、`closed`、`offline-msg`），D080 |
 | `talk=<idle\|playing\|advance\|choice\|decided>` | 任一席：服务器 `talk phase` / 某席 `talkLine wait` / 某席的选择已有结果（`docs/dialogue.md`） |
 | `talkline=<n>` | 服务器上某一席的对话显示第 n 行 |
 | `talkseat <席> <状态>` | 该席自己的对话（D063）处于 idle/playing/advance/choice/decided |
@@ -172,12 +246,35 @@
 | `talkview <席> <n>` | 该访客窗口画出对话第 n 行（`view-status.txt` 的 `talkView shown=true n=<n>`） |
 | `boss <field> <op> <value> [--unit <sel>]` | 守卫单位行（`stage`、`hp`、`pct`、`dead`、`phase`、`invulnerable`、`spawnedDone` …），没有则房间行（`completed`、`exitsUnlocked`、`cleared` …），再没有则画面行（`runClear`）；`docs/milestone.md` §7 |
 
+## 在线状态（D080）
+
+服务器按每席上行流的最后到达判定在线（[network.md](network.md#上行流与在线状态d080)）。测试命令（测试工具，`tools/trio/presence.ps1`）：
+
+- `trio presence [<席>]`（只读）：服务器 `status.txt` 的 `presence` 行（`state`、`reason`、`last`、`gap`、`maxGap`、`transitions`、`trail`、`longGaps`）、`presenceConfig`（超时与在线席）和代表席（`bodies ... representative=`）。
+- `trio crash <1|2> freeze`：挂起该访客游戏进程的全部线程（`NtSuspendProcess`）。socket 保持打开，不再发出任何帧，也不发离线消息——等同原版报错对话框卡死；远端断电断网在服务器看来一样。只有心跳超时能发现它：`suspect` → `offline`（`heartbeat-timeout`），服务器随即关闭该连接。`trio crash <1|2> resume` 恢复。
+- `trio crash <1|2> kill`：强杀该访客进程，不发任何告别。同机时 Windows 替它关闭 socket，延迟中转随即关闭服务器侧连接，所以服务器立刻看到 `closed`（不改中转去伪造半开连接）。
+- 命令只做动作，读回用 `trio wait presence <席> <状态>[/<原因>]` 轮询。挂起或强杀后先强杀（或 resume）再 `trio recover`，让常驻三实例回到健康状态（被挂起的访客心跳文件不再更新，`trio run` 结束时的健康检查也会把它重启）。
+- `trio config set presenceSuspectSeconds|presenceOfflineSeconds <秒> --owner <task> --expect <时长>` 改超时（与 `exitVoteSeconds` 同一机制）。
+
+离线测试 `tests/trio_presence.ps1`；实机 `tools/trio/live-presence.ps1`（挂起、强杀、离开、换房四项）。
+
+### 在线状态实机读回（2026-12-02，`8c04640`，第 4 轮，视频“在线状态第 4 轮”）
+
+| 测试 | 前态 | 动作 | 后态读回 |
+| --- | --- | --- | --- |
+| 卡死（心跳超时） | `enter F_Combat01` → `env clear` → 席 1 领奖 → `door=unlocked`；两席 online | `trio crash 2 freeze` | 席 2 `trail=online:joined,suspect:heartbeat-timeout,offline:heartbeat-timeout`（挂起后约 3 s suspect、再约 7 s offline）；`netClosed 2:2:heartbeat_timeout`；席 1 转换次数不变；代表席 1；随后席 1 单独 `exit 1 start` → `result=go reason=all_confirmed`，下一房屏障 `ready=1@… wait=none timedOut=false`。结束：强杀 + `trio recover`，席 2 `online/joined` |
+| 强杀 | 两席 online | `trio crash 2 kill` | 24 ms 内 `offline/closed`（同机 Windows 关 socket，中转随即关服务器侧）；`trio recover` |
+| 正常离开 | 两席 online | `trio net 2 leave` | 立即 `offline/closed`；`trio net 2 rejoin` 后 `online/joined` |
+| 读图 | 检查点 `presenceCleared` → 席 1 领奖 → `door=unlocked` | 席 1 `exit 1 start`（1 s 到点，两席过门、两访客都读下一房） | 两席转换次数不变（1→1、8→8），出门后没有 ≥ 0.5 s 的到达间隔（`longGaps` 无新条目），`maxGap=0.382`：读图期间访客帧回调与上行流都不停（审计 B #9 的疑问由此读回关闭） |
+
+第 1 轮：前三项通过，读图项脚本等错了投票结果（trio 包 `exitVoteSeconds = 1`，应等 `timeout`）。第 2、3 轮：别的分支热更新到本分支的席位对象上导致 reload 超时，脚本未运行（见[模块](modules.md#常驻状态格式热更新边界)）。
+
 ## 网络健壮性（测试开关，审计 B #3/#4）
 
 `trio net <席>` 只读：服务器 `net seat=<席>`/`netClosed`/`roomSync` 行、房间，和该访客的 `net-test-state.txt`（`tools/dual/guest-probe.lua` 写：连接、重连次数、暂停、最新 snap2 tick、本席 ack 与当前输入脚本（run）的误差统计）。
 
 - `trio net <席> drop`：该访客关闭自己的连接（`Play:step` 1 s 后自动重连）。轮询到访客重新 `joined`、服务器该席的 `conn` 变了、且 `ackConn == conn`（ack 属于新连接）才返回，20 s 超时失败。
-- `trio net <席> leave` / `rejoin`：该访客关闭连接后**不再自动重连**（名册保留该席、离线），直到 `rejoin`。`leave` 轮询到服务器没有该席的连接、访客不在 `joined` 才返回；`rejoin` 轮询到访客重新 `joined` 且回执属于新连接。用于“某席断线不回来”的前态（P3 席 1 断线测试）。
+- `trio net <席> leave` / `rejoin`：该访客关闭连接后**不再自动重连**（名册保留该席、离线，在线状态立即 `offline`/`closed`），直到 `rejoin`。`leave` 轮询到服务器没有该席的连接、访客不在 `joined` 才返回；`rejoin` 轮询到访客重新 `joined` 且回执属于新连接。用于“某席断线不回来”的前态（P3 席 1 断线测试）。
 - `trio net <席> pause <秒>`：该访客停读 socket 这么久（输入照发）；同时服务器对该席连接停止写出同样久（`net-stall.txt`，`tools/dual/authority-probe.lua`，读照常）。后者是必要的：每个访客前面的延迟中转（`tools/dual/latency.py`）无限缓冲，访客只停读时服务器端一个字节也不会积压（实机 #4：`pending` 始终 0）。轮询到两边都结束、访客的 `highTick` 追上服务器 tick（差 ≤ 5）才返回；结果里 `lastPaused` 是暂停末尾的读回，`stall` 是服务器侧的 `peakPending`、`replaced`、`closedDuring`。
 
 整套实机读回：`h2t.ps1 trio run --owner <task> --expect 15m --cmd "& .\tools\trio\live-netfix.ps1 -Out <dir>"`。

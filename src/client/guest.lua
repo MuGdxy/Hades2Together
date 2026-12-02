@@ -9,8 +9,10 @@
 -- the new modules' fields (src/migrate.lua) before anything reads it.
 
 local Migrate = import("migrate.lua")
+local TalkLocal = import("client/talk_local.lua")
 
 local Guest = {}
+Guest.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the guest pipeline state (Guest.migrate)
 
 Guest.NET_PERIOD = 0.05 -- seconds between network steps (20 Hz)
 Guest.STATUS_PERIOD = 0.25 -- seconds between view-status.txt writes (config.diagnostics)
@@ -73,6 +75,13 @@ function Guest.frame(state, ctx)
     ctx.log.warning("[Hades2Together] guest view trace: " .. tostring(play.view.errorTrace))
   end
   warn(ctx, state, "viewError", "guest view", updated, reason)
+  -- D075: this seat's private dialogue, played here with the stock narrative.
+  if play.view.talkLocal and play.client then
+    local client = play.client
+    local talkOk, talkErr = pcall(TalkLocal.frame, play.view.talkLocal, g,
+      function(msg) return client:sendLocal(msg) end, m.Gate, gateState, play.view.puppets)
+    warn(ctx, state, "talkError", "private dialogue", talkOk, talkErr)
+  end
   local own = play.own
   if own then
     -- The own seat (client/own_seat.lua): the local stock pad sampler, then

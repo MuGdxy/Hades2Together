@@ -12,6 +12,9 @@ local SeatScope = import("hack/seat_scope.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Down = import("hack/down.lua")
 local Session = import("protocol/session.lua")
+local Personal = import("hack/seat_personal.lua")
+local SeatState = import("gameplay/seat_state.lua")
+local SeatWallet = import("gameplay/seat_wallet.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -61,6 +64,10 @@ function Game:InstallHooks()
     },
     -- Dialogue as state, initiator advance, choice vote (D056/D057, hack/dialogue.lua).
     talk = self:TalkHooks(),
+    -- Retail input blocks per seat, class C all-seats entries (combat-risk M1, hack/seat_block.lua).
+    seatBlock = self:SeatBlockHooks(),
+    -- Team views and the world purchase route (perseat, hack/world_purchase.lua).
+    perseat = self:PerseatHooks(),
   }, HOOKED_ELSEWHERE)
   local s = self:SeatContext()
   if s.installed then SeatContext.install(s, g, reg) end
@@ -88,12 +95,21 @@ end
 function Game:GuardSave(name, nextFn, ...)
   local guard = self.saveGuard or { refused = 0, allowed = 0 }
   self.saveGuard = guard
-  local online = {}
-  for seat, slot in pairs(self.session and self.session.slots or {}) do
-    if slot.connected then online[#online + 1] = seat end
+  local online = self:OnlineSeats()
+  -- perseat phase 2 item 6: with every player's personal state exported by
+  -- identity (GameState.H2TPersonal) and the save's own personal values in
+  -- the retail fields, written in the retail player unit's context (its
+  -- hero in CurrentRun.Hero, its P4 fields), the save no longer carries the
+  -- seats' state in retail fields. config.saveWithSeats turns it on.
+  local s = self:SeatContext()
+  if #online > 0 and config and config.saveWithSeats == true and SeatContext.active(s) and s.personal and s.stock then
+    local g = rom.game
+    guard.allowed = guard.allowed + 1
+    guard.withSeats = (guard.withSeats or 0) + 1
+    guard.last = ("allowed entry=%s reason=perseat seats=%s"):format(name, table.concat(online, ","))
+    return SeatContext.scoped(s, g.CurrentRun, s.stock, Personal.saveWith, s.personal, g, nextFn, ...)
   end
   if #online > 0 then
-    table.sort(online)
     guard.refused = guard.refused + 1
     guard.last = ("refused entry=%s reason=seats-online seats=%s"):format(name, table.concat(online, ","))
     return nil
@@ -105,8 +121,8 @@ end
 
 function Game:SaveGuardLine()
   local guard = self.saveGuard or { refused = 0, allowed = 0 }
-  return ("saveGuard refused=%d allowed=%d last=%s"):format(guard.refused, guard.allowed,
-    guard.last and guard.last:gsub("%s", "_") or "none")
+  return ("saveGuard refused=%d allowed=%d last=%s withSeats=%d"):format(guard.refused, guard.allowed,
+    guard.last and guard.last:gsub("%s", "_") or "none", guard.withSeats or 0)
 end
 
 -- Seat damage patch of the time before the seat context (hack/seat_scope.lua).
@@ -155,6 +171,16 @@ function Game:SeatContext()
     self.seatContext = SeatContext.new(config and config.seatContext or "off",
       config and config.seatContextRepresentative or "lowest-live")
   end
+  -- perseat: the dialog task's test marks count as main story lines for the
+  -- partition too (a marked line's record is world, D066/D068-1). Registered for
+  -- each imported gameplay/seat_state.lua: a hot reload imports a fresh one (no
+  -- source) while this seat context lives on (dialog live run 27: a marked
+  -- choice's record went into the talker's partition).
+  if SeatState.h2tMainlineGame ~= self then
+    local game = self
+    SeatState.h2tMainlineGame = self
+    SeatState.setMainlineMarks(function() return game.talkMainlineTest end)
+  end
   self.seatContext.module = SeatContext
   return self.seatContext
 end
@@ -181,10 +207,81 @@ function Game:RefreshSeatContext()
     local unit = self:BoundGuestUnit(seat)
     if type(unit) == "table" then bound[seat] = unit end
   end
+  for _, seat in ipairs(self:OnlineSeats()) do online[seat] = true end
+  -- Player identity of each seat (D058-4, D060-4: the display name until net gives a Steam id).
+  local identities = {}
   for seat, slot in pairs(self.session.slots) do
-    if slot.connected then online[seat] = true end
+    if type(slot.name) == "string" then identities[seat] = slot.name end
   end
-  SeatContext.refresh(s, rom.game, self:StockSeat(), bound, online)
+  SeatContext.refresh(s, rom.game, self:StockSeat(), bound, online, identities)
+end
+
+-- Each seated slot's wallet (perseat, hack/seat_personal.lua): its own
+-- entries plus the world inventory; { [seat] = { name = amount } }. Empty
+-- while the seat context is off (no per-seat wallets then).
+function Game:SeatWallets(capacity)
+  local s = self:SeatContext()
+  local P = s and s.personal
+  if not (P and P.attached and SeatContext.active(s)) then return {} end
+  local out = {}
+  for seat in pairs(self.session and self.session.slots or {}) do
+    if not capacity or seat <= capacity then out[seat] = Personal.walletView(P, rom.game, seat) end
+  end
+  return out
+end
+
+-- The one write entry into a seat's personal partition (perseat; dialog's
+-- local private talk results, hub's personal deltas): SeatState.diff ops,
+-- world paths refused and counted (hack/seat_personal.lua Personal.applyOps).
+-- Returns { applied, refused, version, digest }, or nil and why.
+function Game:SeatPersonalApply(seat, ops)
+  if not self.session or not Session.isAuthority(self.session) then return nil, "requires the authority" end
+  if not (self.session.slots and self.session.slots[seat]) then return nil, "seat " .. tostring(seat) .. " is not in the roster" end
+  local s = self:SeatContext()
+  if not (s and s.personal and SeatContext.active(s)) then return nil, "seat context is off (no per-seat partitions)" end
+  return Personal.applyOps(s.personal, rom.game, seat, ops)
+end
+
+-- wallet [seat] [resource ...]: each seat's wallet (its own entries and the
+-- world inventory), the world inventory row and the seatPersonal line.
+function Game:WalletCommand(words)
+  local req = words[#words] and words[#words]:match("^req=([%w_%-]+)$")
+  local n = req and #words - 1 or #words
+  local tail = req and (" req=" .. req) or ""
+  if not self.session or not Session.isAuthority(self.session) then return "ERR wallet requires the authority" .. tail end
+  local s = self:SeatContext()
+  local P = s.personal
+  local g = rom.game
+  local onlySeat = tonumber(words[2] or "")
+  local names
+  for i = onlySeat and 3 or 2, n do names = names or {}; names[#names + 1] = words[i] end
+  local out = { "OK wallet" .. tail }
+  local seats = {}
+  for seat in pairs(self.session.slots) do seats[#seats + 1] = seat end
+  table.sort(seats)
+  local function row(t)
+    if names then
+      local parts = {}
+      for _, name in ipairs(names) do parts[#parts + 1] = name .. "=" .. tostring(t[name] or 0) end
+      return table.concat(parts, " ")
+    end
+    return SeatWallet.text(t)
+  end
+  for _, seat in ipairs(seats) do
+    if not onlySeat or onlySeat == seat then
+      if P and P.attached then
+        local view = Personal.walletView(P, g, seat)
+        -- digest: the seat's whole personal partition; walletDigest: what its window's HUD reports.
+        out[#out + 1] = ("  seat%d id=%s owner=%s digest=%s walletDigest=%s %s"):format(seat, Personal.identity(P, seat),
+          tostring(P.owner == seat), Personal.digest(P, g, seat), SeatState.digest(SeatWallet.clean(view)), row(view))
+      else
+        out[#out + 1] = ("  seat%d detached"):format(seat)
+      end
+    end
+  end
+  out[#out + 1] = "  inventory " .. SeatWallet.text(P and Personal.inventory(P, g) or {})
+  out[#out + 1] = "  " .. Personal.line(P or Personal.new(), g)
+  return table.concat(out, "\n")
 end
 
 -- The retail player unit's hero table, whatever the running task's seat

@@ -7,6 +7,32 @@ local function readSource(root, name)
   return source
 end
 
+-- The loader's rom.memory over a pinned Hades2.exe image (src/hack/shot_guard.lua):
+-- the screenshot guard arms; mock.memoryPatches counts the byte patches.
+local function pinnedMemory(root, mock)
+  local ShotGuard = assert(loadfile(root .. "/src/hack/shot_guard.lua", "t", setmetatable({}, { __index = _G })))()
+  local image = {}
+  for i, byte in ipairs(ShotGuard.PROLOGUE) do image[ShotGuard.TARGET + i - 1] = byte end
+  for _, call in ipairs(ShotGuard.CALLERS) do
+    local rel = ShotGuard.TARGET - (call + 5) + 0x100000000
+    image[call] = 0xe8
+    for i = 1, 4 do image[call + i] = rel % 256; rel = math.floor(rel / 256) end
+  end
+  mock.image, mock.memoryPatches = image, 0
+  local Pointer = {}
+  Pointer.__index = Pointer
+  local function at(address) return setmetatable({ address = address }, Pointer) end
+  function Pointer:add(offset) return at(self.address + offset) end
+  function Pointer:is_null() return false end
+  function Pointer:get_byte() return image[self.address] or 0 end
+  function Pointer:patch_byte(value)
+    local address, original = self.address, image[self.address]
+    mock.memoryPatches = mock.memoryPatches + 1
+    return { apply = function() image[address] = value end, restore = function() image[address] = original end }
+  end
+  return { get_module_base_address = function() return at(0) end }
+end
+
 local function mockLoader(root)
   local mock = { edits = {}, frames = {}, imports = {}, maps = {}, warnings = {},
     info = {}, polls = 0, clock = 0, entered = {}, inputs = {}, forbiddenCalls = {},
@@ -112,6 +138,7 @@ local function mockLoader(root)
     mock.envlessLogs = (mock.envlessLogs or 0) + 1
     error("Optional has no value", 2)
   end
+  public.rom.memory = pinnedMemory(root, mock)
   mock.rom = public.rom
   mock.public = public
   public.io = { open = function(path, mode)
@@ -166,6 +193,7 @@ local function mockLoader(root)
     end
   end
   private._G = private
+  mock.private = private -- the plugin environment (H2TReload)
 
   function mock:reload()
     -- Hell2Modding clears both loader callback lists, keeps the plugin
@@ -320,9 +348,10 @@ return function(root, test, eq, viewport)
       eq(host.inputs[#host.inputs].frame.buttons, 0)
       local lastSeq = host.inputs[#host.inputs].frame.seq
       local slot = host.observedGame.session.slots[seat]
+      local function online() return slot.presence.state ~= "offline" end -- D080 presence
       raw:close()
-      untilSeen(function() return not slot.connected end)
-      untilSeen(function() return slot.connected and slot.connectionGeneration == 2 and host.inputs[#host.inputs].seat == seat end)
+      untilSeen(function() return not online() end)
+      untilSeen(function() return online() and slot.connectionGeneration == 2 and host.inputs[#host.inputs].seat == seat end)
       local previous = #host.inputs
       guest.game.IsControlDown = function(args) return args.Name == "Left" end
       untilSeen(function() return #host.inputs > previous and host.inputs[#host.inputs].frame.moveX == -1 end)
@@ -331,10 +360,10 @@ return function(root, test, eq, viewport)
       assert(host.observedGame.session.slots[seat] == slot)
       -- An old socket may already have bytes pending when the CLI replaces its generation.
       host:queue("player remove Remote\nplayer add Remote\n")
-      untilSeen(function() return slot.connected and slot.connectionGeneration == 3 end)
+      untilSeen(function() return online() and slot.connectionGeneration == 3 end)
       -- The console holds the seat now; once it lets go the client takes it back.
       host:queue("player remove Remote\n")
-      untilSeen(function() return slot.connected and slot.connectionGeneration == 4 end)
+      untilSeen(function() return online() and slot.connectionGeneration == 4 end)
       -- The authority's only menu is the exit vote prompt (D039): nothing without a vote.
       if host.drawMenu then
         host.public.ImGui = { Begin = function() error("host drew a window without a vote") end }
@@ -640,6 +669,82 @@ return function(root, test, eq, viewport)
     mod:poll(0.125)
     eq(#mod.entered, 1)
     eq(#mod.warnings, 3)
+  end)
+
+  test("a hot reload across a changed resident state schema is refused; the running copy keeps working", function()
+    local mod = mockLoader(root)
+    mod:reload()
+    mod:queue("player add\n")
+    local first = mod:poll(0)
+    assert(first:find("2:Fake1:up", 1, true), first)
+    local schema = mod.private.H2TReload.schema
+    assert(type(schema) == "string" and #schema == 8, tostring(schema))
+    eq(mod.private.H2TReload.refused, 0)
+    -- Same schema: an ordinary reload.
+    mod.edits["dev/console.lua"] = readSource(root, "dev/console.lua"):gsub('"Fake"', '"Same"')
+    mod:reload()
+    eq(mod.info[#mod.info], "[Hades2Together] Lua reloaded generation=1 rebound=")
+    mod:queue("player add\n")
+    assert(mod:poll(0.03125):find("OK joined 3 Same2", 1, true))
+    -- A module bumps its STATE_SCHEMA (its live objects are no longer readable by
+    -- the other copy): refused, counted, the running copy stays and keeps polling.
+    local session = readSource(root, "protocol/session.lua")
+    mod.edits["protocol/session.lua"] = session:gsub("Session.STATE_SCHEMA = (%d+)", function(v) return "Session.STATE_SCHEMA = " .. (v + 1) end)
+    mod.edits["dev/console.lua"] = readSource(root, "dev/console.lua"):gsub('"Fake"', '"New"')
+    mod:reload()
+    eq(#mod.warnings, 1)
+    assert(mod.warnings[1]:find("Lua reload refused: resident state schema changed", 1, true), mod.warnings[1])
+    assert(mod.warnings[1]:find("protocol/session.lua=", 1, true), mod.warnings[1])
+    eq(mod.private.H2TReload.refused, 1)
+    eq(mod.private.H2TReload.schema, schema, "the running schema")
+    assert(mod.private.H2TReload.refusedSchema ~= schema)
+    eq(#mod.frames, 1, "the frame callback is registered again")
+    mod:queue("player add\n")
+    local kept = mod:poll(0.0625)
+    assert(kept:find("OK joined 4 Same3", 1, true), kept) -- the running console, not the refused one
+    -- Back to the running schema: reloads again.
+    mod.edits["protocol/session.lua"] = nil
+    mod:reload()
+    eq(mod.info[#mod.info], "[Hades2Together] Lua reloaded generation=2 rebound=")
+    eq(mod.private.H2TReload.refused, 1)
+    eq(#mod.warnings, 1)
+  end)
+
+  test("the screenshot guard is armed once per process before the first load and survives hot reloads (D040, shotiso)", function()
+    local mod = mockLoader(root)
+    mod:reload()
+    eq(mod.private.H2TReload.shotGuard, "armed:patched")
+    eq(mod.memoryPatches, 1)
+    eq(mod.image[0x64860], 0xc3, "App::RequestScreenshot returns at once")
+    eq(mod.info[1], "[Hades2Together] screenshot guard armed:patched", "logged first, before the game scripts")
+    eq(#mod.warnings, 0)
+    for round = 1, 2 do
+      mod:reload()
+      eq(mod.info[#mod.info], ("[Hades2Together] Lua reloaded generation=%d rebound="):format(round))
+      eq(mod.memoryPatches, 1, "no second patch")
+      eq(mod.private.H2TReload.shotGuard, "armed:patched", "still published")
+    end
+    collectgarbage("collect")
+    eq(mod.image[0x64860], 0xc3, "the coordinator keeps the patch")
+    -- Another game build: not armed, one warning, nothing patched.
+    local other = mockLoader(root)
+    other.image[0x64861] = 0x90
+    other:reload()
+    eq(other.memoryPatches, 0)
+    eq(other.private.H2TReload.shotGuard, "off:unpinned_build:_prologue+1=0x90")
+    eq(other.warnings[1], "[Hades2Together] screenshot guard off:unpinned_build:_prologue+1=0x90")
+  end)
+
+  test("the resident state schema digest lists every declaration, sorted", function()
+    local mod = mockLoader(root)
+    mod:reload()
+    local Reload = mod.private.reloadRuntime
+    local text = Reload.stateSchema({ ["b.lua"] = { STATE_SCHEMA = 2 }, ["a.lua"] = { STATE_SCHEMA = 1 }, ["c.lua"] = {} })
+    eq(text, "a.lua=1,b.lua=2")
+    local _, id1 = Reload.stateSchema({ ["a.lua"] = { STATE_SCHEMA = 1 } })
+    local _, id2 = Reload.stateSchema({ ["a.lua"] = { STATE_SCHEMA = 2 } })
+    assert(id1 ~= id2 and #id1 == 8)
+    eq(select(1, Reload.stateSchema({})), "", "no declarations: the empty schema (builds before the mechanism)")
   end)
 
   test("a control poll failure warns once and later polls recover", function()

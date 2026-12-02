@@ -126,7 +126,7 @@ roomSync phase=running inst=7 room=F_Combat01 ready=2@1733071234.512 wait=none s
 
 - 访客 → 权威：`{ t = "talk", op = "advance"|"vote", k = <1..8>? }`（`Messages.talk`/`validTalk`；`k` 只随 `vote` 且必须有；席位由连接决定）。在访客发送白名单（`Client.SEND.talk = "choice"`）。权威在下一个服务器步以该连接的席位调用 `Game:Talk`；格式错误回 `error "invalid talk"`，被拒绝回 `error "talk <op>: <原因>"`（都不断开）。
 - snap2 `room.dlg`：列表，每个正在对话的席一项（D063 各自对话；`by` 交互者，`sh` 共享对话 D064）。每项：`id`、`name`、`by`、`src`、`n` 行号、`sp`/`key`/`raw`/`pt`/`box`/`nar` 这一行的说话者、文本键或原文、头像、框、旁白、`wait` = `advance`/`choice`/`none`、`ch` 选项键、`vote = { left, votes, res, dec }`（只在主线选择），`votes` 每席 `k`/`0` 未投/`-1` 离线）。没有对话时省略。校验 `Messages.validDialogue`。只带键，不带本地化后的字符串（D065）。
-- `hud[席].blk = true`：权威阻断该席输入（`Game:SeatInputBlock`；对话只阻断交互者本席）；访客本地英雄暂停在权威位置（`ownSeat pausedBy=blocked`）。不阻断时省略。
+- `hud[席].blk`：权威阻断该席输入的全部原因（`Game:SeatInputBlock`，排序的字符串列表：`talk` 对话只阻断交互者本席、`cutscene`、`stock:<原版封锁名或 flag>` 原版封锁按席，P7 `docs/seat-context.md` §12）；`hud[席].bmv = true`：只封了攻击，仍可移动。有 `blk` 且没有 `bmv` 时访客本地英雄暂停在权威位置（`ownSeat pausedBy=blocked`）。不阻断时都省略。
 
 ## ev2 与 §9 的差异
 
@@ -162,13 +162,16 @@ roomSync phase=running inst=7 room=F_Combat01 ready=2@1733071234.512 wait=none s
 - 其余消息（`welcome`、`error`、`ev2`、各种回复、输入）按序必达，不丢。
 - 每连接待发字节上限 `Tcp.MAX_PENDING` = 8 MB，只有必达消息积压到这个量才拒收（权威随即断开）；正常的事件流在下面的静默超时内远到不了。
 - 读取：每次 `drain` 读到没有完整消息，或读满 `Tcp.READ_BYTES` = 1 MB，或用掉 `Tcp.READ_SECONDS` = 4 ms 为止（按字节/时间预算，不再是 16 条）。权威每步每连接最多保留 `Server.MAX_REQUESTS` = 64 条请求；超出时丢最旧的输入（停顿后只有最新采样有意义，计数 `inputsDropped`），其他请求回 `error "input queue full"`。
-- 断线：权威只在连接双向静默 `config.peerSilentSeconds`（默认 15 s：既没读到任何字节，欠它的数据也一个字节都写不出去）时以 `peer silent` 关闭。停读但仍在发输入的访客不算失联。
+- 断线：只由该席的在线状态判定（D080，[network.md](network.md#上行流与在线状态d080)）：上行流（每个网络步至少一帧，没有业务帧时发 `up { tick }`）的最后到达距今超过 `presenceOfflineSeconds`（默认 10 s）时权威以 `heartbeat timeout` 关闭连接。停读但仍在发帧的访客不算失联（原来的“双向静默 `peerSilentSeconds`”已删除）。
 
-权威状态行（`status.txt`）每个入座连接一行，外加最近关闭的连接：
+最小流帧（D080）：访客 → 权威 `{ t = "up", tick = <int ≥ 0> }`（`Messages.up`/`Messages.validUp`，只允许这两个字段）。访客在一个网络步里没有发出任何别的帧时发它，使上行流连续；`tick` 是该连接收到的最新 snap2 tick。权威只记到达（在线状态），不入请求队列、不回复；格式错误回 `error "invalid up"`。
+
+权威状态行（`status.txt`）每个入座连接一行（`idle` = 距该席最后一帧到达的秒数），外加最近关闭的连接和每个名册席的在线状态（D080）：
 
 ```
 net seat=2 tick=812 conn=5 firstSeq=1 seq=930 ack=928 ackConn=5 pending=0 peak=196608 replaced=388 read=93120 sent=4410112 inputsDropped=0 idle=0.00 closedBefore=1
 netClosed 2:4:closed@1733071234.512
+presence seat=2 state=online reason=joined since=1733071235.002 last=1733071275.951 gap=0.049 maxGap=0.412 frames=820 transitions=5 trail=... longGaps=none
 ```
 
 ## 轨迹文件（录制器）

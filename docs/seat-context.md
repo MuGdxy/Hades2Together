@@ -843,3 +843,96 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 | run2 `p4-20261202-063726` | M、T、S2 通过；B 失败 | 席 2 的敌人被增长的灼烧打死，2.5 s 后读到 0；改为每 0.25 s 采样 |
 | run3 `p4-20261202-065906` | **全部通过**（exit 0） | M 6.0/s 与 6.0/s；B 每 0.25 s：席 1 的敌人 0 层，席 2 的敌人 53→103→136 层后死亡；S2 两席都带诅咒、各计 1；不变量 `leak/foreignWrite/openAtRefresh/detectMismatch/caught/error` 全 0；存档目录一致 |
 | 第三段 run1（视频 p4 第三段） | **全部通过**（exit 0） | 读回全部改为轮询（D079）。M 两席各 4.3/s（“回魔开始”轮询的解析写错，窗口含原版 1 s 冷却，已修）；B 席 1 的敌人 20→4、席 2 的 20→36；S2 两席都带诅咒；每次清场的遭遇结束 `encounterEndSeat=2`（原版一次 + 席 2 的每英雄部分），不变量 0 |
+
+## 12. 每席输入封锁（P7，combat-risk M1/R2）
+
+模块 `src/hack/seat_block.lua`（Game 的一部分，只在权威端），注册表主人 `seatBlock`（优先级 70，在 `talk` 之内：对话任务的封锁先由对话路线拦下，记为该席的 talk）。
+
+### 12.1 根源（三类）
+
+- **原版机制不支持**：原版只有一个玩家。`AddInputBlock`/`RemoveInputBlock` 是引擎全局的命名封锁（引擎 `IsInputAllowed` 读它）；`TogglePlayerMove`、`ToggleCombatControl`、`ClearCombatControlBlock`、`AddControlBlock`/`RemoveControlBlock` 在 `SessionMapState.PlayerMoveBlocks`/`PlayerControlBlocks` 记账后调引擎 `ToggleMove`/`ToggleControl`；`FreezePlayerUnit`/`UnfreezePlayerUnit` 由它们组成（`UILogic.lua:848-881`）。一席被抓（`EnemyAILogic.lua:6121`、`PresentationBiomeN.lua:14`）、拾取（`PowersLogic.lua:1976`）、催眠（`EffectLogic.lua:264`）、死亡抗拒（`CombatLogic.lua:2284`）都封住“那个玩家”。
+- **实现太 hack**（已修）：H2T 的两条输入通道（`guest_input.lua`、`host_input.lua`）提交前查引擎 `IsInputAllowed`，于是任何一席的封锁拒绝所有席（`stock input blocked`）。
+- **需求矛盾**：无。世界演出全员冻结按 D081-3。
+
+### 12.2 机制
+
+| 调用位置 | 记到 | 引擎 |
+| --- | --- | --- |
+| 有席位主语的任务（`CurrentRun.Hero` 是某席英雄：席位上下文 P1/P5，触发器指名的受害者、AI 瞄准的席、交互者） | 该席 | 只有该席是原版单位那一席（`Game:StockSeat`）时调原版 |
+| C 类全员入口（`Part.ALL_ENTRIES`）内，及其中 `thread` 发起的任务 | 全员（含之后才绑定的席） | 调原版（原版单位那一席也在其中） |
+| 没有席位（无 run、英雄不是任何席） | 不记 | 原版照常 |
+
+- 键：`input:<名>`、`move:<flag>`、`control:<控件>:<flag>`；原因 `stock:<名或 flag>`。引擎与原版记账只反映原版单位那一席：该席对某键的持有**开始/结束**时才调原版（集合语义，同名重复添加只算一次）。
+- **按名移除**（原版常在别的任务里移除，如波吕斐摩斯死亡时 `CleanupEnemy` 在击杀者上下文里移除抓取封锁，`CombatLogic.lua:3389`）：在全员入口内 → 从所有席移除；否则该席自己持有 → 只移除该席；否则有全员持有 → 移除全员持有；否则从所有持有它的席移除（计 `removeOther`）。没有任何席持有（H2T 安装前或无席位时加的）→ 原样调原版。
+- `RemoveInputBlock({ All = true })`（`Debug.lua`、测试 reset）清掉所有席的命名封锁并调原版。移动/控件封锁是原版每图状态，`SessionMapState` 换新（每次载图）时一并清掉（计 `mapReset`）；命名封锁是引擎状态，跨载图保留（`MapLoad` 在载图前加、载图后移除）。
+- `Game:SeatInputBlock(seat)` = talk + `stock:*`（+ p5use 的 cutscene）：`stop`（全部输入中性：命名封锁、对话）、`move`（移动封锁或 `Move` 控件）、`buttons`（只封了攻击类控件、仍可移动，如死亡抗拒 `CombatControlsDefaults` 不含 `Move`）。`Game:SubmitInput` 按它把输入变中性或去掉对应位（`Part.blockedState`）。**两条通道不再查引擎 `IsInputAllowed`**；只有原版手柄采样器的绑定仍读引擎值（`Game:InputAllowed` = `Game:EngineInputAllowed`）。
+- 原版自己的 `IsInputAllowed` 读者（`WeaponLogic.lua:119` 自动冲刺、使魔跟随、礼物、`PowersLogic.lua:6503` 等）在某席任务里得到该席的答案（`Game:SeatInputAllowed`：该席 `stop` 为假；原版单位那一席再与引擎值相与）；全员入口内与无席位时读引擎。
+- snap2 `hud[席].blk` = 该席全部原因（排序的字符串列表，`talk`、`cutscene`、`stock:<名>`，最多 16 个）；`hud[席].bmv = true` 表示仍可移动（只封了攻击）。访客本地英雄在 `blk` 存在且没有 `bmv` 时停在权威位置（`ownSeat pausedBy=blocked`）；访客 `view-status.txt` 的 `seatHud` 行读回 `blk=`、`bmv=`。
+
+### 12.3 C 类全员入口（由原版脚本生成）
+
+`python tools/research/input_block_entries.py [<Scripts>]` 按规则从原版脚本生成，`--check` 与 `Part.ALL_ENTRIES` 比对，不一致退出 1（`tests/input_block_entries_check.py` 证明：已安装脚本一致；复制的脚本里新加一个会封锁输入的击杀演出报 `MISSING`，去掉一个已列入口的封锁报 `EXTRA`）。
+
+- 规则（combat-risk R7/M5 的出处都是守卫/小首领的世界演出）：`EnemyData_*.lua` 里 `OnDeathFunctionName` 以 `KillPresentation` 结尾的值、`TransitionFunction` 的值、`FunctionName` 以 `StageTransition(EM)` 结尾的值，保留函数体（直接或经另一个保留项）调用了输入封锁原语的。
+- 生成 15 个：`ChronosKillPresentation`、`CrawlerMiniBossKillPresentation`、`ErisKillPresentation`、`GenericBossKillPresentation`、`HecateKillPresentation`、`InfestedCerberusKillPresentation`、`PrometheusKillPresentation`、`ScyllaKillPresentation`、`TyphonHeadKillPresentation`、`ZagreusKillPresentation`、`ChronosPhaseTransition`、`TyphonFakeDeathTransition`、`TyphonHeadStageTransition`、`TyphonHeadStageTransitionEM`、`ZagreusDeathDefiancePresentation`。
+- 流程 4 个（手列，检查存在且封锁输入）：`BossIntro`（守卫开场）、`LastKillPresentation`（遭遇最后一击）、`LeaveRoom`（换房，`MapLoad`）、`LoadMap`。
+- 不列入：`StartRoom` 的入场演出（P3 归原版单位那一席的每房设置，访客席由 H2T 在其旁出生，进房屏障 D036 另管）；对话（talk 路线）；p5use 的交互演出（cutscene）。
+- 只管输入封锁。入口内对英雄的其他原语（无敌、免推、清效果、传送）对每席执行是 M5，不在本项。
+
+被复刻语义的原版函数（`TogglePlayerMove`、`ToggleCombatControl`、`ClearCombatControlBlock`、`AddControlBlock`、`RemoveControlBlock`、`FreezePlayerUnit`、`UnfreezePlayerUnit`）的源码摘要记在 `Fields.RETAIL_BASIS`（§11.13），原版改动时 `seat_fields.py --check` 报漂移。
+
+### 12.4 读回
+
+- 权威 `status.txt`：`seatBlock inAll=… last=… addSeat=… addAll=… remove=… removeOther=… engine=… allEntry=… allThread=… mapReset=…`，`seatBlockHold all|seat<n> <键,…>`；对话行里的 `seatInputBlock 2:stock:ZeusManaPickup neutralInputs=<n>`。
+- 测试包 `seatblock`（`tools/testpkg/seat_block.lua`，`trio seatblock`）：`status`；`<席>|all add|remove <名>`（在该席上下文 / 全员入口内执行原版 `AddInputBlock`+`FreezePlayerUnit`，即原版 `ZeusManaPickup` 的开头与结尾）；`engine add|remove input|move|control <名>`（越过所有钩子直接调引擎原语，用于原生层实测）；`clear [席]`。
+
+### 12.5 离线验收
+
+`tests/seat_block_stock.lua`（已安装原版脚本，原版调度器；引擎是记录命名封锁、`ToggleMove`、`ToggleCombatControl` 的替身）：
+
+| 测试 | 结果 |
+| --- | --- |
+| 钩子单层 | 9 个原语与入口各一层；热更 3 次后同一分发器、单层；`AddInputBlock` 顺序 `talk,seatBlock` |
+| 席 2 被抓（原版 `PolyphemusPickup` 抓英雄分支 + `PolyphemusPlayerGrabApply/ClearPresentation`，在席 2 上下文） | 席 2 `stock:PolyphemusPlayerGrab,stock:PolyphemusPlayerPreGrab`、输入中性；席 1 输入原样到达通道；引擎零调用；席 2 任务里原版 `IsInputAllowed` 为假、席 1 任务里为真；抓取结束、清除演出后席 2 恢复 |
+| 席 1（原版单位那一席）被抓 | 引擎被封、席 2 照常；清除后引擎解除 |
+| 跨席移除 | 席 2 被抓，席 1 上下文里原版 `CleanupEnemy` 按名移除 → 席 2 解除，`removeOther` +1 |
+| 原版 `MatiHypnosisApply/Clear`（席 2 触发器上下文） | 只有席 2，解除对称 |
+| 拾取对（`AddInputBlock`+`FreezePlayerUnit`，席 2） | 原版记账（原版单位那一席的）不变、引擎不变；`Unfreeze` 后恢复；同样在席 1 上则进原版记账与引擎 |
+| 原版 `CheckLastStand`（最终克洛诺斯无限抗拒，席 2） | 抗拒期间席 2 `stock:LastStand`、可移动、攻击位被去掉，席 1 无；结束后解除，引擎不变 |
+| 全员入口：原版 `GenericBossKillPresentation`（在击杀者席 2 的上下文里） | 两席都 `stock:GenericBossKillPresentation`，且都封过 `stock:BossKill` 控件，引擎被封；演出结束两席与引擎都解除 |
+| 全员入口内发起的线程 | 之后加的封锁仍对全员 |
+| 同名的本席与全员持有、`RemoveInputBlock{All}`、换图 | 本席移除不动全员持有；All 清空；新 `SessionMapState` 清掉移动/控件封锁 |
+| snap2 | `blk`/`bmv` 合法、编解码往返；席 2 本地英雄暂停，只封攻击的席不暂停 |
+| 测试包命令 | 各子命令的读回与引擎状态 |
+| 通道 | 引擎有全局封锁时空闲席照常提交；中性/去位规则 |
+
+`tests/dialogue.lua` 的 `hud.blk` 断言随协议改为原因列表。
+
+### 12.6 原生层实测与实机读回（trio，`tools/seatctx/p7-live.ps1`）
+
+`.\tools\h2t.ps1 trio run --owner p7 --expect 15m --cmd "& .\tools\seatctx\p7-live.ps1 -Out <dir>"`。前态：`enter F_Combat01`、`env clear`、`god all lock`、`teleport 2 near seat:1 300`、`seatblock clear`，再给每席找一个空闲时能走动的方向（第 1 轮席 2 被放在墙边）。“移动探针” = `trio input <席> ±1 0 0.6`，按状态读回：访客脚本结束（`ownInput active=false`）且服务器回执追上（`appliedSeq >= sentSeq`）后比较服务器位置，|dx| ≥ 60 为移动。
+
+**原生层结论（引擎全局封锁对两种采样器）**：
+
+| 动作（越过 H2T 钩子直接调引擎） | 原版单位那一席（原版手柄采样器） | 访客席（原生访客采样器） |
+| --- | --- | --- |
+| `AddInputBlock({ Name })`（`engineInputAllowed=false`） | 停（dx=0） | **不停**（dx=305） |
+| `ToggleMove({ Enabled = false })` | 停（dx=0） | **不停**（dx=315） |
+| `ToggleControl({ Names = { "Move" } })` | 不停（dx=297） | 不停（dx=324） |
+
+所以引擎的输入封锁与移动封锁只作用于原版单位那一席；访客席的封锁必须由 H2T 路由执行（`Game:SubmitInput` 按 `SeatInputBlock` 变中性），这正是本项的做法。P7 之前访客席被冻住，完全是因为 H2T 通道自己查了 `IsInputAllowed`（第 3 类）。`ToggleControl` 的 `Move` 名对移动无效：原版 `FreezePlayerUnit` 停移动靠的是同时调用的 `TogglePlayerMove`。攻击类控件的 `ToggleControl` 未实测（读回只有位置），访客席的攻击位同样由 H2T 去掉。
+
+| 测试 | 前态 | 动作 | 后态读回（第 2 轮，视频 `p7-20261202-091013-544849.mp4`） |
+| --- | --- | --- | --- |
+| A2 | 两席空闲 | `seatblock 2 add ZeusManaPickup`（席 2 上下文里原版 `AddInputBlock` + `FreezePlayerUnit`） | `seatInputBlock 2:stock:ZeusManaPickup`、`engineInputAllowed=true`；席 2 探针 dx=0、输入中性 +95；席 1 探针 dx=370；访客 2 `seatHud blk=stock:ZeusManaPickup`、`pausedBy=blocked`，访客 1 `blk=none` |
+| R2 | A2 之后 | `seatblock 2 remove ZeusManaPickup`（原版 `RemoveInputBlock` + `UnfreezePlayerUnit`） | 无持有、引擎放开；席 2 dx=333；访客 2 `blk=none` |
+| A1 | 两席空闲 | `seatblock 1 add ZeusManaPickup` | `engineInputAllowed=false`（引擎随原版单位那一席）；席 1 dx=0、中性 +95；席 2 dx=369；访客 1 暂停、访客 2 不暂停 |
+| R1 | A1 之后 | `seatblock 1 remove ZeusManaPickup` | 引擎放开；席 1 dx=342 |
+| C | 两席空闲 | `seatblock all add BossTest`（全员入口内） | 两席 `stock:BossTest`，两席 dx=0（中性 +186/+185），两访客都暂停；`all remove` 后两席 dx=360/306 |
+
+每项都读回两访客木偶 18、`viewGuard errors` 增量 0、本席误差 0（阈值 96）；不变量 `leak/foreignWrite/openAtRefresh/detectMismatch/caught/error` 全 0；`hooks` 行 `AddInputBlock=talk>seatBlock`、`LeaveRoom=seatContext>seatBlock`、`thread=seatBlock`；真实存档目录一致（`isolation.py compare` exit 0）。
+
+| 轮 | 结果 | 处理 |
+| --- | --- | --- |
+| run1 `p7-20261202-082239` | 席 1、全员入口、引擎随席 1 都对；席 2 全部读回作废 | 席 2 被传送到墙边，探针一直往墙推，空闲时也不动；脚本改为先给每席找能走的方向 |
+| run2 `p7-20261202-091013`（合入 presence 之后的代码，三实例因 STATE_SCHEMA 重启） | **全部通过**（exit 0） | — |

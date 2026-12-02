@@ -141,6 +141,13 @@ function Messages.validResourceName(name)
   return type(name) == "string" and #name >= 1 and #name <= 64 and name:match("^[%w_]+$") ~= nil
 end
 
+-- A seat block reason (Game:SeatInputBlock): talk, cutscene, or stock:<retail
+-- block name or flag>.
+Messages.MAX_BLOCK_REASONS = 16
+function Messages.validBlockReason(reason)
+  return type(reason) == "string" and #reason >= 1 and #reason <= 80 and reason:match("^[%w_]+:?[%w_]*$") ~= nil
+end
+
 function Messages.validEntityKey(key)
   return type(key) == "string" and #key <= 32 and key:match("^%d+:p?%d+$") ~= nil
 end
@@ -194,14 +201,17 @@ Messages.EXIT_OPS = set("start", "confirm", "cancel")
 -- Room-entry barrier (D036): "waiting" until every online view = 2 guest sent
 -- roomReady for this inst (or the timeout), then "running".
 local SYNC_STATES = set("waiting", "running")
-local HUD_FIELDS = set("hp", "mhp", "mp", "mmp", "blk")
+local HUD_FIELDS = set("hp", "mhp", "mp", "mmp", "blk", "bmv")
 -- blk: the authority blocks this seat's input (a dialogue, D056; audit B #5):
 -- the guest's local hero stands still.
 local HUD_NUMBERS = { "hp", "mhp", "mp", "mmp" }
 local SNAP2_FIELDS = set("t", "v", "tick", "time", "room", "ack", "ents", "hud", "names", "part", "parts", "own")
 -- own: the receiving seat's prediction configuration (gameplay/seat_config.lua),
 -- only in the snap2 sent to that seat's connection.
-local OWN_FIELDS = set("s", "v", "cfg")
+local OWN_FIELDS = set("s", "v", "cfg", "wal")
+-- wal: the receiving seat's wallet (gameplay/seat_wallet.lua): v, and r (resource -> amount) when new or due.
+local WAL_FIELDS = set("v", "r")
+Messages.MAX_WALLET = 256
 local CFG_FIELDS = set("w", "tr")
 local TRAIT_FIELDS = set("n", "r", "l")
 Messages.MAX_OWN_TRAITS = 128
@@ -246,7 +256,7 @@ end
 -- Dialogue as state (D056/D063, authority/dialogue.lua): the stock dialogue
 -- line a talker's window shows and the main story vote (D057). Text is a stock
 -- help text key (key) or, for a line without one, the stock raw text (raw).
-local DLG_FIELDS = set("id", "name", "by", "src", "n", "sh", "sp", "key", "raw", "pt", "box", "nar", "wait", "ch", "vote")
+local DLG_FIELDS = set("id", "name", "by", "src", "n", "sh", "sp", "key", "raw", "pt", "box", "nar", "wait", "ch", "vote", "au", "ad")
 local DLG_VOTE_FIELDS = set("left", "votes", "res", "dec")
 local DLG_WAITS = set("advance", "choice", "none")
 Messages.TALK_OPS = set("advance", "vote", "cancel")
@@ -273,6 +283,7 @@ function Messages.validDialogue(d)
   end
   if not optional(d.raw, Messages.validRawText) or not optional(d.nar, function(v) return v == true end)
     or not optional(d.sh, function(v) return v == true end)
+    or not optional(d.au, function(v) return v == true end) or not optional(d.ad, isSeat)
     or not optional(d.wait, function(v) return DLG_WAITS[v] == true end) then return false end
   if d.ch ~= nil and not (denseArray(d.ch, Messages.MAX_TALK_CHOICES, Messages.validResourceName) and #d.ch >= 1) then
     return false
@@ -289,10 +300,8 @@ local function validRoom2(room)
   return type(room) == "table" and onlyKeys(room, ROOM_FIELDS) and Messages.validResourceName(room.name)
     and optional(room.exit, Messages.validExit)
     and optional(room.gat, Messages.validGather)
-    -- D063: one dialogue per seat in a dialogue (its talker in by), in seat order.
-    and optional(room.dlg, function(list)
-      return denseArray(list, VIEW_LIMITS.seats, Messages.validDialogue) and #list >= 1
-    end)
+    -- D075: the one shared dialogue (private dialogues play on their seat's guest).
+    and optional(room.dlg, Messages.validDialogue)
     and isId(room.inst) and type(room.exits) == "boolean" and type(room.combat) == "boolean"
     and optional(room.sync, function(v) return SYNC_STATES[v] == true end)
     and optional(room.wait, function(v) return denseArray(v, VIEW_LIMITS.seats, isSeat) end)
@@ -305,7 +314,10 @@ local function validHud(value)
   for _, key in ipairs(HUD_NUMBERS) do
     if not finiteNumber(value[key]) then return false end
   end
-  return value.blk == nil or value.blk == true
+  -- blk: why the authority blocks the seat (Game:SeatInputBlock reasons:
+  -- talk, cutscene, stock:<retail name or flag>); bmv: it may still move.
+  if value.bmv ~= nil and (value.bmv ~= true or value.blk == nil) then return false end
+  return value.blk == nil or (denseArray(value.blk, Messages.MAX_BLOCK_REASONS, Messages.validBlockReason) and #value.blk >= 1)
 end
 
 local function validTraitEntry(t)
@@ -318,9 +330,21 @@ function Messages.validOwnConfig(cfg)
     and denseArray(cfg.tr, Messages.MAX_OWN_TRAITS, validTraitEntry)
 end
 
+function Messages.validWallet(wal)
+  if type(wal) ~= "table" or not onlyKeys(wal, WAL_FIELDS) or not isId(wal.v) then return false end
+  if wal.r == nil then return true end
+  if type(wal.r) ~= "table" then return false end
+  local n = 0
+  for name, amount in pairs(wal.r) do
+    n = n + 1
+    if n > Messages.MAX_WALLET or not Messages.validResourceName(name) or not finiteNumber(amount) then return false end
+  end
+  return true
+end
+
 function Messages.validOwn(own)
   return type(own) == "table" and onlyKeys(own, OWN_FIELDS) and isSeat(own.s) and isId(own.v)
-    and optional(own.cfg, Messages.validOwnConfig)
+    and optional(own.cfg, Messages.validOwnConfig) and optional(own.wal, Messages.validWallet)
 end
 
 -- ack, hud and names are arrays indexed by seat (length maxPlayers). An empty
@@ -417,6 +441,19 @@ function Messages.validRoomReady(msg)
   return type(msg) == "table" and msg.t == "roomReady" and isId(msg.inst) and onlyKeys(msg, set("t", "inst"))
 end
 
+-- Guest -> authority (D080/D074): the minimal frame of the upstream stream.
+-- A play client sends at least one frame per network step; in a step with no
+-- other frame (no input in the Crossroads local mode, ...) it sends this one.
+-- tick: the newest snap2 tick the connection received (0 before the first).
+-- The authority only counts its arrival (seat presence).
+function Messages.up(tick)
+  return { t = "up", tick = tick }
+end
+
+function Messages.validUp(msg)
+  return type(msg) == "table" and msg.t == "up" and integer(msg.tick, 0, 9007199254740991) and onlyKeys(msg, set("t", "tick"))
+end
+
 -- Guest -> authority (D039): start an exit vote at a door (door optional:
 -- the authority picks the usable door), or confirm/cancel the running one.
 -- The transport supplies the seat.
@@ -440,6 +477,114 @@ function Messages.validTalk(msg)
   return type(msg) == "table" and msg.t == "talk" and Messages.TALK_OPS[msg.op] == true
     and onlyKeys(msg, set("t", "op", "k")) and optional(msg.k, function(k) return integer(k, 1, Messages.MAX_TALK_CHOICES) end)
     and ((msg.op == "vote") == (msg.k ~= nil))
+end
+
+-- D075 local private dialogue (docs/research/dialogue-local.md).
+-- Authority -> the talker's guest: play TextLines `name` with the NPC (object
+-- `npc`, stock name `src`, optional stock NPCVariantData `var`) as the
+-- speaker; `pv` is the authority's version of the seat's personal state.
+function Messages.talkLocal(id, name, npc, src, var, pv)
+  return { t = "talkLocal", id = id, name = name, npc = npc, src = src, var = var, pv = pv }
+end
+
+function Messages.validTalkLocal(msg)
+  return type(msg) == "table" and msg.t == "talkLocal" and onlyKeys(msg, set("t", "id", "name", "npc", "src", "var", "pv"))
+    and isId(msg.id) and Messages.validResourceName(msg.name) and optional(msg.npc, isId)
+    and optional(msg.src, Messages.validResourceName) and optional(msg.var, Messages.validResourceName)
+    and integer(msg.pv, 0, 9007199254740991)
+end
+
+-- Guest -> authority: a line function of call `id` that changes the room,
+-- the hero or the world (gameplay/talk_effects.lua A or exit), named and
+-- found by its occurrence `occ` (1-based) in the stock TextLines table
+-- (deterministic walk, Talk.occurrences). The authority runs it.
+function Messages.talkEffect(id, fn, occ)
+  return { t = "talkEffect", id = id, fn = fn, occ = occ }
+end
+
+function Messages.validTalkEffect(msg)
+  return type(msg) == "table" and msg.t == "talkEffect" and onlyKeys(msg, set("t", "id", "fn", "occ"))
+    and isId(msg.id) and Messages.validResourceName(msg.fn) and integer(msg.occ, 1, 4096)
+end
+
+-- Guest -> authority: call `id` ended on the guest; its records are in the
+-- personal state version `v` (seatCommit), `played` false when the guest
+-- could not play it (why).
+function Messages.talkDone(id, v, played, why)
+  return { t = "talkDone", id = id, v = v, played = played, why = why }
+end
+
+function Messages.validTalkDone(msg)
+  return type(msg) == "table" and msg.t == "talkDone" and onlyKeys(msg, set("t", "id", "v", "played", "why"))
+    and isId(msg.id) and integer(msg.v, 0, 9007199254740991) and isBoolean(msg.played)
+    and optional(msg.why, Messages.validResourceName)
+end
+
+-- A personal state value (perseat gameplay/seat_state.lua ops): plain data,
+-- string or number keys, depth and size bounded.
+local function validSeatValue(value, depth, budget)
+  local t = type(value)
+  if t == "boolean" or t == "string" then return t ~= "string" or #value <= 4096 end
+  if t == "number" then return finiteNumber(value) end
+  if t ~= "table" or depth > 8 then return false end
+  for k, v in pairs(value) do
+    budget.n = budget.n + 1
+    if budget.n > 4096 then return false end
+    local kt = type(k)
+    if not ((kt == "string" and #k <= 128) or (kt == "number" and finiteNumber(k))) then return false end
+    if not validSeatValue(v, depth + 1, budget) then return false end
+  end
+  return true
+end
+
+-- The path's shape only: which root and key belong to the seat is the
+-- authority's partition check (gameplay/seat_state.lua classify).
+local function validSeatOp(op)
+  if type(op) ~= "table" or not onlyKeys(op, set("op", "path", "value")) then return false end
+  if op.op ~= "set" and op.op ~= "del" then return false end
+  local path = op.path
+  if type(path) ~= "table" or #path < 2 or #path > 3 or not Messages.validResourceName(path[1]) then return false end
+  for i = 2, #path do
+    local k = path[i]
+    if not ((type(k) == "string" and #k >= 1 and #k <= 128) or (type(k) == "number" and finiteNumber(k))) then return false end
+  end
+  if op.op == "del" then return op.value == nil end
+  return op.value ~= nil and validSeatValue(op.value, 0, { n = 0 })
+end
+
+-- Guest -> authority: part i of n of the ops that turn the seat's personal
+-- state version `base` into version `v` (SeatState.diff/chunk).
+function Messages.seatDelta(v, base, i, n, ops)
+  return { t = "seatDelta", v = v, base = base, i = i, n = n, ops = ops }
+end
+
+function Messages.validSeatDelta(msg)
+  return type(msg) == "table" and msg.t == "seatDelta" and onlyKeys(msg, set("t", "v", "base", "i", "n", "ops"))
+    and integer(msg.v, 1, 9007199254740991) and integer(msg.base, 0, 9007199254740991) and msg.v == msg.base + 1
+    and integer(msg.n, 1, 256) and integer(msg.i, 1, msg.n) and denseArray(msg.ops, 4096, validSeatOp)
+end
+
+-- Guest -> authority: version `v` complete; its digest (SeatState.commit).
+function Messages.seatCommit(v, base, digest)
+  return { t = "seatCommit", v = v, base = base, digest = digest }
+end
+
+function Messages.validSeatCommit(msg)
+  return type(msg) == "table" and msg.t == "seatCommit" and onlyKeys(msg, set("t", "v", "base", "digest"))
+    and integer(msg.v, 1, 9007199254740991) and integer(msg.base, 0, 9007199254740991) and msg.v == msg.base + 1
+    and type(msg.digest) == "string" and msg.digest:match("^%x+$") ~= nil and #msg.digest <= 64
+end
+
+-- Authority -> guest: the seat's personal state is at version v (applied);
+-- resend: the guest's base was not the authority's version (build again from v).
+function Messages.seatAck(v, resend, why)
+  return { t = "seatAck", v = v, resend = resend or nil, why = why }
+end
+
+function Messages.validSeatAck(msg)
+  return type(msg) == "table" and msg.t == "seatAck" and onlyKeys(msg, set("t", "v", "resend", "why"))
+    and integer(msg.v, 0, 9007199254740991) and optional(msg.resend, function(v) return v == true end)
+    and optional(msg.why, Messages.validResourceName)
 end
 
 return Messages

@@ -1,6 +1,7 @@
 -- The room owns the actor. Only the input connection follows roster changes.
 local Guest = {}
 local Actions = import("protocol/actions.lua")
+local Session = import("protocol/session.lua")
 local Aim = import("hack/aim.lua")
 local Transition = import("hack/guest_transition.lua")
 
@@ -55,7 +56,7 @@ end
 local function sync(state, slot)
   local generation = slot and (slot.connectionGeneration or 1)
   local down = Transition.isDown(state.actor)
-  local eligible = slot and slot.connected and state.actor and not down
+  local eligible = slot and Session.slotOnline(slot) and state.actor and not down
   if state.token and (not eligible or generation ~= state.connectionGeneration) then
     if not call(state.native, state.seatId, "h2t_guest_connection", state.load, state.publication, state.token, false) then
       state.reason = "secondary disconnect pending"
@@ -65,7 +66,7 @@ local function sync(state, slot)
   end
   if not eligible then
     state.reason = down and Transition.deadStatus
-      or (slot and slot.connected and "secondary actor unavailable" or "offline")
+      or (slot and Session.slotOnline(slot) and "secondary actor unavailable" or "offline")
     return false
   end
   if not state.token then
@@ -191,7 +192,7 @@ local function updateSeat(game, native, seat)
   end
   state.offlineBatch = nil
   if not sync(state, slot) then
-    if not slot.connected and not state.token then state.offlineBatch = result.idleBatch end
+    if not Session.slotOnline(slot) and not state.token then state.offlineBatch = result.idleBatch end
     return
   end
   if not state.ready then state.ready = call(native, seat, "h2t_guest_clear", state.publication, state.token) end
@@ -227,9 +228,9 @@ function Guest.submit(game, frame)
   -- press; the native guest sampler itself gets aim 0.
   local sample, angle, aimError = Aim.prepare(frame)
   if not sample then return false, aimError end
-  if (sample.buttons ~= 0 or sample.moveX ~= 0 or sample.moveY ~= 0) and not game:InputAllowed() then
-    return false, "stock input blocked"
-  end
+  -- Blocks are per seat (hack/seat_block.lua): Game:SubmitInput already made a
+  -- blocked seat's sample neutral; the engine's global IsInputAllowed is
+  -- another seat's state and is not read here (combat-risk R2).
   if sample.buttons >= Actions.bit("Attack2") and state.staffStatus ~= "equipped" and not checkStaff(game, state) then
     return false, state.staffStatus
   end

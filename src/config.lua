@@ -14,14 +14,23 @@ return {
   -- D039: seconds an exit vote waits for every seat before it times out
   -- (authority; a reload applies it to votes started afterwards).
   exitVoteSeconds = 30,
+  -- perseat: a pending world purchase (buy start) not confirmed by every online seat is cancelled after this (timeout protection, D079).
+  worldBuySeconds = 60,
+  -- perseat phase 2 item 6: allow the authority's save while seats are online, every player's personal
+  -- state saved by identity in the host world (GameState.H2TPersonal). Off until a live save -> reload check.
+  saveWithSeats = false,
   -- D036: seconds the room-entry barrier waits for every seat's roomReady.
   roomSyncTimeout = 30,
   -- Guest view: seconds a map follow may load before it fails and is retried
   -- (below roomSyncTimeout, so the retry can still make the same room).
   followTimeout = 20,
-  -- Authority: seconds a player connection may stay silent both ways (nothing
-  -- read, nothing owed written) before it is closed as lost.
-  peerSilentSeconds = 15,
+  -- Authority seat presence (D080, protocol/presence.lua): seconds since the
+  -- last frame of a seat's upstream stream (a play client sends one per
+  -- network step) before the seat is suspect (still online, readback only)
+  -- and offline (it leaves votes, gatherings and barriers; its connection is
+  -- closed). Timeout protection only (D079); a closed connection is offline at once.
+  presenceSuspectSeconds = 3,
+  presenceOfflineSeconds = 10,
   devPort = 27779,
   -- Guest diagnostics (view-status.txt: view, own seat, puppet and gate
   -- readbacks, every 0.25 s). Off in the release; the test package plugins
@@ -33,4 +42,13 @@ return {
   seatContext = "on",
   -- Context of Lua tasks with no subject (D049): "lowest-live" or a seat number.
   seatContextRepresentative = "lowest-live",
+  -- D078 (debug switch): the authority shows nothing at run time; true runs the
+  -- stock display of a shared dialogue on the authority window too (its
+  -- dialogue box, screen, line presentation functions). World state is the
+  -- same either way (tests/dialogue_stock.lua runs both).
+  authorityPresentation = false,
+  -- D079: seconds a shared dialogue's auto line waits for its reporting window
+  -- (the initiator, else the representative seat) before the authority moves
+  -- it on (timeout guard, readback auto-timeout). Not a presentation time.
+  talkAutoTimeout = 30,
 }

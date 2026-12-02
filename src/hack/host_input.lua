@@ -4,6 +4,7 @@
 -- operations run from the original game update. Input receipts live in C++.
 local Host = {}
 local Aim = import("hack/aim.lua")
+local Session = import("protocol/session.lua")
 
 local required = {
   "h2t_sampler_install", "h2t_sampler_observe", "h2t_sampler_arm",
@@ -33,7 +34,7 @@ local function syncConnection(game, state, slot)
     state.token, state.lastToken = state.load, state.load
     state.connectionGeneration = 1
   end
-  local eligible = slot.connected and game:HeroStands(state.room, state.hero)
+  local eligible = Session.slotOnline(slot) and game:HeroStands(state.room, state.hero)
   if state.token and (not eligible or generation ~= state.connectionGeneration) then
     local disconnect = state.native.h2t_active_disconnect
     if not disconnect or not disconnect(state.token) then return false end
@@ -42,7 +43,7 @@ local function syncConnection(game, state, slot)
   state.connectionGeneration = generation
   if not state.bound then return true end
   if not eligible then
-    state.phase = slot.connected and "stock unit unavailable" or "offline"
+    state.phase = Session.slotOnline(slot) and "stock unit unavailable" or "offline"
   elseif not state.token then
     -- Native tokens never repeat for this owner, including legacy bindings.
     local token = math.max(generation, (state.lastToken or 0) + 1)
@@ -89,7 +90,7 @@ function Host.update(game, native)
       end
     end
     local slot, room, hero, load = game:PadOwner()
-    if not slot or (not slot.connected and not native.h2t_guest_owner) then return end
+    if not slot or (not Session.slotOnline(slot) and not native.h2t_guest_owner) then return end
     state = { native = native, phase = "waiting for empty pad lane", slot = slot,
       room = room, hero = hero, id = hero.ObjectId, load = load, lastToken = game.hostLastToken }
     game.hostInput = state
@@ -150,9 +151,9 @@ function Host.submit(game, frame)
   -- the sampler itself gets aim 0.
   local sample, angle, aimError = Aim.prepare(frame)
   if not sample then return false, aimError end
-  if (sample.buttons ~= 0 or sample.moveX ~= 0 or sample.moveY ~= 0) and not game:InputAllowed() then
-    return false, "stock input blocked"
-  end
+  -- Blocks are per seat (hack/seat_block.lua): Game:SubmitInput already made a
+  -- blocked seat's sample neutral; the engine's global IsInputAllowed is
+  -- another seat's state and is not read here (combat-risk R2).
   if angle then game:FaceUnit(state.id, angle) end
   if not state.native.h2t_active_submit(state.token, sample.seq, sample.moveX, sample.moveY,
       sample.aimX, sample.aimY, sample.buttons) then

@@ -24,6 +24,9 @@
 #   guests=<map>          both guests on that map: local room, view room, aligned instance
 #   credits=done|rolling|none   EndCreditsExitTimer marked the true ending / EndCredits01 / neither
 #   vote=<phase>          the server's exit vote phase (idle | voting)
+#   presence <seat> <state>[/<reason>]  the server's seat presence (D080): online | suspect | offline,
+#                         optionally with the reason of its last change (joined | heartbeat |
+#                         heartbeat-timeout | closed | offline-msg); status.txt presence seat=<s>
 # Dialogue conditions (D056/D057, docs/dialogue.md):
 #   talk=<state>          server, any seat: idle (nobody talks) | playing | advance (a line waits for its talker)
 #                         | choice (a choice line is open) | decided (a choice has its result)
@@ -32,10 +35,21 @@
 #   talkline <seat> <n>   server: that seat's dialogue shows its line n
 #   talkview <seat> <n>   guest: that window draws a dialogue's line n (talkView shown=true n=<n>)
 #   talkgather <state>    server (D066): none (no gathering) | waiting | talking | far (some seat awaited for that reason)
+#   talklocal <seat> <state>  server (D075): that seat's private dialogue call: open | done | none (no open call)
+#   talklocalview <seat> <state>  guest (D075): that window's private dialogue: playing | sent (ended, reported)
 # Guardian conditions (M0 G8/G9, docs/milestone.md section 7; tools/trio/boss.ps1):
 #   boss <field> <op> <value> [--unit <sel>]   a field of the guardian's unit row (stage, hp, pct,
 #                         dead, phase, invulnerable, spawnedDone ...), else of the room row (completed,
 #                         exitsUnlocked, cleared ...), else of the screen row (runClear)
+
+# D080: the server's presence row of one seat (status.txt presence seat=<s> ...), or $null.
+function Get-TrioPresence($Info, [int]$Seat) {
+    foreach ($line in ((Read-DualText "$(Get-TrioProfile $Info 'server')\status.txt") -split "?
+")) {
+        if ($line -cmatch "\Apresence seat=$Seat ") { return Read-DualFields $line }
+    }
+    return $null
+}
 
 function Read-TrioServerStatus($Info) {
     $text = Read-DualText "$(Get-TrioProfile $Info 'server')\status.txt"
@@ -182,11 +196,40 @@ function Test-TrioCondition($Info, [string]$Kind, $Arg, $Start) {
             $line = $rows.talkLine
             return @((Test-TrioTalkState $rows $state), "seat $seat current=$([bool]$rows.talkCurrent) n=$($line.n) wait=$($line.wait) key=$($line.key) votes=$($line.votes) result=$($line.result) reason=$($line.reason) last=$($rows.talkLastLine.result)")
         }
+        'talklocal' {
+            $seat, $state = $Arg -split ':', 2
+            $rows = @(((Read-DualText "$(Get-TrioProfile $Info 'server')\status.txt") -split "\r?\n") | Where-Object { $_ -cmatch "\AtalkLocal id=\d+ seat=$seat " } | ForEach-Object { Read-DualFields $_ })
+            $last = if ($rows.Count) { $rows[-1] } else { $null }
+            $open = @($rows | Where-Object { $_.state -ceq 'open' }).Count -gt 0
+            $met = switch -CaseSensitive ($state) {
+                'open' { $open }
+                'done' { -not $open -and $last -and $last.state -ceq 'done' }
+                'none' { -not $open }
+            }
+            return @([bool]$met, $(if ($last) { "talkLocal id=$($last.id) name=$($last.name) state=$($last.state) v=$($last.v) effects=$($last.effects)" } else { 'talkLocal none' }))
+        }
+        'talklocalview' {
+            $seat, $state = $Arg -split ':', 2
+            $view = Get-DualViewStatus $Info "guest$seat"
+            $t = $view.talkLocalView
+            $met = switch -CaseSensitive ($state) {
+                'playing' { $t -and $t.playing -ceq 'true' }
+                'sent' { $t -and $t.playing -ceq 'false' -and $t.state -ceq 'sent' }
+            }
+            return @([bool]$met, "talkLocalView playing=$($t.playing) id=$($t.id) name=$($t.name) state=$($t.state) ops=$($t.ops) v=$($t.v)")
+        }
         'talkview' {
             $seat, $n = $Arg -split ':', 2
             $view = Get-DualViewStatus $Info "guest$seat"
             $t = $view.talkView
             return @(([bool]($t -and $t.shown -ceq 'true' -and $t.n -ceq $n)), "talkView shown=$($t.shown) n=$($t.n) key=$($t.key) choices=$($t.choices) votes=$($t.votes)")
+        }
+        'presence' {
+            $seat, $want = $Arg -split ':', 2
+            $state, $reason = $want -split '/', 2
+            $row = Get-TrioPresence $Info ([int]$seat)
+            $met = $row -and $row.state -ceq $state -and (!$reason -or $row.reason -ceq $reason)
+            return @([bool]$met, $(if ($row) { "presence seat=$seat state=$($row.state) reason=$($row.reason) gap=$($row.gap) maxGap=$($row.maxGap) transitions=$($row.transitions) trail=$($row.trail)" } else { "presence seat=$seat none" }))
         }
         'vote' {
             $phase = [string](Read-TrioServerStatus $Info).exitVote.phase
@@ -271,7 +314,7 @@ function Invoke-TrioWait([string[]]$Words) {
         else { $rest += $Words[$i] }
     }
     $usage = 'Use trio wait room=<map> | barrier=<phase> | cleared | reward | menu <seat> | door=unlocked | seat-ready <seat> | idle <seat> | config <seat> [<name>|-<name>] | exit=<go|void|timeout> [--after unixSeconds] ' +
-        '| textline=<name> | upgrade=<name> | map=<name> | guests=<map> | dialogue=idle|playing | talk=idle|playing|advance|choice|decided | talkline=<n> | talkseat <seat> <state> | talkgather none|waiting|talking|far | talkline <seat> <n> | talkview <seat> <n> | credits=done|rolling|none | vote=<phase> | resource <seat> <name> <op> <n> | field <path> <op> <value> ' +
+        '| textline=<name> | upgrade=<name> | map=<name> | guests=<map> | dialogue=idle|playing | talk=idle|playing|advance|choice|decided | talkline=<n> | talkseat <seat> <state> | talkgather none|waiting|talking|far | talkline <seat> <n> | talkview <seat> <n> | talklocal <seat> open|done|none | talklocalview <seat> playing|sent | credits=done|rolling|none | vote=<phase> | presence <seat> online|suspect|offline[/<reason>] | resource <seat> <name> <op> <n> | field <path> <op> <value> ' +
         '| boss <field> <op> <value> [--unit <sel>] [--timeout s].'
     if (!$rest.Count -or $timeout -le 0 -or $timeout -gt 3600) { throw $usage }
     $kind = $null; $arg = $null
@@ -279,7 +322,11 @@ function Invoke-TrioWait([string[]]$Words) {
     if ($rest[0] -cmatch '\A(room|barrier|door|exit|textline|upgrade|map|guests|dialogue|credits|vote|talk|talkline)=([A-Za-z0-9_]+)\z' -and $rest.Count -eq 1) { $kind = $Matches[1]; $arg = $Matches[2] }
     elseif ($rest[0] -ceq 'talkview' -and $rest.Count -eq 3 -and $rest[1] -cmatch '\A[1-4]\z' -and $rest[2] -cmatch '\A\d{1,5}\z') { $kind = 'talkview'; $arg = "$($rest[1]):$($rest[2])" }
     elseif ($rest[0] -ceq 'talkline' -and $rest.Count -eq 3 -and $rest[1] -cmatch '\A[1-4]\z' -and $rest[2] -cmatch '\A\d{1,5}\z') { $kind = 'talkline'; $arg = "$($rest[1]):$($rest[2])" }
+    elseif ($rest[0] -ceq 'presence' -and $rest.Count -eq 3 -and $rest[1] -cmatch '\A[1-4]\z' -and
+        $rest[2] -cmatch '\A(online|suspect|offline)(/(joined|heartbeat|heartbeat-timeout|closed|offline-msg))?\z') { $kind = 'presence'; $arg = "$($rest[1]):$($rest[2])" }
     elseif ($rest[0] -ceq 'talkgather' -and $rest.Count -eq 2 -and $rest[1] -cin 'none', 'waiting', 'talking', 'far') { $kind = 'talkgather'; $arg = $rest[1] }
+    elseif ($rest[0] -ceq 'talklocal' -and $rest.Count -eq 3 -and $rest[1] -cmatch '\A[1-4]\z' -and $rest[2] -cin 'open', 'done', 'none') { $kind = 'talklocal'; $arg = "$($rest[1]):$($rest[2])" }
+    elseif ($rest[0] -ceq 'talklocalview' -and $rest.Count -eq 3 -and $rest[1] -cmatch '\A[1-4]\z' -and $rest[2] -cin 'playing', 'sent') { $kind = 'talklocalview'; $arg = "$($rest[1]):$($rest[2])" }
     elseif ($rest[0] -ceq 'talkseat' -and $rest.Count -eq 3 -and $rest[1] -cmatch '\A[1-4]\z' -and $rest[2] -cin 'idle', 'playing', 'advance', 'choice', 'decided') { $kind = 'talkseat'; $arg = "$($rest[1]):$($rest[2])" }
     elseif ($rest[0] -ceq 'field' -and $rest.Count -eq 4 -and $rest[1] -cmatch '\A(GameState|CurrentRun)[A-Za-z0-9_.\[\]"-]*\z' -and $ops -ccontains $rest[2] -and $rest[3] -cmatch '\A[A-Za-z0-9_.\-]+\z') {
         $kind = 'field'; $arg = @($rest[1], $rest[2], $rest[3])

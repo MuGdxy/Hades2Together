@@ -323,6 +323,15 @@ Fields.RETAIL_BASIS = {
   { "Main.lua", "HasThread", "38f6b585202f8f65", "seat_context onTag (tag is argument 1)" },
   { "Main.lua", "killTaggedThreads", "e3dbab672408b8cf", "seat_context onTag (tag is argument 1)" },
   { "Main.lua", "hurryUpWaitingThreads", "157a02e569ee84b5", "seat_context onTag (tag is argument 1)" },
+  -- P7: the per-seat input blocks keep these functions' keys (flag, control
+  -- name) and run them only for the retail unit's seat (hack/seat_block.lua).
+  { "InteractLogic.lua", "TogglePlayerMove", "47b427f719f69a40", "seat_block SeatMoveBlockCall (move:<flag>)" },
+  { "InteractLogic.lua", "ToggleCombatControl", "10138c97e119e5a9", "seat_block SeatControlBlockCall (control:<name>:<flag>, flag default Generic)" },
+  { "InteractLogic.lua", "ClearCombatControlBlock", "e7e2c47e70230fdf", "seat_block SeatClearControlCall (every control of a flag)" },
+  { "InteractLogic.lua", "AddControlBlock", "e87267ff3f522507", "seat_block SeatOneControlCall" },
+  { "InteractLogic.lua", "RemoveControlBlock", "19e720fe3e390861", "seat_block SeatOneControlCall" },
+  { "UILogic.lua", "FreezePlayerUnit", "7f8e330ec3b0b9cd", "seat_block (made of ToggleCombatControl + TogglePlayerMove; not hooked itself)" },
+  { "UILogic.lua", "UnfreezePlayerUnit", "af8cf6c9a23c6191", "seat_block (ClearCombatControlBlock + TogglePlayerMove; not hooked itself)" },
 }
 
 -- File-level locals: the retail function whose upvalue holds each.
