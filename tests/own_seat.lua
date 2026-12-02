@@ -212,6 +212,29 @@ test("a frame applies the smooth correction to the engine hero over the followin
   eq(count(g.calls, "Teleport"), 4, "four quarter steps")
 end)
 
+test("bossmp M4: the local hero runs at the snapshot's time scale (room.tm), back to 1 without it", function()
+  local own = Own.new({})
+  local g = engine(120, 200)
+  local scales = {}
+  g.SetThingProperty = function(args)
+    eq(args.Property, "ElapsedTimeMultiplier"); eq(args.DestinationId, 40000); eq(args.ValueChangeType, "Absolute")
+    scales[#scales + 1] = args.Value
+  end
+  local slow = snap(40, nil, 120, 200)
+  slow.room.tm = 0.3
+  Own.frame(own, g, 1.0, slow, SEAT, 40000, false, nil, hudWriter(g))
+  local again = snap(41, nil, 120, 200)
+  again.room.tm = 0.3
+  Own.frame(own, g, 1.05, again, SEAT, 40000, false, nil, hudWriter(g))
+  eq(table.concat(scales, ","), "0.3", "applied once while it holds")
+  Own.frame(own, g, 1.1, snap(42, nil, 120, 200), SEAT, 40000, false, nil, hudWriter(g))
+  eq(table.concat(scales, ","), "0.3,1", "back to 1")
+  eq(Own.timeScale({ room = { tm = 1.5 } }), 1, "out of range reads as 1")
+  local lines = {}
+  Own.lines(own, 2, lines)
+  eq(table.concat(lines, " | "):match("ownTimeScale value=1 applied=2") ~= nil, true, "readback")
+end)
+
 test("a frame pauses with an input block on down, puts the hero on the authority and resumes", function()
   local own = Own.new({})
   local g = engine(120, 200)

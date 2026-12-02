@@ -56,6 +56,10 @@ stock.SetInvulnerable = function(args) record("inv:" .. tostring(args.Id)) end
 stock.SetVulnerable = function(args) record("vul:" .. tostring(args.Id)) end
 stock.SetThingProperty = function(args)
   if args.Property == "ImmuneToForce" then record("force:" .. tostring(args.DestinationId) .. "=" .. tostring(args.Value)) end
+  if args.Property == "ElapsedTimeMultiplier" then
+    record(("time:%s=%s"):format(args.DestinationId and tostring(args.DestinationId) or table.concat(args.DestinationNames or { "all" }, "+"),
+      tostring(args.Value)))
+  end
 end
 local function ids(args)
   if args.Ids then
@@ -379,6 +383,27 @@ test("world task tracking: a subject scope inside a world task is not world; its
   eq(seen.child, false, "thread from a subject scope"); eq(seen.worldChild, true, "thread from the world task")
   seatTask(2, function() seen.seat = Ctx.inWorld(s) end)
   eq(seen.seat, false, "seat task")
+end)
+
+test("M4 retail ChronosTimeSlow: the snapshot carries the time scale, the guest seat's unit gets HeroTeam's multiplier", function()
+  reset()
+  local chronos = { ObjectId = 820, Name = "Chronos", AIThreadName = "AI820" }
+  stock.SetElapsedTimeMultiplier, stock.SetAnimationSpeedMultiplier = noop, noop
+  stock.waitUnmodified = stock.wait
+  seatTask(2, stock.ChronosTimeSlow, chronos, { TimeSlowDuration = 1 }, run, {})
+  has(callsMatching("time:"), "time:HeroTeam=0.3", "retail slows HeroTeam")
+  eq(game:SeatTimeScaleView(), 0.3, "snap2 room.tm")
+  clearCalls()
+  game:Step(1 / 30)
+  eq(callsMatching("time:"), "time:1000002=0.3", "the guest seat's unit gets the same multiplier (seat 1 is the retail unit)")
+  game:Step(1 / 30)
+  eq(callsMatching("time:"), "time:1000002=0.3", "applied once")
+  frames(1.2)
+  clearCalls()
+  game:Step(1 / 30)
+  eq(game:SeatTimeScaleView(), nil, "time slow ended: no room.tm")
+  eq(callsMatching("time:"), "time:1000002=1", "and the guest seat's unit back to 1")
+  has(game:SeatWorldLines()[2], "seatTimeScale player=1 sim=1 tm=1 applied=seat2:1", "readback")
 end)
 
 test("hot reload keeps one layer and the world state", function()

@@ -102,7 +102,11 @@ function Game:Step(dt, tick)
   HostInput.checkOwner(self)
   GuestInput.check(self)
   Down.update(self, rom.game)
-  if self.session and Session.isAuthority(self.session) then self:RefreshSeatContext() end
+  if self.session and Session.isAuthority(self.session) then
+    self:RefreshSeatContext()
+    local ok, err = pcall(self.UpdateSeatTimeScale, self)
+    if not ok then rom.log.warning("[H2T-time] " .. tostring(err)) end
+  end
 end
 
 function Game:OnMap(name)

@@ -37,6 +37,17 @@
 --     proximity spawns.) An enemy AI task that chose a target (P5 retask) has
 --     a seat subject and is left as is.
 --
+-- M4  World time scale (Chronos' time slow ChronosTimeSlow, EnemyAILogic.lua:6403;
+--     retail GameplaySetElapsedTimeMultiplier writes SessionState.PlayerGameplaySlows
+--     and sets the engine group HeroTeam, CombatLogic.lua:4657; AddSimSpeedChange,
+--     CombatPresentation.lua:2474, slows the whole simulation). The state is
+--     the retail one (GetPlayerGameplayElapsedTimeMultiplier, the lowest
+--     MapState.SimSpeedChanges fraction): its product goes to snap2 room.tm
+--     while below 1, and the guest's own seat runs its local hero at it
+--     (client/own_seat.lua). The authority gives every other seat's unit the
+--     player multiplier retail gives HeroTeam (Game:UpdateSeatTimeScale): a
+--     world rule reaches every seat whatever group the native guest unit is in.
+--
 -- A seat's own copy (the fan-out of a primitive, a per-seat mover) never
 -- fans out or widens again.
 
@@ -327,6 +338,57 @@ function Game:SeatWorldHooks()
   return specs
 end
 
+-- The retail world time scale now: the player multiplier and the simulation speed.
+function Game:SeatTimeScale()
+  local g = rom.game
+  local player = 1
+  if type(g.GetPlayerGameplayElapsedTimeMultiplier) == "function" and type(g.SessionState) == "table"
+    and type(g.SessionState.PlayerGameplaySlows) == "table" then
+    local ok, v = pcall(g.GetPlayerGameplayElapsedTimeMultiplier)
+    if ok and type(v) == "number" and v == v then player = v end
+  end
+  local sim = 1
+  local changes = type(g.MapState) == "table" and g.MapState.SimSpeedChanges
+  if type(changes) == "table" then
+    for _, change in pairs(changes) do
+      local f = type(change) == "table" and tonumber(change.Fraction) or nil
+      if f and f < sim then sim = f end
+    end
+  end
+  return math.max(0, player), math.max(0, sim)
+end
+
+-- snap2 room.tm: the seats' units' time scale while below 1, else nil.
+function Game:SeatTimeScaleView()
+  local player, sim = self:SeatTimeScale()
+  local tm = math.floor(player * sim * 1000 + 0.5) / 1000
+  if tm < 1 then return tm end
+end
+
+-- Every other seat's unit at the player multiplier retail gives HeroTeam
+-- (authority step; applied when it changes, or for a unit not yet at it).
+function Game:UpdateSeatTimeScale()
+  local s = self.seatContext
+  if not self.session or not Session.isAuthority(self.session) or not SeatContext.active(s) then return end
+  local st = self:SeatWorldState()
+  local player = self:SeatTimeScale()
+  st.timeApplied = st.timeApplied or {}
+  st.timePlayer = player
+  local g = rom.game
+  for seat, hero in pairs(s.seats or {}) do
+    local id = hero.ObjectId
+    if seat ~= s.stockSeat and id ~= nil and (st.timeApplied[id] or 1) ~= player and type(g.SetThingProperty) == "function" then
+      local ok = pcall(g.SetThingProperty, { Property = "ElapsedTimeMultiplier", Value = player, ValueChangeType = "Absolute",
+        DataValue = false, DestinationId = id })
+      if ok then
+        st.timeApplied[id] = player
+        bump(st, "timeApply")
+        st.timeLast = ("seat%d:%s"):format(seat, tostring(player))
+      end
+    end
+  end
+end
+
 function Game:SeatWorldLines()
   local st = self:SeatWorldState()
   local keys = {}
@@ -334,8 +396,11 @@ function Game:SeatWorldLines()
   table.sort(keys)
   local counts = {}
   for _, key in ipairs(keys) do counts[#counts + 1] = key .. "=" .. st.n[key] end
+  local player, sim = self:SeatTimeScale()
   return { ("seatWorld last=%s %s"):format(st.last and st.last:gsub("%s", "_") or "none",
-    #counts > 0 and table.concat(counts, " ") or "none") }
+    #counts > 0 and table.concat(counts, " ") or "none"),
+    ("seatTimeScale player=%s sim=%s tm=%s applied=%s"):format(tostring(player), tostring(sim),
+      tostring(self:SeatTimeScaleView() or 1), tostring(st.timeLast or "none")) }
 end
 
 return Part
