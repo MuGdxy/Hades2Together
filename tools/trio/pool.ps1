@@ -51,7 +51,8 @@ $script:TrioPoolFloors = @{
 # of the GPU memory and commit goes. Rendering only: the game logic and its
 # coordinates do not depend on the window resolution. One setting for every set
 # of the pool: <pool base>\render.json { server, guest } = "<w>x<h>" | "native".
-$script:TrioRenderDefault = [ordered]@{ server = 'native'; guest = 'native' }
+# Chosen 2026-12-02 (multitrio stage 2): p7-live reads back the same at native and 960x540.
+$script:TrioRenderDefault = [ordered]@{ server = '960x540'; guest = '960x540' }
 
 function Get-TrioRender {
     $render = [ordered]@{}

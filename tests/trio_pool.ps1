@@ -84,7 +84,7 @@ try {
     Check (!$g.allowed -and $g.reasons.Count -eq 1 -and $g.reasons[0] -cmatch '\Agpu: predicted 30000MB of capacity 30000MB = 100\.0% > 60%') "refusal names the resource and the numbers ($($g.reasons))"
     Check ($g.cost.source -cmatch 'running gpuMB' -and $g.cost.gpuMB -eq 15000 -and $g.cost.commitMB -eq 22000) "a running set above the floor sets the cost ($($g.cost.source))"
     $none = [pscustomobject]@{ sets = [pscustomobject]@{} }
-    Check ((Get-TrioPoolSetCost $none).source -ceq 'floor native/native' -and (Get-TrioPoolSetCost $none).commitMB -eq 21200) 'no running set: the floor (commit 21.2 GB)'
+    Check ((Get-TrioPoolSetCost $none).source -ceq 'floor 960x540/960x540' -and (Get-TrioPoolSetCost $none).commitMB -eq 11300) 'no running set: the floor of the render setting (commit 11.3 GB at 960x540)'
     $sample.gpuUsedMB = 15000; $sample.gpuTotalMB = 64000  # no foreign use on a larger card: 30000 of 64000 = 47 %
     Check ((Test-TrioPoolGuard $sample 1).allowed) 'with less foreign GPU use one more set is allowed'
     Check (!(Test-TrioPoolGuard $sample 2).allowed) 'two more sets are not'
@@ -96,7 +96,9 @@ try {
     Check ((Get-TrioPoolPort 1) -eq 27780 -and (Get-TrioPoolPort 2) -eq 27790 -and (Get-TrioPoolStore 2) -ceq "$base-2" -and (Get-TrioPoolIndex "$base-2\") -eq 2 -and !(Get-TrioPoolIndex "$tmp\other")) 'set ports and stores'
 
     # ---- render settings (pool-wide render.json) and the floor per setting ----
-    Check ((Get-TrioRenderKey) -ceq 'native/native' -and !(Get-TrioRenderOptions 'server').Count) 'default render: native, no launch options'
+    Check ((Get-TrioRenderKey) -ceq '960x540/960x540') 'default render: 960x540'
+    '{"server":"native","guest":"native"}' | Set-Content "$base\render.json"
+    Check ((Get-TrioRenderKey) -ceq 'native/native' -and !(Get-TrioRenderOptions 'server').Count) 'render native: no launch options'
     '{"server":"960x540","guest":"960x540"}' | Set-Content "$base\render.json"
     Check (((Get-TrioRenderOptions 'guest2') -join ' ') -ceq '/X=960 /Y=540 /WindowX=960 /WindowY=540' -and (Get-TrioRenderKey) -ceq '960x540/960x540') "render 960x540: /X /Y /WindowX /WindowY ($((Get-TrioRenderOptions 'guest2') -join ' '))"
     $c540 = Get-TrioPoolSetCost $none
