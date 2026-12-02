@@ -105,12 +105,24 @@ end
 
 function Trace.install(T)
   local g = T.g
-  T.saved = { GameState = g.GameState, CurrentRun = g.CurrentRun, next = rawget(g, "next"), wait = rawget(g, "wait") }
-  -- D078: the seconds an action waits (presentation time an authority no-op must keep).
-  local wait = g.wait
+  T.saved = { GameState = g.GameState, CurrentRun = g.CurrentRun, next = rawget(g, "next"), wait = rawget(g, "wait"),
+    waitUntil = rawget(g, "waitUntil") }
+  -- D078/D079: fixedWait = the seconds retail's own wait(n) holds (a game rule
+  -- the authority keeps); eventWait = the events retail waits on (waitUntil):
+  -- without the presentation the authority waits for a client notice instead.
+  local wait, waitUntil = g.wait, g.waitUntil
   rawset(g, "wait", function(seconds, ...)
-    if T.current and type(seconds) == "number" then T.current.waited = (T.current.waited or 0) + seconds end
+    local a = T.current
+    if a then
+      if type(seconds) == "number" then a.fixedWait = (a.fixedWait or 0) + seconds
+      else a.eventWaits = a.eventWaits or {}; a.eventWaits[#a.eventWaits + 1] = "wait(" .. tostring(seconds) .. ")" end
+    end
     if wait then return wait(seconds, ...) end
+  end)
+  rawset(g, "waitUntil", function(event, ...)
+    local a = T.current
+    if a then a.eventWaits = a.eventWaits or {}; a.eventWaits[#a.eventWaits + 1] = tostring(event) end
+    if waitUntil then return waitUntil(event, ...) end
   end)
   g.GameState = proxyOf(T, g.GameState, { root = "GameState", depth = 0, kind = "state" })
   g.CurrentRun = proxyOf(T, g.CurrentRun, { root = "CurrentRun", depth = 0, kind = "state" })
@@ -131,6 +143,7 @@ function Trace.uninstall(T)
   g.GameState, g.CurrentRun = T.saved.GameState, T.saved.CurrentRun
   rawset(g, "next", T.saved.next)
   rawset(g, "wait", T.saved.wait)
+  rawset(g, "waitUntil", T.saved.waitUntil)
   T.installed = false
 end
 
@@ -257,11 +270,12 @@ function Trace.document(T, source, extra)
     local reads, writes = items(a.reads), items(a.writes)
     local class, serial = classOf(writes, reads)
     -- D078: an action whose write set holds no state or effect key only presents
-    -- (an authority may replace it by a no-op of the same duration, `waited`).
+    -- (an authority keeps its fixedWait and waits for a client notice for its eventWait, D079).
     local presentationOnly = #writes == 0 and not a.error
     doc.actions[#doc.actions + 1] = { name = info.name, label = info.label, desc = info.desc, area = info.area,
       segment = info.map, map = info.map, where = info.where, class = class, serial = serial, why = serial,
-      reads = reads, writes = writes, error = a.error, presentationOnly = presentationOnly, waited = a.waited or 0 }
+      reads = reads, writes = writes, error = a.error, presentationOnly = presentationOnly, fixedWait = a.fixedWait or 0,
+      eventWait = a.eventWaits or {} }
   end
   doc.fences = Trace.fences(T)
   return doc

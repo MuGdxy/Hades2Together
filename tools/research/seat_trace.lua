@@ -105,8 +105,8 @@ for i, a in ipairs(doc.actions) do
   local expect = cases[i].expect
   local w = {}
   for _, x in ipairs(a.writes) do w[#w + 1] = x.table .. "." .. x.key .. "(" .. tostring(x.part) .. (x.merge and ("/" .. x.merge) or "") .. ")" end
-  print(("%-22s class=%d presentationOnly=%s waited=%s writes=%s"):format(a.name, a.class, tostring(a.presentationOnly),
-    tostring(a.waited), table.concat(w, " ")))
+  print(("%-22s class=%d presentationOnly=%s fixedWait=%s eventWait=%s writes=%s"):format(a.name, a.class,
+    tostring(a.presentationOnly), tostring(a.fixedWait), #a.eventWait > 0 and table.concat(a.eventWait, ",") or "none", table.concat(w, " ")))
   if check and expect and a.class ~= expect then failures = failures + 1; print("  expected class " .. expect) end
   if check and (cases[i].presentation == true) ~= (a.presentationOnly == true) then
     failures = failures + 1; print("  expected presentationOnly=" .. tostring(cases[i].presentation == true))
