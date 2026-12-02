@@ -215,7 +215,11 @@ function TalkLocal.frame(st, g, send, Gate, gate, puppets)
   bump(st, "started")
   g.thread(function()
     if gate and Gate then Gate.allowTalk(gate, coroutine.running()) end
-    local ok, err = pcall(g.PlayTextLines, source, lines, {})
+    -- The set's eligibility was the authority's (the stock UseNPC in the seat's
+    -- context, on the seat's state); this window's GameState is not that state
+    -- until hub's mirror gives it (D074), so the stock re-check at the start
+    -- (NarrativeLogic.lua:197) is skipped by the stock flag for it.
+    local ok, err = pcall(g.PlayTextLines, source, lines, { IgnoreRequirements = true })
     call.played, call.why = ok, (not ok) and (tostring(err):gsub("[^%w_]", "_"):sub(1, 60)) or nil
     call.state = "ended"
   end)

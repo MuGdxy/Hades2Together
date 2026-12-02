@@ -287,6 +287,9 @@ test("D075 guest: the retail narrative plays the private dialogue on a guest beh
   local out = {}
   local function send(msg) out[#out + 1] = msg; return true end
   local puppets = { byKey = { k = { authorityId = 500, id = 6100 } } }
+  -- The set's requirement holds on the authority (it chose the line), not in this window's own state (live run 20).
+  gs.EnemyData.NPC_Test_01.InteractTextLineSets.TestDrop01.GameStateRequirements =
+    { { PathTrue = { "GameState", "TextLinesRecord", "OnlyOnTheAuthority" } } }
   TalkLocal.receive(st, Messages.talkLocal(11, "TestDrop01", 500, "NPC_Test_01", nil, 0))
   TalkLocal.frame(st, gs, send, Gate, gate, puppets)
   eq(gate.talkAllowed and gate.talkAllowed.PlayTextLines, 1, "the gate let the dialogue task through")
