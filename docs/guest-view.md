@@ -254,3 +254,14 @@ D040 复审修复 R2：就绪标记按房间实例记录。`Gate.follow` 每次�
 ## 验收读回（D038）
 
 `view check <trace> [view-status.txt]` 用状态文件里的渲染时刻，把每个木偶的引擎读回（`GetLocation`、`GetAngle`、`IdExists`）与轨迹在同一时刻的插值比较，并核对片段与状态（D041：木偶的 `act` 等于轨迹在该帧的 `act`；`src=derived` 时木偶片段等于推导片段，且 `field` 非空，即片段来自该单位的原版数据；他席英雄 `cause=act` 时片段等于 `PlayerWeapons.sjson` 里该武器该阶段的字段，`--content` 可指定 Content 目录；`src=event-fallback` 时片段必须出现在该实体的 anim 事件中）、对象状态（门 locked/unlocked、奖励 present、可破坏物 intact/broken）和在场弹体集合（当前帧的弹体实体，加上从未进入快照、尚未 `pend` 的事件弹体；本席弹体除外）。输出带 `present`（推导占比）和 `sources`（此刻各来源的木偶数）。“丢掉全部 ev2 后推导结果不变”在离线测试 `tests/present.lua` 里证明。位置误差 > 1 或角度误差 > 1° 即失败。本席断言（状态有 `ownSeat` 行时）：稳态（`steady=true`）下 `errNow` ≤ 阈值，HUD 的 hp/mhp 本地值等于权威值（权威 `mmp` 非 0 时 mp/mmp 也要相等）。截图只作附件。
+
+## 文案与语言（D065）
+
+H2T 自己的上屏文字（出门投票提示与按钮、倒计时、结果、“（你）”、席位标签、对话投票行与集合提示等）都在 `src/ui/strings.lua`，每种语言一张表（至少 `zh-CN` 与 `en`，键与占位符一致，`tests/lang.lua` 检查）。`src/ui/text.lua`：
+
+- `Text.get(key, ...)`：按本窗口原版 `GetLanguage({})` 取模板并 `string.format`；没有该语言的表或缺键时回退 `en`，再缺显示键名并计数。
+- `Text.stock(key)`：原版文本键（奖励、祝福、对白行）用原版 `GetDisplayName` 取本窗口语言的字串。
+- `Text.line()`：读回行 `uiText lang=<id> missing=<n> keys=...`（访客 `view-status.txt`、服务器 `status.txt` 的出门提示行之后）。
+
+访客与服务器窗口用同一张表，窗口语言不同时同一投票各显示各的语言。原版文本框（`CreateTextBox`）的中文由原版 zh-CN 字体显示；ImGui 窗口由 Hell2Modding 加载的系统字体（`%SYSTEMROOT%\Fonts\msyh.ttc`，微软雅黑）显示中文。名牌显示的是玩家名，不是文案。
+

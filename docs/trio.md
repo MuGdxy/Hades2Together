@@ -91,7 +91,7 @@
 
 操作：`prepare [Setup.exe]`、`start`/`recover`、`stop`、`tile`、`reload --owner <task> --expect <时长>`、`release --owner <task>`、`lock extend --owner <task> --by <时长>`、`reset [safe|<checkpoint>]`、`reset new <map> [--preset <名>] [--set <path=value>]...`、`checkpoint save|forget|delete <name>`、`checkpoint list`、`state get|set|apply|dump ...`（milestone 前态原语，见 `docs/milestone.md`）、`boss status|hp|phase|kill|spawns ...`、`screen status|close runclear`（守卫阶段走原版 `Damage`、结算画面，见 `docs/milestone.md` §7）、`enter <map> [timeout]`、`input <1|2> <x> <y> [seconds] [Attack1|Attack2] [aim <deg>]`（写对应访客的 `own-input.txt`，走它的本席路径）、`god <1|2|all> on|off|lock`、`hurt <1|2> <n> [<1|2> <n> ...]`（同一服务器步内依次原版 `Damage`，回读每次的 `frame=` 无敌帧与各席 `recent=` 无敌帧累计，P4）、`strike <1|2> <n> [special]`（该席英雄对最近的必杀敌人一次原版 `Damage`，回读伤害与该席单位施加的效果、弹体）、`loot <LootName>|none`（下一次 `enter`/`door` 的房间奖励为该神祇的祝福，D035 前态）、`met <LootName>`（前态“本局已见过这位神”：写入原版拾取留下的 `UseRecord` 与该神全部 `PlayOnce` 拾取对话的 `TextLinesRecord`；原版闲聊要求本局 `UseRecord` 为空，所以拾取不再播对话；回读原版判定仍可播的对话数 `eligible`）、`godkeep on|off`（前态保护：`reset` 不撤 god，检查点恢复期间房间里的敌人照常行动时席位仍锁血）、`seatctx on|off|status|clear|integrity [seat]|fields [seat] [key ...]`（D047，`docs/seat-context.md`；`fields` 读回每席的世界表英雄字段，P4 §11）、`latency <1|2|all> <rttMs> [jitterMs]`（每个访客一个中转，可分别设置）、`ready <1|2> normal|drop|delay <s>`、`net <1|2> [drop|pause <s>]`（见下“网络健壮性”）、`mouse [passthrough on|off]`、`bots start|status|stop ...`、`record start <label>|stop`。
 
-- 前态与读回：`env clear`（原版逐波 kill-all 到遭遇完成）、`env kill-all`、`reward list|take|choose <席> [...]`、`door <map>`（门后房间，D039 准备）、`exit <1|2> start|confirm|cancel`（经该席访客）、`moves <1|2|all> [n]`（两席同一移动脚本，测延迟）、`config [set <exitVoteSeconds|roomSyncTimeout> <秒> --owner <task> --expect <时长>]`（写配置后 reload，status/网页显示生效值；服务器包默认 `exitVoteSeconds = 1`）、`wait ...`（见下）。
+- 前态与读回：`env clear`（原版逐波 kill-all 到遭遇完成）、`env kill-all`、`reward list|take|choose <席> [...]`、`door <map>`（门后房间，D039 准备）、`exit <1|2> start|confirm|cancel`（经该席访客）、`moves <1|2|all> [n]`（两席同一移动脚本，测延迟）、`config [set <exitVoteSeconds|roomSyncTimeout> <秒> --owner <task> --expect <时长>]`、`config language <lang> [server|guest1|guest2|all]`（见“界面语言”）、`lang [show|lines ...]`（写配置后 reload，status/网页显示生效值；服务器包默认 `exitVoteSeconds = 1`）、`wait ...`（见下）。
 - `reset` 与冷启动等价：GameState/CurrentRun 置空的同时把 hub 会话全局恢复为 `/DirectLoad` 冷启动值（`CurrentHubRoom`、`PreviousDeathAreaRoom` 为 nil，`BlockGameplayTimer` false），所以从 run 结束后的 Hub 也能 reset。
 - `enter` 等两名访客都在席后让服务器进房；返回服务器 `roomSync`（D036 屏障：两席各自 `ready=<seat>@<t>`）和每个访客自动跟随的结果。
 - `bots`（`docs/bots.md`）：两席都写各自访客的 `own-input.txt`，两席都做本地出招配对（`aim.seats.<s>.local`）。
@@ -100,6 +100,18 @@
 ### 放置英雄（测试包，各任务共用）
 
 - `teleport <1|2> <x>,<y>` / `teleport <1|2> near <对象名|id|seat:n> [距离]`（测试包 `test/teleport.lua`，testing.md 第 8 条：不测走动时用它放置英雄，各任务共用）：服务器上用原版 `Teleport` 把该席英雄放到世界坐标，或放在某对象旁（`DestinationId`、`OffsetX = -距离`，默认 100；对象 = 房间里的 NPC/单位、障碍物、出口门、奖励物件，或另一席的英雄）。读回服务器的新位置、到目标的距离与 `SeatInUseReach`（有则读），再轮询该席访客直到本席英雄的本地位置与权威位置都到了新点（`ownSeat local/authority`，5 s），回报 `snap` 计数前后：本席预测把传送当一次普通的权威纠正。
+
+## 界面语言（D065）
+
+语言是每个窗口的**资产**选择，不是世界状态：每个实例按自己的语言加载原版文本资产（`Content/Game/Text/<lang>/`，`Languages.sjson` 列出 15 种，含 `zh-CN`），三个实例可以各不相同。
+
+- **原版出处**：语言由引擎的本地化模块决定（`Hades2.exe` 选项集 `l|lang=`，说明 “Set the game's language”；启动时 `Localization.cpp:270` 记 `SetLang = <id>`，字体随语言加载，`Fonts.cpp` 记 “Font memory usage for lang <id>”）。正常安装下玩家在设置菜单（`GUI/LanguageScreen.sjson`）选的语言存进引擎设置字段 `Language`（`Hades2.exe` 里与鼠标、镜头等设置字段同表；由字符串推断，未读真实档案验证），档案在真实的 `Saved Games\Hades II`（`ProfileManager.cpp` “Loading default profile …\Saved Games\Hades II Profile1”）。脚本侧只读写：`GetLanguage({})`（`LocalizationLogic.lua:9`）、`SetLanguage(<id>)`（`Debug.lua:79` 的调试键 TestAllLanguages 逐个切换）。
+- **trio 的做法**：实例用 `/AllowSaveLoad=false` 启动，不读档案设置，而且档案路径就是用户真实的 Saved Games（D040 不能动）。所以每个实例的语言记在包内 `<package>\<实例>\language.txt`，`trio start`/`recover` 把它作为原版启动选项 `/lang=<id>` 传给该实例（`tools/dual/dual.ps1` `Start-DualInstance`）；没有该文件的实例写入默认 `zh-CN`。
+- `trio config language <lang> [server|guest1|guest2|all]`（默认 `all`）：`lang` 必须是原版 `Languages.sjson` 里的 id。写 `language.txt`；正在运行的实例经测试探针调用原版 `SetLanguage` 立即切换（`tools/dual/lang.lua`，`lang-set.txt` → `lang-status.txt`），10 秒内读回不是新语言就重启该实例（按新的 `/lang=`）。返回每个实例的 `method`（`live`、`restart`、`next-start`）和读回。
+- 读回：`trio status` 的 `instances.<名>.language` 与 `trio lang`：`configured`（language.txt）、`current`（该窗口原版 `GetLanguage`）、`engine`（本进程游戏日志最后一条 `SetLang =`）、`glyphErrors`（日志里 `missing font`/`out of SpriteFont` 行数，缺字时出现）、`uiText`（H2T 文案表：`lang=… missing=<缺键数>`）。
+- `trio lang show <实例|all> <文本键> ...`：在该窗口用原版 `GetDisplayName` 解析原版文本键，返回 `key/lang/text`；`trio lang lines <实例|all> <TextLines名>`：同样解析一组原版对白的每一行（行键 = `Cue` 去掉 `/VO/`，即原版文本 id，如 `Zeus_0097`）。用于读回“访客按本窗口语言显示的字串”。
+
+协议只传键（`docs/view-protocol.md` “文本与语言”）；H2T 自己的上屏文案在 `src/ui/strings.lua`（见 `docs/guest-view.md` “文案与语言”）。离线测试 `tests/trio_lang.ps1`、`tests/lang.lua`；实机 `tools/trio/live-lang.ps1`。
 
 ## 控制页（D052）
 

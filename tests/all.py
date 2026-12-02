@@ -107,6 +107,7 @@ MANIFEST: list[Test] = [
     lua("room_sync"),
     lua("netfix"),
     lua("exit_vote"),
+    lua("lang"),
     Test("lua/trace_info", "offline", [[LUA, "tests/trace_info.lua", "{tmp}"]]),
     lua("dual_god"),
     lua("dual_hits"),
@@ -122,6 +123,12 @@ MANIFEST: list[Test] = [
         "powershell/trio_milestone",
         "offline",
         [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/trio_milestone.ps1"]],
+        needs=("windows",),
+    ),
+    Test(
+        "powershell/trio_lang",
+        "offline",
+        [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/trio_lang.ps1"]],
         needs=("windows",),
     ),
     Test(
