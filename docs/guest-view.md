@@ -2,7 +2,7 @@
 
 访客窗口只呈现权威世界：本地原版房间被“默认拒绝”门禁挡住，权威的 snap2/ev2（`docs/research/guest-render.md` §9）由木偶呈现。本席角色就是本地原版英雄（不冻结、无敌），由它做本席预测（见“本席预测”）。
 
-启用：play 客户端的 `config.guestView = true`（`config.lua` 默认没有此项，即关闭；`tools/dual/prepare.ps1 -GuestView` 在访客副本中设置）。
+每个 play 客户端都是访客视图（R1；D060-1 删除了非视图 play 与 `config.guestView` 开关）。
 
 ## 模块
 
@@ -12,7 +12,8 @@
 | `src/hack/puppet.lua` | 木偶。unit=`SpawnUnit` 不 `SetupUnit`，仅当 `EnemyData`/`UnitSetData` 有此名；hero=`BlankObstacle`+`Melinoe_Mesh`；obj=本地 id 存在且 `GetName` 读回同名的地图对象才接管（`UseableOff`，移出 `ActiveObstacles`/`RoomRequiredObjects`/`LootObjects`），否则 `ObstacleData`/`LootData`/`ConsumableData` 有此名时 `SpawnObstacle(n)`，没有就用 `BlankObstacle`；proj=`BlankObstacle` 播放弹体图形，只做显示（D041 起按 snap2 弹体实体建、按快照插值放置、离开快照即销毁；只有事件知道的弹体按事件兜底）。全部隔离：无单位碰撞、`StopsProjectiles=false`、移出 EnemyTeam/HeroTeam、`UseableOff`、`SetInvulnerable`。 |
 | `src/client/view.lua` | snap2/ev2 校验、缓冲、按 `time` 插值（渲染时刻落后最新快照 2 个周期）、事件按 tick 播放、本席对齐与偏差记录、`view-status.txt`。 |
 | `src/client/connection.lua` | 有 view 时 hello 带 `view = 2`，`accept` 把 snap2/ev2 交给 view。 |
-| `src/reload.lua` | 接线：首装时经 `rom.on_import.post` 在每个脚本导入后安装门禁（StartRoom 一定义就被替换）；热更新时旧模块 `uninstall`、新模块 `install` 到同一状态（计数保留）；每帧 `View.update`，每 0.25 s 写状态；视图启用时不画名牌副本。 |
+| `src/reload.lua` | 接线：首装时经 `rom.on_import.post` 在每个脚本导入后安装门禁（StartRoom 一定义就被替换）；热更新时旧模块 `uninstall`、新模块 `install` 到同一状态（计数保留）；每帧调用访客帧管线。 |
+| `src/client/guest.lua` | 访客帧管线（可热更新）：20 Hz 网络步、跟随看门狗、`View.update` 与跟随、本席（本地手柄、对账、HUD）、`config.diagnostics` 时每 0.25 s 写 view-status.txt；新加载后先迁移各活状态（`src/migrate.lua`）。 |
 
 ### 门禁安装时机
 
@@ -20,15 +21,50 @@
 
 ### StartRoom 保留/拒绝
 
-逐段理由见 `Gate.START_ROOM`（行号对应 `Content/Scripts/RoomLogic.lua` 1067–1342）。保留：CameraWalls、StartRoom 输入块、`SetupHeroObject`、`SwitchActiveUnit`、`DisableRoomTraps`、`LoadSpawnPackages`、FadeOut/FadeIn、`SetupRoomArt`、镜头（clamp、LockCamera 英雄、HeroStartPoint、缩放）、`UpdateWeaponMana`/`RefillMana`、`ToggleCombatControl`/`ShowCombatUI`/`CheckDashOverride`。另加：英雄 `SetPlayerInvulnerable("H2TGuest")`、`SessionState.BlockSpawns/BlockHeroDeath=true`、清空 `DeferredUnitInitialization`。其余（统计、计时、RNG、RoomEvents、遭遇、出口、奖励、PostCombatEvents）全部拒绝。
+`Gate.startRoom` 只运行原版 StartRoom（`Content/Scripts/RoomLogic.lua` 1067–1342）中下表保留的段。保留：CameraWalls、StartRoom 输入块、`SetupHeroObject`、`SwitchActiveUnit`、`DisableRoomTraps`、`LoadSpawnPackages`、FadeOut/FadeIn、`SetupRoomArt`、镜头（clamp、LockCamera 英雄、HeroStartPoint、缩放）、`UpdateWeaponMana`/`RefillMana`、`ToggleCombatControl`/`ShowCombatUI`/`CheckDashOverride`。另加：英雄 `SetPlayerInvulnerable("H2TGuest")`、`SessionState.BlockSpawns/BlockHeroDeath=true`、清空 `DeferredUnitInitialization`。其余（统计、计时、RNG、RoomEvents、遭遇、出口、奖励、PostCombatEvents）全部拒绝。
 
-### 地图加载路径保留/拒绝（`Gate.LOAD_PATH`，RoomLogic.lua OnAnyLoad 174–257）
+| RoomLogic.lua 行 | 内容 | 处理 | 理由 |
+| --- | --- | --- | --- |
+| 1069-1078 | EncounterSpecificDataOverwrites, RunOverrides | 拒绝 | encounter and run data belong to the authority |
+| 1080-1087 | RunDepthCache, BiomesReached, GameState.BiomeVisits/RoomsEntered | 拒绝 | persistent statistics (GameState) and run bookkeeping |
+| 1089-1094 | dead-hero assert, RichPresence | 拒绝 | Steam presence is not part of the presentation |
+| 1096-1106 | run timer blocks, ForceNextRoom/ForceNextEncounter | 拒绝 | run timer and room choice are authority state |
+| 1110-1112 | CreateCameraWalls | 保留 | camera |
+| 1114 | AddInputBlock StartRoom (removed below) | 保留 | input: hold controls while the hero is being set up |
+| 1115-1120 | SetupHeroObject, ValidateMaxHealth/Mana on the first room | 保留 | local hero host (weapons, HeroTeam, light); the only stock unit setup a guest runs |
+| 1122-1125 | UpdateWeaponHistory | 拒绝 | run history |
+| 1127 | SwitchActiveUnit(hero) | 保留 | input goes to the local hero |
+| 1129 | SetupPreActivatedEnemies | 拒绝 | would SetupUnit map-placed units into ActiveEnemies; also wrapped and counted |
+| 1130-1132 | DisableRoomTraps (always, not only when the encounter asks) | 保留 | no local hazard may act |
+| 1133 | AssignObstacles | 拒绝 | SetupObstacle of encounter obstacles (breakables, reward points); their state comes as obj |
+| 1135-1141 | LoadSpawnPackages for the room encounters | 保留 | resources only, so unit puppets of this room render |
+| 1142-1152 | cage reward, bounty and familiar packages | 拒绝 | not presented in this stage |
+| 1154-1161 | HandleSecretSpawns, CheckChallengeSwitchItemValidity, StartRoomPreLoadBinks | 拒绝 | spawns secret doors/switches by local RNG |
+| 1163-1167 | RestoreObjectStates, GatherRoomPresentationObjects | 拒绝 | run object state; presentation objects are not used |
+| 1169-1178 | activate ExitDoors by RandomChance | 拒绝 | which doors exist is authority state; the view activates doors named in obj records |
+| 1180 | ChooseNextRewardStore | 拒绝 | reward RNG |
+| 1182 | FadeOut black (FadeIn in the camera section) | 保留 | camera |
+| 1184-1193 | elite attributes, weapon StartRoomEvents | 拒绝 | encounter data and weapon RoomEvents |
+| 1195-1199 | Start(Un)ThreadedEvents, GlobalRoomStartEvents, encounter StartRoom events | 拒绝 | RoomEvents |
+| 1201-1202 | ApplyTraitSetupFunctions StartRoom/EnterRoom | 拒绝 | boons are not reproduced in this stage |
+| 1204 | SetupRoomArt | 保留 | map art (footsteps, animation swaps) |
+| 1206-1271 | biome timer, keepsake uses, EnteredBiomes | 拒绝 | run state and resources |
+| 1273 | StartRoomPresentation reduced to camera: clamps, LockCamera(hero), HeroStartPoint, zoom, FadeIn | 保留 | camera; entrance functions, music and voice lines are left out |
+| 1275-1276 | RemoveInputBlock StartRoom | 保留 | input |
+| 1278-1282 | DistanceTriggers, GlobalRoomInputUnblockedEvents, RunEvents, RunTraitThreads, CheckAutoObjectiveSets | 拒绝 | RoomEvents and trait threads |
+| 1282, 1305 | UpdateWeaponMana, RefillMana | 保留 | local hero mana so its stock attacks and casts work |
+| 1285-1287 | Encounter SpawnDelay wait | 拒绝 | encounter |
+| 1289-1292 | ToggleCombatControl(CombatControlsDefaults), ShowCombatUI, CheckDashOverride | 保留 | input: the local hero moves and attacks with stock controls |
+| 1294-1303 | EncounterStartDistance wait | 拒绝 | encounter trigger |
+| 1307-1341 | StartEncounter loop, AllEncountersCompleted, CheckInspectPoints, UnlockRoomExits, PostCombatEvents | 拒绝 | encounter, exits and RoomEvents |
+
+### 地图加载路径保留/拒绝（RoomLogic.lua OnAnyLoad 174–257）
 
 | 行 | 内容 | 处理 |
 | --- | --- | --- |
 | 128–145（OnPreThingCreation） | RandomInit、GameStateInit、RunStateInit、SessionMapStateInit、SetupMap、NarrativeInit、CodexInit | 保留（只补缺省值） |
-| 140 | `DoPatches`（存档迁移：缓存、Patched* 标志、MetaUpgrade 布局） | 只在首次访客 StartRoom（哈希基线）之前放行，之后拒绝并计数（实机发现：跟随换图时它改写了约 20 个 GameState 键） |
-| Main.lua:481（每帧） | `UpdateTimers` | 拒绝（实机发现：它推进 GameState.TotalTime/GameplayTime 以及 run、biome、trait 计时） |
+| 140 | `DoPatches`（存档迁移：缓存、Patched* 标志、MetaUpgrade 布局） | 保留（D040：只改内存；其中写配置的 `SetConfigOption(EasyModeIncremented)` 另被 `Gate.PERSIST` 拒绝） |
+| Main.lua:481（每帧） | `UpdateTimers` | 保留（D040：只推进内存中的 GameState/CurrentRun 计时。RunLogic.lua:2602–2690 里有画面的分支只有 TimedBuffKeepsake、ChaosTimeCurse 两个特质和 biome 计时器；访客本地英雄没有特质，`ActiveBiomeTimer` 由被拒绝的 StartRoom 计时段设置，所以都不会触发。pred2 若在本地英雄上重建该席特质，要重看这一条） |
 | 178–179 | AudioStateInit、MapStateInit | 保留（每张图重建的表） |
 | 181–198 | 清空本地登记表、Validate* | 保留 |
 | 203–205 | `RunEventsGeneric(PreObstacleSetupEvents)` | 拒绝（`RunEventsGeneric` 只放行本地英雄的 `HeroData.SetupEvents`） |
@@ -37,7 +73,7 @@
 | 226 | `CheckProgressAchievements` | 拒绝（成就解锁） |
 | 228–232 | 解除输入块、`LoadCurrentRoomResources` | 保留 |
 | 233–237 | `RestoreUnlockRoomExits` / `StartRoom` | 改走 `Gate.startRoom` |
-| 150, 243 | `StartNewGame`（没有 GameState 时） | 保留：进程没有读入存档（`/AllowSaveLoad=false`）时，它在内存中建立 GameState；保存一律被拒，哈希基线在它之后取（实机发现：拒绝它会在 RoomLogic.lua:152 报错） |
+| 150, 243 | `StartNewGame`（没有 GameState 时） | 保留：进程没有读入存档（`/AllowSaveLoad=false`）时，它在内存中建立 GameState；保存一律被拒（实机发现：拒绝它会在 RoomLogic.lua:152 报错） |
 | 248–252 | Hub `OnLoadEvents`（`StartDeathLoop` 等） | 整个列表拒绝（计数 `HubOnLoadEvents`），改走 `Gate.startRoom` 的 Hub 版本 |
 | 253–254 | `DeathAreaRoomTransition` | 计数后改走 `Gate.startRoom` 的 Hub 版本 |
 
@@ -47,15 +83,16 @@
 
 `Gate.follow` 不调用 `CreateRoom`。它用 `RoomData[name]` 或 `HubRoomData[name]` 构造最小房间（Name、Encounter=`H2TGuestView`、CameraWalls、HeroUnitName、HeroStartPoint、Flipped=false），然后直接调原版 `LoadMap`，所以不会动 run 计数，也不会消耗 RNG。`LoadMap` 失败时恢复原来的 `CurrentRoom`。如果已经在目标图上，返回 `already`。其他来源的 `LoadMap` 一律拒绝，被拒的图名记在 `refusedMaps`。
 
-跟随超时（审计 B #9）：`Gate.follow(state, g, name, now)` 记下开始时刻；`reload.lua` 每帧先调 `Gate.watchFollow(state, g, now, config.followTimeout)`。加载超过 `followTimeout`（默认 20 s，低于进房屏障的 30 s）仍未返回时：计 `timeouts`、记 `lastTimeout=<图>@<时刻>/<秒>`、`error=timeout_<图>_after_<秒>s`、门禁日志 `follow timeout <图>`，结束 `following`，移除原版 `LoadMap` 输入块，并把这次的最小房间记录标为 `H2TFollowTimedOut`。该记录随即被 `Gate.stale` 判为过期，视图在下一帧按最新权威房间重新跟随（不会走 `already`）。超时后才返回的旧加载按令牌识别，不会结束新的跟随（计 `lateLoads`）。状态行 `gateFollow follows= following= already= error= timeouts= lastTimeout= lateLoads=`。`reload.lua` 不能热加载，这一项要在访客重启后才生效；`Gate.follow` 不带时刻（旧 reload.lua）时，第一次 `watchFollow` 开始计时。
+跟随超时（审计 B #9）：`Gate.follow(state, g, name, now)` 记下开始时刻；访客帧管线（`client/guest.lua`）每帧先调 `Gate.watchFollow(state, g, now, config.followTimeout)`。加载超过 `followTimeout`（默认 20 s，低于进房屏障的 30 s）仍未返回时：计 `timeouts`、记 `lastTimeout=<图>@<时刻>/<秒>`、`error=timeout_<图>_after_<秒>s`、门禁日志 `follow timeout <图>`，结束 `following`，移除原版 `LoadMap` 输入块，并把这次的最小房间记录标为 `H2TFollowTimedOut`。该记录随即被 `Gate.stale` 判为过期，视图在下一帧按最新权威房间重新跟随（不会走 `already`）。超时后才返回的旧加载按令牌识别，不会结束新的跟随（计 `lateLoads`）。状态行 `gateFollow follows= following= already= error= timeouts= lastTimeout= lateLoads=`。`Gate.follow` 不带时刻时，第一次 `watchFollow` 开始计时。
 
 ### 状态行（view-status.txt）
 
+只在 `config.diagnostics = true` 时写（发行默认关，dual/trio 测试包打开，D060-6）；门禁的状态行在 `src/hack/guest_gate_status.lua`。
+
 - `gateRejected`：玩法入口拒绝次数，正常访客会话应全为 0。
 - `gateLoadPath`、`gatePlatform`、`gateInteract`：加载路径、平台、交互入口的拒绝次数。每次换图，`CheckQuestStatus`、`CheckProgressAchievements`、`SetupObstacle` 都会按预期计数。
-- `gateBody`：门禁转调原函数体的次数。门禁开启时只能出现 `Gate.ALLOWED` 里的路径，即 LoadMap（=follows）和 RunEventsGeneric（英雄 SetupEvents）。离线测试 `tests/guest_gate_retail.lua` 另用 debug 调用钩子统计原版函数对象被进入的次数，要求为 0。
+- 门禁转调原函数体：门禁开启时只有跟随的 LoadMap、本地英雄的 SetupEvents（RunEventsGeneric）和 UpdateTimers。离线测试 `tests/guest_gate_retail.lua` 用 debug 调用钩子统计其余原版函数对象被进入的次数，要求为 0。
 - `gateSession`：BlockSpawns 和 BlockHeroDeath 的当前值。卸载时恢复为门禁设置它们之前的值。
-- `gateHash`（`role=diagnostic`，D040 起只作诊断，不判失败）：对 `GameState` 和保存清单（SaveLogic.lua:1–15）中每张表，按第一层键做深度哈希。基线取自首次访客 StartRoom，之后每次 StartRoom 和每 5 s 复核一次。`equal=false` 时 `diff` 列出变化的路径。例外见 `Gate.HASH_EXCEPTIONS`：`CurrentRun.CurrentRoom`（跟随用的最小房间）、`CurrentRun.Hero` 与 `CurrentRun.TooltipHero*`（本地英雄宿主及其 HUD 缓存）、`MapState`、`AudioState`、`_worldTime*`。
 - `viewGuard`：tick 和实例高水位、等待换房的帧、本席无坐标的帧、绘制错误（同一帧只报一次）、丢帧原因（staleTick、staleInst、inconsistentParts、duplicateKey、frameTooLarge、lateEvents、lateParts）。
 
 ### 视图边界
@@ -73,7 +110,7 @@
 - 显示名取自访客收到的 v1 `snap.heroes`，按 playerId 对应 snap2 的 `ent.s`。读不到名字就不挂，不猜。
 - 名牌随木偶走：木偶销毁时一起销毁；改名时替换；`room.inst` 变化时随木偶重建；换图后连同木偶的 id 一起遗忘（场景卸载已销毁它们）。
 - 读回：英雄的 `puppet` 行和 `ownHero` 行带 `labelId`、`labelAttachedTo`、`labelText`（URL 编码）、`labelKind`（label/arrow）、`labelExists`，以及引擎读回的 `labelDx/labelDy`（标签相对目标 Thing 的位置）。
-- `view check` 断言：trace 里有 v1 snap 显示名时，每个在场英雄（含本席）都恰有一个标签挂在对应 Thing 上，文字等于显示名，且标签 Thing 不共用。
+- `view check` 断言：trace 的 snap2 带 `names` 时，每个在场英雄（含本席）都恰有一个标签挂在对应 Thing 上，文字等于显示名，且标签 Thing 不共用。
 
 ### 本席对齐
 
@@ -162,7 +199,7 @@ D040 复审修复 R2：就绪标记按房间实例记录。`Gate.follow` 每次�
 
 ## 访客隔离不变量（D040）
 
-访客为做本席预测必须运行原版本地英雄，原版在开火、图鉴等路径上会写内存中的 GameState。D040 起验收只看四条不变量；内存 GameState 的本地变化由 `gateHash` 报告，不判失败。
+访客为做本席预测必须运行原版本地英雄，原版在开火、图鉴等路径上会写内存中的 GameState。D040 起验收只看四条不变量；内存 GameState 的本地变化不判失败，也不再计算哈希（purge-1 删除了 `gateHash` 诊断）。
 
 1. **零持久化。** 找法：扫描 Content/Scripts 全部 479 个脚本，收集脚本定义的函数名（4338 个），再列出所有未被定义、也不是 Lua 标准库的调用（大小写都算，共 320 个引擎名），按关键词逐个分类。脚本自己从不写文件，写盘只经过以下入口；Lua 中没有退出时或设置菜单的保存处理（设置菜单在引擎里）。`Gate.PERSIST` 全部拒绝并计数（`gatePersist ... total=`）：
    - `RequestSave`（RunLogic.lua:2717，9 处 Lua 保存请求都经过它）、`SaveCheckpoint`（引擎，2722）；
@@ -191,7 +228,7 @@ D040 复审修复 R2：就绪标记按房间实例记录。`Gate.follow` 每次�
 轨迹文件：头一行 `H2T-TRACE 2 <seat> <起始tick> <maxPlayers>`，随后每条 = 4 字节大端毫秒时间戳 + 原 TCP 帧（4 字节大端长度 + Codec 字节）。不含 welcome。
 
 ```powershell
-.\tools\h2t.ps1 dual prepare <Setup.exe> guestview   # 访客副本 guestView=true + view-probe；从安全房 F_Reprieve01 启动
+.\tools\h2t.ps1 dual prepare <Setup.exe> guestview   # 访客副本带 view-probe（每个 play 都是访客视图）；从安全房 F_Reprieve01 启动
 .\tools\h2t.ps1 dual start guest       # 只启动访客；snap2 的房间与本地不同时，访客在门禁下用原版 LoadMap 跟过去
 .\tools\h2t.ps1 dual start             # 权威 + 访客；dual enter <map> 让权威换房，访客自动跟随
 .\tools\h2t.ps1 view synth <out|目录> --origin X,Y --door-id N [--scenario main|static|clips]
@@ -219,7 +256,7 @@ D040 复审修复 R2：就绪标记按房间实例记录。`Gate.follow` 每次�
 - 权威 `time` 是游戏时间，不与墙钟同速。视图用最近 20 份到达估计“权威秒/本地秒”的速率，渲染时刻 = 最少延迟的到达外推 − 2 个周期，且不超过最新快照（不外推，`starved` 计数）。渲染时刻在同一缓冲流内不回退（`renderHeld` 计数）：抖动的到达会让速率或锚点的估计变小，例如离线复现里一份新到达把速率从 1.0207 改成 0.9738，外推值从 11.7027 降到 11.6941，渲染括号从 tick 132 退回 131；而 `View.derive` 只向前推进，木偶的片段就属于比 `act` 新一份的快照（A3 中 `act=WeaponStaffSwing2/fire` 配 `WeaponStaffSwing3.ChargeStartAnimation` 的那个样本）。现在估计变小时保持上一帧的渲染时刻，推导所用的快照始终就是渲染括号的快照 a。新流（`View.reset`、时间回退清空缓冲）从头开始。
 - `GetThingDataValue(Graphic)` 读到的是 Thing 的默认图形（英雄木偶为 `Blank`，Brawler 恒为 `Enemy_Brawler_Idle`），不随 `SetAnimation` 变化；当前片段只能读视图自己的记录。
 - `StartFrameFraction`、`StartFrame`、`SpeedMultiplier` 传给角色 `SetAnimation` 都不报错；截图上看不出 `StartFrameFraction`/`StartFrame` 的效果（同参数多次结果不一），按“没有可用 seek”处理。
-- 热更新时 `client/play.lua` 与 `client/connection.lua` 不重载（`Play` 在启动时创建），连接仍用旧的 `view.lua` 写缓冲；改了 `view.lua` 要重连（重启访客或重新回放）。
+- 热更新（dual/trio reload）：`client/play.lua`、`client/connection.lua`、`authority/server.lua` 的活对象换成新类；访客帧管线在 `client/guest.lua`（网络步、跟随看门狗、视图、本席、诊断文件），同样随热更新生效。新加载后的第一帧，帧管线把视图、本席、木偶、出门提示和门禁状态按新模块的 `new()` 补齐缺的字段（`src/migrate.lua`，已有值保留）。只有 `src/reload.lua`（协调器本身）和 `src/main.lua` 的修改要重启。
 
 ## 验收读回（D038）
 

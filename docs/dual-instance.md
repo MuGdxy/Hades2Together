@@ -12,7 +12,7 @@
 
 ## 必须先运行 Steam
 
-Steam 客户端未运行时，`Hades2.exe` 会以退出码 53 退出，并以 `steam://run/1145350//<原命令行参数>` 拉起 Steam；Steam 登录后从**安装目录**启动原版游戏（无加载器、不重定向 USERPROFILE）。这段逻辑在游戏延迟加载的 `steam_api64.dll` 里（该 DLL 含 `steam://run/%u//`、`ShellExecuteW` 与 `ExitProcess`；游戏 exe 与加载器都不含 `steam://`）。所以 `dual start` 在没有 `steam.exe` 进程时拒绝启动。`tools/stages/stage.ps1` 和 `tools/party/*.ps1` 没有这项检查，存在同样风险。
+Steam 客户端未运行时，`Hades2.exe` 会以退出码 53 退出，并以 `steam://run/1145350//<原命令行参数>` 拉起 Steam；Steam 登录后从**安装目录**启动原版游戏（无加载器、不重定向 USERPROFILE）。这段逻辑在游戏延迟加载的 `steam_api64.dll` 里（该 DLL 含 `steam://run/%u//`、`ShellExecuteW` 与 `ExitProcess`；游戏 exe 与加载器都不含 `steam://`）。所以 `dual start` 在没有 `steam.exe` 进程时拒绝启动。
 
 ## 隔离与真实 Saved Games
 
@@ -78,7 +78,7 @@ Steam 客户端未运行时，`Hades2.exe` 会以退出码 53 退出，并以 `s
 
 ## 先进安全房，再进战斗房（D035）
 
-`dual start` 只接受安全房包（`F_Reprieve01`，`prepare` 的默认值）；包的地图是别的房间时拒绝启动。两个进程顺序启动，访客要几十秒才加入，若权威直接进战斗房，访客进来时首席往往已经倒下。启动参数带原版选项 `/AutoAdvanceNarration=true`（与 `tools/party/host.ps1` 相同），首跑台词不会挡住输入。
+`dual start` 只接受安全房包（`F_Reprieve01`，`prepare` 的默认值）；包的地图是别的房间时拒绝启动。两个进程顺序启动，访客要几十秒才加入，若权威直接进战斗房，访客进来时首席往往已经倒下。启动参数带原版选项 `/AutoAdvanceNarration=true`，首跑台词不会挡住输入。
 
 `dual enter <map> [超时秒数，默认 90]`：
 
@@ -125,7 +125,7 @@ Steam 客户端未运行时，`Hades2.exe` 会以退出码 53 退出，并以 `s
 
 权威：`tools/dual/reset.lua`（复制为 `dual_reset.lua`）在原版 `LoadMap(F_Reprieve01)` 的 `OnPreThingCreation` 第一句 `RandomInit()`（`RoomLogic.lua:136`）里把 `GameState`、`CurrentRun` 置空、`NextSeeds[1]` 清掉。随后原版处理器发现 `GameState == nil`，走 `StartNewGame(map)` → `StartNewRun`（`RunLogic.lua:312`），然后 `OnAnyLoad` → `StartRoom`，与 `/DirectLoad=F_Reprieve01` 启动走的是同一条路径。进房仍经 D036 屏障，访客按原有 `Gate.follow` 跟进安全房。
 
-一并清掉（测试探针做，不加 src 入口）：god（全部关闭）、进行中的 `dual enter`、命中探针计数（`Hits.clear`）、`Game.killAllRequest`、`Game.roomSync`（下次进房新建）、`Game.exitVote`（D039，`Game:ExitVoteState` 下次新建 `ExitVote.new()`）。按新 run 自然清零的：主英雄 HP 与祝福（新 `CurrentRun.Hero`），访客席 HP 与祝福（都在该席随 run 保存的英雄表上，`SeatContext.seatHero` 按 run 表身份索引，D047 P2），`world_view` 实体键（按房间实例重置）。访客：本席脚本停止（写只有 id 的 `own-input.txt`），探针 `reset` 命令清零视图计数（`received`、`played`、事件、偏差、呈现计数）和本席统计（`Own.resetStats`）；木偶与缓冲在换房时已按原逻辑重建。门禁计数不改（它们是 D040 的证据），`dual fingerprint` 给出相对 reset 结束时基线的增量 `sinceReset`。
+一并清掉（测试探针做，不加 src 入口）：god（全部关闭）、进行中的 `dual enter`、命中探针计数（`Hits.clear`）、`Game.killAllRequest`（测试包的 `env kill-all`）、`Game.roomSync`（下次进房新建）、`Game.exitVote`（D039，`Game:ExitVoteState` 下次新建 `ExitVote.new()`）。按新 run 自然清零的：主英雄 HP 与祝福（新 `CurrentRun.Hero`），访客席 HP 与祝福（都在该席随 run 保存的英雄表上，`SeatContext.seatHero` 按 run 表身份索引，D047 P2），`world_view` 实体键（按房间实例重置）。访客：本席脚本停止（写只有 id 的 `own-input.txt`），探针 `reset` 命令清零视图计数（`received`、`played`、事件、偏差、呈现计数）和本席统计（`Own.resetStats`）；木偶与缓冲在换房时已按原逻辑重建。门禁计数不改（它们是 D040 的证据），`dual fingerprint` 给出相对 reset 结束时基线的增量 `sinceReset`。
 
 ### 检查点（D035 前态）
 
@@ -139,16 +139,16 @@ Steam 客户端未运行时，`Hades2.exe` 会以退出码 53 退出，并以 `s
 
 ### 指纹与允许的差异
 
-权威 `fp`：`room`、`seats`、`seat<n>=HP/最大HP/祝福数`、`enemies`、`requiredKill`、`doors`、`exitsUnlocked`、`encounter`、`encounterDone`、`rewards`、`depth`、`history`、`money`、`sync`、`hits`/`hurts`/`hitErrors`、`worldView`/`hitsTop`/`seatScope`、`exitVote`、`god`。访客：连接与席号、`localRoom`、视图房间与对齐、木偶数、`gateInstalled`、`gateHashEqual`、`viewLocalForeign`/`Subset`、`viewSendRefused`、门禁计数与 `sinceReset` 增量、`gateTop`。
+权威 `fp`：`room`、`seats`、`seat<n>=HP/最大HP/祝福数`、`enemies`、`requiredKill`、`doors`、`exitsUnlocked`、`encounter`、`encounterDone`、`rewards`、`depth`、`history`、`money`、`sync`、`hits`/`hurts`/`hitErrors`、`worldView`/`hitsTop`/`seatScope`、`exitVote`、`god`。访客：连接与席号、`localRoom`、视图房间与对齐、木偶数、`gateInstalled`、`viewLocalForeign`/`Subset`、`viewSendRefused`、门禁计数与 `sinceReset` 增量、`gateTop`。
 
-`dual fingerprint compare` 允许的差异：代码相关（`reload*`、`rebound`、`build`、`synced`、`probe`）；只增不减的实例号（`roomId`、`viewInst`、`alignedInst`）；进程内累计（`mapLoads`、`syncHolds`、`resets`、`viewReceived`、`ownSamples`、门禁累计 `counters`）。`combat` 另外允许 `hits`、`hurts`。`enemies`/`enemyNames` 只有在两边都只有 F_Reprieve01 的环境单位 `ShadeMerc` 时才允许不同：它们的数量在每次 `StartRoom` 随机（实测 3–8，首次启动也一样随机）。访客 `gateHashEqual` 允许不同，`gateHashOther` 严格比较：门禁审计的变化路径只有 `CurrentRun/GameState.WeaponsFiredRecord`（访客本席开火时原版 `OnWeaponFired` 处理器计数，审计本身标为 `role=diagnostic`），与 reset 无关。
+`dual fingerprint compare` 允许的差异：代码相关（`reload*`、`rebound`、`build`、`synced`、`probe`）；只增不减的实例号（`roomId`、`viewInst`、`alignedInst`）；进程内累计（`mapLoads`、`syncHolds`、`resets`、`viewReceived`、`ownSamples`、门禁累计 `counters`）。`combat` 另外允许 `hits`、`hurts`。`enemies`/`enemyNames` 只有在两边都只有 F_Reprieve01 的环境单位 `ShadeMerc` 时才允许不同：它们的数量在每次 `StartRoom` 随机（实测 3–8，首次启动也一样随机）。
 
 ### 不能用 Lua 恢复的引擎侧状态
 
 - 引擎对象 id 计数只增（新房间的对象 id、`roomId`、视图实例号与 reset 前不同）；测试按名字和席位比较，不按 id。
 - `SessionState`（`MapLoads` 等会话计数）、已登记的原版触发器（`OnWeaponFired`、`OnProjectileCreation` 等由 `world_view` 首次登记，无法注销；它们经 `s.module` 调最新模块，不重复登记）和 H2T 的 `rom.on_import` / `OnAnyLoad` 回调都留在进程里。
 - 引擎侧已加载的资源包、语音库、音频状态只增不减（不影响逻辑，会影响加载耗时）。
-- 访客的 `GameState` 不重建（门禁保证它不被写，`gateHash` 基线保持首次的值）。
+- 访客的 `GameState` 不重建（D040：访客本地内存状态不判失败，门禁只保证零持久化、零平台调用与显示只来自权威）。
 - `safe` 用时钟种子，与首次启动一样每次不同；检查点用存下的 `NextSeeds[1]`，但引擎侧其它随机流（物理、动画）不受控，同一检查点两次的敌人生成位置可能不同。
 - 检查点恢复后访客席的英雄表（祝福、HP、魔力）随检查点恢复（副本，按同一名册席位索引）。
 

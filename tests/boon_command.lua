@@ -82,7 +82,7 @@ local success = "OK boon seat=3 opportunity=7/2/4 option=" .. name .. " instance
 assert(pump(cmd) == success and pump(cmd) == success)
 assert(report():find("seat=3 state=consumed choice=" .. name, 1, true) and calls == 2)
 for _, role in ipairs({ "play", "observer" }) do
-  assert(Console.execute({ session = { role = role } }, cmd, nil, error):match("^ERR "))
+  assert(Console.execute({ session = { role = role } }, cmd, { boon = error }):match("^ERR "))
 end
 os.remove(control.statusPath)
 print("boon command: authoritative seat/room/reward/round, stale/extra/unsupported refusal, result and read-only checks passed")

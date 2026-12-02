@@ -53,32 +53,16 @@ local function deepEqual(a, b)
   return true
 end
 
-local Party = import("gameplay/party.lua")
 local Boon = import("gameplay/boon.lua")
 local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
 local Codec = import("protocol/codec.lua")
-local Engine = import("hack/engine.lua")
-local Fake = dofile(root .. "/tests/fake.lua")
 local Game = import("hack/game.lua").new()
-local Loopback = import("net/loopback.lua")
-local Transport = import("net/transport.lua")
+local Loopback = dofile(root .. "/tests/lib/loopback.lua")
+local Transport = dofile(root .. "/tests/lib/transport.lua")
 local Input = import("client/input.lua")
-local Inputs = import("dev/inputs.lua")
 local Console = import("dev/console.lua")
 local Bridge = import("dev/bridge.lua")
-
-test("party holds four and refuses a fifth", function()
-  local party = Party.new()
-  for id = 1, 4 do
-    local ok = Party.add(party, id)
-    eq(ok, true)
-  end
-  local ok, err = Party.add(party, 5)
-  eq(ok, false)
-  eq(err, "party full")
-  eq(Party.aliveCount(party), 4)
-end)
 
 test("session seats stick to a name", function()
   local session = Session.new("serve+play")
@@ -106,11 +90,10 @@ test("session seats stick to a name", function()
 end)
 
 test("codec roundtrips a snapshot", function()
-  local snapshot = Messages.snapshot(3, {
-    { id = 1, hp = 40, name = "a;b=c" },
-  }, {
-    { id = 9, hp = 0, kind = "Guard" },
-  })
+  local snapshot = Messages.snap2(3, 1.5, { name = "F_Combat01", inst = 2, exits = false, combat = true },
+    { 0, 4 }, { { k = "2:9", c = "unit", n = "Guard", hp = 0, x = 1, y = -2 } },
+    { false, { hp = 40, mhp = 40, mp = 0, mmp = 0 } }, { false, "a;b=c" })
+  eq(Messages.validSnap2(snapshot), true)
   local encoded = Codec.encode(snapshot)
   local decoded, err = Codec.decode(encoded)
   if not decoded then
@@ -136,17 +119,8 @@ test("loopback delivers an input to the authority side", function()
   eq(#client:drain(), 0)
 end)
 
-test("binding a seat outside the live game does not spawn", function()
-  eq(#Engine.check(Game), 0)
-  eq(#Engine.check(Fake.new()), 0)
+test("a play-side Game binds no seat", function()
   eq(Game:BindHero(2, { name = "Fake1" }), nil)
-  local ok, err = pcall(function()
-    Game:SetCamera({})
-  end)
-  eq(ok, false)
-  if not tostring(err):find("phase 1", 1, true) then
-    error("expected phase 1 refusal, got " .. tostring(err))
-  end
 end)
 
 test("dev console keeps an offline player's seat for their name", function()
@@ -166,34 +140,21 @@ test("dev console keeps an offline player's seat for their name", function()
   eq(session.slots[2], original)
   eq(session.slots[2].connectionGeneration, 2)
   eq(Console.execute(console, "player remove 9"), "ERR not found")
-  eq(Console.execute(console, "enter"), "OK enter F_Test")
-  eq(console.enterMap, "F_Test")
-  eq(Console.execute(console, "enter F_Combat01"), "OK enter F_Combat01")
+  -- enter is a test package command (D029): unknown to the release console.
+  eq(Console.execute(console, "enter"), "ERR unknown command")
+  local Authority = dofile(root .. "/tools/testpkg/authority.lua")
+  Console.extend("enter", Authority.enter)
+  local target = {}
+  eq(Console.execute(console, "enter", { game = target }), "OK enter F_Test")
+  eq(target.enterMap, "F_Test")
+  eq(Console.execute(console, "enter F_Combat01", { game = target }), "OK enter F_Combat01")
   eq(Console.execute(console, "enter Bad-Map"), "ERR bad map; use enter F_Test")
   eq(Console.execute(console, "enter F_Test extra"), "ERR bad map; use enter F_Test")
+  Console.extensions.enter = nil
   eq(Console.execute(console, "nope"), "ERR unknown command")
   local status = Console.execute(console, "status")
   eq(status:find("role=serve+play", 1, true) ~= nil, true)
   eq(status:find("players=4", 1, true) ~= nil, true)
-end)
-
-test("input script walks four slots", function()
-  local script = Inputs.parse([[
-name 2 Dora
-2 1 0 1
-2 0 1 1
-]])
-  eq(script.names[2], "Dora")
-  local mx, my = Inputs.stick(script, 2, 0.5)
-  eq(mx, 1)
-  eq(my, 0)
-  mx, my = Inputs.stick(script, 2, 1.5)
-  eq(mx, 0)
-  eq(my, 1)
-  mx, my = Inputs.stick(script, 2, 3)
-  eq(mx, 0)
-  eq(my, 0)
-  eq(Console.execute(Console.new(Session.new("serve+play")), "play"), "OK play")
 end)
 
 test("queued commands add a fake player", function()
@@ -222,8 +183,7 @@ test("two actors select from their own boon options and independently confirm gr
     rewards = { { id = reward.id, encounterId = reward.encounterId, kind = reward.kind } } }
   local function snapshot()
     room.rewards[1].claims = Boon.claims(reward)
-    local wire = Codec.decode(Codec.encode(Messages.snapshot(8, {}, {}, room)))
-    assert(import("protocol/room.lua").valid(wire.room))
+    local wire = Codec.decode(Codec.encode({ room = room }))
     return wire.room.rewards[1].claims
   end
   local choosing = snapshot()
@@ -250,32 +210,30 @@ end)
 local nameplates = assert(loadfile(root .. "/tests/nameplates.lua"))()
 nameplates.run(test, eq)
 assert(loadfile(root .. "/tests/reload.lua"))()(root, test, eq, nameplates.viewport)
-assert(loadfile(root .. "/tests/campaign_boot.lua"))()(root, test)
 
 test("rules modules do not touch the game", function()
   local allowed = {
     ["hack/game.lua"] = true,
-    ["hack/scene.lua"] = true,
     ["hack/hub_room.lua"] = true,
     ["hack/world_night.lua"] = true,
     ["hack/world_view.lua"] = true,
     ["hack/primary_down.lua"] = true,
-    ["hack/hub_wallet.lua"] = true,
-    ["hack/hub_wallet_gift.lua"] = true,
     ["hack/stock_boon.lua"] = true,
     ["hack/stock_reward.lua"] = true,
-    ["hack/stock_quest.lua"] = true,
     ["hack/guest_boon.lua"] = true,
     ["hack/guest_splash.lua"] = true,
     ["hack/seat_scope.lua"] = true,
     ["hack/seat_context.lua"] = true,
-    ["hack/hub_garden.lua"] = true,
-    ["hack/crossroads_profile.lua"] = true,
     ["hack/guest_gate.lua"] = true,
     ["hack/puppet.lua"] = true,
     ["main.lua"] = true,
-    ["ready.lua"] = true,
     ["reload.lua"] = true,
+    ["client/guest.lua"] = true, -- the guest frame pipeline (moved out of reload.lua)
+    -- Parts of the Game class (hack/game.lua, audit A section 5).
+    ["hack/game_util.lua"] = true, ["hack/actors.lua"] = true, ["hack/room_track.lua"] = true,
+    ["hack/seat_bind.lua"] = true, ["hack/input_route.lua"] = true, ["hack/reward.lua"] = true,
+    ["hack/exit_door.lua"] = true, ["hack/room_sync_hook.lua"] = true, ["hack/seat_context_game.lua"] = true,
+    ["hack/seat_down.lua"] = true, ["client/local_seat.lua"] = true, ["dev/status.lua"] = true,
     ["def.lua"] = true,
     ["config.lua"] = true,
   }
@@ -310,6 +268,32 @@ test("rules modules do not touch the game", function()
   end
   if seen < 10 then
     error("expected to scan the src tree, saw " .. tostring(seen))
+  end
+end)
+
+-- D029: the release package (src/, thunderstore.toml) carries no test entry
+-- point; they live in the test package (tools/testpkg, staged as test/*.lua).
+test("the release package has no test package code", function()
+  local command
+  if package.config:sub(1, 1) == "\\" then
+    command = 'dir /s /b "' .. root .. '\\src\\*.lua"'
+  else
+    command = 'find "' .. root .. '/src" -name "*.lua"'
+  end
+  local pipe = assert(io.popen(command))
+  local listed = pipe:read("*a")
+  pipe:close()
+  local tokens = { "own-input.txt", "function Game:KillAll", "function Game:Enter", "F_Test", "inputs.txt",
+    "function Game:SubmitLocalPad", "observerSnapshots", "stageName" }
+  for path in listed:gmatch("[^\r\n]+") do
+    local relative = path:gsub("\\", "/"):match("src/(.+)$")
+    assert(not relative:match("^test/"), relative .. " belongs to the test package")
+    local file = assert(io.open(path, "rb"))
+    local source = file:read("*a")
+    file:close()
+    for _, token in ipairs(tokens) do
+      if source:find(token, 1, true) then error(relative .. " contains " .. token) end
+    end
   end
 end)
 

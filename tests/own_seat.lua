@@ -8,11 +8,14 @@ local environment = setmetatable({}, { __index = _G })
 local modules = {}
 function environment.import(path)
   if not modules[path] then
-    modules[path] = assert(loadfile(root .. "/src/" .. path, "t", environment))()
+    -- test/... is the test package (tools/testpkg, D029).
+    local file = path:match("^test/(.*)$")
+    modules[path] = assert(loadfile(file and (root .. "/tools/testpkg/" .. file) or (root .. "/src/" .. path), "t", environment))()
   end
   return modules[path]
 end
 local Own = environment.import("client/own_seat.lua")
+local OwnInput = environment.import("test/own_input.lua")
 
 local failures, passed = 0, 0
 local function test(name, fn)
@@ -267,25 +270,25 @@ test("a new alignment drops the records of the previous room", function()
   eq(#own.order, 0); eq(next(own.history), nil)
 end)
 
--- ------------------------------------------------------------------ CLI ----
+-- ----------------------------------------------- CLI (test package) ----
 
 test("the command file parses into segments and plays them in order", function()
-  local cmd = Own.parseCommand("17\n1 0 0 0.5\n0 0 2 0.1\n-0.5 0.5 0 1\n")
+  local cmd = OwnInput.parseCommand("17\n1 0 0 0.5\n0 0 2 0.1\n-0.5 0.5 0 1\n")
   eq(cmd.id, 17); eq(#cmd.segments, 3); near(cmd.segments[3].moveX, -0.5)
-  eq(Own.parseCommand("x\n"), nil)
-  eq(select(2, Own.parseCommand("1\n2 0 0 1\n")), "bad segment line 2", "axis out of range")
-  eq(select(2, Own.parseCommand("1\n0 0 8 1\n")), "bad segment line 2", "unsupported button")
+  eq(OwnInput.parseCommand("x\n"), nil)
+  eq(select(2, OwnInput.parseCommand("1\n2 0 0 1\n")), "bad segment line 2", "axis out of range")
+  eq(select(2, OwnInput.parseCommand("1\n0 0 8 1\n")), "bad segment line 2", "unsupported button")
   local own = Own.new({})
-  Own.start(own, cmd, 10)
+  OwnInput.start(own, cmd, 10)
   eq(own.run, 17)
-  near(Own.sample(own, 10.2).moveX, 1)
-  eq(Own.sample(own, 10.55).buttons, 2)
-  near(Own.sample(own, 10.7).moveY, 0.5)
-  local last, ended = Own.sample(own, 11.7)
+  near(OwnInput.sample(own, 10.2).moveX, 1)
+  eq(OwnInput.sample(own, 10.55).buttons, 2)
+  near(OwnInput.sample(own, 10.7).moveY, 0.5)
+  local last, ended = OwnInput.sample(own, 11.7)
   eq(ended, true); eq(last.moveX, 0); eq(last.buttons, 0)
-  eq(Own.sample(own, 11.75), nil, "script over")
-  local stop = Own.parseCommand("18\n")
-  Own.start(own, stop, 12)
+  eq(OwnInput.sample(own, 11.75), nil, "script over")
+  local stop = OwnInput.parseCommand("18\n")
+  OwnInput.start(own, stop, 12)
   eq(own.segments, nil, "id alone stops")
 end)
 
@@ -293,9 +296,9 @@ test("poll starts a script only for a new id", function()
   local path = os.tmpname()
   local f = assert(io.open(path, "wb")); f:write("5\n1 0 0 1\n"); f:close()
   local own = Own.new({})
-  eq(Own.poll(own, 1, path), true)
-  eq(Own.poll(own, 1.05, path), nil, "rate limited")
-  eq(Own.poll(own, 1.2, path), nil, "same id")
+  eq(OwnInput.poll(own, 1, path), true)
+  eq(OwnInput.poll(own, 1.05, path), nil, "rate limited")
+  eq(OwnInput.poll(own, 1.2, path), nil, "same id")
   os.remove(path)
 end)
 

@@ -12,6 +12,7 @@
 -- Message fields: docs/research/guest-render.md §9 and docs/view-protocol.md
 -- (ack/hud are arrays of length maxPlayers; a large snap2 comes in parts).
 
+local Migrate = import("migrate.lua")
 local Messages = import("protocol/messages.lua")
 local Puppet = import("hack/puppet.lua")
 local Present = import("client/present.lua")
@@ -56,6 +57,12 @@ end
 -- D041 damage numbers: the hp seen in snap2 (and hud[seat] for the own hero),
 -- the ev2 dmg records (crit decoration, uncovered fallback), the drops waiting
 -- for their puppet, counters and a bounded log of the numbers shown.
+-- A view state from an earlier copy of this module (hot reload) gets the
+-- fields of View.new() it lacks (src/migrate.lua). Returns the count added.
+function View.migrate(view)
+  return Migrate.fill(view, View.new())
+end
+
 function View.newDamageText()
   return { hp = {}, own = nil, pending = {}, events = {}, windows = {}, log = {}, seq = 0,
     counts = { state = 0, event = 0, own = 0, crit = 0, covered = 0, noPuppet = 0, errors = 0 } }
@@ -117,7 +124,7 @@ local function assemble(view, msg)
   local first = partial.first
   if partial.parts ~= msg.parts or partial.got[msg.part] then return nil end
   if msg.time ~= first.time or not same(msg.room, first.room) or not same(msg.ack, first.ack)
-    or not same(msg.hud, first.hud) then
+    or not same(msg.hud, first.hud) or not same(msg.names, first.names) then
     view.partial = nil
     drop(view, "inconsistentParts")
     return nil
@@ -131,7 +138,8 @@ local function assemble(view, msg)
   partial.got[msg.part], partial.count = msg, partial.count + 1
   if partial.count < partial.parts then return nil end
   view.partial = nil
-  local whole = { t = msg.t, v = msg.v, tick = msg.tick, time = msg.time, room = msg.room, ack = msg.ack, hud = msg.hud, ents = {} }
+  local whole = { t = msg.t, v = msg.v, tick = msg.tick, time = msg.time, room = msg.room, ack = msg.ack, hud = msg.hud,
+    names = msg.names, ents = {} }
   local seen = {}
   for part = 1, partial.parts do
     for _, ent in ipairs(partial.got[part].ents) do
@@ -527,7 +535,6 @@ end
 -- Per draw frame. g is the game environment, now the local clock (seconds),
 -- localRoom the loaded local map (nil while a load runs). Returns the
 -- authority map name when the local map differs and must follow it.
--- names: seat -> authority display name (v1 snap heroes) for the seat labels.
 -- Runs the derivation over every snapshot from the last derived one up to
 -- the render bracket's earlier snapshot a, in tick order, so the result does
 -- not depend on the draw rate. Keys that left the snapshot are forgotten.
@@ -580,20 +587,29 @@ local function present(view, g, p, ent)
 end
 
 local update
-function View.update(view, g, now, seat, heroId, localRoom, names)
+function View.update(view, g, now, seat, heroId, localRoom)
   local newest = view.snaps[#view.snaps]
   -- A frame that failed to draw is not drawn again: the same error once.
   if newest and view.errorTick == newest.tick then
     view.heldOnError = (view.heldOnError or 0) + 1
     return
   end
-  local ok, result = pcall(update, view, g, now, seat, heroId, localRoom, names)
+  local ok, result = pcall(update, view, g, now, seat, heroId, localRoom)
   if ok then return result end
   view.errorTick, view.errors = newest and newest.tick, (view.errors or 0) + 1
   error(result, 0)
 end
 
-update = function(view, g, now, seat, heroId, localRoom, names)
+-- Seat display names of a snapshot (snap2 names: seat -> name or false).
+function View.names(snap)
+  local names = {}
+  for seat, name in ipairs(snap and snap.names or {}) do
+    if type(name) == "string" then names[seat] = name end
+  end
+  return names
+end
+
+update = function(view, g, now, seat, heroId, localRoom)
   view.seat = seat
   -- Without a seat (reconnecting) the own hero cannot be told from peers.
   if not seat then return end
@@ -622,6 +638,7 @@ update = function(view, g, now, seat, heroId, localRoom, names)
   if view.onRoom then view.onRoom(newest.room.inst, newest.room.name, g) end
   -- Cross-room exit vote prompt (D039): the newest room.exit state.
   view.exitPrompt = view.exitPrompt or ExitPrompt.new()
+  local names = View.names(newest)
   ExitPrompt.update(view.exitPrompt, g, newest.room.exit, seat, now, view.newestAt, names)
   -- The local map is already the newest one while the render time is still
   -- in an earlier room: nothing to draw yet and nothing to follow.
@@ -635,7 +652,6 @@ update = function(view, g, now, seat, heroId, localRoom, names)
   for _, ent in ipairs(newest.ents) do
     if ent.c == "hero" and ent.s == seat then view.ownKey = ent.k end
   end
-  names = type(names) == "table" and names or {}
   puppets.ownHero = heroId
   Puppet.ownMarker(puppets, g, heroId, names[seat])
   View.derive(view, g, a, seat)
@@ -837,10 +853,10 @@ function View.localLines(view, g, gateState, lines)
 end
 
 -- Optional gate state is the module in hack/guest_gate.lua.
-function View.publish(path, view, g, gate, gateState, extra)
+function View.publish(path, view, g, gateStatus, gateState, extra)
   local lines = { ("view=2 utc=%.3f"):format(os.time()) }
   for _, line in ipairs(extra or {}) do lines[#lines + 1] = line end
-  if gate and gateState then gate.lines(gateState, g, lines) end
+  if gateStatus and gateState then gateStatus.lines(gateState, g, lines) end
   Puppet.localLines(g, lines)
   if view then View.lines(view, g, lines) end
   local ok, err = pcall(View.localLines, view, g, gateState, lines)

@@ -14,7 +14,6 @@ function renderView(result) {
   if (result.capture) lines.push(...result.capture);
   if (view.gate) lines.push(`gate installed=${view.gate.installed} startRoom=${view.gate.startRoom} installedBeforeStartRoom=${view.gate.installedBeforeStartRoom}`);
   if (view.gateRejected) lines.push("rejected " + Object.entries(view.gateRejected).map(([k, v]) => `${k}=${v}`).join(" "));
-  if (view.gateStock) lines.push("stock " + Object.entries(view.gateStock).map(([k, v]) => `${k}=${v}`).join(" "));
   if (view.view) lines.push(`view delay=${view.view.delay} renderTick=${view.view.renderTick} received=${view.view.received}`);
   if (view.seatDeviation) lines.push(`seat deviation last=${view.seatDeviation.last} max=${view.seatDeviation.max}`);
   // Own seat prediction (src/client/own_seat.lua), read-only.

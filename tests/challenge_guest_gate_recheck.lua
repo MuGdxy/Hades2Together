@@ -18,6 +18,7 @@ local function importModule(path)
   return modules[path]
 end
 local Gate = importModule("hack/guest_gate.lua")
+local GateStatus = importModule("hack/guest_gate_status.lua")
 local Client = importModule("client/connection.lua")
 local Puppet = importModule("hack/puppet.lua")
 local View = importModule("client/view.lua")
@@ -74,18 +75,13 @@ local f = assert(io.open(scripts .. "/CombatLogic.lua", "r"))
 local callback = assert(f:read("*a"):match("\nOnWeaponFired{%s*(function%s*%b().-\n\tend)\n}"))
 f:close()
 local fired = assert(load("return " .. callback, "@CombatLogic.lua/OnWeaponFired", "t", g))()
-local baseline = Gate.digest(g)
 fired({ name = "WeaponStaffSwing", OwnerTable = hero })
 -- R1 rewritten (D040). Was: "one shot: GameState/CurrentRun records = 0".
 -- The shot is the stock local hero's own (needed for prediction); its record
 -- is an in-memory counter. What must hold: nothing of it reaches a save or
--- the platform, the digest reports the change as a diagnostic, and the lob
--- ammo the stock weapon would drop locally never becomes a visible object.
-check("R1 one shot: in-memory record changed (diagnostic, not a failure)", g.GameState.WeaponsFiredRecord.WeaponStaffSwing, 1)
-state.hashBaseline = baseline
-local shotDiff = table.concat(Gate.audit(state, g), ",")
-check("R1 one shot: digest reports the change", shotDiff:find("GameState.WeaponsFiredRecord", 1, true) ~= nil, true)
-state.hashBaseline = nil
+-- the platform, and the lob ammo the stock weapon would drop locally never
+-- becomes a visible object.
+check("R1 one shot: in-memory record changed (not a failure)", g.GameState.WeaponsFiredRecord.WeaponStaffSwing, 1)
 check("R1 one shot: save natives reached", (engine.SaveCheckpoint or 0) + (engine.savebinary or 0) + (engine.ValidateCheckpoint or 0), 0)
 check("R1 one shot: platform natives reached", (engine.UnlockAchievement or 0) + (engine.SetRichPresence or 0)
   + (engine.ClipEvent or 0) + (engine.SendProgressionEvents or 0), 0)
@@ -101,7 +97,7 @@ check("R1 view puppet spawn passes", state.spawns.view == 1 and state.localSpawn
 g.StartRoom(g.CurrentRun, room)
 assert(state.failures.SetupHeroObject:find("hero setup failed", 1, true))
 local sent
-local client = { playerId = 2, socket = { gettime = os.clock }, sendRoomReady = function(_, inst) sent = inst; return true end }
+local client = { playerId = 2, view = {}, socket = { gettime = os.clock }, sendRoomReady = function(_, inst) sent = inst; return true end }
 client.loadedRoom = { inst = 1, name = room.Name, g = g }
 Client.checkRoomReady(client)
 check("ready after hero setup error", sent, nil)
@@ -115,13 +111,11 @@ Client.checkRoomReady(client)
 check("second instance acknowledged with first room marker", sent, nil)
 
 -- R5 rewritten (D040). Was: "audit sees loss of HP, death or unlocking".
--- The digest is a diagnostic now; the local hero host and the follow record
--- stay listed exceptions (they change on every map load). HP, death and exit
--- state that a guest presents come from the authority (hud, obj records).
+-- In-memory state is no failure; HP, death and exit state that a guest
+-- presents come from the authority (hud, obj records).
 -- What must hold: whatever the local copy does with them reaches no save and
 -- no platform entry. The stock paths that would persist them (KillHero ->
 -- RequestSave, UnlockRoomExits -> RequestSave/ValidateCheckpoint) are refused.
-state.hashBaseline = Gate.digest(g)
 hero.Health = 0
 hero.IsDead = true
 room.ExitsUnlocked = true
@@ -130,9 +124,8 @@ g.UnlockRoomExits(g.CurrentRun, room)
 check("R5 local HP/death/exits: save requests refused", state.rejected.RequestSave == 1 and state.rejected.UnlockRoomExits == 1, true)
 check("R5 local HP/death/exits: save natives reached", (engine.SaveCheckpoint or 0) + (engine.savebinary or 0), 0)
 local statusLines = {}
-Gate.lines(state, g, statusLines)
+GateStatus.lines(state, g, statusLines)
 local statusText = table.concat(statusLines, "\n")
-check("R5 digest marked diagnostic", statusText:find("role=diagnostic", 1, true) ~= nil, true)
 check("R5 gatePersist line counts the attempt", statusText:match("gatePersist [^\n]* total=(%d+)"), "1")
 
 -- R4 rewritten (D040). Was (report only): the first-room baseline accepts

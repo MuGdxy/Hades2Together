@@ -8,13 +8,9 @@ return {
   playerPort = 27780, -- Shared by play and the live authority. false disables player networking.
   bindAddress = "127.0.0.1", -- Set to the authority's LAN address for remote players.
   serverAddress = "127.0.0.1", -- play connects here.
-  observerSnapshots = false, -- Run only the read-only observer.
-  cliSnapshots = false, -- Publish read-only snapshots alongside the authority CLI.
   allowWatch = false, -- Test only: accept seatless read-only view connections (tools/trace).
   playerName = "Player",
   maxPlayers = 4,
-  hpPerExtraPlayer = 0.75,
-  lootPolicy = "round_robin",
   -- D039: seconds an exit vote waits for every seat before it times out
   -- (authority; a reload applies it to votes started afterwards).
   exitVoteSeconds = 30,
@@ -27,6 +23,10 @@ return {
   -- read, nothing owed written) before it is closed as lost.
   peerSilentSeconds = 15,
   devPort = 27779,
+  -- Guest diagnostics (view-status.txt: view, own seat, puppet and gate
+  -- readbacks, every 0.25 s). Off in the release; the test package plugins
+  -- (tools/dual/plugin.ps1) turn it on. A reload rereads it.
+  diagnostics = false,
   -- Seat context (D047, hack/seat_context.lua): "off" | "on". Authority only;
   -- h2t.ps1 seatctx on|off switches it at run time. On by default since P2
   -- (every guest seat hero is a complete retail hero; docs/seat-context.md §9).

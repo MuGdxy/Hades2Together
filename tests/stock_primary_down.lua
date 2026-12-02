@@ -163,7 +163,6 @@ for _, callbackFirst in ipairs({ true, false }) do
   game:Step(0, 1)
   pump()
   assert(not stock.ends and hero.Health == 0, "the living offline body remains in the night")
-  assert(not game:UseWhilePrimaryDown(2, 3))
   assert(Session.join(session, "Guest") == 2)
   state.connectionGeneration, state.token, state.ready = 2, 2, true
   enter(room, callbackFirst)
@@ -174,21 +173,9 @@ for _, callbackFirst in ipairs({ true, false }) do
   local door = { ObjectId = 3, Name = "ErebusExitDoor", ReadyToUse = true,
     Room = nextRoom, OnUseEvents = { { FunctionName = "AttemptUseDoor" } } }
   stock.MapState.OfferedExitDoors[3] = door
-  stock.MapState.OfferedExitDoors[99] = setmetatable({ ObjectId = 99 }, { __index = door })
-  local loot = { ObjectId = 4, Name = "PoseidonUpgrade", OnUsedFunctionName = "UseLoot" }
-  stock.MapState.RoomRequiredObjects[4] = loot
-  assert(not game:UseWhilePrimaryDown(2, 3), "stock required pickup was skipped")
-  assert(game:PushInput(2, Input.frame(2, 2, { buttons = 16 }, 1)))
-  pump()
-  assert(stock.usedPickup == loot and not stock.leaves)
-  assert(game:PushInput(2, Input.frame(3, 2, {}, 2)))
-  assert(not game:UseWhilePrimaryDown(2, 99), "distant exit was usable")
-  door.HealthCost = 1
-  assert(not game:UseWhilePrimaryDown(2, 3), "stock health cost was skipped")
-  door.HealthCost = nil
-  assert(game:PushInput(2, Input.frame(4, 2, { buttons = 16 }, 3)))
-  assert(not game:UseWhilePrimaryDown(2, 3), "simultaneous dispatch was permitted")
-  pump()
+  -- The team leaves (D039 exit vote: the stock door use on the authority).
+  door.InUse = true
+  stock.LeaveRoom(stock.CurrentRun, door)
   assert(stock.leaves == 1 and hero.Health == 0 and game:NightStatus().phase == "transition")
   enter(nextRoom, callbackFirst)
   primary = game:ReadHeroes()[1]
@@ -216,10 +203,8 @@ end
 
 do
   local game, stock, session, _, hero, _, _, _, _, damage = fixture()
-  assert(not game:StagePrimaryDown(), "fixture API trusted ambient authority")
-  env.config = { stageName = "RoomBoundary", stageBoundary = "HandoffPrimaryDown",
-    stageMap = "F_Combat01", stagePlayerSeats = {} }
-  assert(game:StagePrimaryDown() and not game:StagePrimaryDown())
+  damage()
+  assert(game.primaryDown)
   stock.KillHero(hero, {}) -- Direct story path while the team is continuing.
   assert(stock.ends == 1 and not game.primaryDown and game:NightStatus().phase == "retired")
 
@@ -236,87 +221,12 @@ do
 end
 
 do
-  local game, stock, session, state, _, _, _, pump, _, damage = fixture()
-  damage()
-  local loot = { ObjectId = 4, Name = "PoseidonUpgrade", OnUsedFunctionName = "UseLoot" }
-  stock.MapState.RoomRequiredObjects[4] = loot
-  local thread = stock.thread
-  stock.thread = function() error("fixture scheduling error") end
-  assert(not game:UseWhilePrimaryDown(2, 4))
-  stock.thread = thread
-  local handler = stock.UseLoot
-  stock.UseLoot = function() error("fixture handler error") end
-  assert(game:UseWhilePrimaryDown(2, 4))
-  local ok, err = pcall(pump)
-  assert(not ok and err:find("fixture handler error", 1, true))
-  stock.UseLoot = handler
-  assert(game:UseWhilePrimaryDown(2, 4))
-  Session.release(session, 2)
-  assert(Session.join(session, "Guest") == 2)
-  state.connectionGeneration = 2
-  pump()
-  assert(not stock.usedPickup, "queued use survived a connection change")
-
-  stock.choice = { Name = "BoonMenu", KeepOpen = true, UpgradeButtons = {
-    { Id = 50, OnPressedFunctionName = "HandleUpgradeChoiceSelection" },
-  } }
-  stock.ScreenAnchors = { ChoiceScreen = stock.choice }
-  stock.GetTopScreen = function() return stock.choice end
-  stock.HasWaitUntil = function(event) return event == "ScreenInputBoonMenu" and stock.picker ~= nil end
-  stock.GetUseTargetId = function() return 50 end
-  stock.CancelNotify = function() end
-  stock.NotifyResultsTable = {}
-  stock.notifyExistingWaiters = function(event)
-    local ok, cause = coroutine.resume(stock.picker, stock.NotifyResultsTable[event])
-    assert(ok, cause)
-  end
-  assert(game:UseWhilePrimaryDown(2, 4))
-  pump()
-  assert(not stock.usedPickup and game.primaryDown.usePending == loot)
-  assert(game:PushInput(2, Input.frame(1, 2, { buttons = 16 }, 1)))
-  assert(stock.usedPickup == loot and not game.primaryDown.usePending)
-end
-
-do
-  local game, stock, _, _, hero, guest, _, pump = fixture()
-  env.config = { stageKillPlayer = true, stagePlayerSeats = { Primary = 1, Guest = 2 } }
-  stock.ConfigOptionCache.DamageMultiplier = 1
-  stock.DamageEnemy = function(target, args)
-    assert(target == guest)
-    target.Health = math.max(0, target.Health - args.DamageAmount)
-  end
-  local originalKillHero = stock.KillHero
-  stock.KillHero = function(target, args)
-    if target == guest then target.IsDead = true
-    else originalKillHero(target, args) end
-  end
-  local Defeat = assert(loadfile("tools/stages/player-defeat.lua", "t", env))()
-  local function defeat(request, seat, actor)
-    assert(Defeat.submit(game, { "env", "kill-player", ("%032x"):format(request), "1", tostring(seat), tostring(actor) }))
-    pump()
-  end
-  defeat(1, 1, hero.ObjectId)
-  assert(hero.Health == 0 and not hero.IsDead and game.primaryDown and not stock.ends)
-  assert(guest.Health == 17 and game:PushInput(2, Input.frame(1, 2, { moveX = 1 }, 1)))
-  defeat(2, 2, guest.ObjectId)
-  assert(guest.IsDead and not stock.ends)
-  game:Step(0, 1)
-  pump()
-  assert(stock.ends == 1 and hero.IsDead and game:NightStatus().phase == "retired")
-end
-
-do
   local down = env.import("hack/primary_down.lua")
   local observer = down.heroSetup
   down.heroSetup = nil
   local ok, err = pcall(assert(loadfile("src/hack/game.lua", "t", env)))
   assert(not ok and err:find("hack/primary_down.lua is missing heroSetup", 1, true))
   down.heroSetup = observer
-  local hook = Game.ObservePrimaryDown
-  Game.ObservePrimaryDown = nil
-  ok, err = pcall(assert(loadfile("src/ready.lua", "t", env)))
-  assert(not ok and err:find("hack/game.lua is missing ObservePrimaryDown", 1, true))
-  Game.ObservePrimaryDown = hook
 end
 
 print("primary down: stock Death Defiance and exit dispatch, both load orders, and one wipe passed")

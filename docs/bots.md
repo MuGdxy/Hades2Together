@@ -61,7 +61,7 @@ bots 从 watch 连接收到的每个 ev2 `proj`，若 `o` 是某席英雄，就�
 ## 输出
 
 - **席 1**（权威本机英雄）：向权威 `commands.txt` 追加 `input 1 <x> <y> [Attack2]`（与 `h2t.ps1 input`、`fight.lua` 相同的队列）。样本变化时写，不变时每 0.5 s 重发一次。
-- **席 2**（访客本席）：访客本席预测的 CLI 命令文件 `own-input.txt`（`src/client/own_seat.lua`）。每 0.1 s 原子替换一次（`os.replace`），内容为新 id + 一段 `x y buttons 0.35`。原版 `Own.poll` 每 0.1 s 读一次，新 id 立即替换正在执行的脚本；同一个样本经 `Game:SubmitLocalPad` 驱动访客本地原版英雄（`padApplied` 是原生回执），并带 seq 作为输入帧发给权威。bots 停止或崩溃时，最后一段 0.35 s 后自然结束并释放。没有改 `src/`，也没有给探针加流式模式。
+- **席 2**（访客本席）：访客本席预测的 CLI 命令文件 `own-input.txt`（测试包 `tools/testpkg/own_input.lua`，D029）。每 0.1 s 原子替换一次（`os.replace`），内容为新 id + 一段 `x y buttons 0.35`。测试包的 `OwnInput.poll` 每 0.1 s 读一次，新 id 立即替换正在执行的脚本；同一个样本经 `Game:SubmitLocalPad` 驱动访客本地原版英雄（`padApplied` 是原生回执），并带 seq 作为输入帧发给权威。bots 停止或崩溃时，最后一段 0.35 s 后自然结束并释放。没有改 `src/`，也没有给探针加流式模式。
   - 副作用：`Own.start` 每个新 id 都调用 `resetStats`，所以 bots 运行期间 `ownSeat` 的误差统计和 `ownStarts` 只覆盖最近 0.1 s；`padSeq`/`padApplied` 不清零。
 
 ## 命中归属

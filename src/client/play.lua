@@ -6,12 +6,11 @@ local Play = {}
 Play.__index = Play
 
 function Play.new(socket, config, report)
-  -- config.guestView: present snap2/ev2 with puppets (client/view.lua).
+  -- The guest view: snap2/ev2 presented with puppets (client/view.lua) and
+  -- the own seat's prediction (client/own_seat.lua).
   return setmetatable({ socket = socket, config = config, retryAt = 0,
     connection = "connecting", sentSeq = 0, report = report,
-    view = config.guestView and View.new() or nil,
-    -- The own seat's prediction (client/own_seat.lua), guest view only.
-    own = config.guestView and Own.new(config) or nil }, Play)
+    view = View.new(), own = Own.new(config) }, Play)
 end
 
 function Play:step(game, menuOpen)
@@ -26,26 +25,24 @@ function Play:step(game, menuOpen)
     self.connects = (self.connects or 0) + 1
     -- Audit B #4: seq numbers restart with the new connection; the own seat
     -- reconciles from this connection's first ack on.
-    if self.own then Own.reconnect(self.own) end
+    Own.reconnect(self.own)
   end
   if self.client then
     local items
     items, failure = self.client:poll()
     for _, item in ipairs(items or {}) do
       if item.kind == "error" then self.reason = item.msg.reason end
-      if item.kind == "hub-quest-result" then self.questFeedback = item.msg.line end
     end
     if not failure and self.client.playerId then
       if not self.seat and self.report then
         self.report(("joined name=%s seat=%d"):format(self.config.playerName, self.client.playerId))
       end
       self.connection, self.seat = "joined", self.client.playerId
-      self.snapshot = self.client.snapshot
-      self.walletResult = self.client.walletResult
       -- A missing local hero/control reader releases the last held sample.
       local state, unavailable
       local own = self.own
-      local scripted = own and self:ownSample(now, menuOpen)
+      -- A test package's CLI script sample (D029, Play.scriptSample), else the local controls.
+      local scripted = own and self.scriptSample and self:scriptSample(now, menuOpen)
       if scripted then
         state = scripted
       elseif not menuOpen then
@@ -67,22 +64,11 @@ function Play:step(game, menuOpen)
   end
   if failure then
     if self.client then self.client:close() end
-    self.client, self.seat, self.snapshot = nil, nil, nil
-    self.boonFeedback, self.sentButtons, self.walletResult, self.questFeedback = nil, nil, nil, nil
+    self.client, self.seat = nil, nil
+    self.sentButtons = nil
     self.connection, self.retryAt, self.sentSeq = "retrying", now + 1, 0
     if failure ~= "closed" or not self.reason then self.reason = failure end
   end
-end
-
--- Guest view: the CLI script sample for this step (nil: the local controls).
--- The same sample goes to the local stock pad sampler (Game:SubmitLocalPad)
--- and, with its seq, to the authority.
-function Play:ownSample(now, menuOpen)
-  local own = self.own
-  Own.poll(own, now, (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\own-input.txt")
-  local sample = Own.sample(own, now)
-  if sample and menuOpen then sample = { moveX = 0, moveY = 0, buttons = 0 } end
-  return sample
 end
 
 function Play:ownSent(game, now, state, scripted)
@@ -108,29 +94,6 @@ function Play:ownSent(game, now, state, scripted)
   if x then Own.record(own, seq, x, y, now, moving, angle) end
   -- D044 control mode readback (hack/aim.lua) for the status lines.
   if game.AimModeLine and game.aimMode then own.aimLine = game:AimModeLine() end
-end
-
-function Play:chooseBoon(opportunity, option)
-  if self.connection ~= "joined" then return nil, "seat not connected" end
-  local sent, reason = self.client:chooseBoon(opportunity, option)
-  if sent and self.report then
-    self.report(("sent_boon seat=%d opportunity=%s option=%s"):format(self.seat, opportunity, option))
-  end
-  return sent, reason
-end
-
-function Play:wallet(op, quote)
-  if self.connection ~= "joined" then return nil, "seat not connected" end
-  local sent, reason = self.client:wallet(op, "gift:dora-first", quote)
-  if sent then
-    self.client.walletResult, self.walletResult = nil, nil
-  end
-  return sent, reason
-end
-
-function Play:claimHubQuest(quest)
-  if self.connection ~= "joined" then return nil, "seat not connected" end
-  return self.client:claimHubQuest(quest)
 end
 
 return Play

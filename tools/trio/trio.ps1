@@ -316,6 +316,17 @@ function Invoke-TrioReload($Info) {
         syncedAt = [DateTime]::UtcNow.ToString('o'); by = $env:H2T_TRIO_OWNER } | ConvertTo-Json -Compress))
     $result = [ordered]@{ build = $build; branch = $git.branch; written = $written }
     if (!(Test-TrioRunning $Info)) { $result.state = 'synced'; $result.note = 'Not all three run; the files take effect at the next start.'; return $result }
+    # Another branch layout changed the coordinator (src/reload.lua), which a hot
+    # reload cannot replace: start the instances again on the synced files.
+    if (Test-DualCoordinatorChanged $written) {
+        $result.stop = Stop-Trio $Info
+        $result.start = Start-Trio (Get-TrioInfo)
+        $result.state = 'restarted'
+        $result.note = 'src/reload.lua changed: the three instances were started again on the synced files.'
+        $result.ms = [int]([DateTime]::UtcNow - $started).TotalMilliseconds
+        Write-TrioEvent $Info "reload restarted build=$build branch=$($git.branch) ms=$($result.ms)"
+        return $result
+    }
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
     do {
         Start-Sleep -Milliseconds 300
@@ -398,7 +409,7 @@ function Get-TrioIsolation($Info) {
         if (!$view) { $rows[$guest] = $null; continue }
         $counters = Get-DualGuestCounters $view
         $row = [ordered]@{ counters = $counters; viewLocalForeign = $view.viewLocal.foreign; viewLocalSubset = $view.viewLocal.subset
-            viewSendRefused = $view.viewSend.refused; gateHashEqual = $view.gateHash.equal }
+            viewSendRefused = $view.viewSend.refused }
         $baseline = "$($Info.Root)\$guest-baseline.json"
         if (Test-Path -LiteralPath $baseline) {
             $b = [IO.File]::ReadAllText($baseline) | ConvertFrom-Json
@@ -512,7 +523,7 @@ function Invoke-TrioRun([string[]]$Words) {
             $info = Get-TrioInfo
             if (!(Test-TrioRunning $info)) { $result.recover = Start-Trio $info }
             $result.reload = Invoke-TrioReload $info
-            if ($result.reload.state -cne 'reloaded') { throw "trio reload $($result.reload.state): $($result.reload.log | ConvertTo-Json -Compress)" }
+            if ($result.reload.state -cnotin 'reloaded', 'restarted') { throw "trio reload $($result.reload.state): $($result.reload.log | ConvertTo-Json -Compress)" }
             $r = Invoke-TrioReset $info $target
             $result.reset = [ordered]@{ target = $target; ms = $r.ms }
         }

@@ -111,7 +111,7 @@ seatContextHandlers <文件:行>=<被切换次数>,…
 | 不变量 | 未安装 | `leak=0 foreignWrite=0 staleContext=0 openAtRefresh=0 detectMismatch=0 caught=0 error=0` | 全 0 |
 | 识别方式 | — | `detect=getinfo`，与调用形状 3739 次一致 | — |
 | 访客席就绪 | — | `seat2 setup:ok readyAfter:0.00s guestTasks:1664` | 探针 `prep` |
-| 访客隔离（D040，`dual fingerprint` 访客端） | `viewLocalForeign=0`，`gatePersist=0 gatePlatform=0 gateRejected=0`，`viewSendRefused=none`，`gateHashOther=none` | 同左 | — |
+| 访客隔离（D040，`dual fingerprint` 访客端） | `viewLocalForeign=0`，`gatePersist=0 gatePlatform=0 gateRejected=0`，`viewSendRefused=none` | 同左 | — |
 | 真实存档目录 | `isolation.py compare` exit 0（前后各一次快照，覆盖两场） | | |
 
 run2 的 on 场崩溃与修复见第 2 节“席位就绪”。四轮视频：`videos/p1-20261201-224000.mp4`、`-224001`（run2，on 场崩溃）、`-224750`、`-224751`（run3）、`-225209`（run4 off）、`-225153`（run4 on）。
@@ -127,9 +127,8 @@ H2T 自身的代码，在任务之外（静止值即首席）读 `CurrentRun.Her
 | `hack/stock_boon.lua` | 138、327–333、351、411、480、509、535 | 首席菜单、授予确认 |
 | `hack/guest_gate.lua` | 8 处 | 访客端门禁（访客进程，不受权威上下文影响） |
 | `hack/stock_reward.lua` | 37 | 席 1 的单位 |
-| `hack/scene.lua` | 46、60 | 场景请求的首席 |
 | `hack/world_view.lua` | `seatUnit`（537） | 快照中席 1 的单位 |
-| `hack/hub_*.lua`、`stock_quest.lua`、`crossroads_profile.lua`、`world_night.lua`、`puppet.lua` | 各 1–2 处 | 营地与剧情（C 类，静止值） |
+| `hack/hub_room.lua`、`world_night.lua`、`puppet.lua` | 各 1–2 处 | 营地与剧情（C 类，静止值；十字路口旧经济已删除，D060-1） |
 | `hack/seat_scope.lua`、`guest_splash.lua` | — | P6 删除 |
 | `tools/dual/hits.lua` | `seatOf` | 已改为 `Game:PrimaryHero()` |
 
@@ -216,7 +215,6 @@ H2T 自身的代码，在任务之外（静止值即首席）读 `CurrentRun.Her
 | `hack/game.lua` `UpdateInputOwner`、`OnMap` 中的 `runHoldings` | 建立持有表 | 删除 | D050 |
 | `hack/seat_context.lua` `roomSetup` | P1 的每房块 + `UpdateHeroTraitDictionary` | §9.2 全部每英雄段 | D047 P2 |
 | `tools/dual/reset.lua` 检查点 `holdings` | 复制持有表 | 复制各席英雄表 | D047 P2、D051 |
-| `tools/stages/boundary-fixture.lua` | `restoreGuest` 写入预置特质 | 该席上下文里原版 `AddTraitToHero` | D050 |
 | `tests/stock_guest_boon_source.lua`（5 项） | 钉住手写抽取、持有表恢复、非英雄 `AddTrait` 的边界 | 删除；仍有意义的检查移到 `tests/seat_hero.lua` 与 `tests/reward_cli.lua` | D050 |
 
 ### 9.7 实机读回

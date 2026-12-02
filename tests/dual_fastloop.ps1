@@ -85,6 +85,36 @@ try {
     $changed['hack/world_view.lua'] = [Text.Encoding]::UTF8.GetBytes('-- changed')
     $third = @(Write-DualPluginFiles $plugin $changed)
     Assert-True ($third -ccontains 'hack/world_view.lua' -and $third.Count -eq 2) "changed file: $($third -join ',')"
+    # Switching branch layouts back and forth (the sync is a mirror): layout A
+    # has a test package and a coordinator of its own, layout B is an older
+    # layout with ready.lua and no test/. Every switch leaves exactly the
+    # package's Lua files; non-Lua files of the install stay.
+    [IO.File]::WriteAllText((Join-Path $plugin 'manifest.json'), '{}')
+    $layoutA = Get-DualPluginFiles $repo 'authority' 27780 $true 'layout-a'
+    Assert-True ($layoutA.Contains('test/init.lua') -and $layoutA.Contains('test/authority.lua')) 'layout A stages the test package'
+    $layoutB = [ordered]@{}
+    foreach ($key in @($layoutA.Keys)) { if ($key -cnotlike 'test/*' -and $key -cne 'migrate.lua') { $layoutB[$key] = $layoutA[$key] } }
+    $layoutB['ready.lua'] = [Text.Encoding]::UTF8.GetBytes('-- older layout')
+    $layoutB['reload.lua'] = [Text.Encoding]::UTF8.GetBytes('-- older coordinator')
+    $layoutB.Remove('dual_build.lua'); $layoutB['dual_build.lua'] = [Text.Encoding]::UTF8.GetBytes('return { commit = "b" }')
+    $toA = @(Write-DualPluginFiles $plugin $layoutA)
+    $toB = @(Write-DualPluginFiles $plugin $layoutB)
+    Assert-True (!(Test-Path -LiteralPath (Join-Path $plugin 'test'))) 'B: the test package directory is gone'
+    Assert-True (!(Test-Path -LiteralPath (Join-Path $plugin 'migrate.lua'))) 'B: a module only A has is gone'
+    Assert-True (($toB -ccontains '-test/init.lua') -and ($toB -ccontains '-migrate.lua') -and ($toB -ccontains 'ready.lua')) "B: listed $($toB -join ',')"
+    Assert-True ($toB[-1] -ceq 'dual_build.lua') 'B: build stamp still written last'
+    Assert-True (Test-DualCoordinatorChanged ([ordered]@{ authority = $toB })) 'B: coordinator change detected'
+    Assert-True (Test-Path -LiteralPath (Join-Path $plugin 'manifest.json')) 'B: non-Lua install file kept'
+    $toA2 = @(Write-DualPluginFiles $plugin $layoutA)
+    Assert-True (Test-Path -LiteralPath (Join-Path $plugin 'test\init.lua')) 'back to A: the test package is staged again'
+    Assert-True (!(Test-Path -LiteralPath (Join-Path $plugin 'ready.lua'))) 'back to A: the older layout file is gone'
+    Assert-True (Test-DualCoordinatorChanged ([ordered]@{ authority = $toA2 })) 'back to A: coordinator change detected'
+    $full = (Get-Item -LiteralPath $plugin).FullName
+    $lua = @(Get-ChildItem -LiteralPath $full -Recurse -File -Filter '*.lua' | ForEach-Object { $_.FullName.Substring($full.Length + 1).Replace([char]92, [char]47) } | Sort-Object)
+    $expected = @($layoutA.Keys | Where-Object { $_ -like '*.lua' } | Sort-Object)
+    Assert-True (($lua -join ',') -ceq ($expected -join ',')) 'back to A: the plugin holds exactly the package'
+    $same = @(Write-DualPluginFiles $plugin $layoutA)
+    Assert-True ($same.Count -eq 0 -and !(Test-DualCoordinatorChanged ([ordered]@{ authority = $same }))) 'same layout again: nothing written, no restart'
     $guest = Get-DualPluginFiles $repo 'guest' 27780 $true 'test-build'
     Assert-True (!$guest.Contains('dual_reset.lua')) 'guest has no authority helpers'
     Assert-True ([Text.Encoding]::UTF8.GetString($guest['config.lua']).Contains('config.playerPort = 27781')) 'guest uses the relay port'

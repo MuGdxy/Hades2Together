@@ -29,7 +29,7 @@ function Get-DualPluginReplace([string]$Text, [string]$Pattern, [string]$Replace
 function Get-DualBuild([string]$Repo) {
     $commit = (& git -C $Repo rev-parse HEAD 2>$null)
     if (!$commit) { $commit = 'unknown' }
-    $dirty = (& git -C $Repo status --porcelain -- src tools/dual tools/milestone/state.lua tools/milestone/persist.lua tools/trace/view-probe.lua 2>$null)
+    $dirty = (& git -C $Repo status --porcelain -- src tools/dual tools/testpkg tools/milestone/state.lua tools/milestone/persist.lua tools/trace/view-probe.lua 2>$null)
     if ($dirty) { $commit = "$commit+dirty" }
     return $commit
 }
@@ -56,7 +56,14 @@ function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bo
         "config.playerPort = $port`nconfig.bindAddress = `"127.0.0.1`"`nconfig.serverAddress = `"127.0.0.1`"`nreturn config`n"
     # The authority accepts the seatless trace recorder (tools/trace).
     if ($authority) { $config = $config.Replace("return config`n", "config.allowWatch = true`nreturn config`n") }
-    if ($GuestView -and $spec.Role -ceq 'play') { $config = $config.Replace("return config`n", "config.guestView = true`nreturn config`n") }
+    # The test package (D029, tools/testpkg -> test/*.lua): env kill-all, enter and
+    # the own-input.txt CLI. The release mod (thunderstore.toml copies src/ only) has neither.
+    $config = $config.Replace("return config`n", "config.testPackage = true`nreturn config`n")
+    # Guest diagnostics (view-status.txt) for the test readbacks; off in the release.
+    $config = $config.Replace("return config`n", "config.diagnostics = true`nreturn config`n")
+    foreach ($file in Get-ChildItem -LiteralPath "$Repo/tools/testpkg" -Filter '*.lua' -File) {
+        $files["test/$($file.Name)"] = [IO.File]::ReadAllBytes($file.FullName)
+    }
     $settings = [ordered]@{}
     if ($spec.Config) { foreach ($key in $spec.Config.Keys) { $settings[$key] = $spec.Config[$key] } }
     if ($Overrides -and $authority) { foreach ($key in @($Overrides.Keys)) { $settings[$key] = $Overrides[$key] } }
@@ -68,7 +75,7 @@ function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bo
     $files['config.lua'] = $utf8.GetBytes($config)
     $snippet = [IO.File]::ReadAllText("$PSScriptRoot/$($spec.Snippet)")
     $text = Get-DualPluginReplace ([IO.File]::ReadAllText("$src/$($spec.Probe)")) $spec.Anchor ($snippet.Replace('$', '$$') + "`n" + '$0') "$($spec.Probe) return"
-    if ($GuestView -and $spec.Role -ceq 'play') {
+    if ($spec.Role -ceq 'play') {
         $viewProbe = [IO.File]::ReadAllText("$Repo/tools/trace/view-probe.lua")
         $text = Get-DualPluginReplace $text $spec.Anchor ($viewProbe.Replace('$', '$$') + "`n" + '$0') 'client/play.lua return (view probe)'
     }
@@ -93,11 +100,28 @@ function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bo
     return $files
 }
 
-# Writes the files that differ (all when the plugin is new). Returns the
-# relative paths written, dual_build.lua last.
+# Mirrors the package into the plugin: writes the files that differ (all when
+# the plugin is new) and first deletes every .lua file the package no longer
+# has, with the directories that end up empty (a sync from another branch
+# layout must not leave, e.g., test/init.lua or ready.lua behind). Files that
+# are not Lua (the installed manifest.json) stay. Returns the relative paths
+# written, dual_build.lua last; a deleted path is listed as "-<path>" before them.
 function Write-DualPluginFiles([string]$Plugin, $Files) {
     $written = @()
     $null = New-Item -ItemType Directory -Path $Plugin -Force
+    $root = (Get-Item -LiteralPath $Plugin).FullName.TrimEnd([char]92, [char]47)
+    $keep = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($relative in @($Files.Keys)) { $null = $keep.Add($relative.Replace([char]92, [char]47)) }
+    foreach ($file in @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter '*.lua')) {
+        $relative = $file.FullName.Substring($root.Length + 1).Replace([char]92, [char]47)
+        if (!$keep.Contains($relative)) {
+            Remove-Item -LiteralPath $file.FullName -Force
+            $written += "-$relative"
+        }
+    }
+    foreach ($dir in @(Get-ChildItem -LiteralPath $root -Recurse -Directory | Sort-Object { $_.FullName.Length } -Descending)) {
+        if (!(Get-ChildItem -LiteralPath $dir.FullName -Force)) { Remove-Item -LiteralPath $dir.FullName -Force }
+    }
     foreach ($relative in @($Files.Keys)) {
         $target = Join-Path $Plugin $relative
         $bytes = $Files[$relative]
@@ -112,4 +136,16 @@ function Write-DualPluginFiles([string]$Plugin, $Files) {
         $written += $relative
     }
     return $written
+}
+
+# src/reload.lua is the coordinator the loaded plugin keeps across a hot reload
+# (src/main.lua caches it): a sync that changes it (another branch layout)
+# only takes effect after the instances start again. $Written: name -> paths
+# (Write-DualPluginFiles results per instance).
+$script:DualCoordinatorFiles = @('reload.lua')
+function Test-DualCoordinatorChanged($Written) {
+    foreach ($paths in @($Written.Values)) {
+        foreach ($path in @($paths)) { if ($script:DualCoordinatorFiles -contains $path) { return $true } }
+    }
+    return $false
 }

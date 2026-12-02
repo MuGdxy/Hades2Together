@@ -68,7 +68,7 @@
 ## 提示界面
 
 - **显示**：三行原版界面组件——`CreateScreenObstacle`（`UILogic.lua:542`，`BlankObstacle`，原版 HUD 组 `Combat_UI`，屏幕上方居中）加原版 `CreateTextBox`；文字变化时 `DestroyTextBox` 再 `CreateTextBox`（原版界面同样这样换文字）。三行是：`Exit vote by <发起者>: door <id> -> <房间> (<奖励>)`、`Time left <n> s`（结束后 `Result: ...` 显示 3 秒）、`<席> confirmed | <席> (you) undecided | ...`。访客端倒计时以最新快照的 `left` 为准，按快照到达后经过的本地时间往下数。
-- **按钮**：原版按钮只能经打开的原版界面（`HandleScreenInput`，`UILogic.lua:883–932`）按下，打开原版界面会在整个倒计时里拿走操作。所以“Confirm/Cancel”放在模组的游戏内 ImGui 窗口（与访客祝福选择 `client/boon_menu.lua` 同一界面层）。访客按钮调 `Client:exitVote`，权威按钮调 `Game:ExitVote(首席, op)`，与 CLI 相同。
+- **按钮**：原版按钮只能经打开的原版界面（`HandleScreenInput`，`UILogic.lua:883–932`）按下，打开原版界面会在整个倒计时里拿走操作。所以“Confirm/Cancel”放在模组的游戏内 ImGui 窗口（guestui 时改原版样式，D060-6）。访客按钮调 `Client:exitVote`，权威按钮调 `Game:ExitVote(首席, op)`，与 CLI 相同。
 - **访客发起**：访客在自己窗口走到门前按“使用”。视图接管的原生地图对象一律 `UseableOff`，访客的 `SetupObstacle` 也不绑定原版交互表，所以原版门在访客本地本来按不动。`hack/puppet.lua` 只对权威报告 `st = unlocked` 的出口门（`sub = door`）做两件事：`AttachLua` 挂一个最小交互表 `{ ObjectId, Name, ManualRecordUse = true, OnUsedFunctionName = "H2TGuestExitDoor" }`，再 `UseableOn`。原版 `OnUsed` 处理器（`InteractLogic.lua:303–353`）因 `ManualRecordUse` 跳过 `RecordUse`，`OnUseEvents` 为空（门禁把 `RunEventsGeneric(nil)` 视为原版的空操作，不计拒绝），然后按名字调 `H2TGuestExitDoor`，它把门 id 交给 `Gate.exitVoteFromDoor` → `Client:exitVote("start", 门)`。原版 `AttemptUseDoor`、`LeaveRoom`、`RecordUse` 的函数体都不运行。门回到 `locked` 或换房（房间实例变化）时 `UseableOff`，改挂一个没有 `OnUsedFunctionName` 的惰性表。若本地仍有别的路径调到 `AttemptUseDoor`，门禁照旧拒绝（`gateInteract` 计数），同样转成 start。计数：`gateExitVote exitVoteFromDoor=… sent=… failed=… last=…`（门禁），`exitDoors bound=<id>:useable binds=… unbinds=… uses=…`（视图）。
 
 ## 读回

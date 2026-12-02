@@ -36,7 +36,6 @@ function Read-ViewStatus([string]$Path) {
             'gate' { $status.gate = $fields }
             'gateHero' { $status.gateHero = $fields }
             'gateRejected' { $status.gateRejected = $fields }
-            'gateStock' { $status.gateStock = $fields }
             'gateStepFailures' { $status.gateStepFailures = $rest }
             'gateLog' { $status.gateLog += $rest }
             'registry' { if (!$status.registries) { $status.registries = [ordered]@{} }; $n, $r = $rest -split ' ', 2; $status.registries[$n] = Read-DualFields $r }

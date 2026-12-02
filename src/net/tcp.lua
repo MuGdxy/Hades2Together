@@ -3,7 +3,7 @@ local Codec = import("protocol/codec.lua")
 -- Length-prefixed Codec messages over a non-blocking TCP socket.
 --
 -- Sending (backpressure, audit B #3): each message is one queued frame. A
--- state message (Tcp.LATEST: v1 snap, snap2 and its parts) replaces every
+-- state message (Tcp.LATEST: snap2 and its parts) replaces every
 -- queued frame of the same type with a lower tick that has not started on
 -- the wire, so a peer that reads slowly or not at all gets the newest state
 -- when it reads again instead of a growing backlog. Every other message
@@ -20,7 +20,7 @@ local Tcp = {
   READ_BYTES = 1024 * 1024,
   READ_SECONDS = 0.004,
   MAX_PENDING = 8 * 1024 * 1024,
-  LATEST = { snap = true, snap2 = true },
+  LATEST = { snap2 = true },
 }
 local Stream = {}
 Stream.__index = Stream

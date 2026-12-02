@@ -191,7 +191,7 @@ end
 local socket = require("socket")
 local Server = env.import("authority/server.lua")
 local Client = env.import("client/connection.lua")
-local Status = env.import("dev/observer_status.lua")
+local View = env.import("client/view.lua")
 local server = assert(Server.live(socket, 0, authority))
 local clients = {}
 local function pumpUntil(check)
@@ -212,21 +212,25 @@ local function pumpUntil(check)
   error("timed out waiting for party lifecycle")
 end
 local function join(seat)
-  clients[seat] = assert(Client.connect(socket, server:port(), "CLI " .. seat))
+  clients[seat] = assert(Client.connect(socket, server:port(), "CLI " .. seat, nil, nil, View.new()))
   pumpUntil(function() return clients[seat].playerId ~= nil end)
   assert(clients[seat].playerId == seat)
 end
 local seats = scenario == "seats" and 4 or 2
 for seat = 1, seats do join(seat) end
+-- The authority projection every snap2 is built from, and each client's
+-- newest snap2 of the same room instance.
 local function seesParty(offlineSeat)
+  local actors = authority:ReadActors()
+  if not actors.room or #actors.heroes ~= seats then return false end
+  assert(actors.room.id == opening.room.id and actors.room.name == hub.Name and #actors.enemies == 0)
+  for seat, entry in ipairs(actors.heroes) do
+    assert(entry.playerId == seat and entry.id == 89 + seat and entry.alive)
+    if entry.connected ~= (seat ~= offlineSeat) then return false end
+  end
   for _, client in pairs(clients) do
-    local snap = client.snapshot
-    if not snap or not snap.room or #snap.heroes ~= seats then return false end
-    assert(snap.room.id == opening.room.id and snap.room.name == hub.Name and #snap.enemies == 0)
-    for seat, entry in ipairs(snap.heroes) do
-      assert(entry.playerId == seat and entry.id == 89 + seat and entry.alive)
-      if entry.connected ~= (seat ~= offlineSeat) then return false end
-    end
+    local newest = client.view.snaps[#client.view.snaps]
+    if not newest or newest.room.inst ~= opening.room.id or newest.room.name ~= hub.Name then return false end
   end
   return true
 end
@@ -235,8 +239,8 @@ pumpUntil(function()
   return seesParty()
 end)
 for seat, client in ipairs(clients) do
-  local status = Status.format(client.snapshot, { connection = "joined", seat = client.playerId, sentSeq = client.seq })
-  assert(status:find("room=Hub_Main id=" .. opening.room.id, 1, true))
+  local newest = client.view.snaps[#client.view.snaps]
+  assert(newest.room.name == "Hub_Main" and newest.room.inst == opening.room.id)
   assert(authority:BindHero(seat) == 89 + seat)
   assert(client:sendInput({ moveX = seat / 4, moveY = -seat / 4 }))
 end
@@ -265,8 +269,8 @@ else
   assertAbsent()
   assert(not authority:SubmitInput(1, 1, {}) and not authority:SubmitInput(1, 3, {}))
   pumpUntil(function()
-    local snap = clients[1].snapshot
-    return snap and not snap.room and #snap.heroes == 0
+    local actors = authority:ReadActors()
+    return not actors.room and #actors.heroes == 0 and clients[1].view.noRoom ~= nil
   end)
   assert(not connected[1] and not connected[3])
   print("four independent Crossroads TCP seats, input routes, and snapshot invalidation passed")
