@@ -35,9 +35,8 @@ RUNS = [
     ("L2-before-retask", "修复前的 L2：敌人 AI 改目标未经统一切换点，子任务把席 1 的语音记录写进席 2 的个人分区", ["out_of_bounds_write"]),
     # hub (second part): server + both guests' traces (tools/trio/live-serialcheck-hub.ps1)
     ("hub-h5", "hub H5 世界申请：席 1 收获、两席并发收获同一地块（一个批准一个拒绝）、席 1 种植", []),
-    # GameState.GardenPlots is read on every map load (PatchLogic.lua:52) but marked reachable on
-    # Hub_Main only: a real violation kept until hub widens its reach (lead, 2026-12-02)
-    ("hub-h35", "hub H3.5 汇合同步点：两席分处两图各加世界库存，席 1 走进席 2 的图", ["out_of_bounds_write"]),
+    # GameState.GardenPlots reach widened to global (PatchLogic.lua:52 reads it on every map load): 0 violations
+    ("hub-h35", "hub H3.5 汇合同步点：两席分处两图各加世界库存，席 1 走进席 2 的图", []),
     ("hub-fcommit", "故意违例：访客 1 关掉提交标记校验，读到未提交版本的地块", ["uncommitted_visible"]),
     ("hub-fclaims", "故意违例：两访客关掉申请，各自本地收获同一地块", ["cycle", "out_of_bounds_write"]),
 ]
