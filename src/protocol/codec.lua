@@ -1,6 +1,6 @@
 -- Restricted serializer for protocol tables.
--- Values: nil, boolean, number, string, array, string-keyed object.
--- Object keys are written in sorted order so the same table encodes the same bytes.
+-- Values: nil, boolean, number, string, array, string-keyed object, string/number map.
+-- Object/map keys are written in sorted order so the same table encodes the same bytes.
 
 local Codec = {}
 
@@ -10,12 +10,16 @@ local MAX_DEPTH = 24
 local function isArray(value)
   local count = 0
   for key in pairs(value) do
-    if type(key) ~= "number" then
+    if type(key) ~= "number" or key < 1 or key ~= math.floor(key) then
       return false
     end
     count = count + 1
   end
   return count == #value
+end
+
+local function finiteNumber(n)
+  return type(n) == "number" and n == n and n ~= math.huge and n ~= -math.huge
 end
 
 local function encode(value)
@@ -47,16 +51,32 @@ local function encode(value)
     return table.concat(parts)
   end
 
-  local keys = {}
+  local strKeys, numKeys = {}, {}
   for key in pairs(value) do
-    if type(key) ~= "string" then
-      error("codec object keys must be strings")
+    if type(key) == "string" then
+      strKeys[#strKeys + 1] = key
+    elseif finiteNumber(key) then
+      numKeys[#numKeys + 1] = key
+    else
+      error("codec object keys must be strings or finite numbers")
     end
-    keys[#keys + 1] = key
   end
-  table.sort(keys)
-  local parts = { "o", tostring(#keys), ";" }
-  for _, key in ipairs(keys) do
+  table.sort(strKeys)
+  if #numKeys == 0 then
+    local parts = { "o", tostring(#strKeys), ";" }
+    for _, key in ipairs(strKeys) do
+      parts[#parts + 1] = encode(key)
+      parts[#parts + 1] = encode(value[key])
+    end
+    return table.concat(parts)
+  end
+  table.sort(numKeys)
+  local parts = { "m", tostring(#numKeys + #strKeys), ";" }
+  for _, key in ipairs(numKeys) do
+    parts[#parts + 1] = encode(key)
+    parts[#parts + 1] = encode(value[key])
+  end
+  for _, key in ipairs(strKeys) do
     parts[#parts + 1] = encode(key)
     parts[#parts + 1] = encode(value[key])
   end
@@ -129,6 +149,21 @@ local function decodeAt(data, index, depth)
       key, cursor = decodeAt(data, cursor, depth + 1)
       if type(key) ~= "string" or seen[key] then
         error("codec invalid or repeated object key")
+      end
+      seen[key] = true
+      object[key], cursor = decodeAt(data, cursor, depth + 1)
+    end
+    return object, cursor
+  end
+  if tag == "m" then
+    local count, cursor = countAt(data, index, ";")
+    local object, seen = {}, {}
+    for _ = 1, count do
+      local key
+      key, cursor = decodeAt(data, cursor, depth + 1)
+      local kt = type(key)
+      if (kt ~= "string" and kt ~= "number") or seen[key] then
+        error("codec invalid or repeated map key")
       end
       seen[key] = true
       object[key], cursor = decodeAt(data, cursor, depth + 1)

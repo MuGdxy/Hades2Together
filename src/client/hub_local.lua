@@ -59,7 +59,13 @@ function HubLocal.committed(st)
 end
 
 local function send(st, msg)
-  if type(st.send) == "function" then pcall(st.send, msg) end
+  if type(st.send) == "function" then
+    local ok, err = pcall(st.send, msg)
+    if not ok then
+      st.errors = (st.errors or 0) + 1
+      st.error = "send " .. tostring(type(msg) == "table" and msg.t or "?") .. ": " .. tostring(err)
+    end
+  end
 end
 
 -- The world part the check compares (D069-3, D070): only exclusive world keys.
@@ -478,7 +484,7 @@ local function load(g, Gate, gateState, map)
 end
 
 -- Installs the ready state (see the header).
-function HubLocal.install(st, g, Gate, gateState)
+function HubLocal.install(st, g, Gate, gateState, up)
   local ready = st.ready
   local head, value = ready.head, ready.value
   -- A resume (a reconnect, a later load of the hub) keeps this seat's own
@@ -512,6 +518,9 @@ function HubLocal.install(st, g, Gate, gateState)
   -- The authority's copy of this seat's partition: the uplink diffs against it (H4).
   st.uplinkBase, st.uplinkSent = SeatState.extract(value.GameState, value.CurrentRun), nil
   st.worldBase, st.worldSent = WorldMerge.snapshot(value.GameState, value.CurrentRun), nil
+  if head.kind == "entry" and up and up.inflight and up.inflight.owner == "hub" then
+    up.inflight, up.resendFrom = nil, nil
+  end
   for _, op in ipairs(pending or {}) do applyLive(g, op) end
   for _, op in ipairs(pendingWorld or {}) do WorldMerge.apply(g, op) end
   st.rebased = (st.rebased or 0) + #(pending or {}) + #(pendingWorld or {})
@@ -574,7 +583,7 @@ function HubLocal.frame(st, view, g, Gate, gateState)
     if not ok then st.errors, st.error = st.errors + 1, "reinstall: " .. tostring(err) end
   elseif localRoom and fresh and gateState and gateState.installed
     and not gateState.following then
-    local ok, err = pcall(HubLocal.install, st, g, Gate, gateState)
+    local ok, err = pcall(HubLocal.install, st, g, Gate, gateState, up)
     if not ok then st.errors, st.error = st.errors + 1, "install: " .. tostring(err) end
     st.checkDue = true
   elseif newest and not localRoom and st.mode == "local" then

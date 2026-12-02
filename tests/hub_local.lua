@@ -1512,5 +1512,31 @@ test("D089: parked Hub InSeatContext/ThreadInSeatContext keeps stockHero (IsDead
   assert(game:HubTalkLines()[1]:find("CurrentRun.Hero.IsDead", 1, true), "FirstFailedRequirement logged: " .. game:HubTalkLines()[1])
 end)
 
+test("D089: protocol Codec round-trips sparse integer-keyed tables (CurrentRun.MapStates) in seatDelta", function()
+  local Codec = env.import("protocol/codec.lua")
+  local ops = {
+    { op = "set", path = { "CurrentRun", "MapStates", "Flashback_Hub_Main" },
+      value = { [583639] = { Destroyed = true, Animation = "HecateHide" }, [583657] = { Talked = true } } },
+    { op = "set", path = { "CurrentRun", "LineHistory", 2 },
+      value = { SpeakerName = "PlayerUnit_Flashback", SubtitleColor = { 255, 200, 100, 255 } } },
+  }
+  local delta = Messages.seatDelta(5, 4, 1, 1, ops)
+  local encoded = Codec.encode(delta)
+  local decoded, err = Codec.decode(encoded)
+  assert(decoded, "codec decoded seatDelta: " .. tostring(err))
+  eq(Messages.validSeatDelta(decoded), true, "decoded seatDelta validates")
+  eq(decoded.ops[1].value[583639].Destroyed, true, "sparse integer key 583639 preserved")
+  eq(decoded.ops[1].value[583657].Talked, true, "sparse integer key 583657 preserved")
+  eq(decoded.ops[2].value.SubtitleColor[2], 200, "dense array still round-trips")
+  -- Deterministic encoding regardless of insertion order for mixed/sparse maps.
+  local m1, m2 = { [10] = "a", [2] = "b", x = 1 }, { x = 1, [2] = "b", [10] = "a" }
+  eq(Codec.encode(m1), Codec.encode(m2), "map encoding is canonical")
+  local dm = assert(Codec.decode(Codec.encode(m1)))
+  eq(dm[10], "a"); eq(dm[2], "b"); eq(dm.x, 1)
+  -- Duplicate or bad map keys rejected.
+  eq(Codec.decode("m2;n1;s1:an1;s1:b"), nil, "duplicate numeric map key rejected")
+  eq(Codec.decode("m1;tz"), nil, "boolean map key rejected")
+end)
+
 print(("hub_local: %d passed, %d failed"):format(passed, failures))
 os.exit(failures == 0 and 0 or 1)
