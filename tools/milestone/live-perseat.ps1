@@ -228,6 +228,55 @@ try {
         Row 'save' "seat1 MetaCurrency=11 digest=$($w0[1].digest); seat2 MetaCurrency=22 weapon=WeaponAxe digest=$($w0[2].digest)" 'perseat save (SaveCheckpoint via the save guard); perseat load (LoadCheckpoint)' ("$($sv.header); after load: seat1 digest=$($w1[1].digest) MetaCurrency=$(Amount $w1 1 'MetaCurrency'); seat2 digest=$($w1[2].digest) MetaCurrency=$(Amount $w1 2 'MetaCurrency') weapon=$($wp.values.'GameState.PrimaryWeaponName'); $($w1.line); HUD [$($h[0].wallet)] / [$($h[1].wallet)]") $ok
     }
 
+    if ($Only -contains 'h2tsave') {
+        # ---- h2tsave: the authority's own save (D083): room change -> file; restart -> world and players back ----
+        function H2T-Status { $r = Trio @('h2tsave', 'status'); $f = [ordered]@{ raw = "$($r.rows)" }; foreach ($m in [regex]::Matches("$($r.rows)", '(\w+)=(\S*)')) { $f[$m.Groups[1].Value] = $m.Groups[2].Value }; return $f }
+        function H2T-Digests { $r = Trio @('h2tsave', 'digests'); $d = @{ world = $null; players = @{} }; foreach ($row in @($r.rows)) { if ($row -cmatch '\Aworld=(\S+)') { $d.world = $Matches[1] } elseif ($row -cmatch '\Aplayer (\S+)=(\S+)') { $d.players[$Matches[1]] = $Matches[2] } }; return $d }
+        $iso = Join-Path $Out 'isolation'
+        New-Item -ItemType Directory -Force -Path $iso | Out-Null
+        & python "$Repo\tools\trace\isolation.py" snapshot "$iso\before.json" before | Out-Null
+
+        Note "`n## h2tsave write`npre: reset safe; wallets 11 / 22; seat 1 ZeusWeaponBoon, seat 2 ApolloWeaponBoon; world upgrades WorldUpgradeToolsShop, WorldUpgradeGarden; action: trio enter F_Combat01 (stock LeaveRoom -> RequestSave)"
+        $null = Trio @('reset', 'safe')
+        $null = Trio @('wait', 'guests=F_Reprieve01', '--timeout', '60') -Soft
+        $null = Trio @('wallet', 'set', '1', 'MetaCurrency', '11'); $null = Trio @('wallet', 'set', '2', 'MetaCurrency', '22')
+        $null = Trio @('trait', '1', 'add', 'ZeusWeaponBoon', 'Rare') -Soft; $null = Trio @('trait', '2', 'add', 'ApolloWeaponBoon', 'Rare') -Soft
+        foreach ($u in 'WorldUpgradeToolsShop', 'WorldUpgradeGarden') {
+            $null = Trio @('state', 'set', "GameState.WorldUpgradesViewed.$u=true", "GameState.WorldUpgradesAdded.$u=true", "GameState.WorldUpgrades.$u=true")
+        }
+        $s0 = H2T-Status
+        $null = Trio @('enter', 'F_Combat01')
+        $null = Trio @('wait', 'guests=F_Combat01', '--timeout', '60') -Soft
+        $deadline = [DateTime]::UtcNow.AddSeconds(20)
+        do { $s1 = H2T-Status; if ([int]("0" + ($s1.saves -replace '\D', '')) -gt [int]("0" + ($s0.saves -replace '\D', ''))) { break }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $deadline)
+        $d1 = H2T-Digests
+        $savedPlayers = @{}
+        foreach ($pair in ("$($s1.players)" -split ',')) { if ($pair -cmatch '\A([^:]+):(\S+)\z') { $savedPlayers[$Matches[1]] = $Matches[2] } }
+        $ok = @((Check ($s1.error -ceq 'none' -and $s1.map -ceq 'F_Combat01' -and $s1.seq -cmatch '\A\d+\z') "h2tsave write: saved at the room change (seq=$($s1.seq) map=$($s1.map) bytes=$($s1.bytes) error=$($s1.error))"),
+            (Check ($s1.world -ceq $d1.world) "h2tsave write: saved world digest = the authority's now ($($s1.world)/$($d1.world))"),
+            (Check ($savedPlayers.Count -ge 2 -and @($savedPlayers.Keys | Where-Object { $savedPlayers[$_] -cne $d1.players[$_] }).Count -eq 0) "h2tsave write: saved player digests = now ($($s1.players))"),
+            (Check ("$($s1.dir)" -cnotmatch '(?i)saved_games') "h2tsave write: the save directory is in the package ($($s1.dir))")) -notcontains $false
+        Row 'h2tsave write' 'reset safe; wallets 11/22; seat 1 ZeusWeaponBoon, seat 2 ApolloWeaponBoon; WorldUpgradeToolsShop, WorldUpgradeGarden' 'trio enter F_Combat01 (stock LeaveRoom -> RequestSave)' ("$($s1.raw); digests now world=$($d1.world) players=$(($d1.players.GetEnumerator() | ForEach-Object { "$($_.Key):$($_.Value)" }) -join ',')") $ok
+
+        Note "`n## h2tsave restore`npre: the save above; action: trio stop + trio recover (the authority restarts with a fresh /DirectLoad world)"
+        $null = Trio @('stop')
+        $null = Trio @('recover')
+        $null = Trio @('wait', 'guests=F_Reprieve01', '--timeout', '120') -Soft
+        $deadline = [DateTime]::UtcNow.AddSeconds(30)
+        do { $s2 = H2T-Status; if ($s2.restore -cne '-') { break }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $deadline)
+        $d2 = H2T-Digests
+        $w2 = Wallets
+        & python "$Repo\tools\trace\isolation.py" snapshot "$iso\after.json" after | Out-Null
+        $cmp = (& python "$Repo\tools\trace\isolation.py" compare "$iso\before.json" "$iso\after.json" 2>&1 | Out-String)
+        $isoCode = $LASTEXITCODE
+        $ok = @((Check ($s2.restore -ceq 'restored' -and $s2.restoreSeq -ceq $s1.seq) "h2tsave restore: restored from the save (restore=$($s2.restore) from=$($s2.restoreFrom) seq=$($s2.restoreSeq), saved seq=$($s1.seq))"),
+            (Check ($d2.world -ceq $s1.world) "h2tsave restore: world digest = the save's ($($d2.world)/$($s1.world))"),
+            (Check (@($savedPlayers.Keys | Where-Object { $savedPlayers[$_] -cne $d2.players[$_] }).Count -eq 0) "h2tsave restore: every player's digest = the save's"),
+            (Check ((Amount $w2 1 'MetaCurrency') -eq 11 -and (Amount $w2 2 'MetaCurrency') -eq 22) "h2tsave restore: wallets 11 / 22"),
+            (Check ($isoCode -eq 0) "isolation compare: the real save directory unchanged (exit $isoCode)")) -notcontains $false
+        Row 'h2tsave restore' "save seq=$($s1.seq) world=$($s1.world)" 'trio stop; trio recover' ("$($s2.raw); digests world=$($d2.world) players=$(($d2.players.GetEnumerator() | ForEach-Object { "$($_.Key):$($_.Value)" }) -join ','); wallets $(Amount $w2 1 'MetaCurrency')/$(Amount $w2 2 'MetaCurrency'); isolation compare exit=$isoCode") $ok
+    }
+
     if ($Drop) {
         # ---- drop: the boss material, one per seat (D058-3, needs p5use per-seat pickups) ------
         Note "`n## drop`npre: checkpoint $($g.cp), Hecate at her last stage, both wallets read; action: boss kill; then each seat takes its share"
