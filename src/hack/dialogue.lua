@@ -305,6 +305,8 @@ function Game:TalkPlay(original, source, textLines, args, ...)
   local event = shared and self:TalkMainlineDialogue(textLines.Name) and self:TalkMainlineEventStart(seat, textLines.Name) or nil
   local mine = Dialogue.start(t, seat, name(textLines.Name) or "Unnamed",
     type(source) == "table" and name(source.Name) or nil, clock(self), tick(self), shared)
+  -- The map load it plays in: a map load ends it (Game:UpdateTalk).
+  mine.load = g.SessionState and g.SessionState.MapLoads
   self.talkCo = self.talkCo or setmetatable({}, { __mode = "k" })
   local outer = self.talkCo[co]
   self.talkCo[co] = seat
@@ -401,6 +403,18 @@ end
 function Game:UpdateTalk()
   local t = self.talk
   if not t then return end
+  -- A map load ends the dialogues of the map left: retail drops their
+  -- threads with the map, so their PlayTextLines never returns to finish
+  -- them (a reset, a room change mid-dialogue). Without this the seat stayed
+  -- "in a dialogue" (blocked) in every later room (p5use live run 13).
+  local mapState = rom.game.SessionState
+  local load = type(mapState) == "table" and mapState.MapLoads or nil
+  for seat, s in pairs(t.sessions or {}) do
+    if s.current and s.current.load ~= nil and load ~= nil and s.current.load ~= load then
+      Dialogue.finish(t, seat, clock(self), tick(self))
+      t.mapEnded = (t.mapEnded or 0) + 1
+    end
+  end
   -- D066: seats back online get the main story events they missed.
   local online = {}
   for _, s in ipairs(self:ExitVoteOnline()) do online[s] = true end

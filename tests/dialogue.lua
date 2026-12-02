@@ -547,6 +547,24 @@ test("D063: seat 2 talks on its own: only seat 2 is blocked; seat 1's advance is
   eq(list(g.records), "TestTalk01", "recorded once")
 end)
 
+test("a map load ends the dialogues of the map left (their retail threads are gone)", function()
+  local server, api, game, p1, p2 = twoSeats()
+  queue(game, "TestTalk01")
+  g.SessionState = g.SessionState or {}
+  g.SessionState.MapLoads = 7
+  assert(game:SeatUse(2, "NPC_Test_01"))
+  eq(Dialogue.playing(game.talk, 2), true, "seat 2 talks")
+  eq(game:SeatInputBlock(2).reasons.talk, true, "blocked by its dialogue")
+  game:UpdateTalk()
+  eq(Dialogue.playing(game.talk, 2), true, "same map: still talking")
+  g.SessionState.MapLoads = 8 -- a reset / room change: retail dropped the dialogue's thread
+  game:UpdateTalk()
+  eq(Dialogue.playing(game.talk, 2), false, "the map load ended it")
+  eq(game:SeatInputBlock(2), nil, "seat 2 no longer blocked")
+  eq(game.talk.mapEnded, 1, "counted")
+  g.SessionState.MapLoads = nil
+end)
+
 test("D063: two seats talk at once; each advance moves only its own line", function()
   local server, api, game, p1, p2 = twoSeats()
   queue(game, "TestTalk01")
