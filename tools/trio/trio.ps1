@@ -673,12 +673,13 @@ function Invoke-TrioAction([string[]]$Words) {
                     $cages = if ($fp.cages -and $fp.cages -cmatch '\A(\d+)/(\d+)/(\d+)\z') { @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3]) } else { $null }
                     if ($cages -and $cages[0] -gt 0) {
                         if ($cages[2] -ge $cages[0]) { return [ordered]@{ cleared = $true; killAll = $kills; cagesOpened = $opened; cages = $fp.cages; ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds; room = $fp.room } }
-                    } elseif ($fp.encounterDone -ceq 'true' -and (!$fp.requiredKill -or $fp.requiredKill -ceq '0') -and
-                        (!$fp.requiredUnits -or $fp.requiredUnits -cin '0', 'none') -and
-                        (!$fp.wheel -or $fp.wheel -ceq 'none') -and ([int]$fp.rewards -gt 0 -or $fp.exitsUnlocked -ceq 'true')) {
-                        # Also no required kill or room-required unit left (Ephyra's soul pylon, a room spawn).
-                        # The room's last encounter: its reward is up or its exits unlocked (an O ship room's first
-                        # stage completes without either; the wheel stage after it is the room's).
+                    } elseif ((!$fp.requiredKill -or $fp.requiredKill -ceq '0') -and
+                        (!$fp.requiredUnits -or $fp.requiredUnits -cin '0', 'none') -and (!$fp.wheel -or $fp.wheel -ceq 'none') -and
+                        ([int]$fp.rewards -gt 0 -or ($fp.encounterDone -ceq 'true' -and $fp.exitsUnlocked -ceq 'true'))) {
+                        # No required kill or room-required unit left (Ephyra's soul pylon, a room spawn), no
+                        # stage waiting for the ship's wheel, and the room's reward is up (or, without one, the
+                        # encounter is done and the exits unlocked). An O ship room's first stage completes with
+                        # neither; its wheel stage is marked complete only once its reward is taken (live run 7).
                         return [ordered]@{ cleared = $true; killAll = $kills; wheels = $wheels; ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds; room = $fp.room }
                     }
                     $line = "env kill-all"
