@@ -689,7 +689,8 @@ function Invoke-TrioAction([string[]]$Words) {
                     $status = Read-DualText "$(Get-TrioProfile $info 'server')\status.txt"
                     $receipt = ($status -split "\r?\n" | Where-Object { $_ -cmatch '\A(OK|ERR) env kill-all request=' } | Select-Object -Last 1)
                 } while ([DateTime]::UtcNow -lt $deadline -and ($receipt -cnotmatch 'state=(completed|failed|empty)'))
-                if ($receipt -cnotmatch 'state=completed' -or $receipt -cnotmatch 'kept=(\d+):(\w+)') { throw "trio env keep-one: $receipt" }
+                # empty: the kept enemy was the only one (nothing else to kill).
+                if ($receipt -cnotmatch 'state=(completed|empty)' -or $receipt -cnotmatch 'kept=(\d+):(\w+)') { throw "trio env keep-one: $receipt" }
                 return [ordered]@{ kept = [long]$Matches[1]; name = $Matches[2]; receipt = $receipt }
             }
             if ($Words.Count -ne 2 -or $Words[1] -cne 'kill-all') { throw 'Use trio env kill-all | trio env clear | trio env keep-one.' }
