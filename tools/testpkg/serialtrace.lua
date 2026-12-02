@@ -122,14 +122,13 @@ local function summary(v)
   if t == "table" then
     v = SHADOW[v] or v
     local id = rawget(v, "ObjectId")
-    if type(id) == "number" then return "unit#" .. id end
     local keys, n = {}, 0
     for k, x in next, v do
       n = n + 1
       if x and #keys < 60 then keys[#keys + 1] = tostring(k) end
     end
     table.sort(keys)
-    return { keys = keys, n = n }
+    return { keys = keys, n = n, id = type(id) == "number" and id or nil }
   end
   if t == "nil" then return nil end
   return "<" .. t .. ">"
