@@ -476,6 +476,9 @@ test("seat 2 uses the NPC: dialogue started by seat 2, records once, both guests
     eq(dlg.pt, "Portrait_Test_01"); eq(dlg.wait, "advance"); eq(dlg.nar, nil)
     eq(snap.hud[1].blk, true, "seat 1 blocked"); eq(snap.hud[2].blk, true, "seat 2 blocked")
   end
+  -- One per-seat input block state (Game:SeatInputBlock): reason talk for every seat.
+  eq(game:SeatInputBlock(1).reasons.talk, true); eq(game:SeatInputBlock(2).reasons.talk, true)
+  eq(game:SeatInputBlockLine(), "seatInputBlock 1:talk,2:talk neutralInputs=0")
   -- Input during the dialogue is neutral (audit B #5).
   game:SubmitInput(1, 1, { moveX = 1, moveY = 0, buttons = 1 })
   local f = game.submitted[#game.submitted]
@@ -495,6 +498,7 @@ test("seat 2 uses the NPC: dialogue started by seat 2, records once, both guests
   eq(g.PlayingTextLines, false)
   local snap = lastSnap2(p2)
   eq(snap.room.dlg, nil); eq(snap.hud[2].blk, nil, "input unblocked")
+  eq(game:SeatInputBlock(2), nil); eq(game:SeatInputBlockLine(), "seatInputBlock none neutralInputs=1")
   eq(list(g.records), "TestTalk01", "recorded once")
   local lines = game:TalkLines()
   eq(lines[1]:find("counts=advanced:2,deliveredAdvance:2,finished:1,rejected:1,started:1", 1, true) ~= nil, true, lines[1])

@@ -36,7 +36,7 @@
 | `src/hack/dialogue.lua` | Game 部件：经包装注册表（`hack/hooks.lua`，owner `talk`，`Game:TalkHooks`）钩住原版 `PlayTextLines`、`DisplayTextLine`（只记录，原样调用下一层）；`Game:Talk(席, op, k, 来源)` 是唯一入口（访客 `talk` 消息、控制队列）；`DeliverTalk`：原版行确实在等（`HasWaitUntil`）才通知——推进 `notifyExistingWaiters("NarrativeLineNextInput")`，选项先写 `NotifyResultsTable.NarrativeLineChoiceInput = screen.ChoiceIds[k]`；`TalkAutoAdvance`（包装原版 `AutoAdvanceNarration`，见规则表）；`TalkBlocks`/`TalkView`；`TalkNpc`（触及范围：NPC 的 `InteractDistance`，否则 200）→ `UseNpc`（原版 `OnUsed` 的 NPC 部分，在该席上下文里用原版 `thread` 跑）；`TalkCommand`、`TalkLines`。 |
 | `src/hack/reward.lua` | P3 的 `Game:SeatUse(席[, 目标])`：席位的 Use 在触及范围内取最近的奖励、出口门或 NPC；NPC 交给 `UseNpc`；CLI 给出目标时只用那个 NPC。 |
 | `src/hack/world_view.lua` | snap2 `room.dlg`、`hud[席].blk`。 |
-| `src/hack/input_route.lua` | `SubmitInput`：`TalkBlocks` 时提交中性输入（计数 `talkBlockedInputs`）。 |
+| `src/hack/input_route.lua` | 每席唯一的输入阻断状态 `Game:SeatInputBlock(席)` → `{ reasons = { talk = true, … } }` 或 nil（对话给出 `talk`；p5use 的过场冻结合并时作为 `cutscene` 接入）；`SubmitInput` 只查它，阻断时提交中性输入；状态行 `seatInputBlock 1:talk,2:talk neutralInputs=N`。 |
 | `src/authority/server.lua` | 访客消息 `talk` 入队，下一步以连接的席位调 `Game:Talk`；拒绝回 `error "talk <op>: <原因>"`。 |
 | `src/client/connection.lua` | 发送白名单 `talk = "choice"`；`Client:talk(op, k)`；`view.talk`。 |
 | `src/client/dialogue_view.lua` | 访客窗口：原版对话界面同样的组件与位置（头像、对话框或旁白框、说话者名牌、文本、选项、投票行），角色包按 `Portrait_<名>_` 加载；ImGui 按钮（发起者的 Continue、各选项）调 `Client:talk`；读回 `talkView`/`talkViewPart`。 |
@@ -63,7 +63,7 @@
 | `ch` | 选项的原版 `ChoiceText` 键（只在 `choice`，1–8 项） |
 | `vote` | `left`（剩余秒，0.1 精度；访客以它为准往下数）、`votes`（长度 maxPlayers：`k` 已投、`0` 未投、`-1` 离线）、`res`（结果）、`dec`（到点无人投票后由哪一席决定） |
 
-- `hud[席].blk = true`：权威阻断该席输入（对话中）。不阻断时省略。
+- `hud[席].blk = true`：权威阻断该席输入（`Game:SeatInputBlock`，对话中原因为 talk）。不阻断时省略。
 
 ## CLI
 

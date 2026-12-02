@@ -644,9 +644,9 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
   local hud, acks, names = {}, {}, {}
   for seat = 1, maxPlayers do
     hud[seat] = heroes[seat] and hudFor(seatUnit(game, g, seat), heroes[seat]) or false
-    -- Audit B #5: the authority blocks this seat's input (dialogue): state, so
+    -- Audit B #5: the authority blocks this seat's input (Game:SeatInputBlock): state, so
     -- the guest's local hero stands still instead of being pulled back.
-    if hud[seat] and type(game.TalkBlocks) == "function" and game:TalkBlocks(seat) then hud[seat].blk = true end
+    if hud[seat] and type(game.SeatInputBlock) == "function" and game:SeatInputBlock(seat) then hud[seat].blk = true end
     acks[seat] = ack and Messages.validTick(ack[seat]) and ack[seat] or 0
     names[seat] = heroes[seat] and Messages.validPlayerName(heroes[seat].displayName) and heroes[seat].displayName or false
   end

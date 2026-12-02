@@ -211,7 +211,8 @@ function Game:Talk(seat, op, k, source)
 end
 
 -- Audit B #5 / D047-3: during a dialogue every seat's input is blocked (the
--- stock blocks its one player with AddInputBlock "PlayTextLines").
+-- stock blocks its one player with AddInputBlock "PlayTextLines"). The reason
+-- talk of Game:SeatInputBlock (hack/input_route.lua).
 function Game:TalkBlocks(seat)
   return self.talk ~= nil and self.talk.current ~= nil
 end
@@ -318,7 +319,8 @@ function Game:TalkLines()
   local function hooked(fn) return Hooks.has(self:Hooks(), fn, "talk") == true end
   lines[#lines + 1] = ("talkStock playing=%s hooks=%s,%s,%s blockedInputs=%d waitNext=%s waitChoice=%s"):format(
     tostring(g.PlayingTextLines == true), tostring(hooked("PlayTextLines")), tostring(hooked("DisplayTextLine")),
-    tostring(hooked("AutoAdvanceNarration")), self.talkBlockedInputs or 0, tostring(waiting(NEXT)), tostring(waiting(CHOICE)))
+    tostring(hooked("AutoAdvanceNarration")), self.seatBlockedInputs or 0, tostring(waiting(NEXT)), tostring(waiting(CHOICE)))
+  if type(self.SeatInputBlockLine) == "function" then lines[#lines + 1] = self:SeatInputBlockLine() end
   return lines
 end
 
