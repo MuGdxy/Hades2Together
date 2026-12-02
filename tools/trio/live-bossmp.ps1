@@ -432,7 +432,9 @@ try {
         # One action: retail Damage over stage 4's zero line (a phase line with the vow). A hit that the
         # stage's own transition still blocks is tried again (run 10).
         for ($try = 0; $try -lt 3; $try++) {
-            if (TrioSoft @('boss', 'phase', '5', '--unit', 'TyphonHead', '--seat', '1', '--timeout', '30')) { break }
+            # No attacker (as Push-Stage): a seat's hits on the vow head at this stage barely land (run 11:
+            # 24999 -> 24309 over three crossings); the transition's seat is the AI's target (aggro force 2).
+            if (TrioSoft @('boss', 'phase', '5', '--unit', 'TyphonHead', '--timeout', '30')) { break }
             $null = Advance-Until @('boss', 'invulnerable', '==', 'none', '--unit', $g.boss) 60
         }
         $both = Until { $s = SeatsQuiet; "$($s[1])" -cmatch 'HostilePolymorph=true' -and "$($s[2])" -cmatch 'HostilePolymorph=true' } 40 500
