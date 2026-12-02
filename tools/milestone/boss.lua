@@ -186,8 +186,8 @@ function Boss.unitRow(g, unit)
   local kind, value = Boss.stageEnd(unit)
   local spawned, enc = Boss.spawned(g, unit)
   local lines = Boss.lines(unit)
-  return ("unit id=%d name=%s hp=%s maxHp=%s pct=%s dead=%s stage=%s stages=%s end=%s:%s reachedEnd=%s inTransition=%s invulnerable=%s phase=%s phases=%s spawnedEncounter=%s spawnedDone=%s spawnedAlive=%d lines=%s"):format(
-    unit.ObjectId, tostring(unit.Name), num(unit.Health), num(unit.MaxHealth),
+  return ("unit id=%d name=%s hp=%s armor=%s maxHp=%s pct=%s dead=%s stage=%s stages=%s end=%s:%s reachedEnd=%s inTransition=%s invulnerable=%s phase=%s phases=%s spawnedEncounter=%s spawnedDone=%s spawnedAlive=%d lines=%s"):format(
+    unit.ObjectId, tostring(unit.Name), num(unit.Health), num(unit.HealthBuffer or 0), num(unit.MaxHealth),
     type(unit.Health) == "number" and ("%.4f"):format(unit.Health / unit.MaxHealth) or "none",
     tostring(unit.IsDead == true), tostring(unit.AIStageActive or "none"),
     type(unit.AIStages) == "table" and #unit.AIStages or 0, kind, num(value), tostring(unit.ReachedAIStageEnd == true),
@@ -264,8 +264,12 @@ function Boss.damage(g, unit, target, attacker, serial)
       args.SourceWeapon, args.SourceProjectile = "WeaponStaffSwing", "ProjectileStaffSwing1"
     end
     r.calls, r.requested = r.calls + 1, r.requested + need
+    local armor = tonumber(unit.HealthBuffer) or 0
     run(g, g.Damage, unit, args)
-    local dealt = before - (unit.Health or before)
+    -- An elite's armor (HealthBuffer) takes a hit before its health: a hit on armor is dealt too.
+    local armorDealt = armor - (tonumber(unit.HealthBuffer) or 0)
+    if armorDealt > 0 then r.armorDealt = (r.armorDealt or 0) + armorDealt end
+    local dealt = before - (unit.Health or before) + math.max(0, armorDealt)
     if unit.IsDead or (unit.Health or 1) <= 0 then r.stop = unit.IsDead and "dead" or "zero"; break end
     if dealt <= 0 then
       r.stop = invulnerable(unit) ~= "none" and ("blocked:" .. invulnerable(unit)) or "blocked"
@@ -284,8 +288,8 @@ function Boss.damage(g, unit, target, attacker, serial)
 end
 
 local function damageRow(r)
-  return ("damage id=%d name=%s before=%s after=%s target=%s calls=%d requested=%d stop=%s dead=%s stageBefore=%s phaseBefore=%s"):format(
-    r.id, tostring(r.name), num(r.before), num(r.after), num(r.target), r.calls, r.requested, r.stop, tostring(r.dead),
+  return ("damage id=%d name=%s before=%s after=%s target=%s calls=%d requested=%d stop=%s dead=%s armorDealt=%s stageBefore=%s phaseBefore=%s"):format(
+    r.id, tostring(r.name), num(r.before), num(r.after), num(r.target), r.calls, r.requested, r.stop, tostring(r.dead), num(r.armorDealt or 0),
     tostring(r.stageBefore or "none"), tostring(r.phaseBefore or "none"))
 end
 

@@ -339,7 +339,8 @@ try {
         Check 'L4' 'action: seat 2 alone enters the fog: emitter vulnerable (notifyAny)' $in "invulnerable=$($u1.invulnerable) $($mid.seatWorld)"
         $hit = Trio @('boss', 'hp', "$([int][double]$u1.hp - 50)", '--unit', 'FogEmitter_Elite', '--seat', '2')
         $u2 = (BossUnit 'FogEmitter_Elite')
-        Check 'L4' 'post: seat 2''s hit lands (hp dropped)' ([double]$u2.hp -lt [double]$u1.hp) "hp $($u1.hp) -> $($u2.hp)"
+        $d = @($hit.damage)[0]
+        Check 'L4' 'post: seat 2''s hit lands (hp or armor dropped)' (([double]$u2.hp + [double]$u2.armor) -lt ([double]$u1.hp + [double]$u1.armor)) "hp $($u1.hp) -> $($u2.hp), armor $($u1.armor) -> $($u2.armor), damage stop=$($d.stop) armorDealt=$($d.armorDealt)"
         $null = Trio @('teleport', '2', "$([int]($p1[0] + 3200)),$([int]$p1[1])")
         $back = Until { (BossUnit 'FogEmitter_Elite').invulnerable -cne 'none' } 10 300
         $u3 = (BossUnit 'FogEmitter_Elite')
