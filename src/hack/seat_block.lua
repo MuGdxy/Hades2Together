@@ -145,6 +145,12 @@ function Game:SeatBlockState()
   return st
 end
 
+-- The all-seats entry the running code is inside (nil outside every one).
+function Game:SeatBlockEntryName()
+  if not self:SeatBlockInAll() then return nil end
+  return Part.entryName(self:SeatBlockState())
+end
+
 -- True while the running code is inside a class C all-seats entry (or a
 -- thread started inside one).
 function Game:SeatBlockInAll()
@@ -207,7 +213,15 @@ end
 
 local function note(st, verb, key, target)
   st.last = verb .. ":" .. key .. "@" .. tostring(target) .. (target == "all" and ("(" .. tostring(entryName(st)) .. ")") or "")
+  -- Where an all-seats holding came from (readback seatBlockLastAll): the
+  -- entry and the retail call stack, to tell a world presentation from a
+  -- task that only inherited the entry.
+  if target == "all" and verb == "add" then
+    local trace = debug and debug.traceback and debug.traceback("", 3) or ""
+    st.lastAll = st.last .. " " .. trace:gsub("%s+", " "):gsub("stack traceback:", ""):sub(1, 400)
+  end
 end
+Part.entryName = entryName
 
 -- AddInputBlock / RemoveInputBlock ({ Name = ... }).
 function Game:SeatInputBlockCall(nextFn, adding, args, ...)
@@ -444,6 +458,7 @@ function Game:SeatBlockLines()
   for _, key in ipairs(keys) do counts[#counts + 1] = key .. "=" .. st.n[key] end
   local lines = { ("seatBlock inAll=%s last=%s %s"):format(tostring(self:SeatBlockInAll()),
     st.last and st.last:gsub("%s", "_") or "none", table.concat(counts, " ")) }
+  if st.lastAll then lines[#lines + 1] = "seatBlockLastAll " .. st.lastAll end
   local function row(label, holding)
     local list = {}
     for key in pairs(holding) do list[#list + 1] = key end

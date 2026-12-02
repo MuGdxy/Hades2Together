@@ -153,7 +153,7 @@ local function fanOut(self, name, fn)
     local ok, err = pcall(asFan, st, SeatContext.scoped, s, run, other.hero, fn, other, k, hero)
     if ok then
       bump(st, "fan:" .. name)
-      st.last = name .. "@seat" .. other.seat
+      st.last = name .. "@seat" .. other.seat .. "(" .. tostring(self:SeatBlockEntryName()) .. ")"
     else
       bump(st, "fanError")
       st.last = name .. "@seat" .. other.seat .. ":" .. tostring(err):gsub("%s+", "_"):sub(1, 120)
