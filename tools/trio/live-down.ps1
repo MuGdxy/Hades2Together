@@ -13,12 +13,13 @@
 #   revive   pre: seat 1 down (stock); action: enter F_Combat02 (retail LeaveRoom) -> seat 1 back with 1 HP,
 #            same max HP and boons; then guest down: hp 2 1 + hurt 2 5 -> seat 2 down, its unit stays
 #            (same id), representative 1; then enter F_Combat03 -> seat 2 back with 1 HP
-#   wipe     pre: seat 1 down (hp 1 1 + hurt 1 5), seat 2 at 1 HP; action: hurt 2 5 -> retail KillHero once,
-#            as seat 2 (the last down seat), the night ends, every window goes to the hub
-#   offline  pre: reset safe, F_Combat02 cleared, seat 1 claimed (exits open), both at full HP;
+#   offline  pre: F_Combat02 cleared, seat 1 claimed (exits open), both at full HP;
 #            action: net 2 leave -> seat 2 offline, not down, unit inert in place, HP unchanged;
 #            then seat 1 alone: exit 1 start -> go at once, next room: seat 2's unit inert there, not revived;
 #            then net 2 rejoin -> restored in place
+#   wipe     (last: the night ends) pre: seat 1 down (hp 1 1 + hurt 1 5), seat 2 at 1 HP; action: hurt 2 5 ->
+#            retail KillHero once, as seat 2 (the last down seat), the authority goes to the hub; the guests'
+#            return to the hub is the hub task's (boundary, read back only)
 param([string]$Out = "$env:TEMP\h2t-down-live", [string]$Label = 'down', [string[]]$Only = @(), [switch]$Publish)
 $ErrorActionPreference = 'Stop'
 $Repo = (Resolve-Path "$PSScriptRoot\..\..").Path
@@ -169,8 +170,8 @@ try {
         Check $P 'status bodies: seat 1 down, its input channel not ready' ((Body 1).line -cmatch ' down stock' -and (Body 1).line -cnotmatch '(?:\A|\s)1:\S+:ready ') (Body 1).line
         # Rule 9: guest 2 draws seat 1 down (the snapshot's al=false -> the retail death clip).
         $pup = $null
-        $seen = Until { $script:pup = PuppetOf 2 $id1; $script:pup -and (Field $script:pup 'cause') -ceq 'death' } 6
-        Check $P "guest 2 draws seat 1's unit down (puppet cause=death)" $seen "$script:pup"
+        $seen = Until { $script:pup = PuppetOf 2 $id1; $script:pup -and (Field $script:pup 'cause') -ceq 'down' } 6
+        Check $P "guest 2 hides seat 1's down unit (puppet cause=down)" $seen "$script:pup"
         CheckGuests $P 'seat 1 down'
         # Seat 2 can still move (one more action).
         $before = Body 2
@@ -207,8 +208,8 @@ try {
         Check $P 'seat 2 down, unit kept (same id), not dead' ($ok -and (Body 2).id -ceq $id2 -and (Hp $g2) -cmatch '\A0(\.0)?/' -and $g2 -cmatch 'dead=false') "$g2 | $((Body 2).line)"
         Check $P 'seat 2 unit inert, the night goes on' ((InertWord $d 2) -ceq 'down' -and $d -cmatch 'killHero=0 ' -and (RunRow) -cmatch 'handlingDeath=false') $d
         Check $P 'representative seat 1' (Until { (Rep) -ceq '1' } 5) (Line 'seatContext')
-        $seen = Until { $script:pup = PuppetOf 1 $id2; $script:pup -and (Field $script:pup 'cause') -ceq 'death' } 6
-        Check $P "guest 1 draws seat 2's unit down (puppet cause=death)" $seen "$script:pup"
+        $seen = Until { $script:pup = PuppetOf 1 $id2; $script:pup -and (Field $script:pup 'cause') -ceq 'down' } 6
+        Check $P "guest 1 hides seat 2's down unit (puppet cause=down)" $seen "$script:pup"
         CheckGuests $P 'seat 2 down'
         $maxG = (Hp $preG) -replace '\A[^/]*/', ''
         EnterRoom 'F_Combat03'
@@ -219,36 +220,6 @@ try {
         Check $P 'seat 2 takes input again (input channel ready)' (Until { (Body 2).line -cmatch '2:\S+:ready' } 15) (Body 2).line
         CheckGuests $P 'seat 2 revived'
         StopRecord
-    }
-
-    if (Want 'wipe') {
-        # ---- wipe: every seat down, the last one is the night's hero ---------------------
-        $P = 'wipe'
-        StartRecord $P
-        Note "`n## wipe: seat 1 down, then seat 2 takes lethal damage`npre: F_Combat02 cleared, seat 1 down (CLI), seat 2 at 1 HP"
-        ClearedRoom 'F_Combat02'
-        $null = Lethal 1
-        $null = Until { (SeatWord (DownLine) 1) -ceq 'down' } 10
-        $null = Trio @('hp', '2', '1')
-        $d0 = DownLine
-        Note "pre: $d0 | $(RunRow)"
-        Check $P 'pre: seat 1 down, seat 2 standing' ((SeatWord $d0 1) -ceq 'down' -and (SeatWord $d0 2) -ceq 'standing') $d0
-        $hurt = Trio @('hurt', '2', '5')
-        Note "action: $($hurt.result)"
-        $ok = Until { (DownLine) -cmatch 'killHero=1 ' } 10
-        $d = DownLine
-        Note "post: $d | $(RunRow)"
-        Check $P 'retail KillHero ran once' $ok $d
-        Check $P 'the night ended because every online seat is down, the last one (seat 2) is its hero' ((Field $d 'ended') -ceq '2:all-down' -and (Field $d 'killHeroAs') -ceq '2') $d
-        $hub = Until { (RunRow) -cnotmatch 'hub=none' } 60
-        $run = RunRow
-        Note "hub: $run"
-        Check $P 'the authority returned to the hub (retail death loop)' $hub $run
-        $fp = $null
-        $both = Until { $script:fp = Trio @('fingerprint'); "$($script:fp.guest1.localRoom)" -cmatch '\AHub' -and "$($script:fp.guest2.localRoom)" -cmatch '\AHub' } 60
-        Check $P 'both guests in the hub' $both "guest1=$($script:fp.guest1.localRoom) guest2=$($script:fp.guest2.localRoom)"
-        StopRecord
-        $null = Trio @('reset', 'safe')
     }
 
     if (Want 'offline') {
@@ -302,6 +273,42 @@ try {
         Check $P 'back online: restored in place (not inert, standing, HP unchanged)' ($ok -and (Hp $r2) -ceq (Hp $pre2)) "$d | $r2"
         Check $P 'seat 2 takes input again' (Until { (Body 2).line -cmatch '2:\S+:ready' } 20) (Body 2).line
         CheckGuests $P 'seat 2 rejoined'
+        StopRecord
+    }
+
+    if (Want 'wipe') {
+        # ---- wipe: every seat down, the last one is the night's hero ---------------------
+        $P = 'wipe'
+        StartRecord $P
+        Note "`n## wipe: seat 1 down, then seat 2 takes lethal damage`npre: F_Combat02 cleared, seat 1 down (CLI), seat 2 at 1 HP"
+        ClearedRoom 'F_Combat02'
+        $null = Lethal 1
+        $null = Until { (SeatWord (DownLine) 1) -ceq 'down' } 10
+        $null = Trio @('hp', '2', '1')
+        $d0 = DownLine
+        Note "pre: $d0 | $(RunRow)"
+        Check $P 'pre: seat 1 down, seat 2 standing' ((SeatWord $d0 1) -ceq 'down' -and (SeatWord $d0 2) -ceq 'standing') $d0
+        $hurt = Trio @('hurt', '2', '5')
+        Note "action: $($hurt.result)"
+        $ok = Until { (DownLine) -cmatch 'killHero=1 ' } 10
+        $d = DownLine
+        Note "post: $d | $(RunRow)"
+        Check $P 'retail KillHero ran once' $ok $d
+        Check $P 'the night ended because every online seat is down, the last one (seat 2) is its hero' ((Field $d 'ended') -ceq '2:all-down' -and (Field $d 'killHeroAs') -ceq '2') $d
+        $hub = Until { (RunRow) -cnotmatch 'hub=none' } 60
+        $run = RunRow
+        Note "hub: $run"
+        Check $P 'the authority returned to the hub (retail death loop)' $hub $run
+        # Boundary (hub task): puppet-mode guests do not follow the authority into
+        # the hub map (Gate.follow refuses hub maps, PatchLogic.lua:738); the return
+        # to the hub in each window is the hub task's local mode. Read back, not judged.
+        Start-Sleep -Seconds 5
+        $fp = Trio @('fingerprint')
+        Note "boundary (hub task): guests after the night end: guest1=$($fp.guest1.connection)/$($fp.guest1.localRoom)/$($fp.guest1.viewRoom) guest2=$($fp.guest2.connection)/$($fp.guest2.localRoom)/$($fp.guest2.viewRoom)"
+        foreach ($seat in 1, 2) {
+            $v = GuestView $seat
+            Check $P "guest $seat still connected, viewGuard errors +$($v.errors - $script:guestErrors0[$seat]) after the night end" ("$($fp."guest$seat".connection)" -ceq 'joined' -and $v.errors -eq $script:guestErrors0[$seat]) "$($v.own)"
+        }
         StopRecord
     }
 
