@@ -203,6 +203,7 @@ function StopRecord {
     $r = TrioSoft @('record', 'stop')
     $script:videos += [ordered]@{ item = $item; file = $(if ($r) { $r.file } else { $null }) }
 }
+function Advance-Talk { if (TrioSoft @('wait', 'talk=playing', '--timeout', '0.3')) { foreach ($seat in 1, 2) { $null = TrioSoft @('talk', "$seat", 'advance') } } }
 function NotifyRow { return @((Rows (Trio @('bossmp', 'status'))) | Where-Object { $_ -cmatch '\AbossmpNotify ' })[0] }
 function Where50059 { return (Trio @('bossmp', 'where', '50059')).header }
 function StateValue([string]$Path) { return (Trio @('state', 'get', $Path)).values.$Path }
@@ -433,22 +434,25 @@ try {
         StartRecord 'L6'
         # One action: retail Damage over stage 4's zero line (a phase line with the vow). A hit that the
         # stage's own transition still blocks is tried again (run 10).
-        for ($try = 0; $try -lt 3; $try++) {
+        # Each crossing takes ~5000 hp off the vow head (run 13: 24999 -> 20169 -> 14879 -> 9819):
+        # tried until the stage moves.
+        for ($try = 0; $try -lt 10; $try++) {
             # No attacker (as Push-Stage): a seat's hits on the vow head at this stage barely land (run 11:
             # 24999 -> 24309 over three crossings); the transition's seat is the AI's target (aggro force 2).
-            if (TrioSoft @('boss', 'phase', '5', '--unit', 'TyphonHead', '--timeout', '30')) { break }
+            if (TrioSoft @('boss', 'phase', '5', '--unit', 'TyphonHead', '--timeout', '10')) { break }
             $null = Advance-Until @('boss', 'invulnerable', '==', 'none', '--unit', $g.boss) 60
         }
-        $both = Until { $s = SeatsQuiet; "$($s[1])" -cmatch 'HostilePolymorph=true' -and "$($s[2])" -cmatch 'HostilePolymorph=true' } 40 500
+        # The fake death plays shared lines (PlayTextLines, waits for Continue): advanced by CLI while waiting.
+        $both = Until { Advance-Talk; $s = SeatsQuiet; "$($s[1])" -cmatch 'HostilePolymorph=true' -and "$($s[2])" -cmatch 'HostilePolymorph=true' } 60 500
         $s = Seats-Note 'L6 polymorph'
         Check 'L6' 'post: both seats polymorphed (D081-1, ApplyEffect fanned out)' $both "1: HostilePolymorph=$(Field $s[1] 'HostilePolymorph') 2: HostilePolymorph=$(Field $s[2] 'HostilePolymorph') | $($s.seatWorld)"
         # MoveHeroToRoomPosition (50059) per seat: the retail mover and the native guest unit's own mover.
-        $walked = Until { $w = Where50059; [double](Field $w 'seat1') -lt 450 -and [double](Field $w 'seat2') -lt 450 } 15 500
+        $walked = Until { Advance-Talk; $w = Where50059; [double](Field $w 'seat1') -lt 450 -and [double](Field $w 'seat2') -lt 450 } 30 500
         $w = Where50059
         Check 'L6' 'post: every seat walked to the circle (MoveHeroToRoomPosition per seat, guest unit included)' $walked "$w | $(Line 'seatWorld')"
         $null = Advance-Until @('dialogue=idle') 40
         $cp = 'CurrentRun.CurrentRoom.Encounter.CapturePointProgress'
-        $started = Until { "$(StateValue $cp)" -cmatch '\A\d' } 40 500
+        $started = Until { Advance-Talk; "$(StateValue $cp)" -cmatch '\A\d' } 60 500
         Check 'L6' 'post: the capture challenge started' $started "progress=$(StateValue $cp)"
         $id = StateValue 'CurrentRun.CurrentRoom.Encounter.CapturePointId'
         $null = Trio @('teleport', '1', 'near', 'TyphonHead', '1800')
