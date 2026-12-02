@@ -88,9 +88,15 @@ function Get-TrioLayout {
 function Get-TrioGameWindow($Info, [string]$Name) {
     $process = Get-DualProcess $Info $Name
     if (!$process) { return $null }
-    $game = @(Get-DualWindows $process.Id | Where-Object { $_.Title -eq 'Hades II' })
+    $game = @(Get-DualWindows $process.Id | Where-Object { Test-DualGameTitle $_.Title })
     if ($game.Count -ne 1) { return $null }
     return $game[0]
+}
+
+# The unique title of an instance's window: "Hades II [<set>-<name>]" (set 1 outside the pool).
+function Get-TrioWindowTitle([string]$Name) {
+    $set = Get-TrioPoolIndex (Get-TrioStore)
+    return "Hades II [$(if ($set) { $set } else { 1 })-$Name]"
 }
 
 function Set-TrioTiles($Info) {
@@ -101,6 +107,8 @@ function Set-TrioTiles($Info) {
         if (!$window) { $placed[$name] = 'no game window'; continue }
         $t = $tiles[$name]
         [H2TDualWindow]::Fit([IntPtr]$window.Handle, $t.X, $t.Y, $t.Width, $t.Height)
+        # Its own window only (an instance started before the unique titles gets it here).
+        if ($window.Title -cne (Get-TrioWindowTitle $name)) { $null = [H2TDualTitle]::Set([IntPtr]$window.Handle, (Get-TrioWindowTitle $name)) }
         $null = Set-DualMousePassthrough $window.Handle $true
         $placed[$name] = [ordered]@{ tile = $t; window = Get-DualWindowState $window.Handle; mouse = (Get-DualMouseState $window.Handle).passthrough }
     }
@@ -294,12 +302,12 @@ function Start-TrioLocked($Info) {
             $process = Get-DualProcess $Info $guest
             if ($process) { $process.Kill(); $null = $process.WaitForExit(10000); $started += "stopped:$guest=$($process.Id)" }
         }
-        $started += (Start-DualInstance $Info 'server' $tiles.server)
+        $started += (Start-DualInstance $Info 'server' $tiles.server @() (Get-TrioWindowTitle 'server'))
     }
     foreach ($guest in $script:TrioGuests) {
         $null = Start-TrioProxy $Info $guest
         if (!(Get-DualProcess $Info $guest)) {
-            $started += (Start-DualInstance $Info $guest $tiles[$guest])
+            $started += (Start-DualInstance $Info $guest $tiles[$guest] @() (Get-TrioWindowTitle $guest))
             $null = Wait-TrioSeat $Info $guest
         }
     }

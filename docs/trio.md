@@ -54,7 +54,7 @@
 | `gpu` 显存 | `nvidia-smi` memory.total/used | 每进程 `\GPU Process Memory(*)\Dedicated Usage` |
 | `cpu` | 100% | 进程 CPU% ÷ 逻辑核数 |
 
-预测 = 本项目占用 + 一套的增量（运行中各套的实测平均；没有运行的套时用缺省 驻留 4.8 GB、提交 18.7 GB、显存 13.5 GB、CPU 3.5%）。任一项预测超过容量的 60% 就拒绝，读回每项 `total/otherUse/capacity/project/perSet/predicted/projectPercent/predictedPercent/ok` 和一句原因，例如 `gpu: predicted 29184MB of capacity 30459MB = 95.8% > 60% (other processes 2148MB, project now 14650MB, one set 14534MB)`；拒绝记进主套的 `pool-events.txt`。
+预测 = 本项目占用 + 一套的增量。一套的增量每项取三者最大：下限（本机测到的最大稳定套：驻留 5.6 GB、提交 21.2 GB、显存 14.6 GB、CPU 6.5%）、历史上测到的最大整套值（`pool-cost.json`，每次采样更新）、当前运行中整套的平均。**活动套**（有任一游戏进程，或锁被持有、正在启动）至少按一整套计，读回 `activeSets`/`paddedSets`：启动或重启中的套还没加载完，不能拉低预测（第一版就因此在主套重启时放行了第 3 套，2026-12-02）。任一项预测超过容量的 60% 就拒绝，读回每项 `total/otherUse/capacity/project/perSet/predicted/projectPercent/predictedPercent/ok` 和一句原因，例如 `gpu: predicted 29184MB of capacity 30459MB = 95.8% > 60% (other processes 2148MB, project now 14650MB, one set 14534MB)`；拒绝记进主套的 `pool-events.txt`。
 
 **回收**：主套的锁提醒进程每 30 s 采样一次（`pool-samples.json`，保留 10 分钟）；某项本项目占用在最近 60 s 的每个样本（至少 3 个、跨度 ≥ 40 s）都超过 60% 时，取锁后停掉编号最大的空闲额外套（占用中的套和主套不动），记进 `pool-events.txt` 与该套 `lock-events.txt`。持续超限时也不再新开（守卫的预测必然超限）。
 
@@ -71,7 +71,7 @@
 
 同时启动两套会在原版单实例互斥量上竞争（新进程在别的实例关闭 `sg_Hades II` 之前看到它就退出）：`Start-Trio` 用命名互斥量 `Local\H2T-TrioStart` 串行。别的套的 Hades 不算“包外的 Hades II”。额外套的窗口与主套用同一平铺位置（叠在一起；录像用 Windows Graphics Capture，被遮挡也能录）。
 
-录像：`trio record start/stop` 在第 N 套上用第 N 个 OBS 进程，两套可同时录。绑定窗口捕获时把其他套的 `Hades II` 窗口也临时改名（标题都相同），不同实例的绑定按锁文件 `media\obs-setup.lock` 轮流；全局 `user.ini` 等由第一个启动的 OBS 备份，由最后一个退出的 `record stop` 恢复（`obs-global-pending.json` 交接）。
+窗口标题：每个实例由本套启动时（`Start-DualInstance -Title`，平铺时补上）把**自己的**窗口改成唯一标题 `Hades II [<套号>-<实例>]`（如 `Hades II [1-guest2]`）；所有按标题找游戏窗口的地方都接受 `Hades II`、`Hades II [..]`（`Test-DualGameTitle`）。录像：`trio record start/stop` 在第 N 套上用第 N 个 OBS 进程，OBS 按本套窗口的唯一标题绑定，只碰本套窗口（按 pid 找到本套窗口，标题不是唯一标题时只改它自己）；从不改别的套的窗口。第一版曾在绑定时临时改名所有其他 Hades 窗口（`Hades II H2T-hold`），被杀掉的实例让恢复中断、留下残留标题，挡住了 perseat/shotiso/p5use/dialog 的录像，已删除。全局 `user.ini` 等由第一个启动的 OBS 备份，由最后一个退出的 `record stop` 恢复（`obs-global-pending.json` 交接）。
 
 离线测试 `tests/trio_pool.ps1`；实机 `tools/trio/live-pool.ps1`（在 `trio run --trio 1` 内）。
 

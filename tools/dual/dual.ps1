@@ -10,6 +10,28 @@
 $script:DualNames = 'authority', 'guest'
 $script:DualSafeRooms = @('F_Reprieve01')
 
+# The game window of an instance (multitrio, class 3): stock "Hades II"; a trio
+# instance gives its own window the unique title "Hades II [<set>-<name>]" once at
+# its start, so the OBS recorder of each set binds its own windows by title and
+# never touches another set's window. "Hades II H2T-..." is a binding title an
+# older recorder may have left.
+function Test-DualGameTitle([string]$Title) { return $Title -cmatch '\AHades II(?: \[[^\]]+\]| H2T-\S+)?\z' }
+
+if (-not ('H2TDualTitle' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class H2TDualTitle {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr SendMessageTimeoutW(IntPtr hwnd, uint msg, IntPtr wParam, string lParam, uint flags, uint timeout, out IntPtr result);
+    public static bool Set(IntPtr hwnd, string title) {
+        IntPtr result;
+        return SendMessageTimeoutW(hwnd, 0x000C, IntPtr.Zero, title, 0x0002, 2000, out result) != IntPtr.Zero;  // WM_SETTEXT, SMTO_ABORTIFHUNG
+    }
+}
+'@
+}
+
 function Read-DualText([string]$Path) {
     for ($attempt = 0; $attempt -lt 5; $attempt++) {
         try { if (Test-Path -LiteralPath $Path) { return [IO.File]::ReadAllText($Path).Trim() } else { return $null } }
@@ -43,7 +65,10 @@ function Get-DualLanguage([string]$Instance) {
     return $null
 }
 
-function Start-DualInstance($Info, [string]$Name, $Tile) {
+# $ExtraOptions: more stock launch options (engine config fields as /Field=value,
+# e.g. the trio render settings, tools/trio/render.ps1).
+# $Title: the unique window title this instance gives itself (trio: "Hades II [<set>-<name>]").
+function Start-DualInstance($Info, [string]$Name, $Tile, [string[]]$ExtraOptions = @(), [string]$Title = '') {
     $instance = "$($Info.Root)\$Name"
     $ship = "$instance\Ship"
     $profilePath = "$instance\profile"
@@ -68,6 +93,7 @@ function Start-DualInstance($Info, [string]$Name, $Tile) {
         # Only an instance with a language.txt (trio config language) passes it.
         $language = Get-DualLanguage $instance
         if ($language) { $options += "/lang=$language" }
+        $options += @($ExtraOptions | Where-Object { $_ })
         $process = Start-Process -FilePath "$ship\Hades2.exe" -WorkingDirectory $ship -ArgumentList $options -PassThru
     } finally {
         foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key], 'Process') }
@@ -90,8 +116,9 @@ function Start-DualInstance($Info, [string]$Name, $Tile) {
     $deadline = [DateTime]::UtcNow.AddSeconds(90)
     $placed = $null
     while ([DateTime]::UtcNow -lt $deadline -and !$process.HasExited) {
-        $window = @(Get-DualWindows $process.Id | Where-Object { $_.Title -eq 'Hades II' })
+        $window = @(Get-DualWindows $process.Id | Where-Object { Test-DualGameTitle $_.Title })
         if ($window.Count -eq 1) {
+            if ($Title -and $window[0].Title -cne $Title) { $null = [H2TDualTitle]::Set([IntPtr]$window[0].Handle, $Title) }
             $before = Get-DualWindowState $window[0].Handle
             [H2TDualWindow]::Fit([IntPtr]$window[0].Handle, $Tile.X, $Tile.Y, $Tile.Width, $Tile.Height)
             Start-Sleep -Milliseconds 500
@@ -116,13 +143,13 @@ function Get-DualInstanceStatus($Info, [string]$Name) {
         $row.running = $true
         $windows = @(Get-DualWindows $process.Id)
         $row.windows = @($windows | ForEach-Object { $_.Title })
-        $game = @($windows | Where-Object { $_.Title -eq 'Hades II' })
+        $game = @($windows | Where-Object { Test-DualGameTitle $_.Title })
         if ($game.Count -eq 1) {
             $row.gameWindow = Get-DualWindowState $game[0].Handle
             $row.mouse = Get-DualMouseState $game[0].Handle
         }
         # Any other titled window (a dialog such as "Hades II Already Running") is reported.
-        $row.otherWindows = @($windows | Where-Object { $_.Title -notin 'Hades II', 'Hell2Modding' } | ForEach-Object { $_.Title })
+        $row.otherWindows = @($windows | Where-Object { !(Test-DualGameTitle $_.Title) -and $_.Title -cne 'Hell2Modding' } | ForEach-Object { $_.Title })
         $row.mutexHeld = @(Get-DualMutex $process.Id)
     }
     # In-game error overlays are not windows; the game log records them.

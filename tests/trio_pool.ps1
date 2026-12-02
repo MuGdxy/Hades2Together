@@ -29,11 +29,11 @@ $resources = "$tmp\resources.json"
 $env:H2T_TRIO_FAKE_RESOURCES = $resources
 
 # One sample: 64 GB RAM, 95 GB commit limit, 32 GB GPU; set 1 runs (its share in "sets").
-function Set-Resources([double]$OtherCommitMB = 30000, [double]$OtherGpuMB = 2000) {
-    $set = [ordered]@{ residentMB = 5000; commitMB = 19000; gpuMB = 13000; cpuPercent = 4; games = 3 }
-    $sample = [ordered]@{ at = [DateTime]::UtcNow.ToString('o'); totalMB = 65000; availableMB = 65000 - 30000 - 5000
-        committedMB = $OtherCommitMB + 19000; commitLimitMB = 95000; gpuTotalMB = 32000; gpuUsedMB = $OtherGpuMB + 13000; cpuPercent = 20; cores = 24
-        project = [ordered]@{ residentMB = 5000; commitMB = 19000; gpuMB = 13000; cpuPercent = 4 }; sets = [ordered]@{ '1' = $set }; processes = @() }
+function Set-Resources([double]$OtherCommitMB = 20000, [double]$OtherGpuMB = 2000, [double]$GpuTotalMB = 32000, [int[]]$Active = @(1)) {
+    $set = [ordered]@{ residentMB = 6000; commitMB = 22000; gpuMB = 15000; cpuPercent = 7; games = 3 }
+    $sample = [ordered]@{ at = [DateTime]::UtcNow.ToString('o'); totalMB = 65000; availableMB = 65000 - 30000 - 6000
+        committedMB = $OtherCommitMB + 22000; commitLimitMB = 95000; gpuTotalMB = $GpuTotalMB; gpuUsedMB = $OtherGpuMB + 15000; cpuPercent = 20; cores = 24
+        project = [ordered]@{ residentMB = 6000; commitMB = 22000; gpuMB = 15000; cpuPercent = 7 }; sets = [ordered]@{ '1' = $set }; active = $Active; processes = @() }
     [IO.File]::WriteAllText($resources, ($sample | ConvertTo-Json -Depth 5))
 }
 Set-Resources
@@ -76,18 +76,23 @@ try {
     $sample = Get-Content -Raw $resources | ConvertFrom-Json
     $g = Test-TrioPoolGuard $sample 1
     $c = $g.resources.commit
-    Check ($c.otherUse -eq 30000 -and $c.capacity -eq 65000 -and $c.predicted -eq 38000 -and $c.predictedPercent -eq 58.5 -and $c.ok) "commit: capacity = limit - other (65000), predicted 38000 = 58.5% ok ($($c | ConvertTo-Json -Compress))"
+    Check ($c.otherUse -eq 20000 -and $c.capacity -eq 75000 -and $c.predicted -eq 44000 -and $c.predictedPercent -eq 58.7 -and $c.ok) "commit: capacity = limit - other (75000), predicted 44000 = 58.7% ok ($($c | ConvertTo-Json -Compress))"
     $gpu = $g.resources.gpu
-    Check ($gpu.capacity -eq 30000 -and $gpu.predicted -eq 26000 -and $gpu.predictedPercent -eq 86.7 -and !$gpu.ok) "gpu: capacity 30000, predicted 26000 = 86.7% refused ($($gpu | ConvertTo-Json -Compress))"
+    Check ($gpu.capacity -eq 30000 -and $gpu.predicted -eq 30000 -and $gpu.predictedPercent -eq 100 -and !$gpu.ok) "gpu: capacity 30000, predicted 30000 = 100% refused ($($gpu | ConvertTo-Json -Compress))"
     $r = $g.resources.resident
-    Check ($r.otherUse -eq 30000 -and $r.capacity -eq 35000 -and $r.predictedPercent -eq 28.6) "resident: other use = used - project (30000), capacity 35000 ($($r | ConvertTo-Json -Compress))"
-    Check (!$g.allowed -and $g.reasons.Count -eq 1 -and $g.reasons[0] -cmatch '\Agpu: predicted 26000MB of capacity 30000MB = 86\.7% > 60%') "refusal names the resource and the numbers ($($g.reasons))"
-    Check ($g.cost.source -cmatch 'measured over 1' -and $g.cost.gpuMB -eq 13000) "one set costs what the running set uses ($($g.cost.source))"
+    Check ($r.otherUse -eq 30000 -and $r.capacity -eq 35000 -and $r.predictedPercent -eq 34.3) "resident: other use = used - project (30000), capacity 35000 ($($r | ConvertTo-Json -Compress))"
+    Check (!$g.allowed -and $g.reasons.Count -eq 1 -and $g.reasons[0] -cmatch '\Agpu: predicted 30000MB of capacity 30000MB = 100\.0% > 60%') "refusal names the resource and the numbers ($($g.reasons))"
+    Check ($g.cost.source -cmatch 'running gpuMB' -and $g.cost.gpuMB -eq 15000 -and $g.cost.commitMB -eq 22000) "a running set above the floor sets the cost ($($g.cost.source))"
     $none = [pscustomobject]@{ sets = [pscustomobject]@{} }
-    Check ((Get-TrioPoolSetCost $none).source -ceq 'default' -and (Get-TrioPoolSetCost $none).commitMB -eq 18700) 'no running set: default cost (commit 18.7 GB)'
-    $sample.gpuUsedMB = 13000; $sample.gpuTotalMB = 48000  # no foreign use on a larger card: 26000 of 48000 = 54 %
+    Check ((Get-TrioPoolSetCost $none).source -ceq 'floor' -and (Get-TrioPoolSetCost $none).commitMB -eq 21200) 'no running set: the floor (commit 21.2 GB)'
+    $sample.gpuUsedMB = 15000; $sample.gpuTotalMB = 64000  # no foreign use on a larger card: 30000 of 64000 = 47 %
     Check ((Test-TrioPoolGuard $sample 1).allowed) 'with less foreign GPU use one more set is allowed'
     Check (!(Test-TrioPoolGuard $sample 2).allowed) 'two more sets are not'
+    # A set being started (active, nothing loaded yet) counts as a full set: set 2 active, no use measured.
+    $sample.active = @(1, 2)
+    $pad = Test-TrioPoolGuard $sample 1
+    Check ($pad.paddedSets -contains 2 -and $pad.resources.gpu.predicted -eq 45000 -and !$pad.allowed) "a starting set counts at the full cost (gpu predicted 45000 of 64000, padded $($pad.paddedSets -join ','))"
+    $sample.active = @(1)
     Check ((Get-TrioPoolPort 1) -eq 27780 -and (Get-TrioPoolPort 2) -eq 27790 -and (Get-TrioPoolStore 2) -ceq "$base-2" -and (Get-TrioPoolIndex "$base-2\") -eq 2 -and !(Get-TrioPoolIndex "$tmp\other")) 'set ports and stores'
 
     # ---- sustained over and the reaper (injected clock) ----
@@ -147,17 +152,16 @@ try {
 
     # 5. Growth: set 2 stopped and the guard refuses -> no start, the refusal is read back.
     New-Item -ItemType File "$base-2\fake-stopped.txt" | Out-Null
-    Set-Resources -OtherGpuMB 2000   # one more set: gpu 86.7 %
+    Set-Resources -OtherGpuMB 2000   # one more set: gpu 100 %
     Clear-Steps
     $r = Invoke-Trio @('run', '--owner', 'p6', '--expect', '5m', '--cmd', 'exit 0')
-    Check ($r.code -ne 0 -and $r.text -cmatch 'resource guard refuses one more trio set .*gpu: predicted 26000MB of capacity 30000MB = 86\.7% > 60%') "guard refuses the stopped set ($($r.text.Substring(0, [Math]::Min(260, $r.text.Length))))"
+    Check ($r.code -ne 0 -and $r.text -cmatch 'resource guard refuses one more trio set .*gpu: predicted 30000MB of capacity 30000MB = 100\.0% > 60%') "guard refuses the stopped set ($($r.text.Substring(0, [Math]::Min(260, $r.text.Length))))"
     Check (!(Steps "$base-2").Count -and (Test-Path "$base-2\fake-stopped.txt")) 'nothing started'
     Check (((Get-Content "$base\pool-events.txt") -join ' ') -cmatch 'refused set=2 owner=p6 gpu: predicted') 'the refusal is in pool-events.txt'
     $r = Invoke-Trio @('run', '--owner', 'p7', '--expect', '5m', '--trio', '2', '--cmd', 'exit 0')
     Check ($r.code -ne 0 -and $r.text -cmatch 'resource guard refuses') '--trio 2 (stopped) is refused by the guard too'
     # The guard allows: the run starts set 2 (the health check restarts the stopped set) and runs there.
-    Set-Resources -OtherGpuMB 0 -OtherCommitMB 20000   # gpu 13000+13000 of 32000 = 81 % -> still over; free more
-    $s = Get-Content -Raw $resources | ConvertFrom-Json; $s.gpuTotalMB = 48000; [IO.File]::WriteAllText($resources, ($s | ConvertTo-Json -Depth 5))
+    Set-Resources -OtherGpuMB 0 -GpuTotalMB 64000 -Active @(1)   # gpu 30000 of 64000
     Clear-Steps
     $r = Invoke-Trio @('run', '--owner', 'p8', '--expect', '5m', '--cmd', 'exit 0')
     Check ($r.code -eq 0 -and $r.json.trio -eq 2 -and $r.json.placed -cmatch 'new set 2 \(start; guard allowed\)') "guard allows: the stopped set 2 is taken and started ($($r.json.placed))"
