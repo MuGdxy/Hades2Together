@@ -592,6 +592,8 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
       add(e, enemy.id)
       units[enemy.id] = e
     end
+    -- The room's NPCs (D075): units without health; a guest's private dialogue speaks through the puppet.
+    for _, npc in ipairs(actors.npcs or {}) do add(actorEntity(s, npc, "unit", time), npc.id) end
     -- D041 death as state: a unit that died (Damage to 0 hp or its stock
     -- DeathAnimation) and left ReadActors stays with al = false.
     s.dead, s.dying, s.lastUnits = s.dead or {}, s.dying or {}, s.lastUnits or {}

@@ -216,6 +216,20 @@ local function readActor(self, unit, ignoreRunDeath)
   }
 end
 
+-- A room NPC (stock OnUsedFunctionName UseNPC, NPCData.lua NPC_Neutral): not
+-- in EnemyTeam and without health; id, stock name, position and facing.
+local function readNpc(self, unit)
+  local id = type(unit) == "table" and unit.ObjectId
+  if not finite(id) or id <= 0 or id % 1 ~= 0 then return nil end
+  local args = { Id = id }
+  local nameRead, kind = gameCall("GetName", args)
+  local x, y = self:location(id)
+  if not nameRead or type(kind) ~= "string" or kind == "" or not finite(x) or not finite(y) then return nil end
+  local facingRead, facing = gameCall("GetAngle", args)
+  return { id = id, kind = kind, x = x, y = y, alive = not unit.IsDead, npc = true,
+    facing = facingRead and finite(facing) and facing or nil }
+end
+
 local function appendHero(game, heroes, unit, seat, slot, ignoreRunDeath)
   local actor = readActor(game, unit, ignoreRunDeath)
   if actor then
@@ -262,7 +276,7 @@ function Game:ReadHeroes(boundIds)
 end
 
 function Game:ReadActors()
-  local actors = { heroes = self:ReadHeroes(), enemies = {} }
+  local actors = { heroes = self:ReadHeroes(), enemies = {}, npcs = {} }
   local game = rom and rom.game
   local room = self:ActiveRoom(game)
   if not room then return actors end
@@ -289,6 +303,15 @@ function Game:ReadActors()
     end
   end
   table.sort(actors.enemies, function(a, b) return a.id < b.id end)
+  -- The room's NPCs (D075: a guest's private dialogue speaks through the NPC's
+  -- puppet; every window shows them like the enemies).
+  for id, unit in pairs(activeEnemies) do
+    if type(unit) == "table" and unit.OnUsedFunctionName == "UseNPC" and unit.ObjectId == id and not seen[id] and not heroes[id] then
+      local npc = readNpc(self, unit)
+      if npc then actors.npcs[#actors.npcs + 1] = npc end
+    end
+  end
+  table.sort(actors.npcs, function(a, b) return a.id < b.id end)
   return actors
 end
 

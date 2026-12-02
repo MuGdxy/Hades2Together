@@ -175,6 +175,12 @@ function TalkLocal.frame(st, g, send, Gate, gate, puppets)
   end
   if msg.pv > st.v then st.v = msg.pv end
   local source = TalkLocal.source(g, msg, puppets)
+  if msg.npc and not source.ObjectId then
+    -- The NPC is not drawn here (no puppet yet): the stock narrative needs its speaker's object.
+    send(Messages.talkDone(msg.id, st.v, false, "no_npc_puppet"))
+    bump(st, "refused")
+    return
+  end
   local lines = TalkLocal.findLines(g, source, msg.name)
   if not lines then
     send(Messages.talkDone(msg.id, st.v, false, "no_text_lines_" .. msg.name))
