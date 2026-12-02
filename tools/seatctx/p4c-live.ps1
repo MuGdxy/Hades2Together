@@ -111,7 +111,14 @@ try {
     Note "pre: challenge took damage 1:$($took[1]) 2:$($took[2])"
     if ($took[2] -cne 'true') { throw "pre: seat 2's ChallengeEncounter.PlayerTookDamage = $($took[2])" }
     if ($took[1] -ceq 'true') { throw 'pre: seat 1 took damage too' }
-    $null = Trio @('env', 'clear')
+    # The challenge's waves spawn over time: clear until retail marks the encounter completed
+    # (EndChallengeEncounter then readies the switch). The deadline is only a guard.
+    $deadline = (Get-Date).AddSeconds(90)
+    do {
+        $null = Trio @('env', 'clear')
+        $completed = StateValue 'CurrentRun.CurrentRoom.ChallengeEncounter.Completed'
+    } while ($completed -cne 'true' -and (Get-Date) -lt $deadline)
+    Note "pre: challenge encounter Completed=$completed"
     $ready = WaitState 'CurrentRun.CurrentRoom.ChallengeSwitch.ReadyToUse' 'true' 30
     Note "pre: challenge cleared, switch ReadyToUse=$ready; hp $(Hp 1)/$(Hp 2)"
     if ($ready -cne 'true') { throw "pre: the switch is not ready after the challenge (ReadyToUse=$ready)" }
