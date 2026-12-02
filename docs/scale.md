@@ -53,7 +53,7 @@ unit id=<id> name=<名> hp=<Health> maxHp=<MaxHealth> pct=<Health/MaxHealth> arm
 
 用户决定 D087（修订版）：只有在十字路口（`Hub_Main`/`Hub_PreRun`）才能加入新玩家；一夜进行中的任何房间都只允许名册内身份断线重连，新身份排队直到队伍回到十字路口才入座，入座时按 D058-7 复制状态。lead 定的边界：名册 = 会话名册或房主世界里已建档的身份（D083 恢复、存档导入）；全新世界（本权威没有从 H2T 存档恢复、没有从存档导入身份、还没写过 H2T 存档）里最先到的身份组成队伍。
 
-- **规则**：`protocol/session.lua` `Session.admit(session, name, facts)` → `known`（名册或世界已建档，随时）| `hub`（权威在十字路口）| `fresh-world`（全新世界）| 排队原因 `night` / `loading`（权威还没有世界）。事实由 `Game:JoinFacts`（`hack/seat_context_game.lua`）给出：十字路口按权威当前地图（`HubRoom.isMap`），已建档按个人状态库（不含占位席），全新世界见上；判定前先完成一次 H2T 恢复判定，免得在随后会被恢复替换的世界上放人。
+- **规则**：`protocol/session.lua` `Session.admit(session, name, facts)` → `known`（名册或世界已建档，随时）| `hub`（权威在十字路口）| `fresh-world`（全新世界）| 排队原因 `night` / `loading`（权威还没有世界）。事实由 `Game:JoinFacts`（`hack/seat_context_game.lua`）给出：十字路口按权威当前地图是否在原版 `HubRoomData` 里（`HubRoom.isMap`：`Hub_Main`、`Hub_PreRun`，以及首次死亡回营时的 `Flashback_Hub_Main`），已建档按个人状态库（不含占位席），全新世界见上；判定前先完成一次 H2T 恢复判定，免得在随后会被恢复替换的世界上放人。
 - **服务器入座处**（`authority/server.lua`）：新身份的 hello 不入座，回 `queue {reason}`（`protocol/messages.lua`），连接保持（不算握手超时）；每次网络步重新判定，可以时入座并回 `welcome`。同名只排一个；排队中的连接发来的帧一律拒绝（`queued: no seat yet`）。读回 `status.txt` 的 `join queued=<名>:<原因>:<已等秒数>,... last=<名>:<known|hub|fresh-world|queued:<原因>>[:<席>],...`。
 - **客户端**（`client/connection.lua`、`client/play.lua`）：收到 `queue` 记下原因，不再按欢迎超时断开重连，连接状态 `queued`、原因 `queued:<原因>`；`welcome` 到达即入座。
 - 控制台 `player add`（开发用，无客户端的名册席）不经过这道门；没有游戏世界可问的服务器（只测网络的离线夹具）不设门，读回 `open`。

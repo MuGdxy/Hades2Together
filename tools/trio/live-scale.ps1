@@ -23,7 +23,7 @@
 #   J2 reconnect    pre: J1                                            action: net 2 leave + net 2 rejoin
 #                   post: seat 2 seated again during the night (join Guest2:known)
 #   J3 crossroads   pre: J1, wallet set 1 MetaCurrency 777 / 2 333, both seats at 1 HP, seat 1 down
-#                   action: hurt 2 (the last seat down: retail KillHero, the authority returns to Hub_Main)
+#                   action: hurt 2 (the last seat down: retail KillHero, the authority returns to the crossroads)
 #                   post: Newcomer seated (join Newcomer:hub:3), its wallet a copy of one online seat (origins Newcomer<GuestN>)
 #   J4 copy         pre: J3                                            action: wallet set 3 MetaCurrency 5
 #                   post: seat 3 has 5, its source seat unchanged
@@ -154,7 +154,7 @@ if (!$texlua) { $texlua = 'C:\Users\81946\AppData\Local\Programs\MiKTeX\miktex\b
 
 $script:video = $null
 $script:left = $false
-$script:nc = $null
+$script:ncProc = $null
 if (!$NoRecord) { $null = Trio @('record', 'start', 'scale') }
 try {
     $null = Trio @('godkeep', 'on')
@@ -252,7 +252,7 @@ try {
     # ---- J: new players only at the crossroads (D087) ----------------------------------------------
     Note "`n## J1 new identity at night`npre: B4 (F_Boss01, a night room); action: newcomer hello (port $playerPort)"
     Remove-Item -LiteralPath $ncStatus, $ncStop -ErrorAction SilentlyContinue
-    $script:nc = Start-Process -FilePath $texlua -ArgumentList ($luaArgs + @("`"$Repo\tools\trio\newcomer.lua`"", 'Newcomer', "$playerPort", "`"$ncStatus`"", "`"$ncStop`"")) -WindowStyle Hidden -PassThru
+    $script:ncProc = Start-Process -FilePath $texlua -ArgumentList ($luaArgs + @("`"$Repo\tools\trio\newcomer.lua`"", 'Newcomer', "$playerPort", "`"$ncStatus`"", "`"$ncStop`"")) -WindowStyle Hidden -PassThru
     $null = Until { (Newcomer).state -cin 'queued', 'joined', 'error' } 20
     $nc = Newcomer
     $join = ServerLine 'join'
@@ -278,8 +278,9 @@ try {
     $null = Trio @('hurt', '1', '5')
     $null = Until { (ServerLine 'down') -cmatch 'seats=\S*1:down' } 10
     $null = Trio @('hurt', '2', '5')
-    $null = Trio @('wait', 'map=Hub_Main', '--timeout', '90') -Soft
-    $null = Until { (Newcomer).state -ceq 'joined' } 30
+    # Retail's death loop goes to a crossroads map (HubRoomData: Hub_Main, or Flashback_Hub_Main on a first death).
+    $null = Until { (Newcomer).state -ceq 'joined' } 90
+    $map = (Read-State @('map'))['map']
     $nc = Newcomer
     $join = ServerLine 'join'
     $w = Wallets
@@ -288,7 +289,7 @@ try {
     $srcSeat = @(1, 2 | Where-Object { $w[$_] -and $w[$_].id -ceq $origin })[0]
     $copied = $srcSeat -and $w[$seat] -and $w[$seat].MetaCurrency -eq $w[$srcSeat].MetaCurrency
     $ok = $nc.state -ceq 'joined' -and $join -cmatch "Newcomer:hub:$seat" -and $copied -and $w[$seat].id -ceq 'Newcomer'
-    Row 'J3 回到十字路口 → 新身份入座并复制' '席 1 MetaCurrency=777，席 2 MetaCurrency=333；两席 1 点生命，席 1 已倒地' 'trio hurt 2 5（最后一席倒地，原版回营到 Hub_Main）' "newcomer state=$($nc.state) seat=$($nc.seat); $join; seat$seat id=$($w[$seat].id) MetaCurrency=$($w[$seat].MetaCurrency) 来源=$origin(席 $srcSeat MetaCurrency=$(if ($srcSeat) { $w[$srcSeat].MetaCurrency })); $($w.line)" $ok
+    Row 'J3 回到十字路口 → 新身份入座并复制' '席 1 MetaCurrency=777，席 2 MetaCurrency=333；两席 1 点生命，席 1 已倒地' 'trio hurt 2 5（最后一席倒地，原版回营到十字路口）' "map=$map; newcomer state=$($nc.state) seat=$($nc.seat); $join; seat$seat id=$($w[$seat].id) MetaCurrency=$($w[$seat].MetaCurrency) 来源=$origin(席 $srcSeat MetaCurrency=$(if ($srcSeat) { $w[$srcSeat].MetaCurrency })); $($w.line)" $ok
     $null = Check $ok "J3: Newcomer seated at the crossroads (seat $seat, hub), wallet copied from $origin"
 
     Note "`n## J4 copy`npre: J3; action: trio wallet set $seat MetaCurrency 5"
@@ -310,7 +311,7 @@ try {
     $script:failures += "error: $_"
 } finally {
     if ($script:left) { try { $null = Trio @('net', '2', 'rejoin') } catch { Note "rejoin (cleanup): $_" } }
-    if ($script:nc) { [IO.File]::WriteAllText($ncStop, 'stop'); Start-Sleep -Milliseconds 500; if (!$script:nc.HasExited) { $script:nc.Kill() } }
+    if ($script:ncProc) { [IO.File]::WriteAllText($ncStop, 'stop'); Start-Sleep -Milliseconds 500; if (!$script:ncProc.HasExited) { $script:ncProc.Kill() } }
     if (!$NoRecord) { try { $rec = Trio @('record', 'stop'); $script:video = $rec.file } catch { Note "record stop: $_" } }
     try { $null = Trio @('god', 'all', 'off') -Soft; $null = Trio @('godkeep', 'off') -Soft } catch { }
     Save-Rows
