@@ -212,7 +212,7 @@ test("guest: versions are staged, invisible until the commit; a corrupt chunk is
   eq(guest.ready.value.GameState.Resources.MetaCurrency, 6, "recovered")
   local lines = {}
   HubLocal.lines(guest, {}, lines)
-  assert(lineOf(lines, "hubStream"):match("^hubStream v=%d+ committed=%d+ .* nacks=1$"), lineOf(lines, "hubStream"))
+  assert(lineOf(lines, "hubStream"):match("^hubStream v=%d+ committed=%d+ .* nacks=1 stale=0 lastStale=none$"), lineOf(lines, "hubStream"))
 end)
 
 test("stream: a partial commit (a world reinstall: GameState units only) sends the named units and removes nothing", function()
@@ -345,6 +345,44 @@ test("authority: a hub map without StartDeathLoop (Flashback_Hub_Main) is entere
   g.SessionState.MapLoads = 9
   game:ObserveHubEntry(function() g.CurrentHubRoom = g.HubRoomData.Hub_PreRun end, g.HubRoomData.Hub_PreRun)
   assert(game:HubLocalLines()[1]:find("entries=2 ", 1, true), game:HubLocalLines()[1])
+end)
+
+test("guest: a commit of another map load (a Crossroads left before a night) is never installed; this load's commit is", function()
+  local g, game = authority()
+  env.rom.game = g
+  env.config.hubStreamPeriod = 0
+  local guest = HubLocal.new()
+  local now = 0
+  local function step(n)
+    for _ = 1, n do
+      now = now + 0.05
+      for _, msg in ipairs(game:HubStreamStep(1, 1, now, 1)) do assert(HubLocal.receive(guest, msg, now) ~= false) end
+    end
+  end
+  step(5)
+  -- The previous Crossroads (load 4): its commit arrives and stays ready (the run reset to a night).
+  g.SessionState.MapLoads = 4
+  game:MirrorCommit(1, { kind = "resume", map = "Hub_Main" }, now)
+  step(30)
+  eq(guest.ready.head.load, 4, "the commit names its load")
+  -- The next night's end into the Crossroads (load 6): snap2's local room names load 6.
+  local installs = 0
+  local gg = { HubRoomData = g.HubRoomData, SessionState = {}, thread = function(fn, ...) return fn(...) end }
+  local view = { snaps = { { tick = 1, room = { mode = "local", ld = 6 } } } }
+  local gate = { installed = true }
+  local realInstall = HubLocal.install
+  HubLocal.install = function() installs = installs + 1 end
+  HubLocal.frame(guest, view, gg, Gate, gate)
+  eq(installs, 0, "load 4's commit is not installed in load 6")
+  eq(guest.ready, nil, "dropped"); eq(guest.staleCommits, 1)
+  -- This load's commit comes and is installed.
+  g.SessionState.MapLoads = 6
+  game:MirrorCommit(1, { kind = "entry", map = "Hub_Main" }, now)
+  step(30)
+  eq(guest.ready.head.load, 6)
+  HubLocal.frame(guest, view, gg, Gate, gate)
+  HubLocal.install = realInstall
+  eq(installs, 1, "load 6's commit is installed")
 end)
 
 test("mirror (puppet mode): a commit of kind mirror puts the seat's state in memory, no map load; the local hero stays", function()

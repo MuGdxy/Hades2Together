@@ -422,7 +422,7 @@ local function tryCommit(st)
   st.commits = st.commits + 1
   -- serial: every commit is its own event (a reinstall may commit the same version again).
   st.ready = { id = commit.v, serial = st.commits, head = { kind = commit.kind, map = commit.map, current = commit.current,
-    previous = commit.previous, part = commit.part }, value = value }
+    previous = commit.previous, part = commit.part, load = commit.load }, value = value }
   st.commitAt = st.now
 end
 
@@ -532,6 +532,14 @@ function HubLocal.frame(st, view, g, Gate, gateState)
   local newest = view.snaps[#view.snaps]
   local localRoom = newest and newest.room and newest.room.mode == "local"
   local fresh = st.ready and st.ready.serial ~= st.installedSerial
+  -- A commit of another map load (one of the Crossroads left before a night,
+  -- still ready or arriving late): never installed; this load's commit comes.
+  local roomLoad = localRoom and newest.room.ld or nil
+  if fresh and roomLoad ~= nil and st.ready.head.load ~= nil and st.ready.head.load ~= roomLoad and st.ready.head.kind ~= "mirror" then
+    st.staleCommits, st.lastStale = (st.staleCommits or 0) + 1, ("%s:load%s/room%s"):format(st.ready.head.kind, tostring(st.ready.head.load), tostring(roomLoad))
+    st.ready = nil
+    fresh = false
+  end
   local kind = st.ready and st.ready.head.kind
   if kind == "mirror" and st.ready.serial ~= st.mirrorSerial and st.mode ~= "local" then
     local ok, err = pcall(HubLocal.mirror, st, g)
@@ -641,9 +649,9 @@ function HubLocal.lines(st, g, out)
     tostring(g and type(g.SessionState) == "table" and g.SessionState.InFlashback == true), st.leaves, tostring(st.waitingSince or "none"),
     st.waits or 0, st.errors,
     st.error and tostring(st.error):gsub("%s", "_"):sub(1, 160) or "none")
-  out[#out + 1] = ("hubStream v=%d committed=%s chunks=%d bytes=%d versions=%d commits=%d open=%s nacks=%d"):format(
+  out[#out + 1] = ("hubStream v=%d committed=%s chunks=%d bytes=%d versions=%d commits=%d open=%s nacks=%d stale=%d lastStale=%s"):format(
     st.stagedV, tostring(st.ready and st.ready.id or "none"), st.chunks, st.bytes, st.versions, st.commits,
-    st.open and (st.open.v .. ":" .. st.open.need) or "none", st.nacks)
+    st.open and (st.open.v .. ":" .. st.open.need) or "none", st.nacks, st.staleCommits or 0, tostring(st.lastStale or "none"))
   out[#out + 1] = ("hubCheck checks=%d reinstalls=%d lastTick=%s"):format(st.checks, st.reinstalls, tostring(st.lastCheck or "none"))
   out[#out + 1] = ("hubMirror mirrors=%d id=%s"):format(st.mirrors or 0, tostring(st.mirrorId or "none"))
   local c = st.claims or { sent = 0, ok = 0, denied = 0 }

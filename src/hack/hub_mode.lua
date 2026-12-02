@@ -173,6 +173,8 @@ end
 
 function commitNow(self, seat, conn, info, now)
   local g = rom.game
+  -- The map load this commit belongs to (a mirror is no hub load's).
+  if info.kind ~= "mirror" and info.load == nil then info.load = g.SessionState and g.SessionState.MapLoads end
   local stream = self:HubStreamOf(seat, conn)
   local names, encode = unitsOf(self, seat)
   local list, partial = names(), nil

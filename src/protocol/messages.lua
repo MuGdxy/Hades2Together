@@ -194,7 +194,8 @@ Messages.ACT_PHASES = ACT_PHASES
 local ACT_FIELDS = set("w", "ph", "t0")
 -- mode: "local" while the room is the Crossroads in local mode (D068,
 -- docs/research/hub-local.md): each seat runs its own Crossroads.
-local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "mode", "tm")
+-- ld: with mode, the authority's map load (its commits name the load they belong to).
+local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "mode", "ld", "tm")
 -- Cross-room exit vote (D039, authority/exit_vote.lua): the prompt is state.
 local EXIT_FIELDS = set("id", "door", "to", "reward", "initiator", "t0", "deadline", "left", "votes", "res")
 local EXIT_VOTES = set("confirm", "cancel", "pending", "offline")
@@ -309,6 +310,7 @@ local function validRoom2(room)
     and optional(room.wait, function(v) return denseArray(v, VIEW_LIMITS.seats, isSeat) end)
     and (room.wait == nil or room.sync ~= nil)
     and (room.mode == nil or room.mode == "local")
+    and optional(room.ld, function(v) return integer(v, 0, 2 ^ 31) end) and (room.ld == nil or room.mode ~= nil)
     -- bossmp M4: the world time scale of the seats' units (retail player
     -- slows x simulation speed), only while it is below 1.
     and optional(room.tm, function(v) return finiteNumber(v) and v >= 0 and v < 1 end)
@@ -526,13 +528,18 @@ end
 Messages.HUB_KINDS = set("entry", "resume", "reinstall", "mirror")
 -- part (reinstall only): which partition the guest replaces (world | personal | all).
 Messages.HUB_PARTS = set("world", "personal", "all")
-function Messages.hubCommit(v, digest, kind, map, current, previous, part)
-  return { t = "hubCommit", v = v, digest = digest, kind = kind, map = map, current = current, previous = previous, part = part }
+-- load: the authority's map load (SessionState.MapLoads) the commit was made
+-- in; snap2's local room names the current one (room.ld): a guest installs
+-- only a commit of the current load (hub live run 47: a commit of the
+-- Crossroads left before a night was installed at the next night's end).
+function Messages.hubCommit(v, digest, kind, map, current, previous, part, load)
+  return { t = "hubCommit", v = v, digest = digest, kind = kind, map = map, current = current, previous = previous, part = part, load = load }
 end
 
 function Messages.validHubCommit(msg)
   return type(msg) == "table" and msg.t == "hubCommit"
-    and onlyKeys(msg, set("t", "v", "digest", "kind", "map", "current", "previous", "part"))
+    and onlyKeys(msg, set("t", "v", "digest", "kind", "map", "current", "previous", "part", "load"))
+    and optional(msg.load, function(v) return integer(v, 0, 2 ^ 31) end)
     and (msg.part == nil or (msg.kind == "reinstall" and Messages.HUB_PARTS[msg.part] == true))
     and isId(msg.v) and digestText(msg.digest) and Messages.HUB_KINDS[msg.kind] == true
     and (Messages.validResourceName(msg.map) or (msg.kind == "mirror" and msg.map == nil))
