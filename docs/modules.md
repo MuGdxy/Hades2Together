@@ -54,7 +54,7 @@
 | `src/hack/exit_door.lua` | 权威 | 跨图投票接线（任何席的 CLI、门的使用者）与权威窗口提示（只显示）。 |
 | `src/hack/hub_mode.lua` | 权威 | 十字路口本地模式（D068，`docs/research/hub-local.md`）：Hub 里给每席发一次要装入的状态（死亡回营时取原版 `StartDeathLoop` 之前的状态），snap2 标 `room.mode = "local"`。 |
 | `src/client/hub_local.lua` | 访客 | 十字路口本地模式：收持续串流（D074），提交标记到达后在内存里装入并按原版 Hub 加载路径载自己的图；固定帧检验（D069-3）前先把本席个人增量经上行发出、等回执；位置中转与他席木偶（H3）；房间不再是本地模式时回木偶模式。 |
-| `src/gameplay/world_merge.lua` | 两端 | 可交换世界键（D070 第 2 类：sum/max/union/once，按 perseat 分区表的合并算子）的快照、增量算子操作（add/max/union/once）与按算子归约；排他世界键不走这里（申请，D069-2）。纯数据。 |
+| `src/gameplay/world_merge.lua` | 两端 | 可交换世界键（D070 第 2 类：sum/max/union/once，按 perseat 分区表的合并算子；GameState 与本夜 CurrentRun 两个根，CurrentRoom 下的嵌套键不算）的快照、增量算子操作（add/max/union/once）与按算子归约；排他世界键不走这里（申请，D069-2）。纯数据。 |
 | `src/hack/hub_claim.lua` | 权威 | 十字路口的世界申请（H5，hub-local §1.3 (a)）：按到达顺序逐个服务，原版判定后在申请席上下文里跑原版函数，申请席收世界 + 个人重装、他席收世界重装，回 `hubClaimResult`；被拒回原因。种类表 `KINDS`（现有 `harvest`）。状态行 `hubClaim served= denied= failed= queued= last=`。 |
 | `src/hack/seat_uplink.lua` | 权威 | 每席个人增量的唯一接收端（H4、D075 共用）：按席版本收 `seatDelta` 分片与 `seatCommit`，组装、摘要校验、逐路径只收个人分区（世界路径拒收计数），经 perseat 的 `Game:SeatPersonalApply` 写入，回 `seatAck`（重发时给出权威版本）；每席发件箱 `SeatSend`/`TakeSeatMessages`。状态行 `seatUplink seat=`。 |
 | `src/client/seat_uplink.lua` | 访客 | 本席个人增量的唯一发送端：私聊记录（`client/talk_local.lua`）与十字路口本地游玩（`client/hub_local.lua`）共用一个版本计数；一次只有一个版本在途，重发回执时在权威版本上重建同一组增量（同一基版本只重建一次）。视图状态行 `seatUplink v=`。 |
