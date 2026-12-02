@@ -16,7 +16,9 @@ Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote 
   -- The Crossroads state stream receipts (D074, client/hub_local.lua).
   hubAck = "ready", hubNack = "ready",
   -- The fixed-frame sync check (D069-3, client/hub_local.lua).
-  hubCheck = "check" }
+  hubCheck = "check",
+  -- The Crossroads presence relay (H3, display data).
+  hubPos = "presence" }
 
 -- Wraps stream:send with the whitelist and the per-type counts. The wrapper
 -- calls the send of the stream's current class (net/tcp.lua after a reload).
@@ -114,6 +116,13 @@ function Client:accept(msg)
   if msg.t == "ev2" then
     if not View.validEv2(msg, self.maxPlayers) then return false end
     return View.events(self.view, msg)
+  end
+  if msg.t == "hubPeers" then
+    if not Messages.validHubPeers(msg) then return false end
+    local hub = self.view.hub or HubLocal.new()
+    self.view.hub = hub
+    hub.peers, hub.peersAt, hub.seat = msg.peers, self.socket.gettime(), self.playerId
+    return true
   end
   if msg.t == "hubVersion" or msg.t == "hubChunk" or msg.t == "hubCommit" then
     -- The Crossroads state stream (D068/D074, client/hub_local.lua).

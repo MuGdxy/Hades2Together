@@ -204,6 +204,54 @@ Section 'h25' {
     Row 'H2.5c 世界分区注入' "两访客本地 Hub_Main；trio hub corrupt 2 WorldUpgrades.WorldUpgradeAltRunDoor true（$($r.reply)）" '下一次固定帧检验' ("席2 世界不一致 $($b2.world)->$($c2.world)、重装 $($b2.reinstalls)->$($c2.reinstalls)；席1 不一致 $($c1.mismatches) 不变") (@($ok) -notcontains $false)
 }
 
+# A guest's hubPeers line (view-status.txt): the peers it was sent and the puppets it draws.
+function PeerState([string]$Guest) {
+    $line = @((ProfileFile $Guest 'view-status.txt') -split "`r?`n" | Where-Object { $_.StartsWith('hubPeers ', [StringComparison]::Ordinal) })[0]
+    $hub = @((ProfileFile $Guest 'view-status.txt') -split "`r?`n" | Where-Object { $_.StartsWith('hubLocal ', [StringComparison]::Ordinal) })[0]
+    return [ordered]@{ line = $line; drawn = [int](Field $line 'drawn'); puppets = Field $line 'puppets'; localHub = Field $hub 'localHub' }
+}
+function WaitPeer([string]$Guest, [scriptblock]$Condition, [int]$Seconds = 20) {
+    $until = [DateTime]::UtcNow.AddSeconds($Seconds)
+    do { $s = PeerState $Guest; if (& $Condition $s) { return $s }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    return $s
+}
+# Seat 1's position as the server last got it (hubPositions line).
+function ServerPos([int]$Seat) {
+    $line = ServerLine 'hubPositions'
+    if ($line -cmatch "(?:\A| )$Seat`:(\w+):(-?\d+),(-?\d+)") { return [ordered]@{ map = $Matches[1]; x = [int]$Matches[2]; y = [int]$Matches[3]; line = $line } }
+    return [ordered]@{ map = $null; line = $line }
+}
+
+# ---- H3: presence relay (docs/research/hub-local.md §3, §6 H3; D073 display data) ----
+Section 'h3' {
+    Note "## H3 pre-state: both guests local in Hub_Main"
+    $null = Trio @('reset', 'new', 'Hub_Main', '--preset', 'P1-pre', '--night', 'F_Combat05')
+    $null = Trio @('wait', 'guests=Hub_Main', '--timeout', '60')
+    $p2 = WaitPeer 'guest2' { param($s) $s.drawn -ge 1 }
+    $p1 = WaitPeer 'guest1' { param($s) $s.drawn -ge 1 }
+    $ok = @((Check ($p1.drawn -eq 1 -and $p2.drawn -eq 1) "H3 pre: each guest draws the other seat ($($p1.line); $($p2.line))"))
+
+    Note "## H3a seat 1 moves locally (trio hub teleport)"
+    $start = ServerPos 1
+    $tx, $ty = ($start.x + 300), $start.y
+    $r = Trio @('hub', 'teleport', '1', "$tx", "$ty")
+    $p2 = WaitPeer 'guest2' { param($s) $s.puppets -cmatch "peer:1:\d+:(-?\d+),(-?\d+)" -and [Math]::Abs([int]$Matches[1] - $tx) -le 2 -and [Math]::Abs([int]$Matches[2] - $ty) -le 2 }
+    $server = ServerPos 1
+    $ok += Check ($p2.puppets -cmatch "peer:1:\d+:(-?\d+),(-?\d+)" -and [Math]::Abs([int]$Matches[1] - $tx) -le 2 -and [Math]::Abs([int]$Matches[2] - $ty) -le 2) "H3a guest 2 draws seat 1 at ($tx,$ty) ($($p2.line))"
+    $ok += Check ($server.map -ceq 'Hub_Main' -and [Math]::Abs($server.x - $tx) -le 2) "H3a server has seat 1's new position ($($server.line))"
+    Row 'H3a 位置中转' "两访客本地 Hub_Main，互相可见；席 1 在 ($($start.x),$($start.y))" "trio hub teleport 1 $tx $ty（席 1 本地英雄）" ("服务器 $($server.line)；G2 $($p2.line)") (@($ok) -notcontains $false)
+
+    Note "## H3b seat 1 changes map locally (trio hub switch 1 Hub_PreRun)"
+    $r = Trio @('hub', 'switch', '1', 'Hub_PreRun')
+    $p1 = WaitPeer 'guest1' { param($s) $s.localHub -ceq 'Hub_PreRun' } 30
+    $p2 = WaitPeer 'guest2' { param($s) $s.drawn -eq 0 }
+    $server = ServerPos 1
+    $ok = @((Check ($p1.localHub -ceq 'Hub_PreRun') "H3b guest 1 is in its own Hub_PreRun ($($p1.line))"),
+        (Check ($p2.drawn -eq 0) "H3b guest 2 no longer draws seat 1 ($($p2.line))"),
+        (Check ($server.map -ceq 'Hub_PreRun') "H3b server: seat 1 on Hub_PreRun ($($server.line))"))
+    Row 'H3b 换图不可见' 'H3a 的后态（两席同在 Hub_Main）' "trio hub switch 1 Hub_PreRun（席 1 本地原版 Hub 内门）（$($r.reply)）" ("G1 本地图 $($p1.localHub)；G2 $($p2.line)；服务器 $($server.line)") (@($ok) -notcontains $false)
+}
+
 Save-Rows
 Note "`nfailures: $($script:failures.Count)"
 if ($script:failures.Count) { exit 1 }

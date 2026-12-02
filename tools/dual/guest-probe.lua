@@ -317,9 +317,37 @@ do
     if not file then return end
     local line = file:read("*l") or ""
     file:close()
-    local id, path, text = line:match("^(%d+) corrupt ([%w_%.]+) (%S+)$")
+    local id = line:match("^(%d+) ")
     if not id or id == self.dualHubId then return end
     self.dualHubId = id
+    local g = rom.game
+    local function reply(text)
+      local out = io.open(root .. "hub-test-reply.txt", "w")
+      if out then out:write(id .. " " .. text .. "\n"); out:close() end
+    end
+    -- <id> teleport <x> <y>: this guest's local hero (local mode: its own position is local, D068/D040 exception).
+    local tx, ty = line:match("^%d+ teleport (%-?[%d%.]+) (%-?[%d%.]+)$")
+    if tx then
+      local hero = g.CurrentRun and g.CurrentRun.Hero
+      if not hero or not hero.ObjectId then return reply("err no local hero") end
+      local ok, err = pcall(g.Teleport, { Id = hero.ObjectId, OffsetX = tonumber(tx), OffsetY = tonumber(ty) })
+      local p = g.GetLocation({ Id = hero.ObjectId })
+      return reply((ok and "ok" or ("err " .. tostring(err))) .. (" x=%s y=%s"):format(tostring(p and p.X), tostring(p and p.Y)))
+    end
+    -- <id> switch <map>: the local retail hub door to that map (DeathAreaSwitchRoom), as a Use press would run it.
+    local map = line:match("^%d+ switch ([%w_]+)$")
+    if map then
+      for objId, obj in pairs(g.MapState and g.MapState.ActiveObstacles or {}) do
+        local args = obj.OnUsedFunctionArgs
+        if obj.OnUsedFunctionName == "DeathAreaSwitchRoom" and type(args) == "table" and args.Name == map then
+          local ok, err = pcall(g.thread, g.DeathAreaSwitchRoom, obj, args)
+          return reply((ok and "ok" or ("err " .. tostring(err))) .. " door=" .. tostring(objId) .. " map=" .. map)
+        end
+      end
+      return reply("err no hub door to " .. map)
+    end
+    local _, path, text = line:match("^(%d+) corrupt ([%w_%.]+) (%S+)$")
+    if not path then return reply("err usage") end
     local value
     if text == "nil" then value = nil elseif text == "true" then value = true elseif text == "false" then value = false
     else value = tonumber(text) end

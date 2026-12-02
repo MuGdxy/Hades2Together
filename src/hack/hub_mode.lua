@@ -287,6 +287,33 @@ function Game:HubStreamReceipt(seat, conn, kind, v, now)
   end
 end
 
+-- The presence relay (H3, D073 display data): a seat's newest local position.
+function Game:HubPosition(seat, msg, now)
+  local st = self:HubLocalState()
+  st.positions = st.positions or {}
+  st.positions[seat] = { map = msg.map, x = msg.x, y = msg.y, a = msg.a, busy = msg.busy, at = now }
+  st.posSerial = (st.posSerial or 0) + 1
+end
+
+-- The hubPeers message for `seat` (every other online seat with a position),
+-- or nil when nothing changed since the last one sent to it.
+function Game:HubPeersFor(seat)
+  local st = self:HubLocalState()
+  if not st.positions or self:HubMode() ~= "local" then return nil end
+  st.peersSent = st.peersSent or {}
+  if st.peersSent[seat] == st.posSerial then return nil end
+  st.peersSent[seat] = st.posSerial
+  local peers = {}
+  for other, pos in pairs(st.positions) do
+    local slot = self.session and self.session.slots[other]
+    if other ~= seat and slot and slot.connected then
+      peers[#peers + 1] = { s = other, map = pos.map, x = pos.x, y = pos.y, a = pos.a, busy = pos.busy, name = slot.name }
+    end
+  end
+  table.sort(peers, function(a, b) return a.s < b.s end)
+  return { t = "hubPeers", peers = peers }
+end
+
 function Game:HubLocalLines()
   local st = self:HubLocalState()
   local mode, map = self:HubMode()
@@ -297,6 +324,12 @@ function Game:HubLocalLines()
   for seat in pairs(st.streams) do seats[#seats + 1] = seat end
   table.sort(seats)
   for _, seat in ipairs(seats) do lines[#lines + 1] = Stream.line(st.streams[seat].stream, seat, rate) end
+  local positions = {}
+  for seat, pos in pairs(st.positions or {}) do
+    positions[#positions + 1] = ("%d:%s:%d,%d"):format(seat, pos.map, math.floor(pos.x), math.floor(pos.y))
+  end
+  table.sort(positions)
+  lines[#lines + 1] = "hubPositions " .. (#positions > 0 and table.concat(positions, " ") or "none")
   local checked = {}
   for seat in pairs(st.checks or {}) do checked[#checked + 1] = seat end
   table.sort(checked)

@@ -31,6 +31,7 @@ local GraphCodec = import("protocol/graph_codec.lua")
 local Messages = import("protocol/messages.lua")
 local Stream = import("authority/hub_stream.lua")
 local SeatState = import("gameplay/seat_state.lua")
+local Puppet = import("hack/puppet.lua")
 
 -- Fixed-frame sync check (D069-3, docs/research/hub-local.md §3.1): every
 -- CHECK_TICKS snap2 ticks while local (config.hubCheckTicks), and once right
@@ -202,6 +203,7 @@ end
 
 -- Back to puppet mode (gate default deny).
 function HubLocal.leave(st, g, Gate, gateState)
+  if st.puppets then pcall(Puppet.clear, st.puppets, g) end
   Gate.setMode(gateState, g, "view")
   st.mode, st.installedId, st.installedSerial = "view", nil, nil
   st.leaves = st.leaves + 1
@@ -225,6 +227,10 @@ function HubLocal.frame(st, view, g, Gate, gateState)
     local ok, err = pcall(HubLocal.leave, st, g, Gate, gateState)
     if not ok then st.errors, st.error = st.errors + 1, "leave: " .. tostring(err) end
   end
+  if st.mode == "local" then
+    local ok, err = pcall(HubLocal.presence, st, g)
+    if not ok then st.errors, st.error = st.errors + 1, "presence: " .. tostring(err) end
+  end
   if st.mode == "local" and newest and type(newest.tick) == "number" then
     local every = type(config) == "table" and tonumber(config.hubCheckTicks) or HubLocal.CHECK_TICKS
     local slot = math.floor(newest.tick / every)
@@ -238,6 +244,49 @@ function HubLocal.frame(st, view, g, Gate, gateState)
   return st.mode == "local"
 end
 
+-- The presence relay (H3; D073 display data): this seat's local hero
+-- position goes up at most every PRESENCE_SECONDS when it changed; the other
+-- seats on this seat's map are drawn as hero puppets with their name labels.
+HubLocal.PRESENCE_SECONDS = 0.05
+local function clock() return os.clock() end
+function HubLocal.presence(st, g)
+  local hub, hero = g.CurrentHubRoom, g.CurrentRun and g.CurrentRun.Hero
+  local map = type(hub) == "table" and hub.Name or nil
+  if map and hero and hero.ObjectId and type(g.GetLocation) == "function" then
+    local now = clock()
+    if now >= (st.nextPos or 0) then
+      local point = g.GetLocation({ Id = hero.ObjectId })
+      local x, y = point and (point.X or point.x), point and (point.Y or point.y)
+      local a = type(g.GetAngle) == "function" and g.GetAngle({ Id = hero.ObjectId }) or 0
+      if type(x) == "number" and type(y) == "number" then
+        local busy = g.PlayingTextLines == true and "talk" or nil
+        local key = ("%s:%.1f:%.1f:%.1f:%s"):format(map, x, y, a, tostring(busy))
+        if key ~= st.posKey then
+          st.posKey, st.nextPos = key, now + HubLocal.PRESENCE_SECONDS
+          st.posSent = (st.posSent or 0) + 1
+          send(st, Messages.hubPos(map, x, y, a, busy))
+        end
+      end
+    end
+  end
+  -- Peers on this map.
+  st.puppets = st.puppets or Puppet.new()
+  local puppets = st.puppets
+  Puppet.room(puppets, g, 1)
+  st.drawn = 0
+  for _, peer in ipairs(st.peers or {}) do
+    if peer.s ~= st.seat and peer.map == map then
+      local p = Puppet.ensure(puppets, g, { k = "peer:" .. peer.s, c = "hero", x = peer.x, y = peer.y, a = peer.a })
+      if p then
+        Puppet.place(puppets, g, p, peer.x, peer.y, peer.a)
+        Puppet.label(puppets, g, p, peer.name)
+        st.drawn = st.drawn + 1
+      end
+    end
+  end
+  Puppet.sweep(puppets, g)
+end
+
 function HubLocal.lines(st, g, out)
   local hub = g and g.CurrentHubRoom
   out[#out + 1] = ("hubLocal mode=%s installed=%s map=%s kind=%s localHub=%s installs=%d leaves=%d errors=%d error=%s"):format(
@@ -248,6 +297,18 @@ function HubLocal.lines(st, g, out)
     st.stagedV, tostring(st.ready and st.ready.id or "none"), st.chunks, st.bytes, st.versions, st.commits,
     st.open and (st.open.v .. ":" .. st.open.need) or "none", st.nacks)
   out[#out + 1] = ("hubCheck checks=%d reinstalls=%d lastTick=%s"):format(st.checks, st.reinstalls, tostring(st.lastCheck or "none"))
+  local peers = {}
+  for _, peer in ipairs(st.peers or {}) do
+    peers[#peers + 1] = ("%d:%s:%d,%d%s"):format(peer.s, peer.map, math.floor(peer.x), math.floor(peer.y), peer.busy and (":" .. peer.busy) or "")
+  end
+  local drawn = {}
+  for key, p in pairs(st.puppets and st.puppets.byKey or {}) do
+    local x, y = Puppet.location(g, p)
+    drawn[#drawn + 1] = ("%s:%s:%s,%s"):format(key, tostring(p.id), x and math.floor(x) or "none", y and math.floor(y) or "none")
+  end
+  table.sort(drawn)
+  out[#out + 1] = ("hubPeers sent=%d peers=%s drawn=%d puppets=%s"):format(st.posSent or 0,
+    #peers > 0 and table.concat(peers, ",") or "none", st.drawn or 0, #drawn > 0 and table.concat(drawn, ",") or "none")
 end
 
 return HubLocal

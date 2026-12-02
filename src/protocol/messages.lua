@@ -459,6 +459,33 @@ function Messages.validHubCheck(msg)
     and Messages.validTick(msg.tick) and isId(msg.v) and digestText(msg.personal) and digestText(msg.world)
 end
 
+-- The Crossroads presence relay (H3; D073: display data, eventually
+-- consistent, not part of synchronization). Guest -> authority: where this
+-- seat's local hero is. busy: talk | screen (the D066 gathering reads it).
+local HUB_BUSY = set("talk", "screen")
+local function finitePos(v) return type(v) == "number" and v == v and v > -1e7 and v < 1e7 end
+function Messages.hubPos(map, x, y, a, busy)
+  return { t = "hubPos", map = map, x = x, y = y, a = a, busy = busy }
+end
+function Messages.validHubPos(msg)
+  return type(msg) == "table" and msg.t == "hubPos" and onlyKeys(msg, set("t", "map", "x", "y", "a", "busy"))
+    and Messages.validResourceName(msg.map) and finitePos(msg.x) and finitePos(msg.y) and finitePos(msg.a)
+    and (msg.busy == nil or HUB_BUSY[msg.busy] == true)
+end
+
+-- Authority -> guest: every other seat's newest position (any map; the guest
+-- draws the ones on its own map). peers: dense array of { s, map, x, y, a, busy, name }.
+local PEER_FIELDS = set("s", "map", "x", "y", "a", "busy", "name")
+function Messages.hubPeers(peers) return { t = "hubPeers", peers = peers } end
+function Messages.validHubPeers(msg)
+  return type(msg) == "table" and msg.t == "hubPeers" and onlyKeys(msg, set("t", "peers"))
+    and denseArray(msg.peers, VIEW_LIMITS.seats, function(p)
+      return type(p) == "table" and onlyKeys(p, PEER_FIELDS) and isSeat(p.s) and Messages.validResourceName(p.map)
+        and finitePos(p.x) and finitePos(p.y) and finitePos(p.a) and (p.busy == nil or HUB_BUSY[p.busy] == true)
+        and (p.name == nil or Messages.validPlayerName(p.name))
+    end)
+end
+
 function Messages.validHubReceipt(msg)
   return type(msg) == "table" and (msg.t == "hubAck" or msg.t == "hubNack") and onlyKeys(msg, set("t", "v")) and isId(msg.v)
 end

@@ -266,7 +266,9 @@ test("authority: streams while not in the hub, commits the entry state before St
     for _, msg in ipairs(game:HubStreamStep(1, 99, k * 0.05, 1)) do HubLocal.receive(fresh, msg, k * 0.05) end
   end
   eq(fresh.ready and fresh.ready.head.kind, "resume", "a reconnect resumes")
-  assert(#game:HubLocalLines() == 3, "mode line and one stream line per seat")
+  local streamLines = 0
+  for _, line in ipairs(game:HubLocalLines()) do if line:match("^hubStream ") then streamLines = streamLines + 1 end end
+  eq(streamLines, 2, "one stream line per seat")
 end)
 
 -- ---- fixed-frame sync check (D069-3, H2.5) ---------------------------------------------
@@ -324,6 +326,79 @@ test("sync check: consistent -> ok; a corrupt personal or world key -> mismatch,
   local server = game:HubLocalLines()
   assert(server[#server]:match("^hubCheck seat=1 .* personal=1 world=1 "), server[#server])
   env.config.hubCheckTicks = nil
+end)
+
+-- ---- presence relay (H3, D073 display data) ---------------------------------------------
+test("presence: the authority relays the other seats' newest positions, only when changed", function()
+  local g, game = authority()
+  env.rom.game = g
+  g.hubRoom = g.HubRoomData.Hub_Main
+  game.session.slots[1].name, game.session.slots[2].name = "Guest1", "Guest2"
+  game:HubPosition(1, Messages.hubPos("Hub_Main", 100, 200, 90), 1)
+  local m2 = assert(game:HubPeersFor(2), "seat 2 gets seat 1")
+  assert(Messages.validHubPeers(m2), "valid hubPeers")
+  eq(#m2.peers, 1, "only the other seat")
+  eq(m2.peers[1].s, 1, "seat 1")
+  eq(m2.peers[1].name, "Guest1", "its name")
+  local m1 = game:HubPeersFor(1)
+  eq(#m1.peers, 0, "seat 1 does not get itself")
+  eq(game:HubPeersFor(2), nil, "nothing new")
+  game:HubPosition(1, Messages.hubPos("Hub_PreRun", 5, 6, 0, "talk"), 2)
+  m2 = assert(game:HubPeersFor(2), "a change is sent")
+  eq(m2.peers[1].map, "Hub_PreRun", "the new map")
+  eq(m2.peers[1].busy, "talk", "busy")
+  game.session.slots[1].connected = false
+  game:HubPosition(2, Messages.hubPos("Hub_Main", 1, 1, 0), 3)
+  eq(#game:HubPeersFor(2).peers, 0, "an offline seat is not relayed")
+  assert(not Messages.validHubPos(Messages.hubPos("Hub_Main", 0 / 0, 1, 0)), "NaN refused")
+end)
+
+test("presence: a local guest sends its position when it changes and draws only the peers on its map", function()
+  local things, nextId = {}, 7000
+  local g = { CurrentHubRoom = { Name = "Hub_Main" }, CurrentRun = { Hero = { ObjectId = 40000 } }, SessionState = { MapLoads = 3 } }
+  things[40000] = { x = 10, y = 20, a = 0 }
+  g.GetLocation = function(args) local t = things[args.Id]; return t and { X = t.x, Y = t.y } end
+  g.GetAngle = function(args) return things[args.Id] and things[args.Id].a or 0 end
+  g.IdExists = function(args) return things[args.Id] ~= nil end
+  g.SpawnObstacle = function(args) nextId = nextId + 1; things[nextId] = { x = args.LocationX or 0, y = args.LocationY or 0, a = 0 }; return nextId end
+  g.Teleport = function(args) local t = things[args.Id]; if t then t.x, t.y = args.OffsetX, args.OffsetY end end
+  g.SetAngle = function(args) things[args.Id].a = args.Angle end
+  g.Destroy = function(args) things[args.Id] = nil end
+  for _, name in ipairs({ "SetThingProperty", "SetScale", "SetAnimation", "SetAlpha", "UseableOff", "SetInvulnerable",
+    "RemoveFromGroup", "SetUnitProperty", "Attach", "CreateTextBox", "ModifyTextBox", "SetColor", "StopAnimation",
+    "CreateAnimation", "SetUntargetable", "IgnoreGravity" }) do g[name] = g[name] or function() return 1 end end
+  local st = HubLocal.new()
+  st.mode, st.seat = "local", 2
+  local sent = {}
+  st.send = function(msg) sent[#sent + 1] = msg end
+  HubLocal.presence(st, g)
+  eq(#sent, 1, "first position sent")
+  assert(Messages.validHubPos(sent[1]), "valid")
+  eq(sent[1].map, "Hub_Main", "map")
+  st.nextPos = 0
+  HubLocal.presence(st, g)
+  eq(#sent, 1, "unchanged: not sent again")
+  things[40000].x = 50
+  HubLocal.presence(st, g)
+  eq(#sent, 2, "moved: sent")
+  st.peers = { { s = 1, map = "Hub_Main", x = 300, y = 400, a = 45, name = "Guest1" },
+    { s = 3, map = "Hub_PreRun", x = 1, y = 1, a = 0, name = "Guest3" }, { s = 2, map = "Hub_Main", x = 0, y = 0, a = 0 } }
+  HubLocal.presence(st, g)
+  eq(st.drawn, 1, "only seat 1: same map, not itself")
+  local p = st.puppets.byKey["peer:1"]
+  assert(p and things[p.id], "a puppet for seat 1")
+  eq(things[p.id].x, 300, "placed x")
+  eq(things[p.id].y, 400, "placed y")
+  st.peers[1].x = 350
+  HubLocal.presence(st, g)
+  eq(things[p.id].x, 350, "follows the relay")
+  st.peers[1].map = "Hub_PreRun"
+  HubLocal.presence(st, g)
+  eq(st.drawn, 0, "seat 1 left for another map")
+  eq(st.puppets.byKey["peer:1"], nil, "its puppet removed")
+  local lines = {}
+  HubLocal.lines(st, g, lines)
+  assert(lines[4]:match("^hubPeers sent=2 "), lines[4])
 end)
 
 -- ---- guest gate: local policy -------------------------------------------------------

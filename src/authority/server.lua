@@ -150,6 +150,12 @@ end
 local function acceptRequest(server, peer, msg, maxPlayers, now)
   if msg.t == "roomReady" then return roomReady(server, peer, msg, now) end
   if msg.t == "hubAck" or msg.t == "hubNack" then return hubReceipt(server, peer, msg, now) end
+  if msg.t == "hubPos" then
+    if not server.game or type(server.game.HubPosition) ~= "function" then return reject(peer, "hub presence unavailable") end
+    if not Messages.validHubPos(msg) then return reject(peer, "invalid hubPos") end
+    server.game:HubPosition(peer.playerId, msg, now)
+    return
+  end
   if msg.t == "hubCheck" then
     if not server.game or type(server.game.HubCheck) ~= "function" then return reject(peer, "hub check unavailable") end
     if not Messages.validHubCheck(msg) then return reject(peer, "invalid hubCheck") end
@@ -514,6 +520,11 @@ function Server:sendHubStream(peer, now)
     return
   end
   for _, message in ipairs(messages) do reply(peer, message) end
+  -- The presence relay (H3): the other seats' positions, when changed.
+  if type(game.HubPeersFor) == "function" then
+    local okPeers, peers = pcall(game.HubPeersFor, game, peer.playerId)
+    if okPeers and peers then reply(peer, peers) end
+  end
 end
 
 function Server:close()
