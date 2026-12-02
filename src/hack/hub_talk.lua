@@ -243,6 +243,7 @@ function Game:HubTalkExecute(rec, now)
       end
       if not eligible then
         local detail = reqArgs.FirstFailedRequirement
+          or (reqArgs.FailedRequirementIndex and ("req#" .. tostring(reqArgs.FailedRequirementIndex)) or nil)
         status, why = nil, d.lines .. " not eligible" .. (detail and (": " .. tostring(detail)) or "")
       else
         d.npc.H2TQueued = d.npc.H2TQueued or {}

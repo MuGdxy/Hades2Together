@@ -1538,5 +1538,36 @@ test("D089: protocol Codec round-trips sparse integer-keyed tables (CurrentRun.M
   eq(Codec.decode("m1;tz"), nil, "boolean map key rejected")
 end)
 
+test("D089: SeatContext.refresh in Hub keeps stockHero (IsDead=true) as rest hero instead of switching to seat 2", function()
+  local Ctx = env.import("hack/seat_context.lua")
+  local stockHero = { ObjectId = 40000, IsDead = true, Health = 50, MaxHealth = 50, Traits = {}, TraitDictionary = {}, HeroTraitValuesCache = {},
+    InvulnerableFlags = {}, UntargetableFlags = {}, ImmuneToForceFlags = {}, PhasingFlags = {} }
+  local seat2Hero = { ObjectId = 50002, Health = 50, MaxHealth = 50, Traits = {}, TraitDictionary = {}, HeroTraitValuesCache = {},
+    InvulnerableFlags = {}, UntargetableFlags = {}, ImmuneToForceFlags = {}, PhasingFlags = {} }
+  local g = {
+    GameState = { Resources = {} },
+    CurrentRun = { Hero = stockHero },
+    CurrentHubRoom = { Name = "Flashback_Hub_Main" },
+  }
+  local s = Ctx.new()
+  s.mode, s.installed = "on", true
+  -- Even when seat 2 has a ready non-dead Hub actor and stockHero has IsDead=true,
+  -- CurrentRun.Hero stays stockHero in the Crossroads (Hub).
+  Ctx.refresh(s, g, 1, { [2] = seat2Hero }, { [1] = true, [2] = true }, { [1] = "A", [2] = "B" })
+  eq(s.repSeat, 1, "stock seat stays representative in Hub despite IsDead=true")
+  eq(s.rep, stockHero, "s.rep stays stockHero in Hub")
+  eq(g.CurrentRun.Hero, stockHero, "CurrentRun.Hero stays stockHero with IsDead=true")
+  eq(g.CurrentRun.Hero.IsDead, true, "CurrentRun.Hero.IsDead preserved")
+  -- When stock seat 1 is offline in Hub, repSeat falls back to 2 while rest hero still stays stockHero.
+  Ctx.refresh(s, g, 1, { [2] = seat2Hero }, { [2] = true }, { [1] = "A", [2] = "B" })
+  eq(s.repSeat, 2, "offline seat 1 still falls back repSeat to online seat 2")
+  eq(g.CurrentRun.Hero, stockHero, "CurrentRun.Hero still stays stockHero in Hub")
+  -- Outside Hub (combat): stockHero.IsDead=true still falls back to live seat 2 as before.
+  g.CurrentHubRoom = nil
+  Ctx.refresh(s, g, 1, { [2] = seat2Hero }, { [1] = true, [2] = true }, { [1] = "A", [2] = "B" })
+  eq(s.repSeat, 2, "outside Hub, dead seat 1 falls back to live seat 2")
+  eq(g.CurrentRun.Hero, seat2Hero, "outside Hub, rest hero switches to live seat 2")
+end)
+
 print(("hub_local: %d passed, %d failed"):format(passed, failures))
 os.exit(failures == 0 and 0 or 1)
