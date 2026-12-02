@@ -19,10 +19,11 @@
 --            after it, all before OnAnyLoad -> StartRoom. Hub maps are not
 --            RoomData; entering the hub is the hub mechanism (M0 G4).
 --            Right before the stock CreateRoom of the map (it chooses the
---            encounter) the night's biome position is derived from the map's biome
---            (the preset's CurrentRun writes come after and still override):
---            Reset.nightPosition, the fields the stock StartRoom writes per
---            biome on the way to that room (a cold boot has none of them).
+--            encounter) the night's room records on the way to it are written
+--            by a stock walk (tools/dual/night.lua Night.forNew: RoomHistory,
+--            depth caches, room and encounter counts, EnteredBiomes,
+--            BiomesReached), so the stock doors out of it choose as in a real
+--            night (the preset's CurrentRun writes come after and still override).
 --   <name>   GameState, CurrentRun and the RNG seed become copies of the ones
 --            the stock LeaveRoom passed to RequestSave (RoomLogic.lua:4403,
 --            the retail checkpoint: next room chosen, encounter chosen,
@@ -152,64 +153,6 @@ function Reset.applyWrites(state, g, pending, root)
   if root == "CurrentRun" and state.request then state.request.written = pending.applied or 0 end
 end
 
--- The stock routes of a night: the biome (RoomSetName) of each
--- BiomeStartRoom in the order NextRoomSet leads through them (underworld
--- F_Opening01 RoomDataF.lua:370 -> G_Intro RoomDataG.lua:1294 -> H_Intro
--- RoomDataH.lua:508 -> I_Intro RoomDataI.lua:441; surface N_Opening01
--- RoomDataN.lua:425 -> O_Intro RoomDataO.lua:430 -> P_Intro RoomDataP.lua:424
--- -> Q_Intro RoomDataQ.lua:388; GameData.FullRunBiomeCount = 4).
-Reset.ROUTES = { { "F", "G", "H", "I" }, { "N", "O", "P", "Q" } }
-
--- The night's biome position on the way to `map`, written after the stock
--- StartNewRun of a reset new (state.lua writes of the preset come after it and
--- override). The stock StartRoom writes these per room (RoomLogic.lua):
---   EnteredBiomes   +1 in a BiomeStartRoom (1280-1281). Read by the boss
---                   difficulty check IsBossDifficultyShrineUpgradeActive
---                   (ShrineLogic.lua:939-963: 0 turns the Vow-of-Pain guardian
---                   on), the post-guardian meta upgrades (CombatLogic.lua:3953),
---                   dream biome levels (RoomLogic.lua:3295, DreamRunLogic.lua:73).
---   BiomeVisitOrder the BiomeStartRoom's RoomSetName (1282); dream runs
---                   (ShrineLogic.lua:954, DreamRunLogic.lua:31/76).
---   BiomesReached   every room's RoomSetName (1082-1085), with the lifetime
---                   GameState.BiomeVisits +1 the first time in the night.
---                   BiomesReached.F decides underworld or surface for the
---                   clear records (RecordRunCleared RunLogic.lua:2090,
---                   OpenRunClearScreen RunClearLogic.lua:16-22).
--- The target room's own biome is left to its StartRoom, as on a real night.
--- RunDepthCache / BiomeDepthCache stay derived from RoomHistory (the stock
--- UpdateRunHistoryCache), so they are not written here.
--- Returns a summary ("EnteredBiomes=2 BiomesReached=F") or nil.
-function Reset.nightPosition(g, map)
-  local data = type(g.RoomData) == "table" and g.RoomData[map]
-  local run = g.CurrentRun
-  if type(data) ~= "table" or type(run) ~= "table" then return nil end
-  local biome = data.RoomSetName
-  for _, route in ipairs(Reset.ROUTES) do
-    for k, name in ipairs(route) do
-      if name == biome then
-        local before = {}
-        for i = 1, k - 1 do before[#before + 1] = route[i] end
-        local order = {}
-        for _, b in ipairs(before) do order[#order + 1] = b end
-        if not data.BiomeStartRoom then order[#order + 1] = biome end
-        run.EnteredBiomes = #order
-        run.BiomeVisitOrder = order
-        run.BiomesReached = type(run.BiomesReached) == "table" and run.BiomesReached or {}
-        local state = type(g.GameState) == "table" and g.GameState or nil
-        for _, b in ipairs(before) do
-          if not run.BiomesReached[b] and state then
-            state.BiomeVisits = type(state.BiomeVisits) == "table" and state.BiomeVisits or {}
-            state.BiomeVisits[b] = (state.BiomeVisits[b] or 0) + 1
-          end
-          run.BiomesReached[b] = true
-        end
-        return ("EnteredBiomes=%d BiomesReached=%s"):format(#order, #before > 0 and table.concat(before, "+") or "none")
-      end
-    end
-  end
-  return nil
-end
-
 -- The stock StartNewRun of a cold boot (inner: the function the hook wraps).
 -- Keeps the GameState right after GameStateInit (stock automatic unlocks
 -- included, no preset write yet: the base of state dump), then applies the
@@ -220,28 +163,38 @@ function Reset.startNewRun(state, g, inner, ...)
   state.freshPending, state.newRun = nil, nil
   if not pending then return inner(...) end
   if pending.writes and #pending.writes > 0 then Reset.applyWrites(state, g, pending, "GameState") end
-  -- The night position goes in right before the stock CreateRoom of the
+  -- The night's records go in right before the stock CreateRoom of the
   -- target room (StartNewRun RunLogic.lua:439-515: RunStateInit, then
   -- CreateRoom(RoomData[args.RoomName])), because CreateRoom already chooses
-  -- the encounter from it: I_Boss01's BossChronos02 requires the
-  -- BossDifficultyActive named requirement (EncounterData_Boss.lua:736-751).
-  local create, derivedDone = g.CreateRoom, false
+  -- the encounter from them: I_Boss01's BossChronos02 requires the
+  -- BossDifficultyActive named requirement (EncounterData_Boss.lua:736-751,
+  -- EnteredBiomes), the stock door chooses the target's encounter after
+  -- LeaveRoom recorded the room before it.
+  local create, derivedDone, walked = g.CreateRoom, false, false
   local function derive()
     derivedDone = true
-    local derived = Reset.nightPosition(g, pending.map)
-    if state.request then state.request.derived = derived or "none" end
+    local derived = "none"
+    if state.Night and type(g.CurrentRun) == "table" then
+      local ok, status = pcall(state.Night.forNew, g, g.CurrentRun, pending.map)
+      derived = ok and state.Night.text(status) or ("error:" .. tostring(status))
+      walked = ok and type(status) == "table" and #(g.CurrentRun.RoomHistory or {}) > 0
+    end
+    if state.request then state.request.derived = derived end
   end
   if pending.map and type(create) == "function" then
     g.CreateRoom = function(...)
       g.CreateRoom = create
       if not derivedDone then derive() end
+      -- After a walk the room is made as through the walk's last door (Night.createLikeDoor).
+      if walked then return state.Night.createLikeDoor(g, create, ...) end
       return create(...)
     end
   end
   local ok, run = pcall(inner, ...)
   if pending.map and g.CreateRoom ~= create then g.CreateRoom = create end
   if not ok then error(run, 0) end
-  if pending.map and not derivedDone then derive() end
+  -- No CreateRoom ran: the room exists already, nothing to walk in front of it.
+  if pending.map and not derivedDone and state.request then state.request.derived = "nocreate" end
   if pending.writes and #pending.writes > 0 then Reset.applyWrites(state, g, pending, "CurrentRun") end
   return run
 end
@@ -376,7 +329,8 @@ function Reset.request(state, g, game, target, id, now, opts)
   end
   if type(g.LoadMap) ~= "function" or type(g.thread) ~= "function" then return nil, "stock LoadMap unavailable" end
   local room = currentRoom(g)
-  -- An explicit reset new derives the night's biome position (Reset.nightPosition); reset safe stays a bare cold boot.
+  -- An explicit reset new walks the night to its map (Night.forNew); reset safe stays a bare cold boot
+  -- (the same as a fresh dual start; the first test door makes its night legal, Night.forEnter).
   state.pending = checkpoint and { kind = "checkpoint", checkpoint = checkpoint }
     or { kind = "new", writes = writes, map = target == "new" and map or nil }
   state.request = { id = id, target = target, map = map, phase = checkpoint and checkpoint.phase or "start",
