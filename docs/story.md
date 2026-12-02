@@ -51,6 +51,7 @@
 | 换装 | 原版 `SetupFlashback03` 在扮演席的上下文里跑，原版自己换的就是该席的英雄与单位，镜头、移速、输入封锁也是它的 | 挂钩 `SetupFlashback03`：`InSeatContext(扮演席, 原版)`（等待之后仍在该席上下文） |
 | 其余席 | 隐藏（原版 `SetAlpha 0`）并冻结（`Game:SeatInputBlock` 原因 `flashback`），用别的东西被拒（`Game:SeatUse`）：只有克洛诺斯行动 | 同左 |
 | 主线对白集合 | 回忆中的主线对白（`HadesHideAndSeek01`、`MelinoeHideAndSeek01` 都在主线集合里）要 D066 集合；被冻结隐藏的观看者本来就在看同一过场，算作已集合 | `Game:TalkGatherReasons`：回忆中的观看者 = `ok` |
+| 对白归属 | 回忆中没有记下使用者的主线对白（原版另起任务播的）归扮演者；其余情形归当前任务英雄的席 | `Game:TalkPlay` 的回退（§6 F2 第 1 次） |
 | 结束 | 原版 `MelBackToBedroomPresentation` 在扮演席上下文里跑完（它把扮演席换回来、传到床边），之后其余席显形并传到扮演者身旁（D047-3）；换图也结束回忆 | 挂钩 `MelBackToBedroomPresentation` |
 
 根源判断：原版单英雄的叙事过场（第 2 类“原版机制不支持”）。换装本身是原版函数，按 D047 的席位上下文让它作用在扮演席上，不复制换装代码。
@@ -86,6 +87,27 @@
 - 离线 `tests/story_stock.lua`（local 层，已安装原版脚本，真实席位上下文）：查看写一次、未列出拒绝、未完成拒绝、领奖与原版 `CashOutQuest` 对同一席结果相同、在线两席各一份 + 离线席写分区 + 第二次被拒、权威界面按钮路由到同一函数、`quest` 申请与消息校验；回忆：发起者扮演（原版 `SetupFlashback03` 在其上下文换装）、其余隐藏冻结、原版 `MelBackToBedroomPresentation` 结束后显形并传到身旁、无发起者用代表席、换图结束；片尾：时间表与原版 `SpawnCredit` 逐条相等、滚动长于歌曲、原版函数驱动的阶段、每席隐藏、真结局读回、时长读回等于时间表；`room.fb`/`room.cr` 校验。
 - 实机 `tools/milestone/live-story.ps1`（`-Only quest,flashback,credits`），结果见 §6。
 
-## 6. 实机结果
+## 6. 实机结果（2026-12-02，常驻 trio，视频见 h2t-videos 页 task `story`）
 
-（见下）
+`tools/milestone/live-story.ps1`；每条边读回权威 + 两访客，规则 9（木偶数 > 0、`viewGuard` 增量 0）全部满足；真实 Saved Games 前后相等。
+
+### 命运之书（`-Only quest`，视频 story/quest）
+
+| 边 | 前态 | 动作 | 后态（读回） |
+| --- | --- | --- | --- |
+| Q1 4.3 查看（CLI） | `reset new Hub_Main --preset P1-pre --night F_Combat05`，命运之书已解锁（咒语 Added/Viewed/Revealed、`MorosGrantsQuestLog`），本夜无 `MorosGrantsQuestLog`：`QuestUnlockMoros` 已列出未看；两访客本地模式 | `trio questlog 1 view QuestUnlockMoros` | 权威 `QuestsViewed.QuestUnlockMoros=true`、`QuestsUpdated` 清除、`published=2`；两访客本地世界 `QuestsViewed.QuestUnlockMoros=true`；木偶 20/20，viewGuard +0/+0 |
+| Q2 查看（访客本地界面） | 同 Q1 | 访客 2 本地原版 `OpenQuestLogScreen` → `MouseOverQuest`（`trio hub quest 2 open/view`），门禁转 `quest:QuestUnlockMoros` 申请 | 权威 `hubClaim ... last=2:quest:QuestUnlockMoros:23:ok`、`QuestsViewed=true`；访客 2 `gateQuest view=2`（打开时原版自动选中第一条也算一次查看，两次申请都按 `once` 幂等）；访客 1 世界同样为 true |
+| Q3 领奖（CLI） | 同 Q1 加 `MorosFirstMeeting`；两席 `GiftPoints=0` | `trio questlog 2 cashout QuestUnlockMoros` | 权威 `QuestStatus=CashedOut`，`rewarded=1,2`，席 1/席 2 `GiftPoints` 0/0 → 1/1；两访客本地钱包各 1、本地世界 `CashedOut` |
+| Q4 重复领奖 | Q3 后态 | 访客 1 本地命运之书按领奖（`trio hub quest 1 cashout`） | 访客 1 原版看到 `CashedOut`，不发申请（`gateQuest cashout=0`）；两席仍 1/1 |
+
+### 回忆房（`-Only flashback`，视频 story/flashback）
+
+| 边 | 前态 | 动作 | 后态（读回） |
+| --- | --- | --- | --- |
+| F1 9.4 进入 | `trio story initiator 2` | `trio reset new I_ChronosFlashback01 --preset P2`（原版入口 `SetupFlashback03`） | `trio wait flashback=on` 三端满足；权威 `flashback state=on by=2 why=initiator hidden=1`；席 2 英雄 `chronosLook=true animOffsetZ=-40 scale=1.3`，席 1 `blk=flashback`；访客 2 `own=form`，访客 1 `own=hidden` 且把席 2 画成克洛诺斯（`puppets=2:form`） |
+| F2 9.4 结束 | F1 后态；`npc queue NPC_Melinoe_Story_01 MelinoeHideAndSeek01 2`；席 2 传送到小墨利诺厄旁 | `trio talk 2 use NPC_Melinoe_Story_01`，推进到底 | 主线对白集合 `wait=1:ok,2:ok`（观看者已在场），席 2 推进；原版 `Flashback03MemoryPresentation` → `MelBackToBedroomPresentation`；`flashback=none` 三端满足；`flashbackLast by=2 ended=back hidden=1 shown=1`；席 2 换回（`chronosLook=false scale=1`），席 1 显形在席 2 身旁（x 6288 / 6168，y 4563），无人被封；两访客 `own=self` |
+
+F2 前两次失败的根源（都在根源处修了）：
+
+1. 第 1 次：这句主线对白开始于原版另起的任务，没有记下使用者，对白归给了代表席（席 1，被冻结的观看者），席 2 推进被拒（`seat_2_has_no_dialogue_line`）。修正（`hack/dialogue.lua`）：没有记录使用者的主线对白，在回忆中归扮演者（D061-8 只有扮演者行动），否则归当前任务英雄的席（席位上下文跨 `thread` 带着它，D047-3）。
+2. 第 2 次：对白结束了但回忆没结束。生成的台词函数表把 `Flashback03MemoryPresentation` 判成“只演出”，权威在共享对白里跳过了它，而它调 `MelBackToBedroomPresentation` 结束回忆（写 `SessionState.InFlashback`、换回英雄、传送）。修正（生成器 `tools/research/talk_effects.py`，第 3 类“实现”）：写本夜会话标志（`InFlashback`、`InDreamSequence`、`Block*`、`UnlimitedMana`、`SafeMode`，存档与玩法会读）的台词函数是状态函数；重新生成后只有它和 `HypnosDream01EndPresentation`（结束梦境）改判为 A，单元测试锁定。
