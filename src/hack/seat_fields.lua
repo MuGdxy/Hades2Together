@@ -31,6 +31,10 @@ local Fields = {}
 -- other value = itself (nil included).
 local TABLE = {}
 Fields.TABLE = TABLE
+-- init marker: retail's start value is the hero's trait total (RunLogic.lua:489
+-- CurrentRun.NumRerolls = GetTotalHeroTraitValue("RerollCount")): evaluated for
+-- the seat being switched in, with its hero as CurrentRun.Hero.
+function Fields.heroTrait(name) return { heroTrait = name } end
 local function propertyChangeList() return { WeaponChanges = {}, ProjectileChanges = {}, EffectChanges = {} } end
 
 -- { container, key, init, where }. `where` = retail write site (init or first write).
@@ -46,6 +50,8 @@ Fields.LIST = {
   { "CurrentRun", "LifestealUses", nil, "CombatLogic.lua:1100" },
   { "CurrentRun", "HasMoneyShield", nil, "CombatLogic.lua:1352" },
   { "CurrentRun", "DeathDefianceDamageBoonEligible", nil, "CombatLogic.lua:2212" },
+  { "CurrentRun", "NumRerolls", Fields.heroTrait("RerollCount"), "RunLogic.lua:489" },
+  { "CurrentRun", "NumTalentPoints", Fields.heroTrait("TalentPointCount"), "RunLogic.lua:490" },
   { "CurrentRun", "PickedTraits", TABLE, "RunLogic.lua:367" },
   { "CurrentRun", "BannedTraits", TABLE, "RunLogic.lua:369" },
   -- CurrentRun.CurrentRoom (one value per seat per room)
@@ -351,9 +357,20 @@ function Fields.new()
   }
 end
 
-local function initValue(init)
+-- Retail's start value of a field for `hero` (g: the game globals).
+local function initValue(init, g, hero)
   if init == TABLE then return {} end
   if type(init) == "function" then return init() end
+  if type(init) == "table" and init.heroTrait then
+    local run = g and type(g.CurrentRun) == "table" and g.CurrentRun or nil
+    if not run or type(g.GetTotalHeroTraitValue) ~= "function" or type(hero) ~= "table" then return 0 end
+    -- A read with the seat's hero as "the hero"; no task runs in between.
+    local previous = run.Hero
+    run.Hero = hero
+    local ok, value = pcall(g.GetTotalHeroTraitValue, init.heroTrait)
+    run.Hero = previous
+    return ok and value or 0
+  end
   return init
 end
 
@@ -472,7 +489,7 @@ function Fields.switch(F, g, run, to, original)
       if found then
         write(F, box, spec, value)
       else
-        write(F, box, spec, initValue(spec[3]))
+        write(F, box, spec, initValue(spec[3], g, to))
         reset = true
       end
     end
@@ -500,7 +517,7 @@ function Fields.value(F, g, hero, i, original)
   if F == nil or F.owner == nil or hero == F.owner then return read(F or Fields.new(), box, spec), true end
   local value, found = stored(F, hero, box, spec[2])
   if found then return value, true end
-  return initValue(spec[3]), true
+  return initValue(spec[3], g, hero), true
 end
 
 function Fields.index(key)
@@ -532,6 +549,7 @@ end
 Fields.show = show
 
 local function isInit(value, init)
+  if type(init) == "table" and init.heroTrait then return false end -- depends on the hero: always shown
   if init == TABLE or type(init) == "function" then
     if type(value) ~= "table" then return false end
     if init == TABLE then return next(value) == nil end

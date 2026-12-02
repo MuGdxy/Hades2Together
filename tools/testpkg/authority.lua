@@ -597,6 +597,57 @@ function Authority.mana(console, words, handlers)
   return "OK mana " .. result .. tail
 end
 
+-- Test-only (P4 rework): retail AddRerolls (ResourceLogic.lua:1073) on each
+-- seat, in its context, all in this one call (a negative amount spends).
+-- read: each seat's CurrentRun.NumRerolls and its own hero's retail start
+-- value GetTotalHeroTraitValue("RerollCount") (RunLogic.lua:489).
+function Game:TestRerolls(pairs_)
+  local g = rom.game
+  local run = g.CurrentRun
+  local Fields = import("hack/seat_fields.lua")
+  if pairs_ then
+    for _, pair in ipairs(pairs_) do
+      local hero = seatHero(self, pair[1])
+      if type(hero) ~= "table" then return nil, "seat " .. pair[1] .. " has no hero" end
+      local ok, err = pcall(SeatContext.scoped, self:SeatContext(), run, hero, g.AddRerolls, nil, { Amount = pair[2] })
+      if not ok then return nil, tostring(err):gsub("%s+", " "):sub(1, 160) end
+    end
+  end
+  local out = {}
+  for _, seat in ipairs({ 1, 2 }) do
+    local hero = seatHero(self, seat)
+    if type(hero) == "table" then
+      local value, total
+      SeatContext.scoped(self:SeatContext(), run, hero, function()
+        value, total = g.CurrentRun.NumRerolls, g.GetTotalHeroTraitValue("RerollCount")
+      end)
+      out[#out + 1] = ("seat%d:rerolls=%s:total=%s"):format(seat, Fields.show(value), Fields.show(total))
+    end
+  end
+  return table.concat(out, " ")
+end
+
+function Authority.rerolls(console, words, handlers)
+  local tail
+  words, tail = request(words)
+  local game = handlers.game
+  if not Session.isAuthority(console.session) or not game then return "ERR rerolls requires local authority" .. tail end
+  if words[2] == "read" and #words == 2 then
+    local result, why = game:TestRerolls(nil)
+    return result and ("OK rerolls " .. result .. tail) or ("ERR rerolls " .. tostring(why) .. tail)
+  end
+  local pairs_ = {}
+  for i = 2, #words, 2 do
+    local seat, amount = tonumber(words[i]), tonumber(words[i + 1] or "")
+    if not seat or not amount then return "ERR usage: rerolls <seat> <amount> [<seat> <amount> ...] | rerolls read" .. tail end
+    pairs_[#pairs_ + 1] = { seat, amount }
+  end
+  if #pairs_ == 0 then return "ERR usage: rerolls <seat> <amount> [<seat> <amount> ...] | rerolls read" .. tail end
+  local result, why = game:TestRerolls(pairs_)
+  if not result then return "ERR rerolls " .. tostring(why):gsub("%s", "_") .. tail end
+  return "OK rerolls " .. result .. tail
+end
+
 function Authority.burn(console, words, handlers)
   local tail
   words, tail = request(words)

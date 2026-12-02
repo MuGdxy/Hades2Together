@@ -64,6 +64,17 @@ def main():
     assert code == 1 and "DRIFT: RoomLogic.lua EndEncounterEffects" in out and "drift=1" in out, out
     print("ok   a changed retail function fails the drift check (RoomLogic.lua EndEncounterEffects)")
 
+    # 4. The hero-init rule: a field retail assigns from a hero-trait accessor
+    # (RunLogic.lua:489 NumRerolls) must be per seat; a product list without it fails.
+    with tempfile.TemporaryDirectory() as tmp:
+        product = os.path.join(tmp, "seat_fields.lua")
+        text = open(PRODUCT, encoding="utf-8").read()
+        text = re.sub(r'(?m)^  \{ "CurrentRun", "NumRerolls", .*\n', "", text, count=1)
+        open(product, "w", encoding="utf-8").write(text)
+        code, out = run("--check", scripts, "--product", product)
+    assert code == 1 and "RULE hero-init: CurrentRun.NumRerolls" in out, out
+    print("ok   a field from a hero-trait accessor that is not per seat fails the rule (CurrentRun.NumRerolls)")
+
 
 if __name__ == "__main__":
     main()

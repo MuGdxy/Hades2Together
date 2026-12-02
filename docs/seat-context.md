@@ -398,7 +398,9 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 
 结果：随席 178 项（另加 5 项上一房镜像，§11.9）与 28 个线程名；世界 89 项；待定 1 项（`MapState.EquippedWeapons`，归 perseat/nativeinput）。
 
-**分类检查**（lead 第 6 项）：`python tools/research/seat_fields.py --check` 要求每个候选都已分类——随席在产品里（`src/hack/seat_fields.lua` 的 `Fields.LIST`、`Fields.TAGS`），世界/待定在 `tools/research/seat_world.tsv`（每行带理由）。原版脚本更新或新字段出现时，未分类项列为 `UNCLASSIFIED` 并退出 1。`tests/seat_fields_check.py`（`tests/all.py` 的 `py/seat_fields_check`，local 层）跑这个检查，并证明少了一行分类时检查会失败。
+**按英雄特质求值的字段一律随席**（P4 返工，perseat 交接）：原版在一条语句里用英雄特质访问器（`GetTotalHeroTraitValue`、`GetHeroTraitValues`、`GetHeroTrait`、`HasHeroTraitValue`、`HeroHasTrait`）赋值的世界表字段，记的是那个英雄的值，不论使用次数都随席。现在有 4 个：`CurrentRun.NumRerolls`、`NumTalentPoints`（一夜开始 `RunLogic.lua:489-490`，被扫描漏掉：多数使用在 HUD/界面）、`CurrentRun.SpellCharge`、`MapState.LeapCritCharges`。前两个的初值是“该席英雄的特质总值”：换入一个没有存值的席时，以该席英雄为 `CurrentRun.Hero` 调原版 `GetTotalHeroTraitValue`（`Fields.heroTrait`）。访客没有塔罗等局外成长，初值多为 0，归 perseat（D058-4）。
+
+**分类检查**（lead 第 6 项）：`python tools/research/seat_fields.py --check` 要求每个候选都已分类——随席在产品里（`src/hack/seat_fields.lua` 的 `Fields.LIST`、`Fields.TAGS`），世界/待定在 `tools/research/seat_world.tsv`（每行带理由）。原版脚本更新或新字段出现时，未分类项列为 `UNCLASSIFIED` 并退出 1；违反“按英雄特质求值的字段一律随席”规则的列为 `RULE hero-init` 并退出 1。`tests/seat_fields_check.py`（`tests/all.py` 的 `py/seat_fields_check`，local 层）跑这个检查，并证明少了一行分类时检查会失败。
 
 ### 11.2 机制
 
@@ -694,7 +696,7 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 - `h2t.ps1 seatctx fields [seat] [key ...]`、`trio seatctx fields ...`：每席一行，列出点名的字段，不点名时列出不在原版初值的字段；末行是状态行。
 - 状态行（`seatctx status`、`status.txt`）：`seatFields fields=180 tags=28 owner=<世界当前属于哪一席> swaps=<换的次数> adopt=<收养> reset=<换入时按新容器给初值的次数> entry=<文件级 local 的函数入口> seatTags=<按席改名的调度调用> locals=ok|missing:<名字>`；`seatContextCounters` 里另有 `encounterStartSeat`、`heroEventSeat`（§11.9、§11.10）。`locals=missing` 表示原版函数里找不到该上值（脚本改版），此时该项不换。
 - `trio hurt <席> <n> [<席> <n> ...]`：同一服务器步内依次原版 `Damage`，每次回读 `before/after/frame`，最后回读各席 `recent=`（`recentHeroDamage`）。
-- 测试包（D029）：`trio mana <席> <差> [...]`（该席上下文里原版 `ManaDelta`，同一步）、`trio burn <席> <层> [...] | burn read`（第 n 对在第 n 个必杀敌人上、该席上下文里原版 `ApplyBurn`；读回各敌人 `BurnEffect` 层数）、`trio seatfield <席> <字段> <true|false|nil|数>`（在该席上下文里写一个随席字段，前态用）。
+- 测试包（D029）：`trio rerolls <席> <数> [...] | rerolls read`（该席上下文里原版 `AddRerolls`；读回各席 `NumRerolls` 与该席英雄的 `GetTotalHeroTraitValue("RerollCount")`）、`trio mana <席> <差> [...]`（该席上下文里原版 `ManaDelta`，同一步）、`trio burn <席> <层> [...] | burn read`（第 n 对在第 n 个必杀敌人上、该席上下文里原版 `ApplyBurn`；读回各敌人 `BurnEffect` 层数）、`trio seatfield <席> <字段> <true|false|nil|数>`（在该席上下文里写一个随席字段，前态用）。
 
 ### 11.6 离线验收
 
