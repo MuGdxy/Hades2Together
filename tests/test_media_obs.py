@@ -317,5 +317,66 @@ class UniqueTitleTests(unittest.TestCase):
         self.assertEqual(self.renamed, [])
 
 
+class RebindTests(unittest.TestCase):
+    """Instances restarted while their set records (perseat h2tsave: trio stop + recover went black):
+    the restarted roles get a new capture bound to their new window, the others keep theirs."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patched = {}
+        self.calls = []
+        test = self
+
+        class Fake:
+            def call(self, kind, data=None, allow_fail=False):
+                test.calls.append((kind, (data or {}).get("inputName")))
+                if kind == "CreateInput":
+                    return {"sceneItemId": 99}
+                if kind == "GetSceneItemTransform":
+                    return {"sceneItemTransform": {"sourceWidth": 960, "sourceHeight": 540}}
+                return {}
+
+            def close(self):
+                pass
+        self.patch("try_connect", lambda timeout=3.0: Fake())
+        self.patch("physical_pixels", lambda: None)
+        self.patch("process_image", lambda pid: "C:/x/Hades2.exe")
+        self.patch("set_title", lambda hwnd, title: None)
+        windows = {10: 100, 11: 101, 12: 102, 22: 222}   # pid -> hwnd; guest2 restarted as pid 22
+        self.patch("list_windows", lambda pid: [{"hwnd": windows[pid], "title": "Hades II", "class": "c", "width": 1, "height": 1}])
+        import time as real_time
+        self.patch("time", type("T", (), {"sleep": staticmethod(lambda s: None), "time": staticmethod(real_time.time)}))
+
+    def patch(self, name, value):
+        self.patched[name] = getattr(obs, name)
+        setattr(obs, name, value)
+
+    def tearDown(self):
+        for name, value in self.patched.items():
+            setattr(obs, name, value)
+        self.tmp.cleanup()
+
+    def test_only_restarted_roles_are_rebound(self):
+        state = Path(self.tmp.name) / "record-state.json"
+        items = [{"role": r, "input": obs.INPUTS[r], "pid": p, "hwnd": h} for r, p, h in
+                 (("guest", 10, 100), ("guest2", 11, 101), ("authority", 12, 102))]
+        state.write_text(json.dumps({"recording": True, "label": "x", "layout": "trio", "items": items}), encoding="utf-8")
+        args = type("A", (), {"state": str(state), "authority_pid": 12, "guest_pid": 10, "guest2_pid": 22})()
+        out = obs.cmd_rebind(args)
+        self.assertEqual((out["rebound"], sorted(out["kept"])), (["guest2"], ["authority", "guest"]))
+        self.assertIn(("RemoveInput", obs.INPUTS["guest2"]), self.calls)
+        self.assertIn(("CreateInput", obs.INPUTS["guest2"]), self.calls)
+        saved = json.loads(state.read_text(encoding="utf-8"))
+        self.assertEqual(({i["role"]: i["pid"] for i in saved["items"]}, saved["rebinds"]), ({"guest": 10, "guest2": 22, "authority": 12}, 1))
+
+    def test_not_recording_does_nothing(self):
+        state = Path(self.tmp.name) / "record-state.json"
+        state.write_text(json.dumps({"recording": False}), encoding="utf-8")
+        args = type("A", (), {"state": str(state), "authority_pid": 1, "guest_pid": 2, "guest2_pid": 3})()
+        self.assertEqual(obs.cmd_rebind(args), {"state": "not recording"})
+        self.assertEqual(self.calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()

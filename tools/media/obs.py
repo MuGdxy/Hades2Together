@@ -639,31 +639,32 @@ def setup_scene(obs: Obs, layout: str, windows: dict) -> list[dict]:
         if name in existing:
             obs.call("RemoveInput", {"inputName": name})
     time.sleep(0.3)
-    # Every role binds its own window by its unique title (title:class:exe, priority = title).
-    items = []
-    for role, cell in cells.items():
-        window = windows[role]
-        settings = {"window": window_spec(window["title"], window["class"], Path(window["exe"]).name),
-                    "method": 2, "priority": 1, "client_area": True, "cursor": False, "capture_audio": False}
-        created = obs.call("CreateInput", {"sceneName": NAME, "inputName": INPUTS[role],
-                                           "inputKind": "window_capture", "inputSettings": settings,
-                                           "sceneItemEnabled": True})
-        item_id = created["sceneItemId"]
-        end = time.time() + 15
-        size = (0, 0)
-        while time.time() < end:
-            t = obs.call("GetSceneItemTransform", {"sceneName": NAME, "sceneItemId": item_id})["sceneItemTransform"]
-            size = (int(t["sourceWidth"]), int(t["sourceHeight"]))
-            if size[0] > 0 and size[1] > 0:
-                break
-            time.sleep(0.25)
-        if not size[0]:
-            raise ObsError(f"window capture of the {role} window '{window['title']}' (PID {window['pid']}) stayed empty for 15 s")
-        obs.call("SetSceneItemTransform", {"sceneName": NAME, "sceneItemId": item_id,
-                                           "sceneItemTransform": fit(cell, *size)})
-        items.append({"role": role, "input": INPUTS[role], "sceneItemId": item_id, "pid": window["pid"], "title": window["title"],
-                      "hwnd": window["hwnd"], "source": list(size), "cell": list(cell)})
-    return items
+    return [bind_role(obs, role, cell, windows[role]) for role, cell in cells.items()]
+
+
+def bind_role(obs: Obs, role: str, cell, window: dict) -> dict:
+    """One window capture for this role's window, bound by its unique title (title:class:exe,
+    priority = title), fitted into its cell."""
+    settings = {"window": window_spec(window["title"], window["class"], Path(window["exe"]).name),
+                "method": 2, "priority": 1, "client_area": True, "cursor": False, "capture_audio": False}
+    created = obs.call("CreateInput", {"sceneName": NAME, "inputName": INPUTS[role],
+                                       "inputKind": "window_capture", "inputSettings": settings,
+                                       "sceneItemEnabled": True})
+    item_id = created["sceneItemId"]
+    end = time.time() + 15
+    size = (0, 0)
+    while time.time() < end:
+        t = obs.call("GetSceneItemTransform", {"sceneName": NAME, "sceneItemId": item_id})["sceneItemTransform"]
+        size = (int(t["sourceWidth"]), int(t["sourceHeight"]))
+        if size[0] > 0 and size[1] > 0:
+            break
+        time.sleep(0.25)
+    if not size[0]:
+        raise ObsError(f"window capture of the {role} window '{window['title']}' (PID {window['pid']}) stayed empty for 15 s")
+    obs.call("SetSceneItemTransform", {"sceneName": NAME, "sceneItemId": item_id,
+                                       "sceneItemTransform": fit(cell, *size)})
+    return {"role": role, "input": INPUTS[role], "sceneItemId": item_id, "pid": window["pid"], "title": window["title"],
+            "hwnd": window["hwnd"], "source": list(size), "cell": list(cell)}
 
 
 def cmd_start(args) -> dict:
@@ -726,6 +727,43 @@ def cmd_start(args) -> dict:
                 "startedAt": state["startedAt"]}
     finally:
         obs.close()
+
+
+def cmd_rebind(args) -> dict:
+    """The set restarted instances while recording (trio stop/recover, a health-check restart):
+    a window capture keeps the HWND it bound, so the new windows would stay black. Bind each
+    restarted role's source to its new window; the recording goes on."""
+    state_path = Path(args.state)
+    state = read_state(state_path)
+    if not state.get("recording"):
+        return {"state": "not recording"}
+    pids = {"authority": args.authority_pid, "guest": args.guest_pid, "guest2": args.guest2_pid}
+    _, cells = LAYOUTS[state.get("layout", "trio")]
+    old = {i["role"]: i for i in state.get("items", [])}
+    obs = try_connect()
+    if obs is None:
+        raise ObsError(f"recording '{state.get('label')}' but obs-websocket does not answer on port {OBS_PORT}")
+    rebound, kept = [], []
+    try:
+        physical_pixels()
+        for role, cell in cells.items():
+            item = old.get(role)
+            if item and pids.get(role) == item.get("pid") and item.get("hwnd") in [w["hwnd"] for w in list_windows(pids[role])]:
+                kept.append(role)
+                continue
+            if not pids.get(role):
+                raise ObsError(f"the {role} instance is not running")
+            window = game_window(pids[role], role)
+            obs.call("RemoveInput", {"inputName": INPUTS[role]}, allow_fail=True)
+            time.sleep(0.3)
+            old[role] = bind_role(obs, role, cell, window)
+            rebound.append(role)
+    finally:
+        obs.close()
+    state["items"] = [old[r] for r in cells if r in old]
+    state["rebinds"] = state.get("rebinds", 0) + (1 if rebound else 0)
+    write_state(state_path, state)
+    return {"state": "recording", "label": state.get("label"), "rebound": rebound, "kept": kept, "items": state["items"]}
 
 
 def wait_stable(path: Path, timeout_s: float = 30.0) -> None:
@@ -814,6 +852,11 @@ def main(argv=None) -> int:
         q = sub.add_parser(name)
         q.add_argument("--state", required=True)
         q.add_argument("--instance", type=int, default=1)
+    b = sub.add_parser("rebind")
+    b.add_argument("--state", required=True)
+    b.add_argument("--instance", type=int, default=1)
+    for role in ("authority", "guest", "guest2"):
+        b.add_argument(f"--{role}-pid", type=int, default=0)
     p = sub.add_parser("probe")
     p.add_argument("file")
     args = parser.parse_args(argv)
@@ -826,6 +869,8 @@ def main(argv=None) -> int:
             out = cmd_start(args)
         elif args.cmd == "stop":
             out = cmd_stop(args)
+        elif args.cmd == "rebind":
+            out = cmd_rebind(args)
         elif args.cmd == "status":
             out = cmd_status(args)
         else:
