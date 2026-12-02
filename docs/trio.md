@@ -131,7 +131,7 @@
 - `--reset <checkpoint>`：接手后的重置目标（默认 `safe`）。结束时总是 `reset safe`。
 - 取锁后先做健康检查（`trio run`、`trio reload --owner` 都做）：三实例在跑且心跳不超过 20 s（原版脚本报错对话框会让进程活着但游戏线程停住）、两名访客都在自己的席位。不健康就自动 `stop` + `start`，再 `reset safe`；一次 reset 失败（超时、游戏停住，例如上一轮留下的半截 `reset new`）同样重启后再试一次。读回 `recovered`：`["start: server heartbeat 95 s old (game thread stopped)", "end: reset safe failed: ..."]`（`start`/`end` 是 `trio run` 开始/结束时，`take` 是 `reload --owner` 取锁时）。
 - `trio run` 结束时（命令成功、失败、抛错都一样）再查一次健康，不健康就重启，然后 `reset safe`（失败也重启再试一次），读回 `released = reset safe`；仍失败时读回 `releaseError`，锁照样释放。离线测试 `tests/trio_health.ps1`（替身游戏：`fake-health.txt`、`fake-reset-fail.txt`）。
-- 录像跟着持锁走（lead，multitrio）：`trio record start` 把该套当前锁的令牌写进录像状态（`mediaecord-state.json`，第 N 套 `record-state-N.json`）。`trio run` 结束时（成功、失败、抛错一样）停掉令牌属于本次 run 的录像，读回 `recordStopped`；每次取锁（`trio run` 开始、`reload --owner`）若该套“录像中”但令牌不是新持有者的，判为陈旧并停止（保留文件），读回 `recovered`：`start: record-stale: label=... since=... token=... stopped file=...`。离线测试 `tests/trio_health.ps1` 第 8 段。
+- 录像跟着持锁走（lead，multitrio）：`trio record start` 把该套当前锁的令牌写进录像状态（`media\record-state.json`，第 N 套 `record-state-N.json`）。`trio run` 结束时（成功、失败、抛错一样）停掉令牌属于本次 run 的录像，读回 `recordStopped`；每次取锁（`trio run` 开始、`reload --owner`）若该套“录像中”但令牌不是新持有者的，判为陈旧并停止（保留文件），读回 `recovered`：`start: record-stale: label=... since=... token=... stopped file=...`。离线测试 `tests/trio_health.ps1` 第 8 段。
 - 命令失败、抛错时照样 `reset safe` 并释放。`trio run` 被杀时锁留下，但持有进程已不在，下一个取锁者把它当陈旧锁回收并写进 `lock-events.txt`。
 
 不方便包成一条命令时（分多步交互）：
