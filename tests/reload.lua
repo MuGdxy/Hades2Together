@@ -163,6 +163,7 @@ local function mockLoader(root)
   public.os = {
     getenv = function() return "mock-home" end,
     clock = function() return mock.clock end,
+    time = function() return mock.now or 1000 end,
     rename = function(from, to)
       assert(from == commandsPath)
       mock.polls = mock.polls + 1
@@ -222,6 +223,11 @@ local function mockLoader(root)
 
   function mock:status()
     return files[statusPath]
+  end
+
+  -- A file of the mock file system (e.g. the plugin's sync.hold, tests of src/main.lua).
+  function mock:setFile(path, text)
+    files[path] = text
   end
 
   function mock:removeMapAsset(mapName)
@@ -424,6 +430,28 @@ return function(root, test, eq, viewport)
       listener:close()
     end)
   end
+  test("a loader rerun during a plugin sync (sync.hold) is deferred; the first load and a stale hold are not", function()
+    local mod = mockLoader(root)
+    mod.public._PLUGIN = { plugins_mod_folder_path = "mock-plugin" }
+    mod.now = 5000
+    mod:setFile("mock-plugin/sync.hold", "5000")
+    mod:reload()                        -- the first load of the process never waits
+    eq(#mod.frames, 1)
+    local generation = mod.private.H2TReload.generation
+    mod:reload()                        -- a rerun while the files are being replaced
+    eq(#mod.frames, 0)
+    eq(mod.info[#mod.info], "[Hades2Together] Lua reload deferred: plugin sync in progress")
+    eq(mod.private.H2TReload.generation, generation)
+    mod.now = 5000 + 300                -- a sync that died five minutes ago does not block
+    mod:reload()
+    eq(#mod.frames, 1)
+    eq(mod.private.H2TReload.generation, generation + 1)
+    mod:setFile("mock-plugin/sync.hold", nil)   -- the sync finished: the rerun loads
+    mod.now = 5000
+    mod:reload()
+    eq(#mod.frames, 1)
+    eq(mod.private.H2TReload.generation, generation + 2)
+  end)
   test("loader reload keeps the live instance and one control poll; edited modules take effect", function()
     local mod = mockLoader(root)
     mod.game.CurrentRun = { CurrentRoom = { Name = "F_Test" }, Hero = { ObjectId = 99 } }

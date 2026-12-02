@@ -160,6 +160,12 @@ MANIFEST: list[Test] = [
         needs=("windows",),
     ),
     Test(
+        "powershell/dual_sync",
+        "offline",
+        [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/dual_sync.ps1"]],
+        needs=("windows",),
+    ),
+    Test(
         "powershell/dual_mouse",
         "offline",
         [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/dual_mouse.ps1"]],

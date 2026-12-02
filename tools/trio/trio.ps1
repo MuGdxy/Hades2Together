@@ -384,12 +384,16 @@ function Invoke-TrioReload($Info) {
     }
     foreach ($guest in $script:TrioGuests) { $before[$guest] = Read-DualFields (Read-DualText "$(Get-TrioProfile $Info $guest)\dual-probe-state.txt") }
     $offsets = @{}
-    foreach ($name in $script:TrioNames) { $offsets[$name] = Get-DualLogLength $Info $name }
     $started = [DateTime]::UtcNow
     $written = [ordered]@{}
     foreach ($name in $script:TrioNames) {
         $files = Get-DualPluginFiles $repo $name $port $true $build (Get-TrioConfig)
-        $written[$name] = @(Write-DualPluginFiles (Get-DualPluginPath $Info $name) $files)
+        # The reload is judged from the log after the sync of this instance completed: its
+        # offset is taken when sync.hold goes away, just before the dual_build.lua write that
+        # triggers the one reload of the complete package (reruns during the sync are deferred).
+        $offsets[$name] = Get-DualLogLength $Info $name
+        $mark = { param($Step) if ($Step -ceq 'unhold') { $offsets[$name] = Get-DualLogLength $Info $name } }  # runs in this scope (dynamic scoping: $offsets, $name, $Info)
+        $written[$name] = @(Write-DualPluginFiles (Get-DualPluginPath $Info $name) $files $mark)
     }
     [IO.File]::WriteAllText((Join-Path (Get-TrioStore) 'build.json'), ([ordered]@{ branch = $git.branch; commit = $build; repo = $repo
         syncedAt = [DateTime]::UtcNow.ToString('o'); by = $env:H2T_TRIO_OWNER } | ConvertTo-Json -Compress))
