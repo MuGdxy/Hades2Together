@@ -95,8 +95,10 @@ try {
     $roomReward = (Trio @('wait', 'reward', '--timeout', '30')).value
     $taken = Trio @('reward', 'take', '1', "$roomReward")
     Note "pre: seat 1 holds ApolloWeaponBoon; took the room's reward $roomReward ($($taken.header))"
-    $exits = WaitState 'CurrentRun.CurrentRoom.ExitsUnlocked' 'true' 15
-    Note "pre: exits unlocked=$exits"
+    # Retail DoUnlockRoomExits (RoomLogic.lua:4036-4046) readies the switch after the unlock presentation.
+    $armed = WaitState 'CurrentRun.CurrentRoom.ChallengeSwitch.ReadyToUse' 'true' 30
+    Note "pre: exits unlocked=$(StateValue 'CurrentRun.CurrentRoom.ExitsUnlocked'), switch ReadyToUse=$armed"
+    if ($armed -cne 'true') { throw "pre: the switch is not ready to start (ReadyToUse=$armed)" }
     $use = Trio @('use', '1', $switch)
     Note "pre: seat 1 starts the challenge: $($use.header)"
     $inProgress = WaitState 'CurrentRun.CurrentRoom.ChallengeEncounter.InProgress' 'true' 15
