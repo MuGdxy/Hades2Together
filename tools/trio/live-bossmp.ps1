@@ -37,8 +37,10 @@ $Guardians = @{
     F = @{ map = 'F_Boss01'; pre = 'F_PreBoss01'; boss = 'Hecate'; cp = 'bossF'; set = @('--set', 'GameState.TextLinesRecord.HecateBossFirstAppearance=true') }
     # Typhon's fake death (stage 5) exists only with the Vow of Rivals: retail SetupEvents gives the head
     # Phases = 2 under NamedRequirements BossDifficultyActive (IsBossDifficultyShrineUpgradeActive,
-    # ShrineLogic.lua:939: BossDifficultyShrineUpgrade >= EnteredBiomes); the pre-state writes the vow.
-    Q = @{ map = 'Q_Boss01'; pre = 'Q_PreBoss01'; boss = 'TyphonHead'; cp = 'bossQvow'; set = @('--set', 'GameState.ShrineUpgrades.BossDifficultyShrineUpgrade=4') }
+    # ShrineLogic.lua:939: BossDifficultyShrineUpgrade >= EnteredBiomes); the pre-state writes the vow. With it the
+    # retail door leads to Q_Boss02 (Q_Boss01 has NamedRequirementsFalse BossDifficultyActive, RoomDataQ.lua:1994),
+    # where Chronos (793226) stands for TyphonChronosStageTransition (run 8: Q_Boss01 + vow has no Chronos).
+    Q = @{ map = 'Q_Boss02'; pre = 'Q_PreBoss01'; boss = 'TyphonHead'; cp = 'bossQ2vow'; set = @('--set', 'GameState.ShrineUpgrades.BossDifficultyShrineUpgrade=4') }
 }
 $script:rows = New-Object Collections.Generic.List[object]
 $script:videos = @()
@@ -184,8 +186,10 @@ function Push-Stage($g, [int]$Stage) {
     for ($i = 0; $i -lt 10; $i++) {
         $u = Stage $g
         if ([int]$u.stage -ge $Stage) { return $u }
-        $null = Advance-Until @('boss', 'invulnerable', '==', 'none', '--unit', $g.boss) 40
-        $null = Trio @('boss', 'phase', "$([int]$u.stage + 1)", '--unit', $g.boss, '--timeout', '60')
+        # A stage transition can keep the guardian invulnerable for long (the vow Typhon's summon
+        # presentation, run 9): wait for it, and a crossing blocked by it is tried again.
+        $null = Advance-Until @('boss', 'invulnerable', '==', 'none', '--unit', $g.boss) 150
+        $null = TrioSoft @('boss', 'phase', "$([int]$u.stage + 1)", '--unit', $g.boss, '--timeout', '30')
     }
     return Stage $g
 }
@@ -199,6 +203,7 @@ function StopRecord {
     $r = TrioSoft @('record', 'stop')
     $script:videos += [ordered]@{ item = $item; file = $(if ($r) { $r.file } else { $null }) }
 }
+function Advance-Talk { if (TrioSoft @('wait', 'talk=playing', '--timeout', '0.3')) { foreach ($seat in 1, 2) { $null = TrioSoft @('talk', "$seat", 'advance') } } }
 function NotifyRow { return @((Rows (Trio @('bossmp', 'status'))) | Where-Object { $_ -cmatch '\AbossmpNotify ' })[0] }
 function Where50059 { return (Trio @('bossmp', 'where', '50059')).header }
 function StateValue([string]$Path) { return (Trio @('state', 'get', $Path)).values.$Path }
@@ -408,7 +413,9 @@ try {
         $u = Stage $g
         Check 'L6' 'pre: the vow makes the head two-phase (Phases=2)' ("$($u.phases)" -ceq '2') "phases=$($u.phases) $($vow.values | ConvertTo-Json -Compress)"
         # Native: NotifyOutsideDistanceAll with a Timeout (the capture tick) and NotifyWithinDistanceAny (DestinationIds = the seats).
-        $null = Trio @('bossmp', 'notify', 'outside', '5000', '0.5')
+        # After a checkpoint restore seat 2's unit binds a moment later (run 12): the probe needs both seats.
+        $ready = Until { [bool](TrioSoft @('bossmp', 'notify', 'outside', '5000', '0.5')) } 30 1000
+        if (!$ready) { throw 'L6 pre: the native probe never saw two live seats' }
         $fired = Until { "$(NotifyRow)" -cmatch 'fired=true' } 5 300
         $row = NotifyRow
         Check 'L6' 'native: NotifyOutsideDistanceAll keeps its Timeout (fires as a timeout while every seat is inside)' ($fired -and $row -cmatch 'timeout=true') "$row"
@@ -423,30 +430,46 @@ try {
         $null = Trio @('aggro', 'force', 'TyphonHead', '2')
         $null = Until { (Line 'aggroEnemy') -cmatch 'why=forced' } 20
         $null = Seats-Note 'L6 pre'
+        $null = Advance-Until @('boss', 'invulnerable', '==', 'none', '--unit', $g.boss) 150
         StartRecord 'L6'
-        $null = Trio @('boss', 'phase', '5', '--unit', 'TyphonHead', '--seat', '1', '--timeout', '30')
-        $both = Until { $s = SeatsQuiet; "$($s[1])" -cmatch 'HostilePolymorph=true' -and "$($s[2])" -cmatch 'HostilePolymorph=true' } 40 500
+        # One action: retail Damage over stage 4's zero line (a phase line with the vow). A hit that the
+        # stage's own transition still blocks is tried again (run 10).
+        # Each crossing takes ~5000 hp off the vow head (run 13: 24999 -> 20169 -> 14879 -> 9819):
+        # tried until the stage moves.
+        for ($try = 0; $try -lt 10; $try++) {
+            # No attacker (as Push-Stage): a seat's hits on the vow head at this stage barely land (run 11:
+            # 24999 -> 24309 over three crossings); the transition's seat is the AI's target (aggro force 2).
+            if (TrioSoft @('boss', 'phase', '5', '--unit', 'TyphonHead', '--timeout', '10')) { break }
+            $null = Advance-Until @('boss', 'invulnerable', '==', 'none', '--unit', $g.boss) 60
+        }
+        # The fake death plays shared lines (PlayTextLines, waits for Continue): advanced by CLI while waiting.
+        $both = Until { Advance-Talk; $s = SeatsQuiet; "$($s[1])" -cmatch 'HostilePolymorph=true' -and "$($s[2])" -cmatch 'HostilePolymorph=true' } 60 500
         $s = Seats-Note 'L6 polymorph'
         Check 'L6' 'post: both seats polymorphed (D081-1, ApplyEffect fanned out)' $both "1: HostilePolymorph=$(Field $s[1] 'HostilePolymorph') 2: HostilePolymorph=$(Field $s[2] 'HostilePolymorph') | $($s.seatWorld)"
         # MoveHeroToRoomPosition (50059) per seat: the retail mover and the native guest unit's own mover.
-        $walked = Until { $w = Where50059; [double](Field $w 'seat1') -lt 450 -and [double](Field $w 'seat2') -lt 450 } 15 500
+        $walked = Until { Advance-Talk; $w = Where50059; [double](Field $w 'seat1') -lt 450 -and [double](Field $w 'seat2') -lt 450 } 30 500
         $w = Where50059
         Check 'L6' 'post: every seat walked to the circle (MoveHeroToRoomPosition per seat, guest unit included)' $walked "$w | $(Line 'seatWorld')"
         $null = Advance-Until @('dialogue=idle') 40
         $cp = 'CurrentRun.CurrentRoom.Encounter.CapturePointProgress'
-        $started = Until { "$(StateValue $cp)" -cmatch '\A\d' } 40 500
+        $started = Until { Advance-Talk; "$(StateValue $cp)" -cmatch '\A\d' } 60 500
         Check 'L6' 'post: the capture challenge started' $started "progress=$(StateValue $cp)"
         $id = StateValue 'CurrentRun.CurrentRoom.Encounter.CapturePointId'
         $null = Trio @('teleport', '1', 'near', 'TyphonHead', '1800')
-        $null = Trio @('teleport', '2', 'near', "$id", '50')
+        # The capture point is a spawned obstacle teleport's lookup does not track (run 14): its position.
+        $where = (Trio @('bossmp', 'where', "$id")).header
+        $null = Trio @('teleport', '2', "$([int](Field $where 'x')),$([int](Field $where 'y'))")
         $where = (Trio @('bossmp', 'where', "$id")).header
         $v0 = [double](StateValue $cp)
         $grew = Until { [double](StateValue $cp) -ge $v0 + 3 } 15 1000
         Check 'L6' 'post: seat 2 alone in the circle advances the capture point (Any/All with the Timeout tick)' $grew "progress $v0 -> $(StateValue $cp) | $where | $(Line 'seatWorld')"
         $null = Trio @('teleport', '2', 'near', 'TyphonHead', '1800')
+        # Retail TrackChronosPolymorphChallengeProgressReal (EncounterLogic.lua:2660-2710) only waits outside the
+        # circle (no decrement, unlike the anomaly's TrackCapturePointChallengeProgressReal): with every seat
+        # out the progress holds (run 15 read 23 -> 23 over 10 s).
         $v2 = [double](StateValue $cp)
-        $fell = Until { [double](StateValue $cp) -lt $v2 } 10 1000
-        Check 'L6' 'post: every seat out: the progress falls back' $fell "progress $v2 -> $(StateValue $cp)"
+        $moved = Until { [double](StateValue $cp) -ne $v2 } 6 1000
+        Check 'L6' 'post: every seat out: the progress holds (retail: no tick outside)' (!$moved) "progress $v2 -> $(StateValue $cp)"
         GuestRule9 'L6'
         $null = Trio @('aggro', 'force', 'off')
         StopRecord
