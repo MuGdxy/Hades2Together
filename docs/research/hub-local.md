@@ -79,6 +79,7 @@ D069（用户，联机总则）：访客与权威协同。
 2. **釜的可重复配方不是个人**：写 `CookStatus[558175]`（釜一次只烹一锅）、`LastGhostAdminPurchase` 与 `WorldUpgrades`。按 D061-6 它是**世界购买**，走 perseat 已实现的世界购买同步点（发起 → 在线席确认、各付原价、单槽由权威串行，`hack/world_purchase.lua`），不另开申请路径（同一类事不能两套）；产物按 D061-6 澄清每个付费席各一份。
 3. **化妆品不是 once**：买一件会把同位置其他款从 `WorldUpgrades` 删掉（CosmeticsLogic.lua:300–305），并发结果取决于顺序。已在同步点内执行，无需另改。
 4. **`QuestView` 删 `QuestsUpdated` 条目**（QuestPresentation.lua:113 `= nil`），对他席触发的置真不可交换。按 (a) 申请 `quest:<名>:viewed`，置真与删除都在权威上按执行顺序落地。
+6. **世界时钟**（serialcheck 2026-12-02，第 1/3 类）：原版不按墙钟走时，只按“刻”走——夜里进本夜没进过的房间时 `GamePhaseTick`（RoomLogic.lua:4207），以及 Hub 事件的台词函数 `TimePassesPresentation`、`LoungeRevelryPresentation`、`BecomingCloserPresentation`、`HypnosDream01EndPresentation`（HubPresentation.lua 1279、1575、1994、3185）。每刻跑三个原版函数：`GardenTimeTick` 写 `GardenPlots`（世界独占）、`CookTimeTick` 写 `CookStatus`（世界独占）、`MailboxTimeTick` 写 `MailboxStatus`（个人）。这是权威独占的世界过程（`hack/world_clock.lua`）：访客本地事件调用它们时，门禁转为 `hubClaim{kind=time, target=刻数, arg=函数}`，本地不写；权威跑原版函数一次，每席收世界加个人重装。花园与釜走一次，邮箱按每个在线席在各自上下文里各走一次（原版单人只有一个邮箱；钩原版 `MailboxTimeTick`，夜里的 `GamePhaseTick` 同样适用）。修前两处错误：dialog 的台词函数表把这四个函数标成 L（只演出），共享对话在权威上跳过，走时丢失；本地私聊在访客上走时，写入不上行，下一次检验又被修回。根因是 `tools/research/talk_effects.py` 只认 `GameState.X = ` 直写，漏了经 `pairs(GameState.X)` 或 `local v = GameState.X` 别名的写；已补，重新生成后这四个函数归 A。`GardenPlots` 的可达范围改为 global（每次载图 `DoPatches` 都遍历它，PatchLogic.lua:52）。实机段 `live-hub.ps1 -Only clock`。
 5. **状态写在 `*Presentation` 函数里**：釜扣料、钓鱼结果。authlean 不能把它们当“只演出”替换成空操作（D078），已记给 authlean。
 
 **申请 → 执行 → 下发（第 3 类的 (a)/(b)）**：
