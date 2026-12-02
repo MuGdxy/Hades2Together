@@ -239,10 +239,10 @@ function Game:AggroLines()
   return lines
 end
 
--- status.txt rows of D047 P5: enemy targets, seat uses, the server camera.
+-- status.txt rows of D047 P5: enemy targets, seat uses.
 function Game:P5Lines()
   local lines = self:AggroLines()
-  for _, part in ipairs({ "UseLines", "CameraLines" }) do
+  for _, part in ipairs({ "UseLines" }) do
     if type(self[part]) == "function" then
       for _, line in ipairs(self[part](self)) do lines[#lines + 1] = line end
     end

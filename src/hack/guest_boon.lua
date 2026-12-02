@@ -12,7 +12,9 @@
 --           UpgradeChoiceLogic.lua:141-196).
 --   grant   the hero part of HandleUpgradeChoiceSelection
 --           (UpgradeChoiceLogic.lua:940-970): RemoveWeaponTrait for an
---           exchange, AddTraitToHero, CheckNewTraitManaReserveShrineUpgrade.
+--           exchange, AddTraitToHero, CheckNewTraitManaReserveShrineUpgrade;
+--           a StackOnly loot (pom) levels the held trait (IncreaseTraitLevel,
+--           UpgradeChoiceLogic.lua:958-962).
 --
 -- The draw uses a private random stream (Guest.stream) in place of the world
 -- RNG, so a seat's roll is its own and leaves the world sequence untouched.
@@ -155,6 +157,13 @@ function Guest.roll(game, g, run, offer, unit, salt, room, seat, round, previous
 end
 
 local function grant(g, data, loot, quiet)
+  if loot.StackOnly then
+    local hero = SeatContext.taskHero(g)
+    local held = hero.TraitDictionary and hero.TraitDictionary[data.Name] and hero.TraitDictionary[data.Name][1]
+    assert(held, "the seat holds no " .. tostring(data.Name) .. " to level")
+    -- Retail replaces the trait with a leveled copy and returns it.
+    return g.IncreaseTraitLevel(held, loot.StackNum)
+  end
   local args = { TraitData = data, FromLoot = true }
   if quiet then args.SkipAddToHUD, args.SkipNewTraitHighlight = true, true end
   if data.TraitToReplace then
@@ -175,7 +184,7 @@ end
 function Guest.grant(game, g, run, unit, roll, name, quiet, id)
   local data = roll.data and roll.data[name]
   if not data then return nil, "option was not rolled for this seat" end
-  if id ~= nil then data.Id = id end
+  if id ~= nil and not (roll.loot and roll.loot.StackOnly) then data.Id = id end
   local s = game:SeatContext()
   local ok, trait = pcall(SeatContext.scoped, s, run, unit, grant, g, data, roll.loot, quiet)
   if not ok then return nil, tostring(trait):gsub("%s+", " "):sub(1, 160) end

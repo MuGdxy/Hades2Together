@@ -22,9 +22,23 @@ local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
 local Stock = {}
 
+-- A room reward loot drop whose choice is per seat (D062, D078: the authority
+-- rolls and grants, a seat's window shows the choice): any free LootData
+-- loot -- a god's boon, a hammer (WeaponUpgrade), a pom (StackUpgrade,
+-- StackOnly) -- except transforming loot. Created loot copies its LootData
+-- fields, so the object carries them too.
+function Stock.isShareLoot(g, source)
+  if type(source) ~= "table" or type(source.Name) ~= "string" or source.TransformingTraits then return false end
+  local data = type(g.LootData) == "table" and g.LootData[source.Name]
+  if type(data) ~= "table" and source.GodLoot ~= true then return false end
+  for _, amount in pairs(type(source.ResourceCosts) == "table" and source.ResourceCosts or {}) do
+    if type(amount) == "number" and amount > 0 then return false end
+  end
+  return true
+end
+
 -- Any ordinary Olympian boon drop: a LootData entry with GodLoot (stock
--- LootData_<God>.lua, e.g. ApolloUpgrade, PoseidonUpgrade). Created loot
--- copies its LootData fields, so the object itself also carries GodLoot.
+-- LootData_<God>.lua, e.g. ApolloUpgrade, PoseidonUpgrade).
 function Stock.isBoonLoot(g, source)
   if type(source) ~= "table" or type(source.Name) ~= "string" or source.StackOnly or source.TransformingTraits then
     return false
@@ -122,7 +136,7 @@ function Stock.current(g, load)
   if not offer or load.room.Leaving or load.room.Encounter ~= offer.encounter or offer.gone then return end
   local source, map = offer.source, g.MapState
   local required = map and map.RoomRequiredObjects and map.RoomRequiredObjects[offer.objectId] == source
-  if Stock.isBoonLoot(g, source) and source.ObjectId == offer.objectId
+  if Stock.isShareLoot(g, source) and source.ObjectId == offer.objectId
     and (required or (offer.reward and offer.reward.firstClaim))
     and g.LootObjects and g.LootObjects[offer.objectId] == source
     and map and map.RewardPointsUsed and map.RewardPointsUsed[offer.point or load.room.SpawnRewardOnId] == offer.objectId then
@@ -137,17 +151,6 @@ local function available(g, load, reward)
   if offer and offer.reward == reward then return true, offer end
   return not load.room.Leaving and reward.firstClaim ~= nil and reward.encounterId ~= nil
     and load.encounters[load.room.Encounter] == reward.encounterId
-end
-
--- The retail menu button path for an untracked retail menu (hammer, pom,
--- bonus loot): HandleScreenInput (UILogic.lua) waits on
--- "ScreenInput<screen.Name>", reads NotifyResultsTable for the pressed
--- component ID and calls the button's OnPressedFunctionName.
-function Stock.pressButton(g, screen, componentId)
-  local event = "ScreenInput" .. screen.Name
-  g.CancelNotify({ Name = event })
-  g.NotifyResultsTable[event] = componentId
-  g.notifyExistingWaiters(event)
 end
 
 local function roll(game, g, load, offer, seat, member, round)
@@ -265,7 +268,7 @@ function Stock.grantSeat(game, roomId, rewardId, seat, selection)
   local name = entry.selected
   local allowed, offer = available(g, load, reward)
   if entry.pending ~= selection or not grantDefinition(name) or not allowed
-    or (offer and (offer.source.StackOnly or offer.source.UpgradeOnPick)) then
+    or (offer and offer.source.UpgradeOnPick) then
     return nil, "no matching ordinary selection"
   end
   local rolled = member.rolls[member.round]
@@ -279,9 +282,11 @@ function Stock.grantSeat(game, roomId, rewardId, seat, selection)
   entry.preparing = true
   local id = table.concat({ "h2t", roomId, rewardId, seat, unit.ObjectId }, "/")
   local trait, why = GuestBoon.grant(game, g, g.CurrentRun, unit, rolled, name, true, id)
+  -- A pom levels a held trait (IncreaseTraitLevel): the receipt's instance is this grant's id.
+  local instance = rolled.loot and rolled.loot.StackOnly and id or (trait and trait.Id)
   entry.preparing = nil
   if not trait then return nil, why end
-  local checked, confirmed = pcall(Boon.confirm, session, reward, selection, unit.ObjectId, trait.Name, trait.Id)
+  local checked, confirmed = pcall(Boon.confirm, session, reward, selection, unit.ObjectId, trait.Name, instance)
   if checked and confirmed then
     entry.grantedSelection, entry.rarity = selection, trait.Rarity
     if offer then
@@ -291,7 +296,7 @@ function Stock.grantSeat(game, roomId, rewardId, seat, selection)
       end
       pcall(allClaimed, game, g, offer, reward)
     end
-    return trait.Id
+    return instance
   end
   -- No receipt: take the trait back the retail way, in the same context.
   pcall(SeatContext.scoped, game:SeatContext(), g.CurrentRun, unit, g.RemoveTraitData, unit, trait)

@@ -88,27 +88,6 @@ local function pickups(g, load)
   return rows
 end
 
--- The stock boon menu currently open, if any.
-local function openMenu(g)
-  local screen = g.ScreenAnchors and g.ScreenAnchors.ChoiceScreen
-  if type(screen) == "table" and g.ActiveScreens and g.ActiveScreens[screen.Name] == screen and screen.KeepOpen
-    and not screen.ChoiceMade then return screen end
-end
-
-local function menuRows(g, screen)
-  local rows = {}
-  local items = screen.Source and screen.Source.UpgradeOptions or {}
-  for _, button in ipairs(screen.UpgradeButtons or {}) do
-    local data = button.Data
-    if type(data) == "table" and type(data.Name) == "string" then
-      local item = items[button.Index]
-      rows[#rows + 1] = { name = data.Name, rarity = data.Rarity, button = button,
-        blocked = (item and item.Blocked) and true or false, replaces = data.TraitToReplace }
-    end
-  end
-  return rows
-end
-
 -- The seat's shares of boon opportunities in this room, newest first (the
 -- visible offer's share is drawn on first use).
 local function seatShares(game, g, load, seat)
@@ -152,8 +131,9 @@ function Reward.list(game, seat)
   for _, share in ipairs(seatShares(game, g, load, seat)) do
     local entry, member = share.entry, share.member
     local state = entry and entry.consumed and "consumed" or member.taken and "open" or "available"
-    add(("reward id=%s type=boon name=%s share=seat%d round=%d state=%s%s"):format(
-      tostring(share.objectId or ("offer" .. share.reward.id)), tostring(share.reward.kind), seat, member.round,
+    add(("reward id=%s type=%s name=%s share=seat%d round=%d state=%s%s"):format(
+      tostring(share.objectId or ("offer" .. share.reward.id)),
+      StockBoon.isBoonLoot(g, { Name = share.reward.kind }) and "boon" or "loot", tostring(share.reward.kind), seat, member.round,
       state, entry and entry.consumed and (" choice=" .. entry.consumed) or ""))
     if member.taken and not (entry and entry.consumed) then
       local roll = member.rolls[member.round]
@@ -172,17 +152,6 @@ function Reward.list(game, seat)
       add(("reward id=%d type=%s name=%s useable=%s required=%s cost=%s taken=%s state=%s"):format(row.id, row.kind, row.name,
         tostring(row.useable), tostring(row.required), tostring(row.cost), #taken > 0 and table.concat(taken, ",") or "none",
         share and Shares.taken(share, seat) and "taken" or "available"))
-    end
-  end
-  local screen = openMenu(g)
-  if screen and game.stockMenuSeat == seat then
-    -- input=ready once the stock HandleScreenInput waits on this screen and
-    -- input is allowed (a press before that is not taken: menu opening).
-    local ready = g.HasWaitUntil("ScreenInput" .. screen.Name) and g.IsInputAllowed({})
-    add("menu source=" .. tostring(screen.Source and screen.Source.Name) .. " input=" .. (ready and "ready" or "waiting"))
-    for _, row in ipairs(menuRows(g, screen)) do
-      add(("option name=%s rarity=%s%s%s"):format(row.name, tostring(row.rarity),
-        row.blocked and " blocked=true" or "", row.replaces and (" replaces=" .. tostring(row.replaces)) or ""))
     end
   end
   for _, held in ipairs(StockBoon.readHeld(unit) or {}) do
@@ -244,21 +213,6 @@ function Reward.choose(game, seat, option)
       local round = StockBoon.seatGrantRound(share.reward, seat, option)
       if round then return game:ClaimBoon(seat, load.id, share.reward.id, round, option) end
     end
-  end
-  -- An untracked stock menu (hammer, pom, bonus loot ...) this seat opened:
-  -- the same button press as the stock screen input.
-  local screen = openMenu(g)
-  if screen and game.stockMenuSeat == seat then
-    local row
-    for _, candidate in ipairs(menuRows(g, screen)) do
-      if candidate.name == option and not candidate.blocked then row = candidate end
-    end
-    if not row then return nil, "option " .. option .. " is not on the open menu" end
-    local button = row.button
-    if button.OnPressedFunctionName == nil or not button.Id or g.IsUseable({ Id = button.Id }) ~= true
-      or not g.HasWaitUntil("ScreenInput" .. screen.Name) then return nil, "stock menu is not accepting input" end
-    StockBoon.pressButton(g, screen, button.Id)
-    return nil, "stock selection dispatched; grant not confirmed", true
   end
   for _, share in ipairs(shares) do
     if share.entry and share.entry.consumed then return nil, "already-taken choice=" .. share.entry.consumed end

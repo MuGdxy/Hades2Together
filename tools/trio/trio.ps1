@@ -1062,11 +1062,10 @@ function Invoke-TrioAction([string[]]$Words) {
             return $reply
         }
         'camera' {
-            # trio camera: every window's frame-all camera row (D047 P5): the server's status.txt and each guest's view-status.txt.
+            # trio camera: each seat window's frame-all camera row (D047 P5, view-status.txt); the server window runs no camera (D078).
             if ($Words.Count -ne 1) { throw 'Use trio camera.' }
             $info = Get-TrioInfo
-            $status = Read-DualText "$(Get-TrioProfile $info 'server')\status.txt"
-            $out = [ordered]@{ server = ($status -split "\r?\n" | Where-Object { $_ -cmatch '\Acamera ' } | Select-Object -Last 1) }
+            $out = [ordered]@{}
             foreach ($guest in $script:TrioGuests) {
                 $view = Get-DualViewStatus $info $guest
                 $out[$guest] = if ($view -and $view.camera) { 'camera ' + (($view.camera.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ' ') } else { $null }

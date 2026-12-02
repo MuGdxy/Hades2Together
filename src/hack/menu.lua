@@ -47,7 +47,7 @@ function Menu.publish(control, game, state)
     if Session.isAuthority(game.session) and game.SeatContextLines then
       for _, line in ipairs(game:SeatContextLines()) do report:write(line .. "\n") end
     end
-    -- D047 P5 (hack/aggro.lua, hack/seat_use.lua, hack/camera.lua): authority only.
+    -- D047 P5 (hack/aggro.lua, hack/seat_use.lua): authority only.
     if Session.isAuthority(game.session) and game.P5Lines then
       for _, line in ipairs(game:P5Lines()) do report:write(line .. "\n") end
     end

@@ -148,7 +148,7 @@ local function readRoom(self, game, room, rewardsOnly)
         offerId = load.offerSerial
         load.offers[reward] = offerId
       end
-      if StockBoon.isBoonLoot(game, reward) and game.LootObjects and game.LootObjects[reward.ObjectId] == reward then
+      if StockBoon.isShareLoot(game, reward) and game.LootObjects and game.LootObjects[reward.ObjectId] == reward then
         if not load.boonOffer or load.boonOffer.source ~= reward or load.boonOffer.encounter ~= encounter then
           load.boonOffer = { source = reward, objectId = reward.ObjectId, encounter = encounter,
             id = offerId, encounterId = id, point = encounter.Name ~= "HealthRestore" and point or nil }

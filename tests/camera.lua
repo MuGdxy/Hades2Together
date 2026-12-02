@@ -71,55 +71,32 @@ check("fit: the room's zoom when the seats fit, zoomed out as the spread needs, 
   assert(f < 1 and fits, "vertical spread")
 end)
 
-check("authority window: locks on every online live seat with the fitted zoom; reapplies on change only", function()
-  game:UpdateCamera()
-  local out = take()
-  eq(#out, 2, "lock and zoom")
-  eq(out[1][1], "lock", "lock first")
-  eq(table.concat(out[1][2].Ids, ","), "40000,1000002", "both seats' units")
-  eq(out[2][2].Fraction, 0.95, "room zoom (they fit)")
-  game:UpdateCamera()
-  eq(#take(), 0, "nothing new: no call")
-  -- Seat 2 walks far: zoom out.
-  positions[guest.ObjectId] = { 3000, 0 }
-  clock = clock + 0.1
-  game:UpdateCamera()
-  out = take()
-  eq(#out, 2, "re-applied")
-  assert(out[2][2].Fraction < 0.95, "zoomed out " .. out[2][2].Fraction)
-  local line = game:CameraLines()[1]
-  assert(line:match("^camera mode=frame ids=40000,1000002 seats=1,2 center=1500,0 spread=1500,0 fraction=0%.%d+ base=0%.950 fits=true applied=2 why=zoom"), line)
-  -- Seat 2 offline: follow seat 1 alone.
-  session.slots[2].connected = false
-  clock = clock + 0.1
-  game:UpdateCamera()
-  out = take()
-  eq(table.concat(out[1][2].Ids, ","), "40000", "only the online seat")
-  eq(out[2][2].Fraction, 0.95, "room zoom for one seat")
-  session.slots[2].connected = true
-  positions[guest.ObjectId] = { 600, 0 }
+check("D078: the authority runs no camera (no Game:UpdateCamera, no camera row in its status)", function()
+  eq(game.UpdateCamera, nil, "no authority camera")
+  eq(game.CameraLines, nil, "no authority camera row")
+  for _, line in ipairs(game:P5Lines()) do assert(not line:match("^camera "), line) end
 end)
 
-check("authority window: hands off while retail directs the camera; reapplies when it ends", function()
-  clock = clock + 0.1
-  game:UpdateCamera()
-  take()
+check("guest window: hands off while retail directs the camera; applies again when it ends", function()
+  positions[7101], positions[8101] = { 0, 0 }, { 600, 0 }
+  local state = Camera.new()
+  local snap = { room = { inst = 9 }, ents = { { c = "hero", s = 1, k = "h1", al = true, hp = 30 } } }
+  local puppets = { byKey = { h1 = { id = 8101 } } }
+  Window.guest(state, g, 7101, 2, snap, puppets, "F_Combat01", 1.0)
+  eq(#take(), 2, "first frame applies")
   inputAllowed = false
-  positions[guest.ObjectId] = { 2500, 0 }
-  clock = clock + 0.1
-  game:UpdateCamera()
+  positions[8101] = { 2500, 0 }
+  Window.guest(state, g, 7101, 2, snap, puppets, "F_Combat01", 1.1)
   eq(#take(), 0, "no camera call during a presentation")
-  assert(game:CameraLines()[1]:find("hold=input-blocked", 1, true), game:CameraLines()[1])
+  assert(Window.line(state, "camera"):find("hold=input-blocked", 1, true), Window.line(state, "camera"))
   inputAllowed = true
-  clock = clock + 0.1
-  game:UpdateCamera()
+  Window.guest(state, g, 7101, 2, snap, puppets, "F_Combat01", 1.2)
   local out = take()
   eq(#out, 2, "applied again once the presentation ended")
   eq(out[1][2].Duration, 0, "fresh: at once")
-  -- A periodic refresh catches retail re-locks.
-  clock = clock + Camera.REFRESH + 0.1
-  game:UpdateCamera()
-  eq(#take(), 2, "refresh")
+  assert(out[2][2].Fraction < 0.95, "zoomed out to the spread " .. out[2][2].Fraction)
+  Window.guest(state, g, 7101, 2, snap, puppets, "F_Combat01", 1.2 + Camera.REFRESH + 0.1)
+  eq(#take(), 2, "periodic refresh")
 end)
 
 check("guest window: own local hero and the other seats' live hero puppets", function()

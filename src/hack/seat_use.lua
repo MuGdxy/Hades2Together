@@ -16,9 +16,15 @@
 --             (D061-1: the ship's wheel, the Crossroads run and room doors):
 --             starts or joins the same vote; a go or timeout runs the
 --             retail use as the initiator (hack/exit_door.lua)
---   pickup    a non-boon room reward (D062: consumables, hammer, pom, ...):
---             one per seat, each granted by retail in that seat's context;
---             the object stays until every online seat took its own
+--   share     (also) a hammer or pom room reward: the same per-seat share as a
+--             boon (D062, D078: rolled and granted by retail in the seat's
+--             context, chosen with `reward choose`; no retail menu opens on
+--             the authority)
+--   pickup    a non-loot room reward (D062: consumables): one per seat, each
+--             granted by retail in that seat's context; the object stays until
+--             every online seat took its own
+--   loot      any other loot (shop, bonus): refused -- its retail use opens a
+--             choice menu on the authority (D078: the authority shows nothing)
 --   object    anything else with a retail use (bed, mirror, cage,
 --             EndRunBoon, cauldron, NPC, shop item ...): once, in the
 --             user's context
@@ -84,8 +90,8 @@ function Game:UseKind(object, load)
   local loot = type(g.LootObjects) == "table" and g.LootObjects[id] == object
   local required = type(map.RoomRequiredObjects) == "table" and map.RoomRequiredObjects[id] == object
   local record = load and Shares.find(load, id)
-  if (record and record.share == "pickup") or ((loot or (required and object.OnUsedFunctionName == "UseConsumableItem")) and not costly(object)
-    and not StockBoon.isBoonLoot(g, object)) then
+  if loot or object.OnUsedFunctionName == "UseLoot" then return "loot" end
+  if (record and record.share == "pickup") or (required and object.OnUsedFunctionName == "UseConsumableItem" and not costly(object)) then
     return "pickup"
   end
   return "object"
@@ -241,26 +247,18 @@ function Game:UseSeats()
   return seats
 end
 
--- D062: `seat` takes its own copy of a non-boon room reward. Retail grants
--- it in the seat's context. The seats before the last leave the object for
--- the others:
---   loot (hammer, pom ...: UseLoot)    retail's own RespawnAfterUse: HandleLootPickup
---                                      leaves a fresh copy on the spot (its options
---                                      roll in the next taker's context); the copy
---                                      does not hold the exits (the first claim is
---                                      the world's, as for boons, D049)
---   consumable (UseConsumableItem ...) the retail use on a stand-in: an invisible
---                                      obstacle on the spot takes the use's removal
---                                      (UseableOff, Destroy); the first claim also
---                                      releases the room's requirement, so retail's
---                                      own CheckRoomExitsReady unlocks the exits
--- The last seat takes the object itself (retail removes it).
+-- D062: `seat` takes its own copy of a consumable room reward (UseConsumableItem).
+-- Retail grants it in the seat's context. The seats before the last run the
+-- retail use on a stand-in: an invisible obstacle on the spot takes the use's
+-- removal (UseableOff, Destroy); the first claim also releases the room's
+-- requirement, so retail's own CheckRoomExitsReady unlocks the exits. The
+-- last seat takes the object itself (retail removes it). Loot rewards
+-- (boon, hammer, pom) are shares (hack/stock_boon.lua).
 function Game:UsePickup(seat, row, load)
   local g = rom.game
   local object = row.object
-  -- The reward's share record (gameplay/shares.lua), following retail's copies.
-  local record = Shares.find(load, object.ObjectId)
-    or Shares.new(load, "pickup", object, { id = object.ObjectId, respawn = object.RespawnAfterUse })
+  -- The reward's share record (gameplay/shares.lua).
+  local record = Shares.find(load, object.ObjectId) or Shares.new(load, "pickup", object, { id = object.ObjectId })
   if Shares.taken(record, seat) then return nil, "already-taken seat=" .. seat end
   local hero = self:SeatHero(seat)
   if not hero or hero.IsDead or self:SeatIsDown(seat) then return nil, "hero is down" end
@@ -270,10 +268,7 @@ function Game:UsePickup(seat, row, load)
   local first = record.firstClaim == nil
   local map = g.MapState
   local usee = object
-  if object.OnUsedFunctionName == "UseLoot" then
-    object.RespawnAfterUse = (not last) or record.respawn
-    record.pendingCopy = not last and object or nil
-  elseif not last then
+  if not last then
     local ok, stand = pcall(g.SpawnObstacle, { Name = "BlankObstacle", DestinationId = object.ObjectId, Group = "Standing" })
     if not ok or not stockId(stand) then return nil, "no stand-in for the retail use" end
     usee = {}
@@ -284,7 +279,6 @@ function Game:UsePickup(seat, row, load)
     end
   end
   Shares.claim(record, seat, object.Name)
-  self.stockMenuSeat = seat
   local task, why = self:RunStockUse(seat, object, "pickup", usee)
   if not task then
     Shares.unclaim(record, seat)
@@ -293,34 +287,6 @@ function Game:UsePickup(seat, row, load)
   return ("pickup name=%s handler=%s seat=%d %s waiting=%s"):format(tostring(object.Name),
     tostring(object.OnUsedFunctionName), seat, last and "last" or "kept",
     #waiting > 0 and table.concat(waiting, ",") or "none")
-end
-
--- CreateLoot (owner "use"): the copy retail's RespawnAfterUse leaves for the
--- next seat joins the pickup's record and does not hold the exits.
-function Game:UseCreateLoot(nextFn, args, ...)
-  local result = table.pack(nextFn(args, ...))
-  local loot = result[1]
-  local g = rom.game
-  local load = g.CurrentRun and currentLoad(self, g)
-  if load and type(args) == "table" and type(loot) == "table" and stockId(loot.ObjectId) then
-    for _, record in ipairs(Shares.list(load, "pickup")) do
-      if record.pendingCopy and record.pendingCopy == args.LootData then
-        record.pendingCopy = nil
-        Shares.adopt(load, record, loot)
-        loot.RespawnAfterUse = record.respawn
-        local map = g.MapState
-        if type(map) == "table" and type(map.RoomRequiredObjects) == "table" then map.RoomRequiredObjects[loot.ObjectId] = nil end
-      end
-    end
-  end
-  return table.unpack(result, 1, result.n)
-end
-
--- Registry hooks (owner "use", Game:InstallHooks).
-function Game:UseHooks()
-  return {
-    { "CreateLoot", function(nextFn, ...) return self:UseCreateLoot(nextFn, ...) end },
-  }
 end
 
 -- A seat's use (D037: the CLI `use`, the seat window's Use press and the
@@ -342,6 +308,8 @@ function Game:SeatUse(seat, target)
     elseif row.kind == "door" or row.kind == "vote" then
       local status, reason = self:ExitVote(seat, "start", row.id, "use")
       result, why = status and (row.kind .. " " .. status) or nil, reason
+    elseif row.kind == "loot" then
+      why = "loot outside the room's reward: its retail use opens a choice menu on the authority (D078)"
     elseif row.kind == "pickup" then
       if not load then
         why = "no loaded room"

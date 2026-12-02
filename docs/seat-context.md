@@ -669,10 +669,11 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 
 | 种类 | 对象 | 做什么 |
 | --- | --- | --- |
-| share | 本房追踪的祝福掉落 | 打开该席自己的份额（P3，`reward take`） |
+| share | 本房的 loot 奖励：祝福、锤子（WeaponUpgrade）、石榴（StackUpgrade） | 打开该席自己的份额（`reward take`），`reward choose` 授予（D078：服务器不开原版选择界面） |
 | door | 出口门 | 发起/加入 D039 投票 |
 | vote | 跨图或开夜的使用（D061-1）：船舵 `ShipsSteeringWheel*`（`OnUseEvents UseShipWheel*`）、`UseEscapeDoor`、`DeathAreaSwitchRoom`、`UseDreamRunDoor` | 发起/加入同一个 D039 投票；通过或到点时由发起者在其上下文里跑原版使用（`Game:VoteTargetCheck`，`CarryExitVote`） |
-| pickup | 非祝福房间奖励（D062）：免费的掉落物（锤子、石榴等 loot）与房间必需的消耗品（`UseConsumableItem`） | 每席一份，见 11.3 |
+| pickup | 房间必需的免费消耗品（D062，`UseConsumableItem`） | 每席一份，见 12.3 |
+| loot | 其余 loot（商店、额外奖励） | 拒绝：它的原版使用会在服务器上开选择界面（D078） |
 | object | 其余一切：床、镜、笼、`EndRunBoon`、釜、NPC（`UseNPC`）、商店物品 | 一次，在使用者上下文里跑原版 |
 
 原版 `OnUsed` 处理体（InteractLogic.lua:303-353：RecordUse、OnUseEvents、OnUsedGameStateRequirements、DisableOnUse、UseSound、语音、`CallFunctionName(OnUsedFunctionName, usee, args, user)`、NotifyName）只有一份实现 `Game:RunStockUse(seat, object, kind)`：在该席作用域里 `thread` 起原版任务，任务保持该席上下文（D047-3：使用者是它引出的一切的主语，演出也是）。任务被记录（`useTask … running ok error`）。dialog 的 NPC 分支合并时收敛到它（lead 决定）。
@@ -681,7 +682,7 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 
 每份由原版在该席上下文授予；物件留到所有在线席都领完：
 
-- **loot（锤子、石榴…，`UseLoot`）**：用原版自己的 `RespawnAfterUse`：非最后一席领取时置真，`HandleLootPickup`（InteractLogic.lua:723）在原地 `CreateLoot` 留一个副本（`UpgradeOptions=nil`，下一席拾取时在其上下文里重抽）。`CreateLoot` 钩子（owner `use`）把副本并入同一记录，恢复它原来的 `RespawnAfterUse`，并从 `RoomRequiredObjects` 去掉（第一位领取者做世界部分，与祝福相同，D049）。最后一席不留副本。选项菜单是原版的，`reward choose <席>` 按按钮。
+- **loot（祝福、锤子、石榴，lead 决定、D078）**：与祝福同一份额：在该席上下文里用原版 `SetTraitsOnLoot`（私有随机流）抽该席自己的选项，`reward choose` 用原版授予——祝福与锤子 `AddTraitToHero`，石榴（`StackOnly`）`IncreaseTraitLevel` 升该席自己持有的特质（UpgradeChoiceLogic.lua:958-962）。服务器不开 `OpenUpgradeChoiceMenu`；选择界面由各席窗口呈现（guestui）。原来服务器侧的“未跟踪原版菜单 + 按按钮”路径与 `RespawnAfterUse` 留副本的做法删除。
 - **消耗品（`UseConsumableItem`）**：非最后一席在一个原地生成的不可见替身（`BlankObstacle`）上跑原版使用：原版的 `UseableOff`/`Destroy`/`RoomRequiredObjects[替身]` 落在替身上，真物件不动；第一位领取者先把真物件移出 `RoomRequiredObjects`，原版自己的 `CheckRoomExitsReady` 随即解锁出口。最后一席在真物件上跑，原版移除它。
 - **一套份额记录**（lead 决定，`src/gameplay/shares.lua`）：祝福与非祝福奖励都是 `load.shares` 里的一条记录：`share=boon|pickup`、`kind=<原版奖励名>`、`seats[席].consumed`、`order`（领取顺序）、`firstClaim`（做世界部分的第一位）、`byId`（跟着原版留下的副本）。祝福的抽取与回执（`gameplay/boon.lua`、`hack/stock_boon.lua`）与非祝福的领取（`hack/seat_use.lua`）都只读写它；原来的 `load.boonClaims`、`useShares` 删除。每席不同奖励种类（PerfectClear 等）由 p4 在它上面加 `seats[席].kind`。
 - 读回：`share share=boon|pickup kind=… id=… first=<原物件> object=<现物件> taken=<领取顺序> firstClaim=… copies=… stands=<物件是否还在>`；`reward list` 的非祝福行带 `taken=… state=available|taken`；再领读回 `already-taken`。
@@ -695,10 +696,10 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 
 ### 12.5 镜头 frame-all（`src/gameplay/camera.lua`、`src/hack/camera.lua`）
 
-- 每个窗口的镜头框住所有在线存活席：服务器窗口用各席单位，访客窗口用本地英雄加其他存活席的英雄木偶。原版调用：`LockCamera({ Ids = 各单位, Retarget = true })`（原版守卫开场同样一次框两个单位，EncounterLogic.lua:1949）与 `AdjustZoom`。
+- 每个席位窗口的镜头框住所有在线存活席：本地英雄加其他存活席的英雄木偶。服务器窗口不做镜头（D078：权威不做显示）。原版调用：`LockCamera({ Ids = 各单位, Retarget = true })`（原版守卫开场同样一次框两个单位，EncounterLogic.lua:1949）与 `AdjustZoom`。
 - 缩放：从房间的 `ZoomFraction` 起，只在需要时拉远：缩放 f 时视野是 1920/f × 1080/f，每席离中心不超过半视野的 80%；最远 0.5（再远读回 `fits=false`）。一席时等同原版跟随。
 - 何时调用：席位集合变化、缩放变化 ≥0.03、换房（场景）或原版演出结束、每 3 s 一次（原版自己会重锁镜头）。原版在导演镜头时不碰：输入阻断、界面、对话、死亡演出、离房（`hold=`）。
-- 读回：服务器 `status.txt` 与访客 `view-status.txt` 的 `camera mode=frame|follow ids=… seats=… center=… spread=… fraction=… base=… fits=… applied=… why=… hold=…`；`trio camera` 并排列出三个窗口。
+- 读回：访客 `view-status.txt` 的 `camera mode=frame|follow ids=… seats=… center=… spread=… fraction=… base=… fits=… applied=… why=… hold=…`；`trio camera` 并排列出两个席位窗口。
 
 ### 12.6 测试
 

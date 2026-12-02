@@ -13,13 +13,12 @@
 --               MaxHealthDrop ...)
 --   id          the record id (a boon's opportunity id, the room-scoped
 --               boon/<room>/<id>/<round> of the boon messages)
---   object      the world object standing for the reward now (retail may
---               leave a copy for the next seat); firstId the first one
+--   object      the world object standing for the reward; firstId its id
 --   seats       [seat] = { consumed = <what the seat got>, ... }
 --   order       the seats in the order they took their share
 --   firstClaim  the first seat that took its share: it does the world part
 --               (the room's requirement, the exits)
--- byId maps every world object id the reward stood as to its record.
+-- byId maps the reward's world object id to its record.
 local Shares = {}
 
 function Shares.registry(load)
@@ -51,13 +50,6 @@ function Shares.list(load, share)
     if share == nil or record.share == share then out[#out + 1] = record end
   end
   return out
-end
-
--- A copy retail left for the next seat now stands for the record.
-function Shares.adopt(load, record, object)
-  Shares.registry(load).byId[object.ObjectId] = record
-  record.object = object
-  record.copies = (record.copies or 0) + 1
 end
 
 function Shares.taken(record, seat)
@@ -101,10 +93,10 @@ end
 
 -- One readback row. stands: the world object still exists.
 function Shares.row(record, stands)
-  return ("share share=%s kind=%s id=%s first=%s object=%s taken=%s firstClaim=%s copies=%d stands=%s"):format(
-    tostring(record.share), tostring(record.kind), tostring(record.id), tostring(record.firstId),
+  return ("share share=%s kind=%s id=%s object=%s taken=%s firstClaim=%s stands=%s"):format(
+    tostring(record.share), tostring(record.kind), tostring(record.id),
     tostring(record.object and record.object.ObjectId), #record.order > 0 and table.concat(record.order, ",") or "none",
-    tostring(record.firstClaim or "none"), record.copies or 0, tostring(stands))
+    tostring(record.firstClaim or "none"), tostring(stands))
 end
 
 return Shares

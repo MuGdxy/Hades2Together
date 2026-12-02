@@ -184,35 +184,21 @@ check("Use press: the closest useable object in reach of the seat; nothing in re
   eq(game:UseState().requests[2].target, "press", "a CLI press recorded")
 end)
 
-check("D062 loot (hammer, pom ...): each seat gets its own retail pickup; retail RespawnAfterUse leaves a copy that does not hold the exits", function()
+check("D078: loot outside a room reward share (shop, bonus) is refused; no retail choice menu opens on the authority", function()
+  local opened = 0
+  local open = g.OpenUpgradeChoiceMenu
+  g.OpenUpgradeChoiceMenu = function(...) opened = opened + 1; return open(...) end
   local loot = { Name = "WeaponUpgrade", OnUsedFunctionName = "UseLoot", UseText = "UseLoot" }
   g.LootData.WeaponUpgrade = loot
-  local first = g.CreateLoot({ Name = "WeaponUpgrade", SpawnPoint = host.ObjectId })
-  eq(g.MapState.RoomRequiredObjects[first.ObjectId], first, "retail: the reward holds the room")
-  eq(g.LootObjects[first.ObjectId], first, "loot registered")
-  local reply = cli("use 1 " .. first.ObjectId)
-  assert(reply:match("pickup name=WeaponUpgrade handler=UseLoot seat=1 kept waiting=2"), reply)
+  local drop = g.CreateLoot({ Name = "WeaponUpgrade", SpawnPoint = host.ObjectId })
+  local list = cli("use list 1")
+  assert(list:find("id=" .. drop.ObjectId .. " name=WeaponUpgrade kind=loot", 1, true), list)
+  local reply = cli("use 1 " .. drop.ObjectId)
+  assert(reply:match("^ERR .*opens a choice menu on the authority %(D078%)"), reply)
   for _ = 1, 5 do tick(0.1) end
-  eq(#menus, 1, "seat 1's retail menu")
-  eq(menus[1].hero, host, "seat 1's menu in its context")
-  local record = modules["gameplay/shares.lua"].find(game.roomLoad, first.ObjectId)
-  eq(record.share, "pickup", "one share record kind")
-  local copy = record.object
-  assert(copy ~= first and copy.ObjectId ~= first.ObjectId, "retail left a copy")
-  eq(record.copies, 1, "one copy")
-  eq(g.MapState.RoomRequiredObjects[copy.ObjectId], nil, "the copy does not hold the room")
-  eq(copy.UpgradeOptions, nil, "the copy rolls on pickup")
-  eq(copy.RespawnAfterUse, nil, "the copy keeps the original's respawn setting")
-  assert(cli("use 1 " .. copy.ObjectId):match("^ERR .*already%-taken"), "seat 1 twice")
-  reply = cli("use 2 " .. copy.ObjectId)
-  assert(reply:match("pickup name=WeaponUpgrade handler=UseLoot seat=2 last waiting=none"), reply)
-  for _ = 1, 5 do tick(0.1) end
-  eq(#menus, 2, "seat 2's retail menu")
-  eq(menus[2].hero, guest, "seat 2's menu in its context")
-  eq(record.copies, 1, "the last seat leaves no copy")
-  local lines = table.concat(game:UseLines(), "\n")
-  assert(lines:find("share share=pickup kind=WeaponUpgrade id=" .. first.ObjectId .. " first=" .. first.ObjectId .. " object=" .. copy.ObjectId
-    .. " taken=1,2 firstClaim=1 copies=1", 1, true), lines)
+  eq(opened, 0, "no retail choice menu on the authority")
+  eq(g.IdExists({ Id = drop.ObjectId }), true, "the object is untouched")
+  g.OpenUpgradeChoiceMenu = open
 end)
 
 check("D061-1 ship's wheel: a use starts the cross-room vote; the decision runs the retail wheel as the initiator", function()

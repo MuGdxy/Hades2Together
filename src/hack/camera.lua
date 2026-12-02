@@ -1,9 +1,8 @@
--- Frame-all camera (D047 P5; the rule is gameplay/camera.lua) on both kinds
--- of window: the authority's (its seats' units) and a guest's (its own local
--- hero and the puppets of the other seats' heroes, client/view.lua). Retail
--- camera calls only: LockCamera with every live seat's unit, AdjustZoom.
--- Part of the Game class (hack/game.lua) for the authority; Part.guest for a
--- guest view.
+-- Frame-all camera (D047 P5; the rule is gameplay/camera.lua) on every seat's
+-- window: its own local hero and the puppets of the other seats' live heroes
+-- (client/view.lua). Retail camera calls only: LockCamera with every live
+-- seat's unit, AdjustZoom. The authority window does none (D078: the
+-- authority shows nothing).
 --
 -- The camera is left alone while retail directs it: an input block (a
 -- presentation, FreezePlayerUnit), an open screen, a dialogue, the death
@@ -11,11 +10,8 @@
 -- (`fresh`), as after every map load.
 
 local Camera = import("gameplay/camera.lua")
-local SeatContext = import("hack/seat_context.lua")
-local Session = import("protocol/session.lua")
 
-local Part = { methods = {} }
-local Game = Part.methods
+local Part = {}
 
 local function call(g, name, ...)
   local fn = g[name]
@@ -107,33 +103,6 @@ end
 
 function Part.line(state, prefix)
   return Camera.line(state, prefix)
-end
-
--- The authority window (a dedicated server sits nobody, D049): every online,
--- live, standing seat's unit. Called every step (Game:Step).
-function Game:UpdateCamera()
-  if not self.session or not Session.isAuthority(self.session) then return end
-  local g = rom.game
-  local room = self:ActiveRoom(g)
-  self.camera = self.camera or Camera.new()
-  if not room then return end
-  local units = {}
-  local seats = {}
-  for seat in pairs(self.session.slots) do seats[#seats + 1] = seat end
-  table.sort(seats)
-  for _, seat in ipairs(seats) do
-    local hero = self.session.slots[seat].connected and self:SeatHero(seat)
-    if type(hero) == "table" and type(hero.ObjectId) == "number" and SeatContext.live(hero) and not self:SeatIsDown(seat) then
-      units[#units + 1] = { seat = seat, id = hero.ObjectId }
-    end
-  end
-  local load = g.SessionState and g.SessionState.MapLoads
-  local now = self.roomSyncClock and self.roomSyncClock() or os.clock()
-  Part.frame(self.camera, g, units, room.Name, load, now)
-end
-
-function Game:CameraLines()
-  return { Camera.line(self.camera or Camera.new(), "camera") }
 end
 
 return Part
