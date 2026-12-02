@@ -1208,7 +1208,8 @@ function Ctx.refresh(s, g, stockSeat, bound, online, identities)
   -- IsDead = true on the stock hero: it is not a combat down-state, so the
   -- stock hero stays eligible and the rest hero stays s.stock (D089: Hub
   -- dialogues such as HecateHideAndSeek01..03 require CurrentRun.Hero.IsDead).
-  local inHub = type(g.CurrentHubRoom) == "table"
+  local hub = rawget(g, "CurrentHubRoom")
+  local inHub = type(hub) == "table" and type(rawget(hub, "Name")) == "string"
   local function eligible(seat)
     return s.online[seat] and (live(seats[seat]) or (inHub and seats[seat] == s.stock))
   end
