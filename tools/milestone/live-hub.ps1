@@ -376,6 +376,11 @@ Section 'h6' {
     # Why a seat's unit would not appear in the new room (live run 17: seat 2 never appeared).
     $blocks, $sync, $ctxLine = (ServerLine 'seatInputBlock'), (ServerLine 'roomSync'), (ServerLine 'seatContext')
     Note "server after the departure: $blocks | $sync | $ctxLine"
+    # Seat 2's unit in the new night's room (live runs 17-20: it never appeared).
+    $heroLines = @((ProfileFile 'server' 'status.txt') -split "`r?`n" | Where-Object { $_ -cmatch '\A(hero |unbound |seatHero|guestUnit|seatScope )' })
+    $g2Lines = @((ProfileFile 'guest2' 'view-status.txt') -split "`r?`n" | Where-Object { $_ -cmatch '\A(own|gateFollow|viewGuard|follow|roomReady|joined|connection)' })
+    Note ("server seat units: " + ($heroLines -join ' | '))
+    Note ("guest2: " + ($g2Lines -join ' | '))
     $ok = @((Check ($dl -cmatch 'state=done' -and $dl -cmatch 'used=true' -and $room -and $room -cne 'none' -and $room -cnotmatch '\AHub_') "H6b the authority used the departure door and is in the new night's room ($dl)"),
         (Check ($mergeLine -cmatch 'seats=1,2 ' -and $mergeLine -cmatch 'state=done') "H6b both seats' increments went up first ($mergeLine)"),
         (Check ($l1.mode -ceq 'view' -and $l2.mode -ceq 'view' -and $l1.gateMode -ceq 'view' -and $l2.gateMode -ceq 'view') "H6b both guests back in puppet mode, gate default deny (G1 $(LocalText $l1); G2 $(LocalText $l2))"),
