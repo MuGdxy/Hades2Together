@@ -1438,6 +1438,18 @@ function Invoke-TrioAction([string[]]$Words) {
             if (!$reply.ok) { throw "trio burn: $($reply.header)" }
             return [ordered]@{ burn = $reply.header }
         }
+        'rerolls' {
+            # trio rerolls <seat> <amount> [<seat> <amount> ...] | rerolls read: retail AddRerolls per seat in its
+            # context, one step (a negative amount spends); read: each seat's NumRerolls and its own hero's total (P4).
+            $ok = ($Words.Count -eq 2 -and $Words[1] -ceq 'read') -or ($Words.Count -ge 3 -and $Words.Count % 2 -eq 1)
+            for ($i = 1; $ok -and $Words[1] -cne 'read' -and $i -lt $Words.Count; $i += 2) {
+                $ok = $Words[$i] -cin '1', '2' -and $Words[$i + 1] -cmatch '\A-?[0-9]{1,2}\z'
+            }
+            if (!$ok) { throw 'Use trio rerolls <1|2> <amount> [<1|2> <amount> ...] | trio rerolls read.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio rerolls: $($reply.header)" }
+            return [ordered]@{ rerolls = $reply.header }
+        }
         'mana' {
             # trio mana <seat> <delta> [<seat> <delta> ...]: retail ManaDelta per seat in its context, one step (P4).
             $ok = $Words.Count -ge 3 -and $Words.Count % 2 -eq 1

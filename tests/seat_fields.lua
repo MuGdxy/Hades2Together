@@ -175,6 +175,10 @@ check("the list: every field is unique and its retail write site names it", func
     end
     assert(text and text:find(spec[2], 1, true), key .. ": " .. spec[4] .. " does not name it: " .. tostring(text))
     if spec[3] == Fields.TABLE then assert(text:find("{%s*}"), key .. ": init {} but " .. text) end
+    if type(spec[3]) == "table" and spec[3].heroTrait then
+      assert(text:find("GetTotalHeroTraitValue", 1, true) and text:find(spec[3].heroTrait, 1, true),
+        key .. ": init from the hero's " .. spec[3].heroTrait .. " but " .. text)
+    end
     if type(spec[3]) == "number" then
       assert(text:find("=%s*" .. spec[3] .. "%s*$") or text:find("or " .. spec[3]), key .. ": init " .. spec[3] .. " but " .. text)
     end
@@ -207,6 +211,14 @@ local function same(a, b)
 end
 local function startValue(spec)
   if spec[3] == Fields.TABLE then return {} end
+  if type(spec[3]) == "table" and spec[3].heroTrait then
+    local run, value = stock.CurrentRun, nil
+    local previous = run.Hero
+    run.Hero = guest
+    value = stock.GetTotalHeroTraitValue(spec[3].heroTrait)
+    run.Hero = previous
+    return value
+  end
   if type(spec[3]) == "function" then return spec[3]() end
   return spec[3]
 end
@@ -525,6 +537,32 @@ check("retail EndEncounterEffects once, its per-hero segments for every other se
   inScope(guest, function() eq(stock.MapState.ExCastCount, 0, "seat 2's ex-cast count reset") end)
   inScope(guest, function() stock.SessionMapState.SpellDodge = nil end)
   assert(Ctx.lines(s)[2]:find("encounterEndSeat=1", 1, true), Ctx.lines(s)[2])
+end)
+
+check("rerolls and talent points per seat: a new seat starts at its own hero's trait total, spends its own", function()
+  local total = stock.GetTotalHeroTraitValue
+  stock.GetTotalHeroTraitValue = function(name, ...)
+    if name == "RerollCount" then return stock.CurrentRun.Hero == guest and 3 or 1 end
+    if name == "TalentPointCount" then return stock.CurrentRun.Hero == guest and 2 or 0 end
+    return total(name, ...)
+  end
+  -- A new run (RunLogic.lua:489-490 for the hero StartNewRun runs as, seat 1).
+  local oldRun = stock.CurrentRun
+  local run = {}
+  for k, v in pairs(oldRun) do run[k] = v end
+  run.NumRerolls, run.NumTalentPoints = stock.GetTotalHeroTraitValue("RerollCount"), stock.GetTotalHeroTraitValue("TalentPointCount")
+  stock.CurrentRun = run
+  game:RefreshSeatContext()
+  eq(fieldsRow(2, "NumRerolls") .. " " .. fieldsRow(2, "NumTalentPoints"), "NumRerolls=3 NumTalentPoints=2",
+    "seat 2 starts at its own hero's totals")
+  eq(fieldsRow(1, "NumRerolls"), "NumRerolls=1", "seat 1 at its own")
+  stock.AddRerolls = stock.AddRerolls or function(_, args) stock.CurrentRun.NumRerolls = stock.CurrentRun.NumRerolls + args.Amount end
+  inScope(guest, function() stock.CurrentRun.NumRerolls = stock.CurrentRun.NumRerolls - 1 end) -- a spend (InteractLogic.lua:1366)
+  inScope(host, function() stock.AddRerolls(nil, { Amount = 2 }) end)                          -- a gain (ResourceLogic.lua:1075)
+  eq(fieldsRow(1, "NumRerolls") .. " " .. fieldsRow(2, "NumRerolls"), "NumRerolls=3 NumRerolls=2", "each seat's own count")
+  stock.GetTotalHeroTraitValue = total
+  stock.CurrentRun = oldRun
+  game:RefreshSeatContext()
 end)
 
 check("retail surface curse (D061-4): each seat's SurfaceHealthPenalty grows its own cumulative damage", function()
