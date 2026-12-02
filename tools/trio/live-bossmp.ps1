@@ -456,7 +456,9 @@ try {
         Check 'L6' 'post: the capture challenge started' $started "progress=$(StateValue $cp)"
         $id = StateValue 'CurrentRun.CurrentRoom.Encounter.CapturePointId'
         $null = Trio @('teleport', '1', 'near', 'TyphonHead', '1800')
-        $null = Trio @('teleport', '2', 'near', "$id", '50')
+        # The capture point is a spawned obstacle teleport's lookup does not track (run 14): its position.
+        $where = (Trio @('bossmp', 'where', "$id")).header
+        $null = Trio @('teleport', '2', "$([int](Field $where 'x')),$([int](Field $where 'y'))")
         $where = (Trio @('bossmp', 'where', "$id")).header
         $v0 = [double](StateValue $cp)
         $grew = Until { [double](StateValue $cp) -ge $v0 + 3 } 15 1000
