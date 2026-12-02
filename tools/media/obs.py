@@ -280,15 +280,35 @@ def set_title(hwnd: int, title: str) -> None:
         raise ObsError(f"cannot set the title of window {hwnd}")
 
 
+HOLD_PREFIX = f"{GAME_TITLE} H2T-"
+
+
 def hold_title(role: str) -> str:
-    return f"{GAME_TITLE} H2T-{role}"
+    return f"{HOLD_PREFIX}{role}"
+
+
+def is_game_title(title: str) -> bool:
+    """The game window: 'Hades II', or a 'Hades II H2T-*' title this tool gave it while binding."""
+    return title == GAME_TITLE or title.startswith(HOLD_PREFIX)
+
+
+def try_set_title(hwnd: int, title: str) -> bool:
+    """set_title that reports a window that is gone (its game was stopped) instead of raising."""
+    if not user32.IsWindow(hwnd):
+        return False
+    try:
+        set_title(hwnd, title)
+        return True
+    except ObsError:
+        return False
 
 
 def game_window(pid: int, role: str) -> dict:
     image = process_image(pid)
     if not image or Path(image).name.lower() != GAME_EXE.lower():
         raise ObsError(f"PID {pid} is not {GAME_EXE} ({image or 'not running'})")
-    windows = [w for w in list_windows(pid) if w["title"] in (GAME_TITLE, hold_title(role))]
+    # Matched by process: the one game window of this pid, whatever binding title it was left with.
+    windows = [w for w in list_windows(pid) if is_game_title(w["title"])]
     if len(windows) != 1:
         raise ObsError(f"PID {pid}: expected one '{GAME_TITLE}' window, found {[w['title'] for w in list_windows(pid)]}")
     return {**windows[0], "pid": pid, "exe": image}
@@ -305,12 +325,23 @@ def other_game_windows(exclude: set[int]) -> list[dict]:
         if owner.value not in exclude and user32.IsWindowVisible(hwnd):
             title = ctypes.create_unicode_buffer(256)
             user32.GetWindowTextW(hwnd, title, 256)
-            if title.value == GAME_TITLE:
+            if is_game_title(title.value):
                 rows.append({"hwnd": int(hwnd), "pid": owner.value})
         return True
 
     user32.EnumWindows(proto(visit), 0)
     return [r for r in rows if Path(process_image(r["pid"])).name.lower() == GAME_EXE.lower()]
+
+
+def repair_titles() -> list[int]:
+    """Give every Hades2.exe window left with a binding title its game title back."""
+    fixed = []
+    for w in other_game_windows(set()):
+        title = ctypes.create_unicode_buffer(256)
+        user32.GetWindowTextW(w["hwnd"], title, 256)
+        if title.value.startswith(HOLD_PREFIX) and try_set_title(w["hwnd"], GAME_TITLE):
+            fixed.append(w["hwnd"])
+    return fixed
 
 
 class SetupLock:
@@ -677,9 +708,12 @@ def setup_scene(obs: Obs, layout: str, windows: dict) -> list[dict]:
     for role, cell in cells.items():
         window = windows[role]
         held = [w for r, w in windows.items() if r != role] + others
-        for w in held:
-            set_title(w["hwnd"], hold_title("hold"))
+        renamed = []
         try:
+            # A window whose game stopped meanwhile cannot confuse OBS: skip it.
+            for w in held:
+                if try_set_title(w["hwnd"], hold_title("hold")):
+                    renamed.append(w)
             set_title(window["hwnd"], GAME_TITLE)
             settings = {"window": window_spec(GAME_TITLE, window["class"], Path(window["exe"]).name),
                         "method": 2, "priority": 1, "client_area": True, "cursor": False, "capture_audio": False}
@@ -699,8 +733,11 @@ def setup_scene(obs: Obs, layout: str, windows: dict) -> list[dict]:
                 raise ObsError(f"window capture of the {role} window (PID {window['pid']}) stayed empty for 15 s")
             time.sleep(1.0)  # let the capture settle on this HWND before the titles change back
         finally:
-            for w in held:
-                set_title(w["hwnd"], GAME_TITLE)
+            # Every renamed window gets its title back, also after an error; a window still
+            # alive that cannot be restored is an error of its own.
+            stuck = [w["hwnd"] for w in renamed if not try_set_title(w["hwnd"], GAME_TITLE) and user32.IsWindow(w["hwnd"])]
+            if stuck:
+                raise ObsError(f"could not restore the title of window(s) {stuck}")
         obs.call("SetSceneItemTransform", {"sceneName": NAME, "sceneItemId": item_id,
                                            "sceneItemTransform": fit(cell, *size)})
         items.append({"role": role, "input": INPUTS[role], "sceneItemId": item_id, "pid": window["pid"],
@@ -757,6 +794,10 @@ def cmd_start(args) -> dict:
         if obs.call("GetRecordStatus")["outputActive"]:
             raise ObsError("OBS is already recording")
         with SetupLock(state_path.parent):
+            # Under the lock no other binding is running: any 'Hades II H2T-*' title left
+            # (a crashed setup) is stale and gets its game title back first.
+            repaired = repair_titles()
+            windows = {role: game_window(w["pid"], role) for role, w in windows.items()}
             items = setup_scene(obs, args.layout, windows)
         obs.call("SetProfileParameter", {"parameterCategory": "Output", "parameterName": "FilenameFormatting",
                                          "parameterValue": f"{args.label}-%CCYY-%MM-%DD_%hh-%mm-%ss"})
@@ -770,7 +811,7 @@ def cmd_start(args) -> dict:
         write_state(state_path, state)
         return {"state": "recording", "label": args.label, "layout": args.layout, "outDir": out_dir,
                 "canvas": list(LAYOUTS[args.layout][0]), "items": items, "launchedObs": state["launchedObs"],
-                "startedAt": state["startedAt"]}
+                "startedAt": state["startedAt"], "repairedTitles": repaired}
     finally:
         obs.close()
 
