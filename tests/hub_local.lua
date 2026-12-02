@@ -78,12 +78,12 @@ test("stream: round robin under a CPU budget, versions carry only changed units,
   -- 9000 encoded bytes per step: unit a fills a step, b and c the next.
   eq(Stream.scan(st, names, encode, 9000, 0, 1), nil, "cycle not done after one step")
   eq(Stream.scan(st, names, encode, 9000, 0.05, 1), 1, "version 1 after the cycle")
-  local out = Stream.take(st, 4096, 0.05)
+  local out = Stream.take(st, 4096, 0.05, 1)
   eq(out[1].t, "hubVersion", "manifest first")
   eq(out[1].units.a, 2, "unit a in two chunks")
   local sent = #out
   while st.queue[1] do
-    local more = Stream.take(st, 4096, 0.1)
+    local more = Stream.take(st, 4096, 0.1, 1)
     sent = sent + #more
     for _, msg in ipairs(more) do assert(msg.t ~= "hubChunk" or #msg.part <= Stream.CHUNK) end
   end
@@ -92,7 +92,7 @@ test("stream: round robin under a CPU budget, versions carry only changed units,
   eq(Stream.scan(st, names, encode, 1e9, 2, 1), nil, "unchanged")
   state.b = "BBB"
   eq(Stream.scan(st, names, encode, 1e9, 3, 1), 2, "changed")
-  out = Stream.take(st, 1e9, 3)
+  out = Stream.take(st, 1e9, 3, 1)
   local units = 0
   for _ in pairs(out[1].units) do units = units + 1 end
   eq(units, 1, "only b")
@@ -107,7 +107,7 @@ test("stream: a commit goes out only after every chunk of its version, acks meas
   Stream.commitNow(st, names(), encode, { kind = "entry", map = "Hub_Main" }, 10)
   local seen = {}
   for step = 1, 20 do
-    for _, msg in ipairs(Stream.take(st, 8 * 1024 + 200, 10 + step * 0.05)) do seen[#seen + 1] = msg.t end
+    for _, msg in ipairs(Stream.take(st, 8 * 1024 + 200, 10 + step * 0.05, 1)) do seen[#seen + 1] = msg.t end
   end
   eq(seen[#seen], "hubCommit", "the commit is last")
   for k = 1, #seen - 1 do assert(seen[k] ~= "hubCommit") end
@@ -116,10 +116,48 @@ test("stream: a commit goes out only after every chunk of its version, acks meas
   eq(st.committed, 1, "committed")
 end)
 
+test("stream: the token bucket keeps the rate, one version in flight, a timer-only change costs only R$", function()
+  -- Live run 2 (live-h2-2): the whole run re-sent every second (timers), one chunk per step past the
+  -- budget, a queue of 5 MB and a commit that never left. Each property below is one of those causes.
+  local st = Stream.new()
+  local state = { big = string.rep("x", 100 * 1024), timer = "1" }
+  local names, encode = unitsFrom(state)
+  eq(Stream.scan(st, names, encode, 1e9, 0, 0), 1, "version 1")
+  -- 2 s at 20 Hz with a 64 KB/s budget: at most 2 x 64 KB + one bucket (chunk + manifest) leave.
+  local sent, versions = 0, 1
+  for step = 1, 40 do
+    local now = step * 0.05
+    state.timer = tostring(step) -- changes every step
+    local before = Stream.pending(st)
+    if Stream.scan(st, names, encode, 1e9, now, 0) then
+      versions = versions + 1
+      eq(before, 0, "a new version only after the previous one is out")
+    end
+    for _, msg in ipairs(Stream.take(st, 64 * 1024, now, 0.05)) do
+      sent = sent + (msg.t == "hubChunk" and #msg.part + 32 or 96)
+    end
+  end
+  assert(sent <= 2 * 64 * 1024 + Stream.CHUNK + 256, "rate kept: " .. sent)
+  assert(st.peak <= 64 * 1024 + Stream.CHUNK + 256, "peak " .. st.peak)
+  assert(versions <= 3, "versions bounded by the send time, not by the scans: " .. versions)
+  assert(Stream.pending(st) <= 100 * 1024 + 2048, "the queue holds at most one version: " .. Stream.pending(st))
+  -- Drain, then a timer-only change: a version of only that unit.
+  for step = 41, 200 do Stream.take(st, 64 * 1024, step * 0.05, 0.05) end
+  eq(Stream.pending(st), 0, "drained")
+  state.timer = "x"
+  local before = st.v
+  eq(Stream.scan(st, names, encode, 1e9, 20, 0), before + 1, "a new version")
+  local out = Stream.take(st, 64 * 1024, 20, 1)
+  local units = {}
+  for name in pairs(out[1].units) do units[#units + 1] = name end
+  eq(#units, 1, "one unit")
+  eq(units[1], "timer", "only the timer")
+end)
+
 -- ---- guest receive ---------------------------------------------------------------------
 local function pipe(st, guest, budget, now)
   for _ = 1, 200 do
-    local out = Stream.take(st, budget or 1e9, now or 0)
+    local out = Stream.take(st, budget or 1e9, now or 0, 1)
     if #out == 0 then return end
     for _, msg in ipairs(out) do
       if HubLocal.receive(guest, msg, now or 0) == false then error("refused " .. msg.t) end
@@ -150,7 +188,7 @@ test("guest: versions are staged, invisible until the commit; a corrupt chunk is
   -- Corruption in transit: the version's digest fails, hubNack, the staged copy is dropped.
   view.GameState.Resources.MetaCurrency = 6
   Stream.scan(st, names, encode, 1e9, 5, 1)
-  local out = Stream.take(st, 1e9, 5)
+  local out = Stream.take(st, 1e9, 5, 1)
   for _, msg in ipairs(out) do
     if msg.t == "hubChunk" then msg.part = msg.part:gsub("6", "7") end
     HubLocal.receive(guest, msg, 5)
@@ -358,7 +396,7 @@ test("guest: install on a local room, leave when the room is no longer local", f
     if name == "R" then return GraphCodec.encode({ value = state.CurrentRun }) end
     return GraphCodec.encode({ value = state.GameState.x })
   end, { kind = "resume", map = "Hub_Main", current = "Hub_Main" }, 0)
-  for _, msg in ipairs(Stream.take(stream, 1e9, 0)) do HubLocal.receive(st, msg, 0) end
+  for _, msg in ipairs(Stream.take(stream, 1e9, 0, 1)) do HubLocal.receive(st, msg, 0) end
   -- A ready state alone does not switch: the room must be marked local.
   view.snaps[1] = { room = { name = "Hub_Main", inst = 3 } }
   eq(HubLocal.frame(st, view, g, Gate, gs), false, "not local yet")

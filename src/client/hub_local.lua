@@ -79,7 +79,7 @@ end
 
 -- A new connection: its stream starts from nothing.
 function HubLocal.resetStream(st)
-  st.staged, st.stagedV, st.open, st.pendingCommit = {}, 0, nil, nil
+  st.staged, st.stagedV, st.open, st.pendingCommit, st.stagedDigests = {}, 0, nil, nil, {}
 end
 
 local function nack(st, v, why)
@@ -89,10 +89,14 @@ local function nack(st, v, why)
   send(st, Messages.hubNack(v))
 end
 
+-- The staged copy's digest (per-unit digests kept as units arrive).
 local function stagedDigest(st)
-  local digests = {}
-  for name, text in pairs(st.staged) do digests[name] = Stream.hash(text) end
-  return Stream.versionDigest(digests)
+  st.stagedDigests = st.stagedDigests or {}
+  for name, text in pairs(st.staged) do
+    if not st.stagedDigests[name] then st.stagedDigests[name] = Stream.hash(text) end
+  end
+  for name in pairs(st.stagedDigests) do if st.staged[name] == nil then st.stagedDigests[name] = nil end end
+  return Stream.versionDigest(st.stagedDigests)
 end
 
 -- The staged copy as a retail-shaped state.
@@ -101,7 +105,12 @@ local function decode(st)
   for name, text in pairs(st.staged) do
     local value, err = GraphCodec.decode(text)
     if type(value) ~= "table" then return nil, name .. ": " .. tostring(err) end
-    if name == "R" then view.CurrentRun = value.value
+    if name == "R" then
+      view.CurrentRun = view.CurrentRun or {}
+      for k, v in pairs(value.value) do view.CurrentRun[k] = v end
+    elseif name == "R$" then
+      view.CurrentRun = view.CurrentRun or {}
+      for k, v in pairs(value.value) do view.CurrentRun[k] = v end
     elseif name:sub(1, 2) == "G." then view.GameState[name:sub(3)] = value.value end
   end
   if type(view.CurrentRun) ~= "table" then return nil, "no run" end
@@ -126,8 +135,9 @@ end
 
 -- A complete version: folded into the staged copy, checked by its digest.
 local function fold(st, open)
-  for _, name in ipairs(open.removed or {}) do st.staged[name] = nil end
-  for name, parts in pairs(open.parts) do st.staged[name] = table.concat(parts) end
+  st.stagedDigests = st.stagedDigests or {}
+  for _, name in ipairs(open.removed or {}) do st.staged[name], st.stagedDigests[name] = nil, nil end
+  for name, parts in pairs(open.parts) do st.staged[name], st.stagedDigests[name] = table.concat(parts), nil end
   st.stagedV = open.v
   st.versions = st.versions + 1
   if stagedDigest(st) ~= open.digest then return nack(st, open.v, "version " .. open.v .. " digest") end

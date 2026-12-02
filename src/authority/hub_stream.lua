@@ -8,8 +8,12 @@
 -- next units of the current cycle; a unit whose text changed is kept; when the
 -- cycle ends the changed units make a new version v (the previous version
 -- plus these units). A version is a small manifest (hubVersion) and its units
--- cut into chunks (hubChunk); take() hands out at most `budget` network bytes
--- per server step, manifests first.
+-- cut into chunks (hubChunk); take() sends from a token bucket (the network
+-- budget in bytes per second; a chunk waits until the bucket holds its size),
+-- manifests first. At most one version is in flight: a new cycle starts only
+-- when the previous version is out, so the queue never grows beyond one
+-- version and values that change every frame (timers) cost one version per
+-- send time, not one per scan.
 -- A sync point forces a full cycle at once (a consistent version of this
 -- moment) and asks for its commit (hubCommit): it goes out after every
 -- chunk up to that version. The guest makes a version visible only on its
@@ -40,7 +44,7 @@ end
 function Stream.new()
   return { v = 0, digests = {}, queue = {}, versions = {}, commit = nil, committed = nil, cycle = nil,
     sent = 0, chunks = 0, cycles = 0, nacks = 0, window = { at = nil, bytes = 0 }, peak = 0, commits = 0,
-    encoded = 0, lastCommitMs = nil, nextCycle = 0 }
+    encoded = 0, lastCommitMs = nil, nextCycle = 0, credit = 0, lastUnits = {} }
 end
 
 -- The version digest: the sorted unit=digest list of every unit of the version.
@@ -83,6 +87,9 @@ function Stream.close(st)
   st.v = st.v + 1
   for _, name in ipairs(removed) do st.digests[name] = nil end
   local units = {}
+  st.lastUnits = {}
+  for _, unit in ipairs(cycle.changed) do st.lastUnits[#st.lastUnits + 1] = unit.name end
+  table.sort(st.lastUnits)
   for _, unit in ipairs(cycle.changed) do
     st.digests[unit.name] = unit.digest
     units[unit.name] = math.max(1, math.ceil(#unit.text / Stream.CHUNK))
@@ -106,6 +113,7 @@ end
 -- seconds). Returns the new version when a cycle closed.
 function Stream.scan(st, names, encode, cpuBytes, now, period)
   if not st.cycle then
+    if st.queue[1] then return nil end -- one version in flight
     if now < st.nextCycle then return nil end
     st.nextCycle = now + (period or 1)
     Stream.begin(st, names())
@@ -141,13 +149,17 @@ local function bytesOf(msg)
   return 96
 end
 
--- Up to `budget` network bytes of queued messages, then the commit if its
--- chunks are all out. now: the clock (1 s peak window).
-function Stream.take(st, budget, now)
+-- Queued messages the token bucket allows (rate: bytes per second, dt: this
+-- step's seconds; the bucket holds at most one chunk and a manifest), then
+-- the commit if its chunks are all out. now: the clock (1 s peak window).
+function Stream.take(st, rate, now, dt)
   local out, used = {}, 0
-  while st.queue[1] and (used == 0 or used + bytesOf(st.queue[1]) <= budget) do
+  local cap = Stream.CHUNK + 256
+  st.credit = math.min(cap, (st.credit or 0) + rate * (dt or 0.05))
+  while st.queue[1] and bytesOf(st.queue[1]) <= st.credit do
     local msg = table.remove(st.queue, 1)
-    used = used + bytesOf(msg)
+    local n = bytesOf(msg)
+    st.credit, used = st.credit - n, used + n
     out[#out + 1] = msg
     if msg.t == "hubChunk" then st.chunks = st.chunks + 1 end
   end
@@ -190,9 +202,12 @@ function Stream.pending(st)
 end
 
 function Stream.line(st, seat, budget)
-  return ("hubStream seat=%s v=%d sent=%d peak=%d budget=%d pending=%d chunks=%d cycles=%d encoded=%d commits=%d committed=%s lastCommitMs=%s nacks=%d"):format(
+  local last = {}
+  for i = 1, math.min(4, #(st.lastUnits or {})) do last[i] = st.lastUnits[i] end
+  return ("hubStream seat=%s v=%d sent=%d peak=%d budget=%d pending=%d chunks=%d cycles=%d encoded=%d commits=%d committed=%s lastCommitMs=%s nacks=%d lastUnits=%d:%s"):format(
     tostring(seat), st.v, st.sent, st.peak, budget or 0, Stream.pending(st), st.chunks, st.cycles, st.encoded,
-    st.commits, tostring(st.committed or "none"), tostring(st.lastCommitMs or "none"), st.nacks)
+    st.commits, tostring(st.committed or "none"), tostring(st.lastCommitMs or "none"), st.nacks,
+    #(st.lastUnits or {}), #last > 0 and table.concat(last, ",") or "none")
 end
 
 return Stream

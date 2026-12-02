@@ -116,10 +116,22 @@ local function unitsOf(self, seat)
     end
     table.sort(list)
     list[#list + 1] = "R"
+    list[#list + 1] = "R$"
     return list
   end
+  -- The run in two units: its top-level scalars (the timers change every
+  -- frame) and everything else (tables, encoded together: their shared
+  -- references, CurrentRoom and the last RoomHistory entry, survive).
+  local function runPart(scalars)
+    local out = {}
+    for k, v in pairs(view.CurrentRun or {}) do
+      if (type(v) ~= "table") == scalars and type(v) ~= "function" and type(v) ~= "userdata" then out[k] = v end
+    end
+    return out
+  end
   local function encode(name)
-    if name == "R" then return GraphCodec.encode({ value = view.CurrentRun }) end
+    if name == "R" then return GraphCodec.encode({ value = runPart(false) }) end
+    if name == "R$" then return GraphCodec.encode({ value = runPart(true) }) end
     local key = name:sub(3)
     local value = view.GameState[key]
     if value == nil then return nil end
@@ -216,7 +228,7 @@ function Game:HubStreamStep(seat, conn, now, dt)
     local ok, err = pcall(Stream.scan, stream, names, encode, cpu, now, period)
     if not ok then st.errors, st.lastError = st.errors + 1, "scan " .. seat .. ": " .. tostring(err) end
   end
-  return Stream.take(stream, math.max(1024, math.floor(rate * (dt or 0.05))), now)
+  return Stream.take(stream, rate, now, dt)
 end
 
 -- The digests of a seat's partitions on the authority (D069-3): personal =
