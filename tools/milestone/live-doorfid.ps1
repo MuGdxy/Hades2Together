@@ -40,6 +40,10 @@ function Puppets([string]$Guest) {
 # The reward on the floor taken by seat 1, the first offered boon chosen; exits unlock.
 function Claim {
     $id = (Trio @('wait', 'reward', '--timeout', '60')).value
+    # The god of the boon on the floor is met first (no pickup dialogue): a room may
+    # bring its own loot (H_MiniBoss01 spawned DemeterUpgrade over the written reward).
+    $row = @((Rows (Trio @('reward', 'list', '1'))) | Where-Object { $_ -cmatch "\Areward id=$id " })[0]
+    if ($row -cmatch ' type=boon name=(\w+)') { $null = Trio @('met', $Matches[1]) }
     $null = Trio @('reward', 'take', '1', "$id")
     $null = Trio @('wait', 'menu', '1', '--timeout', '10')
     $list = Trio @('reward', 'list', '1')
