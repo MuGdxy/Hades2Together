@@ -79,7 +79,8 @@ M0 表里用到而原来没有的条件，逐个列出：
 | `map=<名>`（含 Hub） | Hub 房间优先 | 已实现（服务器侧）；`guests=<地图>` 读两访客 |
 | `dialogue=idle\|playing` | p2 已实现（`dual-dialogue.txt`） | 沿用 |
 | `credits=done` | `CurrentRun.PlayedTrueEnding`（`EndCreditsExitTimer`，PresentationBiomeI.lua:2465） | 已实现；片尾的访客读回属 G13 |
-| `vote=…` | 出门投票阶段 `exitVote phase` | 已实现；主线对白投票（D057）尚无机制，等 dialog 任务 |
+| `vote=…` | 出门投票阶段 `exitVote phase` | 已实现 |
+| `talk=…`、`talkline=<n>`、`talkview <席> <n>` | 对白状态与选项投票（D056/D057，G7） | 已实现，见 `docs/dialogue.md`；前态 `npc queue/spawn/bring` |
 | 其余字段型条件（如 `RemainingClockworkGoals=0`、`SpawnRecord.SoulPylon>=6`） | `field <path> <op> <value>` | 已实现，op `== != >= <= > <` |
 
 ## 5. 测试

@@ -50,6 +50,8 @@ function Menu.publish(control, game, state)
     -- Cross-room exit vote (D039): authority only.
     if Session.isAuthority(game.session) then
       for _, line in ipairs(game:ExitVoteLines()) do report:write(line .. "\n") end
+      -- Dialogue and its choice vote (D056/D057).
+      for _, line in ipairs(game:TalkLines()) do report:write(line .. "\n") end
     end
     for _, hero in ipairs(heroes) do report:write(Bridge.actorLine("hero", hero) .. "\n") end
     local plates = {}
@@ -75,6 +77,7 @@ function Menu.pump(control, game)
     command = function(words)
       if words[1] == "exit" then return game:ExitVoteCommand(words) end
       if words[1] == "seatctx" then return game:SeatContextCommand(words) end
+      if words[1] == "talk" then return game:TalkCommand(words) end
       return game:RewardCommand(words)
     end,
   })

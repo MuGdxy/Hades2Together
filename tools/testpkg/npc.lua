@@ -1,0 +1,169 @@
+-- Test package (D029; installed as test/npc.lua, never part of the release
+-- mod): NPC pre-state commands for dialogue tests (M0 G7, D035). They make a
+-- pre-state; the action under test is the seat's use (talk use).
+--   npc queue <NPC> <TextLines>
+--       the stock check IsTextLineEligible (NarrativeLogic.lua:132) on the
+--       NPC's own InteractTextLineSets entry (partner data resolved with the
+--       stock CheckPartnerConversationData, as GetRandomEligibleTextLines
+--       does), then the stock SetNextInteractLines (RoomLogic.lua:3650) and
+--       SetAvailableUseText (3640): the NPC's next conversation is this one,
+--       so a higher-priority line is excluded. An ineligible line is refused
+--       with the stock first failed requirement.
+--   npc spawn <NPC> [seat]
+--       the stock way a script brings an NPC into a room (ShrineLogic.lua:755
+--       SpawnErisForCurse): its package (LoadPackages, Content/Packages/<Name>),
+--       DeepCopyTable(EnemyData[NPC]), SpawnUnit next to the seat's hero (seat
+--       1 by default), SetupUnit.
+--   npc bring <seat> <NPC>
+--       the stock Teleport of the seat's hero next to the NPC (within the
+--       stock use reach), so the seat's use reaches it.
+--   npc list
+--       the room's stock NPCs: name, id, next conversation, distance to each seat.
+-- <NPC> is a stock unit name (NPC_Arachne_01) or an object id.
+
+local Session = import("protocol/session.lua")
+
+local Npc = {}
+local Game = {}
+Npc.methods = Game
+
+local function valid(word)
+  return type(word) == "string" and word:match("^[%w_]+$") ~= nil and #word <= 64
+end
+
+local function request(words)
+  local req = words[#words] and words[#words]:match("^req=([%w_%-]+)$")
+  local out = {}
+  for i = 1, req and #words - 1 or #words do out[i] = words[i] end
+  return out, req and (" req=" .. req) or ""
+end
+
+-- The room's stock NPC (ActiveEnemies, OnUsedFunctionName UseNPC) by name or id.
+function Game:TestFindNpc(target)
+  local g = rom.game
+  local id = tonumber(target)
+  for oid, unit in pairs(type(g.ActiveEnemies) == "table" and g.ActiveEnemies or {}) do
+    if type(unit) == "table" and unit.ObjectId == oid and unit.OnUsedFunctionName == "UseNPC"
+      and (oid == id or unit.Name == target) then
+      return unit
+    end
+  end
+end
+
+function Game:TestNpcQueue(target, linesName)
+  local g = rom.game
+  local npc = self:TestFindNpc(target)
+  if not npc then return nil, "no npc " .. tostring(target) .. " in this room" end
+  local sets = npc.InteractTextLineSets
+  local lines = type(sets) == "table" and sets[linesName]
+  if type(lines) ~= "table" then return nil, "npc " .. npc.Name .. " has no InteractTextLineSets." .. linesName end
+  local check = type(g.CheckPartnerConversationData) == "function" and g.CheckPartnerConversationData(lines) or lines
+  local args = {}
+  if not g.IsTextLineEligible(g.CurrentRun, npc, check, nil, nil, args) then
+    return nil, "not eligible (stock IsTextLineEligible): " .. tostring(args.FirstFailedRequirement or "GameStateRequirements")
+  end
+  npc.NextInteractLines = nil
+  g.SetNextInteractLines(npc, lines)
+  if type(g.SetAvailableUseText) == "function" then pcall(g.SetAvailableUseText, npc) end
+  return npc
+end
+
+local function seatHeroId(self, seat)
+  local hero = self:TalkSeatHero(seat)
+  return type(hero) == "table" and hero.ObjectId or nil
+end
+
+function Game:TestNpcSpawn(name, seat)
+  local g = rom.game
+  local data = type(g.EnemyData) == "table" and g.EnemyData[name]
+  if type(data) ~= "table" or data.OnUsedFunctionName ~= "UseNPC" then return nil, "no stock NPC " .. name end
+  local heroId = seatHeroId(self, seat)
+  if not heroId then return nil, "seat " .. seat .. " has no hero here" end
+  local character = name:match("^NPC_(%a+)_")
+  if type(g.LoadPackages) == "function" then
+    pcall(g.LoadPackages, { Name = name, IgnoreAssert = true })
+    if character then pcall(g.LoadPackages, { Name = character, IgnoreAssert = true }) end
+    if type(data.LoadPackages) == "table" then pcall(g.LoadPackages, { Names = data.LoadPackages }) end
+  end
+  local unit = g.DeepCopyTable(data)
+  unit.ObjectId = g.SpawnUnit({ Name = data.Name, Group = "Standing", DestinationId = heroId, OffsetX = 160, OffsetY = 0 })
+  if type(unit.ObjectId) ~= "number" or unit.ObjectId <= 0 then return nil, "SpawnUnit failed" end
+  g.SetupUnit(unit, g.CurrentRun)
+  if type(g.SetGoalAngle) == "function" then
+    pcall(g.SetGoalAngle, { Id = unit.ObjectId, Angle = 180, CompleteAngle = true })
+  end
+  return unit
+end
+
+function Game:TestNpcBring(seat, target)
+  local g = rom.game
+  local npc = self:TestFindNpc(target)
+  if not npc then return nil, "no npc " .. tostring(target) .. " in this room" end
+  local heroId = seatHeroId(self, seat)
+  if not heroId then return nil, "seat " .. seat .. " has no hero here" end
+  g.Teleport({ Id = heroId, DestinationId = npc.ObjectId, OffsetX = -120, OffsetY = 0 })
+  local hx, hy = self:location(heroId)
+  local nx, ny = self:location(npc.ObjectId)
+  local distance = hx and nx and math.sqrt((hx - nx) ^ 2 + (hy - ny) ^ 2) or nil
+  return npc, distance
+end
+
+function Game:TestNpcList()
+  local g = rom.game
+  local out = {}
+  for id, unit in pairs(type(g.ActiveEnemies) == "table" and g.ActiveEnemies or {}) do
+    if type(unit) == "table" and unit.ObjectId == id and unit.OnUsedFunctionName == "UseNPC" then
+      local parts = {}
+      local nx, ny = self:location(id)
+      for seat in pairs(self.session and self.session.slots or {}) do
+        local heroId = seatHeroId(self, seat)
+        local hx, hy = heroId and self:location(heroId)
+        parts[#parts + 1] = seat .. ":" .. ((hx and nx) and ("%.0f"):format(math.sqrt((hx - nx) ^ 2 + (hy - ny) ^ 2)) or "none")
+      end
+      table.sort(parts)
+      out[#out + 1] = ("npc name=%s id=%d next=%s distance=%s"):format(unit.Name, id,
+        tostring(unit.NextInteractLines and unit.NextInteractLines.Name or "none"), table.concat(parts, ","))
+    end
+  end
+  table.sort(out)
+  return out
+end
+
+function Npc.npc(console, words, handlers)
+  local tail
+  words, tail = request(words)
+  local game = handlers.game
+  local usage = "ERR usage: npc queue <NPC> <TextLines> | npc spawn <NPC> [seat] | npc bring <seat> <NPC> | npc list" .. tail
+  if not Session.isAuthority(console.session) or not game then return "ERR npc requires local authority" .. tail end
+  local verb = words[2]
+  if verb == "list" and #words == 2 then
+    local ok, rows = pcall(game.TestNpcList, game)
+    if not ok then return "ERR npc list " .. tostring(rows):gsub("%s", "_") .. tail end
+    local out = { "OK npc list n=" .. #rows .. tail }
+    for _, row in ipairs(rows) do out[#out + 1] = "  " .. row end
+    return table.concat(out, "\n")
+  end
+  if verb == "queue" and #words == 4 and valid(words[3]) and valid(words[4]) then
+    local ok, npc, why = pcall(game.TestNpcQueue, game, words[3], words[4])
+    if not ok or not npc then return "ERR npc queue " .. (tostring(why or npc):gsub("%s", "_")) .. tail end
+    return ("OK npc queue npc=%s id=%d lines=%s next=%s%s"):format(npc.Name, npc.ObjectId, words[4],
+      tostring(npc.NextInteractLines and npc.NextInteractLines.Name), tail)
+  end
+  if verb == "spawn" and (#words == 3 or #words == 4) and valid(words[3]) then
+    local seat = tonumber(words[4] or "1")
+    if not seat then return usage end
+    local ok, unit, why = pcall(game.TestNpcSpawn, game, words[3], seat)
+    if not ok or not unit then return "ERR npc spawn " .. (tostring(why or unit):gsub("%s", "_")) .. tail end
+    return ("OK npc spawn npc=%s id=%d seat=%d%s"):format(unit.Name, unit.ObjectId, seat, tail)
+  end
+  if verb == "bring" and #words == 4 and tonumber(words[3]) and valid(words[4]) then
+    local seat = tonumber(words[3])
+    local ok, npc, distance = pcall(game.TestNpcBring, game, seat, words[4])
+    if not ok or not npc then return "ERR npc bring " .. (tostring(distance or npc):gsub("%s", "_")) .. tail end
+    return ("OK npc bring seat=%d npc=%s id=%d distance=%s%s"):format(seat, npc.Name, npc.ObjectId,
+      distance and ("%.0f"):format(distance) or "none", tail)
+  end
+  return usage
+end
+
+return Npc

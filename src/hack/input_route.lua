@@ -159,6 +159,12 @@ function Game:SubmitInput(tick, playerId, state)
   if not slot or not slot.connected then
     return false, "seat " .. playerId .. " is disconnected"
   end
+  -- Audit B #5: while the authority blocks the seat (a dialogue, D056), its
+  -- input is neutral (the stock blocks its one player the same way).
+  if self:TalkBlocks(playerId) then
+    state = { moveX = 0, moveY = 0, buttons = 0, aimX = state and state.aimX, aimY = state and state.aimY }
+    self.talkBlockedInputs = (self.talkBlockedInputs or 0) + 1
+  end
   self.inputSequences = self.inputSequences or {}
   local seq = (self.inputSequences[playerId] or 0) + 1
   local frame = Input.frame(tick, playerId, state, seq)

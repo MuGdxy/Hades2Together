@@ -574,6 +574,8 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
       combat = type(encounter) == "table" and encounter.completed == false, sync = sync, wait = wait }
     -- Cross-room exit vote (D039): the prompt is state (D041).
     if type(game.ExitVoteView) == "function" then view.exit = game:ExitVoteView(room.id, maxPlayers) end
+    -- Dialogue (D056) and its choice vote (D057): state as well.
+    if type(game.TalkView) == "function" then view.dlg = game:TalkView(maxPlayers) end
     local seen = {}
     local function add(e, id)
       ents[#ents + 1] = e
@@ -641,6 +643,9 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
   local hud, acks, names = {}, {}, {}
   for seat = 1, maxPlayers do
     hud[seat] = heroes[seat] and hudFor(seatUnit(game, g, seat), heroes[seat]) or false
+    -- Audit B #5: the authority blocks this seat's input (dialogue): state, so
+    -- the guest's local hero stands still instead of being pulled back.
+    if hud[seat] and type(game.TalkBlocks) == "function" and game:TalkBlocks(seat) then hud[seat].blk = true end
     acks[seat] = ack and Messages.validTick(ack[seat]) and ack[seat] or 0
     names[seat] = heroes[seat] and Messages.validPlayerName(heroes[seat].displayName) and heroes[seat].displayName or false
   end

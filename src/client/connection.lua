@@ -11,7 +11,7 @@ Client.__index = Client
 -- D040: the only message types a play client sends to the authority, by
 -- purpose. Any other type is refused before it reaches the socket and
 -- counted (view status line viewSend).
-Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote = "choice" }
+Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote = "choice", talk = "choice" }
 
 -- Wraps stream:send with the whitelist and the per-type counts. The wrapper
 -- calls the send of the stream's current class (net/tcp.lua after a reload).
@@ -71,6 +71,8 @@ function Client.connect(socket, port, name, address, background, view)
   end
   -- D039/D037: the prompt buttons, the local door use (Gate) and the CLI all call this.
   view.exitVote = function(op, door) return client:exitVote(op, door) end
+  -- D056/D057: the dialogue buttons and the CLI call this.
+  view.talk = function(op, k) return client:talk(op, k) end
   return client
 end
 
@@ -175,6 +177,22 @@ function Client:exitVote(op, door)
   self.exitSent = { op = op, door = door, at = self.socket.gettime(), ok = ok == true, reason = reason,
     n = ((self.exitSent and self.exitSent.n) or 0) + 1 }
   self.view.exitSent = self.exitSent
+  return ok, reason
+end
+
+-- D056/D057 dialogue: op = "advance" (the initiator moves the line on) |
+-- "vote" (option k of a choice line; "choose" is the same). The one guest
+-- entry for the dialogue buttons and the CLI. The authority answers through
+-- room.dlg in snap2 (or an error message).
+function Client:talk(op, k)
+  if not self.playerId then return nil, "seat not assigned" end
+  if op == "choose" then op = "vote" end
+  local msg = Messages.talk(op, k)
+  if not Messages.validTalk(msg) then return nil, "invalid talk" end
+  local ok, reason = sendRequest(self, msg)
+  self.talkSent = { op = op, k = k, at = self.socket.gettime(), ok = ok == true, reason = reason,
+    n = ((self.talkSent and self.talkSent.n) or 0) + 1 }
+  self.view.talkSent = self.talkSent
   return ok, reason
 end
 

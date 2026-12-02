@@ -54,7 +54,7 @@ local function stockGame()
   end
   for _, name in ipairs({ "StartRoom", "RestoreUnlockRoomExits", "StartEncounter", "SetupUnit", "Kill", "SpawnRoomReward",
     "UnlockRoomExits", "RequestSave", "SaveCheckpoint", "Save", "ValidateCheckpoint", "SetupPreActivatedEnemies",
-    "LeaveRoom", "DamageHero" }) do
+    "LeaveRoom", "DamageHero", "PlayTextLines", "PlayTextLine" }) do
     spy(name, "stock " .. name)
   end
   for _, name in ipairs({ "CreateCameraWalls", "AddInputBlock", "SetupHeroObject", "ValidateMaxHealth", "ValidateMaxMana",
