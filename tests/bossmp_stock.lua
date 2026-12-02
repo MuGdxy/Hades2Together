@@ -262,6 +262,28 @@ test("L1 offline: retail ChronosPhaseTransition 1->2 (AI aiming at seat 2) moves
   stock.ActiveEnemies[800] = nil
 end)
 
+test("an enemy AI started inside an all-seats entry (retail BossIntro -> SetupAI) is not inside it (live run 1, L2)", function()
+  reset()
+  local boss = { ObjectId = 840, Name = "Polyphemus", AIThreadName = "AI840" }
+  local seen = {}
+  stock.ProbeAI = function(enemy)
+    seen.inAll = game:SeatBlockInAll()
+    stock.wait(0.1)
+    seen.later = game:SeatBlockInAll()
+    stock.SetPlayerInvulnerable("Grab") -- as the AI aiming at seat 1 (its context here)
+  end
+  local function intro()
+    stock.thread(function() stock.thread(stock.SetAI, "ProbeAI", boss) end) -- SetupBoss/SetupAI
+    stock.thread(function() seen.presentation = game:SeatBlockInAll() end)
+  end
+  Ctx.scoped(s, run, host, game.SeatBlockAllEntry, game, intro)
+  frames(0.2)
+  eq(seen.presentation, true, "a presentation thread of the entry is inside it")
+  eq(seen.inAll, false, "the AI task is not"); eq(seen.later, false, "nor after its wait")
+  eq(guest.InvulnerableFlags.Grab, nil, "nothing fanned out from the AI task")
+  stock.ProbeAI = nil
+end)
+
 test("D081-1 ApplyEffect on the hero inside an all-seats entry (Typhon's fake death polymorph) reaches every seat", function()
   reset()
   local function polymorph()
