@@ -58,6 +58,7 @@ PARTIAL_LABEL = {
     "unit": "读写了其他单位（非本席英雄）的 ActiveEffects 以外字段",
     "iterRoot": "遍历了 GameState/CurrentRun 顶层",
     "scan": "参数扫描出错",
+    "long": "长时间运行的任务（AI、跟随循环），超过片段上限后不再记录",
 }
 
 

@@ -43,7 +43,7 @@
 -- hash table records the commit position it saw ("pos:<P>"). The position
 -- counts the slices that wrote something.
 --
--- Console: serialtrace on [run=<label>] [cap=<n>] [include=<pattern>] [exclude=<pattern>]
+-- Console: serialtrace on [run=<label>] [cap=<n>] [slices=<n>] [tasks=on|off] [include=<pattern>] [exclude=<pattern>]
 --          | pause | resume | off | status | dump [<file>] | fault personal on|off
 -- cap: actions recorded per segment (default 2000; the rest are counted as
 -- truncated). fault personal on: the seat context no longer swaps the
@@ -580,6 +580,14 @@ local function closeSlice(T, f)
     for _, item in ipairs(f.written) do item.pos = item.pos or T.pos end
     f.a.pos = T.pos
   end
+  -- a long-lived task (an AI or follower loop) is recorded for its first
+  -- cfg.slices slices only: its later reads and writes are a blind spot
+  local a = f.a
+  a.nslices = (a.nslices or 0) + 1
+  if a.nslices >= (T.cfg.slices or 100) then
+    a.skip, a.partial.long = true, true
+    T.stats.long = (T.stats.long or 0) + 1
+  end
   local ms = (os.clock() - f.t0) * 1000
   local st = T.stats
   st.slices, st.ms = st.slices + 1, st.ms + ms
@@ -994,6 +1002,7 @@ function ST.console(console, words, handlers)
       elseif k == "include" then fresh.cfg.include = v
       elseif k == "exclude" then fresh.cfg.exclude = v
       elseif k == "run" then fresh.run = v
+      elseif k == "slices" and tonumber(v) then fresh.cfg.slices = tonumber(v)
       elseif k == "tasks" and (v == "on" or v == "off") then fresh.cfg.tasks = v == "on"
       else return "ERR usage: serialtrace on [run=<label>] [cap=<n>] [include=<pattern>] [exclude=<pattern>]" .. tail end
     end
