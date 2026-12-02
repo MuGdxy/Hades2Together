@@ -1112,7 +1112,7 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 
 ### 14.7 实机读回（trio，`tools/trio/live-down.ps1`）
 
-`.\tools\h2t.ps1 trio run --owner down --expect 25m --wait 1800 --cmd "& .\tools\trio\live-down.ps1 -Out <dir> -Publish"`。致死只用 CLI（`trio hp <席> 1` + `trio hurt <席> 5`，房间已 `env clear`）；进有敌人的房间时 `god all on`（规则 1）。最终 run4（22046b5，68 项全过，视频 key `down/stock`、`down/revive`、`down/offline`、`down/wipe`）：
+`.\tools\h2t.ps1 trio run --owner down --expect 25m --wait 1800 --cmd "& .\tools\trio\live-down.ps1 -Out <dir> -Publish"`。致死只用 CLI（`trio hp <席> 1` + `trio hurt <席> 5`，房间已 `env clear`）；进有敌人的房间时 `god all on`（规则 1）。最终 run6（f50064b，合入 h2t-development 后，83 项全过，视频 key `down/stock`、`down/revive`、`down/offline`、`down/offline-hold`、`down/wipe`）：
 
 | 阶段 | 前态 | 动作 | 后态读回（权威 + 两访客） |
 | --- | --- | --- | --- |
@@ -1120,10 +1120,11 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 | revive | 席 1 倒地 | `enter F_Combat02`（原版 `LeaveRoom`） | 席 1 `hp=1/30`、祝福保留，`revived=1 lastRevived=1`，代表席回 1 |
 | revive（访客席） | F_Combat02 清场，席 2 1 HP | `hurt 2 5` | 席 2 倒地，单位 id 不变（不销毁，A-Q7），`inert=2:down`，代表席 1，访客 1 的席 2 木偶 `cause=down`；`enter F_Combat03` 后席 2 `hp=1/30`、输入 `ready` |
 | offline | F_Combat02，席 1 领奖出口已开，两席满血 | `net 2 leave` | `seats=1:standing,2:offline inert=2:offline`，不倒地；单位原地、HP 不变；`hurt 2 5` 不掉血；席 1 单独 `exit 1 start` → `result=go`；F_Combat03 里席 2 的单位仍惰性、HP 不变、`revived` 不增；`net 2 rejoin` 后 `inert=none`、`2:standing`、输入 `ready` |
+| offline-hold（D084） | F_Combat02 清场，席 1 倒地（CLI），席 2 满血 | `crash 2 freeze`（心跳超时 → offline） | `seats=1:down,2:offline inert=1:down,2:offline killHero=0`、`handlingDeath=false hub=none`：本夜保持；`crash 2 resume` 后 `2:standing`、席 2 不再惰性、输入 `ready`、移动 dx>0，席 1 仍倒地、`killHero` 不变 |
 | wipe | F_Combat02 清场，席 1 倒地，席 2 1 HP | `hurt 2 5` | `ended=2:all-down killHero=1 killHeroAs=2`（原版 `KillHero` 只跑一次，以最后倒下的席 2 为 `CurrentRun.Hero`；视频里死亡演出在席 2 的单位上）；权威回 `Hub_Main`；两访客仍 `joined`、`viewGuard` 增量 0 |
 
 每阶段两访客：木偶数 > 0、`viewGuard errors` 增量 0、本席误差在阈值内。结束：`leak=0 foreignWrite=0 caught=0 error=0 openAtRefresh=0 detectMismatch=0`；两访客隔离计数 0；真实存档目录 `isolation.py compare` exit 0。
 
 边界（hub 任务）：一夜结束后访客停在战斗房（木偶模式不跟随 Hub 图，`PatchLogic.lua:738`，hub 任务改为本地模式），权威 Hub 里说回营台词的是原版单位那一席。trio run 结束时健康检查因此重启实例（`guest1 not at seat 1`）。
 
-过程中的失败（视频已发布）：run1 木偶播受击动作（英雄无死亡动作 → 改为隐藏）、全灭后访客不进 Hub（边界）、之后 `reset safe` 超时；run2 脚本换房时 god 关、两席 1 HP 被敌人打死（违反规则 1，改为 god on 过房），一次 OBS 207 未就绪（重试）；run3 `foreignWrite=2`（见 §14.1 一夜结束）与脚本把累计计数当 0。
+过程中的失败（视频已发布）：run1 木偶播受击动作（英雄无死亡动作 → 改为隐藏）、全灭后访客不进 Hub（边界）、之后 `reset safe` 超时；run2 脚本换房时 god 关、两席 1 HP 被敌人打死（违反规则 1，改为 god on 过房），一次 OBS 207 未就绪（重试）；run3 `foreignWrite=2`（见 §14.1 一夜结束）与脚本把累计计数当 0；run4 按 D080 全过（68 项），D084 后 run5 的 offline-hold 全过、wipe 前置因脚本竞态（同图 `enter` 后席 2 单位未绑定就写 HP）失败，脚本改为轮询绑定。
