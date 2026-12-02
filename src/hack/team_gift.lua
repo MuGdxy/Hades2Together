@@ -175,14 +175,15 @@ function Game:TeamGiftCommand(words)
   local req = words[#words] and words[#words]:match("^req=([%w_%-]+)$")
   local n = req and #words - 1 or #words
   local tail = req and (" req=" .. req) or ""
-  if words[2] == "status" and n == 2 then return "OK gift status\n  " .. self:GiftLine() .. tail end
+  -- the request token ends the header line (the trio control channel matches it there)
+  if words[2] == "status" and n == 2 then return "OK gift status" .. tail .. "\n  " .. self:GiftLine() end
   local seat, npc, resource, amount = tonumber(words[2] or ""), words[3], words[4], tonumber(words[5] or "1")
   if not seat or not npc or not resource or (n ~= 4 and n ~= 5) or not resource:match("^[%w_]+$") or not amount then
     return "ERR usage: gift <seat> <npc> <resource> [amount] | gift status" .. tail
   end
   local result, why = self:TeamGift(seat, npc, resource, amount)
   if not result then return "ERR gift seat=" .. seat .. " " .. tostring(why) .. tail end
-  return ("OK gift seat=%d state=%s\n  %s%s"):format(seat, result.result, self:GiftLine(), tail)
+  return ("OK gift seat=%d state=%s%s\n  %s"):format(seat, result.result, tail, self:GiftLine())
 end
 
 return Part

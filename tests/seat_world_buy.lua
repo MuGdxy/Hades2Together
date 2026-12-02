@@ -257,5 +257,19 @@ check("retail's screen purchase on the authority starts the world purchase (one 
   print("     " .. game:WorldBuyLine())
 end)
 
+check("console replies end their header line with the request token (trio control channel)", function()
+  local Gift = env.import("hack/team_gift.lua")
+  local function header(reply) return (reply:match("^[^\n]*")) end
+  for _, line in ipairs({ "buy status req=abc123", "buy cancel 1 req=abc123", "buy start 1 NoSuchItem req=abc123" }) do
+    local words = {}
+    for w in line:gmatch("%S+") do words[#words + 1] = w end
+    local h = header(game:WorldBuyCommand(words))
+    assert(h:match("^OK .* req=abc123$") or h:match("^ERR .* req=abc123$"), line .. " -> " .. h)
+  end
+  local h = header(Gift.methods.TeamGiftCommand(setmetatable({ giftCount = {} }, { __index = Gift.methods }),
+    { "gift", "status", "req=abc123" }))
+  assert(h == "OK gift status req=abc123", h)
+end)
+
 print(("seat_world_buy: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

@@ -273,14 +273,15 @@ function Game:WorldBuyCommand(words)
   local n = req and #words - 1 or #words
   local tail = req and (" req=" .. req) or ""
   local op, seat, item = words[2], tonumber(words[3] or ""), words[4]
-  if op == "status" and n == 2 then return "OK buy status\n  " .. self:WorldBuyLine() .. tail end
+  -- the request token ends the header line (the trio control channel matches it there)
+  if op == "status" and n == 2 then return "OK buy status" .. tail .. "\n  " .. self:WorldBuyLine() end
   local usage = "ERR usage: buy start <seat> <WorldUpgrade> | buy confirm <seat> | buy cancel <seat> | buy status" .. tail
   if not seat or (op == "start" and (n ~= 4 or not tostring(item):match("^[%w_]+$"))) or (op ~= "start" and n ~= 3) then
     return usage
   end
   local result, why = self:WorldBuy(op, seat, item)
   if not result then return "ERR buy " .. op .. " seat=" .. seat .. " " .. tostring(why) .. tail end
-  return ("OK buy %s seat=%d state=%s\n  %s%s"):format(op, seat, result.result or "pending", self:WorldBuyLine(), tail)
+  return ("OK buy %s seat=%d state=%s%s\n  %s"):format(op, seat, result.result or "pending", tail, self:WorldBuyLine())
 end
 
 -- ---- team view (D061-7) --------------------------------------------------
