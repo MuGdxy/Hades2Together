@@ -531,7 +531,7 @@ Section 'h7' {
     $null = WaitCheck 1 { param($c) $c.checks -ge 2 } 60
     $null = WaitCheck 2 { param($c) $c.checks -ge 2 } 60
     $list = Trio @('npc', 'list')
-    $row = @("$($list | Out-String)" -split "`r?`n" | Where-Object { $_ -cmatch 'npc name=NPC_Hecate_01 ' })[0]
+    $row = @($list.rows | Where-Object { "$_" -cmatch 'npc name=NPC_Hecate_01 ' })[0]
     $lines = Field $row 'next'
     Note "Hecate on the authority: $row"
     if (!$lines -or $lines -ceq 'nil' -or $lines -ceq 'none') { throw "H7 pre-state: Hecate has no next lines on the authority ($row)" }
