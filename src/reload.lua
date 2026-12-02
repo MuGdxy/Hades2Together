@@ -242,6 +242,16 @@ local function startPlayers()
         if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
         return playerClient.client:hubClaim(kind, target, arg, multi)
       end
+      -- H7: main story lines chosen in the local Crossroads become a sync request.
+      gateState.hubTalk = function(npc, lines)
+        if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
+        return playerClient.client:hubTalk(npc, lines)
+      end
+      -- Test marks (trio hub mainline): a line treated as main story or not on this window.
+      gateState.isMainlineTest = function(name)
+        local hub = playerClient.view and playerClient.view.hub
+        return hub and hub.mainlineTest and hub.mainlineTest[name]
+      end
       -- H6: a departure door used in the local Crossroads becomes a departure request.
       gateState.hubDepart = function(kind, door, map, x, y, reach)
         if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end

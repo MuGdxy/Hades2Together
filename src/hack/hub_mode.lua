@@ -282,6 +282,7 @@ function Game:HubStreamStep(seat, conn, now, dt)
   if st.depart and st.depart.state == "gathering" then self:HubDepartStep(now) end
   if departing then self:HubDepartStepExecute(now) end
   if self.hubClaims and self.hubClaims.queue[1] then self:HubClaimStep(now) end
+  if self.hubTalk and self.hubTalk.current then self:HubTalkStep(now) end
   local load = g.SessionState and g.SessionState.MapLoads
   local commit = st.commits[seat]
   -- (Not while the departure runs: the authority's own way to the door is not the guests' map.)
@@ -430,6 +431,15 @@ local function mergeTry(self, rec, now)
     else
       rec.dropped[s] = true
     end
+  end
+  if rec.kind == "talk" then
+    -- Every seat holds and its increments are up: the dialogue runs; the
+    -- holds end when it is over (hack/hub_talk.lua HubTalkFinish).
+    if rec.state ~= "running" then
+      rec.state = "running"
+      self:HubTalkExecute(rec, now)
+    end
+    return true
   end
   if rec.kind == "depart" then
     -- Every seat's increments are on the authority: the departure runs; the

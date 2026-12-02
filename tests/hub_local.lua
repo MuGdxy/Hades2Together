@@ -783,6 +783,70 @@ test("rejoin: the uplink waits for the new connection's commit; a resume install
   eq(sent[1].t, "seatDelta"); eq(sent[1].ops[1].path[3], "OfflineLine")
 end)
 
+-- ---- main story dialogue as a sync point in local mode (H7) -----------------------------------
+test("talk sync: in local mode a main story PlayTextLines becomes a request; other lines play locally", function()
+  local played, asked = {}, {}
+  local gg = { PlayTextLines = function(source, lines) played[#played + 1] = lines.Name end }
+  local gs = Gate.new()
+  Gate.install(gs, gg, "test")
+  gs.hubTalk = function(npc, lines) asked[#asked + 1] = npc .. ":" .. lines; return true end
+  local marks = { TestMain = true }
+  gs.isMainlineTest = function(name) return marks[name] end
+  Gate.setMode(gs, gg, "local")
+  gg.PlayTextLines({ Name = "NPC_Hecate_01", ObjectId = 77 }, { Name = "TestMain" })
+  eq(table.concat(asked, ","), "NPC_Hecate_01:TestMain", "a sync request"); eq(#played, 0, "not played locally")
+  gg.PlayTextLines({ Name = "NPC_Hecate_01", ObjectId = 77 }, { Name = "TestPrivate" })
+  eq(table.concat(played, ","), "TestPrivate", "a private line plays in this Crossroads"); eq(#asked, 1)
+  assert(Messages.validHubTalk(Messages.hubTalk("NPC_Hecate_01", "TestMain")))
+end)
+
+test("talk sync: gather by positions -> every seat holds and flushes -> dialog's UseNpc (gathered) -> at its end world+personal to all, holds end", function()
+  local Talk = env.import("hack/hub_talk.lua").methods
+  local g, game = authority()
+  env.rom.game = g
+  local mt = getmetatable(game)
+  setmetatable(game, { __index = function(t, k) return Talk[k] or mt.__index(t, k) end })
+  g.hubRoom = g.HubRoomData.Hub_Main
+  g.ActiveEnemies = { [500] = { Name = "NPC_Hecate_01", ObjectId = 500 } }
+  g.GetLocation = function() return { X = 100, Y = 200 } end
+  game.OnlineSeats = function(self) return Session.onlineSeats(self.session) end
+  game.TalkMainlineDialogue = function(_, name) return name == "TestMain" end
+  local used
+  game.UseNpc = function(self, seat, npc)
+    used = { seat = seat, npc = npc.Name, gathered = self.talkGathered and self.talkGathered.seat }
+    self.talk = { shared = { current = { by = seat } } }
+    return "started"
+  end
+  local commits = {}
+  game.MirrorCommit = function(_, seat, info) commits[#commits + 1] = seat .. ":" .. info.kind .. ":" .. info.part; return 40 + #commits end
+  game:HubPosition(1, Messages.hubPos("Hub_Main", 110, 200, 0), 1)
+  game:HubPosition(2, Messages.hubPos("Hub_PreRun", 0, 0, 0), 1)
+  eq(game:HubTalk(1, Messages.hubTalk("NPC_Hecate_01", "TestMain"), 1), "opened")
+  assert(game:HubTalkLines()[1]:match("state=gathering ok=1 missing=2:map "), game:HubTalkLines()[1])
+  local _, why = game:HubTalk(1, Messages.hubTalk("NPC_Hecate_01", "TestPrivate"), 1)
+  eq(why ~= nil, true, "a private line is not a sync point")
+  game:HubPosition(2, Messages.hubPos("Hub_Main", 150, 210, 0), 2)
+  game:HubTalkStep(2)
+  assert(game:HubTalkLines()[1]:match("state=flush "), game:HubTalkLines()[1])
+  local reqs = {}
+  for seat = 1, 2 do for _, msg in ipairs(game:TakeSeatMessages(seat) or {}) do if msg.t == "hubMergeReq" then reqs[seat] = msg.id end end end
+  assert(reqs[1] and reqs[2], "both seats hold and flush")
+  game:HubMergeReady(1, Messages.hubMergeReady(reqs[1], 0), 3)
+  eq(used, nil, "waits for every online seat")
+  game:HubMergeReady(2, Messages.hubMergeReady(reqs[2], 0), 3)
+  eq(used and used.seat, 1, "dialog's UseNpc in the initiator's context"); eq(used.npc, "NPC_Hecate_01")
+  eq(used.gathered, 1, "its main story gathering is this one")
+  game:HubTalkStep(4)
+  eq(#commits, 0, "nothing committed while the dialogue plays")
+  game.talk.shared.current = nil -- the dialogue ended
+  game:HubTalkStep(5)
+  eq(table.concat(commits, ","), "1:reinstall:all,2:reinstall:all", "world and each seat's records to every seat")
+  local done = {}
+  for seat = 1, 2 do for _, msg in ipairs(game:TakeSeatMessages(seat) or {}) do if msg.t == "hubMergeDone" then done[seat] = msg.v end end end
+  eq(done[1], 41); eq(done[2], 42, "each seat's hold ends with its commit")
+  assert(game:HubTalkLines()[1]:match("^hubTalk served=1 .* state=done "), game:HubTalkLines()[1])
+end)
+
 -- ---- presence relay (H3, D073 display data) ---------------------------------------------
 test("presence: the authority relays the other seats' newest positions, only when changed", function()
   local g, game = authority()

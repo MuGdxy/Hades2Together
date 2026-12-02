@@ -248,7 +248,7 @@ test("rules modules do not touch the game", function()
     -- The Crossroads local mode (D068): the hub state of the run, sent and installed.
     ["hack/hub_mode.lua"] = true, ["client/hub_local.lua"] = true,
     -- The seat uplink's receiver writes the seat's partition and reduces world increments (H4, H3.5).
-    ["hack/seat_uplink.lua"] = true, ["gameplay/world_merge.lua"] = true, ["hack/hub_claim.lua"] = true,
+    ["hack/seat_uplink.lua"] = true, ["gameplay/world_merge.lua"] = true, ["hack/hub_claim.lua"] = true, ["hack/hub_talk.lua"] = true,
     -- perseat's partition table names the GameState/CurrentRun keys it classifies.
     ["gameplay/seat_state.lua"] = true, ["hack/seat_personal.lua"] = true,
     ["def.lua"] = true,

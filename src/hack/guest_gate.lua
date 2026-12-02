@@ -173,6 +173,30 @@ Gate.INTERACT = {
 -- the runtime-only SetConfigOption filter, and the sync points (D068: they
 -- run on the authority; the departure doors become a sync request in H6).
 Gate.SYNC_ENTRIES = { "UseEscapeDoor", "UseDreamRunDoor" }
+-- Main story lines (D066) are the team's: in local mode the seat's retail
+-- choice of them becomes a sync request (hub H7, §4) instead of a local play.
+local Mainline = import("gameplay/mainline_choices.lua")
+function Gate.localMainline(state, textLines)
+  local name = type(textLines) == "table" and textLines.Name or nil
+  if type(name) ~= "string" then return false end
+  if type(state.isMainlineTest) == "function" then
+    local marked = state.isMainlineTest(name)
+    if marked ~= nil then return marked end
+  end
+  return Mainline.dialogues[name] == true or Mainline.gifts[name] ~= nil
+end
+
+function Gate.talkSync(state, g, source, textLines)
+  state.talkSync = state.talkSync or { sent = 0, failed = 0 }
+  local c = state.talkSync
+  local send = state.hubTalk
+  local npc = type(source) == "table" and source.Name or nil
+  if type(send) ~= "function" or type(npc) ~= "string" then c.failed, c.last = c.failed + 1, "no client or npc"; return nil end
+  local ok, why = send(npc, textLines.Name)
+  if ok then c.sent, c.last = c.sent + 1, npc .. ":" .. textLines.Name else c.failed, c.last = c.failed + 1, tostring(why) end
+  return nil
+end
+
 -- World write requests (hub H5, §1.3 (a)): retail's data part runs on the
 -- authority; in local mode the use becomes a claim (route below).
 Gate.LOCAL_CLAIMS = { "UseGardenPlot", "GardenPlantSeed" }
@@ -686,6 +710,13 @@ local function hookFor(state, g, name)
       local args = ...
       if type(args) == "table" and (name == "SpawnObstacle" or name == "SpawnUnit") then args.H2TView = nil end
       return nextFn(...)
+    end
+    if state.mode == "local" and name == "PlayTextLines" then
+      local source, textLines = ...
+      if Gate.localMainline(state, textLines) then
+        count(state, "PlayTextLines")
+        return Gate.talkSync(state, g, source, textLines)
+      end
     end
     if state.mode == "local" and not Gate.localKept(name) and name ~= "SetConfigOption" then
       local args = ...

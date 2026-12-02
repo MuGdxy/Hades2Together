@@ -398,6 +398,40 @@ do
       local ok, why = pcall(g.GardenPlantSeed, { Args = { PlantTarget = plot } }, { ResourceData = data }, {})
       return reply((ok and "ok" or ("err " .. tostring(why))) .. " plant=" .. plantId .. " seed=" .. seed)
     end
+    -- <id> near <UnitName>: this guest's local hero next to that unit (an NPC of this Crossroads).
+    -- <id> talk <NpcName> <TextLines>: that NPC's line set played here as retail's UseNPC
+    -- would (PlayTextLines(npc, lines)); the guest gate decides what a local play becomes (H7).
+    local nearName = line:match("^%d+ near ([%w_]+)$")
+    local talkNpc, talkLines = line:match("^%d+ talk ([%w_]+) ([%w_]+)$")
+    if nearName or talkNpc then
+      local unit
+      for _, u in pairs(g.ActiveEnemies or {}) do
+        if type(u) == "table" and u.Name == (nearName or talkNpc) and u.ObjectId then unit = u end
+      end
+      if not unit then return reply("err no unit " .. tostring(nearName or talkNpc)) end
+      if nearName then
+        local hero = g.CurrentRun and g.CurrentRun.Hero
+        if not hero or not hero.ObjectId then return reply("err no local hero") end
+        local ok, why = pcall(g.Teleport, { Id = hero.ObjectId, DestinationId = unit.ObjectId })
+        return reply((ok and "ok" or ("err " .. tostring(why))) .. " near=" .. unit.ObjectId)
+      end
+      local sets = unit.InteractTextLineSets
+      local lines = type(sets) == "table" and sets[talkLines]
+      if type(lines) ~= "table" then return reply("err " .. talkNpc .. " has no InteractTextLineSets." .. talkLines) end
+      local ok, why = pcall(g.thread, g.PlayTextLines, unit, lines)
+      return reply((ok and "ok" or ("err " .. tostring(why))) .. " talk=" .. talkNpc .. ":" .. talkLines)
+    end
+    -- <id> mainline <TextLines> on|off|clear: this window treats the lines as main story
+    -- or not (the test mark the authority's `trio talk mainline` sets there, H7).
+    local mlName, mlOp = line:match("^%d+ mainline ([%w_]+) (%a+)$")
+    if mlName then
+      self.view.hub = self.view.hub or {}
+      self.view.hub.mainlineTest = self.view.hub.mainlineTest or {}
+      if mlOp == "on" then self.view.hub.mainlineTest[mlName] = true
+      elseif mlOp == "off" then self.view.hub.mainlineTest[mlName] = false
+      else self.view.hub.mainlineTest[mlName] = nil end
+      return reply("ok mainline " .. mlName .. " " .. mlOp)
+    end
     -- <id> switch <map>: the local retail hub door to that map (DeathAreaSwitchRoom), as a Use press would run it.
     local map = line:match("^%d+ switch ([%w_]+)$")
     if map then

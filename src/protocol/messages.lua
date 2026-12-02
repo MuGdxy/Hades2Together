@@ -650,6 +650,15 @@ function Messages.validHubClaimResult(msg)
     and type(msg.ok) == "boolean" and (msg.why == nil or Messages.validRawText(msg.why)) and (msg.v == nil or isId(msg.v))
 end
 
+-- A main story dialogue in the local Crossroads (hub H7, D066; §4): the seat's
+-- local retail chose main story lines at an NPC; they play as the team's
+-- shared dialogue (authority data, every window presents).
+function Messages.hubTalk(npc, lines) return { t = "hubTalk", npc = npc, lines = lines } end
+function Messages.validHubTalk(msg)
+  return type(msg) == "table" and msg.t == "hubTalk" and onlyKeys(msg, set("t", "npc", "lines"))
+    and Messages.validResourceName(msg.npc) and Messages.validResourceName(msg.lines)
+end
+
 function Messages.validHubReceipt(msg)
   return type(msg) == "table" and (msg.t == "hubAck" or msg.t == "hubNack") and onlyKeys(msg, set("t", "v")) and isId(msg.v)
 

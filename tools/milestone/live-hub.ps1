@@ -522,6 +522,69 @@ Section 'h8' {
     Row 'H8b 重连' 'H8a 的后态（席2 离线）' "trio net 2 rejoin（$($r | ConvertTo-Json -Compress -Depth 3)）" ("访客2 $(LocalText $a2)；检验 $($more.serverLine)；上行 $up2；互相可见 $(Field $pb1 'drawn')/$(Field $pb2 'drawn')") (@($ok) -notcontains $false)
 }
 
+# ---- H7: a main story dialogue as a sync point in local mode (docs/research/hub-local.md §4) ----
+function TalkSyncLine() { return StatusLine 'server' 'status.txt' 'hubTalk ' }
+Section 'h7' {
+    Note "## H7 pre-state: both guests local in Hub_Main; Hecate's next lines (retail's choice on the authority) marked main story everywhere"
+    $null = Trio @('reset', 'new', 'Hub_Main', '--preset', 'P1-pre', '--night', 'F_Combat05')
+    $null = Trio @('wait', 'guests=Hub_Main', '--timeout', '60')
+    $null = WaitCheck 1 { param($c) $c.checks -ge 2 } 60
+    $null = WaitCheck 2 { param($c) $c.checks -ge 2 } 60
+    $list = Trio @('npc', 'list')
+    $row = @("$($list | Out-String)" -split "`r?`n" | Where-Object { $_ -cmatch 'npc name=NPC_Hecate_01 ' })[0]
+    $lines = Field $row 'next'
+    Note "Hecate on the authority: $row"
+    if (!$lines -or $lines -ceq 'nil' -or $lines -ceq 'none') { throw "H7 pre-state: Hecate has no next lines on the authority ($row)" }
+    $null = Trio @('talk', 'mainline', $lines, 'on')
+    $null = Trio @('hub', 'mainline', '1', $lines, 'on')
+    $null = Trio @('hub', 'mainline', '2', $lines, 'on')
+
+    Note "## H7a seat 1 plays Hecate's main story lines in its Crossroads while seat 2 is on another map: a gathering, nothing played"
+    $null = Trio @('hub', 'switch', '2', 'Hub_PreRun')
+    $null = Trio @('hub', 'near', '1', 'NPC_Hecate_01')
+    $t1 = Trio @('hub', 'talk', '1', 'NPC_Hecate_01', $lines)
+    $until = [DateTime]::UtcNow.AddSeconds(20)
+    do { $tl = TalkSyncLine; if ($tl -cmatch 'state=gathering' -and $tl -cmatch 'missing=2:') { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    $v1 = GuestLine 1 'talkView '
+    $ok = @((Check ($tl -cmatch "lines=$lines " -and $tl -cmatch 'initiator=1 ' -and $tl -cmatch 'state=gathering' -and $tl -cmatch 'missing=2:map') "H7a gathering at Hecate, seat 2 on another map ($tl)"),
+        (Check ((Field $v1 'shown') -ceq 'false') "H7a nothing shown yet on guest 1 ($v1)"))
+    Row 'H7a 主线对话：集合' "两访客本地；席1 在 Hub_Main 的赫卡忒旁，席2 在 Hub_PreRun；$lines 标为主线（权威与两访客）" "席1 本地播放赫卡忒的 $lines（trio hub talk 1：原版 PlayTextLines 被本地门禁转为同步请求）（$($t1.reply)）" ("权威 $tl；访客1 $v1") (@($ok) -notcontains $false)
+
+    Note "## H7b seat 2 comes to Hecate: gathered -> holds and flush -> the authority runs the shared dialogue -> both guests present it in their own Crossroads"
+    $null = Trio @('hub', 'switch', '2', 'Hub_Main')
+    $null = Trio @('hub', 'near', '2', 'NPC_Hecate_01')
+    $until = [DateTime]::UtcNow.AddSeconds(30)
+    do { $tl = TalkSyncLine; $s1 = GuestLine 1 'talkView '; $s2 = GuestLine 2 'talkView '
+        if ($tl -cmatch 'state=playing' -and (Field $s1 'shown') -ceq 'true' -and (Field $s2 'shown') -ceq 'true') { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    $m1, $m2 = (GuestLine 1 'hubMerge '), (GuestLine 2 'hubMerge ')
+    $ok = @((Check ($tl -cmatch 'state=playing' -and $tl -cmatch 'missing=none') "H7b the shared dialogue plays on the authority ($tl)"),
+        (Check ((Field $s1 'shown') -ceq 'true' -and (Field $s2 'shown') -ceq 'true') "H7b both guests present it in their own Crossroads ($s1; $s2)"),
+        (Check ((Field $m1 'open') -cmatch ':ready' -and (Field $m2 'open') -cmatch ':ready') "H7b both guests hold their input ($m1; $m2)"))
+    Row 'H7b 主线对话：执行与呈现' 'H7a 的后态（集合中）' '席2 本地回 Hub_Main 并到赫卡忒旁（trio hub switch 2 Hub_Main；trio hub near 2 NPC_Hecate_01）' ("权威 $tl；访客 $s1 / $s2；保持 $m1 / $m2") (@($ok) -notcontains $false)
+
+    Note "## H7c the initiator advances to the end: records to every seat, holds end, both local again"
+    $adv = 0
+    $until = [DateTime]::UtcNow.AddSeconds(60)
+    do {
+        $tl = TalkSyncLine
+        if ($tl -cmatch 'state=(done|failed)') { break }
+        $null = Trio @('talk', '1', 'advance') -Soft
+        $adv++
+        Start-Sleep -Milliseconds 400
+    } while ([DateTime]::UtcNow -lt $until)
+    $until = [DateTime]::UtcNow.AddSeconds(30)
+    do { $m1, $m2 = (GuestLine 1 'hubMerge '), (GuestLine 2 'hubMerge '); if ((Field $m1 'open') -ceq 'none' -and (Field $m2 'open') -ceq 'none') { break }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $until)
+    $r1 = (Trio @('hub', 'get', '1', "TextLinesRecord.$lines")).reply
+    $r2 = (Trio @('hub', 'get', '2', "TextLinesRecord.$lines")).reply
+    $ev = StatusLine 'server' 'status.txt' 'talkMainline '
+    $l1, $l2 = (GuestLocal 'guest1'), (GuestLocal 'guest2')
+    $ok = @((Check ($tl -cmatch 'state=done') "H7c the dialogue ended ($tl; $adv advances)"),
+        (Check ((Field $m1 'open') -ceq 'none' -and (Field $m2 'open') -ceq 'none') "H7c both holds ended ($m1; $m2)"),
+        (Check ("$r1" -cmatch 'value=true' -and "$r2" -cmatch 'value=true') "H7c both guests hold the dialogue's record ($r1; $r2)"),
+        (Check ($l1.mode -ceq 'local' -and $l2.mode -ceq 'local') "H7c both guests still in local mode (G1 $($l1.mode), G2 $($l2.mode))"))
+    Row 'H7c 主线对话：结束' 'H7b 的后态（对话中）' "发起者推进到结束（trio talk 1 advance × $adv）" ("权威 $tl；$ev；访客记录 $r1 / $r2；保持 $m1 / $m2；两访客仍是本地模式") (@($ok) -notcontains $false)
+}
+
 # ---- H3: presence relay (docs/research/hub-local.md §3, §6 H3; D073 display data) ----
 Section 'h3' {
     Note "## H3 pre-state: both guests local in Hub_Main"

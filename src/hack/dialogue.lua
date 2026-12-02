@@ -356,6 +356,14 @@ end
 function Game:TalkGather(seat, source, textLines)
   local g = rom.game
   local t = self:TalkState()
+  -- In the local Crossroads the team was gathered by positions from the
+  -- presence relay (hub H7, hack/hub_talk.lua): this dialogue plays now.
+  local pre = self.talkGathered
+  if pre and pre.seat == seat and pre.npc == source then
+    self.talkGathered = nil
+    t.counts.gatheredByHub = (t.counts.gatheredByHub or 0) + 1
+    return true
+  end
   local gt, why = Dialogue.gatherStart(t, seat, name(source.Name) or "NPC", source.ObjectId,
     name(textLines.Name) or "Unnamed", clock(self), tick(self))
   if not gt then

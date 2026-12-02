@@ -75,6 +75,17 @@ function Guest.frame(state, ctx)
   if hubOk and localMode then
     -- The authority room's events are not played while local.
     play.view.events = {}
+    -- A shared dialogue (a main story sync point, hub H7, §4): this window
+    -- presents it in its own Crossroads from the newest snap2 (D078).
+    local newest = play.view.snaps[#play.view.snaps]
+    if newest and newest.room and m.DialogueView then
+      play.view.talkView = play.view.talkView or m.DialogueView.new()
+      local names = m.View.names and m.View.names(newest) or nil
+      local okTalk, talkErr = pcall(m.DialogueView.update, play.view.talkView, g, newest.room.dlg, play.seat, now, play.view.newestAt,
+        names, play.view.talk)
+      if okTalk then pcall(m.DialogueView.updateGather, play.view.talkView, g, newest.room.gat, play.seat, names) end
+      warn(ctx, state, "talkLocalError", "shared dialogue in local mode", okTalk, talkErr)
+    end
     if ctx.config.diagnostics == true and now >= state.nextStatus then
       state.nextStatus = now + Guest.STATUS_PERIOD
       Guest.publish(state, ctx)
