@@ -331,8 +331,13 @@ Section 'h35' {
     do { $pos = ServerLine 'hubPositions'; if ($pos -cmatch '(\A| )1:Hub_PreRun:') { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
     $w0 = NumOrZero ((Trio @('state', 'get', 'GameState.Resources.MixerShadow')).values.'GameState.Resources.MixerShadow')
     $m1, $m2 = (Field (GuestLine 1 'hubMerge ') 'merges'), (Field (GuestLine 2 'hubMerge ') 'merges')
-    $r1 = Trio @('hub', 'corrupt', '1', 'Resources.MixerShadow', "$($w0 + 2)")
-    $r2 = Trio @('hub', 'corrupt', '2', 'Resources.MixerShadow', "$($w0 + 3)")
+    # Each guest adds to the value it holds now: seat 1's +2 can already have been reduced and
+    # streamed to guest 2 before guest 2 writes (serialcheck hub run 3: guest 2 held 2, an
+    # absolute write of 3 was an increment of +1, total 3).
+    $l1 = NumOrZero ((Trio @('hub', 'get', '1', 'Resources.MixerShadow')).reply -replace '.*value=', '')
+    $r1 = Trio @('hub', 'corrupt', '1', 'Resources.MixerShadow', "$($l1 + 2)")
+    $l2 = NumOrZero ((Trio @('hub', 'get', '2', 'Resources.MixerShadow')).reply -replace '.*value=', '')
+    $r2 = Trio @('hub', 'corrupt', '2', 'Resources.MixerShadow', "$($l2 + 3)")
     $before = @((ProfileFile 'server' 'status.txt') -split "`r?`n" | Where-Object { $_.StartsWith('hubMerge ', [StringComparison]::Ordinal) }).Count
     TraceStart 'h35'
 
