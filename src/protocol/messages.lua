@@ -592,6 +592,25 @@ function Messages.validHubPeers(msg)
     end)
 end
 
+-- The merge sync point (D072, hub H3.5): a seat enters a map another seat is
+-- on. Authority -> guest: hubMergeReq (send your increments up, hold input);
+-- guest -> authority: hubMergeReady (my uplink is at version v); authority ->
+-- guest: hubMergeDone (the reduced world is commit v; then release input).
+function Messages.hubMergeReq(id, map) return { t = "hubMergeReq", id = id, map = map } end
+function Messages.validHubMergeReq(msg)
+  return type(msg) == "table" and msg.t == "hubMergeReq" and onlyKeys(msg, set("t", "id", "map")) and isId(msg.id)
+    and Messages.validResourceName(msg.map)
+end
+function Messages.hubMergeReady(id, v) return { t = "hubMergeReady", id = id, v = v } end
+function Messages.validHubMergeReady(msg)
+  return type(msg) == "table" and msg.t == "hubMergeReady" and onlyKeys(msg, set("t", "id", "v")) and isId(msg.id)
+    and integer(msg.v, 0, 9007199254740991)
+end
+function Messages.hubMergeDone(id, v) return { t = "hubMergeDone", id = id, v = v } end
+function Messages.validHubMergeDone(msg)
+  return type(msg) == "table" and msg.t == "hubMergeDone" and onlyKeys(msg, set("t", "id", "v")) and isId(msg.id) and isId(msg.v)
+end
+
 function Messages.validHubReceipt(msg)
   return type(msg) == "table" and (msg.t == "hubAck" or msg.t == "hubNack") and onlyKeys(msg, set("t", "v")) and isId(msg.v)
 
@@ -669,9 +688,16 @@ end
 
 -- The path's shape only: which root and key belong to the seat is the
 -- authority's partition check (gameplay/seat_state.lua classify).
+-- Ops: set / del (the seat's personal partition), and the merge operators of
+-- a commutative world key (D070 class 2, hub H3.5): add (sum: the seat's
+-- increment), max, union / once (set when absent). Which key may take which
+-- operator is the authority's check (classify).
+local SEAT_OPS = set("set", "del", "add", "max", "union", "once")
+Messages.SEAT_MERGE_OPS = set("add", "max", "union", "once")
 local function validSeatOp(op)
   if type(op) ~= "table" or not onlyKeys(op, set("op", "path", "value")) then return false end
-  if op.op ~= "set" and op.op ~= "del" then return false end
+  if not SEAT_OPS[op.op] then return false end
+  if (op.op == "add" or op.op == "max") and not finiteNumber(op.value) then return false end
   local path = op.path
   if type(path) ~= "table" or #path < 2 or #path > 3 or not Messages.validResourceName(path[1]) then return false end
   for i = 2, #path do

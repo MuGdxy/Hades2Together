@@ -622,7 +622,7 @@ test("D075 local: seat 2's private dialogue is handed to its guest; the authorit
   eq(in2.snap.hud[2].blk, nil, "unblocked")
   local row
   for _, l in ipairs(game:SeatUplinkLines()) do if l:find("^seatUplink seat=2") then row = l end end
-  eq(row:find("seatUplink seat=2 v=1 commits=1 applied=2 rejected=0 resends=0", 1, true) ~= nil, true, row)
+  eq(row:find("seatUplink seat=2 v=1 commits=1 applied=2 merged=0 rejected=0 resends=0", 1, true) ~= nil, true, row)
   restore()
 end)
 

@@ -41,6 +41,7 @@ local Puppet = import("hack/puppet.lua")
 -- in memory without a map load.
 
 local SeatUplink = import("client/seat_uplink.lua")
+local WorldMerge = import("gameplay/world_merge.lua")
 
 local HubLocal = {}
 HubLocal.CHECK_TICKS = 100
@@ -104,16 +105,24 @@ local function uplinkStep(st, up, g)
   end
   if not SeatUplink.idle(up) then return false end
   if st.uplinkSent then
-    -- The upload was acknowledged: its partition is the authority's.
+    -- The upload was acknowledged: its partition is the authority's, and its
+    -- world increments are reduced there.
     st.uplinkBase, st.uplinkSent = st.uplinkSent, nil
+    if st.worldSent then st.worldBase, st.worldSent = st.worldSent, nil end
     return true
   end
   if not st.uplinkBase or type(g.GameState) ~= "table" then return true end
   local after = SeatState.extract(g.GameState, g.CurrentRun)
   local ops = SeatState.diff(st.uplinkBase, after)
+  -- The commutative world keys' increments since the common world (D070 class 2).
+  local worldNow = st.worldBase and WorldMerge.snapshot(g.GameState)
+  local merges = worldNow and WorldMerge.ops(st.worldBase, worldNow) or {}
+  for _, op in ipairs(merges) do ops[#ops + 1] = op end
   if #ops == 0 then return true end
   SeatUplink.send(up, ops, sendFn, "hub")
   st.uplinkSent = after
+  st.worldSent = #merges > 0 and worldNow or nil
+  st.mergeOps = (st.mergeOps or 0) + #merges
   st.uploads, st.uploadOps = (st.uploads or 0) + 1, (st.uploadOps or 0) + #ops
   local paths = {}
   for i, op in ipairs(ops) do
@@ -185,9 +194,12 @@ end
 function HubLocal.reinstall(st, g)
   local ready = st.ready
   local part = ready.head.part or "all"
-  local pending
+  local pending, pendingWorld
   if part ~= "world" and st.uplinkBase then
     pending = SeatState.diff(st.uplinkBase, SeatState.extract(g.GameState, g.CurrentRun))
+  end
+  if part ~= "personal" and st.worldBase then
+    pendingWorld = WorldMerge.ops(st.worldBase, WorldMerge.snapshot(g.GameState))
   end
   for key, value in pairs(ready.value.GameState or {}) do replaceKey("GameState", g.GameState, key, value, part) end
   if part ~= "world" and type(g.CurrentRun) == "table" then
@@ -201,6 +213,14 @@ function HubLocal.reinstall(st, g)
     st.uplinkBase, st.uplinkSent = SeatState.extract(g.GameState, g.CurrentRun), nil
     for _, op in ipairs(pending or {}) do applyLive(g, op) end
     st.rebased = (st.rebased or 0) + #(pending or {})
+  end
+  -- The world now is the authority's (with every seat's increments reduced):
+  -- the common world for the next increments; this seat's own increments not
+  -- yet sent go on top of it.
+  if part ~= "personal" then
+    st.worldBase, st.worldSent = WorldMerge.snapshot(g.GameState), nil
+    for _, op in ipairs(pendingWorld or {}) do WorldMerge.apply(g.GameState, op) end
+    st.rebased = (st.rebased or 0) + #(pendingWorld or {})
   end
   st.installedId, st.installedSerial = ready.id, ready.serial
   st.reinstalls = st.reinstalls + 1
@@ -231,6 +251,46 @@ end
 -- Whether this window holds the mirror version `v` (or a newer one).
 function HubLocal.mirrorReady(st, v)
   return st ~= nil and st.mirrorId ~= nil and st.mirrorId >= v
+end
+
+-- The merge sync point (D072; docs/research/hub-local.md §4.1, H3.5), from
+-- the authority: hubMergeReq (this seat's increments up, input held) and
+-- hubMergeDone (the reduced world is commit v).
+function HubLocal.mergeMessage(st, msg)
+  if msg.t == "hubMergeReq" then
+    st.merge = { id = msg.id, map = msg.map, state = "flush" }
+    return true
+  end
+  if msg.t == "hubMergeDone" and st.merge and st.merge.id == msg.id then
+    st.merge.doneV = msg.v
+    return true
+  end
+  return msg.t == "hubMergeDone"
+end
+
+local HOLD = { Name = "H2TMerge" }
+local function mergeStep(st, up, g)
+  local m = st.merge
+  if not m.held then
+    -- This window's own stock input hold (a local input block, not the authority's).
+    if type(g.AddInputBlock) == "function" then pcall(g.AddInputBlock, HOLD) end
+    m.held, m.heldAt = true, os.clock()
+  end
+  if m.state == "flush" then
+    local ok, ready = pcall(uplinkStep, st, up, g)
+    if not ok then st.errors, st.error = st.errors + 1, "merge uplink: " .. tostring(ready) end
+    if ok and ready and SeatUplink.idle(up) then
+      send(st, Messages.hubMergeReady(m.id, up.v))
+      m.state = "ready"
+    end
+  elseif m.state == "ready" and m.doneV and st.installedId and st.installedId >= m.doneV then
+    if type(g.RemoveInputBlock) == "function" then pcall(g.RemoveInputBlock, HOLD) end
+    st.merges = (st.merges or 0) + 1
+    st.lastMerge = ("%d:%s:%d"):format(m.id, tostring(m.map), m.doneV)
+    st.mergeHeld = os.clock() - (m.heldAt or os.clock()) -- a readback, not a criterion (D079)
+    st.merge = nil
+    st.checkDue = true
+  end
 end
 
 -- A new connection: its stream starts from nothing.
@@ -348,6 +408,7 @@ function HubLocal.install(st, g, Gate, gateState)
   g.GameState, g.CurrentRun = value.GameState, value.CurrentRun
   -- The authority's copy of this seat's partition: the uplink diffs against it (H4).
   st.uplinkBase, st.uplinkSent = SeatState.extract(value.GameState, value.CurrentRun), nil
+  st.worldBase, st.worldSent = WorldMerge.snapshot(value.GameState), nil
   local hubs = type(g.HubRoomData) == "table" and g.HubRoomData or {}
   -- After a death the session has no hub room (StartDeathLoop runs);
   -- a resume enters as after a hub door (DeathAreaRoomTransition).
@@ -402,6 +463,11 @@ function HubLocal.frame(st, view, g, Gate, gateState)
   if st.mode == "local" then
     local ok, err = pcall(HubLocal.presence, st, g)
     if not ok then st.errors, st.error = st.errors + 1, "presence: " .. tostring(err) end
+    if st.merge then mergeStep(st, up, g) end
+  elseif st.merge and st.merge.held then
+    -- Left local mode (a sync point): the hold ends with it.
+    if type(g.RemoveInputBlock) == "function" then pcall(g.RemoveInputBlock, HOLD) end
+    st.merge = nil
   end
   if st.mode == "local" and newest and type(newest.tick) == "number" then
     local every = type(config) == "table" and tonumber(config.hubCheckTicks) or HubLocal.CHECK_TICKS
@@ -485,6 +551,8 @@ function HubLocal.lines(st, g, out)
     st.open and (st.open.v .. ":" .. st.open.need) or "none", st.nacks)
   out[#out + 1] = ("hubCheck checks=%d reinstalls=%d lastTick=%s"):format(st.checks, st.reinstalls, tostring(st.lastCheck or "none"))
   out[#out + 1] = ("hubMirror mirrors=%d id=%s"):format(st.mirrors or 0, tostring(st.mirrorId or "none"))
+  out[#out + 1] = ("hubMerge merges=%d last=%s open=%s held=%s mergeOps=%d"):format(st.merges or 0, tostring(st.lastMerge or "none"),
+    st.merge and (st.merge.id .. ":" .. st.merge.state) or "none", st.mergeHeld and ("%.2f"):format(st.mergeHeld) or "none", st.mergeOps or 0)
   out[#out + 1] = ("hubUplink uploads=%d ops=%d inflight=%s rebased=%d last=%s"):format(st.uploads or 0, st.uploadOps or 0,
     tostring(st.uplinkSent ~= nil), st.rebased or 0, tostring(st.lastUpload or "none"))
   local peers = {}

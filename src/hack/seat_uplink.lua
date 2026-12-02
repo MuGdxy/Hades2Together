@@ -16,6 +16,7 @@
 -- TakeSeatMessages): seatAck and the dialogue's talkLocal.
 
 local SeatState = import("gameplay/seat_state.lua")
+local WorldMerge = import("gameplay/world_merge.lua")
 local Messages = import("protocol/messages.lua")
 
 local Part = { methods = {} }
@@ -25,7 +26,7 @@ function Game:SeatUplink(seat)
   self.seatUplinks = self.seatUplinks or {}
   local p = self.seatUplinks[seat]
   if not p then
-    p = { v = 0, parts = {}, commits = 0, applied = 0, rejected = 0, resends = 0 }
+    p = { v = 0, parts = {}, commits = 0, applied = 0, rejected = 0, resends = 0, merged = 0 }
     self.seatUplinks[seat] = p
   end
   return p
@@ -71,12 +72,21 @@ function Game:SeatUplinkMessage(seat, msg)
   -- Transfer check: the digest of the ops (the state digest is the sync check's, D069-3).
   if ops and SeatState.digest(ops) ~= msg.digest then ops, why = nil, "digest mismatch" end
   if not ops then return resend(self, seat, p, why) end
-  -- Only the seat's own partition: a world path is refused and counted.
+  -- The seat's own partition (set/del), and the increments of commutative
+  -- world keys (merge ops, D070 class 2), reduced into the world by their
+  -- operator. Any other world write is refused and counted (a request, D069-2).
   local accepted = {}
   for _, op in ipairs(ops) do
-    local part = SeatState.classify(op.path[1] .. "." .. tostring(op.path[2]), op.path[3])
-    if part == "personal" then accepted[#accepted + 1] = op
-    else p.rejected = p.rejected + 1; p.lastRejected = table.concat(op.path, ".", 1, #op.path) end
+    if Messages.SEAT_MERGE_OPS[op.op] then
+      local ok, why = false, "no GameState"
+      if op.path[1] == "GameState" and type(rom.game.GameState) == "table" then ok, why = WorldMerge.apply(rom.game.GameState, op) end
+      if ok then p.merged = (p.merged or 0) + 1
+      else p.rejected = p.rejected + 1; p.lastRejected = table.concat(op.path, ".", 1, #op.path) .. ":" .. tostring(why) end
+    else
+      local part = SeatState.classify(op.path[1] .. "." .. tostring(op.path[2]), op.path[3])
+      if part == "personal" then accepted[#accepted + 1] = op
+      else p.rejected = p.rejected + 1; p.lastRejected = table.concat(op.path, ".", 1, #op.path) end
+    end
   end
   if type(self.SeatPersonalApply) ~= "function" then
     p.rejected, p.error = p.rejected + #accepted, "no per-seat partitions (perseat)"
@@ -112,8 +122,8 @@ function Game:SeatUplinkLines(lines)
   table.sort(seats)
   for _, seat in ipairs(seats) do
     local p = self.seatUplinks[seat]
-    lines[#lines + 1] = ("seatUplink seat=%d v=%d commits=%d applied=%d rejected=%d resends=%d digest=%s error=%s last=%s rejectedLast=%s why=%s"):format(
-      seat, p.v, p.commits, p.applied, p.rejected, p.resends, tostring(p.digest or "none"),
+    lines[#lines + 1] = ("seatUplink seat=%d v=%d commits=%d applied=%d merged=%d rejected=%d resends=%d digest=%s error=%s last=%s rejectedLast=%s why=%s"):format(
+      seat, p.v, p.commits, p.applied, p.merged or 0, p.rejected, p.resends, tostring(p.digest or "none"),
       p.error and p.error:gsub("%s", "_") or "none",
       p.lastOps and #p.lastOps > 0 and table.concat(p.lastOps, ",") or "none", tostring(p.lastRejected or "none"),
       tostring(p.lastWhy or "none"))

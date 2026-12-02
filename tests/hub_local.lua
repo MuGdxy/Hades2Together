@@ -451,7 +451,7 @@ test("sync check with the uplink (H4): local personal play goes up; a corrupt co
   local lines = {}
   HubLocal.lines(guest, gg, lines)
   assert(lines[3]:match("^hubCheck checks=%d+ reinstalls=2 "), lines[3])
-  assert(lines[5]:match("^hubUplink uploads=2 ops=%d+ inflight=false rebased=1 "), lines[5])
+  assert(lines[6]:match("^hubUplink uploads=2 ops=%d+ inflight=false rebased=1 "), lines[6])
   local server = game:HubLocalLines()
   assert(server[#server]:match("^hubCheck seat=1 .* personal=1 world=1 "), server[#server])
   local uplinkLine = game:SeatUplinkLines()[1]
@@ -489,6 +489,97 @@ test("uplink: a resend answer rebuilds the version in flight on the authority's 
   -- A resend answer with nothing in flight adopts the authority's version (a reconnect).
   SeatUplink.receive(up, Messages.seatAck(9, true, "x"))
   eq(up.v, 9); eq(SeatUplink.idle(up), true)
+end)
+
+-- ---- the merge sync point (D072, H3.5) ----------------------------------------------------
+test("world merge: increments of commutative world keys as operator ops; reduction in any order", function()
+  local WorldMerge = env.import("gameplay/world_merge.lua")
+  local base = WorldMerge.snapshot({ Resources = { MetaCurrency = 5, MixerShadow = 1 }, TraitsTaken = { A = true } })
+  eq(base.Resources.MixerShadow, 1, "a world entry of a split table"); eq(base.Resources.MetaCurrency, nil, "not a personal entry")
+  eq(base.TraitsTaken.A, true, "a union key")
+  local a = WorldMerge.ops(base, WorldMerge.snapshot({ Resources = { MetaCurrency = 9, MixerShadow = 3 }, TraitsTaken = { A = true, B = true } }))
+  local b = WorldMerge.ops(base, WorldMerge.snapshot({ Resources = { MixerShadow = 4 }, TraitsTaken = { A = true, C = true } }))
+  local function reduce(order)
+    local gs = { Resources = { MixerShadow = 1 }, TraitsTaken = { A = true } }
+    for _, list in ipairs(order) do for _, op in ipairs(list) do assert(WorldMerge.apply(gs, op)) end end
+    return gs
+  end
+  local x, y = reduce({ a, b }), reduce({ b, a })
+  eq(x.Resources.MixerShadow, 6, "1 + 2 + 3"); eq(y.Resources.MixerShadow, 6, "same in the other order")
+  eq(x.TraitsTaken.B and x.TraitsTaken.C, true, "union of both")
+  eq(x.Resources.MetaCurrency, nil, "a personal value is never a world increment")
+  local ok = WorldMerge.apply({}, { op = "add", path = { "GameState", "ShrineUpgrades", "X" }, value = 1 })
+  eq(ok, false, "an exclusive world key takes no merge op")
+end)
+
+test("merge sync point: entering a map another seat is on reduces both seats' increments, then both hold the same world", function()
+  local g, game = authority()
+  env.rom.game = g
+  env.config.hubStreamPeriod = 0
+  env.config.hubCheckTicks = 100000 -- no check slot here: the merge itself sends the increments
+  g.hubRoom, g.CurrentHubRoom = g.HubRoomData.Hub_Main, g.HubRoomData.Hub_Main
+  g.GameState.Resources.MixerShadow = 1
+  local guests, views, ggs, blocks = {}, {}, {}, {}
+  for seat = 1, 2 do
+    guests[seat], views[seat] = HubLocal.new(), { snaps = {} }
+    blocks[seat] = { add = 0, remove = 0 }
+    ggs[seat] = { HubRoomData = g.HubRoomData, SessionState = {}, thread = function(fn, ...) return fn(...) end, LoadMap = function() end,
+      SetPlayerInvulnerable = function() end,
+      AddInputBlock = function(a) if a.Name == "H2TMerge" then blocks[seat].add = blocks[seat].add + 1 end end,
+      RemoveInputBlock = function(a) if a.Name == "H2TMerge" then blocks[seat].remove = blocks[seat].remove + 1 end end }
+    local gs = Gate.new()
+    Gate.install(gs, ggs[seat], "test")
+    views[seat].gate = gs
+    guests[seat].send = function(msg)
+      if msg.t == "hubAck" then game:HubStreamReceipt(seat, seat, "hubAck", msg.v, 1)
+      elseif msg.t == "seatDelta" or msg.t == "seatCommit" then game:SeatUplinkMessage(seat, msg)
+      elseif msg.t == "hubMergeReady" then game:HubMergeReady(seat, msg, 1) end
+    end
+  end
+  local tick = 0
+  local function frame()
+    tick = tick + 1
+    for seat = 1, 2 do
+      for _, msg in ipairs(game:HubStreamStep(seat, seat, tick * 0.05, 1)) do assert(HubLocal.receive(guests[seat], msg, tick * 0.05) ~= false) end
+      for _, msg in ipairs(game:TakeSeatMessages(seat) or {}) do
+        if msg.t == "seatAck" then SeatUplink.receive(views[seat].uplink, msg) else HubLocal.mergeMessage(guests[seat], msg) end
+      end
+      views[seat].snaps[1] = { tick = tick, room = { name = "Hub_Main", inst = 1, mode = "local" } }
+      HubLocal.frame(guests[seat], views[seat], ggs[seat], Gate, views[seat].gate)
+    end
+  end
+  for _ = 1, 30 do frame() end
+  eq(guests[1].mode, "local"); eq(guests[2].mode, "local")
+  game:HubPosition(1, Messages.hubPos("Hub_Main", 0, 0, 0), 1)
+  game:HubPosition(2, Messages.hubPos("Hub_Main", 5, 0, 0), 1)
+  game:HubPosition(1, Messages.hubPos("Hub_PreRun", 0, 0, 0), 1)
+  eq(game:HubLocalState().mergeSerial, nil, "an empty map is not a merge")
+  -- Apart, each seat's local play adds to a commutative world key (MixerShadow: world sum).
+  ggs[1].GameState.Resources.MixerShadow = 3 -- +2
+  ggs[2].GameState.Resources.MixerShadow = 4 -- +3
+  -- Seat 1 enters Hub_Main where seat 2 is.
+  game:HubPosition(1, Messages.hubPos("Hub_Main", 1, 0, 0), 2)
+  local st = game:HubLocalState()
+  eq(st.mergeSerial, 1, "a merge started")
+  for _ = 1, 30 do frame() end
+  eq(g.GameState.Resources.MixerShadow, 6, "the authority reduced both increments: 1 + 2 + 3")
+  eq(ggs[1].GameState.Resources.MixerShadow, 6, "seat 1 holds the reduced world"); eq(ggs[2].GameState.Resources.MixerShadow, 6, "and seat 2")
+  eq(blocks[1].add, 1); eq(blocks[1].remove, 1, "seat 1's input held, then released")
+  eq(blocks[2].add, 1); eq(blocks[2].remove, 1, "seat 2's too")
+  eq(guests[1].merges, 1); eq(guests[2].merges, 1)
+  local line
+  for _, l in ipairs(game:HubLocalLines()) do if l:match("^hubMerge id=1 ") then line = l end end
+  assert(line and line:match("seats=1,2 ready=1@%d+,2@%d+ done=1@%d+,2@%d+ dropped=none state=done"), line)
+  -- A seat that goes offline during a merge leaves it; the other is not held for it.
+  game:HubPosition(2, Messages.hubPos("Hub_PreRun", 0, 0, 0), 3)
+  game:HubPosition(2, Messages.hubPos("Hub_Main", 0, 0, 0), 4)
+  eq(st.mergeSerial, 2, "second merge")
+  Session.release(game.session, 2, "closed", 5)
+  for _ = 1, 30 do frame() end
+  for _, l in ipairs(game:HubLocalLines()) do if l:match("^hubMerge id=2 ") then line = l end end
+  assert(line:match("dropped=2 state=done"), line)
+  eq(guests[1].merges, 2, "seat 1 released")
+  env.config.hubCheckTicks = nil
 end)
 
 -- ---- presence relay (H3, D073 display data) ---------------------------------------------
@@ -561,7 +652,7 @@ test("presence: a local guest sends its position when it changes and draws only 
   eq(st.puppets.byKey["peer:1"], nil, "its puppet removed")
   local lines = {}
   HubLocal.lines(st, g, lines)
-  assert(lines[6]:match("^hubPeers sent=2 "), lines[6])
+  assert(lines[7]:match("^hubPeers sent=2 "), lines[7])
 end)
 
 -- ---- guest gate: local policy -------------------------------------------------------

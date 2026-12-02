@@ -298,6 +298,48 @@ Section 'h4' {
     Row 'H4b 本地个人写入上传' "两访客本地 Hub_Main；席1 本地写 Resources.MetaCurrency=77（trio hub corrupt，代替一次本地购买）（$($r.reply)）" '下一个检验时隙先上传增量、等回执再检验' ("权威席1 MetaCurrency $before1 -> $after1、席2 $before2 -> $after2；$u1；席1 下一次检验个人一致") (@($ok) -notcontains $false)
 }
 
+# ---- H3.5: the merge sync point (D072; docs/research/hub-local.md §4.1, §6 H3.5) ----
+function GuestLine([int]$Seat, [string]$Prefix) { return StatusLine "guest$Seat" 'view-status.txt' $Prefix }
+function NumOrZero($v) { if ("$v" -match '\A-?[0-9.]+\z') { return [double]"$v" }; return 0 }
+Section 'h35' {
+    Note "## H3.5 pre-state: both guests local in Hub_Main; seat 1 goes to Hub_PreRun; apart, both add to a commutative world key"
+    $null = Trio @('reset', 'new', 'Hub_Main', '--preset', 'P1-pre', '--night', 'F_Combat05')
+    $null = Trio @('wait', 'guests=Hub_Main', '--timeout', '60')
+    $null = WaitCheck 1 { param($c) $c.checks -ge 2 } 60
+    $null = WaitCheck 2 { param($c) $c.checks -ge 2 } 60
+    $sw = Trio @('hub', 'switch', '1', 'Hub_PreRun')
+    $until = [DateTime]::UtcNow.AddSeconds(30)
+    do { $pos = ServerLine 'hubPositions'; if ($pos -cmatch '(\A| )1:Hub_PreRun:') { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    $w0 = NumOrZero ((Trio @('state', 'get', 'GameState.Resources.MixerShadow')).values.'GameState.Resources.MixerShadow')
+    $m1, $m2 = (Field (GuestLine 1 'hubMerge ') 'merges'), (Field (GuestLine 2 'hubMerge ') 'merges')
+    $r1 = Trio @('hub', 'corrupt', '1', 'Resources.MixerShadow', "$($w0 + 2)")
+    $r2 = Trio @('hub', 'corrupt', '2', 'Resources.MixerShadow', "$($w0 + 3)")
+    $before = @((ProfileFile 'server' 'status.txt') -split "`r?`n" | Where-Object { $_.StartsWith('hubMerge ', [StringComparison]::Ordinal) }).Count
+
+    Note "## H3.5a seat 1 enters Hub_Main where seat 2 is: the merge sync point"
+    $sw2 = Trio @('hub', 'switch', '1', 'Hub_Main')
+    $until = [DateTime]::UtcNow.AddSeconds(30)
+    do {
+        $merge = @((ProfileFile 'server' 'status.txt') -split "`r?`n" | Where-Object { $_.StartsWith('hubMerge ', [StringComparison]::Ordinal) -and $_ -cmatch 'state=done' })[-1]
+        $g1, $g2 = (GuestLine 1 'hubMerge '), (GuestLine 2 'hubMerge ')
+        if ($merge -and $merge -cmatch 'seats=1,2 ' -and [int](Field $g1 'merges') -gt [int]$m1 -and [int](Field $g2 'merges') -gt [int]$m2) { break }
+        Start-Sleep -Milliseconds 200
+    } while ([DateTime]::UtcNow -lt $until)
+    $w = NumOrZero ((Trio @('state', 'get', 'GameState.Resources.MixerShadow')).values.'GameState.Resources.MixerShadow')
+    $v1, $v2 = (Trio @('hub', 'get', '1', 'Resources.MixerShadow')).reply, (Trio @('hub', 'get', '2', 'Resources.MixerShadow')).reply
+    $c1 = WaitCheck 1 { param($c) $c.checks -ge 1 } 5
+    $after1 = WaitCheck 1 { param($c) $c.checks -ge $c1.checks + 1 } 30
+    $peers1, $peers2 = (GuestLine 1 'hubPeers '), (GuestLine 2 'hubPeers ')
+    $u1, $u2 = (StatusLine 'server' 'status.txt' 'seatUplink seat=1 '), (StatusLine 'server' 'status.txt' 'seatUplink seat=2 ')
+    $ok = @((Check ($merge -cmatch 'seats=1,2 ' -and $merge -cmatch 'dropped=none') "H3.5a the authority ran the merge of seats 1 and 2 ($merge)"),
+        (Check ($w -eq $w0 + 5) "H3.5a the authority reduced both increments: MixerShadow $w0 + 2 + 3 = $w"),
+        (Check ("$v1" -cmatch "value=$($w0 + 5)\b" -and "$v2" -cmatch "value=$($w0 + 5)\b") "H3.5a both guests hold the reduced world ($v1; $v2)"),
+        (Check ([int](Field $g1 'merges') -gt [int]$m1 -and [int](Field $g2 'merges') -gt [int]$m2 -and (Field $g1 'open') -ceq 'none' -and (Field $g2 'open') -ceq 'none') "H3.5a both guests released their input hold ($g1; $g2)"),
+        (Check ([int](Field $peers1 'drawn') -ge 1 -and [int](Field $peers2 'drawn') -ge 1) "H3.5a the two seats see each other on Hub_Main ($peers1; $peers2)"),
+        (Check ($after1.world -eq $c1.world) "H3.5a seat 1's next check: world consistent ($($after1.serverLine))"))
+    Row 'H3.5a 汇合同步点' "两访客本地；席1 在 Hub_PreRun、席2 在 Hub_Main；分开时各自本地加世界可交换键 Resources.MixerShadow（世界库存，sum）：席1 +2、席2 +3（$($r1.reply)；$($r2.reply)）" 'trio hub switch 1 Hub_Main（席1 本地走进席2 所在的图）' ("权威 $merge；权威 MixerShadow $w0 -> $w；访客读回 $v1 / $v2；访客 $g1 / $g2；上行 $u1 / $u2；互相可见 drawn=$(Field $peers1 'drawn')/$(Field $peers2 'drawn')；席1 下一次检验世界一致") (@($ok) -notcontains $false)
+}
+
 # ---- H3: presence relay (docs/research/hub-local.md §3, §6 H3; D073 display data) ----
 Section 'h3' {
     Note "## H3 pre-state: both guests local in Hub_Main"

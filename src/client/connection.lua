@@ -22,6 +22,8 @@ Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote 
   hubCheck = "check",
   -- The Crossroads presence relay (H3, display data).
   hubPos = "presence",
+  -- The merge sync point (H3.5, D072): this seat's increments are up.
+  hubMergeReady = "ready",
   -- D075: this seat's private dialogue (client/talk_local.lua): its line
   -- effects for the authority, its end.
   talkEffect = "dialogue", talkDone = "dialogue",
@@ -139,6 +141,10 @@ function Client:accept(msg)
     self.view.hub = hub
     hub.peers, hub.peersAt, hub.seat = msg.peers, self.socket.gettime(), self.playerId
     return true
+  end
+  if (msg.t == "hubMergeReq" and Messages.validHubMergeReq(msg)) or (msg.t == "hubMergeDone" and Messages.validHubMergeDone(msg)) then
+    self.view.hub = self.view.hub or HubLocal.new()
+    return HubLocal.mergeMessage(self.view.hub, msg)
   end
   if msg.t == "hubVersion" or msg.t == "hubChunk" or msg.t == "hubCommit" then
     -- The Crossroads state stream (D068/D074, client/hub_local.lua).

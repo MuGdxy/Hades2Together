@@ -34,6 +34,7 @@ local HubRoom = import("hack/hub_room.lua")
 local Stream = import("authority/hub_stream.lua")
 local HubLocal = import("client/hub_local.lua")
 local Session = import("protocol/session.lua")
+local Messages = import("protocol/messages.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -267,6 +268,7 @@ function Game:HubStreamStep(seat, conn, now, dt)
   local rate, cpu, period = budgets()
   local mode, map = self:HubMode()
   self:HubParkStep(mode == "local")
+  if st.mergesOpen and next(st.mergesOpen) then self:HubMergeStep(now) end
   local load = g.SessionState and g.SessionState.MapLoads
   local commit = st.commits[seat]
   if mode == "local" and (not commit or commit.load ~= load or commit.conn ~= conn) then
@@ -368,8 +370,85 @@ end
 function Game:HubPosition(seat, msg, now)
   local st = self:HubLocalState()
   st.positions = st.positions or {}
+  local before = st.positions[seat] and st.positions[seat].map
   st.positions[seat] = { map = msg.map, x = msg.x, y = msg.y, a = msg.a, busy = msg.busy, at = now }
   st.posSerial = (st.posSerial or 0) + 1
+  -- A seat entered a map another seat is on: the merge sync point (D072).
+  if before ~= nil and before ~= msg.map and self:HubMode() == "local" then
+    local seats = { seat }
+    for other, pos in pairs(st.positions) do
+      if other ~= seat and pos.map == msg.map and self.session and Session.online(self.session, other) then seats[#seats + 1] = other end
+    end
+    if #seats > 1 then self:HubMergeStart(msg.map, seats, now) end
+  end
+end
+
+-- ---- the merge sync point (D072; docs/research/hub-local.md §4.1, H3.5) ---------------
+-- Every participant sends its increments up (personal deltas and the merge
+-- ops of commutative world keys, the seat uplink) and holds its input; when
+-- all online participants answer ready, the authority commits the reduced
+-- world to each (a reinstall of the world part) and sends hubMergeDone with
+-- that version; the guest releases its input once it holds it. A seat that
+-- goes offline (presence, D080) leaves the merge; nothing waits on a time
+-- (D079).
+function Game:HubMergeStart(map, seats, now)
+  local st = self:HubLocalState()
+  st.mergeSerial = (st.mergeSerial or 0) + 1
+  table.sort(seats)
+  local rec = { id = st.mergeSerial, map = map, seats = seats, ready = {}, done = {}, dropped = {}, state = "open", started = now }
+  st.mergesOpen = st.mergesOpen or {}
+  st.mergesOpen[rec.id] = rec
+  st.mergeLog = st.mergeLog or {}
+  st.mergeLog[#st.mergeLog + 1] = rec
+  while #st.mergeLog > 4 do table.remove(st.mergeLog, 1) end
+  for _, s in ipairs(seats) do self:SeatSend(s, Messages.hubMergeReq(rec.id, map)) end
+  return rec.id
+end
+
+local function mergeTry(self, rec, now)
+  local st = self:HubLocalState()
+  local live = {}
+  for _, s in ipairs(rec.seats) do
+    if self.session and Session.online(self.session, s) then
+      if rec.ready[s] == nil then return false end
+      live[#live + 1] = s
+    else
+      rec.dropped[s] = true
+    end
+  end
+  local g = rom.game
+  local session = sessionNames(g)
+  local _, map = self:HubMode()
+  for _, s in ipairs(live) do
+    local entry = st.streams[s]
+    local v = entry and commitNow(self, s, entry.conn, { kind = "reinstall", part = "world", map = map or rec.map,
+      current = session.current or map, previous = session.previous }, now)
+    if v then
+      rec.done[s] = v
+      self:SeatSend(s, Messages.hubMergeDone(rec.id, v))
+    end
+  end
+  rec.state, rec.ms = "done", math.floor(((now or 0) - (rec.started or 0)) * 1000 + 0.5)
+  st.mergesOpen[rec.id] = nil
+  st.mergesDone = (st.mergesDone or 0) + 1
+  return true
+end
+
+-- hubMergeReady from `seat`: its uplink is at version msg.v.
+function Game:HubMergeReady(seat, msg, now)
+  local st = self:HubLocalState()
+  local rec = st.mergesOpen and st.mergesOpen[msg.id]
+  if not rec then return nil, "no open merge " .. tostring(msg.id) end
+  rec.ready[seat] = msg.v
+  rec.uplinkBehind = rec.uplinkBehind or {}
+  if self:SeatUplink(seat).v < msg.v then rec.uplinkBehind[seat] = true end
+  return mergeTry(self, rec, now) and "done" or "waiting"
+end
+
+-- Each step: an open merge whose waiting seat went offline completes without it.
+function Game:HubMergeStep(now)
+  local st = self:HubLocalState()
+  for _, rec in pairs(st.mergesOpen or {}) do mergeTry(self, rec, now) end
 end
 
 -- The hubPeers message for `seat` (every other online seat with a position),
@@ -422,6 +501,17 @@ function Game:HubLocalLines()
       c.mismatches, c.personal, c.world, c.pending or 0, c.last and (c.last.tick .. ":" .. c.last.v .. ":" .. c.last.part) or "none",
       c.diff and #c.diff > 0 and table.concat(c.diff, ",", 1, math.min(#c.diff, 12)) or "none",
       #seen > 0 and table.concat(seen, ",", 1, math.min(#seen, 24)) or "none")
+  end
+  for _, rec in ipairs(st.mergeLog or {}) do
+    local ready, done, dropped = {}, {}, {}
+    for _, seat in ipairs(rec.seats) do
+      if rec.ready[seat] ~= nil then ready[#ready + 1] = seat .. "@" .. rec.ready[seat] end
+      if rec.done[seat] then done[#done + 1] = seat .. "@" .. rec.done[seat] end
+      if rec.dropped[seat] then dropped[#dropped + 1] = tostring(seat) end
+    end
+    lines[#lines + 1] = ("hubMerge id=%d map=%s seats=%s ready=%s done=%s dropped=%s state=%s ms=%s"):format(rec.id, rec.map,
+      table.concat(rec.seats, ","), #ready > 0 and table.concat(ready, ",") or "none", #done > 0 and table.concat(done, ",") or "none",
+      #dropped > 0 and table.concat(dropped, ",") or "none", rec.state, tostring(rec.ms or "none"))
   end
   return lines
 end
