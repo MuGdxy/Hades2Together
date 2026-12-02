@@ -236,6 +236,7 @@ test("rules modules do not touch the game", function()
     ["hack/exit_door.lua"] = true, ["hack/room_sync_hook.lua"] = true, ["hack/seat_context_game.lua"] = true,
     ["hack/seat_down.lua"] = true, ["client/local_seat.lua"] = true, ["dev/status.lua"] = true,
     ["hack/own_config.lua"] = true,
+    ["hack/aggro.lua"] = true, ["hack/seat_use.lua"] = true, ["hack/camera.lua"] = true, -- D047 P5
     ["def.lua"] = true,
     ["config.lua"] = true,
   }

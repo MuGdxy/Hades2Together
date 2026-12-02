@@ -36,6 +36,7 @@ Game.PARTS = {
   "hack/reward.lua", -- reward CLI, boon claims, reward observation
   "hack/exit_door.lua", -- cross-room exit vote (D039)
   "hack/aggro.lua", -- enemy target choice among seats (D047 P5)
+  "hack/seat_use.lua", -- a seat's use of anything in the room (D047 P5, D062, D061-1)
   "hack/room_sync_hook.lua", -- room-entry barrier (D036)
   "hack/seat_context_game.lua", -- seat context (D047) and the seat damage patches
   "hack/seat_down.lua", -- downed primary (D026)

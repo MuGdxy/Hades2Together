@@ -53,6 +53,7 @@ function Game:InstallHooks()
     },
     reward = self:RewardHooks(),
     aggro = self:AggroHooks(),
+    use = self:UseHooks(),
     hubRoom = {
       { "SetupHeroObject", function(nextFn, ...) return self:ObserveHeroSetup(nextFn, ...) end },
     },

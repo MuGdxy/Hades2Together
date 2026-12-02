@@ -75,6 +75,26 @@ function Game:ExitDoorCheck(id)
   return door
 end
 
+-- A vote's target (D061-1): an offered exit door (Game:ExitDoorCheck) or
+-- another use that leaves the room or starts the night for everyone (the
+-- ship's wheel, the Crossroads run door; hack/seat_use.lua kind "vote"),
+-- useable now. Returns the object and its kind, or nil and why.
+function Game:VoteTargetCheck(id)
+  local door, why = self:ExitDoorCheck(id)
+  if door then return door, "door" end
+  local g = rom.game
+  local map = g.MapState
+  local object = stockId(id) and type(map) == "table" and type(map.ActiveObstacles) == "table" and map.ActiveObstacles[id]
+  if type(object) == "table" and object.ObjectId == id and self:UseKind(object) == "vote" then
+    local room = g.CurrentRun and g.CurrentRun.CurrentRoom
+    if type(room) == "table" and room.Leaving then return nil, "room is being left" end
+    if self.roomSync and self.roomSync.phase == "waiting" then return nil, "room is still starting (D036 barrier)" end
+    if g.IsUseable({ Id = id }) ~= true then return nil, "not useable now" end
+    return object, "vote"
+  end
+  return nil, why
+end
+
 -- exit start without a door: the usable offered door with the lowest id.
 function Game:ExitDefaultDoor()
   local map = rom.game.MapState
@@ -106,7 +126,7 @@ function Game:ExitVote(seat, op, door, source)
     if door == nil and not ev.vote then door, why = self:ExitDefaultDoor() end
     if door ~= nil or ev.vote then
       status, why = ExitVote.start(ev, seat, door, inst, self:ExitVoteOnline(), now, tick, function(id)
-        local usable, reason = self:ExitDoorCheck(id)
+        local usable, reason = self:VoteTargetCheck(id)
         return usable ~= nil, reason
       end, config and config.exitVoteSeconds)
     end
@@ -152,10 +172,16 @@ function Game:CarryExitVote()
   local vote = ev and ExitVote.take(ev)
   if not vote then return end
   local g = rom.game
-  local door, why = self:ExitDoorCheck(vote.door)
+  local door, kind = self:VoteTargetCheck(vote.door)
   local now, tick = exitClock(self), exitTick(self)
-  if not door then return ExitVote.executed(ev, vote, false, why, now, tick) end
+  if not door then return ExitVote.executed(ev, vote, false, kind, now, tick) end
   if vote.result == "timeout" then vote.teleport = self:GatherAtDoor(door) end
+  if kind == "vote" then
+    -- Another cross-room use (D061-1): its retail use as the initiator.
+    local task, reason = self:RunStockUse(vote.initiator, door, "vote")
+    ExitVote.executed(ev, vote, task ~= nil, reason, now, tick)
+    return
+  end
   -- The retail door use under every hook (the vote is decided).
   local original = Hooks.original(self:Hooks(), g, "AttemptUseDoor")
   if type(g.thread) ~= "function" or type(original) ~= "function" then

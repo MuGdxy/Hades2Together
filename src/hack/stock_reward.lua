@@ -26,7 +26,6 @@
 -- the stock OnUsed body in the taking seat's context, and a retail menu it
 -- opens answers that seat.
 local Session = import("protocol/session.lua")
-local SeatContext = import("hack/seat_context.lua")
 local StockBoon = import("hack/stock_boon.lua")
 local Reward = {}
 
@@ -55,14 +54,18 @@ end
 
 -- Stock pickup objects in this room: required room objects and loot with a
 -- stock use handler that the engine still has.
-local function pickups(g)
+local function pickups(g, load)
   local map, rows, seen = g.MapState or {}, {}, {}
   local function consider(id, object)
     if seen[id] or type(object) ~= "table" or object.ObjectId ~= id or type(object.Name) ~= "string"
       or type(object.OnUsedFunctionName) ~= "string" then return end
     local loot = type(g.LootObjects) == "table" and g.LootObjects[id] == object
     local consumable = type(map.ActiveObstacles) == "table" and map.ActiveObstacles[id] == object
+    local shared = load and load.useShares and load.useShares.byId[id] ~= nil
     if not loot and not consumable then return end
+    if not shared and not loot and not (type(map.RoomRequiredObjects) == "table" and map.RoomRequiredObjects[id] == object) then
+      return
+    end
     if g.IdExists({ Id = id }) ~= true then return end
     seen[id] = true
     rows[#rows + 1] = { id = id, object = object, name = object.Name,
@@ -72,6 +75,14 @@ local function pickups(g)
   end
   for id, object in pairs(type(map.RoomRequiredObjects) == "table" and map.RoomRequiredObjects or {}) do consider(id, object) end
   for id, object in pairs(type(g.LootObjects) == "table" and g.LootObjects or {}) do consider(id, object) end
+  -- A non-boon room reward some seats took stays for the others (D062,
+  -- hack/seat_use.lua); it no longer holds the room.
+  for _, record in ipairs(load and load.useShares and load.useShares.list or {}) do
+    local object = record.object
+    if object and map.ActiveObstacles and map.ActiveObstacles[object.ObjectId] == object then
+      consider(object.ObjectId, object)
+    end
+  end
   table.sort(rows, function(a, b) return a.id < b.id end)
   return rows
 end
@@ -152,10 +163,14 @@ function Reward.list(game, seat)
       end
     end
   end
-  for _, row in ipairs(pickups(g)) do
+  for _, row in ipairs(pickups(g, load)) do
     if not tracked(g, load, row.id) then
-      add(("reward id=%d type=%s name=%s useable=%s required=%s cost=%s"):format(row.id, row.kind, row.name,
-        tostring(row.useable), tostring(row.required), tostring(row.cost)))
+      local share = load.useShares and load.useShares.byId[row.id]
+      local taken = {}
+      for _, other in ipairs(share and share.order or {}) do taken[#taken + 1] = other end
+      add(("reward id=%d type=%s name=%s useable=%s required=%s cost=%s taken=%s state=%s"):format(row.id, row.kind, row.name,
+        tostring(row.useable), tostring(row.required), tostring(row.cost), #taken > 0 and table.concat(taken, ",") or "none",
+        share and share.taken[seat] and "taken" or "available"))
     end
   end
   local screen = openMenu(g)
@@ -174,28 +189,6 @@ function Reward.list(game, seat)
   end
   local header = ("seat=%d room=%s hero=%d"):format(seat, tostring(load.id), unit.ObjectId)
   return header, lines
-end
-
--- The stock OnUsed handler body (InteractLogic.lua:303-353) for one object,
--- with the seat's hero as user. Runs inside a stock thread: UseLoot waits on
--- its presentation and the choice menu.
-local function stockUse(g, usee, user)
-  if usee.UnuseableWhenDead and usee.IsDead then return end
-  if not usee.ManualRecordUse and usee.ObjectId ~= nil then g.RecordUse(usee.ObjectId, usee.Name) end
-  if g.SessionMapState and g.SessionMapState.SprintActive and g.SessionMapState.WaitUntilAutoSprintInput then
-    g.EndAutoSprint({ Halt = true, EndWeapon = true })
-  end
-  g.RunEventsGeneric(usee.OnUseEvents, usee)
-  if usee.OnUsedGameStateRequirements == nil or g.IsGameStateEligible(usee, usee.OnUsedGameStateRequirements) then
-    if usee.DisableOnUse then g.UseableOff({ Id = usee.ObjectId }) end
-    if usee.UseSound ~= nil then g.PlaySound({ Name = usee.UseSound, Id = usee.ObjectId }) end
-    if usee.OnUsedFunctionName ~= nil then
-      g.CallFunctionName(usee.OnUsedFunctionName, usee, usee.OnUsedFunctionArgs, user)
-    end
-    if usee.NotifyName ~= nil then g.notifyExistingWaiters(usee.NotifyName) end
-  elseif usee.OnUsedFailedPresentation ~= nil then
-    g.CallFunctionName(usee.OnUsedFailedPresentation, usee, usee.OnUsedFailedPresentationArgs, user)
-  end
 end
 
 function Reward.take(game, seat, id)
@@ -217,19 +210,21 @@ function Reward.take(game, seat, id)
     end
   end
   local target
-  for _, row in ipairs(pickups(g)) do if row.id == id and not tracked(g, load, id) then target = row end end
+  for _, row in ipairs(pickups(g, load)) do if row.id == id and not tracked(g, load, id) then target = row end end
   if not target then return nil, "no reward " .. tostring(id) .. " for seat " .. seat end
+  local share = load.useShares and load.useShares.byId[id]
+  if share and share.taken[seat] then return nil, "already-taken seat=" .. seat end
   if not target.useable then return nil, "stock object is not useable (already taken?)" end
   if unit.IsDead or game:SeatIsDown(seat) then return nil, "hero is down" end
-  if g.AreScreensActive() then return nil, "a stock screen is open" end
   if type(g[target.object.OnUsedFunctionName]) ~= "function" then
     return nil, "unknown stock handler " .. target.object.OnUsedFunctionName
   end
-  -- The stock OnUsed body as a retail task of the taking seat: started inside
-  -- that seat's scope, the task keeps that context (hack/seat_context.lua).
-  game.stockMenuSeat = seat
-  SeatContext.scoped(game:SeatContext(), g.CurrentRun, unit, g.thread, stockUse, g, target.object, unit)
-  return ("started handler=%s name=%s type=%s"):format(target.object.OnUsedFunctionName, target.name, target.kind)
+  -- The same function as the seat's Use (hack/seat_use.lua): a non-boon room
+  -- reward is one per seat (D062), any other pickup is the taker's; the
+  -- retail OnUsed body runs as a retail task in the seat's context.
+  local result, why = game:SeatUse(seat, id)
+  if not result then return nil, why end
+  return ("started handler=%s name=%s type=%s %s"):format(target.object.OnUsedFunctionName, target.name, target.kind, result)
 end
 
 function Reward.choose(game, seat, option)
