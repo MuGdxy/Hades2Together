@@ -122,6 +122,8 @@ check("join with a closure: the personal record is overwritten, world keys / sto
   eq(as(2, function() return g.GameState.TextLinesRecord.CerberusBossOutro01 end), nil, "main story line not written")
   eq(as(2, function() return g.GameState.TextLinesRecord.BobOwnLine end), true, "Bob's own line written")
   eq(as(1, function() return g.GameState.TextLinesRecord.BobOwnLine end), nil, "only Bob's")
+  assert(as(2, function() return g.GameState.LastPlayedRandomLines end) ~= nil, "a key the closure does not carry keeps the world's value")
+  assert(as(2, function() return g.GameState.WeaponsUnlocked end) ~= nil, "and another")
   local line = game:ClosureLines()[1]
   assert(line:match("^closure seat=2 sent=0 lastSent=none adopted=1 lastAdopt=adopted:Bob<Bob:applied=%d+:refused=0:dropped=3:%x+ dropped=Resources.HadesSpearPoints,TextLinesRecord.CerberusBossOutro01,WorldUpgrades$"), line)
   local refused = game:AdoptClosure(2, "garbage")

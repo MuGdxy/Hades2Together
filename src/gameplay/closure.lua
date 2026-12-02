@@ -59,28 +59,31 @@ function Closure.decode(text)
 end
 
 -- The write ops (hack/seat_personal.lua Personal.applyOps, the one write entry
--- into a seat's partition) that make the seat's personal GameState equal to
--- `personal`: a whole key per plain key, entry by entry for split tables
--- (set what the closure has, delete the personal entries it does not).
+-- into a seat's partition) that overwrite the seat's personal GameState with
+-- `personal`: every key the closure carries is replaced, a whole value per
+-- plain key, entry by entry for split tables (set what the closure has,
+-- delete the seat's personal entries it does not). A key the closure does not
+-- carry keeps the world's value: a complete closure carries every key, and a
+-- partial one (an older H2T version, a hand-made file) must never leave retail
+-- without a table it expects (live run 1: a 3-key closure deleted the rest and
+-- retail AudioLogic failed on the missing LastPlayedRandomLines).
 function Closure.ops(current, personal)
   local ops = {}
   current = type(current) == "table" and current or {}
   for _, key in ipairs(SeatState.personalKeys("GameState")) do
     local row = SeatState.GAME[key]
     local want, have = personal[key], current[key]
-    if row.split then
-      for entry, value in pairs(type(want) == "table" and want or {}) do
-        ops[#ops + 1] = { op = "set", path = { "GameState", key, entry }, value = value }
-      end
-      for entry in pairs(type(have) == "table" and have or {}) do
-        if type(want) ~= "table" or want[entry] == nil then
-          ops[#ops + 1] = { op = "del", path = { "GameState", key, entry } }
+    if want ~= nil then
+      if row.split and type(want) == "table" then
+        for entry, value in pairs(want) do
+          ops[#ops + 1] = { op = "set", path = { "GameState", key, entry }, value = value }
         end
+        for entry in pairs(type(have) == "table" and have or {}) do
+          if want[entry] == nil then ops[#ops + 1] = { op = "del", path = { "GameState", key, entry } } end
+        end
+      elseif not row.split then
+        ops[#ops + 1] = { op = "set", path = { "GameState", key }, value = want }
       end
-    elseif want ~= nil then
-      ops[#ops + 1] = { op = "set", path = { "GameState", key }, value = want }
-    elseif have ~= nil then
-      ops[#ops + 1] = { op = "del", path = { "GameState", key } }
     end
   end
   return ops
