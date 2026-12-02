@@ -294,6 +294,23 @@ end
 -- never hollowed) or a unit or the room. An empty table is diffed key by key
 -- but not hollowed (it could become a list): a read of it is a whole-table read.
 local function keyGrain(v) return rawget(v, 1) == nil end
+
+-- The before-image of a list (RoomHistory: encoding its rooms cost 2.5 s in
+-- live run 5): its length and each element's identity (tables) or value.
+-- An edit deep inside an old element is not seen (a documented blind spot).
+local function encodeList(v)
+  v = SHADOW[v] or v
+  local out = { "L" }
+  for i = 1, #v do
+    local x = rawget(v, i)
+    out[#out + 1] = type(x) == "table" and tostring(x) or encode(x)
+  end
+  return table.concat(out, ";")
+end
+local function wholeImage(v)
+  if type(v) == "table" and rawget(SHADOW[v] or v, 1) ~= nil then return encodeList(v) end
+  return encode(v, 3)
+end
 local function proxiable(v) return rawget(v, 1) == nil and next(v) ~= nil and getmetatable(v) == nil end
 
 -- Hollowing (live run 3: proxies are other objects, and H2T code that kept
@@ -355,7 +372,7 @@ local function touch(T, f, rootName, root, k)
       snap.enc, snap.sum, snap.keys = {}, {}, {}
       for ek in next, (SHADOW[v] or v) do snap.keys[ek] = true end
     else
-      snap.enc, snap.sum = encode(v, 3), summary(v)
+      snap.enc, snap.sum = wholeImage(v), summary(v)
     end
   else
     snap.grain = "scalar"
@@ -442,7 +459,7 @@ local function attachRoot(T, f, root, rootName)
         end
         return v
       end
-      readItem(T, g, tbl, "*", snap.value == v and type(snap.enc) == "string" and snap.enc or encode(v, 3))
+      readItem(T, g, tbl, "*", snap.value == v and type(snap.enc) == "string" and snap.enc or wholeImage(v))
       return v
     end,
     __newindex = function(_, k, v)
@@ -550,6 +567,9 @@ local function dropSlice(T)
 end
 
 local function openSlice(T, f)
+  -- live run 5: a thread of an action that started after `off` opened a slice no
+  -- wait hook closed, GameState stayed hollowed and the next reset never got ready
+  if not T.hooked then return end
   -- test tooling never stops the game thread: a stale slice is dropped and counted
   if T.open ~= nil then dropSlice(T) end
   f.t0 = os.clock()
@@ -593,8 +613,8 @@ local function closeSlice(T, f)
         if snap.enc[k] == nil and nowT[k] == nil then writeItem(T, f, tbl, k, "?", nilEnc, "<removed>", nil) end
       end
     else
-      local e = encode(now, 3)
-      local oe = type(snap.enc) == "string" and snap.enc or encode(snap.value, 3)
+      local e = wholeImage(now)
+      local oe = type(snap.enc) == "string" and snap.enc or wholeImage(snap.value)
       if e ~= oe then writeItem(T, f, tbl, "*", oe, e, type(snap.enc) == "string" and snap.sum or summary(snap.value), summary(now)) end
     end
   end
@@ -913,6 +933,7 @@ end
 
 local function hookAll(T)
   local game, g = T.game, rom.game
+  T.hooked = true
   local reg = game:Hooks()
   Hooks.sync(reg, g, OWNER, {
     { "wait", waitHook(T), 1 }, { "waitUnmodified", waitHook(T), 1 }, { "waitUntil", waitHook(T), 1 },
@@ -930,6 +951,7 @@ end
 
 local function unhookAll(T)
   local game, g = T.game, rom.game
+  T.hooked = false
   Hooks.sync(game:Hooks(), g, OWNER, {})
   unpauseModules(T)
   if T.scopedOrig then

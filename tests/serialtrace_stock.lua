@@ -260,6 +260,7 @@ function H2TTestParent()
 end
 function H2TTestSpend() GameState.Resources.MetaCurrency = GameState.Resources.MetaCurrency - 3 end
 function H2TTestReadA() return GameState.Flags.a end
+function H2TTestAppendRoom() table.insert(CurrentRun.RoomHistory, { Name = "B" }) end
 function H2TTestIdentity() return CurrentRun, GameState, GameState.GardenPlots, CurrentRun == H2TKeptRun end
 ]], "=serialtrace_fixture.lua", "t", stock))()
 
@@ -414,6 +415,29 @@ test("dump: the trace", function()
   has(text, '"saw":"authority#', "versions")
   cmd("serialtrace off")
   clean()
+end)
+
+test("a list (RoomHistory) is a whole key: an append is a write of it, its rooms are not encoded", function()
+  cmd("serialtrace on run=list")
+  realRun.RoomHistory = { { Name = "A" } }
+  game:InSeatContext(1, stock.H2TTestAppendRoom)
+  clean()
+  eq(#realRun.RoomHistory, 2, "retail table.insert on the real list")
+  local a = game:SerialTrace().actions[1]
+  assert(item(a.writes, "CurrentRun.RoomHistory", "*"), "the append is a write of the whole list")
+  cmd("serialtrace off")
+end)
+
+test("off while an action's task is waiting: nothing is hollowed or left open afterwards (live run 5)", function()
+  cmd("serialtrace on run=offwait")
+  realGS.GardenPlots[8] = { SeedName = "Seed", ReadyForHarvest = true }
+  game:ThreadInSeatContext(1, stock.H2TTestHarvest, realGS.GardenPlots[8])
+  game:ThreadInSeatContext(2, stock.H2TTestParent)
+  cmd("serialtrace off")
+  frames(1)
+  clean()
+  eq(realGS.GardenPlots[8].SeedName, nil, "the task finished on the real tables")
+  eq(realGS.Flags.child, true, "the child thread ran")
 end)
 
 test("fault personal: seat 2's spend writes the partition GameState holds (another seat's)", function()
