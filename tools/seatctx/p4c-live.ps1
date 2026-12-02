@@ -28,7 +28,13 @@ $consolation = 'RoomRewardConsolationPrize'
 $unlock = 'WorldUpgradeChallengeSwitchesExtra1'
 function HeroRow($H, [int]$Seat) { if ($Seat -eq 1) { return $H.primary } else { return $H.seat2 } }
 function Traits([int]$Seat) { return [string](Field (HeroRow (Heroes "traits$Seat") $Seat) 'traits') }
-function StateValue([string]$Path) { return [string]((Trio @('state', 'get', $Path)).values[$Path]) }
+# trio state get: the reply is the JSON object of trio.ps1 (a property per path).
+function StateValue([string]$Path) {
+    $r = Trio @('state', 'get', $Path)
+    $v = $r.values.$Path
+    if ($null -eq $v) { Note "state get $Path`: $($r | ConvertTo-Json -Compress -Depth 6)" }
+    return [string]$v
+}
 function AllLines([string]$Head) {
     return @((ReadShared "$trioRoot\server\profile\Hades2Together\status.txt") -split "`n" | Where-Object { $_ -cmatch "\A$Head " })
 }
