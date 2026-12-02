@@ -475,6 +475,27 @@ try {
         StopRecord
     }
 
+    if (Want 'D6') {
+        # ---- D6 (diagnosis, lead): how much a seat's hit takes off the vow Typhon head, stage 1 and stage 4 ----
+        # attacker seat 1 (the retail unit's seat = retail single-player's hero), seat 2 (a guest), none;
+        # retail CalculateDamageMultipliers in the attacker's context and one retail Damage of 1000 each.
+        $g = $Guardians.Q
+        Note "`n## D6 誓约提丰头的伤害（诊断）"
+        Enter-Boss $g
+        StartRecord 'D6'
+        foreach ($stage in 1, 4) {
+            $u = Push-Stage $g $stage
+            $null = Advance-Until @('boss', 'invulnerable', '==', 'none', '--unit', $g.boss) 150
+            foreach ($who in '1', '2', 'none') {
+                $r = TrioSoft @('bossmp', 'damage', 'TyphonHead', $who, '1000')
+                $row = if ($r) { $r.header } else { 'no reply' }
+                Note "D6 stage $stage attacker=$who`: $row"
+                Check 'D6' "stage $stage attacker $who readback" ([bool]$r) "$row"
+            }
+        }
+        StopRecord
+    }
+
     $null = Trio @('godkeep', 'off')
     $end = (Rows (Trio @('seatctx', 'status'))) -join "`n"
     foreach ($inv in 'leak', 'foreignWrite', 'caught', 'error', 'openAtRefresh', 'detectMismatch') {
