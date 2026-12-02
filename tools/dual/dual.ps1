@@ -13,9 +13,8 @@ $script:DualSafeRooms = @('F_Reprieve01')
 # The game window of an instance (multitrio, class 3): stock "Hades II"; a trio
 # instance gives its own window the unique title "Hades II [<set>-<name>]" once at
 # its start, so the OBS recorder of each set binds its own windows by title and
-# never touches another set's window. "Hades II H2T-..." is a binding title an
-# older recorder may have left.
-function Test-DualGameTitle([string]$Title) { return $Title -cmatch '\AHades II(?: \[[^\]]+\]| H2T-\S+)?\z' }
+# never touches another set's window.
+function Test-DualGameTitle([string]$Title) { return $Title -cmatch '\AHades II(?: \[[^\]]+\])?\z' }
 
 if (-not ('H2TDualTitle' -as [type])) {
     Add-Type -TypeDefinition @'

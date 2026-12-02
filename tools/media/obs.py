@@ -292,9 +292,8 @@ def unique_title(role: str) -> str:
 
 
 def is_game_title(title: str) -> bool:
-    """The game window: stock 'Hades II', a unique 'Hades II [<set>-<name>]', or a binding
-    title 'Hades II H2T-*' an older recorder left."""
-    return title == GAME_TITLE or bool(re.fullmatch(r"Hades II (\[[^\]]+\]|H2T-\S+)", title))
+    """The game window: stock 'Hades II' or a unique 'Hades II [<set>-<name>]'."""
+    return title == GAME_TITLE or bool(re.fullmatch(r"Hades II \[[^\]]+\]", title))
 
 
 def game_window(pid: int, role: str) -> dict:

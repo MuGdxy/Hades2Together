@@ -275,7 +275,7 @@ class UniqueTitleTests(unittest.TestCase):
     def test_titles(self):
         self.assertTrue(obs.is_game_title("Hades II"))
         self.assertTrue(obs.is_game_title("Hades II [2-guest1]"))
-        self.assertTrue(obs.is_game_title("Hades II H2T-hold"))
+        self.assertFalse(obs.is_game_title("Hades II H2T-hold"))
         self.assertFalse(obs.is_game_title("Hades II Already Running"))
         obs.configure(2)
         self.assertEqual((obs.unique_title("authority"), obs.unique_title("guest"), obs.unique_title("guest2")),
@@ -288,8 +288,8 @@ class UniqueTitleTests(unittest.TestCase):
         w = obs.game_window(46524, "guest")
         self.assertEqual((w["hwnd"], w["title"], self.renamed), (7, "Hades II [1-guest1]", []))
 
-    def test_own_window_with_an_old_title_gets_its_unique_title(self):
-        self.patch("list_windows", lambda pid: [{"hwnd": 9, "title": "Hades II H2T-hold", "class": "c", "width": 1, "height": 1}])
+    def test_own_window_with_the_stock_title_gets_its_unique_title(self):
+        self.patch("list_windows", lambda pid: [{"hwnd": 9, "title": "Hades II", "class": "c", "width": 1, "height": 1}])
         w = obs.game_window(46524, "guest2")
         self.assertEqual((w["title"], self.renamed), ("Hades II [1-guest2]", [(9, "Hades II [1-guest2]")]))
 
