@@ -169,8 +169,8 @@ local function hostGame(g)
   local native = { h2t_active_submit = function(...) submitted[#submitted + 1] = { ... }; return true end }
   local game = { hostInput = { native = native, slot = slot, room = room, hero = hero, id = 40, load = 5,
     bound = true, token = 1, connectionGeneration = 1, lastToken = 1, phase = "ready" } }
-  function game:InputOwner() return slot, room, hero, 5 end
-  function game:PrimaryAlive() return true end
+  function game:PadOwner() return slot, room, hero, 5 end
+  function game:HeroStands() return true end
   function game:InputAllowed() return true end
   function game:FaceUnit(id, angle) self.aimState = self.aimState or {}; return Aim.face(g, id, angle, self.aimState) end
   return game, submitted
@@ -195,7 +195,7 @@ test("host sampler: an aimed press turns the hero first, the native gets aim 0",
   eq(game.aimState.faced, 1)
   -- Unsupported buttons stay refused.
   local ok, reason = Host.submit(game, Messages.input(1, 1, 0, 0, 8, 0, 0, 10))
-  eq(ok, false); assert(reason:find("host sampler supports", 1, true))
+  eq(ok, false); assert(reason:find("pad sampler supports", 1, true))
 end)
 
 test("guest sampler: the seat's unit turns to the aim before the press", function()
@@ -206,7 +206,7 @@ test("guest sampler: the seat's unit turns to the aim before the press", functio
   local native = { h2t_guest_capacity = 4,
     h2t_guest_submit = function(...) submitted[#submitted + 1] = { ... }; return true end }
   local game = { session = { slots = { [2] = slot } } }
-  function game:InputOwner() return slot, room, hero, 5 end
+  function game:SeatWorld() return room, hero, 5 end
   function game:InputAllowed() return true end
   function game:FaceUnit(id, angle) self.aimState = self.aimState or {}; return Aim.face(g, id, angle, self.aimState) end
   Guest.states(game)[2] = { seatId = 2, id = 77, slot = slot, load = 5, room = room, hero = hero, native = native,

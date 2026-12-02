@@ -139,7 +139,9 @@ stock.SetupHeroObject = function(room)
   units[90] = primary
   return "stock return", nil, true
 end
-assert(preLoad)({ name = hub.Name })
+-- The next control pump hooks the hub setup now that the script defined it
+-- (the registry attaches a pending name, hack/hooks.lua).
+authority:Install()
 anyLoad({ name = hub.Name })
 assert(authority:ReadActors().room == nil and #authority:ReadActors().heroes == 0)
 stock.CurrentHubRoom = hub

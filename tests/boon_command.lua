@@ -11,6 +11,7 @@ local env = setmetatable({ rom = { game = {
   CurrentRun = { CurrentRoom = room, Hero = { ObjectId = 100 } }, SessionState = { MapLoads = 1 },
   SessionMapState = { DeferredObstacleInitializationFinished = true },
   MapState = { RoomRequiredObjects = { [90] = source }, RewardPointsUsed = { [55] = 90 } },
+  LootObjects = { [90] = source },
   -- Any rolled ordinary trait with stock TraitData is grantable (not only two Poseidon names).
   TraitData = { PoseidonWeaponBoon = { Slot = "Melee" }, PoseidonSpecialBoon = { Slot = "Secondary" },
     PoseidonCastBoon = { Slot = "Ranged" } },
@@ -22,21 +23,21 @@ function env.import(path)
 end
 local Session, Game = env.import("protocol/session.lua"), env.import("hack/game.lua")
 local Menu, Console = env.import("hack/menu.lua"), env.import("dev/console.lua")
-local session = Session.new("serve+play")
+local session = Session.new("serve")
 assert(Session.join(session, "Host", 1) and Session.join(session, "Guest", 3))
-local game, name = Game.new(session, 1), "PoseidonSpecialBoon"
+local game, name = Game.new(session), "PoseidonSpecialBoon"
 game:OnMap(room.Name)
 function game:BoundGuestUnit(seat) if seat == 3 then return unit end end
 local roll = { options = { "PoseidonWeaponBoon", name, "PoseidonCastBoon" },
   rarities = { PoseidonWeaponBoon = "Common", [name] = "Rare", PoseidonCastBoon = "Rare" } }
-local reward = { id = 2, encounterId = 1, kind = source.Name, guests = {
+local reward = { id = 2, encounterId = 1, kind = source.Name, shares = {
   [3] = { slot = session.slots[3], unit = unit, actorId = 300, round = 4, rolls = { [4] = roll } }
 } }
 local load = game.roomLoad
 load.id, load.boonClaims = 7, { reward }
 load.boonOffer = { id = 2, source = source, objectId = 90, encounter = room.Encounter, reward = reward }
 local calls = 0
-function game:GrantGuestBoon(roomId, rewardId, seat, token)
+function game:GrantSeatBoon(roomId, rewardId, seat, token)
   local entry = reward.seats[3]
   assert(roomId == 7 and rewardId == 2 and seat == 3)
   if entry.consumed then

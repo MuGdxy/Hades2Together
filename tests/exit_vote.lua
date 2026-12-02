@@ -332,9 +332,9 @@ local function authority()
   local api = socketApi()
   g = stockGame()
   env.rom.game = g
-  local session = Session.new("serve+play", 4)
+  local session = Session.new("serve", 4)
   local seat = Session.join(session, "Host")
-  local game = Game.new(session, seat)
+  local game = Game.new(session)
   game.inputSequences = {}
   game.current = { room = g.CurrentRun.CurrentRoom, load = { id = 7, name = "F_Combat01" } }
   function game:ActiveRoom() return self.current.room end
@@ -352,8 +352,7 @@ local function authority()
   function game:SubmitInput(_, s) self.inputSequences[s] = (self.inputSequences[s] or 0) + 1; return true end
   function game:ViewSnapshot(actors, tick, ack) return WorldView.snapshot(self, g, actors, tick, 4, ack) end
   local server = assert(Server.live(api, 27780, game))
-  game:InstallRoomSync()
-  game:InstallExitVote()
+  game:InstallHooks()
   -- The created prompt components of the authority window.
   local nextId = 9000
   g.components = {}
@@ -418,7 +417,8 @@ test("(a) guest seat 2 starts, host confirms through the control queue: go at on
   local prompt = game.exitPrompt
   eq(prompt.shown, true)
   eq(g.components[prompt.ids.title].text, "Exit vote by P2: door 300 -> F_Combat02 (ZeusUpgrade)")
-  eq(g.components[prompt.ids.votes].text, "Host (you) undecided | P2 confirmed | Seat 3 offline | Seat 4 offline")
+  -- The authority window sits nobody (D049): no "(you)".
+  eq(g.components[prompt.ids.votes].text, "Host undecided | P2 confirmed | Seat 3 offline | Seat 4 offline")
   eq(g.components[prompt.ids.timer].text:match("^Time left %d+ s$") ~= nil, true)
   -- The host's CLI: exit confirm 1 through the console and the control callback.
   local console = Console.new(game.session)
@@ -486,7 +486,7 @@ test("(c) host starts, guest silent: at the deadline both heroes go to the door,
   eq(errors(p2), "")
 end)
 
-test("refusals: locked door, offline/watch, stale; host's locked door keeps the stock refusal; guest seat via queue refused", function()
+test("refusals: locked door, offline/watch, stale; a locked door keeps the stock refusal; any roster seat via the queue", function()
   local server, api, game = authority()
   local p2 = joined(server, api, "P2")
   frames60(server, api, game, 3)
@@ -506,7 +506,10 @@ test("refusals: locked door, offline/watch, stale; host's locked door keeps the 
   local reply = game:ExitVoteCommand({ "exit", "start", "1", "300" })
   eq(reply:match("^ERR exit start seat=1 door=300 room exits not ready") ~= nil, true, reply)
   g.CurrentRun.CurrentRoom.blocked = nil
-  eq(game:ExitVoteCommand({ "exit", "confirm", "2" }):match("is a guest seat") ~= nil, true)
+  -- Every seat may use the control queue (D049: no seat is special).
+  local seat2 = game:ExitVoteCommand({ "exit", "confirm", "2" })
+  eq(seat2:match("^ERR exit confirm seat=2 no exit vote") ~= nil, true, seat2)
+  eq(game:ExitVoteCommand({ "exit", "confirm", "3" }):match("not in the roster") ~= nil, true)
   eq(game:ExitVoteCommand({ "exit", "bogus", "1" }):match("^ERR usage") ~= nil, true)
   game.roomSync.phase = "waiting"
   eq(game:ExitVoteCommand({ "exit", "start", "1" }):match("D036 barrier") ~= nil, true, "not while the room starts")

@@ -22,10 +22,10 @@ rom = { game={ CurrentRun={ CurrentRoom=room, Hero=hero }, SessionState={ MapLoa
   data={ h2t_guest_capacity=true, h2t_guest_actor=function(seat) assert(seat == 3); return binding end } }
 -- heldBoons lists traits offered by a GodLoot pool (stock LootData_<God>.lua).
 rom.game.LootData = { PoseidonUpgrade={ GodLoot=true, PriorityUpgrades={ weapon, special } } }
-local session = Session.new("serve+play")
+local session = Session.new("serve")
 for seat, name in ipairs({ "Host", "Pending", "Guest" }) do Session.join(session, name, seat) end
 Session.release(session, 3)
-local game = Game.new(session, 1)
+local game = Game.new(session)
 game:OnMap(room.Name)
 game.guestInputs = { [2]={ id=899, load=7, publication=10, reason="retiring" },
   [3]={ session=session, slot=session.slots[3], room=room, hero=hero, load=8,

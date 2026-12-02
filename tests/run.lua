@@ -65,9 +65,9 @@ local Console = import("dev/console.lua")
 local Bridge = import("dev/bridge.lua")
 
 test("session seats stick to a name", function()
-  local session = Session.new("serve+play")
+  local session = Session.new("serve")
   eq(Session.isAuthority(session), true)
-  eq(Session.loadsClient(session), true)
+  eq(Session.loadsClient(session), false)
   eq(Session.isAuthority(Session.new("play")), false)
   eq(Session.loadsClient(Session.new("serve")), false)
 
@@ -124,7 +124,7 @@ test("a play-side Game binds no seat", function()
 end)
 
 test("dev console keeps an offline player's seat for their name", function()
-  local session = Session.new("serve+play")
+  local session = Session.new("serve")
   eq(Session.join(session, "Mel"), 1)
   local console = Console.new(session)
   eq(Console.execute(console, "player add"), "OK joined 2 Fake1")
@@ -153,12 +153,12 @@ test("dev console keeps an offline player's seat for their name", function()
   Console.extensions.enter = nil
   eq(Console.execute(console, "nope"), "ERR unknown command")
   local status = Console.execute(console, "status")
-  eq(status:find("role=serve+play", 1, true) ~= nil, true)
+  eq(status:find("role=serve", 1, true) ~= nil, true)
   eq(status:find("players=4", 1, true) ~= nil, true)
 end)
 
 test("queued commands add a fake player", function()
-  local session = Session.new("serve+play")
+  local session = Session.new("serve")
   Session.join(session, "Mel")
   local console = Console.new(session)
   local results = Bridge.applyLines(console, { "player add Second Mel", "" })
@@ -217,7 +217,8 @@ test("rules modules do not touch the game", function()
     ["hack/hub_room.lua"] = true,
     ["hack/world_night.lua"] = true,
     ["hack/world_view.lua"] = true,
-    ["hack/primary_down.lua"] = true,
+    ["hack/down.lua"] = true,
+    ["hack/hooks.lua"] = true,
     ["hack/stock_boon.lua"] = true,
     ["hack/stock_reward.lua"] = true,
     ["hack/guest_boon.lua"] = true,
