@@ -115,7 +115,7 @@ node tools/research/sync_graph/check_page.mjs <展示页目录>
 
 `--site` 写 `<目录>/graph.json` 并把 `tools/research/sync_graph/graph.html` 拷过去；`--out <文件>` 只写 JSON。当前展示页目录：`agent-server/data/tmp/Es3xLA5-iG7B/site/h2t-videos/`（页面地址 `/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/graph.html`）。
 
-当前展示页（2026-12-02）用的是 perseat 的 `seat_state.tsv` + `seat_trace.json`（h2t-perseat 分支，真实追踪）再加本目录的 Hub 样例 trace（每个节点标“样例”）和一条虚构的示例违例 `sample_violations.json`（只演示违例图层，serialcheck 产出后换掉）。
+当前展示页（2026-12-02，serialcheck）由 `tools/research/serialcheck_page.py` 生成：perseat 的 `seat_state.tsv` + `seat_trace.json`，加 serialcheck 三次实机运行时轨迹（p2 两席领不同神、bossmp L2 抓取、故意违例；`docs/research/serialcheck.md` §6）与它们的违例（真实的一条越界写），不再含样例。hub 的 A–E 真实追踪合入后再加。
 
 样例输入在 `tools/research/sync_graph/`：`sample_partition.tsv`、`sample_trace.json`（据 `hub-two-maps.md` A–E 与 `hub-local.md` §1.2，原版出处为本机 Steam v1.143476 `Content/Scripts`），未经追踪器验证，样例里的分区与合并算子是待 perseat 定的建议。
 

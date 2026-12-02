@@ -110,3 +110,20 @@ python tools/research/sync_graph.py --partition tools/research/seat_state.tsv \
 ## 5. 实机（`tools/trio/live-serialcheck.ps1`）
 
 见第 6 节的读回。每项：CLI 前态 → `serialtrace on` → 跳转本身的动作 → `serialtrace dump` → 读回 + 检查器。S1 p2 两席领不同神；S2 bossmp L2 波吕斐摩斯抓取（`live-bossmp.ps1 -Only L2 -SerialTrace`）；S3 故意违例（关掉个人分区切换）。hub H5（花园并发申请）在 hub 合入后补。
+
+## 6. 实机读回（2026-12-02，第 6 轮，`9c4cc98`，`tools/trio/live-serialcheck.ps1 -Publish`，视频 key `serialcheck/S1|S2|S3`）
+
+| 项 | 前态（CLI） | 动作 | 后态读回 | 检查器 |
+| --- | --- | --- | --- | --- |
+| S1 p2 两席领不同神 | seatctx on、god lock、`loot ApolloUpgrade` + `enter F_Combat02`、`met`、`env clear`；轨迹 on | 席 1 领阿波罗；（暂停记录：`loot ZeusUpgrade` + `enter F_Combat03`、`met`、`env clear`、检查点 `sczeus`；恢复）席 2 领宙斯、席 1 领另一个宙斯 | 席 1 `ApolloSpecialBoon,ZeusManaBoltBoon`，席 2 `ZeusWeaponBoon`（无阿波罗）；席位上下文 leak/foreignWrite/caught/error/openAtRefresh 全 0；两访客木偶 25、viewGuard +0 | 8 个行为（3 次授予 + 出口解锁任务 + 换房同步点 `RoomEnd:F_Combat02`），违例 0；读集不完整 3/8（`UnlockRoomExits` 遍历顶层与超片段上限，`Personal.saveWith` 参数） |
+| S2 bossmp L2 抓取 | `live-bossmp.ps1 -Only L2`：bossN 检查点、席 1 远离/席 2 贴近、`aggro force Polyphemus 2`；轨迹随录像开 | `boss weapon PolyphemusPlayerGrab`（他自己的 AI 出招） | 只有席 2 被封（`PolyphemusPlayerGrab+PreGrab`），席 1 移动 288；释放、被甩开、再移动 288；两访客 rule 9 通过 | 422 个行为（伤害作用域、AI 与触发任务），违例 0；最大片段 27 ms，总开销 1.1 s；读集不完整 372/422（伤害事件参数表被改写：`args`；其他单位：`unit`）——这部分不能断言无冲突 |
+| S3 故意违例 | `reset sczeus`、god lock；轨迹 on、`fault personal on` | 席 2 领宙斯 | — | `--expect out_of_bounds_write` 通过：席 2 的授予写了席 1 的个人键 `GameState.LastPickedTraitName`（`ApolloSpecialBoon → ZeusSpecialBoon`） |
+
+前几轮发现并在根源修掉的记录器问题（都由实机暴露，离线 `tests/serialtrace_stock.lua` 各加了复现）：
+1. 第 1 轮 L2 记到 0 个行为：抓取是引擎触发的任务，不经 `SeatContext.scoped` → 加“任务行为”（`resume` 处）。
+2. 第 2 轮服务器停住：`pause` 期间片段跨 `wait` 未关闭，下一片段断言 → 片段在 `wait` 总是关闭；记录器从不在游戏里报错（`stale` 计数）。
+3. 第 3 轮席 2 绑定被退役（`seat2 unbound`）：代理对象与真表不相等，H2T 在片段里取到的 `g.CurrentRun` 代理后来与真表比较失败 → 改为原地挖空，身份不变。
+4. 第 4 轮服务器停住：`off` 在片段已关后再卸一次，把全局 `next` 置空 → 只还原一次（替身环境里 `next` 也设成原始全局，与游戏一致）。
+5. 第 5 轮 `reset` 不能就绪：`off` 之后起的线程又开了片段，无人关闭 → 只在钩子装着时开片段；`RoomHistory` 前像 2.5 s → 列表只记长度与元素身份。
+
+展示页：`python tools/research/serialcheck_page.py --site <展示页目录>` 从提交的实机轨迹（`tools/research/serialcheck_runs/<运行>/serialtrace-authority.json`）重跑检查器（带期望）并与 perseat 的 `seat_trace.json` 一起导出 `graph.json`；`tests/test_serialcheck.py` 的 `LiveRunsTest` 每次全量都重跑并校验页面。hub H5（花园并发申请）与访客端轨迹在 hub 合入后补。

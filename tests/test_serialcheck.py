@@ -1,6 +1,7 @@
 """tools/research/serialcheck.py: the D076 runtime checks on hand-made traces
 (docs/research/serialcheck.md), and the export through sync_graph."""
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -236,6 +237,32 @@ class SerialCheckTest(unittest.TestCase):
         self.assertEqual(g.returncode, 0, g.stderr)
         self.assertEqual(len(json.loads((out / "g.json").read_text(encoding="utf-8"))["violations"]), 1)
         self.assertIn("越界写", (out / "r.md").read_text(encoding="utf-8"))
+
+
+class LiveRunsTest(unittest.TestCase):
+    """The committed live traces (tools/research/serialcheck_runs, live run 6) give
+    their recorded verdicts again, and the showcase graph built from them validates."""
+
+    def test_live_runs_and_page(self):
+        import serialcheck_page as page
+        with tempfile.TemporaryDirectory() as tmp:
+            graph, errors = page.build(Path(tmp))
+            self.assertEqual(errors, [])
+            self.assertEqual(sg.validate(graph), [])
+            self.assertFalse(graph["meta"]["sample"])
+            kinds = [v["kind"] for v in graph["violations"]]
+            self.assertEqual(kinds, ["out_of_bounds_write"])
+            names = {n["name"] for n in graph["nodes"] if n["kind"] == "action"}
+            self.assertTrue(any(n.startswith("L2/") for n in names))
+            self.assertTrue(any(n.startswith("p2/") for n in names))
+            self.assertIn("读集不完整", (Path(tmp) / "L2-report.md").read_text(encoding="utf-8"))
+            out = Path(tmp) / "site"
+            self.assertEqual(page.main(["--site", str(out)]), 0)
+            node = shutil.which("node")
+            if node:
+                r = subprocess.run([node, str(ROOT / "tools/research/sync_graph/check_page.mjs"), str(out)],
+                                   capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 if __name__ == "__main__":
