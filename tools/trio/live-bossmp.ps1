@@ -464,6 +464,17 @@ try {
     Fail "script error: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"
 } finally {
     StopRecord
+    # The instances' logs and status files before trio run's end check restarts a stopped one (run 7: lost).
+    try {
+        $logs = Join-Path $Out 'logs'
+        $null = New-Item -ItemType Directory -Force -Path $logs
+        foreach ($inst in 'server', 'guest1', 'guest2') {
+            foreach ($rel in @('Ship\Hades II.log', 'profile\Hades2Together\status.txt', 'profile\Hades2Together\view-status.txt')) {
+                $src = "$trioRoot\$inst\$rel"
+                if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination "$logs\$inst-$(Split-Path $rel -Leaf)" -Force }
+            }
+        }
+    } catch { Note "log copy failed: $_" }
     python "$Repo\tools\trace\isolation.py" snapshot (Join-Path $Out 'saved-after.json') after | Out-Null
     python "$Repo\tools\trace\isolation.py" compare (Join-Path $Out 'saved-before.json') (Join-Path $Out 'saved-after.json') > (Join-Path $Out 'saved-compare.json')
     Note "saved games compare exit=$LASTEXITCODE"
