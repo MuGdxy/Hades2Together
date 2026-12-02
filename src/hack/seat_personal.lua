@@ -82,12 +82,28 @@ local function own(root, key, t)
   return out
 end
 
-local function identity(P, seat) return P.seatId[seat] or ("seat" .. tostring(seat)) end
+-- A seat nobody has named yet (the stock seat before its player joins, a
+-- reconnect before the hello) plays as a placeholder player "seat<n>": it runs
+-- like any player, but nobody owns it, so it is never saved, digested or
+-- copied from (Personal.isPlaceholder).
+local function identity(P, seat)
+  local id = P.seatId[seat]
+  if id then return id end
+  id = "seat" .. tostring(seat)
+  P.placeholders = P.placeholders or {}
+  P.placeholders[id] = true
+  return id
+end
 local function liveRootOf(g, root) return root == "GameState" and g.GameState or g.CurrentRun end
 Personal.identity = identity
 
 local function seatOfIdentity(P, id)
   for seat, other in pairs(P.seatId) do if other == id then return seat end end
+end
+
+-- True for a placeholder player no named seat holds (see identity).
+function Personal.isPlaceholder(P, id)
+  return (P.placeholders or {})[id] == true and seatOfIdentity(P, id) == nil
 end
 
 -- A player's GameState values now: the live tables while its seat holds the
@@ -109,7 +125,7 @@ local function copySource(P, id)
   local candidates = {}
   for seat in pairs(P.online or {}) do
     local other = identity(P, seat)
-    if other ~= id and P.players[other] then candidates[#candidates + 1] = other end
+    if other ~= id and P.players[other] and not Personal.isPlaceholder(P, other) then candidates[#candidates + 1] = other end
   end
   if #candidates == 0 then return nil end
   table.sort(candidates)
@@ -556,6 +572,7 @@ local function exportPlayers(P, g)
   P.saveCount = token
   local players = {}
   for id, player in pairs(P.players) do
+    if Personal.isPlaceholder(P, id) then goto continue end
     local entry = { GameState = {} }
     for _, key in ipairs(GAME_KEYS) do entry.GameState[key] = own("GameState", key, player.GameState[key]) end
     if type(run) == "table" and player.run == run then
@@ -563,6 +580,7 @@ local function exportPlayers(P, g)
       for _, key in ipairs(RUN_KEYS) do entry.CurrentRun[key] = own("CurrentRun", key, player.CurrentRun[key]) end
     end
     players[id] = entry
+    ::continue::
   end
   local runId = type(run) == "table" and ("h2t-" .. tostring(os.time()) .. "-" .. token) or nil
   return { version = Personal.SAVE_VERSION, runId = runId, players = players }, runId

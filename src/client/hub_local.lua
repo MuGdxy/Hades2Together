@@ -27,7 +27,7 @@
 -- Nothing is written to disk (D040 invariant 1 holds in both modes: the gate
 -- refuses Gate.PERSIST and Gate.PLATFORM in local mode as well).
 
-local GraphCodec = import("protocol/graph_codec.lua")
+local GraphCodec = import("gameplay/value_graph.lua")
 local Messages = import("protocol/messages.lua")
 local Stream = import("authority/hub_stream.lua")
 local SeatState = import("gameplay/seat_state.lua")

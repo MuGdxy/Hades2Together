@@ -166,5 +166,30 @@ check("a main story tier: every online seat pays and gets the records; the offli
   print("     " .. game:GiftLine())
 end)
 
+check("phase 3: the return keepsake for every paying online seat; retail GiveGift routed to the team gift", function()
+  -- a keepsake level of this NPC unlocked by the main story tier (retail GiftData shape)
+  g.GiftData = g.GiftData or {}
+  g.GiftData.NPC_Test_01 = { { Gift = "TestKeepsake01", GameStateRequirements = {
+    { PathTrue = { "GameState", "TextLinesRecord", "TestGiftMain02" } } } } }
+  npc.GiftTextLineSets = { TestGiftMain02 = { Name = "TestGiftMain02", Cost = { GiftPoints = 1 }, PlayOnce = true } }
+  Gift.MAINLINE_GIFT.TestGiftMain02 = true
+  g.PlayerReceivedGiftPresentation = noop
+  online = { [1] = true, [2] = true }; refresh()
+  for seat = 1, 3 do setWallet(seat, "GiftPoints", 1) end
+  -- the gift menu's retail call on the authority (seat 2 gives) goes through TeamGift
+  local reg = Hooks.new()
+  Hooks.sync(reg, g, "perseat", game:GiftHooks())
+  game.talk = { mainline = { { id = 2, name = "TestGiftMain02", talker = 2, kind = "gift", present = { 1, 2 }, absent = { 3 }, applied = {} } }, counts = {} }
+  Ctx.scoped(s, g.CurrentRun, heroes[2], g.GiveGift, npc, "GiftPoints", 1, npc.GiftTextLineSets.TestGiftMain02)
+  Hooks.uninstall(reg, g)
+  eq(game.giftRouted, 1, "routed"); eq(game.giftLast.team, true, "team gift")
+  eq(amount(1, "GiftPoints"), 0, "seat 1 paid"); eq(amount(2, "GiftPoints"), 0, "seat 2 paid")
+  eq(value(2, "GameState", "GiftPresentation").TestKeepsake01, true, "the giver's keepsake (retail)")
+  eq(value(1, "GameState", "GiftPresentation").TestKeepsake01, true, "seat 1 paid: its own keepsake")
+  eq(value(1, "GameState", "NewKeepsakeItem").TestKeepsake01, true, "seat 1: new keepsake mark")
+  eq((value(3, "GameState", "GiftPresentation") or {}).TestKeepsake01, nil, "offline seat 3 did not pay: no keepsake")
+  eq(table.concat(game.giftLast.keepsakes, ","), "1:TestKeepsake01", "readback")
+end)
+
 print(("seat_gift: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

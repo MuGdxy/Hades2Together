@@ -212,6 +212,8 @@ MANIFEST: list[Test] = [
     lua("hub_claim_stock", SCRIPTS, label="lua/hub_claim_stock (hub H5: a harvest claim runs retail UseGardenPlot in the claimant's context, equal to retail's own)"),
     lua("seat_world_buy", SCRIPTS, label="lua/seat_world_buy (perseat phase 2: world purchase paid by every online seat, products, team views, retail equivalence)"),
     lua("seat_gift", SCRIPTS, label="lua/seat_gift (perseat phase 2: gifts per seat, main story gifts as team events, records for absent seats)"),
+    Test("lua/h2t_save (D083: the authority's own save at retail autosaves, path guard, restore on start)", "local",
+         [[LUA, "tests/h2t_save.lua", SCRIPTS, "{tmp}"]]),
     lua("state_partition", SCRIPTS, label="lua/state_partition (perseat phase 2: trio state set/get/dump --seat through the partition)"),
     Test("lua/seat_state_scan", "local", [[LUA, "tools/research/seat_state.lua", SCRIPTS, "--check"]]),
     Test("lua/seat_trace (R/W tracer: wallet actions, classes, fence)", "local",

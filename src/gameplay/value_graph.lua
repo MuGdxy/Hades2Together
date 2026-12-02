@@ -1,9 +1,8 @@
--- A Lua value graph (shared tables and cycles kept) as text. Two users:
---   * the Crossroads local mode (D068, docs/research/hub-local.md §2.2): the
---     authority streams a seat its run state in this form (D074 units,
---     in memory only: guests persist nothing, D040);
---   * the test-only checkpoint files (docs/milestone.md, M0 G3; the trio
---     server stages tools/milestone/persist.lua, which returns this module).
+-- The H2T value graph (D083): a Lua value graph (shared tables and cycles
+-- kept) as text. One format for every state H2T writes to disk: the
+-- authority's own save (hack/h2t_save.lua) and the test checkpoints
+-- (tools/milestone/persist.lua reuses this module, staged as dual_persist.lua).
+-- Only the authority writes these files (guests persist nothing, D040).
 --
 -- Like the stock save (SaveLogic.lua:224-236) only data is kept: functions,
 -- userdata and threads are left out (counted in `skipped`), metatables dropped.

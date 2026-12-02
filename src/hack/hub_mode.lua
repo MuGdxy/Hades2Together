@@ -27,7 +27,7 @@
 -- ...) as one plain table of the world entries and the seat's entries. With
 -- no personal partition attached (seat context off) the whole state is sent.
 
-local GraphCodec = import("protocol/graph_codec.lua")
+local GraphCodec = import("gameplay/value_graph.lua")
 local SeatState = import("gameplay/seat_state.lua")
 local Personal = import("hack/seat_personal.lua")
 local HubRoom = import("hack/hub_room.lua")

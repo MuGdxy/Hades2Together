@@ -19,6 +19,11 @@ return {
   -- perseat phase 2 item 6: allow the authority's save while seats are online, every player's personal
   -- state saved by identity in the host world (GameState.H2TPersonal). Off until a live save -> reload check.
   saveWithSeats = false,
+  -- D083: the authority's own save (hack/h2t_save.lua) at every retail autosave moment, and its restore
+  -- once per authority start. h2tSaveDir: nil = <USERPROFILE>\Hades2Together (never under Saved Games).
+  h2tSaveEnabled = true,
+  h2tSaveRestore = true,
+  h2tSaveDir = nil,
   -- D036: seconds the room-entry barrier waits for every seat's roomReady.
   roomSyncTimeout = 30,
   -- Guest view: seconds a map follow may load before it fails and is retried

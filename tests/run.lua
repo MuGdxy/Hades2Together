@@ -229,6 +229,7 @@ test("rules modules do not touch the game", function()
     ["hack/seat_personal.lua"] = true, -- the per-seat personal GameState/CurrentRun keys (perseat)
     ["hack/world_purchase.lua"] = true, -- world purchases paid by every online seat, team views (perseat phase 2)
     ["hack/team_gift.lua"] = true, -- gifts as team events (perseat phase 2)
+    ["hack/h2t_save.lua"] = true, -- the authority's own save (perseat, D083)
     -- Pure, but names the retail tables it partitions (GameState/CurrentRun, perseat).
     ["gameplay/seat_state.lua"] = true,
     ["hack/guest_gate.lua"] = true,

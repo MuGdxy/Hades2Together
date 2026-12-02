@@ -193,7 +193,7 @@ end
 -- P2): retail keeps CurrentRun.Hero across rooms and binds each room's unit to
 -- it (SetupHeroObject). Its traits, health, mana and weapons stay with it; a
 -- seat that went down in the room it left comes back with 1 HP (D026,
--- hack/guest_transition.lua). Outside a combat run (hub) the table is a fresh
+-- hack/down.lua). Outside a combat run (hub) the table is a fresh
 -- CreateNewHero result, as before.
 function Game:EnsureGuestActor(state)
   local binding = GuestInput.actor(state.native, state.seatId)
@@ -211,13 +211,6 @@ function Game:EnsureGuestActor(state)
     end
     if type(actor) ~= "table" or actor == state.hero then return false end
     actor.ObjectId = state.id
-    if run and state.run == run and state.health then
-      actor.Health = state.health.hp
-      -- Old retained death records carried no maximum. In that case keep
-      -- the table's maximum.
-      actor.MaxHealth = state.health.maxHp or actor.MaxHealth
-      if actor.Health and actor.Health > 0 then actor.IsDead = nil end
-    end
     g.AttachLua({ Id = state.id, Table = actor })
     binding = GuestInput.actor(state.native, state.seatId)
     if not binding or binding.actor ~= actor or binding.id ~= state.id or binding.load ~= state.load then return false end

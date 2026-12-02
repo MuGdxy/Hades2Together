@@ -58,11 +58,10 @@
 | `src/hack/hub_claim.lua` | 权威 | 十字路口的世界申请（H5，hub-local §1.3 (a)）：按到达顺序逐个服务，原版判定后在申请席上下文里跑原版函数，申请席收世界 + 个人重装、他席收世界重装，回 `hubClaimResult`；被拒回原因。种类表 `KINDS`（现有 `harvest`）。状态行 `hubClaim served= denied= failed= queued= last=`。 |
 | `src/hack/seat_uplink.lua` | 权威 | 每席个人增量的唯一接收端（H4、D075 共用）：按席版本收 `seatDelta` 分片与 `seatCommit`，组装、摘要校验、逐路径只收个人分区（世界路径拒收计数），经 perseat 的 `Game:SeatPersonalApply` 写入，回 `seatAck`（重发时给出权威版本）；每席发件箱 `SeatSend`/`TakeSeatMessages`。状态行 `seatUplink seat=`。 |
 | `src/client/seat_uplink.lua` | 访客 | 本席个人增量的唯一发送端：私聊记录（`client/talk_local.lua`）与十字路口本地游玩（`client/hub_local.lua`）共用一个版本计数；一次只有一个版本在途，重发回执时在权威版本上重建同一组增量（同一基版本只重建一次）。视图状态行 `seatUplink v=`。 |
-| `src/protocol/graph_codec.lua` | 共用 | Lua 值图（共享表与环）的文本编码：`hubState` 与测试检查点文件（`tools/milestone/persist.lua` 返回它）。 |
 | `src/hack/dialogue.lua` | 权威 | 对话（D056/D057）：原版 `PlayTextLines`/`DisplayTextLine`/`AutoAdvanceNarration` 的钩子（注册表 owner `talk`）、发起者推进与投票交付、席位对 NPC 的 Use（`UseNpc`，由 `SeatUse` 调用）、snap2 `room.dlg`、对话中输入阻断。 |
 | `src/hack/room_sync_hook.lua` | 权威 | 在原版 StartRoom 里按屏障等待。 |
 | `src/hack/seat_context_game.lua` | 权威 | 原版包装注册表的登记（`InstallHooks`）、席位访问器（`StockHero`、`Representative`、`SeatOfHero`）、存档守卫、席位上下文（D047，`seat_context.lua`）的 Game 方法，及它让位的旧补丁（`seat_scope.lua`、`guest_splash.lua`，P6 删除）。 |
-| `src/hack/seat_down.lua` | 权威 | 按席倒地（D026，`down.lua`）的注册表钩子与 `HeroStands`、`SeatIsDown`。 |
+| `src/hack/seat_down.lua` | 权威 | 倒地与一夜结束（D026、D061-3、D080，规则在 `down.lua`，`docs/seat-context.md` §14）的注册表钩子与 `HeroStands`、`SeatIsDown`、`DownSeats`、`DownLine`。 |
 | `src/hack/shot_guard.lua` | 全部 | D040 截图守卫：插件首次加载时经加载器 `rom.memory` 字节补丁让 `App::RequestScreenshot` 直接返回（核对钉死的 Steam v1.143476 字节），引擎不再把报错截图写进真实 Saved Games；补丁对象由 `reload.lua` 持有（`docs/trio.md`“真实 Saved Games 守卫”）。 |
 | `src/hack/hooks.lua` | 两边 | 原版函数包装注册表（审计 A X5）：每个原版全局一层、按优先级有序、可卸载、热更整体重建（`docs/seat-context.md` §10.2）。 |
 | `src/hack/game_util.lua` | 游戏进程 | 各部分共用的小工具。 |
@@ -76,7 +75,7 @@
 | `src/hack/puppet.lua`、`nameplates.lua` | 访客 / 权威窗口 | 木偶；席位名牌与本席箭头。 |
 | `src/hack/world_view.lua` | 权威 | snap2/ev2 的原版事件与状态采集。 |
 | `src/hack/own_config.lua` | 两端（Game 部件） | 权威导出各席配置；访客用原版函数按配置重建本地英雄。 |
-| `src/hack/hub_room.lua`、`world_night.lua`、`guest_transition.lua`、`host_input.lua`、`guest_input.lua`、`aim.lua`、`stock_boon.lua`、`stock_reward.lua`、`guest_boon.lua`、`seat_context.lua`、`seat_fields.lua`（P4 世界表英雄字段随席，`docs/seat-context.md` §11）、`down.lua`、`src/gameplay/boon.lua` | 权威 | 各机制的原版适配，见各文件头。 |
+| `src/hack/hub_room.lua`、`world_night.lua`、`host_input.lua`、`guest_input.lua`、`aim.lua`、`stock_boon.lua`、`stock_reward.lua`、`guest_boon.lua`、`seat_context.lua`、`seat_fields.lua`（P4 世界表英雄字段随席，`docs/seat-context.md` §11）、`down.lua`、`src/gameplay/boon.lua` | 权威 | 各机制的原版适配，见各文件头。 |
 
 ## 热更新
 

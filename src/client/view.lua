@@ -609,6 +609,12 @@ local function present(view, g, p, ent)
     p.deathFx = rec.deathFx
     Puppet.effect(view.puppets, g, p, { op = "create", name = rec.deathFx })
   end
+  -- A down seat's hero (Present.step rec.hidden): hidden while down, shown again when alive.
+  local hidden = rec.hidden == true
+  if hidden ~= (p.downHidden == true) and not p.native then
+    p.downHidden = hidden
+    Puppet.effect(view.puppets, g, p, { op = "alpha", val = hidden and 0 or 1, dur = 0 })
+  end
 end
 
 local update

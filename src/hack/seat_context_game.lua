@@ -10,7 +10,6 @@ local GuestSplash = import("hack/guest_splash.lua")
 local Hooks = import("hack/hooks.lua")
 local SeatScope = import("hack/seat_scope.lua")
 local SeatContext = import("hack/seat_context.lua")
-local Down = import("hack/down.lua")
 local Session = import("protocol/session.lua")
 local Personal = import("hack/seat_personal.lua")
 local SeatState = import("gameplay/seat_state.lua")
@@ -203,6 +202,11 @@ end
 -- below answer from it).
 function Game:RefreshSeatContext()
   if not self.session or not Session.isAuthority(self.session) then return end
+  -- D083: once per authority process, the world and the players from H2T's own save.
+  if type(self.H2TSaveRestoreOnce) == "function" then
+    local ok, err = pcall(self.H2TSaveRestoreOnce, self)
+    if not ok then self.h2tRestore = { result = "error", reason = tostring(err):gsub("%s+", " "):sub(1, 160) } end
+  end
   local s = self:SeatContext()
   local bound, online = {}, {}
   for seat in pairs(GuestInput.states(self)) do
@@ -334,6 +338,8 @@ function Game:SeatContextCommand(words)
   if (verb == "on" or verb == "off") and n == 2 then
     local ok, why = SeatContext.setMode(s, rom.game, verb, self:Hooks())
     if not ok then return reply("ERR seatctx " .. verb .. " " .. tostring(why)) end
+    -- the perseat hooks exist only while the context is on (hack/world_purchase.lua PerseatHooks)
+    self:InstallHooks()
     self:RefreshSeatContext()
     return reply("OK seatctx " .. verb)
   elseif verb == "status" and n == 2 then
@@ -350,7 +356,8 @@ function Game:SeatContextCommand(words)
       ("  run room=%s handlingDeath=%s hub=%s down=%s representative=%s"):format(
         tostring(type(run) == "table" and run.CurrentRoom and run.CurrentRoom.Name or "none"),
         tostring(type(map) == "table" and map.HandlingDeath == true), tostring(g.CurrentHubRoom and g.CurrentHubRoom.Name or "none"),
-        tostring(Down.active(self, g) ~= nil), tostring(self:RepresentativeSeat() or "-")),
+        #self:DownSeats() > 0 and table.concat(self:DownSeats(), ",") or "none", tostring(self:RepresentativeSeat() or "-")),
+      "  " .. self:DownLine(),
       "  stock seat" .. tostring(self:StockSeat() or "-") .. " " .. SeatContext.heroSummary(stock) }
     local seats = {}
     for seat in pairs(GuestInput.states(self)) do

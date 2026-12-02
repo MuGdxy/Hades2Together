@@ -16,7 +16,7 @@ function env.import(path)
 end
 
 local Messages = env.import("protocol/messages.lua")
-local GraphCodec = env.import("protocol/graph_codec.lua")
+local GraphCodec = env.import("gameplay/value_graph.lua")
 local HubLocal = env.import("client/hub_local.lua")
 local Gate = env.import("hack/guest_gate.lua")
 local HubMode = env.import("hack/hub_mode.lua").methods

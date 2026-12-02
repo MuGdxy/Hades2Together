@@ -472,6 +472,27 @@ game:RefreshSeatContext()
 eq(stock.CurrentRun.Hero, host, "leak repaired at refresh")
 eq(s.n.leak, 1, "leak counted")
 
+-- 5a. The night end's task (hack/down.lua endNight, D061-3): a retail task
+-- started inside a scope of the seat runs as that seat across its waits (the
+-- death presentation), with no scope held open across a yield; if the seat
+-- leaves meanwhile (the load into the hub) it continues as the representative
+-- (staleContext), never as a restored foreign table (live down run 3:
+-- foreignWrite from a scope held across the hub load).
+local foreign0 = s.n.foreignWrite or 0
+seen = {}
+Ctx.scoped(s, stock.CurrentRun, guest, stock.thread, function()
+  record("end0"); stock.wait(0.1); record("end1"); stock.wait(0.1); record("end2")
+end)
+eq(stock.CurrentRun.Hero, host, "rest value after starting the night-end task")
+tick(0.05); tick(0.1)
+game.guestInputs[2].actor = nil -- the seat's unit leaves with the room
+game:RefreshSeatContext()
+tick(0.1); tick(0.1)
+eq(table.concat(seen, " "), "end0=guest end1=guest end2=host", "the night-end task runs as its seat, then as the representative")
+eq(s.n.foreignWrite or 0, foreign0, "no foreign write")
+game.guestInputs[2].actor = guest
+game:RefreshSeatContext()
+
 ------------------------------------------------------------------------------
 -- 6. Representative seat (D049): tasks with no subject at the top level.
 seen = {}
@@ -559,11 +580,11 @@ eq(swing(guest), 20, "off again: seat_scope serves the guest again")
 local reply2 = console("seatctx status req=x")
 assert(reply2:match("^OK seatctx status req=x\n  seatContext mode=off installed=true"), reply2)
 
--- Invariant counters of the whole run: leak 1 (the injected one), staleContext 1,
+-- Invariant counters of the whole run: leak 1 (the injected one), staleContext 2 (5, 5a),
 -- errors as provoked (2 guest tasks + the refused guest setup = caught 3), nothing else.
 local line = table.concat(Ctx.lines(s), " ")
 print(line)
-for _, key in ipairs({ "leak=1", "foreignWrite=0", "staleContext=1", "openAtRefresh=0", "detectMismatch=0", "caught=3", "seatSetupError=1" }) do
+for _, key in ipairs({ "leak=1", "foreignWrite=0", "staleContext=2", "openAtRefresh=0", "detectMismatch=0", "caught=3", "seatSetupError=1" }) do
   assert(line:find(key, 1, true), "expected " .. key .. " in " .. line)
 end
 for _, row in ipairs(Ctx.lines(s)) do print(row) end

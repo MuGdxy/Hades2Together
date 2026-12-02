@@ -98,7 +98,7 @@ D069（用户，联机总则）：访客与权威协同。
 
 ### 2.2 进本地：装入状态
 
-1. 该席要装入的状态是：世界分区、该席个人分区、本夜（`CurrentRun`，含该席的本夜个人记录与该席英雄表），以及 Hub 会话全局（`CurrentHubRoom` 名，与 `Reset.hubSession` 同一套）。按 §3.2，这份状态在进 Hub 之前就一直在后台串流给该席；进本地这个同步点只发一个提交标记 `hubCommit { version, digest, kind, map, session }`，表示“版本 `version` 可见”。访客收齐这个版本的全部分片、摘要核对一致后才装入。序列化用 `protocol/graph_codec.lua` 的值图格式（已从测试工具提升进 `src/`）。
+1. 该席要装入的状态是：世界分区、该席个人分区、本夜（`CurrentRun`，含该席的本夜个人记录与该席英雄表），以及 Hub 会话全局（`CurrentHubRoom` 名，与 `Reset.hubSession` 同一套）。按 §3.2，这份状态在进 Hub 之前就一直在后台串流给该席；进本地这个同步点只发一个提交标记 `hubCommit { version, digest, kind, map, session }`，表示“版本 `version` 可见”。访客收齐这个版本的全部分片、摘要核对一致后才装入。序列化用 `gameplay/value_graph.lua`（D083：与存档、检查点同一种值图格式） 的值图格式（已从测试工具提升进 `src/`）。
 2. 访客在内存里装好 `GameState`/`CurrentRun`：世界分区 + 本席个人分区按字段拼成一个原版形状的 `GameState`，这样原版代码不知道有“分区”这回事。
 3. 门禁切到“本地”策略（§5.1），然后调原版 `LoadMap(<该席所在的 Hub 图>)`。`CurrentRun.Hero.IsDead` 为真，所以原版 `OnPreThingCreation` 直接返回，`OnAnyLoad` 走 Hub 的 `OnLoadEvents`：从一夜回来是 `StartDeathLoop`（回营演出），同步点之后回来是 `DeathAreaRoomTransition`（`CurrentHubRoom` 已设，DeathLoopData.lua:24–117）。这与本任务已经做好的 `reset new Hub_*` 用的是同一条原版加载路径。
 4. 同步点之后回本地时，本地英雄落在权威最后一份快照里的本席位置（加载后原版 `Teleport`）。
