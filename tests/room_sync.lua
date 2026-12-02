@@ -126,14 +126,33 @@ test("barrier state: all ready, partial, stale, duplicate, timeout", function()
   eq(line:match("ready=(%S+)"), "2@205.000")
 end)
 
-test("barrier state: no server step ends the hold", function()
+test("barrier state: a stalled server keeps the hold; a closed one or the idle guard ends it", function()
   local sync = RoomSync.new()
   RoomSync.hold(sync, { Name = "F_Combat01" }, 10, 1, nil)
   eq(sync.timeoutSeconds, 30, "default timeout")
+  eq(sync.idleSeconds, 30, "default idle guard")
   sync.seen = 10
   eq(RoomSync.holding(sync, 11), true)
-  eq(RoomSync.holding(sync, 12.5), false, "idle server")
-  eq(sync.reason, "server idle")
+  -- D079: the authority stalls 5 s (it was released as "server idle" after 2 s).
+  eq(RoomSync.holding(sync, 15), true, "a stall is no release")
+  RoomSync.update(sync, 7, { 2 }, 15.1, 2)
+  eq(RoomSync.holding(sync, 15.2), true)
+  RoomSync.ready(sync, 2, 7, 15.3)
+  RoomSync.update(sync, 7, { 2 }, 15.4, 3)
+  eq(RoomSync.holding(sync, 15.5), false); eq(sync.reason, "ready")
+  -- The player server closed: released at once, by the signal.
+  local closed = RoomSync.new()
+  RoomSync.hold(closed, { Name = "F_Combat01" }, 20, 1, nil)
+  closed.seen = 20
+  RoomSync.closed(closed, 20.5)
+  eq(RoomSync.holding(closed, 20.6), false); eq(closed.reason, "server closed")
+  -- The guard: no server step at all for idleSeconds (config.roomSyncIdleSeconds).
+  local idle = RoomSync.new()
+  RoomSync.hold(idle, { Name = "F_Combat01" }, 40, 1, 60, 4)
+  idle.seen = 40
+  eq(RoomSync.holding(idle, 43.9), true)
+  eq(RoomSync.holding(idle, 44.1), false); eq(idle.reason, "server idle")
+  eq(RoomSync.line(idle):match("idle=(%S+)"), "4")
 end)
 
 -- ------------------------------------------------------- authority (live)

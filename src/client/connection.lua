@@ -77,13 +77,14 @@ end
 
 -- view: the client/view.lua state the client hands snap2/ev2 to (required:
 -- the authority only serves view 2 connections).
-function Client.connect(socket, port, name, address, background, view)
+-- connectSeconds: the connect guard (config.connectSeconds, net/tcp.lua).
+function Client.connect(socket, port, name, address, background, view, connectSeconds)
   assert(type(view) == "table", "Client.connect requires a view state")
   local hello = Messages.hello(name, nil, View.VERSION)
   if not Messages.validHello(hello) then
     return nil, "invalid name"
   end
-  local stream, err = Tcp.connect(socket, port, address, background)
+  local stream, err = Tcp.connect(socket, port, address, background, connectSeconds)
   if not stream then
     return nil, err
   end

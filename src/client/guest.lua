@@ -62,6 +62,9 @@ function Guest.frame(state, ctx)
   if play.view.puppets.report ~= ctx.puppetReport then play.view.puppets.report = ctx.puppetReport end
   -- Audit B #9: a follow that loads too long fails, is reported and retried.
   if gateState then
+    -- Hidden local spawns of an earlier frame are destroyed now (D079: by frame, not by a wait).
+    local framed, frameFailure = pcall(m.Gate.frame, gateState, g)
+    if not framed then ctx.log.warning("[Hades2Together] guest gate frame: " .. tostring(frameFailure)) end
     local watched, failure = pcall(m.Gate.watchFollow, gateState, g, now, ctx.config.followTimeout)
     if not watched then ctx.log.warning("[Hades2Together] guest view follow watch: " .. tostring(failure)) end
   end

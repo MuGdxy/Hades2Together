@@ -118,7 +118,7 @@ local function candidateRuntime()
     candidate.Guest = env.import("client/guest.lua")
     assert(type(candidate.Guest.frame) == "function" and type(candidate.Guest.new) == "function",
       "client/guest.lua is missing frame or new")
-    for _, method in ipairs({ "new", "install", "uninstall", "follow", "watchFollow" }) do
+    for _, method in ipairs({ "new", "install", "uninstall", "follow", "watchFollow", "frame" }) do
       assert(type(candidate.Gate[method]) == "function", "hack/guest_gate.lua is missing " .. method)
     end
     assert(type(candidate.GateStatus.lines) == "function", "hack/guest_gate_status.lua is missing lines")

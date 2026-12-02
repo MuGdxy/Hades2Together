@@ -28,7 +28,7 @@
 
 | 路径 | 进程 | 职责 |
 | --- | --- | --- |
-| `src/main.lua` | 全部 | Hell2Modding 入口：读配置，交给 `reload.lua`；热更新时重读可热改的配置键（`exitVoteSeconds`、`roomSyncTimeout`、`followTimeout`、`presenceSuspectSeconds`、`presenceOfflineSeconds`、`diagnostics`）。 |
+| `src/main.lua` | 全部 | Hell2Modding 入口：读配置，交给 `reload.lua`；热更新时重读可热改的配置键（`exitVoteSeconds`、`roomSyncTimeout`、`roomSyncIdleSeconds`、`followTimeout`、`presenceSuspectSeconds`、`presenceOfflineSeconds`、`connectSeconds`、`welcomeSeconds`、`diagnostics`）。 |
 | `src/reload.lua` | 全部 | 协调器：构建候选模块图并校验、门禁卸装、活对象换类（`rebind`）、每帧调度（控制队列、服务器网络步、权威窗口名牌、访客帧管线）。它本身不能热更新。；常驻状态格式检查（见下）。 |
 | `src/config.lua` | 全部 | 角色、端口、时长、`seatContext`、`diagnostics`（默认关）。 |
 | `src/migrate.lua` | 全部 | 热更新的状态迁移：按新模块的 `new()` 补齐活状态缺的字段。 |

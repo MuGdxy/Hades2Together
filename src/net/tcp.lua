@@ -21,7 +21,16 @@ local Tcp = {
   READ_SECONDS = 0.004,
   MAX_PENDING = 8 * 1024 * 1024,
   LATEST = { snap2 = true },
+  -- D079 guard: seconds a connect may take before it fails (config.connectSeconds).
+  -- The connect itself ends on its signal (writable and a peer name); this only
+  -- bounds a peer that never answers, long enough for a loaded machine.
+  CONNECT_SECONDS = 10,
 }
+
+function Tcp.connectSeconds(value)
+  if type(value) == "number" and value == value and value > 0 and value < math.huge then return value end
+  return Tcp.CONNECT_SECONDS
+end
 Tcp.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): live streams (Tcp.adopt migrates older copies)
 local Stream = {}
 Stream.__index = Stream
@@ -86,19 +95,20 @@ function Tcp.listen(api, port, address)
   return socket
 end
 
-function Tcp.connect(api, port, address, background)
+function Tcp.connect(api, port, address, background, seconds)
+  seconds = Tcp.connectSeconds(seconds)
   local socket, err = api.tcp()
   if not socket then
     return nil, err
   end
   local ok
-  ok, err = socket:settimeout(background and 0 or 2)
+  ok, err = socket:settimeout(background and 0 or seconds)
   if ok then
     ok, err = socket:connect(address or Tcp.HOST, port)
   end
   if background and err == "timeout" then
     local stream, failure = Tcp.attach(socket, api.gettime)
-    if stream then stream.connectBy = api.gettime() + 2 end
+    if stream then stream.connectBy = api.gettime() + seconds end
     return stream, failure
   end
   if not ok then

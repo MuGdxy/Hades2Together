@@ -90,6 +90,10 @@ check("R1 lob ammo drop refused", state.rejected.WeaponLobAmmoDrop, 1)
 check("R1 no LobAmmoPack spawned", engine.SpawnObstacle or 0, 0)
 -- Safety net: any other stock path spawning a Lua-bound pickup is hidden and destroyed.
 local packId = g.SpawnObstacle({ Name = "LobAmmoPack", Group = "Standing", AttachedTable = {} })
+-- D079 (flaky): hidden at once, destroyed on the next guest frame (Gate.frame), not after a wait.
+check("R1 local gameplay spawn hidden, kept for its caller this frame", state.spawns.hidden == 1 and (engine.Destroy or 0) == 0
+  and state.localSpawned[packId] ~= nil, true)
+Gate.frame(state, g)
 check("R1 local gameplay spawn hidden and destroyed", state.spawns.hidden == 1 and engine.Destroy == 1
   and state.localSpawned[packId] == nil, true)
 local viewId = g.SpawnObstacle({ Name = "LobAmmoPack", Group = "Standing", H2TView = true })
