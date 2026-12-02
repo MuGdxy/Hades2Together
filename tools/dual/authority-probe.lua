@@ -88,6 +88,11 @@ end
 --   door <map>              (D039 test preparation) the room behind every
 --                           offered exit door becomes CreateRoom(RoomData[map]),
 --                           as enter does; status in dual-door-status.txt
+--   enter and door first make the night legal for <map> (dual_night.lua
+--   Night.forEnter, status night=<result>:<rooms>): a night without its route
+--   opening (reset safe, a fresh start) gets the stock walk in front of its
+--   history, so the stock doors after <map> choose rooms and encounters as in
+--   a real night (RunLogic.lua:1079 "No encounters available", doorfid)
 --   loot <LootName>|none    (D035 pre-state, D047 P2) the next enter/door room
 --                           rewards that god's boon (ChosenRewardType Boon,
 --                           ForceLootName); status in dual-loot-status.txt
@@ -120,12 +125,30 @@ do
   local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
   local God = import("dual_god.lua")
   local ResetModule = import("dual_reset.lua")
+  local okHooks, Hooks = pcall(import, "hack/hooks.lua")
+  if not okHooks or type(Hooks) ~= "table" then Hooks = nil end
   local okState, StateModule = pcall(import, "dual_state.lua")
   if not okState or type(StateModule) ~= "table" then StateModule = nil end
   local okPersist, Persist = pcall(import, "dual_persist.lua")
   if not okPersist or type(Persist) ~= "table" then Persist = nil end
   local okBoss, BossModule = pcall(import, "dual_boss.lua")
   if not okBoss or type(BossModule) ~= "table" then BossModule = nil end
+  -- The night's room records of a CLI-built night (tools/dual/night.lua, doorfid).
+  local okNight, NightModule = pcall(import, "dual_night.lua")
+  if not okNight or type(NightModule) ~= "table" then NightModule = nil end
+  -- Before a test door's room is made (enter, door): a night without its route opening
+  -- gets the stock walk in front of its history, so the stock doors after it choose legally.
+  local function nightForEnter(g, map)
+    if not NightModule or type(g.CurrentRun) ~= "table" then return "none" end
+    local ok, status = pcall(NightModule.forEnter, g, g.CurrentRun, map)
+    return ok and NightModule.text(status) or ("error:" .. tostring(status):gsub("%s", "_"):sub(1, 160))
+  end
+  -- The room behind a test door as the stock door offer makes it (Night.doorRoom:
+  -- the stock LeaveRoom chooses its encounter; Fields rooms get their cage rewards).
+  local function doorRoom(g, map)
+    if NightModule then return NightModule.doorRoom(g, map) end
+    return g.CreateRoom(g.RoomData[map])
+  end
   local milestone = root .. "milestone\\"
 
   local function readFile(path)
@@ -390,18 +413,19 @@ do
         God.pop(d.god, g, server.game)
       elseif line:match("^door [%w_]+$") then
         local doorMap = line:match("^door ([%w_]+)$")
-        local ids = {}
+        local ids, night = {}, "none"
         if type(g.RoomData) == "table" and g.RoomData[doorMap] and g.MapState and g.MapState.OfferedExitDoors then
+          night = nightForEnter(g, doorMap)
           for id, door in pairs(g.MapState.OfferedExitDoors) do
             if type(door) == "table" and door.ObjectId == id then
-              door.Room = g.CreateRoom(g.RoomData[doorMap])
+              door.Room = doorRoom(g, doorMap)
               ids[#ids + 1] = tostring(id)
             end
           end
         end
         table.sort(ids)
-        write("dual-door-status.txt", ("door map=%s doors=%s tick=%d"):format(doorMap,
-          #ids > 0 and table.concat(ids, ",") or "none", server.tick))
+        write("dual-door-status.txt", ("door map=%s doors=%s tick=%d night=%s"):format(doorMap,
+          #ids > 0 and table.concat(ids, ",") or "none", server.tick, night))
       elseif map and not d.request then
         d.request = { map = map, tick = server.tick, at = os.clock() }
         write("dual-enter-status.txt", ("requested map=%s requestTick=%d"):format(map, server.tick))
@@ -500,7 +524,8 @@ do
         if type(door) == "table" and door.ObjectId == id and (not pick or id < pick.ObjectId) then pick = door end
       end
       if not pick then return end
-      pick.Room = g.CreateRoom(g.RoomData[request.map])
+      request.night = nightForEnter(g, request.map)
+      pick.Room = doorRoom(g, request.map)
       local d = dualState(server)
       if d.nextLoot then
         -- loot <LootName>: the room's reward is that god's boon (RewardLogic reads these).
@@ -508,13 +533,13 @@ do
         d.nextLoot = nil
       end
       request.phase, request.from, request.door = "leaving", room.Name, pick.ObjectId
-      write("dual-enter-status.txt", ("leaving map=%s from=%s door=%d requestTick=%d"):format(
-        request.map, room.Name, pick.ObjectId, request.tick))
+      write("dual-enter-status.txt", ("leaving map=%s from=%s door=%d requestTick=%d night=%s"):format(
+        request.map, room.Name, pick.ObjectId, request.tick, request.night))
       g.thread(g.LeaveRoom, run, pick)
     elseif request.phase == "leaving" then
       if snapshot.room and snapshot.room.name == request.map then
-        finish(server, ("loaded map=%s from=%s door=%d requestTick=%d loadedTick=%d roomId=%d"):format(
-          request.map, request.from, request.door, request.tick, server.tick, snapshot.room.id))
+        finish(server, ("loaded map=%s from=%s door=%d requestTick=%d loadedTick=%d roomId=%d night=%s"):format(
+          request.map, request.from, request.door, request.tick, server.tick, snapshot.room.id, tostring(request.night)))
       elseif os.clock() - request.at > 60 then
         fail(server, "room did not load within 60 s")
       end
@@ -640,12 +665,17 @@ do
       local d = dualState(self)
       local server = self
       -- The newest state module and checkpoint store (a reload brings new ones).
-      d.reset.State, d.reset.store = StateModule, checkpointStore
+      d.reset.State, d.reset.store, d.reset.Night = StateModule, checkpointStore, NightModule
       -- Seat heroes in checkpoint files are keyed by seat (roster slots are session objects).
       if checkpointStore and not checkpointStore.slots then
         checkpointStore.slots = function() return server.game and server.game.session and server.game.session.slots or {} end
       end
-      pcall(ResetModule.install, d.reset, rom.game, function() return server.game end)
+      -- reset's retail hooks go through the authority's hook registry (src/hack/hooks.lua, owner test.reset).
+      if Hooks and type(server.game.Hooks) == "function" then
+        local okInstall, why = pcall(ResetModule.install, d.reset, rom.game, function() return server.game end,
+          { Hooks = Hooks, reg = server.game:Hooks() })
+        if not okInstall then d.reset.error = tostring(why) end
+      end
       local ok, failure = pcall(readControl, self)
       if not ok then write("dual-enter-status.txt", "failed reason=" .. tostring(failure):gsub("%c", " "):sub(1, 160)) end
       ok, failure = pcall(stateChannel, self)

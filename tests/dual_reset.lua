@@ -1,6 +1,13 @@
 -- tools/dual/reset.lua: dual reset / checkpoint on a fake stock game.
 --   texlua tests/dual_reset.lua
 local Reset = assert(loadfile("tools/dual/reset.lua"))()
+-- The authority's hook registry (src/hack/hooks.lua): one per fake game.
+local Hooks = assert(loadfile("src/hack/hooks.lua"))()
+local registries = setmetatable({}, { __mode = "k" })
+local function hooksFor(g)
+  registries[g] = registries[g] or { Hooks = Hooks, reg = Hooks.new() }
+  return registries[g]
+end
 
 local function eq(actual, expected, label)
   if actual ~= expected then
@@ -66,14 +73,14 @@ local session = {}
 local game = { session = session, roomSync = { phase = "running" }, killAllRequest = { id = 3 }, exitVote = { phase = "voting" } }
 g.StartNewGame("F_Reprieve01")
 local state = Reset.new()
-Reset.install(state, g, function() return game end)
+Reset.install(state, g, function() return game end, hooksFor(g))
 local saveWrapper, randomWrapper = g.RequestSave, g.RandomInit
-Reset.install(state, g, function() return game end)
-eq(g.RequestSave, saveWrapper, "RequestSave wrapped once")
-eq(g.RandomInit, randomWrapper, "RandomInit wrapped once")
+Reset.install(state, g, function() return game end, hooksFor(g))
+eq(g.RequestSave, saveWrapper, "RequestSave hooked once")
+eq(g.RandomInit, randomWrapper, "RandomInit hooked once")
 -- A reload: a new copy of the module on the same state wraps nothing again.
 local Reset2 = assert(loadfile("tools/dual/reset.lua"))()
-Reset2.install(state, g, function() return game end)
+Reset2.install(state, g, function() return game end, hooksFor(g))
 eq(g.RequestSave, saveWrapper, "reload keeps the wrapper")
 eq(state.module, Reset2, "wrappers call the newest copy")
 
@@ -255,16 +262,16 @@ do
   local s = Reset.new()
   s.State = State
   local hgame = { session = {} }
-  Reset.install(s, h, function() return hgame end)
+  Reset.install(s, h, function() return hgame end, hooksFor(h))
   local wrapper = h.StartNewRun
-  Reset.install(s, h, function() return hgame end)
+  Reset.install(s, h, function() return hgame end, hooksFor(h))
   eq(h.StartNewRun, wrapper, "StartNewRun wrapped once")
   -- A reload: the hook calls the newest module, no second hook.
   local ResetReloaded = assert(loadfile("tools/dual/reset.lua"))()
   local calls = 0
   local stockStart = ResetReloaded.startNewRun
   ResetReloaded.startNewRun = function(...) calls = calls + 1; return stockStart(...) end
-  ResetReloaded.install(s, h, function() return hgame end)
+  ResetReloaded.install(s, h, function() return hgame end, hooksFor(h))
   eq(h.StartNewRun, wrapper, "a reload keeps the hook")
 
   -- Hub maps and unknown maps are refused before anything loads.
@@ -311,35 +318,65 @@ do
   eq(r.stage, "ready")
 end
 
--- reset new derives the night's biome position of the target map (what the
--- stock StartRoom writes per biome on the way there); --set still overrides;
--- reset safe stays a bare cold boot.
+-- The retail hooks go through the hook registry (owner test.reset): after N
+-- hot reloads of the probe and of src (Game:InstallHooks syncs every src owner
+-- and keeps the test package's "test.*" owners, src/hack/seat_context_game.lua
+-- HOOKED_ELSEWHERE) each of the three names is one dispatcher layer over the
+-- retail function, with test.reset once in its chain. Wrappers of the earlier
+-- revision (plain closures on the globals) are taken off first.
 do
-  -- Unit: the routes, a BiomeStartRoom counts itself in its own StartRoom.
-  local function run(map, data)
-    local g = { RoomData = { [map] = data }, CurrentRun = { BiomesReached = {} }, GameState = { BiomeVisits = { F = 3 } } }
-    return Reset.nightPosition(g, map), g
+  local h = fakeGame()
+  local stock = { StartNewRun = function() return "stockRun" end, RequestSave = h.RequestSave, RandomInit = h.RandomInit }
+  h.StartNewRun = stock.StartNewRun
+  -- The old revision's wrappers on two names.
+  local s = Reset.new()
+  do
+    local inner = h.StartNewRun
+    s.runHook = function(...) return inner(...) end
+    h.StartNewRun = s.runHook
+    local original = h.RandomInit
+    s.randomWrapper = function(...) return original(...) end
+    h.RandomInit = s.randomWrapper
   end
-  local summary, g = run("G_Boss01", { RoomSetName = "G" })
-  eq(summary, "EnteredBiomes=2 BiomesReached=F"); eq(g.CurrentRun.EnteredBiomes, 2)
-  eq(table.concat(g.CurrentRun.BiomeVisitOrder, ","), "F,G"); eq(g.CurrentRun.BiomesReached.F, true)
-  eq(g.CurrentRun.BiomesReached.G, nil, "the target biome is left to its StartRoom")
-  eq(g.GameState.BiomeVisits.F, 4, "lifetime visit counted with the night's first F room")
-  summary, g = run("G_Intro", { RoomSetName = "G", BiomeStartRoom = true })
-  eq(g.CurrentRun.EnteredBiomes, 1, "G_Intro counts itself in StartRoom"); eq(table.concat(g.CurrentRun.BiomeVisitOrder, ","), "F")
-  summary, g = run("F_Opening01", { RoomSetName = "F", BiomeStartRoom = true })
-  eq(summary, "EnteredBiomes=0 BiomesReached=none"); eq(#g.CurrentRun.BiomeVisitOrder, 0)
-  summary, g = run("F_Boss01", { RoomSetName = "F" })
-  eq(g.CurrentRun.EnteredBiomes, 1, "a non-intro F room: F was entered at F_Opening01")
-  summary, g = run("I_Boss01", { RoomSetName = "I" })
-  eq(summary, "EnteredBiomes=4 BiomesReached=F+G+H"); eq(g.CurrentRun.BiomesReached.F, true, "underworld for the clear records")
-  summary, g = run("Q_Boss01", { RoomSetName = "Q" })
-  eq(summary, "EnteredBiomes=4 BiomesReached=N+O+P"); eq(g.CurrentRun.BiomesReached.F, nil, "a surface night")
-  summary = run("N_Opening01", { RoomSetName = "N", BiomeStartRoom = true })
-  eq(summary, "EnteredBiomes=0 BiomesReached=none")
-  eq(run("Chaos_01", { RoomSetName = "Chaos" }), nil, "rooms off the two routes are left alone")
+  local hooks = { Hooks = Hooks, reg = Hooks.new() }
+  local keep = setmetatable({ seatContext = true, worldView = true }, { __index = function(_, owner)
+    return type(owner) == "string" and owner:match("^test%.") ~= nil or nil
+  end })
+  local hgame = { session = {} }
+  for i = 1, 6 do
+    local Module = assert(loadfile("tools/dual/reset.lua"))()
+    Module.install(s, h, function() return hgame end, hooks)
+    -- A src hot reload: Game:InstallHooks syncs its own owners (one here) and keeps test.*.
+    Hooks.syncAll(hooks.reg, h, { saveGuard = { { "RequestSave", function(nextFn, ...) return nextFn(...) end } } }, keep)
+    Module.install(s, h, function() return hgame end, hooks) -- every server step
+    eq(s.module, Module, "reload " .. i .. ": the hooks call the newest module")
+  end
+  for _, name in ipairs({ "StartNewRun", "RequestSave", "RandomInit" }) do
+    eq(Hooks.depth(hooks.reg, h, name), 1, name .. " is one layer after 6 reloads")
+    eq(Hooks.original(hooks.reg, h, name), stock[name], name .. " original is the retail function")
+    local owners = Hooks.chain(hooks.reg, name)
+    local n = 0
+    for _, owner in ipairs(owners) do if owner == "test.reset" then n = n + 1 end end
+    eq(n, 1, name .. " has test.reset once (" .. table.concat(owners, ">") .. ")")
+  end
+  eq(table.concat(Hooks.chain(hooks.reg, "RequestSave"), ">"), "test.reset>saveGuard", "test.reset is outermost (priority 5)")
+  eq(s.runHook, nil, "old StartNewRun wrapper taken off"); eq(s.randomWrapper, nil, "old RandomInit wrapper taken off")
+  -- The chain still works: a save request is captured, the retail save runs once.
+  h.StartNewGame("F_Reprieve01")
+  local saves = h.saves
+  h.LeaveRoom("F_Combat01", "GeneratedF")
+  eq(h.saves, saves + 1, "retail RequestSave ran once through the chain")
+  eq(s.entry and s.entry.map, "F_Combat01", "the checkpoint capture saw the request")
+  -- Without a registry install refuses (every retail hook goes through it).
+  assert(not pcall(Reset.install, Reset.new(), h, function() return hgame end), "install without the registry is refused")
+end
 
-  -- Through reset new: derived after the stock StartNewRun, before the preset's CurrentRun writes.
+-- reset new writes the night's room records (state.Night, tools/dual/night.lua
+-- Night.forNew) right before the stock CreateRoom of the target, so CreateRoom
+-- chooses with them; after a walk the room is made as through its door
+-- (Night.createLikeDoor); --set still overrides; reset safe stays a bare cold
+-- boot. The walk itself on the stock scripts: tests/night_stock.lua.
+do
   local h = fakeGame()
   h.RoomData = { F_Reprieve01 = { RoomSetName = "F" }, H_Boss01 = { RoomSetName = "H" } }
   h.EncounterData = {}
@@ -359,27 +396,51 @@ do
     h.GameState = { RunHistory = {}, TextLinesRecord = {}, CompletedRunsCache = 0, ClearedRunsCache = 0, BiomeVisits = {} }
     if h.CurrentRun == nil then h.StartNewRun(nil, { RoomName = map }) end
   end
+  -- A Night double: records the call, walks two rooms.
+  local calls = {}
+  local night = { text = function(status) return status.result .. ":" .. status.rooms end }
+  function night.forNew(g, run, map)
+    calls[#calls + 1] = { map = map, room = run.CurrentRoom }
+    run.EnteredBiomes = 3
+    run.BiomesReached.F, run.BiomesReached.G = true, true
+    run.RoomHistory = { { Name = "F_Opening01" }, { Name = "G_PostBoss01" } }
+    return { result = "walked", rooms = 2 }
+  end
+  function night.createLikeDoor(g, create, data, args)
+    calls[#calls].door = true
+    return create(data, args)
+  end
   local s = Reset.new()
-  s.State = State
+  s.State, s.Night = State, night
   local hgame = { session = {} }
-  Reset.install(s, h, function() return hgame end)
+  Reset.install(s, h, function() return hgame end, hooksFor(h))
   local r = assert(Reset.request(s, h, hgame, "new", "b1", 10, { map = "H_Boss01" }))
+  eq(#calls, 1, "one walk"); eq(calls[1].map, "H_Boss01"); eq(calls[1].room, nil, "before the target room exists")
+  eq(calls[1].door, true, "the target is made as through the walk's door")
   eq(h.CurrentRun.EnteredBiomes, 3, "H guardian: third biome of the night")
-  eq(h.CurrentRun.BiomesReached.F and h.CurrentRun.BiomesReached.G, true)
-  eq(r.derived, "EnteredBiomes=3 BiomesReached=F+G")
-  eq(h.CurrentRun.CurrentRoom.Encounter.Name, "Boss01", "CreateRoom chose the encounter with the night position")
+  eq(r.derived, "walked:2")
+  eq(h.CurrentRun.CurrentRoom.Encounter.Name, "Boss01", "CreateRoom chose the encounter with the night's records")
   eq(h.CreateRoom ~= nil and debug.getinfo(h.CreateRoom).short_src:find("dual_reset") ~= nil, true, "the stock CreateRoom is back")
   hgame.roomSync = { phase = "running", startedAt = 10.5 }
   Reset.update(s, h, hgame, { room = { id = 95, name = "H_Boss01", leaving = false, rewards = {} } }, 11)
-  assert(Reset.line(s):match("derived=EnteredBiomes=3,BiomesReached=F%+G"), Reset.line(s))
-  -- --set overrides the derived value.
+  assert(Reset.line(s):match("derived=walked:2"), Reset.line(s))
+  -- --set overrides the walked value.
   r = assert(Reset.request(s, h, hgame, "new", "b2", 20, { map = "H_Boss01", writes = { assert(State.parseAssignment("CurrentRun.EnteredBiomes=0")) } }))
   eq(h.CurrentRun.EnteredBiomes, 0, "--set CurrentRun.EnteredBiomes wins"); eq(r.written, 1)
-  eq(h.CurrentRun.BiomesReached.G, true, "the other derived fields stay")
-  -- reset safe: the bare cold boot of F_Reprieve01, nothing derived.
+  eq(h.CurrentRun.BiomesReached.G, true, "the other walked fields stay")
+  -- A failing walk is reported, the boot goes on.
+  night.forNew = function() error("walk broke") end
   hgame.roomSync = { phase = "running", startedAt = 20.5 }
   Reset.update(s, h, hgame, { room = { id = 96, name = "H_Boss01", leaving = false, rewards = {} } }, 21)
-  r = assert(Reset.request(s, h, hgame, "safe", "b3", 30))
+  r = assert(Reset.request(s, h, hgame, "new", "b3", 25, { map = "H_Boss01" }))
+  assert(r.derived:match("^error:.*walk broke"), r.derived)
+  eq(h.CurrentRun.CurrentRoom.Name, "H_Boss01")
+  -- reset safe: the bare cold boot of F_Reprieve01, no walk.
+  hgame.roomSync = { phase = "running", startedAt = 25.5 }
+  Reset.update(s, h, hgame, { room = { id = 97, name = "H_Boss01", leaving = false, rewards = {} } }, 26)
+  local before = #calls
+  r = assert(Reset.request(s, h, hgame, "safe", "b4", 30))
+  eq(#calls, before, "reset safe does not walk")
   eq(h.CurrentRun.CurrentRoom.Name, "F_Reprieve01"); eq(h.CurrentRun.EnteredBiomes, 0, "reset safe derives nothing"); eq(r.derived, nil)
   eq(h.CurrentRun.CurrentRoom.Encounter.Name, "BossVariant02", "reset safe: the bare cold boot")
 end
@@ -396,7 +457,7 @@ do
   local slot2 = { name = "Guest2" }
   local hgame = { session = { slots = { [2] = slot2 } } }
   store.slots = function() return hgame.session.slots end
-  Reset.install(s, h, function() return hgame end)
+  Reset.install(s, h, function() return hgame end, hooksFor(h))
   h.CurrentRun.Hero.Traits = { { Name = "ApolloWeaponBoon" } }
   h.GameState.TextLinesRecord = { ApolloFirstPickUp = true }
   -- Seat 2's hero table of this run (seat_context.lua seatHero, keyed by the roster slot).
@@ -411,7 +472,7 @@ do
   hgame.seatContext = {}
   local s2 = Reset.new()
   s2.store = store
-  Reset.install(s2, h, function() return hgame end)
+  Reset.install(s2, h, function() return hgame end, hooksFor(h))
   h.CurrentRun.Hero.Health = 3
   local r = assert(Reset.request(s2, h, hgame, "disk1", "d1", 50))
   eq(r.fromFile, true)
@@ -432,7 +493,7 @@ do
   assert(select(2, Reset.request(s2, h, hgame, "junk", "d2", 60)):match("unreadable"))
   -- Without a store a save stays in memory.
   local s3 = Reset.new()
-  Reset.install(s3, h, function() return hgame end)
+  Reset.install(s3, h, function() return hgame end, hooksFor(h))
   h.LeaveRoom("F_Combat01", "GeneratedF")
   eq(select(3, Reset.save(s3, h, "mem")), "memory")
   -- A failing write is reported with the save.

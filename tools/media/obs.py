@@ -396,9 +396,29 @@ def obs_processes() -> list[int]:
     return [int(line.split('","')[1]) for line in out.splitlines() if line.startswith('"obs64.exe"')]
 
 
+def clear_stale_sentinels() -> list[str]:
+    """OBS marks each run with a file in <config>/.sentinel and deletes it on a
+    clean exit; a file left behind (an exit by kill, or one OBS did not finish)
+    makes the next start stop at the "OBS Studio Crash Detected" dialog, which
+    --disable-shutdown-check does not skip, and obs-websocket never answers
+    (doorfid live runs 7 and 8). Only called with no OBS running, so every
+    file there is stale."""
+    folder = obs_config() / ".sentinel"
+    removed = []
+    for path in sorted(folder.glob("run_*")) if folder.is_dir() else []:
+        try:
+            path.unlink()
+            removed.append(path.name)
+        except OSError:
+            pass
+    return removed
+
+
 def launch_obs() -> int:
     if not OBS_EXE.exists():
         raise ObsError(f"OBS not found at {OBS_EXE}")
+    if not obs_processes():
+        clear_stale_sentinels()
     args = [str(OBS_EXE), "--collection", NAME, "--profile", NAME, "--scene", NAME, "--minimize-to-tray",
             "--disable-shutdown-check", "--disable-updater", "--disable-missing-files-check"]
     process = subprocess.Popen(args, cwd=str(OBS_EXE.parent), creationflags=0x00000008 | 0x00000200)  # DETACHED | NEW_GROUP
