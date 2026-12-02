@@ -481,6 +481,9 @@ def validate(graph: dict) -> list[str]:
                 if s not in segs:
                     errs.append(f"{nid}: segment {s!r} not in meta.segments")
     writes: dict[str, list] = {n["id"]: [] for n in nodes if n.get("kind") == "action"}
+    # D076: an edge a serialcheck out_of_bounds_write violation names is the
+    # reported finding itself, not a malformed graph
+    oob = {e for v in graph.get("violations", []) if v.get("kind") == "out_of_bounds_write" for e in v.get("edges", [])}
     eids = set()
     for e in edges:
         eid = e.get("id")
@@ -503,7 +506,7 @@ def validate(graph: dict) -> list[str]:
         if kind in ("read", "write"):
             act, st = (b, a) if kind == "read" else (a, b)
             r = st.get("reach", "")
-            if r.startswith("map:") and act.get("segment") != r[4:]:
+            if r.startswith("map:") and act.get("segment") != r[4:] and eid not in oob:
                 errs.append(f"{eid}: {st['id']} is reachable only in {r[4:]}, "
                             f"but {act['id']} is in segment {act.get('segment')!r} (D073)")
             if e.get("merge") != st.get("merge"):
