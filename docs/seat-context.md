@@ -388,7 +388,7 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 - 世界表候选：`CurrentRun`、`CurrentRun.CurrentRoom`（含 `Encounter`/`ChallengeEncounter`）、`MapState`、`SessionMapState`、`SessionState` 的字段，代码里至少用 4 次，且**至少 30%** 的使用在“自身英雄引用以 A 类为主”的函数里（A 类判定沿用 `hero_refs.py`，§1.1）。得 255 个。第一段用的是 70%（163 个）；第二段按 lead 第 6 项降到 30%，多出来的 92 个逐项分了类，其中 41 个随席（如 `MapState.ChargedManaWeapons`、`ManaChargeIndicatorIds`、按武器记的暴击齐射、`CurrentRun.PickedTraits`/`BannedTraits`）。
 - 文件级 local 候选：文件顶层的非函数 `local`，且有函数给它赋值。得 2 个：`recentHeroDamage`、`RandomLogic.lua:38 Randoms`。
 - 线程名候选（§11.8）：调度器线程名，至少用 2 次（或武器数据里的 `ThreadName`）、至少 70% 在 A 类函数里；同一函数里先赋给 local 的字面量也算。得 29 个。
-- 读源码补入（不是候选、但在英雄受伤路径上）：`CurrentRun.HasMoneyShield`、`CurrentRun.DeathDefianceDamageBoonEligible`、`CurrentRoom.BloodDropBonus`、`CurrentRoom.UsedBlockDeath`，以及 lead 第二段的 `Encounter.PlayerTookDamage`、`ChallengeEncounter.PlayerTookDamage`、`CurrentRoom.TimedBuffStartTimes`。
+- 读源码补入（不是候选、但在英雄受伤路径上）：`CurrentRun.HasMoneyShield`、`CurrentRun.DeathDefianceDamageBoonEligible`、`CurrentRoom.BloodDropBonus`、`CurrentRoom.UsedBlockDeath`，lead 第二段的 `Encounter.PlayerTookDamage`、`ChallengeEncounter.PlayerTookDamage`、`CurrentRoom.TimedBuffStartTimes`，第三段遭遇结束用到的 `MapState.ExCastCount`、`SessionMapState.SpellDodge`、`SpellSpeed`。
 
 分类规则：
 
@@ -396,7 +396,7 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 - **世界**：按弹体、齐射、敌人 id 作键、只按 id 读写的表（id 全局唯一，在谁的上下文里读写都对）；房间与遭遇数据；作用于整个世界的效果；C 类（档案、营地、本局统计）。
 - **待定**：语义依赖产品决定，或随席需要别的机制。
 
-结果：随席 175 项（另加 5 项上一房镜像，§11.9）与 28 个线程名；世界 89 项；待定 1 项（`MapState.EquippedWeapons`）。
+结果：随席 178 项（另加 5 项上一房镜像，§11.9）与 28 个线程名；世界 89 项；待定 1 项（`MapState.EquippedWeapons`，归 perseat/nativeinput）。
 
 **分类检查**（lead 第 6 项）：`python tools/research/seat_fields.py --check` 要求每个候选都已分类——随席在产品里（`src/hack/seat_fields.lua` 的 `Fields.LIST`、`Fields.TAGS`），世界/待定在 `tools/research/seat_world.tsv`（每行带理由）。原版脚本更新或新字段出现时，未分类项列为 `UNCLASSIFIED` 并退出 1。`tests/seat_fields_check.py`（`tests/all.py` 的 `py/seat_fields_check`，local 层）跑这个检查，并证明少了一行分类时检查会失败。
 
@@ -718,6 +718,8 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 | 上一房（§11.9） | 两席各在原版 `CarryOverBloodDropBonus` 里读到自己上一房的 `BloodDropCount`（3 与 7），并各自清零 |
 | 换房携带 | `LeaveRoom` 前其他席的 `TimedBuffStartTimes` 进入它自己的下一房值 |
 | 遭遇开始 | 原版 `StartEncounterEffects` 一次，另一席在自己上下文里跑每英雄部分：两席 `HitShields`、`SpellUsed` 都重置，席 2 的特质 `OnEncounterStartFunction` 只为席 2 运行一次 |
+| 遭遇结束（§11.9） | 原版 `EndEncounterEffects` 一次（席 1），席 2 的每英雄部分在它上下文里：两席各自的“按遭遇计次”特质用完被移除；只有持有海克斯闪避增益的席 2 被撤回闪避；两席 `ExCastCount` 归零；`encounterEndSeat=1` |
+| 漂移检测（§11.13） | `--check` 对 20 个依据函数逐个比对摘要，全部一致；复制的原版脚本里给 `EndEncounterEffects` 加一行，`--drift` 报出该函数并退出 1 |
 | 遭遇给英雄的授予（§11.10） | 原版 `AddTraitToHeroSource SurfacePenalty` 在席 1 的任务里运行一次：两席都持有诅咒、各自累计；`AwardContractTrait`：两席都得契约 |
 | 不变量 | `leak/foreignWrite/openAtRefresh/caught/error` 全 0 |
 
@@ -799,7 +801,7 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 - **换房携带**：`LeaveRoom`（代表席守卫）在调用原版前，把其他每个在线席自己的 `SessionMapState.TimedBuffStartTimes` 放进它对 `door.Room` 的值（`Fields.CARRY`，即 `RoomLogic.lua:4308` 的每英雄那一半）；新房里该席自己的 `RestoreLastRoomKillBuff` 读到它。
 - **遭遇开始**：原版 `StartEncounterEffects` 照常运行一次（遭遇开始时间、跳过遭遇的演出、使魔、`EncounterStart` 通知），以正在运行的英雄为主语；然后它的每英雄部分（`RoomLogic.lua:2798-2866`：`HitShields`、`SpellUsed`、特质的遭遇开始武器/效果/函数、守卫护盾、守卫预伤）对其他每个在线席在该席上下文里各执行一次（`Ctx.encounterStartForHero`，与 P2 `roomSetup` 同样按段复刻）。法术提示演出是 D 类，不重复。计数 `encounterStartSeat`。
 
-尚未覆盖：`EndEncounterEffects`（`RoomLogic.lua:2868`）也有每英雄部分（清 `MiasmaSlow`、`KillDamageBonus`、`ExCastCount` 等），本段未做。
+- **遭遇结束**（第三段）：原版 `EndEncounterEffects`（`RoomLogic.lua:2869`）照常运行一次；它的每英雄部分（激光按住的清理、清该英雄的 `MiasmaSlow` 与 `KillDamageBonus`、`UpdateHeroTraitDictionary`、`ExCastCount`、海克斯闪避/移速增益的撤回、特质的遭遇结束函数、守卫护盾与按守卫/按遭遇计的次数、衰减类信物值、到期特质的移除、`CheckChamberTraits`、结束海克斯变身、`UsedBlockDeath`）对其他每个在线席在该席上下文里各执行一次（`Ctx.encounterEndForHero`，计 `encounterEndSeat`）。留给那一次原版调用的：召唤物与魔力瓮清理、协助弹体、典籍、使魔事件、档案信物的进度（`AdvanceKeepsake` 写 `GameState`，C 类）、`EncounterOverride`；HUD（`TraitUIUpdateText`、`RecreateLifePips`、`EncounterEndPresentation`、信物到期演出）是 D 类，由该席自己的窗口显示。为此 `MapState.ExCastCount`、`SessionMapState.SpellDodge`/`SpellSpeed` 补入随席（每局用不到 4 次，扫描门槛以下）。
 
 ### 11.10 受伤标志随席，遭遇/房间给英雄的授予对每席各一份
 
@@ -809,6 +811,14 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 ### 11.11 仍待定
 
 - `MapState.EquippedWeapons`：原版只在给原版单位装备武器时填（`EquipPlayerWeapon`，`UpgradeLogic.lua:815`）；访客席的武器由原生装备（P2）。随席需要每席武器装备（D058-4）；现在两席拿同一把法杖，共用这张表结果正确。
+
+### 11.13 原版漂移检测（第三段，第 3 类根源的防护）
+
+H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`、`encounterEndForHero`、`HERO_EVENTS` 的每席部分、`Fields.CARRY`、`stock_reward` 的 `OnUsed` 处理体），或依赖原版函数的精确形状（调度器线程名的参数位置、`resume`/`dispatch`/`thread` 的调用形状、`recentHeroDamage` 这个上值名）。原版脚本改版后这些地方不会报错，只会悄悄与原版不一致。
+
+`Fields.RETAIL_BASIS`（`src/hack/seat_fields.lua`）逐项记下所依据的原版函数（文件、函数名、源码摘要：从 `function <名>(` 到第一个行首 `end` 的各行去掉行尾空白后的 sha256 前 16 位；`OnUsed{` 这类块到第一个行首 `}`）和跟随它的 H2T 代码。`python tools/research/seat_fields.py --check` 逐个重算摘要，不一致时报 `DRIFT: <文件> <函数> recorded <旧> now <新>: compare with <H2T 代码>` 并退出 1（`--drift <scripts>` 只跑这一部分）。对照原版改动、改好 H2T 代码后，把新摘要写回 `RETAIL_BASIS`。
+
+`tests/seat_fields_check.py`（`py/seat_fields_check`）证明：已安装脚本 20 项一致；复制的脚本里改动一个函数时，检查点名该函数并失败。
 
 ### 11.12 第二段实机读回（trio，`tools/seatctx/p4b-live.ps1`）
 
