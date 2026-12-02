@@ -467,6 +467,40 @@ function route.SetupObstacle(state, g, obstacle)
   obstacleLook(state, g, obstacle)
 end
 
+-- The departure doors (D068 sync point, hub H6). In local mode the guest's
+-- own Crossroads reaches them; the stock function (StartOver, a new night)
+-- runs on the authority only, so the use becomes a departure request through
+-- state.hubDepart (Client:sendLocal). Elsewhere they stay refused.
+Gate.DEPART_REACH = 200
+function Gate.departFromDoor(state, g, usee, kind)
+  state.depart = state.depart or { uses = 0, sent = 0, failed = 0 }
+  local counts = state.depart
+  counts.uses = counts.uses + 1
+  local send, id = state.hubDepart, type(usee) == "table" and usee.ObjectId or nil
+  local map = type(g.CurrentHubRoom) == "table" and g.CurrentHubRoom.Name or nil
+  local p = id and type(g.GetLocation) == "function" and g.GetLocation({ Id = id }) or nil
+  local x, y = p and (p.X or p.x), p and (p.Y or p.y)
+  if state.mode ~= "local" or type(send) ~= "function" or not id or not map or type(x) ~= "number" or type(y) ~= "number" then
+    counts.failed, counts.last = counts.failed + 1, state.mode ~= "local" and "not local" or (type(send) ~= "function" and "no client" or "no door")
+    return nil, counts.last
+  end
+  local reach = type(usee.InteractDistance) == "number" and usee.InteractDistance or Gate.DEPART_REACH
+  local ok, why = send(kind, id, map, x, y, reach)
+  if ok then counts.sent, counts.last = counts.sent + 1, ("%s door=%d map=%s"):format(kind, id, map)
+  else counts.failed, counts.last = counts.failed + 1, tostring(why) end
+  return ok, why
+end
+
+function route.UseEscapeDoor(state, g, usee)
+  count(state, "UseEscapeDoor")
+  return Gate.departFromDoor(state, g, usee, "escape")
+end
+
+function route.UseDreamRunDoor(state, g, usee)
+  count(state, "UseDreamRunDoor")
+  return Gate.departFromDoor(state, g, usee, "dream")
+end
+
 -- SetConfigOption: only Gate.CONFIG_RUNTIME names reach the engine.
 function Gate.runtimeOption(name, g)
   if type(name) ~= "string" then return false end

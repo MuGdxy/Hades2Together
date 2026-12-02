@@ -276,6 +276,7 @@ function Game:HubStreamStep(seat, conn, now, dt)
   local mode, map = self:HubMode()
   self:HubParkStep(mode == "local")
   if st.mergesOpen and next(st.mergesOpen) then self:HubMergeStep(now) end
+  if st.depart and st.depart.state == "gathering" then self:HubDepartStep(now) end
   local load = g.SessionState and g.SessionState.MapLoads
   local commit = st.commits[seat]
   if mode == "local" and (not commit or commit.load ~= load or commit.conn ~= conn) then
@@ -452,6 +453,57 @@ function Game:HubMergeReady(seat, msg, now)
   return mergeTry(self, rec, now) and "done" or "waiting"
 end
 
+-- ---- the departure sync point (D068; docs/research/hub-local.md §4, H6) ---------------
+-- A seat's local departure door use (hubDepart) opens the departure: every
+-- online seat must gather at that door (on its map, within its reach, not in
+-- a dialogue; positions from the presence relay, D073). The readback names
+-- what each seat still lacks (map | far | busy | unknown). An offline seat is
+-- not waited for (D080); the initiator going offline cancels it.
+function Game:HubDepart(seat, msg, now)
+  local st = self:HubLocalState()
+  if self:HubMode() ~= "local" then return nil, "not in local mode" end
+  local d = st.depart
+  if d and d.state ~= "cancelled" and d.state ~= "done" then
+    d.repeats = (d.repeats or 0) + 1
+    return "open"
+  end
+  st.departSerial = (st.departSerial or 0) + 1
+  st.depart = { id = st.departSerial, kind = msg.kind, door = msg.door, map = msg.map, x = msg.x, y = msg.y, reach = msg.reach,
+    initiator = seat, state = "gathering", started = now, reasons = {} }
+  self:HubDepartStep(now)
+  return "opened"
+end
+
+-- Why `seat` is not at the departure door yet, or "ok".
+local function departReason(self, d, seat)
+  local st = self:HubLocalState()
+  local pos = st.positions and st.positions[seat]
+  if not pos then return "unknown" end
+  if pos.map ~= d.map then return "map" end
+  if pos.busy then return "busy" end
+  local dist = math.sqrt((pos.x - d.x) ^ 2 + (pos.y - d.y) ^ 2)
+  if dist > d.reach then return "far" end
+  return "ok"
+end
+
+function Game:HubDepartStep(now)
+  local st = self:HubLocalState()
+  local d = st.depart
+  if not d or d.state ~= "gathering" then return end
+  if not (self.session and Session.online(self.session, d.initiator)) then d.state = "cancelled"; d.why = "initiator offline"; return end
+  local all = true
+  d.reasons = {}
+  for _, seat in ipairs(self:OnlineSeats()) do
+    local why = departReason(self, d, seat)
+    d.reasons[seat] = why
+    if why ~= "ok" then all = false end
+  end
+  if all then
+    d.state, d.gatheredAt = "gathered", now
+    d.gatherMs = math.floor(((now or 0) - (d.started or 0)) * 1000 + 0.5)
+  end
+end
+
 -- Each step: an open merge whose waiting seat went offline completes without it.
 function Game:HubMergeStep(now)
   local st = self:HubLocalState()
@@ -519,6 +571,19 @@ function Game:HubLocalLines()
     lines[#lines + 1] = ("hubMerge id=%d map=%s seats=%s ready=%s done=%s dropped=%s state=%s ms=%s"):format(rec.id, rec.map,
       table.concat(rec.seats, ","), #ready > 0 and table.concat(ready, ",") or "none", #done > 0 and table.concat(done, ",") or "none",
       #dropped > 0 and table.concat(dropped, ",") or "none", rec.state, tostring(rec.ms or "none"))
+  end
+  local d = st.depart
+  if d then
+    local ok, missing = {}, {}
+    local seats = {}
+    for seat in pairs(d.reasons or {}) do seats[#seats + 1] = seat end
+    table.sort(seats)
+    for _, seat in ipairs(seats) do
+      if d.reasons[seat] == "ok" then ok[#ok + 1] = tostring(seat) else missing[#missing + 1] = seat .. ":" .. d.reasons[seat] end
+    end
+    lines[#lines + 1] = ("hubDepart id=%d kind=%s door=%d map=%s initiator=%d state=%s ok=%s missing=%s gatherMs=%s why=%s"):format(d.id, d.kind,
+      d.door, d.map, d.initiator, d.state, #ok > 0 and table.concat(ok, ",") or "none", #missing > 0 and table.concat(missing, ",") or "none",
+      tostring(d.gatherMs or "none"), tostring(d.why or "none"):gsub("%s", "_"))
   end
   return lines
 end

@@ -595,6 +595,54 @@ test("merge sync point: entering a map another seat is on reduces both seats' in
   env.config.hubCheckTicks = nil
 end)
 
+-- ---- the departure sync point (H6) ----------------------------------------------------------
+test("departure: a local departure door use becomes a request; elsewhere it stays refused", function()
+  local sent = {}
+  local gg = { CurrentHubRoom = { Name = "Hub_PreRun" }, GetLocation = function() return { X = 100, Y = 200 } end,
+    UseEscapeDoor = function() error("stock StartOver must not run on a guest") end }
+  local gs = Gate.new()
+  Gate.install(gs, gg, "test")
+  gs.hubDepart = function(...) sent[#sent + 1] = { ... }; return true end
+  gg.UseEscapeDoor({ ObjectId = 391400 }, {}) -- puppet mode
+  eq(#sent, 0, "puppet mode: refused, nothing sent")
+  Gate.setMode(gs, gg, "local")
+  gg.UseEscapeDoor({ ObjectId = 391400, InteractDistance = 250 }, {})
+  eq(#sent, 1, "local mode: a departure request")
+  eq(table.concat({ sent[1][1], sent[1][2], sent[1][3], sent[1][4], sent[1][5], sent[1][6] }, ","), "escape,391400,Hub_PreRun,100,200,250")
+  eq(gs.depart.sent, 1)
+  assert(Messages.validHubDepart(Messages.hubDepart("escape", 391400, "Hub_PreRun", 100, 200, 250)), "valid")
+end)
+
+test("departure: the authority gathers every online seat at the door (map, reach, not busy); an offline seat is not awaited", function()
+  local g, game = authority()
+  env.rom.game = g
+  g.hubRoom = g.HubRoomData.Hub_PreRun
+  game.OnlineSeats = function(self) return Session.onlineSeats(self.session) end
+  game:HubPosition(1, Messages.hubPos("Hub_PreRun", 100, 200, 0), 1)
+  game:HubPosition(2, Messages.hubPos("Hub_Main", 0, 0, 0), 1)
+  eq(game:HubDepart(1, Messages.hubDepart("escape", 391400, "Hub_PreRun", 100, 200, 250), 1), "opened")
+  local function line()
+    for _, l in ipairs(game:HubLocalLines()) do if l:match("^hubDepart ") then return l end end
+  end
+  assert(line():match("state=gathering ok=1 missing=2:map "), line())
+  game:HubPosition(2, Messages.hubPos("Hub_PreRun", 900, 200, 0), 2)
+  game:HubStreamStep(1, 1, 2, 0.05)
+  assert(line():match("missing=2:far "), line())
+  game:HubPosition(2, Messages.hubPos("Hub_PreRun", 150, 250, 0, "talk"), 3)
+  game:HubStreamStep(1, 1, 3, 0.05)
+  assert(line():match("missing=2:busy "), line())
+  game:HubPosition(2, Messages.hubPos("Hub_PreRun", 150, 250, 0), 4)
+  game:HubStreamStep(1, 1, 4, 0.05)
+  assert(line():match("state=gathered ok=1,2 missing=none gatherMs=3000 "), line())
+  eq(game:HubDepart(2, Messages.hubDepart("escape", 391400, "Hub_PreRun", 100, 200, 250), 5), "open", "one departure at a time")
+  -- A new departure with seat 2 offline: not awaited.
+  game:HubLocalState().depart = nil
+  game:HubPosition(2, Messages.hubPos("Hub_Main", 0, 0, 0), 5)
+  Session.release(game.session, 2, "closed", 5)
+  game:HubDepart(1, Messages.hubDepart("escape", 391400, "Hub_PreRun", 100, 200, 250), 6)
+  assert(line():match("state=gathered ok=1 missing=none"), line())
+end)
+
 -- ---- presence relay (H3, D073 display data) ---------------------------------------------
 test("presence: the authority relays the other seats' newest positions, only when changed", function()
   local g, game = authority()

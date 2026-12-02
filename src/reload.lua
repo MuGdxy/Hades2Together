@@ -232,6 +232,11 @@ local function startPlayers()
     end
     if gateState then
       gateState.exitVoteFromDoor = public.exitVote
+      -- H6: a departure door used in the local Crossroads becomes a departure request.
+      gateState.hubDepart = function(kind, door, map, x, y, reach)
+        if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
+        return playerClient.client:hubDepart(kind, door, map, x, y, reach)
+      end
       -- The door table hack/puppet.lua binds to an unlocked exit: counted by the gate, then Client:exitVote.
       playerClient.view.puppets.doorUse = function(id) return active.Gate.exitVoteFromDoor(gateState, id) end
     end

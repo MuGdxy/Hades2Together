@@ -136,8 +136,8 @@ end
 
 -- A sync point: a full cycle now (one consistent version of this moment),
 -- then its commit. info: { kind, map, current, previous }.
--- partial: `names` is a subset (a world reinstall needs the GameState units
--- only; live run 15: the CurrentRun unit, changed every frame, made each merge
+-- partial: `names` is a subset (a world reinstall needs the world state units
+-- only; live run 15: the night's run unit, changed every frame, made each merge
 -- commit about 4 s at the budget). The version is still a full one: units not
 -- named keep their last version on the guest.
 function Stream.commitNow(st, names, encode, info, now, partial)

@@ -611,6 +611,20 @@ function Messages.validHubMergeDone(msg)
   return type(msg) == "table" and msg.t == "hubMergeDone" and onlyKeys(msg, set("t", "id", "v")) and isId(msg.id) and isId(msg.v)
 end
 
+-- The departure sync point (D068, hub H6): a seat used a departure door in
+-- its local Crossroads (stock UseEscapeDoor / UseDreamRunDoor, refused there).
+-- kind: escape | dream; door: the door's object id; map, x, y: where it is;
+-- reach: its use distance (the seat's InteractDistance or the default).
+Messages.HUB_DEPART_KINDS = set("escape", "dream")
+function Messages.hubDepart(kind, door, map, x, y, reach)
+  return { t = "hubDepart", kind = kind, door = door, map = map, x = x, y = y, reach = reach }
+end
+function Messages.validHubDepart(msg)
+  return type(msg) == "table" and msg.t == "hubDepart" and onlyKeys(msg, set("t", "kind", "door", "map", "x", "y", "reach"))
+    and Messages.HUB_DEPART_KINDS[msg.kind] == true and isId(msg.door) and Messages.validResourceName(msg.map)
+    and finiteNumber(msg.x) and finiteNumber(msg.y) and finiteNumber(msg.reach) and msg.reach > 0 and msg.reach <= 5000
+end
+
 function Messages.validHubReceipt(msg)
   return type(msg) == "table" and (msg.t == "hubAck" or msg.t == "hubNack") and onlyKeys(msg, set("t", "v")) and isId(msg.v)
 

@@ -24,6 +24,8 @@ Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote 
   hubPos = "presence",
   -- The merge sync point (H3.5, D072): this seat's increments are up.
   hubMergeReady = "ready",
+  -- The departure sync point (H6): this seat used a departure door locally.
+  hubDepart = "choice",
   -- D075: this seat's private dialogue (client/talk_local.lua): its line
   -- effects for the authority, its end.
   talkEffect = "dialogue", talkDone = "dialogue",
@@ -267,6 +269,13 @@ function Client:talk(op, k)
 end
 
 -- D075: one message of this seat's private dialogue (Client.SEND "dialogue").
+-- H6: a departure door used in this window's local Crossroads (the gate's
+-- refused UseEscapeDoor / UseDreamRunDoor) asks the authority for the departure.
+function Client:hubDepart(kind, door, map, x, y, reach)
+  if not self.playerId then return nil, "seat not assigned" end
+  return sendRequest(self, Messages.hubDepart(kind, door, map, x, y, reach))
+end
+
 function Client:sendLocal(msg)
   if not self.playerId then return nil, "seat not assigned" end
   return sendRequest(self, msg)

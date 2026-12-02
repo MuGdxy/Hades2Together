@@ -162,6 +162,13 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
     server.game:HubPosition(peer.playerId, msg, now)
     return
   end
+  if msg.t == "hubDepart" then
+    if not server.game or type(server.game.HubDepart) ~= "function" then return reject(peer, "hub departure unavailable") end
+    if not Messages.validHubDepart(msg) then return reject(peer, "invalid hubDepart") end
+    local status, why = server.game:HubDepart(peer.playerId, msg, now)
+    if status == nil then reject(peer, "hubDepart: " .. tostring(why)) end
+    return
+  end
   if msg.t == "hubMergeReady" then
     if not server.game or type(server.game.HubMergeReady) ~= "function" then return reject(peer, "hub merge unavailable") end
     if not Messages.validHubMergeReady(msg) then return reject(peer, "invalid hubMergeReady") end
