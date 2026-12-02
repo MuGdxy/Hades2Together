@@ -1,4 +1,4 @@
-# Shared helpers of the P2 live scripts (p2-live.ps1, p2-down.ps1): the
+# Shared helpers of the live scripts (p2-live.ps1, trio/live-down.ps1, ...): the
 # transcript, trio calls with their JSON replies, readbacks and the claim.
 # Dot-source after setting $Repo, $Out and $Label.
 $log = Join-Path $Out 'live.md'

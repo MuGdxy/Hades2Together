@@ -10,7 +10,6 @@ local GuestSplash = import("hack/guest_splash.lua")
 local Hooks = import("hack/hooks.lua")
 local SeatScope = import("hack/seat_scope.lua")
 local SeatContext = import("hack/seat_context.lua")
-local Down = import("hack/down.lua")
 local Session = import("protocol/session.lua")
 local Personal = import("hack/seat_personal.lua")
 local SeatState = import("gameplay/seat_state.lua")
@@ -349,7 +348,8 @@ function Game:SeatContextCommand(words)
       ("  run room=%s handlingDeath=%s hub=%s down=%s representative=%s"):format(
         tostring(type(run) == "table" and run.CurrentRoom and run.CurrentRoom.Name or "none"),
         tostring(type(map) == "table" and map.HandlingDeath == true), tostring(g.CurrentHubRoom and g.CurrentHubRoom.Name or "none"),
-        tostring(Down.active(self, g) ~= nil), tostring(self:RepresentativeSeat() or "-")),
+        #self:DownSeats() > 0 and table.concat(self:DownSeats(), ",") or "none", tostring(self:RepresentativeSeat() or "-")),
+      "  " .. self:DownLine(),
       "  stock seat" .. tostring(self:StockSeat() or "-") .. " " .. SeatContext.heroSummary(stock) }
     local seats = {}
     for seat in pairs(GuestInput.states(self)) do

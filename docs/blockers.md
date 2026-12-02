@@ -14,7 +14,7 @@
 
 ## 敌人多目标
 
-`SetAggroTargets` 没有在 `src/hack/game.lua` 实现。倒地席位的目标过滤在 `src/hack/primary_down.lua`，四个席位同时作为敌人目标尚未单独验证。
+`SetAggroTargets` 没有在 `src/hack/game.lua` 实现。倒地与掉线席位不被敌人选中（`src/hack/aggro.lua`、`src/hack/down.lua`），四个席位同时作为敌人目标尚未单独验证。
 
 ## Steam 邀请与跨机联机
 
@@ -26,8 +26,8 @@ Steam 好友邀请未验证。TCP 连接只在本机回环实测；`config.bindA
 - 原生移动输入：席 2–4 见 `src/hack/guest_input.lua`，首席走虚拟手柄采样器，见 `native/host-input/README.md`。
 - 多席位原生角色生命周期：`native/host-input/private-player.hpp`、`secondary-owner.hpp`，实机见 [trio.md](trio.md)。
 - 后台模拟：启动参数 `/RequireFocusToUpdate=false`（`tools/dual/dual.ps1`、`tools/trio/trio.ps1`）。`SetFocusTick` 因此未实现，目前不需要。标题画面不触发 Lua 更新只针对标题画面，直接进图正常。
-- 换房重新绑定：`src/hack/guest_transition.lua`。
-- 倒地同夜复活与全灭返营：`src/hack/primary_down.lua`、`src/hack/world_night.lua`。
+- 换房重新绑定：`src/hack/guest_input.lua`（生命随该席的 run 英雄表）。
+- 倒地同夜复活与全灭返营：`src/hack/down.lua`（席位无关，`docs/seat-context.md` §14）、`src/hack/world_night.lua`。
 - 各席领取各自祝福：`src/hack/guest_boon.lua`。
 - 默认房 `F_Test` 缺少 `map_text`、会回退到会写存档的 `F_Opening01`：改用已有地图的房间并加 `/AllowSaveLoad=false`，见 [cli.md](cli.md)。
 

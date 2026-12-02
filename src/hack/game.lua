@@ -20,13 +20,13 @@ local gameCall = Util.gameCall
 assert(HubRoom.name == "Hub_Main" and type(HubRoom.observe) == "function" and type(HubRoom.isMap) == "function",
   "hack/hub_room.lua is incomplete")
 assert(type(WorldNight.observe) == "function", "hack/world_night.lua is missing night observation")
-for _, method in ipairs({ "active", "kill", "killHero", "damage", "health",
+for _, method in ipairs({ "active", "seats", "line", "kill", "killHero", "damage", "health",
   "heroSetup", "confirm", "update" }) do
   assert(type(Down[method]) == "function", "hack/down.lua is missing " .. method)
 end
 
 local Game = {}
-Game.STATE_SCHEMA = 2 -- resident state schema (src/reload.lua): the Game instance and its parts' fields; 2: room reward shares are gameplay/shares.lua records (load.shares; load.boonClaims and its receipt shape gone, D047 P5)
+Game.STATE_SCHEMA = 3 -- resident state schema (src/reload.lua): the Game instance and its parts' fields; 2: room reward shares are gameplay/shares.lua records (load.shares; load.boonClaims and its receipt shape gone, D047 P5); 3: down seats are game.downs for every seat (game.seatDowns and the guest states' health records gone, hack/down.lua)
 
 -- The parts of the class, by responsibility.
 Game.PARTS = {
@@ -44,7 +44,7 @@ Game.PARTS = {
   "hack/seat_context_game.lua", -- seat context (D047) and the seat damage patches
   "hack/world_purchase.lua", -- world purchases paid by every online seat, team views (perseat, D058-2/D061-6/D061-7)
   "hack/team_gift.lua", -- gifts; main story gifts as team events, records for absent seats (perseat, D064/D066)
-  "hack/seat_down.lua", -- downed primary (D026)
+  "hack/seat_down.lua", -- down seats and the end of a night (D026, D061-3, D080)
   "client/local_seat.lua", -- a play client's local hero
   "hack/own_config.lua", -- the seat's prediction configuration (export, local rebuild)
   "dev/status.lua", -- status lines
