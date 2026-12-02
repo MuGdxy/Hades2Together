@@ -136,8 +136,8 @@ function Invoke-TrioStateAction([string[]]$Words) {
 
 # trio reset new <map> [--preset <name>] [--set <path=value>]...
 function Invoke-TrioResetNew([string[]]$Words) {
-    $opts = Get-TrioStateOptions $Words 2 @('preset') @()
-    if ($opts.rest.Count -ne 1 -or $opts.rest[0] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw 'Use trio reset new <map> [--preset <name>] [--set <path=value>]...' }
+    $opts = Get-TrioStateOptions $Words 2 @('preset', 'night') @('cleared')
+    if ($opts.rest.Count -ne 1 -or $opts.rest[0] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw 'Use trio reset new <map> [--preset <name>] [--set <path=value>]... [--night <room>] [--cleared] (the last two: Hub_Main|Hub_PreRun).' }
     $info = Get-TrioInfo
     $extra = @()
     if ($opts.preset) {
@@ -146,6 +146,12 @@ function Invoke-TrioResetNew([string[]]$Words) {
         $extra += "preset=$($opts.preset)"
     }
     foreach ($s in $opts.sets) { $extra += "set=$s" }
+    # Hub targets (docs/milestone.md section 8): the night that ended there, and whether it was won.
+    if ($opts.night) {
+        if ($opts.night -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw "Bad night room $($opts.night)." }
+        $extra += "night=$($opts.night)"
+    }
+    if ($opts.cleared) { $extra += 'cleared' }
     return Invoke-TrioReset $info 'new' -Map $opts.rest[0] -Options $extra
 }
 

@@ -25,7 +25,7 @@ function Get-DualPluginReplace([string]$Text, [string]$Pattern, [string]$Replace
 function Get-DualBuild([string]$Repo) {
     $commit = (& git -C $Repo rev-parse HEAD 2>$null)
     if (!$commit) { $commit = 'unknown' }
-    $dirty = (& git -C $Repo status --porcelain -- src tools/dual tools/testpkg tools/milestone/state.lua tools/milestone/persist.lua tools/milestone/boss.lua tools/trace/view-probe.lua 2>$null)
+    $dirty = (& git -C $Repo status --porcelain -- src tools/dual tools/testpkg tools/milestone/state.lua tools/milestone/persist.lua tools/milestone/boss.lua tools/milestone/hub.lua tools/trace/view-probe.lua 2>$null)
     if ($dirty) { $commit = "$commit+dirty" }
     return $commit
 }
@@ -89,6 +89,8 @@ function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bo
         $files['dual_persist.lua'] = [IO.File]::ReadAllBytes("$Repo/tools/milestone/persist.lua")
         # Guardian phases and the run-clear screen (docs/milestone.md section 7, M0 G8/G9).
         $files['dual_boss.lua'] = [IO.File]::ReadAllBytes("$Repo/tools/milestone/boss.lua")
+        # The Crossroads pre-state: a night's end and the hub doors (docs/milestone.md section 8, M0 G4).
+        $files['dual_hub.lua'] = [IO.File]::ReadAllBytes("$Repo/tools/milestone/hub.lua")
         # Seat-context research probe (docs/research/seat-context.md).
         $files['dual_seatctx.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/seatctx.lua")
     }
