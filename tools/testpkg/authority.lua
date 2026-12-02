@@ -501,7 +501,6 @@ function Authority.trait(console, words, handlers)
   return ("OK trait seat=%d %s %s weapon=%s traits=%s%s"):format(seat, op, name, weapon, traits, tail)
 end
 
-<<<<<<< HEAD
 -- wallet set <seat> <Resource> <n> (pre-state, perseat): writes the amount
 -- into that seat's own wallet, or into the world inventory for a story key
 -- (hack/seat_personal.lua). Every other wallet form is the release readback.
@@ -527,7 +526,8 @@ function Game:TestWalletSet(seat, name, amount)
   if not (s and s.personal and s.mode == "on") then return nil, "seat context is off (no per-seat wallets)" end
   if not self.session.slots[seat] then return nil, "seat " .. seat .. " is not in the roster" end
   return Personal.setResource(s.personal, rom.game, seat, name, amount)
-=======
+end
+
 -- Test-only (P4 item 4): retail ApplyBurn (PowersLogic.lua:2443) on enemies,
 -- each in its seat's context, all in this one call. pairs = { {seat, stacks}, ... };
 -- the n-th pair burns the n-th live required-kill enemy (by id). The burned
@@ -655,7 +655,6 @@ function Authority.seatfield(console, words, handlers)
   local result, why = game:TestSeatField(seat, words[3], words[4])
   if not result then return "ERR seatfield " .. tostring(why):gsub("%s", "_") .. tail end
   return "OK seatfield " .. result .. tail
->>>>>>> h2t-development
 end
 
 -- Before each Game:Step: a queued enter starts, a running one is checked.

@@ -944,12 +944,9 @@ end
 function Ctx.refresh(s, g, stockSeat, bound, online, identities)
   s.g = g
   s.fields = s.fields or Fields.new()
-<<<<<<< HEAD
   s.personal = s.personal or Personal.new()
   Personal.bind(s.personal, g, identities)
-=======
   Fields.ensureIgnores(g)
->>>>>>> h2t-development
   Ctx.repair(s, g)
   local run = stockRun(g)
   local seats, seatOf, idHero, notReady = {}, {}, {}, {}

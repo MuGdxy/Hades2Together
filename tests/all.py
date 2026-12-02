@@ -179,16 +179,13 @@ MANIFEST: list[Test] = [
     lua("dialogue_stock", SCRIPTS, label="lua/dialogue_stock (D056/D057 on the retail narrative and scheduler)"),
     lua("seat_hero", SCRIPTS, label="lua/seat_hero (D047 P2 seat hero: retail setup, roll, grant, room change)"),
     lua("seat_fields", SCRIPTS, label="lua/seat_fields (D047 P4 per-seat world fields: retail iframe sum, surface curse, room reset)"),
-<<<<<<< HEAD
     lua("seat_wallet", label="lua/seat_wallet (perseat: own wallet state for the seat's window, own.wal)"),
     lua("seat_personal", SCRIPTS, label="lua/seat_personal (perseat: wallets per seat, world inventory, drops per seat, identity, digest)"),
     Test("lua/seat_state_scan", "local", [[LUA, "tools/research/seat_state.lua", SCRIPTS, "--check"]]),
     Test("lua/seat_trace (R/W tracer: wallet actions, classes, fence)", "local",
          [[LUA, "tools/research/seat_trace.lua", SCRIPTS, "--check"]]),
-=======
     Test("py/seat_fields_check (D047 P4: every candidate field, local and thread tag classified)", "local",
          [["{py}", "tests/seat_fields_check.py", SCRIPTS]]),
->>>>>>> h2t-development
     lua("stock_hub_source", SCRIPTS),
     lua("stock_seat_down", SCRIPTS),
     lua("challenge_guest_gate", SCRIPTS),
