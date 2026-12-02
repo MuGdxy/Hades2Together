@@ -183,5 +183,22 @@ check("a plant claim's data steps write what retail GardenPlantSeed writes, the 
   eq(g.GameState.GardenPlots[558337].SeedName, nil, "nothing planted")
 end)
 
+check("a world purchase while the authority is parked (local mode) charges every seat its own price", function()
+  local item = "WorldUpgradeToolsShop"
+  g.WorldUpgradeData[item].GameStateRequirements = nil
+  g.GameState.WorldUpgrades[item], g.GameState.WorldUpgradesAdded[item] = nil, nil
+  if P.parked then Personal.unpark(P, g, 1) end
+  Personal.setResource(P, g, 1, "PlantFMoly", 1)
+  Personal.setResource(P, g, 2, "PlantFMoly", 2)
+  Personal.park(P, g)
+  game.worldBuy, game.worldBuyLast = nil, nil
+  assert(game:WorldBuy("start", 1, item))
+  local r = game:WorldBuy("confirm", 2)
+  eq(r and r.result, "done", "bought: " .. tostring(r and (r.reason or r.result)))
+  eq(amount(1, "PlantFMoly"), 0, "seat 1 paid 1")
+  eq(amount(2, "PlantFMoly"), 1, "seat 2 paid 1")
+  eq(P.parked, true, "parked again after the purchase")
+end)
+
 print(("hub_claim_stock: %d passed, %d failed"):format(passed, failed))
 if failed > 0 then os.exit(1) end
