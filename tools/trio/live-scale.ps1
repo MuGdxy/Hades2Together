@@ -1,4 +1,4 @@
-# Enemy difficulty by the online count (D058-7, docs/scale.md) and the mid-join copy of
+﻿# Enemy difficulty by the online count (D058-7, docs/scale.md) and the mid-join copy of
 # personal state on the resident trio. Every edge is "pre-state (CLI) -> one action ->
 # polled readback" on the server and the guests' views (docs/testing.md rules 1-9):
 #   A1 enter      pre: reset safe, 2 online                 action: enter F_Combat01
