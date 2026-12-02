@@ -101,9 +101,21 @@ Section 'explore' {
     foreach ($k in $g.Keys) { Note "  $k $($g[$k])" }
 }
 
+# The first status line with this prefix; polls (D053) while the file is being
+# rewritten (a read can land on a partial file: live run 9 read no seat 1 line).
+function StatusLine([string]$Profile, [string]$File, [string]$Prefix, [int]$Seconds = 5) {
+    $until = [DateTime]::UtcNow.AddSeconds($Seconds)
+    do {
+        $line = @((ProfileFile $Profile $File) -split "`r?`n" | Where-Object { $_.StartsWith($Prefix, [StringComparison]::Ordinal) })[0]
+        if ($line) { return $line }
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $until)
+    return $null
+}
+
 # Server status lines (status.txt) by their first word.
 function ServerLine([string]$Word) {
-    return @((ProfileFile 'server' 'status.txt') -split "`r?`n" | Where-Object { $_.StartsWith("$Word ", [StringComparison]::Ordinal) })[0]
+    return StatusLine 'server' 'status.txt' "$Word "
 }
 function Field([string]$Line, [string]$Name) { if ($Line -cmatch "(?:\A| )$Name=(\S+)") { return $Matches[1] }; return $null }
 # A guest's local-mode and gate readback (view-status.txt).
@@ -166,17 +178,6 @@ Section 'h2' {
 }
 
 # A guest's hubCheck counters (view-status.txt) and the server's line for its seat.
-# The first status line with this prefix; polls (D053) while the file is being
-# rewritten (a read can land on a partial file: live run 9 read no seat 1 line).
-function StatusLine([string]$Profile, [string]$File, [string]$Prefix, [int]$Seconds = 5) {
-    $until = [DateTime]::UtcNow.AddSeconds($Seconds)
-    do {
-        $line = @((ProfileFile $Profile $File) -split "`r?`n" | Where-Object { $_.StartsWith($Prefix, [StringComparison]::Ordinal) })[0]
-        if ($line) { return $line }
-        Start-Sleep -Milliseconds 100
-    } while ([DateTime]::UtcNow -lt $until)
-    return $null
-}
 function CheckState([int]$Seat) {
     $guest = "guest$Seat"
     $line = @((ProfileFile $guest 'view-status.txt') -split "`r?`n" | Where-Object { $_.StartsWith('hubCheck ', [StringComparison]::Ordinal) })[0]
