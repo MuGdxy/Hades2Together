@@ -177,6 +177,8 @@ MANIFEST: list[Test] = [
     lua("seat_context", SCRIPTS, label="lua/seat_context (D047 P1 product module, retail scheduler)"),
     lua("seat_hero", SCRIPTS, label="lua/seat_hero (D047 P2 seat hero: retail setup, roll, grant, room change)"),
     lua("seat_fields", SCRIPTS, label="lua/seat_fields (D047 P4 per-seat world fields: retail iframe sum, surface curse, room reset)"),
+    lua("seat_personal", SCRIPTS, label="lua/seat_personal (perseat: wallets per seat, world inventory, drops per seat, identity, digest)"),
+    Test("lua/seat_state_scan", "local", [[LUA, "tools/research/seat_state.lua", SCRIPTS, "--check"]]),
     lua("stock_hub_source", SCRIPTS),
     lua("stock_seat_down", SCRIPTS),
     lua("challenge_guest_gate", SCRIPTS),
