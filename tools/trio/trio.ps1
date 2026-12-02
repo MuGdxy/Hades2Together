@@ -674,8 +674,11 @@ function Invoke-TrioAction([string[]]$Words) {
                     if ($cages -and $cages[0] -gt 0) {
                         if ($cages[2] -ge $cages[0]) { return [ordered]@{ cleared = $true; killAll = $kills; cagesOpened = $opened; cages = $fp.cages; ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds; room = $fp.room } }
                     } elseif ($fp.encounterDone -ceq 'true' -and (!$fp.requiredKill -or $fp.requiredKill -ceq '0') -and
-                        (!$fp.requiredUnits -or $fp.requiredUnits -cin '0', 'none')) {
+                        (!$fp.requiredUnits -or $fp.requiredUnits -cin '0', 'none') -and
+                        (!$fp.wheel -or $fp.wheel -ceq 'none') -and ([int]$fp.rewards -gt 0 -or $fp.exitsUnlocked -ceq 'true')) {
                         # Also no required kill or room-required unit left (Ephyra's soul pylon, a room spawn).
+                        # The room's last encounter: its reward is up or its exits unlocked (an O ship room's first
+                        # stage completes without either; the wheel stage after it is the room's).
                         return [ordered]@{ cleared = $true; killAll = $kills; wheels = $wheels; ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds; room = $fp.room }
                     }
                     $line = "env kill-all"
