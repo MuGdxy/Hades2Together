@@ -36,12 +36,18 @@ local function read(path)
   return text
 end
 
+-- The closures folder: Hell2Modding's rom.path (lua::path::exists /
+-- create_directory, bound in the loader). Returns exists | created |
+-- failed:<why>. Without rom.path (offline harnesses) nothing is created: an
+-- existing folder is "exists", a missing one shows as the write failing.
 local function ensureDir(dir)
-  if type(rom) == "table" and type(rom.path) == "table" and type(rom.path.create_directory) == "function" then
-    pcall(rom.path.create_directory, dir)
-  else
-    os.execute('mkdir "' .. dir .. '" >nul 2>nul')
-  end
+  local path = type(rom) == "table" and type(rom.path) == "table" and rom.path or nil
+  if not path or type(path.exists) ~= "function" or type(path.create_directory) ~= "function" then return "exists" end
+  local ok, there = pcall(path.exists, dir)
+  if ok and there then return "exists" end
+  local made, result = pcall(path.create_directory, dir)
+  if made and result then return "created" end
+  return "failed:" .. tostring(made and "false" or result):gsub("%s", "_")
 end
 
 -- The closure this identity brings: text, doc (a readable pending file), or nil and why.
@@ -55,16 +61,16 @@ function File.pending(id)
 end
 
 -- Writes the closure the authority sent (refused unless it decodes and the
--- path is allowed). Returns { path, bytes, digest, keys } or nil and why.
+-- path is allowed). Returns { path, bytes, digest, keys, dir } or nil and why.
 function File.write(id, text)
   local doc, why = Closure.decode(text)
   if not doc then return nil, why end
   local p = File.paths(id)
   local ok, reason = Save.pathAllowed(p.pending)
   if not ok then return nil, "refused " .. p.pending .. ": " .. reason end
-  ensureDir(File.dir())
+  local dir = ensureDir(File.dir())
   local out = io.open(p.tmp, "wb")
-  if not out then return nil, "cannot write " .. p.tmp end
+  if not out then return nil, "cannot write " .. p.tmp .. " (dir " .. dir .. ")" end
   out:write(text)
   out:close()
   os.remove(p.pending)
@@ -72,7 +78,7 @@ function File.write(id, text)
   if not renamed then return nil, "rename " .. tostring(err) end
   local keys = 0
   for _ in pairs(doc.GameState) do keys = keys + 1 end
-  return { path = p.pending, bytes = #text, digest = doc.digest, keys = keys }
+  return { path = p.pending, bytes = #text, digest = doc.digest, keys = keys, dir = dir }
 end
 
 -- The authority adopted the brought closure: pending -> adopted (so a crash

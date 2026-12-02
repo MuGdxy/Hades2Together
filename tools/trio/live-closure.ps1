@@ -6,7 +6,7 @@
 #                   action: net 2 rejoin (the window brings its closure)
 #                   post: seat 2 MetaCurrency 4242 and its personal line; story key, world key, main story line not
 #                         written; server closure lastAdopt dropped=3; window closureFile state=adopted; file -> .adopted
-#   K2 leave        pre: K1, seat 2 MetaCurrency 555                     action: trio leave 2
+#   K2 leave        pre: K1, seat 2 MetaCurrency 555, guest 2's closures folder removed   action: trio leave 2
 #                   post: guest 2's Guest2.h2tclosure decodes, holds only the personal partition (notPersonal=none),
 #                         MetaCurrency 555, no story key; seat 2 offline (closed); server sent=1 with the file's digest
 #   K3 rejoin       pre: K2 (the file written on leave)                   action: net 2 rejoin
@@ -128,8 +128,9 @@ try {
     $null = Check $ok "K1: closure adopted (MetaCurrency 4242, own line), story/world/main story dropped, window adopted, file renamed"
 
     # ---- K2 leave with the closure ------------------------------------------------------------------
-    Note "`n## K2 leave`npre: wallet set 2 MetaCurrency 555; action: trio leave 2"
+    Note "`n## K2 leave`npre: wallet set 2 MetaCurrency 555, the closures folder removed (the loader creates it: rom.path); action: trio leave 2"
     $null = Trio @('wallet', 'set', '2', 'MetaCurrency', '555')
+    Remove-Item -LiteralPath $closures2 -Recurse -Force -ErrorAction SilentlyContinue
     $leave = Trio @('leave', '2'); $script:left = $true
     $show = ClosureTool @('show', $file2, 'Resources.MetaCurrency', 'Resources.HadesSpearPoints', 'WorldUpgrades', 'TextLinesRecord.CerberusBossOutro01', 'TextLinesRecord.H2TClosureOwnLine')
     $sf = Fields $show
@@ -138,8 +139,8 @@ try {
     $sentDigest = if ($line -cmatch 'lastSent=\d+:Guest2:\d+:([0-9a-f]+)') { $Matches[1] } else { 'none' }
     $ok = $sf.ok -ceq 'true' -and $sf.identity -ceq 'Guest2' -and $sf.notPersonal -ceq 'none' -and $show -cmatch 'Resources\.MetaCurrency=555' -and
         $show -cmatch 'Resources\.HadesSpearPoints=nil' -and $show -cmatch 'WorldUpgrades=nil' -and $show -cmatch 'TextLinesRecord\.CerberusBossOutro01=nil' -and
-        $sf.digest -ceq $sentDigest -and $leave.closureFile.state -ceq 'written' -and $pres -cmatch 'state=offline'
-    Row 'K2 退出 → 闭包文件只含个人分区' 'K1 后态；席 2 MetaCurrency=555' 'trio leave 2（访客按产品路径离开）' "$show; 服务器 $line; $pres; 访客 closureFile state=$($leave.closureFile.state) path=$($leave.closureFile.path) bytes=$($leave.closureFile.bytes)" $ok
+        $sf.digest -ceq $sentDigest -and $leave.closureFile.state -ceq 'written' -and $leave.closureFile.dir -ceq 'created' -and $pres -cmatch 'state=offline'
+    Row 'K2 退出 → 闭包文件只含个人分区' 'K1 后态；席 2 MetaCurrency=555' 'trio leave 2（访客按产品路径离开）' "$show; 服务器 $line; $pres; 访客 closureFile state=$($leave.closureFile.state) dir=$($leave.closureFile.dir) path=$($leave.closureFile.path) bytes=$($leave.closureFile.bytes)" $ok
     $null = Check $ok "K2: Guest2.h2tclosure written ($($sf.keys) personal keys, notPersonal=none, MetaCurrency 555, digest = sent), seat 2 offline"
 
     # ---- K3 rejoin brings the new file once ---------------------------------------------------------

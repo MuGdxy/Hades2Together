@@ -201,6 +201,19 @@ check("window file: written whole, brought once, adopted; a Saved Games path is 
   local f = io.open(scratch .. "\\Bob.adopted", "rb"); assert(f, "adopted file kept"); f:close()
   eq(ClosureFile.name("A b/c"), "A%20b%2Fc", "file name of an identity")
   eq(select(2, ClosureFile.write("Bob", "junk")), "unreadable", "a write that does not decode")
+  -- The loader's rom.path (Hell2Modding lua::path::exists / create_directory) creates a missing folder.
+  local sub = scratch .. "\\made"
+  env.rom.path = { exists = function(d) return lfs.attributes(d, "mode") == "directory" end,
+    create_directory = function(d) return lfs.mkdir(d) == true end }
+  config.closureDir = sub
+  local made = assert(ClosureFile.write("Bob", text))
+  eq(made.dir, "created", "folder created through rom.path"); eq(made.path, sub .. "\\Bob.h2tclosure", "in it")
+  eq(assert(ClosureFile.write("Bob", text)).dir, "exists", "then it exists")
+  env.rom.path.create_directory = function() return false end
+  config.closureDir = sub .. "\\nope"
+  local failed, fwhy = ClosureFile.write("Bob", text)
+  eq(failed, nil); assert(tostring(fwhy):find("(dir failed:false)", 1, true), fwhy)
+  env.rom.path = nil
   config.closureDir = "C:\\Users\\x\\Saved Games\\Hades II"
   local none, why = ClosureFile.write("Bob", text)
   config.closureDir = scratch
