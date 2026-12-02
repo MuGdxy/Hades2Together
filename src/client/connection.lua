@@ -17,6 +17,7 @@ Client.__index = Client
 -- purpose. Any other type is refused before it reaches the socket and
 -- counted (view status line viewSend).
 Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote = "choice", talk = "choice",
+  boon = "choice", runClear = "choice",
   -- The Crossroads state stream receipts (D074, client/hub_local.lua).
   hubAck = "ready", hubNack = "ready",
   -- The fixed-frame sync check (D069-3, client/hub_local.lua).
@@ -112,6 +113,10 @@ function Client.connect(socket, port, name, address, background, view, connectSe
   view.exitVote = function(op, door) return client:exitVote(op, door) end
   -- D056/D057: the dialogue buttons and the CLI call this.
   view.talk = function(op, k) return client:talk(op, k) end
+  -- D037/D041: the boon menu cards and the CLI call this.
+  view.chooseBoon = function(choice, op) return client:chooseBoon(choice, op) end
+  -- D061-2/D037: the run-clear screen Close button and the CLI call this.
+  view.closeRunClear = function() return client:closeRunClear() end
   return client
 end
 
@@ -315,6 +320,33 @@ function Client:talk(op, k)
   self.talkSent = { op = op, k = k, at = self.socket.gettime(), ok = ok == true, reason = reason,
     n = ((self.talkSent and self.talkSent.n) or 0) + 1 }
   self.view.talkSent = self.talkSent
+  return ok, reason
+end
+
+-- D037/D041 boon choice: the one guest entry for the boon menu buttons and CLI.
+-- Sends { t = "boon", op, choice } which calls StockReward.choose on the authority.
+function Client:chooseBoon(choice, op)
+  if not self.playerId then return nil, "seat not assigned" end
+  op = op or (self.view and self.view.ownBoon and self.view.ownBoon.op) or nil
+  local msg = Messages.boon(op, choice)
+  if not Messages.validBoon(msg) then return nil, "invalid boon" end
+  local ok, reason = sendRequest(self, msg)
+  self.boonSent = { op = op, choice = choice, at = self.socket.gettime(), ok = ok == true, reason = reason,
+    n = ((self.boonSent and self.boonSent.n) or 0) + 1 }
+  self.view.boonSent = self.boonSent
+  return ok, reason
+end
+
+-- D061-2/D037 run-clear screen close: the one guest entry for the screen Close
+-- button and CLI. Sends { t = "runClear", op = "close" }.
+function Client:closeRunClear()
+  if not self.playerId then return nil, "seat not assigned" end
+  local msg = Messages.runClear("close")
+  if not Messages.validRunClearMsg(msg) then return nil, "invalid runClear" end
+  local ok, reason = sendRequest(self, msg)
+  self.runClearSent = { op = "close", at = self.socket.gettime(), ok = ok == true, reason = reason,
+    n = ((self.runClearSent and self.runClearSent.n) or 0) + 1 }
+  self.view.runClearSent = self.runClearSent
   return ok, reason
 end
 

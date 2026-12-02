@@ -109,6 +109,7 @@ local function candidateRuntime()
     assert(type(candidate.Game.ReadLocalInput) == "function", "hack/game.lua is missing ReadLocalInput")
     candidate.ExitPrompt = env.import("client/exit_prompt.lua")
     candidate.DialogueView = env.import("client/dialogue_view.lua")
+    candidate.GuestUi = env.import("client/guest_ui.lua")
   end
   if guestView() then
     candidate.Gate = env.import("hack/guest_gate.lua")
@@ -275,6 +276,16 @@ local function startPlayers()
       if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
       return playerClient.client:talk(op, k)
     end
+    -- D037/D041: the one guest entry for boon/reward choice (boon menu cards, test CLI probe).
+    public.chooseBoon = function(choice, op)
+      if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
+      return playerClient.client:chooseBoon(choice, op)
+    end
+    -- D061-2/D037: the one guest entry for closing this seat's run-clear screen.
+    public.closeRunClear = function()
+      if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
+      return playerClient.client:closeRunClear()
+    end
   else
     playerServer = assert(active.Server.live(socket, config.playerPort, gameState, config.bindAddress))
     rom.log.info("[Hades2Together] player listener " .. (config.bindAddress or "127.0.0.1") .. ":" .. playerServer:port())
@@ -373,16 +384,16 @@ function Reload.load()
   if active then
     -- The loader cleared these even when the candidate could not load.
     rom.gui.add_always_draw_imgui(frame)
-    if active.ExitPrompt then
+    if active.GuestUi then
       rom.gui.add_imgui(function()
-        -- D039 prompt buttons: the same Client:exitVote as the CLI and the door use.
-        if playerClient and active.ExitPrompt then
-          active.ExitPrompt.draw(playerClient.view.exitPrompt, ImGui, public.exitVote)
-        end
-        -- D056/D057 dialogue buttons: the same Client:talk as the CLI.
-        if playerClient and active.DialogueView and playerClient.view.talkView then
-          active.DialogueView.draw(playerClient.view.talkView, ImGui, public.talk)
-        end
+        -- ImGui debug panel only when Hell2Modding GUI is open (rom.gui.is_open());
+        -- player-facing prompts use stock engine screen components.
+        local open = rom.gui and type(rom.gui.is_open) == "function" and rom.gui.is_open() == true
+        if not open or not playerClient or not active.GuestUi then return end
+        active.GuestUi.draw(playerClient.view, ImGui, {
+          exitVote = public.exitVote, talk = public.talk,
+          chooseBoon = public.chooseBoon, closeRunClear = public.closeRunClear,
+        }, open)
       end)
     end
   end

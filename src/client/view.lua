@@ -27,6 +27,11 @@ local DialogueView = import("client/dialogue_view.lua")
 local TalkLocal = import("client/talk_local.lua")
 local SeatUplink = import("client/seat_uplink.lua")
 local StoryView = import("client/story_view.lua")
+local BossBar = import("client/boss_bar.lua")
+local BoonMenu = import("client/boon_menu.lua")
+local RunClearView = import("client/run_clear_view.lua")
+local DownNotice = import("client/down_notice.lua")
+local GuestUi = import("client/guest_ui.lua")
 
 local function finite(value)
   return type(value) == "number" and value == value and math.abs(value) < math.huge
@@ -62,7 +67,8 @@ function View.new(reader)
     eventCounts = {}, deviation = { samples = 0 }, ui = {}, instStart = {}, dropped = {}, stream = 1,
     present = Present.new(reader), derived = {}, presentCalls = { derived = 0, fallback = 0 }, presentCovered = 0,
     fallbackClips = {}, exitPrompt = ExitPrompt.new(), talkView = DialogueView.new(), damageText = View.newDamageText(),
-    hub = HubLocal.new() }
+    bossBar = BossBar.new(), boonMenu = BoonMenu.new(), runClear = RunClearView.new(), downNotice = DownNotice.new(),
+    imguiDraws = 0, hub = HubLocal.new() }
   -- The seat's one uplink (client/seat_uplink.lua), shared by its private dialogue and its Crossroads local play.
   view.uplink = SeatUplink.new()
   view.talkLocal = TalkLocal.new(view.uplink)
@@ -98,10 +104,20 @@ end
 -- too: clips waiting for their puppet, ui records, the pending follow). The
 -- stream number changes, so a local room bound to an instance of the old
 -- stream needs a fresh load (Gate.stale). Puppets stay until the next room.
-function View.reset(view)
+function View.reset(view, g)
   clearBuffer(view)
   view.highTick, view.highInst, view.instStart, view.errorTick = nil, nil, {}, nil
   view.pendingClip, view.follow, view.ui, view.ownKey = nil, nil, {}, nil
+  view.ownBoon, view.ownGrant = nil, nil
+  if view.boonMenu then view.boonMenu.lastGrantSeq = nil end
+  if type(g) == "table" then
+    if view.exitPrompt then ExitPrompt.update(view.exitPrompt, g, nil, view.seat, 0, 0, {}) end
+    if view.talkView then DialogueView.update(view.talkView, g, nil, view.seat, 0, 0, {}) end
+    if view.bossBar then BossBar.clear(view.bossBar, g) end
+    if view.boonMenu then BoonMenu.clear(view.boonMenu, g) end
+    if view.runClear then RunClearView.clear(view.runClear, g) end
+    if view.downNotice then DownNotice.clear(view.downNotice, g) end
+  end
   view.derived, view.presentTick, view.presentInst, view.snapProj = {}, nil, nil, nil
   local text = view.damageText or View.newDamageText()
   text.hp, text.own, text.pending, text.events, text.windows = {}, nil, {}, {}, {}
@@ -183,6 +199,11 @@ function View.snapshot(view, msg, now)
   end
   -- The own seat's wallet (gameplay/seat_wallet.lua, perseat): newest version wins.
   if own and own.wal then view.ownWallet = SeatWallet.receive(view.ownWallet, own.wal, own.s) end
+  -- The own seat's open boon offer and latest grant (D041, guestui; first snap2 part only).
+  if msg.part == nil or msg.part == 1 then
+    view.ownBoon = own and own.boon or nil
+    if own and own.gr then view.ownGrant = own.gr end
+  end
   if msg.room and view.highInst and msg.room.inst < view.highInst then drop(view, "staleInst"); return nil end
   msg = assemble(view, msg)
   if not msg then return true end
@@ -673,10 +694,23 @@ update = function(view, g, now, seat, heroId, localRoom)
   view.roomMismatch = nil
   -- Room-entry barrier (D036): the local map matches this authority room instance.
   if view.onRoom then view.onRoom(newest.room.inst, newest.room.name, g) end
-  -- Cross-room exit vote prompt (D039): the newest room.exit state.
+  -- Cross-room exit vote prompt (D039, D060-6): the newest room.exit state + stock buttons.
   view.exitPrompt = view.exitPrompt or ExitPrompt.new()
   local names = View.names(newest)
-  ExitPrompt.update(view.exitPrompt, g, newest.room.exit, seat, now, view.newestAt, names)
+  ExitPrompt.update(view.exitPrompt, g, newest.room.exit, seat, now, view.newestAt, names, view.exitVote)
+  -- Active guardian/boss health bars (D041).
+  view.bossBar = view.bossBar or BossBar.new()
+  BossBar.update(view.bossBar, g, newest.room.boss, newest.room.inst)
+  -- Per-seat boon/reward choice menu + local reward acquisition presentation (D037/D040/D041).
+  view.boonMenu = view.boonMenu or BoonMenu.new()
+  BoonMenu.update(view.boonMenu, g, view.ownBoon, view.chooseBoon, newest.room.inst)
+  BoonMenu.updateGrant(view.boonMenu, g, view.ownGrant, heroId, view.received <= 1)
+  -- Per-seat run-clear screen (D061-2, D039 timer).
+  view.runClear = view.runClear or RunClearView.new()
+  RunClearView.update(view.runClear, g, newest.room.clear, seat, now, view.newestAt, names, view.closeRunClear, newest.room.inst)
+  -- Own-seat downed status notice (D026/D061-3).
+  view.downNotice = view.downNotice or DownNotice.new()
+  DownNotice.update(view.downNotice, g, newest.hud and newest.hud[seat], newest.room.inst)
   -- The own seat's wallet (perseat, rule 9): this window's resources and HUD line.
   view.walletHud = view.walletHud or WalletHud.new()
   WalletHud.update(view.walletHud, g, view.ownWallet)
@@ -771,6 +805,11 @@ function View.lines(view, g, lines)
     tostring(sent.door or "none"), tostring(sent.ok), sent.reason and (tostring(sent.reason):gsub("%s", "_")) or "none",
     sent.at) or "exitSent none"
   ExitPrompt.lines(view.exitPrompt, g, lines)
+  lines[#lines + 1] = GuestUi.line(view, g)
+  BossBar.lines(view.bossBar, g, lines)
+  BoonMenu.lines(view.boonMenu, g, lines)
+  RunClearView.lines(view.runClear, g, lines)
+  DownNotice.lines(view.downNotice, g, lines)
   StoryView.lines(view.story or StoryView.new(), g, lines, view.puppets)
   lines[#lines + 1] = Camera.line(view.camera or Camera.new(), "camera")
   WalletHud.lines(view.walletHud, g, view.ownWallet, lines)
