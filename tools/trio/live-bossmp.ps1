@@ -412,7 +412,9 @@ try {
         $u = Stage $g
         Check 'L6' 'pre: the vow makes the head two-phase (Phases=2)' ("$($u.phases)" -ceq '2') "phases=$($u.phases) $($vow.values | ConvertTo-Json -Compress)"
         # Native: NotifyOutsideDistanceAll with a Timeout (the capture tick) and NotifyWithinDistanceAny (DestinationIds = the seats).
-        $null = Trio @('bossmp', 'notify', 'outside', '5000', '0.5')
+        # After a checkpoint restore seat 2's unit binds a moment later (run 12): the probe needs both seats.
+        $ready = Until { [bool](TrioSoft @('bossmp', 'notify', 'outside', '5000', '0.5')) } 30 1000
+        if (!$ready) { throw 'L6 pre: the native probe never saw two live seats' }
         $fired = Until { "$(NotifyRow)" -cmatch 'fired=true' } 5 300
         $row = NotifyRow
         Check 'L6' 'native: NotifyOutsideDistanceAll keeps its Timeout (fires as a timeout while every seat is inside)' ($fired -and $row -cmatch 'timeout=true') "$row"
