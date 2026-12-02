@@ -158,6 +158,17 @@ end
 Part.SHARED_SKIP = { "OnScreenOpened", "OnScreenCloseStarted", "OnScreenCloseFinished", "HideCombatUI", "ShowCombatUI",
   "AltAspectRatioFramesShow", "AltAspectRatioFramesHide" }
 
+-- The key of the running task (the main chunk has no coroutine in Lua 5.1).
+local MAIN = {}
+local function taskKey() return coroutine.running() or MAIN end
+
+-- The initiator of a team event's shared dialogue (Game:RunSharedDialogue)
+-- in this task, nil outside one: bound to the task that started the event and
+-- the tasks it started, so a dialogue reached after waits is still shared.
+function Game:TalkSharedBy()
+  return self.talkSharedBy ~= nil and self.talkSharedBy[taskKey()] or nil
+end
+
 -- True in the shared dialogue's task and the tasks it started.
 function Game:TalkSharedTask()
   return self.talkSharedTasks ~= nil and self.talkSharedTasks[coroutine.running()] == true
@@ -182,7 +193,8 @@ end
 --   Part.SHARED_SKIP  the dialogue screen and combat UI, skipped in the shared tasks;
 --   thread            a task started inside a seat's use belongs to that seat
 --                     (a dialogue it starts after a wait is still that
---                     seat's own); one started by the shared dialogue is part of it.
+--                     seat's own); one started by the shared dialogue is part of it;
+--                     one started inside a team event keeps its initiator.
 function Game:TalkHooks()
   local hooks = {
     { "PlayTextLines", function(nextFn, ...) return self:TalkPlay(nextFn, ...) end },
@@ -201,17 +213,20 @@ function Game:TalkHooks()
     { "thread", function(nextFn, fn, ...)
       local seat = self.talkUser or (self.talkOwner and self.talkOwner[coroutine.running()])
       local shared = self:TalkSharedTask()
-      if (seat or shared) and type(fn) == "function" then
-        local owners, tasks = self.talkOwner, self.talkSharedTasks
+      local sharedBy = self:TalkSharedBy()
+      if (seat or shared or sharedBy) and type(fn) == "function" then
+        local owners, tasks, events = self.talkOwner, self.talkSharedTasks, self.talkSharedBy
         -- The stock scheduler pools its coroutines (Main.lua getCoroutine): the
         -- mark lasts while this task's function runs, not the coroutine's life.
         return nextFn(function(...)
           local co = coroutine.running()
           if seat and owners then owners[co] = seat end
           if shared and tasks then tasks[co] = true end
+          if sharedBy and events then events[co] = sharedBy end
           local results = table.pack(pcall(fn, ...))
           if seat and owners and owners[co] == seat then owners[co] = nil end
           if shared and tasks and tasks[co] then tasks[co] = nil end
+          if sharedBy and events and events[co] == sharedBy then events[co] = nil end
           if not results[1] then error(results[2], 0) end
           return table.unpack(results, 2, results.n)
         end, ...)
@@ -237,11 +252,18 @@ function Game:TalkActionSeat()
   return self.talkUser or (self.talkOwner and self.talkOwner[coroutine.running()]) or nil
 end
 
--- D064 team events (perseat): a dialogue `seat` starts inside fn is shared.
+-- D064 team events (perseat): every dialogue played by the task running fn,
+-- and by the tasks it starts (the thread hook), is shared with `seat` as its
+-- initiator, however many waits come first (retail GiveGift waits before its
+-- PlayTextLines; lead, hub h7gift). The mark belongs to those tasks, not to
+-- "the next PlayTextLines call" of the whole game.
 function Game:RunSharedDialogue(seat, fn, ...)
-  self.talkSharedNext = seat
+  self.talkSharedBy = self.talkSharedBy or setmetatable({}, { __mode = "k" })
+  local marks, key = self.talkSharedBy, taskKey()
+  local before = marks[key]
+  marks[key] = seat
   local results = table.pack(pcall(fn, ...))
-  self.talkSharedNext = nil
+  marks[key] = before
   if not results[1] then error(results[2], 0) end
   return table.unpack(results, 2, results.n)
 end
@@ -390,7 +412,7 @@ function Game:TalkPlay(original, source, textLines, args, ...)
   local t = self:TalkState()
   local seat = self:TalkActionSeat()
   local mainline = self:TalkMainlineDialogue(textLines.Name)
-  local sharedSeat = self.talkSharedNext
+  local sharedSeat = self:TalkSharedBy()
   if seat and not mainline and not sharedSeat and online(self)[seat] and type(source) == "table" then
     return self:TalkRemote(seat, source, textLines, args)
   end
