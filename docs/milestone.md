@@ -72,6 +72,8 @@ H 区战斗房（`H_Combat*`）是 Fields 房：被动遭遇靠笼中奖励推�
 | 异常（`Anomaly`，RoomDataAnomaly.lua） | 房间的 `DoAnomalies` 让门的目的地换成 Anomaly 组（RunLogic.lua:847-851） | M0 没有直接依赖的边 |
 | 梦境夜（`Dream_*`，RoomDataDream.lua） | 十字路口的梦境门（`UseDreamRunDoor`，`IsDreamRun`、`BiomeDepthCache = 1` 的 RunOverrides，DeathLoopData.lua:7050-7068） | M0 没有直接依赖的边（2.13/6.3 的 `DreamBed01` 在 `I_PostBoss01`，是路线内的房） |
 
+清场前态的缺口（不是选房问题，桩与出门都正常）：O 区战斗房（`O_CombatData`）是船房，`MultipleEncountersData` 按顺序开好几段遭遇（第一段是预生成的 `OEncountersIntros`），船长单位 `SpawnShipCaptainUnit`（`DieOnWheelUse`，EncounterLogic.lua:2950-2970）在用船舵时死，`trio env clear` 只逐波原版 `Kill`，做不出它们的“已清场”前态（doorfid 实机第 9 轮剩 4 个敌人）。要做时与 Fields 的笼子一样：找出船舵的原版使用并在 `env clear` 里交替调用。O 的实机边用的是 `O_MiniBoss01`；O 战斗房的出门在离线 `night_stock` 里覆盖。
+
 要支持时：混沌与异常是“路线内某间房 + 一扇特殊门”，桩先走到那间路线房，再按那扇门的原版选法进；梦境夜要从梦境门的 `RunOverrides` 起一条单独的路线。
 
 为什么不强制目的地或跳过断言：原版门之后的每一次选房、选遭遇都按这些记录走，补齐记录之后用的就是原版自己的选择。离线验证见 §5 `tests/night_stock.lua`。
