@@ -37,8 +37,10 @@ $Guardians = @{
     F = @{ map = 'F_Boss01'; pre = 'F_PreBoss01'; boss = 'Hecate'; cp = 'bossF'; set = @('--set', 'GameState.TextLinesRecord.HecateBossFirstAppearance=true') }
     # Typhon's fake death (stage 5) exists only with the Vow of Rivals: retail SetupEvents gives the head
     # Phases = 2 under NamedRequirements BossDifficultyActive (IsBossDifficultyShrineUpgradeActive,
-    # ShrineLogic.lua:939: BossDifficultyShrineUpgrade >= EnteredBiomes); the pre-state writes the vow.
-    Q = @{ map = 'Q_Boss01'; pre = 'Q_PreBoss01'; boss = 'TyphonHead'; cp = 'bossQvow'; set = @('--set', 'GameState.ShrineUpgrades.BossDifficultyShrineUpgrade=4') }
+    # ShrineLogic.lua:939: BossDifficultyShrineUpgrade >= EnteredBiomes); the pre-state writes the vow. With it the
+    # retail door leads to Q_Boss02 (Q_Boss01 has NamedRequirementsFalse BossDifficultyActive, RoomDataQ.lua:1994),
+    # where Chronos (793226) stands for TyphonChronosStageTransition (run 8: Q_Boss01 + vow has no Chronos).
+    Q = @{ map = 'Q_Boss02'; pre = 'Q_PreBoss01'; boss = 'TyphonHead'; cp = 'bossQ2vow'; set = @('--set', 'GameState.ShrineUpgrades.BossDifficultyShrineUpgrade=4') }
 }
 $script:rows = New-Object Collections.Generic.List[object]
 $script:videos = @()
