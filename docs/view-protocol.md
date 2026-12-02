@@ -128,6 +128,17 @@ roomSync phase=running inst=7 room=F_Combat01 ready=2@1733071234.512 wait=none s
 - snap2 `room.dlg`：列表，每个正在对话的席一项（D063 各自对话；`by` 交互者，`sh` 共享对话 D064）。每项：`id`、`name`、`by`、`src`、`n` 行号、`sp`/`key`/`raw`/`pt`/`box`/`nar` 这一行的说话者、文本键或原文、头像、框、旁白、`wait` = `advance`/`choice`/`none`、`ch` 选项键、`vote = { left, votes, res, dec }`（只在主线选择），`votes` 每席 `k`/`0` 未投/`-1` 离线）。没有对话时省略。校验 `Messages.validDialogue`。只带键，不带本地化后的字符串（D065）。
 - `hud[席].blk`：权威阻断该席输入的全部原因（`Game:SeatInputBlock`，排序的字符串列表：`talk` 对话只阻断交互者本席、`cutscene`、`stock:<原版封锁名或 flag>` 原版封锁按席，P7 `docs/seat-context.md` §12）；`hud[席].bmv = true`：只封了攻击，仍可移动。有 `blk` 且没有 `bmv` 时访客本地英雄暂停在权威位置（`ownSeat pausedBy=blocked`）。不阻断时都省略。
 
+## 访客原版界面状态与消息（guestui，D037/D041/D061-2/D065）
+
+详细界面组件与验收见 [guest-ui.md](guest-ui.md)。所有界面驱动均作为快照状态发送（掉线重连后立即恢复，不再依赖一次性 `ev2 ui`），所有文案键都受 `validResourceName` / 固定枚举校验，绝不发送本地化文本（D065）：
+
+- **Boss 血条**（`room.boss`）：存活的守卫/Boss 血条列表（最多 8 条，`Messages.validBossBar`），字段 `{ id, name, hp, mhp, arm?, marm?, sh?, st?, sts?, ph?, phs?, grp?, inv? }`。由权威 `WorldView.readBossBars` 从原版 `UseBossHealthBar` / 组血条 `UseGroupHealthBar` 读取；`name` 为原版 HelpText 键（`HealthBarTextId` 或单位名），访客直接用 `Text = bar.name` 交由原版引擎本地化。无活跃 Boss 时省略。
+- **结算画面每席独立关闭**（`room.clear`，D061-2）：权威 `authority/run_clear.lua` 与 `hack/run_clear.lua` 接管原版 `OpenRunClearScreen`，快照字段 `{ id, kind = "underworld"|"surface"|"dream", time, shrine?, msg?, left?, closed = { "open"|"closed"|"offline", ... } }`（`Messages.validRunClear`）。打开时不启动倒计时；首个在线席关闭时启动 D039 倒计时（默认 `config.runClearSeconds = 30` s）；全部在线席关闭、超时或换房即结束并释放权威协程；离线席不阻塞。
+  - 访客 → 权威：`{ t = "runClear", op = "close" }`（`Messages.runClear` / `validRunClearMsg`，在 `Client.SEND.runClear = "choice"` 白名单中），权威端与 CLI `runclear close` 调同一 `Game:RunClearClose` 函数（D037）。
+- **每席祝福选择状态**（`own.boon`）：发给本席 snap2 第一片的 `own` 字段（分片第 2 片不带 `own` 时访客保留当前 `ownBoon` 不闪烁），字段 `{ op, loot, stack?, opts = { { n, r?, l?, rep? }, ... } }`（`Messages.validOwnBoon`）。重连后 `View.reset` 清空旧组件，下一份 snap2 的 `own.boon` 立刻重建原版祝福卡片。
+  - 访客 → 权威：`{ t = "boon", op = "<scope>", choice = "<TraitName>" }`（`Messages.boon` / `validBoon`，在 `Client.SEND.boon = "choice"` 白名单中），权威端与 CLI `reward choose` 调同一 `StockReward.choose` 函数（D037）。
+- **本地领奖演出信号**（`own.gr`）：单调递增序号 `{ seq, loot, n? }`（`Messages.validOwnGrant`）。权威在 `StockReward.choose` / 直接发奖后递增 `seq`，访客每个新 `seq` 仅播放一次本地纯视觉领奖演出（音效、震屏、色阶、`MelinoeBoonInteractPowerUp` / `ItemGet` / `ItemGetVignette`），零持久化与玩法副作用（D040）。
+
 ## 故事场景（M0 G12/G13，[story](story.md)）
 
 - `room.fb = { by, form, ph }`：回忆房进行中（`hack/flashback.lua`）。`by` 扮演的席，`form` 形象（`Chronos`），`ph` = `on`（扮演中）| `back`（原版正在把扮演者换回）。
@@ -214,7 +225,7 @@ texlua tools/trace/fight.lua <控制目录> <秒数> [seat]   # 测试用：该�
 
 | 发给访客的字符串 | 内容 | 校验 |
 | --- | --- | --- |
-| snap2 `room.name`、`room.exit.to`、实体 `n`、`act.w`、`own.cfg.w`、`own.cfg.tr[].n/r` | 原版资源/数据名（地图、单位、武器、祝福、稀有度） | `validResourceName`：`^[%w_]+$`，≤64 |
+| snap2 `room.name`、`room.exit.to`、`room.boss[].name`、`room.clear.msg`、实体 `n`、`act.w`、`own.cfg.w`、`own.cfg.tr[].n/r`、`own.boon.loot`/`opts[].n/r/rep`、`own.gr.loot/n` | 原版资源/数据名（地图、单位、Boss 文本键、结算文案键、武器、祝福、稀有度） | `validResourceName`：`^[%w_]+$`，≤64 |
 | snap2 `room.exit.reward`、ev2 `ui.opts[]` | 原版奖励/祝福名 = 原版文本键 | 同上；窗口用 `Text.stock`（原版 `GetDisplayName`）取本语言字串 |
 | ev2 `anim.clip`、`fx.name/g`、`proj.n` | 原版动画/特效/弹体名 | 同上 |
 | 实体 `k`、`o`，`ui.op` | 实体键、领奖机会 | 专用格式 |
