@@ -76,6 +76,9 @@ local CHOICE = "NarrativeLineChoiceInput"
 
 -- A state kept over a hot reload from an earlier shape (stage 1's per-seat
 -- sessions) is replaced: its fields are not this module's.
+-- TODO(presence STATE_SCHEMA, h2t-presence 8c04640): once presence is merged,
+-- declare the talk state's schema version (stage 2 = +1) so a hot reload
+-- across it is refused and trio restarts, and delete this shape check.
 function Game:TalkState()
   local t = self.talk
   if type(t) ~= "table" or type(t.shared) ~= "table" or type(t.open) ~= "table" or type(t.calls) ~= "table" then
