@@ -106,16 +106,18 @@ try {
         $kept = Trio @('env', 'keep-one')
         $enemy = "$($kept.kept)"
         Note "A pre: kept enemy $enemy ($($kept.name)); fingerprint enemies=$((Fingerprint).enemies)"
-        $N = 20
+        # N = 50: with p = 0.80 a share below 0.60 has probability < 0.001 (N = 20 gave ~1% per
+        # phase: run 19 read 11/20 = 0.55 from the rule itself, attacker=11 other=9).
+        $N = 50
         foreach ($phase in @(@{ striker = 2; other = 1 }, @{ striker = 1; other = 2 })) {
             $s = $phase.striker
             $hit = Trio @('strike', "$s", '1')
             Note "A seat $s strikes: $($hit.result)"
             $null = Trio @('aggro', 'clear')
-            $done = Until { $row = Line "aggroEnemy id=$enemy"; [int](Field $row 'decisions') -ge $N } 150
+            $done = Until { $row = Line "aggroEnemy id=$enemy"; [int](Field $row 'decisions') -ge $N } 300
             $row = Line "aggroEnemy id=$enemy"
             Note "A after seat $s struck: $row"
-            if (!$done) { Fail "A seat $s`: the enemy made fewer than $N decisions in 150 s ($row)" }
+            if (!$done) { Fail "A seat $s`: the enemy made fewer than $N decisions in 300 s ($row)" }
             $targeted = Field $row 'targeted'
             $mine = if ($targeted -cmatch "(?:\A|,)$s`:(\d+)") { [int]$Matches[1] } else { 0 }
             $all = 0; foreach ($m in [regex]::Matches($targeted, ':(\d+)')) { $all += [int]$m.Groups[1].Value }

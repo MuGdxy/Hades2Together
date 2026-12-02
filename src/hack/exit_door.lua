@@ -80,6 +80,14 @@ function Game:VoteTargetCheck(id)
     if type(room) == "table" and room.Leaving then return nil, "room is being left" end
     if self.roomSync and self.roomSync.phase == "waiting" then return nil, "room is still starting (D036 barrier)" end
     if g.IsUseable({ Id = id }) ~= true then return nil, "not useable now" end
+    -- A ship's wheel is offered only from retail ShipsEncounterSetup on
+    -- (MapState.ShipWheels[id].ReadyToUse, RoomLogic.lua:1390-1421). The
+    -- room's central wheel is useable by default from the room's load until
+    -- that setup turns it off: not a choice then (p5use live run 19).
+    if object.Name:match("^ShipsSteeringWheel") then
+      local offered = type(map.ShipWheels) == "table" and map.ShipWheels[id]
+      if type(offered) ~= "table" or not offered.ReadyToUse then return nil, "the ship's wheel is not offered yet" end
+    end
     return object, "vote"
   end
   return nil, why

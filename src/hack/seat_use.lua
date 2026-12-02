@@ -112,6 +112,7 @@ function Game:UseCandidates(load)
     seen[id] = true
     local kind = self:UseKind(object, load)
     if kind == "door" and not self:ExitDoorCheck(id) then return end
+    if kind == "vote" and not self:VoteTargetCheck(id) then return end
     if kind ~= "share" and kind ~= "door" and g.IsUseable({ Id = id }) ~= true then return end
     rows[#rows + 1] = { id = id, object = object, name = object.Name, kind = kind }
   end

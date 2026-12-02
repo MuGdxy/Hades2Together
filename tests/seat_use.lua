@@ -210,7 +210,16 @@ check("D061-1 ship's wheel: a use starts the cross-room vote; the decision runs 
   g.HasRoomRequiredObject = function() return false end
   g.ShipWheelEnd = function() ran.ended = g.CurrentRun.Hero end
   local wheel = obstacle("ShipsSteeringWheel", 300, { OnUseEvents = { { FunctionName = "UseShipWheelForward" } } })
-  eq(game:ShipWheel(), wheel.ObjectId, "the room's useable wheel (exported for the test package's room clear)")
+  -- Room start: the central wheel is useable until retail ShipsEncounterSetup
+  -- turns it off; it is not offered (live run 19).
+  eq(game:ShipWheel(), nil, "a useable wheel retail has not offered is not a choice")
+  eq(game:VoteTargetCheck(wheel.ObjectId), nil)
+  assert(not cli("use list 2"):find("ShipsSteeringWheel", 1, true), "not in the use list")
+  assert(cli("use 2 ShipsSteeringWheel"):match("^ERR"), "a use is refused")
+  -- ShipsEncounterSetup offers it (RoomLogic.lua:1420-1421).
+  wheel.ReadyToUse = true
+  g.MapState.ShipWheels = { [wheel.ObjectId] = wheel }
+  eq(game:ShipWheel(), wheel.ObjectId, "the room's offered wheel (exported for the test package's room clear)")
   local reply = cli("use 2 ShipsSteeringWheel")
   assert(reply:match("^OK use seat=2 target=ShipsSteeringWheel vote started"), reply)
   eq(#ran, 0, "nothing runs before the vote decides")
@@ -234,6 +243,8 @@ check("env wheel (test package): the room's useable wheel through Game:RunVoteUs
   local forward = g.UseShipWheelForward
   g.UseShipWheelForward = function(wheel) ran[#ran + 1] = g.CurrentRun.Hero; return forward(wheel) end
   local wheel = obstacle("ShipsSteeringWheel", 400, { OnUseEvents = { { FunctionName = "UseShipWheelForward" } } })
+  wheel.ReadyToUse = true
+  g.MapState.ShipWheels = { [wheel.ObjectId] = wheel }
   local testEnv = setmetatable({ rom = env.rom, config = env.config }, { __index = env })
   local testModules = {}
   function testEnv.import(path)

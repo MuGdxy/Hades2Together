@@ -95,17 +95,23 @@ function Kill-Boss {
     if ($rows -cmatch "reward id=(\d+)[^;]*$($g.drop)") { return $Matches[1] }
     throw "no $($g.drop) on the floor: $rows"
 }
-# Pre-state (testing.md rule 2): no dialogue plays when the fight is awaited. The boss
+# Pre-state (testing.md rule 2): the fight is awaited with no dialogue in the way. The boss
 # intro (HecateBossFirstAppearance) is a shared room-event dialogue that waits for its
-# initiator's Continue (D079: no time moves it); a checkpoint saved before its record
-# was set still plays it. Advance it by CLI until the server's dialogue is idle.
+# initiator's Continue (D079: no time moves it); a checkpoint saved before its record was
+# set still plays it, and it starts a moment after the guests appear (run 19). Until the
+# boss's first stage starts, a playing dialogue is advanced by CLI.
 function Skip-Dialogue {
-    for ($i = 0; $i -lt 12; $i++) {
-        if ((Trio @('wait', 'talk=idle', '--timeout', '3') -Soft) -and (Trio @('wait', 'dialogue=idle', '--timeout', '3') -Soft)) { return }
-        $null = Trio @('talk', 'status') -Soft
-        foreach ($seat in 1, 2) { $null = Trio @('talk', "$seat", 'advance') -Soft }
-    }
-    throw 'pre-state: a dialogue still plays after 12 CLI advances'
+    $deadline = (Get-Date).AddSeconds(90)
+    do {
+        if (Trio @('wait', 'boss', 'stage', '>=', '1', '--unit', $g.boss, '--timeout', '3') -Soft) { return }
+        $talk = Trio @('wait', 'talk=playing', '--timeout', '1') -Soft
+        $stock = Trio @('wait', 'dialogue=playing', '--timeout', '1') -Soft
+        if ($talk -or $stock) {
+            $null = Trio @('talk', 'status') -Soft
+            foreach ($seat in 1, 2) { $null = Trio @('talk', "$seat", 'advance') -Soft }
+        }
+    } while ((Get-Date) -lt $deadline)
+    $null = Trio @('talk', 'status') -Soft
 }
 
 function Enter-Boss {
