@@ -127,7 +127,13 @@ function SetVote([double]$Seconds) {
     $null = Trio @('config', 'set', 'exitVoteSeconds', "$Seconds", '--owner', $Owner, '--expect', $Expect)
 }
 $videos = @()
-function StartRecord([string]$Phase) { $null = Trio @('record', 'start', "$Label-$Phase"); $script:recording = $Phase }
+# D042: every phase is recorded. A recorder failure (shared OBS) does not hide
+# the phase's readbacks: it is a failed check of its own and the phase goes on.
+function StartRecord([string]$Phase) {
+    $r = Trio @('record', 'start', "$Label-$Phase") -MayFail
+    if ($r.code) { Check $Phase 'recording started (D042)' $false (($r.text -replace '\s+', ' ').Substring(0, [Math]::Min(160, $r.text.Length))); return }
+    $script:recording = $Phase
+}
 function StopRecord() {
     if (!$script:recording) { return }
     $phase = $script:recording; $script:recording = $null
