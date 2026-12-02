@@ -56,6 +56,7 @@
 | `src/hack/room_sync_hook.lua` | 权威 | 在原版 StartRoom 里按屏障等待。 |
 | `src/hack/seat_context_game.lua` | 权威 | 原版包装注册表的登记（`InstallHooks`）、席位访问器（`StockHero`、`Representative`、`SeatOfHero`）、存档守卫、席位上下文（D047，`seat_context.lua`）的 Game 方法，及它让位的旧补丁（`seat_scope.lua`、`guest_splash.lua`，P6 删除）。 |
 | `src/gameplay/enemy_scale.lua`、`src/hack/enemy_scale.lua` | 权威 | 按在线人数缩放敌人血量/伤害（D058-7，`docs/scale.md`）：`config.scale` 系数表；原版 `SetupUnit` 血量段之前（`ApplyEnemyTraits` 之后，注册表 owner `scale`）乘血量数据；系数在每场战斗开始（原版 `StartEncounter`）时按在线人数锁定，本场敌人与召唤共用，战斗中不调整（D086）；`scale` 状态行与 `scale status`。 |
+| `src/gameplay/closure.lua`、`src/hack/closure_link.lua`、`src/client/closure_file.lua` | 两端 | 玩家带自己的个人闭包进出（D088，`docs/scale.md` §8）：闭包 = 个人分区（原版字段名）；离开时只交给该席窗口、窗口写自己的 H2T 闭包文件（唯一的访客持久化，拒绝 Saved Games）；加入时剔除世界/主线后经唯一写入口覆盖；`clone` 指定克隆来源。 |
 | `src/hack/seat_down.lua` | 权威 | 倒地与一夜结束（D026、D061-3、D080，规则在 `down.lua`，`docs/seat-context.md` §14）的注册表钩子与 `HeroStands`、`SeatIsDown`、`DownSeats`、`DownLine`。 |
 | `src/hack/shot_guard.lua` | 全部 | D040 截图守卫：插件首次加载时经加载器 `rom.memory` 字节补丁让 `App::RequestScreenshot` 直接返回（核对钉死的 Steam v1.143476 字节），引擎不再把报错截图写进真实 Saved Games；补丁对象由 `reload.lua` 持有（`docs/trio.md`“真实 Saved Games 守卫”）。 |
 | `src/hack/hooks.lua` | 两边 | 原版函数包装注册表（审计 A X5）：每个原版全局一层、按优先级有序、可卸载、热更整体重建（`docs/seat-context.md` §10.2）。 |

@@ -1,6 +1,6 @@
 # 按人数缩放难度与中途加入复制（D058-7）
 
-依据：D058-7（用户定稿：难度随人数提高，敌人血量/攻击做成配置项，目前只按在线人数放大血量；中途加入的新玩家随机复制一名在线玩家的个人状态）、D086（系数在每场战斗开始时锁定，战斗中不调整）、D087（新玩家只在十字路口入座）、D080（唯一的在线状态）、D029（与已删除的旧遗留规则无关：新实现走配置、在权威端按原版数据乘系数）。原版出处为本机 Steam `Content/Scripts`（v1.143476）。
+依据：D058-7（用户定稿：难度随人数提高，敌人血量/攻击做成配置项，目前只按在线人数放大血量；中途加入的新玩家随机复制一名在线玩家的个人状态）、D086（系数在每场战斗开始时锁定，战斗中不调整）、D087（新玩家只在十字路口入座）、D088（玩家带自己的个人闭包进出）、D080（唯一的在线状态）、D029（与已删除的旧遗留规则无关：新实现走配置、在权威端按原版数据乘系数）。原版出处为本机 Steam `Content/Scripts`（v1.143476）。
 
 ## 1. 配置
 
@@ -59,11 +59,23 @@ unit id=<id> name=<名> hp=<Health> maxHp=<MaxHealth> pct=<Health/MaxHealth> arm
 - 控制台 `player add`（开发用，无客户端的名册席）不经过这道门；没有游戏世界可问的服务器（只测网络的离线夹具）不设门，读回 `open`。
 - **复制**（perseat 已实现）：新身份第一次被用到时（`playerOf`），在在线、已有状态的其他玩家中按身份哈希选一名，深拷贝其个人分区（世界条目除外）；没有可复制的人时用模板。读回 `seatPersonal copied=<n> origins=<身份><来源>,...`（`trio wallet` 末行）。离线：`tests/seat_personal.lua`。
 
+## 8. 玩家带自己的状态进出（D088）
+
+用户决定 D088：玩家带自己的个人闭包进出会话；加入时剔除影响主线的部分再覆盖该世界里这名玩家的个人记录，没带就用世界里存的，全新号才克隆；克隆默认随机，CLI 可指定。
+
+- **个人闭包**（`src/gameplay/closure.lua`）：一名玩家个人分区的完整自洽的一份——perseat 分区表的 `SeatState.extract`：GameState 的个人顶层键，原版字段名与路径，分拆表只含个人条目（剧情钥匙、工具解锁、主线对白记录不在其中）；本夜记录不在其中。文档用 `gameplay/value_graph.lua` 文本：`{ kind = "h2tclosure", version = 1, identity, savedAt, GameState, digest }`，摘要不符一律拒绝。格式用原版字段名，为将来从原版个人存档导入/导出回原版存档留出接口（`.sav` 导入需要引擎存档解码，本段不做）。
+- **退出**：访客发 `leave`（`Play:leave`，CLI `trio leave <席>` 经访客探针调用同一函数）→ 权威（`hack/closure_link.lua` `Game:ClosureParts`）把该席的个人分区做成闭包，分片只发给该席窗口，然后结束连接（该席离线 closed）；世界与主线状态一概不出去。窗口写 `<USERPROFILE>\Hades2Together\closures\<身份>.h2tclosure`（`client/closure_file.lua`：先写 .tmp 再改名；落在任何 Saved Games 下一律拒绝，与权威自己的存档同一守卫 `hack/h2t_save.lua` `pathAllowed`）。这是访客侧唯一的持久化（D040 其余照旧）；trio 每次 run 的真实 Saved Games 比对覆盖它。窗口在 `Play:rejoin` 之前不重连。
+- **加入**：入座后窗口若有未用过的闭包文件就发一次（分片）；权威 `Game:AdoptClosure` 先按分区表剔除（世界键、剧情钥匙、主线记录：`Closure.strip`，读回 `dropped=` 列出被剔除的路径），再算出把该身份个人记录改成闭包内容的写操作，经唯一写入口 `Game:SeatPersonalApply`（`Personal.applyOps` 再按分区拒绝任何世界路径）写入，回 `closureAck`；窗口收到 `adopted` 把文件改名为 `.adopted`，所以崩溃重连不会用旧闭包盖掉世界里更新的记录（没有新闭包就用世界里存的）。
+- **克隆**：全新身份第一次被用到时按 D058-7 复制一名在线玩家（默认按身份哈希随机）；`clone <名> <席|身份|random>`（控制台、`trio clone`）预先指定来源，该玩家在线且有状态时用它。
+- **读回**：权威 `status.txt` 每席一行 `closure seat=<s> sent=<n> lastSent=<id>:<身份>:<字节>:<摘要> adopted=<n> lastAdopt=adopted:<身份><<闭包里的身份>:applied=:refused=:dropped=:<摘要>|refused:<原因> dropped=<路径,...>`；访客 `view-status.txt` 的 `closureFile state=none|sent|adopted|refused|written|write-failed sentId= sentBytes= sentDigest= ack=<result:applied:refused:dropped> path= bytes= digest= keys= why=`。
+- **协议**（`protocol/messages.lua`）：`closure {id,i,n,s}`（双向，每片 ≤ 48 KB，最多 64 片）、`closureAck {id,result,applied,refused,dropped}`、`leave {}`；访客发送白名单加 `closure`、`leave`。
+
 ## 6. 测试
 
 - 离线（local 层，原版脚本）：`tests/enemy_scale.lua`（`python tests/all.py -k enemy_scale`）：配置取值；原版 `SetupUnit` 下 1/2/3 人的 `MaxHealth`、`SetupAI` 等待时已放大、与敌人生命誓约叠加、护甲与遭遇护甲加成、NPC 不缩放；克洛诺斯（`SetupEvents` 覆盖血量）的 `MaxHealth`、阶段 `NewMaxHealth` 与誓约版覆盖、血线分数不变、原版数据模板不变；D086：开战按当时人数锁定、战斗中人数变化不改在场与后续波次、召唤遭遇共用锁、下一场重新锁定、开战前出场的单位在开战时一次性套上且百分比不变、死亡单位不动；伤害系数经原版 `CalculateDamageMultipliers` 只放大打英雄的伤害，每场固定；关闭时不缩放。
 - 离线：`tests/join_gate.lua`（`python tests/all.py -k join_gate`）：`Session.admit` 规则表；服务器把夜里的新身份挂起（`queue`、无席、不握手超时、读回）、回到十字路口即入座、名册内身份随时重连、排队中的帧被拒、同名只排一个、无世界时 `loading`；`Game:JoinFacts` 读十字路口、全新世界、H2T 恢复、首次保存；客户端收 `queue` 不断开、`welcome` 入座。
-- 实机：`tools/trio/live-scale.ps1`（`trio run` 内），见 §7。新身份用 `tools/trio/newcomer.lua`（texlua + luasocket 的真实网络客户端：真实 hello、排队/入座读回、入座后按 D080 持续发 `up` 帧）。
+- 离线（D088）：`tests/closure.lua`（原版世界 + 真实席位上下文）：剔除规则、编解码与篡改拒绝、分片；带闭包加入覆盖个人记录且世界键/剧情钥匙/主线句不写入；离开时闭包只含个人键；CLI 指定克隆与默认随机；窗口文件写入/带一次/改名 adopted、Saved Games 路径拒绝；`Play` 带一次、收回执改名、离开写文件、不重连。`tests/join_gate.lua` 的 L/C：服务器拼片→采纳→回执，leave 只发给该席并断开、该席离线；客户端拼片与回执。
+- 实机：`tools/trio/live-scale.ps1`（`trio run` 内），见 §7；D088：`tools/trio/live-closure.ps1`（K1–K5），见 §7。新身份用 `tools/trio/newcomer.lua`（texlua + luasocket 的真实网络客户端：真实 hello、排队/入座读回、入座后按 D080 持续发 `up` 帧）。
 
 ## 7. 实机读回
 
