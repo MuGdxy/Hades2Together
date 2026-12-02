@@ -1,6 +1,7 @@
 local Presence = import("protocol/presence.lua")
 
 local Session = {}
+Session.STATE_SCHEMA = 2 -- resident state schema (src/reload.lua): session slots; 2: slot.presence replaced slot.connected (D080)
 
 Session.MAX_PLAYERS = 4
 -- serve: the authority, a dedicated server that sits nobody; play: a player

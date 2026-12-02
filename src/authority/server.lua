@@ -9,6 +9,7 @@ local SeatConfig = import("gameplay/seat_config.lua")
 local Presence = import("protocol/presence.lua")
 
 local Server = {}
+Server.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the live server: peers, seats, edge queues
 Server.__index = Server
 
 local HANDSHAKE_SECONDS = 2

@@ -30,6 +30,32 @@ local function puppetReport(text) rom.log.info("[H2T-puppet] " .. text) end
 -- Hot reload count and time (os.time) of the last successful load; the
 -- rebound list names the live objects whose class changed to the new copy.
 local generation = 0
+-- Hot reloads refused because the resident state schema changed (below).
+local refusals = 0
+
+-- Resident state schema (lead, after the presence live runs): the live
+-- objects outlive a hot reload (session slots, server peers, streams, view,
+-- own seat, gate, Game). A module whose objects do declares
+-- `STATE_SCHEMA = <integer>` and bumps it when new and old code can no longer
+-- read each other's objects (D080: slot.connected became slot.presence).
+-- The digest of every declaration in the candidate's module graph must equal
+-- the running one; otherwise the reload is refused (the running copy stays,
+-- H2TReload.refused counts it) and only a restart loads the files: dual/trio
+-- reload see the refusal and restart the instances.
+local function stateSchema(loaded)
+  local parts = {}
+  for path, module in pairs(loaded) do
+    local version = type(module) == "table" and rawget(module, "STATE_SCHEMA") or nil
+    if version ~= nil then parts[#parts + 1] = path .. "=" .. tostring(version) end
+  end
+  table.sort(parts)
+  local text = table.concat(parts, ",")
+  -- A short id for status lines (djb2).
+  local hash = 5381
+  for i = 1, #text do hash = (hash * 33 + text:byte(i)) % 4294967296 end
+  return text, ("%08x"):format(hash)
+end
+Reload.stateSchema = stateSchema
 
 local function guestView()
   return config.role == "play"
@@ -118,6 +144,7 @@ local function candidateRuntime()
     assert(type(candidate.TestPackage.install) == "function", "test/init.lua is missing install")
     candidate.TestPackage.install(candidate)
   end
+  candidate.stateSchema, candidate.stateSchemaId = stateSchema(loaded)
   return candidate
 end
 
@@ -255,11 +282,23 @@ end
 -- check that each wrapped stock function is wrapped once.
 local function publishReload(rebound)
   pluginEnv.H2TReload = { generation = generation, at = os.time and os.time() or nil, rebound = table.concat(rebound, ","),
-    gate = gateState }
+    gate = gateState, schema = active and active.stateSchemaId, refused = refusals,
+    refusedSchema = pluginEnv.H2TReload and pluginEnv.H2TReload.refusedSchema }
 end
 
 function Reload.load()
   local ok, candidate, newControl, newGame = pcall(prepare)
+  local refused = ok and gameState and active and candidate.stateSchema ~= active.stateSchema
+  if refused then
+    -- The live objects belong to the running schema: keep the running copy.
+    ok, refusals = false, refusals + 1
+    rom.log.warning(("[Hades2Together] Lua reload refused: resident state schema changed (%s -> %s; %s -> %s), restart to load these files"):format(
+      tostring(active.stateSchemaId), tostring(candidate.stateSchemaId), active.stateSchema ~= "" and active.stateSchema or "none",
+      candidate.stateSchema ~= "" and candidate.stateSchema or "none"))
+    pluginEnv.H2TReload = pluginEnv.H2TReload or {}
+    pluginEnv.H2TReload.refusedSchema = candidate.stateSchemaId
+    pluginEnv.H2TReload.refused = refusals
+  end
   if ok then
     local armed, armError = pcall(armGate, active, candidate)
     if not armed then rom.log.warning("[Hades2Together] guest gate failed: " .. tostring(armError)) end
@@ -277,7 +316,7 @@ function Reload.load()
     active = candidate
     publishReload(rebound)
     frameError = nil
-  else
+  elseif not refused then
     rom.log.warning("[Hades2Together] Lua load failed: " .. tostring(candidate))
   end
 

@@ -58,6 +58,8 @@
 
 ### 换分支布局（插件同步是镜像）
 
+热更新跨越常驻状态格式（`STATE_SCHEMA`，[模块](modules.md#常驻状态格式热更新边界)）时运行中的实例拒绝装入，`reload`/`run` 随即重启三实例（约 50 s），不会留下读不懂活对象的进程。
+
 `reload`、`run` 和 `prepare` 用 `tools/dual/plugin.ps1` 的 `Write-DualPluginFiles` 同步插件：先删掉包清单里没有的 `.lua` 文件和因此变空的目录（例如别的分支留下的 `test/init.lua`、`ready.lua`），再写入有变化的文件；非 Lua 文件（安装带的 `manifest.json`）保留。同步改到了协调器 `src/reload.lua`（`main.lua` 缓存它，热更新换不掉）时，`trio reload`/`run` 自动把三实例停掉再按新文件启动，返回 `state = restarted`（`run` 视同成功）；`dual reload` 返回 `restart-required`，需 `dual stop` + `dual start`。离线测试 `tests/dual_fastloop.ps1` 来回切换两种布局。
 
 ### 锁的时限、延长与到点提醒

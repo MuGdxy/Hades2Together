@@ -5,6 +5,7 @@ local Edges = import("authority/input_edges.lua")
 local Actions = import("protocol/actions.lua")
 
 local Play = {}
+Play.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the live play client
 Play.__index = Play
 
 function Play.new(socket, config, report)

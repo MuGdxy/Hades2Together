@@ -343,7 +343,20 @@ function Invoke-TrioReload($Info) {
             guest1 = $after.guest1.reload -cmatch '\A\d+\z' -and $after.guest1.reload -ne $before.guest1.reload
             guest2 = $after.guest2.reload -cmatch '\A\d+\z' -and $after.guest2.reload -ne $before.guest2.reload
         }
-    } while ([DateTime]::UtcNow -lt $deadline -and !($done.server -and $done.guest1 -and $done.guest2))
+        # The running copy refused the files: the resident state schema changed (src/reload.lua).
+        $refused = @($script:TrioNames | Where-Object { (ConvertTo-TrioCount $after[$_].refused) -gt (ConvertTo-TrioCount $before[$_].refused) })
+    } while ([DateTime]::UtcNow -lt $deadline -and !($done.server -and $done.guest1 -and $done.guest2) -and !$refused.Count)
+    if ($refused.Count) {
+        $result.refused = [ordered]@{}
+        foreach ($name in $refused) { $result.refused[$name] = "schema $($after[$name].schema) refused=$($after[$name].refused)" }
+        $result.stop = Stop-Trio $Info
+        $result.start = Start-Trio (Get-TrioInfo)
+        $result.state = 'restarted'
+        $result.note = 'resident state schema changed (src/reload.lua STATE_SCHEMA): the running copies refused the hot reload; the three instances were started again on the synced files.'
+        $result.ms = [int]([DateTime]::UtcNow - $started).TotalMilliseconds
+        Write-TrioEvent $Info "reload restarted (schema) build=$build branch=$($git.branch) refused=$($refused -join ',') ms=$($result.ms)"
+        return $result
+    }
     $result.ms = [int]([DateTime]::UtcNow - $started).TotalMilliseconds
     $result.reload = [ordered]@{}
     foreach ($name in $script:TrioNames) { $result.reload[$name] = "$($before[$name].reload)->$($after[$name].reload)" }

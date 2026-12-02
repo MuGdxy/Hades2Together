@@ -6,6 +6,7 @@ local Tcp = import("net/tcp.lua")
 local View = import("client/view.lua")
 
 local Client = {}
+Client.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the live connection and its send guard
 Client.__index = Client
 
 -- D040: the only message types a play client sends to the authority, by

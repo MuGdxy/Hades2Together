@@ -50,6 +50,43 @@ try {
     Check (Fails { Invoke-TrioAction @('crash', '2', 'explode') } 'Use trio crash') 'crash modes are checked'
     Check (Fails { Invoke-TrioAction @('crash', '2', 'freeze') } 'not running') 'crash needs the running guest'
     Check ($script:TrioConfigKeys -contains 'presenceSuspectSeconds' -and $script:TrioConfigKeys -contains 'presenceOfflineSeconds') 'trio config set knows the presence timeouts'
+
+    # trio reload and the resident state schema (src/reload.lua STATE_SCHEMA): a running copy that
+    # refuses the synced files (its refused count rises) makes the reload restart the three instances
+    # at once instead of timing out (the presence live runs 2-3: other builds hot reloaded onto
+    # slots they could not read). The game side is scripted with the probe files.
+    $info = [pscustomobject]@{ Root = $package; Endpoint = '127.0.0.1:27780' }
+    foreach ($name in 'guest1', 'guest2') { $null = New-Item -ItemType Directory -Force "$package\$name\profile\Hades2Together" }
+    function Write-Probes([int]$Refused, [int]$Reload, [string]$Build = 'old') {
+        [IO.File]::WriteAllText("$profile\dual-fingerprint.txt", "fp probe=2 build=$Build reload=$Reload schema=aaaaaaaa refused=$Refused`n")
+        foreach ($name in 'guest1', 'guest2') {
+            [IO.File]::WriteAllText("$package\$name\profile\Hades2Together\dual-probe-state.txt", "connection=joined seat=1 reload=$Reload schema=aaaaaaaa refused=$Refused`n")
+        }
+    }
+    $script:steps = @()
+    function Get-TrioRepo { return $repo }
+    function Get-DualBuild($Repo) { return 'new' }
+    function Get-TrioGitFacts($Repo) { return @{ branch = 'test' } }
+    function Get-DualLogLength($Info, $Name) { return 0 }
+    function Get-DualLogTail($Info, $Name, $Offset) { return @() }
+    function Get-DualPluginFiles { return @() }
+    function Get-DualPluginPath($Info, $Name) { return "$store\plugin-$Name" }
+    function Test-TrioRunning($Info) { return $true }
+    function Test-DualCoordinatorChanged($Written) { return $false }
+    function Stop-Trio($Info) { $script:steps += 'stop'; return 'stopped' }
+    function Start-Trio($Info) { $script:steps += 'start'; return 'started' }
+    function Get-TrioInfo { return $info }
+    function Write-DualPluginFiles($Path, $Files) { if ($script:refuse) { Write-Probes 1 3 } else { Write-Probes 0 4 'new' }; return @('authority/server.lua') }
+
+    Write-Probes 0 3; $script:refuse = $true
+    $began = [DateTime]::UtcNow
+    $r = Invoke-TrioReload $info
+    Check ($r.state -ceq 'restarted' -and ($script:steps -join ',') -ceq 'stop,start') "a refused hot reload restarts the instances ($($r.state), $($script:steps -join ','))"
+    Check (([DateTime]::UtcNow - $began).TotalSeconds -lt 5 -and $r.note -cmatch 'resident state schema') 'at once, with the reason'
+    Check ($r.refused.server -cmatch 'refused=1' -and $r.refused.guest1 -and $r.refused.guest2) 'the refusing instances are named'
+    Write-Probes 0 3; $script:refuse = $false; $script:steps = @()
+    $r = Invoke-TrioReload $info
+    Check ($script:steps.Count -eq 0 -and $r.state -ceq 'reloaded') "an accepted hot reload does not restart ($($r.state))"
 } finally {
     Remove-Item -LiteralPath $store -Recurse -Force -ErrorAction SilentlyContinue
 }

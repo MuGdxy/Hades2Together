@@ -26,6 +26,7 @@ for _, method in ipairs({ "active", "kill", "killHero", "damage", "health", "tar
 end
 
 local Game = {}
+Game.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the Game instance and its parts' fields
 
 -- The parts of the class, by responsibility.
 Game.PARTS = {
