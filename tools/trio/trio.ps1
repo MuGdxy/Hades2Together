@@ -9,6 +9,7 @@
 . "$PSScriptRoot/../dual/dual.ps1"
 . "$PSScriptRoot/lock.ps1"
 . "$PSScriptRoot/pool.ps1"
+. "$PSScriptRoot/../media/record.ps1"   # recording life (Stop-TrioRecording) needs it at script scope
 . "$PSScriptRoot/page.ps1"
 . "$PSScriptRoot/wait.ps1"
 . "$PSScriptRoot/state.ps1"
@@ -706,6 +707,43 @@ function Invoke-TrioResetRecovering($Info, [string]$Target, $Result, [string]$Wh
 }
 
 # After taking the lock: an unhealthy trio is restarted before anything else.
+# ------------------------------------------------------- recording life ----
+# A recording belongs to the hold that started it (lead, multitrio: a run ended
+# without record stop and left set 2 "recording", so the next holder's record
+# start failed with "already recording"). trio record start writes the set's
+# current lock token into the recording state; trio run stops a recording of
+# its own token at its end (success, failure, error alike); every take stops a
+# recording whose token is not the new holder's (record-stale, in recovered).
+# Per set: media\record-state.json (set 1) or record-state-<n>.json.
+function Get-TrioRecordState {
+    $instance = Get-TrioPoolIndex (Get-TrioStore)
+    if (!$instance) { $instance = 1 }
+    return [ordered]@{ instance = $instance; path = Join-Path (Get-RecordStore) $(if ($instance -gt 1) { "record-state-$instance.json" } else { 'record-state.json' }) }
+}
+
+# $Mode stale: stop a recording whose lockToken is not $Token; own: stop one whose lockToken is $Token.
+function Stop-TrioRecording($Result, [string]$When, [string]$Token, [string]$Mode) {
+    # Offline tests touch a recording state only in their own media store.
+    if ((Test-TrioFake) -and !$env:H2T_MEDIA_ROOT) { return }
+    $rec = Get-TrioRecordState
+    $state = Read-TrioLockFile $rec.path
+    if (!$state -or !$state.recording) { return }
+    $mine = $state.lockToken -and $state.lockToken -ceq $Token
+    if (($Mode -ceq 'own' -and !$mine) -or ($Mode -ceq 'stale' -and $mine)) { return }
+    $what = "label=$($state.label) since=$($state.startedAt) token=$(if ($state.lockToken) { $state.lockToken.Substring(0, [Math]::Min(8, $state.lockToken.Length)) } else { 'none' })"
+    try {
+        if (Test-TrioFake) {
+            $state.recording = $false
+            Write-TrioJsonFile $rec.path $state
+            Add-TrioFakeStep "record stop $($state.label) ($Mode)"
+            $stopped = [ordered]@{ file = 'fake' }
+        } else { $stopped = Invoke-RecordPython @('stop', '--state', $rec.path, '--instance', "$($rec.instance)") }
+        $outcome = "stopped file=$($stopped.file)"
+    } catch { $outcome = "stop failed: $($_.Exception.Message)" }
+    if ($Mode -ceq 'stale') { Add-TrioRecovered $Result "$When`: record-stale: $what $outcome" }
+    else { $Result.recordStopped = "$what $outcome" }
+}
+
 function Invoke-TrioHealthCheck($Info, $Result, [string]$When) {
     $reason = Get-TrioUnhealthy $Info
     if (!$reason) { return $Info }
@@ -1010,6 +1048,7 @@ function Invoke-TrioRun([string[]]$Words) {
         $info = $null
         if ($fake) { Add-TrioFakeStep "take $owner" } else { $info = Get-TrioInfo }
         $info = Invoke-TrioHealthCheck $info $result 'start'
+        Stop-TrioRecording $result 'start' $lock.token 'stale'
         if (!$fake) {
             $result.reload = Invoke-TrioReload $info
             if ($result.reload.state -cnotin 'reloaded', 'restarted') { throw "trio reload $($result.reload.state): $($result.reload.log | ConvertTo-Json -Compress)" }
@@ -1022,6 +1061,8 @@ function Invoke-TrioRun([string[]]$Words) {
         $result.exitCode = $LASTEXITCODE
         $result.commandSeconds = [Math]::Round(([DateTime]::UtcNow - $begin).TotalSeconds, 1)
     } finally {
+        # A recording this run started and did not stop ends with the run.
+        try { Stop-TrioRecording $result 'end' $lock.token 'own' } catch { $result.recordStopError = $_.Exception.Message }
         # Always leave a clean trio: healthy (else restarted) and in the safe room.
         try {
             $info = if ($fake) { $null } else { Get-TrioInfo }
@@ -1277,7 +1318,7 @@ function Invoke-TrioAction([string[]]$Words) {
             # Taking the lock checks the trio first (an unhealthy one is restarted, then reset safe after the reload).
             $health = [ordered]@{}
             $info = if (Test-TrioFake) { $null } else { Get-TrioInfo }
-            if ($taken) { $info = Invoke-TrioHealthCheck $info $health 'take' }
+            if ($taken) { $info = Invoke-TrioHealthCheck $info $health 'take'; Stop-TrioRecording $health 'take' $taken.token 'stale' }
             if (Test-TrioFake) {
                 # Offline tests (tests/trio_lock.ps1): no game, the reload just takes time.
                 [IO.File]::AppendAllText("$store\fake-steps.txt", "reload $owner $PID`r`n")
@@ -1899,7 +1940,18 @@ function Invoke-TrioAction([string[]]$Words) {
                     $process = Get-DualProcess $info $pair[1]
                     if ($process) { $argList += @("--$($pair[0])-pid", "$($process.Id)") }
                 }
-                return Invoke-RecordPython $argList
+                $started = Invoke-RecordPython $argList
+                # The hold this recording belongs to (see Stop-TrioRecording).
+                $lock = Read-TrioLockFile (Get-TrioLockPath (Get-TrioStore))
+                $saved = Read-TrioLockFile $state
+                if ($saved) {
+                    $copy = [ordered]@{}
+                    foreach ($p in $saved.PSObject.Properties) { $copy[$p.Name] = $p.Value }
+                    $copy.lockToken = if ($lock) { $lock.token } else { $null }
+                    $copy.lockOwner = if ($lock) { $lock.owner } else { $null }
+                    Write-TrioJsonFile $state $copy
+                }
+                return $started
             }
             if ($Words.Count -eq 2 -and $Words[1] -ceq 'stop') { return Invoke-RecordPython @('stop', '--state', $state, '--instance', "$instance") }
             throw 'Use trio record start <label> | trio record stop.'
