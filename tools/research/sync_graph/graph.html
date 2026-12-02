@@ -1,0 +1,525 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>同步计算图（D070–D076）</title>
+<style>
+  :root { color-scheme: light dark;
+    --fg:#0b0b0b; --fg2:#52514e; --muted:#7a7975; --bg:#f6f6f4; --card:#fcfcfb; --line:#dddcd7; --seg:#efeeea;
+    --c1:#1baf7a; --c2:#2a78d6; --c3:#eb6834; --personal:#6250d6; --derived:#9a9993; --unknown:#e34948;
+    --sync:#3a3a38; --read:#8a96a8; --conflict:#e34948; --fence:#e87ba4; --display:#b5b4ae; --sel:#eda100; }
+  @media (prefers-color-scheme: dark) { :root {
+    --fg:#f0efec; --fg2:#c3c2b7; --muted:#8f8e88; --bg:#121211; --card:#1a1a19; --line:#34332f; --seg:#20201e;
+    --c1:#199e70; --c2:#3987e5; --c3:#d95926; --personal:#9085e9; --derived:#77766f; --unknown:#e66767;
+    --sync:#d8d7d0; --read:#7d8898; --conflict:#e66767; --fence:#d55181; --display:#5d5c57; --sel:#c98500; } }
+  * { box-sizing:border-box; }
+  body { margin:0; height:100vh; display:flex; flex-direction:column; font:14px/1.55 system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--fg); }
+  header { padding:12px 16px 8px; border-bottom:1px solid var(--line); background:var(--card); }
+  header h1 { font-size:18px; margin:0; display:inline; }
+  header a { color:var(--c2); margin-left:12px; font-size:13px; }
+  .sub { color:var(--fg2); font-size:13px; margin:4px 0 0; }
+  .banner { margin:8px 0 0; padding:6px 10px; border-radius:6px; border:1px solid var(--sel); color:var(--fg); font-size:13px; }
+  .bar { display:flex; flex-wrap:wrap; gap:6px 16px; align-items:center; padding:8px 16px; border-bottom:1px solid var(--line); background:var(--card); font-size:13px; }
+  .bar fieldset { border:0; padding:0; margin:0; display:flex; gap:8px; align-items:center; }
+  .bar legend { float:left; color:var(--fg2); margin-right:4px; padding:0; }
+  .bar label { cursor:pointer; white-space:nowrap; }
+  .bar input[type=search], .bar select { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:3px 8px; }
+  .bar input[type=search] { width:180px; }
+  .bar button { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:3px 10px; cursor:pointer; }
+  .bar button[aria-pressed=true] { border-color:var(--conflict); color:var(--conflict); }
+  .bar button:disabled { opacity:.45; cursor:default; }
+  .wrap { flex:1; display:grid; grid-template-columns:minmax(0,1fr) 400px; min-height:420px; }
+  #canvas { position:relative; overflow:hidden; border-right:1px solid var(--line); }
+  svg { width:100%; height:100%; display:block; cursor:grab; user-select:none; }
+  svg.drag { cursor:grabbing; }
+  .colhead { font-size:12px; fill:var(--muted); font-weight:600; }
+  .segbox rect { fill:var(--seg); stroke:var(--line); }
+  .segbox text { font-size:12px; fill:var(--fg2); font-weight:600; cursor:pointer; }
+  .segbox.sel rect { stroke:var(--sel); stroke-width:2.5; }
+  .segline { stroke:var(--sync); stroke-dasharray:6 4; stroke-width:1.2; opacity:.6; }
+  .node { cursor:pointer; }
+  .node text { font-size:12px; fill:var(--fg); pointer-events:none; }
+  .node text.tag { font-size:10px; fill:var(--muted); }
+  .node .shape { stroke:var(--card); stroke-width:2; }
+  .node.sel .shape, .edge.sel .vis { stroke:var(--sel) !important; stroke-width:3.5; }
+  .node.pending .shape { stroke:var(--unknown); stroke-dasharray:3 2; stroke-width:2.5; }
+  .edge { cursor:pointer; }
+  .edge .hit { stroke:transparent; stroke-width:10; fill:none; }
+  .edge .vis { fill:none; stroke-width:1.6; }
+  .edge.read .vis { stroke:var(--read); stroke-dasharray:4 3; }
+  .edge.barrier .vis { stroke:var(--sync); stroke-dasharray:1 3; stroke-linecap:round; stroke-width:2; }
+  .edge.conflict .vis { stroke:var(--conflict); stroke-width:2.4; stroke-dasharray:7 3; }
+  .edge.fence .vis { stroke:var(--fence); stroke-width:2.4; }
+  .edge.display .vis { stroke:var(--display) !important; stroke-dasharray:2 2; }
+  .node.viol .shape { stroke:var(--conflict) !important; stroke-width:4; }
+  .edge.viol .vis { stroke:var(--conflict) !important; stroke-width:4; stroke-dasharray:none; }
+  .node.viol, .edge.viol { filter:drop-shadow(0 0 3px var(--conflict)); }
+  table.trace { border-collapse:collapse; font-size:12px; width:100%; margin-top:4px; }
+  table.trace th, table.trace td { border-bottom:1px solid var(--line); padding:3px 6px; text-align:left; vertical-align:top; word-break:break-all; }
+  table.trace th { color:var(--muted); font-weight:600; }
+  .dim { opacity:.12; }
+  .hide { display:none; }
+  .legend { display:flex; flex-wrap:wrap; gap:4px 28px; padding:6px 16px; border-bottom:1px solid var(--line); background:var(--card); font-size:12px; color:var(--fg2); }
+  .legend .row { display:flex; flex-wrap:wrap; gap:4px 12px; align-items:center; }
+  .legend svg { width:auto; height:auto; display:inline; cursor:default; vertical-align:middle; }
+  .zoom { position:absolute; right:10px; top:10px; display:flex; gap:4px; }
+  .zoom button { font:inherit; width:30px; height:28px; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:6px; cursor:pointer; }
+  aside { overflow:auto; padding:14px 16px 40px; background:var(--card); }
+  aside h2 { font-size:16px; margin:0 0 4px; }
+  aside h3 { font-size:13px; color:var(--fg2); margin:14px 0 4px; }
+  aside p { margin:4px 0; }
+  .kv { display:grid; grid-template-columns:auto 1fr; gap:2px 10px; font-size:13px; }
+  .kv dt { color:var(--muted); } .kv dd { margin:0; word-break:break-all; }
+  .badge { display:inline-block; font-size:12px; padding:0 8px; border-radius:10px; border:1.5px solid currentColor; margin-right:4px; }
+  .serial { border-left:3px solid var(--c2); padding:6px 10px; background:var(--bg); border-radius:0 6px 6px 0; }
+  .serial.pending { border-color:var(--unknown); color:var(--unknown); }
+  ul.refs { margin:2px 0; padding-left:18px; font-size:13px; }
+  a[data-go] { color:var(--fg); cursor:pointer; text-decoration:underline dotted; }
+  ul.refs .note { color:var(--fg2); }
+  code { font-size:12px; }
+  .muted { color:var(--muted); }
+  .warn { color:var(--unknown); }
+  @media (max-width:900px) { body { height:auto; } .wrap { grid-template-columns:1fr; height:auto; } #canvas { height:70vh; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>同步计算图（D070–D076）</h1><a href="index.html">← 返回演示视频</a>
+  <p class="sub">每个玩家行为是一个节点，读集/写集落在状态分区的“表+键”上。按写集分类：1 只写本席个人 → 本地立即执行；2 写可交换世界键 → 本地执行、权威归约；3 写互斥世界键 → 读版本校验或租约。正确性标准：等价于权威上某个串行顺序（D071）。计算图按图分段，段间是同步点（D072）；只有可达集合相交才需同步，显示数据另成图层（D073）；运行时查到的违例另成图层（D076）。<b>点击任一节点、边或段标题查看说明。</b></p>
+  <div id="banner"></div>
+</header>
+<div class="bar" id="bar">
+  <input type="search" id="q" placeholder="搜索：行为、表、键、出处…" aria-label="搜索">
+  <label>段 <select id="seg"><option value="">全部</option></select></label>
+  <fieldset id="fclass"><legend>分类</legend></fieldset>
+  <fieldset id="fpart"><legend>分区</legend></fieldset>
+  <fieldset id="fedge"><legend>边</legend></fieldset>
+  <label title="D073：他人位置、动画等显示数据，不参与正确性判定"><input type="checkbox" id="display"> 显示数据图层</label>
+  <button id="onlyConflict" aria-pressed="false" title="只突出冲突边、写后读依赖边及其两端行为">突出冲突</button>
+  <button id="showViol" aria-pressed="false" title="D076：高亮 serialcheck 查到的违例节点与边">违例（0）</button>
+</div>
+<div class="legend" id="legend"></div>
+<div class="wrap">
+  <div id="canvas">
+    <svg id="svg" role="img" aria-label="同步计算图"><g id="view"><g id="gsegs"></g><g id="gedges"></g><g id="gnodes"></g></g></svg>
+    <div class="zoom"><button id="zin" title="放大">＋</button><button id="zout" title="缩小">－</button><button id="zfit" title="适应窗口">⤢</button></div>
+  </div>
+  <aside id="panel"><p class="muted">载入中…</p></aside>
+</div>
+<script>
+"use strict";
+const NS = "http://www.w3.org/2000/svg";
+const CLASS_LABEL = {1: "1 类：只写本席个人", 2: "2 类：可交换世界写", 3: "3 类：互斥世界写"};
+const CLASS_SHORT = {1: "1 类", 2: "2 类", 3: "3 类"};
+const PART_LABEL = {personal: "本席个人", world: "世界", derived: "派生", unknown: "未分类"};
+const MERGE_LABEL = {sum: "相加 sum", union: "集合并 union", max: "取最大 max", once: "一次性 once", exclusive: "互斥 exclusive"};
+const EDGE_LABEL = {read: "读", write: "写", barrier: "屏障", conflict: "冲突", fence: "写后读依赖"};
+const KIND_LABEL = {action: "行为", state: "状态", sync: "同步点"};
+const AREA_LABEL = {hub: "十字路口", run: "一夜流程", combat: "战斗", unknown: "未注明"};
+const NOSEG = "（未分段）";
+const VIOL_LABEL = {cycle: "冲突图成环", out_of_bounds_write: "越界写", missing_barrier: "漏屏障", uncommitted_visible: "未提交可见", other: "其他违例"};
+let VIOL = [];
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const el = (tag, attrs = {}, parent) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; };
+const cssv = name => `var(--${name})`;
+const reachLabel = r => r === "personal" ? "本席个人" : r === "global" ? "全局世界" : r && r.startsWith("map:") ? `图内（${r.slice(4)}）` : "—";
+
+function nodeColor(n) {
+  if (n.kind === "action") return cssv("c" + n.class);
+  if (n.kind === "sync") return cssv("sync");
+  if (n.layer === "display") return cssv("display");
+  if (n.partition === "world") return n.merge === "exclusive" ? cssv("c3") : cssv("c2");
+  return cssv(n.partition);
+}
+function stateTag(n) {
+  if (n.layer === "display") return "显示数据";
+  return n.partition === "world" ? `${PART_LABEL.world} · ${MERGE_LABEL[n.merge]}` : PART_LABEL[n.partition];
+}
+
+let G, N = {}, E = {}, OUT = {}, IN = {}, POS = {}, SEGS = [], SEGBOX = {}, selected = null, VB = null, FULL = null;
+
+fetch("graph.json", {cache: "no-store"}).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+  .then(init).catch(err => { document.getElementById("panel").innerHTML = `<p class="warn">读取 graph.json 失败：${esc(err)}</p>`; });
+
+function init(g) {
+  G = g;
+  for (const n of g.nodes) { N[n.id] = n; OUT[n.id] = []; IN[n.id] = []; }
+  for (const e of g.edges) { E[e.id] = e; OUT[e.from].push(e); IN[e.to].push(e); }
+  const m = g.meta || {};
+  SEGS = (m.segments || []).map(s => ({...s}));
+  VIOL = g.violations || [];
+  if (g.nodes.some(n => n.kind === "action" && !n.segment)) SEGS.push({id: NOSEG, label: NOSEG, desc: "输入没有给出所在的图/房间。"});
+  const src = (m.sources || []).map(s => `${esc(s.source)}（${s.actions} 个行为${s.sample ? "，样例" : ""}）`).join("；");
+  const part = m.partition ? `分区表：${esc(m.partition.path)}（${m.partition.rows} 行${m.partition.sample ? "，样例" : ""}）` : "";
+  document.getElementById("banner").innerHTML =
+    (m.sample ? `<div class="banner">⚠ 标“（样例）”的行为，其读写键是<b>样例</b>：按原版脚本人工标注，未经 R/W 追踪器验证；追踪器结果合入后重新导出即替换。${m.partition && !m.partition.sample ? "分区与合并算子取自 perseat 的分区表。" : "分区表也是样例。"}</div>` : "") +
+    `<p class="sub">来源：${src || "—"}　${part}　生成于 ${esc(m.generated || "—")}　共 ${m.counts?.action ?? "?"} 个行为、${m.counts?.state ?? "?"} 个状态、${m.counts?.sync ?? "?"} 个同步点、${m.counts?.edges ?? "?"} 条边</p>`;
+  buildFilters(); layout(); draw(); buildLegend(); applyFilters(); fit(); markViol();
+  showOverview();
+  const hash = decodeURIComponent(location.hash.slice(1));
+  if (hash) select(hash);
+}
+
+// ---------------------------------------------------------------- layout
+const COL = {sync: 90, action: 430, state: 880};
+const ROWH = 36, SEGGAP = 64;
+function segOf(n) { return n.segment || NOSEG; }
+function layout() {
+  const acts = G.nodes.filter(n => n.kind === "action");
+  let y = 70;
+  for (const s of SEGS) {
+    const mine = acts.filter(n => segOf(n) === s.id);
+    mine.sort((a, b) => a.class - b.class || String(a.group).localeCompare(b.group) || a.label.localeCompare(b.label, "zh"));
+    const top = y - 30;
+    y += 6;
+    for (const n of mine) { POS[n.id] = {x: COL.action, y}; y += ROWH; }
+    if (!mine.length) y += ROWH;
+    SEGBOX[s.id] = {top, bottom: y - ROWH / 2 + 8};
+    y += SEGGAP;
+  }
+  const bary = n => { const ys = [...OUT[n.id], ...IN[n.id]].map(e => POS[e.from === n.id ? e.to : e.from]).filter(p => p && p.x === COL.action).map(p => p.y); return ys.length ? ys.reduce((a, b) => a + b) / ys.length : null; };
+  const order = n => n.layer === "display" ? 5 : n.partition === "personal" ? 0 : n.partition === "derived" ? 1 : n.partition === "world" ? (n.merge === "exclusive" ? 3 : 2) : 4;
+  const sts = G.nodes.filter(n => n.kind === "state");
+  sts.sort((a, b) => order(a) - order(b) || (bary(a) ?? 0) - (bary(b) ?? 0));
+  let sy = 70, prev = null;
+  for (const n of sts) { if (prev !== null && order(n) !== prev) sy += 20; POS[n.id] = {x: COL.state, y: sy}; sy += 26; prev = order(n); }
+  // sync points: at the boundary between the two segments they separate, else inside their one segment
+  const idx = Object.fromEntries(SEGS.map((s, i) => [s.id, i]));
+  const syn = G.nodes.filter(n => n.kind === "sync").map(n => {
+    const segs = (n.segments || []).filter(s => s in SEGBOX).sort((a, b) => idx[a] - idx[b]);
+    let want = bary(n) ?? 70;
+    if (segs.length >= 2) { n._boundary = true; want = (SEGBOX[segs[0]].bottom + SEGBOX[segs[1]].top) / 2; }
+    else if (segs.length === 1) { const b = SEGBOX[segs[0]]; want = Math.min(Math.max(want, b.top + 20), b.bottom - 10); }
+    return {n, want};
+  }).sort((a, b) => a.want - b.want);
+  let ly = -Infinity;
+  for (const {n, want} of syn) { const yy = Math.max(want, ly + 34); POS[n.id] = {x: COL.sync, y: yy}; ly = yy; }
+  const maxY = Math.max(sy, y, ...Object.values(POS).map(p => p.y)) + 40;
+  FULL = {x: -20, y: 0, w: COL.state + 360, h: Math.max(maxY, 400)};
+}
+
+// ---------------------------------------------------------------- draw
+function edgePath(e) {
+  const a = POS[e.from], b = POS[e.to];
+  if (e.kind === "conflict" || e.kind === "fence") {
+    const dy = Math.abs(b.y - a.y), bulge = Math.min((e.kind === "fence" ? 24 : 44) + dy * 0.3, 170);
+    const x0 = COL.action - 90;
+    return `M${x0},${a.y} C${x0 - bulge},${a.y} ${x0 - bulge},${b.y} ${x0},${b.y}`;
+  }
+  let x1, x2;
+  if (e.kind === "barrier") { x1 = a.x + 62; x2 = b.x - 90; }
+  else if (e.kind === "read") { x1 = a.x - 8; x2 = b.x + 90; }
+  else { x1 = a.x + 90; x2 = b.x - 8; }
+  const mx = (x1 + x2) / 2;
+  return `M${x1},${a.y} C${mx},${a.y} ${mx},${b.y} ${x2},${b.y}`;
+}
+function trunc(s, n) { s = String(s); return s.length > n ? s.slice(0, n - 1) + "…" : s; }
+function draw() {
+  const gs = document.getElementById("gsegs"), ge = document.getElementById("gedges"), gn = document.getElementById("gnodes");
+  for (const [k, x, t] of [["sync", COL.sync, "同步点（段间边界）"], ["action", COL.action, "玩家行为（按图分段）"], ["state", COL.state, "状态：表 + 键（按分区）"]]) {
+    el("text", {x: k === "state" ? x - 8 : x, y: 22, "text-anchor": k === "state" ? "start" : "middle", class: "colhead"}, gs).textContent = t;
+  }
+  for (const s of SEGS) {
+    const b = SEGBOX[s.id], g = el("g", {class: "segbox", "data-id": "seg:" + s.id}, gs);
+    el("rect", {x: COL.action - 104, y: b.top, width: 208, height: b.bottom - b.top, rx: 10}, g);
+    const t = el("text", {x: COL.action - 96, y: b.top + 15}, g);
+    t.textContent = `段：${trunc(s.label, 15)}`;
+    t.addEventListener("click", ev => { ev.stopPropagation(); select("seg:" + s.id); });
+    if (!G.nodes.some(n => n.kind === "action" && segOf(n) === s.id)) el("text", {x: COL.action, y: b.top + 40, "text-anchor": "middle"}, g).textContent = "（尚无行为）";
+  }
+  for (const n of G.nodes) if (n._boundary) el("line", {x1: COL.sync + 62, x2: COL.action + 104, y1: POS[n.id].y, y2: POS[n.id].y, class: "segline"}, gs);
+  for (const e of G.edges) {
+    const g = el("g", {class: `edge ${e.kind}${e.layer === "display" ? " display" : ""}`, "data-id": e.id}, ge);
+    const d = edgePath(e);
+    el("path", {d, class: "hit"}, g);
+    const v = el("path", {d, class: "vis"}, g);
+    if (e.kind === "write") v.setAttribute("stroke", nodeColor(N[e.to]));
+    el("title", {}, g).textContent = `${EDGE_LABEL[e.kind]}：${N[e.from].label} → ${N[e.to].label}`;
+    g.addEventListener("click", ev => { ev.stopPropagation(); select(e.id); });
+  }
+  for (const n of G.nodes) {
+    const p = POS[n.id], g = el("g", {class: "node " + n.kind + (n.serial_pending ? " pending" : "") + (n.layer === "display" ? " displaynode" : ""), "data-id": n.id, transform: `translate(${p.x},${p.y})`}, gn);
+    const fill = nodeColor(n);
+    if (n.kind === "action") {
+      el("rect", {x: -90, y: -13, width: 180, height: 26, rx: 6, class: "shape", fill, "fill-opacity": .22}, g).style.stroke = fill;
+      el("rect", {x: -90, y: -13, width: 6, height: 26, rx: 2, fill}, g);
+      if (n.self_conflict) el("circle", {cx: 84, cy: -8, r: 4, fill: cssv("conflict")}, g);
+      el("text", {x: -78, y: 4}, g).textContent = trunc(n.label, 13);
+    } else if (n.kind === "state") {
+      if (n.layer === "display") el("rect", {x: -6, y: -6, width: 12, height: 12, rx: 6, class: "shape", fill, "stroke-dasharray": "2 2"}, g);
+      else if (n.partition === "world") el("path", {d: "M0,-8 L8,0 L0,8 L-8,0 Z", class: "shape", fill}, g);
+      else if (n.partition === "unknown") el("rect", {x: -7, y: -7, width: 14, height: 14, class: "shape", fill}, g);
+      else el("circle", {r: n.partition === "derived" ? 5 : 7, class: "shape", fill}, g);
+      const t = el("text", {x: 14, y: 4}, g);
+      t.textContent = trunc(n.key === "*" ? n.table : `${n.table.split(".").pop()}.${n.key}`, 32);
+      if (n.reach && n.reach.startsWith("map:")) { const tg = el("text", {x: 14 + Math.min(t.textContent.length, 32) * 6.6 + 6, y: 4, class: "tag"}, g); tg.textContent = `仅 ${n.reach.slice(4)}`; }
+    } else {
+      el("path", {d: "M-62,0 L-50,-13 L50,-13 L62,0 L50,13 L-50,13 Z", class: "shape", fill: cssv("sync"), "fill-opacity": .14}, g).style.stroke = cssv("sync");
+      el("text", {x: 0, y: 4, "text-anchor": "middle"}, g).textContent = trunc(n.label, 9);
+    }
+    el("title", {}, g).textContent = n.label;
+    g.addEventListener("click", ev => { ev.stopPropagation(); select(n.id); });
+    g.addEventListener("mouseenter", () => hover(n.id)); g.addEventListener("mouseleave", () => hover(null));
+  }
+  document.getElementById("svg").addEventListener("click", () => { selected = null; mark(); markViol(); showOverview(); history.replaceState(null, "", location.pathname); });
+}
+
+function buildLegend() {
+  const sw = shape => `<svg width="18" height="16" viewBox="-9 -8 18 16">${shape}</svg>`;
+  const line = (cls, color) => `<svg width="30" height="10" viewBox="0 0 30 10"><g class="edge ${cls}"><path class="vis" d="M1,5 L29,5" ${color ? `stroke="${color}"` : ""}/></g></svg>`;
+  document.getElementById("legend").innerHTML =
+    `<div class="row"><b>行为</b>` + [1, 2, 3].map(c => `<span>${sw(`<rect x="-8" y="-6" width="16" height="12" rx="3" fill="var(--c${c})"/>`)}${CLASS_LABEL[c]}</span>`).join("") +
+    `<span>${sw(`<circle r="4" fill="var(--conflict)"/>`)}两席同做会自冲突</span></div>` +
+    `<div class="row"><b>状态</b><span>${sw(`<circle r="6" fill="var(--personal)"/>`)}本席个人</span><span>${sw(`<circle r="4" fill="var(--derived)"/>`)}派生</span>` +
+    `<span>${sw(`<path d="M0,-7 L7,0 L0,7 L-7,0 Z" fill="var(--c2)"/>`)}世界·可交换</span><span>${sw(`<path d="M0,-7 L7,0 L0,7 L-7,0 Z" fill="var(--c3)"/>`)}世界·互斥</span>` +
+    `<span>${sw(`<rect x="-6" y="-6" width="12" height="12" fill="var(--unknown)"/>`)}未分类</span><span>${sw(`<rect x="-5" y="-5" width="10" height="10" rx="5" fill="var(--display)"/>`)}显示数据</span>` +
+    `<span>${sw(`<path d="M-8,0 L-5,-6 L5,-6 L8,0 L5,6 L-5,6 Z" fill="var(--sync)" fill-opacity=".3" stroke="var(--sync)"/>`)}同步点</span></div>` +
+    `<div class="row"><b>边</b><span>${line("read")}读</span><span>${line("write", "var(--c2)")}写（颜色同目标）</span><span>${line("barrier")}屏障</span><span>${line("conflict")}冲突</span><span>${line("fence")}写后读依赖</span><span><svg width="30" height="10" viewBox="0 0 30 10"><path d="M1,5 L29,5" stroke="var(--conflict)" stroke-width="4"/></svg>违例（点“违例”按钮高亮）</span></div>`;
+}
+
+// ---------------------------------------------------------------- filters
+function buildFilters() {
+  const sel = document.getElementById("seg");
+  for (const s of SEGS) { const o = document.createElement("option"); o.value = s.id; o.textContent = s.label; sel.appendChild(o); }
+  const box = (id, items) => { const f = document.getElementById(id); for (const [v, t] of items) f.insertAdjacentHTML("beforeend", `<label><input type="checkbox" value="${v}" checked> ${t}</label>`); };
+  box("fclass", [[1, "1"], [2, "2"], [3, "3"]]);
+  box("fpart", [...new Set(G.nodes.filter(n => n.kind === "state" && n.layer !== "display").map(n => n.partition))].map(p => [p, PART_LABEL[p]]));
+  box("fedge", Object.entries(EDGE_LABEL));
+  document.getElementById("bar").addEventListener("input", applyFilters);
+  const vb = document.getElementById("showViol");
+  vb.textContent = `违例（${VIOL.length}）`; vb.disabled = !VIOL.length;
+  vb.addEventListener("click", () => { vb.setAttribute("aria-pressed", vb.getAttribute("aria-pressed") !== "true"); markViol(); });
+  document.getElementById("onlyConflict").addEventListener("click", ev => {
+    const b = ev.currentTarget; b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") !== "true"); applyFilters();
+  });
+}
+const checked = id => new Set([...document.querySelectorAll(`#${id} input:checked`)].map(i => i.value));
+function applyFilters() {
+  const seg = document.getElementById("seg").value, cls = checked("fclass"), part = checked("fpart"), ek = checked("fedge");
+  const showDisplay = document.getElementById("display").checked;
+  const q = document.getElementById("q").value.trim().toLowerCase();
+  const conflictOnly = document.getElementById("onlyConflict").getAttribute("aria-pressed") === "true";
+  const vis = new Set();
+  for (const n of G.nodes) if (n.kind === "action" && (!seg || segOf(n) === seg) && cls.has(String(n.class))) vis.add(n.id);
+  const visEdge = new Set();
+  for (const e of G.edges) {
+    if (!ek.has(e.kind)) continue;
+    if (e.layer === "display" && !showDisplay) continue;
+    const a = N[e.from], b = N[e.to];
+    const act = e.kind === "read" || e.kind === "barrier" ? b : a;
+    if (!vis.has(act.id)) continue;
+    if ((e.kind === "conflict" || e.kind === "fence") && !vis.has(b.id)) continue;
+    const st = e.kind === "read" ? a : e.kind === "write" ? b : null;
+    if (st && st.layer !== "display" && !part.has(st.partition)) continue;
+    visEdge.add(e.id);
+  }
+  for (const e of G.edges) if (visEdge.has(e.id)) { vis.add(e.from); vis.add(e.to); }
+  const match = n => !q || [n.label, n.name, n.table, n.key, n.where, n.desc, n.id, n.segment].some(s => s && String(s).toLowerCase().includes(q));
+  const hot = new Set(); for (const e of G.edges) if ((e.kind === "conflict" || e.kind === "fence") && visEdge.has(e.id)) { hot.add(e.from); hot.add(e.to); }
+  for (const g of document.querySelectorAll("#gnodes .node")) {
+    const n = N[g.dataset.id];
+    g.classList.toggle("hide", !vis.has(n.id));
+    g.classList.toggle("dim", (q && !match(n)) || (conflictOnly && !hot.has(n.id)));
+  }
+  for (const g of document.querySelectorAll("#gedges .edge")) {
+    const e = E[g.dataset.id];
+    g.classList.toggle("hide", !visEdge.has(e.id));
+    g.classList.toggle("dim", (q && !(match(N[e.from]) || match(N[e.to]))) || (conflictOnly && e.kind !== "conflict" && e.kind !== "fence"));
+  }
+}
+function hover(id) {
+  if (selected) return;
+  const near = new Set([id]);
+  if (id) for (const e of [...OUT[id], ...IN[id]]) { near.add(e.from); near.add(e.to); }
+  for (const g of document.querySelectorAll("#gnodes .node")) g.style.opacity = id && !near.has(g.dataset.id) ? .25 : "";
+  for (const g of document.querySelectorAll("#gedges .edge")) { const e = E[g.dataset.id]; g.style.opacity = id && e.from !== id && e.to !== id ? .12 : ""; }
+}
+
+function violSets(list) {
+  const ids = new Set();
+  for (const v of list) { for (const n of v.nodes || []) ids.add(n); for (const e of v.edges || []) ids.add(e); }
+  return ids;
+}
+function markViol() {
+  const on = document.getElementById("showViol").getAttribute("aria-pressed") === "true";
+  const sel = selected && selected.startsWith("violation:") ? VIOL.filter(v => v.id === selected) : [];
+  const ids = violSets(on ? VIOL : sel);
+  for (const g of document.querySelectorAll("#gnodes .node, #gedges .edge")) g.classList.toggle("viol", ids.has(g.dataset.id));
+}
+
+// ---------------------------------------------------------------- selection & panel
+function select(id) {
+  let html;
+  if (id.startsWith("seg:")) { const s = SEGS.find(x => "seg:" + x.id === id); if (!s) return; html = panelSeg(s); }
+  else if (id.startsWith("violation:") && !N[id]) { const v = VIOL.find(x => x.id === id); if (!v) return; html = panelViol(v); }
+  else if (N[id]) html = N[id].kind === "action" ? panelAction(N[id]) : N[id].kind === "state" ? panelState(N[id]) : panelSync(N[id]);
+  else if (E[id]) html = panelEdge(E[id]);
+  else return;
+  selected = id; hover(null); mark(); markViol();
+  const p = document.getElementById("panel"); p.innerHTML = html; p.scrollTop = 0;
+  for (const a of p.querySelectorAll("a[data-go]")) a.addEventListener("click", () => select(a.dataset.go));
+  history.replaceState(null, "", "#" + encodeURIComponent(id));
+}
+function mark() {
+  const near = new Set();
+  if (selected && selected.startsWith("violation:")) {
+    for (const x of violSets(VIOL.filter(v => v.id === selected))) { near.add(x); if (E[x]) { near.add(E[x].from); near.add(E[x].to); } }
+  } else if (selected && selected.startsWith("seg:")) {
+    const sid = selected.slice(4);
+    for (const n of G.nodes) if ((n.kind === "action" && segOf(n) === sid) || (n.kind === "sync" && (n.segments || []).includes(sid))) near.add(n.id);
+    for (const e of G.edges) if (near.has(e.from) && near.has(e.to)) near.add(e.id);
+    for (const e of G.edges) if ((e.kind === "read" || e.kind === "write") && (near.has(e.from) || near.has(e.to))) { near.add(e.id); near.add(e.from); near.add(e.to); }
+  } else if (selected) {
+    near.add(selected);
+    const e = E[selected];
+    if (e) { near.add(e.from); near.add(e.to); for (const st of e.states || []) near.add(st); }
+    else for (const x of [...OUT[selected], ...IN[selected]]) { near.add(x.id); near.add(x.from); near.add(x.to); }
+  }
+  for (const g of document.querySelectorAll("#gnodes .node, #gedges .edge")) {
+    g.classList.toggle("sel", g.dataset.id === selected);
+    g.style.opacity = selected && !near.has(g.dataset.id) ? .18 : "";
+  }
+  for (const g of document.querySelectorAll("#gsegs .segbox")) g.classList.toggle("sel", g.dataset.id === selected);
+}
+const link = (id, text) => `<a data-go="${esc(id)}">${esc(text ?? (N[id] ? N[id].label : id))}</a>`;
+const segLink = sid => { const s = SEGS.find(x => x.id === sid); return s ? link("seg:" + sid, s.label) : esc(sid || NOSEG); };
+const kv = rows => `<dl class="kv">${rows.filter(r => r[1] !== undefined && r[1] !== null && r[1] !== "").map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`;
+const badge = (color, text) => `<span class="badge" style="color:${color}">${esc(text)}</span>`;
+const sampleTag = x => x.sample ? ` <span class="muted">（样例）</span>` : "";
+const stateName = n => `${n.table}.${n.key}`;
+const nodeLink = id => link(id, N[id].kind === "state" ? stateName(N[id]) : null);
+
+function panelAction(n) {
+  const reads = IN[n.id].filter(e => e.kind === "read"), writes = OUT[n.id].filter(e => e.kind === "write");
+  const bars = IN[n.id].filter(e => e.kind === "barrier");
+  const conf = [...OUT[n.id], ...IN[n.id]].filter(e => e.kind === "conflict");
+  const fences = [...OUT[n.id], ...IN[n.id]].filter(e => e.kind === "fence");
+  const li = (e, sid) => { const s = N[sid]; return `<li>${link(sid, stateName(s))} <span class="muted">${esc(stateTag(s))} · ${esc(reachLabel(s.reach))}</span> · ${link(e.id, "边")}<br><span class="note">${esc(e.desc)}</span></li>`; };
+  return `<h2>${esc(n.label)}</h2><p>${badge(nodeColor(n), CLASS_LABEL[n.class])}<span class="muted">行为${sampleTag(n)}</span></p>` +
+    kv([["标识", `<code>${esc(n.name)}</code>`], ["所在段", segLink(n.segment)], ["区域", esc(AREA_LABEL[n.area] || n.area)], ["交互类", esc(n.group)], ["原版出处", `<code>${esc(n.where)}</code>`], ["来源", esc(n.source)]]) +
+    `<h3>描述</h3><p>${esc(n.desc)}</p>` +
+    `<h3>分类理由</h3><p>${esc(n.class_reason)}</p>${n.why ? `<p class="muted">${esc(n.why)}</p>` : ""}` +
+    `<h3>为何等价于串行（D071）</h3><div class="serial${n.serial_pending ? " pending" : ""}">${esc(n.serial)}</div>` +
+    (n.self_conflict ? `<p class="warn">两个席同时做这个行为会在 ${n.self_conflict.map(s => link(s, stateName(N[s]))).join("、")} 上写-写冲突。</p>` : "") +
+    `<h3>写集 W（${writes.length}）</h3><ul class="refs">${writes.map(e => li(e, e.to)).join("") || "<li class=muted>无</li>"}</ul>` +
+    `<h3>读集 R（${reads.length}）</h3><ul class="refs">${reads.map(e => li(e, e.from)).join("") || "<li class=muted>无</li>"}</ul>` +
+    (bars.length ? `<h3>所属同步点</h3><ul class="refs">${bars.map(e => `<li>${link(e.from)}</li>`).join("")}</ul>` : "") +
+    (conf.length ? `<h3>冲突（${conf.length}）</h3><ul class="refs">${conf.map(e => `<li>与 ${link(e.from === n.id ? e.to : e.from)}（${esc(e.types.join("、"))}）· ${link(e.id, "边")}</li>`).join("")}</ul>` : "") +
+    violOf(n.id) +
+    (fences.length ? `<h3>写后读依赖（${fences.length}）</h3><ul class="refs">${fences.map(e => `<li>${e.from === n.id ? "→ 被 " + link(e.to) + " 读" : "← 读 " + link(e.from) + " 写下的"} <code>${esc(e.table + "." + e.key)}</code> · ${link(e.id, "边")}</li>`).join("")}</ul>` : "");
+}
+function violOf(id) {
+  const vs = VIOL.filter(v => (v.nodes || []).includes(id) || (v.edges || []).includes(id));
+  return vs.length ? `<h3 class="warn">违例（${vs.length}）</h3><ul class="refs">${vs.map(v => `<li>${link(v.id, VIOL_LABEL[v.kind] || v.kind)}${v.sample ? " <span class=muted>（样例）</span>" : ""}</li>`).join("")}</ul>` : "";
+}
+function panelState(n) {
+  const readers = OUT[n.id].filter(e => e.kind === "read"), writers = IN[n.id].filter(e => e.kind === "write");
+  const note = n.layer === "display" ? "显示数据（D073 可见性）：只影响别人看到什么，可以最终一致，不参与分类与冲突判定。"
+    : n.partition === "world" ? (n.merge === "exclusive" ? "互斥：并发写的结果取决于先后，写它的行为属 3 类，需读版本校验或租约。" : "可交换：并发写按合并算子归约，结果与先后无关，写它的行为至多 2 类。") : "";
+  return `<h2><code>${esc(stateName(n))}</code></h2><p>${badge(nodeColor(n), stateTag(n))}<span class="muted">状态${n.state_kind === "effect" ? "（效果状态）" : ""}${sampleTag(n)}</span></p>` +
+    kv([["表", `<code>${esc(n.table)}</code>`], ["键", `<code>${esc(n.key === "*" ? "*（整表 / 表级默认）" : n.key)}</code>`], ["分区", esc(PART_LABEL[n.partition])],
+        ["合并算子", n.merge ? esc(MERGE_LABEL[n.merge]) : "—（非世界键）"], ["可达范围", esc(reachLabel(n.reach))], ["图层", n.layer === "display" ? "显示数据" : "正确性"],
+        ["原版出处", n.where ? `<code>${esc(n.where)}</code>` : ""], ["对应", esc(n.of)], ["来源", esc(n.source)]]) +
+    `<h3>说明</h3><p>${esc(n.desc)}</p>` + (note ? `<p class="muted">${note}</p>` : "") +
+    (n.reach && n.reach.startsWith("map:") ? `<p class="muted">可达性（D073）：只有在 ${esc(n.reach.slice(4))} 里的行为能读写它；不在这张图的席与它没有冲突。</p>` : "") +
+    `<h3>写它的行为（${writers.length}）</h3><ul class="refs">${writers.map(e => `<li>${link(e.from)} · ${link(e.id, "边")}</li>`).join("") || "<li class=muted>无</li>"}</ul>` +
+    `<h3>读它的行为（${readers.length}）</h3><ul class="refs">${readers.map(e => `<li>${link(e.to)} · ${link(e.id, "边")}</li>`).join("") || "<li class=muted>无</li>"}</ul>`;
+}
+function panelSync(n) {
+  const acts = OUT[n.id].filter(e => e.kind === "barrier");
+  const segs = n.segments || [];
+  return `<h2>${esc(n.label)}</h2><p>${badge(cssv("sync"), "同步点 / 屏障")}${sampleTag(n)}</p>` +
+    kv([["标识", `<code>${esc(n.name)}</code>`], ["依据", esc(n.where)], [segs.length >= 2 ? "隔开的段" : "所在段", segs.map(segLink).join(" ↔ ")], ["来源", esc(n.source)]]) +
+    `<h3>说明</h3><p>${esc(n.desc)}</p><p class="muted">屏障：全员个人增量归约到权威、相关租约释放后，权威按原版执行；屏障前后的行为按屏障排序（D070-4，D072）。</p>` +
+    `<h3>参与的行为（${acts.length}）</h3><ul class="refs">${acts.map(e => `<li>${link(e.to)} · ${link(e.id, "边")}</li>`).join("") || "<li class=muted>无</li>"}</ul>`;
+}
+function panelSeg(s) {
+  const acts = G.nodes.filter(n => n.kind === "action" && segOf(n) === s.id);
+  const syncs = G.nodes.filter(n => n.kind === "sync" && (n.segments || []).includes(s.id));
+  const cnt = c => acts.filter(n => n.class === c).length;
+  return `<h2>段：${esc(s.label)}</h2><p>${badge(cssv("fg2"), "图 / 房间")}${sampleTag(s)}</p>` +
+    kv([["标识", `<code>${esc(s.id)}</code>`], ["行为", `${acts.length} 个（1 类 ${cnt(1)}、2 类 ${cnt(2)}、3 类 ${cnt(3)}）`]]) +
+    `<h3>说明</h3><p>${esc(s.desc || "—")}</p><p class="muted">D072：计算图按图分段，一致性只需在段内与同步点上保证；只能在这张图里到达的状态（可达范围“图内”）不会与其他段的行为冲突（D073）。</p>` +
+    `<h3>边界同步点（${syncs.length}）</h3><ul class="refs">${syncs.map(n => `<li>${link(n.id)}</li>`).join("") || "<li class=muted>无</li>"}</ul>` +
+    `<h3>段内行为</h3><ul class="refs">${acts.map(n => `<li>${link(n.id)} <span class="muted">${CLASS_SHORT[n.class]}</span></li>`).join("") || "<li class=muted>无</li>"}</ul>`;
+}
+function traceTable(trace) {
+  if (!trace || !trace.length) return `<p class="muted">没有附执行轨迹。</p>`;
+  if (trace.every(t => typeof t !== "object" || t === null)) return `<ol class="refs">${trace.map(t => `<li>${esc(t)}</li>`).join("")}</ol>`;
+  const cols = [...new Set(trace.flatMap(t => typeof t === "object" && t ? Object.keys(t) : []))];
+  const COLN = {seq: "序", tick: "帧", seat: "席", action: "行为", op: "操作", key: "键", table: "表", version: "版本", value: "值", note: "备注"};
+  const cell = (c, v) => c === "action" && N["action:" + v] ? link("action:" + v, v) : esc(typeof v === "object" ? JSON.stringify(v) : v);
+  return `<table class="trace"><tr>${cols.map(c => `<th>${esc(COLN[c] || c)}</th>`).join("")}</tr>` +
+    trace.map(t => `<tr>${typeof t === "object" && t ? cols.map(c => `<td>${t[c] === undefined ? "" : cell(c, t[c])}</td>`).join("") : `<td colspan="${cols.length}">${esc(t)}</td>`}</tr>`).join("") + `</table>`;
+}
+function panelViol(v) {
+  return `<h2>违例：${esc(VIOL_LABEL[v.kind] || v.kind)}</h2><p>${badge(cssv("conflict"), "违例")}${sampleTag(v)}</p>` +
+    kv([["标识", `<code>${esc(v.id)}</code>`], ["种类", esc(VIOL_LABEL[v.kind] || v.kind)], ["来源", esc(v.source)]]) +
+    `<h3>说明</h3><p>${esc(v.desc)}</p>` +
+    `<h3>涉及的节点（${(v.nodes || []).length}）</h3><ul class="refs">${(v.nodes || []).map(n => `<li>${N[n] ? nodeLink(n) : esc(n)}</li>`).join("") || "<li class=muted>无</li>"}</ul>` +
+    `<h3>涉及的边（${(v.edges || []).length}）</h3><ul class="refs">${(v.edges || []).map(e => `<li>${E[e] ? link(e, `${EDGE_LABEL[E[e].kind]}：${N[E[e].from].label} → ${N[E[e].to].label}`) : esc(e)}</li>`).join("") || "<li class=muted>无</li>"}</ul>` +
+    `<h3>执行轨迹</h3>${traceTable(v.trace)}`;
+}
+function panelEdge(e) {
+  const color = e.kind === "conflict" ? cssv("conflict") : e.kind === "fence" ? cssv("fence") : e.kind === "write" ? nodeColor(N[e.to]) : e.kind === "barrier" ? cssv("sync") : cssv("read");
+  return `<h2>${EDGE_LABEL[e.kind]}边</h2><p>${badge(color, EDGE_LABEL[e.kind])}${e.layer === "display" ? badge(cssv("display"), "显示数据") : ""}${sampleTag(e)}</p>` +
+    kv([["从", `${KIND_LABEL[N[e.from].kind]} ${nodeLink(e.from)}`], ["到", `${KIND_LABEL[N[e.to].kind]} ${nodeLink(e.to)}`],
+        ["合并算子", e.merge ? esc(MERGE_LABEL[e.merge]) : ""], ["冲突类型", e.types ? esc(e.types.join("、")) : ""],
+        ["依赖的键", e.kind === "fence" ? `<code>${esc(e.table + "." + e.key)}</code>` : ""]]) +
+    `<h3>说明</h3><p>${esc(e.desc)}</p>` +
+    violOf(e.id) +
+    (e.states ? `<h3>冲突的状态</h3><ul class="refs">${e.states.map(s => `<li>${link(s, stateName(N[s]))} <span class="muted">${esc(reachLabel(N[s].reach))}</span></li>`).join("")}</ul>` : "");
+}
+function showOverview() {
+  const acts = G.nodes.filter(n => n.kind === "action");
+  const cnt = c => acts.filter(n => n.class === c).length;
+  const conf = G.edges.filter(e => e.kind === "conflict"), fen = G.edges.filter(e => e.kind === "fence");
+  const pend = acts.filter(n => n.serial_pending);
+  const unk = G.nodes.filter(n => n.kind === "state" && n.partition === "unknown");
+  document.getElementById("panel").innerHTML = `<h2>总览</h2>` +
+    kv([[CLASS_SHORT[1], `${cnt(1)} 个行为（本地立即执行）`], [CLASS_SHORT[2], `${cnt(2)} 个行为（本地执行、权威归约）`], [CLASS_SHORT[3], `${cnt(3)} 个行为（读版本校验或租约）`],
+        ["段", `${SEGS.length} 个`], ["冲突边", `${conf.length} 条`], ["写后读依赖", `${fen.length} 条`],
+        ["违例", VIOL.length ? `<span class="warn">${VIOL.length} 条</span>` : "0"],
+        ["未分类键", unk.length ? `<span class="warn">${unk.length} 个</span>` : "0"], ["缺可串行化理由", pend.length ? `<span class="warn">${pend.length} 个</span>` : "0"]]) +
+    `<h3>段</h3><ul class="refs">${SEGS.map(s => `<li>${link("seg:" + s.id, s.label)} <span class="muted">${acts.filter(n => segOf(n) === s.id).length} 个行为</span></li>`).join("")}</ul>` +
+    `<h3>3 类行为</h3><ul class="refs">${acts.filter(n => n.class === 3).map(n => `<li>${link(n.id)} <span class="muted">${esc(n.segment)}</span></li>`).join("") || "<li class=muted>无</li>"}</ul>` +
+    `<h3>冲突边</h3><ul class="refs">${conf.map(e => `<li>${link(e.id, `${N[e.from].label} ↔ ${N[e.to].label}`)}（${esc(e.types.join("、"))}）</li>`).join("") || "<li class=muted>无</li>"}</ul>` +
+    (fen.length ? `<h3>写后读依赖</h3><ul class="refs">${fen.map(e => `<li>${link(e.id, `${N[e.from].label} → ${N[e.to].label}`)}</li>`).join("")}</ul>` : "") +
+    (VIOL.length ? `<h3 class="warn">违例（D076）</h3><ul class="refs">${VIOL.map(v => `<li>${link(v.id, VIOL_LABEL[v.kind] || v.kind)}：${esc(v.desc.slice(0, 40))}…${v.sample ? " <span class=muted>（样例）</span>" : ""}</li>`).join("")}</ul>` : "") +
+    (unk.length ? `<h3 class="warn">未分类键（按互斥处理）</h3><ul class="refs">${unk.map(n => `<li>${link(n.id, stateName(n))}</li>`).join("")}</ul>` : "") +
+    (pend.length ? `<h3 class="warn">缺可串行化理由</h3><ul class="refs">${pend.map(n => `<li>${link(n.id)}</li>`).join("")}</ul>` : "") +
+    `<p class="muted">操作：滚轮缩放、拖动平移；悬停高亮相邻节点；点击节点、边或段标题查看说明，点空白处回到总览。地址栏 # 后是当前选中项，可直接分享。</p>`;
+}
+
+// ---------------------------------------------------------------- zoom/pan
+function setVB(v) { VB = v; document.getElementById("svg").setAttribute("viewBox", `${v.x} ${v.y} ${v.w} ${v.h}`); }
+function fit() {
+  const r = document.getElementById("svg").getBoundingClientRect();
+  const s = Math.max(FULL.w / Math.max(r.width, 1), FULL.h / Math.max(r.height, 1));
+  const w = r.width * s, h = r.height * s;
+  setVB({x: FULL.x - (w - FULL.w) / 2, y: FULL.y, w, h});
+}
+function zoom(f, cx, cy) {
+  const v = VB; cx = cx ?? v.x + v.w / 2; cy = cy ?? v.y + v.h / 2;
+  setVB({x: cx - (cx - v.x) * f, y: cy - (cy - v.y) * f, w: v.w * f, h: v.h * f});
+}
+(function () {
+  const svg = document.getElementById("svg");
+  svg.addEventListener("wheel", ev => { ev.preventDefault(); const r = svg.getBoundingClientRect();
+    zoom(ev.deltaY > 0 ? 1.15 : 1 / 1.15, VB.x + (ev.clientX - r.left) / r.width * VB.w, VB.y + (ev.clientY - r.top) / r.height * VB.h); }, {passive: false});
+  let drag = null;
+  svg.addEventListener("pointerdown", ev => { if (ev.target.closest(".node,.edge,.segbox text")) return; drag = {x: ev.clientX, y: ev.clientY, v: {...VB}, moved: false}; svg.classList.add("drag"); });
+  window.addEventListener("pointermove", ev => { if (!drag) return; const r = svg.getBoundingClientRect();
+    const dx = (ev.clientX - drag.x) / r.width * drag.v.w, dy = (ev.clientY - drag.y) / r.height * drag.v.h;
+    if (Math.abs(ev.clientX - drag.x) + Math.abs(ev.clientY - drag.y) > 3) drag.moved = true;
+    setVB({...drag.v, x: drag.v.x - dx, y: drag.v.y - dy}); });
+  window.addEventListener("pointerup", () => { if (drag && drag.moved) svg.addEventListener("click", e => e.stopPropagation(), {capture: true, once: true}); drag = null; svg.classList.remove("drag"); });
+  document.getElementById("zin").onclick = () => zoom(1 / 1.25);
+  document.getElementById("zout").onclick = () => zoom(1.25);
+  document.getElementById("zfit").onclick = fit;
+  window.addEventListener("resize", fit);
+})();
+</script>
+</body>
+</html>

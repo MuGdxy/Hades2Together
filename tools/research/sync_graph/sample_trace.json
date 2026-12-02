@@ -1,0 +1,701 @@
+{
+ "source": "graphview 手工样例（据 docs/research/hub-two-maps.md A–E 类与 hub-local.md §1.2，读写键按原版脚本人工标注，未经追踪器）",
+ "sample": true,
+ "actions": [
+  {
+   "name": "UseNPC.private",
+   "group": "A",
+   "label": "NPC 私聊（非主线句）",
+   "area": "hub",
+   "where": "InteractLogic.lua:61 UseNPC → NarrativeLogic.lua:190 PlayTextLines",
+   "desc": "在本地 Hub 图里与 NPC 说一段非主线对白（D063 私聊各自进行）。原版在 PlayTextLine 里写对白记录（NarrativeLogic.lua:355–359）。",
+   "reads": [
+    {
+     "table": "GameState.TextLinesRecord",
+     "key": "*",
+     "note": "IsTextLineEligible 判定哪句可说，读已说过的句子"
+    },
+    {
+     "table": "GameState.GiftRecord",
+     "key": "*",
+     "note": "部分句子要求好感/送礼档位"
+    },
+    {
+     "table": "GameState.UseRecord",
+     "key": "*",
+     "note": "部分句子要求某对象用过"
+    }
+   ],
+   "writes": [
+    {
+     "table": "GameState.TextLinesRecord",
+     "key": "*",
+     "note": "非主线句 TextLinesRecord[句]=true，本席个人"
+    },
+    {
+     "table": "CurrentRun.TextLinesRecord",
+     "key": "*",
+     "note": "本夜记录，随本席"
+    },
+    {
+     "table": "CurrentRun.HubTextLinesRecord",
+     "key": "*",
+     "note": "Hub 内本夜记录，随本席"
+    }
+   ],
+   "why": "写集全落在本席个人分区。",
+   "serial": "只写本席个人分区：别的席读写不到这些键，任意两席的私聊互不相交，任意交错都等价于按任一顺序串行执行。读到的世界键 UseRecord 若被他席并发 +1，本席的判定相当于串行在那次 +1 之前，仍是合法串行序。",
+   "segment": "Hub_Main"
+  },
+  {
+   "name": "UseNPC.mainline",
+   "group": "A",
+   "label": "主线对白（集合后共享播放）",
+   "area": "hub",
+   "where": "InteractLogic.lua:61 UseNPC → NarrativeLogic.lua:355",
+   "desc": "被主线门槛读取的对白（D066）。全员集合后由权威在发起者上下文按原版播放，记录世界一份。",
+   "reads": [
+    {
+     "table": "GameState.TextLinesRecord",
+     "key": "<主线句>",
+     "note": "判定该主线句是否已说过",
+     "part": "world",
+     "merge": "once"
+    }
+   ],
+   "writes": [
+    {
+     "table": "GameState.TextLinesRecord",
+     "key": "<主线句>",
+     "note": "TextLinesRecord[主线句]=true，世界一次性标记",
+     "part": "world",
+     "merge": "once"
+    },
+    {
+     "table": "CurrentRun.TextLinesRecord",
+     "key": "*",
+     "note": "本夜记录（每个在场席）"
+    }
+   ],
+   "why": "写世界键，合并为 once（只置 true）。",
+   "serial": "写的世界键只会从 nil 变 true，多次写的合并结果与顺序无关；它本身又在“主线对话集合”屏障内由权威执行，屏障前后的所有行为天然按屏障排序。",
+   "segment": "Hub_Main"
+  },
+  {
+   "name": "GiveGift",
+   "group": "A",
+   "label": "送礼",
+   "area": "hub",
+   "where": "GiftLogic.lua:171 GiveGift",
+   "desc": "向 NPC 送礼：扣本席钱包里的礼物，记送礼与好感，播送礼对白（D064 送礼与好感随席）。",
+   "reads": [
+    {
+     "table": "GameState.Resources",
+     "key": "*",
+     "note": "礼物数量是否足够"
+    },
+    {
+     "table": "GameState.GiftRecord",
+     "key": "*",
+     "note": "当前好感档位"
+    }
+   ],
+   "writes": [
+    {
+     "table": "GameState.Resources",
+     "key": "*",
+     "note": "扣礼物，本席钱包"
+    },
+    {
+     "table": "GameState.GiftRecord",
+     "key": "*",
+     "note": "GiftLogic.lua:208–212"
+    },
+    {
+     "table": "GameState.GiftResourceRecord",
+     "key": "*",
+     "note": "GiftLogic.lua:204"
+    },
+    {
+     "table": "GameState.GiftTextLinesOrderRecord",
+     "key": "*",
+     "note": "GiftLogic.lua:229"
+    },
+    {
+     "table": "GameState.TextLinesRecord",
+     "key": "*",
+     "note": "送礼对白（非主线）"
+    }
+   ],
+   "why": "写集全落在本席个人分区。",
+   "serial": "钱包、好感、送礼对白都是本席个人分区，没有第二个写者；与任何其他席的行为可交换。",
+   "segment": "Hub_Main"
+  },
+  {
+   "name": "WeaponShop.buy",
+   "group": "B",
+   "label": "武器商店购买",
+   "area": "hub",
+   "where": "WeaponShopLogic.lua:1 UseWeaponShop",
+   "desc": "银池/武器商店购买个人升级；打开商店时原版会把新栏位标为已揭示（WeaponShopLogic.lua:90）。",
+   "reads": [
+    {
+     "table": "GameState.Resources",
+     "key": "*",
+     "note": "价格是否付得起"
+    },
+    {
+     "table": "GameState.WorldUpgradesAdded",
+     "key": "*",
+     "note": "已购项不再显示（WeaponShopLogic.lua:182）"
+    }
+   ],
+   "writes": [
+    {
+     "table": "GameState.Resources",
+     "key": "*",
+     "note": "扣款，本席钱包"
+    },
+    {
+     "table": "GameState.WorldUpgradesRevealed",
+     "key": "*",
+     "note": "栏位已揭示标记，世界 once"
+    }
+   ],
+   "why": "写了一个世界键（揭示标记，once），没有 exclusive。",
+   "serial": "钱包是个人分区；揭示标记只置 true，并发置 true 的合并结果与顺序无关。故与其他行为可交换，等价于任意串行序。样例提示：揭示是否应改为个人分区由 perseat 定。",
+   "segment": "Hub_PreRun"
+  },
+  {
+   "name": "MetaUpgradeCard",
+   "group": "B",
+   "label": "塔罗祭坛（阿尔卡纳）",
+   "area": "hub",
+   "where": "MetaUpgradeCardScreenLogic.lua（OpenMetaUpgradeCardScreen）",
+   "desc": "装备/升级阿尔卡纳卡，花本席资源。",
+   "reads": [
+    {
+     "table": "GameState.MetaUpgradeState",
+     "key": "*"
+    },
+    {
+     "table": "GameState.Resources",
+     "key": "*"
+    }
+   ],
+   "writes": [
+    {
+     "table": "GameState.MetaUpgradeState",
+     "key": "*",
+     "note": "卡的装备/等级，本席"
+    },
+    {
+     "table": "GameState.Resources",
+     "key": "*",
+     "note": "升级花费，本席钱包"
+    }
+   ],
+   "why": "写集全落在本席个人分区。",
+   "serial": "只写本席个人分区，与他席行为可交换。",
+   "segment": "Hub_PreRun"
+  },
+  {
+   "name": "KeepsakeRack",
+   "group": "B",
+   "label": "信物架",
+   "area": "hub",
+   "where": "KeepsakeLogic.lua:546 UseKeepsakeRack",
+   "desc": "选择本夜携带的信物。",
+   "reads": [
+    {
+     "table": "GameState.KeepsakeChambers",
+     "key": "*",
+     "note": "信物等级显示"
+    }
+   ],
+   "writes": [
+    {
+     "table": "GameState.LastAwardTrait",
+     "key": "*",
+     "note": "本席装备的信物"
+    }
+   ],
+   "why": "写集全落在本席个人分区。",
+   "serial": "只写本席个人键，可交换。",
+   "segment": "Hub_PreRun"
+  },
+  {
+   "name": "GhostAdmin.world",
+   "group": "B",
+   "label": "釜：购买世界咒语",
+   "area": "hub",
+   "where": "GhostAdminLogic.lua:477 HandleGhostAdminPurchase",
+   "desc": "在釜里购买关键咒语（世界解锁）。D068-3 定为同步点“世界购买”：每个在线席各扣一份（D058-2）。",
+   "reads": [
+    {
+     "table": "GameState.WorldUpgrades",
+     "key": "*",
+     "note": "是否已解锁"
+    },
+    {
+     "table": "GameState.Resources",
+     "key": "*",
+     "note": "价格是否付得起"
+    }
+   ],
+   "writes": [
+    {
+     "table": "GameState.WorldUpgrades",
+     "key": "*",
+     "note": "解锁标记，世界 once"
+    },
+    {
+     "table": "GameState.WorldUpgradesAdded",
+     "key": "*",
+     "note": "同上"
+    },
+    {
+     "table": "GameState.Resources",
+     "key": "*",
+     "note": "扣款：每个在线席各一份——写到他席钱包，所以挂在屏障上"
+    }
+   ],
+   "why": "按写集是 2 类（世界键 once），但扣款要写所有在线席的钱包，所以在“世界购买”屏障内执行。",
+   "serial": "解锁标记 once 可交换；扣他席钱包与他席本地的个人写入不可交换（同一钱包的读-写），所以放进屏障：屏障前全员个人增量已归约，屏障内权威串行执行，等价于把这次购买排在屏障时刻。",
+   "segment": "Hub_Main"
+  },
+  {
+   "name": "QuestLog.cashout",
+   "group": "B",
+   "label": "命运之书领奖",
+   "area": "hub",
+   "where": "QuestLogLogic.lua:211 CashOutQuest",
+   "desc": "领取已完成预言的奖励（D068 细则 3：世界写入，奖励每个在线席各一份）。",
+   "reads": [
+    {
+     "table": "GameState.QuestStatus",
+     "key": "*",
+     "note": "必须是 Complete 且未 CashedOut（QuestLogLogic.lua:220）"
+    }
+   ],
+   "writes": [
+    {
+     "table": "GameState.QuestStatus",
+     "key": "*",
+     "note": "置 CashedOut，世界 exclusive（领奖走申请）"
+    },
+    {
+     "table": "GameState.Resources",
+     "key": "*",
+     "note": "奖励资源进本席钱包（他席各自领取一份）"
+    }
+   ],
+   "why": "写互斥世界键 QuestStatus（perseat：CashedOut 同时发奖，重复领会重复发）。",
+   "serial": "不可交换：两席并发领同一预言，若各自本地置 CashedOut 并发奖会重复发奖。领奖走申请（D068-3）：权威按原版检查“未领”后置 CashedOut 并给每个在线席各发一份，后到的申请读到已领被拒——所有领奖按权威提交顺序全序，等价于串行。",
+   "segment": "Hub_Main"
+  },
+  {
+   "name": "QuestLog.view",
+   "group": "B",
+   "label": "查看挑战石条目",
+   "area": "hub",
+   "where": "BountyLogic.lua:316",
+   "desc": "在挑战石（Hub_PreRun）查看一条挑战，原版把它记为已查看（BountyLogic.lua:316）；主线门槛会读这类标记（M0 4.3）。",
+   "reads": [],
+   "writes": [
+    {
+     "table": "GameState.QuestsViewed",
+     "key": "*",
+     "note": "QuestsViewed[名]=true，世界 once"
+    }
+   ],
+   "why": "写世界键 once。",
+   "serial": "只置 true，可交换。",
+   "segment": "Hub_PreRun"
+  },
+  {
+   "name": "Shrine.adjust",
+   "group": "B",
+   "label": "誓约台调整",
+   "area": "hub",
+   "where": "ShrineLogic.lua:1 UseShrineObject（等级增减 ShrineLogic.lua:450、473）",
+   "desc": "调整本夜难度誓约（D068 细则 2：世界写入，打开誓约台的席持锁，提交后全员可见）。",
+   "reads": [
+    {
+     "table": "GameState.ShrineUpgrades",
+     "key": "*",
+     "note": "当前等级、上限判定",
+     "reach": "map:Hub_PreRun"
+    }
+   ],
+   "writes": [
+    {
+     "table": "GameState.ShrineUpgrades",
+     "key": "*",
+     "note": "等级 +1/-1 并按上限截断，世界 exclusive",
+     "reach": "map:Hub_PreRun"
+    }
+   ],
+   "why": "写 exclusive 世界键：带截断的增减结果依赖顺序。",
+   "serial": "不可交换：两席同时调同一项，截断后结果取决于先后。用租约保证冲突可串行化：打开誓约台先取 ShrineUpgrades 的租约，持锁期间别人只读，提交时版本号 +1；这样所有对该键的写按租约顺序全序排列，读到的都是前一次提交的值。",
+   "segment": "Hub_PreRun"
+  },
+  {
+   "name": "Garden.plant",
+   "group": "D",
+   "label": "花园种植",
+   "area": "hub",
+   "where": "GardenLogic.lua:74 GardenPlantSeed",
+   "desc": "在地块上种下种子（D068 细则 4：地块为世界状态）。",
+   "reads": [
+    {
+     "table": "GameState.GardenPlots",
+     "key": "*",
+     "note": "地块是否空闲",
+     "reach": "map:Hub_Main"
+    },
+    {
+     "table": "GameState.Resources",
+     "key": "*",
+     "note": "是否有种子（GardenLogic.lua:182）"
+    }
+   ],
+   "writes": [
+    {
+     "table": "GameState.GardenPlots",
+     "key": "*",
+     "note": "地块写入种子与计时，世界 exclusive",
+     "reach": "map:Hub_Main"
+    },
+    {
+     "table": "GameState.Resources",
+     "key": "*",
+     "note": "扣种子，本席钱包"
+    },
+    {
+     "table": "GameState.GardenLastSeedPlanted",
+     "key": "*",
+     "note": "本席"
+    },
+    {
+     "table": "GameState.Flags",
+     "key": "*",
+     "note": "HasMultiPlanted 等教程标记，世界 once"
+    }
+   ],
+   "why": "写 exclusive 世界键（地块）。",
+   "serial": "同一地块只能一人种：乐观执行，带读到的地块版本提交，权威校验版本未变才接受，否则拒绝并下发最新地块，原版重读到“已种”不再执行。被接受的提交按版本号全序，等价于串行。",
+   "segment": "Hub_Main"
+  },
+  {
+   "name": "Garden.harvest",
+   "group": "D",
+   "label": "花园收获",
+   "area": "hub",
+   "where": "GardenLogic.lua:15 UseGardenPlot",
+   "desc": "收获成熟地块，收获物进收获者钱包（D068 细则 4）。",
+   "reads": [
+    {
+     "table": "GameState.GardenPlots",
+     "key": "*",
+     "note": "是否成熟",
+     "reach": "map:Hub_Main"
+    },
+    {
+     "table": "GameState.WorldUpgrades",
+     "key": "*",
+     "note": "WorldUpgradeGardenHarvestAll 等（GardenLogic.lua:31）"
+    }
+   ],
+   "writes": [
+    {
+     "table": "GameState.GardenPlots",
+     "key": "*",
+     "note": "清空地块，世界 exclusive",
+     "reach": "map:Hub_Main"
+    },
+    {
+     "table": "GameState.Resources",
+     "key": "*",
+     "note": "收获物进本席钱包"
+    }
+   ],
+   "why": "写 exclusive 世界键（地块）。",
+   "serial": "同上，版本校验：两席抢收同一地块时只有一个提交被接受，另一个被拒后重读到空地块，原版什么都不做——等价于“先收的人在前”的串行序。",
+   "segment": "Hub_Main"
+  },
+  {
+   "name": "Fishing",
+   "group": "D",
+   "label": "钓鱼",
+   "area": "hub",
+   "where": "HarvestLogic.lua:976 UseFishingPoint",
+   "desc": "每席在自己的本地图里钓鱼，鱼进本席钱包。",
+   "reads": [],
+   "writes": [
+    {
+     "table": "GameState.FishCaught",
+     "key": "*",
+     "note": "HarvestLogic.lua:1191，世界计数 +1（sum）"
+    },
+    {
+     "table": "GameState.Resources",
+     "key": "*",
+     "note": "鱼进本席钱包"
+    }
+   ],
+   "why": "写世界键 FishCaught（sum）+ 本席钱包。",
+   "serial": "FishCaught 是世界计数（perseat 分区：sum），只做 +1，并发归约与顺序无关；鱼进本席钱包是个人分区。故与其他行为可交换。",
+   "segment": "Hub_Main"
+  },
+  {
+   "name": "RecordUse.once",
+   "group": "D",
+   "label": "一次性对象使用记录",
+   "area": "hub",
+   "where": "InteractLogic.lua:292 RecordUse",
+   "desc": "使用图上对象时原版记使用次数（剧情一次性项的门槛读它）。",
+   "reads": [
+    {
+     "table": "GameState.UseRecord",
+     "key": "*",
+     "note": "OnUsedGameStateRequirements"
+    }
+   ],
+   "writes": [
+    {
+     "table": "GameState.UseRecord",
+     "key": "*",
+     "note": "+1，世界 sum"
+    },
+    {
+     "table": "CurrentRun.UseRecord",
+     "key": "*",
+     "note": "+1，世界 sum"
+    }
+   ],
+   "why": "写世界键 sum。",
+   "serial": "计数只做 +1，加法可交换结合，权威按 sum 归约后的值与任意串行序相同。注意：若门槛判定“恰好一次”依赖读到的计数，则读-写不可交换，应改为 exclusive——待追踪器与用户评估。",
+   "segment": "Hub_Main"
+  },
+  {
+   "name": "WeaponKit",
+   "group": "C",
+   "label": "武器架换武器",
+   "area": "hub",
+   "where": "InteractLogic.lua:2 UseWeaponKit → CombatLogic.lua:4711 EquipPlayerWeapon",
+   "desc": "在本地图的武器架上换武器（本地模式下英雄单位就在本席自己的图里）。",
+   "reads": [
+    {
+     "table": "GameState.WeaponsUnlocked",
+     "key": "*"
+    }
+   ],
+   "writes": [
+    {
+     "table": "GameState.PrimaryWeaponName",
+     "key": "*",
+     "note": "CombatLogic.lua:4718"
+    },
+    {
+     "table": "GameState.WeaponsUnlocked",
+     "key": "*",
+     "note": "CombatLogic.lua:4720"
+    },
+    {
+     "table": "GameState.WeaponsTouched",
+     "key": "*",
+     "note": "CombatLogic.lua:4723"
+    }
+   ],
+   "why": "写集全落在本席个人分区。",
+   "serial": "只写本席个人分区，可交换。",
+   "segment": "Hub_PreRun"
+  },
+  {
+   "name": "Familiar",
+   "group": "C",
+   "label": "使魔",
+   "area": "hub",
+   "where": "FamiliarLogic.lua:104 UseFamiliar → FamiliarLogic.lua:158 EquipFamiliar",
+   "desc": "选择本夜带的使魔。",
+   "reads": [
+    {
+     "table": "GameState.EquippedFamiliar",
+     "key": "*"
+    }
+   ],
+   "writes": [
+    {
+     "table": "GameState.EquippedFamiliar",
+     "key": "*",
+     "note": "FamiliarLogic.lua:165"
+    },
+    {
+     "table": "GameState.FamiliarCostumes",
+     "key": "*",
+     "note": "FamiliarLogic.lua:44"
+    }
+   ],
+   "why": "写集全落在本席个人分区。",
+   "serial": "只写本席个人分区，可交换。",
+   "segment": "Hub_PreRun"
+  },
+  {
+   "name": "HubSwitchRoom",
+   "group": "E",
+   "label": "Hub 内换图",
+   "area": "hub",
+   "where": "DeathLoopLogic.lua:289 DeathAreaSwitchRoom",
+   "desc": "Hub_Main ↔ Hub_PreRun，本席自己换图，不投票（lead 2026-12-02）。换图本身只写本席落点；若进入的图里已有他席，则触发“跨图汇合”同步点（D072）。",
+   "reads": [],
+   "writes": [
+    {
+     "table": "CurrentRun.NextHeroStartPoint",
+     "key": "*",
+     "note": "DeathLoopLogic.lua:293，本席落点"
+    }
+   ],
+   "why": "写集全落在本席个人分区。",
+   "serial": "只影响本席在哪张图，可交换。",
+   "segment": "Hub_Main"
+  },
+  {
+   "name": "EscapeDoor",
+   "group": "E",
+   "label": "出发（开新一夜）",
+   "area": "hub",
+   "where": "DeathLoopLogic.lua:524 UseEscapeDoor → RunLogic.lua:1848 EndRun / RunLogic.lua:439 StartNewRun",
+   "desc": "出发同步点：全员到齐后权威按原版 EndRun 归档本夜、StartNewRun 开新夜；誓约以当时世界值为准（D068 细则 2）。",
+   "reads": [
+    {
+     "table": "GameState.ShrineUpgrades",
+     "key": "*",
+     "note": "本夜难度",
+     "reach": "map:Hub_PreRun"
+    },
+    {
+     "table": "GameState.PrimaryWeaponName",
+     "key": "*",
+     "note": "每席武器（在各席上下文读）"
+    }
+   ],
+   "writes": [
+    {
+     "table": "GameState.RunHistory",
+     "key": "*",
+     "note": "table.insert 追加本夜，世界 exclusive"
+    },
+    {
+     "table": "CurrentRun",
+     "key": "*",
+     "note": "整体重建，派生"
+    }
+   ],
+   "why": "写 exclusive 世界键（RunHistory 追加顺序相关）。",
+   "serial": "在“出发”屏障内执行：屏障要求全员个人增量与所有 3 类租约都已归约/释放，然后权威单线程执行，等价于把出发排在所有屏障前行为之后、所有屏障后行为之前。",
+   "segment": "Hub_PreRun"
+  },
+  {
+   "name": "Move",
+   "group": "—",
+   "label": "走动（他席看到的位置）",
+   "area": "hub",
+   "segment": "Hub_Main",
+   "where": "引擎移动；H2T 位置中转（hub-local §3）",
+   "desc": "本席在本地图里走动。位置、朝向、动画只用于他席显示（D073 可见性），可最终一致。",
+   "reads": [],
+   "writes": [
+    {
+     "table": "Display.HeroPosition",
+     "key": "*",
+     "layer": "display",
+     "note": "本席英雄位置/朝向/动画，中转给同图他席显示",
+     "part": "personal",
+     "reach": "personal"
+    }
+   ],
+   "why": "只写显示数据，不进正确性计算图。",
+   "serial": "显示数据不参与可串行化判定（D073）：别人看到的位置晚到或跳变不改变任何行为的读写结果。"
+  }
+ ],
+ "barriers": [
+  {
+   "name": "Gather.mainline",
+   "label": "主线对话集合",
+   "where": "D066",
+   "desc": "主线对白（D066）：主线 NPC 节点本身就是同步点（D072-3）。全员集合后由权威在发起者上下文按原版播放。",
+   "actions": [
+    "UseNPC.mainline"
+   ],
+   "segments": [
+    "Hub_Main"
+   ]
+  },
+  {
+   "name": "WorldPurchase",
+   "label": "世界购买",
+   "where": "D068-3",
+   "desc": "世界购买（釜的关键咒语等）：每个在线席各扣一份，权威串行执行。",
+   "actions": [
+    "GhostAdmin.world"
+   ],
+   "segments": [
+    "Hub_Main"
+   ]
+  },
+  {
+   "name": "Join.Hub",
+   "label": "跨图汇合",
+   "where": "D072-2",
+   "segments": [
+    "Hub_Main",
+    "Hub_PreRun"
+   ],
+   "desc": "一席进入另一席所在的图：双方先把未提交的个人/可交换增量归约到权威、拿到同一世界版本，再在同一张图里继续（D072-2）。原因是汇合后双方的可达集合相交（D073）。",
+   "actions": [
+    "HubSwitchRoom"
+   ]
+  },
+  {
+   "name": "Depart",
+   "label": "出发",
+   "where": "D068-3",
+   "desc": "出发：全员个人增量归约、所有租约释放后，权威按原版开新一夜。誓约台的最终值在此被读取。",
+   "actions": [
+    "EscapeDoor",
+    "Shrine.adjust"
+   ],
+   "segments": [
+    "Hub_PreRun",
+    "Run.FirstRoom"
+   ]
+  }
+ ],
+ "segments": [
+  {
+   "name": "Hub_Main",
+   "label": "十字路口主图 Hub_Main",
+   "desc": "回营后的主图：NPC、釜、花园、钓鱼、命运之书等。本地模式下每席在自己进程里载这张图（D068）。"
+  },
+  {
+   "name": "Hub_PreRun",
+   "label": "出发前图 Hub_PreRun",
+   "desc": "武器架、誓约台、塔罗、信物架、使魔、出发门。"
+  },
+  {
+   "name": "Run.FirstRoom",
+   "label": "一夜：第一间房（战斗，待 combatgraph）",
+   "desc": "出发后的第一间战斗房；战斗段的计算图由 combatgraph 任务补。"
+  }
+ ],
+ "fences": [
+  {
+   "from": "Garden.plant",
+   "to": "Garden.harvest",
+   "table": "GameState.GardenPlots",
+   "key": "*",
+   "note": "样例写后读依赖：种植写下地块（种子、计时），收获读它判定是否成熟——收获必须排在种植之后。"
+  }
+ ]
+}
