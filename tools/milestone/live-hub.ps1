@@ -659,16 +659,18 @@ Section 'night' {
     $d = ServerLine 'down'
     $until = [DateTime]::UtcNow.AddSeconds(60)
     do { $a1, $a2 = (GuestLocal 'guest1'), (GuestLocal 'guest2'); if ($a1.mode -ceq 'local' -and $a2.mode -ceq 'local') { break }; Start-Sleep -Milliseconds 300 } while ([DateTime]::UtcNow -lt $until)
-    $auth = Read-State @('CurrentRun.CauseOfDeath', 'CurrentRun.KilledByName')
-    $c1, $c2 = (Trio @('hub', 'get', '1', 'CurrentRun.CauseOfDeath')).reply, (Trio @('hub', 'get', '2', 'CurrentRun.CauseOfDeath')).reply
+    # The night the guests run on is the authority's (retail KillHero writes KilledByName,
+    # DeathLoopLogic.lua:38; trio hurt has no attacker, so the night's depth is compared).
+    $auth = Read-State @('CurrentRun.RunDepthCache', 'CurrentRun.KilledByName', 'GameState.LastKilledByName')
+    $c1, $c2 = (Trio @('hub', 'get', '1', 'CurrentRun.RunDepthCache')).reply, (Trio @('hub', 'get', '2', 'CurrentRun.RunDepthCache')).reply
     $hp1, $hp2 = (Trio @('hub', 'get', '1', 'CurrentRun.Hero.Health')).reply, (Trio @('hub', 'get', '2', 'CurrentRun.Hero.Health')).reply
     $ok = @((Check ($e1.mode -ceq 'view' -and $e2.mode -ceq 'view') "night pre: both guests follow the combat room (G1 $($e1.mode), G2 $($e2.mode))"),
         (Check ((Field $d 'ended') -ceq '2:all-down' -and (Field $d 'killHeroAs') -ceq '2') "night: the night ended because every seat is down, the last one (seat 2) is its hero ($d)"),
         (Check ($hl -cmatch 'mode=local' -and $hl -cmatch 'map=Hub_Main') "night: the authority is back in the Crossroads, local mode ($hl)"),
-        (Check ($a1.mode -ceq 'local' -and $a2.mode -ceq 'local' -and $a1.kind -ceq 'entry' -and $a2.kind -ceq 'entry') "night: both guests run their own Crossroads (G1 $(LocalText $a1); G2 $(LocalText $a2))"),
-        (Check ("$c1" -cmatch "value=$($auth['CurrentRun.CauseOfDeath'])\b" -and "$c2" -cmatch "value=$($auth['CurrentRun.CauseOfDeath'])\b") "night: both guests' night carries the last seat's death ($($auth['CurrentRun.CauseOfDeath']) by $($auth['CurrentRun.KilledByName']); $c1; $c2)"))
+        (Check ($a1.mode -ceq 'local' -and $a2.mode -ceq 'local' -and [int]$a1.installs -gt [int]$e1.installs -and [int]$a2.installs -gt [int]$e2.installs -and $a1.localHub -ceq 'Hub_Main' -and $a2.localHub -ceq 'Hub_Main') "night: both guests installed the hub state and run their own Crossroads (G1 $(LocalText $a1); G2 $(LocalText $a2))"),
+        (Check ($auth['CurrentRun.RunDepthCache'] -and "$c1" -cmatch "value=$($auth['CurrentRun.RunDepthCache'])\b" -and "$c2" -cmatch "value=$($auth['CurrentRun.RunDepthCache'])\b") "night: both guests run on the authority's night (depth $($auth['CurrentRun.RunDepthCache']); $c1; $c2; killed by $($auth['CurrentRun.KilledByName'])/$($auth['GameState.LastKilledByName']))"))
     Note "the heroes in the hub: $hp1 | $hp2"
-    Row '一夜结束 → 本地十字路口' 'F_Combat02（木偶模式），两席满血' "席1 倒地（hp 1 1；hurt 1 5），席2 受致死（hp 2 1；hurt 2 5）（$($h.result)）" ("$d；权威 $hl；G1 $(LocalText $a1)；G2 $(LocalText $a2)；死因 $($auth['CurrentRun.CauseOfDeath'])/$($auth['CurrentRun.KilledByName'])，访客 $c1 / $c2；英雄生命 $hp1 / $hp2") (@($ok) -notcontains $false)
+    Row '一夜结束 → 本地十字路口' 'F_Combat02（木偶模式），两席满血' "席1 倒地（hp 1 1；hurt 1 5），席2 受致死（hp 2 1；hurt 2 5）（$($h.result)）" ("$d；权威 $hl；G1 $(LocalText $a1)；G2 $(LocalText $a2)；本夜深度 $($auth['CurrentRun.RunDepthCache'])（访客 $c1 / $c2），凶手 $($auth['CurrentRun.KilledByName'])；英雄生命 $hp1 / $hp2") (@($ok) -notcontains $false)
 }
 
 # ---- H3: presence relay (docs/research/hub-local.md §3, §6 H3; D073 display data) ----
