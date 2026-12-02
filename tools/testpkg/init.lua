@@ -62,6 +62,7 @@ function TestPackage.install(candidate)
   Console.extend("seatfield", Authority.seatfield)
   Console.extend("seatblock", SeatBlockProbe.seatblock)
   Console.extend("fault", Fault.fault)
+  Console.extend("story", Authority.story)
   Console.extend("effect", Bossmp.effect)
   Console.extend("bossmp", Bossmp.bossmp)
   if candidate.Play then candidate.Play.scriptSample = OwnInput.playSample end

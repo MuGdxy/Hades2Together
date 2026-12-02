@@ -16,7 +16,10 @@
 --                    DisplayInfoToast) are presentation.
 --   cashout <quest>  retail CashOutQuest (QuestLogLogic.lua:211-224): the
 --                    entry is listed and its CompleteGameStateRequirements
---                    hold and it is not CashedOut; then the reward
+--                    hold (judged in the acting seat's context, else in any
+--                    online seat's: the records it reads are personal since
+--                    D068-1, and the team completes a quest, D060-2/D061-7)
+--                    and it is not CashedOut; then the reward
 --                    (RewardResourceName x RewardResourceAmount, retail
 --                    AddResource "Quest") and QuestStatus = "CashedOut" once.
 --                    D060-2: every online seat gets the reward, each in its
@@ -46,6 +49,15 @@ local function ctx(self) return self:SeatContext() end
 local function attached(self)
   local s = ctx(self)
   return s and SeatContext.active(s) and s.personal and s.personal.attached
+end
+
+-- A seat can run in its own context here: its hero is in the room, or the
+-- Crossroads is in local mode (the authority parked, a seat's data task runs
+-- on its own tables without a hero, Game:InSeatContext).
+local function seatActs(self, seat)
+  if type(self:SeatHero(seat)) == "table" then return true end
+  local P = ctx(self).personal
+  return P ~= nil and P.parked == true and P.seatId[seat] ~= nil
 end
 
 -- Retail's quest entry as the screen builds it (QuestLogLogic.lua:35-39:
@@ -105,7 +117,7 @@ function Game:QuestLog(seat, op, quest)
   if not Part.OPS[op] then return nil, "op must be view or cashout" end
   if type(quest) ~= "string" or not quest:match("^[%w_]+$") then return nil, "bad quest name" end
   if not attached(self) then return nil, "seat context is off (no per-seat wallets)" end
-  if type(self:SeatHero(seat)) ~= "table" then return nil, "seat " .. tostring(seat) .. " has no hero here" end
+  if not seatActs(self, seat) then return nil, "seat " .. tostring(seat) .. " has no hero here" end
   local rec = { op = op, seat = seat, quest = quest }
   local data = questEntry(g, quest)
   if not data then
@@ -115,6 +127,21 @@ function Game:QuestLog(seat, op, quest)
   -- The entry's standing in the acting seat's context (its requirements may
   -- read the hero; the team views of perseat apply to resource holdings).
   local where = self:InSeatContext(seat, standing, g, data)
+  -- Completion is the team's (D060-2: the team completes a quest; D061-7: a
+  -- holding condition holds when any online seat holds it). Its requirements
+  -- read records that are personal since D068-1 (the dialogue lines said,
+  -- QuestData's HasAll on TextLinesRecord): any online seat's context that
+  -- finds it complete makes it ready.
+  if where == "incomplete" then
+    for _, s in ipairs(self:OnlineSeats()) do
+      if s ~= seat and seatActs(self, s) and self:InSeatContext(s, function()
+        return g.IsGameStateEligible(data, data.CompleteGameStateRequirements)
+      end) then
+        where, rec.completeBy = "ready", s
+        break
+      end
+    end
+  end
   rec.standing = where
   if where == "hidden" then
     rec.result, rec.reason = "refused", "not listed"
@@ -144,7 +171,7 @@ function Game:QuestLog(seat, op, quest)
   if resource ~= nil and amount ~= nil then
     local online = {}
     for _, s in ipairs(self:OnlineSeats()) do
-      if type(self:SeatHero(s)) == "table" then
+      if seatActs(self, s) then
         online[s] = true
         self:InSeatContext(s, g.AddResource, resource, amount, "Quest", { SkipVoiceLines = true })
         rec.rewarded[#rec.rewarded + 1] = s
@@ -162,6 +189,23 @@ function Game:QuestLog(seat, op, quest)
   return finish(self, rec)
 end
 
+-- In the Crossroads' local mode every window runs its own copy of the world
+-- (hub, D068): a Fated List write made on the authority (the CLI, the
+-- authority's own screen) is committed to every online seat's stream, the
+-- world part for a view, everything for a cash out (each seat's reward is in
+-- its own partition). A hub claim's answer commits itself (hack/hub_claim.lua).
+function Game:QuestLogPublish(rec)
+  if type(rec) ~= "table" or rec.result == "refused" or type(self.HubMode) ~= "function" then return 0 end
+  local mode, map = self:HubMode()
+  if mode ~= "local" then return 0 end
+  local n = 0
+  for _, s in ipairs(self:OnlineSeats()) do
+    if self:MirrorCommit(s, { kind = "reinstall", part = rec.result == "cashedout" and "all" or "world", map = map }) then n = n + 1 end
+  end
+  rec.published = n
+  return n
+end
+
 -- Retail's screen buttons on the authority (a debug window, D078) go through
 -- the same function: the data part here, then retail's own presentation of
 -- the result (CashOutQuest finds the status CashedOut and only updates the
@@ -174,6 +218,7 @@ function Game:RouteCashOutQuest(nextFn, screen, button, ...)
   self.questRouted = (self.questRouted or 0) + 1
   local rec = self:QuestLog(seat, "cashout", data.Name)
   if not rec or rec.result ~= "cashedout" then return nil end
+  self:QuestLogPublish(rec)
   if type(g.QuestCashedOutPresentation) == "function" then g.QuestCashedOutPresentation(screen, button) end
   return nextFn(screen, button, ...)
 end
@@ -186,7 +231,7 @@ function Game:RouteQuestView(nextFn, button, ...)
   local results = table.pack(nextFn(button, ...))
   if seat and type(data) == "table" then
     self.questRouted = (self.questRouted or 0) + 1
-    self:QuestLog(seat, "view", data.Name)
+    self:QuestLogPublish(self:QuestLog(seat, "view", data.Name))
   end
   return table.unpack(results, 1, results.n)
 end
@@ -204,11 +249,11 @@ function Game:QuestLogLine(quest)
   local last = self.questLast
   local text = "none"
   if last then
-    text = ("%s:%s seat=%s quest=%s standing=%s reason=%s first=%s reward=%s:%s rewarded=%s absent=%s"):format(last.op,
-      last.result, tostring(last.seat), last.quest, tostring(last.standing or "-"), tostring(last.reason or "-"):gsub("%s", "_"),
+    text = ("%s:%s seat=%s quest=%s standing=%s completeBy=%s reason=%s first=%s reward=%s:%s rewarded=%s absent=%s published=%s"):format(last.op,
+      last.result, tostring(last.seat), last.quest, tostring(last.standing or "-"), tostring(last.completeBy or "-"), tostring(last.reason or "-"):gsub("%s", "_"),
       tostring(last.first == nil and "-" or last.first), tostring(last.resource or "-"), tostring(last.amount or "-"),
       last.rewarded and #last.rewarded > 0 and table.concat(last.rewarded, ",") or "-",
-      last.absent and #last.absent > 0 and table.concat(last.absent, ",") or "-")
+      last.absent and #last.absent > 0 and table.concat(last.absent, ",") or "-", tostring(last.published or "-"))
   end
   local counts = {}
   for k, v in pairs(self.questCount or {}) do counts[#counts + 1] = k .. "=" .. v end
@@ -252,6 +297,7 @@ function Game:QuestLogCommand(words)
   end
   local rec, why = self:QuestLog(seat, op, quest)
   if not rec then return "ERR questlog seat=" .. seat .. " " .. tostring(why) .. tail end
+  self:QuestLogPublish(rec)
   return ("OK questlog %s seat=%d state=%s%s\n  %s"):format(op, seat, rec.result, tail, self:QuestLogLine(quest))
 end
 

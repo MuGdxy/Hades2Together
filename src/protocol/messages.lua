@@ -655,15 +655,20 @@ end
 -- that carries the result (v), or denied with why.
 -- arg: the kind's argument (plant: the seed's resource name); multi: plant
 -- every empty plot too (retail's multi-plant button).
-Messages.HUB_CLAIM_KINDS = set("harvest", "plant")
+-- quest: the Fated List (M0 G11, hack/quest_log.lua): target the quest's
+-- name, arg view | cashout.
+Messages.HUB_CLAIM_KINDS = set("harvest", "plant", "quest")
+Messages.QUEST_OPS = set("view", "cashout")
 function Messages.hubClaim(id, kind, target, arg, multi)
   return { t = "hubClaim", id = id, kind = kind, target = target, arg = arg, multi = multi or nil }
 end
 function Messages.validHubClaim(msg)
   return type(msg) == "table" and msg.t == "hubClaim" and onlyKeys(msg, set("t", "id", "kind", "target", "arg", "multi")) and isId(msg.id)
-    and Messages.HUB_CLAIM_KINDS[msg.kind] == true and isId(msg.target)
+    and Messages.HUB_CLAIM_KINDS[msg.kind] == true
     and (msg.arg == nil or Messages.validResourceName(msg.arg)) and (msg.multi == nil or msg.multi == true)
     and (msg.kind ~= "plant" or msg.arg ~= nil)
+    and (msg.kind == "quest" and Messages.validResourceName(msg.target) and Messages.QUEST_OPS[msg.arg] == true
+      or msg.kind ~= "quest" and isId(msg.target))
 end
 function Messages.hubClaimResult(id, ok, why, v)
   return { t = "hubClaimResult", id = id, ok = ok, why = why, v = v }
