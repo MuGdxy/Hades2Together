@@ -6,7 +6,9 @@
 # follow); trio env clear (the stock kill of every wave). Recorded on this set's
 # own OBS instance; readbacks.json holds the set number and the times, so two
 # owners' runs can be shown to overlap.
-param([Parameter(Mandatory)][string]$Out, [Parameter(Mandatory)][string]$Label)
+# -Peer <other owner's -Out>: after its recording started, each run waits (polling, 300 s
+# timeout) until the other's recording started too, so both record at the same time.
+param([Parameter(Mandatory)][string]$Out, [Parameter(Mandatory)][string]$Label, [string]$Peer = '')
 $ErrorActionPreference = 'Stop'
 $h2t = "$PSScriptRoot\..\h2t.ps1"
 $null = New-Item -ItemType Directory -Path $Out -Force
@@ -29,6 +31,13 @@ $set = if ($env:H2T_TRIO_ROOT -cmatch '-(\d)\z') { [int]$Matches[1] } else { 1 }
 $rec = Trio @('record', 'start', $Label)
 Row 'record' "set $set" "trio record start $Label" "code=$($rec.code) titles=$(@($rec.json.items | ForEach-Object { $_.title }) -join ', ')" ($rec.code -eq 0)
 try {
+    if ($Peer) {
+        [IO.File]::WriteAllText("$Out\recording.txt", [DateTime]::UtcNow.ToString('o'))
+        $until = [DateTime]::UtcNow.AddSeconds(300)
+        while (!(Test-Path -LiteralPath "$Peer\recording.txt") -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 200 }
+        $peerAt = if (Test-Path -LiteralPath "$Peer\recording.txt") { [IO.File]::ReadAllText("$Peer\recording.txt") } else { $null }
+        Row 'peer recording' "own recording since $([IO.File]::ReadAllText("$Out\recording.txt"))" 'wait for the other owner''s recording' "peer recording since $peerAt" ([bool]$peerAt)
+    }
     $status = Trio @('status')
     $s = $status.json
     Row 'set' "store $env:H2T_TRIO_ROOT" 'trio status' "trio=$($s.trio) endpoint=$($s.endpoint) seats guest1=$($s.instances.guest1.guest.seat) guest2=$($s.instances.guest2.guest.seat) seatsOk=$($s.seatsOk) windows=$(@('server', 'guest1', 'guest2' | ForEach-Object { $s.instances.$_.gameWindow }) -join '|')" ($s.seatsOk -eq $true -and $s.trio -eq $set)
