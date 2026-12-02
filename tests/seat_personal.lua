@@ -99,6 +99,38 @@ check("partition: split rules and CurrentRun records", function()
   eq((SeatState.classify("GameState.TextLinesRecord", "HecateGift01")), "personal", "gift line (D064)")
 end)
 
+check("partition: the night's bookkeeping (hub-local.md §1.3, checked against retail)", function()
+  local function c(tbl, key) return table.concat({ tostring((SeatState.classify(tbl, key))), tostring(select(2, SeatState.classify(tbl, key))) }, "/") end
+  for _, key in ipairs({ "LineHistory", "ScreenViewRecord", "MapStates" }) do eq(c("CurrentRun." .. key), "personal/nil", key) end
+  for _, key in ipairs({ "StoredHeroLocation", "StoredHeroAngle", "BadgePurchased", "NextHeroEndPoint" }) do
+    eq(c("CurrentRun." .. key), "personal/nil", key)
+    eq(SeatState.RUN[key].scalar, true, key .. " is a value")
+  end
+  eq(SeatState.RUN.LineHistory.scalar, nil, "LineHistory is a record table")
+  eq(c("CurrentRun.BlockTimerFlags"), "derived/world", "BlockTimerFlags")
+  eq(c("CurrentRun.HubPortraitCount"), "world/max", "HubPortraitCount")
+  eq(c("CurrentRun.HealthRecord"), "world/sum", "the night's HealthRecord")
+  eq(c("GameState.ActualHealthRecord"), "world/sum", "ActualHealthRecord")
+  eq(c("CurrentRun.FishingSuccessesManual"), "world/sum", "fishing counts")
+  eq(c("CurrentRun.CurrentRoom", "UseRecord"), "world/sum", "the room's use record by key")
+  eq(c("CurrentRun.CurrentRoom.UseRecord"), "world/sum", "and by its dotted name")
+  eq(c("CurrentRun.CurrentRoom", "AcquiredSlot"), "derived/world", "AcquiredSlot")
+  eq(c("CurrentRun.CurrentRoom", "Encounter"), "world/exclusive", "the room's other entries")
+end)
+
+check("night bookkeeping goes with the seat: line history, map states, stored location", function()
+  as(1, function()
+    table.insert(g.CurrentRun.LineHistory, "LineA")
+    g.CurrentRun.MapStates.Hub_Main = { Destroyed = { 1 } }
+    g.CurrentRun.StoredHeroLocation = 555
+  end)
+  eq(as(2, function() return #g.CurrentRun.LineHistory end), 0, "seat 2 has said nothing")
+  eq(as(2, function() return g.CurrentRun.MapStates.Hub_Main end), nil, "seat 2 left no map state")
+  eq(as(2, function() return g.CurrentRun.StoredHeroLocation end), nil, "seat 2 stored no location")
+  eq(as(1, function() return g.CurrentRun.LineHistory[1] end), "LineA", "seat 1 keeps its line")
+  eq(as(1, function() return g.CurrentRun.StoredHeroLocation end), 555, "and its location")
+end)
+
 local function amount(seat, name) return as(seat, g.GetResourceAmount, name) end
 
 check("wallets: a new player starts from the save's wallet; the two do not share", function()

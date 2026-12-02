@@ -35,7 +35,7 @@
 
 规则由原版游戏本身执行（R6），H2T 只做席位、输入、投影与少量 D 系列规则（屏障、投票、席位上下文）。测试专用代码在测试包里，不进发行包（D029，见 [模块](modules.md)）。
 
-网络席位属于权威会话。原版脚本使用单个 `CurrentRun.Hero`，此前调查记录了本地玩家数组长度为 2。四个网络席位已映射到接受原生输入的权威角色，见 [三实例](trio.md)、`src/hack/guest_input.lua`、`src/hack/guest_transition.lua`。需要当前英雄上下文的调用由适配层处理。
+网络席位属于权威会话。原版脚本使用单个 `CurrentRun.Hero`，此前调查记录了本地玩家数组长度为 2。四个网络席位已映射到接受原生输入的权威角色，见 [三实例](trio.md)、`src/hack/guest_input.lua`。需要当前英雄上下文的调用由适配层处理。
 
 每一步发送同一个权威 tick 的完整 snap2（分片时每片重复房间、ack、hud、names），访客整体替换视图；重连收到一份即可重建。见 [view-protocol.md](view-protocol.md)。
 

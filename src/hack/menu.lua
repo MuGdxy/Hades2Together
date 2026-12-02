@@ -39,6 +39,8 @@ function Menu.publish(control, game, state)
     end
     -- Room-entry barrier (D036): authority only.
     if Session.isAuthority(game.session) then report:write(game:RoomSyncLine() .. "\n") end
+    -- Down seats and the end of a night (hack/down.lua): authority only.
+    if Session.isAuthority(game.session) then report:write(game:DownLine() .. "\n") end
     -- Player connections (authority/server.lua Server:netLines).
     for _, line in ipairs(type(game.netLines) == "table" and game.netLines or {}) do report:write(line .. "\n") end
     -- D044 control mode and aim facings (hack/aim.lua).
@@ -94,6 +96,7 @@ function Menu.pump(control, game)
       if words[1] == "wallet" then return game:WalletCommand(words) end
       if words[1] == "buy" then return game:WorldBuyCommand(words) end
       if words[1] == "gift" then return game:TeamGiftCommand(words) end
+      if words[1] == "h2tsave" then return game:H2TSaveCommand(words) end
       if words[1] == "talk" then return game:TalkCommand(words) end
       return game:RewardCommand(words)
     end,

@@ -8,10 +8,12 @@
 
 - **GameState 全部 253 个顶层键**（原版代码 `GameState.X` 与数据需求路径 `{"GameState","X"}`，Debug/Test 文件除外）恰好各属一类：**个人 69、世界 161、派生 23**。`tools/research/seat_state.lua --check`（`tests/all.py` 的 `lua/seat_state_scan`）扫描原版脚本：有未分类键或分类表里有原版不再使用的键都失败；每行的出处（where）取扫描到的首个写入点（无写入取首个使用点），不手写。
 - **个人**：钱包（`Resources`、`LifetimeResourcesGained/Spent`、`ResourcesViewed`、`UnviewedLastResourceGained`、`ResourcesInEscrow`、卡戎点、邮箱/经纪人兑换、商店钉选）；装备与解锁的“装备”部分（`PrimaryWeaponName`、`LastWeaponUpgradeName`、`WeaponsUnlocked` 的武器/形态、`LastAwardTrait`、`KeepsakeChambers`、`EquippedFamiliar`、使魔升级/服装、塔罗 `MetaUpgradeState` 与布局、`BadgeRank`）；送礼与好感（`GiftRecord`、`GiftTextLinesOrderRecord`、`GiftResourceRecord`、`GiftPresentation`，D064-1）；非主线对白记录（`TextLinesRecord`、`TextLinesChoiceRecord`、`SpeechRecord`、`NPCInteractions` 等，D068-1）；本席界面与教程状态。
-- **世界**：咒语/装饰/点唱机、`FamiliarsUnlocked`（D058-5）、誓言（D058-6）、命运之书、花园地块、剧情标记与阶段、夜的历史与统计、终身战绩。每个世界键标**合并算子**（D070）：sum 58、union 23、max 7、once 24、exclusive 49；why 列写明可交换理由或为何互斥（D071）。
+- **世界**：咒语/装饰/点唱机、`FamiliarsUnlocked`（D058-5）、誓言（D058-6）、命运之书、花园地块、剧情标记与阶段、夜的历史与统计、终身战绩。每个世界键标**合并算子**（D070）：sum 63、union 23、max 7、once 24、exclusive 44；why 列写明可交换理由或为何互斥（D071）。
 - **派生**：原版由其他键重算的缓存（夜历史缓存跟世界，塔罗花费缓存跟个人）。
 - **分拆表**（同一张表里个人与世界条目并存，按“表+键”分类）：`Resources` 里的剧情钥匙 `HadesSpearPoints`、`MixerMythic`、`MixerShadow`（D058-1、D061-6）为世界库存；`WeaponsUnlocked` 里的工具 `Tool*` 为世界（D058-5）；`TextLinesRecord`/`TextLinesChoiceRecord`/`CurrentRun.HubTextLinesRecord` 里的主线句（dialog 的 `mainline_choices.dialogues`，经 `SeatState.setMainline`）为世界。
-- **CurrentRun**：14 个随席记录（13 个随 GameState 同名记录，如 `TextLinesRecord`、`ResourcesGained/Spent`、`GiftRecord`，加 `NextHeroStartPoint`：Hub 内换图是个人行为）；15 个本夜计数记录标 sum/once（追踪器发现，`ConsumableRecord` 等原版写作 `(x or 0)+1`）；其余 CurrentRun 键默认世界 exclusive（权威运行的房间/遭遇/奖励）。英雄相关的 CurrentRun/MapState 字段是 P4 的随席字段（seat-context §11）。
+- **CurrentRun**：21 个随席键（13 个随 GameState 同名记录，如 `TextLinesRecord`、`ResourcesGained/Spent`、`GiftRecord`；8 个本席本夜簿记：`NextHeroStartPoint`/`NextHeroEndPoint`/`StoredHeroLocation`/`StoredHeroAngle`（本席位置，Hub 内换图是个人行为）、`BadgePurchased`、`LineHistory`、`ScreenViewRecord`、`MapStates`（只在回到同一张图时重放，一夜内这只发生在各席本地运行的 Hub，D068））；58 个本夜计数记录标 sum、`HubPortraitCount` 标 max、`ActivationRecord` 标 once；2 个派生（`BlockTimerFlags` 动作内加了又删、`ErisCurseDamageMultiplierDisplay`）；`CurrentRoom` 本身仍是世界 exclusive，但逐项分类（`classify("CurrentRun.CurrentRoom", "UseRecord")` 或 `classify("CurrentRun.CurrentRoom.UseRecord")`）：`UseRecord` 等 12 个房间计数 sum（`UseRecord` 与 GameState/CurrentRun 的同名记录是同一次 `RecordUse` 计数），`AcquiredSlot` 派生（只写无读）；其余 CurrentRun 键默认世界 exclusive（权威运行的房间/遭遇/奖励）。英雄相关的 CurrentRun/MapState 字段是 P4 的随席字段（seat-context §11）。
+- **可交换写扫描**（hub-local.md §1.3 “分区表造成的第 3 类”之后加）：同一扫描找原版对 `GameState.X`、`CurrentRun.X`、`CurrentRun.CurrentRoom.X` 的赋值，左右同一路径的 `(X or 0) + n`、`X - n`、`math.max(X, v)` 算可交换写（`X = X or v`、`X = {}` 算起始/重置）；一个键除起始/重置外只有可交换写，却落在 exclusive（默认或表里写 exclusive）就失败（`commutativeWrites keys= leftExclusive=`）。P4 的英雄字段与 `CurrentRun.Hero` 不在此表。hub 所列之外另查出 CurrentRun 38 个计数（驱魔/采集/采矿/挖掘的成功失败、商店购买、曲目、时间等）、`CurrentRoom` 11 个、GameState 3 个（`EasyModeLevel`、`FrogPetRunCount`、`SpellSummons`），逐个看原版写法后改为 sum；有其他写法（如 `NumRerolls = GetTotalHeroTraitValue(...)`）的键不算。
+- hub 列表逐项核对结论：`LineHistory`、`ScreenViewRecord`、`MapStates`、`StoredHeroLocation/Angle`、`BadgePurchased`、`NextHeroEndPoint` 个人；`HubPortraitCount` max；`HealthRecord`/`ActualHealthRecord`（GameState 与 CurrentRun）与 `*Successes*`/`*Fails` sum；`BlockTimerFlags` 派生；**`CurrentRoom.UseRecord` 归世界 sum 而非个人**：它在跑图时是全队共用房间的记录（音乐与对话条件读“本房间用过某物”），与 `GameState`/`CurrentRun.UseRecord` 同一次计数；Hub 本地模式下各席载的是自己的房间表，本来就不共享。`CurrentRoom.AcquiredSlot` 派生（原版只写不读）。另发现 `CurrentRun.NumRerolls`/`NumTalentPoints` 由英雄祝福值算出、按英雄花费，属 P4 英雄字段，已交 P4（不进本表：新一夜时它们要按该席英雄重算初值，P4 的字段机制有初值）。
 - **可达性**（D073）：reach 列：个人键 personal；世界键 global，花园地块 `map:Hub_Main`（DeathLoopData.lua:4083 HubGardenPlot 在 Hub_Main）。显示数据（他席位置、朝向、动作、外观、名牌）单列 `Display.Seat`，`layer=display`，不进同步判定。
 
 接口（`SeatState.*`）：`classify(tbl, key)`、`personalKeys(root)`、`extract(GameState, CurrentRun)`（个人分区深拷贝，去掉世界条目）、`worldOf`、`compose(world, personal)`（原版形状）、`encode`（键序无关规范串）、`digest`（两路 FNV-1a32，16 位十六进制）、D074 串流：`diff`/`apply`（表+键粒度增量）、`chunk`（按字节上限分片，`{v, base, i, n, ops}`）、`assemble`（缺片报缺号）、`commit`/`verify`（提交标记 = 版本 + 摘要，摘要不符不发布）。
@@ -120,14 +122,38 @@ drop（boss kill → 两席各 +1）等 p5use 合入后跑（lead 决定 (a)）�
 
 `Personal.saveWith`，由 P3 的存档守卫 `Game:GuardSave` 调用（`config.saveWithSeats = true` 时）：在原版玩家单位那一席的上下文里（`CurrentRun.Hero` = 原版自己的英雄、P4 字段是它的），把每位玩家的个人分区按身份写进 `GameState.H2TPersonal`（H2T 命名空间，原版不读；世界条目不在其中），GameState 的原版个人字段放回存档本人的值（模板，世界条目移入），然后让引擎存盘，之后恢复在线状态。读档（新的 GameState）在接入时取回各玩家（`importSave`，本夜记录在 `CurrentRun.H2TRunId` 一致时一并取回）并删掉命名空间。离线：存 → 读后每席摘要与存前相同。
 
-**结论**：机制已就绪、离线往返摘要一致；“有人在线拒绝存档”可以解除，但默认仍关（`saveWithSeats=false`），需要先做一次实机“存 → 退出 → 读档 → 两席摘要比对”（引擎是否完整序列化 `GameState.H2TPersonal` 嵌套表、`StripRunForSave` 是否动 CurrentRun 的 H2T 键，只能实机确认）。通过后把默认改为开，并删掉 README 的“只支持关存档联机”。
+**结论（第三段，lead 选 (c)）**：机制已就绪、离线往返摘要一致，但 `saveWithSeats` 默认仍关。实机第 1 轮（`perseat-20261202-103006`）存盘经守卫放行却没有文件写出、读档 `imported=0`。查明的根源：trio 实例以 `/AllowSaveLoad=false` 启动，引擎记 `ProfileManager.cpp:191 Can't save load`，整体不存不读；同时 `ProfileManager.cpp:46 Loading default profile C:\Users\<用户>\Saved Games\Hades II Profile1`——默认存档档案按 Windows 已知文件夹 Saved Games 解析（注册表，不受实例的 `USERPROFILE` 影响），指向用户真实存档目录，没有证据表明 `/DevSavePathStr` 能把存档文件重定向到包内；旁证是用户真实 `Saved Games\Hades II\Screenshots` 里有 trio 实例写入的截图。所以在 trio 上打开 `/AllowSaveLoad` 会读写真实存档，不能安全重定向（硬性要求第 ④ 条：停下）。发行前需在单独的机器或账户上做一次“存 → 读档 → 各席摘要比对”再打开。测试包 `perseat save|load` 只在 `config.testAllowEngineSave`（有隔离存档目录）时执行，否则拒绝。
 
 ### 8.7 trio state 分区感知（测试工具，第 7 项）
 
 `trio state set|get|apply|dump --seat <n>`：服务器按分区表分类每条路径；个人路径不带 `--seat` 拒绝（否则写的是此刻持有世界的那一席），带了则经 `Game:SeatPersonalApply` 写该席分区（深路径按“表+键”整条改写）；世界路径照旧走 mprim 的事务与不变量；`get --seat` 读该席值，`dump --seat` 导出该席视图（含全部个人键）。根源：第 3 类（工具不知分区，各功能各写一套，如 dialog 的 `npc record`）。测试 `tests/state_partition.lua`。
 
+## 8b. 第三段
+
+- **回赠信物**（D064 补充 2）：主线档送礼里每个付了礼物的在线席各得一份信物：`Game:GiftKeepsake` 在该席上下文里跑原版 `GiveGift` 末尾的那段判定（`GiftLogic.lua:249-260`：此 NPC 的 `GiftData` 里第一档要求成立、该席还没拿过的信物，写 `GiftPresentation`/`NewKeepsakeItem`），不播演出；发起者由原版自己给。离线席没付礼物，不给（上线补写只写送礼记录）。读回 `teamGift ... keepsakes=<席>:<信物>`。
+- **原版送礼界面路由**（D037/D078）：权威上原版 `GiveGift`（送礼菜单 `SelectGift` → 背包界面 → `GiveGift`）经钩子进 `Game:TeamGift`（同一函数，带界面选好的对白档），TeamGift 自己发出的那次原版调用凭一次性令牌直通（原版 `thread()` 立即运行任务，`Main.lua:413-418`，令牌不会遗留）。
+- **剧情重置托管逐钱包**：根源属**原版机制不支持**——原版 `DoStoryReset`（`StoryResetLogic.lua:179-187`）只把“那个钱包”的两种守卫材料放进托管，片尾 `HubPostCreditsStartPresentation`（`HubPresentation.lua:5666-5673`）只还给它。剧情重置是世界事件，每位玩家的钱包都应同样处理：原版照常为运行它的那一席做，其他每位玩家（在线、离线、本次未入座的存档玩家）做同样的数据步骤；归还时在线席在自己上下文用原版 `AddResource`（来源 Escrow），离线写入其分区并记终身获得。测试 `tests/seat_world_buy.lua`。
+- **团队视图对 `LifetimeResources*` 用各席最大值**（保留）：与 D061-7“持有类条件任一席满足”同一语义——`LifetimeResourcesGained.X >= n` 读作“有一位玩家累计获得过 n”，团队里任一位满足即可；用合计会让几位各得一点的玩家合起来解锁需要单人累计的内容（例如花园要求单人累计摩利 6），与“每人收入与原版单人一致”（D058-3）的设计不符。
+
+## 8c. 第四段：权威自有存档（D083）
+
+`src/hack/h2t_save.lua`。保存不走引擎存档路径（§8.6：trio 实例 `/AllowSaveLoad=false`，引擎的存档档案按已知文件夹指向用户真实 Saved Games）。
+
+- **时机**：原版每个自动存档点都调 `RequestSave`（换房 `LeaveRoom`、一夜结束 `KillHero`、营地门、出发）；权威在它上面挂钩（hooks 主人 perseat），先写 H2T 自有存档，再让原版照常（其引擎存档仍由 P3 守卫处理）。
+- **内容**：在原版玩家单位那一席上下文里，`Personal.saveWith` 把 GameState 的原版个人字段放回存档本人的值（世界条目在内）并把每位玩家的个人分区按身份放进 `GameState.H2TPersonal`；文档 = `{version, kind=h2tsave, seq, savedAt, map=StartNextMap, gameState, run=CurrentRun, digests={world, players}}`，用 H2T 值图格式（`src/gameplay/value_graph.lua`；原来测试检查点的 `tools/milestone/persist.lua` 改为复用它，一种格式）。
+- **原子写**：`<dir>\h2tsave.tmp` 写完后 `.cur → .prev`、`.tmp → .cur`；读取先 `.cur`，校验失败（头、版本、摘要）退到 `.prev`。目录 `config.h2tSaveDir`，默认 `<USERPROFILE>\Hades2Together`（trio 下是包内实例的 profile）。
+- **路径守卫**：写入路径含 `Saved Games` 一律拒绝（`Part.pathAllowed`，也比对 `HOMEDRIVE+HOMEPATH\Saved Games`）。
+- **恢复**：每个权威进程一次，在第一次席位上下文刷新时读最新的已校验存档，世界与各玩家个人分区摘要逐项校验，`g.GameState` 换为存档的 GameState，接入时取回玩家（`importSave`）。本夜（`run`、`map`）已写进文件但尚未恢复：需要按存档的房间载图（检查点恢复 `tools/dual/reset.lua` 的做法），是下一步，届时把检查点恢复提升进 src 统一用这一份。
+- **读回**：`h2tsave status`（`h2tSave saves= seq= bytes= map= world= players=<身份>:<摘要> error= restore= restoreFrom= restoreSeq= dir=`，也在 `status.txt`）、`h2tsave digests`（此刻存的话世界与各玩家的摘要）、`h2tsave now [map]`。
+- 根源：引擎存档在测试环境不可用、在发行版会写房主真实存档且只认单玩家——**原版机制不支持**多人个人状态；由权威自己在同一时机写自有存储，不依赖引擎路径。
+- **默认关闭**：代码里 `h2tSaveEnabled`/`h2tSaveRestore` 缺省为关，只有产品配置 `src/config.lua` 打开。离线测试用自己的 config 表建权威，原来会在原版 `RequestSave` 处把存档写进用户 profile 的 `Hades2Together`，后面的测试再从中恢复出陈旧的 GameState（合入 p5use 后的全套测试里 seat_context/seat_hero/seat_fields/dialogue_stock 因此失败）。
+- **占位玩家不存档**：还没人报出名字的席位（权威启动时的原版单位席、hello 之前）以占位身份 `seat<n>` 运行，原版照常读写它的值，但它不属于任何人：不存档、不算摘要、也不作为新玩家的拷贝来源（`Personal.isPlaceholder`）。第 3 次实机读回里重启后多出 `seat1`/`seat2` 两个玩家，由此发现。
+- 测试 `tests/h2t_save.lua`（7 项）：原版 `RequestSave` 触发写入且原版请求照常；保存的摘要 = 当时；不留临时文件、保留上一份；配置没打开时不写也不读；占位玩家不存档；`Saved Games` 路径拒绝；“重启”（新世界）后恢复，世界与两位玩家摘要相等、世界升级与装备回来、只恢复一次；最新文件损坏时用上一份。
+- **实机**（`live-perseat.ps1 -Only h2tsave`，视频 key `perseat/h2tsave`）：第 1 次 `perseat-20261202-104748` 世界摘要不符（拿存档后换房、重启后的“此刻”比，改为比存档时刻与恢复时刻）；第 2 次被第 2 套残留录像挡住，未执行；第 3 次 `perseat-h2tsave3`（第 1 套，9cd0091）9 项读回全部通过：换房存档 seq=1、map=F_Combat01，文件的世界摘要 `7ff87a953fd43b17` 与两位玩家摘要等于存档时刻权威的值，目录在包内；`trio stop` + `trio recover` 后从 `.cur` 恢复 seq=1，恢复时世界摘要 = 存档的，各玩家摘要 = 存档的，钱包 11/22，isolation compare 退出码 0。该次录像整段黑屏（录像工具 `notBlack=false`），已报告。
+
 ## 9. 根源判断与待办
 
 - **需求矛盾**：无。D063-3（对白记录世界一份）已被 D068-1 修订为非主线按席，本分区按 D068-1。
 - **实现**：个人字段按玩家身份存、与 P4 同一切换点；世界条目随持有者移动（第二段第 5 项，取代转发元表）；没有补丁式特例。
-- 待办：StoryReset 托管逐钱包（原版 `StoryResetLogic.lua:182` 只托管当前钱包）；主线送礼的信物（`GiveGiftDirectly`）对其他席；原版界面送礼在权威上的路由；存盘实机往返后打开 `saveWithSeats`；boss 掉落两席各 +1 的实机（等 p5use）。
+- boss 掉落两席各 +1：p5use run22 实测通过（lead 定为完成）。
+- 待办：H2T 存档恢复本夜（按存档房间载图，与检查点恢复统一）。
