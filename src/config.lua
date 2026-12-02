@@ -19,9 +19,13 @@ return {
   -- Guest view: seconds a map follow may load before it fails and is retried
   -- (below roomSyncTimeout, so the retry can still make the same room).
   followTimeout = 20,
-  -- Authority: seconds a player connection may stay silent both ways (nothing
-  -- read, nothing owed written) before it is closed as lost.
-  peerSilentSeconds = 15,
+  -- Authority seat presence (D080, protocol/presence.lua): seconds since the
+  -- last frame of a seat's upstream stream (a play client sends one per
+  -- network step) before the seat is suspect (still online, readback only)
+  -- and offline (it leaves votes, gatherings and barriers; its connection is
+  -- closed). Timeout protection only (D079); a closed connection is offline at once.
+  presenceSuspectSeconds = 3,
+  presenceOfflineSeconds = 10,
   devPort = 27779,
   -- Guest diagnostics (view-status.txt: view, own seat, puppet and gate
   -- readbacks, every 0.25 s). Off in the release; the test package plugins

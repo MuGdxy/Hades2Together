@@ -163,7 +163,7 @@ end)
 
 -- The checked host owner (hack/host_input.lua) with a recording native.
 local function hostGame(g)
-  local slot = { connected = true, connectionGeneration = 1 }
+  local slot = env.import("protocol/session.lua").newSlot("Guest")
   local room, hero = {}, { ObjectId = 40 }
   local submitted = {}
   local native = { h2t_active_submit = function(...) submitted[#submitted + 1] = { ... }; return true end }
@@ -200,7 +200,7 @@ end)
 
 test("guest sampler: the seat's unit turns to the aim before the press", function()
   local g = stock()
-  local slot = { connected = true, connectionGeneration = 1 }
+  local slot = env.import("protocol/session.lua").newSlot("Guest")
   local room, hero = {}, { ObjectId = 40 }
   local submitted = {}
   local native = { h2t_guest_capacity = 4,

@@ -238,7 +238,7 @@ local function authority(timeout)
   function game:ReadActors()
     local heroes = {}
     for slotSeat, slot in pairs(self.session.slots) do
-      if slot.connected then heroes[#heroes + 1] = { id = 40000 + slotSeat, kind = "_PlayerUnit", x = 1, y = 2,
+      if Session.slotOnline(slot) then heroes[#heroes + 1] = { id = 40000 + slotSeat, kind = "_PlayerUnit", x = 1, y = 2,
         hp = 30, maxHp = 30, alive = true, playerId = slotSeat, facing = 0 } end
     end
     local enemies = {}
@@ -376,7 +376,7 @@ test("a guest that goes offline while held stops blocking", function()
   frames60(server, api, co, 9)
   eq(coroutine.status(co), "dead", "released without the offline seat")
   eq(game.roomSync.reason, "ready"); eq(game.roomSync.timedOut, false)
-  eq(game.session.slots[3].connected, false, "seat 3 kept offline (D022)")
+  eq(Session.online(game.session, 3), false, "seat 3 kept offline (D022)")
 end)
 
 test("no connected guest: the room starts at once", function()

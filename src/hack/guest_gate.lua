@@ -31,6 +31,7 @@ local SeatContext = import("hack/seat_context.lua")
 local Migrate = import("migrate.lua")
 
 local Gate = {}
+Gate.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the guest gate state and the stock originals it holds
 
 -- Gameplay entry points (refused and counted; a normal guest session keeps
 -- all of them at 0).
