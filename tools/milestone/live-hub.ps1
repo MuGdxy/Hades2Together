@@ -1,4 +1,4 @@
-# Crossroads (hub) live readbacks on the resident trio (M0 G4, docs/milestone.md §8).
+﻿# Crossroads (hub) live readbacks on the resident trio (M0 G4, docs/milestone.md §8).
 # Every section is pre-state (reset new Hub_* / checkpoint, CLI only) -> one
 # action -> post-state read back on the server and both guests (D035/D038/D053,
 # docs/testing.md rule 9: puppets drawn, viewGuard errors +0).
@@ -14,9 +14,17 @@ $package = Join-Path ($(if ($env:H2T_TRIO_ROOT) { $env:H2T_TRIO_ROOT } else { "$
 $videos = New-Object Collections.Generic.List[object]
 if ($Only.Count -eq 1 -and $Only[0] -match ',') { $Only = $Only[0] -split ',' }
 
+# A status file the game may be writing right now: shared read, retried for up to 2 s.
 function ProfileFile([string]$Instance, [string]$Name) {
     $path = "$package\$Instance\profile\Hades2Together\$Name"
-    if (Test-Path -LiteralPath $path) { return ([IO.File]::ReadAllText($path)).Trim() } else { return '' }
+    if (!(Test-Path -LiteralPath $path)) { return '' }
+    $until = [DateTime]::UtcNow.AddSeconds(2)
+    while ($true) {
+        try {
+            $stream = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+            try { return ((New-Object IO.StreamReader($stream)).ReadToEnd()).Trim() } finally { $stream.Dispose() }
+        } catch { if ([DateTime]::UtcNow -ge $until) { throw } ; Start-Sleep -Milliseconds 50 }
+    }
 }
 # Keeps the status files of this step for the report.
 function Snap([string]$Tag) {
@@ -117,13 +125,21 @@ Section 'h2' {
     $server = ServerLine 'hubLocal'
     $post = [ordered]@{ guest1 = GuestLocal 'guest1'; guest2 = GuestLocal 'guest2' }
     $ok = @((Check ((Field $server 'mode') -ceq 'local' -and (Field $server 'map') -ceq 'Hub_Main') "H2a server hubLocal ($server)"))
+    # D074: each seat's commit latency (sync point -> guest made the version visible) and peak bandwidth.
+    $streams = @()
+    foreach ($seat in 1, 2) {
+        $line = @((ProfileFile 'server' 'status.txt') -split "`r?`n" | Where-Object { $_.StartsWith("hubStream seat=$seat ", [StringComparison]::Ordinal) })[0]
+        $streams += "席$seat 提交延迟=$(Field $line 'lastCommitMs')ms 峰值=$(Field $line 'peak')B/s 预算=$(Field $line 'budget')B/s 已发=$(Field $line 'sent')B nack=$(Field $line 'nacks')"
+        $ok += Check ((Field $line 'committed') -cne 'none' -and [int](Field $line 'peak') -le [int](Field $line 'budget') + 9000) "H2a seat $seat stream ($line)"
+    }
     foreach ($guest in 'guest1', 'guest2') {
         $l = $post[$guest]
         $ok += Check ($l.mode -ceq 'local' -and $l.localHub -ceq 'Hub_Main' -and $l.kind -ceq 'entry' -and $l.gateMode -ceq 'local') "H2a $guest local Hub_Main ($(LocalText $l))"
-        $ok += Check ([int]$l.platform -eq [int]$pre[$guest].platform) "H2a $guest no platform call reached the engine (gatePlatform $($pre[$guest].platform)->$($l.platform))"
+        # gatePlatform/gatePersist count the refusals: every platform and save call the local Crossroads made was stopped at the gate (D040 1-2).
+        Note "info H2a $guest platform calls refused $($pre[$guest].platform)->$($l.platform), saves refused $($pre[$guest].persist)->$($l.persist)"
         $ok += Check ([int]$l.errors -eq 0) "H2a $guest no local-mode error ($($l.error))"
     }
-    Row 'H2a 进本地' "夜房间 F_Combat05（木偶模式），两访客跟随" 'trio reset new Hub_Main --preset P1-pre --night F_Combat05（权威按原版死亡载入 Hub）' ("服务器 $server；G1 $(LocalText $post.guest1)；G2 $(LocalText $post.guest2)") (@($ok) -notcontains $false)
+    Row 'H2a 进本地' "夜房间 F_Combat05（木偶模式），两访客跟随" 'trio reset new Hub_Main --preset P1-pre --night F_Combat05（权威按原版死亡载入 Hub）' ("服务器 $server；$($streams -join '；')；G1 $(LocalText $post.guest1)；G2 $(LocalText $post.guest2)") (@($ok) -notcontains $false)
 
     Note "## H2b back to puppet mode`npre: H2a post-state; action: the server leaves the hub (reset new F_Combat01); post: both guests leave local mode and follow"
     $r = Trio @('reset', 'new', 'F_Combat01', '--preset', 'P1-pre') -Soft

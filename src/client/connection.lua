@@ -12,7 +12,9 @@ Client.__index = Client
 -- D040: the only message types a play client sends to the authority, by
 -- purpose. Any other type is refused before it reaches the socket and
 -- counted (view status line viewSend).
-Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote = "choice" }
+Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote = "choice",
+  -- The Crossroads state stream receipts (D074, client/hub_local.lua).
+  hubAck = "ready", hubNack = "ready" }
 
 -- Wraps stream:send with the whitelist and the per-type counts. The wrapper
 -- calls the send of the stream's current class (net/tcp.lua after a reload).
@@ -63,6 +65,8 @@ function Client.connect(socket, port, name, address, background, view)
     return nil, stream.closed
   end
   View.reset(view); view.sent = sent
+  -- A new connection's Crossroads stream starts from nothing (D074).
+  if view.hub then HubLocal.resetStream(view.hub) end
   local client = setmetatable({ transport = stream, socket = socket, seq = 0, tick = 0, view = view, sent = sent }, Client)
   -- Room-entry barrier (D036): view.lua reports each frame in which the local
   -- map matches the newest authority room; poll sends roomReady once the local
@@ -73,6 +77,13 @@ function Client.connect(socket, port, name, address, background, view)
   -- D039/D037: the prompt buttons, the local door use (Gate) and the CLI all call this.
   view.exitVote = function(op, door) return client:exitVote(op, door) end
   return client
+end
+
+-- A Crossroads stream receipt (hubAck/hubNack, D074).
+function Client:hubReceipt(msg)
+  local ok, reason = self.transport:send(msg.t, msg)
+  if ok then self.transport:flush() end
+  return ok, reason
 end
 
 function Client:accept(msg)
@@ -102,10 +113,12 @@ function Client:accept(msg)
     if not View.validEv2(msg, self.maxPlayers) then return false end
     return View.events(self.view, msg)
   end
-  if msg.t == "hubState" then
-    -- The Crossroads local mode (D068, client/hub_local.lua).
-    self.view.hub = self.view.hub or HubLocal.new()
-    return HubLocal.part(self.view.hub, msg)
+  if msg.t == "hubVersion" or msg.t == "hubChunk" or msg.t == "hubCommit" then
+    -- The Crossroads state stream (D068/D074, client/hub_local.lua).
+    local hub = self.view.hub or HubLocal.new()
+    self.view.hub = hub
+    hub.send = function(receipt) return self:hubReceipt(receipt) end
+    return HubLocal.receive(hub, msg, self.socket.gettime())
   end
   return false
 end

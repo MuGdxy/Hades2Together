@@ -1,5 +1,5 @@
--- The Crossroads local mode, H2 (D068, docs/research/hub-local.md §2, §6):
--- hubState transfer (authority hack/hub_mode.lua -> guest client/hub_local.lua),
+-- The Crossroads local mode, H2 (D068/D074, docs/research/hub-local.md §2, §3.2, §6):
+-- the state stream (authority/hub_stream.lua, hack/hub_mode.lua -> client/hub_local.lua),
 -- snap2 room.mode, the gate's local policy and the mode switch. One test per
 -- transition; the stock hub load itself is in tests/hub_stock.lua.
 --   texlua tests/hub_local.lua
@@ -20,6 +20,7 @@ local GraphCodec = env.import("protocol/graph_codec.lua")
 local HubLocal = env.import("client/hub_local.lua")
 local Gate = env.import("hack/guest_gate.lua")
 local HubMode = env.import("hack/hub_mode.lua").methods
+local Stream = env.import("authority/hub_stream.lua")
 
 local failures, passed = 0, 0
 local function test(name, fn)
@@ -32,15 +33,21 @@ local function eq(actual, expected, label)
 end
 
 -- ---- protocol ---------------------------------------------------------------------
-test("hubState message: valid parts, bad ids, sizes and extra fields refused", function()
-  assert(Messages.validHubState(Messages.hubState(3, 1, 2, "abc")))
-  assert(not Messages.validHubState(Messages.hubState(0, 1, 1, "")), "id 0")
-  assert(not Messages.validHubState(Messages.hubState(3, 3, 2, "")), "i > n")
-  assert(not Messages.validHubState(Messages.hubState(3, 1, Messages.HUB_STATE_PARTS + 1, "")), "too many parts")
-  assert(not Messages.validHubState(Messages.hubState(3, 1, 1, string.rep("x", Messages.HUB_STATE_PART + 1))), "part too large")
-  local m = Messages.hubState(3, 1, 1, "")
+test("stream messages: valid versions, chunks, commits and receipts; malformed ones refused", function()
+  assert(Messages.validHubVersion(Messages.hubVersion(2, 1, { ["G.Resources"] = 2, R = 1 }, "ab12", { "G.Old" })))
+  assert(Messages.validHubVersion(Messages.hubVersion(1, 0, {}, "ab12")), "a version that only removes")
+  assert(not Messages.validHubVersion(Messages.hubVersion(2, 2, {}, "ab12")), "base must be older")
+  assert(not Messages.validHubVersion(Messages.hubVersion(2, 1, { R = 0 }, "ab12")), "a unit needs a chunk")
+  assert(not Messages.validHubVersion(Messages.hubVersion(2, 1, {}, "not hex")), "digest")
+  assert(Messages.validHubChunk(Messages.hubChunk(2, "R", 1, 2, "x")))
+  assert(not Messages.validHubChunk(Messages.hubChunk(2, "R", 3, 2, "x")), "i > n")
+  assert(not Messages.validHubChunk(Messages.hubChunk(2, "R", 1, 1, string.rep("x", Messages.HUB_CHUNK + 1))), "chunk too large")
+  assert(Messages.validHubCommit(Messages.hubCommit(2, "ab12", "entry", "Hub_Main")))
+  assert(not Messages.validHubCommit(Messages.hubCommit(2, "ab12", "other", "Hub_Main")), "kind")
+  assert(Messages.validHubReceipt(Messages.hubAck(2)) and Messages.validHubReceipt(Messages.hubNack(2)))
+  local m = Messages.hubAck(2)
   m.extra = 1
-  assert(not Messages.validHubState(m), "extra field")
+  assert(not Messages.validHubReceipt(m), "extra field")
 end)
 
 local function snap2(mode)
@@ -53,7 +60,114 @@ test("snap2 room.mode: local accepted, other values refused", function()
   assert(not Messages.validSnap2(snap2("view")), "view is not a wire value")
 end)
 
--- ---- authority: the state a seat installs -----------------------------------------
+-- ---- the stream (authority/hub_stream.lua) --------------------------------------------
+local function unitsFrom(state)
+  local function names()
+    local list = {}
+    for k in pairs(state) do list[#list + 1] = k end
+    table.sort(list)
+    return list
+  end
+  return names, function(name) return state[name] end
+end
+
+test("stream: round robin under a CPU budget, versions carry only changed units, network budget per step", function()
+  local st = Stream.new()
+  local state = { a = string.rep("a", 9000), b = "bbb", c = "ccc" }
+  local names, encode = unitsFrom(state)
+  -- 9000 encoded bytes per step: unit a fills a step, b and c the next.
+  eq(Stream.scan(st, names, encode, 9000, 0, 1), nil, "cycle not done after one step")
+  eq(Stream.scan(st, names, encode, 9000, 0.05, 1), 1, "version 1 after the cycle")
+  local out = Stream.take(st, 4096, 0.05)
+  eq(out[1].t, "hubVersion", "manifest first")
+  eq(out[1].units.a, 2, "unit a in two chunks")
+  local sent = #out
+  while st.queue[1] do
+    local more = Stream.take(st, 4096, 0.1)
+    sent = sent + #more
+    for _, msg in ipairs(more) do assert(msg.t ~= "hubChunk" or #msg.part <= Stream.CHUNK) end
+  end
+  eq(sent, 1 + 2 + 1 + 1, "manifest and four chunks")
+  -- Nothing changed: no version; one unit changed: a version of only that unit.
+  eq(Stream.scan(st, names, encode, 1e9, 2, 1), nil, "unchanged")
+  state.b = "BBB"
+  eq(Stream.scan(st, names, encode, 1e9, 3, 1), 2, "changed")
+  out = Stream.take(st, 1e9, 3)
+  local units = 0
+  for _ in pairs(out[1].units) do units = units + 1 end
+  eq(units, 1, "only b")
+  eq(out[1].base, 1, "base")
+  assert(st.peak > 0)
+end)
+
+test("stream: a commit goes out only after every chunk of its version, acks measure the latency", function()
+  local st = Stream.new()
+  local state = { a = string.rep("a", 20000) }
+  local names, encode = unitsFrom(state)
+  Stream.commitNow(st, names(), encode, { kind = "entry", map = "Hub_Main" }, 10)
+  local seen = {}
+  for step = 1, 20 do
+    for _, msg in ipairs(Stream.take(st, 8 * 1024 + 200, 10 + step * 0.05)) do seen[#seen + 1] = msg.t end
+  end
+  eq(seen[#seen], "hubCommit", "the commit is last")
+  for k = 1, #seen - 1 do assert(seen[k] ~= "hubCommit") end
+  Stream.ack(st, 1, 10.5)
+  eq(st.lastCommitMs, 500, "latency")
+  eq(st.committed, 1, "committed")
+end)
+
+-- ---- guest receive ---------------------------------------------------------------------
+local function pipe(st, guest, budget, now)
+  for _ = 1, 200 do
+    local out = Stream.take(st, budget or 1e9, now or 0)
+    if #out == 0 then return end
+    for _, msg in ipairs(out) do
+      if HubLocal.receive(guest, msg, now or 0) == false then error("refused " .. msg.t) end
+    end
+  end
+end
+
+test("guest: versions are staged, invisible until the commit; a corrupt chunk is answered with hubNack", function()
+  local st, guest = Stream.new(), HubLocal.new()
+  local receipts = {}
+  guest.send = function(msg) receipts[#receipts + 1] = msg end
+  local view = { GameState = { Resources = { MetaCurrency = 3 } }, CurrentRun = { Hero = { IsDead = true } } }
+  local names = function() return { "G.Resources", "R" } end
+  local encode = function(name)
+    if name == "R" then return GraphCodec.encode({ value = view.CurrentRun }) end
+    return GraphCodec.encode({ value = view.GameState[name:sub(3)] })
+  end
+  Stream.scan(st, names, encode, 1e9, 0, 1)
+  pipe(st, guest)
+  eq(guest.stagedV, 1, "staged")
+  eq(guest.ready, nil, "not visible before a commit")
+  view.GameState.Resources.MetaCurrency = 5
+  Stream.commitNow(st, names(), encode, { kind = "resume", map = "Hub_Main", current = "Hub_Main" }, 1)
+  pipe(st, guest)
+  eq(guest.ready.id, 2, "committed version 2")
+  eq(guest.ready.value.GameState.Resources.MetaCurrency, 5, "the committed value")
+  eq(guest.ready.head.kind, "resume", "kind")
+  -- Corruption in transit: the version's digest fails, hubNack, the staged copy is dropped.
+  view.GameState.Resources.MetaCurrency = 6
+  Stream.scan(st, names, encode, 1e9, 5, 1)
+  local out = Stream.take(st, 1e9, 5)
+  for _, msg in ipairs(out) do
+    if msg.t == "hubChunk" then msg.part = msg.part:gsub("6", "7") end
+    HubLocal.receive(guest, msg, 5)
+  end
+  eq(receipts[#receipts].t, "hubNack", "nack")
+  eq(guest.stagedV, 0, "staged copy dropped")
+  -- The authority streams everything again; the next commit is good.
+  Stream.nack(st)
+  Stream.commitNow(st, names(), encode, { kind = "resume", map = "Hub_Main" }, 6)
+  pipe(st, guest)
+  eq(guest.ready.value.GameState.Resources.MetaCurrency, 6, "recovered")
+  local lines = {}
+  HubLocal.lines(guest, {}, lines)
+  assert(lines[2]:match("^hubStream v=%d+ committed=%d+ .* nacks=1$"), lines[2])
+end)
+
+-- ---- authority: the state a seat installs (hack/hub_mode.lua) ---------------------------
 local function authority()
   local g = { HubRoomData = { Hub_Main = { Name = "Hub_Main" }, Hub_PreRun = { Name = "Hub_PreRun" } },
     SessionState = { MapLoads = 5 } }
@@ -66,60 +180,55 @@ local function authority()
   return g, game
 end
 
-test("authority: no state outside the hub, entry state before StartDeathLoop, resume after", function()
+test("authority: streams while not in the hub, commits the entry state before StartDeathLoop, resumes later loads", function()
   local g, game = authority()
   env.rom.game = g
-  local parts, why = game:HubStateParts(1)
-  assert(parts == nil and why == "not in local mode", tostring(why))
-  -- The hub load: the retail StartDeathLoop runs after the entry is captured.
+  env.config.hubStreamPeriod = 0
+  local guests = { HubLocal.new(), HubLocal.new() }
+  local function step(now)
+    for seat = 1, 2 do
+      for _, msg in ipairs(game:HubStreamStep(seat, seat, now, 1)) do assert(HubLocal.receive(guests[seat], msg, now) ~= false) end
+    end
+  end
+  -- A night: the state streams, nothing is committed.
+  for k = 1, 5 do step(k * 0.05) end
+  assert(guests[1].stagedV >= 1 and guests[2].stagedV >= 1, "streamed during the night")
+  eq(guests[1].ready, nil, "no commit outside the hub")
+  -- The hub load: the entry is committed before the retail StartDeathLoop runs.
   g.hubRoom = g.HubRoomData.Hub_Main
-  g.CurrentHubRoom = nil
   local ran = false
   game:ObserveDeathLoop(function()
     ran = true
-    g.GameState.BiomeVisits = { Hub = 1 } -- the retail StartDeathLoop's record
+    g.GameState.BiomeVisits = { Hub = 1 }
     g.CurrentHubRoom = g.HubRoomData.Hub_Main
   end, g.HubRoomData.Hub_Main, {})
   assert(ran, "retail StartDeathLoop ran")
   eq(game:HubMode(), "local", "mode")
-  assert(game:HubStateDue(1, 1), "due for seat 1")
-  parts = assert(game:HubStateParts(1))
-  game:HubStateSent(1, 1)
-  assert(not game:HubStateDue(1, 1), "sent once per load and connection")
-  assert(game:HubStateDue(1, 2), "due again on a new connection")
-  assert(game:HubStateDue(2, 1), "seat 2 not yet sent")
-  local st = HubLocal.new()
-  for i = #parts, 1, -1 do assert(HubLocal.part(st, parts[i]), "part " .. i) end
-  local ready = assert(st.ready, "assembled")
-  eq(ready.head.kind, "entry", "kind")
-  eq(ready.head.map, "Hub_Main", "map")
-  eq(ready.head.current, nil, "no hub room before StartDeathLoop: the guest runs it too")
-  eq(ready.value.GameState.BiomeVisits, nil, "entry state has no StartDeathLoop record yet")
-  eq(ready.value.GameState.a, ready.value.GameState.b, "shared tables stay shared")
-  eq(ready.value.CurrentRun.RoomHistory[1], ready.value.CurrentRun.CurrentRoom, "references kept")
-  -- A later load of the same hub (after a sync point, a reconnect): the current state, as after a hub door.
+  for k = 6, 30 do step(k * 0.05) end
+  for seat = 1, 2 do
+    local ready = assert(guests[seat].ready, "seat " .. seat .. " committed")
+    eq(ready.head.kind, "entry", "kind")
+    eq(ready.head.map, "Hub_Main", "map")
+    eq(ready.head.current, nil, "no hub room before StartDeathLoop: the guest runs it too")
+    eq(ready.value.GameState.BiomeVisits, nil, "the entry state has no StartDeathLoop record")
+    eq(ready.value.CurrentRun.RoomHistory[1], ready.value.CurrentRun.CurrentRoom, "references inside the run kept")
+  end
+  local before = guests[1].ready.id
+  -- A later load of the same hub (after a sync point): resume with the current state.
   g.SessionState.MapLoads = 6
-  parts = assert(game:HubStateParts(2))
-  st = HubLocal.new()
-  for _, p in ipairs(parts) do HubLocal.part(st, p) end
-  eq(st.ready.head.kind, "resume", "kind")
-  eq(st.ready.head.current, "Hub_Main", "hub session: DeathAreaRoomTransition on the guest")
-  eq(st.ready.value.GameState.BiomeVisits.Hub, 1, "current records")
-  assert(#game:HubLocalLines()[1] > 0)
-end)
-
-test("guest: parts of another id restart, duplicates and broken envelopes refused", function()
-  local st = HubLocal.new()
-  local text = GraphCodec.encode({ map = "Hub_Main", kind = "entry" }) .. "\0" .. GraphCodec.encode({ GameState = {}, CurrentRun = {} })
-  local half = math.floor(#text / 2)
-  assert(HubLocal.part(st, Messages.hubState(1, 1, 2, text:sub(1, half))))
-  assert(not HubLocal.part(st, Messages.hubState(1, 1, 2, text:sub(1, half))), "duplicate part")
-  assert(HubLocal.part(st, Messages.hubState(2, 1, 2, text:sub(1, half))), "a new id restarts")
-  assert(HubLocal.part(st, Messages.hubState(2, 2, 2, text:sub(half + 1))))
-  eq(st.ready.id, 2, "id 2 assembled")
-  eq(HubLocal.part(st, Messages.hubState(3, 1, 1, "garbage")), nil, "no envelope: counted, not a protocol error")
-  eq(HubLocal.part(st, { t = "hubState", id = 0 }), false, "malformed message: a protocol error")
-  eq(st.errors, 1, "counted")
+  for k = 31, 60 do step(k * 0.05) end
+  local ready = guests[1].ready
+  assert(ready.id > before, "a new commit")
+  eq(ready.head.kind, "resume", "kind")
+  eq(ready.head.current, "Hub_Main", "hub session: DeathAreaRoomTransition on the guest")
+  eq(ready.value.GameState.BiomeVisits.Hub, 1, "current records")
+  -- A new connection starts its stream from nothing and gets its own commit.
+  local fresh = HubLocal.new()
+  for k = 61, 90 do
+    for _, msg in ipairs(game:HubStreamStep(1, 99, k * 0.05, 1)) do HubLocal.receive(fresh, msg, k * 0.05) end
+  end
+  eq(fresh.ready and fresh.ready.head.kind, "resume", "a reconnect resumes")
+  assert(#game:HubLocalLines() == 3, "mode line and one stream line per seat")
 end)
 
 -- ---- guest gate: local policy -------------------------------------------------------
@@ -184,9 +293,15 @@ test("guest: install on a local room, leave when the room is no longer local", f
   Gate.install(gs, g, "test")
   local view = { snaps = {} }
   local st = HubLocal.new()
-  local text = GraphCodec.encode({ map = "Hub_Main", kind = "resume", current = "Hub_Main" }) .. "\0"
-    .. GraphCodec.encode({ GameState = { x = 1 }, CurrentRun = { Hero = { IsDead = true } } })
-  assert(HubLocal.part(st, Messages.hubState(4, 1, 1, text)))
+  local acks = {}
+  st.send = function(msg) acks[#acks + 1] = msg end
+  local stream = Stream.new()
+  local state = { GameState = { x = 1 }, CurrentRun = { Hero = { IsDead = true } } }
+  Stream.commitNow(stream, { "G.x", "R" }, function(name)
+    if name == "R" then return GraphCodec.encode({ value = state.CurrentRun }) end
+    return GraphCodec.encode({ value = state.GameState.x })
+  end, { kind = "resume", map = "Hub_Main", current = "Hub_Main" }, 0)
+  for _, msg in ipairs(Stream.take(stream, 1e9, 0)) do HubLocal.receive(st, msg, 0) end
   -- A ready state alone does not switch: the room must be marked local.
   view.snaps[1] = { room = { name = "Hub_Main", inst = 3 } }
   eq(HubLocal.frame(st, view, g, Gate, gs), false, "not local yet")
@@ -198,7 +313,8 @@ test("guest: install on a local room, leave when the room is no longer local", f
   eq(g.CurrentRun.Hero.IsDead, true, "the hub hero")
   eq(g.CurrentHubRoom, g.HubRoomData.Hub_Main, "hub session")
   eq(g.calls[1], "LoadMap", "the retail LoadMap of the hub")
-  eq(st.installedId, 4, "installed")
+  eq(st.installedId, 1, "installed")
+  eq(acks[1].t, "hubAck", "acknowledged")
   g.calls = {}
   eq(HubLocal.frame(st, view, g, Gate, gs), true, "stays local, no second install")
   eq(#g.calls, 0, "no second load")

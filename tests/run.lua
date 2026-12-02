@@ -239,6 +239,8 @@ test("rules modules do not touch the game", function()
     ["hack/own_config.lua"] = true,
     -- The Crossroads local mode (D068): the hub state of the run, sent and installed.
     ["hack/hub_mode.lua"] = true, ["client/hub_local.lua"] = true,
+    -- perseat's partition table names the GameState/CurrentRun keys it classifies.
+    ["gameplay/seat_state.lua"] = true, ["hack/seat_personal.lua"] = true,
     ["def.lua"] = true,
     ["config.lua"] = true,
   }

@@ -1,6 +1,6 @@
 -- A Lua value graph (shared tables and cycles kept) as text. Two users:
 --   * the Crossroads local mode (D068, docs/research/hub-local.md §2.2): the
---     authority sends a seat its run state in this form (hubState,
+--     authority streams a seat its run state in this form (D074 units,
 --     in memory only: guests persist nothing, D040);
 --   * the test-only checkpoint files (docs/milestone.md, M0 G3; the trio
 --     server stages tools/milestone/persist.lua, which returns this module).

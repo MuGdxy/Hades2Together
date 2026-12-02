@@ -383,21 +383,71 @@ function Messages.validExitVote(msg)
     and (msg.door == nil or msg.op == "start")
 end
 
--- Authority -> guest (D068 local mode, docs/research/hub-local.md §2.2): one
--- part of the state a seat installs when it enters the Crossroads local mode.
--- id: the state's id (a new one per hub entry); the parts of one id joined in
--- order are the value-graph text of protocol/graph_codec.lua.
-Messages.HUB_STATE_PART = 48 * 1024
-Messages.HUB_STATE_PARTS = 64
+-- The Crossroads local mode (D068) state stream (D074, docs/research/hub-local.md
+-- §3.2, authority/hub_stream.lua): a seat's state streamed ahead in versions
+-- (manifest + chunks of units), made visible only by a small commit marker.
+Messages.HUB_CHUNK = 8 * 1024
+Messages.HUB_UNITS = 1024
 
-function Messages.hubState(id, i, n, part)
-  return { t = "hubState", id = id, i = i, n = n, part = part }
+local function unitName(value)
+  return type(value) == "string" and #value >= 1 and #value <= 128 and not value:find("%c")
+end
+local function digestText(value)
+  return type(value) == "string" and #value >= 1 and #value <= 64 and value:match("^%x+$") ~= nil
 end
 
-function Messages.validHubState(msg)
-  return type(msg) == "table" and msg.t == "hubState" and onlyKeys(msg, set("t", "id", "i", "n", "part"))
-    and isId(msg.id) and integer(msg.n, 1, Messages.HUB_STATE_PARTS) and integer(msg.i, 1, msg.n)
-    and type(msg.part) == "string" and #msg.part <= Messages.HUB_STATE_PART
+-- Authority -> guest: version v = version base plus the units listed (unit ->
+-- chunk count); removed: units no longer in the state; digest: the version's.
+function Messages.hubVersion(v, base, units, digest, removed)
+  return { t = "hubVersion", v = v, base = base, units = units, digest = digest, removed = removed }
+end
+
+function Messages.validHubVersion(msg)
+  if type(msg) ~= "table" or msg.t ~= "hubVersion" or not onlyKeys(msg, set("t", "v", "base", "units", "digest", "removed"))
+    or not isId(msg.v) or not integer(msg.base, 0, msg.v - 1) or not digestText(msg.digest) or type(msg.units) ~= "table" then
+    return false
+  end
+  local n = 0
+  for name, count in pairs(msg.units) do
+    n = n + 1
+    if not unitName(name) or not integer(count, 1, 4096) or n > Messages.HUB_UNITS then return false end
+  end
+  return msg.removed == nil or denseArray(msg.removed, Messages.HUB_UNITS, unitName)
+end
+
+-- Authority -> guest: chunk i of n of a unit's text in version v.
+function Messages.hubChunk(v, unit, i, n, part)
+  return { t = "hubChunk", v = v, unit = unit, i = i, n = n, part = part }
+end
+
+function Messages.validHubChunk(msg)
+  return type(msg) == "table" and msg.t == "hubChunk" and onlyKeys(msg, set("t", "v", "unit", "i", "n", "part"))
+    and isId(msg.v) and unitName(msg.unit) and integer(msg.n, 1, 4096) and integer(msg.i, 1, msg.n)
+    and type(msg.part) == "string" and #msg.part <= Messages.HUB_CHUNK
+end
+
+-- Authority -> guest: version v is visible (the sync point). kind: entry (a
+-- death load: the guest runs the retail StartDeathLoop) or resume (as after a
+-- hub door); map: the hub map to load; current/previous: the hub session.
+Messages.HUB_KINDS = set("entry", "resume")
+function Messages.hubCommit(v, digest, kind, map, current, previous)
+  return { t = "hubCommit", v = v, digest = digest, kind = kind, map = map, current = current, previous = previous }
+end
+
+function Messages.validHubCommit(msg)
+  return type(msg) == "table" and msg.t == "hubCommit"
+    and onlyKeys(msg, set("t", "v", "digest", "kind", "map", "current", "previous"))
+    and isId(msg.v) and digestText(msg.digest) and Messages.HUB_KINDS[msg.kind] == true
+    and Messages.validResourceName(msg.map) and optional(msg.current, Messages.validResourceName)
+    and optional(msg.previous, Messages.validResourceName)
+end
+
+-- Guest -> authority: version v was made visible (hubAck) or failed its
+-- integrity check (hubNack). The transport supplies the seat.
+function Messages.hubAck(v) return { t = "hubAck", v = v } end
+function Messages.hubNack(v) return { t = "hubNack", v = v } end
+function Messages.validHubReceipt(msg)
+  return type(msg) == "table" and (msg.t == "hubAck" or msg.t == "hubNack") and onlyKeys(msg, set("t", "v")) and isId(msg.v)
 end
 
 return Messages

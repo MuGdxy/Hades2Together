@@ -3,9 +3,14 @@
 --
 -- While the authority's loaded room is a hub map and no sync point is running,
 -- the room is in local mode: every seat runs its own Crossroads in its own
--- process (client/hub_local.lua) from a state the authority sends once
--- (hubState), and the authority keeps the world and arbitrates. snap2 marks
--- the room mode = "local" (hack/world_view.lua).
+-- process (client/hub_local.lua), and the authority keeps the world and
+-- arbitrates. snap2 marks the room mode = "local" (hack/world_view.lua).
+--
+-- D074 (§3.2): each connected seat's state is streamed ahead all the time,
+-- in versions under a bandwidth budget (authority/hub_stream.lua; units: one
+-- per GameState key, "R" for the whole CurrentRun); entering local mode is a
+-- sync point that only commits a version (hubCommit), made visible by the
+-- guest once all of it arrived and its digest matches.
 --
 -- What a seat installs (§2.2):
 --   entry  the state at the hub's death load, before the retail StartDeathLoop
@@ -26,13 +31,13 @@ local GraphCodec = import("protocol/graph_codec.lua")
 local SeatState = import("gameplay/seat_state.lua")
 local Personal = import("hack/seat_personal.lua")
 local HubRoom = import("hack/hub_room.lua")
-local Messages = import("protocol/messages.lua")
+local Stream = import("authority/hub_stream.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
 
 function Game:HubLocalState()
-  self.hubLocal = self.hubLocal or { serial = 0, entries = 0, built = 0, sent = {}, errors = 0 }
+  self.hubLocal = self.hubLocal or { streams = {}, entries = 0, errors = 0, commits = {} }
   return self.hubLocal
 end
 
@@ -90,22 +95,78 @@ local function sessionNames(g)
     previous = type(previous) == "table" and previous.Name or nil }
 end
 
+-- Stream budgets (config): network bytes per second per seat, and encoded
+-- bytes scanned per server step (CPU), and the scan cycle period.
+local function budgets()
+  local c = type(config) == "table" and config or {}
+  return tonumber(c.hubStreamBytesPerSecond) or 64 * 1024, tonumber(c.hubStreamScanBytes) or 16 * 1024,
+    tonumber(c.hubStreamPeriod) or 1
+end
+Part.budgets = budgets
+
+-- The unit list and encoder of a seat's view (one view per cycle; world
+-- tables by reference, so later units of the cycle see later values).
+local function unitsOf(self, seat)
+  local view = self:HubSeatView(seat)
+  local function names()
+    local list = {}
+    for key in pairs(view.GameState or {}) do
+      if type(key) == "string" then list[#list + 1] = "G." .. key end
+    end
+    table.sort(list)
+    list[#list + 1] = "R"
+    return list
+  end
+  local function encode(name)
+    if name == "R" then return GraphCodec.encode({ value = view.CurrentRun }) end
+    local key = name:sub(3)
+    local value = view.GameState[key]
+    if value == nil then return nil end
+    return GraphCodec.encode({ value = value })
+  end
+  return names, encode
+end
+
+-- The stream of a seat's connection (a new connection starts from nothing).
+function Game:HubStreamOf(seat, conn)
+  local st = self:HubLocalState()
+  local entry = st.streams[seat]
+  if not entry or entry.conn ~= conn then
+    entry = { conn = conn, stream = Stream.new() }
+    st.streams[seat] = entry
+    st.commits[seat] = nil
+  end
+  return entry.stream
+end
+
+-- A commit for a seat now (a consistent full version of this moment).
+local function commitNow(self, seat, conn, info, now)
+  local g = rom.game
+  local stream = self:HubStreamOf(seat, conn)
+  local names, encode = unitsOf(self, seat)
+  local ok, err = pcall(Stream.commitNow, stream, names(), encode, info, now)
+  local st = self:HubLocalState()
+  if not ok then st.errors, st.lastError = st.errors + 1, "commit " .. seat .. ": " .. tostring(err); return end
+  st.commits[seat] = { load = g.SessionState and g.SessionState.MapLoads, conn = conn, kind = info.kind }
+end
+
 -- Registry hook (owner "hubLocal"): the retail StartDeathLoop of a hub load
 -- (DeathLoopLogic.lua:268-287, the hub's OnLoadEvents after a death). The
--- state before it runs is the hub's entry state.
+-- state before it runs is the hub's entry state: committed now for every
+-- streaming seat (the guests run the same StartDeathLoop themselves).
 function Game:ObserveDeathLoop(nextFn, source, args, ...)
   local g = rom.game
   local st = self:HubLocalState()
-  -- Each seat's view now (the online seats; a seat that comes later resumes).
-  local texts = {}
-  for seat, slot in pairs(self.session and self.session.slots or {}) do
-    if slot.connected then
-      local ok, text = pcall(function() return GraphCodec.encode((self:HubSeatView(seat))) end)
-      if ok then texts[seat] = text else st.errors, st.lastError = st.errors + 1, "entry " .. seat .. ": " .. tostring(text) end
+  local session = sessionNames(g)
+  local now = self.roomSyncClock and self.roomSyncClock() or os.clock()
+  st.entries = st.entries + 1
+  for seat, entry in pairs(st.streams) do
+    local slot = self.session and self.session.slots[seat]
+    if slot and slot.connected then
+      commitNow(self, seat, entry.conn, { kind = "entry", map = type(source) == "table" and source.Name or nil,
+        current = session.current, previous = session.previous }, now)
     end
   end
-  st.entries = st.entries + 1
-  st.entry = { texts = texts, load = g.SessionState and g.SessionState.MapLoads, run = g.CurrentRun, session = sessionNames(g) }
   return nextFn(source, args, ...)
 end
 
@@ -113,70 +174,58 @@ function Game:HubLocalHooks()
   return { { "StartDeathLoop", function(nextFn, ...) return self:ObserveDeathLoop(nextFn, ...) end } }
 end
 
--- The state a seat installs now (see the header), as hubState parts.
--- Returns the parts (Messages.hubState list) or nil and why.
-function Game:HubStateParts(seat)
+-- Once per server step and seated view connection: the next scan step, a
+-- resume commit when the room is local and this seat has none for this load
+-- (it joined or reconnected in the hub, or a sync point ended), and the
+-- messages this step's budget allows.
+function Game:HubStreamStep(seat, conn, now, dt)
+  if type(config) == "table" and config.hubStream == false then return {} end
   local g = rom.game
+  if type(g.GameState) ~= "table" or type(g.CurrentRun) ~= "table" then return {} end
+  local st = self:HubLocalState()
+  local stream = self:HubStreamOf(seat, conn)
+  local rate, cpu, period = budgets()
   local mode, map = self:HubMode()
-  if mode ~= "local" then return nil, "not in local mode" end
-  if type(g.GameState) ~= "table" or type(g.CurrentRun) ~= "table" then return nil, "no run" end
-  local st = self:HubLocalState()
   local load = g.SessionState and g.SessionState.MapLoads
-  local entry = st.entry
-  local kind, body
-  if entry and entry.load == load and entry.run == g.CurrentRun and entry.texts[seat] then
-    kind, body = "entry", entry.texts[seat]
-  else
-    local ok, text = pcall(function() return GraphCodec.encode((self:HubSeatView(seat))) end)
-    if not ok then
-      st.errors, st.lastError = st.errors + 1, "resume: " .. tostring(text)
-      return nil, st.lastError
+  local commit = st.commits[seat]
+  if mode == "local" and (not commit or commit.load ~= load or commit.conn ~= conn) then
+    local session = sessionNames(g)
+    commitNow(self, seat, conn, { kind = "resume", map = map, current = session.current or map, previous = session.previous }, now)
+  elseif not stream.commit then
+    -- The seat's view is built once per cycle (when the cycle begins).
+    local function names()
+      local list, encode = unitsOf(self, seat)
+      stream.encodeUnit = encode
+      return list()
     end
-    kind, body = "resume", text
+    local function encode(name) return stream.encodeUnit(name) end
+    local ok, err = pcall(Stream.scan, stream, names, encode, cpu, now, period)
+    if not ok then st.errors, st.lastError = st.errors + 1, "scan " .. seat .. ": " .. tostring(err) end
   end
-  local session = kind == "entry" and entry.session or sessionNames(g)
-  -- The envelope travels in front of the state: map, kind, hub session, seat.
-  local head = GraphCodec.encode({ map = map, kind = kind, seat = seat,
-    current = session.current, previous = session.previous })
-  local text = head .. "\0" .. body
-  st.serial = st.serial + 1
-  local id, size = st.serial, Messages.HUB_STATE_PART
-  local n = math.ceil(#text / size)
-  if n > Messages.HUB_STATE_PARTS then return nil, "state too large: " .. #text .. " bytes" end
-  local parts = {}
-  for i = 1, n do parts[i] = Messages.hubState(id, i, n, text:sub((i - 1) * size + 1, i * size)) end
-  st.built = st.built + 1
-  st.last = { id = id, seat = seat, kind = kind, map = map, bytes = #text, parts = n }
-  return parts
+  return Stream.take(stream, math.max(1024, math.floor(rate * (dt or 0.05))), now)
 end
 
--- A seat's connection was sent the state for this hub load: the server does
--- not send it again until the next load or a new connection.
-function Game:HubStateSent(seat, conn)
-  local st = self:HubLocalState()
-  local g = rom.game
-  st.sent[seat] = { load = g.SessionState and g.SessionState.MapLoads, conn = conn, id = st.last and st.last.id }
-end
-
-function Game:HubStateDue(seat, conn)
-  local mode = self:HubMode()
-  if mode ~= "local" then return false end
-  local g = rom.game
-  local sent = self:HubLocalState().sent[seat]
-  return not sent or sent.conn ~= conn or sent.load ~= (g.SessionState and g.SessionState.MapLoads)
+-- A guest's receipt (hubAck: the version is visible; hubNack: its digest failed).
+function Game:HubStreamReceipt(seat, conn, kind, v, now)
+  local stream = self:HubStreamOf(seat, conn)
+  if kind == "hubAck" then Stream.ack(stream, v, now)
+  else
+    Stream.nack(stream)
+    self:HubLocalState().commits[seat] = nil -- committed again on the next step if still local
+  end
 end
 
 function Game:HubLocalLines()
   local st = self:HubLocalState()
   local mode, map = self:HubMode()
-  local sent = {}
-  for seat, s in pairs(st.sent) do sent[#sent + 1] = ("%d:%s@%s"):format(seat, tostring(s.id), tostring(s.load)) end
-  table.sort(sent)
-  local last = st.last
-  return { ("hubLocal mode=%s map=%s entries=%d built=%d sent=%s last=%s errors=%d error=%s"):format(
-    tostring(mode or "view"), tostring(map or "none"), st.entries, st.built, #sent > 0 and table.concat(sent, ",") or "none",
-    last and ("%d:%s:%s:%dB:%dp"):format(last.id, last.kind, last.map, last.bytes, last.parts) or "none",
-    st.errors, st.lastError and tostring(st.lastError):gsub("%s", "_"):sub(1, 120) or "none") }
+  local rate = budgets()
+  local lines = { ("hubLocal mode=%s map=%s entries=%d errors=%d error=%s"):format(tostring(mode or "view"),
+    tostring(map or "none"), st.entries, st.errors, st.lastError and tostring(st.lastError):gsub("%s", "_"):sub(1, 120) or "none") }
+  local seats = {}
+  for seat in pairs(st.streams) do seats[#seats + 1] = seat end
+  table.sort(seats)
+  for _, seat in ipairs(seats) do lines[#lines + 1] = Stream.line(st.streams[seat].stream, seat, rate) end
+  return lines
 end
 
 return Part

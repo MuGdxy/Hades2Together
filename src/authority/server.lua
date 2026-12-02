@@ -140,8 +140,16 @@ local function roomReady(server, peer, msg, now)
   server.game:RoomSyncReady(peer.playerId, msg.inst, now)
 end
 
+-- The Crossroads stream receipts (D074) count at arrival, like roomReady.
+local function hubReceipt(server, peer, msg, now)
+  if not server.game or type(server.game.HubStreamReceipt) ~= "function" then return reject(peer, "hub stream unavailable") end
+  if not Messages.validHubReceipt(msg) then return reject(peer, "invalid " .. tostring(msg.t)) end
+  server.game:HubStreamReceipt(peer.playerId, peer.conn, msg.t, msg.v, now)
+end
+
 local function acceptRequest(server, peer, msg, maxPlayers, now)
   if msg.t == "roomReady" then return roomReady(server, peer, msg, now) end
+  if msg.t == "hubAck" or msg.t == "hubNack" then return hubReceipt(server, peer, msg, now) end
   if #peer.pending >= Server.MAX_REQUESTS then
     -- After a stall the newest samples replace the oldest unapplied one.
     local oldest
@@ -296,6 +304,9 @@ function Server:step(inputTick)
     return { commands = {} }
   end
   local now = self.clock()
+  -- The step's length (the Crossroads stream budget is per second).
+  self.stepSeconds = self.lastStepAt and math.max(0.01, math.min(0.25, now - self.lastStepAt)) or 0.05
+  self.lastStepAt = now
   for _, peer in ipairs(self.peers) do
     local pending = peer.pending
     peer.pending = {}
@@ -333,7 +344,7 @@ function Server:step(inputTick)
   local result = { actors = actors, commands = {}, view = self:viewFrames(actors) }
   for _, peer in ipairs(self.peers) do
     if (peer.watch and not peer.stream.closing) or ownsSeat(self, peer) then
-      self:sendHubState(peer)
+      self:sendHubStream(peer, now)
       self:sendView(peer, result.view)
       peer.stream:flush()
     end
@@ -484,21 +495,19 @@ function Server:sendView(peer, view)
   end
 end
 
--- The Crossroads local mode (D068, hack/hub_mode.lua): a seated view
--- connection gets the state to install once per hub load (and again on a new
--- connection), ahead of the snap2 that marks the room local.
-function Server:sendHubState(peer)
+-- The Crossroads state stream (D068/D074, hack/hub_mode.lua): every step a
+-- seated view connection gets what its seat's stream budget allows (version
+-- manifests, chunks, and a commit marker at a sync point).
+function Server:sendHubStream(peer, now)
   local game = self.game
-  if peer.watch or peer.view ~= Messages.VIEW or not game or type(game.HubStateDue) ~= "function"
-    or not game:HubStateDue(peer.playerId, peer.conn) then return end
-  local parts, why = game:HubStateParts(peer.playerId)
-  if not parts then
-    self.hubStateErrors = (self.hubStateErrors or 0) + 1
-    self.hubStateError = why
+  if peer.watch or peer.view ~= Messages.VIEW or not game or type(game.HubStreamStep) ~= "function" then return end
+  local ok, messages = pcall(game.HubStreamStep, game, peer.playerId, peer.conn, now, self.stepSeconds)
+  if not ok then
+    self.hubStreamErrors = (self.hubStreamErrors or 0) + 1
+    self.hubStreamError = messages
     return
   end
-  for _, part in ipairs(parts) do reply(peer, part) end
-  game:HubStateSent(peer.playerId, peer.conn)
+  for _, message in ipairs(messages) do reply(peer, message) end
 end
 
 function Server:close()
