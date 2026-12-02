@@ -26,6 +26,67 @@
 
 沿用 dual 的做法：每实例独立 `USERPROFILE`，`/alternateloglocation=true /AllowSaveLoad=false /UseDevSaves=true`，启动后立刻关闭多实例互斥锁，启动前检查 Steam 在运行，不允许包外的 Hades II 同时运行（例如某个 dual 包）。
 
+## 多套 trio 与资源守卫（D082，`tools/trio/pool.ps1`）
+
+用户决定：可以多开常驻三实例（服务器 + 2 访客为一套），在资源到 60% 之前尽量多开。
+
+| 套 | store | 端口（服务器/中转 1/中转 2） | OBS |
+| --- | --- | --- | --- |
+| 1（主套，常驻，不回收） | `trio-shared`（`H2T_TRIO_POOL` 可改） | 27780/27781/27782 | websocket 4455，集合/配置/场景 `H2T`，`media\record-state.json` |
+| N（额外套，N ≤ 4，`H2T_TRIO_POOL_MAX`） | `trio-shared-N` | 27780+10(N−1) 起 | 自己的 OBS 进程（`--multi --websocket_port 4455+N−1`），`H2T-N`，`record-state-N.json` |
+
+每套有自己的包、锁（`lock.json`）、锁提醒进程、`dual-events.txt`、`build.json`、`config.json` 与语言文件；锁互不干扰。控制页只有一个（主套带起，27779），首屏列出每套的状态、端口、持有者、build 和资源守卫，其余面板是主套。
+
+**分配**：
+
+- `trio run` / `trio reload --owner` 不带 `--trio`、也没有 `H2T_TRIO_ROOT` 时由池分配：先取第一套**空闲且在运行**的（主套优先；主套停了也算，取锁后的健康检查会重启它）；都占用时，若有停着的额外套或还能新建一套（已知 Setup.exe：`trio pool add --setup <exe>` 记进 `pool.json`，或 `H2T_DUAL_SETUP`）且资源守卫允许，就取它（新套先 `prepare`，健康检查启动它）；否则 `--wait` 时等任一套空闲（stderr 报 `waiting ... for any trio set: trio is held by ...; trio 2 ...`），不等则立即失败并列出各套持有者与守卫拒绝原因。
+- `--trio N` 指定一套（停着的或新的额外套同样要过守卫）。
+- `trio run` 把选中套的 store 放进命令的 `H2T_TRIO_ROOT`，所以 `--cmd` 里的 `h2t.ps1 trio ...` 和读 `H2T_TRIO_ROOT` 的现有 live 脚本不改就在那一套上运行。读回 `trio`（套号）、`placed`（怎么选的）、`store`。
+- 多步持有（`trio reload --owner`）被放到额外套时，同一个 shell 之后的 `trio ...` 命令按“哪一套的锁由本 shell 持有”找到它；也可以设 `H2T_TRIO_ROOT = <读回的 store>`。
+- `H2T_TRIO_ROOT` 已设置（在 `trio run` 内、或测试自己的 store）时不分配，行为与单套时完全相同。只有主套时，所有命令的行为与之前相同。
+
+**资源守卫**（启动一套额外套前）：容量 = 总量 − 非本项目进程的占用（系统、Docker、Slack 等不计入本项目）；本项目 = 池里各套的 Hades II（按可执行路径在套目录下）、OBS、我们的中转/网页/锁提醒进程（按 pid 文件）。四项：
+
+| 项 | 总量 | 本项目占用 |
+| --- | --- | --- |
+| `resident` 驻留内存 | 物理内存；已用 = 总量 − Available MBytes | 工作集 |
+| `commit` 提交 | Commit Limit；已用 = Committed Bytes | 私有字节（Private Bytes） |
+| `gpu` 显存 | `nvidia-smi` memory.total/used | 每进程 `\GPU Process Memory(*)\Dedicated Usage` |
+| `cpu` | 100% | 进程 CPU% ÷ 逻辑核数 |
+
+预测 = 本项目占用 + 一套的增量（运行中各套的实测平均；没有运行的套时用缺省 驻留 4.8 GB、提交 18.7 GB、显存 13.5 GB、CPU 3.5%）。任一项预测超过容量的 60% 就拒绝，读回每项 `total/otherUse/capacity/project/perSet/predicted/projectPercent/predictedPercent/ok` 和一句原因，例如 `gpu: predicted 29184MB of capacity 30459MB = 95.8% > 60% (other processes 2148MB, project now 14650MB, one set 14534MB)`；拒绝记进主套的 `pool-events.txt`。
+
+**回收**：主套的锁提醒进程每 30 s 采样一次（`pool-samples.json`，保留 10 分钟）；某项本项目占用在最近 60 s 的每个样本（至少 3 个、跨度 ≥ 40 s）都超过 60% 时，取锁后停掉编号最大的空闲额外套（占用中的套和主套不动），记进 `pool-events.txt` 与该套 `lock-events.txt`。持续超限时也不再新开（守卫的预测必然超限）。
+
+命令：
+
+```powershell
+.\tools\h2t.ps1 trio pool status               # 每套：状态、pid、端口、锁、build；资源四项与“再开一套”的判定；持续超限项
+.\tools\h2t.ps1 trio pool guard                # 只读：现在再开一套的判定与数值
+.\tools\h2t.ps1 trio pool add [--setup <exe>]  # 过守卫后准备并启动下一套额外套（拒绝时读回原因，不启动）
+.\tools\h2t.ps1 trio pool start <n> | stop <n> # 额外套；stop 先取该套锁（占用中则拒绝）
+.\tools\h2t.ps1 trio pool reap                 # 采样一次并按上面的规则回收
+.\tools\h2t.ps1 trio run --owner x --expect 10m --trio 2 --cmd "..."
+```
+
+同时启动两套会在原版单实例互斥量上竞争（新进程在别的实例关闭 `sg_Hades II` 之前看到它就退出）：`Start-Trio` 用命名互斥量 `Local\H2T-TrioStart` 串行。别的套的 Hades 不算“包外的 Hades II”。额外套的窗口与主套用同一平铺位置（叠在一起；录像用 Windows Graphics Capture，被遮挡也能录）。
+
+录像：`trio record start/stop` 在第 N 套上用第 N 个 OBS 进程，两套可同时录。绑定窗口捕获时把其他套的 `Hades II` 窗口也临时改名（标题都相同），不同实例的绑定按锁文件 `media\obs-setup.lock` 轮流；全局 `user.ini` 等由第一个启动的 OBS 备份，由最后一个退出的 `record stop` 恢复（`obs-global-pending.json` 交接）。
+
+离线测试 `tests/trio_pool.ps1`；实机 `tools/trio/live-pool.ps1`（在 `trio run --trio 1` 内）。
+
+### 实机读回（2026-12-02，`d8dbe6a`，视频“多套 trio：资源守卫拒绝第二套”）
+
+本机实测每套（3 个 Hades II + 中转/网页/提醒）：驻留约 5.1 GB、提交约 19.3 GB、显存约 13.0 GB（每个 Hades 专用显存约 4.3 GB）、CPU 约 6.5%。非本项目占用：内存约 33 GB、提交约 52 GB、显存约 2.2 GB。
+
+| 测试 | 前态 | 动作 | 后态读回 |
+| --- | --- | --- | --- |
+| 资源 | 主套由本任务持有 | `trio pool status` | 1 套 running；再开一套：驻留 35.3%、提交 88.5%、显存 85.6%、CPU 20.5% → 拒绝 |
+| 守卫拒绝 | 3 个 Hades 在跑，第 2 套未准备 | `trio pool add --setup <exe>` | `started=false`，`commit: predicted 39911MB of capacity 44801MB = 89.1% > 60%`、`gpu: predicted 26047MB of capacity 30426MB = 85.6% > 60%`；之后仍 3 个 Hades，第 2 套未准备 |
+| 第二个 owner | 主套被持有 | `trio run --owner multitrio-b`（不带 `--trio`） | 立即失败：`trio is held by multitrio (...); resource guard refuses one more trio set ...`（同上数值） |
+
+所以在 60% 规则下本机目前只能常驻一套，瓶颈是显存与提交；别的程序释放资源后，同样的命令会准备并启动第 2 套。
+
 ## 接手与释放（所有实现者的实机读回都这样做）
 
 三实例常开，不要 `stop`。锁只绑在热更新上（D051）：

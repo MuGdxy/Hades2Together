@@ -13,6 +13,23 @@ const dash = (v) => (v === undefined || v === null || v === "" ? "—" : v);
 function renderTrio(r) {
   if (r.error) return `读取失败：${r.error}`;
   const lines = [];
+  // The pool (D082): every trio set, its lock, and the 60 % resource guard; the rest of the panel is the main set.
+  const pool = r.pool;
+  if (pool) {
+    for (const s of pool.sets ?? []) {
+      const l = s.lock?.held ? `占用：${s.lock.owner}（${dash(s.lock.branch)} ${dash(s.lock.commit)}）已 ${s.lock.heldSeconds}s${s.lock.overdue ? "，已超时" : ""}` : "空闲";
+      lines.push(`trio ${s.trio}${s.main ? "（主套）" : ""}：${s.state} 端口 ${s.ports?.server} ${l} build=${dash(s.build)}`);
+    }
+    const g = pool.guard;
+    if (g) {
+      const name = { resident: "驻留内存", commit: "提交", gpu: "显存", cpu: "CPU" };
+      const parts = Object.entries(g.resources ?? {}).filter(([, v]) => v.capacity !== undefined)
+        .map(([k, v]) => `${name[k] ?? k} ${v.projectPercent}%→${v.predictedPercent}%`);
+      lines.push(`资源守卫（再开一套，上限 ${g.limitPercent}%，采样 ${dash(pool.sampledAt)}）：${g.allowed ? "允许" : "拒绝"}；${parts.join("，")}` +
+        `${pool.sustainedOver?.length ? "；持续超限：" + pool.sustainedOver.join(",") : ""}`);
+    }
+    lines.push("—— 以下为主套 ——");
+  }
   const lock = r.lock ?? {};
   lines.push(lock.held
     ? `锁：${lock.owner}（${lock.branch} ${lock.commit}）已持有 ${lock.heldSeconds}s，自 ${lock.startedAt}`
