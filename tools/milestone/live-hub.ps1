@@ -466,7 +466,8 @@ Section 'h8' {
 
     Note "## H8b seat 2 rejoins: its new connection gets the current state and it runs its own Crossroads again"
     $b2 = GuestLocal 'guest2'
-    $c2 = CheckState 2
+    # The authority's check counters last across runs (hot reloads): the baseline is read here, with both lines present.
+    $c2 = WaitCheck 2 { param($c) $true } 10
     # trio net rejoin settles on input acks of the new connection; a local guest
     # sends none (only its stream frames), so H8b reads its own readbacks.
     $r = Trio @('net', '2', 'rejoin') -Soft

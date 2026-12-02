@@ -98,6 +98,11 @@ end
 -- receipt. Returns true when the authority holds this seat's partition as of
 -- st.uplinkBase (nothing in flight): the sync check can compare now.
 local function uplinkStep(st, up, g)
+  -- After a reconnect nothing goes up (and nothing is checked) until this
+  -- connection's commit is installed: an upload between the commit's snapshot
+  -- and the install would be on the authority but not in the installed state
+  -- (live runs 24-25: personal SpeechRecord mismatches after a rejoin).
+  if st.uplinkHold then return false end
   local sendFn = function(msg) send(st, msg) end
   if up.resendFrom and up.inflight and up.inflight.owner == "hub" then
     SeatUplink.resend(up, sendFn)
@@ -343,8 +348,10 @@ function HubLocal.claimResult(st, msg)
   return true
 end
 
--- A new connection: its stream starts from nothing.
+-- A new connection: its stream starts from nothing; the uplink waits for
+-- this connection's commit (uplinkStep).
 function HubLocal.resetStream(st)
+  if st.mode == "local" then st.uplinkHold = true end
   st.staged, st.stagedV, st.open, st.pendingCommit, st.stagedDigests = {}, 0, nil, nil, {}
 end
 
@@ -454,11 +461,24 @@ end
 function HubLocal.install(st, g, Gate, gateState)
   local ready = st.ready
   local head, value = ready.head, ready.value
+  -- A resume (a reconnect, a later load of the hub) keeps this seat's own
+  -- changes the authority has not acknowledged (its play while offline): they
+  -- go on top of the installed state and up next, like a reinstall's rebase.
+  -- An entry starts fresh (the night's state is the authority's).
+  local pending, pendingWorld
+  if head.kind == "resume" and st.uplinkBase and type(g.GameState) == "table" then
+    pending = SeatState.diff(st.uplinkBase, SeatState.extract(g.GameState, g.CurrentRun))
+    if st.worldBase then pendingWorld = WorldMerge.ops(st.worldBase, WorldMerge.snapshot(g.GameState)) end
+  end
   Gate.setMode(gateState, g, "local")
   g.GameState, g.CurrentRun = value.GameState, value.CurrentRun
   -- The authority's copy of this seat's partition: the uplink diffs against it (H4).
   st.uplinkBase, st.uplinkSent = SeatState.extract(value.GameState, value.CurrentRun), nil
   st.worldBase, st.worldSent = WorldMerge.snapshot(value.GameState), nil
+  for _, op in ipairs(pending or {}) do applyLive(g, op) end
+  for _, op in ipairs(pendingWorld or {}) do WorldMerge.apply(g.GameState, op) end
+  st.rebased = (st.rebased or 0) + #(pending or {}) + #(pendingWorld or {})
+  st.uplinkHold = nil
   local hubs = type(g.HubRoomData) == "table" and g.HubRoomData or {}
   -- After a death the session has no hub room (StartDeathLoop runs);
   -- a resume enters as after a hub door (DeathAreaRoomTransition).
@@ -473,6 +493,7 @@ end
 -- up first (one version, when none is in flight; its receipt comes as usual).
 function HubLocal.leave(st, g, Gate, gateState, up)
   if up then pcall(uplinkStep, st, up, g) end
+  st.uplinkBase, st.worldBase, st.uplinkHold = nil, nil, nil
   if st.puppets then pcall(Puppet.clear, st.puppets, g) end
   Gate.setMode(gateState, g, "view")
   st.mode, st.installedId, st.installedSerial = "view", nil, nil

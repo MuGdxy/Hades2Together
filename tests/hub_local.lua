@@ -752,6 +752,31 @@ test("departure: a seat's retail block removed outside any seat's task (after St
   eq(game:SeatStockBlocks(1), nil, "seat 1 no longer holds it")
 end)
 
+test("rejoin: the uplink waits for the new connection's commit; a resume install keeps the seat's unacknowledged changes", function()
+  local st = HubLocal.new()
+  st.mode = "local"
+  st.uplinkBase = { GameState = { TextLinesRecord = { A = true } }, CurrentRun = {} }
+  local gg = { GameState = { TextLinesRecord = { A = true, OfflineLine = true } }, CurrentRun = {}, HubRoomData = {},
+    thread = function() end, LoadMap = function() end }
+  HubLocal.resetStream(st) -- a reconnect while local
+  local up = SeatUplink.new()
+  eq(HubLocal.uplinkStep(st, up, gg), false, "held: nothing goes up, nothing is checked")
+  eq(up.commits, 0)
+  -- The new connection's resume commit (the authority's state: no OfflineLine, a newer record of its own).
+  st.ready = { id = 9, serial = 1, head = { kind = "resume", map = "Hub_Main" },
+    value = { GameState = { TextLinesRecord = { A = true, B = true } }, CurrentRun = {} } }
+  local gs = Gate.new()
+  Gate.install(gs, gg, "test")
+  HubLocal.install(st, gg, Gate, gs)
+  eq(gg.GameState.TextLinesRecord.B, true, "the authority's state installed")
+  eq(gg.GameState.TextLinesRecord.OfflineLine, true, "the seat's offline change kept on top")
+  eq(st.uplinkHold, nil, "the uplink goes on")
+  local sent = {}
+  st.send = function(msg) sent[#sent + 1] = msg end
+  eq(HubLocal.uplinkStep(st, up, gg), false, "the kept change goes up")
+  eq(sent[1].t, "seatDelta"); eq(sent[1].ops[1].path[3], "OfflineLine")
+end)
+
 -- ---- presence relay (H3, D073 display data) ---------------------------------------------
 test("presence: the authority relays the other seats' newest positions, only when changed", function()
   local g, game = authority()
