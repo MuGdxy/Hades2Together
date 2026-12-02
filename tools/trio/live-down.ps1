@@ -109,9 +109,17 @@ function Check([string]$Phase, [string]$What, [bool]$Ok, [string]$Detail) {
     if ($Ok) { Note "ok   [$Phase] $What" } else { Fail "[$Phase] $What $Detail" }
 }
 $script:videos = @()
+# OBS relaunched right after the previous phase's stop can answer 207 "not
+# ready" (run 2): that one answer is retried until it is ready, up to 20 s.
 function StartRecord([string]$Phase) {
-    try { $null = Trio @('record', 'start', "$Label-$Phase"); $script:recording = $Phase }
-    catch { Check $Phase 'recording started (D042)' $false "$_" }
+    $deadline = (Get-Date).AddSeconds(20)
+    while ($true) {
+        try { $null = Trio @('record', 'start', "$Label-$Phase"); $script:recording = $Phase; return }
+        catch {
+            if ("$_" -cmatch 'not ready to perform' -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1; continue }
+            Check $Phase 'recording started (D042)' $false "$_"; return
+        }
+    }
 }
 function StopRecord {
     if (!$script:recording) { return }
@@ -186,6 +194,9 @@ try {
         StartRecord $P
         Note "`n## revive: seat 1 down -> CLI room change (retail LeaveRoom)`npre: seat 1 down (stock)"
         $maxPre = (Hp $pre1) -replace '\A[^/]*/', ''
+        # Rule 1: no enemy may hit a seat. The next room has enemies: god on (invulnerable,
+        # HP held) through the room change, env clear, then god off for the next CLI death.
+        $null = Trio @('god', 'all', 'on')
         EnterRoom 'F_Combat02'
         $ok = Until { $r = HeroRow 1; (Hp $r) -cmatch '\A1(\.0)?/' } 30
         $r1 = HeroRow 1; $d = DownLine
@@ -196,6 +207,7 @@ try {
         Check $P 'representative back to seat 1' (Until { (Rep) -ceq '1' } 10) (Line 'seatContext')
         CheckGuests $P 'seat 1 revived'
         # The guest seat goes down the same way: its unit stays (lead A-Q7).
+        $null = Trio @('env', 'clear')
         $null = Trio @('god', 'all', 'off')
         $preG = HeroRow 2; $id2 = (Body 2).id
         $null = Trio @('hp', '2', '1')
@@ -212,6 +224,7 @@ try {
         Check $P "guest 1 hides seat 2's down unit (puppet cause=down)" $seen "$script:pup"
         CheckGuests $P 'seat 2 down'
         $maxG = (Hp $preG) -replace '\A[^/]*/', ''
+        $null = Trio @('god', 'all', 'on')
         EnterRoom 'F_Combat03'
         $ok = Until { $r = HeroRow 2; (Hp $r) -cmatch '\A1(\.0)?/' } 30
         $g2 = HeroRow 2; $d = DownLine
@@ -219,6 +232,7 @@ try {
         Check $P 'seat 2 back with 1 HP in the next room, same max HP and boons' ($ok -and (Hp $g2) -cmatch "\A1(\.0)?/$([regex]::Escape($maxG))\z" -and (TraitCount $g2) -eq (TraitCount $preG)) $g2
         Check $P 'seat 2 takes input again (input channel ready)' (Until { (Body 2).line -cmatch '2:\S+:ready' } 15) (Body 2).line
         CheckGuests $P 'seat 2 revived'
+        $null = Trio @('env', 'clear')
         StopRecord
     }
 
@@ -252,6 +266,8 @@ try {
         Check $P 'an offline seat takes no damage' ((Hp $h2) -ceq (Hp $pre2)) "$($hurt.result) | $h2"
         CheckGuests $P 'seat 2 offline' @(1)
         # Seat 1 alone opens the exit vote: the offline seat does not hold it (D080).
+        # The next room has enemies (rule 1): god on through the room change.
+        $null = Trio @('god', 'all', 'on')
         $null = Trio @('door', 'F_Combat03')
         $prev = Field (Line 'exitLast') 'id'
         $null = Trio @('exit', '1', 'start')
