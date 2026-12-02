@@ -21,7 +21,16 @@ New-Item -ItemType Directory -Force -Path $Out | Out-Null
 
 $store = if ($env:H2T_TRIO_ROOT) { $env:H2T_TRIO_ROOT } else { Join-Path $env:USERPROFILE 'Hades2Together\trio-shared' }
 $trioRoot = ([IO.File]::ReadAllText("$store\package\trio.json") | ConvertFrom-Json).Root
-function ServerStatus { return [IO.File]::ReadAllText("$trioRoot\server\profile\Hades2Together\status.txt") }
+# The game rewrites status.txt several times a second: open it shared and retry a busy read.
+function ServerStatus {
+    for ($i = 0; $i -lt 20; $i++) {
+        try {
+            $fs = [IO.File]::Open("$trioRoot\server\profile\Hades2Together\status.txt", 'Open', 'Read', 'ReadWrite, Delete')
+            try { return (New-Object IO.StreamReader($fs)).ReadToEnd() } finally { $fs.Dispose() }
+        } catch [IO.IOException] { Start-Sleep -Milliseconds 50 }
+    }
+    throw 'server status.txt stayed busy for 1 s'
+}
 # The bodies line (dev/status.lua): one field per seat, the same for every seat.
 function Body([int]$Seat) {
     $line = @((ServerStatus) -split "`n" | Where-Object { $_ -cmatch '\Abodies ' })[0]
@@ -29,6 +38,30 @@ function Body([int]$Seat) {
         return [ordered]@{ name = $Matches[1]; input = $Matches[2]; id = $Matches[3]; x = [int]$Matches[4]; y = [int]$Matches[5]; line = $line }
     }
     return [ordered]@{ line = $line }
+}
+# Guest-side presentation (docs/testing.md rule 9): each guest's view-status.txt
+# (config.diagnostics): puppets drawn and viewGuard errors.
+function GuestView([int]$Seat) {
+    $path = "$trioRoot\guest$Seat\profile\Hades2Together\view-status.txt"
+    for ($i = 0; $i -lt 20; $i++) {
+        try {
+            $fs = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite, Delete')
+            try { $text = (New-Object IO.StreamReader($fs)).ReadToEnd() } finally { $fs.Dispose() }
+            break
+        } catch [IO.IOException] { Start-Sleep -Milliseconds 50 }
+    }
+    $p = @($text -split "`n" | Where-Object { $_ -cmatch '\Apuppets ' })[0]
+    $v = @($text -split "`n" | Where-Object { $_ -cmatch '\AviewGuard ' })[0]
+    return [ordered]@{ puppets = [int](Field $p 'count'); errors = [int](Field $v 'errors') }
+}
+function CheckGuests([string]$Tag) {
+    foreach ($seat in 1, 2) {
+        $v = GuestView $seat
+        $delta = $v.errors - $script:guestErrors0[$seat]
+        Note "guest $seat view $Tag`: puppets=$($v.puppets) viewGuardErrors+$delta"
+        if ($v.puppets -le 0) { Fail "$Tag`: guest $seat draws no puppet" }
+        if ($delta -ne 0) { Fail "$Tag`: guest $seat viewGuard errors +$delta" }
+    }
 }
 function Line([string]$Head) { return @((ServerStatus) -split "`n" | Where-Object { $_ -cmatch "\A$Head " })[0] }
 function SeatRow($H, [int]$Seat) { if ($Seat -eq 1) { return $H.primary } else { return $H.seat2 } }
@@ -69,6 +102,7 @@ try {
     $null = Trio @('god', 'all', 'lock')
     $null = Trio @('godkeep', 'on')
     Note "stockSeat/representative at start: $(Line 'seatContextSeats') | $(Line 'seatContext')"
+    $script:guestErrors0 = @{ 1 = (GuestView 1).errors; 2 = (GuestView 2).errors }
 
     # ---- R1/R2: the same claim on seat 1 and on seat 2 ------------------------------
     $rooms = @{ 1 = 'F_Combat02'; 2 = 'F_Combat03' }
@@ -94,6 +128,7 @@ try {
         if ($grew -ne 1 -or $otherGrew -ne 0) { Fail "R$seat`: claimer +$grew, other +$otherGrew (expected +1/+0)" }
         if (!$otherShare) { Fail "R$seat`: seat $other's share is not available after seat $seat claimed first" }
         if ((SeatRow $post $seat) -cnotmatch $pick) { Fail "R$seat`: seat $seat does not hold $pick" }
+        CheckGuests "R$seat post"
 
         # ---- X: exit vote started by this seat; the other seat stays silent ------------
         # (trio's test config exitVoteSeconds=1: the vote times out, D039 rule 5 gathers
@@ -191,6 +226,7 @@ try {
     $ctx3 = Line 'seatContext'
     Note "L rejoin: $($rejoin.reply) | $ctx3"
 
+    CheckGuests 'end'
     $null = Trio @('godkeep', 'off')
     $end = Status 'end'
     foreach ($inv in 'leak', 'foreignWrite', 'caught', 'error', 'openAtRefresh', 'detectMismatch') {
@@ -200,6 +236,8 @@ try {
     Note "save guard: $((Body 2).line -replace '.*(saveGuard \S+ \S+ \S+).*', '$1')"
     $iso = Trio @('isolation')
     Note "isolation: $($iso | ConvertTo-Json -Depth 6 -Compress)"
+} catch {
+    Fail "script error: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"
 } finally {
     try { $null = Trio @('net', '1', 'rejoin') } catch { Note "rejoin (cleanup): $_" }
     try { $null = Trio @('record', 'stop') } catch { Note "record stop: $_" }
