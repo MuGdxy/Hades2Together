@@ -27,7 +27,10 @@
 #   L6 Typhon fake    pre: bossQ pushed to stage 4's zero line, aggro force TyphonHead 2;
 #      death          action: boss phase 5; post: both seats polymorphed (D081-1), capture point
 #                     progress with only seat 2 in the circle
-param([string]$Out = "$env:TEMP\h2t-bossmp-live", [string]$Label = 'bossmp', [string[]]$Only = @(), [switch]$Publish)
+# -SerialTrace <dir>: each item's action is also traced for tools/research/serialcheck.py (D076):
+# `trio serialtrace on run=<item>` with the recording (after the pre-state), dumped to <dir>\<item>.
+param([string]$Out = "$env:TEMP\h2t-bossmp-live", [string]$Label = 'bossmp', [string[]]$Only = @(), [switch]$Publish,
+    [string]$SerialTrace = '')
 . "$PSScriptRoot\..\seatctx\p4-common.ps1"
 
 $PublishPy = 'C:\Users\81946\Projects\GenesisSimEngine\agent-server\data\tmp\Es3xLA5-iG7B\site\h2t-videos\publish.py'
@@ -192,10 +195,15 @@ function Push-Stage($g, [int]$Stage) {
 function StartRecord([string]$Item) {
     $r = TrioSoft @('record', 'start', "$Label-$Item")
     if (!$r) { Check $Item 'recording started (D042)' $false 'record start failed' } else { $script:recording = $Item }
+    if ($SerialTrace) { $null = Trio @('serialtrace', 'on', "run=$Item") }
 }
 function StopRecord {
     if (!$script:recording) { return }
     $item = $script:recording; $script:recording = $null
+    if ($SerialTrace) {
+        $null = TrioSoft @('serialtrace', 'dump', (Join-Path $SerialTrace $item))
+        $null = TrioSoft @('serialtrace', 'off')
+    }
     $r = TrioSoft @('record', 'stop')
     $script:videos += [ordered]@{ item = $item; file = $(if ($r) { $r.file } else { $null }) }
 }

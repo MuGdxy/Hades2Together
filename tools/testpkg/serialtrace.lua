@@ -44,7 +44,7 @@
 -- counts the slices that wrote something.
 --
 -- Console: serialtrace on [run=<label>] [cap=<n>] [include=<pattern>] [exclude=<pattern>]
---          | off | status | dump [<file>] | clear | fault personal on|off
+--          | pause | resume | off | status | dump [<file>] | fault personal on|off
 -- cap: actions recorded per segment (default 2000; the rest are counted as
 -- truncated). fault personal on: the seat context no longer swaps the
 -- personal partition (test-only, the deliberate violation of the checker's
@@ -887,6 +887,10 @@ function ST.console(console, words, handlers)
     if T.on then unhookAll(T) end
     T.on = false
     return "OK " .. ST.statusLine(T) .. tail
+  elseif verb == "pause" or verb == "resume" then
+    -- pause: the hooks stay, nothing is recorded (CLI pre-states between the traced actions)
+    if T.game and (T.scopedOrig or verb == "pause") then T.on = verb == "resume" end
+    return "OK " .. ST.statusLine(T) .. tail
   elseif verb == "status" then
     return "OK " .. ST.statusLine(T) .. tail
   elseif verb == "dump" then
@@ -900,7 +904,7 @@ function ST.console(console, words, handlers)
     setPersonalFault(T, words[4] == "on")
     return "OK " .. ST.statusLine(T) .. tail
   end
-  return "ERR usage: serialtrace on [run=..] [cap=..] [include=..] [exclude=..] | off | status | dump [<file>] | fault personal on|off" .. tail
+  return "ERR usage: serialtrace on [run=..] [cap=..] [include=..] [exclude=..] | pause | resume | off | status | dump [<file>] | fault personal on|off" .. tail
 end
 
 return ST
