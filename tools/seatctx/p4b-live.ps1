@@ -52,7 +52,10 @@ try {
     # Polled (D053/D079): each seat's regen has started once its mana rises above
     # the spend; then until both gained 12 more (timeout only as a guard). The
     # rate is read back from the polled samples, not used to decide when to go on.
-    $s1, $s2 = Num ($r.mana -replace '.*seat1:mana=[0-9.]+->([0-9.]+)/.*', '$1'), Num ($r.mana -replace '.*seat2:mana=[0-9.]+->([0-9.]+)/.*', '$1')
+    # (two statements: `Num (a), Num (b)` would pass both to the first Num, run p4c-1)
+    $s1 = Num ($r.mana -replace '.*seat1:mana=[0-9.]+->([0-9.]+)/.*', '$1')
+    $s2 = Num ($r.mana -replace '.*seat2:mana=[0-9.]+->([0-9.]+)/.*', '$1')
+    if ($null -eq $s1 -or $null -eq $s2) { Fail "M: cannot read the spend result ($($r.mana))" }
     $deadline = (Get-Date).AddSeconds(10)
     do { $a1, $a2 = (Mana 1), (Mana 2) } while ((Get-Date) -lt $deadline -and ($a1 -le $s1 -or $a2 -le $s2))
     $ta = Get-Date
