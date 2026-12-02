@@ -21,8 +21,8 @@
 `src/hack/seat_personal.lua`，由 `seat_context.lua` 的 `setHero`（与 P4 字段交换同一个切换点）驱动：席位上下文把 `CurrentRun.Hero` 换成某席英雄时，GameState 的个人顶层键与 CurrentRun 的个人记录指向该席的表（标量直接换值）。所以原版代码在某席上下文里读写的就是该席的钱包与装备，原版函数不改。
 
 - **按玩家身份存**（D058-4、D060-4）：每席状态以名册显示名为键（net 阶段换 Steam ID）；同一玩家换了座位仍取回自己的状态。持有世界的席换了玩家时，先把世界里的值存给原玩家。
-- **模板**：首次接入时存档自身的个人值是模板（房主世界的“存档本人”）；新玩家从模板深拷贝开始（D058-7 中途加入复制随机玩家是第二段）。`seatctx off` 把模板放回 GameState，世界条目并回模板表；再 on 时各席状态仍在。
-- **世界库存**：分拆表的每席表只存本席条目，元表把世界条目的读、写、`pairs` 转发到同一张世界表；任何席、任何上下文读 `GameState.Resources.HadesSpearPoints` 都是同一份，原版需求路径照常成立。已知边界：原版直接 `next(t)`（`IsEmpty`、`DeepCopyTable`）只看到本席条目。
+- **模板与中途加入**：首次接入时存档自身的个人值是模板（房主世界的“存档本人”），第一位玩家从模板开始；之后新出现的身份随机复制一名在线玩家的个人状态（D058-7，按身份哈希选取，同一身份重来选同一人；读回 `seatPersonal copied= origins=<身份><来源>`）。`seatctx off` 把模板放回 GameState，世界条目移回模板表；再 on 时各席状态仍在。
+- **世界库存与分拆表**（第二段第 5 项改）：世界条目只存在一处——当前在 GameState/CurrentRun 里的那几张表（持有世界的席的表，或模板）。切换时按 `SeatState.worldKeys`（剧情钥匙 3、工具 8、主线句约 40 加测试标记，已知短表）把世界条目从离开的表移到进来的席的表；各席存着的表只有本席条目。于是原版看到的每张表都是普通的原版形状：读、写、`pairs`、裸 `next`、`IsEmpty`、`DeepCopyTable`、存盘都看得到世界条目。第一段的转发元表对裸 `next` 不可见，这是实现层根源（第 3 类），改机制而不是逐个调用点补。
 - **一夜**：CurrentRun 的个人记录按（玩家，这一夜的 CurrentRun）存；新的一夜（原版 `StartNewRun` 换了 CurrentRun）各席从空表开始，钱包等 GameState 值保留。
 - **唯一写入口**：`Game:SeatPersonalApply(seat, ops)` → `Personal.applyOps`（lead 2026-12-02：dialog 的本地私聊结果、hub 的个人增量都走它）。ops 为 `SeatState.diff` 的表+键操作；逐路径 classify，只写该席个人条目（写进该席的实时表，无论它此刻是否持有世界），世界路径（剧情钥匙、工具、主线句、任何非个人键）拒收并计数（`seatPersonal applied= applyRefused=`）；写完该席版本加一并重算摘要，返回 `{applied, refused, version, digest}`。
 - **共享对白记录写入每席**：`Personal.writeEach(P, g, seats, root, key, entry, value)`（dialog ③：非主线共享对白写入每个在线席；离线席补写是第二段）。
@@ -74,9 +74,55 @@
 
 drop（boss kill → 两席各 +1）等 p5use 合入后跑（lead 决定 (a)）。
 
-## 8. 根源判断与待办
+## 8. 第二段
+
+每项按 `docs/architecture-target.md` 第 3 节审核清单：归属 / 计算图分类与串行等价理由 / 可达与可见 / 根源三类与折中 / 测试正交。
+
+### 8.1 世界购买各付原价（D058-2、D061-6 澄清、D061-7）
+
+`src/hack/world_purchase.lua`。`buy start <席> <WorldUpgrade>` → 在线各席 `buy confirm <席>`（离线席不等、不付）→ 权威执行：① 每个在线席在自己上下文用原版 `GetResourceAmount` 核对价格，任一席不够整体拒绝，读回差额 `<席>:<资源>:<有>/<需>`；② `PurchaseRequirements`（团队视图）；③ 每席在自己上下文原版 `SpendResources` 扣原价；④ 在发起者任务里写世界效果一次（原版 `AddWorldUpgrade`、`RemoveCosmetics`、`OnPurchasedFunctionName`、`LastGhostAdminPurchase`、`OnActivateFunctionName`、`ActivateConditionalItem`、`ActivateUnits`、`CookStatus`/`OnActivateFinishedFunctionName`）；⑤ 产物：普通资源每个付了原价的席各一份（有熬制时间的配方在原版 `UseCauldronCookComplete` 时发给每个付款人，离线付款人直接写入其分区），世界库存清单内的（`MixerShadow`）一份进世界库存。`buy cancel`、`config.worldBuySeconds` 超时保护（D079）。原版界面购买 `HandleGhostAdminPurchase` 在权威上改为发起同一个世界购买（D037 一个入口）。读回 `buy status` / `status.txt` 的 `worldBuy pending= last=<done|refused|cancelled|timeout> ... paid= shortfall= counts=`。
+
+团队视图（D061-7）：数据需求里读 `GameState.Resources/LifetimeResourcesGained/LifetimeResourcesSpent` 的路径条件，按在线各席的最大值求值（任一席持有即成立；“没有”= 没有任何一席有），同一张需求表里的其他条件照原版；原版 `RequireAffordableGhostAdminItems` 按物品逐席在各自上下文调原版判定，“买得起”= 某物品每个在线席都买得起。
+
+- 归属：权威状态（世界购买是同步点）；界面只在客户端（D078），权威不开釜界面。
+- 计算图：同步点（屏障）。扣款写各席个人分区（1 类，各席只写自己的），世界效果写 exclusive 世界键一次；串行等价：确认齐了在权威上按“检查→全员扣→世界效果”一次执行，等价于所有席在该点前后串行。
+- 可达/可见：钱包与世界升级是可达数据；釜界面与演出是显示。
+- 根源：**原版机制不支持**——原版把扣款写在演出函数里（`GhostAdminPresentation.lua:194 CauldronResourceSpendPresentation`，由 `DoGhostAdminPurchase` 调），且只有一个付款人“那个英雄”。折中：权威执行购买的数据步骤（与 D078“权威执行数据函数、客户端呈现”一致）；离线测试与原版单人购买路径逐项比对 GameState（等价）。离理想差：演出函数里若再藏状态写入需追踪器（presentationOnly/读写集）逐个确认。
+- 测试：`tests/seat_world_buy.lua`（8 项：一席不够整体拒绝、都够各扣一次世界写一次、离线不付、产物每席/世界一份、与原版等价、团队视图两种、原版界面路由）。
+
+### 8.2 主线送礼团队事件（D064 补充）
+
+`src/hack/team_gift.lua`。`gift <席> <npc> <资源> [数量]`：在送礼者上下文用原版 `GetRandomEligibleTextLines` 选出这档礼物对白；普通档是送礼者自己的（原版 `GiveGift`，只写其分区）；主线档（`mainline_choices.gifts` 的门槛档及其前置档）是团队事件：每个在线席都要付得起（否则整体拒绝并读回差额）→ 发起者原版 `GiveGift`（对白经 dialog 的共享模式 `talkSharedNext` 全队一起看）→ 其他在线席在各自上下文原版 `SpendResources` 扣一份并写入同样的送礼记录（`Game:GiftRecords`：`GiftLogic.lua:201-228` 与 `NarrativeLogic.lua:356-357` 的那几条）→ dialog 的主线账本事件带上 `gift`，供离线席补写。读回 `gift status` / `teamGift ...`。
+
+- 归属：权威（同步点）；对白呈现在客户端（dialog）。
+- 计算图：同步点；每席写自己的个人分区。
+- 根源：**原版机制不支持**——原版一次送礼只有一个送礼者；其他席的记录由 `GiftRecords` 写，离线测试证明它与原版 `GiveGift` 为送礼者写的记录逐项相同。
+- 边界：NPC 在送礼对白末尾调用的 `GiveGiftDirectly`（信物）仍只在发起者上下文运行，其他席是否也得信物待定（D064-1 说信物每席一份，写入哪些键需再盘一次）。原版界面送礼 `SelectGift`→`GiveGift` 在权威上尚未路由到 `TeamGift`（客户端界面接入时用同一个函数）。
+
+### 8.3 离线补写（D066 补充）
+
+`Game:TalkMainlinePerSeatWrite(seat, event)`（dialog 的 `TalkMainlineCatchUp` 在该席重新上线时调用）：事件带 `gift` 时为该席写同样的送礼记录，不扣资源；主线对白本身的记录是世界一份，上线即可见，无需补写。
+
+### 8.4 中途加入（D058-7）
+
+见第 2 节“模板与中途加入”。`tests/seat_personal.lua`：第三位玩家加入时复制在线玩家之一的钱包与装备，是复制不是共享，同一身份选择稳定。
+
+### 8.5 分拆表与裸 next（第 5 项）
+
+见第 2 节“世界库存与分拆表”。`tests/seat_personal.lua`：世界库存在 `pairs`、裸 `next`、无元表、`DeepCopyTable` 下可见；工具（世界）在另一席上下文的 `IsEmpty` 与整表拷贝里可见；`tools/research/seat_state.lua --check` 核对原版武器商店的每个 `Tool*` 物品都在 `SeatState.TOOLS` 里。
+
+### 8.6 存盘（D058-4、D060-3）
+
+`Personal.saveWith`，由 P3 的存档守卫 `Game:GuardSave` 调用（`config.saveWithSeats = true` 时）：在原版玩家单位那一席的上下文里（`CurrentRun.Hero` = 原版自己的英雄、P4 字段是它的），把每位玩家的个人分区按身份写进 `GameState.H2TPersonal`（H2T 命名空间，原版不读；世界条目不在其中），GameState 的原版个人字段放回存档本人的值（模板，世界条目移入），然后让引擎存盘，之后恢复在线状态。读档（新的 GameState）在接入时取回各玩家（`importSave`，本夜记录在 `CurrentRun.H2TRunId` 一致时一并取回）并删掉命名空间。离线：存 → 读后每席摘要与存前相同。
+
+**结论**：机制已就绪、离线往返摘要一致；“有人在线拒绝存档”可以解除，但默认仍关（`saveWithSeats=false`），需要先做一次实机“存 → 退出 → 读档 → 两席摘要比对”（引擎是否完整序列化 `GameState.H2TPersonal` 嵌套表、`StripRunForSave` 是否动 CurrentRun 的 H2T 键，只能实机确认）。通过后把默认改为开，并删掉 README 的“只支持关存档联机”。
+
+### 8.7 trio state 分区感知（测试工具，第 7 项）
+
+`trio state set|get|apply|dump --seat <n>`：服务器按分区表分类每条路径；个人路径不带 `--seat` 拒绝（否则写的是此刻持有世界的那一席），带了则经 `Game:SeatPersonalApply` 写该席分区（深路径按“表+键”整条改写）；世界路径照旧走 mprim 的事务与不变量；`get --seat` 读该席值，`dump --seat` 导出该席视图（含全部个人键）。根源：第 3 类（工具不知分区，各功能各写一套，如 dialog 的 `npc record`）。测试 `tests/state_partition.lua`。
+
+## 9. 根源判断与待办
 
 - **需求矛盾**：无。D063-3（对白记录世界一份）已被 D068-1 修订为非主线按席，本分区按 D068-1。
-- **原版机制不支持**：原版 `next` 绕过元表，分拆表的世界条目对 `next` 不可见（只影响 `IsEmpty`/`DeepCopyTable` 一类整表操作；钱包整表拷贝只在 StoryReset 托管，第二段处理）。
-- **实现**：个人字段按玩家身份存、与 P4 同一切换点；没有补丁式特例。
-- 第二段：世界购买各付原价（D058-2/D061-6/D061-7 团队视图）、主线送礼团队事件、离线上线补写（D066 补充）、StoryReset 托管逐钱包、存盘（解除关存档限制，D060-3：`Save` 前放回模板，各玩家状态写入 H2T 命名空间，序列化用 `SeatState.encode`）、中途加入复制随机玩家（D058-7）。
+- **实现**：个人字段按玩家身份存、与 P4 同一切换点；世界条目随持有者移动（第二段第 5 项，取代转发元表）；没有补丁式特例。
+- 待办：StoryReset 托管逐钱包（原版 `StoryResetLogic.lua:182` 只托管当前钱包）；主线送礼的信物（`GiveGiftDirectly`）对其他席；原版界面送礼在权威上的路由；存盘实机往返后打开 `saveWithSeats`；boss 掉落两席各 +1 的实机（等 p5use）。

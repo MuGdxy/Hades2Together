@@ -44,6 +44,8 @@
 | `src/hack/game.lua` | 游戏进程 | Game 类的组装：`Game.PARTS` 各部分的方法并入 Game；构造、`Install`、`Step`、`OnMap`。 |
 | `src/hack/seat_personal.lua` | 权威 | 每席个人状态随席位上下文交换（按玩家身份存、世界条目转发世界库存）、唯一写入口 `applyOps`、`writeEach`、钱包读回（perseat）。 |
 | `src/client/wallet_hud.lua` | 访客 | 本席钱包的 HUD 一行（只显示，D073）。 |
+| `src/hack/world_purchase.lua` | 权威 | 世界购买：在线各席确认、各付原价、世界效果一次、产物每付款席/世界一份；持有类条件与“买得起”的团队视图（perseat 第二段，D058-2/D061-6/D061-7）。 |
+| `src/hack/team_gift.lua` | 权威 | 送礼按席；主线档送礼为团队事件，离线席上线补写送礼记录（perseat 第二段，D064/D066）。 |
 | `src/hack/room_track.lua` | 游戏进程 | 每次地图加载跟踪的原版房间（战斗房与 Hub）。 |
 | `src/hack/actors.lua` | 权威 | 英雄、敌人、房间（出口、遭遇、奖励与每席认领）的投影，snap2 来源。 |
 | `src/hack/seat_bind.lua` | 权威 | 绑定层（P3）：原版单位属于哪一席（`StockSeat`）、`SeatHero(seat)`、`SeatWorld`；访客席原生单位、出生点、法杖、该 run 的席位英雄表。 |
