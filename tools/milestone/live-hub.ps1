@@ -472,11 +472,16 @@ Section 'h8' {
     $r = Trio @('net', '2', 'rejoin') -Soft
     $until = [DateTime]::UtcNow.AddSeconds(60)
     do { $a2 = GuestLocal 'guest2'; if ([int]$a2.installs -gt [int]$b2.installs -and $a2.mode -ceq 'local') { break }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $until)
+    # The uplink and check state right after the resume install (live run 24: two
+    # personal SpeechRecord mismatches after the rejoin, then consistent).
+    Note ("guest2 at install: " + (@((ProfileFile 'guest2' 'view-status.txt') -split "`r?`n" | Where-Object { $_ -cmatch '\A(hubUplink|seatUplink|hubCheck|hubStream) ' }) -join ' | '))
+    Note ("server at install: " + (StatusLine 'server' 'status.txt' 'hubCheck seat=2 ') + ' | ' + (StatusLine 'server' 'status.txt' 'seatUplink seat=2 '))
     $after = WaitCheck 2 { param($c) $c.checks -ge 2 } 60
     $more = WaitCheck 2 { param($c) $c.checks -ge $after.checks + 1 } 30
     $until = [DateTime]::UtcNow.AddSeconds(20)
     do { $pb1 = GuestLine 1 'hubPeers '; $pb2 = GuestLine 2 'hubPeers '; if ([int](Field $pb1 'drawn') -ge 1 -and [int](Field $pb2 'drawn') -ge 1) { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
     $up2 = StatusLine 'server' 'status.txt' 'seatUplink seat=2 '
+    Note ("guest2 at the end: " + (@((ProfileFile 'guest2' 'view-status.txt') -split "`r?`n" | Where-Object { $_ -cmatch '\A(hubUplink|seatUplink|hubCheck) ' }) -join ' | '))
     $ok = @((Check ([int]$a2.installs -gt [int]$b2.installs -and $a2.mode -ceq 'local' -and $a2.kind -ceq 'resume') "H8b guest 2 installed a resume commit and runs local again ($(LocalText $a2))"),
         (Check ($more.world -eq $c2.world -and $more.personal -eq $c2.personal) "H8b seat 2's checks after the rejoin: no new mismatch ($($more.serverLine))"),
         (Check ([int](Field $pb1 'drawn') -ge 1 -and [int](Field $pb2 'drawn') -ge 1) "H8b the two seats see each other again ($pb1; $pb2)"))
