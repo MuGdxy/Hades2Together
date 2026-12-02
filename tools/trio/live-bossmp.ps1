@@ -427,8 +427,14 @@ try {
         $null = Trio @('aggro', 'force', 'TyphonHead', '2')
         $null = Until { (Line 'aggroEnemy') -cmatch 'why=forced' } 20
         $null = Seats-Note 'L6 pre'
+        $null = Advance-Until @('boss', 'invulnerable', '==', 'none', '--unit', $g.boss) 150
         StartRecord 'L6'
-        $null = Trio @('boss', 'phase', '5', '--unit', 'TyphonHead', '--seat', '1', '--timeout', '30')
+        # One action: retail Damage over stage 4's zero line (a phase line with the vow). A hit that the
+        # stage's own transition still blocks is tried again (run 10).
+        for ($try = 0; $try -lt 3; $try++) {
+            if (TrioSoft @('boss', 'phase', '5', '--unit', 'TyphonHead', '--seat', '1', '--timeout', '30')) { break }
+            $null = Advance-Until @('boss', 'invulnerable', '==', 'none', '--unit', $g.boss) 60
+        }
         $both = Until { $s = SeatsQuiet; "$($s[1])" -cmatch 'HostilePolymorph=true' -and "$($s[2])" -cmatch 'HostilePolymorph=true' } 40 500
         $s = Seats-Note 'L6 polymorph'
         Check 'L6' 'post: both seats polymorphed (D081-1, ApplyEffect fanned out)' $both "1: HostilePolymorph=$(Field $s[1] 'HostilePolymorph') 2: HostilePolymorph=$(Field $s[2] 'HostilePolymorph') | $($s.seatWorld)"
