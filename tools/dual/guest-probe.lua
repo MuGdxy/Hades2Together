@@ -363,9 +363,11 @@ do
           -- Disconnect and stay away (no reconnect) until "rejoin".
           probe.left, probe.leftAt = true, now
           self.client:close()
+          -- Play:step returns before its own bookkeeping while retryAt is in the future.
+          self.connection = "left"
           reply(("%s ok leave at=%.6f connects=%s"):format(id, now, tostring(self.connects)))
         elseif verb == "rejoin" and probe.left then
-          probe.left, self.retryAt = false, 0
+          probe.left, self.retryAt, self.connection = false, 0, "retrying"
           reply(("%s ok rejoin at=%.6f"):format(id, now))
         elseif verb == "pause" and tonumber(arg) and self.client then
           probe.pauses, probe.pausedAt, probe.pausedUntil, probe.resumedAt = probe.pauses + 1, now, now + tonumber(arg), nil
