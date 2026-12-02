@@ -406,6 +406,34 @@ test("M4 retail ChronosTimeSlow: the snapshot carries the time scale, the guest 
   has(game:SeatWorldLines()[2], "seatTimeScale player=1 sim=1 tm=1 applied=seat2:1", "readback")
 end)
 
+test("test package: aggro force pins the AI's pick, effect applies retail data, bossmp status reads every seat", function()
+  reset()
+  local Bossmp = env.import("test/bossmp.lua")
+  for k, f in pairs(Bossmp.methods) do game[k] = f end
+  Bossmp.wrapAggro(game)
+  local chronos = { ObjectId = 830, Name = "Chronos", AIThreadName = "AI830" }
+  stock.ActiveEnemies[830] = chronos
+  local reply = game:AggroCommand({ "aggro", "force", "Chronos", "2" })
+  has(reply, "OK aggro force enemy=830 name=Chronos seat=2", "force reply")
+  for _ = 1, 5 do
+    local seat, _, why = game:AggroPick(chronos)
+    eq(seat, 2, "forced seat"); eq(why, "forced", "why")
+  end
+  has(table.concat(game:AggroLines(), " | "), "lastPick=2 why=forced", "aggro readback")
+  has(game:AggroCommand({ "aggro", "force", "off" }), "OK aggro force off", "off")
+  stock.EffectData = { MatiHypnosis = { DataProperties = { MoveSpeed = 200 } } }
+  local hecate = { ObjectId = 831, Name = "Hecate" }
+  stock.ActiveEnemies[831] = hecate
+  clearCalls()
+  local applied = game:TestApplyEffect(2, "HecatePolymorphStun", "Hecate")
+  has(applied, "seat=2 unit=1000002 effect=HecatePolymorphStun from=831:Hecate", "effect reply")
+  eq(callsMatching("apply:"), "apply:1000002:HecatePolymorphStun", "retail ApplyEffect on seat 2's unit")
+  local rows = table.concat(game:TestBossmpRows(), " | ")
+  has(rows, "bossmpSeat seat=1 id=40000", "seat 1 row"); has(rows, "bossmpSeat seat=2 id=1000002", "seat 2 row")
+  has(rows, "HostilePolymorph=", "P4 field")
+  stock.ActiveEnemies[830], stock.ActiveEnemies[831] = nil, nil
+end)
+
 test("hot reload keeps one layer and the world state", function()
   local class = getmetatable(game).__index
   for _ = 1, 3 do

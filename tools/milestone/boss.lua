@@ -35,7 +35,13 @@
 --     a press does.
 --
 -- Selectors: (none) the main guardian; `all` every live guardian of the room;
--- a unit name (`SirenDrummer`); an object id.
+-- a unit name (`SirenDrummer`); an object id. A name or id that is no
+-- guardian selects a live enemy of the room with health (a mini-boss such as
+-- FogEmitter_Elite, bossmp L4).
+--
+-- `boss weapon <WeaponName> [--unit <sel>]` (bossmp, combat-risk §5.1): the
+-- unit's next attack is that weapon, through the retail field the AI reads
+-- (enemy.ForcedNextWeapon, EnemyAILogic.lua:1246); the AI fires it itself.
 
 local Boss = {}
 
@@ -119,6 +125,13 @@ function Boss.select(g, state, selector)
   if #out == 0 then
     for seenId, u in pairs(state.seen) do
       if u.IsDead and (u.Name == selector or seenId == id) then out[#out + 1] = u end
+    end
+    table.sort(out, function(a, b) return a.ObjectId < b.ObjectId end)
+  end
+  if #out == 0 then
+    for oid, u in pairs(type(g.ActiveEnemies) == "table" and g.ActiveEnemies or {}) do
+      if type(u) == "table" and not u.IsDead and (oid == id or u.Name == selector) and type(u.MaxHealth) == "number"
+        and u.MaxHealth > 0 and u.ObjectId == oid then out[#out + 1] = u end
     end
     table.sort(out, function(a, b) return a.ObjectId < b.ObjectId end)
   end
@@ -307,7 +320,8 @@ local function statusRows(g, units)
 end
 
 Boss.USAGE = "boss status [--unit <sel>] | boss hp <n|p%> [--unit <sel>] [--seat <s>] | boss phase <k> [--unit <sel>] [--seat <s>]"
-  .. " | boss kill [--unit <sel>] [--seat <s>] | boss spawns [--unit <sel>] | screen status | screen close runclear"
+  .. " | boss kill [--unit <sel>] [--seat <s>] | boss spawns [--unit <sel>] | boss weapon <WeaponName> [--unit <sel>]"
+  .. " | screen status | screen close runclear"
 
 -- words: { "boss"|"screen", ... }. ctx: { state = <table kept across calls>,
 -- seatUnit = function(seat) -> hero unit }. Returns ok, summary, rows.
@@ -389,6 +403,19 @@ function Boss.command(g, words, ctx)
     end
     for _, row in ipairs(statusRows(g, units)) do rows[#rows + 1] = row end
     return true, ("boss %s %s units=%d attacker=%s"):format(verb, rest[1] or "", #units, attacker and ("seat" .. o.seat) or "none"), rows
+  end
+  if verb == "weapon" then
+    if #rest ~= 1 or not rest[1]:match("^[%w_]+$") then return false, Boss.USAGE, {} end
+    local units, why = Boss.select(g, state, o.unit)
+    if not units then return false, why, {} end
+    if type(g.WeaponData) == "table" and g.WeaponData[rest[1]] == nil then return false, "no retail weapon " .. rest[1], {} end
+    local rows = {}
+    for _, u in ipairs(units) do
+      u.ForcedNextWeapon = rest[1]
+      rows[#rows + 1] = ("weapon id=%d name=%s forced=%s"):format(u.ObjectId, tostring(u.Name), rest[1])
+    end
+    for _, row in ipairs(statusRows(g, units)) do rows[#rows + 1] = row end
+    return true, ("boss weapon %s units=%d"):format(rest[1], #units), rows
   end
   if verb == "spawns" then
     if #rest ~= 0 then return false, Boss.USAGE, {} end
