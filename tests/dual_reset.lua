@@ -259,6 +259,13 @@ do
   local wrapper = h.StartNewRun
   Reset.install(s, h, function() return hgame end)
   eq(h.StartNewRun, wrapper, "StartNewRun wrapped once")
+  -- A reload: the hook calls the newest module, no second hook.
+  local ResetReloaded = assert(loadfile("tools/dual/reset.lua"))()
+  local calls = 0
+  local stockStart = ResetReloaded.startNewRun
+  ResetReloaded.startNewRun = function(...) calls = calls + 1; return stockStart(...) end
+  ResetReloaded.install(s, h, function() return hgame end)
+  eq(h.StartNewRun, wrapper, "a reload keeps the hook")
 
   -- Hub maps and unknown maps are refused before anything loads.
   local loads = #h.loads
@@ -286,6 +293,7 @@ do
   eq(r.written, #all, "every write applied")
   eq(s.fresh.TextLinesRecord.ApolloFirstPickUp, nil, "the dump base is the cold boot before the preset writes")
   eq(s.fresh.CompletedRunsCache, 0)
+  eq(calls, 1, "the hook ran the reloaded module")
   game.roomSync = nil
   hgame.roomSync = { phase = "running", startedAt = 20.5 }
   Reset.update(s, h, hgame, { room = { id = 90, name = "F_Opening01", leaving = false, rewards = {} } }, 21)

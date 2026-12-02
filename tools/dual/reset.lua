@@ -147,26 +147,32 @@ function Reset.applyWrites(state, g, pending, root)
   if root == "CurrentRun" and state.request then state.request.written = pending.applied or 0 end
 end
 
+-- The stock StartNewRun of a cold boot (inner: the function the hook wraps).
+-- Keeps the GameState right after GameStateInit (stock automatic unlocks
+-- included, no preset write yet: the base of state dump), then applies the
+-- pending preset writes on both sides of it.
+function Reset.startNewRun(state, g, inner, ...)
+  local pending = state.newRun
+  if state.freshPending and type(g.GameState) == "table" then state.fresh = Reset.copy(g.GameState) end
+  state.freshPending, state.newRun = nil, nil
+  if not pending then return inner(...) end
+  Reset.applyWrites(state, g, pending, "GameState")
+  local run = inner(...)
+  Reset.applyWrites(state, g, pending, "CurrentRun")
+  return run
+end
+
 -- Wraps RequestSave, StartNewRun and RandomInit once each; a wrapper calls the
 -- newest module (state.module), so a reload changes behaviour without a new wrapper.
 function Reset.install(state, g, getGame)
   state.module = Reset
-  if type(g.StartNewRun) == "function" and g.StartNewRun ~= state.runWrapper then
-    local original = g.StartNewRun
-    state.runWrapper = function(...)
-      local pending = state.newRun
-      -- The GameState of a cold boot right after GameStateInit (stock automatic
-      -- unlocks included), before any preset write: the base of state dump.
-      if state.freshPending and type(g.GameState) == "table" then state.fresh = Reset.copy(g.GameState) end
-      state.freshPending = nil
-      if not pending then return original(...) end
-      state.newRun = nil
-      state.module.applyWrites(state, g, pending, "GameState")
-      local run = original(...)
-      state.module.applyWrites(state, g, pending, "CurrentRun")
-      return run
-    end
-    g.StartNewRun = state.runWrapper
+  -- runHook delegates everything to the module. (An earlier revision installed
+  -- state.runWrapper with its logic inside; a reload keeps that one under this
+  -- hook, where it only passes through because runHook clears state.newRun.)
+  if type(g.StartNewRun) == "function" and g.StartNewRun ~= state.runHook then
+    local inner = g.StartNewRun
+    state.runHook = function(...) return state.module.startNewRun(state, g, inner, ...) end
+    g.StartNewRun = state.runHook
   end
   if type(g.RequestSave) == "function" and g.RequestSave ~= state.saveWrapper then
     local original = g.RequestSave

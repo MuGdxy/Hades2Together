@@ -84,6 +84,38 @@ M0 表里用到而原来没有的条件，逐个列出：
 - `tests/milestone_presets_stock.lua`（local 层，读已安装原版脚本）：预设里所有名字都有原版定义。
 - `tests/trio_milestone.ps1`：CLI 侧（见 `docs/trio.md`）。
 
-## 6. 实机结果
+## 6. 实机结果（2026-12-02，常驻 trio，视频见 h2t-videos 页 task `mprim`）
 
-（见下次更新）
+### S0 前三条边（`tools/milestone/live-s0.ps1 -Restart`）
+
+| 边 | 前态 | 动作 | 后态读回（服务器 / G1 / G2） |
+| --- | --- | --- | --- |
+| 0.1 | `GameState = nil`（冷启动） | `trio reset new F_Opening01` | `map=F_Opening01`，遭遇 `OpeningEmpty`，`RunHistory={}`，`CompletedRunsCache=0`，`IllegalConversationModification=nil`（`GameStart` 图，可存盘）；两访客席 1/席 2，本地与视图房间都是 F_Opening01、实例对齐；`gatePersist`/`gatePlatform` 增量 0 |
+| 0.2 | 0.1 的后态（`OpeningEmpty` 自行完成，出口开） | `trio exit 1 start`、`trio exit 2 confirm`（D039 投票，原版门） | `map=F_Combat01`，遭遇 `FIntroFight`，`ForceLootName=ApolloUpgrade`，`RoomHistory[1]=F_Opening01`；两访客跟随对齐。随后 `checkpoint save mprimFCombat01` → `stored=file skipped=0` |
+| G3 | 检查点已写盘 | 杀掉服务器进程，`trio recover`；`trio reset mprimFCombat01` | 新进程内存里没有检查点，从文件恢复：`fromFile=true`，房间与遭遇同保存时 |
+| 0.3 | 检查点 `mprimFCombat01`（来自文件）+ `god all lock` | `trio env clear`（原版逐波 `Kill`） | 遭遇完成，`GameState.EncountersCompletedCache.FIntroFight=1`，奖励 `ApolloUpgrade` 在场；两访客在场、隔离增量 0 |
+
+### 预设、不变量、等待、导出（`tools/milestone/live-presets.ps1`）
+
+| # | 前态 | 动作 | 后态读回 |
+| --- | --- | --- | --- |
+| P1 | 冷启动 + `P1-pre` | `reset new F_Opening01 --preset P1-pre` | 10 条写入全部生效；原版选遭遇看到预设：`FCastTutorialFight`（`OpeningEmpty` 要求没用过阿波罗，`FCastTutorialFight` 在 `OpeningEmpty` 完成且自身未完成时强制） |
+| P2 | 冷启动 + `P2` | `reset new F_Opening01 --preset P2` | `OpeningGeneratedF`；`CompletedRunsCache=2`、`ClearedRunsCache=1`、`ClearedUnderworldRunsCache=1` 由 `RunHistory` 重算；`RunHistory[2].Hero`、`.ActivationRecord` 是表 |
+| P3 | P2 的房间 | 四种违背不变量的 `state set` | 全部拒绝，各报原因（本夜记录超出终身记录、派生缓存、未 Added 的咒语、非原版资源名），状态不变 |
+| P4 | P2 的房间 | `state set` 6 条，再 `wait textline/upgrade/resource/field/map/credits/vote` | 全部满足（6–102 ms） |
+| P5 | P2 + P4 的写入 | `state dump P3x --base P2` | 只含新字段（`HecateAboutHermes01`、AltRunDoor 四表、本夜进房）；第 1 次跑带出了冷启动的自动解锁与 RunHistory 规整空表，改为相对“冷启动 + 基底”差分后重跑 |
+
+### 直载与原版进房（G17，`tools/milestone/equivalence.ps1`）
+
+每类一对：A = `reset new X`；B = `reset new <前一房>` → `trio enter X`（原版 `LeaveRoom`）。
+
+| 类别 | X（B 的前一房） | 相同 | 不同（A / B） |
+| --- | --- | --- | --- |
+| 新档开场 | F_Opening01（—） | 冷启动就是原版新档路径（`StartNewGame("F_Opening01")`） | — |
+| 战斗房 | F_Combat01（F_Opening01） | 地图、遭遇 `FIntroFight`、奖励类型与强制阿波罗、`NextRoomSet`、门数、英雄最大血量 | `RunDepthCache` 1/2、`BiomeDepthCache` 0/1、`EnteredBiomes` 0/1、`RoomHistory` 0/1、前一房的 `RoomCountCache`/`RoomsEntered`；`IllegalConversationModification` true/nil（A 不是 GameStart 图） |
+| 区首房 | G_Intro（F_PostBoss01） | 地图、遭遇 `Empty`、`EnteredBiomes=1`、门数 | 深度、历史、前一房计数，`BiomesReached` 少前一区 F |
+| 守卫房 | F_Boss01（F_PreBoss01） | 遭遇 `BossHecate01`、掉落 `MixerFBossDrop` | 深度（`BiomeDepthCache` 0/2）、历史、前一房计数 |
+| 带房间事件的区首房 | I_Intro（H_PostBoss01） | 遭遇 `Empty`、`RemainingClockworkGoals=5`（`InitClockworkGoalReward` 照常执行） | 深度、历史、前一房计数，`BiomesReached` 少 H |
+| 地表开场 | N_Opening01（—） | 冷启动进 N 区 Starting 房（与原版 `ChooseStartingRoom("N")` 同一个 `StartNewRun`） | 无预设时遭遇是 `OpeningEmpty`、强制奖励 `ZeusUpgrade`（原版新档没用过阿波罗）；真实地表夜要预设（至少 P1-pre），`OpeningGeneratedN` 与诅咒才出现 |
+
+结论：直载建出的房间内容（遭遇、奖励、房间事件、下一区、门）与原版走门进入相同；不同的只是“本夜走到哪了”：深度、`RoomHistory`、前一房计数、`BiomesReached`、非区首房的 `EnteredBiomes`。依赖这些的跳转（M0 2.4 H 区第 3 间强制 `H_Bridge01`、`F_PreBoss01` 在深度 10、按 `BiomeDepthCache` 的奖励几率）不能只靠直载：用检查点，或从前一房 `trio enter`/投票走门。`RunDepthCache`/`BiomeDepthCache` 由原版 `UpdateRunHistoryCache` 按 `RoomHistory` 重算，直接写缓存没有用。（`enemies` 只是读回那一刻的 `ActiveEnemies` 数，随生成节奏变化，不作比较项。）
