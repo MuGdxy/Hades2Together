@@ -451,7 +451,8 @@ for _, r in ipairs(RUN_ROWS) do
   table.insert(SeatState.ORDER.CurrentRun, r[1])
 end
 for _, r in ipairs(RUN_PERSONAL) do
-  SeatState.RUN[r[1]] = { table = "CurrentRun", key = r[1], part = P, why = r[2] }
+  -- scalar: a value, not a record table (a new night starts it at nil)
+  SeatState.RUN[r[1]] = { table = "CurrentRun", key = r[1], part = P, why = r[2], scalar = true }
   table.insert(SeatState.ORDER.CurrentRun, r[1])
 end
 for _, r in ipairs(RUN_WORLD) do

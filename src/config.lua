@@ -16,6 +16,9 @@ return {
   exitVoteSeconds = 30,
   -- perseat: a pending world purchase (buy start) not confirmed by every online seat is cancelled after this (timeout protection, D079).
   worldBuySeconds = 60,
+  -- perseat phase 2 item 6: allow the authority's save while seats are online, every player's personal
+  -- state saved by identity in the host world (GameState.H2TPersonal). Off until a live save -> reload check.
+  saveWithSeats = false,
   -- D036: seconds the room-entry barrier waits for every seat's roomReady.
   roomSyncTimeout = 30,
   -- Guest view: seconds a map follow may load before it fails and is retried

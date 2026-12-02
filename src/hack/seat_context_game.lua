@@ -96,6 +96,19 @@ function Game:GuardSave(name, nextFn, ...)
   local guard = self.saveGuard or { refused = 0, allowed = 0 }
   self.saveGuard = guard
   local online = self:OnlineSeats()
+  -- perseat phase 2 item 6: with every player's personal state exported by
+  -- identity (GameState.H2TPersonal) and the save's own personal values in
+  -- the retail fields, written in the retail player unit's context (its
+  -- hero in CurrentRun.Hero, its P4 fields), the save no longer carries the
+  -- seats' state in retail fields. config.saveWithSeats turns it on.
+  local s = self:SeatContext()
+  if #online > 0 and config and config.saveWithSeats == true and SeatContext.active(s) and s.personal and s.stock then
+    local g = rom.game
+    guard.allowed = guard.allowed + 1
+    guard.withSeats = (guard.withSeats or 0) + 1
+    guard.last = ("allowed entry=%s reason=perseat seats=%s"):format(name, table.concat(online, ","))
+    return SeatContext.scoped(s, g.CurrentRun, s.stock, Personal.saveWith, s.personal, g, nextFn, ...)
+  end
   if #online > 0 then
     guard.refused = guard.refused + 1
     guard.last = ("refused entry=%s reason=seats-online seats=%s"):format(name, table.concat(online, ","))
@@ -108,7 +121,7 @@ end
 
 function Game:SaveGuardLine()
   local guard = self.saveGuard or { refused = 0, allowed = 0 }
-  return ("saveGuard refused=%d allowed=%d last=%s"):format(guard.refused, guard.allowed,
+  return ("saveGuard refused=%d allowed=%d withSeats=%d last=%s"):format(guard.refused, guard.allowed, guard.withSeats or 0,
     guard.last and guard.last:gsub("%s", "_") or "none")
 end
 

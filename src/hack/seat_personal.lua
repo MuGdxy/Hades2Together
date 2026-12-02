@@ -209,7 +209,7 @@ local function runTables(P, g, player)
   local run = g.CurrentRun
   if player.run ~= run then
     player.run = run
-    for _, key in ipairs(RUN_KEYS) do player.CurrentRun[key] = {} end
+    for _, key in ipairs(RUN_KEYS) do player.CurrentRun[key] = (not rowOf("CurrentRun", key).scalar) and {} or nil end
   end
   return player.CurrentRun
 end
@@ -470,6 +470,80 @@ function Personal.stateIO(P, g, applyFn)
     view = function(seat) return Personal.view(P, g, seat) end,
     personalKeys = function() return GAME_KEYS end,
   }
+end
+
+-- ---- the save (phase 2 item 6; D058-4, D060-3) ---------------------------
+-- A save made while seats are online stores each player's personal state by
+-- identity in the host world, under the H2T namespace GameState.H2TPersonal
+-- (the engine writes GameState whole), and the retail personal fields as the
+-- save's own (the template): the save stays a retail save of the host world
+-- plus a table retail never reads. A load gives the players back (attach ->
+-- Personal.importSave) and removes the namespace from the live state.
+Personal.SAVE_KEY, Personal.SAVE_VERSION = "H2TPersonal", 1
+
+local function exportPlayers(P, g)
+  local run = g.CurrentRun
+  local token = (P.saveCount or 0) + 1
+  P.saveCount = token
+  local players = {}
+  for id, player in pairs(P.players) do
+    local entry = { GameState = {} }
+    for _, key in ipairs(GAME_KEYS) do entry.GameState[key] = own("GameState", key, player.GameState[key]) end
+    if type(run) == "table" and player.run == run then
+      entry.CurrentRun = {}
+      for _, key in ipairs(RUN_KEYS) do entry.CurrentRun[key] = own("CurrentRun", key, player.CurrentRun[key]) end
+    end
+    players[id] = entry
+  end
+  local runId = type(run) == "table" and ("h2t-" .. tostring(os.time()) .. "-" .. token) or nil
+  return { version = Personal.SAVE_VERSION, runId = runId, players = players }, runId
+end
+
+-- Runs save(...) (the engine save) with the players exported and the save's
+-- own personal values in GameState; afterwards the live state is as before.
+-- Call in the stock hero's context (CurrentRun.Hero = retail's own hero).
+function Personal.saveWith(P, g, save, ...)
+  if not Personal.attach(P, g) then return save(...) end
+  runCheck(P, g)
+  local owner = P.owner
+  if owner ~= nil then stash(P, g) end
+  local ns, runId = exportPlayers(P, g)
+  Personal.detach(P, g)
+  local gs, run = g.GameState, g.CurrentRun
+  gs[Personal.SAVE_KEY] = ns
+  if type(run) == "table" and runId then run.H2TRunId = runId end
+  local results = table.pack(pcall(save, ...))
+  gs[Personal.SAVE_KEY] = nil
+  P.n.saved = (P.n.saved or 0) + 1
+  Personal.attach(P, g)
+  if owner ~= nil then Personal.switch(P, g, owner) end
+  if not results[1] then error(results[2], 0) end
+  return table.unpack(results, 2, results.n)
+end
+
+-- On attach to a loaded world: the players its save carries (by identity),
+-- their night records when the loaded night is the saved one.
+function Personal.importSave(P, g)
+  local gs = g.GameState
+  local ns = type(gs) == "table" and gs[Personal.SAVE_KEY] or nil
+  if type(ns) ~= "table" or ns.version ~= Personal.SAVE_VERSION or type(ns.players) ~= "table" then return end
+  local run = g.CurrentRun
+  local sameRun = type(run) == "table" and ns.runId ~= nil and run.H2TRunId == ns.runId
+  for id, entry in pairs(ns.players) do
+    local player = { GameState = {}, CurrentRun = {}, run = nil, from = "save" }
+    for _, key in ipairs(GAME_KEYS) do player.GameState[key] = deepcopy(type(entry.GameState) == "table" and entry.GameState[key] or nil) end
+    if sameRun and type(entry.CurrentRun) == "table" then
+      player.run = run
+      for _, key in ipairs(RUN_KEYS) do
+        local v = deepcopy(entry.CurrentRun[key])
+        if v == nil and not rowOf("CurrentRun", key).scalar then v = {} end
+        player.CurrentRun[key] = v
+      end
+    end
+    P.players[id] = player
+  end
+  gs[Personal.SAVE_KEY] = nil
+  P.n.imported = (P.n.imported or 0) + 1
 end
 
 -- Where each player's state came from (template | the copied identity).

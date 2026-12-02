@@ -326,6 +326,52 @@ check("D058-7: a player joining later copies an online player's personal state",
   refresh()
 end)
 
+check("save (item 6): players exported by identity, the save's own values in the retail fields; a load gives them back", function()
+  local digests, parts = {}, {}
+  for seat = 1, 2 do digests[seat] = Personal.digest(P, g, seat); parts[seat] = Personal.partition(P, g, seat) end
+  local liveWallet = g.GameState.Resources
+  local saved
+  -- the engine save: here a deep copy of what it would write
+  local function save()
+    saved = { GameState = g.DeepCopyTable(g.GameState), CurrentRun = g.DeepCopyTable(g.CurrentRun) }
+    return "saved"
+  end
+  eq(Ctx.scoped(s, run, host, Personal.saveWith, P, g, save), "saved", "save ran")
+  -- the save: retail fields = the save's own (template), players under the namespace
+  eq(saved.GameState.Resources.MetaCurrency, 100, "retail wallet in the save = the save's own")
+  local ns = saved.GameState[Personal.SAVE_KEY]
+  eq(ns and ns.version, 1, "namespace")
+  eq(ns.players.Alice.GameState.Resources.MetaCurrency, amount(1, "MetaCurrency"), "Alice's wallet saved")
+  eq(ns.players.Bob.GameState.Resources.MetaCurrency, amount(2, "MetaCurrency"), "Bob's wallet saved")
+  eq(ns.players.Bob.GameState.Resources.HadesSpearPoints, nil, "no world entry in a player")
+  eq(saved.GameState.Resources.HadesSpearPoints, 0, "the world inventory in the retail field")
+  -- the live state is back
+  eq(g.GameState[Personal.SAVE_KEY], nil, "no namespace in the live state")
+  eq(g.GameState.Resources, liveWallet, "the live wallet table is back")
+  for seat = 1, 2 do eq(Personal.digest(P, g, seat), digests[seat], "seat " .. seat .. " unchanged by the save") end
+  -- a load: a new world from the save; same identities online
+  local live = { GameState = g.GameState, CurrentRun = g.CurrentRun, s = s }
+  g.GameState, g.CurrentRun = g.DeepCopyTable(saved.GameState), g.DeepCopyTable(saved.CurrentRun)
+  g.CurrentRun.Hero = host
+  local s2, reg2 = Ctx.new("off"), Hooks.new()
+  assert(Ctx.setMode(s2, g, "on", reg2))
+  Ctx.refresh(s2, g, 1, { [2] = guest }, { [1] = true, [2] = true }, { [1] = "Alice", [2] = "Bob" })
+  for seat = 1, 2 do
+    local d = Personal.digest(s2.personal, g, seat)
+    if d ~= digests[seat] then
+      for _, op in ipairs(SeatState.diff(parts[seat], Personal.partition(s2.personal, g, seat))) do
+        print("     diff seat" .. seat .. " " .. op.op .. " " .. table.concat(op.path, ".") .. " " .. SeatState.encode(op.value))
+      end
+    end
+    eq(d, digests[seat], "seat " .. seat .. " digest after the load")
+  end
+  eq(s2.personal.n.imported, 1, "imported")
+  eq(g.GameState[Personal.SAVE_KEY], nil, "namespace removed after the load")
+  Ctx.setMode(s2, g, "off", reg2)
+  Hooks.uninstall(reg2, g)
+  g.GameState, g.CurrentRun = live.GameState, live.CurrentRun
+end)
+
 check("readback line", function()
   local line = Personal.line(P, g)
   assert(line:find("attached=true", 1, true) and line:find("players=3", 1, true) and line:find("copied=", 1, true) and line:find("HadesSpearPoints=0", 1, true), line)
