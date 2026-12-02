@@ -233,12 +233,6 @@ test("npc queue: the stock eligibility decides; a seat's queue is that seat's", 
   eq(ok, nil); eq(why, "npc NPC_Test_01 has no InteractTextLineSets.Nope")
   assert(game:TestNpcQueue("NPC_Test_01", "TestTalk01", 2))
   eq(npc.H2TQueued[2].Name, "TestTalk01"); eq(npc.NextInteractLines, nil, "not the other seats' next line")
-  -- npc record: a seat's own record as a pre-state, through perseat's write entry.
-  local Personal = env.import("hack/seat_personal.lua")
-  local P = game:SeatContext().personal
-  assert(game:TestNpcRecord(2, "choice", "TestPrior01", "Choice_Yes"))
-  eq((Personal.value(P, stock, 2, "GameState", "TextLinesChoiceRecord") or {}).TestPrior01, "Choice_Yes")
-  eq((Personal.value(P, stock, 1, "GameState", "TextLinesChoiceRecord") or {}).TestPrior01, nil, "only seat 2's")
   local rows, pickups = game:TestNpcList()
   eq(#pickups, 0)
 end)
@@ -396,7 +390,7 @@ test("D066 + D057: a main story dialogue gathers (talking via a local call, far)
   -- A hot reload imports a fresh gameplay/seat_state.lua with no main story source while the
   -- seat context lives on: the marks must count again (live run 27).
   local SeatState = env.import("gameplay/seat_state.lua")
-  SeatState.setMainlineSource(nil); SeatState.h2tMainlineGame = nil
+  SeatState.setMainlineMarks(nil); SeatState.h2tMainlineGame = nil
   game:SeatContext()
   eq(SeatState.classify("GameState.TextLinesChoiceRecord", "TestChoice01"), "world", "a marked choice is world again")
   stock.GameState.TextLinesRecord.TestChoice01 = nil

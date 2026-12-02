@@ -221,8 +221,8 @@ function ChooseLocal([int]$Seat, [int]$K, [int]$Max = 10) {
 # The Nemesis BecomingCloser choice line for seat 2 (pre-state: the line and its prerequisite).
 function PrepareChoice([string]$Phase) {
     $null = Trio @('reset', 'new', 'F_Story01')
-    # The prerequisite is seat 2's own record (D068-1): written into its partition (perseat's write entry).
-    $null = Trio @('npc', 'record', '2', 'choice', 'NemesisPostCombatBecomingCloser01', 'Choice_NemesisAccept')
+    # The prerequisite is seat 2's own record (D068-1): perseat's partition-aware state set (SeatPersonalApply).
+    $null = Trio @('state', 'set', '--seat', '2', 'GameState.TextLinesChoiceRecord.NemesisPostCombatBecomingCloser01=Choice_NemesisAccept')
     # The choice line is in the stock NemesisRandomEvent variant (EncounterData_Story.lua:1972).
     $id = SpawnNpc 2 'NemesisRandomEvent'
     $null = Trio @('npc', 'queue', $id, $Choice, '2')

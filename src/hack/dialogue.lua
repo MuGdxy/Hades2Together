@@ -980,12 +980,12 @@ function Game:TalkLines()
       local roster = {}
       for s in pairs(self.session and self.session.slots or {}) do roster[#roster + 1] = s end
       table.sort(roster)
-      -- A world entry (a main story line, perseat's split) is one value for the team, in
-      -- perseat's world table (every seat's table forwards it); a personal one is each seat's own.
+      -- A world entry (a main story line, perseat's split) is one value for the team, where
+      -- perseat keeps it (the live table); a personal one is each seat's own.
       local function read(key)
         if SeatState.classify("GameState." .. key, call.name) == "world" then
-          -- perseat's world table itself (not a seat's own entries).
-          local w = type(P.world) == "table" and type(P.world.GameState) == "table" and P.world.GameState[key]
+          -- perseat keeps the world entries in the live table (they move with the holder).
+          local w = rom.game.GameState and rom.game.GameState[key]
           return "world:" .. tostring(type(w) == "table" and w[call.name] or "none")
         end
         local out = {}

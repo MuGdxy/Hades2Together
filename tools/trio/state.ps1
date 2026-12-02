@@ -87,13 +87,24 @@ function Get-TrioStateOptions([string[]]$Words, [int]$From, [string[]]$Flags, [s
 }
 
 function Invoke-TrioStateAction([string[]]$Words) {
-    $usage = 'Use trio state get <path|map|credits>... | set <path=value>... | apply <preset> [--set <path=value>]... | dump <name> [--base <preset>] [--run] [--path <path>]... [--out <file>] [--force].'
+    $usage = 'Use trio state get [--seat <n>] <path|map|credits>... | set [--seat <n>] <path=value>... | apply <preset> [--seat <n>] [--set <path=value>]... | dump <name> [--seat <n>] [--base <preset>] [--run] [--path <path>]... [--out <file>] [--force]. A personal path (perseat partition) needs --seat.'
     if ($Words.Count -lt 2) { throw $usage }
     $info = Get-TrioInfo
+    # perseat: --seat <n> names the seat a personal path belongs to (the server reads and
+    # writes that seat's partition through Game:SeatPersonalApply); passed on as seat=<n>.
+    $seatToken = @()
+    $kept = @()
+    for ($i = 0; $i -lt $Words.Count; $i++) {
+        if ($Words[$i] -ceq '--seat' -and $i + 1 -lt $Words.Count) {
+            if ($Words[$i + 1] -cnotmatch '\A[1-4]\z') { throw "Bad --seat $($Words[$i + 1])." }
+            $seatToken = @("seat=$($Words[++$i])")
+        } else { $kept += $Words[$i] }
+    }
+    $Words = $kept
     switch -CaseSensitive ($Words[1]) {
         'get' {
             if ($Words.Count -lt 3) { throw $usage }
-            $r = Invoke-TrioState $info ('get ' + (($Words | Select-Object -Skip 2) -join ' '))
+            $r = Invoke-TrioState $info ('get ' + ((@($seatToken) + @($Words | Select-Object -Skip 2)) -join ' '))
             if (!$r.ok) { throw "trio state get: $($r.header) $($r.rows -join '; ')" }
             return [ordered]@{ values = (ConvertFrom-TrioStateRows $r.rows); reply = $r.header }
         }
@@ -101,7 +112,7 @@ function Invoke-TrioStateAction([string[]]$Words) {
             $sets = @($Words | Select-Object -Skip 2)
             if (!$sets.Count) { throw $usage }
             foreach ($s in $sets) { if ($s -cnotmatch $script:TrioAssignment) { throw "Bad assignment $s." } }
-            $r = Invoke-TrioState $info ('set ' + ($sets -join ' '))
+            $r = Invoke-TrioState $info ('set ' + ((@($seatToken) + $sets) -join ' '))
             if (!$r.ok) { throw "trio state set rejected: $($r.header) | $($r.rows -join ' | ')" }
             return [ordered]@{ state = $r.header; writes = $sets }
         }
@@ -109,7 +120,7 @@ function Invoke-TrioStateAction([string[]]$Words) {
             $opts = Get-TrioStateOptions $Words 2 @() @()
             if ($opts.rest.Count -ne 1 -or $opts.rest[0] -cnotmatch '\A[A-Za-z0-9_-]{1,40}\z') { throw $usage }
             $presets = Sync-TrioPresets $info
-            $r = Invoke-TrioState $info ((@('apply', $opts.rest[0]) + $opts.sets) -join ' ')
+            $r = Invoke-TrioState $info ((@('apply', $opts.rest[0]) + @($seatToken) + $opts.sets) -join ' ')
             if (!$r.ok) { throw "trio state apply $($opts.rest[0]) rejected: $($r.header) | $($r.rows -join ' | ')" }
             return [ordered]@{ state = $r.header; presets = $presets }
         }
@@ -120,7 +131,7 @@ function Invoke-TrioStateAction([string[]]$Words) {
             $out = if ($opts.out) { [IO.Path]::GetFullPath($opts.out) } else { Join-Path (Get-TrioPresetDir) "$name.lua" }
             if ((Test-Path -LiteralPath $out) -and !$opts.force) { throw "$out exists (use --force or --out)." }
             $null = Sync-TrioPresets $info
-            $line = @('dump', $name)
+            $line = @('dump', $name) + @($seatToken)
             if ($opts.base) { $line += "base=$($opts.base)" }
             if ($opts.run) { $line += 'run' }
             foreach ($p in $opts.paths) { $line += "path=$p" }

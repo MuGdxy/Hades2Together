@@ -66,6 +66,8 @@ function Game:InstallHooks()
     talk = self:TalkHooks(),
     -- Retail input blocks per seat, class C all-seats entries (combat-risk M1, hack/seat_block.lua).
     seatBlock = self:SeatBlockHooks(),
+    -- Team views and the world purchase route (perseat, hack/world_purchase.lua).
+    perseat = self:PerseatHooks(),
   }, HOOKED_ELSEWHERE)
   local s = self:SeatContext()
   if s.installed then SeatContext.install(s, g, reg) end
@@ -94,6 +96,19 @@ function Game:GuardSave(name, nextFn, ...)
   local guard = self.saveGuard or { refused = 0, allowed = 0 }
   self.saveGuard = guard
   local online = self:OnlineSeats()
+  -- perseat phase 2 item 6: with every player's personal state exported by
+  -- identity (GameState.H2TPersonal) and the save's own personal values in
+  -- the retail fields, written in the retail player unit's context (its
+  -- hero in CurrentRun.Hero, its P4 fields), the save no longer carries the
+  -- seats' state in retail fields. config.saveWithSeats turns it on.
+  local s = self:SeatContext()
+  if #online > 0 and config and config.saveWithSeats == true and SeatContext.active(s) and s.personal and s.stock then
+    local g = rom.game
+    guard.allowed = guard.allowed + 1
+    guard.withSeats = (guard.withSeats or 0) + 1
+    guard.last = ("allowed entry=%s reason=perseat seats=%s"):format(name, table.concat(online, ","))
+    return SeatContext.scoped(s, g.CurrentRun, s.stock, Personal.saveWith, s.personal, g, nextFn, ...)
+  end
   if #online > 0 then
     guard.refused = guard.refused + 1
     guard.last = ("refused entry=%s reason=seats-online seats=%s"):format(name, table.concat(online, ","))
@@ -106,8 +121,8 @@ end
 
 function Game:SaveGuardLine()
   local guard = self.saveGuard or { refused = 0, allowed = 0 }
-  return ("saveGuard refused=%d allowed=%d last=%s"):format(guard.refused, guard.allowed,
-    guard.last and guard.last:gsub("%s", "_") or "none")
+  return ("saveGuard refused=%d allowed=%d last=%s withSeats=%d"):format(guard.refused, guard.allowed,
+    guard.last and guard.last:gsub("%s", "_") or "none", guard.withSeats or 0)
 end
 
 -- Seat damage patch of the time before the seat context (hack/seat_scope.lua).
@@ -164,10 +179,7 @@ function Game:SeatContext()
   if SeatState.h2tMainlineGame ~= self then
     local game = self
     SeatState.h2tMainlineGame = self
-    SeatState.setMainlineSource(function(name)
-      local marks = game.talkMainlineTest
-      if marks and marks[name] ~= nil then return marks[name] end
-    end)
+    SeatState.setMainlineMarks(function() return game.talkMainlineTest end)
   end
   self.seatContext.module = SeatContext
   return self.seatContext
@@ -268,7 +280,7 @@ function Game:WalletCommand(words)
     end
   end
   out[#out + 1] = "  inventory " .. SeatWallet.text(P and Personal.inventory(P, g) or {})
-  out[#out + 1] = "  " .. Personal.line(P or Personal.new())
+  out[#out + 1] = "  " .. Personal.line(P or Personal.new(), g)
   return table.concat(out, "\n")
 end
 
