@@ -465,6 +465,25 @@ test("test package: aggro force pins the AI's pick, effect applies retail data, 
   stock.ActiveEnemies[830], stock.ActiveEnemies[831] = nil, nil
 end)
 
+test("D6: a seat's hit on the vow Typhon head gets retail single-player's multiplier (no x10 BaseVulnerability)", function()
+  reset()
+  -- EnemyData_TyphonHead IncomingDamageModifiers: FriendMultiplier 0, BaseVulnerability NonPlayerMultiplier 10.
+  local head = { ObjectId = 850, Name = "TyphonHead", Health = 65000, MaxHealth = 65000, DamageType = "Enemy",
+    IncomingDamageModifiers = { { FriendMultiplier = 0.0 }, { Name = "BaseVulnerability", NonPlayerMultiplier = 10, Multiplicative = true } } }
+  local chronos = { ObjectId = 851, Name = "Chronos", DamageType = "Enemy" }
+  rawset(stock, "UnitSets", { PlayerSummons = {} }) -- the fixture's auto-stub would call every unit a player summon
+  local function multiplier(attacker)
+    local m
+    -- the seat context's Damage scope (seat_context.lua Ctx.onDamage) around retail's computation
+    Ctx.onDamage(s, stock, function(victim, args) m = stock.CalculateDamageMultipliers(args.AttackerTable, victim, nil, args) end,
+      head, { AttackerTable = attacker, DamageAmount = 1000, SourceWeapon = "WeaponStaffSwing" })
+    return m
+  end
+  eq(multiplier(host), 1, "the retail unit's seat (= retail single-player's hero)")
+  eq(multiplier(guest), 1, "a guest seat: the same")
+  eq(multiplier(chronos), 10, "a non-player attacker (Chronos, the ally of the vow fight) gets x10")
+end)
+
 test("hot reload keeps one layer and the world state", function()
   local class = getmetatable(game).__index
   for _ = 1, 3 do
