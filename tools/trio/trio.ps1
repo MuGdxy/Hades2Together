@@ -316,7 +316,13 @@ function Start-TrioLocked($Info) {
     $web = if ((Get-TrioPoolIndex (Get-TrioStore)) -gt 1) { [ordered]@{ state = 'main set hosts the page'; web = Get-TrioWeb } } else { Start-TrioWeb $Info }
     $watch = Start-TrioLockWatch (Get-TrioStore)
     Write-TrioEvent $Info "start freeMB=$($memory.freeMB) started=$(@($started | ForEach-Object { if ($_ -is [string]) { $_ } else { "$($_.name)=$($_.pid)" } }) -join ',')"
-    return [ordered]@{ state = 'running'; memoryBefore = $memory; started = $started; web = $web; lockWatch = $watch; tiles = Set-TrioTiles $Info }
+    $tiles = Set-TrioTiles $Info
+    $result = [ordered]@{ state = 'running'; memoryBefore = $memory; started = $started; web = $web; lockWatch = $watch; tiles = $tiles }
+    # Instances started while this set records (trio stop/recover, a health-check restart): a window
+    # capture keeps the window it bound, so rebind the restarted roles to their new windows (perseat
+    # h2tsave recordings went black after trio stop + recover).
+    if ($started.Count) { try { $result.recording = Update-TrioRecordingWindows $Info } catch { $result.recording = "rebind failed: $($_.Exception.Message)" } }
+    return $result
 }
 
 # One instance with the pool's render settings (pool.ps1 Get-TrioRenderOptions) and its
@@ -719,6 +725,22 @@ function Get-TrioRecordState {
     $instance = Get-TrioPoolIndex (Get-TrioStore)
     if (!$instance) { $instance = 1 }
     return [ordered]@{ instance = $instance; path = Join-Path (Get-RecordStore) $(if ($instance -gt 1) { "record-state-$instance.json" } else { 'record-state.json' }) }
+}
+
+# The set's recording (if any) follows restarted instances: obs.py rebind with the current pids.
+function Update-TrioRecordingWindows($Info) {
+    if (Test-TrioFake) { return $null }
+    $rec = Get-TrioRecordState
+    $state = Read-TrioLockFile $rec.path
+    if (!$state -or !$state.recording) { return $null }
+    $argList = @('rebind', '--state', $rec.path, '--instance', "$($rec.instance)")
+    foreach ($pair in @(@('authority', 'server'), @('guest', 'guest1'), @('guest2', 'guest2'))) {
+        $process = Get-DualProcess $Info $pair[1]
+        if ($process) { $argList += @("--$($pair[0])-pid", "$($process.Id)") }
+    }
+    $r = Invoke-RecordPython $argList
+    Write-TrioEvent $Info "recording $($state.label) rebound=$(@($r.rebound) -join ',') kept=$(@($r.kept) -join ',')"
+    return $r
 }
 
 # $Mode stale: stop a recording whose lockToken is not $Token; own: stop one whose lockToken is $Token.

@@ -317,5 +317,111 @@ class UniqueTitleTests(unittest.TestCase):
         self.assertEqual(self.renamed, [])
 
 
+class RebindTests(unittest.TestCase):
+    """Instances restarted while their set records (perseat h2tsave: trio stop + recover went black):
+    the restarted roles get a new capture bound to their new window, the others keep theirs."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patched = {}
+        self.calls = []
+        test = self
+
+        class Fake:
+            def call(self, kind, data=None, allow_fail=False):
+                test.calls.append((kind, (data or {}).get("inputName")))
+                if kind == "CreateInput":
+                    return {"sceneItemId": 99}
+                if kind == "GetSceneItemTransform":
+                    return {"sceneItemTransform": {"sourceWidth": 960, "sourceHeight": 540}}
+                return {}
+
+            def close(self):
+                pass
+        self.patch("try_connect", lambda timeout=3.0: Fake())
+        self.patch("physical_pixels", lambda: None)
+        self.patch("process_image", lambda pid: "C:/x/Hades2.exe")
+        self.patch("set_title", lambda hwnd, title: None)
+        windows = {10: 100, 11: 101, 12: 102, 22: 222}   # pid -> hwnd; guest2 restarted as pid 22
+        self.patch("list_windows", lambda pid: [{"hwnd": windows[pid], "title": "Hades II", "class": "c", "width": 1, "height": 1}])
+        import time as real_time
+        self.patch("time", type("T", (), {"sleep": staticmethod(lambda s: None), "time": staticmethod(real_time.time)}))
+
+    def patch(self, name, value):
+        self.patched[name] = getattr(obs, name)
+        setattr(obs, name, value)
+
+    def tearDown(self):
+        for name, value in self.patched.items():
+            setattr(obs, name, value)
+        self.tmp.cleanup()
+
+    def test_only_restarted_roles_are_rebound(self):
+        state = Path(self.tmp.name) / "record-state.json"
+        items = [{"role": r, "input": obs.INPUTS[r], "pid": p, "hwnd": h} for r, p, h in
+                 (("guest", 10, 100), ("guest2", 11, 101), ("authority", 12, 102))]
+        state.write_text(json.dumps({"recording": True, "label": "x", "layout": "trio", "items": items}), encoding="utf-8")
+        args = type("A", (), {"state": str(state), "authority_pid": 12, "guest_pid": 10, "guest2_pid": 22})()
+        out = obs.cmd_rebind(args)
+        self.assertEqual((out["rebound"], sorted(out["kept"])), (["guest2"], ["authority", "guest"]))
+        self.assertIn(("RemoveInput", obs.INPUTS["guest2"]), self.calls)
+        self.assertIn(("CreateInput", obs.INPUTS["guest2"]), self.calls)
+        saved = json.loads(state.read_text(encoding="utf-8"))
+        self.assertEqual(({i["role"]: i["pid"] for i in saved["items"]}, saved["rebinds"]), ({"guest": 10, "guest2": 22, "authority": 12}, 1))
+
+    def test_not_recording_does_nothing(self):
+        state = Path(self.tmp.name) / "record-state.json"
+        state.write_text(json.dumps({"recording": False}), encoding="utf-8")
+        args = type("A", (), {"state": str(state), "authority_pid": 1, "guest_pid": 2, "guest2_pid": 3})()
+        self.assertEqual(obs.cmd_rebind(args), {"state": "not recording"})
+        self.assertEqual(self.calls, [])
+
+
+
+class BlackSpanTests(unittest.TestCase):
+    """Per-second readback of a recording: an empty canvas (gray mean ~0) is black; the dark game is not."""
+
+    def test_restart_gap_then_content(self):
+        self.assertEqual(obs.black_spans([5.1, 0.0, 0.0, 0.0, 4.8, 3.3]), [[1, 4]])
+
+    def test_dark_game_is_content(self):
+        self.assertEqual(obs.black_spans([3.3, 4.9, 7.5, 10.9]), [])
+
+    def test_black_to_the_end(self):
+        self.assertEqual(obs.black_spans([6.0, 0.0, 0.0]), [[1, 3]])
+
+
+class ReadyTests(unittest.TestCase):
+    """record start waits while OBS answers 207 NotReady (just launched), with a timeout."""
+
+    def setUp(self):
+        self.old_time = obs.time
+        import time as real_time
+        obs.time = type("T", (), {"sleep": staticmethod(lambda s: None), "time": staticmethod(real_time.time)})
+
+    def tearDown(self):
+        obs.time = self.old_time
+
+    def fake(self, replies):
+        class Fake:
+            def call(self, kind, data=None, allow_fail=False):
+                return replies.pop(0) if replies else {"outputActive": False}
+        return Fake()
+
+    def test_not_ready_then_ready(self):
+        replies = [{"_error": {"code": 207}}, {"_error": {"code": 207}}, {"outputActive": False}]
+        obs.wait_ready(self.fake(replies), 5)
+        self.assertEqual(replies, [])
+
+    def test_other_error_is_raised(self):
+        with self.assertRaisesRegex(obs.ObsError, "not ready .*: 600"):
+            obs.wait_ready(self.fake([{"_error": {"code": 600, "comment": "x"}}]), 5)
+
+    def test_timeout(self):
+        replies = [{"_error": {"code": 207}}] * 1000
+        with self.assertRaisesRegex(obs.ObsError, "not ready after 0 s: 207"):
+            obs.wait_ready(self.fake(list(replies)), 0)
+
 if __name__ == "__main__":
     unittest.main()
