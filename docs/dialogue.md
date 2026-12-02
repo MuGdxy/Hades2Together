@@ -75,7 +75,7 @@ NPC 对话在权威上照原版运行，在**交互者自己的席位上下文**
 | `ch` | 选项的原版 `ChoiceText` 键（只在 `choice`，1–8 项） |
 | `vote` | 只在主线选择：`left`、`votes`（每席 `k`/`0` 未投/`-1` 离线）、`res`、`dec`（到点无人投后由哪一席决定） |
 
-- `hud[席].blk = true`：`Game:SeatInputBlock(席)` 不为空（对话中原因 talk）。
+- `hud[席].blk`：`Game:SeatInputBlock(席)` 的原因列表（对话中含 `talk`；原版封锁 `stock:<名>`，P7）。
 - snap2 `room.gat`（D066，集合中才有）：`{ id, by = 交互者, npc = NPC 原版名, name = textLines 名, wait = 每席 ok|talking|far|offline }`（`Messages.validGather`）。
 - 访客 → 权威 `talk` 的 `op` 另有 `cancel`：交互者取消自己的集合。
 

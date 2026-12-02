@@ -182,9 +182,11 @@ function Game:PadOwner()
   if slot then return slot, room, hero, load end
 end
 
+-- The engine's IsInputAllowed (the retail unit's seat; hack/seat_block.lua
+-- answers retail's own readers per seat). Only the stock pad's binding reads
+-- it: the input channels read Game:SeatInputBlock.
 function Game:InputAllowed()
-  local ok, allowed = gameCall("IsInputAllowed", {})
-  return ok and allowed == true
+  return self:EngineInputAllowed()
 end
 
 -- D044 (hack/aim.lua): an H2T session runs with stock UseMouse false in
@@ -217,18 +219,64 @@ function Game:UpdateInputOwner()
 end
 
 -- The one per-seat input block state (audit B #5, lead 2026-12-02): nil, or
--- { reasons = { talk = true, ... } } with every source that blocks the seat now.
--- SubmitInput neutralizes the seat's input while it is set; snap2 carries it
--- as hud[seat].blk (hack/world_view.lua), so the guest's local hero stands.
--- Sources: talk (a dialogue plays, D056, hack/dialogue.lua). The cutscene
--- freeze (p5use SeatFrozen) joins here as reason cutscene.
+-- { reasons = { talk = true, ["stock:<name>"] = true, ... }, stop, move,
+-- buttons } with every source that blocks the seat now. stop: every input is
+-- neutral; move: movement is (stop implies move); buttons: the control names
+-- blocked while the seat may still move (retail ToggleCombatControl without
+-- Move, e.g. LastStand). SubmitInput applies it; snap2 carries the reasons as
+-- hud[seat].blk and bmv when the seat may move (hack/world_view.lua), so the
+-- guest's local hero stands. Sources: talk (a dialogue plays, D056,
+-- hack/dialogue.lua); stock:<name or flag> (a retail input, move or control
+-- block recorded for this seat or for every seat, hack/seat_block.lua). The
+-- cutscene freeze (p5use SeatFrozen) joins here as reason cutscene.
 function Game:SeatInputBlock(seat)
-  local reasons
+  local reasons, stop, move, buttons
   if type(self.TalkBlocks) == "function" and self:TalkBlocks(seat) then
     reasons = reasons or {}
     reasons.talk = true
+    stop = true
   end
-  return reasons and { reasons = reasons } or nil
+  local stock = self.SeatStockBlocks and self:SeatStockBlocks(seat)
+  if stock then
+    reasons = reasons or {}
+    for name in pairs(stock.reasons) do reasons[name] = true end
+    stop = stop or stock.stop
+    move = stock.move
+    buttons = stock.buttons
+  end
+  if not reasons then return nil end
+  return { reasons = reasons, stop = stop or nil, move = (stop or move) or nil, buttons = not stop and buttons or nil }
+end
+
+-- A seat's input under its block: neutral when stopped; else movement zero
+-- when move is blocked and the blocked buttons cleared. Aim is kept.
+function Part.blockedState(block, state)
+  state = state or {}
+  if block.stop then
+    return { moveX = 0, moveY = 0, buttons = 0, aimX = state.aimX, aimY = state.aimY }
+  end
+  local out = {}
+  for key, value in pairs(state) do out[key] = value end
+  if block.move then out.moveX, out.moveY = 0, 0 end
+  local buttons = out.buttons or 0
+  for name in pairs(block.buttons or {}) do
+    local bit = Actions.bit(name)
+    if bit and math.floor(buttons / bit) % 2 == 1 then buttons = buttons - bit end
+  end
+  out.buttons = buttons
+  -- taps: press counts in action order (bit 2^(i-1) is index i)
+  if type(out.taps) == "table" and block.buttons then
+    local taps = {}
+    for index, n in pairs(out.taps) do taps[index] = n end
+    for name in pairs(block.buttons) do
+      local bit = Actions.bit(name)
+      for index = 1, Actions.COUNT do
+        if bit == 2 ^ (index - 1) then taps[index] = 0 end
+      end
+    end
+    out.taps = taps
+  end
+  return out
 end
 
 -- Status row: the blocked seats with their reasons and the neutral inputs counted.
@@ -257,8 +305,9 @@ function Game:SubmitInput(tick, playerId, state)
   end
   -- Audit B #5: while the authority blocks the seat (Game:SeatInputBlock), its
   -- input is neutral (the stock blocks its one player the same way).
-  if self:SeatInputBlock(playerId) then
-    state = { moveX = 0, moveY = 0, buttons = 0, aimX = state and state.aimX, aimY = state and state.aimY }
+  local block = self:SeatInputBlock(playerId)
+  if block then
+    state = Part.blockedState(block, state)
     self.seatBlockedInputs = (self.seatBlockedInputs or 0) + 1
   end
   self.inputSequences = self.inputSequences or {}

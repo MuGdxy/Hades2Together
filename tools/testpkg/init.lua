@@ -11,6 +11,7 @@
 --              npc queue|spawn|bring|list (test/npc.lua, dialogue pre-states);
 --   guest:     the own-input.txt CLI script for the own seat (test/own_input.lua).
 --   shared:    teleport <seat> <x>,<y> | near <object> [dist] (test/teleport.lua).
+--   authority: seatblock ... (test/seat_block.lua, per-seat retail input blocks, P7).
 
 local Authority = import("test/authority.lua")
 local OwnInput = import("test/own_input.lua")
@@ -18,6 +19,7 @@ local Npc = import("test/npc.lua")
 local Console = import("dev/console.lua")
 local Session = import("protocol/session.lua")
 local Teleport = import("test/teleport.lua")
+local SeatBlockProbe = import("test/seat_block.lua")
 
 local TestPackage = {}
 
@@ -27,6 +29,7 @@ function TestPackage.install(candidate)
   for name, method in pairs(Teleport.methods) do Game[name] = method end
   for name, method in pairs(Authority.methods) do Game[name] = method end
   for name, method in pairs(Npc.methods) do Game[name] = method end
+  for name, method in pairs(SeatBlockProbe.methods) do Game[name] = method end
   -- A queued enter runs before each step, as the control pump did before D029.
   local step = Game.Step
   function Game:Step(...)
@@ -48,6 +51,7 @@ function TestPackage.install(candidate)
   Console.extend("burn", Authority.burn)
   Console.extend("mana", Authority.mana)
   Console.extend("seatfield", Authority.seatfield)
+  Console.extend("seatblock", SeatBlockProbe.seatblock)
   if candidate.Play then candidate.Play.scriptSample = OwnInput.playSample end
   return true
 end

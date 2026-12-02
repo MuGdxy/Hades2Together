@@ -64,6 +64,8 @@ function Game:InstallHooks()
     },
     -- Dialogue as state, initiator advance, choice vote (D056/D057, hack/dialogue.lua).
     talk = self:TalkHooks(),
+    -- Retail input blocks per seat, class C all-seats entries (combat-risk M1, hack/seat_block.lua).
+    seatBlock = self:SeatBlockHooks(),
   }, HOOKED_ELSEWHERE)
   local s = self:SeatContext()
   if s.installed then SeatContext.install(s, g, reg) end

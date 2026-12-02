@@ -141,6 +141,13 @@ function Messages.validResourceName(name)
   return type(name) == "string" and #name >= 1 and #name <= 64 and name:match("^[%w_]+$") ~= nil
 end
 
+-- A seat block reason (Game:SeatInputBlock): talk, cutscene, or stock:<retail
+-- block name or flag>.
+Messages.MAX_BLOCK_REASONS = 16
+function Messages.validBlockReason(reason)
+  return type(reason) == "string" and #reason >= 1 and #reason <= 80 and reason:match("^[%w_]+:?[%w_]*$") ~= nil
+end
+
 function Messages.validEntityKey(key)
   return type(key) == "string" and #key <= 32 and key:match("^%d+:p?%d+$") ~= nil
 end
@@ -194,7 +201,7 @@ Messages.EXIT_OPS = set("start", "confirm", "cancel")
 -- Room-entry barrier (D036): "waiting" until every online view = 2 guest sent
 -- roomReady for this inst (or the timeout), then "running".
 local SYNC_STATES = set("waiting", "running")
-local HUD_FIELDS = set("hp", "mhp", "mp", "mmp", "blk")
+local HUD_FIELDS = set("hp", "mhp", "mp", "mmp", "blk", "bmv")
 -- blk: the authority blocks this seat's input (a dialogue, D056; audit B #5):
 -- the guest's local hero stands still.
 local HUD_NUMBERS = { "hp", "mhp", "mp", "mmp" }
@@ -308,7 +315,10 @@ local function validHud(value)
   for _, key in ipairs(HUD_NUMBERS) do
     if not finiteNumber(value[key]) then return false end
   end
-  return value.blk == nil or value.blk == true
+  -- blk: why the authority blocks the seat (Game:SeatInputBlock reasons:
+  -- talk, cutscene, stock:<retail name or flag>); bmv: it may still move.
+  if value.bmv ~= nil and (value.bmv ~= true or value.blk == nil) then return false end
+  return value.blk == nil or (denseArray(value.blk, Messages.MAX_BLOCK_REASONS, Messages.validBlockReason) and #value.blk >= 1)
 end
 
 local function validTraitEntry(t)
