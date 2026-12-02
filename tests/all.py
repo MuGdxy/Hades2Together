@@ -213,6 +213,7 @@ MANIFEST: list[Test] = [
     Test("py/seat_fields_check (D047 P4: every candidate field, local and thread tag classified)", "local",
          [["{py}", "tests/seat_fields_check.py", SCRIPTS]]),
     lua("seat_block_stock", SCRIPTS, label="lua/seat_block_stock (P7 per-seat retail input blocks: grab, hypnosis, last stand, boss kill)"),
+    lua("bossmp_stock", SCRIPTS, label="lua/bossmp_stock (D081 world events on every seat: kill presentation, Chronos phase, fog, capture point, boulders)"),
     Test("py/input_block_entries_check (P7: class C all-seats entries generated from the retail scripts)", "local",
          [["{py}", "tests/input_block_entries_check.py", SCRIPTS]]),
     lua("stock_hub_source", SCRIPTS),

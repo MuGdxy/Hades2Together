@@ -1,0 +1,341 @@
+-- World events act on every seat (D081; combat-risk M3/M5, bossmp). Part of
+-- the Game class (hack/game.lua); authority only; registry owner "seatWorld".
+--
+-- Retail world code knows one hero, CurrentRun.Hero. The seat context makes
+-- that value per task (hack/seat_context.lua): a task with a seat subject
+-- (an engine trigger naming a seat, an enemy AI task aiming at a seat, a
+-- seat's use) acts on that seat, which is right. Two kinds of world code are
+-- not about one seat and still name "the hero":
+--
+-- M5  Inside a class C all-seats entry (hack/seat_block.lua Part.ALL_ENTRIES:
+--     guardian kill presentations, stage/phase transitions, BossIntro, the
+--     last kill, the room change; and every thread started inside one) a
+--     primitive whose target is the context hero runs once more for every
+--     other online live seat, in that seat's context (D081-3/4):
+--       SetPlayerInvulnerable / SetPlayerVulnerable,
+--       AddPlayerImmuneToForce / RemovePlayerImmuneToForce   (same flag)
+--       ClearEffect({ Id|Ids = hero })                       (that seat's id)
+--       ApplyEffect({ DestinationId = hero })                (D081-1: every
+--                                                            seat transformed)
+--       ReloadAmmo(weaponData)                               (seats holding it)
+--       Teleport({ Id = hero })            the other seats around the same
+--                                          landing point (SPREAD ring)
+--       MoveHeroToRoomPosition(args)       one mover per seat, each in its own
+--                                          context; the others stop SPREAD
+--                                          further out
+--     The input blocks of the entry already reach every seat (P7).
+--
+-- M3  A world task (no seat subject: Ctx.inWorld; or inside an all-seats
+--     entry) that asks the engine to notify when "the hero" comes within or
+--     goes outside a distance asks it for every online live seat instead:
+--       NotifyWithinDistance / NotifyWithinDistanceAny   -> ...Any  (one seat
+--                                                          is enough to come in)
+--       NotifyOutsideDistance / NotifyOutsideDistanceAll -> ...All  (every seat
+--                                                          must be out)
+--     (D081-1/2, D073: a world mechanism that asks "is the hero there" means
+--     any seat: the fog emitter, Typhon's capture point, distance triggers,
+--     proximity spawns.) An enemy AI task that chose a target (P5 retask) has
+--     a seat subject and is left as is.
+--
+-- A seat's own copy (the fan-out of a primitive, a per-seat mover) never
+-- fans out or widens again.
+
+local Hooks = import("hack/hooks.lua")
+local SeatContext = import("hack/seat_context.lua")
+local Session = import("protocol/session.lua")
+
+local Part = { methods = {} }
+local Game = Part.methods
+
+Part.SPREAD = 150 -- units between the landing point and each other seat
+
+-- The flag primitives (CombatLogic.lua:1999-2054): retail writes the flag on
+-- CurrentRun.Hero and calls the engine for its unit.
+Part.FLAG_PRIMITIVES = { "SetPlayerInvulnerable", "SetPlayerVulnerable", "AddPlayerImmuneToForce", "RemovePlayerImmuneToForce" }
+-- Engine notifications: the widened form of each.
+Part.NOTIFY = {
+  NotifyWithinDistance = "NotifyWithinDistanceAny",
+  NotifyWithinDistanceAny = "NotifyWithinDistanceAny",
+  NotifyOutsideDistance = "NotifyOutsideDistanceAll",
+  NotifyOutsideDistanceAll = "NotifyOutsideDistanceAll",
+}
+
+local function bump(st, key) st.n[key] = (st.n[key] or 0) + 1 end
+
+function Game:SeatWorldState()
+  local st = self.seatWorld
+  if not st then
+    st = { n = {}, fanCo = setmetatable({}, { __mode = "k" }), fanMain = 0, last = nil }
+    self.seatWorld = st
+  end
+  return st
+end
+
+-- A seat's own copy is running (no second fan-out, no widening).
+local function inFan(st)
+  local co, main = coroutine.running()
+  if co == nil or main then return st.fanMain > 0 end
+  return (st.fanCo[co] or 0) > 0
+end
+
+local function fanMark(st, by)
+  local co, main = coroutine.running()
+  if co == nil or main then st.fanMain = st.fanMain + by
+  else
+    local n = (st.fanCo[co] or 0) + by
+    st.fanCo[co] = n > 0 and n or nil
+  end
+end
+
+-- f(...) as a seat's own copy.
+local function asFan(st, f, ...)
+  fanMark(st, 1)
+  local results = table.pack(pcall(f, ...))
+  fanMark(st, -1)
+  if not results[1] then error(results[2], 0) end
+  return table.unpack(results, 2, results.n)
+end
+
+-- The online live seats (live hero, seat online), sorted by seat.
+function Game:SeatWorldSeats()
+  local s = self.seatContext
+  local list = {}
+  if type(s) ~= "table" then return list end
+  for seat, hero in pairs(s.seats or {}) do
+    if SeatContext.up(s, hero) and hero.ObjectId ~= nil then list[#list + 1] = { seat = seat, hero = hero } end
+  end
+  table.sort(list, function(a, b) return a.seat < b.seat end)
+  return list
+end
+
+-- The context hero, if the context handles it (a seat hero), with the run and state.
+function Game:SeatWorldHero()
+  if not self.session or not Session.isAuthority(self.session) then return nil end
+  local s = self.seatContext
+  if not SeatContext.active(s) then return nil end
+  local g = rom.game
+  local run = SeatContext.heroRun(g)
+  local hero = run and run.Hero
+  if not hero or run ~= s.run or not (hero == s.stock or s.seatOf[hero] ~= nil) then return nil end
+  return hero, run, s
+end
+
+-- The other seats a fan-out reaches now, or nil (not inside an all-seats
+-- entry, a seat's own copy, no context hero).
+function Game:SeatWorldFanTargets()
+  local st = self:SeatWorldState()
+  if inFan(st) or not self:SeatBlockInAll() then return nil end
+  local hero, run, s = self:SeatWorldHero()
+  if not hero then return nil end
+  local others = {}
+  for _, entry in ipairs(self:SeatWorldSeats()) do
+    if entry.hero ~= hero then others[#others + 1] = entry end
+  end
+  return others, hero, run, s, st
+end
+
+-- Runs fn(other, k) for every other seat as its own copy, in its context.
+local function fanOut(self, name, fn)
+  local others, hero, run, s, st = self:SeatWorldFanTargets()
+  if not others or #others == 0 then return end
+  for k, other in ipairs(others) do
+    local ok, err = pcall(asFan, st, SeatContext.scoped, s, run, other.hero, fn, other, k, hero)
+    if ok then
+      bump(st, "fan:" .. name)
+      st.last = name .. "@seat" .. other.seat
+    else
+      bump(st, "fanError")
+      st.last = name .. "@seat" .. other.seat .. ":" .. tostring(err):gsub("%s+", "_"):sub(1, 120)
+    end
+  end
+end
+
+local function copy(t)
+  local out = {}
+  for k, v in pairs(t) do out[k] = v end
+  return out
+end
+
+local function contains(list, id)
+  if type(list) ~= "table" then return false end
+  for _, v in pairs(list) do if v == id then return true end end
+  return false
+end
+
+-- SetPlayerInvulnerable(flag) and the other flag primitives.
+function Game:SeatWorldFlag(name, nextFn, flag, ...)
+  local results = table.pack(nextFn(flag, ...))
+  local rest = table.pack(...)
+  fanOut(self, name, function() nextFn(flag, table.unpack(rest, 1, rest.n)) end)
+  return table.unpack(results, 1, results.n)
+end
+
+-- ReloadAmmo(weaponData): every seat that holds the weapon (retail checks
+-- CurrentRun.Hero.Weapons first, PresentationBiomeI.lua:803).
+function Game:SeatWorldReload(nextFn, weaponData, ...)
+  local results = table.pack(nextFn(weaponData, ...))
+  local name = type(weaponData) == "table" and weaponData.Name or nil
+  fanOut(self, "ReloadAmmo", function(other)
+    local hero = other.hero
+    if name and type(hero.Weapons) == "table" and hero.Weapons[name] and type(hero.Ammo) == "table" then
+      nextFn(weaponData)
+    end
+  end)
+  return table.unpack(results, 1, results.n)
+end
+
+-- ClearEffect({ Id = hero } | { Ids = { ..., hero, ... } }).
+function Game:SeatWorldClear(nextFn, args, ...)
+  local results = table.pack(nextFn(args, ...))
+  local hero = type(args) == "table" and self:SeatWorldHero() or nil
+  if hero and (args.Id == hero.ObjectId or contains(args.Ids, hero.ObjectId)) then
+    fanOut(self, "ClearEffect", function(other)
+      local own = copy(args)
+      own.Id, own.Ids = other.hero.ObjectId, nil
+      nextFn(own)
+    end)
+  end
+  return table.unpack(results, 1, results.n)
+end
+
+-- ApplyEffect({ DestinationId = hero, ... }).
+function Game:SeatWorldApply(nextFn, args, ...)
+  local results = table.pack(nextFn(args, ...))
+  local hero = type(args) == "table" and self:SeatWorldHero() or nil
+  if hero and args.DestinationId == hero.ObjectId then
+    fanOut(self, "ApplyEffect", function(other)
+      local own = copy(args)
+      own.DestinationId = other.hero.ObjectId
+      nextFn(own)
+    end)
+  end
+  return table.unpack(results, 1, results.n)
+end
+
+-- The k-th other seat's place around a landing point.
+function Part.ring(k)
+  local angle = (k - 1) * math.pi / 2
+  return Part.SPREAD * math.cos(angle), Part.SPREAD * math.sin(angle)
+end
+
+-- Teleport({ Id = hero, DestinationId = ..., OffsetX, OffsetY }).
+function Game:SeatWorldTeleport(nextFn, args, ...)
+  local results = table.pack(nextFn(args, ...))
+  local hero = type(args) == "table" and self:SeatWorldHero() or nil
+  if hero and args.Id == hero.ObjectId then
+    fanOut(self, "Teleport", function(other, k)
+      local own = copy(args)
+      local dx, dy = Part.ring(k)
+      own.Id, own.OffsetX, own.OffsetY = other.hero.ObjectId, (args.OffsetX or 0) + dx, (args.OffsetY or 0) + dy
+      nextFn(own)
+    end)
+  end
+  return table.unpack(results, 1, results.n)
+end
+
+-- MoveHeroToRoomPosition(args) (RoomPresentation.lua:809, it waits): every
+-- other seat walks the same way in a task of its own context; each mover
+-- (the retail one too) is a seat's own copy, so the movers' own
+-- notifications and flags stay per seat.
+function Game:SeatWorldMove(nextFn, args, ...)
+  local others, hero, run, s, st = self:SeatWorldFanTargets()
+  if not others or type(args) ~= "table" or (args.MoverId ~= nil and args.MoverId ~= hero.ObjectId) then
+    return nextFn(args, ...)
+  end
+  local g = rom.game
+  for k, other in ipairs(others) do
+    local own = copy(args)
+    own.MoverId, own.SkipInputBlock = other.hero.ObjectId, true
+    own.SuccessDistance = (args.SuccessDistance or 32) + Part.SPREAD * k
+    if args.NotifyDistance then own.NotifyDistance = args.NotifyDistance + Part.SPREAD * k end
+    local ok, err = pcall(SeatContext.scoped, s, run, other.hero, g.thread, asFan, st, nextFn, own)
+    bump(st, ok and "fan:MoveHeroToRoomPosition" or "fanError")
+    st.last = "MoveHeroToRoomPosition@seat" .. other.seat .. (ok and "" or (":" .. tostring(err):gsub("%s+", "_"):sub(1, 120)))
+  end
+  return asFan(st, nextFn, args, ...)
+end
+
+-- The ids of `list` without `id`.
+local function without(list, id)
+  local out = {}
+  if type(list) == "table" then for _, v in pairs(list) do if v ~= id then out[#out + 1] = v end end end
+  return out
+end
+
+-- The widened arguments: every online live seat instead of the hero. The
+-- seats go to the destination side whenever the other side is one id (the
+-- engine's list form on that side is the one retail uses, RoomLogic.lua:4628,
+-- EnemyAILogic.lua:6050); distance is symmetric (ScaleY scales dy).
+function Part.widen(args, heroId, seatIds)
+  local mover = args.Id == heroId or contains(args.Ids, heroId)
+  local dest = args.DestinationId == heroId or contains(args.DestinationIds, heroId)
+  if mover == dest then return nil end
+  local out = copy(args)
+  if mover then
+    local others = without(args.Ids, heroId)
+    if #others == 0 and args.DestinationId ~= nil and args.DestinationIds == nil and args.DestinationNames == nil then
+      out.Id, out.Ids = args.DestinationId, nil
+      out.DestinationId, out.DestinationIds = nil, seatIds
+      return out
+    end
+    local ids = others
+    for _, id in ipairs(seatIds) do ids[#ids + 1] = id end
+    out.Id, out.Ids = nil, ids
+  else
+    local ids = without(args.DestinationIds, heroId)
+    for _, id in ipairs(seatIds) do ids[#ids + 1] = id end
+    out.DestinationId, out.DestinationIds = nil, ids
+  end
+  return out
+end
+
+-- Notify*Distance*(args) (M3).
+function Game:SeatWorldNotify(name, nextFn, args, ...)
+  if type(args) ~= "table" then return nextFn(args, ...) end
+  local st = self:SeatWorldState()
+  if inFan(st) then return nextFn(args, ...) end
+  local hero, _, s = self:SeatWorldHero()
+  if not hero or not (SeatContext.inWorld(s) or self:SeatBlockInAll()) then return nextFn(args, ...) end
+  local seats = self:SeatWorldSeats()
+  if #seats < 2 then return nextFn(args, ...) end
+  local ids = {}
+  for _, entry in ipairs(seats) do ids[#ids + 1] = entry.hero.ObjectId end
+  local widened = Part.widen(args, hero.ObjectId, ids)
+  if not widened then return nextFn(args, ...) end
+  local target = Part.NOTIFY[name]
+  local g = rom.game
+  local fn = target == name and nextFn or (Hooks.original(self:Hooks(), g, target) or g[target])
+  bump(st, target == "NotifyWithinDistanceAny" and "notifyAny" or "notifyAll")
+  st.last = name .. ">" .. target .. ":" .. tostring(args.Notify)
+  return fn(widened, ...)
+end
+
+function Game:SeatWorldHooks()
+  local specs = {
+    { "ReloadAmmo", function(nextFn, ...) return self:SeatWorldReload(nextFn, ...) end },
+    { "ClearEffect", function(nextFn, ...) return self:SeatWorldClear(nextFn, ...) end },
+    { "ApplyEffect", function(nextFn, ...) return self:SeatWorldApply(nextFn, ...) end },
+    { "Teleport", function(nextFn, ...) return self:SeatWorldTeleport(nextFn, ...) end },
+    { "MoveHeroToRoomPosition", function(nextFn, ...) return self:SeatWorldMove(nextFn, ...) end },
+  }
+  for _, name in ipairs(Part.FLAG_PRIMITIVES) do
+    specs[#specs + 1] = { name, function(nextFn, ...) return self:SeatWorldFlag(name, nextFn, ...) end }
+  end
+  for name in pairs(Part.NOTIFY) do
+    specs[#specs + 1] = { name, function(nextFn, ...) return self:SeatWorldNotify(name, nextFn, ...) end }
+  end
+  return specs
+end
+
+function Game:SeatWorldLines()
+  local st = self:SeatWorldState()
+  local keys = {}
+  for key in pairs(st.n) do keys[#keys + 1] = key end
+  table.sort(keys)
+  local counts = {}
+  for _, key in ipairs(keys) do counts[#counts + 1] = key .. "=" .. st.n[key] end
+  return { ("seatWorld last=%s %s"):format(st.last and st.last:gsub("%s", "_") or "none",
+    #counts > 0 and table.concat(counts, " ") or "none") }
+end
+
+return Part
