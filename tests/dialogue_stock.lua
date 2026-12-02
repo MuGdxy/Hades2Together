@@ -1,4 +1,5 @@
--- Dialogue (D056/D057) on the installed retail narrative: Main.lua's
+-- Dialogue (D075 routes, D078 display switch, D057 vote, D066 gathering) on
+-- the installed retail narrative: Main.lua's
 -- scheduler (thread, waitUntil, notifyExistingWaiters, update),
 -- NarrativeLogic.lua (PlayTextLines, PlayTextLine, DisplayTextLine with its
 -- NarrativeLineNextInput / NarrativeLineChoiceInput waits and
@@ -9,33 +10,8 @@
 --   arg[1] = installed Content/Scripts
 local scripts = assert(arg[1], "pass the installed Content/Scripts directory")
 local function noop() end
-local loading = true
 local function auto() return setmetatable({}, { __index = function(t, k) local v = auto(); rawset(t, k, v); return v end, __call = noop }) end
-local stock = setmetatable({}, { __index = function(t, key)
-  if key:match("^On%u") then return noop end -- engine trigger registration
-  if _G[key] ~= nil then return _G[key] end
-  if loading and key:match("^%u") then local v = auto(); rawset(t, key, v); return v end
-end })
-stock._G, stock.Import = stock, noop
-stock.Color = setmetatable({}, { __index = function() return {} end })
-stock.ToLookup = function(list)
-  local lookup = {}
-  for _, value in ipairs(list) do lookup[value] = true end
-  return lookup
-end
-stock._istool = function() return true end
-stock.GetConfigOptionValue = function() return false end
-for _, script in ipairs({ "UtilityLogic", "EventLogic", "RequirementsLogic", "NarrativeData", "NarrativeLogic",
-    "InteractLogic", "RoomLogic", "Main" }) do
-  assert(loadfile(scripts .. "/" .. script .. ".lua", "t", stock))()
-end
-loading = false
-
--- Engine and presentation leaves (no narrative rule among them).
-local nextId = 7000
-local created = {}
-local function newId() nextId = nextId + 1; created[nextId] = true; return nextId end
-for _, name in ipairs({ "StartedTextLinesPresentation", "FinishedTextLinesPresentation", "OnScreenOpened",
+local engineLeaves = { "StartedTextLinesPresentation", "FinishedTextLinesPresentation", "OnScreenOpened",
     "OnScreenCloseStarted", "OnScreenCloseFinished", "FreezePlayerUnit", "UnfreezePlayerUnit", "HideCombatUI",
     "ShowCombatUI", "AddInputBlock", "RemoveInputBlock", "SetPlayerInvulnerable", "SetPlayerVulnerable",
     "SetUnitInvulnerable", "SetUnitVulnerable", "ModifySubtitles", "CheckQuestStatus", "CheckProgressAchievements",
@@ -46,21 +22,51 @@ for _, name in ipairs({ "StartedTextLinesPresentation", "FinishedTextLinesPresen
     "SetScale", "CreateAnimation", "DebugPrint", "DebugAssert", "RefreshUseButton", "AddInteractBlock",
     "RemoveInteractBlock", "RemoveScreenEdgeIndicator", "SetInteractProperty", "UseableOn", "UseableOff",
     "SecretMusicPlayer", "SetSoundCueValue", "ResumeMusic", "PlayVoiceLines", "CheckAvailableTextLines",
-    "SetupHeroObject", "LoadPackages", "draw", "UpdateTimers" }) do
-  stock[name] = noop
+    "SetupHeroObject", "LoadPackages", "draw", "UpdateTimers" }
+
+-- One process's copy of the retail scripts (the authority's, or a guest's).
+local function loadStock()
+  local loading = true
+  local stock = setmetatable({}, { __index = function(t, key)
+    if key:match("^On%u") then return noop end -- engine trigger registration
+    if _G[key] ~= nil then return _G[key] end
+    if loading and key:match("^%u") then local v = auto(); rawset(t, key, v); return v end
+  end })
+  stock._G, stock.Import = stock, noop
+  stock.Color = setmetatable({}, { __index = function() return {} end })
+  stock.ToLookup = function(list)
+    local lookup = {}
+    for _, value in ipairs(list) do lookup[value] = true end
+    return lookup
+  end
+  stock._istool = function() return true end
+  stock.GetConfigOptionValue = function() return false end
+  for _, script in ipairs({ "UtilityLogic", "EventLogic", "RequirementsLogic", "NarrativeData", "NarrativeLogic",
+      "InteractLogic", "RoomLogic", "Main" }) do
+    assert(loadfile(scripts .. "/" .. script .. ".lua", "t", stock))()
+  end
+  loading = false
+  -- Engine and presentation leaves (no narrative rule among them).
+  local nextId = 7000
+  local function newId() nextId = nextId + 1; return nextId end
+  for _, name in ipairs(engineLeaves) do stock[name] = noop end
+  stock.CreateScreenObstacle = function() return newId() end
+  stock.CreateComponentFromData = function() return { Id = newId(), ControlHotkeys = {} } end
+  stock.PlaySpeechCue = function() return 0 end
+  stock.HasDisplayName = function() return true end
+  stock.GetLifeDataValue = function() return false end
+  stock.SetThreadWait = function() return false end
+  stock.GetLocalizedValue = function(value) return value end
+  stock.GetAngleBetween = function() return 0 end
+  stock.GetAngle = function() return 0 end
+  stock.CanSpecialInteract = function() return false end
+  stock.CanReceiveGift = function() return false end
+  stock.IsEmpty = stock.IsEmpty or function(t) return next(t) == nil end
+  stock.IdExists = function() return true end
+  stock.NarrativeInit()
+  return stock
 end
-stock.CreateScreenObstacle = function() return newId() end
-stock.CreateComponentFromData = function() return { Id = newId(), ControlHotkeys = {} } end
-stock.PlaySpeechCue = function() return 0 end
-stock.HasDisplayName = function() return true end
-stock.GetLifeDataValue = function() return false end
-stock.SetThreadWait = function() return false end
-stock.GetLocalizedValue = function(value) return value end
-stock.GetAngleBetween = function() return 0 end
-stock.GetAngle = function() return 0 end
-stock.CanSpecialInteract = function() return false end
-stock.CanReceiveGift = function() return false end
-stock.IsEmpty = stock.IsEmpty or function(t) return next(t) == nil end
+local stock = loadStock()
 local positions = { [40000] = { X = 0, Y = 0 }, [1000002] = { X = 900, Y = 0 }, [500] = { X = 1000, Y = 0 },
   [501] = { X = -100, Y = 0 } }
 stock.GetLocation = function(args) local p = positions[args.Id]; return p and { X = p.X, Y = p.Y } or nil end
@@ -127,6 +133,9 @@ local npc = { Name = "NPC_Test_01", ObjectId = 500, OnUsedFunctionName = "UseNPC
       { Cue = "/VO/Test_0009", Text = "Never." } },
   } }
 npc.InteractTextLineSets.TestMain01 = { Name = "TestMain01", { Cue = "/VO/Test_0101", Text = "Gather round." } }
+-- A line whose function makes a room object (InteractLogic.lua NPCRewardDrop: A, gameplay/talk_effects.lua).
+npc.InteractTextLineSets.TestDrop01 = { Name = "TestDrop01",
+  { Cue = "/VO/Test_0010", Text = "Take this.", PostLineFunctionName = "NPCRewardDrop", PostLineFunctionArgs = { ResourceDropName = "HealDrop" } } }
 npc.InteractTextLineSets.TestChoice02 = stock.DeepCopyTable(npc.InteractTextLineSets.TestChoice01)
 npc.InteractTextLineSets.TestChoice02.Name = "TestChoice02"
 stock.ActiveEnemies[500] = npc
@@ -155,7 +164,6 @@ local Session = env.import("protocol/session.lua")
 local Messages = env.import("protocol/messages.lua")
 local Npc = env.import("test/npc.lua")
 local Dialogue = env.import("authority/dialogue.lua")
-local Personal = env.import("hack/seat_personal.lua")
 local session = Session.new("serve")
 assert(Session.join(session, "Host") == 1)
 local Game = env.import("hack/game.lua")
@@ -194,157 +202,233 @@ local function frame(dt)
 end
 local function frames(n, dt) for _ = 1, n do frame(dt) end end
 
-test("npc queue: the stock eligibility decides; an ineligible line is refused", function()
+local SeatState = env.import("gameplay/seat_state.lua")
+local Gate = env.import("hack/guest_gate.lua")
+local TalkLocal = env.import("client/talk_local.lua")
+
+-- The guest's end of a private dialogue (client/talk_local.lua's messages) into the authority.
+local function guestEnds(seat, id, ops)
+  local p = game:TalkPersonal(seat)
+  local base = p.v
+  local v = base
+  if #ops > 0 then
+    v = base + 1
+    for _, part in ipairs(SeatState.chunk(ops, { version = v, base = base })) do
+      assert(game:TalkLocalMessage(seat, Messages.seatDelta(part.v, part.base, part.i, part.n, part.ops)))
+    end
+    assert(game:TalkLocalMessage(seat, Messages.seatCommit(v, base, SeatState.digest(ops))))
+  end
+  return game:TalkLocalMessage(seat, Messages.talkDone(id, v, true))
+end
+
+local function talkLocalFor(seat)
+  local out = {}
+  for _, msg in ipairs(game:TakeSeatMessages(seat) or {}) do if msg.t == "talkLocal" then out[#out + 1] = msg end end
+  return out
+end
+
+test("npc queue: the stock eligibility decides; a seat's queue is that seat's", function()
   local ok, why = game:TestNpcQueue("NPC_Test_01", "TestLocked01")
   eq(ok, nil); eq(why:find("^not eligible") ~= nil, true, why)
   ok, why = game:TestNpcQueue("NPC_Test_01", "Nope")
   eq(ok, nil); eq(why, "npc NPC_Test_01 has no InteractTextLineSets.Nope")
-  assert(game:TestNpcQueue("NPC_Test_01", "TestTalk01"))
-  eq(npc.NextInteractLines.Name, "TestTalk01")
+  assert(game:TestNpcQueue("NPC_Test_01", "TestTalk01", 2))
+  eq(npc.H2TQueued[2].Name, "TestTalk01"); eq(npc.NextInteractLines, nil, "not the other seats' next line")
   local rows, pickups = game:TestNpcList()
-  eq(rows[1], "npc name=NPC_Test_01 id=500 next=TestTalk01 distance=1:1000,2:100", "npc list")
   eq(#pickups, 0)
 end)
 
-local function session(seat) return Dialogue.session(game.talk, seat) end
-
-test("seat 2 uses the NPC: retail UseNPC/PlayTextLines in seat 2's context, talker 2, records once", function()
+test("D075 local: seat 2 uses the NPC; retail UseNPC in seat 2's context hands the dialogue to seat 2's guest", function()
+  engineBlocks, engineFreezes = 0, 0
   local reply = game:TalkCommand(words("talk use 2"))
-  eq(reply:match("^OK talk use seat=2 status=npc NPC_Test_01 started") ~= nil, true, reply)
-  eq(session(2).current.talker, 2)
-  eq(stock.PlayingTextLines, true)
-  -- D068-1 (perseat): a private, non-main-story line is recorded in the talker's
-  -- own partition (GameState and the night's CurrentRun copy); the room's is world.
-  local P = game:SeatContext().personal
-  local function seatValue(seat, root, key) return Personal.value(P, stock, seat, root, key) end
-  eq(seatValue(2, "GameState", "TextLinesRecord").TestTalk01, true, "seat 2's record")
-  eq(seatValue(2, "CurrentRun", "TextLinesRecord").TestTalk01, true, "seat 2's night record")
-  eq(seatValue(1, "GameState", "TextLinesRecord").TestTalk01, nil, "seat 1 has not heard it")
-  eq(room.TextLinesRecord.TestTalk01, true, "room record (NarrativeLogic.lua:361)")
-  eq(seatValue(2, "GameState", "NPCInteractions").NPC_Test_01, 1)
+  eq(reply:match("^OK talk use seat=2 status=npc NPC_Test_01 local") ~= nil, true, reply)
+  eq(stock.GameState.TextLinesRecord.TestTalk01, nil, "the authority did not play it")
+  eq(stock.PlayingTextLines, false); eq(engineFreezes, 0, "no dialogue screen, no freeze on the authority")
   eq(stock.uses, 1, "stock RecordUse once")
+  eq(guest.UntargetableFlags.PlayTextLines, true, "seat 2's hero as stock 218"); eq(host.UntargetableFlags.PlayTextLines, nil)
+  eq(game:TalkBlocks(2), true); eq(game:TalkBlocks(1), false, "seat 1 moves")
+  local msgs = talkLocalFor(2)
+  eq(#msgs, 1); eq(msgs[1].name, "TestTalk01"); eq(msgs[1].npc, 500); eq(Messages.validTalkLocal(msgs[1]), true)
+  eq(talkLocalFor(1)[1], nil)
+  frames(30)
+  eq(game.talk.open[2] ~= nil, true, "still waiting for the guest")
+  eq(guestEnds(2, msgs[1].id, {
+    { op = "set", path = { "GameState", "TextLinesRecord", "TestTalk01" }, value = true },
+    { op = "set", path = { "GameState", "NPCInteractions", "NPC_Test_01" }, value = 1 } }), "done")
+  frames(30)
+  eq(game.talk.open[2], nil); eq(guest.UntargetableFlags.PlayTextLines, nil, "cleared (seat 2's context kept over the wait)")
+  -- D068-1 (perseat): the private line's records are in the talker's own partition only.
+  local Personal = env.import("hack/seat_personal.lua")
+  local P = game:SeatContext().personal
+  local function seatValue(seat, root, key) return Personal.value(P, stock, seat, root, key) or {} end
+  eq(seatValue(2, "GameState", "TextLinesRecord").TestTalk01, true, "seat 2's record, from its guest")
+  eq(seatValue(1, "GameState", "TextLinesRecord").TestTalk01, nil, "seat 1 has not heard it")
+  eq(seatValue(2, "GameState", "NPCInteractions").NPC_Test_01, 1)
+  local row
+  for _, l in ipairs(game:TalkLines()) do if l:find("^talkRecord ") then row = l end end
+  eq(row:match("text=%S+"), "text=1:none,2:true", row)
   eq(stock.CurrentRun.Hero, host, "rest value")
-  -- NarrativeLogic.lua:218 marks CurrentRun.Hero untargetable: seat 2's hero (D047-3), not the host.
-  eq(guest.UntargetableFlags.PlayTextLines, true); eq(host.UntargetableFlags.PlayTextLines, nil)
-  frames(30)
-  eq(session(2).line.n, 1); eq(session(2).line.key, "Test_0001"); eq(session(2).line.speaker, "NPC_Test_01")
-  eq(stock.HasWaitUntil("NarrativeLineNextInput#2"), true, "the stock line waits under seat 2's event")
-  eq(stock.HasWaitUntil("NarrativeLineNextInput"), false)
-  eq(engineBlocks, 0, "the engine-wide PlayTextLines input block is not set (it would stop every seat)")
-  eq(engineFreezes, 0, "the engine player freeze is not set")
-  -- The authority's own AutoAdvanceNarration setting does not move the line
-  -- (live run 2): the stock thread runs (cue nil: it would notify at once) and is skipped.
-  stock.thread(stock.AutoAdvanceNarration, session(2).screen, npc, nil)
-  frames(5)
-  eq(session(2).line.n, 1, "still line 1 after the stock auto-advance")
-  eq(game.talk.counts.autoSkipped, 1)
-  local view = game:TalkView(2)
-  eq(#view, 1); eq(Messages.validDialogue(view[1]), true)
-  eq(view[1].by, 2); eq(view[1].wait, "advance"); eq(view[1].pt, "Portrait_Test_01")
-  eq(game:TalkBlocks(1), false, "D063: seat 1 is not blocked"); eq(game:TalkBlocks(2), true)
-  local ok, why = game:Talk(1, "advance", nil, "cli")
-  eq(ok, nil); eq(why, "seat 1 has no dialogue line")
-  eq(game:Talk(2, "advance", nil, "guest"), "advance")
-  frames(30)
-  eq(session(2).line.n, 2); eq(session(2).line.key, "Test_0002")
-  eq(game:Talk(2, "advance", nil, "guest"), "advance")
-  frames(60)
-  eq(Dialogue.playing(game.talk, 2), false); eq(stock.PlayingTextLines, false)
-  eq(session(2).last.n, 2); eq(session(2).last.talker, 2)
-  eq(frozen[1], nil, "no engine freeze; the seat is blocked through SeatInputBlock")
-  eq(guest.UntargetableFlags.PlayTextLines, nil, "cleared on seat 2's hero after the waits (its context kept, :301)")
-  eq(game:TalkBlocks(2), false)
-  -- PlayOnce: the stock check, in seat 2's context, now refuses queueing it
-  -- again for seat 2 (D068-1: seat 1 has not heard it and still may).
+  -- PlayOnce in seat 2's context: the stock check refuses queueing it again for seat 2, not for seat 1.
   local again, reason = game:TestNpcQueue("NPC_Test_01", "TestTalk01", 2)
   eq(again, nil); eq(reason, "not eligible (stock IsTextLineEligible): PlayOnce")
+  assert(game:TestNpcQueue("NPC_Test_01", "TestTalk01", 1), "seat 1 may still hear it")
+  npc.H2TQueued[1] = nil
 end)
 
-test("D063: seats 1 and 2 talk at once on the retail narrative; each moves only its own line", function()
+test("D075 guest: the retail narrative plays the private dialogue on a guest behind the gate; records go up as a delta", function()
+  local gs = loadStock()
+  gs.GetLocation = stock.GetLocation
+  gs.CurrentRun = { Hero = hero(7), CurrentRoom = { Name = "F_Story01", TextLinesRecord = {}, SpeechRecord = {} },
+    TextLinesRecord = {}, HubTextLinesRecord = {}, NPCInteractions = {}, TextLinesChoiceRecord = {}, SpeechRecord = {},
+    LineHistory = {}, UseRecord = {} }
+  gs.GameState = { TextLinesRecord = {}, TextLinesChoiceRecord = {}, NPCInteractions = {}, PlayedRandomTextLines = {},
+    LastPlayedRandomLines = {}, SpeechRecord = {}, UseRecord = {} }
+  gs.SessionMapState = { RequirementChecksThisFrame = 0, ElapsedTimeMultiplierIgnores = {} }
+  gs.FrameState, gs.ActiveScreens, gs.ActiveEnemies = {}, {}, {}
+  gs.StatusAnimations = setmetatable({}, { __index = function(_, k) return k end })
+  gs.EnemyData = { NPC_Test_01 = stock.DeepCopyTable(npc) }
+  gs.EnemyData.NPC_Test_01.ObjectId = nil
+  gs.LootData, gs.ConsumableData, gs.HeroData = {}, {}, {}
+  gs.RoomData, gs.HubRoomData = { F_Story01 = { Name = "F_Story01" } }, {}
+  gs.ScreenCenterX, gs.ScreenCenterY = 960, 540
+  gs.GlobalVoiceLines, gs.MapState, gs.AudioState = {}, { RoomRequiredObjects = {} }, { ActiveSpeechIds = {} }
+  gs.NPCRewardDrop = function() error("an A function never runs on a guest") end
+  local gate = Gate.new()
+  Gate.install(gate, gs, "test")
+  local st = TalkLocal.new()
+  local out = {}
+  local function send(msg) out[#out + 1] = msg; return true end
+  local puppets = { byKey = { k = { authorityId = 500, id = 6100 } } }
+  -- The set's requirement holds on the authority (it chose the line), not in this window's own state (live run 20).
+  gs.EnemyData.NPC_Test_01.InteractTextLineSets.TestDrop01.GameStateRequirements =
+    { { PathTrue = { "GameState", "TextLinesRecord", "OnlyOnTheAuthority" } } }
+  TalkLocal.receive(st, Messages.talkLocal(11, "TestDrop01", 500, "NPC_Test_01", nil, 0))
+  TalkLocal.frame(st, gs, send, Gate, gate, puppets)
+  eq(gate.talkAllowed and gate.talkAllowed.PlayTextLines, 1, "the gate let the dialogue task through")
+  local t = 0
+  local function tick(n) for _ = 1, n do t = t + 1 / 60; gs.update(t, t) end end
+  tick(30)
+  eq(gs.HasWaitUntil("NarrativeLineNextInput"), true, "the retail line waits for this window's player")
+  -- The CLI's advance on this guest (Client:talk -> TalkLocal.input), as the stock Continue control.
+  env.rom.game = gs
+  local okInput, whyInput = TalkLocal.input(st, "vote", 1)
+  eq(okInput, nil); eq(whyInput, "the line is not waiting for a choice")
+  eq(TalkLocal.input(st, "advance"), true)
+  env.rom.game = stock
+  tick(60)
+  TalkLocal.frame(st, gs, send, Gate, gate, puppets)
+  local kinds = {}
+  for _, msg in ipairs(out) do kinds[#kinds + 1] = msg.t end
+  eq(table.concat(kinds, ","), "talkEffect,seatDelta,seatCommit,talkDone")
+  eq(out[1].fn, "NPCRewardDrop"); eq(out[1].occ, 1)
+  local paths = {}
+  for _, op in ipairs(out[2].ops) do paths[#paths + 1] = table.concat(op.path, ".") end
+  table.sort(paths)
+  eq(table.concat(paths, ","):find("GameState.TextLinesRecord.TestDrop01", 1, true) ~= nil, true, table.concat(paths, ","))
+  eq(table.concat(paths, ","):find("CurrentRun.TextLinesRecord.TestDrop01", 1, true) ~= nil, true)
+  for _, op in ipairs(out[2].ops) do
+    eq(SeatState.classify(op.path[1] .. "." .. op.path[2], op.path[3]), "personal", table.concat(op.path, "."))
+  end
+  eq(out[4].played, true); eq(gate.talkTask, nil)
+  Gate.uninstall(gate, gs)
+end)
+
+test("D078 shared: a room event dialogue runs on the retail narrative as data; the initiator chooses; records", function()
+  local boxes = 0
+  stock.CreateTextBox = function() boxes = boxes + 1 end
+  stock.thread(stock.PlayTextLines, npc, npc.InteractTextLineSets.TestChoice01)
+  frames(30)
+  eq(Dialogue.playing(game.talk), true); eq(boxes, 0, "no line drawn on the authority (switch off)")
+  eq(game.talk.counts.displaySkipped >= 1, true, "the dialogue screen open skipped")
+  local line = game.talk.shared.line
+  eq(line.key, "Test_0003"); eq(game.talk.shared.current.by, 1, "a room event: the representative seat")
+  eq(game:TalkBlocks(1), true); eq(game:TalkBlocks(2), true)
+  eq(game:Talk(1, "advance", nil, "guest"), "advance")
+  frames(30)
+  eq(game.talk.shared.line.wait, "choice"); eq(game.talk.shared.line.vote, nil, "not main story")
+  local ok, why = game:Talk(2, "vote", 1, "guest")
+  eq(ok, nil); eq(why, "seat 2 has no choice to make")
+  eq(game:Talk(1, "vote", 2, "guest"), "decided")
+  frames(30)
+  eq(stock.GameState.TextLinesChoiceRecord.TestChoice01, "Choice_TestAccept"); eq(run.TextLinesChoiceRecord.TestChoice01, "Choice_TestAccept")
+  eq(game.talk.shared.line.key, "Mel_0002", "the branch")
+  eq(game:Talk(1, "advance", nil, "guest"), "advance")
+  frames(60)
+  eq(Dialogue.playing(game.talk), false); eq(table.concat(effects, ","), "accept")
+  eq(stock.GameState.TextLinesRecord.TestChoice01, true)
+end)
+
+test("D078 switch: the retail DisplayTextLine on the authority (debug) writes the same state", function()
+  local function play(present)
+    config.authorityPresentation = present
+    stock.GameState.TextLinesChoiceRecord.TestChoice02 = nil
+    stock.GameState.TextLinesRecord.TestChoice02 = nil
+    effects = {}
+    local screens = 0
+    stock.CreateTextBox = function() screens = screens + 1 end
+    stock.thread(stock.PlayTextLines, npc, npc.InteractTextLineSets.TestChoice02)
+    frames(30)
+    assert(game:Talk(1, "advance", nil, "guest"))
+    frames(60)
+    assert(game:Talk(1, "vote", 1, "guest"))
+    frames(60)
+    assert(game:Talk(1, "advance", nil, "guest"))
+    frames(60)
+    eq(Dialogue.playing(game.talk), false, "ended")
+    return ("%s %s %s"):format(tostring(stock.GameState.TextLinesChoiceRecord.TestChoice02),
+      tostring(stock.GameState.TextLinesRecord.TestChoice02), table.concat(effects, ",")), screens
+  end
+  local off, offScreens = play(false)
+  local on, onScreens = play(true)
+  config.authorityPresentation = false
+  eq(off, "Choice_TestDecline true decline")
+  eq(on, off, "the same world state either way")
+  eq(offScreens, 0); eq(onScreens > 0, true, "the stock DisplayTextLine drew only with the switch on")
+end)
+
+test("D066 + D057: a main story dialogue gathers (talking via a local call, far), plays shared; tie -> initiator", function()
+  game.talkMainlineTest = { TestChoice01 = true, TestMain01 = true }
+  -- A hot reload imports a fresh gameplay/seat_state.lua with no main story source while the
+  -- seat context lives on: the marks must count again (live run 27).
+  local SeatState = env.import("gameplay/seat_state.lua")
+  SeatState.setMainlineMarks(nil); SeatState.h2tMainlineGame = nil
+  game:SeatContext()
+  eq(SeatState.classify("GameState.TextLinesChoiceRecord", "TestChoice01"), "world", "a marked choice is world again")
+  stock.GameState.TextLinesRecord.TestChoice01 = nil
+  run.TextLinesRecord.TestChoice01 = nil
+  room.TextLinesRecord.TestChoice01 = nil
+  effects = {}
   assert(game:TestNpcQueue("NPC_Test_02", "OtherTalk01", 1))
+  assert(game:SeatUse(1, 501)) -- seat 1 talks privately (its guest)
+  local m1 = talkLocalFor(1)[1]
   assert(game:TestNpcQueue("NPC_Test_01", "TestChoice01", 2))
-  assert(game:SeatUse(2, 500))
-  assert(game:SeatUse(1, 501))
-  eq(Dialogue.playing(game.talk, 1), true, "seat 1's dialogue started (not queued behind seat 2's)")
-  eq(Dialogue.playing(game.talk, 2), true)
-  eq(#(stock.QueuedTextLines or {}), 0, "nothing queued")
-  frames(30)
-  eq(session(1).line.key, "Other_0001"); eq(session(2).line.key, "Test_0003")
-  eq(stock.HasWaitUntil("NarrativeLineNextInput#1"), true); eq(stock.HasWaitUntil("NarrativeLineNextInput#2"), true)
-  eq(game:Talk(1, "advance", nil, "guest"), "advance")
-  frames(60)
-  eq(session(1).line.n, 2, "seat 1 on its line 2"); eq(session(2).line.n, 1, "seat 2 untouched")
-  eq(game:Talk(1, "advance", nil, "guest"), "advance")
-  frames(60)
-  eq(Dialogue.playing(game.talk, 1), false); eq(Dialogue.playing(game.talk, 2), true)
-  eq(stock.PlayingTextLines, true, "some seat (2) still talks")
-  -- Seat 2's choice (not main story): its own, at once.
-  eq(game:Talk(2, "advance", nil, "guest"), "advance")
-  frames(60)
-  local line = session(2).line
-  eq(line.wait, "choice"); eq(line.vote, nil, "no vote (D063)")
-  eq(stock.HasWaitUntil("NarrativeLineChoiceInput#2"), true, "the stock choice line waits under seat 2's event")
-  local ok, why = game:Talk(1, "vote", 1, "guest")
-  eq(ok, nil); eq(why, "seat 1 has no choice to make")
-  eq(game:Talk(2, "vote", 2, "guest"), "decided")
-  frames(30)
-  -- D068-1 (perseat): a non-main-story choice is the talker's own record.
-  local P = game:SeatContext().personal
-  eq(Personal.value(P, stock, 2, "GameState", "TextLinesChoiceRecord").TestChoice01, "Choice_TestAccept", "the talker's option")
-  eq(Personal.value(P, stock, 1, "GameState", "TextLinesChoiceRecord").TestChoice01, nil, "not seat 1's")
-  eq(session(2).lastLine.reason, "talker choice")
-  eq(session(2).line.key, "Mel_0002", "the accept branch line")
-  eq(game:Talk(2, "advance", nil, "guest"), "advance")
-  frames(60)
-  eq(table.concat(effects, ","), "accept", "the branch's function ran once")
-  eq(Dialogue.anyPlaying(game.talk), false)
-end)
-
-test("main story choice (test mark): votes reach the retail NotifyResultsTable; tie -> the talker's option", function()
-  game.talkMainlineTest = { TestChoice02 = true }
-  assert(game:TestNpcQueue("NPC_Test_01", "TestChoice02", 2))
-  -- D066: a main story dialogue gathers first; seat 1 already stands at the NPC.
-  positions[40000] = { X = 950, Y = 0 }
-  assert(game:SeatUse(2, 500))
-  frames(30)
-  eq(game:TalkGatherView(2), nil, "gathered at once")
-  eq(session(2).current.shared, true, "shared")
-  eq(game:Talk(2, "advance", nil, "guest"), "advance")
-  frames(60)
-  local line = session(2).line
-  eq(line.wait, "choice"); eq(line.vote ~= nil, true, "voted (main story)")
-  eq(game:Talk(1, "vote", 1, "guest"), "voted")
-  eq(game:Talk(2, "vote", 2, "guest"), "decided")
-  frames(30)
-  eq(stock.GameState.TextLinesChoiceRecord.TestChoice02, "Choice_TestAccept", "tie: the talker's option")
-  eq(session(2).lastLine.reason, "tie talker")
-  eq(game:Talk(2, "advance", nil, "guest"), "advance")
-  frames(60)
-  eq(table.concat(effects, ","), "accept,accept", "the branch's function ran once more")
-  game.talkMainlineTest = nil
-  positions[40000] = { X = 0, Y = 0 }
-end)
-
-test("D066: a main story dialogue waits on the retail scheduler until seat 1 comes near, then plays shared", function()
-  game.talkMainlineTest = { TestMain01 = true }
-  assert(game:TestNpcQueue("NPC_Test_01", "TestMain01", 2))
-  positions[40000] = { X = -2000, Y = 0 } -- seat 1 far from NPC 500
+  positions[40000] = { X = -2000, Y = 0 }
   eq(select(1, game:SeatUse(2, 500)), "npc NPC_Test_01 gathering")
   frames(30)
-  eq(stock.GameState.TextLinesRecord.TestMain01, nil, "not played while gathering")
-  local gat = game:TalkGatherView(2)
-  eq(gat.wait[1], "far"); eq(gat.wait[2], "ok")
+  eq(game:TalkGatherView(2).wait[1], "talking")
+  assert(guestEnds(1, m1.id, { { op = "set", path = { "GameState", "TextLinesRecord", "OtherTalk01" }, value = true } }))
+  frames(30)
+  eq(game:TalkGatherView(2).wait[1], "far")
   positions[40000] = { X = 950, Y = 0 }
   frames(30)
   eq(game:TalkGatherView(2), nil, "gathered")
-  eq(stock.GameState.TextLinesRecord.TestMain01, true, "played")
-  eq(session(2).current.shared, true)
-  eq(game:TalkBlocks(1), true, "shared: seat 1 blocked too")
-  eq(guest.UntargetableFlags.PlayTextLines, true, "still seat 2's context after the gathering waits")
+  eq(game.talk.shared.current.by, 2); eq(game.talk.shared.current.mainline, true)
   eq(game:Talk(2, "advance", nil, "guest"), "advance")
   frames(60)
-  eq(Dialogue.anyPlaying(game.talk), false)
+  eq(game.talk.shared.line.vote ~= nil, true, "main story: voted")
+  eq(game:Talk(1, "vote", 1, "guest"), "voted")
+  eq(game:Talk(2, "vote", 2, "guest"), "decided")
+  frames(30)
+  eq(stock.GameState.TextLinesChoiceRecord.TestChoice01, "Choice_TestAccept"); eq(game.talk.shared.lastLine.reason, "tie talker")
+  eq(game:Talk(2, "advance", nil, "guest"), "advance")
+  frames(60)
+  eq(Dialogue.playing(game.talk), false); eq(table.concat(effects, ","), "accept")
+  -- A main story choice record is world (perseat's split, the test mark counts): every seat reads the decided option.
+  local row
+  for _, l in ipairs(game:TalkLines()) do if l:find("^talkRecord id=%d+ seat=2 kind=shared name=TestChoice01 ") then row = l end end
+  eq(row and row:match("choice=%S+"), "choice=world:Choice_TestAccept", row)
   game.talkMainlineTest = nil
+  positions[40000] = { X = 0, Y = 0 }
 end)
 
 print(("%d passed, %d failed"):format(passed, failures))

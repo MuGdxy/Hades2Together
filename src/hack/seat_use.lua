@@ -174,8 +174,9 @@ end
 
 -- The retail OnUsed handler body (InteractLogic.lua:303-353) for `usee` with
 -- `user` (the seat's hero) as the engine passes it; runs inside a retail task.
-local function stockUse(g, usee, user, done)
+local function stockUse(g, usee, user, done, prelude)
   local ok, err = pcall(function()
+    if prelude then prelude() end
     if usee.UnuseableWhenDead and usee.IsDead then return end
     if not usee.ManualRecordUse and usee.ObjectId ~= nil then g.RecordUse(usee.ObjectId, usee.Name) end
     if g.SessionMapState and g.SessionMapState.SprintActive and g.SessionMapState.WaitUntilAutoSprintInput then
@@ -206,7 +207,8 @@ Part.stockUse = stockUse
 -- The retail use of `object` by `seat` as a retail task in the seat's
 -- context (started inside the seat's scope, the task keeps that context).
 -- The task is tracked (Game:CutsceneBlock, the use rows) until it returns.
-function Game:RunStockUse(seat, object, kind, usee)
+-- `prelude` (optional) runs first in the same task (an NPC's per-seat lines).
+function Game:RunStockUse(seat, object, kind, usee, prelude)
   local g = rom.game
   local hero = self:SeatHero(seat)
   local run = g.CurrentRun
@@ -223,10 +225,13 @@ function Game:RunStockUse(seat, object, kind, usee)
     if not ok then task.error = tostring(err):gsub("%s+", " "):sub(1, 160) end
   end
   local s = self:SeatContext()
-  if run.Hero ~= hero then
-    SeatContext.scoped(s, run, hero, g.thread, stockUse, g, usee or object, hero, done)
+  -- Only an active seat context keeps a task's hero across its yields (resume
+  -- hooks); scoping without it would run the first slice as the seat and the
+  -- rest as the stock hero (a dialogue's SetPlayerVulnerable on the wrong hero).
+  if SeatContext.active(s) and run.Hero ~= hero then
+    SeatContext.scoped(s, run, hero, g.thread, stockUse, g, usee or object, hero, done, prelude)
   else
-    g.thread(stockUse, g, usee or object, hero, done)
+    g.thread(stockUse, g, usee or object, hero, done, prelude)
   end
   return task
 end

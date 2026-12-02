@@ -447,6 +447,49 @@ CurrentRun.HubTextLinesRecord	ZeusPalaceFirstMeeting	world	once		NarrativeLogic.
 CurrentRun.HubTextLinesRecord	ZeusPalaceFirstMeetingAlt	world	once		NarrativeLogic.lua:359	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
 CurrentRun.HubTextLinesRecord	ZeusPalaceMeeting02	world	once		NarrativeLogic.lua:359	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
 CurrentRun.TextLinesChoiceRecord	*	personal			NarrativeLogic.lua:1001	本夜的 TextLinesChoiceRecord（随 GameState 同名记录）	personal	
+CurrentRun.TextLinesChoiceRecord	ApolloFirstPickUp	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	CerberusBossOutro01	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	ChaosAboutChronosNightmare01	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	ChronosBossOutro01	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	ChronosBossWonAgainstHim01	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	FatesEpilogue01	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	HadesHideAndSeek01	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	HadesTrueEnding01	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	HecateAboutChronosBossW01	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	HecateAboutHermes01	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	HecateAboutTyphonFight03	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	HecateAboutTyphonFight03_B	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	HecateBathHouse02	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	HecateBossAboutHermes01	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	HecateBossOutro01	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	HecateFirstMeeting	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	HecateFirstMeeting_B	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	HecateFishing02	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	HeraclesFieldAboutFates01	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	HermesFirstPickUp	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	MelinoeHideAndSeek01	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	MorosAboutEpilogueProgress01	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	MorosGrantsQuestLog	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	MorosGrantsSurfacePenaltyCure01	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	MorosPostTrueEnding02	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	MorosSecondAppearance	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	MorosTaverna02	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	NeoChronosAboutFates01	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	NeoChronosAboutOlympus01	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	NeoChronosAboutTartarus01	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	PalaceBoonExit01	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	PrometheusAboutFates02	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	PrometheusAboutMortals01	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	SeleneTrueEnding01	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	ZagreusPastFirstMeeting	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	ZagreusPastMeeting02	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	ZagreusPastMeeting04_2	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	ZagreusPastMeeting04_3	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	ZagreusPastMeeting05	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	ZagreusPastMeeting06	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	ZeusPalaceFirstMeeting	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	ZeusPalaceFirstMeetingAlt	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
+CurrentRun.TextLinesChoiceRecord	ZeusPalaceMeeting02	world	once		NarrativeLogic.lua:1001	主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍；一次性置值，重复写幂等	global	
 CurrentRun.SpeechRecord	*	personal			AudioLogic.lua:860	本夜的 SpeechRecord（随 GameState 同名记录）	personal	
 CurrentRun.SpeechRecordContexts	*	personal			AudioLogic.lua:872	本夜的 SpeechRecordContexts（随 GameState 同名记录）	personal	
 CurrentRun.NPCInteractions	*	personal			NarrativeLogic.lua:229	本夜的 NPCInteractions（随 GameState 同名记录）	personal	

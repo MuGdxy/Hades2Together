@@ -197,7 +197,7 @@ test("hooks: one layer per block primitive and entry, after a hot reload too", f
     eq(Hooks.depth(game:Hooks(), stock, name), 1, name .. " one layer after reloads")
     eq(stock[name], before[name], name .. " same dispatcher")
   end
-  eq(table.concat(Hooks.chain(game:Hooks(), "AddInputBlock"), ","), "talk,seatBlock", "talk intercepts first")
+  eq(table.concat(Hooks.chain(game:Hooks(), "AddInputBlock"), ","), "seatBlock", "only the per-seat block (D075 stage 2: the dialogue no longer hooks engine blocks)")
 end)
 
 test("O5 grab of seat 2 (retail PolyphemusPickup + grab presentations): seat 1 moves, the engine is untouched", function()

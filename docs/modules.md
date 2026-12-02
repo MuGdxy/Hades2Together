@@ -19,7 +19,7 @@
 
 热更新只换类，活对象（席位记录、服务器连接、流、视图、本席、门禁、Game 实例）留在进程里。新旧代码必须能互读这些对象，否则热更新后每帧报错（presence 第 2、3 轮实机：别的分支热更新到 `slot.presence` 席位上，读 `slot.connected` 每帧抛错）。
 
-- 持有常驻对象的模块声明 `STATE_SCHEMA = <整数>`（现有：`protocol/session.lua` = 2，`authority/server.lua`、`net/tcp.lua`、`client/play.lua`、`client/connection.lua`、`client/view.lua`、`client/own_seat.lua`、`client/guest.lua`、`hack/guest_gate.lua` = 1，`hack/game.lua` = 2：P5 的房间奖励份额记录）。**改了常驻对象的格式、新旧代码不能互读时，把该模块的版本加一**；只是新增字段、由 `migrate` 补齐的不用改。
+- 持有常驻对象的模块声明 `STATE_SCHEMA = <整数>`（现有：`protocol/session.lua` = 2，`authority/server.lua`、`net/tcp.lua`、`client/play.lua`、`client/connection.lua`、`client/view.lua`、`client/own_seat.lua`、`client/guest.lua`、`hack/guest_gate.lua` = 1；`authority/dialogue.lua` = 2：对话状态 game.talk，D075 第二段换了格式；`hack/game.lua` = 2：P5 的房间奖励份额记录）。**改了常驻对象的格式、新旧代码不能互读时，把该模块的版本加一**；只是新增字段、由 `migrate` 补齐的不用改。
 - 协调器 `src/reload.lua` 把候选模块图里所有声明汇总成摘要（`路径=版本` 排序拼接，状态行用 8 位短 id），与正在运行的摘要不同就**拒绝这次热更新**：保留正在运行的一份，日志 `Lua reload refused: resident state schema changed (...)`，`H2TReload.refused` 加一（探针写 `schema=`、`refused=`）。只有重启能装入这些文件。
 - `trio reload`/`trio run` 看到任一实例的 `refused` 增加就立刻停止并重启三实例（`state = restarted`，`note` 说明原因）；`dual reload` 回 `restart-required`。机制出现之前的构建摘要为空，协调器文件不同时照旧由 `Test-DualCoordinatorChanged` 重启。
 - 离线测试：`tests/reload.lua`（拒绝、计数、保留运行的一份、改回后照常热更新、摘要格式），`tests/trio_presence.ps1`（拒绝 → 重启，接受 → 不重启）。
@@ -44,6 +44,8 @@
 | `src/hack/game.lua` | 游戏进程 | Game 类的组装：`Game.PARTS` 各部分的方法并入 Game；构造、`Install`、`Step`、`OnMap`。 |
 | `src/hack/seat_personal.lua` | 权威 | 每席个人状态随席位上下文交换（按玩家身份存、世界条目转发世界库存）、唯一写入口 `applyOps`、`writeEach`、钱包读回（perseat）。 |
 | `src/client/wallet_hud.lua` | 访客 | 本席钱包的 HUD 一行（只显示，D073）。 |
+| `src/hack/world_purchase.lua` | 权威 | 世界购买：在线各席确认、各付原价、世界效果一次、产物每付款席/世界一份；持有类条件与“买得起”的团队视图（perseat 第二段，D058-2/D061-6/D061-7）。 |
+| `src/hack/team_gift.lua` | 权威 | 送礼按席；主线档送礼为团队事件，离线席上线补写送礼记录（perseat 第二段，D064/D066）。 |
 | `src/hack/room_track.lua` | 游戏进程 | 每次地图加载跟踪的原版房间（战斗房与 Hub）。 |
 | `src/hack/actors.lua` | 权威 | 英雄、敌人、房间（出口、遭遇、奖励与每席认领）的投影，snap2 来源。 |
 | `src/hack/seat_bind.lua` | 权威 | 绑定层（P3）：原版单位属于哪一席（`StockSeat`）、`SeatHero(seat)`、`SeatWorld`；访客席原生单位、出生点、法杖、该 run 的席位英雄表。 |

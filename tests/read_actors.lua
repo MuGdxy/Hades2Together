@@ -21,7 +21,7 @@ local hero = unit(40000, 30, 40)
 local brawler = unit(12, 6, 255)
 local guard = unit(21, 60, 60)
 local team = { 21, 12, 21, 40000, 30, 31, 32, 33, 34, 35, 36, 37 }
-local names = { [40000] = "_PlayerUnit", [12] = "Brawler", [21] = "Guard",
+local names = { [40000] = "_PlayerUnit", [12] = "Brawler", [21] = "Guard", [500] = "NPC_Nemesis_01",
   [31] = "RemovedGuard", [32] = "Guard", [33] = "Guard", [34] = "Guard", [36] = "Guard", [37] = "Guard" }
 local alive = { [40000] = true, [12] = true, [21] = true, [31] = false,
   [32] = true, [33] = true, [34] = true, [35] = true, [36] = true, [37] = true }
@@ -38,6 +38,8 @@ local game = {
     [36] = unit(36, 60, 60), -- Invalid position.
     [37] = unit(37, -1, 60),
     [99] = unit(99, 15, 15), -- Tracked but outside EnemyTeam.
+    -- A room NPC (D075): outside EnemyTeam, no health, stock UseNPC.
+    [500] = { ObjectId = 500, OnUsedFunctionName = "UseNPC", Name = "NPC_Nemesis_01" },
   },
   GetIds = function(args)
     assert(args.Name == "EnemyTeam")
@@ -65,6 +67,9 @@ assert(first.enemies[1].id == 12 and first.enemies[1].kind == "Brawler")
 assert(first.enemies[1].x == 12.5 and first.enemies[1].y == -2 and first.enemies[1].hp == 6)
 assert(first.enemies[2].id == 21 and first.enemies[2].facing == nil)
 assert(first.enemies[1].action == nil and first.enemies[1].phase == nil and first.enemies[1].actionInstance == nil)
+-- D075: the room's NPC is read apart (the puppet a guest's private dialogue speaks through).
+assert(#first.npcs == 1 and first.npcs[1].id == 500 and first.npcs[1].kind == "NPC_Nemesis_01" and first.npcs[1].alive)
+assert(first.npcs[1].hp == nil and first.npcs[1].x == 500.5)
 -- An unbound guest seat hero: a boon granted to seat 1 never reaches it.
 local guest = unit(1000002, 24, 30)
 

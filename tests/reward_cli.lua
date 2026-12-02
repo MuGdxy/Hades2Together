@@ -212,7 +212,7 @@ g.LootObjects, g.ActiveEnemies, g.ActiveScreens, g.ScreenAnchors = {}, {}, {}, {
 local native = { h2t_guest_capacity = true, h2t_guest_actor = function(seat)
   if seat == 2 then return { actor = guest, id = guest.ObjectId, load = 1 } end
 end }
-local env = setmetatable({ rom = { game = g, data = native, log = { warning = print } } }, { __index = _G })
+local env = setmetatable({ config = { seatContext = "on" }, rom = { game = g, data = native, log = { warning = print } } }, { __index = _G })
 local modules = {}
 function env.import(path)
   if not modules[path] then modules[path] = assert(loadfile("src/" .. path, "t", env))() end
@@ -228,6 +228,10 @@ game.guestInputs = { [2] = { session = session, slot = session.slots[2], hero = 
   actor = guest, id = guest.ObjectId } }
 assert(game:BoundGuestUnit(2) == guest)
 game:Install()
+-- The seat context is on as in the game (config seatContext = "on"): a seat's
+-- use is a retail task that keeps the seat's hero across its waits.
+game:RefreshSeatContext()
+assert(env.import("hack/seat_context.lua").active(game:SeatContext()), "seat context on")
 local console = Console.new(session)
 local function cli(line)
   local reply = Console.execute(console, line, { command = function(words) return game:RewardCommand(words) end })

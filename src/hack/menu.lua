@@ -92,6 +92,8 @@ function Menu.pump(control, game)
       if words[1] == "aggro" then return game:AggroCommand(words) end
       if words[1] == "use" then return game:UseCommand(words) end
       if words[1] == "wallet" then return game:WalletCommand(words) end
+      if words[1] == "buy" then return game:WorldBuyCommand(words) end
+      if words[1] == "gift" then return game:TeamGiftCommand(words) end
       if words[1] == "talk" then return game:TalkCommand(words) end
       return game:RewardCommand(words)
     end,

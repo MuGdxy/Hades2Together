@@ -23,6 +23,7 @@ local CameraWindow = import("hack/camera.lua")
 local WalletHud = import("client/wallet_hud.lua")
 local SeatWallet = import("gameplay/seat_wallet.lua")
 local DialogueView = import("client/dialogue_view.lua")
+local TalkLocal = import("client/talk_local.lua")
 
 local function finite(value)
   return type(value) == "number" and value == value and math.abs(value) < math.huge
@@ -57,7 +58,7 @@ function View.new(reader)
   return { snaps = {}, events = {}, puppets = Puppet.new(), received = 0, played = 0,
     eventCounts = {}, deviation = { samples = 0 }, ui = {}, instStart = {}, dropped = {}, stream = 1,
     present = Present.new(reader), derived = {}, presentCalls = { derived = 0, fallback = 0 }, presentCovered = 0,
-    fallbackClips = {}, exitPrompt = ExitPrompt.new(), talkView = DialogueView.new(), damageText = View.newDamageText() }
+    fallbackClips = {}, exitPrompt = ExitPrompt.new(), talkView = DialogueView.new(), talkLocal = TalkLocal.new(), damageText = View.newDamageText() }
 end
 
 -- D041 damage numbers: the hp seen in snap2 (and hud[seat] for the own hero),
@@ -667,7 +668,7 @@ update = function(view, g, now, seat, heroId, localRoom)
   WalletHud.update(view.walletHud, g, view.ownWallet)
   -- Dialogue (D056) and its choice vote (D057): the newest room.dlg state.
   view.talkView = view.talkView or DialogueView.new()
-  DialogueView.update(view.talkView, g, newest.room.dlg, seat, now, view.newestAt, names)
+  DialogueView.update(view.talkView, g, newest.room.dlg, seat, now, view.newestAt, names, view.talk)
   -- D066: the gathering prompt of a main story dialogue.
   DialogueView.updateGather(view.talkView, g, newest.room.gat, seat, names)
   -- The local map is already the newest one while the render time is still
@@ -754,10 +755,11 @@ function View.lines(view, g, lines)
   WalletHud.lines(view.walletHud, g, view.ownWallet, lines)
   -- D056/D057: the dialogue state of the newest snapshot, the last request sent and the guest's dialogue view.
   local talk = view.talkSent
-  lines[#lines + 1] = talk and ("talkSent n=%d op=%s k=%s ok=%s reason=%s at=%.3f"):format(talk.n, talk.op,
+  lines[#lines + 1] = talk and ("talkSent n=%d op=%s k=%s ok=%s reason=%s at=%.3f to=%s"):format(talk.n, talk.op,
     tostring(talk.k or "none"), tostring(talk.ok), talk.reason and (tostring(talk.reason):gsub("%s", "_")) or "none",
-    talk.at) or "talkSent none"
+    talk.at, talk.local_ and "local" or "authority") or "talkSent none"
   DialogueView.lines(view.talkView, g, lines)
+  TalkLocal.lines(view.talkLocal, lines)
   Puppet.doorLines(view.puppets, lines)
   local counts = {}
   for kind, count in pairs(view.eventCounts) do counts[#counts + 1] = kind .. "=" .. count end

@@ -1,5 +1,17 @@
--- Dialogue line (D056) and choice vote (D057) in every guest window, drawn
--- from the room.dlg state of snap2 (D041: the dialogue is state).
+-- The shared dialogue (D075: main story dialogues and gifts, room events,
+-- boss intros) and its choice vote (D057) in every guest window, drawn from
+-- the room.dlg state of snap2 (D041: the dialogue is state; D078: the
+-- authority shows nothing, every window presents it by keys). A private
+-- dialogue is not here: it plays on its seat's guest with the stock narrative
+-- (client/talk_local.lua).
+--
+-- Voice: each window plays the line's stock voice cue (PlaySpeechCue, as
+-- DisplayTextLine 928). A line the script advances itself (au) is timed by
+-- presentation (D079): the reporting window (ad: the initiator, or the
+-- representative seat once the initiator is offline) reports the end of its
+-- voice (stock AutoAdvanceNarration 1103-1110: waitUntil(cue), or 3 s for
+-- /EmptyCue) through the advance message; a window that takes the report over
+-- mid-line plays the line again and reports its end.
 --
 -- Display: the stock dialogue look with the stock screen calls
 -- (NarrativeLogic.lua DisplayTextLine 724-868, 900-918): a portrait obstacle
@@ -9,8 +21,8 @@
 -- nameplate (CaesarDressing 32) and the line text with the stock
 -- ScreenData.Dialog DialogueText arguments (help text key or raw text). The
 -- choices are shown as text below the bubble with the vote state.
--- Nothing here runs the stock narrative: no PlayTextLines, no TextLinesRecord,
--- no speech record (D040; the guest gate refuses PlayTextLines).
+-- Nothing here runs the stock narrative: no PlayTextLines, no TextLinesRecord
+-- (the guest gate refuses PlayTextLines outside a local private dialogue).
 --
 -- Buttons: stock choice buttons only work inside the stock dialogue screen
 -- (NotifyOnInteract on its ChoiceIds), so Advance and the option buttons are
@@ -108,21 +120,12 @@ function DialogueView.voteText(dlg, left, seat, names)
   return table.concat(parts, " | ") .. " -- " .. tail
 end
 
--- D063: which entry of room.dlg (one per talking seat) this window draws: its
--- own dialogue; else a shared one (D064 team event); else another seat's open
--- main story vote (the voters see the options). Returns the entry and why.
-function DialogueView.pick(list, seat)
-  if type(list) ~= "table" then return nil end
-  if list.id then return list, list.by == seat and "own" or "other" end -- one entry (tests, old snapshots)
-  local shared, vote
-  for _, d in ipairs(list) do
-    if d.by == seat then return d, "own" end
-    if d.sh and not shared then shared = d end
-    if d.vote and not d.vote.res and not vote then vote = d end
-  end
-  if shared then return shared, "shared" end
-  if vote then return vote, "vote" end
-  return nil
+-- The shared dialogue of room.dlg and how this window takes part: "own"
+-- (its seat is the initiator: advances, chooses) or "shared" (watches, votes
+-- on a main story choice).
+function DialogueView.pick(dlg, seat)
+  if type(dlg) ~= "table" or not dlg.id then return nil end
+  return dlg, dlg.by == seat and "own" or "shared"
 end
 
 local function lineKey(dlg)
@@ -176,14 +179,40 @@ local function build(state, g, dlg, colors)
   end
 end
 
--- Once per frame. list: room.dlg of the newest snapshot (one entry per talking
--- seat; nil: no dialogue), drawn per DialogueView.pick;
--- receivedAt: when that snapshot arrived (the vote countdown runs on locally).
-function DialogueView.update(state, g, list, seat, now, receivedAt, names)
-  local dlg, mode = DialogueView.pick(list, seat)
-  local talkers = {}
-  for _, d in ipairs(type(list) == "table" and not list.id and list or {}) do talkers[#talkers + 1] = d.by end
-  state.dlg, state.seat, state.mode, state.talkers, state.names = dlg, seat, mode, talkers, names
+-- The line's voice (stock DisplayTextLine 928) and, for an auto line in the
+-- reporting window, the report of its end (advance through talk).
+local function voice(state, g, dlg, seat, now, talk)
+  if state.speechId and type(g.StopSound) == "function" then pcall(g.StopSound, { Id = state.speechId, Duration = 0.15 }) end
+  state.speechId = nil
+  local cue = dlg.key and ("/VO/" .. dlg.key) or nil
+  if cue and type(g.PlaySpeechCue) == "function" then
+    local ok, id = pcall(g.PlaySpeechCue, cue, nil, nil, "Interrupt", false)
+    -- voiceCalls: the stock asked to play it; voices: the engine gave a speech id
+    -- (0 without sound, e.g. a muted test instance).
+    state.voiceCalls = (state.voiceCalls or 0) + 1
+    state.lastVoice = ok and tostring(id) or "error"
+    state.speechId = ok and type(id) == "number" and id > 0 and id or nil
+    state.voices = (state.voices or 0) + (state.speechId and 1 or 0)
+  end
+  if not (dlg.au and seat == dlg.ad and type(talk) == "function" and type(g.thread) == "function") then return end
+  local key, started = state.lineKey, now
+  state.autoKey = key .. "@" .. seat
+  pcall(g.thread, function()
+    if state.speechId and cue then g.waitUntil(cue) else g.wait(3.0) end
+    if state.lineKey ~= key then return end
+    local sent = talk("advance")
+    state.autoReported = { n = dlg.n, sent = sent == true, voice = state.speechId ~= nil, started = started }
+    state.autoReports = (state.autoReports or 0) + 1
+  end)
+end
+
+-- Once per frame. dlg: room.dlg of the newest snapshot (the shared dialogue;
+-- nil: none); receivedAt: when that snapshot arrived (the vote countdown runs
+-- on locally); talk(op, k): this window's seat's talk message (Client:talk).
+function DialogueView.update(state, g, dlg, seat, now, receivedAt, names, talk)
+  local mode
+  dlg, mode = DialogueView.pick(dlg, seat)
+  state.dlg, state.seat, state.mode, state.talkers, state.names = dlg, seat, mode, dlg and { dlg.by } or {}, names
   state.packages = state.packages or {}
   if not dlg or dlg.n == 0 or (dlg.key == nil and dlg.raw == nil) then
     if state.shown or next(state.ids) then clear(state, g) end
@@ -207,6 +236,11 @@ function DialogueView.update(state, g, list, seat, now, receivedAt, names)
       state.lineKey = key
       state.shownLines = state.shownLines + 1
       build(state, g, dlg, colors)
+      voice(state, g, dlg, seat, now, talk)
+    elseif dlg.au and dlg.ad == seat and state.autoKey ~= key .. "@" .. seat then
+      -- D079: the reporting window changed to this one (the initiator went offline).
+      state.takeovers = (state.takeovers or 0) + 1
+      voice(state, g, dlg, seat, now, talk)
     end
     if dlg.vote then
       local left = dlg.vote.left - math.max(0, now - (receivedAt or now))
@@ -286,7 +320,7 @@ function DialogueView.draw(state, ui, call)
         ui.TextUnformatted(Text.get("talk.hint.other", seatLabel(state.names, dlg.by)))
       end
     elseif dlg.wait == "choice" and (state.seat == dlg.by or dlg.vote) then
-      -- The talker's own choice (D063), or every seat's vote on a main story choice (D057).
+      -- The initiator's choice, or every seat's vote on a main story choice (D057).
       for k, choice in ipairs(dlg.ch or {}) do
         if ui.Button(Text.get("talk.button.option", k, Text.stock(choice)) .. "##H2TTalk" .. k) then
           local sent, reason = call("vote", k)
@@ -319,6 +353,12 @@ function DialogueView.lines(state, g, lines)
     state and state.left and ("%.1f"):format(state.left) or "none", state and state.shownLines or 0,
     state and state.created or 0, state and state.destroyed or 0, state and state.errors or 0,
     state and state.error and state.error:gsub("%s", "_"):sub(1, 120) or "none")
+  local auto = state and state.autoReported
+  lines[#lines + 1] = ("talkViewVoice auto=%s reporter=%s calls=%d lastId=%s voices=%d speech=%s autoReports=%d takeovers=%d lastAuto=%s"):format(
+    tostring(dlg and dlg.au == true), tostring(dlg and dlg.ad or "none"), state and state.voiceCalls or 0,
+    tostring(state and state.lastVoice or "none"), state and state.voices or 0,
+    tostring(state and state.speechId or "none"), state and state.autoReports or 0, state and state.takeovers or 0,
+    auto and ("n%d:sent=%s:voice=%s"):format(auto.n, tostring(auto.sent), tostring(auto.voice)) or "none")
   local gs = state and state.gather
   local gat = gs and gs.gat
   lines[#lines + 1] = ("talkGatherView shown=%s id=%s by=%s npc=%s name=%s wait=%s texts=%s"):format(
