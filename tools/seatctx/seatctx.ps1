@@ -1,7 +1,7 @@
 # Backend of `h2t.ps1 seatctx` (D047 seat context, docs/seat-context.md).
 # Dot-source this file; Invoke-SeatContextAction returns an object.
 #
-#   seatctx on | off | status | clear | integrity [seat] | representative lowest-live|<seat>
+#   seatctx on | off | status | clear | integrity [seat] | fields [seat] [key ...] | representative lowest-live|<seat>
 #
 # Goes through the authority control queue (commands.txt -> Game:SeatContextCommand)
 # of the current dual package's authority when one exists, else the local
@@ -26,7 +26,7 @@ function ConvertFrom-SeatContextLines([string[]]$Lines) {
 }
 
 function Invoke-SeatContextAction([string[]]$Words, [string]$LocalControl) {
-    $usage = 'Use seatctx on | off | status | clear | integrity [seat] | representative lowest-live|<seat>.'
+    $usage = 'Use seatctx on | off | status | clear | integrity [seat] | fields [seat] [key ...] | representative lowest-live|<seat>.'
     if (!$Words -or $Words.Count -lt 1) { throw $usage }
     $op = $Words[0]
     if ($op -cin 'on', 'off', 'status', 'clear') {
@@ -35,12 +35,15 @@ function Invoke-SeatContextAction([string[]]$Words, [string]$LocalControl) {
     } elseif ($op -ceq 'integrity' -and $Words.Count -le 2 -and ($Words.Count -eq 1 -or $Words[1] -cmatch '\A[1-9][0-9]?\z')) {
         $line = ($Words -join ' ')
         $line = "seatctx $line"
+    } elseif ($op -ceq 'fields' -and @($Words | Select-Object -Skip 1 | Where-Object { $_ -cnotmatch '\A[A-Za-z0-9_.]{1,64}\z' }).Count -eq 0) {
+        # Per-seat world fields (D047 P4): [seat] then field names.
+        $line = "seatctx $($Words -join ' ')"
     } elseif ($op -ceq 'representative' -and $Words.Count -eq 2 -and $Words[1] -cmatch '\A(lowest-live|[1-9][0-9]?)\z') {
         $line = "seatctx representative $($Words[1])"
     } else { throw $usage }
     $targets = Get-ExitTargets $LocalControl
     $reply = Invoke-ExitControl $targets.control $line
-    if ($op -ceq 'integrity') {
+    if ($op -cin 'integrity', 'fields') {
         return [ordered]@{ ok = $reply.ok; command = $line; reply = $reply.lines[0]; control = $targets.control
             rows = @($reply.lines | Select-Object -Skip 1 | ForEach-Object { $_.Trim() }) }
     }
