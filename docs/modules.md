@@ -37,6 +37,7 @@
 | `src/authority/server.lua` | 权威 | 接入、分席（D087：新身份只在十字路口入座，一夜中挂起排队，`Session.admit`/`Game:JoinFacts`，读回 `join` 行）、验证输入，每步把 `Game:ReadActors()` 投影成 snap2/ev2 发给每个视图连接（无 v1 快照）。 |
 | `src/authority/web.lua`、`web_ui.lua` | 权威 | D055 进程内置非阻塞 LuaSocket HTTP 状态与运维服务（`GET /`、内存直读 `GET /api/status`、与 CLI 共用 `Menu.execute` 的 `POST /api/cmd`；[auth-web.md](auth-web.md)）。 |
 | `src/authority/room_sync.lua`、`exit_vote.lua`、`dialogue.lua`、`run_clear.lua` | 权威 | 进房屏障（D036）、跨图投票（D039）、对话状态与选项投票（D056/D057）、每席结算画面关闭（D061-2）的纯状态机。 |
+| `src/authority/hub_stream.lua` | 权威 | D074/D076 持续状态串流与提交标记引擎：令牌桶控速、带期限/优先级调度与急需提交抢占后台预热、跨席共享世界单元编码去重缓存（`newSharedCache`）、聚合带宽紧迫度配额（`allocateBudgets`）；纯 Lua 无游戏/socket 依赖（[netflow.md](research/netflow.md)）。 |
 | `src/authority/input_edges.lua` | 权威（访客本地手柄同用） | 输入按下边沿队列：短按不丢、原生不支持的键去掉并计数（审计 B #2）。 |
 | `src/gameplay/seat_config.lua` | 两端 | 本席配置：读取、版本、访客本地建哪些特质（审计 B #1）。 |
 | `src/gameplay/seat_state.lua` | 两端 | 个人/世界/派生分区表（GameState 全部顶层键、CurrentRun 记录、分拆表的表+键规则、合并算子、可达性），extract/compose/diff/apply/chunk/commit/digest（perseat，`docs/perseat.md`）。 |
