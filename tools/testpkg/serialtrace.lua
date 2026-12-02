@@ -71,10 +71,14 @@ local function keyLess(a, b)
   return tostring(a) < tostring(b)
 end
 
+-- Hollowed tables (see hollow below): object -> its entries during a slice.
+local SHADOW = setmetatable({}, { __mode = "k" })
+
 -- Content encoding for change detection: depth-capped, units by id, cycles cut.
 local function enc(v, depth, seen, out, cap)
   local t = type(v)
   if t == "table" then
+    v = SHADOW[v] or v
     local id = rawget(v, "ObjectId")
     if type(id) == "number" and depth > 0 then out[#out + 1] = "u" .. id; return end
     if depth >= cap or seen[v] then out[#out + 1] = "~"; return end
@@ -110,6 +114,7 @@ local function summary(v)
   if t == "number" or t == "boolean" then return v end
   if t == "string" then return #v > 60 and (v:sub(1, 57) .. "...") or v end
   if t == "table" then
+    v = SHADOW[v] or v
     local id = rawget(v, "ObjectId")
     if type(id) == "number" then return "unit#" .. id end
     local keys, n = {}, 0
@@ -282,34 +287,69 @@ end
 
 -- A first-level table is traced key by key unless it is an array (a list
 -- retail table.inserts into: Lua 5.2's table functions are raw, so a list is
--- never proxied) or a unit or the room. An empty table is diffed key by key
--- but not proxied (it could become a list): a read of it is a whole-table read.
+-- never hollowed) or a unit or the room. An empty table is diffed key by key
+-- but not hollowed (it could become a list): a read of it is a whole-table read.
 local function keyGrain(v) return rawget(v, 1) == nil end
-local function proxiable(v) return rawget(v, 1) == nil and next(v) ~= nil end
+local function proxiable(v) return rawget(v, 1) == nil and next(v) ~= nil and getmetatable(v) == nil end
 
--- The snapshot of top-level key `k` of root `real` (first touch in the slice).
+-- Hollowing (live run 3: proxies are other objects, and H2T code that kept
+-- g.CurrentRun from inside a slice compared it with the real run later and
+-- retired seat 2's binding). While a slice is open a traced table keeps its
+-- identity: its entries move to a shadow store and a metatable on the same
+-- object records every access; the slice's close puts the entries back
+-- (entries rawset meanwhile win). Tables that have a metatable are not
+-- hollowed. raw(obj, k) reads an entry whether or not obj is hollowed.
+local function raw(obj, k)
+  local store = SHADOW[obj]
+  if store then return store[k] end
+  return rawget(obj, k)
+end
+
+local function hollow(f, obj, mt)
+  if SHADOW[obj] or getmetatable(obj) ~= nil then return false end
+  local store, keys = {}, {}
+  for k, v in next, obj do store[k] = v; keys[#keys + 1] = k end
+  for i = 1, #keys do rawset(obj, keys[i], nil) end
+  SHADOW[obj] = store
+  setmetatable(obj, mt)
+  f.hollowed[#f.hollowed + 1] = obj
+  return true
+end
+
+local function refill(obj)
+  local store = SHADOW[obj]
+  if not store then return end
+  setmetatable(obj, nil)
+  SHADOW[obj] = nil
+  local direct = {}
+  for k, v in next, obj do direct[k] = v end -- rawset during the slice
+  for k, v in next, store do rawset(obj, k, v) end
+  for k, v in next, direct do rawset(obj, k, v) end
+end
+
+-- The snapshot of top-level key `k` of root `root` (first touch in the slice).
 -- Key-grain tables are copied lazily: their key set now, and an entry's
 -- encoding when the slice first reads or writes it (entryBefore); a whole
 -- (*) table or a scalar is encoded at once (tables to depth 3).
-local function touch(T, f, rootName, real, k)
+local function touch(T, f, rootName, root, k)
   local tbl = rootName .. "." .. tostring(k)
   local snap = f.touched[tbl]
   if snap then return snap, tbl end
-  local v = real[k]
   if rootName == "CurrentRun" and k == "Hero" then return nil, tbl end
+  local v = raw(root, k)
   local t0 = os.clock()
-  snap = { root = real, key = k, value = v, rootName = rootName }
+  snap = { root = root, key = k, value = v, rootName = rootName }
   if type(v) == "table" then
     local grain = T.grain[tbl]
     if grain == nil then
-      local unit = type(rawget(v, "ObjectId")) == "number"
-      grain = (not unit and not (rootName == "CurrentRun" and k == "CurrentRoom") and keyGrain(v)) and "key" or "*"
+      local unit = type(raw(v, "ObjectId")) == "number"
+      grain = (not unit and not (rootName == "CurrentRun" and k == "CurrentRoom") and keyGrain(SHADOW[v] or v)) and "key" or "*"
       T.grain[tbl] = grain
     end
     snap.grain = grain
     if grain == "key" then
       snap.enc, snap.sum, snap.keys = {}, {}, {}
-      for ek in next, v do snap.keys[ek] = true end
+      for ek in next, (SHADOW[v] or v) do snap.keys[ek] = true end
     else
       snap.enc, snap.sum = encode(v, 3), summary(v)
     end
@@ -324,7 +364,7 @@ local function touch(T, f, rootName, real, k)
   -- every later slice of the action copies it too: the action may keep a
   -- reference to it across its waits (a local, a table argument)
   local pins = f.a.pins
-  if snap.grain ~= "key" and not pins[tbl] then pins[tbl] = true; pins[#pins + 1] = { rootName, real, k } end
+  if snap.grain ~= "key" and not pins[tbl] then pins[tbl] = true; pins[#pins + 1] = { rootName, root, k } end
   return snap, tbl
 end
 
@@ -333,7 +373,7 @@ end
 local function entryBefore(T, f, snap, tbl, k)
   local e = snap.enc[k]
   if e ~= nil then return e end
-  local v = type(snap.value) == "table" and snap.value[k] or nil
+  local v = type(snap.value) == "table" and raw(snap.value, k) or nil
   e = encode(v)
   snap.enc[k], snap.sum[k] = e, summary(v)
   if type(v) == "table" then
@@ -344,117 +384,105 @@ local function entryBefore(T, f, snap, tbl, k)
   return e
 end
 
-local proxyOf
-
--- A first-level hash table GameState.X / CurrentRun.X (top = X of root rootReal).
-local function firstLevel(T, real, tbl, rootName, rootReal, top)
-  local p = T.proxies[real]
-  if p then return p end
-  local function snapOf(f)
-    local snap = touch(T, f, rootName, rootReal, top)
-    if snap and snap.grain == "key" and snap.value == real then return snap end
+-- A first-level hash table GameState.X / CurrentRun.X (top = X of root),
+-- hollowed for the rest of the slice: key-level reads.
+local function attachFirstLevel(T, f, v, tbl, rootName, root, top)
+  local store
+  local function snapOf(g)
+    local snap = touch(T, g, rootName, root, top)
+    if snap and snap.grain == "key" and snap.value == v then return snap end
   end
-  p = setmetatable({}, {
+  local mt = {
     __index = function(_, k)
-      local v = real[k]
-      local f = recording(T)
-      if f then
-        local snap = snapOf(f)
-        readItem(T, f, tbl, k, snap and entryBefore(T, f, snap, tbl, k) or encode(v))
+      local val = store[k]
+      local g = recording(T)
+      if g then
+        local snap = snapOf(g)
+        readItem(T, g, tbl, k, snap and entryBefore(T, g, snap, tbl, k) or encode(val))
       end
-      return v
+      return val
     end,
-    __newindex = function(_, k, v)
-      local f = recording(T)
-      v = realOf(T, v)
-      if f then
-        local snap = snapOf(f)
-        if snap then entryBefore(T, f, snap, tbl, k)
-        else
-          -- the table is no longer GameState.X: record the write itself
-          local old = real[k]
-          real[k] = v
-          local oe, ne = encode(old), encode(v)
-          if oe ~= ne then writeItem(T, f, tbl, k, oe, ne, summary(old), summary(v)) end
-          return
-        end
+    __newindex = function(_, k, val)
+      local g = recording(T)
+      if g then
+        local snap = snapOf(g)
+        if snap then entryBefore(T, g, snap, tbl, k) end
       end
-      real[k] = v
+      store[k] = val
     end,
     __pairs = function()
-      local f = recording(T)
-      if f then readItem(T, f, tbl, "*", nil, { pos = true }) end
-      return next, real, nil
+      local g = recording(T)
+      if g then readItem(T, g, tbl, "*", nil, { pos = true }) end
+      return next, store, nil
     end,
-    __ipairs = function() return ipairs(real) end,
-    __len = function() return #real end,
-  })
-  T.proxies[real], T.reals[p] = p, real
-  return p
+    __ipairs = function() return ipairs(store) end,
+    __len = function() return #store end,
+  }
+  if hollow(f, v, mt) then store = SHADOW[v] end
+  return store ~= nil
 end
 
-proxyOf = function(T, real, rootName)
-  local p = T.proxies[real]
-  if p then return p end
-  p = setmetatable({}, {
+-- GameState / CurrentRun during a slice.
+local function attachRoot(T, f, root, rootName)
+  local store
+  local mt = {
     __index = function(_, k)
-      local f = recording(T)
-      local v = real[k]
-      if not f then return v end
-      local snap, tbl = touch(T, f, rootName, real, k)
-      if not snap then return v end -- CurrentRun.Hero: the unit's effects are their own proxies
+      local v = store[k]
+      local g = recording(T)
+      if not g then return v end
+      local snap, tbl = touch(T, g, rootName, root, k)
+      if not snap then return v end -- CurrentRun.Hero: the unit's effects are hollowed on their own
       if snap.grain == "key" and type(v) == "table" and snap.value == v then
-        if proxiable(v) then return firstLevel(T, v, tbl, rootName, real, k) end
-        readItem(T, f, tbl, "*", nil, { pos = true })
+        if not (SHADOW[v] or (proxiable(v) and attachFirstLevel(T, f, v, tbl, rootName, root, k))) then
+          readItem(T, g, tbl, "*", nil, { pos = true })
+        end
         return v
       end
-      readItem(T, f, tbl, "*", snap.value == v and type(snap.enc) == "string" and snap.enc or encode(v, 3))
+      readItem(T, g, tbl, "*", snap.value == v and type(snap.enc) == "string" and snap.enc or encode(v, 3))
       return v
     end,
     __newindex = function(_, k, v)
-      local f = recording(T)
-      if f then touch(T, f, rootName, real, k) end
-      real[k] = realOf(T, v)
+      local g = recording(T)
+      if g then touch(T, g, rootName, root, k) end
+      store[k] = v
     end,
     __pairs = function()
-      local f = recording(T)
-      if f then f.a.partial.iterRoot = true end
-      return next, real, nil
+      local g = recording(T)
+      if g then g.a.partial.iterRoot = true end
+      return next, store, nil
     end,
-    __len = function() return #real end,
-  })
-  T.proxies[real], T.reals[p] = p, real
-  return p
+    __len = function() return #store end,
+  }
+  if hollow(f, root, mt) then store = SHADOW[root] end
 end
 
 -- ActiveEffects of a unit: key-level reads and writes (effect keys).
-local function effectProxy(T, real, tbl, owner)
-  local p = setmetatable({}, {
+local function attachEffects(T, f, ae, tbl, owner)
+  local store
+  local mt = {
     __index = function(_, k)
-      local v = real[k]
-      local f = recording(T)
-      if f then readItem(T, f, tbl, k, encode(v), { kind = "effect", owner = owner }) end
+      local v = store[k]
+      local g = recording(T)
+      if g then readItem(T, g, tbl, k, encode(v), { kind = "effect", owner = owner }) end
       return v
     end,
     __newindex = function(_, k, v)
-      local f = recording(T)
-      local old = real[k]
-      v = realOf(T, v)
-      real[k] = v
-      if f then
+      local g = recording(T)
+      local old = store[k]
+      store[k] = v
+      if g then
         local oe, ne = encode(old), encode(v)
-        if oe ~= ne then writeItem(T, f, tbl, k, oe, ne, summary(old), summary(v), { kind = "effect", owner = owner }) end
+        if oe ~= ne then writeItem(T, g, tbl, k, oe, ne, summary(old), summary(v), { kind = "effect", owner = owner }) end
       end
     end,
     __pairs = function()
-      local f = recording(T)
-      if f then readItem(T, f, tbl, "*", nil, { kind = "effect", owner = owner, pos = true }) end
-      return next, real, nil
+      local g = recording(T)
+      if g then readItem(T, g, tbl, "*", nil, { kind = "effect", owner = owner, pos = true }) end
+      return next, store, nil
     end,
-    __len = function() return #real end,
-  })
-  T.reals[p] = real
-  return p
+    __len = function() return #store end,
+  }
+  if hollow(f, ae, mt) then store = SHADOW[ae] end
 end
 
 -- ---------------------------------------------------------------- slices
@@ -476,60 +504,55 @@ local function units(T)
   return out
 end
 
-local function install(T)
+local rawNext = next
+local function install(T, f)
   local g = rom.game
-  T.saved = { GameState = g.GameState, CurrentRun = g.CurrentRun, next = rawget(g, "next") }
-  if type(g.GameState) == "table" then g.GameState = proxyOf(T, g.GameState, "GameState") end
-  if type(g.CurrentRun) == "table" then g.CurrentRun = proxyOf(T, g.CurrentRun, "CurrentRun") end
-  local rawNext = next
+  T.savedNext = rawget(g, "next")
+  for _, rootName in ipairs({ "GameState", "CurrentRun" }) do
+    local root = g[rootName]
+    if type(root) == "table" then attachRoot(T, f, root, rootName) end
+  end
+  for _, u in ipairs(units(T)) do
+    local ae = rawget(u[1], "ActiveEffects")
+    if type(ae) == "table" then attachEffects(T, f, ae, u[2], u[3]) end
+  end
+  -- retail's next (IsEmpty, DeepCopyTable) over a hollowed table walks its store
   g.next = function(t, k)
-    local real = T.reals[t]
-    if not real then return rawNext(t, k) end
+    local store = SHADOW[t]
+    if not store then return rawNext(t, k) end
     if k == nil then
       local mt = getmetatable(t)
       if mt and mt.__pairs then mt.__pairs() end
     end
-    return rawNext(real, k)
+    return rawNext(store, k)
   end
 end
 
-local function uninstall(T)
-  local g, saved = rom.game, T.saved
-  if not saved then return end
-  if T.reals[g.GameState] then g.GameState = saved.GameState end
-  if T.reals[g.CurrentRun] then g.CurrentRun = saved.CurrentRun end
-  g.next = saved.next
-  T.saved = nil
+local function uninstall(T, f)
+  local g = rom.game
+  local list = f and f.hollowed or {}
+  for i = #list, 1, -1 do refill(list[i]) end
+  if f then f.hollowed = {} end
+  if T.savedNext ~= nil or rawget(g, "next") ~= nil then g.next = T.savedNext end
+  T.savedNext = nil
 end
 
-local function dropSlice(T, g)
-  -- a slice left open (never expected): put the real tables back, record nothing, count it
+local function dropSlice(T)
+  -- a slice left open (never expected): the tables refilled, nothing recorded, counted
   local f = T.open
   T.open = nil
   T.stats.stale = (T.stats.stale or 0) + 1
-  for _, sw in ipairs(f.swapped or {}) do
-    if rawget(sw[1], "ActiveEffects") == sw[2] then rawset(sw[1], "ActiveEffects", sw[3]) end
-  end
-  uninstall(T)
+  uninstall(T, f)
 end
 
 local function openSlice(T, f)
   -- test tooling never stops the game thread: a stale slice is dropped and counted
   if T.open ~= nil then dropSlice(T) end
   f.t0 = os.clock()
-  f.touched, f.touchOrder, f.written, f.wrote, f.swapped = {}, {}, {}, false, {}
+  f.touched, f.touchOrder, f.written, f.wrote, f.hollowed = {}, {}, {}, false, {}
   T.open = f
   if f.a.skip then return end
-  install(T)
-  for _, u in ipairs(units(T)) do
-    local unit, tbl, owner = u[1], u[2], u[3]
-    local ae = rawget(unit, "ActiveEffects")
-    if type(ae) == "table" and not T.reals[ae] then
-      local p = effectProxy(T, ae, tbl, owner)
-      rawset(unit, "ActiveEffects", p)
-      f.swapped[#f.swapped + 1] = { unit, p, ae }
-    end
-  end
+  install(T, f)
   local pins = f.a.pins
   for i = 1, #pins do
     local pin = pins[i]
@@ -542,10 +565,7 @@ local function closeSlice(T, f)
   if T.open ~= f then return end
   T.open = nil
   if f.a.skip then return end
-  for _, sw in ipairs(f.swapped) do
-    if rawget(sw[1], "ActiveEffects") == sw[2] then rawset(sw[1], "ActiveEffects", sw[3]) end
-  end
-  uninstall(T)
+  uninstall(T, f)
   -- writes: the touched keys, compared with their first-touch copies
   for _, tbl in ipairs(f.touchOrder) do
     local snap = f.touched[tbl]
@@ -627,13 +647,13 @@ end
 local function argIndex(T)
   local g, idx = rom.game, {}
   for _, rootName in ipairs({ "GameState", "CurrentRun" }) do
-    local root = realOf(T, g[rootName])
+    local root = rawget(g, rootName)
     if type(root) == "table" then
-      for k, v in next, root do
+      for k, v in next, (SHADOW[root] or root) do
         if type(v) == "table" and not (rootName == "CurrentRun" and k == "Hero") then
           idx[v] = { rootName, k, nil, root }
           if type(rawget(v, "ObjectId")) ~= "number" then
-            for k2, v2 in next, v do if type(v2) == "table" then idx[v2] = idx[v2] or { rootName, k, k2, root } end end
+            for k2, v2 in next, (SHADOW[v] or v) do if type(v2) == "table" then idx[v2] = idx[v2] or { rootName, k, k2, root } end end
           end
         end
       end

@@ -223,7 +223,10 @@ local function clean()
   eq(stock.GameState, realGS, "GameState real outside slices")
   eq(stock.CurrentRun, realRun, "CurrentRun real outside slices")
   eq(rawget(stock, "next"), realNext, "next restored")
-  eq(getmetatable(enemy.ActiveEffects), nil, "enemy effects real")
+  eq(getmetatable(enemy.ActiveEffects), nil, "enemy effects refilled")
+  eq(getmetatable(realGS), nil, "GameState refilled"); eq(getmetatable(realRun), nil, "CurrentRun refilled")
+  eq(getmetatable(realGS.GardenPlots), nil, "first-level table refilled")
+  eq(rawget(realGS, "Resources") ~= nil, true, "entries back in the real table")
   eq(game:SerialTrace().open, nil, "no slice open")
 end
 
@@ -255,7 +258,20 @@ function H2TTestParent()
 end
 function H2TTestSpend() GameState.Resources.MetaCurrency = GameState.Resources.MetaCurrency - 3 end
 function H2TTestReadA() return GameState.Flags.a end
+function H2TTestIdentity() return CurrentRun, GameState, GameState.GardenPlots, CurrentRun == H2TKeptRun end
 ]], "=serialtrace_fixture.lua", "t", stock))()
+
+test("identity: inside an action the traced tables are the real objects (live run 3: a proxy kept by H2T unbound seat 2)", function()
+  cmd("serialtrace on run=identity")
+  stock.H2TKeptRun = realRun
+  local run, gs, plots, same = game:InSeatContext(1, stock.H2TTestIdentity)
+  eq(run, realRun, "CurrentRun"); eq(gs, realGS, "GameState"); eq(plots, realGS.GardenPlots, "GameState.GardenPlots")
+  eq(same, true, "== inside the slice")
+  local a = game:SerialTrace().actions[1]
+  eq(item(a.reads, "GameState.GardenPlots", "*"), nil, "navigating a first-level table reads none of its keys")
+  cmd("serialtrace off")
+  clean()
+end)
 
 test("on: hooks installed, proxies only inside slices", function()
   cmd("serialtrace on run=stock")
