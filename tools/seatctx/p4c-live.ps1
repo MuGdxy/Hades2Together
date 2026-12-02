@@ -8,9 +8,10 @@
 # Every test is "pre-state (CLI) -> one action -> post-state readback" (docs/testing.md).
 #   pre   the challenge-switch incantation unlocked (trio state set WorldUpgradeChallengeSwitchesExtra1),
 #         rooms walked with trio enter until BiomeDepth >= 5 (the retail spawn rule), then
-#         trio challenge perfectclear + trio loot ApolloUpgrade + trio enter F_Combat03: retail
-#         spawns a PerfectClear switch (Pom 3/4, MaxHealth 1/4); room cleared, seat 1 takes the
-#         room's boon (a pom needs a held boon; the exits open); seat 1 starts the challenge
+#         trio challenge perfectclear + trio loot MaxHealthDrop + trio enter F_Combat03: retail
+#         spawns a PerfectClear switch (Pom 3/4, MaxHealth 1/4); seat 1 holds a boon (trio trait
+#         1 add ApolloWeaponBoon: a pom levels a held boon); room cleared, seat 1 takes the room's
+#         reward (the exits open); seat 1 starts the challenge
 #         (trio use 1 <switch>); seat 2 hurt during it (god 2 off, trio hurt 2 5):
 #         ChallengeEncounter.PlayerTookDamage 1:nil 2:true; challenge cleared (env clear)
 #   O     action: trio use 2 <switch> (seat 2 opens it: retail HandleChallengeLoot in its context)
@@ -78,7 +79,7 @@ try {
     $depth = [int](StateValue 'CurrentRun.BiomeDepthCache')
     Note "pre: BiomeDepthCache=$depth before the challenge room"
     $null = Trio @('challenge', 'perfectclear')
-    $null = Trio @('loot', 'ApolloUpgrade')
+    $null = Trio @('loot', 'MaxHealthDrop')
     $null = Trio @('enter', 'F_Combat03')
     $null = Trio @('wait', 'barrier=running', '--timeout', '60')
     $switch = StateValue 'CurrentRun.CurrentRoom.ChallengeSwitch.ObjectId'
@@ -90,9 +91,10 @@ try {
     $null = Trio @('hp', '1', 'max')
     $null = Trio @('hp', '2', 'max')
     $null = Trio @('env', 'clear')
-    $null = Trio @('met', 'ApolloUpgrade')
-    $boon = Claim 1 @() @()
-    Note "pre: seat 1 took the room's boon ($boon)"
+    $null = Trio @('trait', '1', 'add', 'ApolloWeaponBoon')
+    $roomReward = (Trio @('wait', 'reward', '--timeout', '30')).value
+    $taken = Trio @('reward', 'take', '1', "$roomReward")
+    Note "pre: seat 1 holds ApolloWeaponBoon; took the room's reward $roomReward ($($taken.header))"
     $exits = WaitState 'CurrentRun.CurrentRoom.ExitsUnlocked' 'true' 15
     Note "pre: exits unlocked=$exits"
     $use = Trio @('use', '1', $switch)
