@@ -119,6 +119,7 @@ MANIFEST: list[Test] = [
     ),
     lua("world_night"),
     lua("world_view"),
+    lua("speech_sync", label="lua/speech_sync (D041/D065/D078 PlaySpeech ev2 sync, authority subtitle suppression & guest replay)"),
     lua("teleport"),
     lua("present", label="lua/present (repo only)"),
     lua("room_sync"),

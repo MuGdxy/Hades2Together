@@ -5,6 +5,7 @@ local Console = import("dev/console.lua")
 
 local Session = import("protocol/session.lua")
 local Nameplates = import("hack/nameplates.lua")
+local WorldView = import("hack/world_view.lua")
 
 local Menu = {}
 
@@ -95,6 +96,8 @@ function Menu.publish(control, game, state)
       if control.authWebLine then report:write(control.authWebLine .. "\n") end
       -- Authority presentation slimming (D078/D079, hack/authlean.lua).
       if game.AuthleanLine then report:write(game:AuthleanLine() .. "\n") end
+      -- Speech/subtitle ev2 sync counters (D041/D065/D078, hack/world_view.lua).
+      report:write(WorldView.speechLine(game.worldView) .. "\n")
     end
     for _, hero in ipairs(heroes) do report:write(Bridge.actorLine("hero", hero) .. "\n") end
     local plates = {}
