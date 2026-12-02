@@ -114,3 +114,25 @@ D088（`tools/trio/live-closure.ps1`，5/5）：
 - **克隆**：全新身份第一次被用到时按 D058-7 复制一名在线玩家（默认按身份哈希随机）；`clone <名> <席|身份|random>`（控制台、`trio clone`）预先指定来源，该玩家在线且有状态时用它。
 - **读回**：权威 `status.txt` 每席一行 `closure seat=<s> sent=<n> lastSent=<id>:<身份>:<字节>:<摘要> adopted=<n> lastAdopt=adopted:<身份><<闭包里的身份>:applied=:refused=:dropped=:<摘要>|refused:<原因> dropped=<路径,...>`；访客 `view-status.txt` 的 `closureFile state=none|sent|adopted|refused|written|write-failed sentId= sentBytes= sentDigest= ack=<result:applied:refused:dropped> path= bytes= digest= keys= dir= why=`。
 - **协议**（`protocol/messages.lua`）：`closure {id,i,n,s}`（双向，每片 ≤ 48 KB，最多 64 片）、`closureAck {id,result,applied,refused,dropped}`、`leave {}`；访客发送白名单加 `closure`、`leave`。
+
+## 9. 交接（2026-12-02，额度收尾）
+
+**已完成并验证**（分支 h2t-scale，已合入 h2t-development 2cd88f1，冲突两边行为都保留）：
+- D058-7/D086 敌人按开战人数锁定缩放（§1–§4）：离线 `tests/enemy_scale.lua`；实机 `tools/trio/live-scale.ps1` 13/13（最终树第 12 轮，`scale/live`）。
+- D087 新玩家只在十字路口入座（§5）：离线 `tests/join_gate.lua`；实机同上 J1–J5。
+- D088 个人闭包进出（§8）：离线 `tests/closure.lua`、`tests/join_gate.lua` L/C；实机 `tools/trio/live-closure.ps1` 5/5（`scale/closure`）。
+- lead 审核后的补充：value_graph 头 `h2t-graph 2`，旧格式明确报 old format（`tests/h2t_save.lua`、`tests/closure.lua`）；闭包目录只走 Hell2Modding `rom.path.exists/create_directory`（d3d12.dll 中核实），读回 `dir=`，实机 K2 要求 `dir=created`（这一改动之后 live-closure 没有再跑一轮实机）；插件同步按目标 `main.lua` 是否认识 sync.hold 决定它最先或最后写入（`tools/dual/plugin.ps1`，`tests/dual_sync.ps1` 新增 A→C/C→A，旧顺序 5 项失败），第 1 套实测：同步 h2t-development（删掉本分支文件）与同步回本分支各 reload 一次成功，三实例日志无 `Lua load failed`，各有一次 `reload deferred`。
+- 全量 `python tests/all.py --tier all`：合并前最终树 94/0；合并后的全量（all-tests-5）收尾时仍在跑，结果见 coop 报告。
+
+**做了一半 / 没做**：
+- h2t-development 之后又前进到 716cba4（serialcheck 二段等），本分支未再合并；lead 合入时可能在 server.lua/connection.lua/guest.lua/menu.lua/seat_context_game.lua/main.lua/tests/run.lua/docs 再有冲突，都是两边新增，按“都保留”解决（main.lua 的可热改键列表取并集，加 `scale`）。
+- 闭包 `dir=created` 的实机读回尚未跑（下一步：`trio run --owner scale --trio 2 --expect 30m --cmd "& .\tools\trio\live-closure.ps1 -Out <dir> -Publish"`）。
+- 原版 `.sav` 个人存档导入/导出：只留了接口（闭包用原版字段名），需要引擎存档解码。
+- 伤害系数只做了离线验证（默认 1）。
+
+**已知问题 / 边界**：
+- 回营后访客不跟进十字路口（hub 任务）；trio run 结束时自动重启恢复。
+- 旧版本写下的 H2T 存档恢复时报 old format（开发期，lead 已接受）。
+- 控制台 `player add` 不经过 D087 的门（开发用，lead 已接受）。
+
+**怎么复现**：离线 `python tests/all.py -k enemy_scale|join_gate|closure|dual_sync|h2t_save`；实机两个脚本见 §7，均在 `trio run` 内运行；新身份客户端 `tools/trio/newcomer.lua`，闭包前态/读回 `tools/trio/closure.lua make|show`。
