@@ -65,7 +65,7 @@
 
 权威插件在 `HealthRestore` 房间先观察到指定点的可用 `PoseidonUpgrade`。该物件成为原版选择屏的来源后，观察器核对实际选择屏、按钮引用的原物件、传给 `AddTraitData` 的同一份特质数据，以及该调用的受益角色。原版普通新增分支见 `UpgradeChoiceLogic.lua:940–974`，受益角色与新特质实例的插入和返回见 `TraitLogic.lua:471–493, 873–905, 1154`。插件原样转发调用；只有返回的带 ID 新实例存在于该角色的 `Traits`，且房间、机会和席位仍匹配时才记录一次。
 
-目前能按此路径确认的受益角色是 `CurrentRun.Hero`，席号取自权威游戏的 `hostSeat` 和当房名册。领取记录不标识按键的玩家。换装、叠层、消耗品以及访客受益仍缺对应的提交观察。取消选择、打开界面和物件销毁都不会生成回执。已确认的 `claims` 随当房快照保留，换房后清除。权威控制页和读取该快照的客户端在“游戏回执”显示 `seat`、`state=consumed` 和原版特质名 `choice`。
+（P3 起不再有原版祝福菜单路径：每席都领自己的份额，见下文“席位语义”。本段描述的观察器已删除。）领取记录不标识按键的玩家。换装、叠层、消耗品以及访客受益仍缺对应的提交观察。取消选择、打开界面和物件销毁都不会生成回执。已确认的 `claims` 随当房快照保留，换房后清除。权威控制页和读取该快照的客户端在“游戏回执”显示 `seat`、`state=consumed` 和原版特质名 `choice`。
 
 从仓库根目录运行 `texlua tests/read_actors.lua` 可重放这一接口。提供本机游戏的脚本目录作为参数（`texlua tests/read_actors.lua "<游戏目录>/Content/Scripts"`），正例将执行该版本原版的选择、授予及特质插入函数，界面与引擎调用仍由夹具提供。归档实机已确认该房能出现波塞冬奖励；领取与席位投影在本次接口回放中验证。
 
@@ -76,14 +76,13 @@
 - **抽取**（`GuestBoon.roll`）：按 `CreateLoot`（`RoomLogic.lua:2240`）从 `LootData[物件名]` 复制一份该席自己的掉落表，带上物件的实例字段（`StackNum`、`ExchangeOnlyFromLootName`、`IgnoreRoomRarityBonus`、`BoughtFromShop`），在该席上下文里调用原版 `SetTraitsOnLoot`；再按 `CreateBoonLootButtons` 用原版 `CalcNumLootChoices` 与 `RemoveRandomValue` 封锁多余的行，按 `CreateUpgradeChoiceButton` 用原版 `GetProcessedTraitData` 等为每个可选行加工特质数据。重掷走 `RerollBoonLoot` 的同一调用（`BoonRaritiesOverride`、`ExclusionNames`）。换装项（`TraitToReplace`）、首局固定表（`ForceLootTableFirstRun`）、限选等都由原版按该席的特质决定。
 - **每人一份独立随机（D001/D025）**：抽取期间原版的世界随机数（`GetGlobalRng`）换成该席自己的随机流，种子由权威实例种子、房间、机会、席号和轮次派生；同一机会、同一席总得到同一结果，不消耗也不影响世界随机序列。舞台场景沿用场景种子。
 - **授予**（`GuestBoon.grant`，由 `Stock.grantGuest` 在回执协议内调用）：`HandleUpgradeChoiceSelection` 的英雄部分——换装项先 `RemoveWeaponTrait`，然后 `AddTraitToHero({ TraitData, FromLoot = true, PreProcessedForDisplay })`，再 `CheckNewTraitManaReserveShrineUpgrade`。实例 ID 预设为回执 ID `h2t/<房间>/<机会>/<席>/<Unit>`（原版 `AddTraitData` 保留预设的 `Id`；`GetTraitUniqueId` 在同一帧内可能在两席间重复）。回执确认失败时，用原版 `RemoveTraitData` 在同一上下文里撤回。授予时带 `SkipAddToHUD`/`SkipNewTraitHighlight`：权威窗口的 HUD 属于本窗口席位（D 类，P3 守卫）。
-- **访客不做的部分**（世界或首席菜单所有）：禁选神殿的 `BannedTraits`、`LogUpgradeChoice`、`CurrentRun.PickedTraits`、`GameState.LootPickups`、图鉴解锁、双倍祝福/双倍奖励、菜单演出与出口解锁。原版 `AddTraitToHero`/`AddTraitData` 自身写 `GameState.LastPickedTraitName`、`GameState.TraitsTaken`（首席存档的发现记录），访客授予同样会写（P3 的 C 类守卫一并处理）。
-- **H2T 的授予观察器**（`Stock.onGrant`）只认首席的原版菜单授予：访客授予时 `CurrentRun.Hero` 是访客，观察器用 `Game:PrimaryHero()` 判别并放行。
+- **每席不做的部分**（世界或菜单的部分）：禁选神殿的 `BannedTraits`、`LogUpgradeChoice`、`CurrentRun.PickedTraits`、图鉴解锁、双倍祝福/双倍奖励、菜单演出。世界部分（`RoomRequiredObjects`、`LastReward`、`GameState.LootPickups`、出口解锁）由第一次领取做一次（P3，见“席位语义”）。原版 `AddTraitToHero`/`AddTraitData` 自身写 `GameState.LastPickedTraitName`、`GameState.TraitsTaken`（首席存档的发现记录），访客授予同样会写（P3 的 C 类守卫一并处理）。
 
-协议层不变：`Game:SelectBoon` 返回选择凭据与该行 `{ Type, ItemName, Rarity }`；`Game:GrantGuestBoon(roomId, rewardId, seat, selection)` 成功返回实例 ID，失败返回 `nil, reason`；同一机会每席只确认一次，重提成功凭据返回原 ID。
+协议层不变：`Game:SelectBoon` 返回选择凭据与该行 `{ Type, ItemName, Rarity }`；`Game:GrantSeatBoon(roomId, rewardId, seat, selection)`（`Stock.grantSeat`） 成功返回实例 ID，失败返回 `nil, reason`；同一机会每席只确认一次，重提成功凭据返回原 ID。
 
 ### 同一 run 内的访客持有状态
 
-访客席的英雄表随 run 保存（`SeatContext.seatHero`，按名册席位的 slot 表索引）：原版 `CurrentRun.Hero` 在整个 run 内是同一张表、每房只换绑新单位，访客席同样如此。换房、离线持席、同房重连都复用这张表，祝福、HP、魔力、武器随之保留；每房绑定后，原版每英雄初始化在该席上下文里重做一次（属性变更重新作用到新单位）。D026：在离开的房间倒下的席位，下一房以 1 HP 回到同一张表。原版 `StartNewRun` 创建新 run 时，访客席从新表开始。dual/trio 的检查点（`tools/dual/reset.lua`）随 `CurrentRun` 一起复制各席英雄表，`reset <检查点>` 后访客的持有与 HP 一并恢复。
+访客席的英雄表随 run 保存（`SeatContext.createSeatHero`，按名册席位的 slot 表索引）：原版 `CurrentRun.Hero` 在整个 run 内是同一张表、每房只换绑新单位，访客席同样如此。换房、离线持席、同房重连都复用这张表，祝福、HP、魔力、武器随之保留；每房绑定后，原版每英雄初始化在该席上下文里重做一次（属性变更重新作用到新单位）。D026：在离开的房间倒下的席位，下一房以 1 HP 回到同一张表。原版 `StartNewRun` 创建新 run 时，访客席从新表开始。dual/trio 的检查点（`tools/dual/reset.lua`）随 `CurrentRun` 一起复制各席英雄表，`reset <检查点>` 后访客的持有与 HP 一并恢复。
 
 离线验证：`tests/seat_hero.lua`（原版抽取用私有随机流、授予后的字典/缓存/伤害修正、首席不受影响、换房保留与效果、D026、新 run）；`tests/reward_cli.lua`（reward CLI 端到端：重连保留该席份额、未绑定拒绝、回执失败经原版撤回、重试同一 ID、宿主先领后访客仍可领）；`tests/dual_reset.lua`（检查点携带席位英雄表）。
 
@@ -136,13 +135,13 @@ Hell2Modding 1.0.125 将游戏全局表暴露为 `rom.game`，并向插件提供
 
 `reward take` 在原版 `thread` 协程里执行与 `OnUsed` 处理器相同的序列，最终调用对象自己的 `OnUsedFunctionName`；不检查距离（引擎在发出使用事件前检查），其余检查（阻挡敌人、界面、价格）由原版函数自己做。`reward choose` 把按钮组件 ID 交给正在等待的原版 `HandleScreenInput`（与 `GiftLogic`、`CloseUpgradeChoiceScreen` 投递菜单事件的方式相同），之后的授予、关菜单与出口解锁全部是原版代码。已跟踪的祝福机会经 `Game:ClaimBoon` 记录该席回执；锤子、石榴等未跟踪的菜单直接按同一按钮。旧的 `boon <seat> <room/reward/round> <option>` 是同一后端（`Game:ClaimBoon`）的带作用域写法，已标为过时。
 
-**席位语义**：首席（权威本机英雄）驱动原版世界物件。访客席沿用“每人一份独立奖励”：奖励首次被观察到时，为每个已绑定的访客在该席上下文里用原版 `SetTraitsOnLoot` 独立抽取一份（`hack/guest_boon.lua`，任意 `GodLoot`，见上文“访客席的祝福”）。访客 `reward take` 打开自己那份（不动原版物件），`reward choose` 经 `Game:ClaimBoon` 授予到访客自己的 Unit；每席每份机会只确认一次，重复 `choose` 返回 `ERR ... already claimed`。房间消耗品没有分席份额，访客 `take` 被拒（原版效果只作用于 `CurrentRun.Hero`）。首跑（`RunHistory` 为空）的 `F_Combat01` 带固定奖励表 `ForceLootTableFirstRun = { ApolloWeaponBoon, ApolloSprintBoon, ApolloManaBoon }` 和 `ForceCommonLootFirstRun`（`RoomDataF.lua:1296–1298`）：原版 `SetTraitsOnLoot`（`TraitLogic.lua:1794–1806`）用它代替 `PriorityUpgrades` 走同一 `GetPriorityTraits`，不掷交换、全为 Common、结果为空时回到 `PriorityUpgrades`；访客抽取就是这个原版函数，所以首跑时各席候选来自同一固定表，但仍按各自 Unit 独立抽取与领取。
+**席位语义（P3，D049：没有首席）**：每个席位一样。原版掉落的祝福物件是一次机会；名册里每一席（包括原版玩家单位那一席）各有一份，在该席上下文里用原版 `SetTraitsOnLoot` 独立抽取（`hack/guest_boon.lua`，任意 `GodLoot`），某席第一次问到时才抽（之后入席的席位也有自己的一份）。`reward take <席> <id>`、该席的 `Use`、对该物件的原版 `UseLoot` 都打开该席自己那份；权威不打开原版祝福菜单（访客窗口的选择界面归 guestui，现在用 CLI `reward choose`）。`reward choose` 经 `Game:ClaimBoon` 用原版 `AddTraitToHero` 授予到该席的英雄表。**任一席第一次领取**时做原版选择的世界部分一次（`RoomRequiredObjects` 清除、`LastReward`、`GameState.LootPickups`，然后原版 `CheckRoomExitsReady` → `UnlockRoomExits`），谁都不用等别人；物件**保留到所有在线席都领完**再按 `DestroyOnPickup` 移除（或随离房消失）。每席每份机会只确认一次，再领读回 `ERR ... already-taken choice=<名>`。房间消耗品与锤子、石榴等没有分席份额：任何席都可 `take`，原版 `OnUsed` 在该席上下文里运行（效果作用于该席），它打开的原版菜单只回应这个席位。首跑（`RunHistory` 为空）的 `F_Combat01` 带固定奖励表 `ForceLootTableFirstRun = { ApolloWeaponBoon, ApolloSprintBoon, ApolloManaBoon }` 和 `ForceCommonLootFirstRun`（`RoomDataF.lua:1296–1298`）：原版 `SetTraitsOnLoot`（`TraitLogic.lua:1794–1806`）用它代替 `PriorityUpgrades` 走同一 `GetPriorityTraits`，不掷交换、全为 Common、结果为空时回到 `PriorityUpgrades`；访客抽取就是这个原版函数，所以首跑时各席候选来自同一固定表，但仍按各自 Unit 独立抽取与领取。
 
-首席拾取某位神祇的第一次会播放原版会面对话（`GodLootPickupPresentation`），菜单在对话结束后才打开；`reward list` 出现 `menu`/`option` 行之前 `choose` 会返回 `no open reward menu`。
+份额不经原版拾取演出，`take` 后立即可 `choose`（测试仍先写入“本局已见过该神”，D035）。
 
 **与原“波塞冬专用”的差异**：祝福机会的识别从 `Name == "PoseidonUpgrade"` 改为原版 `GodLoot`；访客可领取的特质从两项（`PoseidonWeaponBoon`/`PoseidonSpecialBoon`）扩展为该席当前轮里任一有 `TraitData` 的普通新增特质（含无槽位特质与 `PoseidonCastBoon` 等）；快照 `heldBoons` 从这两项扩展为任意 `GodLoot` 池中的特质；遭遇奖励观察（`SpawnRoomReward`）记录任意战利品对象或免费房间消耗品；`stage env boon <seed> <池>` 接受任意 `GodLoot` 池名。访客的效果派发（`guest_splash.lua`）仍只处理 `OnEnemyDamagedAction = CheckPoseidonSplash` 的特质：其他神祇的访客特质会被持有并读回，但其战斗效果尚未按访客派发。
 
-离线测试 `texlua tests/reward_cli.lua "<游戏目录>/Content/Scripts" ApolloUpgrade|PoseidonUpgrade|MaxHealthDrop` 加载安装版 Lua 与神祇数据，以原版 `SpawnRoomReward` 生成奖励，经 CLI 完成 list → take → choose，核对英雄持有的特质名与稀有度、必需对象清除、`CheckRoomExitsReady`/`ExitsUnlocked`、访客独立一份与重复选择被拒。
+离线测试 `texlua tests/reward_cli.lua "<游戏目录>/Content/Scripts" ApolloUpgrade|PoseidonUpgrade|MaxHealthDrop` 加载安装版 Lua 与神祇数据，以原版 `SpawnRoomReward` 生成奖励，经 CLI 完成 list → take → choose，核对：席 1 先领时自己的份额被授予、第一次领取即清除必需对象并解锁出口、物件仍在且席 2 的份额可领；席 2 独立一份、重连保留、未绑定拒绝、回执失败经原版撤回；最后一个在线席领完后物件移除；重复领取读回 `already-taken`。
 
 ## 后续原版接入
 

@@ -18,20 +18,15 @@
 
 “顶层”指不在任何协程里、也不在任何同步作用域里（`coroutine.running()` 返回主线程，且主线程上没有打开的作用域）。
 
-**代表席位（D049）**：`config.seatContextRepresentative`，默认 `"lowest-live"`，即编号最小的存活席位；也可以写席位号，该席存活时用它，否则退回 `lowest-live`（计 `representativeFallback`）。存活指英雄表存在、`IsDead` 不为真、`Health` 大于 0（首席倒地时 `primary_down` 把 `Health` 设为 0）。没有存活席位时用静止值。CLI：`seatctx representative lowest-live|<seat>`。
+**代表席位（D049）**：`config.seatContextRepresentative`，默认 `"lowest-live"`，即编号最小的存活席位；也可以写席位号，该席存活时用它，否则退回 `lowest-live`（计 `representativeFallback`）。存活指该席**在线**（连接未断，P3）、英雄表存在、`IsDead` 不为真、`Health` 大于 0（原版单位那一席倒地时 `hack/down.lua` 把 `Health` 设为 0）。没有存活席位时用原版单位的英雄表。CLI：`seatctx representative lowest-live|<seat>`。
 
 **席位就绪与原版初始化**：只有具备原版每英雄字段的英雄表才会被切成“那个英雄”。字段是 `Traits`、`TraitDictionary`、`HeroTraitValuesCache`（`PreCacheTraitValues` 的每个键都要有表，`HeroData.lua:261`），以及 `SetupHeroObject` 每房设置的 `InvulnerableFlags`、`UntargetableFlags`、`ImmuneToForceFlags`、`PhasingFlags`。模式为 `on` 时，每个绑定的访客席位英雄在每次进房（`SessionState.MapLoads` 变化）后的第一步，在**它自己的上下文里**执行原版 `SetupHeroObject` 与 `StartRoom` 的全部每英雄段（P2，逐段见 §9.2）。初始化失败（计 `seatSetupError`，同一房间不重试）或字段仍缺，该席就不切换（计 `seatNotReady`，状态里列出缺的字段），它的命中走今天的路径（`seat_scope`、`guest_splash` 照常生效）。
 
 来历：p1 实机 run2（2026-12-01 22:35:55）。上下文把一个没有原版初始化的访客英雄表切成“那个英雄”，引擎 `OnHit` 进入原版 `CheckOnDamagedPowers`，读到 `HeroTraitValuesCache.AddSummonWeaponsToTraits` 为 nil，`PowersLogic.lua:136 ipairs(nil)`，原版 `resume` 断言，引擎停在报错界面。回归：`tests/seat_context.lua` 第 2a 段。
 
-**静止值**：任务之间（H2T 自己的 `Game:Step` 在这时运行）`CurrentRun.Hero` 仍是首席英雄表。P3 审计完 H2T 自身按静止值识别首席的地方（第 8 节）后，再把静止值也换成代表席位。
+**静止值（P3）**：任务之间（H2T 自己的 `Game:Step`、原版每帧的 `update` 在这时运行）`CurrentRun.Hero` 是**代表席位**的英雄表（模式 `on`；`off` 时是原版单位的英雄表）。H2T 自身不再按静止值识别任何席位，一律用访问器（第 10 节）。
 
-**守卫（P3 雏形，未完成）**：
-
-- `RequestSave` 用静止值的英雄运行：存档保存的是 `CurrentRun`，其中的 `Hero` 必须是读档后的首席；
-- `UpdateHealthUI`、`UpdateManaMeterUI`、`UpdateLifePips` 用本窗口席位（`hostSeat`）的英雄运行。
-
-P3 要补全 C 类入口（出发/结束、换房、补丁、剧情）与 D 类入口（菜单、屏幕）的白名单。
+**守卫**：C/D 类入口白名单，见第 10.3 节；存档守卫见第 10.4 节。
 
 ## 3. 不变量与计数
 
@@ -116,24 +111,9 @@ seatContextHandlers <文件:行>=<被切换次数>,…
 
 run2 的 on 场崩溃与修复见第 2 节“席位就绪”。四轮视频：`videos/p1-20261201-224000.mp4`、`-224001`（run2，on 场崩溃）、`-224750`、`-224751`（run3）、`-225209`（run4 off）、`-225153`（run4 on）。
 
-## 8. 仍假设“席 1 / 静止值即首席”的位置（P3 待消除）
+## 8. 仍假设“席 1 / 静止值即首席”的位置
 
-H2T 自身的代码，在任务之外（静止值即首席）读 `CurrentRun.Hero` 识别首席；在访客上下文的任务里被调用时会读到访客：
-
-| 文件 | 位置 | 用法 |
-| --- | --- | --- |
-| `hack/game.lua` | `HeroId`（139）、`BoundGuestUnit`（162/166）、`ReadHeroes`（523/524/546）、`InputOwner`（846）、`ActorFor`（601/622）、977、1055、`OnMap`（1824）、hub 观察（269/270） | 首席 id、访客绑定有效性（`run.Hero ~= state.hero` 时不认访客）、快照中的首席 |
-| `hack/primary_down.lua` | `world`（`InputOwner`） | 首席倒地识别；`active`、`kill`、`killHero` 已在 P2 改用首席表（§9.5） |
-| `hack/stock_boon.lua` | 138、327–333、351、411、480、509、535 | 首席菜单、授予确认 |
-| `hack/guest_gate.lua` | 8 处 | 访客端门禁（访客进程，不受权威上下文影响） |
-| `hack/stock_reward.lua` | 37 | 席 1 的单位 |
-| `hack/world_view.lua` | `seatUnit`（537） | 快照中席 1 的单位 |
-| `hack/hub_room.lua`、`world_night.lua`、`puppet.lua` | 各 1–2 处 | 营地与剧情（C 类，静止值；十字路口旧经济已删除，D060-1） |
-| `hack/seat_scope.lua`、`guest_splash.lua` | — | P6 删除 |
-| `tools/dual/hits.lua` | `seatOf` | 已改为 `Game:PrimaryHero()` |
-
-结构性的席 1 特例：`hostSeat` 的英雄就是 `CurrentRun.Hero` 的静止值；`serve+play` 的席 1 走本机输入而不是网络输入（根因 3，trio 处理）。
-
+P3 已全部消除（第 10 节）。`grep` 读回见第 10.6 节。
 
 ## 9. 席位英雄完整性（D047 P2）
 
@@ -263,7 +243,7 @@ run8（视频 `videos/p2-20261202-004100-585216.mp4`）同样通过，但 `hurt`
 | 事项 | 阶段 | 说明 |
 | --- | --- | --- |
 | `CombatLogic.lua` 的文件级无敌帧伤害累计 `recentHeroDamage` 两席共用 | P4 | p1 挑战者线索 1，已核实：文件级局部变量，切换 `CurrentRun.Hero` 不影响它 |
-| `UpdateTimers` 每帧直接调用、不经 `resume` | P3 | p1 挑战者线索 2：在主线程里按静止值（首席）执行 |
+| `UpdateTimers` 每帧直接调用、不经 `resume` | P3 | 已做：第 10.3 节 |
 | `ManaRegen` 的命名等待 `ManaRegenStartup`/`ManaRegenInterval` 是全局名字 | P4 | 两席同时回魔时，后启动的一席因同名线程已存在而直接返回，可能不回魔 |
 | `AddTraitToHero`/`AddTraitData` 写 `GameState.LastPickedTraitName`、`GameState.TraitsTaken`；`CurrentRun.PickedTraits`、`BannedTraits` 仍按首席记录 | P3/P4 | C 类写入与按英雄的局内记录 |
 | `AddTraitData` 中 `TraitUIActivateTrait`、`MaxHealthIncreaseText`、`UpdateManaMeterUI` 等 HUD 调用（`SkipAddToHUD` 未覆盖） | P3 | D 类守卫 |
@@ -279,3 +259,103 @@ P2 完成后 `config.seatContext` 默认改为 `"on"`。理由：
 - 访客席英雄表经原版初始化，完整性只剩有原因的差异；未就绪的席位仍不切换（§2），`seatctx off` 可随时退回旧路径。
 
 仍未覆盖、开启后需注意的（§9.8）：两席同时回魔（命名等待共用）、两席无敌帧累计共用、营地中的访客席。
+
+
+## 10. 无宿主席、包装注册表与守卫（D047 P3）
+
+### 10.1 无宿主席（D048、D049、D060-5）
+
+专用服务器不坐人，席位 1..N 对称。删除了 `hostSeat`（原来经元表默认 1）和 `serve+play` 角色（只有 `serve` 与 `play`；默认 `play`）。
+
+唯一保留的事实是**绑定层**：引擎只有一个原版玩家单位（`_PlayerUnit`，原版 `SetupHeroObject` 把 `CurrentRun.Hero` 绑到它上），原生访客单位要在它旁边出生。`Game:StockSeat()` 给出它属于哪一席：名册里第一个入席的席位，掉线不转移（与访客席的原生通道一样随席保留）。在绑定层之上没有任何席号分支：
+
+| 访问器 | 含义 |
+| --- | --- |
+| `Game:SeatHero(seat)` | 该席在本房的英雄表（原版单位那一席是原版英雄表，其他席是绑定的访客单位）；与当前任务的上下文无关 |
+| `Game:Representative()`、`Game:RepresentativeSeat()` | 代表席位（D049：编号最小、在线且存活），C 类“那个英雄” |
+| `Game:StockHero()`、`Game:StockSeat()` | 原版玩家单位的英雄表与席位（只在绑定层用：输入通道、访客出生点、房间跟踪） |
+| `Game:SeatOfHero(unit)` | 反查席位 |
+| `SeatContext.taskHero(g)` | 当前任务的英雄（`CurrentRun.Hero` 的当前值）；只有确实需要“正在运行的这个英雄”的地方用（访客进程的本地英雄、门禁） |
+
+按席统一的路径：
+
+| 原来的席 1 特例（`docs/trio.md` 待消除项） | 现在 |
+| --- | --- |
+| 输入：席 1 `HostInput`、其他席 `GuestInput`，回执两路 | 一条每席输入路由 `Game:PushInput` → `Game:InputChannel(seat)`（原版单位那一席是原版采样器，其他席是访客采样器，绑定事实决定）；回执 `Game:InputApplied(seat)`；`Use` 在所有席都是 `Game:SeatUse(seat)`（够得着的本席奖励份额或出口）。输入接入不再看 `AllowSaveLoad` |
+| 奖励：席 1 原版物件和原版菜单，出口只由席 1 解锁 | 每席都领自己的份额（该席上下文里原版抽取与授予）；服务器不打开原版祝福菜单；**任一席第一次领取**做原版选择的世界部分（`RoomRequiredObjects` 清除、`LastReward`、`LootPickups`、`CheckRoomExitsReady` → `UnlockRoomExits`），物件**保留到所有在线席都领完**再按 `DestroyOnPickup` 移除；已领再领读回 `already-taken`；任何席走近按 `Use` 或原版 `UseLoot` 打开的都是自己的份额 |
+| 伤害作用域只对访客席 | 对任何席：受害者或攻击者是哪一席就切到哪一席（`seat_scope` 也一样，不再排除“首席”） |
+| `primary_down` 首席倒地 | `hack/down.lua` 按席记录（`game.seatDowns[seat]`）；对称倒地语义归 `down` 任务 |
+| 出门：只有席 1 能在服务器 CLI 投票，服务器窗口按钮代席 1 | 任何名册席都可用 CLI；原版门的使用按使用者的席位；服务器窗口提示只显示、不投票 |
+| 镜头、敌人选目标 | P5，未改 |
+
+原版单位那一席掉线（例如 `trio net 1 leave`）：它的单位留在世界里、不再接收输入；代表席位转给下一个在线存活席，静止值随之变化；进房屏障与出门投票只等在线席。**该单位在世界里应当保留、隐藏还是冻结，归 `down` 任务定义（掉线 ≠ 倒地）**。
+
+### 10.2 原版函数包装注册表（审计 A X5）
+
+`src/hack/hooks.lua`。每个原版全局函数只有一层：一个分发器按顺序调用该名字的全部钩子，最后调原版。钩子形如 `fn(nextFn, ...)`。每个钩子有主人（每个主人每个名字一个）和显式优先级（数字小的在外层，相同时按主人名），所以顺序与登记顺序、热更次数无关。`Damage` 的顺序：`seatContext`（决定这次按谁运行）> `worldView`（快照记录）> `seatDown`（倒地拦截，紧贴原版）。
+
+| 主人 | 挂的原版函数 |
+| --- | --- |
+| `seatContext` | `resume`、`Damage`、`UpdateTimers`、C/D 守卫入口（10.3） |
+| `saveGuard` | `SaveCheckpoint` |
+| `roomSync` | `StartRoom`、`SetupPreActivatedEnemies` |
+| `exitVote` | `AttemptUseDoor` |
+| `reward` | `SpawnRoomReward`、`UseLoot` |
+| `hubRoom` | `SetupHeroObject` |
+| `seatScope`、`guestSplash` | `CalculateDamageMultipliers`、`CheckOnDamagedPowers`（P6 删除） |
+| `worldView` | `Damage`、`CreateProjectileFromUnit`、`SetAnimation` 等快照记录 |
+| `seatDown` | `Kill`、`KillHero`、`Damage`、`Heal`、`GetTargetId` |
+| `gate`（访客进程，门禁状态里另一张注册表） | 门禁的全部目标 |
+
+- 注册表状态在 `Game` 实例上（访客在门禁状态里），热更后 `Game:Step` 发现类变了就整体重新登记（`Hooks.syncAll`：新代码没有的主人被移除），分发器不变，不叠层。
+- 名字还没定义时挂起，定义后（每步 `Hooks.ensure`）接上；脚本导入时的重定义被当作新的原版（门禁每次导入时安装）。
+- 别人包在我们分发器外面的包装（测试探针、其他模组）留在外层，不会被当作原版再包一层（否则会自己调用自己）；计入 `over`。
+- 状态行 `hooks names=… redefined=… over=… displaced=… restored=… <名字>=<主人>>…`；卸载（`Hooks.uninstall`）把原版放回，留存的分发器直通原版。
+
+离线：`tests/hooks.lua`（顺序、替换、拒绝、卸载、热更 25 次后单层同序、重定义、挂起、外层包装不成环），`tests/seat_guards.lua`（Game 的全部钩子单层、热更后同一分发器）。
+
+### 10.3 C/D 守卫与 UpdateTimers
+
+白名单按入口函数写（`src/hack/seat_context.lua`）：
+
+| 类 | 入口 | 运行为 |
+| --- | --- | --- |
+| C 代表席 | `StartNewRun`、`EndRun`、`LeaveRoom`、`DoPatches` | 代表席位（出发/结束一夜、换房、存档补丁） |
+| C 原版单位 | `StartRoom`、`SetupHeroObject` | 原版单位那一席（它们为引擎玩家单位做每房设置；其他席由 P2 的 `roomSetup` 在各自上下文里做） |
+| C 剧情 | — | 有主语的任务按主语（D047-3 发起者为主角）；无主语时取代表席位（`resume` 的顶层规则） |
+| D 刷新 | `UpdateHealthUI`、`UpdateManaMeterUI`、`UpdateLifePips` | 本窗口席位；专用服务器不坐人，用代表席位 |
+| D 单条特质 | `TraitUIAdd`、`TraitUIActivateTrait`、`TraitUIRemove` | 只为本窗口席位运行（服务器窗口即代表席位），其他席跳过（它自己的窗口显示，D040/D041），计 `viewSkipped` |
+| 每帧 | `UpdateTimers`（`Main.lua:481`，不经 `resume`） | 世界部分（游戏/本局时间、区域计时器）以代表席位运行一次；每英雄的计时特质（`TimedBuffKeepsake`、`ChaosTimeCurse`，`RunLogic.lua:2622-2684`）对每个持有它的其他席在该席上下文里再运行一次，期间世界时间与区域计时器保持不动（计 `timerSeat`）；它派生的线程（`RemoveTraitData`、`SacrificeHealth`、过期演出）在作用域内发起，继承该席上下文 |
+
+计数：`repGuard`、`stockGuard`、`viewGuard`、`viewSkipped`、`timerGuard`、`timerSeat`。离线：`tests/seat_guards.lua`。
+
+### 10.4 存档守卫（审计 A X3，D060-3）
+
+选“拒绝”：任何席在线时，存档的写入（原版 `RequestSave` 只调用 `SaveCheckpoint`，`RunLogic.lua:2717-2723`）被拒绝，读回 `saveGuard refused=<n> allowed=<n> last=refused entry=SaveCheckpoint reason=seats-online seats=<在线席>`（`status.txt` 的 `bodies` 行末尾）；没有人在线时原版存档照常。理由：访客席的原版授予会写 `GameState.TraitsTaken`、`GameState.LastPickedTraitName`，静止值可能是访客席的英雄表，证明“存档里没有访客英雄与 H2T 字段”需要 perseat 的还原，在那之前不写。挂在 `SaveCheckpoint` 而不是 `RequestSave`，所以观察 `RequestSave` 的测试检查点仍然看得到请求。
+
+输入接入不再依赖 `AllowSaveLoad`：`Game:PadOwner()`（原版采样器的所有者）与 `Game:SeatWorld()` 不读存档设置。发行版在 perseat 之前仍只支持关存档联机（README）：开着存档也能接入输入，但联机期间不会存档。
+
+### 10.5 静止值、席位登记与刷新
+
+- `Ctx.refresh(s, g, stockSeat, bound, online)` 每步运行（模式无关，访问器依赖它）；原版采样器更新前（`Game:UpdateInputOwner`）也运行一次，以便新 run/新房间的原版英雄表立即被认出。
+- 原版英雄表的认定：新的 `CurrentRun`，或 `CurrentRun.Hero` 被原版换成了一张不是 H2T 静止值、也不是绑定访客英雄的表（新 run、营地、检查点恢复）。
+- 模式 `on`：刷新结束时 `CurrentRun.Hero = 代表席位的英雄`。`leak` 改为“静止时是静止值以外的席位英雄”。
+
+### 10.6 H2T 自身不再直接读写 `CurrentRun.Hero`
+
+```
+grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/seat_context.lua\|^src/hack/hooks.lua" | grep -vE "^[^:]+:[0-9]+:\s*--"
+```
+
+读回为空（排除的只有整行注释；`guest_splash` 私有环境里的 `CurrentRun = { Hero = unit }` 不是游戏的 `CurrentRun`，不匹配）。原来的读取点（第 8 节旧表：`game.lua`、`stock_boon`、`guest_gate`、`stock_reward`、`world_view`、`hub_room`、`world_night`、`puppet`、`local_seat`、`guest_boon`）都改用 10.1 的访问器。
+
+### 10.7 删除
+
+| 删除 | 依据 |
+| --- | --- |
+| `Game.hostSeat`、`Game.new(session, hostSeat)` 的第二个参数、`serve+play` 角色、服务器窗口的出门按钮、`main.lua` 的营地观察引导 | D049、D060-5、D050 |
+| 原版祝福菜单路径：`Stock.hostMenu`/`chooseHost`/`onGrant`/`selected`/`committed`/`generatedOptions`、`AddTraitData` 观察器 | 合并为每席份额（D049、lead 决定） |
+| `stock_boon`/`guest_boon` 中 `offer.scene` 分支（`scene.lua` 已删）、未被调用的 `onGuestReroll` | D050 |
+| 各模块自己的包装安装（`InstallPrimaryDown`、`InstallRoomSync`、`InstallExitVote`、`InstallSeatScope`、`seat_context` 的 `wrap`、`world_view` 的 `wrap`、门禁的 `wrappers/originals`） | X5，统一由注册表 |
+| `primary_down.lua` | 改为按席的 `down.lua` |
+
