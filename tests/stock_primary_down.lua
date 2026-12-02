@@ -227,11 +227,6 @@ do
   local ok, err = pcall(assert(loadfile("src/hack/game.lua", "t", env)))
   assert(not ok and err:find("hack/primary_down.lua is missing heroSetup", 1, true))
   down.heroSetup = observer
-  local hook = Game.ObservePrimaryDown
-  Game.ObservePrimaryDown = nil
-  ok, err = pcall(assert(loadfile("src/ready.lua", "t", env)))
-  assert(not ok and err:find("hack/game.lua is missing ObservePrimaryDown", 1, true))
-  Game.ObservePrimaryDown = hook
 end
 
 print("primary down: stock Death Defiance and exit dispatch, both load orders, and one wipe passed")

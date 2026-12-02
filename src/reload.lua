@@ -44,7 +44,9 @@ local function candidateRuntime()
     return loaded[path]
   end
 
-  local candidate = env.import("ready.lua")
+  -- The runtime module graph, built without registering callbacks or polling.
+  local candidate = { Session = env.import("protocol/session.lua"), Menu = env.import("hack/menu.lua"),
+    Game = env.import("hack/game.lua") }
   candidate.Nameplates = env.import("hack/nameplates.lua")
   local required = {
     ["hack/menu.lua"] = { "new", "pump", "publish" },
@@ -54,7 +56,9 @@ local function candidateRuntime()
       "NightStatus",
       "SelectBoon", "GrantGuestBoon", "ClaimGuestBoon", "ClaimBoon", "ObserveTraitGrant", "ApplyGuestSplash",
       "KillAll", "KillAllReceipt",
-      "RewardCommand" },
+      "RewardCommand", "ObserveHeroSetup", "InstallHubObserver", "GuestCombatRun",
+      -- Called by the wrappers the stock globals keep across a reload.
+      "InstallPrimaryDown", "ObservePrimaryDown" },
     ["dev/bridge.lua"] = { "controlRoot", "sync", "statusText", "claimLines", "actorLine", "killAllLine" },
     ["dev/console.lua"] = { "new", "execute" },
     ["protocol/session.lua"] = { "new", "join", "count", "drop", "isAuthority" },
@@ -65,9 +69,6 @@ local function candidateRuntime()
       assert(type(module[method]) == "function", path .. " is missing " .. method)
     end
   end
-  assert(candidate.Game == loaded["hack/game.lua"]
-    and candidate.Menu == loaded["hack/menu.lua"]
-    and candidate.Session == loaded["protocol/session.lua"], "ready.lua must return Game, Menu and Session")
   if config.playerPort then
     assert(type(candidate.Game.ReadActors) == "function", "hack/game.lua is missing ReadActors")
   end

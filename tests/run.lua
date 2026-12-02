@@ -221,7 +221,6 @@ test("rules modules do not touch the game", function()
     ["hack/guest_gate.lua"] = true,
     ["hack/puppet.lua"] = true,
     ["main.lua"] = true,
-    ["ready.lua"] = true,
     ["reload.lua"] = true,
     ["def.lua"] = true,
     ["config.lua"] = true,
