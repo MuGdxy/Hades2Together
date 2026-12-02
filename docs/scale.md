@@ -56,7 +56,7 @@ unit id=<id> name=<名> hp=<Health> maxHp=<MaxHealth> pct=<Health/MaxHealth> arm
 - **规则**：`protocol/session.lua` `Session.admit(session, name, facts)` → `known`（名册或世界已建档，随时）| `hub`（权威在十字路口）| `fresh-world`（全新世界）| 排队原因 `night` / `loading`（权威还没有世界）。事实由 `Game:JoinFacts`（`hack/seat_context_game.lua`）给出：十字路口按权威当前地图（`HubRoom.isMap`），已建档按个人状态库（不含占位席），全新世界见上；判定前先完成一次 H2T 恢复判定，免得在随后会被恢复替换的世界上放人。
 - **服务器入座处**（`authority/server.lua`）：新身份的 hello 不入座，回 `queue {reason}`（`protocol/messages.lua`），连接保持（不算握手超时）；每次网络步重新判定，可以时入座并回 `welcome`。同名只排一个；排队中的连接发来的帧一律拒绝（`queued: no seat yet`）。读回 `status.txt` 的 `join queued=<名>:<原因>:<已等秒数>,... last=<名>:<known|hub|fresh-world|queued:<原因>>[:<席>],...`。
 - **客户端**（`client/connection.lua`、`client/play.lua`）：收到 `queue` 记下原因，不再按欢迎超时断开重连，连接状态 `queued`、原因 `queued:<原因>`；`welcome` 到达即入座。
-- 控制台 `player add`（开发用，无客户端的名册席）不经过这道门。
+- 控制台 `player add`（开发用，无客户端的名册席）不经过这道门；没有游戏世界可问的服务器（只测网络的离线夹具）不设门，读回 `open`。
 - **复制**（perseat 已实现）：新身份第一次被用到时（`playerOf`），在在线、已有状态的其他玩家中按身份哈希选一名，深拷贝其个人分区（世界条目除外）；没有可复制的人时用模板。读回 `seatPersonal copied=<n> origins=<身份><来源>,...`（`trio wallet` 末行）。离线：`tests/seat_personal.lua`。
 
 ## 6. 测试
