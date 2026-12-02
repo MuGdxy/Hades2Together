@@ -888,6 +888,42 @@ test("main story vote on a shared dialogue: tie -> the initiator's option, choic
   eq(list(g.effects), "accept", "the branch's state function ran once"); eq(game.talk.counts.deliveredChoice, 1)
 end)
 
+-- Lead (hub h7gift): retail GiveGift waits before its PlayTextLines; the team
+-- event's shared mode and initiator belong to the task that started it.
+test("team event: shared with its initiator after waits and in the tasks it starts; nothing leaks to other tasks", function()
+  local server, api, game, p1, p2 = twoSeats()
+  local function finish()
+    for _ = 1, 10 do
+      if not Dialogue.playing(game.talk) then return end
+      send(p2, Messages.talk("advance")); send(p1, Messages.talk("advance"))
+      frames60(server, api, game, 3)
+    end
+  end
+  game:RunSharedDialogue(2, function()
+    g.thread(function()
+      g.wait(0.1); g.wait(0.1)
+      g.thread(function()
+        g.wait(0.1)
+        g.PlayTextLines(g.npc, g.npc.InteractTextLineSets.TestTalk01)
+      end)
+    end)
+  end)
+  eq(Dialogue.playing(game.talk), false, "nothing played yet: the task is waiting")
+  eq(game:TalkSharedBy(), nil, "the caller's task is not marked after the call")
+  frames60(server, api, game, 6)
+  eq(Dialogue.playing(game.talk), true, "played after three waits")
+  eq(Dialogue.current(game.talk).by, 2, "the initiator, not the representative (seat 1)")
+  eq(inbox(p1).snap.room.dlg.by, 2)
+  eq(game.talk.mainline[#game.talk.mainline].kind, "dialogue", "a team event, not a room event")
+  finish()
+  eq(Dialogue.playing(game.talk), false)
+  -- A room event started afterwards by another task is not the team event's.
+  roomEvent(game, "TestTalk01")
+  eq(Dialogue.current(game.talk).by, 1, "the representative")
+  eq(game.talk.mainline[#game.talk.mainline].kind, "shared")
+  finish()
+end)
+
 test("D066: a main story dialogue started at an NPC gathers (talking, far), then plays shared", function()
   local server, api, game, p1, p2 = twoSeats()
   game.talkMainlineTest = { TestTalk01 = true }
