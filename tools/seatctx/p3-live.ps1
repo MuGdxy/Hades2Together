@@ -50,6 +50,16 @@ function StartVote([int]$Seat) {
     if ((Field $last 'id') -ceq $prev) { Fail "seat $Seat could not start an exit vote within 25 s" }
     return $last
 }
+# After a vote went through the door: poll until its destination room arrived
+# (exitLast arrived=<room>#<inst>), then until that room's barrier runs. A
+# test `enter` during the door's LeaveRoom would race the retail transition.
+function WaitArrived {
+    $deadline = (Get-Date).AddSeconds(60)
+    do { Start-Sleep -Milliseconds 200; $last = Line 'exitLast' } while ((Get-Date) -lt $deadline -and (Field $last 'arrived') -ceq 'none')
+    if ((Field $last 'arrived') -ceq 'none') { Fail "the vote's destination room did not arrive within 60 s ($last)" }
+    $null = Trio @('wait', 'barrier=running', '--timeout', '60')
+    return Field $last 'arrived'
+}
 
 python "$Repo\tools\trace\isolation.py" snapshot (Join-Path $Out 'saved-before.json') before | Out-Null
 $null = Trio @('record', 'start', $Label)
@@ -92,7 +102,7 @@ try {
         $last = StartVote $seat
         Note "X$seat exitLast: $last"
         $initiator = Field $last 'initiator'
-        $null = Trio @('wait', 'barrier=running', '--timeout', '60')
+        Note "X$seat arrived: $(WaitArrived)"
         $mirror["X$seat"] = "initiator=$initiator result=$(Field $last 'result') teleported=$((Field $last 'teleport') -cmatch '1:.*2:')"
         if ($initiator -cne "$seat") { Fail "X$seat`: initiator $initiator, expected $seat" }
     }
@@ -167,8 +177,9 @@ try {
     $go = StartVote 2
     Note "L exitLast: $go"
     if ((Field $go 'result') -cne 'go') { Fail "L: seat 2 alone did not go at once ($go)" }
-    $next = Trio @('wait', 'barrier=running', '--timeout', '60')
+    $arrived = WaitArrived
     $room = (Trio @('net', '2')).room
+    Note "L arrived: $arrived"
     Note "L seat 2 left the room alone: exit=go, now in $room"
     if ($room -ceq 'F_Combat05') { Fail 'L: the room did not change after seat 2 exit vote' }
     $ctx2 = Line 'seatContext'
