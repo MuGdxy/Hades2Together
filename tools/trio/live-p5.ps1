@@ -158,8 +158,8 @@ try {
             foreach ($seat in 1, 2) {
                 $obj = if ($seat -eq 1) { $id } else {
                     # The object the next seat takes: the same one (consumable) or retail's copy (loot).
-                    $share = @(Lines 'useShare' | Where-Object { $_ -cmatch "name=$name " })[0]
-                    Field $share 'id'
+                    $share = @(Lines 'share' | Where-Object { $_ -cmatch "kind=$name " })[0]
+                    Field $share 'object'
                 }
                 $r = Trio @('use', "$seat", "$obj")
                 Note "P $name seat $seat use: $($r.header)"
@@ -172,7 +172,7 @@ try {
                 } else {
                     $done = Until { (MaxHp (HeroRow $seat)) -gt (MaxHp $(if ($seat -eq 1) { $pre1 } else { $pre2 })) } 10
                 }
-                $share = @(Lines 'useShare' | Where-Object { $_ -cmatch "name=$name " })[0]
+                $share = @(Lines 'share' | Where-Object { $_ -cmatch "kind=$name " })[0]
                 $h1, $h2 = (HeroRow 1), (HeroRow 2)
                 Note "P $name after seat $seat`: $share | seat1 $h1 | seat2 $h2"
                 if (!$done) { Fail "P $name`: seat $seat got nothing" }
@@ -184,7 +184,7 @@ try {
                     CheckGuests "P $name seat 1"
                 } else {
                     if ((Field $share 'taken') -cne '1,2') { Fail "P $name`: taken reads $(Field $share 'taken')" }
-                    $gone = Until { (Field (@(Lines 'useShare' | Where-Object { $_ -cmatch "name=$name " })[0]) 'stands') -ceq 'false' } 10
+                    $gone = Until { (Field (@(Lines 'share' | Where-Object { $_ -cmatch "kind=$name " })[0]) 'stands') -ceq 'false' } 10
                     if (!$gone) { Fail "P $name`: the object stayed after the last seat took its own" }
                     $again = $null
                     try { $again = Trio @('use', '2', "$obj") } catch { $again = "$_" }
@@ -209,7 +209,10 @@ try {
             Note "W $object seat $seat`: $($r.header)"
             $frozen = Until { (Field (Line 'use') 'frozen') -ceq 'true' } 5
             $useRow = Line 'use'
+            # Every seat's window stops its local hero on the block (snap2 blk -> ownSeat pausedBy).
+            $paused = Until { (Field (GuestLine 1 'ownSeat') 'pausedBy') -ceq 'blocked:cutscene' -and (Field (GuestLine 2 'ownSeat') 'pausedBy') -ceq 'blocked:cutscene' } 5
             $g1, $g2 = (GuestLine 1 'ownSeat'), (GuestLine 2 'ownSeat')
+            if ($frozen -and !$paused) { Fail "W $object`: the guests did not pause on the block (guest1 $(Field $g1 'pausedBy'), guest2 $(Field $g2 'pausedBy'))" }
             Note "W $object during: $useRow | guest1 pausedBy=$(Field $g1 'pausedBy') | guest2 pausedBy=$(Field $g2 'pausedBy')"
             $task = @(Lines 'useTask' | Where-Object { $_ -cmatch "seat=$seat kind=object name=$object " } | Select-Object -Last 1)[0]
             $use1 = UseCount $object

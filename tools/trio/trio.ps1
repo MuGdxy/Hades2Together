@@ -1014,7 +1014,7 @@ function Invoke-TrioAction([string[]]$Words) {
             }
             if ($Words.Count -eq 2 -and $Words[1] -ceq 'status') {
                 $status = Read-DualText "$(Get-TrioProfile (Get-TrioInfo) 'server')\status.txt"
-                return @($status -split "\r?\n" | Where-Object { $_ -cmatch '\A(use|useTask|useRequest|useShare) ' })
+                return @($status -split "\r?\n" | Where-Object { $_ -cmatch '\A(use|useTask|useRequest|share) ' })
             }
             if ($Words.Count -notin 2, 3 -or $Words[1] -cnotmatch '\A[1-4]\z' -or ($Words.Count -eq 3 -and $Words[2] -cnotmatch '\A[A-Za-z0-9_]{1,128}\z')) {
                 throw 'Use trio use <seat> [objectId|name] | trio use list <seat> | trio use status.'
