@@ -506,6 +506,7 @@ function HubLocal.install(st, g, Gate, gateState)
   load(g, Gate, gateState, head.map)
   st.mode, st.installedId, st.installedSerial, st.map, st.kind = "local", ready.id, ready.serial, head.map, head.kind
   st.installs = st.installs + 1
+  if head.kind == "entry" then st.entryInstalls, st.lastEntryMap = (st.entryInstalls or 0) + 1, head.map end
   send(st, Messages.hubAck(ready.id))
 end
 
@@ -632,9 +633,12 @@ end
 
 function HubLocal.lines(st, g, out)
   local hub = g and g.CurrentHubRoom
-  out[#out + 1] = ("hubLocal mode=%s installed=%s map=%s kind=%s localHub=%s installs=%d leaves=%d waitingSince=%s waits=%d errors=%d error=%s"):format(
+  -- entries: installs of an entry commit (a night's end into the Crossroads); flashback: the
+  -- session's SessionState.InFlashback (retail SetupFlashback01; cleared at the flashback's end).
+  out[#out + 1] = ("hubLocal mode=%s installed=%s map=%s kind=%s localHub=%s installs=%d entries=%d lastEntry=%s flashback=%s leaves=%d waitingSince=%s waits=%d errors=%d error=%s"):format(
     st.mode, tostring(st.installedId or "none"), tostring(st.map or "none"), tostring(st.kind or "none"),
-    type(hub) == "table" and tostring(hub.Name) or "none", st.installs, st.leaves, tostring(st.waitingSince or "none"),
+    type(hub) == "table" and tostring(hub.Name) or "none", st.installs, st.entryInstalls or 0, tostring(st.lastEntryMap or "none"),
+    tostring(g and type(g.SessionState) == "table" and g.SessionState.InFlashback == true), st.leaves, tostring(st.waitingSince or "none"),
     st.waits or 0, st.errors,
     st.error and tostring(st.error):gsub("%s", "_"):sub(1, 160) or "none")
   out[#out + 1] = ("hubStream v=%d committed=%s chunks=%d bytes=%d versions=%d commits=%d open=%s nacks=%d"):format(

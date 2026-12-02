@@ -127,11 +127,12 @@ function GuestLocal([string]$Guest) {
     $persist = @($lines | Where-Object { $_.StartsWith('gatePersist ', [StringComparison]::Ordinal) })[0]
     $enemies = @($lines | Where-Object { $_.StartsWith('registry ActiveEnemies ', [StringComparison]::Ordinal) })[0]
     return [ordered]@{ mode = Field $hub 'mode'; installed = Field $hub 'installed'; localHub = Field $hub 'localHub'; kind = Field $hub 'kind'
+        entries = Field $hub 'entries'; lastEntry = Field $hub 'lastEntry'; flashback = Field $hub 'flashback'
         installs = Field $hub 'installs'; leaves = Field $hub 'leaves'; errors = Field $hub 'errors'; error = Field $hub 'error'
         gateMode = Field $mode 'mode'; localPassed = Field $mode 'localPassed'; platform = Field $platform 'total'; persist = Field $persist 'total'
         localUnits = Field $enemies 'count'; view = GuestView $Guest }
 }
-function LocalText($l) { return "mode=$($l.mode) map=$($l.localHub) kind=$($l.kind) installs=$($l.installs) leaves=$($l.leaves) gate=$($l.gateMode) passed=$($l.localPassed) localUnits=$($l.localUnits) platform=$($l.platform) persist=$($l.persist) err=$($l.errors)/$($l.error)" }
+function LocalText($l) { return "mode=$($l.mode) map=$($l.localHub) kind=$($l.kind) installs=$($l.installs) entries=$($l.entries)/$($l.lastEntry) flashback=$($l.flashback) leaves=$($l.leaves) gate=$($l.gateMode) passed=$($l.localPassed) localUnits=$($l.localUnits) platform=$($l.platform) persist=$($l.persist) err=$($l.errors)/$($l.error)" }
 
 # ---- H2: puppet mode <-> local mode (docs/research/hub-local.md §2, §6 H2) ------------
 Section 'h2' {
@@ -838,7 +839,7 @@ Section 'flashback' {
     $ok = @((Check ($e1.mode -ceq 'view' -and $e2.mode -ceq 'view') "flashback pre: both guests follow the combat room (G1 $($e1.mode), G2 $($e2.mode))"),
         (Check ((Field $d 'ended') -cmatch '\A2:') "flashback: the night ended as seat 2 ($d)"),
         (Check ($hl -cmatch 'mode=local' -and $hl -cmatch 'map=Flashback_Hub_Main' -and $hl -cmatch 'entryMap=Flashback_Hub_Main') "flashback: the authority is in Flashback_Hub_Main, local mode, entered there ($hl)"),
-        (Check ($a1.kind -ceq 'entry' -and $a2.kind -ceq 'entry') "flashback: both guests installed the entry state (G1 $($a1.kind), G2 $($a2.kind); live run 45: a resume only, no entry)"),
+        (Check ([int]$a1.entries -eq [int]$e1.entries + 1 -and [int]$a2.entries -eq [int]$e2.entries + 1 -and $a1.lastEntry -ceq 'Flashback_Hub_Main' -and $a2.lastEntry -ceq 'Flashback_Hub_Main') "flashback: each guest installed one entry commit of Flashback_Hub_Main (G1 $($e1.entries)->$($a1.entries)/$($a1.lastEntry), G2 $($e2.entries)->$($a2.entries)/$($a2.lastEntry); live run 45: resume only)"),
         (Check ($a1.mode -ceq 'local' -and $a2.mode -ceq 'local' -and $a1.localHub -ceq 'Flashback_Hub_Main' -and $a2.localHub -ceq 'Flashback_Hub_Main') "flashback: both guests in local mode in their own Flashback_Hub_Main (G1 $(LocalText $a1); G2 $(LocalText $a2))"),
         (Check ([int](Field $p1 'drawn') -gt 0 -and [int](Field $p2 'drawn') -gt 0) "flashback: each guest draws the other seat ($p1; $p2)"),
         (Check ($wv1.errors -eq $vg1.errors -and $wv1.held -eq $vg1.held -and $wv2.errors -eq $vg2.errors -and $wv2.held -eq $vg2.held -and $wv1.drops -ceq $vg1.drops -and $wv2.drops -ceq $vg2.drops) "flashback: viewGuard unchanged (G1 $($vg1.line) -> $($wv1.line); G2 $($vg2.line) -> $($wv2.line))"))
