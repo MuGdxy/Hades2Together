@@ -68,6 +68,13 @@ function Menu.publish(control, game, state)
     -- Cross-room exit vote (D039): authority only.
     if Session.isAuthority(game.session) then
       for _, line in ipairs(game:ExitVoteLines()) do report:write(line .. "\n") end
+      -- The Crossroads local mode (D068).
+      for _, line in ipairs(game:HubLocalLines()) do report:write(line .. "\n") end
+      -- Each seat's personal state changes from its guest (H4).
+      for _, line in ipairs(game:SeatUplinkLines()) do report:write(line .. "\n") end
+      -- World write requests from the local Crossroads (H5).
+      for _, line in ipairs(game:HubClaimLines()) do report:write(line .. "\n") end
+      for _, line in ipairs(game:HubTalkLines()) do report:write(line .. "\n") end
       -- Dialogue and its choice vote (D056/D057).
       for _, line in ipairs(game:TalkLines()) do report:write(line .. "\n") end
     end

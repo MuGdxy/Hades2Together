@@ -18,12 +18,14 @@ local Puppet = import("hack/puppet.lua")
 local Present = import("client/present.lua")
 local Gate = import("hack/guest_gate.lua")
 local ExitPrompt = import("client/exit_prompt.lua")
+local HubLocal = import("client/hub_local.lua")
 local Camera = import("gameplay/camera.lua")
 local CameraWindow = import("hack/camera.lua")
 local WalletHud = import("client/wallet_hud.lua")
 local SeatWallet = import("gameplay/seat_wallet.lua")
 local DialogueView = import("client/dialogue_view.lua")
 local TalkLocal = import("client/talk_local.lua")
+local SeatUplink = import("client/seat_uplink.lua")
 
 local function finite(value)
   return type(value) == "number" and value == value and math.abs(value) < math.huge
@@ -55,10 +57,15 @@ function View.validEv2(msg, capacity)
 end
 
 function View.new(reader)
-  return { snaps = {}, events = {}, puppets = Puppet.new(), received = 0, played = 0,
+  local view = { snaps = {}, events = {}, puppets = Puppet.new(), received = 0, played = 0,
     eventCounts = {}, deviation = { samples = 0 }, ui = {}, instStart = {}, dropped = {}, stream = 1,
     present = Present.new(reader), derived = {}, presentCalls = { derived = 0, fallback = 0 }, presentCovered = 0,
-    fallbackClips = {}, exitPrompt = ExitPrompt.new(), talkView = DialogueView.new(), talkLocal = TalkLocal.new(), damageText = View.newDamageText() }
+    fallbackClips = {}, exitPrompt = ExitPrompt.new(), talkView = DialogueView.new(), damageText = View.newDamageText(),
+    hub = HubLocal.new() }
+  -- The seat's one uplink (client/seat_uplink.lua), shared by its private dialogue and its Crossroads local play.
+  view.uplink = SeatUplink.new()
+  view.talkLocal = TalkLocal.new(view.uplink)
+  return view
 end
 
 -- D041 damage numbers: the hp seen in snap2 (and hud[seat] for the own hero),
@@ -766,6 +773,7 @@ function View.lines(view, g, lines)
     talk.at, talk.local_ and "local" or "authority") or "talkSent none"
   DialogueView.lines(view.talkView, g, lines)
   TalkLocal.lines(view.talkLocal, lines)
+  if view.uplink then lines[#lines + 1] = SeatUplink.line(view.uplink) end
   Puppet.doorLines(view.puppets, lines)
   local counts = {}
   for kind, count in pairs(view.eventCounts) do counts[#counts + 1] = kind .. "=" .. count end

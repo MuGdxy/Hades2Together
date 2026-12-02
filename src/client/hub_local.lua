@@ -1,0 +1,650 @@
+-- The Crossroads local mode on a guest (D068/D069, docs/research/hub-local.md
+-- §2): the guest runs its own Crossroads with the retail scripts, from the
+-- state the authority streamed and committed (hack/hub_mode.lua), in memory only.
+--
+-- The state arrives as a stream (D074, docs/research/hub-local.md §3.2,
+-- authority/hub_stream.lua): every complete version (manifest + chunks) is
+-- folded into a staged copy that is not used; only a commit marker
+-- (hubCommit) makes a version visible, when the staged copy is that version
+-- and its digest matches. A digest that does not match is answered with
+-- hubNack and the staged copy is dropped (the authority streams everything
+-- again).
+-- State (view.hub):
+--   staged      { [unit] = text } the folded versions, stagedV the newest
+--   open        the version being received
+--   ready       { id, head, value } the newest committed state
+--   mode        "view" (puppet mode) or "local"
+--   installedId the committed version the local Crossroads runs on
+-- Per frame (client/guest.lua, HubLocal.frame):
+--   * the newest snap2 marks the room local and a committed state not yet
+--     installed is ready: install it (gate local policy, GameState/CurrentRun
+--     and the hub session globals in memory, then the retail LoadMap of its
+--     map; the retail hub load path runs: StartDeathLoop after a death, else
+--     DeathAreaRoomTransition), then hubAck;
+--   * the newest snap2 no longer marks it local while the guest is local:
+--     back to puppet mode (gate default deny); the view follows the
+--     authority's room as usual.
+-- Nothing is written to disk (D040 invariant 1 holds in both modes: the gate
+-- refuses Gate.PERSIST and Gate.PLATFORM in local mode as well).
+
+local GraphCodec = import("gameplay/value_graph.lua")
+local Messages = import("protocol/messages.lua")
+local Stream = import("authority/hub_stream.lua")
+local SeatState = import("gameplay/seat_state.lua")
+local Puppet = import("hack/puppet.lua")
+
+-- Fixed-frame sync check (D069-3, docs/research/hub-local.md §3.1): every
+-- CHECK_TICKS snap2 ticks while local (config.hubCheckTicks), and once right
+-- after each install, the guest sends the digests of its personal partition
+-- and of its GameState's world partition; the authority compares and, on a
+-- mismatch, commits its state again (kind reinstall), which the guest puts
+-- in memory without a map load.
+
+local SeatUplink = import("client/seat_uplink.lua")
+local WorldMerge = import("gameplay/world_merge.lua")
+
+local HubLocal = {}
+HubLocal.CHECK_TICKS = 100
+
+function HubLocal.new()
+  return { mode = "view", installs = 0, leaves = 0, chunks = 0, bytes = 0, versions = 0, commits = 0, nacks = 0,
+    errors = 0, staged = {}, stagedV = 0, checks = 0, reinstalls = 0 }
+end
+
+-- The committed mirror (D074): the newest committed version and its state,
+-- for any consumer (the Crossroads install, dialog's local private talk).
+function HubLocal.committed(st)
+  local ready = st.ready
+  if ready then return ready.id, ready.value, ready.head end
+end
+
+local function send(st, msg)
+  if type(st.send) == "function" then pcall(st.send, msg) end
+end
+
+-- The world part the check compares (D069-3, D070): only exclusive world keys.
+-- A commutative world key (merge sum, max, union, once: GameState.TotalTime,
+-- BiomeVisits ...) grows in every process between merges by design (class 2);
+-- it agrees only after the authority's reduction, so its live value is not
+-- compared (hub live run 6: TotalTime differed at every check).
+function HubLocal.checkedWorld(gs)
+  local out = {}
+  for k, v in pairs(SeatState.worldOf(gs, nil).GameState or {}) do
+    local _, merge = SeatState.classify("GameState." .. tostring(k))
+    if merge == nil or merge == "exclusive" then out[k] = v end
+  end
+  return out
+end
+
+-- Per top-level key digests of a personal partition ({ GameState, CurrentRun })
+-- and of a world GameState partition (the names both sides use).
+function HubLocal.keyDigests(personal, world)
+  local keys = {}
+  for _, root in ipairs({ "GameState", "CurrentRun" }) do
+    for k, v in pairs(personal and personal[root] or {}) do
+      if type(k) == "string" then keys["P." .. root .. "." .. k] = SeatState.digest(v) end
+    end
+  end
+  for k, v in pairs(world or {}) do
+    if type(k) == "string" then keys["W." .. k] = SeatState.digest(v) end
+  end
+  return keys
+end
+
+-- This seat's personal changes go up (H4; client/seat_uplink.lua, the
+-- seat's one uplink): the personal partition is diffed against the one the
+-- authority holds (st.uplinkBase: the installed partition, then each
+-- acknowledged upload). One version in flight; the next waits for its
+-- receipt. Returns true when the authority holds this seat's partition as of
+-- st.uplinkBase (nothing in flight): the sync check can compare now.
+local function uplinkStep(st, up, g)
+  -- After a reconnect nothing goes up (and nothing is checked) until this
+  -- connection's commit is installed: an upload between the commit's snapshot
+  -- and the install would be on the authority but not in the installed state
+  -- (live runs 24-25: personal SpeechRecord mismatches after a rejoin).
+  if st.uplinkHold then return false end
+  local sendFn = function(msg) send(st, msg) end
+  if up.resendFrom and up.inflight and up.inflight.owner == "hub" then
+    SeatUplink.resend(up, sendFn)
+    return false
+  end
+  if not SeatUplink.idle(up) then return false end
+  if st.uplinkSent then
+    -- The upload was acknowledged: its partition is the authority's, and its
+    -- world increments are reduced there.
+    st.uplinkBase, st.uplinkSent = st.uplinkSent, nil
+    if st.worldSent then st.worldBase, st.worldSent = st.worldSent, nil end
+    return true
+  end
+  if not st.uplinkBase or type(g.GameState) ~= "table" then return true end
+  local after = SeatState.extract(g.GameState, g.CurrentRun)
+  local ops = SeatState.diff(st.uplinkBase, after)
+  -- The commutative world keys' increments since the common world (D070 class 2).
+  local worldNow = st.worldBase and WorldMerge.snapshot(g.GameState, g.CurrentRun)
+  local merges = worldNow and WorldMerge.ops(st.worldBase, worldNow) or {}
+  for _, op in ipairs(merges) do ops[#ops + 1] = op end
+  if #ops == 0 then return true end
+  SeatUplink.send(up, ops, sendFn, "hub")
+  st.uplinkSent = after
+  st.worldSent = #merges > 0 and worldNow or nil
+  st.mergeOps = (st.mergeOps or 0) + #merges
+  st.uploads, st.uploadOps = (st.uploads or 0) + 1, (st.uploadOps or 0) + #ops
+  local paths = {}
+  for i, op in ipairs(ops) do
+    if i > 4 then break end
+    paths[#paths + 1] = table.concat(op.path, ".", 1, math.min(#op.path, 3))
+  end
+  st.lastUpload = table.concat(paths, ",")
+  return false
+end
+HubLocal.uplinkStep = uplinkStep
+
+-- One sync check of the installed state (see CHECK_TICKS). The personal part
+-- is the partition the authority acknowledged (every local change goes up
+-- before a check), so a personal mismatch is a real divergence of the two
+-- copies, not this seat's own play still on its way.
+function HubLocal.check(st, g, tick)
+  if not st.installedId or type(g.GameState) ~= "table" then return end
+  local personalPart = st.uplinkBase or SeatState.extract(g.GameState, g.CurrentRun)
+  local worldPart = HubLocal.checkedWorld(g.GameState)
+  local personal, world = SeatState.digest(personalPart), SeatState.digest(worldPart)
+  st.checks, st.lastCheck = st.checks + 1, tick
+  send(st, Messages.hubCheck(tick, st.installedId, personal, world, HubLocal.keyDigests(personalPart, worldPart)))
+end
+
+-- Whether a committed key of `root` (or one entry of a split table) belongs
+-- to the partition a reinstall replaces.
+local function inPart(part, key, entry, root)
+  if part == "all" or part == nil then return true end
+  local home = SeatState.classify((root or "GameState") .. "." .. tostring(key), entry)
+  if home == "derived" then return false end
+  return (home == "world") == (part == "world")
+end
+
+-- Puts the committed `value` of key `key` of live root table `live` in place
+-- for partition `part`: a split table only its entries of that partition.
+local function replaceKey(root, live, key, value, part)
+  local _, _, row = SeatState.classify(root .. "." .. tostring(key))
+  if part ~= "all" and row and row.split and type(value) == "table" and type(live[key]) == "table" then
+    local t = live[key]
+    for k in pairs(t) do if inPart(part, key, k, root) and value[k] == nil then t[k] = nil end end
+    for k, v in pairs(value) do if inPart(part, key, k, root) then t[k] = v end end
+  elseif inPart(part, key, nil, root) then
+    live[key] = value
+  end
+end
+
+-- One diff op (SeatState.diff: { op = set|del, path = { root, top [, key] } })
+-- applied in place to the live GameState/CurrentRun.
+local function applyLive(g, op)
+  local root, top, k = g[op.path[1]], op.path[2], op.path[3]
+  if type(root) ~= "table" then return end
+  if k == nil then
+    root[top] = op.op == "set" and op.value or nil
+  else
+    if type(root[top]) ~= "table" then root[top] = {} end
+    root[top][k] = op.op == "set" and op.value or nil
+  end
+end
+
+-- Map objects bound to world tables (retail keeps the same table in the map
+-- object and in GameState): after a world reinstall they are set up again
+-- the way a map load does it, from the new world values. Garden plots
+-- (GardenLogic.lua:1 SetupGardenPlot: OverwriteTableKeys from
+-- GameState.GardenPlots, the plot object becomes the GameState entry again,
+-- its plant spawned when seeded); the old plant object goes first.
+local function refreshGarden(g, oldPlots)
+  if type(g.SetupGardenPlot) ~= "function" then return 0 end
+  local n = 0
+  -- The plot objects: on the map's active obstacles, or (live run 18: not there
+  -- on the guests) the set-up GameState.GardenPlots entries of the old world.
+  local objs, seen = {}, {}
+  for _, obj in pairs(g.MapState and g.MapState.ActiveObstacles or {}) do objs[#objs + 1] = obj end
+  for _, obj in pairs(type(oldPlots) == "table" and oldPlots or {}) do objs[#objs + 1] = obj end
+  for _, obj in ipairs(objs) do
+    if type(obj) == "table" and obj.OnUsedFunctionName == "UseGardenPlot" and obj.ObjectId and not seen[obj.ObjectId] then
+      seen[obj.ObjectId] = true
+      if obj.PlantId and type(g.Destroy) == "function" then pcall(g.Destroy, { Id = obj.PlantId }) end
+      obj.PlantId, obj.SeedName, obj.ReadyForHarvest = nil, nil, nil
+      local ok = pcall(g.SetupGardenPlot, obj, obj.SetupGameStateRequirements and {} or nil)
+      if ok then n = n + 1 end
+    end
+  end
+  return n
+end
+HubLocal.refreshGarden = refreshGarden
+
+-- A reinstall commit while local: the partition the authority found
+-- different is put in memory (top-level keys assigned in place; for a split
+-- table only its entries of that partition; the local map and its objects
+-- stay). The other partition keeps the seat's local values.
+-- A personal reinstall replaces the GameState and the CurrentRun personal
+-- keys (live run 12: CurrentRun.SpeechRecord was left out and differed at
+-- every check). This seat's local writes made after the check was sent are
+-- its own: they are rebased onto the authority's partition and go up next
+-- (live run 12: a reinstall dropped a local write before it went up).
+function HubLocal.reinstall(st, g)
+  local ready = st.ready
+  local part = ready.head.part or "all"
+  local pending, pendingWorld
+  if part ~= "world" and st.uplinkBase then
+    pending = SeatState.diff(st.uplinkBase, SeatState.extract(g.GameState, g.CurrentRun))
+  end
+  if part ~= "personal" and st.worldBase then
+    pendingWorld = WorldMerge.ops(st.worldBase, WorldMerge.snapshot(g.GameState, g.CurrentRun))
+  end
+  local oldPlots = g.GameState.GardenPlots
+  for key, value in pairs(ready.value.GameState or {}) do replaceKey("GameState", g.GameState, key, value, part) end
+  if part ~= "world" and type(g.CurrentRun) == "table" then
+    -- The night's personal keys (the world part of CurrentRun is not reinstalled while local).
+    local run = ready.value.CurrentRun or {}
+    for _, key in ipairs(SeatState.personalKeys("CurrentRun")) do replaceKey("CurrentRun", g.CurrentRun, key, run[key], "personal") end
+  end
+  -- The personal partition now is the authority's: the uplink builds on it,
+  -- and the local writes since the check go on top of it (sent next).
+  if part ~= "world" then
+    st.uplinkBase, st.uplinkSent = SeatState.extract(g.GameState, g.CurrentRun), nil
+    for _, op in ipairs(pending or {}) do applyLive(g, op) end
+    st.rebased = (st.rebased or 0) + #(pending or {})
+  end
+  if part ~= "personal" then
+    local okG, n = pcall(refreshGarden, g, oldPlots)
+    if okG then st.refreshed = (st.refreshed or 0) + n end
+  end
+  -- The world now is the authority's (with every seat's increments reduced):
+  -- the common world for the next increments; this seat's own increments not
+  -- yet sent go on top of it.
+  if part ~= "personal" then
+    st.worldBase, st.worldSent = WorldMerge.snapshot(g.GameState, g.CurrentRun), nil
+    for _, op in ipairs(pendingWorld or {}) do WorldMerge.apply(g, op) end
+    st.rebased = (st.rebased or 0) + #(pendingWorld or {})
+  end
+  st.installedId, st.installedSerial = ready.id, ready.serial
+  st.reinstalls = st.reinstalls + 1
+  send(st, Messages.hubAck(ready.id))
+end
+
+-- The CurrentRun keys a puppet-mode mirror keeps local: this window's own
+-- hero unit and its room (the map it shows).
+local MIRROR_KEEP = { Hero = true, CurrentRoom = true }
+
+-- A mirror commit in puppet mode: the seat's state in memory (GameState
+-- replaced; CurrentRun's keys but the local hero and room), no map load, the
+-- gate stays default deny. Stock reads on this window (dialog's private
+-- talk: IsTextLineEligible) then see the seat's own state.
+function HubLocal.mirror(st, g)
+  local ready = st.ready
+  local value = ready.value
+  if type(value.GameState) == "table" then g.GameState = value.GameState end
+  local run, live = value.CurrentRun, g.CurrentRun
+  if type(run) == "table" and type(live) == "table" then
+    for k in pairs(live) do if not MIRROR_KEEP[k] and run[k] == nil then live[k] = nil end end
+    for k, v in pairs(run) do if not MIRROR_KEEP[k] then live[k] = v end end
+  end
+  st.mirrorId, st.mirrorSerial, st.mirrors = ready.id, ready.serial, (st.mirrors or 0) + 1
+  send(st, Messages.hubAck(ready.id))
+end
+
+-- Whether this window holds the mirror version `v` (or a newer one).
+function HubLocal.mirrorReady(st, v)
+  return st ~= nil and st.mirrorId ~= nil and st.mirrorId >= v
+end
+
+-- The merge sync point (D072; docs/research/hub-local.md §4.1, H3.5), from
+-- the authority: hubMergeReq (this seat's increments up, input held) and
+-- hubMergeDone (the reduced world is commit v).
+function HubLocal.mergeMessage(st, msg)
+  if msg.t == "hubMergeReq" then
+    st.merge = { id = msg.id, map = msg.map, state = "flush" }
+    return true
+  end
+  if msg.t == "hubMergeDone" and st.merge and st.merge.id == msg.id then
+    st.merge.doneV = msg.v
+    return true
+  end
+  return msg.t == "hubMergeDone"
+end
+
+local HOLD = { Name = "H2TMerge" }
+local function mergeStep(st, up, g)
+  local m = st.merge
+  if not m.held then
+    -- This window's own stock input hold (a local input block, not the authority's).
+    if type(g.AddInputBlock) == "function" then pcall(g.AddInputBlock, HOLD) end
+    m.held, m.heldAt = true, os.clock()
+  end
+  if m.state == "flush" then
+    local ok, ready = pcall(uplinkStep, st, up, g)
+    if not ok then st.errors, st.error = st.errors + 1, "merge uplink: " .. tostring(ready) end
+    if ok and ready and SeatUplink.idle(up) then
+      send(st, Messages.hubMergeReady(m.id, up.v))
+      m.state = "ready"
+    end
+  elseif m.state == "ready" and m.doneV and st.installedId and st.installedId >= m.doneV then
+    if type(g.RemoveInputBlock) == "function" then pcall(g.RemoveInputBlock, HOLD) end
+    st.merges = (st.merges or 0) + 1
+    st.lastMerge = ("%d:%s:%d"):format(m.id, tostring(m.map), m.doneV)
+    st.mergeHeld = os.clock() - (m.heldAt or os.clock()) -- a readback, not a criterion (D079)
+    st.merge = nil
+    st.checkDue = true
+  end
+end
+
+-- World write requests (H5): sent by Client:hubClaim, answered by the
+-- authority with the commit that carries the result. Readback only: the data
+-- arrives by that commit (a reinstall), and retail on the new state decides
+-- what the next use does.
+function HubLocal.claimSent(st, id, kind, target)
+  st.claims = st.claims or { sent = 0, ok = 0, denied = 0 }
+  st.claims.sent = st.claims.sent + 1
+  st.claims.last = ("%d:%s:%s:sent"):format(id, kind, tostring(target))
+end
+
+function HubLocal.claimResult(st, msg)
+  st.claims = st.claims or { sent = 0, ok = 0, denied = 0 }
+  local c = st.claims
+  if msg.ok then c.ok = c.ok + 1 else c.denied = c.denied + 1 end
+  c.last = ("%d:%s:v%s:%s"):format(msg.id, msg.ok and "ok" or "denied", tostring(msg.v), tostring(msg.why or ""):gsub("%s", "_"))
+  -- The answer comes before its commit's chunks (a full state at the budget):
+  -- the result is in memory once that version is installed (readback).
+  c.waitV = msg.v
+  return true
+end
+
+-- A new connection: its stream starts from nothing; the uplink waits for
+-- this connection's commit (uplinkStep).
+function HubLocal.resetStream(st)
+  if st.mode == "local" then st.uplinkHold = true end
+  st.staged, st.stagedV, st.open, st.pendingCommit, st.stagedDigests = {}, 0, nil, nil, {}
+end
+
+local function nack(st, v, why)
+  st.nacks = st.nacks + 1
+  st.error = why
+  HubLocal.resetStream(st)
+  send(st, Messages.hubNack(v))
+end
+
+-- The staged copy's digest (per-unit digests kept as units arrive).
+local function stagedDigest(st)
+  st.stagedDigests = st.stagedDigests or {}
+  for name, text in pairs(st.staged) do
+    if not st.stagedDigests[name] then st.stagedDigests[name] = Stream.hash(text) end
+  end
+  for name in pairs(st.stagedDigests) do if st.staged[name] == nil then st.stagedDigests[name] = nil end end
+  return Stream.versionDigest(st.stagedDigests)
+end
+
+-- The staged copy as a retail-shaped state.
+local function decode(st)
+  local view = { GameState = {} }
+  for name, text in pairs(st.staged) do
+    local value, err = GraphCodec.decode(text)
+    if type(value) ~= "table" then return nil, name .. ": " .. tostring(err) end
+    if name == "R" then
+      view.CurrentRun = view.CurrentRun or {}
+      for k, v in pairs(value.value) do view.CurrentRun[k] = v end
+    elseif name == "R$" then
+      view.CurrentRun = view.CurrentRun or {}
+      for k, v in pairs(value.value) do view.CurrentRun[k] = v end
+    elseif name:sub(1, 2) == "G." then view.GameState[name:sub(3)] = value.value end
+  end
+  if type(view.CurrentRun) ~= "table" then return nil, "no run" end
+  return view
+end
+
+local function tryCommit(st)
+  local commit = st.pendingCommit
+  if not commit or st.stagedV < commit.v then return end
+  st.pendingCommit = nil
+  if st.stagedV ~= commit.v or stagedDigest(st) ~= commit.digest then
+    return nack(st, commit.v, "commit " .. commit.v .. " does not match the staged version " .. st.stagedV)
+  end
+  local value, err = decode(st)
+  if not value then return nack(st, commit.v, "commit " .. commit.v .. ": " .. tostring(err)) end
+  st.commits = st.commits + 1
+  -- serial: every commit is its own event (a reinstall may commit the same version again).
+  st.ready = { id = commit.v, serial = st.commits, head = { kind = commit.kind, map = commit.map, current = commit.current,
+    previous = commit.previous, part = commit.part }, value = value }
+  st.commitAt = st.now
+end
+
+-- A complete version: folded into the staged copy, checked by its digest.
+local function fold(st, open)
+  st.stagedDigests = st.stagedDigests or {}
+  for _, name in ipairs(open.removed or {}) do st.staged[name], st.stagedDigests[name] = nil, nil end
+  for name, parts in pairs(open.parts) do st.staged[name], st.stagedDigests[name] = table.concat(parts), nil end
+  st.stagedV = open.v
+  st.versions = st.versions + 1
+  if stagedDigest(st) ~= open.digest then return nack(st, open.v, "version " .. open.v .. " digest") end
+  tryCommit(st)
+end
+
+-- One stream message (client/connection.lua). Returns true when accepted,
+-- false for a malformed message (the connection's protocol error).
+function HubLocal.receive(st, msg, now)
+  st.now = now
+  if msg.t == "hubVersion" then
+    if not Messages.validHubVersion(msg) then return false end
+    st.open = { v = msg.v, units = msg.units, removed = msg.removed, digest = msg.digest, parts = {}, need = 0 }
+    for name, n in pairs(msg.units) do st.open.parts[name] = {}; st.open.need = st.open.need + n end
+    if st.open.need == 0 then local open = st.open; st.open = nil; fold(st, open) end
+    return true
+  elseif msg.t == "hubChunk" then
+    if not Messages.validHubChunk(msg) then return false end
+    local open = st.open
+    if not open or open.v ~= msg.v or not open.parts[msg.unit] or open.units[msg.unit] ~= msg.n
+      or open.parts[msg.unit][msg.i] ~= nil then
+      st.errors, st.error = st.errors + 1, "stray chunk " .. msg.v .. ":" .. msg.unit .. ":" .. msg.i
+      return true
+    end
+    open.parts[msg.unit][msg.i] = msg.part
+    open.need = open.need - 1
+    st.chunks, st.bytes = st.chunks + 1, st.bytes + #msg.part
+    if open.need == 0 then st.open = nil; fold(st, open) end
+    return true
+  elseif msg.t == "hubCommit" then
+    if not Messages.validHubCommit(msg) then return false end
+    st.pendingCommit = msg
+    tryCommit(st)
+    return true
+  end
+  return false
+end
+
+-- The retail LoadMap of the local Crossroads (the gate's original under its
+-- hook: in local mode the hook passes it anyway). g.thread runs it as the
+-- engine runs a map change.
+local function load(g, Gate, gateState, map)
+  local fn = Gate.original and Gate.original(gateState, g, "LoadMap") or g.LoadMap
+  g.thread(fn, { Name = map })
+end
+
+-- Installs the ready state (see the header).
+function HubLocal.install(st, g, Gate, gateState)
+  local ready = st.ready
+  local head, value = ready.head, ready.value
+  -- A resume (a reconnect, a later load of the hub) keeps this seat's own
+  -- changes the authority has not acknowledged (its play while offline): they
+  -- go on top of the installed state and up next, like a reinstall's rebase.
+  -- An entry starts fresh (the night's state is the authority's).
+  local pending, pendingWorld
+  if head.kind == "resume" and st.uplinkBase and type(g.GameState) == "table" then
+    pending = SeatState.diff(st.uplinkBase, SeatState.extract(g.GameState, g.CurrentRun))
+    if st.worldBase then pendingWorld = WorldMerge.ops(st.worldBase, WorldMerge.snapshot(g.GameState, g.CurrentRun)) end
+  end
+  Gate.setMode(gateState, g, "local")
+  g.GameState, g.CurrentRun = value.GameState, value.CurrentRun
+  -- The authority's copy of this seat's partition: the uplink diffs against it (H4).
+  st.uplinkBase, st.uplinkSent = SeatState.extract(value.GameState, value.CurrentRun), nil
+  st.worldBase, st.worldSent = WorldMerge.snapshot(value.GameState, value.CurrentRun), nil
+  for _, op in ipairs(pending or {}) do applyLive(g, op) end
+  for _, op in ipairs(pendingWorld or {}) do WorldMerge.apply(g, op) end
+  st.rebased = (st.rebased or 0) + #(pending or {}) + #(pendingWorld or {})
+  st.uplinkHold = nil
+  local hubs = type(g.HubRoomData) == "table" and g.HubRoomData or {}
+  -- After a death the session has no hub room (StartDeathLoop runs);
+  -- a resume enters as after a hub door (DeathAreaRoomTransition).
+  g.CurrentHubRoom, g.PreviousDeathAreaRoom = hubs[head.current], hubs[head.previous]
+  load(g, Gate, gateState, head.map)
+  st.mode, st.installedId, st.installedSerial, st.map, st.kind = "local", ready.id, ready.serial, head.map, head.kind
+  st.installs = st.installs + 1
+  send(st, Messages.hubAck(ready.id))
+end
+
+-- Back to puppet mode (gate default deny). The seat's last local changes go
+-- up first (one version, when none is in flight; its receipt comes as usual).
+function HubLocal.leave(st, g, Gate, gateState, up)
+  if up then pcall(uplinkStep, st, up, g) end
+  st.uplinkBase, st.worldBase, st.uplinkHold = nil, nil, nil
+  if st.puppets then pcall(Puppet.clear, st.puppets, g) end
+  Gate.setMode(gateState, g, "view")
+  st.mode, st.installedId, st.installedSerial = "view", nil, nil
+  st.leaves = st.leaves + 1
+end
+
+-- Once per frame before the view update. Returns true while the guest is in
+-- local mode, and while the newest snap2 marks the room local but its commit
+-- has not been installed yet (waiting: the guest holds its current view; it
+-- never follows a hub map as a puppet room). Then the view neither follows
+-- nor aligns and the own seat does not reconcile.
+function HubLocal.frame(st, view, g, Gate, gateState)
+  view.uplink = view.uplink or SeatUplink.new()
+  local up = view.uplink
+  local newest = view.snaps[#view.snaps]
+  local localRoom = newest and newest.room and newest.room.mode == "local"
+  local fresh = st.ready and st.ready.serial ~= st.installedSerial
+  local kind = st.ready and st.ready.head.kind
+  if kind == "mirror" and st.ready.serial ~= st.mirrorSerial and st.mode ~= "local" then
+    local ok, err = pcall(HubLocal.mirror, st, g)
+    if not ok then st.errors, st.error = st.errors + 1, "mirror: " .. tostring(err); st.mirrorSerial = st.ready.serial end
+    fresh = false
+  elseif kind == "mirror" then
+    fresh = false -- a mirror is never a local-mode install
+  end
+  if localRoom and st.mode == "local" and fresh and kind == "reinstall" then
+    local ok, err = pcall(HubLocal.reinstall, st, g)
+    if not ok then st.errors, st.error = st.errors + 1, "reinstall: " .. tostring(err) end
+  elseif localRoom and fresh and gateState and gateState.installed
+    and not gateState.following then
+    local ok, err = pcall(HubLocal.install, st, g, Gate, gateState)
+    if not ok then st.errors, st.error = st.errors + 1, "install: " .. tostring(err) end
+    st.checkDue = true
+  elseif newest and not localRoom and st.mode == "local" then
+    local ok, err = pcall(HubLocal.leave, st, g, Gate, gateState, up)
+    if not ok then st.errors, st.error = st.errors + 1, "leave: " .. tostring(err) end
+  end
+  if st.mode == "local" then
+    local ok, err = pcall(HubLocal.presence, st, g)
+    if not ok then st.errors, st.error = st.errors + 1, "presence: " .. tostring(err) end
+    if st.merge then mergeStep(st, up, g) end
+  elseif st.merge and st.merge.held then
+    -- Left local mode (a sync point): the hold ends with it.
+    if type(g.RemoveInputBlock) == "function" then pcall(g.RemoveInputBlock, HOLD) end
+    st.merge = nil
+  end
+  if st.mode == "local" and newest and type(newest.tick) == "number" then
+    local every = type(config) == "table" and tonumber(config.hubCheckTicks) or HubLocal.CHECK_TICKS
+    local slot = math.floor(newest.tick / every)
+    if st.checkDue or (st.checkSlot and slot ~= st.checkSlot) then
+      -- At each check slot the seat's changes go up first; the check waits
+      -- for their receipt (polled each frame, D079: a receipt, not a time).
+      local okUp, ready = pcall(uplinkStep, st, up, g)
+      if not okUp then st.errors, st.error = st.errors + 1, "uplink: " .. tostring(ready); ready = true end
+      if ready then
+        st.checkDue = nil
+        local ok, err = pcall(HubLocal.check, st, g, newest.tick)
+        if not ok then st.errors, st.error = st.errors + 1, "check: " .. tostring(err) end
+      else
+        st.checkDue = true
+      end
+    end
+    st.checkSlot = slot
+  end
+  if localRoom and st.mode ~= "local" then
+    st.waitingSince = st.waitingSince or (newest and newest.tick)
+    st.waits = (st.waits or 0) + 1
+    return true
+  end
+  st.waitingSince = nil
+  return st.mode == "local"
+end
+
+-- The presence relay (H3; D073 display data): this seat's local hero
+-- position goes up at most every PRESENCE_SECONDS when it changed; the other
+-- seats on this seat's map are drawn as hero puppets with their name labels.
+HubLocal.PRESENCE_SECONDS = 0.05
+local function clock() return os.clock() end
+function HubLocal.presence(st, g)
+  local hub, hero = g.CurrentHubRoom, g.CurrentRun and g.CurrentRun.Hero
+  local map = type(hub) == "table" and hub.Name or nil
+  if map and hero and hero.ObjectId and type(g.GetLocation) == "function" then
+    local now = clock()
+    if now >= (st.nextPos or 0) then
+      local point = g.GetLocation({ Id = hero.ObjectId })
+      local x, y = point and (point.X or point.x), point and (point.Y or point.y)
+      local a = type(g.GetAngle) == "function" and g.GetAngle({ Id = hero.ObjectId }) or 0
+      if type(x) == "number" and type(y) == "number" then
+        local busy = g.PlayingTextLines == true and "talk" or nil
+        local key = ("%s:%.1f:%.1f:%.1f:%s"):format(map, x, y, a, tostring(busy))
+        if key ~= st.posKey then
+          st.posKey, st.nextPos = key, now + HubLocal.PRESENCE_SECONDS
+          st.posSent = (st.posSent or 0) + 1
+          send(st, Messages.hubPos(map, x, y, a, busy))
+        end
+      end
+    end
+  end
+  -- Peers on this map.
+  st.puppets = st.puppets or Puppet.new()
+  local puppets = st.puppets
+  Puppet.room(puppets, g, 1)
+  st.drawn = 0
+  for _, peer in ipairs(st.peers or {}) do
+    if peer.s ~= st.seat and peer.map == map then
+      local p = Puppet.ensure(puppets, g, { k = "peer:" .. peer.s, c = "hero", x = peer.x, y = peer.y, a = peer.a })
+      if p then
+        Puppet.place(puppets, g, p, peer.x, peer.y, peer.a)
+        Puppet.label(puppets, g, p, peer.name)
+        st.drawn = st.drawn + 1
+      end
+    end
+  end
+  Puppet.sweep(puppets, g)
+end
+
+function HubLocal.lines(st, g, out)
+  local hub = g and g.CurrentHubRoom
+  out[#out + 1] = ("hubLocal mode=%s installed=%s map=%s kind=%s localHub=%s installs=%d leaves=%d waitingSince=%s waits=%d errors=%d error=%s"):format(
+    st.mode, tostring(st.installedId or "none"), tostring(st.map or "none"), tostring(st.kind or "none"),
+    type(hub) == "table" and tostring(hub.Name) or "none", st.installs, st.leaves, tostring(st.waitingSince or "none"),
+    st.waits or 0, st.errors,
+    st.error and tostring(st.error):gsub("%s", "_"):sub(1, 160) or "none")
+  out[#out + 1] = ("hubStream v=%d committed=%s chunks=%d bytes=%d versions=%d commits=%d open=%s nacks=%d"):format(
+    st.stagedV, tostring(st.ready and st.ready.id or "none"), st.chunks, st.bytes, st.versions, st.commits,
+    st.open and (st.open.v .. ":" .. st.open.need) or "none", st.nacks)
+  out[#out + 1] = ("hubCheck checks=%d reinstalls=%d lastTick=%s"):format(st.checks, st.reinstalls, tostring(st.lastCheck or "none"))
+  out[#out + 1] = ("hubMirror mirrors=%d id=%s"):format(st.mirrors or 0, tostring(st.mirrorId or "none"))
+  local c = st.claims or { sent = 0, ok = 0, denied = 0 }
+  local installed = c.waitV == nil or (st.installedId ~= nil and st.installedId >= c.waitV)
+  out[#out + 1] = ("hubClaim sent=%d ok=%d denied=%d refreshed=%d installed=%s last=%s"):format(c.sent, c.ok, c.denied, st.refreshed or 0,
+    tostring(installed), tostring(c.last or "none"))
+  out[#out + 1] = ("hubMerge merges=%d last=%s open=%s held=%s mergeOps=%d"):format(st.merges or 0, tostring(st.lastMerge or "none"),
+    st.merge and (st.merge.id .. ":" .. st.merge.state) or "none", st.mergeHeld and ("%.2f"):format(st.mergeHeld) or "none", st.mergeOps or 0)
+  out[#out + 1] = ("hubUplink uploads=%d ops=%d inflight=%s rebased=%d last=%s"):format(st.uploads or 0, st.uploadOps or 0,
+    tostring(st.uplinkSent ~= nil), st.rebased or 0, tostring(st.lastUpload or "none"))
+  local peers = {}
+  for _, peer in ipairs(st.peers or {}) do
+    peers[#peers + 1] = ("%d:%s:%d,%d%s"):format(peer.s, peer.map, math.floor(peer.x), math.floor(peer.y), peer.busy and (":" .. peer.busy) or "")
+  end
+  local drawn = {}
+  for key, p in pairs(st.puppets and st.puppets.byKey or {}) do
+    local x, y = Puppet.location(g, p)
+    drawn[#drawn + 1] = ("%s:%s:%s,%s"):format(key, tostring(p.id), x and math.floor(x) or "none", y and math.floor(y) or "none")
+  end
+  table.sort(drawn)
+  out[#out + 1] = ("hubPeers sent=%d peers=%s drawn=%d puppets=%s"):format(st.posSent or 0,
+    #peers > 0 and table.concat(peers, ",") or "none", st.drawn or 0, #drawn > 0 and table.concat(drawn, ",") or "none")
+end
+
+return HubLocal

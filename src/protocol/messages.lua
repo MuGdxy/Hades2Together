@@ -192,7 +192,9 @@ local ENTITY_NUMBERS = { "x", "y", "a", "vx", "vy", "hp", "mhp", "vis", "sc", "s
 local ACT_PHASES = set("charge", "fire", "recover", "spawn")
 Messages.ACT_PHASES = ACT_PHASES
 local ACT_FIELDS = set("w", "ph", "t0")
-local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "tm")
+-- mode: "local" while the room is the Crossroads in local mode (D068,
+-- docs/research/hub-local.md): each seat runs its own Crossroads.
+local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "mode", "tm")
 -- Cross-room exit vote (D039, authority/exit_vote.lua): the prompt is state.
 local EXIT_FIELDS = set("id", "door", "to", "reward", "initiator", "t0", "deadline", "left", "votes", "res")
 local EXIT_VOTES = set("confirm", "cancel", "pending", "offline")
@@ -306,6 +308,7 @@ local function validRoom2(room)
     and optional(room.sync, function(v) return SYNC_STATES[v] == true end)
     and optional(room.wait, function(v) return denseArray(v, VIEW_LIMITS.seats, isSeat) end)
     and (room.wait == nil or room.sync ~= nil)
+    and (room.mode == nil or room.mode == "local")
     -- bossmp M4: the world time scale of the seats' units (retail player
     -- slows x simulation speed), only while it is below 1.
     and optional(room.tm, function(v) return finiteNumber(v) and v >= 0 and v < 1 end)
@@ -470,6 +473,220 @@ function Messages.validExitVote(msg)
     and (msg.door == nil or msg.op == "start")
 end
 
+-- The Crossroads local mode (D068) state stream (D074, docs/research/hub-local.md
+-- §3.2, authority/hub_stream.lua): a seat's state streamed ahead in versions
+-- (manifest + chunks of units), made visible only by a small commit marker.
+Messages.HUB_CHUNK = 8 * 1024
+Messages.HUB_UNITS = 1024
+
+local function unitName(value)
+  return type(value) == "string" and #value >= 1 and #value <= 128 and not value:find("%c")
+end
+local function digestText(value)
+  return type(value) == "string" and #value >= 1 and #value <= 64 and value:match("^%x+$") ~= nil
+end
+
+-- Authority -> guest: version v = version base plus the units listed (unit ->
+-- chunk count); removed: units no longer in the state; digest: the version's.
+function Messages.hubVersion(v, base, units, digest, removed)
+  return { t = "hubVersion", v = v, base = base, units = units, digest = digest, removed = removed }
+end
+
+function Messages.validHubVersion(msg)
+  if type(msg) ~= "table" or msg.t ~= "hubVersion" or not onlyKeys(msg, set("t", "v", "base", "units", "digest", "removed"))
+    or not isId(msg.v) or not integer(msg.base, 0, msg.v - 1) or not digestText(msg.digest) or type(msg.units) ~= "table" then
+    return false
+  end
+  local n = 0
+  for name, count in pairs(msg.units) do
+    n = n + 1
+    if not unitName(name) or not integer(count, 1, 4096) or n > Messages.HUB_UNITS then return false end
+  end
+  return msg.removed == nil or denseArray(msg.removed, Messages.HUB_UNITS, unitName)
+end
+
+-- Authority -> guest: chunk i of n of a unit's text in version v.
+function Messages.hubChunk(v, unit, i, n, part)
+  return { t = "hubChunk", v = v, unit = unit, i = i, n = n, part = part }
+end
+
+function Messages.validHubChunk(msg)
+  return type(msg) == "table" and msg.t == "hubChunk" and onlyKeys(msg, set("t", "v", "unit", "i", "n", "part"))
+    and isId(msg.v) and unitName(msg.unit) and integer(msg.n, 1, 4096) and integer(msg.i, 1, msg.n)
+    and type(msg.part) == "string" and #msg.part <= Messages.HUB_CHUNK
+end
+
+-- Authority -> guest: version v is visible (the sync point). kind: entry (a
+-- death load: the guest runs the retail StartDeathLoop) or resume (as after a
+-- hub door); map: the hub map to load; current/previous: the hub session.
+-- reinstall: the fixed-frame sync check (D069-3) found a partition differing
+-- from the authority's: the guest replaces it in memory, no map load.
+-- mirror: puppet mode, the seat's state in memory only (no map load; dialog's
+-- local private talk judges its lines on it, D075).
+Messages.HUB_KINDS = set("entry", "resume", "reinstall", "mirror")
+-- part (reinstall only): which partition the guest replaces (world | personal | all).
+Messages.HUB_PARTS = set("world", "personal", "all")
+function Messages.hubCommit(v, digest, kind, map, current, previous, part)
+  return { t = "hubCommit", v = v, digest = digest, kind = kind, map = map, current = current, previous = previous, part = part }
+end
+
+function Messages.validHubCommit(msg)
+  return type(msg) == "table" and msg.t == "hubCommit"
+    and onlyKeys(msg, set("t", "v", "digest", "kind", "map", "current", "previous", "part"))
+    and (msg.part == nil or (msg.kind == "reinstall" and Messages.HUB_PARTS[msg.part] == true))
+    and isId(msg.v) and digestText(msg.digest) and Messages.HUB_KINDS[msg.kind] == true
+    and (Messages.validResourceName(msg.map) or (msg.kind == "mirror" and msg.map == nil))
+    and optional(msg.current, Messages.validResourceName)
+    and optional(msg.previous, Messages.validResourceName)
+end
+
+-- Guest -> authority: version v was made visible (hubAck) or failed its
+-- integrity check (hubNack). The transport supplies the seat.
+function Messages.hubAck(v) return { t = "hubAck", v = v } end
+function Messages.hubNack(v) return { t = "hubNack", v = v } end
+-- Guest -> authority (D069-3): the digests of this seat's personal partition
+-- and of the world partition of its GameState at version v (the installed
+-- commit), at snap2 tick `tick`.
+-- keys (optional): per top-level key digests ("P.<root>.<key>" for the personal
+-- partition of the saved state and of the run, "W.<key>"), so a mismatch names the keys that differ.
+Messages.HUB_CHECK_KEYS = 1024
+function Messages.hubCheck(tick, v, personal, world, keys)
+  return { t = "hubCheck", tick = tick, v = v, personal = personal, world = world, keys = keys }
+end
+function Messages.validHubCheck(msg)
+  if type(msg) ~= "table" or msg.t ~= "hubCheck" or not onlyKeys(msg, set("t", "tick", "v", "personal", "world", "keys"))
+    or not Messages.validTick(msg.tick) or not isId(msg.v) or not digestText(msg.personal) or not digestText(msg.world) then
+    return false
+  end
+  if msg.keys == nil then return true end
+  if type(msg.keys) ~= "table" then return false end
+  local n = 0
+  for k, d in pairs(msg.keys) do
+    n = n + 1
+    if n > Messages.HUB_CHECK_KEYS or not unitName(k) or not digestText(d) then return false end
+  end
+  return true
+end
+
+-- The Crossroads presence relay (H3; D073: display data, eventually
+-- consistent, not part of synchronization). Guest -> authority: where this
+-- seat's local hero is. busy: talk | screen (the D066 gathering reads it).
+local HUB_BUSY = set("talk", "screen")
+local function finitePos(v) return type(v) == "number" and v == v and v > -1e7 and v < 1e7 end
+function Messages.hubPos(map, x, y, a, busy)
+  return { t = "hubPos", map = map, x = x, y = y, a = a, busy = busy }
+end
+function Messages.validHubPos(msg)
+  return type(msg) == "table" and msg.t == "hubPos" and onlyKeys(msg, set("t", "map", "x", "y", "a", "busy"))
+    and Messages.validResourceName(msg.map) and finitePos(msg.x) and finitePos(msg.y) and finitePos(msg.a)
+    and (msg.busy == nil or HUB_BUSY[msg.busy] == true)
+end
+
+-- Authority -> guest: every other seat's newest position (any map; the guest
+-- draws the ones on its own map). peers: dense array of { s, map, x, y, a, busy, name }.
+local PEER_FIELDS = set("s", "map", "x", "y", "a", "busy", "name")
+function Messages.hubPeers(peers) return { t = "hubPeers", peers = peers } end
+function Messages.validHubPeers(msg)
+  return type(msg) == "table" and msg.t == "hubPeers" and onlyKeys(msg, set("t", "peers"))
+    and denseArray(msg.peers, VIEW_LIMITS.seats, function(p)
+      return type(p) == "table" and onlyKeys(p, PEER_FIELDS) and isSeat(p.s) and Messages.validResourceName(p.map)
+        and finitePos(p.x) and finitePos(p.y) and finitePos(p.a) and (p.busy == nil or HUB_BUSY[p.busy] == true)
+        and (p.name == nil or Messages.validPlayerName(p.name))
+    end)
+end
+
+-- The merge sync point (D072, hub H3.5): a seat enters a map another seat is
+-- on. Authority -> guest: hubMergeReq (send your increments up, hold input);
+-- guest -> authority: hubMergeReady (my uplink is at version v); authority ->
+-- guest: hubMergeDone (the reduced world is commit v; then release input).
+function Messages.hubMergeReq(id, map) return { t = "hubMergeReq", id = id, map = map } end
+function Messages.validHubMergeReq(msg)
+  return type(msg) == "table" and msg.t == "hubMergeReq" and onlyKeys(msg, set("t", "id", "map")) and isId(msg.id)
+    and Messages.validResourceName(msg.map)
+end
+function Messages.hubMergeReady(id, v) return { t = "hubMergeReady", id = id, v = v } end
+function Messages.validHubMergeReady(msg)
+  return type(msg) == "table" and msg.t == "hubMergeReady" and onlyKeys(msg, set("t", "id", "v")) and isId(msg.id)
+    and integer(msg.v, 0, 9007199254740991)
+end
+function Messages.hubMergeDone(id, v) return { t = "hubMergeDone", id = id, v = v } end
+function Messages.validHubMergeDone(msg)
+  return type(msg) == "table" and msg.t == "hubMergeDone" and onlyKeys(msg, set("t", "id", "v")) and isId(msg.id) and isId(msg.v)
+end
+
+-- The departure sync point (D068, hub H6): a seat used a departure door in
+-- its local Crossroads (stock UseEscapeDoor / UseDreamRunDoor, refused there).
+-- kind: escape | dream; door: the door's object id; map, x, y: where it is;
+-- reach: its use distance (the seat's InteractDistance or the default).
+Messages.HUB_DEPART_KINDS = set("escape", "dream")
+function Messages.hubDepart(kind, door, map, x, y, reach)
+  return { t = "hubDepart", kind = kind, door = door, map = map, x = x, y = y, reach = reach }
+end
+function Messages.validHubDepart(msg)
+  return type(msg) == "table" and msg.t == "hubDepart" and onlyKeys(msg, set("t", "kind", "door", "map", "x", "y", "reach"))
+    and Messages.HUB_DEPART_KINDS[msg.kind] == true and isId(msg.door) and Messages.validResourceName(msg.map)
+    and finiteNumber(msg.x) and finiteNumber(msg.y) and finiteNumber(msg.reach) and msg.reach > 0 and msg.reach <= 5000
+end
+
+-- A world write request from the local Crossroads (D069-2, hub H5,
+-- docs/research/hub-local.md §1.3 (a)): kind names the interaction, target
+-- its object (a garden plot id). The authority judges it by retail in the
+-- seat's context, runs retail's data part there and answers with the commit
+-- that carries the result (v), or denied with why.
+-- arg: the kind's argument (plant: the seed's resource name); multi: plant
+-- every empty plot too (retail's multi-plant button).
+Messages.HUB_CLAIM_KINDS = set("harvest", "plant")
+function Messages.hubClaim(id, kind, target, arg, multi)
+  return { t = "hubClaim", id = id, kind = kind, target = target, arg = arg, multi = multi or nil }
+end
+function Messages.validHubClaim(msg)
+  return type(msg) == "table" and msg.t == "hubClaim" and onlyKeys(msg, set("t", "id", "kind", "target", "arg", "multi")) and isId(msg.id)
+    and Messages.HUB_CLAIM_KINDS[msg.kind] == true and isId(msg.target)
+    and (msg.arg == nil or Messages.validResourceName(msg.arg)) and (msg.multi == nil or msg.multi == true)
+    and (msg.kind ~= "plant" or msg.arg ~= nil)
+end
+function Messages.hubClaimResult(id, ok, why, v)
+  return { t = "hubClaimResult", id = id, ok = ok, why = why, v = v }
+end
+function Messages.validHubClaimResult(msg)
+  return type(msg) == "table" and msg.t == "hubClaimResult" and onlyKeys(msg, set("t", "id", "ok", "why", "v")) and isId(msg.id)
+    and type(msg.ok) == "boolean" and (msg.why == nil or Messages.validRawText(msg.why)) and (msg.v == nil or isId(msg.v))
+end
+
+-- A main story dialogue in the local Crossroads (hub H7, D066; §4): the seat's
+-- local retail chose main story lines at an NPC; they play as the team's
+-- shared dialogue (authority data, every window presents).
+function Messages.hubTalk(npc, lines) return { t = "hubTalk", npc = npc, lines = lines } end
+function Messages.validHubTalk(msg)
+  return type(msg) == "table" and msg.t == "hubTalk" and onlyKeys(msg, set("t", "npc", "lines"))
+    and Messages.validResourceName(msg.npc) and Messages.validResourceName(msg.lines)
+end
+
+-- A world purchase from the local Crossroads (hub H7, perseat D061-6): the
+-- seat's local cauldron purchase starts it, the other seats confirm or cancel.
+Messages.HUB_BUY_OPS = set("start", "confirm", "cancel")
+function Messages.hubBuy(op, item) return { t = "hubBuy", op = op, item = item } end
+function Messages.validHubBuy(msg)
+  return type(msg) == "table" and msg.t == "hubBuy" and onlyKeys(msg, set("t", "op", "item")) and Messages.HUB_BUY_OPS[msg.op] == true
+    and (msg.item == nil or Messages.validResourceName(msg.item)) and (msg.op ~= "start" or msg.item ~= nil)
+end
+
+-- A main story gift in the local Crossroads (hub H7, perseat D064): the
+-- seat's local gift chose a main story tier; it is the team's gift.
+function Messages.hubGift(npc, resource, amount, lines)
+  return { t = "hubGift", npc = npc, resource = resource, amount = amount, lines = lines }
+end
+function Messages.validHubGift(msg)
+  return type(msg) == "table" and msg.t == "hubGift" and onlyKeys(msg, set("t", "npc", "resource", "amount", "lines"))
+    and Messages.validResourceName(msg.npc) and Messages.validResourceName(msg.resource) and integer(msg.amount, 1, 999)
+    and Messages.validResourceName(msg.lines)
+end
+
+function Messages.validHubReceipt(msg)
+  return type(msg) == "table" and (msg.t == "hubAck" or msg.t == "hubNack") and onlyKeys(msg, set("t", "v")) and isId(msg.v)
+
+end
+
 -- Guest -> authority (D056/D057): advance the dialogue line (initiator) or
 -- vote option k of a choice line. The transport supplies the seat.
 function Messages.talk(op, k)
@@ -542,9 +759,16 @@ end
 
 -- The path's shape only: which root and key belong to the seat is the
 -- authority's partition check (gameplay/seat_state.lua classify).
+-- Ops: set / del (the seat's personal partition), and the merge operators of
+-- a commutative world key (D070 class 2, hub H3.5): add (sum: the seat's
+-- increment), max, union / once (set when absent). Which key may take which
+-- operator is the authority's check (classify).
+local SEAT_OPS = set("set", "del", "add", "max", "union", "once")
+Messages.SEAT_MERGE_OPS = set("add", "max", "union", "once")
 local function validSeatOp(op)
   if type(op) ~= "table" or not onlyKeys(op, set("op", "path", "value")) then return false end
-  if op.op ~= "set" and op.op ~= "del" then return false end
+  if not SEAT_OPS[op.op] then return false end
+  if (op.op == "add" or op.op == "max") and not finiteNumber(op.value) then return false end
   local path = op.path
   if type(path) ~= "table" or #path < 2 or #path > 3 or not Messages.validResourceName(path[1]) then return false end
   for i = 2, #path do

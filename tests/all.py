@@ -110,6 +110,7 @@ MANIFEST: list[Test] = [
     lua("netfix"),
     lua("presence"),
     lua("exit_vote"),
+    lua("hub_local"),
     lua("dialogue"),
     lua("lang"),
     Test("lua/trace_info", "offline", [[LUA, "tests/trace_info.lua", "{tmp}"]]),
@@ -124,6 +125,10 @@ MANIFEST: list[Test] = [
     lua("boss_stock", SCRIPTS, label="lua/boss_stock (guardian phases on retail Damage and guardian data)"),
     lua("night_stock", SCRIPTS, label="lua/night_stock (CLI-built nights exit through the stock door, doorfid)"),
     lua("hub_stock", SCRIPTS, label="lua/hub_stock (reset new Hub_Main|Hub_PreRun equals the stock death and hub door, M0 G4)"),
+    # Each run is a new process with its own hash order (Lua 5.3): two more runs catch an
+    # order-dependent comparison (lead: AllLinkedWeaponsCache failed about 1 in 3 runs).
+    lua("hub_stock", SCRIPTS, label="lua/hub_stock (rerun 2: another hash order)"),
+    lua("hub_stock", SCRIPTS, label="lua/hub_stock (rerun 3: another hash order)"),
     Test(
         "powershell/trio_presence",
         "offline",
@@ -210,6 +215,7 @@ MANIFEST: list[Test] = [
     lua("seat_fields", SCRIPTS, label="lua/seat_fields (D047 P4 per-seat world fields: retail iframe sum, surface curse, room reset)"),
     lua("seat_wallet", label="lua/seat_wallet (perseat: own wallet state for the seat's window, own.wal)"),
     lua("seat_personal", SCRIPTS, label="lua/seat_personal (perseat: wallets per seat, world inventory, drops per seat, identity, digest)"),
+    lua("hub_claim_stock", SCRIPTS, label="lua/hub_claim_stock (hub H5: a harvest claim runs retail UseGardenPlot in the claimant's context, equal to retail's own)"),
     lua("seat_world_buy", SCRIPTS, label="lua/seat_world_buy (perseat phase 2: world purchase paid by every online seat, products, team views, retail equivalence)"),
     lua("seat_gift", SCRIPTS, label="lua/seat_gift (perseat phase 2: gifts per seat, main story gifts as team events, records for absent seats)"),
     Test("lua/h2t_save (D083: the authority's own save at retail autosaves, path guard, restore on start)", "local",

@@ -206,6 +206,8 @@ function Get-TrioGuestFacts($Info, [string]$Guest) {
         $row.ownSteady = $view.ownSeat.steady; $row.ownErrNow = $view.ownSeat.errNow
         $row.counters = Get-DualGuestCounters $view
         $row.viewLocalForeign = $view.viewLocal.foreign; $row.viewLocalSubset = $view.viewLocal.subset; $row.viewSendRefused = $view.viewSend.refused
+        # The Crossroads local mode (D068): the guest runs its own hub map (client/hub_local.lua).
+        $row.hubMode = $view.hubLocal.mode; $row.hubInstalled = $view.hubLocal.installed; $row.hubLocalMap = $view.hubLocal.localHub
     }
     return $row
 }
@@ -467,8 +469,11 @@ function Invoke-TrioReset($Info, [string]$Target, [int]$TimeoutSeconds = 150, [s
     foreach ($guest in $script:TrioGuests) {
         while ([DateTime]::UtcNow -lt $deadline) {
             $g = Get-TrioGuestFacts $Info $guest
-            if ($g.connection -ceq 'joined' -and $g.localRoom -ceq $fields.map -and $g.viewRoom -ceq $fields.map -and
-                $g.viewInst -and $g.viewInst -cne $before[$guest].viewInst -and $g.alignedInst -ceq $g.viewInst) { $aligned[$guest] = [int]([DateTime]::UtcNow - $started).TotalMilliseconds; break }
+            $followed = $g.localRoom -ceq $fields.map -and $g.viewRoom -ceq $fields.map -and
+                $g.viewInst -and $g.viewInst -cne $before[$guest].viewInst -and $g.alignedInst -ceq $g.viewInst
+            # A hub in local mode (D068): the guest installed a new state and its own hub load reached the map.
+            $local = $g.hubMode -ceq 'local' -and $g.hubLocalMap -ceq $fields.map -and $g.hubInstalled -and $g.hubInstalled -cne $before[$guest].hubInstalled
+            if ($g.connection -ceq 'joined' -and ($followed -or $local)) { $aligned[$guest] = [int]([DateTime]::UtcNow - $started).TotalMilliseconds; break }
             Start-Sleep -Milliseconds 200
         }
         if (!$aligned.Contains($guest)) { throw "$guest did not follow into $($fields.map) (last: $((Get-TrioGuestFacts $Info $guest) | ConvertTo-Json -Compress -Depth 4))." }
@@ -1227,6 +1232,54 @@ function Invoke-TrioAction([string[]]$Words) {
                 Start-Sleep -Milliseconds 50
             }
             throw "trio exit: no reply from guest$($Words[1]) within 5 s."
+        }
+        'hub' {
+            # Crossroads local mode test commands on a guest (test package, guest-probe.lua hub-test.txt):
+            #   trio hub corrupt <1|2> <GameState path> <value>  the guest changes its local GameState in memory
+            #                                                   (the sync check must find and repair it, D069-3)
+            #   trio hub get <1|2> <GameState path>             reads the guest's local GameState value
+            #   trio hub goto <1|2> escape                      the guest's local hero to the departure door
+            #   trio hub use <1|2> <objectId>                   the guest's local use of that map object (a claim, H5)
+            #   trio hub plant <1|2> <plotId> <seed>            the seed chosen on the planting screen (a plant claim, H5)
+            #   trio hub mainline <1|2> <TextLines> on|off|clear the guest treats the lines as main story (H7 test mark)
+            #   trio hub near <1|2> <UnitName>                  the guest's local hero next to that unit
+            #   trio hub buy <1|2> <WorldUpgrade>               the guest's local cauldron purchase (a world purchase start, H7)
+            #   trio hub gift <1|2> <Npc> <Resource> <TextLines> the guest's local gift (a main story tier: a team gift, H7)
+            #   trio hub talk <1|2> <NpcName> <TextLines>       that NPC's lines played by the guest's local retail (H7)
+            #   trio hub depart <1|2>                           ... and its local use of the door (a departure request, H6)
+            #   trio hub teleport <1|2> <x> <y>                 the guest's local hero (its position is local, D068)
+            #   trio hub switch <1|2> <map>                     the guest's local retail hub door to <map>
+            $usage = 'Use trio hub corrupt <1|2> <GameState path> <number|true|false|nil> | hub get <1|2> <GameState path> | hub goto <1|2> escape | hub depart <1|2> | hub use <1|2> <objectId> | hub plant <1|2> <plotId> <seed> | hub mainline <1|2> <TextLines> on|off|clear | hub near <1|2> <UnitName> | hub buy <1|2> <WorldUpgrade> | hub gift <1|2> <Npc> <Resource> <TextLines> | hub talk <1|2> <NpcName> <TextLines> | hub teleport <1|2> <x> <y> | hub switch <1|2> <map>.'
+            if ($Words.Count -lt 3 -or $Words[2] -cnotin '1', '2') { throw $usage }
+            switch -CaseSensitive ($Words[1]) {
+                'corrupt' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_.]{1,120}\z' -or $Words[4] -cnotmatch '\A(-?[0-9.]+|true|false|nil)\z') { throw $usage } }
+                'goto' { if ($Words.Count -ne 4 -or $Words[3] -cne 'escape') { throw $usage } }
+                'depart' { if ($Words.Count -ne 3) { throw $usage } }
+                'gift' { if ($Words.Count -ne 6 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z' -or $Words[4] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z' -or $Words[5] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
+                'buy' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
+                'near' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
+                'talk' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z' -or $Words[4] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
+                'mainline' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z' -or $Words[4] -cnotin 'on', 'off', 'clear') { throw $usage } }
+                'plant' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A[0-9]{1,12}\z' -or $Words[4] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
+                'use' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[0-9]{1,12}\z') { throw $usage } }
+                'get' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_.]{1,120}\z') { throw $usage } }
+                'teleport' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A-?[0-9.]+\z' -or $Words[4] -cnotmatch '\A-?[0-9.]+\z') { throw $usage } }
+                'switch' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
+                default { throw $usage }
+            }
+            $profile = Get-TrioProfile (Get-TrioInfo) "guest$($Words[2])"
+            $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            [IO.File]::WriteAllText("$profile\hub-test.txt", ("$id $($Words[1]) $(($Words | Select-Object -Skip 3) -join ' ')").TrimEnd() + "`n")
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            while ([DateTime]::UtcNow -lt $deadline) {
+                $reply = Read-DualText "$profile\hub-test-reply.txt"
+                if ($reply -and $reply.StartsWith("$id ")) {
+                    if ($reply -cmatch "\A$id err ") { throw "trio hub $($Words[1]): $reply" }
+                    return [ordered]@{ seat = [int]$Words[2]; reply = $reply }
+                }
+                Start-Sleep -Milliseconds 50
+            }
+            throw "trio hub $($Words[1]): no reply from guest$($Words[2]) within 5 s."
         }
         'config' {
             if ($Words.Count -eq 1) { return Get-TrioConfigView (Get-TrioInfo) }

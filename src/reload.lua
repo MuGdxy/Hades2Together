@@ -237,6 +237,36 @@ local function startPlayers()
     end
     if gateState then
       gateState.exitVoteFromDoor = public.exitVote
+      -- H5: a world write request from the local Crossroads (the gate's routed use).
+      gateState.hubClaim = function(kind, target, arg, multi)
+        if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
+        return playerClient.client:hubClaim(kind, target, arg, multi)
+      end
+      -- H7: a main story gift from the local Crossroads.
+      gateState.hubGift = function(npc, resource, amount, lines)
+        if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
+        return playerClient.client:hubGift(npc, resource, amount, lines)
+      end
+      -- H7: a world purchase from the local Crossroads.
+      gateState.hubBuy = function(op, item)
+        if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
+        return playerClient.client:hubBuy(op, item)
+      end
+      -- H7: main story lines chosen in the local Crossroads become a sync request.
+      gateState.hubTalk = function(npc, lines)
+        if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
+        return playerClient.client:hubTalk(npc, lines)
+      end
+      -- Test marks (trio hub mainline): a line treated as main story or not on this window.
+      gateState.isMainlineTest = function(name)
+        local hub = playerClient.view and playerClient.view.hub
+        return hub and hub.mainlineTest and hub.mainlineTest[name]
+      end
+      -- H6: a departure door used in the local Crossroads becomes a departure request.
+      gateState.hubDepart = function(kind, door, map, x, y, reach)
+        if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
+        return playerClient.client:hubDepart(kind, door, map, x, y, reach)
+      end
       -- The door table hack/puppet.lua binds to an unlocked exit: counted by the gate, then Client:exitVote.
       playerClient.view.puppets.doorUse = function(id) return active.Gate.exitVoteFromDoor(gateState, id) end
     end

@@ -9,6 +9,7 @@
 -- the new modules' fields (src/migrate.lua) before anything reads it.
 
 local Migrate = import("migrate.lua")
+local HubLocal = import("client/hub_local.lua")
 local TalkLocal = import("client/talk_local.lua")
 
 local Guest = {}
@@ -65,6 +66,32 @@ function Guest.frame(state, ctx)
     if not watched then ctx.log.warning("[Hades2Together] guest view follow watch: " .. tostring(failure)) end
   end
   local loading = gateState and gateState.following
+  -- The Crossroads local mode (D068, client/hub_local.lua): while local, the
+  -- view neither follows nor draws the authority room and the own seat does
+  -- not reconcile (the local Crossroads is this seat's own).
+  play.view.hub = play.view.hub or HubLocal.new()
+  local hubOk, localMode = pcall(HubLocal.frame, play.view.hub, play.view, g, m.Gate, gateState)
+  warn(ctx, state, "hubError", "crossroads local mode", hubOk, localMode)
+  if hubOk and localMode then
+    -- The authority room's events are not played while local.
+    play.view.events = {}
+    -- A shared dialogue (a main story sync point, hub H7, §4): this window
+    -- presents it in its own Crossroads from the newest snap2 (D078).
+    local newest = play.view.snaps[#play.view.snaps]
+    if newest and newest.room and m.DialogueView then
+      play.view.talkView = play.view.talkView or m.DialogueView.new()
+      local names = m.View.names and m.View.names(newest) or nil
+      local okTalk, talkErr = pcall(m.DialogueView.update, play.view.talkView, g, newest.room.dlg, play.seat, now, play.view.newestAt,
+        names, play.view.talk)
+      if okTalk then pcall(m.DialogueView.updateGather, play.view.talkView, g, newest.room.gat, play.seat, names) end
+      warn(ctx, state, "talkLocalError", "shared dialogue in local mode", okTalk, talkErr)
+    end
+    if ctx.config.diagnostics == true and now >= state.nextStatus then
+      state.nextStatus = now + Guest.STATUS_PERIOD
+      Guest.publish(state, ctx)
+    end
+    return
+  end
   local updated, reason = pcall(m.View.update, play.view, g, now, play.seat, game:HeroId(),
     not loading and room and room.Name or nil)
   if updated and reason and gateState and not loading then
@@ -78,6 +105,9 @@ function Guest.frame(state, ctx)
   -- D075: this seat's private dialogue, played here with the stock narrative.
   if play.view.talkLocal and play.client then
     local client = play.client
+    -- One uplink per seat (a reload keeps the live objects: link them here).
+    play.view.uplink = play.view.uplink or play.view.talkLocal.uplink
+    play.view.talkLocal.uplink = play.view.uplink
     local talkOk, talkErr = pcall(TalkLocal.frame, play.view.talkLocal, g,
       function(msg) return client:sendLocal(msg) end, m.Gate, gateState, play.view.puppets)
     warn(ctx, state, "talkError", "private dialogue", talkOk, talkErr)
@@ -120,6 +150,7 @@ function Guest.publish(state, ctx)
   local play, m = ctx.play, ctx.modules
   local extra = { "connection=" .. tostring(play.connection) .. " seat=" .. tostring(play.seat),
     ("guestPipeline generation=%s migrations=%d"):format(tostring(state.generation), state.migrations or 0) }
+  if play.view.hub then pcall(HubLocal.lines, play.view.hub, ctx.g, extra) end
   if state.viewError then
     extra[#extra + 1] = "viewError=" .. tostring(state.viewError):gsub("%c", " "):sub(1, 200)
     if play.view.errorTrace then extra[#extra + 1] = "viewErrorTrace=" .. tostring(play.view.errorTrace):gsub("%c+", " | "):sub(1, 600) end

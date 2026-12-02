@@ -240,7 +240,22 @@ function Game:SeatInputBlockCall(nextFn, adding, args, ...)
   end
   local target, inAll = self:SeatBlockTarget()
   local name = type(args) == "table" and args.Name or nil
-  if target == nil or name == nil then return nextFn(args, ...) end
+  if name == nil then return nextFn(args, ...) end
+  if target == nil then
+    -- A removal outside any seat's task still ends a seat's holding of that
+    -- name (the header's rule). Retail StartOver adds its block in the
+    -- departing seat's task, then StartNewRun makes a new CurrentRun and the
+    -- removal runs with no seat subject (DeathLoopLogic.lua:550-602; hub live
+    -- runs 18-19: seatInputBlock 1:stock:StartOver stayed and seat 2's unit
+    -- never appeared in the new night's first room).
+    local key = inputKey(name)
+    if not adding and heldAnywhere(st, key) then
+      bump(st, "removeNoSeat")
+      note(st, "remove", key, "none")
+      remove(st, key, nil, false, self:StockSeat())
+    end
+    return nextFn(args, ...)
+  end
   local key, stockSeat = inputKey(name), self:StockSeat()
   if adding then
     bump(st, inAll and "addAll" or "addSeat")
