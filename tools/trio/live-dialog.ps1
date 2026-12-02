@@ -461,6 +461,17 @@ try {
     Fail "aborted: $_"
 } finally {
     StopRecord
+    # The three instances' game logs and status files as they were at the end (before the final reset).
+    try {
+        $logs = "$Out\logs"
+        $null = New-Item -ItemType Directory -Path $logs -Force
+        foreach ($inst in @('server') + $guests) {
+            foreach ($rel in @('Ship\Hades II.log', 'profile\Hades2Together\status.txt', 'profile\Hades2Together\view-status.txt')) {
+                $src = "$package\$inst\$rel"
+                if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination "$logs\$inst-$(Split-Path $rel -Leaf)" -Force }
+            }
+        }
+    } catch { Note "log copy failed: $_" }
     try { $null = Trio @('talk', 'mainline', 'clear') } catch { Note "mainline clear failed: $_" }
     if ($config0 -and $config0.exitVoteSeconds -and $config0.exitVoteSeconds.override) {
         try { SetVote ([double]$config0.exitVoteSeconds.override) } catch { Note "config restore failed: $_" }
