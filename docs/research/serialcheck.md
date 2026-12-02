@@ -11,7 +11,7 @@ D071 的正确性标准是可串行化：多人并行执行的结果必须等于
 - 访客（hub 本地模式，`serialtrace guest <席> on`）：本地模式期间开始的每个原版任务（经访客门禁的注册表挂 `resume`），席位为本席；每个上行批次（`SeatUplink.send`）是一个 `Uplink.send` 行为，写集即它发出的个人与可交换增量操作。
 - 权威的 hub 部分：申请的判定（`HubClaim.judge:<kind>`，按到达顺序读地块）、上行的归约（`Uplink.apply`：该席的个人操作与可交换增量，提交位置 +1，事件 `uplink {seat, v, pos}`）。
 
-**行为的身份**：行为按它运行的原版函数命名。H2T 把原版函数包一层再交给 `thread()`/席位作用域的地方（`ThreadInSeatContext` 的个人保持、对话的任务标记与对白行函数、全员入口标记、hub 申请的收获/种植任务）在包装处用 `hack/task_alias.lua` 的 `TaskAlias.wrap(wrapper, inner)` 显式声明；记录器只查这张表，查不到就用 debug 名（`文件:行`），不猜。新增的包装点漏了声明，按名字找行为的测试会直接失败。
+**行为的身份**：行为按它运行的原版函数命名。H2T 把原版函数包一层再交给 `thread()`/席位作用域的地方（`ThreadInSeatContext` 的个人保持、对话的任务标记与对白行函数、全员入口标记、hub 申请的收获/种植任务、钩子链的每一环——story 的闪回把钩子的 `nextFn` 交给席位作用域——以及任务日志的完成条件检查）在包装处用 `hack/task_alias.lua` 的 `TaskAlias.wrap(wrapper, inner)` 显式声明；记录器只查这张表，查不到就用 debug 名（`文件:行`），不猜。新增的包装点漏了声明，按名字找行为的测试会直接失败。
 
 **事件参数**：引擎触发（`dispatch`）的 `triggerArgs` 与原版 `Damage(victim, args)` 的 `args` 是为这次事件新建的参数，处理函数会改它（`OnUnitCollision` 写 `AttackerName`）、传给它起的线程；它们不是状态，不算“参数表被改写”的盲区（第 1 段 L2 的 372/422 大多是这类）。
 
@@ -159,3 +159,25 @@ python tools/research/sync_graph.py --partition tools/research/seat_state.tsv \
 2. 行为身份：hub 合入后 `ThreadInSeatContext` 把原版函数包成闭包，行为名变成 `world_purchase.lua:101`（flaky 报告的 `serialtrace_stock` 两例失败）。改为包装处显式声明（`hack/task_alias.lua`），记录器只查表。
 3. live-hub h35 前态：席 1 的 +2 可能已归约并流到访客 2，访客 2 再写绝对值 3 只算 +1（第 3 轮 0+2+3=3）→ 改为相对各自当前值加；回 Hub_Main 前等访客 1 的 Hub_PreRun 门就绪。
 4. 记录器自身：访客载图时成千个 `OnSpawn` 空任务（静默）、地块带 `ObjectId` 被当成单位（参数先查分区）、上行归约与批次写是同一版本线（检查器）、未上行的本地写在装入后保留写者、`dump` 只拷本运行的访客轨迹。
+
+## 8. 交接（2026-12-02，额度收尾）
+
+**已完成并验证**（第一、二段均已由 lead 审核合入 h2t-development；之后的提交 `28a5fb2` 待合）：
+- 记录器 `tools/testpkg/serialtrace.lua`（权威 + 访客，`trio serialtrace [guest <席>] on|pause|resume|status|dump|off|fault ...`）、检查器 `tools/research/serialcheck.py`、页面数据 `tools/research/serialcheck_page.py`（读 `tools/research/serialcheck_runs/` 里提交的实机轨迹，带期望重跑）。
+- 实机脚本：`tools/trio/live-serialcheck.ps1`（S1 p2、S2 bossmp L2、S3 故意违例）、`tools/trio/live-serialcheck-hub.ps1`（hub h5、h35、fcommit、fclaims；点源 `tools/milestone/live-hub.ps1 -SerialTrace`）。最后一轮全部通过（§6–§7），视频已发布。
+- 由轨迹查出并修掉：`Ctx.retask` 绕过 `setHero`（§7）；行为身份改为显式声明 `hack/task_alias.lua`。
+- `28a5fb2`：story 合入后的包装登记——钩子链每一环声明它最终运行的原版函数（闪回把钩子的 `nextFn` 交给 `InSeatContext`，原来名为 `hooks.lua:81`），任务日志的完成条件闭包声明 `IsGameStateEligible`；`credits.lua` 不交任何函数给 thread/作用域，`hub_claim` 的 quest 种类同步执行；回归在 `tests/serialtrace_stock.lua`（去掉声明即失败）。全量见 done 报告。
+
+**做了一半 / 等待中**：
+- h35 的 GardenPlots 越界：等 hub 把分区表里 `GardenPlots` 的 reach 改为 global（lead 已转）。改后：把 `tools/trio/live-serialcheck-hub.ps1` 的 `$expect.h35` 与 `tools/research/serialcheck_page.py` 里 `hub-h35` 的期望改为空；重跑 `.\tools\h2t.ps1 trio run --owner serialcheck --expect 25m --wait 1800 --cmd "& .\tools\trio\live-serialcheck-hub.ps1 -Out <dir> -Only h35 -Publish"`；把 `<dir>\traces\h35\serialtrace-*.json` 拷进 `tools/research/serialcheck_runs/hub-h35/`；`python tools/research/serialcheck_page.py --site <h2t-videos 目录>`；`python -m unittest tests.test_serialcheck`（LiveRunsTest 的违例种类集合仍含 out_of_bounds_write：来自 fault、fclaims、L2-before-retask）。
+
+**已知问题**：
+- 读集盲区（§1.1）：其他单位 `ActiveEffects` 以外字段（`unit`）、长任务超片段上限（`long`）、被改写的非分区参数表（`args`，如 `PlayVoiceLines` 的台词表）。L2 仍有 53/91 个行为读集不完整——这部分“无违例”不能当作无冲突。
+- 记录器有开销（L2 约 1–2 s / 项，最大片段约 50 ms），会改变时序；依赖 boss 站位的探针要用确定的前态（L2 已改为传到席 1 旁）。
+- 访客本地任务很多：静默与上限之外可能截断（报告列 `truncated`、`emptyActions`）。
+- 新的 H2T 包装若把原版函数交给 thread/席位作用域，必须 `TaskAlias.wrap` 登记，否则行为以 `文件:行` 命名、按名字找行为的测试会失败。
+
+**怎么跑**：
+- 离线：`python -m unittest tests.test_serialcheck tests.test_sync_graph`；`luatex --luaonly tests/serialtrace_stock.lua "<Hades II>/Content/Scripts" <tmp>`（或 `python tests/all.py --tier all --lua <luatex> -k serialtrace`）。
+- 实机：`.\tools\h2t.ps1 trio run --owner serialcheck --expect 25m --wait 1800 --cmd "& .\tools\trio\live-serialcheck.ps1 -Out <dir> -Publish"`；hub 同上换 `live-serialcheck-hub.ps1`。
+- 页面：`python tools/research/serialcheck_page.py --site <展示页目录>`；`node tools/research/sync_graph/check_page.mjs <展示页目录>`。
