@@ -59,6 +59,8 @@ function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bo
     # The test package (D029, tools/testpkg -> test/*.lua): env kill-all, enter and
     # the own-input.txt CLI. The release mod (thunderstore.toml copies src/ only) has neither.
     $config = $config.Replace("return config`n", "config.testPackage = true`nreturn config`n")
+    # Guest diagnostics (view-status.txt) for the test readbacks; off in the release.
+    $config = $config.Replace("return config`n", "config.diagnostics = true`nreturn config`n")
     foreach ($file in Get-ChildItem -LiteralPath "$Repo/tools/testpkg" -Filter '*.lua' -File) {
         $files["test/$($file.Name)"] = [IO.File]::ReadAllBytes($file.FullName)
     }

@@ -199,7 +199,7 @@ local function frame()
       local audited, failure = pcall(active.Gate.audit, gateState, g)
       if not audited then rom.log.warning("[Hades2Together] guest gate audit: " .. tostring(failure)) end
     end
-    if now >= nextViewStatus then
+    if config.diagnostics == true and now >= nextViewStatus then
       nextViewStatus = now + 0.25
       local extra = { "connection=" .. tostring(playerClient.connection) .. " seat=" .. tostring(playerClient.seat) }
       if viewError then extra[#extra + 1] = "viewError=" .. tostring(viewError):gsub("%c", " "):sub(1, 200) end

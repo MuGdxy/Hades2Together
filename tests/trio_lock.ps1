@@ -231,6 +231,7 @@ try {
     Check ($configs.server -match 'config.role = "serve"\n' -and $configs.server -match 'allowWatch = true' -and $configs.server -match 'playerPort = 27780') 'server: serve, allowWatch, 27780'
     Check ($configs.guest1 -match 'role = "play"' -and $configs.guest1 -match 'playerName = "Guest1"' -and $configs.guest1 -match 'playerPort = 27781' -and $configs.guest1 -notmatch 'guestView') 'guest1: play, Guest1, relay 27781 (every play client is a guest view)'
     Check ($configs.guest2 -match 'playerName = "Guest2"' -and $configs.guest2 -match 'playerPort = 27782' -and $configs.guest2 -notmatch 'guestView') 'guest2: Guest2, relay 27782'
+    Check ($configs.server -match 'config.testPackage = true' -and $configs.guest1 -match 'config.testPackage = true' -and $configs.guest1 -match 'config.diagnostics = true') 'test package and diagnostics on (D029; the release has neither)'
     Check ($configs.authority -match 'role = "serve\+play"' -and $configs.guest -match 'playerPort = 27781') 'dual roles unchanged'
     . "$repo/tools/trio/trio.ps1"
     $tiles = Get-TrioLayout

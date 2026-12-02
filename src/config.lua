@@ -23,6 +23,10 @@ return {
   -- read, nothing owed written) before it is closed as lost.
   peerSilentSeconds = 15,
   devPort = 27779,
+  -- Guest diagnostics (view-status.txt: view, own seat, puppet and gate
+  -- readbacks, every 0.25 s). Off in the release; the test package plugins
+  -- (tools/dual/plugin.ps1) turn it on. A reload rereads it.
+  diagnostics = false,
   -- Seat context (D047, hack/seat_context.lua): "off" | "on". Authority only;
   -- h2t.ps1 seatctx on|off switches it at run time. On by default since P2
   -- (every guest seat hero is a complete retail hero; docs/seat-context.md §9).
