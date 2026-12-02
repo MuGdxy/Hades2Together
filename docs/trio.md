@@ -12,7 +12,7 @@
 
 为什么是新目录而不是扩展 `tools/dual`：dual 的每个命令都写死了 `authority`/`guest` 两个实例和“席 1 = 权威本机”，而 trio 是常驻、多任务共享、带锁和网页的另一种生命周期。trio 复用 dual 中按实例名参数化的部分（启动、互斥锁处理、窗口、插件暂存、重载/重置的读回函数），`tools/dual/plugin.ps1` 多了 `server`/`guest1`/`guest2` 三个角色，`prepare.ps1` 多了 `-Topology trio`。dual 的行为不变。
 
-服务器镜头：`serve` 角色下原版 `CurrentRun.Hero` 是席 1 的英雄，镜头保持原版行为（跟随席 1）。框住全员属于 D047 P5，未做。
+服务器不坐人（D049）：原版玩家单位属于第一个入席的席位（通常是席 1，`docs/seat-context.md` §10.1，只是绑定事实）；镜头保持原版行为（跟随这个单位）。框住全员属于 D047 P5，未做。
 
 ## 目录
 
@@ -156,6 +156,7 @@
 `trio net <席>` 只读：服务器 `net seat=<席>`/`netClosed`/`roomSync` 行、房间，和该访客的 `net-test-state.txt`（`tools/dual/guest-probe.lua` 写：连接、重连次数、暂停、最新 snap2 tick、本席 ack 与当前输入脚本（run）的误差统计）。
 
 - `trio net <席> drop`：该访客关闭自己的连接（`Play:step` 1 s 后自动重连）。轮询到访客重新 `joined`、服务器该席的 `conn` 变了、且 `ackConn == conn`（ack 属于新连接）才返回，20 s 超时失败。
+- `trio net <席> leave` / `rejoin`：该访客关闭连接后**不再自动重连**（名册保留该席、离线），直到 `rejoin`。`leave` 轮询到服务器没有该席的连接、访客不在 `joined` 才返回；`rejoin` 轮询到访客重新 `joined` 且回执属于新连接。用于“某席断线不回来”的前态（P3 席 1 断线测试）。
 - `trio net <席> pause <秒>`：该访客停读 socket 这么久（输入照发）；同时服务器对该席连接停止写出同样久（`net-stall.txt`，`tools/dual/authority-probe.lua`，读照常）。后者是必要的：每个访客前面的延迟中转（`tools/dual/latency.py`）无限缓冲，访客只停读时服务器端一个字节也不会积压（实机 #4：`pending` 始终 0）。轮询到两边都结束、访客的 `highTick` 追上服务器 tick（差 ≤ 5）才返回；结果里 `lastPaused` 是暂停末尾的读回，`stall` 是服务器侧的 `peakPending`、`replaced`、`closedDuring`。
 
 整套实机读回：`h2t.ps1 trio run --owner <task> --expect 15m --cmd "& .\tools\trio\live-netfix.ps1 -Out <dir>"`。
@@ -174,14 +175,14 @@
 
 三窗口平铺、鼠标穿透（`exStyle 0x08080120`）、三个 tick 推进、席位读回 guest1→1、guest2→2 见 `trio status`。
 
-### 席 1 仍与席 2 不同构的地方（待消除项，D049）
+### 席 1 与席 2 的对称性（D049，P3 已消除结构特例）
 
-两名访客在客户端完全同构（同一 `play`/访客视图/本席预测/门禁代码，表中所有客户端指标一致）。差异都在服务器侧：席 1 是原版 `CurrentRun.Hero`，席 2 是 `EnsureGuestActor` 的访客英雄。
+两名访客在客户端完全同构。服务器侧原来的 5 项席 1 特例，P3 的处理（`docs/seat-context.md` §10）：
 
-1. 输入路径：席 1 进 `HostInput.submit`（原版首席采样器 `h2t_active_*`），席 2 进 `GuestInput.submit`（次席采样器）。回执也分两路（`world_view.lua` `WorldView.applied`）。
-2. 敌人 AI 只瞄准 `CurrentRun.Hero`：实机只有席 1 被打（无 god 的轮次席 1 本席伤害数字 3–6 次、席 2 为 0），席 1 死亡会结束整局（回 Hub）。
-3. 奖励：席 1 拾取原版物件并走原版菜单（`reward take 1` 原版 `UseLoot`），席 2 用自己那份（`guest_boon.lua`）；出口解锁只由席 1 的原版拾取触发。
-4. 伤害作用域：`seat_scope.lua` 只对访客席把 `CurrentRun.Hero` 临时换成该席英雄。
-5. 服务器镜头跟随 `CurrentRun.Hero`（席 1）。
+1. 输入路径：一条每席输入路由（`Game:InputChannel`），原版采样器只是“原版单位那一席的通道”；回执 `Game:InputApplied(seat)`。
+2. 敌人 AI 只瞄准 `CurrentRun.Hero`：P5（未改）。原版单位那一席倒地不再特殊结束整局：倒地按席记录（`hack/down.lua`），全员倒地才走原版死亡。
+3. 奖励：每席同一路径（各自份额，第一次领取解锁出口，所有在线席领完物件才消失）。
+4. 伤害作用域：对任何席生效。
+5. 服务器镜头：P5（未改）。
 
-这些需要 D049 的“服务器轮换 `CurrentRun.Hero`”在 `src/` 里统一，不在本任务（测试工具）范围。
+实机对称读回见 `docs/seat-context.md` §10.8（`tools/seatctx/p3-live.ps1`）。

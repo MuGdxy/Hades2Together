@@ -26,23 +26,45 @@
 --                                   seat hero, else the attacker if it is one,
 --                                   else no switch.
 -- The representative seat (D049): config.seatContextRepresentative,
--- "lowest-live" (the lowest seat whose hero exists, is not dead and has
--- health) or a seat number (that seat while live, else lowest-live).
+-- "lowest-live" (the lowest seat that is online and whose hero exists, is not
+-- dead and has health) or a seat number (that seat while live, else
+-- lowest-live). A disconnected seat is not live: its player is not playing.
 --
--- Value at rest (between tasks, where H2T's own step code runs): the primary
--- hero table, as retail. P3 moves the rest value to the representative seat
--- once H2T's own readers of CurrentRun.Hero are rewritten.
+-- No host seat (D048/D049, P3): every seat is a seat hero. The engine has one
+-- retail player unit (_PlayerUnit, the table retail SetupHeroObject attaches
+-- CurrentRun.Hero to); the seat it belongs to (stockSeat) is a binding fact
+-- given by the Game, like the native guest channel of every other seat.
+-- `stock` is that unit's hero table. Above the binding nothing tells seats
+-- apart.
 --
--- Seats: the primary hero and every bound guest seat hero that has the
--- retail per-hero fields (Ctx.ready); a seat hero without them is never
--- switched to (counted as seatNotReady, listed as notReady).
+-- Value at rest (between tasks, where H2T's own step code and retail's
+-- per-frame code run): the representative seat's hero. Retail code that
+-- binds or sets up the retail player unit runs with the stock hero
+-- (StartRoom, SetupHeroObject); every other guarded entry is listed below.
 --
--- Guards (P3 seeds, not complete): RequestSave runs with the rest hero (the
--- save holds CurrentRun); UpdateHealthUI / UpdateManaMeterUI / UpdateLifePips
--- run with the authority window's own seat hero.
+-- Seats: the stock hero and every bound guest seat hero that has the retail
+-- per-hero fields (Ctx.ready); a seat hero without them is never switched to
+-- (counted as seatNotReady, listed as notReady).
+--
+-- Guards (class C/D, entry functions, not references; installed with the
+-- context):
+--   C  representative: StartNewRun, EndRun, LeaveRoom, DoPatches (start or end
+--      of a night, room change, save patches). Story runs with the task's
+--      subject (D047-3: the initiator) or, without one, the representative.
+--   C  stock unit: StartRoom, SetupHeroObject (the retail player unit's per-room
+--      setup; guest seats get theirs from roomSetup, P2).
+--   C  UpdateTimers (Main.lua update, every frame, outside every task): the
+--      world part once as the representative; the per-hero timer traits once
+--      per other seat in its own context (Ctx.onTimers).
+--   D  refresh (UpdateHealthUI, UpdateManaMeterUI, UpdateLifePips): the
+--      window's seat; a dedicated server has none and shows the representative.
+--   D  per-trait HUD (TraitUIAdd, TraitUIActivateTrait, TraitUIRemove): only
+--      for the window's seat (else skipped: another window shows it).
+-- The save guard (RequestSave, SaveCheckpoint) is not a context switch and is
+-- installed by the Game whatever the mode (hack/seat_context_game.lua).
 --
 -- Invariants (counters in Ctx.line, all 0 in a correct run):
---   leak          a seat hero other than the rest hero in CurrentRun.Hero
+--   leak          a seat hero other than the rest value in CurrentRun.Hero
 --                 outside every task and scope (repaired at the next refresh)
 --   foreignWrite  CurrentRun.Hero assigned inside a switched task or scope to
 --                 a table that is no seat hero (put back)
@@ -53,20 +75,29 @@
 --   detectMismatch the two task-start detectors disagreed (see below)
 -- Errors inside a switch: CurrentRun.Hero is put back, then the error is
 -- raised again unchanged (retail resume asserts). `caught` counts those raised
--- while a non-primary seat was the context.
+-- while a seat other than the stock seat was the context.
 --
--- Telling an engine trigger from thread(): debug.getinfo(2, "f").func is the
--- function Main.lua defined as dispatch (the engine keeps that function and
--- never calls the global by name; live run 1 of the research). Hell2Modding
+-- Telling an engine trigger from thread(): debug.getinfo(level, "f").func is
+-- the function Main.lua defined as dispatch (the engine keeps that function
+-- and never calls the global by name; live run 1 of the research). Hell2Modding
 -- keeps the standard debug library (retail Main.lua itself calls
--- debug.sethook; guest_splash uses debug.getupvalue). Without it the module
--- uses the call shape: retail dispatch passes one argument after func,
--- thread() always passes five (arg1..arg5, nils included). With getinfo both
--- are computed and a disagreement is counted.
+-- debug.sethook). Without it the module uses the call shape: retail dispatch
+-- passes one argument after func, thread() always passes five (arg1..arg5,
+-- nils included). With getinfo both are computed and a disagreement is counted.
+local Hooks = import("hack/hooks.lua")
 local Ctx = {}
 
 Ctx.MODES = { off = true, on = true }
-local VIEW_FUNCTIONS = { "UpdateHealthUI", "UpdateManaMeterUI", "UpdateLifePips" }
+-- D refresh entries: run as the window's seat (the representative on a dedicated server).
+Ctx.VIEW_REFRESH = { "UpdateHealthUI", "UpdateManaMeterUI", "UpdateLifePips" }
+-- D per-trait HUD entries: only for the window's seat.
+Ctx.VIEW_EVENT = { "TraitUIAdd", "TraitUIActivateTrait", "TraitUIRemove" }
+-- C entries run as the representative seat.
+Ctx.REPRESENTATIVE = { "StartNewRun", "EndRun", "LeaveRoom", "DoPatches" }
+-- C entries of the retail player unit: run as its hero (the stock seat).
+Ctx.STOCK_UNIT = { "StartRoom", "SetupHeroObject" }
+-- The per-hero timer traits retail UpdateTimers reads (RunLogic.lua:2622-2684).
+Ctx.TIMER_TRAITS = { "TimedBuffKeepsake", "ChaosTimeCurse" }
 local SUBJECT_TABLES = { "Victim", "AttackerTable", "OwnerTable", "UserTable", "TriggeredByTable" }
 local SUBJECT_IDS = { "triggeredById", "AttackerId", "OwnerId" }
 
@@ -82,10 +113,12 @@ function Ctx.new(mode, representative)
   representative = representative or "lowest-live"
   assert(validRepresentative(representative), "seatContextRepresentative must be \"lowest-live\" or a seat number")
   return {
-    mode = mode, representative = representative, module = Ctx, installed = false, wrapped = {},
+    mode = mode, representative = representative, module = Ctx, installed = false,
     detect = nil, engineDispatch = nil,
-    primary = nil, primaryRun = nil, hostSeat = nil, rep = nil, repSeat = nil,
-    seatOf = {}, idHero = {}, seats = {},
+    -- stock: the retail player unit's hero table; run: the run it belongs to;
+    -- rest: the value H2T last set at rest; rep/repSeat: the representative.
+    stock = nil, run = nil, rest = nil, stockSeat = nil, windowSeat = nil, rep = nil, repSeat = nil,
+    seatOf = {}, idHero = {}, seats = {}, online = {},
     ctxOf = setmetatable({}, { __mode = "k" }),
     notReady = {}, seatInfo = {}, frames = 0, mainScopes = 0, maxFrames = 0,
     n = {}, byHandler = {}, last = nil,
@@ -99,8 +132,9 @@ local function stockRun(g)
   if type(run) == "table" and type(run.Hero) == "table" then return run end
 end
 
-local function isGuest(s, hero) return hero ~= nil and hero ~= s.primary and s.seatOf[hero] ~= nil end
-local function isSeatHero(s, hero) return hero ~= nil and (hero == s.primary or s.seatOf[hero] ~= nil) end
+-- A seat hero other than the stock seat's (counts `caught`, `taskStartGuest`).
+local function isGuest(s, hero) return hero ~= nil and hero ~= s.stock and s.seatOf[hero] ~= nil end
+local function isSeatHero(s, hero) return hero ~= nil and (hero == s.stock or s.seatOf[hero] ~= nil) end
 
 local function inMain()
   local _, main = coroutine.running()
@@ -108,15 +142,15 @@ local function inMain()
 end
 
 -- The hero for "no subject": the representative seat's hero this step, else
--- the rest hero.
+-- the stock hero.
 local function representativeHero(s, run)
-  if s.rep and run == s.primaryRun then return s.rep end
+  if run == s.run then return s.rep or s.stock or run.Hero end
   return run.Hero
 end
 
--- The seat hero a trigger's arguments name, or nil. The primary counts: an
--- engine trigger fired synchronously inside a guest scope must switch back
--- for a primary-subject event. Unknown units never switch.
+-- The seat hero a trigger's arguments name, or nil. Every seat counts: an
+-- engine trigger fired synchronously inside another seat's scope must switch
+-- for its own subject. Unknown units never switch.
 function Ctx.subject(s, args)
   if type(args) ~= "table" then return nil end
   for _, key in ipairs(SUBJECT_TABLES) do
@@ -160,8 +194,8 @@ end
 function Ctx.scoped(s, run, hero, f, ...)
   local previous = run.Hero
   local main = inMain()
-  -- The outermost scope remembers the rest hero, so Ctx.primaryHero answers
-  -- inside it also while the mode is off (H2T's own seat scopes: a guest's
+  -- The outermost scope remembers the rest value, so Ctx.stockHero answers
+  -- inside it also while the mode is off (H2T's own seat scopes: a seat's
   -- boon draw and grant, its per-run setup).
   local outermost = (s.scopeDepth or 0) == 0
   if outermost then s.scopeRest, s.scopeRun = previous, run end
@@ -206,11 +240,9 @@ function Ctx.onResume(s, g, original, fromDispatch, co, threads, func, ...)
         s.byHandler[name] = (s.byHandler[name] or 0) + 1
       end
     end
-    if isGuest(s, want) then
-      bump(s, "taskStartGuest")
-      local info = s.seatInfo[s.seatOf[want]]
-      if info then info.switches = info.switches + 1 end
-    end
+    if isGuest(s, want) then bump(s, "taskStartGuest") end
+    local info = s.seatInfo[s.seatOf[want]]
+    if info then info.switches = info.switches + 1 end
   else
     bump(s, "resume")
     local saved = s.ctxOf[co]
@@ -219,11 +251,9 @@ function Ctx.onResume(s, g, original, fromDispatch, co, threads, func, ...)
       saved = nil
     end
     want = saved or representativeHero(s, run)
-    if want ~= previous then bump(s, isGuest(s, want) and "resumeToGuest" or "resumeToPrimary") end
-    if isGuest(s, want) then
-      local info = s.seatInfo[s.seatOf[want]]
-      if info then info.switches = info.switches + 1 end
-    end
+    if want ~= previous then bump(s, isGuest(s, want) and "resumeToGuest" or "resumeToStock") end
+    local info = s.seatInfo[s.seatOf[want]]
+    if info then info.switches = info.switches + 1 end
   end
   run.Hero = want
   s.frames = s.frames + 1
@@ -258,38 +288,101 @@ function Ctx.onDamage(s, g, original, victim, args, ...)
   return Ctx.scoped(s, run, subject, original, victim, args, ...)
 end
 
--- RequestSave (class C): the rest hero, the one CurrentRun is saved with.
-function Ctx.onSave(s, g, original, ...)
+-- f(...) as `hero` of this step's run (a guard), counted under `key`.
+local function guarded(s, g, key, hero, original, ...)
   local run = stockRun(g)
-  if run and run == s.primaryRun and s.primary and run.Hero ~= s.primary then
-    bump(s, "saveGuard")
-    return Ctx.scoped(s, run, s.primary, original, ...)
+  if run and run == s.run and hero and run.Hero ~= hero then
+    bump(s, key)
+    return Ctx.scoped(s, run, hero, original, ...)
   end
   return original(...)
 end
 
--- HUD (class D): this window's own seat hero.
+-- Class C: start/end of a night, room change, save patches.
+function Ctx.onRepresentative(s, g, original, ...)
+  return guarded(s, g, "repGuard", s.rep or s.stock, original, ...)
+end
+
+-- The retail player unit's per-room setup.
+function Ctx.onStockUnit(s, g, original, ...)
+  return guarded(s, g, "stockGuard", s.stock, original, ...)
+end
+
+-- The window's own seat hero (D): none on a dedicated server, so the
+-- representative's.
+local function windowHero(s)
+  local seat = s.windowSeat or s.repSeat
+  return seat and s.seats[seat] or s.rep or s.stock
+end
+
 function Ctx.onView(s, g, original, ...)
+  return guarded(s, g, "viewGuard", windowHero(s), original, ...)
+end
+
+-- A per-trait HUD entry for another seat than the window's: skipped (that
+-- seat's own window shows it, D040/D041).
+function Ctx.onViewEvent(s, g, original, ...)
   local run = stockRun(g)
-  local own = s.hostSeat and s.seats[s.hostSeat]
-  if run and run == s.primaryRun and own and run.Hero ~= own then
-    bump(s, "viewGuard")
-    return Ctx.scoped(s, run, own, original, ...)
+  if run and run == s.run and isSeatHero(s, run.Hero) and run.Hero ~= windowHero(s) then
+    bump(s, "viewSkipped")
+    return nil
   end
   return original(...)
 end
 
--- Which detector says this task start is an engine trigger.
-function Ctx.detectDispatch(s, caller, ...)
+-- Retail update (Main.lua:481) calls UpdateTimers every frame outside every
+-- task. Its world part (game and run time, biome timer) runs once, as the
+-- representative; its per-hero part (timer traits, RunLogic.lua:2622-2684)
+-- runs for each other live seat holding such a trait, in that seat's context,
+-- with the world part held still (times put back, no biome timer).
+function Ctx.onTimers(s, g, original, elapsed, ...)
+  local run = stockRun(g)
+  if not run or run ~= s.run then return original(elapsed, ...) end
+  local rep = s.rep or s.stock
+  guarded(s, g, "timerGuard", rep, original, elapsed, ...)
+  for seat, hero in pairs(s.seats) do
+    if hero ~= rep and not hero.IsDead and type(hero.TraitDictionary) == "table" then
+      local holds = false
+      for _, name in ipairs(Ctx.TIMER_TRAITS) do if hero.TraitDictionary[name] then holds = true end end
+      if holds and g.GameState then
+        local game, active = g.GameState, run.ActiveBiomeTimer
+        local held = { game.TotalTime, game.GameplayTime, run.TotalTime, run.GameplayTime, run.BiomeTime }
+        run.ActiveBiomeTimer = nil
+        bump(s, "timerSeat")
+        local ok, err = pcall(Ctx.scoped, s, run, hero, original, elapsed, ...)
+        game.TotalTime, game.GameplayTime, run.TotalTime, run.GameplayTime, run.BiomeTime =
+          held[1], held[2], held[3], held[4], held[5]
+        run.ActiveBiomeTimer = active
+        if not ok then s.last = "timers seat" .. seat .. ": " .. tostring(err):gsub("%s+", " "):sub(1, 120) end
+      end
+    end
+  end
+end
+
+-- Which detector says this task start is an engine trigger. byCaller: the
+-- engine's dispatch is one of the callers above the hook (the registry's
+-- dispatcher and chain are tail calls in between).
+function Ctx.detectDispatch(s, byCaller, ...)
   local byShape = select("#", ...) == 1
   if s.detect ~= "getinfo" then return byShape end
-  local byCaller = caller == s.engineDispatch
   if byCaller ~= byShape then bump(s, "detectMismatch") end
   return byCaller
 end
 
+-- Levels above the hook function: the registry's chain and dispatcher are
+-- tail calls (no frame in 5.2+; a "(tail call)" level in 5.1), then the
+-- caller of the retail global.
+local function calledByDispatch(s, getinfo)
+  for level = 3, 6 do
+    local info = getinfo(level, "f")
+    if not info then return false end
+    if info.func == s.engineDispatch then return true end
+  end
+  return false
+end
+
 -- Picks the task-start detector once. The engine's dispatch is the global
--- Main.lua defined (nothing in src/ wraps it).
+-- Main.lua defined (nothing in src/ hooks it).
 local function chooseDetector(s, g)
   if s.detect then return end
   local getinfo = debug and debug.getinfo
@@ -312,61 +405,64 @@ local function chooseDetector(s, g)
   s.detect = "shape"
 end
 
-local function wrap(s, g, name, make)
-  local current = g[name]
-  if type(current) ~= "function" or s.wrapped[name] then return end
-  local wrapper = make(current)
-  s.wrapped[name] = { wrapper = wrapper, original = current }
-  g[name] = wrapper
-end
-
--- Installs the wrappers once per state (they call s.module, the newest copy
--- after a reload, and pass straight through while the mode is off).
-function Ctx.install(s, g)
-  s.module = Ctx
-  if s.installed then return true end
-  if type(g.resume) ~= "function" or type(g.Damage) ~= "function" then return false, "retail Main.lua/CombatLogic not loaded" end
-  chooseDetector(s, g)
+-- The context's hooks (registry owner "seatContext"). Each passes straight
+-- through while the mode is off and calls s.module, the newest copy after a
+-- reload.
+function Ctx.hooks(s, g)
   local getinfo = debug and debug.getinfo
-  wrap(s, g, "resume", function(original)
-    return function(co, threads, func, ...)
-      if s.mode ~= "on" then return original(co, threads, func, ...) end
+  local specs = {
+    { "resume", function(nextFn, co, threads, func, ...)
+      if s.mode ~= "on" then return nextFn(co, threads, func, ...) end
       local fromDispatch = false
       if func ~= nil then
-        local caller = s.detect == "getinfo" and getinfo(2, "f").func or nil
-        fromDispatch = s.module.detectDispatch(s, caller, ...)
+        local byCaller = s.detect == "getinfo" and calledByDispatch(s, getinfo)
+        fromDispatch = s.module.detectDispatch(s, byCaller, ...)
       end
-      return s.module.onResume(s, g, original, fromDispatch, co, threads, func, ...)
+      return s.module.onResume(s, g, nextFn, fromDispatch, co, threads, func, ...)
+    end },
+    { "Damage", function(nextFn, victim, args, ...)
+      if s.mode ~= "on" then return nextFn(victim, args, ...) end
+      return s.module.onDamage(s, g, nextFn, victim, args, ...)
+    end },
+    { "UpdateTimers", function(nextFn, ...)
+      if s.mode ~= "on" then return nextFn(...) end
+      return s.module.onTimers(s, g, nextFn, ...)
+    end },
+  }
+  local function add(names, method)
+    for _, name in ipairs(names) do
+      specs[#specs + 1] = { name, function(nextFn, ...)
+        if s.mode ~= "on" then return nextFn(...) end
+        return s.module[method](s, g, nextFn, ...)
+      end }
     end
-  end)
-  wrap(s, g, "Damage", function(original)
-    return function(victim, args, ...)
-      if s.mode ~= "on" then return original(victim, args, ...) end
-      return s.module.onDamage(s, g, original, victim, args, ...)
-    end
-  end)
-  wrap(s, g, "RequestSave", function(original)
-    return function(...)
-      if s.mode ~= "on" then return original(...) end
-      return s.module.onSave(s, g, original, ...)
-    end
-  end)
-  for _, name in ipairs(VIEW_FUNCTIONS) do
-    wrap(s, g, name, function(original)
-      return function(...)
-        if s.mode ~= "on" then return original(...) end
-        return s.module.onView(s, g, original, ...)
-      end
-    end)
   end
+  add(Ctx.REPRESENTATIVE, "onRepresentative")
+  add(Ctx.STOCK_UNIT, "onStockUnit")
+  add(Ctx.VIEW_REFRESH, "onView")
+  add(Ctx.VIEW_EVENT, "onViewEvent")
+  return specs
+end
+
+-- Installs the hooks once per state into `reg` (the Game's registry; a
+-- private one when none is given). Later calls re-sync them (a hot reload
+-- rebuilds the chain, never stacks a layer).
+function Ctx.install(s, g, reg)
+  s.module = Ctx
+  if not s.installed and (type(g.resume) ~= "function" or type(g.Damage) ~= "function") then
+    return false, "retail Main.lua/CombatLogic not loaded"
+  end
+  chooseDetector(s, g)
+  s.registry = reg or s.registry or Hooks.new()
+  Hooks.sync(s.registry, g, "seatContext", Ctx.hooks(s, g))
   s.installed = true
   return true
 end
 
--- A seat hero other than the rest hero left in CurrentRun.Hero outside every
--- task and scope: counted and put back. Uses the seats of the last refresh
--- (the binding of a leaked guest may no longer resolve). Call before reading
--- the seat bindings.
+-- A seat hero other than the rest value left in CurrentRun.Hero outside
+-- every task and scope: counted and put back. Uses the seats of the last
+-- refresh (the binding of a leaked seat may no longer resolve). Call before
+-- reading the seat bindings.
 function Ctx.repair(s, g)
   if not s.installed then return end
   if s.frames ~= 0 or s.mainScopes ~= 0 then
@@ -374,10 +470,10 @@ function Ctx.repair(s, g)
     s.frames, s.mainScopes = 0, 0
   end
   local run = stockRun(g)
-  if run and run == s.primaryRun and s.primary and run.Hero ~= s.primary and s.seatOf[run.Hero] then
+  if run and run == s.run and s.rest and run.Hero ~= s.rest and isSeatHero(s, run.Hero) then
     bump(s, "leak")
     s.last = "seat hero left in CurrentRun.Hero at rest"
-    run.Hero = s.primary
+    run.Hero = s.rest
   end
 end
 
@@ -422,7 +518,7 @@ end
 -- each room. Its traits, health, mana and weapons therefore stay with it.
 -- `key` is the roster slot table (it survives disconnects; ObjectId and the
 -- connection generation do not identify the owner of a run's hero).
-function Ctx.seatHero(s, g, run, key)
+function Ctx.createSeatHero(s, g, run, key)
   local book = s.heroes
   if not book or book.run ~= run then
     book = { run = run, byKey = {}, fresh = setmetatable({}, { __mode = "k" }) }
@@ -543,17 +639,20 @@ local function live(hero)
   return type(hero) == "table" and not hero.IsDead and (type(hero.Health) ~= "number" or hero.Health > 0)
 end
 
--- Once per authority step, outside every task. hostSeat = the seat whose hero
--- is the rest hero (nil on a dedicated server); bound = { [seat] = hero } for
--- the other seats bound in this room.
-function Ctx.refresh(s, g, hostSeat, bound)
-  if not s.installed then return end
+-- Once per authority step, outside every task, whatever the mode (the
+-- accessors below answer from it). stockSeat = the seat the retail player
+-- unit belongs to (nil before anyone joined); bound = { [seat] = hero } for
+-- the other seats bound in this room; online = { [seat] = true } for the
+-- connected seats.
+function Ctx.refresh(s, g, stockSeat, bound, online)
   Ctx.repair(s, g)
   local run = stockRun(g)
   local seats, seatOf, idHero, notReady = {}, {}, {}, {}
+  local guests = {}
   for seat, hero in pairs(bound or {}) do
-    if type(hero) == "table" and seat ~= hostSeat then
-      local info = run and s.mode == "on" and Ctx.setupSeat(s, g, run, seat, hero)
+    if type(hero) == "table" and seat ~= stockSeat then
+      guests[hero] = true
+      local info = run and Ctx.active(s) and Ctx.setupSeat(s, g, run, seat, hero)
       local ok, missing = Ctx.ready(g, hero)
       if ok then
         seats[seat] = hero
@@ -565,54 +664,91 @@ function Ctx.refresh(s, g, hostSeat, bound)
     end
   end
   s.notReady = notReady
-  s.hostSeat = hostSeat
+  s.stockSeat = stockSeat
+  -- The stock hero: what retail last put in CurrentRun.Hero (a new run, a
+  -- hub load, a checkpoint restore), not a value H2T set at rest.
   if run then
-    s.primary, s.primaryRun = run.Hero, run
-    if hostSeat then seats[hostSeat] = run.Hero end
+    if run ~= s.run or (run.Hero ~= s.rest and not guests[run.Hero]) or not s.stock then
+      if not guests[run.Hero] then s.stock = run.Hero end
+    end
+    s.run = run
+    if stockSeat and s.stock then seats[stockSeat] = s.stock end
   else
-    s.primary, s.primaryRun = nil, nil
+    s.stock, s.run, s.rest = nil, nil, nil
   end
   for seat, hero in pairs(seats) do
     seatOf[hero] = seat
     if hero.ObjectId ~= nil then idHero[hero.ObjectId] = hero end
   end
-  if run and idHero[run.Hero.ObjectId] == nil and run.Hero.ObjectId ~= nil then idHero[run.Hero.ObjectId] = run.Hero end
+  if s.stock and s.stock.ObjectId ~= nil and idHero[s.stock.ObjectId] == nil then idHero[s.stock.ObjectId] = s.stock end
   s.seats, s.seatOf, s.idHero = seats, seatOf, idHero
-  -- Representative seat.
+  s.online = online or {}
+  -- Representative seat (D049): online and live.
+  local function eligible(seat) return s.online[seat] and live(seats[seat]) end
   local order = {}
   for seat in pairs(seats) do order[#order + 1] = seat end
   table.sort(order)
   local repSeat
-  if type(s.representative) == "number" and live(seats[s.representative]) then
+  if type(s.representative) == "number" and eligible(s.representative) then
     repSeat = s.representative
   else
     if type(s.representative) == "number" then bump(s, "representativeFallback") end
     for _, seat in ipairs(order) do
-      if live(seats[seat]) then repSeat = seat; break end
+      if eligible(seat) then repSeat = seat; break end
     end
   end
+  if repSeat ~= s.repSeat then bump(s, "representativeChange") end
   s.repSeat = repSeat
-  s.rep = repSeat and seats[repSeat] or (run and run.Hero) or nil
+  s.rep = repSeat and seats[repSeat] or s.stock
+  -- Value at rest: the representative while the context is on.
+  if run and Ctx.active(s) and s.rep then
+    run.Hero = s.rep
+    s.rest = s.rep
+  elseif run then
+    s.rest = run.Hero
+  end
 end
 
--- The rest hero (the primary hero table), whatever the current task context.
-function Ctx.primaryHero(s, g)
+-- The retail player unit's hero table, whatever the current task context.
+function Ctx.stockHero(s, g)
   local run = stockRun(g)
   if not run then return nil end
-  if Ctx.active(s) and run == s.primaryRun and s.primary then return s.primary end
+  if type(s) == "table" and run == s.run and s.stock then return s.stock end
   if type(s) == "table" and (s.scopeDepth or 0) > 0 and s.scopeRun == run and s.scopeRest then return s.scopeRest end
   return run.Hero
 end
 
+-- The representative seat's hero (D049), whatever the current task context.
+function Ctx.representative(s, g)
+  local run = stockRun(g)
+  if not run then return nil end
+  if type(s) == "table" and run == s.run and s.rep then return s.rep, s.repSeat end
+  return Ctx.stockHero(s, g)
+end
+
+-- The hero of the running task (CurrentRun.Hero now): retail's "the hero" of
+-- the code that runs at this moment. Every H2T reader of the current value
+-- goes through here (P3 audit); nil without a run.
+function Ctx.taskHero(g)
+  local run = type(g) == "table" and g.CurrentRun
+  return type(run) == "table" and run.Hero or nil
+end
+
+-- The run of the running task, when it has a hero table.
+Ctx.heroRun = stockRun
+
 -- off | on. Installs the wrappers the first time the mode is on, so a mode
 -- that was never on leaves every retail function untouched.
-function Ctx.setMode(s, g, mode)
+function Ctx.setMode(s, g, mode, reg)
   if not Ctx.MODES[mode] then return nil, "mode must be on or off" end
   if mode == "on" then
-    local ok, why = Ctx.install(s, g)
+    local ok, why = Ctx.install(s, g, reg)
     if not ok then return nil, why end
   else
     for co in pairs(s.ctxOf) do s.ctxOf[co] = nil end
+    -- Off: retail's own value at rest, the stock hero.
+    local run = stockRun(g)
+    if run and run == s.run and s.stock then run.Hero, s.rest = s.stock, s.stock end
   end
   s.mode = mode
   return true
@@ -761,7 +897,11 @@ function Ctx.lines(s)
   local waiting = {}
   for seat, missing in pairs(s.notReady or {}) do waiting[#waiting + 1] = seat .. ":" .. missing end
   table.sort(waiting)
-  out[#out + 1] = "seatContextSeats host=" .. tostring(s.hostSeat or "-") .. " seats=" .. (#seats > 0 and table.concat(seats, ",") or "none")
+  local online = {}
+  for seat in pairs(s.online or {}) do online[#online + 1] = seat end
+  table.sort(online)
+  out[#out + 1] = "seatContextSeats stockSeat=" .. tostring(s.stockSeat or "-") .. " online="
+    .. (#online > 0 and table.concat(online, ",") or "none") .. " seats=" .. (#seats > 0 and table.concat(seats, ",") or "none")
     .. " notReady=" .. (#waiting > 0 and table.concat(waiting, ",") or "none")
     .. (s.detectWhy and (" detectWhy=" .. s.detectWhy:gsub("%s", "_")) or "")
     .. (s.last and (" last=" .. tostring(s.last):gsub("%s", "_")) or "")
@@ -771,7 +911,7 @@ function Ctx.lines(s)
       tostring(info.load), info.setups,
       info.setupDone and "ok" or (info.setupFailed and ("error:" .. tostring(info.setupError):gsub("[%s,]", "_")) or "none"),
       info.readyAt and ("%.2fs"):format(info.readyAt - info.boundAt) or "never", info.switches, info.total or 0)
-    local result = s.primary and Ctx.integrity(s.primary, info.hero)
+    local result = s.stock and info.hero ~= s.stock and Ctx.integrity(s.stock, info.hero)
     if result then
       local unexplained = {}
       for _, side in ipairs({ "missing", "extra" }) do

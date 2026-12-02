@@ -1,4 +1,6 @@
--- Lifecycle of the checked Hell2Modding single-owner sampler. All native
+-- Lifecycle of the checked Hell2Modding single-owner sampler of the retail
+-- player unit: the stock seat's input channel on the authority
+-- (hack/input_route.lua), the local pad on a guest client. All native
 -- operations run from the original game update. Input receipts live in C++.
 local Host = {}
 local Aim = import("hack/aim.lua")
@@ -31,7 +33,7 @@ local function syncConnection(game, state, slot)
     state.token, state.lastToken = state.load, state.load
     state.connectionGeneration = 1
   end
-  local eligible = slot.connected and game:PrimaryAlive(state.room, state.hero)
+  local eligible = slot.connected and game:HeroStands(state.room, state.hero)
   if state.token and (not eligible or generation ~= state.connectionGeneration) then
     local disconnect = state.native.h2t_active_disconnect
     if not disconnect or not disconnect(state.token) then return false end
@@ -40,7 +42,7 @@ local function syncConnection(game, state, slot)
   state.connectionGeneration = generation
   if not state.bound then return true end
   if not eligible then
-    state.phase = slot.connected and "host actor unavailable" or "offline"
+    state.phase = slot.connected and "stock unit unavailable" or "offline"
   elseif not state.token then
     -- Native tokens never repeat for this owner, including legacy bindings.
     local token = math.max(generation, (state.lastToken or 0) + 1)
@@ -54,14 +56,14 @@ end
 function Host.checkOwner(game)
   local state = game.hostInput
   if not state or state.failure then return false end
-  local slot, room, hero, load = game:InputOwner()
+  local slot, room, hero, load = game:PadOwner()
   if slot == state.slot and room == state.room and hero == state.hero
       and hero.ObjectId == state.id and load == state.load then
     if syncConnection(game, state, slot) then return true end
     Host.revoke(game, "native connection change refused")
     return false
   end
-  Host.revoke(game, "host owner changed")
+  Host.revoke(game, "pad owner changed")
   return false
 end
 
@@ -72,7 +74,7 @@ function Host.update(game, native)
       if not state.native.h2t_active_revoke(state.load) then return end
       state.failure, state.revokePending = state.revokePending, nil
     end
-    local slot, room, hero, load = game:InputOwner()
+    local slot, room, hero, load = game:PadOwner()
     if slot and (game.PadRoomReady and game:PadRoomReady(room) or not game.PadRoomReady and game:LoadedRoom(room)) and (load ~= state.load or room ~= state.room or hero ~= state.hero) then
       game.hostLastToken = state.lastToken or game.hostLastToken
       game.hostInput, state = nil, nil
@@ -86,7 +88,7 @@ function Host.update(game, native)
         return
       end
     end
-    local slot, room, hero, load = game:InputOwner()
+    local slot, room, hero, load = game:PadOwner()
     if not slot or (not slot.connected and not native.h2t_guest_owner) then return end
     state = { native = native, phase = "waiting for empty pad lane", slot = slot,
       room = room, hero = hero, id = hero.ObjectId, load = load, lastToken = game.hostLastToken }
@@ -125,13 +127,11 @@ function Host.update(game, native)
   elseif state.phase == "waiting for stock pad recognition" and trace.outcome == "complete"
       and trace.owner_same and trace.stock_same and trace.direct_neutral
       and trace.sample_neutral and trace.handler_neutral and game:InputAllowed() then
-    if native.h2t_guest_capacity then
-      state.bound = native.h2t_active_bind(state.id, state.load, game.hostSeat)
-    else
-      state.bound = native.h2t_active_bind(state.id, state.load)
-    end
+    -- The native lane of the retail pad: the stock seat on the authority, 1
+    -- for a guest client's local pad (it has no roster).
+    state.bound = native.h2t_active_bind(state.id, state.load, game:StockSeat() or 1)
     if not state.bound or not syncConnection(game, state, state.slot) then
-      Host.revoke(game, "native host bind or connect refused")
+      Host.revoke(game, "native pad bind or connect refused")
       return
     end
 
@@ -140,11 +140,11 @@ end
 
 function Host.submit(game, frame)
   local state = game.hostInput
-  if not state then return false, "host sampler is waiting for a save-disabled room and hero" end
+  if not state then return false, "pad sampler is waiting for a room and hero" end
   if not Host.checkOwner(game) then return false, state.failure end
   if state.phase ~= "ready" then return false, state.phase end
   if frame.buttons > 3 and (frame.buttons < 16 or frame.buttons > 19) then
-    return false, "host sampler supports movement, Attack1, Attack2 and Use"
+    return false, "pad sampler supports movement, Attack1, Attack2 and Use"
   end
   -- Aim (hack/aim.lua): the hero turns to it before stock samples the press;
   -- the sampler itself gets aim 0.

@@ -728,8 +728,9 @@ local function stockGame()
 end
 
 local function authority()
-  local game = { session = Session.new("serve", 2), hostSeat = 1 }
+  local game = { session = Session.new("serve", 2) }
   function game:BoundGuestUnit() return nil end
+  function game:SeatHero(seat) return self:BoundGuestUnit(seat) end
   return game
 end
 

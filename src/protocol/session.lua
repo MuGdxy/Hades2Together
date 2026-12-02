@@ -1,9 +1,10 @@
 local Session = {}
 
 Session.MAX_PLAYERS = 4
+-- serve: the authority, a dedicated server that sits nobody; play: a player
+-- (D048/D049, D060-5: there is no authority that is also a seat).
 Session.ROLES = {
   serve = true,
-  ["serve+play"] = true,
   play = true,
 }
 
@@ -32,11 +33,11 @@ function Session.new(role, maxPlayers)
 end
 
 function Session.isAuthority(session)
-  return session.role == "serve" or session.role == "serve+play"
+  return session.role == "serve"
 end
 
 function Session.loadsClient(session)
-  return session.role == "play" or session.role == "serve+play"
+  return session.role == "play"
 end
 
 function Session.count(session)

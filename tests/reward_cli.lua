@@ -219,9 +219,9 @@ function env.import(path)
   return modules[path]
 end
 local Session, Game, Console = env.import("protocol/session.lua"), env.import("hack/game.lua"), env.import("dev/console.lua")
-local session = Session.new("serve+play")
+local session = Session.new("serve")
 assert(Session.join(session, "Host", 1) and Session.join(session, "Guest", 2))
-local game = Game.new(session, 1)
+local game = Game.new(session)
 game.guestBoonSeed = 4242
 game:OnMap(room.Name)
 game.guestInputs = { [2] = { session = session, slot = session.slots[2], hero = host, room = room, load = 1,
@@ -265,9 +265,6 @@ local listed = cli("reward list 1")
 assert(listed:find("reward id=" .. reward.ObjectId .. " type=" .. (isBoon and "boon" or "consumable") .. " name=" .. pool, 1, true))
 assert(g.CheckRoomExitsReady(room) == false, "exits are ready before the reward is taken")
 print("exits ready before take: false")
-if not isBoon then
-  assert(cli("reward take 2 " .. reward.ObjectId):find("has no per-seat share", 1, true), "seat 2 took the primary's consumable")
-end
 assert(cli("reward take 1 " .. reward.ObjectId):match("^OK reward take"))
 advance(3)
 if not isBoon then
@@ -281,61 +278,61 @@ if not isBoon then
   assert(g.CheckRoomExitsReady(room) == true and room.ExitsUnlocked == true)
   advance(3)
   assert(unlocked == 1 and door.ReadyToUse == true)
-  assert(cli("reward take 2 " .. reward.ObjectId):match("^ERR "), "seat 2 took a consumable")
+  assert(cli("reward take 2 " .. reward.ObjectId):match("^ERR "), "a taken consumable taken again by seat 2")
   assert(cli("reward take 1 " .. reward.ObjectId):match("^ERR "), "consumable taken twice")
-  print(("reward-cli %s: stock UseConsumableItem on the primary hero (%s); exits unlocked; repeats refused")
+  print(("reward-cli %s: stock UseConsumableItem on the taking seat's hero (%s); exits unlocked; repeats refused")
     :format(pool, trait and ("RoomRewardMaxHealthTrait +" .. trait.PropertyChanges[1].ChangeValue) or "no trait"))
   return
 end
+-- Every seat the same (P3, D049): seat 1 opened its own share; no retail
+-- choice menu opens on the authority.
 listed = cli("reward list 1")
-local screen = g.ScreenAnchors.ChoiceScreen
-assert(screen and g.ActiveScreens[screen.Name] == screen and screen.Source == reward and screen.KeepOpen)
-assert(g.HasWaitUntil("ScreenInput" .. screen.Name), "stock HandleScreenInput is not waiting")
-assert(listed:find("menu source=" .. pool .. " input=ready", 1, true), "menu not reported ready for input")
-assert(not g.IsUseable({ Id = reward.ObjectId }), "HandleLootPickup leaves the object useable")
-local picked = screen.UpgradeButtons[1]
-local option, rarity = picked.Data.Name, picked.Data.Rarity
-assert(picked.OnPressedFunctionName == "HandleUpgradeChoiceSelection")
-assert(listed:find("option name=" .. option .. " rarity=" .. rarity, 1, true))
-for _, button in ipairs(screen.UpgradeButtons) do
+assert(not g.ScreenAnchors.ChoiceScreen, "a retail choice menu opened on the authority")
+assert(listed:find("share=seat1 round=1 state=open", 1, true), listed)
+local option, rarity
+for name, level in listed:gmatch("option name=([%w_]+) rarity=(%w+)") do
+  if not option then option, rarity = name, level end
   local god = pool:gsub("Upgrade$", "")
-  assert(button.Data.Name:find(god, 1, true) or g.LootData[pool].TraitIndex[button.Data.Name], "foreign option " .. button.Data.Name)
+  assert(name:find(god, 1, true) or g.LootData[pool].TraitIndex[name], "foreign option " .. name)
 end
+assert(option and rarity ~= "nil", "seat 1 roll has no option")
+assert(g.IsUseable({ Id = reward.ObjectId }), "the world object stays useable while shares are open")
 
--- Seat 2 takes its own share while the primary's menu is open.
+-- Seat 2 takes its own share.
 local guestList = cli("reward list 2")
-assert(guestList:find("type=boon name=" .. pool .. " share=seat2 round=1 state=available", 1, true), "no guest share")
+assert(guestList:find("type=boon name=" .. pool .. " share=seat2 round=1 state=available", 1, true), "no seat 2 share")
 assert(cli("reward choose 2 " .. option):match("^ERR .*take the reward first"))
 local opened = cli("reward take 2 " .. reward.ObjectId)
 local guestOptions = assert(opened:match("^OK reward take seat=2 id=%d+ opened name=" .. pool .. " options=([%w_,]+)"), opened)
 guestList = cli("reward list 2")
 local guestOption, guestRarity
 for name, level in guestList:gmatch("option name=([%w_]+) rarity=(%w+)") do
-  -- Prefer an option the primary is not taking, to show the shares are separate.
+  -- Prefer an option seat 1 is not taking, to show the shares are separate.
   if not guestOption or (guestOption == option and name ~= option) then guestOption, guestRarity = name, level end
 end
-assert(guestOption and guestRarity ~= "nil", "guest roll has no rarity")
+assert(guestOption and guestRarity ~= "nil", "seat 2 roll has no rarity")
 assert(cli("reward choose 2 NotAnOption"):match("^ERR "))
 
--- Primary chooses: the stock button press, then the stock grant and exit unlock.
+-- Seat 1 chooses first: retail grant in its context, then the world part of
+-- the first claim (required object cleared, exits unlocked) at once.
 local beforeHost = #host.Traits
 local chose = cli("reward choose 1 " .. option)
-assert(chose:match("^OK reward choose seat=1 option=" .. option .. " state="), chose)
-advance(3)
+assert(chose:match("^OK reward choose seat=1 option=" .. option .. " state=granted instance="), chose)
 local held = host.TraitDictionary[option] and host.TraitDictionary[option][1]
-assert(held and held.Name == option and held.Rarity == rarity, "primary does not hold " .. option)
+assert(held and held.Name == option and held.Rarity == rarity, "seat 1 does not hold " .. option)
 assert(#host.Traits == beforeHost + 1)
-assert(g.MapState.RoomRequiredObjects[reward.ObjectId] == nil, "reward still required")
-assert(not g.ActiveScreens[screen.Name] and screen.ChoiceMade, "menu not closed")
-assert(g.CheckRoomExitsReady(room) == true and room.ExitsUnlocked == true, "exits not unlocked")
+assert(g.MapState.RoomRequiredObjects[reward.ObjectId] == nil, "reward still required after the first claim")
+assert(g.CheckRoomExitsReady(room) == true, "exits not ready after the first claim")
 advance(3)
 assert(unlocked == 1 and door.ReadyToUse == true, "stock UnlockRoomExits did not reach DoUnlockRoomExits")
-print(("primary holds %s/%s; RoomRequiredObjects cleared; CheckRoomExitsReady=true ExitsUnlocked=true door.ReadyToUse=%s")
+assert(g.IdExists({ Id = reward.ObjectId }) and g.IsUseable({ Id = reward.ObjectId }),
+  "the object left before seat 2 claimed")
+print(("seat 1 holds %s/%s; first claim: RoomRequiredObjects cleared, CheckRoomExitsReady=true, door.ReadyToUse=%s")
   :format(held.Name, held.Rarity, tostring(door.ReadyToUse)))
 listed = cli("reward list 1")
 assert(listed:find("held name=" .. option .. " rarity=" .. rarity .. " stacks=1", 1, true))
-assert(cli("reward choose 1 " .. option):match("^ERR .*already claimed choice=" .. option), "repeat primary choose accepted")
-assert(cli("reward take 1 " .. reward.ObjectId):match("^ERR "), "taken reward taken twice")
+assert(cli("reward choose 1 " .. option):match("^ERR .*already%-taken choice=" .. option), "repeat seat 1 choose accepted")
+assert(cli("reward take 1 " .. reward.ObjectId):match("^ERR .*already%-taken"), "seat 1 took its share twice")
 
 -- Seat 2's receipt protocol around the retail grant (D001/D025: its own roll,
 -- claimed once). A reconnect keeps the roll.
@@ -359,31 +356,34 @@ assert(refused:match("^ERR .*grant not confirmed"), refused)
 assert(#guest.Traits == guestTraitsBefore and not guest.TraitDictionary[guestOption], "refused grant left a trait")
 shareReward.seats[1].instanceId, shareReward.seats[1].realId = shareReward.seats[1].realId, nil
 
--- Seat 2's share is unaffected by the primary's grant and is granted once.
+-- Seat 2's share is unaffected by seat 1's grant and is granted once; the
+-- last online seat's claim takes the object out of the world.
 local hostTraits = #host.Traits
 local hostCache = host.HeroTraitValuesCache
 local granted = cli("reward choose 2 " .. guestOption)
 assert(granted:find("instance=" .. expectedId, 1, true), "receipt id " .. granted)
 -- Retail AddTraitToHero ran with CurrentRun.Hero = seat 2 (hack/guest_boon.lua):
--- its dictionary and caches were rebuilt for it, the primary's are untouched.
-assert(g.CurrentRun.Hero == host and host.HeroTraitValuesCache == hostCache, "primary caches replaced")
-assert(guest.SlottedTraits and guest.TraitDictionary[guestOption], "guest dictionary not rebuilt")
+-- its dictionary and caches were rebuilt for it, seat 1's are untouched.
+assert(g.CurrentRun.Hero == host and host.HeroTraitValuesCache == hostCache, "seat 1 caches replaced")
+assert(guest.SlottedTraits and guest.TraitDictionary[guestOption], "seat 2 dictionary not rebuilt")
 assert(granted:match("^OK reward choose seat=2 option=" .. guestOption .. " state=granted instance="), granted)
 local guestHeld = guest.TraitDictionary[guestOption] and guest.TraitDictionary[guestOption][1]
 assert(guestHeld and guestHeld.Rarity == guestRarity and #host.Traits == hostTraits)
 assert(not host.TraitDictionary[guestOption] or host.TraitDictionary[guestOption][1] ~= guestHeld)
-assert(not guest.TraitDictionary[option] or option == guestOption, "primary grant leaked to seat 2")
-assert(cli("reward choose 2 " .. guestOption):match("^ERR .*already claimed"), "repeat guest choose accepted")
+assert(not guest.TraitDictionary[option] or option == guestOption, "seat 1 grant leaked to seat 2")
+assert(cli("reward choose 2 " .. guestOption):match("^ERR .*already%-taken"), "repeat seat 2 choose accepted")
 guestList = cli("reward list 2")
 assert(guestList:find("state=consumed choice=" .. guestOption, 1, true)
   and guestList:find("held name=" .. guestOption .. " rarity=" .. guestRarity, 1, true))
+assert(not g.IdExists({ Id = reward.ObjectId }), "every online seat claimed: the object is gone")
+assert(unlocked == 1, "exits unlocked once")
 if firstRun then
   -- Both seats draw from the room's fixed first-run list, all Common (stock ForceCommonLootFirstRun).
   local allowed = {}
   for _, name in ipairs(firstRunTable) do allowed[name] = true end
-  for _, button in ipairs(screen.UpgradeButtons) do assert(allowed[button.Data.Name] and button.Data.Rarity == "Common") end
-  for name in guestOptions:gmatch("[%w_]+") do assert(allowed[name], "guest option outside the first-run table: " .. name) end
-  assert(guestRarity == "Common")
+  for name in listed:gmatch("option name=([%w_]+)") do assert(allowed[name], "seat 1 option outside the first-run table: " .. name) end
+  for name in guestOptions:gmatch("[%w_]+") do assert(allowed[name], "seat 2 option outside the first-run table: " .. name) end
+  assert(rarity == "Common" and guestRarity == "Common")
 end
-print(("reward-cli %s%s: primary %s/%s, seat 2 %s/%s (options %s); exits unlocked; repeats refused")
+print(("reward-cli %s%s: seat 1 %s/%s, seat 2 %s/%s (options %s); exits unlocked at the first claim; object gone after the last; repeats refused")
   :format(pool, firstRun and " first-run" or "", option, rarity, guestOption, guestRarity, guestOptions))

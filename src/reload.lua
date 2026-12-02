@@ -57,10 +57,10 @@ local function candidateRuntime()
     ["hack/nameplates.lua"] = { "update", "write" },
     ["hack/game.lua"] = { "new", "Install", "OnMap", "PushInput", "SubmitInput", "UpdateInputOwner", "Step", "BodyReport", "RoomRewards", "ReadHeroes",
       "NightStatus",
-      "SelectBoon", "GrantGuestBoon", "ClaimGuestBoon", "ClaimBoon", "ObserveTraitGrant", "ApplyGuestSplash",
+      "SelectBoon", "ClaimBoon", "ApplyGuestSplash", "SeatHero", "StockSeat", "Representative",
       "RewardCommand", "ObserveHeroSetup", "InstallHubObserver", "GuestCombatRun",
-      -- Called by the wrappers the stock globals keep across a reload.
-      "InstallPrimaryDown", "ObservePrimaryDown" },
+      -- Called by the retail hooks the registry keeps across a reload.
+      "InstallHooks", "RefreshHooks", "SeatDownHooks", "RewardHooks", "RoomSyncHooks", "GuardSave" },
     ["dev/bridge.lua"] = { "controlRoot", "sync", "statusText", "claimLines", "actorLine" },
     ["dev/console.lua"] = { "new", "execute" },
     ["protocol/session.lua"] = { "new", "join", "count", "drop", "isAuthority" },
@@ -138,8 +138,8 @@ local function updateHud(now, hostActors)
     local room = gameState:ActiveRoom(g)
     local heroes = hostActors and hostActors.room and room and hostActors.room.name == room.Name
       and hostActors.heroes or gameState:ReadHeroes()
-    local viewer = config.role == "serve+play" and gameState.hostSeat or nil
-    active.Nameplates.update(state, g, room, heroes, viewer, gameState:HeroId())
+    -- The authority window sits nobody (D049): a label over every seat's hero.
+    active.Nameplates.update(state, g, room, heroes, nil, gameState:HeroId())
   end
 end
 
@@ -185,11 +185,9 @@ local function prepare()
     return candidate, nil, candidate.Game.new()
   end
   local session = candidate.Session.new(config.role, config.maxPlayers)
-  local slot
-  if config.role == "serve+play" then slot = candidate.Session.join(session, config.playerName or "Player") end
   local newControl = candidate.Menu.new(session)
-  local newGame = candidate.Game.new(session, slot)
-  return candidate, newControl, newGame, slot
+  local newGame = candidate.Game.new(session)
+  return candidate, newControl, newGame
 end
 
 local function startPlayers()
@@ -255,7 +253,7 @@ local function publishReload(rebound)
 end
 
 function Reload.load()
-  local ok, candidate, newControl, newGame, slot = pcall(prepare)
+  local ok, candidate, newControl, newGame = pcall(prepare)
   if ok then
     local armed, armError = pcall(armGate, active, candidate)
     if not armed then rom.log.warning("[Hades2Together] guest gate failed: " .. tostring(armError)) end
@@ -288,12 +286,6 @@ function Reload.load()
         end
       end)
     end
-    if control then
-      -- D039 prompt buttons of the authority window: Game:ExitVote, as the CLI.
-      rom.gui.add_imgui(function()
-        if gameState and gameState.DrawExitPrompt then gameState:DrawExitPrompt(ImGui) end
-      end)
-    end
   end
   if newGame then
     if control then gameState:Install() end
@@ -312,8 +304,8 @@ function Reload.load()
     active.Menu.publish(control, gameState, "waiting for first game update")
     print("[Hades2Together] status " .. control.statusPath)
     rom.log.info(string.format(
-      "[Hades2Together] control queue ready, role=%s slot=%s page=http://127.0.0.1:%s/",
-      gameState.session.role, tostring(slot), tostring(config.devPort)
+      "[Hades2Together] control queue ready, role=%s page=http://127.0.0.1:%s/",
+      gameState.session.role, tostring(config.devPort)
     ))
   elseif ok then
     rom.log.info(("[Hades2Together] Lua reloaded generation=%d rebound=%s"):format(generation,

@@ -1,6 +1,6 @@
 # 网络
 
-权威（`role="serve"`，不坐人；dual 测试仍用 `"serve+play"`）在 `playerPort`（默认 27780）上监听，绑定 `bindAddress`（默认本机回环，跨机时设为权威的局域网地址）。每个访客（`role="play"`）用 `serverAddress`、`playerPort` 和自己唯一的 `playerName` 连接。修改启动配置要重启进程。
+权威（`role="serve"`，不坐人）在 `playerPort`（默认 27780）上监听，绑定 `bindAddress`（默认本机回环，跨机时设为权威的局域网地址）。每个访客（`role="play"`）用 `serverAddress`、`playerPort` 和自己唯一的 `playerName` 连接。修改启动配置要重启进程。
 
 Hell2Modding 1.0.125 预加载 `require("socket")`（LuaSocket）。离线测试用带 LuaSocket 的 `texlua`/`luatex --luaonly`。
 

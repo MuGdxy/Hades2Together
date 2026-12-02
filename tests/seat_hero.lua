@@ -159,9 +159,9 @@ function env.import(path)
   return modules[path]
 end
 local Session = env.import("protocol/session.lua")
-local session = Session.new("serve+play")
+local session = Session.new("serve")
 assert(Session.join(session, "Host") == 1)
-local game = env.import("hack/game.lua").new(session, 1)
+local game = env.import("hack/game.lua").new(session)
 assert(Session.join(session, "Guest2", 2))
 local slot = session.slots[2]
 game:Install()
@@ -218,7 +218,7 @@ local check = Ctx.integrity(host, guest)
 eq(check.unexplained, 0, "integrity: no unexplained key difference")
 for _, row in ipairs(Ctx.integrityRows(host, guest)) do print("integrity " .. row) end
 local integrityReply = game:SeatContextCommand({ "seatctx", "integrity", "2" })
-assert(integrityReply:find("OK seatctx integrity\n  run room=F_Combat01 handlingDeath=false hub=none primaryDown=false\n  primary id=40000 hp=", 1, true)
+assert(integrityReply:find("OK seatctx integrity\n  run room=F_Combat01 handlingDeath=false hub=none down=false representative=1\n  stock seat1 id=40000 hp=", 1, true)
   and integrityReply:find("\n  seat2 id=1000002 hp=", 1, true)
   and integrityReply:find("missing=0 extra=0 unexplained=0", 1, true), integrityReply)
 print(integrityReply)
@@ -395,25 +395,19 @@ game:RefreshSeatContext()
 -- 8. A guest killed in its own context is not taken for the primary: retail
 -- Kill runs with the primary as CurrentRun.Hero (the unit dies, the run goes on).
 local killedAs
-local hooks = game.primaryDownHooks
-local originalKill = hooks.Kill
--- primary_down's wrapper calls the original Kill it captured at install.
-local captured = stock.Kill
 local probe = function(victim) killedAs = stock.CurrentRun.Hero end
-game.primaryDownHooks.Kill = probe
-local PrimaryDown = modules["hack/primary_down.lua"]
-Ctx.scoped(s, run, guest, function() PrimaryDown.kill(game, stock, probe, guest, { Killed = true }) end)
-game.primaryDownHooks.Kill = originalKill
-eq(killedAs, host, "retail Kill ran with the primary as CurrentRun.Hero")
-eq(game.primaryDown, nil, "the primary is not down")
+local Down = modules["hack/down.lua"]
+Ctx.scoped(s, run, guest, function() Down.kill(game, stock, probe, guest, { Killed = true }) end)
+eq(killedAs, host, "retail Kill ran with the stock hero as CurrentRun.Hero")
+eq(game:SeatIsDown(1), false, "seat 1 is not down")
 eq(stock.CurrentRun.Hero, host, "rest value after the guest's death")
-assert(captured, "Kill wrapped")
+eq(table.concat(modules["hack/hooks.lua"].chain(game:Hooks(), "Kill"), ","), "seatDown", "Kill hooked once")
 
 ------------------------------------------------------------------------------
 -- 9. A new run: a new seat hero table.
 local run2 = { Hero = host, CurrentRoom = room, BannedTraits = {}, PickedTraits = {}, RoomHistory = {} }
 stock.CurrentRun = run2
-local fresh = Ctx.seatHero(s, stock, run2, slot)
+local fresh = Ctx.createSeatHero(s, stock, run2, slot)
 assert(fresh ~= guestTable and #fresh.Traits == 0, "a new run starts the seat with a new hero table")
 stock.CurrentRun = run
 

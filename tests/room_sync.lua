@@ -227,9 +227,9 @@ local function authority(timeout)
   g = stockGame()
   env.rom.game = g
   env.config.roomSyncTimeout = timeout
-  local session = Session.new("serve+play", 4)
+  local session = Session.new("serve", 4)
   local seat = Session.join(session, "Host")
-  local game = Game.new(session, seat)
+  local game = Game.new(session)
   game.inputSequences = {}
   local room = { Name = "F_Combat01" }
   game.current = { room = room, inst = 7 }
@@ -250,7 +250,7 @@ local function authority(timeout)
   function game:SubmitInput(_, s) self.inputSequences[s] = (self.inputSequences[s] or 0) + 1; return true end
   function game:ViewSnapshot(actors, tick, ack) return WorldView.snapshot(self, g, actors, tick, 4, ack) end
   local server = assert(Server.live(api, 27780, game))
-  game:InstallRoomSync()
+  game:InstallHooks()
   return server, api, game, room
 end
 

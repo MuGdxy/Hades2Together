@@ -1,11 +1,10 @@
 # 两席自动打怪（测试工具）
 
-`tools/bots/` 让同机双实例（`docs/dual-instance.md`）的两个席位各自追踪并攻击不同的敌人，用于录制和验收。只是测试工具，不进 `src/`（D029）；输入全部走现有 CLI 输入路径，不发窗口按键、不操作 GUI（D037）。
+`tools/bots/` 让常驻三实例（`docs/trio.md`，`trio bots` 同参数）的两个席位各自追踪并攻击不同的敌人，用于录制和验收。只是测试工具，不进 `src/`（D029）；输入全部走现有 CLI 输入路径，不发窗口按键、不操作 GUI（D037）。
 
 ```powershell
-.\tools\h2t.ps1 dual start
-.\tools\h2t.ps1 dual god all on
-.\tools\h2t.ps1 dual enter F_Combat01
+.\tools\h2t.ps1 trio god all on
+.\tools\h2t.ps1 trio enter F_Combat01
 .\tools\h2t.ps1 bots start [--seats 1,2] [--seconds N] [--aim off|target] [--skew D] [--no-aim-gate]   # 后台运行，默认 1,2 与 120 s，最多 1200 s
 .\tools\h2t.ps1 bots status    # 每席目标、距离、模式、出招次数与最近出招时刻、命中/伤害/击杀
 .\tools\h2t.ps1 bots stop

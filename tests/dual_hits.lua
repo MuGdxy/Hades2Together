@@ -21,8 +21,10 @@ end
 local host = { ObjectId = 40000 }
 local guest = { ObjectId = 1000001 }
 g.CurrentRun = { Hero = host }
-local game = { hostSeat = 1, session = { slots = { [1] = {}, [2] = {} } } }
+local game = { session = { slots = { [1] = {}, [2] = {} } } }
 function game:BoundGuestUnit(seat) return seat == 2 and guest or nil end
+-- No host seat: every seat's hero through Game:SeatHero (seat 1 has the stock unit).
+function game:SeatHero(seat) if seat == 1 then return host end return self:BoundGuestUnit(seat) end
 
 eq(Hits.seatOf(game, g, 40000), 1, "host hero")
 eq(Hits.seatOf(game, g, 1000001), 2, "guest unit")

@@ -26,6 +26,8 @@
 -- load path is routed before OnAnyLoad first runs. The status lines are in
 -- hack/guest_gate_status.lua (config.diagnostics).
 
+local Hooks = import("hack/hooks.lua")
+local SeatContext = import("hack/seat_context.lua")
 local Migrate = import("migrate.lua")
 
 local Gate = {}
@@ -153,7 +155,7 @@ Gate.ROUTED = { "StartRoom", "RestoreUnlockRoomExits", "DeathAreaRoomTransition"
   "SetupObstacle", "LoadMap", "SetConfigOption", "SpawnObstacle", "SpawnUnit" }
 
 function Gate.new()
-  return { installed = false, originals = {}, wrappers = {}, rejected = {}, seq = 0,
+  return { installed = false, hooks = Hooks.new(), rejected = {}, seq = 0,
     startRoom = 0, failures = {}, log = {}, follows = 0, refusedLoads = {},
     config = {}, configRefused = {}, spawns = { view = 0, passed = 0, hidden = 0, destroyed = 0 }, localSpawned = {},
     startFailed = 0, exitFromDoor = { uses = 0, sent = 0, failed = 0 }, followTimeouts = 0 }
@@ -216,7 +218,7 @@ local function heroGuard(state, g, record)
     session.BlockSpawns = true -- HandleEnemySpawns waits on this
     session.BlockHeroDeath = true
   end
-  local hero = g.CurrentRun and g.CurrentRun.Hero
+  local hero = SeatContext.taskHero(g)
   if hero and record then state.heroHp, state.heroId = hero.Health, hero.ObjectId end
 end
 
@@ -226,10 +228,11 @@ local function camera(state, g, run, room, roomData)
     local clamps = roomData.CameraClamps or call(state, g, "GetDefaultClampIds")
     if clamps then call(state, g, "SetCameraClamp", { Ids = clamps, SoftClamp = roomData.SoftClamp }) end
   end
+  local hero = SeatContext.taskHero(g)
   if room.HeroStartPoint ~= nil then
-    call(state, g, "Teleport", { Id = run.Hero.ObjectId, DestinationId = room.HeroStartPoint, OnlyIfDestinationExits = true })
+    call(state, g, "Teleport", { Id = hero.ObjectId, DestinationId = room.HeroStartPoint, OnlyIfDestinationExits = true })
   end
-  call(state, g, "LockCamera", { Id = run.Hero.ObjectId, Duration = 0 })
+  call(state, g, "LockCamera", { Id = hero.ObjectId, Duration = 0 })
   call(state, g, "AdjustZoom", { Fraction = roomData.ZoomFraction or 1.0 })
   call(state, g, "FadeIn", { Duration = 0.0 })
 end
@@ -277,7 +280,8 @@ function Gate.startRoom(state, g, run, room, hub)
       call(state, g, "ValidateMaxMana")
     end
   end
-  call(state, g, "SwitchActiveUnit", { Id = run.Hero.ObjectId })
+  local hero = SeatContext.taskHero(g)
+  call(state, g, "SwitchActiveUnit", { Id = hero.ObjectId })
   heroGuard(state, g, true)
   if g.SessionMapState then g.SessionMapState.DeferredUnitInitialization = nil end
   call(state, g, "DisableRoomTraps")
@@ -300,7 +304,7 @@ function Gate.startRoom(state, g, run, room, hub)
   local map = g.MapState
   for _, registry in ipairs({ "ActiveObstacles", "RoomRequiredObjects" }) do
     for id in pairs(type(map) == "table" and type(map[registry]) == "table" and map[registry] or {}) do
-      if id ~= run.Hero.ObjectId then
+      if id ~= hero.ObjectId then
         Gate.disarm(g, id)
         state.purged = (state.purged or 0) + 1
       end
@@ -336,10 +340,11 @@ local function count(state, name)
   end
 end
 
--- The stock body of a routed entry (the local hero's SetupEvents only).
-local function stock(state, name, ...)
-  return state.originals[name](...)
+-- The retail function under the gate's hook.
+local function original(state, g, name)
+  return Hooks.original(state.hooks, g, name)
 end
+
 
 local function hubRecord(g, source)
   if type(source) ~= "table" or type(g.HubRoomData) ~= "table" then return nil end
@@ -392,8 +397,8 @@ function route.RunEventsGeneric(state, g, events, source, ...)
   if events == nil then return end
   local run = g.CurrentRun
   if type(g.HeroData) == "table" and events ~= nil and events == g.HeroData.SetupEvents
-    and run and source == run.Hero then
-    return stock(state, "RunEventsGeneric", events, source, ...)
+    and source ~= nil and source == SeatContext.taskHero(g) then
+    return original(state, g, "RunEventsGeneric")(events, source, ...)
   end
   local hub = hubRecord(g, source)
   if hub and events ~= nil and events == source.OnLoadEvents then
@@ -439,7 +444,7 @@ function route.SetConfigOption(state, g, args, ...)
   local name = type(args) == "table" and args.Name or nil
   if Gate.runtimeOption(name, g) or Gate.runtimeValue(name, type(args) == "table" and args.Value) then
     state.config[name] = (state.config[name] or 0) + 1
-    return state.originals.SetConfigOption(args, ...)
+    return original(state, g, "SetConfigOption")(args, ...)
   end
   count(state, "SetConfigOption")
   local key = tostring(name):gsub("[%s=,]", "_"):sub(1, 40)
@@ -482,18 +487,18 @@ end
 -- Gate.SPAWN_WATCH: a view spawn (H2TView) and a presentation spawn pass;
 -- a local gameplay spawn is counted and hidden.
 local function watchSpawn(state, g, name, args, ...)
-  local original = state.originals[name]
+  local retail = original(state, g, name)
   if type(args) == "table" and args.H2TView then
     args.H2TView = nil
     state.spawns.view = state.spawns.view + 1
-    return original(args, ...)
+    return retail(args, ...)
   end
   local unit = name == "SpawnUnit"
   if not unit and not gameplayObject(g, args) then
     state.spawns.passed = state.spawns.passed + 1
-    return original(args, ...)
+    return retail(args, ...)
   end
-  local id = original(args, ...)
+  local id = retail(args, ...)
   count(state, name)
   hideLocal(state, g, id, type(args) == "table" and args.Name, unit)
   return id
@@ -542,17 +547,17 @@ function Gate.exitVoteFromDoor(state, id)
   return sent, reason
 end
 
--- original stays in the closure: a wrapper someone retained (a coroutine,
--- another mod's upvalue) still reaches the stock body after Gate.uninstall
--- cleared state.originals.
-local function wrap(state, g, name, original)
+-- The gate's hook of one retail global (registry owner "gate",
+-- hack/hooks.lua): off, it passes straight through; on, a routed entry runs
+-- its guest version, any other target is refused and counted.
+local function hookFor(state, g, name)
   local routed = route[name]
   local extra = refuse[name]
-  return function(...)
+  return function(nextFn, ...)
     if not state.installed then
       local args = ...
       if type(args) == "table" and (name == "SpawnObstacle" or name == "SpawnUnit") then args.H2TView = nil end
-      return original(...)
+      return nextFn(...)
     end
     if routed then return routed(state, g, ...) end
     count(state, name)
@@ -572,37 +577,35 @@ local function targets()
   return names
 end
 
--- Idempotent: wraps every target the game defines and is not wrapped yet. A
--- stock script that defines (or redefines) a target later is wrapped on the
--- next call. `where` names the import or caller for the order evidence.
+-- Idempotent: hooks every target the game defines, one layer each (the
+-- registry); a stock script that defines (or redefines) a target later is
+-- hooked on the next call. `where` names the import or caller for the order
+-- evidence.
 function Gate.install(state, g, where)
   Gate.migrate(state)
   state.installed = true
+  local reg = state.hooks
   for _, name in ipairs(targets()) do
-    local current = g[name]
-    if type(current) == "function" and current ~= state.wrappers[name] then
-      state.originals[name] = current
-      state.wrappers[name] = wrap(state, g, name, current)
-      g[name] = state.wrappers[name]
+    local chain = reg.chains[name]
+    local was = chain and chain.original
+    Hooks.set(reg, g, name, "gate", hookFor(state, g, name))
+    local now = reg.chains[name] and reg.chains[name].original
+    if now and now ~= was then
       local seq = event(state, ("installed %s via %s"):format(name, tostring(where)))
       -- The first installation is the audit point; a hot reload reinstalls.
       if name == "StartRoom" and not state.startRoomInstalledSeq then state.startRoomInstalledSeq = seq end
     end
   end
   -- A reinstall (hot reload) after a guest room started keeps the hero guarded.
-  if state.startRoom > 0 and g.CurrentRun and g.CurrentRun.Hero and g.CurrentRun.Hero.InvulnerableFlags then
-    heroGuard(state, g)
-  end
+  local hero = SeatContext.taskHero(g)
+  if state.startRoom > 0 and hero and hero.InvulnerableFlags then heroGuard(state, g) end
 end
 
--- Restores every original this state replaced and the session flags the
--- gate set. A function the game has since redefined is left alone.
+-- Restores every original this state hooked and the session flags the gate
+-- set. A dispatcher someone retained passes straight through.
 function Gate.uninstall(state, g)
   state.installed = false
-  for name, wrapper in pairs(state.wrappers) do
-    if g[name] == wrapper then g[name] = state.originals[name] end
-    state.wrappers[name], state.originals[name] = nil, nil
-  end
+  Hooks.uninstall(state.hooks, g)
   if state.heroId and type(g.SetPlayerVulnerable) == "function" then pcall(g.SetPlayerVulnerable, "H2TGuest") end
   local saved = state.sessionSaved
   if saved and saved.table == g.SessionState then
@@ -658,7 +661,7 @@ function Gate.follow(state, g, name, now)
     return "already"
   end
   local room = Gate.minimalRoom(g, name)
-  local load = state.originals.LoadMap or g.LoadMap
+  local load = original(state, g, "LoadMap")
   if not room or type(run) ~= "table" or type(load) ~= "function" or type(g.thread) ~= "function" then
     state.followError = "cannot follow to " .. tostring(name)
     return state.followError

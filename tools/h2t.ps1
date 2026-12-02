@@ -177,17 +177,6 @@ if ($Command -and $Command.Count -gt 0) {
         }
         exit 0
     }
-    if ($head -ceq 'dual') {
-        # Test-only: authority and guest Hades II on this machine (tools/dual).
-        try {
-            . "$PSScriptRoot/dual/dual.ps1"
-            Invoke-DualAction @($Command | Select-Object -Skip 1) | ConvertTo-Json -Depth 6
-        } catch {
-            Write-Error $_.Exception.Message
-            exit 2
-        }
-        exit 0
-    }
     if ($head -ceq 'record') {
         # Test-only: OBS recording of the dual package windows (tools/media, docs/media.md).
         try {
@@ -275,9 +264,8 @@ if ($Command -and $Command.Count -gt 0) {
         Write-Output "env kill-all dispatches stock deaths to current hostiles on the local authority. Read the game receipt with status."
         Write-Output 'trace record <seconds> <out> [seat] | trace info <file> (test-only snapshot v2 recorder; authority needs allowWatch, docs/view-protocol.md)'
         Write-Output 'view synth <out> [options] | replay <trace> | stop | status | capture <label> | check <trace> | anim <k> <clip> [Key=Value ...] (test-only guest view, docs/guest-view.md)'
-        Write-Output 'dual prepare [Setup.exe] [guestview] | start [guest] | status | enter <map> [timeout] | god <seat|all> on|off | ready normal|drop|delay <s> | stop | input <x> <y> [seconds] [Attack1|Attack2] | rtt [count] | mouse [passthrough on|off] (test-only two-instance probe, docs/dual-instance.md)'
         Write-Output 'trio run --owner <task> --expect <duration> [--wait s] --cmd "<command>" | status | attach | lock [extend --owner <task> --by <duration>] | parity | (inside run) start|recover|stop|reload|reset|enter|input|god|latency|mouse|bots|record (test-only resident server + two guests, docs/trio.md)'
-        Write-Output 'bots start [--seats 1,2] [--seconds N] | status | stop (test-only duo bots on the dual package, docs/bots.md)'
+        Write-Output 'bots start [--seats 1,2] [--seconds N] | status | stop (test-only duo bots, docs/bots.md)'
         Write-Output "player remove <slot|name> marks the seat offline. Use player add <same name> to reconnect."
         if (Get-ReadOnlyMode (Get-ControlStatus)) {
             Write-Output "Read-only client. Run h2t.ps1 status to view the latest snapshot."
@@ -384,7 +372,6 @@ $assets = @{
     '/index.html' = @('index.html', 'text/html')
     '/control.css' = @('control.css', 'text/css')
     '/control.js' = @('control.js', 'text/javascript')
-    '/dual.js' = @('dual.js', 'text/javascript')
     '/trio.js' = @('trio.js', 'text/javascript')
     '/trace.js' = @('trace.js', 'text/javascript')
     '/bots.js' = @('bots.js', 'text/javascript')
@@ -495,44 +482,6 @@ function Get-WebCommand($Request) {
             if ($buttons -and $buttons -cnotmatch '\A(Attack1|Attack2)( (Attack1|Attack2))?\z') { return }
             return ("input $seat $x $y $buttons").TrimEnd()
         }
-    }
-}
-
-# Test-only two-instance probe (tools/dual): GET /api/dual reads status,
-# POST /api/dual/action?op=prepare|start|stop|latency&rtt=<ms>&jitter=<ms> runs the same backend as the CLI.
-function Send-DualResponse($Context, [string]$Address) {
-    $request = $Context.Request
-    $method = if ($request.Url.AbsolutePath -ceq '/api/dual/action') { 'POST' } else { 'GET' }
-    if ($request.HttpMethod -cne $method) {
-        $Context.Response.Headers['Allow'] = $method
-        Write-Response $Context 405 'text/plain' "ERR $method required"
-        return
-    }
-    if (($request.Headers['Origin'] -and $request.Headers['Origin'] -cne $Address) -or
-        $request.Headers['Sec-Fetch-Site'] -eq 'cross-site') {
-        Write-Response $Context 403 'text/plain' 'ERR local page required'
-        return
-    }
-    try {
-        $query = Get-WebQuery $request.Url
-        if ($null -eq $query -or $request.HasEntityBody) { throw 'Invalid dual arguments.' }
-        . "$PSScriptRoot/dual/dual.ps1"
-        if ($method -ceq 'POST') {
-            if ($query.op -ceq 'latency' -and $query.Count -eq 3 -and $query.rtt -cmatch '\A\d{1,4}(\.\d+)?\z' -and $query.jitter -cmatch '\A\d{1,4}(\.\d+)?\z') {
-                $result = Invoke-DualAction @('latency', $query.rtt, $query.jitter)
-            } elseif ($query.Count -ne 1 -or $query.op -cnotin @('prepare', 'start', 'stop')) {
-                throw 'Use op=prepare, start, stop or latency&rtt=<ms>&jitter=<ms>.'
-            } else {
-                $result = Invoke-DualAction @($query.op)
-            }
-        } elseif ($query.Count -eq 0) {
-            $result = Invoke-DualAction @('status')
-        } else {
-            throw 'Status takes no arguments.'
-        }
-        Write-Response $Context 200 'application/json' ($result | ConvertTo-Json -Depth 6 -Compress)
-    } catch {
-        Write-Response $Context 400 'application/json' (@{ error = $_.Exception.Message } | ConvertTo-Json -Compress)
     }
 }
 
@@ -737,8 +686,6 @@ try {
         try {
             if ($path -cin @('/api/trace', '/api/trace/action')) {
                 Send-TraceResponse $context $address
-            } elseif ($path -cin @('/api/dual', '/api/dual/action')) {
-                Send-DualResponse $context $address
             } elseif ($path -cin @('/api/trio', '/api/trio/action')) {
                 Send-TrioResponse $context $address
             } elseif ($path -cin @('/api/bots', '/api/bots/action')) {

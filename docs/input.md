@@ -90,7 +90,7 @@
 - 两种做法：(1) 钩 `MouseHandler::GetCurrentState/GetPreviousState/IsButtonDown`，H2T 会话中对左/右键返回“未按下”——最简单，但原版菜单的鼠标点击也一起失效（GUI 组件 `OnMouseButtonPress` 走同一个 `MouseHandler`）；(2) 会话开始时在内存里把战斗类控制（`Attack`、`Special`、`Cast`、`Rush` 等）的 `RemappableControl` 鼠标键改成“无”，结束时恢复——只影响战斗，菜单照常，也不落盘（不调用 `Controls::SaveControls`）。推荐 (2)。
 - 代价：钩子在加载器里（`native/host-input` + `../h2t-input-loader`，见 `native/host-input/README.md`），要重建 `d3d12.dll`、更新 `dual prepare` 钉死的加载器哈希，并按现有做法核对 EXE/PDB 哈希；`RemappableControl` 的内存布局（鼠标键字段偏移）需要先逆向确认。估计 1–2 天（含实机验证）。ImGui 窗口按上述结构也不受影响（未实机确认）。
 
-首席倒下时，已连接且存活的访客可走到出口或开门所需的奖励旁，按 `Use` 交互。权威选择 150 单位内最近的可用目标，出口仍由原版检查清怪、奖励和费用。玩家终端使用 `input 0 0 Use`，再发 `input 0 0` 松开。若拾取打开原版祝福菜单，按住上或下并按 `Use` 可移动一项，单按 `Use` 确认当前项。
+**`Use`（P3，每席相同）**：任何席位的输入帧里按下 `Use`（上升沿）都是该席的交互 `Game:SeatUse(seat)`：在够得着的范围内（物件的 `InteractDistance`，没有时 200）取最近的一个——本席的祝福份额（与 `reward take` 同一函数）或可用的出口（发起/加入出门投票，与 `exit start` 同一函数）。`Use` 不交给原生采样器。NPC 对话等其他交互归 P5/P7。
 
 客户端通过 `Input.frame` 构造同一种状态。权威按连接检查席位，拒绝未知位、额外字段及重复或倒序序号，再用自己的 tick 提交给 `Engine.PushInput`。本地 `input` 和 `play` 也经 `Input.frame` 提交给该引擎入口。同一席位的本地序号在两种命令间连续。播放文件继续使用 `席位 moveX moveY 秒数` 与可选的 `name 席位 名字`，格式错误或轴值越界的播放行会被跳过。
 

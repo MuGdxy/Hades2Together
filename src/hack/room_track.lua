@@ -2,7 +2,7 @@
 -- rooms and the Crossroads hub). Part of the Game class (hack/game.lua).
 
 local HubRoom = import("hack/hub_room.lua")
-local PrimaryDown = import("hack/primary_down.lua")
+local Down = import("hack/down.lua")
 local Util = import("hack/game_util.lua")
 local gameCall = Util.gameCall
 local stockName = Util.stockName
@@ -24,10 +24,11 @@ function Game:LoadedRoom(room)
     return nil
   end
   if HubRoom.isMap(game, load.name) then
-    local observation = hubRoomObservation or self.hubObservation
+    local observation = self.hubObservation
     local setup = observation and observation.setup
-    if not setup or not run.Hero or room ~= game.CurrentHubRoom or setup.run ~= run
-      or setup.hero ~= run.Hero or setup.id ~= run.Hero.ObjectId then return nil end
+    local hero = self:StockHero()
+    if not setup or not hero or room ~= game.CurrentHubRoom or setup.run ~= run
+      or setup.hero ~= hero or setup.id ~= hero.ObjectId then return nil end
     local ok, exists = gameCall("IdExists", { Id = setup.id })
     if not ok or exists ~= true then return nil end
   elseif room ~= run.CurrentRoom then
@@ -68,8 +69,7 @@ local function trackRoom(self, name, room, generation, mapState, run)
 end
 
 function Game:TrackHubRoom()
-  local observation = hubRoomObservation or self.hubObservation
-  if observation and observation.pending then HubRoom.adopt(observation, self) end
+  local observation = self.hubObservation
   local setup = observation and observation.setup
   local game = rom.game
   -- OnAnyLoad and the stock hero setup can run in either order.
@@ -84,15 +84,16 @@ end
 function Game:ObserveHeroSetup(original, room, ...)
   local stock = rom.game
   local run, map = stock.CurrentRun, stock.SessionMapState
-  local results = table.pack(HubRoom.observe(hubRoomObservation or self.hubObservation, stock, original, room, ...))
-  if run == stock.CurrentRun and map == stock.SessionMapState then PrimaryDown.heroSetup(self, stock, room) end
+  local results = table.pack(HubRoom.observe(self:InstallHubObserver(), stock, original, room, ...))
+  if run == stock.CurrentRun and map == stock.SessionMapState then Down.heroSetup(self, stock, room) end
   return table.unpack(results, 1, results.n)
 end
 
+-- The hub hero attachment facts (hack/hub_room.lua); the SetupHeroObject
+-- hook is registered with the others (Game:InstallHooks).
 function Game:InstallHubObserver()
-  self.hubObservation = hubRoomObservation or self.hubObservation or {}
-  HubRoom.adopt(self.hubObservation, self)
-  HubRoom.install(self.hubObservation, rom.game)
+  self.hubObservation = self.hubObservation or {}
+  return self.hubObservation
 end
 
 Part.trackRoom = trackRoom
