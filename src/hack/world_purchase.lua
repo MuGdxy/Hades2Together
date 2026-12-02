@@ -520,6 +520,11 @@ function Game:StoryResetReturn(nextFn, ...)
 end
 
 function Game:PerseatHooks()
+  -- Per-seat state exists only while the seat context is on; off, retail runs
+  -- untouched (the control group of tests/seat_context.lua). `seatctx on|off`
+  -- syncs the hooks again.
+  local s = self:SeatContext()
+  if not (s and s.mode == "on") then return {} end
   local specs = {
     { "IsGameStateEligible", function(nextFn, ...) return self:TeamEligible(nextFn, ...) end },
     { "RequireAffordableGhostAdminItems", function(nextFn, ...) return self:TeamAffordable(nextFn, ...) end },

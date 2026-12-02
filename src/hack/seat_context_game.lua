@@ -337,6 +337,8 @@ function Game:SeatContextCommand(words)
   if (verb == "on" or verb == "off") and n == 2 then
     local ok, why = SeatContext.setMode(s, rom.game, verb, self:Hooks())
     if not ok then return reply("ERR seatctx " .. verb .. " " .. tostring(why)) end
+    -- the perseat hooks exist only while the context is on (hack/world_purchase.lua PerseatHooks)
+    self:InstallHooks()
     self:RefreshSeatContext()
     return reply("OK seatctx " .. verb)
   elseif verb == "status" and n == 2 then
