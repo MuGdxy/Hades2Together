@@ -40,8 +40,21 @@ function Input.frame(tick, playerId, state, seq)
     state.buttons,
     state.aimX,
     state.aimY,
-    seq
+    seq,
+    Input.taps(state.taps)
   )
+end
+
+-- A taps array worth sending: at least one press edge, else nil.
+function Input.taps(taps)
+  if type(taps) ~= "table" then return nil end
+  local out, any = {}, false
+  for index = 1, Actions.COUNT do
+    local n = math.min(Messages.MAX_TAPS, math.max(0, math.floor(tonumber(taps[index]) or 0)))
+    out[index] = n
+    if n > 0 then any = true end
+  end
+  return any and out or nil
 end
 
 return Input

@@ -551,12 +551,17 @@ test("ev2 is sent once to view peers, ui only to its seat, ack in client numberi
   local p2 = api.connect(Messages.hello("P2", nil, 2))
   server:step()
   watch:read(); p1:read(); p2:read()
-  -- Client seq 41 and 42 map to the authority's own seq 1 and 2; no native receipt -> last accepted.
+  -- Client seq 41 and 42 hold the same buttons: one step submits the newest
+  -- (authority/input_edges.lua) as the authority's own seq 1; no native
+  -- receipt -> last accepted.
   p2.incoming = frame(Messages.input(0, 2, 1, 0, 0, 0, 0, 41)) .. frame(Messages.input(0, 2, 1, 0, 0, 0, 0, 42))
   server:step()
   local ack = p2:read()
   p1:read(); watch:read()
   eq(ack[#ack].ack[2], 42, "fallback ack")
+  -- Seq 43 presses Attack1: submitted as the authority's seq 2; the native
+  -- receipt still reports seq 1, so the ack stays at 42.
+  p2.incoming = frame(Messages.input(0, 2, 1, 0, 1, 0, 0, 43))
   game.guestInputs = { [2] = { sequence = 1 } }
   g.SetAnimation({ Name = "Enemy_Brawler_MeleeFire", DestinationId = 50 })
   game.worldView.events[#game.worldView.events + 1] = { tick = server.tick + 1,
@@ -568,7 +573,7 @@ test("ev2 is sent once to view peers, ui only to its seat, ack in client numberi
   eq(a[2].list[1].k, "anim")
   eq(#b[2].list, 2)
   eq(b[2].list[2].k, "ui")
-  eq(b[1].ack[2], 41, "ack follows the native receipt")
+  eq(b[1].ack[2], 42, "ack follows the native receipt")
   eq(#w[2].list, 2, "watcher keeps every seat's events")
 end)
 

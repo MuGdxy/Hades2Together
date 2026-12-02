@@ -15,10 +15,39 @@ local gameCall = Util.gameCall
 local Part = { methods = {} }
 local Game = Part.methods
 
-local function held(readControl, name)
-  return readControl({ Name = name }) and 1 or 0
+-- The stock controls a play client reads from the real device, in action
+-- bit order (protocol/actions.lua). Select and Cancel are menu controls.
+local LOCAL_CONTROLS = { "Attack1", "Attack2", "Attack3", "Rush", "Use", "Shout" }
+
+-- The controls held now: a button mask and the digital movement.
+local function readControls(readControl)
+  local buttons = 0
+  for _, name in ipairs(LOCAL_CONTROLS) do
+    if readControl({ Name = name }) then buttons = buttons + Actions.bit(name) end
+  end
+  local function held(name) return readControl({ Name = name }) and 1 or 0 end
+  return buttons, held("Right") - held("Left"), held("Down") - held("Up")
 end
 
+-- Every draw frame on a play client (client/guest.lua): the real device's
+-- press edges between two 20 Hz input samples (audit B #2). A press shorter
+-- than a sample period is counted here and sent as `taps`.
+function Game:SampleLocalControls()
+  local game = rom and rom.game
+  local readControl = game and game.IsControlDown
+  if type(readControl) ~= "function" then return end
+  local buttons = readControls(readControl)
+  local s = self.localControls or { held = 0 }
+  self.localControls = s
+  s.taps = Actions.edges(s.held, buttons, s.taps)
+  s.held = buttons
+  s.frames = (s.frames or 0) + 1
+end
+
+-- The real device sample for one input frame: held buttons, digital movement
+-- and the press edges since the previous frame (taps). The stock Lua API has
+-- no analog stick or aim readback (IsControlDown only), so a real device
+-- sends digital movement and no aim; the CLI sends both (docs/input.md).
 function Game:ReadLocalInput()
   local game = rom and rom.game
   local readControl = game and game.IsControlDown
@@ -28,14 +57,42 @@ function Game:ReadLocalInput()
   if not self:HeroId() then
     return nil, "local hero is unavailable"
   end
+  local buttons, moveX, moveY = readControls(readControl)
+  local s = self.localControls or { held = 0 }
+  self.localControls = s
+  local taps = Actions.edges(s.held, buttons, s.taps)
+  s.held, s.taps = buttons, nil
+  return { moveX = moveX, moveY = moveY, buttons = buttons, taps = taps }
+end
 
-  return {
-    moveX = held(readControl, "Right") - held(readControl, "Left"),
-    moveY = held(readControl, "Down") - held(readControl, "Up"),
-    buttons = held(readControl, "Attack1") * Actions.bit("Attack1")
-      + held(readControl, "Attack2") * Actions.bit("Attack2")
-      + held(readControl, "Use") * Actions.bit("Use"),
-  }
+-- The buttons the seat's input route takes (Actions.NATIVE_*), the same for
+-- every seat (D049): Attack1 and Attack2 go to the seat's sampler (stock or
+-- guest), Use is the seat's interaction (Game:SeatUse) on every channel.
+function Game:NativeButtons(seat)
+  if not self:InputChannel(seat) then return Actions.NATIVE_SECONDARY end
+  return Actions.NATIVE_FIRST
+end
+
+-- Play client: the stock controls without a native sampler yet stay off for
+-- the local hero, so the prediction never acts on what the authority cannot
+-- (docs/input.md support matrix). Stock ToggleCombatControl with its own
+-- flag; the map's SessionMapState is new after every load, so it is checked
+-- every frame and set again. Returns the names blocked now.
+Part.UNSUPPORTED_CONTROLS = { "Attack3", "Rush", "Shout" }
+Part.UNSUPPORTED_FLAG = "H2TNativeInput"
+function Game:BlockUnsupportedControls()
+  local g = rom.game
+  local blocks = g.SessionMapState and g.SessionMapState.PlayerControlBlocks
+  if type(blocks) ~= "table" or type(g.ToggleCombatControl) ~= "function" then return end
+  local missing = false
+  for _, name in ipairs(Part.UNSUPPORTED_CONTROLS) do
+    if type(blocks[name]) ~= "table" or not blocks[name][Part.UNSUPPORTED_FLAG] then missing = true end
+  end
+  if missing then
+    g.ToggleCombatControl(Part.UNSUPPORTED_CONTROLS, false, Part.UNSUPPORTED_FLAG)
+    self.unsupportedBlocks = (self.unsupportedBlocks or 0) + 1
+  end
+  return true
 end
 
 -- One input route for every seat (no host seat, D048/D049): the seat's

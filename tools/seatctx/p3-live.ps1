@@ -98,7 +98,8 @@ try {
         # ---- X: exit vote started by this seat; the other seat stays silent ------------
         # (trio's test config exitVoteSeconds=1: the vote times out, D039 rule 5 gathers
         # every online hero at the door and the stock door use runs).
-        Note "`n## X$seat seat $seat starts the exit vote, seat $other silent`npre: exits unlocked (R$seat post)"
+        Note "`n## X$seat seat $seat starts the exit vote, seat $other silent`npre: exits unlocked (R$seat post), every offered door leads to F_Combat01 (trio door: retail rolls a random destination, which in a CLI-built run can have no eligible encounter)"
+        $null = Trio @('door', 'F_Combat01')
         $last = StartVote $seat
         Note "X$seat exitLast: $last"
         $initiator = Field $last 'initiator'
@@ -174,6 +175,7 @@ try {
     $postL = Heroes 'L claim post'
     if ((Count $postL.seat2) -ne (Count $preL.seat2) + 1) { Fail "L: seat 2 claim did not grant ($($postL.seat2))" }
     # Seat 2 alone starts the exit vote: it is the only online seat, so it goes at once.
+    $null = Trio @('door', 'F_Combat01')
     $go = StartVote 2
     Note "L exitLast: $go"
     if ((Field $go 'result') -cne 'go') { Fail "L: seat 2 alone did not go at once ($go)" }
