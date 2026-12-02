@@ -176,9 +176,13 @@ end)
 
 test("action agreement counts local and authority fires per weapon", function()
   local own = Own.new({})
-  Own.localActions(own, { WeaponStaffSwing = 3 })
-  Own.localActions(own, { WeaponStaffSwing = 5, WeaponStaffBall = 1 })
+  local record = { WeaponStaffSwing = 3 }
+  Own.localActions(own, record)
+  record.WeaponStaffSwing, record.WeaponStaffBall = 5, 1
+  Own.localActions(own, record)
   eq(own.localFires.WeaponStaffSwing, 2, "deltas only after the baseline")
+  eq(own.localFires.WeaponStaffBall, 1, "a weapon's first fire after the baseline counts (live run 1)")
+  own.localFires.WeaponStaffBall = nil
   Own.authActions(own, { act = { w = "WeaponStaffSwing", ph = "fire", t0 = 10 } })
   Own.authActions(own, { act = { w = "WeaponStaffSwing", ph = "fire", t0 = 10 } })
   Own.authActions(own, { act = { w = "WeaponStaffSwing", ph = "charge", t0 = 12 } })
@@ -186,9 +190,15 @@ test("action agreement counts local and authority fires per weapon", function()
   eq(own.authFires.WeaponStaffSwing, 2)
   local match, total = Own.actionMatch(own.localFires, own.authFires)
   eq(total, 2); eq(match, 1)
-  Own.localActions(own, { WeaponStaffSwing = 6, WeaponStaffBall = 1 })
+  record.WeaponStaffSwing = 6
+  Own.localActions(own, record)
   match, total = Own.actionMatch(own.localFires, own.authFires)
   eq(total, 3); eq(("%.3f"):format(match), "0.667")
+  eq(Own.actionPresence(own.localFires, own.authFires), 1, "both sides fired the staff")
+  own.localFires.WeaponCast = 1
+  eq(Own.actionPresence(own.localFires, own.authFires), 0.5, "a cast only the local hero did")
+  Own.localActions(own, { WeaponStaffSwing = 1 })
+  eq(own.localFires.WeaponStaffSwing, 3, "a new run's record takes a new baseline")
 end)
 
 print(("input_edges: %d passed, %d failed"):format(passed, failures))

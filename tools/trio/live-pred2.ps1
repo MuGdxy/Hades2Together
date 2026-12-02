@@ -57,7 +57,7 @@ function Readback([string]$Phase, [int]$Seat) {
         seat = $Seat
         errP95 = $guest.ownSeat.errP95; errMax = $guest.ownSeat.errMax; errMedian = $guest.ownSeat.errMedian; samples = $guest.ownSeat.samples
         snap = $guest.ownSeat.snap; smooth = $guest.ownSeat.smooth
-        actionMatch = $guest.ownActions.match; localFires = $guest.ownActions.local; authorityFires = $guest.ownActions.authority
+        actionMatch = $guest.ownActions.match; actionPresence = $guest.ownActions.presence; localFires = $guest.ownActions.local; authorityFires = $guest.ownActions.authority
         snaps = $guest.ownActions.snaps; padUnsupported = $guest.ownActions.padUnsupported; padTaps = $guest.ownActions.padTaps
         configMatch = $guest.ownConfig.match; configV = $guest.ownConfig.v; weapon = $guest.ownConfig.localWeapon
         localTraits = $guest.ownConfig.localTraits; authorityTraits = $guest.ownConfig.traits; excluded = $guest.ownConfig.excluded

@@ -67,22 +67,25 @@ function Own.resetStats(own, run)
   own.localLatency, own.ackLatency, own.authLatency = {}, {}, {}
   own.starts = {}
   -- Actions of this run (pred2 readback): weapon fires of the local hero
-  -- (engine OnWeaponFired, Game:LocalWeaponFires) and of the seat's hero on
+  -- (stock WeaponsFiredRecord deltas, Game:LocalWeaponFires) and of the seat's hero on
   -- the authority (snap2 act ph = fire, one per (w, t0)); snaps = new
   -- snapshots seen.
   own.localFires, own.authFires, own.authFireSeen, own.snapsSeen = {}, {}, {}, 0
 end
 
--- Local weapon fires since the last call: record holds the local hero's
--- cumulative fires by weapon (Game:LocalWeaponFires, called by client/guest.lua).
+-- Local weapon fires since the last call: record is the local run's stock
+-- WeaponsFiredRecord (Game:LocalWeaponFires, called by client/guest.lua). The
+-- first call takes the baseline; after it a weapon's first fire (a new key)
+-- counts too. A new record table (a new run) takes a new baseline.
 function Own.localActions(own, record)
   if type(record) ~= "table" then return end
-  local seen = own.firedSeen or {}
-  own.firedSeen = seen
+  local baseline = own.firedRecord ~= record
+  if baseline then own.firedRecord, own.firedSeen = record, {} end
+  local seen = own.firedSeen
   for weapon, n in pairs(record) do
     if type(n) == "number" then
-      local before = seen[weapon]
-      if before and n > before then own.localFires[weapon] = (own.localFires[weapon] or 0) + (n - before) end
+      local before = seen[weapon] or 0
+      if not baseline and n > before then own.localFires[weapon] = (own.localFires[weapon] or 0) + (n - before) end
       seen[weapon] = n
     end
   end
@@ -96,6 +99,19 @@ function Own.authActions(own, ent)
   if own.authFireSeen[key] then return end
   own.authFireSeen[key] = true
   own.authFires[act.w] = (own.authFires[act.w] or 0) + 1
+end
+
+-- Weapons fired on both sides / weapons fired on either side (1 without).
+function Own.actionPresence(localFires, authFires)
+  local both, either = 0, 0
+  local names = {}
+  for w in pairs(localFires) do names[w] = true end
+  for w in pairs(authFires) do names[w] = true end
+  for w in pairs(names) do
+    either = either + 1
+    if (localFires[w] or 0) > 0 and (authFires[w] or 0) > 0 then both = both + 1 end
+  end
+  return either == 0 and 1 or both / either
 end
 
 -- Action agreement: sum of min over weapons / sum of max (1 without actions).
@@ -467,8 +483,9 @@ function Own.lines(own, now, lines)
   local pad = own.padEdges and own.padEdges.stats
   for name, n in pairs(pad and pad.unsupported or {}) do unsupported[#unsupported + 1] = name .. ":" .. n end
   table.sort(unsupported)
-  lines[#lines + 1] = ("ownActions run=%s local=%s authority=%s match=%.3f actions=%d snaps=%d padTaps=%d padExpanded=%d padWaits=%d padUnsupported=%s"):format(
-    tostring(own.run or "none"), fires(own.localFires), fires(own.authFires), match, actions, own.snapsSeen,
+  lines[#lines + 1] = ("ownActions run=%s local=%s authority=%s match=%.3f presence=%.3f actions=%d snaps=%d padTaps=%d padExpanded=%d padWaits=%d padUnsupported=%s"):format(
+    tostring(own.run or "none"), fires(own.localFires), fires(own.authFires), match,
+    Own.actionPresence(own.localFires, own.authFires), actions, own.snapsSeen,
     pad and pad.taps or 0, pad and pad.expanded or 0, pad and pad.waits or 0,
     #unsupported > 0 and table.concat(unsupported, ",") or "none")
 end
