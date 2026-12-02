@@ -17,7 +17,7 @@ Guest.STATUS_PERIOD = 0.25 -- seconds between view-status.txt writes (config.dia
 
 function Guest.new()
   return { nextNet = 0, nextStatus = 0, viewError = nil, ownError = nil, netError = nil, generation = nil,
-    migrations = 0 }
+    migrations = 0, configError = nil, inputError = nil }
 end
 
 -- The pipeline state itself and the client's live states, once per load.
@@ -73,6 +73,18 @@ function Guest.frame(state, ctx)
     own.padPhase = padOk and phase or ("error: " .. tostring(phase))
     own.padApplied = padOk and applied or nil
     local view = play.view
+    -- Real device press edges between two input samples (audit B #2), the
+    -- controls without a native sampler off for the local hero, and the
+    -- local hero built by the seat's configuration (hack/own_config.lua).
+    local inputOk, inputErr = pcall(function()
+      game:SampleLocalControls()
+      game:BlockUnsupportedControls()
+    end)
+    warn(ctx, state, "inputError", "own seat input", inputOk, inputErr)
+    local started = not loading and room and room.H2TGuestStarted == true
+    local cfgOk, cfgErr = pcall(game.UpdateOwnConfig, game, view.ownConfig, now, started)
+    warn(ctx, state, "configError", "own seat configuration", cfgOk, cfgErr)
+    pcall(m.Own.localActions, own, game:LocalWeaponFires())
     local newest = view.snaps[#view.snaps]
     local aligned = newest and not loading and room and newest.room.name == room.Name
       and view.alignedInst == newest.room.inst and newest or nil
@@ -94,6 +106,13 @@ function Guest.publish(state, ctx)
   if state.viewError then extra[#extra + 1] = "viewError=" .. tostring(state.viewError):gsub("%c", " "):sub(1, 200) end
   if play.own then
     pcall(m.Own.lines, play.own, ctx.now, extra)
+    local game = ctx.game
+    if game and game.OwnConfigLine then
+      local ok, line = pcall(game.OwnConfigLine, game)
+      extra[#extra + 1] = ok and line or ("ownConfig error=" .. tostring(line):gsub("%s", "_"):sub(1, 160))
+    end
+    if state.configError then extra[#extra + 1] = "configError=" .. tostring(state.configError):gsub("%c", " "):sub(1, 200) end
+    if state.inputError then extra[#extra + 1] = "inputError=" .. tostring(state.inputError):gsub("%c", " "):sub(1, 200) end
     if state.ownError then extra[#extra + 1] = "ownError=" .. tostring(state.ownError):gsub("%c", " "):sub(1, 200) end
   end
   return pcall(m.View.publish, (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\view-status.txt",

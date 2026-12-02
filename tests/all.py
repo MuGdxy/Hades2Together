@@ -87,6 +87,8 @@ MANIFEST: list[Test] = [
     lua("guest_view"),
     lua("guest_gate_fix"),
     lua("own_seat"),
+    lua("input_edges"),
+    lua("own_config", label="lua/own_config (repo only)"),
     lua("aim"),
     Test(
         "lua/guest_trace",
@@ -152,6 +154,7 @@ MANIFEST: list[Test] = [
     lua("challenge_guest_gate", SCRIPTS),
     lua("challenge_guest_gate_recheck", SCRIPTS),
     lua("guest_gate_retail", SCRIPTS),
+    lua("own_config", SCRIPTS, label="lua/own_config (pred2 local rebuild, retail scripts, guest gate)"),
 ]
 
 # Lua files in tests/ that are not tests of their own: loaded by another test.

@@ -157,6 +157,15 @@ end
 -- room instance below the newest one.
 function View.snapshot(view, msg, now)
   if view.highTick and msg.tick <= view.highTick then drop(view, "staleTick"); return nil end
+  -- The own seat's configuration (gameplay/seat_config.lua): state of the
+  -- seat, independent of the room; the newest version wins.
+  local own = msg.own
+  if own and (not view.ownConfig or own.v >= view.ownConfig.v or own.s ~= view.ownConfig.s) then
+    local kept = view.ownConfig
+    local cfg = own.cfg or (kept and kept.s == own.s and kept.v == own.v and kept.cfg) or nil
+    view.ownConfig = { s = own.s, v = own.v, cfg = cfg }
+    view.ownConfigs = (view.ownConfigs or 0) + (own.cfg and 1 or 0)
+  end
   if msg.room and view.highInst and msg.room.inst < view.highInst then drop(view, "staleInst"); return nil end
   msg = assemble(view, msg)
   if not msg then return true end

@@ -18,7 +18,29 @@
 
 安装版 `PlayerWeapons.sjson` 将法杖普攻 `WeaponStaffSwing` 绑定到 `Attack2`。可通过普通 `input <席号> 0 0 Attack2` 提交，原版采样后再发 `input <席号> 0 0` 释放。是否实际出招取决于原版蓄力和动作条件。`WeaponStaffBall` 的控制为 `Attack3`，当前原生输入适配器尚未接入该键。
 
-协议 V1 的唯一运行时动作表是 [src/protocol/actions.lua](../src/protocol/actions.lua)。位值依次为 `Attack1=1`、`Attack2=2`、`Attack3=4`、`Rush=8`、`Use=16`、`Shout=32`、`Select=64`、`Cancel=128`。这些名字在 Steam v1.143476 安装目录的 `Content/Scripts/MetaUpgradeCardUpgradeScreenLogic.lua` 中作为控制名出现。本机读回采样数字方向、`Attack1`、`Attack2` 和 `Use`。瞄准轴及未采集的轴用零表示。
+协议 V1 的唯一运行时动作表是 [src/protocol/actions.lua](../src/protocol/actions.lua)。位值依次为 `Attack1=1`、`Attack2=2`、`Attack3=4`、`Rush=8`、`Use=16`、`Shout=32`、`Select=64`、`Cancel=128`。这些名字在 Steam v1.143476 安装目录的 `Content/Scripts/MetaUpgradeCardUpgradeScreenLogic.lua` 中作为控制名出现。访客本机读回数字方向和 `Attack1`、`Attack2`、`Attack3`、`Rush`、`Use`、`Shout`（含两次采样之间的按下边沿）；瞄准轴为零。支持情况见下文“支持矩阵”。
+
+### 支持矩阵（pred2，2026-12-02）
+
+| 输入 | 协议 | CLI（`trio input`、`own-input.txt`、`h2t.ps1 input`） | 真实设备（访客 `ReadLocalInput`） | 原生采样器（v0.0.2 加载器） | 本地预测 |
+| --- | --- | --- | --- | --- | --- |
+| 移动 | `moveX/moveY` ∈ [-1,1] | 模拟量 | 数字量八方向（原版 Lua 只有 `IsControlDown`，读不到摇杆模拟量） | 模拟量 | 本地英雄由设备/虚拟手柄直接驱动 |
+| 瞄准 | `aimX/aimY` | `aim <角度>` | 无（读不到右摇杆，`UseMouse=false` 后光标不进原版，见下） | 按 D044 先转朝向，采样器瞄准轴为 0 | 同权威（`Aim.prepare`） |
+| `Attack1`、`Attack2` | 位 1、2 | 支持，含短按 | 支持，含短按（每帧采样边沿） | 首席与访客席都支持 | 执行 |
+| `Use` | 位 16 | 支持 | 支持 | 只有首席采样器 | 本地交互被门禁拒绝 |
+| `Attack3`、`Rush`、`Shout` | 位 4、8、32 | 支持（名字或掩码） | 读取并发送 | **不支持**：`encode` 只映射 1、2、16（`native/host-input/active-sample-core.hpp`）；访客席只收 1、2 | **不执行**：本地虚拟手柄不提交这些位；真实设备的这些控制由原版 `ToggleCombatControl(..., false, "H2TNativeInput")` 关掉，避免与权威分叉 |
+
+权威收到原生不支持的位：从样本中去掉，按名字计数，移动和其他键照常提交；状态行 `inputEdges seat=<席> ... unsupported=Rush:3,Attack3:1`。访客本地虚拟手柄同样去掉并计数（`ownActions ... padUnsupported=`）。原生加载器补上 `Attack3/Rush/Shout` 的原版按键序号、重建 `d3d12.dll` 并更新 `dual prepare` 钉死的哈希是另一个任务（nativeinput，lead 2026-12-02 决定）；之后只需改 `Actions.NATIVE_FIRST/NATIVE_SECONDARY` 与 `UNSUPPORTED_CONTROLS`。真实设备的模拟量与瞄准同样需要原生读回（采样器已经读到原版手柄轴）。
+
+### 短按（审计 B #2）
+
+输入帧 20 Hz，原版采样批次每帧一次且只采用最新样本，所以两次采样之间的按下—松开以前会整个丢掉（本地英雄却已出招）。现在：
+
+- **客户端**：真实设备每个绘制帧读一次控制（`Game:SampleLocalControls`，`client/guest.lua`），累计按下边沿；CLI 脚本在两次采样之间经过的每一段（可短于 50 ms，`trio input <席> script x,y,Rush,0.01 ...`）同样累计。下一帧带上 `taps`（每个动作位的按下次数，见[协议](view-protocol.md)“输入帧的按下边沿”）。本地 ImGui 菜单打开期间的按下丢弃。
+- **权威**（`src/authority/input_edges.lua`，`Server:step`）：把每帧按 `taps` 展开成依次的按键状态（例如“按下再松开”= 先一个按下态、再一个松开态），每步只提交一个；按键与上一次提交不同时，等原生回执显示上一次已被原版采样（最长 0.5 s，超时计 `timeouts`）再提交下一个；按键相同的连续帧合并成最新一帧（移动不受影响）。代价：每个额外的按键状态占一个 50 ms 的服务器步。
+- **访客本地虚拟手柄**（CLI 驱动本地英雄时）走同一个队列，用本地手柄的回执，所以本地与权威看到同样的按下。
+- 读回：权威 `status.txt` `inputEdges seat=<席> frames= taps= presses= expanded= collapsed= submitted= waits= timeouts= dropped= unsupported=`；访客 `ownActions run= local=<武器:次数> authority=<武器:次数> match= actions= snaps= padTaps= padExpanded= padWaits= padUnsupported=`（`local` 为本地原版 `WeaponsFiredRecord` 的增量，`authority` 为快照中本席英雄 `act.ph = fire` 的次数）。
+- 离线：`tests/input_edges.lua`、`tests/local_input.lua`。
 
 ### 出招方向（D044）
 

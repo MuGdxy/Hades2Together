@@ -813,20 +813,65 @@ function Invoke-TrioAction([string[]]$Words) {
             return [ordered]@{ enter = $line; roomSync = $facts.roomSync; follow = $follow; roster = $facts.roster }
         }
         'input' {
-            # trio input <seat> <x> <y> [seconds] [Attack1|Attack2] [aim <degrees>]: that seat's guest own-seat script.
+            # trio input <seat> <x> <y> [seconds] [<Action>...] [aim <degrees>]: one segment of that seat's
+            # guest own-seat script. Actions: Attack1 Attack2 Attack3 Rush Use Shout (protocol/actions.lua).
+            # trio input <seat> script <x>,<y>,<Action+Action|0>,<seconds>[,<aim>] ...: several segments in order;
+            # a segment may be shorter than the 20 Hz sample period (its presses go out as taps).
+            $bits = @{ Attack1 = 1; Attack2 = 2; Attack3 = 4; Rush = 8; Use = 16; Shout = 32 }
+            function ConvertTo-TrioButtons([string[]]$Names) {
+                $mask = 0
+                foreach ($name in $Names) {
+                    if ($name -ceq '0' -or $name -ceq '') { continue }
+                    if (!$bits.ContainsKey($name) -or $name -cnotmatch '\A[A-Z][A-Za-z0-9]+\z') { throw "Unknown action $name (Attack1 Attack2 Attack3 Rush Use Shout)." }
+                    $mask = $mask -bor $bits[$name]
+                }
+                return $mask
+            }
+            if ($Words.Count -ge 4 -and $Words[2] -ceq 'script') {
+                if ($Words[1] -cnotin '1', '2') { throw 'Use trio input <seat 1|2> script <x>,<y>,<Actions|0>,<seconds>[,<aim>] ...' }
+                $segments = @()
+                foreach ($spec in ($Words | Select-Object -Skip 3)) {
+                    $f = $spec -split ','
+                    if ($f.Count -notin 4, 5) { throw "Bad segment $spec; use <x>,<y>,<Action+Action|0>,<seconds>[,<aim>]." }
+                    $x = ConvertTo-TrioNumber $f[0] -1 1 'moveX'; $y = ConvertTo-TrioNumber $f[1] -1 1 'moveY'
+                    $mask = ConvertTo-TrioButtons ($f[2] -split '\+')
+                    $sec = ConvertTo-TrioNumber $f[3] 0.001 30 'seconds'
+                    $aimText = if ($f.Count -eq 5) { ' ' + (ConvertTo-TrioNumber $f[4] -360 360 'aim').ToString($inv) } else { '' }
+                    $segments += ('{0} {1} {2} {3}{4}' -f $x.ToString($inv), $y.ToString($inv), $mask, $sec.ToString($inv), $aimText)
+                }
+                $guest = "guest$($Words[1])"
+                return [ordered]@{ seat = [int]$Words[1]; guest = $guest; queued = $segments; ownScript = (Write-DualOwnInput (Get-TrioInfo) $segments $guest) }
+            }
             $aim = ''
             if ($Words.Count -ge 6 -and $Words[$Words.Count - 2] -ceq 'aim') {
                 $aim = ' ' + (ConvertTo-TrioNumber $Words[$Words.Count - 1] -360 360 'aim').ToString($inv)
                 $Words = @($Words | Select-Object -First ($Words.Count - 2))
             }
-            if ($Words.Count -notin 4, 5, 6 -or $Words[1] -cnotin '1', '2') { throw 'Use trio input <seat 1|2> <x> <y> [seconds] [Attack1|Attack2] [aim <degrees>].' }
-            if ($Words.Count -eq 6 -and $Words[5] -cnotin 'Attack1', 'Attack2') { throw 'The optional button is Attack1 or Attack2.' }
+            if ($Words.Count -lt 4 -or $Words[1] -cnotin '1', '2') { throw 'Use trio input <seat 1|2> <x> <y> [seconds] [<Action>...] [aim <degrees>] or trio input <seat> script ...' }
             $x = ConvertTo-TrioNumber $Words[2] -1 1 'moveX'; $y = ConvertTo-TrioNumber $Words[3] -1 1 'moveY'
-            $seconds = if ($Words.Count -ge 5) { ConvertTo-TrioNumber $Words[4] 0.01 5 'seconds' } else { 0.6 }
-            $buttons = if ($Words.Count -eq 6) { @{ Attack1 = 1; Attack2 = 2 }[$Words[5]] } else { 0 }
+            $rest = @($Words | Select-Object -Skip 4)
+            $seconds = 0.6
+            if ($rest.Count -and $rest[0] -cmatch '\A[0-9.]+\z') { $seconds = ConvertTo-TrioNumber $rest[0] 0.001 5 'seconds'; $rest = @($rest | Select-Object -Skip 1) }
+            $buttons = ConvertTo-TrioButtons $rest
             $guest = "guest$($Words[1])"
             $segment = '{0} {1} {2} {3}{4}' -f $x.ToString($inv), $y.ToString($inv), $buttons, $seconds.ToString($inv), $aim
             return [ordered]@{ seat = [int]$Words[1]; guest = $guest; queued = $segment; ownScript = (Write-DualOwnInput (Get-TrioInfo) @($segment) $guest) }
+        }
+        'weapon' {
+            # trio weapon <seat> <WeaponName>: stock EquipPlayerWeapon on the seat's hero (pred2 pre-state; seat 1 only).
+            if ($Words.Count -ne 3 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw 'Use trio weapon <1|2> <WeaponName>.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio weapon: $($reply.header)" }
+            return [ordered]@{ weapon = $reply.header }
+        }
+        'trait' {
+            # trio trait <seat> add <TraitName> [Rarity] | remove <TraitName>: stock grant/removal in the seat's context.
+            $ok = $Words.Count -in 4, 5 -and $Words[1] -cin '1', '2' -and $Words[2] -cin 'add', 'remove' -and
+                $Words[3] -cmatch '\A[A-Za-z0-9_]{1,64}\z' -and ($Words.Count -eq 4 -or ($Words[2] -ceq 'add' -and $Words[4] -cmatch '\A[A-Za-z]{1,16}\z'))
+            if (!$ok) { throw 'Use trio trait <1|2> add <TraitName> [Rarity] | remove <TraitName>.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio trait: $($reply.header)" }
+            return [ordered]@{ trait = $reply.header }
         }
         'god' {
             if ($Words.Count -ne 3 -or $Words[1] -cnotmatch '\A(all|[12])\z' -or $Words[2] -cnotin 'on', 'off', 'lock') { throw 'Use trio god <1|2|all> on|off|lock.' }
@@ -1051,7 +1096,7 @@ function Invoke-TrioAction([string[]]$Words) {
         }
         default {
             return [ordered]@{ usage = 'trio run --owner <task> --expect <duration> [--wait s] [--reset safe|<cp>] --cmd "<command>" | status | attach | lock | lock extend --owner <task> --by <duration> | release --owner <task> | fingerprint | isolation | parity [out.md] | tile ' +
-                '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | reset [safe|<cp>] | reset new <map> [--preset <p>] [--set <path=value>]... | checkpoint save|forget|delete <name> | checkpoint list | state get|set|apply|dump ... | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2] [aim <deg>] ' +
+                '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | reset [safe|<cp>] | reset new <map> [--preset <p>] [--set <path=value>]... | checkpoint save|forget|delete <name> | checkpoint list | state get|set|apply|dump ... | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2|Attack3|Rush|Use|Shout...] [aim <deg>] | input <1|2> script <x>,<y>,<A+B|0>,<s>[,<aim>]... | weapon <1|2> <Weapon> | trait <1|2> add <Trait> [Rarity] | trait <1|2> remove <Trait> ' +
                 '| god <1|2|all> on|off|lock | hurt <1|2> <n> | strike <1|2> <n> [special] | loot <LootName>|none | met <LootName> | godkeep on|off | hp <1|2> <n|max> | seatctx on|off|status|clear|integrity [seat] | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | net <1|2> [drop|pause <s>] | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
         }
     }

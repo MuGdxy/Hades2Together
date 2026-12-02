@@ -27,6 +27,8 @@
 | `src/net/tcp.lua` | 两边 | 长度前缀的非阻塞 TCP，最新状态优先的发送队列。 |
 | `src/authority/server.lua` | 权威 | 接入、分席、验证输入，每步把 `Game:ReadActors()` 投影成 snap2/ev2 发给每个视图连接（无 v1 快照）。 |
 | `src/authority/room_sync.lua`、`exit_vote.lua` | 权威 | 进房屏障（D036）与跨图投票（D039）的纯状态机。 |
+| `src/authority/input_edges.lua` | 权威（访客本地手柄同用） | 输入按下边沿队列：短按不丢、原生不支持的键去掉并计数（审计 B #2）。 |
+| `src/gameplay/seat_config.lua` | 两端 | 本席配置：读取、版本、访客本地建哪些特质（审计 B #1）。 |
 | `src/hack/game.lua` | 游戏进程 | Game 类的组装：`Game.PARTS` 各部分的方法并入 Game；构造、`Install`、`Step`、`OnMap`。 |
 | `src/hack/room_track.lua` | 游戏进程 | 每次地图加载跟踪的原版房间（战斗房与 Hub）。 |
 | `src/hack/actors.lua` | 权威 | 英雄、敌人、房间（出口、遭遇、奖励与每席认领）的投影，snap2 来源。 |
@@ -47,6 +49,7 @@
 | `src/hack/guest_gate.lua` | 访客 | 默认拒绝门禁（D040）；状态行在 `guest_gate_status.lua`（`config.diagnostics`）。 |
 | `src/hack/puppet.lua`、`nameplates.lua` | 访客 / 权威窗口 | 木偶；席位名牌与本席箭头。 |
 | `src/hack/world_view.lua` | 权威 | snap2/ev2 的原版事件与状态采集。 |
+| `src/hack/own_config.lua` | 两端（Game 部件） | 权威导出各席配置；访客用原版函数按配置重建本地英雄。 |
 | `src/hack/hub_room.lua`、`world_night.lua`、`guest_transition.lua`、`host_input.lua`、`guest_input.lua`、`aim.lua`、`stock_boon.lua`、`stock_reward.lua`、`guest_boon.lua`、`seat_context.lua`、`primary_down.lua`、`src/gameplay/boon.lua` | 权威 | 各机制的原版适配，见各文件头。 |
 
 ## 热更新

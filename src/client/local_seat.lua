@@ -41,6 +41,13 @@ function Game:LocalHeroFacing()
   return Aim.facing(rom.game, self:HeroId())
 end
 
+-- The local run's stock fire counts by weapon (CombatLogic.lua:3196), for
+-- the own seat's action readback (Own.localActions).
+function Game:LocalWeaponFires()
+  local run = rom.game.CurrentRun
+  return type(run) == "table" and run.WeaponsFiredRecord or nil
+end
+
 -- Own seat HUD (client/own_seat.lua): shows the authority hud[seat] on the
 -- local hero and redraws the stock HUD. Display values only: the local hero
 -- stays invulnerable, the gate keeps BlockHeroDeath, and no damage or death

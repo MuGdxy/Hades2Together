@@ -7,6 +7,16 @@ for index, name in ipairs(names) do
   bits[name] = 2 ^ (index - 1)
 end
 local maxMask = 2 ^ #names - 1
+Actions.COUNT = #names
+
+-- The buttons the native stock samplers of the v0.0.2 loader accept
+-- (native/host-input/active-sample-core.hpp encode: Attack1, Attack2 and
+-- Use on the first seat's sampler; Attack1 and Attack2 on a secondary seat).
+-- Attack3, Rush and Shout reach the protocol but no native sampler yet
+-- (docs/input.md support matrix): the authority strips and counts them and
+-- the guest does not execute them locally either.
+Actions.NATIVE_FIRST = 1 + 2 + 16
+Actions.NATIVE_SECONDARY = 1 + 2
 
 function Actions.names()
   return table.concat(names, " ")
@@ -30,6 +40,49 @@ function Actions.mask(words, first)
     end
   end
   return mask
+end
+
+function Actions.name(index)
+  return names[index]
+end
+
+local function bitSet(mask, bit)
+  return mask % (bit * 2) >= bit
+end
+Actions.has = bitSet
+
+-- mask without the bits of `remove`.
+function Actions.clear(mask, remove)
+  local out = 0
+  for index = 1, #names do
+    local bit = 2 ^ (index - 1)
+    if bitSet(mask, bit) and not bitSet(remove, bit) then out = out + bit end
+  end
+  return out
+end
+
+-- mask with only the bits of `keep`.
+function Actions.keep(mask, keep)
+  return mask - Actions.clear(mask, keep)
+end
+
+-- Press edges from `before` to `after` (both masks): taps array (one count
+-- per bit) or nil when no button went down.
+function Actions.edges(before, after, taps)
+  for index = 1, #names do
+    local bit = 2 ^ (index - 1)
+    if bitSet(after, bit) and not bitSet(before, bit) then
+      taps = taps or Actions.noTaps()
+      taps[index] = taps[index] + 1
+    end
+  end
+  return taps
+end
+
+function Actions.noTaps()
+  local taps = {}
+  for index = 1, #names do taps[index] = 0 end
+  return taps
 end
 
 function Actions.validMask(mask)

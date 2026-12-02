@@ -3,12 +3,22 @@
 --   env kill-all   the stock Kill of every hostile of the loaded room (D035)
 --   enter <map>    direct load of F_Test or F_Combat01 into a process without
 --                  a run (/AllowSaveLoad=false)
+--   weapon <seat> <WeaponName>
+--                  stock EquipPlayerWeapon on the seat's hero (pred2 pre-state;
+--                  the first seat only: a guest seat's unit has the native
+--                  default staff, native/host-input/guest-staff.hpp)
+--   trait <seat> add <TraitName> [Rarity] | remove <TraitName>
+--                  stock GetProcessedTraitData + AddTraitToHero / RemoveTrait
+--                  in the seat's context (pred2 pre-state: "the seat holds
+--                  this boon", D035)
 -- The console and control page keep the same commands (D037); test/init.lua
 -- registers them and adds these methods to Game.
 
 local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
 local GuestInput = import("hack/guest_input.lua")
+local SeatContext = import("hack/seat_context.lua")
+local SeatConfig = import("gameplay/seat_config.lua")
 
 local Authority = {}
 local Game = {}
@@ -326,6 +336,70 @@ function Authority.enter(console, words, handlers)
   end
   if handlers.game then handlers.game.enterMap = mapName end
   return "OK enter " .. mapName
+end
+
+local function seatHero(game, seat)
+  if seat == game.hostSeat then return game:PrimaryHero() end
+  return game:BoundGuestUnit(seat)
+end
+
+local function traitList(hero)
+  local cfg = SeatConfig.read(hero, rom.game.WeaponSets and rom.game.WeaponSets.HeroPrimaryWeapons) or { tr = {} }
+  local out = {}
+  for _, t in ipairs(cfg.tr) do out[#out + 1] = ("%s:%s:%d"):format(t.n, t.r or "-", t.l or 1) end
+  return cfg.w or "none", #out > 0 and table.concat(out, ",") or "none"
+end
+
+function Game:TestWeapon(seat, name)
+  local g = rom.game
+  if seat ~= self.hostSeat then return nil, "a guest seat's unit has only the native default staff" end
+  local primary = g.WeaponSets and g.WeaponSets.HeroPrimaryWeapons or {}
+  local known = false
+  for _, weapon in ipairs(primary) do if weapon == name then known = true end end
+  if not known or type(g.WeaponData[name]) ~= "table" then return nil, "not a stock primary weapon" end
+  local hero = seatHero(self, seat)
+  if type(hero) ~= "table" or g.CurrentRun.Hero ~= hero then return nil, "the seat has no hero in context" end
+  g.EquipPlayerWeapon(g.WeaponData[name], { SkipPresentation = true, LoadPackages = true })
+  return traitList(hero)
+end
+
+function Game:TestTrait(seat, op, name, rarity)
+  local g = rom.game
+  local hero, run = seatHero(self, seat), g.CurrentRun
+  if type(hero) ~= "table" or type(run) ~= "table" then return nil, "the seat has no hero" end
+  if type(g.TraitData[name]) ~= "table" then return nil, "unknown trait" end
+  local ok, err = pcall(SeatContext.scoped, self:SeatContext(), run, hero, function()
+    if op == "add" then
+      local data = g.GetProcessedTraitData({ Unit = hero, TraitName = name, Rarity = rarity })
+      if type(data) ~= "table" then error("no processed data") end
+      g.AddTraitToHero({ TraitData = data, SkipNewTraitHighlight = true })
+    else
+      g.RemoveTrait(hero, name)
+    end
+  end)
+  if not ok then return nil, tostring(err):gsub("%s+", " "):sub(1, 160) end
+  return traitList(hero)
+end
+
+function Authority.weapon(console, words, handlers)
+  local game, seat = handlers.game, tonumber(words[2])
+  if #words ~= 3 or not seat or not SeatConfig.validName(words[3]) then return "ERR usage: weapon <seat> <WeaponName>" end
+  if not Session.isAuthority(console.session) or not game then return "ERR weapon requires local authority" end
+  local ok, weapon, traits = pcall(game.TestWeapon, game, seat, words[3])
+  if not ok or not weapon then return "ERR weapon " .. tostring(traits or weapon):gsub("%s", "_") end
+  return ("OK weapon seat=%d weapon=%s traits=%s"):format(seat, weapon, traits)
+end
+
+function Authority.trait(console, words, handlers)
+  local game, seat, op, name, rarity = handlers.game, tonumber(words[2]), words[3], words[4], words[5]
+  if not seat or (op ~= "add" and op ~= "remove") or not SeatConfig.validName(name)
+    or (rarity and (op ~= "add" or not SeatConfig.validName(rarity))) or #words > 5 then
+    return "ERR usage: trait <seat> add <TraitName> [Rarity] | remove <TraitName>"
+  end
+  if not Session.isAuthority(console.session) or not game then return "ERR trait requires local authority" end
+  local ok, weapon, traits = pcall(game.TestTrait, game, seat, op, name, rarity)
+  if not ok or not weapon then return "ERR trait " .. tostring(traits or weapon):gsub("%s", "_") end
+  return ("OK trait seat=%d %s %s weapon=%s traits=%s"):format(seat, op, name, weapon, traits)
 end
 
 -- Before each Game:Step: a queued enter starts, a running one is checked.

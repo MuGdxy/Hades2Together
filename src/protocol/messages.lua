@@ -9,7 +9,11 @@ function Messages.accepts(protocol)
   return protocol == Messages.PROTOCOL
 end
 
-function Messages.input(tick, playerId, moveX, moveY, buttons, aimX, aimY, seq)
+-- taps (optional): press edges since the previous frame of the connection,
+-- one count per action bit (Actions order, index 1 = Attack1); a press and
+-- release between two 20 Hz samples is not lost (audit B #2,
+-- docs/input.md "短按").
+function Messages.input(tick, playerId, moveX, moveY, buttons, aimX, aimY, seq, taps)
   return {
     t = "in",
     tick = tick,
@@ -20,6 +24,7 @@ function Messages.input(tick, playerId, moveX, moveY, buttons, aimX, aimY, seq)
     aimX = aimX == nil and 0 or aimX,
     aimY = aimY == nil and 0 or aimY,
     seq = seq,
+    taps = taps,
   }
 end
 
@@ -76,8 +81,22 @@ end
 
 local inputFields = {
   t = true, tick = true, playerId = true, seq = true,
-  moveX = true, moveY = true, aimX = true, aimY = true, buttons = true,
+  moveX = true, moveY = true, aimX = true, aimY = true, buttons = true, taps = true,
 }
+
+Messages.MAX_TAPS = 15 -- press edges of one button within one frame
+
+-- taps: nil, or one count 0..MAX_TAPS per action bit (Actions.COUNT entries).
+function Messages.validTaps(taps)
+  if taps == nil then return true end
+  if type(taps) ~= "table" or #taps ~= Actions.COUNT then return false end
+  local count = 0
+  for k, v in pairs(taps) do
+    count = count + 1
+    if not integer(k, 1, Actions.COUNT) or not integer(v, 0, Messages.MAX_TAPS) then return false end
+  end
+  return count == Actions.COUNT
+end
 
 function Messages.validInput(msg, maxPlayers)
   if type(msg) ~= "table" or msg.t ~= "in" then
@@ -95,6 +114,7 @@ function Messages.validInput(msg, maxPlayers)
     and Messages.validAxis(msg.aimX) and Messages.validAxis(msg.aimY)
     and Messages.validAim(msg.aimX, msg.aimY)
     and Actions.validMask(msg.buttons)
+    and Messages.validTaps(msg.taps)
 end
 
 -- aimX/aimY: a world direction in the moveX/moveY frame (hack/aim.lua);
@@ -175,7 +195,13 @@ Messages.EXIT_OPS = set("start", "confirm", "cancel")
 -- roomReady for this inst (or the timeout), then "running".
 local SYNC_STATES = set("waiting", "running")
 local HUD_FIELDS = set("hp", "mhp", "mp", "mmp")
-local SNAP2_FIELDS = set("t", "v", "tick", "time", "room", "ack", "ents", "hud", "names", "part", "parts")
+local SNAP2_FIELDS = set("t", "v", "tick", "time", "room", "ack", "ents", "hud", "names", "part", "parts", "own")
+-- own: the receiving seat's prediction configuration (gameplay/seat_config.lua),
+-- only in the snap2 sent to that seat's connection.
+local OWN_FIELDS = set("s", "v", "cfg")
+local CFG_FIELDS = set("w", "tr")
+local TRAIT_FIELDS = set("n", "r", "l")
+Messages.MAX_OWN_TRAITS = 128
 local EV2_FIELDS = set("t", "v", "tick", "list")
 
 local function isBoolean(value) return type(value) == "boolean" end
@@ -232,6 +258,21 @@ local function validHud(value)
   return true
 end
 
+local function validTraitEntry(t)
+  return type(t) == "table" and onlyKeys(t, TRAIT_FIELDS) and Messages.validResourceName(t.n)
+    and optional(t.r, Messages.validResourceName) and optional(t.l, function(l) return integer(l, 2, 99) end)
+end
+
+function Messages.validOwnConfig(cfg)
+  return type(cfg) == "table" and onlyKeys(cfg, CFG_FIELDS) and optional(cfg.w, Messages.validResourceName)
+    and denseArray(cfg.tr, Messages.MAX_OWN_TRAITS, validTraitEntry)
+end
+
+function Messages.validOwn(own)
+  return type(own) == "table" and onlyKeys(own, OWN_FIELDS) and isSeat(own.s) and isId(own.v)
+    and optional(own.cfg, Messages.validOwnConfig)
+end
+
 -- ack, hud and names are arrays indexed by seat (length maxPlayers). An empty
 -- seat has ack 0, hud false and name false; the codec has no sparse arrays or
 -- number keys. names: the display name of each seat whose hero is in the room
@@ -245,6 +286,7 @@ function Messages.validSnap2(msg)
   if type(msg) ~= "table" or msg.t ~= "snap2" or msg.v ~= Messages.VIEW or not onlyKeys(msg, SNAP2_FIELDS)
     or not Messages.validTick(msg.tick) or not finiteNumber(msg.time) then return false end
   if msg.room ~= nil and not validRoom2(msg.room) then return false end
+  if msg.own ~= nil and not Messages.validOwn(msg.own) then return false end
   if msg.parts ~= nil or msg.part ~= nil then
     if not integer(msg.parts, 1, 4096) or not integer(msg.part, 1, msg.parts) then return false end
   end
