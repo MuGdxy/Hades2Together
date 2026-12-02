@@ -90,9 +90,8 @@ if #stale > 0 then print("rows without a retail use: " .. table.concat(stale, " 
 local toolsMissing = {}
 do
   local f = io.open(scripts .. "/WeaponShopData.lua", "rb")
-  for line in (f and f:read("*a") or ""):gmatch("[^
-]+") do
-    local name = line:match("^	(Tool%u[%w]*) =%s*$")
+  for line in (f and f:read("*a") or ""):gmatch("[^\n]+") do
+    local name = line:match("^\t(Tool%u[%w]*) =%s*$")
     if name and not S.TOOL_SET[name] then toolsMissing[#toolsMissing + 1] = name end
   end
   if f then f:close() end
