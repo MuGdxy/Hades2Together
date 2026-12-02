@@ -126,8 +126,15 @@ drop（boss kill → 两席各 +1）等 p5use 合入后跑（lead 决定 (a)）�
 
 `trio state set|get|apply|dump --seat <n>`：服务器按分区表分类每条路径；个人路径不带 `--seat` 拒绝（否则写的是此刻持有世界的那一席），带了则经 `Game:SeatPersonalApply` 写该席分区（深路径按“表+键”整条改写）；世界路径照旧走 mprim 的事务与不变量；`get --seat` 读该席值，`dump --seat` 导出该席视图（含全部个人键）。根源：第 3 类（工具不知分区，各功能各写一套，如 dialog 的 `npc record`）。测试 `tests/state_partition.lua`。
 
+## 8b. 第三段
+
+- **回赠信物**（D064 补充 2）：主线档送礼里每个付了礼物的在线席各得一份信物：`Game:GiftKeepsake` 在该席上下文里跑原版 `GiveGift` 末尾的那段判定（`GiftLogic.lua:249-260`：此 NPC 的 `GiftData` 里第一档要求成立、该席还没拿过的信物，写 `GiftPresentation`/`NewKeepsakeItem`），不播演出；发起者由原版自己给。离线席没付礼物，不给（上线补写只写送礼记录）。读回 `teamGift ... keepsakes=<席>:<信物>`。
+- **原版送礼界面路由**（D037/D078）：权威上原版 `GiveGift`（送礼菜单 `SelectGift` → 背包界面 → `GiveGift`）经钩子进 `Game:TeamGift`（同一函数，带界面选好的对白档），TeamGift 自己发出的那次原版调用凭一次性令牌直通（原版 `thread()` 立即运行任务，`Main.lua:413-418`，令牌不会遗留）。
+- **剧情重置托管逐钱包**：根源属**原版机制不支持**——原版 `DoStoryReset`（`StoryResetLogic.lua:179-187`）只把“那个钱包”的两种守卫材料放进托管，片尾 `HubPostCreditsStartPresentation`（`HubPresentation.lua:5666-5673`）只还给它。剧情重置是世界事件，每位玩家的钱包都应同样处理：原版照常为运行它的那一席做，其他每位玩家（在线、离线、本次未入座的存档玩家）做同样的数据步骤；归还时在线席在自己上下文用原版 `AddResource`（来源 Escrow），离线写入其分区并记终身获得。测试 `tests/seat_world_buy.lua`。
+- **团队视图对 `LifetimeResources*` 用各席最大值**（保留）：与 D061-7“持有类条件任一席满足”同一语义——`LifetimeResourcesGained.X >= n` 读作“有一位玩家累计获得过 n”，团队里任一位满足即可；用合计会让几位各得一点的玩家合起来解锁需要单人累计的内容（例如花园要求单人累计摩利 6），与“每人收入与原版单人一致”（D058-3）的设计不符。
+
 ## 9. 根源判断与待办
 
 - **需求矛盾**：无。D063-3（对白记录世界一份）已被 D068-1 修订为非主线按席，本分区按 D068-1。
 - **实现**：个人字段按玩家身份存、与 P4 同一切换点；世界条目随持有者移动（第二段第 5 项，取代转发元表）；没有补丁式特例。
-- 待办：StoryReset 托管逐钱包（原版 `StoryResetLogic.lua:182` 只托管当前钱包）；主线送礼的信物（`GiveGiftDirectly`）对其他席；原版界面送礼在权威上的路由；存盘实机往返后打开 `saveWithSeats`；boss 掉落两席各 +1 的实机（等 p5use）。
+- 待办：boss 掉落两席各 +1 的实机（等 p5use）。
