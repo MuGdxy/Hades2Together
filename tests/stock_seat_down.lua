@@ -281,8 +281,9 @@ for _, last in ipairs({ 2, 1 }) do
   assert(stock.ends == 1)
 end
 
--- 4. D080: an offline seat is not alive. Seat 1 down, seat 2 goes offline:
--- no online seat stands, the night ends with seat 1 as its hero.
+-- 4. D084: a disconnect never ends the night. Seat 1 down, seat 2 goes
+-- offline: the night is held (seat 2 inert, waiting); seat 2 back: the night
+-- goes on; seat 2's lethal hit then ends it as seat 2.
 do
   local t = fixture()
   local game, stock, session = t.game, t.stock, t.session
@@ -290,8 +291,15 @@ do
   t.step()
   assert(not stock.ends)
   Session.release(session, 2)
+  for _ = 1, 3 do t.step() end
+  assert(not stock.ends and game:SeatIsDown(1) and not game:SeatIsDown(2) and t.inert(t.guest), "held: " .. game:DownLine())
+  assert(has(game:DownLine(), "seats=1:down,2:offline") and has(game:DownLine(), "ended=none"), game:DownLine())
+  assert(Session.join(session, "Guest") == 2)
   t.step()
-  assert(stock.ends == 1 and stock.protagonist == t.hero and has(game:DownLine(), "ended=1:all-down"), game:DownLine())
+  assert(not stock.ends and t.clean(t.guest) and has(game:DownLine(), "seats=1:down,2:standing"), "back: " .. game:DownLine())
+  t.damage(t.guest)
+  t.pump()
+  assert(stock.ends == 1 and stock.protagonist == t.guest and has(game:DownLine(), "ended=2:all-down"), game:DownLine())
 end
 
 -- 5. Offline is not down: the unit is inert in place (no damage, not
@@ -317,12 +325,14 @@ do
   t.step()
   assert(t.clean(guest) and guest.Health == 17 and not game:SeatIsDown(2), "back online: restored in place")
   assert(has(game:DownLine(), "inert=none"), game:DownLine())
-  -- Seat 1 alone online and lethal while seat 2 is offline: the night ends.
+  -- Seat 1 alone online and lethal while seat 2 is offline (not down): seat 1
+  -- goes down, the night is held for seat 2 (D084).
   Session.release(session, 2)
   t.step()
   t.damage(t.hero)
   t.pump()
-  assert(stock.ends == 1 and stock.protagonist == t.hero, "offline seat 2 does not keep the night")
+  t.step()
+  assert(not stock.ends and game:SeatIsDown(1), "offline seat 2 keeps the night: " .. game:DownLine())
 end
 
 -- 6. Forced damage and retail story kills keep retail's death, for every seat.
@@ -354,4 +364,4 @@ do
   Down.heroSetup = observer
 end
 
-print("seat down: both seats down and back (D026), last down seat ends the night (D061-3), offline is not alive and not down (D080), retail forced and story deaths")
+print("seat down: both seats down and back (D026), last down seat ends the night (D061-3), offline is not down and never ends the night (D080, D084), retail forced and story deaths")

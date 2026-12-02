@@ -1,14 +1,15 @@
--- A seat down in a combat room, and the end of a night (D026, D061-3, D080).
+-- A seat down in a combat room, and the end of a night (D026, D061-3, D080, D084).
 -- One rule for every seat (D049, D050): nothing here asks which seat holds the
 -- retail player unit.
 --
 --   down     a seat hero takes an ordinary lethal hit (retail Kill from Damage,
---            Killed, not forced) while another seat is alive (online and not
---            down, D080): the seat is held down. Its hero table stays (traits, max health, weapons),
+--            Killed, not forced) while another roster seat is not down (online
+--            or offline, D084): the seat is held down. Its hero table stays (traits, max health, weapons),
 --            Health = 0, its unit stays in the room inert (below). Retail Kill
 --            and KillHero do not run (lead A-Q7: no removal and rebuild).
---   night end  every online seat is down (D080: an offline seat is neither
---            alive nor down; with nobody online the night waits), or the hit is forced
+--   night end  a lethal hit leaves no seat that is not down (D084: a
+--            disconnect never ends the night; a seat whose player is offline
+--            and that is not down keeps it open until the player is back), or the hit is forced
 --            (IgnoreLastStand, CauseOfDeathOverride), or the run is past its
 --            combat (Cleared, true ending, dream): retail Kill runs once, in
 --            the context of the seat that went down last (D061-3), so retail
@@ -20,8 +21,8 @@
 --            max health and boons (D026). A same-room reload keeps it down.
 --   offline  a seat whose player is offline (protocol/presence.lua) is not
 --            down and does not come back: its unit stays where it was, inert,
---            and takes no part in the down count either way (D080). When the
---            player is back the unit is restored in place.
+--            and it counts as not down (D084). When the player is back the
+--            unit is restored in place.
 --
 -- Inert unit (down or offline): the retail per-hero flag helpers, run in the
 -- seat's context so they act on that seat's hero and unit: SetPlayerInvulnerable,
@@ -119,11 +120,13 @@ local function seatDown(game, stock, seat)
   return rec ~= nil and valid(game, stock, rec)
 end
 
--- `seat` is alive (D080): online and not down. An online seat whose unit is
--- not bound yet (a room just loaded, a rejoin) is alive: it is playing.
+-- `seat` is not down (D084): a roster seat without a down record, online or
+-- not. A seat whose player is offline holds the night open (its unit inert,
+-- waiting for the reconnect); so does an online seat whose unit is not bound
+-- yet (a room just loaded, a rejoin).
 local function alive(game, stock, seat)
   local slot = game.session.slots[seat]
-  if not slot or not Session.slotOnline(slot) or seatDown(game, stock, seat) then return false end
+  if not slot or seatDown(game, stock, seat) then return false end
   local hero = game:SeatHero(seat)
   return not (hero and hero.IsDead)
 end
@@ -134,12 +137,6 @@ local function anyAlive(game, stock, except)
   table.sort(seats)
   for _, seat in ipairs(seats) do
     if seat ~= except and alive(game, stock, seat) then return seat end
-  end
-end
-
-local function anyOnline(game)
-  for _, slot in pairs(game.session.slots) do
-    if Session.slotOnline(slot) then return true end
   end
 end
 
@@ -338,7 +335,8 @@ function Down.confirm(game, stock)
 end
 
 -- Every step on the authority: drop stale records, hold down heroes at 0,
--- present inert units, and end the night when every online seat is down.
+-- present inert units. The step never ends the night (D084: only a lethal
+-- hit that leaves no seat standing, or retail's own KillHero).
 function Down.update(game, stock)
   if not game.session or not Session.isAuthority(game.session) then return end
   local d = state(game)
@@ -350,11 +348,6 @@ function Down.update(game, stock)
     if load and load.room == rec.room and load.mapState == rec.mapState then rec.hero.Health = 0 end
   end
   present(game, stock)
-  local last, seat = Down.active(game, stock)
-  if not last or not load or load.room ~= last.room or load.mapState ~= last.mapState then return end
-  -- D080: an offline seat is not alive; with nobody online the night waits.
-  if anyAlive(game, stock) or not anyOnline(game) then return end
-  endNight(game, stock, seat, last.hero, last.lethal, "all-down")
 end
 
 -- down seats=<seat:standing|unbound|down|down+offline|offline|dead,...> inert=<seat:why,...> downs=<n> revived=<n>

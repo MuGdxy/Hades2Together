@@ -17,6 +17,8 @@
 #            action: net 2 leave -> seat 2 offline, not down, unit inert in place, HP unchanged;
 #            then seat 1 alone: exit 1 start -> go at once, next room: seat 2's unit inert there, not revived;
 #            then net 2 rejoin -> restored in place
+#   offline-hold  pre: F_Combat02 cleared, seat 1 down; action: crash 2 freeze -> seat 2 offline, the night
+#            is held (no KillHero, D084); then crash 2 resume -> seat 2 back, the night goes on, seat 2 moves
 #   wipe     (last: the night ends) pre: seat 1 down (hp 1 1 + hurt 1 5), seat 2 at 1 HP; action: hurt 2 5 ->
 #            retail KillHero once, as seat 2 (the last down seat), the authority goes to the hub; the guests'
 #            return to the hub is the hub task's (boundary, read back only)
@@ -293,6 +295,45 @@ try {
         StopRecord
     }
 
+    if (Want 'offline-hold') {
+        # ---- offline-hold: a disconnect never ends the night (D084) ----------------------
+        $P = 'offline-hold'
+        StartRecord $P
+        Note "`n## offline-hold: seat 1 down, seat 2's game hangs (crash freeze)`npre: F_Combat02 cleared, seat 1 down (CLI), seat 2 full"
+        ClearedRoom 'F_Combat02'
+        $null = Lethal 1
+        $null = Until { (SeatWord (DownLine) 1) -ceq 'down' } 10
+        $d0 = DownLine
+        $kh0 = Field $d0 'killHero'
+        Note "pre: $d0 | $(RunRow)"
+        Check $P 'pre: seat 1 down, seat 2 standing' ((SeatWord $d0 1) -ceq 'down' -and (SeatWord $d0 2) -ceq 'standing') $d0
+        $script:frozen = $true
+        $null = Trio @('crash', '2', 'freeze')
+        $null = Trio @('wait', 'presence', '2', 'offline', '--timeout', '30')
+        $ok = Until { (SeatWord (DownLine) 2) -ceq 'offline' } 10
+        # The night must stay: the end would come within a step; watch it 3 s more (timeout bound, D053).
+        $ended = Until { (Field (DownLine) 'killHero') -cne $kh0 -or (RunRow) -cmatch 'handlingDeath=true' } 3
+        $d = DownLine; $run = RunRow
+        Note "held: $d | $run | $(Line 'seatContext')"
+        Check $P 'seat 2 offline, not down, its unit inert' ($ok -and (InertWord $d 2) -ceq 'offline') $d
+        Check $P 'the night is held: seat 1 still down, retail KillHero not run, no death handling, no hub' (!$ended -and (SeatWord $d 1) -ceq 'down' -and (Field $d 'killHero') -ceq $kh0 -and $run -cmatch 'handlingDeath=false' -and $run -cmatch 'hub=none') "$d | $run"
+        CheckGuests $P 'seat 2 frozen' @(1)
+        $null = Trio @('crash', '2', 'resume')
+        $script:frozen = $false
+        $null = Trio @('wait', 'presence', '2', 'online', '--timeout', '60')
+        $ok = Until { $x = DownLine; (SeatWord $x 2) -ceq 'standing' -and (InertWord $x 2) -eq $null } 30
+        $d = DownLine; $run = RunRow
+        Note "resumed: $d | $run | $((Body 2).line)"
+        Check $P 'seat 2 back: standing, not inert; the night goes on (seat 1 still down, KillHero not run)' ($ok -and (SeatWord $d 1) -ceq 'down' -and (Field $d 'killHero') -ceq $kh0 -and $run -cmatch 'handlingDeath=false') "$d | $run"
+        Check $P 'seat 2 takes input again' (Until { (Body 2).line -cmatch '2:\S+:ready' } 30) (Body 2).line
+        $before = Body 2
+        $null = Trio @('input', '2', '1', '0', '0.6')
+        $moved = Until { $a = Body 2; $a.x -ge $before.x + 60 } 6
+        Check $P "seat 2 moves after the resume (dx=$((Body 2).x - $before.x))" $moved (Body 2).line
+        CheckGuests $P 'seat 2 resumed'
+        StopRecord
+    }
+
     if (Want 'wipe') {
         # ---- wipe: every seat down, the last one is the night's hero ---------------------
         $P = 'wipe'
@@ -340,6 +381,7 @@ try {
     Fail "script error: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"
 } finally {
     StopRecord
+    if ($script:frozen) { try { $null = Trio @('crash', '2', 'resume') } catch { Note "resume (cleanup): $_" } }
     try { $null = Trio @('net', '2', 'rejoin') } catch { Note "rejoin (cleanup): $_" }
     python "$Repo\tools\trace\isolation.py" snapshot (Join-Path $Out 'saved-after.json') after | Out-Null
     python "$Repo\tools\trace\isolation.py" compare (Join-Path $Out 'saved-before.json') (Join-Path $Out 'saved-after.json') > (Join-Path $Out 'saved-compare.json')
@@ -353,7 +395,8 @@ try {
             stock = '席 1（原版单位那一席）致死：倒下、本夜继续、代表席转给席 2、席 2 可动'
             revive = '倒下的席在换房后以 1 点生命复活（席 1 与席 2 各一次），访客席倒下时单位保留'
             wipe = '全员倒地：最后倒下的席 2 作为主角跑原版死亡，一夜结束、回营'
-            offline = '席 2 掉线：不倒地、单位原地冻结、不挡出门、换房不复活，重连后原地恢复' }
+            offline = '席 2 掉线：不倒地、单位原地冻结、不挡出门、换房不复活，重连后原地恢复'
+            'offline-hold' = '席 1 倒地后席 2 卡死掉线：本夜不结束、等待重连，恢复后继续（D084）' }
         foreach ($v in $script:videos) {
             if (!$v.file -or !(Test-Path -LiteralPath $v.file)) { Note "no video for $($v.phase)"; continue }
             $phaseRows = @($script:rows | Where-Object { $_.phase -ceq $v.phase })
