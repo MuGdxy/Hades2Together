@@ -345,7 +345,11 @@ Section 'h35' {
     TraceStart 'h35'
 
     Note "## H3.5a seat 1 enters Hub_Main where seat 2 is: the merge sync point"
-    $sw2 = Trio @('hub', 'switch', '1', 'Hub_Main')
+    # The door's map object is set up a little after the map reports loaded: the use is retried
+    # while guest 1 answers 'no hub door' (serialcheck final runs), polled, not timed (D053).
+    $until = [DateTime]::UtcNow.AddSeconds(20)
+    do { $sw2 = Trio @('hub', 'switch', '1', 'Hub_Main') -Soft; if ($sw2) { break }; Start-Sleep -Milliseconds 300 } while ([DateTime]::UtcNow -lt $until)
+    if (!$sw2) { throw 'trio hub switch 1 Hub_Main: guest 1 has no door to Hub_Main' }
     $until = [DateTime]::UtcNow.AddSeconds(30)
     do {
         $merge = @((ProfileFile 'server' 'status.txt') -split "`r?`n" | Where-Object { $_.StartsWith('hubMerge ', [StringComparison]::Ordinal) -and $_ -cmatch 'state=done' })[-1]
