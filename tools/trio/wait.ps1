@@ -125,7 +125,7 @@ function Invoke-TrioControl($Info, [string]$Line, [int]$TimeoutMs = 1500) {
 
 # One server state readback (path or view) as text: true, false, nil, a number, a name, {..}.
 function Get-TrioStateValue($Info, [string]$Path) {
-    $r = Invoke-TrioState $Info "get $Path" 2000
+    $r = Invoke-TrioState $Info "get $Path"
     if (!$r.ok) { throw "trio state get $Path`: $($r.header)" }
     return (ConvertFrom-TrioStateRows $r.rows)[$Path]
 }

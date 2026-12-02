@@ -6,11 +6,18 @@
 $ErrorActionPreference = 'Stop'
 $repo = (Get-Item "$PSScriptRoot/..").FullName
 $failures = New-Object Collections.Generic.List[string]
+$responder = $null
 function Check([bool]$Condition, [string]$What) {
-    if ($Condition) { Write-Output "ok   $What" } else { Write-Output "FAIL $What"; $failures.Add($What) }
+    if ($Condition) { Write-Output "ok   $What" } else {
+        Write-Output "FAIL $What"; $failures.Add($What)
+        if ($responder) { Write-Output (Get-FakeResponderReport $responder $profile) }
+    }
 }
 function Fails([scriptblock]$Block, [string]$Pattern) {
-    try { & $Block; return $false } catch { return $_.Exception.Message -match $Pattern }
+    try { & $Block; [Console]::Out.WriteLine("  (no error; expected /$Pattern/)"); return $false } catch {
+        if ($_.Exception.Message -match $Pattern) { return $true }
+        [Console]::Out.WriteLine("  (other error: $($_.Exception.Message); expected /$Pattern/)"); return $false
+    }
 }
 
 $store = Join-Path ([IO.Path]::GetTempPath()) ("h2t-trio-milestone-" + [guid]::NewGuid().ToString('N'))
@@ -22,60 +29,57 @@ $env:H2T_TRIO_ROOT = $store
 $env:H2T_TRIO_REPO = $repo
 . "$repo/tools/trio/trio.ps1"
 
+. "$repo/tests/lib/fake_responder.ps1"
+
 # The canned server: answers get from fake-state.json (missing = nil), applies
 # set to it, refuses writes to paths containing Bad, acknowledges apply, writes
-# dump files and answers forget.
-$responder = Start-Job -ArgumentList $profile -ScriptBlock {
-    param($profile)
-    $control = "$profile\dual-state-control.txt"
+# dump files and answers forget. GameState.TextLinesRecord.Late is the state
+# that changes while a wait polls: the first get of it answers nil and then
+# records it as true, as another writer's set would (the change is tied to the
+# poll, not to a clock).
+$responder = Start-FakeResponder $profile {
+    param($Rest, $profile)
     $statePath = "$profile\fake-state.json"
-    $until = [DateTime]::UtcNow.AddSeconds(90)
-    while ([DateTime]::UtcNow -lt $until) {
-        if (Test-Path -LiteralPath $control) {
-            try { Move-Item -LiteralPath $control -Destination "$control.taking" -Force } catch { Start-Sleep -Milliseconds 10; continue }
-            foreach ($line in [IO.File]::ReadAllLines("$control.taking")) {
-                $id, $op, $rest = $line -split ' ', 3
-                $words = @(if ($rest) { $rest -split ' ' })
-                $state = @{}
-                if (Test-Path -LiteralPath $statePath) { ([IO.File]::ReadAllText($statePath) | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $state[$_.Name] = [string]$_.Value } }
-                $out = @()
-                switch ($op) {
-                    'get' { $out = @("ok get $($words.Count) tick=1") + @($words | ForEach-Object { "  $_=" + $(if ($state.ContainsKey($_)) { $state[$_] } else { 'nil' }) }) }
-                    'set' {
-                        if (@($words | Where-Object { $_ -match 'Bad' }).Count) { $out = @('failed rejected 1 writes: 1 violations tick=1', '  GameState.Bad: not allowed') }
-                        else {
-                            foreach ($w in $words) { $k, $v = $w -split '=', 2; $state[$k] = $v }
-                            [IO.File]::WriteAllText($statePath, ($state | ConvertTo-Json))
-                            $out = @("ok set writes=$($words.Count) tick=1")
-                        }
-                    }
-                    'apply' {
-                        $found = Test-Path -LiteralPath "$profile\milestone\presets\$($words[0]).lua"
-                        $out = if ($found) { @("ok apply writes=3 preset=$($words[0]) extra=$($words.Count - 1) tick=1") } else { @("failed no preset $($words[0]) tick=1") }
-                    }
-                    'dump' {
-                        [IO.File]::WriteAllText("$profile\milestone\dumps\$($words[0]).lua", "return { base = `"P1`" } -- $($words -join ' ')`n")
-                        $out = @("ok dump name=$($words[0]) bytes=10 dropped=0 tick=1")
-                    }
-                    'forget' { $out = @("ok forget $($words[0]) inMemory=true tick=1") }
-                    default { $out = @("failed unknown $op tick=1") }
-                }
-                [IO.File]::WriteAllText("$profile\dual-state-reply-$id.txt.tmp", ($out -join "`n") + "`n")
-                Move-Item -LiteralPath "$profile\dual-state-reply-$id.txt.tmp" -Destination "$profile\dual-state-reply-$id.txt" -Force
+    $op, $args2 = $Rest -split ' ', 2
+    $words = @(if ($args2) { $args2 -split ' ' })
+    $state = @{}
+    if (Test-Path -LiteralPath $statePath) { ([IO.File]::ReadAllText($statePath) | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $state[$_.Name] = [string]$_.Value } }
+    $save = { [IO.File]::WriteAllText($statePath, ($state | ConvertTo-Json)) }
+    switch ($op) {
+        'get' {
+            $out = @("ok get $($words.Count) tick=1") + @($words | ForEach-Object { "  $_=" + $(if ($state.ContainsKey($_)) { $state[$_] } else { 'nil' }) })
+            if ($words -ccontains 'GameState.TextLinesRecord.Late' -and !$state.ContainsKey('GameState.TextLinesRecord.Late')) {
+                $state['GameState.TextLinesRecord.Late'] = 'true'; & $save
             }
-            Remove-Item -LiteralPath "$control.taking"
+            return $out
         }
-        Start-Sleep -Milliseconds 10
+        'set' {
+            if (@($words | Where-Object { $_ -match 'Bad' }).Count) { return @('failed rejected 1 writes: 1 violations tick=1', '  GameState.Bad: not allowed') }
+            foreach ($w in $words) { $k, $v = $w -split '=', 2; $state[$k] = $v }
+            & $save
+            return @("ok set writes=$($words.Count) tick=1")
+        }
+        'apply' {
+            if (Test-Path -LiteralPath "$profile\milestone\presets\$($words[0]).lua") { return @("ok apply writes=3 preset=$($words[0]) extra=$($words.Count - 1) tick=1") }
+            return @("failed no preset $($words[0]) tick=1")
+        }
+        'dump' {
+            [IO.File]::WriteAllText("$profile\milestone\dumps\$($words[0]).lua", "return { base = `"P1`" } -- $($words -join ' ')`n")
+            return @("ok dump name=$($words[0]) bytes=10 dropped=0 tick=1")
+        }
+        'forget' { return @("ok forget $($words[0]) inMemory=true tick=1") }
     }
+    return @("failed unknown $op tick=1")
 }
 
 try {
+    Wait-FakeResponder $responder $profile
     $info = Get-TrioInfo
     [IO.File]::WriteAllText("$profile\fake-state.json", (@{ 'GameState.TextLinesRecord.ApolloFirstPickUp' = 'true'; 'map' = 'F_Combat01';
         'GameState.Resources.PlantFMoly' = '3'; 'GameState.WorldUpgrades.WorldUpgradeAltRunDoor' = 'true' } | ConvertTo-Json))
 
     # Transport: one command, one reply, the reply file removed.
-    $r = Invoke-TrioState $info 'get map GameState.TextLinesRecord.Nope' 10000
+    $r = Invoke-TrioState $info 'get map GameState.TextLinesRecord.Nope'
     Check ($r.ok -and $r.rows.Count -eq 2) "state get round trip ($($r.header))"
     $values = ConvertFrom-TrioStateRows $r.rows
     Check ($values['map'] -ceq 'F_Combat01' -and $values['GameState.TextLinesRecord.Nope'] -ceq 'nil') 'get rows parsed (missing = nil)'
@@ -125,18 +129,10 @@ try {
     Check (Fails { Invoke-TrioAction @('wait', 'resource', '2', 'PlantFMoly', '>=', '1') } 'seat 2 has no wallet yet') 'seat 2 wallets are refused until perseat'
     Check (Fails { Invoke-TrioAction @('wait', 'dialogue=talking') } 'Use trio wait') 'dialogue values are checked'
     Check (Fails { Invoke-TrioAction @('wait', 'field', 'GameState.X', '~', '1') } 'Use trio wait') 'comparison operators are checked'
-    # A condition that becomes true while waiting (set by another writer), and a timeout with the last readback.
-    $setter = Start-Job -ArgumentList $profile -ScriptBlock {
-        param($profile)
-        Start-Sleep -Milliseconds 800
-        $path = "$profile\dual-state-control.txt"
-        $s = [IO.File]::Open($path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
-        try { $b = [Text.Encoding]::UTF8.GetBytes("setter set GameState.TextLinesRecord.Late=true`n"); $s.Write($b, 0, $b.Length) } finally { $s.Dispose() }
-    }
-    $w = Invoke-TrioAction @('wait', 'textline=Late', '--timeout', '20')
-    Check ($w.met -and $w.ms -ge 500 -and $w.polls -gt 1) "wait polls until the state changes ($($w.ms) ms, $($w.polls) polls)"
-    $null = Receive-Job $setter -Wait; Remove-Job $setter
-    Remove-Item -LiteralPath "$profile\dual-state-reply-setter.txt" -ErrorAction SilentlyContinue
+    # A condition that becomes true while waiting (the responder records it after the first poll),
+    # and a timeout with the last readback.
+    $w = Invoke-TrioAction @('wait', 'textline=Late', '--timeout', '60')
+    Check ($w.met -and $w.polls -eq 2) "wait polls until the state changes ($($w.ms) ms, $($w.polls) polls)"
     Check (Fails { Invoke-TrioAction @('wait', 'textline=Never', '--timeout', '0.5') } 'timed out after 0.5 s; last=TextLinesRecord.Never=nil') 'a timeout reports the last readback'
 
     # Checkpoint files: list (files + memory) and delete (file + server memory).
@@ -156,8 +152,11 @@ try {
     Check (Fails { Invoke-TrioAction @('reset', 'new', 'F_Opening01', '--set', 'X=1') } 'Bad --set') 'reset new checks --set'
     Check (Fails { Invoke-TrioAction @('reset', 'new', 'F_Opening01', '--preset', 'a/b') } 'Bad preset name') 'reset new checks the preset name'
     Check (Fails { Invoke-TrioAction @('reset', 'new', 'F_Opening01', '--preset', 'P1') } 'not running') 'reset new needs the running trio'
+} catch {
+    Write-Output "FAIL $($_.Exception.Message)"; $failures.Add($_.Exception.Message)
+    if ($responder) { Write-Output (Get-FakeResponderReport $responder $profile) }
 } finally {
-    Stop-Job $responder -ErrorAction SilentlyContinue; Remove-Job $responder -Force -ErrorAction SilentlyContinue
+    Stop-FakeResponder $responder $profile
     Remove-Item -LiteralPath $store -Recurse -Force -ErrorAction SilentlyContinue
 }
 if ($failures.Count) { Write-Output "$($failures.Count) failure(s)"; exit 1 }
