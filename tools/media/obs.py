@@ -272,12 +272,20 @@ def list_windows(pid: int) -> list[dict]:
     return rows
 
 
-def set_title(hwnd: int, title: str) -> None:
+def set_title(hwnd: int, title: str, patience_s: float = 20.0) -> None:
+    # A game window of another trio set that is starting or loading does not
+    # answer for a few seconds (shotiso live runs 2 and 3: the other set's
+    # server booting at that moment); retry until patience_s before failing.
     result = ctypes.c_size_t()
     user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPCWSTR,
                                            wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
-    if not user32.SendMessageTimeoutW(hwnd, 0x000C, 0, title, 0x0002, 2000, ctypes.byref(result)):  # WM_SETTEXT
-        raise ObsError(f"cannot set the title of window {hwnd}")
+    end = time.time() + patience_s
+    while True:
+        if user32.SendMessageTimeoutW(hwnd, 0x000C, 0, title, 0x0002, 2000, ctypes.byref(result)):  # WM_SETTEXT
+            return
+        if not user32.IsWindow(hwnd) or time.time() >= end:
+            raise ObsError(f"cannot set the title of window {hwnd}")
+        time.sleep(0.5)
 
 
 def hold_title(role: str) -> str:
