@@ -300,6 +300,45 @@ do
     end
   end
 end
+-- The Crossroads sync check injection (test-only, D069-3, docs/research/hub-local.md
+-- §3.1): `trio hub corrupt <seat> <path> <value>` writes hub-test.txt:
+--   <id> corrupt <GameState path a.b> <value: number | true | false | nil>
+-- The step writes the value into this guest's local GameState (in memory) and
+-- hub-test-reply.txt: <id> ok|err path=... before=... after=...
+do
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local hubStep = Play.step
+  function Play:step(game, menuOpen)
+    hubStep(self, game, menuOpen)
+    local now = self.socket.gettime()
+    if now < (self.dualHubNext or 0) then return end
+    self.dualHubNext = now + 0.1
+    local file = io.open(root .. "hub-test.txt", "r")
+    if not file then return end
+    local line = file:read("*l") or ""
+    file:close()
+    local id, path, text = line:match("^(%d+) corrupt ([%w_%.]+) (%S+)$")
+    if not id or id == self.dualHubId then return end
+    self.dualHubId = id
+    local value
+    if text == "nil" then value = nil elseif text == "true" then value = true elseif text == "false" then value = false
+    else value = tonumber(text) end
+    local t = rom.game.GameState
+    local keys = {}
+    for k in path:gmatch("[^%.]+") do keys[#keys + 1] = k end
+    local ok, before = true, nil
+    for i = 1, #keys - 1 do
+      if type(t) ~= "table" then ok = false; break end
+      t = t[keys[i]]
+    end
+    if ok and type(t) == "table" then before = t[keys[#keys]]; t[keys[#keys]] = value else ok = false end
+    local out = io.open(root .. "hub-test-reply.txt", "w")
+    if out then
+      out:write(("%s %s path=%s before=%s after=%s\n"):format(id, ok and "ok" or "err", path, tostring(before), tostring(value)))
+      out:close()
+    end
+  end
+end
 -- Attack direction readback (test-only, docs/bots.md, D044): stock UseMouse,
 -- the product aim line, and dual-ownfire.tsv (each local fire of the own
 -- seat hero with its local facing). Nothing is set here.

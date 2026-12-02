@@ -157,6 +157,53 @@ Section 'h2' {
     Row 'H2b 回木偶' 'H2a 的后态（两访客本地 Hub_Main）' 'trio reset new F_Combat01（权威离开 Hub）' ("G1 $(LocalText $back.guest1) puppets=$($back.guest1.view.puppets)；G2 $(LocalText $back.guest2) puppets=$($back.guest2.view.puppets)；$($g.guest1)；$($g.guest2)") (@($ok) -notcontains $false)
 }
 
+# A guest's hubCheck counters (view-status.txt) and the server's line for its seat.
+function CheckState([int]$Seat) {
+    $guest = "guest$Seat"
+    $line = @((ProfileFile $guest 'view-status.txt') -split "`r?`n" | Where-Object { $_.StartsWith('hubCheck ', [StringComparison]::Ordinal) })[0]
+    $server = @((ProfileFile 'server' 'status.txt') -split "`r?`n" | Where-Object { $_.StartsWith("hubCheck seat=$Seat ", [StringComparison]::Ordinal) })[0]
+    return [ordered]@{ checks = [int](Field $line 'checks'); reinstalls = [int](Field $line 'reinstalls')
+        mismatches = [int](Field $server 'mismatches'); personal = [int](Field $server 'personal'); world = [int](Field $server 'world')
+        serverLine = $server; guestLine = $line }
+}
+# Polls (D053, no fixed sleep) until $Condition on CheckState of $Seat holds; returns the last state.
+function WaitCheck([int]$Seat, [scriptblock]$Condition, [int]$Seconds = 30) {
+    $until = [DateTime]::UtcNow.AddSeconds($Seconds)
+    do { $c = CheckState $Seat; if (& $Condition $c) { return $c }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    return $c
+}
+
+# ---- H2.5: fixed-frame sync check (D069-3, docs/research/hub-local.md §3.1, §6 H2.5) ----
+Section 'h25' {
+    Note "## H2.5 pre-state: both guests local in Hub_Main (reset new Hub_Main --preset P1-pre --night F_Combat05)"
+    $null = Trio @('reset', 'new', 'Hub_Main', '--preset', 'P1-pre', '--night', 'F_Combat05')
+    $null = Trio @('wait', 'guests=Hub_Main', '--timeout', '60')
+    $c1 = WaitCheck 1 { param($c) $c.checks -ge 2 }
+    $c2 = WaitCheck 2 { param($c) $c.checks -ge 2 }
+    $ok = @((Check ($c1.mismatches -eq 0 -and $c2.mismatches -eq 0) "H2.5a consistent: seat 1 $($c1.serverLine); seat 2 $($c2.serverLine)"))
+    Row 'H2.5a 检验一致' '两访客本地 Hub_Main（刚装入）' '固定帧检验（每 100 tick 与装入后各一次）' ("席1 检验 $($c1.checks) 次、不一致 $($c1.mismatches)；席2 检验 $($c2.checks) 次、不一致 $($c2.mismatches)") (@($ok) -notcontains $false)
+
+    Note "## H2.5b personal corruption on seat 1"
+    $b1, $b2 = (CheckState 1), (CheckState 2)
+    $r = Trio @('hub', 'corrupt', '1', 'Resources.MetaCurrency', '999')
+    $c1 = WaitCheck 1 { param($c) $c.reinstalls -gt $b1.reinstalls -and $c.checks -gt $b1.checks + 1 }
+    $c2 = CheckState 2
+    $ok = @((Check ($c1.personal -eq $b1.personal + 1 -and $c1.reinstalls -eq $b1.reinstalls + 1) "H2.5b seat 1 personal mismatch found and reinstalled ($($c1.serverLine); $($c1.guestLine))"),
+        (Check ($c2.mismatches -eq $b2.mismatches -and $c2.reinstalls -eq $b2.reinstalls) "H2.5b seat 2 untouched ($($c2.serverLine))"))
+    $after = WaitCheck 1 { param($c) $c.checks -ge $c1.checks + 1 }
+    $ok += Check ($after.mismatches -eq $c1.mismatches) "H2.5b the next check is consistent ($($after.serverLine))"
+    Row 'H2.5b 个人分区注入' "两访客本地 Hub_Main；trio hub corrupt 1 Resources.MetaCurrency 999（$($r.reply)）" '下一次固定帧检验' ("席1 个人不一致 $($b1.personal)->$($c1.personal)、重装 $($b1.reinstalls)->$($c1.reinstalls)，之后再检一致；席2 不一致 $($c2.mismatches)、重装 $($c2.reinstalls) 不变") (@($ok) -notcontains $false)
+
+    Note "## H2.5c world corruption on seat 2"
+    $b1, $b2 = (CheckState 1), (CheckState 2)
+    $r = Trio @('hub', 'corrupt', '2', 'WorldUpgrades.WorldUpgradeAltRunDoor', 'true')
+    $c2 = WaitCheck 2 { param($c) $c.reinstalls -gt $b2.reinstalls -and $c.checks -gt $b2.checks + 1 }
+    $c1 = CheckState 1
+    $ok = @((Check ($c2.world -eq $b2.world + 1 -and $c2.reinstalls -eq $b2.reinstalls + 1) "H2.5c seat 2 world mismatch found and reinstalled ($($c2.serverLine); $($c2.guestLine))"),
+        (Check ($c1.mismatches -eq $b1.mismatches) "H2.5c seat 1 untouched ($($c1.serverLine))"))
+    Row 'H2.5c 世界分区注入' "两访客本地 Hub_Main；trio hub corrupt 2 WorldUpgrades.WorldUpgradeAltRunDoor true（$($r.reply)）" '下一次固定帧检验' ("席2 世界不一致 $($b2.world)->$($c2.world)、重装 $($b2.reinstalls)->$($c2.reinstalls)；席1 不一致 $($c1.mismatches) 不变") (@($ok) -notcontains $false)
+}
+
 Save-Rows
 Note "`nfailures: $($script:failures.Count)"
 if ($script:failures.Count) { exit 1 }
