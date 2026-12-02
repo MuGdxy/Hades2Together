@@ -96,8 +96,25 @@ local function request(map, opts, seed)
 end
 
 -- ---- comparison ---------------------------------------------------------------
+-- Derived lists the stock code builds by walking a hash table with pairs: their
+-- element order is the hash order, which differs between processes (Lua 5.3
+-- randomizes it), so they are compared as multisets, not by position. Each with
+-- its retail source:
+--   CurrentRun.Hero.AllLinkedWeaponsCache  TraitLogic.lua:602
+--     AddLinkedWeapons(GetAllKeys(CurrentRun.Hero.Weapons)), GetAllKeys = pairs over Weapons
+local SET_LISTS = {
+  [".CurrentRun.Hero.AllLinkedWeaponsCache"] = "TraitLogic.lua:602",
+}
+local function multiset(list)
+  local items = {}
+  for _, v in pairs(list) do items[#items + 1] = tostring(v) end
+  table.sort(items)
+  return "<set " .. table.concat(items, ",") .. ">"
+end
+
 local function leaves(value, prefix, out, seen, depth)
   if type(value) ~= "table" then out[prefix] = type(value) == "function" and "function" or tostring(value); return end
+  if SET_LISTS[prefix] then out[prefix] = multiset(value); return end
   if seen[value] then out[prefix] = "<ref " .. seen[value] .. ">"; return end
   seen[value] = prefix
   if depth > 8 then out[prefix] = "<deep>"; return end
@@ -118,11 +135,7 @@ end
 -- DebugOnly "Append" requirement again, RoomDataI.lua:425-437; requirement
 -- evaluation fills in FunctionArgs defaults), so a room copy differs by what
 -- this process ran before it was copied.
--- Hero.AllLinkedWeaponsCache is a derived list the load rebuilds by walking a
--- hash table with pairs: its order is the hash order (randomized per process
--- in Lua 5.3, so an intermittent order-only difference), not state.
-local IGNORE = { "%.ObjectId$", "Time$", "%.SessionId", "%.RunSeed", "^%.CurrentRun%.RoomHistory%.%d+%..*Requirements%.",
-  "^%.CurrentRun%.Hero%.AllLinkedWeaponsCache%." }
+local IGNORE = { "%.ObjectId$", "Time$", "%.SessionId", "%.RunSeed", "^%.CurrentRun%.RoomHistory%.%d+%..*Requirements%." }
 local function ignored(path)
   for _, p in ipairs(IGNORE) do if path:match(p) then return true end end
 end
@@ -152,6 +165,16 @@ local function report(label, list, allowed)
     for i = 1, math.min(#unexpected, 40) do print("    " .. unexpected[i]) end
   end
   check(#unexpected == 0, label)
+end
+
+do
+  local a, b, c = {}, {}, {}
+  leaves({ CurrentRun = { Hero = { AllLinkedWeaponsCache = { "WeaponSprint", "WeaponStaffSwing" } } } }, "", a, {}, 0)
+  leaves({ CurrentRun = { Hero = { AllLinkedWeaponsCache = { "WeaponStaffSwing", "WeaponSprint" } } } }, "", b, {}, 0)
+  leaves({ CurrentRun = { Hero = { AllLinkedWeaponsCache = { "WeaponStaffSwing", "WeaponDagger" } } } }, "", c, {}, 0)
+  local key = ".CurrentRun.Hero.AllLinkedWeaponsCache"
+  check(a[key] == b[key], "a set list: the same elements in another order compare equal")
+  check(a[key] ~= c[key], "a set list: a different element still differs")
 end
 
 -- ---- stock reference ------------------------------------------------------------

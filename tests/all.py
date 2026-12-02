@@ -122,6 +122,10 @@ MANIFEST: list[Test] = [
     lua("boss_stock", SCRIPTS, label="lua/boss_stock (guardian phases on retail Damage and guardian data)"),
     lua("night_stock", SCRIPTS, label="lua/night_stock (CLI-built nights exit through the stock door, doorfid)"),
     lua("hub_stock", SCRIPTS, label="lua/hub_stock (reset new Hub_Main|Hub_PreRun equals the stock death and hub door, M0 G4)"),
+    # Each run is a new process with its own hash order (Lua 5.3): two more runs catch an
+    # order-dependent comparison (lead: AllLinkedWeaponsCache failed about 1 in 3 runs).
+    lua("hub_stock", SCRIPTS, label="lua/hub_stock (rerun 2: another hash order)"),
+    lua("hub_stock", SCRIPTS, label="lua/hub_stock (rerun 3: another hash order)"),
     Test(
         "powershell/trio_milestone",
         "offline",
