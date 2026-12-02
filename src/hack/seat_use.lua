@@ -413,6 +413,9 @@ function Game:SeatUse(seat, target)
   local g = rom.game
   if not self.session or not Session.isAuthority(self.session) then return nil, "requires the authority" end
   if not self.session.slots[seat] then return nil, "seat " .. tostring(seat) .. " is not in the roster" end
+  -- The remembrance (hack/flashback.lua, D061-8): only Chronos acts.
+  local held = type(self.FlashbackUseRefusal) == "function" and self:FlashbackUseRefusal(seat)
+  if held then return nil, held end
   local load = currentLoad(self, g) or nil
   local row, why = self:UseTarget(seat, target, load)
   local st = self:UseState()

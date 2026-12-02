@@ -505,6 +505,24 @@ local function request(words)
   return out, req and (" req=" .. req) or ""
 end
 
+-- story initiator <seat>|none (M0 G12 pre-state, docs/story.md §2): the seat a
+-- remembrance entered by the CLI (reset new / a checkpoint) takes as the one
+-- whose dialogue built the room (hack/flashback.lua). story status: the product's.
+function Authority.story(console, words, handlers)
+  if words[2] ~= "initiator" then
+    if not Session.isAuthority(console.session) or not handlers.command then return "ERR story requires local authority" end
+    return handlers.command(words)
+  end
+  local tail
+  words, tail = request(words)
+  local game = handlers.game
+  if #words ~= 3 or not (words[3] == "none" or tonumber(words[3])) then return "ERR usage: story initiator <seat>|none" .. tail end
+  if not Session.isAuthority(console.session) or not game then return "ERR story requires local authority" .. tail end
+  local ok, why = game:FlashbackSetInitiator(tonumber(words[3]))
+  if not ok then return "ERR story initiator " .. tostring(why):gsub("%s", "_") .. tail end
+  return "OK story initiator=" .. words[3] .. tail
+end
+
 function Authority.weapon(console, words, handlers)
   local tail
   words, tail = request(words)

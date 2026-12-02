@@ -28,6 +28,10 @@ class TalkEffectTests(unittest.TestCase):
         self.assertEqual(self.kind["ArtemisExitPresentation"], "exit")
         self.assertEqual(self.kind["HeraclesExit"], "exit")
         self.assertEqual(self.kind["IcarusBenefitChoice"], "menu")
+        # Ends the remembrance (MelBackToBedroomPresentation sets SessionState.InFlashback): not
+        # presentation (live story run F2: skipped on the authority, the flashback never ended).
+        self.assertEqual(self.kind["Flashback03MemoryPresentation"], "A")
+        self.assertEqual(self.kind["HypnosDream01EndPresentation"], "A", "ends the dream sequence")
         for name in ("PlayCharacterAnim", "GenericPresentation", "BoonInteractPresentation", "PlayEmoteAnimFromSource"):
             self.assertEqual(self.kind[name], "L", f"{name} is presentation")
 

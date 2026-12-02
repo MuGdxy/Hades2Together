@@ -194,7 +194,14 @@ Messages.ACT_PHASES = ACT_PHASES
 local ACT_FIELDS = set("w", "ph", "t0")
 -- mode: "local" while the room is the Crossroads in local mode (D068,
 -- docs/research/hub-local.md): each seat runs its own Crossroads.
-local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "mode", "tm")
+local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "mode", "tm", "fb", "cr")
+-- The story scenes (M0 G12/G13, docs/story.md): the remembrance (hack/flashback.lua:
+-- by = the seat playing the form, ph = on | back) and the end credits
+-- (hack/credits.lua: ph, el = scroll seconds so far, dur = the schedule's length).
+local FLASHBACK_FIELDS = set("by", "form", "ph")
+local FLASHBACK_PHASES = set("on", "back")
+local CREDITS_FIELDS = set("ph", "el", "dur")
+local CREDITS_PHASES = set("finale", "scroll", "ended", "done")
 -- Cross-room exit vote (D039, authority/exit_vote.lua): the prompt is state.
 local EXIT_FIELDS = set("id", "door", "to", "reward", "initiator", "t0", "deadline", "left", "votes", "res")
 local EXIT_VOTES = set("confirm", "cancel", "pending", "offline")
@@ -298,8 +305,21 @@ function Messages.validDialogue(d)
     and optional(vote.res, function(v) return integer(v, 1, #d.ch) end) and optional(vote.dec, isSeat)
 end
 
+function Messages.validFlashback(fb)
+  return type(fb) == "table" and onlyKeys(fb, FLASHBACK_FIELDS) and isSeat(fb.by)
+    and Messages.validResourceName(fb.form) and FLASHBACK_PHASES[fb.ph] == true
+end
+
+function Messages.validCredits(cr)
+  return type(cr) == "table" and onlyKeys(cr, CREDITS_FIELDS) and CREDITS_PHASES[cr.ph] == true
+    and optional(cr.el, function(v) return finiteNumber(v) and v >= 0 end)
+    and optional(cr.dur, function(v) return finiteNumber(v) and v >= 0 end)
+end
+
 local function validRoom2(room)
   return type(room) == "table" and onlyKeys(room, ROOM_FIELDS) and Messages.validResourceName(room.name)
+    and optional(room.fb, Messages.validFlashback)
+    and optional(room.cr, Messages.validCredits)
     and optional(room.exit, Messages.validExit)
     and optional(room.gat, Messages.validGather)
     -- D075: the one shared dialogue (private dialogues play on their seat's guest).
@@ -635,15 +655,20 @@ end
 -- that carries the result (v), or denied with why.
 -- arg: the kind's argument (plant: the seed's resource name); multi: plant
 -- every empty plot too (retail's multi-plant button).
-Messages.HUB_CLAIM_KINDS = set("harvest", "plant")
+-- quest: the Fated List (M0 G11, hack/quest_log.lua): target the quest's
+-- name, arg view | cashout.
+Messages.HUB_CLAIM_KINDS = set("harvest", "plant", "quest")
+Messages.QUEST_OPS = set("view", "cashout")
 function Messages.hubClaim(id, kind, target, arg, multi)
   return { t = "hubClaim", id = id, kind = kind, target = target, arg = arg, multi = multi or nil }
 end
 function Messages.validHubClaim(msg)
   return type(msg) == "table" and msg.t == "hubClaim" and onlyKeys(msg, set("t", "id", "kind", "target", "arg", "multi")) and isId(msg.id)
-    and Messages.HUB_CLAIM_KINDS[msg.kind] == true and isId(msg.target)
+    and Messages.HUB_CLAIM_KINDS[msg.kind] == true
     and (msg.arg == nil or Messages.validResourceName(msg.arg)) and (msg.multi == nil or msg.multi == true)
     and (msg.kind ~= "plant" or msg.arg ~= nil)
+    and (msg.kind == "quest" and Messages.validResourceName(msg.target) and Messages.QUEST_OPS[msg.arg] == true
+      or msg.kind ~= "quest" and isId(msg.target))
 end
 function Messages.hubClaimResult(id, ok, why, v)
   return { t = "hubClaimResult", id = id, ok = ok, why = why, v = v }

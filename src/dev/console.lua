@@ -151,6 +151,12 @@ function Console.execute(console, line, handlers)
 
   -- perseat: a world purchase paid by every online seat (Game:WorldBuyCommand),
   -- a gift (a main story tier as a team event, Game:TeamGiftCommand).
+  -- The story scenes (M0 G11-G13): questlog <seat> view|cashout <quest> | questlog status
+  -- (Game:QuestLogCommand); story status (the remembrance and the end credits rows).
+  if head == "questlog" or (head == "story" and not Console.extensions.story) then
+    if not Session.isAuthority(session) or not handlers.command then return "ERR " .. head .. " requires local authority" end
+    return handlers.command(words)
+  end
   if head == "buy" or head == "gift" or head == "h2tsave" then
     if not Session.isAuthority(session) or not handlers.command then return "ERR buy requires local authority" end
     return handlers.command(words)

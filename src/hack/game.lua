@@ -50,6 +50,9 @@ Game.PARTS = {
   "hack/seat_context_game.lua", -- seat context (D047) and the seat damage patches
   "hack/world_purchase.lua", -- world purchases paid by every online seat, team views (perseat, D058-2/D061-6/D061-7)
   "hack/team_gift.lua", -- gifts; main story gifts as team events, records for absent seats (perseat, D064/D066)
+  "hack/quest_log.lua", -- the Fated List: view and cash out as world writes, a reward per seat (M0 G11, D060-2, D068-3)
+  "hack/flashback.lua", -- the remembrance: the initiator plays Chronos, the others hidden and held (M0 G12, D061-8)
+  "hack/credits.lua", -- the end credits as state, every seat hidden, the scroll against its schedule (M0 G13, D078)
   "hack/h2t_save.lua", -- the authority's own save at retail's autosave moments, restore on start (perseat, D083)
   "hack/seat_down.lua", -- down seats and the end of a night (D026, D061-3, D080)
   "client/local_seat.lua", -- a play client's local hero

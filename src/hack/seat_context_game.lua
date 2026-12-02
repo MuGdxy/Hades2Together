@@ -73,6 +73,10 @@ function Game:InstallHooks()
     seatWorld = self:SeatWorldHooks(),
     -- Team views and the world purchase route (perseat, hack/world_purchase.lua).
     perseat = self:PerseatHooks(),
+    -- The story scenes (M0 G11-G13): the Fated List's buttons, the remembrance, the end credits.
+    questLog = self:QuestLogHooks(),
+    flashback = self:FlashbackHooks(),
+    credits = self:CreditsHooks(),
   }, HOOKED_ELSEWHERE)
   local s = self:SeatContext()
   if s.installed then SeatContext.install(s, g, reg) end

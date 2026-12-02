@@ -1248,12 +1248,14 @@ function Invoke-TrioAction([string[]]$Words) {
             #   trio hub mainline <1|2> <TextLines> on|off|clear the guest treats the lines as main story (H7 test mark)
             #   trio hub near <1|2> <UnitName>                  the guest's local hero next to that unit
             #   trio hub buy <1|2> <WorldUpgrade>               the guest's local cauldron purchase (a world purchase start, H7)
+            #   trio hub quest <1|2> open|close|view <Quest>|cashout <Quest>  the guest's own Fated List through
+            #                                                   retail's screen functions (view/cash out: quest claims, M0 G11)
             #   trio hub gift <1|2> <Npc> <Resource> <TextLines> the guest's local gift (a main story tier: a team gift, H7)
             #   trio hub talk <1|2> <NpcName> <TextLines>       that NPC's lines played by the guest's local retail (H7)
             #   trio hub depart <1|2>                           ... and its local use of the door (a departure request, H6)
             #   trio hub teleport <1|2> <x> <y>                 the guest's local hero (its position is local, D068)
             #   trio hub switch <1|2> <map>                     the guest's local retail hub door to <map>
-            $usage = 'Use trio hub corrupt <1|2> <GameState path> <number|true|false|nil> | hub get <1|2> <GameState path> | hub goto <1|2> escape | hub depart <1|2> | hub use <1|2> <objectId> | hub plant <1|2> <plotId> <seed> | hub mainline <1|2> <TextLines> on|off|clear | hub near <1|2> <UnitName> | hub buy <1|2> <WorldUpgrade> | hub gift <1|2> <Npc> <Resource> <TextLines> | hub talk <1|2> <NpcName> <TextLines> | hub teleport <1|2> <x> <y> | hub switch <1|2> <map>.'
+            $usage = 'Use trio hub corrupt <1|2> <GameState path> <number|true|false|nil> | hub get <1|2> <GameState path> | hub goto <1|2> escape | hub depart <1|2> | hub use <1|2> <objectId> | hub plant <1|2> <plotId> <seed> | hub mainline <1|2> <TextLines> on|off|clear | hub near <1|2> <UnitName> | hub buy <1|2> <WorldUpgrade> | hub quest <1|2> open|close|view <Quest>|cashout <Quest> | hub gift <1|2> <Npc> <Resource> <TextLines> | hub talk <1|2> <NpcName> <TextLines> | hub teleport <1|2> <x> <y> | hub switch <1|2> <map>.'
             if ($Words.Count -lt 3 -or $Words[2] -cnotin '1', '2') { throw $usage }
             switch -CaseSensitive ($Words[1]) {
                 'corrupt' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_.]{1,120}\z' -or $Words[4] -cnotmatch '\A(-?[0-9.]+|true|false|nil)\z') { throw $usage } }
@@ -1261,6 +1263,7 @@ function Invoke-TrioAction([string[]]$Words) {
                 'depart' { if ($Words.Count -ne 3) { throw $usage } }
                 'gift' { if ($Words.Count -ne 6 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z' -or $Words[4] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z' -or $Words[5] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
                 'buy' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
+                'quest' { if (!(($Words.Count -eq 4 -and $Words[3] -cin 'open', 'close') -or ($Words.Count -eq 5 -and $Words[3] -cin 'view', 'cashout' -and $Words[4] -cmatch '\A[A-Za-z0-9_]{1,64}\z'))) { throw $usage } }
                 'near' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
                 'talk' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z' -or $Words[4] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
                 'mainline' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z' -or $Words[4] -cnotin 'on', 'off', 'clear') { throw $usage } }
@@ -1763,6 +1766,26 @@ function Invoke-TrioAction([string[]]$Words) {
             if (!$reply.ok) { throw "trio gift: $($reply.header) $($reply.rows -join '; ')" }
             return $reply
         }
+        'questlog' {
+            # trio questlog <seat> view|cashout <quest> | questlog status [quest]: the Fated List (M0 G11,
+            # hack/quest_log.lua): world writes in the seat's context, a cash out's reward for every seat (D060-2).
+            $ok = ($Words.Count -in 2, 3 -and $Words[1] -ceq 'status' -and ($Words.Count -eq 2 -or $Words[2] -cmatch '\A[A-Za-z0-9_]{1,64}\z')) -or
+                ($Words.Count -eq 4 -and $Words[1] -cmatch '\A[1-4]\z' -and $Words[2] -cin 'view', 'cashout' -and $Words[3] -cmatch '\A[A-Za-z0-9_]{1,64}\z')
+            if (!$ok) { throw 'Use trio questlog <seat> view|cashout <quest> | questlog status [quest].' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio questlog: $($reply.header) $($reply.rows -join '; ')" }
+            return $reply
+        }
+        'story' {
+            # trio story status | story initiator <seat>|none: the remembrance and end credits rows (M0 G12/G13,
+            # hack/flashback.lua, hack/credits.lua); initiator is the test package's pre-state (the seat a
+            # CLI-entered remembrance takes as the one whose dialogue built the room).
+            $ok = ($Words.Count -eq 2 -and $Words[1] -ceq 'status') -or ($Words.Count -eq 3 -and $Words[1] -ceq 'initiator' -and $Words[2] -cmatch '\A([1-4]|none)\z')
+            if (!$ok) { throw 'Use trio story status | story initiator <seat>|none.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio story: $($reply.header) $($reply.rows -join '; ')" }
+            return $reply
+        }
         'buy' {
             # trio buy start <seat> <WorldUpgrade> | buy confirm|cancel <seat> | buy status: a world purchase paid
             # by every online seat (perseat phase 2, hack/world_purchase.lua; D058-2/D061-6/D061-7).
@@ -2167,7 +2190,7 @@ function Invoke-TrioAction([string[]]$Words) {
         default {
             return [ordered]@{ usage = 'trio run --owner <task> --expect <duration> [--wait s] [--reset safe|<cp>] --cmd "<command>" | status | attach | lock | lock extend --owner <task> --by <duration> | release --owner <task> | fingerprint | isolation | shots | parity [out.md] | tile ' +
                 '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | fault server|1|2 scripterror | reset [safe|<cp>] | reset new <map> [--preset <p>] [--set <path=value>]... | checkpoint save|forget|delete <name> | checkpoint list | state get|set|apply|dump ... | boss status|hp|phase|kill|spawns ... | screen status|close runclear | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2|Attack3|Rush|Use|Shout...] [aim <deg>] | input <1|2> script <x>,<y>,<A+B|0>,<s>[,<aim>]... | weapon <1|2> <Weapon> | trait <1|2> add <Trait> [Rarity] | trait <1|2> remove <Trait> ' +
-                '| god <1|2|all> on|off|lock | hurt <1|2> <n> [<1|2> <n> ...] | strike <1|2> <n> [special] | loot <LootName>|none | met <LootName> | talk <1|2> use [npc]|advance|cancel|choose <k>|vote <k> | talk status | talk mainline <TextLines> on|off|clear | npc queue <NPC> <TextLines> [seat]|spawn <NPC> [seat] [variant]|bring <1|2> <NPC>|list | godkeep on|off | hp <1|2> <n|max> | seatctx on|off|status|clear|integrity [seat]|fields [seat] [key ...] | wallet [seat] [Resource ...] | wallet set <seat> <Resource> <n> | buy start <seat> <WorldUpgrade> | buy confirm|cancel <seat> | buy status | gift <seat> <npc> <resource> [amount] | gift status | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | net <1|2> [drop|pause <s>] | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
+                '| god <1|2|all> on|off|lock | hurt <1|2> <n> [<1|2> <n> ...] | strike <1|2> <n> [special] | loot <LootName>|none | met <LootName> | talk <1|2> use [npc]|advance|cancel|choose <k>|vote <k> | talk status | talk mainline <TextLines> on|off|clear | npc queue <NPC> <TextLines> [seat]|spawn <NPC> [seat] [variant]|bring <1|2> <NPC>|list | godkeep on|off | hp <1|2> <n|max> | seatctx on|off|status|clear|integrity [seat]|fields [seat] [key ...] | wallet [seat] [Resource ...] | wallet set <seat> <Resource> <n> | buy start <seat> <WorldUpgrade> | buy confirm|cancel <seat> | buy status | gift <seat> <npc> <resource> [amount] | gift status | questlog <seat> view|cashout <quest> | questlog status [quest] | story status | story initiator <seat>|none | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | net <1|2> [drop|pause <s>] | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
         }
     }
 }
