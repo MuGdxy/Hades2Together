@@ -169,7 +169,7 @@ python tools/research/sync_graph.py --partition tools/research/seat_state.tsv \
 - `28a5fb2`：story 合入后的包装登记——钩子链每一环声明它最终运行的原版函数（闪回把钩子的 `nextFn` 交给 `InSeatContext`，原来名为 `hooks.lua:81`），任务日志的完成条件闭包声明 `IsGameStateEligible`；`credits.lua` 不交任何函数给 thread/作用域，`hub_claim` 的 quest 种类同步执行；回归在 `tests/serialtrace_stock.lua`（去掉声明即失败）。全量见 done 报告。
 
 **做了一半 / 等待中**：
-- h35 的 GardenPlots 越界：等 hub 把分区表里 `GardenPlots` 的 reach 改为 global（lead 已转）。改后：把 `tools/trio/live-serialcheck-hub.ps1` 的 `$expect.h35` 与 `tools/research/serialcheck_page.py` 里 `hub-h35` 的期望改为空；重跑 `.	ools\h2t.ps1 trio run --owner serialcheck --expect 25m --wait 1800 --cmd "& .	ools	rio\live-serialcheck-hub.ps1 -Out <dir> -Only h35 -Publish"`；把 `<dir>	races\h35\serialtrace-*.json` 拷进 `tools/research/serialcheck_runs/hub-h35/`；`python tools/research/serialcheck_page.py --site <h2t-videos 目录>`；`python -m unittest tests.test_serialcheck`（LiveRunsTest 的违例种类集合仍含 out_of_bounds_write：来自 fault、fclaims、L2-before-retask）。
+- h35 的 GardenPlots 越界：等 hub 把分区表里 `GardenPlots` 的 reach 改为 global（lead 已转）。改后：把 `tools/trio/live-serialcheck-hub.ps1` 的 `$expect.h35` 与 `tools/research/serialcheck_page.py` 里 `hub-h35` 的期望改为空；重跑 `.\tools\h2t.ps1 trio run --owner serialcheck --expect 25m --wait 1800 --cmd "& .\tools\trio\live-serialcheck-hub.ps1 -Out <dir> -Only h35 -Publish"`；把 `<dir>	races\h35\serialtrace-*.json` 拷进 `tools/research/serialcheck_runs/hub-h35/`；`python tools/research/serialcheck_page.py --site <h2t-videos 目录>`；`python -m unittest tests.test_serialcheck`（LiveRunsTest 的违例种类集合仍含 out_of_bounds_write：来自 fault、fclaims、L2-before-retask）。
 
 **已知问题**：
 - 读集盲区（§1.1）：其他单位 `ActiveEffects` 以外字段（`unit`）、长任务超片段上限（`long`）、被改写的非分区参数表（`args`，如 `PlayVoiceLines` 的台词表）。L2 仍有 53/91 个行为读集不完整——这部分“无违例”不能当作无冲突。
@@ -179,5 +179,5 @@ python tools/research/sync_graph.py --partition tools/research/seat_state.tsv \
 
 **怎么跑**：
 - 离线：`python -m unittest tests.test_serialcheck tests.test_sync_graph`；`luatex --luaonly tests/serialtrace_stock.lua "<Hades II>/Content/Scripts" <tmp>`（或 `python tests/all.py --tier all --lua <luatex> -k serialtrace`）。
-- 实机：`.	ools\h2t.ps1 trio run --owner serialcheck --expect 25m --wait 1800 --cmd "& .	ools	rio\live-serialcheck.ps1 -Out <dir> -Publish"`；hub 同上换 `live-serialcheck-hub.ps1`。
+- 实机：`.\tools\h2t.ps1 trio run --owner serialcheck --expect 25m --wait 1800 --cmd "& .\tools\trio\live-serialcheck.ps1 -Out <dir> -Publish"`；hub 同上换 `live-serialcheck-hub.ps1`。
 - 页面：`python tools/research/serialcheck_page.py --site <展示页目录>`；`node tools/research/sync_graph/check_page.mjs <展示页目录>`。
