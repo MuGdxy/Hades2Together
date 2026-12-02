@@ -14,7 +14,7 @@ $store = Join-Path ([IO.Path]::GetTempPath()) ("h2t-trio-lock-" + [guid]::NewGui
 $null = New-Item -ItemType Directory -Path $store
 $env:H2T_TRIO_ROOT = $store
 $env:H2T_TRIO_FAKE_GAME = '1'
-$env:H2T_TRIO_FAKE_RELOAD_MS = '2500'
+$env:H2T_TRIO_FAKE_RELOAD_MS = '0'
 $env:H2T_TRIO_NO_WATCH = '1'  # no watcher process (its reminders are tested in-process below)
 $env:H2T_TRIO_REMIND_EVERY = ''
 $savedSession = $env:AGENT_SERVER_SESSION
@@ -33,7 +33,24 @@ function Invoke-Trio([string[]]$Arguments) {
     # Error records wrap at the console width: compare on collapsed whitespace.
     return [pscustomobject]@{ code = $LASTEXITCODE; text = (($output -join ' ') -replace '\s+', ' ') }
 }
-function Wait-Lock([string]$Owner, [int]$Seconds = 20) {
+# A file another process is still writing (its redirected stderr).
+function Read-LiveText([string]$Path) {
+    if (!(Test-Path -LiteralPath $Path)) { return '' }
+    try {
+        $fs = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+        try { return [string](New-Object IO.StreamReader($fs)).ReadToEnd() } finally { $fs.Dispose() }
+    } catch [IO.IOException] { return '' }
+}
+# Polls until $Done is true or the process ended; the timeout only guards a hung process
+# (a process start takes seconds under full-suite load).
+function Wait-Until([scriptblock]$Done, [int]$Seconds = 90) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
+    while ([DateTime]::UtcNow -lt $deadline) { if (& $Done) { return $true }; Start-Sleep -Milliseconds 50 }
+    return [bool](& $Done)
+}
+# A held command that ends when the test creates its go file (no fixed duration).
+function Hold-Command([string]$Go) { return "while (!(Test-Path -LiteralPath '$Go')) { Start-Sleep -Milliseconds 50 }" }
+function Wait-Lock([string]$Owner, [int]$Seconds = 90) {
     $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
     while ([DateTime]::UtcNow -lt $deadline) {
         $lock = Read-TrioLockFile (Get-TrioLockPath $store)
@@ -43,10 +60,17 @@ function Wait-Lock([string]$Owner, [int]$Seconds = 20) {
 }
 
 try {
-    # 1. Two concurrent reloads: exactly one takes the lock.
+    # 1. Two concurrent reloads: exactly one takes the lock. The winner's (fake) reload lasts
+    # until go-reload.txt exists, created only once the other one has ended (refused), so the
+    # two overlap whatever the load (a fixed 2.5 s reload let a late starter find it free).
+    $env:H2T_TRIO_FAKE_RELOAD_GO = "$store\go-reload.txt"
     $a = Start-Trio @('reload', '--owner', 'taskA', '--expect', '10m') 'a'
     $b = Start-Trio @('reload', '--owner', 'taskB', '--expect', '10m') 'b'
-    $a.WaitForExit(); $b.WaitForExit()
+    $oneEnded = Wait-Until { $a.HasExited -or $b.HasExited }
+    New-Item -ItemType File "$store\go-reload.txt" | Out-Null
+    $env:H2T_TRIO_FAKE_RELOAD_GO = ''
+    Check $oneEnded 'one of the concurrent reloads ended while the other held the lock'
+    $null = $a.WaitForExit(120000); $null = $b.WaitForExit(120000)
     $codes = @($a.ExitCode, $b.ExitCode) | Sort-Object
     Check ($codes[0] -eq 0 -and $codes[1] -ne 0) "concurrent reloads: one wins, one is refused (codes $($a.ExitCode), $($b.ExitCode))"
     $loser = if ($a.ExitCode -ne 0) { 'a' } else { 'b' }
@@ -71,7 +95,6 @@ try {
         pidStart = $dead.StartTime.ToUniversalTime().Ticks; startedAt = [DateTime]::UtcNow.AddMinutes(-5).ToString('o') }
     [IO.File]::WriteAllText("$store\lock.json", ($stale | ConvertTo-Json -Compress))
     Check ((Get-TrioLockState $store).stale) 'status reports the dead holder as stale'
-    $env:H2T_TRIO_FAKE_RELOAD_MS = '0'
     $r = Invoke-Trio @('reload', '--owner', 'taskC', '--expect', '10m')
     Check ($r.code -eq 0) "reload reclaims the stale lock ($($r.text))"
     Check ((Get-Content -Raw "$store\lock-events.txt") -match 'reclaimed stale owner=ghost') 'reclaim recorded in lock-events.txt'
@@ -84,20 +107,24 @@ try {
         Check (!(Test-Path "$store\lock.json")) "run '$($case[0])': lock released"
         Check ($r.code -eq $case[1] -and $r.text -match "`"exitCode`":\s+$($case[1])") "run '$($case[0])': exit code $($case[1]) reported"
     }
-    # Two concurrent runs: one runs, the other is refused at once (--wait 0).
-    $long = Start-Trio @('run', '--owner', 'taskE', '--expect', '10m', '--cmd', 'Start-Sleep -Seconds 4') 'e'
+    # Two concurrent runs: one runs (until its go file), the other is refused at once (--wait 0).
+    $long = Start-Trio @('run', '--owner', 'taskE', '--expect', '10m', '--cmd', (Hold-Command "$store\go-e.txt")) 'e'
     $held = Wait-Lock 'taskE'
     Check ([bool]$held) 'run takes the lock'
     $r = Invoke-Trio @('run', '--owner', 'taskF', '--expect', '10m', '--cmd', 'exit 0')
     Check ($r.code -ne 0 -and $r.text -match 'held by taskE') "a second run is refused while the first holds ($($r.code) $($r.text))"
-    $long.WaitForExit()
+    New-Item -ItemType File "$store\go-e.txt" | Out-Null
+    $null = $long.WaitForExit(120000)
     Check (!(Test-Path "$store\lock.json")) 'the first run released at its end'
-    # --wait: the second run waits for the first.
-    $long = Start-Trio @('run', '--owner', 'taskG', '--expect', '10m', '--cmd', 'Start-Sleep -Seconds 2') 'g'
+    # --wait: the second run waits for the first; the holder is let go only once the waiter says it waits.
+    $long = Start-Trio @('run', '--owner', 'taskG', '--expect', '10m', '--cmd', (Hold-Command "$store\go-g.txt")) 'g'
     $null = Wait-Lock 'taskG'
-    $r = Invoke-Trio @('run', '--owner', 'taskH', '--expect', '10m', '--wait', '30', '--cmd', 'exit 0')
-    Check ($r.code -eq 0) 'run --wait takes the lock after the holder releases'
-    $long.WaitForExit()
+    $waiter = Start-Trio @('run', '--owner', 'taskH', '--expect', '10m', '--wait', '120', '--cmd', 'exit 0') 'h'
+    $saidWait = Wait-Until { $waiter.HasExited -or (Read-LiveText "$store\h.out.err") -match 'waiting up to' }
+    Check ($saidWait -and !$waiter.HasExited) "run --wait waits while the holder holds ($(((Read-LiveText "$store\h.out.err") -replace '\s+', ' ').Trim()))"
+    New-Item -ItemType File "$store\go-g.txt" | Out-Null
+    $null = $waiter.WaitForExit(120000); $null = $long.WaitForExit(120000)
+    Check ($waiter.ExitCode -eq 0) "run --wait takes the lock after the holder releases (code $($waiter.ExitCode))"
     # A killed run leaves a stale lock that the next taker reclaims.
     $killed = Start-Trio @('run', '--owner', 'taskK', '--expect', '10m', '--cmd', 'Start-Sleep -Seconds 60') 'k'
     $lock = Wait-Lock 'taskK'
@@ -205,12 +232,12 @@ try {
     # The watcher: one per store (the second exits), it never releases a lock.
     $env:H2T_TRIO_NO_WATCH = ''
     $w1 = Start-TrioLockWatch $store
-    $deadlineW = [DateTime]::UtcNow.AddSeconds(15)
+    $deadlineW = [DateTime]::UtcNow.AddSeconds(90)
     while ([DateTime]::UtcNow -lt $deadlineW -and !(Get-TrioLockWatch $store).running) { Start-Sleep -Milliseconds 100 }
     Remove-Item -LiteralPath "$store\watch.pid" -ErrorAction SilentlyContinue
     $w2 = Start-TrioLockWatch $store
     $p2 = Get-Process -Id $w2.pid -ErrorAction SilentlyContinue
-    if ($p2) { $null = $p2.WaitForExit(15000) }
+    if ($p2) { $null = $p2.WaitForExit(90000) }
     $alive1 = [bool](Get-Process -Id $w1.pid -ErrorAction SilentlyContinue)
     Check ($w1.state -ceq 'started' -and $alive1 -and (!$p2 -or $p2.HasExited)) "a second watcher of the same store exits (first $($w1.pid) alive=$alive1)"
     Stop-Process -Id $w1.pid -Force -ErrorAction SilentlyContinue

@@ -40,8 +40,10 @@ function Sync-TrioPresets($Info) {
 }
 
 # One state command through the server's dual-state-control.txt; the reply is
-# dual-state-reply-<id>.txt (first line ok|failed, then rows).
-function Invoke-TrioState($Info, [string]$Line, [int]$TimeoutMs = 5000) {
+# dual-state-reply-<id>.txt (first line ok|failed, then rows). The reply is the
+# completion signal; the timeout only guards a probe that is gone (D079), so it
+# is long enough for a loaded machine or a server reading a map.
+function Invoke-TrioState($Info, [string]$Line, [int]$TimeoutMs = 30000) {
     $profile = Get-TrioProfile $Info 'server'
     $id = [Guid]::NewGuid().ToString('N').Substring(0, 12)
     $reply = "$profile\dual-state-reply-$id.txt"

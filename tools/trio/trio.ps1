@@ -1399,9 +1399,14 @@ function Invoke-TrioAction([string[]]$Words) {
             $info = if (Test-TrioFake) { $null } else { Get-TrioInfo }
             if ($taken) { $info = Invoke-TrioHealthCheck $info $health 'take'; Stop-TrioRecording $health 'take' $taken.token 'stale' }
             if (Test-TrioFake) {
-                # Offline tests (tests/trio_lock.ps1): no game, the reload just takes time.
+                # Offline tests (tests/trio_lock.ps1): no game. The reload lasts until the test's
+                # go file exists (H2T_TRIO_FAKE_RELOAD_GO, an explicit signal; 120 s only guards a
+                # test that died), else H2T_TRIO_FAKE_RELOAD_MS.
                 [IO.File]::AppendAllText("$store\fake-steps.txt", "reload $owner $PID`r`n")
-                Start-Sleep -Milliseconds ([int]$env:H2T_TRIO_FAKE_RELOAD_MS)
+                if ($env:H2T_TRIO_FAKE_RELOAD_GO) {
+                    $goUntil = [DateTime]::UtcNow.AddSeconds(120)
+                    while (!(Test-Path -LiteralPath $env:H2T_TRIO_FAKE_RELOAD_GO) -and [DateTime]::UtcNow -lt $goUntil) { Start-Sleep -Milliseconds 50 }
+                } else { Start-Sleep -Milliseconds ([int]$env:H2T_TRIO_FAKE_RELOAD_MS) }
                 $result = [ordered]@{ state = 'fake' }
             } else { $result = Invoke-TrioReload $info }
             if ($health.recovered) {

@@ -3,6 +3,7 @@
 
     python tests/all.py [--tier offline|local|all] [--lua <exe>]
                         [--scripts <Hades II>/Content/Scripts] [-k <substring>] [--list]
+                        [--stress N [--rounds R]]
 
 Tiers
     offline  needs only files in this repository (plus a Lua interpreter and,
@@ -15,6 +16,12 @@ prerequisites.  A test whose prerequisite is missing prints ``SKIP <name>: <why>
 and never counts as a failure.  A test marked ``known_failure`` is counted on
 its own and does not make the run fail.
 
+Load rerun (--stress N): every selected test runs N copies at once, all
+selected tests together, for R rounds (default 3); a test passes only if every
+copy of every round passed. It shows waits that depend on timing or order
+(docs/testing.md appendix, D079 for tests): a test that passes alone but fails
+next to copies of itself or other tests is waiting on time, not on a signal.
+
 Command tokens (resolved just before running):
     {lua}               the selected Lua interpreter
     {py}                this Python interpreter
@@ -26,6 +33,7 @@ Command tokens (resolved just before running):
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import os
 import re
 import shlex
@@ -396,10 +404,10 @@ def run_test(test: Test, ctx: Context) -> tuple[bool, str]:
     return True, "".join(output)
 
 
-def select(tier: str, pattern: str | None) -> list[Test]:
+def select(tier: str, patterns: list[str] | None) -> list[Test]:
     chosen = [t for t in MANIFEST if tier == "all" or t.tier == tier]
-    if pattern:
-        chosen = [t for t in chosen if pattern in t.name]
+    if patterns:
+        chosen = [t for t in chosen if any(p in t.name for p in patterns)]
     return chosen
 
 
@@ -415,13 +423,57 @@ def check_manifest() -> list[str]:
     return problems
 
 
+def stress(tests: list[Test], ctx: Context, copies: int, rounds: int) -> int:
+    """Every runnable test, `copies` at once, all tests together, `rounds` times."""
+    runnable = []
+    for test in tests:
+        why = missing(test, ctx)
+        if why:
+            print(f"SKIP {test.name}: {why}", flush=True)
+        else:
+            runnable.append(test)
+    if not runnable:
+        print("no runnable test selected")
+        return 2
+    passed = {t.name: 0 for t in runnable}
+    failures: list[tuple[int, int, str, str]] = []
+    started = time.monotonic()
+    workers = copies * len(runnable)
+    for round_no in range(1, rounds + 1):
+        begin = time.monotonic()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            jobs = {pool.submit(run_test, t, ctx): (t, copy) for t in runnable for copy in range(1, copies + 1)}
+            for job in concurrent.futures.as_completed(jobs):
+                test, copy = jobs[job]
+                ok, output = job.result()
+                if ok:
+                    passed[test.name] += 1
+                else:
+                    failures.append((round_no, copy, test.name, output))
+                    print(f"FAIL round {round_no} copy {copy}: {test.name}", flush=True)
+        print(f"round {round_no}/{rounds}: {workers} runs at once, {time.monotonic() - begin:.1f}s", flush=True)
+    print()
+    total = copies * rounds
+    for test in runnable:
+        state = "PASS" if passed[test.name] == total else "FAIL"
+        print(f"{state} {test.name}: {passed[test.name]}/{total}")
+    for round_no, copy, name, output in failures:
+        print(f"\n---- {name} (round {round_no}, copy {copy}) ----")
+        print(output.rstrip())
+    print(f"\nstress: {len(runnable)} test(s) x {copies} copies x {rounds} rounds, "
+          f"{len(failures)} failed run(s) in {time.monotonic() - started:.1f}s")
+    return 1 if failures else 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run every Hades2Together test.")
     parser.add_argument("--tier", choices=("offline", "local", "all"), default="all")
     parser.add_argument("--lua", help="Lua interpreter, may include options, e.g. \"luatex --luaonly\" (else $H2T_LUA, else lua5.4 ... texlua on PATH)")
     parser.add_argument("--scripts", help="installed <Hades II>/Content/Scripts (else $H2T_GAME_SCRIPTS, else the Steam default)")
-    parser.add_argument("-k", dest="pattern", help="run only tests whose name contains this substring")
+    parser.add_argument("-k", dest="pattern", action="append", help="run only tests whose name contains this substring (repeat: any of them)")
     parser.add_argument("--list", action="store_true", help="print the manifest and whether each test can run here")
+    parser.add_argument("--stress", type=int, metavar="N", help="load rerun: N copies of every selected test at once (all tests together)")
+    parser.add_argument("--rounds", type=int, default=3, metavar="R", help="rounds of --stress (default 3)")
     options = parser.parse_args()
 
     for line in check_manifest():
@@ -448,6 +500,11 @@ def main() -> int:
                 for step in test.steps:
                     print(f"          {command_text(step, ctx, Path('<tmp>'))}")
             return 0
+
+        if options.stress:
+            if options.stress < 1 or options.rounds < 1:
+                parser.error("--stress and --rounds take a positive count")
+            return stress(tests, ctx, options.stress, options.rounds)
 
         counts = {"PASS": 0, "FAIL": 0, "SKIP": 0, "KNOWN-FAIL": 0}
         failed = []

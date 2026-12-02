@@ -277,8 +277,15 @@ return function(root, test, eq, viewport)
       local View = import("client/view.lua")
       local primaryView = View.new()
       local primary = assert(import("client/connection.lua").connect(socket, port, primaryName, nil, nil, primaryView))
-      host:poll(0)
-      assert(primary:poll())
+      -- Poll both ends until the welcome arrived (a loopback delivery is not
+      -- guaranteed within one poll; the deadline only guards a dead socket).
+      local welcomeBy = socket.gettime() + 30
+      repeat
+        host:poll(0)
+        assert(primary:poll())
+        if primary.playerId then break end
+        socket.sleep(0.005)
+      until socket.gettime() > welcomeBy
       eq(primary.playerId, 1)
       guest.edits["config.lua"] = 'return {role="play",playerName="Remote",playerPort=' .. port .. '}'
       local raw
@@ -299,7 +306,9 @@ return function(root, test, eq, viewport)
       guest.game.IsControlDown = function(args) return args.Name == "Right" or args.Name == "Attack2" end
       guest:reload()
       local function untilSeen(predicate)
-        local deadline = socket.gettime() + 3
+        -- The predicate is the completion signal; 30 s only guards a dead
+        -- connection (a loaded machine stalls seconds, D079 for tests).
+        local deadline = socket.gettime() + 30
         repeat
           local now = socket.gettime()
           guest:poll(now)
