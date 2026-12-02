@@ -1,6 +1,7 @@
 -- Test package (D029; installed by tools/dual/plugin.ps1 as test/authority.lua,
 -- never part of the release mod): authority pre-state commands for tests.
 --   env kill-all   the stock Kill of every hostile of the loaded room (D035)
+--   env cage       the stock use of the next reward cage of a Fields room (D035)
 --   enter <map>    direct load of F_Test or F_Combat01 into a process without
 --                  a run (/AllowSaveLoad=false)
 --   weapon <seat> <WeaponName>
@@ -305,6 +306,52 @@ function Game:Enter(mapName, now)
 end
 
 
+-- Fields rooms (H): the room's rewards wait in cages (RoomData MaxCageRewards;
+-- SpawnRewardCages RoomLogic.lua:5683-5705 spawns one FieldsRewardCage per
+-- CurrentRoom.CageRewards entry, its Encounter that entry's). A cage's stock use
+-- (ObstacleData FieldsRewardCage OnUsedFunctionName StartFieldsEncounter,
+-- EncounterLogic.lua:2890-2945) starts its encounter; the reward becomes usable
+-- when it completes, and the exits unlock once every cage reward was taken (the
+-- passive main encounter has ExitsDontRequireCompleted). Progress per room:
+-- total cages, encounters started, completed.
+function Game:CageProgress()
+  local g = rom.game
+  local room = type(g.CurrentRun) == "table" and g.CurrentRun.CurrentRoom
+  local cages = type(room) == "table" and room.CageRewards
+  if type(cages) ~= "table" or #cages == 0 then return nil end
+  local started, done = 0, 0
+  for _, reward in ipairs(cages) do
+    local encounter = type(reward) == "table" and reward.Encounter
+    if type(encounter) == "table" then
+      if encounter.Completed then done = done + 1 end
+      if encounter.Completed or encounter.InProgress then started = started + 1 end
+    end
+  end
+  return { total = #cages, started = started, done = done }
+end
+
+-- env cage: the stock use of the next unopened cage (CLI pre-state, D035: "the
+-- room cleared" in a Fields room = every cage's encounter cleared). Refused
+-- while a cage encounter runs (StartFieldsEncounter refuses it the same way).
+function Game:OpenCage()
+  if not self.session or not Session.isAuthority(self.session) then return nil, "requires local authority" end
+  local g = rom.game
+  local progress = self:CageProgress()
+  if not progress then return nil, "no reward cages in this room" end
+  if progress.started > progress.done then return nil, "a cage encounter is running" end
+  local pick
+  for id, obstacle in pairs(type(g.MapState) == "table" and g.MapState.ActiveObstacles or {}) do
+    if type(obstacle) == "table" and obstacle.OnUsedFunctionName == "StartFieldsEncounter" and type(obstacle.Encounter) == "table"
+        and not obstacle.Encounter.Completed and not obstacle.Encounter.InProgress and (not pick or id < pick.ObjectId) then
+      pick = obstacle
+    end
+  end
+  if not pick then return nil, "no unopened cage" end
+  if type(g.StartFieldsEncounter) ~= "function" or type(g.thread) ~= "function" then return nil, "stock StartFieldsEncounter unavailable" end
+  g.thread(g.StartFieldsEncounter, pick, pick.OnUsedFunctionArgs or {})
+  return pick.ObjectId
+end
+
 -- Status lines for status.txt (hack/menu.lua writes every Game:TestStatusLines line).
 function Game:TestStatusLines()
   local lines = {}
@@ -324,9 +371,16 @@ function Game:TestStatusLines()
   return lines
 end
 
--- Console: env kill-all | enter [map] (the same lines as before D029).
+-- Console: env kill-all | env cage | enter [map] (the same lines as before D029).
 function Authority.env(console, words, handlers)
-  if #words ~= 2 or words[2] ~= "kill-all" then return "ERR usage: env kill-all" end
+  if #words == 2 and words[2] == "cage" then
+    local game = handlers.game
+    if not Session.isAuthority(console.session) or not game then return "ERR env cage requires local authority" end
+    local id, reason = game:OpenCage()
+    if not id then return "ERR env cage " .. reason end
+    return "OK env cage opened=" .. id
+  end
+  if #words ~= 2 or words[2] ~= "kill-all" then return "ERR usage: env kill-all | env cage" end
   local game = handlers.game
   if not Session.isAuthority(console.session) or not game then return "ERR env kill-all requires local authority" end
   local request, reason = game:KillAll()

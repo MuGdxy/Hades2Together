@@ -233,7 +233,8 @@ function Invoke-DualCheckpoint($Info, [string[]]$Words) {
 #   viewReceived, ownSamples, counters       cumulative since the process start
 #                                            (sinceReset carries the deltas)
 $script:DualFingerprintAllowed = @{
-    authority = @('reload', 'reloadAt', 'rebound', 'build', 'synced', 'probe', 'roomId', 'mapLoads', 'syncHolds', 'resets')
+    # depth/history: reset safe walks a random stock night to F_Reprieve01 (tools/dual/night.lua), a fresh start does not.
+    authority = @('reload', 'reloadAt', 'rebound', 'build', 'synced', 'probe', 'roomId', 'mapLoads', 'syncHolds', 'resets', 'depth', 'history')
     guest = @('reload', 'rebound', 'build', 'probe', 'reset', 'viewInst', 'alignedInst', 'viewReceived', 'ownSamples', 'counters')
 }
 # After a fight the per-fight counts differ from round to round.

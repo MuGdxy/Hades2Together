@@ -661,22 +661,30 @@ function Invoke-TrioAction([string[]]$Words) {
                 $begin = [DateTime]::UtcNow
                 $deadline = $begin.AddSeconds(60)
                 $kills = 0
+                # Fields rooms (fingerprint cages=<total>/<started>/<done>): the room's rewards wait in
+                # cages, each opened by its stock use (env cage) and cleared by killing its encounter's
+                # waves; the passive main encounter does not hold the exits (ExitsDontRequireCompleted).
+                $opened = 0
                 while ([DateTime]::UtcNow -lt $deadline) {
                     $fp = Read-DualFields ((Read-DualText "$(Get-TrioProfile $info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')
-                    if ($fp.encounterDone -ceq 'true') { return [ordered]@{ cleared = $true; killAll = $kills; ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds; room = $fp.room } }
+                    $cages = if ($fp.cages -and $fp.cages -cmatch '\A(\d+)/(\d+)/(\d+)\z') { @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3]) } else { $null }
+                    if ($cages -and $cages[0] -gt 0) {
+                        if ($cages[2] -ge $cages[0]) { return [ordered]@{ cleared = $true; killAll = $kills; cagesOpened = $opened; cages = $fp.cages; ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds; room = $fp.room } }
+                    } elseif ($fp.encounterDone -ceq 'true') { return [ordered]@{ cleared = $true; killAll = $kills; ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds; room = $fp.room } }
+                    $line = "env kill-all"
+                    if ($cages -and $cages[1] -le $cages[2]) { $line = "env cage"; $opened++ } else { $kills++ }
                     $path = "$(Get-TrioProfile $info 'server')\commands.txt"
                     $stream = [IO.File]::Open($path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
-                    try { $bytes = [Text.Encoding]::ASCII.GetBytes("env kill-all`n"); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
-                    $kills++
+                    try { $bytes = [Text.Encoding]::ASCII.GetBytes("$line`n"); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
                     # Next wave or completion: poll the fingerprint (written every 0.5 s) for up to 2 s.
                     $until = [DateTime]::UtcNow.AddSeconds(2)
                     $enemies = $fp.enemies
                     do {
                         Start-Sleep -Milliseconds 100
                         $now = Read-DualFields ((Read-DualText "$(Get-TrioProfile $info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')
-                    } while ([DateTime]::UtcNow -lt $until -and $now.encounterDone -cne 'true' -and $now.enemies -eq $enemies)
+                    } while ([DateTime]::UtcNow -lt $until -and $now.encounterDone -cne 'true' -and $now.enemies -eq $enemies -and $now.cages -ceq $fp.cages)
                 }
-                throw "trio env clear: encounter not completed after 60 s and $kills kill-all (room=$($fp.room) enemies=$($fp.enemies))."
+                throw "trio env clear: encounter not completed after 60 s and $kills kill-all, $opened cages opened (room=$($fp.room) enemies=$($fp.enemies) cages=$($fp.cages))."
             }
             if ($Words.Count -ne 2 -or $Words[1] -cne 'kill-all') { throw 'Use trio env kill-all | trio env clear.' }
             # The console takes no request token on this line: queue it; trio wait cleared reads the result.

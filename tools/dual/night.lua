@@ -50,7 +50,7 @@
 --       starts legally but where C cannot offer <map> is a jump (reported,
 --       records unchanged).
 -- Both return a status table { result=..., rooms=n, ... }; Night.text makes it one word.
-local Night = { MAX = 80 }
+local Night = { MAX = 120 }
 local reachedFrom
 
 -- Stock routes (each biome's BiomeStartRoom, NextRoomSet chain):
@@ -58,8 +58,14 @@ local reachedFrom
 -- RoomDataH.lua:508 -> I_Intro RoomDataI.lua:441; N_Opening01 RoomDataN.lua:425
 -- -> O_Intro -> P_Intro -> Q_Intro.
 Night.ROUTES = { { "F", "G", "H", "I" }, { "N", "O", "P", "Q" } }
+-- Room sets inside a biome (Ephyra's small rooms behind N_SubRoomDoor).
+Night.SET_BIOME = { N_SubRooms = "N" }
+-- The exit door types of each room's map (tools/dual/night_doors.lua, generated
+-- from Content/Maps/bin by night_doors_gen.lua); the caller sets it.
+Night.DOORS = nil
 
 local function routeOf(biome)
+  biome = Night.SET_BIOME[biome] or biome
   for _, route in ipairs(Night.ROUTES) do
     for k, name in ipairs(route) do
       if name == biome then return route, k end
@@ -95,31 +101,13 @@ local function startingRooms(g, run, from, biome)
   return eligible, forced
 end
 
--- A room whose NextRoomSet leads into another biome (F_Opening01's { "F" }
--- does not): its exit door goes to that biome's Starting room. The map's
--- door carries this (F_PostBoss01 -> G_Intro, G_PostBoss01 -> H_Intro,
--- H_PostBoss01 -> I_Intro), not RoomData: from the scripts alone the stale
--- BiomeDepthCache of the old biome also lets G_PreBoss01 (ForceAtBiomeDepthMin
--- 8) and G_MiniBoss03 be forced out of F_PostBoss01.
-local function biomeExit(from)
-  local sets = from.ForceNextRoomSet and { from.ForceNextRoomSet } or from.NextRoomSet
-  if type(sets) ~= "table" then return nil end
-  for _, set in ipairs(sets) do
-    if set ~= from.RoomSetName then return sets end
-  end
-end
 
--- The rooms the stock ChooseNextRoomData (RunLogic.lua:782-857, no args) can
--- return when leaving `from`, as eligible/forced sets: whether `target` is one.
--- Forced by chance (ForceAt*DepthMin..Max) counts as possibly forced; a room
--- surely forced shuts every other non-forced room out.
---
--- relaxed: the target's own GameStateRequirements keep only the entries on
--- the night (Path/PathTrue/PathFalse under CurrentRun: depth, rooms entered,
--- encounter depth). The others are the save's content gates (GameState:
--- F_Reprieve01's WorldUpgradeErebusReprieve) or the map (RequiredMinExits
--- counts the live room's doors, F_Shop01): no walk changes them, and the CLI
--- asked for that room.
+-- relaxed (Night.offered): the target's own GameStateRequirements keep only
+-- the entries on the night (Path/PathTrue/PathFalse under CurrentRun: depth,
+-- rooms entered, encounter depth). The others are the save's content gates
+-- (GameState: F_Reprieve01's WorldUpgradeErebusReprieve) or the map
+-- (RequiredMinExits counts the live room's doors, F_Shop01): no walk changes
+-- them, and the CLI asked for that room.
 local function nightOnly(requirements)
   local kept = {}
   for _, entry in ipairs(requirements or {}) do
@@ -129,10 +117,75 @@ local function nightOnly(requirements)
   return kept
 end
 
--- The stock door choice out of `from` without drawing: { eligible = {name},
--- possible = {name} (forced or forced by chance), sure = a room is surely
--- forced, any = something can be chosen }.
-function Night.doorChoice(g, run, from)
+-- An ObstacleData field through InheritFrom (the door types are read as data).
+local function doorField(g, name, key, depth)
+  local data = g.ObstacleData[name]
+  if type(data) ~= "table" or (depth or 0) > 10 then return nil end
+  if data[key] ~= nil then return data[key] end
+  for _, parent in ipairs(data.InheritFrom or {}) do
+    local value = doorField(g, parent, key, (depth or 0) + 1)
+    if value ~= nil then return value end
+  end
+end
+
+-- The exit doors of a room, one per door type in its map (Night.DOORS), with
+-- the routing fields the stock door use reads (AttemptUseDoor
+-- RoomLogic.lua:826-860, DoUnlockRoomExits 3903-3915): ForceRoomName,
+-- ChooseRoomArgs, ReturnToPreviousRoom, ReturnToPreviousRoomName; a door
+-- whose AvailableRequirements fail (EphyraExitBossDoor: SpawnRecord.SoulPylon
+-- >= 6) is not offered. A room missing from the table has one plain door; a
+-- room listed without doors (I_PostBoss01) has none.
+function Night.doors(g, run, room)
+  local types = Night.DOORS and Night.DOORS[room.Name]
+  if types == nil then return { { ObjectId = -1 } } end
+  local doors = {}
+  for i, name in ipairs(types) do
+    local door = { ObjectId = -i, Name = name, ChooseRoomArgs = doorField(g, name, "ChooseRoomArgs"),
+      ForceRoomName = doorField(g, name, "ForceRoomName"), ReturnToPreviousRoom = doorField(g, name, "ReturnToPreviousRoom"),
+      ReturnToPreviousRoomName = doorField(g, name, "ReturnToPreviousRoomName") }
+    local available = doorField(g, name, "AvailableRequirements")
+    local ok = available == nil or g.IsGameStateEligible(door, available)
+    -- Map doors with a fixed room (RoomData PredeterminedDoorRooms by door id,
+    -- DoUnlockRoomExits RoomLogic.lua:3905-3906: N_Hub's doors to N_Combat01-22,
+    -- an Ephyra room's subroom doors to N_Sub*): the door ids are the map's, so
+    -- a door of a type takes the fixed rooms of the set it leads to (its
+    -- ForceNextRoomSet, else the room's set) that were not entered this night
+    -- (a used door is closed for the run, CloseDoorForRun).
+    local fixed = dataOf(g, room).PredeterminedDoorRooms
+    if ok and fixed and not door.ForceRoomName and not door.ReturnToPreviousRoom and not door.ReturnToPreviousRoomName then
+      local set = door.ChooseRoomArgs and door.ChooseRoomArgs.ForceNextRoomSet or room.RoomSetName
+      local rooms = {}
+      for _, target in pairs(fixed) do
+        local data = g.RoomData[target]
+        if type(target) == "string" and data and data.RoomSetName == set and not (run.RoomCountCache and run.RoomCountCache[target]) then
+          rooms[#rooms + 1] = target
+        end
+      end
+      table.sort(rooms)
+      if #rooms > 0 then door.Predetermined = rooms else ok = false end
+    end
+    if ok then doors[#doors + 1] = door end
+  end
+  return doors
+end
+
+-- The room a returning door leads back to (AttemptUseDoor RoomLogic.lua:826-860):
+-- the previous room, or the latest room of that name in RoomHistory.
+local function returnTarget(g, run, door)
+  if door.ReturnToPreviousRoom then return g.GetPreviousRoom(run) end
+  if door.ReturnToPreviousRoomName then
+    for i = #run.RoomHistory, 1, -1 do
+      if run.RoomHistory[i].Name == door.ReturnToPreviousRoomName then return run.RoomHistory[i] end
+    end
+  end
+end
+
+-- The rooms the stock ChooseNextRoomData (RunLogic.lua:782-857) can return
+-- when leaving `from` through a door with `args` (its ChooseRoomArgs), without
+-- drawing: { eligible = {name}, possible = {name} (forced or forced by
+-- chance), sure = a room is surely forced, any = something can be chosen }.
+function Night.doorChoice(g, run, from, args)
+  args = args or {}
   local choice = { eligible = {}, possible = {}, sure = false, any = false }
   local saved = run.CurrentRoom
   run.CurrentRoom = from
@@ -141,38 +194,31 @@ function Night.doorChoice(g, run, from)
       choice.eligible[g.ForceNextRoom], choice.any = true, true
       return
     end
-    local exit = biomeExit(from)
-    if exit then
-      for _, set in ipairs(exit) do
-        local eligible, forced = startingRooms(g, run, from, set)
-        for _, data in ipairs(#forced > 0 and forced or eligible) do choice.eligible[data.Name], choice.any = true, true end
-      end
-      return
-    end
     local fromData = dataOf(g, from)
     local names, current = {}, from
-    if fromData.LinkedRoom ~= nil and fromData.LinkedRooms == nil then
+    local linked = (fromData.LinkedRoom ~= nil or fromData.LinkedRooms ~= nil) and args.ForceNextRoomSet == nil
+    if linked and fromData.LinkedRooms == nil then
       choice.eligible[fromData.LinkedRoom], choice.any = true, true
       return
-    elseif fromData.LinkedRooms ~= nil then
+    elseif linked then
       current = fromData
       for _, name in ipairs(g.CollapseTableOrdered(fromData.LinkedRooms)) do names[#names + 1] = name end
     else
-      local sets = {}
-      if from.ForceNextRoomSet ~= nil then sets = { from.ForceNextRoomSet }
+      local sets
+      if args.ForceNextRoomSet ~= nil or from.ForceNextRoomSet ~= nil then sets = { args.ForceNextRoomSet or from.ForceNextRoomSet }
       elseif from.NextRoomSet ~= nil then sets = from.NextRoomSet
       elseif from.UsePreviousRoomSet then sets = { (g.GetPreviousRoom(run) or from).RoomSetName }
-      else sets = { from.RoomSetName or "F" } end
+      else sets = { args.RoomSetName or from.RoomSetName or "F" } end
       for _, set in ipairs(sets) do
         for _, name in ipairs(g.RoomSets[set] or {}) do names[#names + 1] = name end
       end
     end
     for _, name in ipairs(names) do
       local data = g.RoomData[name]
-      if g.IsRoomEligible(run, current, data) then
+      if g.IsRoomEligible(run, current, data, args) then
         choice.eligible[name], choice.any = true, true
-        if withChance(g, false, g.IsRoomForced, run, current, data) then choice.sure = true end
-        if withChance(g, true, g.IsRoomForced, run, current, data) then choice.possible[name] = true end
+        if withChance(g, false, g.IsRoomForced, run, current, data, args) then choice.sure = true end
+        if withChance(g, true, g.IsRoomForced, run, current, data, args) then choice.possible[name] = true end
       end
     end
   end)
@@ -181,17 +227,33 @@ function Night.doorChoice(g, run, from)
   return choice
 end
 
+-- Whether one of the doors of `from` can lead to `target`.
 function Night.offered(g, run, from, target, relaxed)
   local targetData = g.RoomData[target]
   if type(from) ~= "table" or type(targetData) ~= "table" then return false end
   local requirements = targetData.GameStateRequirements
   if relaxed and requirements ~= nil then targetData.GameStateRequirements = nightOnly(requirements) end
-  local ok, choice = pcall(Night.doorChoice, g, run, from)
+  local ok, result = pcall(function()
+    local fromData = dataOf(g, from)
+    local plainLink = fromData.LinkedRoom ~= nil and fromData.LinkedRooms == nil
+    for _, door in ipairs(Night.doors(g, run, from)) do
+      local back = (door.ReturnToPreviousRoom or door.ReturnToPreviousRoomName) and returnTarget(g, run, door)
+      if back then
+        if back.Name == target then return true end
+      elseif door.Predetermined then
+        for _, name in ipairs(door.Predetermined) do if name == target then return true end end
+      elseif door.ForceRoomName then
+        if door.ForceRoomName == target then return true end
+      else
+        local choice = Night.doorChoice(g, run, from, door.ChooseRoomArgs)
+        if choice.eligible[target] and (not choice.sure or choice.possible[target] == true or plainLink) then return true end
+      end
+    end
+    return false
+  end)
   targetData.GameStateRequirements = requirements
-  if not ok then error(choice, 0) end
-  if not choice.eligible[target] then return false end
-  return not choice.sure or choice.possible[target] == true or biomeExit(from) ~= nil
-    or (dataOf(g, from).LinkedRoom ~= nil and dataOf(g, from).LinkedRooms == nil)
+  if not ok then error(result, 0) end
+  return result
 end
 
 -- Room-start functions that only write the night's records (the rest of a
@@ -203,6 +265,47 @@ Night.RECORD_EVENTS = { EndBiomeRecords = true, InitClockworkGoalReward = true }
 -- Reward spawns that only write records: the clockwork goal
 -- (RewardData.lua:57, SpawnClockworkGoalReward RewardLogic.lua:282-287).
 Night.RECORD_SPAWNS = { SpawnClockworkGoalReward = true }
+-- Room-start spawns whose unit only leaves a record here: Ephyra's soul pylon
+-- (N combat rooms, RoomDataN.lua:376-379 SpawnSoulPylon; SetupUnit counts every
+-- spawned unit, RoomLogic.lua:3284-3285). The hub's boss door opens at six
+-- (EphyraExitBossDoor AvailableRequirements SpawnRecord.SoulPylon >= 6).
+Night.SPAWN_EVENTS = { SpawnSoulPylon = "SoulPylon" }
+-- Traits an encounter adds to the hero (UnthreadedEvents AddTraitToHeroSource):
+-- the surface curse of the surface opening (OpeningGeneratedN,
+-- EncounterData_Opening.lua:34-51, unless WorldUpgradeSurfacePenaltyCure).
+-- The walk only notes them (status.traits): adding one runs its effect on the
+-- hero unit (SurfacePenalty damages it), which does not exist while the night is
+-- written. Night.grantTraits adds them with the stock AddTraitToHero once the
+-- room has loaded (reset new when ready, enter when arrived).
+Night.ENCOUNTER_TRAITS = { SurfacePenalty = true }
+
+-- The traits the walked encounters gave (status.traits) to the room's hero:
+-- the stock AddTraitToHero in a game thread (its HUD update), those the hero
+-- lacks. Returns the names granted.
+function Night.grantTraits(g, traits)
+  local granted = {}
+  for trait in pairs(traits or {}) do
+    if not g.HeroHasTrait(trait) then
+      g.thread(g.AddTraitToHero, { TraitName = trait })
+      granted[#granted + 1] = trait
+    end
+  end
+  table.sort(granted)
+  return granted
+end
+
+-- The map load of a room (RoomLogic.lua:126-139 OnPreThingCreation ->
+-- DoPatches, PatchLogic.lua:687-689): UpdateRunHistoryCache(CurrentRun) with
+-- the new room already current (LeaveRoom set it before LoadMap). A room with
+-- NextRoomSet (an opening, a PostBoss room) gets BiomeDepthCache 1 here: the
+-- next biome's intro is the room its doors can offer (G_Intro
+-- ForceAtBiomeDepthMin 0; Q_Intro ForceAtBiomeDepth 1, "Typhon assume[s] the
+-- preceding room has a biome depth of 1", DeathLoopData.lua:7067), while
+-- G_PreBoss01 (ForceAtBiomeDepthMin 8) and the minibosses are not eligible.
+function Night.mapLoad(g, run, room)
+  run.CurrentRoom = room
+  g.UpdateRunHistoryCache(run)
+end
 
 -- The stock StartRoom records of a room entered on the walk.
 function Night.enterRecords(g, run, room)
@@ -222,9 +325,13 @@ function Night.enterRecords(g, run, room)
     table.insert(run.BiomeVisitOrder, set)
   end
   for _, event in ipairs(dataOf(g, room).StartUnthreadedEvents or {}) do
-    if Night.RECORD_EVENTS[event.FunctionName] and (event.GameStateRequirements == nil
-        or g.IsGameStateEligible(room, event.GameStateRequirements)) then
+    local eligible = event.GameStateRequirements == nil or g.IsGameStateEligible(room, event.GameStateRequirements)
+    if Night.RECORD_EVENTS[event.FunctionName] and eligible then
       g[event.FunctionName](room, event.Args)
+    elseif Night.SPAWN_EVENTS[event.FunctionName] and eligible then
+      local name = event.Args and event.Args.SpawnName or Night.SPAWN_EVENTS[event.FunctionName]
+      state.SpawnRecord[name] = (state.SpawnRecord[name] or 0) + 1
+      run.SpawnRecord[name] = (run.SpawnRecord[name] or 0) + 1
     end
   end
 end
@@ -334,6 +441,14 @@ local function playEncounters(g, run, room, status)
     encounter.Completed = true
     run.EncountersCompletedCache[encounter.Name] = (run.EncountersCompletedCache[encounter.Name] or 0) + 1
     g.GameState.EncountersCompletedCache[encounter.Name] = (g.GameState.EncountersCompletedCache[encounter.Name] or 0) + 1
+    for _, event in ipairs(encounter.UnthreadedEvents or {}) do
+      local trait = event.FunctionName == "AddTraitToHeroSource" and type(event.Args) == "table" and event.Args.TraitName
+      if trait and Night.ENCOUNTER_TRAITS[trait]
+          and (event.GameStateRequirements == nil or g.IsGameStateEligible(encounter, event.GameStateRequirements)) then
+        status.traits = status.traits or {}
+        status.traits[trait] = true
+      end
+    end
   end
 end
 
@@ -379,18 +494,32 @@ local function opening(g, run, biome, status)
   return room
 end
 
--- One stock exit door out of `from` (DoUnlockRoomExits for a single door).
-local function nextRoom(g, run, from)
-  run.CurrentRoom = from
-  g.RandomSynchronize()
-  local door = { ObjectId = -1 } -- ChooseNextRoomData's otherDoors (AlwaysForceOncePerRoom)
+-- One stock exit door out of `from`: the walk takes one of its map's doors
+-- (Night.doors; the player's pick, drawn with the stock RNG) and that door
+-- leads where the stock door leads (AttemptUseDoor, DoUnlockRoomExits for that
+-- door): back to a room of the history (a returning door: a copy of it, one
+-- visit more), to its ForceRoomName, or to ChooseNextRoomData with its
+-- ChooseRoomArgs; a new room gets its reward and a Fields room its cages.
+-- Night.roomBehind: the room behind one door (and whether it is a return).
+function Night.roomBehind(g, run, from, door, doors)
+  -- A returning door without a room to return to keeps the room the exits
+  -- offered it (AttemptUseDoor only replaces door.Room when it finds one).
+  local back = (door.ReturnToPreviousRoom or door.ReturnToPreviousRoomName) and returnTarget(g, run, door)
+  if back then
+    local room = g.ShallowCopyTable(back)
+    for key, value in pairs(g.RoomData[room.Name] or {}) do
+      if room[key] == nil then room[key] = value end
+    end
+    room.TimesVisited = (room.TimesVisited or 0) + 1
+    return room, true
+  end
   local data
-  local exit = biomeExit(from)
-  if exit then
-    local eligible, forced = startingRooms(g, run, from, g.GetRandomValue(exit))
-    data = #forced > 0 and g.GetRandomValue(forced) or g.GetRandomValue(eligible)
-  elseif Night.doorChoice(g, run, from).any then
-    data = g.ChooseNextRoomData(run, nil, { door })
+  if door.Predetermined then
+    data = g.RoomData[door.Predetermined[#door.Predetermined > 1 and g.RandomInt(1, #door.Predetermined) or 1]]
+  elseif door.ForceRoomName ~= nil then
+    data = g.RoomData[door.ForceRoomName]
+  elseif Night.doorChoice(g, run, from, door.ChooseRoomArgs).any then
+    data = g.ChooseNextRoomData(run, door.ChooseRoomArgs, doors)
   end -- else the stock choice would assert ("No eligible rooms for exit door!", RunLogic.lua:854)
   if not data then return nil end
   local room = g.CreateRoom(data, { SkipChooseReward = true, SkipChooseEncounter = true, RoomOverrides = from.NextRoomOverrides })
@@ -407,7 +536,16 @@ local function nextRoom(g, run, from)
     g.SetupRoomReward(run, room, {}, { IgnoreForceLootName = room.IgnoreForceLootName })
   end
   Night.cageRewards(g, run, from, room)
-  return room
+  return room, false
+end
+
+local function nextRoom(g, run, from)
+  run.CurrentRoom = from
+  g.RandomSynchronize()
+  local doors = Night.doors(g, run, from)
+  if #doors == 0 then return nil end
+  local door = doors[#doors > 1 and g.RandomInt(1, #doors) or 1]
+  return Night.roomBehind(g, run, from, door, doors)
 end
 
 -- The walk. reached(w) is asked with w the walk's current room (entered, not
@@ -420,21 +558,30 @@ local function walk(g, run, route, k, reached, status)
     run.CurrentRoom = nil
     local room = opening(g, run, route[1], status)
     if not room then status.result = "noopening"; return end
+    local returned = false
     while true do
-      run.CurrentRoom = room
-      Night.enterRecords(g, run, room)
-      rewardSpawned(g, run, room)
+      Night.mapLoad(g, run, room)
+      -- A room returned to has its exits unlocked: its map load restores them
+      -- (OnAnyLoad RestoreUnlockRoomExits, RoomLogic.lua:236-239), no StartRoom.
+      if not returned then
+        Night.enterRecords(g, run, room)
+        rewardSpawned(g, run, room)
+      end
       status.rooms = status.rooms + 1
       status.last = room
       if reached(room) then status.result = "walked"; return end
       local _, at = routeOf(room.RoomSetName)
       if status.rooms >= Night.MAX or (at and at > k) or not at then status.result = "unreached"; return end
-      local after = nextRoom(g, run, room)
+      local after, back = nextRoom(g, run, room)
       if not after then status.result = "unreached"; return end
+      -- Never past the target's biome: an unreached target keeps the night in its biome.
+      local _, next = routeOf(after.RoomSetName)
+      if next and next > k then status.result = "unreached"; return end
+      room.ExitsUnlocked = true -- a stock room is left through its unlocked exits
       leave(g, run, room)
-      playEncounters(g, run, after, status)
+      if not back then playEncounters(g, run, after, status) end
       reseed(g)
-      room = after
+      room, returned = after, back
     end
   end, debug.traceback)
   g.ForceNextEncounter, run.ForceNextEncounterData = forced, forcedData
@@ -535,8 +682,7 @@ function Night.forEnter(g, run, map)
     -- Trial: leave the walk's room, the old history after it, then ask from the current room.
     local undo = leave(g, run, room)
     for _, old in ipairs(tail) do table.insert(run.RoomHistory, old) end
-    run.CurrentRoom = run.RoomHistory[#run.RoomHistory]
-    g.UpdateRunHistoryCache(run)
+    Night.mapLoad(g, run, current) -- the caches the current room's doors see
     local offered = reachedFrom(g, run, current, map, status)
     unleave(g, run, room, undo)
     return offered
@@ -544,9 +690,7 @@ function Night.forEnter(g, run, map)
   walk(g, run, route, k, withTail, status)
   if status.last then leave(g, run, status.last) end
   for _, old in ipairs(tail) do table.insert(run.RoomHistory, old) end
-  run.CurrentRoom = run.RoomHistory[#run.RoomHistory] or current
-  g.UpdateRunHistoryCache(run)
-  run.CurrentRoom = current
+  Night.mapLoad(g, run, current)
   status.last = nil
   return status
 end
@@ -556,8 +700,14 @@ function Night.text(status)
   if type(status) ~= "table" then return "none" end
   local text = status.result .. ":" .. status.rooms
   if status.gated then text = text .. ":gated" end
+  if status.traits then
+    local names = {}
+    for name in pairs(status.traits) do names[#names + 1] = name end
+    table.sort(names)
+    text = text .. ":traits=" .. table.concat(names, "+")
+  end
   if status.noEncounter > 0 then text = text .. ":noEncounter=" .. status.noEncounter end
-  if status.error then text = text .. ":" .. status.error:gsub("%s", "_"):sub(1, 160) end
+  if status.error then text = text .. ":" .. status.error:gsub("%s", "_"):sub(1, 600) end
   return text
 end
 

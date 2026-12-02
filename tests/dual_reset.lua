@@ -410,6 +410,7 @@ do
     calls[#calls].door = true
     return create(data, args)
   end
+  function night.mapLoad(g, run, room) calls[#calls].mapLoad = room.Name end
   local s = Reset.new()
   s.State, s.Night = State, night
   local hgame = { session = {} }
@@ -417,6 +418,7 @@ do
   local r = assert(Reset.request(s, h, hgame, "new", "b1", 10, { map = "H_Boss01" }))
   eq(#calls, 1, "one walk"); eq(calls[1].map, "H_Boss01"); eq(calls[1].room, nil, "before the target room exists")
   eq(calls[1].door, true, "the target is made as through the walk's door")
+  eq(calls[1].mapLoad, "H_Boss01", "the target's map load recomputes the depth caches")
   eq(h.CurrentRun.EnteredBiomes, 3, "H guardian: third biome of the night")
   eq(r.derived, "walked:2")
   eq(h.CurrentRun.CurrentRoom.Encounter.Name, "Boss01", "CreateRoom chose the encounter with the night's records")
@@ -435,14 +437,34 @@ do
   r = assert(Reset.request(s, h, hgame, "new", "b3", 25, { map = "H_Boss01" }))
   assert(r.derived:match("^error:.*walk broke"), r.derived)
   eq(h.CurrentRun.CurrentRoom.Name, "H_Boss01")
-  -- reset safe: the bare cold boot of F_Reprieve01, no walk.
+  -- reset safe is reset new F_Reprieve01: it walks its night too (doorfid part 2).
+  night.forNew = function(g, run, map)
+    calls[#calls + 1] = { map = map, room = run.CurrentRoom }
+    run.EnteredBiomes = 1
+    run.RoomHistory = { { Name = "F_Opening01" } }
+    return { result = "walked", rooms = 1, traits = { SurfacePenalty = true } }
+  end
+  local granted = {}
+  function h.HeroHasTrait() return false end
+  function h.AddTraitToHero(args) granted[#granted + 1] = args.TraitName end
+  function night.grantTraits(g, traits)
+    local out = {}
+    for name in pairs(traits) do g.thread(g.AddTraitToHero, { TraitName = name }); out[#out + 1] = name end
+    return out
+  end
   hgame.roomSync = { phase = "running", startedAt = 25.5 }
   Reset.update(s, h, hgame, { room = { id = 97, name = "H_Boss01", leaving = false, rewards = {} } }, 26)
   local before = #calls
   r = assert(Reset.request(s, h, hgame, "safe", "b4", 30))
-  eq(#calls, before, "reset safe does not walk")
-  eq(h.CurrentRun.CurrentRoom.Name, "F_Reprieve01"); eq(h.CurrentRun.EnteredBiomes, 0, "reset safe derives nothing"); eq(r.derived, nil)
-  eq(h.CurrentRun.CurrentRoom.Encounter.Name, "BossVariant02", "reset safe: the bare cold boot")
+  eq(#calls, before + 1, "reset safe walks"); eq(calls[#calls].map, "F_Reprieve01")
+  eq(h.CurrentRun.CurrentRoom.Name, "F_Reprieve01"); eq(h.CurrentRun.EnteredBiomes, 1, "reset safe: F entered"); eq(r.derived, "walked:1")
+  eq(h.CurrentRun.CurrentRoom.Encounter.Name, "Boss01", "reset safe: CreateRoom after the walk")
+  -- The walked encounters' traits are granted once the room is ready (the hero exists).
+  eq(#granted, 0, "no trait before the room is ready")
+  hgame.roomSync = { phase = "running", startedAt = 30.5 }
+  Reset.update(s, h, hgame, { room = { id = 98, name = "F_Reprieve01", leaving = false, rewards = {} } }, 31)
+  eq(r.stage, "ready"); eq(granted[1], "SurfacePenalty", "trait granted when ready")
+  assert(Reset.line(s):match("granted=SurfacePenalty"), Reset.line(s))
 end
 
 -- Checkpoint files (M0 G3): saved through the store, found again after a restart.

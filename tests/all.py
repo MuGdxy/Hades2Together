@@ -111,6 +111,7 @@ MANIFEST: list[Test] = [
     lua("dual_hits"),
     lua("dual_aim"),
     lua("dual_reset"),
+    lua("env_cage"),
     lua("milestone_state"),
     lua("boss"),
     lua("milestone_presets_stock", SCRIPTS),
