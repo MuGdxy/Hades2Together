@@ -193,6 +193,12 @@ function Console.execute(console, line, handlers)
     return handlers.command(words)
   end
 
+  -- D078/D079 authority presentation slimming switch and readback (Game:AuthleanCommand).
+  if head == "authlean" then
+    if not Session.isAuthority(session) or not handlers.command then return "ERR authlean requires local authority" end
+    return handlers.command(words)
+  end
+
   -- D047 P5 enemy target choice readback (Game:AggroCommand).
   if head == "aggro" then
     if not Session.isAuthority(session) or not handlers.command then return "ERR aggro requires local authority" end

@@ -92,6 +92,8 @@ function Menu.publish(control, game, state)
       if game.GuestUiLine then report:write(game:GuestUiLine() .. "\n") end
       -- Built-in HTTP status & ops server (D055, authority/web.lua).
       if control.authWebLine then report:write(control.authWebLine .. "\n") end
+      -- Authority presentation slimming (D078/D079, hack/authlean.lua).
+      if game.AuthleanLine then report:write(game:AuthleanLine() .. "\n") end
     end
     for _, hero in ipairs(heroes) do report:write(Bridge.actorLine("hero", hero) .. "\n") end
     local plates = {}
@@ -126,6 +128,7 @@ function Menu.handlers(game, tick, cfg)
       if words[1] == "clone" then return game:CloneCommand(words) end
       if words[1] == "questlog" then return game:QuestLogCommand(words) end
       if words[1] == "story" then return game:StoryCommand(words) end
+      if words[1] == "authlean" then return game:AuthleanCommand(words) end
       return game:RewardCommand(words)
     end,
   }

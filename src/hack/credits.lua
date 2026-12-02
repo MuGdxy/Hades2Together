@@ -134,10 +134,14 @@ function Game:CreditsHooks()
     { "SetupEndingCredits", function(nextFn, ...) return self:CreditsSetup(nextFn, ...) end },
     { "RoomEntranceEndCredits", function(nextFn, ...) return self:CreditsEntrance(nextFn, ...) end },
     { "EndingCreditsPresentation", function(nextFn, ...) return self:CreditsScroll(nextFn, ...) end },
-    -- progress readback: retail's entries spawned so far (pass-through)
+    -- progress readback: retail's entries spawned so far (bypasses pure-visual
+    -- CreateTextBox work on authority when authlean is enabled, D078/D079)
     { "SpawnCredit", function(nextFn, ...)
       local cr = self.credits
       if cr and cr.spawned then cr.spawned, cr.spawnedAt = cr.spawned + 1, now() end
+      if authority(self) and type(self.AuthleanSpawnCredit) == "function" then
+        return self:AuthleanSpawnCredit(nextFn, ...)
+      end
       return nextFn(...)
     end },
   }

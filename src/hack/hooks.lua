@@ -51,6 +51,7 @@ Hooks.PRIORITY = {
   reward = 40,
   hubRoom = 40,
   worldView = 50,
+  authlean = 55,
   aggro = 60,
   -- Inside talk (default 60): a dialogue task's blocks are the talker's (talk
   -- intercepts them first); every other retail block is recorded per seat.

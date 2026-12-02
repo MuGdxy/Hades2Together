@@ -175,9 +175,16 @@ local function updateHud(now, hostActors)
   nextHudUpdate = now + 0.05
   local state = gameState.nameplates or {}
   gameState.nameplates = state
-  -- A guest labels its puppets (hack/puppet.lua); the authority window its real heroes.
+  -- A guest labels its puppets (hack/puppet.lua); the authority window its real heroes
+  -- only when authorityPresentation is enabled (D078).
   if control then
     local room = gameState:ActiveRoom(g)
+    if config ~= nil and config.authorityPresentation == false then
+      if next(state) ~= nil then
+        active.Nameplates.update(state, g, room, {}, nil, nil)
+      end
+      return
+    end
     local heroes = hostActors and hostActors.room and room and hostActors.room.name == room.Name
       and hostActors.heroes or gameState:ReadHeroes()
     -- The authority window sits nobody (D049): a label over every seat's hero.

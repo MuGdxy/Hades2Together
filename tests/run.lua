@@ -250,6 +250,7 @@ test("rules modules do not touch the game", function()
     -- The story scenes (M0 G11-G13, docs/story.md): Game parts, and the guest window's
     -- presentation of the remembrance and the credits on its own hero (retail functions).
     ["hack/quest_log.lua"] = true, ["hack/flashback.lua"] = true, ["hack/credits.lua"] = true,
+    ["hack/authlean.lua"] = true, -- D078/D079: authority presentation slimming
     ["client/story_view.lua"] = true,
     -- The guest's local private dialogue (D075) runs the stock narrative in its own process.
     ["client/talk_local.lua"] = true,

@@ -1917,6 +1917,14 @@ function Invoke-TrioAction([string[]]$Words) {
             if (!$reply.ok) { throw "trio story: $($reply.header) $($reply.rows -join '; ')" }
             return $reply
         }
+        'authlean' {
+            # trio authlean on|off|status|reset: toggle config.authorityPresentation and read authlean counters (D078/D079).
+            $ok = ($Words.Count -eq 2 -and $Words[1] -cin 'on', 'off', 'status', 'reset')
+            if (!$ok) { throw 'Use trio authlean on|off|status|reset.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 15000
+            if (!$reply.ok) { throw "trio authlean: $($reply.header) $($reply.rows -join '; ')" }
+            return $reply
+        }
         'buy' {
             # trio buy start <seat> <WorldUpgrade> | buy confirm|cancel <seat> | buy status: a world purchase paid
             # by every online seat (perseat phase 2, hack/world_purchase.lua; D058-2/D061-6/D061-7).
