@@ -670,8 +670,9 @@ function Invoke-TrioAction([string[]]$Words) {
                     $cages = if ($fp.cages -and $fp.cages -cmatch '\A(\d+)/(\d+)/(\d+)\z') { @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3]) } else { $null }
                     if ($cages -and $cages[0] -gt 0) {
                         if ($cages[2] -ge $cages[0]) { return [ordered]@{ cleared = $true; killAll = $kills; cagesOpened = $opened; cages = $fp.cages; ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds; room = $fp.room } }
-                    } elseif ($fp.encounterDone -ceq 'true' -and (!$fp.requiredKill -or $fp.requiredKill -ceq '0')) {
-                        # Also no required kill left outside the encounter (Ephyra's soul pylon, a room spawn).
+                    } elseif ($fp.encounterDone -ceq 'true' -and (!$fp.requiredKill -or $fp.requiredKill -ceq '0') -and
+                        (!$fp.requiredUnits -or $fp.requiredUnits -cin '0', 'none')) {
+                        # Also no required kill or room-required unit left (Ephyra's soul pylon, a room spawn).
                         return [ordered]@{ cleared = $true; killAll = $kills; ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds; room = $fp.room }
                     }
                     $line = "env kill-all"

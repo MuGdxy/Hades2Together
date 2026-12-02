@@ -140,8 +140,33 @@ local function killTargets(self, world)
     if eligible == nil then return nil, reason .. " id=" .. id end
     if eligible then targets[#targets + 1] = { id = id, unit = unit } end
   end
+  -- Units the room needs gone that are not on EnemyTeam (Ephyra's SoulPylon: a
+  -- BaseTrap with RoomRequiredObject, EnemyData_Traps.lua:1334-1341). The
+  -- player destroys it; the stock Kill drops it from RoomRequiredObjects
+  -- (CombatLogic.lua:3858), which the exits wait for (CheckRoomExitsReady).
+  local required = type(rom.game.MapState) == "table" and rom.game.MapState.RoomRequiredObjects or {}
+  for id, object in pairs(required) do
+    local unit = not members[id] and not heroes[id] and activeEnemy(world.enemies, id)
+    if unit and object == unit and unit.RoomRequiredObject then
+      local eligible, reason = killTarget(self, world, id, unit, false)
+      if eligible == nil then return nil, reason .. " id=" .. id end
+      if eligible then targets[#targets + 1] = { id = id, unit = unit, required = true } end
+    end
+  end
   table.sort(targets, function(a, b) return a.id < b.id end)
   return targets
+end
+
+-- Room-required units still standing (counted for trio env clear's readback).
+function Game:RequiredUnits()
+  local g = rom.game
+  local required = type(g.MapState) == "table" and g.MapState.RoomRequiredObjects or {}
+  local enemies = type(g.ActiveEnemies) == "table" and g.ActiveEnemies or {}
+  local n = 0
+  for id, object in pairs(required) do
+    if type(object) == "table" and enemies[id] == object and object.RoomRequiredObject and not object.IsDead then n = n + 1 end
+  end
+  return n
 end
 
 function Game:KillAll()
@@ -173,7 +198,7 @@ function Game:KillAll()
         settleKill(request, "failed", "cannot re-read EnemyTeam or HeroTeam")
         return
       end
-      if not team[target.id] or currentHeroes[target.id] or activeEnemy(world.enemies, target.id) ~= target.unit then
+      if not (team[target.id] or target.required) or currentHeroes[target.id] or activeEnemy(world.enemies, target.id) ~= target.unit then
         settleKill(request, "skipped")
         return
       end

@@ -62,4 +62,43 @@ eq(reply, "ERR env cage no unopened cage")
 stock.CurrentRun.CurrentRoom = { Name = "F_Combat01" }
 eq(game:CageProgress(), nil)
 eq(select(2, game:OpenCage()), "no reward cages in this room")
+-- env kill-all also takes room-required units outside EnemyTeam (Ephyra's
+-- SoulPylon, a BaseTrap with RoomRequiredObject): the stock Kill, which drops
+-- it from RoomRequiredObjects; RequiredUnits counts what still stands.
+do
+  local room = { Name = "N_Combat01", Kills = {}, ActiveEncounters = {} }
+  local hero = { ObjectId = 40000, Name = "_PlayerUnit" }
+  local pylon = { ObjectId = 5001, Name = "SoulPylon", RoomRequiredObject = true }
+  local enemy = { ObjectId = 5002, Name = "Satyr" }
+  local killed = {}
+  stock.CurrentRun = { CurrentRoom = room, Hero = hero }
+  stock.ActiveEnemies = { [5001] = pylon, [5002] = enemy }
+  stock.MapState = { RoomRequiredObjects = { [5001] = pylon, [7000] = { Name = "RoomRewardMoney" } }, ActiveObstacles = {} }
+  stock.SessionState = { MapLoads = 3 }
+  stock.SessionMapState = { DeferredObstacleInitializationFinished = true }
+  function stock.GetIds(args) if args.Name == "EnemyTeam" then return { 5002 } end return { 40000 } end
+  function stock.IdExists(args) return stock.ActiveEnemies[args.Id] ~= nil end
+  function stock.GetName(args) local u = stock.ActiveEnemies[args.Id]; return u and u.Name end
+  function stock.IsAlive(args) return args.Id == 40000 or stock.ActiveEnemies[args.Id] ~= nil end
+  function stock.IsCharmed() return false end
+  function stock.Kill(unit)
+    killed[#killed + 1] = unit.Name
+    stock.ActiveEnemies[unit.ObjectId] = nil
+    stock.MapState.RoomRequiredObjects[unit.ObjectId] = nil
+  end
+  local load = { room = room, name = "N_Combat01", generation = 3, mapState = stock.SessionMapState }
+  local kgame = setmetatable({ session = session, roomLoad = load, map = "N_Combat01" }, { __index = Authority.methods })
+  function kgame:ActiveRoom() return room end
+  function kgame:LoadedRoom() return load end
+  function kgame:Representative() return hero end
+  function kgame:HeroStands() return true end
+  function kgame:SeatHero() return nil end
+  function kgame:StockSeat() return 1 end
+  eq(kgame:RequiredUnits(), 1, "the standing pylon is a required unit (the reward is not a unit)")
+  local request, reason = kgame:KillAll()
+  assert(request, "KillAll: " .. tostring(reason))
+  table.sort(killed)
+  eq(table.concat(killed, ","), "Satyr,SoulPylon", "the enemy and the room-required pylon, both by the stock Kill")
+  eq(kgame:RequiredUnits(), 0, "nothing required left standing")
+end
 print("env_cage ok")

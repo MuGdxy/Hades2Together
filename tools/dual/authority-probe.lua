@@ -592,6 +592,8 @@ do
     -- Fields rooms: reward cages total/started/done (test package Game:CageProgress).
     local cages = type(game.CageProgress) == "function" and game:CageProgress() or nil
     add("cages", cages and ("%d/%d/%d"):format(cages.total, cages.started, cages.done) or "none")
+    -- Room-required units outside the encounter (Ephyra's soul pylon): the exits wait for them.
+    add("requiredUnits", type(game.RequiredUnits) == "function" and game:RequiredUnits() or "none")
     add("rewards", snapshot and snapshot.room and snapshot.room.rewards and #snapshot.room.rewards or 0)
     add("depth", type(run) == "table" and run.RunDepthCache or "none")
     add("history", type(run) == "table" and type(run.RoomHistory) == "table" and #run.RoomHistory or "none")
