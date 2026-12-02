@@ -243,6 +243,24 @@ do
     God.pop(d.god, rom.game, server.game)
   end
 
+  -- nil, or why `loot` cannot be the reward of `map` in this save (see advance).
+  local function lootFirstRunConflict(g, map, lootName)
+    local data = type(g.RoomData) == "table" and g.RoomData[map]
+    local forced = type(data) == "table" and data.ForceLootTableFirstRun
+    if type(forced) ~= "table" or type(g.GetCompletedRuns) ~= "function" or g.GetCompletedRuns() ~= 0 then return nil end
+    local loot = type(g.LootData) == "table" and g.LootData[lootName] or {}
+    local own = {}
+    for _, key in ipairs({ "PriorityUpgrades", "WeaponUpgrades", "Traits" }) do
+      for _, name in ipairs(type(loot[key]) == "table" and loot[key] or {}) do own[name] = true end
+    end
+    for _, trait in ipairs(forced) do
+      if not own[trait] then
+        return ("loot_%s_unreachable:%s_offers_its_first-run_table_%s_with_0_completed_runs_(RoomData_ForceLootTableFirstRun)")
+          :format(lootName, map, table.concat(forced, ","))
+      end
+    end
+  end
+
   local function fail(server, reason)
     local request = dualState(server).request
     finish(server, ("failed map=%s requestTick=%d reason=%s"):format(request.map, request.tick, reason))
@@ -529,6 +547,13 @@ do
         if type(door) == "table" and door.ObjectId == id and (not pick or id < pick.ObjectId) then pick = door end
       end
       if not pick then return end
+      -- loot <LootName> must be a pre-state the stock game can reach: a room with a
+      -- first-run trait table (RoomDataF.lua:1298 F_Combat01 ForceLootTableFirstRun)
+      -- offers that table on a save with no completed run whatever god drops
+      -- (TraitLogic.lua:1794 SetTraitsOnLoot). Refuse before anything changes.
+      local d0 = dualState(server)
+      local conflict = d0.nextLoot and lootFirstRunConflict(g, request.map, d0.nextLoot)
+      if conflict then return fail(server, conflict) end
       request.night = nightForEnter(g, request.map, request)
       pick.Room = doorRoom(g, request.map)
       local d = dualState(server)

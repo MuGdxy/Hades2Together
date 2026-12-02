@@ -640,10 +640,16 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
     if Messages.validTick(hero.playerId) then heroes[hero.playerId] = hero end
   end
   local hud, acks, names = {}, {}, {}
+  -- A seat's name is a roster fact (the player who holds the seat), not a fact of
+  -- its hero: it stays while the hero cannot be read (a door transition) or the
+  -- seat is offline. Without a session (tests), the hero's display name.
+  local slots = type(game.session) == "table" and game.session.slots or {}
   for seat = 1, maxPlayers do
     hud[seat] = heroes[seat] and hudFor(seatUnit(game, g, seat), heroes[seat]) or false
     acks[seat] = ack and Messages.validTick(ack[seat]) and ack[seat] or 0
-    names[seat] = heroes[seat] and Messages.validPlayerName(heroes[seat].displayName) and heroes[seat].displayName or false
+    local slot = slots[seat]
+    local name = slot and slot.name or (heroes[seat] and heroes[seat].displayName)
+    names[seat] = Messages.validPlayerName(name) and name or false
   end
   return Messages.snap2(tick, time, view, acks, ents, hud, names)
 end
