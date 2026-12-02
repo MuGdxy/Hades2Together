@@ -74,7 +74,28 @@ function Game:GiftRecords(seat, npc, resource, amount, linesName)
   end
 end
 
+-- The return keepsake of a gift for one seat, in that seat's context: what
+-- retail GiveGift does for the giver after the dialogue (GiftLogic.lua:249-260:
+-- the first GiftData level of this NPC whose requirements now hold and that
+-- the seat has not been given yet), without the presentation. Returns the
+-- keepsake given, or nil.
+function Game:GiftKeepsake(seat, npc)
+  local g = rom.game
+  local levels = type(g.GiftData) == "table" and g.GiftData[npc]
+  if type(levels) ~= "table" then return nil end
+  return self:InSeatContext(seat, function()
+    for _, level in ipairs(levels) do
+      if not g.GameState.GiftPresentation[level.Gift] and g.IsGameStateEligible(level, level.GameStateRequirements) then
+        g.GameState.GiftPresentation[level.Gift] = true
+        g.GameState.NewKeepsakeItem[level.Gift] = true
+        return level.Gift
+      end
+    end
+  end)
+end
+
 local function findNpc(g, npc)
+  if type(npc) == "table" then return npc end
   local id = tonumber(npc)
   for _, unit in pairs(type(g.ActiveEnemies) == "table" and g.ActiveEnemies or {}) do
     if type(unit) == "table" and (unit.ObjectId == id or unit.Name == npc or (g.GetGenusName and g.GetGenusName(unit) == npc)) then
@@ -94,7 +115,7 @@ end
 
 -- gift <seat> <npc> <resource> [amount] (D037: the CLI and the gift menu's
 -- choice reach this). Returns the result record, or nil and why.
-function Game:TeamGift(seat, npc, resource, amount)
+function Game:TeamGift(seat, npc, resource, amount, chosenLines)
   local g = rom.game
   if not self.session or not Session.isAuthority(self.session) then return nil, "requires the authority" end
   if not active(self) then return nil, "seat context is off (no per-seat wallets)" end
@@ -105,7 +126,8 @@ function Game:TeamGift(seat, npc, resource, amount)
   local name = g.GetGenusName(target)
   local spending = { [resource] = amount }
   -- The tier retail would play, chosen in the giver's context (GiftLogic.lua:217).
-  local lines = self:InSeatContext(seat, function()
+  -- the dialogue the gift menu chose, or the one retail would choose (GiftLogic.lua:217)
+  local lines = chosenLines or self:InSeatContext(seat, function()
     if not g.CanReceiveGift(target) then return nil end
     return g.GetRandomEligibleTextLines(target, target.GiftTextLineSets, g.GetNarrativeDataValue(target, "GiftTextLinePriorities"),
       { Spending = spending })
@@ -122,14 +144,22 @@ function Game:TeamGift(seat, npc, resource, amount)
   end
   -- 2. the initiator: retail GiveGift (pays, records, plays; shared for the team)
   if team then self.talkSharedNext = seat end
+  -- retail GiveGift runs as itself (the route below lets this one call through)
+  -- (retail thread() resumes the task at once, Main.lua:413-418: the call
+  -- reaches GiveGift before this returns, so the token never outlives it)
+  self.giftPass = target
   self:ThreadInSeatContext(seat, g.GiveGift, target, resource, amount, lines)
-  local others = {}
+  self.giftPass = nil
+  local others, keepsakes = {}, {}
   if team then
     -- 3. every other online seat: pays its share and gets the records
     for _, s in ipairs(seats) do
       if s ~= seat then
         self:InSeatContext(s, g.SpendResources, spending, name, { SkipQuestStatusCheck = true })
         self:GiftRecords(s, name, resource, amount, lines.Name)
+        -- the return keepsake: every online seat that paid gets its own (D064 supplement 2)
+        local keepsake = target.GiftFunctionName == nil and self:GiftKeepsake(s, name) or nil
+        if keepsake then keepsakes[#keepsakes + 1] = s .. ":" .. keepsake end
         others[#others + 1] = s
       end
     end
@@ -140,7 +170,26 @@ function Game:TeamGift(seat, npc, resource, amount)
       event.gift = { npc = name, resource = resource, amount = amount, lines = lines.Name }
     end
   end
-  return finish(self, "given", { npc = name, lines = lines.Name, team = team, seat = seat, others = others })
+  return finish(self, "given", { npc = name, lines = lines.Name, team = team, seat = seat, others = others, keepsakes = keepsakes })
+end
+
+-- Retail GiveGift on the authority (the gift menu's choice, SelectGift ->
+-- inventory screen -> GiveGift) goes through the same function as the CLI
+-- (D037/D078): Game:TeamGift, which then lets its own retail call through.
+function Game:RouteGiveGift(nextFn, target, resourceName, resourceQuantity, textLines, ...)
+  if self.giftPass ~= nil and self.giftPass == target then
+    self.giftPass = nil
+    return nextFn(target, resourceName, resourceQuantity, textLines, ...)
+  end
+  local g = rom.game
+  local seat = active(self) and #self:OnlineSeats() > 0 and self:SeatOfHero(SeatContext.taskHero(g)) or nil
+  if not seat then return nextFn(target, resourceName, resourceQuantity, textLines, ...) end
+  self.giftRouted = (self.giftRouted or 0) + 1
+  return self:TeamGift(seat, target, resourceName, resourceQuantity, textLines)
+end
+
+function Game:GiftHooks()
+  return { { "GiveGift", function(nextFn, ...) return self:RouteGiveGift(nextFn, ...) end } }
 end
 
 -- dialog's main story ledger (Game:TalkMainlineCatchUp): a seat offline at
@@ -160,8 +209,9 @@ function Game:GiftLine()
   local last = self.giftLast
   local text = "none"
   if last then
-    text = ("%s npc=%s lines=%s team=%s by=%s others=%s reason=%s shortfall=%s"):format(last.result, tostring(last.npc),
+    text = ("%s npc=%s lines=%s team=%s by=%s others=%s keepsakes=%s reason=%s shortfall=%s"):format(last.result, tostring(last.npc),
       tostring(last.lines), tostring(last.team), tostring(last.seat), last.others and table.concat(last.others, ",") or "-",
+      last.keepsakes and #last.keepsakes > 0 and table.concat(last.keepsakes, ",") or "-",
       tostring(last.reason or "-"), last.shortfall and table.concat(last.shortfall, ",") or "-")
   end
   local counts = {}
