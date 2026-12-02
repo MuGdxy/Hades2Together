@@ -120,7 +120,7 @@ drop（boss kill → 两席各 +1）等 p5use 合入后跑（lead 决定 (a)）�
 
 `Personal.saveWith`，由 P3 的存档守卫 `Game:GuardSave` 调用（`config.saveWithSeats = true` 时）：在原版玩家单位那一席的上下文里（`CurrentRun.Hero` = 原版自己的英雄、P4 字段是它的），把每位玩家的个人分区按身份写进 `GameState.H2TPersonal`（H2T 命名空间，原版不读；世界条目不在其中），GameState 的原版个人字段放回存档本人的值（模板，世界条目移入），然后让引擎存盘，之后恢复在线状态。读档（新的 GameState）在接入时取回各玩家（`importSave`，本夜记录在 `CurrentRun.H2TRunId` 一致时一并取回）并删掉命名空间。离线：存 → 读后每席摘要与存前相同。
 
-**结论**：机制已就绪、离线往返摘要一致；“有人在线拒绝存档”可以解除，但默认仍关（`saveWithSeats=false`），需要先做一次实机“存 → 退出 → 读档 → 两席摘要比对”（引擎是否完整序列化 `GameState.H2TPersonal` 嵌套表、`StripRunForSave` 是否动 CurrentRun 的 H2T 键，只能实机确认）。通过后把默认改为开，并删掉 README 的“只支持关存档联机”。
+**结论（第三段，lead 选 (c)）**：机制已就绪、离线往返摘要一致，但 `saveWithSeats` 默认仍关。实机第 1 轮（`perseat-20261202-103006`）存盘经守卫放行却没有文件写出、读档 `imported=0`。查明的根源：trio 实例以 `/AllowSaveLoad=false` 启动，引擎记 `ProfileManager.cpp:191 Can't save load`，整体不存不读；同时 `ProfileManager.cpp:46 Loading default profile C:\Users\<用户>\Saved Games\Hades II Profile1`——默认存档档案按 Windows 已知文件夹 Saved Games 解析（注册表，不受实例的 `USERPROFILE` 影响），指向用户真实存档目录，没有证据表明 `/DevSavePathStr` 能把存档文件重定向到包内；旁证是用户真实 `Saved Games\Hades II\Screenshots` 里有 trio 实例写入的截图。所以在 trio 上打开 `/AllowSaveLoad` 会读写真实存档，不能安全重定向（硬性要求第 ④ 条：停下）。发行前需在单独的机器或账户上做一次“存 → 读档 → 各席摘要比对”再打开。测试包 `perseat save|load` 只在 `config.testAllowEngineSave`（有隔离存档目录）时执行，否则拒绝。
 
 ### 8.7 trio state 分区感知（测试工具，第 7 项）
 
