@@ -209,6 +209,7 @@ M0 表里用到而原来没有的条件，逐个列出：
 ```
 
 - 代码：`tools/milestone/boss.lua`（服务器暂存为 `dual_boss.lua`，走 §2 的状态通道 `<id> boss ...`/`<id> screen ...`）、`tools/trio/boss.ps1`；访客读回由访客视图探针（`tools/trace/view-probe.lua`）每 0.2 s 写 `view-boss.txt`：最新快照里原版 `EnemyData[n].IsBoss` 的单位实体（权威 id、血量、最大血量、存活、木偶 id）与本机 `ActiveScreens`。都是测试工具，不进发行包（D029）。
+- 提丰假死（bossmp L6）只在“对手之誓”版本存在：原版 `SetupEvents` 在 `NamedRequirements BossDifficultyActive`（ShrineLogic.lua:939：`BossDifficultyShrineUpgrade >= EnteredBiomes`）下给提丰头 `Phases = 2`，第 4 段 0 线才是换相而不是击杀；誓约下原版门进 `Q_Boss02`（克洛诺斯 793226 在场），不是 `Q_Boss01`。前态：`reset new Q_PreBoss01 --preset P2 --set GameState.ShrineUpgrades.BossDifficultyShrineUpgrade=4`，`enter Q_Boss02`。
 - `boss weapon <武器名> [--unit <sel>]`（bossmp）：写原版 `enemy.ForcedNextWeapon`（EnemyAILogic.lua:1246），守卫自己的 AI 下一招用它出手。`--unit` 的名字或 id 不是守卫时，取房里同名/同 id 的存活敌人（小首领如 `FogEmitter_Elite`）。
 - 选择 `--unit`：缺省 = 主守卫（组血条持有者 `GroupHealthBarOwner`，即斯库拉；否则有 `AIStages` 的；否则最大血量），`all` = 房里所有存活守卫，或单位名（`SirenDrummer`）、对象 id。主守卫死后 `status` 仍读它（死后离开 `ActiveEnemies`）。
 - `--seat`：该席英雄为攻击者（`AttackerTable`，席位上下文照常生效），否则无攻击者（原版 `NonPlayerMultiplier` 只对非空攻击者生效，CombatLogic.lua:566）。
