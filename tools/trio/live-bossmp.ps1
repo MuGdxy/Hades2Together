@@ -483,10 +483,13 @@ try {
         Note "`n## D6 誓约提丰头的伤害（诊断）"
         Enter-Boss $g
         StartRecord 'D6'
-        foreach ($stage in 1, 4) {
+        foreach ($stage in 1, 2) {
             $u = Push-Stage $g $stage
             $null = Advance-Until @('boss', 'invulnerable', '==', 'none', '--unit', $g.boss) 150
-            foreach ($who in '1', '2', 'none') {
+            # stage 2: sampled over time (run 17: a 1000 hit took 0 with multipliers 1, invulnerable none)
+            $samples = if ($stage -eq 2) { @('1', '2', 'none', '1', '2', 'none', '1', '1', '1', '1') } else { @('1', '2', 'none') }
+            foreach ($who in $samples) {
+                Start-Sleep -Milliseconds 500
                 $r = TrioSoft @('bossmp', 'damage', 'TyphonHead', $who, '1000')
                 $row = if ($r) { $r.header } else { 'no reply' }
                 Note "D6 stage $stage attacker=$who`: $row"

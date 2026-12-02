@@ -245,10 +245,18 @@ function Game:TestDamageProbe(selector, who, amount)
     mods[#mods + 1] = "{" .. table.concat(parts, ",") .. "}"
   end
   local before, armor0 = victim.Health, tonumber(victim.HealthBuffer) or 0
+  -- every retail gate of Damage/DamageEnemy/ProcessHealthBuffer (CombatLogic.lua:1138, 1495, 1637)
+  local function gates()
+    return ("ignoreDamage=%s hitShields=%s healthTicks=%s dodgeCooldown=%s earlyExit=%s handlingDeath=%s reachedEnd=%s stage=%s"):format(
+      tostring(victim.IgnoreDamage), tostring(victim.HitShields), tostring(victim.HealthTicks), tostring(victim.DodgeCooldown),
+      tostring(victim.EarlyExit), tostring(type(g.SessionMapState) == "table" and g.SessionMapState.HandlingDeath),
+      tostring(victim.ReachedAIStageEnd), tostring(victim.AIStageActive))
+  end
+  local gates0 = gates()
   local a = args()
   local ok, err = pcall(g.thread, g.Damage, victim, a)
   local after, armor1 = victim.Health, tonumber(victim.HealthBuffer) or 0
-  return ("unit=%d:%s attacker=%s heroInScope=%s attackerIsHero=%s multipliers=%s requested=%s computedAmount=%s hp=%s->%s armor=%s->%s line=%s phase=%s/%s invulnerable=%s damage=%s incoming=%s"):format(
+  return ("gatesBefore=[" .. gates0 .. "] gatesAfter=[" .. gates() .. "] unit=%d:%s attacker=%s heroInScope=%s attackerIsHero=%s multipliers=%s requested=%s computedAmount=%s hp=%s->%s armor=%s->%s line=%s phase=%s/%s invulnerable=%s damage=%s incoming=%s"):format(
     victim.ObjectId, tostring(victim.Name), tostring(who), tostring(measured.heroSeat), tostring(measured.attackerIsHero),
     tostring(measured.multipliers), tostring(amount), tostring(a.DamageAmount), tostring(before), tostring(after),
     tostring(armor0), tostring(armor1), tostring(victim.AIEndHealthThreshold), tostring(victim.CurrentPhase), tostring(victim.Phases),
