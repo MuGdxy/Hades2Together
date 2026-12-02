@@ -1040,3 +1040,72 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 - 船舵段之间若有奖励（O 区多段房），`env clear` 停在段奖励出现处（这正是“清场”的读回条件），之后要先领奖才会有下一段船舵。
 - 锤子/石榴的选择界面（以及祝福的）在各席窗口呈现，属 guestui；现在用 `reward choose`。商店等房间奖励以外的 loot 的 use 被拒（D078）。
 - 资源类消耗品写原版钱包 `GameState.Resources`，每席钱包属 perseat。
+
+## 14. 世界事件作用于全员（bossmp，D081；combat-risk M3/M4/M5/M6）
+
+模块 `src/hack/seat_world.lua`（Game 的一部分，只在权威端，注册表主人 `seatWorld`，优先级 65：在 `aggro` 之内、`seatBlock` 之外），世界任务的识别与跟随在 `src/hack/seat_context.lua`。原则（D081）：作用于“那个英雄”的世界事件作用于全员；判定“英雄是否在某处”的世界机制按任一在线存活席。不按守卫写特例。
+
+### 14.1 根源（三类）
+
+- **需求矛盾**（已由 D081 决定）：提丰假死的变形与占点、雾发射器的“可被打”、世界演出期间其他席、克洛诺斯换阶段的落点——原版只有一个英雄，多人下答案要用户定：全员变形、任一席推进；任一席在雾内即可被所有席打；全员冻结/无敌/清效果；全员传送、按落点周围分散。
+- **原版机制不支持**：引擎的距离通知只认给定的单位；时间倍率按引擎组 `HeroTeam` 设，原生访客单位是否在组里由引擎决定（§14.4 实测）；访客本地英雄由访客自己的引擎推进，不知道权威的倍率。
+- **实现缺口**（第 3 类）：P7 的全员入口只管输入封锁，入口内的无敌/免推/清效果/传送/换弹仍只给上下文英雄；P5 的 `aiFollowLive` 只对选过目标的敌人 AI 任务，代表席开始的房间/遭遇线程在该席倒下后按“英雄已死”停摆（R9）。
+
+### 14.2 世界任务与代表席跟随（M6，`seat_context.lua`）
+
+- **世界任务**：没有席位主语的任务——从顶层开始且触发器没有指名席位（房间/遭遇线程、无主语的引擎触发），或在世界任务里、在任何主语作用域之外 `thread` 出来的任务。触发器指名的席、`Ctx.scoped` 的主语作用域（伤害作用域、席位使用、各席授予）里开始的任务不是世界任务；敌人 AI 任务第一次 `Ctx.retask`（P5 选目标）起有了主语。`Ctx.inWorld(s)`：主线程上没有打开的主语作用域；任务里该任务是世界任务且本协程没有打开的主语作用域（作用域可以跨 `wait` 打开，所以按协程计数）。
+- C 类守卫（代表席、原版单位、HUD、计时器的世界部分）与 `IsAIActive` 的“已死目标以代表席询问”是**世界作用域**（`Ctx.worldScoped`）：它们只是给“无主语”选一个英雄，里面开始的任务仍是世界任务。
+- **跟随**：任务继续时，若它是世界任务（或选过目标的 AI 任务）且记下的英雄已倒下（`IsDead`、`Health <= 0`）或该席离线，而代表席存活在线，就以代表席继续（计 `repFollowLive`；AI 任务仍计 `aiFollowLive`）。全员倒下时不跟随，原版的“英雄已死即停”照常生效。
+
+### 14.3 全员入口内的英雄原语扇出（M5）
+
+在 C 类全员入口（`Part.ALL_ENTRIES`，§12.3；及入口内 `thread` 出来的任务）里，目标是上下文英雄的原语先照原版执行一次，再对其他每个在线存活席**在该席上下文里**各执行一次：
+
+| 原语 | 其他席得到 |
+| --- | --- |
+| `SetPlayerInvulnerable`/`SetPlayerVulnerable`、`AddPlayerImmuneToForce`/`RemovePlayerImmuneToForce`（CombatLogic.lua:1999-2054） | 同一个 flag（D081-3 全员无敌、免推，结束时全员恢复） |
+| `ClearEffect({ Id|Ids 含上下文英雄 })` | 同样的清除，`Id` 换成该席单位（全员清效果） |
+| `ApplyEffect({ DestinationId = 上下文英雄 })` | 同一效果施加到该席单位（D081-1 提丰假死全员变形） |
+| `ReloadAmmo(weaponData)` | 持有该武器的席各换一次弹（克洛诺斯换阶段的投石） |
+| `Teleport({ Id = 上下文英雄 })` | 同一落点，按席偏移：第 k 个其他席在半径 150 的环上（0°、90°、180°…）（D081-4） |
+| `MoveHeroToRoomPosition(args)` | 每席一个走位任务（`MoverId` = 该席单位，在该席上下文），停在离落点再远 150·k 处；包括原版那一份在内，每个走位任务是“该席自己的副本”，它内部的通知与 flag 只属于该席 |
+
+扇出出来的副本不再扇出、也不再放宽距离通知。读回 `status.txt` 的 `seatWorld last=… fan:<原语>=… fanError=…`。
+
+### 14.4 距离通知按任一席/全员（M3）
+
+在世界任务或全员入口里，`NotifyWithinDistance`/`…Any`/`NotifyOutsideDistance`/`…All` 的参数里有上下文英雄（`Id`/`Ids` 或 `DestinationId`/`DestinationIds`）时，换成所有在线存活席的单位：接近改调原版 `NotifyWithinDistanceAny`（任一席进入即通知），离开改调 `NotifyOutsideDistanceAll`（全员离开才通知）；`Notify`、`Distance`、`ScaleY`、`Timeout` 原样。另一边是单个 id 时，席位放在 `DestinationIds`（原版用过的列表形状，RoomLogic.lua:4628、EnemyAILogic.lua:6050），距离对称。有主语的任务（选过目标的 AI、触发器指名的席）不改。覆盖：雾发射器 `FogAI`（R4，D081-2）、提丰/异常占点 `Track…CapturePointChallengeProgressReal`（D081-1，挑战线程从假死转换这个全员入口里开始）、`WaitForWithinDistance`、房间 `DistanceTrigger`、靠近刷怪（R11）。读回 `notifyAny=`、`notifyAll=`。
+
+### 14.5 时间倍率是状态（M4）
+
+- 状态：原版 `GetPlayerGameplayElapsedTimeMultiplier()`（`SessionState.PlayerGameplaySlows` 的最小值，克洛诺斯时停 0.3）与 `MapState.SimSpeedChanges` 的最低比例（普罗米修斯先见 0.05 等）。二者之积小于 1 时进 snap2 `room.tm`。
+- 权威：每步把玩家倍率给其他每席的单位（`SetThingProperty ElapsedTimeMultiplier`，与原版给 `HeroTeam` 的值相同，变化时才写）：世界规则作用于每席，与原生访客单位在不在 `HeroTeam` 组无关。模拟速度是整个引擎的，权威上本来就作用于所有单位。读回 `seatTimeScale player=… sim=… tm=… applied=seat<n>:<值>`。
+- 访客：本席把本地英雄的 `ElapsedTimeMultiplier` 设为 `room.tm`（没有时 1），于是本地预测与权威同速，不靠纠正。读回 `view-status.txt` 的 `ownTimeScale value=… applied=…`。
+- 原生层实测见 §14.7 L5（`bossmp heroteam`：只改引擎 `HeroTeam` 组的倍率，不经 Lua 状态）。
+
+### 14.6 离线验收
+
+`tests/bossmp_stock.lua`（已安装原版脚本、原版调度器；引擎替身记录无敌、免推、效果、传送、走位、距离通知与时间倍率的调用）：
+
+| 测试 | 结果 |
+| --- | --- |
+| 钩子 | 13 个原语/通知各一层，链为 `seatWorld`；热更 3 次后仍一层 |
+| 全员入口外不扇出 | 席 2 自己的无敌只给席 2 |
+| O1 原版 `GenericBossKillPresentation`（击杀者席 2） | 两席都 `InvulnerableFlags.GenericBossKillPresentation`，两席效果都清，演出结束两席都恢复 |
+| 原版 `ChronosPhaseTransition` 1→2（AI 瞄准席 2） | 两席无敌、输入封锁；席 2 传送到 645921，席 1 在落点旁 (150, 0)；两席 `Inked` 都清、投石都换弹；结束后都恢复 |
+| D081-1 全员入口内 `ApplyEffect` 到英雄 | 两席都施加；入口外只有目标 |
+| `MoveHeroToRoomPosition` 在全员入口内 | 每席一个走位，席 1 停得更远；各自的到达通知不放宽 |
+| R4 原版 `FogAI`（世界任务） | 进雾 `NotifyWithinDistanceAny` 两席，出雾 `NotifyOutsideDistanceAll` 两席 |
+| 选过目标的 AI 任务 | 通知不变 |
+| R11 原版 `WaitForWithinDistance` | 两席在 `DestinationIds` |
+| D081-1 占点（假死全员入口里开始的挑战线程） | 等待与推进都按两席；超时一次进度 +1 |
+| O2 原版 `PolyphemusBoulderManager` | 席 1 倒下后下一块落石以席 2 为准，`repFollowLive` +1；全员倒下不再跟随 |
+| 世界任务识别 | 主语作用域里与其中开始的任务不是世界任务 |
+| M4 原版 `ChronosTimeSlow` | `HeroTeam` 0.3；`room.tm = 0.3`；席 2 单位得到 0.3（只写一次）；结束后 `room.tm` 消失、席 2 回到 1 |
+| 测试包 | `aggro force` 固定选目标（`why=forced`），`effect` 用原版数据施加，`bossmp status` 两席行 |
+
+另：`tests/own_seat.lua`（本地英雄按 `room.tm` 设倍率、回到 1、读回），`tests/world_view.lua`（`room.tm` 只接受 [0, 1)），`tests/boss.lua`（非守卫按名/id 选择、`boss weapon` 写 `ForcedNextWeapon`、未知武器拒绝）。
+
+### 14.7 实机读回（trio，`tools/trio/live-bossmp.ps1`）
+
+`.\tools\h2t.ps1 trio run --owner bossmp --expect 45m --wait 1800 --cmd "& .\tools\trio\live-bossmp.ps1 -Out <dir> [-Only L1,L5] -Publish"`。每项一段视频（task `bossmp`，key `bossmp/<项>`），前态全用 CLI（守卫检查点 `bossI/bossN/bossF/bossQ`、`boss phase`、`teleport`、`aggro force`、`boss weapon`、`effect`），一个动作，读回权威与两个访客（规则 9）。结果见下表（随各轮更新）。

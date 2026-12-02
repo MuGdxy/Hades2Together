@@ -191,6 +191,13 @@
 
 R12–R16、斯库拉、刻耳柏洛斯、厄里斯、普罗米修斯（除 L5 顺带）、普通小首领、扎格列欧斯、梦境、同行战：要么只作用于敌人或世界，要么在 P1/P5 已切到正确的席，要么只是镜头（D078 归客户端）。它们在 M0 主线的 T2 守卫跳转（boss 阶段、击杀、领材料）里会被顺带走到，读回失败再单独立项。
 
+## 6. 实现状态（2026-12-02）
+
+- Q1–Q4 由 lead 按 D081 定（全员变形、任一席推进占点；任一席在雾内即可被打；世界演出全员冻结/无敌/清效果；克洛诺斯换阶段全员传送、按落点分散）。
+- M1：P7（`docs/seat-context.md` §12）。
+- M3、M4、M5、M6：bossmp（`docs/seat-context.md` §14，`src/hack/seat_world.lua`、`seat_context.lua` 的世界任务）。离线 O1、O2、O3 在 `tests/bossmp_stock.lua`；实机 L1–L6 在 `tools/trio/live-bossmp.ps1`（结果见 §14.7）。
+- M2（原生访客单位装任意武器、`MapState.EquippedWeapons` 随席）仍属 nativeinput；L3 只读回现状。M7 交 authlean。
+
 ## 附录：抽取方法
 
 - 守卫/小首领引用的函数：对每个 `EnemyData_*`/`WeaponData_*` 文件取出全部引号中的大写开头标识符，保留在脚本里有 `function <名>(` 定义的，统计函数体内的模式（`CurrentRun.Hero`、`AddInputBlock`、`ToggleCombatControl`、`TogglePlayerMove`、`FreezePlayerUnit`、`SetPlayer*`、`AddPlayerImmuneToForce`、`LockCamera/PanCamera/FocusCamera`、`AddSimSpeedChange`、`SetThreadWait`）。

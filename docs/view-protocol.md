@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | `ack` | `{ [1] = 880, [2] = 412 }` | 长度为 `maxPlayers` 的数组，空席为 `0`（Codec 没有稀疏数组和数字键对象）。 |
 | `hud` | `{ [2] = {...} }` | 长度为 `maxPlayers` 的数组，空席为 `false`；有英雄的席为 `{ hp, mhp, mp, mmp }`。`mp/mmp` 取该席单位表的 `Mana/MaxMana`，没有则为 0。 |
-| `room` | 必有 | 权威没有已加载房间（读图中、标题）时省略，`ents` 为空。对话状态 `room.dlg` 见下节“对话与选项投票”。`combat` = 本房遭遇存在且 `Completed == false`；`exits` = `room.ExitsUnlocked`。另有 `sync = "waiting" \| "running"` 与 `wait = { 席, ... }`（进房同步屏障，见下节；权威总是发送，校验时两者可省略以兼容旧轨迹，`wait` 出现时 `sync` 必须出现）。 |
+| `room` | 必有 | 权威没有已加载房间（读图中、标题）时省略，`ents` 为空。对话状态 `room.dlg` 见下节“对话与选项投票”。`combat` = 本房遭遇存在且 `Completed == false`；`exits` = `room.ExitsUnlocked`。另有 `sync = "waiting" \| "running"` 与 `wait = { 席, ... }`（进房同步屏障，见下节；权威总是发送，校验时两者可省略以兼容旧轨迹，`wait` 出现时 `sync` 必须出现）。`tm`（bossmp M4）= 席位单位的世界时间倍率（原版 `GetPlayerGameplayElapsedTimeMultiplier` × 最低的 `MapState.SimSpeedChanges` 比例），只在小于 1 时发送，范围 [0, 1)；访客本席按它设置本地英雄的 `ElapsedTimeMultiplier`（`docs/seat-context.md` §14.4）。 |
 | `part`、`parts` | 无 | 超过 `Codec.MAX_BYTES - 1024` 字节或 1024 个实体时按 `ents` 二分拆片，每片带 `part`（1 起）和 `parts`，并重复 `tick/time/room/ack/hud`。访客按同一 `tick` 合并全部分片。未拆分时不带这两个字段。 |
 | 实体 `id` | 地图对象另给 | 所有实体都带原生 `id`（英雄、敌人也带，便于调试）。访客只对地图自带对象用 `id` 直接作用到本地对象。 |
 | 实体 `sub` | 无 | `obj` 的种类：`door`、`loot`（`LootObjects`，祝福等奖励）、`pickup`（`MapState.ActiveObstacles` 中 `OnUsedFunctionName == "UseConsumableItem"` 的消耗品）、`breakable`（`GenusName == "Breakable"` 或带 `BreakableValueOptions`）。 |
