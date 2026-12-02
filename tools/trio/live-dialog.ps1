@@ -338,6 +338,7 @@ try {
         Note "`n## effect: seat 2 chooses on its own guest; the branch's NPCRewardDrop (A) runs once on the authority"
         $prep = PrepareChoice $phase
         StartRecord $phase
+        Mark 'before'
         $use = Trio @('talk', '2', 'use', $prep.id)
         Check $phase 'a private dialogue (not main story)' ($use.header -cmatch 'status=npc NPC_Nemesis_01 local') "$($use.header)"
         $null = Trio @('wait', 'talklocalview', '2', 'playing', '--timeout', '10')
@@ -354,6 +355,8 @@ try {
         ShowGuest $s2
         Check $phase 'guest2 sent the effect, did not run it' ((Field $s2.local 'effects') -cmatch 'NPCRewardDrop:A:sent' -and (Field $s2.local 'inputs') -cmatch 'choose:1') "$($s2.local)"
         $null = GuestView $phase 'guest1' $prep.before['guest1'] $false
+        NothingLeft $phase 'private'
+        Mark 'after'
         StopRecord
     }
     if ($phaseList -contains 'exit') {
