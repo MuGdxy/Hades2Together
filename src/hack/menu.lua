@@ -83,13 +83,15 @@ function Menu.publish(control, game, state)
       for _, line in ipairs(game:HubTalkLines()) do report:write(line .. "\n") end
       -- Dialogue and its choice vote (D056/D057).
       for _, line in ipairs(game:TalkLines()) do report:write(line .. "\n") end
-      -- The story scenes (M0 G11-G13): the Fated List, the remembrance, the end credits.
+    -- The story scenes (M0 G11-G13): the Fated List, the remembrance, the end credits.
       for _, line in ipairs(game:StoryLines()) do report:write(line .. "\n") end
       -- Per-seat run-clear screen (D061-2) and authority guestUi summary.
       if game.RunClearLines then
         for _, line in ipairs(game:RunClearLines()) do report:write(line .. "\n") end
       end
       if game.GuestUiLine then report:write(game:GuestUiLine() .. "\n") end
+      -- Built-in HTTP status & ops server (D055, authority/web.lua).
+      if control.authWebLine then report:write(control.authWebLine .. "\n") end
     end
     for _, hero in ipairs(heroes) do report:write(Bridge.actorLine("hero", hero) .. "\n") end
     local plates = {}
@@ -103,15 +105,12 @@ function Menu.publish(control, game, state)
   end
 end
 
-function Menu.pump(control, game)
-  game:UpdateInputOwner()
-  local console = control.console
-  local tick = (control.inputTick or 0) + 1
-  control.inputTick = tick
-  local results = Bridge.sync(console, control.commandsPath, {
-    input = function(playerId, state) return game:SubmitInput(tick, playerId, state) end,
+function Menu.handlers(game, tick, cfg)
+  return {
+    input = function(playerId, state) return game:SubmitInput(tick or 0, playerId, state) end,
     boon = function(seat, room, reward, round, choice) return game:ClaimBoon(seat, room, reward, round, choice) end,
     game = game,
+    config = cfg,
     command = function(words)
       if words[1] == "exit" then return game:ExitVoteCommand(words) end
       if words[1] == "runclear" then return game:RunClearCommand(words) end
@@ -129,7 +128,19 @@ function Menu.pump(control, game)
       if words[1] == "story" then return game:StoryCommand(words) end
       return game:RewardCommand(words)
     end,
-  })
+  }
+end
+
+function Menu.execute(control, game, line, cfg)
+  return Console.execute(control.console, line, Menu.handlers(game, control.inputTick or 0, cfg))
+end
+
+function Menu.pump(control, game)
+  game:UpdateInputOwner()
+  local console = control.console
+  local tick = (control.inputTick or 0) + 1
+  control.inputTick = tick
+  local results = Bridge.sync(console, control.commandsPath, Menu.handlers(game, tick))
   if #results > 0 then
     control.results = results
   end

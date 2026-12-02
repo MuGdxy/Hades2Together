@@ -49,8 +49,8 @@ function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bo
     $port = if ($spec.Role -ceq 'play') { $PlayerPort + $spec.ProxyOffset } else { $PlayerPort }
     $config = "local config = (function()`n$defaults`nend)()`nconfig.role = `"$($spec.Role)`"`nconfig.playerName = `"$($spec.Name)`"`n" +
         "config.playerPort = $port`nconfig.bindAddress = `"127.0.0.1`"`nconfig.serverAddress = `"127.0.0.1`"`nreturn config`n"
-    # The authority accepts the seatless trace recorder (tools/trace).
-    if ($authority) { $config = $config.Replace("return config`n", "config.allowWatch = true`nreturn config`n") }
+    # The authority accepts the seatless trace recorder (tools/trace) and avoids the guest1 relay port (+1) for authWeb (+3).
+    if ($authority) { $config = $config.Replace("return config`n", "config.allowWatch = true`nconfig.webPort = $($PlayerPort + 3)`nreturn config`n") }
     # The test package (D029, tools/testpkg -> test/*.lua): env kill-all, enter and
     # the own-input.txt CLI. The release mod (thunderstore.toml copies src/ only) has neither.
     $config = $config.Replace("return config`n", "config.testPackage = true`nreturn config`n")
