@@ -296,7 +296,9 @@ def game_window(pid: int, role: str) -> dict:
     image = process_image(pid)
     if not image or Path(image).name.lower() != GAME_EXE.lower():
         raise ObsError(f"PID {pid} is not {GAME_EXE} ({image or 'not running'})")
-    windows = [w for w in list_windows(pid) if w["title"] in (GAME_TITLE, hold_title(role))]
+    # Another set's recorder may hold this window ("... H2T-hold") while it binds its own
+    # (shotiso live run 4); only the HWND, class and exe matter here, binding is under SetupLock.
+    windows = [w for w in list_windows(pid) if w["title"] in (GAME_TITLE, hold_title(role), hold_title("hold"))]
     if len(windows) != 1:
         raise ObsError(f"PID {pid}: expected one '{GAME_TITLE}' window, found {[w['title'] for w in list_windows(pid)]}")
     return {**windows[0], "pid": pid, "exe": image}
