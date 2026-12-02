@@ -110,11 +110,19 @@ MANIFEST: list[Test] = [
     lua("dual_aim"),
     lua("dual_reset"),
     lua("milestone_state"),
+    lua("boss"),
     lua("milestone_presets_stock", SCRIPTS),
+    lua("boss_stock", SCRIPTS, label="lua/boss_stock (guardian phases on retail Damage and guardian data)"),
     Test(
         "powershell/trio_milestone",
         "offline",
         [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/trio_milestone.ps1"]],
+        needs=("windows",),
+    ),
+    Test(
+        "powershell/trio_boss",
+        "offline",
+        [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/trio_boss.ps1"]],
         needs=("windows",),
     ),
     Test(
