@@ -638,6 +638,39 @@ Section 'h7buy' {
     Row 'H7d 世界购买（本地模式）' "两访客本地 Hub_Main；$item 未买；席1 $res=1、席2 $res=2（trio wallet set）" "席1 在本地釜界面买 $item（trio hub buy 1：原版 HandleGhostAdminPurchase 被本地门禁转为世界购买发起）（$($b.reply)）；席2 确认（trio buy confirm 2）" ("权威 $hb；权威世界 $item=$world；席1 $res 1->$a1、席2 2->$a2；访客升级 $u1 / $u2；访客钱包 $o1 / $o2；保持 $m1 / $m2") (@($ok) -notcontains $false)
 }
 
+# ---- the night's end: all seats down -> the hub in local mode (down task, D061-3/D084-3; lead 2026-12-02) ----
+Section 'night' {
+    Note "## night pre-state: F_Combat02 cleared (puppet mode), both seats standing at full health"
+    $null = Trio @('reset', 'new', 'F_Combat02', '--preset', 'P1-pre')
+    $null = Trio @('wait', 'guests=F_Combat02', '--timeout', '60')
+    $null = Trio @('god', 'all', 'lock'); $null = Trio @('godkeep', 'off')
+    $null = Trio @('env', 'clear'); $null = Trio @('god', 'all', 'off')
+    $null = Trio @('hp', '1', 'max'); $null = Trio @('hp', '2', 'max')
+    $e1, $e2 = (GuestLocal 'guest1'), (GuestLocal 'guest2')
+
+    Note "## night: seat 1 down, then seat 2 takes lethal damage (the last seat down is the night's hero)"
+    $null = Trio @('hp', '1', '1'); $null = Trio @('hurt', '1', '5')
+    $until = [DateTime]::UtcNow.AddSeconds(10)
+    do { $d = ServerLine 'down'; if ((Field $d 'seats') -cmatch '(\A|,)1:down') { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    $null = Trio @('hp', '2', '1')
+    $h = Trio @('hurt', '2', '5')
+    $until = [DateTime]::UtcNow.AddSeconds(60)
+    do { $hl = ServerLine 'hubLocal'; if ($hl -cmatch 'mode=local') { break }; Start-Sleep -Milliseconds 300 } while ([DateTime]::UtcNow -lt $until)
+    $d = ServerLine 'down'
+    $until = [DateTime]::UtcNow.AddSeconds(60)
+    do { $a1, $a2 = (GuestLocal 'guest1'), (GuestLocal 'guest2'); if ($a1.mode -ceq 'local' -and $a2.mode -ceq 'local') { break }; Start-Sleep -Milliseconds 300 } while ([DateTime]::UtcNow -lt $until)
+    $auth = Read-State @('CurrentRun.CauseOfDeath', 'CurrentRun.KilledByName')
+    $c1, $c2 = (Trio @('hub', 'get', '1', 'CurrentRun.CauseOfDeath')).reply, (Trio @('hub', 'get', '2', 'CurrentRun.CauseOfDeath')).reply
+    $hp1, $hp2 = (Trio @('hub', 'get', '1', 'CurrentRun.Hero.Health')).reply, (Trio @('hub', 'get', '2', 'CurrentRun.Hero.Health')).reply
+    $ok = @((Check ($e1.mode -ceq 'view' -and $e2.mode -ceq 'view') "night pre: both guests follow the combat room (G1 $($e1.mode), G2 $($e2.mode))"),
+        (Check ((Field $d 'ended') -ceq '2:all-down' -and (Field $d 'killHeroAs') -ceq '2') "night: the night ended because every seat is down, the last one (seat 2) is its hero ($d)"),
+        (Check ($hl -cmatch 'mode=local' -and $hl -cmatch 'map=Hub_Main') "night: the authority is back in the Crossroads, local mode ($hl)"),
+        (Check ($a1.mode -ceq 'local' -and $a2.mode -ceq 'local' -and $a1.kind -ceq 'entry' -and $a2.kind -ceq 'entry') "night: both guests run their own Crossroads (G1 $(LocalText $a1); G2 $(LocalText $a2))"),
+        (Check ("$c1" -cmatch "value=$($auth['CurrentRun.CauseOfDeath'])\b" -and "$c2" -cmatch "value=$($auth['CurrentRun.CauseOfDeath'])\b") "night: both guests' night carries the last seat's death ($($auth['CurrentRun.CauseOfDeath']) by $($auth['CurrentRun.KilledByName']); $c1; $c2)"))
+    Note "the heroes in the hub: $hp1 | $hp2"
+    Row '一夜结束 → 本地十字路口' 'F_Combat02（木偶模式），两席满血' "席1 倒地（hp 1 1；hurt 1 5），席2 受致死（hp 2 1；hurt 2 5）（$($h.result)）" ("$d；权威 $hl；G1 $(LocalText $a1)；G2 $(LocalText $a2)；死因 $($auth['CurrentRun.CauseOfDeath'])/$($auth['CurrentRun.KilledByName'])，访客 $c1 / $c2；英雄生命 $hp1 / $hp2") (@($ok) -notcontains $false)
+}
+
 # ---- H3: presence relay (docs/research/hub-local.md §3, §6 H3; D073 display data) ----
 Section 'h3' {
     Note "## H3 pre-state: both guests local in Hub_Main"

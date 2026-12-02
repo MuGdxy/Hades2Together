@@ -456,7 +456,9 @@ do
     end
     local getPath = line:match("^%d+ get ([%w_%.]+)$")
     if getPath then
+      -- GameState paths; a CurrentRun. prefix reads the night's table.
       local t = g.GameState
+      if getPath:sub(1, 11) == "CurrentRun." then t = g.CurrentRun; getPath = getPath:sub(12) end
       -- A numeric segment is a number key (GardenPlots.558335 = GardenPlots[558335]).
       for k in getPath:gmatch("[^%.]+") do
         if type(t) ~= "table" then t = nil; break end
