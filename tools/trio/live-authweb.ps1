@@ -149,7 +149,8 @@ try {
         $apiStatus.scale.enabled -eq $true -and
         $apiStatus.scale.online -eq 2 -and
         $apiStatus.scale.battle.online -eq 2 -and
-        [double]$apiStatus.scale.battle.hp -eq [double]$scaleCli.server.fields.hp -and
+        [int]$apiStatus.scale.battle.id -eq [int]$scaleCli.server.fields.battle -and
+        [double]$apiStatus.scale.battle.hp -eq 1.5 -and
         $apiStatus.scale.line -cmatch '\Ascale enabled=true online=2 ' -and
         $apiStatus.authWeb.state -ceq 'listening'
     Row 'A3 GET /api/status 与 trio 读回一致' 'trio enter F_Combat01（两席在线战斗房）' "HTTP GET $baseUrl/api/status 对照 trio status & trio scale status" "role=$($apiStatus.role) room=$($apiStatus.room.name)#$($apiStatus.room.id) online=$($apiStatus.onlineCount) exitVoteSeconds=$($apiStatus.exitVote.exitVoteSeconds) scale.battle=online:$($apiStatus.scale.battle.online),hp:$($apiStatus.scale.battle.hp) trio.seatsOk=$($trioStatus.seatsOk)" $okA3
@@ -164,14 +165,14 @@ try {
     $cmdCfgJson = $cmdCfg.body | ConvertFrom-Json
     $cmdExit = Invoke-Http 'POST' "$baseUrl/api/cmd" '{"cmd":"exit status"}' @{ 'Content-Type' = 'application/json' }
     $cmdExitJson = $cmdExit.body | ConvertFrom-Json
-    $exitCli = Trio @('exit', 'status')
+    $exitServerLine = ServerLine 'exitVote'
     $cmdTestPkg = Invoke-Http 'POST' "$baseUrl/api/cmd" '{"cmd":"enter F_Test"}' @{ 'Content-Type' = 'application/json' }
     $cmdCsrf = Invoke-Http 'POST' "$baseUrl/api/cmd" '{"cmd":"status"}' @{ 'Content-Type' = 'application/json'; 'Origin' = 'http://evil.example' }
 
     $okA4 = $cmdScale.code -eq 200 -and $cmdScaleJson.ok -eq $true -and ($cmdScaleJson.lines[1].Trim() -cmatch '\Ascale enabled=true online=2 ') -and
         $cmdPlayers.code -eq 200 -and $cmdPlayersJson.ok -eq $true -and $cmdPlayersJson.lines[0] -ceq 'OK 1:Guest1:up 2:Guest2:up' -and
         $cmdCfg.code -eq 200 -and $cmdCfgJson.ok -eq $true -and $cmdCfgJson.lines[0] -ceq "OK config exitVoteSeconds=$expectedVoteSeconds" -and
-        $cmdExit.code -eq 200 -and $cmdExitJson.ok -eq $true -and $cmdExitJson.lines.Count -ge 2 -and $exitCli.rows.Count -ge 1 -and
+        $cmdExit.code -eq 200 -and $cmdExitJson.ok -eq $true -and $cmdExitJson.lines[0] -ceq 'OK exit status' -and ($cmdExitJson.lines[1].Trim() -ceq $exitServerLine) -and
         $cmdTestPkg.code -eq 403 -and $cmdCsrf.code -eq 403
     Row 'A4 POST /api/cmd 同函数与安全边界' 'F_Combat01 在线两席；testPackage 已启用（测试边界）' 'POST scale status / player list / config exitVoteSeconds / exit status / enter F_Test / 跨站 Origin' "scale=$($cmdScale.code):ok=$($cmdScaleJson.ok); playerList=$($cmdPlayersJson.lines[0]); config=$($cmdCfgJson.lines[0]); testPkg=$($cmdTestPkg.code); csrf=$($cmdCsrf.code)" $okA4
     $null = Check $okA4 "A4: POST /api/cmd matches CLI and enforces D029 (403) & CSRF (403)"
