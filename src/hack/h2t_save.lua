@@ -16,6 +16,9 @@
 -- Write: <dir>\h2tsave.tmp, then .cur -> .prev and .tmp -> .cur (a crash
 -- between the renames leaves .prev; the reader falls back to it). A path
 -- under a "Saved Games" folder is refused (the player's real saves).
+-- On only where the config says so (src/config.lua turns both on for the
+-- product): a harness that builds an authority from its own config table
+-- (the offline tests) never writes or reads the player's profile.
 -- Restore: once per authority process, at the first seat context refresh:
 -- the newest readable file whose digests verify gives the world and the
 -- players back (attach -> Personal.importSave). The night is kept in the file
@@ -145,7 +148,7 @@ end
 -- RequestSave (every retail autosave moment): H2T's save first, then retail
 -- (whose engine save is the save guard's, hack/seat_context_game.lua).
 function Game:H2TAutoSave(nextFn, args, ...)
-  if cfg("h2tSaveEnabled", true) and self.session and Session.isAuthority(self.session) then
+  if cfg("h2tSaveEnabled", false) and self.session and Session.isAuthority(self.session) then
     local ok, result, why = pcall(self.H2TSave, self, type(args) == "table" and args.StartNextMap or nil)
     if not ok then self.h2tSaveError = tostring(result):gsub("%s+", " "):sub(1, 160)
     elseif not result then self.h2tSaveError = why else self.h2tSaveError = nil end
@@ -181,7 +184,7 @@ end
 -- Once per authority process, at the first seat context refresh with a
 -- GameState: the world and the players from the newest verified save.
 function Game:H2TSaveRestoreOnce()
-  if self.h2tRestoreChecked or not cfg("h2tSaveRestore", true) then return end
+  if self.h2tRestoreChecked or not cfg("h2tSaveRestore", false) then return end
   if not self.session or not Session.isAuthority(self.session) then return end
   local g = rom.game
   if type(g.GameState) ~= "table" then return end

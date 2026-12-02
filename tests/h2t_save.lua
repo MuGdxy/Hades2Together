@@ -8,7 +8,7 @@ local dir = assert(arg[2], "pass a scratch directory")
 local g = dofile("tests/lib/stock_world.lua")(scripts)
 local function noop() end
 for _, name in ipairs({ "ResourceGainPresentation", "ResourceSpendPresentation", "PlayVoiceLines", "CheckQuestStatus" }) do g[name] = noop end
-local config = { h2tSaveDir = dir }
+local config = { h2tSaveDir = dir, h2tSaveEnabled = true, h2tSaveRestore = true }
 local env = setmetatable({ config = config, rom = { game = g, log = { warning = error, info = noop } } }, { __index = _G })
 local modules = {}
 function env.import(path)
@@ -95,6 +95,21 @@ check("a retail RequestSave writes the save (world, players by identity, night) 
   -- a second save keeps the first as .prev
   assert(game:H2TSave("F_Combat02"))
   local p = io.open(dir .. "\\h2tsave.prev", "rb"); assert(p, "previous kept"); p:close()
+end)
+
+check("off unless the config turns it on: a harness's own config writes and reads nothing", function()
+  local before = game.h2tSave and game.h2tSave.seq
+  config.h2tSaveEnabled, config.h2tSaveRestore = nil, nil
+  local retail = g.RequestSave
+  g.RequestSave = function(...) return game:H2TAutoSave(function() end, ...) end
+  g.RequestSave({ StartNextMap = "F_Combat02" })
+  g.RequestSave = retail
+  eq(game.h2tSave and game.h2tSave.seq, before, "no save written")
+  local probe = setmetatable({ session = Session.new("serve") }, { __index = Save.methods })
+  function probe:SeatContext() return s end
+  probe:H2TSaveRestoreOnce()
+  eq(probe.h2tRestore, nil, "no restore attempted")
+  config.h2tSaveEnabled, config.h2tSaveRestore = true, true
 end)
 
 check("a path under Saved Games is refused", function()
