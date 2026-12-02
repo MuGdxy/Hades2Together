@@ -42,7 +42,8 @@ local function killRoom(self)
   local room = self:ActiveRoom(g)
   local load = room and self:LoadedRoom(room)
   local run = g.CurrentRun
-  local hero = run and run.Hero
+  -- The representative seat's hero attacks (D049: the run's "the hero").
+  local hero = self:Representative()
   if not load or room.Leaving or load.mapState.HandlingDeath or self.enterRequest
     or (g.CurrentHubRoom or run.CurrentRoom) ~= room or not stockName(room.Name)
     or type(room.Kills) ~= "table" or type(room.ActiveEncounters) ~= "table"
@@ -56,14 +57,14 @@ local function killWorld(self)
   local world, room = killRoom(self)
   if not world then return end
   local ok, alive = gameCall("IsAlive", { Id = world.heroId })
-  if ok and alive == true and self:PrimaryAlive(room, world.hero) then return world end
+  if ok and alive == true and self:HeroStands(room, world.hero) then return world end
 end
 
 local function sameKillRoom(self, world)
   local g = rom.game
   local load, room = world.load, world.load.room
   return self.roomLoad == load and self.map == load.name and not self.enterRequest
-    and g.CurrentRun == world.run and world.run.Hero == world.hero and world.hero.ObjectId == world.heroId
+    and g.CurrentRun == world.run and self:Representative() == world.hero and world.hero.ObjectId == world.heroId
     and (room.Name == MAIN_HUB or not world.hero.IsDead)
     and (g.CurrentHubRoom or world.run.CurrentRoom) == room and not room.Leaving
     and g.SessionState and g.SessionState.MapLoads == load.generation
@@ -87,8 +88,12 @@ local function killTarget(self, world, id, unit, stockBoss)
   for _, group in ipairs(unit.Groups or {}) do
     if group == "HeroTeam" or group == "NPCs" and not stockBoss or group == "Summons" then return false end
   end
+  for seat in pairs(self.session.slots) do
+    local hero = self:SeatHero(seat)
+    if hero and (hero == unit or hero.ObjectId == id) then return false end
+  end
   local states = GuestInput.states(self)
-  for _, seat in ipairs(GuestInput.seats(self.hostSeat, self.session.slots, states)) do
+  for _, seat in ipairs(GuestInput.seats(self:StockSeat(), self.session.slots, states)) do
     local state = states[seat]
     if state and state.room == world.load.room and state.load == world.load.generation
       and (state.id == id or state.actor == unit) then return false end

@@ -246,7 +246,7 @@ do
         local ok, result = pcall(function()
           local s = tonumber(hpSeat)
           local unit
-          if s == (server.game.hostSeat or 1) then unit = server.game:PrimaryHero() else unit = server.game:BoundGuestUnit(s) end
+          unit = server.game:SeatHero(s)
           if type(unit) ~= "table" or type(unit.MaxHealth) ~= "number" then return "failed no unit for seat " .. s end
           local value = hpValue == "max" and unit.MaxHealth or tonumber(hpValue)
           if not value or value < 1 or value > unit.MaxHealth then return "failed hp must be 1..max or max" end
@@ -292,7 +292,7 @@ do
         local ok, result = pcall(function()
           local s, amount = tonumber(strikeSeat), tonumber(strikeAmount)
           local unit
-          if s == (server.game.hostSeat or 1) then unit = server.game:PrimaryHero() else unit = server.game:BoundGuestUnit(s) end
+          unit = server.game:SeatHero(s)
           if type(unit) ~= "table" or type(unit.ObjectId) ~= "number" then return "no unit for seat " .. s end
           local pool = g.RequiredKillEnemies or {} -- a combat enemy, not an obstacle (SafeZone, trees)
           local enemy, best
@@ -335,8 +335,7 @@ do
         local ok, result = pcall(function()
           local s, amount = tonumber(hurtSeat), tonumber(hurtAmount)
           local unit
-          if s == (server.game.hostSeat or 1) then unit = g.CurrentRun and g.CurrentRun.Hero
-          else unit = server.game:BoundGuestUnit(s) end
+          unit = server.game:SeatHero(s)
           if type(unit) ~= "table" or type(unit.ObjectId) ~= "number" then return "no unit for seat " .. s end
           -- A combat enemy (required kill) when the room has one: an
           -- ActiveEnemies entry can be a DestructibleTree (p1 run 3: no damage)
@@ -525,13 +524,8 @@ do
     table.sort(seats)
     add("seats", #seats)
     for _, seat in ipairs(seats) do
-      local unit
-      if seat == (game.hostSeat or 1) then
-        unit = type(run) == "table" and run.Hero or nil
-      elseif type(game.BoundGuestUnit) == "function" then
-        local ok, bound = pcall(game.BoundGuestUnit, game, seat)
-        unit = ok and bound or nil
-      end
+      local ok, bound = pcall(game.SeatHero, game, seat)
+      local unit = ok and bound or nil
       add("seat" .. seat, type(unit) == "table" and ("%s/%s/%d"):format(num(unit.Health), num(unit.MaxHealth),
         type(unit.Traits) == "table" and #unit.Traits or 0) or "none")
     end
@@ -717,7 +711,7 @@ do
 
   local function bound(game)
     local out = {}
-    local host = game.hostSeat or 1
+    local host = game:StockSeat()
     for seat in pairs(game.session and game.session.slots or {}) do
       if seat ~= host and type(game.BoundGuestUnit) == "function" then
         local ok, unit = pcall(game.BoundGuestUnit, game, seat)

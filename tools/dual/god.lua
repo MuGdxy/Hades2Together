@@ -17,12 +17,10 @@ function God.new()
   return { seats = {}, saved = nil }
 end
 
+-- The seat's hero (no host seat: Game:SeatHero answers for every seat).
 local function seatUnit(g, game, seat)
-  if seat == (game.hostSeat or 1) then
-    return type(g.CurrentRun) == "table" and g.CurrentRun.Hero or nil
-  end
-  if type(game.BoundGuestUnit) == "function" then
-    local ok, unit = pcall(game.BoundGuestUnit, game, seat)
+  if type(game.SeatHero) == "function" then
+    local ok, unit = pcall(game.SeatHero, game, seat)
     if ok then return unit end
   end
 end

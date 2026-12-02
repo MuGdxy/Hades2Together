@@ -176,9 +176,11 @@ do
         local reload = H2TReload or {}
         -- Gate wrappers after a reload: how many sit on top of their stock name.
         local gate, gateTop, gateTotal = reload.gate, 0, 0
-        for name, wrapper in pairs(type(gate) == "table" and gate.wrappers or {}) do
+        -- The gate's registry (hack/hooks.lua): one dispatcher per hooked name.
+        local chains = type(gate) == "table" and type(gate.hooks) == "table" and gate.hooks.chains or {}
+        for name, chain in pairs(chains) do
           gateTotal = gateTotal + 1
-          if rom.game[name] == wrapper then gateTop = gateTop + 1 end
+          if rom.game[name] == chain.dispatcher then gateTop = gateTop + 1 end
         end
         file:write(("connection=%s seat=%s sentSeq=%s lastRttMs=%s command=%s active=%s x=%s y=%s utc=%.3f fired=%d padSeq=%s padApplied=%s ownRun=%s probe=%d build=%s reload=%s reloadAt=%s rebound=%s reset=%s gateTop=%d/%d\n"):format(
           tostring(self.connection), tostring(self.seat), tostring(self.sentSeq),
