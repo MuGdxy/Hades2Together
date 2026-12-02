@@ -226,6 +226,9 @@ test("rules modules do not touch the game", function()
     ["hack/seat_scope.lua"] = true,
     ["hack/seat_context.lua"] = true,
     ["hack/seat_fields.lua"] = true, -- the per-seat world fields swapped with CurrentRun.Hero (D047 P4)
+    ["hack/seat_personal.lua"] = true, -- the per-seat personal GameState/CurrentRun keys (perseat)
+    -- Pure, but names the retail tables it partitions (GameState/CurrentRun, perseat).
+    ["gameplay/seat_state.lua"] = true,
     ["hack/guest_gate.lua"] = true,
     ["hack/puppet.lua"] = true,
     ["main.lua"] = true,
@@ -236,9 +239,7 @@ test("rules modules do not touch the game", function()
     ["hack/seat_bind.lua"] = true, ["hack/input_route.lua"] = true, ["hack/reward.lua"] = true,
     ["hack/exit_door.lua"] = true, ["hack/room_sync_hook.lua"] = true, ["hack/seat_context_game.lua"] = true,
     ["hack/seat_down.lua"] = true, ["client/local_seat.lua"] = true, ["dev/status.lua"] = true,
-    ["hack/own_config.lua"] = true, ["hack/dialogue.lua"] = true,
-    -- perseat's partition table names the GameState/CurrentRun keys it classifies.
-    ["gameplay/seat_state.lua"] = true,
+    ["hack/own_config.lua"] = true, ["hack/dialogue.lua"] = true, ["hack/seat_block.lua"] = true,
     -- The guest's local private dialogue (D075) runs the stock narrative in its own process.
     ["client/talk_local.lua"] = true,
     ["def.lua"] = true,

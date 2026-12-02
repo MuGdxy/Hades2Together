@@ -55,6 +55,7 @@ local Mainline = import("gameplay/mainline_choices.lua")
 local Effects = import("gameplay/talk_effects.lua")
 local TalkLines = import("gameplay/talk_lines.lua")
 local SeatState = import("gameplay/seat_state.lua")
+local Personal = import("hack/seat_personal.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -298,12 +299,11 @@ function Game:TalkGatherReasons(npc)
   return reasons
 end
 
--- Personal state of a seat (perseat; D058-4, D068-1). perseat's
+-- Personal state of a seat (perseat; D058-4, D068-1): perseat's
 -- hack/seat_personal.lua keeps one partition per player and swaps it with the
--- seat context; until it is merged the seat's ops land in the live GameState
--- and CurrentRun (one copy for the team, the pre-D068 behaviour), and the
--- version is counted here. Merging perseat routes Game:TalkPersonalApply to
--- its partition (Game:SeatPersonalApply).
+-- seat context. A local dialogue's records are written into the seat's
+-- partition through its one write entry Game:SeatPersonalApply (world paths
+-- refused and counted there too); the version the guest builds on is counted here.
 function Game:TalkPersonal(seat)
   self.talkPersonal = self.talkPersonal or {}
   local p = self.talkPersonal[seat]
@@ -314,22 +314,10 @@ function Game:TalkPersonal(seat)
   return p
 end
 
+-- Returns { applied, refused, version, digest } or nil and why (perseat).
 function Game:TalkPersonalApply(seat, ops)
-  if type(self.SeatPersonalApply) == "function" then return self:SeatPersonalApply(seat, ops) end
-  local g = rom.game
-  local roots = { GameState = g.GameState, CurrentRun = g.CurrentRun }
-  for _, op in ipairs(ops) do
-    local root = roots[op.path[1]]
-    if type(root) == "table" then
-      local top, k = op.path[2], op.path[3]
-      if k == nil then
-        root[top] = op.op == "set" and SeatState.deepcopy(op.value) or nil
-      else
-        if type(root[top]) ~= "table" then root[top] = {} end
-        root[top][k] = op.op == "set" and SeatState.deepcopy(op.value) or nil
-      end
-    end
-  end
+  if type(self.SeatPersonalApply) ~= "function" then return nil, "no per-seat partitions (perseat)" end
+  return self:SeatPersonalApply(seat, ops)
 end
 
 -- Messages to one seat's guest (taken by the server every step).
@@ -387,8 +375,7 @@ function Game:TalkMainlineEventEnd(event)
   -- Lead (D075 ③): a non main story shared dialogue is heard by every online seat.
   if event.kind == "shared" and event.records[1] then
     for _, s in ipairs(event.present) do
-      self:TalkPersonalApply(s, recordOps(event.name))
-      event.applied[s] = tick(self)
+      if self:TalkPersonalApply(s, recordOps(event.name)) then event.applied[s] = tick(self) end
     end
   end
   event.endTick = tick(self)
@@ -402,7 +389,9 @@ function Game:TalkMainlineCatchUp(seat)
     local missed = false
     for _, s in ipairs(event.absent) do if s == seat then missed = true end end
     if missed and event.endTick and not event.applied[seat] then
-      if event.kind == "shared" and event.records and event.records[1] then self:TalkPersonalApply(seat, recordOps(event.name)) end
+      if event.kind == "shared" and event.records and event.records[1] and not self:TalkPersonalApply(seat, recordOps(event.name)) then
+        t.counts.catchUpRefused = (t.counts.catchUpRefused or 0) + 1
+      end
       if type(self.TalkMainlinePerSeatWrite) == "function" then self:TalkMainlinePerSeatWrite(seat, event) end
       event.applied[seat] = tick(self)
       t.counts.catchUp = (t.counts.catchUp or 0) + 1
@@ -643,8 +632,19 @@ function Game:TalkLocalMessage(seat, msg)
       if part == "personal" then accepted[#accepted + 1] = op
       else p.rejected = p.rejected + 1; p.lastRejected = table.concat(op.path, ".", 1, #op.path) end
     end
-    self:TalkPersonalApply(seat, accepted)
-    p.applied = p.applied + #accepted
+    local result, why = self:TalkPersonalApply(seat, accepted)
+    if result then
+      p.applied = p.applied + (result.applied or 0)
+      -- perseat lists the refused paths with their reason.
+      local refused = type(result.refused) == "table" and result.refused or {}
+      p.rejected = p.rejected + #refused
+      if refused[1] then p.lastRejected = tostring(refused[#refused]):gsub("%s", "_") end
+      p.digest, p.error = result.digest, nil
+    else
+      -- The partition did not take them (seat context off): refused, counted and reported.
+      p.rejected = p.rejected + #accepted
+      p.error = tostring(why)
+    end
     p.v = msg.v
     p.lastOps = {}
     for i, op in ipairs(accepted) do
@@ -968,9 +968,29 @@ function Game:TalkLines()
   table.sort(seats)
   for _, seat in ipairs(seats) do
     local p = self.talkPersonal[seat]
-    lines[#lines + 1] = ("talkPersonal seat=%d v=%d applied=%d rejected=%d resends=%d store=%s last=%s rejectedLast=%s"):format(
-      seat, p.v, p.applied, p.rejected, p.resends, type(self.SeatPersonalApply) == "function" and "perseat" or "live",
+    lines[#lines + 1] = ("talkPersonal seat=%d v=%d applied=%d rejected=%d resends=%d digest=%s error=%s last=%s rejectedLast=%s"):format(
+      seat, p.v, p.applied, p.rejected, p.resends, tostring(p.digest or "none"),
+      p.error and p.error:gsub("%s", "_") or "none",
       p.lastOps and #p.lastOps > 0 and table.concat(p.lastOps, ",") or "none", tostring(p.lastRejected or "none"))
+  end
+  -- D068-1: each seat's own record of the private lines that ended (perseat partitions).
+  local ctx = self:SeatContext()
+  local P = ctx and ctx.personal
+  for _, call in ipairs(t and t.calls or {}) do
+    if call.state == "done" and P then
+      local texts, choices = {}, {}
+      local roster = {}
+      for s in pairs(self.session and self.session.slots or {}) do roster[#roster + 1] = s end
+      table.sort(roster)
+      for _, s in ipairs(roster) do
+        local rec = Personal.value(P, rom.game, s, "GameState", "TextLinesRecord")
+        local cho = Personal.value(P, rom.game, s, "GameState", "TextLinesChoiceRecord")
+        texts[#texts + 1] = s .. ":" .. tostring(type(rec) == "table" and rec[call.name] or "none")
+        choices[#choices + 1] = s .. ":" .. tostring(type(cho) == "table" and cho[call.name] or "none")
+      end
+      lines[#lines + 1] = ("talkRecord id=%d seat=%d name=%s text=%s choice=%s"):format(call.id, call.seat, call.name,
+        table.concat(texts, ","), table.concat(choices, ","))
+    end
   end
   for id, rec in pairs(self.talkNpcs or {}) do
     local talked = {}

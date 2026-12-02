@@ -284,7 +284,9 @@ try {
         Note "server ``$call``"; Note "server ``$p``"
         Check $phase 'server: call done with the records version' ((Field $call 'state') -ceq 'done' -and [int](Field $call 'v') -ge 1) "$call"
         Check $phase 'server: seat 2''s personal records applied, nothing refused' ([int](Field $p 'v') -gt [int]$(if ($p0) { Field $p0 'v' } else { 0 }) -and [int](Field $p 'applied') -gt 0 -and (Field $p 'rejected') -ceq '0') "$p"
-        Check $phase 'TextLinesRecord.NemesisFirstMeeting written (store=live until perseat)' ((StateGet 'GameState.TextLinesRecord.NemesisFirstMeeting') -cmatch 'true') 'true'
+        $rec = @(ServerTalk | Where-Object { $_ -cmatch '\AtalkRecord id=\d+ seat=2 name=NemesisFirstMeeting ' })[-1]
+        Note "server ``$rec``"
+        Check $phase 'TextLinesRecord.NemesisFirstMeeting in seat 2''s own partition only (D068-1)' ((Field $rec 'text') -ceq '1:none,2:true') "$rec"
         Start-Sleep -Milliseconds 600
         $s2 = Sample 'guest2'
         Check $phase 'guest2: sent and acknowledged' ((Field $s2.local 'state') -ceq 'sent' -and [int](Field $s2.local 'ops') -gt 0 -and (Field $s2.local 'acked') -ceq (Field $s2.local 'commitV')) "$($s2.local)"
@@ -306,8 +308,9 @@ try {
         Note "server ``$call``"
         Check $phase 'server ran NPCRewardDrop (A) once, checked against the stock line data' ((Field $call 'effects') -cmatch '(\A|,)NPCRewardDrop:A:ran(,|\z)' -and (Field $call 'effects') -cnotmatch 'repeated') "$(Field $call 'effects')"
         DropOnce $phase $prep
-        $record = StateGet "GameState.TextLinesChoiceRecord.$Choice"
-        Check $phase "TextLinesChoiceRecord.$Choice from seat 2's records" ($record -cmatch 'Choice_NemesisDecline') $record
+        $rec = @(ServerTalk | Where-Object { $_ -cmatch "\AtalkRecord id=\d+ seat=2 name=$Choice " })[-1]
+        Note "server ``$rec``"
+        Check $phase "TextLinesChoiceRecord.$Choice in seat 2's own partition only" ((Field $rec 'choice') -ceq '1:none,2:Choice_NemesisDecline') "$rec"
         $s2 = Sample 'guest2'
         ShowGuest $s2
         Check $phase 'guest2 sent the effect, did not run it' ((Field $s2.local 'effects') -cmatch 'NPCRewardDrop:A:sent' -and (Field $s2.local 'inputs') -cmatch 'choose:1') "$($s2.local)"

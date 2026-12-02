@@ -19,7 +19,7 @@
 2. 走到 `PlayTextLines` 时权威不播：发 `talkLocal` 给该席访客，原版任务 `waitUntil("H2TTalkDone#<call>")` 挂起（唯一事件名）。该席英雄按原版同样处理（`UntargetableFlags.PlayTextLines`、`SetPlayerInvulnerable`，NarrativeLogic.lua:218–219），输入中性（`SeatInputBlock` 原因 `talk`）；其他席照常行动。
 3. 访客：说话源 = 该 NPC 的木偶（`ObjectId` = 木偶本地 id，其余取原版 NPC 数据与 `NPCVariantData` 变体），在一个原版任务里调原版 `PlayTextLines`（带原版的 `IgnoreRequirements`：整组资格已由权威在该席上下文判过；**过渡做法，TODO**：hub 的本地状态镜像（D074 通道）合入前访客的 `GameState` 不是该席的权威状态，镜像合入后去掉它，整组与逐行条件都由访客按该席镜像状态原版判定；现在组内逐行条件读的是访客自己的状态）。门禁 `Gate.allowTalk` 只对这个任务放行 `PlayTextLines`/`PlayTextLine`；写盘、平台、本地生成照拦。对白框、选项、推进都是这个窗口自己的原版界面；CLI 的推进/选择走同一个 `Client:talk` → `TalkLocal.input`，按原版控制的方式唤醒原版等待（`NarrativeLineNextInput`，或 `NarrativeLineChoiceInput` + `ActiveScreens.Dialog.ChoiceIds[k]` 写入 `NotifyResultsTable`）。
 4. 句中函数按 `src/gameplay/talk_effects.lua`（`tools/research/talk_effects.py` 静态扫描生成，`docs/research/dialogue-talk-effects.md`）分类：**L** 本地执行；**A**（改房间/英雄/世界：`NPCRewardDrop` 等）本地不执行，发 `talkEffect {call, fn, occ}`（`occ` = 该函数在原版 TextLines 表里按固定顺序遍历的第几次出现，`gameplay/talk_lines.lua`），权威在自己那份原版数据里找到同一处、核对属于这句、每处只执行一次，在该席上下文用权威的 NPC 表执行；**exit**（NPC 离场）权威推迟到每个在线席都与该 NPC 聊过（离线席不等，lead ②）；**menu**（字段 NPC 的选项菜单）本段不支持，访客拒绝并计数。
-5. 结束：访客 `SeatState.extract` 前后差分 → `chunk` → `seatDelta` 分片 + `seatCommit {v, base, digest}` → `talkDone {call, v}`。权威逐条 `SeatState.classify` 必须是 personal（世界路径拒收计数），写入该席分区（`Game:SeatPersonalApply`，perseat；合入前落到实时状态的桩），回 `seatAck`；版本对上后唤醒挂起的 `UseNPC`，原版后半段（`CheckAvailableTextLines`、`UseNPCPostTextLines`、图鉴、`SetAvailableUseText`）照常。该席掉线或超时（`LOCAL_TIMEOUT`）放弃这次调用，原版任务继续。
+5. 结束：访客 `SeatState.extract` 前后差分 → `chunk` → `seatDelta` 分片 + `seatCommit {v, base, digest}` → `talkDone {call, v}`。权威逐条 `SeatState.classify` 必须是 personal（世界路径拒收计数），写入该席分区（perseat 的唯一写入口 `Game:SeatPersonalApply`；它也逐路径拒收世界路径；席位上下文关时不写，按拒收计数并在 `talkPersonal error=` 报出），回 `seatAck`；版本对上后唤醒挂起的 `UseNPC`，原版后半段（`CheckAvailableTextLines`、`UseNPCPostTextLines`、图鉴、`SetAvailableUseText`）照常。该席掉线或超时（`LOCAL_TIMEOUT`）放弃这次调用，原版任务继续。
 
 十字路口（hub 本地模式）：`UseNPC` 整个在访客本地；A 类按 D070 申请/归约；主线句本地拦下转同步点（hub 任务的 `hubSync`）。
 
@@ -52,7 +52,7 @@
 | 权威 → 访客 | `seatAck` | `v, resend?, why?` |
 | snap2 | `room.dlg` | 共享对话（一个）：`id name by src n sh sp key raw pt box nar wait ch vote au ad` |
 | snap2 | `room.gat` | 集合：`id by npc name wait[]` |
-| snap2 | `hud[席].blk` | `Game:SeatInputBlock(席)` 不为空（共享对话 = 所有席；本地私聊 = 该席） |
+| snap2 | `hud[席].blk` | `Game:SeatInputBlock(席)` 的原因列表（含 `talk`：共享对话 = 所有席；本地私聊 = 该席；P7 的原版封锁为 `stock:<名>`） |
 
 访客发送白名单：`talk`（choice）、`talkEffect`/`seatDelta`/`seatCommit`/`talkDone`（dialogue）。
 
@@ -81,7 +81,8 @@ talk phase=playing shared=1 local=2 serial=7 lines=3 counts=displaySkipped:2,loc
 talkCurrent seat=1 id=7 name=NemesisAboutWaiting01 source=NPC_Nemesis_01 n=1 shared=true mainline=false startTick=...
 talkLine seat=1 n=1 wait=advance auto=false speaker=NPC_Nemesis_01 key=Nemesis_0077 ... advanced=none ...
 talkLocal id=5 seat=2 name=NemesisBecomingCloserGetFreeItem01 source=NPC_Nemesis_01 npc=1000002 state=done v=2 effects=NPCRewardDrop:A:ran why=none ...
-talkPersonal seat=2 v=2 applied=6 rejected=0 resends=0 store=live|perseat last=set:GameState.TextLinesRecord.X,...
+talkPersonal seat=2 v=2 applied=6 rejected=0 resends=0 digest=<perseat 分区摘要> error=none last=set:GameState.TextLinesRecord.X,...
+talkRecord id=5 seat=2 name=X text=1:none,2:true choice=1:none,2:Choice_Y    # 每席自己的分区（Personal.value）
 talkNpc id=1000003 name=NPC_Heracles_01 talked=2 exitsWaiting=HeraclesExit@2
 talkMainline id=1 name=... kind=shared|dialogue|gift talker=1 present=1,2 absent=none records=... applied=1@..,2@..
 talkGather active=... wait=1:ok,2:talking ...

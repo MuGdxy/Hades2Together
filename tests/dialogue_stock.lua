@@ -256,11 +256,22 @@ test("D075 local: seat 2 uses the NPC; retail UseNPC in seat 2's context hands t
     { op = "set", path = { "GameState", "NPCInteractions", "NPC_Test_01" }, value = 1 } }), "done")
   frames(30)
   eq(game.talk.open[2], nil); eq(guest.UntargetableFlags.PlayTextLines, nil, "cleared (seat 2's context kept over the wait)")
-  eq(stock.GameState.TextLinesRecord.TestTalk01, true, "the guest's records (live state until perseat)")
+  -- D068-1 (perseat): the private line's records are in the talker's own partition only.
+  local Personal = env.import("hack/seat_personal.lua")
+  local P = game:SeatContext().personal
+  local function seatValue(seat, root, key) return Personal.value(P, stock, seat, root, key) or {} end
+  eq(seatValue(2, "GameState", "TextLinesRecord").TestTalk01, true, "seat 2's record, from its guest")
+  eq(seatValue(1, "GameState", "TextLinesRecord").TestTalk01, nil, "seat 1 has not heard it")
+  eq(seatValue(2, "GameState", "NPCInteractions").NPC_Test_01, 1)
+  local row
+  for _, l in ipairs(game:TalkLines()) do if l:find("^talkRecord ") then row = l end end
+  eq(row:match("text=%S+"), "text=1:none,2:true", row)
   eq(stock.CurrentRun.Hero, host, "rest value")
-  -- PlayOnce: the stock check now refuses queueing it again.
-  local again, reason = game:TestNpcQueue("NPC_Test_01", "TestTalk01")
+  -- PlayOnce in seat 2's context: the stock check refuses queueing it again for seat 2, not for seat 1.
+  local again, reason = game:TestNpcQueue("NPC_Test_01", "TestTalk01", 2)
   eq(again, nil); eq(reason, "not eligible (stock IsTextLineEligible): PlayOnce")
+  assert(game:TestNpcQueue("NPC_Test_01", "TestTalk01", 1), "seat 1 may still hear it")
+  npc.H2TQueued[1] = nil
 end)
 
 test("D075 guest: the retail narrative plays the private dialogue on a guest behind the gate; records go up as a delta", function()

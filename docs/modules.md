@@ -38,8 +38,12 @@
 | `src/authority/room_sync.lua`、`exit_vote.lua`、`dialogue.lua` | 权威 | 进房屏障（D036）、跨图投票（D039）、对话状态与选项投票（D056/D057）的纯状态机。 |
 | `src/authority/input_edges.lua` | 权威（访客本地手柄同用） | 输入按下边沿队列：短按不丢、原生不支持的键去掉并计数（审计 B #2）。 |
 | `src/gameplay/seat_config.lua` | 两端 | 本席配置：读取、版本、访客本地建哪些特质（审计 B #1）。 |
+| `src/gameplay/seat_state.lua` | 两端 | 个人/世界/派生分区表（GameState 全部顶层键、CurrentRun 记录、分拆表的表+键规则、合并算子、可达性），extract/compose/diff/apply/chunk/commit/digest（perseat，`docs/perseat.md`）。 |
+| `src/gameplay/seat_wallet.lua` | 两端 | 每席钱包作为该席窗口的状态：版本、`own.wal` 发送规则（perseat）。 |
 | `src/gameplay/mainline_choices.lua` | 权威 | 主线对白选择与送礼档位清单（`tools/research/choice_gates.py` 生成，D063/D064）。 |
 | `src/hack/game.lua` | 游戏进程 | Game 类的组装：`Game.PARTS` 各部分的方法并入 Game；构造、`Install`、`Step`、`OnMap`。 |
+| `src/hack/seat_personal.lua` | 权威 | 每席个人状态随席位上下文交换（按玩家身份存、世界条目转发世界库存）、唯一写入口 `applyOps`、`writeEach`、钱包读回（perseat）。 |
+| `src/client/wallet_hud.lua` | 访客 | 本席钱包的 HUD 一行（只显示，D073）。 |
 | `src/hack/room_track.lua` | 游戏进程 | 每次地图加载跟踪的原版房间（战斗房与 Hub）。 |
 | `src/hack/actors.lua` | 权威 | 英雄、敌人、房间（出口、遭遇、奖励与每席认领）的投影，snap2 来源。 |
 | `src/hack/seat_bind.lua` | 权威 | 绑定层（P3）：原版单位属于哪一席（`StockSeat`）、`SeatHero(seat)`、`SeatWorld`；访客席原生单位、出生点、法杖、该 run 的席位英雄表。 |

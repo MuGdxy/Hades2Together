@@ -653,8 +653,17 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
   for seat = 1, maxPlayers do
     hud[seat] = heroes[seat] and hudFor(seatUnit(game, g, seat), heroes[seat]) or false
     -- Audit B #5: the authority blocks this seat's input (Game:SeatInputBlock): state, so
-    -- the guest's local hero stands still instead of being pulled back.
-    if hud[seat] and type(game.SeatInputBlock) == "function" and game:SeatInputBlock(seat) then hud[seat].blk = true end
+    -- the guest's local hero stands still instead of being pulled back. blk: every
+    -- reason (sorted); bmv: the seat may still move (only its attack controls are blocked).
+    local block = hud[seat] and type(game.SeatInputBlock) == "function" and game:SeatInputBlock(seat)
+    if block then
+      local reasons = {}
+      for name in pairs(block.reasons) do reasons[#reasons + 1] = name end
+      table.sort(reasons)
+      while #reasons > Messages.MAX_BLOCK_REASONS do reasons[#reasons] = nil end
+      hud[seat].blk = reasons
+      if not block.move then hud[seat].bmv = true end
+    end
     acks[seat] = ack and Messages.validTick(ack[seat]) and ack[seat] or 0
     local slot = slots[seat]
     local name = slot and slot.name or (heroes[seat] and heroes[seat].displayName)

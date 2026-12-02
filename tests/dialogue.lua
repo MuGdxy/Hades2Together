@@ -183,7 +183,7 @@ test("protocol: talk, room.dlg, D075 local messages, the send whitelist", functi
   local dlg = { id = 1, name = "TestChoice01", by = 2, n = 1, key = "Choice_TestPrompt", nar = true, wait = "choice", sh = true,
     ch = { "Choice_TestDecline", "Choice_TestAccept" }, vote = { left = 3.5, votes = { 1, 0 } } }
   local snap = Messages.snap2(10, 1.5, { name = "F_Story01", inst = 3, exits = false, combat = false, dlg = dlg },
-    { 0, 0 }, {}, { { hp = 30, mhp = 30, mp = 0, mmp = 0, blk = true }, false }, { "Guest1", false })
+    { 0, 0 }, {}, { { hp = 30, mhp = 30, mp = 0, mmp = 0, blk = { "talk" } }, false }, { "Guest1", false })
   eq(Messages.validSnap2(snap), true)
   eq(Messages.validSnap2(assert(Codec.decode(Codec.encode(snap)))), true, "codec round trip")
   local function with(key, value)
@@ -454,6 +454,27 @@ local function authority()
   function game:ViewSnapshot(actors, tick, ack) return WorldView.snapshot(self, g, actors, tick, 2, ack) end
   local server = assert(Server.live(api, 27780, game))
   game.roomSyncClock = api.gettime
+  -- perseat's one write entry (hack/seat_personal.lua, its own tests): a double
+  -- that writes the ops into the live tables and counts them.
+  game.personalOps = {}
+  function game:SeatPersonalApply(seat, ops)
+    local n, refused = 0, 0
+    for _, op in ipairs(ops) do
+      local root = op.path[1] == "GameState" and g.GameState or op.path[1] == "CurrentRun" and g.CurrentRun or nil
+      if root then
+        local top, k = op.path[2], op.path[3]
+        if k == nil then root[top] = op.op == "set" and op.value or nil
+        else root[top] = type(root[top]) == "table" and root[top] or {}; root[top][k] = op.op == "set" and op.value or nil end
+        n = n + 1
+        self.personalOps[#self.personalOps + 1] = seat .. ":" .. table.concat(op.path, ".")
+      else
+        refused = refused + 1
+      end
+    end
+    local list = {}
+    for i = 1, refused do list[i] = "path: not a partition root" end
+    return { applied = n, refused = list, version = #self.personalOps, digest = "00000000" }
+  end
   env.import("hack/hooks.lua").sync(game:Hooks(), g, "talk", game:TalkHooks())
   return server, api, game
 end
@@ -583,7 +604,7 @@ test("D075 local: seat 2's private dialogue is handed to its guest; the authorit
   local msg = in2.talkLocal[1]
   eq(msg.name, "TestTalk01"); eq(msg.npc, 500); eq(msg.src, "NPC_Test_01"); eq(msg.pv, 0)
   eq(in2.snap.room.dlg, nil, "no shared dialogue: nothing drawn by the others")
-  eq(in2.snap.hud[2].blk, true, "seat 2 is blocked"); eq(in2.snap.hud[1].blk, nil, "seat 1 moves freely")
+  eq(list(in2.snap.hud[2].blk), "talk", "seat 2 is blocked"); eq(in2.snap.hud[1].blk, nil, "seat 1 moves freely")
   game:SubmitInput(1, 1, { moveX = 1, moveY = 0, buttons = 1 })
   eq(game.submitted[#game.submitted].moveX, 1)
   game:SubmitInput(1, 2, { moveX = 1, moveY = 0, buttons = 1 })
@@ -601,7 +622,7 @@ test("D075 local: seat 2's private dialogue is handed to its guest; the authorit
   eq(in2.snap.hud[2].blk, nil, "unblocked")
   local row
   for _, l in ipairs(game:TalkLines()) do if l:find("^talkPersonal seat=2") then row = l end end
-  eq(row:find("talkPersonal seat=2 v=1 applied=2 rejected=0 resends=0 store=live", 1, true) ~= nil, true, row)
+  eq(row:find("talkPersonal seat=2 v=1 applied=2 rejected=0 resends=0", 1, true) ~= nil, true, row)
   restore()
 end)
 
@@ -746,7 +767,7 @@ test("D078 shared: a room event dialogue plays on the authority as data only; ev
   for _, snap in ipairs({ in1.snap, in2.snap }) do
     eq(snap.room.dlg.name, "TestTalk01"); eq(snap.room.dlg.by, 1, "the representative seat initiates")
     eq(snap.room.dlg.sh, true); eq(snap.room.dlg.key, "Test_0001")
-    eq(snap.hud[1].blk, true); eq(snap.hud[2].blk, true, "every seat blocked")
+    eq(list(snap.hud[1].blk), "talk"); eq(list(snap.hud[2].blk), "talk", "every seat blocked")
   end
   send(p2, Messages.talk("advance"))
   frames60(server, api, game, 3)
@@ -851,7 +872,7 @@ test("D066: a main story dialogue started at an NPC gathers (talking, far), then
   frames60(server, api, game, 6)
   local snap = inbox(p1).snap
   eq(snap.room.gat, nil, "gathered"); eq(snap.room.dlg.by, 2); eq(snap.room.dlg.name, "TestTalk01")
-  eq(snap.hud[1].blk, true); eq(snap.hud[2].blk, true)
+  eq(list(snap.hud[1].blk), "talk"); eq(list(snap.hud[2].blk), "talk")
   eq(list(g.records), "TestTalk01", "played on the authority (shared)")
   eq(game.talk.counts.gathered, 1)
 end)
@@ -1133,7 +1154,7 @@ test("guest: Client:talk and the D075 sends are whitelisted; talkLocal reaches t
   eq(#view.talkLocal.queue, 1, "queued for the runner")
   local own = Own.new()
   local snap = { tick = 5, ents = { { k = "7:1", c = "hero", s = 2, x = 10, y = 20 } }, ack = { 0, 3 },
-    hud = { false, { hp = 30, mhp = 30, mp = 0, mmp = 0, blk = true } } }
+    hud = { false, { hp = 30, mhp = 30, mp = 0, mmp = 0, blk = { "talk" } } } }
   local action = Own.reconcile(own, snap, 2, 1, false)
   eq(action.kind, "pause"); eq(own.pausedBy, "blocked")
 end)
