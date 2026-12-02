@@ -210,6 +210,12 @@ try {
     $postL = Heroes 'L claim post'
     if ((Count $postL.seat2) -ne (Count $preL.seat2) + 1) { Fail "L: seat 2 claim did not grant ($($postL.seat2))" }
     # Seat 2 alone starts the exit vote: it is the only online seat, so it goes at once.
+    # The trio's safe state sets GameState.IllegalConversationModification, which makes
+    # retail RequestSave return before SaveCheckpoint (RunLogic.lua:2717-2723): cleared
+    # here, so this room change's retail save (LeaveRoom -> RequestSave, RoomLogic.lua:4403)
+    # reaches the save guard while seat 2 is online.
+    $null = Trio @('state', 'set', 'GameState.IllegalConversationModification=false')
+    $save0 = [int](Field (Body 2).line 'refused')
     $null = Trio @('door', 'F_Combat01')
     $go = StartVote 2
     Note "L exitLast: $go"
@@ -219,6 +225,11 @@ try {
     Note "L arrived: $arrived"
     Note "L seat 2 left the room alone: exit=go, now in $room"
     if ($room -ceq 'F_Combat05') { Fail 'L: the room did not change after seat 2 exit vote' }
+    $saveLine = (Body 2).line -replace '.*(saveGuard .*)', '$1'
+    Note "L save guard after the room change: $saveLine"
+    if ([int](Field $saveLine 'refused') -le $save0 -or $saveLine -cnotmatch 'reason=seats-online_seats=2') {
+        Fail "L: the retail room-change save did not reach the save guard ($saveLine)"
+    }
     # Seat 2's unit is bound again in the new room (it spawns next to the
     # retail unit, whose seat is offline): poll for it, then the representative.
     $deadline = (Get-Date).AddSeconds(20)
