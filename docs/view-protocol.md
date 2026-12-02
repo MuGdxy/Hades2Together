@@ -209,7 +209,7 @@ texlua tools/trace/fight.lua <控制目录> <秒数> [seat]   # 测试用：该�
 | ev2 `anim.clip`、`fx.name/g`、`proj.n` | 原版动画/特效/弹体名 | 同上 |
 | 实体 `k`、`o`，`ui.op` | 实体键、领奖机会 | 专用格式 |
 | `c`、`st`、`sub`、`act.ph`、`sync`、`exit.votes[]`、`exit.res` | 枚举 | 固定集合 |
-| snap2 `names[]`、`hello.name` | 玩家名（用户数据，不是原版文本，任何文字都可） | `validPlayerName` |
+| snap2 `names[]`、`hello.name` | 玩家名（用户数据，不是原版文本，任何文字都可）。`names[席]` 取自名册（该席的玩家名），英雄不在房间或读不到（过门）、席位离线时都保留；空席为 `false` | `validPlayerName` |
 | `error.reason` | 诊断码（只写日志，不上屏） | — |
 
 所以现状已经满足“只传键”，本任务没有改协议字段。改动在呈现端：出门投票提示原来把奖励键原样显示、把英文写死在代码里，现在每个窗口按本窗口语言取 H2T 文案表（`src/ui/strings.lua`）并用原版本地化解析奖励键。对话快照（dialog 任务，D063）同样只传 textLines 名与行键（原版 `Cue` id），访客用原版 `GetDisplayName` 取本语言字串。

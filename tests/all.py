@@ -120,6 +120,7 @@ MANIFEST: list[Test] = [
     lua("milestone_presets_stock", SCRIPTS),
     lua("boss_stock", SCRIPTS, label="lua/boss_stock (guardian phases on retail Damage and guardian data)"),
     lua("night_stock", SCRIPTS, label="lua/night_stock (CLI-built nights exit through the stock door, doorfid)"),
+    lua("hub_stock", SCRIPTS, label="lua/hub_stock (reset new Hub_Main|Hub_PreRun equals the stock death and hub door, M0 G4)"),
     Test(
         "powershell/trio_milestone",
         "offline",
