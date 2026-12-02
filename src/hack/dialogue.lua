@@ -270,6 +270,9 @@ function Game:TalkGatherReasons(npc)
   for seat in pairs(self.session and self.session.slots or {}) do
     if not on[seat] then reasons[seat] = "offline"
     elseif t and Dialogue.localOpen(t, seat) then reasons[seat] = "talking"
+    -- The remembrance (hack/flashback.lua, D061-8): a watcher is held and
+    -- hidden and already watches the actor's scene; it is with the team.
+    elseif type(self.FlashbackHolds) == "function" and self:FlashbackHolds(seat) then reasons[seat] = "ok"
     elseif not self:SeatInUseReach(seat, npc) then reasons[seat] = "far"
     else reasons[seat] = "ok" end
   end

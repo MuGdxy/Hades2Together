@@ -128,6 +128,13 @@ roomSync phase=running inst=7 room=F_Combat01 ready=2@1733071234.512 wait=none s
 - snap2 `room.dlg`：列表，每个正在对话的席一项（D063 各自对话；`by` 交互者，`sh` 共享对话 D064）。每项：`id`、`name`、`by`、`src`、`n` 行号、`sp`/`key`/`raw`/`pt`/`box`/`nar` 这一行的说话者、文本键或原文、头像、框、旁白、`wait` = `advance`/`choice`/`none`、`ch` 选项键、`vote = { left, votes, res, dec }`（只在主线选择），`votes` 每席 `k`/`0` 未投/`-1` 离线）。没有对话时省略。校验 `Messages.validDialogue`。只带键，不带本地化后的字符串（D065）。
 - `hud[席].blk`：权威阻断该席输入的全部原因（`Game:SeatInputBlock`，排序的字符串列表：`talk` 对话只阻断交互者本席、`cutscene`、`stock:<原版封锁名或 flag>` 原版封锁按席，P7 `docs/seat-context.md` §12）；`hud[席].bmv = true`：只封了攻击，仍可移动。有 `blk` 且没有 `bmv` 时访客本地英雄暂停在权威位置（`ownSeat pausedBy=blocked`）。不阻断时都省略。
 
+## 故事场景（M0 G12/G13，[story](story.md)）
+
+- `room.fb = { by, form, ph }`：回忆房进行中（`hack/flashback.lua`）。`by` 扮演的席，`form` 形象（`Chronos`），`ph` = `on`（扮演中）| `back`（原版正在把扮演者换回）。
+- `room.cr = { ph, el, dur }`：片尾房（`hack/credits.lua`）。`ph` = `finale` | `scroll` | `ended` | `done`；`el` 滚动已进行的游戏秒数；`dur` 时间表的滚动长度。
+
+两者都是状态：窗口按它们换装、隐藏、滚动（`client/story_view.lua`），不进同步判定。
+
 ## ev2 与 §9 的差异
 
 - 每条 `ev2` 只含同一 `tick` 的事件，`tick` = 产生事件时下一份要发的 snap2 的 tick。单条超过 32 KB（`WorldView.EVENT_LIMIT`，`MAX_BYTES` 的一半）或 1024 条时按 `list` 二分拆成多条同 tick 的 `ev2`。实测最大的一条出现在换房加载瞬间：1216 条事件、56.9 KB，其中 1198 条是 `fx/alpha`（55.6 KB，新地图对象的 `SetAlpha`），现在会拆成两条约 28 KB。

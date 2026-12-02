@@ -265,7 +265,8 @@
 | `field <path> <op> <value>` | 任一 `GameState`/`CurrentRun` 字段；op 为 `== != >= <= > <`，缺失的计数按 0 比较 |
 | `map=<名>` | 服务器当前地图，Hub 房间优先（`CurrentHubRoom`） |
 | `guests=<地图>` | 两名访客的本地房间、视图房间都是该地图且实例已对齐 |
-| `credits=done\|rolling\|none` | 片尾：`CurrentRun.PlayedTrueEnding`（PresentationBiomeI.lua:2465）/ 在 `EndCredits01` / 都不是 |
+| `credits=done\|scroll\|rolling\|none` | 片尾（三端，[story](story.md) §3）：`done` = 权威 `CurrentRun.PlayedTrueEnding`（PresentationBiomeI.lua:2465）且两窗口滚动跑完；`scroll` = 权威与两窗口都在滚动；`rolling` = 都在 `EndCredits01`；`none` = 权威不在 |
+| `flashback=on\|back\|none` | 回忆房（三端，[story](story.md) §2）：`on` = 权威扮演中、扮演者窗口 `own=form`、其余窗口 `own=hidden`；`none` = 权威无回忆、每个窗口 `own=self` |
 | `vote=<phase>` | 服务器 `status.txt` 的 `exitVote phase`（`idle`、`voting`） |
 | `presence <席> <状态>[/<原因>]` | 服务器 `status.txt` 的 `presence seat=<席>`：`online`/`suspect`/`offline`，可带最近一次转换的原因（`joined`、`heartbeat`、`heartbeat-timeout`、`closed`、`offline-msg`），D080 |
 | `talk=<idle\|playing\|advance\|choice\|decided>` | 任一席：服务器 `talk phase` / 某席 `talkLine wait` / 某席的选择已有结果（`docs/dialogue.md`） |
