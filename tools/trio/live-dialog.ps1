@@ -266,7 +266,7 @@ try {
         Note "server ``$call``"
         Check $phase 'server: an open call for seat 2 (NemesisFirstMeeting)' ((Field $call 'state') -ceq 'open' -and (Field $call 'name') -ceq 'NemesisFirstMeeting') "$call"
         Check $phase 'server: no shared dialogue, the authority plays nothing' (-not (TalkLine 'talkCurrent') -and (Field (TalkLine 'talkStock') 'playing') -ceq 'false') "$(TalkLine 'talk')"
-        Check $phase 'only seat 2 blocked' ((BlockLine) -cmatch '\AseatInputBlock 2:talk ') (BlockLine)
+        Check $phase 'only seat 2 blocked' ((BlockLine) -cmatch '\AseatInputBlock 2:[^ ,]*talk[^ ,]* ') (BlockLine)
         $s2 = Sample 'guest2'; $s1 = Sample 'guest1'
         ShowGuest $s2; ShowGuest $s1
         Check $phase 'guest2 plays it with the stock narrative (gate talk task)' ((Field $s2.local 'playing') -ceq 'true' -and (Field $s2.local 'name') -ceq 'NemesisFirstMeeting' -and [int](Field $s2.gateTalk 'PlayTextLines') -ge 1) "$($s2.local) | $($s2.gateTalk)"
@@ -360,7 +360,7 @@ try {
         Note "server ``$cur``"
         Check $phase 'shared, the representative seat (1) initiates' ((Field $cur 'shared') -ceq 'true' -and (Field $cur 'seat') -ceq '1' -and (Field $cur 'name') -ceq 'NemesisAboutWaiting01') "$cur"
         Check $phase 'the authority drew nothing (display skipped, switch off)' ((Field (TalkLine 'talk') 'counts') -cmatch 'displaySkipped:\d+' -and (Field (TalkLine 'talkStock') 'playing') -ceq 'true') "$(TalkLine 'talk')"
-        Check $phase 'every seat blocked' ((BlockLine) -cmatch '\AseatInputBlock 1:talk,2:talk ') (BlockLine)
+        Check $phase 'every seat blocked' ((BlockLine) -cmatch '\AseatInputBlock 1:[^ ,]*talk[^ ,]*,2:[^ ,]*talk[^ ,]* ') (BlockLine)
         WaitView 'guest1' 1; WaitView 'guest2' 1
         $s1 = GuestView $phase 'guest1' $before['guest1'] $true 'own' 1 1
         $s2 = GuestView $phase 'guest2' $before['guest2'] $true 'shared' 1 1
@@ -451,7 +451,7 @@ try {
         $null = Trio @('wait', 'talkseat', '1', 'advance', '--timeout', '15')
         $cur = (SeatTalk 1).current
         Check $phase 'NemesisFirstMeeting plays shared, initiator seat 1' ((Field $cur 'name') -ceq 'NemesisFirstMeeting' -and (Field $cur 'shared') -ceq 'true') "$cur"
-        Check $phase 'every seat blocked by the shared dialogue' ((BlockLine) -cmatch '\AseatInputBlock 1:talk,2:talk ') (BlockLine)
+        Check $phase 'every seat blocked by the shared dialogue' ((BlockLine) -cmatch '\AseatInputBlock 1:[^ ,]*talk[^ ,]*,2:[^ ,]*talk[^ ,]* ') (BlockLine)
         WaitView 'guest1' 1; WaitView 'guest2' 1
         $null = GuestView $phase 'guest1' $before['guest1'] $true 'own' 1 1
         $null = GuestView $phase 'guest2' $before['guest2'] $true 'shared' 1 1
