@@ -905,3 +905,32 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 | 通道 | 引擎有全局封锁时空闲席照常提交；中性/去位规则 |
 
 `tests/dialogue.lua` 的 `hud.blk` 断言随协议改为原因列表。
+
+### 12.6 原生层实测与实机读回（trio，`tools/seatctx/p7-live.ps1`）
+
+`.\tools\h2t.ps1 trio run --owner p7 --expect 15m --cmd "& .\tools\seatctx\p7-live.ps1 -Out <dir>"`。前态：`enter F_Combat01`、`env clear`、`god all lock`、`teleport 2 near seat:1 300`、`seatblock clear`，再给每席找一个空闲时能走动的方向（第 1 轮席 2 被放在墙边）。“移动探针” = `trio input <席> ±1 0 0.6`，按状态读回：访客脚本结束（`ownInput active=false`）且服务器回执追上（`appliedSeq >= sentSeq`）后比较服务器位置，|dx| ≥ 60 为移动。
+
+**原生层结论（引擎全局封锁对两种采样器）**：
+
+| 动作（越过 H2T 钩子直接调引擎） | 原版单位那一席（原版手柄采样器） | 访客席（原生访客采样器） |
+| --- | --- | --- |
+| `AddInputBlock({ Name })`（`engineInputAllowed=false`） | 停（dx=0） | **不停**（dx=305） |
+| `ToggleMove({ Enabled = false })` | 停（dx=0） | **不停**（dx=315） |
+| `ToggleControl({ Names = { "Move" } })` | 不停（dx=297） | 不停（dx=324） |
+
+所以引擎的输入封锁与移动封锁只作用于原版单位那一席；访客席的封锁必须由 H2T 路由执行（`Game:SubmitInput` 按 `SeatInputBlock` 变中性），这正是本项的做法。P7 之前访客席被冻住，完全是因为 H2T 通道自己查了 `IsInputAllowed`（第 3 类）。`ToggleControl` 的 `Move` 名对移动无效：原版 `FreezePlayerUnit` 停移动靠的是同时调用的 `TogglePlayerMove`。攻击类控件的 `ToggleControl` 未实测（读回只有位置），访客席的攻击位同样由 H2T 去掉。
+
+| 测试 | 前态 | 动作 | 后态读回（第 2 轮，视频 `p7-20261202-091013-544849.mp4`） |
+| --- | --- | --- | --- |
+| A2 | 两席空闲 | `seatblock 2 add ZeusManaPickup`（席 2 上下文里原版 `AddInputBlock` + `FreezePlayerUnit`） | `seatInputBlock 2:stock:ZeusManaPickup`、`engineInputAllowed=true`；席 2 探针 dx=0、输入中性 +95；席 1 探针 dx=370；访客 2 `seatHud blk=stock:ZeusManaPickup`、`pausedBy=blocked`，访客 1 `blk=none` |
+| R2 | A2 之后 | `seatblock 2 remove ZeusManaPickup`（原版 `RemoveInputBlock` + `UnfreezePlayerUnit`） | 无持有、引擎放开；席 2 dx=333；访客 2 `blk=none` |
+| A1 | 两席空闲 | `seatblock 1 add ZeusManaPickup` | `engineInputAllowed=false`（引擎随原版单位那一席）；席 1 dx=0、中性 +95；席 2 dx=369；访客 1 暂停、访客 2 不暂停 |
+| R1 | A1 之后 | `seatblock 1 remove ZeusManaPickup` | 引擎放开；席 1 dx=342 |
+| C | 两席空闲 | `seatblock all add BossTest`（全员入口内） | 两席 `stock:BossTest`，两席 dx=0（中性 +186/+185），两访客都暂停；`all remove` 后两席 dx=360/306 |
+
+每项都读回两访客木偶 18、`viewGuard errors` 增量 0、本席误差 0（阈值 96）；不变量 `leak/foreignWrite/openAtRefresh/detectMismatch/caught/error` 全 0；`hooks` 行 `AddInputBlock=talk>seatBlock`、`LeaveRoom=seatContext>seatBlock`、`thread=seatBlock`；真实存档目录一致（`isolation.py compare` exit 0）。
+
+| 轮 | 结果 | 处理 |
+| --- | --- | --- |
+| run1 `p7-20261202-082239` | 席 1、全员入口、引擎随席 1 都对；席 2 全部读回作废 | 席 2 被传送到墙边，探针一直往墙推，空闲时也不动；脚本改为先给每席找能走的方向 |
+| run2 `p7-20261202-091013`（合入 presence 之后的代码，三实例因 STATE_SCHEMA 重启） | **全部通过**（exit 0） | — |
