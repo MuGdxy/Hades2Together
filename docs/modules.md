@@ -55,7 +55,7 @@
 | `src/hack/dialogue.lua` | 权威 | 对话（D056/D057）：原版 `PlayTextLines`/`DisplayTextLine`/`AutoAdvanceNarration` 的钩子（注册表 owner `talk`）、发起者推进与投票交付、席位对 NPC 的 Use（`UseNpc`，由 `SeatUse` 调用）、snap2 `room.dlg`、对话中输入阻断。 |
 | `src/hack/room_sync_hook.lua` | 权威 | 在原版 StartRoom 里按屏障等待。 |
 | `src/hack/seat_context_game.lua` | 权威 | 原版包装注册表的登记（`InstallHooks`）、席位访问器（`StockHero`、`Representative`、`SeatOfHero`）、存档守卫、席位上下文（D047，`seat_context.lua`）的 Game 方法，及它让位的旧补丁（`seat_scope.lua`、`guest_splash.lua`，P6 删除）。 |
-| `src/gameplay/enemy_scale.lua`、`src/hack/enemy_scale.lua` | 权威 | 按在线人数缩放敌人血量/伤害（D058-7，`docs/scale.md`）：`config.scale` 系数表；原版 `SetupUnit` 之后乘系数（注册表 owner `scale`）；人数变化时在场敌人按比例调整、百分比不变；`scale` 状态行与 `scale status`。 |
+| `src/gameplay/enemy_scale.lua`、`src/hack/enemy_scale.lua` | 权威 | 按在线人数缩放敌人血量/伤害（D058-7，`docs/scale.md`）：`config.scale` 系数表；原版 `SetupUnit` 血量段之前（`ApplyEnemyTraits` 之后，注册表 owner `scale`）乘血量数据；人数变化时在场敌人按比例调整、百分比不变；`scale` 状态行与 `scale status`。 |
 | `src/hack/seat_down.lua` | 权威 | 倒地与一夜结束（D026、D061-3、D080，规则在 `down.lua`，`docs/seat-context.md` §14）的注册表钩子与 `HeroStands`、`SeatIsDown`、`DownSeats`、`DownLine`。 |
 | `src/hack/shot_guard.lua` | 全部 | D040 截图守卫：插件首次加载时经加载器 `rom.memory` 字节补丁让 `App::RequestScreenshot` 直接返回（核对钉死的 Steam v1.143476 字节），引擎不再把报错截图写进真实 Saved Games；补丁对象由 `reload.lua` 持有（`docs/trio.md`“真实 Saved Games 守卫”）。 |
 | `src/hack/hooks.lua` | 两边 | 原版函数包装注册表（审计 A X5）：每个原版全局一层、按优先级有序、可卸载、热更整体重建（`docs/seat-context.md` §10.2）。 |

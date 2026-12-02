@@ -3,13 +3,16 @@
 -- on the authority to the retail data. The rule only, on plain unit tables;
 -- hack/enemy_scale.lua hooks it into retail SetupUnit and the authority step.
 --
--- Health: right after retail SetupUnit has set the unit up (it never waits),
--- the factor multiplies what retail computed: MaxHealth, Health, the armor
--- (HealthBuffer, MaxHealthBuffer) and the NewMaxHealth of its AI stages. So
--- every retail rule inside SetupUnit (the enemy health vow, dream overrides,
--- the unit's SetupEvents such as Chronos' OverwriteSelf MaxHealth, an
--- encounter's HealthBufferMultiplier) is applied first: the result is
--- factor x retail. Units scaled are exactly those retail's own enemy health
+-- Health: inside retail SetupUnit, at its last step before the health block
+-- (ApplyEnemyTraits, RoomLogic.lua SetupUnit), the factor multiplies the
+-- unit's health data: MaxHealth, HealthBuffer, HealthBufferBonus and the
+-- NewMaxHealth of its AI stages. Every override that writes absolute health
+-- has run by then (the unit's SetupEvents such as Chronos' OverwriteSelf
+-- MaxHealth, dream DataOverrides, elite attributes), and retail's health block
+-- (the enemy health vow, Health = MaxHealth, the armor multiplier and bonus)
+-- runs right after with nothing in between: the result is factor x retail.
+-- SetupUnit itself can wait (the spawn presentation before, SetupAI's
+-- AIWakeDelay after), so the end of SetupUnit would be too late. Units scaled are exactly those retail's own enemy health
 -- vow scales (UseShrineUpgrades, RoomLogic.lua SetupUnit): enemies and
 -- guardians, never NPCs, allies or heroes.
 --
@@ -27,7 +30,9 @@ local Scale = {}
 
 Scale.DEFAULT = { enabled = true, hp = { 1.0, 1.5, 2.0, 2.5 }, damage = { 1.0, 1.0, 1.0, 1.0 } }
 Scale.MODIFIER = "H2TScaleDamage"
--- Health of a unit, and of each of its AI stages (retail sets MaxHealth =
+-- Health data scaled at setup (before retail's health block).
+Scale.DATA_FIELDS = { "MaxHealth", "HealthBuffer", "HealthBufferBonus" }
+-- Health of a live unit (a rescale), and of each of its AI stages (retail sets MaxHealth =
 -- aiStage.NewMaxHealth at a guardian's stage change, EventPresentation.lua,
 -- PresentationBiomeI.lua/Q.lua; EMStageDataOverrides is copied over the
 -- stage under the Vow of Pain, EnemyAILogic.lua StagedAI).
@@ -158,14 +163,20 @@ function Scale.rescale(unit, hp, d, template)
   return ratio
 end
 
--- After retail SetupUnit: the unit's health (and its stages') times hp, its
--- damage factor d. A unit already prepared (a table retail sets up again)
--- keeps its scale. base readback: retail's MaxHealth. Returns true when it
--- prepared the unit.
+-- Before retail's health block: the unit's health data (and its stages')
+-- times hp, its damage factor d. A unit already prepared (a table retail
+-- sets up again) keeps its scale. base readback: the unit's MaxHealth data
+-- before the factor. Returns true when it prepared the unit.
 function Scale.prepare(unit, hp, d, template)
   if not Scale.eligible(unit) or type(unit.H2TScale) == "table" then return false end
-  unit.H2TScale = { hp = 1, damage = 1, base = unit.MaxHealth }
-  Scale.rescale(unit, hp, d, template)
+  unit.H2TScale = { hp = hp, damage = d, base = unit.MaxHealth }
+  if hp ~= 1 then
+    for _, field in ipairs(Scale.DATA_FIELDS) do
+      if positive(unit[field]) then unit[field] = unit[field] * hp end
+    end
+    scaleStages(unit, hp, template)
+  end
+  setDamage(unit, d, template)
   return true
 end
 

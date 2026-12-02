@@ -3,7 +3,7 @@
 -- the whole stock script tree (tests/lib/stock_world.lua), retail SetupUnit,
 -- the retail enemy data (DeepCopyTable(EnemyData[name]) as retail spawns a
 -- unit) and retail CalculateDamageMultipliers unchanged; the authority's
--- SetupUnit hook and step are the real Game part methods.
+-- ApplyEnemyTraits hook (inside retail SetupUnit) and step are the real Game part methods.
 --   luatex --luaonly tests/enemy_scale.lua <Content/Scripts>
 -- Every check is pre-state (written directly) -> one action (retail SetupUnit,
 -- an online count change through the authority step, a retail damage
@@ -72,7 +72,7 @@ local function spawn(name)
 end
 -- The same unit with the hook out of the chain (retail alone).
 local function retail(name)
-  Hooks.remove(reg, g, "SetupUnit", "scale")
+  Hooks.remove(reg, g, "ApplyEnemyTraits", "scale")
   local unit = spawn(name)
   g.ActiveEnemies[unit.ObjectId] = nil
   Hooks.sync(reg, g, "scale", game:EnemyScaleHooks())
@@ -162,6 +162,34 @@ check("retail SetupUnit: armor (HealthBuffer) is factor x retail, an encounter b
   g.EnemyData.H2TBonusElite = nil
   near(b.HealthBuffer, 330 * 4 + 2000, "retail bonus armor")
   near(s.HealthBuffer, (330 * 4 + 2000) * 1.5, "bonus armor x factor")
+end)
+
+check("retail SetupUnit waits in SetupAI (AIWakeDelay): the unit is already scaled there", function()
+  reset()
+  step({ 1, 2 })
+  local base = retail("Brawler")
+  local data = g.DeepCopyTable(g.EnemyData.Brawler)
+  data.AIWakeDelay = 0.5
+  g.EnemyData.H2TWaker = data
+  local seen
+  g.wait = function(_, name)
+    if type(name) == "string" and name:match("^AIWakeDelay") then
+      for _, u in pairs(g.ActiveEnemies) do if u.Name == "H2TWaker" then seen = { u.MaxHealth, u.Health } end end
+    end
+  end
+  local ok, err = pcall(function()
+    local unit = g.DeepCopyTable(data)
+    unit.Name = "H2TWaker"
+    nextId = nextId + 1
+    unit.ObjectId = nextId
+    g.SetupUnit(unit, g.CurrentRun, { IgnorePackages = true })
+  end)
+  g.wait = noop
+  g.EnemyData.H2TWaker = nil
+  assert(ok, err)
+  assert(seen, "SetupAI reached its AIWakeDelay wait")
+  near(seen[1], base.MaxHealth * 1.5, "MaxHealth at the wait")
+  near(seen[2], base.MaxHealth * 1.5, "Health at the wait")
 end)
 
 check("non-enemies (UseShrineUpgrades false: NPCs, allies) are not scaled", function()

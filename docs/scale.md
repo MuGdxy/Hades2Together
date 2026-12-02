@@ -20,18 +20,21 @@ scale = {
 
 ```
 scale enabled=true online=2 hp=1.500 damage=1 table=hp:1,1.500,2,2.500;damage:1,1,1,1 units=3 prepared=5 rescaled=6 changes=2 last=hp:1->1.500,damage:1->1,online:2,units:3
-unit id=<id> name=<名> hp=<Health> maxHp=<MaxHealth> pct=<Health/MaxHealth> armor=<HealthBuffer> maxArmor=<MaxHealthBuffer> base=<设置时的原版 MaxHealth> k=<该单位当前系数> damage=<伤害系数> boss=<b>
+unit id=<id> name=<名> hp=<Health> maxHp=<MaxHealth> pct=<Health/MaxHealth> armor=<HealthBuffer> maxArmor=<MaxHealthBuffer> base=<乘系数前的 MaxHealth 数据> k=<该单位当前系数> damage=<伤害系数> boss=<b> eligible=<规则是否适用>
 ```
 
-## 2. 血量：在原版 SetupUnit 之后乘系数
+## 2. 血量：在原版 SetupUnit 的血量段之前乘数据
 
 规则在 `src/gameplay/enemy_scale.lua`（纯数据），接入在 `src/hack/enemy_scale.lua`（Game 部件，只在权威）。
 
-- **哪些单位**：与原版“敌人生命”誓约（`EnemyHealthShrineUpgrade`）作用的单位完全相同——`UseShrineUpgrades == true` 且有 `MaxHealth`（`RoomLogic.lua` `SetupUnit` 的血量段）。即全部敌人、精英与守卫；NPC、盟友（`UseShrineUpgrades = false`）与英雄不受影响。
-- **何时、乘什么**：包装注册表里 `SetupUnit` 一层（owner `scale`），**原版 `SetupUnit` 返回之后**把它算出的 `MaxHealth`、`Health`、护甲 `HealthBuffer`/`MaxHealthBuffer` 以及各 AI 阶段的 `NewMaxHealth`（含誓约版 `EMStageDataOverrides.NewMaxHealth`）乘系数。原版 `SetupUnit` 不等待（没有 `wait`），所以乘完时单位尚未参与任何战斗。
-  - 为什么不在调用前乘数据：原版 `SetupUnit` 内部会用绝对值覆盖血量——单位的 `SetupEvents`（如克洛诺斯 `OverwriteSelf { MaxHealth = 22000 }`，`EnemyData_Chronos.lua`）、梦境 `DreamBiomeData.DataOverrides`。离线测试先按“调用前乘”实现时克洛诺斯读回 22000（未放大），据此改为调用后乘。调用后乘的结果恒为“系数 × 原版结果”，誓约、梦境倍率、遭遇的 `HealthBufferMultiplier/Bonus` 都已在里面。
+- **哪些单位**：与原版“敌人生命”誓约（`EnemyHealthShrineUpgrade`）作用的单位完全相同——`UseShrineUpgrades == true` 且有 `MaxHealth`（`RoomLogic.lua` `SetupUnit` 的血量段）。即全部敌人、精英与守卫；NPC、盟友（`UseShrineUpgrades = false`）、可破坏物（`MaxHealth = 0`）与英雄不受影响。读回 `eligible=`。
+- **何时、乘什么**：原版 `SetupUnit` 在血量段之前最后一步调用 `ApplyEnemyTraits(currentRun, unit)`（全游戏只此一处调用）。包装注册表在它之后一层（owner `scale`）把单位的血量数据 `MaxHealth`、`HealthBuffer`、`HealthBufferBonus` 以及各 AI 阶段的 `NewMaxHealth`（含誓约版 `EMStageDataOverrides.NewMaxHealth`）乘系数；紧接着原版血量段照常计算（敌人生命誓约倍率、`Health = MaxHealth`、护甲倍率与加成），中间没有任何调用。结果恒为“系数 × 原版结果”。
+  - 为什么是这一点（两次更早/更晚的实现都被证伪）：
+    1. 调用 `SetupUnit` 之前乘：原版 `SetupUnit` 内部会用绝对值覆盖血量——单位的 `SetupEvents`（如克洛诺斯 `OverwriteSelf { MaxHealth = 22000 }`，`EnemyData_Chronos.lua`）、梦境 `DreamBiomeData.DataOverrides`、精英属性。离线测试里克洛诺斯读回 22000（未放大）。
+    2. `SetupUnit` 返回之后乘：`SetupUnit` 会等待——出场演出 `UnitActivatePresentation`（血量段之前）和 `SetupAI` 的 `AIWakeDelay`（血量段之后，单位已可被攻击）。实机第 2 轮读回到 `hp=nil` 的半初始化守卫兵（`Guard`），说明返回点可能晚于单位参战。
+    `ApplyEnemyTraits` 之后：所有覆盖已经写完、出场演出的等待已经过去、血量段尚未开始。离线测试 `AIWakeDelay` 一项钉住：等待时单位已是放大后的血量。
   - 阶段表：守卫换阶段时原版写 `boss.MaxHealth = aiStage.NewMaxHealth`（`EventPresentation.lua`、`PresentationBiomeI.lua`、`PresentationBiomeQ.lua`），所以阶段表里的绝对血量同样乘系数。只写单位自己的表：子表若与 `EnemyData[名]` 是同一张（未深拷贝）先复制再写，从不改原版数据模板。
-  - 同一张单位表被原版再次 `SetupUnit` 时保持已有系数（`unit.H2TScale` 记录，不叠乘）。
+  - 同一张单位表被原版再次 `SetupUnit` 时保持已有系数（`unit.H2TScale` 记录，不叠乘）。读回 `base=` 是乘系数前的 `MaxHealth` 数据（覆盖之后、誓约倍率之前；没有誓约时就是原版最终值）。
 - **守卫阶段血线不受影响**：阶段结束条件是 `MaxHealth` 的分数（`AIEndHealthThreshold`、`AIEndGroupHealthThreshold`），`boss` 工具的 `lines=` 读回也是分数。
 
 ## 3. 人数变化：在场敌人按比例调整（保持百分比）
@@ -55,7 +58,7 @@ unit id=<id> name=<名> hp=<Health> maxHp=<MaxHealth> pct=<Health/MaxHealth> arm
 
 ## 6. 测试
 
-- 离线（local 层，原版脚本）：`tests/enemy_scale.lua`（`python tests/all.py -k enemy_scale`）：配置取值；原版 `SetupUnit` 下 1/2/3 人的 `MaxHealth`、与敌人生命誓约叠加、护甲与遭遇护甲加成、NPC 不缩放；克洛诺斯（`SetupEvents` 覆盖血量）的 `MaxHealth`、阶段 `NewMaxHealth` 与誓约版覆盖、血线分数不变、原版数据模板不变；人数变化时血量/护甲百分比与群体血条比例不变、新生成单位用生效系数、死亡单位不动；伤害系数经原版 `CalculateDamageMultipliers` 只放大打英雄的伤害；关闭时不缩放。
+- 离线（local 层，原版脚本）：`tests/enemy_scale.lua`（`python tests/all.py -k enemy_scale`）：配置取值；原版 `SetupUnit` 下 1/2/3 人的 `MaxHealth`、`SetupAI` 等待时已放大、与敌人生命誓约叠加、护甲与遭遇护甲加成、NPC 不缩放；克洛诺斯（`SetupEvents` 覆盖血量）的 `MaxHealth`、阶段 `NewMaxHealth` 与誓约版覆盖、血线分数不变、原版数据模板不变；人数变化时血量/护甲百分比与群体血条比例不变、新生成单位用生效系数、死亡单位不动；伤害系数经原版 `CalculateDamageMultipliers` 只放大打英雄的伤害；关闭时不缩放。
 - 实机：`tools/trio/live-scale.ps1`（`trio run` 内），见 §7。
 
 ## 7. 实机读回

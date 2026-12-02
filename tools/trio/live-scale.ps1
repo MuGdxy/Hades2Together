@@ -47,7 +47,8 @@ function Scale([scriptblock]$Test = { $true }, [int]$Seconds = 15) {
     Note "Scale: condition not met within $Seconds s (last readback returned)"
     return $r
 }
-function Units($r) { return @($r.server.units) }
+# The enemies the rule applies to (eligible=true: UseShrineUpgrades); others are read back but not compared.
+function Units($r) { return @($r.server.units | Where-Object { $_.eligible -ceq 'true' }) }
 function Unit($r, [string]$Id) { return @($r.server.units | Where-Object { $_.id -ceq $Id }) | Select-Object -First 1 }
 function UnitText($u) { if (!$u) { return 'none' }; return "$($u.name)#$($u.id) hp=$($u.hp)/$($u.maxHp) pct=$($u.pct) base=$($u.base) k=$($u.k)" }
 function GuestOk($r, [string]$Guest) { return [bool]$r.guests.$Guest.match }
@@ -116,7 +117,8 @@ try {
     $old = @{}
     foreach ($u in Units (Scale)) { $old[$u.id] = $true }
     $null = Trio @('env', 'kill-all') -Soft
-    $r = Scale { param($r) @(Units $r | Where-Object { !$old.ContainsKey($_.id) }).Count -gt 0 } 30
+    # A unit still in retail SetupUnit (spawn presentation) has no factor yet: poll until every new unit has one.
+    $r = Scale { param($r) $n = @(Units $r | Where-Object { !$old.ContainsKey($_.id) }); $n.Count -gt 0 -and @($n | Where-Object { $_.k -ceq 'none' }).Count -eq 0 } 30
     $new = @(Units $r | Where-Object { !$old.ContainsKey($_.id) })
     if ($new.Count) {
         $ok = @($new | Where-Object { !(Close $_.k 1 0.0001) -or !(Close $_.maxHp $_.base 0.01) }).Count -eq 0

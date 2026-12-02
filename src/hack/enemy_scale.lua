@@ -5,7 +5,7 @@
 -- The factors in force (state.hp, state.damage) change in one place, the
 -- authority step (Game:UpdateEnemyScale), from the one online state (D080,
 -- Game:OnlineSeats). Every unit retail sets up meanwhile is scaled with the
--- factors in force (the SetupUnit hook, after retail), and a change rescales the prepared
+-- factors in force (the ApplyEnemyTraits hook inside retail SetupUnit), and a change rescales the prepared
 -- units in the room, so all of them always carry the factors in force. The
 -- encounter's group health bar (SetupGroupHealthBar sums the members'
 -- MaxHealth) is rescaled by the same ratio.
@@ -47,8 +47,9 @@ local function template(g, unit)
   return data and type(unit.Name) == "string" and data[unit.Name] or nil
 end
 
--- Right after retail SetupUnit (RoomLogic.lua): the health retail set up
--- times the factor in force.
+-- Retail SetupUnit (RoomLogic.lua) calls ApplyEnemyTraits(currentRun, unit)
+-- once, right before its health block: the unit's health data times the
+-- factor in force there (gameplay/enemy_scale.lua, why this point).
 function Game:PrepareEnemyScale(unit)
   local st = self:EnemyScale()
   if Scale.prepare(unit, st.hp, st.damage, template(rom.game, unit)) then st.prepared = st.prepared + 1 end
@@ -57,12 +58,10 @@ end
 -- Registry hooks (owner "scale", Game:InstallHooks).
 function Game:EnemyScaleHooks()
   return {
-    { "SetupUnit", function(nextFn, unit, ...)
-      -- SetupUnit never waits; its results are retail's, scaled here.
-      local results = table.pack(nextFn(unit, ...))
+    { "ApplyEnemyTraits", function(nextFn, currentRun, unit, ...)
+      nextFn(currentRun, unit, ...)
       local ok, err = pcall(self.PrepareEnemyScale, self, unit)
       if not ok then self:EnemyScale().error = tostring(err):gsub("%s+", " "):sub(1, 160) end
-      return table.unpack(results, 1, results.n)
     end },
   }
 end
@@ -115,23 +114,25 @@ function Game:EnemyScaleLine()
 end
 
 -- unit id=<id> name=<name> hp=<Health> maxHp=<MaxHealth> pct=<Health/MaxHealth>
--- armor=<HealthBuffer> maxArmor=<MaxHealthBuffer> base=<retail MaxHealth at setup> k=<hp factor> damage=<factor> boss=<b>
+-- armor=<HealthBuffer> maxArmor=<MaxHealthBuffer> base=<MaxHealth data before the factor> k=<hp factor>
+-- damage=<factor> boss=<b> eligible=<b: the rule applies, UseShrineUpgrades>; units with health only
 function Game:EnemyScaleRows()
   local rows = {}
   local list = {}
   for _, unit in pairs(type(rom.game.ActiveEnemies) == "table" and rom.game.ActiveEnemies or {}) do
-    if type(unit) == "table" and not unit.IsDead and type(unit.ObjectId) == "number" and type(unit.MaxHealth) == "number" then
+    if type(unit) == "table" and not unit.IsDead and type(unit.ObjectId) == "number" and type(unit.MaxHealth) == "number"
+      and unit.MaxHealth > 0 then
       list[#list + 1] = unit
     end
   end
   table.sort(list, function(a, b) return a.ObjectId < b.ObjectId end)
   for _, unit in ipairs(list) do
     local rec = type(unit.H2TScale) == "table" and unit.H2TScale or {}
-    rows[#rows + 1] = ("unit id=%d name=%s hp=%s maxHp=%s pct=%s armor=%s maxArmor=%s base=%s k=%s damage=%s boss=%s"):format(
+    rows[#rows + 1] = ("unit id=%d name=%s hp=%s maxHp=%s pct=%s armor=%s maxArmor=%s base=%s k=%s damage=%s boss=%s eligible=%s"):format(
       unit.ObjectId, tostring(unit.Name), num(unit.Health), num(unit.MaxHealth),
       type(unit.Health) == "number" and unit.MaxHealth > 0 and ("%.4f"):format(unit.Health / unit.MaxHealth) or "none",
       num(unit.HealthBuffer or 0), num(unit.MaxHealthBuffer or 0), num(rec.base or "none"), num(rec.hp or "none"),
-      num(rec.damage or "none"), tostring(unit.IsBoss == true))
+      num(rec.damage or "none"), tostring(unit.IsBoss == true), tostring(Scale.eligible(unit)))
   end
   return rows
 end

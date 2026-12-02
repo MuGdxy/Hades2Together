@@ -1,11 +1,11 @@
 # Test readback of the enemy scale by the online count (D058-7, docs/scale.md):
 #   trio scale status [--timeout s]
 # The server's `scale status` (src/hack/enemy_scale.lua: the factors in force and one
-# row per live enemy with hp, maxHp, pct, armor, base = retail MaxHealth at setup, k)
+# row per live enemy with hp, maxHp, pct, armor, base = the MaxHealth data before the factor, k, eligible)
 # plus each guest's view of the same enemies (view-units.txt, tools/trace/view-probe.lua:
 # the unit entities of its newest snapshot with hp/mhp and its puppet). Polled until
 # every guest shows every server enemy with the server's maxHp and hp (within 1) and a
-# puppet, or the timeout (D053: the last readback either way, match=false).
+# puppet (the enemies the rule applies to, eligible=true), or the timeout (D053: the last readback either way, match=false).
 # Dot-sourced by trio.ps1.
 
 function Read-TrioGuestUnits($Info, [string]$Guest) {
@@ -40,7 +40,7 @@ function Get-TrioScaleReadback($Info, [double]$TimeoutSeconds = 5) {
             $view = Read-TrioGuestUnits $Info $guest
             $rows = @()
             $ok = $true
-            foreach ($u in $server.units) {
+            foreach ($u in @($server.units | Where-Object { $_.eligible -ceq 'true' })) {
                 $g = @($view.units | Where-Object { $_.id -ceq $u.id }) | Select-Object -First 1
                 $same = $g -and (Test-TrioScaleClose $g.mhp $u.maxHp) -and (Test-TrioScaleClose $g.hp $u.hp) -and $g.puppet -cne 'none'
                 if (!$same) { $ok = $false }
