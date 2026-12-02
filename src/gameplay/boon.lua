@@ -85,11 +85,13 @@ function Boon.claims(reward, consumedOnly)
   if reward.claim then
     claims[1] = { playerId = reward.claim.playerId, state = reward.claim.state, choice = reward.claim.choice }
   end
+  -- A seat that took its share as another kind (lead 1B, the consolation
+  -- prize) has a consumed entry without options.
   for seat, entry in pairs(reward.seats or {}) do
     if entry.consumed or (entry.options and not consumedOnly) then
       local state = entry.consumed and "consumed" or entry.pending and "claiming" or "eligible"
       claims[#claims + 1] = { playerId = seat, state = state, choice = entry.consumed,
-        selected = entry.selected, options = { table.unpack(entry.options) } }
+        selected = entry.selected, options = { table.unpack(entry.options or {}) } }
     end
   end
   table.sort(claims, function(a, b) return a.playerId < b.playerId end)

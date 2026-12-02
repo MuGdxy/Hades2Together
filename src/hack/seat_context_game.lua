@@ -58,6 +58,8 @@ function Game:InstallHooks()
       { "AttemptUseDoor", function(nextFn, ...) return self:InterceptDoorUse(nextFn, ...) end },
     },
     reward = self:RewardHooks(),
+    -- Reward kinds decided per seat (lead 1B, hack/reward_kinds.lua).
+    rewardKind = self:RewardKindHooks(),
     aggro = self:AggroHooks(),
     hubRoom = {
       { "SetupHeroObject", function(nextFn, ...) return self:ObserveHeroSetup(nextFn, ...) end },

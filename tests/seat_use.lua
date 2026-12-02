@@ -277,6 +277,41 @@ check("NPC: through the dialogue's Game:UseNpc, the one retail OnUsed (RunStockU
   assert(list:find("name=NPC_Test_01 kind=npc handler=UseNPC", 1, true), list)
 end)
 
+check("lead 1B challenge switch: the kind per seat; a consolation opener runs retail HandleChallengeLoot as a seat that earned it", function()
+  local s = game:SeatContext()
+  local healed = {}
+  g.CalculateHealingMultiplier = function() return 1 end
+  g.Heal = function(unit, args) healed[#healed + 1] = { unit = unit, hero = g.CurrentRun.Hero, amount = args.HealAmount } end
+  g.GetDistance, g.GetAngleBetween = function() return 100 end, function() return 0 end
+  g.GlobalVoiceLines, g.PlayVoiceLines = {}, noop
+  local challenge = { Name = "PerfectClearChallenge", EncounterType = "PerfectClear", LootDrops = {} }
+  room.ChallengeEncounter = challenge
+  local switch = { ObjectId = spawn("ChallengeSwitch01", 500, 0), Name = "ChallengeSwitch01", RewardType = "Health",
+    CurrentValue = 7 }
+  -- ChallengeEncounter.PlayerTookDamage is per seat: seat 2 was hit.
+  Ctx.scoped(s, run, guest, function() challenge.PlayerTookDamage = true end)
+  eq(challenge.PlayerTookDamage, nil, "seat 1's own value")
+  -- Seat 2 (consolation) opens it: retail runs as seat 1, the normal reward.
+  Ctx.scoped(s, run, guest, g.HandleChallengeLoot, switch, challenge)
+  eq(switch.RewardType, "Health", "no consolation: a seat earned the normal reward")
+  eq(#healed, 1, "one retail heal")
+  eq(healed[1].unit, host, "the heal of the seat it ran as (1)")
+  eq(healed[1].hero, host, "in seat 1's context")
+  eq(healed[1].amount, 7, "the switch's value")
+  local line = table.concat(game:RewardKindLines(), "\n")
+  assert(line:find("rewardKinds decision=HandleChallengeLoot switch=" .. switch.ObjectId
+    .. " kinds=1:Health,2:RoomRewardConsolationPrize drops=1:yes,2:none opener=2 runsAs=1 spawned=none", 1, true), line)
+  -- Seat 1 (normal) opens one: retail as is, as the opener.
+  local switch2 = { ObjectId = spawn("ChallengeSwitch01", 600, 0), Name = "ChallengeSwitch01", RewardType = "Health",
+    CurrentValue = 5 }
+  g.HandleChallengeLoot(switch2, challenge)
+  eq(#healed, 2, "second heal")
+  eq(healed[2].unit, host, "the opener")
+  line = table.concat(game:RewardKindLines(), "\n")
+  assert(line:find("switch=" .. switch2.ObjectId .. " kinds=1:Health,2:RoomRewardConsolationPrize drops=1:yes,2:none opener=1 runsAs=1", 1, true), line)
+  room.ChallengeEncounter = nil
+end)
+
 local s = game:SeatContext()
 eq(s.n.leak or 0, 0, "leak")
 eq(s.n.foreignWrite or 0, 0, "foreignWrite")

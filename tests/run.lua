@@ -245,6 +245,7 @@ test("rules modules do not touch the game", function()
     ["hack/own_config.lua"] = true, ["hack/dialogue.lua"] = true, ["hack/seat_block.lua"] = true,
     ["hack/aggro.lua"] = true, ["hack/seat_use.lua"] = true, ["hack/camera.lua"] = true, -- D047 P5
     ["hack/seat_world.lua"] = true, -- world events on every seat (D081, bossmp)
+    ["hack/reward_kinds.lua"] = true, -- lead 1B: reward kinds decided per seat
     -- The guest's local private dialogue (D075) runs the stock narrative in its own process.
     ["client/talk_local.lua"] = true,
     ["def.lua"] = true,

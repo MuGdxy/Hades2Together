@@ -149,7 +149,7 @@ drop（boss kill → 两席各 +1）等 p5use 合入后跑（lead 决定 (a)）�
 - **默认关闭**：代码里 `h2tSaveEnabled`/`h2tSaveRestore` 缺省为关，只有产品配置 `src/config.lua` 打开。离线测试用自己的 config 表建权威，原来会在原版 `RequestSave` 处把存档写进用户 profile 的 `Hades2Together`，后面的测试再从中恢复出陈旧的 GameState（合入 p5use 后的全套测试里 seat_context/seat_hero/seat_fields/dialogue_stock 因此失败）。
 - **占位玩家不存档**：还没人报出名字的席位（权威启动时的原版单位席、hello 之前）以占位身份 `seat<n>` 运行，原版照常读写它的值，但它不属于任何人：不存档、不算摘要、也不作为新玩家的拷贝来源（`Personal.isPlaceholder`）。第 3 次实机读回里重启后多出 `seat1`/`seat2` 两个玩家，由此发现。
 - 测试 `tests/h2t_save.lua`（7 项）：原版 `RequestSave` 触发写入且原版请求照常；保存的摘要 = 当时；不留临时文件、保留上一份；配置没打开时不写也不读；占位玩家不存档；`Saved Games` 路径拒绝；“重启”（新世界）后恢复，世界与两位玩家摘要相等、世界升级与装备回来、只恢复一次；最新文件损坏时用上一份。
-- **实机**（`live-perseat.ps1 -Only h2tsave`，视频 key `perseat/h2tsave`）：第 1 次 `perseat-20261202-104748` 世界摘要不符（拿存档后换房、重启后的“此刻”比，改为比存档时刻与恢复时刻）；第 2 次被第 2 套残留录像挡住，未执行；第 3 次 `perseat-h2tsave3`（第 1 套，9cd0091）9 项读回全部通过：换房存档 seq=1、map=F_Combat01，文件的世界摘要 `7ff87a953fd43b17` 与两位玩家摘要等于存档时刻权威的值，目录在包内；`trio stop` + `trio recover` 后从 `.cur` 恢复 seq=1，恢复时世界摘要 = 存档的，各玩家摘要 = 存档的，钱包 11/22，isolation compare 退出码 0。该次录像整段黑屏（录像工具 `notBlack=false`），已报告。
+- **实机**（`live-perseat.ps1 -Only h2tsave`，视频 key `perseat/h2tsave`）：第 1 次 `perseat-20261202-104748` 世界摘要不符（拿存档后换房、重启后的“此刻”比，改为比存档时刻与恢复时刻）；第 2 次被第 2 套残留录像挡住，未执行；第 3 次 `perseat-h2tsave3`（第 1 套，9cd0091）9 项读回全部通过：换房存档 seq=1、map=F_Combat01，文件的世界摘要 `7ff87a953fd43b17` 与两位玩家摘要等于存档时刻权威的值，目录在包内；`trio stop` + `trio recover` 后从 `.cur` 恢复 seq=1，恢复时世界摘要 = 存档的，各玩家摘要 = 存档的，钱包 11/22，isolation compare 退出码 0。该次录像整段黑屏（录像工具 `notBlack=false`），已报告。第 4 次 `perseat-h2tsave4`（录像修复合入后）11 项读回全部通过，新增两项：存档里没有占位玩家 `seat<n>`、重启后也没有（读回玩家只有 Guest1、Guest2）；世界摘要 `948586175c6a8d41` 存档、恢复一致。录像前 9 秒（前态）与重启后有画面，9–61 秒（换房到重启后重新绑定窗口）黑屏（`blackSpans=[[9,61]]`），已报告。
 
 ## 9. 根源判断与待办
 
