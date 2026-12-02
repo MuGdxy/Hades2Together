@@ -150,6 +150,8 @@
 
 热更新跨越常驻状态格式（`STATE_SCHEMA`，[模块](modules.md#常驻状态格式热更新边界)）时运行中的实例拒绝装入，`reload`/`run` 随即重启三实例（约 50 s），不会留下读不懂活对象的进程。
 
+**同步对加载器是原子的**（scale：主套三次 `reload failed`，加载器读到半同步的包，如 `hack/game.lua:57 cannot open hack/seat_world.lua`）：加载器只要有一个文件变了就重跑 `main.lua`。现在同步先写插件目录里的 `sync.hold`（内容是 os.time），这期间每次重跑 `main.lua` 都只记 `Lua reload deferred: plugin sync in progress` 并直接返回（不加载）；所有文件就位后删掉 hold，最后再写 `dual_build.lua`，由这一次改动触发唯一一次完整加载。进程的首次加载从不等待；超过 2 分钟的 hold（同步中途死掉留下的）被忽略。`trio reload` 每个实例的日志偏移取在 hold 删除的那一刻，成败只按同步完成后的那一代判定。离线测试 `tests/dual_sync.ps1`（在每一步文件操作后模拟加载器：有 hold 时延后，否则必须读到完整的新包；不理会 hold 的加载器在一次换布局中会读到 9 个半同步状态）和 `tests/reload.lua`（`main.lua` 的延后、过期 hold、首次加载）。
+
 `reload`、`run` 和 `prepare` 用 `tools/dual/plugin.ps1` 的 `Write-DualPluginFiles` 同步插件：先删掉包清单里没有的 `.lua` 文件和因此变空的目录（例如别的分支留下的 `test/init.lua`、`ready.lua`），再写入有变化的文件；非 Lua 文件（安装带的 `manifest.json`）保留。同步改到了协调器 `src/reload.lua`（`main.lua` 缓存它，热更新换不掉）时，`trio reload`/`run` 自动把三实例停掉再按新文件启动，返回 `state = restarted`（`run` 视同成功）；`dual reload` 返回 `restart-required`，需 `dual stop` + `dual start`。离线测试 `tests/dual_fastloop.ps1` 来回切换两种布局。
 
 ### 真实 Saved Games 守卫（D040，shotiso）
