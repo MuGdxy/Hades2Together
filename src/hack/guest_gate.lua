@@ -215,7 +215,8 @@ end
 
 -- World write requests (hub H5, §1.3 (a)): retail's data part runs on the
 -- authority; in local mode the use becomes a claim (route below).
-Gate.LOCAL_CLAIMS = { "UseGardenPlot", "GardenPlantSeed", "HandleGhostAdminPurchase" }
+Gate.LOCAL_CLAIMS = { "UseGardenPlot", "GardenPlantSeed", "HandleGhostAdminPurchase", "CashOutQuest",
+  "QuestScreenShowDescription" }
 -- Hooked for the local mode's sync checks only (main story gift tiers, H7);
 -- any other call of them passes to retail in local mode.
 Gate.LOCAL_SYNC_HOOKS = { "GiveGift" }
@@ -233,7 +234,7 @@ Gate.ROUTED = { "StartRoom", "RestoreUnlockRoomExits", "DeathAreaRoomTransition"
 function Gate.new()
   return { installed = false, hooks = Hooks.new(), rejected = {}, seq = 0,
     startRoom = 0, failures = {}, log = {}, follows = 0, refusedLoads = {},
-    config = {}, configRefused = {}, spawns = { view = 0, passed = 0, hidden = 0, destroyed = 0 }, localSpawned = {},
+    config = {}, configRefused = {}, spawns = { view = 0, passed = 0, hidden = 0, destroyed = 0 }, localSpawned = {}, pendingDestroy = {}, frame = 0,
     startFailed = 0, exitFromDoor = { uses = 0, sent = 0, failed = 0 }, followTimeouts = 0,
     mode = "view", modes = { ["local"] = 0, view = 0 }, localPassed = 0 }
 end
@@ -589,6 +590,50 @@ function route.GardenPlantSeed(state, g, screen, button, args)
   return nil
 end
 
+-- The Fated List on the local screen (M0 G11; the authority's Game:QuestLog,
+-- hack/quest_log.lua). Selecting an entry (retail QuestScreenShowDescription,
+-- QuestPresentation.lua:43-113) shows it as retail does and, the first time,
+-- asks the authority to record the view (QuestsViewed is world; the local
+-- write is replaced by the answer's commit). Cashing out (retail
+-- CashOutQuest, QuestLogLogic.lua:211) is the authority's: the status once
+-- and a reward for every seat (D060-2); here only the button's own retail
+-- reaction (no second press, the flash stops), the reward and the status
+-- arrive with the answer's commit. Puppet mode: refused (D040).
+local function questClaim(state, op, name)
+  state.questClaims = state.questClaims or { view = 0, cashout = 0, refused = 0 }
+  local c = state.questClaims
+  local send = state.hubClaim
+  if type(send) ~= "function" or type(name) ~= "string" then c.refused, c.last = c.refused + 1, "no client"; return nil end
+  local ok, why = send("quest", name, op)
+  if ok then c[op], c.last = c[op] + 1, op .. " " .. name else c.refused, c.last = c.refused + 1, tostring(why) end
+  return ok
+end
+
+function route.QuestScreenShowDescription(state, g, button, ...)
+  count(state, "QuestScreenShowDescription")
+  if state.mode ~= "local" then return nil end
+  local data = type(button) == "table" and button.Data or nil
+  local first = type(data) == "table" and type(g.GameState) == "table" and not (g.GameState.QuestsViewed or {})[data.Name]
+  local results = table.pack(original(state, g, "QuestScreenShowDescription")(button, ...))
+  if first then questClaim(state, "view", data.Name) end
+  return table.unpack(results, 1, results.n)
+end
+
+function route.CashOutQuest(state, g, screen, button)
+  count(state, "CashOutQuest")
+  if state.mode ~= "local" then return nil end
+  local data = type(button) == "table" and button.Data or nil
+  if type(data) ~= "table" then return nil end
+  -- retail's own guard (QuestLogLogic.lua:214-216), on this window's world
+  if data.CompleteGameStateRequirements ~= nil and not g.IsGameStateEligible(data, data.CompleteGameStateRequirements) then return nil end
+  if (g.GameState.QuestStatus or {})[data.Name] == "CashedOut" then return nil end
+  if questClaim(state, "cashout", data.Name) then
+    button.OnPressedFunctionName = nil
+    if type(g.StopFlashing) == "function" then pcall(g.StopFlashing, { Id = button.Id }) end
+  end
+  return nil
+end
+
 -- A cauldron purchase on the local screen (retail HandleGhostAdminPurchase,
 -- GhostAdminLogic.lua): a world purchase is the team's (perseat D061-6, hub
 -- H7): in local mode it becomes a purchase start; every online seat
@@ -647,9 +692,23 @@ local function gameplayObject(g, args)
   return false
 end
 
+-- Destroys the hidden obstacle id (if it still exists) and forgets it.
+local function destroyLocal(state, g, id)
+  if type(g.IdExists) ~= "function" or g.IdExists({ Id = id }) then pcall(g.Destroy, { Id = id }) end
+  state.localSpawned[id] = nil
+  if state.pendingDestroy then state.pendingDestroy[id] = nil end
+  state.spawns.destroyed = state.spawns.destroyed + 1
+end
+
 -- Hides a local gameplay Thing at once; an obstacle is destroyed on the next
--- scheduler step (the stock caller still uses the id in this one). A unit
--- (a stock summon) stays hidden: its Lua threads may still address it.
+-- guest frame (Gate.frame: the stock caller still uses the id in the code that
+-- spawned it, which has yielded or ended by then). A unit (a stock summon)
+-- stays hidden: its Lua threads may still address it. D079: the destroy waits
+-- for that frame, not for a duration (it was a wait(0.02) thread).
+-- Convention (lead, flaky): a stock caller that waits in the same task and
+-- uses the id after that wait is not safe here (the obstacle may be gone by
+-- then, as it could after the old 0.02 s). No such stock path is known; one
+-- found later needs its own signal (the task's end), not a longer wait.
 local function hideLocal(state, g, id, name, unit)
   if type(id) ~= "number" or id <= 0 then return end
   state.localSpawned[id] = { name = tostring(name), unit = unit }
@@ -659,16 +718,23 @@ local function hideLocal(state, g, id, name, unit)
   pcall(g.SetThingProperty, { DestinationId = id, Property = "StopsProjectiles", Value = false })
   state.spawns.hidden = state.spawns.hidden + 1
   if unit or type(g.Destroy) ~= "function" then return end
-  local function destroy()
-    if type(g.IdExists) ~= "function" or g.IdExists({ Id = id }) then pcall(g.Destroy, { Id = id }) end
-    state.localSpawned[id] = nil
-    state.spawns.destroyed = state.spawns.destroyed + 1
+  -- No stock scheduler (a plain call, offline harnesses): nothing can still be using the id.
+  if type(g.thread) ~= "function" then return destroyLocal(state, g, id) end
+  state.pendingDestroy = state.pendingDestroy or {}
+  state.pendingDestroy[id] = state.frame or 0
+end
+
+-- Per guest frame (client/guest.lua, before the view update): the frame count
+-- moves on and every obstacle hidden in an earlier frame is destroyed.
+function Gate.frame(state, g)
+  state.frame = (state.frame or 0) + 1
+  local due = {}
+  for id, frame in pairs(state.pendingDestroy or {}) do
+    if frame < state.frame then due[#due + 1] = id end
   end
-  if type(g.thread) == "function" and type(g.wait) == "function" then
-    pcall(g.thread, function() g.wait(0.02); destroy() end)
-  else
-    destroy()
-  end
+  table.sort(due)
+  for _, id in ipairs(due) do destroyLocal(state, g, id) end
+  return #due
 end
 
 -- Gate.SPAWN_WATCH: a view spawn (H2TView) and a presentation spawn pass;

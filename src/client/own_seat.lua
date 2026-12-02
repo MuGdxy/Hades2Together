@@ -34,7 +34,8 @@ local Own = {
   HIT_HOLD = 0.5, -- seconds after an authority dmg on the seat: errors snap
   HISTORY = 256, -- seq records kept
   SAMPLES = 4096, -- error samples kept per run for the percentiles
-  STEADY = 1.0, -- seconds without input before the steady state
+  STEADY = 1.0, -- seconds without input before the steady state (kept by D079: the definition of
+               -- "the player is idle" for the steady-state error readback, not a completion test)
   TURN = 20, -- degrees; config.ownTurnThreshold: facing errors above it turn the local hero
   BLOCK = "H2TOwnSeat",
 }
@@ -514,10 +515,10 @@ function Own.lines(own, now, lines)
   local pad = own.padEdges and own.padEdges.stats
   for name, n in pairs(pad and pad.unsupported or {}) do unsupported[#unsupported + 1] = name .. ":" .. n end
   table.sort(unsupported)
-  lines[#lines + 1] = ("ownActions run=%s local=%s authority=%s match=%.3f presence=%.3f actions=%d snaps=%d padTaps=%d padExpanded=%d padWaits=%d padUnsupported=%s"):format(
+  lines[#lines + 1] = ("ownActions run=%s local=%s authority=%s match=%.3f presence=%.3f actions=%d snaps=%d padTaps=%d padExpanded=%d padWaits=%d padResets=%d padUnsupported=%s"):format(
     tostring(own.run or "none"), fires(own.localFires), fires(own.authFires), match,
     Own.actionPresence(own.localFires, own.authFires), actions, own.snapsSeen,
-    pad and pad.taps or 0, pad and pad.expanded or 0, pad and pad.waits or 0,
+    pad and pad.taps or 0, pad and pad.expanded or 0, pad and pad.waits or 0, pad and pad.resets or 0,
     #unsupported > 0 and table.concat(unsupported, ",") or "none")
   lines[#lines + 1] = ("ownTimeScale value=%s applied=%d"):format(tostring(own.timeScaleValue or 1), own.timeScaleApplied or 0)
 end

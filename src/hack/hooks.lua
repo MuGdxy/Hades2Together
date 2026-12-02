@@ -34,6 +34,9 @@
 --                                       original (1 when hooked, 0 when not)
 --   Hooks.lines(reg, g)                 status rows
 local Hooks = {}
+-- Declared task identity (D076): every chain link runs the retail original.
+-- Some tests load this file on its own, without import: no declarations then.
+local TaskAlias = type(import) == "function" and import("hack/task_alias.lua") or { wrap = function(w) return w end }
 
 -- Default priorities by owner (lower = further out). The seat context is
 -- outermost on Damage: it decides whose hero the rest of the chain runs as
@@ -76,10 +79,13 @@ local function rebuild(chain)
     return a.owner < b.owner
   end)
   local original = chain.original
-  local call = function(...) return original(...) end
+  -- Every link of the chain runs the retail original in the end: a hook that
+  -- hands its nextFn to thread() or a seat scope (story's flashback) hands
+  -- retail work, declared as such (hack/task_alias.lua).
+  local call = TaskAlias.wrap(function(...) return original(...) end, original)
   for i = #list, 1, -1 do
     local fn, nextFn = list[i].fn, call
-    call = function(...) return fn(nextFn, ...) end
+    call = TaskAlias.wrap(function(...) return fn(nextFn, ...) end, original)
   end
   chain.call, chain.order = call, list
 end
@@ -152,7 +158,7 @@ local function detach(reg, g, name)
   if chain.dispatcher and g[name] == chain.dispatcher then g[name] = chain.original end
   -- A retained dispatcher (a coroutine, another mod's upvalue) still reaches retail.
   local original = chain.original
-  chain.call = function(...) return original(...) end
+  chain.call = TaskAlias.wrap(function(...) return original(...) end, original)
   if chain.dispatcher then reg.dispatchers[chain.dispatcher] = nil end
   reg.chains[name] = nil
   reg.n.restored = reg.n.restored + 1

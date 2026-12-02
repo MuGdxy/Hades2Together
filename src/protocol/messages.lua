@@ -48,6 +48,20 @@ function Messages.error(reason)
   return { t = "error", reason = reason }
 end
 
+-- D087: the authority holds a new identity's hello unseated while the team is
+-- in a night (new players are seated only at the crossroads); the connection
+-- stays open and the authority seats it (welcome) when that changes.
+Messages.QUEUE_REASONS = { night = true, loading = true }
+function Messages.queue(reason)
+  return { t = "queue", reason = reason }
+end
+
+function Messages.validQueue(msg)
+  if type(msg) ~= "table" or msg.t ~= "queue" or not Messages.QUEUE_REASONS[msg.reason] then return false end
+  for k in pairs(msg) do if k ~= "t" and k ~= "reason" then return false end end
+  return true
+end
+
 local function integer(value, min, max)
   return type(value) == "number" and value >= min and value <= max and value % 1 == 0
 end
@@ -169,6 +183,30 @@ local function set(...)
   return out
 end
 
+-- D088: a player's personal closure (gameplay/closure.lua) in parts, both
+-- ways: the window sends the one it brings after its welcome; the authority
+-- sends the seat's on `leave`. closureAck: the authority adopted (or refused)
+-- the one the window brought.
+Messages.CLOSURE_PART_BYTES = 48 * 1024
+Messages.CLOSURE_MAX_PARTS = 64
+function Messages.closurePart(id, i, n, s) return { t = "closure", id = id, i = i, n = n, s = s } end
+function Messages.validClosurePart(msg)
+  return type(msg) == "table" and msg.t == "closure" and integer(msg.id, 1, 2^31) and integer(msg.n, 1, Messages.CLOSURE_MAX_PARTS)
+    and integer(msg.i, 1, msg.n) and type(msg.s) == "string" and #msg.s <= Messages.CLOSURE_PART_BYTES
+    and onlyKeys(msg, set("t", "id", "i", "n", "s"))
+end
+function Messages.closureAck(id, result, applied, refused, dropped)
+  return { t = "closureAck", id = id, result = result, applied = applied, refused = refused, dropped = dropped }
+end
+function Messages.validClosureAck(msg)
+  return type(msg) == "table" and msg.t == "closureAck" and integer(msg.id, 1, 2^31)
+    and (msg.result == "adopted" or msg.result == "refused") and integer(msg.applied, 0, 2^31)
+    and integer(msg.refused, 0, 2^31) and integer(msg.dropped, 0, 2^31)
+    and onlyKeys(msg, set("t", "id", "result", "applied", "refused", "dropped"))
+end
+function Messages.leave() return { t = "leave" } end
+function Messages.validLeave(msg) return type(msg) == "table" and msg.t == "leave" and onlyKeys(msg, set("t")) end
+
 local function denseArray(list, maxCount, item)
   if type(list) ~= "table" or #list > maxCount then return false end
   local count = 0
@@ -194,7 +232,14 @@ Messages.ACT_PHASES = ACT_PHASES
 local ACT_FIELDS = set("w", "ph", "t0")
 -- mode: "local" while the room is the Crossroads in local mode (D068,
 -- docs/research/hub-local.md): each seat runs its own Crossroads.
-local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "mode", "tm")
+local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "mode", "tm", "fb", "cr")
+-- The story scenes (M0 G12/G13, docs/story.md): the remembrance (hack/flashback.lua:
+-- by = the seat playing the form, ph = on | back) and the end credits
+-- (hack/credits.lua: ph, el = scroll seconds so far, dur = the schedule's length).
+local FLASHBACK_FIELDS = set("by", "form", "ph")
+local FLASHBACK_PHASES = set("on", "back")
+local CREDITS_FIELDS = set("ph", "el", "dur")
+local CREDITS_PHASES = set("finale", "scroll", "ended", "done")
 -- Cross-room exit vote (D039, authority/exit_vote.lua): the prompt is state.
 local EXIT_FIELDS = set("id", "door", "to", "reward", "initiator", "t0", "deadline", "left", "votes", "res")
 local EXIT_VOTES = set("confirm", "cancel", "pending", "offline")
@@ -298,8 +343,21 @@ function Messages.validDialogue(d)
     and optional(vote.res, function(v) return integer(v, 1, #d.ch) end) and optional(vote.dec, isSeat)
 end
 
+function Messages.validFlashback(fb)
+  return type(fb) == "table" and onlyKeys(fb, FLASHBACK_FIELDS) and isSeat(fb.by)
+    and Messages.validResourceName(fb.form) and FLASHBACK_PHASES[fb.ph] == true
+end
+
+function Messages.validCredits(cr)
+  return type(cr) == "table" and onlyKeys(cr, CREDITS_FIELDS) and CREDITS_PHASES[cr.ph] == true
+    and optional(cr.el, function(v) return finiteNumber(v) and v >= 0 end)
+    and optional(cr.dur, function(v) return finiteNumber(v) and v >= 0 end)
+end
+
 local function validRoom2(room)
   return type(room) == "table" and onlyKeys(room, ROOM_FIELDS) and Messages.validResourceName(room.name)
+    and optional(room.fb, Messages.validFlashback)
+    and optional(room.cr, Messages.validCredits)
     and optional(room.exit, Messages.validExit)
     and optional(room.gat, Messages.validGather)
     -- D075: the one shared dialogue (private dialogues play on their seat's guest).
@@ -635,15 +693,20 @@ end
 -- that carries the result (v), or denied with why.
 -- arg: the kind's argument (plant: the seed's resource name); multi: plant
 -- every empty plot too (retail's multi-plant button).
-Messages.HUB_CLAIM_KINDS = set("harvest", "plant")
+-- quest: the Fated List (M0 G11, hack/quest_log.lua): target the quest's
+-- name, arg view | cashout.
+Messages.HUB_CLAIM_KINDS = set("harvest", "plant", "quest")
+Messages.QUEST_OPS = set("view", "cashout")
 function Messages.hubClaim(id, kind, target, arg, multi)
   return { t = "hubClaim", id = id, kind = kind, target = target, arg = arg, multi = multi or nil }
 end
 function Messages.validHubClaim(msg)
   return type(msg) == "table" and msg.t == "hubClaim" and onlyKeys(msg, set("t", "id", "kind", "target", "arg", "multi")) and isId(msg.id)
-    and Messages.HUB_CLAIM_KINDS[msg.kind] == true and isId(msg.target)
+    and Messages.HUB_CLAIM_KINDS[msg.kind] == true
     and (msg.arg == nil or Messages.validResourceName(msg.arg)) and (msg.multi == nil or msg.multi == true)
     and (msg.kind ~= "plant" or msg.arg ~= nil)
+    and (msg.kind == "quest" and Messages.validResourceName(msg.target) and Messages.QUEST_OPS[msg.arg] == true
+      or msg.kind ~= "quest" and isId(msg.target))
 end
 function Messages.hubClaimResult(id, ok, why, v)
   return { t = "hubClaimResult", id = id, ok = ok, why = why, v = v }

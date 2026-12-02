@@ -420,6 +420,36 @@ do
       local ok, why = pcall(g.HandleGhostAdminPurchase, {}, { Data = data })
       return reply((ok and "ok" or ("err " .. tostring(why))) .. " buy=" .. buyItem)
     end
+    -- <id> quest open|close|view <Quest>|cashout <Quest>: the guest's own Fated List
+    -- (M0 G11) driven through retail's screen functions, the ones its buttons call
+    -- (D037): OpenQuestLogScreen (UseQuestLog's screen), MouseOverQuest on an entry
+    -- (-> QuestScreenShowDescription), CashOutQuest on an entry, CloseQuestLogScreen.
+    -- The guest gate turns the view and the cash out into claims (quest:<name>).
+    local questOp, questName = line:match("^%d+ quest (%a+) ?([%w_]*)$")
+    if questOp then
+      local screen = type(g.ScreenAnchors) == "table" and g.ScreenAnchors.QuestLogScreen or nil
+      local open = type(screen) == "table" and type(g.IsScreenOpen) == "function" and g.IsScreenOpen("QuestLog")
+      if questOp == "open" then
+        if open then return reply("ok quest open=already") end
+        local ok, why = pcall(g.thread, g.OpenQuestLogScreen)
+        return reply((ok and "ok" or ("err " .. tostring(why))) .. " quest open")
+      end
+      if not open then return reply("err quest " .. questOp .. ": the Fated List is not open") end
+      if questOp == "close" then
+        local ok, why = pcall(g.thread, g.CloseQuestLogScreen, screen)
+        return reply((ok and "ok" or ("err " .. tostring(why))) .. " quest close")
+      end
+      local button
+      for _, c in pairs(screen.Components or {}) do
+        if type(c) == "table" and type(c.Data) == "table" and c.Data.Name == questName and c.Screen == screen then button = c end
+      end
+      if not button then return reply("err quest " .. questOp .. ": no entry " .. tostring(questName) .. " on the list") end
+      local fn = questOp == "view" and g.MouseOverQuest or questOp == "cashout" and g.CashOutQuest or nil
+      if not fn then return reply("err quest op " .. questOp) end
+      local ok, why
+      if questOp == "view" then ok, why = pcall(g.thread, fn, button) else ok, why = pcall(g.thread, fn, screen, button) end
+      return reply((ok and "ok" or ("err " .. tostring(why))) .. " quest " .. questOp .. "=" .. questName)
+    end
     -- <id> near <UnitName>: this guest's local hero next to that unit (an NPC of this Crossroads).
     -- <id> talk <NpcName> <TextLines>: that NPC's line set played here as retail's UseNPC
     -- would (PlayTextLines(npc, lines)); the guest gate decides what a local play becomes (H7).
@@ -619,8 +649,15 @@ do
           -- Play:step returns before its own bookkeeping while retryAt is in the future.
           self.connection = "left"
           reply(("%s ok leave at=%.6f connects=%s"):format(id, now, tostring(self.connects)))
-        elseif verb == "rejoin" and probe.left then
-          probe.left, self.retryAt, self.connection = false, 0, "retrying"
+        elseif verb == "depart" and self.client and self.connection == "joined" then
+          -- D088: leave the session the product way (Play:leave, the same function as a
+          -- leave button): the authority sends this seat's closure, the window writes it.
+          local ok, why = self:leave()
+          reply(("%s %s depart at=%.6f%s"):format(id, ok and "ok" or "err", now, ok and "" or (" " .. tostring(why))))
+        elseif verb == "rejoin" and (probe.left or self.left) then
+          probe.left = false
+          if self.left then self:rejoin() end
+          self.retryAt, self.connection = 0, "retrying"
           reply(("%s ok rejoin at=%.6f"):format(id, now))
         elseif verb == "scripterror" then
           -- shotiso (D040): one stock script error on this guest (tools/testpkg/fault.lua).
@@ -667,6 +704,32 @@ do
         file:close()
       end
     end
+  end
+end
+-- The runtime execution trace on this guest (D076, test/serialtrace.lua):
+-- `trio serialtrace guest <seat> <verb ...>` writes serialtrace-test.txt
+--   <id> on [run=..] | pause | resume | off | status | dump [<file>] | fault commit|claims on|off
+-- and reads serialtrace-reply.txt: <id> OK ...|ERR ...
+do
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local traceStep = Play.step
+  function Play:step(game, menuOpen)
+    traceStep(self, game, menuOpen)
+    local now = self.socket.gettime()
+    if now < (self.serialTraceNext or 0) then return end
+    self.serialTraceNext = now + 0.1
+    local file = io.open(root .. "serialtrace-test.txt", "r")
+    if not file then return end
+    local line = file:read("*l") or ""
+    file:close()
+    local id, rest = line:match("^(%d+) (.+)$")
+    if not id or id == self.serialTraceId then return end
+    self.serialTraceId = id
+    local words = { "serialtrace" }
+    for w in rest:gmatch("%S+") do words[#words + 1] = w end
+    local ok, text = pcall(function() return import("test/serialtrace.lua").guestCommand(self, words) end)
+    local out = io.open(root .. "serialtrace-reply.txt", "w")
+    if out then out:write(id, " ", ok and tostring(text) or ("ERR " .. tostring(text)), "\n"); out:close() end
   end
 end
 -- END tools/dual/guest-probe.lua

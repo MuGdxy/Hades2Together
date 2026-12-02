@@ -80,9 +80,11 @@ function Status.lines(state, g, lines)
   for id, spawn in pairs(state.localSpawned or {}) do live[#live + 1] = id .. ":" .. spawn.name end
   table.sort(live)
   local spawns = state.spawns or {}
-  lines[#lines + 1] = ("gateLocal %s view=%d passed=%d hidden=%d destroyed=%d hiddenLive=%s"):format(
+  local pending = 0
+  for _ in pairs(state.pendingDestroy or {}) do pending = pending + 1 end
+  lines[#lines + 1] = ("gateLocal %s view=%d passed=%d hidden=%d destroyed=%d pendingDestroy=%d frame=%d hiddenLive=%s"):format(
     counts(state, Gate.LOCAL_SPAWN, "rejected") .. " " .. counts(state, Gate.SPAWN_WATCH, "rejected"),
-    spawns.view or 0, spawns.passed or 0, spawns.hidden or 0, spawns.destroyed or 0,
+    spawns.view or 0, spawns.passed or 0, spawns.hidden or 0, spawns.destroyed or 0, pending, state.frame or 0,
     #live > 0 and table.concat(live, ",") or "none")
   lines[#lines + 1] = ("gateStart failed=%d error=%s migrated=%d"):format(state.startFailed or 0,
     state.startError and tostring(state.startError):gsub("%s", "_") or "none", state.migrated or 0)
@@ -94,6 +96,10 @@ function Status.lines(state, g, lines)
   local fromDoor = state.exitFromDoor
   lines[#lines + 1] = ("gateExitVote exitVoteFromDoor=%d sent=%d failed=%d last=%s"):format(fromDoor.uses, fromDoor.sent,
     fromDoor.failed, fromDoor.last and (tostring(fromDoor.last):gsub("%s", "_")) or "none")
+  -- The Fated List on the local screen (M0 G11): the claims it sent.
+  local quest = state.questClaims or { view = 0, cashout = 0, refused = 0 }
+  lines[#lines + 1] = ("gateQuest view=%d cashout=%d refused=%d last=%s"):format(quest.view, quest.cashout, quest.refused,
+    quest.last and (tostring(quest.last):gsub("%s", "_")) or "none")
   local session = g.SessionState
   lines[#lines + 1] = ("gateSession BlockSpawns=%s BlockHeroDeath=%s"):format(
     tostring(type(session) == "table" and session.BlockSpawns), tostring(type(session) == "table" and session.BlockHeroDeath))

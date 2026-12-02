@@ -147,7 +147,7 @@ M0 表里用到而原来没有的条件，逐个列出：
 | `resource <席> <名> <比较> <n>` | 该席钱包 | 已实现；perseat 之前只有席 1（原版 `GameState.Resources`），其他席明确拒绝 |
 | `map=<名>`（含 Hub） | Hub 房间优先 | 已实现（服务器侧）；`guests=<地图>` 读两访客 |
 | `dialogue=idle\|playing` | p2 已实现（`dual-dialogue.txt`） | 沿用 |
-| `credits=done` | `CurrentRun.PlayedTrueEnding`（`EndCreditsExitTimer`，PresentationBiomeI.lua:2465） | 已实现；片尾的访客读回属 G13 |
+| `credits=done` | `CurrentRun.PlayedTrueEnding`（`EndCreditsExitTimer`，PresentationBiomeI.lua:2465），且每个访客窗口的滚动跑完（G13，[story](story.md) §3）；另有 `credits=scroll`、`flashback=on\|none` | 已实现 |
 | `vote=…` | 出门投票阶段 `exitVote phase` | 已实现 |
 | `talk=…`、`talkline=<n>`、`talkview <席> <n>` | 对白状态与选项投票（D056/D057，G7） | 已实现，见 `docs/dialogue.md`；前态 `npc queue/spawn/bring` |
 | 其余字段型条件（如 `RemainingClockworkGoals=0`、`SpawnRecord.SoulPylon>=6`） | `field <path> <op> <value>` | 已实现，op `== != >= <= > <` |
@@ -289,4 +289,4 @@ M0 表里用到而原来没有的条件，逐个列出：
 3. **P5 守卫选目标**：原版 AI 只认 `CurrentRun.Hero`：`GetTargetId` 的 `TargetPlayerIfNoTarget`（EnemyAILogic.lua:5590-5592）、`StagedAI` 在 `CurrentRun.Hero.IsDead` 时整段停止（EnemyAILogic.lua:5603-5607）。席 2 不会被守卫当目标，席 1 倒下守卫 AI 停。
 4. **访客守卫血条**（guestui）：快照带守卫的 `hp/mhp`（两访客读回一致），但访客视图没有原版 Boss 血条（`UseBossHealthBar`，`CreateBossHealthBar`）与阶段动画的呈现。
 5. **房间中途检查点**（M0 缺机制）：击杀前态每次从房间入口检查点用 CLI 推进（越线、清召唤），可重复，但每次 1–2 分钟；中途检查点能把它变成一次恢复。
-6. **人数缩放**（scale，D058-7）：守卫血量不随人数放大；读回的绝对血量以 1 倍为准。
+6. **人数缩放**（scale，D058-7）：已实现（`docs/scale.md`）。trio 两席在线开战时守卫与敌人的最大血量是原版的 1.5 倍（`config.scale.hp[2]`，D086：按开战时人数锁定）；阶段血线是百分比，`boss hp <p%>`/`phase` 不受影响；比较绝对血量时读 `trio scale status` 的 `base`（原版值）与 `k`。

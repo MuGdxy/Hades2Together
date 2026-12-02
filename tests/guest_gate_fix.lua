@@ -204,6 +204,32 @@ test("DoPatches and UpdateTimers run as stock in memory; persistence and platfor
   eq(GateStatus.total(state, Gate.PLATFORM), 0)
 end)
 
+-- D079: a hidden local obstacle is destroyed on the next guest frame
+-- (Gate.frame), not after a wait; the stock caller can still use the id in the
+-- code that spawned it, however long that takes on the clock.
+test("a hidden local obstacle is destroyed on the next guest frame, never in its own", function()
+  local g = stockGame()
+  local alive, destroyed, nextId = {}, {}, 700
+  g.SpawnObstacle = function() nextId = nextId + 1; alive[nextId] = true; return nextId end
+  g.IdExists = function(args) return alive[args.Id] == true end
+  g.Destroy = function(args) alive[args.Id] = nil; destroyed[#destroyed + 1] = args.Id end
+  for _, name in ipairs({ "SetAlpha", "UseableOff", "SetThingProperty" }) do g[name] = function() end end
+  g.wait = function() error("the gate must not wait for a duration") end
+  local state = Gate.new()
+  Gate.install(state, g, "test")
+  local first = g.SpawnObstacle({ Name = "LobAmmoPack", AttachedTable = {} })
+  eq(state.spawns.hidden, 1); eq(alive[first], true, "still there for its caller")
+  eq(Gate.frame(state, g), 1, "destroyed on the next frame")
+  eq(alive[first], nil); eq(state.localSpawned[first], nil); eq(state.spawns.destroyed, 1)
+  local second = g.SpawnObstacle({ Name = "LobAmmoPack", AttachedTable = {} })
+  local line
+  local lines = {}; GateStatus.lines(state, g, lines)
+  for _, l in ipairs(lines) do if l:find("^gateLocal ") then line = l end end
+  eq(line:match("pendingDestroy=(%d+)"), "1", line)
+  eq(Gate.frame(state, g), 1); eq(alive[second], nil)
+  eq(Gate.frame(state, g), 0, "nothing twice"); eq(#destroyed, 2); eq(state.spawns.destroyed, 2)
+end)
+
 -- ----------------------------------------------------------------- view ----
 
 local function snap(tick, time, inst, name, ents)

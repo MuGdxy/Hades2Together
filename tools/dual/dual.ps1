@@ -31,12 +31,26 @@ public static class H2TDualTitle {
 '@
 }
 
-function Read-DualText([string]$Path) {
-    for ($attempt = 0; $attempt -lt 5; $attempt++) {
-        try { if (Test-Path -LiteralPath $Path) { return [IO.File]::ReadAllText($Path).Trim() } else { return $null } }
-        catch [IO.IOException] { Start-Sleep -Milliseconds 20 }
+# A probe file's text, or $null when it does not exist (no data yet). D079: a
+# sharing violation (the probe or a scanner holding the file for a moment) is
+# read again until it opens; only one that lasts the whole guard is a failure,
+# and that throws (a read failure is not "no data").
+function Read-DualText([string]$Path, [double]$GuardSeconds = 10) {
+    # One catch that looks at the exception itself: Windows PowerShell 5.1 returned
+    # with $null from its typed catch clauses on a later call in the same process (flaky;
+    # observed in tests/trio_milestone.ps1, the exact construct not narrowed down).
+    $deadline = [DateTime]::UtcNow.AddSeconds($GuardSeconds)
+    while ($true) {
+        if (!(Test-Path -LiteralPath $Path)) { return $null }
+        $text = $null; $failure = $null
+        try { $text = [IO.File]::ReadAllText($Path) } catch { $failure = $_.Exception }
+        if ($null -eq $failure) { return $text.Trim() }
+        while ($failure -is [Management.Automation.MethodInvocationException] -and $failure.InnerException) { $failure = $failure.InnerException }
+        if ($failure -is [IO.FileNotFoundException] -or $failure -is [IO.DirectoryNotFoundException]) { return $null }
+        if (!($failure -is [IO.IOException] -or $failure -is [UnauthorizedAccessException])) { throw $failure }
+        if ([DateTime]::UtcNow -ge $deadline) { throw "Read-DualText $Path`: still unreadable after $GuardSeconds s: $($failure.Message)" }
+        Start-Sleep -Milliseconds 20
     }
-    return $null
 }
 
 function Read-DualFields([string]$Line) {

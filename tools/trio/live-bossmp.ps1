@@ -27,7 +27,10 @@
 #   L6 Typhon fake    pre: bossQ pushed to stage 4's zero line, aggro force TyphonHead 2;
 #      death          action: boss phase 5; post: both seats polymorphed (D081-1), capture point
 #                     progress with only seat 2 in the circle
-param([string]$Out = "$env:TEMP\h2t-bossmp-live", [string]$Label = 'bossmp', [string[]]$Only = @(), [switch]$Publish)
+# -SerialTrace <dir>: each item's action is also traced for tools/research/serialcheck.py (D076):
+# `trio serialtrace on run=<item>` with the recording (after the pre-state), dumped to <dir>\<item>.
+param([string]$Out = "$env:TEMP\h2t-bossmp-live", [string]$Label = 'bossmp', [string[]]$Only = @(), [switch]$Publish,
+    [string]$SerialTrace = '')
 . "$PSScriptRoot\..\seatctx\p4-common.ps1"
 
 $PublishPy = 'C:\Users\81946\Projects\GenesisSimEngine\agent-server\data\tmp\Es3xLA5-iG7B\site\h2t-videos\publish.py'
@@ -196,10 +199,15 @@ function Push-Stage($g, [int]$Stage) {
 function StartRecord([string]$Item) {
     $r = TrioSoft @('record', 'start', "$Label-$Item")
     if (!$r) { Check $Item 'recording started (D042)' $false 'record start failed' } else { $script:recording = $Item }
+    if ($SerialTrace) { $null = Trio @('serialtrace', 'on', "run=$Item") }
 }
 function StopRecord {
     if (!$script:recording) { return }
     $item = $script:recording; $script:recording = $null
+    if ($SerialTrace) {
+        $null = TrioSoft @('serialtrace', 'dump', (Join-Path $SerialTrace $item))
+        $null = TrioSoft @('serialtrace', 'off')
+    }
     $r = TrioSoft @('record', 'stop')
     $script:videos += [ordered]@{ item = $item; file = $(if ($r) { $r.file } else { $null }) }
 }
@@ -292,7 +300,9 @@ try {
         Check 'L2' 'post: seat 2 released' $free "2: blk=$(Field $post[2] 'blk')"
         Check 'L2' 'post: seat 2 thrown (moved > 100 from the grab start)' ((Dist (Pos $post[2]) (Pos $pre[2])) -gt 100) "$((Pos $pre[2]) -join ',') -> $((Pos $post[2]) -join ',')"
         $null = Trio @('aggro', 'force', 'off')
-        $null = TrioSoft @('teleport', '2', 'near', 'Polyphemus', '900')
+        # Beside seat 1 (900 from the boss, it moved freely in the during probe): 'near Polyphemus'
+        # put seat 2 wherever the boss stood then - against a wall in 3 of 4 traced runs (serialcheck).
+        $null = TrioSoft @('teleport', '2', 'near', 'seat:1', '150')
         $dx2 = MoveProbe 2 0.5
         if ($dx2 -lt 60) { $script:dir[2] = -$script:dir[2]; $dx2 = MoveProbe 2 0.5 }
         Check 'L2' 'post: seat 2 moves again' ($dx2 -ge 60) "dx=$dx2"
@@ -472,6 +482,30 @@ try {
         Check 'L6' 'post: every seat out: the progress holds (retail: no tick outside)' (!$moved) "progress $v2 -> $(StateValue $cp)"
         GuestRule9 'L6'
         $null = Trio @('aggro', 'force', 'off')
+        StopRecord
+    }
+
+    if (Want 'D6') {
+        # ---- D6 (diagnosis, lead): how much a seat's hit takes off the vow Typhon head, stage 1 and stage 4 ----
+        # attacker seat 1 (the retail unit's seat = retail single-player's hero), seat 2 (a guest), none;
+        # retail CalculateDamageMultipliers in the attacker's context and one retail Damage of 1000 each.
+        $g = $Guardians.Q
+        Note "`n## D6 誓约提丰头的伤害（诊断）"
+        Enter-Boss $g
+        StartRecord 'D6'
+        foreach ($stage in 1, 2) {
+            $u = Push-Stage $g $stage
+            $null = Advance-Until @('boss', 'invulnerable', '==', 'none', '--unit', $g.boss) 150
+            # stage 2: sampled over time (run 17: a 1000 hit took 0 with multipliers 1, invulnerable none)
+            $samples = if ($stage -eq 2) { @('1', '2', 'none', '1', '2', 'none', '1', '1', '1', '1') } else { @('1', '2', 'none') }
+            foreach ($who in $samples) {
+                Start-Sleep -Milliseconds 500
+                $r = TrioSoft @('bossmp', 'damage', 'TyphonHead', $who, '1000')
+                $row = if ($r) { $r.header } else { 'no reply' }
+                Note "D6 stage $stage attacker=$who`: $row"
+                Check 'D6' "stage $stage attacker $who readback" ([bool]$r) "$row"
+            }
+        }
         StopRecord
     }
 

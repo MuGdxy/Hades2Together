@@ -294,7 +294,7 @@ end
 -- Modeled stock: two offered doors (300 unlocked, 301 locked), the stock
 -- AttemptUseDoor records its calls (and would LeaveRoom), Teleport moves units.
 local function stockGame()
-  local stock = { ActiveEnemies = {}, LootObjects = {}, _worldTime = 10, doorUses = {}, teleports = {},
+  local stock = { GameState = {}, ActiveEnemies = {}, LootObjects = {}, _worldTime = 10, doorUses = {}, teleports = {},
     positions = { [300] = { X = 1000, Y = 200 }, [301] = { X = 2000, Y = 200 }, [40000] = { X = 0, Y = 900 },
       [40002] = { X = 300, Y = 900 } } }
   stock.MapState = { ActiveObstacles = {}, OfferedExitDoors = {

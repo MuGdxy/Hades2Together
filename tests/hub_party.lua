@@ -24,6 +24,7 @@ local function place(id)
 end
 for _, id in ipairs({ 90, 91, 92, 93, 94, 101, 102, 103, 104 }) do place(id) end
 local stock = {
+  GameState = {}, -- the authority has a world before it seats anyone (D087 Game:JoinFacts)
   HubRoomData = { Hub_Main = hub },
   CurrentRun = run, SessionState = { MapLoads = 1 },
   SessionMapState = { DeferredObstacleInitializationFinished = true },
@@ -197,7 +198,8 @@ local View = env.import("client/view.lua")
 local server = assert(Server.live(socket, 0, authority))
 local clients = {}
 local function pumpUntil(check)
-  local deadline = socket.gettime() + 2
+  -- check() is the completion signal; 30 s only guards a dead socket (D079 for tests).
+  local deadline = socket.gettime() + 30
   repeat
     authority:UpdateInputOwner()
     assert(server:step())

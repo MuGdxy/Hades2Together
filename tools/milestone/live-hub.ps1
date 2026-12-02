@@ -4,7 +4,10 @@
 # docs/testing.md rule 9: puppets drawn, viewGuard errors +0).
 #   .\tools\h2t.ps1 trio run --owner hub --expect 20m --cmd "& .\tools\milestone\live-hub.ps1 -Out <dir> [-Only explore,...]"
 # Output: <Out>\live.md, <Out>\readbacks.json, <Out>\videos.json, <Out>\files\ (status files at each step).
-param([string]$Out = "$env:TEMP\h2t-hub", [string[]]$Only = @('explore'), [switch]$NoRecord, [switch]$Restart)
+# -SerialTrace <dir>: the sections that call TraceStart after their pre-state (h5, h35) are traced
+# for tools/research/serialcheck.py (D076) on the server and both guests, dumped to <dir>\<section>.
+param([string]$Out = "$env:TEMP\h2t-hub", [string[]]$Only = @('explore'), [switch]$NoRecord, [switch]$Restart,
+    [string]$SerialTrace = '')
 $ErrorActionPreference = 'Stop'
 $Repo = (Resolve-Path "$PSScriptRoot\..\..").Path
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
@@ -55,6 +58,20 @@ function GuestView([string]$Guest) {
         room = (@($lines | Where-Object { $_ -cmatch '\Aview ' })[0]) }
 }
 
+function TraceStart([string]$Run) {
+    if (!$SerialTrace) { return }
+    $null = Trio @('serialtrace', 'on', "run=$Run")
+    foreach ($s in 1, 2) { $null = Trio @('serialtrace', 'guest', "$s", 'on', "run=$Run") }
+    $script:tracing = $Run
+}
+function TraceStop([string]$Label) {
+    if (!$script:tracing) { return }
+    $null = Trio @('serialtrace', 'dump', (Join-Path $SerialTrace $Label)) -Soft
+    $null = Trio @('serialtrace', 'off') -Soft
+    foreach ($s in 1, 2) { $null = Trio @('serialtrace', 'guest', "$s", 'off') -Soft }
+    $script:tracing = $null
+}
+
 function Section([string]$Label, [scriptblock]$Body) {
     if ($Only -notcontains $Label -and $Only -notcontains 'all') { return }
     Note "`n# section $Label"
@@ -62,6 +79,7 @@ function Section([string]$Label, [scriptblock]$Body) {
     if (!$NoRecord) { $null = Trio @('record', 'start', "hub-$Label") -Soft }
     try { & $Body } catch { Note "**ERROR** $Label`: $($_.Exception.Message)"; $script:failures += "$Label error" }
     finally {
+        TraceStop $Label
         if (!$NoRecord) {
             $stop = Trio @('record', 'stop') -Soft
             $videos.Add([ordered]@{ label = "hub-$Label"; ok = ($script:failures.Count -eq $before); stop = $stop })
@@ -311,14 +329,27 @@ Section 'h35' {
     $sw = Trio @('hub', 'switch', '1', 'Hub_PreRun')
     $until = [DateTime]::UtcNow.AddSeconds(30)
     do { $pos = ServerLine 'hubPositions'; if ($pos -cmatch '(\A| )1:Hub_PreRun:') { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    # ... and guest 1's own Hub_PreRun is loaded (its doors set up): the way back needs its door
+    # (serialcheck final run: the switch back found no door to Hub_Main yet)
+    $null = WaitPeer 'guest1' { param($s) $s.localHub -ceq 'Hub_PreRun' } 30
     $w0 = NumOrZero ((Trio @('state', 'get', 'GameState.Resources.MixerShadow')).values.'GameState.Resources.MixerShadow')
     $m1, $m2 = (Field (GuestLine 1 'hubMerge ') 'merges'), (Field (GuestLine 2 'hubMerge ') 'merges')
-    $r1 = Trio @('hub', 'corrupt', '1', 'Resources.MixerShadow', "$($w0 + 2)")
-    $r2 = Trio @('hub', 'corrupt', '2', 'Resources.MixerShadow', "$($w0 + 3)")
+    # Each guest adds to the value it holds now: seat 1's +2 can already have been reduced and
+    # streamed to guest 2 before guest 2 writes (serialcheck hub run 3: guest 2 held 2, an
+    # absolute write of 3 was an increment of +1, total 3).
+    $l1 = NumOrZero ((Trio @('hub', 'get', '1', 'Resources.MixerShadow')).reply -replace '.*value=', '')
+    $r1 = Trio @('hub', 'corrupt', '1', 'Resources.MixerShadow', "$($l1 + 2)")
+    $l2 = NumOrZero ((Trio @('hub', 'get', '2', 'Resources.MixerShadow')).reply -replace '.*value=', '')
+    $r2 = Trio @('hub', 'corrupt', '2', 'Resources.MixerShadow', "$($l2 + 3)")
     $before = @((ProfileFile 'server' 'status.txt') -split "`r?`n" | Where-Object { $_.StartsWith('hubMerge ', [StringComparison]::Ordinal) }).Count
+    TraceStart 'h35'
 
     Note "## H3.5a seat 1 enters Hub_Main where seat 2 is: the merge sync point"
-    $sw2 = Trio @('hub', 'switch', '1', 'Hub_Main')
+    # The door's map object is set up a little after the map reports loaded: the use is retried
+    # while guest 1 answers 'no hub door' (serialcheck final runs), polled, not timed (D053).
+    $until = [DateTime]::UtcNow.AddSeconds(20)
+    do { $sw2 = Trio @('hub', 'switch', '1', 'Hub_Main') -Soft; if ($sw2) { break }; Start-Sleep -Milliseconds 300 } while ([DateTime]::UtcNow -lt $until)
+    if (!$sw2) { throw 'trio hub switch 1 Hub_Main: guest 1 has no door to Hub_Main' }
     $until = [DateTime]::UtcNow.AddSeconds(30)
     do {
         $merge = @((ProfileFile 'server' 'status.txt') -split "`r?`n" | Where-Object { $_.StartsWith('hubMerge ', [StringComparison]::Ordinal) -and $_ -cmatch 'state=done' })[-1]
@@ -405,6 +436,7 @@ Section 'h5' {
     $null = WaitCheck 1 { param($c) $c.checks -ge 2 } 60
     $null = WaitCheck 2 { param($c) $c.checks -ge 2 } 60
     $p1, $p2 = (Trio @('hub', 'get', '1', "GardenPlots.$Plot.ReadyForHarvest")).reply, (Trio @('hub', 'get', '2', "GardenPlots.$Plot.ReadyForHarvest")).reply
+    TraceStart 'h5'
 
     Note "## H5a seat 1 harvests the plot: claim -> retail on the authority in seat 1's context -> world to both, harvest in seat 1's wallet"
     $n1, $n2 = (Wallet 1 'PlantFNightshade'), (Wallet 2 'PlantFNightshade')
@@ -753,4 +785,5 @@ Section 'h3' {
 
 Save-Rows
 Note "`nfailures: $($script:failures.Count)"
-if ($script:failures.Count) { exit 1 }
+# Dot-sourced (tools/trio/live-serialcheck-hub.ps1 runs more sections after these): no exit.
+if ($script:failures.Count -and $MyInvocation.InvocationName -ne '.') { exit 1 }

@@ -6,6 +6,7 @@ local Tcp = import("net/tcp.lua")
 local View = import("client/view.lua")
 local HubLocal = import("client/hub_local.lua")
 local TalkLocal = import("client/talk_local.lua")
+local Closure = import("gameplay/closure.lua")
 local SeatUplink = import("client/seat_uplink.lua")
 
 local Client = {}
@@ -41,7 +42,9 @@ Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote 
   -- records, the Crossroads local play).
   seatDelta = "uplink", seatCommit = "uplink",
   -- D080: the minimal upstream stream frame (Client:keepStream).
-  up = "stream" }
+  up = "stream",
+  -- D088: the player's own closure it brings on joining, and its leave.
+  closure = "closure", leave = "closure" }
 
 
 -- Wraps stream:send with the whitelist and the per-type counts. The wrapper
@@ -77,13 +80,14 @@ end
 
 -- view: the client/view.lua state the client hands snap2/ev2 to (required:
 -- the authority only serves view 2 connections).
-function Client.connect(socket, port, name, address, background, view)
+-- connectSeconds: the connect guard (config.connectSeconds, net/tcp.lua).
+function Client.connect(socket, port, name, address, background, view, connectSeconds)
   assert(type(view) == "table", "Client.connect requires a view state")
   local hello = Messages.hello(name, nil, View.VERSION)
   if not Messages.validHello(hello) then
     return nil, "invalid name"
   end
-  local stream, err = Tcp.connect(socket, port, address, background)
+  local stream, err = Tcp.connect(socket, port, address, background, connectSeconds)
   if not stream then
     return nil, err
   end
@@ -123,6 +127,12 @@ function Client:accept(msg)
     return type(msg.reason) == "string"
   end
   if not self.playerId then
+    -- D087: held unseated (a new identity during a night); the welcome follows.
+    if msg.t == "queue" then
+      if not Messages.validQueue(msg) then return false end
+      self.queued = msg.reason
+      return true
+    end
     local id = msg.playerId
     local maxPlayers = msg.maxPlayers
     if maxPlayers == nil then
@@ -130,7 +140,7 @@ function Client:accept(msg)
     end
     if msg.t == "welcome" and Messages.accepts(msg.protocol)
       and Session.validSeat(maxPlayers) and Session.validSeat(id, maxPlayers) then
-      self.playerId, self.maxPlayers = id, maxPlayers
+      self.playerId, self.maxPlayers, self.queued = id, maxPlayers, nil
       return true
     end
     return false
@@ -144,6 +154,20 @@ function Client:accept(msg)
   if msg.t == "ev2" then
     if not View.validEv2(msg, self.maxPlayers) then return false end
     return View.events(self.view, msg)
+  end
+  -- D088: this seat's closure on leaving (parts), the receipt of the one brought.
+  if msg.t == "closure" then
+    if not Messages.validClosurePart(msg) then return false end
+    self.closureIn = self.closureIn or {}
+    local text, why = Closure.receive(self.closureIn, msg.id, msg.i, msg.n, msg.s)
+    if why then return false end
+    if text then self.closureText = text end
+    return true
+  end
+  if msg.t == "closureAck" then
+    if not Messages.validClosureAck(msg) then return false end
+    self.closureAck = msg
+    return true
   end
   if msg.t == "hubPeers" then
     if not Messages.validHubPeers(msg) then return false end
@@ -186,6 +210,20 @@ local function sendRequest(client, request)
   client.transport:flush()
   if client.transport.closed then return nil, client.transport.closed end
   return true
+end
+
+-- D088: the closure this player brings (whole text, sent in parts) and its leave.
+function Client:sendClosure(text, id)
+  local parts = Closure.parts(text)
+  for i, s in ipairs(parts) do
+    local ok, why = sendRequest(self, Messages.closurePart(id, i, #parts, s))
+    if not ok then return nil, why end
+  end
+  return #parts
+end
+
+function Client:sendLeave()
+  return sendRequest(self, Messages.leave())
 end
 
 function Client:poll()

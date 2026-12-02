@@ -26,6 +26,10 @@ return {
   h2tSaveDir = nil,
   -- D036: seconds the room-entry barrier waits for every seat's roomReady.
   roomSyncTimeout = 30,
+  -- D079 guard: seconds without any player server step before a held room start is
+  -- released (reason "server idle"). A stalled authority keeps the hold; a closed
+  -- player server releases it at once (reason "server closed").
+  roomSyncIdleSeconds = 30,
   -- Guest view: seconds a map follow may load before it fails and is retried
   -- (below roomSyncTimeout, so the retry can still make the same room).
   followTimeout = 20,
@@ -34,6 +38,11 @@ return {
   -- network step) before the seat is suspect (still online, readback only)
   -- and offline (it leaves votes, gatherings and barriers; its connection is
   -- closed). Timeout protection only (D079); a closed connection is offline at once.
+  -- D079 guard: seconds a player connect may take before it fails (net/tcp.lua); the
+  -- connect ends on its own signal, this only bounds a server that never answers.
+  connectSeconds = 10,
+  -- D079 guard: seconds a connected player waits for the authority's welcome before it reconnects.
+  welcomeSeconds = 20,
   presenceSuspectSeconds = 3,
   presenceOfflineSeconds = 10,
   devPort = 27779,
@@ -59,4 +68,16 @@ return {
   -- (the initiator, else the representative seat) before the authority moves
   -- it on (timeout guard, readback auto-timeout). Not a presentation time.
   talkAutoTimeout = 30,
+  -- D058-7 (user): enemy difficulty by the number of online players, a non-retail
+  -- rule applied on the authority to the retail data (hack/enemy_scale.lua,
+  -- docs/scale.md). Entry n is the factor for n online players (more players than
+  -- entries: the last entry). hp multiplies enemy and guardian health and armor;
+  -- damage multiplies their hits on heroes. D086: a battle's factor is fixed at its
+  -- start (the encounter start) and kept for every enemy of it; joins and leaves
+  -- during a battle change nothing. A reload rereads it (next battle).
+  scale = {
+    enabled = true,
+    hp = { 1.0, 1.5, 2.0, 2.5 },
+    damage = { 1.0, 1.0, 1.0, 1.0 },
+  },
 }

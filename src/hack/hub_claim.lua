@@ -15,6 +15,7 @@
 -- (the plot is no longer ready: retail does nothing).
 
 local Messages = import("protocol/messages.lua")
+local TaskAlias = import("hack/task_alias.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -40,11 +41,11 @@ KINDS.harvest = {
       g.SessionState.GlobalCooldowns.UsedGardenPlot = nil
     end
     local hero = self:SeatHero(seat)
-    return self:ThreadInSeatContext(seat, function()
+    return self:ThreadInSeatContext(seat, TaskAlias.wrap(function()
       if type(g.ResetCooldown) == "function" then g.ResetCooldown("UsedGardenPlot") end
       g.UseGardenPlot(plot, plot.OnUsedFunctionArgs or {}, hero)
       done()
-    end)
+    end, g.UseGardenPlot))
   end,
 }
 -- GardenLogic.lua:74-124 GardenPlantSeed, its data steps (the inventory
@@ -102,12 +103,31 @@ KINDS.plant = {
     return plot
   end,
   run = function(self, g, seat, plot, done, claim)
-    return self:ThreadInSeatContext(seat, function()
+    -- retail GardenPlantSeed's data steps (plantData) in the seat's context
+    return self:ThreadInSeatContext(seat, TaskAlias.wrap(function()
       -- The seed is the seat's: judged in its context (retail HasResource, line 95).
       if not g.HasResource(claim.arg, 1) then claim.why = "no seed " .. claim.arg; done(); return end
       claim.planted = Part.plantData(g, plot, claim.arg, claim.multi)
       done()
-    end)
+    end, g.GardenPlantSeed))
+  end,
+}
+
+-- The Fated List (M0 G11, hack/quest_log.lua): a quest viewed or cashed out
+-- on the seat's local list. Judged and run by Game:QuestLog in the seat's
+-- context (retail's listing, completion and reward rules; the reward for
+-- every seat, D060-2); a refusal is answered with retail's reason.
+KINDS.quest = {
+  judge = function(g, target, arg)
+    if type(g.QuestData) ~= "table" or type(g.QuestData[target]) ~= "table" then return nil, "no quest " .. tostring(target) end
+    return { name = target, op = arg }
+  end,
+  run = function(self, g, seat, quest, done, claim)
+    local rec, why = self:QuestLog(seat, quest.op, quest.name)
+    if not rec then claim.why = why
+    elseif rec.result == "refused" then claim.why = rec.reason
+    elseif rec.result == "cashedout" then claim.othersPersonal = true end
+    done()
   end,
 }
 
@@ -133,9 +153,12 @@ local function answer(self, claim, ok, why, now)
   local info = { kind = "reinstall", part = ok and "all" or "world", map = map }
   local v = self:MirrorCommit(claim.seat, info, now)
   if ok then
-    -- The other local seats: the world part (their retail sees the plot harvested).
+    -- The other local seats: the world part (their retail sees the plot
+    -- harvested); all of it when the claim also wrote their own partitions
+    -- (a quest's reward goes to every seat, D060-2).
+    local others = claim.othersPersonal and "all" or "world"
     for _, seat in ipairs(self:OnlineSeats()) do
-      if seat ~= claim.seat then self:MirrorCommit(seat, { kind = "reinstall", part = "world", map = map }, now) end
+      if seat ~= claim.seat then self:MirrorCommit(seat, { kind = "reinstall", part = others, map = map }, now) end
     end
   end
   self:SeatSend(claim.seat, Messages.hubClaimResult(claim.id, ok, why, v))

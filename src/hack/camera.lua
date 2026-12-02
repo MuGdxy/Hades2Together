@@ -51,8 +51,8 @@ end
 
 -- One frame of a window's camera: `units` = { {seat=, id=}, ... } to frame;
 -- `scene` changes on every map load / room instance. Returns the plan.
-function Part.frame(state, g, units, roomName, scene, now)
-  local hold = Part.hold(g)
+function Part.frame(state, g, units, roomName, scene, now, storyHold)
+  local hold = storyHold or Part.hold(g)
   local ids, points, seats = {}, {}, {}
   for _, unit in ipairs(units) do
     local point = locate(g, unit.id)
@@ -89,16 +89,20 @@ end
 
 -- A guest window: its own local hero and the puppets of the other seats'
 -- live heroes (client/view.lua, snapshot `a` at render time).
-function Part.guest(state, g, heroId, seat, snap, puppets, roomName, now)
+-- story (client/story_view.lua): { only = seat } frames that seat alone (the
+-- remembrance's actor), { hold = why } leaves the camera to the scene.
+function Part.guest(state, g, heroId, seat, snap, puppets, roomName, now, story)
   local units = {}
-  if type(heroId) == "number" then units[1] = { seat = seat, id = heroId } end
+  local only = story and story.only
+  if type(heroId) == "number" and (only == nil or only == seat) then units[1] = { seat = seat, id = heroId } end
   for _, ent in ipairs(snap and snap.ents or {}) do
-    if ent.c == "hero" and ent.s ~= seat and ent.al ~= false and (type(ent.hp) ~= "number" or ent.hp > 0) then
+    if ent.c == "hero" and ent.s ~= seat and (only == nil or ent.s == only) and ent.al ~= false
+      and (type(ent.hp) ~= "number" or ent.hp > 0) then
       local p = puppets and puppets.byKey and puppets.byKey[ent.k]
       if p and type(p.id) == "number" then units[#units + 1] = { seat = ent.s, id = p.id } end
     end
   end
-  return Part.frame(state, g, units, roomName, snap and snap.room and snap.room.inst, now)
+  return Part.frame(state, g, units, roomName, snap and snap.room and snap.room.inst, now, story and story.hold)
 end
 
 function Part.line(state, prefix)

@@ -79,10 +79,13 @@ try {
     function Write-DualPluginFiles($Path, $Files) { if ($script:refuse) { Write-Probes 1 3 } else { Write-Probes 0 4 'new' }; return @('authority/server.lua') }
 
     Write-Probes 0 3; $script:refuse = $true
-    $began = [DateTime]::UtcNow
-    $r = Invoke-TrioReload $info
+    # "At once" = the first readback ends the wait (counted, not timed: the reload's poll
+    # pauses go through this stand-in, so a loaded machine cannot fail it).
+    $script:pauses = 0
+    function Start-Sleep { $script:pauses++ }
+    try { $r = Invoke-TrioReload $info } finally { Remove-Item Function:\Start-Sleep }
     Check ($r.state -ceq 'restarted' -and ($script:steps -join ',') -ceq 'stop,start') "a refused hot reload restarts the instances ($($r.state), $($script:steps -join ','))"
-    Check (([DateTime]::UtcNow - $began).TotalSeconds -lt 5 -and $r.note -cmatch 'resident state schema') 'at once, with the reason'
+    Check ($script:pauses -eq 1 -and $r.note -cmatch 'resident state schema') "at once (after $($script:pauses) readback pause), with the reason"
     Check ($r.refused.server -cmatch 'refused=1' -and $r.refused.guest1 -and $r.refused.guest2) 'the refusing instances are named'
     Write-Probes 0 3; $script:refuse = $false; $script:steps = @()
     $r = Invoke-TrioReload $info
