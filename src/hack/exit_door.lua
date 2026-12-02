@@ -95,6 +95,30 @@ function Game:VoteTargetCheck(id)
   return nil, why
 end
 
+-- The retail use of a decided vote target that is not a door (the ship's
+-- wheel: OnUseEvents UseShipWheel* -> ShipWheelEnd, which advances the ship
+-- room's next encounter, PresentationBiomeO.lua:880-940) as `seat`. The
+-- vote's carry calls it; the test package's room clear calls it directly to
+-- advance a ship room between its waves (lead request). Returns the use task,
+-- or nil and why.
+function Game:RunVoteUse(seat, id)
+  local object, kind = self:VoteTargetCheck(id)
+  if not object then return nil, kind end
+  if kind ~= "vote" then return nil, "not a vote use (a door)" end
+  return self:RunStockUse(seat, object, "vote")
+end
+
+-- The useable ship's wheel of this room (the lowest id), or nil.
+function Game:ShipWheel()
+  local map = rom.game.MapState
+  local best
+  for id, object in pairs(type(map) == "table" and type(map.ActiveObstacles) == "table" and map.ActiveObstacles or {}) do
+    if type(object) == "table" and type(object.Name) == "string" and object.Name:match("^ShipsSteeringWheel")
+      and self:VoteTargetCheck(id) and (not best or id < best) then best = id end
+  end
+  return best
+end
+
 -- exit start without a door: the usable offered door with the lowest id.
 function Game:ExitDefaultDoor()
   local map = rom.game.MapState
@@ -178,7 +202,7 @@ function Game:CarryExitVote()
   if vote.result == "timeout" then vote.teleport = self:GatherAtDoor(door) end
   if kind == "vote" then
     -- Another cross-room use (D061-1): its retail use as the initiator.
-    local task, reason = self:RunStockUse(vote.initiator, door, "vote")
+    local task, reason = self:RunVoteUse(vote.initiator, vote.door)
     ExitVote.executed(ev, vote, task ~= nil, reason, now, tick)
     return
   end

@@ -222,6 +222,7 @@ check("D061-1 ship's wheel: a use starts the cross-room vote; the decision runs 
   g.HasRoomRequiredObject = function() return false end
   g.ShipWheelEnd = function() ran.ended = g.CurrentRun.Hero end
   local wheel = obstacle("ShipsSteeringWheel", 300, { OnUseEvents = { { FunctionName = "UseShipWheelForward" } } })
+  eq(game:ShipWheel(), wheel.ObjectId, "the room's useable wheel (exported for the test package's room clear)")
   local reply = cli("use 2 ShipsSteeringWheel")
   assert(reply:match("^OK use seat=2 target=ShipsSteeringWheel vote started"), reply)
   eq(#ran, 0, "nothing runs before the vote decides")
@@ -232,6 +233,10 @@ check("D061-1 ship's wheel: a use starts the cross-room vote; the decision runs 
   eq(ran[1], guest, "as the initiator (seat 2)")
   eq(ran.ended, guest, "its end too")
   eq(g.IsUseable({ Id = wheel.ObjectId }), false, "retail turned the wheel off")
+  eq(game:ShipWheel(), nil, "no useable wheel after its use")
+  local none, why = game:RunVoteUse(1, wheel.ObjectId)
+  eq(none, nil, "RunVoteUse refuses a wheel that is not useable")
+  assert(tostring(why):find("not useable", 1, true), why)
   local exitLines = table.concat(game:ExitVoteLines(), "\n")
   assert(exitLines:find("initiator=2", 1, true) and exitLines:find("result=go", 1, true), exitLines)
 end)
