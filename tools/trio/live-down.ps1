@@ -138,6 +138,9 @@ function ClearedRoom([string]$Map) {
     $null = Trio @('godkeep', 'off')
     EnterRoom $Map
     $null = Trio @('env', 'clear')
+    # Both seats' units bound in this room before their HP is written (run 5: seat 2's
+    # guest unit spawned after the barrier, `hp 2` found no unit).
+    if (!(Until { (Body 1).id -and (Body 2).id } 30)) { throw "ClearedRoom $Map`: seat units not bound in 30 s ($((Body 2).line))" }
     $null = Trio @('god', 'all', 'off')
     $null = Trio @('hp', '1', 'max')
     $null = Trio @('hp', '2', 'max')
