@@ -536,6 +536,11 @@ function Authority.perseat(console, words, handlers)
   if op == "savewithseats" and (words[3] == "on" or words[3] == "off") and #words == 3 then
     config.saveWithSeats = words[3] == "on"
     return "OK perseat savewithseats " .. words[3] .. tail
+  elseif (op == "save" or op == "load") and #words == 2 and config.testAllowEngineSave ~= true then
+    -- The engine save writes the process's save profile; a test instance may
+    -- point at the player's real one. Only with an isolated save directory
+    -- (the harness sets config.testAllowEngineSave) does this run.
+    return "ERR perseat " .. op .. ": engine save/load refused (config.testAllowEngineSave is not set: no isolated save directory)" .. tail
   elseif op == "save" and #words == 2 then
     if type(g.SaveCheckpoint) ~= "function" then return "ERR perseat save: no SaveCheckpoint" .. tail end
     local ok, err = pcall(g.SaveCheckpoint, {})
