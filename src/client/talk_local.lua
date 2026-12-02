@@ -219,6 +219,9 @@ function TalkLocal.frame(st, g, send, Gate, gate, puppets)
     -- context, on the seat's state); this window's GameState is not that state
     -- until hub's mirror gives it (D074), so the stock re-check at the start
     -- (NarrativeLogic.lua:197) is skipped by the stock flag for it.
+    -- TODO(hub local state mirror, D074 stream): a transition while the guest has
+    -- no mirror (class 2). Once hub's mirror is merged, drop IgnoreRequirements:
+    -- the guest judges the set and each line by stock on the seat's mirrored state.
     local ok, err = pcall(g.PlayTextLines, source, lines, { IgnoreRequirements = true })
     call.played, call.why = ok, (not ok) and (tostring(err):gsub("[^%w_]", "_"):sub(1, 60)) or nil
     call.state = "ended"
