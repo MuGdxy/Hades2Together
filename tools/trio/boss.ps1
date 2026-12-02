@@ -201,18 +201,26 @@ function Invoke-TrioScreenAction([string[]]$Words) {
     }
     if ($o.rest.Count -eq 2 -and $o.rest[0] -ceq 'close' -and $o.rest[1] -ceq 'runclear') {
         $before = Invoke-TrioBossLine $info 'screen status'
-        $r = Invoke-TrioBossLine $info 'screen close runclear'
-        if (!$r.ok) { throw "trio screen close runclear refused: $($r.reply) | $($r.screen | ConvertTo-Json -Compress)" }
         $timeout = if ($o.timeout) { $o.timeout } else { 10 }
         $begin = [DateTime]::UtcNow
         $deadline = $begin.AddSeconds($timeout)
+        # The screen opens with a presentation: it takes input once retail HandleScreenInput set KeepOpen
+        # and waits on ScreenInputRunClear. Until then the server refuses; ask again (D053).
+        $tries = 0
+        do {
+            $tries++
+            $r = Invoke-TrioBossLine $info 'screen close runclear'
+            $notReady = !$r.ok -and $r.reply -cmatch 'not taking input yet|waiter yet'
+            if ($notReady) { Start-Sleep -Milliseconds 100 }
+        } while ($notReady -and [DateTime]::UtcNow -lt $deadline)
+        if (!$r.ok) { throw "trio screen close runclear refused after $tries tries: $($r.reply) | $($r.screen | ConvertTo-Json -Compress)" }
         do {
             $now = Invoke-TrioBossLine $info 'screen status'
             $closed = $now.screen.runClear -ceq 'false'
             if (!$closed) { Start-Sleep -Milliseconds 100 }
         } while (!$closed -and [DateTime]::UtcNow -lt $deadline)
         if (!$closed) { throw "trio screen close runclear: still open after $timeout s: $($now.screen | ConvertTo-Json -Compress)" }
-        return [ordered]@{ action = 'screen close runclear'; reply = $r.reply; before = $before.screen; after = $now.screen
+        return [ordered]@{ action = 'screen close runclear'; reply = $r.reply; tries = $tries; before = $before.screen; after = $now.screen
             ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds; guests = (Get-TrioGuestScreens $info) }
     }
     throw $usage

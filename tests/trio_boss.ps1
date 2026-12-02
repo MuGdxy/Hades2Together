@@ -68,6 +68,7 @@ $responder = Start-Job -ArgumentList $profile, $fake -ScriptBlock {
                     '\Ascreen status' { $out = @('ok screen tick=1') + @((& $tail)[-1]) }
                     '\Ascreen close runclear' {
                         if (!$s.runClear) { $out = @('failed no run-clear screen open tick=1') + @((& $tail)[-1]) }
+                        elseif ($s.openAt -gt $now) { $out = @('failed run-clear screen is not taking input yet (KeepOpen) tick=1') + @((& $tail)[-1]) }
                         else { $s.closeAt = $now + 200; $out = @('ok screen close runclear button=77 tick=1') + @((& $tail)[-1]) }
                     }
                     default { $out = @("failed unknown $rest tick=1") }
@@ -133,10 +134,14 @@ try {
 
     # screen: close polls until the server's run-clear screen is gone.
     Check (Fails { Invoke-TrioAction @('screen', 'close', 'runclear') } 'no run-clear screen open') 'close without a screen is refused'
-    $s = [IO.File]::ReadAllText($fake) | ConvertFrom-Json; $s.runClear = $true; [IO.File]::WriteAllText($fake, ($s | ConvertTo-Json))
+    # The screen takes input only 400 ms after it opened (its open presentation): close asks again until then.
+    $s = [IO.File]::ReadAllText($fake) | ConvertFrom-Json; $s.runClear = $true
+    $s | Add-Member -NotePropertyName openAt -NotePropertyValue ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 400) -Force
+    [IO.File]::WriteAllText($fake, ($s | ConvertTo-Json))
     Check ((Invoke-TrioAction @('screen', 'status')).server.runClear -ceq 'true') 'screen status'
     $close = Invoke-TrioAction @('screen', 'close', 'runclear')
     Check ($close.before.runClear -ceq 'true' -and $close.after.runClear -ceq 'false' -and $close.ms -ge 150 -and $close.guests.guest1.screens -ceq 'none') "screen close runclear polled ($($close.ms) ms)"
+    Check ($close.tries -gt 1) "close asked again while the screen was not taking input ($($close.tries) tries)"
 
     # Usage checks before anything is sent.
     Check (Fails { Invoke-TrioAction @('boss') } 'Use trio boss') 'boss needs a verb'
