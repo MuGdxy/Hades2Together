@@ -1,4 +1,4 @@
-﻿# Local control page for a running Hades II with this mod loaded.
+# Local control page for a running Hades II with this mod loaded.
 #   .\tools\h2t.ps1
 # Then open http://127.0.0.1:27779/
 #
@@ -254,7 +254,7 @@ if ($Command -and $Command.Count -gt 0) {
         Write-Output 'trace record <seconds> <out> [seat] | trace info <file> (test-only snapshot v2 recorder; authority needs allowWatch, docs/view-protocol.md)'
         Write-Output 'view synth <out> [options] | check <trace>|own <view-status.txt> (test-only guest view tools, docs/guest-view.md)'
         Write-Output 'record stop | status | probe <video> (test-only OBS; start with trio record start, docs/media.md)'
-        Write-Output 'trio run --owner <task> --expect <duration> [--wait s] --cmd "<command>" | status | attach | lock [extend --owner <task> --by <duration>] | parity | (inside run) start|recover|stop|reload|reset|enter|input|god|latency|mouse|bots|record (test-only resident server + two guests, docs/trio.md)'
+        Write-Output 'trio run --owner <task> --expect <duration> [--trio n] [--wait s] --cmd "<command>" | pool status|guard|add|start|stop|reap | status | attach | lock [extend --owner <task> --by <duration>] | parity | (inside run) start|recover|stop|reload|reset|enter|input|god|latency|mouse|bots|record (test-only resident server + two guests, docs/trio.md)'
         Write-Output "player remove <slot|name> marks the seat offline. Use player add <same name> to reconnect."
         if (Get-ReadOnlyMode (Get-ControlStatus)) {
             Write-Output "Read-only client. Run h2t.ps1 status to view the latest snapshot."
