@@ -182,13 +182,6 @@ function Game:PadOwner()
   if slot then return slot, room, hero, load end
 end
 
--- The engine's IsInputAllowed (the retail unit's seat; hack/seat_block.lua
--- answers retail's own readers per seat). Only the stock pad's binding reads
--- it: the input channels read Game:SeatInputBlock.
-function Game:InputAllowed()
-  return self:EngineInputAllowed()
-end
-
 -- D044 (hack/aim.lua): an H2T session runs with stock UseMouse false in
 -- memory, so stock never aims at the system cursor. Authority: every
 -- UpdateInputOwner of a session; guest view: every UpdateLocalPad.
