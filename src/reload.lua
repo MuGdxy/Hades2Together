@@ -22,6 +22,11 @@ local gateState
 -- The guest pipeline's own state (client/guest.lua; migrated by it after a reload).
 local guestState
 local guestError
+-- The puppet log of the guest pipeline (ctx.puppetReport). Hell2Modding's
+-- rom.log.* reads the caller's _ENV upvalue (sol::this_environment); a Lua
+-- closure that names no global has none, and the call raises "Optional has
+-- no value". This function names rom, so it always has its _ENV.
+local function puppetReport(text) rom.log.info("[H2T-puppet] " .. text) end
 -- Hot reload count and time (os.time) of the last successful load; the
 -- rebound list names the live objects whose class changed to the new copy.
 local generation = 0
@@ -163,7 +168,7 @@ local function frame()
   if playerClient and active.Guest then
     guestState = guestState or active.Guest.new()
     local ok, err = pcall(active.Guest.frame, guestState, { g = rom.game, play = playerClient, game = gameState,
-      gateState = gateState, modules = active, config = config, log = rom.log, gui = rom.gui,
+      gateState = gateState, modules = active, config = config, log = rom.log, puppetReport = puppetReport, gui = rom.gui,
       generation = generation, now = now })
     if not ok and err ~= guestError then rom.log.warning("[Hades2Together] guest frame: " .. tostring(err)) end
     guestError = not ok and err or nil
