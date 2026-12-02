@@ -1,5 +1,5 @@
 -- Per-seat personal state in GameState and CurrentRun (perseat; D057-2,
--- D058-1/3/4/5, D064, D068-1; docs/perseat.md). Authority only; driven by
+-- D058-1/3/4/5/7, D064, D068-1; docs/perseat.md). Authority only; driven by
 -- hack/seat_context.lua like the per-seat hero fields (P4, hack/seat_fields.lua).
 --
 -- The partition (gameplay/seat_state.lua) names the personal top-level keys
@@ -8,24 +8,27 @@
 -- CurrentRun.Hero to a seat's hero, those keys of GameState and CurrentRun
 -- are pointed at that seat's tables (and its scalars put in): retail code in
 -- that seat's context reads and writes that seat's wallet and loadout, and
--- no retail function changes. Unlike the P4 fields (kept per hero table,
--- reset by a new run), personal state is kept per player identity (D058-4,
--- D060-4: the display name until net gives a Steam id) and lasts across
--- nights.
+-- no retail function changes. Personal state is kept per player identity
+-- (D058-4, D060-4: the display name until net gives a Steam id) and lasts
+-- across nights.
 --
 -- Split tables: a personal table some of whose entries are world (the story
 -- keys of the world inventory inside Resources, the tools inside
--- WeaponsUnlocked, main story lines inside TextLinesRecord). Each seat's
--- table holds only its own entries; a metatable forwards the world entries
--- to one world table shared by every seat (read, write and pairs), so a
--- retail condition on a story key reads the same value in every context
--- (D058-1). Retail `next` on such a table sees only the seat's entries.
+-- WeaponsUnlocked, main story lines inside TextLinesRecord). The world
+-- entries live in exactly one place: the tables in GameState/CurrentRun now
+-- (those of the seat that holds the world, or the template). A switch moves
+-- them (SeatState.worldKeys: a short known list) from the leaving tables
+-- into the arriving seat's, so every table retail sees is a plain
+-- retail-shaped table: reads, writes, pairs, next, IsEmpty, DeepCopyTable and
+-- the save all see the seat's entries plus the world's (phase 2 item 5: the
+-- phase-1 forwarding metatable was invisible to raw next). A seat's stored
+-- tables hold only its own entries.
 --
--- The world holds exactly one seat's values, `owner`, or the template (the
--- personal values the save had when the context attached: the host world's
--- own, D058-4). A seat seen for the first time starts as a deep copy of the
--- template (D058-7 mid-join copy is the next phase). detach puts the template
--- back with the world entries merged in (seatctx off; later the save).
+-- The template: the personal values the save had when the context attached
+-- (the host world's own, D058-4). The first player starts from it; a player
+-- who joins later copies the personal state of one online player chosen at
+-- random (D058-7; deterministic per identity). detach puts the template
+-- back with the world entries moved into it (seatctx off, the save).
 local SeatState = import("gameplay/seat_state.lua")
 local Personal = {}
 -- Resident state schema (src/reload.lua, docs/modules.md): the seat context's
@@ -38,11 +41,12 @@ function Personal.new()
   return {
     attached = false, gs = nil, owner = nil,
     template = {},            -- key -> the save's own value (GameState)
-    world = { GameState = {}, CurrentRun = {} }, -- split key -> world entries table
-    worldRun = nil,           -- the CurrentRun the world's run tables belong to
-    players = {},             -- identity -> { GameState = {}, CurrentRun = {}, run = <CurrentRun> }
+    templateRun = nil,        -- { run = <CurrentRun>, key = value }: the template's night records
+    worldRun = nil,           -- the CurrentRun the live run tables belong to
+    players = {},             -- identity -> { GameState = {}, CurrentRun = {}, run = <CurrentRun>, from = ... }
     seatId = {},              -- seat -> identity
-    n = { swaps = 0, created = 0, attach = 0, wrapped = 0, runReset = 0 },
+    online = {},              -- seat -> true (the last refresh)
+    n = { swaps = 0, created = 0, copied = 0, attach = 0, moved = 0, runReset = 0 },
   }
 end
 
@@ -51,87 +55,108 @@ local RUN_KEYS = SeatState.personalKeys("CurrentRun")
 Personal.GAME_KEYS, Personal.RUN_KEYS = GAME_KEYS, RUN_KEYS
 
 local function rowOf(root, key) return (root == "GameState" and SeatState.GAME or SeatState.RUN)[key] end
+local function splitOf(root, key) local row = rowOf(root, key); return row and row.split end
 
--- The forwarding metatable of one split key. The world table is looked up
--- at each access (P.world[root][key]), so a new night's world table needs no
--- re-wrapping of every seat's table.
-local function forwarder(P, root, key)
-  P.mts = P.mts or { GameState = {}, CurrentRun = {} }
-  local mt = P.mts[root][key]
-  if mt then return mt end
-  local isWorld = SeatState.SPLITS[rowOf(root, key).split].world
-  local function worldTable()
-    local w = P.world[root][key]
-    if not w then w = {}; P.world[root][key] = w end
-    return w
-  end
-  mt = {
-    h2tPersonal = root .. "." .. key,
-    __index = function(_, k) if isWorld(k) then return worldTable()[k] end end,
-    __newindex = function(t, k, v) if isWorld(k) then worldTable()[k] = v else rawset(t, k, v) end end,
-    __pairs = function(t)
-      local w, inWorld, last = worldTable(), false, nil
-      return function()
-        if not inWorld then
-          local k, v = next(t, last)
-          if k ~= nil then last = k; return k, v end
-          inWorld, last = true, nil
-        end
-        local k, v = next(w, last)
-        last = k
-        return k, v
-      end, t, nil
-    end,
-  }
-  P.mts[root][key] = mt
-  return mt
-end
-
--- Makes `t` a seat table of split key `key`: its world entries move to the
--- world table (the value retail last wrote wins), the forwarder is set.
-local function wrap(P, root, key, t)
-  if type(t) ~= "table" then return t end
-  local mt = getmetatable(t)
-  if mt and mt.h2tPersonal then return t end
-  local isWorld = SeatState.SPLITS[rowOf(root, key).split].world
-  local w = P.world[root][key] or {}
-  P.world[root][key] = w
-  for k, v in pairs(t) do
-    if isWorld(k) then w[k] = v; t[k] = nil end
-  end
-  P.n.wrapped = P.n.wrapped + 1
-  return setmetatable(t, forwarder(P, root, key))
-end
-
--- A fresh personal value for `key` from the template (GameState) or
--- retail's RunStateInit start value {} (CurrentRun).
-local function fresh(P, root, key)
-  local row = rowOf(root, key)
-  local value
-  if root == "GameState" then
-    local t = P.template[key]
-    if row.split and type(t) == "table" then
-      value = {}
-      local isWorld = SeatState.SPLITS[row.split].world
-      for k, v in pairs(t) do if not isWorld(k) then value[k] = deepcopy(v) end end
-    else
-      value = deepcopy(t)
+-- Moves the world entries of split key `key` from table `from` into table
+-- `to` (either may be missing; the same table: nothing to do).
+local function move(P, root, key, from, to)
+  if type(from) ~= "table" or from == to then return end
+  local split = splitOf(root, key)
+  if not split then return end
+  for _, k in ipairs(SeatState.worldKeys(split)) do
+    local v = from[k]
+    if v ~= nil then
+      if type(to) == "table" then to[k] = v end
+      from[k] = nil
+      P.n.moved = P.n.moved + 1
     end
-  else
-    value = {}
   end
-  if row.split then value = wrap(P, root, key, value) end
-  return value
+end
+
+-- A deep copy of `t` without the world entries of split key `key`.
+local function own(root, key, t)
+  if type(t) ~= "table" then return deepcopy(t) end
+  local split = splitOf(root, key)
+  local out = deepcopy(t)
+  if split then for _, k in ipairs(SeatState.worldKeys(split)) do out[k] = nil end end
+  return out
 end
 
 local function identity(P, seat) return P.seatId[seat] or ("seat" .. tostring(seat)) end
+local function liveRootOf(g, root) return root == "GameState" and g.GameState or g.CurrentRun end
 Personal.identity = identity
 
--- seat -> player identity (the roster's name); called every refresh. When
--- the seat holding the world now belongs to another player, the world's
--- values are first stored for the player who had it.
-local stash
-function Personal.bind(P, g, ids)
+local function seatOfIdentity(P, id)
+  for seat, other in pairs(P.seatId) do if other == id then return seat end end
+end
+
+-- A player's GameState values now: the live tables while its seat holds the
+-- world, else its stored tables.
+local function personalValues(P, g, id)
+  local seat = seatOfIdentity(P, id)
+  if seat ~= nil and P.owner == seat then
+    local out = {}
+    for _, key in ipairs(GAME_KEYS) do out[key] = g.GameState[key] end
+    return out
+  end
+  return P.players[id] and P.players[id].GameState
+end
+
+-- D058-7: the online player a new identity copies, chosen at random but the
+-- same way for the same identity (a hash of it), so a rejoin is stable and
+-- tests are reproducible. nil: no online player has state yet.
+local function copySource(P, id)
+  local candidates = {}
+  for seat in pairs(P.online or {}) do
+    local other = identity(P, seat)
+    if other ~= id and P.players[other] then candidates[#candidates + 1] = other end
+  end
+  if #candidates == 0 then return nil end
+  table.sort(candidates)
+  local h = 0
+  for i = 1, #id do h = (h * 31 + id:byte(i)) % 2147483647 end
+  return candidates[h % #candidates + 1]
+end
+
+local function playerOf(P, id, g)
+  local player = P.players[id]
+  if player then return player end
+  player = { GameState = {}, CurrentRun = {}, run = nil }
+  local source = copySource(P, id)
+  local values = source and g and personalValues(P, g, source) or nil
+  if values then
+    player.from = source
+    P.n.copied = P.n.copied + 1
+  else
+    values = P.template
+    player.from = "template"
+  end
+  for _, key in ipairs(GAME_KEYS) do player.GameState[key] = own("GameState", key, values[key]) end
+  P.players[id] = player
+  P.n.created = P.n.created + 1
+  return player
+end
+Personal.playerOf = playerOf
+
+-- Stores the live personal values for the player of the seat holding the
+-- world (their world entries are moved on by the caller).
+local function stash(P, g)
+  local gs, run = g.GameState, g.CurrentRun
+  local out = playerOf(P, identity(P, P.owner), g)
+  for _, key in ipairs(GAME_KEYS) do out.GameState[key] = gs[key] end
+  if type(run) == "table" then
+    out.run = run
+    for _, key in ipairs(RUN_KEYS) do out.CurrentRun[key] = run[key] end
+  end
+end
+
+-- seat -> player identity (the roster's name) and the online seats; called
+-- every refresh. When the seat holding the world now belongs to another
+-- player, the world's values are first stored for the player who had it
+-- (the world entries stay in those live tables until the next switch moves
+-- them on).
+function Personal.bind(P, g, ids, online)
+  if online then P.online = online end
   for seat, id in pairs(ids or {}) do
     if P.seatId[seat] ~= id then
       if P.attached and P.owner == seat and g and g.GameState == P.gs then
@@ -143,85 +168,50 @@ function Personal.bind(P, g, ids)
   end
 end
 
-local function playerOf(P, id)
-  local player = P.players[id]
-  if not player then
-    player = { GameState = {}, CurrentRun = {}, run = nil, fresh = true }
-    for _, key in ipairs(GAME_KEYS) do player.GameState[key] = fresh(P, "GameState", key) end
-    P.players[id] = player
-    P.n.created = P.n.created + 1
-  end
-  return player
-end
-
 -- First use (or a new GameState: a load or a new game): the save's personal
--- values become the template, its split tables' world entries the world.
+-- values become the template; the world entries stay where they are (in the
+-- template tables, the live ones now). P.import (the save, below) restores
+-- the players a loaded save carries.
 function Personal.attach(P, g)
   local gs = g.GameState
   if type(gs) ~= "table" then return false end
   if P.attached and P.gs == gs then return true end
   if P.gs ~= gs then
     -- Another world (a load, a new game): nobody's state carries over.
-    P.players, P.mts, P.worldRun, P.templateRun = {}, nil, nil, nil
+    P.players, P.worldRun, P.templateRun = {}, nil, nil
   end
   P.gs, P.attached, P.owner = gs, true, nil
-  P.template, P.world.GameState = {}, {}
-  for _, key in ipairs(GAME_KEYS) do
-    local value = gs[key]
-    P.template[key] = value
-    local row = rowOf("GameState", key)
-    if row.split and type(value) == "table" then
-      local w = {}
-      local isWorld = SeatState.SPLITS[row.split].world
-      for k, v in pairs(value) do if isWorld(k) then w[k] = v end end
-      P.world.GameState[key] = w
-    end
-  end
+  P.template = {}
+  for _, key in ipairs(GAME_KEYS) do P.template[key] = gs[key] end
   P.n.attach = P.n.attach + 1
+  if Personal.importSave then Personal.importSave(P, g) end
   return true
 end
 
--- The night's world tables follow the CurrentRun they were made for; a new
--- run (retail StartNewRun) starts them from its own tables.
+-- A new night (retail StartNewRun): its tables are the live ones, holding
+-- the night's world entries; they belong to whoever holds the world.
 local function runCheck(P, g)
   local run = g.CurrentRun
   if type(run) ~= "table" or run == P.worldRun then return end
   P.worldRun = run
-  P.world.CurrentRun = {}
   P.n.runReset = P.n.runReset + 1
   if P.owner == nil then
-    -- The template's own night records (restored by detach).
     P.templateRun = { run = run }
     for _, key in ipairs(RUN_KEYS) do P.templateRun[key] = run[key] end
-    return
-  end
-  -- The tables retail built for the new run belong to the seat holding the world.
-  if P.owner ~= nil then
-    local player = playerOf(P, identity(P, P.owner))
-    player.run = run
-    for _, key in ipairs(RUN_KEYS) do
-      if rowOf("CurrentRun", key).split then run[key] = wrap(P, "CurrentRun", key, run[key]) end
-    end
+  else
+    playerOf(P, identity(P, P.owner), g).run = run
   end
 end
+Personal.runCheck = runCheck
 
--- Stores the world's personal values for the player of the seat holding it.
-function stash(P, g)
-  local gs, run = g.GameState, g.CurrentRun
-  local out = playerOf(P, identity(P, P.owner))
-  for _, key in ipairs(GAME_KEYS) do
-    local value = gs[key]
-    if rowOf("GameState", key).split then value = wrap(P, "GameState", key, value) end
-    out.GameState[key] = value
+-- A player's tables of this night (new empty ones the first time).
+local function runTables(P, g, player)
+  local run = g.CurrentRun
+  if player.run ~= run then
+    player.run = run
+    for _, key in ipairs(RUN_KEYS) do player.CurrentRun[key] = {} end
   end
-  if type(run) == "table" then
-    out.run = run
-    for _, key in ipairs(RUN_KEYS) do
-      local value = run[key]
-      if rowOf("CurrentRun", key).split then value = wrap(P, "CurrentRun", key, value) end
-      out.CurrentRun[key] = value
-    end
-  end
+  return player.CurrentRun
 end
 
 -- Puts seat `seat`'s personal values into GameState and CurrentRun.
@@ -231,65 +221,62 @@ function Personal.switch(P, g, seat)
   if P.owner == seat then return end
   local gs, run = g.GameState, g.CurrentRun
   if P.owner ~= nil then stash(P, g) end
-  local into = playerOf(P, identity(P, seat))
-  for _, key in ipairs(GAME_KEYS) do gs[key] = into.GameState[key] end
-  if type(run) == "table" then
-    if into.run ~= run then
-      into.run = run
-      for _, key in ipairs(RUN_KEYS) do into.CurrentRun[key] = fresh(P, "CurrentRun", key) end
-    end
-    for _, key in ipairs(RUN_KEYS) do run[key] = into.CurrentRun[key] end
+  local into = playerOf(P, identity(P, seat), g)
+  for _, key in ipairs(GAME_KEYS) do
+    move(P, "GameState", key, gs[key], into.GameState[key])
+    gs[key] = into.GameState[key]
   end
-  into.fresh = nil
+  if type(run) == "table" then
+    local tables = runTables(P, g, into)
+    for _, key in ipairs(RUN_KEYS) do
+      move(P, "CurrentRun", key, run[key], tables[key])
+      run[key] = tables[key]
+    end
+  end
   P.owner = seat
   P.n.swaps = P.n.swaps + 1
 end
 
--- Back to the template: the save's own personal values with the world
--- entries merged in (plain tables, no forwarder). Seat values are kept; the
--- next switch attaches again from the template.
+-- Back to the template: the save's own personal values, the world entries
+-- moved into them. Seat values are kept; the next switch attaches again.
 function Personal.detach(P, g)
   if not P.attached or g.GameState ~= P.gs then P.attached = false; return end
   local gs, run = g.GameState, g.CurrentRun
   if P.owner ~= nil then stash(P, g) end
   for _, key in ipairs(GAME_KEYS) do
     local value = P.template[key]
-    local w = P.world.GameState[key]
-    if type(value) == "table" and w then
-      setmetatable(value, nil)
-      for k, v in pairs(w) do rawset(value, k, v) end
-    end
+    move(P, "GameState", key, gs[key], value)
     gs[key] = value
   end
   local tr = P.templateRun
-  if tr and tr.run == run and type(run) == "table" then
+  if type(run) == "table" and tr and tr.run == run then
     for _, key in ipairs(RUN_KEYS) do
       local value = tr[key]
-      local w = P.world.CurrentRun[key]
-      if type(value) == "table" and w then
-        setmetatable(value, nil)
-        for k, v in pairs(w) do rawset(value, k, v) end
+      if value ~= nil then
+        move(P, "CurrentRun", key, run[key], value)
+        run[key] = value
       end
-      run[key] = value
     end
   end
   P.attached, P.owner = false, nil
 end
 
 -- The values of `seat` for personal key `key` now (live tables), whether or
--- not the seat holds the world.
+-- not the seat holds the world. A seat's stored tables hold only its own
+-- entries; the live ones (the seat holding the world) hold the world's too.
 function Personal.value(P, g, seat, root, key)
   if not P.attached then return nil end
-  if P.owner == seat then return (root == "GameState" and g.GameState or g.CurrentRun)[key] end
-  -- A seat read before it ever held the world: its player state is made once
-  -- (a copy of the template), not a throwaway copy per read.
-  local player = playerOf(P, identity(P, seat))
-  if root == "CurrentRun" and player.run ~= g.CurrentRun then return nil end
-  return player[root][key]
+  if P.owner == seat then return liveRootOf(g, root)[key] end
+  local player = playerOf(P, identity(P, seat), g)
+  if root == "CurrentRun" then
+    if type(g.CurrentRun) ~= "table" then return nil end
+    return runTables(P, g, player)[key]
+  end
+  return player.GameState[key]
 end
 
 -- Seat's personal partition, deep-copied and without world entries
--- (SeatState.extract on the seat's live values).
+-- (SeatState.extract on the seat's values).
 function Personal.partition(P, g, seat)
   local gs, run = {}, {}
   for _, key in ipairs(GAME_KEYS) do gs[key] = Personal.value(P, g, seat, "GameState", key) end
@@ -299,47 +286,77 @@ end
 
 function Personal.digest(P, g, seat) return SeatState.digest(Personal.partition(P, g, seat)) end
 
+-- The world entries of a split key, read where they live now (the live table).
+local function worldEntries(g, root, key)
+  local t = liveRootOf(g, root) and liveRootOf(g, root)[key]
+  local out = {}
+  if type(t) ~= "table" then return out end
+  for _, k in ipairs(SeatState.worldKeys(splitOf(root, key))) do
+    if t[k] ~= nil then out[k] = t[k] end
+  end
+  return out
+end
+Personal.worldEntries = worldEntries
+
 -- The world inventory (D058-1): the world entries of Resources.
 function Personal.inventory(P, g)
   if not P.attached then return {} end
-  return P.world.GameState.Resources or {}
+  return worldEntries(g, "GameState", "Resources")
 end
 
 -- Seat's wallet: { name = amount } of its own entries (no world entries).
 function Personal.wallet(P, g, seat)
   local t = Personal.value(P, g, seat, "GameState", "Resources")
+  local isWorld = SeatState.SPLITS.resources.world
   local out = {}
-  if type(t) == "table" then for k, v in next, t do out[k] = v end end
+  if type(t) == "table" then for k, v in pairs(t) do if not isWorld(k) then out[k] = v end end end
   return out
 end
 
--- Writes the same entry into each listed seat's own table of personal key
--- `key` (root "GameState" | "CurrentRun"): a shared, non-main-story event
--- recorded in every online seat's partition (lead 2026-12-02, dialog ③).
--- entry nil: the key itself is set (a scalar key). Offline seats are the
--- caller's ledger (D066 supplement, second part).
+-- What the seat's retail code sees as its wallet: its own entries and the
+-- world inventory (sent to the seat's window, gameplay/seat_wallet.lua).
+function Personal.walletView(P, g, seat)
+  local out = Personal.wallet(P, g, seat)
+  for k, v in pairs(Personal.inventory(P, g)) do out[k] = v end
+  return out
+end
+
+-- Writes entry `entry` (nil: the key itself) of personal key `key` for one
+-- seat: a world entry goes to the live table (where world entries live), a
+-- personal one to the seat's table.
+local function writeOne(P, g, seat, root, key, entry, value)
+  if entry == nil then
+    if P.owner == seat then liveRootOf(g, root)[key] = value
+    elseif root == "GameState" then playerOf(P, identity(P, seat), g).GameState[key] = value
+    else runTables(P, g, playerOf(P, identity(P, seat), g))[key] = value end
+    return true
+  end
+  local split = splitOf(root, key)
+  local t
+  if split and SeatState.SPLITS[split].world(entry) then
+    t = liveRootOf(g, root)[key]
+  else
+    t = Personal.value(P, g, seat, root, key)
+  end
+  if type(t) ~= "table" then
+    t = {}
+    writeOne(P, g, seat, root, key, nil, t)
+  end
+  t[entry] = value
+  return true
+end
+Personal.writeOne = writeOne
+
+-- Writes the same entry into each listed seat's partition (root
+-- "GameState" | "CurrentRun"): a shared, non-main-story event recorded in
+-- every online seat's partition (lead 2026-12-02, dialog). entry nil: the
+-- key itself is set (a scalar key). Offline seats are the caller's ledger.
 function Personal.writeEach(P, g, seats, root, key, entry, value)
   if not Personal.attach(P, g) then return 0 end
   runCheck(P, g)
   local n = 0
   for _, seat in ipairs(seats) do
-    if P.owner ~= seat then playerOf(P, identity(P, seat)) end
-    local t = Personal.value(P, g, seat, root, key)
-    if root == "CurrentRun" and t == nil and P.owner ~= seat then
-      -- the seat has no table of this night yet: give it one now
-      local player = playerOf(P, identity(P, seat))
-      player.run = g.CurrentRun
-      for _, k in ipairs(RUN_KEYS) do player.CurrentRun[k] = fresh(P, "CurrentRun", k) end
-      t = player.CurrentRun[key]
-    end
-    if entry == nil then
-      if P.owner == seat then (root == "GameState" and g.GameState or g.CurrentRun)[key] = value
-      else playerOf(P, identity(P, seat))[root][key] = value end
-      n = n + 1
-    elseif type(t) == "table" then
-      t[entry] = value
-      n = n + 1
-    end
+    if writeOne(P, g, seat, root, key, entry, SeatState.deepcopy(value)) then n = n + 1 end
   end
   return n
 end
@@ -348,8 +365,8 @@ end
 -- dialog's local private talk results and hub's personal deltas both come
 -- here). ops: SeatState.diff ops ({ op = "set"|"del", path = { root, top
 -- [, entry] }, value }). Each path is classified; only the seat's own
--- personal entries are written (into its live tables, whether or not the
--- seat holds the world now); a world path (a story key, a tool, a main story
+-- personal entries are written (into its tables, whether or not the seat
+-- holds the world now); a world path (a story key, a tool, a main story
 -- line, any non-personal key) is refused and counted. After the writes the
 -- seat's version grows by one and its digest is computed again.
 -- Returns { applied, refused = { "<path>: <why>", ... }, version, digest }.
@@ -360,7 +377,7 @@ function Personal.applyOps(P, g, seat, ops)
     return result
   end
   runCheck(P, g)
-  local player = playerOf(P, identity(P, seat))
+  local player = playerOf(P, identity(P, seat), g)
   P.n.applyRefused = P.n.applyRefused or 0
   for _, op in ipairs(type(ops) == "table" and ops or {}) do
     local path = type(op) == "table" and op.path or nil
@@ -381,20 +398,7 @@ function Personal.applyOps(P, g, seat, ops)
       result.refused[#result.refused + 1] = name .. ": " .. why
       P.n.applyRefused = P.n.applyRefused + 1
     else
-      local value = op.op == "set" and SeatState.deepcopy(op.value) or nil
-      if root == "CurrentRun" and P.owner ~= seat and player.run ~= g.CurrentRun then
-        player.run = g.CurrentRun
-        for _, k in ipairs(RUN_KEYS) do player.CurrentRun[k] = fresh(P, "CurrentRun", k) end
-      end
-      local live = P.owner == seat and (root == "GameState" and g.GameState or g.CurrentRun) or player[root]
-      if entry == nil then
-        live[top] = value
-      else
-        if type(live[top]) ~= "table" then
-          live[top] = rowOf(root, top).split and wrap(P, root, top, {}) or {}
-        end
-        rawset(live[top], entry, value)
-      end
+      writeOne(P, g, seat, root, top, entry, op.op == "set" and SeatState.deepcopy(op.value) or nil)
       result.applied = result.applied + 1
     end
   end
@@ -405,44 +409,37 @@ function Personal.applyOps(P, g, seat, ops)
   return result
 end
 
--- What the seat's retail code sees as its wallet: its own entries and the
--- world inventory (sent to the seat's window, gameplay/seat_wallet.lua).
-function Personal.walletView(P, g, seat)
-  local out = Personal.wallet(P, g, seat)
-  for k, v in pairs(Personal.inventory(P, g)) do out[k] = v end
+-- Pre-state writer (test package): sets `name` in the seat's own wallet, or
+-- in the world inventory for a story key. Returns where it was written.
+function Personal.setResource(P, g, seat, name, amount)
+  if not Personal.attach(P, g) then return nil, "no GameState" end
+  runCheck(P, g)
+  writeOne(P, g, seat, "GameState", "Resources", name, amount)
+  return SeatState.SPLITS.resources.world(name) and "world" or "seat"
+end
+
+-- Where each player's state came from (template | the copied identity).
+function Personal.origins(P)
+  local out = {}
+  for id, player in pairs(P.players or {}) do out[#out + 1] = id .. "<" .. tostring(player.from) end
+  table.sort(out)
   return out
 end
 
--- Pre-state writer (test package): sets `name` in the seat's own wallet, or
--- in the world inventory for a world key. Returns the table written.
-function Personal.setResource(P, g, seat, name, amount)
-  if not Personal.attach(P, g) then return nil, "no GameState" end
-  local isWorld = SeatState.SPLITS.resources.world
-  if isWorld(name) then
-    P.world.GameState.Resources = P.world.GameState.Resources or {}
-    P.world.GameState.Resources[name] = amount
-    return "world"
-  end
-  local t = Personal.value(P, g, seat, "GameState", "Resources")
-  if P.owner ~= seat and not P.players[identity(P, seat)] then
-    playerOf(P, identity(P, seat)); t = Personal.value(P, g, seat, "GameState", "Resources")
-  end
-  rawset(t, name, amount)
-  return "seat"
-end
-
-function Personal.line(P)
+function Personal.line(P, g)
   local players = 0
   for _ in pairs(P.players or {}) do players = players + 1 end
   local inv = {}
-  local w = P.world and P.world.GameState.Resources or {}
+  local w = (g and P.attached) and Personal.inventory(P, g) or {}
   local names = {}
   for k in pairs(w) do names[#names + 1] = k end
   table.sort(names)
   for _, k in ipairs(names) do inv[#inv + 1] = k .. "=" .. tostring(w[k]) end
-  return ("seatPersonal keys=%d runKeys=%d attached=%s owner=%s players=%d swaps=%d created=%d attach=%d wrapped=%d runReset=%d applied=%d applyRefused=%d inventory=%s"):format(
-    #GAME_KEYS, #RUN_KEYS, tostring(P.attached), tostring(P.owner or "-"), players, P.n.swaps, P.n.created, P.n.attach,
-    P.n.wrapped, P.n.runReset, P.n.applied or 0, P.n.applyRefused or 0, #inv > 0 and table.concat(inv, ",") or "none")
+  local origins = Personal.origins(P)
+  return ("seatPersonal keys=%d runKeys=%d attached=%s owner=%s players=%d swaps=%d created=%d copied=%d attach=%d moved=%d runReset=%d applied=%d applyRefused=%d saved=%d imported=%d inventory=%s origins=%s"):format(
+    #GAME_KEYS, #RUN_KEYS, tostring(P.attached), tostring(P.owner or "-"), players, P.n.swaps, P.n.created, P.n.copied or 0,
+    P.n.attach, P.n.moved or 0, P.n.runReset, P.n.applied or 0, P.n.applyRefused or 0, P.n.saved or 0, P.n.imported or 0,
+    #inv > 0 and table.concat(inv, ",") or "none", #origins > 0 and table.concat(origins, ",") or "none")
 end
 
 return Personal

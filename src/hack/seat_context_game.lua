@@ -158,10 +158,7 @@ function Game:SeatContext()
     -- perseat: the dialog task's test marks count as main story lines for the
     -- partition too (a marked line's record is world, D066/D068-1).
     local game = self
-    SeatState.setMainlineSource(function(name)
-      local marks = game.talkMainlineTest
-      if marks and marks[name] ~= nil then return marks[name] end
-    end)
+    SeatState.setMainlineMarks(function() return game.talkMainlineTest end)
   end
   self.seatContext.module = SeatContext
   return self.seatContext
@@ -262,7 +259,7 @@ function Game:WalletCommand(words)
     end
   end
   out[#out + 1] = "  inventory " .. SeatWallet.text(P and Personal.inventory(P, g) or {})
-  out[#out + 1] = "  " .. Personal.line(P or Personal.new())
+  out[#out + 1] = "  " .. Personal.line(P or Personal.new(), g)
   return table.concat(out, "\n")
 end
 

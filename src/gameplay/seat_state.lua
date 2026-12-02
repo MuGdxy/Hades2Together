@@ -43,7 +43,9 @@ SeatState.WORLD_RESOURCES = { "HadesSpearPoints", "MixerMythic", "MixerShadow" }
 -- Tools: unlock is world, use is personal (D058-5, D061-9). Tools share
 -- WeaponsUnlocked with weapons and aspects (WeaponShopLogic.lua:515;
 -- WeaponShopData.lua:3165-3300 ToolPickaxe, ToolPickaxe2, ...).
-SeatState.TOOL_PATTERN = "^Tool%u"
+SeatState.TOOL_PATTERN = "^Tool%u" -- every such name in WeaponShopData must be in TOOLS (tools/research/seat_state.lua checks)
+SeatState.TOOLS = { "ToolExorcismBook", "ToolExorcismBook2", "ToolFishingRod", "ToolFishingRod2", "ToolPickaxe",
+  "ToolPickaxe2", "ToolShovel", "ToolShovel2" }
 
 local function lookup(list)
   local out = {}
@@ -51,16 +53,19 @@ local function lookup(list)
   return out
 end
 local worldResource = lookup(SeatState.WORLD_RESOURCES)
+SeatState.TOOL_SET = lookup(SeatState.TOOLS)
 local mainline = {}
--- A live predicate consulted first (name -> true | false | nil): the dialog
--- task's test marks (`talk mainline <TextLines> on|off`, Game.talkMainlineTest).
-local mainlineSource = nil
-function SeatState.setMainlineSource(fn) mainlineSource = fn end
+-- Test marks consulted first: a function returning { name = true | false }
+-- (the dialog task's `talk mainline <TextLines> on|off`, Game.talkMainlineTest).
+local mainlineMarks = nil
+function SeatState.setMainlineMarks(fn) mainlineMarks = fn end
+local function marks()
+  local t = mainlineMarks and mainlineMarks()
+  return type(t) == "table" and t or nil
+end
 local function isMainline(k)
-  if mainlineSource then
-    local v = mainlineSource(k)
-    if v ~= nil then return v == true end
-  end
+  local m = marks()
+  if m and m[k] ~= nil then return m[k] == true end
   return mainline[k] == true
 end
 
@@ -93,11 +98,24 @@ end
 SeatState.SPLITS = {
   resources = { merge = "sum", world = function(k) return worldResource[k] == true end,
     why = "剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值" },
-  tools = { merge = "once", world = function(k) return type(k) == "string" and k:match(SeatState.TOOL_PATTERN) ~= nil end,
+  tools = { merge = "once", world = function(k) return SeatState.TOOL_SET[k] == true end,
     why = "工具解锁算世界（D058-5），武器与形态解锁随席" },
   mainline = { merge = "once", world = isMainline,
     why = "主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍" },
 }
+
+-- Every entry key a split table may hold as world, as a list (the swap moves
+-- exactly these between the tables of the seat that holds the world,
+-- hack/seat_personal.lua): the story keys, the tools, the main story lines
+-- (static list and test marks).
+function SeatState.worldKeys(split)
+  if split == "resources" then return SeatState.WORLD_RESOURCES end
+  if split == "tools" then return SeatState.TOOLS end
+  local out, seen = {}, {}
+  for k in pairs(mainline) do out[#out + 1] = k; seen[k] = true end
+  for k, v in pairs(marks() or {}) do if v == true and not seen[k] then out[#out + 1] = k end end
+  return out
+end
 
 -- Rows: { key, part, merge|of, why, split }. Retail sites (where) come from
 -- the scan in tools/research/seat_state.lua, not from this table.
@@ -373,7 +391,7 @@ local ROWS = {
 local RUN_ROWS = {
   { "TextLinesRecord", "mainline" },
   { "HubTextLinesRecord", "mainline" },
-  { "TextLinesChoiceRecord", nil },
+  { "TextLinesChoiceRecord", "mainline" },
   { "SpeechRecord", nil },
   { "SpeechRecordContexts", nil },
   { "NPCInteractions", nil },
@@ -808,8 +826,5 @@ function SeatState.rows(sites)
   return out
 end
 
--- Tool names for the TSV (the split itself uses TOOL_PATTERN).
-SeatState.TOOLS = { "ToolExorcismBook", "ToolExorcismBook2", "ToolFishingRod", "ToolFishingRod2", "ToolPickaxe",
-  "ToolPickaxe2", "ToolShovel", "ToolShovel2" }
 
 return SeatState

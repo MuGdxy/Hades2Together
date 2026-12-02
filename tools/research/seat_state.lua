@@ -85,7 +85,20 @@ print(("seatState scripts=%d gameStateKeys=%d rows=%d personal=%d world=%d deriv
   #files, nKeys, #S.ORDER.GameState, counts.personal, counts.world, counts.derived, #missing, #stale))
 if #missing > 0 then print("unclassified: " .. table.concat(missing, " ")) end
 if #stale > 0 then print("rows without a retail use: " .. table.concat(stale, " ")) end
-local ok = #missing == 0 and #stale == 0
+-- The world split of WeaponsUnlocked moves exactly SeatState.TOOLS: every
+-- tool item of the retail weapon shop must be listed (D058-5).
+local toolsMissing = {}
+do
+  local f = io.open(scripts .. "/WeaponShopData.lua", "rb")
+  for line in (f and f:read("*a") or ""):gmatch("[^
+]+") do
+    local name = line:match("^	(Tool%u[%w]*) =%s*$")
+    if name and not S.TOOL_SET[name] then toolsMissing[#toolsMissing + 1] = name end
+  end
+  if f then f:close() end
+end
+if #toolsMissing > 0 then print("tools missing from SeatState.TOOLS: " .. table.concat(toolsMissing, " ")) end
+local ok = #missing == 0 and #stale == 0 and #toolsMissing == 0
 
 if check then
   local f = io.open(out, "rb")

@@ -1060,7 +1060,7 @@ function Ctx.refresh(s, g, stockSeat, bound, online, identities)
   s.g = g
   s.fields = s.fields or Fields.new()
   s.personal = s.personal or Personal.new()
-  Personal.bind(s.personal, g, identities)
+  Personal.bind(s.personal, g, identities, online)
   Fields.ensureIgnores(g)
   Ctx.repair(s, g)
   local run = stockRun(g)
@@ -1352,7 +1352,7 @@ function Ctx.lines(s)
   for k, v in pairs(s.byHandler) do handlers[#handlers + 1] = k .. "=" .. v end
   table.sort(handlers)
   out[#out + 1] = "seatContextHandlers " .. (#handlers > 0 and table.concat(handlers, ",") or "none")
-  out[#out + 1] = Personal.line(s.personal or Personal.new())
+  out[#out + 1] = Personal.line(s.personal or Personal.new(), s.g)
   local F = s.fields
   local owner = F and F.owner and (s.seatOf[F.owner] or (F.owner == s.stock and s.stockSeat)) or nil
   out[#out + 1] = s.g and Fields.line(F, s.g, originalOf(s, s.g), owner) or Fields.line(F, {}, nil, owner)
