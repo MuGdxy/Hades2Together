@@ -278,8 +278,9 @@ end
 function Personal.value(P, g, seat, root, key)
   if not P.attached then return nil end
   if P.owner == seat then return (root == "GameState" and g.GameState or g.CurrentRun)[key] end
-  local player = P.players[identity(P, seat)]
-  if not player then return fresh(P, root, key) end
+  -- A seat read before it ever held the world: its player state is made once
+  -- (a copy of the template), not a throwaway copy per read.
+  local player = playerOf(P, identity(P, seat))
   if root == "CurrentRun" and player.run ~= g.CurrentRun then return nil end
   return player[root][key]
 end

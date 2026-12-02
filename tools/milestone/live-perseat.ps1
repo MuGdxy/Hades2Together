@@ -49,9 +49,10 @@ function Wallets {
     $out = @{}
     foreach ($row in @($r.rows)) {
         if ($row -cmatch '\Aseat(\d+) id=(\S+) owner=\S+ digest=(\S+) walletDigest=(\S+) (.*)\z') {
+            $seat = [int]$Matches[1]
             $w = @{ id = $Matches[2]; digest = $Matches[3]; walletDigest = $Matches[4]; text = $Matches[5] }
             foreach ($pair in ($Matches[5] -split ',')) { if ($pair -cmatch '\A(\w+)=([0-9.]+)\z') { $w[$Matches[1]] = [double]$Matches[2] } }
-            $out[[int]$Matches[1]] = $w
+            $out[$seat] = $w
         } elseif ($row -cmatch '\Ainventory (.*)\z') { $out.inventory = $Matches[1] }
         elseif ($row -cmatch '\AseatPersonal ') { $out.line = $row }
     }
