@@ -40,6 +40,8 @@
 - `--cmd` 是一条 PowerShell 命令行（`;` 串多条，或 `& .\my-check.ps1`），在持锁的 `trio run` 进程下运行；`trio run` 以它的退出码结束。
 - `--wait <秒>`：锁被占用时等待；默认 0，立即失败并报出持锁者。
 - `--reset <checkpoint>`：接手后的重置目标（默认 `safe`）。结束时总是 `reset safe`。
+- 取锁后先做健康检查（`trio run`、`trio reload --owner` 都做）：三实例在跑且心跳不超过 20 s（原版脚本报错对话框会让进程活着但游戏线程停住）、两名访客都在自己的席位。不健康就自动 `stop` + `start`，再 `reset safe`；一次 reset 失败（超时、游戏停住，例如上一轮留下的半截 `reset new`）同样重启后再试一次。读回 `recovered`：`["start: server heartbeat 95 s old (game thread stopped)", "end: reset safe failed: ..."]`（`start`/`end` 是 `trio run` 开始/结束时，`take` 是 `reload --owner` 取锁时）。
+- `trio run` 结束时（命令成功、失败、抛错都一样）再查一次健康，不健康就重启，然后 `reset safe`（失败也重启再试一次），读回 `released = reset safe`；仍失败时读回 `releaseError`，锁照样释放。离线测试 `tests/trio_health.ps1`（替身游戏：`fake-health.txt`、`fake-reset-fail.txt`）。
 - 命令失败、抛错时照样 `reset safe` 并释放。`trio run` 被杀时锁留下，但持有进程已不在，下一个取锁者把它当陈旧锁回收并写进 `lock-events.txt`。
 
 不方便包成一条命令时（分多步交互）：

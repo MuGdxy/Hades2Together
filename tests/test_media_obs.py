@@ -143,5 +143,39 @@ class ClientTests(unittest.TestCase):
             self.connect(server)
 
 
+class SentinelTests(unittest.TestCase):
+    """Stale <config>/.sentinel/run_* files make OBS stop at "Crash Detected" (doorfid runs 7/8)."""
+
+    def test_clear_stale_sentinels(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root) / "obs-studio" / ".sentinel"
+            folder.mkdir(parents=True)
+            for name in ("run_a", "run_b", "keep.txt"):
+                (folder / name).write_text("")
+            saved = os.environ.get("APPDATA")
+            os.environ["APPDATA"] = root
+            try:
+                self.assertEqual(obs.clear_stale_sentinels(), ["run_a", "run_b"])
+            finally:
+                if saved is None:
+                    del os.environ["APPDATA"]
+                else:
+                    os.environ["APPDATA"] = saved
+            self.assertEqual(sorted(p.name for p in folder.iterdir()), ["keep.txt"])
+
+    def test_no_sentinel_folder(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            saved = os.environ.get("APPDATA")
+            os.environ["APPDATA"] = root
+            try:
+                self.assertEqual(obs.clear_stale_sentinels(), [])
+            finally:
+                os.environ["APPDATA"] = saved
+
+
 if __name__ == "__main__":
     unittest.main()

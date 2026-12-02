@@ -81,6 +81,8 @@ function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bo
         $files['dual_god.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/god.lua")
         $files['dual_hits.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/hits.lua")
         $files['dual_reset.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/reset.lua")
+        # The night's room records of a CLI-built night (docs/milestone.md section 1, doorfid).
+        $files['dual_night.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/night.lua")
         # Milestone pre-states and checkpoint files (docs/milestone.md, M0 G2/G3).
         $files['dual_state.lua'] = [IO.File]::ReadAllBytes("$Repo/tools/milestone/state.lua")
         $files['dual_persist.lua'] = [IO.File]::ReadAllBytes("$Repo/tools/milestone/persist.lua")

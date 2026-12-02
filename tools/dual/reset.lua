@@ -19,10 +19,11 @@
 --            after it, all before OnAnyLoad -> StartRoom. Hub maps are not
 --            RoomData; entering the hub is the hub mechanism (M0 G4).
 --            Right before the stock CreateRoom of the map (it chooses the
---            encounter) the night's biome position is derived from the map's biome
---            (the preset's CurrentRun writes come after and still override):
---            Reset.nightPosition, the fields the stock StartRoom writes per
---            biome on the way to that room (a cold boot has none of them).
+--            encounter) the night's room records on the way to it are written
+--            by a stock walk (tools/dual/night.lua Night.forNew: RoomHistory,
+--            depth caches, room and encounter counts, EnteredBiomes,
+--            BiomesReached), so the stock doors out of it choose as in a real
+--            night (the preset's CurrentRun writes come after and still override).
 --   <name>   GameState, CurrentRun and the RNG seed become copies of the ones
 --            the stock LeaveRoom passed to RequestSave (RoomLogic.lua:4403,
 --            the retail checkpoint: next room chosen, encounter chosen,
@@ -152,64 +153,6 @@ function Reset.applyWrites(state, g, pending, root)
   if root == "CurrentRun" and state.request then state.request.written = pending.applied or 0 end
 end
 
--- The stock routes of a night: the biome (RoomSetName) of each
--- BiomeStartRoom in the order NextRoomSet leads through them (underworld
--- F_Opening01 RoomDataF.lua:370 -> G_Intro RoomDataG.lua:1294 -> H_Intro
--- RoomDataH.lua:508 -> I_Intro RoomDataI.lua:441; surface N_Opening01
--- RoomDataN.lua:425 -> O_Intro RoomDataO.lua:430 -> P_Intro RoomDataP.lua:424
--- -> Q_Intro RoomDataQ.lua:388; GameData.FullRunBiomeCount = 4).
-Reset.ROUTES = { { "F", "G", "H", "I" }, { "N", "O", "P", "Q" } }
-
--- The night's biome position on the way to `map`, written after the stock
--- StartNewRun of a reset new (state.lua writes of the preset come after it and
--- override). The stock StartRoom writes these per room (RoomLogic.lua):
---   EnteredBiomes   +1 in a BiomeStartRoom (1280-1281). Read by the boss
---                   difficulty check IsBossDifficultyShrineUpgradeActive
---                   (ShrineLogic.lua:939-963: 0 turns the Vow-of-Pain guardian
---                   on), the post-guardian meta upgrades (CombatLogic.lua:3953),
---                   dream biome levels (RoomLogic.lua:3295, DreamRunLogic.lua:73).
---   BiomeVisitOrder the BiomeStartRoom's RoomSetName (1282); dream runs
---                   (ShrineLogic.lua:954, DreamRunLogic.lua:31/76).
---   BiomesReached   every room's RoomSetName (1082-1085), with the lifetime
---                   GameState.BiomeVisits +1 the first time in the night.
---                   BiomesReached.F decides underworld or surface for the
---                   clear records (RecordRunCleared RunLogic.lua:2090,
---                   OpenRunClearScreen RunClearLogic.lua:16-22).
--- The target room's own biome is left to its StartRoom, as on a real night.
--- RunDepthCache / BiomeDepthCache stay derived from RoomHistory (the stock
--- UpdateRunHistoryCache), so they are not written here.
--- Returns a summary ("EnteredBiomes=2 BiomesReached=F") or nil.
-function Reset.nightPosition(g, map)
-  local data = type(g.RoomData) == "table" and g.RoomData[map]
-  local run = g.CurrentRun
-  if type(data) ~= "table" or type(run) ~= "table" then return nil end
-  local biome = data.RoomSetName
-  for _, route in ipairs(Reset.ROUTES) do
-    for k, name in ipairs(route) do
-      if name == biome then
-        local before = {}
-        for i = 1, k - 1 do before[#before + 1] = route[i] end
-        local order = {}
-        for _, b in ipairs(before) do order[#order + 1] = b end
-        if not data.BiomeStartRoom then order[#order + 1] = biome end
-        run.EnteredBiomes = #order
-        run.BiomeVisitOrder = order
-        run.BiomesReached = type(run.BiomesReached) == "table" and run.BiomesReached or {}
-        local state = type(g.GameState) == "table" and g.GameState or nil
-        for _, b in ipairs(before) do
-          if not run.BiomesReached[b] and state then
-            state.BiomeVisits = type(state.BiomeVisits) == "table" and state.BiomeVisits or {}
-            state.BiomeVisits[b] = (state.BiomeVisits[b] or 0) + 1
-          end
-          run.BiomesReached[b] = true
-        end
-        return ("EnteredBiomes=%d BiomesReached=%s"):format(#order, #before > 0 and table.concat(before, "+") or "none")
-      end
-    end
-  end
-  return nil
-end
-
 -- The stock StartNewRun of a cold boot (inner: the function the hook wraps).
 -- Keeps the GameState right after GameStateInit (stock automatic unlocks
 -- included, no preset write yet: the base of state dump), then applies the
@@ -220,65 +163,114 @@ function Reset.startNewRun(state, g, inner, ...)
   state.freshPending, state.newRun = nil, nil
   if not pending then return inner(...) end
   if pending.writes and #pending.writes > 0 then Reset.applyWrites(state, g, pending, "GameState") end
-  -- The night position goes in right before the stock CreateRoom of the
+  -- The night's records go in right before the stock CreateRoom of the
   -- target room (StartNewRun RunLogic.lua:439-515: RunStateInit, then
   -- CreateRoom(RoomData[args.RoomName])), because CreateRoom already chooses
-  -- the encounter from it: I_Boss01's BossChronos02 requires the
-  -- BossDifficultyActive named requirement (EncounterData_Boss.lua:736-751).
-  local create, derivedDone = g.CreateRoom, false
+  -- the encounter from them: I_Boss01's BossChronos02 requires the
+  -- BossDifficultyActive named requirement (EncounterData_Boss.lua:736-751,
+  -- EnteredBiomes), the stock door chooses the target's encounter after
+  -- LeaveRoom recorded the room before it.
+  local create, derivedDone, walked = g.CreateRoom, false, false
   local function derive()
     derivedDone = true
-    local derived = Reset.nightPosition(g, pending.map)
-    if state.request then state.request.derived = derived or "none" end
+    local derived = "none"
+    if state.Night and type(g.CurrentRun) == "table" then
+      local ok, status = pcall(state.Night.forNew, g, g.CurrentRun, pending.map)
+      derived = ok and state.Night.text(status) or ("error:" .. tostring(status))
+      walked = ok and type(status) == "table" and #(g.CurrentRun.RoomHistory or {}) > 0
+    end
+    if state.request then state.request.derived = derived end
   end
   if pending.map and type(create) == "function" then
     g.CreateRoom = function(...)
       g.CreateRoom = create
       if not derivedDone then derive() end
+      -- After a walk the room is made as through the walk's last door (Night.createLikeDoor).
+      if walked then return state.Night.createLikeDoor(g, create, ...) end
       return create(...)
     end
   end
   local ok, run = pcall(inner, ...)
   if pending.map and g.CreateRoom ~= create then g.CreateRoom = create end
   if not ok then error(run, 0) end
-  if pending.map and not derivedDone then derive() end
+  -- No CreateRoom ran: the room exists already, nothing to walk in front of it.
+  if pending.map and not derivedDone and state.request then state.request.derived = "nocreate" end
   if pending.writes and #pending.writes > 0 then Reset.applyWrites(state, g, pending, "CurrentRun") end
   return run
 end
 
--- Wraps RequestSave, StartNewRun and RandomInit once each; a wrapper calls the
--- newest module (state.module), so a reload changes behaviour without a new wrapper.
-function Reset.install(state, g, getGame)
-  state.module = Reset
-  -- runHook delegates everything to the module. (An earlier revision installed
-  -- state.runWrapper with its logic inside; a reload keeps that one under this
-  -- hook, where it only passes through because runHook clears state.newRun.)
-  if type(g.StartNewRun) == "function" and g.StartNewRun ~= state.runHook then
-    local inner = g.StartNewRun
-    state.runHook = function(...) return state.module.startNewRun(state, g, inner, ...) end
-    g.StartNewRun = state.runHook
-  end
-  if type(g.RequestSave) == "function" and g.RequestSave ~= state.saveWrapper then
-    local original = g.RequestSave
-    state.saveWrapper = function(args, ...)
+-- The retail functions reset hooks, through the authority's hook registry
+-- (src/hack/hooks.lua, owner "test.reset"): one dispatcher layer per name
+-- however often the probe is reloaded. Each hook calls the newest module
+-- (state.module), so a reload changes behaviour without touching the chain.
+--   StartNewRun  the preset writes and the night walk around the stock run start
+--   RequestSave  the retail checkpoint (LeaveRoom's request) is captured first
+--   RandomInit   a pending reset swaps the run in before the stock map load
+Reset.OWNER, Reset.PRIORITY = "test.reset", 5 -- outermost: sees the stock call before any H2T hook
+Reset.HOOKED = { "StartNewRun", "RequestSave", "RandomInit" }
+
+function Reset.hookSpecs(state, g, getGame)
+  return {
+    { "StartNewRun", function(nextFn, ...) return state.module.startNewRun(state, g, nextFn, ...) end, Reset.PRIORITY },
+    { "RequestSave", function(nextFn, args, ...)
       if type(args) == "table" and args.StartNextMap then
         local ok, err = pcall(state.module.capture, state, g, getGame(), args.StartNextMap)
         if not ok then state.error = tostring(err) end
       end
-      return original(args, ...)
-    end
-    g.RequestSave = state.saveWrapper
-  end
-  if type(g.RandomInit) == "function" and g.RandomInit ~= state.randomWrapper then
-    local original = g.RandomInit
-    state.randomWrapper = function(...)
+      return nextFn(args, ...)
+    end, Reset.PRIORITY },
+    { "RandomInit", function(nextFn, ...)
       if state.pending and select("#", ...) == 0 then
         local ok, err = pcall(state.module.apply, state, g, getGame())
         if not ok then state.error = tostring(err) end
       end
-      return original(...)
+      return nextFn(...)
+    end, Reset.PRIORITY },
+  }
+end
+
+-- Wrappers of earlier revisions were plain closures on the globals (state.runHook,
+-- state.saveWrapper, state.randomWrapper; state.runWrapper before them): put the
+-- function they wrapped back, so the registry hooks the retail function itself.
+local function unwrapOld(state, g)
+  for _, pair in ipairs({ { "StartNewRun", "runHook" }, { "StartNewRun", "runWrapper" }, { "RequestSave", "saveWrapper" },
+      { "RandomInit", "randomWrapper" } }) do
+    local name, field = pair[1], pair[2]
+    local wrapper = state[field]
+    if wrapper ~= nil then
+      for _ = 1, 3 do
+        if g[name] ~= wrapper or type(debug) ~= "table" or type(debug.getupvalue) ~= "function" then break end
+        local inner
+        for i = 1, 20 do
+          local upName, value = debug.getupvalue(wrapper, i)
+          if upName == nil then break end
+          if (upName == "inner" or upName == "original") and type(value) == "function" then inner = value end
+        end
+        if not inner then break end
+        g[name] = inner
+      end
+      state[field] = nil
     end
-    g.RandomInit = state.randomWrapper
+  end
+end
+
+-- hooks = { Hooks = <src/hack/hooks.lua>, reg = <the authority's registry> }.
+-- Idempotent: called every server step; sets the hooks once per registry.
+function Reset.install(state, g, getGame, hooks)
+  state.module = Reset
+  assert(type(hooks) == "table" and type(hooks.Hooks) == "table" and type(hooks.reg) == "table",
+    "Reset.install needs the hook registry ({ Hooks, reg })")
+  unwrapOld(state, g)
+  local H, reg = hooks.Hooks, hooks.reg
+  local missing = false
+  for _, name in ipairs(Reset.HOOKED) do
+    if not H.has(reg, name, Reset.OWNER) then missing = true end
+  end
+  if missing or state.hookReg ~= reg then
+    H.sync(reg, g, Reset.OWNER, Reset.hookSpecs(state, g, getGame))
+    state.hookReg = reg
+  else
+    H.ensure(reg, g)
   end
 end
 
@@ -376,7 +368,8 @@ function Reset.request(state, g, game, target, id, now, opts)
   end
   if type(g.LoadMap) ~= "function" or type(g.thread) ~= "function" then return nil, "stock LoadMap unavailable" end
   local room = currentRoom(g)
-  -- An explicit reset new derives the night's biome position (Reset.nightPosition); reset safe stays a bare cold boot.
+  -- An explicit reset new walks the night to its map (Night.forNew); reset safe stays a bare cold boot
+  -- (the same as a fresh dual start; the first test door makes its night legal, Night.forEnter).
   state.pending = checkpoint and { kind = "checkpoint", checkpoint = checkpoint }
     or { kind = "new", writes = writes, map = target == "new" and map or nil }
   state.request = { id = id, target = target, map = map, phase = checkpoint and checkpoint.phase or "start",
