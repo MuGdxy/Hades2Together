@@ -365,17 +365,26 @@ function Game:SeatBlockNamedEntry(name, nextFn, ...)
   return table.unpack(results, 2, results.n)
 end
 
+-- The functions an enemy's AI task starts with: retail SetupAI
+-- (RoomLogic.lua:3557) starts it as thread(StagedAI, enemy) for a staged
+-- guardian (3572) or thread(SetAI, name, enemy) otherwise (3581, 3586). Its
+-- source digest is in Fields.RETAIL_BASIS (drift check).
+Part.AI_TASKS = { "SetAI", "StagedAI" }
+
 -- thread(func, ...) inside an all-seats entry: the new task is inside it too,
--- except an enemy's AI task (every retail AI starts as thread(SetAI, name,
--- enemy), RoomLogic.lua:3581): the enemy is its own actor with its own
--- subject (P5), not part of the presentation that woke it. Retail BossIntro
--- (an all-seats entry) starts the guardian's AI (EncounterLogic.lua:1932
--- thread(SetupAI)); before this the whole fight ran "inside the entry" and
--- a grab of seat 2 blocked every seat (bossmp live run 1, L2).
+-- except an enemy's AI task (Part.AI_TASKS): the enemy is its own actor with
+-- its own subject (P5), not part of the presentation that woke it. Retail
+-- BossIntro (an all-seats entry) starts the guardian's AI
+-- (EncounterLogic.lua:1932 thread(SetupAI)); before this the whole fight ran
+-- "inside the entry" and a grab of seat 2 blocked every seat (bossmp live
+-- runs 1-5, L2; run 5's readback: wrapped=EnemyAILogic:5601, StagedAI).
 function Game:SeatBlockThread(nextFn, func, ...)
   local st = self.seatBlock
   if st == nil or type(func) ~= "function" or not self:SeatBlockInAll() then return nextFn(func, ...) end
-  if func == rom.game.SetAI then bump(st, "allThreadAi"); return nextFn(func, ...) end
+  local g = rom.game
+  for _, name in ipairs(Part.AI_TASKS) do
+    if func == g[name] then bump(st, "allThreadAi"); return nextFn(func, ...) end
+  end
   bump(st, "allThread")
   local name = entryName(st)
   local where = "?"

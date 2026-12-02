@@ -332,6 +332,7 @@ Fields.RETAIL_BASIS = {
   { "InteractLogic.lua", "RemoveControlBlock", "19e720fe3e390861", "seat_block SeatOneControlCall" },
   { "UILogic.lua", "FreezePlayerUnit", "7f8e330ec3b0b9cd", "seat_block (made of ToggleCombatControl + TogglePlayerMove; not hooked itself)" },
   { "UILogic.lua", "UnfreezePlayerUnit", "af8cf6c9a23c6191", "seat_block (ClearCombatControlBlock + TogglePlayerMove; not hooked itself)" },
+  { "RoomLogic.lua", "SetupAI", "33d6990c98355e91", "seat_block Part.AI_TASKS (an enemy's AI task starts as thread(StagedAI) or thread(SetAI))" },
 }
 
 -- File-level locals: the retail function whose upvalue holds each.

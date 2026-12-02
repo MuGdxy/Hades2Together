@@ -266,6 +266,7 @@ test("an enemy AI started inside an all-seats entry (retail BossIntro -> SetupAI
   reset()
   local boss = { ObjectId = 840, Name = "Polyphemus", AIThreadName = "AI840" }
   local seen = {}
+  stock.ProbeStagedAI = function() seen.staged = game:SeatBlockInAll(); stock.wait(30) end
   stock.ProbeAI = function(enemy)
     seen.inAll = game:SeatBlockInAll()
     stock.wait(0.1)
@@ -274,6 +275,12 @@ test("an enemy AI started inside an all-seats entry (retail BossIntro -> SetupAI
   end
   local function intro()
     stock.thread(function() stock.thread(stock.SetAI, "ProbeAI", boss) end) -- SetupBoss/SetupAI
+    -- a staged guardian: retail SetupAI starts thread(StagedAI, enemy) (live run 5: Polyphemus)
+    local staged = { ObjectId = 841, Name = "Staged", AIThreadName = "AI841", AIStages = { { RandomAIFunctionNames = { "ProbeStagedAI" } } } }
+    stock.ActiveEnemies[841] = staged
+    stock.GetRandomValue = function(list) return type(list) == "table" and list[1] or nil end
+    stock.GetRandomArrayValue = stock.GetRandomValue
+    stock.thread(function() stock.SetupAI(staged) end)
     stock.thread(function() seen.presentation = game:SeatBlockInAll() end)
   end
   Ctx.scoped(s, run, host, game.SeatBlockAllEntry, game, intro)
@@ -281,7 +288,9 @@ test("an enemy AI started inside an all-seats entry (retail BossIntro -> SetupAI
   eq(seen.presentation, true, "a presentation thread of the entry is inside it")
   eq(seen.inAll, false, "the AI task is not"); eq(seen.later, false, "nor after its wait")
   eq(guest.InvulnerableFlags.Grab, nil, "nothing fanned out from the AI task")
-  stock.ProbeAI = nil
+  eq(seen.staged, false, "a staged guardian's AI task (thread(StagedAI)) is not inside either")
+  stock.ActiveEnemies[841] = nil
+  stock.ProbeAI, stock.ProbeStagedAI = nil, nil
 end)
 
 test("D081-1 ApplyEffect on the hero inside an all-seats entry (Typhon's fake death polymorph) reaches every seat", function()
