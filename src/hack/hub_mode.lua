@@ -278,19 +278,24 @@ function Game:ObserveHubEntry(nextFn, source, args, ...)
   return nextFn(source, args, ...)
 end
 
+local function restoreFlashbackHero(hero, data)
+  if type(hero) ~= "table" or type(data) ~= "table" then return end
+  hero.SubtitleColor = data.SubtitleColor
+  hero.LineHistoryName = nil
+  hero.AttachedAnimationName = data.AttachedAnimationName
+  hero.Portrait = data.Portrait
+end
+
 -- D089 / D078: retail ConcludeFlashback (FlashbackPresentation.lua:788-828),
 -- its data steps only (clearing SessionState.InFlashback, restoring HeroData
 -- fields overwritten by the flashback room, clearing CurrentHubRoom so
 -- StartDeathLoop runs on Hub_Main, and loading Hub_Main). Audio, radial blur,
 -- fadeout waits, RequestSave and voice lines stay off the authority.
-function Part.concludeFlashbackData(g)
+function Part.concludeFlashbackData(g, stockHero)
   if type(g.SessionState) == "table" then g.SessionState.InFlashback = false end
-  if type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" and type(g.HeroData) == "table" then
-    local hero, data = g.CurrentRun.Hero, g.HeroData
-    hero.SubtitleColor = data.SubtitleColor
-    hero.LineHistoryName = nil
-    hero.AttachedAnimationName = data.AttachedAnimationName
-    hero.Portrait = data.Portrait
+  if type(g.CurrentRun) == "table" then restoreFlashbackHero(g.CurrentRun.Hero, g.HeroData) end
+  if type(stockHero) == "table" and (type(g.CurrentRun) ~= "table" or stockHero ~= g.CurrentRun.Hero) then
+    restoreFlashbackHero(stockHero, g.HeroData)
   end
   g.CurrentHubRoom = nil
   if type(g.LoadMap) == "function" then g.LoadMap({ Name = "Hub_Main", ResetBinks = false }) end
@@ -309,7 +314,8 @@ function Game:HubConcludeFlashback(nextFn, ...)
   st.concludedLoad = load
   st.concludes = (st.concludes or 0) + 1
   if type(self.TalkPresent) == "function" and self:TalkPresent() then return nextFn(...) end
-  return Part.concludeFlashbackData(g)
+  local stockHero = type(self.StockHero) == "function" and self:StockHero() or nil
+  return Part.concludeFlashbackData(g, stockHero)
 end
 
 function Game:HubLocalHooks()

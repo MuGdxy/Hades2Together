@@ -73,14 +73,15 @@ function Game:InSeatContext(seat, f, ...)
   local P = ctx(self) and ctx(self).personal
   -- In the Crossroads local mode the authority's own tables are parked (no
   -- seat): the task lifts it with this seat's tables live (hub;
-  -- Personal.hold). A guest seat has no unit (no hero) on the authority
-  -- there: its data task runs on its own tables without a hero switch (hub
-  -- live run 34: seat 2 was listed as paid but never charged).
-  local parkedNoHero = type(hero) ~= "table" and P ~= nil and P.parked == true
-  if type(hero) ~= "table" and not parkedNoHero then return nil end
+  -- Personal.hold). There is no per-seat combat hero in the Crossroads (hub
+  -- live run 34; D089: a guest's plain Hub actor lacks CurrentRun.Hero.IsDead
+  -- and flashback HeroData fields), so parked tasks stay on the stock hero and
+  -- only switch personal tables through Personal.hold.
+  local parked = P ~= nil and (P.parked == true or P.parkSuspended == true)
+  if type(hero) ~= "table" and not parked then return nil end
   if P then Personal.hold(P, g, seat) end
   local out
-  if parkedNoHero then out = table.pack(pcall(f, ...))
+  if parked then out = table.pack(pcall(f, ...))
   else out = table.pack(pcall(SeatContext.scoped, ctx(self), g.CurrentRun, hero, f, ...)) end
   if P then Personal.release(P, g) end
   if not out[1] then error(out[2], 0) end
@@ -94,8 +95,8 @@ function Game:ThreadInSeatContext(seat, f, ...)
   local hero = self:SeatHero(seat)
   local P = ctx(self) and ctx(self).personal
   -- Park lifted until the task ends, with this seat's tables live (see InSeatContext).
-  local parkedNoHero = type(hero) ~= "table" and P ~= nil and P.parked == true
-  if type(hero) ~= "table" and not parkedNoHero then return false end
+  local parked = P ~= nil and (P.parked == true or P.parkSuspended == true)
+  if type(hero) ~= "table" and not parked then return false end
   local task = f
   if P then
     Personal.hold(P, g, seat)
@@ -107,7 +108,7 @@ function Game:ThreadInSeatContext(seat, f, ...)
     end, f)
   end
   local ok, err
-  if parkedNoHero then ok, err = pcall(g.thread, task, ...)
+  if parked then ok, err = pcall(g.thread, task, ...)
   else ok, err = pcall(SeatContext.scoped, ctx(self), g.CurrentRun, hero, g.thread, task, ...) end
   if not ok then
     if P then Personal.release(P, g) end

@@ -216,10 +216,11 @@ function Game:RunStockUse(seat, object, kind, usee, prelude)
   local s = self:SeatContext()
   local P = s and s.personal
   -- In the Crossroads local mode the authority's personal tables are parked and
-  -- guest seats have no unit here: ThreadInSeatContext lifts park into `seat`'s
-  -- partition and uses CurrentRun.Hero as the engine's user (D068/D089).
-  local parked = P ~= nil and P.parked == true
-  local user = type(hero) == "table" and hero or (parked and type(run) == "table" and type(run.Hero) == "table" and run.Hero or nil)
+  -- there is no per-seat combat hero: ThreadInSeatContext lifts park into
+  -- `seat`'s partition and uses CurrentRun.Hero as the engine's user (D068/D089).
+  local parked = P ~= nil and (P.parked == true or P.parkSuspended == true)
+  local user = parked and (type(run) == "table" and type(run.Hero) == "table" and run.Hero or nil)
+    or (type(hero) == "table" and hero or nil)
   if type(user) ~= "table" or type(run) ~= "table" then return nil, "no run or seat hero" end
   if type(g.thread) ~= "function" or type(g.CallFunctionName) ~= "function" then return nil, "retail thread unavailable" end
   local st = self:UseState()

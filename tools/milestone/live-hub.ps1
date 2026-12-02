@@ -899,7 +899,8 @@ Section 'flashback_end' {
             $e2.mode -ceq 'local' -and $e2.localHub -ceq 'Flashback_Hub_Main' -and $e2.flashback -ceq 'true') { break }
         Start-Sleep -Milliseconds 400
     } while ([DateTime]::UtcNow -lt $until)
-    # Wait until SetupFlashback01 activated Hecate on authority and both guests and finished its intro narration.
+    # Wait until SetupFlashback01 finished its intro narration (HecateHideAndSeekIntro01) on authority
+    # and both guests, and Hecate is active everywhere (polled, D053).
     $until = [DateTime]::UtcNow.AddSeconds(60)
     $nr2 = $null
     do {
@@ -909,7 +910,11 @@ Section 'flashback_end' {
         $tv1 = GuestLine 1 'talkView '
         $nr2 = Trio @('hub', 'near', '2', $npc) -Soft
         $authHec = ((Trio @('npc', 'list') -Soft).rows | Where-Object { "$_" -cmatch "name=$npc " })[0]
-        if ($nr2 -and $authHec -and (Field $tv1 'shown') -ceq 'false' -and
+        $introAuth = (Read-State @('GameState.TextLinesRecord.HecateHideAndSeekIntro01'))['GameState.TextLinesRecord.HecateHideAndSeekIntro01']
+        $introG1 = (Trio @('hub', 'get', '1', 'TextLinesRecord.HecateHideAndSeekIntro01') -Soft).reply
+        $introG2 = (Trio @('hub', 'get', '2', 'TextLinesRecord.HecateHideAndSeekIntro01') -Soft).reply
+        if ($nr2 -and $authHec -and "$introAuth" -ieq 'true' -and "$introG1" -cmatch 'value=true' -and "$introG2" -cmatch 'value=true' -and
+            (Field $tv1 'shown') -ceq 'false' -and
             "$($n1.reply)" -cmatch 'playing=false' -and "$($n2.reply)" -cmatch 'playing=false') { break }
         Start-Sleep -Milliseconds 400
     } while ([DateTime]::UtcNow -lt $until)
@@ -949,6 +954,7 @@ Section 'flashback_end' {
     $s1 = $null; $s2 = $null
     do {
         $tlPlay = TalkSyncLine
+        if ($tlPlay -cmatch 'state=failed') { break }
         $v1, $v2 = (GuestLine 1 'talkView '), (GuestLine 2 'talkView ')
         if ((Field $v1 'shown') -ceq 'true' -and (Field $v1 'name') -ceq $lines) { $s1 = $v1 }
         if ((Field $v2 'shown') -ceq 'true' -and (Field $v2 'name') -ceq $lines) { $s2 = $v2 }
@@ -961,6 +967,7 @@ Section 'flashback_end' {
     do {
         $hl = ServerLine 'hubLocal'
         $tlDone = TalkSyncLine
+        if ($tlDone -cmatch 'state=failed') { break }
         if ($hl -cmatch 'mode=local' -and $hl -cmatch 'map=Hub_Main' -and $hl -cmatch 'flashback=false' -and $tlDone -cmatch 'state=done') { break }
         $v1, $v2 = (GuestLine 1 'talkView '), (GuestLine 2 'talkView ')
         if ((Field $v1 'shown') -ceq 'true' -and (Field $v1 'name') -ceq $lines -and -not $s1) { $s1 = $v1 }

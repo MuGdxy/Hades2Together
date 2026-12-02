@@ -867,7 +867,7 @@ function Game:UseNpc(seat, npc)
   local run = g.CurrentRun
   local hero = self:SeatHero(seat)
   local P = self.seatContext and self.seatContext.personal
-  local parked = P ~= nil and P.parked == true and type(run) == "table" and type(run.Hero) == "table"
+  local parked = P ~= nil and (P.parked == true or P.parkSuspended == true) and type(run) == "table" and type(run.Hero) == "table"
   if type(run) ~= "table" or (type(hero) ~= "table" and not parked) then return nil, "no run or seat hero" end
   if self.talk and Dialogue.localOpen(self.talk, seat) then return nil, "seat " .. seat .. " is in a dialogue" end
   -- The NPC's next lines are the seat's, chosen inside the use's task before

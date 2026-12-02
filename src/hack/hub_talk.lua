@@ -232,17 +232,18 @@ function Game:HubTalkExecute(rec, now)
     if lines then
       lines.Name = lines.Name or d.lines
       -- Judge eligibility by retail in the initiator's context (D069-2).
-      local eligible = true
+      local eligible, reqArgs = true, {}
       if type(g.IsTextLineEligible) == "function" then
         if type(self.InSeatContext) == "function" then
-          local ok, res = pcall(self.InSeatContext, self, d.initiator, g.IsTextLineEligible, g.CurrentRun, d.npc, lines)
+          local ok, res = pcall(self.InSeatContext, self, d.initiator, g.IsTextLineEligible, g.CurrentRun, d.npc, lines, nil, nil, reqArgs)
           if ok and res ~= nil then eligible = res == true end
         else
-          eligible = g.IsTextLineEligible(g.CurrentRun, d.npc, lines) == true
+          eligible = g.IsTextLineEligible(g.CurrentRun, d.npc, lines, nil, nil, reqArgs) == true
         end
       end
       if not eligible then
-        status, why = nil, d.lines .. " not eligible"
+        local detail = reqArgs.FirstFailedRequirement
+        status, why = nil, d.lines .. " not eligible" .. (detail and (": " .. tostring(detail)) or "")
       else
         d.npc.H2TQueued = d.npc.H2TQueued or {}
         d.npc.H2TQueued[d.initiator] = lines

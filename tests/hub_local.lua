@@ -1429,5 +1429,88 @@ test("D089: offline seat does not block flashback end gathering and receives wor
   assert(game:HubTalkLines()[1]:match("state=flush "), "offline seat 2 did not block: " .. game:HubTalkLines()[1])
 end)
 
+test("D089: parked Hub InSeatContext/ThreadInSeatContext keeps stockHero (IsDead=true), concludes both heroes, and logs FirstFailedRequirement", function()
+  local Purchase = env.import("hack/world_purchase.lua").methods
+  local Personal = env.import("hack/seat_personal.lua")
+  local Talk = env.import("hack/hub_talk.lua").methods
+  local HubPart = env.import("hack/hub_mode.lua")
+  local g, game = authority()
+  env.rom.game = g
+  local mt = getmetatable(game)
+  setmetatable(game, { __index = function(t, k) return Purchase[k] or Talk[k] or mt.__index(t, k) end })
+  g.HeroData = { DefaultWeapon = "WeaponStaffSwing", SubtitleColor = { 1, 1, 1, 1 }, AttachedAnimationName = "AdultLaurel", Portrait = "Portrait_Mel_Default" }
+  local stockHero = { ObjectId = 40000, IsDead = true, SubtitleColor = { 0, 0, 0, 1 }, LineHistoryName = "PlayerUnit_Flashback",
+    AttachedAnimationName = "LaurelCindersSpawner_Young", Portrait = "Portrait_Mel_Child_01" }
+  local seat2HubHero = { ObjectId = 50002 } -- plain Hub guest actor without IsDead
+  g.SessionState = { MapLoads = 10, InFlashback = true }
+  g.CurrentRun.Hero = stockHero
+  g.GameState.Resources = { MetaCurrency = 10 }
+  local P = Personal.new()
+  Personal.bind(P, g, { [1] = "A", [2] = "B" }, { [1] = true, [2] = true })
+  Personal.switch(P, g, 1)
+  Personal.switch(P, g, 2)
+  g.GameState.Resources.MetaCurrency = 99
+  Personal.switch(P, g, 1)
+  Personal.park(P, g)
+  game.SeatContext = function() return { personal = P } end
+  game.SeatHero = function(_, seat) return seat == 1 and stockHero or seat2HubHero end
+  local seenDead, seenRes, seenHero
+  game:InSeatContext(2, function()
+    seenHero = g.CurrentRun.Hero
+    seenDead = g.CurrentRun.Hero.IsDead
+    seenRes = g.GameState.Resources.MetaCurrency
+  end)
+  eq(seenHero, stockHero, "parked InSeatContext keeps stockHero (no swap to dummy Hub guest actor)")
+  eq(seenDead, true, "CurrentRun.Hero.IsDead stays true for HecateHideAndSeek03 eligibility")
+  eq(seenRes, 99, "seat 2 personal tables still switched live via Personal.hold")
+  eq(P.parked, true, "re-parked after InSeatContext")
+
+  local threadedDead, threadedRes
+  g.thread = function(fn, ...) fn(...) end
+  eq(game:ThreadInSeatContext(2, function()
+    threadedDead = g.CurrentRun.Hero.IsDead
+    threadedRes = g.GameState.Resources.MetaCurrency
+  end), true, "parked ThreadInSeatContext ran")
+  eq(threadedDead, true, "parked ThreadInSeatContext keeps stockHero.IsDead=true")
+  eq(threadedRes, 99, "parked ThreadInSeatContext runs on seat 2 personal tables")
+  eq(P.parked, true, "re-parked after ThreadInSeatContext")
+
+  -- concludeFlashbackData restores HeroData fields on both CurrentRun.Hero and StockHero().
+  local otherHero = { ObjectId = 50002, IsDead = true, SubtitleColor = { 0, 0, 0, 1 }, LineHistoryName = "PlayerUnit_Flashback",
+    AttachedAnimationName = "LaurelCindersSpawner_Young", Portrait = "Portrait_Mel_Child_01" }
+  g.CurrentRun.Hero = otherHero
+  local loaded = {}
+  g.LoadMap = function(args) loaded[#loaded + 1] = args.Name end
+  HubPart.concludeFlashbackData(g, stockHero)
+  eq(otherHero.Portrait, "Portrait_Mel_Default", "initiator hero portrait restored")
+  eq(otherHero.LineHistoryName, nil, "initiator hero LineHistoryName cleared")
+  eq(stockHero.Portrait, "Portrait_Mel_Default", "stockHero portrait also restored")
+  eq(stockHero.LineHistoryName, nil, "stockHero LineHistoryName also cleared")
+  eq(stockHero.AttachedAnimationName, "AdultLaurel", "stockHero AttachedAnimationName restored")
+  eq(loaded[1], "Hub_Main", "LoadMap(Hub_Main)")
+
+  -- HubTalkExecute includes FirstFailedRequirement when IsTextLineEligible returns false.
+  g.CurrentRun.Hero = stockHero
+  g.HubRoomData.Flashback_Hub_Main = { Name = "Flashback_Hub_Main" }
+  g.hubRoom = g.HubRoomData.Flashback_Hub_Main
+  g.ActiveEnemies = { [583639] = { Name = "NPC_Hecate_Story_01", ObjectId = 583639, InteractDistance = 200,
+    InteractTextLineSets = { HecateHideAndSeek03 = { Name = "HecateHideAndSeek03" } } } }
+  g.GetLocation = function() return { X = 100, Y = 200 } end
+  g.IsTextLineEligible = function(_, _, _, _, _, reqArgs)
+    if type(reqArgs) == "table" then reqArgs.FirstFailedRequirement = "CurrentRun.Hero.IsDead" end
+    return false
+  end
+  game.OnlineSeats = function(self) return Session.onlineSeats(self.session) end
+  game.TalkMainlineDialogue = function(_, name) return name == "HecateHideAndSeek03" end
+  game:HubPosition(1, Messages.hubPos("Flashback_Hub_Main", 110, 200, 0), 1)
+  game:HubPosition(2, Messages.hubPos("Flashback_Hub_Main", 110, 200, 0), 1)
+  eq(game:HubTalk(2, Messages.hubTalk("NPC_Hecate_Story_01", "HecateHideAndSeek03", 100, 200), 1), "opened")
+  local reqs = {}
+  for seat = 1, 2 do for _, msg in ipairs(game:TakeSeatMessages(seat) or {}) do if msg.t == "hubMergeReq" then reqs[seat] = msg.id end end end
+  game:HubMergeReady(1, Messages.hubMergeReady(reqs[1], 0), 2)
+  game:HubMergeReady(2, Messages.hubMergeReady(reqs[2], 0), 2)
+  assert(game:HubTalkLines()[1]:find("CurrentRun.Hero.IsDead", 1, true), "FirstFailedRequirement logged: " .. game:HubTalkLines()[1])
+end)
+
 print(("hub_local: %d passed, %d failed"):format(passed, failures))
 os.exit(failures == 0 and 0 or 1)
