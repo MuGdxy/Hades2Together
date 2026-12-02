@@ -121,8 +121,8 @@ end
 
 function Game:SaveGuardLine()
   local guard = self.saveGuard or { refused = 0, allowed = 0 }
-  return ("saveGuard refused=%d allowed=%d withSeats=%d last=%s"):format(guard.refused, guard.allowed, guard.withSeats or 0,
-    guard.last and guard.last:gsub("%s", "_") or "none")
+  return ("saveGuard refused=%d allowed=%d last=%s withSeats=%d"):format(guard.refused, guard.allowed,
+    guard.last and guard.last:gsub("%s", "_") or "none", guard.withSeats or 0)
 end
 
 -- Seat damage patch of the time before the seat context (hack/seat_scope.lua).
