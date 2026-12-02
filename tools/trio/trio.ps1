@@ -1019,6 +1019,19 @@ function Invoke-TrioAction([string[]]$Words) {
             if (!$reply.ok) { throw "trio mana: $($reply.header)" }
             return [ordered]@{ mana = $reply.header }
         }
+        'seatblock' {
+            # trio seatblock status | <seat>|all add|remove <Name> | engine add|remove input|move|control <Name> | clear [seat]:
+            # per-seat retail input blocks (test package, P7; tools/testpkg/seat_block.lua).
+            $ok = ($Words.Count -eq 1) -or ($Words.Count -eq 2 -and $Words[1] -cin 'status', 'clear') -or
+                ($Words.Count -eq 3 -and $Words[1] -ceq 'clear' -and $Words[2] -cin '1', '2') -or
+                ($Words.Count -eq 4 -and $Words[1] -cin '1', '2', 'all' -and $Words[2] -cin 'add', 'remove' -and $Words[3] -cmatch '\A[A-Za-z0-9_]{1,64}\z') -or
+                ($Words.Count -eq 5 -and $Words[1] -ceq 'engine' -and $Words[2] -cin 'add', 'remove' -and $Words[3] -cin 'input', 'move', 'control' -and
+                    $Words[4] -cmatch '\A[A-Za-z0-9_]{1,64}\z')
+            if (!$ok) { throw 'Use trio seatblock status | <1|2|all> add|remove <Name> | engine add|remove input|move|control <Name> | clear [1|2].' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio seatblock: $($reply.header)" }
+            return [ordered]@{ seatblock = $reply.header }
+        }
         'seatfield' {
             # trio seatfield <seat> <key> <true|false|nil|number>: test pre-state, a per-seat world field (P4).
             if ($Words.Count -ne 4 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotmatch '\A[A-Za-z0-9_.]{1,80}\z' -or

@@ -150,9 +150,9 @@ function Host.submit(game, frame)
   -- the sampler itself gets aim 0.
   local sample, angle, aimError = Aim.prepare(frame)
   if not sample then return false, aimError end
-  if (sample.buttons ~= 0 or sample.moveX ~= 0 or sample.moveY ~= 0) and not game:InputAllowed() then
-    return false, "stock input blocked"
-  end
+  -- Blocks are per seat (hack/seat_block.lua): Game:SubmitInput already made a
+  -- blocked seat's sample neutral; the engine's global IsInputAllowed is
+  -- another seat's state and is not read here (combat-risk R2).
   if angle then game:FaceUnit(state.id, angle) end
   if not state.native.h2t_active_submit(state.token, sample.seq, sample.moveX, sample.moveY,
       sample.aimX, sample.aimY, sample.buttons) then

@@ -790,8 +790,9 @@ function View.lines(view, g, lines)
   if newest and view.seat then
     local hud = newest.hud[view.seat]
     if hud then
-      lines[#lines + 1] = ("seatHud hp=%s mhp=%s mp=%s mmp=%s ack=%s"):format(tostring(hud.hp), tostring(hud.mhp),
-        tostring(hud.mp), tostring(hud.mmp), tostring(newest.ack[view.seat]))
+      lines[#lines + 1] = ("seatHud hp=%s mhp=%s mp=%s mmp=%s ack=%s blk=%s bmv=%s"):format(tostring(hud.hp), tostring(hud.mhp),
+        tostring(hud.mp), tostring(hud.mmp), tostring(newest.ack[view.seat]),
+        type(hud.blk) == "table" and table.concat(hud.blk, ",") or "none", tostring(hud.bmv == true))
     end
   end
   Puppet.lines(view.puppets, g, lines)

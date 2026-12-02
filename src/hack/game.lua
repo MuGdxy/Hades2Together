@@ -33,6 +33,7 @@ Game.PARTS = {
   "hack/actors.lua", -- authority projection: heroes, enemies, room, snap2 source
   "hack/seat_bind.lua", -- guest seat units and seat heroes
   "hack/input_route.lua", -- seat input, input ownership, D044 control mode
+  "hack/seat_block.lua", -- retail input blocks per seat (combat-risk M1/R2)
   "hack/reward.lua", -- reward CLI, boon claims, reward observation
   "hack/exit_door.lua", -- cross-room exit vote (D039)
   "hack/dialogue.lua", -- dialogue as state, initiator advance, choice vote, NPC use (D056/D057)

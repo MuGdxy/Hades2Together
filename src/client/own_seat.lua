@@ -221,9 +221,10 @@ function Own.reconcile(own, snap, seat, now, menuOpen)
   local down = hud and type(hud.hp) == "number" and hud.hp <= 0
   own.authX, own.authY, own.authTick, own.ack = ent.x, ent.y, snap.tick, ack
   own.authA = finite(ent.a) and ent.a or nil
-  -- Audit B #5: the authority blocks this seat (hud.blk, a dialogue D056):
-  -- the local hero stands still at the authority position.
-  local blocked = hud and hud.blk == true
+  -- Audit B #5: the authority blocks this seat (hud.blk: a dialogue D056, a
+  -- retail block of this seat): the local hero stands still at the authority
+  -- position, unless only its attacks are blocked (hud.bmv).
+  local blocked = hud and hud.blk ~= nil and hud.bmv ~= true
   if down or menuOpen or blocked then
     own.pausedBy = down and "down" or (blocked and "blocked" or "menu")
     return { kind = "pause", reason = own.pausedBy, x = ent.x, y = ent.y }
