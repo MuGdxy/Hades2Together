@@ -224,7 +224,12 @@ try {
         $during = Seats-Note 'L1 during'
         Check 'L1' 'during: both seats invulnerable (ChronosPhaseTransition)' $both "1: $(Field $during[1] 'inv') 2: $(Field $during[2] 'inv')"
         Check 'L1' 'during: both seats blocked (stock:ChronosPhaseTransition)' ("$(Field $during[1] 'blk')" -cmatch 'ChronosPhaseTransition' -and "$(Field $during[2] 'blk')" -cmatch 'ChronosPhaseTransition') "1: $(Field $during[1] 'blk') 2: $(Field $during[2] 'blk')"
-        $done = Until { $s = SeatsQuiet; (Field $s[1] 'inv') -ceq 'none' -and (Field $s[2] 'inv') -ceq 'none' -and (Field $s[1] 'blk') -ceq 'none' -and (Field $s[2] 'blk') -ceq 'none' } 30 500
+        # The transition plays Chronos' phase-change lines (PlayTextLines, a shared dialogue that waits for
+        # its initiator's Continue, D079): advanced by CLI, as every boss dialogue in the pre-states.
+        $done = Until {
+            $s = SeatsQuiet
+            if ("$($s[1])$($s[2])" -cmatch 'talk|PlayTextLines') { foreach ($seat in 1, 2) { $null = TrioSoft @('talk', "$seat", 'advance') } }
+            (Field $s[1] 'inv') -ceq 'none' -and (Field $s[2] 'inv') -ceq 'none' -and (Field $s[1] 'blk') -ceq 'none' -and (Field $s[2] 'blk') -ceq 'none' } 60 500
         $post = Seats-Note 'L1 post'
         $u = Stage $g
         $q1 = Pos $post[1]; $q2 = Pos $post[2]
@@ -234,7 +239,7 @@ try {
         Check 'L1' 'post: the seats stand together at the landing point (ring 150)' ((Dist $q1 $q2) -lt 400) "distance $([int](Dist $q1 $q2))"
         Note "L1 seatWorld: $($post.seatWorld)"
         $cam = Trio @('camera')
-        Check 'L1' 'post: both guest cameras frame both seats' ("$($cam.guest1)" -cmatch 'seats=1,2' -and "$($cam.guest2)" -cmatch 'seats=1,2') "guest1: $($cam.guest1) | guest2: $($cam.guest2)"
+        Check 'L1' 'post: both guest cameras frame both seats' ("$($cam.guest1)" -cmatch 'seats=(1,2|2,1) ' -and "$($cam.guest2)" -cmatch 'seats=(1,2|2,1) ') "guest1: $($cam.guest1) | guest2: $($cam.guest2)"
         GuestRule9 'L1' -OwnSettled
         $null = Trio @('aggro', 'force', 'off')
         StopRecord
@@ -262,10 +267,11 @@ try {
         Check 'L2' 'action: Polyphemus grabbed seat 2 (its own AI, forced weapon)' $grabbed "2: blk=$(Field $during[2] 'blk')"
         Check 'L2' 'during: seat 1 not blocked' ((Field $during[1] 'blk') -ceq 'none') "1: blk=$(Field $during[1] 'blk')"
         if ($grabbed) {
+            $seen = Until { "$(Field (ViewLine 2 'seatHud') 'blk')" -cmatch 'PolyphemusPlayerGrab' } 3 100
+            $hud = ViewLine 2 'seatHud'; $own = ViewLine 2 'ownSeat'; $hud1 = ViewLine 1 'seatHud'
+            Check 'L2' 'during: guest 2 sees its block and pauses, guest 1 none' ($seen -and "$(Field $hud1 'blk')" -ceq 'none') "guest2 seatHud blk=$(Field $hud 'blk') pausedBy=$(Field $own 'pausedBy') | guest1 blk=$(Field $hud1 'blk')"
             $dx = MoveProbe 1 0.5
             Check 'L2' 'during: seat 1 moves (>= 60)' ($dx -ge 60) "dx=$dx"
-            $hud = ViewLine 2 'seatHud'; $own = ViewLine 2 'ownSeat'
-            Check 'L2' 'during: guest 2 sees its block and pauses' ("$(Field $hud 'blk')" -cmatch 'PolyphemusPlayerGrab') "seatHud blk=$(Field $hud 'blk') pausedBy=$(Field $own 'pausedBy')"
         }
         $free = Until { (Field (SeatsQuiet)[2] 'blk') -ceq 'none' } 20 250
         $post = Seats-Note 'L2 post'
@@ -318,10 +324,10 @@ try {
         $null = Trio @('teleport', '1', 'near', 'FogEmitter_Elite', '1600')
         $s = Seats; $p1 = Pos $s[1]
         $null = Trio @('teleport', '2', "$([int]($p1[0] + 3200)),$([int]$p1[1])")
-        $out = Until { (BossUnit 'FogEmitter_Elite').invulnerable -cne 'none' } 10 500
+        $outside = Until { (BossUnit 'FogEmitter_Elite').invulnerable -cne 'none' } 10 500
         $u0 = (BossUnit 'FogEmitter_Elite')
         $null = Seats-Note 'L4 pre'
-        Check 'L4' 'pre: both seats outside the fog: emitter invulnerable' $out "invulnerable=$($u0.invulnerable) hp=$($u0.hp)"
+        Check 'L4' 'pre: both seats outside the fog: emitter invulnerable' $outside "invulnerable=$($u0.invulnerable) hp=$($u0.hp)"
         StartRecord 'L4'
         $null = Trio @('teleport', '2', 'near', 'FogEmitter_Elite', '150')
         $in = Until { (BossUnit 'FogEmitter_Elite').invulnerable -ceq 'none' } 10 300

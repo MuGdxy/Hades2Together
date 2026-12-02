@@ -1,7 +1,7 @@
 -- World events act on every seat (D081; combat-risk M3/M5, bossmp). Part of
 -- the Game class (hack/game.lua); authority only; registry owner "seatWorld".
 --
--- Retail world code knows one hero, CurrentRun.Hero. The seat context makes
+-- Retail world code knows one hero ("the hero" of the run). The seat context makes
 -- that value per task (hack/seat_context.lua): a task with a seat subject
 -- (an engine trigger naming a seat, an enemy AI task aiming at a seat, a
 -- seat's use) acts on that seat, which is right. Two kinds of world code are
@@ -61,7 +61,7 @@ local Game = Part.methods
 Part.SPREAD = 150 -- units between the landing point and each other seat
 
 -- The flag primitives (CombatLogic.lua:1999-2054): retail writes the flag on
--- CurrentRun.Hero and calls the engine for its unit.
+-- the running hero and calls the engine for its unit.
 Part.FLAG_PRIMITIVES = { "SetPlayerInvulnerable", "SetPlayerVulnerable", "AddPlayerImmuneToForce", "RemovePlayerImmuneToForce" }
 -- Engine notifications: the widened form of each.
 Part.NOTIFY = {
@@ -182,7 +182,7 @@ function Game:SeatWorldFlag(name, nextFn, flag, ...)
 end
 
 -- ReloadAmmo(weaponData): every seat that holds the weapon (retail checks
--- CurrentRun.Hero.Weapons first, PresentationBiomeI.lua:803).
+-- the hero's Weapons first, PresentationBiomeI.lua:803).
 function Game:SeatWorldReload(nextFn, weaponData, ...)
   local results = table.pack(nextFn(weaponData, ...))
   local name = type(weaponData) == "table" and weaponData.Name or nil
