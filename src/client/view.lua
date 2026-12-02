@@ -68,7 +68,7 @@ function View.new(reader)
     present = Present.new(reader), derived = {}, presentCalls = { derived = 0, fallback = 0 }, presentCovered = 0,
     fallbackClips = {}, exitPrompt = ExitPrompt.new(), talkView = DialogueView.new(), damageText = View.newDamageText(),
     bossBar = BossBar.new(), boonMenu = BoonMenu.new(), runClear = RunClearView.new(), downNotice = DownNotice.new(),
-    imguiDraws = 0, hub = HubLocal.new() }
+    imguiDraws = 0, speechPlayed = 0, hub = HubLocal.new() }
   -- The seat's one uplink (client/seat_uplink.lua), shared by its private dialogue and its Crossroads local play.
   view.uplink = SeatUplink.new()
   view.talkLocal = TalkLocal.new(view.uplink)
@@ -423,6 +423,29 @@ local function play(view, g, item, renderTime)
     end
   elseif ev.k == "ui" then
     if ev.s == view.seat then view.ui[#view.ui + 1] = ev end
+  elseif ev.k == "speech" then
+    if type(g.PlaySpeech) == "function" then
+      local id
+      if ev.e ~= nil then
+        if view.ownKey ~= nil and ev.e == view.ownKey then
+          id = puppets.ownHero
+        else
+          local p = puppets.byKey[ev.e]
+          id = p and p.id or nil
+        end
+      end
+      local ok = pcall(g.PlaySpeech, {
+        Name = ev.cue,
+        Id = id,
+        Queue = ev.q,
+        UseSubtitles = ev.sub ~= false,
+        SubtitleColor = ev.col,
+      })
+      if ok then
+        view.speechPlayed = (view.speechPlayed or 0) + 1
+        view.speechLastCue = ev.cue
+      end
+    end
   end
 end
 
@@ -826,6 +849,8 @@ function View.lines(view, g, lines)
   for kind, count in pairs(view.eventCounts) do counts[#counts + 1] = kind .. "=" .. count end
   table.sort(counts)
   lines[#lines + 1] = "viewEvents " .. (#counts > 0 and table.concat(counts, " ") or "none")
+  lines[#lines + 1] = ("speechSync played=%d lastCue=%s"):format(
+    view.speechPlayed or 0, tostring(view.speechLastCue or "none"))
   -- D041: SetAnimation calls on puppets by source, anim events the state
   -- already carried (covered), and the fallback clips by unit.
   local calls = view.presentCalls or { derived = 0, fallback = 0 }

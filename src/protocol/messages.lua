@@ -75,28 +75,7 @@ function Messages.validPlayerName(name)
 end
 
 function Messages.validHello(msg)
-  -- Guest -> authority (D037/D041): choose one option from this seat's open
--- boon/hammer/pom share (same StockReward.choose path as CLI `reward choose`).
-function Messages.boon(op, choice)
-  return { t = "boon", op = op, choice = choice }
-end
-
-function Messages.validBoon(msg)
-  return type(msg) == "table" and msg.t == "boon" and onlyKeys(msg, set("t", "op", "choice"))
-    and Messages.boonScope(msg.op) ~= nil and Messages.validResourceName(msg.choice)
-end
-
--- Guest -> authority (D061-2): this seat closes its run-clear screen.
-function Messages.runClear(op)
-  return { t = "runClear", op = op or "close" }
-end
-
-function Messages.validRunClearMsg(msg)
-  return type(msg) == "table" and msg.t == "runClear" and onlyKeys(msg, set("t", "op"))
-    and Messages.RUN_CLEAR_OPS[msg.op] == true
-end
-
-return Messages.accepts(msg.protocol) and Messages.validPlayerName(msg.name)
+  return Messages.accepts(msg.protocol) and Messages.validPlayerName(msg.name)
     and msg.view == Messages.VIEW
     and (msg.watch == nil or msg.watch == true)
 end
@@ -174,6 +153,12 @@ end
 -- Resource names are stock identifiers (animations, units, obstacles, boons).
 function Messages.validResourceName(name)
   return type(name) == "string" and #name >= 1 and #name <= 64 and name:match("^[%w_]+$") ~= nil
+end
+
+-- Stock audio cue path (D041/D065): e.g. "/VO/Melinoe_0001". Never localized text.
+function Messages.validCue(cue)
+  return type(cue) == "string" and #cue >= 2 and #cue <= 128
+    and cue:match("^/[%w_/%- ]+$") ~= nil and not cue:find("%c")
 end
 
 -- A seat block reason (Game:SeatInputBlock): talk, cutscene, or stock:<retail
@@ -526,54 +511,12 @@ local FX_OPS = set("create", "stop", "alpha", "scale", "color")
 local PROJECTILE_NUMBERS = { "x", "y", "a", "spd", "rng" }
 
 local function projectileKey(key)
-  -- Guest -> authority (D037/D041): choose one option from this seat's open
--- boon/hammer/pom share (same StockReward.choose path as CLI `reward choose`).
-function Messages.boon(op, choice)
-  return { t = "boon", op = op, choice = choice }
-end
-
-function Messages.validBoon(msg)
-  return type(msg) == "table" and msg.t == "boon" and onlyKeys(msg, set("t", "op", "choice"))
-    and Messages.boonScope(msg.op) ~= nil and Messages.validResourceName(msg.choice)
-end
-
--- Guest -> authority (D061-2): this seat closes its run-clear screen.
-function Messages.runClear(op)
-  return { t = "runClear", op = op or "close" }
-end
-
-function Messages.validRunClearMsg(msg)
-  return type(msg) == "table" and msg.t == "runClear" and onlyKeys(msg, set("t", "op"))
-    and Messages.RUN_CLEAR_OPS[msg.op] == true
-end
-
-return Messages.validEntityKey(key) and key:find(":p", 1, true) ~= nil
+  return Messages.validEntityKey(key) and key:find(":p", 1, true) ~= nil
 end
 
 local EVENTS = {
   anim = { fields = set("k", "e", "clip", "sp"), check = function(ev)
-    -- Guest -> authority (D037/D041): choose one option from this seat's open
--- boon/hammer/pom share (same StockReward.choose path as CLI `reward choose`).
-function Messages.boon(op, choice)
-  return { t = "boon", op = op, choice = choice }
-end
-
-function Messages.validBoon(msg)
-  return type(msg) == "table" and msg.t == "boon" and onlyKeys(msg, set("t", "op", "choice"))
-    and Messages.boonScope(msg.op) ~= nil and Messages.validResourceName(msg.choice)
-end
-
--- Guest -> authority (D061-2): this seat closes its run-clear screen.
-function Messages.runClear(op)
-  return { t = "runClear", op = op or "close" }
-end
-
-function Messages.validRunClearMsg(msg)
-  return type(msg) == "table" and msg.t == "runClear" and onlyKeys(msg, set("t", "op"))
-    and Messages.RUN_CLEAR_OPS[msg.op] == true
-end
-
-return Messages.validEntityKey(ev.e) and Messages.validResourceName(ev.clip) and optional(ev.sp, finiteNumber)
+    return Messages.validEntityKey(ev.e) and Messages.validResourceName(ev.clip) and optional(ev.sp, finiteNumber)
   end },
   fx = { fields = set("k", "e", "x", "y", "op", "name", "g", "val", "dur", "color"), check = function(ev)
     if not FX_OPS[ev.op] then return false end
@@ -596,28 +539,13 @@ return Messages.validEntityKey(ev.e) and Messages.validResourceName(ev.clip) and
   end },
   pend = { fields = set("k", "p"), check = function(ev) return projectileKey(ev.p) end },
   dmg = { fields = set("k", "e", "amt", "crit"), check = function(ev)
-    -- Guest -> authority (D037/D041): choose one option from this seat's open
--- boon/hammer/pom share (same StockReward.choose path as CLI `reward choose`).
-function Messages.boon(op, choice)
-  return { t = "boon", op = op, choice = choice }
-end
-
-function Messages.validBoon(msg)
-  return type(msg) == "table" and msg.t == "boon" and onlyKeys(msg, set("t", "op", "choice"))
-    and Messages.boonScope(msg.op) ~= nil and Messages.validResourceName(msg.choice)
-end
-
--- Guest -> authority (D061-2): this seat closes its run-clear screen.
-function Messages.runClear(op)
-  return { t = "runClear", op = op or "close" }
-end
-
-function Messages.validRunClearMsg(msg)
-  return type(msg) == "table" and msg.t == "runClear" and onlyKeys(msg, set("t", "op"))
-    and Messages.RUN_CLEAR_OPS[msg.op] == true
-end
-
-return Messages.validEntityKey(ev.e) and finiteNumber(ev.amt) and ev.amt >= 0 and optional(ev.crit, isBoolean)
+    return Messages.validEntityKey(ev.e) and finiteNumber(ev.amt) and ev.amt >= 0 and optional(ev.crit, isBoolean)
+  end },
+  -- D041/D065/D078: stock PlaySpeech voice/subtitle cue (never localized text).
+  speech = { fields = set("k", "cue", "e", "q", "sub", "col"), check = function(ev)
+    return Messages.validCue(ev.cue) and optional(ev.e, Messages.validEntityKey)
+      and optional(ev.q, Messages.validResourceName) and optional(ev.sub, isBoolean)
+      and optional(ev.col, validColor)
   end },
   ui = { fields = set("k", "s", "kind", "op", "opts"), check = function(ev)
     return isSeat(ev.s) and ev.kind == "boon" and Messages.boonScope(ev.op) ~= nil

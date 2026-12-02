@@ -19,7 +19,7 @@ WorldView.MAX_EVENTS = 4096
 -- Wrapped stock Lua entries. Engine triggers (OnProjectileCreation and
 -- OnProjectileDeath) cannot be unregistered; their handlers check the state.
 WorldView.WRAPPED = { "SetAnimation", "CreateAnimation", "StopAnimation", "SetAlpha", "SetScale", "SetColor",
-  "Damage", "CreateProjectileFromUnit" }
+  "Damage", "CreateProjectileFromUnit", "PlaySpeech" }
 -- Leave room for the TCP length header and the snap2 envelope fields.
 WorldView.FRAME_LIMIT = Codec.MAX_BYTES - 1024
 -- One ev2 stays under half of MAX_BYTES (a room load emitted 1216 events, 57 KB).
@@ -260,13 +260,44 @@ function recorders.SetScale(s, args)
   fx(s, "scale", args, { val = args.Fraction, dur = duration(args) })
 end
 
-function recorders.SetColor(s, args)
-  local color = args.Color
-  if type(color) == "table" then
-    color = { color[1] or color.R or color.r, color[2] or color.G or color.g,
-      color[3] or color.B or color.b, color[4] or color.A or color.a or 255 }
+local function normalizeColor(color)
+  if type(color) ~= "table" then return nil end
+  local r = color[1] or color.R or color.r
+  local g = color[2] or color.G or color.g
+  local b = color[3] or color.B or color.b
+  local a = color[4] or color.A or color.a or 255
+  if finite(r) and finite(g) and finite(b) and finite(a) then
+    return { r, g, b, a }
   end
-  fx(s, "color", args, { color = color, dur = duration(args) })
+end
+
+function recorders.SetColor(s, args)
+  fx(s, "color", args, { color = normalizeColor(args.Color), dur = duration(args) })
+end
+
+-- D041/D065/D078: capture stock PlaySpeech cues with subtitles enabled.
+-- DisplayTextLine calls PlaySpeechCue(cue, nil, nil, "Interrupt", false) and
+-- is synced independently via room.dlg + DialogueView; skip UseSubtitles == false.
+function recorders.PlaySpeech(s, args)
+  if type(args) ~= "table" then return end
+  local cue = args.Name
+  if not Messages.validCue(cue) or cue == "/EmptyCue" then return end
+  if args.UseSubtitles == false then return end
+  local entry = stockId(args.Id) and s.keys and s.keys.ids and s.keys.ids[args.Id] or nil
+  local ev = {
+    k = "speech",
+    cue = cue,
+    e = entry and entry.k or nil,
+    q = resourceName(args.Queue),
+    sub = true,
+    col = normalizeColor(args.SubtitleColor),
+  }
+  local before = s.counts.speech or 0
+  push(s, ev)
+  if (s.counts.speech or 0) > before then
+    s.speechEvents = (s.speechEvents or 0) + 1
+    s.speechLastCue = cue
+  end
 end
 
 local function projectile(s, g, pid, name, ownerId, angle)
@@ -344,6 +375,24 @@ local function hookFor(s, g, name)
       local results = table.pack(nextFn(args, ...))
       pcall(record, s, args, results, g)
       return table.unpack(results, 1, results.n)
+    end
+  elseif name == "PlaySpeech" then
+    return function(nextFn, args, ...)
+      if type(args) == "table" then pcall(record, s, args, g) end
+      -- D078: when authorityPresentation is off (default), suppress subtitle
+      -- display on the authority window via a shallow copy without mutating
+      -- caller args; nextFn still runs so speechId / waitUntil / SpeechRecord
+      -- timing and state remain 100% identical to retail.
+      local suppress = not (config ~= nil and config.authorityPresentation == true)
+      if suppress and type(args) == "table" and args.UseSubtitles ~= false then
+        local copy = {}
+        for k, v in pairs(args) do copy[k] = v end
+        copy.UseSubtitles = false
+        s.speechSuppressed = (s.speechSuppressed or 0) + 1
+        count(s, "speechSuppressed")
+        return nextFn(copy, ...)
+      end
+      return nextFn(args, ...)
     end
   end
   return function(nextFn, args, ...)
@@ -810,6 +859,13 @@ function WorldView.split(msg, limit)
     for index, part in ipairs(chunks) do part.part, part.parts = index, #chunks end
   end
   return chunks
+end
+
+function WorldView.speechLine(s)
+  return ("speechSync events=%d suppressed=%d lastCue=%s"):format(
+    s and s.speechEvents or 0,
+    s and s.speechSuppressed or 0,
+    tostring(s and s.speechLastCue or "none"))
 end
 
 return WorldView
