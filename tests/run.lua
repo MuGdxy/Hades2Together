@@ -226,6 +226,9 @@ test("rules modules do not touch the game", function()
     ["hack/seat_scope.lua"] = true,
     ["hack/seat_context.lua"] = true,
     ["hack/seat_fields.lua"] = true, -- the per-seat world fields swapped with CurrentRun.Hero (D047 P4)
+    ["hack/seat_personal.lua"] = true, -- the per-seat personal GameState/CurrentRun keys (perseat)
+    -- Pure, but names the retail tables it partitions (GameState/CurrentRun, perseat).
+    ["gameplay/seat_state.lua"] = true,
     ["hack/guest_gate.lua"] = true,
     ["hack/puppet.lua"] = true,
     ["main.lua"] = true,
