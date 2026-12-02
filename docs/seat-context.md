@@ -435,3 +435,22 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 离线：`tests/aggro.lua`（原版 Main/EnemyAILogic：固定种子下 80/20 与其余均匀、AI 任务跨 wait 保持目标、离线/倒地席不是候选、非 AI 调用只作用域、StagedAI 在目标死后继续、全员死亡才停、钩子单层）；`tests/seat_use.lua`（原版 InteractLogic/RoomLogic/PresentationBiomeO：世界对象在使用者上下文、演出期间每席阻断并进 snap2、按键取范围内最近、锤子每席一份与副本不占房、船舵走投票后以发起者跑原版、NPC）；`tests/reward_cli.lua MaxHealthDrop`（原版消耗品每席一份、首领解锁、末领移除）；`tests/camera.lua`；`tests/own_seat.lua`（`blk` 只停本席）。
 
 实机：`tools/trio/live-p5.ps1`（见 §11.7）。
+
+### 11.7 实机读回（trio，`tools/trio/live-p5.ps1`）
+
+`.\tools\h2t.ps1 trio run --owner p5use --expect 25m --cmd "& .\tools\trio\live-p5.ps1 -Out <dir>"`。每项“前态（CLI 造）→ 一个动作 → 带超时轮询的后态读回”，并读回两访客的呈现（木偶数 > 0、`viewGuard errors` 增量 0，`docs/testing.md` 第 9 条）。第 4 轮（合入 h2t-development 7d6ade8 后，视频 `p5use-20261202-060513-588153.mp4`）全部通过：
+
+| 测试 | 前态 | 动作 | 后态读回 |
+| --- | --- | --- | --- |
+| A1 选目标 | F_Combat01，`god all lock`，`env keep-one`（只剩 Brawler 1000001），`strike 2 1` | 敌人自己的 AI 做 20 次决策（轮询 `aggroEnemy decisions`） | `last=2`，`targeted=1:4,2:16`：席 2 占 0.80（规则 p=0.80，阈值 ≥0.60） |
+| A2 翻转 | A1 后态，`strike 1 1` | 同上 | `last=1`，`targeted=1:15,2:5`：席 1 占 0.75 |
+| C 镜头 | 席 2 `teleport near seat:1 200`（三窗口 spread=100） | 席 2 `teleport near seat:1 2000` | 服务器与两访客都 `mode=frame ids=<两席单位> spread=1000,0 fraction=0.768 base=0.800 fits=true why=zoom` |
+| P1 生命上限每席一份 | `loot MaxHealthDrop` + `enter F_Combat02`、`env clear` | `use 1 <物件>`，再 `use 2 <物件>` | 席 1 后：席 1 MaxHealth 30→55、席 2 仍 30、`share share=pickup … taken=1 stands=true`、`door=unlocked`；席 2 后：席 2 55、`taken=1,2 stands=false`；再领 `ERR` |
+| P2 锤子每席一份 | `loot WeaponUpgrade` + `enter F_Combat03`、`env clear` | `use 1 <物件>` → `wait menu 1` → `reward choose 1`；`use 2 <副本>` → … | 席 1 `StaffExHealTrait`，原版留副本（`object=<副本> copies=1`，不占出口，`door=unlocked`）；席 2 `StaffAttackRecoveryTrait`，末领不再留副本，`stands=false` |
+| W1 床 | `reset new I_PostBoss01` | `use 2 DreamBed01` | `UseRecord.DreamBed01` 0→1；`use frozen=true by=2:DreamBed01`；两访客 `ownSeat pausedBy=blocked:cutscene` |
+| W2 镜 | 同上 | `use 1 NightMirror01` | `UseRecord.NightMirror01` 0→1；`frozen=true by=1:NightMirror01`；两访客 `pausedBy=blocked:cutscene` |
+| 结束 | — | — | `leak/foreignWrite/caught/error/openAtRefresh/detectMismatch=0`；`Damage=seatContext>worldView>aggro>seatDown`、`GetTargetId=aggro`、`CreateLoot=use`，每名一层；真实存档目录 `isolation.py compare` exit 0 |
+
+过程中的失败轮（视频均已发布）：run1 只有一个敌人时 `env keep-one` 回 `state=empty`，脚本误判；run2 读 `status.txt` 撞上游戏改写，读回缺行（脚本改为 2 s 内重读）；run3 镜头段用走动分开两席，两席本已分开反而靠近（改用 `trio teleport`，第 8 条），访客暂停读回过早（改为轮询）。
+
+尚未覆盖（实机）：镜（`TimeMirrorPresentation`）与床打开的是原版界面/长演出，任务一直 `running=true`，期间全员冻结；服务器不坐人，界面由谁关属访客界面任务（guestui，与 D061-2 结算画面同类，根源第 2 类）。
