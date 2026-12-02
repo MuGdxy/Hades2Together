@@ -103,6 +103,21 @@ check("closure document: strip keeps the personal partition only; encode/decode;
   eq(whole, ("x"):rep(100), "assembled")
 end)
 
+check("the canonical text and digest do not depend on the process locale (strcoll)", function()
+  local value = { NPCInteractions = 1, NewKeepsakeItem = 2, a_b = 3, aB = 4, Ab = 5 }
+  local c = SeatState.digest(value)
+  local before = os.setlocale(nil, "collate")
+  local switched
+  for _, name in ipairs({ "English_United States.1252", "en_US.UTF-8", "German_Germany.1252", "" }) do
+    if os.setlocale(name, "collate") then switched = name; break end
+  end
+  local other = SeatState.digest(value)
+  local caseless = ("NPCInteractions" < "NewKeepsakeItem")
+  os.setlocale(before, "collate")
+  eq(other, c, "digest under locale " .. tostring(switched) .. " (NPC<New there: " .. tostring(caseless) .. ")")
+  assert(SeatState.encode(value):find("s15:NPCInteractions=i1;s15:NewKeepsakeItem", 1, true), "byte order: uppercase before lowercase")
+end)
+
 check("join with a closure: the personal record is overwritten, world keys / story keys / main story lines dropped", function()
   refresh()
   as(2, function() g.GameState.Resources.MetaCurrency = 100 end)

@@ -698,12 +698,27 @@ end
 -- Canonical text of a value: tables with keys sorted by type then value,
 -- numbers in %.17g, so equal values give equal text whatever the insertion
 -- order (D069-3). Functions and userdata are written as their type.
+-- Strings by their bytes: Lua's `<` on strings is the C strcoll of the
+-- process locale, which differs between processes (the game collates case
+-- insensitively, offline Lua bytewise; D065 windows may run other languages),
+-- and a canonical text must not (D088 live run 2: a closure the authority
+-- made failed its digest offline because NPCInteractions/NewKeepsakeItem sorted
+-- the other way).
+local function bytesLess(a, b)
+  local n = math.min(#a, #b)
+  for i = 1, n do
+    local x, y = a:byte(i), b:byte(i)
+    if x ~= y then return x < y end
+  end
+  return #a < #b
+end
 local function keyLess(a, b)
   local ta, tb = type(a), type(b)
-  if ta ~= tb then return ta < tb end
-  if ta == "number" or ta == "string" then return a < b end
+  if ta ~= tb then return bytesLess(ta, tb) end
+  if ta == "number" then return a < b end
+  if ta == "string" then return bytesLess(a, b) end
   if ta == "boolean" then return (a and 1 or 0) < (b and 1 or 0) end
-  return tostring(a) < tostring(b)
+  return bytesLess(tostring(a), tostring(b))
 end
 local function enc(v, out, depth)
   local t = type(v)

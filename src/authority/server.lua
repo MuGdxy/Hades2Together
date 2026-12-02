@@ -89,8 +89,13 @@ end
 local function noteJoin(server, name, how, now, seat)
   local list = server.joins or {}
   server.joins = list
-  local last = list[#list]
-  if last and last.name == name and last.how == how then return end
+  -- A held hello is decided again every poll: only a change of that name's decision is new.
+  for i = #list, 1, -1 do
+    if list[i].name == name then
+      if list[i].how == how and list[i].seat == seat then return end
+      break
+    end
+  end
   list[#list + 1] = { name = name, how = how, seat = seat, at = now }
   if #list > 8 then table.remove(list, 1) end
 end
