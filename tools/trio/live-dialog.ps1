@@ -314,7 +314,8 @@ try {
         $line = (SeatTalk 2).line
         Check $phase 'choice line is a main story vote' ((Field $line 'mainline') -ceq 'true') "mainline=$(Field $line 'mainline') votes=$(Field $line 'votes')"
         WaitView 'guest1' 2
-        $s1 = GuestView $phase 'guest1' $prep.before['guest1'] $true 'vote' 2 2
+        # D066: the main story dialogue plays shared after the gathering; seat 1 draws it as shared, with the vote.
+        $s1 = GuestView $phase 'guest1' $prep.before['guest1'] $true 'shared' 2 2
         Check $phase 'guest1 sees the options and the vote line' ((Field $s1.talk 'choices') -ceq 'Choice_NemesisDecline|Choice_NemesisAccept' -and (Field $s1.talk 'votes') -cmatch '\A0,0') "choices=$(Field $s1.talk 'choices') votes=$(Field $s1.talk 'votes')"
         $null = GuestView $phase 'guest2' $prep.before['guest2'] $true 'own' 2 2
         $null = Trio @('talk', '1', 'vote', '2')
@@ -357,9 +358,7 @@ try {
             Check $phase "$g shows the gathering prompt (talking)" ((Field $gv 'shown') -ceq 'true' -and (Field $gv 'wait') -cmatch '\Aok,talking') "$gv"
         }
         $null = GuestView $phase 'guest2' $before['guest2'] $true 'own' 2 1
-        # Seat 2 ends its own dialogue, still far away.
-        $null = Trio @('talk', '2', 'advance')
-        $null = Trio @('wait', 'talkline', '2', '2', '--timeout', '15')
+        # Seat 2 ends its own one-line dialogue (NemesisAboutWaiting01), still far away.
         $null = Trio @('talk', '2', 'advance')
         $null = Trio @('wait', 'talkseat', '2', 'idle', '--timeout', '20')
         $null = Trio @('wait', 'talkgather', 'far', '--timeout', '10')
