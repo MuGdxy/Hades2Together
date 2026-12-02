@@ -79,6 +79,7 @@ D069（用户，联机总则）：访客与权威协同。
 2. 访客在内存里装好 `GameState`/`CurrentRun`：世界分区 + 本席个人分区按字段拼成一个原版形状的 `GameState`，这样原版代码不知道有“分区”这回事。
 3. 门禁切到“本地”策略（§5.1），然后调原版 `LoadMap(<该席所在的 Hub 图>)`。`CurrentRun.Hero.IsDead` 为真，所以原版 `OnPreThingCreation` 直接返回，`OnAnyLoad` 走 Hub 的 `OnLoadEvents`：从一夜回来是 `StartDeathLoop`（回营演出），同步点之后回来是 `DeathAreaRoomTransition`（`CurrentHubRoom` 已设，DeathLoopData.lua:24–117）。这与本任务已经做好的 `reset new Hub_*` 用的是同一条原版加载路径。
 4. 同步点之后回本地时，本地英雄落在权威最后一份快照里的本席位置（加载后原版 `Teleport`）。
+5. **Hub 载入时的随机世界值由权威先定**（D069-2）。每个载 Hub 的进程都跑同一段原版，其中随机选值、写不可交换世界键的行在各进程各掷一次，世界分区就从装入起分叉（实机 H2.5 第 9 轮：`W.NextBiomeStateName` 每席修复两次——先修成权威提交时的 nil，权威自己的 `DeathAreaRoomTransition` 掷出值后再修一次）。权威在提交入口状态之前，在 `StartDeathLoop` 处先跑这一行原版（`hack/hub_mode.lua` 的 `ENTRY_DECISIONS`），值随入口提交下发；原版写法是 `x = x or 选值()`，已有值就保留，所以各访客的本地载入与权威自己的载入都沿用这个值，不再掷。现有一项：`GameState.NextBiomeStateName`（BiomeStateLogic.lua:2 `PreGenerateNextBiomeState`，由 Hub_Main/Hub_PreRun 的 `StartUnthreadedEvents` 调用，DeathLoopData.lua:2070、5877）。新的一项由同步检验的差异键发现（§3.1），按同样方式加入。权威状态行 `hubLocal decided= lastDecided=`。
 
 ### 2.3 回木偶
 

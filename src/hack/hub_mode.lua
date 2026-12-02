@@ -178,16 +178,43 @@ function commitNow(self, seat, conn, info, now)
   return stream.v
 end
 
+-- World values a hub load chooses at random. Every process that loads the
+-- hub runs the same retail line, so without a decision each guest (and the
+-- authority) rolls its own value of an exclusive world key (live H2.5 run 9:
+-- W.NextBiomeStateName repaired twice per seat). The authority runs the
+-- retail line before it commits the entry (D069-2: a world write is decided
+-- once, by the authority); the line keeps a value already set, so the
+-- guests' loads and the authority's own load keep the decided one.
+local ENTRY_DECISIONS = {
+  -- BiomeStateLogic.lua:2 PreGenerateNextBiomeState, run by the hub's
+  -- StartUnthreadedEvents in DeathAreaRoomTransition (DeathLoopData.lua:2070
+  -- Hub_Main, :5877 Hub_PreRun), after StartDeathLoop.
+  { key = "NextBiomeStateName", decide = function(g)
+    if type(g.GetNextBiomeStateName) ~= "function" then return false end
+    g.GameState.NextBiomeStateName = g.GameState.NextBiomeStateName or g.GetNextBiomeStateName()
+    return true
+  end },
+}
+Game.HUB_ENTRY_DECISIONS = ENTRY_DECISIONS
+
 -- Registry hook (owner "hubLocal"): the retail StartDeathLoop of a hub load
 -- (DeathLoopLogic.lua:268-287, the hub's OnLoadEvents after a death). The
 -- state before it runs is the hub's entry state: committed now for every
--- streaming seat (the guests run the same StartDeathLoop themselves).
+-- streaming seat (the guests run the same StartDeathLoop themselves), after
+-- the authority decided the hub load's random world values.
 function Game:ObserveDeathLoop(nextFn, source, args, ...)
   local g = rom.game
   local st = self:HubLocalState()
   local session = sessionNames(g)
   local now = self.roomSyncClock and self.roomSyncClock() or os.clock()
   st.entries = st.entries + 1
+  if type(g.GameState) == "table" then
+    for _, d in ipairs(ENTRY_DECISIONS) do
+      local ok, done = pcall(d.decide, g)
+      if not ok then st.errors, st.lastError = st.errors + 1, "decide " .. d.key .. ": " .. tostring(done)
+      elseif done then st.decided = (st.decided or 0) + 1; st.lastDecided = d.key .. "=" .. tostring(g.GameState[d.key]) end
+    end
+  end
   for seat, entry in pairs(st.streams) do
     if self.session and Session.online(self.session, seat) then
       commitNow(self, seat, entry.conn, { kind = "entry", map = type(source) == "table" and source.Name or nil,
@@ -342,8 +369,9 @@ function Game:HubLocalLines()
   local st = self:HubLocalState()
   local mode, map = self:HubMode()
   local rate = budgets()
-  local lines = { ("hubLocal mode=%s map=%s entries=%d errors=%d error=%s"):format(tostring(mode or "view"),
-    tostring(map or "none"), st.entries, st.errors, st.lastError and tostring(st.lastError):gsub("%s", "_"):sub(1, 120) or "none") }
+  local lines = { ("hubLocal mode=%s map=%s entries=%d errors=%d error=%s decided=%d lastDecided=%s"):format(tostring(mode or "view"),
+    tostring(map or "none"), st.entries, st.errors, st.lastError and tostring(st.lastError):gsub("%s", "_"):sub(1, 120) or "none",
+    st.decided or 0, st.lastDecided and tostring(st.lastDecided):gsub("%s", "_"):sub(1, 80) or "none") }
   local seats = {}
   for seat in pairs(st.streams) do seats[#seats + 1] = seat end
   table.sort(seats)

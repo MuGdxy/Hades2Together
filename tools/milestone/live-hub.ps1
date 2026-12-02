@@ -136,9 +136,9 @@ Section 'h2' {
     # D074: each seat's commit latency (sync point -> guest made the version visible) and peak bandwidth.
     $streams = @()
     foreach ($seat in 1, 2) {
-        $line = @((ProfileFile 'server' 'status.txt') -split "`r?`n" | Where-Object { $_.StartsWith("hubStream seat=$seat ", [StringComparison]::Ordinal) })[0]
+        $line = StatusLine 'server' 'status.txt' "hubStream seat=$seat "
         $streams += "席$seat 提交延迟=$(Field $line 'lastCommitMs')ms 峰值=$(Field $line 'peak')B/s 预算=$(Field $line 'budget')B/s 已发=$(Field $line 'sent')B nack=$(Field $line 'nacks')"
-        $ok += Check ((Field $line 'committed') -cne 'none' -and [int](Field $line 'peak') -le [int](Field $line 'budget') + 9000) "H2a seat $seat stream ($line)"
+        $ok += Check ($line -and (Field $line 'committed') -match '^\d+$' -and [int](Field $line 'peak') -le [int](Field $line 'budget') + 9000) "H2a seat $seat stream ($line)"
     }
     foreach ($guest in 'guest1', 'guest2') {
         $l = $post[$guest]
@@ -166,6 +166,17 @@ Section 'h2' {
 }
 
 # A guest's hubCheck counters (view-status.txt) and the server's line for its seat.
+# The first status line with this prefix; polls (D053) while the file is being
+# rewritten (a read can land on a partial file: live run 9 read no seat 1 line).
+function StatusLine([string]$Profile, [string]$File, [string]$Prefix, [int]$Seconds = 5) {
+    $until = [DateTime]::UtcNow.AddSeconds($Seconds)
+    do {
+        $line = @((ProfileFile $Profile $File) -split "`r?`n" | Where-Object { $_.StartsWith($Prefix, [StringComparison]::Ordinal) })[0]
+        if ($line) { return $line }
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $until)
+    return $null
+}
 function CheckState([int]$Seat) {
     $guest = "guest$Seat"
     $line = @((ProfileFile $guest 'view-status.txt') -split "`r?`n" | Where-Object { $_.StartsWith('hubCheck ', [StringComparison]::Ordinal) })[0]
@@ -177,7 +188,8 @@ function CheckState([int]$Seat) {
 # Polls (D053, no fixed sleep) until $Condition on CheckState of $Seat holds; returns the last state.
 function WaitCheck([int]$Seat, [scriptblock]$Condition, [int]$Seconds = 30) {
     $until = [DateTime]::UtcNow.AddSeconds($Seconds)
-    do { $c = CheckState $Seat; if (& $Condition $c) { return $c }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    # A read with either line missing (a status file being rewritten) is not a state: read again.
+    do { $c = CheckState $Seat; if ($c.serverLine -and $c.guestLine -and (& $Condition $c)) { return $c }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
     return $c
 }
 
@@ -186,18 +198,19 @@ Section 'h25' {
     Note "## H2.5 pre-state: both guests local in Hub_Main (reset new Hub_Main --preset P1-pre --night F_Combat05)"
     $null = Trio @('reset', 'new', 'Hub_Main', '--preset', 'P1-pre', '--night', 'F_Combat05')
     $null = Trio @('wait', 'guests=Hub_Main', '--timeout', '60')
-    # The first check after the install may reconcile the exclusive world keys the two
-    # hub loads chose separately (NextBiomeStateName: one world repair); after that
-    # the world part must stay consistent. Personal differences are this seat's own
-    # local play (voice lines, its next start point): reported, repaired with H4.
+    # The authority decides the hub load's random world values before the entry commit
+    # (NextBiomeStateName, hack/hub_mode.lua ENTRY_DECISIONS), so the world part must be
+    # consistent from the first check: no world repair at all. Personal differences are
+    # this seat's own local play (voice lines, its next start point): reported, repaired with H4.
     $c1 = WaitCheck 1 { param($c) $c.checks -ge 4 } 60
     $c2 = WaitCheck 2 { param($c) $c.checks -ge 4 } 60
     $w1, $w2 = $c1.world, $c2.world
     $c1b = WaitCheck 1 { param($c) $c.checks -ge $c1.checks + 2 } 30
     $c2b = WaitCheck 2 { param($c) $c.checks -ge $c2.checks + 2 } 30
-    $ok = @((Check ($w1 -le 1 -and $w2 -le 1) "H2.5a at most one world repair after the install (seat 1 world=$w1, seat 2 world=$w2)"),
-        (Check ($c1b.world -eq $w1 -and $c2b.world -eq $w2) "H2.5a the world part stays consistent ($($c1b.serverLine); $($c2b.serverLine))"))
-    Row 'H2.5a 检验一致（世界）' '两访客本地 Hub_Main（刚装入）' '固定帧检验（每 100 tick 与装入后各一次）' ("席1 检验 $($c1b.checks) 次、世界修复 $w1 次后一致；席2 检验 $($c2b.checks) 次、世界修复 $w2 次后一致；个人分区差异（本席本地游玩，H4 上传后修复）：席1 $(Field $c1b.serverLine 'diffSeen')；席2 $(Field $c2b.serverLine 'diffSeen')") (@($ok) -notcontains $false)
+    $decided = Field (StatusLine 'server' 'status.txt' 'hubLocal ') 'lastDecided'
+    $ok = @((Check ($w1 -eq 0 -and $w2 -eq 0) "H2.5a no world repair after the install (seat 1 world=$w1, seat 2 world=$w2; authority decided=$decided)"),
+        (Check ($c1b.world -eq 0 -and $c2b.world -eq 0) "H2.5a the world part stays consistent ($($c1b.serverLine); $($c2b.serverLine))"))
+    Row 'H2.5a 检验一致（世界）' '两访客本地 Hub_Main（刚装入）' '固定帧检验（每 100 tick 与装入后各一次）' ("席1 检验 $($c1b.checks) 次、世界修复 $($c1b.world) 次；席2 检验 $($c2b.checks) 次、世界修复 $($c2b.world) 次（权威装入前决定的随机世界值 $decided）；个人分区差异（本席本地游玩，H4 上传后修复）：席1 $(Field $c1b.serverLine 'diffSeen')；席2 $(Field $c2b.serverLine 'diffSeen')") (@($ok) -notcontains $false)
 
     Note "## H2.5b personal corruption on seat 1: detected and named (repaired once H4 uploads personal changes)"
     $b1 = CheckState 1

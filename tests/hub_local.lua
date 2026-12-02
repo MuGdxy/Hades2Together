@@ -235,12 +235,19 @@ test("authority: streams while not in the hub, commits the entry state before St
   eq(guests[1].ready, nil, "no commit outside the hub")
   -- The hub load: the entry is committed before the retail StartDeathLoop runs.
   g.hubRoom = g.HubRoomData.Hub_Main
+  -- The hub load's random world value (BiomeStateLogic.lua:2): each process would roll its own.
+  local rolls = 0
+  g.GetNextBiomeStateName = function() rolls = rolls + 1; return "BiomeState" .. rolls end
   local ran = false
   game:ObserveDeathLoop(function()
     ran = true
     g.GameState.BiomeVisits = { Hub = 1 }
     g.CurrentHubRoom = g.HubRoomData.Hub_Main
+    -- the authority's own DeathAreaRoomTransition runs the same retail line later
+    g.GameState.NextBiomeStateName = g.GameState.NextBiomeStateName or g.GetNextBiomeStateName()
   end, g.HubRoomData.Hub_Main, {})
+  eq(rolls, 1, "the authority decided once, before the entry commit; its own load kept it")
+  eq(g.GameState.NextBiomeStateName, "BiomeState1", "the decided value")
   assert(ran, "retail StartDeathLoop ran")
   eq(game:HubMode(), "local", "mode")
   for k = 6, 30 do step(k * 0.05) end
@@ -250,6 +257,7 @@ test("authority: streams while not in the hub, commits the entry state before St
     eq(ready.head.map, "Hub_Main", "map")
     eq(ready.head.current, nil, "no hub room before StartDeathLoop: the guest runs it too")
     eq(ready.value.GameState.BiomeVisits, nil, "the entry state has no StartDeathLoop record")
+    eq(ready.value.GameState.NextBiomeStateName, "BiomeState1", "the entry carries the decided world value: the guest's load keeps it")
     eq(ready.value.CurrentRun.RoomHistory[1], ready.value.CurrentRun.CurrentRoom, "references inside the run kept")
   end
   local before = guests[1].ready.id
