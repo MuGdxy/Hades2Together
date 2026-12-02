@@ -46,10 +46,13 @@ return {
     ["talk.button.option"] = "%d. %s",
     ["talk.hint.other"] = "%s is speaking",
     ["talk.hint.sent"] = "Sent",
-    -- Gathering for a main-story dialogue (D066); %s = the NPC (Text.stock of its name key) or a seat label.
-    ["talk.gather.goto"] = "Gather at %s",
-    ["talk.gather.talking"] = "Waiting for %s to finish talking",
-    ["talk.gather.far"] = "Waiting for %s to come closer",
+    -- Gathering for a main-story dialogue (D066). The initiator's window: the title, then one
+    -- line per seat still missing (%s = its seat label). Every other window: %s = the
+    -- initiator's seat label, %s = the NPC (Text.stock of its stock name key).
+    ["talk.gather.initiator.title"] = "Waiting for everyone online to gather",
+    ["talk.gather.initiator.talking"] = "%s: still talking",
+    ["talk.gather.initiator.far"] = "%s: too far away",
+    ["talk.gather.other"] = "%s is waiting for everyone to gather: go to %s",
   },
   ["zh-CN"] = {
     ["seat.label"] = "%d 号席",
@@ -88,8 +91,9 @@ return {
     ["talk.button.option"] = "%d. %s",
     ["talk.hint.other"] = "由 %s 推进",
     ["talk.hint.sent"] = "已发送",
-    ["talk.gather.goto"] = "前往 %s 集合",
-    ["talk.gather.talking"] = "等待 %s 结束对话",
-    ["talk.gather.far"] = "等待 %s 靠近",
+    ["talk.gather.initiator.title"] = "需要等待所有在线的人集合",
+    ["talk.gather.initiator.talking"] = "%s：对话中",
+    ["talk.gather.initiator.far"] = "%s：太远",
+    ["talk.gather.other"] = "%s 在等待集合，请前往 %s",
   },
 }
