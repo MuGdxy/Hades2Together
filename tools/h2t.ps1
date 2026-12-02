@@ -12,7 +12,7 @@
 #   .\tools\h2t.ps1 reward take 1 2000128
 #   .\tools\h2t.ps1 reward choose 1 ApolloWeaponBoon
 #   .\tools\h2t.ps1 exit start 1 [door] | exit confirm 2 | exit cancel 1 | exit status
-#   .\tools\h2t.ps1 seatctx on | off | status | clear | integrity [seat] | representative lowest-live|<seat>
+#   .\tools\h2t.ps1 seatctx on | off | status | clear | integrity [seat] | fields [seat] [key ...] | representative lowest-live|<seat>
 #   .\tools\h2t.ps1 input 1 0 0 Attack1
 #   .\tools\h2t.ps1 help
 #   .\tools\h2t.ps1 status
@@ -178,7 +178,7 @@ if ($Command -and $Command.Count -gt 0) {
         exit 0
     }
     if ($head -ceq 'record') {
-        # Test-only: OBS recording of the dual package windows (tools/media, docs/media.md).
+        # Test-only: OBS recording (tools/media, docs/media.md): stop | status | probe here; start is `trio record start`.
         try {
             . "$PSScriptRoot/media/record.ps1"
             Invoke-RecordAction @($Command | Select-Object -Skip 1) | ConvertTo-Json -Depth 8
@@ -189,7 +189,7 @@ if ($Command -and $Command.Count -gt 0) {
         exit 0
     }
     if ($head -ceq 'view') {
-        # Test-only: guest view replay, status and capture (tools/trace, docs/guest-view.md).
+        # Test-only: guest view tools that need no running package (tools/trace, docs/guest-view.md).
         try {
             . "$PSScriptRoot/trace/view.ps1"
             Invoke-ViewAction @($Command | Select-Object -Skip 1) | ConvertTo-Json -Depth 8
@@ -213,8 +213,8 @@ if ($Command -and $Command.Count -gt 0) {
         exit 0
     }
     if ($head -ceq 'exit') {
-        # D039 cross-room exit vote (tools/exit, docs/exit-vote.md): host seat via
-        # the control queue, a guest seat via its own client.
+        # D039 cross-room exit vote (tools/exit, docs/exit-vote.md) through the local
+        # authority control queue; on the trio every seat votes with `trio exit`.
         try {
             . "$PSScriptRoot/exit/exit.ps1"
             $result = Invoke-ExitAction @($Command | Select-Object -Skip 1) $control
@@ -240,17 +240,6 @@ if ($Command -and $Command.Count -gt 0) {
         if ($trioResult -is [Collections.IDictionary] -and $trioResult.Contains('exitCode') -and $trioResult.exitCode) { exit [int]$trioResult.exitCode }
         exit 0
     }
-    if ($head -ceq 'bots') {
-        # Test-only: two seats chase and hit different enemies (tools/bots, docs/bots.md).
-        try {
-            . "$PSScriptRoot/bots/bots.ps1"
-            Invoke-BotsAction @($Command | Select-Object -Skip 1) | ConvertTo-Json -Depth 8
-        } catch {
-            Write-Error $_.Exception.Message
-            exit 2
-        }
-        exit 0
-    }
     if ($head -in 'input', 'enter', 'player' -and (Get-ReadOnlyMode (Get-ControlStatus))) {
         Write-Error "The current observer or play client is read-only."
         exit 2
@@ -259,13 +248,13 @@ if ($Command -and $Command.Count -gt 0) {
         if (-not (Get-ReadOnlyMode (Get-ControlStatus))) { Add-ControlCommand "help" }
         Write-Output "input <seat> <moveX> <moveY> [action ...]"
         Write-Output "reward list <seat> | reward take <seat> <rewardId> | reward choose <seat> <option> (any god's boon or room reward; waits for the game's reply)"
-        Write-Output "exit start <seat> [door] | exit confirm <seat> | exit cancel <seat> | exit status (D039 exit vote; host seat via the control queue, a guest seat via its own client)"
+        Write-Output "exit start <seat> [door] | exit confirm <seat> | exit cancel <seat> | exit status (D039 exit vote through the local control queue; trio: trio exit)"
         Write-Output "boon <seat> <room/reward/round> <option> (obsolete scoped form of reward choose; same backend)"
         Write-Output "env kill-all dispatches stock deaths to current hostiles on the local authority. Read the game receipt with status."
         Write-Output 'trace record <seconds> <out> [seat] | trace info <file> (test-only snapshot v2 recorder; authority needs allowWatch, docs/view-protocol.md)'
-        Write-Output 'view synth <out> [options] | replay <trace> | stop | status | capture <label> | check <trace> | anim <k> <clip> [Key=Value ...] (test-only guest view, docs/guest-view.md)'
+        Write-Output 'view synth <out> [options] | check <trace>|own <view-status.txt> (test-only guest view tools, docs/guest-view.md)'
+        Write-Output 'record stop | status | probe <video> (test-only OBS; start with trio record start, docs/media.md)'
         Write-Output 'trio run --owner <task> --expect <duration> [--wait s] --cmd "<command>" | status | attach | lock [extend --owner <task> --by <duration>] | parity | (inside run) start|recover|stop|reload|reset|enter|input|god|latency|mouse|bots|record (test-only resident server + two guests, docs/trio.md)'
-        Write-Output 'bots start [--seats 1,2] [--seconds N] | status | stop (test-only duo bots, docs/bots.md)'
         Write-Output "player remove <slot|name> marks the seat offline. Use player add <same name> to reconnect."
         if (Get-ReadOnlyMode (Get-ControlStatus)) {
             Write-Output "Read-only client. Run h2t.ps1 status to view the latest snapshot."
@@ -374,8 +363,6 @@ $assets = @{
     '/control.js' = @('control.js', 'text/javascript')
     '/trio.js' = @('trio.js', 'text/javascript')
     '/trace.js' = @('trace.js', 'text/javascript')
-    '/bots.js' = @('bots.js', 'text/javascript')
-    '/view.js' = @('view.js', 'text/javascript')
     '/reward.js' = @('reward.js', 'text/javascript')
     '/exit.js' = @('exit.js', 'text/javascript')
     '/media.js' = @('media.js', 'text/javascript')
@@ -521,49 +508,6 @@ function Send-TrioResponse($Context, [string]$Address) {
     }
 }
 
-# Test-only duo bots (tools/bots, docs/bots.md): GET /api/bots is `bots status`,
-# POST /api/bots/action?op=start[&seats=1,2][&seconds=N] | op=stop the same CLI backend.
-function Send-BotsResponse($Context, [string]$Address) {
-    $request = $Context.Request
-    $method = if ($request.Url.AbsolutePath -ceq '/api/bots/action') { 'POST' } else { 'GET' }
-    if ($request.HttpMethod -cne $method) {
-        $Context.Response.Headers['Allow'] = $method
-        Write-Response $Context 405 'text/plain' "ERR $method required"
-        return
-    }
-    if (($request.Headers['Origin'] -and $request.Headers['Origin'] -cne $Address) -or
-        $request.Headers['Sec-Fetch-Site'] -eq 'cross-site') {
-        Write-Response $Context 403 'text/plain' 'ERR local page required'
-        return
-    }
-    try {
-        $query = Get-WebQuery $request.Url
-        if ($null -eq $query -or $request.HasEntityBody) { throw 'Invalid bots arguments.' }
-        . "$PSScriptRoot/bots/bots.ps1"
-        if ($method -ceq 'POST') {
-            if ($query.op -ceq 'start') {
-                $words = @('start')
-                foreach ($key in $query.Keys) {
-                    if ($key -ceq 'seats' -or $key -ceq 'seconds') { $words += @("--$key", [string]$query[$key]) }
-                    elseif ($key -cne 'op') { throw "Unknown argument $key." }
-                }
-                $result = Invoke-BotsAction $words
-            } elseif ($query.op -ceq 'stop' -and $query.Count -eq 1) {
-                $result = Invoke-BotsAction @('stop')
-            } else {
-                throw 'Use op=start[&seats=1,2][&seconds=N] or op=stop.'
-            }
-        } elseif ($query.Count -eq 0) {
-            $result = Invoke-BotsAction @('status')
-        } else {
-            throw 'Status takes no arguments.'
-        }
-        Write-Response $Context 200 'application/json' ($result | ConvertTo-Json -Depth 8 -Compress)
-    } catch {
-        Write-Response $Context 400 'application/json' (@{ error = $_.Exception.Message } | ConvertTo-Json -Compress)
-    }
-}
-
 # Test-only trace recorder (tools/trace): GET /api/trace lists recent traces,
 # POST /api/trace/action?op=record&seconds=N starts one, GET /api/trace?name=... prints its info.
 function Send-TraceResponse($Context, [string]$Address) {
@@ -600,44 +544,8 @@ function Send-TraceResponse($Context, [string]$Address) {
     }
 }
 
-# Test-only guest view (tools/trace): GET /api/view reads status,
-# POST /api/view/action?op=replay&trace=<path> | op=capture&label=<label> runs the CLI backend.
-function Send-ViewResponse($Context, [string]$Address) {
-    $request = $Context.Request
-    $method = if ($request.Url.AbsolutePath -ceq '/api/view/action') { 'POST' } else { 'GET' }
-    if ($request.HttpMethod -cne $method) {
-        $Context.Response.Headers['Allow'] = $method
-        Write-Response $Context 405 'text/plain' "ERR $method required"
-        return
-    }
-    if (($request.Headers['Origin'] -and $request.Headers['Origin'] -cne $Address) -or
-        $request.Headers['Sec-Fetch-Site'] -eq 'cross-site') {
-        Write-Response $Context 403 'text/plain' 'ERR local page required'
-        return
-    }
-    try {
-        $query = Get-WebQuery $request.Url
-        if ($null -eq $query -or $request.HasEntityBody) { throw 'Invalid view arguments.' }
-        . "$PSScriptRoot/trace/view.ps1"
-        if ($method -ceq 'POST') {
-            if ($query.op -ceq 'replay' -and $query.Count -eq 2 -and $query.trace -and $query.trace -notmatch '[\x00-\x1F]') {
-                $result = Invoke-ViewAction @('replay', $query.trace)
-            } elseif ($query.op -ceq 'capture' -and $query.Count -eq 2 -and $query.label -cmatch '\A[A-Za-z0-9_-]{1,40}\z') {
-                $result = Invoke-ViewAction @('capture', $query.label)
-            } else { throw 'Use op=replay&trace=<path> or op=capture&label=<label>.' }
-        } elseif ($query.Count -eq 0) {
-            $result = Invoke-ViewAction @('status')
-        } else {
-            throw 'Status takes no arguments.'
-        }
-        Write-Response $Context 200 'application/json' ($result | ConvertTo-Json -Depth 8 -Compress)
-    } catch {
-        Write-Response $Context 400 'application/json' (@{ error = $_.Exception.Message } | ConvertTo-Json -Compress)
-    }
-}
-
 # Test-only OBS recording (tools/media): GET /api/record reads status,
-# POST /api/record/action?op=start&label=<label>&layout=dual|guest|authority | op=stop runs the CLI backend.
+# POST /api/record/action?op=stop runs the CLI backend (start: trio record start inside a trio run).
 function Send-RecordResponse($Context, [string]$Address) {
     $request = $Context.Request
     $method = if ($request.Url.AbsolutePath -ceq '/api/record/action') { 'POST' } else { 'GET' }
@@ -656,12 +564,9 @@ function Send-RecordResponse($Context, [string]$Address) {
         if ($null -eq $query -or $request.HasEntityBody) { throw 'Invalid record arguments.' }
         . "$PSScriptRoot/media/record.ps1"
         if ($method -ceq 'POST') {
-            if ($query.op -ceq 'start' -and $query.Count -eq 3 -and $query.label -cmatch '\A[A-Za-z0-9_-]{1,40}\z' -and
-                $query.layout -cin 'dual', 'guest', 'authority') {
-                $result = Invoke-RecordAction @('start', $query.label, '--layout', $query.layout)
-            } elseif ($query.op -ceq 'stop' -and $query.Count -eq 1) {
+            if ($query.op -ceq 'stop' -and $query.Count -eq 1) {
                 $result = Invoke-RecordAction @('stop')
-            } else { throw 'Use op=start&label=<label>&layout=dual|guest|authority or op=stop.' }
+            } else { throw 'Use op=stop (start a recording with trio record start).' }
         } elseif ($query.Count -eq 0) {
             $result = Invoke-RecordAction @('status')
         } else {
@@ -688,10 +593,6 @@ try {
                 Send-TraceResponse $context $address
             } elseif ($path -cin @('/api/trio', '/api/trio/action')) {
                 Send-TrioResponse $context $address
-            } elseif ($path -cin @('/api/bots', '/api/bots/action')) {
-                Send-BotsResponse $context $address
-            } elseif ($path -cin @('/api/view', '/api/view/action')) {
-                Send-ViewResponse $context $address
             } elseif ($path -ceq '/api/exit') {
                 # Exit vote panel (D039): POST /api/exit?op=start|confirm|cancel|status[&seat=<n>][&door=<id>]
                 # runs the same backend as h2t.ps1 exit and returns its JSON.

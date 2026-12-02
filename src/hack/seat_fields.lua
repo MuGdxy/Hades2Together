@@ -1,0 +1,388 @@
+-- Per-seat world state (D047 P4, docs/seat-context.md §11). Authority only;
+-- driven by hack/seat_context.lua.
+--
+-- Retail keeps part of "the hero's" state outside CurrentRun.Hero: fields of
+-- CurrentRun, CurrentRun.CurrentRoom, MapState, SessionMapState and
+-- SessionState, and one file-level local (CombatLogic.lua:1904
+-- recentHeroDamage, the invulnerability-frame damage sum). Switching
+-- CurrentRun.Hero per task alone leaves those shared by every seat. Here each
+-- field listed in Fields.LIST goes with CurrentRun.Hero: whenever the seat
+-- context switches CurrentRun.Hero from hero A to hero B, A's values are
+-- taken out of the world and kept for A, and B's put in.
+--
+-- Values are kept per container: a value saved from this room's MapState is
+-- put back only into the same MapState table. When the container is new
+-- (a room load makes new MapState/SessionMapState tables, a new run a new
+-- CurrentRun, a reloaded CombatLogic a new local), a seat gets the value
+-- retail starts that container with (`init`, from MapStateInit,
+-- SessionMapStateInit, RunStateInit, ...): the per-room reset of retail,
+-- for every seat.
+--
+-- The world always holds the values of exactly one hero, `owner`. A change of
+-- CurrentRun.Hero H2T did not make (a new run, a hub load, a checkpoint
+-- restore) is adopted: the world then holds that hero's values.
+--
+-- A file-level local is reached through the retail function that reads and
+-- writes it (debug.getupvalue / setupvalue on the original under the hook
+-- registry's chain, hack/hooks.lua): Fields.LOCALS names the function.
+local Fields = {}
+
+-- init markers: TABLE = a new empty table; a function = its result; any
+-- other value = itself (nil included).
+local TABLE = {}
+Fields.TABLE = TABLE
+local function propertyChangeList() return { WeaponChanges = {}, ProjectileChanges = {}, EffectChanges = {} } end
+
+-- { container, key, init, where }. `where` = retail write site (init or first write).
+-- Containers: CurrentRun, CurrentRoom (CurrentRun.CurrentRoom), MapState,
+-- SessionMapState, SessionState, local (a file-level local, Fields.LOCALS).
+Fields.LIST = {
+  -- file-level local
+  { "local", "recentHeroDamage", 0, "CombatLogic.lua:1904" },
+  -- CurrentRun (one value per seat per run)
+  { "CurrentRun", "SurfacePenaltyCumulativeDamage", nil, "MetaUpgrades.lua:50" },
+  { "CurrentRun", "TotalDamageTaken", 0, "RunLogic.lua:344" },
+  { "CurrentRun", "SpellCharge", 0, "RunLogic.lua:431" },
+  { "CurrentRun", "LifestealUses", nil, "CombatLogic.lua:1100" },
+  { "CurrentRun", "HasMoneyShield", nil, "CombatLogic.lua:1352" },
+  { "CurrentRun", "DeathDefianceDamageBoonEligible", nil, "CombatLogic.lua:2212" },
+  -- CurrentRun.CurrentRoom (one value per seat per room)
+  { "CurrentRoom", "BloodDropCount", 0, "RunLogic.lua:585" },
+  { "CurrentRoom", "BloodDropBonus", 0, "RunLogic.lua:586" },
+  { "CurrentRoom", "UsedBlockDeath", nil, "CombatLogic.lua:2306" },
+  -- MapState (MapStateInit, RoomLogic.lua:295)
+  { "MapState", "WeaponCharge", TABLE, "RoomLogic.lua:343" },
+  { "MapState", "HealthBufferSources", TABLE, "RoomLogic.lua:326" },
+  { "MapState", "HeroNotStopsProjectile", TABLE, "RoomLogic.lua:312" },
+  { "MapState", "SprintShields", 0, "RoomLogic.lua:333" },
+  { "MapState", "BossShieldTriggers", 0, "RoomLogic.lua:334" },
+  { "MapState", "TorchFireIndex", 1, "RoomLogic.lua:337" },
+  { "MapState", "HexCooldownDodgeChance", 0, "RoomLogic.lua:339" },
+  { "MapState", "HostilePolymorph", nil, "EffectLogic.lua:279" },
+  { "MapState", "TransformArgs", nil, "SpellLogic.lua:1440" },
+  { "MapState", "WeaponDataValues", nil, "WeaponLogic.lua:1363" },
+  { "MapState", "ProjectileDataValues", nil, "WeaponLogic.lua:1391" },
+  { "MapState", "ExRelativeProjectileProperties", nil, "WeaponLogic.lua:1377" },
+  { "MapState", "BlinkDropTrail", nil, "EventPresentation.lua:2704" },
+  { "MapState", "AttachedBallProjectileId", nil, "PowersLogic.lua:6200" },
+  { "MapState", "LeapCritCharges", nil, "SpellLogic.lua:2266" },
+  { "MapState", "MarkedDaggerTargetId", nil, "WeaponLogic.lua:489" },
+  { "MapState", "AttachedStormProjectileIds", nil, "PowersLogic.lua:3023" },
+  { "MapState", "AttachedStormProjectileId", nil, "WeaponLogic.lua:239" },
+  { "MapState", "AttachedStormTargetId", nil, "PowersLogic.lua:6203" },
+  { "MapState", "CastStorms", nil, "PowersLogic.lua:2958" },
+  { "MapState", "SprintStorms", nil, "PowersLogic.lua:3008" },
+  { "MapState", "LavaProjectiles", nil, "PowersLogic.lua:1919" },
+  { "MapState", "DaggerBlockShieldActive", nil, "PowersLogic.lua:4107" },
+  { "MapState", "DaggerCharges", nil, "CombatLogic.lua:3598" },
+  { "MapState", "DaggerCharging", nil, "WeaponLogic.lua:477" },
+  { "MapState", "MarkDaggerEnemyId", nil, "WeaponLogic.lua:485" },
+  { "MapState", "MarkedTargetId", nil, "WeaponLogic.lua:2274" },
+  { "MapState", "MarkEnemyId", nil, "WeaponLogic.lua:2269" },
+  { "MapState", "ThrowWeaponInterval", nil, "PowersLogic.lua:5297" },
+  { "MapState", "PlayerAlphaFlags", nil, "EventPresentation.lua:3140" },
+  { "MapState", "SprintShieldFx", nil, "PowersLogic.lua:3141" },
+  { "MapState", "SprintShieldTrait", nil, "PowersLogic.lua:3140" },
+  { "MapState", "BossShieldFx", nil, "RoomLogic.lua:2835" },
+  { "MapState", "CrowdCharmedEnemy", nil, "PowersLogic.lua:3371" },
+  { "MapState", "UsedBlockDeath", nil, "CombatLogic.lua:2305" },
+  { "MapState", "ClearCastWeapons", nil, "EffectLogic.lua:651" },
+  { "MapState", "ClearCastPrimed", nil, "PowersLogic.lua:1824" },
+  { "MapState", "FrenzyHits", nil, "PowersLogic.lua:6686" },
+  { "MapState", "LobCharge", nil, "WeaponLogic.lua:1643" },
+  { "MapState", "SpellFireOnRelease", nil, "SpellLogic.lua:1685" },
+  { "MapState", "FrenzyPropertyChanges", nil, "EffectLogic.lua:1394" },
+  { "MapState", "HexMoveSpeedPropertyChanges", nil, "SpellLogic.lua:363" },
+  { "MapState", "HexSpeedPropertyChanges", nil, "SpellLogic.lua:2131" },
+  { "MapState", "KeepsakeSpeedPropertyChanges", nil, "PowersLogic.lua:5890" },
+  { "MapState", "TimeSlowSpeedPropertyChanges", nil, "SpellLogic.lua:1369" },
+  { "MapState", "MiasmaPropertyChanges", nil, "EffectLogic.lua:775" },
+  { "MapState", "OverheatSpeedPropertyChanges", nil, "EffectLogic.lua:1307" },
+  -- SessionMapState (SessionMapStateInit, RoomLogic.lua:356)
+  { "SessionMapState", "OriginMarkers", TABLE, "RoomLogic.lua:362" },
+  { "SessionMapState", "TorchOrbitIds", TABLE, "RoomLogic.lua:375" },
+  { "SessionMapState", "LobLock", TABLE, "RoomLogic.lua:377" },
+  { "SessionMapState", "SpecialLock", TABLE, "RoomLogic.lua:378" },
+  { "SessionMapState", "BlinkLock", TABLE, "RoomLogic.lua:379" },
+  { "SessionMapState", "CastLock", TABLE, "RoomLogic.lua:380" },
+  { "SessionMapState", "SuitLock", TABLE, "RoomLogic.lua:381" },
+  { "SessionMapState", "ChargeStageManaSpend", TABLE, "RoomLogic.lua:382" },
+  { "SessionMapState", "TimedBuff", 0, "RoomLogic.lua:387" },
+  { "SessionMapState", "TimedBuffStartTimes", TABLE, "RoomLogic.lua:388" },
+  { "SessionMapState", "SpellMultiuseCount", 0, "RoomLogic.lua:391" },
+  { "SessionMapState", "BlockWeaponFailedToFire", TABLE, "RoomLogic.lua:411" },
+  { "SessionMapState", "DifferentOmegaVolleys", TABLE, "RoomLogic.lua:419" },
+  { "SessionMapState", "DifferentOmegaProjectileIds", TABLE, "RoomLogic.lua:420" },
+  { "SessionMapState", "PendingStageManaRefund", TABLE, "RoomLogic.lua:424" },
+  { "SessionMapState", "MaxChargeStageReached", TABLE, "RoomLogic.lua:426" },
+  { "SessionMapState", "HitSimSlowOverride", TABLE, "RoomLogic.lua:428" },
+  { "SessionMapState", "SprintBonusVolleys", TABLE, "RoomLogic.lua:434" },
+  { "SessionMapState", "BlockStagedCharge", TABLE, "RoomLogic.lua:438" },
+  { "SessionMapState", "AutoMagnetizeIds", TABLE, "RoomLogic.lua:441" },
+  { "SessionMapState", "DarkSide", TABLE, "RoomLogic.lua:445" },
+  { "SessionMapState", "MapSpeedMultiplier", 1, "RoomLogic.lua:451" },
+  { "SessionMapState", "TempArmorPresentation", TABLE, "RoomLogic.lua:457" },
+  { "SessionMapState", "TempArmorPresentationOut", TABLE, "RoomLogic.lua:458" },
+  { "SessionMapState", "SprintActive", nil, "WeaponLogic.lua:101" },
+  { "SessionMapState", "SprintStartTime", nil, "WeaponLogic.lua:104" },
+  { "SessionMapState", "SprintStartEventsFired", nil, "WeaponLogic.lua:103" },
+  { "SessionMapState", "SprintSoundId", nil, "PowersLogic.lua:1884" },
+  { "SessionMapState", "SprintWeaponSoundId", nil, "WeaponLogic.lua:107" },
+  { "SessionMapState", "SprintBonusCharge", nil, "MetaUpgradeLogic.lua:691" },
+  { "SessionMapState", "WaitUntilAutoSprintInput", nil, "WeaponLogic.lua:207" },
+  { "SessionMapState", "EndAutoSprintThread", nil, "WeaponLogic.lua:163" },
+  { "SessionMapState", "TargetedEnemies", nil, "WeaponLogic.lua:2563" },
+  { "SessionMapState", "BlockSpellCharge", nil, "SpellLogic.lua:770" },
+  { "SessionMapState", "DrinkCritCharges", nil, "PowersLogic.lua:2103" },
+  { "SessionMapState", "DaggerCritTicks", nil, "PowersLogic.lua:4162" },
+  { "SessionMapState", "SpellWorldReadyFx", nil, "SpellLogic.lua:586" },
+  { "SessionMapState", "LaserSpellDown", nil, "SpellLogic.lua:1868" },
+  { "SessionMapState", "LaserHitTargets", nil, "SpellLogic.lua:1831" },
+  { "SessionMapState", "SuitCost", nil, "WeaponLogic.lua:2567" },
+  { "SessionMapState", "SuitBlockGraphic", nil, "WeaponLogic.lua:2496" },
+  { "SessionMapState", "CancelSuitExBlinkForce", nil, "WeaponLogic.lua:297" },
+  { "SessionMapState", "ExistingMissileTargetId", nil, "WeaponLogic.lua:2404" },
+  { "SessionMapState", "SupaySoundId", nil, "PowersLogic.lua:6616" },
+  { "SessionMapState", "EmpoweredEx", nil, "WeaponLogic.lua:1860" },
+  { "SessionMapState", "TorchExSpecial", nil, "WeaponLogic.lua:1909" },
+  { "SessionMapState", "TorchPrimaryCacheDirty", nil, "TraitLogic.lua:604" },
+  { "SessionMapState", "TorchSpecialCacheDirty", nil, "TraitLogic.lua:603" },
+  { "SessionMapState", "CauseOfDeathOverride", nil, "KeepsakeLogic.lua:465" },
+  { "SessionMapState", "BlockDeathCauseOfDeath", nil, "CombatLogic.lua:2321" },
+  { "SessionMapState", "BlockDeathCauseOfDeathDisplay", nil, "CombatLogic.lua:2322" },
+  { "SessionMapState", "LastHeroDamage", nil, "SpellLogic.lua:2411" },
+  { "SessionMapState", "LastSpeedChange", nil, "PowersLogic.lua:1098" },
+  { "SessionMapState", "MagnetismMultiplier", nil, "WeaponLogic.lua:1648" },
+  { "SessionMapState", "SpellInProgress", nil, "SpellLogic.lua:1786" },
+  { "SessionMapState", "SpellUsed", nil, "SpellLogic.lua:389" },
+  { "SessionMapState", "InsideCastSpeedPropertyChanges", nil, "PowersLogic.lua:514" },
+  { "SessionMapState", "LastCastProjectileId", nil, "MetaUpgradeLogic.lua:313" },
+  { "SessionMapState", "LastCastProjectileVolley", nil, "MetaUpgradeLogic.lua:314" },
+  { "SessionMapState", "LastHestiaProjectileId", nil, "PowersLogic.lua:1660" },
+  { "SessionMapState", "DeactivatePerfectDamageBonus", nil, "PowersLogic.lua:5228" },
+  { "SessionMapState", "LowHealthPresentation", nil, "EventPresentation.lua:452" },
+  { "SessionMapState", "ValidEffects", nil, "SpellLogic.lua:667" },
+  { "SessionMapState", "ActiveSkullImpulse", nil, "PowersLogic.lua:5287" },
+  { "SessionMapState", "ThrowWeaponDeferred", nil, "WeaponLogic.lua:1614" },
+  { "SessionMapState", "CumulativeManaRegen", nil, "PowersLogic.lua:6695" },
+  { "SessionMapState", "NextPerfectChargeTimeStart", nil, "WeaponLogic.lua:1813" },
+  { "SessionMapState", "NextPerfectChargeTimeEnd", nil, "WeaponLogic.lua:1814" },
+  { "SessionMapState", "OlympianBoonCountBoost", nil, "PowersLogic.lua:3133" },
+  { "SessionMapState", "PoseidonRegeneration", nil, "SpellLogic.lua:473" },
+  { "SessionMapState", "PoseidonSprintSpent", nil, "PowersLogic.lua:1897" },
+  { "SessionMapState", "ShivaMaxStackPresentation", nil, "EffectLogic.lua:1232" },
+  -- SessionState (RoomLogic.lua:108, once per session)
+  { "SessionState", "PropertyChangeList", propertyChangeList, "RoomLogic.lua:119" },
+}
+
+-- File-level locals: the retail function whose upvalue holds each.
+Fields.LOCALS = { recentHeroDamage = "CheckInvulnerabilityFrameTrigger" }
+
+local CONTAINERS = { "CurrentRun", "CurrentRoom", "MapState", "SessionMapState", "SessionState", "local" }
+
+function Fields.new()
+  return {
+    owner = nil, set = nil, run = nil,
+    store = setmetatable({}, { __mode = "k" }),      -- hero -> { box = {container = table}, v = {i = value} }
+    upIndex = setmetatable({}, { __mode = "k" }),    -- retail function -> upvalue index | false
+    n = { swaps = 0, adopt = 0, reset = 0, entry = 0 },
+  }
+end
+
+local function initValue(init)
+  if init == TABLE then return {} end
+  if type(init) == "function" then return init() end
+  return init
+end
+
+-- The upvalue index of `name` in `fn` (cached per function), or false.
+local function upvalue(F, fn, name)
+  if type(fn) ~= "function" then return false end
+  local index = F.upIndex[fn]
+  if index ~= nil then return index end
+  index = false
+  local getupvalue = debug and debug.getupvalue
+  if type(getupvalue) == "function" and type(debug.setupvalue) == "function" then
+    for i = 1, 255 do
+      local upName = getupvalue(fn, i)
+      if upName == nil then break end
+      if upName == name then index = i; break end
+    end
+  end
+  F.upIndex[fn] = index
+  return index
+end
+
+-- The current container tables. original(name) = the retail function under
+-- the hook chain (the "container" of a file-level local is that function).
+local function containers(g, original)
+  local run = type(g.CurrentRun) == "table" and g.CurrentRun or nil
+  local room = run and type(run.CurrentRoom) == "table" and run.CurrentRoom or nil
+  local boxes = {
+    CurrentRun = run, CurrentRoom = room,
+    MapState = type(g.MapState) == "table" and g.MapState or nil,
+    SessionMapState = type(g.SessionMapState) == "table" and g.SessionMapState or nil,
+    SessionState = type(g.SessionState) == "table" and g.SessionState or nil,
+  }
+  boxes.locals = {}
+  for name, fnName in pairs(Fields.LOCALS) do
+    local fn = original and original(fnName) or g[fnName]
+    if type(fn) == "function" then boxes.locals[name] = fn end
+  end
+  return boxes
+end
+
+local function boxOf(boxes, spec)
+  if spec[1] == "local" then return boxes.locals[spec[2]] end
+  return boxes[spec[1]]
+end
+
+local function read(F, box, spec)
+  if spec[1] == "local" then
+    local index = upvalue(F, box, spec[2])
+    if not index then return nil end
+    local _, value = debug.getupvalue(box, index)
+    return value
+  end
+  return box[spec[2]]
+end
+
+local function write(F, box, spec, value)
+  if spec[1] == "local" then
+    local index = upvalue(F, box, spec[2])
+    if index then debug.setupvalue(box, index, value) end
+    return
+  end
+  box[spec[2]] = value
+end
+
+-- Moves the world's per-seat values from F.owner to `to`. Call with the
+-- CurrentRun.Hero H2T is about to set; `run` is g.CurrentRun.
+function Fields.switch(F, g, run, to, original)
+  -- A CurrentRun.Hero H2T did not set (new run, hub, restore): the world
+  -- holds that hero's values now.
+  if F.owner == nil or run ~= F.run or run.Hero ~= F.set then
+    if F.owner ~= nil and F.owner ~= run.Hero then F.n.adopt = F.n.adopt + 1 end
+    F.owner = run.Hero
+  end
+  F.run = run
+  if F.owner == to or to == nil then F.set = to; return end
+  local boxes = containers(g, original)
+  local from = F.owner
+  if from ~= nil then
+    local out = { box = {}, v = {} }
+    for i, spec in ipairs(Fields.LIST) do
+      local box = boxOf(boxes, spec)
+      if box then out.box[i], out.v[i] = box, read(F, box, spec) end
+    end
+    F.store[from] = out
+  end
+  local stored = F.store[to]
+  local reset = false
+  for i, spec in ipairs(Fields.LIST) do
+    local box = boxOf(boxes, spec)
+    if box then
+      if stored and stored.box[i] == box then
+        write(F, box, spec, stored.v[i])
+      else
+        write(F, box, spec, initValue(spec[3]))
+        reset = true
+      end
+    end
+  end
+  if reset then F.n.reset = F.n.reset + 1 end
+  F.store[to] = nil -- its values are in the world now
+  F.owner, F.set = to, to
+  F.n.swaps = F.n.swaps + 1
+end
+
+-- The value `hero` has for field index i now: the world's while it owns the
+-- world, else the one kept for it in the same container, else retail's
+-- start value. present = false when the container does not exist.
+function Fields.value(F, g, hero, i, original)
+  local spec = Fields.LIST[i]
+  local box = boxOf(containers(g, original), spec)
+  if not box then return nil, false end
+  if F == nil or F.owner == nil or hero == F.owner then return read(F or Fields.new(), box, spec), true end
+  local stored = F.store[hero]
+  if stored and stored.box[i] == box then return stored.v[i], true end
+  return initValue(spec[3]), true
+end
+
+function Fields.index(key)
+  for i, spec in ipairs(Fields.LIST) do
+    if spec[2] == key or (spec[1] .. "." .. spec[2]) == key then return i end
+  end
+end
+
+-- A short text of a value: numbers and strings as they are, tables as
+-- {k=v,...} (first 4 entries, sorted keys).
+local function scalar(value)
+  if type(value) == "number" then return ("%.10g"):format(value) end
+  return tostring(value)
+end
+
+local function show(value)
+  if type(value) ~= "table" then return scalar(value) end
+  local keys = {}
+  for k in pairs(value) do keys[#keys + 1] = k end
+  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  local parts = {}
+  for j = 1, math.min(#keys, 4) do
+    local v = value[keys[j]]
+    parts[#parts + 1] = tostring(keys[j]) .. "=" .. (type(v) == "table" and "{..}" or scalar(v))
+  end
+  if #keys > 4 then parts[#parts + 1] = "+" .. (#keys - 4) end
+  return "{" .. table.concat(parts, ",") .. "}"
+end
+Fields.show = show
+
+local function isInit(value, init)
+  if init == TABLE or type(init) == "function" then
+    if type(value) ~= "table" then return false end
+    if init == TABLE then return next(value) == nil end
+    for _, v in pairs(value) do if type(v) ~= "table" or next(v) ~= nil then return false end end
+    return true
+  end
+  return value == init
+end
+
+-- "key=value ..." for one hero: the fields named in `keys` (all when nil);
+-- without `keys` only those not at retail's start value.
+function Fields.describe(F, g, hero, keys, original)
+  local parts = {}
+  local function add(i)
+    local spec = Fields.LIST[i]
+    local value, present = Fields.value(F, g, hero, i, original)
+    if not present then
+      if keys then parts[#parts + 1] = spec[2] .. "=-" end
+    elseif keys or not isInit(value, spec[3]) then
+      parts[#parts + 1] = spec[2] .. "=" .. show(value):gsub("%s", "_")
+    end
+  end
+  if keys then
+    for _, key in ipairs(keys) do
+      local i = Fields.index(key)
+      if i then add(i) else parts[#parts + 1] = key .. "=?" end
+    end
+  else
+    for i = 1, #Fields.LIST do add(i) end
+  end
+  return #parts > 0 and table.concat(parts, " ") or "none"
+end
+
+function Fields.line(F, g, original, ownerSeat)
+  F = F or Fields.new()
+  local missing = {}
+  for name, fnName in pairs(Fields.LOCALS) do
+    local fn = original and original(fnName) or g[fnName]
+    if type(fn) == "function" and not upvalue(F, fn, name) then missing[#missing + 1] = name end
+  end
+  table.sort(missing)
+  return ("seatFields fields=%d owner=%s swaps=%d adopt=%d reset=%d entry=%d locals=%s"):format(#Fields.LIST,
+    tostring(ownerSeat or "-"), F.n.swaps, F.n.adopt, F.n.reset, F.n.entry,
+    #missing > 0 and ("missing:" .. table.concat(missing, ",")) or "ok")
+end
+
+Fields.CONTAINERS = CONTAINERS
+return Fields

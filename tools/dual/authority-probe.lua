@@ -136,11 +136,16 @@ do
   -- The night's room records of a CLI-built night (tools/dual/night.lua, doorfid).
   local okNight, NightModule = pcall(import, "dual_night.lua")
   if not okNight or type(NightModule) ~= "table" then NightModule = nil end
+  -- The exit door types of each room's map (generated from Content/Maps/bin, night_doors_gen.lua).
+  local okDoors, NightDoors = pcall(import, "dual_night_doors.lua")
+  if NightModule and okDoors and type(NightDoors) == "table" then NightModule.DOORS = NightDoors end
   -- Before a test door's room is made (enter, door): a night without its route opening
   -- gets the stock walk in front of its history, so the stock doors after it choose legally.
-  local function nightForEnter(g, map)
+  local function nightForEnter(g, map, request)
     if not NightModule or type(g.CurrentRun) ~= "table" then return "none" end
     local ok, status = pcall(NightModule.forEnter, g, g.CurrentRun, map)
+    -- Traits the walked encounters gave (the surface curse): granted when the room has loaded.
+    if ok and request and type(status) == "table" then request.nightTraits = status.traits end
     return ok and NightModule.text(status) or ("error:" .. tostring(status):gsub("%s", "_"):sub(1, 160))
   end
   -- The room behind a test door as the stock door offer makes it (Night.doorRoom:
@@ -262,7 +267,8 @@ do
         target, resetId, resetOpts = "new", newId, { map = newMap, writes = writes, preset = preset, failure = failure }
       end
       local saveName, saveId = line:match("^checkpoint save ([%w_]+) (%d+)$")
-      local hurtSeat, hurtAmount = line:match("^hurt (%d+) (%d+)$")
+      -- hurt <seat> <n> [<seat> <n> ...]: the hits in order, in this one step (P4: same frame).
+      local hurtPairs = line:match("^hurt (%d+ %d+[%d ]*)$")
       local strikeSeat, strikeAmount, strikeKind = line:match("^strike (%d+) (%d+)%s*(%a*)$")
       local lootName = line:match("^loot ([%w_]+)$")
       local metName = line:match("^met ([%w_]+)$")
@@ -355,14 +361,15 @@ do
             server.tick)
         end)
         write("dual-strike-status.txt", (ok and "" or "failed ") .. tostring(result):gsub("%c", " "):sub(1, 300))
-      elseif hurtSeat then
+      elseif hurtPairs then
         -- Test-only: the stock Damage (CombatLogic.lua:1138, what OnHit calls)
         -- on a seat's hero from the nearest live enemy, so the seat takes a
-        -- real hit (the stock AI only targets CurrentRun.Hero).
-        local ok, result = pcall(function()
-          local s, amount = tonumber(hurtSeat), tonumber(hurtAmount)
-          local unit
-          unit = server.game:SeatHero(s)
+        -- real hit (the stock AI only targets CurrentRun.Hero). Several
+        -- <seat> <n> pairs run one after another in this step; the reply has
+        -- one part per hit and, at the end, each seat's per-seat
+        -- invulnerability-frame damage sum (recentHeroDamage, D047 P4).
+        local function hurtOne(s, amount)
+          local unit = server.game:SeatHero(s)
           if type(unit) ~= "table" or type(unit.ObjectId) ~= "number" then return "no unit for seat " .. s end
           -- A combat enemy (required kill) when the room has one: an
           -- ActiveEnemies entry can be a DestructibleTree (p1 run 3: no damage)
@@ -384,11 +391,25 @@ do
             g.Damage(unit, { DamageAmount = amount })
           end
           local frame = type(unit.InvulnerableFlags) == "table" and unit.InvulnerableFlags.Frame
-          return ("seat=%d unit=%d attacker=%s before=%s after=%s frame=%s dead=%s tick=%d"):format(s, unit.ObjectId,
+          return ("seat=%d unit=%d attacker=%s before=%s after=%s frame=%s dead=%s"):format(s, unit.ObjectId,
             enemy and (enemy.ObjectId .. ":" .. tostring(enemy.Name)) or "none", tostring(before), tostring(unit.Health),
-            tostring(frame or false), tostring(unit.IsDead == true), server.tick)
+            tostring(frame or false), tostring(unit.IsDead == true))
+        end
+        local ok, result = pcall(function()
+          local parts, n = {}, {}
+          for w in hurtPairs:gmatch("%d+") do n[#n + 1] = tonumber(w) end
+          if #n % 2 ~= 0 then return "usage: hurt <seat> <n> [<seat> <n> ...]" end
+          for i = 1, #n, 2 do parts[#parts + 1] = hurtOne(n[i], n[i + 1]) end
+          local sums = "-"
+          if type(server.game.SeatContextCommand) == "function" then
+            local reply = server.game:SeatContextCommand({ "seatctx", "fields", "recentHeroDamage" })
+            local rows = {}
+            for seat, value in tostring(reply):gmatch("seat(%d+) recentHeroDamage=(%S+)") do rows[#rows + 1] = seat .. ":" .. value end
+            sums = #rows > 0 and table.concat(rows, ",") or "-"
+          end
+          return table.concat(parts, " | ") .. (" recent=%s tick=%d"):format(sums, server.tick)
         end)
-        write("dual-hurt-status.txt", (ok and "" or "failed ") .. tostring(result):gsub("%c", " "):sub(1, 200))
+        write("dual-hurt-status.txt", (ok and "" or "failed ") .. tostring(result):gsub("%c", " "):sub(1, 600))
       elseif seat and (mode == "on" or mode == "off" or mode == "lock") and (seat == "all" or tonumber(seat)) then
         God.set(d.god, g, server.game, seat == "all" and "all" or tonumber(seat), mode ~= "off", mode == "lock")
       elseif line == "hold" then
@@ -508,7 +529,7 @@ do
         if type(door) == "table" and door.ObjectId == id and (not pick or id < pick.ObjectId) then pick = door end
       end
       if not pick then return end
-      request.night = nightForEnter(g, request.map)
+      request.night = nightForEnter(g, request.map, request)
       pick.Room = doorRoom(g, request.map)
       local d = dualState(server)
       if d.nextLoot then
@@ -522,6 +543,7 @@ do
       g.thread(g.LeaveRoom, run, pick)
     elseif request.phase == "leaving" then
       if snapshot.room and snapshot.room.name == request.map then
+        if request.nightTraits and NightModule then pcall(NightModule.grantTraits, g, request.nightTraits) end
         finish(server, ("loaded map=%s from=%s door=%d requestTick=%d loadedTick=%d roomId=%d night=%s"):format(
           request.map, request.from, request.door, request.tick, server.tick, snapshot.room.id, tostring(request.night)))
       elseif os.clock() - request.at > 60 then
@@ -583,6 +605,11 @@ do
     add("exitsUnlocked", room and room.ExitsUnlocked == true or false)
     add("encounter", encounter and encounter.Name or "none")
     add("encounterDone", encounter and encounter.Completed == true or false)
+    -- Fields rooms: reward cages total/started/done (test package Game:CageProgress).
+    local cages = type(game.CageProgress) == "function" and game:CageProgress() or nil
+    add("cages", cages and ("%d/%d/%d"):format(cages.total, cages.started, cages.done) or "none")
+    -- Room-required units outside the encounter (Ephyra's soul pylon): the exits wait for them.
+    add("requiredUnits", type(game.RequiredUnits) == "function" and game:RequiredUnits() or "none")
     add("rewards", snapshot and snapshot.room and snapshot.room.rewards and #snapshot.room.rewards or 0)
     add("depth", type(run) == "table" and run.RunDepthCache or "none")
     add("history", type(run) == "table" and type(run.RoomHistory) == "table" and #run.RoomHistory or "none")
@@ -736,6 +763,21 @@ do
     local game = self.game
     pcall(Aim.step, aim, rom.game, root, os.clock(),
       { modeLine = game and game.AimModeLine and game.aimMode and game:AimModeLine() or nil })
+    return result, err
+  end
+end
+-- Window language (test-only, D065, docs/trio.md): stock SetLanguage / readback
+-- through lang-set.txt / lang-status.txt (dual_lang.lua).
+do
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local Lang = import("dual_lang.lua")
+  local okText, Text = pcall(import, "ui/text.lua")
+  local langStep = Server.step
+  local lang = Lang.new()
+
+  function Server:step(inputTick)
+    local result, err = langStep(self, inputTick)
+    pcall(Lang.step, lang, rom.game, root, os.clock(), okText and Text or nil)
     return result, err
   end
 end

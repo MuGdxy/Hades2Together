@@ -232,21 +232,13 @@ D040 复审修复 R2：就绪标记按房间实例记录。`Gate.follow` 每次�
 
 ```powershell
 # 实机用常驻三实例（docs/trio.md）：trio enter <map> 让服务器换房，两名访客自动跟随。
-# （P3 删除了双实例拓扑；下面读本机访客包的 view status/capture/check/input 仍找双实例包，三实例下用 trio 的对应命令。）
 .\tools\h2t.ps1 view synth <out|目录> --origin X,Y --door-id N [--scenario main|static|clips]
-.\tools\h2t.ps1 view replay <trace>      # 假权威：监听 playerPort，收 hello 后合成 welcome，按时间戳发记录
-.\tools\h2t.ps1 view status              # 门禁计数、登记表、木偶（键/id/位置/片段）、插值延迟、本席偏差、出口门
-.\tools\h2t.ps1 view capture <label>     # 访客窗口截图 + 同刻状态副本
-.\tools\h2t.ps1 view check <trace>       # 读回位置与轨迹（同一渲染时刻）的误差；状态里有 ownSeat 时也做本席断言
-.\tools\h2t.ps1 view check [own]         # 只做本席断言（不需要轨迹）
-.\tools\h2t.ps1 view input <x> <y> [buttons] [seconds] [aim <角度>]   # 本席一段输入：本地虚拟手柄 + 发给权威（buttons：0-3、16 或 Attack1+Attack2/Use；aim：原版角度，90 向上，D044）
-.\tools\h2t.ps1 view input stop
-.\tools\h2t.ps1 view script tools\dual\own-script-30s.txt   # 每行 x y buttons seconds，按顺序执行（固定 30 秒脚本）
-.\tools\h2t.ps1 view anim <k> <clip> [Key=Value ...]   # 测试：对木偶带额外参数 SetAnimation（seek 试验）
-.\tools\h2t.ps1 view stop
+.\tools\h2t.ps1 view check <trace> <view-status.txt>   # 读回位置与轨迹（同一渲染时刻）的误差；状态里有 ownSeat 时也做本席断言
+.\tools\h2t.ps1 view check own <view-status.txt>       # 只做本席断言（不需要轨迹）
+.\tools\h2t.ps1 trio input <1|2> <x> <y> [seconds] [Attack1|Attack2] [aim <角度>]   # 本席一段输入（写该席访客的 own-input.txt）
 ```
 
-控制页“访客视图回放（测试工具）”面板：回放轨迹 / 状态 / 截图（“状态”另显示本席预测，只读：位置、误差、修正次数、HUD 两边的值、输入延迟），调用同一后端（`GET /api/view`、`POST /api/view/action?op=replay&trace=…|op=capture&label=…`）。
+`view-status.txt` 是访客 profile 下的状态文件（三实例：`<trio 根>\guest<席>\profile\Hades2Together\view-status.txt`）。驱动双实例包访客的 `view replay|stop|status|capture|input|script|anim`、控制页“访客视图回放”面板与 `tools/dual/capture.ps1` 随双实例拓扑删除（P3、D062-2）；离线回放见下。
 
 回放走访客真实的 `tcp.lua` → `connection.lua` 路径；`tests/guest_trace.lua` 离线做同样的事（合成轨迹 → 帧字节 → 假 socket → `Client:poll` → `View.update`）。
 
@@ -263,3 +255,14 @@ D040 复审修复 R2：就绪标记按房间实例记录。`Gate.follow` 每次�
 ## 验收读回（D038）
 
 `view check <trace> [view-status.txt]` 用状态文件里的渲染时刻，把每个木偶的引擎读回（`GetLocation`、`GetAngle`、`IdExists`）与轨迹在同一时刻的插值比较，并核对片段与状态（D041：木偶的 `act` 等于轨迹在该帧的 `act`；`src=derived` 时木偶片段等于推导片段，且 `field` 非空，即片段来自该单位的原版数据；他席英雄 `cause=act` 时片段等于 `PlayerWeapons.sjson` 里该武器该阶段的字段，`--content` 可指定 Content 目录；`src=event-fallback` 时片段必须出现在该实体的 anim 事件中）、对象状态（门 locked/unlocked、奖励 present、可破坏物 intact/broken）和在场弹体集合（当前帧的弹体实体，加上从未进入快照、尚未 `pend` 的事件弹体；本席弹体除外）。输出带 `present`（推导占比）和 `sources`（此刻各来源的木偶数）。“丢掉全部 ev2 后推导结果不变”在离线测试 `tests/present.lua` 里证明。位置误差 > 1 或角度误差 > 1° 即失败。本席断言（状态有 `ownSeat` 行时）：稳态（`steady=true`）下 `errNow` ≤ 阈值，HUD 的 hp/mhp 本地值等于权威值（权威 `mmp` 非 0 时 mp/mmp 也要相等）。截图只作附件。
+
+## 文案与语言（D065）
+
+H2T 自己的上屏文字（出门投票提示与按钮、倒计时、结果、“（你）”、席位标签、对话投票行与集合提示等）都在 `src/ui/strings.lua`，每种语言一张表（至少 `zh-CN` 与 `en`，键与占位符一致，`tests/lang.lua` 检查）。`src/ui/text.lua`：
+
+- `Text.get(key, ...)`：按本窗口原版 `GetLanguage({})` 取模板并 `string.format`；没有该语言的表或缺键时回退 `en`，再缺显示键名并计数。
+- `Text.stock(key)`：原版文本键（奖励、祝福、对白行）用原版 `GetDisplayName` 取本窗口语言的字串。
+- `Text.line()`：读回行 `uiText lang=<id> missing=<n> keys=...`（访客 `view-status.txt`、服务器 `status.txt` 的出门提示行之后）。
+
+访客与服务器窗口用同一张表，窗口语言不同时同一投票各显示各的语言。原版文本框（`CreateTextBox`）的中文由原版 zh-CN 字体显示；ImGui 窗口由 Hell2Modding 加载的系统字体（`%SYSTEMROOT%\Fonts\msyh.ttc`，微软雅黑）显示中文。名牌显示的是玩家名，不是文案。
+

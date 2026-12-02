@@ -83,6 +83,7 @@ function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bo
         $files['dual_reset.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/reset.lua")
         # The night's room records of a CLI-built night (docs/milestone.md section 1, doorfid).
         $files['dual_night.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/night.lua")
+        $files['dual_night_doors.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/night_doors.lua")
         # Milestone pre-states and checkpoint files (docs/milestone.md, M0 G2/G3).
         $files['dual_state.lua'] = [IO.File]::ReadAllBytes("$Repo/tools/milestone/state.lua")
         $files['dual_persist.lua'] = [IO.File]::ReadAllBytes("$Repo/tools/milestone/persist.lua")
@@ -91,8 +92,10 @@ function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bo
         # Seat-context research probe (docs/research/seat-context.md).
         $files['dual_seatctx.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/seatctx.lua")
     }
-    # Stock UseMouse switch (authority) and readback (guest) for h2t.ps1 bots (docs/bots.md).
+    # Stock UseMouse switch (authority) and readback (guest) for h2t.ps1 trio bots (docs/bots.md).
     $files['dual_aim.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/aim.lua")
+    # Window language switch and readback (D065, docs/trio.md).
+    $files['dual_lang.lua'] = [IO.File]::ReadAllBytes("$PSScriptRoot/lang.lua")
     # Last: every sync changes it, so a dual reload always reruns main.lua.
     $synced = [DateTime]::UtcNow.ToString('o')
     $files['dual_build.lua'] = $utf8.GetBytes("return { commit = `"$Build`", synced = `"$synced`" }`n")
@@ -121,7 +124,13 @@ function Write-DualPluginFiles([string]$Plugin, $Files) {
     foreach ($dir in @(Get-ChildItem -LiteralPath $root -Recurse -Directory | Sort-Object { $_.FullName.Length } -Descending)) {
         if (!(Get-ChildItem -LiteralPath $dir.FullName -Force)) { Remove-Item -LiteralPath $dir.FullName -Force }
     }
-    foreach ($relative in @($Files.Keys)) {
+    # New files first: the loader reruns main.lua as soon as a watched file
+    # changes, so a changed module that imports a new one (e.g. ui/text.lua)
+    # must find it already there. dual_build.lua stays last.
+    $keys = @($Files.Keys)
+    $fresh = @($keys | Where-Object { $_ -cne 'dual_build.lua' -and !(Test-Path -LiteralPath (Join-Path $Plugin $_) -PathType Leaf) })
+    $order = @($fresh) + @($keys | Where-Object { $fresh -cnotcontains $_ -and $_ -cne 'dual_build.lua' }) + @($keys | Where-Object { $_ -ceq 'dual_build.lua' })
+    foreach ($relative in $order) {
         $target = Join-Path $Plugin $relative
         $bytes = $Files[$relative]
         if (Test-Path -LiteralPath $target -PathType Leaf) {

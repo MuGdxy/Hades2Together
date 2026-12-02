@@ -3,24 +3,16 @@
 #
 #   exit start <seat> [door] | exit confirm <seat> | exit cancel <seat> | exit status
 #
-# The host seat goes through the authority control queue (commands.txt ->
-# Game:ExitVoteCommand -> Game:ExitVote). A guest seat goes through its own
-# client: the guest probe of a dual package (tools/dual/guest-probe.lua) calls
-# Client:exitVote, which sends the exitVote message the authority hands to the
-# same Game:ExitVote. The reply carries the authority's exit status lines.
-#
-# Authority: the current dual package's authority profile when one exists,
-# else the local control queue (%USERPROFILE%\Hades2Together).
+# Through the local authority control queue (%USERPROFILE%\Hades2Together:
+# commands.txt -> Game:ExitVoteCommand -> Game:ExitVote); the reply carries
+# the authority's exit status lines. A seat whose game is another process
+# votes from its own client: on the resident trio `trio exit <seat> ...`
+# (tools/trio). The dual package's guest path went with that topology
+# (D060-5, D062-2).
 . "$PSScriptRoot/../dual/dual.ps1"
 
 function Get-ExitTargets([string]$LocalControl) {
-    $info = $null
-    try { $info = Get-DualCurrent } catch { $info = $null }
-    if ($info -and (Test-Path -LiteralPath "$($info.Root)\authority\profile\Hades2Together\status.txt")) {
-        return [ordered]@{ control = "$($info.Root)\authority\profile\Hades2Together"
-            guest = "$($info.Root)\guest\profile\Hades2Together"; package = $info.Root }
-    }
-    return [ordered]@{ control = $LocalControl; guest = $null; package = $null }
+    return [ordered]@{ control = $LocalControl }
 }
 
 # One control command with a request token; waits for the OK/ERR reply with
@@ -71,47 +63,6 @@ function ConvertFrom-ExitLines([string[]]$Lines) {
     return $out
 }
 
-function Get-ExitRequestCount($Parsed, [int]$Seat) {
-    foreach ($r in $Parsed.requests) { if ([int]$r.seat -eq $Seat) { return [int]$r.n } }
-    return 0
-}
-
-function Invoke-ExitGuest($Targets, [int]$Seat, [string]$Op, [string]$Door) {
-    if (!$Targets.guest) { throw "Seat $Seat is a guest seat: it votes from its own client, and there is no dual package guest to send from." }
-    $view = Read-DualText "$($Targets.guest)\view-status.txt"
-    $guestSeat = if ($view -match '(?m)^connection=\S+ seat=(\d+)') { [int]$Matches[1] } else { $null }
-    if ($guestSeat -ne $Seat) { throw "The dual guest holds seat $guestSeat, not seat $Seat." }
-    $before = Get-ExitRequestCount (ConvertFrom-ExitLines (Invoke-ExitControl $Targets.control 'exit status').lines) $Seat
-    $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    $line = "$id $Op" + $(if ($Door) { " $Door" } else { '' })
-    $path = "$($Targets.guest)\exit-vote.txt"
-    [IO.File]::WriteAllText("$path.tmp", "$line`n")
-    Move-Item -LiteralPath "$path.tmp" -Destination $path -Force
-    $deadline = (Get-Date).AddSeconds(10)
-    $reply = $null
-    while ((Get-Date) -lt $deadline -and !$reply) {
-        Start-Sleep -Milliseconds 100
-        $text = Read-DualText "$($Targets.guest)\exit-vote-reply.txt"
-        if ($text -and $text.StartsWith("$id ")) { $reply = $text }
-    }
-    if (!$reply) { throw "The guest did not pick up '$line' within 10 s (guest probe running?)." }
-    $sent = $reply -cmatch "\A$id ok "
-    $authority = $null
-    if ($sent) {
-        # The authority's answer: this seat's request counter moves.
-        $deadline = (Get-Date).AddSeconds(5)
-        while ((Get-Date) -lt $deadline) {
-            $authority = ConvertFrom-ExitLines (Invoke-ExitControl $Targets.control 'exit status').lines
-            if ((Get-ExitRequestCount $authority $Seat) -gt $before) { break }
-            Start-Sleep -Milliseconds 100
-        }
-    }
-    $request = $authority.requests | Where-Object { [int]$_.seat -eq $Seat } | Select-Object -First 1
-    return [ordered]@{ path = 'guest'; seat = $Seat; op = $Op; door = $Door; guestReply = $reply; sent = $sent
-        accepted = $sent -and $request -and [int]$request.n -gt $before -and $request.status -cne 'rejected'
-        request = $request; authority = $authority }
-}
-
 function Invoke-ExitAction([string[]]$Words, [string]$LocalControl) {
     $usage = 'Use exit start <seat> [door] | exit confirm <seat> | exit cancel <seat> | exit status.'
     if (!$Words -or $Words.Count -lt 1) { throw $usage }
@@ -119,23 +70,7 @@ function Invoke-ExitAction([string[]]$Words, [string]$LocalControl) {
     $targets = Get-ExitTargets $LocalControl
     if ($op -ceq 'status' -and $Words.Count -eq 1) {
         $reply = Invoke-ExitControl $targets.control 'exit status'
-        $status = ConvertFrom-ExitLines $reply.lines
-        $status.package = $targets.package
-        if ($targets.guest) {
-            # The guest window's prompt readback (client/view.lua View.lines).
-            $view = Read-DualText "$($targets.guest)\view-status.txt"
-            $guest = [ordered]@{}
-            foreach ($l in ($view -split "\r?\n")) {
-                if ($l -cmatch '\A(exitState|exitSent|exitPrompt) (.*)\z') { $guest[$Matches[1]] = Read-DualFields $Matches[2] }
-                if ($l -cmatch '\AexitPromptText key=(\S+) id=(\d+) exists=(\S+) text=(.*)\z') {
-                    if (!$guest.texts) { $guest.texts = @() }
-                    $guest.texts += [ordered]@{ key = $Matches[1]; id = [long]$Matches[2]; exists = $Matches[3] -ceq 'true'; text = $Matches[4] }
-                }
-                if ($l -cmatch '\AgateExitVote (.*)\z') { $guest.gateExitVote = Read-DualFields $Matches[1] }
-            }
-            $status.guest = $guest
-        }
-        return $status
+        return ConvertFrom-ExitLines $reply.lines
     }
     if ($op -cnotin @('start', 'confirm', 'cancel') -or $Words.Count -lt 2 -or $Words[1] -cnotmatch '\A[1-9]\d?\z' -or
         ($op -ceq 'start' -and $Words.Count -notin 2, 3) -or ($op -cne 'start' -and $Words.Count -ne 2) -or
@@ -144,7 +79,6 @@ function Invoke-ExitAction([string[]]$Words, [string]$LocalControl) {
     $door = if ($Words.Count -eq 3) { $Words[2] } else { '' }
     $line = "exit $op $seat" + $(if ($door) { " $door" } else { '' })
     $reply = Invoke-ExitControl $targets.control $line
-    if (!$reply.ok -and $reply.lines[0] -cmatch 'is a guest seat') { return Invoke-ExitGuest $targets $seat $op $door }
     return [ordered]@{ path = 'control'; seat = $seat; op = $op; door = $door; ok = $reply.ok; reply = $reply.lines[0]
         authority = ConvertFrom-ExitLines $reply.lines }
 }

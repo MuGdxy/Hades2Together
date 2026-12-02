@@ -9,7 +9,7 @@
 | 包 | 内容 | 谁装 |
 | --- | --- | --- |
 | 发行包 `src/` | 下表各模块 | 玩家（Thunderstore） |
-| 测试包 `tools/testpkg/*.lua` → 插件内 `test/*.lua` | `test/authority.lua`：`env kill-all`（原版 Kill 清场）、`enter F_Test|F_Combat01`（无 run 直接进图）及其状态行；`test/own_input.lua`：访客 `own-input.txt` CLI 脚本输入（`h2t.ps1 view input|script`、`trio input`）；`test/npc.lua`：对话前态 `npc queue|spawn|bring|list`（`docs/dialogue.md`）；`test/init.lua` 把它们装到候选模块上 | `tools/dual/plugin.ps1`（dual/trio 的 prepare 与 reload），同时写 `config.testPackage = true`、`config.diagnostics = true` |
+| 测试包 `tools/testpkg/*.lua` → 插件内 `test/*.lua` | `test/authority.lua`：`env kill-all`（原版 Kill 清场）、`enter F_Test|F_Combat01`（无 run 直接进图）及其状态行；`test/own_input.lua`：访客 `own-input.txt` CLI 脚本输入（`trio input`）；`test/npc.lua`：对话前态 `npc queue|spawn|bring|list`（`docs/dialogue.md`）；`test/init.lua` 把它们装到候选模块上 | `tools/dual/plugin.ps1`（dual/trio 的 prepare 与 reload），同时写 `config.testPackage = true`、`config.diagnostics = true` |
 | 测试探针 | `tools/dual/authority-probe.lua`、`guest-probe.lua`、`tools/trace/view-probe.lua` 插在暂存副本的 `server.lua`/`play.lua` 末尾；`dual_god.lua`、`dual_hits.lua`、`dual_reset.lua`、`dual_seatctx.lua`、`dual_aim.lua`、`tools/milestone/*` | 同上 |
 | 离线测试辅助 | `tests/lib/loopback.lua`、`tests/lib/transport.lua` | 只在 `tests/` 里 |
 
@@ -53,7 +53,7 @@
 | `src/hack/puppet.lua`、`nameplates.lua` | 访客 / 权威窗口 | 木偶；席位名牌与本席箭头。 |
 | `src/hack/world_view.lua` | 权威 | snap2/ev2 的原版事件与状态采集。 |
 | `src/hack/own_config.lua` | 两端（Game 部件） | 权威导出各席配置；访客用原版函数按配置重建本地英雄。 |
-| `src/hack/hub_room.lua`、`world_night.lua`、`guest_transition.lua`、`host_input.lua`、`guest_input.lua`、`aim.lua`、`stock_boon.lua`、`stock_reward.lua`、`guest_boon.lua`、`seat_context.lua`、`down.lua`、`src/gameplay/boon.lua` | 权威 | 各机制的原版适配，见各文件头。 |
+| `src/hack/hub_room.lua`、`world_night.lua`、`guest_transition.lua`、`host_input.lua`、`guest_input.lua`、`aim.lua`、`stock_boon.lua`、`stock_reward.lua`、`guest_boon.lua`、`seat_context.lua`、`seat_fields.lua`（P4 世界表英雄字段随席，`docs/seat-context.md` §11）、`down.lua`、`src/gameplay/boon.lua` | 权威 | 各机制的原版适配，见各文件头。 |
 
 ## 热更新
 

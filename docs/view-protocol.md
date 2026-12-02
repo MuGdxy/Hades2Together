@@ -197,3 +197,22 @@ texlua tools/trace/fight.lua <控制目录> <秒数> [seat]   # 测试用：该�
 `trace info` 打印头部字段、帧数与时长、tick 范围、各消息数、最大帧与 snap2 中位/最大字节、各类实体（按键去重）计数、每个门的状态序列、奖励首次出现的 tick、各事件计数，以及按单位名字分组的 `anim` 片段、`fx` 名字、`dmg` 次数和 `proj` 名字（事件在读完整个文件后按键归属，出生动画先于单位进入快照也能归到该单位），最后一行 `maxFrame` 给出最大帧的类型、tick 和按种类的条数与字节数。
 
 控制页“快照 v2 轨迹（测试工具）”面板：`录制轨迹` 在后台录到 `%USERPROFILE%\Hades2Together\traces\trace-<时间>.h2tt`（`POST /api/trace/action?op=record&seconds=N&seat=S`），`列出轨迹` 显示最近 10 个及最新一个的 `info`（`GET /api/trace`、`GET /api/trace?name=...`）。
+
+## 文本与语言（D065）
+
+协议里不传任何已本地化的字符串，界面语言是每个窗口自己的资产选择（`docs/trio.md` “界面语言”）。现状审计（2026-12-02）：
+
+| 发给访客的字符串 | 内容 | 校验 |
+| --- | --- | --- |
+| snap2 `room.name`、`room.exit.to`、实体 `n`、`act.w`、`own.cfg.w`、`own.cfg.tr[].n/r` | 原版资源/数据名（地图、单位、武器、祝福、稀有度） | `validResourceName`：`^[%w_]+$`，≤64 |
+| snap2 `room.exit.reward`、ev2 `ui.opts[]` | 原版奖励/祝福名 = 原版文本键 | 同上；窗口用 `Text.stock`（原版 `GetDisplayName`）取本语言字串 |
+| ev2 `anim.clip`、`fx.name/g`、`proj.n` | 原版动画/特效/弹体名 | 同上 |
+| 实体 `k`、`o`，`ui.op` | 实体键、领奖机会 | 专用格式 |
+| `c`、`st`、`sub`、`act.ph`、`sync`、`exit.votes[]`、`exit.res` | 枚举 | 固定集合 |
+| snap2 `names[]`、`hello.name` | 玩家名（用户数据，不是原版文本，任何文字都可） | `validPlayerName` |
+| `error.reason` | 诊断码（只写日志，不上屏） | — |
+
+所以现状已经满足“只传键”，本任务没有改协议字段。改动在呈现端：出门投票提示原来把奖励键原样显示、把英文写死在代码里，现在每个窗口按本窗口语言取 H2T 文案表（`src/ui/strings.lua`）并用原版本地化解析奖励键。对话快照（dialog 任务，D063）同样只传 textLines 名与行键（原版 `Cue` id），访客用原版 `GetDisplayName` 取本语言字串。
+
+离线检查 `tests/lang.lua`：样例 snap2/ev2 的每个字符串字段（玩家名除外）换成本地化字符串（“宙斯的祝福”、“Zeus Upgrade”）都必须校验失败；`src/` 里所有原版文本框 `RawText` 与 ImGui 标签只能来自文案表或玩家名。
+

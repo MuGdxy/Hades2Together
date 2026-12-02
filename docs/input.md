@@ -1,6 +1,6 @@
 # 玩家输入
 
-在仓库根目录运行以下命令。使用可重建的一席采样器时，先在 `status` 确认 `hostInput=ready`。第一条输入提交移动和 Attack2，看到对应 `appliedSeq` 后单独提交显式零。构建与启动条件见[一席原版输入采样器](../native/host-input/README.md)。
+在仓库根目录运行以下命令。使用可重建的一席采样器时，先在 `status` 的 `bodies` 行确认该席字段的输入状态为 `ready`（每席同一格式，`dev/status.lua`）。第一条输入提交移动和 Attack2，看到对应 `appliedSeq` 后单独提交显式零。构建与启动条件见[一席原版输入采样器](../native/host-input/README.md)。
 
 ```powershell
 .\tools\h2t.ps1 help
@@ -51,7 +51,7 @@
 - **权威按瞄准设朝向**：一个按着攻击键（`Attack1/2/3`）且带瞄准的帧，在交给原生采样器之前，先用原版 `SetAngle` + `SetGoalAngle{CompleteAngle=true}` 把该席单位转向瞄准方向（`Game:FaceUnit`，只作用于这个席的单位：首席是 `CurrentRun.Hero`，访客席是它的绑定 Unit），同时把交给采样器的摇杆换成瞄准方向（`Aim.STICK`：原版法杖 `SetCompleteAngleOnFire` 在出招时按摇杆转向，挥击期间 `BlockMoveInput` 不位移，所以摇杆只决定方向）。原生采样器收到的瞄准轴仍为零，继续拒绝非零瞄准轴。没有攻击键时瞄准不动朝向，移动照常。
 - **没有瞄准**（手柄样本、CLI 不带 `aim`）：按原版手柄规则，朝向跟随移动摇杆，原版法杖自动锁定（`AutoLock`）在朝向的扇区内选目标。
 - **本席预测**：访客本地英雄经同一个 `HostInput.submit` 走同样的处理，所以本地与权威对同一帧给出同一朝向；对账把朝向纳入，见[访客视图 v2](guest-view.md)“本席预测”。
-- **CLI**：`h2t.ps1 input <席> <x> <y> [动作…] aim <角度>`（`client/input.lua`），`view input <x> <y> [buttons] [seconds] aim <角度>`、`view script` 每行可选第 5 列角度（`own-input.txt` 段的第 5 列）。
+- **CLI**：`h2t.ps1 input <席> <x> <y> [动作…] aim <角度>`（`client/input.lua`），`trio input <席> <x> <y> [seconds] [Attack1|Attack2] aim <角度>`（`own-input.txt` 段的第 5 列）。
 - **真实键鼠玩家**（未实现，方案）：客户端（play）把光标相对本地英雄的方向（原版 `GetCursorWorldLocation` 减去英雄位置）换算成同一个 `aimX/aimY`，按攻击时随输入帧发送；首席同理在本机提交前换算。这样光标只经过“输入帧”这一条路径。见下文“屏蔽鼠标”。
 
 ### 屏蔽鼠标（调查，D044）
@@ -94,4 +94,4 @@
 
 客户端通过 `Input.frame` 构造同一种状态。权威按连接检查席位，拒绝未知位、额外字段及重复或倒序序号，再用自己的 tick 提交给 `Engine.PushInput`。本地 `input` 和 `play` 也经 `Input.frame` 提交给该引擎入口。同一席位的本地序号在两种命令间连续。播放文件继续使用 `席位 moveX moveY 秒数` 与可选的 `name 席位 名字`，格式错误或轴值越界的播放行会被跳过。
 
-访客（play 客户端）也用同一个一席采样器驱动访客本地原版英雄（本席预测体）：`h2t.ps1 view input|script` 的样本先交给本地虚拟手柄，由原版采样批次采用，同一样本带 `seq` 发给权威。没有会话时采样器的 owner 是本地 `CurrentRun.Hero`，见[访客视图 v2](guest-view.md)“本席预测”。
+访客（play 客户端）也用同一个一席采样器驱动访客本地原版英雄（本席预测体）：`trio input` 写入的 `own-input.txt` 样本先交给本地虚拟手柄，由原版采样批次采用，同一样本带 `seq` 发给权威。没有会话时采样器的 owner 是本地 `CurrentRun.Hero`，见[访客视图 v2](guest-view.md)“本席预测”。

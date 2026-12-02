@@ -265,7 +265,6 @@ class AimTest(unittest.TestCase):
     and pairs guest local fires with the authority's shots."""
 
     def test_aim_formats(self):
-        self.assertEqual(bots.host_line(1, 0.2, 0.0, 2, 90.0), "input 1 0.200 0.000 Attack2 aim 90.0")
         self.assertEqual(bots.guest_command(17, 0.2, 0.0, 2, 359.94), "17\n0.200 0.000 2 0.35 359.9\n")
 
     def test_parse_fire(self):
@@ -314,8 +313,6 @@ class AimTest(unittest.TestCase):
 
 class OutputTest(unittest.TestCase):
     def test_formats(self):
-        self.assertEqual(bots.host_line(1, 0.6, -0.8, 0), "input 1 0.600 -0.800")
-        self.assertEqual(bots.host_line(1, 0.0, 0.2, 2), "input 1 0.000 0.200 Attack2")
         self.assertEqual(bots.guest_command(17, 0.12345, -1, 2), "17\n0.123 -1.000 2 0.35\n")
 
     def test_guest_command_parses_like_own_seat(self):
@@ -341,16 +338,6 @@ class OutputTest(unittest.TestCase):
             out.stop()
             self.assertEqual(len((Path(tmp) / "own-input.txt").read_text().split()), 1)
             self.assertEqual(sorted(os.listdir(tmp)), ["own-input.txt"])
-
-    def test_host_output_appends_on_change_or_refresh(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            out = bots.HostOutput(Path(tmp))
-            out.send(1, 0, 0, 0.0)
-            out.send(1, 0, 0, 0.1)   # unchanged, before refresh
-            out.send(0.2, 0, 2, 0.15)
-            out.send(0.2, 0, 2, 0.7)  # unchanged, refresh after 0.5 s
-            lines = (Path(tmp) / "commands.txt").read_text().splitlines()
-            self.assertEqual(lines, ["input 1 1.000 0.000", "input 1 0.200 0.000 Attack2", "input 1 0.200 0.000 Attack2"])
 
 
 class TallyTest(unittest.TestCase):

@@ -10,20 +10,6 @@
 $script:DualNames = 'authority', 'guest'
 $script:DualSafeRooms = @('F_Reprieve01')
 
-function Get-DualStore {
-    $path = if ($env:H2T_DUAL_ROOT) { $env:H2T_DUAL_ROOT } else { Join-Path $env:USERPROFILE 'Hades2Together\dual' }
-    if ($path -notmatch '\A[A-Za-z]:[\\/]') { throw 'H2T_DUAL_ROOT must be an absolute local directory.' }
-    return $path
-}
-
-function Get-DualCurrent {
-    $pointer = Join-Path (Get-DualStore) 'current.txt'
-    if (!(Test-Path -LiteralPath $pointer)) { throw 'No dual package. Run h2t.ps1 dual prepare first.' }
-    $root = [IO.File]::ReadAllText($pointer).Trim()
-    $info = [IO.File]::ReadAllText("$root\dual.json") | ConvertFrom-Json
-    return $info
-}
-
 function Read-DualText([string]$Path) {
     for ($attempt = 0; $attempt -lt 5; $attempt++) {
         try { if (Test-Path -LiteralPath $Path) { return [IO.File]::ReadAllText($Path).Trim() } else { return $null } }
@@ -50,6 +36,13 @@ function Get-DualProcess($Info, [string]$Name) {
     return $process
 }
 
+# The configured window language of one instance directory (language.txt), or $null.
+function Get-DualLanguage([string]$Instance) {
+    $text = Read-DualText "$Instance\language.txt"
+    if ($text -and $text.Trim() -cmatch '\A[A-Za-z]{2,3}(-[A-Za-z]{2,4})?\z') { return $text.Trim() }
+    return $null
+}
+
 function Start-DualInstance($Info, [string]$Name, $Tile) {
     $instance = "$($Info.Root)\$Name"
     $ship = "$instance\Ship"
@@ -70,6 +63,11 @@ function Start-DualInstance($Info, [string]$Name, $Tile) {
             '/AllowControlHotSwap=false', '/Windowed=true',
             # Write Hades II.log next to this copy instead of the shared real Saved Games folder.
             '/alternateloglocation=true')
+        # The window language (D065): the stock launch option /lang=<id> ("Set the game's
+        # language", Hades2.exe option set; Localization.cpp logs "SetLang = <id>").
+        # Only an instance with a language.txt (trio config language) passes it.
+        $language = Get-DualLanguage $instance
+        if ($language) { $options += "/lang=$language" }
         $process = Start-Process -FilePath "$ship\Hades2.exe" -WorkingDirectory $ship -ArgumentList $options -PassThru
     } finally {
         foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key], 'Process') }
