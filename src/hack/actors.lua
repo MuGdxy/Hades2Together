@@ -2,9 +2,9 @@
 -- (exits, encounter, rewards and their per-seat claims) and the snap2/ev2
 -- source (hack/world_view.lua). Part of the Game class (hack/game.lua).
 
-local GuestInput = import("hack/guest_input.lua")
+local SeatContext = import("hack/seat_context.lua")
 local HubRoom = import("hack/hub_room.lua")
-local PrimaryDown = import("hack/primary_down.lua")
+local Down = import("hack/down.lua")
 local Boon = import("gameplay/boon.lua")
 local StockBoon = import("hack/stock_boon.lua")
 local Messages = import("protocol/messages.lua")
@@ -21,12 +21,11 @@ local roomInstance = Util.roomInstance
 local Part = { methods = {} }
 local Game = Part.methods
 
+-- The retail player unit's id: on a guest client its local hero (what the
+-- local pad and the own seat drive), on the authority the stock seat's unit.
 function Game:HeroId()
-  local run = rom and rom.game.CurrentRun
-  if type(run) ~= "table" or type(run.Hero) ~= "table" then
-    return nil
-  end
-  return run.Hero.ObjectId
+  local hero = self.session and self:StockHero() or SeatContext.taskHero(rom and rom.game)
+  return type(hero) == "table" and hero.ObjectId or nil
 end
 
 local function readExits(map)
@@ -100,10 +99,10 @@ local function readAnchoredReward(game, room, encounter, drop)
   end
 end
 
-local function projectOptions(roomId, reward, claim, menu)
+local function projectOptions(roomId, reward, claim)
   if claim.state == "consumed" then return end
   for _, option in ipairs(claim.options or {}) do
-    local round = menu and menu.buttons[option] and menu.round or StockBoon.guestGrantRound(reward, claim.playerId, option)
+    local round = StockBoon.seatGrantRound(reward, claim.playerId, option)
     if round then
       if not claim.grantOptions then
         claim.opportunity = table.concat({ roomId, reward.id, round }, "/")
@@ -152,7 +151,7 @@ local function readRoom(self, game, room, rewardsOnly)
         if not load.boonOffer or load.boonOffer.source ~= reward or load.boonOffer.encounter ~= encounter then
           load.boonOffer = { source = reward, objectId = reward.ObjectId, encounter = encounter,
             id = offerId, encounterId = id, point = encounter.Name ~= "HealthRestore" and point or nil }
-          if firstObservation then StockBoon.openGuests(self, game, load) end
+          if firstObservation then StockBoon.openShares(self, game, load) end
         end
       end
       visibleReward = { id = offerId, encounterId = id, objectId = reward.ObjectId, kind = reward.Name }
@@ -169,14 +168,11 @@ local function readRoom(self, game, room, rewardsOnly)
   -- Link a visible offer retained across reload before projecting each receipt.
   if self.session and Session.isAuthority(self.session) then StockBoon.reward(load) end
   for _, receipt in ipairs(load.boonClaims or {}) do
-    local available, hostOffer = StockBoon.readOptions(self, game, load, receipt)
-    local menu = hostOffer and StockBoon.hostMenu(self, game, hostOffer)
+    local available = StockBoon.readOptions(self, game, load, receipt)
     local claims = Boon.claims(receipt, not available)
     if #claims > 0 then
       if available then
-        for _, claim in ipairs(claims) do
-          projectOptions(view.id, receipt, claim, claim.playerId == self.hostSeat and menu)
-        end
+        for _, claim in ipairs(claims) do projectOptions(view.id, receipt, claim) end
       end
       local row = { id = receipt.id, kind = receipt.kind, encounterId = receipt.encounterId, claims = claims }
       if visibleReward and visibleReward.id == row.id then
@@ -234,29 +230,32 @@ local function appendHero(game, heroes, unit, seat, slot, ignoreRunDeath)
   end
 end
 
--- The local roster can have a native id pending attachment. Record verified
+-- Every seat's hero in this room, the same way for every seat (D049). The
+-- local roster can have a native id pending attachment: record verified
 -- bindings separately when requested, even if health/position is unavailable.
+-- A play client (no session) reads its local hero only.
 function Game:ReadHeroes(boundIds)
   local heroes = {}
   local game = rom and rom.game
   local room = self:ActiveRoom(game)
   if not room then return heroes end
-  local run = game.CurrentRun
-  local slots = self.session and self.session.slots
-  local host = slots and slots[self.hostSeat]
-  if boundIds and host and run.Hero then boundIds[self.hostSeat] = run.Hero.ObjectId end
-  local primary = appendHero(self, heroes, run.Hero, host and self.hostSeat, host, HubRoom.isMap(game, room.Name))
-  if primary and PrimaryDown.active(self, game) then primary.hp, primary.alive = 0, false end
-
-  -- The guest seats of the authority's session (a play client has none).
-  if not self.session or not Session.isAuthority(self.session) then return heroes end
-  local states = GuestInput.states(self)
-  for _, seat in ipairs(GuestInput.seats(self.hostSeat, self.session.slots)) do
-    local state = states[seat]
-    if state and state.session == self.session and state.slot == slots[seat] then
-      local unit = self:BoundGuestUnit(seat)
-      if boundIds and unit then boundIds[seat] = unit.ObjectId end
-      appendHero(self, heroes, unit, seat, state.slot)
+  local hub = HubRoom.isMap(game, room.Name)
+  if not self.session or not Session.isAuthority(self.session) then
+    appendHero(self, heroes, SeatContext.taskHero(game), nil, nil, hub)
+    return heroes
+  end
+  local seats = {}
+  for seat in pairs(self.session.slots) do seats[#seats + 1] = seat end
+  table.sort(seats)
+  -- Before anyone joined, the retail player unit belongs to no seat yet.
+  if not self:StockSeat() then appendHero(self, heroes, self:StockHero(), nil, nil, hub) end
+  for _, seat in ipairs(seats) do
+    local slot = self.session.slots[seat]
+    local unit = self:SeatHero(seat)
+    if unit then
+      if boundIds then boundIds[seat] = unit.ObjectId end
+      local actor = appendHero(self, heroes, unit, seat, slot, hub)
+      if actor and Down.active(self, game, unit) then actor.hp, actor.alive = 0, false end
     end
   end
   return heroes
@@ -275,9 +274,10 @@ function Game:ReadActors()
     return actors
   end
   local seen = {}
-  local heroId = self:HeroId()
+  local heroes = {}
+  for _, hero in ipairs(actors.heroes) do heroes[hero.id] = true end
   for _, id in ipairs(teamIds) do
-    if finite(id) and not seen[id] and id ~= heroId then
+    if finite(id) and not seen[id] and not heroes[id] then
       seen[id] = true
       local unit = activeEnemy(activeEnemies, id)
       if unit then

@@ -3,6 +3,7 @@
 
 local GuestInput = import("hack/guest_input.lua")
 local SeatContext = import("hack/seat_context.lua")
+local Session = import("protocol/session.lua")
 local Util = import("hack/game_util.lua")
 local MAIN_HUB = Util.MAIN_HUB
 local finite = Util.finite
@@ -12,29 +13,67 @@ local stockId = Util.stockId
 local Part = { methods = {} }
 local Game = Part.methods
 
-function Game:BindHero(playerId)
-  if playerId == self.hostSeat then
-    local game = rom and rom.game
-    if game and (self.map or game.CurrentHubRoom) and not self:ActiveRoom(game) then return end
-    return self:HeroId()
+-- The binding layer (no host seat, D048/D049). The engine has one retail
+-- player unit; stockSeat is the seat it belongs to: the first seat that
+-- joined, kept while that seat is in the roster (a disconnect does not move
+-- it: the unit is that seat's, like a guest unit is its seat's). Every other
+-- seat gets a native guest unit. Above this layer seats are not told apart:
+-- callers ask for Game:SeatHero(seat).
+function Game:StockSeat()
+  local slots = self.session and self.session.slots
+  if not slots then return nil end
+  if self.stockSeat and slots[self.stockSeat] then return self.stockSeat end
+  local first
+  for seat, slot in pairs(slots) do
+    if slot.connected and (not first or seat < first) then first = seat end
   end
-  local unit = self:BoundGuestUnit(playerId)
-  return unit and unit.ObjectId
+  self.stockSeat = first
+  return first
 end
 
+-- The loaded room, the retail player unit's hero and the map load, when the
+-- unit is attached in a room that is not being left (what the seat input
+-- channels and the guest units bind to).
+function Game:SeatWorld()
+  if not self.session or not Session.isAuthority(self.session) then return end
+  local g = rom.game
+  local hero, room = self:StockHero(), self:ActiveRoom(g)
+  local load = g.SessionState and g.SessionState.MapLoads
+  if room and not room.Leaving and hero and type(hero.ObjectId) == "number" and hero.ObjectId > 0
+    and stockId(load) then
+    return room, hero, load
+  end
+end
+
+-- The hero table of `seat` in this room, or nil.
+function Game:SeatHero(seat)
+  if seat ~= nil and seat == self:StockSeat() then
+    local g = rom and rom.game
+    if g and (self.map or g.CurrentHubRoom) and not self:ActiveRoom(g) then return end
+    return self:StockHero()
+  end
+  return self:BoundGuestUnit(seat)
+end
+
+function Game:BindHero(seat)
+  local hero = self:SeatHero(seat)
+  return hero and hero.ObjectId
+end
+
+-- The native guest unit of a seat that is not the stock seat, if bound here.
 function Game:BoundGuestUnit(playerId)
-  if playerId == self.hostSeat then return end
+  if playerId == self:StockSeat() then return end
   local state = GuestInput.states(self)[playerId]
   if not state or not state.actor then return end
   local game = rom.game
   local room = self:ActiveRoom(game)
-  -- The primary hero table, not the running task's seat (seat context).
-  local primary = self:PrimaryHero()
-  if not room or room ~= state.room or primary ~= state.hero
+  -- The stock hero table, not the running task's seat (seat context).
+  local stock = self:StockHero()
+  if not room or room ~= state.room or stock ~= state.hero
       or not game.SessionState or game.SessionState.MapLoads ~= state.load then return end
   local bound = GuestInput.actor(rom.data, playerId)
   if bound and bound.id == state.id and bound.actor == state.actor and bound.load == state.load
-    and state.actor.ObjectId == state.id and state.actor ~= primary then
+    and state.actor.ObjectId == state.id and state.actor ~= stock then
     return state.actor
   end
 end
@@ -145,12 +184,12 @@ function Game:GuestCombatRun(room)
   if not run or not room or room == stock.CurrentHubRoom or room.Name == MAIN_HUB
     or (stock.HubRoomData and stock.HubRoomData[room.Name])
     or (stock.SessionMapState and stock.SessionMapState.HandlingDeath)
-    or (run.Hero and run.Hero.IsDead) then return end
+    or (self:StockHero() and self:StockHero().IsDead) then return end
   return run
 end
 
 -- The original Thing destructor releases its attached Lua registry reference.
--- The seat's hero table lives for the run (hack/seat_context.lua seatHero, D047
+-- The seat's hero table lives for the run (hack/seat_context.lua createSeatHero, D047
 -- P2): retail keeps CurrentRun.Hero across rooms and binds each room's unit to
 -- it (SetupHeroObject). Its traits, health, mana and weapons stay with it; a
 -- seat that went down in the room it left comes back with 1 HP (D026,
@@ -166,7 +205,7 @@ function Game:EnsureGuestActor(state)
     local run = self:GuestCombatRun(state.room)
     local actor
     if run and state.run == run and state.slot then
-      actor = SeatContext.seatHero(self:SeatContext(), g, run, state.slot)
+      actor = SeatContext.createSeatHero(self:SeatContext(), g, run, state.slot)
     else
       actor = g.CreateNewHero(nil, { WeaponName = g.HeroData.DefaultWeapon })
     end
@@ -186,15 +225,5 @@ function Game:EnsureGuestActor(state)
   end
   return state.actor ~= nil and binding.actor == state.actor and binding.actor.ObjectId == state.id, state.attachError
 end
-
--- Every seat is a stock hero under the same damage rules: retail
--- CalculateDamageMultipliers runs with CurrentRun.Hero = the guest seat hero
--- of the hit (hack/seat_scope.lua). Authority only.
-function Game:GuestSeatOf(unit)
-  for seat in pairs(GuestInput.states(self)) do
-    if self:BoundGuestUnit(seat) == unit then return seat end
-  end
-end
-
 
 return Part

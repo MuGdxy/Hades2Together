@@ -10,24 +10,22 @@ local SeatContext = import("hack/seat_context.lua")
 local HostInput = import("hack/host_input.lua")
 local HubRoom = import("hack/hub_room.lua")
 local WorldNight = import("hack/world_night.lua")
-local PrimaryDown = import("hack/primary_down.lua")
+local Down = import("hack/down.lua")
 local Session = import("protocol/session.lua")
 local WorldView = import("hack/world_view.lua")
 local Util = import("hack/game_util.lua")
 local trackRoom = import("hack/room_track.lua").trackRoom
 local gameCall = Util.gameCall
 
-assert(HubRoom.name == "Hub_Main" and type(HubRoom.install) == "function"
-  and type(HubRoom.adopt) == "function" and type(HubRoom.observe) == "function"
-  and type(HubRoom.isMap) == "function",
+assert(HubRoom.name == "Hub_Main" and type(HubRoom.observe) == "function" and type(HubRoom.isMap) == "function",
   "hack/hub_room.lua is incomplete")
 assert(type(WorldNight.observe) == "function", "hack/world_night.lua is missing night observation")
 for _, method in ipairs({ "active", "kill", "killHero", "damage", "health", "target",
   "heroSetup", "confirm", "update" }) do
-  assert(type(PrimaryDown[method]) == "function", "hack/primary_down.lua is missing " .. method)
+  assert(type(Down[method]) == "function", "hack/down.lua is missing " .. method)
 end
 
-local Game = { hostSeat = 1 } -- Default for instances retained across plugin reload.
+local Game = {}
 
 -- The parts of the class, by responsibility.
 Game.PARTS = {
@@ -51,10 +49,11 @@ for _, path in ipairs(Game.PARTS) do
   end
 end
 
-function Game.new(session, hostSeat)
+-- No host seat (D048/D049): the authority process sits nobody; every seat
+-- is a remote player. A play client's Game has no session.
+function Game.new(session)
   return setmetatable({
     session = session,
-    hostSeat = hostSeat,
     guestBoonSeed = os.time and os.time() or math.floor(os.clock() * 1000000),
     installed = false,
   }, { __index = Game })
@@ -72,6 +71,7 @@ end
 
 
 function Game:Step(dt, tick)
+  self:RefreshHooks()
   if self.worldView then WorldView.adopt(self, rom.game) end
   if self.session and Session.isAuthority(self.session) then
     local ok, err = pcall(self.UpdateExitVote, self)
@@ -82,14 +82,12 @@ function Game:Step(dt, tick)
   -- Console commands can drop and replace the slot within a single pump.
   HostInput.checkOwner(self)
   GuestInput.check(self)
-  PrimaryDown.update(self, rom.game)
+  Down.update(self, rom.game)
   if self.session and Session.isAuthority(self.session) then self:RefreshSeatContext() end
 end
 
 function Game:OnMap(name)
-  self:InstallRoomSync()
-  self:InstallHubObserver()
-  self:InstallPrimaryDown()
+  self:RefreshHooks()
   local game = rom.game
   local run, session, mapState = game.CurrentRun, game.SessionState, game.SessionMapState
   local generation = type(session) == "table" and session.MapLoads
@@ -105,61 +103,24 @@ function Game:OnMap(name)
     self.mapGeneration, self.mapState = nil, nil
     trackRoom(self, name, type(run) == "table" and run.CurrentRoom, generation, mapState, run)
   end
-  PrimaryDown.confirm(self, game)
+  Down.confirm(self, game)
   self:NightStatus()
   local owner = self.hostInput
-  if owner and (self:ActiveRoom(game) ~= owner.room or generation ~= owner.load or run.Hero ~= owner.hero) then
+  if owner and (self:ActiveRoom(game) ~= owner.room or generation ~= owner.load or self:StockHero() ~= owner.hero) then
     HostInput.revoke(self, "map loaded")
   end
 end
 
+-- Hooks every retail global through the registry (hack/hooks.lua,
+-- Game:InstallHooks) and registers the map load callback once.
 function Game:Install()
   self:InstallHubObserver()
-  self:InstallPrimaryDown()
-  if self.session and Session.isAuthority(self.session) and not self.roomRewardObserver then
-    local original = rom.game.SpawnRoomReward
-    if type(original) == "function" then
-      rom.game.SpawnRoomReward = function(...) return self:ObserveRoomReward(original, ...) end
-      self.roomRewardObserver = true
-    end
-  end
   if self.session and Session.isAuthority(self.session) then
-    self:InstallSeatScope()
     local s = self:SeatContext()
     -- Start mode "on" (config): install once the retail scheduler exists.
-    if s.mode == "on" and not s.installed and SeatContext.install(s, rom.game) then self:RefreshSeatContext() end
+    if s.mode == "on" and not s.installed then SeatContext.install(s, rom.game, self:Hooks()) end
+    self:RefreshHooks()
   end
-  if self.session and Session.isAuthority(self.session) and not self.guestSplashInstalled then
-    local g = rom.game
-    local original = g.CheckOnDamagedPowers
-    if type(original) == "function" then
-      g.CheckOnDamagedPowers = function(victim, attacker, args, ...)
-        if not attacker or not attacker.TraitDictionary or self:SeatContextYield("GuestSplash", attacker)
-          or attacker == g.CurrentRun.Hero then
-          return original(victim, attacker, args, ...)
-        end
-        local results = table.pack(original(victim, attacker, args, ...))
-        local ok, err = pcall(self.ApplyGuestSplash, self, g, victim, attacker, args)
-        if not ok and self.guestSplashError ~= err then
-          self.guestSplashError = err
-          rom.log.warning("[Hades2Together] guest Poseidon splash: " .. tostring(err))
-        end
-        return table.unpack(results, 1, results.n)
-      end
-      self.guestSplashInstalled = true
-    end
-  end
-  if self.session and Session.isAuthority(self.session) and not self.boonObserver then
-    local g = rom.game
-    local original = g.AddTraitData
-    if type(original) == "function" then
-      -- Reload replaces this instance's methods while the stock callback stays installed.
-      g.AddTraitData = function(...) return self:ObserveTraitGrant(g, original, ...) end
-      self.boonObserver = true
-    end
-  end
-  self:InstallRoomSync()
-  self:InstallExitVote()
   if self.installed then
     return
   end

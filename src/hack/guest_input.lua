@@ -9,13 +9,7 @@ assert(type(Transition.capture) == "function" and type(Transition.arrive) == "fu
   "hack/guest_transition.lua is incomplete")
 
 function Guest.states(game)
-  if not game.guestInputs then
-    game.guestInputs = {}
-    if game.guestInput then -- Reload an existing two-seat plugin.
-      game.guestInput.seatId = 2
-      game.guestInputs[2], game.guestInput = game.guestInput, nil
-    end
-  end
+  game.guestInputs = game.guestInputs or {}
   return game.guestInputs
 end
 
@@ -37,10 +31,12 @@ function Guest.actor(native, seat)
   end
 end
 
-function Guest.seats(hostSeat, slots, retained)
+-- The roster seats that have (or keep) a guest unit: every seat but the
+-- stock seat (the retail player unit is that seat's unit).
+function Guest.seats(stockSeat, slots, retained)
   local ids = {}
   for id in pairs(slots or {}) do
-    if id ~= hostSeat then ids[#ids + 1] = id end
+    if id ~= stockSeat then ids[#ids + 1] = id end
   end
   for id in pairs(retained or {}) do
     if not slots or not slots[id] then ids[#ids + 1] = id end
@@ -88,7 +84,7 @@ local function updateSeat(game, native, seat)
   if not native or not native.h2t_guest_owner then return end
   local state = Guest.states(game)[seat]
   local slot = game.session and game.session.slots[seat]
-  local _, room, hero, load = game:InputOwner()
+  local room, hero, load = game:SeatWorld()
   local run = game:GuestCombatRun(room)
   local health
   if state and state.betweenRooms and state.session == game.session and state.slot == slot then
@@ -144,6 +140,9 @@ local function updateSeat(game, native, seat)
   end
   local down = Transition.isDown(state.actor)
   local point
+  -- A guest unit spawns once the retail player unit's sampler took its pad
+  -- lane in this room (native input return order; the sampler binds also
+  -- while the stock seat is offline).
   if not down and not state.sawOwner and not state.pendingSpawn and game:LoadedRoom(room) and game.hostInput
       and game.hostInput.load == load and game.hostInput.bound and not game.hostInput.failure then
     if not game.guestResource then
@@ -201,7 +200,7 @@ end
 
 function Guest.update(game, native)
   local slots = game.session and game.session.slots
-  for _, seat in ipairs(Guest.seats(game.hostSeat, slots, Guest.states(game))) do
+  for _, seat in ipairs(Guest.seats(game:StockSeat(), slots, Guest.states(game))) do
     if Guest.supports(native, seat) then updateSeat(game, native, seat) end
   end
 end
@@ -219,11 +218,11 @@ function Guest.submit(game, frame)
   local seat = frame.playerId
   local state = Guest.states(game)[seat]
   local slot = game.session and game.session.slots[seat]
-  local _, room, hero, load = game:InputOwner()
+  local room, hero, load = game:SeatWorld()
   if not state or not state.id or not slot or slot ~= state.slot or load ~= state.load
       or room ~= state.room or hero ~= state.hero then return false, state and state.reason or "guest owner unavailable" end
   if not sync(state, slot) or not state.ready then return false, state.reason end
-  if frame.buttons > 3 then return false, "unsupported secondary input" end
+  if frame.buttons > 3 then return false, "guest sampler supports movement, Attack1 and Attack2 (Use is Game:SeatUse)" end
   -- Aim (hack/aim.lua): this seat's unit turns to it before stock samples the
   -- press; the native guest sampler itself gets aim 0.
   local sample, angle, aimError = Aim.prepare(frame)

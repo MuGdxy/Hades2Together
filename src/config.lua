@@ -1,9 +1,9 @@
 return {
   enabled = true,
-  -- serve: authority, no local player.
-  -- serve+play: this process is the authority and player 1.
-  -- play: this process only sends input and presents snapshots.
-  role = "serve+play",
+  -- serve: the authority (a dedicated server: it sits nobody, D048/D049/D060-5).
+  -- play: a player; sends input and presents the authority's snapshots. The
+  -- host runs one serve process and plays in a play process like everyone.
+  role = "play",
   port = 27778,
   playerPort = 27780, -- Shared by play and the live authority. false disables player networking.
   bindAddress = "127.0.0.1", -- Set to the authority's LAN address for remote players.

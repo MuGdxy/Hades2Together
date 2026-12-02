@@ -1,7 +1,7 @@
 -- Room rewards: the reward CLI backend (D037), boon selection and claims
 -- per seat, and the stock reward observation. Part of the Game class (hack/game.lua).
 
-local PrimaryDown = import("hack/primary_down.lua")
+local SeatContext = import("hack/seat_context.lua")
 local Boon = import("gameplay/boon.lua")
 local StockBoon = import("hack/stock_boon.lua")
 local StockReward = import("hack/stock_reward.lua")
@@ -10,13 +10,12 @@ local Util = import("hack/game_util.lua")
 local stockName = Util.stockName
 local stockId = Util.stockId
 local readRoom = import("hack/actors.lua").readRoom
+-- Reach of a seat's Use when the object names no InteractDistance (200, the
+-- common value in ObstacleData.lua).
+local USE_REACH = 200
 
 local Part = { methods = {} }
 local Game = Part.methods
-
-Game.ObserveTraitGrant = StockBoon.onGrant
-
-Game.GrantGuestBoon = StockBoon.grantGuest
 
 -- Reward CLI / control page backend (D037); boon choices end in Game:ClaimBoon.
 Game.RewardList = StockReward.list
@@ -27,8 +26,8 @@ Game.RewardChoose = StockReward.choose
 
 Game.RewardCommand = StockReward.command
 
--- Authority intent only. The caller supplies the authenticated seat; only an
--- independently observed grant can turn this selection into a consumed claim.
+-- Authority intent only. The caller supplies the authenticated seat; only a
+-- confirmed retail grant turns this selection into a consumed claim.
 function Game:SelectBoon(roomId, rewardId, seat, choice, round)
   local run = rom.game.CurrentRun
   local load = run and self:LoadedRoom(run.CurrentRoom)
@@ -37,18 +36,15 @@ function Game:SelectBoon(roomId, rewardId, seat, choice, round)
   if not slot or not slot.connected then return nil end
   local reward = StockBoon.reward(load, rewardId)
   if not reward or reward.id ~= rewardId or not StockBoon.readOptions(self, rom.game, load, reward) then return nil end
-  if round ~= nil then
-    if StockBoon.guestGrantRound(reward, seat, choice) ~= round then return nil end
-    local entry = reward.seats and reward.seats[seat]
-    if entry and entry.consumed == choice then
-      local member = reward.guests[seat]
-      if entry.slot == slot and self:BoundGuestUnit(seat) == member.unit then return entry.grantedSelection end
-      return nil
-    end
+  if StockBoon.seatGrantRound(reward, seat, choice) ~= round then return nil end
+  local entry = reward.seats and reward.seats[seat]
+  local member = reward.shares and reward.shares[seat]
+  if entry and entry.consumed == choice then
+    if entry.slot == slot and member and self:SeatHero(seat) == member.unit then return entry.grantedSelection end
+    return nil
   end
   local selection = Boon.select(self.session, reward, seat, self:BindHero(seat), choice)
-  local member = selection and reward.guests and reward.guests[seat]
-  if member then
+  if selection and member then
     local roll = member.rolls[member.round]
     -- Pre-upgrade rolls contain weights only. Never redraw an existing item.
     local rarity = roll.rarities and roll.rarities[choice]
@@ -59,18 +55,76 @@ function Game:SelectBoon(roomId, rewardId, seat, choice, round)
   return selection
 end
 
-function Game:ClaimGuestBoon(seat, room, reward, round, choice)
+-- One claim path for every seat (D049): its own share, granted by retail in
+-- its context (hack/stock_boon.lua).
+function Game:ClaimBoon(seat, room, reward, round, choice)
+  if self:SeatIsDown(seat) then return nil, "seat down" end
   local selection = self:SelectBoon(room, reward, seat, choice, round)
   if not selection then return nil, "option unavailable for this seat or opportunity" end
-  return self:GrantGuestBoon(room, reward, seat, selection)
+  return self:GrantSeatBoon(room, reward, seat, selection)
 end
 
-function Game:ClaimBoon(seat, room, reward, round, choice)
-  if seat == self.hostSeat then
-    if PrimaryDown.active(self, rom.game) then return nil, "primary down" end
-    return StockBoon.chooseHost(self, seat, room, reward, round, choice)
+-- The retail grant of a selected option (hack/stock_boon.lua).
+Game.GrantSeatBoon = StockBoon.grantSeat
+
+-- Registry hooks (owner "reward", Game:InstallHooks): the retail reward
+-- drop of a normal encounter, and any retail use of a tracked boon drop,
+-- which opens the user's own share (the same function as `reward take` and
+-- a seat's Use).
+function Game:RewardHooks()
+  return {
+    { "SpawnRoomReward", function(nextFn, ...) return self:ObserveRoomReward(nextFn, ...) end },
+    { "UseLoot", function(nextFn, usee, args, user, ...)
+      local seat = self:TrackedLootSeat(usee, user)
+      if not seat then return nextFn(usee, args, user, ...) end
+      local result, why = StockReward.take(self, seat, usee.ObjectId)
+      self.lootUseLast = ("seat=%d %s"):format(seat, tostring(result or why))
+      return result ~= nil
+    end },
+  }
+end
+
+-- The seat whose use of `usee` opens its own share: usee is this room's
+-- tracked boon drop and the user (or the running task's hero) is a seat hero.
+function Game:TrackedLootSeat(usee, user)
+  local g = rom.game
+  local load = g.CurrentRun and self:LoadedRoom(g.CurrentRun.CurrentRoom)
+  local offer = load and StockBoon.current(g, load)
+  if not offer or type(usee) ~= "table" or usee ~= offer.source then return end
+  return self:SeatOfHero(user) or self:SeatOfHero(SeatContext.taskHero(g))
+end
+
+-- A seat's Use (its input's Use press; D049: the same for every seat): the
+-- closest useable thing in reach, of its tracked boon drop (opens the seat's
+-- share) and the room's offered exits (starts or joins the exit vote).
+-- Returns what it did, or nil and why.
+function Game:SeatUse(seat)
+  local g = rom.game
+  local hero = self:SeatHero(seat)
+  if not hero or not hero.ObjectId then return nil, "seat has no hero here" end
+  local x, y = self:location(hero.ObjectId)
+  if not x then return nil, "seat hero has no location" end
+  local best, bestDistance
+  local function consider(kind, id, reach)
+    local ox, oy = self:location(id)
+    if not ox then return end
+    local distance = math.sqrt((ox - x) ^ 2 + (oy - y) ^ 2)
+    if distance <= reach and (not bestDistance or distance < bestDistance) then best, bestDistance = { kind, id }, distance end
   end
-  return self:ClaimGuestBoon(seat, room, reward, round, choice)
+  local load = g.CurrentRun and self:LoadedRoom(g.CurrentRun.CurrentRoom)
+  local offer = load and StockBoon.current(g, load)
+  if offer then consider("loot", offer.objectId, offer.source.InteractDistance or USE_REACH) end
+  local map = g.MapState
+  for id, door in pairs(type(map) == "table" and type(map.OfferedExitDoors) == "table" and map.OfferedExitDoors or {}) do
+    if self:ExitDoorCheck(id) then consider("door", id, door.InteractDistance or USE_REACH) end
+  end
+  if not best then return nil, "nothing to use in reach" end
+  if best[1] == "loot" then
+    local result, why = StockReward.take(self, seat, best[2])
+    return result and ("loot " .. result) or nil, why
+  end
+  local status, why = self:ExitVote(seat, "start", best[2], "use")
+  return status and ("door " .. status) or nil, why
 end
 
 function Game:RoomRewards()

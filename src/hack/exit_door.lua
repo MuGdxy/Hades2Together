@@ -6,6 +6,8 @@ local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
 local ExitVote = import("authority/exit_vote.lua")
 local ExitPrompt = import("client/exit_prompt.lua")
+local Hooks = import("hack/hooks.lua")
+local SeatContext = import("hack/seat_context.lua")
 local Util = import("hack/game_util.lua")
 local stockId = Util.stockId
 local roomInstance = Util.roomInstance
@@ -14,10 +16,9 @@ local Part = { methods = {} }
 local Game = Part.methods
 
 -- Cross-room exit vote (D039, authority/exit_vote.lua). State lives on this
--- persistent instance. Game:ExitVote is the one authority entry: the host's
+-- persistent instance. Game:ExitVote is the one authority entry: a seat's
 -- stock door use (InterceptDoorUse), the control queue (exit ... CLI, control
--- page, the host's prompt buttons) and the guests' exitVote messages
--- (authority/server.lua) all call it.
+-- page) and the seats' exitVote messages (authority/server.lua) all call it.
 function Game:ExitVoteState()
   self.exitVote = self.exitVote or ExitVote.new()
   return self.exitVote
@@ -31,7 +32,7 @@ local function exitTick(self)
   return self.roomSync and self.roomSync.tick or 0
 end
 
--- D022: online = seats whose connection is up (the host seat always is).
+-- D022: online = seats whose connection is up.
 function Game:ExitVoteOnline()
   local seats = {}
   for seat, slot in pairs(self.session and self.session.slots or {}) do
@@ -155,7 +156,8 @@ function Game:CarryExitVote()
   local now, tick = exitClock(self), exitTick(self)
   if not door then return ExitVote.executed(ev, vote, false, why, now, tick) end
   if vote.result == "timeout" then vote.teleport = self:GatherAtDoor(door) end
-  local original = self.exitDoorOriginal or g.AttemptUseDoor
+  -- The retail door use under every hook (the vote is decided).
+  local original = Hooks.original(self:Hooks(), g, "AttemptUseDoor")
   if type(g.thread) ~= "function" or type(original) ~= "function" then
     return ExitVote.executed(ev, vote, false, "stock thread or AttemptUseDoor unavailable", now, tick)
   end
@@ -194,8 +196,9 @@ function Game:ExitVoteView(inst, maxPlayers)
   return ExitVote.view(ev, inst, exitClock(self), maxPlayers, vote and vote.preview)
 end
 
--- The authority window's own prompt (client/exit_prompt.lua); only with a
--- player server (without one the stock door use is unchanged).
+-- The authority window's prompt (client/exit_prompt.lua), display only: the
+-- dedicated server sits nobody (D049), so it has no seat to vote as; seats
+-- vote from their own windows, the CLI or a door use.
 function Game:UpdateExitPrompt()
   if not self.roomSyncClock then return end
   local inst = self:ExitVoteRoom()
@@ -204,13 +207,7 @@ function Game:UpdateExitPrompt()
   for seat, slot in pairs(self.session.slots) do names[seat] = slot.name end
   self.exitPrompt = self.exitPrompt or ExitPrompt.new()
   local now = exitClock(self)
-  ExitPrompt.update(self.exitPrompt, rom.game, exit or nil, self.hostSeat, now, now, names)
-end
-
--- The host's prompt buttons (reload.lua ImGui) call this: the same function as the CLI.
-function Game:DrawExitPrompt(ui)
-  if not self.exitPrompt then return end
-  ExitPrompt.draw(self.exitPrompt, ui, function(op) return self:ExitVote(self.hostSeat, op, nil, "button") end)
+  ExitPrompt.update(self.exitPrompt, rom.game, exit or nil, nil, now, now, names)
 end
 
 function Game:ExitVoteLines()
@@ -225,15 +222,15 @@ function Game:ExitVoteLines()
       seat, r.n, r.op, tostring(r.door or "none"), r.source, tostring(r.status or "rejected"),
       r.why and (tostring(r.why):gsub("%s", "_")) or "none", tostring(r.tick), r.at)
   end
-  lines[#lines + 1] = ("exitDoorHook installed=%s hostDoorUses=%d"):format(tostring(self.exitDoorHook == true),
-    self.exitDoorUses or 0)
+  lines[#lines + 1] = ("exitDoorHook installed=%s doorUses=%d"):format(
+    tostring(Hooks.has(self:Hooks(), "AttemptUseDoor", "exitVote")), self.exitDoorUses or 0)
   ExitPrompt.lines(self.exitPrompt, rom.game, lines)
   return lines
 end
 
 -- Console: exit start <seat> [door] | exit confirm|cancel <seat> | exit status [req=<token>].
--- Only the host seat goes through the control queue; a guest seat votes from
--- its own client (exitVote message). Both paths reach Game:ExitVote.
+-- Any seat (D049: no seat is special); a seat's own client sends the same
+-- request as an exitVote message. Both paths reach Game:ExitVote.
 function Game:ExitVoteCommand(words)
   local req = words[#words] and words[#words]:match("^req=([%w_%-]+)$")
   local n = req and #words - 1 or #words
@@ -250,8 +247,8 @@ function Game:ExitVoteCommand(words)
   local usage = "ERR usage: exit start <seat> [door] | exit confirm <seat> | exit cancel <seat> | exit status" .. tail
   if not seat or not Messages.EXIT_OPS[verb] or (verb == "start" and n ~= 3 and n ~= 4) or (verb ~= "start" and n ~= 3)
     or (n == 4 and not door) then return usage end
-  if seat ~= self.hostSeat then
-    return "ERR exit " .. verb .. " seat=" .. seat .. " is a guest seat: it votes from its own client" .. tail
+  if not (self.session and self.session.slots[seat]) then
+    return "ERR exit " .. verb .. " seat=" .. seat .. " is not in the roster" .. tail
   end
   local status, why = self:ExitVote(seat, verb, door, "cli")
   local request = "exit " .. verb .. " seat=" .. seat .. (door and (" door=" .. door) or "")
@@ -259,29 +256,23 @@ function Game:ExitVoteCommand(words)
   return reply("OK " .. request .. " status=" .. status)
 end
 
-function Game:InstallExitVote()
-  local g = rom.game
-  if self.exitDoorHook or not self.session or not Session.isAuthority(self.session) then return end
-  local original = g.AttemptUseDoor
-  if type(original) ~= "function" then return end
-  self.exitDoorHook, self.exitDoorOriginal = true, original
-  -- ObstacleData.lua:251-254 OnUseEvents { FunctionName = "AttemptUseDoor" } and
-  -- the RoomData OnUsedFunctionName entries reach the global by name
-  -- (EventLogic.lua CallFunctionName 62-73), so the wrapper sees every stock door use.
-  g.AttemptUseDoor = function(door, args, ...) return self:InterceptDoorUse(original, door, args, ...) end
-end
-
--- The host's stock door use. Without a player server, or for a door the stock
--- function refuses (or that starts an encounter), the stock function runs as
--- is (its own CannotUseDoorPresentation). Otherwise it starts or joins the vote.
-function Game:InterceptDoorUse(original, door, args, ...)
+-- A retail door use (registry owner "exitVote"; ObstacleData.lua:251-254
+-- OnUseEvents { FunctionName = "AttemptUseDoor" } and the RoomData
+-- OnUsedFunctionName entries reach the global by name, EventLogic.lua
+-- CallFunctionName 62-73). The seat is the user's (the OnUsed subject, also
+-- the running task's hero). Without a player server, for a door the stock
+-- function refuses (or that starts an encounter), or with no seat behind the
+-- use, the stock function runs as is. Otherwise it starts or joins the vote.
+function Game:InterceptDoorUse(original, door, args, user, ...)
   if not self.roomSyncClock or type(door) ~= "table" or not stockId(door.ObjectId)
     or not self:ExitDoorCheck(door.ObjectId) then
-    return original(door, args, ...)
+    return original(door, args, user, ...)
   end
+  local seat = self:SeatOfHero(user) or self:SeatOfHero(SeatContext.taskHero(rom.game))
+  if not seat then return original(door, args, user, ...) end
   self.exitDoorUses = (self.exitDoorUses or 0) + 1
-  local status, why = self:ExitVote(self.hostSeat, "start", door.ObjectId, "door")
-  if not status and rom.log then rom.log.info("[H2T-exit] host door use: " .. tostring(why)) end
+  local status, why = self:ExitVote(seat, "start", door.ObjectId, "door")
+  if not status and rom.log then rom.log.info("[H2T-exit] seat " .. seat .. " door use: " .. tostring(why)) end
 end
 
 

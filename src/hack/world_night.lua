@@ -1,12 +1,15 @@
 -- The stock run table outlives the combat rooms and remains in the hub until
 -- EndRun archives it on departure. MapLoads identifies rooms within that run.
+local SeatContext = import("hack/seat_context.lua")
 local HubRoom = import("hack/hub_room.lua")
 local Night = {}
 
 function Night.observe(authority, stock, load)
   local night = authority.worldNight
   local run, map = stock.CurrentRun, stock.SessionMapState
-  local hero = run and run.Hero
+  -- The night ends with the retail death loop (HandlingDeath) or a dead
+  -- representative (the run's "the hero", D049).
+  local hero = type(authority.Representative) == "function" and authority:Representative() or SeatContext.taskHero(stock)
   local ending = map and map.HandlingDeath or hero and hero.IsDead
   local hub = load and HubRoom.isMap(stock, load.name)
   if night and (run ~= night.run or ending or hub) then
