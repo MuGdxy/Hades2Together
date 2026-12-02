@@ -50,8 +50,6 @@ Hooks.PRIORITY = {
   exitVote = 30,
   reward = 40,
   hubRoom = 40,
-  seatScope = 45,
-  guestSplash = 45,
   worldView = 50,
   aggro = 60,
   -- Inside talk (default 60): a dialogue task's blocks are the talker's (talk

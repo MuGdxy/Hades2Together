@@ -339,6 +339,12 @@ Fields.RETAIL_BASIS = {
   { "EventLogic.lua", "HandleChallengeLoot", "f0f0f404f0c61a4d", "reward_kinds DECISIONS (the PerfectClear consolation condition)" },
   { "RewardLogic.lua", "SpawnRoomReward", "a96c288c1c662e8c", "seat_use SeatKindItem (how a room consumable is built)" },
   { "InteractLogic.lua", "UseConsumableItem", "2638bfc796e32603", "seat_use retire (the object's removal after the last share)" },
+  -- P6: per-seat key prefixing on hero-subject tasks (seat_context cooldownKey).
+  { "UtilityLogic.lua", "CheckCooldown", "6e576587543006dc", "seat_context cooldownKey (per-seat key prefix in hero-subject tasks)" },
+  { "UtilityLogic.lua", "CheckCooldownNoTrigger", "abb6d28d3d41e26c", "seat_context cooldownKey (per-seat key prefix in hero-subject tasks)" },
+  { "UtilityLogic.lua", "TriggerCooldown", "3b1f42fe7268d452", "seat_context cooldownKey (per-seat key prefix in hero-subject tasks)" },
+  { "UtilityLogic.lua", "ResetCooldown", "d5d6bb1a2761c9c9", "seat_context cooldownKey (per-seat key prefix in hero-subject tasks)" },
+  { "UtilityLogic.lua", "CheckCountInWindow", "b6d5e9e83ce3a70d", "seat_context cooldownKey (per-seat key prefix in hero-subject tasks)" },
 }
 
 -- File-level locals: the retail function whose upvalue holds each.

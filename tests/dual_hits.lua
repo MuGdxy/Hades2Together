@@ -95,8 +95,7 @@ damage(host, { AttackerTable = brawler2, DamageAmount = 1, SourceWeapon = "Brawl
 eq(l3[4], "hurt\t7.000000\t1\t40000\t602\tBrawler\t10\tBrawlerPunch\t1\t10\t0")
 eq(heroHits, 1); eq(#l3, 4)
 eq(Hits.install(s3, g3, function() return game end, function() return 7 end, function() end), false, "idempotent")
-game.SeatScopeLine = function() return "seatScope enter=2 restore=2 error=0" end
-eq(Hits.line(s3, game), "hits installed=true calls=2 hits=2 hurts=2 errors=0 textQueued=0 queueBy=0:SkipDamageTextIfNoDamage=1,2:SkipDamageTextIfNoDamage=1 text=0 textBy=none seatScope enter=2 restore=2 error=0")
+eq(Hits.line(s3, game), "hits installed=true calls=2 hits=2 hurts=2 errors=0 textQueued=0 queueBy=0:SkipDamageTextIfNoDamage=1,2:SkipDamageTextIfNoDamage=1 text=0 textBy=none")
 -- dual reload: a second copy of the module on the same state wraps nothing
 -- again, and the installed wrappers call the newest copy.
 local Hits2 = assert(loadfile("tools/dual/hits.lua"))()
@@ -111,7 +110,7 @@ damage({ ObjectId = 603, Name = "Brawler", Health = 50 }, { AttackerId = 40000, 
 eq(recorded, 1, "wrapper dispatches to the new copy")
 -- dual reset: counters back to zero, wrappers stay.
 Hits2.clear(s3)
-eq(Hits2.line(s3, game), "hits installed=true calls=0 hits=0 hurts=0 errors=0 textQueued=0 queueBy=none text=0 textBy=none seatScope enter=2 restore=2 error=0")
+eq(Hits2.line(s3, game), "hits installed=true calls=0 hits=0 hurts=0 errors=0 textQueued=0 queueBy=none text=0 textBy=none")
 
 -- Damage numbers: the stock DamageEnemy queues DisplayDamageText unless the
 -- victim skips it or the hit is Silent (CombatLogic.lua:1530-1537); the

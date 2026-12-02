@@ -222,8 +222,6 @@ test("rules modules do not touch the game", function()
     ["hack/stock_boon.lua"] = true,
     ["hack/stock_reward.lua"] = true,
     ["hack/guest_boon.lua"] = true,
-    ["hack/guest_splash.lua"] = true,
-    ["hack/seat_scope.lua"] = true,
     ["hack/seat_context.lua"] = true,
     ["hack/seat_fields.lua"] = true, -- the per-seat world fields swapped with CurrentRun.Hero (D047 P4)
     ["hack/seat_personal.lua"] = true, -- the per-seat personal GameState/CurrentRun keys (perseat)

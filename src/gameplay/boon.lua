@@ -18,8 +18,6 @@ function Boon.setOptions(session, reward, seat, actor, options)
   local slot = session.slots[seat]
   if not Session.isAuthority(session) or not slot or not Session.validSeat(seat, Session.capacity(session))
     or not Session.validSeat(actor) or type(options) ~= "table" then return false end
-  -- A hot-reloaded room may already contain a confirmed single-seat receipt.
-  if reward.claim and reward.claim.playerId == seat then return false end
   local entry = reward.seats and reward.seats[seat]
   if entry and (entry.slot ~= slot or entry.actor ~= actor or entry.consumed) then return false end
   if not entry then
@@ -82,9 +80,6 @@ end
 
 function Boon.claims(reward, consumedOnly)
   local claims = {}
-  if reward.claim then
-    claims[1] = { playerId = reward.claim.playerId, state = reward.claim.state, choice = reward.claim.choice }
-  end
   -- A seat that took its share as another kind (lead 1B, the consolation
   -- prize) has a consumed entry without options.
   for seat, entry in pairs(reward.seats or {}) do

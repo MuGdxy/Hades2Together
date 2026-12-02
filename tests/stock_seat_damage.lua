@@ -36,11 +36,12 @@ stock.ConfigOptionCache = { DamageMultiplier = 1.0, DamageTakenMultiplier = 1.0 
 stock.SessionState = { MapLoads = 1, GlobalCooldowns = {}, GlobalCounts = {} }
 stock.SessionMapState = { FirstHitRecord = {}, ExProjectileIds = {}, DashVolleys = {}, AmmoVolleys = {},
   PulseAmmoVolleys = {}, SummonFirstHitRecord = {}, ConsecutiveMoonBeamHits = {}, LobGunSpecialHits = {},
-  DoubleStrikeProjectiles = {} }
+  DoubleStrikeProjectiles = {}, PresentationQueue = {} }
 stock.MapState = { SpellSummons = {} }
 stock.GameState = { DamageDealtByHeroRecord = {}, DamageDealtByEnemiesRecord = {},
   DamageDealtByCharmedEnemiesRecord = {}, WeaponsUnlocked = {}, WeaponsTouched = {} }
 stock.ScreenState = { ActiveObjectives = {} }
+stock.FrameState = { DeferredDamagePresentation = {} }
 stock.WeaponData = { WeaponStaffSwing = { Name = "WeaponStaffSwing" } }
 stock.ProjectileData = { ProjectileStaffSwing1 = { Name = "ProjectileStaffSwing1" },
   BrawlerPunch = { Name = "BrawlerPunch" } }
@@ -50,7 +51,9 @@ stock.RandomChance = function() return false end -- crit / double damage off: de
 for _, name in ipairs({ "GenericDamagePresentation", "CreateHealthBar", "UpdateHealthBar", "SetAnimation",
     "BlockedDamageInvulnerablePresentation", "CheckOnDamagedPowers", "CalculateManaGain", "CancelFishing",
     "CheckInvulnerabilityFrameTrigger", "UpdateHealthUI", "Kill", "Shake", "PlaySound", "CreateAnimation",
-    "thread" }) do
+    "HeroDamagePresentation", "PlayVoiceLines", "MarkObjectiveFailed", "PerfectClearObjectiveFailedPresentation",
+    "CheckLastStand", "DisplayDamageText", "ValidateCheckpoint", "DamagePresentation",
+    "ArmorDamagePresentation", "SpecialHitPresentation", "thread", "resume" }) do
   stock[name] = noop
 end
 stock.IsScreenOpen = function() return false end
@@ -59,7 +62,11 @@ stock.IsCharmed = function() return false end
 local host = stock.CreateNewHero(nil, { WeaponName = stock.HeroData.DefaultWeapon })
 local guest = stock.CreateNewHero(nil, { WeaponName = stock.HeroData.DefaultWeapon })
 host.ObjectId, guest.ObjectId = 40000, 1000002
-for _, hero in ipairs({ host, guest }) do hero.HeroTraitValuesCache.OnDamageEnemyFunction = {} end -- live: trait cache
+for _, hero in ipairs({ host, guest }) do
+  for key in pairs(stock.PreCacheTraitValues or {}) do hero.HeroTraitValuesCache[key] = hero.HeroTraitValuesCache[key] or {} end
+  hero.HeroTraitValuesCache.OnDamageEnemyFunction = hero.HeroTraitValuesCache.OnDamageEnemyFunction or {}
+  hero.InvulnerableFlags, hero.UntargetableFlags, hero.ImmuneToForceFlags, hero.PhasingFlags = {}, {}, {}, {}
+end
 local room = { Name = "F_Combat01", Encounter = {} }
 stock.CurrentRun = { Hero = host, CurrentRoom = room, DamageDealtByHeroRecord = {},
   DamageDealtByEnemiesRecord = {}, DamageDealtByCharmedEnemiesRecord = {}, TotalDamageTaken = 0 }
@@ -78,10 +85,11 @@ local function enemy(id, name, outgoing)
 end
 assert(stock.EnemyData.BaseVulnerableEnemy.IncomingDamageModifiers[1].NonPlayerMultiplier == 10)
 
--- The H2T authority with seat 2 bound to `guest` in this room (as
--- stock_guest_splash.lua). "stock" mode never installs the H2T hooks.
+-- The H2T authority with seat 2 bound to `guest` in this room.
+-- "stock" mode never installs the H2T hooks.
 stock.SessionState.MapLoads = 1
-local env = setmetatable({ rom = { game = stock, log = { warning = error }, data = {
+local env = setmetatable({ config = { seatContext = mode == "stock" and "off" or "on" },
+  rom = { game = stock, log = { warning = error }, data = {
   h2t_guest_capacity = true, h2t_guest_actor = function(seat)
     if seat == 2 then return { actor = guest, id = guest.ObjectId, load = 1 } end
   end,
@@ -99,11 +107,13 @@ assert(Session.join(session, "Guest2", 2))
 game.guestInputs = { [2] = { seatId = 2, actor = guest, id = guest.ObjectId, hero = host, room = room, load = 1,
   slot = session.slots[2], session = session } }
 assert(game:ActiveRoom(stock) == room and game:BoundGuestUnit(2) == guest, "fixture: guest not bound")
-local retail = stock.CalculateDamageMultipliers
+local retailDamage = stock.Damage
 if mode ~= "stock" then
   game:Install()
   game:Install() -- idempotent (plugin reload)
-  assert(stock.CalculateDamageMultipliers ~= retail)
+  game:RefreshSeatContext()
+  assert(game:SeatContext().installed, "seat context must install")
+  assert(stock.Damage ~= retailDamage)
 end
 
 -- Seat hero -> enemy: one staff swing (ProjectileStaffSwing1 Damage = 20).
@@ -119,15 +129,22 @@ local function brawler() nextId = nextId + 1; return enemy(nextId, "Brawler") en
 local hostHit = swing(host, brawler())
 local guestHit = swing(guest, brawler())
 
--- Enemy -> seat hero, multiplier only (the hero branch of Damage needs the
--- live HUD). Elite attribute: PlayerMultiplier 2.0 (EnemyData.lua:338);
--- LovesickHeart mine: OutgoingDamageModifiers FriendImmunity
--- { FriendMultiplier = 0 } (EnemyData_Lovesick.lua:176).
+-- Enemy -> seat hero, multiplier via retail Damage -> CalculateDamageMultipliers.
+-- Elite attribute: PlayerMultiplier 2.0 (EnemyData.lua:338); LovesickHeart mine:
+-- OutgoingDamageModifiers FriendImmunity { FriendMultiplier = 0 } (EnemyData_Lovesick.lua:176).
+local lastMult
+local retailCalc = stock.CalculateDamageMultipliers
+stock.CalculateDamageMultipliers = function(...)
+  lastMult = retailCalc(...)
+  return lastMult
+end
 local function incoming(attacker, victim)
-  local m = stock.CalculateDamageMultipliers(attacker, victim, nil, { AttackerTable = attacker,
+  lastMult = nil
+  victim.Health = victim.MaxHealth
+  stock.Damage(victim, { AttackerTable = attacker, AttackerId = attacker.ObjectId,
     SourceWeapon = "BrawlerPunch", SourceProjectile = "BrawlerPunch", DamageAmount = 10 })
   assert(stock.CurrentRun.Hero == host, "primary hero not restored")
-  return m
+  return lastMult
 end
 local elite = enemy(83, "Brawler", { { PlayerMultiplier = 2.0 } })
 local crawler = enemy(84, "LovesickHeart", stock.DeepCopyTable(stock.EnemyData.LovesickHeart.OutgoingDamageModifiers))
@@ -183,15 +200,10 @@ assert(ownGuest == 30 and ownHost == 20, "a guest's own damage trait must apply 
 assert(hostOnlyHost == 40 and hostOnlyGuest == 20, "the primary hero's damage trait must not apply to the guest")
 assert(wardGuest == 1 and wardHost == 2, "a guest's damage-taken trait must apply to that guest only")
 
--- Scope bookkeeping: every enter restored, no error; an error inside the
--- retail function still restores the primary hero and is re-raised.
-local line = game:SeatScopeLine()
-assert(line:match("^seatScope enter=(%d+) restore=(%d+) error=0$"), line)
-local enter, restore = line:match("enter=(%d+) restore=(%d+)")
-assert(enter == restore and tonumber(enter) > 0, line)
-local broken = { ObjectId = 85, Name = "Brawler", IncomingDamageModifiers = { { ValidWeaponMultiplier = 2, ValidWeaponsLookup = 7 } } }
-local ok = pcall(stock.CalculateDamageMultipliers, guest, broken, nil, { AttackerTable = guest, SourceWeapon = "WeaponStaffSwing" })
+-- Error path: an error inside retail Damage still restores the primary hero and is re-raised.
+local broken = { ObjectId = 85, Name = "Brawler", Health = 100, MaxHealth = 100, EarlyExit = true,
+  SkipDamageText = true, SkipDamagePresentation = true,
+  IncomingDamageModifiers = { { ValidWeaponMultiplier = 2, ValidWeaponsLookup = 7 } } }
+local ok = pcall(stock.Damage, broken, { AttackerTable = guest, AttackerId = guest.ObjectId, SourceWeapon = "WeaponStaffSwing", DamageAmount = 20 })
 assert(not ok and stock.CurrentRun.Hero == host, "error path must restore the primary hero")
-assert(game:SeatScopeLine():match("error=1"), game:SeatScopeLine())
-print(line)
 print("seat damage parity: " .. mode .. " passed")

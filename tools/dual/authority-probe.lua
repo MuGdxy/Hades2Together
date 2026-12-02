@@ -713,7 +713,6 @@ do
     end
     add("worldView", ("%d/%d"):format(top, hooks))
     add("hitsTop", hits ~= nil and hits.wrapper ~= nil and g.DamageEnemy == hits.wrapper)
-    add("seatScope", game.seatScopeOriginal ~= nil)
     local ev = game.exitVote
     add("exitVote", ev and ev.phase or "none")
     add("god", count(self.dual and self.dual.god.seats))

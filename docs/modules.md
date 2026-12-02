@@ -66,7 +66,7 @@
 | `src/client/seat_uplink.lua` | 访客 | 本席个人增量的唯一发送端：私聊记录（`client/talk_local.lua`）与十字路口本地游玩（`client/hub_local.lua`）共用一个版本计数；一次只有一个版本在途，重发回执时在权威版本上重建同一组增量（同一基版本只重建一次）。视图状态行 `seatUplink v=`。 |
 | `src/hack/dialogue.lua` | 权威 | 对话（D056/D057）：原版 `PlayTextLines`/`DisplayTextLine`/`AutoAdvanceNarration` 的钩子（注册表 owner `talk`）、发起者推进与投票交付、席位对 NPC 的 Use（`UseNpc`，由 `SeatUse` 调用）、snap2 `room.dlg`、对话中输入阻断。 |
 | `src/hack/room_sync_hook.lua` | 权威 | 在原版 StartRoom 里按屏障等待。 |
-| `src/hack/seat_context_game.lua` | 权威 | 原版包装注册表的登记（`InstallHooks`）、席位访问器（`StockHero`、`Representative`、`SeatOfHero`）、存档守卫、席位上下文（D047，`seat_context.lua`）的 Game 方法，及它让位的旧补丁（`seat_scope.lua`、`guest_splash.lua`，P6 删除）。 |
+| `src/hack/seat_context_game.lua` | 权威 | 原版包装注册表的登记（`InstallHooks`）、席位访问器（`StockHero`、`Representative`、`SeatOfHero`）、存档守卫、席位上下文（D047，`seat_context.lua`）的 Game 方法（旧补丁 `seat_scope.lua`、`guest_splash.lua` 已在 P6 删除）。 |
 | `src/gameplay/enemy_scale.lua`、`src/hack/enemy_scale.lua` | 权威 | 按在线人数缩放敌人血量/伤害（D058-7，`docs/scale.md`）：`config.scale` 系数表；原版 `SetupUnit` 血量段之前（`ApplyEnemyTraits` 之后，注册表 owner `scale`）乘血量数据；系数在每场战斗开始（原版 `StartEncounter`）时按在线人数锁定，本场敌人与召唤共用，战斗中不调整（D086）；`scale` 状态行与 `scale status`。 |
 | `src/gameplay/closure.lua`、`src/hack/closure_link.lua`、`src/client/closure_file.lua` | 两端 | 玩家带自己的个人闭包进出（D088，`docs/scale.md` §8）：闭包 = 个人分区（原版字段名）；离开时只交给该席窗口、窗口写自己的 H2T 闭包文件（唯一的访客持久化，拒绝 Saved Games）；加入时剔除世界/主线后经唯一写入口覆盖；`clone` 指定克隆来源。 |
 | `src/hack/seat_down.lua` | 权威 | 倒地与一夜结束（D026、D061-3、D080，规则在 `down.lua`，`docs/seat-context.md` §14）的注册表钩子与 `HeroStands`、`SeatIsDown`、`DownSeats`、`DownLine`。 |

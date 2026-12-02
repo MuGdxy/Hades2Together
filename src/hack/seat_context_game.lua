@@ -1,14 +1,10 @@
 -- Seat context (D047, hack/seat_context.lua) on the Game: the retail wrapper
 -- registry (hack/hooks.lua) every authority hook goes through, the seat hero
--- accessors (no host seat, D048/D049), the save guard (D060-3), and the
--- older per-symptom seat damage patches the context yields to
--- (hack/seat_scope.lua, hack/guest_splash.lua). Part of the Game class
--- (hack/game.lua).
+-- accessors (no host seat, D048/D049), and the save guard (D060-3). Part of
+-- the Game class (hack/game.lua).
 
 local GuestInput = import("hack/guest_input.lua")
-local GuestSplash = import("hack/guest_splash.lua")
 local Hooks = import("hack/hooks.lua")
-local SeatScope = import("hack/seat_scope.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")
 local Personal = import("hack/seat_personal.lua")
@@ -46,12 +42,6 @@ function Game:InstallHooks()
     -- RequestSave (the test checkpoint capture) still see the request.
     saveGuard = {
       { "SaveCheckpoint", function(nextFn, ...) return self:GuardSave("SaveCheckpoint", nextFn, ...) end },
-    },
-    seatScope = {
-      { "CalculateDamageMultipliers", function(nextFn, ...) return self:SeatDamageMultipliers(nextFn, ...) end },
-    },
-    guestSplash = {
-      { "CheckOnDamagedPowers", function(nextFn, ...) return self:ObserveDamagedPowers(nextFn, ...) end },
     },
     seatDown = self:SeatDownHooks(),
     roomSync = self:RoomSyncHooks(),
@@ -137,43 +127,6 @@ function Game:SaveGuardLine()
     guard.last and guard.last:gsub("%s", "_") or "none", guard.withSeats or 0)
 end
 
--- Seat damage patch of the time before the seat context (hack/seat_scope.lua).
-function Game:SeatDamageMultipliers(nextFn, attacker, victim, ...)
-  local g = rom.game
-  local run = SeatContext.heroRun(g)
-  if not run then return nextFn(attacker, victim, ...) end
-  self.seatScope = self.seatScope or SeatScope.new()
-  local hero = SeatScope.pick(attacker, victim, function(unit) return self:SeatOfHero(unit) end)
-  if not hero then return nextFn(attacker, victim, ...) end
-  -- The seat context (hack/seat_context.lua) owns this seat while it is on.
-  if self:SeatContextYield("SeatScope", hero) or hero == SeatContext.taskHero(g) then
-    return nextFn(attacker, victim, ...)
-  end
-  return SeatScope.call(self.seatScope, self:SeatContext(), run, hero, nextFn, attacker, victim, ...)
-end
-
-function Game:SeatScopeLine()
-  return SeatScope.line(self.seatScope or SeatScope.new())
-end
-
-Game.ApplyGuestSplash = GuestSplash.apply
-
--- Poseidon splash patch of the time before the seat context (hack/guest_splash.lua).
-function Game:ObserveDamagedPowers(nextFn, victim, attacker, args, ...)
-  local g = rom.game
-  if not attacker or not attacker.TraitDictionary or self:SeatContextYield("GuestSplash", attacker)
-    or attacker == SeatContext.taskHero(g) then
-    return nextFn(victim, attacker, args, ...)
-  end
-  local results = table.pack(nextFn(victim, attacker, args, ...))
-  local ok, err = pcall(self.ApplyGuestSplash, self, g, victim, attacker, args)
-  if not ok and self.guestSplashError ~= err then
-    self.guestSplashError = err
-    rom.log.warning("[Hades2Together] guest Poseidon splash: " .. tostring(err))
-  end
-  return table.unpack(results, 1, results.n)
-end
-
 -- Seat context (D047 P1, hack/seat_context.lua). Authority only; the state
 -- lives on this instance and survives a reload (the hooks call the newest
 -- module). config.seatContext = "off" | "on" is the start mode; the control
@@ -196,17 +149,6 @@ function Game:SeatContext()
   end
   self.seatContext.module = SeatContext
   return self.seatContext
-end
-
--- True when the seat context is on and switches for `unit` (the seat hero the
--- patch would serve): the per-symptom patch named `which` (SeatScope,
--- GuestSplash) passes straight through and is counted. A seat the context
--- does not handle (its hero is not retail-ready) keeps the old patch.
-function Game:SeatContextYield(which, unit)
-  local s = self.seatContext
-  if not SeatContext.handles(s, unit) then return false end
-  s.n["yield" .. which] = (s.n["yield" .. which] or 0) + 1
-  return true
 end
 
 -- Once per step, outside every task: the seat heroes of this room, which

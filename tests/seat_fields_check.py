@@ -75,6 +75,17 @@ def main():
     assert code == 1 and "RULE hero-init: CurrentRun.NumRerolls" in out, out
     print("ok   a field from a hero-trait accessor that is not per seat fails the rule (CurrentRun.NumRerolls)")
 
+    # 5. The cooldown-helper rule: SessionState fields accessed via helpers
+    # (CheckCooldown -> SessionState.GlobalCooldowns) appear as candidates
+    # and fail if unclassified.
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "world.tsv")
+        filtered = [l for l in lines if not l.startswith("field\tSessionState.GlobalCooldowns\t")]
+        open(path, "w", encoding="utf-8").write("\n".join(filtered))
+        code, out = run("--check", scripts, "--world", path)
+    assert code == 1 and "UNCLASSIFIED: SessionState.GlobalCooldowns" in out, out
+    print("ok   a helper-accessed SessionState field that is not classified fails the check (SessionState.GlobalCooldowns)")
+
 
 if __name__ == "__main__":
     main()

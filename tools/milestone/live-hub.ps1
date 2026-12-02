@@ -408,7 +408,7 @@ Section 'h6' {
     $blocks, $sync, $ctxLine = (ServerLine 'seatInputBlock'), (ServerLine 'roomSync'), (ServerLine 'seatContext')
     Note "server after the departure: $blocks | $sync | $ctxLine"
     # Seat 2's unit in the new night's room (live runs 17-20: it never appeared).
-    $heroLines = @((ProfileFile 'server' 'status.txt') -split "`r?`n" | Where-Object { $_ -cmatch '\A(hero |unbound |seatHero|guestUnit|seatScope )' })
+    $heroLines = @((ProfileFile 'server' 'status.txt') -split "`r?`n" | Where-Object { $_ -cmatch '\A(hero |unbound |seatHero|guestUnit )' })
     $g2Lines = @((ProfileFile 'guest2' 'view-status.txt') -split "`r?`n" | Where-Object { $_ -cmatch '\A(own|gateFollow|viewGuard|follow|roomReady|joined|connection)' })
     Note ("server seat units: " + ($heroLines -join ' | '))
     Note ("guest2: " + ($g2Lines -join ' | '))
