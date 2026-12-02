@@ -1,0 +1,170 @@
+# 十字路口本地模式（D068）设计稿（待 lead 审，未实现）
+
+D068（用户，2026-12-02）：非战斗区（十字路口）改为“个人行为在各自进程里按原版本地运行，只同步数据；权威只管全局同步点”。主线对话集合、主线送礼、世界购买、出发是同步点，由权威载入全员所在的图按原版执行；其他人在本地图里按同步来的位置、动画呈现。
+
+本文回答 lead 的五个问题。前置调研见 `docs/research/hub-two-maps.md`（两张 Hub 图的交互与单位依赖，A–E 五类）。原版出处是本机 Steam v1.143476 的 `Content/Scripts`。用到的用户决定：D022（离线席位）、D025（唯一世界）、D040（访客隔离）、D041（快照只带状态）、D047（席位上下文）、D058/D062/D064（每席钱包、个人进度、送礼与好感随席）、D063（NPC 私聊各自进行）、D065（界面文本键）、D066（主线对话集合）。
+
+## 0. 三种进程角色
+
+| | 木偶模式（现状） | 本地模式（新） | 同步点 |
+| --- | --- | --- | --- |
+| 何时 | 战斗夜的房间 | 十字路口（`Hub_Main`、`Hub_PreRun`）非同步点时 | 十字路口里的同步点进行中 |
+| 访客的图 | 跟随权威的图 | 自己所在的 Hub 图，自己按原版载 | 跟随权威载的那张图 |
+| 访客的原版逻辑 | 门禁默认拒绝，只跑本地英雄 | 原版 Hub 逻辑照常（NPC 激活、私聊、武器架、花园、钓鱼……），同步点入口和写盘、平台入口被拦 | 同木偶模式 |
+| 权威 | 唯一的玩法执行者 | 世界状态与每席个人状态的仓库与仲裁者，不模拟任何席 | 在发起者上下文里按原版执行同步点 |
+| 他席显示 | 快照木偶 | 中转来的位置、朝向、动作 | 快照木偶 |
+
+同步点就是“全员回到木偶模式”的一段，所以没有第四种模式。
+
+## 1. 状态划分
+
+### 1.1 原则
+
+- **个人**（D058/D064）：只有该席自己写，权威按席保存（per-seat-resources §5.4 (a)：存房主世界，按玩家身份索引）。本地模式下该席在自己进程里随便写，事后作为数据上行；不需要仲裁，因为没有第二个写者。
+- **世界**（D025）：全队一份。本地进程里原版要写它时，先向权威**申请**，被批准才执行，执行完**提交**；被拒绝时走原版自己的回退。
+- **本夜**（`CurrentRun`）：Hub 里的 `CurrentRun` 是刚结束的那一夜，出发时 `EndRun` 把它存进 `RunHistory`（DeathLoopLogic.lua:524–609，RunLogic.lua:1848）。它的字段按与 `GameState` 对应字段同样的归属划分：`CurrentRun.TextLinesRecord` 跟着 `GameState.TextLinesRecord` 走，`CurrentRun.UseRecord` 跟着 `UseRecord` 走，依此类推。权威上的 `CurrentRun` 只收世界部分，个人部分进该席的“本夜个人记录”，出发时一并归档。
+
+### 1.2 按交互（hub-two-maps 的 A–E 类）
+
+| 类 | 交互 | 原版写的字段 | 归属 | 世界写入的仲裁 |
+| --- | --- | --- | --- | --- |
+| A NPC 私聊（D063） | `UseNPC` → `PlayTextLines`（InteractLogic.lua:61，NarrativeLogic.lua:190） | `TextLinesRecord`、`CurrentRun.TextLinesRecord`/`HubTextLinesRecord`（NarrativeLogic.lua:356–359）、`TextLinesChoiceRecord`、`SpeechRecord`、`UseRecord`、`NPCInteractions`、`LineHistory`；句末函数可能写别的（例如 `UnblockHubExitForNarrative`） | 非主线句：**个人**（每人各自看一遍，D063）。主线句（D066 要集合的句子）：**世界**，且是同步点，不在本地播 | 主线句不在本地播（§4）。私聊句末函数写到世界字段的，按“世界写入”申请；清单由 dialog 任务的 `mainline_choices.lua` 扩展得到 |
+| A 送礼（D064） | 原版送礼菜单（GiftLogic） | `GiftRecord`、`GiftResourceRecord`、送礼对白记录、钱包扣礼物 | **个人**（D064）。主线送礼是同步点（perseat，D066 补充） | 主线送礼走同步点 |
+| B 界面 + 数据：个人项 | 银池/武器商店、塔罗、信物架、使魔商店、掮客、邮箱、釜里的可重复配方、徽章 | `Resources`/`LifetimeResources*`（钱包）、`WeaponsUnlocked`、`LastWeaponUpgradeName`、`MetaUpgradeState` 等、`LastAwardTrait`、`KeepsakeChambers`、`Familiar*`、`BadgeRank`、可重复配方的 `CookStatus[558175]` | **个人**（per-seat-resources §3、§5.1） | 无 |
+| B 界面 + 数据：世界项 | 釜的关键咒语、化妆品、点唱机曲目 | `WorldUpgrades`/`Added`/`Viewed`/`Revealed`、`WorldUpgradesAdded[Cosmetic_*]`、钱包扣款 | **世界**（扣款是每席个人，D058-2） | 世界购买是同步点（§4）；本地界面里的“购买”按钮改为发起同步点 |
+| B 命运之书、记录界面 | `UseQuestLog`、记录/统计/音乐界面 | 查看：`QuestsViewed`；领奖：`QuestsCompleted` 与奖励 | 查看是**世界**（主线门槛读它，M0 4.3）；领奖按 D058 待定 | 查看：申请键 `quest:<名>:viewed`，批准即写；领奖：同步点（候选，待 lead 定） |
+| B 誓约 | `UseShrineObject` | `ShrineUpgrades`、`ActiveShrineBounty` | 本夜难度：**世界**（per-seat-resources §5.1 建议，投票） | 待定：建议本地调整只是提案，出发同步点时以发起者的提案为准，或改为同步点 |
+| C 英雄单位 | 武器架 `UseWeaponKit`（InteractLogic.lua:2，`EquipPlayerWeapon` CombatLogic.lua:4711）、使魔 `UseFamiliar` | `PrimaryWeaponName`、`WeaponsTouched`、`WeaponsUnlocked`、`EquippedFamiliar` | **个人** | 无。本地模式下单位就在该席自己的图里，原版照常 |
+| D 花园 | `UseGardenPlot`（GardenLogic.lua:15） | `GameState.GardenPlots[地块 id]`（种子、成熟、收获）；收获进钱包 | 地块：**世界**；收获物：**个人** | 种植、收获前申请 `plot:<id>`；同一时刻只批准一席。被拒：本地刷新该地块的世界状态，原版再读到“已种/未成熟”就不会执行 |
+| D 钓鱼、采集 | `UseFishingPoint`、`UseHarvestPoint`（HarvestLogic.lua:976、329） | 钱包；本夜采集记录（`CurrentRun` 内） | **个人** | 无（每席自己的图里各一份采集点） |
+| D 一次性世界对象 | 例如只出现一次的剧情物件、`RecordUse` 的一次性项 | `UseRecord[名]` 等 | 视对象：剧情一次性项为**世界** | 申请 `use:<名>`；被拒同上：刷新后原版看到已用 |
+| E 出发 | `UseEscapeDoor`、`UseDreamRunDoor`、挑战石 | `EndRun` → `RunHistory`、`StartNewRun` | **世界** | 同步点（§4） |
+| E Hub 内换图 | `DeathAreaSwitchRoom`（Hub_Main↔Hub_PreRun） | `CurrentRun.NextHeroStartPoint`；`ClearPreRunUpgrades`（回 Hub_Main 时） | **个人**（只影响该席在哪张图） | 无；本地换图，不投票（lead 2026-12-02） |
+
+### 1.3 世界写入的申请与提交
+
+不做字段级拦截（原版写法太散，且回滚演出做不到），做**交互级**：
+
+1. 本地门禁在交互入口（`UseNPC` 的句子选定之后、`UseGardenPlot`、`RecordUse` 一次性项……）算出这次会写的世界键（见上表“申请”列），带该席当前的世界版本号发 `hubClaim`。等待期间该交互挂起（一个往返，十字路口里可接受）。
+2. 权威在该席上下文里用**原版判定**复核：句子 `IsTextLineEligible`、地块 `ReadyForHarvest`/`SeedName`、`UseRecord` 未写。通过则把这个键锁给该席（租约，交互结束或超时释放），回 `ok`。
+3. 本地原版执行。结束后本地对世界分区做差分，发 `hubCommit`（键与写入）。权威检查写入落在该键的范围内（例如 `line:X` 只允许 `TextLinesRecord.X` 与它的 `CurrentRun` 对应项），应用、版本号加一、下行广播。范围外的世界写入不接受，并让该席用权威版本覆盖本地世界分区。
+4. **拒绝后的原版回退**：权威回 `denied` 时附上相关的世界写入（例如别人已经说过这句）。本地先应用它们，再让原版重新判定：
+   - NPC：`UseNPC` 自带“选定的句子已不合格时当场重选”（InteractLogic.lua:128–134，`CheckAvailableTextLines`）。
+   - 花园：`UseGardenPlot` 读到地块已收获或未成熟，就什么都不做。
+   - 一次性项：`OnUsedGameStateRequirements` 不再满足，原版走失败演出。
+
+   这些都是原版已有的分支，不需要另写回退。
+
+## 2. 木偶模式 ↔ 本地模式
+
+### 2.1 何时切
+
+- **进本地**：权威进入 Hub 且没有同步点在进行时。具体是：一夜结束 `KillHero` → `LoadMap(Hub_Main)`（T3）之后；Hub 里的同步点结束后；加入或重连到一个处于 Hub 的会话时。权威在 snap2 的房间字段上标 `mode = "local"`，同时开始发本地模式的数据（§3）。
+- **回木偶**：同步点开始时（§4 第 3 步）；出发（`UseEscapeDoor` 是同步点，执行后进入新一夜的第一间房，本来就是木偶模式）。
+
+### 2.2 进本地：装入状态
+
+1. 权威发 `hubState`（分片，沿用 snap2 的分片与校验）：世界分区、该席个人分区、本夜（`CurrentRun`，含该席的本夜个人记录与该席英雄表），以及 Hub 会话全局（`CurrentHubRoom` 名，§“前态”里 `Reset.hubSession` 同一套）。序列化沿用 `tools/milestone/persist.lua` 的值图格式（检查点文件实测 100–240 KB，2–4 片）；它要从测试工具提升进 `src/`。
+2. 访客在内存里装好 `GameState`/`CurrentRun`：世界分区 + 本席个人分区按字段拼成一个原版形状的 `GameState`，这样原版代码不知道有“分区”这回事。
+3. 门禁切到“本地”策略（§5.1），然后调原版 `LoadMap(<该席所在的 Hub 图>)`。`CurrentRun.Hero.IsDead` 为真，所以原版 `OnPreThingCreation` 直接返回，`OnAnyLoad` 走 Hub 的 `OnLoadEvents`：从一夜回来是 `StartDeathLoop`（回营演出），同步点之后回来是 `DeathAreaRoomTransition`（`CurrentHubRoom` 已设，DeathLoopData.lua:24–117）。这与本任务已经做好的 `reset new Hub_*` 用的是同一条原版加载路径。
+4. 同步点之后回本地时，本地英雄落在权威最后一份快照里的本席位置（加载后原版 `Teleport`）。
+
+### 2.3 回木偶
+
+1. 收到同步点开始，访客先把未确认的个人增量全部发出，等权威确认（`hubAck`）或超时。
+2. 门禁切回默认拒绝，丢掉本地模式的 `GameState`（换成木偶模式用的最小状态；木偶模式本来就不依赖它），再按现有 `Gate.follow` 跟随权威的图。
+
+### 2.4 隔离不变量（D040）在本地模式下
+
+- **零持久化不变**：`Gate.PERSIST`（`RequestSave`、`SaveCheckpoint`、`Save`、`savebinary`、`ValidateCheckpoint`、`InvalidateCheckpoint`、`SaveProfile`、非运行时的 `SetConfigOption`）两种模式都拒绝。原版 Hub 里的保存点（`DeathAreaSwitchRoom` 的 `RequestSave`，DeathLoopLogic.lua:310）照样被拒，地图照样切换（`LoadMap` 不依赖保存结果）。
+- **零平台副作用不变**：`Gate.PLATFORM` 照旧。
+- **只发允许的消息**：白名单加 §3 的几种上行消息，类别分别记数。
+- **显示只来自权威**：改为“本席所在的图由本地原版负责，他席只来自中转”。这是 D068 本身的含义，汇报时要明确它放宽了 D040 第 4 条与 D040 下“本席位置以权威为准”的规则（本地模式里本席位置以本地为准）。
+
+## 3. 同步协议
+
+新消息（`protocol/messages.lua` 校验，访客发送白名单加类别）：
+
+| 方向 | 消息 | 内容 | 频率 |
+| --- | --- | --- | --- |
+| 访客→权威 | `hubPos` | 所在图名、x、y、朝向、速度、动作（D041 的 act：武器/阶段/开始时刻）、忙碌标记（私聊中、界面中） | 10–20 Hz，只在本地模式 |
+| 访客→权威 | `hubDelta` | `seq`、所见世界版本、个人分区的变化（路径 → 值，路径语法同 `trio state`） | 每次交互结束、换图前，及每 1 s 有变化时 |
+| 访客→权威 | `hubClaim` / `hubCommit` | 申请键 / 提交写入（§1.3） | 按需 |
+| 访客→权威 | `hubSync` | `start|join|cancel`、种类（主线对话、主线送礼、世界购买、出发、领奖）、目标对象 id、所在图、目标位置 | 按需 |
+| 权威→访客 | `hubState` | §2.2 的整份状态（分片） | 进本地、重连 |
+| 权威→访客 | `hubWorld` | 世界版本、写入列表 | 每次世界变化 |
+| 权威→访客 | `hubAck` / `hubClaimReply` | 个人增量确认到哪个 `seq` / `ok|denied` 与相关世界写入 | 按需 |
+| 权威→访客 | `hubPeers` | 每个他席：图名、位置、朝向、速度、动作、忙碌、名牌名 | 中转 `hubPos`，10–20 Hz |
+| 权威→访客 | snap2 `room.mode` / `room.sync` | `local` 或同步点状态（集合中：发起者、目标、每席状态：到位/太远/对话中/不在本图） | 同 snap2 |
+
+- **个人增量**：访客每次发送前对个人分区做差分（与上次确认的副本比较），不拦截写入。权威只接受个人分区里的路径，值按 `tools/milestone/state.lua` 的同一套不变量检查（名字是原版名字、计数非负……），违背则拒收该条并在 `hubAck` 里报原因。没有冲突：每席个人分区只有它自己写。
+- **世界下行**：`hubWorld` 按版本号递增，访客按序应用到本地 `GameState` 的世界分区；缺号就请求整份 `hubState`。
+- **他人显示**：`hubPeers` 里同一张图的他席用现有的英雄木偶（`hack/puppet.lua`，名牌照旧），动画按 D041 用速度和 act 推导（`client/present.lua`）。不在本图的他席不显示（集合提示里列出）。
+- **断线**：权威保留该席个人分区（确认过的部分），释放该席持有的申请租约，`hubPeers` 去掉它，进行中的同步点按 D022/D066 的离线规则不再等它。重连后权威发整份 `hubState`，访客未确认的增量按 `seq` 重发（同一进程还在时）；访客进程重启的，未确认部分丢失（只会丢最后不到 1 s 的个人变化）。
+- **权威重启**：Hub 中的个人分区与世界属于权威存档（perseat (a)）；与本稿无关的部分不展开。
+
+## 4. 同步点流程
+
+以“席 1 与赫卡忒说主线句”为例，出发、世界购买、主线送礼同一流程：
+
+1. **发起**：席 1 本地 `UseNPC`，选定的句子在主线集合（D066）里。本地门禁不放行原版，改发 `hubSync start kind=dialog target=<赫卡忒 id> map=Hub_Main pos=<赫卡忒位置>`。权威用原版判定复核句子（§1.3 同一套），合格就开始集合。
+2. **集合**（D066）：按 `hubPeers` 的位置判断每席：不在 `Hub_Main`（提示前往该图）、对话中（忙碌标记）、离目标超过原版交互距离（`Game:SeatInUseReach` 同一判据，位置来自中转）。集合提示照 D066 分角色显示（lang 的 `talk.gather.*` 键）。离线席不等（D022）。
+3. **全员到位**：
+   - 各访客清空个人增量（§2.3），回木偶模式。
+   - 权威载 `Hub_Main`：世界分区加各席个人分区就是它的 `GameState`（席位上下文交换，D047 P4 加 perseat 的字段）。会话全局设为“同步点之前就在 Hub”（`CurrentHubRoom` 已设，走 `DeathAreaRoomTransition`，不再播回营演出）。各席单位放在中转来的位置。
+   - 访客跟随载图，进房屏障（D036）在 Hub 的 `DeathAreaRoomTransition` 末尾加一个挂起点（Hub 现在没有屏障，§5.3）。
+4. **执行**：权威在发起者上下文里跑原版（`Game:RunStockUse`），对话按 dialog 的共享播放：所有席都画，发起者推进，选项走 D057 投票。
+5. **结束**：对话回到 idle、界面关闭或购买完成，权威发 `room.mode = local`，各席回本地（§2.2 第 4 条：落在原地）。
+   出发的第 5 步不同：执行的是 `UseEscapeDoor` → `StartOver` → 新一夜的第一间房，本来就是木偶模式，不回本地。每席个人装备（武器、形态、塔罗、信物、使魔）由各自的个人分区在开局时装到各自英雄（D058-4，P2 的 `createSeatHero` 在该席上下文里跑原版 `RunLogic.lua:481–484`）。
+
+## 5. 对现有代码的影响
+
+### 5.1 门禁（`hack/guest_gate.lua`）
+
+在现有“默认拒绝”之外加一个“本地”策略：
+- 放行 Hub 加载路径（Hub 的 `OnLoadEvents`、`DeathAreaRoomTransition` 的原版函数体）、`SetupObstacle` 原版函数体、`SetupPreActivatedEnemies`/`ActivatePrePlaced`、`UseNPC`、`UseWeaponKit`、`UseGardenPlot`、界面类 `Use*`、`LOCAL_SPAWN`。
+- 照拦：`PERSIST`、`PLATFORM`。
+- 交给同步点：主线句子的 `UseNPC`、`UseEscapeDoor`/`UseDreamRunDoor`/挑战石、世界购买按钮。它们与现在的 `Gate.exitVoteFromDoor` 一样，把交互转成请求。
+- 交给申请：世界键交互（§1.3）。
+
+这是一张按入口名的表，和现在的 `Gate.REJECT`/`INTERACT` 同一种写法。
+
+### 5.2 本席预测（`client/own_seat.lua`）
+
+本地模式下没有权威位置可以对账，本席预测关闭（`pausedBy=local`），HUD 读本地英雄。回木偶模式时照现有“新房间实例重新对齐”处理。
+
+### 5.3 权威端
+
+- **席位上下文（D047）在 Hub 里的作用**：本地模式期间，权威不在任何席的上下文里跑玩法，只在两处用到它：申请复核（在申请席的上下文里用原版判定）与同步点执行（发起者上下文）。个人分区 = 该席上下文交换的那组字段：P4 的 130 个世界英雄字段，加 perseat 的钱包与约 25 个进度字段。所以 **perseat 的字段交换是本方案的前置**。
+- **Hub 进房屏障**：`hack/room_sync_hook.lua` 目前只挂在 `StartRoom` 上。同步点要在 Hub 载图时等全员就绪，所以需要在 `DeathAreaRoomTransition` 加第二个挂起点。
+- **快照**：本地模式时 snap2 只带 `room.mode`、集合状态和 HUD，不带实体（权威没有在模拟）。
+- **p5use 的 vote 分类**：`UseEscapeDoor` 留在 vote（出发是同步点），`DeathAreaSwitchRoom` 从 vote 去掉（Hub 内换图本地进行）。这一条要知会 p5use。
+
+### 5.4 本任务已做的部分
+
+`trio reset new Hub_Main|Hub_PreRun` 与 Hub 检查点不变：它们造的是权威的 Hub 状态，正是同步点和“进本地”时权威发出的那份状态的来源。
+
+## 6. 分阶段与测试
+
+每阶段都按“前态 → 一个转移 → 读回”测，一个转移一条测试（正交）；离线的放在 local 层，在 `tests/lib/stock_world.lua` 上跑原版脚本；实机用 trio，三端读回（服务器、两访客）。
+
+| 阶段 | 内容 | 单测的转移 | 依赖 |
+| --- | --- | --- | --- |
+| H0（已完成） | `reset new Hub_*`、Hub 检查点 | 原版死亡与 PreRunExit 路径逐叶相等（`tests/hub_stock.lua`） | — |
+| H1 | 状态分区表与序列化：`hubState` 编解码、分区拼装成原版形状的 `GameState` | 往返相等；分区不重叠且覆盖（每个 `GameState` 顶层键恰好属于一个分区或明确列为“派生/不传”） | 分区表需 lead/用户确认（§7） |
+| H2 | 模式切换：木偶→本地（门禁本地策略 + 原版 Hub 载入）、本地→木偶 | ① 进本地：访客 `GameState` 与权威所发的分区相等，本地 `CurrentHubRoom` 为目标图，原版 NPC 已激活；`gatePersist`/`gatePlatform` 增量 0。② 回木偶：门禁回默认拒绝，跟随权威图，`viewGuard` +0 | H1 |
+| H3 | 位置中转 | 前态：两席本地同图；动作：席 1 本地 `trio teleport`；读回：席 2 的木偶在该位置（误差 ≤ 阈值），不同图时不显示 | H2 |
+| H4 | 个人增量 | 前态：本地模式；动作：席 1 用武器架换武器（一次原版 `UseWeaponKit`）；读回：权威席 1 个人分区 `PrimaryWeaponName` 变、席 2 不变；访客 `hubAck` 到该 seq。另一条：断线重连后重发未确认增量 | H2、perseat |
+| H5 | 世界申请 | ① 批准：席 1 申请地块收获 → 权威锁定 → 提交 → 两访客的 `hubWorld` 版本加一、地块状态一致。② 拒绝：两席同时申请同一私聊句末的世界键 → 一席批准，另一席本地原版当场重选（读回另一句） | H2 |
+| H6 | 同步点：出发 | 前态：两席本地，分处两图；动作 1：席 1 用出发门 → 读回集合状态（席 2 不在本图）；动作 2：席 2 本地换图并 `trio teleport` 到门旁 → 读回集合完成、权威载 `Hub_PreRun`、两访客回木偶；动作 3（执行）→ 新一夜第一间房、每席个人装备在各自英雄上 | H3、H4、D036 Hub 屏障 |
+| H7 | 同步点：主线对话、世界购买、主线送礼 | 每种一条：集合 → 执行 → 回本地（读回落回原地、世界记录写入、钱包按 D058 扣） | H6、dialog、perseat |
+| H8 | 断线、中途加入 | 本地模式中断线：租约释放、`hubPeers` 去除、集合不再等；重连：整份 `hubState` 重装 | H5 |
+
+## 7. 需要 lead/用户定的事
+
+1. **私聊句子的记录归属**：D063 说私聊各自进行。本稿按“非主线句是个人记录”设计：每人各看一遍，`TextLinesRecord` 按席存。否则是世界一次（谁先说谁看）。
+2. **誓约**（`ShrineUpgrades`）：本夜难度是世界的。本地调整是否只是提案、出发时以发起者为准，还是把誓约台也做成同步点。
+3. **命运之书领奖**：是不是同步点；奖励按 D058 进谁的钱包。
+4. **花园地块**按世界、收获物进收获者钱包（per-seat-resources §6）：是否确认。
+5. **本地模式放宽 D040**：本席位置以本地为准、本地图里的内容由本地原版显示（§2.4）。这是 D068 的直接结果，请确认把它写进 D040 的例外。
+6. **权威在本地模式期间停在哪张图**：建议停在最近一次同步点或回营的那张图，不载任何席位单位，只做仓库与仲裁。同步点再按需载图。

@@ -36,6 +36,13 @@ function Get-DualProcess($Info, [string]$Name) {
     return $process
 }
 
+# The configured window language of one instance directory (language.txt), or $null.
+function Get-DualLanguage([string]$Instance) {
+    $text = Read-DualText "$Instance\language.txt"
+    if ($text -and $text.Trim() -cmatch '\A[A-Za-z]{2,3}(-[A-Za-z]{2,4})?\z') { return $text.Trim() }
+    return $null
+}
+
 function Start-DualInstance($Info, [string]$Name, $Tile) {
     $instance = "$($Info.Root)\$Name"
     $ship = "$instance\Ship"
@@ -56,6 +63,11 @@ function Start-DualInstance($Info, [string]$Name, $Tile) {
             '/AllowControlHotSwap=false', '/Windowed=true',
             # Write Hades II.log next to this copy instead of the shared real Saved Games folder.
             '/alternateloglocation=true')
+        # The window language (D065): the stock launch option /lang=<id> ("Set the game's
+        # language", Hades2.exe option set; Localization.cpp logs "SetLang = <id>").
+        # Only an instance with a language.txt (trio config language) passes it.
+        $language = Get-DualLanguage $instance
+        if ($language) { $options += "/lang=$language" }
         $process = Start-Process -FilePath "$ship\Hades2.exe" -WorkingDirectory $ship -ArgumentList $options -PassThru
     } finally {
         foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key], 'Process') }

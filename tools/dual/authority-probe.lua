@@ -75,7 +75,9 @@ end
 --   reset <safe|name> <id>  dual_reset.lua: stock map load of a new run or of
 --                           a saved room-entry checkpoint (memory, else its file)
 --   reset new <map> <id> [preset=<name>] [set=<path=value>]...
---                           cold boot into <map> with preset writes (M0 G1/G2)
+--                           cold boot into <map> with preset writes (M0 G1/G2);
+--                           Hub_Main|Hub_PreRun also [night=<room>] [cleared]:
+--                           the hub after that night's death (M0 G4, dual_hub.lua)
 --   checkpoint save <name> <id>   also written to milestone\checkpoints\<name>.h2tcp
 -- Milestone state (docs/milestone.md, M0 G2): dual-state-control.txt lines
 -- "<id> get|set|apply|dump ..." (dual_state.lua State.command) and
@@ -136,6 +138,9 @@ do
   -- The night's room records of a CLI-built night (tools/dual/night.lua, doorfid).
   local okNight, NightModule = pcall(import, "dual_night.lua")
   if not okNight or type(NightModule) ~= "table" then NightModule = nil end
+  -- The Crossroads pre-state (tools/milestone/hub.lua, M0 G4): reset new Hub_Main|Hub_PreRun.
+  local okHub, HubModule = pcall(import, "dual_hub.lua")
+  if not okHub or type(HubModule) ~= "table" then HubModule = nil end
   -- The exit door types of each room's map (generated from Content/Maps/bin, night_doors_gen.lua).
   local okDoors, NightDoors = pcall(import, "dual_night_doors.lua")
   if NightModule and okDoors and type(NightDoors) == "table" then NightModule.DOORS = NightDoors end
@@ -195,13 +200,17 @@ do
     return out
   end
 
-  -- reset new options: preset=<name> (the cumulative chain), set=<path=value>.
-  local function resetWrites(options)
+  -- reset new options: preset=<name> (the cumulative chain), set=<path=value>;
+  -- a hub target also night=<room> (the night that ended) and cleared (a won night).
+  local function resetWrites(options, hubOpts)
     if not StateModule then return nil, nil, "no dual_state.lua" end
     local writes, preset = {}, nil
     for _, w in ipairs(words(options)) do
       local name, assignment = w:match("^preset=(.+)$"), w:match("^set=(.+)$")
-      if name then
+      local night = w:match("^night=([%w_]+)$")
+      if night then hubOpts.night = night
+      elseif w == "cleared" then hubOpts.cleared = true
+      elseif name then
         local chain, err = StateModule.loadPreset(readPreset, name)
         if not chain then return nil, nil, err end
         for _, x in ipairs(chain.writes) do writes[#writes + 1] = x end
@@ -243,6 +252,24 @@ do
     God.pop(d.god, rom.game, server.game)
   end
 
+  -- nil, or why `loot` cannot be the reward of `map` in this save (see advance).
+  local function lootFirstRunConflict(g, map, lootName)
+    local data = type(g.RoomData) == "table" and g.RoomData[map]
+    local forced = type(data) == "table" and data.ForceLootTableFirstRun
+    if type(forced) ~= "table" or type(g.GetCompletedRuns) ~= "function" or g.GetCompletedRuns() ~= 0 then return nil end
+    local loot = type(g.LootData) == "table" and g.LootData[lootName] or {}
+    local own = {}
+    for _, key in ipairs({ "PriorityUpgrades", "WeaponUpgrades", "Traits" }) do
+      for _, name in ipairs(type(loot[key]) == "table" and loot[key] or {}) do own[name] = true end
+    end
+    for _, trait in ipairs(forced) do
+      if not own[trait] then
+        return ("loot_%s_unreachable:%s_offers_its_first-run_table_%s_with_0_completed_runs_(RoomData_ForceLootTableFirstRun)")
+          :format(lootName, map, table.concat(forced, ","))
+      end
+    end
+  end
+
   local function fail(server, reason)
     local request = dualState(server).request
     finish(server, ("failed map=%s requestTick=%d reason=%s"):format(request.map, request.tick, reason))
@@ -263,8 +290,10 @@ do
       local newMap, newId, newOptions = line:match("^reset new ([%w_]+) (%d+)(.*)$")
       local resetOpts
       if newMap then
-        local writes, preset, failure = resetWrites(newOptions)
-        target, resetId, resetOpts = "new", newId, { map = newMap, writes = writes, preset = preset, failure = failure }
+        local hubOpts = {}
+        local writes, preset, failure = resetWrites(newOptions, hubOpts)
+        target, resetId, resetOpts = "new", newId, { map = newMap, writes = writes, preset = preset, failure = failure,
+          night = hubOpts.night, cleared = hubOpts.cleared }
       end
       local saveName, saveId = line:match("^checkpoint save ([%w_]+) (%d+)$")
       -- hurt <seat> <n> [<seat> <n> ...]: the hits in order, in this one step (P4: same frame).
@@ -529,6 +558,13 @@ do
         if type(door) == "table" and door.ObjectId == id and (not pick or id < pick.ObjectId) then pick = door end
       end
       if not pick then return end
+      -- loot <LootName> must be a pre-state the stock game can reach: a room with a
+      -- first-run trait table (RoomDataF.lua:1298 F_Combat01 ForceLootTableFirstRun)
+      -- offers that table on a save with no completed run whatever god drops
+      -- (TraitLogic.lua:1794 SetTraitsOnLoot). Refuse before anything changes.
+      local d0 = dualState(server)
+      local conflict = d0.nextLoot and lootFirstRunConflict(g, request.map, d0.nextLoot)
+      if conflict then return fail(server, conflict) end
       request.night = nightForEnter(g, request.map, request)
       pick.Room = doorRoom(g, request.map)
       local d = dualState(server)
@@ -676,7 +712,7 @@ do
       local d = dualState(self)
       local server = self
       -- The newest state module and checkpoint store (a reload brings new ones).
-      d.reset.State, d.reset.store, d.reset.Night = StateModule, checkpointStore, NightModule
+      d.reset.State, d.reset.store, d.reset.Night, d.reset.Hub = StateModule, checkpointStore, NightModule, HubModule
       -- Seat heroes in checkpoint files are keyed by seat (roster slots are session objects).
       if checkpointStore and not checkpointStore.slots then
         checkpointStore.slots = function() return server.game and server.game.session and server.game.session.slots or {} end
@@ -763,6 +799,21 @@ do
     local game = self.game
     pcall(Aim.step, aim, rom.game, root, os.clock(),
       { modeLine = game and game.AimModeLine and game.aimMode and game:AimModeLine() or nil })
+    return result, err
+  end
+end
+-- Window language (test-only, D065, docs/trio.md): stock SetLanguage / readback
+-- through lang-set.txt / lang-status.txt (dual_lang.lua).
+do
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local Lang = import("dual_lang.lua")
+  local okText, Text = pcall(import, "ui/text.lua")
+  local langStep = Server.step
+  local lang = Lang.new()
+
+  function Server:step(inputTick)
+    local result, err = langStep(self, inputTick)
+    pcall(Lang.step, lang, rom.game, root, os.clock(), okText and Text or nil)
     return result, err
   end
 end

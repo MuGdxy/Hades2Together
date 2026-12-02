@@ -53,6 +53,16 @@ return function(scripts)
   g.randomint = function(a, b, id) return a + math.floor(nextFloat(id or 1) * (b - a + 1)) end
   g.randomgaussian = function(id) return nextFloat(id or 1) end
 
+  -- The engine's load callbacks (RoomLogic.lua:126, 181: OnPreThingCreation{ fn },
+  -- OnAnyLoad{ fn }) are kept, so a test can run the stock map load handlers.
+  g.Handlers = {}
+  for _, name in ipairs({ "OnPreThingCreation", "OnAnyLoad" }) do
+    g.Handlers[name] = {}
+    rawset(g, name, function(list)
+      for _, fn in ipairs(list) do table.insert(g.Handlers[name], fn) end
+    end)
+  end
+
   local imported, failed = {}, {}
   function g.Import(name)
     if imported[name] then return end

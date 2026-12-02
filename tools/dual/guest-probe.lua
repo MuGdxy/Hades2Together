@@ -316,6 +316,20 @@ do
       own = self.own, clock = self.socket and self.socket.gettime() or nil })
   end
 end
+-- Window language (test-only, D065, docs/trio.md): stock SetLanguage / readback
+-- through lang-set.txt / lang-status.txt (dual_lang.lua).
+do
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local Lang = import("dual_lang.lua")
+  local okText, Text = pcall(import, "ui/text.lua")
+  local langStep = Play.step
+  local lang = Lang.new()
+
+  function Play:step(game, menuOpen)
+    langStep(self, game, menuOpen)
+    pcall(Lang.step, lang, rom.game, root, os.clock(), okText and Text or nil)
+  end
+end
 -- Network test switch (test-only, audit B #3/#4; docs/trio.md "网络健壮性").
 -- `h2t.ps1 trio net <seat> drop|pause <seconds>` writes
 -- <USERPROFILE>\Hades2Together\net-test.txt:
