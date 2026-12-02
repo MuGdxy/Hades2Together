@@ -139,4 +139,23 @@ python tools/research/sync_graph.py --partition tools/research/seat_state.tsv \
 4. 第 4 轮服务器停住：`off` 在片段已关后再卸一次，把全局 `next` 置空 → 只还原一次（替身环境里 `next` 也设成原始全局，与游戏一致）。
 5. 第 5 轮 `reset` 不能就绪：`off` 之后起的线程又开了片段，无人关闭 → 只在钩子装着时开片段；`RoomHistory` 前像 2.5 s → 列表只记长度与元素身份。
 
-展示页：`python tools/research/serialcheck_page.py --site <展示页目录>` 从提交的实机轨迹（`tools/research/serialcheck_runs/<运行>/serialtrace-authority.json`）重跑检查器（带期望）并与 perseat 的 `seat_trace.json` 一起导出 `graph.json`；`tests/test_serialcheck.py` 的 `LiveRunsTest` 每次全量都重跑并校验页面。hub H5（花园并发申请）与访客端轨迹在 hub 合入后补。
+展示页：`python tools/research/serialcheck_page.py --site <展示页目录>` 从提交的实机轨迹（`tools/research/serialcheck_runs/<运行>/serialtrace-authority.json`）重跑检查器（带期望）并与 perseat 的 `seat_trace.json` 一起导出 `graph.json`；`tests/test_serialcheck.py` 的 `LiveRunsTest` 每次全量都重跑并校验页面。hub 与访客端见第 7 节。
+
+## 7. 第二段：hub 与访客端（2026-12-02，`69dfce6`，`tools/trio/live-serialcheck-hub.ps1 -Publish`，视频 key `serialcheck/hub-h5|hub-h35|hub-fcommit|hub-fclaims`；同一把锁内也重跑了第 6 节三项，key `serialcheck/S1|S2|S3`）
+
+服务器与两个访客都开轨迹（`TraceStart` 在各节前态之后），转储三份，检查器合起来查。
+
+| 项 | 前态（CLI） | 动作 | 后态读回 | 检查器 |
+| --- | --- | --- | --- | --- |
+| h5 世界申请 | `reset new Hub_Main` + 成熟地块 558335，两访客本地、各两次检验 | H5a 席 1 收获；H5b 地块重新成熟后两席几乎同时收获；H5c 席 1 种植空地块 | live-hub 原有读回全部通过（权威服务席 1、收获只进席 1 钱包、两访客地块已收获；并发时一批准一拒绝、收获总数 1；种植后两访客地块已种） | 33 个行为（权威的申请判定 `HubClaim.judge`、收获/种植任务按原版名 `UseGardenPlot`/`GardenPlantSeed`、上行归约；访客的本地使用任务与上行批次），违例 0 |
+| h35 汇合同步点 | 席 1 在 Hub_PreRun、席 2 在 Hub_Main，各自本地给世界库存 MixerShadow 加 2、加 3（相对各自当前值） | 席 1 本地走进 Hub_Main | 权威 MixerShadow 0+2+3=5，两访客读回 5，保持解除，互相可见，下一次检验世界一致 | 22 个行为，汇合同步点 `HubMerge#<id>`；违例 1 条越界：访客 1 在 Hub_PreRun 载图时原版读了整张 `GameState.GardenPlots`（`PatchLogic.lua:52`），分区表把它标成仅 Hub_Main 可达——真实的数据问题，lead 已转 hub 把 reach 改 global，改后这条期望转为 0 |
+| fcommit 故意违例 | 同上前态；访客 1 `serialtrace guest 1 fault commit on` | 权威 `state set` 地块未成熟 → 访客 1 未等提交标记就装入串流版本 → 访客 1 本地用地块 | 访客 1 读回未成熟（在任何提交之前） | `uncommitted_visible`：访客 1 的 `UseGardenPlot` 读 `GardenPlots.558335` 来自未提交版本（`--expect uncommitted_visible` 通过） |
+| fclaims 故意违例 | 同上前态；两访客 `fault claims on` | 两访客同时本地用同一成熟地块 | 两访客本地都收获了（地块空、各自钱包 +1），权威地块未变 | `cycle`（两席 `UseGardenPlot` 从同一版本读、各自写：丢失更新）+ 两条 `out_of_bounds_write`（访客本地写互斥地块、无申请无校验）（`--expect cycle,out_of_bounds_write` 通过） |
+
+同一轮重跑的第 6 节：S1 p2 违例 0；S3 故意违例 `out_of_bounds_write`；S2 L2 违例 0（读集不完整 53/91，伤害事件参数已不再计入，余下为其他单位 `unit` 与长任务 `long`）。
+
+**这一段由轨迹查出并修掉的问题**（每条都有离线复现）：
+1. `Ctx.retask`（`src/hack/seat_context.lua`）直接赋 `run.Hero`，没走统一切换点 `setHero`：敌人 AI 改目标后同一片段里英雄已是新目标、`GameState` 里仍是旧目标的个人分区与每席世界字段，它起的线程（`PlayVoiceLines`、`HandleSpawnerBurst`）把席 1 的语音记录写进了席 2 的个人分区（修复前的 L2 轨迹 `serialcheck_runs/L2-before-retask`：5 条越界写）。改为 `setHero`，注明它是唯一切换点（剩下两处裸赋值是外来写入后的复位，世界里本来就是那位英雄的字段，已注释）。回归：`tests/serialtrace_stock.lua` 两例（子任务的个人写落在新目标的分区；同一场景的轨迹无越界），旧代码失败。
+2. 行为身份：hub 合入后 `ThreadInSeatContext` 把原版函数包成闭包，行为名变成 `world_purchase.lua:101`（flaky 报告的 `serialtrace_stock` 两例失败）。改为包装处显式声明（`hack/task_alias.lua`），记录器只查表。
+3. live-hub h35 前态：席 1 的 +2 可能已归约并流到访客 2，访客 2 再写绝对值 3 只算 +1（第 3 轮 0+2+3=3）→ 改为相对各自当前值加；回 Hub_Main 前等访客 1 的 Hub_PreRun 门就绪。
+4. 记录器自身：访客载图时成千个 `OnSpawn` 空任务（静默）、地块带 `ObjectId` 被当成单位（参数先查分区）、上行归约与批次写是同一版本线（检查器）、未上行的本地写在装入后保留写者、`dump` 只拷本运行的访客轨迹。
