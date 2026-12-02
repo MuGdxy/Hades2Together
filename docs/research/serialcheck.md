@@ -152,7 +152,7 @@ python tools/research/sync_graph.py --partition tools/research/seat_state.tsv \
 | fcommit 故意违例 | 同上前态；访客 1 `serialtrace guest 1 fault commit on` | 权威 `state set` 地块未成熟 → 访客 1 未等提交标记就装入串流版本 → 访客 1 本地用地块 | 访客 1 读回未成熟（在任何提交之前） | `uncommitted_visible`：访客 1 的 `UseGardenPlot` 读 `GardenPlots.558335` 来自未提交版本（`--expect uncommitted_visible` 通过） |
 | fclaims 故意违例 | 同上前态；两访客 `fault claims on` | 两访客同时本地用同一成熟地块 | 两访客本地都收获了（地块空、各自钱包 +1），权威地块未变 | `cycle`（两席 `UseGardenPlot` 从同一版本读、各自写：丢失更新）+ 两条 `out_of_bounds_write`（访客本地写互斥地块、无申请无校验）（`--expect cycle,out_of_bounds_write` 通过） |
 
-同一轮重跑的第 6 节：S1 p2 违例 0；S3 故意违例 `out_of_bounds_write`；S2 L2 违例 0（读集不完整 53/91，伤害事件参数已不再计入，余下为其他单位 `unit` 与长任务 `long`）。
+同一轮重跑的第 6 节：S1 p2 违例 0；S3 故意违例 `out_of_bounds_write`；S2 L2 违例 0（读集不完整 53/91，伤害事件参数已不再计入，余下为其他单位 `unit` 与长任务 `long`）；L2 的“席 2 再次移动”探针在轨迹开着时 4 次里 3 次被传到墙边（`near Polyphemus` 取决于 boss 当时的位置，轨迹开销改变了它的时序；不开轨迹的对照通过），改为传到席 1 旁后复跑（`1aaf6b0`）：全部通过，dx=239，违例 0。
 
 **这一段由轨迹查出并修掉的问题**（每条都有离线复现）：
 1. `Ctx.retask`（`src/hack/seat_context.lua`）直接赋 `run.Hero`，没走统一切换点 `setHero`：敌人 AI 改目标后同一片段里英雄已是新目标、`GameState` 里仍是旧目标的个人分区与每席世界字段，它起的线程（`PlayVoiceLines`、`HandleSpawnerBurst`）把席 1 的语音记录写进了席 2 的个人分区（修复前的 L2 轨迹 `serialcheck_runs/L2-before-retask`：5 条越界写）。改为 `setHero`，注明它是唯一切换点（剩下两处裸赋值是外来写入后的复位，世界里本来就是那位英雄的字段，已注释）。回归：`tests/serialtrace_stock.lua` 两例（子任务的个人写落在新目标的分区；同一场景的轨迹无越界），旧代码失败。
