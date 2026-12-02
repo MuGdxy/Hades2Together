@@ -16,7 +16,8 @@
 #       post: seat 1's enemy loses stacks, seat 2's enemy gains (the burn's tick task reads its
 #       applier's ReverseBurn; a world value would make both gain) (lead item 4)
 #   S2  pre: a real surface night: reset new N_Opening01 --preset P2 (retail OpeningGeneratedN,
-#       whose last event is AddTraitToHeroSource SurfacePenalty), god lock, neither seat cursed
+#       whose last event is AddTraitToHeroSource SurfacePenalty), god lock; seat 1 takes the room's
+#       boon (the encounter waits for that pickup), neither seat cursed
 #       action: env clear (the encounter ends and runs its events)
 #       post: both seats hold SurfacePenalty and each seat's curse counts on its own (D061-4)
 param([string]$Out = "$env:TEMP\h2t-p4b-live", [string]$Label = 'p4b')
@@ -113,6 +114,14 @@ try {
     $null = Trio @('god', 'all', 'lock')
     $deadline = (Get-Date).AddSeconds(20)
     do { Start-Sleep -Milliseconds 500; $rows = Heroes 'S2 pre' } while ((Get-Date) -lt $deadline -and !$rows.seat2)
+    # The opening encounter's first event is SpawnRoomReward { WaitUntilPickup = true }
+    # (EncounterData_Opening.lua:28): it starts once the room's boon is taken.
+    $id = (Trio @('wait', 'reward', '--timeout', '30')).value
+    $list = Trio @('reward', 'list', '1')
+    $god = @((Rows $list) | ForEach-Object { if ($_ -cmatch "\Areward id=$id type=boon name=(\w+)") { $Matches[1] } })[0]
+    if ($god) { $null = Trio @('met', $god) }
+    $pick = Claim 1 @() @()
+    Note "S2 pre: seat 1 took the opening boon ($god -> $pick); the encounter starts"
     $pre1, $pre2 = (Holds 1 'SurfacePenalty'), (Holds 2 'SurfacePenalty')
     Note "S2 pre: cursed 1:$pre1 2:$pre2"
     if ($pre1 -or $pre2) { Fail 'S2 pre: a seat is cursed before the encounter ends' }
