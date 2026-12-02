@@ -61,6 +61,14 @@ function Game.new(session)
   }, { __index = Game })
 end
 
+-- D080: the online seats (online or suspect presence, protocol/presence.lua),
+-- sorted. Every consumer (representative, votes, gatherings, the dialogue
+-- reporter, the save guard) reads this one state. A play client's Game has
+-- no session: nobody.
+function Game:OnlineSeats()
+  return self.session and Session.onlineSeats(self.session) or {}
+end
+
 function Game:location(id)
   local ok, point = gameCall("GetLocation", { Id = id })
   if ok and type(point) == "table" then

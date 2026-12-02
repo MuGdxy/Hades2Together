@@ -6,6 +6,7 @@ local WorldView = import("hack/world_view.lua")
 local Edges = import("authority/input_edges.lua")
 local Actions = import("protocol/actions.lua")
 local SeatConfig = import("gameplay/seat_config.lua")
+local Presence = import("protocol/presence.lua")
 
 local Server = {}
 Server.__index = Server
@@ -13,21 +14,11 @@ Server.__index = Server
 local HANDSHAKE_SECONDS = 2
 local MAX_WATCHERS = 4
 local INPUT_MAP_LIMIT = 256
--- A connection is lost (closed "peer silent") after this many seconds in
--- which nothing was read from it and nothing it owed could be written
--- (audit B #3: a slow or paused reader is not lost). config.peerSilentSeconds.
-Server.SILENT_SECONDS = 15
 -- Requests kept per connection between two server steps. Inputs beyond it
 -- drop the oldest input (only the newest samples matter after a stall);
 -- other requests beyond it are refused.
 Server.MAX_REQUESTS = 64
 local ACCEPTS_PER_POLL = 16
-
-local function silentSeconds()
-  local value = type(config) == "table" and tonumber(config.peerSilentSeconds)
-  if value and value > 0 and value < math.huge then return value end
-  return Server.SILENT_SECONDS
-end
 
 -- Seatless read-only connections (hello watch = true) are a test capability.
 -- server.allowWatch overrides the plugin config (tests use it).
@@ -105,16 +96,18 @@ function Server:join(peer, message, now)
     return
   end
   local reserved = Session.findSeat(self.session, message.name)
-  if reserved and self.session.slots[reserved].connected then
+  if reserved and Session.online(self.session, reserved) then
     return refuse(peer, "name already connected", now)
   end
-  local playerId, status = Session.join(self.session, message.name)
+  local playerId, status = Session.join(self.session, message.name, nil, now)
   if not playerId then
     return refuse(peer, status, now)
   end
   peer.playerId = playerId
   peer.slot = self.session.slots[playerId]
   peer.generation = peer.slot.connectionGeneration or 1
+  -- D080: the hello is the first frame of the seat's upstream stream.
+  Presence.heard(peer.slot.presence, now)
   -- Audit B #4: the seat's client seq map belongs to its previous connection
   -- (whose seq numbers are unrelated to this one's); acks restart with the
   -- first input of this connection.
@@ -128,7 +121,7 @@ end
 
 local function ownsSeat(server, peer)
   local slot = server.session.slots[peer.playerId]
-  return slot and slot == peer.slot and slot.connected
+  return slot and slot == peer.slot and Session.slotOnline(slot)
     and (slot.connectionGeneration or 1) == peer.generation
 end
 
@@ -142,6 +135,11 @@ end
 
 local function acceptRequest(server, peer, msg, maxPlayers, now)
   if msg.t == "roomReady" then return roomReady(server, peer, msg, now) end
+  -- D080: the minimal stream frame only counts as arrival (heard in poll).
+  if msg.t == "up" then
+    if not Messages.validUp(msg) then return reject(peer, "invalid up") end
+    return
+  end
   if #peer.pending >= Server.MAX_REQUESTS then
     -- After a stall the newest samples replace the oldest unapplied one.
     local oldest
@@ -214,15 +212,14 @@ function Server:poll()
       self.connections = (self.connections or 0) + 1
       self.peers[#self.peers + 1] = {
         stream = stream, joinedBy = now + HANDSHAKE_SECONDS, seq = 0, pending = {},
-        conn = self.connections, activeAt = now,
+        conn = self.connections,
       }
     end
   end
   local active = {}
-  local silent = silentSeconds()
+  local suspect, offline = Presence.seconds(config)
   for _, peer in ipairs(self.peers) do
     local stream = Tcp.adopt(peer.stream)
-    peer.activeAt = peer.activeAt or now
     if peer.playerId and not ownsSeat(self, peer) then
       stream:close("seat disconnected")
     end
@@ -238,15 +235,18 @@ function Server:poll()
       elseif not peer.playerId then
         self:join(peer, item.msg, now)
       else
+        -- D080: any frame of the seat's stream is its heartbeat.
+        if ownsSeat(self, peer) then Presence.heard(peer.slot.presence, now) end
         acceptRequest(self, peer, item.msg, maxPlayers, now)
       end
     end
     stream:flush()
-    -- Lost only when silent both ways: nothing read and nothing owed written.
-    if stream.readBytes ~= peer.readMark or stream.sentBytes ~= peer.sentMark or stream:pending() == 0 then
-      peer.readMark, peer.sentMark, peer.activeAt = stream.readBytes, stream.sentBytes, now
-    elseif not stream.closed and now - peer.activeAt >= silent then
-      stream:close("peer silent")
+    -- D080: polled after this connection's frames were read, so a stall of
+    -- the authority itself never times a seat out (what arrived meanwhile
+    -- was just read). Offline: the seat leaves now and its connection closes.
+    if ownsSeat(self, peer) and not stream.closed
+      and Presence.check(peer.slot.presence, now, suspect, offline) == "offline" then
+      stream:close("heartbeat timeout")
     end
     if stream.closing and (stream:pending() == 0 or now >= stream.deadline) then
       stream:close(stream.closing)
@@ -255,7 +255,7 @@ function Server:poll()
       noteClosed(self, peer, now)
       -- Unapplied input belongs to the closed connection, not its reserved seat.
       if ownsSeat(self, peer) then
-        Session.release(self.session, peer.playerId)
+        Session.release(self.session, peer.playerId, "closed", now)
       end
     else
       active[#active + 1] = peer
@@ -299,6 +299,7 @@ function Server:step(inputTick)
   end
   if #self.peers == 0 then
     updateRoomSync(self, nil)
+    if self.game then self.game.netLines = self:netLines(self.clock()) end
     return { commands = {} }
   end
   local now = self.clock()
@@ -382,7 +383,8 @@ function Server:netLines(now)
         peer.playerId, self.tick or 0, peer.conn or 0, tostring(peer.firstSeq or "none"), peer.seq or 0,
         tostring(ack and ack.seq or "none"), tostring(ack and ack.conn or "none"),
         stream.pending and stream:pending() or 0, stream.peak or 0, stream.replaced or 0, stream.readBytes or 0,
-        stream.sentBytes or 0, peer.inputsDropped or 0, now - (peer.activeAt or now),
+        stream.sentBytes or 0, peer.inputsDropped or 0,
+        peer.slot and peer.slot.presence.lastAt and now - peer.slot.presence.lastAt or 0,
         self.closedBySeat and self.closedBySeat[peer.playerId] or 0)
     end
   end
@@ -392,6 +394,15 @@ function Server:netLines(now)
       item.reason:gsub("[%s,:@]", "_"), item.at)
   end
   lines[#lines + 1] = "netClosed " .. (#closed > 0 and table.concat(closed, ",") or "none")
+  -- D080: every roster seat's presence (the one online state), then the timeouts.
+  local roster = {}
+  for seat in pairs(self.session.slots) do roster[#roster + 1] = seat end
+  table.sort(roster)
+  for _, seat in ipairs(roster) do lines[#lines + 1] = Presence.line(seat, self.session.slots[seat].presence, now) end
+  local suspect, offline = Presence.seconds(config)
+  local online = Session.onlineSeats(self.session)
+  lines[#lines + 1] = ("presenceConfig suspect=%g offline=%g online=%s"):format(suspect, offline,
+    #online > 0 and table.concat(online, ",") or "none")
   local seats = {}
   for seat in pairs(self.edgeStats or {}) do seats[#seats + 1] = seat end
   table.sort(seats)
@@ -501,7 +512,7 @@ function Server:close()
   for _, peer in ipairs(self.peers) do
     peer.stream:close()
     if ownsSeat(self, peer) then
-      Session.release(self.session, peer.playerId)
+      Session.release(self.session, peer.playerId, "closed", self.clock())
     end
   end
   self.peers = {}

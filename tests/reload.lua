@@ -320,9 +320,10 @@ return function(root, test, eq, viewport)
       eq(host.inputs[#host.inputs].frame.buttons, 0)
       local lastSeq = host.inputs[#host.inputs].frame.seq
       local slot = host.observedGame.session.slots[seat]
+      local function online() return slot.presence.state ~= "offline" end -- D080 presence
       raw:close()
-      untilSeen(function() return not slot.connected end)
-      untilSeen(function() return slot.connected and slot.connectionGeneration == 2 and host.inputs[#host.inputs].seat == seat end)
+      untilSeen(function() return not online() end)
+      untilSeen(function() return online() and slot.connectionGeneration == 2 and host.inputs[#host.inputs].seat == seat end)
       local previous = #host.inputs
       guest.game.IsControlDown = function(args) return args.Name == "Left" end
       untilSeen(function() return #host.inputs > previous and host.inputs[#host.inputs].frame.moveX == -1 end)
@@ -331,10 +332,10 @@ return function(root, test, eq, viewport)
       assert(host.observedGame.session.slots[seat] == slot)
       -- An old socket may already have bytes pending when the CLI replaces its generation.
       host:queue("player remove Remote\nplayer add Remote\n")
-      untilSeen(function() return slot.connected and slot.connectionGeneration == 3 end)
+      untilSeen(function() return online() and slot.connectionGeneration == 3 end)
       -- The console holds the seat now; once it lets go the client takes it back.
       host:queue("player remove Remote\n")
-      untilSeen(function() return slot.connected and slot.connectionGeneration == 4 end)
+      untilSeen(function() return online() and slot.connectionGeneration == 4 end)
       -- The authority's only menu is the exit vote prompt (D039): nothing without a vote.
       if host.drawMenu then
         host.public.ImGui = { Begin = function() error("host drew a window without a vote") end }

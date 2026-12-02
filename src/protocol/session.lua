@@ -1,3 +1,5 @@
+local Presence = import("protocol/presence.lua")
+
 local Session = {}
 
 Session.MAX_PLAYERS = 4
@@ -56,8 +58,45 @@ function Session.findSeat(session, name)
   end
 end
 
+-- D080: a seat's online state is its presence record (protocol/presence.lua),
+-- the one state every consumer reads. The slot has no `connected` field:
+-- reading it raises, so code written against the old field fails loudly.
+local SLOT = {
+  __index = function(_, key)
+    if key == "connected" then error("slot.connected was removed (D080): use Session.online/slotOnline/onlineSeats", 2) end
+  end,
+  __newindex = function(slot, key, value)
+    if key == "connected" then error("slot.connected was removed (D080): use Session.release/join", 2) end
+    rawset(slot, key, value)
+  end,
+}
+
+-- A seat record outside a session roster (a play client's local pad seat, tests).
+function Session.newSlot(name, now)
+  return setmetatable({ name = name, presence = Presence.join(nil, now), connectionGeneration = 1 }, SLOT)
+end
+
+function Session.slotOnline(slot)
+  return slot ~= nil and Presence.online(slot.presence)
+end
+
+function Session.online(session, seat)
+  return Session.slotOnline(session.slots[seat])
+end
+
+-- The online seats (online or suspect), sorted.
+function Session.onlineSeats(session)
+  local seats = {}
+  for seat, slot in pairs(session.slots) do
+    if Session.slotOnline(slot) then seats[#seats + 1] = seat end
+  end
+  table.sort(seats)
+  return seats
+end
+
 -- A seat stays with the name that took it, including across a disconnect.
-function Session.join(session, name, seatId)
+-- now: the clock of the join (presence since), optional.
+function Session.join(session, name, seatId, now)
   if type(name) ~= "string" or name == "" then
     return nil, "name required"
   end
@@ -71,10 +110,10 @@ function Session.join(session, name, seatId)
       return nil, "name reserved at another seat"
     end
     local slot = session.slots[reserved]
-    if not slot.connected then
+    if not Session.slotOnline(slot) then
       slot.connectionGeneration = (slot.connectionGeneration or 1) + 1
     end
-    slot.connected = true
+    Presence.join(slot.presence, now)
     return reserved, "rejoined"
   end
   if seatId then
@@ -90,16 +129,19 @@ function Session.join(session, name, seatId)
       return nil, "full"
     end
   end
-  session.slots[seatId] = { name = name, connected = true, connectionGeneration = 1 }
+  session.slots[seatId] = Session.newSlot(name, now)
   return seatId, "joined"
 end
 
-function Session.release(session, index)
+-- The seat goes offline: its connection closed (reason "closed", the default)
+-- or an explicit offline ("offline-msg"). A seat already offline keeps the
+-- reason that took it offline (heartbeat-timeout before the server's close).
+function Session.release(session, index, reason, now)
   local slot = session.slots[index]
   if not slot then
     return false
   end
-  slot.connected = false
+  Presence.leave(slot.presence, reason or "closed", now)
   return true
 end
 

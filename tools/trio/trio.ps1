@@ -13,6 +13,7 @@
 . "$PSScriptRoot/state.ps1"
 . "$PSScriptRoot/boss.ps1"
 . "$PSScriptRoot/lang.ps1"
+. "$PSScriptRoot/presence.ps1"
 
 $script:TrioNames = 'server', 'guest1', 'guest2'
 $script:TrioGuests = 'guest1', 'guest2'
@@ -475,7 +476,7 @@ function Get-TrioFingerprint($Info) {
 # Configurable durations of the server (D039/D036): <store>\config.json holds
 # the test overrides on top of the package defaults (exitVoteSeconds = 1);
 # trio config set writes it and reloads (src/main.lua rereads these keys).
-$script:TrioConfigKeys = @('exitVoteSeconds', 'roomSyncTimeout')
+$script:TrioConfigKeys = @('exitVoteSeconds', 'roomSyncTimeout', 'presenceSuspectSeconds', 'presenceOfflineSeconds')
 
 function Get-TrioConfig {
     $path = Join-Path (Get-TrioStore) 'config.json'
@@ -1339,6 +1340,16 @@ function Invoke-TrioAction([string[]]$Words) {
                     stallId = "$stallId"; before = $before; lastPaused = $during; after = $now }
             }
             throw $usage
+        }
+        'presence' {
+            # trio presence [<seat>] (D080): the server's presence rows, read-only.
+            if ($Words.Count -gt 2 -or ($Words.Count -eq 2 -and $Words[1] -cnotmatch '\A[1-4]\z')) { throw 'Use trio presence [<seat>].' }
+            return Get-TrioPresenceView (Get-TrioInfo) $(if ($Words.Count -eq 2) { [int]$Words[1] } else { 0 })
+        }
+        'crash' {
+            # trio crash <1|2> freeze|resume|kill (D080, test-only, presence.ps1).
+            if ($Words.Count -ne 3 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotin 'freeze', 'resume', 'kill') { throw 'Use trio crash <1|2> freeze|resume|kill.' }
+            return Invoke-TrioCrash (Get-TrioInfo) ([int]$Words[1]) $Words[2]
         }
         'mouse' {
             if (!($Words.Count -eq 1 -or ($Words.Count -eq 3 -and $Words[1] -ceq 'passthrough' -and $Words[2] -cin 'on', 'off'))) { throw 'Use trio mouse [passthrough on|off].' }

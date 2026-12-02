@@ -435,7 +435,7 @@ local function authority()
   function game:ReadActors()
     local heroes = {}
     for slotSeat, slot in pairs(self.session.slots) do
-      if slot.connected then heroes[#heroes + 1] = { id = slotSeat == 1 and 40000 or 40002, kind = "_PlayerUnit",
+      if Session.slotOnline(slot) then heroes[#heroes + 1] = { id = slotSeat == 1 and 40000 or 40002, kind = "_PlayerUnit",
         x = 1, y = 2, hp = 30, maxHp = 30, alive = true, playerId = slotSeat, facing = 0 } end
     end
     return { heroes = heroes, enemies = {},
@@ -459,7 +459,14 @@ local function frames60(server, api, game, count)
     local waiting = g.waiting
     g.waiting = {}
     for _, co in ipairs(waiting) do assert(coroutine.resume(co)) end
-    if server.frame % 3 == 0 then assert(server:step()) end
+    if server.frame % 3 == 0 then
+      -- D080: a joined guest streams one frame per network step (an `up`
+      -- when it has nothing else to send), so it stays online.
+      for _, conn in ipairs(api.streams or {}) do
+        if not conn.closed then conn.incoming = conn.incoming .. frame(Messages.up(0)) end
+      end
+      assert(server:step())
+    end
   end
 end
 
@@ -479,6 +486,8 @@ local function joined(server, api, name)
   local conn = api.connect(Messages.hello(name, nil, 2))
   assert(server:step())
   conn:read()
+  api.streams = api.streams or {}
+  api.streams[#api.streams + 1] = conn
   return conn
 end
 
