@@ -17,7 +17,8 @@ New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $root = if ($env:H2T_TRIO_ROOT) { $env:H2T_TRIO_ROOT } else { "$env:USERPROFILE\Hades2Together\trio-shared" }
 $package = "$root\package"
 
-$g = @{ map = 'F_Boss01'; pre = 'F_PreBoss01'; boss = 'Hecate'; drop = 'MixerFBossDrop'; resource = 'MixerFBoss'; cp = 'bossF' }
+$g = @{ map = 'F_Boss01'; pre = 'F_PreBoss01'; boss = 'Hecate'; drop = 'MixerFBossDrop'; resource = 'MixerFBoss'; cp = 'bossF'; line = '' }
+. "$PSScriptRoot\boss-common.ps1"
 
 # A file the game rewrites while we read it: shared read, retried.
 function Read-Shared([string]$Path) {
@@ -85,24 +86,8 @@ function Puppets([int]$Seat) {
     return "$($fp."guest$Seat".puppets)"
 }
 
-function Main-Unit($rb, [string]$Name) { return @($rb.server.units | Where-Object { $_.name -ceq $Name }) | Select-Object -First 1 }
-function Wait-Fight {
-    $null = Trio @('wait', 'boss', 'stage', '>=', '1', '--unit', $g.boss, '--timeout', '90')
-    $null = Trio @('wait', 'dialogue=idle', '--timeout', '60') -Soft
-    $null = Trio @('wait', 'boss', 'invulnerable', '==', 'none', '--unit', $g.boss, '--timeout', '30') -Soft
-}
-# Pre-state (CLI only, D035): Hecate's stages by retail Damage over each line, then her kill.
 function Kill-Boss {
-    for ($i = 0; $i -lt 16; $i++) {
-        $u = Main-Unit (Trio @('boss', 'status', '--unit', $g.boss)) $g.boss
-        $last = [string]$u.end -ceq 'health:0'
-        if ($u.invulnerable -cne 'none' -or $u.reachedEnd -ceq 'true') {
-            $null = Trio @('wait', 'boss', 'invulnerable', '==', 'none', '--unit', $g.boss, '--timeout', '30') -Soft; continue
-        }
-        if ($last) { break }
-        if ([string]$u.end -cmatch '\Aspawned:') { $null = Trio @('boss', 'spawns', '--unit', $g.boss, '--timeout', '40'); continue }
-        $null = Trio @('boss', 'phase', "$([int]$u.stage + 1)", '--unit', $g.boss)
-    }
+    $null = Push-LastStage $g
     $null = Trio @('boss', 'kill', '--unit', $g.boss, '--timeout', '20')
     $null = Trio @('wait', 'boss', 'completed', '==', 'true', '--unit', $g.boss, '--timeout', '90') -Soft
     $null = Trio @('wait', 'reward', '--timeout', '60') -Soft
@@ -120,11 +105,11 @@ function Enter-Boss {
         $null = Trio @('god', 'all', 'lock')
         $null = Trio @('enter', $g.map)
         $null = Trio @('wait', "guests=$($g.map)", '--timeout', '60')
-        Wait-Fight
+        Wait-Fight $g
         $null = Trio @('checkpoint', 'save', $g.cp)
     } else {
         $null = Trio @('wait', "guests=$($g.map)", '--timeout', '60')
-        Wait-Fight
+        Wait-Fight $g
     }
     $null = Trio @('god', 'all', 'lock')
 }
