@@ -393,6 +393,12 @@ end)
 
 test("D066 + D057: a main story dialogue gathers (talking via a local call, far), plays shared; tie -> initiator", function()
   game.talkMainlineTest = { TestChoice01 = true, TestMain01 = true }
+  -- A hot reload imports a fresh gameplay/seat_state.lua with no main story source while the
+  -- seat context lives on: the marks must count again (live run 27).
+  local SeatState = env.import("gameplay/seat_state.lua")
+  SeatState.setMainlineSource(nil); SeatState.h2tMainlineGame = nil
+  game:SeatContext()
+  eq(SeatState.classify("GameState.TextLinesChoiceRecord", "TestChoice01"), "world", "a marked choice is world again")
   stock.GameState.TextLinesRecord.TestChoice01 = nil
   run.TextLinesRecord.TestChoice01 = nil
   room.TextLinesRecord.TestChoice01 = nil
