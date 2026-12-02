@@ -186,8 +186,10 @@ function Push-Stage($g, [int]$Stage) {
     for ($i = 0; $i -lt 10; $i++) {
         $u = Stage $g
         if ([int]$u.stage -ge $Stage) { return $u }
-        $null = Advance-Until @('boss', 'invulnerable', '==', 'none', '--unit', $g.boss) 40
-        $null = Trio @('boss', 'phase', "$([int]$u.stage + 1)", '--unit', $g.boss, '--timeout', '60')
+        # A stage transition can keep the guardian invulnerable for long (the vow Typhon's summon
+        # presentation, run 9): wait for it, and a crossing blocked by it is tried again.
+        $null = Advance-Until @('boss', 'invulnerable', '==', 'none', '--unit', $g.boss) 150
+        $null = TrioSoft @('boss', 'phase', "$([int]$u.stage + 1)", '--unit', $g.boss, '--timeout', '30')
     }
     return Stage $g
 }
