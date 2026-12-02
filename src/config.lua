@@ -26,6 +26,10 @@ return {
   h2tSaveDir = nil,
   -- D036: seconds the room-entry barrier waits for every seat's roomReady.
   roomSyncTimeout = 30,
+  -- D079 guard: seconds without any player server step before a held room start is
+  -- released (reason "server idle"). A stalled authority keeps the hold; a closed
+  -- player server releases it at once (reason "server closed").
+  roomSyncIdleSeconds = 30,
   -- Guest view: seconds a map follow may load before it fails and is retried
   -- (below roomSyncTimeout, so the retry can still make the same room).
   followTimeout = 20,
@@ -34,6 +38,11 @@ return {
   -- network step) before the seat is suspect (still online, readback only)
   -- and offline (it leaves votes, gatherings and barriers; its connection is
   -- closed). Timeout protection only (D079); a closed connection is offline at once.
+  -- D079 guard: seconds a player connect may take before it fails (net/tcp.lua); the
+  -- connect ends on its own signal, this only bounds a server that never answers.
+  connectSeconds = 10,
+  -- D079 guard: seconds a connected player waits for the authority's welcome before it reconnects.
+  welcomeSeconds = 20,
   presenceSuspectSeconds = 3,
   presenceOfflineSeconds = 10,
   devPort = 27779,

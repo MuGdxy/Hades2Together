@@ -18,12 +18,15 @@ local Puppet = import("hack/puppet.lua")
 local Present = import("client/present.lua")
 local Gate = import("hack/guest_gate.lua")
 local ExitPrompt = import("client/exit_prompt.lua")
+local HubLocal = import("client/hub_local.lua")
 local Camera = import("gameplay/camera.lua")
 local CameraWindow = import("hack/camera.lua")
 local WalletHud = import("client/wallet_hud.lua")
 local SeatWallet = import("gameplay/seat_wallet.lua")
 local DialogueView = import("client/dialogue_view.lua")
 local TalkLocal = import("client/talk_local.lua")
+local SeatUplink = import("client/seat_uplink.lua")
+local StoryView = import("client/story_view.lua")
 
 local function finite(value)
   return type(value) == "number" and value == value and math.abs(value) < math.huge
@@ -55,10 +58,15 @@ function View.validEv2(msg, capacity)
 end
 
 function View.new(reader)
-  return { snaps = {}, events = {}, puppets = Puppet.new(), received = 0, played = 0,
+  local view = { snaps = {}, events = {}, puppets = Puppet.new(), received = 0, played = 0,
     eventCounts = {}, deviation = { samples = 0 }, ui = {}, instStart = {}, dropped = {}, stream = 1,
     present = Present.new(reader), derived = {}, presentCalls = { derived = 0, fallback = 0 }, presentCovered = 0,
-    fallbackClips = {}, exitPrompt = ExitPrompt.new(), talkView = DialogueView.new(), talkLocal = TalkLocal.new(), damageText = View.newDamageText() }
+    fallbackClips = {}, exitPrompt = ExitPrompt.new(), talkView = DialogueView.new(), damageText = View.newDamageText(),
+    hub = HubLocal.new() }
+  -- The seat's one uplink (client/seat_uplink.lua), shared by its private dialogue and its Crossroads local play.
+  view.uplink = SeatUplink.new()
+  view.talkLocal = TalkLocal.new(view.uplink)
+  return view
 end
 
 -- D041 damage numbers: the hp seen in snap2 (and hud[seat] for the own hero),
@@ -673,6 +681,7 @@ update = function(view, g, now, seat, heroId, localRoom)
   view.walletHud = view.walletHud or WalletHud.new()
   WalletHud.update(view.walletHud, g, view.ownWallet)
   -- Dialogue (D056) and its choice vote (D057): the newest room.dlg state.
+  view.story = view.story or StoryView.new()
   view.talkView = view.talkView or DialogueView.new()
   DialogueView.update(view.talkView, g, newest.room.dlg, seat, now, view.newestAt, names, view.talk)
   -- D066: the gathering prompt of a main story dialogue.
@@ -714,7 +723,9 @@ update = function(view, g, now, seat, heroId, localRoom)
         Puppet.place(puppets, g, p, x, y, angle)
         if ent.c == "obj" then Puppet.objectState(puppets, g, p, ent.st) end
         if ent.c == "hero" then Puppet.label(puppets, g, p, names[ent.s]) end
-        if ent.c == "hero" or ent.c == "unit" then present(view, g, p, ent) end
+        -- The story scenes (M0 G12/G13): a hero puppet in a form or hidden.
+        local storyDrawn = ent.c == "hero" and StoryView.puppet(view.story, g, p, ent, a.room)
+        if (ent.c == "hero" or ent.c == "unit") and not storyDrawn then present(view, g, p, ent) end
         local pending = view.pendingClip and view.pendingClip[ent.k]
         if pending then
           view.pendingClip[ent.k] = nil
@@ -724,9 +735,12 @@ update = function(view, g, now, seat, heroId, localRoom)
     end
   end
   Puppet.sweep(puppets, g)
+  -- The story scenes (M0 G12/G13): this window's own hero and the credits' scroll.
+  StoryView.update(view.story, g, a.room, seat, heroId)
   -- D047 P5 frame-all: this window's camera holds its own hero and the other live seats.
   view.camera = view.camera or Camera.new()
-  local okCamera, errCamera = pcall(CameraWindow.guest, view.camera, g, heroId, seat, a, puppets, localRoom, now)
+  local okCamera, errCamera = pcall(CameraWindow.guest, view.camera, g, heroId, seat, a, puppets, localRoom, now,
+    StoryView.camera(view.story, a.room, seat))
   if not okCamera then view.camera.error = tostring(errCamera) end
   View.damageNumbers(view, g, view.presentTick, heroId)
   local queue = view.events
@@ -757,6 +771,7 @@ function View.lines(view, g, lines)
     tostring(sent.door or "none"), tostring(sent.ok), sent.reason and (tostring(sent.reason):gsub("%s", "_")) or "none",
     sent.at) or "exitSent none"
   ExitPrompt.lines(view.exitPrompt, g, lines)
+  StoryView.lines(view.story or StoryView.new(), g, lines, view.puppets)
   lines[#lines + 1] = Camera.line(view.camera or Camera.new(), "camera")
   WalletHud.lines(view.walletHud, g, view.ownWallet, lines)
   -- D056/D057: the dialogue state of the newest snapshot, the last request sent and the guest's dialogue view.
@@ -766,6 +781,7 @@ function View.lines(view, g, lines)
     talk.at, talk.local_ and "local" or "authority") or "talkSent none"
   DialogueView.lines(view.talkView, g, lines)
   TalkLocal.lines(view.talkLocal, lines)
+  if view.uplink then lines[#lines + 1] = SeatUplink.line(view.uplink) end
   Puppet.doorLines(view.puppets, lines)
   local counts = {}
   for kind, count in pairs(view.eventCounts) do counts[#counts + 1] = kind .. "=" .. count end

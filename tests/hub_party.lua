@@ -198,7 +198,8 @@ local View = env.import("client/view.lua")
 local server = assert(Server.live(socket, 0, authority))
 local clients = {}
 local function pumpUntil(check)
-  local deadline = socket.gettime() + 2
+  -- check() is the completion signal; 30 s only guards a dead socket (D079 for tests).
+  local deadline = socket.gettime() + 30
   repeat
     authority:UpdateInputOwner()
     assert(server:step())

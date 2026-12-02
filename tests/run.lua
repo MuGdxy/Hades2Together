@@ -244,11 +244,22 @@ test("rules modules do not touch the game", function()
     ["hack/seat_down.lua"] = true, ["client/local_seat.lua"] = true, ["dev/status.lua"] = true,
     ["hack/own_config.lua"] = true, ["hack/dialogue.lua"] = true, ["hack/seat_block.lua"] = true,
     ["hack/aggro.lua"] = true, ["hack/seat_use.lua"] = true, ["hack/camera.lua"] = true, -- D047 P5
+    ["hack/seat_world.lua"] = true, -- world events on every seat (D081, bossmp)
     ["hack/reward_kinds.lua"] = true, -- lead 1B: reward kinds decided per seat
     ["hack/enemy_scale.lua"] = true, -- D058-7: enemy health/damage by the online count
     ["hack/closure_link.lua"] = true, -- D088: players carry their own closure in and out
+    -- The story scenes (M0 G11-G13, docs/story.md): Game parts, and the guest window's
+    -- presentation of the remembrance and the credits on its own hero (retail functions).
+    ["hack/quest_log.lua"] = true, ["hack/flashback.lua"] = true, ["hack/credits.lua"] = true,
+    ["client/story_view.lua"] = true,
     -- The guest's local private dialogue (D075) runs the stock narrative in its own process.
     ["client/talk_local.lua"] = true,
+    -- The Crossroads local mode (D068): the hub state of the run, sent and installed.
+    ["hack/hub_mode.lua"] = true, ["client/hub_local.lua"] = true,
+    -- The seat uplink's receiver writes the seat's partition and reduces world increments (H4, H3.5).
+    ["hack/seat_uplink.lua"] = true, ["gameplay/world_merge.lua"] = true, ["hack/hub_claim.lua"] = true, ["hack/hub_talk.lua"] = true,
+    -- perseat's partition table names the GameState/CurrentRun keys it classifies.
+    ["gameplay/seat_state.lua"] = true, ["hack/seat_personal.lua"] = true,
     ["def.lua"] = true,
     ["config.lua"] = true,
   }

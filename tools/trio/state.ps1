@@ -40,20 +40,37 @@ function Sync-TrioPresets($Info) {
 }
 
 # One state command through the server's dual-state-control.txt; the reply is
-# dual-state-reply-<id>.txt (first line ok|failed, then rows).
-function Invoke-TrioState($Info, [string]$Line, [int]$TimeoutMs = 5000) {
+# dual-state-reply-<id>.txt (first line ok|failed, then rows). The reply is the
+# completion signal; the timeout only guards a probe that is gone (D079), so it
+# is long enough for a loaded machine or a server reading a map.
+function Invoke-TrioState($Info, [string]$Line, [int]$TimeoutMs = 30000) {
     $profile = Get-TrioProfile $Info 'server'
     $id = [Guid]::NewGuid().ToString('N').Substring(0, 12)
     $reply = "$profile\dual-state-reply-$id.txt"
-    $stream = [IO.File]::Open("$profile\dual-state-control.txt", [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
-    try { $bytes = [Text.Encoding]::UTF8.GetBytes("$id $Line`n"); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
     $deadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMs)
+    # Another process may hold either file for a moment (the probe or a stand-in renaming it, a
+    # virus scanner or the indexer opening a new file): a sharing violation means "not yet",
+    # tried again until the deadline, never a failure of its own (seen under load).
+    $sent = $false
+    while (!$sent) {
+        try {
+            $stream = [IO.File]::Open("$profile\dual-state-control.txt", [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+            try { $bytes = [Text.Encoding]::UTF8.GetBytes("$id $Line`n"); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+            $sent = $true
+        } catch [IO.IOException] {
+            if ([DateTime]::UtcNow -ge $deadline) { return [ordered]@{ ok = $false; header = "could not write the state control file in $TimeoutMs ms: $($_.Exception.Message)"; rows = @() } }
+            Start-Sleep -Milliseconds 20
+        }
+    }
     while ([DateTime]::UtcNow -lt $deadline) {
         if (Test-Path -LiteralPath $reply) {
-            $lines = @([IO.File]::ReadAllLines($reply))
-            Remove-Item -LiteralPath $reply -ErrorAction SilentlyContinue
-            $rows = @($lines | Select-Object -Skip 1 | ForEach-Object { $_.Trim() })
-            return [ordered]@{ ok = $lines[0] -cmatch '\Aok '; header = $lines[0]; rows = $rows }
+            $lines = $null
+            try { $lines = @([IO.File]::ReadAllLines($reply)) } catch [IO.IOException] { }
+            if ($null -ne $lines) {
+                Remove-Item -LiteralPath $reply -ErrorAction SilentlyContinue
+                $rows = @($lines | Select-Object -Skip 1 | ForEach-Object { $_.Trim() })
+                return [ordered]@{ ok = $lines[0] -cmatch '\Aok '; header = $lines[0]; rows = $rows }
+            }
         }
         Start-Sleep -Milliseconds 20
     }

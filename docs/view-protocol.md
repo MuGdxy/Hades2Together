@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | `ack` | `{ [1] = 880, [2] = 412 }` | 长度为 `maxPlayers` 的数组，空席为 `0`（Codec 没有稀疏数组和数字键对象）。 |
 | `hud` | `{ [2] = {...} }` | 长度为 `maxPlayers` 的数组，空席为 `false`；有英雄的席为 `{ hp, mhp, mp, mmp }`。`mp/mmp` 取该席单位表的 `Mana/MaxMana`，没有则为 0。 |
-| `room` | 必有 | 权威没有已加载房间（读图中、标题）时省略，`ents` 为空。对话状态 `room.dlg` 见下节“对话与选项投票”。`combat` = 本房遭遇存在且 `Completed == false`；`exits` = `room.ExitsUnlocked`。另有 `sync = "waiting" \| "running"` 与 `wait = { 席, ... }`（进房同步屏障，见下节；权威总是发送，校验时两者可省略以兼容旧轨迹，`wait` 出现时 `sync` 必须出现）。 |
+| `room` | 必有 | 权威没有已加载房间（读图中、标题）时省略，`ents` 为空。对话状态 `room.dlg` 见下节“对话与选项投票”。`combat` = 本房遭遇存在且 `Completed == false`；`exits` = `room.ExitsUnlocked`。另有 `sync = "waiting" \| "running"` 与 `wait = { 席, ... }`（进房同步屏障，见下节；权威总是发送，校验时两者可省略以兼容旧轨迹，`wait` 出现时 `sync` 必须出现）。`tm`（bossmp M4）= 席位单位的世界时间倍率（原版 `GetPlayerGameplayElapsedTimeMultiplier` × 最低的 `MapState.SimSpeedChanges` 比例），只在小于 1 时发送，范围 [0, 1)；访客本席按它设置本地英雄的 `ElapsedTimeMultiplier`（`docs/seat-context.md` §15.5）。 |
 | `part`、`parts` | 无 | 超过 `Codec.MAX_BYTES - 1024` 字节或 1024 个实体时按 `ents` 二分拆片，每片带 `part`（1 起）和 `parts`，并重复 `tick/time/room/ack/hud`。访客按同一 `tick` 合并全部分片。未拆分时不带这两个字段。 |
 | 实体 `id` | 地图对象另给 | 所有实体都带原生 `id`（英雄、敌人也带，便于调试）。访客只对地图自带对象用 `id` 直接作用到本地对象。 |
 | 实体 `sub` | 无 | `obj` 的种类：`door`、`loot`（`LootObjects`，祝福等奖励）、`pickup`（`MapState.ActiveObstacles` 中 `OnUsedFunctionName == "UseConsumableItem"` 的消耗品）、`breakable`（`GenusName == "Breakable"` 或带 `BreakableValueOptions`）。 |
@@ -81,7 +81,7 @@
 - 访客 → 权威：`{ t = "roomReady", inst = <int> }`（`Messages.roomReady`/`Messages.validRoomReady`；只允许这两个字段，`inst` ≥ 1 的整数；席位由连接决定）。只有声明 `view = 2` 的玩家连接可以发；未声明 v2 的连接发来回 `error "roomReady requires view 2"`，格式错误回 `error "invalid roomReady"`（都不断开）；watch 连接发任何消息都按只读规则断开。
 - 访客何时发（D036 的“已加载同一房间实例”）：收到该 `inst` 的 snap2、本地地图与之相同（`view.lua` 每帧调用 `view.onRoom(inst, name, g)`），且 `Gate.follow` 的加载完成、`GuestStartRoom` 结束（`Gate.started`：当前房间记录名字相同且带 `H2TGuestStarted`），每个 `inst` 一次。不要求本席对齐：权威端访客席单位要等首席输入绑定（`IsInputAllowed`），而原版 `StartRoom` 在屏障点之前已加了 `StartRoom` 输入块，到房间演出之后才移除，所以挂起期间席位单位不会出现（实机读回）。本席对齐照旧在放行、席位单位出现之后进行。
 - 需要等待的席位（每个服务器步重算）：拥有本席、连接未关闭、声明 `view = 2` 的玩家连接。离线席位（D022）、watch、未声明 v2 的连接不阻塞；等待中掉线的席位随即不再阻塞。
-- 放行：需要的席位都已对当前 `inst` 报告（原因 `ready`；没有需要的席位时为 `no guests`）；或超时（默认 30 秒，`config.roomSyncTimeout` 可改，原因 `timeout`，并记录缺席席位）；或服务器停止步进超过 2 秒（`server idle`）。没有玩家服务器（`Server.live` 未运行）时不挂起。
+- 放行：需要的席位都已对当前 `inst` 报告（原因 `ready`；没有需要的席位时为 `no guests`）；或超时（默认 30 秒，`config.roomSyncTimeout` 可改，原因 `timeout`，并记录缺席席位）；或玩家服务器关闭（信号，`Server:close`，原因 `server closed`）。D079：权威卡顿（读图、机器负载）不放开屏障；只有完全没有服务器步进超过 `config.roomSyncIdleSeconds`（默认 30 秒，保护值）才以 `server idle` 放开。`roomSync` 读回行带 `idle=`。没有玩家服务器（`Server.live` 未运行）时不挂起。
 - 忽略：`inst` 未知（权威还没读到被挂起的房间）、旧 `inst`、重复、房间已在运行（`running`，例如房间运行中才加入的访客）。忽略计数在状态行 `messages=`。
 - 挂起期间权威照常每 0.05 秒发送 snap/snap2/ev2，`room` 是新房间，`room.sync = "waiting"`，`room.wait` = 尚未就绪的席位。挂起中的协程每帧检查一次，放行时刻（`releasedAt`）在最后一个 `roomReady` 到达后最多一帧。
 
@@ -127,6 +127,13 @@ roomSync phase=running inst=7 room=F_Combat01 ready=2@1733071234.512 wait=none s
 - 访客 → 权威：`{ t = "talk", op = "advance"|"vote", k = <1..8>? }`（`Messages.talk`/`validTalk`；`k` 只随 `vote` 且必须有；席位由连接决定）。在访客发送白名单（`Client.SEND.talk = "choice"`）。权威在下一个服务器步以该连接的席位调用 `Game:Talk`；格式错误回 `error "invalid talk"`，被拒绝回 `error "talk <op>: <原因>"`（都不断开）。
 - snap2 `room.dlg`：列表，每个正在对话的席一项（D063 各自对话；`by` 交互者，`sh` 共享对话 D064）。每项：`id`、`name`、`by`、`src`、`n` 行号、`sp`/`key`/`raw`/`pt`/`box`/`nar` 这一行的说话者、文本键或原文、头像、框、旁白、`wait` = `advance`/`choice`/`none`、`ch` 选项键、`vote = { left, votes, res, dec }`（只在主线选择），`votes` 每席 `k`/`0` 未投/`-1` 离线）。没有对话时省略。校验 `Messages.validDialogue`。只带键，不带本地化后的字符串（D065）。
 - `hud[席].blk`：权威阻断该席输入的全部原因（`Game:SeatInputBlock`，排序的字符串列表：`talk` 对话只阻断交互者本席、`cutscene`、`stock:<原版封锁名或 flag>` 原版封锁按席，P7 `docs/seat-context.md` §12）；`hud[席].bmv = true`：只封了攻击，仍可移动。有 `blk` 且没有 `bmv` 时访客本地英雄暂停在权威位置（`ownSeat pausedBy=blocked`）。不阻断时都省略。
+
+## 故事场景（M0 G12/G13，[story](story.md)）
+
+- `room.fb = { by, form, ph }`：回忆房进行中（`hack/flashback.lua`）。`by` 扮演的席，`form` 形象（`Chronos`），`ph` = `on`（扮演中）| `back`（原版正在把扮演者换回）。
+- `room.cr = { ph, el, dur }`：片尾房（`hack/credits.lua`）。`ph` = `finale` | `scroll` | `ended` | `done`；`el` 滚动已进行的游戏秒数；`dur` 时间表的滚动长度。
+
+两者都是状态：窗口按它们换装、隐藏、滚动（`client/story_view.lua`），不进同步判定。
 
 ## ev2 与 §9 的差异
 

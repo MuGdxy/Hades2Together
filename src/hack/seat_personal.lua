@@ -242,6 +242,10 @@ end
 -- Puts seat `seat`'s personal values into GameState and CurrentRun.
 function Personal.switch(P, g, seat)
   if seat == nil or not Personal.attach(P, g) then return end
+  -- Parked (below): the process holds no seat until unpark.
+  if P.parked then P.n.parkedSwitch = (P.n.parkedSwitch or 0) + 1; return end
+  -- A seat task holds its seat while park is lifted (Personal.hold).
+  if P.pin ~= nil and seat ~= P.pin then P.n.pinnedSwitch = (P.n.pinnedSwitch or 0) + 1; return end
   runCheck(P, g)
   if P.owner == seat then return end
   local gs, run = g.GameState, g.CurrentRun
@@ -284,6 +288,91 @@ function Personal.detach(P, g)
     end
   end
   P.attached, P.owner = false, nil
+end
+
+-- No seat holds the live tables (hub local mode, D068 rule 6: the authority
+-- only stores and arbitrates; its own process is nobody's). The holding
+-- seat's values are stored; the live personal keys become a scratch copy
+-- (without world entries; the world entries of split tables move into it,
+-- so world writes stay live). Writes to the scratch are nobody's and are
+-- dropped at unpark. Every seat's values are then its stored tables
+-- (Personal.value, partition, applyOps). switch does nothing while parked.
+-- hub: live run 12 (the authority's own stock hub voice lines went into the
+-- rest seat's partition and diverged from that seat's uploaded records).
+function Personal.park(P, g)
+  if not Personal.attach(P, g) then return false end
+  if P.parked then return true end
+  runCheck(P, g)
+  local gs, run = g.GameState, g.CurrentRun
+  if P.owner ~= nil then stash(P, g) end
+  for _, key in ipairs(GAME_KEYS) do
+    local scratch = own("GameState", key, gs[key])
+    move(P, "GameState", key, gs[key], scratch)
+    gs[key] = scratch
+  end
+  if type(run) == "table" then
+    for _, key in ipairs(RUN_KEYS) do
+      local scratch = own("CurrentRun", key, run[key])
+      move(P, "CurrentRun", key, run[key], scratch)
+      run[key] = scratch
+    end
+  end
+  P.owner, P.parked = nil, true
+  P.n.parks = (P.n.parks or 0) + 1
+  return true
+end
+
+-- A seat-context task while parked (a world purchase, a gift, a hub claim:
+-- the authority runs retail in one seat's context): park is lifted for the
+-- task (switch works again) and comes back when the last such task ends.
+-- The rest hero is seat 1's hero, so rest and a seat-1 task cannot be told
+-- apart by the hero: the tasks say so.
+-- restSeat: the seat whose hero is the rest hero (the stock seat). A task of
+-- that seat sets no other hero (its hero already is CurrentRun.Hero), so the
+-- rest seat's tables are put live here; a task of another seat switches as
+-- usual (hub claim stock test: a seat-1 task saw the scratch copy).
+-- seat: the task's seat; its tables are put live and pinned while park is
+-- lifted: a switch to another seat (the seat context restoring its rest hero
+-- between a task's waits; a guest seat has no hero on the authority in local
+-- mode) is ignored until the last task ends (hub live run 34).
+-- Nested tasks of different seats (a team gift charges the other seats
+-- while the giver's task runs; hub live run 37) stack their pins: the inner
+-- task's seat is live until it ends, then the outer one's again.
+function Personal.hold(P, g, seat)
+  P.holds = (P.holds or 0) + 1
+  if P.parked then P.parked, P.parkSuspended = nil, true end
+  if P.parkSuspended then
+    P.pins = P.pins or {}
+    P.pins[#P.pins + 1] = P.pin or false
+    if seat ~= nil then
+      P.pin = nil
+      Personal.switch(P, g, seat)
+      P.pin = seat
+    end
+  end
+end
+
+function Personal.release(P, g)
+  P.holds = math.max(0, (P.holds or 1) - 1)
+  if P.holds == 0 and P.parkSuspended then
+    P.parkSuspended, P.pin, P.pins = nil, nil, nil
+    Personal.park(P, g)
+  elseif P.parkSuspended and P.pins and #P.pins > 0 then
+    local outer = table.remove(P.pins)
+    P.pin = nil
+    if outer then Personal.switch(P, g, outer) end
+    P.pin = outer or nil
+  end
+end
+
+-- Ends park: `seat` (the rest seat) holds the live tables again.
+function Personal.unpark(P, g, seat)
+  if P.parkSuspended then P.parkSuspended = nil; return true end
+  if not P.parked then return false end
+  P.parked = nil
+  P.n.unparks = (P.n.unparks or 0) + 1
+  if seat ~= nil then Personal.switch(P, g, seat) end
+  return true
 end
 
 -- The values of `seat` for personal key `key` now (live tables), whether or

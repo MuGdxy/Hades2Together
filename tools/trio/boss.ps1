@@ -40,7 +40,7 @@ function Read-TrioGuestBoss($Info, [string]$Guest) {
     return $out
 }
 
-function Invoke-TrioBossLine($Info, [string]$Line, [int]$TimeoutMs = 5000) {
+function Invoke-TrioBossLine($Info, [string]$Line, [int]$TimeoutMs = 30000) {
     $r = Invoke-TrioState $Info $Line $TimeoutMs
     $parsed = ConvertFrom-TrioBossRows $r.rows
     $parsed.ok = $r.ok; $parsed.reply = $r.header
@@ -105,7 +105,7 @@ function Get-TrioBossSuffix($Opts) {
 }
 
 function Invoke-TrioBossAction([string[]]$Words) {
-    $usage = 'Use trio boss status [--unit <sel>] | hp <n|p%> [--unit <sel>] [--seat 1|2] | phase <k> [--unit <sel>] [--seat 1|2] [--timeout s] | kill [--unit <sel>] [--seat 1|2] [--timeout s] | spawns [--unit <sel>] [--timeout s].'
+    $usage = 'Use trio boss status [--unit <sel>] | hp <n|p%> [--unit <sel>] [--seat 1|2] | phase <k> [--unit <sel>] [--seat 1|2] [--timeout s] | kill [--unit <sel>] [--seat 1|2] [--timeout s] | spawns [--unit <sel>] [--timeout s] | weapon <WeaponName> [--unit <sel>].'
     if ($Words.Count -lt 2) { throw $usage }
     $o = Get-TrioBossOptions $Words 2
     $suffix = Get-TrioBossSuffix $o
@@ -135,7 +135,9 @@ function Invoke-TrioBossAction([string[]]$Words) {
             $ids = @($r.damage | ForEach-Object { $_.id })
             $begin = [DateTime]::UtcNow
             $deadline = $begin.AddSeconds($timeout)
+            $stagePolls = 0
             do {
+                $stagePolls++
                 $now = @($ids | ForEach-Object { (Invoke-TrioBossLine $info "boss status --unit $_").units | Select-Object -First 1 })
                 $done = @($now | Where-Object { $_ -and $_.stage -cmatch '\A\d+\z' -and [int]$_.stage -ge $k }).Count -eq $ids.Count
                 if (!$done) { Start-Sleep -Milliseconds 100 }
@@ -143,7 +145,7 @@ function Invoke-TrioBossAction([string[]]$Words) {
             $stageMs = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds
             $after = Get-TrioBossReadback $info $o.unit 5
             if (!$done) { throw "trio boss phase ${k}: stage did not reach $k within $timeout s: $(($now | ForEach-Object { "id=$($_.id) stage=$($_.stage) hp=$($_.hp) end=$($_.end) invulnerable=$($_.invulnerable)" }) -join '; ')" }
-            return [ordered]@{ action = "boss phase $k$suffix"; before = $before.units; damage = $r.damage; stageMs = $stageMs; after = $after }
+            return [ordered]@{ action = "boss phase $k$suffix"; before = $before.units; damage = $r.damage; stageMs = $stageMs; stagePolls = $stagePolls; after = $after }
         }
         'kill' {
             if ($o.rest.Count) { throw $usage }
@@ -161,6 +163,13 @@ function Invoke-TrioBossAction([string[]]$Words) {
             $after = Get-TrioBossReadback $info $o.unit 5
             if (!$dead) { throw "trio boss kill: not dead within $timeout s: $(($now.units | ForEach-Object { "id=$($_.id) hp=$($_.hp) stage=$($_.stage) phase=$($_.phase) end=$($_.end)" }) -join '; ') damage: $(($r.damage | ForEach-Object { "stop=$($_.stop) after=$($_.after)" }) -join '; ')" }
             return [ordered]@{ action = "boss kill$suffix"; before = $before.units; damage = $r.damage; after = $after }
+        }
+        'weapon' {
+            # bossmp (combat-risk §5.1): the unit's next attack is that retail weapon (enemy.ForcedNextWeapon).
+            if ($o.rest.Count -ne 1 -or $o.seat -or $o.rest[0] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage }
+            $r = Invoke-TrioBossLine (Get-TrioInfo) "boss weapon $($o.rest[0])$suffix"
+            if (!$r.ok) { throw "trio boss weapon: $($r.reply)" }
+            return [ordered]@{ action = "boss weapon $($o.rest[0])$suffix"; reply = $r.reply; units = $r.units }
         }
         'spawns' {
             if ($o.rest.Count -or $o.seat) { throw $usage }
@@ -239,7 +248,7 @@ function Get-TrioGuestScreens($Info) {
 # (stage, hp, pct, dead, phase, invulnerable, spawnedDone, ...), else of the room row
 # (completed, exitsUnlocked, cleared, encounter, ...), else of the screen row (runClear).
 function Test-TrioBossCondition($Info, $Arg) {
-    $r = Invoke-TrioBossLine $Info ('boss status' + $(if ($Arg[3]) { " --unit $($Arg[3])" } else { '' })) 2000
+    $r = Invoke-TrioBossLine $Info ('boss status' + $(if ($Arg[3]) { " --unit $($Arg[3])" } else { '' }))
     $u = $r.units | Select-Object -First 1
     $value = $null
     foreach ($row in @($u, $r.room, $r.screen)) { if ($row -and $row.Contains($Arg[0])) { $value = $row[$Arg[0]]; break } }

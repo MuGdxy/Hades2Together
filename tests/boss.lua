@@ -34,6 +34,8 @@ local function fakeGame()
   function g.Damage(victim, args)
     g.calls[#g.calls + 1] = args
     if victim.InvulnerableFlags and next(victim.InvulnerableFlags) then return end
+    -- retail ProcessHealthBuffer: a hit shield takes the whole hit (CombatLogic.lua:1647)
+    if (victim.HitShields or 0) > 0 then victim.HitShields = victim.HitShields - 1; return end
     local amount = math.floor(args.DamageAmount * (args.AttackerTable and g.multiplier or 1) + 0.5)
     if victim.AIEndHealthThreshold then
       local remaining = victim.Health - victim.MaxHealth * victim.AIEndHealthThreshold + 1
@@ -273,6 +275,37 @@ do
   assert(ok, summary)
   eq(hecate.IsDead, true, "dead before the presentation's wait"); eq(field(has(rows, "^damage "), "stop"), "dead")
   eq(#threads, 2, "both waits kept by the scheduler")
+end
+
+-- bossmp: a named non-guardian enemy (a mini-boss) is selectable; boss weapon
+-- writes the retail ForcedNextWeapon the AI reads.
+do
+  local g = fakeGame()
+  g.WeaponData = { ChronosUltimate = {}, FogEmitterSlam = {} }
+  local chronos = unit(g, 700, "Chronos", 20000, { AIStages = hecateStages, AIStageActive = 5 })
+  g.ActiveEnemies[710] = { ObjectId = 710, Name = "FogEmitter_Elite", MaxHealth = 900, Health = 900 }
+  local state = {}
+  eq(Boss.select(g, state, "FogEmitter_Elite")[1].ObjectId, 710, "a mini-boss by name")
+  eq(Boss.select(g, state, "710")[1].ObjectId, 710, "a mini-boss by id")
+  eq(Boss.select(g, state, nil)[1], chronos, "the main guardian is still a guardian only")
+  local ok, summary, rows = Boss.command(g, { "boss", "weapon", "ChronosUltimate" }, { state = state })
+  assert(ok, summary)
+  eq(chronos.ForcedNextWeapon, "ChronosUltimate", "forced next weapon")
+  eq(field(has(rows, "^weapon "), "forced"), "ChronosUltimate", "readback")
+  ok, summary = Boss.command(g, { "boss", "weapon", "NoSuchWeapon" }, { state = state })
+  eq(ok, false, "unknown weapon refused"); eq(summary, "no retail weapon NoSuchWeapon")
+end
+
+-- bossmp D6: a hit shield (Chronos' battle standards on the vow Typhon) takes one whole hit; the probe
+-- counts it and hits again instead of reading "blocked".
+do
+  local g = fakeGame()
+  local head = unit(g, 800, "TyphonHead", 65000, { AIStages = hecateStages, AIStageActive = 1, AIEndHealthThreshold = 0.66, HitShields = 2 })
+  local ok, summary, rows = Boss.command(g, { "boss", "hp", "60000" }, {})
+  assert(ok, summary)
+  local d = has(rows, "^damage ")
+  eq(field(d, "shields"), "2", "two shields spent"); eq(head.Health, 60000, "then the hit landed")
+  eq(field(d, "stop"), "reached", "not blocked")
 end
 
 -- The guest view probe that writes view-boss.txt compiles (it is spliced into

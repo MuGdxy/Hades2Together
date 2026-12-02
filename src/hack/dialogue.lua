@@ -158,6 +158,17 @@ end
 Part.SHARED_SKIP = { "OnScreenOpened", "OnScreenCloseStarted", "OnScreenCloseFinished", "HideCombatUI", "ShowCombatUI",
   "AltAspectRatioFramesShow", "AltAspectRatioFramesHide" }
 
+-- The key of the running task (the main chunk has no coroutine in Lua 5.1).
+local MAIN = {}
+local function taskKey() return coroutine.running() or MAIN end
+
+-- The initiator of a team event's shared dialogue (Game:RunSharedDialogue)
+-- in this task, nil outside one: bound to the task that started the event and
+-- the tasks it started, so a dialogue reached after waits is still shared.
+function Game:TalkSharedBy()
+  return self.talkSharedBy ~= nil and self.talkSharedBy[taskKey()] or nil
+end
+
 -- True in the shared dialogue's task and the tasks it started.
 function Game:TalkSharedTask()
   return self.talkSharedTasks ~= nil and self.talkSharedTasks[coroutine.running()] == true
@@ -182,7 +193,8 @@ end
 --   Part.SHARED_SKIP  the dialogue screen and combat UI, skipped in the shared tasks;
 --   thread            a task started inside a seat's use belongs to that seat
 --                     (a dialogue it starts after a wait is still that
---                     seat's own); one started by the shared dialogue is part of it.
+--                     seat's own); one started by the shared dialogue is part of it;
+--                     one started inside a team event keeps its initiator.
 function Game:TalkHooks()
   local hooks = {
     { "PlayTextLines", function(nextFn, ...) return self:TalkPlay(nextFn, ...) end },
@@ -201,17 +213,20 @@ function Game:TalkHooks()
     { "thread", function(nextFn, fn, ...)
       local seat = self.talkUser or (self.talkOwner and self.talkOwner[coroutine.running()])
       local shared = self:TalkSharedTask()
-      if (seat or shared) and type(fn) == "function" then
-        local owners, tasks = self.talkOwner, self.talkSharedTasks
+      local sharedBy = self:TalkSharedBy()
+      if (seat or shared or sharedBy) and type(fn) == "function" then
+        local owners, tasks, events = self.talkOwner, self.talkSharedTasks, self.talkSharedBy
         -- The stock scheduler pools its coroutines (Main.lua getCoroutine): the
         -- mark lasts while this task's function runs, not the coroutine's life.
         return nextFn(function(...)
           local co = coroutine.running()
           if seat and owners then owners[co] = seat end
           if shared and tasks then tasks[co] = true end
+          if sharedBy and events then events[co] = sharedBy end
           local results = table.pack(pcall(fn, ...))
           if seat and owners and owners[co] == seat then owners[co] = nil end
           if shared and tasks and tasks[co] then tasks[co] = nil end
+          if sharedBy and events and events[co] == sharedBy then events[co] = nil end
           if not results[1] then error(results[2], 0) end
           return table.unpack(results, 2, results.n)
         end, ...)
@@ -237,11 +252,18 @@ function Game:TalkActionSeat()
   return self.talkUser or (self.talkOwner and self.talkOwner[coroutine.running()]) or nil
 end
 
--- D064 team events (perseat): a dialogue `seat` starts inside fn is shared.
+-- D064 team events (perseat): every dialogue played by the task running fn,
+-- and by the tasks it starts (the thread hook), is shared with `seat` as its
+-- initiator, however many waits come first (retail GiveGift waits before its
+-- PlayTextLines; lead, hub h7gift). The mark belongs to those tasks, not to
+-- "the next PlayTextLines call" of the whole game.
 function Game:RunSharedDialogue(seat, fn, ...)
-  self.talkSharedNext = seat
+  self.talkSharedBy = self.talkSharedBy or setmetatable({}, { __mode = "k" })
+  local marks, key = self.talkSharedBy, taskKey()
+  local before = marks[key]
+  marks[key] = seat
   local results = table.pack(pcall(fn, ...))
-  self.talkSharedNext = nil
+  marks[key] = before
   if not results[1] then error(results[2], 0) end
   return table.unpack(results, 2, results.n)
 end
@@ -270,46 +292,22 @@ function Game:TalkGatherReasons(npc)
   for seat in pairs(self.session and self.session.slots or {}) do
     if not on[seat] then reasons[seat] = "offline"
     elseif t and Dialogue.localOpen(t, seat) then reasons[seat] = "talking"
+    -- The remembrance (hack/flashback.lua, D061-8): a watcher is held and
+    -- hidden and already watches the actor's scene; it is with the team.
+    elseif type(self.FlashbackHolds) == "function" and self:FlashbackHolds(seat) then reasons[seat] = "ok"
     elseif not self:SeatInUseReach(seat, npc) then reasons[seat] = "far"
     else reasons[seat] = "ok" end
   end
   return reasons
 end
 
--- Personal state of a seat (perseat; D058-4, D068-1): perseat's
--- hack/seat_personal.lua keeps one partition per player and swaps it with the
--- seat context. A local dialogue's records are written into the seat's
--- partition through its one write entry Game:SeatPersonalApply (world paths
--- refused and counted there too); the version the guest builds on is counted here.
-function Game:TalkPersonal(seat)
-  self.talkPersonal = self.talkPersonal or {}
-  local p = self.talkPersonal[seat]
-  if not p then
-    p = { v = 0, parts = {}, applied = 0, rejected = 0, resends = 0 }
-    self.talkPersonal[seat] = p
-  end
-  return p
-end
-
+-- A local dialogue's records reach the seat's partition through the seat's
+-- one uplink (hack/seat_uplink.lua: version, parts, perseat's write entry
+-- Game:SeatPersonalApply); shared dialogue records are written here with it.
 -- Returns { applied, refused, version, digest } or nil and why (perseat).
 function Game:TalkPersonalApply(seat, ops)
   if type(self.SeatPersonalApply) ~= "function" then return nil, "no per-seat partitions (perseat)" end
   return self:SeatPersonalApply(seat, ops)
-end
-
--- Messages to one seat's guest (taken by the server every step).
-function Game:TalkSend(seat, msg)
-  self.talkOut = self.talkOut or {}
-  self.talkOut[seat] = self.talkOut[seat] or {}
-  local out = self.talkOut[seat]
-  out[#out + 1] = msg
-end
-
-function Game:TakeSeatMessages(seat)
-  local out = self.talkOut and self.talkOut[seat]
-  if not out or #out == 0 then return nil end
-  self.talkOut[seat] = {}
-  return out
 end
 
 -- D066 ledger of team events: who was online, what it wrote. A seat offline
@@ -383,6 +381,14 @@ end
 function Game:TalkGather(seat, source, textLines)
   local g = rom.game
   local t = self:TalkState()
+  -- In the local Crossroads the team was gathered by positions from the
+  -- presence relay (hub H7, hack/hub_talk.lua): this dialogue plays now.
+  local pre = self.talkGathered
+  if pre and pre.seat == seat and pre.npc == source then
+    self.talkGathered = nil
+    t.counts.gatheredByHub = (t.counts.gatheredByHub or 0) + 1
+    return true
+  end
   local gt, why = Dialogue.gatherStart(t, seat, name(source.Name) or "NPC", source.ObjectId,
     name(textLines.Name) or "Unnamed", clock(self), tick(self))
   if not gt then
@@ -409,7 +415,19 @@ function Game:TalkPlay(original, source, textLines, args, ...)
   local t = self:TalkState()
   local seat = self:TalkActionSeat()
   local mainline = self:TalkMainlineDialogue(textLines.Name)
-  local sharedSeat = self.talkSharedNext
+  -- A main story dialogue a seat's use starts in another task of its own
+  -- (retail threads it: live story run F2, young Melinoe in the remembrance,
+  -- talkUse started=false) has no recorded user; the seat context carries
+  -- the user's hero into that task, so its seat is the initiator (D047-3).
+  -- Without a subject the task hero is the representative's: the same as below.
+  -- In the remembrance only the actor acts (D061-8, hack/flashback.lua): its
+  -- story lines are the actor's whichever task plays them.
+  if seat == nil and mainline then
+    local fb = type(self.Flashback) == "function" and self:Flashback() or nil
+    if fb then seat = fb.by
+    elseif type(self.SeatOfHero) == "function" then seat = self:SeatOfHero(SeatContext.taskHero(rom.game)) end
+  end
+  local sharedSeat = self:TalkSharedBy()
   if seat and not mainline and not sharedSeat and online(self)[seat] and type(source) == "table" then
     return self:TalkRemote(seat, source, textLines, args)
   end
@@ -465,8 +483,8 @@ function Game:TalkRemote(seat, source, textLines, args)
     hero.UntargetableFlags.PlayTextLines = true
     onSeat(g.SetPlayerInvulnerable, "PlayTextLines")
   end
-  self:TalkSend(seat, Messages.talkLocal(call.id, lines, source.ObjectId, name(source.Name), name(source.H2TVariant),
-    self:TalkPersonal(seat).v))
+  self:SeatSend(seat, Messages.talkLocal(call.id, lines, source.ObjectId, name(source.Name), name(source.H2TVariant),
+    self:SeatUplink(seat).v))
   while call.state == "open" do
     if type(g.waitUntil) == "function" then g.waitUntil(call.event) else break end
   end
@@ -574,63 +592,12 @@ function Game:TalkEffect(seat, msg)
   return ok and "ran" or nil, ok and nil or (msg.fn .. " failed")
 end
 
--- seatDelta / seatCommit / talkDone from `seat`'s guest.
+-- talkEffect / talkDone from `seat`'s guest (its records come through the
+-- seat uplink, hack/seat_uplink.lua).
 function Game:TalkLocalMessage(seat, msg)
   local t = self:TalkState()
-  local p = self:TalkPersonal(seat)
+  local p = self:SeatUplink(seat)
   if msg.t == "talkEffect" then return self:TalkEffect(seat, msg) end
-  if msg.t == "seatDelta" then
-    if msg.base ~= p.v then
-      p.resends = p.resends + 1
-      self:TalkSend(seat, Messages.seatAck(p.v, true, "base_" .. msg.base .. "_is_not_v" .. p.v))
-      return nil, "base " .. msg.base .. " is not the seat's version " .. p.v
-    end
-    p.parts[msg.v] = p.parts[msg.v] or {}
-    p.parts[msg.v][#p.parts[msg.v] + 1] = msg
-    return "part"
-  end
-  if msg.t == "seatCommit" then
-    local parts = p.parts[msg.v]
-    p.parts[msg.v] = nil
-    local ops, why
-    if msg.base ~= p.v then why = "base " .. msg.base .. " is not the seat's version " .. p.v
-    else ops, why = SeatState.assemble(parts or {}) end
-    -- Transfer check: the digest of the ops (the state digest once hub's mirror gives the guest the authority's copy).
-    if ops and SeatState.digest(ops) ~= msg.digest then ops, why = nil, "digest mismatch" end
-    if not ops then
-      p.resends = p.resends + 1
-      self:TalkSend(seat, Messages.seatAck(p.v, true, (tostring(why):gsub("[^%w_]", "_"))))
-      return nil, why
-    end
-    -- Only the seat's own partition: a world path is refused and counted (D070: world writes are requests).
-    local accepted = {}
-    for _, op in ipairs(ops) do
-      local part = SeatState.classify(op.path[1] .. "." .. tostring(op.path[2]), op.path[3])
-      if part == "personal" then accepted[#accepted + 1] = op
-      else p.rejected = p.rejected + 1; p.lastRejected = table.concat(op.path, ".", 1, #op.path) end
-    end
-    local result, why = self:TalkPersonalApply(seat, accepted)
-    if result then
-      p.applied = p.applied + (result.applied or 0)
-      -- perseat lists the refused paths with their reason.
-      local refused = type(result.refused) == "table" and result.refused or {}
-      p.rejected = p.rejected + #refused
-      if refused[1] then p.lastRejected = tostring(refused[#refused]):gsub("%s", "_") end
-      p.digest, p.error = result.digest, nil
-    else
-      -- The partition did not take them (seat context off): refused, counted and reported.
-      p.rejected = p.rejected + #accepted
-      p.error = tostring(why)
-    end
-    p.v = msg.v
-    p.lastOps = {}
-    for i, op in ipairs(accepted) do
-      if i > 6 then break end
-      p.lastOps[#p.lastOps + 1] = op.op .. ":" .. table.concat(op.path, ".", 1, #op.path)
-    end
-    self:TalkSend(seat, Messages.seatAck(p.v))
-    return "applied"
-  end
   if msg.t == "talkDone" then
     local call = Dialogue.localCall(t, msg.id)
     if not call or call.seat ~= seat or call.state ~= "open" then return nil, "no open dialogue " .. tostring(msg.id) end
@@ -915,16 +882,6 @@ function Game:TalkLines()
       #event.absent > 0 and table.concat(event.absent, ",") or "none",
       event.records and #event.records > 0 and table.concat(event.records, "|") or "none",
       #event.perSeat > 0 and table.concat(event.perSeat, "|") or "none", #applied > 0 and table.concat(applied, ",") or "none")
-  end
-  local seats = {}
-  for seat in pairs(self.talkPersonal or {}) do seats[#seats + 1] = seat end
-  table.sort(seats)
-  for _, seat in ipairs(seats) do
-    local p = self.talkPersonal[seat]
-    lines[#lines + 1] = ("talkPersonal seat=%d v=%d applied=%d rejected=%d resends=%d digest=%s error=%s last=%s rejectedLast=%s"):format(
-      seat, p.v, p.applied, p.rejected, p.resends, tostring(p.digest or "none"),
-      p.error and p.error:gsub("%s", "_") or "none",
-      p.lastOps and #p.lastOps > 0 and table.concat(p.lastOps, ",") or "none", tostring(p.lastRejected or "none"))
   end
   -- D068-1: each seat's own record of the private lines that ended (perseat partitions).
   local ctx = self:SeatContext()

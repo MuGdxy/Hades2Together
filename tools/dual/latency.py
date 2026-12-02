@@ -157,8 +157,11 @@ async def main_async(args) -> None:
                 text = (f"listen={listen_port} target={args.target} rttMs={setting.rtt:g} jitterMs={setting.jitter:g} "
                         f"connections={connections['total']} open={connections['open']} {up.line()} {down.line()} "
                         f"utc={time.time():.3f}\n")
+                # Whole file or nothing for a reader (tests poll it): write aside, then rename.
                 try:
-                    state.write_text(text, encoding="ascii")
+                    part = state.with_name(state.name + ".part")
+                    part.write_text(text, encoding="ascii")
+                    part.replace(state)
                 except OSError:
                     pass
             await asyncio.sleep(0.2)

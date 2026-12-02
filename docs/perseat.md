@@ -99,7 +99,7 @@ drop（boss kill → 两席各 +1）等 p5use 合入后跑（lead 决定 (a)）�
 
 ### 8.2 主线送礼团队事件（D064 补充）
 
-`src/hack/team_gift.lua`。`gift <席> <npc> <资源> [数量]`：在送礼者上下文用原版 `GetRandomEligibleTextLines` 选出这档礼物对白；普通档是送礼者自己的（原版 `GiveGift`，只写其分区）；主线档（`mainline_choices.gifts` 的门槛档及其前置档）是团队事件：每个在线席都要付得起（否则整体拒绝并读回差额）→ 发起者原版 `GiveGift`（对白经 dialog 的共享模式 `talkSharedNext` 全队一起看）→ 其他在线席在各自上下文原版 `SpendResources` 扣一份并写入同样的送礼记录（`Game:GiftRecords`：`GiftLogic.lua:201-228` 与 `NarrativeLogic.lua:356-357` 的那几条）→ dialog 的主线账本事件带上 `gift`，供离线席补写。读回 `gift status` / `teamGift ...`。
+`src/hack/team_gift.lua`。`gift <席> <npc> <资源> [数量]`：在送礼者上下文用原版 `GetRandomEligibleTextLines` 选出这档礼物对白；普通档是送礼者自己的（原版 `GiveGift`，只写其分区）；主线档（`mainline_choices.gifts` 的门槛档及其前置档）是团队事件：每个在线席都要付得起（否则整体拒绝并读回差额）→ 发起者原版 `GiveGift`（对白经 dialog 的 `Game:RunSharedDialogue` 全队一起看：共享与发起者绑定在发起任务及其派生任务上，wait 之后仍有效）→ 其他在线席在各自上下文原版 `SpendResources` 扣一份并写入同样的送礼记录（`Game:GiftRecords`：`GiftLogic.lua:201-228` 与 `NarrativeLogic.lua:356-357` 的那几条）→ dialog 的主线账本事件带上 `gift`，供离线席补写。读回 `gift status` / `teamGift ...`。
 
 - 归属：权威（同步点）；对白呈现在客户端（dialog）。
 - 计算图：同步点；每席写自己的个人分区。

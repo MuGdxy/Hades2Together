@@ -207,6 +207,8 @@ function Get-TrioGuestFacts($Info, [string]$Guest) {
         $row.ownSteady = $view.ownSeat.steady; $row.ownErrNow = $view.ownSeat.errNow
         $row.counters = Get-DualGuestCounters $view
         $row.viewLocalForeign = $view.viewLocal.foreign; $row.viewLocalSubset = $view.viewLocal.subset; $row.viewSendRefused = $view.viewSend.refused
+        # The Crossroads local mode (D068): the guest runs its own hub map (client/hub_local.lua).
+        $row.hubMode = $view.hubLocal.mode; $row.hubInstalled = $view.hubLocal.installed; $row.hubLocalMap = $view.hubLocal.localHub
     }
     return $row
 }
@@ -383,12 +385,16 @@ function Invoke-TrioReload($Info) {
     }
     foreach ($guest in $script:TrioGuests) { $before[$guest] = Read-DualFields (Read-DualText "$(Get-TrioProfile $Info $guest)\dual-probe-state.txt") }
     $offsets = @{}
-    foreach ($name in $script:TrioNames) { $offsets[$name] = Get-DualLogLength $Info $name }
     $started = [DateTime]::UtcNow
     $written = [ordered]@{}
     foreach ($name in $script:TrioNames) {
         $files = Get-DualPluginFiles $repo $name $port $true $build (Get-TrioConfig)
-        $written[$name] = @(Write-DualPluginFiles (Get-DualPluginPath $Info $name) $files)
+        # The reload is judged from the log after the sync of this instance completed: its
+        # offset is taken when sync.hold goes away, just before the dual_build.lua write that
+        # triggers the one reload of the complete package (reruns during the sync are deferred).
+        $offsets[$name] = Get-DualLogLength $Info $name
+        $mark = { param($Step) if ($Step -ceq 'unhold') { $offsets[$name] = Get-DualLogLength $Info $name } }  # runs in this scope (dynamic scoping: $offsets, $name, $Info)
+        $written[$name] = @(Write-DualPluginFiles (Get-DualPluginPath $Info $name) $files $mark)
     }
     [IO.File]::WriteAllText((Join-Path (Get-TrioStore) 'build.json'), ([ordered]@{ branch = $git.branch; commit = $build; repo = $repo
         syncedAt = [DateTime]::UtcNow.ToString('o'); by = $env:H2T_TRIO_OWNER } | ConvertTo-Json -Compress))
@@ -468,8 +474,11 @@ function Invoke-TrioReset($Info, [string]$Target, [int]$TimeoutSeconds = 150, [s
     foreach ($guest in $script:TrioGuests) {
         while ([DateTime]::UtcNow -lt $deadline) {
             $g = Get-TrioGuestFacts $Info $guest
-            if ($g.connection -ceq 'joined' -and $g.localRoom -ceq $fields.map -and $g.viewRoom -ceq $fields.map -and
-                $g.viewInst -and $g.viewInst -cne $before[$guest].viewInst -and $g.alignedInst -ceq $g.viewInst) { $aligned[$guest] = [int]([DateTime]::UtcNow - $started).TotalMilliseconds; break }
+            $followed = $g.localRoom -ceq $fields.map -and $g.viewRoom -ceq $fields.map -and
+                $g.viewInst -and $g.viewInst -cne $before[$guest].viewInst -and $g.alignedInst -ceq $g.viewInst
+            # A hub in local mode (D068): the guest installed a new state and its own hub load reached the map.
+            $local = $g.hubMode -ceq 'local' -and $g.hubLocalMap -ceq $fields.map -and $g.hubInstalled -and $g.hubInstalled -cne $before[$guest].hubInstalled
+            if ($g.connection -ceq 'joined' -and ($followed -or $local)) { $aligned[$guest] = [int]([DateTime]::UtcNow - $started).TotalMilliseconds; break }
             Start-Sleep -Milliseconds 200
         }
         if (!$aligned.Contains($guest)) { throw "$guest did not follow into $($fields.map) (last: $((Get-TrioGuestFacts $Info $guest) | ConvertTo-Json -Compress -Depth 4))." }
@@ -601,7 +610,7 @@ function Get-TrioFingerprint($Info) {
 # Configurable durations of the server (D039/D036): <store>\config.json holds
 # the test overrides on top of the package defaults (exitVoteSeconds = 1);
 # trio config set writes it and reloads (src/main.lua rereads these keys).
-$script:TrioConfigKeys = @('exitVoteSeconds', 'roomSyncTimeout', 'presenceSuspectSeconds', 'presenceOfflineSeconds')
+$script:TrioConfigKeys = @('exitVoteSeconds', 'roomSyncTimeout', 'roomSyncIdleSeconds', 'presenceSuspectSeconds', 'presenceOfflineSeconds')
 
 function Get-TrioConfig {
     $path = Join-Path (Get-TrioStore) 'config.json'
@@ -1149,7 +1158,7 @@ function Invoke-TrioAction([string[]]$Words) {
             if ($Words.Count -eq 2 -and $Words[1] -ceq 'keep-one') {
                 # Pre-state "one enemy" (D047 P5 aggro): the stock kill of every enemy but the one with the most health.
                 $info = Get-TrioInfo
-                $reply = Invoke-TrioControl $info 'env keep-one' 5000
+                $reply = Invoke-TrioControl $info 'env keep-one' 30000
                 if (!$reply.ok) { throw "trio env keep-one: $($reply.header)" }
                 $deadline = [DateTime]::UtcNow.AddSeconds(10)
                 do {
@@ -1186,7 +1195,7 @@ function Invoke-TrioAction([string[]]$Words) {
             # trio reward list|take|choose <seat> [rewardId|option]: the server's reward commands (docs/room-rewards.md).
             if ($Words.Count -notin 3, 4 -or $Words[1] -cnotin 'list', 'take', 'choose' -or $Words[2] -cnotin '1', '2' -or
                 ($Words[1] -cne 'list' -and ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,128}\z'))) { throw 'Use trio reward list <1|2> | take <1|2> <rewardId> | choose <1|2> <option>.' }
-            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 15000
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 30000
             if (!$reply.ok) { throw "trio reward: $($reply.header) $($reply.rows -join '; ')" }
             return $reply
         }
@@ -1228,6 +1237,57 @@ function Invoke-TrioAction([string[]]$Words) {
                 Start-Sleep -Milliseconds 50
             }
             throw "trio exit: no reply from guest$($Words[1]) within 5 s."
+        }
+        'hub' {
+            # Crossroads local mode test commands on a guest (test package, guest-probe.lua hub-test.txt):
+            #   trio hub corrupt <1|2> <GameState path> <value>  the guest changes its local GameState in memory
+            #                                                   (the sync check must find and repair it, D069-3)
+            #   trio hub get <1|2> <GameState path>             reads the guest's local GameState value
+            #   trio hub goto <1|2> escape                      the guest's local hero to the departure door
+            #   trio hub use <1|2> <objectId>                   the guest's local use of that map object (a claim, H5)
+            #   trio hub plant <1|2> <plotId> <seed>            the seed chosen on the planting screen (a plant claim, H5)
+            #   trio hub mainline <1|2> <TextLines> on|off|clear the guest treats the lines as main story (H7 test mark)
+            #   trio hub near <1|2> <UnitName>                  the guest's local hero next to that unit
+            #   trio hub buy <1|2> <WorldUpgrade>               the guest's local cauldron purchase (a world purchase start, H7)
+            #   trio hub quest <1|2> open|close|view <Quest>|cashout <Quest>  the guest's own Fated List through
+            #                                                   retail's screen functions (view/cash out: quest claims, M0 G11)
+            #   trio hub gift <1|2> <Npc> <Resource> <TextLines> the guest's local gift (a main story tier: a team gift, H7)
+            #   trio hub talk <1|2> <NpcName> <TextLines>       that NPC's lines played by the guest's local retail (H7)
+            #   trio hub depart <1|2>                           ... and its local use of the door (a departure request, H6)
+            #   trio hub teleport <1|2> <x> <y>                 the guest's local hero (its position is local, D068)
+            #   trio hub switch <1|2> <map>                     the guest's local retail hub door to <map>
+            $usage = 'Use trio hub corrupt <1|2> <GameState path> <number|true|false|nil> | hub get <1|2> <GameState path> | hub goto <1|2> escape | hub depart <1|2> | hub use <1|2> <objectId> | hub plant <1|2> <plotId> <seed> | hub mainline <1|2> <TextLines> on|off|clear | hub near <1|2> <UnitName> | hub buy <1|2> <WorldUpgrade> | hub quest <1|2> open|close|view <Quest>|cashout <Quest> | hub gift <1|2> <Npc> <Resource> <TextLines> | hub talk <1|2> <NpcName> <TextLines> | hub teleport <1|2> <x> <y> | hub switch <1|2> <map>.'
+            if ($Words.Count -lt 3 -or $Words[2] -cnotin '1', '2') { throw $usage }
+            switch -CaseSensitive ($Words[1]) {
+                'corrupt' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_.]{1,120}\z' -or $Words[4] -cnotmatch '\A(-?[0-9.]+|true|false|nil)\z') { throw $usage } }
+                'goto' { if ($Words.Count -ne 4 -or $Words[3] -cne 'escape') { throw $usage } }
+                'depart' { if ($Words.Count -ne 3) { throw $usage } }
+                'gift' { if ($Words.Count -ne 6 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z' -or $Words[4] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z' -or $Words[5] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
+                'buy' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
+                'quest' { if (!(($Words.Count -eq 4 -and $Words[3] -cin 'open', 'close') -or ($Words.Count -eq 5 -and $Words[3] -cin 'view', 'cashout' -and $Words[4] -cmatch '\A[A-Za-z0-9_]{1,64}\z'))) { throw $usage } }
+                'near' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
+                'talk' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z' -or $Words[4] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
+                'mainline' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z' -or $Words[4] -cnotin 'on', 'off', 'clear') { throw $usage } }
+                'plant' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A[0-9]{1,12}\z' -or $Words[4] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
+                'use' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[0-9]{1,12}\z') { throw $usage } }
+                'get' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_.]{1,120}\z') { throw $usage } }
+                'teleport' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A-?[0-9.]+\z' -or $Words[4] -cnotmatch '\A-?[0-9.]+\z') { throw $usage } }
+                'switch' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
+                default { throw $usage }
+            }
+            $profile = Get-TrioProfile (Get-TrioInfo) "guest$($Words[2])"
+            $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            [IO.File]::WriteAllText("$profile\hub-test.txt", ("$id $($Words[1]) $(($Words | Select-Object -Skip 3) -join ' ')").TrimEnd() + "`n")
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            while ([DateTime]::UtcNow -lt $deadline) {
+                $reply = Read-DualText "$profile\hub-test-reply.txt"
+                if ($reply -and $reply.StartsWith("$id ")) {
+                    if ($reply -cmatch "\A$id err ") { throw "trio hub $($Words[1]): $reply" }
+                    return [ordered]@{ seat = [int]$Words[2]; reply = $reply }
+                }
+                Start-Sleep -Milliseconds 50
+            }
+            throw "trio hub $($Words[1]): no reply from guest$($Words[2]) within 5 s."
         }
         'config' {
             if ($Words.Count -eq 1) { return Get-TrioConfigView (Get-TrioInfo) }
@@ -1347,9 +1407,14 @@ function Invoke-TrioAction([string[]]$Words) {
             $info = if (Test-TrioFake) { $null } else { Get-TrioInfo }
             if ($taken) { $info = Invoke-TrioHealthCheck $info $health 'take'; Stop-TrioRecording $health 'take' $taken.token 'stale' }
             if (Test-TrioFake) {
-                # Offline tests (tests/trio_lock.ps1): no game, the reload just takes time.
+                # Offline tests (tests/trio_lock.ps1): no game. The reload lasts until the test's
+                # go file exists (H2T_TRIO_FAKE_RELOAD_GO, an explicit signal; 120 s only guards a
+                # test that died), else H2T_TRIO_FAKE_RELOAD_MS.
                 [IO.File]::AppendAllText("$store\fake-steps.txt", "reload $owner $PID`r`n")
-                Start-Sleep -Milliseconds ([int]$env:H2T_TRIO_FAKE_RELOAD_MS)
+                if ($env:H2T_TRIO_FAKE_RELOAD_GO) {
+                    $goUntil = [DateTime]::UtcNow.AddSeconds(120)
+                    while (!(Test-Path -LiteralPath $env:H2T_TRIO_FAKE_RELOAD_GO) -and [DateTime]::UtcNow -lt $goUntil) { Start-Sleep -Milliseconds 50 }
+                } else { Start-Sleep -Milliseconds ([int]$env:H2T_TRIO_FAKE_RELOAD_MS) }
                 $result = [ordered]@{ state = 'fake' }
             } else { $result = Invoke-TrioReload $info }
             if ($health.recovered) {
@@ -1484,7 +1549,7 @@ function Invoke-TrioAction([string[]]$Words) {
         'weapon' {
             # trio weapon <seat> <WeaponName>: stock EquipPlayerWeapon on the seat's hero (pred2 pre-state; seat 1 only).
             if ($Words.Count -ne 3 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw 'Use trio weapon <1|2> <WeaponName>.' }
-            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 30000
             if (!$reply.ok) { throw "trio weapon: $($reply.header)" }
             return [ordered]@{ weapon = $reply.header }
         }
@@ -1493,7 +1558,7 @@ function Invoke-TrioAction([string[]]$Words) {
             $ok = $Words.Count -in 4, 5 -and $Words[1] -cin '1', '2' -and $Words[2] -cin 'add', 'remove' -and
                 $Words[3] -cmatch '\A[A-Za-z0-9_]{1,64}\z' -and ($Words.Count -eq 4 -or ($Words[2] -ceq 'add' -and $Words[4] -cmatch '\A[A-Za-z]{1,16}\z'))
             if (!$ok) { throw 'Use trio trait <1|2> add <TraitName> [Rarity] | remove <TraitName>.' }
-            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 30000
             if (!$reply.ok) { throw "trio trait: $($reply.header)" }
             return [ordered]@{ trait = $reply.header }
         }
@@ -1505,7 +1570,7 @@ function Invoke-TrioAction([string[]]$Words) {
                 $ok = $Words[$i] -cin '1', '2' -and $Words[$i + 1] -cmatch '\A[1-9][0-9]{0,2}\z'
             }
             if (!$ok) { throw 'Use trio burn <1|2> <stacks> [<1|2> <stacks> ...] | trio burn read.' }
-            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 30000
             if (!$reply.ok) { throw "trio burn: $($reply.header)" }
             return [ordered]@{ burn = $reply.header }
         }
@@ -1517,7 +1582,7 @@ function Invoke-TrioAction([string[]]$Words) {
                 $ok = $Words[$i] -cin '1', '2' -and $Words[$i + 1] -cmatch '\A-?[0-9]{1,2}\z'
             }
             if (!$ok) { throw 'Use trio rerolls <1|2> <amount> [<1|2> <amount> ...] | trio rerolls read.' }
-            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 30000
             if (!$reply.ok) { throw "trio rerolls: $($reply.header)" }
             return [ordered]@{ rerolls = $reply.header }
         }
@@ -1528,7 +1593,7 @@ function Invoke-TrioAction([string[]]$Words) {
                 $ok = $Words[$i] -cin '1', '2' -and $Words[$i + 1] -cmatch '\A-?[0-9]{1,3}\z'
             }
             if (!$ok) { throw 'Use trio mana <1|2> <delta> [<1|2> <delta> ...].' }
-            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 30000
             if (!$reply.ok) { throw "trio mana: $($reply.header)" }
             return [ordered]@{ mana = $reply.header }
         }
@@ -1541,15 +1606,63 @@ function Invoke-TrioAction([string[]]$Words) {
                 ($Words.Count -eq 5 -and $Words[1] -ceq 'engine' -and $Words[2] -cin 'add', 'remove' -and $Words[3] -cin 'input', 'move', 'control' -and
                     $Words[4] -cmatch '\A[A-Za-z0-9_]{1,64}\z')
             if (!$ok) { throw 'Use trio seatblock status | <1|2|all> add|remove <Name> | engine add|remove input|move|control <Name> | clear [1|2].' }
-            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 30000
             if (!$reply.ok) { throw "trio seatblock: $($reply.header)" }
             return [ordered]@{ seatblock = $reply.header }
+        }
+        'effect' {
+            # trio effect <seat> <EffectName> --from <unit>: retail ApplyEffect with the retail data (test package, bossmp).
+            if ($Words.Count -ne 5 -or $Words[1] -cnotmatch '\A[1-4]\z' -or $Words[2] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z' -or
+                $Words[3] -cne '--from' -or $Words[4] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw 'Use trio effect <seat> <EffectName> --from <unit name|id>.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 30000
+            if (!$reply.ok) { throw "trio effect: $($reply.header)" }
+            return [ordered]@{ effect = $reply.header }
+        }
+        'bossmp' {
+            # trio bossmp status | heroteam <multiplier> | notify within|outside <distance> <timeout>: world events on every
+            # seat (D081; test package tools/testpkg/bossmp.lua): per-seat rows, native probes.
+            $ok = ($Words.Count -eq 1) -or ($Words.Count -eq 2 -and $Words[1] -ceq 'status') -or
+                ($Words.Count -eq 5 -and $Words[1] -ceq 'damage' -and $Words[2] -cmatch '\A[A-Za-z0-9_]{1,64}\z' -and $Words[3] -cmatch '\A([1-4]|none)\z' -and $Words[4] -cmatch '\A[0-9]{1,6}\z') -or
+                ($Words.Count -eq 3 -and $Words[1] -ceq 'where' -and $Words[2] -cmatch '\A[A-Za-z0-9_:]{1,64}\z') -or
+                ($Words.Count -eq 3 -and $Words[1] -ceq 'heroteam' -and $Words[2] -cmatch '\A[0-9](\.[0-9]{1,3})?\z') -or
+                ($Words.Count -eq 5 -and $Words[1] -ceq 'notify' -and $Words[2] -cin 'within', 'outside' -and $Words[3] -cmatch '\A[0-9]{1,5}\z' -and
+                    $Words[4] -cmatch '\A[0-9]{1,3}(\.[0-9]{1,3})?\z')
+            if (!$ok) { throw 'Use trio bossmp status | where <object> | damage <unit> <seat|none> <amount> | heroteam <multiplier> | notify within|outside <distance> <timeout>.' }
+            $line = if ($Words.Count -eq 1) { 'bossmp status' } else { $Words -join ' ' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) $line 30000
+            if (!$reply.ok) { throw "trio bossmp: $($reply.header) $($reply.rows -join '; ')" }
+            return $reply
+        }
+        'serialtrace' {
+            # trio serialtrace on [run=<label>] [cap=<n>] [include=<pattern>] [exclude=<pattern>] | pause | resume | off | status |
+            # fault personal on|off | dump <dir>: the runtime execution trace for tools/research/serialcheck.py
+            # (D076; test package tools/testpkg/serialtrace.lua). dump writes the server's trace and copies it
+            # to <dir>\serialtrace-authority.json.
+            $info = Get-TrioInfo
+            if ($Words.Count -eq 3 -and $Words[1] -ceq 'dump') {
+                $dir = [IO.Path]::GetFullPath($Words[2])
+                New-Item -ItemType Directory -Force -Path $dir | Out-Null
+                $src = "$(Get-TrioProfile $info 'server')\serialtrace-authority.json"
+                if ($src -cmatch '\s') { throw "trio serialtrace dump: the server profile path has a space ($src)" }
+                $reply = Invoke-TrioControl $info "serialtrace dump $src" 30000
+                if (!$reply.ok) { throw "trio serialtrace: $($reply.header)" }
+                $dst = Join-Path $dir 'serialtrace-authority.json'
+                Copy-Item -LiteralPath $src -Destination $dst -Force
+                return [ordered]@{ serialtrace = $reply.header; file = $dst }
+            }
+            $ok = ($Words.Count -eq 2 -and $Words[1] -cin 'off', 'status', 'pause', 'resume') -or
+                ($Words.Count -eq 4 -and $Words[1] -ceq 'fault' -and $Words[2] -ceq 'personal' -and $Words[3] -cin 'on', 'off') -or
+                ($Words.Count -ge 2 -and $Words[1] -ceq 'on' -and @($Words | Select-Object -Skip 2 | Where-Object { $_ -cnotmatch '\A(run|cap|slices|tasks|include|exclude)=[A-Za-z0-9_.%^$*+?:\-]{1,64}\z' }).Count -eq 0)
+            if (!$ok) { throw 'Use trio serialtrace on [run=<label>] [cap=<n>] [include=<pattern>] [exclude=<pattern>] | pause | resume | off | status | fault personal on|off | dump <dir>.' }
+            $reply = Invoke-TrioControl $info ($Words -join ' ') 30000
+            if (!$reply.ok) { throw "trio serialtrace: $($reply.header)" }
+            return [ordered]@{ serialtrace = $reply.header }
         }
         'seatfield' {
             # trio seatfield <seat> <key> <true|false|nil|number>: test pre-state, a per-seat world field (P4).
             if ($Words.Count -ne 4 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotmatch '\A[A-Za-z0-9_.]{1,80}\z' -or
                 $Words[3] -cnotmatch '\A(true|false|nil|-?[0-9]{1,6}(\.[0-9]+)?)\z') { throw 'Use trio seatfield <1|2> <key> <true|false|nil|number>.' }
-            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 30000
             if (!$reply.ok) { throw "trio seatfield: $($reply.header)" }
             return [ordered]@{ seatfield = $reply.header }
         }
@@ -1572,7 +1685,7 @@ function Invoke-TrioAction([string[]]$Words) {
             # trio use <1|2> [objectId|name] | trio use list <1|2>: a seat's use of any room object (D047 P5,
             # Game:SeatUse; without a target: what the seat's Use press uses). Read back with trio use status.
             if ($Words.Count -eq 3 -and $Words[1] -ceq 'list' -and $Words[2] -cmatch '\A[1-4]\z') {
-                $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+                $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 30000
                 if (!$reply.ok) { throw "trio use list: $($reply.header)" }
                 return $reply
             }
@@ -1583,15 +1696,18 @@ function Invoke-TrioAction([string[]]$Words) {
             if ($Words.Count -notin 2, 3 -or $Words[1] -cnotmatch '\A[1-4]\z' -or ($Words.Count -eq 3 -and $Words[2] -cnotmatch '\A[A-Za-z0-9_]{1,128}\z')) {
                 throw 'Use trio use <seat> [objectId|name] | trio use list <seat> | trio use status.'
             }
-            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 30000
             if (!$reply.ok) { throw "trio use: $($reply.header) $($reply.rows -join '; ')" }
             return $reply
         }
         'aggro' {
-            # trio aggro status|clear|seed <n>: enemy target choice among seats (D047 P5, hack/aggro.lua).
-            $ok = ($Words.Count -eq 2 -and $Words[1] -cin 'status', 'clear') -or ($Words.Count -eq 3 -and $Words[1] -ceq 'seed' -and $Words[2] -cmatch '\A\d{1,9}\z')
-            if (!$ok) { throw 'Use trio aggro status|clear|seed <n>.' }
-            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            # trio aggro status|clear|seed <n>: enemy target choice among seats (D047 P5, hack/aggro.lua);
+            # trio aggro force <enemy name|id> <seat> | force off: test package pre-state (bossmp, tools/testpkg/bossmp.lua).
+            $ok = ($Words.Count -eq 2 -and $Words[1] -cin 'status', 'clear') -or ($Words.Count -eq 3 -and $Words[1] -ceq 'seed' -and $Words[2] -cmatch '\A\d{1,9}\z') -or
+                ($Words.Count -eq 3 -and $Words[1] -ceq 'force' -and $Words[2] -ceq 'off') -or
+                ($Words.Count -eq 4 -and $Words[1] -ceq 'force' -and $Words[2] -cmatch '\A[A-Za-z0-9_]{1,64}\z' -and $Words[3] -cmatch '\A[1-4]\z')
+            if (!$ok) { throw 'Use trio aggro status|clear|seed <n> | force <enemy> <seat> | force off.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 30000
             if (!$reply.ok) { throw "trio aggro: $($reply.header) $($reply.rows -join '; ')" }
             return $reply
         }
@@ -1651,7 +1767,7 @@ function Invoke-TrioAction([string[]]$Words) {
                 ($Words.Count -eq 3 -and $Words[1] -ceq 'integrity' -and $Words[2] -cmatch '\A[1-4]\z') -or
                 ($Words.Count -ge 3 -and $Words[1] -ceq 'fields' -and @($Words | Select-Object -Skip 2 | Where-Object { $_ -cnotmatch '\A[A-Za-z0-9_.]{1,64}\z' }).Count -eq 0)
             if (!$ok) { throw 'Use trio seatctx on|off|status|clear|integrity [seat]|fields [seat] [key ...].' }
-            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 30000
             if (!$reply.ok) { throw "trio seatctx: $($reply.header) $($reply.rows -join '; ')" }
             return $reply
         }
@@ -1662,7 +1778,7 @@ function Invoke-TrioAction([string[]]$Words) {
             $ok = @($names | Where-Object { $_ -cnotmatch '\A[A-Za-z0-9_]{1,64}\z' }).Count -eq 0 -and
                 (($Words.Count -ge 2 -and $Words[1] -ceq 'set') -eq ($Words.Count -eq 5 -and $Words[1] -ceq 'set' -and $Words[2] -cmatch '\A[1-4]\z' -and $Words[4] -cmatch '\A[0-9]{1,9}\z'))
             if (!$ok) { throw 'Use trio wallet [seat] [Resource ...] | wallet set <seat> <Resource> <n>.' }
-            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 30000
             if (!$reply.ok) { throw "trio wallet: $($reply.header) $($reply.rows -join '; ')" }
             return $reply
         }
@@ -1670,7 +1786,7 @@ function Invoke-TrioAction([string[]]$Words) {
             # trio h2tsave status | digests | now [map]: the authority's own save (D083, hack/h2t_save.lua).
             $ok = ($Words.Count -eq 2 -and $Words[1] -cin 'status', 'digests', 'now') -or ($Words.Count -eq 3 -and $Words[1] -ceq 'now' -and $Words[2] -cmatch '\A[A-Za-z0-9_]{1,64}\z')
             if (!$ok) { throw 'Use trio h2tsave status | digests | now [map].' }
-            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 15000
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 30000
             if (!$reply.ok) { throw "trio h2tsave: $($reply.header) $($reply.rows -join '; ')" }
             return $reply
         }
@@ -1679,7 +1795,7 @@ function Invoke-TrioAction([string[]]$Words) {
             # save -> load of the host world while seats are online, hack/seat_personal.lua Personal.saveWith).
             $ok = ($Words.Count -eq 3 -and $Words[1] -ceq 'savewithseats' -and $Words[2] -cin 'on', 'off') -or ($Words.Count -eq 2 -and $Words[1] -cin 'save', 'load')
             if (!$ok) { throw 'Use trio perseat savewithseats on|off | save | load.' }
-            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 15000
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 30000
             if (!$reply.ok) { throw "trio perseat: $($reply.header) $($reply.rows -join '; ')" }
             return $reply
         }
@@ -1689,8 +1805,28 @@ function Invoke-TrioAction([string[]]$Words) {
             $ok = ($Words.Count -eq 2 -and $Words[1] -ceq 'status') -or ($Words.Count -in 4, 5 -and $Words[1] -cmatch '\A[1-4]\z' -and
                 $Words[2] -cmatch '\A[A-Za-z0-9_]{1,64}\z' -and $Words[3] -cmatch '\A[A-Za-z0-9_]{1,64}\z' -and ($Words.Count -eq 4 -or $Words[4] -cmatch '\A[0-9]{1,4}\z'))
             if (!$ok) { throw 'Use trio gift <seat> <npc> <resource> [amount] | gift status.' }
-            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 30000
             if (!$reply.ok) { throw "trio gift: $($reply.header) $($reply.rows -join '; ')" }
+            return $reply
+        }
+        'questlog' {
+            # trio questlog <seat> view|cashout <quest> | questlog status [quest]: the Fated List (M0 G11,
+            # hack/quest_log.lua): world writes in the seat's context, a cash out's reward for every seat (D060-2).
+            $ok = ($Words.Count -in 2, 3 -and $Words[1] -ceq 'status' -and ($Words.Count -eq 2 -or $Words[2] -cmatch '\A[A-Za-z0-9_]{1,64}\z')) -or
+                ($Words.Count -eq 4 -and $Words[1] -cmatch '\A[1-4]\z' -and $Words[2] -cin 'view', 'cashout' -and $Words[3] -cmatch '\A[A-Za-z0-9_]{1,64}\z')
+            if (!$ok) { throw 'Use trio questlog <seat> view|cashout <quest> | questlog status [quest].' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio questlog: $($reply.header) $($reply.rows -join '; ')" }
+            return $reply
+        }
+        'story' {
+            # trio story status | story initiator <seat>|none: the remembrance and end credits rows (M0 G12/G13,
+            # hack/flashback.lua, hack/credits.lua); initiator is the test package's pre-state (the seat a
+            # CLI-entered remembrance takes as the one whose dialogue built the room).
+            $ok = ($Words.Count -eq 2 -and $Words[1] -ceq 'status') -or ($Words.Count -eq 3 -and $Words[1] -ceq 'initiator' -and $Words[2] -cmatch '\A([1-4]|none)\z')
+            if (!$ok) { throw 'Use trio story status | story initiator <seat>|none.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio story: $($reply.header) $($reply.rows -join '; ')" }
             return $reply
         }
         'buy' {
@@ -1700,7 +1836,7 @@ function Invoke-TrioAction([string[]]$Words) {
                 ($Words.Count -eq 3 -and $Words[1] -cin 'confirm', 'cancel' -and $Words[2] -cmatch '\A[1-4]\z') -or
                 ($Words.Count -eq 4 -and $Words[1] -ceq 'start' -and $Words[2] -cmatch '\A[1-4]\z' -and $Words[3] -cmatch '\A[A-Za-z0-9_]{1,64}\z')
             if (!$ok) { throw 'Use trio buy start <seat> <WorldUpgrade> | buy confirm|cancel <seat> | buy status.' }
-            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 30000
             if (!$reply.ok) { throw "trio buy: $($reply.header) $($reply.rows -join '; ')" }
             return $reply
         }
@@ -1768,12 +1904,12 @@ function Invoke-TrioAction([string[]]$Words) {
                 $ok = ($Words.Count -eq 3 -and $Words[2] -ceq 'clear') -or
                     ($Words.Count -eq 4 -and $Words[2] -cmatch '\A[A-Za-z0-9_]{1,64}\z' -and $Words[3] -cin 'on', 'off')
                 if (!$ok) { throw 'Use trio talk mainline <TextLines> on|off | trio talk mainline clear.' }
-                $reply = Invoke-TrioControl (Get-TrioInfo) ((@('mainline') + @($Words | Select-Object -Skip 2)) -join ' ') 5000
+                $reply = Invoke-TrioControl (Get-TrioInfo) ((@('mainline') + @($Words | Select-Object -Skip 2)) -join ' ') 30000
                 if (!$reply.ok) { throw "trio talk mainline: $($reply.header)" }
                 return $reply
             }
             if ($Words.Count -eq 2 -and $Words[1] -ceq 'status') {
-                $reply = Invoke-TrioControl (Get-TrioInfo) 'talk status' 5000
+                $reply = Invoke-TrioControl (Get-TrioInfo) 'talk status' 30000
                 if (!$reply.ok) { throw "trio talk: $($reply.header)" }
                 return $reply
             }
@@ -1785,7 +1921,7 @@ function Invoke-TrioAction([string[]]$Words) {
             $info = Get-TrioInfo
             if ($Words[2] -ceq 'use') {
                 $line = "talk use $($Words[1])" + $(if ($Words.Count -eq 4) { " $($Words[3])" } else { '' })
-                $reply = Invoke-TrioControl $info $line 5000
+                $reply = Invoke-TrioControl $info $line 30000
                 if (!$reply.ok) { throw "trio talk: $($reply.header) $($reply.rows -join '; ')" }
                 return $reply
             }
@@ -1833,7 +1969,7 @@ function Invoke-TrioAction([string[]]$Words) {
                 ($Words.Count -eq 4 -and $Words[1] -ceq 'play' -and $Words[2] -cmatch $name -and $Words[3] -cmatch $name) -or
                 ($Words.Count -eq 4 -and $Words[1] -ceq 'bring' -and $Words[2] -cin '1', '2' -and $Words[3] -cmatch $name)
             if (!$ok) { throw 'Use trio npc queue <NPC> <TextLines> [seat] | spawn <NPC> [seat] [variant] | play <NPC> <TextLines> | bring <1|2> <NPC> | list.' }
-            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 30000
             if (!$reply.ok) { throw "trio npc: $($reply.header)" }
             return $reply
         }
@@ -1864,7 +2000,7 @@ function Invoke-TrioAction([string[]]$Words) {
             $guest = "guest$($Words[1])"
             $before = Get-DualViewStatus $info $guest
             $snap0 = if ($before -and $before.ownSeat) { [int]$before.ownSeat.snap } else { $null }
-            $reply = Invoke-TrioControl $info ($Words -join ' ') 5000
+            $reply = Invoke-TrioControl $info ($Words -join ' ') 30000
             if (!$reply.ok) { throw "trio teleport: $($reply.header)" }
             $fields = Read-DualFields ($reply.header -replace '\AOK teleport ', '')
             $inv = [Globalization.CultureInfo]::InvariantCulture
@@ -2041,10 +2177,17 @@ function Invoke-TrioAction([string[]]$Words) {
             # trio fault server|1|2 scripterror: one stock script error on that instance (test package,
             # tools/testpkg/fault.lua; shotiso pre-state). The instance's game thread stops afterwards
             # (loader fatal error box): trio run's end health check restarts it.
-            if ($Words.Count -ne 3 -or $Words[1] -cnotin 'server', '1', '2' -or $Words[2] -cne 'scripterror') { throw 'Use trio fault server|1|2 scripterror.' }
+            # trio fault server stall <seconds> (flaky, D079): the server's game thread blocked that long
+            # (a stalled authority); the reply comes after the stall.
+            if ($Words.Count -eq 4 -and $Words[1] -ceq 'server' -and $Words[2] -ceq 'stall' -and $Words[3] -cmatch '\A\d{1,2}\z') {
+                $reply = Invoke-TrioControl (Get-TrioInfo) "fault stall $($Words[3])" 60000
+                if (!$reply.ok) { throw "trio fault: $($reply.header)" }
+                return [ordered]@{ instance = 'server'; fault = $reply.header }
+            }
+            if ($Words.Count -ne 3 -or $Words[1] -cnotin 'server', '1', '2' -or $Words[2] -cne 'scripterror') { throw 'Use trio fault server|1|2 scripterror | trio fault server stall <seconds>.' }
             $info = Get-TrioInfo
             if ($Words[1] -ceq 'server') {
-                $reply = Invoke-TrioControl $info 'fault scripterror' 5000
+                $reply = Invoke-TrioControl $info 'fault scripterror' 30000
                 if (!$reply.ok) { throw "trio fault: $($reply.header)" }
                 return [ordered]@{ instance = 'server'; fault = $reply.header }
             }
@@ -2097,7 +2240,7 @@ function Invoke-TrioAction([string[]]$Words) {
         default {
             return [ordered]@{ usage = 'trio run --owner <task> --expect <duration> [--wait s] [--reset safe|<cp>] --cmd "<command>" | status | attach | lock | lock extend --owner <task> --by <duration> | release --owner <task> | fingerprint | isolation | shots | parity [out.md] | tile ' +
                 '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | fault server|1|2 scripterror | reset [safe|<cp>] | reset new <map> [--preset <p>] [--set <path=value>]... | checkpoint save|forget|delete <name> | checkpoint list | state get|set|apply|dump ... | boss status|hp|phase|kill|spawns ... | screen status|close runclear | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2|Attack3|Rush|Use|Shout...] [aim <deg>] | input <1|2> script <x>,<y>,<A+B|0>,<s>[,<aim>]... | weapon <1|2> <Weapon> | trait <1|2> add <Trait> [Rarity] | trait <1|2> remove <Trait> ' +
-                '| god <1|2|all> on|off|lock | hurt <1|2> <n> [<1|2> <n> ...] | strike <1|2> <n> [special] | loot <LootName>|none | met <LootName> | talk <1|2> use [npc]|advance|cancel|choose <k>|vote <k> | talk status | talk mainline <TextLines> on|off|clear | npc queue <NPC> <TextLines> [seat]|spawn <NPC> [seat] [variant]|bring <1|2> <NPC>|list | godkeep on|off | hp <1|2> <n|max> | seatctx on|off|status|clear|integrity [seat]|fields [seat] [key ...] | wallet [seat] [Resource ...] | wallet set <seat> <Resource> <n> | buy start <seat> <WorldUpgrade> | buy confirm|cancel <seat> | buy status | gift <seat> <npc> <resource> [amount] | gift status | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | net <1|2> [drop|pause <s>] | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
+                '| god <1|2|all> on|off|lock | hurt <1|2> <n> [<1|2> <n> ...] | strike <1|2> <n> [special] | loot <LootName>|none | met <LootName> | talk <1|2> use [npc]|advance|cancel|choose <k>|vote <k> | talk status | talk mainline <TextLines> on|off|clear | npc queue <NPC> <TextLines> [seat]|spawn <NPC> [seat] [variant]|bring <1|2> <NPC>|list | godkeep on|off | hp <1|2> <n|max> | seatctx on|off|status|clear|integrity [seat]|fields [seat] [key ...] | wallet [seat] [Resource ...] | wallet set <seat> <Resource> <n> | buy start <seat> <WorldUpgrade> | buy confirm|cancel <seat> | buy status | gift <seat> <npc> <resource> [amount] | gift status | questlog <seat> view|cashout <quest> | questlog status [quest] | story status | story initiator <seat>|none | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | net <1|2> [drop|pause <s>] | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
         }
     }
 }

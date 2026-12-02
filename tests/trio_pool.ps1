@@ -71,10 +71,16 @@ function Read-LiveText([string]$Path) {
 }
 function Steps([string]$Store) { if (Test-Path "$Store\fake-steps.txt") { return @(Get-Content "$Store\fake-steps.txt") } else { return @() } }
 function Clear-Steps { Remove-Item "$base\fake-steps.txt", "$base-2\fake-steps.txt", "$base-3\fake-steps.txt" -ErrorAction SilentlyContinue }
-function Wait-File([string]$Path, [int]$Seconds = 30) {
+# A holder's own signal: its command, run under the lock it took, creates $Path. The wait ends
+# on that file or on the holder's exit; the timeout only guards a hung process (a PowerShell
+# start plus placement and the lock under full-suite load took longer than the old 30 s).
+function Wait-File([string]$Path, $Process, [string]$Tag, [int]$Seconds = 180) {
     $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
-    while ([DateTime]::UtcNow -lt $deadline -and !(Test-Path $Path)) { Start-Sleep -Milliseconds 100 }
-    return Test-Path $Path
+    while ([DateTime]::UtcNow -lt $deadline -and !(Test-Path $Path) -and !($Process -and $Process.HasExited)) { Start-Sleep -Milliseconds 100 }
+    if (Test-Path $Path) { return $true }
+    $state = if (!$Process) { 'no process' } elseif ($Process.HasExited) { "exited $($Process.ExitCode)" } else { "running after $Seconds s" }
+    [Console]::Out.WriteLine("  holder $Tag $state; stdout: $(((Read-LiveText "$tmp\$Tag.out") -replace '\s+', ' ').Trim()) stderr: $(((Read-LiveText "$tmp\$Tag.out.err") -replace '\s+', ' ').Trim())")
+    return $false
 }
 
 . "$repo/tools/trio/lock.ps1"
@@ -144,7 +150,7 @@ try {
 
     # 2. Main held (a multi-step hold of this shell): the next run goes to set 2, same command line.
     $hold = Start-TrioJob @('run', '--owner', 'holder', '--expect', '5m', '--cmd', "New-Item -ItemType File '$tmp\holding.txt' | Out-Null; while (!(Test-Path '$tmp\go.txt')) { Start-Sleep -Milliseconds 100 }") 'hold'
-    Check (Wait-File "$tmp\holding.txt") 'holder runs on a set'
+    Check (Wait-File "$tmp\holding.txt" $hold 'hold') 'holder runs on a set'
     $held = Read-TrioLockFile (Get-TrioLockPath $base)
     Check ($held.owner -ceq 'holder') "holder holds set 1 ($($held.owner))"
     Clear-Steps
@@ -159,23 +165,23 @@ try {
 
     # 4. Both held: refused at once, naming both holders; --wait takes whichever frees first.
     $hold2 = Start-TrioJob @('run', '--owner', 'holder2', '--expect', '5m', '--cmd', "New-Item -ItemType File '$tmp\holding2.txt' | Out-Null; while (!(Test-Path '$tmp\go2.txt')) { Start-Sleep -Milliseconds 100 }") 'hold2'
-    Check (Wait-File "$tmp\holding2.txt") 'second holder runs'
+    Check (Wait-File "$tmp\holding2.txt" $hold2 'hold2') 'second holder runs'
     Check ((Read-TrioLockFile (Get-TrioLockPath "$base-2")).owner -ceq 'holder2') 'second holder placed on set 2'
     $r = Invoke-Trio @('run', '--owner', 'p4', '--expect', '5m', '--cmd', 'exit 0')
     Check ($r.code -ne 0 -and $r.text -cmatch 'trio is held by holder .*trio 2 holder2') "both held, no --wait: refused naming both ($($r.text.Substring(0, [Math]::Min(200, $r.text.Length))))"
-    $waiter = Start-TrioJob @('run', '--owner', 'p5', '--expect', '5m', '--wait', '60', '--cmd', 'exit 0') 'waiter'
+    $waiter = Start-TrioJob @('run', '--owner', 'p5', '--expect', '5m', '--wait', '300', '--cmd', 'exit 0') 'waiter'
     # Explicit signal, no timing: set 2 is released only once the waiter says it waits (its stderr
     # line). A fixed pause let a slow-starting waiter (full-suite load) arrive after the release and
     # take set 2 without waiting, so the line never came (P4/perseat full runs).
     $said = ''
-    $until = [DateTime]::UtcNow.AddSeconds(90)
+    $until = [DateTime]::UtcNow.AddSeconds(180)
     while ([DateTime]::UtcNow -lt $until -and !$waiter.HasExited -and $said -cnotmatch 'waiting up to .* for any trio set') {
         $said = (Read-LiveText "$tmp\waiter.out.err") -replace '\s+', ' '
         Start-Sleep -Milliseconds 100
     }
     Check (!$waiter.HasExited -and $said -cmatch 'waiting up to .* for any trio set') "the waiter waits while both are held and says for whom ($($said.Substring(0, [Math]::Min(160, $said.Length))))"
     New-Item -ItemType File "$tmp\go2.txt" | Out-Null
-    $null = $hold2.WaitForExit(30000); $null = $waiter.WaitForExit(60000)
+    $null = $hold2.WaitForExit(180000); $null = $waiter.WaitForExit(180000)
     $w = Read-Job 'waiter'
     Check ($waiter.ExitCode -eq 0 -and $w.trio -eq 2) "the waiter took set 2 when it freed (code $($waiter.ExitCode), trio $($w.trio))"
 
@@ -196,7 +202,7 @@ try {
     Check ($r.code -eq 0 -and $r.json.trio -eq 2 -and $r.json.placed -cmatch 'new set 2 \(start; guard allowed\)') "guard allows: the stopped set 2 is taken and started ($($r.json.placed))"
     # 6. Both held again and the guard allows: a new set 3 is prepared (fake) and used.
     $hold2 = Start-TrioJob @('run', '--owner', 'holder3', '--expect', '5m', '--trio', '2', '--cmd', "New-Item -ItemType File '$tmp\holding3.txt' | Out-Null; while (!(Test-Path '$tmp\go3.txt')) { Start-Sleep -Milliseconds 100 }") 'hold3'
-    Check (Wait-File "$tmp\holding3.txt") 'set 2 held again (--trio 2)'
+    Check (Wait-File "$tmp\holding3.txt" $hold2 'hold3') 'set 2 held again (--trio 2)'
     Clear-Steps
     $r = Invoke-Trio @('run', '--owner', 'p9', '--expect', '5m', '--cmd', 'exit 0')
     Check ($r.code -eq 0 -and $r.json.trio -eq 3 -and (Steps "$base-3")[0] -ceq 'prepare 3') "a new set 3 is prepared and used ($($r.json.placed); $((Steps "$base-3") -join ' | '))"
@@ -209,7 +215,7 @@ try {
 
     # 8. A multi-step hold placed on an extra set: later commands of the same shell find it.
     New-Item -ItemType File "$tmp\go3.txt" | Out-Null
-    $null = $hold2.WaitForExit(30000)
+    $null = $hold2.WaitForExit(180000)
     $r = Invoke-Trio @('reload', '--owner', 'multi', '--expect', '5m')
     Check ($r.code -eq 0 -and $r.json.trio -eq 2 -and $r.json.lock.owner -ceq 'multi') "reload --owner placed on trio 2 while set 1 is held ($($r.json.trio))"
     $r = Invoke-Trio @('lock')
@@ -221,11 +227,12 @@ try {
     $r = Invoke-Trio @('pool', 'status')
     Check ($r.code -eq 0 -and @($r.json.sets).Count -eq 3 -and $r.json.sets[0].lock.owner -ceq 'holder' -and $r.json.sets[1].idle -and $null -ne $r.json.guard.allowed) "pool status: three sets, holders, guard ($(@($r.json.sets).Count))"
     New-Item -ItemType File "$tmp\go.txt" | Out-Null
-    $null = $hold.WaitForExit(30000)
+    $null = $hold.WaitForExit(180000)
     Check ($hold.ExitCode -eq 0 -and (Read-Job 'hold').trio -eq 1) 'the first holder ended on set 1'
 } finally {
     foreach ($f in 'go.txt', 'go2.txt', 'go3.txt') { New-Item -ItemType File "$tmp\$f" -ErrorAction SilentlyContinue | Out-Null }
-    Start-Sleep -Milliseconds 500
+    # The holders end on their go files: wait for them (bounded) before removing their directory.
+    foreach ($p in $hold, $hold2, $waiter) { if ($p) { $null = $p.WaitForExit(60000) } }
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
 if ($failures.Count) { Write-Output "$($failures.Count) failure(s)"; exit 1 }

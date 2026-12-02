@@ -172,16 +172,80 @@ local function roomReady(server, peer, msg, now)
   server.game:RoomSyncReady(peer.playerId, msg.inst, now)
 end
 
--- D075 guest -> authority messages of a local private dialogue.
+-- The Crossroads stream receipts (D074) count at arrival, like roomReady.
+local function hubReceipt(server, peer, msg, now)
+  if not server.game or type(server.game.HubStreamReceipt) ~= "function" then return reject(peer, "hub stream unavailable") end
+  if not Messages.validHubReceipt(msg) then return reject(peer, "invalid " .. tostring(msg.t)) end
+  server.game:HubStreamReceipt(peer.playerId, peer.conn, msg.t, msg.v, now)
+end
+-- D075 guest -> authority messages of a local private dialogue, and the
+-- seat's personal state changes (the seat uplink, hack/seat_uplink.lua: a
+-- dialogue's records and the Crossroads local play).
 local LOCAL_TALK = {
   talkEffect = Messages.validTalkEffect,
   talkDone = Messages.validTalkDone,
+}
+local SEAT_UPLINK = {
   seatDelta = Messages.validSeatDelta,
   seatCommit = Messages.validSeatCommit,
 }
 
 local function acceptRequest(server, peer, msg, maxPlayers, now)
   if msg.t == "roomReady" then return roomReady(server, peer, msg, now) end
+  if msg.t == "hubAck" or msg.t == "hubNack" then return hubReceipt(server, peer, msg, now) end
+  if msg.t == "hubPos" then
+    if not server.game or type(server.game.HubPosition) ~= "function" then return reject(peer, "hub presence unavailable") end
+    if not Messages.validHubPos(msg) then return reject(peer, "invalid hubPos") end
+    server.game:HubPosition(peer.playerId, msg, now)
+    return
+  end
+  if msg.t == "hubBuy" then
+    if not server.game or type(server.game.WorldBuy) ~= "function" then return reject(peer, "world purchase unavailable") end
+    if not Messages.validHubBuy(msg) then return reject(peer, "invalid hubBuy") end
+    local status, why = server.game:WorldBuy(msg.op, peer.playerId, msg.item)
+    if status == nil then reject(peer, "hubBuy: " .. tostring(why)) end
+    return
+  end
+  if msg.t == "hubGift" then
+    if not server.game or type(server.game.HubGift) ~= "function" then return reject(peer, "hub gift unavailable") end
+    if not Messages.validHubGift(msg) then return reject(peer, "invalid hubGift") end
+    local status, why = server.game:HubGift(peer.playerId, msg, now)
+    if status == nil then reject(peer, "hubGift: " .. tostring(why)) end
+    return
+  end
+  if msg.t == "hubTalk" then
+    if not server.game or type(server.game.HubTalk) ~= "function" then return reject(peer, "hub talk unavailable") end
+    if not Messages.validHubTalk(msg) then return reject(peer, "invalid hubTalk") end
+    local status, why = server.game:HubTalk(peer.playerId, msg, now)
+    if status == nil then reject(peer, "hubTalk: " .. tostring(why)) end
+    return
+  end
+  if msg.t == "hubClaim" then
+    if not server.game or type(server.game.HubClaim) ~= "function" then return reject(peer, "hub claim unavailable") end
+    if not Messages.validHubClaim(msg) then return reject(peer, "invalid hubClaim") end
+    local status, why = server.game:HubClaim(peer.playerId, msg, now)
+    if status == nil then reject(peer, "hubClaim: " .. tostring(why)) end
+    return
+  end
+  if msg.t == "hubDepart" then
+    if not server.game or type(server.game.HubDepart) ~= "function" then return reject(peer, "hub departure unavailable") end
+    if not Messages.validHubDepart(msg) then return reject(peer, "invalid hubDepart") end
+    local status, why = server.game:HubDepart(peer.playerId, msg, now)
+    if status == nil then reject(peer, "hubDepart: " .. tostring(why)) end
+    return
+  end
+  if msg.t == "hubMergeReady" then
+    if not server.game or type(server.game.HubMergeReady) ~= "function" then return reject(peer, "hub merge unavailable") end
+    if not Messages.validHubMergeReady(msg) then return reject(peer, "invalid hubMergeReady") end
+    server.game:HubMergeReady(peer.playerId, msg, now)
+    return
+  end
+  if msg.t == "hubCheck" then
+    if not server.game or type(server.game.HubCheck) ~= "function" then return reject(peer, "hub check unavailable") end
+    if not Messages.validHubCheck(msg) then return reject(peer, "invalid hubCheck") end
+    server.game:HubCheck(peer.playerId, peer.conn, msg, now)
+    return
+  end
   -- D080: the minimal stream frame only counts as arrival (heard in poll).
   if msg.t == "up" then
     if not Messages.validUp(msg) then return reject(peer, "invalid up") end
@@ -227,9 +291,10 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
   end
   -- D075 local private dialogue: its line effects, the seat's personal
   -- records (perseat ops) and its end (hack/dialogue.lua Game:TalkLocalMessage).
-  local localCheck = LOCAL_TALK[msg.t]
+  local localCheck = LOCAL_TALK[msg.t] or SEAT_UPLINK[msg.t]
   if localCheck then
-    if not server.game or type(server.game.TalkLocalMessage) ~= "function" then return reject(peer, msg.t .. " unavailable") end
+    local entry = LOCAL_TALK[msg.t] and "TalkLocalMessage" or "SeatUplinkMessage"
+    if not server.game or type(server.game[entry]) ~= "function" then return reject(peer, msg.t .. " unavailable") end
     if not localCheck(msg) then return reject(peer, "invalid " .. msg.t) end
     peer.pending[#peer.pending + 1] = msg
     return
@@ -381,6 +446,9 @@ function Server:step(inputTick)
     return { commands = {} }
   end
   local now = self.clock()
+  -- The step's length (the Crossroads stream budget is per second).
+  self.stepSeconds = self.lastStepAt and math.max(0.01, math.min(0.25, now - self.lastStepAt)) or 0.05
+  self.lastStepAt = now
   for _, peer in ipairs(self.peers) do
     local pending = peer.pending
     peer.pending = {}
@@ -414,6 +482,10 @@ function Server:step(inputTick)
         end
         peer.stream:finish("left", now + HANDSHAKE_SECONDS)
         break
+      elseif SEAT_UPLINK[request.t] then
+        -- A refused version is answered (seatAck resend) and reported.
+        local status, why = self.game:SeatUplinkMessage(peer.playerId, request)
+        if status == nil then reject(peer, request.t .. ": " .. tostring(why)) end
       else
         Edges.push(edges, request, self:nativeButtons(peer.playerId))
       end
@@ -444,6 +516,7 @@ function Server:step(inputTick)
     local out = ownsSeat(self, peer) and type(self.game.TakeSeatMessages) == "function" and self.game:TakeSeatMessages(peer.playerId)
     for _, msg in ipairs(out or {}) do peer.stream:send(msg.t, msg) end
     if (peer.watch and not peer.stream.closing) or ownsSeat(self, peer) then
+      self:sendHubStream(peer, now)
       self:sendView(peer, result.view)
       peer.stream:flush()
     end
@@ -631,7 +704,29 @@ function Server:sendView(peer, view)
   end
 end
 
+-- The Crossroads state stream (D068/D074, hack/hub_mode.lua): every step a
+-- seated view connection gets what its seat's stream budget allows (version
+-- manifests, chunks, and a commit marker at a sync point).
+function Server:sendHubStream(peer, now)
+  local game = self.game
+  if peer.watch or peer.view ~= Messages.VIEW or not game or type(game.HubStreamStep) ~= "function" then return end
+  local ok, messages = pcall(game.HubStreamStep, game, peer.playerId, peer.conn, now, self.stepSeconds)
+  if not ok then
+    self.hubStreamErrors = (self.hubStreamErrors or 0) + 1
+    self.hubStreamError = messages
+    return
+  end
+  for _, message in ipairs(messages) do reply(peer, message) end
+  -- The presence relay (H3): the other seats' positions, when changed.
+  if type(game.HubPeersFor) == "function" then
+    local okPeers, peers = pcall(game.HubPeersFor, game, peer.playerId)
+    if okPeers and peers then reply(peer, peers) end
+  end
+end
+
 function Server:close()
+  -- D036/D079: a held room start is released by this signal, not by the server's silence.
+  if self.game and type(self.game.RoomSyncClosed) == "function" then pcall(self.game.RoomSyncClosed, self.game, self.clock()) end
   if self.listener then
     self.listener:close()
     self.listener = nil

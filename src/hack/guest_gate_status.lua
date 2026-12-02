@@ -50,11 +50,14 @@ function Status.lines(state, g, lines)
     .. " installedBeforeStartRoom=" .. tostring(state.startRoomInstalledSeq ~= nil
       and (state.firstStartRoomSeq == nil or state.startRoomInstalledSeq < state.firstStartRoomSeq))
   lines[#lines + 1] = ("gateHero id=%s hpAtStart=%s"):format(tostring(state.heroId), tostring(state.heroHp))
+  -- The Crossroads local mode (D068): entries passed to retail while local.
+  lines[#lines + 1] = ("gateMode mode=%s local=%d view=%d localPassed=%d"):format(tostring(state.mode),
+    state.modes["local"] or 0, state.modes.view or 0, state.localPassed or 0)
   local last = state.lastTimeout
-  lines[#lines + 1] = ("gateFollow follows=%d following=%s already=%d error=%s timeouts=%d lastTimeout=%s lateLoads=%d"):format(
+  lines[#lines + 1] = ("gateFollow follows=%d following=%s already=%d error=%s timeouts=%d lastTimeout=%s lateLoads=%d hubRefused=%d"):format(
     state.follows, tostring(state.following), state.alreadyThere or 0, tostring(state.followError):gsub("%s", "_"),
     state.followTimeouts or 0, last and ("%s@%.3f/%.1fs"):format(tostring(last.name), last.at, last.seconds) or "none",
-    state.lateLoads or 0)
+    state.lateLoads or 0, state.hubRefused or 0)
   lines[#lines + 1] = "gateRejected " .. counts(state, rejected, "rejected")
   local loadPath = { "HubOnLoadEvents", "DeathAreaRoomTransition", "RunEventsGeneric", "SetupObstacle", "LoadMap" }
   for _, name in ipairs(Gate.LOAD_REJECT) do loadPath[#loadPath + 1] = name end
@@ -77,9 +80,11 @@ function Status.lines(state, g, lines)
   for id, spawn in pairs(state.localSpawned or {}) do live[#live + 1] = id .. ":" .. spawn.name end
   table.sort(live)
   local spawns = state.spawns or {}
-  lines[#lines + 1] = ("gateLocal %s view=%d passed=%d hidden=%d destroyed=%d hiddenLive=%s"):format(
+  local pending = 0
+  for _ in pairs(state.pendingDestroy or {}) do pending = pending + 1 end
+  lines[#lines + 1] = ("gateLocal %s view=%d passed=%d hidden=%d destroyed=%d pendingDestroy=%d frame=%d hiddenLive=%s"):format(
     counts(state, Gate.LOCAL_SPAWN, "rejected") .. " " .. counts(state, Gate.SPAWN_WATCH, "rejected"),
-    spawns.view or 0, spawns.passed or 0, spawns.hidden or 0, spawns.destroyed or 0,
+    spawns.view or 0, spawns.passed or 0, spawns.hidden or 0, spawns.destroyed or 0, pending, state.frame or 0,
     #live > 0 and table.concat(live, ",") or "none")
   lines[#lines + 1] = ("gateStart failed=%d error=%s migrated=%d"):format(state.startFailed or 0,
     state.startError and tostring(state.startError):gsub("%s", "_") or "none", state.migrated or 0)
@@ -91,6 +96,10 @@ function Status.lines(state, g, lines)
   local fromDoor = state.exitFromDoor
   lines[#lines + 1] = ("gateExitVote exitVoteFromDoor=%d sent=%d failed=%d last=%s"):format(fromDoor.uses, fromDoor.sent,
     fromDoor.failed, fromDoor.last and (tostring(fromDoor.last):gsub("%s", "_")) or "none")
+  -- The Fated List on the local screen (M0 G11): the claims it sent.
+  local quest = state.questClaims or { view = 0, cashout = 0, refused = 0 }
+  lines[#lines + 1] = ("gateQuest view=%d cashout=%d refused=%d last=%s"):format(quest.view, quest.cashout, quest.refused,
+    quest.last and (tostring(quest.last):gsub("%s", "_")) or "none")
   local session = g.SessionState
   lines[#lines + 1] = ("gateSession BlockSpawns=%s BlockHeroDeath=%s"):format(
     tostring(type(session) == "table" and session.BlockSpawns), tostring(type(session) == "table" and session.BlockHeroDeath))

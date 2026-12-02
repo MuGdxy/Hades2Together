@@ -301,6 +301,235 @@ do
     end
   end
 end
+-- The Crossroads sync check injection (test-only, D069-3, docs/research/hub-local.md
+-- §3.1): `trio hub corrupt <seat> <path> <value>` writes hub-test.txt:
+--   <id> corrupt <GameState path a.b> <value: number | true | false | nil>
+--   <id> get <GameState path a.b>   (reads it: reply value=...)
+-- The step writes the value into this guest's local GameState (in memory) and
+-- hub-test-reply.txt: <id> ok|err path=... before=... after=...
+do
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local hubStep = Play.step
+  function Play:step(game, menuOpen)
+    hubStep(self, game, menuOpen)
+    local now = self.socket.gettime()
+    if now < (self.dualHubNext or 0) then return end
+    self.dualHubNext = now + 0.1
+    local file = io.open(root .. "hub-test.txt", "r")
+    if not file then return end
+    local line = file:read("*l") or ""
+    file:close()
+    local id = line:match("^(%d+) ")
+    if not id or id == self.dualHubId then return end
+    self.dualHubId = id
+    local g = rom.game
+    local function reply(text)
+      local out = io.open(root .. "hub-test-reply.txt", "w")
+      if out then out:write(id .. " " .. text .. "\n"); out:close() end
+    end
+    -- <id> teleport <x> <y>: this guest's local hero (local mode: its own position is local, D068/D040 exception).
+    local tx, ty = line:match("^%d+ teleport (%-?[%d%.]+) (%-?[%d%.]+)$")
+    if tx then
+      local hero = g.CurrentRun and g.CurrentRun.Hero
+      if not hero or not hero.ObjectId then return reply("err no local hero") end
+      local ok, err = pcall(g.Teleport, { Id = hero.ObjectId, OffsetX = tonumber(tx), OffsetY = tonumber(ty) })
+      local p = g.GetLocation({ Id = hero.ObjectId })
+      return reply((ok and "ok" or ("err " .. tostring(err))) .. (" x=%s y=%s"):format(tostring(p and p.X), tostring(p and p.Y)))
+    end
+    -- <id> goto escape: this guest's local hero to the departure door (Teleport to it).
+    -- <id> depart: the same, then the door's own use as a Use press runs it
+    -- (OnUsedFunctionName UseEscapeDoor; the guest gate turns it into the
+    -- departure request in local mode, H6).
+    local verb = line:match("^%d+ (goto) escape$") or line:match("^%d+ (depart)$")
+    if verb then
+      local hero = g.CurrentRun and g.CurrentRun.Hero
+      local doorId, door
+      for objId, obj in pairs(g.MapState and g.MapState.ActiveObstacles or {}) do
+        if obj.OnUsedFunctionName == "UseEscapeDoor" then doorId, door = objId, obj end
+      end
+      if not door then return reply("err no departure door on this map") end
+      if not hero or not hero.ObjectId then return reply("err no local hero") end
+      local ok, err = pcall(g.Teleport, { Id = hero.ObjectId, DestinationId = doorId })
+      if not ok then return reply("err teleport " .. tostring(err)) end
+      if verb == "goto" then return reply("ok door=" .. tostring(doorId)) end
+      local used, why = pcall(g.thread, g[door.OnUsedFunctionName], door, door.OnUsedFunctionArgs or {})
+      return reply((used and "ok" or ("err " .. tostring(why))) .. " door=" .. tostring(doorId))
+    end
+    -- <id> use <objectId>: this guest's local hero next to that map object, then
+    -- its own use as a Use press runs it (OnUsedFunctionName with its args and
+    -- the hero; the guest gate decides what a local use becomes, H5).
+    local useId = tonumber(line:match("^%d+ use (%d+)$") or "")
+    if useId then
+      local obj = g.MapState and g.MapState.ActiveObstacles and g.MapState.ActiveObstacles[useId]
+      -- A garden plot is its GameState.GardenPlots entry once set up (SetupGardenPlot).
+      local plots = g.GameState and g.GameState.GardenPlots
+      if (type(obj) ~= "table" or not obj.OnUsedFunctionName) and type(plots) == "table" and type(plots[useId]) == "table"
+        and plots[useId].OnUsedFunctionName then obj = plots[useId] end
+      local hero = g.CurrentRun and g.CurrentRun.Hero
+      if type(obj) ~= "table" or not obj.OnUsedFunctionName then
+        local n = 0
+        for _ in pairs(g.MapState and g.MapState.ActiveObstacles or {}) do n = n + 1 end
+        local p = type(plots) == "table" and plots[useId]
+        local fields = {}
+        for k, v in pairs(type(p) == "table" and p or {}) do fields[#fields + 1] = tostring(k) .. "=" .. tostring(v) end
+        table.sort(fields)
+        return reply(("err no usable object %d map=%s activeObstacles=%d garden=%s plot=%s"):format(useId,
+          tostring(type(g.CurrentHubRoom) == "table" and g.CurrentHubRoom.Name), n,
+          tostring(g.GameState and g.GameState.WorldUpgrades and g.GameState.WorldUpgrades.WorldUpgradeGarden),
+          #fields > 0 and table.concat(fields, ","):sub(1, 300) or "none"))
+      end
+      if not hero or not hero.ObjectId then return reply("err no local hero") end
+      pcall(g.Teleport, { Id = hero.ObjectId, DestinationId = useId })
+      local fn = g[obj.OnUsedFunctionName]
+      if type(fn) ~= "function" then return reply("err no function " .. tostring(obj.OnUsedFunctionName)) end
+      local ok, why = pcall(g.thread, fn, obj, obj.OnUsedFunctionArgs or {}, hero)
+      return reply((ok and "ok" or ("err " .. tostring(why))) .. " use=" .. useId .. " fn=" .. obj.OnUsedFunctionName)
+    end
+    -- <id> plant <plotId> <seed>: the seed chosen on the planting screen for that
+    -- plot, as the screen's button calls it (retail GardenPlantSeed(screen,
+    -- button); the guest gate turns it into a plant claim, H5).
+    local plantId, seed = line:match("^%d+ plant (%d+) ([%w_]+)$")
+    if plantId then
+      plantId = tonumber(plantId)
+      local plots = g.GameState and g.GameState.GardenPlots
+      local plot = (g.MapState and g.MapState.ActiveObstacles and g.MapState.ActiveObstacles[plantId]) or (type(plots) == "table" and plots[plantId])
+      local data = g.ResourceData and g.ResourceData[seed]
+      if type(plot) ~= "table" or type(data) ~= "table" then return reply("err no plot or seed") end
+      local ok, why = pcall(g.GardenPlantSeed, { Args = { PlantTarget = plot } }, { ResourceData = data }, {})
+      return reply((ok and "ok" or ("err " .. tostring(why))) .. " plant=" .. plantId .. " seed=" .. seed)
+    end
+    -- <id> gift <NpcName> <Resource> <TextLines>: the gift menu's choice as retail calls it
+    -- (GiveGift(npc, resource, 1, the NPC's GiftTextLineSets entry)); the guest gate turns
+    -- a main story tier into a team gift request (H7).
+    local giftNpc, giftRes, giftLines = line:match("^%d+ gift ([%w_]+) ([%w_]+) ([%w_]+)$")
+    if giftNpc then
+      local unit
+      for _, u in pairs(g.ActiveEnemies or {}) do if type(u) == "table" and u.Name == giftNpc and u.ObjectId then unit = u end end
+      local lines = unit and type(unit.GiftTextLineSets) == "table" and unit.GiftTextLineSets[giftLines]
+      if type(lines) ~= "table" then return reply("err no " .. giftNpc .. " GiftTextLineSets." .. giftLines) end
+      local ok, why = pcall(g.thread, g.GiveGift, unit, giftRes, 1, lines)
+      return reply((ok and "ok" or ("err " .. tostring(why))) .. " gift=" .. giftNpc .. ":" .. giftLines)
+    end
+    -- <id> buy <WorldUpgrade>: the cauldron screen's purchase button for that item, as
+    -- retail's screen calls it (HandleGhostAdminPurchase(screen, button)); the guest
+    -- gate turns it into a world purchase start (H7).
+    local buyItem = line:match("^%d+ buy ([%w_]+)$")
+    if buyItem then
+      local data = g.WorldUpgradeData and g.WorldUpgradeData[buyItem]
+      if type(data) ~= "table" then return reply("err no WorldUpgradeData." .. buyItem) end
+      local ok, why = pcall(g.HandleGhostAdminPurchase, {}, { Data = data })
+      return reply((ok and "ok" or ("err " .. tostring(why))) .. " buy=" .. buyItem)
+    end
+    -- <id> quest open|close|view <Quest>|cashout <Quest>: the guest's own Fated List
+    -- (M0 G11) driven through retail's screen functions, the ones its buttons call
+    -- (D037): OpenQuestLogScreen (UseQuestLog's screen), MouseOverQuest on an entry
+    -- (-> QuestScreenShowDescription), CashOutQuest on an entry, CloseQuestLogScreen.
+    -- The guest gate turns the view and the cash out into claims (quest:<name>).
+    local questOp, questName = line:match("^%d+ quest (%a+) ?([%w_]*)$")
+    if questOp then
+      local screen = type(g.ScreenAnchors) == "table" and g.ScreenAnchors.QuestLogScreen or nil
+      local open = type(screen) == "table" and type(g.IsScreenOpen) == "function" and g.IsScreenOpen("QuestLog")
+      if questOp == "open" then
+        if open then return reply("ok quest open=already") end
+        local ok, why = pcall(g.thread, g.OpenQuestLogScreen)
+        return reply((ok and "ok" or ("err " .. tostring(why))) .. " quest open")
+      end
+      if not open then return reply("err quest " .. questOp .. ": the Fated List is not open") end
+      if questOp == "close" then
+        local ok, why = pcall(g.thread, g.CloseQuestLogScreen, screen)
+        return reply((ok and "ok" or ("err " .. tostring(why))) .. " quest close")
+      end
+      local button
+      for _, c in pairs(screen.Components or {}) do
+        if type(c) == "table" and type(c.Data) == "table" and c.Data.Name == questName and c.Screen == screen then button = c end
+      end
+      if not button then return reply("err quest " .. questOp .. ": no entry " .. tostring(questName) .. " on the list") end
+      local fn = questOp == "view" and g.MouseOverQuest or questOp == "cashout" and g.CashOutQuest or nil
+      if not fn then return reply("err quest op " .. questOp) end
+      local ok, why
+      if questOp == "view" then ok, why = pcall(g.thread, fn, button) else ok, why = pcall(g.thread, fn, screen, button) end
+      return reply((ok and "ok" or ("err " .. tostring(why))) .. " quest " .. questOp .. "=" .. questName)
+    end
+    -- <id> near <UnitName>: this guest's local hero next to that unit (an NPC of this Crossroads).
+    -- <id> talk <NpcName> <TextLines>: that NPC's line set played here as retail's UseNPC
+    -- would (PlayTextLines(npc, lines)); the guest gate decides what a local play becomes (H7).
+    local nearName = line:match("^%d+ near ([%w_]+)$")
+    local talkNpc, talkLines = line:match("^%d+ talk ([%w_]+) ([%w_]+)$")
+    if nearName or talkNpc then
+      local unit
+      for _, u in pairs(g.ActiveEnemies or {}) do
+        if type(u) == "table" and u.Name == (nearName or talkNpc) and u.ObjectId then unit = u end
+      end
+      if not unit then return reply("err no unit " .. tostring(nearName or talkNpc)) end
+      if nearName then
+        local hero = g.CurrentRun and g.CurrentRun.Hero
+        if not hero or not hero.ObjectId then return reply("err no local hero") end
+        local ok, why = pcall(g.Teleport, { Id = hero.ObjectId, DestinationId = unit.ObjectId })
+        return reply((ok and "ok" or ("err " .. tostring(why))) .. " near=" .. unit.ObjectId)
+      end
+      local sets = unit.InteractTextLineSets
+      local lines = type(sets) == "table" and sets[talkLines]
+      if type(lines) ~= "table" then return reply("err " .. talkNpc .. " has no InteractTextLineSets." .. talkLines) end
+      local ok, why = pcall(g.thread, g.PlayTextLines, unit, lines)
+      return reply((ok and "ok" or ("err " .. tostring(why))) .. " talk=" .. talkNpc .. ":" .. talkLines)
+    end
+    -- <id> mainline <TextLines> on|off|clear: this window treats the lines as main story
+    -- or not (the test mark the authority's `trio talk mainline` sets there, H7).
+    local mlName, mlOp = line:match("^%d+ mainline ([%w_]+) (%a+)$")
+    if mlName then
+      self.view.hub = self.view.hub or {}
+      self.view.hub.mainlineTest = self.view.hub.mainlineTest or {}
+      if mlOp == "on" then self.view.hub.mainlineTest[mlName] = true
+      elseif mlOp == "off" then self.view.hub.mainlineTest[mlName] = false
+      else self.view.hub.mainlineTest[mlName] = nil end
+      return reply("ok mainline " .. mlName .. " " .. mlOp)
+    end
+    -- <id> switch <map>: the local retail hub door to that map (DeathAreaSwitchRoom), as a Use press would run it.
+    local map = line:match("^%d+ switch ([%w_]+)$")
+    if map then
+      for objId, obj in pairs(g.MapState and g.MapState.ActiveObstacles or {}) do
+        local args = obj.OnUsedFunctionArgs
+        if obj.OnUsedFunctionName == "DeathAreaSwitchRoom" and type(args) == "table" and args.Name == map then
+          local ok, err = pcall(g.thread, g.DeathAreaSwitchRoom, obj, args)
+          return reply((ok and "ok" or ("err " .. tostring(err))) .. " door=" .. tostring(objId) .. " map=" .. map)
+        end
+      end
+      return reply("err no hub door to " .. map)
+    end
+    local getPath = line:match("^%d+ get ([%w_%.]+)$")
+    if getPath then
+      -- GameState paths; a CurrentRun. prefix reads the night's table.
+      local t = g.GameState
+      if getPath:sub(1, 11) == "CurrentRun." then t = g.CurrentRun; getPath = getPath:sub(12) end
+      -- A numeric segment is a number key (GardenPlots.558335 = GardenPlots[558335]).
+      for k in getPath:gmatch("[^%.]+") do
+        if type(t) ~= "table" then t = nil; break end
+        local n = tonumber(k)
+        if n ~= nil and t[n] ~= nil then t = t[n] else t = t[k] end
+      end
+      return reply(("ok path=%s value=%s"):format(getPath, type(t) == "table" and "table" or tostring(t)))
+    end
+    local _, path, text = line:match("^(%d+) corrupt ([%w_%.]+) (%S+)$")
+    if not path then return reply("err usage") end
+    local value
+    if text == "nil" then value = nil elseif text == "true" then value = true elseif text == "false" then value = false
+    else value = tonumber(text) end
+    local t = rom.game.GameState
+    local keys = {}
+    for k in path:gmatch("[^%.]+") do keys[#keys + 1] = k end
+    local ok, before = true, nil
+    for i = 1, #keys - 1 do
+      if type(t) ~= "table" then ok = false; break end
+      t = t[keys[i]]
+    end
+    if ok and type(t) == "table" then before = t[keys[#keys]]; t[keys[#keys]] = value else ok = false end
+    local out = io.open(root .. "hub-test-reply.txt", "w")
+    if out then
+      out:write(("%s %s path=%s before=%s after=%s\n"):format(id, ok and "ok" or "err", path, tostring(before), tostring(value)))
+      out:close()
+    end
+  end
+end
 -- Dialogue CLI for this guest seat (D056/D057, D037). `h2t.ps1 trio talk <seat>
 -- advance|vote <k>|choose <k>` writes <USERPROFILE>\Hades2Together\talk.txt:
 --   <id> <op> [k]

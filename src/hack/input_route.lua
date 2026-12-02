@@ -240,6 +240,12 @@ function Game:SeatInputBlock(seat)
     move = stock.move
     buttons = stock.buttons
   end
+  -- The remembrance (hack/flashback.lua, D061-8): every seat but Chronos holds still.
+  if type(self.FlashbackHolds) == "function" and self:FlashbackHolds(seat) then
+    reasons = reasons or {}
+    reasons.flashback = true
+    stop = true
+  end
   if type(self.CutsceneBlock) == "function" then
     local frozen, by = self:CutsceneBlock()
     if frozen then
@@ -249,7 +255,7 @@ function Game:SeatInputBlock(seat)
     end
   end
   if not reasons then return nil end
-  local first = reasons.talk and "talk" or reasons.cutscene and "cutscene"
+  local first = reasons.talk and "talk" or reasons.flashback and "flashback" or reasons.cutscene and "cutscene"
   if not first then
     for name in pairs(reasons) do if not first or name < first then first = name end end
   end

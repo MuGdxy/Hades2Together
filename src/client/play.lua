@@ -24,8 +24,11 @@ function Play:step(game, menuOpen)
   if not self.client then
     self.reason = nil
     self.client, failure = Connection.connect(self.socket, self.config.playerPort,
-      self.config.playerName, self.config.serverAddress, true, self.view)
-    self.connection, self.welcomeBy = "connecting", now + 4
+      self.config.playerName, self.config.serverAddress, true, self.view, self.config.connectSeconds)
+    -- D079 guard: the welcome ends the connect; a server that never sends one fails after welcomeSeconds.
+    local welcome = self.config.welcomeSeconds
+    if type(welcome) ~= "number" or welcome ~= welcome or welcome <= 0 then welcome = 20 end
+    self.connection, self.welcomeBy = "connecting", now + welcome
     self.connects = (self.connects or 0) + 1
     -- Audit B #4: seq numbers restart with the new connection; the own seat
     -- reconciles from this connection's first ack on.
@@ -64,7 +67,11 @@ function Play:step(game, menuOpen)
         game.localControls.taps = nil
       end
       if unavailable then self.reason = unavailable end
-      local ok, err = self.client:sendInput(state or {})
+      -- The Crossroads local mode (D068): the local stock game takes this
+      -- seat's input; nothing is sent (the authority simulates no seat there).
+      local hub = self.view and self.view.hub
+      local ok, err = true, nil
+      if not (hub and hub.mode == "local") then ok, err = self.client:sendInput(state or {}) end
       if not ok then failure = err end
       self.sentSeq = self.client.seq
       if ok and own then self:ownSent(game, now, state, scripted) end

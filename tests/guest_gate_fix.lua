@@ -112,13 +112,15 @@ test("follow builds a minimal room: no CreateRoom, no RNG, no run counter", func
   g.StartRoom(g.CurrentRun, room)
   eq(Gate.follow(state, g, "F_Combat01"), "already")
   eq(g.calls.LoadMap, 1)
-  -- A hub map has no RoomData: the minimal room comes from HubRoomData.
-  eq(Gate.follow(state, g, "Hub_Main"), "loading")
-  eq(g.CurrentRun.CurrentRoom.Name, "Hub_Main")
+  -- A hub map is never followed as a puppet room (D068: the Crossroads runs in
+  -- local mode, client/hub_local.lua); a minimal room with a hub name stops the
+  -- game thread in the retail DoPatches (PatchLogic.lua:738, hub live run 3).
+  eq(Gate.follow(state, g, "Hub_Main"), "hub map")
+  eq(g.CurrentRun.CurrentRoom.Name, "F_Combat01", "the room record is untouched")
   eq(Gate.follow(state, g, "Nowhere"), "cannot follow to Nowhere")
   -- Any other LoadMap is refused and counted.
   g.LoadMap({ Name = "Hub_PreRun" })
-  eq(g.calls.LoadMap, 2)
+  eq(g.calls.LoadMap, 1, "only the F_Combat01 follow reached the stock LoadMap")
   eq(state.rejected.LoadMap, 1)
 end)
 
@@ -200,6 +202,32 @@ test("DoPatches and UpdateTimers run as stock in memory; persistence and platfor
   eq(state.rejected.DoPatches, nil); eq(state.rejected.UpdateTimers, nil)
   eq(GateStatus.total(state, Gate.PERSIST), 0)
   eq(GateStatus.total(state, Gate.PLATFORM), 0)
+end)
+
+-- D079: a hidden local obstacle is destroyed on the next guest frame
+-- (Gate.frame), not after a wait; the stock caller can still use the id in the
+-- code that spawned it, however long that takes on the clock.
+test("a hidden local obstacle is destroyed on the next guest frame, never in its own", function()
+  local g = stockGame()
+  local alive, destroyed, nextId = {}, {}, 700
+  g.SpawnObstacle = function() nextId = nextId + 1; alive[nextId] = true; return nextId end
+  g.IdExists = function(args) return alive[args.Id] == true end
+  g.Destroy = function(args) alive[args.Id] = nil; destroyed[#destroyed + 1] = args.Id end
+  for _, name in ipairs({ "SetAlpha", "UseableOff", "SetThingProperty" }) do g[name] = function() end end
+  g.wait = function() error("the gate must not wait for a duration") end
+  local state = Gate.new()
+  Gate.install(state, g, "test")
+  local first = g.SpawnObstacle({ Name = "LobAmmoPack", AttachedTable = {} })
+  eq(state.spawns.hidden, 1); eq(alive[first], true, "still there for its caller")
+  eq(Gate.frame(state, g), 1, "destroyed on the next frame")
+  eq(alive[first], nil); eq(state.localSpawned[first], nil); eq(state.spawns.destroyed, 1)
+  local second = g.SpawnObstacle({ Name = "LobAmmoPack", AttachedTable = {} })
+  local line
+  local lines = {}; GateStatus.lines(state, g, lines)
+  for _, l in ipairs(lines) do if l:find("^gateLocal ") then line = l end end
+  eq(line:match("pendingDestroy=(%d+)"), "1", line)
+  eq(Gate.frame(state, g), 1); eq(alive[second], nil)
+  eq(Gate.frame(state, g), 0, "nothing twice"); eq(#destroyed, 2); eq(state.spawns.destroyed, 2)
 end)
 
 -- ----------------------------------------------------------------- view ----

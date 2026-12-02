@@ -1,0 +1,1116 @@
+-- The Crossroads local mode, H2 (D068/D074, docs/research/hub-local.md §2, §3.2, §6):
+-- the state stream (authority/hub_stream.lua, hack/hub_mode.lua -> client/hub_local.lua),
+-- snap2 room.mode, the gate's local policy and the mode switch. One test per
+-- transition; the stock hub load itself is in tests/hub_stock.lua.
+--   texlua tests/hub_local.lua
+local env = setmetatable({
+  _PLUGIN = { plugins_mod_folder_path = "src" },
+  config = {},
+  rom = { log = { info = function() end, warning = function() end }, data = {} },
+}, { __index = _G })
+env._G = env
+local modules = {}
+function env.import(path)
+  if not modules[path] then modules[path] = assert(loadfile("src/" .. path, "t", env))() end
+  return modules[path]
+end
+
+local Messages = env.import("protocol/messages.lua")
+local GraphCodec = env.import("gameplay/value_graph.lua")
+local HubLocal = env.import("client/hub_local.lua")
+local Gate = env.import("hack/guest_gate.lua")
+local HubMode = env.import("hack/hub_mode.lua").methods
+local Uplink = env.import("hack/seat_uplink.lua").methods
+local SeatUplink = env.import("client/seat_uplink.lua")
+local SeatStateLib = env.import("gameplay/seat_state.lua")
+local Stream = env.import("authority/hub_stream.lua")
+local Session = env.import("protocol/session.lua")
+-- The status line with this first word (lines may be added in between).
+local function lineOf(lines, word)
+  for _, l in ipairs(lines) do if l:sub(1, #word + 1) == word .. " " then return l end end
+  return "(no " .. word .. " line)"
+end
+
+local failures, passed = 0, 0
+local function test(name, fn)
+  local ok, err = pcall(fn)
+  if ok then passed = passed + 1; print("ok   " .. name)
+  else failures = failures + 1; print("FAIL " .. name .. "\n" .. tostring(err)) end
+end
+local function eq(actual, expected, label)
+  if actual ~= expected then error((label or "assert") .. ": expected " .. tostring(expected) .. ", got " .. tostring(actual), 2) end
+end
+
+-- ---- protocol ---------------------------------------------------------------------
+test("stream messages: valid versions, chunks, commits and receipts; malformed ones refused", function()
+  assert(Messages.validHubVersion(Messages.hubVersion(2, 1, { ["G.Resources"] = 2, R = 1 }, "ab12", { "G.Old" })))
+  assert(Messages.validHubVersion(Messages.hubVersion(1, 0, {}, "ab12")), "a version that only removes")
+  assert(not Messages.validHubVersion(Messages.hubVersion(2, 2, {}, "ab12")), "base must be older")
+  assert(not Messages.validHubVersion(Messages.hubVersion(2, 1, { R = 0 }, "ab12")), "a unit needs a chunk")
+  assert(not Messages.validHubVersion(Messages.hubVersion(2, 1, {}, "not hex")), "digest")
+  assert(Messages.validHubChunk(Messages.hubChunk(2, "R", 1, 2, "x")))
+  assert(not Messages.validHubChunk(Messages.hubChunk(2, "R", 3, 2, "x")), "i > n")
+  assert(not Messages.validHubChunk(Messages.hubChunk(2, "R", 1, 1, string.rep("x", Messages.HUB_CHUNK + 1))), "chunk too large")
+  assert(Messages.validHubCommit(Messages.hubCommit(2, "ab12", "entry", "Hub_Main")))
+  assert(not Messages.validHubCommit(Messages.hubCommit(2, "ab12", "other", "Hub_Main")), "kind")
+  assert(Messages.validHubReceipt(Messages.hubAck(2)) and Messages.validHubReceipt(Messages.hubNack(2)))
+  local m = Messages.hubAck(2)
+  m.extra = 1
+  assert(not Messages.validHubReceipt(m), "extra field")
+end)
+
+local function snap2(mode)
+  local room = { name = "Hub_Main", inst = 7, exits = false, combat = false, mode = mode }
+  return Messages.snap2(10, 1.5, room, {}, {}, { false, false }, nil)
+end
+test("snap2 room.mode: local accepted, other values refused", function()
+  assert(Messages.validSnap2(snap2("local")), "local")
+  assert(Messages.validSnap2(snap2(nil)), "absent")
+  assert(not Messages.validSnap2(snap2("view")), "view is not a wire value")
+end)
+
+-- ---- the stream (authority/hub_stream.lua) --------------------------------------------
+local function unitsFrom(state)
+  local function names()
+    local list = {}
+    for k in pairs(state) do list[#list + 1] = k end
+    table.sort(list)
+    return list
+  end
+  return names, function(name) return state[name] end
+end
+
+test("stream: round robin under a CPU budget, versions carry only changed units, network budget per step", function()
+  local st = Stream.new()
+  local state = { a = string.rep("a", 9000), b = "bbb", c = "ccc" }
+  local names, encode = unitsFrom(state)
+  -- 9000 encoded bytes per step: unit a fills a step, b and c the next.
+  eq(Stream.scan(st, names, encode, 9000, 0, 1), nil, "cycle not done after one step")
+  eq(Stream.scan(st, names, encode, 9000, 0.05, 1), 1, "version 1 after the cycle")
+  local out = Stream.take(st, 4096, 0.05, 1)
+  eq(out[1].t, "hubVersion", "manifest first")
+  eq(out[1].units.a, 2, "unit a in two chunks")
+  local sent = #out
+  while st.queue[1] do
+    local more = Stream.take(st, 4096, 0.1, 1)
+    sent = sent + #more
+    for _, msg in ipairs(more) do assert(msg.t ~= "hubChunk" or #msg.part <= Stream.CHUNK) end
+  end
+  eq(sent, 1 + 2 + 1 + 1, "manifest and four chunks")
+  -- Nothing changed: no version; one unit changed: a version of only that unit.
+  eq(Stream.scan(st, names, encode, 1e9, 2, 1), nil, "unchanged")
+  state.b = "BBB"
+  eq(Stream.scan(st, names, encode, 1e9, 3, 1), 2, "changed")
+  out = Stream.take(st, 1e9, 3, 1)
+  local units = 0
+  for _ in pairs(out[1].units) do units = units + 1 end
+  eq(units, 1, "only b")
+  eq(out[1].base, 1, "base")
+  assert(st.peak > 0)
+end)
+
+test("stream: a commit goes out only after every chunk of its version, acks measure the latency", function()
+  local st = Stream.new()
+  local state = { a = string.rep("a", 20000) }
+  local names, encode = unitsFrom(state)
+  Stream.commitNow(st, names(), encode, { kind = "entry", map = "Hub_Main" }, 10)
+  local seen = {}
+  for step = 1, 20 do
+    for _, msg in ipairs(Stream.take(st, 8 * 1024 + 200, 10 + step * 0.05, 1)) do seen[#seen + 1] = msg.t end
+  end
+  eq(seen[#seen], "hubCommit", "the commit is last")
+  for k = 1, #seen - 1 do assert(seen[k] ~= "hubCommit") end
+  Stream.ack(st, 1, 10.5)
+  eq(st.lastCommitMs, 500, "latency")
+  eq(st.committed, 1, "committed")
+end)
+
+test("stream: the token bucket keeps the rate, one version in flight, a timer-only change costs only R$", function()
+  -- Live run 2 (live-h2-2): the whole run re-sent every second (timers), one chunk per step past the
+  -- budget, a queue of 5 MB and a commit that never left. Each property below is one of those causes.
+  local st = Stream.new()
+  local state = { big = string.rep("x", 100 * 1024), timer = "1" }
+  local names, encode = unitsFrom(state)
+  eq(Stream.scan(st, names, encode, 1e9, 0, 0), 1, "version 1")
+  -- 2 s at 20 Hz with a 64 KB/s budget: at most 2 x 64 KB + one bucket (chunk + manifest) leave.
+  local sent, versions = 0, 1
+  for step = 1, 40 do
+    local now = step * 0.05
+    state.timer = tostring(step) -- changes every step
+    local before = Stream.pending(st)
+    if Stream.scan(st, names, encode, 1e9, now, 0) then
+      versions = versions + 1
+      eq(before, 0, "a new version only after the previous one is out")
+    end
+    for _, msg in ipairs(Stream.take(st, 64 * 1024, now, 0.05)) do
+      sent = sent + (msg.t == "hubChunk" and #msg.part + 32 or 96)
+    end
+  end
+  assert(sent <= 2 * 64 * 1024 + Stream.CHUNK + 256, "rate kept: " .. sent)
+  assert(st.peak <= 64 * 1024 + Stream.CHUNK + 256, "peak " .. st.peak)
+  assert(versions <= 3, "versions bounded by the send time, not by the scans: " .. versions)
+  assert(Stream.pending(st) <= 100 * 1024 + 2048, "the queue holds at most one version: " .. Stream.pending(st))
+  -- Drain, then a timer-only change: a version of only that unit.
+  for step = 41, 200 do Stream.take(st, 64 * 1024, step * 0.05, 0.05) end
+  eq(Stream.pending(st), 0, "drained")
+  state.timer = "x"
+  local before = st.v
+  eq(Stream.scan(st, names, encode, 1e9, 20, 0), before + 1, "a new version")
+  local out = Stream.take(st, 64 * 1024, 20, 1)
+  local units = {}
+  for name in pairs(out[1].units) do units[#units + 1] = name end
+  eq(#units, 1, "one unit")
+  eq(units[1], "timer", "only the timer")
+end)
+
+-- ---- guest receive ---------------------------------------------------------------------
+local function pipe(st, guest, budget, now)
+  for _ = 1, 200 do
+    local out = Stream.take(st, budget or 1e9, now or 0, 1)
+    if #out == 0 then return end
+    for _, msg in ipairs(out) do
+      if HubLocal.receive(guest, msg, now or 0) == false then error("refused " .. msg.t) end
+    end
+  end
+end
+
+test("guest: versions are staged, invisible until the commit; a corrupt chunk is answered with hubNack", function()
+  local st, guest = Stream.new(), HubLocal.new()
+  local receipts = {}
+  guest.send = function(msg) receipts[#receipts + 1] = msg end
+  local view = { GameState = { Resources = { MetaCurrency = 3 } }, CurrentRun = { Hero = { IsDead = true } } }
+  local names = function() return { "G.Resources", "R" } end
+  local encode = function(name)
+    if name == "R" then return GraphCodec.encode({ value = view.CurrentRun }) end
+    return GraphCodec.encode({ value = view.GameState[name:sub(3)] })
+  end
+  Stream.scan(st, names, encode, 1e9, 0, 1)
+  pipe(st, guest)
+  eq(guest.stagedV, 1, "staged")
+  eq(guest.ready, nil, "not visible before a commit")
+  view.GameState.Resources.MetaCurrency = 5
+  Stream.commitNow(st, names(), encode, { kind = "resume", map = "Hub_Main", current = "Hub_Main" }, 1)
+  pipe(st, guest)
+  eq(guest.ready.id, 2, "committed version 2")
+  eq(guest.ready.value.GameState.Resources.MetaCurrency, 5, "the committed value")
+  eq(guest.ready.head.kind, "resume", "kind")
+  -- Corruption in transit: the version's digest fails, hubNack, the staged copy is dropped.
+  view.GameState.Resources.MetaCurrency = 6
+  Stream.scan(st, names, encode, 1e9, 5, 1)
+  local out = Stream.take(st, 1e9, 5, 1)
+  for _, msg in ipairs(out) do
+    if msg.t == "hubChunk" then msg.part = msg.part:gsub("6", "7") end
+    HubLocal.receive(guest, msg, 5)
+  end
+  eq(receipts[#receipts].t, "hubNack", "nack")
+  eq(guest.stagedV, 0, "staged copy dropped")
+  -- The authority streams everything again; the next commit is good.
+  Stream.nack(st)
+  Stream.commitNow(st, names(), encode, { kind = "resume", map = "Hub_Main" }, 6)
+  pipe(st, guest)
+  eq(guest.ready.value.GameState.Resources.MetaCurrency, 6, "recovered")
+  local lines = {}
+  HubLocal.lines(guest, {}, lines)
+  assert(lineOf(lines, "hubStream"):match("^hubStream v=%d+ committed=%d+ .* nacks=1$"), lineOf(lines, "hubStream"))
+end)
+
+test("stream: a partial commit (a world reinstall: GameState units only) sends the named units and removes nothing", function()
+  local st = Stream.new()
+  local texts = { ["G.A"] = "a1", ["G.B"] = "b1", R = "r1" }
+  local function enc(name) return texts[name] end
+  Stream.commitNow(st, { "G.A", "G.B", "R" }, enc, { kind = "entry", map = "Hub_Main" }, 0)
+  local full = st.v
+  texts["G.A"], texts.R = "a2", "r2"
+  Stream.commitNow(st, { "G.A", "G.B" }, enc, { kind = "reinstall", part = "world", map = "Hub_Main" }, 1, true)
+  eq(st.v, full + 1, "a new version")
+  eq(table.concat(st.lastUnits, ","), "G.A", "only the changed GameState unit")
+  assert(st.digests.R ~= nil, "the CurrentRun unit keeps its version (not removed)")
+end)
+
+-- ---- authority: the state a seat installs (hack/hub_mode.lua) ---------------------------
+local function authority()
+  local g = { HubRoomData = { Hub_Main = { Name = "Hub_Main" }, Hub_PreRun = { Name = "Hub_PreRun" } },
+    SessionState = { MapLoads = 5 } }
+  local shared = { n = 1 }
+  g.GameState = { Resources = { MetaCurrency = 12 }, TextLinesRecord = { HecateFirstMeeting = true }, a = shared, b = shared }
+  g.CurrentRun = { Hero = { IsDead = true, Traits = {}, ObjectId = 40000 }, CurrentRoom = { Name = "F_Combat05" }, RoomHistory = {} }
+  g.CurrentRun.RoomHistory[1] = g.CurrentRun.CurrentRoom
+  local game = setmetatable({ session = { slots = { Session.newSlot("one", 0), Session.newSlot("two", 0) } } },
+    { __index = function(_, k) return HubMode[k] or Uplink[k] end })
+  game.ActiveRoom = function() return g.hubRoom end
+  -- perseat's write entry, here on the live tables (no seat context in this fixture).
+  game.SeatPersonalApply = function(_, seat, ops)
+    local out = SeatStateLib.apply({ GameState = g.GameState, CurrentRun = g.CurrentRun }, ops)
+    for k, v in pairs(out.GameState or {}) do g.GameState[k] = v end
+    for k, v in pairs(out.CurrentRun or {}) do g.CurrentRun[k] = v end
+    return { applied = #ops, refused = {} }
+  end
+  return g, game
+end
+
+test("authority: streams while not in the hub, commits the entry state before StartDeathLoop, resumes later loads", function()
+  local g, game = authority()
+  env.rom.game = g
+  env.config.hubStreamPeriod = 0
+  local guests = { HubLocal.new(), HubLocal.new() }
+  local function step(now)
+    for seat = 1, 2 do
+      for _, msg in ipairs(game:HubStreamStep(seat, seat, now, 1)) do assert(HubLocal.receive(guests[seat], msg, now) ~= false) end
+    end
+  end
+  -- A night: the state streams, nothing is committed.
+  for k = 1, 5 do step(k * 0.05) end
+  assert(guests[1].stagedV >= 1 and guests[2].stagedV >= 1, "streamed during the night")
+  eq(guests[1].ready, nil, "no commit outside the hub")
+  -- The hub load: the entry is committed before the retail StartDeathLoop runs.
+  g.hubRoom = g.HubRoomData.Hub_Main
+  -- The hub load's random world value (BiomeStateLogic.lua:2): each process would roll its own.
+  local rolls = 0
+  g.GetNextBiomeStateName = function() rolls = rolls + 1; return "BiomeState" .. rolls end
+  local ran = false
+  game:ObserveDeathLoop(function()
+    ran = true
+    g.GameState.BiomeVisits = { Hub = 1 }
+    g.CurrentHubRoom = g.HubRoomData.Hub_Main
+    -- the authority's own DeathAreaRoomTransition runs the same retail line later
+    g.GameState.NextBiomeStateName = g.GameState.NextBiomeStateName or g.GetNextBiomeStateName()
+  end, g.HubRoomData.Hub_Main, {})
+  eq(rolls, 1, "the authority decided once, before the entry commit; its own load kept it")
+  eq(g.GameState.NextBiomeStateName, "BiomeState1", "the decided value")
+  assert(ran, "retail StartDeathLoop ran")
+  eq(game:HubMode(), "local", "mode")
+  for k = 6, 30 do step(k * 0.05) end
+  for seat = 1, 2 do
+    local ready = assert(guests[seat].ready, "seat " .. seat .. " committed")
+    eq(ready.head.kind, "entry", "kind")
+    eq(ready.head.map, "Hub_Main", "map")
+    eq(ready.head.current, nil, "no hub room before StartDeathLoop: the guest runs it too")
+    eq(ready.value.GameState.BiomeVisits, nil, "the entry state has no StartDeathLoop record")
+    eq(ready.value.GameState.NextBiomeStateName, "BiomeState1", "the entry carries the decided world value: the guest's load keeps it")
+    eq(ready.value.CurrentRun.RoomHistory[1], ready.value.CurrentRun.CurrentRoom, "references inside the run kept")
+  end
+  local before = guests[1].ready.id
+  -- A later load of the same hub (after a sync point): resume with the current state.
+  g.SessionState.MapLoads = 6
+  for k = 31, 60 do step(k * 0.05) end
+  local ready = guests[1].ready
+  assert(ready.id > before, "a new commit")
+  eq(ready.head.kind, "resume", "kind")
+  eq(ready.head.current, "Hub_Main", "hub session: DeathAreaRoomTransition on the guest")
+  eq(ready.value.GameState.BiomeVisits.Hub, 1, "current records")
+  -- A new connection starts its stream from nothing and gets its own commit.
+  local fresh = HubLocal.new()
+  for k = 61, 90 do
+    for _, msg in ipairs(game:HubStreamStep(1, 99, k * 0.05, 1)) do HubLocal.receive(fresh, msg, k * 0.05) end
+  end
+  eq(fresh.ready and fresh.ready.head.kind, "resume", "a reconnect resumes")
+  local streamLines = 0
+  for _, line in ipairs(game:HubLocalLines()) do if line:match("^hubStream ") then streamLines = streamLines + 1 end end
+  eq(streamLines, 2, "one stream line per seat")
+end)
+
+test("mirror (puppet mode): a commit of kind mirror puts the seat's state in memory, no map load; the local hero stays", function()
+  local g, game = authority()
+  env.rom.game = g
+  env.config.hubStreamPeriod = 0
+  local guest = HubLocal.new()
+  local acks = {}
+  guest.send = function(msg) if msg.t == "hubAck" then acks[#acks + 1] = msg.v end end
+  local now = 0
+  local function step()
+    now = now + 0.05
+    for _, msg in ipairs(game:HubStreamStep(1, 1, now, 1)) do assert(HubLocal.receive(guest, msg, now) ~= false, msg.t) end
+  end
+  for _ = 1, 5 do step() end -- a night: the state streams, nothing committed
+  local v = assert(game:MirrorCommit(1, { kind = "mirror" }, now), "committed")
+  eq(game:HubMode(), nil, "still puppet mode")
+  for _ = 1, 30 do step() end
+  -- The guest window in puppet mode: its own hero and room, its own (stale) GameState.
+  local loads = 0
+  local localHero, localRoom = { ObjectId = 77 }, { Name = "F_Combat05" }
+  local gg = { HubRoomData = g.HubRoomData, SessionState = {}, GameState = { Stale = true },
+    CurrentRun = { Hero = localHero, CurrentRoom = localRoom, Stale = true }, LoadMap = function() loads = loads + 1 end,
+    thread = function(fn, ...) return fn(...) end }
+  local gs = Gate.new()
+  Gate.install(gs, gg, "test")
+  local view = { snaps = { { tick = 1, room = { name = "F_Combat05", inst = 1 } } } }
+  eq(HubLocal.frame(guest, view, gg, Gate, gs), false, "not local")
+  eq(HubLocal.mirrorReady(guest, v), true, "the version is held")
+  eq(gg.GameState.TextLinesRecord.HecateFirstMeeting, true, "the seat's records readable by stock")
+  eq(gg.GameState.Stale, nil, "GameState replaced")
+  eq(gg.CurrentRun.Hero, localHero, "the local hero unit stays"); eq(gg.CurrentRun.CurrentRoom, localRoom, "and its room")
+  eq(gg.CurrentRun.Stale, nil, "the night's other keys from the seat's state")
+  eq(loads, 0, "no map load"); eq(guest.mode, "view", "puppet mode"); eq(gs.mode ~= "local", true, "gate default deny")
+  eq(acks[#acks], v, "acknowledged")
+  eq(guest.installs, 0, "not a local install")
+  -- The same commit again in a later frame: nothing more.
+  HubLocal.frame(guest, view, gg, Gate, gs)
+  eq(guest.mirrors, 1, "once")
+  eq(HubLocal.mirrorReady(guest, v + 1), false, "a newer version is not held yet")
+end)
+
+-- ---- the authority holds no seat in local mode (perseat Personal.park, live run 12) -------
+test("park: the authority's own writes in local mode go into no seat; world entries stay live; unpark restores the rest seat", function()
+  local Personal = env.import("hack/seat_personal.lua")
+  local g = { GameState = { Resources = { MetaCurrency = 5, MixerShadow = 2 }, SpeechRecord = { ["/VO/Old"] = true } },
+    CurrentRun = { SpeechRecord = {} } }
+  local P = Personal.new()
+  Personal.bind(P, g, { [1] = "A", [2] = "B" }, { [1] = true, [2] = true })
+  Personal.switch(P, g, 1) -- seat 1 (the rest seat) holds the live tables
+  Personal.switch(P, g, 2)
+  g.GameState.Resources.MetaCurrency = 8 -- seat 2's own wallet
+  Personal.switch(P, g, 1)
+  eq(g.GameState.Resources.MetaCurrency, 5, "seat 1 live")
+  eq(Personal.park(P, g), true, "parked")
+  eq(P.owner, nil, "no seat holds the live tables")
+  -- The authority's own stock hub writes (a voice line, a wallet change): nobody's.
+  g.GameState.SpeechRecord["/VO/AuthorityOwn"] = true
+  g.CurrentRun.SpeechRecord["/VO/AuthorityOwn"] = true
+  g.GameState.Resources.MetaCurrency = 1
+  -- A world write (executed by the authority) stays live.
+  g.GameState.Resources.MixerShadow = 3
+  eq(Personal.value(P, g, 1, "GameState", "SpeechRecord")["/VO/AuthorityOwn"], nil, "not in seat 1's partition")
+  eq(Personal.value(P, g, 1, "CurrentRun", "SpeechRecord")["/VO/AuthorityOwn"], nil, "nor its night records")
+  eq(Personal.value(P, g, 1, "GameState", "Resources").MetaCurrency, 5, "seat 1's wallet kept")
+  eq(Personal.value(P, g, 2, "GameState", "Resources").MetaCurrency, 8, "seat 2's wallet kept")
+  -- A seat's uploaded change is written to its stored partition.
+  local r = Personal.applyOps(P, g, 1, { { op = "set", path = { "GameState", "SpeechRecord", "/VO/Seat1" }, value = true } })
+  eq(r.applied, 1, "applied")
+  eq(Personal.value(P, g, 1, "GameState", "SpeechRecord")["/VO/Seat1"], true, "into seat 1's partition")
+  eq(g.GameState.SpeechRecord["/VO/Seat1"], nil, "not into the live scratch")
+  -- A seat-context switch while parked does nothing.
+  Personal.switch(P, g, 2)
+  eq(P.owner, nil, "still parked")
+  -- A seat-context task (a world purchase, a claim) lifts park for its duration.
+  Personal.hold(P, g)
+  Personal.switch(P, g, 2)
+  eq(P.owner, 2, "the task's seat holds the live tables")
+  g.GameState.Resources.MetaCurrency = 9 -- seat 2 pays/gains in its own context
+  Personal.switch(P, g, 1) -- the task's scope ends: back to rest
+  Personal.release(P, g)
+  eq(P.parked, true, "parked again when the last task ends"); eq(P.owner, nil)
+  eq(Personal.value(P, g, 2, "GameState", "Resources").MetaCurrency, 9, "the task's write is seat 2's")
+  eq(Personal.unpark(P, g, 1), true, "unparked")
+  eq(P.owner, 1, "the rest seat holds the live tables again")
+  eq(g.GameState.Resources.MetaCurrency, 5, "seat 1's wallet live")
+  eq(g.GameState.SpeechRecord["/VO/Seat1"], true, "with its uploaded record")
+  eq(g.GameState.SpeechRecord["/VO/AuthorityOwn"], nil, "the scratch writes dropped")
+  eq(g.GameState.Resources.MixerShadow, 3, "the world write kept")
+end)
+
+-- ---- fixed-frame sync check (D069-3, H2.5) ---------------------------------------------
+test("sync check with the uplink (H4): local personal play goes up; a corrupt copy -> mismatch, repaired from the authority", function()
+  local g, game = authority()
+  env.rom.game = g
+  env.config.hubStreamPeriod = 0
+  env.config.hubCheckTicks = 10
+  g.hubRoom, g.CurrentHubRoom = g.HubRoomData.Hub_Main, g.HubRoomData.Hub_Main
+  g.GameState.WorldUpgrades = { WorldUpgradeAltRunDoor = true } -- a commutative world key (once): not compared live
+  g.GameState.ShrineUpgrades = { EnemyDamageShrineUpgrade = 1 } -- an exclusive world key (the vows)
+  -- The guest process: its own game table, the gate, the local mode.
+  local gg = { HubRoomData = g.HubRoomData, SessionState = {}, thread = function(fn, ...) return fn(...) end,
+    LoadMap = function() end, SetPlayerInvulnerable = function() end }
+  local gs = Gate.new()
+  Gate.install(gs, gg, "test")
+  local guest = HubLocal.new()
+  local function step(now)
+    for _, msg in ipairs(game:HubStreamStep(1, 1, now, 1)) do assert(HubLocal.receive(guest, msg, now) ~= false) end
+  end
+  local tick = 0
+  local view = { snaps = {} }
+  guest.send = function(msg)
+    if msg.t == "hubCheck" then game:HubCheck(1, 1, msg, tick * 0.05)
+    elseif msg.t == "hubAck" then game:HubStreamReceipt(1, 1, "hubAck", msg.v, tick * 0.05)
+    elseif msg.t == "seatDelta" or msg.t == "seatCommit" then game:SeatUplinkMessage(1, msg) end
+  end
+  local function frame()
+    tick = tick + 1
+    view.snaps[1] = { tick = tick, room = { name = "Hub_Main", inst = 1, mode = "local" } }
+    step(tick * 0.05)
+    -- the authority's receipts reach the guest
+    for _, msg in ipairs(game:TakeSeatMessages(1) or {}) do
+      if msg.t == "seatAck" then SeatUplink.receive(view.uplink, msg) end
+    end
+    return HubLocal.frame(guest, view, gg, Gate, gs)
+  end
+  for _ = 1, 30 do frame() end
+  eq(guest.mode, "local", "installed")
+  local c = game:HubLocalState().checks[1]
+  assert(c and c.checks >= 2, "checked after install and every 10 ticks")
+  eq(c.mismatches, 0, "consistent")
+  -- The seat's own local play: personal values change here; they go up before the next check.
+  gg.GameState.Resources.MetaCurrency = 50
+  gg.GameState.TextLinesRecord.HecateLocal01 = true
+  local checksBefore = c.checks
+  for _ = 1, 30 do frame() end
+  eq(g.GameState.Resources.MetaCurrency, 50, "uploaded: the authority's copy of the seat's wallet")
+  eq(g.GameState.TextLinesRecord.HecateLocal01, true, "uploaded: the seat's record")
+  eq(game:SeatUplink(1).v, 1, "one version"); eq(view.uplink.v, 1, "acknowledged")
+  assert(c.checks > checksBefore, "checked after the receipt")
+  eq(c.mismatches, 0, "no mismatch: local play is not a divergence")
+  eq(guest.uploads, 1, "one upload")
+  -- The authority's copy diverges (not through the seat): found, named, repaired from the authority.
+  -- A night record (CurrentRun personal key) diverges too; a local write lands after the check was sent.
+  g.GameState.Resources.MetaCurrency = 999
+  g.CurrentRun.SpeechRecord = { ["/VO/AuthorityOnly"] = true }
+  local sentCheck = guest.checks
+  while guest.checks == sentCheck do frame() end -- the check went up; its answer (the reinstall) comes with the next steps
+  gg.GameState.TextLinesRecord.HecateLocal02 = true -- the seat's own play, not yet uploaded
+  for _ = 1, 30 do frame() end
+  eq(c.personal, 1, "personal mismatch found once")
+  eq(table.concat(c.diff, ","), "P.CurrentRun.SpeechRecord,P.GameState.Resources", "the differing keys are named")
+  eq(guest.reinstalls, 1, "reinstalled in memory")
+  eq(gg.GameState.Resources.MetaCurrency, 999, "the authority's value")
+  eq(gg.CurrentRun.SpeechRecord["/VO/AuthorityOnly"], true, "the night's personal key reinstalled too")
+  eq(gg.GameState.TextLinesRecord.HecateLocal02, true, "the local write after the check kept (rebased)")
+  eq(g.GameState.TextLinesRecord.HecateLocal02, true, "and it went up")
+  local before = c.mismatches
+  for _ = 1, 20 do frame() end
+  eq(c.mismatches, before, "consistent again"); eq(guest.uploads, 2, "only the rebased local write went up")
+  -- World key corrupted on the guest: the world part is repaired, never uploaded.
+  gg.GameState.ShrineUpgrades.EnemyDamageShrineUpgrade = 3
+  for _ = 1, 30 do frame() end
+  eq(c.world, 1, "world mismatch found once")
+  eq(table.concat(c.diff, ","), "W.ShrineUpgrades", "the differing world key is named")
+  eq(gg.GameState.ShrineUpgrades.EnemyDamageShrineUpgrade, 1, "the authority's world value back")
+  eq(g.GameState.ShrineUpgrades.EnemyDamageShrineUpgrade, 1, "a world write never goes up as a personal delta")
+  eq(guest.reinstalls, 2, "second reinstall")
+  local lines = {}
+  HubLocal.lines(guest, gg, lines)
+  assert(lineOf(lines, "hubCheck"):match("^hubCheck checks=%d+ reinstalls=2 "), lineOf(lines, "hubCheck"))
+  assert(lineOf(lines, "hubUplink"):match("^hubUplink uploads=2 ops=%d+ inflight=false rebased=1 "), lineOf(lines, "hubUplink"))
+  local server = game:HubLocalLines()
+  assert(server[#server]:match("^hubCheck seat=1 .* personal=1 world=1 "), server[#server])
+  local uplinkLine = game:SeatUplinkLines()[1]
+  assert(uplinkLine:match("^seatUplink seat=1 v=2 commits=2 "), uplinkLine)
+  -- Report mode: a personal divergence is only reported; a world one in the same
+  -- check is still repaired, and only the world part is replaced (live run 7).
+  env.config.hubCheckPersonal = "report"
+  g.GameState.Resources.MetaCurrency = 7
+  gg.GameState.ShrineUpgrades.EnemyDamageShrineUpgrade = 4
+  local worldBefore, personalBefore = c.world, c.personal
+  for _ = 1, 30 do frame() end
+  assert(c.world > worldBefore, "world mismatch counted with a personal one")
+  assert(c.personal > personalBefore, "personal mismatch reported")
+  eq(gg.GameState.ShrineUpgrades.EnemyDamageShrineUpgrade, 1, "world repaired")
+  eq(gg.GameState.Resources.MetaCurrency, 999, "report mode: the seat's personal copy kept")
+  env.config.hubCheckPersonal = nil
+  env.config.hubCheckTicks = nil
+end)
+
+test("uplink: a resend answer rebuilds the version in flight on the authority's version, once", function()
+  local up, out = SeatUplink.new(), {}
+  local function send(msg) out[#out + 1] = msg end
+  local ops = { { op = "set", path = { "GameState", "Resources", "MetaCurrency" }, value = 5 } }
+  eq(SeatUplink.send(up, ops, send, "hub"), 1, "version 1 on base 0")
+  eq(out[1].t, "seatDelta"); eq(out[#out].t, "seatCommit"); eq(SeatUplink.idle(up), false, "one in flight")
+  SeatUplink.receive(up, Messages.seatAck(4, true, "base_0_is_not_v4")) -- its parts refused
+  SeatUplink.receive(up, Messages.seatAck(4, true, "base_0_is_not_v4")) -- and its commit
+  out = {}
+  eq(SeatUplink.resend(up, send), 5, "rebuilt on 4")
+  eq(out[1].base, 4)
+  SeatUplink.receive(up, Messages.seatAck(4, true, "base_0_is_not_v4")) -- a late answer for the old one
+  eq(SeatUplink.resend(up, send), nil, "already rebuilt on 4: not again")
+  SeatUplink.receive(up, Messages.seatAck(5))
+  eq(up.v, 5); eq(SeatUplink.idle(up), true)
+  -- A resend answer with nothing in flight adopts the authority's version (a reconnect).
+  SeatUplink.receive(up, Messages.seatAck(9, true, "x"))
+  eq(up.v, 9); eq(SeatUplink.idle(up), true)
+end)
+
+-- ---- the merge sync point (D072, H3.5) ----------------------------------------------------
+test("world merge: increments of commutative world keys (GameState and the night's) as operator ops; reduction in any order", function()
+  local WorldMerge = env.import("gameplay/world_merge.lua")
+  local base = WorldMerge.snapshot({ Resources = { MetaCurrency = 5, MixerShadow = 1 }, TraitsTaken = { A = true } }, { FishingSuccesses = 2 })
+  eq(base.GameState.Resources.MixerShadow, 1, "a world entry of a split table"); eq(base.GameState.Resources.MetaCurrency, nil, "not a personal entry")
+  eq(base.GameState.TraitsTaken.A, true, "a union key"); eq(base.CurrentRun.FishingSuccesses, 2, "the night's counter (sum)")
+  local a = WorldMerge.ops(base, WorldMerge.snapshot({ Resources = { MetaCurrency = 9, MixerShadow = 3 }, TraitsTaken = { A = true, B = true } }, { FishingSuccesses = 3 }))
+  local b = WorldMerge.ops(base, WorldMerge.snapshot({ Resources = { MixerShadow = 4 }, TraitsTaken = { A = true, C = true } }, { FishingSuccesses = 4 }))
+  local function reduce(order)
+    local roots = { GameState = { Resources = { MixerShadow = 1 }, TraitsTaken = { A = true } }, CurrentRun = { FishingSuccesses = 2 } }
+    for _, list in ipairs(order) do for _, op in ipairs(list) do assert(WorldMerge.apply(roots, op)) end end
+    return roots
+  end
+  local x, y = reduce({ a, b }), reduce({ b, a })
+  eq(x.GameState.Resources.MixerShadow, 6, "1 + 2 + 3"); eq(y.GameState.Resources.MixerShadow, 6, "same in the other order")
+  eq(x.GameState.TraitsTaken.B and x.GameState.TraitsTaken.C, true, "union of both")
+  eq(x.CurrentRun.FishingSuccesses, 5, "the night's counter: 2 + 1 + 2"); eq(y.CurrentRun.FishingSuccesses, 5)
+  eq(x.GameState.Resources.MetaCurrency, nil, "a personal value is never a world increment")
+  local ok = WorldMerge.apply({ GameState = {} }, { op = "add", path = { "GameState", "ShrineUpgrades", "X" }, value = 1 })
+  eq(ok, false, "an exclusive world key takes no merge op")
+  eq((WorldMerge.apply({ CurrentRun = {} }, { op = "add", path = { "CurrentRun", "RunDepthCache" }, value = 1 })), false, "an exclusive night key neither")
+end)
+
+test("merge sync point: entering a map another seat is on reduces both seats' increments, then both hold the same world", function()
+  local g, game = authority()
+  env.rom.game = g
+  env.config.hubStreamPeriod = 0
+  env.config.hubCheckTicks = 100000 -- no check slot here: the merge itself sends the increments
+  g.hubRoom, g.CurrentHubRoom = g.HubRoomData.Hub_Main, g.HubRoomData.Hub_Main
+  g.GameState.Resources.MixerShadow = 1
+  local guests, views, ggs, blocks = {}, {}, {}, {}
+  for seat = 1, 2 do
+    guests[seat], views[seat] = HubLocal.new(), { snaps = {} }
+    blocks[seat] = { add = 0, remove = 0 }
+    ggs[seat] = { HubRoomData = g.HubRoomData, SessionState = {}, thread = function(fn, ...) return fn(...) end, LoadMap = function() end,
+      SetPlayerInvulnerable = function() end,
+      AddInputBlock = function(a) if a.Name == "H2TMerge" then blocks[seat].add = blocks[seat].add + 1 end end,
+      RemoveInputBlock = function(a) if a.Name == "H2TMerge" then blocks[seat].remove = blocks[seat].remove + 1 end end }
+    local gs = Gate.new()
+    Gate.install(gs, ggs[seat], "test")
+    views[seat].gate = gs
+    guests[seat].send = function(msg)
+      if msg.t == "hubAck" then game:HubStreamReceipt(seat, seat, "hubAck", msg.v, 1)
+      elseif msg.t == "seatDelta" or msg.t == "seatCommit" then game:SeatUplinkMessage(seat, msg)
+      elseif msg.t == "hubMergeReady" then game:HubMergeReady(seat, msg, 1) end
+    end
+  end
+  local tick = 0
+  local function frame()
+    tick = tick + 1
+    for seat = 1, 2 do
+      for _, msg in ipairs(game:HubStreamStep(seat, seat, tick * 0.05, 1)) do assert(HubLocal.receive(guests[seat], msg, tick * 0.05) ~= false) end
+      for _, msg in ipairs(game:TakeSeatMessages(seat) or {}) do
+        if msg.t == "seatAck" then SeatUplink.receive(views[seat].uplink, msg) else HubLocal.mergeMessage(guests[seat], msg) end
+      end
+      views[seat].snaps[1] = { tick = tick, room = { name = "Hub_Main", inst = 1, mode = "local" } }
+      HubLocal.frame(guests[seat], views[seat], ggs[seat], Gate, views[seat].gate)
+    end
+  end
+  for _ = 1, 30 do frame() end
+  eq(guests[1].mode, "local"); eq(guests[2].mode, "local")
+  game:HubPosition(1, Messages.hubPos("Hub_Main", 0, 0, 0), 1)
+  game:HubPosition(2, Messages.hubPos("Hub_Main", 5, 0, 0), 1)
+  game:HubPosition(1, Messages.hubPos("Hub_PreRun", 0, 0, 0), 1)
+  eq(game:HubLocalState().mergeSerial, nil, "an empty map is not a merge")
+  -- Apart, each seat's local play adds to a commutative world key (MixerShadow: world sum).
+  ggs[1].GameState.Resources.MixerShadow = 3 -- +2
+  ggs[2].GameState.Resources.MixerShadow = 4 -- +3
+  -- Seat 1 enters Hub_Main where seat 2 is.
+  game:HubPosition(1, Messages.hubPos("Hub_Main", 1, 0, 0), 2)
+  local st = game:HubLocalState()
+  eq(st.mergeSerial, 1, "a merge started")
+  for _ = 1, 30 do frame() end
+  eq(g.GameState.Resources.MixerShadow, 6, "the authority reduced both increments: 1 + 2 + 3")
+  eq(ggs[1].GameState.Resources.MixerShadow, 6, "seat 1 holds the reduced world"); eq(ggs[2].GameState.Resources.MixerShadow, 6, "and seat 2")
+  eq(blocks[1].add, 1); eq(blocks[1].remove, 1, "seat 1's input held, then released")
+  eq(blocks[2].add, 1); eq(blocks[2].remove, 1, "seat 2's too")
+  eq(guests[1].merges, 1); eq(guests[2].merges, 1)
+  local line
+  for _, l in ipairs(game:HubLocalLines()) do if l:match("^hubMerge id=1 ") then line = l end end
+  assert(line and line:match("seats=1,2 ready=1@%d+,2@%d+ done=1@%d+,2@%d+ dropped=none state=done"), line)
+  -- A seat that goes offline during a merge leaves it; the other is not held for it.
+  game:HubPosition(2, Messages.hubPos("Hub_PreRun", 0, 0, 0), 3)
+  game:HubPosition(2, Messages.hubPos("Hub_Main", 0, 0, 0), 4)
+  eq(st.mergeSerial, 2, "second merge")
+  Session.release(game.session, 2, "closed", 5)
+  for _ = 1, 30 do frame() end
+  for _, l in ipairs(game:HubLocalLines()) do if l:match("^hubMerge id=2 ") then line = l end end
+  assert(line:match("dropped=2 state=done"), line)
+  eq(guests[1].merges, 2, "seat 1 released")
+  env.config.hubCheckTicks = nil
+end)
+
+-- ---- the departure sync point (H6) ----------------------------------------------------------
+test("departure: a local departure door use becomes a request; elsewhere it stays refused", function()
+  local sent = {}
+  local gg = { CurrentHubRoom = { Name = "Hub_PreRun" }, GetLocation = function() return { X = 100, Y = 200 } end,
+    UseEscapeDoor = function() error("stock StartOver must not run on a guest") end }
+  local gs = Gate.new()
+  Gate.install(gs, gg, "test")
+  gs.hubDepart = function(...) sent[#sent + 1] = { ... }; return true end
+  gg.UseEscapeDoor({ ObjectId = 391400 }, {}) -- puppet mode
+  eq(#sent, 0, "puppet mode: refused, nothing sent")
+  Gate.setMode(gs, gg, "local")
+  gg.UseEscapeDoor({ ObjectId = 391400, InteractDistance = 250 }, {})
+  eq(#sent, 1, "local mode: a departure request")
+  eq(table.concat({ sent[1][1], sent[1][2], sent[1][3], sent[1][4], sent[1][5], sent[1][6] }, ","), "escape,391400,Hub_PreRun,100,200,250")
+  eq(gs.depart.sent, 1)
+  assert(Messages.validHubDepart(Messages.hubDepart("escape", 391400, "Hub_PreRun", 100, 200, 250)), "valid")
+end)
+
+test("departure: the authority gathers every online seat at the door (map, reach, not busy); an offline seat is not awaited", function()
+  local g, game = authority()
+  env.rom.game = g
+  env.config.hubDepartRun = false -- the gathering only (the run is the next test)
+  g.hubRoom = g.HubRoomData.Hub_PreRun
+  game.OnlineSeats = function(self) return Session.onlineSeats(self.session) end
+  game:HubPosition(1, Messages.hubPos("Hub_PreRun", 100, 200, 0), 1)
+  game:HubPosition(2, Messages.hubPos("Hub_Main", 0, 0, 0), 1)
+  eq(game:HubDepart(1, Messages.hubDepart("escape", 391400, "Hub_PreRun", 100, 200, 250), 1), "opened")
+  local function line()
+    for _, l in ipairs(game:HubLocalLines()) do if l:match("^hubDepart ") then return l end end
+  end
+  assert(line():match("state=gathering ok=1 missing=2:map "), line())
+  game:HubPosition(2, Messages.hubPos("Hub_PreRun", 900, 200, 0), 2)
+  game:HubStreamStep(1, 1, 2, 0.05)
+  assert(line():match("missing=2:far "), line())
+  game:HubPosition(2, Messages.hubPos("Hub_PreRun", 150, 250, 0, "talk"), 3)
+  game:HubStreamStep(1, 1, 3, 0.05)
+  assert(line():match("missing=2:busy "), line())
+  game:HubPosition(2, Messages.hubPos("Hub_PreRun", 150, 250, 0), 4)
+  game:HubStreamStep(1, 1, 4, 0.05)
+  assert(line():match("state=gathered ok=1,2 missing=none gatherMs=3000 "), line())
+  eq(game:HubDepart(2, Messages.hubDepart("escape", 391400, "Hub_PreRun", 100, 200, 250), 5), "open", "one departure at a time")
+  -- A new departure with seat 2 offline: not awaited.
+  game:HubLocalState().depart = nil
+  game:HubPosition(2, Messages.hubPos("Hub_Main", 0, 0, 0), 5)
+  Session.release(game.session, 2, "closed", 5)
+  game:HubDepart(1, Messages.hubDepart("escape", 391400, "Hub_PreRun", 100, 200, 250), 6)
+  assert(line():match("state=gathered ok=1 missing=none"), line())
+  env.config.hubDepartRun = nil
+end)
+
+test("departure: gathered -> every seat's increments up (input held) -> the authority goes to the door's map and uses the stock door", function()
+  local g, game = authority()
+  env.rom.game = g
+  g.hubRoom = g.HubRoomData.Hub_Main -- the authority stays where the last sync point was (D068 rule 6)
+  game.OnlineSeats = function(self) return Session.onlineSeats(self.session) end
+  local calls = {}
+  g.thread = function(fn, ...) return fn(...) end
+  g.MapState = { ActiveObstacles = { [391697] = { OnUsedFunctionName = "DeathAreaSwitchRoom", OnUsedFunctionArgs = { Name = "Hub_PreRun" } } } }
+  g.DeathAreaSwitchRoom = function(door, args)
+    calls[#calls + 1] = "switch:" .. args.Name
+    g.hubRoom = g.HubRoomData[args.Name]
+    g.SessionState.MapLoads = g.SessionState.MapLoads + 1
+    g.MapState = { ActiveObstacles = { [391400] = { OnUsedFunctionName = "UseEscapeDoor", OnUsedFunctionArgs = { Door = true } } } }
+  end
+  g.UseEscapeDoor = function(door, args)
+    calls[#calls + 1] = "escape:" .. tostring(args.Door)
+    g.hubRoom = { Name = "F_Opening01" } -- StartOver: the new night's first room
+  end
+  game:HubPosition(1, Messages.hubPos("Hub_PreRun", 100, 200, 0), 1)
+  game:HubPosition(2, Messages.hubPos("Hub_PreRun", 120, 200, 0), 1)
+  eq(game:HubDepart(1, Messages.hubDepart("escape", 391400, "Hub_PreRun", 100, 200, 250), 1), "opened")
+  local st = game:HubLocalState()
+  eq(st.depart.state, "flush", "gathered: the increments go up first")
+  local reqs = {}
+  for seat = 1, 2 do for _, msg in ipairs(game:TakeSeatMessages(seat) or {}) do if msg.t == "hubMergeReq" then reqs[seat] = msg.id end end end
+  assert(reqs[1] and reqs[2], "both seats asked to send their increments and hold")
+  game:HubMergeReady(1, Messages.hubMergeReady(reqs[1], 0), 2)
+  eq(#calls, 0, "waits for every online seat")
+  game:HubMergeReady(2, Messages.hubMergeReady(reqs[2], 0), 2)
+  eq(table.concat(calls, ","), "switch:Hub_PreRun", "the authority goes to the door's map through the stock hub door")
+  for t = 3, 6 do game:HubStreamStep(1, 1, t, 0.05) end
+  eq(table.concat(calls, ","), "switch:Hub_PreRun,escape:true", "then uses the stock departure door once, with its args")
+  eq(game:HubMode(), nil, "the new night's room: local mode ends")
+  game:HubStreamStep(1, 1, 7, 0.05)
+  eq(st.depart.state, "done"); eq(st.depart.room, "F_Opening01")
+  local resumed = st.commits[1] and st.commits[1].kind == "resume" and st.commits[1].load == g.SessionState.MapLoads
+  eq(resumed == true, false, "the authority's own way to the door made no resume commit to the guests")
+end)
+
+-- ---- world write requests (H5) ----------------------------------------------------------------
+test("claim: a local harvest becomes a claim (retail's debounce first); a seed chosen on the local screen becomes a plant claim; puppet mode refused", function()
+  local claims, screens, closed = {}, 0, 0
+  local gg = { UseGardenPlot = function(plot) if plot.SeedName ~= nil then error("retail harvest must not run on a guest") end; screens = screens + 1 end,
+    GardenPlantSeed = function() error("retail planting must not run on a guest") end,
+    CloseInventoryScreen = function() closed = closed + 1 end,
+    CheckCooldown = function() return true end }
+  local gs = Gate.new()
+  Gate.install(gs, gg, "test")
+  gs.hubClaim = function(kind, target, arg, multi) claims[#claims + 1] = table.concat({ kind, target, tostring(arg), tostring(multi) }, ":"); return true end
+  gg.UseGardenPlot({ ObjectId = 558335, SeedName = "SeedMystery", ReadyForHarvest = true }, {}, {})
+  eq(#claims, 0, "puppet mode: refused")
+  Gate.setMode(gs, gg, "local")
+  gg.UseGardenPlot({ ObjectId = 558335, SeedName = "SeedMystery", ReadyForHarvest = true }, {}, {})
+  eq(table.concat(claims, ","), "harvest:558335:nil:nil", "a harvest claim")
+  gg.UseGardenPlot({ ObjectId = 558337 }, {}, {})
+  eq(screens, 1, "an empty plot: retail opens the planting screen here (local UI)")
+  gg.GardenPlantSeed({ Args = { PlantTarget = { ObjectId = 558337 } } }, { ResourceData = { Name = "SeedMystery" } }, { MultiPlant = true })
+  eq(claims[2], "plant:558337:SeedMystery:true", "the chosen seed: a plant claim"); eq(closed, 1, "the local screen closed")
+  gg.UseGardenPlot({ ObjectId = 558335, SeedName = "SeedMystery", ReadyForHarvest = false }, {}, {})
+  eq(#claims, 2, "growing: retail does nothing either")
+  assert(Messages.validHubClaim(Messages.hubClaim(1, "harvest", 558335)))
+  assert(Messages.validHubClaim(Messages.hubClaim(2, "plant", 558337, "SeedMystery", true)))
+  assert(not Messages.validHubClaim(Messages.hubClaim(2, "plant", 558337)), "a plant claim names its seed")
+  assert(Messages.validHubClaimResult(Messages.hubClaimResult(1, false, "not planted", 4)))
+end)
+
+test("claim: after a world reinstall the guest sets its garden plots up again from the new world (retail SetupGardenPlot)", function()
+  local setups, destroyed = {}, {}
+  local newWorld = { [558335] = { SeedName = nil, ReadyForHarvest = false } }
+  local plot = { ObjectId = 558335, OnUsedFunctionName = "UseGardenPlot", SeedName = "SeedMystery", ReadyForHarvest = true, PlantId = 77 }
+  local gg = { GameState = { GardenPlots = { [558335] = plot } }, MapState = { ActiveObstacles = {} },
+    Destroy = function(a) destroyed[#destroyed + 1] = a.Id end,
+    SetupGardenPlot = function(p)
+      for k, v in pairs(newWorld[p.ObjectId] or {}) do p[k] = v end
+      setups[#setups + 1] = p.ObjectId
+    end }
+  eq(HubLocal.refreshGarden(gg, gg.GameState.GardenPlots), 1, "the plot (a GardenPlots entry, not an active obstacle) set up again")
+  eq(destroyed[1], 77, "its old plant destroyed first"); eq(setups[1], 558335)
+  eq(plot.SeedName, nil); eq(plot.ReadyForHarvest, false, "the new world's values")
+end)
+
+test("departure: a seat's retail block removed outside any seat's task (after StartNewRun) is cleared (p7 rule)", function()
+  local SeatBlock = env.import("hack/seat_block.lua")
+  local game = setmetatable({ session = Session.new("serve") }, { __index = SeatBlock.methods })
+  local target = 1
+  game.SeatBlockTarget = function() return target, false end
+  game.StockSeat = function() return 1 end
+  local engine = {}
+  local function addBlock(a) engine[a.Name] = true end
+  local function removeBlock(a) engine[a.Name] = nil end
+  game:SeatInputBlockCall(addBlock, true, { Name = "StartOver" }) -- StartOver in the departing seat's task
+  eq(engine.StartOver, true, "the stock seat's holding started: engine block")
+  eq(game:SeatStockBlocks(1).reasons["stock:StartOver"], true, "seat 1 holds it")
+  target = nil -- StartNewRun: a new CurrentRun, no seat subject
+  game:SeatInputBlockCall(removeBlock, false, { Name = "StartOver" })
+  eq(engine.StartOver, nil, "engine block removed")
+  eq(game:SeatStockBlocks(1), nil, "seat 1 no longer holds it")
+end)
+
+test("rejoin: the uplink waits for the new connection's commit; a resume install keeps the seat's unacknowledged changes", function()
+  local st = HubLocal.new()
+  st.mode = "local"
+  st.uplinkBase = { GameState = { TextLinesRecord = { A = true } }, CurrentRun = {} }
+  local gg = { GameState = { TextLinesRecord = { A = true, OfflineLine = true } }, CurrentRun = {}, HubRoomData = {},
+    thread = function() end, LoadMap = function() end }
+  HubLocal.resetStream(st) -- a reconnect while local
+  local up = SeatUplink.new()
+  eq(HubLocal.uplinkStep(st, up, gg), false, "held: nothing goes up, nothing is checked")
+  eq(up.commits, 0)
+  -- The new connection's resume commit (the authority's state: no OfflineLine, a newer record of its own).
+  st.ready = { id = 9, serial = 1, head = { kind = "resume", map = "Hub_Main" },
+    value = { GameState = { TextLinesRecord = { A = true, B = true } }, CurrentRun = {} } }
+  local gs = Gate.new()
+  Gate.install(gs, gg, "test")
+  HubLocal.install(st, gg, Gate, gs)
+  eq(gg.GameState.TextLinesRecord.B, true, "the authority's state installed")
+  eq(gg.GameState.TextLinesRecord.OfflineLine, true, "the seat's offline change kept on top")
+  eq(st.uplinkHold, nil, "the uplink goes on")
+  local sent = {}
+  st.send = function(msg) sent[#sent + 1] = msg end
+  eq(HubLocal.uplinkStep(st, up, gg), false, "the kept change goes up")
+  eq(sent[1].t, "seatDelta"); eq(sent[1].ops[1].path[3], "OfflineLine")
+end)
+
+-- ---- main story dialogue as a sync point in local mode (H7) -----------------------------------
+test("talk sync: in local mode a main story PlayTextLines becomes a request; other lines play locally", function()
+  local played, asked = {}, {}
+  local gg = { PlayTextLines = function(source, lines) played[#played + 1] = lines.Name end }
+  local gs = Gate.new()
+  Gate.install(gs, gg, "test")
+  gs.hubTalk = function(npc, lines) asked[#asked + 1] = npc .. ":" .. lines; return true end
+  local marks = { TestMain = true }
+  gs.isMainlineTest = function(name) return marks[name] end
+  Gate.setMode(gs, gg, "local")
+  gg.PlayTextLines({ Name = "NPC_Hecate_01", ObjectId = 77 }, { Name = "TestMain" })
+  eq(table.concat(asked, ","), "NPC_Hecate_01:TestMain", "a sync request"); eq(#played, 0, "not played locally")
+  gg.PlayTextLines({ Name = "NPC_Hecate_01", ObjectId = 77 }, { Name = "TestPrivate" })
+  eq(table.concat(played, ","), "TestPrivate", "a private line plays in this Crossroads"); eq(#asked, 1)
+  assert(Messages.validHubTalk(Messages.hubTalk("NPC_Hecate_01", "TestMain")))
+end)
+
+test("talk sync: gather by positions -> every seat holds and flushes -> dialog's UseNpc (gathered) -> at its end world+personal to all, holds end", function()
+  local Talk = env.import("hack/hub_talk.lua").methods
+  local g, game = authority()
+  env.rom.game = g
+  local mt = getmetatable(game)
+  setmetatable(game, { __index = function(t, k) return Talk[k] or mt.__index(t, k) end })
+  g.hubRoom = g.HubRoomData.Hub_Main
+  g.ActiveEnemies = { [500] = { Name = "NPC_Hecate_01", ObjectId = 500 } }
+  g.GetLocation = function() return { X = 100, Y = 200 } end
+  game.OnlineSeats = function(self) return Session.onlineSeats(self.session) end
+  game.TalkMainlineDialogue = function(_, name) return name == "TestMain" end
+  local used
+  game.UseNpc = function(self, seat, npc)
+    used = { seat = seat, npc = npc.Name, gathered = self.talkGathered and self.talkGathered.seat }
+    self.talk = { shared = { current = { by = seat } }, counts = { started = 1, finished = 0 } }
+    return "started"
+  end
+  local commits = {}
+  game.MirrorCommit = function(_, seat, info) commits[#commits + 1] = seat .. ":" .. info.kind .. ":" .. info.part; return 40 + #commits end
+  game:HubPosition(1, Messages.hubPos("Hub_Main", 110, 200, 0), 1)
+  game:HubPosition(2, Messages.hubPos("Hub_PreRun", 0, 0, 0), 1)
+  eq(game:HubTalk(1, Messages.hubTalk("NPC_Hecate_01", "TestMain"), 1), "opened")
+  assert(game:HubTalkLines()[1]:match("state=gathering ok=1 missing=2:map "), game:HubTalkLines()[1])
+  local _, why = game:HubTalk(1, Messages.hubTalk("NPC_Hecate_01", "TestPrivate"), 1)
+  eq(why ~= nil, true, "a private line is not a sync point")
+  game:HubPosition(2, Messages.hubPos("Hub_Main", 150, 210, 0), 2)
+  game:HubTalkStep(2)
+  assert(game:HubTalkLines()[1]:match("state=flush "), game:HubTalkLines()[1])
+  local reqs = {}
+  for seat = 1, 2 do for _, msg in ipairs(game:TakeSeatMessages(seat) or {}) do if msg.t == "hubMergeReq" then reqs[seat] = msg.id end end end
+  assert(reqs[1] and reqs[2], "both seats hold and flush")
+  game:HubMergeReady(1, Messages.hubMergeReady(reqs[1], 0), 3)
+  eq(used, nil, "waits for every online seat")
+  game:HubMergeReady(2, Messages.hubMergeReady(reqs[2], 0), 3)
+  eq(used and used.seat, 1, "dialog's UseNpc in the initiator's context"); eq(used.npc, "NPC_Hecate_01")
+  eq(used.gathered, 1, "its main story gathering is this one")
+  game:HubTalkStep(4)
+  eq(#commits, 0, "nothing committed while the dialogue plays")
+  game.talk.shared.current = nil -- the dialogue ended (dialog counts it finished)
+  game.talk.counts.finished = 1
+  game:HubTalkStep(5)
+  eq(table.concat(commits, ","), "1:reinstall:all,2:reinstall:all", "world and each seat's records to every seat")
+  local done = {}
+  for seat = 1, 2 do for _, msg in ipairs(game:TakeSeatMessages(seat) or {}) do if msg.t == "hubMergeDone" then done[seat] = msg.v end end end
+  eq(done[1], 41); eq(done[2], 42, "each seat's hold ends with its commit")
+  assert(game:HubTalkLines()[1]:match("^hubTalk served=1 .* state=done "), game:HubTalkLines()[1])
+end)
+
+test("world purchase in local mode: everyone confirmed -> holds and flush -> perseat runs it -> after its world effect, world+personal to all, holds end", function()
+  local Talk = env.import("hack/hub_talk.lua").methods
+  local g, game = authority()
+  env.rom.game = g
+  local mt = getmetatable(game)
+  setmetatable(game, { __index = function(t, k) return Talk[k] or mt.__index(t, k) end })
+  g.hubRoom = g.HubRoomData.Hub_Main
+  game.OnlineSeats = function(self) return Session.onlineSeats(self.session) end
+  local commits = {}
+  game.MirrorCommit = function(_, seat, info) commits[#commits + 1] = seat .. ":" .. info.part; return 60 + #commits end
+  local p = { item = "WorldUpgradeToolsShop", initiator = 2, confirmed = { [1] = true, [2] = true } }
+  game.worldBuy = p
+  eq(game:HubBuyBeforeExecute(p, 1), true, "waits: the seats flush first")
+  eq(game:HubBuyBeforeExecute(p, 1), true, "still flushing")
+  local reqs = {}
+  for seat = 1, 2 do for _, msg in ipairs(game:TakeSeatMessages(seat) or {}) do if msg.t == "hubMergeReq" then reqs[seat] = msg.id end end end
+  assert(reqs[1] and reqs[2], "both seats hold and flush")
+  game:HubMergeReady(1, Messages.hubMergeReady(reqs[1], 0), 2)
+  game:HubMergeReady(2, Messages.hubMergeReady(reqs[2], 0), 2)
+  eq(game:HubBuyBeforeExecute(p, 3), false, "every increment up: perseat runs it now")
+  -- perseat ran it: paid, its world effect still running.
+  game.worldBuy, game.worldBuyLast = nil, { result = "done" }
+  game:HubBuyStep(4)
+  eq(#commits, 0, "waits for the world effect's task")
+  game.worldBuyLast.effectDone = true
+  game:HubBuyStep(5)
+  eq(table.concat(commits, ","), "1:all,2:all", "the world and each seat's wallet to every seat")
+  local done = 0
+  for seat = 1, 2 do for _, msg in ipairs(game:TakeSeatMessages(seat) or {}) do if msg.t == "hubMergeDone" then done = done + 1 end end end
+  eq(done, 2, "both holds end")
+  local line
+  for _, l in ipairs(game:HubTalkLines()) do if l:match("^hubBuy ") then line = l end end
+  assert(line:match("^hubBuy done=1 item=WorldUpgradeToolsShop initiator=2 state=done "), line)
+  assert(Messages.validHubBuy(Messages.hubBuy("start", "WorldUpgradeToolsShop")))
+  assert(Messages.validHubBuy(Messages.hubBuy("confirm")))
+  assert(not Messages.validHubBuy(Messages.hubBuy("start")), "a start names its item")
+end)
+
+test("gift sync: a main story gift tier given locally becomes a request; an ordinary gift stays local (personal)", function()
+  local given, asked = {}, {}
+  local gg = { GiveGift = function(target, resource, amount, lines) given[#given + 1] = lines.Name end }
+  local gs = Gate.new()
+  Gate.install(gs, gg, "test")
+  gs.hubGift = function(npc, resource, amount, lines) asked[#asked + 1] = table.concat({ npc, resource, amount, lines }, ":"); return true end
+  Gate.setMode(gs, gg, "local")
+  gg.GiveGift({ Name = "NPC_Hecate_01" }, "GiftPoints", 1, { Name = "HecateGift01" }) -- a tier before HecateGift08 (main story)
+  eq(table.concat(asked, ","), "NPC_Hecate_01:GiftPoints:1:HecateGift01", "a team gift request"); eq(#given, 0)
+  gg.GiveGift({ Name = "NPC_Hecate_01" }, "GiftPoints", 1, { Name = "SomePrivateGift" })
+  eq(table.concat(given, ","), "SomePrivateGift", "an ordinary gift is the seat's own: given here")
+  assert(Messages.validHubGift(Messages.hubGift("NPC_Hecate_01", "GiftPoints", 1, "HecateGift01")))
+end)
+
+test("gift sync: gathered and flushed, the authority gives it with perseat's TeamGift (the NPC's gift lines), world+personal to all at the end", function()
+  local Talk = env.import("hack/hub_talk.lua").methods
+  local g, game = authority()
+  env.rom.game = g
+  local mt = getmetatable(game)
+  setmetatable(game, { __index = function(t, k) return Talk[k] or mt.__index(t, k) end })
+  g.hubRoom = g.HubRoomData.Hub_Main
+  local lines = { Name = "HecateGift01" }
+  g.ActiveEnemies = { [500] = { Name = "NPC_Hecate_01", ObjectId = 500, GiftTextLineSets = { HecateGift01 = lines } } }
+  g.GetLocation = function() return { X = 100, Y = 200 } end
+  game.OnlineSeats = function(self) return Session.onlineSeats(self.session) end
+  local gave
+  game.TeamGift = function(self, seat, npc, resource, amount, l)
+    gave = { seat = seat, npc = npc.Name, resource = resource, amount = amount, lines = l }
+    self.talk = { shared = { current = { by = seat } } }
+    return { result = "given", team = true }
+  end
+  local commits = {}
+  game.MirrorCommit = function(_, seat, info) commits[#commits + 1] = seat .. ":" .. info.part; return 70 + #commits end
+  game:HubPosition(1, Messages.hubPos("Hub_Main", 110, 200, 0), 1)
+  game:HubPosition(2, Messages.hubPos("Hub_Main", 120, 200, 0), 1)
+  eq(game:HubGift(1, Messages.hubGift("NPC_Hecate_01", "GiftPoints", 1, "HecateGift01"), 1), "opened")
+  local reqs = {}
+  for seat = 1, 2 do for _, msg in ipairs(game:TakeSeatMessages(seat) or {}) do if msg.t == "hubMergeReq" then reqs[seat] = msg.id end end end
+  game:HubMergeReady(1, Messages.hubMergeReady(reqs[1], 0), 2)
+  game:HubMergeReady(2, Messages.hubMergeReady(reqs[2], 0), 2)
+  eq(gave and gave.seat, 1); eq(gave.lines, lines, "the NPC's own gift lines"); eq(gave.resource, "GiftPoints")
+  game.talk.shared.current = nil
+  game:HubTalkStep(3)
+  eq(table.concat(commits, ","), "1:all,2:all", "world and each seat's records and wallet to every seat")
+end)
+
+-- ---- presence relay (H3, D073 display data) ---------------------------------------------
+test("presence: the authority relays the other seats' newest positions, only when changed", function()
+  local g, game = authority()
+  env.rom.game = g
+  g.hubRoom = g.HubRoomData.Hub_Main
+  game.session.slots[1].name, game.session.slots[2].name = "Guest1", "Guest2"
+  game:HubPosition(1, Messages.hubPos("Hub_Main", 100, 200, 90), 1)
+  local m2 = assert(game:HubPeersFor(2), "seat 2 gets seat 1")
+  assert(Messages.validHubPeers(m2), "valid hubPeers")
+  eq(#m2.peers, 1, "only the other seat")
+  eq(m2.peers[1].s, 1, "seat 1")
+  eq(m2.peers[1].name, "Guest1", "its name")
+  local m1 = game:HubPeersFor(1)
+  eq(#m1.peers, 0, "seat 1 does not get itself")
+  eq(game:HubPeersFor(2), nil, "nothing new")
+  game:HubPosition(1, Messages.hubPos("Hub_PreRun", 5, 6, 0, "talk"), 2)
+  m2 = assert(game:HubPeersFor(2), "a change is sent")
+  eq(m2.peers[1].map, "Hub_PreRun", "the new map")
+  eq(m2.peers[1].busy, "talk", "busy")
+  Session.release(game.session, 1, "closed", 3)
+  local m3 = assert(game:HubPeersFor(2), "a seat going offline is a change, nothing moved")
+  eq(#m3.peers, 0, "an offline seat is not relayed")
+  assert(not Messages.validHubPos(Messages.hubPos("Hub_Main", 0 / 0, 1, 0)), "NaN refused")
+end)
+
+test("presence: a local guest sends its position when it changes and draws only the peers on its map", function()
+  local things, nextId = {}, 7000
+  local g = { CurrentHubRoom = { Name = "Hub_Main" }, CurrentRun = { Hero = { ObjectId = 40000 } }, SessionState = { MapLoads = 3 } }
+  things[40000] = { x = 10, y = 20, a = 0 }
+  g.GetLocation = function(args) local t = things[args.Id]; return t and { X = t.x, Y = t.y } end
+  g.GetAngle = function(args) return things[args.Id] and things[args.Id].a or 0 end
+  g.IdExists = function(args) return things[args.Id] ~= nil end
+  g.SpawnObstacle = function(args) nextId = nextId + 1; things[nextId] = { x = args.LocationX or 0, y = args.LocationY or 0, a = 0 }; return nextId end
+  g.Teleport = function(args) local t = things[args.Id]; if t then t.x, t.y = args.OffsetX, args.OffsetY end end
+  g.SetAngle = function(args) things[args.Id].a = args.Angle end
+  g.Destroy = function(args) things[args.Id] = nil end
+  for _, name in ipairs({ "SetThingProperty", "SetScale", "SetAnimation", "SetAlpha", "UseableOff", "SetInvulnerable",
+    "RemoveFromGroup", "SetUnitProperty", "Attach", "CreateTextBox", "ModifyTextBox", "SetColor", "StopAnimation",
+    "CreateAnimation", "SetUntargetable", "IgnoreGravity" }) do g[name] = g[name] or function() return 1 end end
+  local st = HubLocal.new()
+  st.mode, st.seat = "local", 2
+  local sent = {}
+  st.send = function(msg) sent[#sent + 1] = msg end
+  HubLocal.presence(st, g)
+  eq(#sent, 1, "first position sent")
+  assert(Messages.validHubPos(sent[1]), "valid")
+  eq(sent[1].map, "Hub_Main", "map")
+  st.nextPos = 0
+  HubLocal.presence(st, g)
+  eq(#sent, 1, "unchanged: not sent again")
+  things[40000].x = 50
+  HubLocal.presence(st, g)
+  eq(#sent, 2, "moved: sent")
+  st.peers = { { s = 1, map = "Hub_Main", x = 300, y = 400, a = 45, name = "Guest1" },
+    { s = 3, map = "Hub_PreRun", x = 1, y = 1, a = 0, name = "Guest3" }, { s = 2, map = "Hub_Main", x = 0, y = 0, a = 0 } }
+  HubLocal.presence(st, g)
+  eq(st.drawn, 1, "only seat 1: same map, not itself")
+  local p = st.puppets.byKey["peer:1"]
+  assert(p and things[p.id], "a puppet for seat 1")
+  eq(things[p.id].x, 300, "placed x")
+  eq(things[p.id].y, 400, "placed y")
+  st.peers[1].x = 350
+  HubLocal.presence(st, g)
+  eq(things[p.id].x, 350, "follows the relay")
+  st.peers[1].map = "Hub_PreRun"
+  HubLocal.presence(st, g)
+  eq(st.drawn, 0, "seat 1 left for another map")
+  eq(st.puppets.byKey["peer:1"], nil, "its puppet removed")
+  local lines = {}
+  HubLocal.lines(st, g, lines)
+  assert(lineOf(lines, "hubPeers"):match("^hubPeers sent=2 "), lineOf(lines, "hubPeers"))
+end)
+
+-- ---- guest gate: local policy -------------------------------------------------------
+local function fakeGame()
+  local g = { SessionState = { BlockSpawns = false, BlockHeroDeath = false }, calls = {} }
+  for _, name in ipairs({ "UseNPC", "UseWeaponKit", "LoadMap", "StartDeathLoop", "DeathAreaRoomTransition", "SetupObstacle",
+    "RequestSave", "InvalidateCheckpoint", "UnlockAchievement", "SetRichPresence", "UseEscapeDoor", "UseDreamRunDoor",
+    "SetConfigOption", "SpawnObstacle", "CheckQuestStatus", "Kill" }) do
+    g[name] = function(args) g.calls[#g.calls + 1] = name; return name == "SpawnObstacle" and 99 or true end
+  end
+  g.SetPlayerInvulnerable = function() end
+  g.thread = function(fn, ...) return fn(...) end
+  return g
+end
+
+test("gate: puppet mode refuses, local mode passes all but persist/platform/sync entries", function()
+  local g = fakeGame()
+  local st = Gate.new()
+  Gate.install(st, g, "test")
+  g.SessionState.BlockSpawns, g.SessionState.BlockHeroDeath = true, true
+  st.sessionSaved = { table = g.SessionState, BlockSpawns = false, BlockHeroDeath = false }
+  g.UseNPC({})
+  eq(#g.calls, 0, "puppet mode: UseNPC refused")
+  Gate.setMode(st, g, "local")
+  eq(g.SessionState.BlockSpawns, false, "spawn flag given back")
+  eq(g.SessionState.BlockHeroDeath, false, "hero death flag given back")
+  for _, name in ipairs({ "UseNPC", "UseWeaponKit", "StartDeathLoop", "DeathAreaRoomTransition", "SetupObstacle", "CheckQuestStatus", "Kill" }) do
+    g.calls = {}
+    g[name]({})
+    eq(g.calls[1], name, name .. " passes in local mode")
+  end
+  g.calls = {}
+  g.LoadMap({ Name = "Hub_PreRun" })
+  eq(g.calls[1], "LoadMap", "a local hub door's LoadMap passes")
+  for _, name in ipairs({ "RequestSave", "InvalidateCheckpoint", "UnlockAchievement", "SetRichPresence", "UseEscapeDoor", "UseDreamRunDoor" }) do
+    g.calls = {}
+    g[name]({})
+    eq(#g.calls, 0, name .. " stays refused in local mode")
+  end
+  g.calls = {}
+  g.SetConfigOption({ Name = "EasyModeIncremented", Value = true })
+  eq(#g.calls, 0, "a persistent config option stays refused")
+  g.SetConfigOption({ Name = "FlipMapThings", Value = false })
+  eq(g.calls[1], "SetConfigOption", "a runtime option passes")
+  g.calls = {}
+  local args = { Name = "Melinoe", H2TView = true }
+  eq(g.SpawnObstacle(args), 99, "a spawn passes")
+  eq(args.H2TView, nil, "the view mark is stripped")
+  Gate.setMode(st, g, "view")
+  g.calls = {}
+  g.UseNPC({})
+  eq(#g.calls, 0, "back in puppet mode: refused again")
+  eq(st.modes["local"], 1, "local count")
+  eq(st.modes.view, 1, "view count")
+end)
+
+-- ---- guest: the mode switch ---------------------------------------------------------
+test("guest: install on a local room, leave when the room is no longer local", function()
+  local g = fakeGame()
+  g.HubRoomData = { Hub_Main = { Name = "Hub_Main" } }
+  local gs = Gate.new()
+  Gate.install(gs, g, "test")
+  local view = { snaps = {} }
+  local st = HubLocal.new()
+  local acks = {}
+  st.send = function(msg) acks[#acks + 1] = msg end
+  local stream = Stream.new()
+  local state = { GameState = { x = 1 }, CurrentRun = { Hero = { IsDead = true } } }
+  Stream.commitNow(stream, { "G.x", "R" }, function(name)
+    if name == "R" then return GraphCodec.encode({ value = state.CurrentRun }) end
+    return GraphCodec.encode({ value = state.GameState.x })
+  end, { kind = "resume", map = "Hub_Main", current = "Hub_Main" }, 0)
+  for _, msg in ipairs(Stream.take(stream, 1e9, 0, 1)) do HubLocal.receive(st, msg, 0) end
+  -- A ready state alone does not switch: the room must be marked local.
+  view.snaps[1] = { room = { name = "Hub_Main", inst = 3 } }
+  eq(HubLocal.frame(st, view, g, Gate, gs), false, "not local yet")
+  -- A local room whose commit is not here yet: the guest waits (holds its view, no puppet follow).
+  local early = HubLocal.new()
+  eq(HubLocal.frame(early, { snaps = { { tick = 5, room = { name = "Hub_Main", inst = 3, mode = "local" } } } }, g, Gate, gs), true, "waiting")
+  eq(early.mode, "view", "still puppet mode while waiting")
+  eq(early.waitingSince, 5, "waiting since tick 5")
+  -- The gate never follows a hub map as a puppet room (PatchLogic.lua:738 would stop the game thread).
+  local followed = Gate.follow(gs, g, "Hub_Main", 0)
+  eq(followed, "hub map", "hub map refused")
+  eq(gs.hubRefused, 1, "counted")
+  view.snaps[2] = { room = { name = "Hub_Main", inst = 3, mode = "local" } }
+  g.calls = {}
+  eq(HubLocal.frame(st, view, g, Gate, gs), true, "local")
+  eq(gs.mode, "local", "gate local")
+  eq(g.GameState.x, 1, "GameState installed")
+  eq(g.CurrentRun.Hero.IsDead, true, "the hub hero")
+  eq(g.CurrentHubRoom, g.HubRoomData.Hub_Main, "hub session")
+  eq(g.calls[1], "LoadMap", "the retail LoadMap of the hub")
+  eq(st.installedId, 1, "installed")
+  eq(acks[1].t, "hubAck", "acknowledged")
+  g.calls = {}
+  eq(HubLocal.frame(st, view, g, Gate, gs), true, "stays local, no second install")
+  eq(#g.calls, 0, "no second load")
+  view.snaps[3] = { room = { name = "Hub_PreRun", inst = 4 } }
+  eq(HubLocal.frame(st, view, g, Gate, gs), false, "left")
+  eq(gs.mode, "view", "gate back to default deny")
+  eq(st.leaves, 1, "counted")
+  local lines = {}
+  HubLocal.lines(st, g, lines)
+  assert(lineOf(lines, "hubLocal"):match("^hubLocal mode=view "), lineOf(lines, "hubLocal"))
+end)
+
+print(("hub_local: %d passed, %d failed"):format(passed, failures))
+os.exit(failures == 0 and 0 or 1)

@@ -35,7 +35,13 @@
 --     a press does.
 --
 -- Selectors: (none) the main guardian; `all` every live guardian of the room;
--- a unit name (`SirenDrummer`); an object id.
+-- a unit name (`SirenDrummer`); an object id. A name or id that is no
+-- guardian selects a live enemy of the room with health (a mini-boss such as
+-- FogEmitter_Elite, bossmp L4).
+--
+-- `boss weapon <WeaponName> [--unit <sel>]` (bossmp, combat-risk §5.1): the
+-- unit's next attack is that weapon, through the retail field the AI reads
+-- (enemy.ForcedNextWeapon, EnemyAILogic.lua:1246); the AI fires it itself.
 
 local Boss = {}
 
@@ -122,6 +128,13 @@ function Boss.select(g, state, selector)
     end
     table.sort(out, function(a, b) return a.ObjectId < b.ObjectId end)
   end
+  if #out == 0 then
+    for oid, u in pairs(type(g.ActiveEnemies) == "table" and g.ActiveEnemies or {}) do
+      if type(u) == "table" and not u.IsDead and (oid == id or u.Name == selector) and type(u.MaxHealth) == "number"
+        and u.MaxHealth > 0 and u.ObjectId == oid then out[#out + 1] = u end
+    end
+    table.sort(out, function(a, b) return a.ObjectId < b.ObjectId end)
+  end
   if #out == 0 then return nil, "no guardian " .. tostring(selector) end
   return out
 end
@@ -173,8 +186,8 @@ function Boss.unitRow(g, unit)
   local kind, value = Boss.stageEnd(unit)
   local spawned, enc = Boss.spawned(g, unit)
   local lines = Boss.lines(unit)
-  return ("unit id=%d name=%s hp=%s maxHp=%s pct=%s dead=%s stage=%s stages=%s end=%s:%s reachedEnd=%s inTransition=%s invulnerable=%s phase=%s phases=%s spawnedEncounter=%s spawnedDone=%s spawnedAlive=%d lines=%s"):format(
-    unit.ObjectId, tostring(unit.Name), num(unit.Health), num(unit.MaxHealth),
+  return ("unit id=%d name=%s hp=%s armor=%s maxHp=%s pct=%s dead=%s stage=%s stages=%s end=%s:%s reachedEnd=%s inTransition=%s invulnerable=%s phase=%s phases=%s spawnedEncounter=%s spawnedDone=%s spawnedAlive=%d lines=%s"):format(
+    unit.ObjectId, tostring(unit.Name), num(unit.Health), num(unit.HealthBuffer or 0), num(unit.MaxHealth),
     type(unit.Health) == "number" and ("%.4f"):format(unit.Health / unit.MaxHealth) or "none",
     tostring(unit.IsDead == true), tostring(unit.AIStageActive or "none"),
     type(unit.AIStages) == "table" and #unit.AIStages or 0, kind, num(value), tostring(unit.ReachedAIStageEnd == true),
@@ -251,8 +264,19 @@ function Boss.damage(g, unit, target, attacker, serial)
       args.SourceWeapon, args.SourceProjectile = "WeaponStaffSwing", "ProjectileStaffSwing1"
     end
     r.calls, r.requested = r.calls + 1, r.requested + need
+    local armor = tonumber(unit.HealthBuffer) or 0
+    local shields = tonumber(unit.HitShields) or 0
     run(g, g.Damage, unit, args)
-    local dealt = before - (unit.Health or before)
+    -- A hit shield takes one whole hit (retail ProcessHealthBuffer, CombatLogic.lua:1647; Chronos' battle
+    -- standards give them, BattleStandardAoE AddEnemyHitShield): that hit is spent, the next one lands.
+    if (tonumber(unit.HitShields) or 0) < shields and unit.Health == before then
+      r.shields = (r.shields or 0) + 1
+      goto continue
+    end
+    -- An elite's armor (HealthBuffer) takes a hit before its health: a hit on armor is dealt too.
+    local armorDealt = armor - (tonumber(unit.HealthBuffer) or 0)
+    if armorDealt > 0 then r.armorDealt = (r.armorDealt or 0) + armorDealt end
+    local dealt = before - (unit.Health or before) + math.max(0, armorDealt)
     if unit.IsDead or (unit.Health or 1) <= 0 then r.stop = unit.IsDead and "dead" or "zero"; break end
     if dealt <= 0 then
       r.stop = invulnerable(unit) ~= "none" and ("blocked:" .. invulnerable(unit)) or "blocked"
@@ -265,14 +289,15 @@ function Boss.damage(g, unit, target, attacker, serial)
     end
     ratio = math.max(0.05, dealt / need)
     r.stop = "steps"
+    ::continue::
   end
   r.after, r.dead = unit.Health, unit.IsDead == true
   return r
 end
 
 local function damageRow(r)
-  return ("damage id=%d name=%s before=%s after=%s target=%s calls=%d requested=%d stop=%s dead=%s stageBefore=%s phaseBefore=%s"):format(
-    r.id, tostring(r.name), num(r.before), num(r.after), num(r.target), r.calls, r.requested, r.stop, tostring(r.dead),
+  return ("damage id=%d name=%s before=%s after=%s target=%s calls=%d requested=%d stop=%s dead=%s armorDealt=%s shields=%d stageBefore=%s phaseBefore=%s"):format(
+    r.id, tostring(r.name), num(r.before), num(r.after), num(r.target), r.calls, r.requested, r.stop, tostring(r.dead), num(r.armorDealt or 0), r.shields or 0,
     tostring(r.stageBefore or "none"), tostring(r.phaseBefore or "none"))
 end
 
@@ -307,7 +332,8 @@ local function statusRows(g, units)
 end
 
 Boss.USAGE = "boss status [--unit <sel>] | boss hp <n|p%> [--unit <sel>] [--seat <s>] | boss phase <k> [--unit <sel>] [--seat <s>]"
-  .. " | boss kill [--unit <sel>] [--seat <s>] | boss spawns [--unit <sel>] | screen status | screen close runclear"
+  .. " | boss kill [--unit <sel>] [--seat <s>] | boss spawns [--unit <sel>] | boss weapon <WeaponName> [--unit <sel>]"
+  .. " | screen status | screen close runclear"
 
 -- words: { "boss"|"screen", ... }. ctx: { state = <table kept across calls>,
 -- seatUnit = function(seat) -> hero unit }. Returns ok, summary, rows.
@@ -389,6 +415,19 @@ function Boss.command(g, words, ctx)
     end
     for _, row in ipairs(statusRows(g, units)) do rows[#rows + 1] = row end
     return true, ("boss %s %s units=%d attacker=%s"):format(verb, rest[1] or "", #units, attacker and ("seat" .. o.seat) or "none"), rows
+  end
+  if verb == "weapon" then
+    if #rest ~= 1 or not rest[1]:match("^[%w_]+$") then return false, Boss.USAGE, {} end
+    local units, why = Boss.select(g, state, o.unit)
+    if not units then return false, why, {} end
+    if type(g.WeaponData) == "table" and g.WeaponData[rest[1]] == nil then return false, "no retail weapon " .. rest[1], {} end
+    local rows = {}
+    for _, u in ipairs(units) do
+      u.ForcedNextWeapon = rest[1]
+      rows[#rows + 1] = ("weapon id=%d name=%s forced=%s"):format(u.ObjectId, tostring(u.Name), rest[1])
+    end
+    for _, row in ipairs(statusRows(g, units)) do rows[#rows + 1] = row end
+    return true, ("boss weapon %s units=%d"):format(rest[1], #units), rows
   end
   if verb == "spawns" then
     if #rest ~= 0 then return false, Boss.USAGE, {} end

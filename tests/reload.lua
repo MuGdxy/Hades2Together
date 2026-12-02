@@ -163,6 +163,7 @@ local function mockLoader(root)
   public.os = {
     getenv = function() return "mock-home" end,
     clock = function() return mock.clock end,
+    time = function() return mock.now or 1000 end,
     rename = function(from, to)
       assert(from == commandsPath)
       mock.polls = mock.polls + 1
@@ -224,6 +225,11 @@ local function mockLoader(root)
     return files[statusPath]
   end
 
+  -- A file of the mock file system (e.g. the plugin's sync.hold, tests of src/main.lua).
+  function mock:setFile(path, text)
+    files[path] = text
+  end
+
   function mock:removeMapAsset(mapName)
     files["mock-content/Maps/" .. mapName .. ".map_text"] = nil
   end
@@ -279,8 +285,15 @@ return function(root, test, eq, viewport)
       local View = import("client/view.lua")
       local primaryView = View.new()
       local primary = assert(import("client/connection.lua").connect(socket, port, primaryName, nil, nil, primaryView))
-      host:poll(0)
-      assert(primary:poll())
+      -- Poll both ends until the welcome arrived (a loopback delivery is not
+      -- guaranteed within one poll; the deadline only guards a dead socket).
+      local welcomeBy = socket.gettime() + 30
+      repeat
+        host:poll(0)
+        assert(primary:poll())
+        if primary.playerId then break end
+        socket.sleep(0.005)
+      until socket.gettime() > welcomeBy
       eq(primary.playerId, 1)
       guest.edits["config.lua"] = 'return {role="play",playerName="Remote",playerPort=' .. port .. '}'
       local raw
@@ -301,7 +314,9 @@ return function(root, test, eq, viewport)
       guest.game.IsControlDown = function(args) return args.Name == "Right" or args.Name == "Attack2" end
       guest:reload()
       local function untilSeen(predicate)
-        local deadline = socket.gettime() + 3
+        -- The predicate is the completion signal; 30 s only guards a dead
+        -- connection (a loaded machine stalls seconds, D079 for tests).
+        local deadline = socket.gettime() + 30
         repeat
           local now = socket.gettime()
           guest:poll(now)
@@ -339,7 +354,9 @@ return function(root, test, eq, viewport)
           if obj.spawned and obj.GrannyModel == "Melinoe_Mesh" then return true end
         end
       end
-      untilSeen(puppetDrawn)
+      -- The puppet and the local hero's alignment come from guest frames of
+      -- their own: wait for both (under load the alignment can be a frame later).
+      untilSeen(function() return puppetDrawn() and objects[777].aligned end)
       eq(objects[777].aligned, true)
       eq(guest.envlessLogs, nil, "every guest log call has an _ENV")
       for _, line in ipairs(guest.warnings) do
@@ -426,6 +443,28 @@ return function(root, test, eq, viewport)
       listener:close()
     end)
   end
+  test("a loader rerun during a plugin sync (sync.hold) is deferred; the first load and a stale hold are not", function()
+    local mod = mockLoader(root)
+    mod.public._PLUGIN = { plugins_mod_folder_path = "mock-plugin" }
+    mod.now = 5000
+    mod:setFile("mock-plugin/sync.hold", "5000")
+    mod:reload()                        -- the first load of the process never waits
+    eq(#mod.frames, 1)
+    local generation = mod.private.H2TReload.generation
+    mod:reload()                        -- a rerun while the files are being replaced
+    eq(#mod.frames, 0)
+    eq(mod.info[#mod.info], "[Hades2Together] Lua reload deferred: plugin sync in progress")
+    eq(mod.private.H2TReload.generation, generation)
+    mod.now = 5000 + 300                -- a sync that died five minutes ago does not block
+    mod:reload()
+    eq(#mod.frames, 1)
+    eq(mod.private.H2TReload.generation, generation + 1)
+    mod:setFile("mock-plugin/sync.hold", nil)   -- the sync finished: the rerun loads
+    mod.now = 5000
+    mod:reload()
+    eq(#mod.frames, 1)
+    eq(mod.private.H2TReload.generation, generation + 2)
+  end)
   test("loader reload keeps the live instance and one control poll; edited modules take effect", function()
     local mod = mockLoader(root)
     mod.game.CurrentRun = { CurrentRoom = { Name = "F_Test" }, Hero = { ObjectId = 99 } }

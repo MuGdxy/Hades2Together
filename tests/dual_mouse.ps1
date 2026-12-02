@@ -26,10 +26,14 @@ public static class H2TDualMouseDesk {
 }
 '@
 }
-# The desktop the probe appears on (lead, multitrio: "never became foreground" failed all day):
-# with no foreground window, or a locked session (LogonUI runs), Windows hands the foreground to
-# the next top-level window that appears, so that assertion says nothing about the passthrough
-# bits. It is then reported as SKIP with the reason; every other assertion still runs.
+# What the foreground assertion checks: that turning passthrough on (window.ps1 SetPassthrough:
+# extended style bits and layered alpha only, no SetWindowPos/ShowWindow) does not activate the
+# window. The desktop itself may hand the foreground to the probe before that call (no foreground
+# window, a locked session, or the foreground window closing or hiding: Windows activates the next
+# top-level window, here the top-most probe that has no WS_EX_NOACTIVATE yet). Measured on
+# 2026-12-02 with Steam in front: Show, TopMost and SetPassthrough left the foreground unchanged;
+# the lead's failing runs had the probe in front from the desktop. Then the assertion is a SKIP
+# with the reason; every other assertion still runs.
 $foregroundBefore = [H2TDualMouseDesk]::GetForegroundWindow().ToInt64()
 $locked = [bool](Get-Process LogonUI -ErrorAction SilentlyContinue)
 $foregroundSkip = if ($locked) { 'session locked (LogonUI runs)' } elseif ($foregroundBefore -eq 0) { 'no foreground window before the probe appeared' } else { $null }
@@ -53,14 +57,16 @@ try {
     $hitCheck = $start.hitTest -eq 'self'
     if (!$hitCheck) { Write-Output "hit test not checked: the probe centre is covered by $($start.hitTest)" }
 
+    $fgBeforeOn = [H2TDualMouseDesk]::GetForegroundWindow().ToInt64()
+    if (!$foregroundSkip -and $fgBeforeOn -eq $handle) { $foregroundSkip = "the desktop made the probe foreground before passthrough was set (foreground before the probe: $foregroundBefore)" }
     $on = Set-DualMousePassthrough $handle $true
     [System.Windows.Forms.Application]::DoEvents()
     $a = $on.after
     Assert-True ($a.transparent -and $a.layered -and $a.noActivate -and $a.passthrough) "passthrough on sets all three bits ($($a | ConvertTo-Json -Compress))"
     Assert-True ($a.alpha -eq '255') "layered window keeps alpha 255 ($($a.alpha))"
     Assert-True (!$hitCheck -or $a.hitTest -ne 'self') "system hit test falls through ($($a | ConvertTo-Json -Compress))"
-    if ($foregroundSkip) { Write-Output "SKIP the probe window never became foreground: $foregroundSkip (foreground now: $($a.foreground))" }
-    else { Assert-True (!$a.foreground) "the probe window never became foreground (foreground before: $foregroundBefore)" }
+    if ($foregroundSkip) { Write-Output "SKIP passthrough on does not activate the window: $foregroundSkip (probe foreground now: $($a.foreground))" }
+    else { Assert-True (!$a.foreground) "passthrough on does not activate the window (foreground before the call: $fgBeforeOn, before the probe: $foregroundBefore)" }
 
     $again = Set-DualMousePassthrough $handle $true
     Assert-True ($again.after.exStyle -eq $a.exStyle) "on is idempotent ($($again.after.exStyle) vs $($a.exStyle))"

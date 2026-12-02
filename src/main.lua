@@ -10,6 +10,25 @@ mods['LuaENVY-ENVY'].auto()
 
 -- The loader runs this file again in the same environment after clearing
 -- loader-owned callbacks. Keep the reload coordinator in ENVY's private table.
+-- A hot reload while the plugin files are being replaced would load a half-copied
+-- package (the loader reruns this file on the first changed file; e.g. hack/game.lua
+-- importing a module not written yet). A sync writes sync.hold (its os.time) first,
+-- removes it when every file is in place, and then changes one more file, which
+-- reruns this file on the complete package. A hold older than two minutes (a sync
+-- that died) is ignored; the first load of the process never waits.
+if reloadRuntime then
+  local folder = _PLUGIN and _PLUGIN.plugins_mod_folder_path
+  local hold = folder and io.open(folder .. "/sync.hold", "rb")
+  if hold then
+    local since = tonumber((hold:read("*a") or ""):match("%d+"))
+    hold:close()
+    if since and os.time() - since < 120 then
+      rom.log.info("[Hades2Together] Lua reload deferred: plugin sync in progress")
+      return
+    end
+  end
+end
+
 if not reloadRuntime then
   rom = rom
   _PLUGIN = _PLUGIN
@@ -23,7 +42,7 @@ else
   -- role and ports, stays as the process started).
   local ok, fresh = pcall(import, "config.lua")
   if ok and type(fresh) == "table" then
-    for _, key in ipairs({ "exitVoteSeconds", "roomSyncTimeout", "followTimeout", "presenceSuspectSeconds", "presenceOfflineSeconds", "diagnostics", "scale" }) do
+    for _, key in ipairs({ "exitVoteSeconds", "roomSyncTimeout", "roomSyncIdleSeconds", "followTimeout", "presenceSuspectSeconds", "presenceOfflineSeconds", "connectSeconds", "welcomeSeconds", "diagnostics", "scale" }) do
       config[key] = fresh[key]
     end
   end

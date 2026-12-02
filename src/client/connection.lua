@@ -4,8 +4,10 @@ local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
 local Tcp = import("net/tcp.lua")
 local View = import("client/view.lua")
+local HubLocal = import("client/hub_local.lua")
 local TalkLocal = import("client/talk_local.lua")
 local Closure = import("gameplay/closure.lua")
+local SeatUplink = import("client/seat_uplink.lua")
 
 local Client = {}
 Client.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the live connection and its send guard
@@ -15,9 +17,30 @@ Client.__index = Client
 -- purpose. Any other type is refused before it reaches the socket and
 -- counted (view status line viewSend).
 Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote = "choice", talk = "choice",
+  -- The Crossroads state stream receipts (D074, client/hub_local.lua).
+  hubAck = "ready", hubNack = "ready",
+  -- The fixed-frame sync check (D069-3, client/hub_local.lua).
+  hubCheck = "check",
+  -- The Crossroads presence relay (H3, display data).
+  hubPos = "presence",
+  -- The merge sync point (H3.5, D072): this seat's increments are up.
+  hubMergeReady = "ready",
+  -- The departure sync point (H6): this seat used a departure door locally.
+  hubDepart = "choice",
+  -- A world write request from the local Crossroads (H5).
+  hubClaim = "choice",
+  -- A main story dialogue chosen in the local Crossroads (H7).
+  hubTalk = "choice",
+  -- A world purchase from the local Crossroads: start, confirm, cancel (H7).
+  hubBuy = "choice",
+  -- A main story gift chosen in the local Crossroads (H7).
+  hubGift = "choice",
   -- D075: this seat's private dialogue (client/talk_local.lua): its line
-  -- effects for the authority, its personal records, its end.
-  talkEffect = "dialogue", seatDelta = "dialogue", seatCommit = "dialogue", talkDone = "dialogue",
+  -- effects for the authority, its end.
+  talkEffect = "dialogue", talkDone = "dialogue",
+  -- This seat's personal state changes (client/seat_uplink.lua: a dialogue's
+  -- records, the Crossroads local play).
+  seatDelta = "uplink", seatCommit = "uplink",
   -- D080: the minimal upstream stream frame (Client:keepStream).
   up = "stream",
   -- D088: the player's own closure it brings on joining, and its leave.
@@ -57,13 +80,14 @@ end
 
 -- view: the client/view.lua state the client hands snap2/ev2 to (required:
 -- the authority only serves view 2 connections).
-function Client.connect(socket, port, name, address, background, view)
+-- connectSeconds: the connect guard (config.connectSeconds, net/tcp.lua).
+function Client.connect(socket, port, name, address, background, view, connectSeconds)
   assert(type(view) == "table", "Client.connect requires a view state")
   local hello = Messages.hello(name, nil, View.VERSION)
   if not Messages.validHello(hello) then
     return nil, "invalid name"
   end
-  local stream, err = Tcp.connect(socket, port, address, background)
+  local stream, err = Tcp.connect(socket, port, address, background, connectSeconds)
   if not stream then
     return nil, err
   end
@@ -75,6 +99,8 @@ function Client.connect(socket, port, name, address, background, view)
     return nil, stream.closed
   end
   View.reset(view); view.sent = sent
+  -- A new connection's Crossroads stream starts from nothing (D074).
+  if view.hub then HubLocal.resetStream(view.hub) end
   local client = setmetatable({ transport = stream, socket = socket, seq = 0, tick = 0, view = view, sent = sent }, Client)
   -- Room-entry barrier (D036): view.lua reports each frame in which the local
   -- map matches the newest authority room; poll sends roomReady once the local
@@ -87,6 +113,13 @@ function Client.connect(socket, port, name, address, background, view)
   -- D056/D057: the dialogue buttons and the CLI call this.
   view.talk = function(op, k) return client:talk(op, k) end
   return client
+end
+
+-- A Crossroads stream receipt (hubAck/hubNack, D074).
+function Client:hubReceipt(msg)
+  local ok, reason = self.transport:send(msg.t, msg)
+  if ok then self.transport:flush() end
+  return ok, reason
 end
 
 function Client:accept(msg)
@@ -136,10 +169,38 @@ function Client:accept(msg)
     self.closureAck = msg
     return true
   end
+  if msg.t == "hubPeers" then
+    if not Messages.validHubPeers(msg) then return false end
+    local hub = self.view.hub or HubLocal.new()
+    self.view.hub = hub
+    hub.peers, hub.peersAt, hub.seat = msg.peers, self.socket.gettime(), self.playerId
+    return true
+  end
+  if msg.t == "hubClaimResult" and Messages.validHubClaimResult(msg) then
+    self.view.hub = self.view.hub or HubLocal.new()
+    return HubLocal.claimResult(self.view.hub, msg)
+  end
+  if (msg.t == "hubMergeReq" and Messages.validHubMergeReq(msg)) or (msg.t == "hubMergeDone" and Messages.validHubMergeDone(msg)) then
+    self.view.hub = self.view.hub or HubLocal.new()
+    return HubLocal.mergeMessage(self.view.hub, msg)
+  end
+  if msg.t == "hubVersion" or msg.t == "hubChunk" or msg.t == "hubCommit" then
+    -- The Crossroads state stream (D068/D074, client/hub_local.lua).
+    local hub = self.view.hub or HubLocal.new()
+    self.view.hub = hub
+    hub.send = function(receipt) return self:hubReceipt(receipt) end
+    return HubLocal.receive(hub, msg, self.socket.gettime())
+  end
   -- D075: a private dialogue to play here, and the authority's receipt of its records.
-  if (msg.t == "talkLocal" and Messages.validTalkLocal(msg)) or (msg.t == "seatAck" and Messages.validSeatAck(msg)) then
-    self.view.talkLocal = self.view.talkLocal or TalkLocal.new()
+  self.view.uplink = self.view.uplink or SeatUplink.new()
+  if msg.t == "talkLocal" and Messages.validTalkLocal(msg) then
+    self.view.talkLocal = self.view.talkLocal or TalkLocal.new(self.view.uplink)
     return TalkLocal.receive(self.view.talkLocal, msg)
+  end
+  -- The receipt of this seat's personal state changes (the one uplink).
+  if msg.t == "seatAck" and Messages.validSeatAck(msg) then
+    if self.view.talkLocal and msg.resend then self.view.talkLocal.counts.resend = (self.view.talkLocal.counts.resend or 0) + 1 end
+    return SeatUplink.receive(self.view.uplink, msg)
   end
   return false
 end
@@ -258,6 +319,41 @@ function Client:talk(op, k)
 end
 
 -- D075: one message of this seat's private dialogue (Client.SEND "dialogue").
+-- H6: a departure door used in this window's local Crossroads (the gate's
+-- refused UseEscapeDoor / UseDreamRunDoor) asks the authority for the departure.
+function Client:hubDepart(kind, door, map, x, y, reach)
+  if not self.playerId then return nil, "seat not assigned" end
+  return sendRequest(self, Messages.hubDepart(kind, door, map, x, y, reach))
+end
+
+-- H7: a main story gift chosen locally (the gate's refused GiveGift).
+function Client:hubGift(npc, resource, amount, lines)
+  if not self.playerId then return nil, "seat not assigned" end
+  return sendRequest(self, Messages.hubGift(npc, resource, amount, lines))
+end
+
+-- H7: a world purchase (the gate's routed local cauldron purchase; a window's confirm).
+function Client:hubBuy(op, item)
+  if not self.playerId then return nil, "seat not assigned" end
+  return sendRequest(self, Messages.hubBuy(op, item))
+end
+
+-- H7: main story lines chosen locally (the gate's refused PlayTextLines).
+function Client:hubTalk(npc, lines)
+  if not self.playerId then return nil, "seat not assigned" end
+  return sendRequest(self, Messages.hubTalk(npc, lines))
+end
+
+-- H5: a world write request (the gate's routed local use); the id is this client's.
+function Client:hubClaim(kind, target, arg, multi)
+  if not self.playerId then return nil, "seat not assigned" end
+  self.claimSerial = (self.claimSerial or 0) + 1
+  local id = self.claimSerial
+  local ok, why = sendRequest(self, Messages.hubClaim(id, kind, target, arg, multi))
+  if ok and self.view.hub then HubLocal.claimSent(self.view.hub, id, kind, target) end
+  return ok, why
+end
+
 function Client:sendLocal(msg)
   if not self.playerId then return nil, "seat not assigned" end
   return sendRequest(self, msg)

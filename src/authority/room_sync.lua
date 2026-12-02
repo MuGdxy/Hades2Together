@@ -7,27 +7,33 @@
 -- and room.wait = the seats still loading. Each guest that declared view = 2
 -- sends { t = "roomReady", inst } once it has loaded that room instance and
 -- aligned to it. The hold ends when every required seat is ready, or after
--- the timeout, or when no server is stepping any more.
+-- the timeout, or when the player server closed (a signal: RoomSync.closed).
+-- D079: a server that stalls (the authority loading, a loaded machine) does
+-- not release it; only no server step at all for idleSeconds does (a guard,
+-- config.roomSyncIdleSeconds, reason "server idle").
 --
 -- Required seats are computed on every server step: player connections that
 -- own their seat and declared view = 2. Offline seats, watch connections and
 -- view-less clients never block. A guest that joins a running room changes
 -- nothing (the barrier only opens when a new room starts).
 
-local RoomSync = { TIMEOUT = 30, IDLE = 2 }
+local RoomSync = { TIMEOUT = 30, IDLE = 30 }
 
 function RoomSync.new()
   return { phase = "running", ready = {}, wait = {}, missing = {}, holds = 0 }
 end
 
-function RoomSync.timeout(value)
+local function seconds(value, default)
   if type(value) == "number" and value == value and value > 0 and value < math.huge then return value end
-  return RoomSync.TIMEOUT
+  return default
 end
+
+function RoomSync.timeout(value) return seconds(value, RoomSync.TIMEOUT) end
+function RoomSync.idle(value) return seconds(value, RoomSync.IDLE) end
 
 -- The held coroutine calls this once. inst becomes known on the first server
 -- step that reads the held room (RoomSync.update).
-function RoomSync.hold(sync, room, now, tick, timeout)
+function RoomSync.hold(sync, room, now, tick, timeout, idle)
   sync.phase, sync.room, sync.inst, sync.name = "waiting", room, nil, room and room.Name
   sync.ready, sync.wait, sync.missing = {}, {}, {}
   sync.startedAt, sync.startedTick = now, tick
@@ -35,6 +41,7 @@ function RoomSync.hold(sync, room, now, tick, timeout)
   sync.release, sync.timedOut, sync.reason = nil, false, nil
   sync.required, sync.awaited, sync.appeared = {}, {}, {}
   sync.timeoutSeconds = RoomSync.timeout(timeout)
+  sync.idleSeconds = RoomSync.idle(idle)
   sync.holds = (sync.holds or 0) + 1
 end
 
@@ -81,12 +88,17 @@ function RoomSync.ready(sync, seat, inst, now)
   return true
 end
 
--- Polled by the held coroutine. Also ends the hold on its own if the server
--- stopped stepping (closed listener) or never reported the timeout.
+-- The player server closed (Server:close): the hold ends at once.
+function RoomSync.closed(sync, now)
+  if sync.phase == "waiting" then decide(sync, "server closed", now) end
+end
+
+-- Polled by the held coroutine. Also ends the hold on its own if no server
+-- step came for idleSeconds (guard) or the server never reported the timeout.
 function RoomSync.holding(sync, now)
   if sync.phase ~= "waiting" then return false end
   if sync.release then return false end
-  if not sync.seen or now - sync.seen > RoomSync.IDLE then
+  if not sync.seen or now - sync.seen > (sync.idleSeconds or RoomSync.IDLE) then
     decide(sync, "server idle", now)
     return false
   end
@@ -145,12 +157,12 @@ function RoomSync.line(sync)
   for _, seat in ipairs(seats(sync.ready)) do ready[#ready + 1] = seat .. "@" .. stamp(sync.ready[seat]) end
   local appeared = {}
   for _, seat in ipairs(seats(sync.appeared or {})) do appeared[#appeared + 1] = seat .. "@" .. stamp(sync.appeared[seat]) end
-  return ("roomSync phase=%s inst=%s room=%s ready=%s wait=%s startedAt=%s startedTick=%s decidedAt=%s releasedAt=%s releasedTick=%s timedOut=%s missing=%s reason=%s timeout=%s holds=%d appeared=%s"):format(
+  return ("roomSync phase=%s inst=%s room=%s ready=%s wait=%s startedAt=%s startedTick=%s decidedAt=%s releasedAt=%s releasedTick=%s timedOut=%s missing=%s reason=%s timeout=%s idle=%s holds=%d appeared=%s"):format(
     sync.phase, tostring(sync.inst or "none"), tostring(sync.name or "none"),
     #ready > 0 and table.concat(ready, ",") or "none", list(sync.wait),
     stamp(sync.startedAt), tostring(sync.startedTick or "none"), stamp(sync.decidedAt),
     stamp(sync.releasedAt), tostring(sync.releasedTick or "none"), tostring(sync.timedOut == true),
-    list(sync.missing), (tostring(sync.reason or "none"):gsub("%s", "_")), tostring(sync.timeoutSeconds), sync.holds or 0,
+    list(sync.missing), (tostring(sync.reason or "none"):gsub("%s", "_")), tostring(sync.timeoutSeconds), tostring(sync.idleSeconds or RoomSync.IDLE), sync.holds or 0,
     #appeared > 0 and table.concat(appeared, ",") or "none")
 end
 
