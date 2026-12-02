@@ -96,7 +96,8 @@ local function build(state, g, dlg, colors)
   local cx, cy = center(g)
   local narration = dlg.nar == true or dlg.pt == nil
   local boxX = dlg.pt and 198 or 0
-  if dlg.pt and not narration then
+  -- The portrait shows whenever the line has one, narration included (stock 724-799).
+  if dlg.pt then
     -- The portrait art is in the character's package (Content/Packages/<Name>.pkg,
     -- Portrait_<Name>_...); the authority loaded it with its encounter.
     local character = dlg.pt:match("^Portrait_(%a+)_")
@@ -106,7 +107,14 @@ local function build(state, g, dlg, colors)
     local id = obstacle(state, g, "portrait", "BlankObstacle", cx - 490, cy + 105)
     if present(g, id) then g.SetAnimation({ DestinationId = id, Name = dlg.pt }) end
   end
-  obstacle(state, g, "box", dlg.box or (narration and "NarrationBubble" or "DialogueSpeechBubble"), cx + boxX, cy + 264)
+  if narration then
+    -- Stock 853-862: the NarrationBubble obstacle, the line's box animation played on it.
+    local id = obstacle(state, g, "box", "NarrationBubble", cx + boxX, cy + 264)
+    if dlg.box and present(g, id) then g.SetAnimation({ DestinationId = id, Name = dlg.box }) end
+  else
+    -- Stock 803-805: the speech bubble obstacle is the box animation itself.
+    obstacle(state, g, "box", dlg.box or "DialogueSpeechBubble", cx + boxX, cy + 264)
+  end
   if not narration and dlg.sp then
     obstacle(state, g, "nameplate", "BlankObstacle", cx - 12, cy + 103)
     setText(state, g, "nameplate", { key = dlg.sp }, { FontSize = 32, Font = "CaesarDressing", Justification = "CENTER",

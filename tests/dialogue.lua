@@ -634,6 +634,18 @@ test("guest window: room.dlg drawn with stock screen calls, vote line, buttons c
   eq(comps[state.ids.vote].raw, "Guest1 (you) option 1 | Guest2 undecided -- Time left 20 s")
   DialogueView.update(state, gg, choice, 1, 17.5, 12, { "Guest1", "Guest2" })
   eq(comps[state.ids.vote].raw, "Guest1 (you) option 1 | Guest2 undecided -- Time left 15 s", "counts down locally")
+  -- A narration line with a portrait and its own box animation (the Nemesis
+  -- choice line, live run 4): the stock NarrationBubble obstacle plays the box
+  -- animation, the portrait stays.
+  local romance = { id = 2, name = "NemesisBecomingCloserGetFreeItem01", by = 2, n = 2, key = "Choice_NemesisBecomingCloser01",
+    pt = "Portrait_Nemesis_Averted_01", box = "NarrationBubbleRomance", nar = true, wait = "choice",
+    ch = { "Choice_NemesisDecline", "Choice_NemesisAccept" }, vote = { left = 20, votes = { 0, 0 } } }
+  DialogueView.update(state, gg, romance, 1, 13, 13, {})
+  eq(state.shown, true)
+  eq(comps[state.ids.box].args.Name, "NarrationBubble"); eq(comps[state.ids.box].anim, "NarrationBubbleRomance")
+  eq(comps[state.ids.portrait].anim, "Portrait_Nemesis_Averted_01"); eq(state.ids.nameplate, nil)
+  eq(comps[state.ids.box].text, "Choice_NemesisBecomingCloser01")
+  DialogueView.update(state, gg, choice, 1, 17.5, 12, { "Guest1", "Guest2" })
   local lines = {}
   DialogueView.lines(state, gg, lines)
   eq(lines[1]:find("talkView shown=true id=1 n=2 name=TestTalk01 by=2 wait=choice key=Choice_TestPrompt", 1, true) ~= nil, true, lines[1])
