@@ -18,6 +18,7 @@ local out, check = "tools/research/combat_trace.json", false
 for i = 2, #arg do if arg[i] == "--check" then check = true else out = arg[i] end end
 io.stdout:setvbuf("no")
 io.stderr:setvbuf("no")
+math.randomseed(1)
 local SeatState = dofile("src/gameplay/seat_state.lua")
 local Trace = dofile("tests/lib/rw_trace.lua")
 
@@ -200,9 +201,10 @@ local function world()
       if u and u.ActiveEffects then
         if args.All then
           local names = {}
-          for ename in pairs(u.ActiveEffects) do
+          for ename in sortedPairs(u.ActiveEffects) do
             if not exclude[ename] then names[#names + 1] = ename end
           end
+          table.sort(names)
           for _, ename in ipairs(names) do
             local ed = g.EffectData[ename]
             local dp = ed and (ed.DataProperties or ed.EffectData) or {}
