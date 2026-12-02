@@ -4,8 +4,7 @@
 -- DamageHero / DamageEnemy / CheckInvulnerabilityFrameTrigger /
 -- CalculateDamageMultipliers, PowersLogic's CheckOnDamagedPowers and the
 -- Poseidon boon data run unchanged; only engine leaves are fixtures. H2T is
--- the real hack/game.lua install (seat_scope, guest_splash, the seat context
--- wiring and its console command).
+-- the real hack/game.lua install (the seat context wiring and its console command).
 --   arg[1] = installed Content/Scripts
 local scripts = assert(arg[1], "pass the installed Content/Scripts directory")
 local function noop() end
@@ -226,8 +225,7 @@ local function splash(attacker)
 end
 
 ------------------------------------------------------------------------------
--- 1. Off (the control group): nothing of the seat context is installed and
--- the H2T per-symptom patches give today's h2t-development result.
+-- 1. Off (the control group): nothing of the seat context is installed.
 eq(s.mode, "off", "config default")
 eq(s.installed, false, "off: no wrapper installed")
 eq(stock.resume, retail.resume, "off: retail resume untouched")
@@ -235,26 +233,20 @@ eq(h2t.resume, retail.resume, "off: nothing in H2T wraps resume")
 eq(h2t.RequestSave, retail.RequestSave, "off: retail RequestSave untouched")
 eq(h2t.UpdateHealthUI, retail.UpdateHealthUI, "off: retail UpdateHealthUI untouched")
 eq(stock.Damage, h2t.Damage, "off: Damage as h2t-development installs it")
-assert(stock.CalculateDamageMultipliers ~= retail.CalculateDamageMultipliers, "off: seat_scope installed")
-assert(stock.CheckOnDamagedPowers ~= retail.CheckOnDamagedPowers, "off: guest_splash installed")
+eq(stock.CalculateDamageMultipliers, retail.CalculateDamageMultipliers, "off: retail CalculateDamageMultipliers untouched")
+eq(stock.CheckOnDamagedPowers, retail.CheckOnDamagedPowers, "off: retail CheckOnDamagedPowers untouched")
 local e = brawler()
 hit(guest, e, 30, nil, "BrawlerPunch")
-eq(branches[1], "guest:DamageEnemy", "off: a guest hit takes the non-hero branch (as h2t-development)")
+eq(branches[1], "guest:DamageEnemy", "off: a guest hit takes the non-hero branch")
 eq(guest.InvulnerableFlags.Frame, nil, "off: no invulnerability frame for the guest")
-local scopeBefore = tonumber(game:SeatScopeLine():match("enter=(%d+)"))
 local offGuestSwing, offHostSwing = swing(guest), swing(host)
-eq(offGuestSwing, 20, "off: guest swing x1 through seat_scope")
+eq(offGuestSwing, 200, "off: guest swing gets retail non-player x10 without seat context")
 eq(offHostSwing, 20, "off: primary swing")
-assert(tonumber(game:SeatScopeLine():match("enter=(%d+)")) > scopeBefore, "off: seat_scope scoped the guest hit")
 equip(guest, poseidon)
-local offAdmit, offShots = splash(guest)
-eq(offAdmit, 1, "off: guest Poseidon splash admitted once (guest_splash)")
-eq(#offShots, 1, "off: one splash projectile")
-eq(offShots[1].Id, guest.ObjectId, "off: splash from the guest")
 local hostAdmit = splash(host)
 eq(hostAdmit, 0, "off: the primary holds no Poseidon: no splash")
-print(("off: guest hit branch=%s frame=%s; swing guest=%d host=%d; guest splash admissions=%d shots=%d"):format(
-  branches[1], tostring(guest.InvulnerableFlags.Frame), offGuestSwing, offHostSwing, offAdmit, #offShots))
+print(("off: guest hit branch=%s frame=%s; swing guest=%d host=%d"):format(
+  branches[1], tostring(guest.InvulnerableFlags.Frame), offGuestSwing, offHostSwing))
 
 ------------------------------------------------------------------------------
 -- 2. On through the console (the control queue path).
@@ -283,8 +275,8 @@ eq(okRaw, false, "unprepared guest as the hero: retail error")
 assert(tostring(errRaw):find("PowersLogic.lua:136", 1, true), tostring(errRaw))
 eq(stock.CurrentRun.Hero, host, "restored after the forced error")
 -- ... while the product never switches to it as it is. When its retail
--- setup fails, the seat stays notReady: listed with the missing field, its
--- hits take today's path (seat_scope still serves it) and nothing errors.
+-- setup fails, the seat stays notReady: listed with the missing field, and
+-- nothing errors.
 -- A new room load (the guest's binding follows it).
 local boundData = env.rom.data.h2t_guest_actor
 local function setLoad(n)
@@ -305,11 +297,7 @@ clearBranches()
 guest.Health = 100
 hit(guest, e, 30, nil, "BrawlerPunch")
 eq(branches[1], "guest:DamageEnemy", "not ready: guest hit keeps the non-hero branch")
-local unreadyAdmit = splash(guest)
-eq(unreadyAdmit, 1, "not ready: guest Poseidon via guest_splash, once")
-eq(swing(guest), 20, "not ready: seat_scope still serves the guest")
 eq(s.n.error or 0, errorsBefore0, "not ready: no error")
-eq(s.n.yieldSeatScope, nil, "not ready: seat_scope did not yield")
 -- The normal case: the next room load (MapLoads 3) runs the retail setup in
 -- the guest's own context (per-room hero block + UpdateHeroTraitDictionary)
 -- and the seat is ready at once.
@@ -353,35 +341,84 @@ eq(host.InvulnerableFlags.Frame, true, "on: primary frame")
 eq(guest.InvulnerableFlags.Frame, nil, "on: guest not affected by the primary's hit")
 tick(1.5)
 eq(host.InvulnerableFlags.Frame, nil, "on: primary frame ends")
--- Damage multiplier 1 for the guest; seat_scope yields (no scope entered).
-scopeBefore = tonumber(game:SeatScopeLine():match("enter=(%d+)"))
+-- Damage multiplier 1 for the guest using untouched retail CalculateDamageMultipliers.
 local onGuestSwing, onHostSwing = swing(guest), swing(host)
 eq(onGuestSwing, 20, "on: guest swing x1")
 eq(onHostSwing, 20, "on: primary swing")
-eq(tonumber(game:SeatScopeLine():match("enter=(%d+)")), scopeBefore, "on: seat_scope entered no scope")
-assert((s.n.yieldSeatScope or 0) >= 2, "on: seat_scope yielded")
--- ... and the same without seat_scope at all: the retail function itself.
-local wrapped = stock.CalculateDamageMultipliers
-stock.CalculateDamageMultipliers = retail.CalculateDamageMultipliers
-eq(swing(guest), 20, "on: guest swing x1 with retail CalculateDamageMultipliers (no seat_scope)")
-stock.CalculateDamageMultipliers = wrapped
--- On-hit boon: retail CheckOnDamagedPowers reads the guest's own traits; the
--- H2T guest_splash copy yields, so the splash happens once (not stacked).
+eq(stock.CalculateDamageMultipliers, retail.CalculateDamageMultipliers, "on: retail CalculateDamageMultipliers untouched")
+-- On-hit boon: retail CheckOnDamagedPowers reads the guest's own traits.
 local onAdmit, onShots = splash(guest)
-eq(onAdmit, 1, "on: guest Poseidon splash admitted once (retail only, guest_splash yielded)")
+eq(onAdmit, 1, "on: guest Poseidon splash admitted once (retail only)")
 eq(#onShots, 1, "on: exactly one splash projectile")
 eq(onShots[1].Id, guest.ObjectId, "on: splash fired from the guest")
-assert((s.n.yieldGuestSplash or 0) >= 1, "on: guest_splash yielded")
 eq(splash(host), 0, "on: the primary (no Poseidon) gets no splash")
+-- Per-seat cooldown isolation (P6): both seats holding PoseidonWeaponBoon hit
+-- at the exact same _worldTime; seat 1's PoseidonSplash cooldown does not block
+-- seat 2, and vice versa.
+equip(host, poseidon)
+stock._worldTime = (stock._worldTime or 10) + 5
+local tSame = stock._worldTime
+local beforeSame = #shots
+local id1 = hit(brawler(), host, 20, "WeaponStaffSwing", "ProjectileStaffSwing1")
+local id2 = hit(brawler(), guest, 20, "WeaponStaffSwing", "ProjectileStaffSwing1")
+eq(stock._worldTime, tSame, "same _worldTime for both seats")
+eq(admissions[id1] or 0, 1, "on: seat 1 Poseidon splash fires at tSame")
+eq(admissions[id2] or 0, 1, "on: seat 2 Poseidon splash fires at tSame (not blocked by seat 1 cooldown)")
+eq(#shots - beforeSame, 2, "on: two splash projectiles at tSame")
+-- Reverse order (seat 2 first, then seat 1) at a new timestamp:
+stock._worldTime = tSame + 5
+local beforeRev = #shots
+local id2b = hit(brawler(), guest, 20, "WeaponStaffSwing", "ProjectileStaffSwing1")
+local id1b = hit(brawler(), host, 20, "WeaponStaffSwing", "ProjectileStaffSwing1")
+eq(admissions[id2b] or 0, 1, "on: seat 2 Poseidon splash fires first")
+eq(admissions[id1b] or 0, 1, "on: seat 1 Poseidon splash fires at same time (not blocked by seat 2)")
+eq(#shots - beforeRev, 2, "on: two splash projectiles in reverse order")
+-- Cooldown helper family (CheckCooldown / CheckCooldownNoTrigger / TriggerCooldown /
+-- ResetCooldown / CheckCountInWindow) isolated per seat, while world and enemy AI
+-- tasks stay shared.
+stock._worldTime = stock._worldTime + 10
+local function inSeat(hero, fn)
+  return Ctx.scoped(s, run, hero, fn)
+end
+eq(inSeat(host, function() return stock.CheckCooldown("P6TestCD", 5) end), true, "cd: seat 1 first trigger")
+eq(inSeat(host, function() return stock.CheckCooldown("P6TestCD", 5) end), false, "cd: seat 1 blocked during cooldown")
+eq(inSeat(guest, function() return stock.CheckCooldownNoTrigger("P6TestCD", 5) end), true, "cd: seat 2 not blocked by seat 1 (NoTrigger)")
+eq(inSeat(guest, function() return stock.CheckCooldown("P6TestCD", 5) end), true, "cd: seat 2 first trigger unaffected by seat 1")
+eq(inSeat(guest, function() return stock.CheckCooldown("P6TestCD", 5) end), false, "cd: seat 2 blocked during its own cooldown")
+inSeat(host, function() stock.ResetCooldown("P6TestCD") end)
+eq(inSeat(host, function() return stock.CheckCooldownNoTrigger("P6TestCD", 5) end), true, "cd: seat 1 reset clears seat 1")
+eq(inSeat(guest, function() return stock.CheckCooldownNoTrigger("P6TestCD", 5) end), false, "cd: seat 1 reset does not clear seat 2")
+inSeat(guest, function() stock.TriggerCooldown("P6TrigCD") end)
+eq(inSeat(guest, function() return stock.CheckCooldownNoTrigger("P6TrigCD", 5) end), false, "cd: seat 2 TriggerCooldown blocks seat 2")
+eq(inSeat(host, function() return stock.CheckCooldownNoTrigger("P6TrigCD", 5) end), true, "cd: seat 2 TriggerCooldown does not block seat 1")
+eq(inSeat(host, function() return stock.CheckCountInWindow("P6WinCD", 5, 2) end), false, "win: seat 1 count 1")
+eq(inSeat(host, function() return stock.CheckCountInWindow("P6WinCD", 5, 2) end), true, "win: seat 1 hits threshold 2")
+eq(inSeat(guest, function() return stock.CheckCountInWindow("P6WinCD", 5, 2) end), false, "win: seat 2 count 1 unaffected by seat 1")
+eq(inSeat(guest, function() return stock.CheckCountInWindow("P6WinCD", 5, 2) end), true, "win: seat 2 hits threshold 2")
+-- World scope and enemy AI task stay on the shared (unprefixed) key.
+eq(Ctx.worldScoped(s, run, host, function() return stock.CheckCooldown("P6WorldCD", 5) end), true, "cd: world scope first trigger")
+eq(Ctx.worldScoped(s, run, guest, function() return stock.CheckCooldown("P6WorldCD", 5) end), false, "cd: world scope shared across seats")
+local enemyCd1, enemyCd2
+local enemyCo = coroutine.create(function()
+  Ctx.setEnemyTask(s, coroutine.running(), true)
+  Ctx.retask(s, stock, host)
+  enemyCd1 = stock.CheckCooldown("P6EnemyCD", 5)
+  Ctx.retask(s, stock, guest)
+  enemyCd2 = stock.CheckCooldown("P6EnemyCD", 5)
+end)
+assert(coroutine.resume(enemyCo))
+eq(enemyCd1, true, "cd: enemy AI first trigger")
+eq(enemyCd2, false, "cd: enemy AI cooldown stays shared across target seats")
+assert((s.n.cooldownSeat or 0) > 0, "cd: cooldownSeat counter incremented")
 -- The primary's boon is the primary's only.
-unequip(guest, poseidon); equip(host, poseidon)
+unequip(guest, poseidon)
 eq(splash(guest), 0, "on: the primary's Poseidon does not fire on a guest hit")
 local hostOwn, hostShots = splash(host)
 eq(hostOwn, 1, "on: the primary's own Poseidon fires once")
 eq(hostShots[1].Id, host.ObjectId, "on: primary splash from the primary")
 unequip(host, poseidon)
-print(("on: guest hit branch=DamageHero frame own on/off; swing guest=%d host=%d (seat_scope enter unchanged, yield=%d); guest splash admissions=%d shots=%d from %d"):format(
-  onGuestSwing, onHostSwing, s.n.yieldSeatScope, onAdmit, #onShots, onShots[1].Id))
+print(("on: guest hit branch=DamageHero frame own on/off; swing guest=%d host=%d; guest splash admissions=%d shots=%d from %d; cooldownSeat=%d"):format(
+  onGuestSwing, onHostSwing, onAdmit, #onShots, onShots[1].Id, s.n.cooldownSeat or 0))
 
 ------------------------------------------------------------------------------
 -- 3. Tasks: both seats interleave across waits, notify, nested dispatch.
@@ -576,7 +613,7 @@ clearBranches()
 hit(guest, e, 5, nil, "BrawlerPunch")
 eq(branches[1], "guest:DamageEnemy", "off again: retail non-hero branch")
 eq(s.n.taskStart, taskStarts, "off again: no bookkeeping")
-eq(swing(guest), 20, "off again: seat_scope serves the guest again")
+eq(swing(guest), 200, "off again: retail non-player multiplier")
 local reply2 = console("seatctx status req=x")
 assert(reply2:match("^OK seatctx status req=x\n  seatContext mode=off installed=true"), reply2)
 

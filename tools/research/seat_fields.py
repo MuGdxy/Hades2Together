@@ -46,6 +46,14 @@ TABLES = r"(MapState|SessionMapState|SessionState|CurrentRun\.CurrentRoom\.(?:Ch
 FIELD = re.compile(r"(?<![\w.])" + TABLES + r"\.(\w+)((?:\s*\[[^\]]*\]|\.\w+)*)\s*(=(?!=))?")
 INSERT = re.compile(r"(?:table\.insert|IncrementTableValue|DecrementTableValue|AddTableKeysCheckDupes|RemoveValue"
                     r"|RemoveValueAndCollapse|table\.remove)\s*\(\s*" + TABLES + r"\.(\w+)")
+SESSION_HELPERS = {
+    "CheckCooldown": ("SessionState.GlobalCooldowns", True),
+    "CheckCooldownNoTrigger": ("SessionState.GlobalCooldowns", False),
+    "TriggerCooldown": ("SessionState.GlobalCooldowns", True),
+    "ResetCooldown": ("SessionState.GlobalCooldowns", True),
+    "CheckCountInWindow": ("SessionState.GlobalCounts", True),
+}
+SESSION_HELPER_CALL = re.compile(r"(?<![\w.:])(" + "|".join(SESSION_HELPERS) + r")\s*\(")
 LOCAL = re.compile(r"^local\s+(\w+)\s*=\s*(?!function)(.*)$")
 FUNC = hero_refs.FUNC
 
@@ -89,6 +97,14 @@ def scan_world(scripts, fclass):
                     u["A"] += 1
                 site = f"{f}:{n}:{fn}"
                 (u["w"] if hit.group(4) or (table, name) in inserted else u["r"]).append(site)
+            for hit in SESSION_HELPER_CALL.finditer(code):
+                key, writes = SESSION_HELPERS[hit.group(1)]
+                u = uses[key]
+                u["n"] += 1
+                if fclass.get((f, fn)) == "A":
+                    u["A"] += 1
+                site = f"{f}:{n}:{fn}"
+                (u["w"] if writes else u["r"]).append(site)
     return uses
 
 

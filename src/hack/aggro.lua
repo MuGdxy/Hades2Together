@@ -150,9 +150,13 @@ function Game:AggroTask(nextFn, name, enemy, ...)
   local st = self:AggroState()
   if not co or type(enemy) ~= "table" then return nextFn(name, enemy, ...) end
   local previous = st.tasks[co]
+  local s = self.seatContext
+  local prevEnemy = s and s.enemyTask and s.enemyTask[co]
   st.tasks[co] = enemy
+  SeatContext.setEnemyTask(s, co, true)
   local results = table.pack(pcall(nextFn, name, enemy, ...))
   st.tasks[co] = previous
+  SeatContext.setEnemyTask(s, co, prevEnemy)
   if not results[1] then error(results[2], 0) end
   return table.unpack(results, 2, results.n)
 end

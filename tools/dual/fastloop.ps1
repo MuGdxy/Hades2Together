@@ -151,7 +151,7 @@ function Invoke-DualReload($Info) {
     $result.before = [ordered]@{ authority = $before.authority.reload; guest = $before.guest.reload }
     $result.after = [ordered]@{ authority = $after.authority.reload; guest = $after.guest.reload }
     $result.authority = [ordered]@{ build = $after.authority.build; synced = $after.authority.synced; probe = $after.authority.probe
-        rebound = $after.authority.rebound; worldView = $after.authority.worldView; hitsTop = $after.authority.hitsTop; seatScope = $after.authority.seatScope }
+        rebound = $after.authority.rebound; worldView = $after.authority.worldView; hitsTop = $after.authority.hitsTop }
     $result.guest = [ordered]@{ build = $after.guest.build; probe = $after.guest.probe; rebound = $after.guest.rebound; gateTop = $after.guest.gateTop
         connection = $after.guest.connection; seat = $after.guest.seat }
     $result.log = [ordered]@{}

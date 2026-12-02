@@ -88,7 +88,7 @@ local function candidateRuntime()
     ["hack/nameplates.lua"] = { "update", "write" },
     ["hack/game.lua"] = { "new", "Install", "OnMap", "PushInput", "SubmitInput", "UpdateInputOwner", "Step", "BodyReport", "RoomRewards", "ReadHeroes",
       "NightStatus",
-      "SelectBoon", "ClaimBoon", "ApplyGuestSplash", "SeatHero", "StockSeat", "Representative",
+      "SelectBoon", "ClaimBoon", "SeatHero", "StockSeat", "Representative",
       "RewardCommand", "ObserveHeroSetup", "InstallHubObserver", "GuestCombatRun",
       -- Called by the retail hooks the registry keeps across a reload.
       "InstallHooks", "RefreshHooks", "SeatDownHooks", "RewardHooks", "RoomSyncHooks", "GuardSave" },

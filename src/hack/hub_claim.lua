@@ -41,6 +41,7 @@ KINDS.harvest = {
     end
     local hero = self:SeatHero(seat)
     return self:ThreadInSeatContext(seat, function()
+      if type(g.ResetCooldown) == "function" then g.ResetCooldown("UsedGardenPlot") end
       g.UseGardenPlot(plot, plot.OnUsedFunctionArgs or {}, hero)
       done()
     end)

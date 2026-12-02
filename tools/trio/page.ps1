@@ -94,7 +94,7 @@ function Get-TrioPanel {
             mouse = $r.mouse.passthrough; logErrors = $r.logErrors } })
         roster = $status.roster; seatsOk = $status.seatsOk; seats = $seats
         room = $fp.room; roomId = $fp.roomId; enemies = $fp.enemies; roomSync = $status.roomSync; exitVote = $fp.exitVote; god = $status.god
-        seatScope = [ordered]@{ installed = $fp.seatScope; counters = $hits }
+        hits = $hits
         # Seat context switch and counters (D047 P1): shown once the server probe reports them.
         # null until the server probe reports it; the page shows its "not provided" text (keep this file ASCII: Windows PowerShell reads it as ANSI).
         seatContext = if ($fp.Contains('seatCtx')) { $fp.seatCtx } else { $null }

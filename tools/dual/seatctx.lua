@@ -29,8 +29,6 @@
 --
 -- Control file <profile>\Hades2Together\dual-seatctx.txt (one command a line):
 --   on | off                      switch the context mechanism
---   scope bypass | scope normal   bypass H2T's seat_scope (CalculateDamageMultipliers
---                                 wrapper) to prove the multiplier holds without it
 --   prep <seat>                   give a guest hero the per-room fields retail
 --                                 SetupHeroObject (RoomLogic.lua:1647) sets on
 --                                 the primary hero (InvulnerableFlags, ...)
@@ -416,7 +414,7 @@ local function clearAggro(s, g)
   s.aggro = nil
 end
 
--- One control line. game = the H2T Game (for SeatDamageMultipliers bypass).
+-- One control line.
 function Ctx.command(s, g, game, line)
   local word, rest = line:match("^(%S+)%s*(.*)$")
   if (word == "on" or word == "off") and s.product then
@@ -425,21 +423,6 @@ function Ctx.command(s, g, game, line)
     s.on = word == "on"
     if not s.on then clearAggro(s, g) end
     return "seatctx " .. word
-  elseif word == "scope" then
-    s.bypass = rest == "bypass"
-    if type(game) == "table" then
-      if s.bypass then
-        -- Instance field shadows Game:SeatDamageMultipliers (game.lua), which
-        -- the installed CalculateDamageMultipliers wrapper calls by name.
-        game.SeatDamageMultipliers = function(_, original, ...)
-          bump(s, "scopeBypassed")
-          return original(...)
-        end
-      else
-        game.SeatDamageMultipliers = nil
-      end
-    end
-    return "scope " .. (s.bypass and "bypass" or "normal")
   elseif word == "prep" then
     local hero = s.seats[tonumber(rest)]
     if not hero then return "prep: no guest hero for seat " .. rest end

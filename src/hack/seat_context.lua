@@ -155,8 +155,11 @@ function Ctx.new(mode, representative)
     -- top-level start without a trigger subject, or started inside such a
     -- task outside every subject scope). worldOf[co] = true; subjectIn[co]
     -- the subject scopes open in that coroutine (a scope may stay open
-    -- across a wait), mainSubject those on the main thread.
+    -- across a wait), mainSubject those on the main thread. enemyTask[co]
+    -- marks an enemy AI task (SetAI / retask) and child threads it spawns,
+    -- so cooldowns inside them stay shared rather than split per target seat.
     worldOf = setmetatable({}, { __mode = "k" }), subjectIn = setmetatable({}, { __mode = "k" }), mainSubject = 0,
+    enemyTask = setmetatable({}, { __mode = "k" }), worldScopes = 0,
     notReady = {}, seatInfo = {}, frames = 0, mainScopes = 0, maxFrames = 0,
     n = {}, byHandler = {}, last = nil,
     -- P4: the per-seat world fields (hack/seat_fields.lua) that go with CurrentRun.Hero.
@@ -171,6 +174,8 @@ function Ctx.adopt(s)
   if s.worldOf == nil then s.worldOf = setmetatable({}, { __mode = "k" }) end
   if s.subjectIn == nil then s.subjectIn = setmetatable({}, { __mode = "k" }) end
   if s.mainSubject == nil then s.mainSubject = 0 end
+  if s.enemyTask == nil then s.enemyTask = setmetatable({}, { __mode = "k" }) end
+  if s.worldScopes == nil then s.worldScopes = 0 end
 end
 
 -- Subject scopes open in the running coroutine (+by).
@@ -268,9 +273,9 @@ local function scopedAs(s, run, hero, world, f, ...)
   s.scopeDepth = (s.scopeDepth or 0) + 1
   if previous ~= hero then setHero(s, run, hero) end
   if main then s.mainScopes = s.mainScopes + 1 end
-  if not world then subjectOpen(s, 1) end
+  if not world then subjectOpen(s, 1) else s.worldScopes = (s.worldScopes or 0) + 1 end
   local results = table.pack(pcall(f, ...))
-  if not world then subjectOpen(s, -1) end
+  if not world then subjectOpen(s, -1) else s.worldScopes = (s.worldScopes or 0) - 1 end
   if main then s.mainScopes = s.mainScopes - 1 end
   s.scopeDepth = s.scopeDepth - 1
   if outermost then s.scopeRest, s.scopeRun = nil, nil end
@@ -333,6 +338,11 @@ function Ctx.onResume(s, g, original, fromDispatch, co, threads, func, ...)
     -- A world task: no trigger subject, and started at the top level or
     -- inside a world task outside every subject scope.
     s.worldOf[co] = (not subject and (not nested or Ctx.inWorld(s))) or nil
+    local parent, parentMain = coroutine.running()
+    local fromEnemy = not parentMain and parent ~= nil
+      and ((s.enemyTask and s.enemyTask[parent]) or (s.retasked and s.retasked[parent] ~= nil))
+      and (s.subjectIn and s.subjectIn[parent] == nil)
+    if s.enemyTask then s.enemyTask[co] = (not subject and nested and fromEnemy) or nil end
     if want ~= previous then
       bump(s, fromDispatch and "dispatchSwitch" or "threadSwitch")
       if fromDispatch then
@@ -394,6 +404,7 @@ function Ctx.onResume(s, g, original, fromDispatch, co, threads, func, ...)
   if not results[1] then
     s.ctxOf[co] = nil
     s.worldOf[co] = nil
+    if s.enemyTask then s.enemyTask[co] = nil end
     fail(s, results[2], isGuest(s, want) or isGuest(s, at))
   end
   return table.unpack(results, 2, results.n)
@@ -415,7 +426,13 @@ function Ctx.retask(s, g, hero)
   local co = coroutine.running()
   s.retasked[co] = hero
   s.worldOf[co] = nil -- the task has a subject now (its target)
+  if s.enemyTask then s.enemyTask[co] = true end
   return true
+end
+
+-- Marks or clears `co` as an enemy AI task (called by Game:AggroTask for SetAI).
+function Ctx.setEnemyTask(s, co, value)
+  if type(s) == "table" and s.enemyTask and co ~= nil then s.enemyTask[co] = value or nil end
 end
 
 function Ctx.onDamage(s, g, original, victim, args, ...)
@@ -805,6 +822,28 @@ function Ctx.tagFor(s, g, tag)
   return Fields.seatTag(tag, seat)
 end
 
+-- The cooldown / count-window key for the running call (UtilityLogic.lua
+-- CheckCooldown / CheckCooldownNoTrigger / TriggerCooldown / ResetCooldown /
+-- CheckCountInWindow, reading SessionState.GlobalCooldowns / GlobalCounts).
+-- Only tasks with a hero seat subject (active context, not a world task,
+-- not an enemy AI task, not inside a class C/D world scope) get a seat
+-- prefix, so per-seat boon cooldowns (PoseidonSplash, etc.) are isolated
+-- while world and enemy AI cooldowns (NewOilSpawned, PrometheusForesight)
+-- stay shared.
+function Ctx.cooldownKey(s, g, name)
+  if name == nil or not Ctx.active(s) then return name end
+  local run = stockRun(g)
+  if not run or run ~= s.run or (s.worldScopes or 0) > 0 or Ctx.inWorld(s) then return name end
+  local co, main = coroutine.running()
+  if not main and co ~= nil and ((s.enemyTask and s.enemyTask[co]) or (s.retasked and s.retasked[co] ~= nil)) then
+    return name
+  end
+  local seat = s.seatOf[run.Hero]
+  if not seat then return name end
+  bump(s, "cooldownSeat")
+  return "H2T/seat/" .. seat .. "/" .. tostring(name)
+end
+
 -- wait/waitUnmodified(duration, tag, persist), SetElapsedTimeMultiplier(m,
 -- tag, args): the tag is argument 2; SetThreadWait(tag, duration),
 -- HasThread, killTaggedThreads, hurryUpWaitingThreads: argument 1.
@@ -893,6 +932,13 @@ function Ctx.hooks(s, g)
       return s.module.onTimers(s, g, nextFn, ...)
     end },
   }
+  for _, name in ipairs({ "CheckCooldown", "CheckCooldownNoTrigger", "TriggerCooldown", "ResetCooldown",
+      "CheckCountInWindow" }) do
+    specs[#specs + 1] = { name, function(nextFn, key, ...)
+      if s.mode ~= "on" or key == nil then return nextFn(key, ...) end
+      return nextFn(s.module.cooldownKey(s, g, key), ...)
+    end }
+  end
   -- P4 (§11.8): the scheduler functions that take a thread tag. A hero tag
   -- (Fields.isSeatTag) gets the running seat as a suffix, so each seat has
   -- its own named threads (ManaRegenStartup, ManaRegenInterval, ...).
@@ -978,7 +1024,7 @@ function Ctx.repair(s, g)
   if not s.installed then return end
   if s.frames ~= 0 or s.mainScopes ~= 0 then
     bump(s, "openAtRefresh")
-    s.frames, s.mainScopes, s.mainSubject = 0, 0, 0
+    s.frames, s.mainScopes, s.mainSubject, s.worldScopes = 0, 0, 0, 0
   end
   Ctx.adopt(s)
   local run = stockRun(g)

@@ -251,20 +251,15 @@ function Hits.installText(state, g, getGame, clock, sink)
 end
 
 function Hits.line(state, game)
-  local scope = ""
-  if type(game) == "table" and type(game.SeatScopeLine) == "function" then
-    local ok, line = pcall(game.SeatScopeLine, game)
-    if ok and type(line) == "string" then scope = " " .. line end
-  end
   local function list(t)
     local out = {}
     for k, n in pairs(t or {}) do out[#out + 1] = k .. "=" .. n end
     table.sort(out)
     return #out > 0 and table.concat(out, ",") or "none"
   end
-  return ("hits installed=%s calls=%d hits=%d hurts=%d errors=%d textQueued=%d queueBy=%s text=%d textBy=%s%s"):format(
+  return ("hits installed=%s calls=%d hits=%d hurts=%d errors=%d textQueued=%d queueBy=%s text=%d textBy=%s"):format(
     tostring(state.wrapper ~= nil), state.calls, state.hits, state.hurts, state.errors, state.queued or 0, list(state.queueBy),
-    state.texts or 0, list(state.textBy), scope)
+    state.texts or 0, list(state.textBy))
 end
 
 return Hits
