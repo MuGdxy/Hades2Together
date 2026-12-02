@@ -64,7 +64,7 @@
 | --- | --- | --- |
 | 128–145（OnPreThingCreation） | RandomInit、GameStateInit、RunStateInit、SessionMapStateInit、SetupMap、NarrativeInit、CodexInit | 保留（只补缺省值） |
 | 140 | `DoPatches`（存档迁移：缓存、Patched* 标志、MetaUpgrade 布局） | 保留（D040：只改内存；其中写配置的 `SetConfigOption(EasyModeIncremented)` 另被 `Gate.PERSIST` 拒绝） |
-| Main.lua:481（每帧） | `UpdateTimers` | 保留（D040：只推进内存中的 GameState/CurrentRun 计时。RunLogic.lua:2602–2690 里有画面的分支只有 TimedBuffKeepsake、ChaosTimeCurse 两个特质和 biome 计时器；访客本地英雄没有特质，`ActiveBiomeTimer` 由被拒绝的 StartRoom 计时段设置，所以都不会触发。pred2 若在本地英雄上重建该席特质，要重看这一条） |
+| Main.lua:481（每帧） | `UpdateTimers` | 保留（D040：只推进内存中的 GameState/CurrentRun 计时。RunLogic.lua:2602–2690 里有画面的分支只有 TimedBuffKeepsake、ChaosTimeCurse 两个特质和 biome 计时器；`ActiveBiomeTimer` 由被拒绝的 StartRoom 计时段设置，不会触发。pred2 起本地英雄按本席配置重建特质（[协议](view-protocol.md)“本席配置”）：`TimedBuffKeepsake`（信物槽）与 `ChaosTimeCurse` 不在本地建，所以这两支也不会触发） |
 | 178–179 | AudioStateInit、MapStateInit | 保留（每张图重建的表） |
 | 181–198 | 清空本地登记表、Validate* | 保留 |
 | 203–205 | `RunEventsGeneric(PreObstacleSetupEvents)` | 拒绝（`RunEventsGeneric` 只放行本地英雄的 `HeroData.SetupEvents`） |
@@ -120,7 +120,9 @@
 
 **输入。** 访客本地英雄由本地原版引擎直接驱动（移动、冲刺、出招立即可见）。真实设备照旧经原版采样；CLI 输入走同一条原版采样路径：访客进程里同样有 v0.0.2 加载器的一席虚拟手柄采样器（`rom.data.h2t_sampler_*`/`h2t_active_*`，`hack/host_input.lua`）。访客没有会话，`Game:UpdateLocalPad` 把本地原版英雄登记为采样器的 owner（`Game.localPad`；房间就绪的判据是门禁在 `Gate.startRoom` 末尾设的 `room.H2TGuestStarted`），每帧更新；换图后采样器按原有流程撤销、在新房重新绑定。脚本样本在 `Play:step`（20 Hz）里同时 (a) 经 `Game:SubmitLocalPad` 提交给本地虚拟手柄（原版下一个采样批次采用，`padApplied` 为原生回执），(b) 作为同一步的输入帧带 `seq` 发给权威。没有脚本时照旧读 `IsControlDown` 发送。不发 SendInput 或窗口消息。前提与一席相同：`/AllowSaveLoad=false`，进程里没有接入其他手柄。
 
-**命令文件。** `<USERPROFILE>\Hades2Together\own-input.txt`：第一行 id，之后每行一段 `moveX moveY buttons seconds`（buttons 为掩码：Attack1=1、Attack2=2、Use=16）。新 id 替换正在执行的脚本；只有 id 表示停止。脚本结束时发一次全零样本释放。
+**本席配置。** 本地英雄按权威发来的该席配置（武器、特质及稀有度/等级）用原版函数重建，只保留移动/动作相关效果，见[协议](view-protocol.md)“本席配置”；读回 `ownConfig ... match=`。
+
+**命令文件。** `<USERPROFILE>\Hades2Together\own-input.txt`：第一行 id，之后每行一段 `moveX moveY buttons seconds`（buttons 为 `protocol/actions.lua` 的任意掩码，如 Attack1=1、Attack2=2、Attack3=4、Rush=8、Use=16；段可短于 50 ms，按下边沿随下一帧的 `taps` 发出；原生不支持的位见[输入](input.md)“支持矩阵”）。新 id 替换正在执行的脚本；只有 id 表示停止。脚本结束时发一次全零样本释放。
 
 **对账。** 每次发送记录 `seq` → 本地英雄位置（加上尚未平滑完的修正量）。每份对齐后的新 snap2：按 `ack[本席]` 取该 seq（没有就取之前最近的一条）的记录，误差 = 本席权威位置 − 记录位置。
 

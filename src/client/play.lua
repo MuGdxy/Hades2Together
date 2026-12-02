@@ -1,6 +1,8 @@
 local Connection = import("client/connection.lua")
 local View = import("client/view.lua")
 local Own = import("client/own_seat.lua")
+local Edges = import("authority/input_edges.lua")
+local Actions = import("protocol/actions.lua")
 
 local Play = {}
 Play.__index = Play
@@ -47,6 +49,9 @@ function Play:step(game, menuOpen)
         state = scripted
       elseif not menuOpen then
         state, unavailable = game:ReadLocalInput()
+      elseif game.localControls then
+        -- Presses made in the local overlay menu are not gameplay input.
+        game.localControls.taps = nil
       end
       if unavailable then self.reason = unavailable end
       local ok, err = self.client:sendInput(state or {})
@@ -77,10 +82,21 @@ function Play:ownSent(game, now, state, scripted)
   local moving = state and ((state.moveX or 0) ~= 0 or (state.moveY or 0) ~= 0 or (state.buttons or 0) ~= 0)
   local x, y
   if game.LocalHeroLocation then x, y = game:LocalHeroLocation() end
-  if scripted and game.SubmitLocalPad then
-    own.padSeq = (own.padSeq or 0) + 1
-    local accepted, reason = game:SubmitLocalPad(state, own.padSeq)
-    own.padRefused = not accepted and reason or nil
+  local queued = own.padEdges and #own.padEdges.queue > 0
+  if (scripted or queued) and game.SubmitLocalPad then
+    -- The local stock pad takes the same edges as the authority's sampler
+    -- (authority/input_edges.lua): a press between two samples is held for
+    -- one stock batch, and buttons without a native sampler are not executed.
+    -- What is still queued when the script ends keeps draining.
+    own.padEdges = own.padEdges or Edges.new()
+    if scripted then Edges.push(own.padEdges, state, Actions.NATIVE_FIRST) end
+    local sample = Edges.take(own.padEdges, own.padApplied, now)
+    if sample then
+      own.padSeq = (own.padSeq or 0) + 1
+      local accepted, reason = game:SubmitLocalPad(sample, own.padSeq)
+      own.padRefused = not accepted and reason or nil
+      if accepted then Edges.submitted(own.padEdges, sample, own.padSeq, now) end
+    end
   end
   if moving then own.lastInputAt = now end
   -- A move from rest: the latency marks (Own.frame) start here.
