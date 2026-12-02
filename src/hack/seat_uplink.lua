@@ -79,7 +79,7 @@ function Game:SeatUplinkMessage(seat, msg)
   for _, op in ipairs(ops) do
     if Messages.SEAT_MERGE_OPS[op.op] then
       local ok, why = false, "no GameState"
-      if op.path[1] == "GameState" and type(rom.game.GameState) == "table" then ok, why = WorldMerge.apply(rom.game.GameState, op) end
+      ok, why = WorldMerge.apply(rom.game, op)
       if ok then p.merged = (p.merged or 0) + 1
       else p.rejected = p.rejected + 1; p.lastRejected = table.concat(op.path, ".", 1, #op.path) .. ":" .. tostring(why) end
     else

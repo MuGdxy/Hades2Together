@@ -120,7 +120,7 @@ local function uplinkStep(st, up, g)
   local after = SeatState.extract(g.GameState, g.CurrentRun)
   local ops = SeatState.diff(st.uplinkBase, after)
   -- The commutative world keys' increments since the common world (D070 class 2).
-  local worldNow = st.worldBase and WorldMerge.snapshot(g.GameState)
+  local worldNow = st.worldBase and WorldMerge.snapshot(g.GameState, g.CurrentRun)
   local merges = worldNow and WorldMerge.ops(st.worldBase, worldNow) or {}
   for _, op in ipairs(merges) do ops[#ops + 1] = op end
   if #ops == 0 then return true end
@@ -231,7 +231,7 @@ function HubLocal.reinstall(st, g)
     pending = SeatState.diff(st.uplinkBase, SeatState.extract(g.GameState, g.CurrentRun))
   end
   if part ~= "personal" and st.worldBase then
-    pendingWorld = WorldMerge.ops(st.worldBase, WorldMerge.snapshot(g.GameState))
+    pendingWorld = WorldMerge.ops(st.worldBase, WorldMerge.snapshot(g.GameState, g.CurrentRun))
   end
   local oldPlots = g.GameState.GardenPlots
   for key, value in pairs(ready.value.GameState or {}) do replaceKey("GameState", g.GameState, key, value, part) end
@@ -255,8 +255,8 @@ function HubLocal.reinstall(st, g)
   -- the common world for the next increments; this seat's own increments not
   -- yet sent go on top of it.
   if part ~= "personal" then
-    st.worldBase, st.worldSent = WorldMerge.snapshot(g.GameState), nil
-    for _, op in ipairs(pendingWorld or {}) do WorldMerge.apply(g.GameState, op) end
+    st.worldBase, st.worldSent = WorldMerge.snapshot(g.GameState, g.CurrentRun), nil
+    for _, op in ipairs(pendingWorld or {}) do WorldMerge.apply(g, op) end
     st.rebased = (st.rebased or 0) + #(pendingWorld or {})
   end
   st.installedId, st.installedSerial = ready.id, ready.serial
@@ -471,15 +471,15 @@ function HubLocal.install(st, g, Gate, gateState)
   local pending, pendingWorld
   if head.kind == "resume" and st.uplinkBase and type(g.GameState) == "table" then
     pending = SeatState.diff(st.uplinkBase, SeatState.extract(g.GameState, g.CurrentRun))
-    if st.worldBase then pendingWorld = WorldMerge.ops(st.worldBase, WorldMerge.snapshot(g.GameState)) end
+    if st.worldBase then pendingWorld = WorldMerge.ops(st.worldBase, WorldMerge.snapshot(g.GameState, g.CurrentRun)) end
   end
   Gate.setMode(gateState, g, "local")
   g.GameState, g.CurrentRun = value.GameState, value.CurrentRun
   -- The authority's copy of this seat's partition: the uplink diffs against it (H4).
   st.uplinkBase, st.uplinkSent = SeatState.extract(value.GameState, value.CurrentRun), nil
-  st.worldBase, st.worldSent = WorldMerge.snapshot(value.GameState), nil
+  st.worldBase, st.worldSent = WorldMerge.snapshot(value.GameState, value.CurrentRun), nil
   for _, op in ipairs(pending or {}) do applyLive(g, op) end
-  for _, op in ipairs(pendingWorld or {}) do WorldMerge.apply(g.GameState, op) end
+  for _, op in ipairs(pendingWorld or {}) do WorldMerge.apply(g, op) end
   st.rebased = (st.rebased or 0) + #(pending or {}) + #(pendingWorld or {})
   st.uplinkHold = nil
   local hubs = type(g.HubRoomData) == "table" and g.HubRoomData or {}

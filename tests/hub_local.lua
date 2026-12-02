@@ -519,24 +519,26 @@ test("uplink: a resend answer rebuilds the version in flight on the authority's 
 end)
 
 -- ---- the merge sync point (D072, H3.5) ----------------------------------------------------
-test("world merge: increments of commutative world keys as operator ops; reduction in any order", function()
+test("world merge: increments of commutative world keys (GameState and the night's) as operator ops; reduction in any order", function()
   local WorldMerge = env.import("gameplay/world_merge.lua")
-  local base = WorldMerge.snapshot({ Resources = { MetaCurrency = 5, MixerShadow = 1 }, TraitsTaken = { A = true } })
-  eq(base.Resources.MixerShadow, 1, "a world entry of a split table"); eq(base.Resources.MetaCurrency, nil, "not a personal entry")
-  eq(base.TraitsTaken.A, true, "a union key")
-  local a = WorldMerge.ops(base, WorldMerge.snapshot({ Resources = { MetaCurrency = 9, MixerShadow = 3 }, TraitsTaken = { A = true, B = true } }))
-  local b = WorldMerge.ops(base, WorldMerge.snapshot({ Resources = { MixerShadow = 4 }, TraitsTaken = { A = true, C = true } }))
+  local base = WorldMerge.snapshot({ Resources = { MetaCurrency = 5, MixerShadow = 1 }, TraitsTaken = { A = true } }, { FishingSuccesses = 2 })
+  eq(base.GameState.Resources.MixerShadow, 1, "a world entry of a split table"); eq(base.GameState.Resources.MetaCurrency, nil, "not a personal entry")
+  eq(base.GameState.TraitsTaken.A, true, "a union key"); eq(base.CurrentRun.FishingSuccesses, 2, "the night's counter (sum)")
+  local a = WorldMerge.ops(base, WorldMerge.snapshot({ Resources = { MetaCurrency = 9, MixerShadow = 3 }, TraitsTaken = { A = true, B = true } }, { FishingSuccesses = 3 }))
+  local b = WorldMerge.ops(base, WorldMerge.snapshot({ Resources = { MixerShadow = 4 }, TraitsTaken = { A = true, C = true } }, { FishingSuccesses = 4 }))
   local function reduce(order)
-    local gs = { Resources = { MixerShadow = 1 }, TraitsTaken = { A = true } }
-    for _, list in ipairs(order) do for _, op in ipairs(list) do assert(WorldMerge.apply(gs, op)) end end
-    return gs
+    local roots = { GameState = { Resources = { MixerShadow = 1 }, TraitsTaken = { A = true } }, CurrentRun = { FishingSuccesses = 2 } }
+    for _, list in ipairs(order) do for _, op in ipairs(list) do assert(WorldMerge.apply(roots, op)) end end
+    return roots
   end
   local x, y = reduce({ a, b }), reduce({ b, a })
-  eq(x.Resources.MixerShadow, 6, "1 + 2 + 3"); eq(y.Resources.MixerShadow, 6, "same in the other order")
-  eq(x.TraitsTaken.B and x.TraitsTaken.C, true, "union of both")
-  eq(x.Resources.MetaCurrency, nil, "a personal value is never a world increment")
-  local ok = WorldMerge.apply({}, { op = "add", path = { "GameState", "ShrineUpgrades", "X" }, value = 1 })
+  eq(x.GameState.Resources.MixerShadow, 6, "1 + 2 + 3"); eq(y.GameState.Resources.MixerShadow, 6, "same in the other order")
+  eq(x.GameState.TraitsTaken.B and x.GameState.TraitsTaken.C, true, "union of both")
+  eq(x.CurrentRun.FishingSuccesses, 5, "the night's counter: 2 + 1 + 2"); eq(y.CurrentRun.FishingSuccesses, 5)
+  eq(x.GameState.Resources.MetaCurrency, nil, "a personal value is never a world increment")
+  local ok = WorldMerge.apply({ GameState = {} }, { op = "add", path = { "GameState", "ShrineUpgrades", "X" }, value = 1 })
   eq(ok, false, "an exclusive world key takes no merge op")
+  eq((WorldMerge.apply({ CurrentRun = {} }, { op = "add", path = { "CurrentRun", "RunDepthCache" }, value = 1 })), false, "an exclusive night key neither")
 end)
 
 test("merge sync point: entering a map another seat is on reduces both seats' increments, then both hold the same world", function()
