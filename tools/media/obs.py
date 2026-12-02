@@ -399,28 +399,21 @@ def obs_processes() -> list[int]:
     return [int(line.split('","')[1]) for line in out.splitlines() if line.startswith('"obs64.exe"')]
 
 
-# OBS 30+ marks a running instance with a file in %APPDATA%\obs-studio\.sentinel
-# (run_<uuid>) and removes it on a clean exit. A file left by a killed OBS makes
-# the next start show "OBS Studio Crash Detected" (a modal that keeps
-# obs-websocket down); --disable-shutdown-check does not stop it (live
-# 2026-12-02). Only this directory is touched, and only while no OBS runs.
-def sentinel_dir() -> Path:
-    return obs_config() / ".sentinel"
-
-
-def clear_sentinel(running: list[int] | None = None) -> list[str]:
-    """Remove the unclean-exit marks (run_* files) when no obs64 runs. Returns the names removed."""
-    if running is None:
-        running = obs_processes()
-    if running:
-        return []
+def clear_stale_sentinels() -> list[str]:
+    """OBS marks each run with a file in <config>/.sentinel and deletes it on a
+    clean exit; a file left behind (an exit by kill, or one OBS did not finish)
+    makes the next start stop at the "OBS Studio Crash Detected" dialog, which
+    --disable-shutdown-check does not skip, and obs-websocket never answers
+    (doorfid live runs 7 and 8). Only called with no OBS running, so every
+    file there is stale."""
+    folder = obs_config() / ".sentinel"
     removed = []
-    folder = sentinel_dir()
-    if folder.is_dir():
-        for path in sorted(folder.glob("run_*")):
-            if path.is_file():
-                path.unlink(missing_ok=True)
-                removed.append(path.name)
+    for path in sorted(folder.glob("run_*")) if folder.is_dir() else []:
+        try:
+            path.unlink()
+            removed.append(path.name)
+        except OSError:
+            pass
     return removed
 
 
@@ -446,7 +439,8 @@ def obs_window_titles(pids: list[int]) -> list[str]:
 def launch_obs() -> int:
     if not OBS_EXE.exists():
         raise ObsError(f"OBS not found at {OBS_EXE}")
-    clear_sentinel()
+    if not obs_processes():
+        clear_stale_sentinels()
     args = [str(OBS_EXE), "--collection", NAME, "--profile", NAME, "--scene", NAME, "--minimize-to-tray",
             "--disable-shutdown-check", "--disable-updater", "--disable-missing-files-check"]
     process = subprocess.Popen(args, cwd=str(OBS_EXE.parent), creationflags=0x00000008 | 0x00000200)  # DETACHED | NEW_GROUP
@@ -494,7 +488,7 @@ def close_obs(pid: int, timeout_s: float = 30.0) -> str:
     end = time.time() + 5
     while time.time() < end and pid in obs_processes():
         time.sleep(0.2)
-    removed = clear_sentinel()
+    removed = clear_stale_sentinels() if not obs_processes() else []
     return f"killed after WM_CLOSE timeout; sentinel cleared {len(removed)}"
 
 

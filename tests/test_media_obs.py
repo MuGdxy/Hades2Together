@@ -144,9 +144,42 @@ class ClientTests(unittest.TestCase):
 
 
 class SentinelTests(unittest.TestCase):
-    """OBS 30+ unclean-exit marks (%APPDATA%/obs-studio/.sentinel/run_*): a mark left by a
-    killed OBS made the next start show "Crash Detected" and keep obs-websocket down (live
-    2026-12-02, --disable-shutdown-check does not help)."""
+    """Stale <config>/.sentinel/run_* files make OBS stop at "Crash Detected" (doorfid runs 7/8)."""
+
+    def test_clear_stale_sentinels(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root) / "obs-studio" / ".sentinel"
+            folder.mkdir(parents=True)
+            for name in ("run_a", "run_b", "keep.txt"):
+                (folder / name).write_text("")
+            saved = os.environ.get("APPDATA")
+            os.environ["APPDATA"] = root
+            try:
+                self.assertEqual(obs.clear_stale_sentinels(), ["run_a", "run_b"])
+            finally:
+                if saved is None:
+                    del os.environ["APPDATA"]
+                else:
+                    os.environ["APPDATA"] = saved
+            self.assertEqual(sorted(p.name for p in folder.iterdir()), ["keep.txt"])
+
+    def test_no_sentinel_folder(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            saved = os.environ.get("APPDATA")
+            os.environ["APPDATA"] = root
+            try:
+                self.assertEqual(obs.clear_stale_sentinels(), [])
+            finally:
+                os.environ["APPDATA"] = saved
+
+
+class SentinelLaunchTests(unittest.TestCase):
+    """launch_obs clears the stale marks only while no OBS runs; a websocket timeout names
+    the OBS windows (e.g. the Crash Detected dialog)."""
 
     def setUp(self):
         import os
@@ -177,14 +210,7 @@ class SentinelTests(unittest.TestCase):
     def left(self):
         return sorted(p.name for p in self.folder.iterdir())
 
-    def test_marks_cleared_only_without_a_running_obs(self):
-        self.assertEqual(obs.clear_sentinel(running=[4242]), [])
-        self.assertEqual(self.left(), ["keep.txt", "run_01ad81ac", "run_0fbd6988"])
-        self.assertEqual(obs.clear_sentinel(running=[]), ["run_01ad81ac", "run_0fbd6988"])
-        self.assertEqual(self.left(), ["keep.txt"], "only the run_* marks of this directory")
-        self.assertEqual(obs.clear_sentinel(running=[]), [])
-
-    def test_launch_clears_marks_first(self):
+    def launch(self, running):
         launched = []
 
         class FakeProcess:
@@ -194,7 +220,7 @@ class SentinelTests(unittest.TestCase):
             launched.append((args, self.left()))
             return FakeProcess()
 
-        self.patch("obs_processes", lambda: [])
+        self.patch("obs_processes", lambda: running)
         self.patch("OBS_EXE", Path(sys.executable))
         import subprocess
         old_popen = subprocess.Popen
@@ -203,8 +229,16 @@ class SentinelTests(unittest.TestCase):
             self.assertEqual(obs.launch_obs(), 777)
         finally:
             subprocess.Popen = old_popen
-        self.assertEqual(launched[0][1], ["keep.txt"], "marks gone before OBS starts")
-        self.assertIn("--disable-shutdown-check", launched[0][0])
+        return launched[0]
+
+    def test_marks_kept_while_an_obs_runs(self):
+        _, left = self.launch([4242])
+        self.assertEqual(left, ["keep.txt", "run_01ad81ac", "run_0fbd6988"])
+
+    def test_launch_clears_marks_first(self):
+        args, left = self.launch([])
+        self.assertEqual(left, ["keep.txt"], "marks gone before OBS starts")
+        self.assertIn("--disable-shutdown-check", args)
 
     def test_wait_timeout_reports_the_obs_windows(self):
         self.patch("try_connect", lambda timeout=2.0: None)

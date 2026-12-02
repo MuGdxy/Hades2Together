@@ -200,50 +200,8 @@ do
   end
 end
 
--- reset new's night position (tools/dual/reset.lua Reset.nightPosition, D035
--- pre-states of guardian rooms) on the retail room data: RoomSetName as
--- RunData.lua:498-502 sets it, BiomeStartRoom through retail inheritance.
-do
-  local Reset = assert(loadfile("tools/dual/reset.lua"))()
-  loading = true
-  stock.RoomSetData, stock.RoomData = {}, {}
-  stock.AddTableKeysCheckDupes = function(into, from) for k, v in pairs(from or {}) do into[k] = v end end
-  for _, script in ipairs({ "RoomData", "RoomDataF", "RoomDataG", "RoomDataH", "RoomDataI", "RoomDataN", "RoomDataO", "RoomDataP", "RoomDataQ" }) do
-    assert(loadfile(scripts .. "/" .. script .. ".lua", "t", stock))()
-  end
-  loading = false
-  local rooms = {}
-  for setName, set in pairs(stock.RoomSetData) do
-    for name, data in pairs(set) do
-      if type(data) == "table" then data.RoomSetName = setName; rooms[name] = data end
-    end
-  end
-  -- BiomeStartRoom as retail inheritance gives a scalar (DeepInheritData: the
-  -- room's own value, else its InheritFrom parents' in order). The full
-  -- ProcessDataInheritance would walk tables the load left as stubs.
-  local function inherited(data, key, depth)
-    if data[key] ~= nil or depth > 10 then return data[key] end
-    for _, parent in ipairs(type(data.InheritFrom) == "table" and data.InheritFrom or {}) do
-      local value = rooms[parent] and inherited(rooms[parent], key, depth + 1)
-      if value ~= nil then return value end
-    end
-  end
-  for _, data in pairs(rooms) do data.BiomeStartRoom = inherited(data, "BiomeStartRoom", 0) end
-  -- Every biome start room of the two routes is a BiomeStartRoom (the routes' premise).
-  for _, name in ipairs({ "F_Opening01", "G_Intro", "H_Intro", "I_Intro", "N_Opening01", "O_Intro", "P_Intro", "Q_Intro" }) do
-    eq(rooms[name] and rooms[name].BiomeStartRoom, true, name .. " is a BiomeStartRoom")
-  end
-  local expect = { F_Boss01 = "EnteredBiomes=1 BiomesReached=none", F_PreBoss01 = "EnteredBiomes=1 BiomesReached=none",
-    G_Boss01 = "EnteredBiomes=2 BiomesReached=F", G_PreBoss01 = "EnteredBiomes=2 BiomesReached=F",
-    H_Boss01 = "EnteredBiomes=3 BiomesReached=F+G", H_PreBoss01 = "EnteredBiomes=3 BiomesReached=F+G",
-    I_Boss01 = "EnteredBiomes=4 BiomesReached=F+G+H", I_PreBoss01 = "EnteredBiomes=4 BiomesReached=F+G+H",
-    N_Boss01 = "EnteredBiomes=1 BiomesReached=none", O_Boss01 = "EnteredBiomes=2 BiomesReached=N",
-    P_Boss01 = "EnteredBiomes=3 BiomesReached=N+O", Q_Boss01 = "EnteredBiomes=4 BiomesReached=N+O+P",
-    G_Intro = "EnteredBiomes=1 BiomesReached=F", I_Intro = "EnteredBiomes=3 BiomesReached=F+G+H" }
-  for map, want in pairs(expect) do
-    local g = { RoomData = rooms, CurrentRun = {}, GameState = {} }
-    eq(Reset.nightPosition(g, map), want, map .. " night position")
-  end
-end
+-- reset new's night records of the guardian rooms (EnteredBiomes, BiomesReached
+-- of the biomes before, depth): tests/night_stock.lua walks them on the full
+-- stock scripts (tools/dual/night.lua replaced Reset.nightPosition).
 
 print("boss_stock: ok")
