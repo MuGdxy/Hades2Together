@@ -1,5 +1,5 @@
 ﻿# bossmp live readbacks on a trio set: world events on every seat (D081;
-# combat-risk §5.1 L1-L6, docs/seat-context.md §14). Run inside the lock:
+# combat-risk §5.1 L1-L6, docs/seat-context.md §15). Run inside the lock:
 #   .\tools\h2t.ps1 trio run --owner bossmp --expect 40m --wait 1800 --cmd "& .\tools\trio\live-bossmp.ps1 -Out <dir> [-Only L1,L5] [-Publish]"
 #
 # Every item is "pre-state (CLI: boss checkpoint, boss phase/hp, teleport, aggro force,

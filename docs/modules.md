@@ -9,7 +9,7 @@
 | 包 | 内容 | 谁装 |
 | --- | --- | --- |
 | 发行包 `src/` | 下表各模块 | 玩家（Thunderstore） |
-| 测试包 `tools/testpkg/*.lua` → 插件内 `test/*.lua` | `test/authority.lua`：`env kill-all`（原版 Kill 清场）、`enter F_Test|F_Combat01`（无 run 直接进图）及其状态行；`test/own_input.lua`：访客 `own-input.txt` CLI 脚本输入（`trio input`）；`test/npc.lua`：对话前态 `npc queue|spawn|bring|list`（`docs/dialogue.md`）；`test/bossmp.lua`：`aggro force`、`effect`、`bossmp status|heroteam|notify`（`docs/seat-context.md` §14）；`test/init.lua` 把它们装到候选模块上 | `tools/dual/plugin.ps1`（dual/trio 的 prepare 与 reload），同时写 `config.testPackage = true`、`config.diagnostics = true` |
+| 测试包 `tools/testpkg/*.lua` → 插件内 `test/*.lua` | `test/authority.lua`：`env kill-all`（原版 Kill 清场）、`enter F_Test|F_Combat01`（无 run 直接进图）及其状态行；`test/own_input.lua`：访客 `own-input.txt` CLI 脚本输入（`trio input`）；`test/npc.lua`：对话前态 `npc queue|spawn|bring|list`（`docs/dialogue.md`）；`test/bossmp.lua`：`aggro force`、`effect`、`bossmp status|heroteam|notify`（`docs/seat-context.md` §15）；`test/init.lua` 把它们装到候选模块上 | `tools/dual/plugin.ps1`（dual/trio 的 prepare 与 reload），同时写 `config.testPackage = true`、`config.diagnostics = true` |
 | 测试探针 | `tools/dual/authority-probe.lua`、`guest-probe.lua`、`tools/trace/view-probe.lua` 插在暂存副本的 `server.lua`/`play.lua` 末尾；`dual_god.lua`、`dual_hits.lua`、`dual_reset.lua`、`dual_seatctx.lua`、`dual_aim.lua`、`tools/milestone/*` | 同上 |
 | 离线测试辅助 | `tests/lib/loopback.lua`、`tests/lib/transport.lua` | 只在 `tests/` 里 |
 
@@ -55,9 +55,9 @@
 | `src/hack/dialogue.lua` | 权威 | 对话（D056/D057）：原版 `PlayTextLines`/`DisplayTextLine`/`AutoAdvanceNarration` 的钩子（注册表 owner `talk`）、发起者推进与投票交付、席位对 NPC 的 Use（`UseNpc`，由 `SeatUse` 调用）、snap2 `room.dlg`、对话中输入阻断。 |
 | `src/hack/room_sync_hook.lua` | 权威 | 在原版 StartRoom 里按屏障等待。 |
 | `src/hack/seat_context_game.lua` | 权威 | 原版包装注册表的登记（`InstallHooks`）、席位访问器（`StockHero`、`Representative`、`SeatOfHero`）、存档守卫、席位上下文（D047，`seat_context.lua`）的 Game 方法，及它让位的旧补丁（`seat_scope.lua`、`guest_splash.lua`，P6 删除）。 |
-| `src/hack/seat_down.lua` | 权威 | 按席倒地（D026，`down.lua`）的注册表钩子与 `HeroStands`、`SeatIsDown`。 |
+| `src/hack/seat_down.lua` | 权威 | 倒地与一夜结束（D026、D061-3、D080，规则在 `down.lua`，`docs/seat-context.md` §14）的注册表钩子与 `HeroStands`、`SeatIsDown`、`DownSeats`、`DownLine`。 |
 | `src/hack/shot_guard.lua` | 全部 | D040 截图守卫：插件首次加载时经加载器 `rom.memory` 字节补丁让 `App::RequestScreenshot` 直接返回（核对钉死的 Steam v1.143476 字节），引擎不再把报错截图写进真实 Saved Games；补丁对象由 `reload.lua` 持有（`docs/trio.md`“真实 Saved Games 守卫”）。 |
-| `src/hack/seat_world.lua` | 权威 | 世界事件作用于全员（D081，`docs/seat-context.md` §14）：全员入口内对上下文英雄的原语按席扇出（M5）、世界任务的距离通知改为任一席/全员（M3）、世界时间倍率给其他席单位并进 snap2 `room.tm`（M4）；注册表 owner `seatWorld`。 |
+| `src/hack/seat_world.lua` | 权威 | 世界事件作用于全员（D081，`docs/seat-context.md` §15）：全员入口内对上下文英雄的原语按席扇出（M5）、世界任务的距离通知改为任一席/全员（M3）、世界时间倍率给其他席单位并进 snap2 `room.tm`（M4）；注册表 owner `seatWorld`。 |
 | `src/hack/hooks.lua` | 两边 | 原版函数包装注册表（审计 A X5）：每个原版全局一层、按优先级有序、可卸载、热更整体重建（`docs/seat-context.md` §10.2）。 |
 | `src/hack/game_util.lua` | 游戏进程 | 各部分共用的小工具。 |
 | `src/client/local_seat.lua` | 访客 | 本地英雄：本席手柄采样器、位置与朝向、本席 HUD。 |
@@ -70,7 +70,7 @@
 | `src/hack/puppet.lua`、`nameplates.lua` | 访客 / 权威窗口 | 木偶；席位名牌与本席箭头。 |
 | `src/hack/world_view.lua` | 权威 | snap2/ev2 的原版事件与状态采集。 |
 | `src/hack/own_config.lua` | 两端（Game 部件） | 权威导出各席配置；访客用原版函数按配置重建本地英雄。 |
-| `src/hack/hub_room.lua`、`world_night.lua`、`guest_transition.lua`、`host_input.lua`、`guest_input.lua`、`aim.lua`、`stock_boon.lua`、`stock_reward.lua`、`guest_boon.lua`、`seat_context.lua`、`seat_fields.lua`（P4 世界表英雄字段随席，`docs/seat-context.md` §11）、`down.lua`、`src/gameplay/boon.lua` | 权威 | 各机制的原版适配，见各文件头。 |
+| `src/hack/hub_room.lua`、`world_night.lua`、`host_input.lua`、`guest_input.lua`、`aim.lua`、`stock_boon.lua`、`stock_reward.lua`、`guest_boon.lua`、`seat_context.lua`、`seat_fields.lua`（P4 世界表英雄字段随席，`docs/seat-context.md` §11）、`down.lua`、`src/gameplay/boon.lua` | 权威 | 各机制的原版适配，见各文件头。 |
 
 ## 热更新
 

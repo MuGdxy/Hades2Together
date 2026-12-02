@@ -182,7 +182,7 @@ P3 已全部消除（第 10 节）。`grep` 读回见第 10.6 节。
 
 ### 9.5 访客席倒地
 
-`on` 时访客在自己的上下文里受到致命伤害，原版 `Kill` 会把它当成 `CurrentRun.Hero`，进而 `KillHero` 结束整个 run。`primary_down.lua` 的 `kill` 对“当前上下文是访客席”的情形改为在首席上下文里调用原版 `Kill`：访客单位按非英雄分支死亡（与 P1 之前相同），D026 在下一房以 1 HP 恢复。`active`、`killHero` 也改为与首席表比较（`Game:PrimaryHero()`），不再读当前上下文的 `CurrentRun.Hero`。
+已由 `down` 任务改为席位无关的一套规则（§14）：任一席致死时，若还有在线未倒下的席，该席保留英雄表、`Health = 0` 倒下，单位留在房间里呈惰性，不再“在首席上下文里原版 `Kill`、单位销毁、下一房重建”。下面 §9.7 的 run8/run9 读回是旧路径的记录。
 
 ### 9.6 删除或重写的旧代码
 
@@ -217,7 +217,7 @@ P3 已全部消除（第 10 节）。`grep` 读回见第 10.6 节。
 
 `detect=shape`：测试探针 `dual_seatctx.lua` 包装了 `dispatch`，模块按 §5 降级为调用形状识别。
 
-访客席倒地与 D026（`tools/seatctx/p2-down.ps1`，`trio run --owner p2 --expect 10m ...`）。run9（作业 JxNGF4GeD9IV，h2t-development 0be8f36 合入后，视频 `videos/p2-20261202-004357-470126.mp4`）：
+访客席倒地与 D026（旧路径，脚本 `tools/seatctx/p2-down.ps1` 已由 `tools/trio/live-down.ps1` 取代，§14）。run9（作业 JxNGF4GeD9IV，h2t-development 0be8f36 合入后，视频 `videos/p2-20261202-004357-470126.mp4`）：
 
 | 测试 | 前态（如何创造） | 动作 | 后态读回（轮询） |
 | --- | --- | --- | --- |
@@ -284,11 +284,11 @@ P2 完成后 `config.seatContext` 默认改为 `"on"`。理由：
 | 输入：席 1 `HostInput`、其他席 `GuestInput`，回执两路 | 一条每席输入路由 `Game:PushInput` → `Game:InputChannel(seat)`（原版单位那一席是原版采样器，其他席是访客采样器，绑定事实决定）；回执 `Game:InputApplied(seat)`；`Use` 在所有席都是 `Game:SeatUse(seat)`（够得着的本席奖励份额或出口）。输入接入不再看 `AllowSaveLoad` |
 | 奖励：席 1 原版物件和原版菜单，出口只由席 1 解锁 | 每席都领自己的份额（该席上下文里原版抽取与授予）；服务器不打开原版祝福菜单；**任一席第一次领取**做原版选择的世界部分（`RoomRequiredObjects` 清除、`LastReward`、`LootPickups`、`CheckRoomExitsReady` → `UnlockRoomExits`），物件**保留到所有在线席都领完**再按 `DestroyOnPickup` 移除；已领再领读回 `already-taken`；任何席走近按 `Use` 或原版 `UseLoot` 打开的都是自己的份额 |
 | 伤害作用域只对访客席 | 对任何席：受害者或攻击者是哪一席就切到哪一席（`seat_scope` 也一样，不再排除“首席”） |
-| `primary_down` 首席倒地 | `hack/down.lua` 按席记录（`game.seatDowns[seat]`）；对称倒地语义归 `down` 任务 |
+| `primary_down` 首席倒地 | `hack/down.lua` 一套席位无关的规则（§14） |
 | 出门：只有席 1 能在服务器 CLI 投票，服务器窗口按钮代席 1 | 任何名册席都可用 CLI；原版门的使用按使用者的席位；服务器窗口提示只显示、不投票 |
 | 镜头、敌人选目标 | P5：第 13 节 |
 
-原版单位那一席掉线（例如 `trio net 1 leave`）：它的单位留在世界里、不再接收输入；代表席位转给下一个在线存活席，静止值随之变化；进房屏障与出门投票只等在线席。**该单位在世界里应当保留、隐藏还是冻结，归 `down` 任务定义（掉线 ≠ 倒地）**。
+原版单位那一席掉线（例如 `trio net 1 leave`）：它的单位留在世界里、不再接收输入；代表席位转给下一个在线存活席，静止值随之变化；进房屏障与出门投票只等在线席。掉线的席（任何席）单位原地冻结、不可被选中、不阻挡、不受伤，不算倒地也不复活，重连后原地恢复（`down` 任务，§14）。
 
 ### 10.2 原版函数包装注册表（审计 A X5）
 
@@ -1041,23 +1041,110 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 - 锤子/石榴的选择界面（以及祝福的）在各席窗口呈现，属 guestui；现在用 `reward choose`。商店等房间奖励以外的 loot 的 use 被拒（D078）。
 - 资源类消耗品写原版钱包 `GameState.Resources`，每席钱包属 perseat。
 
-## 14. 世界事件作用于全员（bossmp，D081；combat-risk M3/M4/M5/M6）
+## 14. 倒地、一夜结束、复活与掉线（D026、D061-3、D080；`down` 任务）
+
+模块：`src/hack/down.lua`（规则），`src/hack/seat_down.lua`（Game 方法：注册表钩子 `Kill`/`KillHero`/`Damage`/`Heal`，`SeatIsDown`、`DownSeats`、`DownLine`）。一套规则，不问哪一席持有原版单位（D049、D050）；受害者是哪一席按席表查（`SeatOfHero`），不比较 `CurrentRun.Hero`。
+
+### 14.1 规则
+
+| 情形 | 条件 | 结果 |
+| --- | --- | --- |
+| 倒地 | 原版 `Damage` 致死调 `Kill`（`Killed`，不是 `IgnoreLastStand`/`CauseOfDeathOverride`），受害者是任一席英雄，在一夜的房间里（不是 Hub、不在死亡处理中，run 不是 `Cleared`/真结局/梦境），且另有一席**存活** | 该席倒下：英雄表保留（祝福、最大生命、武器），`Health = 0`，单位留在房间里呈惰性（§14.2）；不调原版 `Kill`/`KillHero`（lead A-Q7：不移除重建） |
+| 存活（D080） | 在线（`protocol/presence.lua`：online 或 suspect）且没有倒地记录；单位还没绑定的在线席（刚进房、刚重连）也算 | — |
+| 一夜结束 | 每个在线席都倒下：最后一个存活席受致死，或最后一个存活席掉线（每步检查）。至少要有一个在线席：没有人在线时本夜等待 | 在**最后倒下那一席**的上下文里放行原版 `Kill`（绕过倒地钩子），原版把它当“那个英雄”：`KillHero`、死亡演出、`KilledByName`/`CauseOfDeath`/`EndingHealth`、回营 `LoadMap`，读 `CurrentRun.Hero` 的判定都在该席上下文求值（D061-3）。它作为一个原版任务运行，任务在该席的作用域内发起，所以任务自己的上下文就是该席，跨死亡演出的 `wait` 保持；不在同步作用域里跨等待（实机 run3：作用域跨回营载图，关闭时写回已被 Hub 换掉的表，`foreignWrite=2`）。每夜一次（`downs.ending`），之后任何席的致死都被扣住 |
+| 强制死亡与原版脚本 | `IgnoreLastStand`、`CauseOfDeathOverride`，或 run 已 `Cleared`/真结局/梦境；原版脚本直接调 `KillHero`（剧情、片尾） | 照原版：`Kill` 在受害者自己的上下文里放行；任何原版 `KillHero` 都结束本夜并清掉全部倒地记录 |
+| 复活（D026） | 原版单位在新房间做 `SetupHeroObject`，上一房间 `Leaving`（经出口或 `LeaveRoom` 换房） | 每个倒地席 `Health = 1`，最大生命与祝福不变，记录清除。同一房间重载（检查点）保持倒地 |
+| 掉线 ≠ 倒地 | 该席在线状态 offline | 单位原地惰性（不受伤、不被选中、不阻挡、不接收输入），不倒地、不复活；换房后它在新房间的单位同样惰性；重连后原地恢复。离线席既不算存活也不算倒地（不阻止、也不构成全员倒地） |
+
+### 14.2 惰性单位
+
+倒地或离线的席，单位用原版的每英雄标志助手在**该席上下文**里设置，所以作用于该席自己的英雄表与单位：`SetPlayerInvulnerable`（`InvulnerableFlags` + 引擎 `SetInvulnerable`）、`UntargetableFlags`（原版 `GetTargetId` 跳过此英雄）+ 引擎 `SetUntargetable`、`SetPlayerPhasing`（`CollideWithUnits` 关）、`Stop`。标志名统一为 `H2TInert`。原版 `SetupHeroObject`（原版单位）与 P2 的每房初始化（访客席）每房清空这些标志表，所以每步对照“应惰性”与“标志在、单位 id 未变”重新施加或撤销（D079：轮询状态，不按时间）。`Damage` 钩子对惰性席的非强制伤害直接返回，`Heal` 对倒地席返回（保持 0）。
+
+访客窗口按快照呈现：倒地席的英雄 `al=false`（`hack/actors.lua`）。原版英雄没有死亡动作（`HeroData` 无 `DeathAnimation`，原版的死亡是整屏演出），所以推导把不存活的英雄木偶**隐藏**（`client/present.lua` `rec.hidden`，`cause=down`；`client/view.lua` 设木偶透明度 0），状态恢复存活即显示（A-Q7 的“倒地/隐藏”取隐藏）。名牌保留在原位。掉线席照常显示、不动。
+
+### 14.3 职责转移（问题图 hostdown=transfer）
+
+现在没有首席；原版单位那一席（`StockSeat`）只是绑定事实（§10.1）。它倒下或掉线时：
+
+| 职责 | 由谁承担 |
+| --- | --- |
+| C 类“那个英雄”（无主语的原版任务、静止值） | 代表席：编号最小的在线且 `Health > 0` 的席（§2），倒地与离线席自动跳过 |
+| 敌人选目标 | 在线、存活、未倒地的席（`hack/aggro.lua`） |
+| 输入、领奖、use | 倒地席都拒绝：原版单位那一席的采样器 `HeroStands` 为假（`stock unit unavailable`），访客席 `seat down`；`SeatUse`、`reward take` 拒绝 |
+| 出门投票、进房屏障 | 只等在线席（P3）；倒地的在线席仍可投票 |
+| 镜头 | frame-all 只框存活席（§13.5） |
+| 换房时访客出生点、原版每房初始化 | 仍以原版单位为锚（绑定层），倒地不影响 |
+
+**原生层限制**（根源第 2 类：原版机制不支持）：引擎只有一个原版玩家单位 `_PlayerUnit`。它那一席倒地时，引擎里只认“玩家单位”而不经 Lua `CurrentRun.Hero` 的路径（没有 `LockCamera` 时的默认镜头、原生的触碰拾取、`NotifyOnPlayerInput` 一类等待、`GetTargetId` 之前的引擎默认目标）仍指向这个倒地的单位；它已无敌、不可选中、不阻挡，所以不会被打、不会挡路，但这些原生路径不会转给代表席。完整转移要换引擎的活动单位（`SwitchActiveUnit`）或重建原生层，不在本任务内。
+
+**回营**：死亡演出与 `KillHero` 的记录以最后倒下的席为主角（上表）。`LoadMap` 回营后，权威的 Hub 仍由 C 类守卫把原版单位绑到原版英雄表（`SetupHeroObject`），Hub 是客户端本地模式（D068），各窗口播哪段回营对白、以谁为主角属 hub 任务。非主角的倒地席带着 `Health = 0` 进 Hub（原版只重置主角的生命），下一夜 `StartNewRun` 为每席新建英雄表。
+
+### 14.4 删除
+
+| 删除 | 依据 |
+| --- | --- |
+| `hack/guest_transition.lua`（`capture`/`arrive`）、访客绑定状态里的 `health` 记录、`EnsureGuestActor` 按记录写回生命 | 生命随该席的 run 英雄表（P2 §9.1）；复活对所有席由 `down.lua` 做（D050） |
+| `Down.kill` 的“访客在自己上下文致死 → 在原版单位上下文里原版 `Kill`、单位按敌人销毁”分支，以及“只有原版单位的英雄才会被扣住”的判断 | 一套规则（D049、D050）；A-Q7 |
+| `game.seatDowns` | `game.downs`（所有席）；`Game.STATE_SCHEMA` 3 |
+| `tools/seatctx/p2-down.ps1` | `tools/trio/live-down.ps1` |
+
+### 14.5 读回
+
+- `status.txt` 与 `seatctx integrity`：`down seats=<席:standing|unbound|down|down+offline|offline|dead,…> inert=<席:down|offline,…> downs=<n> revived=<n> lastRevived=<席> ended=<席>:<all-down|forced|retail>|none killHero=<n> killHeroAs=<原版 KillHero 运行时 CurrentRun.Hero 所属的席>`。
+- `seatctx integrity` 的 run 行 `down=<倒地席>|none`；`bodies` 行倒地席带 ` down`。
+
+### 14.6 离线验收
+
+`tests/stock_seat_down.lua`（已安装原版 `CombatLogic` 的 `Damage`、`SetPlayerInvulnerable`/`SetPlayerPhasing`、`RoomLogic` 的出门；原版 `Kill` 端口按 `victim == CurrentRun.Hero` 分支，`KillHero` 端口断言它的英雄就是 `CurrentRun.Hero`）：
+
+1. 原版单位那一席倒下（先触发一次死亡抵抗）：Health 0、表保留、单位惰性、另一席不受影响、代表席离开席 1、输入拒绝、治疗被挡；同房重载仍倒地；经出口换房 1 HP、最大生命与祝福保留、标志撤销；重复 setup 不再复活（两种加载顺序）。
+2. 访客席同样倒下：单位不销毁、快照 `alive=false`、输入拒绝；换房 1 HP。
+3. 全员倒地，最后倒下的是席 2 或席 1：原版 `KillHero` 只跑一次，以最后倒下那一席为 `CurrentRun.Hero`；记录清空；静止值复原。
+4. 席 1 倒下后席 2 掉线：本夜结束，主角席 1（D080）。
+5. 席 2 掉线：惰性、不倒地、不受伤、不被敌人选中；换房后仍惰性、不复活；重连后恢复；席 2 再掉线时席 1 致死结束本夜。
+6. 强制伤害（席 2 为主角）、剧情 `KillHero`、单人致死照原版。
+
+`tests/seat_hero.lua` 第 7、8 段：生命随表跨房；席 2 在自己上下文致死且席 1 存活 → 席 2 倒下、原版 `Kill` 不运行、席 1 不变。
+
+`tests/seat_context.lua` 第 5a 段（原版调度器）：在某席作用域内发起的一夜结束任务跨等待以该席运行，该席离开后按代表席继续，`foreignWrite` 不变。
+
+`tests/present.lua`：不存活的英雄木偶隐藏（`cause=down`），恢复存活后显示。
+
+### 14.7 实机读回（trio，`tools/trio/live-down.ps1`）
+
+`.\tools\h2t.ps1 trio run --owner down --expect 25m --wait 1800 --cmd "& .\tools\trio\live-down.ps1 -Out <dir> -Publish"`。致死只用 CLI（`trio hp <席> 1` + `trio hurt <席> 5`，房间已 `env clear`）；进有敌人的房间时 `god all on`（规则 1）。最终 run4（22046b5，68 项全过，视频 key `down/stock`、`down/revive`、`down/offline`、`down/wipe`）：
+
+| 阶段 | 前态 | 动作 | 后态读回（权威 + 两访客） |
+| --- | --- | --- | --- |
+| stock | F_Combat01 清场，god 关，席 1（原版单位）1 HP | `hurt 1 5` | `down seats=1:down,2:standing inert=1:down killHero=0`；席 1 `hp=0/30 dead=false` 祝福不变；房间不变、`handlingDeath=false`；代表席 2；席 1 输入 `stock unit unavailable`；访客 2 的席 1 木偶 `cause=down`（隐藏）；席 2 `input` 移动 dx=180 |
+| revive | 席 1 倒地 | `enter F_Combat02`（原版 `LeaveRoom`） | 席 1 `hp=1/30`、祝福保留，`revived=1 lastRevived=1`，代表席回 1 |
+| revive（访客席） | F_Combat02 清场，席 2 1 HP | `hurt 2 5` | 席 2 倒地，单位 id 不变（不销毁，A-Q7），`inert=2:down`，代表席 1，访客 1 的席 2 木偶 `cause=down`；`enter F_Combat03` 后席 2 `hp=1/30`、输入 `ready` |
+| offline | F_Combat02，席 1 领奖出口已开，两席满血 | `net 2 leave` | `seats=1:standing,2:offline inert=2:offline`，不倒地；单位原地、HP 不变；`hurt 2 5` 不掉血；席 1 单独 `exit 1 start` → `result=go`；F_Combat03 里席 2 的单位仍惰性、HP 不变、`revived` 不增；`net 2 rejoin` 后 `inert=none`、`2:standing`、输入 `ready` |
+| wipe | F_Combat02 清场，席 1 倒地，席 2 1 HP | `hurt 2 5` | `ended=2:all-down killHero=1 killHeroAs=2`（原版 `KillHero` 只跑一次，以最后倒下的席 2 为 `CurrentRun.Hero`；视频里死亡演出在席 2 的单位上）；权威回 `Hub_Main`；两访客仍 `joined`、`viewGuard` 增量 0 |
+
+每阶段两访客：木偶数 > 0、`viewGuard errors` 增量 0、本席误差在阈值内。结束：`leak=0 foreignWrite=0 caught=0 error=0 openAtRefresh=0 detectMismatch=0`；两访客隔离计数 0；真实存档目录 `isolation.py compare` exit 0。
+
+边界（hub 任务）：一夜结束后访客停在战斗房（木偶模式不跟随 Hub 图，`PatchLogic.lua:738`，hub 任务改为本地模式），权威 Hub 里说回营台词的是原版单位那一席。trio run 结束时健康检查因此重启实例（`guest1 not at seat 1`）。
+
+过程中的失败（视频已发布）：run1 木偶播受击动作（英雄无死亡动作 → 改为隐藏）、全灭后访客不进 Hub（边界）、之后 `reset safe` 超时；run2 脚本换房时 god 关、两席 1 HP 被敌人打死（违反规则 1，改为 god on 过房），一次 OBS 207 未就绪（重试）；run3 `foreignWrite=2`（见 §14.1 一夜结束）与脚本把累计计数当 0。
+
+## 15. 世界事件作用于全员（bossmp，D081；combat-risk M3/M4/M5/M6）
 
 模块 `src/hack/seat_world.lua`（Game 的一部分，只在权威端，注册表主人 `seatWorld`，优先级 65：在 `aggro` 之内、`seatBlock` 之外），世界任务的识别与跟随在 `src/hack/seat_context.lua`。原则（D081）：作用于“那个英雄”的世界事件作用于全员；判定“英雄是否在某处”的世界机制按任一在线存活席。不按守卫写特例。
 
-### 14.1 根源（三类）
+### 15.1 根源（三类）
 
 - **需求矛盾**（已由 D081 决定）：提丰假死的变形与占点、雾发射器的“可被打”、世界演出期间其他席、克洛诺斯换阶段的落点——原版只有一个英雄，多人下答案要用户定：全员变形、任一席推进；任一席在雾内即可被所有席打；全员冻结/无敌/清效果；全员传送、按落点周围分散。
-- **原版机制不支持**：引擎的距离通知只认给定的单位；时间倍率按引擎组 `HeroTeam` 设，原生访客单位是否在组里由引擎决定（§14.4 实测）；访客本地英雄由访客自己的引擎推进，不知道权威的倍率。
+- **原版机制不支持**：引擎的距离通知只认给定的单位；时间倍率按引擎组 `HeroTeam` 设，原生访客单位是否在组里由引擎决定（§15.4 实测）；访客本地英雄由访客自己的引擎推进，不知道权威的倍率。
 - **实现缺口**（第 3 类）：P7 的全员入口只管输入封锁，入口内的无敌/免推/清效果/传送/换弹仍只给上下文英雄；P5 的 `aiFollowLive` 只对选过目标的敌人 AI 任务，代表席开始的房间/遭遇线程在该席倒下后按“英雄已死”停摆（R9）。
 
-### 14.2 世界任务与代表席跟随（M6，`seat_context.lua`）
+### 15.2 世界任务与代表席跟随（M6，`seat_context.lua`）
 
 - **世界任务**：没有席位主语的任务——从顶层开始且触发器没有指名席位（房间/遭遇线程、无主语的引擎触发），或在世界任务里、在任何主语作用域之外 `thread` 出来的任务。触发器指名的席、`Ctx.scoped` 的主语作用域（伤害作用域、席位使用、各席授予）里开始的任务不是世界任务；敌人 AI 任务第一次 `Ctx.retask`（P5 选目标）起有了主语。`Ctx.inWorld(s)`：主线程上没有打开的主语作用域；任务里该任务是世界任务且本协程没有打开的主语作用域（作用域可以跨 `wait` 打开，所以按协程计数）。
 - C 类守卫（代表席、原版单位、HUD、计时器的世界部分）与 `IsAIActive` 的“已死目标以代表席询问”是**世界作用域**（`Ctx.worldScoped`）：它们只是给“无主语”选一个英雄，里面开始的任务仍是世界任务。
 - **跟随**：任务继续时，若它是世界任务（或选过目标的 AI 任务）且记下的英雄已倒下（`IsDead`、`Health <= 0`）或该席离线，而代表席存活在线，就以代表席继续（计 `repFollowLive`；AI 任务仍计 `aiFollowLive`）。全员倒下时不跟随，原版的“英雄已死即停”照常生效。
 
-### 14.3 全员入口内的英雄原语扇出（M5）
+### 15.3 全员入口内的英雄原语扇出（M5）
 
 在 C 类全员入口（`Part.ALL_ENTRIES`，§12.3；及入口内 `thread` 出来的任务）里，目标是上下文英雄的原语先照原版执行一次，再对其他每个在线存活席**在该席上下文里**各执行一次：
 
@@ -1072,18 +1159,18 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 
 扇出出来的副本不再扇出、也不再放宽距离通知。读回 `status.txt` 的 `seatWorld last=… fan:<原语>=… fanError=…`。
 
-### 14.4 距离通知按任一席/全员（M3）
+### 15.4 距离通知按任一席/全员（M3）
 
 在世界任务或全员入口里，`NotifyWithinDistance`/`…Any`/`NotifyOutsideDistance`/`…All` 的参数里有上下文英雄（`Id`/`Ids` 或 `DestinationId`/`DestinationIds`）时，换成所有在线存活席的单位：接近改调原版 `NotifyWithinDistanceAny`（任一席进入即通知），离开改调 `NotifyOutsideDistanceAll`（全员离开才通知）；`Notify`、`Distance`、`ScaleY`、`Timeout` 原样。另一边是单个 id 时，席位放在 `DestinationIds`（原版用过的列表形状，RoomLogic.lua:4628、EnemyAILogic.lua:6050），距离对称。有主语的任务（选过目标的 AI、触发器指名的席）不改。覆盖：雾发射器 `FogAI`（R4，D081-2）、提丰/异常占点 `Track…CapturePointChallengeProgressReal`（D081-1，挑战线程从假死转换这个全员入口里开始）、`WaitForWithinDistance`、房间 `DistanceTrigger`、靠近刷怪（R11）。读回 `notifyAny=`、`notifyAll=`。
 
-### 14.5 时间倍率是状态（M4）
+### 15.5 时间倍率是状态（M4）
 
 - 状态：原版 `GetPlayerGameplayElapsedTimeMultiplier()`（`SessionState.PlayerGameplaySlows` 的最小值，克洛诺斯时停 0.3）与 `MapState.SimSpeedChanges` 的最低比例（普罗米修斯先见 0.05 等）。二者之积小于 1 时进 snap2 `room.tm`。
 - 权威：每步把玩家倍率给其他每席的单位（`SetThingProperty ElapsedTimeMultiplier`，与原版给 `HeroTeam` 的值相同，变化时才写）：世界规则作用于每席，与原生访客单位在不在 `HeroTeam` 组无关。模拟速度是整个引擎的，权威上本来就作用于所有单位。读回 `seatTimeScale player=… sim=… tm=… applied=seat<n>:<值>`。
 - 访客：本席把本地英雄的 `ElapsedTimeMultiplier` 设为 `room.tm`（没有时 1），于是本地预测与权威同速，不靠纠正。读回 `view-status.txt` 的 `ownTimeScale value=… applied=…`。
-- 原生层实测见 §14.7 L5（`bossmp heroteam`：只改引擎 `HeroTeam` 组的倍率，不经 Lua 状态）。
+- 原生层实测见 §15.7 L5（`bossmp heroteam`：只改引擎 `HeroTeam` 组的倍率，不经 Lua 状态）。
 
-### 14.6 离线验收
+### 15.6 离线验收
 
 `tests/bossmp_stock.lua`（已安装原版脚本、原版调度器；引擎替身记录无敌、免推、效果、传送、走位、距离通知与时间倍率的调用）：
 
@@ -1106,6 +1193,6 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 
 另：`tests/own_seat.lua`（本地英雄按 `room.tm` 设倍率、回到 1、读回），`tests/world_view.lua`（`room.tm` 只接受 [0, 1)），`tests/boss.lua`（非守卫按名/id 选择、`boss weapon` 写 `ForcedNextWeapon`、未知武器拒绝）。
 
-### 14.7 实机读回（trio，`tools/trio/live-bossmp.ps1`）
+### 15.7 实机读回（trio，`tools/trio/live-bossmp.ps1`）
 
 `.\tools\h2t.ps1 trio run --owner bossmp --expect 45m --wait 1800 --cmd "& .\tools\trio\live-bossmp.ps1 -Out <dir> [-Only L1,L5] -Publish"`。每项一段视频（task `bossmp`，key `bossmp/<项>`），前态全用 CLI（守卫检查点 `bossI/bossN/bossF/bossQ`、`boss phase`、`teleport`、`aggro force`、`boss weapon`、`effect`），一个动作，读回权威与两个访客（规则 9）。结果见下表（随各轮更新）。

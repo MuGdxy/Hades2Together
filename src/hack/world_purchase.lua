@@ -435,13 +435,113 @@ function Game:CookComplete(nextFn, source, args, ...)
   return table.unpack(results, 1, results.n)
 end
 
+-- ---- story reset (phase 3 item 3) ----------------------------------------
+-- Retail DoStoryReset (StoryResetLogic.lua:179-187) puts the two boss
+-- materials of "the" wallet in escrow and zeroes them; the credits'
+-- HubPostCreditsStartPresentation (HubPresentation.lua:5666-5673) gives the
+-- escrow back. Root cause (原版机制不支持): one wallet; with a wallet per
+-- player the story reset - a world event - must do the same for every
+-- player's wallet, online or not. Retail runs as is for the seat whose
+-- context runs it; every other player gets the same data steps.
+Part.ESCROW = { "MixerIBoss", "MixerQBoss" }
+
+local function playerSeat(P, id)
+  for seat, other in pairs(P.seatId) do if other == id then return seat end end
+end
+
+-- A player's GameState table `key` (its seat's live or stored table; a
+-- player without a seat now: its stored table), made when missing.
+local function playerTable(P, g, id, key)
+  local seat = playerSeat(P, id)
+  if seat then
+    local t = Personal.value(P, g, seat, "GameState", key)
+    if type(t) ~= "table" then t = {}; Personal.writeOne(P, g, seat, "GameState", key, nil, t) end
+    return t
+  end
+  local player = P.players[id]
+  if type(player.GameState[key]) ~= "table" then player.GameState[key] = {} end
+  return player.GameState[key]
+end
+
+function Game:StoryResetEscrow(nextFn, ...)
+  local results = table.pack(nextFn(...))
+  if not active(self) then return table.unpack(results, 1, results.n) end
+  local g = rom.game
+  local P = ctx(self).personal
+  local runner = self:SeatOfHero(SeatContext.taskHero(g))
+  for id in pairs(P.players) do
+    local seat = playerSeat(P, id)
+    if not (seat and seat == runner) then
+      local wallet = playerTable(P, g, id, "Resources")
+      local escrow = playerTable(P, g, id, "ResourcesInEscrow")
+      for _, name in ipairs(Part.ESCROW) do
+        if (wallet[name] or 0) > 0 then escrow[name] = wallet[name] end
+        wallet[name] = 0
+      end
+      self.escrowed = (self.escrowed or 0) + 1
+    end
+  end
+  return table.unpack(results, 1, results.n)
+end
+
+-- The credits give every player's escrow back (retail AddResource with
+-- source "Escrow" in that player's context while online; written into the
+-- partition with its lifetime gain otherwise).
+function Game:StoryResetReturn(nextFn, ...)
+  local results = table.pack(nextFn(...))
+  if not active(self) then return table.unpack(results, 1, results.n) end
+  local g = rom.game
+  local P = ctx(self).personal
+  local runner = self:SeatOfHero(SeatContext.taskHero(g))
+  local online = {}
+  for _, s in ipairs(self:OnlineSeats()) do online[s] = true end
+  for id in pairs(P.players) do
+    local seat = playerSeat(P, id)
+    if not (seat and seat == runner) then
+      local escrow = playerTable(P, g, id, "ResourcesInEscrow")
+      for _, name in ipairs(Part.ESCROW) do
+        local amount = escrow[name]
+        if amount ~= nil then
+          if seat and online[seat] and type(self:SeatHero(seat)) == "table" then
+            self:InSeatContext(seat, g.AddResource, name, amount, "Escrow", { Silent = true, SkipVoiceLines = true })
+          else
+            local wallet = playerTable(P, g, id, "Resources")
+            wallet[name] = (wallet[name] or 0) + amount
+            local life = playerTable(P, g, id, "LifetimeResourcesGained")
+            life[name] = (life[name] or 0) + amount
+          end
+          escrow[name] = nil
+        end
+      end
+      self.escrowReturned = (self.escrowReturned or 0) + 1
+    end
+  end
+  return table.unpack(results, 1, results.n)
+end
+
 function Game:PerseatHooks()
-  return {
+  -- Per-seat state exists only while the seat context is on; off, retail runs
+  -- untouched (the control group of tests/seat_context.lua). `seatctx on|off`
+  -- syncs the hooks again.
+  local s = self:SeatContext()
+  if not (s and s.mode == "on") then return {} end
+  local specs = {
     { "IsGameStateEligible", function(nextFn, ...) return self:TeamEligible(nextFn, ...) end },
     { "RequireAffordableGhostAdminItems", function(nextFn, ...) return self:TeamAffordable(nextFn, ...) end },
     { "HandleGhostAdminPurchase", function(nextFn, ...) return self:RouteGhostAdminPurchase(nextFn, ...) end },
     { "UseCauldronCookComplete", function(nextFn, ...) return self:CookComplete(nextFn, ...) end },
+    { "DoStoryReset", function(nextFn, ...) return self:StoryResetEscrow(nextFn, ...) end },
+    { "HubPostCreditsStartPresentation", function(nextFn, ...) return self:StoryResetReturn(nextFn, ...) end },
   }
+  -- the authority's own save at every retail autosave moment (hack/h2t_save.lua, D083)
+  if type(self.H2TAutoSave) == "function" then
+    specs[#specs + 1] = { "RequestSave", function(nextFn, ...) return self:H2TAutoSave(nextFn, ...) end }
+  end
+  -- retail gifts on the authority go through the team gift (hack/team_gift.lua)
+  if type(self.GiftHooks) == "function" then
+    for _, spec in ipairs(self:GiftHooks()) do specs[#specs + 1] = spec end
+  end
+  return specs
 end
 
 return Part

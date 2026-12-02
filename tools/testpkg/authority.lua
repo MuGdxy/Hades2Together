@@ -550,6 +550,40 @@ function Authority.wallet(console, words, handlers)
   return ("OK wallet set seat=%d %s=%s in=%s%s"):format(seat, name, tostring(amount), where, tail)
 end
 
+-- perseat savewithseats on|off | save | load (phase 3 item 4: a live
+-- save -> load of the host world while seats are online). save calls the
+-- engine SaveCheckpoint through the save guard (Game:GuardSave: with
+-- saveWithSeats the players are written by identity, GameState.H2TPersonal);
+-- load is the engine LoadCheckpoint of the same profile (the debug key's call,
+-- Debug.lua:17-23). Readback: saveGuard and seatPersonal (imported=) lines.
+function Authority.perseat(console, words, handlers)
+  local tail
+  words, tail = request(words)
+  local game, op = handlers.game, words[2]
+  if not Session.isAuthority(console.session) or not game then return "ERR perseat requires local authority" .. tail end
+  local g = rom.game
+  if op == "savewithseats" and (words[3] == "on" or words[3] == "off") and #words == 3 then
+    config.saveWithSeats = words[3] == "on"
+    return "OK perseat savewithseats " .. words[3] .. tail
+  elseif (op == "save" or op == "load") and #words == 2 and config.testAllowEngineSave ~= true then
+    -- The engine save writes the process's save profile; a test instance may
+    -- point at the player's real one. Only with an isolated save directory
+    -- (the harness sets config.testAllowEngineSave) does this run.
+    return "ERR perseat " .. op .. ": engine save/load refused (config.testAllowEngineSave is not set: no isolated save directory)" .. tail
+  elseif op == "save" and #words == 2 then
+    if type(g.SaveCheckpoint) ~= "function" then return "ERR perseat save: no SaveCheckpoint" .. tail end
+    local ok, err = pcall(g.SaveCheckpoint, {})
+    if not ok then return "ERR perseat save " .. tostring(err):gsub("%s", "_") .. tail end
+    return "OK perseat save " .. game:SaveGuardLine():gsub("%s", " ") .. tail
+  elseif op == "load" and #words == 2 then
+    if type(g.LoadCheckpoint) ~= "function" then return "ERR perseat load: no LoadCheckpoint" .. tail end
+    local ok, err = pcall(g.LoadCheckpoint, {})
+    if not ok then return "ERR perseat load " .. tostring(err):gsub("%s", "_") .. tail end
+    return "OK perseat load requested" .. tail
+  end
+  return "ERR usage: perseat savewithseats on|off | save | load" .. tail
+end
+
 function Game:TestWalletSet(seat, name, amount)
   local s = self:SeatContext()
   if not (s and s.personal and s.mode == "on") then return nil, "seat context is off (no per-seat wallets)" end

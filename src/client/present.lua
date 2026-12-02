@@ -7,7 +7,10 @@
 --   reader(relativePath) -> text (default: rom.paths.Content(), read only).
 --
 -- Rules (docs/guest-view.md "动画推导"), newest cause wins:
---   al true -> false      death clip (DeathAnimation) + DeathFx once
+--   al true -> false      death clip (DeathAnimation) + DeathFx once; a hero has
+--                         none (retail heroes have no down clip): a down seat's
+--                         puppet is hidden (rec.hidden, cause "down"; D026,
+--                         lead A-Q7) until its state is alive again
 --   act { w, ph, t0 }     the weapon's clip of that phase
 --   hitT                  the hit clip (StunAnimations.Default / HeroData.DamagedAnimation)
 --   velocity 0 <-> non-0  StartGraphic (chains to MoveGraphic) / StopGraphic, else Move/idle
@@ -298,6 +301,10 @@ function Present.step(P, g, ent, prev, tick)
     rec.deathFx = prev and prev.al and d.deathFx or nil
     if d.death then
       rec.clip, rec.field, rec.cause = d.death, d.fields.death, "death"
+      return rec
+    end
+    if ent.c == "hero" then
+      rec.hidden, rec.cause = true, "down"
       return rec
     end
   end

@@ -195,7 +195,7 @@ R12–R16、斯库拉、刻耳柏洛斯、厄里斯、普罗米修斯（除 L5 �
 
 - Q1–Q4 由 lead 按 D081 定（全员变形、任一席推进占点；任一席在雾内即可被打；世界演出全员冻结/无敌/清效果；克洛诺斯换阶段全员传送、按落点分散）。
 - M1：P7（`docs/seat-context.md` §12）。
-- M3、M4、M5、M6：bossmp（`docs/seat-context.md` §14，`src/hack/seat_world.lua`、`seat_context.lua` 的世界任务）。离线 O1、O2、O3 在 `tests/bossmp_stock.lua`；实机 L1–L6 在 `tools/trio/live-bossmp.ps1`（结果见 §14.7）。
+- M3、M4、M5、M6：bossmp（`docs/seat-context.md` §15，`src/hack/seat_world.lua`、`seat_context.lua` 的世界任务）。离线 O1、O2、O3 在 `tests/bossmp_stock.lua`；实机 L1–L6 在 `tools/trio/live-bossmp.ps1`（结果见 §15.7）。
 - M2（原生访客单位装任意武器、`MapState.EquippedWeapons` 随席）仍属 nativeinput；L3 只读回现状。M7 交 authlean。
 
 ## 附录：抽取方法

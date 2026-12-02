@@ -226,6 +226,86 @@ try {
         Row 'buy ok' "$item not bought; seat1 $res=1 seat2 $res=2" "buy start 2 $item; buy confirm 1" ("$($st.rows); seat1 $res=$(Amount $w1 1 $res) seat2 $res=$(Amount $w1 2 $res); WorldUpgrades.$item=$($b1["GameState.WorldUpgrades.$item"]) Added=$($b1["GameState.WorldUpgradesAdded.$item"]); HUD [$($h[0].wallet)] / [$($h[1].wallet)]; puppets $p1/$p2") $ok
     }
 
+    if ($Only -contains 'save') {
+        # ---- save: save -> load of the host world while seats are online (phase 3 item 4; D058-4, D060-3) ----
+        Note "`n## save`npre: reset safe; wallet set 1 MetaCurrency 11, wallet set 2 MetaCurrency 22, state set --seat 2 GameState.PrimaryWeaponName=WeaponAxe; perseat savewithseats on; action: perseat save, then perseat load"
+        $null = Trio @('reset', 'safe')
+        $null = Trio @('wait', 'guests=F_Reprieve01', '--timeout', '60') -Soft
+        $null = Trio @('wallet', 'set', '1', 'MetaCurrency', '11'); $null = Trio @('wallet', 'set', '2', 'MetaCurrency', '22')
+        $null = Trio @('state', 'set', '--seat', '2', 'GameState.PrimaryWeaponName=WeaponAxe')
+        $w0 = Wait-Wallets { param($w) (Amount $w 1 'MetaCurrency') -eq 11 -and (Amount $w 2 'MetaCurrency') -eq 22 } 10
+        $null = Trio @('perseat', 'savewithseats', 'on')
+        $sv = Trio @('perseat', 'save')
+        $ns = Read-State @('GameState.H2TPersonal')
+        $null = Trio @('perseat', 'load')
+        # the load reloads the saved map; both guests follow, seats bind again
+        $null = Trio @('wait', 'guests=F_Reprieve01', '--timeout', '90') -Soft
+        $w1 = Wait-Wallets { param($w) $w[1] -and $w[2] -and $w.line -cmatch 'imported=[1-9]' } 60
+        $ns1 = Read-State @('GameState.H2TPersonal')
+        $wp = Trio @('state', 'get', '--seat', '2', 'GameState.PrimaryWeaponName')
+        $h = @((Guest-Line 1 'walletHud'), (Guest-Line 2 'walletHud'))
+        $null = Trio @('perseat', 'savewithseats', 'off')
+        $ok = @((Check ("$($sv.header)" -cmatch 'withSeats=1' -and "$($sv.header)" -cmatch 'reason=perseat') "save: written by the save guard with the seats online ($($sv.header))"),
+            (Check ($ns['GameState.H2TPersonal'] -ceq 'nil') "save: no namespace left in the live state after the save ($($ns['GameState.H2TPersonal']))"),
+            (Check ($w1.line -cmatch 'imported=[1-9]') "load: the players came back from the save ($($w1.line))"),
+            (Check ($w1[1].digest -ceq $w0[1].digest -and $w1[2].digest -ceq $w0[2].digest) "load: each seat's partition digest = before the save (seat1 $($w0[1].digest)/$($w1[1].digest), seat2 $($w0[2].digest)/$($w1[2].digest))"),
+            (Check ((Amount $w1 1 'MetaCurrency') -eq 11 -and (Amount $w1 2 'MetaCurrency') -eq 22) "load: wallets 11 / 22"),
+            (Check ("$($wp.values.'GameState.PrimaryWeaponName')" -ceq 'WeaponAxe') "load: seat 2's weapon choice ($($wp.values.'GameState.PrimaryWeaponName'))"),
+            (Check ($ns1['GameState.H2TPersonal'] -ceq 'nil') "load: the namespace is removed from the live state")) -notcontains $false
+        Row 'save' "seat1 MetaCurrency=11 digest=$($w0[1].digest); seat2 MetaCurrency=22 weapon=WeaponAxe digest=$($w0[2].digest)" 'perseat save (SaveCheckpoint via the save guard); perseat load (LoadCheckpoint)' ("$($sv.header); after load: seat1 digest=$($w1[1].digest) MetaCurrency=$(Amount $w1 1 'MetaCurrency'); seat2 digest=$($w1[2].digest) MetaCurrency=$(Amount $w1 2 'MetaCurrency') weapon=$($wp.values.'GameState.PrimaryWeaponName'); $($w1.line); HUD [$($h[0].wallet)] / [$($h[1].wallet)]") $ok
+    }
+
+    if ($Only -contains 'h2tsave') {
+        # ---- h2tsave: the authority's own save (D083): room change -> file; restart -> world and players back ----
+        function H2T-Status { $r = Trio @('h2tsave', 'status'); $f = [ordered]@{ raw = "$($r.rows)" }; foreach ($m in [regex]::Matches("$($r.rows)", '(\w+)=(\S*)')) { $f[$m.Groups[1].Value] = $m.Groups[2].Value }; return $f }
+        function H2T-Digests { $r = Trio @('h2tsave', 'digests'); $d = @{ world = $null; players = @{} }; foreach ($row in @($r.rows)) { if ($row -cmatch '\Aworld=(\S+)') { $d.world = $Matches[1] } elseif ($row -cmatch '\Aplayer (\S+)=(\S+)') { $d.players[$Matches[1]] = $Matches[2] } }; return $d }
+        $iso = Join-Path $Out 'isolation'
+        New-Item -ItemType Directory -Force -Path $iso | Out-Null
+        & python "$Repo\tools\trace\isolation.py" snapshot "$iso\before.json" before | Out-Null
+
+        Note "`n## h2tsave write`npre: reset safe; wallets 11 / 22; seat 1 ZeusWeaponBoon, seat 2 ApolloWeaponBoon; world upgrades WorldUpgradeToolsShop, WorldUpgradeGarden; action: trio enter F_Combat01 (stock LeaveRoom -> RequestSave)"
+        $null = Trio @('reset', 'safe')
+        $null = Trio @('wait', 'guests=F_Reprieve01', '--timeout', '60') -Soft
+        $null = Trio @('wallet', 'set', '1', 'MetaCurrency', '11'); $null = Trio @('wallet', 'set', '2', 'MetaCurrency', '22')
+        $null = Trio @('trait', '1', 'add', 'ZeusWeaponBoon', 'Rare') -Soft; $null = Trio @('trait', '2', 'add', 'ApolloWeaponBoon', 'Rare') -Soft
+        foreach ($u in 'WorldUpgradeToolsShop', 'WorldUpgradeGarden') {
+            $null = Trio @('state', 'set', "GameState.WorldUpgradesViewed.$u=true", "GameState.WorldUpgradesAdded.$u=true", "GameState.WorldUpgrades.$u=true")
+        }
+        $s0 = H2T-Status
+        $null = Trio @('enter', 'F_Combat01')
+        $null = Trio @('wait', 'guests=F_Combat01', '--timeout', '60') -Soft
+        $deadline = [DateTime]::UtcNow.AddSeconds(20)
+        do { $s1 = H2T-Status; if ([int]("0" + ($s1.saves -replace '\D', '')) -gt [int]("0" + ($s0.saves -replace '\D', ''))) { break }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $deadline)
+        $d1 = H2T-Digests
+        $savedPlayers = @{}
+        foreach ($pair in ("$($s1.players)" -split ',')) { if ($pair -cmatch '\A([^:]+):(\S+)\z') { $savedPlayers[$Matches[1]] = $Matches[2] } }
+        $ok = @((Check ($s1.error -ceq 'none' -and $s1.map -ceq 'F_Combat01' -and $s1.seq -cmatch '\A\d+\z') "h2tsave write: saved at the room change (seq=$($s1.seq) map=$($s1.map) bytes=$($s1.bytes) error=$($s1.error))"),
+            # at the save moment (the world moves on as soon as the next room loads): the file's
+            # digests = the authority's live state computed the other way (live seat values)
+            (Check ($s1.world -ceq $s1.liveWorld) "h2tsave write: the file's world digest = the authority's at the save ($($s1.world)/$($s1.liveWorld))"),
+            (Check ($savedPlayers.Count -ge 2 -and "$($s1.players)" -ceq "$($s1.livePlayers)") "h2tsave write: the file's player digests = the authority's at the save ($($s1.players) / $($s1.livePlayers))"),
+            (Check ("$($s1.dir)" -cnotmatch '(?i)saved_games') "h2tsave write: the save directory is in the package ($($s1.dir))")) -notcontains $false
+        Row 'h2tsave write' 'reset safe; wallets 11/22; seat 1 ZeusWeaponBoon, seat 2 ApolloWeaponBoon; WorldUpgradeToolsShop, WorldUpgradeGarden' 'trio enter F_Combat01 (stock LeaveRoom -> RequestSave)' ("$($s1.raw); digests now world=$($d1.world) players=$(($d1.players.GetEnumerator() | ForEach-Object { "$($_.Key):$($_.Value)" }) -join ',')") $ok
+
+        Note "`n## h2tsave restore`npre: the save above; action: trio stop + trio recover (the authority restarts with a fresh /DirectLoad world)"
+        $null = Trio @('stop')
+        $null = Trio @('recover')
+        $null = Trio @('wait', 'guests=F_Reprieve01', '--timeout', '120') -Soft
+        $deadline = [DateTime]::UtcNow.AddSeconds(30)
+        do { $s2 = H2T-Status; if ($s2.restore -cne '-') { break }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $deadline)
+        $d2 = H2T-Digests
+        $w2 = Wallets
+        & python "$Repo\tools\trace\isolation.py" snapshot "$iso\after.json" after | Out-Null
+        $cmp = (& python "$Repo\tools\trace\isolation.py" compare "$iso\before.json" "$iso\after.json" 2>&1 | Out-String)
+        $isoCode = $LASTEXITCODE
+        $ok = @((Check ($s2.restore -ceq 'restored' -and $s2.restoreSeq -ceq $s1.seq) "h2tsave restore: restored from the save (restore=$($s2.restore) from=$($s2.restoreFrom) seq=$($s2.restoreSeq), saved seq=$($s1.seq))"),
+            (Check ($s2.restoreWorld -ceq $s1.world -and $s2.restoreSavedWorld -ceq $s1.world) "h2tsave restore: the restored world's digest = the save's ($($s2.restoreWorld)/$($s1.world))"),
+            (Check (@($savedPlayers.Keys | Where-Object { $savedPlayers[$_] -cne $d2.players[$_] }).Count -eq 0) "h2tsave restore: every player's digest = the save's"),
+            (Check ((Amount $w2 1 'MetaCurrency') -eq 11 -and (Amount $w2 2 'MetaCurrency') -eq 22) "h2tsave restore: wallets 11 / 22"),
+            (Check ($isoCode -eq 0) "isolation compare: the real save directory unchanged (exit $isoCode)")) -notcontains $false
+        Row 'h2tsave restore' "save seq=$($s1.seq) world=$($s1.world)" 'trio stop; trio recover' ("$($s2.raw); digests world=$($d2.world) players=$(($d2.players.GetEnumerator() | ForEach-Object { "$($_.Key):$($_.Value)" }) -join ','); wallets $(Amount $w2 1 'MetaCurrency')/$(Amount $w2 2 'MetaCurrency'); isolation compare exit=$isoCode") $ok
+    }
+
     if ($Drop) {
         # ---- drop: the boss material, one per seat (D058-3, needs p5use per-seat pickups) ------
         Note "`n## drop`npre: checkpoint $($g.cp), Hecate at her last stage, both wallets read; action: boss kill; then each seat takes its share"

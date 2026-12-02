@@ -257,6 +257,37 @@ check("retail's screen purchase on the authority starts the world purchase (one 
   print("     " .. game:WorldBuyLine())
 end)
 
+check("phase 3: the story reset puts every player's boss materials in escrow; the credits give them back", function()
+  online = { [1] = true, [2] = true, [3] = nil }; refresh()
+  setWallet(1, "MixerIBoss", 3); setWallet(2, "MixerIBoss", 2); setWallet(3, "MixerIBoss", 5)
+  setWallet(1, "MixerQBoss", 1); setWallet(2, "MixerQBoss", 0); setWallet(3, "MixerQBoss", 4)
+  -- retail's escrow (StoryResetLogic.lua:179-187) for the seat running it (seat 1)
+  local function retailEscrow()
+    local gs = g.GameState
+    if gs.Resources.MixerIBoss > 0 then gs.ResourcesInEscrow.MixerIBoss = gs.Resources.MixerIBoss end
+    if gs.Resources.MixerQBoss > 0 then gs.ResourcesInEscrow.MixerQBoss = gs.Resources.MixerQBoss end
+    gs.Resources.MixerIBoss, gs.Resources.MixerQBoss = 0, 0
+  end
+  Ctx.scoped(s, g.CurrentRun, heroes[1], game.StoryResetEscrow, game, retailEscrow)
+  for seat = 1, 3 do
+    eq(amount(seat, "MixerIBoss"), 0, "seat " .. seat .. " IBoss in escrow"); eq(amount(seat, "MixerQBoss"), 0, "seat " .. seat .. " QBoss")
+  end
+  eq(Personal.value(P, g, 3, "GameState", "ResourcesInEscrow").MixerIBoss, 5, "offline seat 3's escrow")
+  eq(Personal.value(P, g, 2, "GameState", "ResourcesInEscrow").MixerQBoss, nil, "nothing escrowed for a zero")
+  -- retail's return (HubPresentation.lua:5666-5673) for the running seat; every other player too
+  local function retailReturn()
+    local gs = g.GameState
+    if gs.ResourcesInEscrow.MixerIBoss ~= nil then g.AddResource("MixerIBoss", gs.ResourcesInEscrow.MixerIBoss, "Escrow", {}) end
+    if gs.ResourcesInEscrow.MixerQBoss ~= nil then g.AddResource("MixerQBoss", gs.ResourcesInEscrow.MixerQBoss, "Escrow", {}) end
+    gs.ResourcesInEscrow.MixerIBoss, gs.ResourcesInEscrow.MixerQBoss = nil, nil
+  end
+  Ctx.scoped(s, g.CurrentRun, heroes[1], game.StoryResetReturn, game, retailReturn)
+  eq(amount(1, "MixerIBoss"), 3, "seat 1 back"); eq(amount(2, "MixerIBoss"), 2, "seat 2 back (online, retail AddResource)")
+  eq(amount(3, "MixerIBoss"), 5, "seat 3 back (offline, written)"); eq(amount(3, "MixerQBoss"), 4, "seat 3 QBoss back")
+  eq(next(Personal.value(P, g, 3, "GameState", "ResourcesInEscrow")), nil, "seat 3 escrow empty")
+  online = { [1] = true, [2] = true, [3] = true }; refresh()
+end)
+
 check("console replies end their header line with the request token (trio control channel)", function()
   local Gift = env.import("hack/team_gift.lua")
   local function header(reply) return (reply:match("^[^\n]*")) end

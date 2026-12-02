@@ -60,14 +60,14 @@ function Read-Job([string]$Tag) {
     if ($start -ge 0) { try { return $text.Substring($start) | ConvertFrom-Json } catch { } }
     return $null
 }
-# The text of a redirected stream of a finished job as one string (never $null or an empty
-# array: an empty file read too early made -replace yield @() and Check refuse it, P4 full run).
-function Read-JobText([string]$Path) {
-    for ($i = 0; $i -lt 50; $i++) {
-        if ((Test-Path -LiteralPath $Path) -and (Get-Item -LiteralPath $Path).Length -gt 0) { return [string][IO.File]::ReadAllText($Path) }
-        Start-Sleep -Milliseconds 100
-    }
-    return ''
+# What a running job has written so far to a redirected stream ('' before anything); the
+# writer keeps the file open, so it is read with ReadWrite sharing.
+function Read-LiveText([string]$Path) {
+    if (!(Test-Path -LiteralPath $Path)) { return '' }
+    try {
+        $fs = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+        try { return [string](New-Object IO.StreamReader($fs)).ReadToEnd() } finally { $fs.Dispose() }
+    } catch [IO.IOException] { return '' }
 }
 function Steps([string]$Store) { if (Test-Path "$Store\fake-steps.txt") { return @(Get-Content "$Store\fake-steps.txt") } else { return @() } }
 function Clear-Steps { Remove-Item "$base\fake-steps.txt", "$base-2\fake-steps.txt", "$base-3\fake-steps.txt" -ErrorAction SilentlyContinue }
@@ -164,14 +164,20 @@ try {
     $r = Invoke-Trio @('run', '--owner', 'p4', '--expect', '5m', '--cmd', 'exit 0')
     Check ($r.code -ne 0 -and $r.text -cmatch 'trio is held by holder .*trio 2 holder2') "both held, no --wait: refused naming both ($($r.text.Substring(0, [Math]::Min(200, $r.text.Length))))"
     $waiter = Start-TrioJob @('run', '--owner', 'p5', '--expect', '5m', '--wait', '60', '--cmd', 'exit 0') 'waiter'
-    Start-Sleep -Seconds 2
-    Check (!$waiter.HasExited) 'the waiter waits while both are held'
+    # Explicit signal, no timing: set 2 is released only once the waiter says it waits (its stderr
+    # line). A fixed pause let a slow-starting waiter (full-suite load) arrive after the release and
+    # take set 2 without waiting, so the line never came (P4/perseat full runs).
+    $said = ''
+    $until = [DateTime]::UtcNow.AddSeconds(90)
+    while ([DateTime]::UtcNow -lt $until -and !$waiter.HasExited -and $said -cnotmatch 'waiting up to .* for any trio set') {
+        $said = (Read-LiveText "$tmp\waiter.out.err") -replace '\s+', ' '
+        Start-Sleep -Milliseconds 100
+    }
+    Check (!$waiter.HasExited -and $said -cmatch 'waiting up to .* for any trio set') "the waiter waits while both are held and says for whom ($($said.Substring(0, [Math]::Min(160, $said.Length))))"
     New-Item -ItemType File "$tmp\go2.txt" | Out-Null
     $null = $hold2.WaitForExit(30000); $null = $waiter.WaitForExit(60000)
     $w = Read-Job 'waiter'
     Check ($waiter.ExitCode -eq 0 -and $w.trio -eq 2) "the waiter took set 2 when it freed (code $($waiter.ExitCode), trio $($w.trio))"
-    $said = (Read-JobText "$tmp\waiter.out.err") -replace '\s+', ' '
-    Check ($said -cmatch 'waiting up to .* for any trio set') "the waiter said whom it waits for ($($said.Substring(0, [Math]::Min(160, $said.Length))))"
 
     # 5. Growth: set 2 stopped and the guard refuses -> no start, the refusal is read back.
     New-Item -ItemType File "$base-2\fake-stopped.txt" | Out-Null

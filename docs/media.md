@@ -26,3 +26,10 @@
 ## 两个同名窗口
 
 每个 trio 实例由本套启动时把自己的窗口改成唯一标题 `Hades II [<套号>-<实例>]`（`tools/dual/dual.ps1` `Start-DualInstance -Title`；平铺时补上），所以各套各实例的标题互不相同。录像按 pid 找到本套的三个窗口（标题是 `Hades II` 或 `Hades II [..]`；还是原版标题时只给它自己改上唯一标题），窗口捕获按唯一标题绑定（title:class:exe，优先匹配标题），从不改别的套的窗口。改名只改标题文字，不发送输入。捕获方式为 Windows Graphics Capture（`method=2`），窗口被遮挡也能录。第 N 套用第 N 个 OBS 进程（`--multi --websocket_port 4455+N−1`，集合/配置 `H2T-N`），两套可同时录（`docs/trio.md` 多套 trio）。
+
+## 录像中重启、读回与就绪（multitrio，2026-12-02）
+
+- **录像中重启**：窗口捕获绑定的是窗口句柄，实例重启后旧句柄失效，画面会一直黑（perseat 的 h2tsave 在录像中执行 `trio stop` + `trio recover`，整段黑屏）。现在 `Start-Trio` 启动了实例、而该套正在录像时，会调用 `obs.py rebind`，把重启过的角色的捕获源重新绑定到新窗口（按唯一标题），录像继续不中断。实机（第 2 套）：录像中进房 → 重启 → 再进房 → 清场，三个角色都重绑定成功；黑段只有重启那一段（81 s），之后到结尾都有画面。
+- **读回**：`record stop`/`probe` 除了 3 点抽帧的 `notBlack`，还给出逐秒的 `blackSpans`（画布灰度均值约为 0、什么都没画的秒；游戏本身很暗，均值在 3-12 之间）、`blackSeconds` 和 `contentAtEndSeconds`。含重启的录像读出来是“一段有界的黑 + 之后有画面”；捕获没有恢复的录像则一直黑到结尾。
+- **就绪**：刚启动的 OBS 在 websocket 握手成功后的一小段时间里，所有请求都回 207 NotReady。`record start` 连上以后先轮询 `GetRecordStatus`，直到不再是 207（超时 30 s），脚本不需要自己重试。
+- **录像跟着持锁走**：见 `docs/trio.md` 的“接手与释放”。
