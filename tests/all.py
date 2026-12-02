@@ -82,6 +82,7 @@ MANIFEST: list[Test] = [
     lua("shot_guard", label="lua/shot_guard (D040: engine screenshots refused through the loader byte patch)"),
     lua("seat_guards"),
     lua("camera", label="lua/camera (D047 P5 frame-all: fit, authority and guest windows)"),
+    lua("story_view", label="lua/story_view (M0 G12/G13 guest presentation: remembrance form/hidden/camera, credits scene and scroll resume)"),
     lua("boon_command"),
     lua("held_boons"),
     lua("hub_party", "room", label="lua/hub_party room"),
