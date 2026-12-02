@@ -579,6 +579,8 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
     if type(game.TalkView) == "function" then view.dlg = game:TalkView(maxPlayers) end
     -- D066: a main story dialogue waiting for the team to gather.
     if type(game.TalkGatherView) == "function" then view.gat = game:TalkGatherView(maxPlayers) end
+    -- bossmp M4: the world time scale the seats' units run at (Chronos' time slow, sim speed).
+    if type(game.SeatTimeScaleView) == "function" then view.tm = game:SeatTimeScaleView() end
     local seen = {}
     local function add(e, id)
       ents[#ents + 1] = e

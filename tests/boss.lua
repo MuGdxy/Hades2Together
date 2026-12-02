@@ -275,6 +275,25 @@ do
   eq(#threads, 2, "both waits kept by the scheduler")
 end
 
+-- bossmp: a named non-guardian enemy (a mini-boss) is selectable; boss weapon
+-- writes the retail ForcedNextWeapon the AI reads.
+do
+  local g = fakeGame()
+  g.WeaponData = { ChronosUltimate = {}, FogEmitterSlam = {} }
+  local chronos = unit(g, 700, "Chronos", 20000, { AIStages = hecateStages, AIStageActive = 5 })
+  g.ActiveEnemies[710] = { ObjectId = 710, Name = "FogEmitter_Elite", MaxHealth = 900, Health = 900 }
+  local state = {}
+  eq(Boss.select(g, state, "FogEmitter_Elite")[1].ObjectId, 710, "a mini-boss by name")
+  eq(Boss.select(g, state, "710")[1].ObjectId, 710, "a mini-boss by id")
+  eq(Boss.select(g, state, nil)[1], chronos, "the main guardian is still a guardian only")
+  local ok, summary, rows = Boss.command(g, { "boss", "weapon", "ChronosUltimate" }, { state = state })
+  assert(ok, summary)
+  eq(chronos.ForcedNextWeapon, "ChronosUltimate", "forced next weapon")
+  eq(field(has(rows, "^weapon "), "forced"), "ChronosUltimate", "readback")
+  ok, summary = Boss.command(g, { "boss", "weapon", "NoSuchWeapon" }, { state = state })
+  eq(ok, false, "unknown weapon refused"); eq(summary, "no retail weapon NoSuchWeapon")
+end
+
 -- The guest view probe that writes view-boss.txt compiles (it is spliced into
 -- client/play.lua of each guest; a syntax error stops the guests' reload).
 assert(loadfile("tools/trace/view-probe.lua"))
