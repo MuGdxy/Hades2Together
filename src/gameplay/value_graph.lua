@@ -15,7 +15,13 @@
 -- key/value: s:<escaped string> | n:<number> | b:0|1 | t:<table id>
 -- Strings escape '%', space and control characters as %XX.
 
-local Persist = { HEADER = "h2t-graph 1" }
+-- Format versions (the header). 2: written by builds whose SeatState digests
+-- order string keys by bytes (gameplay/seat_state.lua); 1: before, when the
+-- digests followed the process locale (strcoll) and do not verify now. decode
+-- reads both and returns the version; the readers that verify digests (the H2T
+-- save, a player's closure) refuse version 1 as an old format. Test
+-- checkpoints carry no digests and read either.
+local Persist = { VERSION = 2, HEADER = "h2t-graph 2", READS = { ["h2t-graph 1"] = 1, ["h2t-graph 2"] = 2 } }
 
 local function esc(s)
   return (s:gsub("[%%%s%c]", function(c) return ("%%%02X"):format(c:byte()) end))
@@ -66,7 +72,7 @@ function Persist.encode(root)
   return table.concat(lines, "\n") .. "\n", skipped
 end
 
--- text -> value, or nil and the reason.
+-- text -> value, nil, format version; or nil and the reason.
 function Persist.decode(text)
   if type(text) ~= "string" then return nil, "no text" end
   local tables = {}
@@ -86,10 +92,11 @@ function Persist.decode(text)
     if tag == "t" then return node(tonumber(body)) end
     return nil
   end
-  local first = true
+  local first, version = true, nil
   for line in text:gmatch("[^\n]+") do
     if first then
-      if line ~= Persist.HEADER then return nil, "not a checkpoint file (header " .. line:sub(1, 40) .. ")" end
+      version = Persist.READS[line]
+      if not version then return nil, "not a checkpoint file (header " .. line:sub(1, 40) .. ")" end
       first = false
     else
       local id, k, v = line:match("^(%d+) (%S+) (%S+)$")
@@ -105,7 +112,7 @@ function Persist.decode(text)
     end
   end
   if first then return nil, "empty file" end
-  return tables[1] or {}
+  return tables[1] or {}, nil, version
 end
 
 return Persist

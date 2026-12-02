@@ -49,8 +49,9 @@ function Closure.encode(doc) return (Graph.encode(doc)) end
 -- doc or nil and why (wrong kind/version, digest mismatch).
 function Closure.decode(text)
   if type(text) ~= "string" or text == "" then return nil, "empty" end
-  local ok, doc = pcall(Graph.decode, text)
+  local ok, doc, _, version = pcall(Graph.decode, text)
   if not ok or type(doc) ~= "table" then return nil, "unreadable" end
+  if version ~= Graph.VERSION then return nil, "old format (h2t-graph " .. tostring(version) .. ")" end
   if doc.kind ~= Closure.KIND or doc.version ~= Closure.VERSION or type(doc.GameState) ~= "table" then
     return nil, "not a closure"
   end

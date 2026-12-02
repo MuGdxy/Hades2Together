@@ -94,7 +94,8 @@ check("closure document: strip keeps the personal partition only; encode/decode;
   local text = Closure.encode(doc):gsub("n:5", "n:6")
   local bad, why = Closure.decode(text)
   eq(bad, nil); eq(why, "digest mismatch", "tampered value")
-  eq(select(2, Closure.decode("h2t-graph 1\n1\n")), "not a closure", "another document")
+  eq(select(2, Closure.decode("h2t-graph 2\n1\n")), "not a closure", "another document")
+  eq(select(2, Closure.decode((Closure.encode(doc):gsub("^h2t%-graph 2", "h2t-graph 1")))), "old format (h2t-graph 1)", "the format before byte-ordered digests")
   local buf = {}
   local parts = Closure.parts(("x"):rep(100), 30)
   eq(#parts, 4, "parts")
