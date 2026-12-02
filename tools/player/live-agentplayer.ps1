@@ -162,11 +162,12 @@ try {
         --ally-seat 2 `
         --trio-root $trioStore `
         --state-dir $stateDir `
+        --slow-model gemini-4-neon-high `
         --goal clear_and_boon `
         --max-seconds $MaxSeconds `
-        --slow-interval 7.5 `
+        --slow-interval 5.5 `
         --fast-interval 1.6 `
-        --boon-pause 2.0 `
+        --boon-preview-sec 0.4 `
         --summary-out $summaryPath
     $runnerRc = $LASTEXITCODE
     Note "run_dual_brain.py exited with rc=$runnerRc"
@@ -206,10 +207,13 @@ try {
     $obsIdsStr = if ($summary) { ($summary.overheadObstacleIds -join ',') } else { 'none' }
     $boonPickStr = if ($summary -and $summary.boonDecision) { "#$($summary.boonDecision.index) $($summary.boonDecision.name)" } else { 'none' }
     $grantStr = if ($summary -and $summary.boonGranted) { "$($summary.boonGranted.name)" } else { "grantFx+$dG1Grant" }
+    $slowSkillsStr = if ($summary -and $summary.injectedSkills) { ($summary.injectedSkills.slow -join ',') } else { 'none' }
+    $combatSlowAvg = if ($summary -and $null -ne $summary.combatSlowAvgLatencyMs) { "$($summary.combatSlowAvgLatencyMs)ms" } else { "$($summary.slowAvgLatencyMs)ms" }
+    $boonE2E = if ($summary -and $null -ne $summary.boonDecisionE2ESec) { "$($summary.boonDecisionE2ESec)s" } else { 'n/a' }
 
-    Row 'pure_player_observe_and_dual_brains' 'F_Combat01 god=OFF（纯玩家只读观测 + 窗口截图）' '启动真 Antigravity 快脑(hydrogen-low)+慢脑(neon-high Gemini人设)' "fastOk=$($summary.fastOk)/$($summary.fastCalls) avg=$($summary.fastAvgLatencyMs)ms; slowOk=$($summary.slowOk)/$($summary.slowCalls) avg=$($summary.slowAvgLatencyMs)ms; shots=$($summary.screenshotsCaptured)" $okBrains
-    Row 'nocheat_combat_and_stance_overhead' '无作弊真实受击战斗 + 头顶实时中文思考与打法切换' '慢脑指导攻击习惯(dodge_first/high_dps/balanced) + 双席纯手柄输入清房' "roomCleared=$($summary.roomCleared) padCmds=$($summary.padCommandsSent)+ally$($summary.allyPadCommandsSent) stances=[$stancesStr] thoughts=$($summary.thoughtsShown.Count) obsIds=[$obsIdsStr]" ($okCombat -and $okThought)
-    Row 'reward_use_and_slow_boon_decision' '清房掉落 ApolloUpgrade（零 reward take 作弊）' '快脑走到掉落物按 Use -> 唤醒慢脑读真实选项(+图)决策 -> 快脑领取' "rewardInteracted=$($summary.rewardInteracted) boonModal=$($summary.boonModalSeen) pick=($boonPickStr) chosen=$($summary.boonChosen) granted=($grantStr)" $okBoon
+    Row 'pure_player_observe_and_dual_brains' 'F_Combat01 god=OFF（纯玩家只读观测 + 注入Skill + Steer抢占）' '启动真 Antigravity 快脑(hydrogen-low)+慢脑(neon-high，纯Skill引导自主思考深度 + Steer打断)' "fastOk=$($summary.fastOk)/$($summary.fastCalls) avg=$($summary.fastAvgLatencyMs)ms; slowOk=$($summary.slowOk)/$($summary.slowCalls) combatAvg=$combatSlowAvg steer=$($summary.steerMode)($($summary.steersSent)/$($summary.staleCancelled)) skills=[$slowSkillsStr]" $okBrains
+    Row 'nocheat_combat_and_stance_overhead' '无作弊真实受击战斗 + 头顶实时中文思考与打法切换' '慢脑(neon-high)经 combat-tempo Skill 自主短思考指导攻击习惯 + 双席纯手柄清房' "roomCleared=$($summary.roomCleared) padCmds=$($summary.padCommandsSent)+ally$($summary.allyPadCommandsSent) stances=[$stancesStr] thoughts=$($summary.thoughtsShown.Count) obsIds=[$obsIdsStr]" ($okCombat -and $okThought)
+    Row 'reward_use_and_slow_boon_decision' '清房掉落 ApolloUpgrade（零 reward take 作弊）' '快脑按 Use -> Steer 抢占唤醒慢脑决策 -> 快脑立刻领取' "rewardInteracted=$($summary.rewardInteracted) boonModal=$($summary.boonModalSeen) pick=($boonPickStr) chosen=$($summary.boonChosen) granted=($grantStr) boonE2E=$boonE2E" $okBoon
     Row 'd040_isolation_invariants' '双访客隔离不变量与真实存档核对' '战斗+头顶CreateTextBox+祝福领取全过程检查' "g1(puppets=$($g1_1.puppets),vg+$dG1Vg,per+$dG1Per,pla+$dG1Pla) g2(puppets=$($g2_1.puppets),vg+$dG2Vg,per+$dG2Per,pla+$dG2Pla)" $okD040
 } finally {
     try { & python "$Repo\tools\player\cli.py" --seat 1 --trio-root (Get-TrioStore) thought clear | Out-Null } catch {}
@@ -231,8 +235,8 @@ Note "Saved Games isolation compare passed"
 if ($Publish -and $videoFile -and (Test-Path -LiteralPath $videoFile)) {
     $sha = (& git -C $Repo rev-parse --short HEAD)
     $env:PYTHONIOENCODING = 'utf-8'
-    $title = "D094 实机验收：纯玩家快慢双脑无作弊通关 + 头顶 Gemini 人设思考与祝福三选一"
-    $desc = "D094 实机演示（tools/player/live-agentplayer.ps1）。在 god=OFF 零作弊条件下进入 F_Combat01，访客 1 纯靠本席只读观测与窗口截图驱动真实 Antigravity 快脑（Gemini 4 Hydrogen Low）与慢脑（Gemini 4 Neon High，保持 Gemini 社区形象人设）；头顶原生 CreateTextBox 实时浮现慢脑中文思考与攻击倾向（闪避优先/高输出/均衡），无作弊清房后走到阿波罗祝福前按 Use 唤醒慢脑看图决策并领取祝福，双访客 D040 隔离与 Saved Games 零改动。"
+    $title = "D094 V1.1 实机验收：Steer 抢占 + 注入 Skill 自主调思考深度（neon-high 无作弊通关领祝福）"
+    $desc = "D094 V1.1 实机演示（tools/player/live-agentplayer.ps1）。在 god=OFF 零作弊条件下进入 F_Combat01，行为规范全部抽离为 tools/player/skills/*/SKILL.md 并在 warm ACP 会话首轮注入；慢脑始终保持 gemini-4-neon-high（零硬编码降档），由 combat-tempo Skill 自主调节思考深度并支持高优先级 Steer（session/cancel+preempt）即时打断过时战斗复盘，压缩按 Use 到领祝福耗时；头顶原生 CreateTextBox 实时浮现 Gemini 社区人设中文气泡，双访客 D040 隔离与 Saved Games 零改动。"
     & python $PublishPy --video $videoFile --title $title --desc $desc --task agentplayer --key 'agentplayer/live' --readbacks (Join-Path $Out 'readbacks.json') --commit $sha
 }
 

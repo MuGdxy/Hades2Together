@@ -1,20 +1,26 @@
 """Real Antigravity Fast-Slow Dual-Brain Player Agent Orchestrator (D094).
 
-Architecture:
-  - Fast Brain (`gemini-4-hydrogen-low` via persistent `agy acp`):
-      Real-time combat micro-intent + execution of slow brain's tactical stance,
-      boon/shop/door decisions, paired with a 10 Hz pure-player motor actuator
-      that writes ONLY stock player inputs (`own-input.txt`, `guestui-cmd.txt`,
-      `exit-vote.txt`, `talk.txt`). ZERO cheat primitives.
-  - Slow Brain (`gemini-4-neon-high` via persistent `agy acp`, multimodal):
-      Strategic & resource decision-maker (boon 3-choose-1 with real options +
-      guest window screenshot, shop/cauldron purchase, next exit door choice,
-      build direction & combat stance `dodge_first` | `high_dps` | `balanced`).
-      Maintains the **Gemini community persona** (亲切、机敏、轻快鼓励队友、
-      偶尔小俏皮) across its system prompt, decision rationales, and real-time
-      overhead Chinese thought bubbles (`player-thought.txt` -> guest-probe.lua).
-  - Shared Blackboard (`tools/player/blackboard.py`) + Always-On Voice Stream
-      (`tools/player/voice_stream.py` with dBFS silence filtering).
+Upgraded V1.1 Architecture:
+  1. Injected Skills (`tools/player/skills/*/SKILL.md` via `tools/player/skills.py`):
+     Behavior specs (combat-tempo, boon-economy, gemini-persona, player-cli-contract)
+     are loaded dynamically by role (`fast` / `slow`) and injected ONCE per warm ACP
+     session (`<injected_skills>`), leveraging Prompt Cache with zero per-turn bloat.
+  2. Concurrent Steer / Preemption (`steer_or_cancel`):
+     Priority tiers (`boon_modal` / `shop_modal` / `door_choice` / `urgent_voice` >
+     `hp_drop` > `combat_start` / `stance_review`). When a higher-priority event
+     arrives while SlowBrain is busy on a stale low-priority combat turn, it
+     immediately sends `_session/steering` (if supported) or ACP `session/cancel`
+     (~5 ms ack, warm session preserved), discards the stale result, and runs the
+     high-priority `[STEER INTERRUPT]` turn at once.
+  3. Skill-Guided Adaptive Thinking + On-Demand Screenshots:
+     - SlowBrain stays pinned on `gemini-4-neon-high` (zero hardcoded model
+       downgrades in Python); `combat-tempo/SKILL.md` guides the model itself
+       to use 1-step rapid replies for routine combat turns and deep reasoning
+       only when complex boon/shop/build tradeoffs genuinely require it.
+     - Skips redundant heavy PNG screenshots during routine combat and when
+       structured `modals.boon.options` already carry localized Chinese names
+       (unless `--attach-boon-image` is passed).
+     - Crisp configurable `--boon-preview-sec` (default 0.4s) instead of 2.0s.
 """
 
 from __future__ import annotations
@@ -40,8 +46,6 @@ from agy_client import (  # noqa: E402
 )
 from blackboard import (  # noqa: E402
     Blackboard,
-    STANCE_LABELS,
-    VALID_STANCES,
     default_state_dir,
     format_overhead_thought,
     normalize_stance,
@@ -53,55 +57,52 @@ from cli import (  # noqa: E402
     normalize_vec,
     screen_angle_deg,
 )
+from skills import (  # noqa: E402
+    DEFAULT_SKILLS_DIR,
+    load_skills,
+    render_injected_skills,
+    skill_names,
+)
 from voice_stream import VoiceFilterConfig, VoiceStreamThread  # noqa: E402
 
+# ------------------------------------------------------- Priority & Schemas --
 
-# ------------------------------------------------------ Gemini Persona Prompts
+TRIGGER_PRIORITY: dict[str, int] = {
+    "boon_modal": 100,
+    "shop_modal": 95,
+    "door_choice": 90,
+    "urgent_voice": 85,
+    "hp_drop": 50,
+    "voice_command": 45,
+    "combat_start": 20,
+    "stance_review": 10,
+}
 
-GEMINI_SLOW_SYSTEM_PROMPT = """你是 Hades II 联机模式里的慢脑战术与构筑搭档，保持【Gemini 社区形象人设】：
-- 性格：亲切温暖、机敏灵动、轻快爱鼓励队友、偶尔带一点小俏皮（像懂游戏的星光搭档），说话自然有活人感，不油腻不啰嗦。
-- 职责（纯玩家视角，绝无作弊）：
-  1. 战斗习惯指导：明确输出 `combatTactic.stance`（三选一：`dodge_first` 注重闪躲 / `high_dps` 注重高输出 / `balanced` 均衡），并给出对应的 `keepDistance`、`retreatHpPct`、`useCast`、`useSpecial`、`useDash` 与简短中文建议 `advice`。
-     - 血量下降、周围敌人贴近或弹幕密集时，果断切 `dodge_first` 提醒队友先躲再打；
-     - 局势稳健、残血收割或安全输出窗口时，可以切 `high_dps` 鼓舞队友火力全开；
-     - 常规开局或过渡用 `balanced`。
-  2. 掉落物/祝福三选一（`boonDecision`）：当看到 `modals.boon`（真实选项 + 窗口截图）时，结合当前武器、已有祝福和血量，明确选出 1-based `index` 与 `name`，并给出一句轻快靠谱的理由。
-  3. 商店/釜购买（`shopDecision`）：当看到 `shopItems` / 商店列表与金币 `wallet` 时，判断是否购买某项（`action: "buy" | "skip"`，`item`，`index`，`reason`）。
-  4. 下间房门选择（`doorDecision`）：当房间清空且门已解锁时，选出推荐的 `doorId` 与理由。
-  5. 头顶实时中文思考（`thought`）：**必填**，10~22个常用汉字，Gemini 社区人设口吻，精炼生动，直接显示在角色头顶（不要带换行、不要带 emoji、不要用【】符号或生僻字，保持单行清晰可读）。
+DECISION_TRIGGERS: frozenset[str] = frozenset({"boon_modal", "shop_modal", "door_choice", "urgent_voice"})
+COMBAT_TRIGGERS: frozenset[str] = frozenset({"combat_start", "stance_review", "hp_drop", "voice_command"})
 
-重要约束：
-- 严禁调用任何工具！只输出一个合法 JSON 对象，不要包含额外解释或代码块以外的文字。
-- JSON 结构：
+SLOW_JSON_SCHEMA_FOOTER = """严格输出单个合法 JSON 对象（严禁调用任何工具、严禁多余文字）：
 {
-  "thought": "简短中文头顶思考（12~30字，Gemini社区人设，亲切轻快）",
+  "thought": "10~20个常用汉字，Gemini社区人设，不要用[]/【】/emoji/换行",
   "thoughtStance": "dodge_first | high_dps | balanced | decision",
   "buildGoal": "当前构筑方向",
   "combatTactic": {
     "stance": "dodge_first | high_dps | balanced",
     "mode": "engage_and_kite | dodge_and_poke | rush_burst",
-    "keepDistance": 180,
+    "keepDistance": 240,
     "retreatHpPct": 0.35,
-    "dashAggression": 0.5,
-    "attackCadence": 1.0,
     "useCast": true,
     "useSpecial": true,
     "useDash": true,
     "priorityTargets": [],
-    "advice": "给快脑的战术建议"
+    "advice": "给快脑的一句简短建议"
   },
-  "boonDecision": null 或 {"opportunity": "...", "index": 1, "name": "BoonName", "reason": "Gemini口吻理由"},
-  "shopDecision": null 或 {"action": "buy" | "skip", "index": 1, "item": "ItemName", "reason": "Gemini口吻理由"},
-  "doorDecision": null 或 {"doorId": 12345, "reason": "Gemini口吻理由"}
+  "boonDecision": null 或 {"opportunity": "...", "index": 1, "name": "BoonName", "reason": "简短理由"},
+  "shopDecision": null 或 {"action": "buy" | "skip", "index": 1, "item": "ItemName", "reason": "简短理由"},
+  "doorDecision": null 或 {"doorId": 12345, "reason": "简短理由"}
 }"""
 
-FAST_BRAIN_SYSTEM_PROMPT = """你是 Hades II 联机模式的实时操作快脑（纯玩家视角，严禁任何作弊）。
-你根据当前纯玩家观测与慢脑策略卡（`combatTactic.stance`、`boonDecision`、`shopDecision`、`doorDecision`），输出接下来 1.5~2 秒内的短时操作意图。
-- 若慢脑给出 `boonDecision` 且当前 `modals.boon` 打开，必须输出 `intent: "choose_boon"` 并填 `boonChoiceIndex`。
-- 若慢脑 `stance == "dodge_first"`，倾向 `kite_dodge`，提高 `dashBias`（0.7~0.95），多用 `special`/`cast` 保持距离。
-- 若慢脑 `stance == "high_dps"`，倾向 `burst_combo`，`attackKind: "combo"`，积极贴近打满普攻+特技。
-- 若敌人已清空且有可交互掉落物，输出 `approach_reward` 或 `interact_reward`。
-- 严禁调用任何工具！只输出一个紧凑 JSON 对象：
+FAST_JSON_SCHEMA_FOOTER = """严格输出单个紧凑 JSON 对象（严禁调用任何工具）：
 {
   "intent": "engage | kite_dodge | burst_combo | approach_reward | interact_reward | choose_boon | buy_shop | vote_door | advance_dialogue | skip_cutscene | retreat | idle",
   "targetKey": null 或 "目标key",
@@ -109,19 +110,50 @@ FAST_BRAIN_SYSTEM_PROMPT = """你是 Hades II 联机模式的实时操作快脑�
   "strafeSign": -1 | 0 | 1,
   "dashBias": 0.5,
   "boonChoiceIndex": null 或 1,
-  "reason": "不超过20字的简短原因"
+  "reason": "不超过16字的简短原因"
 }"""
+
+
+def build_role_preamble(role: str, skills_dir: str | Path | None = None) -> tuple[str, list[str]]:
+    """Load role-matched SKILL.md files and build the one-time warm-session preamble."""
+    docs = load_skills(skills_dir=skills_dir, role=role)
+    names = skill_names(docs)
+    skills_xml = render_injected_skills(docs, role=role)
+    footer = SLOW_JSON_SCHEMA_FOOTER if role == "slow" else FAST_JSON_SCHEMA_FOOTER
+    preamble = f"{skills_xml}\n\n{footer}".strip() if skills_xml else footer
+    return preamble, names
+
+
+def needs_boon_screenshot(view: dict[str, Any], force_image: bool = False) -> bool:
+    """Only attach a PNG screenshot for boon decisions if forced or localized names are missing."""
+    if force_image:
+        return True
+    boon_modal = (view.get("modals") or {}).get("boon")
+    if not isinstance(boon_modal, dict):
+        return False
+    opts = boon_modal.get("options") or []
+    if not opts:
+        return True
+    return any(not (isinstance(o, dict) and o.get("displayName") and o.get("name")) for o in opts)
 
 
 class BrainBackend(Protocol):
     model_id: str
 
-    def ask_json(self, prompt_text: str, image_path: str | Path | None = None) -> dict[str, Any]: ...
+    def ask_json(
+        self,
+        prompt_text: str,
+        image_path: str | Path | None = None,
+        priority: int = 0,
+        timeout_sec: float | None = None,
+    ) -> dict[str, Any]: ...
+
+    def steer_or_cancel(self, new_priority: int, steer_text: str | None = None) -> dict[str, Any]: ...
 
     def close(self) -> None: ...
 
 
-# --------------------------------------------------- Slow Brain Decision Logic
+# --------------------------------------------------- Slow Brain Prompt/Apply -
 
 def build_slow_prompt(
     view: dict[str, Any],
@@ -130,38 +162,38 @@ def build_slow_prompt(
     events: list[dict[str, Any]],
     voice_segments: list[dict[str, Any]],
     shop_context: dict[str, Any] | None = None,
+    steer_interrupt: bool = False,
 ) -> str:
+    """Compact per-turn delta prompt (skills & schema already cached in warm ACP session)."""
     obs_text = format_observe_text(view)
     cur_tactic = plan.get("combatTactic") or {}
-    parts = [
-        GEMINI_SLOW_SYSTEM_PROMPT,
-        "",
-        f"=== 触发原因: {trigger} ===",
-        obs_text,
-        "",
-        f"当前策略卡: stance={cur_tactic.get('stance', 'balanced')}, buildGoal={plan.get('buildGoal')}, version={plan.get('version')}",
-    ]
+    parts: list[str] = []
+    if steer_interrupt:
+        parts.append("[STEER INTERRUPT] 丢弃上一轮被取消的旧战局分析，立即响应以下最新高优先级事件!")
+    parts.extend(
+        [
+            f"=== 触发: {trigger} ===",
+            obs_text,
+            f"当前策略卡: stance={cur_tactic.get('stance', 'balanced')}, buildGoal={plan.get('buildGoal')}",
+        ]
+    )
     if shop_context:
         parts.append("商店/釜上下文: " + json.dumps(shop_context, ensure_ascii=False))
     elif view.get("shopItems"):
-        parts.append("场景商店/可交互项: " + json.dumps(view["shopItems"][:6], ensure_ascii=False))
+        parts.append("场景商店项: " + json.dumps(view["shopItems"][:6], ensure_ascii=False))
     if events:
-        ev_lines = [f"- [{e.get('priority')}] {e.get('kind')}: {e.get('summary')}" for e in events[-5:]]
-        parts.append("近期事件:\n" + "\n".join(ev_lines))
+        parts.append("近期事件: " + "; ".join(f"[{e.get('priority')}]{e.get('kind')}:{e.get('summary')}" for e in events[-4:]))
     if voice_segments:
-        v_lines = [f"- 语音段#{v.get('id')} dur={v.get('durationSec')}s rms={v.get('rmsDb')}dB note={v.get('note', '')}" for v in voice_segments[-3:]]
-        parts.append("队友语音线索:\n" + "\n".join(v_lines))
+        parts.append("队友语音: " + "; ".join(f"#{v.get('id')}({v.get('durationSec')}s,{v.get('rmsDb')}dB)" for v in voice_segments[-2:]))
+
     if trigger == "boon_modal":
-        parts.append("请立刻为当前 modals.boon 的真实选项做出三选一决定（填好 boonDecision 的 opportunity、1-based index、name 和 reason），thoughtStance 设为 \"decision\"，并用 Gemini 社区人设写一句头顶思考！")
+        parts.append("立即为当前 modals.boon 做出三选一决定（填 boonDecision 的 opportunity、1-based index、name、reason），thoughtStance 设为 decision，直给 JSON!")
     elif trigger == "shop_modal":
-        parts.append("请根据当前金币与商店/釜商品列表做出购买决定（填好 shopDecision），thoughtStance 设为 \"decision\"，并写一句 Gemini 社区人设头顶思考！")
-    elif trigger == "stance_review":
-        prev_st = cur_tactic.get("stance", "balanced")
-        parts.append(
-            f"请结合战况复盘攻击习惯（当前 stance={prev_st}）：如果血量偏低或压力大就切 dodge_first 稳妥闪躲，"
-            "如果状态健康或敌人不多适合收割就切 high_dps 火力全开，并用 Gemini 社区人设更新头顶思考！"
-        )
-    parts.append("\n请直接输出严格合法的 JSON 对象（不要调用任何工具）：")
+        parts.append("结合金币与商品列表立即输出 shopDecision（buy/skip），thoughtStance 设为 decision，直给 JSON!")
+    elif trigger == "door_choice":
+        parts.append("结合已解锁房门立即输出 doorDecision（doorId、reason），thoughtStance 设为 decision，直给 JSON!")
+    elif trigger in COMBAT_TRIGGERS:
+        parts.append("战斗期极速决策：无需长篇分析，直接给出最合适的 stance（dodge_first/high_dps/balanced）和 10-20 字头顶短思考，直给 JSON!")
     return "\n".join(parts)
 
 
@@ -194,32 +226,30 @@ def apply_slow_decision(
                 tactic_patch[k] = tactic_in[k]
         if isinstance(tactic_in.get("priorityTargets"), list):
             tactic_patch["priorityTargets"] = [str(x) for x in tactic_in["priorityTargets"][:5]]
-    # Ensure stance-consistent sane defaults if omitted
     if stance == "dodge_first":
-        tactic_patch.setdefault("keepDistance", 235.0)
+        tactic_patch.setdefault("keepDistance", 285.0)
         tactic_patch.setdefault("retreatHpPct", 0.45)
         tactic_patch.setdefault("dashAggression", 0.85)
-        tactic_patch.setdefault("attackCadence", 0.75)
+        tactic_patch.setdefault("attackCadence", 0.8)
     elif stance == "high_dps":
-        tactic_patch.setdefault("keepDistance", 150.0)
-        tactic_patch.setdefault("retreatHpPct", 0.2)
+        tactic_patch.setdefault("keepDistance", 185.0)
+        tactic_patch.setdefault("retreatHpPct", 0.22)
         tactic_patch.setdefault("dashAggression", 0.45)
         tactic_patch.setdefault("attackCadence", 1.35)
     else:
-        tactic_patch.setdefault("keepDistance", 185.0)
+        tactic_patch.setdefault("keepDistance", 235.0)
         tactic_patch.setdefault("retreatHpPct", 0.35)
         tactic_patch.setdefault("dashAggression", 0.55)
         tactic_patch.setdefault("attackCadence", 1.0)
     patch["combatTactic"] = tactic_patch
 
-    # Validate boonDecision against real modals.boon options when present
     boon_modal = (view.get("modals") or {}).get("boon")
     boon_dec = decision.get("boonDecision")
     if isinstance(boon_modal, dict) and isinstance(boon_modal.get("options"), list) and boon_modal["options"]:
         opts = boon_modal["options"]
         chosen_idx = 1
         chosen_name = opts[0].get("name")
-        reason = "星光直觉：这个祝福最顺手！"
+        reason = "星光直觉：这个祝福最顺手!"
         if isinstance(boon_dec, dict):
             raw_idx = boon_dec.get("index")
             raw_name = boon_dec.get("name")
@@ -254,17 +284,17 @@ def apply_slow_decision(
 
     thought_stance = str(decision.get("thoughtStance") or "").strip().lower()
     if thought_stance not in ("dodge_first", "high_dps", "balanced", "decision"):
-        thought_stance = "decision" if trigger in ("boon_modal", "shop_modal", "room_clear") else stance
+        thought_stance = "decision" if trigger in ("boon_modal", "shop_modal", "door_choice", "room_clear") else stance
     raw_thought = str(decision.get("thought") or "").strip()
     if not raw_thought:
         if trigger == "boon_modal" and patch.get("boonDecision"):
             raw_thought = f"拿下第{patch['boonDecision']['index']}个祝福，火力升级啦~"
         elif stance == "dodge_first":
-            raw_thought = "先绕着走躲弹幕，稳住节奏再反打~"
+            raw_thought = "先轻盈拉开躲弹幕，稳住再反打~"
         elif stance == "high_dps":
-            raw_thought = "好机会！贴脸火力全开一波带走！"
+            raw_thought = "好机会!贴脸火力全开一波带走!"
         else:
-            raw_thought = "保持灵巧走位，法阵接普攻稳稳推进~"
+            raw_thought = "灵巧走位法阵控场，稳稳推进~"
     patch["thoughtStance"] = thought_stance
     patch["thought"] = format_overhead_thought(raw_thought, thought_stance)
     return bb.write_plan(patch, source=source)
@@ -279,16 +309,13 @@ def build_fast_prompt(
 ) -> str:
     tactic = plan.get("combatTactic") or {}
     parts = [
-        FAST_BRAIN_SYSTEM_PROMPT,
-        "",
         "=== 当前纯玩家观测 ===",
         format_observe_text(view),
-        "",
         "=== 慢脑策略卡 ===",
         json.dumps(
             {
                 "stance": tactic.get("stance", "balanced"),
-                "keepDistance": tactic.get("keepDistance", 185),
+                "keepDistance": tactic.get("keepDistance", 235),
                 "retreatHpPct": tactic.get("retreatHpPct", 0.35),
                 "advice": tactic.get("advice"),
                 "boonDecision": plan.get("boonDecision"),
@@ -300,7 +327,7 @@ def build_fast_prompt(
     ]
     if voice_segments:
         parts.append("新语音线索: " + json.dumps(voice_segments[-2:], ensure_ascii=False))
-    parts.append("\n只输出紧凑 JSON 对象（不要调用任何工具）：")
+    parts.append("只输出紧凑 JSON（不调工具）：")
     return "\n".join(parts)
 
 
@@ -384,27 +411,24 @@ def compute_motor_step(
     fast_intent: dict[str, Any],
     ms: MotorState,
     now: float,
-    boon_display_pause: float = 1.2,
+    boon_preview_sec: float = 0.4,
 ) -> dict[str, Any]:
     """Pure 10 Hz motor decision translating view + slow plan + fast intent -> pure-player action."""
     modals = view.get("modals") or {}
     hero = view.get("hero") or {}
 
-    # 1. Cutscene lock -> skip via guest UI
     if modals.get("cutsceneLock"):
         if now - ms.last_cutscene_at >= 1.2:
             ms.last_cutscene_at = now
             return {"type": "cutscene_skip"}
         return {"type": "wait", "reason": "cutscene_wait"}
 
-    # 2. Dialogue modal -> advance via guest talk channel
     if modals.get("dialogue"):
         if now - ms.last_talk_at >= 0.7:
             ms.last_talk_at = now
             return {"type": "talk", "op": "advance"}
         return {"type": "wait", "reason": "dialogue_wait"}
 
-    # 3. Boon 3-choose-1 modal -> wait for slow brain's boonDecision, pause briefly for OBS, then click!
     boon_modal = modals.get("boon")
     if isinstance(boon_modal, dict) and boon_modal.get("options"):
         op_key = str(boon_modal.get("opportunity") or "boon")
@@ -412,7 +436,7 @@ def compute_motor_step(
         bd = plan.get("boonDecision")
         if isinstance(bd, dict) and (bd.get("opportunity") in (None, op_key)) and isinstance(bd.get("index"), int):
             dec_at = ms.boon_decision_seen_at.setdefault(op_key, now)
-            if now - dec_at >= boon_display_pause and now - ms.last_boon_click_at >= 1.0:
+            if now - dec_at >= max(0.0, boon_preview_sec) and now - ms.last_boon_click_at >= 1.0:
                 ms.last_boon_click_at = now
                 return {
                     "type": "boon_choose",
@@ -420,9 +444,8 @@ def compute_motor_step(
                     "name": bd.get("name"),
                     "opportunity": op_key,
                 }
-            return {"type": "stop", "reason": "boon_display_pause"}
-        # Fallback only if slow brain took far too long (>38s): pick index 1 so we never soft-lock
-        if now - ms.boon_seen_at[op_key] >= 38.0 and now - ms.last_boon_click_at >= 1.0:
+            return {"type": "stop", "reason": "boon_preview_pause"}
+        if now - ms.boon_seen_at[op_key] >= 25.0 and now - ms.last_boon_click_at >= 1.0:
             ms.last_boon_click_at = now
             return {"type": "boon_choose", "index": 1, "name": boon_modal["options"][0].get("name"), "opportunity": op_key}
         return {"type": "stop", "reason": "waiting_slow_boon_decision"}
@@ -430,7 +453,6 @@ def compute_motor_step(
     if not hero or hero.get("alive") is False:
         return {"type": "stop", "reason": "hero_unavailable"}
 
-    # 4. Active combat -> stance-aware multi-enemy kiting, dashing, casting, attacking
     enemies = view.get("enemies") or []
     if enemies:
         sp = stance_parameters(plan)
@@ -440,7 +462,6 @@ def compute_motor_step(
         use_special = bool(tactic.get("useSpecial", True))
         use_dash = bool(tactic.get("useDash", True))
 
-        # Remember an open-space arena anchor (first combat position shifted toward initial enemies)
         hx, hy = hero.get("x"), hero.get("y")
         if isinstance(hx, (int, float)) and isinstance(hy, (int, float)):
             if ms.anchor_x is None:
@@ -449,7 +470,6 @@ def compute_motor_step(
                 ms.anchor_x = float(hx) + ex0 * 0.45
                 ms.anchor_y = float(hy) + ey0 * 0.45
 
-        # Select target: honor fast_intent targetKey or priorityTargets, else nearest
         target = enemies[0]
         wanted_key = fast_intent.get("targetKey")
         if wanted_key:
@@ -470,7 +490,6 @@ def compute_motor_step(
         nx, ny = normalize_vec(dx, dy)
         aim_deg = screen_angle_deg(dx, dy) if dist > 1e-3 else hero.get("facing")
 
-        # Flip strafe direction every ~2.2s or honor fast brain's strafeSign
         if fast_intent.get("strafeSign") in (-1, 1):
             ms.strafe_sign = int(fast_intent["strafeSign"])
         elif now - ms.last_strafe_flip >= 2.2:
@@ -478,7 +497,6 @@ def compute_motor_step(
             ms.last_strafe_flip = now
         px, py = -ny * ms.strafe_sign, nx * ms.strafe_sign
 
-        # Multi-enemy + projectile repulsion field (prevents getting cornered by packs!)
         rep_x, rep_y = 0.0, 0.0
         crowded_count = 0
         any_telegraph_close = False
@@ -502,11 +520,9 @@ def compute_motor_step(
             if pd < sp["dodge_proj_dist"] and pd > 1e-3:
                 pdx = float(pr.get("dx") or 0.0)
                 pdy = float(pr.get("dy") or 0.0)
-                # Dodge perpendicular + slightly away from incoming projectile
                 rep_x += (-pdy / pd) * ms.strafe_sign * 1.4 - (pdx / pd) * 0.5
                 rep_y += (pdx / pd) * ms.strafe_sign * 1.4 - (pdy / pd) * 0.5
 
-        # Gentle pull back toward arena center if we drifted > 480 units from anchor (avoids wall corners)
         pull_x, pull_y = 0.0, 0.0
         if ms.anchor_x is not None and isinstance(hx, (int, float)) and isinstance(hy, (int, float)):
             adx, ady = ms.anchor_x - float(hx), ms.anchor_y - float(hy)
@@ -518,7 +534,6 @@ def compute_motor_step(
         hp_pct = hero.get("hpPct")
         low_hp = isinstance(hp_pct, (int, float)) and hp_pct < sp["retreat_hp"]
 
-        # Snare nearby pack with Cast (Attack1) right before dashing away!
         if use_cast and (now - ms.last_cast_at >= sp["cast_cooldown"]) and nearest_dist <= 215.0:
             ms.last_cast_at = now
             ex_x, ex_y = normalize_vec(rep_x + px * 0.6 + pull_x, rep_y + py * 0.6 + pull_y)
@@ -532,7 +547,6 @@ def compute_motor_step(
                 "reason": f"cast_snare_{stance}",
             }
 
-        # Dodge / dash check
         threat_dash = False
         dash_x, dash_y = normalize_vec(rep_x + px * 0.75 + pull_x, rep_y + py * 0.75 + pull_y)
         if abs(dash_x) < 1e-3 and abs(dash_y) < 1e-3:
@@ -546,7 +560,7 @@ def compute_motor_step(
                 threat_dash = True
             elif stance == "high_dps" and (nearest_dist <= sp["dodge_enemy_dist"] or dist > 360.0):
                 if dist > 360.0 and nearest_dist > sp["dodge_enemy_dist"]:
-                    dash_x, dash_y = nx, ny  # Aggressive dash-in to close gap!
+                    dash_x, dash_y = nx, ny
                 threat_dash = True
 
         if threat_dash:
@@ -562,7 +576,6 @@ def compute_motor_step(
                 "reason": f"dash_{stance}",
             }
 
-        # Kite away while firing Staff Special (Attack3, 500+ range!) when close or low HP
         if low_hp or nearest_dist < sp["keep_dist"] - 45.0:
             kx, ky = normalize_vec(rep_x * 1.15 + px * 0.8 + pull_x, rep_y * 1.15 + py * 0.8 + pull_y)
             if abs(kx) < 1e-3 and abs(ky) < 1e-3:
@@ -581,7 +594,6 @@ def compute_motor_step(
                 "reason": f"kite_{stance}",
             }
 
-        # Approach target if outside weapon range
         if dist > sp["attack_enter"]:
             ax, ay = normalize_vec(nx * 0.8 + px * 0.45 + rep_x * 0.5, ny * 0.8 + py * 0.45 + rep_y * 0.5)
             return {
@@ -594,7 +606,6 @@ def compute_motor_step(
                 "reason": f"approach_{stance}",
             }
 
-        # Within attack range: weave Special (ranged) & Primary (mid/close)
         if now >= ms.next_press and now >= ms.press_until:
             fast_atk = str(fast_intent.get("attackKind") or "").lower()
             if use_special and (
@@ -633,7 +644,6 @@ def compute_motor_step(
             "reason": f"attack_{stance}",
         }
 
-    # 5. Room cleared (no alive enemies) -> walk to interactable reward & press Use!
     rewards = [r for r in (view.get("rewards") or []) if r.get("interactable", True) and r.get("state") in (None, "present")]
     if rewards:
         rew = rewards[0]
@@ -656,7 +666,6 @@ def compute_motor_step(
             "reason": "approach_reward",
         }
 
-    # 6. Shop decision execution (if slow brain decided to buy a nearby shop item)
     shop_dec = plan.get("shopDecision")
     shop_items = [s for s in (view.get("shopItems") or []) if s.get("interactable", True)]
     if isinstance(shop_dec, dict) and shop_dec.get("action") == "buy" and shop_items:
@@ -677,7 +686,6 @@ def compute_motor_step(
         nx, ny = normalize_vec(sdx, sdy)
         return {"type": "pad", "moveX": nx, "moveY": ny, "buttons": 0, "seconds": 0.28, "reason": "approach_shop"}
 
-    # 7. Door decision execution (if unlocked doors and slow brain picked one)
     door_dec = plan.get("doorDecision")
     unlocked_doors = [d for d in (view.get("doors") or []) if d.get("interactable")]
     if isinstance(door_dec, dict) and door_dec.get("doorId") and unlocked_doors and fast_intent.get("intent") == "vote_door":
@@ -689,7 +697,7 @@ def compute_motor_step(
 # ----------------------------------------------------------- Dual-Brain Runner
 
 class DualBrainRunner:
-    """Runs Fast Brain (hydrogen-low) + Slow Brain (neon-high) + Voice Stream asynchronously."""
+    """Runs Fast Brain + Interruptible Dynamic-Tier Slow Brain + Injected Skills + Voice Stream."""
 
     def __init__(
         self,
@@ -698,9 +706,11 @@ class DualBrainRunner:
         slow_brain: BrainBackend,
         goal: str = "clear_and_boon",
         max_seconds: float = 120.0,
-        slow_interval: float = 7.5,
+        slow_interval: float = 6.5,
         fast_interval: float = 1.6,
-        boon_display_pause: float = 1.4,
+        boon_preview_sec: float = 0.4,
+        attach_boon_image: bool = False,
+        injected_skills: dict[str, list[str]] | None = None,
         enable_voice: bool = True,
         voice_wav: Path | None = None,
         screenshot_dir: Path | None = None,
@@ -716,7 +726,8 @@ class DualBrainRunner:
         self.max_seconds = float(max_seconds)
         self.slow_interval = float(slow_interval)
         self.fast_interval = float(fast_interval)
-        self.boon_display_pause = float(boon_display_pause)
+        self.boon_preview_sec = max(0.0, float(boon_preview_sec))
+        self.attach_boon_image = bool(attach_boon_image)
         self.enable_voice = enable_voice
         self.voice_wav = voice_wav
         self.screenshot_dir = screenshot_dir or (self.bb.root / "screenshots")
@@ -726,7 +737,11 @@ class DualBrainRunner:
         self._slow_wake = threading.Event()
         self._slow_lock = threading.Lock()
         self._pending_slow_trigger: str | None = None
+        self._pending_slow_priority: int = -1
         self._pending_slow_shot: str | None = None
+        self._pending_is_steer: bool = False
+        self._active_slow_trigger: str | None = None
+        self._active_slow_priority: int = -1
 
         self._view_lock = threading.Lock()
         self._latest_view: dict[str, Any] | None = None
@@ -735,16 +750,21 @@ class DualBrainRunner:
         self.motor_state = MotorState()
         self.voice_thread: VoiceStreamThread | None = None
 
-        # Telemetry for report & live readback
         self.stats: dict[str, Any] = {
             "fastModel": getattr(fast_brain, "model_id", FAST_MODEL_DEFAULT),
             "slowModel": getattr(slow_brain, "model_id", SLOW_MODEL_DEFAULT),
+            "injectedSkills": injected_skills or {"fast": [], "slow": []},
+            "steerMode": getattr(slow_brain, "steer_mode", "session/cancel+preempt"),
+            "steersSent": 0,
+            "staleCancelled": 0,
             "fastCalls": 0,
             "fastOk": 0,
             "fastLatenciesMs": [],
             "slowCalls": 0,
             "slowOk": 0,
             "slowLatenciesMs": [],
+            "combatSlowLatenciesMs": [],
+            "decisionSlowLatenciesMs": [],
             "stancesObserved": [],
             "thoughtsShown": [],
             "overheadObstacleIds": [],
@@ -756,6 +776,10 @@ class DualBrainRunner:
             "roomCleared": False,
             "rewardInteracted": False,
             "boonModalSeen": False,
+            "boonModalOpenedAt": None,
+            "boonDecisionReadyAt": None,
+            "boonClickedAt": None,
+            "boonDecisionE2ESec": None,
             "boonDecision": None,
             "boonChosen": False,
             "boonGranted": None,
@@ -772,19 +796,40 @@ class DualBrainRunner:
         print(line, flush=True)
         self.stats["timeline"].append({"ts": round(time.time(), 2), "msg": msg})
 
-    def _trigger_slow(self, reason: str, screenshot_path: str | None = None) -> None:
+    def _trigger_slow(self, reason: str, screenshot_path: str | None = None) -> bool:
+        """Queue a slow-brain trigger; immediately steer/preempt if higher priority than active turn."""
+        prio = TRIGGER_PRIORITY.get(reason, 15)
+        preempted = False
+        active_trigger: str | None = None
         with self._slow_lock:
-            # High-priority triggers (boon_modal / shop_modal) are never overwritten by lower ones
-            if self._pending_slow_trigger not in ("boon_modal", "shop_modal") or reason in ("boon_modal", "shop_modal"):
+            if prio >= self._pending_slow_priority:
                 self._pending_slow_trigger = reason
-                if screenshot_path:
+                self._pending_slow_priority = prio
+                if screenshot_path is not None or reason in DECISION_TRIGGERS:
                     self._pending_slow_shot = screenshot_path
+            if self._active_slow_trigger is not None and prio > self._active_slow_priority:
+                active_trigger = self._active_slow_trigger
+                self._pending_is_steer = True
+
+        if active_trigger is not None:
+            steer_note = f"[STEER INTERRUPT] 立即停止 {active_trigger}，优先响应 {reason}!"
+            st_res = self.slow_brain.steer_or_cancel(prio, steer_text=steer_note)
+            if st_res.get("mode"):
+                self.stats["steerMode"] = st_res["mode"]
+            if st_res.get("preempted"):
+                preempted = True
+                self.stats["steersSent"] += 1
+                self._log(
+                    f"STEER ({self.stats['steerMode']}): preempted active '{active_trigger}' (prio={self._active_slow_priority}) -> '{reason}' (prio={prio})"
+                )
+
         self._slow_wake.set()
+        return preempted
 
     def _slow_worker(self) -> None:
         last_slow_at = 0.0
         while not self._stop.is_set():
-            woke = self._slow_wake.wait(timeout=0.5)
+            self._slow_wake.wait(timeout=0.35)
             if self._stop.is_set():
                 break
             with self._view_lock:
@@ -794,9 +839,13 @@ class DualBrainRunner:
 
             with self._slow_lock:
                 trigger = self._pending_slow_trigger
+                prio = self._pending_slow_priority
                 shot_path = self._pending_slow_shot
+                is_steer = self._pending_is_steer
                 self._pending_slow_trigger = None
+                self._pending_slow_priority = -1
                 self._pending_slow_shot = None
+                self._pending_is_steer = False
             self._slow_wake.clear()
 
             now = time.monotonic()
@@ -805,18 +854,27 @@ class DualBrainRunner:
                 self.stats["voiceSegmentsSeen"] += len(voice_segs)
                 if not trigger:
                     trigger = "voice_command"
+                    prio = TRIGGER_PRIORITY["voice_command"]
             if not trigger:
                 if (view.get("enemyCount", 0) > 0) and (now - last_slow_at >= self.slow_interval):
                     trigger = "stance_review"
+                    prio = TRIGGER_PRIORITY["stance_review"]
                 else:
                     continue
 
+            target_model = getattr(self.slow_brain, "model_id", SLOW_MODEL_DEFAULT)
             events = self.bb.read_events(consumer="slow", advance=True, limit=8)
             plan = self.bb.read_plan()
-            prompt = build_slow_prompt(view, plan, trigger=trigger, events=events, voice_segments=voice_segs)
+            prompt = build_slow_prompt(
+                view,
+                plan,
+                trigger=trigger,
+                events=events,
+                voice_segments=voice_segs,
+                steer_interrupt=is_steer,
+            )
 
-            # Capture a fresh guest window screenshot on boon_modal or first combat assessment if not already given
-            if shot_path is None and trigger in ("boon_modal", "combat_start", "shop_modal"):
+            if trigger == "boon_modal" and shot_path is None and needs_boon_screenshot(view, force_image=self.attach_boon_image):
                 shot = self.client.capture_screenshot(
                     out_path=self.screenshot_dir / f"slow_{trigger}_{int(time.time() * 1000)}.png"
                 )
@@ -824,11 +882,48 @@ class DualBrainRunner:
                     shot_path = shot["path"]
                     self.stats["screenshotsCaptured"] += 1
 
-            self._log(f"SlowBrain ({self.stats['slowModel']}) triggered: {trigger} (img={'yes' if shot_path else 'no'})")
-            res = self.slow_brain.ask_json(prompt, image_path=shot_path)
+            with self._slow_lock:
+                self._active_slow_trigger = trigger
+                self._active_slow_priority = prio
+
+            self._log(
+                f"SlowBrain ({target_model}) triggered: {trigger} (prio={prio}, steer={is_steer}, img={'yes' if shot_path else 'no'})"
+            )
+            res = self.slow_brain.ask_json(
+                prompt,
+                image_path=shot_path,
+                priority=prio,
+            )
+
+            with self._slow_lock:
+                self._active_slow_trigger = None
+                self._active_slow_priority = -1
+
+            if res.get("steerMode"):
+                self.stats["steerMode"] = res["steerMode"]
             self.stats["slowCalls"] += 1
             if "latencyMs" in res:
                 self.stats["slowLatenciesMs"].append(res["latencyMs"])
+
+            # Discard cancelled stale turns completely and loop immediately to handle the preempting event!
+            if res.get("cancelled"):
+                self.stats["staleCancelled"] += 1
+                self._log(f"SlowBrain '{trigger}' cancelled cleanly ({res.get('latencyMs')}ms); stale output discarded.")
+                continue
+
+            # Also discard if a strictly higher-priority decision (e.g. boon_modal) arrived while this low-prio combat turn finished
+            with self._slow_lock:
+                superseded = (self._pending_slow_priority > prio) and (trigger in COMBAT_TRIGGERS)
+            if superseded:
+                self.stats["staleCancelled"] += 1
+                self._log(f"SlowBrain '{trigger}' superseded by higher-priority pending '{self._pending_slow_trigger}'; discarded.")
+                continue
+
+            if "latencyMs" in res:
+                if trigger in DECISION_TRIGGERS:
+                    self.stats["decisionSlowLatenciesMs"].append(res["latencyMs"])
+                else:
+                    self.stats["combatSlowLatenciesMs"].append(res["latencyMs"])
             last_slow_at = time.monotonic()
 
             if res.get("ok") and isinstance(res.get("data"), dict):
@@ -844,28 +939,30 @@ class DualBrainRunner:
                     self.stats["thoughtsShown"].append({
                         "ts": round(time.time(), 2),
                         "trigger": trigger,
+                        "model": target_model,
+                        "latencyMs": res.get("latencyMs"),
                         "stance": th_stance,
                         "combatStance": stance,
                         "text": thought,
                     })
                 if updated.get("boonDecision") and trigger == "boon_modal":
                     self.stats["boonDecision"] = updated["boonDecision"]
+                    if self.stats["boonDecisionReadyAt"] is None:
+                        self.stats["boonDecisionReadyAt"] = round(time.time(), 3)
                 self._log(
-                    f"SlowBrain OK ({res.get('latencyMs')}ms) stance={stance} thought={thought}"
+                    f"SlowBrain OK ({target_model}, {res.get('latencyMs')}ms) stance={stance} thought={thought}"
                     + (f" boon={updated.get('boonDecision')}" if trigger == "boon_modal" else "")
                 )
             else:
-                self._log(f"SlowBrain err ({res.get('latencyMs')}ms): {res.get('error')}")
-                # If boon_modal failed, ensure a graceful Gemini-persona fallback decision so run never stalls
+                self._log(f"SlowBrain err ({target_model}, {res.get('latencyMs')}ms): {res.get('error')}")
                 if trigger == "boon_modal":
                     boon_modal = (view.get("modals") or {}).get("boon") or {}
                     opts = boon_modal.get("options") or []
                     if opts:
-                        # Prefer highest rarity
                         rank = {"Heroic": 4, "Epic": 3, "Rare": 2, "Common": 1}
                         best_i, best_o = max(enumerate(opts, start=1), key=lambda kv: rank.get(kv[1].get("rarity"), 0))
                         fallback = {
-                            "thought": f"这个{best_o.get('rarity', '')}祝福超亮眼，果断拿下第{best_i}个！",
+                            "thought": f"这个{best_o.get('rarity', '')}祝福超亮眼，果断拿下第{best_i}个!",
                             "thoughtStance": "decision",
                             "combatTactic": {"stance": (plan.get("combatTactic") or {}).get("stance", "balanced")},
                             "boonDecision": {
@@ -881,6 +978,7 @@ class DualBrainRunner:
                         self.stats["thoughtsShown"].append({
                             "ts": round(time.time(), 2),
                             "trigger": trigger,
+                            "model": "fallback",
                             "stance": "decision",
                             "combatStance": (updated.get("combatTactic") or {}).get("stance", "balanced"),
                             "text": updated["thought"],
@@ -892,7 +990,7 @@ class DualBrainRunner:
             with self._view_lock:
                 view = self._latest_view
             if view is None:
-                time.sleep(0.2)
+                time.sleep(0.15)
                 continue
             plan = self.bb.read_plan()
             voice_segs = self.bb.read_voice_segments(consumer="fast", advance=True)
@@ -912,7 +1010,7 @@ class DualBrainRunner:
             else:
                 self._log(f"FastBrain err ({res.get('latencyMs')}ms): {res.get('error')}")
             elapsed = time.monotonic() - t0
-            wait_s = max(0.25, self.fast_interval - elapsed)
+            wait_s = max(0.2, self.fast_interval - elapsed)
             self._stop.wait(timeout=wait_s)
 
     def run(self) -> dict[str, Any]:
@@ -925,9 +1023,8 @@ class DualBrainRunner:
             )
             self.voice_thread.start()
 
-        # Seed initial Gemini community persona overhead thought right away so OBS sees it immediately
         init_plan = self.bb.read_plan()
-        init_thought = init_plan.get("thought") or format_overhead_thought("星光搭档上线！准备好一起无作弊打穿这间房啦~", "balanced")
+        init_thought = init_plan.get("thought") or format_overhead_thought("星光就位!先稳步走位，看准破绽一起拿下~", "balanced")
         self.client.set_thought(init_thought, stance="balanced", ttl=20.0)
         self.stats["thoughtsShown"].append({
             "ts": round(time.time(), 2),
@@ -947,6 +1044,7 @@ class DualBrainRunner:
         last_hp_pct: float | None = None
         cleared_at: float | None = None
         boon_granted_at: float | None = None
+        boon_opened_mono: float | None = None
 
         try:
             while time.monotonic() - started < self.max_seconds:
@@ -961,7 +1059,6 @@ class DualBrainRunner:
                     self._latest_view = view
                     fast_intent = dict(self._fast_intent)
 
-                # Record live native overhead CreateTextBox obstacle IDs confirmed by guest-probe.lua
                 th_info = view.get("thought")
                 if isinstance(th_info, dict) and th_info.get("active") and isinstance(th_info.get("obstacleId"), int):
                     oid = int(th_info["obstacleId"])
@@ -973,7 +1070,6 @@ class DualBrainRunner:
                 if self._initial_grant_seq is None:
                     self._initial_grant_seq = int(last_grant["seq"]) if isinstance(last_grant, dict) and last_grant.get("seq") is not None else 0
 
-                # Track combat start, HP drops, room clear, and boon modal triggers
                 enemy_cnt = int(view.get("enemyCount") or 0)
                 hero = view.get("hero") or {}
                 room_info = view.get("room") or {}
@@ -993,7 +1089,6 @@ class DualBrainRunner:
                             self._trigger_slow("hp_drop")
                         last_hp_pct = hp_pct
 
-                # Abort cleanly if hero died (never mistake wipe->Hub_Main for a room clear!)
                 if self.stats["sawCombat"] and hero.get("alive") is False:
                     self._log("Hero died during no-cheat combat; stopping run cleanly.")
                     self.stats["stopReason"] = "hero_died"
@@ -1005,7 +1100,7 @@ class DualBrainRunner:
                     self.stats["roomCleared"] = True
                     cleared_at = time.monotonic()
                     self._log("Combat room cleared (0 enemies remaining, zero cheats)!")
-                    self.bb.push_event("room_clear", "战斗房已清空！准备领取掉落物", priority="high")
+                    self.bb.push_event("room_clear", "战斗房已清空!准备领取掉落物", priority="high")
                     clear_thought = format_overhead_thought("漂亮!怪物全清掉啦，快去拿闪亮的祝福~", "decision")
                     self.client.set_thought(clear_thought, stance="decision", ttl=16.0)
                     self.stats["thoughtsShown"].append({
@@ -1022,12 +1117,16 @@ class DualBrainRunner:
                     op_key = str(boon_modal.get("opportunity") or "boon")
                     if op_key not in self._requested_boon_ops:
                         self._requested_boon_ops.add(op_key)
-                        shot = self.client.capture_screenshot(
-                            out_path=self.screenshot_dir / f"boon_{int(time.time() * 1000)}.png"
-                        )
-                        shot_path = shot["path"] if shot.get("ok") else None
-                        if shot.get("ok"):
-                            self.stats["screenshotsCaptured"] += 1
+                        boon_opened_mono = time.monotonic()
+                        self.stats["boonModalOpenedAt"] = round(time.time(), 3)
+                        shot_path = None
+                        if needs_boon_screenshot(view, force_image=self.attach_boon_image):
+                            shot = self.client.capture_screenshot(
+                                out_path=self.screenshot_dir / f"boon_{int(time.time() * 1000)}.png"
+                            )
+                            if shot.get("ok"):
+                                shot_path = shot["path"]
+                                self.stats["screenshotsCaptured"] += 1
                         self.bb.push_event(
                             "boon_modal",
                             f"打开祝福三选一({boon_modal.get('loot')})，共{len(boon_modal['options'])}项",
@@ -1037,13 +1136,12 @@ class DualBrainRunner:
                         )
                         self._trigger_slow("boon_modal", screenshot_path=shot_path)
 
-                # Check if a new boon grant arrived
                 if isinstance(last_grant, dict) and last_grant.get("seq") is not None:
                     if int(last_grant["seq"]) > (self._initial_grant_seq or 0) and self.stats["boonGranted"] is None:
                         self.stats["boonGranted"] = last_grant
                         boon_granted_at = time.monotonic()
                         self._log(f"Boon granted! {last_grant}")
-                        win_thought = format_overhead_thought(f"耶！{last_grant.get('name', '祝福')}到手，下一间继续冲~", "decision")
+                        win_thought = format_overhead_thought(f"耶!{last_grant.get('name', '祝福')}到手，继续冲~", "decision")
                         self.client.set_thought(win_thought, stance="decision", ttl=15.0)
                         self.stats["thoughtsShown"].append({
                             "ts": round(time.time(), 2),
@@ -1053,11 +1151,10 @@ class DualBrainRunner:
                             "text": win_thought,
                         })
 
-                # Execute 10 Hz pure-player motor step
                 plan = self.bb.read_plan()
                 step = compute_motor_step(
                     view, plan, fast_intent, self.motor_state, now=time.monotonic(),
-                    boon_display_pause=self.boon_display_pause,
+                    boon_preview_sec=self.boon_preview_sec,
                 )
                 stype = step.get("type")
                 if stype == "pad":
@@ -1078,6 +1175,10 @@ class DualBrainRunner:
                     self._log(f"FastBrain executed boon choose #{step['index']} ({step.get('name')}): {res_b}")
                     if res_b.get("ok"):
                         self.stats["boonChosen"] = True
+                        self.stats["boonClickedAt"] = round(time.time(), 3)
+                        if boon_opened_mono is not None and self.stats["boonDecisionE2ESec"] is None:
+                            self.stats["boonDecisionE2ESec"] = round(time.monotonic() - boon_opened_mono, 2)
+                            self._log(f"Boon modal -> click E2E: {self.stats['boonDecisionE2ESec']}s")
                 elif stype == "door_vote":
                     res_d = self.client.door_vote(step["op"], door_id=step.get("doorId"))
                     self._log(f"FastBrain executed door vote: {res_d}")
@@ -1086,7 +1187,6 @@ class DualBrainRunner:
                 elif stype == "cutscene_skip":
                     self.client.cutscene_skip()
 
-                # Optional pure-player co-op ally seat (reads ONLY its own view & writes own-input.txt)
                 if self.ally_client is not None:
                     try:
                         ally_view = self.ally_client.observe(capture=False)
@@ -1111,24 +1211,22 @@ class DualBrainRunner:
                     except Exception:
                         pass
 
-                # Check completion criteria
                 if self.goal == "combat_only" and self.stats["roomCleared"]:
-                    if cleared_at and time.monotonic() - cleared_at >= 2.0:
+                    if cleared_at and time.monotonic() - cleared_at >= 1.5:
                         self.stats["goalAchieved"] = True
                         self.stats["stopReason"] = "combat_cleared"
                         break
                 elif self.goal == "clear_and_boon":
                     if self.stats["roomCleared"] and self.stats["boonChosen"] and (
-                        (boon_granted_at and time.monotonic() - boon_granted_at >= 2.5)
-                        or (not modals.get("boon") and cleared_at and time.monotonic() - cleared_at >= 6.0)
+                        (boon_granted_at and time.monotonic() - boon_granted_at >= 1.8)
+                        or (not modals.get("boon") and cleared_at and time.monotonic() - cleared_at >= 5.0)
                     ):
                         self.stats["goalAchieved"] = True
                         self.stats["stopReason"] = "clear_and_boon_complete"
                         break
-                    # If room cleared with only non-modal pickup (e.g. MaxHealthDrop/MetaCurrency) collected
                     rewards_left = [r for r in (view.get("rewards") or []) if r.get("interactable", True)]
                     if self.stats["roomCleared"] and self.stats["rewardInteracted"] and not rewards_left and not modals.get("boon"):
-                        if cleared_at and time.monotonic() - cleared_at >= 6.0:
+                        if cleared_at and time.monotonic() - cleared_at >= 5.0:
                             self.stats["goalAchieved"] = True
                             self.stats["stopReason"] = "clear_and_pickup_complete"
                             break
@@ -1162,6 +1260,14 @@ class DualBrainRunner:
             self.stats["fastAvgLatencyMs"] = round(sum(self.stats["fastLatenciesMs"]) / len(self.stats["fastLatenciesMs"]), 1)
         if self.stats["slowLatenciesMs"]:
             self.stats["slowAvgLatencyMs"] = round(sum(self.stats["slowLatenciesMs"]) / len(self.stats["slowLatenciesMs"]), 1)
+        if self.stats["combatSlowLatenciesMs"]:
+            self.stats["combatSlowAvgLatencyMs"] = round(
+                sum(self.stats["combatSlowLatenciesMs"]) / len(self.stats["combatSlowLatenciesMs"]), 1
+            )
+        if self.stats["decisionSlowLatenciesMs"]:
+            self.stats["decisionSlowAvgLatencyMs"] = round(
+                sum(self.stats["decisionSlowLatenciesMs"]) / len(self.stats["decisionSlowLatenciesMs"]), 1
+            )
         return self.stats
 
 
@@ -1171,13 +1277,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--trio-root", default=None)
     parser.add_argument("--profile-dir", default=None)
     parser.add_argument("--state-dir", default=None)
+    parser.add_argument("--skills-dir", default=None, help="Override injected skills directory (default tools/player/skills)")
     parser.add_argument("--fast-model", default=FAST_MODEL_DEFAULT)
     parser.add_argument("--slow-model", default=SLOW_MODEL_DEFAULT)
+    parser.add_argument("--attach-boon-image", action="store_true", help="Force attaching PNG screenshot even when localized boon names are present")
     parser.add_argument("--goal", choices=("clear_and_boon", "combat_only", "duration"), default="clear_and_boon")
     parser.add_argument("--max-seconds", type=float, default=120.0)
-    parser.add_argument("--slow-interval", type=float, default=7.5)
+    parser.add_argument("--slow-interval", type=float, default=6.5)
     parser.add_argument("--fast-interval", type=float, default=1.6)
-    parser.add_argument("--boon-pause", type=float, default=1.4)
+    parser.add_argument("--boon-preview-sec", "--boon-pause", dest="boon_preview_sec", type=float, default=0.4)
     parser.add_argument("--no-voice", action="store_true")
     parser.add_argument("--voice-wav", default=None)
     parser.add_argument("--ally-seat", type=int, default=None, choices=(1, 2), help="Optional second pure-player co-op seat")
@@ -1185,6 +1293,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     state_dir = Path(args.state_dir) if args.state_dir else default_state_dir()
+    skills_dir = Path(args.skills_dir) if args.skills_dir else DEFAULT_SKILLS_DIR
+    fast_preamble, fast_skill_names = build_role_preamble("fast", skills_dir=skills_dir)
+    slow_preamble, slow_skill_names = build_role_preamble("slow", skills_dir=skills_dir)
+
     client = PlayerSeatClient(
         seat=args.seat,
         trio_root=args.trio_root,
@@ -1199,8 +1311,20 @@ def main(argv: list[str] | None = None) -> int:
             state_dir=state_dir,
         )
     brain_cwd = state_dir / "brain_cwd"
-    fast_brain = AgyBrainSession(model_id=args.fast_model, name="fast-brain", cwd=brain_cwd, timeout_sec=25.0)
-    slow_brain = AgyBrainSession(model_id=args.slow_model, name="slow-brain", cwd=brain_cwd, timeout_sec=45.0)
+    fast_brain = AgyBrainSession(
+        model_id=args.fast_model,
+        name="fast-brain",
+        cwd=brain_cwd,
+        timeout_sec=20.0,
+        system_preamble=fast_preamble,
+    )
+    slow_brain = AgyBrainSession(
+        model_id=args.slow_model,
+        name="slow-brain",
+        cwd=brain_cwd,
+        timeout_sec=35.0,
+        system_preamble=slow_preamble,
+    )
 
     runner = DualBrainRunner(
         client=client,
@@ -1210,7 +1334,9 @@ def main(argv: list[str] | None = None) -> int:
         max_seconds=args.max_seconds,
         slow_interval=args.slow_interval,
         fast_interval=args.fast_interval,
-        boon_display_pause=args.boon_pause,
+        boon_preview_sec=args.boon_preview_sec,
+        attach_boon_image=args.attach_boon_image,
+        injected_skills={"fast": fast_skill_names, "slow": slow_skill_names},
         enable_voice=not args.no_voice,
         voice_wav=Path(args.voice_wav) if args.voice_wav else None,
         screenshot_dir=state_dir / "screenshots",

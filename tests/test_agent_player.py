@@ -23,6 +23,7 @@ import agy_client  # noqa: E402
 import blackboard  # noqa: E402
 import cli  # noqa: E402
 import run_dual_brain as dual  # noqa: E402
+import skills as player_skills  # noqa: E402
 import voice_stream  # noqa: E402
 import window_capture  # noqa: E402
 
@@ -226,12 +227,15 @@ class TestAgyClientAccountRouting(unittest.TestCase):
 
 class TestSlowBrainDecisionsAndPersona(unittest.TestCase):
     def test_gemini_persona_and_boon_shop_door_decisions(self) -> None:
-        self.assertIn("Gemini 社区形象人设", dual.GEMINI_SLOW_SYSTEM_PROMPT)
-        self.assertIn("dodge_first", dual.GEMINI_SLOW_SYSTEM_PROMPT)
-        self.assertIn("high_dps", dual.GEMINI_SLOW_SYSTEM_PROMPT)
-        self.assertIn("boonDecision", dual.GEMINI_SLOW_SYSTEM_PROMPT)
-        self.assertIn("shopDecision", dual.GEMINI_SLOW_SYSTEM_PROMPT)
-        self.assertIn("doorDecision", dual.GEMINI_SLOW_SYSTEM_PROMPT)
+        slow_preamble, slow_names = dual.build_role_preamble("slow")
+        self.assertIn("Gemini", slow_preamble)
+        self.assertIn("dodge_first", slow_preamble)
+        self.assertIn("high_dps", slow_preamble)
+        self.assertIn("boonDecision", slow_preamble)
+        self.assertIn("shopDecision", slow_preamble)
+        self.assertIn("doorDecision", slow_preamble)
+        self.assertIn("gemini-persona", slow_names)
+        self.assertIn("boon-economy", slow_names)
 
         with tempfile.TemporaryDirectory() as td:
             bb = blackboard.Blackboard(Path(td))
@@ -348,30 +352,38 @@ class TestFastBrainStanceAndEndToEndLoop(unittest.TestCase):
         class MockFastBrain:
             model_id = "mock-hydrogen-low"
 
-            def ask_json(self, prompt_text: str, image_path: Any = None) -> dict[str, Any]:
+            def ask_json(self, prompt_text: str, image_path: Any = None,
+                         priority: int = 0, timeout_sec: Any = None) -> dict[str, Any]:
                 return {
                     "ok": True,
+                    "cancelled": False,
                     "latencyMs": 12.0,
                     "data": {"intent": "engage", "attackKind": "combo", "strafeSign": 1, "reason": "ok"},
                 }
+
+            def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                return {"preempted": False, "mode": "session/cancel+preempt"}
 
             def close(self) -> None:
                 pass
 
         class MockSlowBrain:
-            model_id = "mock-neon-high"
+            model_id = "gemini-4-neon-high"
+            steer_mode = "session/cancel+preempt"
 
             def __init__(self) -> None:
                 self.n = 0
 
-            def ask_json(self, prompt_text: str, image_path: Any = None) -> dict[str, Any]:
+            def ask_json(self, prompt_text: str, image_path: Any = None,
+                         priority: int = 0, timeout_sec: Any = None) -> dict[str, Any]:
                 self.n += 1
                 if "boon_modal" in prompt_text:
                     return {
                         "ok": True,
+                        "cancelled": False,
                         "latencyMs": 20.0,
                         "data": {
-                            "thought": "史诗阿波罗主攻太帅啦，马上选第2个！",
+                            "thought": "史诗阿波罗主攻太帅啦，马上选第2个!",
                             "thoughtStance": "decision",
                             "combatTactic": {"stance": "high_dps"},
                             "boonDecision": {"opportunity": "1/10/20", "index": 2, "name": "ApolloWeaponBoon", "reason": "史诗主攻"},
@@ -379,13 +391,17 @@ class TestFastBrainStanceAndEndToEndLoop(unittest.TestCase):
                     }
                 return {
                     "ok": True,
+                    "cancelled": False,
                     "latencyMs": 18.0,
                     "data": {
                         "thought": "先拉开距离稳一手，看准破绽再冲~",
                         "thoughtStance": "dodge_first",
-                        "combatTactic": {"stance": "dodge_first", "keepDistance": 235},
+                        "combatTactic": {"stance": "dodge_first", "keepDistance": 285},
                     },
                 }
+
+            def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                return {"preempted": False, "mode": self.steer_mode}
 
             def close(self) -> None:
                 pass
@@ -476,7 +492,7 @@ class TestFastBrainStanceAndEndToEndLoop(unittest.TestCase):
                 max_seconds=12.0,
                 slow_interval=1.0,
                 fast_interval=0.4,
-                boon_display_pause=0.1,
+                boon_preview_sec=0.1,
                 enable_voice=False,
             )
             summary = runner.run()
@@ -486,9 +502,210 @@ class TestFastBrainStanceAndEndToEndLoop(unittest.TestCase):
             self.assertTrue(summary["boonModalSeen"])
             self.assertTrue(summary["boonChosen"])
             self.assertEqual(summary["boonGranted"]["name"], "ApolloWeaponBoon")
+            self.assertIsNotNone(summary["boonDecisionE2ESec"])
             self.assertIn("dodge_first", summary["stancesObserved"])
             self.assertGreaterEqual(len(summary["thoughtsShown"]), 3)
             self.assertTrue((prof / "player-thought.txt").is_file())
+
+
+class TestInjectedSkillsAndSteerPreemption(unittest.TestCase):
+    def test_skills_discovery_role_filtering_and_xml_injection(self) -> None:
+        all_docs = player_skills.load_skills()
+        self.assertEqual(
+            player_skills.skill_names(all_docs),
+            ["boon-economy", "combat-tempo", "gemini-persona", "player-cli-contract"],
+        )
+        fast_docs = player_skills.load_skills(role="fast")
+        self.assertEqual(player_skills.skill_names(fast_docs), ["combat-tempo", "player-cli-contract"])
+        slow_docs = player_skills.load_skills(role="slow")
+        self.assertEqual(
+            player_skills.skill_names(slow_docs),
+            ["boon-economy", "combat-tempo", "gemini-persona", "player-cli-contract"],
+        )
+
+        xml = player_skills.render_injected_skills(slow_docs, role="slow")
+        self.assertIn('<injected_skills role="slow" count="4">', xml)
+        self.assertIn('<skill name="gemini-persona"', xml)
+        self.assertIn("自主判断思考深度", xml)
+        self.assertIn("[STEER INTERRUPT]", xml)
+        self.assertIn("</injected_skills>", xml)
+
+        # Custom --skills-dir override
+        with tempfile.TemporaryDirectory() as td:
+            custom = Path(td) / "demo-skill"
+            custom.mkdir()
+            (custom / "SKILL.md").write_text(
+                "---\nname: custom-tempo\ndescription: Custom test skill\napplies_to: [slow]\n---\nBe snappy.\n",
+                encoding="utf-8",
+            )
+            preamble, names = dual.build_role_preamble("slow", skills_dir=td)
+            self.assertEqual(names, ["custom-tempo"])
+            self.assertIn("Be snappy.", preamble)
+            _, fast_names = dual.build_role_preamble("fast", skills_dir=td)
+            self.assertEqual(fast_names, [])
+
+    def test_steering_capability_detection_and_ondemand_screenshot(self) -> None:
+        self.assertEqual(agy_client.SLOW_MODEL_DEFAULT, "gemini-4-neon-high")
+        self.assertTrue(
+            agy_client.detect_steering_support(
+                {"result": {"agentCapabilities": {"_meta": {"steering": {"supported": True}}}}}
+            )
+        )
+        self.assertFalse(
+            agy_client.detect_steering_support(
+                {"result": {"agentCapabilities": {"_meta": {"antigravity": {"tier": True}}}}}
+            )
+        )
+
+        # On-demand boon screenshot: False when localized displayNames already exist, True if missing or forced
+        complete_view = {
+            "modals": {
+                "boon": {
+                    "options": [
+                        {"index": 1, "name": "ApolloWeaponBoon", "displayName": "光耀打击"},
+                        {"index": 2, "name": "ApolloSprintBoon", "displayName": "炫目奔行"},
+                    ]
+                }
+            }
+        }
+        missing_name_view = {
+            "modals": {"boon": {"options": [{"index": 1, "name": "ApolloWeaponBoon"}]}}
+        }
+        self.assertFalse(dual.needs_boon_screenshot(complete_view, force_image=False))
+        self.assertTrue(dual.needs_boon_screenshot(complete_view, force_image=True))
+        self.assertTrue(dual.needs_boon_screenshot(missing_name_view, force_image=False))
+
+    def test_steer_preempts_inflight_stance_review_for_boon_modal(self) -> None:
+        """Verify boon_modal interrupts an active low-priority stance_review on neon-high and discards stale output."""
+        started_stale = threading.Event()
+        cancel_ev = threading.Event()
+        steer_prompts: list[str] = []
+
+        class PreemptableMockSlowBrain:
+            model_id = "gemini-4-neon-high"
+            steer_mode = "session/cancel+preempt"
+
+            def ask_json(self, prompt_text: str, image_path: Any = None,
+                         priority: int = 0, timeout_sec: Any = None) -> dict[str, Any]:
+                if "stance_review" in prompt_text or "combat_start" in prompt_text:
+                    started_stale.set()
+                    cancelled = cancel_ev.wait(timeout=4.0)
+                    if cancelled:
+                        return {"ok": False, "cancelled": True, "latencyMs": 15.0, "model": self.model_id, "steerMode": self.steer_mode}
+                    return {
+                        "ok": True,
+                        "cancelled": False,
+                        "latencyMs": 4000.0,
+                        "data": {"thought": "不应该被写入的过时战局", "combatTactic": {"stance": "dodge_first"}},
+                    }
+                steer_prompts.append(prompt_text)
+                return {
+                    "ok": True,
+                    "cancelled": False,
+                    "latencyMs": 22.0,
+                    "model": self.model_id,
+                    "steerMode": self.steer_mode,
+                    "data": {
+                        "thought": "抢占成功!拿下光耀打击!",
+                        "thoughtStance": "decision",
+                        "combatTactic": {"stance": "high_dps"},
+                        "boonDecision": {"opportunity": "9/1/1", "index": 2, "name": "ApolloWeaponBoon", "reason": "极速抢占决策"},
+                    },
+                }
+
+            def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                cancel_ev.set()
+                return {"preempted": True, "mode": self.steer_mode, "newPriority": new_priority}
+
+            def close(self) -> None:
+                cancel_ev.set()
+
+        class QuietMockFastBrain:
+            model_id = "gemini-4-hydrogen-low"
+
+            def ask_json(self, prompt_text: str, image_path: Any = None,
+                         priority: int = 0, timeout_sec: Any = None) -> dict[str, Any]:
+                return {"ok": True, "cancelled": False, "latencyMs": 5.0, "data": {"intent": "choose_boon", "boonChoiceIndex": 2}}
+
+            def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                return {"preempted": False, "mode": "session/cancel+preempt"}
+
+            def close(self) -> None:
+                pass
+
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "guest1"
+            prof.mkdir(parents=True, exist_ok=True)
+            client = cli.PlayerSeatClient(seat=1, profile_dir=prof, state_dir=Path(td) / "state")
+
+            combat_obs = {
+                "schema": 1, "connection": "joined", "seat": 1, "tick": 10,
+                "room": {"name": "F_Combat01", "inst": 1, "encounterActive": True, "encounterDone": False},
+                "hero": {"seat": 1, "x": 100, "y": 100, "hp": 30, "maxHp": 30, "alive": True},
+                "enemies": [{"key": "e1", "type": "Wretch", "x": 220, "y": 100, "hp": 20, "maxHp": 40, "alive": True}],
+                "rewards": [], "doors": [], "modals": {},
+            }
+            boon_obs = {
+                "schema": 1, "connection": "joined", "seat": 1, "tick": 20,
+                "room": {"name": "F_Combat01", "inst": 1, "encounterActive": False, "encounterDone": True},
+                "hero": {"seat": 1, "x": 100, "y": 100, "hp": 30, "maxHp": 30, "alive": True},
+                "enemies": [], "rewards": [], "doors": [],
+                "modals": {
+                    "boon": {
+                        "opportunity": "9/1/1",
+                        "loot": "ApolloUpgrade",
+                        "options": [
+                            {"index": 1, "name": "ApolloSprintBoon", "displayName": "炫目奔行", "rarity": "Common"},
+                            {"index": 2, "name": "ApolloWeaponBoon", "displayName": "光耀打击", "rarity": "Epic"},
+                        ],
+                    }
+                },
+            }
+            (prof / "player-observe.json").write_text(json.dumps(combat_obs), encoding="utf-8")
+
+            chosen_indices: list[int] = []
+
+            def sim_boon(choice: Any, opportunity: Any = None, timeout: float = 3.0) -> dict[str, Any]:
+                chosen_indices.append(int(choice))
+                granted_obs = dict(boon_obs)
+                granted_obs["modals"] = {"lastGrant": {"seq": 1, "loot": "ApolloUpgrade", "name": "ApolloWeaponBoon"}}
+                (prof / "player-observe.json").write_text(json.dumps(granted_obs), encoding="utf-8")
+                return {"ok": True, "reply": "1 ok"}
+
+            client.boon_choose = sim_boon  # type: ignore[method-assign]
+
+            def trigger_boon_midflight() -> None:
+                if started_stale.wait(timeout=3.0):
+                    time.sleep(0.05)
+                    (prof / "player-observe.json").write_text(json.dumps(boon_obs), encoding="utf-8")
+
+            inj = threading.Thread(target=trigger_boon_midflight, daemon=True)
+            inj.start()
+
+            runner = dual.DualBrainRunner(
+                client=client,
+                fast_brain=QuietMockFastBrain(),
+                slow_brain=PreemptableMockSlowBrain(),
+                goal="clear_and_boon",
+                max_seconds=8.0,
+                slow_interval=0.5,
+                fast_interval=0.5,
+                boon_preview_sec=0.05,
+                injected_skills={"fast": ["combat-tempo", "player-cli-contract"], "slow": ["boon-economy", "combat-tempo", "gemini-persona", "player-cli-contract"]},
+                enable_voice=False,
+            )
+            summary = runner.run()
+            inj.join(timeout=2.0)
+
+            self.assertTrue(summary["goalAchieved"], summary)
+            self.assertEqual(summary["slowModel"], "gemini-4-neon-high")
+            self.assertGreaterEqual(summary["steersSent"], 1)
+            self.assertGreaterEqual(summary["staleCancelled"], 1)
+            self.assertEqual(summary["steerMode"], "session/cancel+preempt")
+            self.assertEqual(chosen_indices, [2])
+            self.assertTrue(any("[STEER INTERRUPT]" in p for p in steer_prompts))
+            self.assertFalse(any("不应该被写入" in t["text"] for t in summary["thoughtsShown"]))
+            self.assertLess(summary["boonDecisionE2ESec"], 3.0)
 
 
 class TestGuestProbeIntegrity(unittest.TestCase):

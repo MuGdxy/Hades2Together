@@ -22,14 +22,26 @@ V1 玩家 Agent 系统严格遵循 **纯玩家视角** 与 **D040 访客零持�
 | `tools/player/blackboard.py` | 并发安全的共享黑板：`plan.json`（策略卡含 `combatTactic.stance`、`thought`、`persona`、`boonDecision`、`shopDecision`、`doorDecision`）、`events.jsonl` 与 `voice_index.jsonl`，快慢双脑通过 `cursors.json` 独立消费游标；提供 `write_thought_file()` 同步头顶气泡。 |
 | `tools/player/voice_stream.py` | 常驻录音流（Windows `winmm.dll` `waveIn*` 零依赖采音 + `--from-wav` 离线回放），逐帧计算 16-bit PCM RMS/Peak dBFS，丢弃低于阈值（默认 `-35 dBFS`）的静音/底噪，仅将高于阈值的语音段保存为 WAV 并索引到 `voice_index.jsonl`。 |
 | `tools/player/cli.py` | 纯玩家视角 CLI 与 `PlayerSeatClient` 库（`observe` / `screenshot` / `move` / `attack` / `use` / `stop` / `boon choose` / `door` / `talk` / `cutscene skip` / `thought set|clear` / `plan` / `event` / `voice`）。 |
-| `tools/player/agy_client.py` | 真实 Antigravity CLI（`agy acp`）常驻 JSON-RPC 会话客户端：支持模型切换（`gemini-4-hydrogen-low` / `gemini-4-neon-high`）、原生多模态 PNG 图像块（`promptCapabilities.image = true`）、Prompt Cache 复用；当 `AGENT_ANTIGRAVITY_GEMINI_DIR` 非空时自动注入 `--gemini-dir <dir> --app-data-dir antigravity-cli` 与 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`，避免子进程回退公司默认账号触发 403。 |
-| `tools/player/run_dual_brain.py` | 快慢双脑异步编排器 + 10 Hz 响应式纯玩家运动执行器 + 慢脑 Gemini 社区形象人设 Prompt 与决策校验器。 |
+| `tools/player/skills.py` + `tools/player/skills/*/SKILL.md` | 注入 Skill 体系（`combat-tempo`、`boon-economy`、`gemini-persona`、`player-cli-contract`），按角色（`fast`/`slow`）在 warm ACP 会话首轮注入 `<injected_skills>`，复用 Prompt Cache 且支持 `--skills-dir` 热替换。 |
+| `tools/player/agy_client.py` | 真实 Antigravity CLI（`agy acp`）常驻可打断 JSON-RPC 会话客户端：后台独立 `stdout` 读取线程 + 非阻塞 `stdin` 锁；自动探测 `_meta.steering.supported`（支持则用 `_session/steering`，否则发 ACP `session/cancel` 在 ~5–10 ms 内干净中断低优先级在途回合且保持 warm 会话不断开）；首轮自动注入 `system_preamble`（`<injected_skills>`）；当 `AGENT_ANTIGRAVITY_GEMINI_DIR` 非空时自动透传 `--gemini-dir <dir> --app-data-dir antigravity-cli` 与 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`（0 403）。 |
+| `tools/player/run_dual_brain.py` | 快慢双脑异步编排器 + 10 Hz 响应式纯玩家运动执行器 + 优先级 Steer 抢占调度（`boon_modal`/`shop_modal`/`door_choice`/`urgent_voice` > `hp_drop` > `combat_start`/`stance_review`）；慢脑始终保持 `gemini-4-neon-high`（零硬编码降档），由注入 Skill 自主调节思考深度，按需截图，`--boon-preview-sec` 默认 `0.4 s`。 |
 | `tools/player/live-agentplayer.ps1` | 三窗实机无作弊验收与 OBS 中文录像发布脚本（`--key agentplayer/live`）。 |
 
-## 3. 快慢双脑分工、攻击习惯与 Gemini 社区人设
+## 3. 快慢双脑分工、注入 Skill、Steer 抢占与 Gemini 社区人设
 
-### 3.1 慢脑定位与 Gemini 社区形象人设
-- **模型**：`gemini-4-neon-high`（Gemini 4 Neon, High 思考强度），事件驱动（开战、掉血、周期战术复盘、祝福三选一弹窗 + 真实窗口截图、商店/釜购买、清房选门、高分贝队友语音）异步唤醒。
+### 3.1 注入 Skill 清单（`tools/player/skills/*/SKILL.md`）
+行为规范全部抽离为可热改的注入 Skill，由 `tools/player/skills.py` 按 `applies_to` 在 warm ACP 会话首轮注入 `<injected_skills>`（后续回合直接复用 Prompt Cache，不重复拼接大段系统提示）：
+
+| Skill | 适用角色 | 核心规范 |
+|---|---|---|
+| `combat-tempo` | `fast`, `slow` | 引导慢脑（保持 `gemini-4-neon-high`，零硬编码降档）自主调节思考深度：战斗常规局势 1 步直出 JSON，复杂构筑/经济权衡再深入思考；收到 `[STEER INTERRUPT]` 立即丢弃旧上下文 |
+| `boon-economy` | `slow` | 祝福三选一、商店/釜购买、下间房门选择与整体构筑方向决策规范 |
+| `gemini-persona` | `slow` | Gemini 社区形象人设（亲切、机敏、轻快鼓励队友、偶尔小俏皮）与头顶原生 `CreateTextBox` 单行中文气泡格式规范 |
+| `player-cli-contract` | `fast`, `slow` | 纯玩家视角边界、零作弊契约、六键合法操作与黑板/语音流协议 |
+
+### 3.2 慢脑定位、Steer 抢占与 Gemini 社区形象人设
+- **模型**：始终保持 `gemini-4-neon-high`（Gemini 4 Neon, High 思考强度，零硬编码降档），通过 `combat-tempo/SKILL.md` 自主调节思考深度；事件驱动（开战、掉血、周期战术复盘、祝福三选一、商店/釜购买、清房选门、高分贝队友语音）异步唤醒。
+- **Steer 并发打断**：优先级分层 `boon_modal (100) / shop_modal (95) / door_choice (90) / urgent_voice (85) > hp_drop (50) > combat_start (20) / stance_review (10)`。高优先级事件到达且慢脑正忙于低优先级战局复盘时，立即向 warm ACP 会话发送 `_session/steering`（若 `_meta.steering.supported=true`）或 `session/cancel`（当前 `agy acp` 实测取消仅 ~5–10 ms），彻底丢弃旧结果并立刻发起 `[STEER INTERRUPT]` 回合。
 - **人设保持**：慢脑在系统提示词、头顶实时中文思考（12–30 字精炼气泡）、以及祝福/商店/战术理由中保持 **Gemini 社区形象人设**——亲切温暖、机敏灵动、轻快鼓励队友、偶尔小俏皮，同时强制严格 JSON 结构输出以保证决策解析 100% 稳定。
 - **头顶颜色编码**（使用 `()` 徽标避免 Hades II `CreateTextBox` 将 `[...]` 解析为样式标签）：
   - `dodge_first`（`(闪避优先)`）：清透天青色 `{0.55, 0.98, 1.0, 1}`
@@ -49,31 +61,44 @@ V1 玩家 Agent 系统严格遵循 **纯玩家视角** 与 **D040 访客零持�
 ## 4. 离线单测与实机验收结果
 
 ### 4.1 离线与本地单测
-- 新增 `tests/test_agent_player.py`（10 个用例，自动接入 `tests/all.py` 的 `python/unittest`）：覆盖纯玩家相对坐标观测与反作弊词拒绝、Win32 PNG 编码、共享黑板并发与快慢独立游标、常驻录音流 dBFS 静音过滤与 WAV 回环、`agy acp` 个人账号 `--gemini-dir` 透传与 JSON 提取、慢脑 Gemini 社区人设的**祝福三选一 / 商店购买 / 选门**决策、快脑 `dodge_first` vs `high_dps` 行为差异、完整战斗→清房→掉落物 `Use`→祝福决策→领取闭环模拟、以及 `guest-probe.lua` 无 BOM 与 D040 检查。
-- 全量测试 `python tests/all.py --tier all --lua "...\luatex.exe"`：
-  - 最终代码全量验收（job `PiX3LFIAYFKp`）：**110 PASS, 0 FAIL, 0 SKIP, 0 KNOWN-FAIL**（662.1 s，`python/unittest` 含全部 10 项 `test_agent_player.py` 用例）。
+- 新增 `tests/test_agent_player.py`（13 个用例，自动接入 `tests/all.py` 的 `python/unittest`）：覆盖纯玩家相对坐标观测与反作弊词拒绝、Win32 PNG 编码、共享黑板并发与快慢独立游标、常驻录音流 dBFS 静音过滤与 WAV 回环、`agy acp` 个人账号 `--gemini-dir` 透传与 `_meta.steering` 能力探测、`tools/player/skills.py` 扫描/角色过滤/`<injected_skills>` 注入与 `--skills-dir` 覆盖、慢脑在 `gemini-4-neon-high` 上执行低优先级 `stance_review` 时被 `boon_modal` 真实并发 Steer 抢占并丢弃旧输出、按需截图逻辑、慢脑 Gemini 社区人设的**祝福三选一 / 商店购买 / 选门**决策、快脑 `dodge_first` vs `high_dps` 行为差异、完整战斗→掉落物 `Use`→祝福决策→领取闭环模拟、以及 `guest-probe.lua` 无 BOM 检查。
+- 测试结果：
+  - V1 全量回归 `python tests/all.py --tier all`（job `PiX3LFIAYFKp`）：**110 PASS, 0 FAIL, 0 SKIP, 0 KNOWN-FAIL**（662.1 s）。
+  - V1.1 专项单测 + 离线全套 `python -m unittest tests/test_agent_player.py -v` + `python tests/all.py --tier offline`（job `z3Shwu5cm4JY`）：`test_agent_player.py` **13/13 OK**，离线全套 **57 PASS, 0 FAIL, 0 SKIP, 0 KNOWN-FAIL**（333.9 s，`python/unittest` 共 143 项用例全绿）。
 
-### 4.2 三窗无作弊实机验收与中文录像（`--key agentplayer/live`）
-- 命令：`.\tools\h2t.ps1 trio run --owner agentplayer --expect 10m --wait 3600 --cmd "& .\tools\player\live-agentplayer.ps1 -Out '$env:AGENT_SERVER_TMP\agentplayer-live-3' -Publish"`
-- 作业：**`CIhiwIl2IPeq`**（`exit code 0`，实机耗时 `84.1 s`，其中双脑闭环 `50.04 s`）。
-- 已发布中文录像：**`--key agentplayer/live`** → `videos/agentplayer-20261202-215509-272598.mp4`（时长 `58.4 s`，`notBlack = true`，`blackSeconds = 0`）。
-- 实机读回与抽帧核查（`god=OFF`，零作弊，双席纯玩家输入）：
-  1. **真实 Antigravity 快慢双脑（0 403）**：
-     - 快脑 `gemini-4-hydrogen-low`：**16/16 OK**，平均延迟 `2865.5 ms`；
-     - 慢脑 `gemini-4-neon-high`（Gemini 社区形象人设）：**3/3 OK**，平均延迟 `13294.5 ms`，实时附带本席访客窗口 PNG 截图（`shots = 2`，`640x358`）。
-  2. **无作弊清房 + 攻击习惯切换 + 头顶中文实时思考**：
-     - `F_Combat01` 无作弊清房成功（`roomCleared = True`，纯手柄输入 `padCmds = 279` + 协防席 `241`），观测到攻击习惯动态切换 `[balanced, high_dps]`（前序实机轮次 `EFhS2MrHcpei` 亦验证了 `[balanced, dodge_first]` 动态切闪避）；
-     - 角色头顶原生 `CreateTextBox` 成功挂接并实时刷新 6 次（原生 `obstacleId = [2000037, 2000157, 2000188, 2000206, 2000207, 2000210]`），录像抽帧清晰可见单行无缺字无遮挡气泡：
-       - `(均衡) 开局怪有点多，先法阵控场拉扯打，稳住节奏!`
-       - `(高输出) 只剩三个残血啦，趁现在火力全开一起收掉!`
-       - `(星光决策) 阿波罗来啦!拿光耀打击，大范围清怪超舒服!`
-  3. **掉落物交互 + 慢脑看图祝福三选一 + 快脑执行领取**：
-     - 清房自然掉落 `ApolloUpgrade`，快脑走近按纯玩家 `Use`（mask 16）弹出真实中文「阿波罗的祝福」三选一界面（`光耀打击` / `炫目奔行` / `明光汇流`）；
-     - 慢脑收到真实选项与窗口截图后在 `12.0 s` 内输出 `boonDecision = #1 ApolloWeaponBoon`（理由：“第一间房先拿核心普攻最香啦！光耀打击既加伤害又大幅扩大法杖挥击范围，清群怪手感直接起飞。”）并刷新头顶金色决策思考；
-     - 暂停 `2.0 s` 展示后快脑执行 `click boon 1`（`ok seat=1 verb=click`），祝福成功到账（`boonGranted = ApolloWeaponBoon`，`grantFx 1->2 (+1)`）。
+### 4.2 V1 vs V1.1 实机耗时与 Steer 抢占对比（均保持 `gemini-4-neon-high`）
+
+| 指标 | V1（`CIhiwIl2IPeq`，无 Steer / 无注入 Skill） | V1.1（`M9JXY5BGAHRe`，Steer 抢占 + 注入 Skill + 按需截图） | 改进 |
+|---|---:|---:|---|
+| 慢脑模型 | `gemini-4-neon-high` | `gemini-4-neon-high`（零硬编码降档） | 同模型纯 Skill 提速 |
+| 慢脑战斗期单次耗时 | `15.1 s / 12.7 s`（均 `13.9 s`） | `7.74 s / 5.36 s / 3.86 s`（均 `5.65 s`，warm 最低 `3.86 s`） | **-59.4%（warm 达 3.6× 提速）** |
+| 慢脑全局平均耗时 | `13.29 s` | `4.74 s` | **-64.3%** |
+| Steer 抢占触发 | `0 / 0`（干等 `stance_review` 约 6–7 s） | **`steersSent=1, staleCancelled=1`**（`session/cancel+preempt`，10 ms 取消过时 `stance_review`） | **消除排队空等** |
+| 祝福弹窗 → 点击领取 E2E | `~22.0 s`（6–7 s 排队 + 12.0 s 决策 + 2.0 s 停顿） | **`6.92 s`**（`0.02 s` Steer 抢占 + `6.24 s` 决策 + `0.4 s` 预览） | **-68.5%（3.2× 提速）** |
+| 整局清房+领祝福总耗时 | `50.04 s`（录像 `58.4 s`） | **`40.81 s`**（录像 `50.1 s`） | **-18.4%** |
+
+### 4.3 三窗无作弊实机验收与中文录像（`--key agentplayer/live`）
+- 命令：`.\tools\h2t.ps1 trio run --owner agentplayer --expect 10m --wait 3600 --cmd "& .\tools\player\live-agentplayer.ps1 -Out '$env:AGENT_SERVER_TMP\agentplayer-live-v11' -Publish"`
+- 作业：**`M9JXY5BGAHRe`**（`exit code 0`，实机耗时 `77.5 s`，双脑闭环 `40.81 s`）。
+- 已发布中文录像：**`--key agentplayer/live`** → `videos/agentplayer-20261202-223736-048818.mp4`（时长 `50.1 s`，`notBlack = true`，`blackSeconds = 0`，已覆盖旧版录像）。
+- 实机读回与关键时间线（`god=OFF`，零作弊，双席纯玩家输入）：
+  1. **真实 Antigravity 快慢双脑 + 注入 Skill（0 403）**：
+     - 快脑 `gemini-4-hydrogen-low`：**14/14 OK**，平均延迟 `2693.3 ms`，注入 Skill `[combat-tempo, player-cli-contract]`；
+     - 慢脑 `gemini-4-neon-high`（Gemini 社区人设）：**4/4 有效决策 OK + 1 次 Steer 干净取消**，战斗均时 `5652.5 ms`（warm 掉血响应 `3857.0 ms`），祝福决策 `6242.5 ms`，注入 Skill `[boon-economy, combat-tempo, gemini-persona, player-cli-contract]`。
+  2. **无作弊清房 + 攻击习惯切换 + 头顶单行中文气泡**：
+     - `F_Combat01` 无作弊清房成功（`roomCleared = True`，`padCmds = 317` + 协防席 `315`），攻击习惯动态切换 `[balanced, dodge_first]`；
+     - 角色头顶原生 `CreateTextBox` 刷新 7 次（原生 `obstacleId = [2000040, 2000106, 2000223, 2000312, 2000343, 2000359]`），全程单行清晰显示：
+       - `(均衡) 满血开局很稳，先法阵控场远程点怪!`（7.74 s）
+       - `(均衡) 全是脆皮和法师，边躲弹幕边快速点掉!`（5.36 s）
+       - `(闪避优先) 敌人贴脸还蓄力啦，先轻盈拉开再反打!`（3.86 s）
+       - `(星光决策) 光耀打击加普攻伤害和范围，超顺手冲它!`（6.24 s）
+  3. **实机 Steer 抢占 + 极速选领阿波罗祝福（E2E `6.92 s`）**：
+     - `22:37:15.49` 慢脑刚启动低优先级 `stance_review (prio=10)`；
+     - `22:37:15.79` 清房自然掉落 `ApolloUpgrade`，快脑按纯玩家 `Use` 弹出中文三选一弹窗；
+     - `22:37:16.01` 触发 **`STEER (session/cancel+preempt): preempted active 'stance_review' -> 'boon_modal'`**，`10 ms` 后旧回合被干净取消并丢弃（`steersSent=1, staleCancelled=1`），立即在 warm 会话上发出 `[STEER INTERRUPT]` 祝福决策；
+     - `22:37:22.27` 慢脑输出 `boonDecision = #1 ApolloWeaponBoon` 并刷新头顶气泡；`0.4 s` 预览后 `22:37:22.90` 快脑点击领取（`boonDecisionE2ESec = 6.92 s`，`boonGranted = ApolloWeaponBoon`，`grantFx 0->1 (+1)`）。
   4. **D040 隔离与存档安全**：
-     - Guest 1：`puppets = 18`，`viewGuard errors +0`，`gatePersist +0`，`gatePlatform +0`；
-     - Guest 2：`puppets = 18`，`viewGuard errors +0`，`gatePersist +0`，`gatePlatform +0`；
+     - Guest 1 & Guest 2 均为 `puppets = 18`，`viewGuard errors +0`，`gatePersist +0`，`gatePlatform +0`；
      - 真实 `C:\Users\81946\Saved Games\Hades II`（13 个文件）前后比对 `equal = true`。
 
 ### 4.3 已知边界与后续方向

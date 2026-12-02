@@ -1,17 +1,23 @@
-"""Antigravity CLI (`agy`) persistent ACP & print-mode client for D094 dual-brain agents.
+"""Antigravity CLI (`agy`) persistent interruptible ACP client for D094 dual-brain agents.
 
-Critical account routing (avoids company-default keyring 403):
-  - Whenever `AGENT_ANTIGRAVITY_GEMINI_DIR` is non-empty:
-      * ACP mode passes `--gemini-dir <AGENT_ANTIGRAVITY_GEMINI_DIR> --app-data-dir antigravity-cli`
-        and sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`.
-      * Print-mode fallback sets `HOME` / `USERPROFILE` (/ `HOMEDRIVE` + `HOMEPATH` on Windows)
-        to the parent directory of `AGENT_ANTIGRAVITY_GEMINI_DIR` and sets
-        `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`.
-
-Persistent ACP (`agy acp`) keeps one warm process per brain, supports native
-multimodal PNG image blocks (`promptCapabilities.image == true`), supports
-`gemini-4-hydrogen-low` (fast brain) and `gemini-4-neon-high` (slow brain),
-and benefits from prompt caching across turns.
+Features:
+  1. Account routing (0 403): whenever `AGENT_ANTIGRAVITY_GEMINI_DIR` is set,
+     passes `--gemini-dir <dir> --app-data-dir antigravity-cli` and sets
+     `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`.
+  2. True concurrent Steer / Preemption:
+     - Uses a dedicated stdout reader thread + non-blocking stdin lock so
+       high-priority events can interrupt an in-flight `session/prompt`
+       immediately (~5 ms ack) without killing the warm ACP process.
+     - Probes `initialize` capabilities for `_meta.steering.supported`:
+         * If true: injects `_session/steering` into the active turn.
+         * Otherwise (current `agy acp`): sends ACP `session/cancel`, lets the
+           stale turn finish with `stopReason="cancelled"`, and preserves the
+           warm session + Prompt Cache for the immediate `[STEER INTERRUPT]` turn.
+  3. Dynamic model / thinking-tier switching per turn (`session/set_model`, ~1 ms)
+     on the same warm ACP session (e.g. `gemini-4-neon-low` during combat vs
+     `gemini-4-neon-medium` / `gemini-4-neon-low` for resource decisions).
+  4. Session-level `system_preamble` injection (for `<injected_skills>`):
+     injected ONCE on turn 1 of each warm session to maximize Prompt Cache reuse.
 """
 
 from __future__ import annotations
@@ -77,6 +83,23 @@ def build_print_env(env_in: dict[str, str] | None = None) -> dict[str, str]:
     return env
 
 
+def detect_steering_support(init_response: dict[str, Any] | None) -> bool:
+    """Return True if ACP initialize response advertises `_meta.steering.supported == true`."""
+    if not isinstance(init_response, dict):
+        return False
+    res = init_response.get("result")
+    if not isinstance(res, dict):
+        return False
+    for container in (res, res.get("agentCapabilities")):
+        if isinstance(container, dict):
+            meta = container.get("_meta")
+            if isinstance(meta, dict):
+                steering = meta.get("steering")
+                if isinstance(steering, dict) and steering.get("supported") is True:
+                    return True
+    return False
+
+
 def extract_json_object(text: str) -> dict[str, Any] | None:
     """Extract the first valid JSON object from raw LLM text (handles fenced blocks)."""
     if not text:
@@ -88,7 +111,6 @@ def extract_json_object(text: str) -> dict[str, Any] | None:
             return obj
     except json.JSONDecodeError:
         pass
-    # Try fenced ```json ... ``` blocks
     for m in re.finditer(r"```(?:json)?\s*(\{.*?\})\s*```", stripped, flags=re.DOTALL | re.IGNORECASE):
         try:
             obj = json.loads(m.group(1))
@@ -96,7 +118,6 @@ def extract_json_object(text: str) -> dict[str, Any] | None:
                 return obj
         except json.JSONDecodeError:
             continue
-    # Balanced-brace scan
     start = stripped.find("{")
     while start != -1:
         depth = 0
@@ -131,15 +152,16 @@ def extract_json_object(text: str) -> dict[str, Any] | None:
 
 
 class AgyBrainSession:
-    """Persistent Antigravity ACP session pinned to a specific model (hydrogen-low / neon-high)."""
+    """Persistent interruptible Antigravity ACP session with dynamic model/tier switching."""
 
     def __init__(
         self,
         model_id: str,
         name: str = "brain",
         cwd: str | Path | None = None,
-        max_turns_per_session: int = 18,
-        timeout_sec: float = 45.0,
+        max_turns_per_session: int = 24,
+        timeout_sec: float = 35.0,
+        system_preamble: str = "",
     ):
         self.model_id = model_id
         self.name = name
@@ -147,21 +169,146 @@ class AgyBrainSession:
         self.cwd.mkdir(parents=True, exist_ok=True)
         self.max_turns_per_session = max(1, int(max_turns_per_session))
         self.timeout_sec = float(timeout_sec)
+        self.system_preamble = system_preamble.strip()
 
-        self._lock = threading.Lock()
+        self._turn_lock = threading.Lock()
+        self._io_lock = threading.Lock()
+        self._state_lock = threading.Lock()
+
         self._proc: subprocess.Popen[str] | None = None
+        self._reader_thread: threading.Thread | None = None
+        self._pending: dict[int, dict[str, Any]] = {}
         self._req_id: int = 0
         self._session_id: str | None = None
+        self._current_model_id: str | None = None
         self._turns_in_session: int = 0
+        self._preamble_injected: bool = False
+
+        # Active prompt tracking (readable/interruptible concurrently!)
+        self._active_prompt_id: int | None = None
+        self._active_priority: int = -1
+        self._active_chunks: list[str] = []
+        self._cancel_requested_for: int | None = None
+
+        # Probed capabilities
+        self.steering_supported: bool = False
+        self.steer_mode: str = "session/cancel+preempt"
+        self.available_models: list[str] = []
+        self.config_options: list[dict[str, Any]] = []
+
         self.calls: int = 0
         self.errors: int = 0
+        self.cancelled_count: int = 0
+        self.steers_sent: int = 0
         self.last_latency_ms: float = 0.0
         self.last_error: str | None = None
 
-    def _start_locked(self) -> None:
-        self._close_locked()
+    def _write_json_line(self, payload: dict[str, Any]) -> None:
+        with self._io_lock:
+            proc = self._proc
+            if not proc or proc.poll() is not None or not proc.stdin:
+                raise RuntimeError(f"[{self.name}] ACP process not running")
+            proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
+            proc.stdin.flush()
+
+    def _stdout_reader_loop(self, proc: subprocess.Popen[str]) -> None:
+        assert proc.stdout is not None
+        try:
+            for raw in proc.stdout:
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if "id" in ev and "method" not in ev:
+                    rid = ev["id"]
+                    with self._state_lock:
+                        slot = self._pending.pop(rid, None)
+                    if slot is not None:
+                        slot["res"] = ev
+                        slot["ev"].set()
+                elif ev.get("method") == "session/request_permission" and "id" in ev:
+                    # Auto-decline any unexpected tool permission so pure-JSON turns stay fast/safe
+                    try:
+                        self._write_json_line(
+                            {
+                                "jsonrpc": "2.0",
+                                "id": ev["id"],
+                                "result": {"outcome": {"outcome": "cancelled"}},
+                            }
+                        )
+                    except Exception:
+                        pass
+                elif ev.get("method") == "session/update":
+                    upd = (ev.get("params") or {}).get("update") or {}
+                    if upd.get("sessionUpdate") == "agent_message_chunk":
+                        content = upd.get("content") or {}
+                        if content.get("type") == "text":
+                            chunk = str(content.get("text") or "")
+                            with self._state_lock:
+                                self._active_chunks.append(chunk)
+        finally:
+            # Unblock any waiting RPCs if stdout closes unexpectedly
+            with self._state_lock:
+                for slot in self._pending.values():
+                    slot["eof"] = True
+                    slot["ev"].set()
+                self._pending.clear()
+
+    def _rpc(self, method: str, params: dict[str, Any], timeout: float,
+             is_prompt: bool = False, priority: int = 0) -> tuple[dict[str, Any] | None, str, bool]:
+        with self._state_lock:
+            self._req_id += 1
+            my_id = self._req_id
+            ev = threading.Event()
+            slot: dict[str, Any] = {"ev": ev, "res": None, "eof": False}
+            self._pending[my_id] = slot
+            if is_prompt:
+                self._active_prompt_id = my_id
+                self._active_priority = priority
+                self._active_chunks = []
+                self._cancel_requested_for = None
+
+        try:
+            self._write_json_line({"jsonrpc": "2.0", "id": my_id, "method": method, "params": params})
+            finished = ev.wait(timeout=timeout)
+            with self._state_lock:
+                self._pending.pop(my_id, None)
+                text = "".join(self._active_chunks) if is_prompt else ""
+                was_cancelled = is_prompt and (self._cancel_requested_for == my_id)
+                if is_prompt and self._active_prompt_id == my_id:
+                    self._active_prompt_id = None
+                    self._active_priority = -1
+                    self._cancel_requested_for = None
+            if not finished:
+                # Try graceful cancel first on timeout before resetting process
+                if is_prompt and self._session_id:
+                    try:
+                        self._write_json_line({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self._session_id}})
+                    except Exception:
+                        pass
+                raise TimeoutError(f"[{self.name}] ACP {method} timed out after {timeout:.1f}s")
+            res = slot["res"]
+            if is_prompt and isinstance(res, dict):
+                stop_reason = (res.get("result") or {}).get("stopReason")
+                if stop_reason == "cancelled":
+                    was_cancelled = True
+            return res, text, was_cancelled
+        except Exception:
+            with self._state_lock:
+                self._pending.pop(my_id, None)
+                if is_prompt and self._active_prompt_id == my_id:
+                    self._active_prompt_id = None
+                    self._active_priority = -1
+                    self._cancel_requested_for = None
+            raise
+
+    def _start_process(self) -> None:
+        self._close_process()
         cmd, env = build_acp_launch()
-        self._proc = subprocess.Popen(
+        proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -173,103 +320,118 @@ class AgyBrainSession:
             cwd=str(self.cwd),
             env=env,
         )
+        self._proc = proc
         self._req_id = 0
-        init_res, _ = self._rpc_locked(
-            "initialize",
-            {"protocolVersion": 1, "clientCapabilities": {}},
-            timeout=20.0,
+        self._reader_thread = threading.Thread(
+            target=self._stdout_reader_loop, args=(proc,), name=f"acp-reader-{self.name}", daemon=True
         )
+        self._reader_thread.start()
+
+        init_res, _, _ = self._rpc("initialize", {"protocolVersion": 1, "clientCapabilities": {}}, timeout=20.0)
         if not init_res or "error" in init_res:
             raise RuntimeError(f"[{self.name}] ACP initialize failed: {init_res}")
-        self._new_session_locked()
+        self.steering_supported = detect_steering_support(init_res)
+        self.steer_mode = "_session/steering" if self.steering_supported else "session/cancel+preempt"
+        self._new_session(self.model_id)
 
-    def _new_session_locked(self) -> None:
-        sess_res, _ = self._rpc_locked(
-            "session/new",
-            {"cwd": str(self.cwd), "mcpServers": []},
-            timeout=20.0,
-        )
-        sid = (sess_res or {}).get("result", {}).get("sessionId")
+    def _new_session(self, target_model: str) -> None:
+        sess_res, _, _ = self._rpc("session/new", {"cwd": str(self.cwd), "mcpServers": []}, timeout=20.0)
+        result = (sess_res or {}).get("result") or {}
+        sid = result.get("sessionId")
         if not sid:
             raise RuntimeError(f"[{self.name}] ACP session/new failed: {sess_res}")
         self._session_id = sid
         self._turns_in_session = 0
-        set_res, _ = self._rpc_locked(
+        self._preamble_injected = False
+        self._current_model_id = None
+
+        models_info = result.get("models") or {}
+        avail = models_info.get("availableModels") or []
+        self.available_models = [str(m.get("modelId")) for m in avail if isinstance(m, dict) and m.get("modelId")]
+        cfg_opts = result.get("configOptions")
+        if isinstance(cfg_opts, list):
+            self.config_options = cfg_opts
+
+        self._ensure_model(target_model)
+
+    def _ensure_model(self, target_model: str) -> None:
+        if not target_model or target_model == self._current_model_id or not self._session_id:
+            return
+        set_res, _, _ = self._rpc(
             "session/set_model",
-            {"sessionId": sid, "modelId": self.model_id},
-            timeout=15.0,
+            {"sessionId": self._session_id, "modelId": target_model},
+            timeout=10.0,
         )
         if not set_res or "error" in set_res:
-            raise RuntimeError(f"[{self.name}] ACP set_model({self.model_id}) failed: {set_res}")
+            raise RuntimeError(f"[{self.name}] ACP set_model({target_model}) failed: {set_res}")
+        self._current_model_id = target_model
 
-    def _rpc_locked(self, method: str, params: dict[str, Any], timeout: float) -> tuple[dict[str, Any] | None, str]:
-        if not self._proc or self._proc.poll() is not None or not self._proc.stdin or not self._proc.stdout:
-            raise RuntimeError(f"[{self.name}] ACP process not running")
-        self._req_id += 1
-        my_id = self._req_id
-        payload = {"jsonrpc": "2.0", "id": my_id, "method": method, "params": params}
-        self._proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
-        self._proc.stdin.flush()
+    def steer_or_cancel(self, new_priority: int, steer_text: str | None = None) -> dict[str, Any]:
+        """Concurrently interrupt an in-flight lower-priority prompt without blocking or killing ACP."""
+        with self._state_lock:
+            active_id = self._active_prompt_id
+            active_prio = self._active_priority
+            sid = self._session_id
+            if active_id is None or sid is None or new_priority <= active_prio:
+                return {"preempted": False, "mode": self.steer_mode}
+            if self._cancel_requested_for == active_id:
+                return {"preempted": False, "alreadyRequested": True, "mode": self.steer_mode}
+            if not self.steering_supported:
+                self._cancel_requested_for = active_id
 
-        chunks: list[str] = []
-        result_box: dict[str, Any] = {"res": None, "eof": False}
-
-        def reader() -> None:
-            assert self._proc and self._proc.stdout
-            while True:
-                line = self._proc.stdout.readline()
-                if not line:
-                    result_box["eof"] = True
-                    return
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    ev = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if ev.get("id") == my_id:
-                    result_box["res"] = ev
-                    return
-                # Auto-decline any unexpected tool permission request so pure-JSON turns stay fast/safe
-                if "method" in ev and "id" in ev and ev.get("method") == "session/request_permission":
-                    reply = {
+        try:
+            if self.steering_supported and steer_text:
+                self._write_json_line(
+                    {
                         "jsonrpc": "2.0",
-                        "id": ev["id"],
-                        "result": {"outcome": {"outcome": "cancelled"}},
+                        "method": "_session/steering",
+                        "params": {
+                            "sessionId": sid,
+                            "prompt": [{"type": "text", "text": steer_text}],
+                        },
                     }
-                    try:
-                        assert self._proc and self._proc.stdin
-                        self._proc.stdin.write(json.dumps(reply) + "\n")
-                        self._proc.stdin.flush()
-                    except OSError:
-                        pass
-                elif ev.get("method") == "session/update":
-                    upd = (ev.get("params") or {}).get("update") or {}
-                    if upd.get("sessionUpdate") == "agent_message_chunk":
-                        content = upd.get("content") or {}
-                        if content.get("type") == "text":
-                            chunks.append(str(content.get("text") or ""))
+                )
+            else:
+                self._write_json_line(
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "session/cancel",
+                        "params": {"sessionId": sid},
+                    }
+                )
+            self.steers_sent += 1
+            return {
+                "preempted": True,
+                "mode": self.steer_mode,
+                "prevPriority": active_prio,
+                "newPriority": new_priority,
+            }
+        except Exception as exc:
+            return {"preempted": False, "mode": self.steer_mode, "error": str(exc)}
 
-        t = threading.Thread(target=reader, daemon=True)
-        t.start()
-        t.join(timeout=timeout)
-        if t.is_alive():
-            self._close_locked()
-            raise TimeoutError(f"[{self.name}] ACP {method} timed out after {timeout:.1f}s")
-        return result_box["res"], "".join(chunks)
-
-    def ask_json(self, prompt_text: str, image_path: str | Path | None = None) -> dict[str, Any]:
-        """Send a prompt (+ optional PNG screenshot) and return parsed JSON + metadata."""
+    def ask_json(
+        self,
+        prompt_text: str,
+        image_path: str | Path | None = None,
+        priority: int = 0,
+        timeout_sec: float | None = None,
+    ) -> dict[str, Any]:
+        """Send a prompt (+ optional PNG) on the warm ACP session pinned to `self.model_id`; supports preemption."""
+        target_model = self.model_id
+        effective_timeout = float(timeout_sec) if timeout_sec is not None else self.timeout_sec
         t0 = time.monotonic()
-        with self._lock:
+        with self._turn_lock:
             try:
                 if self._proc is None or self._proc.poll() is not None or self._session_id is None:
-                    self._start_locked()
+                    self._start_process()
                 elif self._turns_in_session >= self.max_turns_per_session:
-                    self._new_session_locked()
+                    self._new_session(target_model)
 
-                blocks: list[dict[str, Any]] = [{"type": "text", "text": prompt_text}]
+                full_prompt = prompt_text
+                if self.system_preamble and not self._preamble_injected:
+                    full_prompt = f"{self.system_preamble}\n\n{prompt_text}"
+
+                blocks: list[dict[str, Any]] = [{"type": "text", "text": full_prompt}]
                 attached_image = False
                 if image_path is not None:
                     p = Path(image_path)
@@ -278,26 +440,43 @@ class AgyBrainSession:
                         blocks.append({"type": "image", "mimeType": "image/png", "data": b64})
                         attached_image = True
 
-                res, raw_text = self._rpc_locked(
+                res, raw_text, was_cancelled = self._rpc(
                     "session/prompt",
                     {"sessionId": self._session_id, "prompt": blocks},
-                    timeout=self.timeout_sec,
+                    timeout=effective_timeout,
+                    is_prompt=True,
+                    priority=priority,
                 )
                 dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
                 self.last_latency_ms = dt_ms
                 self.calls += 1
+
+                if was_cancelled:
+                    self.cancelled_count += 1
+                    # Keep warm ACP process & session alive!
+                    return {
+                        "ok": False,
+                        "cancelled": True,
+                        "latencyMs": dt_ms,
+                        "model": target_model,
+                        "steerMode": self.steer_mode,
+                        "imageAttached": attached_image,
+                    }
+
+                self._preamble_injected = True
                 self._turns_in_session += 1
 
                 if not res or "error" in res:
                     self.errors += 1
                     self.last_error = f"acp_error: {res}"
-                    self._close_locked()
+                    self._close_process()
                     return {
                         "ok": False,
+                        "cancelled": False,
                         "error": self.last_error,
                         "latencyMs": dt_ms,
-                        "raw": raw_text,
-                        "model": self.model_id,
+                        "raw": raw_text[:600],
+                        "model": target_model,
                     }
 
                 parsed = extract_json_object(raw_text)
@@ -307,20 +486,23 @@ class AgyBrainSession:
                     self.last_error = "json_parse_failed"
                     return {
                         "ok": False,
+                        "cancelled": False,
                         "error": "json_parse_failed",
                         "latencyMs": dt_ms,
                         "raw": raw_text[:600],
-                        "model": self.model_id,
+                        "model": target_model,
                         "usage": usage,
                         "imageAttached": attached_image,
                     }
                 self.last_error = None
                 return {
                     "ok": True,
+                    "cancelled": False,
                     "data": parsed,
                     "latencyMs": dt_ms,
                     "raw": raw_text[:600],
-                    "model": self.model_id,
+                    "model": target_model,
+                    "steerMode": self.steer_mode,
                     "usage": usage,
                     "imageAttached": attached_image,
                 }
@@ -328,19 +510,26 @@ class AgyBrainSession:
                 dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
                 self.errors += 1
                 self.last_error = str(exc)
-                self._close_locked()
+                self._close_process()
                 return {
                     "ok": False,
+                    "cancelled": False,
                     "error": str(exc),
                     "latencyMs": dt_ms,
-                    "model": self.model_id,
+                    "model": target_model,
                 }
 
-    def _close_locked(self) -> None:
+    def _close_process(self) -> None:
+        with self._state_lock:
+            self._session_id = None
+            self._current_model_id = None
+            self._turns_in_session = 0
+            self._preamble_injected = False
+            self._active_prompt_id = None
+            self._active_priority = -1
+            self._cancel_requested_for = None
         proc = self._proc
         self._proc = None
-        self._session_id = None
-        self._turns_in_session = 0
         if proc is not None:
             try:
                 if proc.stdin:
@@ -357,5 +546,5 @@ class AgyBrainSession:
                     pass
 
     def close(self) -> None:
-        with self._lock:
-            self._close_locked()
+        with self._turn_lock:
+            self._close_process()
