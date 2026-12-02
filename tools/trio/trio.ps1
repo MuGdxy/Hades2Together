@@ -537,7 +537,14 @@ function Get-TrioShots($Info) {
         $guard = if ($name -ceq 'server') {
             (Read-DualFields ((Read-DualText "$(Get-TrioProfile $Info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')).shotGuard
         } else { (Read-DualFields (Read-DualText "$(Get-TrioProfile $Info $name)\dual-probe-state.txt")).shotGuard }
-        $row = [ordered]@{ shotGuard = $guard; refused = 0; written = 0; writtenPaths = @(); scriptErrors = 0; logs = @() }
+        $redirect = if ($name -ceq 'server') {
+            $svStatus = Read-DualText "$(Get-TrioProfile $Info 'server')\status.txt"
+            if ($svStatus -cmatch '(?m)^savedGamesRedirect ([^\r\n]*)') { Read-DualFields $Matches[1] } else { $null }
+        } else {
+            $gv = Get-DualViewStatus $Info $name
+            if ($gv) { $gv.savedGamesRedirect } else { $null }
+        }
+        $row = [ordered]@{ shotGuard = $guard; savedGamesRedirect = $redirect; refused = 0; written = 0; writtenPaths = @(); scriptErrors = 0; logs = @() }
         # The engine log and the loader's copy of it (the larger count each: the engine may buffer).
         $ship = "$($Info.Root)\$name\Ship"
         $logs = @("$ship\Hades II.log") + @(Get-ChildItem -LiteralPath "$ship\ReturnOfModding" -Filter 'LogOutput.log*' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
@@ -1547,7 +1554,7 @@ function Invoke-TrioAction([string[]]$Words) {
             return [ordered]@{ seat = [int]$Words[1]; guest = $guest; queued = $segment; ownScript = (Write-DualOwnInput (Get-TrioInfo) @($segment) $guest) }
         }
         'weapon' {
-            # trio weapon <seat> <WeaponName>: stock EquipPlayerWeapon on the seat's hero (pred2 pre-state; seat 1 only).
+            # trio weapon <seat> <WeaponName>: stock EquipPlayerWeapon on seat 1 or native guest weapon equip on guest seats.
             if ($Words.Count -ne 3 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw 'Use trio weapon <1|2> <WeaponName>.' }
             $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 30000
             if (!$reply.ok) { throw "trio weapon: $($reply.header)" }

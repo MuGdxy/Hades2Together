@@ -1,6 +1,8 @@
 #pragma once
 #include "active-sample-runtime.hpp"
 #include "guest-staff.hpp"
+#include "known-folder-redirect.hpp"
+#include "local-device.hpp"
 
 namespace h2t_observe_runtime {
 inline const char* name(Install value) noexcept {
@@ -43,6 +45,19 @@ inline void bind(sol::table& ns) {
     // Optional final seat preserves the existing two-seat Lua ABI.
     const auto seat_id=[](sol::optional<std::uint64_t> seat){return seat.value_or(2u);};
     ns.set_function("h2t_guest_equip_staff", &h2t_players::equip_guest_staff);
+    ns.set_function("h2t_guest_equip_weapon", &h2t_players::equip_guest_weapon);
+    ns.set_function("h2t_local_device", &h2t_local_device::read_local);
+    ns.set_function("h2t_saved_games_redirect", [](sol::this_state script) {
+        auto out = sol::state_view(script).create_table();
+        const auto& st = h2t_saved_games::global();
+        out["active"] = st.active && st.hooked;
+        out["hooked"] = st.hooked;
+        out["status"] = st.status;
+        out["path"] = st.utf8_path;
+        out["hits"] = st.hits.load(std::memory_order_relaxed);
+        out["passthrough"] = st.passthrough.load(std::memory_order_relaxed);
+        return out;
+    });
     ns.set_function("h2t_guest_capacity", []() {
         const auto slots=h2t_players::Slots::current();
         return slots ? slots->capacity() : 0u;
@@ -215,6 +230,9 @@ inline void bind(sol::table& ns) {
             out["axisY"]=read<float>(handler+0x54);
             out["attack1"]=action_state(handler,game_base+0x5516c0);
             out["attack2"]=action_state(handler,game_base+0x5525a0);
+            out["attack3"]=action_state(handler,game_base+0x5523e0);
+            out["rush"]=action_state(handler,game_base+0x551a40);
+            out["shout"]=action_state(handler,game_base+0x551960);
         }
         return out;
     });
@@ -238,6 +256,9 @@ inline void bind(sol::table& ns) {
             out["handler_neutral"]=result.handler_neutral;
             out["attack1"]=result.attack1;
             out["attack2"]=result.attack2;
+            out["attack3"]=result.attack3;
+            out["rush"]=result.rush;
+            out["shout"]=result.shout;
         }
         return out;
     });

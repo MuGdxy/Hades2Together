@@ -91,4 +91,14 @@ state = ShotGuard.arm({ get_module_base_address = function() error("boom") end }
 eq(state.armed, false, "failing api")
 assert(state.reason:find("boom", 1, true), state.reason)
 
+-- 8. Loader SHGetKnownFolderPath(FOLDERID_SavedGames) redirect status line.
+eq(ShotGuard.savedGamesLine(nil),
+  "savedGamesRedirect active=false hooked=false status=unavailable hits=0 passthrough=0 path=none",
+  "absent loader redirect api")
+eq(ShotGuard.savedGamesLine({ h2t_saved_games_redirect = function()
+  return { active = true, hooked = true, status = "active", hits = 2, passthrough = 5, path = "C:\\Instance Dir\\SavedGames" }
+end }),
+  "savedGamesRedirect active=true hooked=true status=active hits=2 passthrough=5 path=C:\\Instance_Dir\\SavedGames",
+  "active loader redirect api")
+
 print("shot_guard: ok")

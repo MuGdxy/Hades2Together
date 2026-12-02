@@ -89,4 +89,3 @@ field	SessionMapState.SprintBonusProjectiles	世界	按弹体 id 记
 field	CurrentRun.CurrentRoom.HighValueBreakableIds	世界	房间可破坏物
 field	CurrentRun.CurrentRoom.Encounter.HoldKillPresentationForUnitDeaths	世界	遭遇数据
 field	SessionMapState.FiredChillKill	世界	按敌人 id 记
-field	MapState.EquippedWeapons	待定	原版只在给原版单位装备武器时填（EquipPlayerWeapon，UpgradeLogic.lua:815）；访客席的武器由原生装备（P2），随席需要每席武器装备（D058-4）。两席现在拿同一把法杖，共用这张表结果正确

@@ -153,6 +153,10 @@ function Guest.publish(state, ctx)
   local play, m = ctx.play, ctx.modules
   local extra = { "connection=" .. tostring(play.connection) .. " seat=" .. tostring(play.seat),
     ("guestPipeline generation=%s migrations=%d"):format(tostring(state.generation), state.migrations or 0) }
+  if ctx.game and ctx.game.SavedGamesRedirectLine then
+    local okRedir, redirLine = pcall(ctx.game.SavedGamesRedirectLine, ctx.game)
+    if okRedir and type(redirLine) == "string" then extra[#extra + 1] = redirLine end
+  end
   -- D088: the player's own closure file (client/closure_file.lua, Play:closureStep).
   local c = play.closure
   if c then

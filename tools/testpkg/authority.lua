@@ -5,9 +5,8 @@
 --   enter <map>    direct load of F_Test or F_Combat01 into a process without
 --                  a run (/AllowSaveLoad=false)
 --   weapon <seat> <WeaponName>
---                  stock EquipPlayerWeapon on the seat's hero (pred2 pre-state;
---                  the first seat only: a guest seat's unit has the native
---                  default staff, native/host-input/guest-staff.hpp)
+--                  stock EquipPlayerWeapon / native EquipGuestWeapon on any
+--                  bound seat's hero in its own context (D058-4)
 --   trait <seat> add <TraitName> [Rarity] | remove <TraitName>
 --                  stock GetProcessedTraitData + AddTraitToHero / RemoveTrait
 --                  in the seat's context (pred2 pre-state: "the seat holds
@@ -464,18 +463,9 @@ local function traitList(hero)
 end
 
 function Game:TestWeapon(seat, name)
-  local g = rom.game
-  -- Binding fact: only the retail player unit's seat can switch weapons (a
-  -- native guest unit has the default staff only).
-  if self:InputChannel(seat) ~= "stock" then return nil, "a guest unit has only the native default staff" end
-  local primary = g.WeaponSets and g.WeaponSets.HeroPrimaryWeapons or {}
-  local known = false
-  for _, weapon in ipairs(primary) do if weapon == name then known = true end end
-  if not known or type(g.WeaponData[name]) ~= "table" then return nil, "not a stock primary weapon" end
+  local ok, why = self:EquipSeatPrimaryWeapon(seat, name)
+  if not ok then return nil, why end
   local hero = seatHero(self, seat)
-  if type(hero) ~= "table" or type(g.CurrentRun) ~= "table" then return nil, "the seat has no hero" end
-  SeatContext.scoped(self:SeatContext(), g.CurrentRun, hero, g.EquipPlayerWeapon, g.WeaponData[name],
-    { SkipPresentation = true, LoadPackages = true })
   return traitList(hero)
 end
 

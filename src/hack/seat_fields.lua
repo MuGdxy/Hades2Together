@@ -64,6 +64,7 @@ Fields.LIST = {
   { "ChallengeEncounter", "PlayerTookDamage", nil, "CombatLogic.lua:1788" },
   { "CurrentRoom", "InvisTargetId", nil, "PowersLogic.lua:5023" },
   -- MapState (MapStateInit, RoomLogic.lua:295)
+  { "MapState", "EquippedWeapons", TABLE, "RoomLogic.lua:311" },
   { "MapState", "WeaponCharge", TABLE, "RoomLogic.lua:343" },
   { "MapState", "HealthBufferSources", TABLE, "RoomLogic.lua:326" },
   { "MapState", "HeroNotStopsProjectile", TABLE, "RoomLogic.lua:312" },

@@ -3,6 +3,7 @@
 -- (hack/input_route.lua), the local pad on a guest client. All native
 -- operations run from the original game update. Input receipts live in C++.
 local Host = {}
+local Actions = import("protocol/actions.lua")
 local Aim = import("hack/aim.lua")
 local Session = import("protocol/session.lua")
 
@@ -150,8 +151,8 @@ function Host.submit(game, frame)
   if not state then return false, "pad sampler is waiting for a room and hero" end
   if not Host.checkOwner(game) then return false, state.failure end
   if state.phase ~= "ready" then return false, state.phase end
-  if frame.buttons > 3 and (frame.buttons < 16 or frame.buttons > 19) then
-    return false, "pad sampler supports movement, Attack1, Attack2 and Use"
+  if Actions.clear(frame.buttons, Actions.NATIVE_FIRST) ~= 0 then
+    return false, "pad sampler supports movement, Attack1, Attack2, Attack3, Rush, Use and Shout"
   end
   -- Aim (hack/aim.lua): the hero turns to it before stock samples the press;
   -- the sampler itself gets aim 0.

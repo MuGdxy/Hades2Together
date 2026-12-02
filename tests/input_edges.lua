@@ -56,7 +56,7 @@ local function drain(e, receipt)
   return masks
 end
 
-local A1, A2, A3, RUSH, USE = 1, 2, 4, 8, 16
+local A1, A2, A3, RUSH, USE, SHOUT, SELECT, CANCEL = 1, 2, 4, 8, 16, 32, 64, 128
 
 test("button states between two samples: every press edge becomes down then up", function()
   eq(list(Edges.states(0, 0, 1)), "1,0", "tap from up")
@@ -145,14 +145,20 @@ test("a receipt that goes back (sampler reset) releases the queue and drops expi
   eq(Edges.line(2, e.stats):match("resets=(%d+) expired=(%d+)"), "2")
 end)
 
-test("buttons without a native sampler are stripped and counted by name", function()
+test("combat buttons (Attack3, Rush, Shout) pass through; menu buttons without a native sampler are stripped", function()
+  local combat = Edges.new()
+  Edges.push(combat, frame(1, RUSH + A3 + SHOUT, taps({ Rush = 1, Attack3 = 1, Shout = 1 })), Actions.NATIVE_SECONDARY)
+  local csample = Edges.take(combat, nil, 0)
+  eq(csample.buttons, RUSH + A3 + SHOUT, "Rush, Attack3 and Shout all reach the guest sampler")
+  eq(Edges.line(2, combat.stats):match("unsupported=(%S+)"), "none")
+
   local e = Edges.new()
-  Edges.push(e, frame(1, RUSH + A1, taps({ Rush = 1, Attack1 = 1, Attack3 = 2 })), Actions.NATIVE_SECONDARY)
+  Edges.push(e, frame(1, SELECT + A1, taps({ Select = 1, Attack1 = 1, Cancel = 2 })), Actions.NATIVE_SECONDARY)
   local sample = Edges.take(e, nil, 0)
-  eq(sample.buttons, A1, "Rush never reaches the sampler")
-  eq(e.stats.unsupported.Rush, 1); eq(e.stats.unsupported.Attack3, 2)
-  eq(Edges.line(2, e.stats):match("unsupported=(%S+)"), "Attack3:2,Rush:1")
-  -- Use: the first seat's sampler takes it, a secondary seat's does not.
+  eq(sample.buttons, A1, "Select and Cancel never reach the sampler")
+  eq(e.stats.unsupported.Select, 1); eq(e.stats.unsupported.Cancel, 2)
+  eq(Edges.line(2, e.stats):match("unsupported=(%S+)"), "Cancel:2,Select:1")
+  -- Use: the first seat's sampler takes it, a secondary seat's raw mask does not (Use runs in Lua).
   local first = Edges.new()
   Edges.push(first, frame(1, USE, nil), Actions.NATIVE_FIRST)
   eq(Edges.take(first, nil, 0).buttons, USE)
@@ -192,12 +198,13 @@ test("a CLI segment shorter than the sample period still goes out as taps", func
   local s = OwnInput.sample(own, 10.25) -- both short segments passed between two samples
   eq(s.buttons, 0, "both released at the sample")
   eq(s.taps[4], 1, "the Rush tap"); eq(s.taps[1], 1, "the Attack1 tap")
-  -- On the authority they become their own states (Rush stripped, counted).
+  -- On the authority both Rush and Attack1 become native states with unsupported=none.
   local e = Edges.new()
   Edges.push(e, { moveX = first.moveX, moveY = 0, aimX = 0, aimY = 0, buttons = first.buttons, seq = 1 }, Actions.NATIVE_SECONDARY)
   Edges.push(e, { moveX = s.moveX, moveY = 0, aimX = 0, aimY = 0, buttons = s.buttons, seq = 2, taps = s.taps }, Actions.NATIVE_SECONDARY)
-  eq(list(drain(e, true)), "0,1,0")
-  eq(e.stats.unsupported.Rush, 1)
+  eq(list(drain(e, true)), "0,9,0")
+  eq(e.stats.unsupported.Rush, nil)
+  eq(Edges.line(2, e.stats):match("unsupported=(%S+)"), "none")
   local last = OwnInput.sample(own, 10.6)
   eq(last.buttons, 0); eq(last.taps, nil); eq(own.segments, nil, "script over")
 end)

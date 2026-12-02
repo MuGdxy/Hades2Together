@@ -2,6 +2,7 @@
 -- point, staff and the seat hero table of the run. Part of the Game class (hack/game.lua).
 
 local GuestInput = import("hack/guest_input.lua")
+local Personal = import("hack/seat_personal.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")
 local Util = import("hack/game_util.lua")
@@ -159,23 +160,190 @@ function Game:GuestSpawnPoint(hero, joining)
   end
 end
 
-function Game:EquipGuestStaff(state)
-  local g, native = rom.game, state.native
-  if not native or not native.h2t_guest_equip_staff then return "guest weapon binding unavailable" end
+local function validPrimaryWeapon(g, name)
+  if not stockName(name) or type(g.WeaponData) ~= "table" or type(g.WeaponData[name]) ~= "table" then return false end
+  for _, weapon in ipairs(g.WeaponSets and g.WeaponSets.HeroPrimaryWeapons or {}) do
+    if weapon == name then return true end
+  end
+  return false
+end
+
+local function applyPrimaryToHeroWeapons(g, hero, primary)
+  local wdata = g.WeaponData or {}
+  for _, other in ipairs(g.WeaponSets and g.WeaponSets.HeroPrimaryWeapons or {}) do
+    if other ~= primary then
+      hero.Weapons[other] = nil
+      local otherData = wdata[other]
+      if type(otherData) == "table" and otherData.SecondaryWeapon then
+        hero.Weapons[otherData.SecondaryWeapon] = nil
+      end
+    end
+  end
+  hero.Weapons[primary] = true
+  local pdata = wdata[primary]
+  if type(pdata) == "table" and pdata.SecondaryWeapon then
+    hero.Weapons[pdata.SecondaryWeapon] = true
+  end
+end
+
+function Game:EquipGuestWeapon(state, preferredPrimary)
+  local g = rom.game
+  local native = state and state.native
+  if not native then return "guest weapon binding unavailable" end
+  if not native.h2t_guest_equip_weapon then
+    if not native.h2t_guest_equip_staff then return "guest weapon binding unavailable" end
+    local actor = self:BoundGuestUnit(state.seatId)
+    if not actor or not actor.Weapons or not actor.Weapons.WeaponStaffSwing then return "guest has no default staff" end
+    local sets = g.WeaponSets and g.WeaponSets.HeroWeaponSets
+    if not sets or not sets.WeaponStaffSwing then return "stock staff set unavailable" end
+    local function equip()
+      return native.h2t_guest_equip_staff(state.seatId, state.load, state.publication, actor.ObjectId, sets.WeaponStaffSwing)
+    end
+    local status = equip()
+    if status == "staff package not loaded" then
+      g.LoadPackages({ Name = "WeaponStaffSwing", IgnoreAssert = true })
+      if self:BoundGuestUnit(state.seatId) ~= actor then return "guest weapon owner changed" end
+      status = equip()
+    end
+    return status
+  end
+
   local actor = self:BoundGuestUnit(state.seatId)
-  if not actor or not actor.Weapons or not actor.Weapons.WeaponStaffSwing then return "guest has no default staff" end
+  if not actor or type(actor.Weapons) ~= "table" then return "guest has no weapons table" end
+  local primaries = g.WeaponSets and g.WeaponSets.HeroPrimaryWeapons or {}
   local sets = g.WeaponSets and g.WeaponSets.HeroWeaponSets
-  if not sets or not sets.WeaponStaffSwing then return "stock staff set unavailable" end
+  local wdata = g.WeaponData
+  if type(sets) ~= "table" or type(wdata) ~= "table" then return "stock weapon sets unavailable" end
+
+  local primary = preferredPrimary
+  if not primary then
+    for _, candidate in ipairs(primaries) do
+      if actor.Weapons[candidate] then primary = candidate; break end
+    end
+  end
+  if not primary then primary = g.HeroData and g.HeroData.DefaultWeapon end
+  if not stockName(primary) or type(wdata[primary]) ~= "table" then return "guest has no valid primary weapon" end
+  if preferredPrimary then applyPrimaryToHeroWeapons(g, actor, primary) end
+
+  local equipList, seenEquip = {}, {}
+  local function addEquip(name)
+    if stockName(name) and not seenEquip[name] then
+      seenEquip[name] = true
+      equipList[#equipList + 1] = name
+    end
+  end
+  for _, name in ipairs(g.GameData and g.GameData.WeaponEquipOrder or { "WeaponBlink", "WeaponCast", "WeaponCastArm" }) do
+    addEquip(name)
+    for _, linked in ipairs(sets[name] or {}) do addEquip(linked) end
+  end
+  local extraNames = {}
+  for name, enabled in pairs(actor.Weapons) do
+    if enabled and stockName(name) then extraNames[#extraNames + 1] = name end
+  end
+  table.sort(extraNames)
+  for _, name in ipairs(extraNames) do
+    addEquip(name)
+    for _, linked in ipairs(sets[name] or {}) do addEquip(linked) end
+  end
+  addEquip(primary)
+  for _, linked in ipairs(sets[primary] or {}) do addEquip(linked) end
+
+  local unequipList, seenUnequip = {}, {}
+  local function addUnequip(name)
+    if stockName(name) and not seenEquip[name] and not seenUnequip[name] then
+      seenUnequip[name] = true
+      unequipList[#unequipList + 1] = name
+    end
+  end
+  for _, other in ipairs(primaries) do
+    if other ~= primary then
+      addUnequip(other)
+      local otherData = wdata[other]
+      if type(otherData) == "table" and otherData.SecondaryWeapon then addUnequip(otherData.SecondaryWeapon) end
+      for _, linked in ipairs(sets[other] or {}) do addUnequip(linked) end
+    end
+  end
+
+  local missingPackages = g.GameData and g.GameData.MissingPackages or {}
+  local pkg = not missingPackages[primary] and primary or nil
   local function equip()
-    return native.h2t_guest_equip_staff(state.seatId, state.load, state.publication, actor.ObjectId, sets.WeaponStaffSwing)
+    return native.h2t_guest_equip_weapon(state.seatId, state.load, state.publication, actor.ObjectId, equipList, unequipList, pkg)
   end
   local status = equip()
-  if status == "staff package not loaded" then
-    g.LoadPackages({ Name="WeaponStaffSwing", IgnoreAssert=true })
+  if status == "weapon package not loaded" and pkg and type(g.LoadPackages) == "function" then
+    g.LoadPackages({ Name = pkg, IgnoreAssert = true })
     if self:BoundGuestUnit(state.seatId) ~= actor then return "guest weapon owner changed" end
     status = equip()
   end
+  if status == "equipped" then
+    state.equippedWeapon = primary
+    local run = g.CurrentRun
+    if type(run) == "table" and type(g.MapState) == "table" then
+      SeatContext.scoped(self:SeatContext(), run, actor, function()
+        g.MapState.EquippedWeapons = g.MapState.EquippedWeapons or {}
+        for _, name in ipairs(unequipList) do g.MapState.EquippedWeapons[name] = nil end
+        for _, name in ipairs(equipList) do g.MapState.EquippedWeapons[name] = true end
+        local pdata = wdata[primary]
+        if type(pdata) == "table" then
+          if pdata.SprintDisableEffectName and type(g.SetWeaponProperty) == "function" then
+            g.SetWeaponProperty({ WeaponName = "WeaponSprint", DestinationId = actor.ObjectId,
+              Property = "DisableFireWithEffect2", Value = pdata.SprintDisableEffectName })
+          end
+          if pdata.MaxAmmo and type(g.ReloadAmmo) == "function" then
+            pcall(g.ReloadAmmo, pdata)
+          end
+          local seqArgs = pdata.OnFiredFunctionArgs
+          if type(seqArgs) == "table" and type(seqArgs.SequencedAnimations) == "table" and seqArgs.SequencedAnimations[1]
+            and type(g.SetWeaponProperty) == "function" then
+            local initSeq = seqArgs.StartingAnimation or seqArgs.SequencedAnimations[1]
+            if type(initSeq) == "table" then
+              for propName, propVal in pairs(initSeq) do
+                g.SetWeaponProperty({ WeaponName = primary, DestinationId = actor.ObjectId,
+                  Property = propName, Value = propVal })
+              end
+            end
+          end
+        end
+        if type(g.OrderAndApplyPropertyChanges) == "function" then
+          local lookup = {}
+          for _, name in ipairs(equipList) do lookup[name] = true end
+          pcall(g.OrderAndApplyPropertyChanges, lookup)
+        end
+      end)
+    end
+  end
   return status
+end
+
+function Game:EquipGuestStaff(state)
+  return self:EquipGuestWeapon(state)
+end
+
+-- Equip a stock primary weapon on any bound seat hero (stock or guest) in its
+-- own seat context (D058-4: per-seat weapon choice).
+function Game:EquipSeatPrimaryWeapon(seat, name)
+  local g = rom.game
+  local channel = self:InputChannel(seat)
+  if not channel then return nil, "seat has no native input channel" end
+  if not validPrimaryWeapon(g, name) then return nil, "not a stock primary weapon" end
+  local hero = self:SeatHero(seat)
+  if type(hero) ~= "table" or type(g.CurrentRun) ~= "table" then return nil, "the seat has no hero" end
+  if channel == "guest" then
+    local guestState = GuestInput.states(self)[seat]
+    if not guestState then return nil, "guest state unavailable" end
+    local status = self:EquipGuestWeapon(guestState, name)
+    guestState.staffStatus = status
+    guestState.staffPublication = guestState.publication
+    if status ~= "equipped" then return nil, status end
+    if type(g.EquipPlayerWeapon) == "function" then
+      SeatContext.scoped(self:SeatContext(), g.CurrentRun, hero, g.EquipPlayerWeapon, g.WeaponData[name],
+        { SkipPresentation = true, LoadPackages = false, SkipAnimSwap = true })
+    end
+  else
+    SeatContext.scoped(self:SeatContext(), g.CurrentRun, hero, g.EquipPlayerWeapon, g.WeaponData[name],
+      { SkipPresentation = true, LoadPackages = true })
+  end
+  return true
 end
 
 function Game:GuestCombatRun(room)
@@ -203,9 +371,19 @@ function Game:EnsureGuestActor(state)
     if type(g.HeroData) ~= "table" or not stockName(g.HeroData.DefaultWeapon) then return false end
     state.attachAttempted = true
     local run = self:GuestCombatRun(state.room)
-    local actor
+    local actor, fresh
     if run and state.run == run and state.slot then
-      actor = SeatContext.createSeatHero(self:SeatContext(), g, run, state.slot)
+      local s = self:SeatContext()
+      actor, fresh = SeatContext.createSeatHero(s, g, run, state.slot)
+      if fresh and type(actor) == "table" and type(actor.Weapons) == "table" and s and s.personal and s.personal.attached then
+        local chosen = Personal.value(s.personal, g, state.seatId, "GameState", "PrimaryWeaponName")
+        if validPrimaryWeapon(g, chosen) and not actor.Weapons[chosen] then
+          applyPrimaryToHeroWeapons(g, actor, chosen)
+          if type(g.UpdateHeroTraitDictionary) == "function" then
+            SeatContext.scoped(s, run, actor, g.UpdateHeroTraitDictionary)
+          end
+        end
+      end
     else
       actor = g.CreateNewHero(nil, { WeaponName = g.HeroData.DefaultWeapon })
     end

@@ -86,4 +86,55 @@ assert(environment.import("protocol/messages.lua").validInput(frame, 4), "a fram
 local next = assert(capture:ReadLocalInput())
 assert(next.taps == nil and next.buttons == Actions.bit("Attack3"))
 assert(Input.frame(11, 3, next).taps == nil, "no taps field without an edge")
+
+-- Real device analog stick, right-stick aim, physical pad buttons, and foreground mouse aim
+-- via rom.data.h2t_local_device (nativeinput).
+held = {}
+capture:ReadLocalInput() -- clear held
+local facedAngles = {}
+game.GetLocation = function(args)
+  assert(args.Id == 99)
+  return { X = 100, Y = 200 }
+end
+game.SetAngle = function(args) facedAngles[#facedAngles + 1] = { id = args.Id, angle = args.Angle } end
+game.SetGoalAngle = function() end
+
+local localDev = { padConnected = true, padButtons = Actions.bit("Rush"), moveX = 0.375, moveY = -0.625,
+  aimX = 0, aimY = -0.8, mouseActive = false, cursorWorldX = 0, cursorWorldY = 0 }
+environment.rom.data = { h2t_local_device = function() return localDev end }
+
+-- 1. Short physical pad tap between 20 Hz samples is captured by SampleLocalControls.
+capture:SampleLocalControls() -- Rush down on physical pad
+localDev.padButtons = Actions.bit("Attack2") -- Rush released, Attack2 pressed on pad
+local padSample = assert(capture:ReadLocalInput())
+assert(padSample.moveX == 0.375 and padSample.moveY == -0.625, "analog left stick preserved")
+assert(padSample.buttons == Actions.bit("Attack2"), "physical pad Attack2 held")
+assert(padSample.taps and padSample.taps[4] == 1 and padSample.taps[2] == 1, "Rush tap + Attack2 edge")
+assert(padSample.aimX == 0 and padSample.aimY == -1, "right-stick aim normalized upward")
+assert(#facedAngles == 1 and facedAngles[1].id == 99 and facedAngles[1].angle == 90, "local hero faced right-stick aim on attack")
+assert(environment.import("protocol/messages.lua").validInput(Input.frame(12, 1, padSample, 2), 4))
+
+-- 2. Foreground mouse world aim (when pad is disconnected and window is not click-through).
+facedAngles = {}
+localDev = { padConnected = false, padButtons = 0, moveX = 0, moveY = 0, aimX = 0, aimY = 0,
+  mouseActive = true, cursorWorldX = 100, cursorWorldY = 350 } -- straight down (+Y -> 270 deg)
+held = { Attack3 = true }
+local mouseSample = assert(capture:ReadLocalInput())
+assert(mouseSample.buttons == Actions.bit("Attack3"))
+assert(mouseSample.aimX == 0 and mouseSample.aimY == 1, "cursor world vector normalized downward")
+assert(#facedAngles == 1 and facedAngles[1].angle == 270, "local hero faced cursor world aim on Attack3")
+
+-- 3. BlockUnsupportedControls lifts legacy H2TNativeInput blocks after hot reload.
+local lifted = {}
+game.SessionMapState = { PlayerControlBlocks = {
+  Attack3 = { H2TNativeInput = true },
+  Rush = { H2TNativeInput = true, OtherBlock = true },
+} }
+game.ToggleCombatControl = function(names, enabled, flag)
+  lifted[#lifted + 1] = { names = table.concat(names, ","), enabled = enabled, flag = flag }
+end
+assert(capture:BlockUnsupportedControls() == true)
+assert(#lifted == 1 and lifted[1].enabled == true and lifted[1].flag == "H2TNativeInput"
+  and lifted[1].names == "Attack3,Rush", "legacy H2TNativeInput control blocks lifted")
+
 print("local input capture passed")
