@@ -237,6 +237,10 @@ test("rules modules do not touch the game", function()
     ["hack/exit_door.lua"] = true, ["hack/room_sync_hook.lua"] = true, ["hack/seat_context_game.lua"] = true,
     ["hack/seat_down.lua"] = true, ["client/local_seat.lua"] = true, ["dev/status.lua"] = true,
     ["hack/own_config.lua"] = true, ["hack/dialogue.lua"] = true,
+    -- perseat's partition table names the GameState/CurrentRun keys it classifies.
+    ["gameplay/seat_state.lua"] = true,
+    -- The guest's local private dialogue (D075) runs the stock narrative in its own process.
+    ["client/talk_local.lua"] = true,
     ["def.lua"] = true,
     ["config.lua"] = true,
   }
