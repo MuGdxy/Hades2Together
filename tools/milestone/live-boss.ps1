@@ -30,8 +30,39 @@ $guardians = [ordered]@{
 
 function Unit-Text($u) { if (!$u) { return 'none' }; return "$($u.name)#$($u.id) hp=$($u.hp)/$($u.maxHp) stage=$($u.stage)/$($u.stages) end=$($u.end) phase=$($u.phase)/$($u.phases) inv=$($u.invulnerable) dead=$($u.dead) spawned=$($u.spawnedEncounter):$($u.spawnedAlive)" }
 function Guest-Text($rb) {
-    return (@('guest1', 'guest2') | ForEach-Object { $g = $rb.guests.$_; "$_ match=$($g.match) " + (($g.units | ForEach-Object { "$($_.n)#$($_.id) hp=$($_.hp)/$($_.mhp) al=$($_.al) puppet=$($_.puppet)" }) -join ',') }) -join '; '
+    return (@('guest1', 'guest2') | ForEach-Object { $g = $rb.guests.$_; "$_ match=$($g.match) puppets=$($g.puppets) errors=$($g.errors) " + (($g.units | ForEach-Object { "$($_.n)#$($_.id) hp=$($_.hp)/$($_.mhp) al=$($_.al) puppet=$($_.puppet)" }) -join ',') }) -join '; '
 }
+# The guests' view of a guardian (view-boss.txt, tools/trace/view-probe.lua): a puppet in each
+# guest's view (live), the same hp, the same health segment (how many of the stage health lines
+# the hp is at or below; the guest has the hp, not the server's stage field), and no View.update
+# error since the guardian's first edge. Notes each check; returns whether all hold.
+$script:guestErrors = @{}
+function Reset-GuestErrors($rb) { foreach ($n in 'guest1', 'guest2') { $script:guestErrors[$n] = [int]("0" + $rb.guests.$n.errors) } }
+function Health-Segment([string]$Lines, $Hp, $Max) {
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $frac = [double]::Parse([string]$Hp, $inv) / [double]::Parse([string]$Max, $inv)
+    $t = @(([string]$Lines -split ',') | Where-Object { $_ -cmatch '\A\d+:[0-9.]+\z' } | ForEach-Object { [double]::Parse(($_ -split ':')[1], $inv) })
+    return @($t | Where-Object { $frac -le $_ }).Count
+}
+function Guest-Check([string]$What, $rb, $u, [switch]$Dead) {
+    $all = $true
+    foreach ($n in 'guest1', 'guest2') {
+        $gv = $rb.guests.$n
+        $gu = @($gv.units | Where-Object { $_.id -ceq $u.id }) | Select-Object -First 1
+        $errs = [int]("0" + $gv.errors) - [int]$script:guestErrors[$n]
+        if ($Dead) {
+            $ok = (!$gu -or $gu.al -ceq 'false') -and $errs -le 0
+            $all = (Check $ok "$What $n`: guardian gone or not alive in the view, View.update errors +$errs, puppets=$($gv.puppets)") -and $all
+            continue
+        }
+        $segS = Health-Segment $u.lines $u.hp $u.maxHp
+        $segG = if ($gu) { Health-Segment $u.lines $gu.hp $gu.mhp } else { -1 }
+        $ok = $gu -and $gu.puppet -cne 'none' -and [int]("0" + $gv.puppets) -gt 0 -and $gu.hp -ceq $u.hp -and $segG -eq $segS -and $errs -le 0
+        $all = (Check $ok "$What $n`: puppet=$($gu.puppet) puppets=$($gv.puppets) hp=$($gu.hp)/$($gu.mhp) (server $($u.hp)) segment $segG (server $segS) View.update errors +$errs") -and $all
+    }
+    return $all
+}
+
 function Main-Unit($rb, [string]$Name) { return @($rb.server.units | Where-Object { $_.name -ceq $Name }) | Select-Object -First 1 }
 
 # Start of a guardian room: the encounter running (stage >= 1), no dialogue playing.
@@ -112,10 +143,12 @@ try {
         Wait-Fight $g
         $rb = Trio @('boss', 'status', '--unit', $g.boss, '--timeout', '5')
         $u = Main-Unit $rb $g.boss
+        if (!$script:guestErrors.Count) { Reset-GuestErrors $rb }
         $v = Read-State @('map', 'CurrentRun.CurrentRoom.Encounter.Name', 'CurrentRun.RunDepthCache', 'CurrentRun.BiomeDepthCache')
         $ok = @((Check ($u -and $u.stage -ceq '1' -and $u.dead -ceq 'false') "$key enter: $($g.boss) in stage 1 ($(Unit-Text $u))"),
             (Check ($v['CurrentRun.CurrentRoom.Encounter.Name'] -ceq $g.encounter) "$key enter: encounter $($v['CurrentRun.CurrentRoom.Encounter.Name'])"),
-            (Check ($rb.guestsMatch -eq $true) "$key enter: both guests show the guardian ($(Guest-Text $rb))")) -notcontains $false
+            (Check ($rb.guestsMatch -eq $true) "$key enter: both guests show the guardian ($(Guest-Text $rb))"),
+            (Guest-Check "$key enter" $rb $u)) -notcontains $false
         Row "$key enter" "reset new $($g.pre) --preset P2 (derived $($g.derived)), god all lock" "trio enter $($g.map) (stock door)" ("server encounter=$($v['CurrentRun.CurrentRoom.Encounter.Name']) depth=$($v['CurrentRun.RunDepthCache'])/$($v['CurrentRun.BiomeDepthCache']) $(Unit-Text $u) lines=$($u.lines); $(Guest-Text $rb)") $ok
         $saved = Trio @('checkpoint', 'save', $g.cp)
         $null = Check ($saved.checkpoint -cmatch 'stored=file') "$key checkpoint $($g.cp) written to its file ($($saved.checkpoint))"
@@ -144,7 +177,8 @@ try {
             $u = Main-Unit $p.after $g.boss
             $b = @($p.before | Where-Object { $_.name -ceq $g.boss }) | Select-Object -First 1
             $ok = @((Check ($u.stage -cmatch '\A\d+\z' -and [int]$u.stage -ge 2) "$key line: stage $($b.stage) -> $($u.stage) in $($p.stageMs) ms"),
-                (Check ($p.after.guestsMatch -eq $true) "$key line: guests show the server health ($(Guest-Text $p.after))")) -notcontains $false
+                (Check ($p.after.guestsMatch -eq $true) "$key line: guests show the server health ($(Guest-Text $p.after))"),
+                (Guest-Check "$key line" $p.after $u)) -notcontains $false
             Row "$key line" "checkpoint $($g.cp): $(Unit-Text $b)" ($lineArgs -join ' ') ("damage: $((@($p.damage) | ForEach-Object { "$($_.name) $($_.before)->$($_.after) stop=$($_.stop)" }) -join ', '); stage after $($p.stageMs) ms: $(Unit-Text $u); $(Guest-Text $p.after)") $ok
         } else { Row "$key line" "checkpoint $($g.cp)" ($lineArgs -join ' ') 'failed (see live.md)' $false; $script:failures += "$key line" }
 
@@ -173,7 +207,8 @@ try {
             $kills = "$key kill: CurrentRun.EnemyKills.$($g.boss) $($res["CurrentRun.EnemyKills.$($g.boss)"]) -> $($v["CurrentRun.EnemyKills.$($g.boss)"])"
             $ok = @((Check ($u.dead -ceq 'true') "$key kill: $($g.boss) dead"),
                 (Check ([int]("0" + ($v["CurrentRun.EnemyKills.$($g.boss)"] -replace 'nil', '0')) -gt [int]("0" + ($res["CurrentRun.EnemyKills.$($g.boss)"] -replace 'nil', '0'))) $kills),
-                (Check ($after.guestsMatch -eq $true) "$key kill: guests show it dead ($(Guest-Text $after))")) -notcontains $false
+                (Check ($after.guestsMatch -eq $true) "$key kill: guests show it dead ($(Guest-Text $after))"),
+                (Guest-Check "$key kill" $after $u -Dead)) -notcontains $false
             if ($g.runclear) {
                 $ok = @((Check ($v['CurrentRun.Cleared'] -ceq 'true') "$key kill: CurrentRun.Cleared (RecordRunCleared)"),
                     (Check ($after.server.screen.runClear -ceq 'true') "$key kill: run-clear screen open"), $ok) -notcontains $false

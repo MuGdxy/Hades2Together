@@ -107,8 +107,12 @@ do
     local screens = {}
     for name in pairs(type(rom.game.ActiveScreens) == "table" and rom.game.ActiveScreens or {}) do screens[#screens + 1] = tostring(name) end
     table.sort(screens)
-    local text = ("viewBoss tick=%s inst=%s room=%s count=%d screens=%s\n"):format(tostring(snap and snap.tick), tostring(snap and snap.room and snap.room.inst),
-      tostring(snap and snap.room and snap.room.name), #rows, #screens > 0 and table.concat(screens, ",") or "none") .. (#rows > 0 and (table.concat(rows, "\n") .. "\n") or "")
+    local puppets = 0
+    for _ in pairs(view and view.puppets and view.puppets.byKey or {}) do puppets = puppets + 1 end
+    local text = ("viewBoss tick=%s inst=%s room=%s count=%d screens=%s puppets=%d errors=%d held=%d\n"):format(tostring(snap and snap.tick),
+      tostring(snap and snap.room and snap.room.inst), tostring(snap and snap.room and snap.room.name), #rows,
+      #screens > 0 and table.concat(screens, ",") or "none", puppets, view and view.errors or 0, view and view.heldOnError or 0)
+      .. (#rows > 0 and (table.concat(rows, "\n") .. "\n") or "")
     if text == bossLast then return end
     bossLast = text
     local file = io.open(probeRoot .. "view-boss.txt", "w")
