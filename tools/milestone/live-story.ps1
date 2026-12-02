@@ -92,6 +92,7 @@ $Q = 'QuestUnlockMoros'
 function QuestPre([bool]$Complete) {
     $set = @('reset', 'new', 'Hub_Main', '--preset', 'P1-pre', '--night', 'F_Combat05',
         '--set', 'GameState.WorldUpgrades.WorldUpgradeQuestLog=true', '--set', 'GameState.WorldUpgradesAdded.WorldUpgradeQuestLog=true',
+        '--set', 'GameState.WorldUpgradesViewed.WorldUpgradeQuestLog=true', '--set', 'GameState.WorldUpgradesRevealed.WorldUpgradeQuestLog=true',
         '--set', 'GameState.TextLinesRecord.MorosGrantsQuestLog=true')
     if ($Complete) { $set += @('--set', 'GameState.TextLinesRecord.MorosFirstMeeting=true') }
     $null = Trio $set
