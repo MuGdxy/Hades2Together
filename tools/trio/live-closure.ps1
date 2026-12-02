@@ -14,8 +14,8 @@
 #   K4 clone        pre: wallet set 1 777 / 2 333, the night ended by CLI (both seats down: retail returns to the
 #                        crossroads)                                      action: a brand-new identity joins (newcomer.lua)
 #                   post: seated (hub), copied a random online player (origins Newcomer<GuestN>, the same wallet)
-#   K5 clone pick   pre: K4, trio clone Picked 1                         action: a second brand-new identity joins
-#                   post: origins Picked<Guest1>, the wallet of seat 1
+#   K5 clone pick   pre: K4, trio clone Picked 2 (the hash default for Picked would be Guest1)   action: a second brand-new identity joins
+#                   post: origins Picked<Guest2, the wallet of seat 2
 # The trio run's real Saved Games guard (compare before/after) is the isolation readback.
 # Run inside the lock:
 #   .\tools\h2t.ps1 trio run --owner scale --expect 30m --wait 1800 --cmd "& .\tools\trio\live-closure.ps1 -Out <dir> -Publish"
@@ -175,16 +175,16 @@ try {
     Row 'K4 全新身份 → 默认随机克隆一名在线玩家' "回营 map=$map；席 1 MetaCurrency=777，席 2 MetaCurrency=333" 'newcomer.lua 以全新身份 Newcomer 加入' "newcomer state=$($n4.state) seat=$($n4.seat); 来源=$origin(席 $src); seat$seat4 MetaCurrency=$($w4[$seat4].MetaCurrency); $(ServerLine 'join')" $ok
     $null = Check $ok "K4: Newcomer seated, copied $origin (seat $src)"
 
-    Note "`n## K5 clone (picked)`npre: trio clone Picked 1; action: a second brand-new identity joins"
-    $pick = Trio @('clone', 'Picked', '1')
+    Note "`n## K5 clone (picked)`npre: trio clone Picked 2 (the default would be Guest1); action: a second brand-new identity joins"
+    $pick = Trio @('clone', 'Picked', '2')
     $s5 = Start-Newcomer 'Picked'
     $null = Until { (NewcomerState $s5).state -cin 'joined', 'error' } 60
     $n5 = NewcomerState $s5
     $w5 = Wallets
     $seat5 = if ($n5.seat -cmatch '\A\d+\z') { [int]$n5.seat } else { 4 }
-    $ok = $n5.state -ceq 'joined' -and $w5.line -cmatch 'Picked<Guest1' -and $w5[$seat5].MetaCurrency -eq $w5[1].MetaCurrency
-    Row 'K5 CLI 指定克隆席 1' 'K4 后态' 'trio clone Picked 1；newcomer.lua 以全新身份 Picked 加入' "$($pick.header); newcomer state=$($n5.state) seat=$($n5.seat); seat$seat5 MetaCurrency=$($w5[$seat5].MetaCurrency) 席 1=$($w5[1].MetaCurrency); $($w5.line)" $ok
-    $null = Check $ok "K5: Picked copied Guest1 as picked (MetaCurrency $($w5[$seat5].MetaCurrency))"
+    $ok = $n5.state -ceq 'joined' -and $w5.line -cmatch 'Picked<Guest2' -and $w5[$seat5].MetaCurrency -eq $w5[2].MetaCurrency -and $w5[2].MetaCurrency -ne $w5[1].MetaCurrency
+    Row 'K5 CLI 指定克隆席 2（默认会选席 1）' 'K4 后态；按身份哈希 Picked 的默认来源是 Guest1' 'trio clone Picked 2；newcomer.lua 以全新身份 Picked 加入' "$($pick.header); newcomer state=$($n5.state) seat=$($n5.seat); seat$seat5 MetaCurrency=$($w5[$seat5].MetaCurrency) 席 2=$($w5[2].MetaCurrency) 席 1=$($w5[1].MetaCurrency); $($w5.line)" $ok
+    $null = Check $ok "K5: Picked copied Guest2 as picked, not the default Guest1 (MetaCurrency $($w5[$seat5].MetaCurrency))"
 } catch {
     Note "**ERROR** $_`n$($_.ScriptStackTrace)"
     $script:failures += "error: $_"
