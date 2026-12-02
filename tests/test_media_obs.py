@@ -378,5 +378,18 @@ class RebindTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
 
+
+class BlackSpanTests(unittest.TestCase):
+    """Per-second readback of a recording: an empty canvas (gray mean ~0) is black; the dark game is not."""
+
+    def test_restart_gap_then_content(self):
+        self.assertEqual(obs.black_spans([5.1, 0.0, 0.0, 0.0, 4.8, 3.3]), [[1, 4]])
+
+    def test_dark_game_is_content(self):
+        self.assertEqual(obs.black_spans([3.3, 4.9, 7.5, 10.9]), [])
+
+    def test_black_to_the_end(self):
+        self.assertEqual(obs.black_spans([6.0, 0.0, 0.0]), [[1, 3]])
+
 if __name__ == "__main__":
     unittest.main()

@@ -589,6 +589,32 @@ def frame_brightness(path: str, at: float) -> float | None:
     return round(sum(out.stdout) / len(out.stdout), 2) if out.stdout else None
 
 
+def luma_per_second(path: str) -> list[float]:
+    """Mean gray level of one frame per second (one ffmpeg pass, 32x18 gray frames)."""
+    exe = shutil.which("ffmpeg")
+    if not exe:
+        return []
+    out = subprocess.run([exe, "-v", "error", "-i", path, "-vf", "fps=1,scale=32:18,format=gray",
+                          "-f", "rawvideo", "-"], capture_output=True).stdout
+    size = 32 * 18
+    return [round(sum(out[i:i + size]) / size, 2) for i in range(0, len(out) - size + 1, size)]
+
+
+def black_spans(lumas: list[float], threshold: float = 0.5) -> list[list[int]]:
+    """[start, end) seconds where nothing is drawn (gray mean ~0: a restart gap, a lost capture).
+    The game itself is dark (3-12 on average in its own frames), so only an empty canvas counts."""
+    spans, start = [], None
+    for t, v in enumerate(lumas):
+        if v <= threshold and start is None:
+            start = t
+        elif v > threshold and start is not None:
+            spans.append([start, t])
+            start = None
+    if start is not None:
+        spans.append([start, len(lumas)])
+    return spans
+
+
 def probe(path: str) -> dict:
     p = Path(path)
     if not p.exists():
@@ -597,8 +623,14 @@ def probe(path: str) -> dict:
     frames = []
     if duration:
         frames = [{"t": round(duration * f, 2), "meanLuma": frame_brightness(path, duration * f)} for f in (0.25, 0.5, 0.75)]
+    # Per second: a restart of the set while recording (rebound, obs.py rebind) shows as one black
+    # span followed by content; a capture that never came back is black to the end.
+    lumas = luma_per_second(path)
+    spans = black_spans(lumas)
+    tail = len(lumas) - spans[-1][1] if spans else len(lumas)
     return {"file": str(p), "exists": True, "bytes": p.stat().st_size, "duration": duration, "frames": frames,
-            "notBlack": bool(frames) and all((f["meanLuma"] or 0) > 8 for f in frames)}
+            "notBlack": bool(frames) and all((f["meanLuma"] or 0) > 8 for f in frames),
+            "blackSpans": spans, "blackSeconds": sum(b - a for a, b in spans), "contentAtEndSeconds": tail}
 
 
 # ---------------------------------------------------------------- commands
@@ -801,7 +833,7 @@ def cmd_stop(args) -> dict:
         result["warning"] = "OBS is not reachable; nothing to stop"
     if result.get("file"):
         wait_stable(Path(result["file"]))
-        result.update({k: v for k, v in probe(result["file"]).items() if k in ("bytes", "duration", "frames", "notBlack")})
+        result.update({k: v for k, v in probe(result["file"]).items() if k in ("bytes", "duration", "frames", "notBlack", "blackSpans", "blackSeconds", "contentAtEndSeconds")})
     if state.get("launchedObs") and state.get("obsPid"):
         result["obs"] = close_obs(state["obsPid"]) if state["obsPid"] in obs_processes() else "already exited"
         result["globalConfig"] = restore_global_shared(state_path, state.get("globalBackup", {}))
