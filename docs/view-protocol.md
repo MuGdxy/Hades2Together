@@ -120,13 +120,13 @@ roomSync phase=running inst=7 room=F_Combat01 ready=2@1733071234.512 wait=none s
 | `votes` | 长度 `maxPlayers` 的数组：`confirm`、`cancel`、`pending`（未表态）、`offline` |
 | `res` | 只在结束后出现：`go`（全员确认）、`void`（作废）、`timeout`（到点传送并过门） |
 
-## 对话与选项投票（D056/D057）
+## NPC 对话与主线投票（D056/D057/D063）
 
 规则、原版依据与 CLI 见 [dialogue.md](dialogue.md)。
 
 - 访客 → 权威：`{ t = "talk", op = "advance"|"vote", k = <1..8>? }`（`Messages.talk`/`validTalk`；`k` 只随 `vote` 且必须有；席位由连接决定）。在访客发送白名单（`Client.SEND.talk = "choice"`）。权威在下一个服务器步以该连接的席位调用 `Game:Talk`；格式错误回 `error "invalid talk"`，被拒绝回 `error "talk <op>: <原因>"`（都不断开）。
-- snap2 `room.dlg`：对话进行时的状态（`id`、`name`、`by` 发起席、`src`、`n` 行号、`sp`/`key`/`raw`/`pt`/`box`/`nar` 这一行的说话者、文本键或原文、头像、框、旁白、`wait` = `advance`/`choice`/`none`、`ch` 选项键、`vote = { left, votes, res, dec }`，`votes` 每席 `k`/`0` 未投/`-1` 离线）。没有对话时省略。校验 `Messages.validDialogue`。
-- `hud[席].blk = true`：权威阻断该席输入（对话中）；访客本地英雄暂停在权威位置（`ownSeat pausedBy=blocked`）。不阻断时省略。
+- snap2 `room.dlg`：列表，每个正在对话的席一项（D063 各自对话；`by` 交互者，`sh` 共享对话 D064）。每项：`id`、`name`、`by`、`src`、`n` 行号、`sp`/`key`/`raw`/`pt`/`box`/`nar` 这一行的说话者、文本键或原文、头像、框、旁白、`wait` = `advance`/`choice`/`none`、`ch` 选项键、`vote = { left, votes, res, dec }`（只在主线选择），`votes` 每席 `k`/`0` 未投/`-1` 离线）。没有对话时省略。校验 `Messages.validDialogue`。只带键，不带本地化后的字符串（D065）。
+- `hud[席].blk = true`：权威阻断该席输入（`Game:SeatInputBlock`；对话只阻断交互者本席）；访客本地英雄暂停在权威位置（`ownSeat pausedBy=blocked`）。不阻断时省略。
 
 ## ev2 与 §9 的差异
 

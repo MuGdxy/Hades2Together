@@ -185,7 +185,7 @@ local ENTITY_NUMBERS = { "x", "y", "a", "vx", "vy", "hp", "mhp", "vis", "sc", "s
 local ACT_PHASES = set("charge", "fire", "recover", "spawn")
 Messages.ACT_PHASES = ACT_PHASES
 local ACT_FIELDS = set("w", "ph", "t0")
-local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg")
+local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat")
 -- Cross-room exit vote (D039, authority/exit_vote.lua): the prompt is state.
 local EXIT_FIELDS = set("id", "door", "to", "reward", "initiator", "t0", "deadline", "left", "votes", "res")
 local EXIT_VOTES = set("confirm", "cancel", "pending", "offline")
@@ -243,13 +243,22 @@ function Messages.validExit(exit)
     and optional(exit.res, function(v) return EXIT_RESULTS[v] == true end)
 end
 
--- Dialogue as state (D056, authority/dialogue.lua): the stock dialogue line
--- every window shows and the choice vote (D057). Text is a stock help text
--- key (key) or, for a line without one, the stock raw text (raw).
-local DLG_FIELDS = set("id", "name", "by", "src", "n", "sp", "key", "raw", "pt", "box", "nar", "wait", "ch", "vote")
+-- Dialogue as state (D056/D063, authority/dialogue.lua): the stock dialogue
+-- line a talker's window shows and the main story vote (D057). Text is a stock
+-- help text key (key) or, for a line without one, the stock raw text (raw).
+local DLG_FIELDS = set("id", "name", "by", "src", "n", "sh", "sp", "key", "raw", "pt", "box", "nar", "wait", "ch", "vote")
 local DLG_VOTE_FIELDS = set("left", "votes", "res", "dec")
 local DLG_WAITS = set("advance", "choice", "none")
-Messages.TALK_OPS = set("advance", "vote")
+Messages.TALK_OPS = set("advance", "vote", "cancel")
+-- D066 gathering for a main story dialogue: why each seat is awaited.
+local GATHER_FIELDS = set("id", "by", "npc", "name", "wait")
+local GATHER_REASONS = set("ok", "talking", "far", "offline")
+
+function Messages.validGather(gt)
+  return type(gt) == "table" and onlyKeys(gt, GATHER_FIELDS) and isId(gt.id) and isSeat(gt.by)
+    and Messages.validResourceName(gt.npc) and Messages.validResourceName(gt.name)
+    and denseArray(gt.wait, VIEW_LIMITS.seats, function(v) return GATHER_REASONS[v] == true end) and #gt.wait >= 1
+end
 Messages.MAX_TALK_CHOICES = 8
 
 function Messages.validRawText(text)
@@ -263,6 +272,7 @@ function Messages.validDialogue(d)
     if not optional(d[key], Messages.validResourceName) then return false end
   end
   if not optional(d.raw, Messages.validRawText) or not optional(d.nar, function(v) return v == true end)
+    or not optional(d.sh, function(v) return v == true end)
     or not optional(d.wait, function(v) return DLG_WAITS[v] == true end) then return false end
   if d.ch ~= nil and not (denseArray(d.ch, Messages.MAX_TALK_CHOICES, Messages.validResourceName) and #d.ch >= 1) then
     return false
@@ -277,7 +287,12 @@ end
 
 local function validRoom2(room)
   return type(room) == "table" and onlyKeys(room, ROOM_FIELDS) and Messages.validResourceName(room.name)
-    and optional(room.exit, Messages.validExit) and optional(room.dlg, Messages.validDialogue)
+    and optional(room.exit, Messages.validExit)
+    and optional(room.gat, Messages.validGather)
+    -- D063: one dialogue per seat in a dialogue (its talker in by), in seat order.
+    and optional(room.dlg, function(list)
+      return denseArray(list, VIEW_LIMITS.seats, Messages.validDialogue) and #list >= 1
+    end)
     and isId(room.inst) and type(room.exits) == "boolean" and type(room.combat) == "boolean"
     and optional(room.sync, function(v) return SYNC_STATES[v] == true end)
     and optional(room.wait, function(v) return denseArray(v, VIEW_LIMITS.seats, isSeat) end)

@@ -149,8 +149,10 @@
 | `guests=<地图>` | 两名访客的本地房间、视图房间都是该地图且实例已对齐 |
 | `credits=done\|rolling\|none` | 片尾：`CurrentRun.PlayedTrueEnding`（PresentationBiomeI.lua:2465）/ 在 `EndCredits01` / 都不是 |
 | `vote=<phase>` | 服务器 `status.txt` 的 `exitVote phase`（`idle`、`voting`） |
-| `talk=<idle\|playing\|advance\|choice\|decided>` | 服务器 `talk phase` / 当前 `talkLine wait` / 本行或上一行投票已有结果（`docs/dialogue.md`） |
-| `talkline=<n>` | 服务器当前对话显示第 n 行 |
+| `talk=<idle\|playing\|advance\|choice\|decided>` | 任一席：服务器 `talk phase` / 某席 `talkLine wait` / 某席的选择已有结果（`docs/dialogue.md`） |
+| `talkline=<n>` | 服务器上某一席的对话显示第 n 行 |
+| `talkseat <席> <状态>` | 该席自己的对话（D063）处于 idle/playing/advance/choice/decided |
+| `talkline <席> <n>` | 该席的对话显示第 n 行 |
 | `talkview <席> <n>` | 该访客窗口画出对话第 n 行（`view-status.txt` 的 `talkView shown=true n=<n>`） |
 | `boss <field> <op> <value> [--unit <sel>]` | 守卫单位行（`stage`、`hp`、`pct`、`dead`、`phase`、`invulnerable`、`spawnedDone` …），没有则房间行（`completed`、`exitsUnlocked`、`cleared` …），再没有则画面行（`runClear`）；`docs/milestone.md` §7 |
 

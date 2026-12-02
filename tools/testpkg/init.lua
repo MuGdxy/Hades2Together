@@ -39,6 +39,7 @@ function TestPackage.install(candidate)
   Console.extend("weapon", Authority.weapon)
   Console.extend("trait", Authority.trait)
   Console.extend("npc", Npc.npc)
+  Console.extend("mainline", Npc.mainline)
   if candidate.Play then candidate.Play.scriptSample = OwnInput.playSample end
   return true
 end

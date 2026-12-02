@@ -29,6 +29,7 @@
 | `src/authority/room_sync.lua`、`exit_vote.lua`、`dialogue.lua` | 权威 | 进房屏障（D036）、跨图投票（D039）、对话状态与选项投票（D056/D057）的纯状态机。 |
 | `src/authority/input_edges.lua` | 权威（访客本地手柄同用） | 输入按下边沿队列：短按不丢、原生不支持的键去掉并计数（审计 B #2）。 |
 | `src/gameplay/seat_config.lua` | 两端 | 本席配置：读取、版本、访客本地建哪些特质（审计 B #1）。 |
+| `src/gameplay/mainline_choices.lua` | 权威 | 主线对白选择与送礼档位清单（`tools/research/choice_gates.py` 生成，D063/D064）。 |
 | `src/hack/game.lua` | 游戏进程 | Game 类的组装：`Game.PARTS` 各部分的方法并入 Game；构造、`Install`、`Step`、`OnMap`。 |
 | `src/hack/room_track.lua` | 游戏进程 | 每次地图加载跟踪的原版房间（战斗房与 Hub）。 |
 | `src/hack/actors.lua` | 权威 | 英雄、敌人、房间（出口、遭遇、奖励与每席认领）的投影，snap2 来源。 |

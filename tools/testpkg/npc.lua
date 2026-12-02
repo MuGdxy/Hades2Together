@@ -1,8 +1,9 @@
 -- Test package (D029; installed as test/npc.lua, never part of the release
 -- mod): NPC pre-state commands for dialogue tests (M0 G7, D035). They make a
 -- pre-state; the action under test is the seat's use (talk use).
---   npc queue <NPC> <TextLines>
---       the stock check IsTextLineEligible (NarrativeLogic.lua:132) on the
+--   npc queue <NPC> <TextLines> [seat]
+--       the stock check IsTextLineEligible (NarrativeLogic.lua:132), in that
+--       seat's context when given (D064: eligibility is the talker's), on the
 --       NPC's own InteractTextLineSets entry (partner data resolved with the
 --       stock CheckPartnerConversationData, as GetRandomEligibleTextLines
 --       does), then the stock SetNextInteractLines (RoomLogic.lua:3650) and
@@ -20,6 +21,10 @@
 --   npc bring <seat> <NPC>
 --       the stock Teleport of the seat's hero next to the NPC (within the
 --       stock use reach), so the seat's use reaches it.
+--   mainline <TextLines> on|off|clear
+--       test pre-state (D063): treat that dialogue's choices as a main story
+--       choice (voted, D057) or not, over the static list
+--       gameplay/mainline_choices.lua; clear drops every test mark.
 --   npc list
 --       the room's stock NPCs: name, id, next conversation, distance to each seat;
 --       the room's consumable pickups (a dialogue branch's reward drop).
@@ -27,6 +32,7 @@
 
 local Session = import("protocol/session.lua")
 local Hooks = import("hack/hooks.lua")
+local SeatContext = import("hack/seat_context.lua")
 
 local Npc = {}
 local Game = {}
@@ -55,7 +61,7 @@ function Game:TestFindNpc(target)
   end
 end
 
-function Game:TestNpcQueue(target, linesName)
+function Game:TestNpcQueue(target, linesName, seat)
   local g = rom.game
   local npc = self:TestFindNpc(target)
   if not npc then return nil, "no npc " .. tostring(target) .. " in this room" end
@@ -64,7 +70,16 @@ function Game:TestNpcQueue(target, linesName)
   if type(lines) ~= "table" then return nil, "npc " .. npc.Name .. " has no InteractTextLineSets." .. linesName end
   local check = type(g.CheckPartnerConversationData) == "function" and g.CheckPartnerConversationData(lines) or lines
   local args = {}
-  if not g.IsTextLineEligible(g.CurrentRun, npc, check, nil, nil, args) then
+  local eligible
+  local hero = seat and self:SeatHero(seat)
+  local ctx = self:SeatContext()
+  if seat and type(hero) ~= "table" then return nil, "seat " .. seat .. " has no hero here" end
+  if hero and SeatContext.active(ctx) and g.CurrentRun.Hero ~= hero then
+    eligible = SeatContext.scoped(ctx, g.CurrentRun, hero, g.IsTextLineEligible, g.CurrentRun, npc, check, nil, nil, args)
+  else
+    eligible = g.IsTextLineEligible(g.CurrentRun, npc, check, nil, nil, args)
+  end
+  if not eligible then
     return nil, "not eligible (stock IsTextLineEligible): " .. tostring(args.FirstFailedRequirement or "GameStateRequirements")
   end
   npc.NextInteractLines = nil
@@ -183,7 +198,7 @@ function Npc.npc(console, words, handlers)
   local tail
   words, tail = request(words)
   local game = handlers.game
-  local usage = "ERR usage: npc queue <NPC> <TextLines> | npc spawn <NPC> [seat] [variant] | npc bring <seat> <NPC> | npc list" .. tail
+  local usage = "ERR usage: npc queue <NPC> <TextLines> [seat] | npc spawn <NPC> [seat] [variant] | npc bring <seat> <NPC> | npc list" .. tail
   if not Session.isAuthority(console.session) or not game then return "ERR npc requires local authority" .. tail end
   local verb = words[2]
   if verb == "list" and #words == 2 then
@@ -195,8 +210,9 @@ function Npc.npc(console, words, handlers)
     for _, row in ipairs(rows) do out[#out + 1] = "  " .. row end
     return table.concat(out, "\n")
   end
-  if verb == "queue" and #words == 4 and valid(words[3]) and valid(words[4]) then
-    local ok, npc, why = pcall(game.TestNpcQueue, game, words[3], words[4])
+  if verb == "queue" and (#words == 4 or #words == 5) and valid(words[3]) and valid(words[4])
+    and (#words == 4 or tonumber(words[5])) then
+    local ok, npc, why = pcall(game.TestNpcQueue, game, words[3], words[4], tonumber(words[5] or ""))
     if not ok or not npc then return "ERR npc queue " .. (tostring(why or npc):gsub("%s", "_")) .. tail end
     return ("OK npc queue npc=%s id=%d lines=%s next=%s%s"):format(npc.Name, npc.ObjectId, words[4],
       tostring(npc.NextInteractLines and npc.NextInteractLines.Name), tail)
@@ -216,6 +232,23 @@ function Npc.npc(console, words, handlers)
       distance and ("%.0f"):format(distance) or "none", tail)
   end
   return usage
+end
+
+function Npc.mainline(console, words, handlers)
+  local tail
+  words, tail = request(words)
+  local game = handlers.game
+  if not Session.isAuthority(console.session) or not game then return "ERR mainline requires local authority" .. tail end
+  if #words == 2 and words[2] == "clear" then
+    game.talkMainlineTest = nil
+    return "OK mainline clear" .. tail
+  end
+  if #words ~= 3 or not valid(words[2]) or (words[3] ~= "on" and words[3] ~= "off") then
+    return "ERR usage: mainline <TextLines> on|off | mainline clear" .. tail
+  end
+  game.talkMainlineTest = game.talkMainlineTest or {}
+  game.talkMainlineTest[words[2]] = words[3] == "on"
+  return ("OK mainline %s=%s%s"):format(words[2], words[3], tail)
 end
 
 return Npc

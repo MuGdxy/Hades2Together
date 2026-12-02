@@ -577,6 +577,8 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
     if type(game.ExitVoteView) == "function" then view.exit = game:ExitVoteView(room.id, maxPlayers) end
     -- Dialogue (D056) and its choice vote (D057): state as well.
     if type(game.TalkView) == "function" then view.dlg = game:TalkView(maxPlayers) end
+    -- D066: a main story dialogue waiting for the team to gather.
+    if type(game.TalkGatherView) == "function" then view.gat = game:TalkGatherView(maxPlayers) end
     local seen = {}
     local function add(e, id)
       ents[#ents + 1] = e

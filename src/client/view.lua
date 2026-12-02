@@ -658,6 +658,8 @@ update = function(view, g, now, seat, heroId, localRoom)
   -- Dialogue (D056) and its choice vote (D057): the newest room.dlg state.
   view.talkView = view.talkView or DialogueView.new()
   DialogueView.update(view.talkView, g, newest.room.dlg, seat, now, view.newestAt, names)
+  -- D066: the gathering prompt of a main story dialogue.
+  DialogueView.updateGather(view.talkView, g, newest.room.gat, seat, names)
   -- The local map is already the newest one while the render time is still
   -- in an earlier room: nothing to draw yet and nothing to follow.
   if a.room.name ~= newest.room.name or a.room.inst ~= b.room.inst then
