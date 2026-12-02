@@ -70,6 +70,8 @@ function Game:InstallHooks()
     seatBlock = self:SeatBlockHooks(),
     -- Team views and the world purchase route (perseat, hack/world_purchase.lua).
     perseat = self:PerseatHooks(),
+    -- Enemy health/damage by the online count (D058-7, hack/enemy_scale.lua).
+    scale = self:EnemyScaleHooks(),
   }, HOOKED_ELSEWHERE)
   local s = self:SeatContext()
   if s.installed then SeatContext.install(s, g, reg) end

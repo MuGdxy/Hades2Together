@@ -47,6 +47,7 @@ Game.PARTS = {
   "hack/team_gift.lua", -- gifts; main story gifts as team events, records for absent seats (perseat, D064/D066)
   "hack/h2t_save.lua", -- the authority's own save at retail's autosave moments, restore on start (perseat, D083)
   "hack/seat_down.lua", -- down seats and the end of a night (D026, D061-3, D080)
+  "hack/enemy_scale.lua", -- enemy health/damage by the online count (D058-7)
   "client/local_seat.lua", -- a play client's local hero
   "hack/own_config.lua", -- the seat's prediction configuration (export, local rebuild)
   "dev/status.lua", -- status lines
@@ -96,6 +97,8 @@ function Game:Step(dt, tick)
     if ok then ok, err = pcall(self.UpdateExitPrompt, self) end
     if ok then ok, err = pcall(self.UpdateTalk, self) end
     if ok then ok, err = pcall(self.UpdateWorldBuy, self) end
+    -- D058-7: the online count's factors; a change rescales the enemies in the room.
+    if ok then ok, err = pcall(self.UpdateEnemyScale, self) end
     if not ok and err ~= self.exitVoteError then rom.log.warning("[H2T-exit] " .. tostring(err)) end
     self.exitVoteError = not ok and err or nil
   end

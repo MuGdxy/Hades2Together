@@ -23,7 +23,7 @@ else
   -- role and ports, stays as the process started).
   local ok, fresh = pcall(import, "config.lua")
   if ok and type(fresh) == "table" then
-    for _, key in ipairs({ "exitVoteSeconds", "roomSyncTimeout", "followTimeout", "presenceSuspectSeconds", "presenceOfflineSeconds", "diagnostics" }) do
+    for _, key in ipairs({ "exitVoteSeconds", "roomSyncTimeout", "followTimeout", "presenceSuspectSeconds", "presenceOfflineSeconds", "diagnostics", "scale" }) do
       config[key] = fresh[key]
     end
   end

@@ -59,4 +59,15 @@ return {
   -- (the initiator, else the representative seat) before the authority moves
   -- it on (timeout guard, readback auto-timeout). Not a presentation time.
   talkAutoTimeout = 30,
+  -- D058-7 (user): enemy difficulty by the number of online players, a non-retail
+  -- rule applied on the authority to the retail data (hack/enemy_scale.lua,
+  -- docs/scale.md). Entry n is the factor for n online players (more players than
+  -- entries: the last entry). hp multiplies enemy and guardian health and armor;
+  -- damage multiplies their hits on heroes. Enemies already in the room follow a
+  -- change of the online count, keeping their health percentage. A reload rereads it.
+  scale = {
+    enabled = true,
+    hp = { 1.0, 1.5, 2.0, 2.5 },
+    damage = { 1.0, 1.0, 1.0, 1.0 },
+  },
 }

@@ -28,9 +28,9 @@
 
 | 路径 | 进程 | 职责 |
 | --- | --- | --- |
-| `src/main.lua` | 全部 | Hell2Modding 入口：读配置，交给 `reload.lua`；热更新时重读可热改的配置键（`exitVoteSeconds`、`roomSyncTimeout`、`followTimeout`、`presenceSuspectSeconds`、`presenceOfflineSeconds`、`diagnostics`）。 |
+| `src/main.lua` | 全部 | Hell2Modding 入口：读配置，交给 `reload.lua`；热更新时重读可热改的配置键（`exitVoteSeconds`、`roomSyncTimeout`、`followTimeout`、`presenceSuspectSeconds`、`presenceOfflineSeconds`、`diagnostics`、`scale`）。 |
 | `src/reload.lua` | 全部 | 协调器：构建候选模块图并校验、门禁卸装、活对象换类（`rebind`）、每帧调度（控制队列、服务器网络步、权威窗口名牌、访客帧管线）。它本身不能热更新。；常驻状态格式检查（见下）。 |
-| `src/config.lua` | 全部 | 角色、端口、时长、`seatContext`、`diagnostics`（默认关）。 |
+| `src/config.lua` | 全部 | 角色、端口、时长、`seatContext`、`diagnostics`（默认关）、`scale`（D058-7 人数系数）。 |
 | `src/migrate.lua` | 全部 | 热更新的状态迁移：按新模块的 `new()` 补齐活状态缺的字段。 |
 | `src/protocol/` | 两边 | `messages.lua`（hello 必须 `view = 2`；snap2/ev2、roomReady、exitVote、talk）、`codec.lua`、`actions.lua`、`session.lua`（名册；每席的在线状态记录），`presence.lua`（在线状态机，D080：上行流最后到达 → online/suspect/offline）。 |
 | `src/net/tcp.lua` | 两边 | 长度前缀的非阻塞 TCP，最新状态优先的发送队列。 |
@@ -55,6 +55,7 @@
 | `src/hack/dialogue.lua` | 权威 | 对话（D056/D057）：原版 `PlayTextLines`/`DisplayTextLine`/`AutoAdvanceNarration` 的钩子（注册表 owner `talk`）、发起者推进与投票交付、席位对 NPC 的 Use（`UseNpc`，由 `SeatUse` 调用）、snap2 `room.dlg`、对话中输入阻断。 |
 | `src/hack/room_sync_hook.lua` | 权威 | 在原版 StartRoom 里按屏障等待。 |
 | `src/hack/seat_context_game.lua` | 权威 | 原版包装注册表的登记（`InstallHooks`）、席位访问器（`StockHero`、`Representative`、`SeatOfHero`）、存档守卫、席位上下文（D047，`seat_context.lua`）的 Game 方法，及它让位的旧补丁（`seat_scope.lua`、`guest_splash.lua`，P6 删除）。 |
+| `src/gameplay/enemy_scale.lua`、`src/hack/enemy_scale.lua` | 权威 | 按在线人数缩放敌人血量/伤害（D058-7，`docs/scale.md`）：`config.scale` 系数表；原版 `SetupUnit` 之后乘系数（注册表 owner `scale`）；人数变化时在场敌人按比例调整、百分比不变；`scale` 状态行与 `scale status`。 |
 | `src/hack/seat_down.lua` | 权威 | 倒地与一夜结束（D026、D061-3、D080，规则在 `down.lua`，`docs/seat-context.md` §14）的注册表钩子与 `HeroStands`、`SeatIsDown`、`DownSeats`、`DownLine`。 |
 | `src/hack/shot_guard.lua` | 全部 | D040 截图守卫：插件首次加载时经加载器 `rom.memory` 字节补丁让 `App::RequestScreenshot` 直接返回（核对钉死的 Steam v1.143476 字节），引擎不再把报错截图写进真实 Saved Games；补丁对象由 `reload.lua` 持有（`docs/trio.md`“真实 Saved Games 守卫”）。 |
 | `src/hack/hooks.lua` | 两边 | 原版函数包装注册表（审计 A X5）：每个原版全局一层、按优先级有序、可卸载、热更整体重建（`docs/seat-context.md` §10.2）。 |

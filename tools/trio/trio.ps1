@@ -14,6 +14,7 @@
 . "$PSScriptRoot/wait.ps1"
 . "$PSScriptRoot/state.ps1"
 . "$PSScriptRoot/boss.ps1"
+. "$PSScriptRoot/scale.ps1"
 . "$PSScriptRoot/lang.ps1"
 . "$PSScriptRoot/presence.ps1"
 
@@ -1590,6 +1591,18 @@ function Invoke-TrioAction([string[]]$Words) {
             $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
             if (!$reply.ok) { throw "trio aggro: $($reply.header) $($reply.rows -join '; ')" }
             return $reply
+        }
+        'player' {
+            # trio player add|remove <name>: the server console's roster join / offline (src/dev/console.lua),
+            # a seat with no game client: the D058-7 mid-join check (a new identity copies an online player).
+            if ($Words.Count -ne 3 -or $Words[1] -cnotin 'add', 'remove' -or $Words[2] -cnotmatch '\A[A-Za-z0-9_]{1,32}\z') { throw 'Use trio player add|remove <name>.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio player: $($reply.header)" }
+            return $reply
+        }
+        'scale' {
+            # trio scale status [--timeout s]: enemy health by the online count (D058-7, tools/trio/scale.ps1).
+            return Invoke-TrioScaleAction $Words
         }
         'camera' {
             # trio camera: each seat window's frame-all camera row (D047 P5, view-status.txt); the server window runs no camera (D078).

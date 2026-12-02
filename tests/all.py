@@ -229,6 +229,7 @@ MANIFEST: list[Test] = [
     lua("challenge_guest_gate_recheck", SCRIPTS),
     lua("guest_gate_retail", SCRIPTS),
     lua("own_config", SCRIPTS, label="lua/own_config (pred2 local rebuild, retail scripts, guest gate)"),
+    lua("enemy_scale", SCRIPTS, label="lua/enemy_scale (D058-7: enemy health/damage by the online count on retail SetupUnit, rescale keeps percentages)"),
 ]
 
 # Lua files in tests/ that are not tests of their own: loaded by another test.

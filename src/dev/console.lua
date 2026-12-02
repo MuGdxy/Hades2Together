@@ -114,7 +114,7 @@ function Console.execute(console, line, handlers)
       .. " | exit start <seat> [door] | exit confirm <seat> | exit cancel <seat> | exit status"
       .. " | talk use <seat> [npc] | talk advance <seat> | talk vote <seat> <k> | talk status"
       .. " | seatctx on|off|status|clear|integrity [seat] | seatctx representative lowest-live|<seat>"
-      .. " | use <seat> [objectId|name] | use list <seat> | aggro status|clear|seed <n>"
+      .. " | use <seat> [objectId|name] | use list <seat> | aggro status|clear|seed <n> | scale status"
       .. " | wallet [seat] [resource ...] | wallet set <seat> <resource> <n> (test package)"
       .. " | buy start <seat> <WorldUpgrade> | buy confirm|cancel <seat> | buy status | gift <seat> <npc> <resource> [amount] | gift status"
       .. " | h2tsave status | h2tsave digests | h2tsave now [map]"
@@ -168,6 +168,12 @@ function Console.execute(console, line, handlers)
     return handlers.command(words)
   end
 
+  -- D058-7 enemy scale readback (Game:ScaleCommand).
+  if head == "scale" then
+    if not Session.isAuthority(session) or not handlers.command then return "ERR scale requires local authority" end
+    return handlers.command(words)
+  end
+
   -- D047 P5 enemy target choice readback (Game:AggroCommand).
   if head == "aggro" then
     if not Session.isAuthority(session) or not handlers.command then return "ERR aggro requires local authority" end
@@ -202,6 +208,12 @@ function Console.execute(console, line, handlers)
     return "OK " .. roster(session)
   end
 
+  -- A trailing req=<id> (a test client's request id, tools/trio) is not part
+  -- of the name; the reply carries it back.
+  local req = head == "player" and words[#words] and words[#words]:match("^req=([%w_%-]+)$")
+  if req then words[#words] = nil end
+  local tail = req and (" req=" .. req) or ""
+
   if head == "player" and words[2] == "add" then
     local name
     if #words >= 3 then
@@ -211,23 +223,23 @@ function Console.execute(console, line, handlers)
     end
     local slot, how = Session.join(session, name)
     if not slot then
-      return "ERR " .. tostring(how)
+      return "ERR " .. tostring(how) .. tail
     end
-    return string.format("OK %s %d %s", how, slot, name)
+    return string.format("OK %s %d %s", how, slot, name) .. tail
   end
 
   if head == "player" and words[2] == "remove" then
     if not words[3] then
-      return "ERR name required"
+      return "ERR name required" .. tail
     end
     local token = table.concat(words, " ", 3)
     local slot = findSlot(session, token)
     if not slot then
-      return "ERR not found"
+      return "ERR not found" .. tail
     end
     local name = session.slots[slot].name
     Session.release(session, slot, "offline-msg")
-    return string.format("OK offline %d %s", slot, name)
+    return string.format("OK offline %d %s", slot, name) .. tail
   end
 
   local extension = Console.extensions[head]
