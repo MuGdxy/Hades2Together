@@ -171,7 +171,12 @@ check("Use press: the closest useable object in reach of the seat; nothing in re
   assert(cli("use 2"):match("^OK use seat=2 target=press object name=TestMirror02"), "seat 2 press")
   eq(seen[1], host, "seat 1 used its mirror")
   eq(seen[2], guest, "seat 2 used its mirror")
+  local mirror2 = g.MapState.ActiveObstacles[next(g.MapState.ActiveObstacles)]
+  for _, object in pairs(g.MapState.ActiveObstacles) do if object.Name == "TestMirror02" then mirror2 = object end end
+  local inReach, distance, reach = game:SeatInUseReach(2, mirror2)
+  eq(inReach, true, "SeatInUseReach in reach"); eq(distance, 40, "distance"); eq(reach, 200, "default reach")
   positions[guest.ObjectId] = { 9000, 0 }
+  eq(game:SeatInUseReach(2, mirror2), false, "SeatInUseReach out of reach")
   assert(cli("use 2"):match("^ERR .*nothing to use in reach"), "out of reach")
   positions[guest.ObjectId] = { 2000, 0 }
   -- The input route's Use press reaches the same function.

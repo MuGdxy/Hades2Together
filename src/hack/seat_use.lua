@@ -122,6 +122,20 @@ local function reachOf(object)
     or Part.USE_REACH
 end
 
+-- The one "in reach" test (a Use press, D066 gathering): the seat's hero is
+-- within the object's retail interaction distance. Returns in-reach, the
+-- distance and the reach (nil distance: no location).
+function Game:SeatInUseReach(seat, object)
+  local hero = self:SeatHero(seat)
+  if type(hero) ~= "table" or not hero.ObjectId or type(object) ~= "table" or not object.ObjectId then return false end
+  local x, y = self:location(hero.ObjectId)
+  local ox, oy = self:location(object.ObjectId)
+  local reach = reachOf(object)
+  if not x or not ox then return false, nil, reach end
+  local distance = math.sqrt((ox - x) ^ 2 + (oy - y) ^ 2)
+  return distance <= reach, distance, reach
+end
+
 -- The seat's target: `target` an object id or a retail name (the closest of
 -- that name), or nil: the closest useable thing in reach (a Use press).
 function Game:UseTarget(seat, target, load)
