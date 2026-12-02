@@ -9,7 +9,7 @@
 --   1. every online seat must afford the gift (its own wallet); one short
 --      refuses the whole gift and reads the shortfall back;
 --   2. the initiator gives it with retail GiveGift, the dialogue shared
---      (dialog: Game.talkSharedNext, played for everyone, the initiator
+--      (dialog: Game:RunSharedDialogue, played for everyone, the initiator
 --      advances);
 --   3. every other online seat pays in its own context (retail
 --      SpendResources) and gets the same gift records (Game:GiftRecords);
@@ -143,12 +143,16 @@ function Game:TeamGift(seat, npc, resource, amount, chosenLines)
     return finish(self, "refused", { reason = "short", shortfall = short, npc = name, lines = lines.Name, team = team, seat = seat })
   end
   -- 2. the initiator: retail GiveGift (pays, records, plays; shared for the team)
-  if team then self.talkSharedNext = seat end
   -- retail GiveGift runs as itself (the route below lets this one call through)
   -- (retail thread() resumes the task at once, Main.lua:413-418: the call
-  -- reaches GiveGift before this returns, so the token never outlives it)
+  -- reaches GiveGift before this returns, so the token never outlives it);
+  -- a team gift's dialogue is shared (dialog's Game:RunSharedDialogue).
   self.giftPass = target
-  self:ThreadInSeatContext(seat, g.GiveGift, target, resource, amount, lines)
+  if team and type(self.RunSharedDialogue) == "function" then
+    self:RunSharedDialogue(seat, self.ThreadInSeatContext, self, seat, g.GiveGift, target, resource, amount, lines)
+  else
+    self:ThreadInSeatContext(seat, g.GiveGift, target, resource, amount, lines)
+  end
   self.giftPass = nil
   local others, keepsakes = {}, {}
   if team then
