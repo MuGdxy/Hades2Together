@@ -268,6 +268,8 @@ function SeatValue([int]$Seat, [string]$Path) {
 }
 Section 'h4' {
     Note "## H4 pre-state: both guests local in Hub_Main (reset new Hub_Main --preset P1-pre --night F_Combat05)"
+    # The authority's check counters last across sections (live run 13): H4 reads its own increments.
+    $p1, $p2 = (CheckState 1).personal, (CheckState 2).personal
     $null = Trio @('reset', 'new', 'Hub_Main', '--preset', 'P1-pre', '--night', 'F_Combat05')
     $null = Trio @('wait', 'guests=Hub_Main', '--timeout', '60')
     $c1 = WaitCheck 1 { param($c) $c.checks -ge 3 } 60
@@ -277,8 +279,8 @@ Section 'h4' {
     $u1, $u2 = (UplinkLine 1), (UplinkLine 2)
     $ok = @((Check ([int](Field $u1 'commits') -ge 1 -and [int](Field $u1 'rejected') -eq 0) "H4a seat 1 uploaded ($u1)"),
         (Check ([int](Field $u2 'commits') -ge 1 -and [int](Field $u2 'rejected') -eq 0) "H4a seat 2 uploaded ($u2)"),
-        (Check ($c1.personal -eq 0 -and $c2.personal -eq 0) "H4a no personal mismatch in any check ($($c1.serverLine); $($c2.serverLine))"))
-    Row 'H4a 本地载入的个人写入上传' '两访客刚装入本地 Hub_Main' '原版 Hub 载入（回营演出的语音记录、出生点）在各自进程里写个人分区' ("席1 $(Field $u1 'commits') 个版本、写入 $(Field $u1 'applied') 项、拒收 $(Field $u1 'rejected')；席2 $(Field $u2 'commits') 个版本、写入 $(Field $u2 'applied') 项；两席检验个人不一致 $($c1.personal)/$($c2.personal)（第 10 轮未上传时每席 5 次）") (@($ok) -notcontains $false)
+        (Check ($c1.personal -eq $p1 -and $c2.personal -eq $p2) "H4a no new personal mismatch in any check since the reset (seat 1 $p1 -> $($c1.personal), seat 2 $p2 -> $($c2.personal); $($c1.serverLine); $($c2.serverLine))"))
+    Row 'H4a 本地载入的个人写入上传' '两访客刚装入本地 Hub_Main' '原版 Hub 载入（回营演出的语音记录、出生点）在各自进程里写个人分区' ("席1 $(Field $u1 'commits') 个版本、写入 $(Field $u1 'applied') 项、拒收 $(Field $u1 'rejected')；席2 $(Field $u2 'commits') 个版本、写入 $(Field $u2 'applied') 项；两席检验个人不一致新增 $($c1.personal - $p1)/$($c2.personal - $p2)（第 10 轮未上传时每席 5 次）") (@($ok) -notcontains $false)
 
     Note "## H4b a local personal write on seat 1 reaches only seat 1's partition on the authority"
     $before1, $before2 = (SeatValue 1 'GameState.Resources.MetaCurrency'), (SeatValue 2 'GameState.Resources.MetaCurrency')
