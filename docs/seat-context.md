@@ -628,7 +628,7 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 
 `.\tools\h2t.ps1 trio run --owner p4 --expect 10m --cmd "& .\tools\seatctx\p4-live.ps1 -Out <dir>"`。每项“前态（CLI 造）→ 一个动作 → 带超时轮询的后态读回”，席 1、席 2 都是在线席，服务器不坐人。原版无敌帧阈值：最大生命 30 时 max(30×0.25, 15) = 15（`HeroData.lua:42-43`），累计窗口 0.6 s。
 
-| 测试 | 前态 | 动作 | 后态读回（run4） |
+| 测试 | 前态 | 动作 | 后态读回（run4、run5 相同） |
 | --- | --- | --- | --- |
 | F1 同一步两席受伤 | `enter F_Combat02`（god lock）、`env clear`、`god all off`、`hp <席> max`；两席 `recentHeroDamage=0`、30/30 | `trio hurt 1 10 2 10`（两次原版 `Damage` 在同一服务器步） | 两次 `frame=false`、各 30→20，`recent=1:10,2:10`（共享时席 2 会以 20 ≥ 15 进无敌帧）；0.6 s 内两席各自回到 0；两访客 HUD 本席 20/20 |
 | F2 席 1 越过自己的阈值 | F1 后态，`hp <席> max` | `trio hurt 1 10 2 10 1 10` | 无敌帧 `false/false/true`，`recent=1:0,2:10`（席 1 的无敌帧清零自己的累计，席 2 的不动）；访客 HUD 10 / 20 |
@@ -646,3 +646,4 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 | run2 | 未开始（无视频） | trio 热更新超时（两访客未报告重载），锁释放 |
 | run3 `p4-20261202-053702` | 数据全部符合（S：3/3、HP 23/23） | 期望值一行 PowerShell 逗号优先级错误，脚本中止 |
 | run4 `p4-20261202-054257` | 游戏读回全部通过 | 末尾读 `status.txt` 的钩子行恰逢写入、读到空行；改为重试 |
+| run5 `p4-20261202-054603` | **全部通过**（exit 0） | — |
