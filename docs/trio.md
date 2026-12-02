@@ -54,6 +54,10 @@
 
 `status` 和控制页显示当前持锁者、分支/提交、开始时间、已持有秒数，以及 `build.json`，便于看清现在跑的是谁的代码。
 
+### 换分支布局（插件同步是镜像）
+
+`reload`、`run` 和 `prepare` 用 `tools/dual/plugin.ps1` 的 `Write-DualPluginFiles` 同步插件：先删掉包清单里没有的 `.lua` 文件和因此变空的目录（例如别的分支留下的 `test/init.lua`、`ready.lua`），再写入有变化的文件；非 Lua 文件（安装带的 `manifest.json`）保留。同步改到了协调器 `src/reload.lua`（`main.lua` 缓存它，热更新换不掉）时，`trio reload`/`run` 自动把三实例停掉再按新文件启动，返回 `state = restarted`（`run` 视同成功）；`dual reload` 返回 `restart-required`，需 `dual stop` + `dual start`。离线测试 `tests/dual_fastloop.ps1` 来回切换两种布局。
+
 ### 锁的时限、延长与到点提醒
 
 - 锁记录 `expectSeconds`、`deadline`、`holderChat`（取锁进程的 `AGENT_SERVER_SESSION`，不在 agent-server chat 里取锁则为空）、`command`（`trio run` 的 `--cmd`；`reload --owner` 记为多步持有）。

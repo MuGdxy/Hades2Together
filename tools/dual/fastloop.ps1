@@ -117,6 +117,13 @@ function Invoke-DualReload($Info) {
         $result.note = 'Not both instances are running; the files take effect at the next dual start.'
         return $result
     }
+    # Another branch layout changed the coordinator (src/reload.lua), which a hot
+    # reload cannot replace: the synced files take effect after dual stop / dual start.
+    if (Test-DualCoordinatorChanged $written) {
+        $result.state = 'restart-required'
+        $result.note = 'src/reload.lua changed: run dual stop, then dual start, to load the synced files.'
+        return $result
+    }
     # Both loaders rerun main.lua on the changed files; wait for a newer
     # generation on each side and the authority probe's new build stamp.
     $deadline = [DateTime]::UtcNow.AddSeconds(30)

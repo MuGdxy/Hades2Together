@@ -100,11 +100,28 @@ function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bo
     return $files
 }
 
-# Writes the files that differ (all when the plugin is new). Returns the
-# relative paths written, dual_build.lua last.
+# Mirrors the package into the plugin: writes the files that differ (all when
+# the plugin is new) and first deletes every .lua file the package no longer
+# has, with the directories that end up empty (a sync from another branch
+# layout must not leave, e.g., test/init.lua or ready.lua behind). Files that
+# are not Lua (the installed manifest.json) stay. Returns the relative paths
+# written, dual_build.lua last; a deleted path is listed as "-<path>" before them.
 function Write-DualPluginFiles([string]$Plugin, $Files) {
     $written = @()
     $null = New-Item -ItemType Directory -Path $Plugin -Force
+    $root = (Get-Item -LiteralPath $Plugin).FullName.TrimEnd([char]92, [char]47)
+    $keep = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($relative in @($Files.Keys)) { $null = $keep.Add($relative.Replace([char]92, [char]47)) }
+    foreach ($file in @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter '*.lua')) {
+        $relative = $file.FullName.Substring($root.Length + 1).Replace([char]92, [char]47)
+        if (!$keep.Contains($relative)) {
+            Remove-Item -LiteralPath $file.FullName -Force
+            $written += "-$relative"
+        }
+    }
+    foreach ($dir in @(Get-ChildItem -LiteralPath $root -Recurse -Directory | Sort-Object { $_.FullName.Length } -Descending)) {
+        if (!(Get-ChildItem -LiteralPath $dir.FullName -Force)) { Remove-Item -LiteralPath $dir.FullName -Force }
+    }
     foreach ($relative in @($Files.Keys)) {
         $target = Join-Path $Plugin $relative
         $bytes = $Files[$relative]
@@ -119,4 +136,16 @@ function Write-DualPluginFiles([string]$Plugin, $Files) {
         $written += $relative
     }
     return $written
+}
+
+# src/reload.lua is the coordinator the loaded plugin keeps across a hot reload
+# (src/main.lua caches it): a sync that changes it (another branch layout)
+# only takes effect after the instances start again. $Written: name -> paths
+# (Write-DualPluginFiles results per instance).
+$script:DualCoordinatorFiles = @('reload.lua')
+function Test-DualCoordinatorChanged($Written) {
+    foreach ($paths in @($Written.Values)) {
+        foreach ($path in @($paths)) { if ($script:DualCoordinatorFiles -contains $path) { return $true } }
+    }
+    return $false
 }

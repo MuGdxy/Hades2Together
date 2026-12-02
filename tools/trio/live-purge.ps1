@@ -1,8 +1,8 @@
 # Test-only: the purge-1 live regression on the resident trio (docs/trio.md).
-# purge-1 changes src/main.lua and src/reload.lua, which a hot reload cannot
-# replace, so this takes the lock with a multi-step hold (trio reload --owner,
-# held by this script's process), restarts the three instances once on this
-# checkout, then runs the existing regressions and the hot reload check, each
+# Takes the lock with a multi-step hold (trio reload --owner, held by this
+# script's process; the reload restarts the three instances by itself when
+# src/reload.lua differs from the running one, e.g. coming from another branch
+# layout), then runs the existing regressions and the hot reload check, each
 # recorded (D042):
 #   p2-live   tools/seatctx/p2-live.ps1    two seats claim different gods, carry, effects
 #   p2-down   tools/seatctx/p2-down.ps1    guest seat down in its own context, D026 next room
@@ -12,7 +12,7 @@
 #   powershell -File tools\trio\live-purge.ps1 -Out <dir> [-Only p2-live,netfix]
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Out, [string]$Owner = 'purge1', [string]$Expect = '75m', [int]$Wait = 3600,
-    [string[]]$Only, [switch]$NoRestart)
+    [string[]]$Only)
 $ErrorActionPreference = 'Stop'
 $Repo = (Resolve-Path "$PSScriptRoot\..\..").Path
 $h2t = "$Repo\tools\h2t.ps1"
@@ -40,13 +40,7 @@ $steps = [ordered]@{
 $results = [ordered]@{}
 $null = Trio @('reload', '--owner', $Owner, '--expect', $Expect, '--wait', "$Wait")
 try {
-    if (!$NoRestart) {
-        # The running coordinator (src/reload.lua, src/main.lua) is the previous
-        # checkout's: start the instances again so they load this one.
-        $null = Trio @('stop')
-        $null = Trio @('start')
-        $null = Trio @('status')
-    }
+    $null = Trio @('status')
     foreach ($name in $steps.Keys) {
         if ($Only -and $name -cnotin $Only) { continue }
         Say "=== $name"
