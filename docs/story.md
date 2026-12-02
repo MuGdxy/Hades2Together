@@ -66,6 +66,8 @@
 
 **D078 等价性**：这条路上的每个等待都是从数据算出的游戏时间（`SpawnCredit` 的 `Delay`、`SpacingY / 速度`），不等任何绘制。`gameplay/credits_time.lua` 按同一算法得出时间表；离线测试用原版 `SpawnCredit` 跑一遍（等待累加为游戏时间）逐条比对，总长 331.53 s ≥ 歌曲 306 s（所以原版的 `waitUntil` 在通知之前已在等）。实机读回权威实际的滚动时长 `scrollSeconds` 与时间表 `expected` 相等，说明权威不依赖绘制推进。
 
+实测（`live-story.ps1 -Only creditsprobe`，每 15 s 采样一次）：权威每一刻已出的条目数都等于时间表在该游戏时刻应出的条数（`spawned == due`，0→103 条），即按游戏时间严格等价；但权威的游戏时钟在滚动约 45 s 后只有墙钟的约 0.58 倍（帧率决定游戏时间步长，权威窗口在画片尾），所以权威的整段片尾按墙钟要约 570 s，访客窗口约 331 s 就滚完。这不影响正确性（结果只看游戏时间），只影响墙钟时长；测试的 `credits=done` 超时（保护值）按此放宽。权威不画片尾时帧率是否回到正常，属于 authlean 的实测项（D078 补充）。
+
 多人：场景隐藏“那个英雄”是 C 类世界呈现（D081-3），所以每席英雄都隐藏（挂钩 `RoomEntranceEndCredits` 之后）。一夜由原版 `Kill` 结束（脚本结束一夜，`hack/down.lua`）。
 
 状态 `room.cr`：`ph = finale`（场景开始）→ `scroll`（`EndingCreditsPresentation`，`el` = 滚动已进行的游戏秒数）→ `ended`（`CreditsScrollEnded`）→ `done`（`PlayedTrueEnding`）。
