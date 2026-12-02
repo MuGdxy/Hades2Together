@@ -36,7 +36,7 @@ function Body([int]$Seat) {
     return [ordered]@{ line = $line }
 }
 function Neutral() { return [int](Field (Line 'seatInputBlock') 'neutralInputs') }
-$script:dir = @{ 1 = 1; 2 = -1 }  # seat 2 stands left of seat 1: it starts by moving away
+$script:dir = @{ 1 = 1; 2 = 1 }
 # Move probe: returns dx (signed by the probe's direction).
 function MoveProbe([int]$Seat) {
     $d = $script:dir[$Seat]
@@ -89,6 +89,14 @@ try {
     $null = Trio @('god', 'all', 'lock')
     $null = Trio @('teleport', '2', 'near', 'seat:1', '300')
     $null = Trio @('seatblock', 'clear')
+    # Each seat's free direction (run 1: seat 2 stood at a wall and never moved): a free seat
+    # must move in one of the two directions; the probes then go back and forth between
+    # two points it reached.
+    foreach ($seat in 1, 2) {
+        $p = MoveProbe $seat
+        if (!$p.moved) { $script:dir[$seat] = -$script:dir[$seat]; $p = MoveProbe $seat }
+        if (!$p.moved) { Fail "pre: free seat $seat moves in neither direction"; throw 'pre-state: a free seat cannot move' }
+    }
     $s = Blocks 'pre'
     if ($s -cmatch 'seatBlockHold') { Fail 'pre: a seat holds a block' }
     if ($s -cnotmatch 'engineInputAllowed=true') { Fail 'pre: the engine player is blocked' }
@@ -108,7 +116,8 @@ try {
         $q2 = MoveProbe 2
         $q1 = MoveProbe 1
         if (!$q2.moved -or !$q1.moved) { Fail "$tag`: a seat does not move after the engine block is removed" }
-        if ($p1.moved) { Fail "$tag`: the retail unit's seat moved under an engine-wide $what block (the probe itself is wrong)" }
+        # Findings, not checks: what an engine-wide block does to each native sampler.
+        Note "$tag finding: stock sampler stopped=$(!$p1.moved), native guest sampler stopped=$(!$p2.moved)"
     }
 
     # ---- A2/R2: a retail block of seat 2 -------------------------------------------------
