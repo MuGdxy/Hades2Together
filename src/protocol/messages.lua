@@ -198,7 +198,10 @@ local HUD_FIELDS = set("hp", "mhp", "mp", "mmp")
 local SNAP2_FIELDS = set("t", "v", "tick", "time", "room", "ack", "ents", "hud", "names", "part", "parts", "own")
 -- own: the receiving seat's prediction configuration (gameplay/seat_config.lua),
 -- only in the snap2 sent to that seat's connection.
-local OWN_FIELDS = set("s", "v", "cfg")
+local OWN_FIELDS = set("s", "v", "cfg", "wal")
+-- wal: the receiving seat's wallet (gameplay/seat_wallet.lua): v, and r (resource -> amount) when new or due.
+local WAL_FIELDS = set("v", "r")
+Messages.MAX_WALLET = 256
 local CFG_FIELDS = set("w", "tr")
 local TRAIT_FIELDS = set("n", "r", "l")
 Messages.MAX_OWN_TRAITS = 128
@@ -268,9 +271,21 @@ function Messages.validOwnConfig(cfg)
     and denseArray(cfg.tr, Messages.MAX_OWN_TRAITS, validTraitEntry)
 end
 
+function Messages.validWallet(wal)
+  if type(wal) ~= "table" or not onlyKeys(wal, WAL_FIELDS) or not isId(wal.v) then return false end
+  if wal.r == nil then return true end
+  if type(wal.r) ~= "table" then return false end
+  local n = 0
+  for name, amount in pairs(wal.r) do
+    n = n + 1
+    if n > Messages.MAX_WALLET or not Messages.validResourceName(name) or not finiteNumber(amount) then return false end
+  end
+  return true
+end
+
 function Messages.validOwn(own)
   return type(own) == "table" and onlyKeys(own, OWN_FIELDS) and isSeat(own.s) and isId(own.v)
-    and optional(own.cfg, Messages.validOwnConfig)
+    and optional(own.cfg, Messages.validOwnConfig) and optional(own.wal, Messages.validWallet)
 end
 
 -- ack, hud and names are arrays indexed by seat (length maxPlayers). An empty

@@ -309,6 +309,63 @@ function Personal.wallet(P, g, seat)
   return out
 end
 
+-- Writes the same entry into each listed seat's own table of personal key
+-- `key` (root "GameState" | "CurrentRun"): a shared, non-main-story event
+-- recorded in every online seat's partition (lead 2026-12-02, dialog ③).
+-- entry nil: the key itself is set (a scalar key). Offline seats are the
+-- caller's ledger (D066 supplement, second part).
+function Personal.writeEach(P, g, seats, root, key, entry, value)
+  if not Personal.attach(P, g) then return 0 end
+  runCheck(P, g)
+  local n = 0
+  for _, seat in ipairs(seats) do
+    if P.owner ~= seat then playerOf(P, identity(P, seat)) end
+    local t = Personal.value(P, g, seat, root, key)
+    if root == "CurrentRun" and t == nil and P.owner ~= seat then
+      -- the seat has no table of this night yet: give it one now
+      local player = playerOf(P, identity(P, seat))
+      player.run = g.CurrentRun
+      for _, k in ipairs(RUN_KEYS) do player.CurrentRun[k] = fresh(P, "CurrentRun", k) end
+      t = player.CurrentRun[key]
+    end
+    if entry == nil then
+      if P.owner == seat then (root == "GameState" and g.GameState or g.CurrentRun)[key] = value
+      else playerOf(P, identity(P, seat))[root][key] = value end
+      n = n + 1
+    elseif type(t) == "table" then
+      t[entry] = value
+      n = n + 1
+    end
+  end
+  return n
+end
+
+-- What the seat's retail code sees as its wallet: its own entries and the
+-- world inventory (sent to the seat's window, gameplay/seat_wallet.lua).
+function Personal.walletView(P, g, seat)
+  local out = Personal.wallet(P, g, seat)
+  for k, v in pairs(Personal.inventory(P, g)) do out[k] = v end
+  return out
+end
+
+-- Pre-state writer (test package): sets `name` in the seat's own wallet, or
+-- in the world inventory for a world key. Returns the table written.
+function Personal.setResource(P, g, seat, name, amount)
+  if not Personal.attach(P, g) then return nil, "no GameState" end
+  local isWorld = SeatState.SPLITS.resources.world
+  if isWorld(name) then
+    P.world.GameState.Resources = P.world.GameState.Resources or {}
+    P.world.GameState.Resources[name] = amount
+    return "world"
+  end
+  local t = Personal.value(P, g, seat, "GameState", "Resources")
+  if P.owner ~= seat and not P.players[identity(P, seat)] then
+    playerOf(P, identity(P, seat)); t = Personal.value(P, g, seat, "GameState", "Resources")
+  end
+  rawset(t, name, amount)
+  return "seat"
+end
+
 function Personal.line(P)
   local players = 0
   for _ in pairs(P.players or {}) do players = players + 1 end

@@ -248,6 +248,16 @@ check("streaming: versioned ops in parts, assembled in any order, published by t
   eq(#SeatState.diff(v2, v2), 0, "no ops between equal versions")
 end)
 
+check("writeEach: a shared non-main-story record goes into every listed seat's partition", function()
+  local n = Personal.writeEach(P, g, { 1, 2 }, "GameState", "TextLinesRecord", "HecateBossIntro01", true)
+  eq(n, 2, "written for both seats")
+  eq(as(1, function() return g.GameState.TextLinesRecord.HecateBossIntro01 end), true, "seat 1 record")
+  eq(as(2, function() return g.GameState.TextLinesRecord.HecateBossIntro01 end), true, "seat 2 record")
+  Personal.writeEach(P, g, { 2 }, "CurrentRun", "TextLinesRecord", "OnlySeat2Line", true)
+  eq(as(1, function() return g.CurrentRun.TextLinesRecord.OnlySeat2Line end), nil, "seat 1 not listed")
+  eq(as(2, function() return g.CurrentRun.TextLinesRecord.OnlySeat2Line end), true, "seat 2 night record")
+end)
+
 check("readback line", function()
   local line = Personal.line(P)
   assert(line:find("attached=true", 1, true) and line:find("players=2", 1, true) and line:find("HadesSpearPoints=0", 1, true), line)

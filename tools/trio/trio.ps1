@@ -1021,6 +1021,17 @@ function Invoke-TrioAction([string[]]$Words) {
             if (!$reply.ok) { throw "trio seatctx: $($reply.header) $($reply.rows -join '; ')" }
             return $reply
         }
+        'wallet' {
+            # trio wallet [seat] [Resource ...] | wallet set <seat> <Resource> <n>: each seat's wallet and the
+            # world inventory (perseat, hack/seat_personal.lua); set is the test package's pre-state writer.
+            $names = @($Words | Select-Object -Skip 1 | Where-Object { $_ -cnotmatch '\A(set|[1-4]|[0-9]+)\z' })
+            $ok = @($names | Where-Object { $_ -cnotmatch '\A[A-Za-z0-9_]{1,64}\z' }).Count -eq 0 -and
+                (($Words.Count -ge 2 -and $Words[1] -ceq 'set') -eq ($Words.Count -eq 5 -and $Words[1] -ceq 'set' -and $Words[2] -cmatch '\A[1-4]\z' -and $Words[4] -cmatch '\A[0-9]{1,9}\z'))
+            if (!$ok) { throw 'Use trio wallet [seat] [Resource ...] | wallet set <seat> <Resource> <n>.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio wallet: $($reply.header) $($reply.rows -join '; ')" }
+            return $reply
+        }
         'loot' {
             # trio loot <LootName>|none: the next enter/door room rewards that god's boon (D035 pre-state).
             if ($Words.Count -ne 2 -or $Words[1] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw 'Use trio loot <LootName>|none.' }
@@ -1281,7 +1292,7 @@ function Invoke-TrioAction([string[]]$Words) {
         default {
             return [ordered]@{ usage = 'trio run --owner <task> --expect <duration> [--wait s] [--reset safe|<cp>] --cmd "<command>" | status | attach | lock | lock extend --owner <task> --by <duration> | release --owner <task> | fingerprint | isolation | parity [out.md] | tile ' +
                 '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | reset [safe|<cp>] | reset new <map> [--preset <p>] [--set <path=value>]... | checkpoint save|forget|delete <name> | checkpoint list | state get|set|apply|dump ... | boss status|hp|phase|kill|spawns ... | screen status|close runclear | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2|Attack3|Rush|Use|Shout...] [aim <deg>] | input <1|2> script <x>,<y>,<A+B|0>,<s>[,<aim>]... | weapon <1|2> <Weapon> | trait <1|2> add <Trait> [Rarity] | trait <1|2> remove <Trait> ' +
-                '| god <1|2|all> on|off|lock | hurt <1|2> <n> [<1|2> <n> ...] | strike <1|2> <n> [special] | loot <LootName>|none | met <LootName> | godkeep on|off | hp <1|2> <n|max> | seatctx on|off|status|clear|integrity [seat]|fields [seat] [key ...] | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | net <1|2> [drop|pause <s>] | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
+                '| god <1|2|all> on|off|lock | hurt <1|2> <n> [<1|2> <n> ...] | strike <1|2> <n> [special] | loot <LootName>|none | met <LootName> | godkeep on|off | hp <1|2> <n|max> | seatctx on|off|status|clear|integrity [seat]|fields [seat] [key ...] | wallet [seat] [Resource ...] | wallet set <seat> <Resource> <n> | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | net <1|2> [drop|pause <s>] | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
         }
     }
 }

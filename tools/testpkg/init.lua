@@ -39,6 +39,7 @@ function TestPackage.install(candidate)
   Console.extend("enter", Authority.enter)
   Console.extend("weapon", Authority.weapon)
   Console.extend("trait", Authority.trait)
+  Console.extend("wallet", Authority.wallet)
   if candidate.Play then candidate.Play.scriptSample = OwnInput.playSample end
   return true
 end
