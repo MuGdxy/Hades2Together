@@ -207,6 +207,32 @@ function HubLocal.reinstall(st, g)
   send(st, Messages.hubAck(ready.id))
 end
 
+-- The CurrentRun keys a puppet-mode mirror keeps local: this window's own
+-- hero unit and its room (the map it shows).
+local MIRROR_KEEP = { Hero = true, CurrentRoom = true }
+
+-- A mirror commit in puppet mode: the seat's state in memory (GameState
+-- replaced; CurrentRun's keys but the local hero and room), no map load, the
+-- gate stays default deny. Stock reads on this window (dialog's private
+-- talk: IsTextLineEligible) then see the seat's own state.
+function HubLocal.mirror(st, g)
+  local ready = st.ready
+  local value = ready.value
+  if type(value.GameState) == "table" then g.GameState = value.GameState end
+  local run, live = value.CurrentRun, g.CurrentRun
+  if type(run) == "table" and type(live) == "table" then
+    for k in pairs(live) do if not MIRROR_KEEP[k] and run[k] == nil then live[k] = nil end end
+    for k, v in pairs(run) do if not MIRROR_KEEP[k] then live[k] = v end end
+  end
+  st.mirrorId, st.mirrorSerial, st.mirrors = ready.id, ready.serial, (st.mirrors or 0) + 1
+  send(st, Messages.hubAck(ready.id))
+end
+
+-- Whether this window holds the mirror version `v` (or a newer one).
+function HubLocal.mirrorReady(st, v)
+  return st ~= nil and st.mirrorId ~= nil and st.mirrorId >= v
+end
+
 -- A new connection: its stream starts from nothing.
 function HubLocal.resetStream(st)
   st.staged, st.stagedV, st.open, st.pendingCommit, st.stagedDigests = {}, 0, nil, nil, {}
@@ -353,7 +379,15 @@ function HubLocal.frame(st, view, g, Gate, gateState)
   local newest = view.snaps[#view.snaps]
   local localRoom = newest and newest.room and newest.room.mode == "local"
   local fresh = st.ready and st.ready.serial ~= st.installedSerial
-  if localRoom and st.mode == "local" and fresh and st.ready.head.kind == "reinstall" then
+  local kind = st.ready and st.ready.head.kind
+  if kind == "mirror" and st.ready.serial ~= st.mirrorSerial and st.mode ~= "local" then
+    local ok, err = pcall(HubLocal.mirror, st, g)
+    if not ok then st.errors, st.error = st.errors + 1, "mirror: " .. tostring(err); st.mirrorSerial = st.ready.serial end
+    fresh = false
+  elseif kind == "mirror" then
+    fresh = false -- a mirror is never a local-mode install
+  end
+  if localRoom and st.mode == "local" and fresh and kind == "reinstall" then
     local ok, err = pcall(HubLocal.reinstall, st, g)
     if not ok then st.errors, st.error = st.errors + 1, "reinstall: " .. tostring(err) end
   elseif localRoom and fresh and gateState and gateState.installed
@@ -450,6 +484,7 @@ function HubLocal.lines(st, g, out)
     st.stagedV, tostring(st.ready and st.ready.id or "none"), st.chunks, st.bytes, st.versions, st.commits,
     st.open and (st.open.v .. ":" .. st.open.need) or "none", st.nacks)
   out[#out + 1] = ("hubCheck checks=%d reinstalls=%d lastTick=%s"):format(st.checks, st.reinstalls, tostring(st.lastCheck or "none"))
+  out[#out + 1] = ("hubMirror mirrors=%d id=%s"):format(st.mirrors or 0, tostring(st.mirrorId or "none"))
   out[#out + 1] = ("hubUplink uploads=%d ops=%d inflight=%s rebased=%d last=%s"):format(st.uploads or 0, st.uploadOps or 0,
     tostring(st.uplinkSent ~= nil), st.rebased or 0, tostring(st.lastUpload or "none"))
   local peers = {}

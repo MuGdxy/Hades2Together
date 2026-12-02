@@ -518,7 +518,9 @@ end
 -- hub door); map: the hub map to load; current/previous: the hub session.
 -- reinstall: the fixed-frame sync check (D069-3) found a partition differing
 -- from the authority's: the guest replaces it in memory, no map load.
-Messages.HUB_KINDS = set("entry", "resume", "reinstall")
+-- mirror: puppet mode, the seat's state in memory only (no map load; dialog's
+-- local private talk judges its lines on it, D075).
+Messages.HUB_KINDS = set("entry", "resume", "reinstall", "mirror")
 -- part (reinstall only): which partition the guest replaces (world | personal | all).
 Messages.HUB_PARTS = set("world", "personal", "all")
 function Messages.hubCommit(v, digest, kind, map, current, previous, part)
@@ -530,7 +532,8 @@ function Messages.validHubCommit(msg)
     and onlyKeys(msg, set("t", "v", "digest", "kind", "map", "current", "previous", "part"))
     and (msg.part == nil or (msg.kind == "reinstall" and Messages.HUB_PARTS[msg.part] == true))
     and isId(msg.v) and digestText(msg.digest) and Messages.HUB_KINDS[msg.kind] == true
-    and Messages.validResourceName(msg.map) and optional(msg.current, Messages.validResourceName)
+    and (Messages.validResourceName(msg.map) or (msg.kind == "mirror" and msg.map == nil))
+    and optional(msg.current, Messages.validResourceName)
     and optional(msg.previous, Messages.validResourceName)
 end
 

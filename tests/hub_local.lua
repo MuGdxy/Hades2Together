@@ -291,6 +291,46 @@ test("authority: streams while not in the hub, commits the entry state before St
   eq(streamLines, 2, "one stream line per seat")
 end)
 
+test("mirror (puppet mode): a commit of kind mirror puts the seat's state in memory, no map load; the local hero stays", function()
+  local g, game = authority()
+  env.rom.game = g
+  env.config.hubStreamPeriod = 0
+  local guest = HubLocal.new()
+  local acks = {}
+  guest.send = function(msg) if msg.t == "hubAck" then acks[#acks + 1] = msg.v end end
+  local now = 0
+  local function step()
+    now = now + 0.05
+    for _, msg in ipairs(game:HubStreamStep(1, 1, now, 1)) do assert(HubLocal.receive(guest, msg, now) ~= false, msg.t) end
+  end
+  for _ = 1, 5 do step() end -- a night: the state streams, nothing committed
+  local v = assert(game:MirrorCommit(1, { kind = "mirror" }, now), "committed")
+  eq(game:HubMode(), nil, "still puppet mode")
+  for _ = 1, 30 do step() end
+  -- The guest window in puppet mode: its own hero and room, its own (stale) GameState.
+  local loads = 0
+  local localHero, localRoom = { ObjectId = 77 }, { Name = "F_Combat05" }
+  local gg = { HubRoomData = g.HubRoomData, SessionState = {}, GameState = { Stale = true },
+    CurrentRun = { Hero = localHero, CurrentRoom = localRoom, Stale = true }, LoadMap = function() loads = loads + 1 end,
+    thread = function(fn, ...) return fn(...) end }
+  local gs = Gate.new()
+  Gate.install(gs, gg, "test")
+  local view = { snaps = { { tick = 1, room = { name = "F_Combat05", inst = 1 } } } }
+  eq(HubLocal.frame(guest, view, gg, Gate, gs), false, "not local")
+  eq(HubLocal.mirrorReady(guest, v), true, "the version is held")
+  eq(gg.GameState.TextLinesRecord.HecateFirstMeeting, true, "the seat's records readable by stock")
+  eq(gg.GameState.Stale, nil, "GameState replaced")
+  eq(gg.CurrentRun.Hero, localHero, "the local hero unit stays"); eq(gg.CurrentRun.CurrentRoom, localRoom, "and its room")
+  eq(gg.CurrentRun.Stale, nil, "the night's other keys from the seat's state")
+  eq(loads, 0, "no map load"); eq(guest.mode, "view", "puppet mode"); eq(gs.mode ~= "local", true, "gate default deny")
+  eq(acks[#acks], v, "acknowledged")
+  eq(guest.installs, 0, "not a local install")
+  -- The same commit again in a later frame: nothing more.
+  HubLocal.frame(guest, view, gg, Gate, gs)
+  eq(guest.mirrors, 1, "once")
+  eq(HubLocal.mirrorReady(guest, v + 1), false, "a newer version is not held yet")
+end)
+
 -- ---- fixed-frame sync check (D069-3, H2.5) ---------------------------------------------
 test("sync check with the uplink (H4): local personal play goes up; a corrupt copy -> mismatch, repaired from the authority", function()
   local g, game = authority()
@@ -371,7 +411,7 @@ test("sync check with the uplink (H4): local personal play goes up; a corrupt co
   local lines = {}
   HubLocal.lines(guest, gg, lines)
   assert(lines[3]:match("^hubCheck checks=%d+ reinstalls=2 "), lines[3])
-  assert(lines[4]:match("^hubUplink uploads=2 ops=%d+ inflight=false rebased=1 "), lines[4])
+  assert(lines[5]:match("^hubUplink uploads=2 ops=%d+ inflight=false rebased=1 "), lines[5])
   local server = game:HubLocalLines()
   assert(server[#server]:match("^hubCheck seat=1 .* personal=1 world=1 "), server[#server])
   local uplinkLine = game:SeatUplinkLines()[1]
@@ -481,7 +521,7 @@ test("presence: a local guest sends its position when it changes and draws only 
   eq(st.puppets.byKey["peer:1"], nil, "its puppet removed")
   local lines = {}
   HubLocal.lines(st, g, lines)
-  assert(lines[5]:match("^hubPeers sent=2 "), lines[5])
+  assert(lines[6]:match("^hubPeers sent=2 "), lines[6])
 end)
 
 -- ---- guest gate: local policy -------------------------------------------------------

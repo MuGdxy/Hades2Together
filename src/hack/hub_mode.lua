@@ -160,6 +160,9 @@ end
 -- a consistent full version of this seat's state now, made visible to the
 -- guest by a commit marker once its chunks are out. info = { kind, map,
 -- current, previous }. Returns the version or nil.
+-- kind "mirror" (puppet mode): the guest puts the state in memory without a
+-- map load; a consumer (dialog's talkLocal) names the version it needs and
+-- the guest waits for it (HubLocal.mirrorReady).
 function Game:MirrorCommit(seat, info, now)
   local st = self:HubLocalState()
   local entry = st.streams[seat]
@@ -174,7 +177,11 @@ function commitNow(self, seat, conn, info, now)
   local ok, err = pcall(Stream.commitNow, stream, names(), encode, info, now)
   local st = self:HubLocalState()
   if not ok then st.errors, st.lastError = st.errors + 1, "commit " .. seat .. ": " .. tostring(err); return end
-  st.commits[seat] = { load = g.SessionState and g.SessionState.MapLoads, conn = conn, kind = info.kind }
+  -- A mirror commit is not a local-mode install of this load.
+  if info.kind ~= "mirror" then
+    st.commits[seat] = { load = g.SessionState and g.SessionState.MapLoads, conn = conn, kind = info.kind }
+  end
+  st.mirrors = (st.mirrors or 0) + (info.kind == "mirror" and 1 or 0)
   return stream.v
 end
 
