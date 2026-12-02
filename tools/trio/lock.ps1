@@ -319,10 +319,20 @@ function Get-TrioLockWatch([string]$Store) {
 function Start-TrioLockWatch([string]$Store) {
     if ($env:H2T_TRIO_NO_WATCH -ceq '1') { return [ordered]@{ running = $false; state = 'disabled (H2T_TRIO_NO_WATCH)' } }
     $watch = Get-TrioLockWatch $Store
-    if ($watch.running) { $watch.state = 'reused'; return $watch }
-    $dir = [IO.Directory]::CreateDirectory((Join-Path $Store 'watch')).FullName
+    $dir = Join-Path $Store 'watch'
     $source = if ($script:TrioLockSource) { $script:TrioLockSource } else { $PSScriptRoot }
-    foreach ($file in 'lock.ps1', 'lock-watch.ps1') {
+    $files = @('lock.ps1', 'lock-watch.ps1', 'pool.ps1') | Where-Object { Test-Path -LiteralPath (Join-Path $source $_) }
+    if ($watch.running) {
+        # A watcher from an older snapshot (e.g. without pool.ps1) is replaced by this one.
+        $outdated = @($files | Where-Object { !(Test-Path -LiteralPath (Join-Path $dir $_)) -or
+            (Get-FileHash -LiteralPath (Join-Path $dir $_)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $source $_)).Hash })
+        if (!$outdated.Count) { $watch.state = 'reused'; return $watch }
+        Stop-Process -Id $watch.pid -Force -ErrorAction SilentlyContinue
+        Wait-Process -Id $watch.pid -Timeout 10 -ErrorAction SilentlyContinue
+        Write-TrioLockEvent $Store "watch pid=$($watch.pid) replaced (outdated: $($outdated -join ','))"
+    }
+    $dir = [IO.Directory]::CreateDirectory($dir).FullName
+    foreach ($file in $files) {
         try { Copy-Item -LiteralPath (Join-Path $source $file) -Destination $dir -Force } catch { }  # a running watcher's copy is in use: keep it
     }
     $process = Start-Process -FilePath powershell.exe -WindowStyle Hidden -PassThru -ArgumentList @(
