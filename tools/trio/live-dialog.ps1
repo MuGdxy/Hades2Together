@@ -143,8 +143,9 @@ function NothingLeft([string]$Phase, [string]$What) {
     }
 }
 function StartRecord([string]$Phase) {
-    $script:recordStart = [DateTime]::UtcNow
     $r = Trio @('record', 'start', "$Label-$Phase") -MayFail
+    # The video's time 0 is when OBS answered (its start takes seconds), not when the command began.
+    $script:recordStart = [DateTime]::UtcNow
     if ($r.code) { Check $Phase 'recording started (D042)' $false (($r.text -replace '\s+', ' ').Substring(0, [Math]::Min(160, $r.text.Length))); return }
     $script:recording = $Phase
 }
