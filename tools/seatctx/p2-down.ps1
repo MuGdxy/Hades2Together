@@ -63,7 +63,7 @@ try {
     $post = Poll 'D1 post' 10 { param($h) $h.seat2 -cmatch 'dead=true' -or (Field $h.seat2 'hp') -cmatch '\A0/' -or $h.seat2 -cmatch 'unbound' }
     $roomsPost = GuestRooms
     Note "D1 post guests: $roomsPost"
-    if ($post.run -cnotmatch 'handlingDeath=false' -or $post.run -cnotmatch 'hub=none' -or $post.run -cnotmatch 'primaryDown=false' -or
+    if ($post.run -cnotmatch 'handlingDeath=false' -or $post.run -cnotmatch 'hub=none' -or $post.run -cnotmatch 'down=false' -or
         (Field $post.run 'room') -cne (Field $pre.run 'room')) { Fail "D1: the night did not go on ($($post.run))" }
     if ((Field $post.primary 'hp') -cne (Field $pre.primary 'hp')) { Fail "D1: primary HP changed ($(Field $pre.primary 'hp') -> $(Field $post.primary 'hp'))" }
     if ($roomsPost -cne $roomsPre) { Fail "D1: a guest left the room ($roomsPre -> $roomsPost)" }

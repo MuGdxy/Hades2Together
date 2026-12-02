@@ -359,6 +359,14 @@ do
           probe.drops, probe.droppedAt, probe.dropConnects = probe.drops + 1, now, self.connects
           self.client:close()
           reply(("%s ok drop at=%.6f connects=%s"):format(id, now, tostring(self.connects)))
+        elseif verb == "leave" and self.client and self.connection == "joined" then
+          -- Disconnect and stay away (no reconnect) until "rejoin".
+          probe.left, probe.leftAt = true, now
+          self.client:close()
+          reply(("%s ok leave at=%.6f connects=%s"):format(id, now, tostring(self.connects)))
+        elseif verb == "rejoin" and probe.left then
+          probe.left, self.retryAt = false, 0
+          reply(("%s ok rejoin at=%.6f"):format(id, now))
         elseif verb == "pause" and tonumber(arg) and self.client then
           probe.pauses, probe.pausedAt, probe.pausedUntil, probe.resumedAt = probe.pauses + 1, now, now + tonumber(arg), nil
           reply(("%s ok pause %s at=%.6f"):format(id, arg, now))
@@ -370,7 +378,9 @@ do
     local client = self.client
     local paused = client ~= nil and now < probe.pausedUntil
     if paused then client.transport.drain = function() return {} end end
+    if probe.left then self.retryAt = math.huge end
     local ok, err = pcall(netStep, self, game, menuOpen)
+    if probe.left then self.retryAt = math.huge end
     if client and rawget(client.transport, "drain") then client.transport.drain = nil end
     if not ok then error(err, 0) end
     if probe.wasPaused and not paused then probe.resumedAt = now end

@@ -1,0 +1,182 @@
+# D047 P3 live readbacks on the resident trio: no host seat (docs/seat-context.md §10).
+# Run inside the lock (reload of this checkout, reset safe first):
+#   .\tools\h2t.ps1 trio run --owner p3 --expect 25m --wait 900 --cmd "& .\tools\seatctx\p3-live.ps1 -Out <dir>"
+#
+# Every test is "pre-state (CLI or checkpoint) -> one action -> post-state
+# readback" (D035); waits poll state with a timeout (D053). Symmetry: the same
+# action on seat 1 and on seat 2 from the same kind of pre-state, results
+# compared side by side.
+#   R1/R2  claim       pre: Apollo room, Apollo met, env clear (reward up); action: that seat takes and chooses
+#   H1/H2  hurt        pre: room with enemies, god lock; action: trio hurt <seat> 20
+#   X1/X2  exit start  pre: exits unlocked; action: trio exit <seat> start (then cancel)
+#   M1/M2  move        pre: both seats standing; action: trio input <seat> 1 0 0.6
+#   L      seat 1 leaves (no reconnect)  pre: both seats in a cleared combat room with a reward up
+#          action: trio net 1 leave; readback: server ticks on, representative 2,
+#          seat 2 still moves, claims and leaves the room (exit vote alone), seat 1 rejoins after.
+param([string]$Out = "$env:TEMP\h2t-p3-live", [string]$Label = 'p3')
+$ErrorActionPreference = 'Stop'
+$Repo = (Resolve-Path "$PSScriptRoot\..\..").Path
+New-Item -ItemType Directory -Force -Path $Out | Out-Null
+. "$PSScriptRoot\p2-common.ps1"
+
+$store = if ($env:H2T_TRIO_ROOT) { $env:H2T_TRIO_ROOT } else { Join-Path $env:USERPROFILE 'Hades2Together\trio-shared' }
+$trioRoot = ([IO.File]::ReadAllText("$store\package\trio.json") | ConvertFrom-Json).Root
+function ServerStatus { return [IO.File]::ReadAllText("$trioRoot\server\profile\Hades2Together\status.txt") }
+# The bodies line (dev/status.lua): one field per seat, the same for every seat.
+function Body([int]$Seat) {
+    $line = ((ServerStatus) -split "`n" | Where-Object { $_ -cmatch '\Abodies ' })[0]
+    if ($line -cmatch "(?:\A|\s)$Seat`:(\S+):(\S+) id=(\d+):x=(-?\d+):y=(-?\d+)") {
+        return [ordered]@{ name = $Matches[1]; input = $Matches[2]; id = $Matches[3]; x = [int]$Matches[4]; y = [int]$Matches[5]; line = $line }
+    }
+    return [ordered]@{ line = $line }
+}
+function Line([string]$Head) { return ((ServerStatus) -split "`n" | Where-Object { $_ -cmatch "\A$Head " })[0] }
+function SeatRow($H, [int]$Seat) { if ($Seat -eq 1) { return $H.primary } else { return $H.seat2 } }
+function Count([string]$Row) { $t = Field $Row 'traits'; if (!$t -or $t -ceq 'none') { return 0 } else { return @($t -split ',').Count } }
+$mirror = [ordered]@{}
+
+python "$Repo\tools\trace\isolation.py" snapshot (Join-Path $Out 'saved-before.json') before | Out-Null
+$null = Trio @('record', 'start', $Label)
+try {
+    $null = Trio @('seatctx', 'on')
+    $null = Trio @('seatctx', 'clear')
+    $null = Trio @('god', 'all', 'lock')
+    $null = Trio @('godkeep', 'on')
+    Note "stockSeat/representative at start: $(Line 'seatContextSeats') | $(Line 'seatContext')"
+
+    # ---- R1/R2: the same claim on seat 1 and on seat 2 ------------------------------
+    $rooms = @{ 1 = 'F_Combat02'; 2 = 'F_Combat03' }
+    foreach ($seat in 1, 2) {
+        $other = 3 - $seat
+        Note "`n## R$seat seat $seat claims an Apollo boon first`npre: loot ApolloUpgrade + enter $($rooms[$seat]), Apollo met, env clear (reward on the floor)"
+        $null = Trio @('loot', 'ApolloUpgrade')
+        $null = Trio @('enter', $rooms[$seat])
+        $null = Trio @('wait', 'barrier=running', '--timeout', '30')
+        $met = Trio @('met', 'ApolloUpgrade')
+        if ($met.met -cnotmatch 'eligible=0 ') { Fail "R$seat pre: Apollo pickup dialogue still eligible ($($met.met))" }
+        $null = Trio @('env', 'clear')
+        $pre = Heroes "R$seat pre"
+        $pick = Claim $seat @('ApolloWeaponBoon', 'ApolloSpecialBoon') @()
+        $door = Trio @('wait', 'door=unlocked', '--timeout', '15')
+        $post = Heroes "R$seat post"
+        $otherList = Trio @('reward', 'list', "$other")
+        $otherShare = @((Rows $otherList) | Where-Object { $_ -cmatch "share=seat$other .*state=available" }).Count -gt 0
+        $grew = (Count (SeatRow $post $seat)) - (Count (SeatRow $pre $seat))
+        $otherGrew = (Count (SeatRow $post $other)) - (Count (SeatRow $pre $other))
+        $mirror["R$seat"] = "claimer+$grew other+$otherGrew doorUnlocked=$([bool]$door) otherShareAvailable=$otherShare"
+        Note "R$seat result: $($mirror["R$seat"]) (chose $pick)"
+        if ($grew -ne 1 -or $otherGrew -ne 0) { Fail "R$seat`: claimer +$grew, other +$otherGrew (expected +1/+0)" }
+        if (!$otherShare) { Fail "R$seat`: seat $other's share is not available after seat $seat claimed first" }
+        if ((SeatRow $post $seat) -cnotmatch $pick) { Fail "R$seat`: seat $seat does not hold $pick" }
+
+        # ---- X: exit vote start from this seat (exits are unlocked), then cancel --------
+        Note "`n## X$seat seat $seat starts the exit vote`npre: exits unlocked (R$seat post)"
+        $null = Trio @('exit', "$seat", 'start')
+        $null = Trio @('wait', 'vote=voting', '--timeout', '10')
+        $vote = Line 'exitVote'
+        $initiator = Field $vote 'initiator'
+        Note "X$seat vote: $vote"
+        $null = Trio @('exit', "$seat", 'cancel')
+        $void = Trio @('wait', 'exit=void', '--timeout', '10')
+        $mirror["X$seat"] = "initiator=$initiator result=void"
+        if ($initiator -cne "$seat") { Fail "X$seat`: initiator $initiator, expected $seat" }
+    }
+
+    # ---- H1/H2: the same hit on each seat (room with enemies) -----------------------
+    $null = Trio @('loot', 'none')
+    $null = Trio @('enter', 'F_Combat04')
+    $null = Trio @('wait', 'barrier=running', '--timeout', '30')
+    foreach ($seat in 1, 2) {
+        Note "`n## H$seat seat $seat is hurt`npre: F_Combat04 with enemies, god lock"
+        $null = Trio @('god', 'all', 'lock')
+        $r = Trio @('hurt', "$seat", '20')
+        $mirror["H$seat"] = "before=$(Field $r.result 'before') after=$(Field $r.result 'after') frame=$(Field $r.result 'frame')"
+        Note "H$seat result: $($r.result)"
+        if ($r.result -cnotmatch 'frame=true') { Fail "H$seat`: no invulnerability frame ($($r.result))" }
+    }
+
+    # ---- M1/M2: the same move on each seat -------------------------------------------
+    foreach ($seat in 1, 2) {
+        Note "`n## M$seat seat $seat moves right`npre: standing in F_Combat04"
+        $before = Body $seat
+        $null = Trio @('input', "$seat", '1', '0', '0.6')
+        $deadline = (Get-Date).AddSeconds(6)
+        do { Start-Sleep -Milliseconds 200; $after = Body $seat } while ((Get-Date) -lt $deadline -and !($after.x -ge $before.x + 60))
+        $dx = $after.x - $before.x
+        $mirror["M$seat"] = "moved=$([bool]($dx -ge 60))"
+        Note "M$seat dx=$dx (x $($before.x) -> $($after.x)); input=$($after.input)"
+        if ($dx -lt 60) { Fail "M$seat`: seat $seat did not move right (dx=$dx)" }
+    }
+
+    Note "`n## symmetry table"
+    foreach ($pair in @('R', 'X', 'H', 'M')) {
+        $a = $mirror["${pair}1"] -replace 'claimer\+1 other\+0', 'claim-ok'; $b = $mirror["${pair}2"] -replace 'claimer\+1 other\+0', 'claim-ok'
+        $a = $a -replace 'initiator=1', 'initiator=self'; $b = $b -replace 'initiator=2', 'initiator=self'
+        Note "| $pair | seat 1: $($mirror["${pair}1"]) | seat 2: $($mirror["${pair}2"]) | mirrored=$($a -ceq $b) |"
+        if ($a -cne $b) { Fail "$pair not mirrored: $a vs $b" }
+    }
+
+    # ---- L: seat 1 leaves and stays away ---------------------------------------------
+    Note "`n## L seat 1 disconnects (no reconnect)`npre: both seats in F_Combat05, Apollo reward on the floor (loot + enter + met + env clear)"
+    $null = Trio @('loot', 'ApolloUpgrade')
+    $null = Trio @('enter', 'F_Combat05')
+    $null = Trio @('wait', 'barrier=running', '--timeout', '30')
+    $null = Trio @('env', 'clear')
+    $null = Trio @('wait', 'reward', '--timeout', '30')
+    $tick0 = Field (Line 'net seat=2') 'tick'
+    $left = Trio @('net', '1', 'leave')
+    Note "L action: $($left.reply)"
+    $ctx = Line 'seatContext'
+    $seats = Line 'seatContextSeats'
+    Note "L readback: $ctx | $seats | $((Body 2).line)"
+    if ((Field $ctx 'repSeat') -cne '2') { Fail "L: representative is $(Field $ctx 'repSeat'), expected 2" }
+    if ($seats -cnotmatch 'online=2 ') { Fail "L: online seats not just 2 ($seats)" }
+    $deadline = (Get-Date).AddSeconds(5)
+    do { Start-Sleep -Milliseconds 200; $tick1 = Field (Line 'net seat=2') 'tick' } while ((Get-Date) -lt $deadline -and [int]$tick1 -le [int]$tick0 + 10)
+    Note "L server ticks: $tick0 -> $tick1"
+    if ([int]$tick1 -le [int]$tick0 + 10) { Fail "L: server tick did not advance ($tick0 -> $tick1)" }
+    # Seat 2 moves.
+    $before = Body 2
+    $null = Trio @('input', '2', '-1', '0', '0.6')
+    $deadline = (Get-Date).AddSeconds(6)
+    do { Start-Sleep -Milliseconds 200; $after = Body 2 } while ((Get-Date) -lt $deadline -and !($after.x -le $before.x - 60))
+    Note "L seat 2 move dx=$($after.x - $before.x)"
+    if ($after.x -gt $before.x - 60) { Fail "L: seat 2 did not move while seat 1 is away" }
+    # Seat 2 claims (and its claim unlocks the exits).
+    $preL = Heroes 'L claim pre'
+    $pick = Claim 2 @('ApolloWeaponBoon', 'ApolloSpecialBoon') @()
+    $null = Trio @('wait', 'door=unlocked', '--timeout', '15')
+    $postL = Heroes 'L claim post'
+    if ((Count $postL.seat2) -ne (Count $preL.seat2) + 1) { Fail "L: seat 2 claim did not grant ($($postL.seat2))" }
+    # Seat 2 alone starts the exit vote: it is the only online seat, so it goes at once.
+    $null = Trio @('exit', '2', 'start')
+    $go = Trio @('wait', 'exit=go', '--timeout', '15')
+    $next = Trio @('wait', 'barrier=running', '--timeout', '60')
+    $room = (Trio @('net', '2')).room
+    Note "L seat 2 left the room alone: exit=go, now in $room"
+    if ($room -ceq 'F_Combat05') { Fail 'L: the room did not change after seat 2 exit vote' }
+    $ctx2 = Line 'seatContext'
+    Note "L after room change: $ctx2 | $(Line 'seatContextSeats') | $(Line 'seatContextSetup')"
+    if ((Field $ctx2 'repSeat') -cne '2') { Fail "L: representative after the room change is $(Field $ctx2 'repSeat')" }
+    $rejoin = Trio @('net', '1', 'rejoin')
+    $ctx3 = Line 'seatContext'
+    Note "L rejoin: $($rejoin.reply) | $ctx3"
+
+    $null = Trio @('godkeep', 'off')
+    $end = Status 'end'
+    foreach ($inv in 'leak', 'foreignWrite', 'caught', 'error', 'openAtRefresh', 'detectMismatch') {
+        if ($end -cmatch "$inv=(\d+)" -and $Matches[1] -ne '0') { Fail "invariant $inv=$($Matches[1])" }
+    }
+    Note "hooks: $(Line 'hooks')"
+    Note "save guard: $((Body 2).line -replace '.*(saveGuard \S+ \S+ \S+).*', '$1')"
+    $iso = Trio @('isolation')
+    Note "isolation: $($iso | ConvertTo-Json -Depth 6 -Compress)"
+} finally {
+    try { $null = Trio @('net', '1', 'rejoin') } catch { Note "rejoin (cleanup): $_" }
+    try { $null = Trio @('record', 'stop') } catch { Note "record stop: $_" }
+    python "$Repo\tools\trace\isolation.py" snapshot (Join-Path $Out 'saved-after.json') after | Out-Null
+    python "$Repo\tools\trace\isolation.py" compare (Join-Path $Out 'saved-before.json') (Join-Path $Out 'saved-after.json') > (Join-Path $Out 'saved-compare.json')
+    Note "saved games compare exit=$LASTEXITCODE"
+}
+if ($script:failures.Count) { Note "`n$($script:failures.Count) failure(s)"; exit 1 }
+Note "`nall checks passed"
