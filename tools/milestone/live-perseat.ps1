@@ -82,10 +82,8 @@ function Wait-Hud([int]$Seat, [string]$Name, [double]$Amount, [int]$Seconds = 20
     return $h
 }
 function Guard([int]$Seat) { return [int]("0" + (Guest-Line $Seat 'viewGuard').errors) }
-function Puppets([int]$Seat) {
-    $fp = Trio @('fingerprint')
-    return "$($fp."guest$Seat".puppets)"
-}
+# The guest's drawn puppets (view-status `puppets count=`, rule 9).
+function Puppets([int]$Seat) { return "$((Guest-Line $Seat 'puppets').count)" }
 
 function Kill-Boss {
     $null = Push-LastStage $g
