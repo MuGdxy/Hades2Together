@@ -37,7 +37,8 @@ D069（用户，联机总则）：访客与权威协同。
 | --- | --- | --- | --- | --- |
 | A NPC 私聊（D063） | `UseNPC` → `PlayTextLines`（InteractLogic.lua:61，NarrativeLogic.lua:190） | `TextLinesRecord`、`CurrentRun.TextLinesRecord`/`HubTextLinesRecord`（NarrativeLogic.lua:356–359）、`TextLinesChoiceRecord`、`SpeechRecord`、`UseRecord`、`NPCInteractions`、`LineHistory`；句末函数可能写别的（例如 `UnblockHubExitForNarrative`） | 非主线句：**个人**（每人各自看一遍，D063）。主线句（D066 要集合的句子）：**世界**，且是同步点，不在本地播 | 主线句不在本地播（§4）。私聊句末函数写到世界字段的，按“世界写入”申请；清单由 dialog 任务的 `mainline_choices.lua` 扩展得到 |
 | A 送礼（D064） | 原版送礼菜单（GiftLogic） | `GiftRecord`、`GiftResourceRecord`、送礼对白记录、钱包扣礼物 | **个人**（D064）。主线送礼是同步点（perseat，D066 补充） | 主线送礼走同步点 |
-| B 界面 + 数据：个人项 | 银池/武器商店、塔罗、信物架、使魔商店、掮客、邮箱、釜里的可重复配方、徽章 | `Resources`/`LifetimeResources*`（钱包）、`WeaponsUnlocked`、`LastWeaponUpgradeName`、`MetaUpgradeState` 等、`LastAwardTrait`、`KeepsakeChambers`、`Familiar*`、`BadgeRank`、可重复配方的 `CookStatus[558175]` | **个人**（per-seat-resources §3、§5.1） | 无 |
+| B 界面 + 数据：个人项 | 银池/武器商店、塔罗、信物架、使魔商店、掮客、邮箱、徽章 | `Resources`/`LifetimeResources*`（钱包）、`WeaponsUnlocked`、`LastWeaponUpgradeName`、`MetaUpgradeState` 等、`LastAwardTrait`、`KeepsakeChambers`、`Familiar*`、`BadgeRank` | **个人**（per-seat-resources §3、§5.1） | 无；换武器重算 `ActiveShrineBounty` 见 §1.3 耦合 1 |
+| B 釜的可重复配方 | `HandleGhostAdminPurchase` | 钱包扣费（个人）；`CookStatus[558175]`（釜单槽）、`LastGhostAdminPurchase`、`WorldUpgrades`（世界） | **世界**（追踪实测，§1.3 耦合 2）；产物每个付费席各一份（D061-6 澄清） | 申请 `cauldron`（§1.3 (a)） |
 | B 界面 + 数据：世界项 | 釜的关键咒语、化妆品、点唱机曲目 | `WorldUpgrades`/`Added`/`Viewed`/`Revealed`、`WorldUpgradesAdded[Cosmetic_*]`、钱包扣款 | **世界**（扣款是每席个人，D058-2） | 世界购买是同步点（§4）；本地界面里的“购买”按钮改为发起同步点 |
 | B 命运之书、记录界面 | `UseQuestLog`、记录/统计/音乐界面 | 查看：`QuestsViewed`；领奖：`QuestsCompleted` 与奖励 | 查看、领奖都是**世界**（D068 细则 3）；奖励每个在线席一份 | 查看：申请 `quest:<名>:viewed`；领奖：申请 `quest:<名>:cashout`，权威执行并给每个在线席各一份奖励（不是集合同步点） |
 | B 誓约 | `UseShrineObject` | `ShrineUpgrades`、`ActiveShrineBounty` | **世界**（D068 细则 2） | 打开誓约台的席申请 `shrine` 锁，持锁期间他席打不开；关闭时把改动作为一次执行提交，下发后全员可见；出发以当时的世界值为准 |
@@ -48,23 +49,45 @@ D069（用户，联机总则）：访客与权威协同。
 | E 出发 | `UseEscapeDoor`、`UseDreamRunDoor`、挑战石 | `EndRun` → `RunHistory`、`StartNewRun` | **世界** | 同步点（§4） |
 | E Hub 内换图 | `DeathAreaSwitchRoom`（Hub_Main↔Hub_PreRun） | `CurrentRun.NextHeroStartPoint`；`ClearPreRunUpgrades`（回 Hub_Main 时） | **个人**（只影响该席在哪张图） | 无；本地换图，不投票（lead 2026-12-02） |
 
-### 1.3 世界写入：申请 → 执行 → 下发（D069-2）
+### 1.3 世界写入按计算图分类（D069-2、D070、D071）
 
-不做字段级拦截（原版写法太散，而且没法回滚已经播放的演出），做**交互级**：
+**来源**：`tools/research/hub_trace.lua` 在原版脚本上实跑 21 个十字路口交互，用 perseat 的读写追踪器（`tests/lib/rw_trace.lua`）记下每个交互的读集/写集，按 perseat 分区表（`src/gameplay/seat_state.lua`，个人 / 世界 + 合并算子 sum、max、union、once / exclusive）分类，结果在 `tools/research/hub_trace.json`（graphview 格式，每个 action 带 `class`、`serial`、`why`；`--check` 校验）。
 
-1. **申请**：本地门禁在交互入口（`UseNPC` 的句子选定之后、`UseGardenPlot`、一次性的 `RecordUse`、誓约台、命运之书……）算出这次会写的世界键（见上表“仲裁”列），带该席当前的世界版本号发 `hubClaim`。等待期间该交互挂起（一个往返，十字路口里可接受）。
-2. **判定与执行**：权威在申请席的上下文里用**原版判定**复核：句子用 `IsTextLineEligible`，地块看 `ReadyForHarvest`/`SeedName`，一次性项看 `UseRecord` 是否已写。通过后，权威自己执行这次世界写入：
-   - 能脱离地图运行的原版数据函数，在申请席上下文里直接调它。例如对白记录走原版 `PlayTextLines` 写记录的那几行（NarrativeLogic.lua:356–359），领奖走原版领奖函数。
-   - 写入依赖演出与地图的，按该键的固定写集写入。写集由原版函数逐行列出，例如 `plot:<id>` 的收获清空该地块的种子与成熟标记，收获物进申请席钱包。
-   
-   执行后版本号加一，**下发** `hubWorld` 给所有席，并回 `ok`。需要独占一段时间的键（誓约台）在交互结束前保持锁给该席；释放由通知触发（该席关闭界面后的提交，或该席在线状态转为离线，D080），不按时长（D079）。
-3. **本地演出**：申请席收到 `ok` 后运行本地原版。原版在本地对世界分区的写入只是本地副本：下发的值以权威为准覆盖本地，世界分区不上行。两边按原版走的结果一致；不一致由 §3.1 的同步检验发现并重装。
-4. **拒绝后的原版回退**：权威回 `denied` 时附上相关的世界写入（例如别人已经说过这句）。本地先应用它们，再让原版重新判定：
-   - NPC：`UseNPC` 自带“选定的句子已不合格时当场重选”（InteractLogic.lua:128–134，`CheckAvailableTextLines`）。
-   - 花园：`UseGardenPlot` 读到地块已收获或未成熟，就什么都不做。
-   - 一次性项：`OnUsedGameStateRequirements` 不再满足，原版走失败演出。
+**三类**（D070）：
+- **第 1 类：写集只在本席个人分区。** 他席不读不写，任意交错等价于串行。本地原版照跑，个人增量事后上行（H4）。实测：塔罗 `TarotEquip`、掮客 `Market`。
+- **第 2 类：另有可交换的世界写**（sum、max、union、once）。本地照跑，世界增量按算子归约，与顺序无关。实测：信物 `Keepsake`（`TraitsTaken` union）、命运之书查看 `QuestView`。
+- **第 3 类：有不可交换（exclusive）的世界写**，或者读了一个世界键作门槛。不能本地各写各的，只有三条路：
+  - (a) **申请 → 权威执行 → 下发**（下面的协议）：同一时刻只批准一席，被拒者刷新后由原版自己的分支回退。花园种植/收获（`plot:<id>`）、命运之书领奖（`quest:<名>:cashout`）、釜的可重复配方（`cauldron`，釜单槽 `CookStatus[558175]`，见下面耦合 ②）。
+  - (b) **租约**：一段时间内只有一个写者，关闭时作为一次执行提交。誓约台 `shrine`。
+  - (c) **同步点**（§4）：全员集合，权威在发起者上下文里执行，执行就是唯一顺序。出发 `EscapeDoor`、世界购买（釜的关键咒语 `CauldronIncantation`、化妆品 `Cosmetic`）、主线对话与送礼。
 
-   这些都是原版已有的分支，不需要另写回退。
+**分区表造成的第 3 类（交 perseat 改表，改后降为第 1/2 类）**：实测 15 个第 3 类里，多数不是交互本身有世界冲突，而是本夜簿记在分区表里没列，默认成了世界 exclusive：
+| 键 | 原版写法 | 应归 | 改后 |
+| --- | --- | --- | --- |
+| `CurrentRun.BlockTimerFlags` | 动作内加了又删，净变化为空 | 派生（不传） | — |
+| `CurrentRun.LineHistory`、`ScreenViewRecord`、`MapStates.<图>`、`CurrentRoom.UseRecord`、`CurrentRoom.AcquiredSlot`、`StoredHeroLocation/Angle` | 本席本地的本夜簿记 | 个人（RUN_PERSONAL） | `NPCChat`、`Gift` → 1 类 |
+| `CurrentRun.BadgePurchased` | 本夜“买了第几枚” | 个人 | `Badge` → 1 类 |
+| `CurrentRun.NextHeroEndPoint` | 本席出生/走位点（与已归个人的 `NextHeroStartPoint` 同写） | 个人 | `SwitchRoom` → 2 类 |
+| `HubPortraitCount` | `math.max` | 世界 max | 同上 |
+| `HealthRecord`、`ActualHealthRecord` | `(x or 0) + n` | 世界 sum | `Familiar` → 2 类 |
+| `CurrentRun.FishingSuccesses*` | `(x or 0) + 1` | 世界 sum | `FishingCatch` → 2 类 |
+
+改表之前，这些交互照样可以按 (a) 申请执行，结果正确，只是多一个往返。
+
+**真实的世界耦合（需 lead 定）**：
+1. **换武器改了全队的混沌试炼**：银池购买与武器架（`WeaponShop`、`WeaponKit`）经 `UpdateWeaponKits` → `UpdateShrineRunDoorArrow`（ShrinePresentation.lua:641）清空并按本席武器重算 `GameState.ActiveShrineBounty`。建议：把 `ActiveShrineBounty` 定为**世界派生**——本地重算只供本席显示，不上行、不检验；权威在出发同步点（§4）按当时的世界誓约值与发起者武器用同一段原版算一次。这样两个交互降为 1/2 类。
+2. **釜的可重复配方不是个人**：写 `CookStatus[558175]`（釜一次只烹一锅）、`LastGhostAdminPurchase` 与 `WorldUpgrades`，与 §1.2 表里“个人项”不符。按 (a) 申请 `cauldron`；产物按 D061-6 澄清每个付费席各一份。
+3. **化妆品不是 once**：买一件会把同位置其他款从 `WorldUpgrades` 删掉（CosmeticsLogic.lua:300–305），并发结果取决于顺序。已在同步点内执行，无需另改。
+4. **`QuestView` 删 `QuestsUpdated` 条目**（QuestPresentation.lua:113 `= nil`），对他席触发的置真不可交换。按 (a) 申请 `quest:<名>:viewed`，置真与删除都在权威上按执行顺序落地。
+5. **状态写在 `*Presentation` 函数里**：釜扣料、钓鱼结果。authlean 不能把它们当“只演出”替换成空操作（D078）。
+
+**申请 → 执行 → 下发（第 3 类的 (a)/(b)）**：
+1. **申请**：本地门禁在交互入口（`UseGardenPlot`、领奖、誓约台、釜……）算出这次会写的世界键（键名见上），带本席读到的世界版本号发申请；交互挂起等回复（一个往返）。
+2. **判定与执行**：权威在申请席上下文里用**原版判定**复核（地块看 `ReadyForHarvest`/`SeedName`，领奖看 `QuestStatus`，一次性项看 `UseRecord`），通过就自己执行世界写入：能脱离地图运行的原版数据函数直接调；依赖演出与地图的按该键的固定写集写入（写集取自追踪 JSON）。执行后世界版本加一，经 §3.2 的通道下发给所有席，并回 `ok`。
+3. **本地演出**：申请席收到 `ok` 后运行本地原版。原版在本地对世界分区的写入只是本地副本，以下发值为准；世界分区不上行。不一致由 §3.1 的同步检验发现并修复。
+4. **拒绝后的原版回退**：回 `denied` 时附上相关世界写入（例如地块已被收获）。本地先应用，再让原版重新判定：花园读到已收获/未成熟就什么都不做（GardenLogic.lua:24），领奖读到 `CashedOut` 不发奖，NPC 私聊句子已不合格时原版当场重选（InteractLogic.lua:128–134）。都是原版已有的分支，不另写回退。
+
+每个 action 的 `serial` 字段（D071）写明它为什么等价于某个串行顺序：第 1 类是读写集不相交，第 2 类是算子与顺序无关，第 3 类是“权威批准/租约/同步点的顺序就是串行顺序”。
 
 ## 2. 木偶模式 ↔ 本地模式
 
