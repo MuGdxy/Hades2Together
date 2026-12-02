@@ -1606,11 +1606,12 @@ function Invoke-TrioAction([string[]]$Words) {
             # trio bossmp status | heroteam <multiplier> | notify within|outside <distance> <timeout>: world events on every
             # seat (D081; test package tools/testpkg/bossmp.lua): per-seat rows, native probes.
             $ok = ($Words.Count -eq 1) -or ($Words.Count -eq 2 -and $Words[1] -ceq 'status') -or
+                ($Words.Count -eq 5 -and $Words[1] -ceq 'damage' -and $Words[2] -cmatch '\A[A-Za-z0-9_]{1,64}\z' -and $Words[3] -cmatch '\A([1-4]|none)\z' -and $Words[4] -cmatch '\A[0-9]{1,6}\z') -or
                 ($Words.Count -eq 3 -and $Words[1] -ceq 'where' -and $Words[2] -cmatch '\A[A-Za-z0-9_:]{1,64}\z') -or
                 ($Words.Count -eq 3 -and $Words[1] -ceq 'heroteam' -and $Words[2] -cmatch '\A[0-9](\.[0-9]{1,3})?\z') -or
                 ($Words.Count -eq 5 -and $Words[1] -ceq 'notify' -and $Words[2] -cin 'within', 'outside' -and $Words[3] -cmatch '\A[0-9]{1,5}\z' -and
                     $Words[4] -cmatch '\A[0-9]{1,3}(\.[0-9]{1,3})?\z')
-            if (!$ok) { throw 'Use trio bossmp status | where <object> | heroteam <multiplier> | notify within|outside <distance> <timeout>.' }
+            if (!$ok) { throw 'Use trio bossmp status | where <object> | damage <unit> <seat|none> <amount> | heroteam <multiplier> | notify within|outside <distance> <timeout>.' }
             $line = if ($Words.Count -eq 1) { 'bossmp status' } else { $Words -join ' ' }
             $reply = Invoke-TrioControl (Get-TrioInfo) $line 5000
             if (!$reply.ok) { throw "trio bossmp: $($reply.header) $($reply.rows -join '; ')" }

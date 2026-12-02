@@ -1266,3 +1266,5 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 原生层（同一轮，`bossmp notify`）：`NotifyOutsideDistanceAll({ Id = 席 1, DestinationIds = 两席, Distance = 5000, Timeout = 0.5 })` 在全员都在范围内时 0.52 s 以超时触发（`timeout=true`）——占点的计时节拍依赖它；`NotifyWithinDistanceAny`（`DestinationIds` = 两席）接触即触发（0.02 s，`timeout=false`）。
 
 提丰的普通版本（无誓约，`Q_Boss01`）没有假死：第 4 段 0 线就是击杀，D081-1 只作用于誓约版。
+
+**D6 诊断（lead：带攻击者时誓约提丰头几乎不掉血）**：测试包 `bossmp damage <单位> <席|none> <量>` 在攻击者的席位上下文里算原版 `CalculateDamageMultipliers`、做一次原版 `Damage`，并读回原版的每个伤害关口（第 17、18 轮，视频 key `bossmp/D6`）。结论：**不是我们的问题**。第 1 段席 1（原版单位那一席 = 原版单人的英雄）、席 2（访客）、无攻击者倍率都是 1，1000 都全额落下；头的 `BaseVulnerability NonPlayerMultiplier = 10` 只对非玩家攻击者（同阵营的克洛诺斯）生效，席位伤害作用域让攻击的席就是 `CurrentRun.Hero`，与单人一致。第 2–4 段打不动的那几下都是**命中护盾**：誓约战里克洛诺斯的战旗 `BattleStandardAoE` 命中时 `AddEnemyHitShield`（ProjectileData_Traps.lua:370），头带 `HitShields=1` 时下一次攻击整次被吃掉（`ProcessHealthBuffer`，CombatLogic.lua:1647），与攻击者是谁无关、原版单人相同。“无攻击者每次越线约掉 5000”也不是单次上限：我们的越线被护盾吃掉，那段时间掉的血来自克洛诺斯自己的攻击（×10）。boss 探针随之改为把被护盾吃掉的一击计为 `shields` 并继续出手（原版等价：一击去一层护盾），不再读成 `blocked`。回归：`tests/bossmp_stock.lua`（经席位伤害作用域，原版倍率对席 1、席 2 都是 1、对克洛诺斯是 10）、`tests/boss.lua`（护盾吃掉两击后命中）。
