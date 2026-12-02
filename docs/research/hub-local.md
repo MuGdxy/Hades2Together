@@ -281,9 +281,9 @@ D072：计算图按图（房间、地图）分段，段与段之间是同步点�
 
 个人/世界分区的定义归 perseat：`src/gameplay/seat_state.lua`（`classify` 细到表加键、`extract`/`compose`、`encode`/`digest`），本任务只 import。
 
-## 8. 交接（hub，2026-12-02 收尾）
+## 8. 交接（hub，2026-12-02）
 
-分支 `h2t-hub`。第一段已合入 `h2t-development`（7fa0891）；本节列第二段，即其后的提交。离线全量在 96dae23、cfba6b6、7fd5aaa 上都是 96/96；2fc53a6 上的全量也是 96/96。实机最后一轮是第 48 轮。
+分支 `h2t-hub`。第一段已合入 `h2t-development`（7fa0891）；之后合入 `h2t-development`（`a84f3eb` → 合并提交 `f89ad9c`，重生成 `talk_effects`、`shrineClose` 补 `TaskAlias.wrap`、保留 `hub_claim` 两侧逻辑与 `GardenPlots reach=global`，合并后离线全量 103/103 零失败），并完成 D089 闪回结束同步点与 `serialcheck h35` 违例归零。
 
 ### 已完成并实机验证
 
@@ -294,12 +294,13 @@ D072：计算图按图（房间、地图）分段，段与段之间是同步点�
 | H5 誓约台租约 | 第 43 轮 `hub/h5shrine` | `hub_claim.lua` 的 `shrine`/`shrineClose`；`shrineStep` 与原版界面函数逐动作对照 |
 | 世界时钟（serialcheck） | 第 44 轮 `hub/clock` | `hack/world_clock.lua`；`time` 申请；邮箱按席走；talk_effects 生成器识别别名写；GardenPlots reach=global |
 | 一夜结束进入 Flashback_Hub_Main（lead / scale 报告） | 第 48 轮 `hub/flashback`，接着跑的 `hub/night` | 入口挂在任何 Hub 图从外部载入时原版的第一步（`StartDeathLoop` 或 `DeathAreaRoomTransition`，每次载图一次，7fd5aaa）；提交带上所属载图，访客只装入本次载图的提交（2fc53a6）。两访客各装入一次 Flashback_Hub_Main 的入口提交，木偶 1，viewGuard 不变；接着一夜结束回 Hub_Main 也对 |
+| D089 闪回结束（`Flashback_Hub_Main` → `Hub_Main`） | `c2e877c` `hub/flashback_end` | 扫描调用 `ConcludeFlashback` 的对白（`HecateHideAndSeek03`、`ChronosNightmare01`）纳入 `mainline_choices.lua`（世界记录 + 主线同步点），访客本地拒绝 `ConcludeFlashback`；任一在线席触发即成为发起者，按 D065/D066 集合并展示中文提示（离线席不阻塞、返回自动继承世界记录）→ 冲刷 → 共享播放 → 权威按 D078 仅执行一次原版 `ConcludeFlashback` 数据步骤（`concludeFlashbackData`，离线逐字段对照 `FlashbackPresentation.lua:788`）并 `LoadMap Hub_Main` → 全队访客以本地模式进入 `Hub_Main`、`SessionState.InFlashback=false`、恢复 UI 与解除 `H2TMerge`。实机同时修掉了三处关联问题：三岔路口 `SeatContext.refresh` 保持 `stockHero` 静息（不因夜终 `IsDead=true` 切到席 2 占位表）、parked `InSeatContext`/`ThreadInSeatContext` 仅切个人分区、`protocol/codec.lua` 增加数字键映射标签 `m` 以编码 `CurrentRun.MapStates` 稀疏整数键 |
+| serialcheck `h35` 违例归零 | `fc69c6b` `serialcheck/hub-h35` | `GardenPlots` 的 `reach=global` 合入后重跑 `h35` 实机轨迹（22 行为、22 对有边 / 52 条依据，四类违例全 0），更新 `tools/research/serialcheck_runs/hub-h35/` 与展示页 `graph.json`，`tests.test_serialcheck` 13/13 通过 |
 
-### 做了一半
+### 备注
 
-1. 一夜结束进入 Flashback_Hub_Main：已完成，见上表。过程：第 45 轮只靠 resume 进入（权威 `entries=0`）→ 7fd5aaa 改入口；第 46、47 轮访客装入上一次十字路口留下的提交 → 2fc53a6 把提交绑定到载图；第 48 轮两段都通过。
-2. **co-op 下闪回如何结束**：未做，需要 lead 定。原版 `ConcludeFlashback`（FlashbackPresentation.lua:788）清掉 `SessionState.InFlashback` 和 `CurrentHubRoom`，再 `LoadMap Hub_Main`。本地模式下每个访客各自跑闪回，权威也载入 Flashback_Hub_Main；谁来结束、全队何时离开 Flashback_Hub_Main 是故事层面的同步点问题。第 47 轮里 trio reset 中断闪回后，访客的 `SessionState.InFlashback` 仍为 true（读回 `flashback=true`），这只出现在测试中途重置时。
-3. **H5 命运之书（查看/领奖）**：未开始，等 story 的 `Game:QuestLog` 进开发分支后，按 `hubClaim` 加种类（§1.3 耦合 4：`quest:<名>:viewed`、`quest:<名>:cashout`）。
+1. 一夜结束进入 `Flashback_Hub_Main` 与 D089 闪回结束（`Flashback_Hub_Main` → `Hub_Main`）均已完成并实机通过（见上表）。
+2. H5 命运之书（`hub_claim.lua` `quest` 种类）随 `h2t-development`（`a84f3eb`）合入已集成在 `h2t-hub`。
 
 ### 已知问题
 
@@ -309,7 +310,7 @@ D072：计算图按图（房间、地图）分段，段与段之间是同步点�
 
 ### 怎么跑
 
-- 离线：`python tests/all.py --tier all`（hub 相关的是 `tests/hub_local.lua`、`tests/hub_claim_stock.lua <Content/Scripts>`、`tests/dialogue.lua`、`tests/stock_seat_down.lua`）。
-- 实机：`.\tools\h2t.ps1 trio run --owner hub --cmd "& .\tools\milestone\live-hub.ps1 -Out <dir> -Only <段>"`，段有 h2 h25 h3 h35 h4 h5 h5shrine h6 h7 h7buy h7gift h8 clock flashback nightquest night。
-- trio 命令：`trio hub <use|plant|buy|gift|shrine|tick|talk|near|switch|depart|get|corrupt|...> <席> ...`（`tools/trio/trio.ps1` 的 hub 说明）。
+- 离线：`python tests/all.py --tier all`（hub 相关的是 `tests/hub_local.lua`、`tests/hub_claim_stock.lua <Content/Scripts>`、`tests/dialogue.lua`、`tests/stock_seat_down.lua`、`tests/test_choice_gates.py`）。
+- 实机：`.\tools\h2t.ps1 trio run --owner hub --cmd "& .\tools\milestone\live-hub.ps1 -Out <dir> -Only <段>"`，段有 h2 h25 h3 h35 h4 h5 h5shrine h6 h7 h7buy h7gift h8 clock flashback flashback_end nightquest night。
+- trio 命令：`trio hub <use|plant|buy|gift|shrine|tick|talk|near|next|switch|depart|get|corrupt|...> <席> ...`（`tools/trio/trio.ps1` 的 hub 说明）。
 - 发布：`$AGENT_SERVER_TMP/pubrun.py <out> <commit> <meta.json>`，带 `--key hub/<段>`。
