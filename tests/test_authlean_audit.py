@@ -196,6 +196,10 @@ class AuthleanAuditStockTests(unittest.TestCase):
             authlean_audit.OUT_DOC.read_text(encoding="utf-8"),
             authlean_audit.render_doc(self.data),
         )
+        self.assertEqual(
+            authlean_audit.OUT_LUA.read_text(encoding="utf-8"),
+            authlean_audit.render_lua(self.data),
+        )
 
 
 if __name__ == "__main__":

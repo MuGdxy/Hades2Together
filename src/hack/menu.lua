@@ -85,6 +85,8 @@ function Menu.publish(control, game, state)
       for _, line in ipairs(game:TalkLines()) do report:write(line .. "\n") end
       -- The story scenes (M0 G11-G13): the Fated List, the remembrance, the end credits.
       for _, line in ipairs(game:StoryLines()) do report:write(line .. "\n") end
+      -- Authority presentation slimming (D078/D079, hack/authlean.lua).
+      if game.AuthleanLine then report:write(game:AuthleanLine() .. "\n") end
     end
     for _, hero in ipairs(heroes) do report:write(Bridge.actorLine("hero", hero) .. "\n") end
     local plates = {}
@@ -121,6 +123,7 @@ function Menu.pump(control, game)
       if words[1] == "clone" then return game:CloneCommand(words) end
       if words[1] == "questlog" then return game:QuestLogCommand(words) end
       if words[1] == "story" then return game:StoryCommand(words) end
+      if words[1] == "authlean" then return game:AuthleanCommand(words) end
       return game:RewardCommand(words)
     end,
   })

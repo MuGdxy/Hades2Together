@@ -80,10 +80,13 @@ function Game:InstallHooks()
     questLog = self:QuestLogHooks(),
     flashback = self:FlashbackHooks(),
     credits = self:CreditsHooks(),
+    -- Authority presentation slimming (D078/D079, hack/authlean.lua).
+    authlean = self:AuthleanHooks(),
   }, HOOKED_ELSEWHERE)
   local s = self:SeatContext()
   if s.installed then SeatContext.install(s, g, reg) end
   self.hooksClass = getmetatable(self) and getmetatable(self).__index
+  self.hooksAuthPresentation = config ~= nil and config.authorityPresentation == true
 end
 
 -- A hot reload gives this instance a new class: sync the hooks once more
@@ -91,7 +94,8 @@ end
 function Game:RefreshHooks()
   if not self.session or not Session.isAuthority(self.session) then return end
   local class = getmetatable(self) and getmetatable(self).__index
-  if class ~= self.hooksClass then self:InstallHooks() end
+  local authPres = config ~= nil and config.authorityPresentation == true
+  if class ~= self.hooksClass or authPres ~= self.hooksAuthPresentation then self:InstallHooks() end
   Hooks.ensure(self:Hooks(), rom.game)
 end
 

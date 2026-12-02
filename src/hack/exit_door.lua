@@ -249,12 +249,20 @@ end
 -- vote from their own windows, the CLI or a door use.
 function Game:UpdateExitPrompt()
   if not self.roomSyncClock then return end
+  local now = exitClock(self)
+  -- D078: under authorityPresentation = false, keep the authority window free
+  -- of player-facing HUD prompts (guests render their own exit prompt).
+  if config ~= nil and config.authorityPresentation == false then
+    if self.exitPrompt then
+      ExitPrompt.update(self.exitPrompt, rom.game, nil, nil, now, now, {})
+    end
+    return
+  end
   local inst = self:ExitVoteRoom()
   local exit = inst and self:ExitVoteView(inst, Session.capacity(self.session))
   local names = {}
   for seat, slot in pairs(self.session.slots) do names[seat] = slot.name end
   self.exitPrompt = self.exitPrompt or ExitPrompt.new()
-  local now = exitClock(self)
   ExitPrompt.update(self.exitPrompt, rom.game, exit or nil, nil, now, now, names)
 end
 
