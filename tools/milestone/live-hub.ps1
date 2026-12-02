@@ -606,6 +606,8 @@ Section 'h7buy' {
     $c1 = WaitCheck 1 { param($c) $c.checks -ge 3 } 60
     $c2 = WaitCheck 2 { param($c) $c.checks -ge 3 } 60
     $before = StatusLine 'server' 'status.txt' 'hubBuy '
+    # Seat 2's money path (live run 33: seat 2 was not charged on the authority).
+    Note ("before: " + (StatusLine 'server' 'status.txt' 'seatUplink seat=2 ') + ' | ' + (GuestLine 2 'hubUplink ') + ' | ' + (GuestLine 2 'hubCheck ') + " | seat 2 $res=$(Wallet 2 $res)")
 
     Note "## H7d seat 1 buys $item on its local cauldron screen, seat 2 confirms"
     $b = Trio @('hub', 'buy', '1', $item)
@@ -622,6 +624,8 @@ Section 'h7buy' {
         Start-Sleep -Milliseconds 300
     } while ([DateTime]::UtcNow -lt $until)
     $a1, $a2 = (Wallet 1 $res), (Wallet 2 $res)
+    $bs = Trio @('buy', 'status') -Soft
+    Note ("after: " + "$($bs.rows -join ' ')" + ' | ' + (StatusLine 'server' 'status.txt' 'seatUplink seat=2 ') + ' | ' + (GuestLine 2 'hubUplink ') + ' | ' + (GuestLine 2 'hubCheck ') + ' | ' + (StatusLine 'server' 'status.txt' 'hubCheck seat=2 '))
     $o1, $o2 = (Trio @('hub', 'get', '1', "Resources.$res")).reply, (Trio @('hub', 'get', '2', "Resources.$res")).reply
     $world = (Trio @('state', 'get', "GameState.WorldUpgrades.$item")).values."GameState.WorldUpgrades.$item"
     $l1, $l2 = (GuestLocal 'guest1'), (GuestLocal 'guest2')
