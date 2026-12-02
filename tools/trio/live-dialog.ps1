@@ -285,7 +285,7 @@ try {
         Note "server ``$call``"; Note "server ``$p``"
         Check $phase 'server: call done with the records version' ((Field $call 'state') -ceq 'done' -and [int](Field $call 'v') -ge 1) "$call"
         Check $phase 'server: seat 2''s personal records applied, nothing refused' ([int](Field $p 'v') -gt [int]$(if ($p0) { Field $p0 'v' } else { 0 }) -and [int](Field $p 'applied') -gt 0 -and (Field $p 'rejected') -ceq '0') "$p"
-        $rec = @(ServerTalk | Where-Object { $_ -cmatch '\AtalkRecord id=\d+ seat=2 name=NemesisFirstMeeting ' })[-1]
+        $rec = @(ServerTalk | Where-Object { $_ -cmatch '\AtalkRecord id=\d+ seat=2 kind=local name=NemesisFirstMeeting ' })[-1]
         Note "server ``$rec``"
         Check $phase 'TextLinesRecord.NemesisFirstMeeting in seat 2''s own partition only (D068-1)' ((Field $rec 'text') -ceq '1:none,2:true') "$rec"
         Start-Sleep -Milliseconds 600
@@ -309,7 +309,7 @@ try {
         Note "server ``$call``"
         Check $phase 'server ran NPCRewardDrop (A) once, checked against the stock line data' ((Field $call 'effects') -cmatch '(\A|,)NPCRewardDrop:A:ran(,|\z)' -and (Field $call 'effects') -cnotmatch 'repeated') "$(Field $call 'effects')"
         DropOnce $phase $prep
-        $rec = @(ServerTalk | Where-Object { $_ -cmatch "\AtalkRecord id=\d+ seat=2 name=$Choice " })[-1]
+        $rec = @(ServerTalk | Where-Object { $_ -cmatch "\AtalkRecord id=\d+ seat=2 kind=local name=$Choice " })[-1]
         Note "server ``$rec``"
         Check $phase "TextLinesChoiceRecord.$Choice in seat 2's own partition only" ((Field $rec 'choice') -ceq '1:none,2:Choice_NemesisDecline') "$rec"
         $s2 = Sample 'guest2'
@@ -407,7 +407,9 @@ try {
         $last = (SeatTalk 2).lastLine
         Note "server ``$last``"
         Check $phase 'tie -> the initiator''s option 1' ((Field $last 'result') -ceq '1' -and (Field $last 'reason') -ceq 'tie_talker') "$last"
-        Check $phase "TextLinesChoiceRecord.$Choice" ((StateGet "GameState.TextLinesChoiceRecord.$Choice") -cmatch 'Choice_NemesisDecline') 'Choice_NemesisDecline'
+        $rec = @(ServerTalk | Where-Object { $_ -cmatch "\AtalkRecord id=\d+ seat=2 kind=shared name=$Choice " })[-1]
+        Note "server ``$rec``"
+        Check $phase "TextLinesChoiceRecord.$Choice is world: every seat reads the decided option" ((Field $rec 'choice') -ceq '1:Choice_NemesisDecline,2:Choice_NemesisDecline') "$rec"
         WaitView 'guest2' 3
         $null = Trio @('talk', '2', 'advance')
         $null = Trio @('wait', 'talk=idle', '--timeout', '20')
@@ -459,7 +461,9 @@ try {
         $null = Trio @('wait', 'talkline', '1', '2', '--timeout', '15')
         $null = Trio @('talk', '1', 'advance')
         $null = Trio @('wait', 'talk=idle', '--timeout', '20')
-        Check $phase 'TextLinesRecord.NemesisFirstMeeting written' ((StateGet 'GameState.TextLinesRecord.NemesisFirstMeeting') -cmatch 'true') 'true'
+        $rec = @(ServerTalk | Where-Object { $_ -cmatch '\AtalkRecord id=\d+ seat=1 kind=shared name=NemesisFirstMeeting ' })[-1]
+        Note "server ``$rec``"
+        Check $phase 'TextLinesRecord.NemesisFirstMeeting (main story, world): every seat reads it' ((Field $rec 'text') -ceq '1:true,2:true') "$rec"
         $null = Trio @('talk', 'mainline', 'clear')
         StopRecord
     }

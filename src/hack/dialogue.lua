@@ -60,14 +60,6 @@ local Personal = import("hack/seat_personal.lua")
 local Part = { methods = {} }
 local Game = Part.methods
 
--- Main story lines are world in the personal/world partition (D066, D068-1).
-do
-  local set = {}
-  for name in pairs(Mainline.dialogues or {}) do set[name] = true end
-  for name in pairs(Mainline.gifts or {}) do set[name] = true end
-  SeatState.setMainline(set)
-end
-
 -- Reach of a seat's NPC use without the NPC's own InteractDistance (SeatUse's USE_REACH).
 Part.USE_REACH = 200
 -- A local call whose guest neither ends it nor stays online is given up (s).
@@ -976,8 +968,15 @@ function Game:TalkLines()
   -- D068-1: each seat's own record of the private lines that ended (perseat partitions).
   local ctx = self:SeatContext()
   local P = ctx and ctx.personal
+  local ended = {}
   for _, call in ipairs(t and t.calls or {}) do
-    if call.state == "done" and P then
+    if call.state == "done" then ended[#ended + 1] = { id = call.id, seat = call.seat, name = call.name, kind = "local" } end
+  end
+  -- The last shared dialogue too: a main story record is world (every seat reads the same), a non main story one per seat.
+  local last = t and t.shared and t.shared.last
+  if last then ended[#ended + 1] = { id = last.id, seat = last.by, name = last.name, kind = "shared" } end
+  for _, call in ipairs(ended) do
+    if P then
       local texts, choices = {}, {}
       local roster = {}
       for s in pairs(self.session and self.session.slots or {}) do roster[#roster + 1] = s end
@@ -988,8 +987,8 @@ function Game:TalkLines()
         texts[#texts + 1] = s .. ":" .. tostring(type(rec) == "table" and rec[call.name] or "none")
         choices[#choices + 1] = s .. ":" .. tostring(type(cho) == "table" and cho[call.name] or "none")
       end
-      lines[#lines + 1] = ("talkRecord id=%d seat=%d name=%s text=%s choice=%s"):format(call.id, call.seat, call.name,
-        table.concat(texts, ","), table.concat(choices, ","))
+      lines[#lines + 1] = ("talkRecord id=%d seat=%d kind=%s name=%s text=%s choice=%s"):format(call.id, call.seat, call.kind,
+        call.name, table.concat(texts, ","), table.concat(choices, ","))
     end
   end
   for id, rec in pairs(self.talkNpcs or {}) do
