@@ -185,7 +185,7 @@ local ENTITY_NUMBERS = { "x", "y", "a", "vx", "vy", "hp", "mhp", "vis", "sc", "s
 local ACT_PHASES = set("charge", "fire", "recover", "spawn")
 Messages.ACT_PHASES = ACT_PHASES
 local ACT_FIELDS = set("w", "ph", "t0")
-local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit")
+local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat")
 -- Cross-room exit vote (D039, authority/exit_vote.lua): the prompt is state.
 local EXIT_FIELDS = set("id", "door", "to", "reward", "initiator", "t0", "deadline", "left", "votes", "res")
 local EXIT_VOTES = set("confirm", "cancel", "pending", "offline")
@@ -194,10 +194,11 @@ Messages.EXIT_OPS = set("start", "confirm", "cancel")
 -- Room-entry barrier (D036): "waiting" until every online view = 2 guest sent
 -- roomReady for this inst (or the timeout), then "running".
 local SYNC_STATES = set("waiting", "running")
-local HUD_FIELDS = set("hp", "mhp", "mp", "mmp")
-local SNAP2_FIELDS = set("t", "v", "tick", "time", "room", "ack", "ents", "hud", "names", "part", "parts", "own", "blk")
--- Per-seat input block reasons (Game:SeatInputBlock).
-Messages.BLOCK_REASONS = set("cutscene", "talk")
+local HUD_FIELDS = set("hp", "mhp", "mp", "mmp", "blk")
+-- blk: the authority blocks this seat's input (a dialogue, D056; audit B #5):
+-- the guest's local hero stands still.
+local HUD_NUMBERS = { "hp", "mhp", "mp", "mmp" }
+local SNAP2_FIELDS = set("t", "v", "tick", "time", "room", "ack", "ents", "hud", "names", "part", "parts", "own")
 -- own: the receiving seat's prediction configuration (gameplay/seat_config.lua),
 -- only in the snap2 sent to that seat's connection.
 local OWN_FIELDS = set("s", "v", "cfg")
@@ -242,9 +243,56 @@ function Messages.validExit(exit)
     and optional(exit.res, function(v) return EXIT_RESULTS[v] == true end)
 end
 
+-- Dialogue as state (D056/D063, authority/dialogue.lua): the stock dialogue
+-- line a talker's window shows and the main story vote (D057). Text is a stock
+-- help text key (key) or, for a line without one, the stock raw text (raw).
+local DLG_FIELDS = set("id", "name", "by", "src", "n", "sh", "sp", "key", "raw", "pt", "box", "nar", "wait", "ch", "vote")
+local DLG_VOTE_FIELDS = set("left", "votes", "res", "dec")
+local DLG_WAITS = set("advance", "choice", "none")
+Messages.TALK_OPS = set("advance", "vote", "cancel")
+-- D066 gathering for a main story dialogue: why each seat is awaited.
+local GATHER_FIELDS = set("id", "by", "npc", "name", "wait")
+local GATHER_REASONS = set("ok", "talking", "far", "offline")
+
+function Messages.validGather(gt)
+  return type(gt) == "table" and onlyKeys(gt, GATHER_FIELDS) and isId(gt.id) and isSeat(gt.by)
+    and Messages.validResourceName(gt.npc) and Messages.validResourceName(gt.name)
+    and denseArray(gt.wait, VIEW_LIMITS.seats, function(v) return GATHER_REASONS[v] == true end) and #gt.wait >= 1
+end
+Messages.MAX_TALK_CHOICES = 8
+
+function Messages.validRawText(text)
+  return type(text) == "string" and #text >= 1 and #text <= 1024 and not text:find("%c")
+end
+
+function Messages.validDialogue(d)
+  if type(d) ~= "table" or not onlyKeys(d, DLG_FIELDS) or not isId(d.id) or not Messages.validResourceName(d.name)
+    or not isSeat(d.by) or not integer(d.n, 0, 100000) then return false end
+  for _, key in ipairs({ "src", "sp", "key", "pt", "box" }) do
+    if not optional(d[key], Messages.validResourceName) then return false end
+  end
+  if not optional(d.raw, Messages.validRawText) or not optional(d.nar, function(v) return v == true end)
+    or not optional(d.sh, function(v) return v == true end)
+    or not optional(d.wait, function(v) return DLG_WAITS[v] == true end) then return false end
+  if d.ch ~= nil and not (denseArray(d.ch, Messages.MAX_TALK_CHOICES, Messages.validResourceName) and #d.ch >= 1) then
+    return false
+  end
+  if (d.wait == "choice") ~= (d.ch ~= nil) then return false end
+  local vote = d.vote
+  if vote == nil then return true end
+  return d.ch ~= nil and type(vote) == "table" and onlyKeys(vote, DLG_VOTE_FIELDS) and finiteNumber(vote.left) and vote.left >= 0
+    and denseArray(vote.votes, VIEW_LIMITS.seats, function(v) return integer(v, -1, #d.ch) end) and #vote.votes >= 1
+    and optional(vote.res, function(v) return integer(v, 1, #d.ch) end) and optional(vote.dec, isSeat)
+end
+
 local function validRoom2(room)
   return type(room) == "table" and onlyKeys(room, ROOM_FIELDS) and Messages.validResourceName(room.name)
     and optional(room.exit, Messages.validExit)
+    and optional(room.gat, Messages.validGather)
+    -- D063: one dialogue per seat in a dialogue (its talker in by), in seat order.
+    and optional(room.dlg, function(list)
+      return denseArray(list, VIEW_LIMITS.seats, Messages.validDialogue) and #list >= 1
+    end)
     and isId(room.inst) and type(room.exits) == "boolean" and type(room.combat) == "boolean"
     and optional(room.sync, function(v) return SYNC_STATES[v] == true end)
     and optional(room.wait, function(v) return denseArray(v, VIEW_LIMITS.seats, isSeat) end)
@@ -254,10 +302,10 @@ end
 local function validHud(value)
   if value == false then return true end
   if type(value) ~= "table" or not onlyKeys(value, HUD_FIELDS) then return false end
-  for key in pairs(HUD_FIELDS) do
+  for _, key in ipairs(HUD_NUMBERS) do
     if not finiteNumber(value[key]) then return false end
   end
-  return true
+  return value.blk == nil or value.blk == true
 end
 
 local function validTraitEntry(t)
@@ -279,11 +327,9 @@ end
 -- seat has ack 0, hud false and name false; the codec has no sparse arrays or
 -- number keys. names: the player name of each held seat (the roster, also while
 -- its hero is not in the room or the seat is offline; seat labels, the exit prompt).
--- blk (optional): per seat false or the reason its input is blocked now
--- (Game:SeatInputBlock); the seat's own window stops its local hero.
-function Messages.snap2(tick, time, room, ack, ents, hud, names, blk)
+function Messages.snap2(tick, time, room, ack, ents, hud, names)
   return { t = "snap2", v = Messages.VIEW, tick = tick, time = time, room = room, ack = ack, ents = ents, hud = hud,
-    names = names, blk = blk }
+    names = names }
 end
 
 function Messages.validSnap2(msg)
@@ -298,9 +344,6 @@ function Messages.validSnap2(msg)
     and denseArray(msg.hud, VIEW_LIMITS.seats, validHud)
     and (msg.names == nil or denseArray(msg.names, VIEW_LIMITS.seats, function(name)
       return name == false or Messages.validPlayerName(name)
-    end))
-    and (msg.blk == nil or denseArray(msg.blk, VIEW_LIMITS.seats, function(reason)
-      return reason == false or Messages.BLOCK_REASONS[reason] == true
     end))
     and denseArray(msg.ents, VIEW_LIMITS.ents, Messages.validViewEntity)
 end
@@ -385,6 +428,18 @@ function Messages.validExitVote(msg)
   return type(msg) == "table" and msg.t == "exitVote" and Messages.EXIT_OPS[msg.op] == true
     and onlyKeys(msg, set("t", "op", "door")) and optional(msg.door, isId)
     and (msg.door == nil or msg.op == "start")
+end
+
+-- Guest -> authority (D056/D057): advance the dialogue line (initiator) or
+-- vote option k of a choice line. The transport supplies the seat.
+function Messages.talk(op, k)
+  return { t = "talk", op = op, k = k }
+end
+
+function Messages.validTalk(msg)
+  return type(msg) == "table" and msg.t == "talk" and Messages.TALK_OPS[msg.op] == true
+    and onlyKeys(msg, set("t", "op", "k")) and optional(msg.k, function(k) return integer(k, 1, Messages.MAX_TALK_CHOICES) end)
+    and ((msg.op == "vote") == (msg.k ~= nil))
 end
 
 return Messages

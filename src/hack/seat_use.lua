@@ -25,13 +25,14 @@
 --             every online seat took its own
 --   loot      any other loot (shop, bonus): refused -- its retail use opens a
 --             choice menu on the authority (D078: the authority shows nothing)
+--   npc       an NPC (UseNPC): the dialogue's Game:UseNpc (hack/dialogue.lua:
+--             its talk session, D066 gathering) around the same retail use
 --   object    anything else with a retail use (bed, mirror, cage,
---             EndRunBoon, cauldron, NPC, shop item ...): once, in the
---             user's context
+--             EndRunBoon, cauldron ...): once, in the user's context
 --
 -- While a seat's use runs a retail presentation that freezes "the player"
 -- (FreezePlayerUnit / an input block), every seat is frozen: its input is
--- neutral (Game:SeatInputBlock reason "cutscene", input_route.lua), so the
+-- neutral (Game:SeatInputBlock reason "cutscene", hack/input_route.lua), so the
 -- others hold still and watch the initiator's presentation (D047-3).
 
 local SeatContext = import("hack/seat_context.lua")
@@ -87,6 +88,7 @@ function Game:UseKind(object, load)
   if offer and offer.objectId == id then return "share" end
   if type(map.OfferedExitDoors) == "table" and map.OfferedExitDoors[id] == object then return "door" end
   if isVote(object) then return "vote" end
+  if object.OnUsedFunctionName == "UseNPC" then return "npc" end
   local loot = type(g.LootObjects) == "table" and g.LootObjects[id] == object
   local required = type(map.RoomRequiredObjects) == "table" and map.RoomRequiredObjects[id] == object
   local record = load and Shares.find(load, id)
@@ -144,15 +146,16 @@ function Game:SeatInUseReach(seat, object)
 end
 
 -- The seat's target: `target` an object id or a retail name (the closest of
--- that name), or nil: the closest useable thing in reach (a Use press).
-function Game:UseTarget(seat, target, load)
+-- that name, reach not checked), or nil: the closest useable thing in reach
+-- (a Use press). filter(row): only candidates it accepts (an NPC use).
+function Game:UseTarget(seat, target, load, filter)
   local hero = self:SeatHero(seat)
   if type(hero) ~= "table" or not hero.ObjectId then return nil, "seat " .. tostring(seat) .. " has no hero here" end
   local x, y = self:location(hero.ObjectId)
   if not x then return nil, "seat hero has no location" end
   local best, bestDistance, named
   for _, row in ipairs(self:UseCandidates(load)) do
-    if target == nil or target == row.id or target == row.name then
+    if (target == nil or target == row.id or target == row.name) and (filter == nil or filter(row)) then
       named = row
       local ox, oy = self:location(row.id)
       local distance = ox and math.sqrt((ox - x) ^ 2 + (oy - y) ^ 2) or math.huge
@@ -229,7 +232,7 @@ function Game:RunStockUse(seat, object, kind, usee)
 end
 
 function Game:UseState()
-  self.useState = self.useState or { serial = 0, tasks = {}, requests = {}, frozenInputs = 0 }
+  self.useState = self.useState or { serial = 0, tasks = {}, requests = {} }
   return self.useState
 end
 
@@ -308,6 +311,11 @@ function Game:SeatUse(seat, target)
     elseif row.kind == "door" or row.kind == "vote" then
       local status, reason = self:ExitVote(seat, "start", row.id, "use")
       result, why = status and (row.kind .. " " .. status) or nil, reason
+    elseif row.kind == "npc" then
+      -- NPC dialogue (D056/D057/D063/D066, hack/dialogue.lua): its talk session
+      -- around the one retail OnUsed (Game:RunStockUse).
+      local status, reason = self:UseNpc(seat, row.object)
+      result, why = status and ("npc " .. tostring(row.name) .. " " .. status) or nil, reason
     elseif row.kind == "loot" then
       why = "loot outside the room's reward: its retail use opens a choice menu on the authority (D078)"
     elseif row.kind == "pickup" then
@@ -359,35 +367,13 @@ function Game:CutsceneBlock()
   return blocked, running
 end
 
--- The one per-seat input block (lead decision, audit B #5): why `seat` may
--- not act now, as { reasons = { <reason> = <detail>, ... }, first = <reason> }
--- or nil. SubmitInput neutralizes a blocked seat's input; snap2 `blk` carries
--- it so the seat's own window stops its local hero (client/own_seat.lua).
--- Reasons: cutscene (a seat's use holds the player in a presentation,
--- D047-3); talk (a dialogue, D056) once Game:TalkBlocks exists.
-Part.BLOCK_ORDER = { "cutscene", "talk" }
-function Game:SeatInputBlock(seat)
-  local reasons
-  local frozen, by = self:CutsceneBlock()
-  if frozen then reasons = { cutscene = by and (by.seat .. ":" .. tostring(by.name)) or true } end
-  if type(self.TalkBlocks) == "function" and self:TalkBlocks(seat) then
-    reasons = reasons or {}
-    reasons.talk = true
-  end
-  if not reasons then return nil end
-  for _, reason in ipairs(Part.BLOCK_ORDER) do
-    if reasons[reason] then return { reasons = reasons, first = reason } end
-  end
-  return { reasons = reasons, first = next(reasons) }
-end
-
 function Game:UseLines()
   local st = self.useState
   local lines = {}
-  if not st then return { "use tasks=0 frozen=false frozenInputs=0" } end
+  if not st then return { "use tasks=0 frozen=false by=none" } end
   local frozen, by = self:CutsceneBlock()
-  lines[1] = ("use tasks=%d frozen=%s by=%s frozenInputs=%d"):format(st.serial, tostring(frozen),
-    by and (by.seat .. ":" .. tostring(by.name)) or "none", st.frozenInputs)
+  lines[1] = ("use tasks=%d frozen=%s by=%s"):format(st.serial, tostring(frozen),
+    by and (by.seat .. ":" .. tostring(by.name)) or "none")
   for _, task in ipairs(st.tasks) do
     lines[#lines + 1] = ("useTask n=%d seat=%d kind=%s name=%s id=%s running=%s ok=%s error=%s"):format(task.serial,
       task.seat, task.kind, tostring(task.name), tostring(task.id), tostring(task.running), tostring(task.ok),

@@ -25,7 +25,16 @@ stock.ToLookup = function(list)
 end
 stock._istool = function() return true end
 stock.GetConfigOptionValue = function() return false end
-for _, script in ipairs({ "UtilityLogic", "EventLogic", "WeaponSets", "WeaponLogic", "TraitLogic", "TraitData",
+-- Engine RNG leaves of RandomLogic.lua (a deterministic LCG per rng id, as tests/seat_hero.lua).
+local engineRng = {}
+stock.GetTime = function() return 1 end
+stock.randomseed = function(seed, id) engineRng[id] = math.abs(math.floor(tonumber(seed) or 1)) % 2147483647 + 1; return id end
+stock.random = function(id)
+  engineRng[id] = ((engineRng[id] or 1) * 48271) % 2147483647
+  return (engineRng[id] - 1) / 2147483646
+end
+stock.randomint = function(a, b, id) return a + math.floor(stock.random(id) * (b - a + 1)) end
+for _, script in ipairs({ "UtilityLogic", "RandomLogic", "UpgradeChoiceLogic", "EventLogic", "WeaponSets", "WeaponLogic", "TraitLogic", "TraitData",
     "CombatLogic", "PowersLogic", "RunLogic", "HeroData", "EnemyData", "EnemyData_Brawler", "UpgradeLogic",
     "ManaLogic", "ShrineLogic", "RoomLogic", "RequirementsLogic", "MetaUpgrades", "Main" }) do
   assert(loadfile(scripts .. "/" .. script .. ".lua", "t", stock))()
@@ -77,8 +86,9 @@ local host = stock.CreateNewHero(nil, { WeaponName = stock.HeroData.DefaultWeapo
 local guest = stock.CreateNewHero(nil, { WeaponName = stock.HeroData.DefaultWeapon })
 host.ObjectId, guest.ObjectId = 40000, 1000002
 for _, hero in ipairs({ host, guest }) do hero.MaxHealth, hero.Health = 30, 30 end
-local room = { Name = "F_Combat01", Encounter = {}, BloodDropCount = 0, BloodDropBonus = 0 }
-local run = { Hero = host, CurrentRoom = room, DamageDealtByHeroRecord = {}, DamageDealtByEnemiesRecord = {},
+local room = { Name = "F_Combat01", Encounter = {}, ChallengeEncounter = {}, BloodDropCount = 0, BloodDropBonus = 0 }
+local previous = { Name = "F_Opening01", BloodDropCount = 0, BloodDropBonus = 0 }
+local run = { Hero = host, CurrentRoom = room, RoomHistory = { previous }, DamageDealtByHeroRecord = {}, DamageDealtByEnemiesRecord = {},
   DamageDealtByCharmedEnemiesRecord = {}, TotalDamageTaken = 0, SpellCharge = 0, BlockTimerFlags = {} }
 stock.CurrentRun = run
 stock.ActiveEnemies = {}
@@ -178,8 +188,7 @@ end)
 -- Every field, table-driven: seat 1 writes A, seat 2 starts at retail's
 -- value and writes B, each seat then reads its own.
 local function containerOf(spec)
-  if spec[1] == "CurrentRoom" then return stock.CurrentRun.CurrentRoom end
-  return stock[spec[1]]
+  return assert(Fields.containers(stock)[spec[1]], "fixture has no " .. spec[1])
 end
 local function get(spec)
   if spec[1] == "local" then return (recent()) end
@@ -362,6 +371,162 @@ check("off: no swap; switching off gives the world back to the stock hero", func
   guest.Health = 30
 end)
 
+-- Retail mana regen (ManaLogic.lua:203/305): a spend kills "ManaRegenInterval"
+-- and starts ManaRegen, which returns when a thread named "ManaRegenStartup"
+-- already waits (SetThreadWait) or "ManaRegenInterval" runs (HasThread).
+local function manaRun(label)
+  for _, name in ipairs({ "UpdateManaMeterUI", "ManaRegenPresentation", "ChargeSpell", "UpdateWeaponMana" }) do
+    if rawget(stock, name) == nil or name ~= "UpdateWeaponMana" then stock[name] = noop end
+  end
+  stock.MapState.ManaChargeIndicatorIds = stock.MapState.ManaChargeIndicatorIds or {}
+  for _, hero in ipairs({ host, guest }) do
+    hero.MaxMana, hero.Mana, hero.ManaRegenSources, hero.ManaDrain = 100, 100, { Test = { Value = 10 } }, {}
+  end
+  inScope(host, function() stock.ManaDelta(-50) end)
+  inScope(guest, function() stock.ManaDelta(-50) end)
+  for _ = 1, 41 do tick(0.05) end -- 2.05 s: 1.0 s startup (HeroData.lua:28), then +1 every 0.1 s
+  local gained = { host.Mana - 50, guest.Mana - 50 }
+  print(("  %s: mana regen over 2.05 s seat 1 +%d, seat 2 +%d"):format(label, gained[1], gained[2]))
+  for _, hero in ipairs({ host, guest }) do hero.ManaRegenSources, hero.Mana = {}, 100 end
+  tick(0.2)
+  return gained
+end
+
+check("retail mana regen: each seat's named regen threads are its own (§9.8), both seats regenerate", function()
+  local before = tonumber(Ctx.lines(s)[#Ctx.lines(s)]:match("seatTags=(%d+)"))
+  local gained = manaRun("per-seat tags")
+  -- (a 0.1 s wait resumes on the first 0.05 s tick after it: about 6 in 1.05 s)
+  assert(gained[1] >= 4 and gained[1] <= 11, "seat 1 regenerated " .. gained[1])
+  assert(gained[2] >= 4 and gained[2] <= 11, "seat 2 regenerated " .. gained[2])
+  assert(math.abs(gained[1] - gained[2]) <= 1, "both seats at the same rate")
+  assert(tonumber(Ctx.lines(s)[#Ctx.lines(s)]:match("seatTags=(%d+)")) > before, "seat tags counted")
+  eq(Hooks.depth(game:Hooks(), stock, "wait"), 1, "wait: one hook layer")
+  -- Control: without per-seat tags the second seat's ManaRegen finds the
+  -- first seat's "ManaRegenStartup" thread and returns.
+  local isSeatTag = Fields.isSeatTag
+  Fields.isSeatTag = function() return false end
+  local shared = manaRun("shared tags (control)")
+  Fields.isSeatTag = isSeatTag
+  eq(shared[2], 0, "shared tags: seat 2 does not regenerate")
+end)
+
+check("per-seat tags: trait-named tags and the time-multiplier ignore table", function()
+  eq(Fields.isSeatTag(host, "ManaRegenInterval"), true, "listed tag")
+  eq(Fields.isSeatTag(host, "RoomThread"), false, "world tag")
+  host.TraitDictionary.TestTimedTrait = { {} }
+  eq(Fields.isSeatTag(host, "TestTimedTraitHUD"), true, "<Trait>HUD of a held trait")
+  eq(Fields.isSeatTag(guest, "TestTimedTraitHUD"), false, "not held by seat 2")
+  host.TraitDictionary.TestTimedTrait = nil
+  stock.SessionMapState.ElapsedTimeMultiplierIgnores = { SupayAttackAutofire = true }
+  game:RefreshSeatContext()
+  eq(stock.SessionMapState.ElapsedTimeMultiplierIgnores["SupayAttackAutofire@seat2"], true, "suffix reads the base entry")
+  eq(stock.SessionMapState.ElapsedTimeMultiplierIgnores["Other@seat2"], nil, "absent stays absent")
+end)
+
+check("took damage per seat (lead item 1A): retail DamageHero marks only the hit seat's encounter flag", function()
+  local room = stock.CurrentRun.CurrentRoom
+  room.ChallengeEncounter = room.ChallengeEncounter or {}
+  room.Encounter.InProgress, room.ChallengeEncounter.InProgress = true, true
+  hit(guest, 5)
+  eq(fieldsRow(2, "Encounter.PlayerTookDamage"), "Encounter.PlayerTookDamage=true", "seat 2 took damage")
+  eq(fieldsRow(1, "Encounter.PlayerTookDamage"), "Encounter.PlayerTookDamage=nil", "seat 1 did not")
+  eq(fieldsRow(2, "ChallengeEncounter.PlayerTookDamage"), "ChallengeEncounter.PlayerTookDamage=true", "challenge flag too")
+  eq(room.Encounter.PlayerTookDamage, nil, "rest (seat 1): the world shows seat 1's")
+  room.Encounter.InProgress, room.ChallengeEncounter.InProgress = nil, nil
+  inScope(guest, function() room.Encounter.PlayerTookDamage, room.ChallengeEncounter.PlayerTookDamage = nil, nil end)
+  guest.Health = 30
+  tick(2.0)
+end)
+
+check("the room left behind: retail CarryOverBloodDropBonus in each seat reads its own previous-room value", function()
+  stock.UpdateBloodDropSpeed = noop
+  stock.ConsumableData = { BloodDrop = { SpeedBonus = 0.01 } }
+  local current = stock.CurrentRun.CurrentRoom
+  current.BloodDropCount = 3
+  inScope(guest, function() stock.CurrentRun.CurrentRoom.BloodDropCount = 7 end)
+  -- Room change: the current room goes to the history, a new room starts at 0 (RunLogic.lua:585).
+  table.insert(stock.CurrentRun.RoomHistory, current)
+  stock.CurrentRun.CurrentRoom = { Name = "F_Combat03", Encounter = {}, BloodDropCount = 0, BloodDropBonus = 0 }
+  local args = { Multiplier = 1, Cap = 20 } -- TraitData_Duo.lua:1428
+  inScope(guest, function() stock.CarryOverBloodDropBonus(guest, args) end)
+  inScope(host, function() stock.CarryOverBloodDropBonus(host, args) end)
+  eq(stock.CurrentRun.CurrentRoom.BloodDropCount, 3, "seat 1 carried its own 3")
+  inScope(guest, function() eq(stock.CurrentRun.CurrentRoom.BloodDropCount, 7, "seat 2 carried its own 7") end)
+  inScope(guest, function() eq(stock.GetPreviousRoom(stock.CurrentRun).BloodDropCount, 0, "retail cleared seat 2's previous value") end)
+  eq(current.BloodDropCount, 0, "and seat 1's")
+  stock.CurrentRun.CurrentRoom = current
+  table.remove(stock.CurrentRun.RoomHistory)
+  current.BloodDropCount = 0
+  inScope(guest, function() stock.CurrentRun.CurrentRoom.BloodDropCount = 0 end)
+end)
+
+check("LeaveRoom carry: every other seat's timed-buff start times go into its own value of the next room", function()
+  inScope(guest, function() stock.SessionMapState.TimedBuffStartTimes = { 11.5 } end)
+  stock.SessionMapState.TimedBuffStartTimes = {}
+  local nextRoom = { Name = "F_Combat04", Encounter = {}, BloodDropCount = 0, BloodDropBonus = 0 }
+  local retailRanAs
+  Ctx.onLeaveRoom(s, stock, function() retailRanAs = stock.CurrentRun.Hero end, stock.CurrentRun, { Room = nextRoom })
+  eq(retailRanAs, host, "retail LeaveRoom as the representative")
+  assert(table.concat(Hooks.chain(game:Hooks(), "LeaveRoom"), ","):find("seatContext", 1, true), "LeaveRoom hooked")
+  local current = stock.CurrentRun.CurrentRoom
+  stock.CurrentRun.CurrentRoom = nextRoom
+  eq(nextRoom.TimedBuffStartTimes, nil, "seat 1 had none")
+  inScope(guest, function() eq(stock.CurrentRun.CurrentRoom.TimedBuffStartTimes[1], 11.5, "seat 2's carried") end)
+  stock.CurrentRun.CurrentRoom = current
+  inScope(guest, function() stock.SessionMapState.TimedBuffStartTimes = {} end)
+end)
+
+check("retail StartEncounterEffects once, its per-hero segments for every other seat in that seat's context", function()
+  local saw = {}
+  stock.H2TTestEncounterStart = function(hero) saw[#saw + 1] = (hero == guest and "guest" or "host") .. ":" ..
+    (stock.CurrentRun.Hero == guest and "guest" or "host") end
+  local trait = { Name = "H2TTestTrait", OnEncounterStartFunction = { Name = "H2TTestEncounterStart" } }
+  table.insert(guest.Traits, trait)
+  host.HitShields, guest.HitShields = 4, 4
+  stock.SessionMapState.SpellUsed = true
+  inScope(guest, function() stock.SessionMapState.SpellUsed = true end)
+  local encounter = { Name = "TestEncounter", EncounterType = "Default" }
+  stock.StartEncounterEffects(encounter)
+  tick(0.05)
+  eq(host.HitShields .. "/" .. guest.HitShields, "0/0", "both seats' hit shields reset")
+  eq(stock.SessionMapState.SpellUsed, nil, "seat 1's spell-used reset")
+  inScope(guest, function() eq(stock.SessionMapState.SpellUsed, nil, "seat 2's spell-used reset") end)
+  eq(table.concat(saw, " "), "guest:guest", "seat 2's trait ran once, for seat 2, in its context")
+  assert(Ctx.lines(s)[2]:find("encounterStartSeat=1", 1, true), Ctx.lines(s)[2])
+  table.remove(guest.Traits)
+end)
+
+check("retail EndEncounterEffects once, its per-hero segments for every other seat (phase 3)", function()
+  for _, name in ipairs({ "LaserHoldClear", "ClearEffect", "CheckCodexUnlock", "AdvanceKeepsake", "EncounterEndPresentation",
+      "EndSpellTransform", "RecreateLifePips", "ExpireProjectiles", "TraitUIUpdateText", "CheckChamberTraits",
+      "TraitUIRemove", "TraitUIAdd", "TraitUIActivateTrait", "RemoveHealthBufferSource", "UpdateHealthUI", "UpdateManaMeterUI" }) do
+    if rawget(stock, name) == nil then stock[name] = noop end
+  end
+  stock.CodexData = rawget(stock, "CodexData") or {}
+  stock.CalcNumCodexEntriesUnlocked = stock.CalcNumCodexEntriesUnlocked or function() return 0 end
+  local lifeCalls = {}
+  stock.SetLifeProperty = function(args) lifeCalls[#lifeCalls + 1] = args.DestinationId end
+  local room = stock.CurrentRun.CurrentRoom
+  for _, hero in ipairs({ host, guest }) do
+    table.insert(hero.Traits, { Name = "H2TEncounterUseTrait", RemainingUses = 1, UsesAsEncounters = true })
+  end
+  inScope(guest, function() stock.SessionMapState.SpellDodge = true; stock.MapState.ExCastCount = 3 end)
+  stock.SessionMapState.SpellDodge, stock.MapState.ExCastCount = nil, 5
+  stock.EndEncounterEffects(stock.CurrentRun, room, room.Encounter)
+  tick(0.05)
+  local function holds(hero)
+    for _, trait in ipairs(hero.Traits) do if trait.Name == "H2TEncounterUseTrait" then return true end end
+    return false
+  end
+  eq(holds(host), false, "seat 1's last encounter use spent (retail)")
+  eq(holds(guest), false, "seat 2's last encounter use spent (per seat)")
+  eq(table.concat(lifeCalls, ","), tostring(guest.ObjectId), "only seat 2 had a hex dodge buff to take back")
+  eq(stock.MapState.ExCastCount, 0, "seat 1's ex-cast count reset")
+  inScope(guest, function() eq(stock.MapState.ExCastCount, 0, "seat 2's ex-cast count reset") end)
+  inScope(guest, function() stock.SessionMapState.SpellDodge = nil end)
+  assert(Ctx.lines(s)[2]:find("encounterEndSeat=1", 1, true), Ctx.lines(s)[2])
+end)
+
 check("retail surface curse (D061-4): each seat's SurfaceHealthPenalty grows its own cumulative damage", function()
   local args = { Damage = 1, Interval = 5.0, DamageIncrementPerTick = 1 } -- TraitData.lua:1225-1227
   -- The trait's SetupFunction runs in each seat's own context (P2 room setup).
@@ -374,8 +539,53 @@ check("retail surface curse (D061-4): each seat's SurfaceHealthPenalty grows its
   eq(fieldsRow(1, "SurfacePenaltyCumulativeDamage") .. " " .. fieldsRow(2, "SurfacePenaltyCumulativeDamage"),
     "SurfacePenaltyCumulativeDamage=2 SurfacePenaltyCumulativeDamage=2", "each seat's cumulative")
   host.IsDead, guest.IsDead = true, true -- ends both loops (MetaUpgrades.lua:52)
-  tick(5.0)
+  tick(5.2) -- past the loops' 5 s wait (the scheduler resumes strictly after it)
   host.IsDead, guest.IsDead = nil, nil
+end)
+
+check("encounter grants to the hero (retail AddTraitToHeroSource, AwardContractTrait): every online seat gets its own", function()
+  for _, name in ipairs({ "TraitUIAdd", "TraitUIActivateTrait", "TraitUIRemove", "UpdateHealthUI", "UpdateManaMeterUI",
+      "ShowTraitUI", "CheckActivatedTraits", "SortPriorityTraits", "UpdateTraitNumber", "TraitUIUpdateText",
+      "HUDTraitAddedPresentation", "StartSurfacePenaltyPresentation" }) do
+    if rawget(stock, name) == nil then stock[name] = noop end
+  end
+  for _, name in ipairs({ "SurfacePenalty", "InfernalContractBoon" }) do
+    assert(stock.TraitData[name], "trait data " .. name)
+    stock.TraitData[name].Name = stock.TraitData[name].Name or name -- RunData names traits at boot
+  end
+  stock.CheckQuestStatus = stock.CheckQuestStatus or noop
+  stock.GameState.TraitsTaken = stock.GameState.TraitsTaken or {}
+  stock.CurrentRun.PickedTraits = stock.CurrentRun.PickedTraits or {}
+  for _, hero in ipairs({ host, guest }) do
+    hero.Health, hero.IsDead = 30, nil
+    inScope(hero, function() stock.CurrentRun.SurfacePenaltyCumulativeDamage = nil end)
+  end
+  -- The encounter's event task (EncounterData_Opening.lua:34), started for the representative.
+  stock.thread(stock.AddTraitToHeroSource, nil, { TraitName = "SurfacePenalty" })
+  tick(0.05)
+  eq(host.TraitDictionary.SurfacePenalty ~= nil, true, "seat 1 holds the curse (retail)")
+  eq(guest.TraitDictionary.SurfacePenalty ~= nil, true, "seat 2 holds its own curse")
+  tick(0.2)
+  eq(fieldsRow(1, "SurfacePenaltyCumulativeDamage") .. " " .. fieldsRow(2, "SurfacePenaltyCumulativeDamage"),
+    "SurfacePenaltyCumulativeDamage=1 SurfacePenaltyCumulativeDamage=1", "each seat's curse runs in its own context")
+  stock.thread(stock.AwardContractTrait)
+  tick(0.05)
+  eq(host.TraitDictionary.InfernalContractBoon ~= nil and guest.TraitDictionary.InfernalContractBoon ~= nil, true,
+    "the boss contract boon for both seats")
+  assert(Ctx.lines(s)[2]:find("heroEventSeat=2", 1, true), Ctx.lines(s)[2])
+  host.IsDead, guest.IsDead = true, true -- end both curse loops
+  tick(5.2)
+  for _, hero in ipairs({ host, guest }) do
+    inScope(hero, function()
+      for i = #hero.Traits, 1, -1 do
+        local name = hero.Traits[i].Name
+        if name == "SurfacePenalty" or name == "InfernalContractBoon" then table.remove(hero.Traits, i) end
+      end
+      hero.TraitDictionary.SurfacePenalty, hero.TraitDictionary.InfernalContractBoon = nil, nil -- fixture cleanup
+      stock.CurrentRun.SurfacePenaltyCumulativeDamage = nil
+    end)
+    hero.IsDead, hero.Health = nil, 30
+  end
 end)
 
 check("hot reload: the hooks stay one layer, the per-seat values stay", function()

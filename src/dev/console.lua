@@ -112,6 +112,7 @@ function Console.execute(console, line, handlers)
       .. " | env kill-all (test package)"
       .. " | reward list <seat> | reward take <seat> <rewardId> | reward choose <seat> <option>"
       .. " | exit start <seat> [door] | exit confirm <seat> | exit cancel <seat> | exit status"
+      .. " | talk use <seat> [npc] | talk advance <seat> | talk vote <seat> <k> | talk status"
       .. " | seatctx on|off|status|clear|integrity [seat] | seatctx representative lowest-live|<seat>"
       .. " | use <seat> [objectId|name] | use list <seat> | aggro status|clear|seed <n>"
       .. " | boon <seat> <room/reward/round> <option> (scoped form of reward choose) | input <seat> <moveX> <moveY> [action ...]; V" .. Actions.VERSION .. " actions: " .. Actions.names()
@@ -130,6 +131,12 @@ function Console.execute(console, line, handlers)
   -- D039 exit vote: handlers.command dispatches on words[1].
   if head == "exit" then
     if not Session.isAuthority(session) or not handlers.command then return "ERR exit requires local authority" end
+    return handlers.command(words)
+  end
+
+  -- D056/D057 dialogue: handlers.command dispatches on words[1] (Game:TalkCommand).
+  if head == "talk" then
+    if not Session.isAuthority(session) or not handlers.command then return "ERR talk requires local authority" end
     return handlers.command(words)
   end
 

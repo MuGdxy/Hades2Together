@@ -145,16 +145,16 @@ check("world object: the retail OnUsed runs once as the user's seat; others free
     eq(block and block.first, "cutscene", "seat " .. seat .. " blocked while the presentation holds the player")
   end
   -- Seat 1's input is neutral while blocked.
-  local before = game:UseState().frozenInputs
+  local before = game.seatBlockedInputs or 0
   game:SubmitInput(1, 1, { moveX = 1, moveY = 0, buttons = 0 })
-  eq(game:UseState().frozenInputs, before + 1, "seat 1 input neutralized")
-  eq(game:UseState().blockedBy.cutscene, 1, "counted by reason")
-  -- snap2 carries it (blk), and the message validates.
-  local Messages = modules["protocol/messages.lua"]
-  local snap = Messages.snap2(3, 0.15, nil, { 0, 0 }, {}, { false, false }, { false, false }, { "cutscene", "cutscene" })
-  eq(Messages.validSnap2(snap), true, "snap2 with blk")
-  snap.blk = { "dancing", false }
-  eq(Messages.validSnap2(snap), false, "unknown block reason")
+  eq(game.seatBlockedInputs, before + 1, "seat 1 input neutralized")
+  assert(game:SeatInputBlockLine():find("1:cutscene,2:cutscene", 1, true), game:SeatInputBlockLine())
+  -- snap2 carries it as hud[seat].blk (hack/world_view.lua): the seat's window stops its local hero.
+  local WorldView = modules["hack/world_view.lua"]
+  local snap = WorldView.snapshot(game, g, { heroes = { { playerId = 1, hp = 30, maxHp = 30 }, { playerId = 2, hp = 30, maxHp = 30 } } },
+    5, 2, { 0, 0 })
+  eq(snap.hud[1] and snap.hud[1].blk, true, "seat 1 hud.blk")
+  eq(snap.hud[2] and snap.hud[2].blk, true, "seat 2 hud.blk")
   for _ = 1, 15 do tick(0.1) end
   eq(game:SeatInputBlock(1), nil, "free after the presentation")
   eq(g.CurrentRun.Hero, host, "rest value")
@@ -250,17 +250,18 @@ check("env wheel (test package): the room's useable wheel through Game:RunVoteUs
   g.UseShipWheelForward = forward
 end)
 
-check("NPC: the retail UseNPC runs in the user's context", function()
+check("NPC: through the dialogue's Game:UseNpc, the one retail OnUsed (RunStockUse) in the user's context", function()
   local talked = {}
   g.UseNPC = function(npc, args, user) talked[#talked + 1] = { hero = g.CurrentRun.Hero, user = user } end
   local id = spawn("NPC_Test_01", 2100, 0)
   local npc = { ObjectId = id, Name = "NPC_Test_01", OnUsedFunctionName = "UseNPC" }
   g.ActiveEnemies[id] = npc
-  assert(cli("use 2 NPC_Test_01"):match("^OK use seat=2 target=NPC_Test_01 object name=NPC_Test_01"), "npc use")
+  local reply = cli("use 2 NPC_Test_01")
+  assert(reply:match("^OK use seat=2 target=NPC_Test_01 npc NPC_Test_01 %a+"), reply)
   eq(talked[1].hero, guest, "UseNPC as seat 2")
   eq(talked[1].user, guest, "user seat 2")
   local list = cli("use list 2")
-  assert(list:find("name=NPC_Test_01 kind=object handler=UseNPC", 1, true), list)
+  assert(list:find("name=NPC_Test_01 kind=npc handler=UseNPC", 1, true), list)
 end)
 
 local s = game:SeatContext()

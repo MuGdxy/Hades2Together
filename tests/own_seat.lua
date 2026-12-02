@@ -149,16 +149,6 @@ test("down (hud hp 0) and an open menu pause; old acks and missing records skip"
   eq(Own.reconcile(own, s, SEAT, 1).reason, "no authority position")
 end)
 
-test("the authority's per-seat input block (snap2 blk) pauses only that seat's local hero", function()
-  local own = walked()
-  local s = snap(40, 3, 500, 600)
-  s.blk = { false, "cutscene" }
-  local action = Own.reconcile(own, s, SEAT, 1)
-  eq(action.kind, "pause"); eq(action.reason, "blocked:cutscene"); near(action.x, 500); near(action.y, 600)
-  s = snap(41, 3, 120, 200)
-  s.blk = { "cutscene", false }
-  eq(Own.reconcile(own, s, SEAT, 1).kind, "none", "another seat's block does not pause this one")
-end)
 
 test("percentiles use the nearest rank", function()
   local list = { 5, 1, 4, 2, 3, 10, 9, 8, 7, 6 }

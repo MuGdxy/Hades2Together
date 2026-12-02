@@ -1,0 +1,92 @@
+# World / pending classification of the seat_fields.py candidates (D047 P4, docs/seat-context.md §11.4).
+# kind	name	class	reason   (kind: field | local | tag; class: 世界 | 待定). Per seat is in src/hack/seat_fields.lua.
+field	CurrentRun.CurrentRoom.Encounter.BossKillPresentation	世界	守卫击杀演出的遭遇状态
+field	CurrentRun.CurrentRoom.ChallengeEncounter.InProgress	世界	遭遇数据，只读
+field	CurrentRun.CurrentRoom.Encounter.BossKillGlobalVoiceLines	世界	遭遇数据，只读
+field	CurrentRun.CurrentRoom.Encounter.DeathExtraSounds	世界	遭遇数据，只读
+field	CurrentRun.CurrentRoom.Encounter.DelayedStart	世界	遭遇数据，只读
+field	CurrentRun.CurrentRoom.Encounter.Completed	世界	遭遇是否完成
+field	CurrentRun.CurrentRoom.Encounter.StartTime	世界	遭遇开始时刻
+field	CurrentRun.CurrentRoom.CauseOfDeathDisplayData	世界	房间数据，只读
+field	CurrentRun.CurrentRoom.BackupCauseOfDeath	世界	房间数据，只读
+field	CurrentRun.CurrentRoom.MaintainSpellCharge	世界	房间数据，只读
+field	CurrentRun.CurrentRoom.RestoreUnlockRoomExits	世界	房间数据，只读
+field	CurrentRun.CurrentRoom.SummonEnemyName	世界	世界里最后被杀的敌人名（`KillEnemy`）；原版任何击杀都算，召唤海克斯读它
+field	CurrentRun.CurrentRoom.SpeedModifier	世界	只有 `RecordSpeedModifier` 自己读，不影响规则
+field	CurrentRun.CurrentRoom.Encounter.TookChaosCurseDamage	世界	只被死亡演出读（C/D）
+field	CurrentRun.SaveFirstKeepsakeSwapped	世界	档案信物（C 类，`KillHero`、信物界面）；访客的局外成长归 perseat（D058）
+field	MapState.SpellSummons	世界	召唤物单位引用，全局唯一；`Kill` 在任意上下文里移除
+field	MapState.EncounterOverride	世界	田野遭遇的笼子遭遇（房间）
+field	MapState.BlockSpawns	世界	守卫击杀、英雄死亡后停止刷怪（世界）
+field	MapState.TypeIdsCache	世界	按类型名缓存的物件 id
+field	SessionMapState.ClearBonusOnHitProjectileIds	世界	按弹体 id 记，id 全局唯一，任何上下文读写都对
+field	SessionMapState.InvalidSplitIds	世界	按弹体 id 记
+field	SessionMapState.ValidSplitIds	世界	按弹体 id 记
+field	SessionMapState.ExistingMissileTargetIds	世界	按弹体 id 记
+field	SessionMapState.ProjectileChargeStageReached	世界	按弹体齐射（volley）id 记
+field	SessionMapState.MarkedEnemies	世界	按弹体 id 记
+field	SessionMapState.PolymorphIgnores	世界	按敌人 id 记
+field	SessionMapState.AnubisShadeIds	世界	按召唤物 id 记，遭遇结束统一清理
+field	SessionMapState.ChronosPolymorphChallengeEndPresentation	世界	遭遇演出
+field	SessionMapState.DoubleStrikeProjectiles	世界	按弹体 id 记
+field	SessionMapState.MidEncounterSpawns	世界	刷出的敌人 id
+field	SessionMapState.PulseAmmoVolleys	世界	按齐射 id 记
+field	SessionMapState.SpawnKillRecord	世界	按敌人 id 记
+field	SessionMapState.SuitBonusProjectileId	世界	按弹体 id 记
+field	SessionMapState.TimeSlowActive	世界	海克斯时停作用于整个世界（`StartSpellSlow`），敌人伤害加成读它
+field	SessionMapState.ValidSuperchargeCastIds	世界	按弹体 id 记
+field	SessionState.EarlyDetonationProjectileIds	世界	按弹体 id 记
+field	SessionState.FreeSeekProjectileIds	世界	按弹体 id 记
+field	SessionState.BlinkChargeDuration	世界	营地固定冲刺演出（C 类剧情）
+local	Randoms	世界	世界随机序列（RandomLogic.lua:38）；每席的独立随机已有私有随机流（D001/D025）
+tag	PolyphemusBoulderManager	世界	遭遇的落石管理线程（RoomLogic.lua:5460），遭遇结束时由 OnAllEnemiesDead 设置
+field	SessionMapState.MarkImages	世界	按敌人 id 记的标记图像，敌人清理时移除
+field	SessionMapState.ElapsedTimeMultiplierIgnores	世界	调度器按线程名查的表；随席线程名经元表映射回基名（§11.8）
+field	MapState.AggroedUnits	世界	按敌人 id 记
+field	SessionMapState.LockCameraMotion	世界	镜头锁（D 类镜头，归 P5）
+field	SessionMapState.AmmoVolleys	世界	按齐射 id 记
+field	SessionMapState.WeaponsDisabled	世界	界面打开时整体禁用武器（UILogic DisableWeapons）
+field	SessionMapState.SkipEncounterIds	世界	跳过遭遇的演出物件
+field	SessionMapState.DestroyRequests	世界	待销毁物件 id 队列
+field	SessionMapState.HandlingDeath	世界	原版死亡流程进行中（KillHero，C 类；每席倒地由 down.lua 处理）
+field	CurrentRun.ActiveBounty	世界	本局悬赏（C 类）
+field	CurrentRun.Cleared	世界	本局通关（C 类）
+field	CurrentRun.BountyCleared	世界	悬赏通关（C 类）
+field	CurrentRun.PlayedTrueEnding	世界	真结局（C 类剧情）
+field	MapState.WeaponKits	世界	营地武器台物件
+field	SessionMapState.FirstHitRecord	世界	按齐射/弹体 id 记
+field	SessionMapState.CastAttachedProjectiles	世界	按弹体 id 记
+field	SessionMapState.OccupiedSpawnPoints	世界	被掉落物占用的刷新点（世界）
+field	CurrentRun.CurrentRoom.Encounter.InProgress	世界	遭遇是否进行中
+field	SessionMapState.InfiniteDeathDefiance	世界	守卫阶段给所有英雄的无限抵死（PresentationBiomeI.lua:876）
+field	SessionMapState.ManaUrnIds	世界	按召唤物 id 记
+field	CurrentRun.DamageTakenFromRecord	世界	本局统计（结算画面，C/D）；每席统计归 perseat
+field	MapState.TauntTargetIds	世界	按敌人 id 记
+field	CurrentRun.ResourcesGained	世界	本局资源统计；每席资源归 perseat（D058）
+field	CurrentRun.CurrentRoom.SpentRerolls	世界	本房重掷花费；每席资源归 perseat（D058）
+field	CurrentRun.BlockedKeepsakes	世界	档案信物（C 类）；访客局外成长归 perseat
+field	SessionMapState.ExSwordRecord	世界	按敌人 id 记
+field	CurrentRun.CurrentRoom.TempHealth	世界	lead 决定：暂按世界；脚本里找不到授予点
+field	SessionMapState.PresentationQueue	世界	每帧演出队列
+field	MapState.GroupHealthWaiters	世界	按敌人 id 记
+field	MapState.ProjectileSounds	世界	按弹体 id 记
+field	CurrentRun.CurrentRoom.SpawnThreads	世界	遭遇刷怪线程名
+field	CurrentRun.SpecialInteractRecord	世界	本局互动统计（C 类）
+field	CurrentRun.CurrentRoom.Encounter.RewardsToRestore	世界	遭遇数据
+field	SessionState.PoseidonExCastTarget	世界	按弹体 id 记
+field	CurrentRun.CurrentRoom.Encounter.ActiveEnemyCap	世界	遭遇数据
+field	SessionMapState.TimeSlowSoundId	世界	世界时停的循环音效（与 TimeSlowActive 同属世界）
+field	MapState.OilPuddleIds	世界	地图油池物件
+field	CurrentRun.CurrentRoom.Encounter.EncounterType	世界	遭遇数据
+field	CurrentRun.CurrentRoom.Encounter.GroupHealth	世界	遭遇数据
+field	SessionMapState.ActiveGiftableUseTarget	世界	当前可送礼的使用目标（界面/交互，B/D 类，归 P5）
+field	CurrentRun.WeaponsFiredRecord	世界	本局统计（C 类）
+field	CurrentRun.CurrentRoom.BiomeStartRoom	世界	房间数据
+field	CurrentRun.PoseidonDoubleRewardCount	世界	本局统计
+field	CurrentRun.HealthRecord	世界	本局统计
+field	CurrentRun.ActualHealthRecord	世界	本局统计
+field	SessionMapState.SprintBonusProjectiles	世界	按弹体 id 记
+field	CurrentRun.CurrentRoom.HighValueBreakableIds	世界	房间可破坏物
+field	CurrentRun.CurrentRoom.Encounter.HoldKillPresentationForUnitDeaths	世界	遭遇数据
+field	SessionMapState.FiredChillKill	世界	按敌人 id 记
+field	MapState.EquippedWeapons	待定	原版只在给原版单位装备武器时填（EquipPlayerWeapon，UpgradeLogic.lua:815）；访客席的武器由原生装备（P2），随席需要每席武器装备（D058-4）。两席现在拿同一把法杖，共用这张表结果正确

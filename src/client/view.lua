@@ -20,6 +20,7 @@ local Gate = import("hack/guest_gate.lua")
 local ExitPrompt = import("client/exit_prompt.lua")
 local Camera = import("gameplay/camera.lua")
 local CameraWindow = import("hack/camera.lua")
+local DialogueView = import("client/dialogue_view.lua")
 
 local function finite(value)
   return type(value) == "number" and value == value and math.abs(value) < math.huge
@@ -53,7 +54,7 @@ function View.new(reader)
   return { snaps = {}, events = {}, puppets = Puppet.new(), received = 0, played = 0,
     eventCounts = {}, deviation = { samples = 0 }, ui = {}, instStart = {}, dropped = {}, stream = 1,
     present = Present.new(reader), derived = {}, presentCalls = { derived = 0, fallback = 0 }, presentCovered = 0,
-    fallbackClips = {}, exitPrompt = ExitPrompt.new(), damageText = View.newDamageText() }
+    fallbackClips = {}, exitPrompt = ExitPrompt.new(), talkView = DialogueView.new(), damageText = View.newDamageText() }
 end
 
 -- D041 damage numbers: the hp seen in snap2 (and hud[seat] for the own hero),
@@ -126,7 +127,7 @@ local function assemble(view, msg)
   local first = partial.first
   if partial.parts ~= msg.parts or partial.got[msg.part] then return nil end
   if msg.time ~= first.time or not same(msg.room, first.room) or not same(msg.ack, first.ack)
-    or not same(msg.hud, first.hud) or not same(msg.names, first.names) or not same(msg.blk, first.blk) then
+    or not same(msg.hud, first.hud) or not same(msg.names, first.names) then
     view.partial = nil
     drop(view, "inconsistentParts")
     return nil
@@ -141,7 +142,7 @@ local function assemble(view, msg)
   if partial.count < partial.parts then return nil end
   view.partial = nil
   local whole = { t = msg.t, v = msg.v, tick = msg.tick, time = msg.time, room = msg.room, ack = msg.ack, hud = msg.hud,
-    names = msg.names, blk = msg.blk, ents = {} }
+    names = msg.names, ents = {} }
   local seen = {}
   for part = 1, partial.parts do
     for _, ent in ipairs(partial.got[part].ents) do
@@ -656,6 +657,11 @@ update = function(view, g, now, seat, heroId, localRoom)
   view.exitPrompt = view.exitPrompt or ExitPrompt.new()
   local names = View.names(newest)
   ExitPrompt.update(view.exitPrompt, g, newest.room.exit, seat, now, view.newestAt, names)
+  -- Dialogue (D056) and its choice vote (D057): the newest room.dlg state.
+  view.talkView = view.talkView or DialogueView.new()
+  DialogueView.update(view.talkView, g, newest.room.dlg, seat, now, view.newestAt, names)
+  -- D066: the gathering prompt of a main story dialogue.
+  DialogueView.updateGather(view.talkView, g, newest.room.gat, seat, names)
   -- The local map is already the newest one while the render time is still
   -- in an earlier room: nothing to draw yet and nothing to follow.
   if a.room.name ~= newest.room.name or a.room.inst ~= b.room.inst then
@@ -737,6 +743,12 @@ function View.lines(view, g, lines)
     sent.at) or "exitSent none"
   ExitPrompt.lines(view.exitPrompt, g, lines)
   lines[#lines + 1] = Camera.line(view.camera or Camera.new(), "camera")
+  -- D056/D057: the dialogue state of the newest snapshot, the last request sent and the guest's dialogue view.
+  local talk = view.talkSent
+  lines[#lines + 1] = talk and ("talkSent n=%d op=%s k=%s ok=%s reason=%s at=%.3f"):format(talk.n, talk.op,
+    tostring(talk.k or "none"), tostring(talk.ok), talk.reason and (tostring(talk.reason):gsub("%s", "_")) or "none",
+    talk.at) or "talkSent none"
+  DialogueView.lines(view.talkView, g, lines)
   Puppet.doorLines(view.puppets, lines)
   local counts = {}
   for kind, count in pairs(view.eventCounts) do counts[#counts + 1] = kind .. "=" .. count end

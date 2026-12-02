@@ -158,6 +158,12 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
     peer.pending[#peer.pending + 1] = Messages.exitVote(msg.op, msg.door)
     return
   end
+  if msg.t == "talk" then
+    if not server.game or type(server.game.Talk) ~= "function" then return reject(peer, "talk unavailable") end
+    if not Messages.validTalk(msg) then return reject(peer, "invalid talk") end
+    peer.pending[#peer.pending + 1] = Messages.talk(msg.op, msg.k)
+    return
+  end
   if msg.t ~= "in" or not Messages.validInput(msg, maxPlayers) then
     return reject(peer, "invalid input")
   end
@@ -306,6 +312,10 @@ function Server:step(inputTick)
         -- D039: the same authority function as the CLI and the host's door use.
         local status, why = self.game:ExitVote(peer.playerId, request.op, request.door, "guest")
         if status == nil then reject(peer, "exitVote " .. request.op .. ": " .. tostring(why)) end
+      elseif request.t == "talk" then
+        -- D056/D057: the same authority function as the CLI and the host's buttons.
+        local status, why = self.game:Talk(peer.playerId, request.op, request.k, "guest")
+        if status == nil then reject(peer, "talk " .. request.op .. ": " .. tostring(why)) end
       else
         Edges.push(edges, request, self:nativeButtons(peer.playerId))
       end

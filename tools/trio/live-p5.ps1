@@ -218,9 +218,9 @@ try {
             $r = Trio @('use', "$seat", $object)
             Note "W $object seat $seat`: $($r.header)"
             $frozen = Until { (Field (Line 'use') 'frozen') -ceq 'true' } 5
-            $useRow = Line 'use'
+            $useRow = "$(Line 'use') | $(Line 'seatInputBlock')"
             # Every seat's window stops its local hero on the block (snap2 blk -> ownSeat pausedBy).
-            $paused = Until { (Field (GuestLine 1 'ownSeat') 'pausedBy') -ceq 'blocked:cutscene' -and (Field (GuestLine 2 'ownSeat') 'pausedBy') -ceq 'blocked:cutscene' } 5
+            $paused = Until { (Field (GuestLine 1 'ownSeat') 'pausedBy') -ceq 'blocked' -and (Field (GuestLine 2 'ownSeat') 'pausedBy') -ceq 'blocked' } 5
             $g1, $g2 = (GuestLine 1 'ownSeat'), (GuestLine 2 'ownSeat')
             if ($frozen -and !$paused) { Fail "W $object`: the guests did not pause on the block (guest1 $(Field $g1 'pausedBy'), guest2 $(Field $g2 'pausedBy'))" }
             Note "W $object during: $useRow | guest1 pausedBy=$(Field $g1 'pausedBy') | guest2 pausedBy=$(Field $g2 'pausedBy')"
@@ -253,7 +253,7 @@ try {
         Note "X1 use: $($r.header)"
         $talk = $null
         try { $talk = Trio @('wait', 'dialogue=playing', '--timeout', '10') } catch { Fail "X1: no dialogue started after seat 1 used the NPC ($_)" }
-        $task = TaskDone 1 'object' 'NPC_Zagreus_Past_01'
+        $task = TaskDone 1 'npc' 'NPC_Zagreus_Past_01'
         Note "X1 dialogue: $($talk | ConvertTo-Json -Compress) | task: $task"
         if ($task -cmatch 'ok=false') { Fail "X1: the retail UseNPC failed ($task)" }
         CheckGuests 'X1'
