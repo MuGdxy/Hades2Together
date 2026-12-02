@@ -85,6 +85,62 @@ Section 'explore' {
     foreach ($k in $g.Keys) { Note "  $k $($g[$k])" }
 }
 
+# Server status lines (status.txt) by their first word.
+function ServerLine([string]$Word) {
+    return @((ProfileFile 'server' 'status.txt') -split "`r?`n" | Where-Object { $_.StartsWith("$Word ", [StringComparison]::Ordinal) })[0]
+}
+function Field([string]$Line, [string]$Name) { if ($Line -cmatch "(?:\A| )$Name=(\S+)") { return $Matches[1] }; return $null }
+# A guest's local-mode and gate readback (view-status.txt).
+function GuestLocal([string]$Guest) {
+    $lines = @((ProfileFile $Guest 'view-status.txt') -split "`r?`n")
+    $hub = @($lines | Where-Object { $_.StartsWith('hubLocal ', [StringComparison]::Ordinal) })[0]
+    $mode = @($lines | Where-Object { $_.StartsWith('gateMode ', [StringComparison]::Ordinal) })[0]
+    $platform = @($lines | Where-Object { $_.StartsWith('gatePlatform ', [StringComparison]::Ordinal) })[0]
+    $persist = @($lines | Where-Object { $_.StartsWith('gatePersist ', [StringComparison]::Ordinal) })[0]
+    $enemies = @($lines | Where-Object { $_.StartsWith('registry ActiveEnemies ', [StringComparison]::Ordinal) })[0]
+    return [ordered]@{ mode = Field $hub 'mode'; installed = Field $hub 'installed'; localHub = Field $hub 'localHub'; kind = Field $hub 'kind'
+        installs = Field $hub 'installs'; leaves = Field $hub 'leaves'; errors = Field $hub 'errors'; error = Field $hub 'error'
+        gateMode = Field $mode 'mode'; localPassed = Field $mode 'localPassed'; platform = Field $platform 'total'; persist = Field $persist 'total'
+        localUnits = Field $enemies 'count'; view = GuestView $Guest }
+}
+function LocalText($l) { return "mode=$($l.mode) map=$($l.localHub) kind=$($l.kind) installs=$($l.installs) leaves=$($l.leaves) gate=$($l.gateMode) passed=$($l.localPassed) localUnits=$($l.localUnits) platform=$($l.platform) persist=$($l.persist) err=$($l.errors)/$($l.error)" }
+
+# ---- H2: puppet mode <-> local mode (docs/research/hub-local.md §2, §6 H2) ------------
+Section 'h2' {
+    Note "## H2a enter local mode`npre: a night room in puppet mode (reset new F_Combat05 --preset P1-pre); action: the server enters the hub (reset new Hub_Main --night F_Combat05: the retail death load); post: both guests install the hub state and run their own Hub_Main"
+    $null = Trio @('reset', 'new', 'F_Combat05', '--preset', 'P1-pre')
+    $null = Trio @('wait', 'guests=F_Combat05', '--timeout', '60')
+    $pre = [ordered]@{ guest1 = GuestLocal 'guest1'; guest2 = GuestLocal 'guest2' }
+    $r = Trio @('reset', 'new', 'Hub_Main', '--preset', 'P1-pre', '--night', 'F_Combat05') -Soft
+    $null = Trio @('wait', 'guests=Hub_Main', '--timeout', '60') -Soft
+    Snap 'h2-local'
+    $server = ServerLine 'hubLocal'
+    $post = [ordered]@{ guest1 = GuestLocal 'guest1'; guest2 = GuestLocal 'guest2' }
+    $ok = @((Check ((Field $server 'mode') -ceq 'local' -and (Field $server 'map') -ceq 'Hub_Main') "H2a server hubLocal ($server)"))
+    foreach ($guest in 'guest1', 'guest2') {
+        $l = $post[$guest]
+        $ok += Check ($l.mode -ceq 'local' -and $l.localHub -ceq 'Hub_Main' -and $l.kind -ceq 'entry' -and $l.gateMode -ceq 'local') "H2a $guest local Hub_Main ($(LocalText $l))"
+        $ok += Check ([int]$l.platform -eq [int]$pre[$guest].platform) "H2a $guest no platform call reached the engine (gatePlatform $($pre[$guest].platform)->$($l.platform))"
+        $ok += Check ([int]$l.errors -eq 0) "H2a $guest no local-mode error ($($l.error))"
+    }
+    Row 'H2a 进本地' "夜房间 F_Combat05（木偶模式），两访客跟随" 'trio reset new Hub_Main --preset P1-pre --night F_Combat05（权威按原版死亡载入 Hub）' ("服务器 $server；G1 $(LocalText $post.guest1)；G2 $(LocalText $post.guest2)") (@($ok) -notcontains $false)
+
+    Note "## H2b back to puppet mode`npre: H2a post-state; action: the server leaves the hub (reset new F_Combat01); post: both guests leave local mode and follow"
+    $r = Trio @('reset', 'new', 'F_Combat01', '--preset', 'P1-pre') -Soft
+    $null = Trio @('wait', 'guests=F_Combat01', '--timeout', '60') -Soft
+    Snap 'h2-view'
+    $back = [ordered]@{ guest1 = GuestLocal 'guest1'; guest2 = GuestLocal 'guest2' }
+    $g = Guests
+    $ok = @()
+    foreach ($guest in 'guest1', 'guest2') {
+        $l = $back[$guest]
+        $ok += Check ($l.mode -ceq 'view' -and $l.gateMode -ceq 'view' -and [int]$l.leaves -ge 1) "H2b $guest back in puppet mode ($(LocalText $l))"
+        $ok += Check ($l.view.puppets -gt 0) "H2b $guest draws puppets again ($($l.view.puppets))"
+    }
+    $ok += Check ($g.guest1 -cmatch 'room=F_Combat01/F_Combat01' -and $g.guest2 -cmatch 'room=F_Combat01/F_Combat01') "H2b both guests followed ($($g.guest1); $($g.guest2))"
+    Row 'H2b 回木偶' 'H2a 的后态（两访客本地 Hub_Main）' 'trio reset new F_Combat01（权威离开 Hub）' ("G1 $(LocalText $back.guest1) puppets=$($back.guest1.view.puppets)；G2 $(LocalText $back.guest2) puppets=$($back.guest2.view.puppets)；$($g.guest1)；$($g.guest2)") (@($ok) -notcontains $false)
+}
+
 Save-Rows
 Note "`nfailures: $($script:failures.Count)"
 if ($script:failures.Count) { exit 1 }

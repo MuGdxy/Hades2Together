@@ -36,6 +36,9 @@
 | `src/hack/input_route.lua` | 两边 | 本机设备采样、每席一条输入路由（`InputChannel`：原版单位那一席进 `host_input.lua`，其他席进 `guest_input.lua`）、回执、`Use`→`SeatUse`、`PadOwner`、D044 控制模式。 |
 | `src/hack/reward.lua` | 权威 | 奖励 CLI 后端（D037）、每席祝福选择与认领（同一路径）、`SeatUse`、原版奖励观察与 `UseLoot` 钩子。 |
 | `src/hack/exit_door.lua` | 权威 | 跨图投票接线（任何席的 CLI、门的使用者）与权威窗口提示（只显示）。 |
+| `src/hack/hub_mode.lua` | 权威 | 十字路口本地模式（D068，`docs/research/hub-local.md`）：Hub 里给每席发一次要装入的状态（死亡回营时取原版 `StartDeathLoop` 之前的状态），snap2 标 `room.mode = "local"`。 |
+| `src/client/hub_local.lua` | 访客 | 十字路口本地模式：拼装 `hubState`，在内存里装入后按原版 Hub 加载路径载自己的图；房间不再是本地模式时回木偶模式。 |
+| `src/protocol/graph_codec.lua` | 共用 | Lua 值图（共享表与环）的文本编码：`hubState` 与测试检查点文件（`tools/milestone/persist.lua` 返回它）。 |
 | `src/hack/room_sync_hook.lua` | 权威 | 在原版 StartRoom 里按屏障等待。 |
 | `src/hack/seat_context_game.lua` | 权威 | 原版包装注册表的登记（`InstallHooks`）、席位访问器（`StockHero`、`Representative`、`SeatOfHero`）、存档守卫、席位上下文（D047，`seat_context.lua`）的 Game 方法，及它让位的旧补丁（`seat_scope.lua`、`guest_splash.lua`，P6 删除）。 |
 | `src/hack/seat_down.lua` | 权威 | 按席倒地（D026，`down.lua`）的注册表钩子与 `HeroStands`、`SeatIsDown`。 |

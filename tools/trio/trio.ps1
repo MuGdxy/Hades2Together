@@ -174,6 +174,8 @@ function Get-TrioGuestFacts($Info, [string]$Guest) {
         $row.ownSteady = $view.ownSeat.steady; $row.ownErrNow = $view.ownSeat.errNow
         $row.counters = Get-DualGuestCounters $view
         $row.viewLocalForeign = $view.viewLocal.foreign; $row.viewLocalSubset = $view.viewLocal.subset; $row.viewSendRefused = $view.viewSend.refused
+        # The Crossroads local mode (D068): the guest runs its own hub map (client/hub_local.lua).
+        $row.hubMode = $view.hubLocal.mode; $row.hubInstalled = $view.hubLocal.installed; $row.hubLocalMap = $view.hubLocal.localHub
     }
     return $row
 }
@@ -382,8 +384,11 @@ function Invoke-TrioReset($Info, [string]$Target, [int]$TimeoutSeconds = 150, [s
     foreach ($guest in $script:TrioGuests) {
         while ([DateTime]::UtcNow -lt $deadline) {
             $g = Get-TrioGuestFacts $Info $guest
-            if ($g.connection -ceq 'joined' -and $g.localRoom -ceq $fields.map -and $g.viewRoom -ceq $fields.map -and
-                $g.viewInst -and $g.viewInst -cne $before[$guest].viewInst -and $g.alignedInst -ceq $g.viewInst) { $aligned[$guest] = [int]([DateTime]::UtcNow - $started).TotalMilliseconds; break }
+            $followed = $g.localRoom -ceq $fields.map -and $g.viewRoom -ceq $fields.map -and
+                $g.viewInst -and $g.viewInst -cne $before[$guest].viewInst -and $g.alignedInst -ceq $g.viewInst
+            # A hub in local mode (D068): the guest installed a new state and its own hub load reached the map.
+            $local = $g.hubMode -ceq 'local' -and $g.hubLocalMap -ceq $fields.map -and $g.hubInstalled -and $g.hubInstalled -cne $before[$guest].hubInstalled
+            if ($g.connection -ceq 'joined' -and ($followed -or $local)) { $aligned[$guest] = [int]([DateTime]::UtcNow - $started).TotalMilliseconds; break }
             Start-Sleep -Milliseconds 200
         }
         if (!$aligned.Contains($guest)) { throw "$guest did not follow into $($fields.map) (last: $((Get-TrioGuestFacts $Info $guest) | ConvertTo-Json -Compress -Depth 4))." }

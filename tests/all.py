@@ -107,6 +107,7 @@ MANIFEST: list[Test] = [
     lua("room_sync"),
     lua("netfix"),
     lua("exit_vote"),
+    lua("hub_local"),
     lua("lang"),
     Test("lua/trace_info", "offline", [[LUA, "tests/trace_info.lua", "{tmp}"]]),
     lua("dual_god"),

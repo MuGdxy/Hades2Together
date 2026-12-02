@@ -575,6 +575,8 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
       combat = type(encounter) == "table" and encounter.completed == false, sync = sync, wait = wait }
     -- Cross-room exit vote (D039): the prompt is state (D041).
     if type(game.ExitVoteView) == "function" then view.exit = game:ExitVoteView(room.id, maxPlayers) end
+    -- The Crossroads local mode (D068): each seat runs its own Crossroads.
+    if type(game.HubMode) == "function" and game:HubMode() == "local" then view.mode = "local" end
     local seen = {}
     local function add(e, id)
       ents[#ents + 1] = e

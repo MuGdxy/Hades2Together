@@ -150,6 +150,20 @@ Gate.INTERACT = {
   "CheckAutoSprint", -- WeaponLogic.lua:118 GameState.SprintAutoHoldDetected, SetConfigOption
 }
 
+-- The Crossroads local mode (D068, docs/research/hub-local.md §2.4, §5.1):
+-- the guest runs its own Crossroads with the retail scripts. Every target
+-- passes to retail except these, which stay refused (or routed) as in puppet
+-- mode: zero persistence and zero platform calls (D040 invariants 1 and 2),
+-- the runtime-only SetConfigOption filter, and the sync points (D068: they
+-- run on the authority; the departure doors become a sync request in H6).
+Gate.SYNC_ENTRIES = { "UseEscapeDoor", "UseDreamRunDoor" }
+function Gate.localKept(name)
+  for _, list in ipairs({ Gate.PERSIST, Gate.PLATFORM, Gate.SYNC_ENTRIES }) do
+    for _, kept in ipairs(list) do if kept == name then return true end end
+  end
+  return false
+end
+
 -- Routed entries: replaced by a guest version (see route below).
 Gate.ROUTED = { "StartRoom", "RestoreUnlockRoomExits", "DeathAreaRoomTransition", "RunEventsGeneric",
   "SetupObstacle", "LoadMap", "SetConfigOption", "SpawnObstacle", "SpawnUnit" }
@@ -158,7 +172,8 @@ function Gate.new()
   return { installed = false, hooks = Hooks.new(), rejected = {}, seq = 0,
     startRoom = 0, failures = {}, log = {}, follows = 0, refusedLoads = {},
     config = {}, configRefused = {}, spawns = { view = 0, passed = 0, hidden = 0, destroyed = 0 }, localSpawned = {},
-    startFailed = 0, exitFromDoor = { uses = 0, sent = 0, failed = 0 }, followTimeouts = 0 }
+    startFailed = 0, exitFromDoor = { uses = 0, sent = 0, failed = 0 }, followTimeouts = 0,
+    mode = "view", modes = { ["local"] = 0, view = 0 }, localPassed = 0 }
 end
 
 -- A state made by an earlier release (hot reload) lacks the newer fields:
@@ -343,6 +358,23 @@ end
 -- The retail function under the gate's hook.
 local function original(state, g, name)
   return Hooks.original(state.hooks, g, name)
+end
+Gate.original = original
+
+-- Puppet mode ("view", default deny) or the Crossroads local mode ("local",
+-- Gate.localKept). Entering local mode gives the session back the spawn and
+-- hero-death flags the guest guard set (the retail Crossroads runs its own
+-- NPCs and spawns); the next puppet room sets them again (heroGuard).
+function Gate.setMode(state, g, mode)
+  Gate.migrate(state)
+  if state.mode == mode then return end
+  state.mode = mode
+  state.modes[mode] = (state.modes[mode] or 0) + 1
+  event(state, "mode " .. mode)
+  local saved = state.sessionSaved
+  if mode == "local" and saved and saved.table == g.SessionState then
+    for _, flag in ipairs(SESSION_FLAGS) do g.SessionState[flag] = saved[flag] end
+  end
 end
 
 
@@ -559,6 +591,12 @@ local function hookFor(state, g, name)
       if type(args) == "table" and (name == "SpawnObstacle" or name == "SpawnUnit") then args.H2TView = nil end
       return nextFn(...)
     end
+    if state.mode == "local" and not Gate.localKept(name) and name ~= "SetConfigOption" then
+      local args = ...
+      if type(args) == "table" and (name == "SpawnObstacle" or name == "SpawnUnit") then args.H2TView = nil end
+      state.localPassed = (state.localPassed or 0) + 1
+      return nextFn(...)
+    end
     if routed then return routed(state, g, ...) end
     count(state, name)
     if extra then pcall(extra, state, g, ...) end
@@ -569,7 +607,7 @@ end
 local function targets()
   local names, seen = {}, {}
   for _, list in ipairs({ Gate.ROUTED, Gate.REJECT, Gate.LOAD_REJECT, Gate.PLATFORM, Gate.INTERACT, Gate.PERSIST,
-    Gate.LOCAL_SPAWN }) do
+    Gate.LOCAL_SPAWN, Gate.SYNC_ENTRIES }) do
     for _, name in ipairs(list) do
       if not seen[name] then names[#names + 1], seen[name] = name, true end
     end

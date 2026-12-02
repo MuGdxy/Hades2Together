@@ -4,6 +4,7 @@ local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
 local Tcp = import("net/tcp.lua")
 local View = import("client/view.lua")
+local HubLocal = import("client/hub_local.lua")
 
 local Client = {}
 Client.__index = Client
@@ -100,6 +101,11 @@ function Client:accept(msg)
   if msg.t == "ev2" then
     if not View.validEv2(msg, self.maxPlayers) then return false end
     return View.events(self.view, msg)
+  end
+  if msg.t == "hubState" then
+    -- The Crossroads local mode (D068, client/hub_local.lua).
+    self.view.hub = self.view.hub or HubLocal.new()
+    return HubLocal.part(self.view.hub, msg)
   end
   return false
 end

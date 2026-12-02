@@ -18,6 +18,7 @@ local Puppet = import("hack/puppet.lua")
 local Present = import("client/present.lua")
 local Gate = import("hack/guest_gate.lua")
 local ExitPrompt = import("client/exit_prompt.lua")
+local HubLocal = import("client/hub_local.lua")
 
 local function finite(value)
   return type(value) == "number" and value == value and math.abs(value) < math.huge
@@ -51,7 +52,7 @@ function View.new(reader)
   return { snaps = {}, events = {}, puppets = Puppet.new(), received = 0, played = 0,
     eventCounts = {}, deviation = { samples = 0 }, ui = {}, instStart = {}, dropped = {}, stream = 1,
     present = Present.new(reader), derived = {}, presentCalls = { derived = 0, fallback = 0 }, presentCovered = 0,
-    fallbackClips = {}, exitPrompt = ExitPrompt.new(), damageText = View.newDamageText() }
+    fallbackClips = {}, exitPrompt = ExitPrompt.new(), damageText = View.newDamageText(), hub = HubLocal.new() }
 end
 
 -- D041 damage numbers: the hp seen in snap2 (and hud[seat] for the own hero),

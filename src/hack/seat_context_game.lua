@@ -59,6 +59,7 @@ function Game:InstallHooks()
     hubRoom = {
       { "SetupHeroObject", function(nextFn, ...) return self:ObserveHeroSetup(nextFn, ...) end },
     },
+    hubLocal = self:HubLocalHooks(),
   }, HOOKED_ELSEWHERE)
   local s = self:SeatContext()
   if s.installed then SeatContext.install(s, g, reg) end

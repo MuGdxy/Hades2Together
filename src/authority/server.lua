@@ -333,6 +333,7 @@ function Server:step(inputTick)
   local result = { actors = actors, commands = {}, view = self:viewFrames(actors) }
   for _, peer in ipairs(self.peers) do
     if (peer.watch and not peer.stream.closing) or ownsSeat(self, peer) then
+      self:sendHubState(peer)
       self:sendView(peer, result.view)
       peer.stream:flush()
     end
@@ -481,6 +482,23 @@ function Server:sendView(peer, view)
   for _, message in ipairs(view.events) do
     for _, part in ipairs(seatEvents(message, not peer.watch and peer.playerId or nil)) do reply(peer, part) end
   end
+end
+
+-- The Crossroads local mode (D068, hack/hub_mode.lua): a seated view
+-- connection gets the state to install once per hub load (and again on a new
+-- connection), ahead of the snap2 that marks the room local.
+function Server:sendHubState(peer)
+  local game = self.game
+  if peer.watch or peer.view ~= Messages.VIEW or not game or type(game.HubStateDue) ~= "function"
+    or not game:HubStateDue(peer.playerId, peer.conn) then return end
+  local parts, why = game:HubStateParts(peer.playerId)
+  if not parts then
+    self.hubStateErrors = (self.hubStateErrors or 0) + 1
+    self.hubStateError = why
+    return
+  end
+  for _, part in ipairs(parts) do reply(peer, part) end
+  game:HubStateSent(peer.playerId, peer.conn)
 end
 
 function Server:close()

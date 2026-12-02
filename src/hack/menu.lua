@@ -54,6 +54,8 @@ function Menu.publish(control, game, state)
     -- Cross-room exit vote (D039): authority only.
     if Session.isAuthority(game.session) then
       for _, line in ipairs(game:ExitVoteLines()) do report:write(line .. "\n") end
+      -- The Crossroads local mode (D068).
+      for _, line in ipairs(game:HubLocalLines()) do report:write(line .. "\n") end
     end
     for _, hero in ipairs(heroes) do report:write(Bridge.actorLine("hero", hero) .. "\n") end
     local plates = {}

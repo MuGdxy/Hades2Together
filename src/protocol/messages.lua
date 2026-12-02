@@ -185,7 +185,9 @@ local ENTITY_NUMBERS = { "x", "y", "a", "vx", "vy", "hp", "mhp", "vis", "sc", "s
 local ACT_PHASES = set("charge", "fire", "recover", "spawn")
 Messages.ACT_PHASES = ACT_PHASES
 local ACT_FIELDS = set("w", "ph", "t0")
-local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit")
+-- mode: "local" while the room is the Crossroads in local mode (D068,
+-- docs/research/hub-local.md): each seat runs its own Crossroads.
+local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "mode")
 -- Cross-room exit vote (D039, authority/exit_vote.lua): the prompt is state.
 local EXIT_FIELDS = set("id", "door", "to", "reward", "initiator", "t0", "deadline", "left", "votes", "res")
 local EXIT_VOTES = set("confirm", "cancel", "pending", "offline")
@@ -247,6 +249,7 @@ local function validRoom2(room)
     and optional(room.sync, function(v) return SYNC_STATES[v] == true end)
     and optional(room.wait, function(v) return denseArray(v, VIEW_LIMITS.seats, isSeat) end)
     and (room.wait == nil or room.sync ~= nil)
+    and (room.mode == nil or room.mode == "local")
 end
 
 local function validHud(value)
@@ -378,6 +381,23 @@ function Messages.validExitVote(msg)
   return type(msg) == "table" and msg.t == "exitVote" and Messages.EXIT_OPS[msg.op] == true
     and onlyKeys(msg, set("t", "op", "door")) and optional(msg.door, isId)
     and (msg.door == nil or msg.op == "start")
+end
+
+-- Authority -> guest (D068 local mode, docs/research/hub-local.md §2.2): one
+-- part of the state a seat installs when it enters the Crossroads local mode.
+-- id: the state's id (a new one per hub entry); the parts of one id joined in
+-- order are the value-graph text of protocol/graph_codec.lua.
+Messages.HUB_STATE_PART = 48 * 1024
+Messages.HUB_STATE_PARTS = 64
+
+function Messages.hubState(id, i, n, part)
+  return { t = "hubState", id = id, i = i, n = n, part = part }
+end
+
+function Messages.validHubState(msg)
+  return type(msg) == "table" and msg.t == "hubState" and onlyKeys(msg, set("t", "id", "i", "n", "part"))
+    and isId(msg.id) and integer(msg.n, 1, Messages.HUB_STATE_PARTS) and integer(msg.i, 1, msg.n)
+    and type(msg.part) == "string" and #msg.part <= Messages.HUB_STATE_PART
 end
 
 return Messages

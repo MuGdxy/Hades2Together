@@ -35,6 +35,7 @@ Game.PARTS = {
   "hack/input_route.lua", -- seat input, input ownership, D044 control mode
   "hack/reward.lua", -- reward CLI, boon claims, reward observation
   "hack/exit_door.lua", -- cross-room exit vote (D039)
+  "hack/hub_mode.lua", -- the Crossroads local mode (D068): hub state for the seats
   "hack/room_sync_hook.lua", -- room-entry barrier (D036)
   "hack/seat_context_game.lua", -- seat context (D047) and the seat damage patches
   "hack/seat_down.lua", -- downed primary (D026)

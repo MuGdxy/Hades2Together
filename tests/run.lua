@@ -237,6 +237,8 @@ test("rules modules do not touch the game", function()
     ["hack/exit_door.lua"] = true, ["hack/room_sync_hook.lua"] = true, ["hack/seat_context_game.lua"] = true,
     ["hack/seat_down.lua"] = true, ["client/local_seat.lua"] = true, ["dev/status.lua"] = true,
     ["hack/own_config.lua"] = true,
+    -- The Crossroads local mode (D068): the hub state of the run, sent and installed.
+    ["hack/hub_mode.lua"] = true, ["client/hub_local.lua"] = true,
     ["def.lua"] = true,
     ["config.lua"] = true,
   }
