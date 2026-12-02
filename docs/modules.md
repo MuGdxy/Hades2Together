@@ -1,6 +1,6 @@
 # 模块
 
-一个进程按 `config.role` 加载其中几层：`serve` 是不坐人的权威（D048/D049），`play` 是访客（始终是访客视图，R1），`serve+play` 是权威兼席 1（只剩 dual 测试在用，P3 去掉）。
+一个进程按 `config.role` 加载其中几层：`serve` 是不坐人的权威（D048/D049），`play` 是访客（始终是访客视图，R1）。没有“权威兼席位”的角色（D060-5，P3 删除 `serve+play`）。
 
 ## 发行包与测试包（D029）
 
@@ -32,14 +32,15 @@
 | `src/hack/game.lua` | 游戏进程 | Game 类的组装：`Game.PARTS` 各部分的方法并入 Game；构造、`Install`、`Step`、`OnMap`。 |
 | `src/hack/room_track.lua` | 游戏进程 | 每次地图加载跟踪的原版房间（战斗房与 Hub）。 |
 | `src/hack/actors.lua` | 权威 | 英雄、敌人、房间（出口、遭遇、奖励与每席认领）的投影，snap2 来源。 |
-| `src/hack/seat_bind.lua` | 权威 | 访客席原生单位、出生点、法杖、该 run 的席位英雄表。 |
-| `src/hack/input_route.lua` | 两边 | 本机设备采样、席位输入交给原版采样器（`host_input.lua`、`guest_input.lua`）、输入归属、D044 控制模式。 |
-| `src/hack/reward.lua` | 权威 | 奖励 CLI 后端（D037）、祝福选择与认领、原版奖励观察。 |
-| `src/hack/exit_door.lua` | 权威 | 跨图投票接线与权威窗口提示。 |
-| `src/hack/dialogue.lua` | 权威 | 对话（D056/D057）：原版 `PlayTextLines`/`DisplayTextLine` 的观察、发起者推进与投票交付、席位的 NPC Use（`SeatUse`，P3 合并时收敛）、snap2 `room.dlg`、对话中输入阻断。 |
+| `src/hack/seat_bind.lua` | 权威 | 绑定层（P3）：原版单位属于哪一席（`StockSeat`）、`SeatHero(seat)`、`SeatWorld`；访客席原生单位、出生点、法杖、该 run 的席位英雄表。 |
+| `src/hack/input_route.lua` | 两边 | 本机设备采样、每席一条输入路由（`InputChannel`：原版单位那一席进 `host_input.lua`，其他席进 `guest_input.lua`）、回执、`Use`→`SeatUse`、`PadOwner`、D044 控制模式。 |
+| `src/hack/reward.lua` | 权威 | 奖励 CLI 后端（D037）、每席祝福选择与认领（同一路径）、`SeatUse`、原版奖励观察与 `UseLoot` 钩子。 |
+| `src/hack/exit_door.lua` | 权威 | 跨图投票接线（任何席的 CLI、门的使用者）与权威窗口提示（只显示）。 |
+| `src/hack/dialogue.lua` | 权威 | 对话（D056/D057）：原版 `PlayTextLines`/`DisplayTextLine`/`AutoAdvanceNarration` 的钩子（注册表 owner `talk`）、发起者推进与投票交付、席位对 NPC 的 Use（`UseNpc`，由 `SeatUse` 调用）、snap2 `room.dlg`、对话中输入阻断。 |
 | `src/hack/room_sync_hook.lua` | 权威 | 在原版 StartRoom 里按屏障等待。 |
-| `src/hack/seat_context_game.lua` | 权威 | 席位上下文（D047，`seat_context.lua`）的 Game 方法，及它让位的旧补丁（`seat_scope.lua`、`guest_splash.lua`，P6 删除）。 |
-| `src/hack/seat_down.lua` | 权威 | 首席倒地（D026，`primary_down.lua`）的原版包装。 |
+| `src/hack/seat_context_game.lua` | 权威 | 原版包装注册表的登记（`InstallHooks`）、席位访问器（`StockHero`、`Representative`、`SeatOfHero`）、存档守卫、席位上下文（D047，`seat_context.lua`）的 Game 方法，及它让位的旧补丁（`seat_scope.lua`、`guest_splash.lua`，P6 删除）。 |
+| `src/hack/seat_down.lua` | 权威 | 按席倒地（D026，`down.lua`）的注册表钩子与 `HeroStands`、`SeatIsDown`。 |
+| `src/hack/hooks.lua` | 两边 | 原版函数包装注册表（审计 A X5）：每个原版全局一层、按优先级有序、可卸载、热更整体重建（`docs/seat-context.md` §10.2）。 |
 | `src/hack/game_util.lua` | 游戏进程 | 各部分共用的小工具。 |
 | `src/client/local_seat.lua` | 访客 | 本地英雄：本席手柄采样器、位置与朝向、本席 HUD。 |
 | `src/dev/status.lua` | 游戏进程 | status.txt 的夜晚与 bodies 行。 |
@@ -51,7 +52,7 @@
 | `src/hack/puppet.lua`、`nameplates.lua` | 访客 / 权威窗口 | 木偶；席位名牌与本席箭头。 |
 | `src/hack/world_view.lua` | 权威 | snap2/ev2 的原版事件与状态采集。 |
 | `src/hack/own_config.lua` | 两端（Game 部件） | 权威导出各席配置；访客用原版函数按配置重建本地英雄。 |
-| `src/hack/hub_room.lua`、`world_night.lua`、`guest_transition.lua`、`host_input.lua`、`guest_input.lua`、`aim.lua`、`stock_boon.lua`、`stock_reward.lua`、`guest_boon.lua`、`seat_context.lua`、`primary_down.lua`、`src/gameplay/boon.lua` | 权威 | 各机制的原版适配，见各文件头。 |
+| `src/hack/hub_room.lua`、`world_night.lua`、`guest_transition.lua`、`host_input.lua`、`guest_input.lua`、`aim.lua`、`stock_boon.lua`、`stock_reward.lua`、`guest_boon.lua`、`seat_context.lua`、`down.lua`、`src/gameplay/boon.lua` | 权威 | 各机制的原版适配，见各文件头。 |
 
 ## 热更新
 
@@ -59,4 +60,4 @@ dual/trio 的 `reload` 把改动的文件写进运行中的插件，加载器重
 
 ## 边界
 
-`tests/run.lua` 扫描 `src/`：除逐个登记的原版适配器（`hack/` 下的 Game 各部分与适配模块、`client/guest.lua`、`client/local_seat.lua`、`dev/status.lua`、入口文件）外，不能出现 `CurrentRun`、`Path.Wrap`、`Path.Override`、`modutil`、`rom.game`、`rom.log`。
+`tests/run.lua` 扫描 `src/`：除逐个登记的原版适配器（`hack/` 下的 Game 各部分与适配模块（含 `hooks.lua`、`down.lua`）、`client/guest.lua`、`client/local_seat.lua`、`dev/status.lua`、入口文件）外，不能出现 `CurrentRun`、`Path.Wrap`、`Path.Override`、`modutil`、`rom.game`、`rom.log`。

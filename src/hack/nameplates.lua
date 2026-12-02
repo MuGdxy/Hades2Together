@@ -67,8 +67,8 @@ local function draw(g, plate, hero)
   end
 end
 
--- The authority window (serve+play): a label over every other seat's real
--- hero and an arrow over the viewer's own. A guest window labels its puppets
+-- The authority window: a label over every seat's real hero (viewer nil: it
+-- sits nobody) and, given a viewer seat, an arrow over its own. A guest window labels its puppets
 -- instead (hack/puppet.lua).
 function Nameplates.update(state, g, room, heroes, viewer, localHeroId)
   if type(g.CreateTextBox) ~= "function" or type(g.IdExists) ~= "function" then return end

@@ -66,26 +66,24 @@ function Game:HoldRoomStart(room)
   rom.log.info("[H2T-sync] " .. RoomSync.line(sync))
 end
 
-function Game:InstallRoomSync()
-  local g = rom.game
-  if self.roomSyncHooks or not self.session or not Session.isAuthority(self.session) then return end
-  local start, preActivate = g.StartRoom, g.SetupPreActivatedEnemies
-  if type(start) ~= "function" or type(preActivate) ~= "function" then return end
-  self.roomSyncHooks = true
-  -- Only the SetupPreActivatedEnemies call of this StartRoom holds; the
-  -- RestoreUnlockRoomExits path (exits already unlocked) never does.
-  g.StartRoom = function(run, room, ...)
-    self.roomSyncArmed = room
-    return start(run, room, ...)
-  end
-  g.SetupPreActivatedEnemies = function(source, ...)
-    if source ~= nil and self.roomSyncArmed == source then
-      self.roomSyncArmed = nil
-      local ok, err = pcall(self.HoldRoomStart, self, source)
-      if not ok then rom.log.warning("[H2T-sync] hold failed: " .. tostring(err)) end
-    end
-    return preActivate(source, ...)
-  end
+-- Registry hooks (owner "roomSync", Game:InstallHooks). Only the
+-- SetupPreActivatedEnemies call of this StartRoom holds; the
+-- RestoreUnlockRoomExits path (exits already unlocked) never does.
+function Game:RoomSyncHooks()
+  return {
+    { "StartRoom", function(nextFn, run, room, ...)
+      self.roomSyncArmed = room
+      return nextFn(run, room, ...)
+    end },
+    { "SetupPreActivatedEnemies", function(nextFn, source, ...)
+      if source ~= nil and self.roomSyncArmed == source then
+        self.roomSyncArmed = nil
+        local ok, err = pcall(self.HoldRoomStart, self, source)
+        if not ok then rom.log.warning("[H2T-sync] hold failed: " .. tostring(err)) end
+      end
+      return nextFn(source, ...)
+    end },
+  }
 end
 
 

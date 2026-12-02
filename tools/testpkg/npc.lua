@@ -73,7 +73,7 @@ function Game:TestNpcQueue(target, linesName)
 end
 
 local function seatHeroId(self, seat)
-  local hero = self:TalkSeatHero(seat)
+  local hero = self:SeatHero(seat)
   return type(hero) == "table" and hero.ObjectId or nil
 end
 

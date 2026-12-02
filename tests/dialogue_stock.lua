@@ -139,10 +139,10 @@ end
 local Session = env.import("protocol/session.lua")
 local Messages = env.import("protocol/messages.lua")
 local Npc = env.import("test/npc.lua")
-local session = Session.new("serve+play")
+local session = Session.new("serve")
 assert(Session.join(session, "Host") == 1)
 local Game = env.import("hack/game.lua")
-local game = Game.new(session, 1)
+local game = Game.new(session)
 for k, f in pairs(Npc.methods) do game[k] = f end
 assert(Session.join(session, "Guest2", 2))
 stock.SessionState = { MapLoads = 1 }

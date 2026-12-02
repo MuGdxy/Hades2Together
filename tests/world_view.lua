@@ -78,8 +78,13 @@ end
 
 local function authorityGame(maxPlayers)
   local session = Session.new("serve", maxPlayers or 4)
-  local game = { session = session, hostSeat = 1 }
+  local game = { session = session }
   function game:BoundGuestUnit() return nil end
+  function game:SeatHero(seat) return self:BoundGuestUnit(seat) end
+  function game:InputApplied(seat)
+    local state = self.guestInputs and self.guestInputs[seat]
+    return state and state.sequence or nil
+  end
   return game
 end
 
@@ -294,31 +299,35 @@ test("wrappers record anim/fx/dmg/proj events and call the originals unchanged",
   eq(#WorldView.drain(game), 0, "drained")
 end)
 
-test("wrappers are restored to the original functions on hot reload", function()
+test("hot reload: the new copy's recorders replace the old in one registry layer; restore puts retail back", function()
   local g, game = stockGame(), authorityGame()
   local originals = {}
   for _, name in ipairs(WorldView.WRAPPED) do originals[name] = g[name] end
   WorldView.install(game, g)
-  local oldWrappers = {}
-  for _, name in ipairs(WorldView.WRAPPED) do oldWrappers[name] = g[name] end
+  local dispatchers = {}
+  for _, name in ipairs(WorldView.WRAPPED) do
+    dispatchers[name] = g[name]
+    if g[name] == originals[name] then error(name .. " is not hooked") end
+  end
   -- A reload imports a fresh copy of the module into a new environment.
   local Reloaded = loader().import("hack/world_view.lua")
   if Reloaded == WorldView then error("expected a separate module copy") end
-  local restoredBy = {}
-  local oldRestore = WorldView.restore
-  WorldView.restore = function(s, stock)
-    oldRestore(s, stock)
-    for _, name in ipairs(WorldView.WRAPPED) do restoredBy[name] = stock[name] end
+  local Hooks = env.import("hack/hooks.lua")
+  for _ = 1, 3 do
+    Reloaded.adopt(game, g)
+    game.worldView.module = WorldView -- as if the old copy were back: adopt again
   end
   Reloaded.adopt(game, g)
-  WorldView.restore = oldRestore
+  local reg = game.worldView.registryOf
   for _, name in ipairs(WorldView.WRAPPED) do
-    eq(restoredBy[name], originals[name], name .. " restored before rewrapping")
-    if g[name] == oldWrappers[name] or g[name] == originals[name] then error(name .. " not rewrapped by the new copy") end
+    eq(g[name], dispatchers[name], name .. " keeps its one dispatcher")
+    eq(Hooks.depth(reg, g, name), 1, name .. " one layer after reloads")
+    eq(Hooks.original(reg, g, name), originals[name], name .. " original is retail")
+    eq(table.concat(Hooks.chain(reg, name), ","), "worldView", name .. " one recorder")
   end
-  -- A retained old wrapper passes through without recording.
-  oldWrappers.SetAnimation({ Name = "Idle", DestinationId = 1 })
-  eq(#game.worldView.events, 0, "old wrapper is inert")
+  local before = #g.calls
+  g.SetAnimation({ Name = "Enemy_Brawler_MeleeFire", DestinationId = 50 })
+  eq(#g.calls, before + 1, "retail ran once under the one layer")
   Reloaded.restore(game.worldView, g)
   for _, name in ipairs(WorldView.WRAPPED) do eq(g[name], originals[name], name .. " restored") end
   -- Game:Step adopts on the next update; a play session never installs.

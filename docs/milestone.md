@@ -199,7 +199,14 @@ M0 表里用到而原来没有的条件，逐个列出：
 | runclear | kill 的后态，画面打开 | `screen close runclear` | 画面与饰品栏关闭；遭遇完成，`GameState.EncountersCompletedCache.BossChronos01` 1→2，`ClearedRunsCache`/`ClearedUnderworldRunsCache` 2（`BiomesReached.F` 推导后记为冥界通关），`MixerIBossDrop` 在场；两访客 `ActiveScreens` 空（缺口 2） |
 | drop | 掉落在场 | `reward take 1 <id>` | 席 1 `MixerIBoss` 0→1，出口解锁；席 2 无 |
 
-**访客呈现受 purge1 回归影响**：合并 h2t-development（purge1）后，两访客的 `View.update` 每帧抛 `Optional has no value`（引擎异常），访客视图没有任何木偶（`puppets count=0`）。上表访客列比对的是访客收到的快照里守卫的 `hp/mhp/al`（全部一致），不是画面；`puppet=none` 即此回归。修复（purge1 `h2t-purge1-fix`）合入后补一轮访客读回（木偶数、访客视图里守卫的血量与阶段）。合并前的轮次（`boss-GHI1`、`boss-all3`）访客有守卫木偶（`puppet=1000001` 等）且同血。
+**访客呈现**：合并 purge1 后曾有回归（两访客 `View.update` 每帧抛 `Optional has no value`，视图无木偶），purge1-fix（h2t-development 75e2f05）修复后整轮重跑（`boss-FGHI` 03:34，0 失败）。`view-boss.txt` 头部增加访客视图的木偶数与 `View.update` 错误计数，每条边按席检查：
+
+| 边 | 两访客读回（四位守卫全部通过） |
+| --- | --- |
+| enter | 守卫木偶在视图里（`puppet=1000001`，视图木偶 3–33 个），hp 与服务器相同（6050 / 7750 / 21500 / 20000），血线段 0 |
+| line | hp 与服务器越线后相同（3992 / 3874 / 10749 / 14999），血线段 1（访客只有 hp，没有服务器的段字段；段 = hp 在第几条血线以下，由同一血线表算） |
+| kill | 守卫从访客视图消失或不再存活 |
+| 全程 | `View.update` 错误增量 0 |
 
 调试过程（每次都录像发布）：第 2 次赫卡忒是誓约版本（`EnteredBiomes=0`，见上节，改为 `reset new` 推导）；击杀前态曾因召唤段与第 4 段本身无敌而卡住（前态构造顺序，已改）；原版 `Kill` 在死亡演出里等待，必须在原版 `thread()` 里调（`attempt to yield from outside a coroutine`）；按名字读回死后的守卫；克洛诺斯直载曾选到 `BossChronos02`（推导写在 `CreateRoom` 之后，已提前）；结算画面打开演出期间 `KeepOpen=false`，关闭要重试到它接受输入。
 

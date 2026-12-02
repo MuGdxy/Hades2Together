@@ -71,7 +71,9 @@ function env.import(path)
   if not modules[path] then modules[path] = assert(loadfile("src/" .. path, "t", env))() end
   return modules[path]
 end
-local authority = env.import("hack/game.lua").new()
+-- The authority (a dedicated server; nobody joined yet): its registry hooks
+-- the retail SetupHeroObject of the hub.
+local authority = env.import("hack/game.lua").new(env.import("protocol/session.lua").new("serve"))
 authority:Install()
 assert(#callbacks == 2)
 -- Here the installed load callback runs first. The four-seat test exercises

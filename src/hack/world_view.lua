@@ -8,6 +8,7 @@
 -- a newer copy of this module restores every original before it wraps again.
 
 local Codec = import("protocol/codec.lua")
+local Hooks = import("hack/hooks.lua")
 local Messages = import("protocol/messages.lua")
 local RoomSync = import("authority/room_sync.lua")
 
@@ -67,7 +68,7 @@ end
 function WorldView.state(game)
   local s = game.worldView
   if not s then
-    s = { hooks = {}, events = {}, dropped = 0, rejected = 0, tick = 0, uiSent = {},
+    s = { events = {}, dropped = 0, rejected = 0, tick = 0, uiSent = {},
       keys = { serial = 0, ids = {} }, projectiles = { serial = 0, ids = {}, live = {} },
       present = {}, intact = {}, broken = {}, looks = {}, last = {}, counts = {}, acts = {}, hits = {}, custom = {} }
     game.worldView = s
@@ -326,33 +327,36 @@ function WorldView.onProjectileDeath(s, _, args)
   end
 end
 
-local function wrap(s, g, name)
-  local original = g[name]
-  if type(original) ~= "function" then return end
-  local hook = { original = original }
+-- The recorder hook of one retail global (registry owner "worldView",
+-- hack/hooks.lua): records around the call, never changes it.
+local function hookFor(s, g, name)
   local record = recorders[name]
   if name == "Damage" then
-    hook.wrapper = function(victim, triggerArgs, ...)
-      if hook.disabled or type(victim) ~= "table" then return original(victim, triggerArgs, ...) end
+    return function(nextFn, victim, triggerArgs, ...)
+      if type(victim) ~= "table" then return nextFn(victim, triggerArgs, ...) end
       local before = victim.Health
-      local results = table.pack(original(victim, triggerArgs, ...))
+      local results = table.pack(nextFn(victim, triggerArgs, ...))
       pcall(record, s, victim, before, triggerArgs)
       return table.unpack(results, 1, results.n)
     end
   elseif name == "CreateProjectileFromUnit" then
-    hook.wrapper = function(args, ...)
-      local results = table.pack(original(args, ...))
-      if not hook.disabled then pcall(record, s, args, results, g) end
+    return function(nextFn, args, ...)
+      local results = table.pack(nextFn(args, ...))
+      pcall(record, s, args, results, g)
       return table.unpack(results, 1, results.n)
     end
-  else
-    hook.wrapper = function(args, ...)
-      if not hook.disabled and type(args) == "table" then pcall(record, s, args, g) end
-      return original(args, ...)
-    end
   end
-  g[name] = hook.wrapper
-  s.hooks[name] = hook
+  return function(nextFn, args, ...)
+    if type(args) == "table" then pcall(record, s, args, g) end
+    return nextFn(args, ...)
+  end
+end
+
+-- The authority's registry (Game:Hooks), or this state's own (a bare game).
+local function registry(s, game)
+  if type(game.Hooks) == "function" then return game:Hooks() end
+  s.registry = s.registry or Hooks.new()
+  return s.registry
 end
 
 local function registerWeaponTriggers(s, g)
@@ -386,22 +390,22 @@ local function registerTriggers(s, g)
   end })
 end
 
--- Put every original back. A wrapper that someone else wrapped again stays in
--- their chain but passes straight through from now on.
+-- Unhook every recorder (the registry puts each original back once no other
+-- owner hooks it; a retained dispatcher passes straight through).
 function WorldView.restore(s, g)
-  for name, hook in pairs(s.hooks) do
-    hook.disabled = true
-    if g[name] == hook.wrapper then g[name] = hook.original end
-  end
-  s.hooks = {}
+  if s.registryOf then Hooks.sync(s.registryOf, g, "worldView", {}) end
   s.module = nil
 end
 
+-- Hooks this module copy's recorders (one layer per global; a reload's copy
+-- replaces them in the same chain).
 function WorldView.install(game, g)
   local s = WorldView.state(game)
   if s.module == WorldView then return s end
-  if s.module then s.module.restore(s, g) end
-  for _, name in ipairs(WorldView.WRAPPED) do wrap(s, g, name) end
+  s.registryOf = registry(s, game)
+  local specs = {}
+  for _, name in ipairs(WorldView.WRAPPED) do specs[#specs + 1] = { name, hookFor(s, g, name) } end
+  Hooks.sync(s.registryOf, g, "worldView", specs)
   s.module = WorldView
   registerTriggers(s, g)
   return s
@@ -533,11 +537,8 @@ local function hudFor(unit, actor)
 end
 
 local function seatUnit(game, g, seat)
-  if seat == game.hostSeat then
-    return type(g.CurrentRun) == "table" and g.CurrentRun.Hero or nil
-  end
-  if type(game.BoundGuestUnit) == "function" then
-    local ok, unit = pcall(game.BoundGuestUnit, game, seat)
+  if type(game.SeatHero) == "function" then
+    local ok, unit = pcall(game.SeatHero, game, seat)
     if ok then return unit end
   end
 end
@@ -655,13 +656,7 @@ end
 -- Last input sequence (the authority's SubmitInput numbering) that the stock
 -- sampler reported as consumed for a seat, or nil when no receipt exists.
 function WorldView.applied(game, seat)
-  if seat == game.hostSeat then
-    local host = game.hostInput
-    return host and Messages.validTick(host.applied) and host.applied or nil
-  end
-  local guests = game.guestInputs
-  local state = guests and guests[seat]
-  return state and Messages.validTick(state.sequence) and state.sequence or nil
+  if type(game.InputApplied) == "function" then return game:InputApplied(seat) end
 end
 
 -- Take every event recorded since the last call, one ev2 per tick.

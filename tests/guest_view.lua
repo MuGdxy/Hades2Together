@@ -143,14 +143,17 @@ test("gate wraps a target defined by a later script and restores all originals",
   local found
   for _, line in ipairs(state.log) do if line:find("installed Kill via CombatLogic.lua", 1, true) then found = true end end
   eq(found, true, "install log")
+  -- One registry layer per target (hack/hooks.lua).
+  local Hooks = loader().import("hack/hooks.lua")
+  eq(Hooks.depth(state.hooks, g, "Kill"), 1, "Kill hooked once")
   local originals = {}
-  for name, fn in pairs(state.originals) do originals[name] = fn end
+  for name, chain in pairs(state.hooks.chains) do originals[name] = chain.original end
   Gate.uninstall(state, g)
   for name, fn in pairs(originals) do eq(g[name], fn, name .. " restored") end
   eq(g.Kill, kill)
   eq(g.Kill(), "stock Kill")
   eq(state.rejected.Kill, 1, "restored Kill still counted")
-  eq(next(state.wrappers), nil)
+  eq(next(state.hooks.chains), nil)
 end)
 
 test("a hot reload restores the old wrappers and reinstalls the new module on the same counters", function()

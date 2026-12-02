@@ -401,7 +401,8 @@ local function authority()
   function game:ViewSnapshot(actors, tick, ack) return WorldView.snapshot(self, g, actors, tick, 2, ack) end
   local server = assert(Server.live(api, 27780, game))
   game.roomSyncClock = api.gettime
-  game:InstallDialogue()
+  -- The dialogue hooks through the registry (hack/hooks.lua), as Game:InstallHooks syncs them.
+  env.import("hack/hooks.lua").sync(game:Hooks(), g, "talk", game:TalkHooks())
   return server, api, game
 end
 
@@ -588,13 +589,14 @@ test("a decided choice waits for the stock listener (input delay) and is deliver
   eq(game.talk.counts.deliveredChoice, 1)
 end)
 
-test("console: use out of reach, guest seats refused on the control queue, status", function()
+test("console: use out of reach, any rostered seat (no host seat), status", function()
   local server, api, game = twoSeats()
   queue(game, "TestTalk01")
   g.positions[500] = { X = 5000, Y = 0 }
-  eq(game:TalkCommand(words("talk use 2")):match("^ERR talk use seat=2 no npc in reach"), "ERR talk use seat=2 no npc in reach")
+  eq(game:TalkCommand(words("talk use 2")):match("^ERR talk use seat=2 nothing to use in reach"), "ERR talk use seat=2 nothing to use in reach")
   eq(game:TalkCommand(words("talk use 2 NPC_Test_01")):match("^ERR [^\n]*out of reach"), "ERR talk use seat=2 npc NPC_Test_01 is out of reach")
-  eq(game:TalkCommand(words("talk advance 2 req=x")), "ERR talk advance seat=2 is a guest seat: it talks from its own client req=x")
+  eq(game:TalkCommand(words("talk advance 2 req=x")):match("^[^\n]*"), "ERR talk advance seat=2 no dialogue line req=x")
+  eq(game:TalkCommand(words("talk advance 3")), "ERR talk advance seat=3 is not in the roster")
   eq(game:TalkCommand(words("talk status")):match("^OK talk status"), "OK talk status")
   eq(game:TalkCommand(words("talk frob 1")):match("^ERR usage"), "ERR usage")
 end)

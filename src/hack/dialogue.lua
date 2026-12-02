@@ -22,12 +22,12 @@ local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
 local Dialogue = import("authority/dialogue.lua")
 local SeatContext = import("hack/seat_context.lua")
-local DialogueView = import("client/dialogue_view.lua")
+local Hooks = import("hack/hooks.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
 
--- Reach of a seat's NPC use without the NPC's own InteractDistance (P3's SeatUse).
+-- Reach of a seat's NPC use without the NPC's own InteractDistance (SeatUse's USE_REACH).
 Part.USE_REACH = 200
 local NEXT = "NarrativeLineNextInput"
 local CHOICE = "NarrativeLineChoiceInput"
@@ -49,18 +49,9 @@ local function name(value)
   return Messages.validResourceName(value) and value or nil
 end
 
--- The seat's hero table (the primary hero for the host seat).
-function Game:TalkSeatHero(seat)
-  if seat == self.hostSeat then return self:PrimaryHero() end
-  return self:BoundGuestUnit(seat)
-end
-
-function Game:TalkSeatOf(hero)
-  if type(hero) ~= "table" then return nil end
-  if hero == self:PrimaryHero() then return self.hostSeat end
-  for seat in pairs(self.session and self.session.slots or {}) do
-    if seat ~= self.hostSeat and self:BoundGuestUnit(seat) == hero then return seat end
-  end
+-- The lowest online seat (no host seat, D049).
+local function lowestOnline(self)
+  return self:ExitVoteOnline()[1]
 end
 
 -- What the stock DisplayTextLine shows for `line` (NarrativeLogic.lua 655-703,
@@ -113,29 +104,18 @@ function Part.lineInfo(g, source, line, parentLine)
   return info
 end
 
-function Game:InstallDialogue()
-  local g = rom.game
-  if not self.session or not Session.isAuthority(self.session) then return end
-  if not self.talkPlayHook and type(g.PlayTextLines) == "function" then
-    local original = g.PlayTextLines
-    self.talkPlayHook = true
-    -- Reload replaces this instance's methods while the wrapper stays installed.
-    g.PlayTextLines = function(...) return self:TalkPlay(original, ...) end
-  end
-  -- The authority window's own player setting AutoAdvanceNarration
-  -- (NarrativeLogic.lua:977-978 starts AutoAdvanceNarration for it) would move
-  -- every line on without its initiator (D057-1; live run 2: the server
-  -- profile has it on). With a player server only the line's own AutoAdvance runs.
-  if not self.talkAutoHook and type(g.AutoAdvanceNarration) == "function" then
-    local original = g.AutoAdvanceNarration
-    self.talkAutoHook = true
-    g.AutoAdvanceNarration = function(...) return self:TalkAutoAdvance(original, ...) end
-  end
-  if not self.talkLineHook and type(g.DisplayTextLine) == "function" then
-    local original = g.DisplayTextLine
-    self.talkLineHook = true
-    g.DisplayTextLine = function(...) return self:TalkLine(original, ...) end
-  end
+-- Registry hooks (owner "talk", Game:InstallHooks, hack/hooks.lua). Each hook
+-- only records and calls the next layer; AutoAdvanceNarration is the one
+-- refusal: the authority's own player setting AutoAdvanceNarration
+-- (NarrativeLogic.lua:977-978 starts AutoAdvanceNarration for it) would move
+-- every line on without its initiator (D057-1; live run 2: the server profile
+-- has it on). With a player server only the line's own AutoAdvance runs.
+function Game:TalkHooks()
+  return {
+    { "PlayTextLines", function(nextFn, ...) return self:TalkPlay(nextFn, ...) end },
+    { "DisplayTextLine", function(nextFn, ...) return self:TalkLine(nextFn, ...) end },
+    { "AutoAdvanceNarration", function(nextFn, ...) return self:TalkAutoAdvance(nextFn, ...) end },
+  }
 end
 
 -- The stock PlayTextLines. A call while one plays is queued by stock (its
@@ -145,7 +125,7 @@ function Game:TalkPlay(original, source, textLines, args, ...)
   if g.PlayingTextLines == true or type(textLines) ~= "table" then return original(source, textLines, args, ...) end
   local t = self:TalkState()
   local run = g.CurrentRun
-  local seat = self.talkUser or self:TalkSeatOf(run and run.Hero) or self.hostSeat
+  local seat = self.talkUser or self:SeatOfHero(run and run.Hero) or self:RepresentativeSeat() or lowestOnline(self)
   local mine = Dialogue.start(t, name(textLines.Name) or "Unnamed", seat,
     type(source) == "table" and name(source.Name) or nil, clock(self), tick(self))
   local results = table.pack(pcall(original, source, textLines, args, ...))
@@ -245,7 +225,7 @@ end
 -- UseNPC, NPCData.lua NPC_Neutral), nearest first within reach.
 function Game:TalkNpc(seat, target)
   local g = rom.game
-  local hero = self:TalkSeatHero(seat)
+  local hero = self:SeatHero(seat)
   if type(hero) ~= "table" or not hero.ObjectId then return nil, "seat " .. tostring(seat) .. " has no hero here" end
   local x, y = self:location(hero.ObjectId)
   if not x then return nil, "seat hero has no location" end
@@ -276,7 +256,7 @@ end
 function Game:UseNpc(seat, npc)
   local g = rom.game
   local run = g.CurrentRun
-  local hero = self:TalkSeatHero(seat)
+  local hero = self:SeatHero(seat)
   if type(run) ~= "table" or type(hero) ~= "table" then return nil, "no run or seat hero" end
   if g.PlayingTextLines == true or (self.talk and self.talk.current) then return nil, "a dialogue is playing" end
   if type(g.thread) ~= "function" or type(g.CallFunctionName) ~= "function" then return nil, "stock thread unavailable" end
@@ -309,26 +289,6 @@ function Game:UseNpc(seat, npc)
   return t.serial ~= before and "started" or "used"
 end
 
--- A seat's Use (P3 owns the full version: loot, exit doors; this branch adds
--- the NPC case and is merged into P3's function). target: an NPC id or stock
--- name (CLI), nil = the nearest in reach (the Use press).
-function Game:SeatUse(seat, target)
-  local npc, why = self:TalkNpc(seat, target)
-  if not npc then return nil, why end
-  local status, reason = self:UseNpc(seat, npc)
-  return status and ("npc " .. npc.Name .. " " .. status) or nil, reason
-end
-
--- The authority window's own buttons (reload.lua ImGui), only with a player
--- server and a seat of its own: the same Game:Talk as the CLI. The stock
--- dialogue itself is on this window already.
-function Game:DrawTalk(ui)
-  if not self.roomSyncClock or not self.session or not self.session.slots[self.hostSeat] then return end
-  self.talkButtons = self.talkButtons or DialogueView.new()
-  self.talkButtons.dlg, self.talkButtons.seat = self:TalkView(Session.capacity(self.session)), self.hostSeat
-  DialogueView.draw(self.talkButtons, ui, function(op, k) return self:Talk(self.hostSeat, op, k, "button") end)
-end
-
 function Game:TalkLines()
   local t = self.talk
   local lines = Dialogue.lines(t, clock(self), Session.capacity(self.session))
@@ -355,15 +315,16 @@ function Game:TalkLines()
   end
   local g = rom.game
   local function waiting(event) return type(g.HasWaitUntil) == "function" and g.HasWaitUntil(event) == true end
-  lines[#lines + 1] = ("talkStock playing=%s hooks=%s,%s blockedInputs=%d waitNext=%s waitChoice=%s"):format(
-    tostring(g.PlayingTextLines == true), tostring(self.talkPlayHook == true), tostring(self.talkLineHook == true),
-    self.talkBlockedInputs or 0, tostring(waiting(NEXT)), tostring(waiting(CHOICE)))
+  local function hooked(fn) return Hooks.has(self:Hooks(), fn, "talk") == true end
+  lines[#lines + 1] = ("talkStock playing=%s hooks=%s,%s,%s blockedInputs=%d waitNext=%s waitChoice=%s"):format(
+    tostring(g.PlayingTextLines == true), tostring(hooked("PlayTextLines")), tostring(hooked("DisplayTextLine")),
+    tostring(hooked("AutoAdvanceNarration")), self.talkBlockedInputs or 0, tostring(waiting(NEXT)), tostring(waiting(CHOICE)))
   return lines
 end
 
 -- Console: talk use <seat> [npc] | talk advance <seat> | talk vote|choose <seat> <k>
--- | talk status [req=<token>]. Only the host seat advances or votes through the
--- control queue; a guest seat does it from its own client (talk message).
+-- | talk status [req=<token>]. Any seat in the roster (no host seat, D049; the
+-- same Game:Talk as a seat's own client message).
 function Game:TalkCommand(words)
   local req = words[#words] and words[#words]:match("^req=([%w_%-]+)$")
   local n = req and #words - 1 or #words
@@ -387,8 +348,8 @@ function Game:TalkCommand(words)
   end
   local k = verb ~= "advance" and n == 4 and tonumber((words[4] or ""):match("^%d+$") or "") or nil
   if not ((verb == "advance" and n == 3) or ((verb == "vote" or verb == "choose") and k)) then return usage end
-  if seat ~= self.hostSeat then
-    return "ERR talk " .. verb .. " seat=" .. seat .. " is a guest seat: it talks from its own client" .. tail
+  if not (self.session and self.session.slots[seat]) then
+    return "ERR talk " .. verb .. " seat=" .. seat .. " is not in the roster" .. tail
   end
   local status, why = self:Talk(seat, verb, k, "cli")
   local request = "talk " .. verb .. " seat=" .. seat .. (k and (" k=" .. k) or "")

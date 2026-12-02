@@ -1,48 +1,149 @@
--- Seat context (D047, hack/seat_context.lua) on the Game, and the older
--- per-symptom seat damage patches it yields to (hack/seat_scope.lua,
--- hack/guest_splash.lua). Part of the Game class (hack/game.lua).
+-- Seat context (D047, hack/seat_context.lua) on the Game: the retail wrapper
+-- registry (hack/hooks.lua) every authority hook goes through, the seat hero
+-- accessors (no host seat, D048/D049), the save guard (D060-3), and the
+-- older per-symptom seat damage patches the context yields to
+-- (hack/seat_scope.lua, hack/guest_splash.lua). Part of the Game class
+-- (hack/game.lua).
 
 local GuestInput = import("hack/guest_input.lua")
 local GuestSplash = import("hack/guest_splash.lua")
+local Hooks = import("hack/hooks.lua")
 local SeatScope = import("hack/seat_scope.lua")
 local SeatContext = import("hack/seat_context.lua")
-local PrimaryDown = import("hack/primary_down.lua")
+local Down = import("hack/down.lua")
 local Session = import("protocol/session.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
 
-Game.ApplyGuestSplash = GuestSplash.apply
+-- Owners that sync their own hooks (installed on demand): the seat context
+-- once it is first on, the snapshot recorders at the first snapshot.
+local HOOKED_ELSEWHERE = { seatContext = true, worldView = true }
 
-function Game:SeatDamageMultipliers(original, attacker, victim, ...)
+-- The registry of every retail global this authority hooks. It lives on the
+-- instance, so a hot reload rebuilds the same chains (Game:InstallHooks).
+function Game:Hooks()
+  self.hooks = self.hooks or Hooks.new()
+  return self.hooks
+end
+
+-- Every owner's hooks, synced into the registry: at Install and once after
+-- each hot reload (Game:Step notices the new class). Each hook calls a Game
+-- method (looked up on every call), so it runs the newest code.
+function Game:InstallHooks()
+  if not self.session or not Session.isAuthority(self.session) then return end
+  local g, reg = rom.game, self:Hooks()
+  Hooks.syncAll(reg, g, {
+    -- The save write itself (retail RequestSave calls only SaveCheckpoint,
+    -- RunLogic.lua:2717-2723): every save path ends here, and observers of
+    -- RequestSave (the test checkpoint capture) still see the request.
+    saveGuard = {
+      { "SaveCheckpoint", function(nextFn, ...) return self:GuardSave("SaveCheckpoint", nextFn, ...) end },
+    },
+    seatScope = {
+      { "CalculateDamageMultipliers", function(nextFn, ...) return self:SeatDamageMultipliers(nextFn, ...) end },
+    },
+    guestSplash = {
+      { "CheckOnDamagedPowers", function(nextFn, ...) return self:ObserveDamagedPowers(nextFn, ...) end },
+    },
+    seatDown = self:SeatDownHooks(),
+    roomSync = self:RoomSyncHooks(),
+    exitVote = {
+      { "AttemptUseDoor", function(nextFn, ...) return self:InterceptDoorUse(nextFn, ...) end },
+    },
+    reward = self:RewardHooks(),
+    hubRoom = {
+      { "SetupHeroObject", function(nextFn, ...) return self:ObserveHeroSetup(nextFn, ...) end },
+    },
+    -- Dialogue as state, initiator advance, choice vote (D056/D057, hack/dialogue.lua).
+    talk = self:TalkHooks(),
+  }, HOOKED_ELSEWHERE)
+  local s = self:SeatContext()
+  if s.installed then SeatContext.install(s, g, reg) end
+  self.hooksClass = getmetatable(self) and getmetatable(self).__index
+end
+
+-- A hot reload gives this instance a new class: sync the hooks once more
+-- (same registry, same layers, the new code's set of hooks).
+function Game:RefreshHooks()
+  if not self.session or not Session.isAuthority(self.session) then return end
+  local class = getmetatable(self) and getmetatable(self).__index
+  if class ~= self.hooksClass then self:InstallHooks() end
+  Hooks.ensure(self:Hooks(), rom.game)
+end
+
+function Game:HookLines()
+  return Hooks.lines(self:Hooks(), rom.game)
+end
+
+-- Save guard (D060-3, audit A X3). Until every seat's run state has its own
+-- save place (perseat), a save made while any seat is online would write the
+-- seats' shared run (other seats' grants in GameState.TraitsTaken, their
+-- hero tables reachable from CurrentRun) into the save of the world: refused
+-- and read back. With nobody online the retail save runs as is.
+function Game:GuardSave(name, nextFn, ...)
+  local guard = self.saveGuard or { refused = 0, allowed = 0 }
+  self.saveGuard = guard
+  local online = {}
+  for seat, slot in pairs(self.session and self.session.slots or {}) do
+    if slot.connected then online[#online + 1] = seat end
+  end
+  if #online > 0 then
+    table.sort(online)
+    guard.refused = guard.refused + 1
+    guard.last = ("refused entry=%s reason=seats-online seats=%s"):format(name, table.concat(online, ","))
+    return nil
+  end
+  guard.allowed = guard.allowed + 1
+  guard.last = "allowed entry=" .. name
+  return nextFn(...)
+end
+
+function Game:SaveGuardLine()
+  local guard = self.saveGuard or { refused = 0, allowed = 0 }
+  return ("saveGuard refused=%d allowed=%d last=%s"):format(guard.refused, guard.allowed,
+    guard.last and guard.last:gsub("%s", "_") or "none")
+end
+
+-- Seat damage patch of the time before the seat context (hack/seat_scope.lua).
+function Game:SeatDamageMultipliers(nextFn, attacker, victim, ...)
   local g = rom.game
-  local run = g.CurrentRun
-  -- The primary hero table, also inside a task running for another seat.
-  local primary = type(run) == "table" and run.Hero and self:PrimaryHero()
-  if not primary then return original(attacker, victim, ...) end
+  local run = SeatContext.heroRun(g)
+  if not run then return nextFn(attacker, victim, ...) end
   self.seatScope = self.seatScope or SeatScope.new()
-  local seat = SeatScope.pick(primary, attacker, victim, function(unit) return self:GuestSeatOf(unit) end)
-  if not seat then return original(attacker, victim, ...) end
+  local hero = SeatScope.pick(attacker, victim, function(unit) return self:SeatOfHero(unit) end)
+  if not hero then return nextFn(attacker, victim, ...) end
   -- The seat context (hack/seat_context.lua) owns this seat while it is on.
-  if self:SeatContextYield("SeatScope", seat) then return original(attacker, victim, ...) end
-  return SeatScope.call(self.seatScope, run, seat, original, attacker, victim, ...)
+  if self:SeatContextYield("SeatScope", hero) or hero == SeatContext.taskHero(g) then
+    return nextFn(attacker, victim, ...)
+  end
+  return SeatScope.call(self.seatScope, self:SeatContext(), run, hero, nextFn, attacker, victim, ...)
 end
 
 function Game:SeatScopeLine()
   return SeatScope.line(self.seatScope or SeatScope.new())
 end
 
-function Game:InstallSeatScope()
+Game.ApplyGuestSplash = GuestSplash.apply
+
+-- Poseidon splash patch of the time before the seat context (hack/guest_splash.lua).
+function Game:ObserveDamagedPowers(nextFn, victim, attacker, args, ...)
   local g = rom.game
-  if self.seatScopeOriginal or type(g.CalculateDamageMultipliers) ~= "function" then return end
-  local original = g.CalculateDamageMultipliers
-  self.seatScopeOriginal = original
-  -- Reload replaces this instance's methods while the wrapper stays installed.
-  g.CalculateDamageMultipliers = function(...) return self:SeatDamageMultipliers(original, ...) end
+  if not attacker or not attacker.TraitDictionary or self:SeatContextYield("GuestSplash", attacker)
+    or attacker == SeatContext.taskHero(g) then
+    return nextFn(victim, attacker, args, ...)
+  end
+  local results = table.pack(nextFn(victim, attacker, args, ...))
+  local ok, err = pcall(self.ApplyGuestSplash, self, g, victim, attacker, args)
+  if not ok and self.guestSplashError ~= err then
+    self.guestSplashError = err
+    rom.log.warning("[Hades2Together] guest Poseidon splash: " .. tostring(err))
+  end
+  return table.unpack(results, 1, results.n)
 end
 
 -- Seat context (D047 P1, hack/seat_context.lua). Authority only; the state
--- lives on this instance and survives a reload (the wrappers call the newest
+-- lives on this instance and survives a reload (the hooks call the newest
 -- module). config.seatContext = "off" | "on" is the start mode; the control
 -- queue switches it (seatctx on|off|status).
 function Game:SeatContext()
@@ -60,27 +161,53 @@ end
 -- does not handle (its hero is not retail-ready) keeps the old patch.
 function Game:SeatContextYield(which, unit)
   local s = self.seatContext
-  if not SeatContext.handles(s, unit) or unit == self:PrimaryHero() then return false end
+  if not SeatContext.handles(s, unit) then return false end
   s.n["yield" .. which] = (s.n["yield" .. which] or 0) + 1
   return true
 end
 
--- Once per step, outside every task: the seat heroes of this room.
+-- Once per step, outside every task: the seat heroes of this room, which
+-- seats are online, and the representative (whatever the mode: the accessors
+-- below answer from it).
 function Game:RefreshSeatContext()
-  local s = self.seatContext
-  if not s or not s.installed then return end
-  SeatContext.repair(s, rom.game)
-  local bound = {}
+  if not self.session or not Session.isAuthority(self.session) then return end
+  local s = self:SeatContext()
+  local bound, online = {}, {}
   for seat in pairs(GuestInput.states(self)) do
     local unit = self:BoundGuestUnit(seat)
     if type(unit) == "table" then bound[seat] = unit end
   end
-  SeatContext.refresh(s, rom.game, self.hostSeat, bound)
+  for seat, slot in pairs(self.session.slots) do
+    if slot.connected then online[seat] = true end
+  end
+  SeatContext.refresh(s, rom.game, self:StockSeat(), bound, online)
 end
 
--- The primary hero table whatever the running task's seat (tools, status).
-function Game:PrimaryHero()
-  return SeatContext.primaryHero(self.seatContext, rom.game)
+-- The retail player unit's hero table, whatever the running task's seat
+-- (the binding layer: input, guest spawn anchor, room tracking).
+function Game:StockHero()
+  return SeatContext.stockHero(self.seatContext, rom.game)
+end
+
+-- The representative seat's hero and seat (D049: the lowest online, live
+-- seat), whatever the running task's seat. Class C "the hero".
+function Game:Representative()
+  return SeatContext.representative(self.seatContext, rom.game)
+end
+
+function Game:RepresentativeSeat()
+  local s = self.seatContext
+  return s and s.repSeat or nil
+end
+
+-- The seat whose hero `unit` is in this room, or nil.
+function Game:SeatOfHero(unit)
+  if type(unit) ~= "table" then return nil end
+  local stockSeat = self:StockSeat()
+  if stockSeat and unit == self:StockHero() then return stockSeat end
+  for seat in pairs(GuestInput.states(self)) do
+    if self:BoundGuestUnit(seat) == unit then return seat end
+  end
 end
 
 function Game:SeatContextLines()
@@ -88,7 +215,7 @@ function Game:SeatContextLines()
 end
 
 -- Console: seatctx on|off|status | seatctx representative lowest-live|<seat>
--- | seatctx clear [req=<token>].
+-- | seatctx clear | seatctx integrity [seat] [req=<token>].
 function Game:SeatContextCommand(words)
   local req = words[#words] and words[#words]:match("^req=([%w_%-]+)$")
   local n = req and #words - 1 or #words
@@ -102,7 +229,7 @@ function Game:SeatContextCommand(words)
   local verb = words[2]
   if not self.session or not Session.isAuthority(self.session) then return "ERR seatctx requires the authority" .. tail end
   if (verb == "on" or verb == "off") and n == 2 then
-    local ok, why = SeatContext.setMode(s, rom.game, verb)
+    local ok, why = SeatContext.setMode(s, rom.game, verb, self:Hooks())
     if not ok then return reply("ERR seatctx " .. verb .. " " .. tostring(why)) end
     self:RefreshSeatContext()
     return reply("OK seatctx " .. verb)
@@ -112,15 +239,16 @@ function Game:SeatContextCommand(words)
     SeatContext.clear(s)
     return reply("OK seatctx clear")
   elseif verb == "integrity" and (n == 2 or n == 3) then
-    -- Key sets of the primary hero table and each bound guest seat hero (P2).
+    -- Key sets of the stock hero table (retail-built) and each other seat hero (P2).
     local g = rom.game
     local run, map = g.CurrentRun, g.SessionMapState
+    local stock = self:StockHero()
     local out = { "OK seatctx integrity" .. tail,
-      ("  run room=%s handlingDeath=%s hub=%s primaryDown=%s"):format(
+      ("  run room=%s handlingDeath=%s hub=%s down=%s representative=%s"):format(
         tostring(type(run) == "table" and run.CurrentRoom and run.CurrentRoom.Name or "none"),
         tostring(type(map) == "table" and map.HandlingDeath == true), tostring(g.CurrentHubRoom and g.CurrentHubRoom.Name or "none"),
-        tostring(PrimaryDown.active(self, g) ~= nil)),
-      "  primary " .. SeatContext.heroSummary(self:PrimaryHero()) }
+        tostring(Down.active(self, g) ~= nil), tostring(self:RepresentativeSeat() or "-")),
+      "  stock seat" .. tostring(self:StockSeat() or "-") .. " " .. SeatContext.heroSummary(stock) }
     local seats = {}
     for seat in pairs(GuestInput.states(self)) do
       if n == 2 or tostring(seat) == words[3] then seats[#seats + 1] = seat end
@@ -129,7 +257,7 @@ function Game:SeatContextCommand(words)
     for _, seat in ipairs(seats) do
       local unit = self:BoundGuestUnit(seat)
       out[#out + 1] = "  seat" .. seat .. " " .. (unit and SeatContext.heroSummary(unit) or "unbound")
-      for _, row in ipairs(unit and SeatContext.integrityRows(self:PrimaryHero(), unit) or {}) do
+      for _, row in ipairs(unit and SeatContext.integrityRows(stock, unit) or {}) do
         out[#out + 1] = "    " .. row
       end
     end

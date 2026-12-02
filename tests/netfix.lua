@@ -241,7 +241,7 @@ local function stockGame()
   return stock
 end
 
--- The live authority (serve+play, host seat 1) with a modeled game: guest
+-- The live authority (serve; seat 1 joined first) with a modeled game: guest
 -- seats get a native receipt guestInputs[seat].sequence the test advances.
 -- game.pad adds that many bytes to each snap2; game.events returns this
 -- step's ev2 messages.
@@ -249,8 +249,9 @@ local function authority()
   local api = socketApi()
   g = stockGame()
   env.rom.game = g
-  local session = Session.new("serve+play", 4)
-  local game = Game.new(session, Session.join(session, "Host"))
+  local session = Session.new("serve", 4)
+  assert(Session.join(session, "Host") == 1)
+  local game = Game.new(session)
   game.inputSequences, game.guestInputs = {}, {}
   game.current = { room = { Name = "F_Combat01" }, inst = 7 }
   function game:ActiveRoom() return self.current.room end
@@ -272,7 +273,7 @@ local function authority()
   end
   function game:ViewEvents() return self.events and self.events(self) or {} end
   local server = assert(Server.live(api, 27780, game))
-  game:InstallRoomSync()
+  game:InstallHooks()
   return server, api, game
 end
 

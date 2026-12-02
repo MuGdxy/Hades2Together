@@ -47,6 +47,10 @@ function Menu.publish(control, game, state)
     if Session.isAuthority(game.session) and game.SeatContextLines then
       for _, line in ipairs(game:SeatContextLines()) do report:write(line .. "\n") end
     end
+    -- Retail wrapper registry (hack/hooks.lua): one chain per hooked global.
+    if Session.isAuthority(game.session) and game.HookLines then
+      for _, line in ipairs(game:HookLines()) do report:write(line .. "\n") end
+    end
     -- Cross-room exit vote (D039): authority only.
     if Session.isAuthority(game.session) then
       for _, line in ipairs(game:ExitVoteLines()) do report:write(line .. "\n") end

@@ -176,9 +176,11 @@ do
         local reload = H2TReload or {}
         -- Gate wrappers after a reload: how many sit on top of their stock name.
         local gate, gateTop, gateTotal = reload.gate, 0, 0
-        for name, wrapper in pairs(type(gate) == "table" and gate.wrappers or {}) do
+        -- The gate's registry (hack/hooks.lua): one dispatcher per hooked name.
+        local chains = type(gate) == "table" and type(gate.hooks) == "table" and gate.hooks.chains or {}
+        for name, chain in pairs(chains) do
           gateTotal = gateTotal + 1
-          if rom.game[name] == wrapper then gateTop = gateTop + 1 end
+          if rom.game[name] == chain.dispatcher then gateTop = gateTop + 1 end
         end
         file:write(("connection=%s seat=%s sentSeq=%s lastRttMs=%s command=%s active=%s x=%s y=%s utc=%.3f fired=%d padSeq=%s padApplied=%s ownRun=%s probe=%d build=%s reload=%s reloadAt=%s rebound=%s reset=%s gateTop=%d/%d\n"):format(
           tostring(self.connection), tostring(self.seat), tostring(self.sentSeq),
@@ -392,6 +394,16 @@ do
           probe.drops, probe.droppedAt, probe.dropConnects = probe.drops + 1, now, self.connects
           self.client:close()
           reply(("%s ok drop at=%.6f connects=%s"):format(id, now, tostring(self.connects)))
+        elseif verb == "leave" and self.client and self.connection == "joined" then
+          -- Disconnect and stay away (no reconnect) until "rejoin".
+          probe.left, probe.leftAt = true, now
+          self.client:close()
+          -- Play:step returns before its own bookkeeping while retryAt is in the future.
+          self.connection = "left"
+          reply(("%s ok leave at=%.6f connects=%s"):format(id, now, tostring(self.connects)))
+        elseif verb == "rejoin" and probe.left then
+          probe.left, self.retryAt, self.connection = false, 0, "retrying"
+          reply(("%s ok rejoin at=%.6f"):format(id, now))
         elseif verb == "pause" and tonumber(arg) and self.client then
           probe.pauses, probe.pausedAt, probe.pausedUntil, probe.resumedAt = probe.pauses + 1, now, now + tonumber(arg), nil
           reply(("%s ok pause %s at=%.6f"):format(id, arg, now))
@@ -403,7 +415,9 @@ do
     local client = self.client
     local paused = client ~= nil and now < probe.pausedUntil
     if paused then client.transport.drain = function() return {} end end
+    if probe.left then self.retryAt = math.huge end
     local ok, err = pcall(netStep, self, game, menuOpen)
+    if probe.left then self.retryAt = math.huge end
     if client and rawget(client.transport, "drain") then client.transport.drain = nil end
     if not ok then error(err, 0) end
     if probe.wasPaused and not paused then probe.resumedAt = now end

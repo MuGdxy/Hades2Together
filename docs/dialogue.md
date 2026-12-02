@@ -6,8 +6,8 @@
 
 | 情形 | 规则 | 依据 |
 | --- | --- | --- |
-| NPC 对话的发起 | 席位的 Use（`Game:SeatUse`）在**该席的席位上下文**里跑原版 `OnUsed` → `UseNPC`：对话的英雄（原版 `CurrentRun.Hero`：冻结、无敌、朝向、`UsePlayerSource` 台词）就是发起席的英雄，发起者是该席 | D047-3（过场主角 = 发起者）、D057 |
-| 其他来源的对话（房间事件、死亡演出） | 发起者 = 原版开始播放时任务所在的席（席位上下文的代表席，`lowest-live`）；死亡演出的主角是最后倒下的席（D061-3，属 down 任务） | D049、D061-3 |
+| NPC 对话的发起 | 席位的 Use（`Game:SeatUse`，P3）在**该席的席位上下文**里跑原版 `OnUsed` → `UseNPC`：对话的英雄（原版 `CurrentRun.Hero`：冻结、无敌、朝向、`UsePlayerSource` 台词）就是发起席的英雄，发起者是该席 | D047-3（过场主角 = 发起者）、D057 |
+| 其他来源的对话（房间事件、死亡演出） | 发起者 = 原版开始播放时任务所在的席（`SeatOfHero(CurrentRun.Hero)`；没有则代表席 `RepresentativeSeat`，再没有则最低在线席）；死亡演出的主角是最后倒下的席（D061-3，属 down 任务） | D049、D061-3 |
 | 无选项的一行 | **只有发起者能推进**，其他席看；发起者离线时由代表席（最低在线席）推进 | D057-1 |
 | 有选项的一行 | **一律投票**。选项的结果写进全队共享的世界状态（`GameState.TextLinesChoiceRecord`，以及 D057-3 中好感/亲密事件属于世界），所以不区分“是否主线”。原版里带 `Choices` 的对白只有 11 句，全是亲密事件（Eris、Icarus、Moros、Nemesis 的 `*BecomingCloser*`，选项 Accept/Decline） | D056、D057，lead 2026-12-02 |
 | 投票计时 | 与跨图投票同一配置 `config.exitVoteSeconds`（默认 30 s，trio 服务器包 1 s），权威墙钟 | D057 |
@@ -33,7 +33,8 @@
 | 文件 | 内容 |
 | --- | --- |
 | `src/authority/dialogue.lua` | 纯状态机：`start`/`finish`（一次 `PlayTextLines`）、`showLine`/`lineDone`（一次 `DisplayTextLine`；分支行从选项行里面显示时（NarrativeLogic.lua:1072），选项行即结束）、`advance`、`vote`、`update`（每步：在线席、时钟）、`take`/`delivered`（把决定交给原版等待者一次）、`view`（snap2 `room.dlg`）、`lines`。 |
-| `src/hack/dialogue.lua` | Game 部件：包装全局 `PlayTextLines`、`DisplayTextLine`（只记录，原样调用原版）；`Game:Talk(席, op, k, 来源)` 是唯一入口（访客 `talk` 消息、控制队列、权威窗口按钮）；`DeliverTalk`：原版行确实在等（`HasWaitUntil`）才通知——推进 `notifyExistingWaiters("NarrativeLineNextInput")`，选项先写 `NotifyResultsTable.NarrativeLineChoiceInput = screen.ChoiceIds[k]`；`TalkAutoAdvance`（包装原版 `AutoAdvanceNarration`，见规则表）；`TalkBlocks`/`TalkView`；`SeatUse`（P3 的同名函数，这里只有 NPC 分支，合并时收敛到 P3）→ `TalkNpc`（触及范围：NPC 的 `InteractDistance`，否则 200）→ `UseNpc`（原版 `OnUsed` 的 NPC 部分，在该席上下文里用原版 `thread` 跑）；`TalkCommand`、`TalkLines`、`DrawTalk`。 |
+| `src/hack/dialogue.lua` | Game 部件：经包装注册表（`hack/hooks.lua`，owner `talk`，`Game:TalkHooks`）钩住原版 `PlayTextLines`、`DisplayTextLine`（只记录，原样调用下一层）；`Game:Talk(席, op, k, 来源)` 是唯一入口（访客 `talk` 消息、控制队列）；`DeliverTalk`：原版行确实在等（`HasWaitUntil`）才通知——推进 `notifyExistingWaiters("NarrativeLineNextInput")`，选项先写 `NotifyResultsTable.NarrativeLineChoiceInput = screen.ChoiceIds[k]`；`TalkAutoAdvance`（包装原版 `AutoAdvanceNarration`，见规则表）；`TalkBlocks`/`TalkView`；`TalkNpc`（触及范围：NPC 的 `InteractDistance`，否则 200）→ `UseNpc`（原版 `OnUsed` 的 NPC 部分，在该席上下文里用原版 `thread` 跑）；`TalkCommand`、`TalkLines`。 |
+| `src/hack/reward.lua` | P3 的 `Game:SeatUse(席[, 目标])`：席位的 Use 在触及范围内取最近的奖励、出口门或 NPC；NPC 交给 `UseNpc`；CLI 给出目标时只用那个 NPC。 |
 | `src/hack/world_view.lua` | snap2 `room.dlg`、`hud[席].blk`。 |
 | `src/hack/input_route.lua` | `SubmitInput`：`TalkBlocks` 时提交中性输入（计数 `talkBlockedInputs`）。 |
 | `src/authority/server.lua` | 访客消息 `talk` 入队，下一步以连接的席位调 `Game:Talk`；拒绝回 `error "talk <op>: <原因>"`。 |
@@ -41,7 +42,7 @@
 | `src/client/dialogue_view.lua` | 访客窗口：原版对话界面同样的组件与位置（头像、对话框或旁白框、说话者名牌、文本、选项、投票行），角色包按 `Portrait_<名>_` 加载；ImGui 按钮（发起者的 Continue、各选项）调 `Client:talk`；读回 `talkView`/`talkViewPart`。 |
 | `src/client/view.lua`、`own_seat.lua` | 每帧按最新快照的 `room.dlg` 更新；`hud.blk` 时本席暂停（`pausedBy=blocked`）。 |
 | `src/hack/guest_gate.lua` | `PlayTextLines`、`PlayTextLine` 进 `Gate.REJECT`：访客本地原版叙事一律拒绝并计数。 |
-| `src/reload.lua` | 访客按钮（`public.talk`）、权威窗口按钮（`Game:DrawTalk`）。 |
+| `src/reload.lua` | 访客按钮（`public.talk`）。权威不坐人（D049），没有权威窗口按钮。 |
 | `tools/testpkg/npc.lua` | 测试包前态：`npc queue|spawn|bring|list`。 |
 | `tools/dual/guest-probe.lua` | 测试：访客 `talk.txt` → `Client:talk`，回 `talk-reply.txt`。 |
 
@@ -80,7 +81,7 @@
 .\tools\h2t.ps1 trio wait talkview 1 2                   # 访客 1 的窗口画出第 2 行
 ```
 
-控制台（权威 `commands.txt`）：`talk use <席> [npc]`、`talk advance <席>`、`talk vote|choose <席> <k>`（只接受权威自己的席；访客席回 `ERR ... is a guest seat: it talks from its own client`）、`talk status`。
+控制台（权威 `commands.txt`）：`talk use <席> [npc]`、`talk advance <席>`、`talk vote|choose <席> <k>`（名单里的任何席，与该席客户端的 `talk` 消息同一个 `Game:Talk`；不在名单回 `ERR ... is not in the roster`）、`talk status`。`trio talk <席> advance|vote` 走该席访客客户端（`Client:talk`），`trio talk <席> use` 走控制队列。
 
 ## 读回
 
@@ -94,7 +95,7 @@ talkLast id=1 name=... initiator=2 lines=2 startTick=... endTick=... elapsed=...
 talkLastLine n=2 wait=choice key=Choice_NemesisBecomingCloser01 advanced=none advancedTick=none result=1 reason=majority deliveredTick=... doneTick=...
 talkRequest seat=1 n=2 op=advance k=none source=guest status=rejected why=only_the_initiator_(seat_2)_advances tick=...
 talkUse seat=2 npc=NPC_Nemesis_01 id=... ok=true started=true tick=... error=none
-talkStock playing=true hooks=true,true
+talkStock playing=true hooks=true,true,true blockedInputs=... waitNext=... waitChoice=...
 ```
 
 访客 `view-status.txt`：`talkSent n= op= k= ok= reason=`；`talkView shown= id= n= name= by= wait= key= speaker= portrait= narration= choices= votes= res= left= lines= created= destroyed= errors=`；每个组件一行 `talkViewPart key=<portrait|box|nameplate|choice1..|vote> id= exists= text=`。`ownSeat pausedBy=blocked` 表示本席因对话停住。

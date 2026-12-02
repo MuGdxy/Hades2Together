@@ -231,9 +231,8 @@ D040 复审修复 R2：就绪标记按房间实例记录。`Gate.follow` 每次�
 轨迹文件：头一行 `H2T-TRACE 2 <seat> <起始tick> <maxPlayers>`，随后每条 = 4 字节大端毫秒时间戳 + 原 TCP 帧（4 字节大端长度 + Codec 字节）。不含 welcome。
 
 ```powershell
-.\tools\h2t.ps1 dual prepare <Setup.exe> guestview   # 访客副本带 view-probe（每个 play 都是访客视图）；从安全房 F_Reprieve01 启动
-.\tools\h2t.ps1 dual start guest       # 只启动访客；snap2 的房间与本地不同时，访客在门禁下用原版 LoadMap 跟过去
-.\tools\h2t.ps1 dual start             # 权威 + 访客；dual enter <map> 让权威换房，访客自动跟随
+# 实机用常驻三实例（docs/trio.md）：trio enter <map> 让服务器换房，两名访客自动跟随。
+# （P3 删除了双实例拓扑；下面读本机访客包的 view status/capture/check/input 仍找双实例包，三实例下用 trio 的对应命令。）
 .\tools\h2t.ps1 view synth <out|目录> --origin X,Y --door-id N [--scenario main|static|clips]
 .\tools\h2t.ps1 view replay <trace>      # 假权威：监听 playerPort，收 hello 后合成 welcome，按时间戳发记录
 .\tools\h2t.ps1 view status              # 门禁计数、登记表、木偶（键/id/位置/片段）、插值延迟、本席偏差、出口门

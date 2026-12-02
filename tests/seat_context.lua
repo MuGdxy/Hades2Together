@@ -134,9 +134,9 @@ function env.import(path)
   return modules[path]
 end
 local Session = env.import("protocol/session.lua")
-local session = Session.new("serve+play")
+local session = Session.new("serve")
 assert(Session.join(session, "Host") == 1)
-local game = env.import("hack/game.lua").new(session, 1)
+local game = env.import("hack/game.lua").new(session)
 assert(Session.join(session, "Guest2", 2))
 game.guestInputs = { [2] = { seatId = 2, actor = guest, id = guest.ObjectId, hero = host, room = room, load = 1,
   slot = session.slots[2], session = session } }
@@ -261,7 +261,14 @@ print(("off: guest hit branch=%s frame=%s; swing guest=%d host=%d; guest splash 
 local reply = console("seatctx on req=t1")
 assert(reply:match("^OK seatctx on req=t1\n"), reply)
 assert(reply:find("seatContext mode=on installed=true detect=getinfo representative=lowest-live repSeat=1", 1, true), reply)
-assert(stock.resume ~= retail.resume and stock.Damage ~= h2t.Damage, "on: wrappers installed")
+-- One registry layer per global (hack/hooks.lua): Damage keeps its dispatcher;
+-- the seat context is the outermost hook on it.
+local Hooks = modules["hack/hooks.lua"]
+assert(stock.resume ~= retail.resume and stock.Damage == h2t.Damage, "on: hooks installed in the registry")
+eq(table.concat(Hooks.chain(game:Hooks(), "Damage"), ","), "seatContext,seatDown", "Damage chain order")
+eq(Hooks.depth(game:Hooks(), stock, "Damage"), 1, "Damage: one layer")
+eq(Hooks.depth(game:Hooks(), stock, "resume"), 1, "resume: one layer")
+local installedResume = stock.resume
 
 -- 2a. Regression (live p1 run 2, 2026-12-01 22:35:55): a guest hero table
 -- without the retail per-hero setup. Forced to be "the hero", retail
@@ -422,11 +429,15 @@ eq(guest.InvulnerableFlags.Frame, nil, "top-level Damage scope: frame thread end
 
 -- H2T's own seat lookups inside a guest task: the binding still resolves.
 local inside
-engineDispatch(function() inside = { hero = stock.CurrentRun.Hero, bound = game:BoundGuestUnit(2), primary = game:PrimaryHero() } end,
+engineDispatch(function() inside = { hero = stock.CurrentRun.Hero, bound = game:BoundGuestUnit(2),
+  stock = game:StockHero(), seat1 = game:SeatHero(1), seat2 = game:SeatHero(2), rep = game:Representative() } end,
   { Victim = guest })
 eq(inside.hero, guest, "guest task context")
 eq(inside.bound, guest, "BoundGuestUnit inside a guest task")
-eq(inside.primary, host, "PrimaryHero inside a guest task")
+eq(inside.stock, host, "StockHero inside a guest task")
+eq(inside.seat1, host, "SeatHero(1) inside a guest task")
+eq(inside.seat2, guest, "SeatHero(2) inside a guest task")
+eq(inside.rep, host, "Representative inside a guest task")
 
 ------------------------------------------------------------------------------
 -- 4. Errors: restored and re-raised; `caught` counts guest-context errors.
@@ -467,6 +478,8 @@ seen = {}
 host.Health = 0 -- seat 1 down: the lowest live seat is 2
 game:RefreshSeatContext()
 eq(s.repSeat, 2, "lowest-live skips a seat with no health")
+eq(stock.CurrentRun.Hero, guest, "P3: the value at rest is the representative's hero")
+eq(game:StockHero(), host, "P3: the stock hero is still seat 1's")
 stock.thread(function() record("noSubject") end)
 engineDispatch(function() record("noSubjectTrigger") end, { Victim = e })
 stock.thread(function() stock.wait(0.05); record("later") end)
@@ -483,14 +496,23 @@ assert(console("seatctx representative 5"):match("^OK"), "representative 5")
 eq(s.repSeat, 1, "an unbound representative falls back to lowest-live")
 assert(console("seatctx representative lowest-live"):match("^OK"))
 eq(seen[1], "rep2=guest", "numeric representative applies")
-eq(stock.CurrentRun.Hero, host, "rest value stays the primary (P1)")
+eq(stock.CurrentRun.Hero, host, "rest value = the representative (seat 1 again)")
+-- A disconnected seat is not live: seat 1 offline makes seat 2 the representative.
+session.slots[1].connected = false
+game:RefreshSeatContext()
+eq(s.repSeat, 2, "an offline seat is not the representative")
+eq(stock.CurrentRun.Hero, guest, "rest value follows the representative")
+session.slots[1].connected = true
+game:RefreshSeatContext()
+eq(s.repSeat, 1, "seat 1 back online")
 
 ------------------------------------------------------------------------------
--- 7. Guards (P3 seeds): save with the rest hero, HUD with the window's seat.
+-- 7. D guard: the HUD refresh runs as the window's seat; the dedicated
+-- server sits nobody, so as the representative (seat 1 here). The C guards,
+-- the save guard and UpdateTimers: tests/seat_guards.lua.
 saw = {}
-engineDispatch(function() stock.RequestSave(); stock.UpdateHealthUI() end, { Victim = guest })
-eq(saw.save, host, "RequestSave runs with the rest (primary) hero")
-eq(saw.hud, host, "UpdateHealthUI runs with the window's own seat")
+engineDispatch(function() stock.UpdateHealthUI() end, { Victim = guest })
+eq(saw.hud, host, "UpdateHealthUI runs as the representative on a dedicated server")
 
 ------------------------------------------------------------------------------
 -- 8. The detector without debug.getinfo: the call shape gives the same tasks.
@@ -561,7 +583,7 @@ local function bench(label, setup)
   return start, same
 end
 bench("retail", function() stock.resume = retail.resume end)
-stock.resume = s.wrapped.resume.wrapper
+stock.resume = installedResume
 bench("installed-off", function() s.mode = "off" end)
 bench("on", function() s.mode = "on" end)
 s.mode = "off"

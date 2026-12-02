@@ -4,10 +4,6 @@
 # watches last-write times) reruns main.lua -> src/reload.lua.
 # Dot-source this file.
 
-$script:DualPluginRoles = [ordered]@{
-    authority = @{ Role = 'serve+play'; Name = 'Host'; Probe = 'authority/server.lua'; Anchor = '(?m)^return Server\s*\z'; Snippet = 'authority-probe.lua' }
-    guest = @{ Role = 'play'; Name = 'Guest'; Probe = 'client/play.lua'; Anchor = '(?m)^return Play\s*\z'; Snippet = 'guest-probe.lua'; ProxyOffset = 1 }
-}
 # Three instances (tools/trio, docs/trio.md, D048): a dedicated server that
 # seats nobody and two equal guests; each guest has its own latency relay.
 $script:TrioPluginRoles = [ordered]@{
@@ -34,14 +30,13 @@ function Get-DualBuild([string]$Repo) {
     return $commit
 }
 
-# Name: authority | guest (dual) or server | guest1 | guest2 (trio). Returns
+# Name: server | guest1 | guest2 (trio). Returns
 # an ordered map relative path -> byte[].
 # Overrides: config key -> number, after the role's Config (trio config set).
 function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bool]$GuestView, [string]$Build, $Overrides) {
-    $spec = $script:DualPluginRoles[$Name]
-    if (!$spec) { $spec = $script:TrioPluginRoles[$Name] }
+    $spec = $script:TrioPluginRoles[$Name]
     if (!$spec) { throw "Unknown dual instance $Name." }
-    $authority = $spec.Role -cin 'serve', 'serve+play'
+    $authority = $spec.Role -ceq 'serve'
     $utf8 = New-Object Text.UTF8Encoding($false)
     $src = (Get-Item -LiteralPath "$Repo/src").FullName
     $files = [ordered]@{}
