@@ -61,7 +61,7 @@ local function authority()
   g.GameState = { Resources = { MetaCurrency = 12 }, TextLinesRecord = { HecateFirstMeeting = true }, a = shared, b = shared }
   g.CurrentRun = { Hero = { IsDead = true, Traits = {}, ObjectId = 40000 }, CurrentRoom = { Name = "F_Combat05" }, RoomHistory = {} }
   g.CurrentRun.RoomHistory[1] = g.CurrentRun.CurrentRoom
-  local game = setmetatable({}, { __index = HubMode })
+  local game = setmetatable({ session = { slots = { { connected = true }, { connected = true } } } }, { __index = HubMode })
   game.ActiveRoom = function() return g.hubRoom end
   return g, game
 end

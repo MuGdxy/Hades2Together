@@ -15,11 +15,16 @@
 --   resume the current state with the hub session globals set: the seat's
 --          retail hub load takes DeathAreaRoomTransition (a seat that joins
 --          or reconnects in the hub, or comes back after a sync point).
--- Until perseat's partition (src/gameplay/seat_state.lua) is merged, the
--- whole GameState/CurrentRun is sent (H2 stub); the personal partition and
--- the world partition replace it at H4.
+-- Each seat installs the world plus its own personal partition (H1; perseat's
+-- gameplay/seat_state.lua and hack/seat_personal.lua): world keys by
+-- reference (shared tables stay shared in the value graph), the seat's
+-- personal keys as its own copies, and a split table (Resources, TextLinesRecord
+-- ...) as one plain table of the world entries and the seat's entries. With
+-- no personal partition attached (seat context off) the whole state is sent.
 
 local GraphCodec = import("protocol/graph_codec.lua")
+local SeatState = import("gameplay/seat_state.lua")
+local Personal = import("hack/seat_personal.lua")
 local HubRoom = import("hack/hub_room.lua")
 local Messages = import("protocol/messages.lua")
 
@@ -41,6 +46,44 @@ function Game:HubMode()
   return "local", room.Name
 end
 
+-- Raw iteration of a seat table (it may carry perseat's forwarding metatable).
+local function entries(t)
+  local mt = getmetatable(t)
+  if mt and mt.__pairs then return mt.__pairs(t) end
+  return next, t, nil
+end
+
+-- The retail-shaped GameState/CurrentRun seat `seat` installs (see the header).
+function Game:HubSeatView(seat)
+  local g = rom.game
+  local s = self.seatContext
+  local P = s and s.personal
+  if not P or not P.attached or P.gs ~= g.GameState then
+    return { GameState = g.GameState, CurrentRun = g.CurrentRun }, "whole"
+  end
+  local personal = Personal.partition(P, g, seat)
+  local view = {}
+  for _, root in ipairs({ "GameState", "CurrentRun" }) do
+    local src, out = g[root], {}
+    for k, v in entries(src) do out[k] = v end
+    for key, value in pairs(personal[root] or {}) do
+      local _, _, row = SeatState.classify(root .. "." .. key)
+      if row and row.split and type(value) == "table" then
+        local only = {}
+        only[root] = { [key] = src[key] }
+        local world = SeatState.worldOf(only.GameState, only.CurrentRun)[root][key]
+        local merged = type(world) == "table" and world or {}
+        for k, v in pairs(value) do merged[k] = v end
+        out[key] = merged
+      else
+        out[key] = value
+      end
+    end
+    view[root] = out
+  end
+  return view, "seat"
+end
+
 local function sessionNames(g)
   local current, previous = g.CurrentHubRoom, g.PreviousDeathAreaRoom
   return { current = type(current) == "table" and current.Name or nil,
@@ -53,14 +96,16 @@ end
 function Game:ObserveDeathLoop(nextFn, source, args, ...)
   local g = rom.game
   local st = self:HubLocalState()
-  local ok, text = pcall(GraphCodec.encode, { GameState = g.GameState, CurrentRun = g.CurrentRun })
-  if ok then
-    st.entries = st.entries + 1
-    st.entry = { text = text, load = g.SessionState and g.SessionState.MapLoads, run = g.CurrentRun,
-      session = sessionNames(g) }
-  else
-    st.errors, st.lastError = st.errors + 1, "entry: " .. tostring(text)
+  -- Each seat's view now (the online seats; a seat that comes later resumes).
+  local texts = {}
+  for seat, slot in pairs(self.session and self.session.slots or {}) do
+    if slot.connected then
+      local ok, text = pcall(function() return GraphCodec.encode((self:HubSeatView(seat))) end)
+      if ok then texts[seat] = text else st.errors, st.lastError = st.errors + 1, "entry " .. seat .. ": " .. tostring(text) end
+    end
   end
+  st.entries = st.entries + 1
+  st.entry = { texts = texts, load = g.SessionState and g.SessionState.MapLoads, run = g.CurrentRun, session = sessionNames(g) }
   return nextFn(source, args, ...)
 end
 
@@ -79,10 +124,10 @@ function Game:HubStateParts(seat)
   local load = g.SessionState and g.SessionState.MapLoads
   local entry = st.entry
   local kind, body
-  if entry and entry.load == load and entry.run == g.CurrentRun then
-    kind, body = "entry", entry.text
+  if entry and entry.load == load and entry.run == g.CurrentRun and entry.texts[seat] then
+    kind, body = "entry", entry.texts[seat]
   else
-    local ok, text = pcall(GraphCodec.encode, { GameState = g.GameState, CurrentRun = g.CurrentRun })
+    local ok, text = pcall(function() return GraphCodec.encode((self:HubSeatView(seat))) end)
     if not ok then
       st.errors, st.lastError = st.errors + 1, "resume: " .. tostring(text)
       return nil, st.lastError
