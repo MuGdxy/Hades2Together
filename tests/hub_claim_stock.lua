@@ -30,6 +30,7 @@ local Personal = env.import("hack/seat_personal.lua")
 local Session = env.import("protocol/session.lua")
 local Claim = env.import("hack/hub_claim.lua")
 local Buy = env.import("hack/world_purchase.lua")
+local Clock = env.import("hack/world_clock.lua")
 
 local passed, failed = 0, 0
 local function eq(a, b, what) if a ~= b then error(("%s: expected %s, got %s"):format(what, tostring(b), tostring(a)), 2) end end
@@ -103,7 +104,8 @@ Ctx.refresh(s, g, 1, { [2] = heroes[2] }, { [1] = true, [2] = true }, { [1] = "A
 
 local sent, commits = {}, {}
 local P = s.personal
-local game = setmetatable({ session = Session.new("serve") }, { __index = function(_, k) return Claim.methods[k] or Buy.methods[k] end })
+local game = setmetatable({ session = Session.new("serve") }, { __index = function(_, k) return Claim.methods[k] or Buy.methods[k]
+  or Clock.methods[k] end })
 function game:SeatContext() return s end
 function game:SeatHero(seat) return heroes[seat] end
 function game:OnlineSeats() return { 1, 2 } end
@@ -245,6 +247,228 @@ check("nested seat tasks (a team gift charges seat 2 while the giver's seat-1 ta
   eq(amount(1, "PlantFMoly"), 2, "seat 1 paid once")
   eq(amount(2, "PlantFMoly"), 2, "seat 2 paid once, in its own wallet")
   eq(P.parked, true); eq(P.pin, nil)
+end)
+
+-- ---- the vow altar's lease (§1.3 (b)): its close runs the screen's data steps ----------------
+for _, name in ipairs({ "ShrineScreenUpdateSkellyText", "ShrineScreenRankUpPresentation", "ShrineScreenRankDownPresentation",
+    "ShrineScreenResetPresentation", "ShrineScreenAlreadyAtMaxPresentation", "ShrineScreenAlreadyAtMinPresentation" }) do
+  g[name] = noop
+end
+-- Three vows that rank up at least twice on a fresh world (retail's own eligibility).
+local vows = {}
+for _, name in ipairs(g.ShrineUpgradeOrder) do
+  local data = g.MetaUpgradeData[name]
+  if data and g.GetShrineUpgradeMaxRank(data) >= 2 and #vows < 3 then vows[#vows + 1] = name end
+end
+assert(#vows == 3, "three retail vows with two ranks")
+local A, B, C = vows[1], vows[2], vows[3]
+local acts = { { op = "up", name = A }, { op = "up", name = A }, { op = "up", name = B }, { op = "down", name = A },
+  { op = "down", name = C } }
+for _ = 1, 8 do acts[#acts + 1] = { op = "up", name = C } end -- past its max rank: retail clamps
+acts[#acts + 1] = { op = "reset" }
+acts[#acts + 1] = { op = "up", name = B }
+
+local function vowState()
+  local out = {}
+  for _, name in ipairs(g.ShrineUpgradeOrder) do
+    local rank = g.GameState.ShrineUpgrades[name]
+    if rank and rank ~= 0 then out[#out + 1] = name .. "=" .. rank end
+  end
+  return table.concat(out, ",") .. " spent=" .. tostring(g.GameState.SpentShrinePointsCache)
+end
+
+-- Retail's screen functions, pressed in the same order (the selected item is the button pressed).
+-- On a fresh world of its own (the seat context keeps the claims' world: restored after).
+local function freshWorld()
+  local saved = { gs = g.GameState, run = g.CurrentRun }
+  g.GameState, g.CurrentRun = {}, {}
+  g.GameStateInit(); g.RunStateInit()
+  return function() g.GameState, g.CurrentRun = saved.gs, saved.run end
+end
+local function retailVows()
+  local restore = freshWorld()
+  local screen = { Components = {}, NumItems = 0 }
+  for i, name in ipairs(g.ShrineUpgradeOrder) do
+    screen.Components["ItemButton" .. i] = { Data = g.MetaUpgradeData[name] or { Name = name } }
+    screen.NumItems = i
+  end
+  screen.Components.ResetAllButton = { Id = 1 }
+  local trail = {}
+  for _, act in ipairs(acts) do
+    if act.op == "reset" then g.ShrineLogicResetAll(screen, screen.Components.ResetAllButton)
+    else
+      screen.SelectedItem = { Data = g.MetaUpgradeData[act.name] }
+      if act.op == "up" then g.ShrineScreenRankUp(screen) else g.ShrineScreenRankDown(screen) end
+    end
+    trail[#trail + 1] = vowState()
+  end
+  restore()
+  return trail
+end
+
+check("the vow altar's close: each screen action's data steps write what retail's screen function writes", function()
+  local reference = retailVows()
+  local restore = freshWorld()
+  for i, act in ipairs(acts) do
+    Claim.shrineStep(g, act)
+    eq(vowState(), reference[i], "after action " .. i .. " (" .. act.op .. " " .. tostring(act.name) .. ")")
+  end
+  restore()
+  assert(reference[#reference]:find(B .. "=1", 1, true), reference[#reference])
+end)
+
+check("the vow altar's lease: one holder; a second seat is refused; the close runs its actions in its context, every seat gets the world", function()
+  g.GameState.ShrineUpgrades[A] = nil
+  sent, commits = {}, {}
+  local online = { 1, 2 }
+  game.OnlineSeats = function() return online end
+  eq(game:HubClaim(1, { id = 1, kind = "shrine", target = 589694 }, 1), "queued")
+  eq(sent[1].msg.ok, true, "seat 1 holds the lease"); eq(table.concat(commits, ","), "1:reinstall:world", "the holder gets the world only")
+  game:HubClaim(2, { id = 1, kind = "shrine", target = 589694 }, 2)
+  eq(sent[2].seat, 2); eq(sent[2].msg.ok, false); eq(sent[2].msg.why, "held by seat 1")
+  game:HubClaim(2, { id = 2, kind = "shrineClose", target = 589694, acts = { { op = "up", name = A } } }, 2)
+  eq(sent[3].msg.ok, false, "only the holder closes"); eq(g.GameState.ShrineUpgrades[A] or 0, 0)
+  commits = {}
+  game:HubClaim(1, { id = 2, kind = "shrineClose", target = 589694, acts = { { op = "up", name = A }, { op = "up", name = A } } }, 3)
+  eq(sent[4].seat, 1); eq(sent[4].msg.ok, true); eq(g.GameState.ShrineUpgrades[A], 2, "the holder's actions, by retail's data steps")
+  eq(table.concat(commits, ","), "1:reinstall:all,2:reinstall:world", "one commit for every seat")
+  assert(game:HubClaimLines()[1]:find("shrine=none leaseLast=1:closed:2/2", 1, true), game:HubClaimLines()[1])
+  -- A holder that goes offline releases it (no duration); the next seat gets it.
+  game:HubClaim(1, { id = 3, kind = "shrine", target = 589694 }, 4)
+  online = { 2 }
+  game:HubClaimStep(5)
+  assert(game:HubClaimLines()[1]:find("shrine=none leaseLast=1:released:offline", 1, true), game:HubClaimLines()[1])
+  game:HubClaim(2, { id = 3, kind = "shrine", target = 589694 }, 6)
+  eq(sent[#sent].seat, 2); eq(sent[#sent].msg.ok, true)
+  game.OnlineSeats = function() return { 1, 2 } end
+end)
+
+-- ---- the world clock (hack/world_clock.lua; serialcheck 2026-12-02) --------------------------
+local MAILBOX = 900001
+local function mailbox(seat)
+  local t = P.parked and Personal.value(P, g, seat, "GameState", "MailboxStatus")
+    or Ctx.scoped(s, g.CurrentRun, heroes[seat], function() return g.GameState.MailboxStatus end)
+  return t and t[MAILBOX] and t[MAILBOX].TimeRemaining
+end
+local function setMailbox(seat, n)
+  Personal.applyOps(P, g, seat, { { op = "set", path = { "GameState", "MailboxStatus", MAILBOX }, value = { TimeRemaining = n } } })
+end
+local function growing()
+  local out = {}
+  for _, id in ipairs({ 558335, 558337 }) do
+    g.GameState.GardenPlots[id] = { ObjectId = id, SeedName = "SeedMystery", GrowTimeRemaining = 5, ReadyForHarvest = false }
+  end
+  g.GameState.GardenPlots[558336] = { ObjectId = 558336, SeedName = "SeedMystery", GrowTimeRemaining = 2, ReadyForHarvest = false }
+  return out
+end
+local function plots()
+  local out = {}
+  for _, id in ipairs({ 558335, 558336, 558337 }) do
+    local p = g.GameState.GardenPlots[id]
+    out[#out + 1] = id .. ":" .. tostring(p.GrowTimeRemaining) .. ":" .. tostring(p.ReadyForHarvest)
+  end
+  return table.concat(out, ",")
+end
+
+check("a time claim: retail's GardenTimeTick once on the authority, the plots as retail's own tick; every seat gets the commit", function()
+  -- Retail's own: one player's tick of 3 from the same plots.
+  local restore = freshWorld()
+  g.GameState.GardenPlots = {}
+  growing()
+  g.GardenTimeTick({ Ticks = 3 })
+  local reference = plots()
+  restore()
+  g.GameState.GardenPlots = {}
+  growing()
+  sent, commits = {}, {}
+  game:HubClaim(1, { id = 20, kind = "time", target = 3, arg = "GardenTimeTick" }, 1)
+  eq(sent[1].msg.ok, true, tostring(sent[1].msg.why))
+  eq(plots(), reference, "the plots as retail's own tick, once")
+  eq(reference, "558335:2:false,558336:0:true,558337:2:false")
+  eq(table.concat(commits, ","), "1:reinstall:all,2:reinstall:all", "every seat: the world and its own mailbox")
+  sent = {}
+  game:HubClaim(2, { id = 21, kind = "time", target = 3, arg = "Kill" }, 2)
+  eq(sent[1].msg.ok, false, "only retail's clock functions")
+  game:HubClaim(2, { id = 22, kind = "time", target = 65, arg = "GardenTimeTick" }, 3)
+  eq(sent[2].msg.ok, false, "a bounded tick count")
+  eq(plots(), reference, "nothing ticked by the refused claims")
+end)
+
+check("the mailbox is each seat's: retail's night GamePhaseTick ticks every online seat's mailbox once, the garden once", function()
+  if P.parked then Personal.unpark(P, g, 1) end
+  setMailbox(1, 4); setMailbox(2, 6)
+  g.GameState.GardenPlots = {}
+  growing()
+  -- The authority's hook (hack/world_clock.lua WorldClockHooks) around retail MailboxTimeTick.
+  local retailMailbox = g.MailboxTimeTick
+  g.MailboxTimeTick = function(...) return game:WorldClockMailbox(retailMailbox, ...) end
+  g.GamePhaseTick()
+  g.MailboxTimeTick = retailMailbox
+  eq(mailbox(1), 3, "seat 1's mailbox ticked once"); eq(mailbox(2), 5, "seat 2's mailbox ticked once")
+  eq(plots(), "558335:4:false,558336:1:false,558337:4:false", "the garden ticked once")
+  -- In local mode (parked) too, through the time claim.
+  Personal.park(P, g)
+  g.MailboxTimeTick = function(...) return game:WorldClockMailbox(retailMailbox, ...) end
+  sent, commits = {}, {}
+  game:HubClaim(2, { id = 23, kind = "time", target = 2, arg = "MailboxTimeTick" }, 4)
+  g.MailboxTimeTick = retailMailbox
+  eq(sent[1].msg.ok, true, tostring(sent[1].msg.why))
+  eq(mailbox(1), 1); eq(mailbox(2), 3)
+  eq(P.parked, true, "parked again")
+  assert(game:WorldClockLines()[1]:find("mailboxSeats=2", 1, true), game:WorldClockLines()[1])
+end)
+
+-- ---- D089: ConcludeFlashback data steps equal retail FlashbackPresentation.lua:788 -----------
+check("D089: concludeFlashbackData writes the same state and LoadMap as retail ConcludeFlashback", function()
+  local HubMode = env.import("hack/hub_mode.lua")
+  assert(type(g.ConcludeFlashback) == "function", "retail FlashbackPresentation.lua ConcludeFlashback loaded")
+  local function setupFlashback()
+    g.SessionState = { MapLoads = 7, InFlashback = true }
+    g.AudioState = { SecretMusicId = 123, SecretMusicName = "/Music/Test" }
+    g.CurrentHubRoom = g.HubRoomData.Flashback_Hub_Main
+    g.CurrentRun.Hero = g.CreateNewHero(nil, { WeaponName = g.HeroData.DefaultWeapon })
+    g.CurrentRun.Hero.SubtitleColor = { 10, 20, 30, 255 }
+    g.CurrentRun.Hero.LineHistoryName = "PlayerUnit_Flashback"
+    g.CurrentRun.Hero.AttachedAnimationName = "LaurelCindersSpawner_Young"
+    g.CurrentRun.Hero.Portrait = "Portrait_Mel_Child_01"
+  end
+  local function snap(loadArg)
+    return ("%s|%s|%s|%s|%s|%s|%s"):format(
+      tostring(g.SessionState.InFlashback),
+      tostring(g.CurrentRun.Hero.SubtitleColor == g.HeroData.SubtitleColor),
+      tostring(g.CurrentRun.Hero.LineHistoryName),
+      tostring(g.CurrentRun.Hero.AttachedAnimationName),
+      tostring(g.CurrentRun.Hero.Portrait),
+      tostring(g.CurrentHubRoom),
+      tostring(loadArg and loadArg.Name))
+  end
+  -- Stub presentation-only calls of retail ConcludeFlashback.
+  local saved = {}
+  for _, name in ipairs({ "AddInputBlock", "RemoveInputBlock", "StopSound", "AdjustRadialBlurDistance", "AdjustRadialBlurStrength",
+      "FullScreenFadeOutAnimation", "AdjustColorGrading", "DestroyCameraWalls", "ShowCombatUI", "RequestSave",
+      "CreateDevSaveName", "UnloadPackages", "ResumeMusic", "LoadMap" }) do
+    saved[name] = g[name]
+    g[name] = noop
+  end
+  local retailLoad, dataLoad
+  g.LoadMap = function(args) retailLoad = args end
+  local restore = freshWorld()
+  setupFlashback()
+  g.ConcludeFlashback()
+  local reference = snap(retailLoad)
+  restore()
+
+  g.LoadMap = function(args) dataLoad = args end
+  restore = freshWorld()
+  setupFlashback()
+  HubMode.concludeFlashbackData(g)
+  local actual = snap(dataLoad)
+  restore()
+  for name, fn in pairs(saved) do g[name] = fn end
+
+  eq(actual, reference, "concludeFlashbackData matches retail ConcludeFlashback data mutations")
+  eq(dataLoad and dataLoad.Name, "Hub_Main", "loads Hub_Main")
+  eq(dataLoad and dataLoad.ResetBinks, false, "ResetBinks=false")
 end)
 
 print(("hub_claim_stock: %d passed, %d failed"):format(passed, failed))

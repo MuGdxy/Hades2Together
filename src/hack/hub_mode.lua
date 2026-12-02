@@ -35,6 +35,7 @@ local Stream = import("authority/hub_stream.lua")
 local HubLocal = import("client/hub_local.lua")
 local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
+local TaskAlias = import("hack/task_alias.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -173,6 +174,8 @@ end
 
 function commitNow(self, seat, conn, info, now)
   local g = rom.game
+  -- The map load this commit belongs to (a mirror is no hub load's).
+  if info.kind ~= "mirror" and info.load == nil then info.load = g.SessionState and g.SessionState.MapLoads end
   local stream = self:HubStreamOf(seat, conn)
   local names, encode = unitsOf(self, seat)
   local list, partial = names(), nil
@@ -222,6 +225,12 @@ function Game:HubParkStep(localMode)
   local P = s and s.personal
   if not P or not P.attached then return end
   local st = self:HubLocalState()
+  -- Tasks of an earlier map load are gone with the map (e.g. ConcludeFlashback
+  -- loading Hub_Main from inside a seat-context task): release their holds.
+  local load = rom.game.SessionState and rom.game.SessionState.MapLoads
+  if (P.holds or 0) > 0 and P.holdLoad ~= nil and load ~= nil and P.holdLoad ~= load then
+    P.holds, P.parkSuspended, P.pin, P.pins, P.holdLoad = 0, nil, nil, nil, nil
+  end
   -- A seat-context task holds park lifted (Personal.hold) until it ends.
   if (P.holds or 0) > 0 then return end
   if localMode and not P.parked then
@@ -231,17 +240,26 @@ function Game:HubParkStep(localMode)
   end
 end
 
--- Registry hook (owner "hubLocal"): the retail StartDeathLoop of a hub load
--- (DeathLoopLogic.lua:268-287, the hub's OnLoadEvents after a death). The
--- state before it runs is the hub's entry state: committed now for every
--- streaming seat (the guests run the same StartDeathLoop themselves), after
--- the authority decided the hub load's random world values.
-function Game:ObserveDeathLoop(nextFn, source, args, ...)
+-- Registry hooks (owner "hubLocal"): the first retail step of a hub map load
+-- from outside the Crossroads (no hub room yet: a night's StartOver cleared
+-- it, DeathLoopLogic.lua:570). Retail's map load runs the hub's OnLoadEvents
+-- when it has them (Hub_Main: StartDeathLoop, DeathLoopLogic.lua:268) and
+-- DeathAreaRoomTransition otherwise (RoomLogic.lua:248-254: Flashback_Hub_Main,
+-- the first-death Crossroads; scale report: no entry was committed there);
+-- StartDeathLoop calls DeathAreaRoomTransition too. The state before that first
+-- step is the hub's entry state: committed now for every streaming seat (the
+-- guests run the same steps themselves), after the authority decided the hub
+-- load's random world values. Once per map load.
+function Game:ObserveHubEntry(nextFn, source, args, ...)
   local g = rom.game
   local st = self:HubLocalState()
+  local load = g.SessionState and g.SessionState.MapLoads
+  if g.CurrentHubRoom ~= nil or (load ~= nil and st.entryLoad == load) then return nextFn(source, args, ...) end
+  st.entryLoad = load
   local session = sessionNames(g)
   local now = self.roomSyncClock and self.roomSyncClock() or os.clock()
   st.entries = st.entries + 1
+  st.entryMap = type(source) == "table" and source.Name or nil
   -- The hub is entered: from here the authority's process is nobody's.
   pcall(self.HubParkStep, self, true)
   if type(g.GameState) == "table" then
@@ -260,8 +278,52 @@ function Game:ObserveDeathLoop(nextFn, source, args, ...)
   return nextFn(source, args, ...)
 end
 
+local function restoreFlashbackHero(hero, data)
+  if type(hero) ~= "table" or type(data) ~= "table" then return end
+  hero.SubtitleColor = data.SubtitleColor
+  hero.LineHistoryName = nil
+  hero.AttachedAnimationName = data.AttachedAnimationName
+  hero.Portrait = data.Portrait
+end
+
+-- D089 / D078: retail ConcludeFlashback (FlashbackPresentation.lua:788-828),
+-- its data steps only (clearing SessionState.InFlashback, restoring HeroData
+-- fields overwritten by the flashback room, clearing CurrentHubRoom so
+-- StartDeathLoop runs on Hub_Main, and loading Hub_Main). Audio, radial blur,
+-- fadeout waits, RequestSave and voice lines stay off the authority.
+function Part.concludeFlashbackData(g, stockHero)
+  if type(g.SessionState) == "table" then g.SessionState.InFlashback = false end
+  if type(g.CurrentRun) == "table" then restoreFlashbackHero(g.CurrentRun.Hero, g.HeroData) end
+  if type(stockHero) == "table" and (type(g.CurrentRun) ~= "table" or stockHero ~= g.CurrentRun.Hero) then
+    restoreFlashbackHero(stockHero, g.HeroData)
+  end
+  g.CurrentHubRoom = nil
+  if type(g.LoadMap) == "function" then g.LoadMap({ Name = "Hub_Main", ResetBinks = false }) end
+end
+
+-- Hook of retail ConcludeFlashback on the authority (D089): runs once per map
+-- load in the initiator's context; data steps only unless authorityPresentation
+-- is on (debug). The subsequent Hub_Main load triggers ObserveHubEntry, which
+-- commits Hub_Main to every online seat so all guests enter it in local mode.
+function Game:HubConcludeFlashback(nextFn, ...)
+  if not (self.session and Session.isAuthority(self.session)) then return nextFn(...) end
+  local g = rom.game
+  local st = self:HubLocalState()
+  local load = g.SessionState and g.SessionState.MapLoads
+  if load ~= nil and st.concludedLoad == load then return end
+  st.concludedLoad = load
+  st.concludes = (st.concludes or 0) + 1
+  if type(self.TalkPresent) == "function" and self:TalkPresent() then return nextFn(...) end
+  local stockHero = type(self.StockHero) == "function" and self:StockHero() or nil
+  return Part.concludeFlashbackData(g, stockHero)
+end
+
 function Game:HubLocalHooks()
-  return { { "StartDeathLoop", function(nextFn, ...) return self:ObserveDeathLoop(nextFn, ...) end } }
+  return {
+    { "StartDeathLoop", function(nextFn, ...) return self:ObserveHubEntry(nextFn, ...) end },
+    { "DeathAreaRoomTransition", function(nextFn, ...) return self:ObserveHubEntry(nextFn, ...) end },
+    { "ConcludeFlashback", function(nextFn, ...) return self:HubConcludeFlashback(nextFn, ...) end },
+  }
 end
 
 -- Once per server step and seated view connection: the next scan step, a
@@ -281,7 +343,7 @@ function Game:HubStreamStep(seat, conn, now, dt)
   if st.mergesOpen and next(st.mergesOpen) then self:HubMergeStep(now) end
   if st.depart and st.depart.state == "gathering" then self:HubDepartStep(now) end
   if departing then self:HubDepartStepExecute(now) end
-  if self.hubClaims and self.hubClaims.queue[1] then self:HubClaimStep(now) end
+  if self.hubClaims and (self.hubClaims.queue[1] or self.hubClaims.shrine) then self:HubClaimStep(now) end
   if self.hubTalk and self.hubTalk.current then self:HubTalkStep(now) end
   if self.hubBuy and self.hubBuy.current then self:HubBuyStep(now) end
   local load = g.SessionState and g.SessionState.MapLoads
@@ -610,8 +672,19 @@ function Game:HubDepartStepExecute(now)
   -- left on the stock seat (seatInputBlock 1:stock:StartOver) and seat 2's
   -- unit did not appear in the new night's room.
   local args = obj.OnUsedFunctionArgs or {}
-  if type(self.ThreadInSeatContext) ~= "function" or not self:ThreadInSeatContext(d.initiator, fn, obj, args) then
-    g.thread(fn, obj, args)
+  -- The night's Chaos trial is world-derived (§1.3, lead's coupling 1): the
+  -- seats' local recomputations are their own display; here retail's own
+  -- recomputation (ShrinePresentation.lua:641 UpdateShrineRunDoorArrow) runs
+  -- once, on the world's vows and the initiator's weapon, before the door.
+  local depart = TaskAlias.wrap(function(o, a)
+    if type(g.UpdateShrineRunDoorArrow) == "function" then
+      local ok, err = pcall(g.UpdateShrineRunDoorArrow, nil, { SkipPresentation = true })
+      d.bounty = ok and tostring(g.GameState.ActiveShrineBounty or "none") or ("error:" .. tostring(err))
+    end
+    return fn(o, a)
+  end, fn)
+  if type(self.ThreadInSeatContext) ~= "function" or not self:ThreadInSeatContext(d.initiator, depart, obj, args) then
+    g.thread(depart, obj, args)
   end
 end
 
@@ -650,10 +723,12 @@ function Game:HubLocalLines()
   local mode, map = self:HubMode()
   local rate = budgets()
   local P = self.seatContext and self.seatContext.personal
-  local lines = { ("hubLocal mode=%s map=%s entries=%d errors=%d error=%s decided=%d lastDecided=%s parked=%s parks=%d unparks=%d"):format(tostring(mode or "view"),
-    tostring(map or "none"), st.entries, st.errors, st.lastError and tostring(st.lastError):gsub("%s", "_"):sub(1, 120) or "none",
+  local g = rom.game
+  local lines = { ("hubLocal mode=%s map=%s entries=%d entryMap=%s errors=%d error=%s decided=%d lastDecided=%s parked=%s parks=%d unparks=%d flashback=%s concludes=%d"):format(tostring(mode or "view"),
+    tostring(map or "none"), st.entries, tostring(st.entryMap or "none"), st.errors, st.lastError and tostring(st.lastError):gsub("%s", "_"):sub(1, 120) or "none",
     st.decided or 0, st.lastDecided and tostring(st.lastDecided):gsub("%s", "_"):sub(1, 80) or "none",
-    tostring(P ~= nil and P.parked == true), st.parks or 0, st.unparks or 0) }
+    tostring(P ~= nil and P.parked == true), st.parks or 0, st.unparks or 0,
+    tostring(type(g.SessionState) == "table" and g.SessionState.InFlashback == true), st.concludes or 0) }
   local seats = {}
   for seat in pairs(st.streams) do seats[#seats + 1] = seat end
   table.sort(seats)
@@ -697,9 +772,9 @@ function Game:HubLocalLines()
     for _, seat in ipairs(seats) do
       if d.reasons[seat] == "ok" then ok[#ok + 1] = tostring(seat) else missing[#missing + 1] = seat .. ":" .. d.reasons[seat] end
     end
-    lines[#lines + 1] = ("hubDepart id=%d kind=%s door=%d map=%s initiator=%d state=%s ok=%s missing=%s gatherMs=%s merge=%s used=%s room=%s ms=%s why=%s"):format(d.id, d.kind,
+    lines[#lines + 1] = ("hubDepart id=%d kind=%s door=%d map=%s initiator=%d state=%s ok=%s missing=%s gatherMs=%s merge=%s used=%s bounty=%s room=%s ms=%s why=%s"):format(d.id, d.kind,
       d.door, d.map, d.initiator, d.state, #ok > 0 and table.concat(ok, ",") or "none", #missing > 0 and table.concat(missing, ",") or "none",
-      tostring(d.gatherMs or "none"), tostring(d.merge or "none"), tostring(d.used == true), tostring(d.room or "none"), tostring(d.ms or "none"),
+      tostring(d.gatherMs or "none"), tostring(d.merge or "none"), tostring(d.used == true), tostring(d.bounty or "none"):gsub("%s", "_"), tostring(d.room or "none"), tostring(d.ms or "none"),
       tostring(d.why or "none"):gsub("%s", "_"))
   end
   return lines

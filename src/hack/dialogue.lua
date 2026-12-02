@@ -44,6 +44,10 @@
 --           state; offline seats get them on their return (ledger).
 --   gather  a main story dialogue a seat starts at an NPC first gathers the
 --           team (D066), then plays shared.
+-- A seat's own event (Game:RunSeatEvent: the night ending as that seat, D085)
+-- is that seat's action for these routes, with no NPC to walk to: its non main
+-- story dialogues are local on that seat's guest, a main story one plays shared
+-- with that seat as initiator and gathers no one (a room event).
 -- Without a player server (stock single player) every hook passes through.
 
 local Session = import("protocol/session.lua")
@@ -214,17 +218,20 @@ function Game:TalkHooks()
     { "thread", function(nextFn, fn, ...)
       local seat = self.talkUser or (self.talkOwner and self.talkOwner[coroutine.running()])
       local shared = self:TalkSharedTask()
+      local event = seat and self:TalkActionEvent()
       local sharedBy = self:TalkSharedBy()
       if (seat or shared or sharedBy) and type(fn) == "function" then
-        local owners, tasks, events = self.talkOwner, self.talkSharedTasks, self.talkSharedBy
+        local owners, tasks, events, seatEvents = self.talkOwner, self.talkSharedTasks, self.talkSharedBy, self.talkEvents
         -- The stock scheduler pools its coroutines (Main.lua getCoroutine): the
         -- mark lasts while this task's function runs, not the coroutine's life.
         return nextFn(TaskAlias.wrap(function(...)
           local co = coroutine.running()
           if seat and owners then owners[co] = seat end
+          if event and seatEvents then seatEvents[co] = true end
           if shared and tasks then tasks[co] = true end
           if sharedBy and events then events[co] = sharedBy end
           local results = table.pack(pcall(fn, ...))
+          if event and seatEvents then seatEvents[co] = nil end
           if seat and owners and owners[co] == seat then owners[co] = nil end
           if shared and tasks and tasks[co] then tasks[co] = nil end
           if sharedBy and events and events[co] == sharedBy then events[co] = nil end
@@ -251,6 +258,25 @@ end
 -- The seat whose own action runs the current task (nil: none).
 function Game:TalkActionSeat()
   return self.talkUser or (self.talkOwner and self.talkOwner[coroutine.running()]) or nil
+end
+
+-- Whether the current task's action is a seat's event (Game:RunSeatEvent), not an NPC use.
+function Game:TalkActionEvent()
+  return self.talkEventUser == true or (self.talkEvents ~= nil and self.talkEvents[coroutine.running()] == true)
+end
+
+-- A seat's own event (D085: the night ends as `seat`, hack/down.lua): fn and
+-- the tasks it starts (the thread hook carries the mark across their waits)
+-- are that seat's action; a main story dialogue in them gathers no one.
+function Game:RunSeatEvent(seat, fn, ...)
+  self.talkOwner = self.talkOwner or setmetatable({}, { __mode = "k" })
+  self.talkEvents = self.talkEvents or setmetatable({}, { __mode = "k" })
+  local user, eventUser = self.talkUser, self.talkEventUser
+  self.talkUser, self.talkEventUser = seat, true
+  local results = table.pack(pcall(fn, ...))
+  self.talkUser, self.talkEventUser = user, eventUser
+  if not results[1] then error(results[2], 0) end
+  return table.unpack(results, 2, results.n)
 end
 
 -- D064 team events (perseat): every dialogue played by the task running fn,
@@ -436,7 +462,7 @@ function Game:TalkPlay(original, source, textLines, args, ...)
   if Dialogue.playing(t) then return original(source, textLines, args, ...) end
   local by = sharedSeat or seat or self:RepresentativeSeat() or lowestOnline(self)
   if by == nil then return original(source, textLines, args, ...) end
-  if mainline and seat == by and type(source) == "table" and source.ObjectId then
+  if mainline and seat == by and type(source) == "table" and source.ObjectId and not self:TalkActionEvent() then
     if not self:TalkGather(by, source, textLines) then return nil end
   end
   local event = self:TalkMainlineEventStart(by, name(textLines.Name) or "Unnamed",
@@ -807,8 +833,13 @@ function Game:TalkView(maxPlayers)
   return Dialogue.view(self:TalkState(), clock(self), maxPlayers, self:OnlineSeats())
 end
 
--- snap2 room.gat (D066).
+-- snap2 room.gat (D066/D089): in the Crossroads local mode, hub_talk's
+-- gathering uses the same prompt; otherwise dialog's own gathering.
 function Game:TalkGatherView(maxPlayers)
+  if type(self.HubTalkGatherView) == "function" then
+    local hub = self:HubTalkGatherView(maxPlayers)
+    if hub then return hub end
+  end
   if not self.talk then return nil end
   return Dialogue.gatherView(self:TalkState(), maxPlayers)
 end
@@ -835,7 +866,9 @@ function Game:UseNpc(seat, npc)
   local g = rom.game
   local run = g.CurrentRun
   local hero = self:SeatHero(seat)
-  if type(run) ~= "table" or type(hero) ~= "table" then return nil, "no run or seat hero" end
+  local P = self.seatContext and self.seatContext.personal
+  local parked = P ~= nil and (P.parked == true or P.parkSuspended == true) and type(run) == "table" and type(run.Hero) == "table"
+  if type(run) ~= "table" or (type(hero) ~= "table" and not parked) then return nil, "no run or seat hero" end
   if self.talk and Dialogue.localOpen(self.talk, seat) then return nil, "seat " .. seat .. " is in a dialogue" end
   -- The NPC's next lines are the seat's, chosen inside the use's task before
   -- the retail OnUsed body (Game:RunStockUse `prelude`).

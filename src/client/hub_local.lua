@@ -59,7 +59,13 @@ function HubLocal.committed(st)
 end
 
 local function send(st, msg)
-  if type(st.send) == "function" then pcall(st.send, msg) end
+  if type(st.send) == "function" then
+    local ok, err = pcall(st.send, msg)
+    if not ok then
+      st.errors = (st.errors or 0) + 1
+      st.error = "send " .. tostring(type(msg) == "table" and msg.t or "?") .. ": " .. tostring(err)
+    end
+  end
 end
 
 -- The world part the check compares (D069-3, D070): only exclusive world keys.
@@ -67,11 +73,17 @@ end
 -- BiomeVisits ...) grows in every process between merges by design (class 2);
 -- it agrees only after the authority's reduction, so its live value is not
 -- compared (hub live run 6: TotalTime differed at every check).
+-- World-derived in local mode (lead's coupling 1, §1.3): a seat's local
+-- recomputation is its own display (a weapon change recomputes the Chaos
+-- trial from its own weapon); the authority computes it at the departure.
+-- Not compared.
+HubLocal.LOCAL_DERIVED = { ActiveShrineBounty = true }
+
 function HubLocal.checkedWorld(gs)
   local out = {}
   for k, v in pairs(SeatState.worldOf(gs, nil).GameState or {}) do
     local _, merge = SeatState.classify("GameState." .. tostring(k))
-    if merge == nil or merge == "exclusive" then out[k] = v end
+    if (merge == nil or merge == "exclusive") and not HubLocal.LOCAL_DERIVED[k] then out[k] = v end
   end
   return out
 end
@@ -145,6 +157,9 @@ HubLocal.uplinkStep = uplinkStep
 -- copies, not this seat's own play still on its way.
 function HubLocal.check(st, g, tick)
   if not st.installedId or type(g.GameState) ~= "table" then return end
+  -- The vow altar's lease is this seat's: its vows differ from the authority's
+  -- by its open screen until the close's commit (§1.3 (b)); no check meanwhile.
+  if st.lease then st.leaseSkips = (st.leaseSkips or 0) + 1; return end
   local personalPart = st.uplinkBase or SeatState.extract(g.GameState, g.CurrentRun)
   local worldPart = HubLocal.checkedWorld(g.GameState)
   local personal, world = SeatState.digest(personalPart), SeatState.digest(worldPart)
@@ -338,6 +353,8 @@ function HubLocal.claimSent(st, id, kind, target)
   st.claims = st.claims or { sent = 0, ok = 0, denied = 0 }
   st.claims.sent = st.claims.sent + 1
   st.claims.last = ("%d:%s:%s:sent"):format(id, kind, tostring(target))
+  st.claimKinds = st.claimKinds or {}
+  st.claimKinds[id] = kind
 end
 
 function HubLocal.claimResult(st, msg)
@@ -348,6 +365,12 @@ function HubLocal.claimResult(st, msg)
   -- The answer comes before its commit's chunks (a full state at the budget):
   -- the result is in memory once that version is installed (readback).
   c.waitV = msg.v
+  -- The vow altar's lease (§1.3 (b)): held from its grant until its close is answered.
+  local kind = st.claimKinds and st.claimKinds[msg.id]
+  if st.claimKinds then st.claimKinds[msg.id] = nil end
+  if kind == "shrine" and msg.ok then st.lease = msg.id
+  elseif kind == "shrineClose" or (kind == "shrine" and st.lease == msg.id) then st.lease = nil end
+  st.leaseLast = kind and kind:find("^shrine") and (kind .. ":" .. (msg.ok and "ok" or "denied")) or st.leaseLast
   return true
 end
 
@@ -405,7 +428,7 @@ local function tryCommit(st)
   st.commits = st.commits + 1
   -- serial: every commit is its own event (a reinstall may commit the same version again).
   st.ready = { id = commit.v, serial = st.commits, head = { kind = commit.kind, map = commit.map, current = commit.current,
-    previous = commit.previous, part = commit.part }, value = value }
+    previous = commit.previous, part = commit.part, load = commit.load }, value = value }
   st.commitAt = st.now
 end
 
@@ -461,7 +484,7 @@ local function load(g, Gate, gateState, map)
 end
 
 -- Installs the ready state (see the header).
-function HubLocal.install(st, g, Gate, gateState)
+function HubLocal.install(st, g, Gate, gateState, up)
   local ready = st.ready
   local head, value = ready.head, ready.value
   -- A resume (a reconnect, a later load of the hub) keeps this seat's own
@@ -474,10 +497,30 @@ function HubLocal.install(st, g, Gate, gateState)
     if st.worldBase then pendingWorld = WorldMerge.ops(st.worldBase, WorldMerge.snapshot(g.GameState, g.CurrentRun)) end
   end
   Gate.setMode(gateState, g, "local")
+  -- D089: entering a non-flashback Crossroads clears SessionState.InFlashback
+  -- (each guest ran SetupFlashback01 locally; the authority ran ConcludeFlashback's
+  -- data step and committed Hub_Main) and restores UI / grading / music.
+  if type(g.SessionState) == "table" and g.SessionState.InFlashback and not tostring(head.map or ""):match("^Flashback_") then
+    g.SessionState.InFlashback = false
+    if type(g.ShowCombatUI) == "function" then pcall(g.ShowCombatUI, "Flashback") end
+    if type(g.AdjustColorGrading) == "function" then pcall(g.AdjustColorGrading, { Name = "Off", Duration = 0.3 }) end
+    if type(g.StopSound) == "function" and type(g.AudioState) == "table" and g.AudioState.SecretMusicId then
+      pcall(g.StopSound, { Id = g.AudioState.SecretMusicId, Duration = 1 })
+      g.AudioState.SecretMusicId, g.AudioState.SecretMusicName = nil, nil
+    end
+  end
+  -- Any open sync-point hold ends when loading a newly committed hub map.
+  if st.merge and st.merge.held and type(g.RemoveInputBlock) == "function" then pcall(g.RemoveInputBlock, HOLD) end
+  st.merge = nil
+  if st.puppets then pcall(Puppet.clear, st.puppets, g); st.puppets = nil end
+  st.posKey = nil
   g.GameState, g.CurrentRun = value.GameState, value.CurrentRun
   -- The authority's copy of this seat's partition: the uplink diffs against it (H4).
   st.uplinkBase, st.uplinkSent = SeatState.extract(value.GameState, value.CurrentRun), nil
   st.worldBase, st.worldSent = WorldMerge.snapshot(value.GameState, value.CurrentRun), nil
+  if head.kind == "entry" and up and up.inflight and up.inflight.owner == "hub" then
+    up.inflight, up.resendFrom = nil, nil
+  end
   for _, op in ipairs(pending or {}) do applyLive(g, op) end
   for _, op in ipairs(pendingWorld or {}) do WorldMerge.apply(g, op) end
   st.rebased = (st.rebased or 0) + #(pending or {}) + #(pendingWorld or {})
@@ -489,6 +532,7 @@ function HubLocal.install(st, g, Gate, gateState)
   load(g, Gate, gateState, head.map)
   st.mode, st.installedId, st.installedSerial, st.map, st.kind = "local", ready.id, ready.serial, head.map, head.kind
   st.installs = st.installs + 1
+  if head.kind == "entry" then st.entryInstalls, st.lastEntryMap = (st.entryInstalls or 0) + 1, head.map end
   send(st, Messages.hubAck(ready.id))
 end
 
@@ -497,7 +541,11 @@ end
 function HubLocal.leave(st, g, Gate, gateState, up)
   if up then pcall(uplinkStep, st, up, g) end
   st.uplinkBase, st.worldBase, st.uplinkHold = nil, nil, nil
-  if st.puppets then pcall(Puppet.clear, st.puppets, g) end
+  if st.puppets then pcall(Puppet.clear, st.puppets, g); st.puppets = nil end
+  if type(g.SessionState) == "table" and g.SessionState.InFlashback then
+    g.SessionState.InFlashback = false
+    if type(g.ShowCombatUI) == "function" then pcall(g.ShowCombatUI, "Flashback") end
+  end
   Gate.setMode(gateState, g, "view")
   st.mode, st.installedId, st.installedSerial = "view", nil, nil
   st.leaves = st.leaves + 1
@@ -514,6 +562,14 @@ function HubLocal.frame(st, view, g, Gate, gateState)
   local newest = view.snaps[#view.snaps]
   local localRoom = newest and newest.room and newest.room.mode == "local"
   local fresh = st.ready and st.ready.serial ~= st.installedSerial
+  -- A commit of another map load (one of the Crossroads left before a night,
+  -- still ready or arriving late): never installed; this load's commit comes.
+  local roomLoad = localRoom and newest.room.ld or nil
+  if fresh and roomLoad ~= nil and st.ready.head.load ~= nil and st.ready.head.load ~= roomLoad and st.ready.head.kind ~= "mirror" then
+    st.staleCommits, st.lastStale = (st.staleCommits or 0) + 1, ("%s:load%s/room%s"):format(st.ready.head.kind, tostring(st.ready.head.load), tostring(roomLoad))
+    st.ready = nil
+    fresh = false
+  end
   local kind = st.ready and st.ready.head.kind
   if kind == "mirror" and st.ready.serial ~= st.mirrorSerial and st.mode ~= "local" then
     local ok, err = pcall(HubLocal.mirror, st, g)
@@ -527,7 +583,7 @@ function HubLocal.frame(st, view, g, Gate, gateState)
     if not ok then st.errors, st.error = st.errors + 1, "reinstall: " .. tostring(err) end
   elseif localRoom and fresh and gateState and gateState.installed
     and not gateState.following then
-    local ok, err = pcall(HubLocal.install, st, g, Gate, gateState)
+    local ok, err = pcall(HubLocal.install, st, g, Gate, gateState, up)
     if not ok then st.errors, st.error = st.errors + 1, "install: " .. tostring(err) end
     st.checkDue = true
   elseif newest and not localRoom and st.mode == "local" then
@@ -615,20 +671,24 @@ end
 
 function HubLocal.lines(st, g, out)
   local hub = g and g.CurrentHubRoom
-  out[#out + 1] = ("hubLocal mode=%s installed=%s map=%s kind=%s localHub=%s installs=%d leaves=%d waitingSince=%s waits=%d errors=%d error=%s"):format(
+  -- entries: installs of an entry commit (a night's end into the Crossroads); flashback: the
+  -- session's SessionState.InFlashback (retail SetupFlashback01; cleared at the flashback's end).
+  out[#out + 1] = ("hubLocal mode=%s installed=%s map=%s kind=%s localHub=%s installs=%d entries=%d lastEntry=%s flashback=%s leaves=%d waitingSince=%s waits=%d errors=%d error=%s"):format(
     st.mode, tostring(st.installedId or "none"), tostring(st.map or "none"), tostring(st.kind or "none"),
-    type(hub) == "table" and tostring(hub.Name) or "none", st.installs, st.leaves, tostring(st.waitingSince or "none"),
+    type(hub) == "table" and tostring(hub.Name) or "none", st.installs, st.entryInstalls or 0, tostring(st.lastEntryMap or "none"),
+    tostring(g and type(g.SessionState) == "table" and g.SessionState.InFlashback == true), st.leaves, tostring(st.waitingSince or "none"),
     st.waits or 0, st.errors,
     st.error and tostring(st.error):gsub("%s", "_"):sub(1, 160) or "none")
-  out[#out + 1] = ("hubStream v=%d committed=%s chunks=%d bytes=%d versions=%d commits=%d open=%s nacks=%d"):format(
+  out[#out + 1] = ("hubStream v=%d committed=%s chunks=%d bytes=%d versions=%d commits=%d open=%s nacks=%d stale=%d lastStale=%s"):format(
     st.stagedV, tostring(st.ready and st.ready.id or "none"), st.chunks, st.bytes, st.versions, st.commits,
-    st.open and (st.open.v .. ":" .. st.open.need) or "none", st.nacks)
+    st.open and (st.open.v .. ":" .. st.open.need) or "none", st.nacks, st.staleCommits or 0, tostring(st.lastStale or "none"))
   out[#out + 1] = ("hubCheck checks=%d reinstalls=%d lastTick=%s"):format(st.checks, st.reinstalls, tostring(st.lastCheck or "none"))
   out[#out + 1] = ("hubMirror mirrors=%d id=%s"):format(st.mirrors or 0, tostring(st.mirrorId or "none"))
   local c = st.claims or { sent = 0, ok = 0, denied = 0 }
   local installed = c.waitV == nil or (st.installedId ~= nil and st.installedId >= c.waitV)
-  out[#out + 1] = ("hubClaim sent=%d ok=%d denied=%d refreshed=%d installed=%s last=%s"):format(c.sent, c.ok, c.denied, st.refreshed or 0,
-    tostring(installed), tostring(c.last or "none"))
+  out[#out + 1] = ("hubClaim sent=%d ok=%d denied=%d refreshed=%d installed=%s last=%s lease=%s leaseLast=%s leaseSkips=%d"):format(c.sent,
+    c.ok, c.denied, st.refreshed or 0, tostring(installed), tostring(c.last or "none"), tostring(st.lease or "none"),
+    tostring(st.leaseLast or "none"), st.leaseSkips or 0)
   out[#out + 1] = ("hubMerge merges=%d last=%s open=%s held=%s mergeOps=%d"):format(st.merges or 0, tostring(st.lastMerge or "none"),
     st.merge and (st.merge.id .. ":" .. st.merge.state) or "none", st.mergeHeld and ("%.2f"):format(st.mergeHeld) or "none", st.mergeOps or 0)
   out[#out + 1] = ("hubUplink uploads=%d ops=%d inflight=%s rebased=%d last=%s"):format(st.uploads or 0, st.uploadOps or 0,

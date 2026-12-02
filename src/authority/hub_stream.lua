@@ -174,7 +174,7 @@ function Stream.take(st, rate, now, dt)
   local commit = st.commit
   if commit and not st.queue[1] then
     local info = commit.info or {}
-    out[#out + 1] = Messages.hubCommit(commit.v, commit.digest, info.kind, info.map, info.current, info.previous, info.part)
+    out[#out + 1] = Messages.hubCommit(commit.v, commit.digest, info.kind, info.map, info.current, info.previous, info.part, info.load)
     used = used + 96
     st.commit, st.pendingAck = nil, { v = commit.v, asked = commit.asked }
     st.commits = st.commits + 1

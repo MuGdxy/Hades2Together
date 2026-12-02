@@ -213,7 +213,15 @@ function Game:RunStockUse(seat, object, kind, usee, prelude)
   local g = rom.game
   local hero = self:SeatHero(seat)
   local run = g.CurrentRun
-  if type(hero) ~= "table" or type(run) ~= "table" then return nil, "no run or seat hero" end
+  local s = self:SeatContext()
+  local P = s and s.personal
+  -- In the Crossroads local mode the authority's personal tables are parked and
+  -- there is no per-seat combat hero: ThreadInSeatContext lifts park into
+  -- `seat`'s partition and uses CurrentRun.Hero as the engine's user (D068/D089).
+  local parked = P ~= nil and (P.parked == true or P.parkSuspended == true)
+  local user = parked and (type(run) == "table" and type(run.Hero) == "table" and run.Hero or nil)
+    or (type(hero) == "table" and hero or nil)
+  if type(user) ~= "table" or type(run) ~= "table" then return nil, "no run or seat hero" end
   if type(g.thread) ~= "function" or type(g.CallFunctionName) ~= "function" then return nil, "retail thread unavailable" end
   local st = self:UseState()
   st.serial = st.serial + 1
@@ -225,14 +233,17 @@ function Game:RunStockUse(seat, object, kind, usee, prelude)
     task.running, task.ok, task.ended = false, ok, self:UseClock()
     if not ok then task.error = tostring(err):gsub("%s+", " "):sub(1, 160) end
   end
-  local s = self:SeatContext()
   -- Only an active seat context keeps a task's hero across its yields (resume
   -- hooks); scoping without it would run the first slice as the seat and the
   -- rest as the stock hero (a dialogue's SetPlayerVulnerable on the wrong hero).
-  if SeatContext.active(s) and run.Hero ~= hero then
-    SeatContext.scoped(s, run, hero, g.thread, stockUse, g, usee or object, hero, done, prelude)
+  if parked and type(self.ThreadInSeatContext) == "function" then
+    if not self:ThreadInSeatContext(seat, stockUse, g, usee or object, user, done, prelude) then
+      return nil, "seat context unavailable"
+    end
+  elseif SeatContext.active(s) and run.Hero ~= user then
+    SeatContext.scoped(s, run, user, g.thread, stockUse, g, usee or object, user, done, prelude)
   else
-    g.thread(stockUse, g, usee or object, hero, done, prelude)
+    g.thread(stockUse, g, usee or object, user, done, prelude)
   end
   return task
 end

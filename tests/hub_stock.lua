@@ -292,7 +292,7 @@ do
     check(ok == nil and tostring(err):match(pattern) ~= nil, label .. " (" .. tostring(err) .. ")")
   end
   resetState.request = nil
-  refused({ map = "Flashback_Hub_Main" }, "not reachable", "other hub maps are refused")
+  refused({ map = "Flashback_DeathArea" }, "not reachable", "other hub maps are refused")
   refused({ map = "Hub_Main", night = "Hub_PreRun" }, "night room", "a hub night room is refused")
   refused({ map = "Hub_Main", night = "Nowhere" }, "night room", "an unknown night room is refused")
   refused({ map = "F_Combat01", night = "F_Opening01" }, "options of a hub target", "night= on a room target is refused")

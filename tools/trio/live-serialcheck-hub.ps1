@@ -75,10 +75,9 @@ Section 'fclaims' {
 }
 
 # serialcheck on every traced section, with its expectation
-# h35: GameState.GardenPlots is read on every map load (PatchLogic.lua:52) but the partition marks it
-# reachable on Hub_Main only - a real violation kept until hub widens its reach (lead, 2026-12-02);
-# then this expectation becomes ''.
-$expect = @{ h5 = ''; h35 = 'out_of_bounds_write'; fcommit = 'uncommitted_visible'; fclaims = 'cycle,out_of_bounds_write' }
+# h35: GameState.GardenPlots reach was widened to global (Hub_Main + every map load PatchLogic.lua:52),
+# so h35 expects 0 violations.
+$expect = @{ h5 = ''; h35 = ''; fcommit = 'uncommitted_visible'; fclaims = 'cycle,out_of_bounds_write' }
 $labels = @{ h5 = 'hub H5 世界申请：批准与并发拒绝'; h35 = 'hub H3.5 汇合同步点'; fcommit = '故意违例：访客关掉提交标记校验'; fclaims = '故意违例：两访客关掉申请本地收获' }
 foreach ($label in 'h5', 'h35', 'fcommit', 'fclaims') {
     $dir = Join-Path $traceDir $label

@@ -398,6 +398,38 @@ do
       local ok, why = pcall(g.GardenPlantSeed, { Args = { PlantTarget = plot } }, { ResourceData = data }, {})
       return reply((ok and "ok" or ("err " .. tostring(why))) .. " plant=" .. plantId .. " seed=" .. seed)
     end
+    -- <id> tick <GardenTimeTick|CookTimeTick|MailboxTimeTick> <n>: the call a hub event's
+    -- line function makes when time passes (HubPresentation.lua:1279 TimePassesPresentation),
+    -- through the guest gate (a time claim in local mode).
+    local tickFn, tickN = line:match("^%d+ tick (%a+TimeTick) (%d+)$")
+    if tickFn then
+      if type(g[tickFn]) ~= "function" then return reply("err no " .. tickFn) end
+      local ok, why = pcall(g.thread, g[tickFn], { Ticks = tonumber(tickN), UpdatePlotPresentation = true, UpdatePresentation = true })
+      return reply((ok and "ok" or ("err " .. tostring(why))) .. " tick=" .. tickFn .. ":" .. tickN)
+    end
+    -- <id> shrine up|down <Vow> | shrine reset | shrine close: the open vow altar screen's
+    -- buttons as retail presses them (ShrineLogic.lua: the item under the cursor is
+    -- screen.SelectedItem; ShrineScreenRankUp/Down, ShrineLogicResetAll, CloseShrineUpgradeScreen).
+    local shOp, shName = line:match("^%d+ shrine (%a+) ?([%w_]*)$")
+    if shOp then
+      local screen = g.ActiveScreens and g.ActiveScreens.Shrine
+      if type(screen) ~= "table" then return reply("err no open vow altar screen") end
+      local fn, button
+      if shOp == "up" or shOp == "down" then
+        for i = 1, screen.NumItems or 0 do
+          local b = screen.Components["ItemButton" .. i]
+          if b and b.Data and b.Data.Name == shName then button = b end
+        end
+        if not button then return reply("err no vow " .. shName .. " on the screen") end
+        screen.SelectedItem = button
+        fn = shOp == "up" and g.ShrineScreenRankUp or g.ShrineScreenRankDown
+      elseif shOp == "reset" then fn, button = g.ShrineLogicResetAll, screen.Components.ResetAllButton
+      elseif shOp == "close" then fn, button = g.CloseShrineUpgradeScreen, screen.Components.CloseButton
+      else return reply("err shrine up|down <Vow> | reset | close") end
+      local ok, why = pcall(g.thread, fn, screen, button)
+      local rank = shName ~= "" and g.GameState.ShrineUpgrades and g.GameState.ShrineUpgrades[shName] or nil
+      return reply((ok and "ok" or ("err " .. tostring(why))) .. " shrine=" .. shOp .. (shName ~= "" and (" " .. shName .. "=" .. tostring(rank)) or ""))
+    end
     -- <id> gift <NpcName> <Resource> <TextLines>: the gift menu's choice as retail calls it
     -- (GiveGift(npc, resource, 1, the NPC's GiftTextLineSets entry)); the guest gate turns
     -- a main story tier into a team gift request (H7).
@@ -472,6 +504,14 @@ do
       if type(lines) ~= "table" then return reply("err " .. talkNpc .. " has no InteractTextLineSets." .. talkLines) end
       local ok, why = pcall(g.thread, g.PlayTextLines, unit, lines)
       return reply((ok and "ok" or ("err " .. tostring(why))) .. " talk=" .. talkNpc .. ":" .. talkLines)
+    end
+    -- <id> next: advance a local retail dialogue line on this guest (the exact
+    -- event the player's advance key notifies, NarrativeLogic.lua:985; D037).
+    if line:match("^%d+ next$") then
+      local playing = g.PlayingTextLines == true
+      local waiting = type(g.HasWaitUntil) == "function" and g.HasWaitUntil("NarrativeLineNextInput") == true
+      if type(g.notifyExistingWaiters) == "function" then pcall(g.notifyExistingWaiters, "NarrativeLineNextInput") end
+      return reply(("ok next playing=%s waiting=%s"):format(tostring(playing), tostring(waiting)))
     end
     -- <id> mainline <TextLines> on|off|clear: this window treats the lines as main story
     -- or not (the test mark the authority's `trio talk mainline` sets there, H7).

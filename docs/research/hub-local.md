@@ -80,6 +80,7 @@ D069（用户，联机总则）：访客与权威协同。
 3. **化妆品不是 once**：买一件会把同位置其他款从 `WorldUpgrades` 删掉（CosmeticsLogic.lua:300–305），并发结果取决于顺序。已在同步点内执行，无需另改。
 4. **`QuestView` 删 `QuestsUpdated` 条目**（QuestPresentation.lua:113 `= nil`），对他席触发的置真不可交换。按 (a) 申请 `quest:<名>:viewed`，置真与删除都在权威上按执行顺序落地。
 5. **状态写在 `*Presentation` 函数里**：釜扣料、钓鱼结果。authlean 不能把它们当“只演出”替换成空操作（D078），已记给 authlean。
+6. **世界时钟**（serialcheck 2026-12-02，第 1/3 类）：原版不按墙钟走时，只按“刻”走——夜里进本夜没进过的房间时 `GamePhaseTick`（RoomLogic.lua:4207），以及 Hub 事件的台词函数 `TimePassesPresentation`、`LoungeRevelryPresentation`、`BecomingCloserPresentation`、`HypnosDream01EndPresentation`（HubPresentation.lua 1279、1575、1994、3185）。每刻跑三个原版函数：`GardenTimeTick` 写 `GardenPlots`（世界独占）、`CookTimeTick` 写 `CookStatus`（世界独占）、`MailboxTimeTick` 写 `MailboxStatus`（个人）。这是权威独占的世界过程（`hack/world_clock.lua`）：访客本地事件调用它们时，门禁转为 `hubClaim{kind=time, target=刻数, arg=函数}`，本地不写；权威跑原版函数一次，每席收世界加个人重装。花园与釜走一次，邮箱按每个在线席在各自上下文里各走一次（原版单人只有一个邮箱；钩原版 `MailboxTimeTick`，夜里的 `GamePhaseTick` 同样适用）。修前两处错误：dialog 的台词函数表把这四个函数标成 L（只演出），共享对话在权威上跳过，走时丢失；本地私聊在访客上走时，写入不上行，下一次检验又被修回。根因是 `tools/research/talk_effects.py` 只认 `GameState.X = ` 直写，漏了经 `pairs(GameState.X)` 或 `local v = GameState.X` 别名的写；已补，重新生成后这四个函数归 A。`GardenPlots` 的可达范围改为 global（每次载图 `DoPatches` 都遍历它，PatchLogic.lua:52）。实机段 `live-hub.ps1 -Only clock`。
 
 **申请 → 执行 → 下发（第 3 类的 (a)/(b)）**：
 1. **申请**：本地门禁在交互入口（`UseGardenPlot`、领奖、誓约台、釜……）算出这次会写的世界键（键名见上），带本席读到的世界版本号发申请；交互挂起等回复（一个往返）。
@@ -93,6 +94,7 @@ D069（用户，联机总则）：访客与权威协同。
 
 ### 2.1 何时切
 
+- **回营对白**（D085，lead 2026-12-02 定为 (a)）：各席在本地跑原版回营演出，死亡数据是同一份（入口提交带的是权威的 CurrentRun，死因、凶手都在 `killHeroAs` 席上下文里写下）。自动播放的主线句只出现在原版死亡演出里：Moros 的 `DeathPresentationTextLineSets`，即 `RoomPresentation.lua` 1631、1676-1711 的 `DoomAppearancePresentation`。死亡演出在权威上以 `killHeroAs` 席运行，down 的 `endNight` 用 `Game:RunSeatEvent(killHeroAs, …)` 把它标为该席事件，于是主线句共享播放、发起者 = killHeroAs、不集合；非主线句在该席访客上私聊播放。Hub 里其余的主线句都是 NPC 交互句（`InteractTextLineSets`，走 §4 主线对话同步点）；回营时访客本地播放的非主线句各席本地。实机段 `live-hub.ps1 -Only nightquest`，第 42 轮通过。
 - **进本地**：权威进入 Hub 且没有同步点在进行时。具体是：一夜结束 `KillHero` → `LoadMap(Hub_Main)`（T3）之后；Hub 里的同步点结束后；加入或重连到一个处于 Hub 的会话时。权威在 snap2 的房间字段上标 `mode = "local"`，同时开始发本地模式的数据（§3）。
 - **回木偶**：同步点开始时（§4 第 3 步）；出发（`UseEscapeDoor` 是同步点，执行后进入新一夜的第一间房，本来就是木偶模式）。
 
@@ -263,9 +265,9 @@ D072：计算图按图（房间、地图）分段，段与段之间是同步点�
 | H3（实机通过，第 10 轮） | 位置中转 | 前态：两席本地同图；动作：席 1 本地 `trio teleport`；读回：席 2 的木偶在该位置（误差 ≤ 阈值），不同图时不显示 | H2 |
 | H3.5（实机通过，第 16 轮） | 汇合同步点（D072） | 触发：权威收到某席 `hubPos` 换图、目标图上已有在线席。权威发 `hubMergeReq{id,map}` 给参与席；访客加本地输入保持 `H2TMerge`，把个人增量与可交换世界键的增量（`gameplay/world_merge.lua`：相对“与权威共同的世界”快照算出 add/max/union/once 操作，随同一条上行 `seatDelta` 发出，权威按算子归约进世界；排他世界键的 set/del 仍拒收）发出，收到回执后回 `hubMergeReady{id,v}`；全部在线参与席就绪后，权威给每席提交一次世界分区重装并发 `hubMergeDone{id,v}`；访客装入该版本后解除保持并做一次检验。断线的席由在线状态移出这次汇合（不按时长）。重装时本席尚未发出的增量在新世界上重放。读回：权威 `hubMerge id= map= seats= ready= done= dropped= state= ms=`，访客 `hubMerge merges= last= open= held=`，上行 `seatUplink ... merged=`。实机：两席分处两图各自给 `Resources.MixerShadow`（世界库存，sum）+2、+3，席 1 走进席 2 的图 → 权威值 = 原值 + 5，两访客读回相同，互相可见，下一次检验世界一致 | H2.5、H3、H4 |
 | H4（实机通过，第 14 轮） | 个人增量 | 上行只有一套（`client/seat_uplink.lua` → `hack/seat_uplink.lua`，与 dialog 的私聊记录共用 `seatDelta`/`seatCommit`/`seatAck` 与同一个版本计数）。访客每个检验时隙先把个人分区相对“权威已确认的分区”（装入值，之后每次回执的值）的增量发出，等回执再检验；检验的个人摘要取已确认的分区，所以个人不一致只可能是两份真的分叉，按权威修复（`hubCheckPersonal = "report"` 时只报告）。读回：① 原版 Hub 载入在本地写的个人记录（语音、出生点）上传后两席个人不一致 0；② 席 1 本地写 `Resources.MetaCurrency` → 权威 `state get --seat 1` 读到新值，席 2 不变，下一次检验一致；③ 权威端 `state set --seat 1` 改席 1 分区 → 检验命名差异键、只修复个人分区、访客读回权威值。断线重连：访客的上行版本从 0 起，权威回重发回执给出版本，访客在其上重建 | H2、perseat |
-| H5（收获、并发拒绝、种植实机通过，第 28 轮；命运之书、誓约台租约待做） | 世界申请 | 通道：本地门禁把第 3 类 (a) 交互的本地使用转为 `hubClaim{id,kind,target}`（`Gate.LOCAL_CLAIMS`）；权威（`hack/hub_claim.lua`）按到达顺序逐个服务（即串行顺序，D071）：原版判定 → 在申请席上下文里跑原版函数本身（不回放追踪值；演出由 authlean 去掉）→ 申请席收到世界 + 个人分区重装、其他本地席收到世界重装 → `hubClaimResult{id,ok,why,v}`；被拒回原因并给申请席当前世界，访客原版在新状态上自己再判。park 期间的席位上下文任务用 `Personal.hold/release` 解除 park（世界购买、送礼同用）。地图对象与世界表绑定的（花园地块）在世界重装后按原版载图路径重新 setup（`SetupGardenPlot`，旧植株先销毁）。第一项：花园收获（原版 `UseGardenPlot`，`tests/hub_claim_stock.lua` 在安装脚本上对照原版单人收获：同一前态下地块状态与收获物相同、只进申请席钱包；同一地块的第二个申请被原版条件拒绝）。第二项：种植——访客本地打开原版种植界面（界面在本地），选中的种子（原版 `GardenPlantSeed` 回调）转为 `plant` 申请；权威在申请席上下文里跑从原版 `GardenPlantSeed` 拆出的数据步骤（`hub_claim.lua` `plantData`：种子判定、地块字段、加权结果、`SpendResource`；界面、植株对象、动画与演出留给客户端），对照测试与原版函数在同一前态下逐字段相同；没有种子的席在其上下文里被拒。命运之书查看/领奖、誓约台租约为后续项。实机：① 席 1 收获 → 权威服务、只有席 1 钱包 +1、两访客地块已收获；② 两席几乎同时申请同一成熟地块 → 一个服务一个拒绝、收获总数 1 | H2 |
+| H5（收获、并发拒绝、种植实机通过，第 28 轮；誓约台租约第 43 轮；命运之书待做） | 世界申请 | 通道：本地门禁把第 3 类 (a) 交互的本地使用转为 `hubClaim{id,kind,target}`（`Gate.LOCAL_CLAIMS`）；权威（`hack/hub_claim.lua`）按到达顺序逐个服务（即串行顺序，D071）：原版判定 → 在申请席上下文里跑原版函数本身（不回放追踪值；演出由 authlean 去掉）→ 申请席收到世界 + 个人分区重装、其他本地席收到世界重装 → `hubClaimResult{id,ok,why,v}`；被拒回原因并给申请席当前世界，访客原版在新状态上自己再判。park 期间的席位上下文任务用 `Personal.hold/release` 解除 park（世界购买、送礼同用）。地图对象与世界表绑定的（花园地块）在世界重装后按原版载图路径重新 setup（`SetupGardenPlot`，旧植株先销毁）。第一项：花园收获（原版 `UseGardenPlot`，`tests/hub_claim_stock.lua` 在安装脚本上对照原版单人收获：同一前态下地块状态与收获物相同、只进申请席钱包；同一地块的第二个申请被原版条件拒绝）。第二项：种植——访客本地打开原版种植界面（界面在本地），选中的种子（原版 `GardenPlantSeed` 回调）转为 `plant` 申请；权威在申请席上下文里跑从原版 `GardenPlantSeed` 拆出的数据步骤（`hub_claim.lua` `plantData`：种子判定、地块字段、加权结果、`SpendResource`；界面、植株对象、动画与演出留给客户端），对照测试与原版函数在同一前态下逐字段相同；没有种子的席在其上下文里被拒。第三项：**誓约台租约**（§1.3 (b)）——访客本地用誓约台（原版 `UseShrineObject`）时门禁先发 `hubClaim{kind=shrine}`；权威在没有他席持有时把租约给它（只给它回世界分区），他席此时用誓约台被拒（`held by seat N`，什么都不打开）。获批后访客本地跑原版 `UseShrineObject`，界面在本地；门禁在本地模式下观察原版 `ShrineScreenRankUp/RankDown`、`ShrineLogicResetAll`，记下动作（选中项的誓约名）；`CloseShrineUpgradeScreen` 时发 `hubClaim{kind=shrineClose, acts}`。权威在持有席上下文里按顺序跑从原版这三个界面函数拆出的数据步骤（`hub_claim.lua` `shrineStep`：原版的上下限判定、`ShrineUpgradeExtractValues`、`SpentShrinePointsCache`；`tests/hub_claim_stock.lua` 逐个动作与原版函数对照），然后释放租约，持有席收世界加个人重装，他席收世界重装。持有期间持有席不发检验（它的誓约值随打开的界面不同于权威）。持有席离线或换了一次地图载入，租约释放（不按时长）。读回：权威 `hubClaim ... shrine=<席>|none leaseLast=`，访客 `gateShrine asked= granted= denied= closed= open= acts=`、`hubClaim ... lease= leaseSkips=`。本夜的混沌试炼 `ActiveShrineBounty` 按 lead 的耦合 1 定为世界派生：检验不比较（`HubLocal.LOCAL_DERIVED`），出发时权威在发起者上下文里先跑一次原版 `UpdateShrineRunDoorArrow`，再走出发门（读回 `hubDepart ... bounty=`）。命运之书查看/领奖为后续项（等 story 的 `Game:QuestLog`）。实机：① 席 1 收获 → 权威服务、只有席 1 钱包 +1、两访客地块已收获；② 两席几乎同时申请同一成熟地块 → 一个服务一个拒绝、收获总数 1 | H2 |
 | H6（实机通过，第 22 轮） | 同步点：出发 | 访客本地用出发门：门禁在本地模式把原版 `UseEscapeDoor`/`UseDreamRunDoor` 转为 `hubDepart{kind,door,map,x,y,reach}`（原版 StartOver 不在访客上跑）。权威开出发集合：每个在线席须在门所在图、门的使用距离内、不在对话中（位置来自中转，D073），读回 `hubDepart ... ok= missing=席:map|far|busy|unknown`；离线席不等，发起者离线则取消。集合完成 → 汇合同一套的冲刷（所有参与席保持输入、个人与可交换世界增量上行、回执）→ 权威执行：解除 park（rest 席回到实时表，原版出发在与十字路口外相同的上下文里跑），若不在门所在图就经原版 Hub 内门 `DeathAreaSwitchRoom` 过去（这段路不给访客发 resume 提交），再对同一个门对象（图对象 id 固定）跑原版 `UseEscapeDoor` → `StartOver` → 新一夜第一间房；它不是 Hub 图，本地模式结束，访客回木偶并跟随（保持随离开本地模式解除）。实机：席 1 在 Hub_PreRun 用门 → 集合（席 2 map）；席 2 换图到门旁 → 集合完成、冲刷、权威出发、两访客跟随新一夜第一间房 | H3、H4、H3.5 |
-| H7（主线对话实机通过第 32 轮、世界购买第 35 轮；主线送礼待 perseat/dialog 修共享对话推进者） | 同步点：主线对话、世界购买、主线送礼 | 按 §4（访客不离开本地模式）。主线对话：访客本地原版选中主线句（`gameplay/mainline_choices.lua` 或测试标记）时门禁拒绝本地播放、发 `hubTalk{npc,lines}`；权威（`hack/hub_talk.lua`）找到自己图上的该 NPC，按中转位置集合（missing=席:map|far|busy），集合完成走汇合同一套冲刷（kind talk，输入保持）→ 在发起者上下文跑 dialog 的 `Game:UseNpc`（其主线集合由 `Game.talkGathered` 告知已完成）→ 共享对话进 snap2 `room.dlg`，访客在本地模式里用 `DialogueView` 呈现（`client/guest.lua` 本地分支）→ 对话结束，每席收世界 + 个人重装，`hubMergeDone` 解除保持。读回 `hubTalk ... state=gathering|flush|playing|done`、访客 `talkView shown=`、`hubMerge open=`。世界购买与主线送礼接 perseat 的同一形态为后续项。实机：赫卡忒的下一组句子（权威上原版选的）标为主线 → 席1 本地播放 → 集合（席2 map）→ 席2 到旁 → 两访客本地呈现、保持 → 发起者推进到结束 → 两访客有该记录、保持解除、仍在本地模式 | H6、dialog、perseat |
+| H7（主线对话实机通过第 32 轮、世界购买第 35 轮、主线送礼第 42 轮） | 同步点：主线对话、世界购买、主线送礼 | 按 §4（访客不离开本地模式）。主线对话：访客本地原版选中主线句（`gameplay/mainline_choices.lua` 或测试标记）时门禁拒绝本地播放、发 `hubTalk{npc,lines}`；权威（`hack/hub_talk.lua`）找到自己图上的该 NPC，按中转位置集合（missing=席:map|far|busy），集合完成走汇合同一套冲刷（kind talk，输入保持）→ 在发起者上下文跑 dialog 的 `Game:UseNpc`（其主线集合由 `Game.talkGathered` 告知已完成）→ 共享对话进 snap2 `room.dlg`，访客在本地模式里用 `DialogueView` 呈现（`client/guest.lua` 本地分支）→ 对话结束，每席收世界 + 个人重装，`hubMergeDone` 解除保持。读回 `hubTalk ... state=gathering|flush|playing|done`、访客 `talkView shown=`、`hubMerge open=`。世界购买与主线送礼接 perseat 的同一形态为后续项。实机：赫卡忒的下一组句子（权威上原版选的）标为主线 → 席1 本地播放 → 集合（席2 map）→ 席2 到旁 → 两访客本地呈现、保持 → 发起者推进到结束 → 两访客有该记录、保持解除、仍在本地模式 | H6、dialog、perseat |
 | H8（实机通过，第 26 轮） | 断线、中途加入 | 本地模式中断线：租约释放、`hubPeers` 去除、集合不再等；重连：整份 `hubState` 重装 | H5 |
 
 ## 7. 已定（D068 细则，lead 2026-12-02）
@@ -278,3 +280,37 @@ D072：计算图按图（房间、地图）分段，段与段之间是同步点�
 6. 本地模式期间权威停在最近一次同步点或回营的那张图，不载席位单位，只做仓库与仲裁。
 
 个人/世界分区的定义归 perseat：`src/gameplay/seat_state.lua`（`classify` 细到表加键、`extract`/`compose`、`encode`/`digest`），本任务只 import。
+
+## 8. 交接（hub，2026-12-02）
+
+分支 `h2t-hub`。第一段已合入 `h2t-development`（7fa0891）；之后合入 `h2t-development`（`a84f3eb` → 合并提交 `f89ad9c`，重生成 `talk_effects`、`shrineClose` 补 `TaskAlias.wrap`、保留 `hub_claim` 两侧逻辑与 `GardenPlots reach=global`，合并后离线全量 103/103 零失败），并完成 D089 闪回结束同步点与 `serialcheck h35` 违例归零。
+
+### 已完成并实机验证
+
+| 项 | 实机轮次 / 视频 key | 要点 |
+| --- | --- | --- |
+| H7 主线送礼 | 第 42 轮 `hub/h7gift` | perseat TeamGift 作同步点的执行步骤；dialog 的共享绑定修复后发起者正确 |
+| D085 回营主线句 | 第 42 轮 `hub/nightquest` | down 的 endNight 经 `Game:RunSeatEvent(killHeroAs)`：Moros 的主线句共享，发起者 = killHeroAs，不集合；非主线句在该席私聊播放 |
+| H5 誓约台租约 | 第 43 轮 `hub/h5shrine` | `hub_claim.lua` 的 `shrine`/`shrineClose`；`shrineStep` 与原版界面函数逐动作对照 |
+| 世界时钟（serialcheck） | 第 44 轮 `hub/clock` | `hack/world_clock.lua`；`time` 申请；邮箱按席走；talk_effects 生成器识别别名写；GardenPlots reach=global |
+| 一夜结束进入 Flashback_Hub_Main（lead / scale 报告） | 第 48 轮 `hub/flashback`，接着跑的 `hub/night` | 入口挂在任何 Hub 图从外部载入时原版的第一步（`StartDeathLoop` 或 `DeathAreaRoomTransition`，每次载图一次，7fd5aaa）；提交带上所属载图，访客只装入本次载图的提交（2fc53a6）。两访客各装入一次 Flashback_Hub_Main 的入口提交，木偶 1，viewGuard 不变；接着一夜结束回 Hub_Main 也对 |
+| D089 闪回结束（`Flashback_Hub_Main` → `Hub_Main`） | `c2e877c` `hub/flashback_end` | 扫描调用 `ConcludeFlashback` 的对白（`HecateHideAndSeek03`、`ChronosNightmare01`）纳入 `mainline_choices.lua`（世界记录 + 主线同步点），访客本地拒绝 `ConcludeFlashback`；任一在线席触发即成为发起者，按 D065/D066 集合并展示中文提示（离线席不阻塞、返回自动继承世界记录）→ 冲刷 → 共享播放 → 权威按 D078 仅执行一次原版 `ConcludeFlashback` 数据步骤（`concludeFlashbackData`，离线逐字段对照 `FlashbackPresentation.lua:788`）并 `LoadMap Hub_Main` → 全队访客以本地模式进入 `Hub_Main`、`SessionState.InFlashback=false`、恢复 UI 与解除 `H2TMerge`。实机同时修掉了三处关联问题：三岔路口 `SeatContext.refresh` 保持 `stockHero` 静息（不因夜终 `IsDead=true` 切到席 2 占位表）、parked `InSeatContext`/`ThreadInSeatContext` 仅切个人分区、`protocol/codec.lua` 增加数字键映射标签 `m` 以编码 `CurrentRun.MapStates` 稀疏整数键 |
+| serialcheck `h35` 违例归零 | `fc69c6b` `serialcheck/hub-h35` | `GardenPlots` 的 `reach=global` 合入后重跑 `h35` 实机轨迹（22 行为、22 对有边 / 52 条依据，四类违例全 0），更新 `tools/research/serialcheck_runs/hub-h35/` 与展示页 `graph.json`，`tests.test_serialcheck` 13/13 通过 |
+
+### 备注
+
+1. 一夜结束进入 `Flashback_Hub_Main` 与 D089 闪回结束（`Flashback_Hub_Main` → `Hub_Main`）均已完成并实机通过（见上表）。
+2. H5 命运之书（`hub_claim.lua` `quest` 种类）随 `h2t-development`（`a84f3eb`）合入已集成在 `h2t-hub`。
+
+### 已知问题
+
+- 走时申请被批后，访客的釜界面状态要等下次载图才刷新；花园在世界重装后由 `refreshGarden` 重新 setup。
+- 租约期间若有他席的申请被应答，持有席也会收到世界重装，界面上的誓约值会暂时回退；关闭时以记下的动作为准，结果正确。
+- resume/entry 提交约 1.7 MB，按每席 64 KB/s 预算要 3.5 s；席位多时更慢（scale 关注）。
+
+### 怎么跑
+
+- 离线：`python tests/all.py --tier all`（hub 相关的是 `tests/hub_local.lua`、`tests/hub_claim_stock.lua <Content/Scripts>`、`tests/dialogue.lua`、`tests/stock_seat_down.lua`、`tests/test_choice_gates.py`）。
+- 实机：`.\tools\h2t.ps1 trio run --owner hub --cmd "& .\tools\milestone\live-hub.ps1 -Out <dir> -Only <段>"`，段有 h2 h25 h3 h35 h4 h5 h5shrine h6 h7 h7buy h7gift h8 clock flashback flashback_end nightquest night。
+- trio 命令：`trio hub <use|plant|buy|gift|shrine|tick|talk|near|next|switch|depart|get|corrupt|...> <席> ...`（`tools/trio/trio.ps1` 的 hub 说明）。
+- 发布：`$AGENT_SERVER_TMP/pubrun.py <out> <commit> <meta.json>`，带 `--key hub/<段>`。

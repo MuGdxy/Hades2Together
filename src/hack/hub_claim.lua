@@ -15,6 +15,7 @@
 -- (the plot is no longer ready: retail does nothing).
 
 local Messages = import("protocol/messages.lua")
+local Clock = import("hack/world_clock.lua")
 local TaskAlias = import("hack/task_alias.lua")
 
 local Part = { methods = {} }
@@ -131,6 +132,123 @@ KINDS.quest = {
   end,
 }
 
+-- The vow altar's lease (§1.3 (b), D068 rule 2): one writer of the vows at
+-- a time. The seat that opens the altar holds it; its own retail screen runs
+-- on its guest; on close the screen's actions come here and run as retail's
+-- data steps in its context, one commit for every seat. The lease belongs to
+-- the map load it was granted in and ends when its holder goes offline (no
+-- duration, D079/D080).
+function Game:HubLease()
+  local c = self:HubClaimState()
+  local lease = c.shrine
+  if not lease then return nil end
+  local g = rom.game
+  local load = g.SessionState and g.SessionState.MapLoads
+  local online = false
+  for _, seat in ipairs(self:OnlineSeats()) do if seat == lease.seat then online = true end end
+  local gone = not online and "offline" or (lease.load ~= load and "map load") or nil
+  if gone then
+    c.shrine = nil
+    c.leaseLast = ("%d:released:%s"):format(lease.seat, gone:gsub("%s", "_"))
+    return nil
+  end
+  return lease
+end
+
+-- ShrineLogic.lua:439-482, 875-893: the data lines of ShrineScreenRankDown,
+-- ShrineScreenRankUp and ShrineLogicResetAll (the screen's selection, its
+-- presentation and the skelly text stay on the holder's guest;
+-- tests/hub_claim_stock.lua compares them with retail's own functions).
+function Part.shrineStep(g, act)
+  local gs = g.GameState
+  local function spent() gs.SpentShrinePointsCache = g.GetTotalSpentShrinePoints() end
+  if act.op == "reset" then
+    if gs.SpentShrinePointsCache == 0 then return false end
+    -- The screen's items are ShrineUpgradeOrder (OpenShrineScreen).
+    for _, name in ipairs(g.ShrineUpgradeOrder or {}) do
+      if (gs.ShrineUpgrades[name] or 0) >= 1 then
+        gs.ShrineUpgrades[name] = 0
+        g.ShrineUpgradeExtractValues(name)
+      end
+    end
+    spent()
+    return true
+  end
+  local upgradeData = g.MetaUpgradeData and g.MetaUpgradeData[act.name]
+  if type(upgradeData) ~= "table" then return false end
+  local listed = false
+  for _, name in ipairs(g.ShrineUpgradeOrder or {}) do if name == act.name then listed = true end end
+  if not listed then return false end
+  local rank = gs.ShrineUpgrades[act.name] or 0
+  if act.op == "down" then
+    if rank <= 0 then return false end
+    gs.ShrineUpgrades[act.name] = math.max(0, rank - 1)
+  else
+    local maxRank = g.GetShrineUpgradeMaxRank(upgradeData)
+    if rank >= maxRank then return false end
+    gs.ShrineUpgrades[act.name] = math.min(maxRank, rank + 1)
+  end
+  g.ShrineUpgradeExtractValues(act.name)
+  spent()
+  return true
+end
+
+-- ShrineLogic.lua:1 UseShrineObject: granted while nobody else holds it.
+-- Answer: the holder gets the world (it edits the latest vows); the others
+-- nothing (no world changed).
+KINDS.shrine = {
+  judge = function(g, target, arg, claim, self)
+    local lease = self:HubLease()
+    if lease and lease.seat ~= claim.seat then return nil, "held by seat " .. lease.seat end
+    return { target = target }
+  end,
+  run = function(self, g, seat, obj, done, claim)
+    local c = self:HubClaimState()
+    c.shrine = { seat = seat, id = claim.id, target = obj.target, load = g.SessionState and g.SessionState.MapLoads }
+    c.leaseLast = ("%d:granted:%d"):format(seat, claim.id)
+    done()
+  end,
+  parts = { claimant = "world" },
+}
+-- The holder's close: its actions in order, in its context (rank limits read
+-- its eligibility), then the lease ends.
+KINDS.shrineClose = {
+  judge = function(g, target, arg, claim, self)
+    local lease = self:HubLease()
+    if not lease or lease.seat ~= claim.seat then return nil, "no lease" end
+    return lease
+  end,
+  run = function(self, g, seat, lease, done, claim)
+    return self:ThreadInSeatContext(seat, TaskAlias.wrap(function()
+      local applied = 0
+      for _, act in ipairs(claim.acts or {}) do
+        if Part.shrineStep(g, act) then applied = applied + 1 end
+      end
+      local c = self:HubClaimState()
+      c.shrine = nil
+      c.leaseLast = ("%d:closed:%d/%d"):format(seat, applied, #(claim.acts or {}))
+      done()
+    end, g.CloseShrineUpgradeScreen or Part.shrineStep))
+  end,
+}
+
+-- Time passes once for the team, on the authority (hack/world_clock.lua):
+-- retail's clock function; every seat gets the world and its own partition
+-- (the mailbox is each seat's).
+KINDS.time = {
+  judge = function(g, target, arg)
+    if not Clock.NAMES[arg] then return nil, "not a clock function: " .. tostring(arg) end
+    if target > Clock.MAX_TICKS then return nil, "ticks " .. target .. " above " .. Clock.MAX_TICKS end
+    return { name = arg, ticks = target }
+  end,
+  run = function(self, g, seat, obj, done, claim)
+    local ok, why = self:WorldClockTick(seat, obj.name, obj.ticks)
+    if not ok then claim.why = why end
+    done()
+  end,
+  parts = { claimant = "all", others = "all" },
+}
+
 Part.KINDS = KINDS
 
 function Game:HubClaimState()
@@ -142,7 +260,8 @@ function Game:HubClaim(seat, msg, now)
   if self:HubMode() ~= "local" then return nil, "not in local mode" end
   if not KINDS[msg.kind] then return nil, "unknown claim " .. tostring(msg.kind) end
   local c = self:HubClaimState()
-  c.queue[#c.queue + 1] = { seat = seat, id = msg.id, kind = msg.kind, target = msg.target, arg = msg.arg, multi = msg.multi, at = now }
+  c.queue[#c.queue + 1] = { seat = seat, id = msg.id, kind = msg.kind, target = msg.target, arg = msg.arg, multi = msg.multi,
+    acts = msg.acts, at = now }
   self:HubClaimStep(now)
   return "queued"
 end
@@ -150,13 +269,14 @@ end
 local function answer(self, claim, ok, why, now)
   local c = self:HubClaimState()
   local _, map = self:HubMode()
-  local info = { kind = "reinstall", part = ok and "all" or "world", map = map }
+  local parts = ok and KINDS[claim.kind] and KINDS[claim.kind].parts or nil
+  local info = { kind = "reinstall", part = parts and parts.claimant or (ok and "all" or "world"), map = map }
   local v = self:MirrorCommit(claim.seat, info, now)
-  if ok then
+  local others = parts and parts.others or (not parts and (claim.othersPersonal and "all" or "world") or nil)
+  if ok and others then
     -- The other local seats: the world part (their retail sees the plot
     -- harvested); all of it when the claim also wrote their own partitions
-    -- (a quest's reward goes to every seat, D060-2).
-    local others = claim.othersPersonal and "all" or "world"
+    -- (a quest's reward goes to every seat, D060-2; the world clock's mailbox).
     for _, seat in ipairs(self:OnlineSeats()) do
       if seat ~= claim.seat then self:MirrorCommit(seat, { kind = "reinstall", part = others, map = map }, now) end
     end
@@ -169,12 +289,13 @@ end
 -- One step: the claim at the head of the queue (judge -> run -> answer).
 function Game:HubClaimStep(now)
   local c = self:HubClaimState()
+  self:HubLease() -- a lease whose holder left or whose map load ended is released
   local g = rom.game
   local claim = c.queue[1]
   while claim do
     if not claim.state then
       local kind = KINDS[claim.kind]
-      local obj, why = kind.judge(g, claim.target, claim.arg)
+      local obj, why = kind.judge(g, claim.target, claim.arg, claim, self)
       if not obj then
         c.denied = c.denied + 1
         answer(self, claim, false, why, now)
@@ -207,8 +328,9 @@ end
 function Game:HubClaimLines(lines)
   lines = lines or {}
   local c = self:HubClaimState()
-  lines[#lines + 1] = ("hubClaim served=%d denied=%d failed=%d queued=%d last=%s"):format(c.served, c.denied, c.failed, #c.queue,
-    tostring(c.last or "none"))
+  local lease = self:HubLease()
+  lines[#lines + 1] = ("hubClaim served=%d denied=%d failed=%d queued=%d last=%s shrine=%s leaseLast=%s"):format(c.served, c.denied,
+    c.failed, #c.queue, tostring(c.last or "none"), lease and tostring(lease.seat) or "none", tostring(c.leaseLast or "none"))
   return lines
 end
 

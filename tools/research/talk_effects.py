@@ -64,6 +64,11 @@ WORLD_SINKS = {
 }
 MENU_SINKS = ("OpenUpgradeChoiceMenu",)
 GS_ASSIGN_RE = re.compile(r"\bGameState\.([A-Za-z0-9_]+)[\w\.\[\]\"']*\s*=[^=]")
+# A world table reached through an alias: `for k, plot in pairs( GameState.GardenPlots )`
+# or `local plot = GameState.GardenPlots[id]`, then `plot.Field = ...` (GardenTimeTick,
+# CookTimeTick: the world clock; hub, serialcheck 2026-12-02).
+GS_ALIAS_RE = re.compile(r"\bfor\s+\w+\s*,\s*(\w+)\s+in\s+i?pairs\(\s*GameState\.([A-Za-z0-9_]+)\s*\)"
+                         r"|\blocal\s+(\w+)\s*=\s*GameState\.([A-Za-z0-9_]+)\b")
 # Session flags of the run that gameplay and the save read (not presentation):
 # InFlashback gates the Crossroads save (DeathLoopLogic.lua:309) and the codex
 # (CodexLogic.lua:55, 984); InDreamSequence the dream run; the Block* flags and
@@ -120,6 +125,10 @@ def direct(body, worlds):
         # Music bookkeeping (MusicRecord, MusicEndRecord ...) is the window's own audio: presentation.
         if m.group(1) in worlds and not m.group(1).startswith("Music"):
             return "A", f"writes world GameState.{m.group(1)}"
+    for m in GS_ALIAS_RE.finditer(body):
+        alias, key = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+        if key in worlds and not key.startswith("Music") and re.search(r"\b" + alias + r"(\.\w+|\[[^\]]+\])+\s*=[^=]", body):
+            return "A", f"writes world GameState.{key} (through {alias})"
     return None
 
 

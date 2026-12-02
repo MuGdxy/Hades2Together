@@ -19,6 +19,7 @@ local Messages = env.import("protocol/messages.lua")
 local GraphCodec = env.import("gameplay/value_graph.lua")
 local HubLocal = env.import("client/hub_local.lua")
 local Gate = env.import("hack/guest_gate.lua")
+local Status = env.import("hack/guest_gate_status.lua")
 local HubMode = env.import("hack/hub_mode.lua").methods
 local Uplink = env.import("hack/seat_uplink.lua").methods
 local SeatUplink = env.import("client/seat_uplink.lua")
@@ -211,7 +212,7 @@ test("guest: versions are staged, invisible until the commit; a corrupt chunk is
   eq(guest.ready.value.GameState.Resources.MetaCurrency, 6, "recovered")
   local lines = {}
   HubLocal.lines(guest, {}, lines)
-  assert(lineOf(lines, "hubStream"):match("^hubStream v=%d+ committed=%d+ .* nacks=1$"), lineOf(lines, "hubStream"))
+  assert(lineOf(lines, "hubStream"):match("^hubStream v=%d+ committed=%d+ .* nacks=1 stale=0 lastStale=none$"), lineOf(lines, "hubStream"))
 end)
 
 test("stream: a partial commit (a world reinstall: GameState units only) sends the named units and removes nothing", function()
@@ -235,7 +236,7 @@ local function authority()
   g.GameState = { Resources = { MetaCurrency = 12 }, TextLinesRecord = { HecateFirstMeeting = true }, a = shared, b = shared }
   g.CurrentRun = { Hero = { IsDead = true, Traits = {}, ObjectId = 40000 }, CurrentRoom = { Name = "F_Combat05" }, RoomHistory = {} }
   g.CurrentRun.RoomHistory[1] = g.CurrentRun.CurrentRoom
-  local game = setmetatable({ session = { slots = { Session.newSlot("one", 0), Session.newSlot("two", 0) } } },
+  local game = setmetatable({ session = { role = "serve", slots = { Session.newSlot("one", 0), Session.newSlot("two", 0) } } },
     { __index = function(_, k) return HubMode[k] or Uplink[k] end })
   game.ActiveRoom = function() return g.hubRoom end
   -- perseat's write entry, here on the live tables (no seat context in this fixture).
@@ -268,7 +269,7 @@ test("authority: streams while not in the hub, commits the entry state before St
   local rolls = 0
   g.GetNextBiomeStateName = function() rolls = rolls + 1; return "BiomeState" .. rolls end
   local ran = false
-  game:ObserveDeathLoop(function()
+  game:ObserveHubEntry(function()
     ran = true
     g.GameState.BiomeVisits = { Hub = 1 }
     g.CurrentHubRoom = g.HubRoomData.Hub_Main
@@ -307,6 +308,81 @@ test("authority: streams while not in the hub, commits the entry state before St
   local streamLines = 0
   for _, line in ipairs(game:HubLocalLines()) do if line:match("^hubStream ") then streamLines = streamLines + 1 end end
   eq(streamLines, 2, "one stream line per seat")
+end)
+
+test("authority: a hub map without StartDeathLoop (Flashback_Hub_Main) is entered at its DeathAreaRoomTransition; once per load; a hub switch is no entry", function()
+  local g, game = authority()
+  env.rom.game = g
+  env.config.hubStreamPeriod = 0
+  g.HubRoomData.Flashback_Hub_Main = { Name = "Flashback_Hub_Main" }
+  local guest = HubLocal.new()
+  local now = 0
+  local function step(n)
+    for _ = 1, n do
+      now = now + 0.05
+      for _, msg in ipairs(game:HubStreamStep(1, 1, now, 1)) do assert(HubLocal.receive(guest, msg, now) ~= false) end
+    end
+  end
+  step(5)
+  -- Retail's map load (RoomLogic.lua:248-254): no OnLoadEvents, DeathAreaRoomTransition directly.
+  g.SessionState.MapLoads = 7
+  g.hubRoom = g.HubRoomData.Flashback_Hub_Main
+  local ran = 0
+  game:ObserveHubEntry(function() ran = ran + 1; g.CurrentHubRoom = g.HubRoomData.Flashback_Hub_Main end, g.HubRoomData.Flashback_Hub_Main)
+  eq(ran, 1)
+  step(30)
+  eq(guest.ready and guest.ready.head.kind, "entry", "an entry commit")
+  eq(guest.ready.head.map, "Flashback_Hub_Main")
+  assert(game:HubLocalLines()[1]:find("entries=1 entryMap=Flashback_Hub_Main", 1, true), game:HubLocalLines()[1])
+  -- Hub_Main's load: StartDeathLoop, then its own DeathAreaRoomTransition: one entry.
+  g.CurrentHubRoom = nil
+  g.SessionState.MapLoads = 8
+  game:ObserveHubEntry(function()
+    game:ObserveHubEntry(function() g.CurrentHubRoom = g.HubRoomData.Hub_Main end, g.HubRoomData.Hub_Main)
+  end, g.HubRoomData.Hub_Main)
+  assert(game:HubLocalLines()[1]:find("entries=2 entryMap=Hub_Main", 1, true), game:HubLocalLines()[1])
+  -- A hub door to another hub map (DeathAreaSwitchRoom -> its load): a hub room is set, no entry.
+  g.SessionState.MapLoads = 9
+  game:ObserveHubEntry(function() g.CurrentHubRoom = g.HubRoomData.Hub_PreRun end, g.HubRoomData.Hub_PreRun)
+  assert(game:HubLocalLines()[1]:find("entries=2 ", 1, true), game:HubLocalLines()[1])
+end)
+
+test("guest: a commit of another map load (a Crossroads left before a night) is never installed; this load's commit is", function()
+  local g, game = authority()
+  env.rom.game = g
+  env.config.hubStreamPeriod = 0
+  local guest = HubLocal.new()
+  local now = 0
+  local function step(n)
+    for _ = 1, n do
+      now = now + 0.05
+      for _, msg in ipairs(game:HubStreamStep(1, 1, now, 1)) do assert(HubLocal.receive(guest, msg, now) ~= false) end
+    end
+  end
+  step(5)
+  -- The previous Crossroads (load 4): its commit arrives and stays ready (the run reset to a night).
+  g.SessionState.MapLoads = 4
+  game:MirrorCommit(1, { kind = "resume", map = "Hub_Main" }, now)
+  step(30)
+  eq(guest.ready.head.load, 4, "the commit names its load")
+  -- The next night's end into the Crossroads (load 6): snap2's local room names load 6.
+  local installs = 0
+  local gg = { HubRoomData = g.HubRoomData, SessionState = {}, thread = function(fn, ...) return fn(...) end }
+  local view = { snaps = { { tick = 1, room = { mode = "local", ld = 6 } } } }
+  local gate = { installed = true }
+  local realInstall = HubLocal.install
+  HubLocal.install = function() installs = installs + 1 end
+  HubLocal.frame(guest, view, gg, Gate, gate)
+  eq(installs, 0, "load 4's commit is not installed in load 6")
+  eq(guest.ready, nil, "dropped"); eq(guest.staleCommits, 1)
+  -- This load's commit comes and is installed.
+  g.SessionState.MapLoads = 6
+  game:MirrorCommit(1, { kind = "entry", map = "Hub_Main" }, now)
+  step(30)
+  eq(guest.ready.head.load, 6)
+  HubLocal.frame(guest, view, gg, Gate, gate)
+  HubLocal.install = realInstall
+  eq(installs, 1, "load 6's commit is installed")
 end)
 
 test("mirror (puppet mode): a commit of kind mirror puts the seat's state in memory, no map load; the local hero stays", function()
@@ -727,6 +803,97 @@ test("claim: a local harvest becomes a claim (retail's debounce first); a seed c
   assert(Messages.validHubClaimResult(Messages.hubClaimResult(1, false, "not planted", 4)))
 end)
 
+test("vow altar lease: the local use asks for it; granted, retail's screen opens here and its actions are recorded; the close sends them", function()
+  local claims, opened, ranks = {}, 0, {}
+  local gg = { UseShrineObject = function() opened = opened + 1 end,
+    ShrineScreenRankUp = function(screen) ranks[#ranks + 1] = "up:" .. screen.SelectedItem.Data.Name end,
+    ShrineScreenRankDown = function(screen) ranks[#ranks + 1] = "down:" .. screen.SelectedItem.Data.Name end,
+    ShrineLogicResetAll = function() ranks[#ranks + 1] = "reset" end,
+    CloseShrineUpgradeScreen = function() ranks[#ranks + 1] = "close" end,
+    thread = function(fn, ...) return fn(...) end }
+  local gs = Gate.new()
+  Gate.install(gs, gg, "test")
+  gs.hubClaim = function(kind, target, arg, multi, acts, onAnswer)
+    claims[#claims + 1] = { kind = kind, target = target, acts = acts, onAnswer = onAnswer }
+    return true
+  end
+  local altar = { ObjectId = 589694 }
+  gg.UseShrineObject(altar, {})
+  eq(#claims, 0, "puppet mode: refused"); eq(opened, 0)
+  Gate.setMode(gs, gg, "local")
+  gg.UseShrineObject(altar, {})
+  eq(claims[1].kind, "shrine"); eq(claims[1].target, 589694); eq(opened, 0, "nothing opens before the grant")
+  gg.UseShrineObject(altar, {})
+  eq(#claims, 1, "one request at a time")
+  claims[1].onAnswer({ ok = true, id = 1 })
+  eq(opened, 1, "granted: retail's own UseShrineObject opens the screen here")
+  local screen = { SelectedItem = { Data = { Name = "EnemyDamageShrineUpgrade" } } }
+  gg.ShrineScreenRankUp(screen); gg.ShrineScreenRankUp(screen); gg.ShrineScreenRankDown(screen); gg.ShrineLogicResetAll(screen)
+  eq(table.concat(ranks, ","), "up:EnemyDamageShrineUpgrade,up:EnemyDamageShrineUpgrade,down:EnemyDamageShrineUpgrade,reset",
+    "retail's screen runs here (local UI)")
+  gg.CloseShrineUpgradeScreen(screen)
+  local close = claims[2]
+  eq(close.kind, "shrineClose"); eq(close.target, 589694)
+  local acts = {}
+  for _, a in ipairs(close.acts) do acts[#acts + 1] = a.op .. ":" .. tostring(a.name) end
+  eq(table.concat(acts, ","), "up:EnemyDamageShrineUpgrade,up:EnemyDamageShrineUpgrade,down:EnemyDamageShrineUpgrade,reset:nil")
+  assert(Messages.validHubClaim(Messages.hubClaim(2, "shrineClose", 589694, nil, nil, close.acts)))
+  assert(not Messages.validHubClaim(Messages.hubClaim(2, "shrineClose", 589694)), "a close carries its actions")
+  assert(not Messages.validHubClaim(Messages.hubClaim(2, "shrine", 589694, nil, nil, close.acts)), "an open carries none")
+  -- Denied (another seat holds it): nothing opens.
+  gg.UseShrineObject(altar, {})
+  claims[3].onAnswer({ ok = false, id = 3, why = "held by seat 2" })
+  eq(opened, 1)
+  local line
+  local out = {}
+  Status.lines(gs, gg, out)
+  for _, l in ipairs(out) do if l:find("^gateShrine ") then line = l end end
+  assert(line:find("gateShrine asked=2 granted=1 denied=1 closed=1 refused=1 open=false", 1, true), line)
+end)
+
+test("world clock: a local hub event's time passage asks the authority; the guest's plots, cauldron and mailbox do not tick here", function()
+  local claims, ran = {}, {}
+  local gg = { GardenTimeTick = function() ran[#ran + 1] = "garden" end, CookTimeTick = function() ran[#ran + 1] = "cook" end,
+    MailboxTimeTick = function() ran[#ran + 1] = "mailbox" end }
+  -- Retail's own caller (HubPresentation.lua:1269 TimePassesPresentation) calls the clock functions.
+  gg.TimePasses = function(n) gg.GardenTimeTick({ Ticks = n, UpdatePlotPresentation = true }); gg.CookTimeTick({ Ticks = n }) end
+  local gs = Gate.new()
+  Gate.install(gs, gg, "test")
+  gs.hubClaim = function(kind, target, arg) claims[#claims + 1] = table.concat({ kind, target, arg }, ":"); return true end
+  gg.TimePasses(10)
+  eq(#claims, 0, "puppet mode: refused"); eq(#ran, 0)
+  Gate.setMode(gs, gg, "local")
+  gg.TimePasses(10)
+  gg.MailboxTimeTick()
+  eq(table.concat(claims, ","), "time:10:GardenTimeTick,time:10:CookTimeTick,time:1:MailboxTimeTick", "time claims")
+  eq(#ran, 0, "no local tick: time passes once, on the authority")
+  assert(Messages.validHubClaim(Messages.hubClaim(1, "time", 10, "GardenTimeTick")))
+  assert(not Messages.validHubClaim(Messages.hubClaim(1, "time", 10)), "a time claim names its clock function")
+  local out, line = {}, nil
+  Status.lines(gs, gg, out)
+  for _, l in ipairs(out) do if l:find("^gateClock ") then line = l end end
+  assert(line:find("gateClock asked=3 refused=2", 1, true), line)
+end)
+
+test("vow altar lease on the guest: no sync check while it holds the lease; the close's answer ends it", function()
+  local st = HubLocal.new()
+  local sent = {}
+  st.send = function(msg) sent[#sent + 1] = msg end
+  st.installedId = 4
+  local g = { GameState = { Resources = {}, ShrineUpgrades = {} }, CurrentRun = {} }
+  HubLocal.claimSent(st, 1, "shrine", 589694)
+  HubLocal.claimResult(st, Messages.hubClaimResult(1, true, nil, 5))
+  HubLocal.check(st, g, 100)
+  eq(#sent, 0, "the holder's vows differ by its open screen: not compared")
+  HubLocal.claimSent(st, 2, "shrineClose", 589694)
+  HubLocal.claimResult(st, Messages.hubClaimResult(2, true, nil, 6))
+  HubLocal.check(st, g, 200)
+  eq(#sent, 1); eq(sent[1].t, "hubCheck")
+  -- The Chaos trial is world-derived in local mode: not compared.
+  g.GameState.ActiveShrineBounty = "BountyA"
+  eq(HubLocal.checkedWorld(g.GameState).ActiveShrineBounty, nil)
+end)
+
 test("claim: after a world reinstall the guest sets its garden plots up again from the new world (retail SetupGardenPlot)", function()
   local setups, destroyed = {}, {}
   local newWorld = { [558335] = { SeedName = nil, ReadyForHarvest = false } }
@@ -1110,6 +1277,296 @@ test("guest: install on a local room, leave when the room is no longer local", f
   local lines = {}
   HubLocal.lines(st, g, lines)
   assert(lineOf(lines, "hubLocal"):match("^hubLocal mode=view "), lineOf(lines, "hubLocal"))
+end)
+
+-- ---- D089: Flashback_Hub_Main conclusion as a main story sync point -------------------------
+test("D089: flashback conclusion dialogues are main story (with NPC location) and ConcludeFlashback is refused locally", function()
+  local played, asked, concluded = {}, {}, 0
+  local gg = {
+    PlayTextLines = function(source, lines) played[#played + 1] = lines.Name end,
+    ConcludeFlashback = function() concluded = concluded + 1 end,
+    GetLocation = function(args) return args.Id == 583639 and { X = 1234, Y = 5678 } or nil end,
+  }
+  local gs = Gate.new()
+  Gate.install(gs, gg, "test")
+  gs.hubTalk = function(npc, lines, x, y) asked[#asked + 1] = ("%s:%s:%s,%s"):format(npc, lines, tostring(x), tostring(y)); return true end
+  Gate.setMode(gs, gg, "local")
+  gg.PlayTextLines({ Name = "NPC_Hecate_Story_01", ObjectId = 583639 }, { Name = "HecateHideAndSeek03" })
+  gg.PlayTextLines({ Name = "NPC_Chronos_01", ObjectId = 999 }, { Name = "ChronosNightmare01" })
+  gg.ConcludeFlashback()
+  eq(asked[1], "NPC_Hecate_Story_01:HecateHideAndSeek03:1234,5678", "HecateHideAndSeek03 intercepted with location")
+  eq(asked[2], "NPC_Chronos_01:ChronosNightmare01:nil,nil", "ChronosNightmare01 intercepted without test marks")
+  eq(#played, 0, "neither played locally")
+  eq(concluded, 0, "ConcludeFlashback refused in local mode")
+  assert(Messages.validHubTalk(Messages.hubTalk("NPC_Hecate_Story_01", "HecateHideAndSeek03", 1234, 5678)))
+  assert(not Messages.validHubTalk(Messages.hubTalk("NPC_Hecate_Story_01", "HecateHideAndSeek03", 1234, nil)), "half coords rejected")
+end)
+
+test("D089: Flashback_Hub_Main end gathers (busy/far + D065/D066 prompt), flushes, runs once as initiator seat 2, loads Hub_Main, clears guest InFlashback", function()
+  local Talk = env.import("hack/hub_talk.lua").methods
+  local DialogueView = env.import("client/dialogue_view.lua")
+  local g, game = authority()
+  env.rom.game = g
+  local mt = getmetatable(game)
+  setmetatable(game, { __index = function(t, k) return Talk[k] or mt.__index(t, k) end })
+  g.HubRoomData.Flashback_Hub_Main = { Name = "Flashback_Hub_Main" }
+  g.hubRoom = g.HubRoomData.Flashback_Hub_Main
+  g.SessionState = { MapLoads = 10, InFlashback = true }
+  g.HeroData = { SubtitleColor = { 1, 1, 1, 1 }, AttachedAnimationName = "AdultLaurel", Portrait = "Portrait_Mel_Default" }
+  g.CurrentRun.Hero = { ObjectId = 40000, IsDead = true, SubtitleColor = { 0, 0, 0, 1 }, LineHistoryName = "PlayerUnit_Flashback",
+    AttachedAnimationName = "LaurelCindersSpawner_Young", Portrait = "Portrait_Mel_Child_01" }
+  local hecateLines = { Name = "HecateHideAndSeek03" }
+  g.ActiveEnemies = { [583639] = { Name = "NPC_Hecate_Story_01", ObjectId = 583639, InteractDistance = 200,
+    InteractTextLineSets = { HecateHideAndSeek03 = hecateLines } } }
+  g.GetLocation = function() return { X = 100, Y = 200 } end
+  local eligibleSeat
+  g.IsTextLineEligible = function(_, _, lines) return lines == hecateLines end
+  game.InSeatContext = function(_, seat, fn, ...) eligibleSeat = seat; return fn(...) end
+  game.OnlineSeats = function(self) return Session.onlineSeats(self.session) end
+  game.TalkMainlineDialogue = function(_, name) return name == "HecateHideAndSeek03" end
+  local loadedMaps = {}
+  g.LoadMap = function(args) loadedMaps[#loadedMaps + 1] = args.Name end
+  local used
+  game.UseNpc = function(self, seat, npc)
+    used = { seat = seat, npc = npc.Name, queued = npc.H2TQueued and npc.H2TQueued[seat] and npc.H2TQueued[seat].Name }
+    self.talk = { shared = { current = { by = seat } }, counts = { started = 1, finished = 0 } }
+    return "started"
+  end
+  -- Seat 2 triggers at spot (900, 800) while seat 1 is busy talking and far away.
+  game:HubPosition(2, Messages.hubPos("Flashback_Hub_Main", 910, 800, 0), 1)
+  game:HubPosition(1, Messages.hubPos("Flashback_Hub_Main", 100, 200, 0, "talk"), 1)
+  eq(game:HubTalk(2, Messages.hubTalk("NPC_Hecate_Story_01", "HecateHideAndSeek03", 900, 800), 1), "opened")
+  assert(game:HubTalkLines()[1]:match("initiator=2 state=gathering ok=2 missing=1:busy "), game:HubTalkLines()[1])
+  local gat = game:HubTalkGatherView(2)
+  assert(Messages.validGather(gat), "room.gat valid")
+  eq(gat.by, 2); eq(gat.wait[1], "talking"); eq(gat.wait[2], "ok")
+  -- D065/D066 prompt texts by role (initiator vs other).
+  local tInit = DialogueView.gatherTexts(gat, 2, { "Guest1", "Guest2" })
+  local tOther = DialogueView.gatherTexts(gat, 1, { "Guest1", "Guest2" })
+  assert(#tInit == 2 and tInit[2]:find("Guest1", 1, true), "initiator sees missing seat 1")
+  assert(#tOther == 1 and tOther[1]:find("Guest2", 1, true), "other sees initiator seat 2")
+  -- Seat 1 finishes talking, still far -> missing=1:far.
+  game:HubPosition(1, Messages.hubPos("Flashback_Hub_Main", 100, 200, 0), 2)
+  game:HubTalkStep(2)
+  assert(game:HubTalkLines()[1]:match("missing=1:far "), game:HubTalkLines()[1])
+  eq(game:HubTalkGatherView(2).wait[1], "far")
+  -- Seat 1 walks to Hecate -> flush -> both seats ready -> UseNpc runs in seat 2's context with HecateHideAndSeek03 queued.
+  game:HubPosition(1, Messages.hubPos("Flashback_Hub_Main", 950, 800, 0), 3)
+  game:HubTalkStep(3)
+  assert(game:HubTalkLines()[1]:match("state=flush "), game:HubTalkLines()[1])
+  eq(game:HubTalkGatherView(2), nil, "gather prompt clears once flush starts")
+  local reqs = {}
+  for seat = 1, 2 do for _, msg in ipairs(game:TakeSeatMessages(seat) or {}) do if msg.t == "hubMergeReq" then reqs[seat] = msg.id end end end
+  assert(reqs[1] and reqs[2], "both seats hold and flush")
+  game:HubMergeReady(1, Messages.hubMergeReady(reqs[1], 0), 4)
+  game:HubMergeReady(2, Messages.hubMergeReady(reqs[2], 0), 4)
+  eq(eligibleSeat, 2, "eligibility checked in initiator seat 2's context")
+  eq(used and used.seat, 2); eq(used.queued, "HecateHideAndSeek03", "the requested line set is queued on Hecate")
+  -- Authority executes ConcludeFlashback data steps once (duplicate in same map load ignored).
+  game:HubConcludeFlashback(function() error("presentation must not run at runtime (D078)") end)
+  game:HubConcludeFlashback(function() error("must not run twice") end)
+  eq(g.SessionState.InFlashback, false, "authority SessionState.InFlashback cleared")
+  eq(g.CurrentRun.Hero.Portrait, "Portrait_Mel_Default", "hero portrait restored")
+  eq(g.CurrentRun.Hero.LineHistoryName, nil, "hero LineHistoryName restored")
+  eq(g.CurrentHubRoom, nil, "CurrentHubRoom cleared so StartDeathLoop runs")
+  eq(table.concat(loadedMaps, ","), "Hub_Main", "LoadMap(Hub_Main) called once")
+  -- Dialogue finishes while map load is pending: sync point waits for Hub_Main load (no premature reinstall).
+  game.talk.shared.current = nil; game.talk.counts.finished = 1
+  game:HubTalkStep(5)
+  assert(game:HubTalkLines()[1]:match("state=playing "), "stays playing until Hub_Main loads: " .. game:HubTalkLines()[1])
+  -- Hub_Main loads (MapLoads increments) -> sync point completes as done.
+  g.SessionState.MapLoads = 11
+  g.hubRoom = g.HubRoomData.Hub_Main
+  game:HubTalkStep(6)
+  assert(game:HubTalkLines()[1]:match("^hubTalk served=1 .* state=done "), game:HubTalkLines()[1])
+  assert(game:HubLocalLines()[1]:find("flashback=false concludes=1", 1, true), game:HubLocalLines()[1])
+  -- Guest installs Hub_Main entry commit: clears SessionState.InFlashback, restores UI, releases H2TMerge hold.
+  local removedBlocks, uiShown = {}, 0
+  local gg = fakeGame()
+  gg.HubRoomData = { Hub_Main = { Name = "Hub_Main" }, Flashback_Hub_Main = { Name = "Flashback_Hub_Main" } }
+  gg.SessionState = { BlockSpawns = false, BlockHeroDeath = false, InFlashback = true }
+  gg.ShowCombatUI = function(tag) if tag == "Flashback" then uiShown = uiShown + 1 end end
+  gg.RemoveInputBlock = function(args) removedBlocks[#removedBlocks + 1] = args.Name end
+  local gs = Gate.new()
+  Gate.install(gs, gg, "test")
+  local st = HubLocal.new()
+  st.mode, st.merge = "local", { id = 1, map = "Flashback_Hub_Main", state = "ready", held = true }
+  local stream = Stream.new()
+  local newState = { GameState = { TextLinesRecord = { HecateHideAndSeek03 = true } }, CurrentRun = { Hero = { IsDead = true } } }
+  Stream.commitNow(stream, { "G.TextLinesRecord", "R" }, function(name)
+    if name == "R" then return GraphCodec.encode({ value = newState.CurrentRun }) end
+    return GraphCodec.encode({ value = newState.GameState.TextLinesRecord })
+  end, { kind = "entry", map = "Hub_Main", load = 11 }, 0)
+  for _, msg in ipairs(Stream.take(stream, 1e9, 0, 1)) do HubLocal.receive(st, msg, 0) end
+  eq(HubLocal.frame(st, { snaps = { { tick = 10, room = { name = "Hub_Main", inst = 2, mode = "local", ld = 11 } } } }, gg, Gate, gs), true)
+  eq(gg.SessionState.InFlashback, false, "guest InFlashback cleared on entering Hub_Main")
+  eq(uiShown, 1, "ShowCombatUI(Flashback) called on guest")
+  eq(table.concat(removedBlocks, ","), "H2TMerge", "H2TMerge hold released on map load")
+  eq(st.merge, nil, "merge cleared")
+  eq(st.lastEntryMap, "Hub_Main", "guest entered Hub_Main")
+  eq(gg.GameState.TextLinesRecord.HecateHideAndSeek03, true, "guest holds HecateHideAndSeek03 record")
+end)
+
+test("D089: offline seat does not block flashback end gathering and receives world TextLinesRecord.HecateHideAndSeek03 on return", function()
+  local Talk = env.import("hack/hub_talk.lua").methods
+  local SeatState = env.import("gameplay/seat_state.lua")
+  eq(SeatState.classify("GameState.TextLinesRecord", "HecateHideAndSeek03"), "world", "HecateHideAndSeek03 is world")
+  eq(SeatState.classify("GameState.TextLinesRecord", "ChronosNightmare01"), "world", "ChronosNightmare01 is world")
+  local g, game = authority()
+  env.rom.game = g
+  local mt = getmetatable(game)
+  setmetatable(game, { __index = function(t, k) return Talk[k] or mt.__index(t, k) end })
+  g.HubRoomData.Flashback_Hub_Main = { Name = "Flashback_Hub_Main" }
+  g.hubRoom = g.HubRoomData.Flashback_Hub_Main
+  g.ActiveEnemies = { [583639] = { Name = "NPC_Hecate_Story_01", ObjectId = 583639, InteractDistance = 200 } }
+  g.GetLocation = function() return { X = 100, Y = 200 } end
+  game.OnlineSeats = function(self) return Session.onlineSeats(self.session) end
+  game.TalkMainlineDialogue = function(_, name) return name == "HecateHideAndSeek03" end
+  -- Seat 2 goes offline before seat 1 triggers: gathering completes immediately without seat 2.
+  Session.release(game.session, 2, "closed", 1)
+  game:HubPosition(1, Messages.hubPos("Flashback_Hub_Main", 110, 200, 0), 1)
+  eq(game:HubTalk(1, Messages.hubTalk("NPC_Hecate_Story_01", "HecateHideAndSeek03"), 1), "opened")
+  assert(game:HubTalkLines()[1]:match("state=flush "), "offline seat 2 did not block: " .. game:HubTalkLines()[1])
+end)
+
+test("D089: parked Hub InSeatContext/ThreadInSeatContext keeps stockHero (IsDead=true), concludes both heroes, and logs FirstFailedRequirement", function()
+  local Purchase = env.import("hack/world_purchase.lua").methods
+  local Personal = env.import("hack/seat_personal.lua")
+  local Talk = env.import("hack/hub_talk.lua").methods
+  local HubPart = env.import("hack/hub_mode.lua")
+  local g, game = authority()
+  env.rom.game = g
+  local mt = getmetatable(game)
+  setmetatable(game, { __index = function(t, k) return Purchase[k] or Talk[k] or mt.__index(t, k) end })
+  g.HeroData = { DefaultWeapon = "WeaponStaffSwing", SubtitleColor = { 1, 1, 1, 1 }, AttachedAnimationName = "AdultLaurel", Portrait = "Portrait_Mel_Default" }
+  local stockHero = { ObjectId = 40000, IsDead = true, SubtitleColor = { 0, 0, 0, 1 }, LineHistoryName = "PlayerUnit_Flashback",
+    AttachedAnimationName = "LaurelCindersSpawner_Young", Portrait = "Portrait_Mel_Child_01" }
+  local seat2HubHero = { ObjectId = 50002 } -- plain Hub guest actor without IsDead
+  g.SessionState = { MapLoads = 10, InFlashback = true }
+  g.CurrentRun.Hero = stockHero
+  g.GameState.Resources = { MetaCurrency = 10 }
+  local P = Personal.new()
+  Personal.bind(P, g, { [1] = "A", [2] = "B" }, { [1] = true, [2] = true })
+  Personal.switch(P, g, 1)
+  Personal.switch(P, g, 2)
+  g.GameState.Resources.MetaCurrency = 99
+  Personal.switch(P, g, 1)
+  Personal.park(P, g)
+  game.SeatContext = function() return { personal = P } end
+  game.SeatHero = function(_, seat) return seat == 1 and stockHero or seat2HubHero end
+  local seenDead, seenRes, seenHero
+  game:InSeatContext(2, function()
+    seenHero = g.CurrentRun.Hero
+    seenDead = g.CurrentRun.Hero.IsDead
+    seenRes = g.GameState.Resources.MetaCurrency
+  end)
+  eq(seenHero, stockHero, "parked InSeatContext keeps stockHero (no swap to dummy Hub guest actor)")
+  eq(seenDead, true, "CurrentRun.Hero.IsDead stays true for HecateHideAndSeek03 eligibility")
+  eq(seenRes, 99, "seat 2 personal tables still switched live via Personal.hold")
+  eq(P.parked, true, "re-parked after InSeatContext")
+
+  local threadedDead, threadedRes
+  g.thread = function(fn, ...) fn(...) end
+  eq(game:ThreadInSeatContext(2, function()
+    threadedDead = g.CurrentRun.Hero.IsDead
+    threadedRes = g.GameState.Resources.MetaCurrency
+  end), true, "parked ThreadInSeatContext ran")
+  eq(threadedDead, true, "parked ThreadInSeatContext keeps stockHero.IsDead=true")
+  eq(threadedRes, 99, "parked ThreadInSeatContext runs on seat 2 personal tables")
+  eq(P.parked, true, "re-parked after ThreadInSeatContext")
+
+  -- concludeFlashbackData restores HeroData fields on both CurrentRun.Hero and StockHero().
+  local otherHero = { ObjectId = 50002, IsDead = true, SubtitleColor = { 0, 0, 0, 1 }, LineHistoryName = "PlayerUnit_Flashback",
+    AttachedAnimationName = "LaurelCindersSpawner_Young", Portrait = "Portrait_Mel_Child_01" }
+  g.CurrentRun.Hero = otherHero
+  local loaded = {}
+  g.LoadMap = function(args) loaded[#loaded + 1] = args.Name end
+  HubPart.concludeFlashbackData(g, stockHero)
+  eq(otherHero.Portrait, "Portrait_Mel_Default", "initiator hero portrait restored")
+  eq(otherHero.LineHistoryName, nil, "initiator hero LineHistoryName cleared")
+  eq(stockHero.Portrait, "Portrait_Mel_Default", "stockHero portrait also restored")
+  eq(stockHero.LineHistoryName, nil, "stockHero LineHistoryName also cleared")
+  eq(stockHero.AttachedAnimationName, "AdultLaurel", "stockHero AttachedAnimationName restored")
+  eq(loaded[1], "Hub_Main", "LoadMap(Hub_Main)")
+
+  -- HubTalkExecute includes FirstFailedRequirement when IsTextLineEligible returns false.
+  g.CurrentRun.Hero = stockHero
+  g.HubRoomData.Flashback_Hub_Main = { Name = "Flashback_Hub_Main" }
+  g.hubRoom = g.HubRoomData.Flashback_Hub_Main
+  g.ActiveEnemies = { [583639] = { Name = "NPC_Hecate_Story_01", ObjectId = 583639, InteractDistance = 200,
+    InteractTextLineSets = { HecateHideAndSeek03 = { Name = "HecateHideAndSeek03" } } } }
+  g.GetLocation = function() return { X = 100, Y = 200 } end
+  g.IsTextLineEligible = function(_, _, _, _, _, reqArgs)
+    if type(reqArgs) == "table" then reqArgs.FirstFailedRequirement = "CurrentRun.Hero.IsDead" end
+    return false
+  end
+  game.OnlineSeats = function(self) return Session.onlineSeats(self.session) end
+  game.TalkMainlineDialogue = function(_, name) return name == "HecateHideAndSeek03" end
+  game:HubPosition(1, Messages.hubPos("Flashback_Hub_Main", 110, 200, 0), 1)
+  game:HubPosition(2, Messages.hubPos("Flashback_Hub_Main", 110, 200, 0), 1)
+  eq(game:HubTalk(2, Messages.hubTalk("NPC_Hecate_Story_01", "HecateHideAndSeek03", 100, 200), 1), "opened")
+  local reqs = {}
+  for seat = 1, 2 do for _, msg in ipairs(game:TakeSeatMessages(seat) or {}) do if msg.t == "hubMergeReq" then reqs[seat] = msg.id end end end
+  game:HubMergeReady(1, Messages.hubMergeReady(reqs[1], 0), 2)
+  game:HubMergeReady(2, Messages.hubMergeReady(reqs[2], 0), 2)
+  assert(game:HubTalkLines()[1]:find("CurrentRun.Hero.IsDead", 1, true), "FirstFailedRequirement logged: " .. game:HubTalkLines()[1])
+end)
+
+test("D089: protocol Codec round-trips sparse integer-keyed tables (CurrentRun.MapStates) in seatDelta", function()
+  local Codec = env.import("protocol/codec.lua")
+  local ops = {
+    { op = "set", path = { "CurrentRun", "MapStates", "Flashback_Hub_Main" },
+      value = { [583639] = { Destroyed = true, Animation = "HecateHide" }, [583657] = { Talked = true } } },
+    { op = "set", path = { "CurrentRun", "LineHistory", 2 },
+      value = { SpeakerName = "PlayerUnit_Flashback", SubtitleColor = { 255, 200, 100, 255 } } },
+  }
+  local delta = Messages.seatDelta(5, 4, 1, 1, ops)
+  local encoded = Codec.encode(delta)
+  local decoded, err = Codec.decode(encoded)
+  assert(decoded, "codec decoded seatDelta: " .. tostring(err))
+  eq(Messages.validSeatDelta(decoded), true, "decoded seatDelta validates")
+  eq(decoded.ops[1].value[583639].Destroyed, true, "sparse integer key 583639 preserved")
+  eq(decoded.ops[1].value[583657].Talked, true, "sparse integer key 583657 preserved")
+  eq(decoded.ops[2].value.SubtitleColor[2], 200, "dense array still round-trips")
+  -- Deterministic encoding regardless of insertion order for mixed/sparse maps.
+  local m1, m2 = { [10] = "a", [2] = "b", x = 1 }, { x = 1, [2] = "b", [10] = "a" }
+  eq(Codec.encode(m1), Codec.encode(m2), "map encoding is canonical")
+  local dm = assert(Codec.decode(Codec.encode(m1)))
+  eq(dm[10], "a"); eq(dm[2], "b"); eq(dm.x, 1)
+  -- Duplicate or bad map keys rejected.
+  eq(Codec.decode("m2;n1;s1:an1;s1:b"), nil, "duplicate numeric map key rejected")
+  eq(Codec.decode("m1;tz"), nil, "boolean map key rejected")
+end)
+
+test("D089: SeatContext.refresh in Hub keeps stockHero (IsDead=true) as rest hero instead of switching to seat 2", function()
+  local Ctx = env.import("hack/seat_context.lua")
+  local stockHero = { ObjectId = 40000, IsDead = true, Health = 50, MaxHealth = 50, Traits = {}, TraitDictionary = {}, HeroTraitValuesCache = {},
+    InvulnerableFlags = {}, UntargetableFlags = {}, ImmuneToForceFlags = {}, PhasingFlags = {} }
+  local seat2Hero = { ObjectId = 50002, Health = 50, MaxHealth = 50, Traits = {}, TraitDictionary = {}, HeroTraitValuesCache = {},
+    InvulnerableFlags = {}, UntargetableFlags = {}, ImmuneToForceFlags = {}, PhasingFlags = {} }
+  local g = {
+    GameState = { Resources = {} },
+    CurrentRun = { Hero = stockHero },
+    CurrentHubRoom = { Name = "Flashback_Hub_Main" },
+  }
+  local s = Ctx.new()
+  s.mode, s.installed = "on", true
+  -- Even when seat 2 has a ready non-dead Hub actor and stockHero has IsDead=true,
+  -- CurrentRun.Hero stays stockHero in the Crossroads (Hub).
+  Ctx.refresh(s, g, 1, { [2] = seat2Hero }, { [1] = true, [2] = true }, { [1] = "A", [2] = "B" })
+  eq(s.repSeat, 1, "stock seat stays representative in Hub despite IsDead=true")
+  eq(s.rep, stockHero, "s.rep stays stockHero in Hub")
+  eq(g.CurrentRun.Hero, stockHero, "CurrentRun.Hero stays stockHero with IsDead=true")
+  eq(g.CurrentRun.Hero.IsDead, true, "CurrentRun.Hero.IsDead preserved")
+  -- When stock seat 1 is offline in Hub, repSeat falls back to 2 while rest hero still stays stockHero.
+  Ctx.refresh(s, g, 1, { [2] = seat2Hero }, { [2] = true }, { [1] = "A", [2] = "B" })
+  eq(s.repSeat, 2, "offline seat 1 still falls back repSeat to online seat 2")
+  eq(g.CurrentRun.Hero, stockHero, "CurrentRun.Hero still stays stockHero in Hub")
+  -- Outside Hub (combat): stockHero.IsDead=true still falls back to live seat 2 as before.
+  g.CurrentHubRoom = nil
+  Ctx.refresh(s, g, 1, { [2] = seat2Hero }, { [1] = true, [2] = true }, { [1] = "A", [2] = "B" })
+  eq(s.repSeat, 2, "outside Hub, dead seat 1 falls back to live seat 2")
+  eq(g.CurrentRun.Hero, seat2Hero, "outside Hub, rest hero switches to live seat 2")
 end)
 
 print(("hub_local: %d passed, %d failed"):format(passed, failures))

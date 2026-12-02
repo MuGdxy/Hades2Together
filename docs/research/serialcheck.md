@@ -167,9 +167,10 @@ python tools/research/sync_graph.py --partition tools/research/seat_state.tsv \
 - 实机脚本：`tools/trio/live-serialcheck.ps1`（S1 p2、S2 bossmp L2、S3 故意违例）、`tools/trio/live-serialcheck-hub.ps1`（hub h5、h35、fcommit、fclaims；点源 `tools/milestone/live-hub.ps1 -SerialTrace`）。最后一轮全部通过（§6–§7），视频已发布。
 - 由轨迹查出并修掉：`Ctx.retask` 绕过 `setHero`（§7）；行为身份改为显式声明 `hack/task_alias.lua`。
 - `28a5fb2`：story 合入后的包装登记——钩子链每一环声明它最终运行的原版函数（闪回把钩子的 `nextFn` 交给 `InSeatContext`，原来名为 `hooks.lua:81`），任务日志的完成条件闭包声明 `IsGameStateEligible`；`credits.lua` 不交任何函数给 thread/作用域，`hub_claim` 的 quest 种类同步执行；回归在 `tests/serialtrace_stock.lua`（去掉声明即失败）。全量见 done 报告。
+- `fc69c6b`（`h2t-hub`）：`GardenPlots` 的 `reach` 扩成 `global` 并与 `h2t-development`（`a84f3eb`）合入后，将 `tools/trio/live-serialcheck-hub.ps1` 的 `$expect.h35` 与 `tools/research/serialcheck_page.py` 中 `hub-h35` 的期望改为空；重跑 `h35` 实机（`live-sc-h35`，视频 key `serialcheck/hub-h35`，22 行为、22 对有边 / 52 条依据，四类违例全部 0），新轨迹已拷入 `tools/research/serialcheck_runs/hub-h35/`，重建展示页 `graph.json`（88 actions, 437 states, 4 sync, 1097 edges, 11 violations），`python -m unittest tests.test_serialcheck` 13/13 通过。
 
 **做了一半 / 等待中**：
-- h35 的 GardenPlots 越界：等 hub 把分区表里 `GardenPlots` 的 reach 改为 global（lead 已转）。改后：把 `tools/trio/live-serialcheck-hub.ps1` 的 `$expect.h35` 与 `tools/research/serialcheck_page.py` 里 `hub-h35` 的期望改为空；重跑 `.\tools\h2t.ps1 trio run --owner serialcheck --expect 25m --wait 1800 --cmd "& .\tools\trio\live-serialcheck-hub.ps1 -Out <dir> -Only h35 -Publish"`；把 `<dir>\traces\h35\serialtrace-*.json` 拷进 `tools/research/serialcheck_runs/hub-h35/`；`python tools/research/serialcheck_page.py --site <h2t-videos 目录>`；`python -m unittest tests.test_serialcheck`（LiveRunsTest 的违例种类集合仍含 out_of_bounds_write：来自 fault、fclaims、L2-before-retask）。
+- 无（`h35` 的 `GardenPlots` 越界已归零并验证完成）。
 
 **已知问题**：
 - 读集盲区（§1.1）：其他单位 `ActiveEffects` 以外字段（`unit`）、长任务超片段上限（`long`）、被改写的非分区参数表（`args`，如 `PlayVoiceLines` 的台词表）。L2 仍有 53/91 个行为读集不完整——这部分“无违例”不能当作无冲突。

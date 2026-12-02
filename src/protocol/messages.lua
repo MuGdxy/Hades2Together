@@ -253,9 +253,10 @@ Messages.ACT_PHASES = ACT_PHASES
 local ACT_FIELDS = set("w", "ph", "t0")
 -- mode: "local" while the room is the Crossroads in local mode (D068,
 -- docs/research/hub-local.md): each seat runs its own Crossroads.
+-- ld: with mode, the authority's map load (its commits name the load they belong to).
 -- boss: active guardian/boss health bars (D041); clear: per-seat run-clear
 -- screen state (D061-2).
-local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "mode", "tm", "fb", "cr", "boss", "clear")
+local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "mode", "ld", "tm", "fb", "cr", "boss", "clear")
 local BOSS_BAR_FIELDS = set("id", "name", "hp", "mhp", "arm", "marm", "sh", "st", "sts", "ph", "phs", "grp", "inv")
 Messages.MAX_BOSS_BARS = 8
 local CLEAR_FIELDS = set("id", "kind", "time", "shrine", "msg", "left", "closed")
@@ -429,6 +430,7 @@ local function validRoom2(room)
     and optional(room.wait, function(v) return denseArray(v, VIEW_LIMITS.seats, isSeat) end)
     and (room.wait == nil or room.sync ~= nil)
     and (room.mode == nil or room.mode == "local")
+    and optional(room.ld, function(v) return integer(v, 0, 2 ^ 31) end) and (room.ld == nil or room.mode ~= nil)
     -- bossmp M4: the world time scale of the seats' units (retail player
     -- slows x simulation speed), only while it is below 1.
     and optional(room.tm, function(v) return finiteNumber(v) and v >= 0 and v < 1 end)
@@ -727,13 +729,18 @@ end
 Messages.HUB_KINDS = set("entry", "resume", "reinstall", "mirror")
 -- part (reinstall only): which partition the guest replaces (world | personal | all).
 Messages.HUB_PARTS = set("world", "personal", "all")
-function Messages.hubCommit(v, digest, kind, map, current, previous, part)
-  return { t = "hubCommit", v = v, digest = digest, kind = kind, map = map, current = current, previous = previous, part = part }
+-- load: the authority's map load (SessionState.MapLoads) the commit was made
+-- in; snap2's local room names the current one (room.ld): a guest installs
+-- only a commit of the current load (hub live run 47: a commit of the
+-- Crossroads left before a night was installed at the next night's end).
+function Messages.hubCommit(v, digest, kind, map, current, previous, part, load)
+  return { t = "hubCommit", v = v, digest = digest, kind = kind, map = map, current = current, previous = previous, part = part, load = load }
 end
 
 function Messages.validHubCommit(msg)
   return type(msg) == "table" and msg.t == "hubCommit"
-    and onlyKeys(msg, set("t", "v", "digest", "kind", "map", "current", "previous", "part"))
+    and onlyKeys(msg, set("t", "v", "digest", "kind", "map", "current", "previous", "part", "load"))
+    and optional(msg.load, function(v) return integer(v, 0, 2 ^ 31) end)
     and (msg.part == nil or (msg.kind == "reinstall" and Messages.HUB_PARTS[msg.part] == true))
     and isId(msg.v) and digestText(msg.digest) and Messages.HUB_KINDS[msg.kind] == true
     and (Messages.validResourceName(msg.map) or (msg.kind == "mirror" and msg.map == nil))
@@ -836,20 +843,39 @@ end
 -- that carries the result (v), or denied with why.
 -- arg: the kind's argument (plant: the seed's resource name); multi: plant
 -- every empty plot too (retail's multi-plant button).
+-- shrine: the vow altar's lease (§1.3 (b)); shrineClose: its end, with the
+-- holder's screen actions (acts), executed on the authority as one commit.
+-- time: a time passage the seat's local retail asked for (hack/world_clock.lua;
+-- target = ticks, arg = the retail clock function).
 -- quest: the Fated List (M0 G11, hack/quest_log.lua): target the quest's
 -- name, arg view | cashout.
-Messages.HUB_CLAIM_KINDS = set("harvest", "plant", "quest")
+Messages.HUB_CLAIM_KINDS = set("harvest", "plant", "shrine", "shrineClose", "time", "quest")
+Messages.SHRINE_ACTS = set("up", "down", "reset")
+Messages.SHRINE_ACTS_MAX = 64
 Messages.QUEST_OPS = set("view", "cashout")
-function Messages.hubClaim(id, kind, target, arg, multi)
-  return { t = "hubClaim", id = id, kind = kind, target = target, arg = arg, multi = multi or nil }
+function Messages.validShrineActs(acts)
+  if type(acts) ~= "table" or #acts > Messages.SHRINE_ACTS_MAX then return false end
+  local n = 0
+  for _ in pairs(acts) do n = n + 1 end
+  if n ~= #acts then return false end
+  for _, a in ipairs(acts) do
+    if type(a) ~= "table" or not onlyKeys(a, set("op", "name")) or Messages.SHRINE_ACTS[a.op] ~= true then return false end
+    if a.op == "reset" then if a.name ~= nil then return false end
+    elseif not Messages.validResourceName(a.name) then return false end
+  end
+  return true
+end
+function Messages.hubClaim(id, kind, target, arg, multi, acts)
+  return { t = "hubClaim", id = id, kind = kind, target = target, arg = arg, multi = multi or nil, acts = acts }
 end
 function Messages.validHubClaim(msg)
-  return type(msg) == "table" and msg.t == "hubClaim" and onlyKeys(msg, set("t", "id", "kind", "target", "arg", "multi")) and isId(msg.id)
+  return type(msg) == "table" and msg.t == "hubClaim" and onlyKeys(msg, set("t", "id", "kind", "target", "arg", "multi", "acts")) and isId(msg.id)
     and Messages.HUB_CLAIM_KINDS[msg.kind] == true
     and (msg.arg == nil or Messages.validResourceName(msg.arg)) and (msg.multi == nil or msg.multi == true)
-    and (msg.kind ~= "plant" or msg.arg ~= nil)
+    and ((msg.kind ~= "plant" and msg.kind ~= "time") or msg.arg ~= nil)
     and (msg.kind == "quest" and Messages.validResourceName(msg.target) and Messages.QUEST_OPS[msg.arg] == true
       or msg.kind ~= "quest" and isId(msg.target))
+    and ((msg.kind == "shrineClose") == (msg.acts ~= nil)) and (msg.acts == nil or Messages.validShrineActs(msg.acts))
 end
 function Messages.hubClaimResult(id, ok, why, v)
   return { t = "hubClaimResult", id = id, ok = ok, why = why, v = v }
@@ -859,13 +885,16 @@ function Messages.validHubClaimResult(msg)
     and type(msg.ok) == "boolean" and (msg.why == nil or Messages.validRawText(msg.why)) and (msg.v == nil or isId(msg.v))
 end
 
--- A main story dialogue in the local Crossroads (hub H7, D066; §4): the seat's
+-- A main story dialogue in the local Crossroads (hub H7, D066/D089; §4): the seat's
 -- local retail chose main story lines at an NPC; they play as the team's
--- shared dialogue (authority data, every window presents).
-function Messages.hubTalk(npc, lines) return { t = "hubTalk", npc = npc, lines = lines } end
+-- shared dialogue (authority data, every window presents). x, y (optional):
+-- where the NPC stands on the initiator's map (for NPCs that move locally,
+-- such as Hecate in Flashback_Hub_Main).
+function Messages.hubTalk(npc, lines, x, y) return { t = "hubTalk", npc = npc, lines = lines, x = x, y = y } end
 function Messages.validHubTalk(msg)
-  return type(msg) == "table" and msg.t == "hubTalk" and onlyKeys(msg, set("t", "npc", "lines"))
+  return type(msg) == "table" and msg.t == "hubTalk" and onlyKeys(msg, set("t", "npc", "lines", "x", "y"))
     and Messages.validResourceName(msg.npc) and Messages.validResourceName(msg.lines)
+    and ((msg.x == nil and msg.y == nil) or (finitePos(msg.x) and finitePos(msg.y)))
 end
 
 -- A world purchase from the local Crossroads (hub H7, perseat D061-6): the

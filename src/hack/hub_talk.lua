@@ -21,6 +21,8 @@
 local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
 local Dialogue = import("authority/dialogue.lua")
+local Mainline = import("gameplay/mainline_choices.lua")
+local HubRoom = import("hack/hub_room.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -71,15 +73,37 @@ function Game:HubTalk(seat, msg, now)
     s.refused = s.refused + 1
     return nil, "no " .. msg.npc .. " on " .. tostring(map)
   end
-  local p = type(g.GetLocation) == "function" and g.GetLocation({ Id = npc.ObjectId }) or nil
-  local x, y = p and (p.X or p.x), p and (p.Y or p.y)
+  local x, y = msg.x, msg.y
+  if type(x) ~= "number" or type(y) ~= "number" then
+    local p = type(g.GetLocation) == "function" and g.GetLocation({ Id = npc.ObjectId }) or nil
+    x, y = p and (p.X or p.x), p and (p.Y or p.y)
+  end
   if type(x) ~= "number" then s.refused = s.refused + 1; return nil, "no location for " .. msg.npc end
+  local concludes = not msg.gift and Mainline.flashbackEnd ~= nil and Mainline.flashbackEnd[msg.lines] == true or nil
   s.serial = (s.serial or 0) + 1
   s.current = { id = s.serial, initiator = seat, npc = npc, name = msg.npc, lines = msg.lines, map = map, x = x, y = y,
-    load = g.SessionState and g.SessionState.MapLoads, gift = msg.gift,
+    load = g.SessionState and g.SessionState.MapLoads, gift = msg.gift, concludes = concludes,
     reach = npc.InteractDistance or DEFAULT_REACH, state = "gathering", started = now, reasons = {} }
   self:HubTalkStep(now)
   return "opened"
+end
+
+-- snap2 room.gat while a local-mode main story dialogue gathers (D065/D066/D089):
+-- uses the same prompt keys as puppet-mode gathering (offline seats do not block).
+function Game:HubTalkGatherView(maxPlayers)
+  local d = self.hubTalk and self.hubTalk.current
+  if not d or d.state ~= "gathering" then return nil end
+  local cap = maxPlayers or Session.capacity(self.session)
+  local on = {}
+  for _, seat in ipairs(self:OnlineSeats()) do on[seat] = true end
+  local wait = {}
+  for s = 1, cap do
+    if not on[s] then wait[s] = "offline"
+    elseif d.reasons[s] == "ok" then wait[s] = "ok"
+    elseif d.reasons[s] == "busy" then wait[s] = "talking"
+    else wait[s] = "far" end
+  end
+  return { id = d.id, by = d.initiator, npc = d.name, name = d.lines, wait = wait }
 end
 
 local function reason(self, d, seat)
@@ -97,10 +121,28 @@ function Game:HubTalkStep(now)
   local d = s.current
   if not d then return end
   -- A sync point belongs to the map load it was opened in (live runs 31, 38:
-  -- one left open by an aborted run was joined after a reset).
+  -- one left open by an aborted run was joined after a reset). For D089
+  -- (a dialogue whose ConcludeFlashback loads Hub_Main), the new hub map load
+  -- IS the completion of the sync point (ObserveHubEntry committed Hub_Main).
   do
     local g = rom.game
     if d.state ~= "done" and d.state ~= "failed" and d.load ~= nil and g.SessionState and g.SessionState.MapLoads ~= d.load then
+      if d.concludes and d.state == "playing" then
+        local active = self:ActiveRoom(g)
+        if not active then return end -- between Flashback_Hub_Main and Hub_Main
+        if HubRoom.isMap(g, active.Name) and active.Name ~= d.map then
+          local st = self:HubLocalState()
+          local rec = d.rec
+          if rec then
+            rec.state, rec.ms = "done", math.floor(((now or 0) - (rec.started or 0)) * 1000 + 0.5)
+            if st.mergesOpen then st.mergesOpen[rec.id] = nil end
+          end
+          d.state, d.toMap = "done", active.Name
+          d.ms = math.floor(((now or 0) - (d.started or 0)) * 1000 + 0.5)
+          s.served = s.served + 1
+          return
+        end
+      end
       d.state, d.why = "failed", "map reloaded"
       local st = self:HubLocalState()
       if d.merge and st.mergesOpen then st.mergesOpen[d.merge] = nil end
@@ -125,7 +167,13 @@ function Game:HubTalkStep(now)
     -- left the sync point and the holds open): a talk is over when dialog
     -- counted a shared dialogue finished since the execution (or the use
     -- started none); a gift when every seat task it started has ended and no
-    -- dialogue plays.
+    -- dialogue plays. For D089 (ConcludeFlashback), once concluded the map load
+    -- to Hub_Main finishes the sync point (guests stay held until Hub_Main's commit).
+    local st = self:HubLocalState()
+    if d.concludes and st.concludedLoad ~= nil and st.concludedLoad == d.load then
+      d.concluded = true
+      return
+    end
     local t = self.talk
     local playing = t ~= nil and Dialogue.playing(t)
     if playing then d.seen = true end
@@ -141,6 +189,22 @@ function Game:HubTalkStep(now)
       over = not playing and not (t and t.gather) and (d.finished > 0 or (d.use ~= "started" and d.use ~= "gathering"))
     end
     if over then self:HubTalkFinish(now) end
+  end
+end
+
+-- Look up a named line set on the authority's NPC (or its EnemyData).
+local function findLines(g, npc, name)
+  if type(npc) == "table" then
+    if type(npc.InteractTextLineSets) == "table" and type(npc.InteractTextLineSets[name]) == "table" then
+      return npc.InteractTextLineSets[name]
+    end
+    if type(npc.RepeatableTextLineSets) == "table" and type(npc.RepeatableTextLineSets[name]) == "table" then
+      return npc.RepeatableTextLineSets[name]
+    end
+  end
+  local data = type(g.EnemyData) == "table" and type(npc) == "table" and g.EnemyData[npc.Name] or nil
+  if type(data) == "table" and type(data.InteractTextLineSets) == "table" and type(data.InteractTextLineSets[name]) == "table" then
+    return data.InteractTextLineSets[name]
   end
 end
 
@@ -163,7 +227,32 @@ function Game:HubTalkExecute(rec, now)
     why = why or (r and (r.reason or r.result))
     d.giftResult = r
   else
-    status, why = self:UseNpc(d.initiator, d.npc)
+    local g = rom.game
+    local lines = findLines(g, d.npc, d.lines)
+    if lines then
+      lines.Name = lines.Name or d.lines
+      -- Judge eligibility by retail in the initiator's context (D069-2).
+      local eligible, reqArgs = true, {}
+      if type(g.IsTextLineEligible) == "function" then
+        if type(self.InSeatContext) == "function" then
+          local ok, res = pcall(self.InSeatContext, self, d.initiator, g.IsTextLineEligible, g.CurrentRun, d.npc, lines, nil, nil, reqArgs)
+          if ok and res ~= nil then eligible = res == true end
+        else
+          eligible = g.IsTextLineEligible(g.CurrentRun, d.npc, lines, nil, nil, reqArgs) == true
+        end
+      end
+      if not eligible then
+        local detail = reqArgs.FirstFailedRequirement
+          or (reqArgs.FailedRequirementIndex and ("req#" .. tostring(reqArgs.FailedRequirementIndex)) or nil)
+        status, why = nil, d.lines .. " not eligible" .. (detail and (": " .. tostring(detail)) or "")
+      else
+        d.npc.H2TQueued = d.npc.H2TQueued or {}
+        d.npc.H2TQueued[d.initiator] = lines
+        status, why = self:UseNpc(d.initiator, d.npc)
+      end
+    else
+      status, why = self:UseNpc(d.initiator, d.npc)
+    end
   end
   if not status then
     self.talkGathered = nil

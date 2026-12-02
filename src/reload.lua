@@ -262,9 +262,9 @@ local function startPlayers()
     if gateState then
       gateState.exitVoteFromDoor = public.exitVote
       -- H5: a world write request from the local Crossroads (the gate's routed use).
-      gateState.hubClaim = function(kind, target, arg, multi)
+      gateState.hubClaim = function(kind, target, arg, multi, acts, onAnswer)
         if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
-        return playerClient.client:hubClaim(kind, target, arg, multi)
+        return playerClient.client:hubClaim(kind, target, arg, multi, acts, onAnswer)
       end
       -- H7: a main story gift from the local Crossroads.
       gateState.hubGift = function(npc, resource, amount, lines)
@@ -276,10 +276,10 @@ local function startPlayers()
         if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
         return playerClient.client:hubBuy(op, item)
       end
-      -- H7: main story lines chosen in the local Crossroads become a sync request.
-      gateState.hubTalk = function(npc, lines)
+      -- H7/D089: main story lines chosen in the local Crossroads become a sync request.
+      gateState.hubTalk = function(npc, lines, x, y)
         if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
-        return playerClient.client:hubTalk(npc, lines)
+        return playerClient.client:hubTalk(npc, lines, x, y)
       end
       -- Test marks (trio hub mainline): a line treated as main story or not on this window.
       gateState.isMainlineTest = function(name)

@@ -81,6 +81,7 @@ function Menu.publish(control, game, state)
       -- World write requests from the local Crossroads (H5).
       for _, line in ipairs(game:HubClaimLines()) do report:write(line .. "\n") end
       for _, line in ipairs(game:HubTalkLines()) do report:write(line .. "\n") end
+      for _, line in ipairs(game:WorldClockLines()) do report:write(line .. "\n") end
       -- Dialogue and its choice vote (D056/D057).
       for _, line in ipairs(game:TalkLines()) do report:write(line .. "\n") end
     -- The story scenes (M0 G11-G13): the Fated List, the remembrance, the end credits.

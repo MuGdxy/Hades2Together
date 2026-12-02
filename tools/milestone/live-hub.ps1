@@ -145,11 +145,12 @@ function GuestLocal([string]$Guest) {
     $persist = @($lines | Where-Object { $_.StartsWith('gatePersist ', [StringComparison]::Ordinal) })[0]
     $enemies = @($lines | Where-Object { $_.StartsWith('registry ActiveEnemies ', [StringComparison]::Ordinal) })[0]
     return [ordered]@{ mode = Field $hub 'mode'; installed = Field $hub 'installed'; localHub = Field $hub 'localHub'; kind = Field $hub 'kind'
+        entries = Field $hub 'entries'; lastEntry = Field $hub 'lastEntry'; flashback = Field $hub 'flashback'
         installs = Field $hub 'installs'; leaves = Field $hub 'leaves'; errors = Field $hub 'errors'; error = Field $hub 'error'
         gateMode = Field $mode 'mode'; localPassed = Field $mode 'localPassed'; platform = Field $platform 'total'; persist = Field $persist 'total'
         localUnits = Field $enemies 'count'; view = GuestView $Guest }
 }
-function LocalText($l) { return "mode=$($l.mode) map=$($l.localHub) kind=$($l.kind) installs=$($l.installs) leaves=$($l.leaves) gate=$($l.gateMode) passed=$($l.localPassed) localUnits=$($l.localUnits) platform=$($l.platform) persist=$($l.persist) err=$($l.errors)/$($l.error)" }
+function LocalText($l) { return "mode=$($l.mode) map=$($l.localHub) kind=$($l.kind) installs=$($l.installs) entries=$($l.entries)/$($l.lastEntry) flashback=$($l.flashback) leaves=$($l.leaves) gate=$($l.gateMode) passed=$($l.localPassed) localUnits=$($l.localUnits) platform=$($l.platform) persist=$($l.persist) err=$($l.errors)/$($l.error)" }
 
 # ---- H2: puppet mode <-> local mode (docs/research/hub-local.md §2, §6 H2) ------------
 Section 'h2' {
@@ -671,6 +672,340 @@ Section 'h7buy' {
 }
 
 # ---- the night's end: all seats down -> the hub in local mode (down task, D061-3/D084-3; lead 2026-12-02) ----
+# ---- The world clock (serialcheck 2026-12-02): time passes once, on the authority ----
+Section 'clock' {
+    $plot = $Plot; $grow = 8; $ticks = 3
+    Note "## clock pre-state: both guests local in Hub_Main; plot $plot planted, $grow ticks to grow"
+    $null = Trio @('reset', 'new', 'Hub_Main', '--preset', 'P1-pre', '--night', 'F_Combat05',
+        '--set', 'GameState.WorldUpgradesViewed.WorldUpgradeGarden=true', '--set', 'GameState.WorldUpgrades.WorldUpgradeGarden=true',
+        '--set', 'GameState.WorldUpgradesAdded.WorldUpgradeGarden=true', '--set', "GameState.GardenPlots[$plot]={}",
+        '--set', "GameState.GardenPlots[$plot].SeedName=SeedMystery", '--set', "GameState.GardenPlots[$plot].OutcomeKey=1",
+        '--set', "GameState.GardenPlots[$plot].GrowTimeRemaining=$grow", '--set', "GameState.GardenPlots[$plot].ReadyForHarvest=false")
+    $null = Trio @('wait', 'guests=Hub_Main', '--timeout', '60')
+    $null = WaitCheck 1 { param($c) $c.checks -ge 2 } 60
+    $null = WaitCheck 2 { param($c) $c.checks -ge 2 } 60
+    function PlotLeft([int]$Seat) { $r = (Trio @('hub', 'get', "$Seat", "GardenPlots.$plot.GrowTimeRemaining")).reply; if ("$r" -cmatch 'value=(\S+)') { return $Matches[1] }; return "$r" }
+    $a0 = Read-State @("GameState.GardenPlots[$plot].GrowTimeRemaining")
+    $p1, $p2 = (PlotLeft 1), (PlotLeft 2)
+
+    Note "## clock a: both seats stay in their local Crossroads (retail single player: no time passes by staying)"
+    Start-Sleep -Seconds 15
+    $a1 = Read-State @("GameState.GardenPlots[$plot].GrowTimeRemaining")
+    $q1, $q2 = (PlotLeft 1), (PlotLeft 2)
+    $w1 = ServerLine 'worldClock'
+    $ok = @((Check ("$($a0["GameState.GardenPlots[$plot].GrowTimeRemaining"])" -ceq "$grow" -and $p1 -ceq "$grow" -and $p2 -ceq "$grow") "clock pre: the plot has $grow ticks to grow everywhere (authority $($a0["GameState.GardenPlots[$plot].GrowTimeRemaining"]), G1 $p1, G2 $p2)"),
+        (Check ("$($a1["GameState.GardenPlots[$plot].GrowTimeRemaining"])" -ceq "$grow" -and $q1 -ceq "$grow" -and $q2 -ceq "$grow" -and $w1 -cmatch 'calls=0 ') "clock a: 15 s later still $grow everywhere, no clock call ($w1; G1 $q1, G2 $q2)"))
+    Row 'clock-a 世界时钟：停留不走时' "两访客本地 Hub_Main；地块 $plot 剩 $grow" '两席各自停留 15 s' ("权威 $($a1["GameState.GardenPlots[$plot].GrowTimeRemaining"])；G1 $q1；G2 $q2；$w1") (@($ok) -notcontains $false)
+
+    Note "## clock b: seat 1's local hub event passes $ticks ticks (the call its line function makes): once, on the authority"
+    $t = Trio @('hub', 'tick', '1', 'GardenTimeTick', "$ticks")
+    $want = $grow - $ticks
+    $until = [DateTime]::UtcNow.AddSeconds(20)
+    do { $r1, $r2 = (PlotLeft 1), (PlotLeft 2); if ($r1 -ceq "$want" -and $r2 -ceq "$want") { break }; Start-Sleep -Milliseconds 300 } while ([DateTime]::UtcNow -lt $until)
+    Start-Sleep -Seconds 3
+    $r1, $r2 = (PlotLeft 1), (PlotLeft 2)
+    $a2 = Read-State @("GameState.GardenPlots[$plot].GrowTimeRemaining")
+    $w2 = ServerLine 'worldClock'
+    $k1, $k2 = (GuestLine 1 'gateClock '), (GuestLine 2 'gateClock ')
+    $ok = @((Check ("$($a2["GameState.GardenPlots[$plot].GrowTimeRemaining"])" -ceq "$want") "clock b: the authority's plot $grow -> $want (retail's single-player tick of $ticks)"),
+        (Check ($r1 -ceq "$want" -and $r2 -ceq "$want") "clock b: both guests read $want (G1 $r1, G2 $r2)"),
+        (Check ($w2 -cmatch 'calls=1 ' -and $w2 -cmatch "GardenTimeTick=$ticks ") "clock b: one clock call of $ticks ticks ($w2)"),
+        (Check ((Field $k1 'asked') -ceq '1' -and (Field $k2 'asked') -ceq '0') "clock b: asked by seat 1 only, no local tick ($k1; $k2)"))
+    Row 'clock-b 世界时钟：一次走时' "地块 $plot 剩 $grow" "席1 本地事件走时 $ticks（trio hub tick 1 GardenTimeTick $ticks：本地门禁转为时间申请）（$($t.reply)）" ("权威 $($a2["GameState.GardenPlots[$plot].GrowTimeRemaining"])；G1 $r1；G2 $r2；$w2；G1 $k1；G2 $k2") (@($ok) -notcontains $false)
+}
+
+# ---- H5 (vow altar lease): one writer of the vows; the close's actions run on the authority (§1.3 (b)) ----
+Section 'h5shrine' {
+    $vow = 'EnemyDamageShrineUpgrade'; $altar = '589694'
+    Note "## H5s pre-state: preset P2 (the altar unlocked by retail ShrineUnlocked); both guests local in Hub_PreRun at the altar; $vow 0"
+    # Preset P2 (one underworld clear in RunHistory, Chronos killed, I_Boss01 entered): retail's ShrineUnlocked holds.
+    $null = Trio @('reset', 'new', 'Hub_Main', '--preset', 'P2', '--night', 'F_Combat05', '--set', 'GameState.ScreensViewed.Shrine=true',
+        '--set', "GameState.ShrineUpgrades.$vow=0")
+    $null = Trio @('wait', 'guests=Hub_Main', '--timeout', '60')
+    foreach ($seat in 1, 2) {
+        $null = Trio @('hub', 'switch', "$seat", 'Hub_PreRun')
+        $until = [DateTime]::UtcNow.AddSeconds(30)
+        do { $pos = ServerLine 'hubPositions'; if ($pos -cmatch "(\A| )${seat}:Hub_PreRun:") { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    }
+    $until = [DateTime]::UtcNow.AddSeconds(30)
+    do { $m1, $m2 = (GuestLine 1 'hubMerge '), (GuestLine 2 'hubMerge '); if ((Field $m1 'open') -ceq 'none' -and (Field $m2 'open') -ceq 'none') { break }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $until)
+    $pre = Read-State @("GameState.ShrineUpgrades.$vow")
+
+    Note "## H5s-a seat 1 uses the altar: the lease is its; seat 2's use is refused while it holds it"
+    $u1 = Trio @('hub', 'use', '1', $altar)
+    $until = [DateTime]::UtcNow.AddSeconds(15)
+    do { $g1 = GuestLine 1 'gateShrine '; if ((Field $g1 'open') -ceq 'true') { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    $u2 = Trio @('hub', 'use', '2', $altar)
+    $until = [DateTime]::UtcNow.AddSeconds(15)
+    do { $g2 = GuestLine 2 'gateShrine '; if ([int](Field $g2 'denied') -ge 1) { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    $c0 = ServerLine 'hubClaim'
+    $ok = @((Check ((Field $g1 'granted') -ceq '1' -and (Field $g1 'open') -ceq 'true') "H5s-a seat 1 holds the lease, its retail screen open ($g1)"),
+        (Check ((Field $g2 'denied') -ceq '1' -and (Field $g2 'open') -ceq 'false' -and "$(Field $g2 'last')" -cmatch 'held_by_seat_1') "H5s-a seat 2 refused, nothing opened ($g2)"),
+        (Check ((Field $c0 'shrine') -ceq '1') "H5s-a the authority: seat 1 holds it ($c0)"))
+    Row 'H5s-a 誓约台：租约' "预设 P2（原版 ShrineUnlocked 成立），两访客本地 Hub_PreRun；$vow=$($pre["GameState.ShrineUpgrades.$vow"])" "席1 本地用誓约台（$($u1.reply)），随后席2 也用（$($u2.reply)）" ("G1 $g1；G2 $g2；权威 $c0") (@($ok) -notcontains $false)
+
+    Note "## H5s-b seat 1 raises $vow twice on its screen and closes it: the actions run on the authority, every seat sees the vow"
+    $r1 = Trio @('hub', 'shrine', '1', 'up', $vow); $r2 = Trio @('hub', 'shrine', '1', 'up', $vow)
+    $mid = Read-State @("GameState.ShrineUpgrades.$vow")
+    $l1 = (Trio @('hub', 'get', '1', "ShrineUpgrades.$vow")).reply
+    $cl = Trio @('hub', 'shrine', '1', 'close')
+    $until = [DateTime]::UtcNow.AddSeconds(20)
+    do { $c1 = ServerLine 'hubClaim'; if ($c1 -cmatch 'leaseLast=1:closed:') { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    $until = [DateTime]::UtcNow.AddSeconds(20)
+    do {
+        $h1, $h2 = (GuestLine 1 'hubClaim '), (GuestLine 2 'hubClaim ')
+        $v1, $v2 = (Trio @('hub', 'get', '1', "ShrineUpgrades.$vow")).reply, (Trio @('hub', 'get', '2', "ShrineUpgrades.$vow")).reply
+        if ((Field $h1 'installed') -ceq 'true' -and "$v1" -cmatch 'value=2\b' -and "$v2" -cmatch 'value=2\b') { break }
+        Start-Sleep -Milliseconds 300
+    } while ([DateTime]::UtcNow -lt $until)
+    $post = Read-State @("GameState.ShrineUpgrades.$vow", 'GameState.SpentShrinePointsCache')
+    $ok = @((Check ("$l1" -cmatch 'value=2\b' -and "$($mid["GameState.ShrineUpgrades.$vow"])" -cmatch '\A0?\z') "H5s-b during the lease the vow is seat 1's screen only (guest 1 $l1; authority $($mid["GameState.ShrineUpgrades.$vow"]))"),
+        (Check ($c1 -cmatch 'shrine=none' -and $c1 -cmatch 'leaseLast=1:closed:2/2') "H5s-b the close ran both actions and ended the lease ($c1)"),
+        (Check ("$($post["GameState.ShrineUpgrades.$vow"])" -ceq '2') "H5s-b the authority's vow $vow=2 (spent $($post['GameState.SpentShrinePointsCache']))"),
+        (Check ("$v1" -cmatch 'value=2\b' -and "$v2" -cmatch 'value=2\b') "H5s-b both guests hold the vow ($v1; $v2)"),
+        (Check ((Field $h1 'lease') -ceq 'none') "H5s-b guest 1's lease ended ($h1)"))
+    Row 'H5s-b 誓约台：关闭提交' "席1 持租约、界面打开" "席1 在界面上把 $vow 提两级（$($r1.reply)；$($r2.reply)）后关闭（$($cl.reply)）" ("期间 G1 $l1、权威 $($mid["GameState.ShrineUpgrades.$vow"])；权威 $c1；权威 $vow=$($post["GameState.ShrineUpgrades.$vow"])；G1 $v1；G2 $v2") (@($ok) -notcontains $false)
+
+    Note "## H5s-c the lease is free again: seat 2 opens the altar"
+    $u3 = Trio @('hub', 'use', '2', $altar)
+    $until = [DateTime]::UtcNow.AddSeconds(15)
+    do { $g2b = GuestLine 2 'gateShrine '; if ((Field $g2b 'open') -ceq 'true') { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    $c2 = ServerLine 'hubClaim'
+    $null = Trio @('hub', 'shrine', '2', 'close') -Soft
+    $ok = @((Check ((Field $g2b 'granted') -ceq '1' -and (Field $g2b 'open') -ceq 'true' -and (Field $c2 'shrine') -ceq '2') "H5s-c seat 2 holds it now ($g2b; $c2)"))
+    Row 'H5s-c 誓约台：释放后他席可用' '席1 已关闭' "席2 本地用誓约台（$($u3.reply)）" ("G2 $g2b；权威 $c2") (@($ok) -notcontains $false)
+}
+
+# ---- D085: the night's end plays Moros's main story lines (DeathPresentation's
+# DoomAppearancePresentation, RoomPresentation.lua:1631, 1676-1711) as a shared
+# dialogue whose initiator is the night's hero (killHeroAs), gathering no one ----
+function ServerLines([string]$Word) {
+    return @((ProfileFile 'server' 'status.txt') -split "`r?`n" | Where-Object { $_.StartsWith("$Word ", [StringComparison]::Ordinal) })
+}
+Section 'nightquest' {
+    $lines = 'MorosGrantsQuestLog'
+    Note "## nightquest pre-state: F_Combat02 cleared (puppet mode); the world has the quest log (WorldUpgradeQuestLog), $lines not heard"
+    $null = Trio @('reset', 'new', 'F_Combat02', '--preset', 'P1-pre')
+    $null = Trio @('wait', 'guests=F_Combat02', '--timeout', '60')
+    $null = Trio @('god', 'all', 'lock'); $null = Trio @('godkeep', 'off')
+    $null = Trio @('env', 'clear'); $null = Trio @('god', 'all', 'off')
+    $null = Trio @('hp', '1', 'max'); $null = Trio @('hp', '2', 'max')
+    $null = Trio @('state', 'set', 'GameState.WorldUpgradesViewed.WorldUpgradeQuestLog=true', 'GameState.WorldUpgrades.WorldUpgradeQuestLog=true', 'GameState.WorldUpgradesAdded.WorldUpgradeQuestLog=true', "GameState.TextLinesRecord.$lines=nil")
+    $pre = Read-State @('GameState.WorldUpgradesAdded.WorldUpgradeQuestLog', "GameState.TextLinesRecord.$lines")
+    $e1, $e2 = (GuestLocal 'guest1'), (GuestLocal 'guest2')
+
+    Note "## nightquest: seat 1 down, then seat 2 takes lethal damage: the night ends as seat 2; its death presentation reaches Moros"
+    $null = Trio @('hp', '1', '1'); $null = Trio @('hurt', '1', '5')
+    $until = [DateTime]::UtcNow.AddSeconds(10)
+    do { $d = ServerLine 'down'; if ((Field $d 'seats') -cmatch '(\A|,)1:down') { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    $null = Trio @('hp', '2', '1')
+    $h = Trio @('hurt', '2', '5')
+    # The shared line on both puppet windows; only seat 2 (the initiator) advances it.
+    $s1 = $null; $s2 = $null; $adv = 0; $gat = $null; $refused = $null
+    $until = [DateTime]::UtcNow.AddSeconds(120)
+    do {
+        $hl = ServerLine 'hubLocal'; if ($hl -cmatch 'mode=local') { break }
+        $v1, $v2 = (GuestLine 1 'talkView '), (GuestLine 2 'talkView ')
+        $gl = ServerLine 'talkGather'; if ($gl -cmatch 'active=true') { $gat = $gl }
+        if ((Field $v2 'shown') -ceq 'true' -and (Field $v2 'name') -ceq $lines) {
+            if (-not $s1) { $s1, $s2 = $v1, $v2; $refused = (Trio @('talk', '1', 'advance') -Soft) }
+            $null = Trio @('talk', '2', 'advance') -Soft; $adv++
+        }
+        Start-Sleep -Milliseconds 400
+    } while ([DateTime]::UtcNow -lt $until)
+    $d = ServerLine 'down'
+    $until = [DateTime]::UtcNow.AddSeconds(60)
+    do { $a1, $a2 = (GuestLocal 'guest1'), (GuestLocal 'guest2'); if ($a1.mode -ceq 'local' -and $a2.mode -ceq 'local') { break }; Start-Sleep -Milliseconds 300 } while ([DateTime]::UtcNow -lt $until)
+    $ev = @(ServerLines 'talkMainline' | Where-Object { $_ -cmatch "name=$lines " })[0]
+    $r1, $r2 = (Trio @('hub', 'get', '1', "TextLinesRecord.$lines")).reply, (Trio @('hub', 'get', '2', "TextLinesRecord.$lines")).reply
+    $ok = @((Check ($e1.mode -ceq 'view' -and $e2.mode -ceq 'view' -and $pre['GameState.WorldUpgradesAdded.WorldUpgradeQuestLog'] -ieq 'true' -and $pre["GameState.TextLinesRecord.$lines"] -inotmatch 'true') "nightquest pre: both guests follow the combat room; quest log added, $lines not heard (G1 $($e1.mode), G2 $($e2.mode); $($pre['GameState.WorldUpgradesAdded.WorldUpgradeQuestLog']) / $($pre["GameState.TextLinesRecord.$lines"]))"),
+        (Check ((Field $d 'ended') -ceq '2:all-down' -and (Field $d 'killHeroAs') -ceq '2') "nightquest: the night ended as seat 2 ($d)"),
+        (Check ((Field $s1 'shown') -ceq 'true' -and (Field $s1 'name') -ceq $lines -and (Field $s1 'by') -ceq '2' -and (Field $s2 'by') -ceq '2') "nightquest: both windows drew $lines, initiator seat 2 ($s1; $s2)"),
+        (Check (-not $gat) "nightquest: nobody was gathered ($gat)"),
+        (Check ($ev -cmatch 'talker=2 ' -and $ev -cmatch 'present=1,2 ') "nightquest: the main story event: talker 2, heard by seats 1 and 2 ($ev)"),
+        (Check ($a1.mode -ceq 'local' -and $a2.mode -ceq 'local' -and $a1.localHub -ceq 'Hub_Main' -and $a2.localHub -ceq 'Hub_Main') "nightquest: then both guests in their own Crossroads (G1 $(LocalText $a1); G2 $(LocalText $a2))"),
+        (Check ("$r1" -cmatch 'value=true' -and "$r2" -cmatch 'value=true') "nightquest: both guests hold the record ($r1; $r2)"))
+    Note "seat 1's advance while seat 2 initiates: $($refused.result) $($refused.reply)"
+    Row '回营主线句（D085）' "F_Combat02（木偶模式），世界已有 WorldUpgradeQuestLog，$lines 未播" "席1 倒地、席2 受致死（$($h.result)）→ 原版死亡演出到 Moros；席2 推进 $adv 次" ("$d；G1 $s1；G2 $s2；集合 $(if ($gat) { $gat } else { '无' })；$ev；之后 G1 $(LocalText $a1)、G2 $(LocalText $a2)；记录 $r1 / $r2") (@($ok) -notcontains $false)
+}
+
+# ---- The night's end into the first-death Crossroads (lead, scale report): retail's death load
+# picks Flashback_Hub_Main (DeathLoopLogic.lua:178 OnDeathLoadRequirements, Flashback01Unlocked:
+# two completed runs, F_Boss01 reached this night, HecateHideAndSeekIntro01 not heard) ----
+function ViewGuard([int]$Seat) {
+    $l = GuestLine $Seat 'viewGuard '
+    return [ordered]@{ line = $l; errors = [int](Field $l 'errors'); held = [int](Field $l 'heldOnError'); drops = "$(Field $l 'drops')" }
+}
+Section 'flashback' {
+    Note "## flashback pre-state: preset P2 (two completed runs), this night reached F_Boss01; F_Combat02 cleared, puppet mode"
+    $null = Trio @('reset', 'new', 'F_Combat02', '--preset', 'P2', '--set', 'CurrentRun.RoomCountCache.F_Boss01=1',
+        '--set', 'GameState.TextLinesRecord.HecateHideAndSeekIntro01=nil')
+    $null = Trio @('wait', 'guests=F_Combat02', '--timeout', '60')
+    $null = Trio @('god', 'all', 'lock'); $null = Trio @('godkeep', 'off')
+    $null = Trio @('env', 'clear'); $null = Trio @('god', 'all', 'off')
+    $null = Trio @('hp', '1', 'max'); $null = Trio @('hp', '2', 'max')
+    $e1, $e2 = (GuestLocal 'guest1'), (GuestLocal 'guest2')
+    $vg1, $vg2 = (ViewGuard 1), (ViewGuard 2)
+
+    Note "## flashback: seat 1 down, seat 2 lethal: the night ends; retail's death load picks Flashback_Hub_Main"
+    $null = Trio @('hp', '1', '1'); $null = Trio @('hurt', '1', '5')
+    $until = [DateTime]::UtcNow.AddSeconds(10)
+    do { $d = ServerLine 'down'; if ((Field $d 'seats') -cmatch '(\A|,)1:down') { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    $null = Trio @('hp', '2', '1')
+    $h = Trio @('hurt', '2', '5')
+    $until = [DateTime]::UtcNow.AddSeconds(90)
+    do { $hl = ServerLine 'hubLocal'; if ($hl -cmatch 'mode=local') { break }; $null = Trio @('talk', '2', 'advance') -Soft; Start-Sleep -Milliseconds 400 } while ([DateTime]::UtcNow -lt $until)
+    $d = ServerLine 'down'
+    $until = [DateTime]::UtcNow.AddSeconds(60)
+    do {
+        $a1, $a2 = (GuestLocal 'guest1'), (GuestLocal 'guest2')
+        $p1, $p2 = (GuestLine 1 'hubPeers '), (GuestLine 2 'hubPeers ')
+        if ($a1.mode -ceq 'local' -and $a2.mode -ceq 'local' -and [int](Field $p1 'drawn') -gt 0 -and [int](Field $p2 'drawn') -gt 0) { break }
+        Start-Sleep -Milliseconds 400
+    } while ([DateTime]::UtcNow -lt $until)
+    $wv1, $wv2 = (ViewGuard 1), (ViewGuard 2)
+    $hs = ServerLine 'hubStream'
+    Note "server: $hl | $hs"
+    Note "guest 1: $(LocalText $a1) | $(GuestLine 1 'hubStream ') | $($wv1.line)"
+    Note "guest 2: $(LocalText $a2) | $(GuestLine 2 'hubStream ') | $($wv2.line)"
+    $ok = @((Check ($e1.mode -ceq 'view' -and $e2.mode -ceq 'view') "flashback pre: both guests follow the combat room (G1 $($e1.mode), G2 $($e2.mode))"),
+        (Check ((Field $d 'ended') -cmatch '\A2:') "flashback: the night ended as seat 2 ($d)"),
+        (Check ($hl -cmatch 'mode=local' -and $hl -cmatch 'map=Flashback_Hub_Main' -and $hl -cmatch 'entryMap=Flashback_Hub_Main') "flashback: the authority is in Flashback_Hub_Main, local mode, entered there ($hl)"),
+        (Check ([int]$a1.entries -eq [int]$e1.entries + 1 -and [int]$a2.entries -eq [int]$e2.entries + 1 -and $a1.lastEntry -ceq 'Flashback_Hub_Main' -and $a2.lastEntry -ceq 'Flashback_Hub_Main') "flashback: each guest installed one entry commit of Flashback_Hub_Main (G1 $($e1.entries)->$($a1.entries)/$($a1.lastEntry), G2 $($e2.entries)->$($a2.entries)/$($a2.lastEntry); live run 45: resume only)"),
+        (Check ($a1.mode -ceq 'local' -and $a2.mode -ceq 'local' -and $a1.localHub -ceq 'Flashback_Hub_Main' -and $a2.localHub -ceq 'Flashback_Hub_Main') "flashback: both guests in local mode in their own Flashback_Hub_Main (G1 $(LocalText $a1); G2 $(LocalText $a2))"),
+        (Check ([int](Field $p1 'drawn') -gt 0 -and [int](Field $p2 'drawn') -gt 0) "flashback: each guest draws the other seat ($p1; $p2)"),
+        (Check ($wv1.errors -eq $vg1.errors -and $wv1.held -eq $vg1.held -and $wv2.errors -eq $vg2.errors -and $wv2.held -eq $vg2.held -and $wv1.drops -ceq $vg1.drops -and $wv2.drops -ceq $vg2.drops) "flashback: viewGuard unchanged (G1 $($vg1.line) -> $($wv1.line); G2 $($vg2.line) -> $($wv2.line))"))
+    Row '一夜结束 → 首次死亡的十字路口（Flashback_Hub_Main）' 'F_Combat02（木偶模式），预设 P2，本夜到过 F_Boss01' "席1 倒地、席2 受致死（$($h.result)）" ("$d；权威 $hl；G1 $(LocalText $a1)；G2 $(LocalText $a2)；木偶 $p1 / $p2；viewGuard $($wv1.line) / $($wv2.line)") (@($ok) -notcontains $false)
+}
+
+# ---- D089: concluding Flashback_Hub_Main is a main story sync point (gather ->
+# flush -> shared dialogue HecateHideAndSeek03 -> authority runs ConcludeFlashback
+# data steps once in the initiator's context -> Hub_Main entry commit -> every
+# guest enters Hub_Main locally with SessionState.InFlashback=false) ----
+Section 'flashback_end' {
+    $npc = 'NPC_Hecate_Story_01'; $lines = 'HecateHideAndSeek03'
+    Note "## flashback_end pre-state: CLI reset directly into Flashback_Hub_Main (P2, F_Boss01 visited, intro cleared)"
+    $null = Trio @('reset', 'new', 'Flashback_Hub_Main', '--preset', 'P2', '--set', 'CurrentRun.RoomCountCache.F_Boss01=1',
+        '--set', 'GameState.TextLinesRecord.HecateHideAndSeekIntro01=nil')
+    # Wait for authority and both guests in Flashback_Hub_Main local mode with InFlashback=true,
+    # and advance the stock SetupFlashback01 intro narration on authority and both guests (polled, D053).
+    $until = [DateTime]::UtcNow.AddSeconds(90)
+    do {
+        $hl0 = ServerLine 'hubLocal'
+        $e1, $e2 = (GuestLocal 'guest1'), (GuestLocal 'guest2')
+        $null = Trio @('talk', '1', 'advance') -Soft
+        if ($hl0 -cmatch 'mode=local' -and $hl0 -cmatch 'map=Flashback_Hub_Main' -and $hl0 -cmatch 'flashback=true' -and
+            $e1.mode -ceq 'local' -and $e1.localHub -ceq 'Flashback_Hub_Main' -and $e1.flashback -ceq 'true' -and
+            $e2.mode -ceq 'local' -and $e2.localHub -ceq 'Flashback_Hub_Main' -and $e2.flashback -ceq 'true') { break }
+        Start-Sleep -Milliseconds 400
+    } while ([DateTime]::UtcNow -lt $until)
+    # Wait until SetupFlashback01 finished its intro narration (HecateHideAndSeekIntro01) on authority
+    # and both guests, and Hecate is active everywhere (polled, D053).
+    $until = [DateTime]::UtcNow.AddSeconds(60)
+    $nr2 = $null
+    do {
+        $null = Trio @('talk', '1', 'advance') -Soft
+        $n1 = Trio @('hub', 'next', '1') -Soft
+        $n2 = Trio @('hub', 'next', '2') -Soft
+        $tv1 = GuestLine 1 'talkView '
+        $nr2 = Trio @('hub', 'near', '2', $npc) -Soft
+        $authHec = ((Trio @('npc', 'list') -Soft).rows | Where-Object { "$_" -cmatch "name=$npc " })[0]
+        $introAuth = (Read-State @('GameState.TextLinesRecord.HecateHideAndSeekIntro01'))['GameState.TextLinesRecord.HecateHideAndSeekIntro01']
+        $introG1 = (Trio @('hub', 'get', '1', 'TextLinesRecord.HecateHideAndSeekIntro01') -Soft).reply
+        $introG2 = (Trio @('hub', 'get', '2', 'TextLinesRecord.HecateHideAndSeekIntro01') -Soft).reply
+        if ($nr2 -and $authHec -and "$introAuth" -ieq 'true' -and "$introG1" -cmatch 'value=true' -and "$introG2" -cmatch 'value=true' -and
+            (Field $tv1 'shown') -ceq 'false' -and
+            "$($n1.reply)" -cmatch 'playing=false' -and "$($n2.reply)" -cmatch 'playing=false') { break }
+        Start-Sleep -Milliseconds 400
+    } while ([DateTime]::UtcNow -lt $until)
+    # Move seat 1 far away from seat 2 (Hecate) so D089 gathering is observed before seat 1 arrives.
+    $p2Pos = ServerPos 2
+    $null = Trio @('hub', 'teleport', '1', "$($p2Pos.x + 800)", "$($p2Pos.y)")
+    $until = [DateTime]::UtcNow.AddSeconds(15)
+    do {
+        $p1Pos = ServerPos 1
+        if ($p1Pos -and [Math]::Abs($p1Pos.x - $p2Pos.x) -ge 400) { break }
+        Start-Sleep -Milliseconds 200
+    } while ([DateTime]::UtcNow -lt $until)
+    $e1, $e2 = (GuestLocal 'guest1'), (GuestLocal 'guest2')
+    $vg1, $vg2 = (ViewGuard 1), (ViewGuard 2)
+    $hlBefore = ServerLine 'hubLocal'
+    $concludesBefore = [int](Field $hlBefore 'concludes')
+    $id0 = Field (TalkSyncLine) 'id'
+
+    Note "## D089a seat 2 triggers $lines at $npc while seat 1 is far: gathering with D065/D066 prompt"
+    $tk = Trio @('hub', 'talk', '2', $npc, $lines)
+    $until = [DateTime]::UtcNow.AddSeconds(20)
+    do {
+        $tl = TalkSyncLine
+        $gv1, $gv2 = (GuestLine 1 'talkGatherView '), (GuestLine 2 'talkGatherView ')
+        if ((Field $tl 'id') -cne $id0 -and $tl -cmatch 'state=gathering' -and $tl -cmatch 'missing=1:far' -and
+            (Field $gv1 'shown') -ceq 'true' -and (Field $gv2 'shown') -ceq 'true') { break }
+        Start-Sleep -Milliseconds 200
+    } while ([DateTime]::UtcNow -lt $until)
+    $ok = @((Check ($hlBefore -cmatch 'map=Flashback_Hub_Main' -and $hlBefore -cmatch 'flashback=true' -and $e1.flashback -ceq 'true' -and $e2.flashback -ceq 'true') "D089 pre: authority and both guests in Flashback_Hub_Main with InFlashback=true ($hlBefore; G1 $(LocalText $e1); G2 $(LocalText $e2))"),
+        (Check ($tl -cmatch "lines=$lines " -and $tl -cmatch 'initiator=2 ' -and $tl -cmatch 'state=gathering' -and $tl -cmatch 'missing=1:far') "D089a gathering as initiator seat 2, missing seat 1 far ($tl)"),
+        (Check ((Field $gv1 'shown') -ceq 'true' -and (Field $gv2 'shown') -ceq 'true' -and (Field $gv2 'by') -ceq '2' -and (Field $gv2 'name') -ceq $lines) "D089a D065/D066 gather prompt shown on both guests (G1 $gv1; G2 $gv2)"))
+    Row 'D089a 闪回结束：集合与提示' "CLI 前态进入 Flashback_Hub_Main（InFlashback=true），席2 在 $npc 旁，席1 远离（+800）" "席2 本地触发 $lines（trio hub talk 2 $npc $lines：$($tk.reply)）" ("权威 $tl；G1 $gv1；G2 $gv2") (@($ok) -notcontains $false)
+
+    Note "## D089b seat 1 gathers -> flush -> shared $lines (initiator seat 2) -> ConcludeFlashback -> Hub_Main local mode"
+    $nr1 = Trio @('hub', 'near', '1', $npc)
+    $until = [DateTime]::UtcNow.AddSeconds(30)
+    $s1 = $null; $s2 = $null
+    do {
+        $tlPlay = TalkSyncLine
+        if ($tlPlay -cmatch 'state=failed') { break }
+        $v1, $v2 = (GuestLine 1 'talkView '), (GuestLine 2 'talkView ')
+        if ((Field $v1 'shown') -ceq 'true' -and (Field $v1 'name') -ceq $lines) { $s1 = $v1 }
+        if ((Field $v2 'shown') -ceq 'true' -and (Field $v2 'name') -ceq $lines) { $s2 = $v2 }
+        if ($tlPlay -cmatch 'state=playing' -and $s1 -and $s2) { break }
+        Start-Sleep -Milliseconds 200
+    } while ([DateTime]::UtcNow -lt $until)
+    # Initiator (seat 2) advances all lines of HecateHideAndSeek03 until authority enters Hub_Main.
+    $adv = 0
+    $until = [DateTime]::UtcNow.AddSeconds(90)
+    do {
+        $hl = ServerLine 'hubLocal'
+        $tlDone = TalkSyncLine
+        if ($tlDone -cmatch 'state=failed') { break }
+        if ($hl -cmatch 'mode=local' -and $hl -cmatch 'map=Hub_Main' -and $hl -cmatch 'flashback=false' -and $tlDone -cmatch 'state=done') { break }
+        $v1, $v2 = (GuestLine 1 'talkView '), (GuestLine 2 'talkView ')
+        if ((Field $v1 'shown') -ceq 'true' -and (Field $v1 'name') -ceq $lines -and -not $s1) { $s1 = $v1 }
+        if ((Field $v2 'shown') -ceq 'true' -and (Field $v2 'name') -ceq $lines -and -not $s2) { $s2 = $v2 }
+        $null = Trio @('talk', '2', 'advance') -Soft
+        $adv++
+        Start-Sleep -Milliseconds 350
+    } while ([DateTime]::UtcNow -lt $until)
+    # Wait for both guests to install Hub_Main locally with InFlashback=false, puppets drawn > 0, hold released.
+    $until = [DateTime]::UtcNow.AddSeconds(60)
+    do {
+        $a1, $a2 = (GuestLocal 'guest1'), (GuestLocal 'guest2')
+        $p1, $p2 = (GuestLine 1 'hubPeers '), (GuestLine 2 'hubPeers ')
+        $m1, $m2 = (GuestLine 1 'hubMerge '), (GuestLine 2 'hubMerge ')
+        if ($a1.mode -ceq 'local' -and $a2.mode -ceq 'local' -and $a1.localHub -ceq 'Hub_Main' -and $a2.localHub -ceq 'Hub_Main' -and
+            $a1.flashback -ceq 'false' -and $a2.flashback -ceq 'false' -and
+            [int](Field $p1 'drawn') -gt 0 -and [int](Field $p2 'drawn') -gt 0 -and
+            (Field $m1 'open') -ceq 'none' -and (Field $m2 'open') -ceq 'none') { break }
+        Start-Sleep -Milliseconds 400
+    } while ([DateTime]::UtcNow -lt $until)
+    $wv1, $wv2 = (ViewGuard 1), (ViewGuard 2)
+    $authRec = (Read-State @("GameState.TextLinesRecord.$lines"))["GameState.TextLinesRecord.$lines"]
+    $r1 = (Trio @('hub', 'get', '1', "TextLinesRecord.$lines")).reply
+    $r2 = (Trio @('hub', 'get', '2', "TextLinesRecord.$lines")).reply
+    $hl = ServerLine 'hubLocal'
+    $tlDone = TalkSyncLine
+    Note "server: $hl | $tlDone | authRec=$authRec"
+    Note "guest 1: $(LocalText $a1) | $p1 | $m1 | $r1 | $($wv1.line)"
+    Note "guest 2: $(LocalText $a2) | $p2 | $m2 | $r2 | $($wv2.line)"
+    $ok = @((Check ($s1 -and $s2 -and (Field $s1 'by') -ceq '2' -and (Field $s2 'by') -ceq '2') "D089b both guests presented $lines with initiator=2 (G1 $s1; G2 $s2)"),
+        (Check ($tlDone -cmatch 'state=done' -and $hl -cmatch 'mode=local' -and $hl -cmatch 'map=Hub_Main' -and $hl -cmatch 'flashback=false' -and [int](Field $hl 'concludes') -eq ($concludesBefore + 1)) "D089b authority concluded once and loaded Hub_Main ($hl; $tlDone; $adv advances)"),
+        (Check ($a1.mode -ceq 'local' -and $a2.mode -ceq 'local' -and $a1.localHub -ceq 'Hub_Main' -and $a2.localHub -ceq 'Hub_Main' -and $a1.flashback -ceq 'false' -and $a2.flashback -ceq 'false' -and [int]$a1.entries -eq ([int]$e1.entries + 1) -and [int]$a2.entries -eq ([int]$e2.entries + 1) -and $a1.lastEntry -ceq 'Hub_Main' -and $a2.lastEntry -ceq 'Hub_Main') "D089b both guests entered Hub_Main locally with InFlashback=false (G1 $(LocalText $a1); G2 $(LocalText $a2))"),
+        (Check ([int](Field $p1 'drawn') -gt 0 -and [int](Field $p2 'drawn') -gt 0 -and (Field $m1 'open') -ceq 'none' -and (Field $m2 'open') -ceq 'none') "D089b puppets drawn > 0 and merge holds released (G1 $p1 $m1; G2 $p2 $m2)"),
+        (Check ("$authRec" -ieq 'true' -and "$r1" -cmatch 'value=true' -and "$r2" -cmatch 'value=true') "D089b world TextLinesRecord.$lines=true on authority and both guests (auth=$authRec; G1 $r1; G2 $r2)"),
+        (Check ($wv1.errors -eq $vg1.errors -and $wv1.held -eq $vg1.held -and $wv2.errors -eq $vg2.errors -and $wv2.held -eq $vg2.held -and $wv1.drops -ceq $vg1.drops -and $wv2.drops -ceq $vg2.drops) "D089b viewGuard unchanged (G1 $($vg1.line) -> $($wv1.line); G2 $($vg2.line) -> $($wv2.line))"))
+    Row 'D089b 闪回结束：执行与全队进入 Hub_Main' 'D089a 后态（集合中）' "席1 到 $npc 旁（$($nr1.reply)）；席2 推进对话（trio talk 2 advance × $adv）" ("权威 $hl；$tlDone；G1 $(LocalText $a1)；G2 $(LocalText $a2)；木偶 $p1 / $p2；记录 auth=$authRec / $r1 / $r2；viewGuard $($wv1.line) / $($wv2.line)") (@($ok) -notcontains $false)
+}
+
 Section 'night' {
     Note "## night pre-state: F_Combat02 cleared (puppet mode), both seats standing at full health"
     $null = Trio @('reset', 'new', 'F_Combat02', '--preset', 'P1-pre')
@@ -731,6 +1066,10 @@ Section 'h7gift' {
     do {
         $tl = TalkSyncLine
         if ($tl -cmatch 'state=(done|failed)') { break }
+        # Each window's line while shown (live run 41 sampled once, before the first line).
+        $v1, $v2 = (GuestLine 1 'talkView '), (GuestLine 2 'talkView ')
+        if ((Field $v1 'shown') -ceq 'true' -and (Field $s1 'shown') -cne 'true') { $s1 = $v1 }
+        if ((Field $v2 'shown') -ceq 'true' -and (Field $s2 'shown') -cne 'true') { $s2 = $v2 }
         $null = Trio @('talk', '1', 'advance') -Soft
         $null = Trio @('talk', '1', 'vote', '1') -Soft; $null = Trio @('talk', '2', 'vote', '1') -Soft
         $adv++

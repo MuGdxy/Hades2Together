@@ -183,7 +183,14 @@ function Client:accept(msg)
   end
   if msg.t == "hubClaimResult" and Messages.validHubClaimResult(msg) then
     self.view.hub = self.view.hub or HubLocal.new()
-    return HubLocal.claimResult(self.view.hub, msg)
+    local done = HubLocal.claimResult(self.view.hub, msg)
+    local onAnswer = self.claimAnswers and self.claimAnswers[msg.id]
+    if onAnswer then
+      self.claimAnswers[msg.id] = nil
+      local ok, err = pcall(onAnswer, msg)
+      if not ok then self.view.hub.error = "claim answer: " .. tostring(err) end
+    end
+    return done
   end
   if (msg.t == "hubMergeReq" and Messages.validHubMergeReq(msg)) or (msg.t == "hubMergeDone" and Messages.validHubMergeDone(msg)) then
     self.view.hub = self.view.hub or HubLocal.new()
@@ -370,19 +377,28 @@ function Client:hubBuy(op, item)
   return sendRequest(self, Messages.hubBuy(op, item))
 end
 
--- H7: main story lines chosen locally (the gate's refused PlayTextLines).
-function Client:hubTalk(npc, lines)
+-- H7/D089: main story lines chosen locally (the gate's refused PlayTextLines).
+function Client:hubTalk(npc, lines, x, y)
   if not self.playerId then return nil, "seat not assigned" end
-  return sendRequest(self, Messages.hubTalk(npc, lines))
+  return sendRequest(self, Messages.hubTalk(npc, lines, x, y))
 end
 
 -- H5: a world write request (the gate's routed local use); the id is this client's.
-function Client:hubClaim(kind, target, arg, multi)
+-- onAnswer(msg): called with its hubClaimResult (the gate's continuation: the
+-- vow altar's screen opens once its lease is granted).
+function Client:hubClaim(kind, target, arg, multi, acts, onAnswer)
   if not self.playerId then return nil, "seat not assigned" end
   self.claimSerial = (self.claimSerial or 0) + 1
   local id = self.claimSerial
-  local ok, why = sendRequest(self, Messages.hubClaim(id, kind, target, arg, multi))
-  if ok and self.view.hub then HubLocal.claimSent(self.view.hub, id, kind, target) end
+  local ok, why = sendRequest(self, Messages.hubClaim(id, kind, target, arg, multi, acts))
+  if ok then
+    self.view.hub = self.view.hub or HubLocal.new()
+    HubLocal.claimSent(self.view.hub, id, kind, target)
+    if type(onAnswer) == "function" then
+      self.claimAnswers = self.claimAnswers or {}
+      self.claimAnswers[id] = onAnswer
+    end
+  end
   return ok, why
 end
 

@@ -1250,7 +1250,15 @@ function Ctx.refresh(s, g, stockSeat, bound, online, identities)
   s.seats, s.seatOf, s.idHero = seats, seatOf, idHero
   s.online = online or {}
   -- Representative seat (D049): online and live.
-  local function eligible(seat) return s.online[seat] and live(seats[seat]) end
+  -- In the Crossroads (CurrentHubRoom set) retail keeps the ended night's
+  -- IsDead = true on the stock hero: it is not a combat down-state, so the
+  -- stock hero stays eligible and the rest hero stays s.stock (D089: Hub
+  -- dialogues such as HecateHideAndSeek01..03 require CurrentRun.Hero.IsDead).
+  local hub = rawget(g, "CurrentHubRoom")
+  local inHub = type(hub) == "table" and type(rawget(hub, "Name")) == "string"
+  local function eligible(seat)
+    return s.online[seat] and (live(seats[seat]) or (inHub and seats[seat] == s.stock))
+  end
   local order = {}
   for seat in pairs(seats) do order[#order + 1] = seat end
   table.sort(order)
@@ -1265,7 +1273,7 @@ function Ctx.refresh(s, g, stockSeat, bound, online, identities)
   end
   if repSeat ~= s.repSeat then bump(s, "representativeChange") end
   s.repSeat = repSeat
-  s.rep = repSeat and seats[repSeat] or s.stock
+  s.rep = (inHub and s.stock) or (repSeat and seats[repSeat]) or s.stock
   -- Value at rest: the representative while the context is on.
   if run and Ctx.active(s) and s.rep then
     setHero(s, run, s.rep)

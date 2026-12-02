@@ -782,7 +782,9 @@ end
 -- are reached only by their seat; world keys by everyone (global) unless
 -- they stand on one map (the garden plots of Hub_Main: DeathLoopData.lua:4083
 -- HubGardenPlot in Hub_Main's obstacles).
-SeatState.REACH = { GardenPlots = "map:Hub_Main" }
+-- (GardenPlots is global: every map load's DoPatches iterates it, PatchLogic.lua:52,
+-- and the world clock writes it on any map, GardenLogic.lua:160; serialcheck 2026-12-02.)
+SeatState.REACH = {}
 function SeatState.reach(row)
   if row.part == "display" then return "display" end
   if home(row) == P then return "personal" end
