@@ -172,7 +172,7 @@ try {
     # Damage taken after the action: ticks k+1..cf; a tick between the two action reads
     # (before/after differ) may or may not have hit: either loss is accepted.
     function Loss([double]$From, [double]$To) { $sum = 0; for ($c = $From + 1; $c -le $To; $c++) { $sum += 1 + $c }; return $sum }
-    $expect = @(30 - (Loss $ka $cf), 30 - (Loss $kb $cf)) | Select-Object -Unique
+    $expect = @((30 - (Loss $ka $cf)), (30 - (Loss $kb $cf))) | Select-Object -Unique
     Note "S result: cumulative 1:$($x[1]) 2:$($x[2]) hp $hp1/$hp2 (expected hp $($expect -join ' or '); a shared value would step by 2 and differ between the seats)"
     if ($x[1] -cne $x[2]) { Fail "S: cumulative 1:$($x[1]) 2:$($x[2]) differ" }
     if ($cf -lt $target) { Fail "S: cumulative $cf, expected at least $target" }
