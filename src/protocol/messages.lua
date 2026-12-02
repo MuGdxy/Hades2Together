@@ -192,7 +192,14 @@ local ENTITY_NUMBERS = { "x", "y", "a", "vx", "vy", "hp", "mhp", "vis", "sc", "s
 local ACT_PHASES = set("charge", "fire", "recover", "spawn")
 Messages.ACT_PHASES = ACT_PHASES
 local ACT_FIELDS = set("w", "ph", "t0")
-local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat")
+local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "fb", "cr")
+-- The story scenes (M0 G12/G13, docs/story.md): the remembrance (hack/flashback.lua:
+-- by = the seat playing the form, ph = on | back) and the end credits
+-- (hack/credits.lua: ph, el = scroll seconds so far, dur = the schedule's length).
+local FLASHBACK_FIELDS = set("by", "form", "ph")
+local FLASHBACK_PHASES = set("on", "back")
+local CREDITS_FIELDS = set("ph", "el", "dur")
+local CREDITS_PHASES = set("finale", "scroll", "ended", "done")
 -- Cross-room exit vote (D039, authority/exit_vote.lua): the prompt is state.
 local EXIT_FIELDS = set("id", "door", "to", "reward", "initiator", "t0", "deadline", "left", "votes", "res")
 local EXIT_VOTES = set("confirm", "cancel", "pending", "offline")
@@ -296,8 +303,21 @@ function Messages.validDialogue(d)
     and optional(vote.res, function(v) return integer(v, 1, #d.ch) end) and optional(vote.dec, isSeat)
 end
 
+function Messages.validFlashback(fb)
+  return type(fb) == "table" and onlyKeys(fb, FLASHBACK_FIELDS) and isSeat(fb.by)
+    and Messages.validResourceName(fb.form) and FLASHBACK_PHASES[fb.ph] == true
+end
+
+function Messages.validCredits(cr)
+  return type(cr) == "table" and onlyKeys(cr, CREDITS_FIELDS) and CREDITS_PHASES[cr.ph] == true
+    and optional(cr.el, function(v) return finiteNumber(v) and v >= 0 end)
+    and optional(cr.dur, function(v) return finiteNumber(v) and v >= 0 end)
+end
+
 local function validRoom2(room)
   return type(room) == "table" and onlyKeys(room, ROOM_FIELDS) and Messages.validResourceName(room.name)
+    and optional(room.fb, Messages.validFlashback)
+    and optional(room.cr, Messages.validCredits)
     and optional(room.exit, Messages.validExit)
     and optional(room.gat, Messages.validGather)
     -- D075: the one shared dialogue (private dialogues play on their seat's guest).

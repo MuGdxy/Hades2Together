@@ -579,6 +579,9 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
     if type(game.TalkView) == "function" then view.dlg = game:TalkView(maxPlayers) end
     -- D066: a main story dialogue waiting for the team to gather.
     if type(game.TalkGatherView) == "function" then view.gat = game:TalkGatherView(maxPlayers) end
+    -- The story scenes as state (M0 G12/G13): the remembrance and the end credits.
+    if type(game.FlashbackView) == "function" then view.fb = game:FlashbackView() end
+    if type(game.CreditsView) == "function" then view.cr = game:CreditsView() end
     local seen = {}
     local function add(e, id)
       ents[#ents + 1] = e

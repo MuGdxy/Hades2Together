@@ -66,6 +66,8 @@ function Menu.publish(control, game, state)
       for _, line in ipairs(game:ExitVoteLines()) do report:write(line .. "\n") end
       -- Dialogue and its choice vote (D056/D057).
       for _, line in ipairs(game:TalkLines()) do report:write(line .. "\n") end
+      -- The story scenes (M0 G11-G13): the Fated List, the remembrance, the end credits.
+      for _, line in ipairs(game:StoryLines()) do report:write(line .. "\n") end
     end
     for _, hero in ipairs(heroes) do report:write(Bridge.actorLine("hero", hero) .. "\n") end
     local plates = {}
@@ -98,6 +100,8 @@ function Menu.pump(control, game)
       if words[1] == "gift" then return game:TeamGiftCommand(words) end
       if words[1] == "h2tsave" then return game:H2TSaveCommand(words) end
       if words[1] == "talk" then return game:TalkCommand(words) end
+      if words[1] == "questlog" then return game:QuestLogCommand(words) end
+      if words[1] == "story" then return game:StoryCommand(words) end
       return game:RewardCommand(words)
     end,
   })
