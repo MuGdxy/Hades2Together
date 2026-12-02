@@ -37,6 +37,7 @@
 local Hooks = import("hack/hooks.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")
+local TaskAlias = import("hack/task_alias.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -416,7 +417,7 @@ function Game:SeatBlockThread(nextFn, func, ...)
     if not results[1] then error(results[2], 0) end
     return table.unpack(results, 2, results.n)
   end
-  return nextFn(inside, ...)
+  return nextFn(TaskAlias.wrap(inside, func), ...)
 end
 
 -- The engine's own answer (the retail unit's seat and blocks H2T never recorded).

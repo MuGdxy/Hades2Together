@@ -117,7 +117,7 @@ local host, guest = hero(40000), hero(1000002)
 local room = { Name = "Hub_Main", Encounter = { Name = "BossTest", InProgress = true }, ZoomFraction = 1.0, LastStandsUsed = {} }
 local run = { Hero = host, CurrentRoom = room, ExpiredKeepsakes = {} }
 stock.CurrentRun = run
-stock.GameState = { Resources = { MetaCurrency = 10 }, GardenPlots = { [7] = { SeedName = "Seed", ReadyForHarvest = true }, [8] = { SeedName = nil } }, TextLinesRecord = { LineA = true }, Flags = {} }
+stock.GameState = { Resources = { MetaCurrency = 10 }, GardenPlots = { [7] = { ObjectId = 7, SeedName = "Seed", ReadyForHarvest = true }, [8] = { SeedName = nil } }, TextLinesRecord = { LineA = true }, Flags = {} }
 stock.SessionState = { MapLoads = 1, GameplaySlows = {}, PlayerGameplaySlows = {} }
 local function newMap()
   return setmetatable({ RequirementChecksThisFrame = 0, SecondaryEffectsThisFrame = 0, ElapsedTimeMultiplierIgnores = {},
@@ -212,6 +212,7 @@ local realGS, realRun, realNext = stock.GameState, stock.CurrentRun, rawget(stoc
 local enemy = { ObjectId = 500, Name = "Brawler", ActiveEffects = {}, Health = 100 }
 stock.ActiveEnemies[500] = enemy
 local P = s.personal
+local Personal = env.import("hack/seat_personal.lua")
 
 local function actionsNamed(T, pattern)
   local out = {}
@@ -260,6 +261,15 @@ function H2TTestParent()
 end
 function H2TTestSpend() GameState.Resources.MetaCurrency = GameState.Resources.MetaCurrency - 3 end
 function H2TTestReadA() return GameState.Flags.a end
+function H2TTestOnHit(triggerArgs) triggerArgs.AttackerName = "Brawler"; return GameState.Resources.MetaCurrency end
+function H2TTestNothing() return 1 end
+-- an enemy AI task of seat 2 that retargets seat 1 (P5, hack/aggro.lua) and starts a
+-- thread in the same slice that writes a personal key (retail PlayVoiceLines: SpeechRecord)
+function H2TTestRetargetAI(retarget)
+  wait(0.05)
+  retarget()
+  thread(function() GameState.Resources.MetaCurrency = (GameState.Resources.MetaCurrency or 0) + 100 end)
+end
 function H2TTestAppendRoom() table.insert(CurrentRun.RoomHistory, { Name = "B" }) end
 function H2TTestIdentity() return CurrentRun, GameState, GameState.GardenPlots, CurrentRun == H2TKeptRun end
 ]], "=serialtrace_fixture.lua", "t", stock))()
@@ -425,6 +435,78 @@ test("a list (RoomHistory) is a whole key: an append is a write of it, its rooms
   eq(#realRun.RoomHistory, 2, "retail table.insert on the real list")
   local a = game:SerialTrace().actions[1]
   assert(item(a.writes, "CurrentRun.RoomHistory", "*"), "the append is a write of the whole list")
+  cmd("serialtrace off")
+end)
+
+test("an engine trigger's triggerArgs are event parameters, not an incomplete read set", function()
+  cmd("serialtrace on run=event")
+  local engineDispatch = stock.dispatch
+  engineDispatch(stock.H2TTestOnHit, { Victim = guest, AttackerTable = enemy })
+  clean()
+  local T = game:SerialTrace()
+  local a = T.actions[#T.actions]
+  eq(a and a.name, "H2TTestOnHit", "the trigger task is an action")
+  eq(a.partial.args, nil, "its written triggerArgs are not a blind spot")
+  eq(T.stats.eventArgs >= 1, true, "counted as event parameters")
+  -- a table argument that is no event's and not in the partition still is one
+  stock.H2TTestTouchArg = function(t) t.x = 1 end
+  game:InSeatContext(1, stock.H2TTestTouchArg, { y = 1 })
+  eq(T.actions[#T.actions].partial.args, true, "an unknown table written by the action")
+  cmd("serialtrace off")
+end)
+
+test("actions that touch nothing take no room under the cap and are not dumped (live hub run 1: 2010 per-frame tasks)", function()
+  cmd("serialtrace on run=empty cap=1")
+  for _ = 1, 5 do game:InSeatContext(1, stock.H2TTestNothing) end
+  game:InSeatContext(2, stock.H2TTestFlag, "afterEmpty")
+  local T = game:SerialTrace()
+  eq(next(T.truncated), nil, "nothing truncated")
+  local doc = ST.document(T)
+  eq(#doc.actions, 1, "only the action that read and wrote")
+  eq(doc.emptyActions, 5, "the empty ones counted")
+  game:InSeatContext(2, stock.H2TTestFlag, "overCap")
+  eq(T.truncated.Hub_Main, 1, "the cap counts the non-empty actions")
+  cmd("serialtrace off")
+end)
+
+test("a function whose last 50 actions touched nothing is not traced any more (live hub run 2: OnSpawn floods)", function()
+  cmd("serialtrace on run=quiet")
+  local T = game:SerialTrace()
+  for _ = 1, 60 do game:InSeatContext(1, stock.H2TTestNothing) end
+  eq(T.quiet.H2TTestNothing, true, "quiet")
+  eq(T.stats.quiet, 10, "the 10 after the 50th skipped")
+  game:InSeatContext(1, stock.H2TTestFlag, "notQuiet")
+  eq(T.actions[#T.actions].name, "H2TTestFlag", "other functions still traced")
+  cmd("serialtrace off")
+end)
+
+local function wallet(seat) return (Personal.value(P, stock, seat, "GameState", "Resources") or {}).MetaCurrency end
+test("seat context: a retarget switches the personal partition with the hero (L2 trace: seat 1's task wrote seat 2's records)", function()
+  local w1, w2 = wallet(1), wallet(2)
+  game:ThreadInSeatContext(2, stock.H2TTestRetargetAI, function() assert(Ctx.retask(s, stock, game:SeatHero(1)), "retask") end)
+  frames(0.5)
+  eq(wallet(1), w1 + 100, "the child task wrote the new target's (seat 1's) wallet")
+  eq(wallet(2), w2, "seat 2's wallet unchanged")
+  eq(s.n.foreignWrite or 0, 0, "no foreign write")
+end)
+
+test("trace check: the same retarget recorded and checked has no out-of-bounds write", function()
+  -- as live: the AI task runs untraced; the thread it starts after the retarget is a task action of its own
+  game:ThreadInSeatContext(2, stock.H2TTestRetargetAI, function() assert(Ctx.retask(s, stock, game:SeatHero(1)), "retask") end)
+  cmd("serialtrace on run=retask")
+  frames(0.5)
+  dump("serialtrace-retask.json") -- before the asserts: all.py's serialcheck reads it either way
+  local doc = ST.document(game:SerialTrace())
+  local found
+  for _, a in ipairs(doc.actions) do
+    for _, w in ipairs(a.writes) do
+      if w.table == "GameState.Resources" and w.key == "MetaCurrency" then
+        found = true
+        eq(w.owner, a.seat, "the personal key written is the acting seat's (owner " .. tostring(w.owner) .. ", seat " .. tostring(a.seat) .. ")")
+      end
+    end
+  end
+  assert(found, "the child's wallet write is in the trace")
   cmd("serialtrace off")
 end)
 

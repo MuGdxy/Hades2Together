@@ -70,6 +70,17 @@ function TestPackage.install(candidate)
   Console.extend("effect", Bossmp.effect)
   Console.extend("bossmp", Bossmp.bossmp)
   Console.extend("serialtrace", SerialTrace.console)
+  -- A guest: the gate state (its hook registry) for the guest trace, captured
+  -- each frame (Gate.watchFollow runs every frame with it, client/guest.lua).
+  local Gate = candidate.Gate
+  if Gate and type(Gate.watchFollow) == "function" and not Gate.serialTraceWrapped then
+    local watch = Gate.watchFollow
+    Gate.watchFollow = function(state, ...)
+      SerialTrace.captureGate(state)
+      return watch(state, ...)
+    end
+    Gate.serialTraceWrapped = true
+  end
   if candidate.Play then candidate.Play.scriptSample = OwnInput.playSample end
   return true
 end

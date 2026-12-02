@@ -37,6 +37,7 @@
 -- least"; "has none" means no seat has any).
 local SeatContext = import("hack/seat_context.lua")
 local Personal = import("hack/seat_personal.lua")
+local TaskAlias = import("hack/task_alias.lua")
 local Session = import("protocol/session.lua")
 local SeatState = import("gameplay/seat_state.lua")
 
@@ -98,12 +99,12 @@ function Game:ThreadInSeatContext(seat, f, ...)
   local task = f
   if P then
     Personal.hold(P, g, seat)
-    task = function(...)
+    task = TaskAlias.wrap(function(...)
       local out = table.pack(pcall(f, ...))
       Personal.release(P, g)
       if not out[1] then error(out[2], 0) end
       return table.unpack(out, 2, out.n)
-    end
+    end, f)
   end
   local ok, err
   if parkedNoHero then ok, err = pcall(g.thread, task, ...)

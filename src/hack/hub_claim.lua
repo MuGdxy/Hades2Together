@@ -15,6 +15,7 @@
 -- (the plot is no longer ready: retail does nothing).
 
 local Messages = import("protocol/messages.lua")
+local TaskAlias = import("hack/task_alias.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -40,10 +41,10 @@ KINDS.harvest = {
       g.SessionState.GlobalCooldowns.UsedGardenPlot = nil
     end
     local hero = self:SeatHero(seat)
-    return self:ThreadInSeatContext(seat, function()
+    return self:ThreadInSeatContext(seat, TaskAlias.wrap(function()
       g.UseGardenPlot(plot, plot.OnUsedFunctionArgs or {}, hero)
       done()
-    end)
+    end, g.UseGardenPlot))
   end,
 }
 -- GardenLogic.lua:74-124 GardenPlantSeed, its data steps (the inventory
@@ -101,12 +102,13 @@ KINDS.plant = {
     return plot
   end,
   run = function(self, g, seat, plot, done, claim)
-    return self:ThreadInSeatContext(seat, function()
+    -- retail GardenPlantSeed's data steps (plantData) in the seat's context
+    return self:ThreadInSeatContext(seat, TaskAlias.wrap(function()
       -- The seed is the seat's: judged in its context (retail HasResource, line 95).
       if not g.HasResource(claim.arg, 1) then claim.why = "no seed " .. claim.arg; done(); return end
       claim.planted = Part.plantData(g, plot, claim.arg, claim.multi)
       done()
-    end)
+    end, g.GardenPlantSeed))
   end,
 }
 

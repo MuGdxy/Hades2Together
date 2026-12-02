@@ -300,7 +300,9 @@ try {
         Check 'L2' 'post: seat 2 released' $free "2: blk=$(Field $post[2] 'blk')"
         Check 'L2' 'post: seat 2 thrown (moved > 100 from the grab start)' ((Dist (Pos $post[2]) (Pos $pre[2])) -gt 100) "$((Pos $pre[2]) -join ',') -> $((Pos $post[2]) -join ',')"
         $null = Trio @('aggro', 'force', 'off')
-        $null = TrioSoft @('teleport', '2', 'near', 'Polyphemus', '900')
+        # Beside seat 1 (900 from the boss, it moved freely in the during probe): 'near Polyphemus'
+        # put seat 2 wherever the boss stood then - against a wall in 3 of 4 traced runs (serialcheck).
+        $null = TrioSoft @('teleport', '2', 'near', 'seat:1', '150')
         $dx2 = MoveProbe 2 0.5
         if ($dx2 -lt 60) { $script:dir[2] = -$script:dir[2]; $dx2 = MoveProbe 2 0.5 }
         Check 'L2' 'post: seat 2 moves again' ($dx2 -ge 60) "dx=$dx2"

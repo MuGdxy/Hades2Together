@@ -56,6 +56,7 @@ local Effects = import("gameplay/talk_effects.lua")
 local TalkLines = import("gameplay/talk_lines.lua")
 local SeatState = import("gameplay/seat_state.lua")
 local Personal = import("hack/seat_personal.lua")
+local TaskAlias = import("hack/task_alias.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -218,7 +219,7 @@ function Game:TalkHooks()
         local owners, tasks, events = self.talkOwner, self.talkSharedTasks, self.talkSharedBy
         -- The stock scheduler pools its coroutines (Main.lua getCoroutine): the
         -- mark lasts while this task's function runs, not the coroutine's life.
-        return nextFn(function(...)
+        return nextFn(TaskAlias.wrap(function(...)
           local co = coroutine.running()
           if seat and owners then owners[co] = seat end
           if shared and tasks then tasks[co] = true end
@@ -229,7 +230,7 @@ function Game:TalkHooks()
           if sharedBy and events and events[co] == sharedBy then events[co] = nil end
           if not results[1] then error(results[2], 0) end
           return table.unpack(results, 2, results.n)
-        end, ...)
+        end, fn), ...)
       end
       return nextFn(fn, ...)
     end },
@@ -549,6 +550,7 @@ function Game:TalkRunEffect(seat, fn, occurrence, source, call)
     end
     return f(source, occurrence.args)
   end
+  TaskAlias.wrap(body, f)
   local ok = pcall(function()
     if hero and SeatContext.active(ctx) and run and run.Hero ~= hero then
       SeatContext.scoped(ctx, run, hero, g.thread, body)
