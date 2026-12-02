@@ -1254,5 +1254,17 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 | 4 | L4 通过（伤害先落到精英护甲 `HealthBuffer`，boss 探针改为计入护甲）；L2 `@all(BossIntro)` | 读回继承入口的线程函数 |
 | 5 | L2 `wrapped=EnemyAILogic:5601`：有阶段的守卫由原版 `SetupAI` 以 `thread(StagedAI, enemy)` 启动 | `Part.AI_TASKS = { SetAI, StagedAI }`，`SetupAI` 摘要进 `RETAIL_BASIS`（3bff935） |
 | 6（合并 h2t-development 后） | **L1–L5 全部通过**；脚本收尾写 readbacks 时 PowerShell 5.1 报错（检查不受影响），视频由 `tools/trio/publish-bossmp.ps1` 从 `live.md` 发布 | — |
+| 7–15（L6） | 逐步打通前态 | 7：誓约前态生效（`phases=2`），但进了 `Q_Boss01`；8：原版脚本错 `PresentationBiomeQ.lua:1940`（克洛诺斯 793226 不在场：誓约下原版只走 `Q_Boss02`，`Q_Boss01` 带 `NamedRequirementsFalse BossDifficultyActive`）；9–10：誓约第 2/4 段转换期间头长时间无敌，推进改为等可击中并重试；11、13：第 4 段 0 线每次越线只掉约 5000 血、带攻击者时几乎不掉，改为无攻击者并重试到阶段推进；12：检查点恢复后席 2 单位稍后才绑定，探针改为等两席；14：占点是生成的障碍物，`teleport near <id>` 找不到，改为按 `bossmp where` 的坐标；15：除“全员离开后进度回落”外全过——那是脚本按异常占点的写法预期，原版假死占点 `TrackChronosPolymorphChallengeProgressReal` 在圈外只等待不扣进度 |
+| 16（L6） | **L6 全部通过**（exit 0，视频 key `bossmp/L6`） | — |
 
-L6（提丰假死）未实机：提丰头第 4 段以 0 血结束且没有 `Phases`，`boss phase 5` 按原版判为击杀而拒绝，从原版找到进入假死的路径之前 CLI 造不出前态。机制本身（全员入口内 `ApplyEffect` 全员变形、占点挑战线程的通知按任一席/全员）由 `tests/bossmp_stock.lua` 在原版脚本上离线覆盖。
+**L6 提丰假死**（第 16 轮）：
+
+| 前态（CLI） | 动作 | 后态读回 |
+| --- | --- | --- |
+| `reset new Q_PreBoss01 --preset P2 --set GameState.ShrineUpgrades.BossDifficultyShrineUpgrade=4` → `enter Q_Boss02`（检查点 `bossQ2vow`）；原版 `BossDifficultyActive`（`IsBossDifficultyShrineUpgradeActive`，ShrineLogic.lua:939）使头 `Phases=2`（读回 `phases=2`）；`boss phase 2..4`（无攻击者，等可击中）；两席分开，`aggro force TyphonHead 2` | `boss phase 5`（原版 `Damage` 越过第 4 段 0 线：有 `Phases` 时原版置无敌并进入第 5 段 `TyphonFakeDeathTransition`） | 两席都 `HostilePolymorph=true`（`ApplyEffect` 扇出，D081-1）；两席都走到 50059（席 1 距 150、席 2 距 0：每席一个 `MoveHeroToRoomPosition`，**原生访客单位的引擎 `Move` 生效**）；占点开始；席 1 远离（2140）、席 2 独自在圈内：进度 10→16（`NotifyOutsideDistanceAll` 的 `Timeout` 节拍）；全员离开：进度保持 16（原版假死占点圈外不扣）；两访客木偶 >0、`viewGuard` 增量 0 |
+
+原生层（同一轮，`bossmp notify`）：`NotifyOutsideDistanceAll({ Id = 席 1, DestinationIds = 两席, Distance = 5000, Timeout = 0.5 })` 在全员都在范围内时 0.52 s 以超时触发（`timeout=true`）——占点的计时节拍依赖它；`NotifyWithinDistanceAny`（`DestinationIds` = 两席）接触即触发（0.02 s，`timeout=false`）。
+
+提丰的普通版本（无誓约，`Q_Boss01`）没有假死：第 4 段 0 线就是击杀，D081-1 只作用于誓约版。
+
+**D6 诊断（lead：带攻击者时誓约提丰头几乎不掉血）**：测试包 `bossmp damage <单位> <席|none> <量>` 在攻击者的席位上下文里算原版 `CalculateDamageMultipliers`、做一次原版 `Damage`，并读回原版的每个伤害关口（第 17、18 轮，视频 key `bossmp/D6`）。结论：**不是我们的问题**。第 1 段席 1（原版单位那一席 = 原版单人的英雄）、席 2（访客）、无攻击者倍率都是 1，1000 都全额落下；头的 `BaseVulnerability NonPlayerMultiplier = 10` 只对非玩家攻击者（同阵营的克洛诺斯）生效，席位伤害作用域让攻击的席就是 `CurrentRun.Hero`，与单人一致。第 2–4 段打不动的那几下都是**命中护盾**：誓约战里克洛诺斯的战旗 `BattleStandardAoE` 命中时 `AddEnemyHitShield`（ProjectileData_Traps.lua:370），头带 `HitShields=1` 时下一次攻击整次被吃掉（`ProcessHealthBuffer`，CombatLogic.lua:1647），与攻击者是谁无关、原版单人相同。“无攻击者每次越线约掉 5000”也不是单次上限：我们的越线被护盾吃掉，那段时间掉的血来自克洛诺斯自己的攻击（×10）。boss 探针随之改为把被护盾吃掉的一击计为 `shields` 并继续出手（原版等价：一击去一层护盾），不再读成 `blocked`。回归：`tests/bossmp_stock.lua`（经席位伤害作用域，原版倍率对席 1、席 2 都是 1、对克洛诺斯是 10）、`tests/boss.lua`（护盾吃掉两击后命中）。

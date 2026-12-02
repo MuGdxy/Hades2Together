@@ -1,0 +1,129 @@
+# serialcheck：运行时执行轨迹与可串行化检查器（D076）
+
+D071 的正确性标准是可串行化：多人并行执行的结果必须等于所有行为在权威上按某个串行顺序执行的结果。D076 要求用执行轨迹 + 冲突（优先）图检查 bug。本文定义运行时轨迹（测试包 `tools/testpkg/serialtrace.lua`）、检查器 `tools/research/serialcheck.py` 的四类违例、读集的盲区，以及实机用法（`tools/trio/live-serialcheck.ps1`）。
+
+## 1. 运行时轨迹（测试包，默认关）
+
+**行为**：权威在某席上下文里运行的一段原版工作：
+- 席位作用域：每次 `SeatContext.scoped`（`InSeatContext`、祝福抽取与授予、席位 use、世界购买、敌人选目标、伤害作用域……），以及在这种作用域里起的线程；
+- 任务：在席位上下文里开始的原版任务（引擎触发或 `thread()`，席位上下文在 `resume` 处切换的那些：敌人 AI、抓取、出口解锁……），`where = task:trigger|task:thread`。
+
+行为在 `wait` 之后的后续片段、它再起的线程都算同一个行为。席位 = 作用域/任务的英雄所属席（没有主语的世界任务算代表席）；段 = 当时的房间（D072）。长时间运行的任务（AI、跟随循环）只记前 `slices` 个片段（默认 100），之后不再记录，标 `long`。
+
+**片段（slice）**：行为不让出地运行的一段。行为开始或其协程恢复时打开，在下一次 `wait`/`waitUnmodified`/`waitUntil`、开始嵌套行为或线程、行为结束时关闭。同一时刻最多一个片段打开（Lua 单协程），所有记录只在片段打开期间发生，片段外原版与 H2T 看到的都是真表。
+
+**读集**：片段打开时 `GameState`、`CurrentRun`（以及被访问到的第一层散列表、各单位的 `ActiveEffects`）被“挖空”：表还是原来那个对象（身份不变——实机第 3 轮用代理对象时，H2T 代码在片段里取到的 `g.CurrentRun` 代理与真表不相等，导致席 2 的绑定被退役），条目暂存到影子表，表上挂元表记录每次访问；片段关闭时条目放回（片段内 `rawset` 的条目优先）。已有元表的表不挖空。原版的 `next`（`IsEmpty`、`DeepCopyTable`）在片段内换成能走影子表的版本。粒度：
+- 顶层键：`GameState.X`（标量）记为表 `GameState.X`、键 `*`。
+- 第一层散列表：`GameState.X[k]` 记为表 `GameState.X`、键 `k`；更深的读计为对 `X.k` 的读（与 `tests/lib/rw_trace.lua` 同一粒度）。
+- 数组（`[1]` 非空，原版会 `table.insert`：Lua 5.2 的 table 库走原始操作，挖空的表会被写坏）、`CurrentRun.CurrentRoom`、单位表：整表粒度（键 `*`），不挖空。
+- 空表：按键比较写入，但不挖空（它可能变成列表），读记为整表读。
+- 单位的 `ActiveEffects`（各席英雄与 `ActiveEnemies`）：挖空，键级读写，`kind = effect`；英雄的记为 `Hero.ActiveEffects`（个人，属主为该英雄的席），敌人的记为 `Unit.<名>#<id>.ActiveEffects`（世界互斥、本图可达）。
+- `pairs`/`next` 遍历散列表：整表读，记读到的提交位置。
+
+**写集**：片段内第一次触及的顶层键先留一份前像（散列表只记键集合，条目在片段第一次读写它时才编码；整表与标量编码，表编码到第 3 层），片段关闭时与现值比较，得出表+键粒度的写（含旧值→新值的摘要，供检查 2 类写法）。行为之后的片段会重新复制它触及过的整表键与表条目（行为可能跨 `wait` 持有局部引用）。表参数若是 `GameState`/`CurrentRun` 的第一或第二层（如花园地块），开始时就触及并记一次读。
+
+**个人键的属主**：行为片段内 `GameState` 里装的是哪一席的个人分区（`seat_personal` 的 `P.owner`）。正常时等于行为的席；`serialtrace fault personal on` 关掉个人分区切换后，席 2 的行为会写到席 1 的分区里（第 5 节的故意违例）。
+
+**版本**：每个键记住最后写它的行为（`authority#<id>`）或 `init`；读到/覆盖的值若不是该写者留下的（片段外的未追踪代码改过），记一个 `ext:<n>` 版本（没有写者的版本）。整表读记 `pos:<P>`：权威的提交位置 P（每个有写入的片段关闭时 +1）。访客的轨迹可以用 `ver:<席>:<v>`（权威给该席串流的版本 v，经权威的 `publish` 事件换成位置）。
+
+**同步点**：权威换房时记一个 `barrier` 事件（`RoomEnd:<旧房>`，段 `[旧, 新]`，D067）。
+
+**截断**：每段最多记 `cap` 个行为（默认 2000），其余计入 `truncated`；`include=`/`exclude=` 按行为名（Lua 模式）过滤。开销读回：`slices`、`ms`、`maxMs`（`serialtrace status`）。
+
+H2T 自己的簿记模块（`SeatState`、`seat_personal`、`seat_fields`、`seat_context` 除 `scoped`/`onResume` 外）用原始 `next`/`rawget` 遍历：它们的函数在行为内被调用时片段暂停（关闭再打开，表放回），始终看到装满的真表；它们的写是 H2T 的，不算行为的原版写。记录器自己从不让游戏线程报错：意外留下的片段被丢弃并计数（`stale`）。
+
+### 1.1 盲区（报告与页面里单列“读集不完整”）
+
+- 片段开始前取得、参数扫描也找不到的引用（上值、不在 `GameState`/`CurrentRun` 里的表参数）：标 `args`。
+- 其他单位（非本席英雄）的 `ActiveEffects` 以外字段（生命、位置）：单位参数不是本席英雄时标 `unit`。
+- 本席英雄自己的 `ActiveEffects` 以外字段：个人状态，不能给两席排序，不标。
+- `GameState`/`CurrentRun` 以外的全局（`MapState`、`SessionState`）：不在分区表里，不追踪。
+- 遍历顶层 `GameState`/`CurrentRun`：标 `iterRoot`。
+- 长时间运行的任务超过片段上限后：标 `long`。
+- 片段内对挖空表的 `rawget`/原始 `next`（H2T 未暂停的代码）看到的是空表：不在读集里。
+
+检查器把这些行为在报告里单列（“读集不完整的行为”），页面节点说明里也写明；盲区里的读不在冲突图里，所以“无违例”只对完整的部分成立，不能当作这些行为无冲突。
+
+### 1.2 命令
+
+```
+trio serialtrace on [run=<名>] [cap=<n>] [slices=<n>] [tasks=on|off] [include=<模式>] [exclude=<模式>]   # 新轨迹，装钩子
+trio serialtrace pause | resume        # 钩子保留，暂停记录（行为之间的 CLI 前态）
+trio serialtrace status                # actions pos slices ms maxMs truncated stale segment open copyMs(前像最贵的三张表)
+trio serialtrace dump <目录>           # 服务器写 serialtrace-authority.json 并拷到 <目录>
+trio serialtrace fault personal on|off # 测试用故意违例：关掉个人分区切换
+trio serialtrace off                   # 卸钩子
+```
+
+## 2. 轨迹文件
+
+```json
+{"format": "h2t-serialtrace", "version": 1, "host": "authority" | "guest:<席>", "seat": null | <席>,
+ "run": "<名>", "source": "...", "cap": 2000, "truncated": {"<段>": n}, "stats": {"slices", "ms", "maxMs", "actions"},
+ "actions": [{"id", "seq", "name", "seat", "segment", "where", "pos", "owner", "partial": ["args", "unit", ...],
+              "class": 1|2|3 (可选，声明的分类), "checked": true (可选，提交时校验了读版本),
+              "commit": "pos:<P>" | "ver:<席>:<v>" (访客本地行为被权威提交的位置，可选),
+              "reads":  [{"table", "key", "part", "merge", "reach", "layer", "kind", "owner", "saw": <版本>, "uncommitted": true (可选)}],
+              "writes": [{"table", "key", "part", "merge", "reach", "layer", "kind", "owner", "base": <版本>, "old", "new", "pos"}]}],
+ "events": [{"ev": "barrier", "name", "label", "desc", "segments", "pos"},
+            {"ev": "publish", "seat", "v", "pos"}]}
+```
+
+版本：`init`、`<host>#<id>`、`pos:<P>`、`ver:<席>:<v>`、`ext:<n>`。`old`/`new`：标量原样，表为 `{"keys": [真值键], "n": 条目数}`。
+
+## 3. 检查器
+
+```
+python tools/research/serialcheck.py <轨迹.json>... --run <名> [--label <中文说明>]
+    [--partition tools/research/seat_state.tsv] [--trace-out <图轨迹.json>] [--violations-out <违例.json>]
+    [--report <报告.md>] [--expect <种类>[,<种类>]] [--dir <轨迹所在目录>]
+```
+
+**优先图**（多版本冲突图）：节点 = 行为执行；每个键的版本由写的 `base` 连成树（权威上是按位置的链）。边：
+- 写后读 wr：版本的写者 → 读到它的行为；
+- 读后写 rw：读者 → 所读版本之后的写者（读的是对方写之前的版本）；
+- 写后写 ww：被覆盖版本的写者 → 覆盖者。两个可交换算子（sum/union/max/once）的写互不排序（D070-2）；行为对自己以可交换算子写的键的读是增量的一部分，不计。
+- 个人键按属主分开（两席各自的钱包不是同一个键）；显示数据（`layer = display`）不进图（D073）。
+
+**四类违例**（D076）：
+
+| 种类 | 判据 |
+| --- | --- |
+| `cycle` | 优先图有环（Tarjan 强连通分量 > 1），给出一条环和每条边的依据 |
+| `out_of_bounds_write` | 读写了只在别的图可达的键（`reach = map:X`，行为在别段）；写了别席的个人键；声明 1 类却写世界键；声明 2 类却写互斥/未分类键；可交换键的不可交换写法（sum 写成非数值、max 变小或清除、union 删成员、once 改写）；非权威进程本地写互斥世界键且未校验读版本 |
+| `missing_barrier` | 效果键（`kind = effect`）被一席写并在位置 P 提交，另一席在其后（提交位置 > P）读它却读到写之前的版本，且提交时没校验读版本（D071 补充） |
+| `uncommitted_visible` | 读带 `uncommitted`（读到已串流但未收到提交标记的版本，D074）；或读了显示数据又写了正确性状态（显示数据进入判定，D073） |
+
+**输出**：报告（Markdown：各进程行为/读/写/截断、违例计数、读集不完整的行为、每条违例的轨迹步骤）；图轨迹（graphview 格式，每个“运行/行为@席”一个节点，读写集为运行时实测，跨席读到别席写下的效果键生成真实的写后读依赖 fence，换房生成同步点）；违例文件（`--violations` 格式，节点与边都在图里；越界读写的那条边由 `sync_graph.py` 作为违例本身接受）。两份都先用 `sync_graph.build` 校验再写出。退出码：找到的违例种类恰为 `--expect` 时 0。
+
+```
+python tools/research/sync_graph.py --partition tools/research/seat_state.tsv \
+    --trace tools/research/seat_trace.json --trace <各运行的图轨迹.json> ... \
+    --violations <各运行的违例.json> ... --site <展示页目录>
+```
+
+## 4. 测试
+
+- `tests/test_serialcheck.py`（python/unittest）：串行申请无违例、个人键按席、可交换增量互不排序、两访客同一版本上的丢失更新成环、写偏斜成环、越界写各条判据、效果键漏屏障（以及读到写之后/已校验时不报、生成 fence）、未提交可见与显示数据进入判定、`ver:` 经 publish 解析、未知引用报错、命令行 `--expect` 与导出。
+- `tests/serialtrace_stock.lua`（all.py `lua/serialtrace_stock`，需安装的原版脚本）：在原版 `Main.lua` 调度器 + 真实 `hack/game.lua`（席位上下文开）上：同步作用域是一个行为（席、键级写、个人读的属主）、跨 `wait` 的线程行为（地块参数、穿插写者成为 base）、敌人效果键的跨席写后读、`pairs` 的整表读、行为内起的线程属于该行为、未追踪代码改过的值为 `ext` 版本、代理与 `next` 从不留在片段外、`Personal.attach` 未被代理误判；随后检查器在两份转储上：穿插的收获是真实的丢失更新（`--expect cycle`），关掉个人分区切换后为越界写（`--expect out_of_bounds_write`）。
+
+## 5. 实机（`tools/trio/live-serialcheck.ps1`）
+
+见第 6 节的读回。每项：CLI 前态 → `serialtrace on` → 跳转本身的动作 → `serialtrace dump` → 读回 + 检查器。S1 p2 两席领不同神；S2 bossmp L2 波吕斐摩斯抓取（`live-bossmp.ps1 -Only L2 -SerialTrace`）；S3 故意违例（关掉个人分区切换）。hub H5（花园并发申请）在 hub 合入后补。
+
+## 6. 实机读回（2026-12-02，第 6 轮，`9c4cc98`，`tools/trio/live-serialcheck.ps1 -Publish`，视频 key `serialcheck/S1|S2|S3`）
+
+| 项 | 前态（CLI） | 动作 | 后态读回 | 检查器 |
+| --- | --- | --- | --- | --- |
+| S1 p2 两席领不同神 | seatctx on、god lock、`loot ApolloUpgrade` + `enter F_Combat02`、`met`、`env clear`；轨迹 on | 席 1 领阿波罗；（暂停记录：`loot ZeusUpgrade` + `enter F_Combat03`、`met`、`env clear`、检查点 `sczeus`；恢复）席 2 领宙斯、席 1 领另一个宙斯 | 席 1 `ApolloSpecialBoon,ZeusManaBoltBoon`，席 2 `ZeusWeaponBoon`（无阿波罗）；席位上下文 leak/foreignWrite/caught/error/openAtRefresh 全 0；两访客木偶 25、viewGuard +0 | 8 个行为（3 次授予 + 出口解锁任务 + 换房同步点 `RoomEnd:F_Combat02`），违例 0；读集不完整 3/8（`UnlockRoomExits` 遍历顶层与超片段上限，`Personal.saveWith` 参数） |
+| S2 bossmp L2 抓取 | `live-bossmp.ps1 -Only L2`：bossN 检查点、席 1 远离/席 2 贴近、`aggro force Polyphemus 2`；轨迹随录像开 | `boss weapon PolyphemusPlayerGrab`（他自己的 AI 出招） | 只有席 2 被封（`PolyphemusPlayerGrab+PreGrab`），席 1 移动 288；释放、被甩开、再移动 288；两访客 rule 9 通过 | 422 个行为（伤害作用域、AI 与触发任务），违例 0；最大片段 27 ms，总开销 1.1 s；读集不完整 372/422（伤害事件参数表被改写：`args`；其他单位：`unit`）——这部分不能断言无冲突 |
+| S3 故意违例 | `reset sczeus`、god lock；轨迹 on、`fault personal on` | 席 2 领宙斯 | — | `--expect out_of_bounds_write` 通过：席 2 的授予写了席 1 的个人键 `GameState.LastPickedTraitName`（`ApolloSpecialBoon → ZeusSpecialBoon`） |
+
+前几轮发现并在根源修掉的记录器问题（都由实机暴露，离线 `tests/serialtrace_stock.lua` 各加了复现）：
+1. 第 1 轮 L2 记到 0 个行为：抓取是引擎触发的任务，不经 `SeatContext.scoped` → 加“任务行为”（`resume` 处）。
+2. 第 2 轮服务器停住：`pause` 期间片段跨 `wait` 未关闭，下一片段断言 → 片段在 `wait` 总是关闭；记录器从不在游戏里报错（`stale` 计数）。
+3. 第 3 轮席 2 绑定被退役（`seat2 unbound`）：代理对象与真表不相等，H2T 在片段里取到的 `g.CurrentRun` 代理后来与真表比较失败 → 改为原地挖空，身份不变。
+4. 第 4 轮服务器停住：`off` 在片段已关后再卸一次，把全局 `next` 置空 → 只还原一次（替身环境里 `next` 也设成原始全局，与游戏一致）。
+5. 第 5 轮 `reset` 不能就绪：`off` 之后起的线程又开了片段，无人关闭 → 只在钩子装着时开片段；`RoomHistory` 前像 2.5 s → 列表只记长度与元素身份。
+
+展示页：`python tools/research/serialcheck_page.py --site <展示页目录>` 从提交的实机轨迹（`tools/research/serialcheck_runs/<运行>/serialtrace-authority.json`）重跑检查器（带期望）并与 perseat 的 `seat_trace.json` 一起导出 `graph.json`；`tests/test_serialcheck.py` 的 `LiveRunsTest` 每次全量都重跑并校验页面。hub H5（花园并发申请）与访客端轨迹在 hub 合入后补。

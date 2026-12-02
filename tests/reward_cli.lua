@@ -261,6 +261,15 @@ local function advance(seconds)
   end
 end
 
+-- The room's one required object (the reward retail placed). Asserted to be
+-- the only one: with several, "the last pairs entry" would depend on hash order.
+local function onlyRequiredObject()
+  local found, count = nil, 0
+  for _, object in pairs(g.MapState.RoomRequiredObjects) do found, count = object, count + 1 end
+  assert(count == 1, "expected exactly one room required object, got " .. count)
+  return found
+end
+
 -- lead 1B: an opened PerfectClear challenge switch (retail HandleChallengeLoot)
 -- with the reward `pool` (StackUpgrade: a pom; MaxHealthDrop) and one
 -- LootDrops consumable (GiftDrop). "challenge": seat 2 took damage and opens
@@ -414,8 +423,7 @@ if perfectClear then
   g.thread(g.SpawnPerfectClearRoomReward, encounter)
   advance(1)
   encounter.Completed = true
-  local reward
-  for _, object in pairs(g.MapState.RoomRequiredObjects) do reward = object end
+  local reward = onlyRequiredObject()
   local kindLines = table.concat(game:RewardKindLines(), "\n")
   print(kindLines)
   local function healsOf(unit)
@@ -512,8 +520,7 @@ advance(1)
 encounter.Completed = true
 
 -- ---- list / take / choose for the primary seat --------------------------------
-local reward
-for id, object in pairs(g.MapState.RoomRequiredObjects) do reward = object end
+local reward = onlyRequiredObject()
 assert(reward and reward.Name == pool, "stock SpawnRoomReward did not place " .. pool)
 local listed = cli("reward list 1")
 assert(listed:find("reward id=" .. reward.ObjectId .. " type=" .. (isBoon and "boon" or "consumable") .. " name=" .. pool, 1, true))

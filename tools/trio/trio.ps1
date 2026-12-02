@@ -384,12 +384,16 @@ function Invoke-TrioReload($Info) {
     }
     foreach ($guest in $script:TrioGuests) { $before[$guest] = Read-DualFields (Read-DualText "$(Get-TrioProfile $Info $guest)\dual-probe-state.txt") }
     $offsets = @{}
-    foreach ($name in $script:TrioNames) { $offsets[$name] = Get-DualLogLength $Info $name }
     $started = [DateTime]::UtcNow
     $written = [ordered]@{}
     foreach ($name in $script:TrioNames) {
         $files = Get-DualPluginFiles $repo $name $port $true $build (Get-TrioConfig)
-        $written[$name] = @(Write-DualPluginFiles (Get-DualPluginPath $Info $name) $files)
+        # The reload is judged from the log after the sync of this instance completed: its
+        # offset is taken when sync.hold goes away, just before the dual_build.lua write that
+        # triggers the one reload of the complete package (reruns during the sync are deferred).
+        $offsets[$name] = Get-DualLogLength $Info $name
+        $mark = { param($Step) if ($Step -ceq 'unhold') { $offsets[$name] = Get-DualLogLength $Info $name } }  # runs in this scope (dynamic scoping: $offsets, $name, $Info)
+        $written[$name] = @(Write-DualPluginFiles (Get-DualPluginPath $Info $name) $files $mark)
     }
     [IO.File]::WriteAllText((Join-Path (Get-TrioStore) 'build.json'), ([ordered]@{ branch = $git.branch; commit = $build; repo = $repo
         syncedAt = [DateTime]::UtcNow.ToString('o'); by = $env:H2T_TRIO_OWNER } | ConvertTo-Json -Compress))
@@ -1402,9 +1406,14 @@ function Invoke-TrioAction([string[]]$Words) {
             $info = if (Test-TrioFake) { $null } else { Get-TrioInfo }
             if ($taken) { $info = Invoke-TrioHealthCheck $info $health 'take'; Stop-TrioRecording $health 'take' $taken.token 'stale' }
             if (Test-TrioFake) {
-                # Offline tests (tests/trio_lock.ps1): no game, the reload just takes time.
+                # Offline tests (tests/trio_lock.ps1): no game. The reload lasts until the test's
+                # go file exists (H2T_TRIO_FAKE_RELOAD_GO, an explicit signal; 120 s only guards a
+                # test that died), else H2T_TRIO_FAKE_RELOAD_MS.
                 [IO.File]::AppendAllText("$store\fake-steps.txt", "reload $owner $PID`r`n")
-                Start-Sleep -Milliseconds ([int]$env:H2T_TRIO_FAKE_RELOAD_MS)
+                if ($env:H2T_TRIO_FAKE_RELOAD_GO) {
+                    $goUntil = [DateTime]::UtcNow.AddSeconds(120)
+                    while (!(Test-Path -LiteralPath $env:H2T_TRIO_FAKE_RELOAD_GO) -and [DateTime]::UtcNow -lt $goUntil) { Start-Sleep -Milliseconds 50 }
+                } else { Start-Sleep -Milliseconds ([int]$env:H2T_TRIO_FAKE_RELOAD_MS) }
                 $result = [ordered]@{ state = 'fake' }
             } else { $result = Invoke-TrioReload $info }
             if ($health.recovered) {
@@ -1609,15 +1618,41 @@ function Invoke-TrioAction([string[]]$Words) {
             # trio bossmp status | heroteam <multiplier> | notify within|outside <distance> <timeout>: world events on every
             # seat (D081; test package tools/testpkg/bossmp.lua): per-seat rows, native probes.
             $ok = ($Words.Count -eq 1) -or ($Words.Count -eq 2 -and $Words[1] -ceq 'status') -or
+                ($Words.Count -eq 5 -and $Words[1] -ceq 'damage' -and $Words[2] -cmatch '\A[A-Za-z0-9_]{1,64}\z' -and $Words[3] -cmatch '\A([1-4]|none)\z' -and $Words[4] -cmatch '\A[0-9]{1,6}\z') -or
                 ($Words.Count -eq 3 -and $Words[1] -ceq 'where' -and $Words[2] -cmatch '\A[A-Za-z0-9_:]{1,64}\z') -or
                 ($Words.Count -eq 3 -and $Words[1] -ceq 'heroteam' -and $Words[2] -cmatch '\A[0-9](\.[0-9]{1,3})?\z') -or
                 ($Words.Count -eq 5 -and $Words[1] -ceq 'notify' -and $Words[2] -cin 'within', 'outside' -and $Words[3] -cmatch '\A[0-9]{1,5}\z' -and
                     $Words[4] -cmatch '\A[0-9]{1,3}(\.[0-9]{1,3})?\z')
-            if (!$ok) { throw 'Use trio bossmp status | where <object> | heroteam <multiplier> | notify within|outside <distance> <timeout>.' }
+            if (!$ok) { throw 'Use trio bossmp status | where <object> | damage <unit> <seat|none> <amount> | heroteam <multiplier> | notify within|outside <distance> <timeout>.' }
             $line = if ($Words.Count -eq 1) { 'bossmp status' } else { $Words -join ' ' }
             $reply = Invoke-TrioControl (Get-TrioInfo) $line 5000
             if (!$reply.ok) { throw "trio bossmp: $($reply.header) $($reply.rows -join '; ')" }
             return $reply
+        }
+        'serialtrace' {
+            # trio serialtrace on [run=<label>] [cap=<n>] [include=<pattern>] [exclude=<pattern>] | pause | resume | off | status |
+            # fault personal on|off | dump <dir>: the runtime execution trace for tools/research/serialcheck.py
+            # (D076; test package tools/testpkg/serialtrace.lua). dump writes the server's trace and copies it
+            # to <dir>\serialtrace-authority.json.
+            $info = Get-TrioInfo
+            if ($Words.Count -eq 3 -and $Words[1] -ceq 'dump') {
+                $dir = [IO.Path]::GetFullPath($Words[2])
+                New-Item -ItemType Directory -Force -Path $dir | Out-Null
+                $src = "$(Get-TrioProfile $info 'server')\serialtrace-authority.json"
+                if ($src -cmatch '\s') { throw "trio serialtrace dump: the server profile path has a space ($src)" }
+                $reply = Invoke-TrioControl $info "serialtrace dump $src" 30000
+                if (!$reply.ok) { throw "trio serialtrace: $($reply.header)" }
+                $dst = Join-Path $dir 'serialtrace-authority.json'
+                Copy-Item -LiteralPath $src -Destination $dst -Force
+                return [ordered]@{ serialtrace = $reply.header; file = $dst }
+            }
+            $ok = ($Words.Count -eq 2 -and $Words[1] -cin 'off', 'status', 'pause', 'resume') -or
+                ($Words.Count -eq 4 -and $Words[1] -ceq 'fault' -and $Words[2] -ceq 'personal' -and $Words[3] -cin 'on', 'off') -or
+                ($Words.Count -ge 2 -and $Words[1] -ceq 'on' -and @($Words | Select-Object -Skip 2 | Where-Object { $_ -cnotmatch '\A(run|cap|slices|tasks|include|exclude)=[A-Za-z0-9_.%^$*+?:\-]{1,64}\z' }).Count -eq 0)
+            if (!$ok) { throw 'Use trio serialtrace on [run=<label>] [cap=<n>] [include=<pattern>] [exclude=<pattern>] | pause | resume | off | status | fault personal on|off | dump <dir>.' }
+            $reply = Invoke-TrioControl $info ($Words -join ' ') 10000
+            if (!$reply.ok) { throw "trio serialtrace: $($reply.header)" }
+            return [ordered]@{ serialtrace = $reply.header }
         }
         'seatfield' {
             # trio seatfield <seat> <key> <true|false|nil|number>: test pre-state, a per-seat world field (P4).

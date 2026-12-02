@@ -78,10 +78,11 @@ try {
     Assert-True ($server.Contains('BEGIN tools/dual/authority-probe.lua') -and $server.TrimEnd().EndsWith('return Server')) 'probe inserted before return'
     $first = @(Write-DualPluginFiles $plugin $files)
     Assert-True ($first.Count -eq $files.Count) 'first sync writes everything'
-    Start-Sleep -Milliseconds 20
-    $again = @(Write-DualPluginFiles $plugin (Get-DualPluginFiles $repo 'server' 27780 $true 'test-build'))
+    # Each sync carries its own build name, so dual_build.lua differs by content, not by
+    # two UtcNow stamps that may fall in the same clock tick.
+    $again = @(Write-DualPluginFiles $plugin (Get-DualPluginFiles $repo 'server' 27780 $true 'test-build-2'))
     Assert-True ($again.Count -eq 1 -and $again[0] -ceq 'dual_build.lua') "second sync: $($again -join ',')"
-    $changed = Get-DualPluginFiles $repo 'server' 27780 $true 'test-build'
+    $changed = Get-DualPluginFiles $repo 'server' 27780 $true 'test-build-3'
     $changed['hack/world_view.lua'] = [Text.Encoding]::UTF8.GetBytes('-- changed')
     $third = @(Write-DualPluginFiles $plugin $changed)
     Assert-True ($third -ccontains 'hack/world_view.lua' -and $third.Count -eq 2) "changed file: $($third -join ',')"

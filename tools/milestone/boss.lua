@@ -265,7 +265,14 @@ function Boss.damage(g, unit, target, attacker, serial)
     end
     r.calls, r.requested = r.calls + 1, r.requested + need
     local armor = tonumber(unit.HealthBuffer) or 0
+    local shields = tonumber(unit.HitShields) or 0
     run(g, g.Damage, unit, args)
+    -- A hit shield takes one whole hit (retail ProcessHealthBuffer, CombatLogic.lua:1647; Chronos' battle
+    -- standards give them, BattleStandardAoE AddEnemyHitShield): that hit is spent, the next one lands.
+    if (tonumber(unit.HitShields) or 0) < shields and unit.Health == before then
+      r.shields = (r.shields or 0) + 1
+      goto continue
+    end
     -- An elite's armor (HealthBuffer) takes a hit before its health: a hit on armor is dealt too.
     local armorDealt = armor - (tonumber(unit.HealthBuffer) or 0)
     if armorDealt > 0 then r.armorDealt = (r.armorDealt or 0) + armorDealt end
@@ -282,14 +289,15 @@ function Boss.damage(g, unit, target, attacker, serial)
     end
     ratio = math.max(0.05, dealt / need)
     r.stop = "steps"
+    ::continue::
   end
   r.after, r.dead = unit.Health, unit.IsDead == true
   return r
 end
 
 local function damageRow(r)
-  return ("damage id=%d name=%s before=%s after=%s target=%s calls=%d requested=%d stop=%s dead=%s armorDealt=%s stageBefore=%s phaseBefore=%s"):format(
-    r.id, tostring(r.name), num(r.before), num(r.after), num(r.target), r.calls, r.requested, r.stop, tostring(r.dead), num(r.armorDealt or 0),
+  return ("damage id=%d name=%s before=%s after=%s target=%s calls=%d requested=%d stop=%s dead=%s armorDealt=%s shields=%d stageBefore=%s phaseBefore=%s"):format(
+    r.id, tostring(r.name), num(r.before), num(r.after), num(r.target), r.calls, r.requested, r.stop, tostring(r.dead), num(r.armorDealt or 0), r.shields or 0,
     tostring(r.stageBefore or "none"), tostring(r.phaseBefore or "none"))
 end
 

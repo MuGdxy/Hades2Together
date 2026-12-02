@@ -15,6 +15,8 @@
 --   authority: fault scripterror (test/fault.lua, one stock script error, shotiso).
 --   authority: aggro force, effect, bossmp status|heroteam|notify (test/bossmp.lua,
 --              world events on every seat, D081).
+--   authority: serialtrace on|off|status|dump|fault (test/serialtrace.lua, the
+--              runtime execution trace of tools/research/serialcheck.py, D076).
 
 local Authority = import("test/authority.lua")
 local OwnInput = import("test/own_input.lua")
@@ -25,6 +27,7 @@ local Teleport = import("test/teleport.lua")
 local SeatBlockProbe = import("test/seat_block.lua")
 local Fault = import("test/fault.lua")
 local Bossmp = import("test/bossmp.lua")
+local SerialTrace = import("test/serialtrace.lua")
 
 local TestPackage = {}
 
@@ -36,6 +39,7 @@ function TestPackage.install(candidate)
   for name, method in pairs(Npc.methods) do Game[name] = method end
   for name, method in pairs(SeatBlockProbe.methods) do Game[name] = method end
   for name, method in pairs(Bossmp.methods) do Game[name] = method end
+  for name, method in pairs(SerialTrace.methods) do Game[name] = method end
   Bossmp.wrapAggro(Game)
   -- A queued enter runs before each step, as the control pump did before D029.
   local step = Game.Step
@@ -65,6 +69,7 @@ function TestPackage.install(candidate)
   Console.extend("story", Authority.story)
   Console.extend("effect", Bossmp.effect)
   Console.extend("bossmp", Bossmp.bossmp)
+  Console.extend("serialtrace", SerialTrace.console)
   if candidate.Play then candidate.Play.scriptSample = OwnInput.playSample end
   return true
 end

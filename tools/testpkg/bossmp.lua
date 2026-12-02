@@ -204,6 +204,65 @@ function Game:TestNotifyProbe(kind, distance, timeout)
   return ("%s ids=%s distance=%s timeout=%s"):format(name, table.concat(ids, "+"), tostring(distance), tostring(timeout))
 end
 
+-- One retail damage on `unit` by seat `who` (a number) or nobody ("none"),
+-- readback of everything retail uses (bossmp damage <unit> <seat|none> <amount>).
+-- The multiplier is retail CalculateDamageMultipliers computed where retail
+-- Damage computes it: in the attacker's seat context (seat_context.lua's
+-- Damage scope makes the attacking seat CurrentRun.Hero), as the single hero
+-- of retail single-player is. Then one retail Damage call (the same args) and
+-- the health/armor it took.
+function Game:TestDamageProbe(selector, who, amount)
+  local g = rom.game
+  local victim = self:TestEnemy(selector)
+  if not victim then return nil, "no live unit " .. tostring(selector) end
+  local attacker = who ~= "none" and self:SeatHero(tonumber(who)) or nil
+  if who ~= "none" and type(attacker) ~= "table" then return nil, "seat " .. tostring(who) .. " has no hero" end
+  local function args()
+    local a = { DamageAmount = amount, ProjectileId = -7 }
+    if attacker then
+      a.AttackerTable, a.AttackerId = attacker, attacker.ObjectId
+      a.SourceWeapon, a.SourceProjectile = "WeaponStaffSwing", "ProjectileStaffSwing1"
+    end
+    return a
+  end
+  local s, run = self:SeatContext(), SeatContext.heroRun(g)
+  local measured = {}
+  local function measure()
+    local hero = run and run.Hero
+    measured.heroSeat = hero and (self:SeatOfHero(hero) or "?") or "none"
+    measured.attackerIsHero = attacker ~= nil and attacker == hero
+    local a = args()
+    local weaponData = type(g.GetWeaponData) == "function" and g.GetWeaponData(attacker, a.SourceWeapon) or nil
+    local ok, m = pcall(g.CalculateDamageMultipliers, attacker, victim, weaponData, a)
+    measured.multipliers = ok and m or ("error:" .. tostring(m):gsub("%s", "_"):sub(1, 80))
+  end
+  if attacker and run then SeatContext.scoped(s, run, attacker, measure) else measure() end
+  local mods = {}
+  for _, mod in ipairs(type(victim.IncomingDamageModifiers) == "table" and victim.IncomingDamageModifiers or {}) do
+    local parts = {}
+    for k, v in pairs(mod) do if type(v) ~= "table" then parts[#parts + 1] = k .. ":" .. tostring(v) end end
+    table.sort(parts)
+    mods[#mods + 1] = "{" .. table.concat(parts, ",") .. "}"
+  end
+  local before, armor0 = victim.Health, tonumber(victim.HealthBuffer) or 0
+  -- every retail gate of Damage/DamageEnemy/ProcessHealthBuffer (CombatLogic.lua:1138, 1495, 1637)
+  local function gates()
+    return ("ignoreDamage=%s hitShields=%s healthTicks=%s dodgeCooldown=%s earlyExit=%s handlingDeath=%s reachedEnd=%s stage=%s"):format(
+      tostring(victim.IgnoreDamage), tostring(victim.HitShields), tostring(victim.HealthTicks), tostring(victim.DodgeCooldown),
+      tostring(victim.EarlyExit), tostring(type(g.SessionMapState) == "table" and g.SessionMapState.HandlingDeath),
+      tostring(victim.ReachedAIStageEnd), tostring(victim.AIStageActive))
+  end
+  local gates0 = gates()
+  local a = args()
+  local ok, err = pcall(g.thread, g.Damage, victim, a)
+  local after, armor1 = victim.Health, tonumber(victim.HealthBuffer) or 0
+  return ("gatesBefore=[" .. gates0 .. "] gatesAfter=[" .. gates() .. "] unit=%d:%s attacker=%s heroInScope=%s attackerIsHero=%s multipliers=%s requested=%s computedAmount=%s hp=%s->%s armor=%s->%s line=%s phase=%s/%s invulnerable=%s damage=%s incoming=%s"):format(
+    victim.ObjectId, tostring(victim.Name), tostring(who), tostring(measured.heroSeat), tostring(measured.attackerIsHero),
+    tostring(measured.multipliers), tostring(amount), tostring(a.DamageAmount), tostring(before), tostring(after),
+    tostring(armor0), tostring(armor1), tostring(victim.AIEndHealthThreshold), tostring(victim.CurrentPhase), tostring(victim.Phases),
+    sorted(victim.InvulnerableFlags), ok and "ok" or ("error:" .. tostring(err):gsub("%s", "_"):sub(1, 80)), table.concat(mods, ";"))
+end
+
 function Bossmp.bossmp(console, words, handlers)
   local tail
   words, tail = request(words)
@@ -213,6 +272,12 @@ function Bossmp.bossmp(console, words, handlers)
   local verb = words[2]
   if verb == nil or verb == "status" then
     return "OK bossmp status" .. tail .. "\n  " .. table.concat(game:TestBossmpRows(), "\n  ")
+  end
+  if verb == "damage" and #words == 5 and words[3]:match("^[%w_]+$") and (words[4] == "none" or tonumber(words[4]))
+    and tonumber(words[5]) then
+    local ok, result, why = pcall(game.TestDamageProbe, game, words[3], words[4], tonumber(words[5]))
+    if not ok or not result then return "ERR bossmp damage " .. tostring(why or result):gsub("%s", "_") .. tail end
+    return "OK bossmp damage " .. result .. tail
   end
   if verb == "where" and #words == 3 and words[3]:match("^[%w_:]+$") then
     local found = game.TestTeleportTarget and game:TestTeleportTarget(words[3])
