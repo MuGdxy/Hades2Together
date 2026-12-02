@@ -111,17 +111,10 @@ function Check([string]$Phase, [string]$What, [bool]$Ok, [string]$Detail) {
     if ($Ok) { Note "ok   [$Phase] $What" } else { Fail "[$Phase] $What $Detail" }
 }
 $script:videos = @()
-# OBS relaunched right after the previous phase's stop can answer 207 "not
-# ready" (run 2): that one answer is retried until it is ready, up to 20 s.
+# OBS readiness after a relaunch is the recorder's (obs.py record start waits for it).
 function StartRecord([string]$Phase) {
-    $deadline = (Get-Date).AddSeconds(20)
-    while ($true) {
-        try { $null = Trio @('record', 'start', "$Label-$Phase"); $script:recording = $Phase; return }
-        catch {
-            if ("$_" -cmatch 'not ready to perform' -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1; continue }
-            Check $Phase 'recording started (D042)' $false "$_"; return
-        }
-    }
+    try { $null = Trio @('record', 'start', "$Label-$Phase"); $script:recording = $Phase }
+    catch { Check $Phase 'recording started (D042)' $false "$_" }
 }
 function StopRecord {
     if (!$script:recording) { return }
