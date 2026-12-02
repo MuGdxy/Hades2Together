@@ -143,7 +143,9 @@ local function killTargets(self, world)
   return targets
 end
 
-function Game:KillAll()
+-- keep: "one" leaves the enemy with the most health standing (D047 P5
+-- aggro pre-state: one enemy in a combat room; ties: the lowest id).
+function Game:KillAll(keep)
   if not self.session or not Session.isAuthority(self.session) then return nil, "requires local authority" end
   local prior = self:KillAllReceipt()
   if prior and prior.pending > 0 then return nil, "request=" .. prior.id .. " still scheduled" end
@@ -154,7 +156,16 @@ function Game:KillAll()
   if not world then return nil, "wait for a loaded room and live hero" end
   local targets, reason = killTargets(self, world)
   if not targets then return nil, reason end
+  local kept
+  if keep == "one" and #targets > 0 then
+    local index = 1
+    for i, target in ipairs(targets) do
+      if (target.unit.MaxHealth or 0) > (targets[index].unit.MaxHealth or 0) then index = i end
+    end
+    kept = table.remove(targets, index)
+  end
   local request = { id = prior and prior.id + 1 or 1, room = world.load.name,
+    kept = kept and (kept.id .. ":" .. tostring(kept.unit.Name)) or nil,
     total = #targets, pending = #targets, completed = 0, skipped = 0, failed = 0, canceled = 0, world = world }
   self.killAllRequest = request
 
@@ -220,7 +231,7 @@ function Game:KillAllReceipt()
   end
   return { id = request.id, room = request.room, total = request.total, pending = request.pending,
     completed = request.completed, skipped = request.skipped, failed = request.failed, canceled = request.canceled,
-    reason = request.reason, state = state }
+    reason = request.reason, state = state, kept = request.kept }
 end
 
 
@@ -310,10 +321,10 @@ function Game:TestStatusLines()
   local lines = {}
   local receipt = self:KillAllReceipt()
   if receipt then
-    lines[#lines + 1] = string.format("%s env kill-all request=%d state=%s room=%s targets=%d completed=%d skipped=%d pending=%d failed=%d canceled=%d%s",
+    lines[#lines + 1] = string.format("%s env kill-all request=%d state=%s room=%s targets=%d completed=%d skipped=%d pending=%d failed=%d canceled=%d%s%s",
       receipt.state == "failed" and "ERR" or "OK", receipt.id, receipt.state, receipt.room,
       receipt.total, receipt.completed, receipt.skipped, receipt.pending, receipt.failed, receipt.canceled,
-      receipt.reason and (" reason=" .. receipt.reason) or "")
+      receipt.kept and (" kept=" .. receipt.kept) or "", receipt.reason and (" reason=" .. receipt.reason) or "")
   end
   if self.enterResult then
     local readyMap = self.enterResult:match("^ready (%S+)$")
@@ -326,12 +337,15 @@ end
 
 -- Console: env kill-all | enter [map] (the same lines as before D029).
 function Authority.env(console, words, handlers)
-  if #words ~= 2 or words[2] ~= "kill-all" then return "ERR usage: env kill-all" end
+  local req = words[#words] and words[#words]:match("^req=([%w_%-]+)$")
+  local n = req and #words - 1 or #words
+  local tail = req and (" req=" .. req) or ""
+  if n ~= 2 or (words[2] ~= "kill-all" and words[2] ~= "keep-one") then return "ERR usage: env kill-all | env keep-one" .. tail end
   local game = handlers.game
-  if not Session.isAuthority(console.session) or not game then return "ERR env kill-all requires local authority" end
-  local request, reason = game:KillAll()
-  if not request then return "ERR env kill-all " .. reason end
-  return "OK env kill-all accepted request=" .. request
+  if not Session.isAuthority(console.session) or not game then return "ERR env " .. words[2] .. " requires local authority" .. tail end
+  local request, reason = game:KillAll(words[2] == "keep-one" and "one" or nil)
+  if not request then return "ERR env " .. words[2] .. " " .. reason .. tail end
+  return "OK env " .. words[2] .. " accepted request=" .. request .. tail
 end
 
 function Authority.enter(console, words, handlers)
