@@ -125,7 +125,9 @@ function Stock.reward(load, id)
       return prior
     end
   end
-  offer.reward = Shares.new(load, "loot", offer.source, { id = offer.id, encounterId = offer.encounterId })
+  -- encounter: the per-seat kinds retail decided for its reward (lead 1B).
+  offer.reward = Shares.new(load, "loot", offer.source, { id = offer.id, encounterId = offer.encounterId,
+    encounter = offer.encounter })
   return offer.reward
 end
 
@@ -144,11 +146,65 @@ function Stock.current(g, load)
   end
 end
 
+-- A loot object registered as a share besides the room reward (lead 1B: a
+-- challenge switch's pom, hack/reward_kinds.lua): load.lootOffers[objectId].
+-- Its record takes `kinds` (per-seat kinds); every seat's share is opened.
+function Stock.register(game, g, load, source, kinds)
+  load.offerSerial = (load.offerSerial or 0) + 1
+  load.offers = load.offers or {}
+  load.offers[source] = load.offerSerial
+  local offer = { source = source, objectId = source.ObjectId, id = load.offerSerial, registered = true }
+  offer.reward = Shares.new(load, "loot", source, { id = offer.id, kinds = kinds })
+  load.lootOffers = load.lootOffers or {}
+  load.lootOffers[source.ObjectId] = offer
+  Stock.openShares(game, g, load, offer)
+  return offer
+end
+
+-- A registered offer while its object stands in this room.
+local function standing(g, load, offer)
+  if offer.gone or load.room.Leaving then return false end
+  local source, id, map = offer.source, offer.objectId, g.MapState
+  if source.ObjectId ~= id or g.IdExists({ Id = id }) ~= true then return false end
+  return (type(g.LootObjects) == "table" and g.LootObjects[id] == source)
+    or (type(map) == "table" and type(map.ActiveObstacles) == "table" and map.ActiveObstacles[id] == source)
+end
+
+-- Every offer standing now: the room reward's, then the registered ones.
+function Stock.offers(g, load)
+  local list = {}
+  local current = load and Stock.current(g, load)
+  if current then list[1] = current end
+  local ids = {}
+  for id in pairs(load and load.lootOffers or {}) do ids[#ids + 1] = id end
+  table.sort(ids)
+  for _, id in ipairs(ids) do
+    local offer = load.lootOffers[id]
+    if standing(g, load, offer) then list[#list + 1] = offer end
+  end
+  return list
+end
+
+-- The standing offer whose world object is `id`, or nil.
+function Stock.offerOf(g, load, id)
+  if id == nil then return end
+  for _, offer in ipairs(Stock.offers(g, load)) do
+    if offer.objectId == id then return offer end
+  end
+end
+
+-- The standing offer of a share record, or nil.
+function Stock.offerFor(g, load, reward)
+  for _, offer in ipairs(Stock.offers(g, load)) do
+    if offer.reward == reward then return offer end
+  end
+end
+
 -- Shares stay claimable while the object stands, and after it is gone for
 -- the rest of the encounter once any seat claimed.
 local function available(g, load, reward)
-  local offer = Stock.current(g, load)
-  if offer and offer.reward == reward then return true, offer end
+  local offer = Stock.offerFor(g, load, reward)
+  if offer then return true, offer end
   return not load.room.Leaving and reward.firstClaim ~= nil and reward.encounterId ~= nil
     and load.encounters[load.room.Encounter] == reward.encounterId
 end
@@ -160,20 +216,24 @@ local function roll(game, g, load, offer, seat, member, round)
   member.round = round
 end
 
--- The share of `seat` in the visible offer, drawn the first time it is
--- asked for while the object stands (a seat bound after the drop still gets
--- its own). nil when the seat has no hero here or the offer is gone.
-function Stock.share(game, g, load, seat)
+-- The share of `seat` in `offer` (default: the visible room reward), drawn
+-- the first time it is asked for while the object stands (a seat bound after
+-- the drop still gets its own). nil when the seat has no hero here, its
+-- share is another kind, or the offer is gone.
+function Stock.share(game, g, load, seat, offer)
   if not game.session or not Session.isAuthority(game.session) then return end
-  local offer = Stock.current(g, load)
+  offer = offer or Stock.current(g, load)
   if not offer then
     local reward = load.boonOffer and load.boonOffer.reward
     return reward and reward.shares and reward.shares[seat], reward
   end
-  local reward = Stock.reward(load)
+  local reward = offer.reward or Stock.reward(load)
   reward.shares = reward.shares or {}
   local member = reward.shares[seat]
   if member then return member, reward end
+  -- A seat whose share is another kind (lead 1B: the consolation prize)
+  -- takes that kind, no options (Game:UseOwnKind).
+  if Shares.otherKind(reward, seat) then return nil, reward end
   local slot, unit = game.session.slots[seat], game:SeatHero(seat)
   if not slot or type(unit) ~= "table" or not unit.ObjectId then return nil, reward end
   member = { slot = slot, unit = unit, actorId = unit.ObjectId, rolls = {} }
@@ -183,9 +243,9 @@ function Stock.share(game, g, load, seat)
 end
 
 -- Every roster seat's share, on the first observation of a drop.
-function Stock.openShares(game, g, load)
+function Stock.openShares(game, g, load, offer)
   if not game.session or not Session.isAuthority(game.session) then return end
-  for seat in pairs(game.session.slots) do Stock.share(game, g, load, seat) end
+  for seat in pairs(game.session.slots) do Stock.share(game, g, load, seat, offer) end
 end
 
 -- Projects every share's options into the receipt (Boon.setOptions), or
@@ -232,9 +292,11 @@ end
 -- After every online seat claimed: the object leaves the world (retail
 -- DestroyOnPickup).
 local function allClaimed(game, g, offer, reward)
+  if offer.gone then return true end
   for seat, slot in pairs(game.session.slots) do
     local entry = reward.seats and reward.seats[seat]
-    if Session.slotOnline(slot) and game:SeatHero(seat) and not (entry and entry.consumed) then return false end
+    if Session.slotOnline(slot) and game:SeatHero(seat) and not (entry and entry.consumed)
+      and Shares.kind(reward, seat) ~= Shares.NONE then return false end
   end
   offer.gone = true
   local source = offer.source
@@ -242,8 +304,24 @@ local function allClaimed(game, g, offer, reward)
   if source.DestroyOnPickup and type(g.Destroy) == "function" then
     g.Destroy({ Id = source.ObjectId })
     if g.LootObjects and g.LootObjects[source.ObjectId] == source then g.LootObjects[source.ObjectId] = nil end
+    -- A loot object built as a consumable (a challenge switch's pom, CreateConsumableItem).
+    local map = g.MapState
+    if type(map) == "table" and type(map.ActiveObstacles) == "table" and map.ActiveObstacles[source.ObjectId] == source then
+      map.ActiveObstacles[source.ObjectId] = nil
+    end
   end
   return true
+end
+
+-- `seat` takes its share of a standing offer as another kind than the loot
+-- (lead 1B, Game:UseOwnKind): the retail consumable of its kind, then the
+-- object leaves when every online seat claimed. Returns what it did or nil
+-- and why.
+function Stock.takeOwnKind(game, seat, load, offer)
+  local g = rom.game
+  local reward = offer and (offer.reward or Stock.reward(load))
+  if not reward or not Shares.otherKind(reward, seat) then return nil, "no share of another kind" end
+  return game:UseOwnKind(seat, reward, offer.source, function() pcall(allClaimed, game, g, offer, reward) end)
 end
 
 -- Authority-only commit of the selection issued by Game:SelectBoon. The
@@ -290,7 +368,11 @@ function Stock.grantSeat(game, roomId, rewardId, seat, selection)
   if checked and confirmed then
     entry.grantedSelection, entry.rarity = selection, trait.Rarity
     if offer then
-      if Shares.claim(reward, seat, trait.Name) then
+      Shares.claim(reward, seat, trait.Name)
+      -- The first loot claim does the world part (a seat that took another
+      -- kind first released the requirement only, Game:UseOwnKind).
+      if not reward.lootClaimed then
+        reward.lootClaimed = seat
         local ok, err = pcall(firstClaim, game, g, load, offer, reward)
         if not ok then reward.worldError = tostring(err):gsub("%s+", " "):sub(1, 160) end
       end

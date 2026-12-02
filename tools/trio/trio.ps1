@@ -1693,6 +1693,20 @@ function Invoke-TrioAction([string[]]$Words) {
             if ($line -cnotmatch '\Aloot next=') { throw "trio loot: $line" }
             return [ordered]@{ loot = $line }
         }
+        'challenge' {
+            # trio challenge perfectclear|none: the next enter room forces a PerfectClear challenge switch
+            # (retail room flag ForcePerfectClearSwitch; lead 1B pre-state). The retail spawn rule still applies.
+            if ($Words.Count -ne 2 -or $Words[1] -cnotin 'perfectclear', 'none') { throw 'Use trio challenge perfectclear|none.' }
+            $info = Get-TrioInfo
+            $path = "$(Get-TrioProfile $info 'server')\dual-challenge-status.txt"
+            Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
+            Write-DualControl $info @("challenge $($Words[1])") 'server'
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            while ([DateTime]::UtcNow -lt $deadline -and !(Test-Path -LiteralPath $path)) { Start-Sleep -Milliseconds 50 }
+            $line = Read-DualText $path
+            if ($line -cnotmatch '\Achallenge next=') { throw "trio challenge: $line" }
+            return [ordered]@{ challenge = $line }
+        }
         'hp' {
             # trio hp <1|2> <n|max>: write a seat hero's HP (D035 pre-state).
             if ($Words.Count -ne 3 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotmatch '\A([1-9][0-9]{0,3}|max)\z') { throw 'Use trio hp <1|2> <n|max>.' }

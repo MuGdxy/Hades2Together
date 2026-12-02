@@ -84,8 +84,8 @@ function Game:UseKind(object, load)
   local g = rom.game
   local map = g.MapState or {}
   local id = object.ObjectId
-  local offer = load and StockBoon.current(g, load)
-  if offer and offer.objectId == id then return "share" end
+  -- The room reward's loot or a registered loot share (lead 1B: a challenge switch's pom).
+  if load and StockBoon.offerOf(g, load, id) then return "share" end
   if type(map.OfferedExitDoors) == "table" and map.OfferedExitDoors[id] == object then return "door" end
   if isVote(object) then return "vote" end
   if object.OnUsedFunctionName == "UseNPC" then return "npc" end
@@ -256,19 +256,127 @@ function Game:UseSeats()
   return seats
 end
 
+-- The encounter whose reward `object` is: the room's encounter when retail
+-- SpawnRoomReward placed it on a reward point (MapState.RewardPointsUsed).
+local function rewardEncounter(g, object)
+  local room = g.CurrentRun and g.CurrentRun.CurrentRoom
+  local map = g.MapState
+  for _, id in pairs(type(map) == "table" and type(map.RewardPointsUsed) == "table" and map.RewardPointsUsed or {}) do
+    if id == object.ObjectId then return room and room.Encounter end
+  end
+end
+
+-- The share record of a consumable room reward (gameplay/shares.lua).
+function Game:PickupRecord(load, object)
+  return Shares.find(load, object.ObjectId)
+    or Shares.new(load, "pickup", object, { id = object.ObjectId, encounter = rewardEncounter(rom.game, object) })
+end
+
+-- The room reward object leaves the world after its last share was taken by
+-- a seat whose kind is not the object's: the removal of retail
+-- UseConsumableItem (InteractLogic.lua:1110-1116).
+local function retire(g, object)
+  local map = g.MapState
+  if type(g.UseableOff) == "function" then g.UseableOff({ Id = object.ObjectId }) end
+  if type(map) == "table" then
+    if type(map.RoomRequiredObjects) == "table" then map.RoomRequiredObjects[object.ObjectId] = nil end
+    if type(map.ActiveObstacles) == "table" and map.ActiveObstacles[object.ObjectId] == object then
+      map.ActiveObstacles[object.ObjectId] = nil
+    end
+  end
+  local encounter = g.CurrentRun and g.CurrentRun.CurrentRoom and g.CurrentRun.CurrentRoom.Encounter
+  if type(encounter) == "table" and type(encounter.RewardsToRestore) == "table" then
+    encounter.RewardsToRestore[object.ObjectId] = nil
+  end
+  if type(g.Destroy) == "function" then g.Destroy({ Id = object.ObjectId }) end
+end
+
+-- The retail consumable `kind` on the stand-in `stand`, built the way retail
+-- SpawnRoomReward builds a room consumable (RewardLogic.lua:404-414), in the
+-- seat's context (its multipliers). Returns the item or nil.
+function Game:SeatKindItem(seat, kind, stand)
+  local g = rom.game
+  local function build()
+    local item = g.CreateConsumableItem(stand, kind, 0, { IgnoreSounds = true, RunProgressUpgradeEligible = true })
+    if item == nil then return nil end
+    item.IgnorePurchase = true
+    item.PurchaseRequirements = nil
+    g.ApplyConsumableItemResourceMultiplier(g.CurrentRun.CurrentRoom, item)
+    if item.ExtractValues ~= nil then g.ExtractValues(g.CurrentRun.Hero, item, item) end
+    return item
+  end
+  local run, hero, s = g.CurrentRun, self:SeatHero(seat), self:SeatContext()
+  if SeatContext.active(s) and run.Hero ~= hero then return SeatContext.scoped(s, run, hero, build) end
+  return build()
+end
+
+-- lead 1B: `seat`'s share of a room reward is another kind than the object
+-- (record.kinds, hack/reward_kinds.lua: the consolation prize of a seat that
+-- took damage in a PerfectClear encounter). The seat gets its own kind: the
+-- retail consumable use (UseConsumableItem) of that kind on a stand-in at
+-- the object's spot, in its context. The object stays for the others; the
+-- first claim releases the room's requirement (retail's own
+-- CheckRoomExitsReady unlocks the exits). After the claim, after(record)
+-- (a loot share's own end, hack/stock_reward.lua); without it the object
+-- leaves once no online seat waits for its share.
+function Game:UseOwnKind(seat, record, object, after)
+  local g = rom.game
+  if Shares.taken(record, seat) then return nil, "already-taken seat=" .. seat end
+  local hero = self:SeatHero(seat)
+  if not hero or hero.IsDead or self:SeatIsDown(seat) then return nil, "hero is down" end
+  if g.AreScreensActive() then return nil, "a retail screen is open" end
+  local kind = Shares.kind(record, seat)
+  if kind == Shares.NONE then return nil, "seat " .. seat .. " has no share of this reward" end
+  local ok, stand = pcall(g.SpawnObstacle, { Name = "BlankObstacle", DestinationId = object.ObjectId, Group = "Standing" })
+  if not ok or not stockId(stand) then return nil, "no stand-in for the retail use" end
+  local built, item = pcall(self.SeatKindItem, self, seat, kind, stand)
+  local map = g.MapState
+  if not built or type(item) ~= "table" then
+    if type(map) == "table" and type(map.ActiveObstacles) == "table" then map.ActiveObstacles[stand] = nil end
+    pcall(g.Destroy, { Id = stand })
+    return nil, "no retail consumable " .. tostring(kind) .. (built and "" or (": " .. tostring(item)))
+  end
+  local required = record.firstClaim == nil and type(map) == "table" and type(map.RoomRequiredObjects) == "table"
+    and map.RoomRequiredObjects[object.ObjectId] or nil
+  if required then map.RoomRequiredObjects[object.ObjectId] = nil end
+  Shares.claim(record, seat, kind)
+  local task, why = self:RunStockUse(seat, object, "pickup", item)
+  if not task then
+    Shares.unclaim(record, seat)
+    if required then map.RoomRequiredObjects[object.ObjectId] = required end
+    if type(map) == "table" and type(map.ActiveObstacles) == "table" then map.ActiveObstacles[stand] = nil end
+    pcall(g.Destroy, { Id = stand })
+    return nil, why
+  end
+  local waiting = Shares.waiting(record, self:UseSeats(), seat)
+  if after then
+    after(record)
+  elseif #waiting == 0 then
+    retire(g, object)
+  end
+  return ("own kind=%s object=%s seat=%d waiting=%s"):format(tostring(kind), tostring(object.Name), seat,
+    #waiting > 0 and table.concat(waiting, ",") or "none")
+end
+
 -- D062: `seat` takes its own copy of a consumable room reward (UseConsumableItem).
 -- Retail grants it in the seat's context. The seats before the last run the
 -- retail use on a stand-in: an invisible obstacle on the spot takes the use's
 -- removal (UseableOff, Destroy); the first claim also releases the room's
 -- requirement, so retail's own CheckRoomExitsReady unlocks the exits. The
--- last seat takes the object itself (retail removes it). Loot rewards
+-- last seat takes the object itself (retail removes it). A seat whose share
+-- is another kind (lead 1B) takes its own (Game:UseOwnKind). Loot rewards
 -- (boon, hammer, pom) are shares (hack/stock_boon.lua).
 function Game:UsePickup(seat, row, load)
   local g = rom.game
   local object = row.object
   -- The reward's share record (gameplay/shares.lua).
-  local record = Shares.find(load, object.ObjectId) or Shares.new(load, "pickup", object, { id = object.ObjectId })
+  local record = self:PickupRecord(load, object)
   if Shares.taken(record, seat) then return nil, "already-taken seat=" .. seat end
+  if Shares.otherKind(record, seat) then
+    local result, why = self:UseOwnKind(seat, record, object)
+    if not result then return nil, why end
+    return ("pickup name=%s handler=%s %s"):format(tostring(object.Name), tostring(object.OnUsedFunctionName), result)
+  end
   local hero = self:SeatHero(seat)
   if not hero or hero.IsDead or self:SeatIsDown(seat) then return nil, "hero is down" end
   if g.AreScreensActive() then return nil, "a retail screen is open" end

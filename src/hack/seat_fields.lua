@@ -332,6 +332,12 @@ Fields.RETAIL_BASIS = {
   { "InteractLogic.lua", "RemoveControlBlock", "19e720fe3e390861", "seat_block SeatOneControlCall" },
   { "UILogic.lua", "FreezePlayerUnit", "7f8e330ec3b0b9cd", "seat_block (made of ToggleCombatControl + TogglePlayerMove; not hooked itself)" },
   { "UILogic.lua", "UnfreezePlayerUnit", "af8cf6c9a23c6191", "seat_block (ClearCombatControlBlock + TogglePlayerMove; not hooked itself)" },
+  -- lead 1B: reward kinds decided per seat (hack/reward_kinds.lua) and a
+  -- seat's own kind taken on a stand-in (hack/seat_use.lua Game:UseOwnKind).
+  { "RewardLogic.lua", "SpawnPerfectClearRoomReward", "eabd688df36ed7fb", "reward_kinds DECISIONS (the consolation condition; the normal branch is SpawnRoomReward)" },
+  { "EventLogic.lua", "HandleChallengeLoot", "f0f0f404f0c61a4d", "reward_kinds DECISIONS (the PerfectClear consolation condition)" },
+  { "RewardLogic.lua", "SpawnRoomReward", "a96c288c1c662e8c", "seat_use SeatKindItem (how a room consumable is built)" },
+  { "InteractLogic.lua", "UseConsumableItem", "2638bfc796e32603", "seat_use retire (the object's removal after the last share)" },
 }
 
 -- File-level locals: the retail function whose upvalue holds each.
