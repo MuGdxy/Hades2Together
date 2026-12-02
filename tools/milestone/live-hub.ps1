@@ -642,9 +642,10 @@ Section 'h7buy' {
 # ---- H5 (vow altar lease): one writer of the vows; the close's actions run on the authority (§1.3 (b)) ----
 Section 'h5shrine' {
     $vow = 'EnemyDamageShrineUpgrade'; $altar = '589694'
-    Note "## H5s pre-state: the altar unlocked (ShrineUnlocked: I_Boss01 entered, a cleared run); both guests local in Hub_PreRun at the altar; $vow 0"
-    $null = Trio @('reset', 'new', 'Hub_Main', '--preset', 'P1-pre', '--night', 'F_Combat05', '--set', 'GameState.RoomsEntered.I_Boss01=1',
-        '--set', 'GameState.ClearedRunsCache=1', '--set', 'GameState.ScreensViewed.Shrine=true', '--set', "GameState.ShrineUpgrades.$vow=0")
+    Note "## H5s pre-state: preset P2 (the altar unlocked by retail ShrineUnlocked); both guests local in Hub_PreRun at the altar; $vow 0"
+    # Preset P2 (one underworld clear in RunHistory, Chronos killed, I_Boss01 entered): retail's ShrineUnlocked holds.
+    $null = Trio @('reset', 'new', 'Hub_Main', '--preset', 'P2', '--night', 'F_Combat05', '--set', 'GameState.ScreensViewed.Shrine=true',
+        '--set', "GameState.ShrineUpgrades.$vow=0")
     $null = Trio @('wait', 'guests=Hub_Main', '--timeout', '60')
     foreach ($seat in 1, 2) {
         $null = Trio @('hub', 'switch', "$seat", 'Hub_PreRun')
@@ -666,7 +667,7 @@ Section 'h5shrine' {
     $ok = @((Check ((Field $g1 'granted') -ceq '1' -and (Field $g1 'open') -ceq 'true') "H5s-a seat 1 holds the lease, its retail screen open ($g1)"),
         (Check ((Field $g2 'denied') -ceq '1' -and (Field $g2 'open') -ceq 'false' -and "$(Field $g2 'last')" -cmatch 'held_by_seat_1') "H5s-a seat 2 refused, nothing opened ($g2)"),
         (Check ((Field $c0 'shrine') -ceq '1') "H5s-a the authority: seat 1 holds it ($c0)"))
-    Row 'H5s-a 誓约台：租约' "两访客本地 Hub_PreRun，誓约台已解锁；$vow=$($pre["GameState.ShrineUpgrades.$vow"])" "席1 本地用誓约台（$($u1.reply)），随后席2 也用（$($u2.reply)）" ("G1 $g1；G2 $g2；权威 $c0") (@($ok) -notcontains $false)
+    Row 'H5s-a 誓约台：租约' "预设 P2（原版 ShrineUnlocked 成立），两访客本地 Hub_PreRun；$vow=$($pre["GameState.ShrineUpgrades.$vow"])" "席1 本地用誓约台（$($u1.reply)），随后席2 也用（$($u2.reply)）" ("G1 $g1；G2 $g2；权威 $c0") (@($ok) -notcontains $false)
 
     Note "## H5s-b seat 1 raises $vow twice on its screen and closes it: the actions run on the authority, every seat sees the vow"
     $r1 = Trio @('hub', 'shrine', '1', 'up', $vow); $r2 = Trio @('hub', 'shrine', '1', 'up', $vow)
