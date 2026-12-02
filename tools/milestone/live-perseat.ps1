@@ -95,6 +95,19 @@ function Kill-Boss {
     if ($rows -cmatch "reward id=(\d+)[^;]*$($g.drop)") { return $Matches[1] }
     throw "no $($g.drop) on the floor: $rows"
 }
+# Pre-state (testing.md rule 2): no dialogue plays when the fight is awaited. The boss
+# intro (HecateBossFirstAppearance) is a shared room-event dialogue that waits for its
+# initiator's Continue (D079: no time moves it); a checkpoint saved before its record
+# was set still plays it. Advance it by CLI until the server's dialogue is idle.
+function Skip-Dialogue {
+    for ($i = 0; $i -lt 12; $i++) {
+        if ((Trio @('wait', 'talk=idle', '--timeout', '3') -Soft) -and (Trio @('wait', 'dialogue=idle', '--timeout', '3') -Soft)) { return }
+        $null = Trio @('talk', 'status') -Soft
+        foreach ($seat in 1, 2) { $null = Trio @('talk', "$seat", 'advance') -Soft }
+    }
+    throw 'pre-state: a dialogue still plays after 12 CLI advances'
+}
+
 function Enter-Boss {
     $r = Trio @('reset', $g.cp) -Soft
     if (!$r) {
@@ -107,10 +120,12 @@ function Enter-Boss {
         $null = Trio @('god', 'all', 'lock')
         $null = Trio @('enter', $g.map)
         $null = Trio @('wait', "guests=$($g.map)", '--timeout', '60')
+        Skip-Dialogue
         Wait-Fight $g
         $null = Trio @('checkpoint', 'save', $g.cp)
     } else {
         $null = Trio @('wait', "guests=$($g.map)", '--timeout', '60')
+        Skip-Dialogue
         Wait-Fight $g
     }
     $null = Trio @('god', 'all', 'lock')

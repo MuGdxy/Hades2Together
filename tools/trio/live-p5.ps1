@@ -263,10 +263,13 @@ try {
         $null = Trio @('teleport', '2', 'near', 'NPC_Zagreus_Past_01', '150')
         $r = Trio @('use', '1', 'NPC_Zagreus_Past_01')
         Note "X1 use: $($r.header)"
-        $talk = $null
-        try { $talk = Trio @('wait', 'dialogue=playing', '--timeout', '10') } catch { Fail "X1: no dialogue started after seat 1 used the NPC ($_)" }
+        # Dialog phase 2 (D075/D078): the seat's line is a shared dialogue (talkCurrent, main
+        # story), its local call (talkLocal state=open) or the D066 gathering (talkGather active).
+        $script:talkRow = $null
+        $started = Until { $script:talkRow = @((Lines 'talkCurrent') + @(Lines 'talkLocal' | Where-Object { $_ -cmatch ' seat=1 .*state=open' }) + @(Lines 'talkGather' | Where-Object { $_ -cmatch 'active=true' }) | Where-Object { $_ })[0]; [bool]$script:talkRow } 10
         $task = TaskDone 1 'npc' 'NPC_Zagreus_Past_01'
-        Note "X1 dialogue: $($talk | ConvertTo-Json -Compress) | task: $task"
+        Note "X1 dialogue: $($script:talkRow) | task: $task"
+        if (!$started) { Fail "X1: no dialogue started after seat 1 used the NPC" }
         if ($task -cmatch 'ok=false') { Fail "X1: the retail UseNPC failed ($task)" }
         CheckGuests 'X1'
 
