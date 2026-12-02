@@ -9,7 +9,7 @@
 #                 post: online 2, maxHp = base x 1.5 again, percentage unchanged; both guests agree
 #   A4 spawn at 1 pre: net 2 leave (online 1)                 action: env kill-all (the encounter's next wave)
 #                 post: the units set up now carry k=1 (maxHp = base); then rejoin -> 1.5 (A5)
-#   B1 guardian   pre: none                                   action: reset new F_Boss01 --preset P2, fight started
+#   B1 guardian   pre: none                                   action: reset new F_Boss01 --preset P2, intro dialogue advanced by CLI, fight started
 #                 post: Hecate maxHp = base x 1.5 (2 online); stage lines are fractions; guests agree
 #   B2 drop       pre: B1 + boss hp 70%                       action: net 2 leave
 #                 post: maxHp = base, pct and lines and stage unchanged
@@ -68,6 +68,21 @@ function Wallets {
         } elseif ($row -cmatch '\AseatPersonal ') { $out.line = $row }
     }
     return $out
+}
+
+# The guardian's intro dialogue (shared, BossIntro input block) holds the fight until its
+# talker advances it; dialogue is not under test here (rule 2), so the pre-state advances it
+# by CLI (trio talk <seat> advance, the talker's own path) until no dialogue plays.
+function Skip-Talk([int]$Max = 20) {
+    for ($i = 0; $i -lt $Max; $i++) {
+        $t = Trio @('talk', 'status')
+        $phase = @($t.rows | Where-Object { $_ -cmatch '\Atalk phase=' }) | Select-Object -First 1
+        if ($phase -cnotmatch 'phase=(playing|choice|advance)') { Note "dialogue idle: $phase"; return }
+        $line = @($t.rows | Where-Object { $_ -cmatch '\AtalkLine ' }) | Select-Object -First 1
+        if ($line -cmatch 'seat=(\d+) .*wait=advance') { $null = Trio @('talk', $Matches[1], 'advance') -Soft }
+        else { Start-Sleep -Milliseconds 300 }
+    }
+    Note "Skip-Talk: dialogue still playing after $Max steps"
 }
 
 $script:video = $null
@@ -139,6 +154,7 @@ try {
     Note "`n## B1 guardian`npre: none; action: reset new F_Boss01 --preset P2 (the fight starts)"
     $null = Trio @('reset', 'new', 'F_Boss01', '--preset', 'P2')
     $null = Trio @('wait', 'guests=F_Boss01', '--timeout', '60')
+    Skip-Talk
     Wait-Fight $g
     $null = Trio @('god', 'all', 'on')
     $b = Trio @('boss', 'status', '--unit', 'Hecate')
