@@ -88,7 +88,12 @@ drop（boss kill → 两席各 +1）等 p5use 合入后跑（lead 决定 (a)）�
 - 计算图：同步点（屏障）。扣款写各席个人分区（1 类，各席只写自己的），世界效果写 exclusive 世界键一次；串行等价：确认齐了在权威上按“检查→全员扣→世界效果”一次执行，等价于所有席在该点前后串行。
 - 可达/可见：钱包与世界升级是可达数据；釜界面与演出是显示。
 - 根源：**原版机制不支持**——原版把扣款写在演出函数里（`GhostAdminPresentation.lua:194 CauldronResourceSpendPresentation`，由 `DoGhostAdminPurchase` 调），且只有一个付款人“那个英雄”。折中：权威执行购买的数据步骤（与 D078“权威执行数据函数、客户端呈现”一致）；离线测试与原版单人购买路径逐项比对 GameState（等价）。离理想差：演出函数里若再藏状态写入需追踪器（presentationOnly/读写集）逐个确认。
-- 测试：`tests/seat_world_buy.lua`（8 项：一席不够整体拒绝、都够各扣一次世界写一次、离线不付、产物每席/世界一份、与原版等价、团队视图两种、原版界面路由）。
+- 测试：`tests/seat_world_buy.lua`（9 项：一席不够整体拒绝、都够各扣一次世界写一次、离线不付、产物每席/世界一份、与原版等价、团队视图两种、原版界面路由、控制回复的请求号）。
+- 实机（`live-perseat.ps1 -Only buy`）：第 1 轮 `perseat-20261202-095043` 前态正确，`buy start` 回复的请求号写在第二行、trio 控制通道只认首行，判为无回复（已修，离线加检查）。第 2 轮 `perseat-20261202-*`（视频标题“世界购买实机第2轮（全部通过）”）**全部通过**：
+  | 测试 | 前态 | 动作 | 读回 |
+  | --- | --- | --- | --- |
+  | buy short | 未买；席1 摩利 1、席2 摩利 0 | `buy start 1 WorldUpgradeToolsShop`、`buy confirm 2` | `refused reason=short shortfall=2:PlantFMoly:0/1`；两席不变；未买；访客 HUD「摩吕草 1」/「空」，摘要 = 权威；viewGuard +0 |
+  | buy ok | 未买；席1 摩利 1、席2 摩利 2 | `buy start 2 ...`、`buy confirm 1` | `done paid=1,2`；1→0、2→1；`WorldUpgrades`/`WorldUpgradesAdded` 为 true；HUD「空」/「摩吕草 1」；木偶 20/20；viewGuard +0 |
 
 ### 8.2 主线送礼团队事件（D064 补充）
 
