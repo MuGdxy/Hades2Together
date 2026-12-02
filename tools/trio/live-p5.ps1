@@ -250,13 +250,17 @@ try {
             return $script:taskRow
         }
 
-        Note "`n## X1 NPC`npre: reset new I_PostBoss01; action: use 1 NPC_Zagreus_Past_01"
+        Note "`n## X1 NPC`npre: reset new I_PostBoss01, both seats teleported to the NPC (D066 gathers for a main story line); action: use 1 NPC_Zagreus_Past_01"
         # Pre-state excludes the room-start story line (testing.md rule 2): Hecate's first appearance
         # (HecateBossFirstAppearance) would play as the representative's dialogue and block seat 1 (D063).
         $null = Trio @('reset', 'new', 'I_PostBoss01', '--set', 'GameState.TextLinesRecord.HecateBossFirstAppearance=true')
         $talk = Line 'talkCurrent'
         if ($talk) { Fail "pre-state: a dialogue plays at room start ($talk)" }
         $null = Trio @('god', 'all', 'lock')
+        # ZagreusPastFirstMeeting is a main story line: D066 gathers the team at the NPC first;
+        # the pre-state puts both seats there (trio teleport, testing.md rule 8).
+        $null = Trio @('teleport', '1', 'near', 'NPC_Zagreus_Past_01', '150')
+        $null = Trio @('teleport', '2', 'near', 'NPC_Zagreus_Past_01', '150')
         $r = Trio @('use', '1', 'NPC_Zagreus_Past_01')
         Note "X1 use: $($r.header)"
         $talk = $null
