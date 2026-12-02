@@ -6,13 +6,15 @@
 -- UnlockRoomExits). Engine (C++) calls are doubles; every Lua function and the
 -- boon/trait data come from <scripts>.
 --   texlua tests/reward_cli.lua "<Hades II>/Content/Scripts" [ApolloUpgrade|PoseidonUpgrade|MaxHealthDrop]
---     [first-run|perfect-clear|perfect-clear-all]
+--     [first-run|perfect-clear|perfect-clear-all|challenge|challenge-all]  (challenge: StackUpgrade|MaxHealthDrop)
 local scripts = assert(arg[1], "pass the installed Content/Scripts directory")
 local pool = arg[2] or "ApolloUpgrade"
 -- "first-run": F_Combat01's fixed first-run table (RoomDataF.lua:1296-1298), empty run history.
 local firstRun = arg[3] == "first-run"
 -- "perfect-clear" / "perfect-clear-all": the reward of a PerfectClear encounter (lead 1B).
 local perfectClear = arg[3] == "perfect-clear" or arg[3] == "perfect-clear-all"
+-- "challenge" / "challenge-all": an opened PerfectClear challenge switch (lead 1B).
+local challenge = arg[3] == "challenge" or arg[3] == "challenge-all"
 
 local function read(path)
   local file = assert(io.open(path, "rb"))
@@ -257,6 +259,132 @@ local function advance(seconds)
     clock = clock + 0.05
     g.update(clock, clock)
   end
+end
+
+-- lead 1B: an opened PerfectClear challenge switch (retail HandleChallengeLoot)
+-- with the reward `pool` (StackUpgrade: a pom; MaxHealthDrop) and one
+-- LootDrops consumable (GiftDrop). "challenge": seat 2 took damage and opens
+-- it, seat 1 did not; "challenge-all": both did.
+if challenge then
+  local Ctx = env.import("hack/seat_context.lua")
+  local Shares = env.import("gameplay/shares.lua")
+  local s = game:SeatContext()
+  local all = arg[3] == "challenge-all"
+  local consolation = "RoomRewardConsolationPrize"
+  local heals = {}
+  g.CalculateHealingMultiplier = function() return 1 end
+  g.Heal = function(unit, args)
+    heals[#heals + 1] = { unit = unit, hero = g.CurrentRun.Hero, amount = args.HealAmount }
+    unit.Health = math.min(unit.MaxHealth, unit.Health + args.HealAmount)
+  end
+  local function healsOf(unit)
+    local list = {}
+    for _, heal in ipairs(heals) do
+      if heal.unit == unit then
+        assert(heal.hero == unit, "a heal ran outside the healed seat's context")
+        list[#list + 1] = heal.amount
+      end
+    end
+    return list
+  end
+  for _, unit in ipairs({ host, guest }) do unit.MaxHealth, unit.Health = 30, 25 end
+  -- ExtractValues (tooltip values, engine weapon data) is a double here; the
+  -- pom roll (GetAllUpgradeableGodTraits) compares a trait's values with its
+  -- next level's: a value that grows with the stack.
+  g.ExtractValues = function(_, trait, dest) dest.ExtractData = { Level = trait.StackNum or 1 } end
+  -- The drop (GiftDrop) adds a resource (ResourceLogic AddResource).
+  g.GameState.LifetimeResourcesGained, g.CurrentRun.ResourcesGained = {}, {}
+  -- A pom levels a held boon: each seat holds one (retail AddTraitToHero in its context).
+  g.AddTraitToHero({ TraitName = "ApolloWeaponBoon", Rarity = "Common" })
+  Ctx.scoped(s, g.CurrentRun, guest, g.AddTraitToHero, { TraitName = "ApolloWeaponBoon", Rarity = "Common" })
+  assert(host.TraitDictionary.ApolloWeaponBoon and guest.TraitDictionary.ApolloWeaponBoon, "each seat holds a boon")
+  local challengeEncounter = { Name = "PerfectClearChallengeF", EncounterType = "PerfectClear",
+    LootDrops = { GiftDrop = { DropCount = 1 } } }
+  room.ChallengeEncounter = challengeEncounter
+  local switch = { ObjectId = spawn("PerfectClearChallengeSwitch"), Name = "PerfectClearChallengeSwitch", RewardType = pool,
+    CurrentValue = 1 }
+  -- ChallengeEncounter.PlayerTookDamage is per seat: seat 2's hit in its context.
+  Ctx.scoped(s, g.CurrentRun, guest, function() challengeEncounter.PlayerTookDamage = true end)
+  if all then challengeEncounter.PlayerTookDamage = true end
+  assert((challengeEncounter.PlayerTookDamage == true) == all, "seat 1's own value")
+  -- Seat 2 opens the switch (its retail use runs HandleChallengeLoot in its context).
+  Ctx.scoped(s, g.CurrentRun, guest, g.HandleChallengeLoot, switch, challengeEncounter)
+  advance(1)
+  local line = table.concat(game:RewardKindLines(), "\n")
+  print(line)
+  local load = game.roomLoad
+  local function recordNamed(name)
+    for _, record in ipairs(Shares.list(load)) do
+      if record.kind == name then return record end
+    end
+  end
+  if all then
+    -- Every seat took damage: retail as is, as the opener; the consolation
+    -- prize for each seat, no drops.
+    assert(line:find("kinds=1:" .. consolation .. ",2:" .. consolation .. " drops=1:none,2:none opener=2 runsAs=2 spawned="
+      .. consolation .. ":%d+:pickup$"), line)
+    assert(switch.RewardType == consolation, "retail consolation")
+    local record = assert(recordNamed(consolation), "consolation share")
+    assert(record.kinds == nil, "every share is the object's")
+    local id = record.object.ObjectId
+    assert(cli("reward take 2 " .. id):match("^OK reward take"))
+    advance(3)
+    assert(cli("reward take 1 " .. id):match("^OK reward take"))
+    advance(3)
+    assert(#healsOf(guest) == 1 and #healsOf(host) == 1, "each seat its own consolation")
+    assert(not g.IdExists({ Id = id }), "the last take removed it")
+    print(("reward-cli %s challenge-all: retail consolation, seat 1 +%d, seat 2 +%d HP"):format(pool, healsOf(host)[1], healsOf(guest)[1]))
+    return
+  end
+  -- Seat 1 took no damage: retail runs as seat 1, the reward and the drop spawn.
+  assert(line:find("kinds=1:" .. pool .. ",2:" .. consolation .. " drops=1:yes,2:none opener=2 runsAs=1 spawned=", 1, true), line)
+  assert(switch.RewardType == pool, "no retail consolation")
+  local main = assert(recordNamed(pool), "the reward's share")
+  local drop = assert(recordNamed("GiftDrop"), "the drop's share")
+  local isLoot = main.share == "loot"
+  assert(isLoot == (pool == "StackUpgrade"), "a pom is a loot share, got " .. main.share)
+  assert(Shares.kindsText(main.kinds) == "1:" .. pool .. ",2:" .. consolation, Shares.kindsText(main.kinds))
+  assert(Shares.kindsText(drop.kinds) == "1:GiftDrop,2:none", Shares.kindsText(drop.kinds))
+  local mainId, dropId = main.object.ObjectId, drop.object.ObjectId
+  local list2 = cli("reward list 2")
+  local function row(list, id)
+    for line in list:gmatch("[^\n]+") do
+      if line:find("reward id=" .. id .. " ", 1, true) then return line end
+    end
+    return ""
+  end
+  assert(row(list2, mainId):find("seatKind=" .. consolation .. " object=" .. pool, 1, true), list2)
+  assert(row(list2, dropId):find("seatKind=none object=GiftDrop", 1, true), list2)
+  -- Seat 2: its consolation prize in its context; no drop share.
+  assert(cli("reward take 2 " .. mainId):match("own kind=" .. consolation), "seat 2 takes its consolation")
+  advance(3)
+  assert(#healsOf(guest) == 1 and healsOf(guest)[1] == 1, "seat 2 healed by its consolation")
+  assert(cli("reward take 2 " .. dropId):match("^ERR .*has no share"), "seat 2 has no drop share")
+  assert(g.IdExists({ Id = mainId }), "the reward stays for seat 1")
+  -- Seat 1: the reward, then the drop.
+  if isLoot then
+    local opened = cli("reward take 1 " .. mainId)
+    assert(opened:match("^OK reward take seat=1 id=%d+ opened name=StackUpgrade options="), opened)
+    local option = assert(cli("reward list 1"):match("option name=([%w_]+)"), "seat 1 pom options")
+    local before = host.TraitDictionary[option] and host.TraitDictionary[option][1].StackNum or 1
+    assert(cli("reward choose 1 " .. option):match("^OK reward choose seat=1 option=" .. option .. " state=granted"))
+    assert((host.TraitDictionary[option][1].StackNum or 1) == before + 1, "seat 1's " .. option .. " levelled")
+  else
+    assert(cli("reward take 1 " .. mainId):match("^OK reward take"))
+    advance(3)
+    assert(host.TraitDictionary.RoomRewardMaxHealthTrait, "seat 1 got its MaxHealthDrop")
+  end
+  advance(3)
+  assert(not g.IdExists({ Id = mainId }), "every share taken: the reward is gone")
+  assert(cli("reward take 1 " .. dropId):match("^OK reward take"), "seat 1 takes its drop")
+  advance(3)
+  assert(not g.IdExists({ Id = dropId }), "the only drop share taken: the drop is gone")
+  assert(#healsOf(host) == 0, "seat 1 got no consolation")
+  print(Shares.row(main, false))
+  print(Shares.row(drop, false))
+  print(("reward-cli %s challenge: seat 2 (took damage) +%d HP consolation, no drop; seat 1 the %s and the drop")
+    :format(pool, healsOf(guest)[1], pool))
+  return
 end
 
 -- lead 1B: a PerfectClear encounter's reward, the kind decided per seat

@@ -408,36 +408,7 @@ function Game:TestStatusLines()
   return lines
 end
 
--- lead 1B live pre-state: the room's running encounter ends with the retail
--- PerfectClear reward event (the last event of EncounterSets
--- .EncounterEventsPerfectClear, SpawnPerfectClearRoomReward) instead of
--- SpawnRoomReward. Only the encounter instance's own event list changes
--- (SetupEncounter deep-copies EncounterData, RunLogic.lua:1100); RunEventsGeneric
--- reads each entry when it gets there.
-function Game:TestPerfectClear()
-  local g = rom.game
-  local room = g.CurrentRun and g.CurrentRun.CurrentRoom
-  local encounter = room and room.Encounter
-  if type(encounter) ~= "table" or encounter.Completed then return nil, "no running encounter" end
-  local events = encounter.UnthreadedEvents
-  if type(events) ~= "table" then return nil, "the encounter has no UnthreadedEvents" end
-  for _, list in pairs(type(g.EncounterSets) == "table" and g.EncounterSets or {}) do
-    if rawequal(list, events) then return nil, "the event list is shared retail data" end
-  end
-  for i, event in ipairs(events) do
-    if type(event) == "table" and event.FunctionName == "SpawnPerfectClearRoomReward" then
-      return ("encounter=%s event=%d already"):format(tostring(encounter.Name), i)
-    end
-    if type(event) == "table" and event.FunctionName == "SpawnRoomReward" then
-      events[i] = { FunctionName = "SpawnPerfectClearRoomReward", Args = event.Args }
-      return ("encounter=%s event=%d"):format(tostring(encounter.Name), i)
-    end
-  end
-  return nil, "no SpawnRoomReward event in " .. tostring(encounter.Name)
-end
-
--- Console: env kill-all | env keep-one | env cage | env wheel | env perfectclear | enter [map]
--- (the same lines as before D029).
+-- Console: env kill-all | env keep-one | env cage | env wheel | enter [map] (the same lines as before D029).
 function Authority.env(console, words, handlers)
   local req = words[#words] and words[#words]:match("^req=([%w_%-]+)$")
   local n = req and #words - 1 or #words
@@ -462,15 +433,8 @@ function Authority.env(console, words, handlers)
     if not id then return "ERR env cage " .. reason .. tail end
     return "OK env cage opened=" .. id .. tail
   end
-  if n == 2 and words[2] == "perfectclear" then
-    local game = handlers.game
-    if not Session.isAuthority(console.session) or not game then return "ERR env perfectclear requires local authority" .. tail end
-    local done, why = game:TestPerfectClear()
-    if not done then return "ERR env perfectclear " .. why .. tail end
-    return "OK env perfectclear " .. done .. tail
-  end
   if n ~= 2 or (words[2] ~= "kill-all" and words[2] ~= "keep-one") then
-    return "ERR usage: env kill-all | env keep-one | env cage | env wheel | env perfectclear" .. tail
+    return "ERR usage: env kill-all | env keep-one | env cage | env wheel" .. tail
   end
   local game = handlers.game
   if not Session.isAuthority(console.session) or not game then return "ERR env " .. words[2] .. " requires local authority" .. tail end

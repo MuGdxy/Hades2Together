@@ -84,8 +84,8 @@ function Game:UseKind(object, load)
   local g = rom.game
   local map = g.MapState or {}
   local id = object.ObjectId
-  local offer = load and StockBoon.current(g, load)
-  if offer and offer.objectId == id then return "share" end
+  -- The room reward's loot or a registered loot share (lead 1B: a challenge switch's pom).
+  if load and StockBoon.offerOf(g, load, id) then return "share" end
   if type(map.OfferedExitDoors) == "table" and map.OfferedExitDoors[id] == object then return "door" end
   if isVote(object) then return "vote" end
   if object.OnUsedFunctionName == "UseNPC" then return "npc" end
@@ -326,6 +326,7 @@ function Game:UseOwnKind(seat, record, object, after)
   if not hero or hero.IsDead or self:SeatIsDown(seat) then return nil, "hero is down" end
   if g.AreScreensActive() then return nil, "a retail screen is open" end
   local kind = Shares.kind(record, seat)
+  if kind == Shares.NONE then return nil, "seat " .. seat .. " has no share of this reward" end
   local ok, stand = pcall(g.SpawnObstacle, { Name = "BlankObstacle", DestinationId = object.ObjectId, Group = "Standing" })
   if not ok or not stockId(stand) then return nil, "no stand-in for the retail use" end
   local built, item = pcall(self.SeatKindItem, self, seat, kind, stand)

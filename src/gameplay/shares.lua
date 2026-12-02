@@ -19,12 +19,17 @@
 --   firstClaim  the first seat that took its share: it does the world part
 --               (the room's requirement, the exits)
 --   kinds       [seat] = the reward kind of that seat's share when retail
---               decided it per seat (lead 1B: SpawnPerfectClearRoomReward
---               evaluated in each seat's context, hack/reward_kinds.lua); nil:
---               every seat's share is `kind`
+--               decided it per seat (lead 1B: the PerfectClear consolation,
+--               a challenge switch's drops, evaluated in each seat's context,
+--               hack/reward_kinds.lua); Shares.NONE: the seat has no share;
+--               nil: every seat's share is `kind`
 -- byId maps the reward's world object id to its record. decisions[encounter]
 -- holds per-seat kinds decided before the reward's record exists.
 local Shares = {}
+
+-- The kind of a seat that has no share of a reward (retail gave its hero
+-- nothing: a challenge switch's drops after that seat took damage).
+Shares.NONE = "none"
 
 function Shares.registry(load)
   load.shares = load.shares or { list = {}, byId = {} }
@@ -122,11 +127,13 @@ function Shares.unclaim(record, seat)
   if record.firstClaim == seat then record.firstClaim = record.order[1] end
 end
 
--- The seats of `seats` (sorted list) that have not taken their share.
+-- The seats of `seats` (sorted list) that have a share and have not taken it.
 function Shares.waiting(record, seats, except)
   local out = {}
   for _, seat in ipairs(seats) do
-    if seat ~= except and not Shares.taken(record, seat) then out[#out + 1] = seat end
+    if seat ~= except and not Shares.taken(record, seat) and Shares.kind(record, seat) ~= Shares.NONE then
+      out[#out + 1] = seat
+    end
   end
   return out
 end

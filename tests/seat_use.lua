@@ -300,7 +300,7 @@ check("lead 1B challenge switch: the kind per seat; a consolation opener runs re
   eq(healed[1].amount, 7, "the switch's value")
   local line = table.concat(game:RewardKindLines(), "\n")
   assert(line:find("rewardKinds decision=HandleChallengeLoot switch=" .. switch.ObjectId
-    .. " kinds=1:Health,2:RoomRewardConsolationPrize opener=2 runsAs=1", 1, true), line)
+    .. " kinds=1:Health,2:RoomRewardConsolationPrize drops=1:yes,2:none opener=2 runsAs=1 spawned=none", 1, true), line)
   -- Seat 1 (normal) opens one: retail as is, as the opener.
   local switch2 = { ObjectId = spawn("ChallengeSwitch01", 600, 0), Name = "ChallengeSwitch01", RewardType = "Health",
     CurrentValue = 5 }
@@ -308,7 +308,7 @@ check("lead 1B challenge switch: the kind per seat; a consolation opener runs re
   eq(#healed, 2, "second heal")
   eq(healed[2].unit, host, "the opener")
   line = table.concat(game:RewardKindLines(), "\n")
-  assert(line:find("switch=" .. switch2.ObjectId .. " kinds=1:Health,2:RoomRewardConsolationPrize opener=1 runsAs=1", 1, true), line)
+  assert(line:find("switch=" .. switch2.ObjectId .. " kinds=1:Health,2:RoomRewardConsolationPrize drops=1:yes,2:none opener=1 runsAs=1", 1, true), line)
   room.ChallengeEncounter = nil
 end)
 

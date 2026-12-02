@@ -1157,14 +1157,7 @@ function Invoke-TrioAction([string[]]$Words) {
                 if ($receipt -cnotmatch 'state=(completed|empty)' -or $receipt -cnotmatch 'kept=(\d+):(\w+)') { throw "trio env keep-one: $receipt" }
                 return [ordered]@{ kept = [long]$Matches[1]; name = $Matches[2]; receipt = $receipt }
             }
-            if ($Words.Count -eq 2 -and $Words[1] -ceq 'perfectclear') {
-                # Pre-state (lead 1B): the running encounter ends with retail SpawnPerfectClearRoomReward
-                # (test package Game:TestPerfectClear); then trio env clear ends it.
-                $reply = Invoke-TrioControl (Get-TrioInfo) 'env perfectclear' 5000
-                if (!$reply.ok) { throw "trio env perfectclear: $($reply.header)" }
-                return [ordered]@{ perfectclear = $reply.header }
-            }
-            if ($Words.Count -ne 2 -or $Words[1] -cne 'kill-all') { throw 'Use trio env kill-all | trio env clear | trio env keep-one | trio env perfectclear.' }
+            if ($Words.Count -ne 2 -or $Words[1] -cne 'kill-all') { throw 'Use trio env kill-all | trio env clear | trio env keep-one.' }
             # The console takes no request token on this line: queue it; trio wait cleared reads the result.
             $path = "$(Get-TrioProfile (Get-TrioInfo) 'server')\commands.txt"
             $stream = [IO.File]::Open($path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
@@ -1660,6 +1653,20 @@ function Invoke-TrioAction([string[]]$Words) {
             $line = Read-DualText $path
             if ($line -cnotmatch '\Aloot next=') { throw "trio loot: $line" }
             return [ordered]@{ loot = $line }
+        }
+        'challenge' {
+            # trio challenge perfectclear|none: the next enter room forces a PerfectClear challenge switch
+            # (retail room flag ForcePerfectClearSwitch; lead 1B pre-state). The retail spawn rule still applies.
+            if ($Words.Count -ne 2 -or $Words[1] -cnotin 'perfectclear', 'none') { throw 'Use trio challenge perfectclear|none.' }
+            $info = Get-TrioInfo
+            $path = "$(Get-TrioProfile $info 'server')\dual-challenge-status.txt"
+            Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
+            Write-DualControl $info @("challenge $($Words[1])") 'server'
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            while ([DateTime]::UtcNow -lt $deadline -and !(Test-Path -LiteralPath $path)) { Start-Sleep -Milliseconds 50 }
+            $line = Read-DualText $path
+            if ($line -cnotmatch '\Achallenge next=') { throw "trio challenge: $line" }
+            return [ordered]@{ challenge = $line }
         }
         'hp' {
             # trio hp <1|2> <n|max>: write a seat hero's HP (D035 pre-state).
