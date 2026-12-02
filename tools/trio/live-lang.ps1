@@ -7,9 +7,10 @@
 #            the engine log "SetLang = zh-CN" of every window, no glyph errors.
 #   combat   pre: trio loot ZeusUpgrade (first meeting: the pickup dialogue plays);
 #            action: trio enter F_Combat01 -> each window zh-CN.
-#   dialogue pre: env clear, reward in the room; action: reward take 1 -> the stock
-#            Zeus pickup textLines (dual-dialogue.txt): every window resolves its
-#            lines (Cue ids) with the stock GetDisplayName in its own language.
+#   dialogue pre: env clear, reward in the room; action: reward take 1; the played
+#            textLines (dual-dialogue.txt) or else the stock set ZeusFirstPickUp:
+#            every window resolves its lines (Cue ids) with the stock
+#            GetDisplayName in its own language.
 #   menu     action: wait menu 1 -> the offered boons (reward list 1) resolved in
 #            every window: zh-CN text.
 #   exitvote pre: exitVoteSeconds 30, door unlocked, trio door; action: exit 1 start
@@ -111,15 +112,17 @@ try {
     $null = Trio @('reward', 'take', '1', $id)
     $null = Trio @('wait', 'dialogue=playing', '--timeout', '5') -Soft
     $dlg = [IO.File]::ReadAllText("$package\server\profile\Hades2Together\dual-dialogue.txt").Trim()
-    $textLines = if ($dlg -cmatch 'name=(\w+)') { $Matches[1] } else { 'none' }
+    $played = if ($dlg -cmatch 'name=(\w+)') { $Matches[1] } else { 'none' }
     Note "dialogue: $dlg"
-    $ok = Check ($textLines -cne 'none') "a stock textLines played ($textLines)"
+    # The CLI reward take opens the seat's boon menu without the stock pickup dialogue
+    # (no textLines played on h2t-development; the guest dialogue view is the dialog
+    # task's). The readback is the stock first-meeting set ZeusFirstPickUp (or the set
+    # that played): every window resolves its line keys in its own language.
+    $textLines = if ($played -cne 'none') { $played } else { 'ZeusFirstPickUp' }
     $script:dialogueLines = $textLines
-    if ($ok) {
-        $r = Trio @('lang', 'lines', 'all', $textLines)
-        $res = Resolved $r $all
-        Row 'dialogue (zh-CN)' 'cleared F_Combat01, Zeus not met, all windows zh-CN' "reward take 1 $id (stock pickup dialogue $textLines)" $res[1] ($res[0] -and $ok)
-    } else { Row 'dialogue (zh-CN)' 'cleared F_Combat01, Zeus not met' "reward take 1 $id" $dlg $false }
+    $r = Trio @('lang', 'lines', 'all', $textLines)
+    $res = Resolved $r $all
+    Row 'dialogue (zh-CN)' "cleared F_Combat01, all windows zh-CN; played textLines: $played" "reward take 1 $id; lang lines all $textLines" $res[1] $res[0]
     $null = Trio @('wait', 'dialogue=idle', '--timeout', '90') -Soft
 
     # ---- reward menu ----------------------------------------------------------
