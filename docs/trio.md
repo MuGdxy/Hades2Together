@@ -73,7 +73,19 @@
 
 录像：`trio record start/stop` 在第 N 套上用第 N 个 OBS 进程，两套可同时录。绑定窗口捕获时把其他套的 `Hades II` 窗口也临时改名（标题都相同），不同实例的绑定按锁文件 `media\obs-setup.lock` 轮流；全局 `user.ini` 等由第一个启动的 OBS 备份，由最后一个退出的 `record stop` 恢复（`obs-global-pending.json` 交接）。
 
-离线测试 `tests/trio_pool.ps1`。
+离线测试 `tests/trio_pool.ps1`；实机 `tools/trio/live-pool.ps1`（在 `trio run --trio 1` 内）。
+
+### 实机读回（2026-12-02，`d8dbe6a`，视频“多套 trio：资源守卫拒绝第二套”）
+
+本机实测每套（3 个 Hades II + 中转/网页/提醒）：驻留约 5.1 GB、提交约 19.3 GB、显存约 13.0 GB（每个 Hades 专用显存约 4.3 GB）、CPU 约 6.5%。非本项目占用：内存约 33 GB、提交约 52 GB、显存约 2.2 GB。
+
+| 测试 | 前态 | 动作 | 后态读回 |
+| --- | --- | --- | --- |
+| 资源 | 主套由本任务持有 | `trio pool status` | 1 套 running；再开一套：驻留 35.3%、提交 88.5%、显存 85.6%、CPU 20.5% → 拒绝 |
+| 守卫拒绝 | 3 个 Hades 在跑，第 2 套未准备 | `trio pool add --setup <exe>` | `started=false`，`commit: predicted 39911MB of capacity 44801MB = 89.1% > 60%`、`gpu: predicted 26047MB of capacity 30426MB = 85.6% > 60%`；之后仍 3 个 Hades，第 2 套未准备 |
+| 第二个 owner | 主套被持有 | `trio run --owner multitrio-b`（不带 `--trio`） | 立即失败：`trio is held by multitrio (...); resource guard refuses one more trio set ...`（同上数值） |
+
+所以在 60% 规则下本机目前只能常驻一套，瓶颈是显存与提交；别的程序释放资源后，同样的命令会准备并启动第 2 套。
 
 ## 接手与释放（所有实现者的实机读回都这样做）
 
