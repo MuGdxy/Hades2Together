@@ -11,6 +11,7 @@
 . "$PSScriptRoot/page.ps1"
 . "$PSScriptRoot/wait.ps1"
 . "$PSScriptRoot/state.ps1"
+. "$PSScriptRoot/boss.ps1"
 
 $script:TrioNames = 'server', 'guest1', 'guest2'
 $script:TrioGuests = 'guest1', 'guest2'
@@ -757,6 +758,8 @@ function Invoke-TrioAction([string[]]$Words) {
             return [ordered]@{ released = (Exit-TrioLock $store $lock.token); owner = $lock.owner }
         }
         'state' { return Invoke-TrioStateAction $Words }
+        'boss' { return Invoke-TrioBossAction $Words }
+        'screen' { return Invoke-TrioScreenAction $Words }
         'reset' {
             if ($Words.Count -ge 2 -and $Words[1] -ceq 'new') { return Invoke-TrioResetNew $Words }
             if ($Words.Count -gt 2 -or ($Words.Count -eq 2 -and $Words[1] -cnotmatch '\A[A-Za-z0-9_]{1,40}\z')) { throw 'Use trio reset [safe|<checkpoint>] | reset new <map> [--preset <name>] [--set <path=value>]...' }
@@ -1051,7 +1054,7 @@ function Invoke-TrioAction([string[]]$Words) {
         }
         default {
             return [ordered]@{ usage = 'trio run --owner <task> --expect <duration> [--wait s] [--reset safe|<cp>] --cmd "<command>" | status | attach | lock | lock extend --owner <task> --by <duration> | release --owner <task> | fingerprint | isolation | parity [out.md] | tile ' +
-                '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | reset [safe|<cp>] | reset new <map> [--preset <p>] [--set <path=value>]... | checkpoint save|forget|delete <name> | checkpoint list | state get|set|apply|dump ... | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2] [aim <deg>] ' +
+                '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | reset [safe|<cp>] | reset new <map> [--preset <p>] [--set <path=value>]... | checkpoint save|forget|delete <name> | checkpoint list | state get|set|apply|dump ... | boss status|hp|phase|kill|spawns ... | screen status|close runclear | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2] [aim <deg>] ' +
                 '| god <1|2|all> on|off|lock | hurt <1|2> <n> | strike <1|2> <n> [special] | loot <LootName>|none | met <LootName> | godkeep on|off | hp <1|2> <n|max> | seatctx on|off|status|clear|integrity [seat] | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | net <1|2> [drop|pause <s>] | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
         }
     }
