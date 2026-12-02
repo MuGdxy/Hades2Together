@@ -331,6 +331,46 @@ test("mirror (puppet mode): a commit of kind mirror puts the seat's state in mem
   eq(HubLocal.mirrorReady(guest, v + 1), false, "a newer version is not held yet")
 end)
 
+-- ---- the authority holds no seat in local mode (perseat Personal.park, live run 12) -------
+test("park: the authority's own writes in local mode go into no seat; world entries stay live; unpark restores the rest seat", function()
+  local Personal = env.import("hack/seat_personal.lua")
+  local g = { GameState = { Resources = { MetaCurrency = 5, MixerShadow = 2 }, SpeechRecord = { ["/VO/Old"] = true } },
+    CurrentRun = { SpeechRecord = {} } }
+  local P = Personal.new()
+  Personal.bind(P, g, { [1] = "A", [2] = "B" }, { [1] = true, [2] = true })
+  Personal.switch(P, g, 1) -- seat 1 (the rest seat) holds the live tables
+  Personal.switch(P, g, 2)
+  g.GameState.Resources.MetaCurrency = 8 -- seat 2's own wallet
+  Personal.switch(P, g, 1)
+  eq(g.GameState.Resources.MetaCurrency, 5, "seat 1 live")
+  eq(Personal.park(P, g), true, "parked")
+  eq(P.owner, nil, "no seat holds the live tables")
+  -- The authority's own stock hub writes (a voice line, a wallet change): nobody's.
+  g.GameState.SpeechRecord["/VO/AuthorityOwn"] = true
+  g.CurrentRun.SpeechRecord["/VO/AuthorityOwn"] = true
+  g.GameState.Resources.MetaCurrency = 1
+  -- A world write (executed by the authority) stays live.
+  g.GameState.Resources.MixerShadow = 3
+  eq(Personal.value(P, g, 1, "GameState", "SpeechRecord")["/VO/AuthorityOwn"], nil, "not in seat 1's partition")
+  eq(Personal.value(P, g, 1, "CurrentRun", "SpeechRecord")["/VO/AuthorityOwn"], nil, "nor its night records")
+  eq(Personal.value(P, g, 1, "GameState", "Resources").MetaCurrency, 5, "seat 1's wallet kept")
+  eq(Personal.value(P, g, 2, "GameState", "Resources").MetaCurrency, 8, "seat 2's wallet kept")
+  -- A seat's uploaded change is written to its stored partition.
+  local r = Personal.applyOps(P, g, 1, { { op = "set", path = { "GameState", "SpeechRecord", "/VO/Seat1" }, value = true } })
+  eq(r.applied, 1, "applied")
+  eq(Personal.value(P, g, 1, "GameState", "SpeechRecord")["/VO/Seat1"], true, "into seat 1's partition")
+  eq(g.GameState.SpeechRecord["/VO/Seat1"], nil, "not into the live scratch")
+  -- A seat-context switch while parked does nothing.
+  Personal.switch(P, g, 2)
+  eq(P.owner, nil, "still parked")
+  eq(Personal.unpark(P, g, 1), true, "unparked")
+  eq(P.owner, 1, "the rest seat holds the live tables again")
+  eq(g.GameState.Resources.MetaCurrency, 5, "seat 1's wallet live")
+  eq(g.GameState.SpeechRecord["/VO/Seat1"], true, "with its uploaded record")
+  eq(g.GameState.SpeechRecord["/VO/AuthorityOwn"], nil, "the scratch writes dropped")
+  eq(g.GameState.Resources.MixerShadow, 3, "the world write kept")
+end)
+
 -- ---- fixed-frame sync check (D069-3, H2.5) ---------------------------------------------
 test("sync check with the uplink (H4): local personal play goes up; a corrupt copy -> mismatch, repaired from the authority", function()
   local g, game = authority()

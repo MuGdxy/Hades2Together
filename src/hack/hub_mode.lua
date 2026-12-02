@@ -204,6 +204,23 @@ local ENTRY_DECISIONS = {
 }
 Game.HUB_ENTRY_DECISIONS = ENTRY_DECISIONS
 
+-- While the room is in local mode the authority only stores and arbitrates
+-- (D068 rule 6): its own process holds no seat, so its own stock hub writes
+-- (voice lines, start points) go into no seat's partition (perseat
+-- Personal.park; live run 12: they went into the rest seat 1's partition).
+-- Leaving local mode, the rest seat holds the live tables again.
+function Game:HubParkStep(localMode)
+  local s = self.seatContext
+  local P = s and s.personal
+  if not P or not P.attached then return end
+  local st = self:HubLocalState()
+  if localMode and not P.parked then
+    if Personal.park(P, rom.game) then st.parks = (st.parks or 0) + 1 end
+  elseif not localMode and P.parked then
+    if Personal.unpark(P, rom.game, s.stockSeat) then st.unparks = (st.unparks or 0) + 1 end
+  end
+end
+
 -- Registry hook (owner "hubLocal"): the retail StartDeathLoop of a hub load
 -- (DeathLoopLogic.lua:268-287, the hub's OnLoadEvents after a death). The
 -- state before it runs is the hub's entry state: committed now for every
@@ -215,6 +232,8 @@ function Game:ObserveDeathLoop(nextFn, source, args, ...)
   local session = sessionNames(g)
   local now = self.roomSyncClock and self.roomSyncClock() or os.clock()
   st.entries = st.entries + 1
+  -- The hub is entered: from here the authority's process is nobody's.
+  pcall(self.HubParkStep, self, true)
   if type(g.GameState) == "table" then
     for _, d in ipairs(ENTRY_DECISIONS) do
       local ok, done = pcall(d.decide, g)
@@ -247,6 +266,7 @@ function Game:HubStreamStep(seat, conn, now, dt)
   local stream = self:HubStreamOf(seat, conn)
   local rate, cpu, period = budgets()
   local mode, map = self:HubMode()
+  self:HubParkStep(mode == "local")
   local load = g.SessionState and g.SessionState.MapLoads
   local commit = st.commits[seat]
   if mode == "local" and (not commit or commit.load ~= load or commit.conn ~= conn) then
@@ -375,9 +395,11 @@ function Game:HubLocalLines()
   local st = self:HubLocalState()
   local mode, map = self:HubMode()
   local rate = budgets()
-  local lines = { ("hubLocal mode=%s map=%s entries=%d errors=%d error=%s decided=%d lastDecided=%s"):format(tostring(mode or "view"),
+  local P = self.seatContext and self.seatContext.personal
+  local lines = { ("hubLocal mode=%s map=%s entries=%d errors=%d error=%s decided=%d lastDecided=%s parked=%s parks=%d unparks=%d"):format(tostring(mode or "view"),
     tostring(map or "none"), st.entries, st.errors, st.lastError and tostring(st.lastError):gsub("%s", "_"):sub(1, 120) or "none",
-    st.decided or 0, st.lastDecided and tostring(st.lastDecided):gsub("%s", "_"):sub(1, 80) or "none") }
+    st.decided or 0, st.lastDecided and tostring(st.lastDecided):gsub("%s", "_"):sub(1, 80) or "none",
+    tostring(P ~= nil and P.parked == true), st.parks or 0, st.unparks or 0) }
   local seats = {}
   for seat in pairs(st.streams) do seats[#seats + 1] = seat end
   table.sort(seats)
