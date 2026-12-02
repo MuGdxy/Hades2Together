@@ -121,7 +121,7 @@ function Game:CreditsScroll(nextFn, ...)
   if not cr then return nextFn(...) end
   local g = rom.game
   local sched = self:CreditsSchedule()
-  cr.ph, cr.scrollAt = "scroll", now()
+  cr.ph, cr.scrollAt, cr.scrollWall, cr.spawned = "scroll", now(), os.clock(), 0
   -- the scroll itself starts after retail's PreSongDelay wait
   cr.pre = sched and sched.pre or ((type(g.CreditsData) == "table" and g.CreditsData.PreSongDelay) or 0)
   local results = table.pack(nextFn(...))
@@ -134,6 +134,12 @@ function Game:CreditsHooks()
     { "SetupEndingCredits", function(nextFn, ...) return self:CreditsSetup(nextFn, ...) end },
     { "RoomEntranceEndCredits", function(nextFn, ...) return self:CreditsEntrance(nextFn, ...) end },
     { "EndingCreditsPresentation", function(nextFn, ...) return self:CreditsScroll(nextFn, ...) end },
+    -- progress readback: retail's entries spawned so far (pass-through)
+    { "SpawnCredit", function(nextFn, ...)
+      local cr = self.credits
+      if cr and cr.spawned then cr.spawned, cr.spawnedAt = cr.spawned + 1, now() end
+      return nextFn(...)
+    end },
   }
 end
 
@@ -162,10 +168,20 @@ function Game:CreditsLines()
   local line
   if cr then
     local scroll = cr.scrollAt and cr.endedAt and (cr.endedAt - cr.scrollAt) or nil
-    line = ("credits n=%d ph=%s current=%s hidden=%s scrollSeconds=%s expected=%s doneAfterScroll=%s song=%s"):format(cr.n,
+    -- progress: game seconds and wall seconds since the scroll began, entries spawned
+    -- against the schedule's count at that game time (D078: drawing must not matter)
+    local gameEl = cr.scrollAt and ((cr.endedAt or now()) - cr.scrollAt) or nil
+    local wallEl = cr.scrollWall and (os.clock() - cr.scrollWall) or nil
+    local due
+    if sched and gameEl then
+      due = 0
+      for _, e in ipairs(sched.entries) do if e.start + sched.pre <= gameEl then due = due + 1 end end
+    end
+    line = ("credits n=%d ph=%s current=%s hidden=%s scrollSeconds=%s expected=%s doneAfterScroll=%s song=%s gameEl=%s wallEl=%s spawned=%s due=%s of=%s"):format(cr.n,
       cr.ph, tostring(cr == self.credits), cr.hidden and #cr.hidden > 0 and table.concat(cr.hidden, ",") or "-",
       fmt(scroll), fmt(sched and sched.total), fmt(cr.doneAt and cr.scrollAt and (cr.doneAt - cr.scrollAt)),
-      tostring(sched and sched.song or "-"))
+      tostring(sched and sched.song or "-"), fmt(gameEl), fmt(wallEl), tostring(cr.spawned or "-"), tostring(due or "-"),
+      tostring(sched and #sched.entries or "-"))
   else
     line = "credits none"
   end

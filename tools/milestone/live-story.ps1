@@ -245,13 +245,30 @@ Section 'credits' {
     Snap 'C2'
     $v = Read-State @('CurrentRun.PlayedTrueEnding', 'GameState.ReachedTrueEnding', 'GameState.WorldUpgrades.Cosmetic_SunMoonTimeSculpture01', 'map')
     $l1, $l2 = (GuestLine 1 'storyCreditsLast '), (GuestLine 2 'storyCreditsLast ')
-    $sec = [double](Field ($rowsDone -replace '.*?(credits n=)', '$1') 'scrollSeconds'); $exp = [double](Field ($rowsDone -replace '.*?(credits n=)', '$1') 'expected')
+    $sec = Num (Field ($rowsDone -replace '.*?(credits n=)', '$1') 'scrollSeconds'); $exp = Num (Field ($rowsDone -replace '.*?(credits n=)', '$1') 'expected')
     $ok = @((Check ([bool]$done) "C2 credits=done on every end ($(if ($done) { $done.value }))"),
         (Check ($v['CurrentRun.PlayedTrueEnding'] -ceq 'true' -and $v['GameState.ReachedTrueEnding'] -ceq 'true' -and $v['GameState.WorldUpgrades.Cosmetic_SunMoonTimeSculpture01'] -ceq 'true') "C2 true ending records"),
         (Check ([math]::Abs($sec - $exp) -lt 1.0) "C2 D078: the authority's scroll $sec s = the schedule $exp s (game time from data, not from drawing)"),
         (Check ([bool]$hub -and [bool]$gh) "C2 the server and both guests in Hub_Main ($($v.map); $(if ($gh) { $gh.value }))"),
         (Check ($l1 -cmatch 'local=ended' -and $l2 -cmatch 'local=ended') "C2 both windows' scroll ran to its end ($l1; $l2)")) -notcontains $false
     Row 'C2 10.2 片尾结束' "C1 后态（滚动中）" "等原版 CreditsScrollEnded 与歌曲（trio wait credits=done，超时 480 s）" "$rowsDone；PlayedTrueEnding=$($v['CurrentRun.PlayedTrueEnding']) ReachedTrueEnding=$($v['GameState.ReachedTrueEnding']) 雕像=$($v['GameState.WorldUpgrades.Cosmetic_SunMoonTimeSculpture01'])；map=$($v.map)；访客1 $l1；访客2 $l2" $ok
+}
+
+# ---- creditsprobe: the authority's scroll progress against game time and wall time (diagnosis) ----
+Section 'creditsprobe' {
+    $null = Trio @('reset', 'new', 'EndCredits01', '--preset', 'P2')
+    $null = Trio @('wait', 'guests=EndCredits01', '--timeout', '90')
+    $until = [DateTime]::UtcNow.AddSeconds(240)
+    do {
+        if (Trio @('wait', 'credits=scroll', '--timeout', '3') -Soft) { break }
+        if (Trio @('wait', 'talk=advance', '--timeout', '1') -Soft) { foreach ($s in 1, 2) { $null = Trio @('talk', "$s", 'advance') -Soft } }
+    } while ([DateTime]::UtcNow -lt $until)
+    for ($i = 0; $i -lt 8; $i++) {
+        $row = ServerLine 'credits n='
+        $c1 = GuestLine 1 'storyCredits '
+        Note "probe $i wall=$([DateTime]::UtcNow.ToString('HH:mm:ss')) server: $row | guest1: $c1"
+        Start-Sleep -Seconds 15
+    }
 }
 
 Save-Rows
