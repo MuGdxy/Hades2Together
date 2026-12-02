@@ -83,7 +83,7 @@
 
 只读：`status`（三个 PID、角色、席号、tick 是否推进、窗口、鼠标穿透、build、锁、网页）、`attach`（同 status，附平铺方案）、`lock`、`fingerprint`、`isolation`、`parity [out.md]`。
 
-操作：`prepare [Setup.exe]`、`start`/`recover`、`stop`、`tile`、`reload --owner <task> --expect <时长>`、`release --owner <task>`、`lock extend --owner <task> --by <时长>`、`reset [safe|<checkpoint>]`、`checkpoint save <name>`、`enter <map> [timeout]`、`input <1|2> <x> <y> [seconds] [Attack1|Attack2] [aim <deg>]`（写对应访客的 `own-input.txt`，走它的本席路径）、`god <1|2|all> on|off|lock`、`hurt <1|2> <n>`（回读 `frame=` 无敌帧）、`strike <1|2> <n> [special]`（该席英雄对最近的必杀敌人一次原版 `Damage`，回读伤害与该席单位施加的效果、弹体）、`loot <LootName>|none`（下一次 `enter`/`door` 的房间奖励为该神祇的祝福，D035 前态）、`met <LootName>`（前态“本局已见过这位神”：写入原版拾取留下的 `UseRecord` 与该神全部 `PlayOnce` 拾取对话的 `TextLinesRecord`；原版闲聊要求本局 `UseRecord` 为空，所以拾取不再播对话；回读原版判定仍可播的对话数 `eligible`）、`godkeep on|off`（前态保护：`reset` 不撤 god，检查点恢复期间房间里的敌人照常行动时席位仍锁血）、`seatctx on|off|status|clear|integrity [seat]`（D047，`docs/seat-context.md`）、`latency <1|2|all> <rttMs> [jitterMs]`（每个访客一个中转，可分别设置）、`ready <1|2> normal|drop|delay <s>`、`net <1|2> [drop|pause <s>]`（见下“网络健壮性”）、`mouse [passthrough on|off]`、`bots start|status|stop ...`、`record start <label>|stop`。
+操作：`prepare [Setup.exe]`、`start`/`recover`、`stop`、`tile`、`reload --owner <task> --expect <时长>`、`release --owner <task>`、`lock extend --owner <task> --by <时长>`、`reset [safe|<checkpoint>]`、`reset new <map> [--preset <名>] [--set <path=value>]...`、`checkpoint save|forget|delete <name>`、`checkpoint list`、`state get|set|apply|dump ...`（milestone 前态原语，见 `docs/milestone.md`）、`enter <map> [timeout]`、`input <1|2> <x> <y> [seconds] [Attack1|Attack2] [aim <deg>]`（写对应访客的 `own-input.txt`，走它的本席路径）、`god <1|2|all> on|off|lock`、`hurt <1|2> <n>`（回读 `frame=` 无敌帧）、`strike <1|2> <n> [special]`（该席英雄对最近的必杀敌人一次原版 `Damage`，回读伤害与该席单位施加的效果、弹体）、`loot <LootName>|none`（下一次 `enter`/`door` 的房间奖励为该神祇的祝福，D035 前态）、`met <LootName>`（前态“本局已见过这位神”：写入原版拾取留下的 `UseRecord` 与该神全部 `PlayOnce` 拾取对话的 `TextLinesRecord`；原版闲聊要求本局 `UseRecord` 为空，所以拾取不再播对话；回读原版判定仍可播的对话数 `eligible`）、`godkeep on|off`（前态保护：`reset` 不撤 god，检查点恢复期间房间里的敌人照常行动时席位仍锁血）、`seatctx on|off|status|clear|integrity [seat]`（D047，`docs/seat-context.md`）、`latency <1|2|all> <rttMs> [jitterMs]`（每个访客一个中转，可分别设置）、`ready <1|2> normal|drop|delay <s>`、`net <1|2> [drop|pause <s>]`（见下“网络健壮性”）、`mouse [passthrough on|off]`、`bots start|status|stop ...`、`record start <label>|stop`。
 
 - 前态与读回：`env clear`（原版逐波 kill-all 到遭遇完成）、`env kill-all`、`reward list|take|choose <席> [...]`、`door <map>`（门后房间，D039 准备）、`exit <1|2> start|confirm|cancel`（经该席访客）、`moves <1|2|all> [n]`（两席同一移动脚本，测延迟）、`config [set <exitVoteSeconds|roomSyncTimeout> <秒> --owner <task> --expect <时长>]`（写配置后 reload，status/网页显示生效值；服务器包默认 `exitVoteSeconds = 1`）、`wait ...`（见下）。
 - `reset` 与冷启动等价：GameState/CurrentRun 置空的同时把 hub 会话全局恢复为 `/DirectLoad` 冷启动值（`CurrentHubRoom`、`PreviousDeathAreaRoom` 为 nil，`BlockGameplayTimer` false），所以从 run 结束后的 Hub 也能 reset。
@@ -109,6 +109,7 @@
 ## 测试
 
 - `tests/trio_lock.ps1`（离线，`H2T_TRIO_FAKE_GAME=1`）：两个并发 reload 只有一个拿到锁、未带 `--owner` 的 reload 被拒、他人不能释放、陈旧锁回收并记录、`trio run` 在命令失败/抛错时释放并传出退出码、并发两个 run 只有一个执行、`--wait` 等到释放、被杀的 run 由下一个取锁者回收；缺少 `--expect` 被拒、时长解析、`deadline = 开始 + expect`、只有持有者能 `extend`（超时后从现在算）、到点恰好提醒一次、间隔到了再提醒、延长后到新截止再提醒、发送失败不立即重发、释放后不再提醒、无 chat 不发送、`--wait` 提示带截止时间、陈旧锁不提醒且照旧回收、同一 store 第二个提醒进程退出（注入时钟与发送函数，不真等待）；三个角色的插件配置（`serve`/`play`、端口 27780/27781/27782、`guestView`）与 dual 角色不变；三块平铺在工作区内互不重叠。
+- `tests/trio_milestone.ps1`（离线，替身服务器应答状态通道）：`state get/set/apply/dump`、预设同步、新 wait 条件、`checkpoint list/forget/delete`、`reset new` 参数检查。Lua 侧见 `docs/milestone.md`。
 - `tests/test_trio_parity.py`（离线）：合成的三实例文件上，对等时表格完整且判定通过；席 2 误差超限或有持久化写入时只报席 2。
 
 ## 按状态等待（D053）
@@ -134,6 +135,14 @@
 | `dialogue=idle` / `dialogue=playing` | 服务器探针 `dual-dialogue.txt`：原版 `PlayingTextLines`（NarrativeLogic.lua:243/302）为 false / true；行内带最近一次 `PlayTextLines` 的 `textLines.Name`、状态变化的 tick 和累计次数。领奖：`reward take` → `wait dialogue=playing --timeout 5`（未播放则超时，记为无对话）→ `wait dialogue=idle` → `wait menu <席> --timeout 5` |
 | `seat-ready <席>` | `roomSync ready=` 含该席 |
 | `exit=<go\|void\|timeout>` | 等待开始后出现的新 `exitLast`，且 `result` 相同 |
+| `textline=<名>` | 服务器 `GameState.TextLinesRecord[名]` 为 true（经 `trio state get`，`docs/milestone.md`） |
+| `upgrade=<名>` | 服务器 `GameState.WorldUpgrades[名]` 为 true |
+| `resource <席> <名> <op> <n>` | 该席钱包；每席钱包（perseat）落地前只有席 1 = 原版 `GameState.Resources`，其他席拒绝 |
+| `field <path> <op> <value>` | 任一 `GameState`/`CurrentRun` 字段；op 为 `== != >= <= > <`，缺失的计数按 0 比较 |
+| `map=<名>` | 服务器当前地图，Hub 房间优先（`CurrentHubRoom`） |
+| `guests=<地图>` | 两名访客的本地房间、视图房间都是该地图且实例已对齐 |
+| `credits=done\|rolling\|none` | 片尾：`CurrentRun.PlayedTrueEnding`（PresentationBiomeI.lua:2465）/ 在 `EndCredits01` / 都不是 |
+| `vote=<phase>` | 服务器 `status.txt` 的 `exitVote phase`（`idle`、`voting`） |
 
 ## 网络健壮性（测试开关，审计 B #3/#4）
 

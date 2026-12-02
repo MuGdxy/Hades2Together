@@ -225,6 +225,148 @@ do
   g.StartNewGame = stockStartNewGame
 end
 
+-- reset new <map> with preset writes (M0 G1/G2): the stock StartNewGame ->
+-- GameStateInit -> StartNewRun -> CreateRoom of the map; GameState writes land
+-- before StartNewRun (CreateRoom already sees them), CurrentRun writes after.
+local State = assert(loadfile("tools/milestone/state.lua"))()
+local Persist = assert(loadfile("tools/milestone/persist.lua"))()
+do
+  local h = fakeGame()
+  h.RoomData = { F_Reprieve01 = {}, F_Opening01 = { GameStart = true }, F_Combat01 = {}, N_Opening01 = {} }
+  h.HubRoomData = { Hub_Main = {} }
+  h.EncounterData = { OpeningEmpty = {}, FIntroFight = {}, FCastTutorialFight = {} }
+  local seen = {}
+  function h.RunStateInit()
+    h.CurrentRun.ActivationRecord = h.CurrentRun.ActivationRecord or {}
+    h.CurrentRun.TextLinesRecord = h.CurrentRun.TextLinesRecord or {}
+  end
+  function h.StartNewRun(prevRun, args)
+    h.CurrentRun = { TextLinesRecord = {}, RoomHistory = {}, Hero = { Health = 30, MaxHealth = 30, Traits = {} } }
+    -- CreateRoom: the encounter choice reads GameState (FCastTutorialFight after one run).
+    local second = #h.GameState.RunHistory >= 1
+    seen.completedAtCreate = h.GameState.CompletedRunsCache
+    h.CurrentRun.CurrentRoom = { Name = args.RoomName, Encounter = { Name = second and "FCastTutorialFight" or "OpeningEmpty" } }
+    return h.CurrentRun
+  end
+  function h.StartNewGame(map)
+    h.GameState = { RunHistory = {}, TextLinesRecord = {}, CompletedRunsCache = 0, ClearedRunsCache = 0 }
+    if h.CurrentRun == nil then h.StartNewRun(nil, { RoomName = map, StartingBiome = "F" }) end
+  end
+  local s = Reset.new()
+  s.State = State
+  local hgame = { session = {} }
+  Reset.install(s, h, function() return hgame end)
+  local wrapper = h.StartNewRun
+  Reset.install(s, h, function() return hgame end)
+  eq(h.StartNewRun, wrapper, "StartNewRun wrapped once")
+  -- A reload: the hook calls the newest module, no second hook.
+  local ResetReloaded = assert(loadfile("tools/dual/reset.lua"))()
+  local calls = 0
+  local stockStart = ResetReloaded.startNewRun
+  ResetReloaded.startNewRun = function(...) calls = calls + 1; return stockStart(...) end
+  ResetReloaded.install(s, h, function() return hgame end)
+  eq(h.StartNewRun, wrapper, "a reload keeps the hook")
+
+  -- Hub maps and unknown maps are refused before anything loads.
+  local loads = #h.loads
+  assert(select(2, Reset.request(s, h, hgame, "new", "n0", 10, { map = "Hub_Main" })):match("is a hub map"))
+  eq(select(2, Reset.request(s, h, hgame, "new", "n0", 10, { map = "X_Nowhere" })), "no RoomData for X_Nowhere")
+  -- A preset that breaks an invariant is refused before the load too.
+  local bad = { assert(State.parseAssignment("GameState.CompletedRunsCache=1")) }
+  assert(select(2, Reset.request(s, h, hgame, "new", "n0", 10, { map = "F_Opening01", writes = bad })):match("^preset rejected: .*derived from RunHistory"))
+  eq(#h.loads, loads, "nothing loaded")
+
+  local chain = assert(State.loadPreset(function(n)
+    local f = io.open("tools/milestone/presets/" .. n .. ".lua", "rb"); if not f then return nil end
+    local t = f:read("*a"); f:close(); return t end, "P1"))
+  local all = {}
+  for _, w in ipairs(chain.writes) do all[#all + 1] = w end
+  all[#all + 1] = assert(State.parseAssignment("CurrentRun.TextLinesRecord.HecateFirstMeeting=true"))
+  local r = assert(Reset.request(s, h, hgame, "new", "n1", 20, { map = "F_Opening01", writes = all, preset = "P1" }))
+  eq(h.loads[#h.loads], "F_Opening01")
+  eq(h.CurrentRun.CurrentRoom.Name, "F_Opening01", "cold boot into the requested map")
+  eq(seen.completedAtCreate, 1, "GameState writes before StartNewRun (derived cache recomputed)")
+  eq(h.CurrentRun.CurrentRoom.Encounter.Name, "FCastTutorialFight", "the room was created from the preset state")
+  eq(h.GameState.TextLinesRecord.ApolloFirstPickUp, true)
+  eq(h.CurrentRun.TextLinesRecord.HecateFirstMeeting, true, "CurrentRun writes after StartNewRun")
+  eq(type(h.GameState.RunHistory[1].ActivationRecord), "table", "stock RunStateInit on the stub")
+  eq(r.written, #all, "every write applied")
+  eq(s.fresh.TextLinesRecord.ApolloFirstPickUp, nil, "the dump base is the cold boot before the preset writes")
+  eq(s.fresh.CompletedRunsCache, 0)
+  eq(calls, 1, "the hook ran the reloaded module")
+  game.roomSync = nil
+  hgame.roomSync = { phase = "running", startedAt = 20.5 }
+  Reset.update(s, h, hgame, { room = { id = 90, name = "F_Opening01", leaving = false, rewards = {} } }, 21)
+  eq(r.stage, "ready")
+  assert(Reset.line(s):match("^ready id=n1 target=new map=F_Opening01 .* preset=P1 writes=%d+ written=%d+"), Reset.line(s))
+
+  -- A CurrentRun record without its lifetime record is refused before the load.
+  local late = { assert(State.parseAssignment("CurrentRun.TextLinesRecord.NotInLifetime=true")) }
+  assert(select(2, Reset.request(s, h, hgame, "new", "n2", 30, { map = "F_Opening01", writes = late })):match("exceeds"))
+  -- Plain reset new without writes is the stock boot of that map.
+  r = assert(Reset.request(s, h, hgame, "new", "n3", 40, { map = "N_Opening01" }))
+  eq(h.CurrentRun.CurrentRoom.Name, "N_Opening01"); eq(#h.GameState.RunHistory, 0, "no preset: fresh save")
+  hgame.roomSync = { phase = "running", startedAt = 40.5 }
+  Reset.update(s, h, hgame, { room = { id = 91, name = "N_Opening01", leaving = false, rewards = {} } }, 41)
+  eq(r.stage, "ready")
+end
+
+-- Checkpoint files (M0 G3): saved through the store, found again after a restart.
+do
+  local files = {}
+  local store = { encode = Persist.encode, decode = Persist.decode,
+    write = function(name, text) files[name] = text; return true end, read = function(name) return files[name] end }
+  local h = fakeGame()
+  h.StartNewGame("F_Reprieve01")
+  local s = Reset.new()
+  s.store = store
+  local slot2 = { name = "Guest2" }
+  local hgame = { session = { slots = { [2] = slot2 } } }
+  store.slots = function() return hgame.session.slots end
+  Reset.install(s, h, function() return hgame end)
+  h.CurrentRun.Hero.Traits = { { Name = "ApolloWeaponBoon" } }
+  h.GameState.TextLinesRecord = { ApolloFirstPickUp = true }
+  -- Seat 2's hero table of this run (seat_context.lua seatHero, keyed by the roster slot).
+  hgame.seatContext = { heroes = { run = h.CurrentRun, byKey = { [slot2] = { Traits = { { Name = "ZeusWeaponBoon" } } } } } }
+  h.LeaveRoom("F_Combat01", "GeneratedF")
+  local phase, err, stored = Reset.save(s, h, "disk1")
+  eq(phase, "start"); eq(err, nil); eq(stored, "file")
+  assert(files.disk1 and files.disk1:match("^h2t%-graph 1\n"), "written")
+  -- Restart: a new server state and session with the same files; reset by name reads the file.
+  local slot2b = { name = "Guest2" }
+  hgame.session.slots = { [2] = slot2b }
+  hgame.seatContext = {}
+  local s2 = Reset.new()
+  s2.store = store
+  Reset.install(s2, h, function() return hgame end)
+  h.CurrentRun.Hero.Health = 3
+  local r = assert(Reset.request(s2, h, hgame, "disk1", "d1", 50))
+  eq(r.fromFile, true)
+  eq(h.loads[#h.loads], "F_Combat01")
+  eq(h.CurrentRun.CurrentRoom.Encounter.Name, "GeneratedF")
+  eq(h.CurrentRun.Hero.Health, 30, "entry state from the file")
+  eq(h.CurrentRun.Hero.Traits[1].Name, "ApolloWeaponBoon")
+  eq(h.GameState.TextLinesRecord.ApolloFirstPickUp, true)
+  eq(h.seedUsed, 222, "seed from the file")
+  eq(hgame.seatContext.heroes.byKey[slot2b].Traits[1].Name, "ZeusWeaponBoon", "seat 2 hero mapped to the new session's slot")
+  eq(hgame.seatContext.heroes.run, h.CurrentRun)
+  assert(Reset.line(s2):match("fromFile=true"), Reset.line(s2))
+  hgame.roomSync = { phase = "running", startedAt = 50.5 }
+  Reset.update(s2, h, hgame, { room = { id = 92, name = "F_Combat01", leaving = false, rewards = {} } }, 51)
+  eq(r.stage, "ready")
+  -- A broken file is reported, not used.
+  files.junk = "not a checkpoint"
+  assert(select(2, Reset.request(s2, h, hgame, "junk", "d2", 60)):match("unreadable"))
+  -- Without a store a save stays in memory.
+  local s3 = Reset.new()
+  Reset.install(s3, h, function() return hgame end)
+  h.LeaveRoom("F_Combat01", "GeneratedF")
+  eq(select(3, Reset.save(s3, h, "mem")), "memory")
+  -- A failing write is reported with the save.
+  s3.store = { encode = Persist.encode, write = function() return nil, "disk full" end }
+  eq(select(3, Reset.save(s3, h, "mem2")), "failed:disk full")
+end
+
 -- Failures.
 eq(select(2, Reset.request(state, g, game, "missing", "20", 900)), "no checkpoint missing")
 req = assert(Reset.request(state, g, game, "safe", "21", 1000))
