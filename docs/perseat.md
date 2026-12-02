@@ -133,8 +133,21 @@ drop（boss kill → 两席各 +1）等 p5use 合入后跑（lead 决定 (a)）�
 - **剧情重置托管逐钱包**：根源属**原版机制不支持**——原版 `DoStoryReset`（`StoryResetLogic.lua:179-187`）只把“那个钱包”的两种守卫材料放进托管，片尾 `HubPostCreditsStartPresentation`（`HubPresentation.lua:5666-5673`）只还给它。剧情重置是世界事件，每位玩家的钱包都应同样处理：原版照常为运行它的那一席做，其他每位玩家（在线、离线、本次未入座的存档玩家）做同样的数据步骤；归还时在线席在自己上下文用原版 `AddResource`（来源 Escrow），离线写入其分区并记终身获得。测试 `tests/seat_world_buy.lua`。
 - **团队视图对 `LifetimeResources*` 用各席最大值**（保留）：与 D061-7“持有类条件任一席满足”同一语义——`LifetimeResourcesGained.X >= n` 读作“有一位玩家累计获得过 n”，团队里任一位满足即可；用合计会让几位各得一点的玩家合起来解锁需要单人累计的内容（例如花园要求单人累计摩利 6），与“每人收入与原版单人一致”（D058-3）的设计不符。
 
+## 8c. 第四段：权威自有存档（D083）
+
+`src/hack/h2t_save.lua`。保存不走引擎存档路径（§8.6：trio 实例 `/AllowSaveLoad=false`，引擎的存档档案按已知文件夹指向用户真实 Saved Games）。
+
+- **时机**：原版每个自动存档点都调 `RequestSave`（换房 `LeaveRoom`、一夜结束 `KillHero`、营地门、出发）；权威在它上面挂钩（hooks 主人 perseat），先写 H2T 自有存档，再让原版照常（其引擎存档仍由 P3 守卫处理）。
+- **内容**：在原版玩家单位那一席上下文里，`Personal.saveWith` 把 GameState 的原版个人字段放回存档本人的值（世界条目在内）并把每位玩家的个人分区按身份放进 `GameState.H2TPersonal`；文档 = `{version, kind=h2tsave, seq, savedAt, map=StartNextMap, gameState, run=CurrentRun, digests={world, players}}`，用 H2T 值图格式（`src/gameplay/value_graph.lua`；原来测试检查点的 `tools/milestone/persist.lua` 改为复用它，一种格式）。
+- **原子写**：`<dir>\h2tsave.tmp` 写完后 `.cur → .prev`、`.tmp → .cur`；读取先 `.cur`，校验失败（头、版本、摘要）退到 `.prev`。目录 `config.h2tSaveDir`，默认 `<USERPROFILE>\Hades2Together`（trio 下是包内实例的 profile）。
+- **路径守卫**：写入路径含 `Saved Games` 一律拒绝（`Part.pathAllowed`，也比对 `HOMEDRIVE+HOMEPATH\Saved Games`）。
+- **恢复**：每个权威进程一次，在第一次席位上下文刷新时读最新的已校验存档，世界与各玩家个人分区摘要逐项校验，`g.GameState` 换为存档的 GameState，接入时取回玩家（`importSave`）。本夜（`run`、`map`）已写进文件但尚未恢复：需要按存档的房间载图（检查点恢复 `tools/dual/reset.lua` 的做法），是下一步，届时把检查点恢复提升进 src 统一用这一份。
+- **读回**：`h2tsave status`（`h2tSave saves= seq= bytes= map= world= players=<身份>:<摘要> error= restore= restoreFrom= restoreSeq= dir=`，也在 `status.txt`）、`h2tsave digests`（此刻存的话世界与各玩家的摘要）、`h2tsave now [map]`。
+- 根源：引擎存档在测试环境不可用、在发行版会写房主真实存档且只认单玩家——**原版机制不支持**多人个人状态；由权威自己在同一时机写自有存储，不依赖引擎路径。
+- 测试 `tests/h2t_save.lua`：原版 `RequestSave` 触发写入且原版请求照常；保存的摘要 = 当时；不留临时文件、保留上一份；`Saved Games` 路径拒绝；“重启”（新世界）后恢复，世界与两位玩家摘要相等、世界升级与装备回来、只恢复一次；最新文件损坏时用上一份。
+
 ## 9. 根源判断与待办
 
 - **需求矛盾**：无。D063-3（对白记录世界一份）已被 D068-1 修订为非主线按席，本分区按 D068-1。
 - **实现**：个人字段按玩家身份存、与 P4 同一切换点；世界条目随持有者移动（第二段第 5 项，取代转发元表）；没有补丁式特例。
-- 待办：boss 掉落两席各 +1 的实机（等 p5use）。
+- 待办：boss 掉落两席各 +1 的实机（等 p5use）；H2T 存档恢复本夜（按存档房间载图，与检查点恢复统一）。
