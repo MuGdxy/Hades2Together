@@ -833,8 +833,13 @@ function Game:TalkView(maxPlayers)
   return Dialogue.view(self:TalkState(), clock(self), maxPlayers, self:OnlineSeats())
 end
 
--- snap2 room.gat (D066).
+-- snap2 room.gat (D066/D089): in the Crossroads local mode, hub_talk's
+-- gathering uses the same prompt; otherwise dialog's own gathering.
 function Game:TalkGatherView(maxPlayers)
+  if type(self.HubTalkGatherView) == "function" then
+    local hub = self:HubTalkGatherView(maxPlayers)
+    if hub then return hub end
+  end
   if not self.talk then return nil end
   return Dialogue.gatherView(self:TalkState(), maxPlayers)
 end
@@ -861,7 +866,9 @@ function Game:UseNpc(seat, npc)
   local g = rom.game
   local run = g.CurrentRun
   local hero = self:SeatHero(seat)
-  if type(run) ~= "table" or type(hero) ~= "table" then return nil, "no run or seat hero" end
+  local P = self.seatContext and self.seatContext.personal
+  local parked = P ~= nil and P.parked == true and type(run) == "table" and type(run.Hero) == "table"
+  if type(run) ~= "table" or (type(hero) ~= "table" and not parked) then return nil, "no run or seat hero" end
   if self.talk and Dialogue.localOpen(self.talk, seat) then return nil, "seat " .. seat .. " is in a dialogue" end
   -- The NPC's next lines are the seat's, chosen inside the use's task before
   -- the retail OnUsed body (Game:RunStockUse `prelude`).

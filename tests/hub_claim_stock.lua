@@ -418,5 +418,58 @@ check("the mailbox is each seat's: retail's night GamePhaseTick ticks every onli
   assert(game:WorldClockLines()[1]:find("mailboxSeats=2", 1, true), game:WorldClockLines()[1])
 end)
 
+-- ---- D089: ConcludeFlashback data steps equal retail FlashbackPresentation.lua:788 -----------
+check("D089: concludeFlashbackData writes the same state and LoadMap as retail ConcludeFlashback", function()
+  local HubMode = env.import("hack/hub_mode.lua")
+  assert(type(g.ConcludeFlashback) == "function", "retail FlashbackPresentation.lua ConcludeFlashback loaded")
+  local function setupFlashback()
+    g.SessionState = { MapLoads = 7, InFlashback = true }
+    g.AudioState = { SecretMusicId = 123, SecretMusicName = "/Music/Test" }
+    g.CurrentHubRoom = g.HubRoomData.Flashback_Hub_Main
+    g.CurrentRun.Hero = g.CreateNewHero(nil, { WeaponName = g.HeroData.DefaultWeapon })
+    g.CurrentRun.Hero.SubtitleColor = { 10, 20, 30, 255 }
+    g.CurrentRun.Hero.LineHistoryName = "PlayerUnit_Flashback"
+    g.CurrentRun.Hero.AttachedAnimationName = "LaurelCindersSpawner_Young"
+    g.CurrentRun.Hero.Portrait = "Portrait_Mel_Child_01"
+  end
+  local function snap(loadArg)
+    return ("%s|%s|%s|%s|%s|%s|%s"):format(
+      tostring(g.SessionState.InFlashback),
+      tostring(g.CurrentRun.Hero.SubtitleColor == g.HeroData.SubtitleColor),
+      tostring(g.CurrentRun.Hero.LineHistoryName),
+      tostring(g.CurrentRun.Hero.AttachedAnimationName),
+      tostring(g.CurrentRun.Hero.Portrait),
+      tostring(g.CurrentHubRoom),
+      tostring(loadArg and loadArg.Name))
+  end
+  -- Stub presentation-only calls of retail ConcludeFlashback.
+  local saved = {}
+  for _, name in ipairs({ "AddInputBlock", "RemoveInputBlock", "StopSound", "AdjustRadialBlurDistance", "AdjustRadialBlurStrength",
+      "FullScreenFadeOutAnimation", "AdjustColorGrading", "DestroyCameraWalls", "ShowCombatUI", "RequestSave",
+      "CreateDevSaveName", "UnloadPackages", "ResumeMusic", "LoadMap" }) do
+    saved[name] = g[name]
+    g[name] = noop
+  end
+  local retailLoad, dataLoad
+  g.LoadMap = function(args) retailLoad = args end
+  local restore = freshWorld()
+  setupFlashback()
+  g.ConcludeFlashback()
+  local reference = snap(retailLoad)
+  restore()
+
+  g.LoadMap = function(args) dataLoad = args end
+  restore = freshWorld()
+  setupFlashback()
+  HubMode.concludeFlashbackData(g)
+  local actual = snap(dataLoad)
+  restore()
+  for name, fn in pairs(saved) do g[name] = fn end
+
+  eq(actual, reference, "concludeFlashbackData matches retail ConcludeFlashback data mutations")
+  eq(dataLoad and dataLoad.Name, "Hub_Main", "loads Hub_Main")
+  eq(dataLoad and dataLoad.ResetBinks, false, "ResetBinks=false")
+end)
+
 print(("hub_claim_stock: %d passed, %d failed"):format(passed, failed))
 if failed > 0 then os.exit(1) end

@@ -345,10 +345,10 @@ function Client:hubBuy(op, item)
   return sendRequest(self, Messages.hubBuy(op, item))
 end
 
--- H7: main story lines chosen locally (the gate's refused PlayTextLines).
-function Client:hubTalk(npc, lines)
+-- H7/D089: main story lines chosen locally (the gate's refused PlayTextLines).
+function Client:hubTalk(npc, lines, x, y)
   if not self.playerId then return nil, "seat not assigned" end
-  return sendRequest(self, Messages.hubTalk(npc, lines))
+  return sendRequest(self, Messages.hubTalk(npc, lines, x, y))
 end
 
 -- H5: a world write request (the gate's routed local use); the id is this client's.

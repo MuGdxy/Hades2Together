@@ -3,7 +3,8 @@
 -- docs/research/milestone-transitions.md; do not edit by hand.
 -- choices: textLines whose choice result a main story gate reads (voted, D057).
 -- gifts: gift tiers M0 needs, with their earlier tiers (shared dialogue, D064).
--- dialogues: textLines whose TextLinesRecord M0 reads (gather the team, then shared, D066).
+-- dialogues: textLines whose TextLinesRecord M0 reads, or that call ConcludeFlashback (D066/D089).
+-- flashbackEnd: textLines whose lines call ConcludeFlashback (D089: ends the flashback hub map).
 -- perSeat: the records of a main story event that are per seat (D064 gifts; GiftLogic.lua
 -- 206-212, 229-230, NarrativeLogic.lua 356): a seat offline at the event gets them on its return (D066).
 return {
@@ -24,6 +25,7 @@ return {
     ChaosAboutChronosNightmare01 = true,
     ChronosBossOutro01 = true,
     ChronosBossWonAgainstHim01 = true,
+    ChronosNightmare01 = true,
     FatesEpilogue01 = true,
     HadesHideAndSeek01 = true,
     HadesTrueEnding01 = true,
@@ -37,6 +39,7 @@ return {
     HecateFirstMeeting = true,
     HecateFirstMeeting_B = true,
     HecateFishing02 = true,
+    HecateHideAndSeek03 = true,
     HeraclesFieldAboutFates01 = true,
     HermesFirstPickUp = true,
     MelinoeHideAndSeek01 = true,
@@ -62,5 +65,9 @@ return {
     ZeusPalaceFirstMeeting = true,
     ZeusPalaceFirstMeetingAlt = true,
     ZeusPalaceMeeting02 = true,
+  },
+  flashbackEnd = {
+    ChronosNightmare01 = true,
+    HecateHideAndSeek03 = true,
   },
 }

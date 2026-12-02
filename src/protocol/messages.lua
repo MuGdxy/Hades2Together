@@ -742,13 +742,16 @@ function Messages.validHubClaimResult(msg)
     and type(msg.ok) == "boolean" and (msg.why == nil or Messages.validRawText(msg.why)) and (msg.v == nil or isId(msg.v))
 end
 
--- A main story dialogue in the local Crossroads (hub H7, D066; §4): the seat's
+-- A main story dialogue in the local Crossroads (hub H7, D066/D089; §4): the seat's
 -- local retail chose main story lines at an NPC; they play as the team's
--- shared dialogue (authority data, every window presents).
-function Messages.hubTalk(npc, lines) return { t = "hubTalk", npc = npc, lines = lines } end
+-- shared dialogue (authority data, every window presents). x, y (optional):
+-- where the NPC stands on the initiator's map (for NPCs that move locally,
+-- such as Hecate in Flashback_Hub_Main).
+function Messages.hubTalk(npc, lines, x, y) return { t = "hubTalk", npc = npc, lines = lines, x = x, y = y } end
 function Messages.validHubTalk(msg)
-  return type(msg) == "table" and msg.t == "hubTalk" and onlyKeys(msg, set("t", "npc", "lines"))
+  return type(msg) == "table" and msg.t == "hubTalk" and onlyKeys(msg, set("t", "npc", "lines", "x", "y"))
     and Messages.validResourceName(msg.npc) and Messages.validResourceName(msg.lines)
+    and ((msg.x == nil and msg.y == nil) or (finitePos(msg.x) and finitePos(msg.y)))
 end
 
 -- A world purchase from the local Crossroads (hub H7, perseat D061-6): the

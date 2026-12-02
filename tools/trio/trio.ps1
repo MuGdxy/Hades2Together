@@ -1255,10 +1255,11 @@ function Invoke-TrioAction([string[]]$Words) {
             #   trio hub shrine <1|2> up|down <Vow> | reset | close  the open vow altar screen's buttons (the lease's actions, H5)
             #   trio hub tick <1|2> <Garden|Cook|Mailbox>TimeTick <n>  a local hub event's time passage (the world clock)
             #   trio hub talk <1|2> <NpcName> <TextLines>       that NPC's lines played by the guest's local retail (H7)
+            #   trio hub next <1|2>                             advance a local retail dialogue line on that guest (D037)
             #   trio hub depart <1|2>                           ... and its local use of the door (a departure request, H6)
             #   trio hub teleport <1|2> <x> <y>                 the guest's local hero (its position is local, D068)
             #   trio hub switch <1|2> <map>                     the guest's local retail hub door to <map>
-            $usage = 'Use trio hub corrupt <1|2> <GameState path> <number|true|false|nil> | hub get <1|2> <GameState path> | hub goto <1|2> escape | hub depart <1|2> | hub use <1|2> <objectId> | hub plant <1|2> <plotId> <seed> | hub mainline <1|2> <TextLines> on|off|clear | hub near <1|2> <UnitName> | hub buy <1|2> <WorldUpgrade> | hub quest <1|2> open|close|view <Quest>|cashout <Quest> | hub gift <1|2> <Npc> <Resource> <TextLines> | hub shrine <1|2> up|down <Vow> | reset | close | hub tick <1|2> <Garden|Cook|Mailbox>TimeTick <n> | hub talk <1|2> <NpcName> <TextLines> | hub teleport <1|2> <x> <y> | hub switch <1|2> <map>.'
+            $usage = 'Use trio hub corrupt <1|2> <GameState path> <number|true|false|nil> | hub get <1|2> <GameState path> | hub goto <1|2> escape | hub depart <1|2> | hub use <1|2> <objectId> | hub plant <1|2> <plotId> <seed> | hub mainline <1|2> <TextLines> on|off|clear | hub near <1|2> <UnitName> | hub buy <1|2> <WorldUpgrade> | hub quest <1|2> open|close|view <Quest>|cashout <Quest> | hub gift <1|2> <Npc> <Resource> <TextLines> | hub shrine <1|2> up|down <Vow> | reset | close | hub tick <1|2> <Garden|Cook|Mailbox>TimeTick <n> | hub talk <1|2> <NpcName> <TextLines> | hub next <1|2> | hub teleport <1|2> <x> <y> | hub switch <1|2> <map>.'
             if ($Words.Count -lt 3 -or $Words[2] -cnotin '1', '2') { throw $usage }
             switch -CaseSensitive ($Words[1]) {
                 'corrupt' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_.]{1,120}\z' -or $Words[4] -cnotmatch '\A(-?[0-9.]+|true|false|nil)\z') { throw $usage } }
@@ -1271,6 +1272,7 @@ function Invoke-TrioAction([string[]]$Words) {
                 'quest' { if (!(($Words.Count -eq 4 -and $Words[3] -cin 'open', 'close') -or ($Words.Count -eq 5 -and $Words[3] -cin 'view', 'cashout' -and $Words[4] -cmatch '\A[A-Za-z0-9_]{1,64}\z'))) { throw $usage } }
                 'near' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
                 'talk' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z' -or $Words[4] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
+                'next' { if ($Words.Count -ne 3) { throw $usage } }
                 'mainline' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z' -or $Words[4] -cnotin 'on', 'off', 'clear') { throw $usage } }
                 'plant' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A[0-9]{1,12}\z' -or $Words[4] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
                 'use' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[0-9]{1,12}\z') { throw $usage } }

@@ -17,7 +17,7 @@ SCRIPTS = Path(os.environ.get("H2T_GAME_SCRIPTS") or choice_gates.DEFAULT_SCRIPT
 class ChoiceGateTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.rows, cls.mainline, cls.gifts, cls.dialogues = choice_gates.build(SCRIPTS)
+        cls.rows, cls.mainline, cls.gifts, cls.dialogues, cls.flashback_end = choice_gates.build(SCRIPTS)
 
     def test_every_stock_choice_line_is_found(self):
         names = {row[0] for row in self.rows}
@@ -41,16 +41,18 @@ class ChoiceGateTests(unittest.TestCase):
         self.assertNotIn("HecateFishingDecline01", gifts["HecateGift08"])
 
     def test_main_story_dialogues(self):
-        # D066: dialogues whose TextLinesRecord M0 reads.
+        # D066/D089: dialogues whose TextLinesRecord M0 reads, plus flashback conclusion dialogues.
         names = [name for name, _ in self.dialogues]
-        for name in ("ZeusPalaceFirstMeeting", "HecateAboutChronosBossW01", "MorosGrantsQuestLog", "ZagreusPastMeeting02"):
+        for name in ("ZeusPalaceFirstMeeting", "HecateAboutChronosBossW01", "MorosGrantsQuestLog", "ZagreusPastMeeting02",
+                     "HecateHideAndSeek03", "ChronosNightmare01"):
             self.assertIn(name, names)
+        self.assertEqual([name for name, _ in self.flashback_end], ["ChronosNightmare01", "HecateHideAndSeek03"])
         self.assertFalse([n for n in names if choice_gates.GIFT.fullmatch(n)], "gift tiers are listed apart")
 
     def test_written_files_are_current(self):
-        rows, mainline, gifts, dialogues = self.rows, self.mainline, self.gifts, self.dialogues
-        self.assertEqual(choice_gates.OUT_DOC.read_text(encoding="utf-8"), choice_gates.render_doc(rows, mainline, gifts, dialogues))
-        self.assertEqual(choice_gates.OUT_LUA.read_text(encoding="utf-8"), choice_gates.render_lua(mainline, gifts, dialogues))
+        rows, mainline, gifts, dialogues, flashback_end = self.rows, self.mainline, self.gifts, self.dialogues, self.flashback_end
+        self.assertEqual(choice_gates.OUT_DOC.read_text(encoding="utf-8"), choice_gates.render_doc(rows, mainline, gifts, dialogues, flashback_end))
+        self.assertEqual(choice_gates.OUT_LUA.read_text(encoding="utf-8"), choice_gates.render_lua(mainline, gifts, dialogues, flashback_end))
 
 
 if __name__ == "__main__":

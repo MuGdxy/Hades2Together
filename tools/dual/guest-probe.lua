@@ -505,6 +505,14 @@ do
       local ok, why = pcall(g.thread, g.PlayTextLines, unit, lines)
       return reply((ok and "ok" or ("err " .. tostring(why))) .. " talk=" .. talkNpc .. ":" .. talkLines)
     end
+    -- <id> next: advance a local retail dialogue line on this guest (the exact
+    -- event the player's advance key notifies, NarrativeLogic.lua:985; D037).
+    if line:match("^%d+ next$") then
+      local playing = g.PlayingTextLines == true
+      local waiting = type(g.HasWaitUntil) == "function" and g.HasWaitUntil("NarrativeLineNextInput") == true
+      if type(g.notifyExistingWaiters) == "function" then pcall(g.notifyExistingWaiters, "NarrativeLineNextInput") end
+      return reply(("ok next playing=%s waiting=%s"):format(tostring(playing), tostring(waiting)))
+    end
     -- <id> mainline <TextLines> on|off|clear: this window treats the lines as main story
     -- or not (the test mark the authority's `trio talk mainline` sets there, H7).
     local mlName, mlOp = line:match("^%d+ mainline ([%w_]+) (%a+)$")

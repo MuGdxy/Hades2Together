@@ -172,7 +172,7 @@ Gate.INTERACT = {
 -- mode: zero persistence and zero platform calls (D040 invariants 1 and 2),
 -- the runtime-only SetConfigOption filter, and the sync points (D068: they
 -- run on the authority; the departure doors become a sync request in H6).
-Gate.SYNC_ENTRIES = { "UseEscapeDoor", "UseDreamRunDoor" }
+Gate.SYNC_ENTRIES = { "UseEscapeDoor", "UseDreamRunDoor", "ConcludeFlashback" }
 -- Main story lines (D066) are the team's: in local mode the seat's retail
 -- choice of them becomes a sync request (hub H7, §4) instead of a local play.
 local Mainline = import("gameplay/mainline_choices.lua")
@@ -208,7 +208,11 @@ function Gate.talkSync(state, g, source, textLines)
   local send = state.hubTalk
   local npc = type(source) == "table" and source.Name or nil
   if type(send) ~= "function" or type(npc) ~= "string" then c.failed, c.last = c.failed + 1, "no client or npc"; return nil end
-  local ok, why = send(npc, textLines.Name)
+  local p = type(g.GetLocation) == "function" and type(source) == "table" and source.ObjectId and g.GetLocation({ Id = source.ObjectId }) or nil
+  local x, y = p and (p.X or p.x), p and (p.Y or p.y)
+  local ok, why
+  if type(x) == "number" and type(y) == "number" then ok, why = send(npc, textLines.Name, x, y)
+  else ok, why = send(npc, textLines.Name) end
   if ok then c.sent, c.last = c.sent + 1, npc .. ":" .. textLines.Name else c.failed, c.last = c.failed + 1, tostring(why) end
   return nil
 end

@@ -252,10 +252,10 @@ local function startPlayers()
         if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
         return playerClient.client:hubBuy(op, item)
       end
-      -- H7: main story lines chosen in the local Crossroads become a sync request.
-      gateState.hubTalk = function(npc, lines)
+      -- H7/D089: main story lines chosen in the local Crossroads become a sync request.
+      gateState.hubTalk = function(npc, lines, x, y)
         if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
-        return playerClient.client:hubTalk(npc, lines)
+        return playerClient.client:hubTalk(npc, lines, x, y)
       end
       -- Test marks (trio hub mainline): a line treated as main story or not on this window.
       gateState.isMainlineTest = function(name)

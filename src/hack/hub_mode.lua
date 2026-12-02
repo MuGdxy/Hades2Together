@@ -35,6 +35,7 @@ local Stream = import("authority/hub_stream.lua")
 local HubLocal = import("client/hub_local.lua")
 local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
+local TaskAlias = import("hack/task_alias.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -224,6 +225,12 @@ function Game:HubParkStep(localMode)
   local P = s and s.personal
   if not P or not P.attached then return end
   local st = self:HubLocalState()
+  -- Tasks of an earlier map load are gone with the map (e.g. ConcludeFlashback
+  -- loading Hub_Main from inside a seat-context task): release their holds.
+  local load = rom.game.SessionState and rom.game.SessionState.MapLoads
+  if (P.holds or 0) > 0 and P.holdLoad ~= nil and load ~= nil and P.holdLoad ~= load then
+    P.holds, P.parkSuspended, P.pin, P.pins, P.holdLoad = 0, nil, nil, nil, nil
+  end
   -- A seat-context task holds park lifted (Personal.hold) until it ends.
   if (P.holds or 0) > 0 then return end
   if localMode and not P.parked then
@@ -271,10 +278,45 @@ function Game:ObserveHubEntry(nextFn, source, args, ...)
   return nextFn(source, args, ...)
 end
 
+-- D089 / D078: retail ConcludeFlashback (FlashbackPresentation.lua:788-828),
+-- its data steps only (clearing SessionState.InFlashback, restoring HeroData
+-- fields overwritten by the flashback room, clearing CurrentHubRoom so
+-- StartDeathLoop runs on Hub_Main, and loading Hub_Main). Audio, radial blur,
+-- fadeout waits, RequestSave and voice lines stay off the authority.
+function Part.concludeFlashbackData(g)
+  if type(g.SessionState) == "table" then g.SessionState.InFlashback = false end
+  if type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" and type(g.HeroData) == "table" then
+    local hero, data = g.CurrentRun.Hero, g.HeroData
+    hero.SubtitleColor = data.SubtitleColor
+    hero.LineHistoryName = nil
+    hero.AttachedAnimationName = data.AttachedAnimationName
+    hero.Portrait = data.Portrait
+  end
+  g.CurrentHubRoom = nil
+  if type(g.LoadMap) == "function" then g.LoadMap({ Name = "Hub_Main", ResetBinks = false }) end
+end
+
+-- Hook of retail ConcludeFlashback on the authority (D089): runs once per map
+-- load in the initiator's context; data steps only unless authorityPresentation
+-- is on (debug). The subsequent Hub_Main load triggers ObserveHubEntry, which
+-- commits Hub_Main to every online seat so all guests enter it in local mode.
+function Game:HubConcludeFlashback(nextFn, ...)
+  if not (self.session and Session.isAuthority(self.session)) then return nextFn(...) end
+  local g = rom.game
+  local st = self:HubLocalState()
+  local load = g.SessionState and g.SessionState.MapLoads
+  if load ~= nil and st.concludedLoad == load then return end
+  st.concludedLoad = load
+  st.concludes = (st.concludes or 0) + 1
+  if type(self.TalkPresent) == "function" and self:TalkPresent() then return nextFn(...) end
+  return Part.concludeFlashbackData(g)
+end
+
 function Game:HubLocalHooks()
   return {
     { "StartDeathLoop", function(nextFn, ...) return self:ObserveHubEntry(nextFn, ...) end },
     { "DeathAreaRoomTransition", function(nextFn, ...) return self:ObserveHubEntry(nextFn, ...) end },
+    { "ConcludeFlashback", function(nextFn, ...) return self:HubConcludeFlashback(nextFn, ...) end },
   }
 end
 
@@ -628,13 +670,13 @@ function Game:HubDepartStepExecute(now)
   -- seats' local recomputations are their own display; here retail's own
   -- recomputation (ShrinePresentation.lua:641 UpdateShrineRunDoorArrow) runs
   -- once, on the world's vows and the initiator's weapon, before the door.
-  local function depart(o, a)
+  local depart = TaskAlias.wrap(function(o, a)
     if type(g.UpdateShrineRunDoorArrow) == "function" then
       local ok, err = pcall(g.UpdateShrineRunDoorArrow, nil, { SkipPresentation = true })
       d.bounty = ok and tostring(g.GameState.ActiveShrineBounty or "none") or ("error:" .. tostring(err))
     end
     return fn(o, a)
-  end
+  end, fn)
   if type(self.ThreadInSeatContext) ~= "function" or not self:ThreadInSeatContext(d.initiator, depart, obj, args) then
     g.thread(depart, obj, args)
   end
@@ -675,10 +717,12 @@ function Game:HubLocalLines()
   local mode, map = self:HubMode()
   local rate = budgets()
   local P = self.seatContext and self.seatContext.personal
-  local lines = { ("hubLocal mode=%s map=%s entries=%d entryMap=%s errors=%d error=%s decided=%d lastDecided=%s parked=%s parks=%d unparks=%d"):format(tostring(mode or "view"),
+  local g = rom.game
+  local lines = { ("hubLocal mode=%s map=%s entries=%d entryMap=%s errors=%d error=%s decided=%d lastDecided=%s parked=%s parks=%d unparks=%d flashback=%s concludes=%d"):format(tostring(mode or "view"),
     tostring(map or "none"), st.entries, tostring(st.entryMap or "none"), st.errors, st.lastError and tostring(st.lastError):gsub("%s", "_"):sub(1, 120) or "none",
     st.decided or 0, st.lastDecided and tostring(st.lastDecided):gsub("%s", "_"):sub(1, 80) or "none",
-    tostring(P ~= nil and P.parked == true), st.parks or 0, st.unparks or 0) }
+    tostring(P ~= nil and P.parked == true), st.parks or 0, st.unparks or 0,
+    tostring(type(g.SessionState) == "table" and g.SessionState.InFlashback == true), st.concludes or 0) }
   local seats = {}
   for seat in pairs(st.streams) do seats[#seats + 1] = seat end
   table.sort(seats)

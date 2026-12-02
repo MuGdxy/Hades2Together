@@ -6,7 +6,7 @@
 
 - **主线选择**：某句带 `Choices` 的对白，其结果 `TextLinesChoiceRecord[句名]`（NarrativeLogic.lua:1001-1002）被一个在 M0 里出现的条目的需求读取 → 走 D057 投票；否则由交互者自选（D063）。
 - **主线送礼**：M0 把某档 `*GiftNN` 当门槛 → 这一档与它要求的前置档按 D064 用共享对话（全队一起看）、每席记录；其余送礼是交互者自己的事。
-- **主线对白**（D066）：对白集合（`*TextLineSets`）里的句名出现在 M0 门槛里（M0 读它的 `TextLinesRecord`）→ 主线对白：发起时先集合全队（所有在线席结束各自对话并走到该 NPC 的交互范围内），再按共享对话播放，选项投票；M0 用到的送礼档也按此处理。
+- **主线对白**（D066/D089）：对白集合（`*TextLineSets`）里的句名出现在 M0 门槛里（M0 读它的 `TextLinesRecord`），或句中调用 `ConcludeFlashback`（D089 闪回结束同步点）→ 主线对白：发起时先集合全队（所有在线席结束各自对话并走到该 NPC 的交互范围内），再按共享对话播放，选项投票；M0 用到的送礼档也按此处理。
 - 读取者只看一层（读取者所在的具名条目本身是否出现在 M0）；`gameplay/mainline_choices.lua` 是本结果的清单。
 
 ## 带选项的对白（11 句）
@@ -42,7 +42,7 @@
 - 主线送礼档：`TextLinesRecord[档]`（NarrativeLogic.lua:356）、`GiftRecord[NPC]`（GiftLogic.lua:206-212）、`GiftTextLinesOrderRecord[NPC]`（229-230）随席（D064）。离线席重新入座时由 perseat 补写给该席（台账见 `docs/dialogue.md`），不扣资源。
 - 主线对白：只写世界记录（`TextLinesRecord`、选项的 `TextLinesChoiceRecord`），没有随席部分。
 
-## 主线对白（M0 读取其 TextLinesRecord，43 句）
+## 主线对白（M0 读取其 TextLinesRecord，45 句）
 
 | 对白 | 定义 |
 | --- | --- |
@@ -51,6 +51,7 @@
 | `ChaosAboutChronosNightmare01` | LootData_Chaos.lua:1418 |
 | `ChronosBossOutro01` | EnemyData_Chronos.lua:3584 |
 | `ChronosBossWonAgainstHim01` | EnemyData_Chronos.lua:1817 |
+| `ChronosNightmare01` | NPCData_Chronos.lua:1538 |
 | `FatesEpilogue01` | NPCData_Moros.lua:1287 |
 | `HadesHideAndSeek01` | NPCData_Hades.lua:5584 |
 | `HadesTrueEnding01` | NPCData_Chronos.lua:2944 |
@@ -64,6 +65,7 @@
 | `HecateFirstMeeting` | NPCData_Hecate.lua:490 |
 | `HecateFirstMeeting_B` | NPCData_Hecate.lua:599 |
 | `HecateFishing02` | NPCData_Hecate.lua:8381 |
+| `HecateHideAndSeek03` | NPCData_Hecate.lua:9255 |
 | `HeraclesFieldAboutFates01` | NPCData_Heracles.lua:1396 |
 | `HermesFirstPickUp` | NPCData_Hermes.lua:227 |
 | `MelinoeHideAndSeek01` | NPCData.lua:11347 |
@@ -89,3 +91,10 @@
 | `ZeusPalaceFirstMeeting` | NPCData.lua:9490 |
 | `ZeusPalaceFirstMeetingAlt` | NPCData.lua:9564 |
 | `ZeusPalaceMeeting02` | NPCData.lua:9640 |
+
+## 闪回结束对白（D089：调用 `ConcludeFlashback`，2 句）
+
+| 对白 | 调用位置 |
+| --- | --- |
+| `ChronosNightmare01` | NPCData_Chronos.lua:1600 |
+| `HecateHideAndSeek03` | NPCData_Hecate.lua:9319 |

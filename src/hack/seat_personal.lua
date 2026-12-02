@@ -340,6 +340,7 @@ end
 -- task's seat is live until it ends, then the outer one's again.
 function Personal.hold(P, g, seat)
   P.holds = (P.holds or 0) + 1
+  P.holdLoad = type(g.SessionState) == "table" and g.SessionState.MapLoads or P.holdLoad
   if P.parked then P.parked, P.parkSuspended = nil, true end
   if P.parkSuspended then
     P.pins = P.pins or {}

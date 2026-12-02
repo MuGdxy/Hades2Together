@@ -491,6 +491,23 @@ function HubLocal.install(st, g, Gate, gateState)
     if st.worldBase then pendingWorld = WorldMerge.ops(st.worldBase, WorldMerge.snapshot(g.GameState, g.CurrentRun)) end
   end
   Gate.setMode(gateState, g, "local")
+  -- D089: entering a non-flashback Crossroads clears SessionState.InFlashback
+  -- (each guest ran SetupFlashback01 locally; the authority ran ConcludeFlashback's
+  -- data step and committed Hub_Main) and restores UI / grading / music.
+  if type(g.SessionState) == "table" and g.SessionState.InFlashback and not tostring(head.map or ""):match("^Flashback_") then
+    g.SessionState.InFlashback = false
+    if type(g.ShowCombatUI) == "function" then pcall(g.ShowCombatUI, "Flashback") end
+    if type(g.AdjustColorGrading) == "function" then pcall(g.AdjustColorGrading, { Name = "Off", Duration = 0.3 }) end
+    if type(g.StopSound) == "function" and type(g.AudioState) == "table" and g.AudioState.SecretMusicId then
+      pcall(g.StopSound, { Id = g.AudioState.SecretMusicId, Duration = 1 })
+      g.AudioState.SecretMusicId, g.AudioState.SecretMusicName = nil, nil
+    end
+  end
+  -- Any open sync-point hold ends when loading a newly committed hub map.
+  if st.merge and st.merge.held and type(g.RemoveInputBlock) == "function" then pcall(g.RemoveInputBlock, HOLD) end
+  st.merge = nil
+  if st.puppets then pcall(Puppet.clear, st.puppets, g); st.puppets = nil end
+  st.posKey = nil
   g.GameState, g.CurrentRun = value.GameState, value.CurrentRun
   -- The authority's copy of this seat's partition: the uplink diffs against it (H4).
   st.uplinkBase, st.uplinkSent = SeatState.extract(value.GameState, value.CurrentRun), nil
@@ -515,7 +532,11 @@ end
 function HubLocal.leave(st, g, Gate, gateState, up)
   if up then pcall(uplinkStep, st, up, g) end
   st.uplinkBase, st.worldBase, st.uplinkHold = nil, nil, nil
-  if st.puppets then pcall(Puppet.clear, st.puppets, g) end
+  if st.puppets then pcall(Puppet.clear, st.puppets, g); st.puppets = nil end
+  if type(g.SessionState) == "table" and g.SessionState.InFlashback then
+    g.SessionState.InFlashback = false
+    if type(g.ShowCombatUI) == "function" then pcall(g.ShowCombatUI, "Flashback") end
+  end
   Gate.setMode(gateState, g, "view")
   st.mode, st.installedId, st.installedSerial = "view", nil, nil
   st.leaves = st.leaves + 1

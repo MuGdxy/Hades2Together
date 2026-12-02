@@ -51,7 +51,7 @@
 -- Not written: Hub_Main's own room events (NPC placement, its narrative
 -- events) and the door's narrative block (BlockHubExitForNarrative): the
 -- test's own pre-state.
-local Hub = { MAIN = "Hub_Main", PRERUN = "Hub_PreRun", DEFAULT_NIGHT = "F_Opening01" }
+local Hub = { MAIN = "Hub_Main", PRERUN = "Hub_PreRun", FLASHBACK = "Flashback_Hub_Main", DEFAULT_NIGHT = "F_Opening01" }
 -- The PreRunExit door of Hub_Main (DeathLoopData.lua:4463).
 Hub.PRERUN_DOOR = 391697
 
@@ -59,10 +59,10 @@ function Hub.isHub(g, map)
   return type(g.HubRoomData) == "table" and type(g.HubRoomData[map]) == "table"
 end
 
--- The hub maps reset new accepts: the death map and the room behind its run door.
+-- The hub maps reset new accepts: the death maps (Hub_Main, Flashback_Hub_Main) and the room behind its run door.
 function Hub.checkTarget(g, map)
-  if map ~= Hub.MAIN and map ~= Hub.PRERUN then
-    return nil, map .. " is not reachable by reset new (hub targets: " .. Hub.MAIN .. ", " .. Hub.PRERUN .. ")"
+  if map ~= Hub.MAIN and map ~= Hub.PRERUN and map ~= Hub.FLASHBACK then
+    return nil, map .. " is not reachable by reset new (hub targets: " .. Hub.MAIN .. ", " .. Hub.PRERUN .. ", " .. Hub.FLASHBACK .. ")"
   end
   if not Hub.isHub(g, map) then return nil, "no HubRoomData for " .. map end
   return true
