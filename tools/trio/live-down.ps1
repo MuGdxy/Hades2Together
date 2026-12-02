@@ -268,6 +268,7 @@ try {
         # Seat 1 alone opens the exit vote: the offline seat does not hold it (D080).
         # The next room has enemies (rule 1): god on through the room change.
         $null = Trio @('god', 'all', 'on')
+        $revived0 = Field (DownLine) 'revived'
         $null = Trio @('door', 'F_Combat03')
         $prev = Field (Line 'exitLast') 'id'
         $null = Trio @('exit', '1', 'start')
@@ -280,7 +281,7 @@ try {
         $ok = Until { (InertWord (DownLine) 2) -ceq 'offline' } 30
         $d = DownLine; $n2 = HeroRow 2
         Note "next room: $d | $n2 | $((Body 2).line)"
-        Check $P "seat 2's unit in the next room is inert again, not revived (HP unchanged)" ($ok -and (Hp $n2) -ceq (Hp $pre2) -and $d -cmatch 'revived=0 ') "$d | $n2"
+        Check $P "seat 2's unit in the next room is inert again, not revived (HP unchanged)" ($ok -and (Hp $n2) -ceq (Hp $pre2) -and (Field $d 'revived') -ceq $revived0) "$d | $n2"
         $rejoin = Trio @('net', '2', 'rejoin')
         Note "net 2 rejoin -> $($rejoin | ConvertTo-Json -Compress)"
         $ok = Until { $x = DownLine; (InertWord $x 2) -eq $null -and (SeatWord $x 2) -ceq 'standing' } 20

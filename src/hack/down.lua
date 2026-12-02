@@ -45,7 +45,8 @@ Down.FLAG = "H2TInert"
 
 -- The down state on the Game: seats = { [seat] = record (session, run, hero,
 -- room, generation, mapState, lethal, order) }, serial, inert = { [seat] =
--- { hero, id, why } }, ended = { seat, reason, run, hero }, wipe, setup, and
+-- { hero, id, why } }, ended = { seat, reason, run, hero }, ending (the run
+-- whose end is under way), setup, and
 -- the counters of the readback (Down.line).
 local function state(game)
   local d = game.downs
@@ -90,7 +91,6 @@ end
 local function clearAll(game)
   local d = state(game)
   for seat in pairs(d.seats) do d.seats[seat] = nil end
-  d.wipe = nil
 end
 
 -- The run room the team is in (not a hub, not being handled as a death),
@@ -222,31 +222,36 @@ local function begin(game, stock, seat, load, hero, args)
   present(game, stock)
 end
 
--- Retail Kill of `hero` in its own context: retail takes it for "the hero"
--- (victim == CurrentRun.Hero) and runs KillHero (D061-3). From the main
--- thread (H2T's step, a console command) it runs as a retail task, since the
--- death presentation waits.
-local function endNight(game, stock, kill, seat, hero, args, reason, ...)
+-- The night ends (D061-3): retail Kill of `hero` (under every hook: the down
+-- hook would hold it again), so retail takes it for "the hero" (victim ==
+-- CurrentRun.Hero) and runs KillHero and the death presentation as that seat.
+-- It runs as a retail task started inside a scope of `hero`, so the task's own
+-- context is that seat (hack/seat_context.lua: a thread started in a scope
+-- inherits it) and stays so across the presentation's waits and the load into
+-- the hub; no scope is held open across a yield (live run 3: a scope held
+-- across the hub load restored a hero table the hub had replaced,
+-- foreignWrite). Once per run: a later lethal hit on any seat is held.
+local function endNight(game, stock, seat, hero, args, reason)
   local d = state(game)
-  d.ended = { seat = seat, reason = reason, run = stock.CurrentRun }
   local run = stock.CurrentRun
+  if d.ending == run then return end
+  d.ending = run
+  d.ended = { seat = seat, reason = reason, run = run }
   local s = game:SeatContext()
-  local co, main = coroutine.running()
-  if co and not main then
-    return SeatContext.scoped(s, run, hero, kill, hero, args, ...)
-  end
-  local extra = table.pack(...)
-  stock.thread(function()
+  local function kill()
     if stock.CurrentRun ~= run or hero.IsDead then return end
-    SeatContext.scoped(s, run, hero, kill, hero, args, table.unpack(extra, 1, extra.n))
-  end)
+    if SeatContext.taskHero(stock) == hero then return game:RetailKill(hero, args) end
+    -- The seat context is off (tasks carry no context): a scope for the call.
+    return SeatContext.scoped(s, run, hero, game.RetailKill, game, hero, args)
+  end
+  SeatContext.scoped(s, run, hero, stock.thread, kill)
 end
 
 function Down.kill(game, stock, original, victim, args, ...)
   local run = stock.CurrentRun
   local seat = run and victim and game.session and game:SeatOfHero(victim)
   if not seat then return original(victim, args, ...) end
-  if Down.active(game, stock, victim) then return end
+  if Down.active(game, stock, victim) or state(game).ending == run then return end
   local ordinary = args and args.Killed == true and not args.IgnoreLastStand
     and not (stock.SessionMapState and stock.SessionMapState.CauseOfDeathOverride)
   local load = here(game, stock)
@@ -257,7 +262,7 @@ function Down.kill(game, stock, original, victim, args, ...)
     return
   end
   local reason = not ordinary and "forced" or not combat and "retail" or "all-down"
-  return endNight(game, stock, original, seat, victim, args, reason, ...)
+  return endNight(game, stock, seat, victim, args, reason)
 end
 
 -- Retail KillHero (a death, a story kill, an ending): the night ends, every
@@ -346,26 +351,10 @@ function Down.update(game, stock)
   end
   present(game, stock)
   local last, seat = Down.active(game, stock)
-  if not last or not load or load.room ~= last.room or load.mapState ~= last.mapState then
-    d.wipe = nil
-    return
-  end
+  if not last or not load or load.room ~= last.room or load.mapState ~= last.mapState then return end
   -- D080: an offline seat is not alive; with nobody online the night waits.
-  if d.wipe or anyAlive(game, stock) or not anyOnline(game) then return end
-  d.wipe = last
-  stock.thread(function()
-    if d.wipe ~= last or Down.active(game, stock) ~= last or world(game, stock) ~= load
-      or anyAlive(game, stock) or not anyOnline(game) then
-      if d.wipe == last then d.wipe = nil end
-      return
-    end
-    d.ended = { seat = seat, reason = "all-down", run = stock.CurrentRun }
-    -- Retail Kill under every hook (the down hook would hold it again), in
-    -- the last down seat's context (D061-3).
-    SeatContext.scoped(game:SeatContext(), stock.CurrentRun, last.hero, function()
-      game:RetailKill(last.hero, last.lethal)
-    end)
-  end)
+  if anyAlive(game, stock) or not anyOnline(game) then return end
+  endNight(game, stock, seat, last.hero, last.lethal, "all-down")
 end
 
 -- down seats=<seat:standing|unbound|down|down+offline|offline|dead,...> inert=<seat:why,...> downs=<n> revived=<n>
