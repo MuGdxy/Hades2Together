@@ -346,7 +346,9 @@ return function(root, test, eq, viewport)
           if obj.spawned and obj.GrannyModel == "Melinoe_Mesh" then return true end
         end
       end
-      untilSeen(puppetDrawn)
+      -- The puppet and the local hero's alignment come from guest frames of
+      -- their own: wait for both (under load the alignment can be a frame later).
+      untilSeen(function() return puppetDrawn() and objects[777].aligned end)
       eq(objects[777].aligned, true)
       eq(guest.envlessLogs, nil, "every guest log call has an _ENV")
       for _, line in ipairs(guest.warnings) do

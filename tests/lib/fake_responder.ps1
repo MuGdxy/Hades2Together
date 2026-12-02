@@ -18,6 +18,9 @@ function Start-FakeResponder([string]$Profile, [scriptblock]$Handler, [object[]]
     }
     $job = Start-Job -ArgumentList $Profile, $Handler.ToString(), $HandlerArgs -ScriptBlock {
         param($profile, $handlerText, $handlerArgs)
+        # Cmdlet errors (a Move-Item refused while another process holds the file) must reach
+        # the catch blocks below; a job's default (Continue) only prints them and goes on.
+        $ErrorActionPreference = 'Stop'
         $handler = [scriptblock]::Create($handlerText)
         $control = "$profile\dual-state-control.txt"
         $stop = "$profile\responder-stop.txt"
@@ -30,15 +33,23 @@ function Start-FakeResponder([string]$Profile, [scriptblock]$Handler, [object[]]
             if (Test-Path -LiteralPath $control) {
                 # A writer still holding the file open makes the move fail: take it on the next pass.
                 try { Move-Item -LiteralPath $control -Destination "$control.taking" -Force } catch { Start-Sleep -Milliseconds 10; continue }
-                foreach ($line in [IO.File]::ReadAllLines("$control.taking")) {
+                # A scanner may hold the renamed file for a moment: read again until it opens.
+                $taken = $null
+                while ($null -eq $taken -and (Test-Path -LiteralPath "$control.taking")) {
+                    try { $taken = [IO.File]::ReadAllLines("$control.taking") } catch [IO.IOException] { Start-Sleep -Milliseconds 10 }
+                }
+                if ($null -eq $taken) { continue }
+                foreach ($line in $taken) {
                     if (!$line) { continue }
                     $id, $rest = $line -split ' ', 2
                     try { $out = @(& $handler $rest $profile $handlerArgs) } catch { $out = @("failed responder error: $($_.Exception.Message) tick=1") }
                     [IO.File]::WriteAllText("$profile\dual-state-reply-$id.txt.tmp", ($out -join "`n") + "`n")
-                    Move-Item -LiteralPath "$profile\dual-state-reply-$id.txt.tmp" -Destination "$profile\dual-state-reply-$id.txt" -Force
-                    [IO.File]::AppendAllText($log, "$([DateTime]::UtcNow.ToString('HH:mm:ss.fff')) $id $rest -> $($out[0])`n")
+                    while (Test-Path -LiteralPath "$profile\dual-state-reply-$id.txt.tmp") {
+                        try { Move-Item -LiteralPath "$profile\dual-state-reply-$id.txt.tmp" -Destination "$profile\dual-state-reply-$id.txt" -Force } catch { Start-Sleep -Milliseconds 10 }
+                    }
+                    try { [IO.File]::AppendAllText($log, "$([DateTime]::UtcNow.ToString('HH:mm:ss.fff')) $id $rest -> $($out[0])`n") } catch { }
                 }
-                Remove-Item -LiteralPath "$control.taking"
+                while (Test-Path -LiteralPath "$control.taking") { try { Remove-Item -LiteralPath "$control.taking" -ErrorAction Stop } catch { Start-Sleep -Milliseconds 10 } }
             }
             Start-Sleep -Milliseconds 10
         }

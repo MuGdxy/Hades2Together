@@ -33,6 +33,8 @@
 
 **负载复跑。** `python tests/all.py --stress N [--rounds R] [-k 名字]...`：选中的每个测试同时跑 N 份、所有选中测试一起跑，共 R 轮（默认 3），每一份每一轮都过才算过。单跑能过、在自己的副本旁边失败的测试就是在等时间而不是等信号。`-k` 可重复（任一匹配）。
 
+**负载结果（flaky 任务，同一选择：trio_milestone、trio_boss、trio_lock、trio_presence、dual_fastloop、python/unittest、lua/run、lua/hub_party）。** 未改的基底 10 份并行 ×2 轮失败 39 次（trio_lock 14、trio_boss 10、trio_milestone 8、python/unittest 7）；改后 20 份并行 ×2 轮（每轮 200 个进程同时跑）0 失败。3 份并行 ×3 轮负载太轻，基底也全过，复现时序问题用 `--stress 10` 以上。
+
 **已改（根源均为第 3 类：实现用时间代替信号）。**
 
 | 位置 | 原来 | 现在 |
@@ -40,11 +42,12 @@
 | `tests/trio_milestone.ps1` 替身服务器 | `Start-Job` 后直接发请求；替身寿命固定 90 s；另起一个 job 睡 800 ms 后写入 `Late`，再断言 `ms >= 500`；`trio wait` 的每次读回只等 2 s（全量负载下 `no reply in 2000 ms`） | 共用 `tests/lib/fake_responder.ps1`：替身写 `responder-ready.txt` 后测试才继续，测试写 `responder-stop.txt` 才结束（无固定寿命），每个请求记入 `responder-log.txt`，失败时打印 job 状态、最近请求和通道里未读的内容；`Late` 由替身在第一次读回之后记为 true，断言 `polls == 2` |
 | `tests/trio_boss.ps1` 替身守卫 | 阶段在伤害后 300 ms 才变、结算画面 400 ms 后才接受输入、关后 200 ms 才消失；访客视图由另一个 job 每 50 ms 写一次；寿命 120 s；`--timeout 1/3`；断言 `stageMs >= 200`、`ms >= 150` | 替身按读回次数推进（第 2 次状态读回才换阶段、前两次关闭请求被拒、关后第 1 次读回才消失），访客视图在每次回复之前写好；断言改为 `stagePolls >= 2`、`tries == 3`；`trio wait boss` 保护超时 60 s |
 | `tools/trio/state.ps1` `Invoke-TrioState`、`tools/trio/wait.ps1` `Get-TrioStateValue`、`tools/trio/boss.ps1` `Invoke-TrioBossLine`/`Test-TrioBossCondition` | 每次读回 2 s / 5 s 超时，一次慢回复就让整个 `trio wait` 失败 | 回执是完成信号，超时 30 s 只防探针不在；`trio boss phase` 回读 `stagePolls` |
+| `tools/trio/state.ps1` `Invoke-TrioState` 文件通道、`tests/lib/fake_responder.ps1` | 写 `dual-state-control.txt`、读回执文件时若另一进程（杀毒/索引打开新文件、对方正在改名）短暂占用，直接抛 “being used by another process”，测试的 `Fails` 断言因此拿到别的错误（20 份并行时出现） | 共享冲突当作“还没好”，在 30 s 保护内重试；替身读取/删除取走的控制文件同样重试；`Fails` 不匹配时打印实际错误 |
 | `tests/trio_lock.ps1` | 两个并发 reload 靠假 reload 的 2.5 s 重叠；持锁命令 `Start-Sleep -Seconds 4/2`，第二个 PowerShell 启动慢于 4 s 时锁已释放；`Wait-Lock`/看门进程 15–20 s | 假 reload 等测试的 go 文件（`H2T_TRIO_FAKE_RELOAD_GO`，`tools/trio/trio.ps1`），一方被拒结束后才放行；持锁命令等 go 文件；`--wait` 的一方在 stderr 说出 `waiting up to` 之后才放持有者；保护超时 90–120 s |
 | `tests/trio_presence.ps1` | “立刻”= 墙钟 < 5 s | 计数：reload 的轮询暂停经测试替身，断言只暂停 1 次（第一次读回就结束） |
 | `tests/dual_fastloop.ps1` | `Start-Sleep 20 ms` 让两次 `dual_build.lua` 的 UtcNow 时间戳不同（同一时钟刻度内就会失败） | 每次同步用不同的 build 名，内容必然不同 |
 | `tests/test_dual_latency.py`、`tools/dual/latency.py` | 端口先绑后放再交给中转（并行时被抢）；设置后固定睡 0.5 s、3 s 后不断言；实测往返上界（20/125/185 ms）；状态文件非原子写 | 中转 `--listen 0` 自己绑端口并在状态文件里报出；设置后轮询状态文件直到出现新设置并断言；上界改查中转自己记录的计划延迟（`upDueMaxMs`/`downDueMaxMs`，种子固定、确定），实测往返只留下界；状态文件先写 `.part` 再改名 |
-| `tests/reload.lua` | 首次握手只 poll 一次；`untilSeen` 真实时钟 3 s | 握手轮询到 `playerId` 出现；保护超时 30 s |
+| `tests/reload.lua` | 首次握手只 poll 一次；`untilSeen` 真实时钟 3 s；等到木偶出现就断言本地英雄已对齐（对齐在另一帧，20 份并行时晚一帧） | 握手轮询到 `playerId` 出现；木偶与对齐两个条件一起等；保护超时 30 s |
 | `tests/hub_party.lua`（luasocket 场景） | `pumpUntil` 2 s | 30 s |
 | `tests/hub_claim_stock.lua` | 用 `pairs` + `break` 选种子与结果（每个进程哈希顺序不同，选中的种子不同） | 按排序后的键选第一个 |
 | `tests/reward_cli.lua` | `pairs(RoomRequiredObjects)` 的最后一个当作奖励 | 断言恰好一个并取它 |
@@ -52,5 +55,6 @@
 **查过、无需改。** 纯 Lua 离线测试（dialogue、exit_vote、netfix、presence、room_sync、world_view、guest_trace、guest_view、tcp、input_edges 等）用测试自己推进的假时钟与模拟套接字；`os.clock` 只用于打印基准；`pairs` 结果在比较前已排序的（guest_gate_fix、guest_gate_retail、hub_local、hub_stock、lang、night_stock、own_config、seat_block_stock、seat_gift、seat_world_buy、seat_personal、rw_trace）；`trio_pool.ps1` 已在上一轮改为 go 文件与 stderr 信号；`test_media_obs.py` 的 `time.sleep` 被替换为空操作；`trio_savedgames.ps1` 比较内容不比较时间；`dual_mouse.ps1`、`trio_health.ps1` 无墙钟依赖。
 
 **留下的低风险点（未改，记录在此）。**
+- `tools/dual/dual.ps1` `Read-DualText`：共享冲突只重试 100 ms，之后返回空（调用方当作“还没有数据”继续轮询，所以不是完成判据；单次读回的调用方会看到空值）。
 - `tests/reload.lua` 的模组按真实 `now` 轮询，在线状态的 suspect（3 s）/offline（10 s）阈值随墙钟走；机器停顿 3 s 以上时一席可能短暂 suspect。现有断言不读在线状态，所以不影响结果；要彻底去掉需要给 reload 测试注入假时钟。
 - `tools/bots/bots.py` `_replace`：访客占用 `own-input.txt` 时重试 100 ms 后丢弃这一帧输入（计 `failures`）。这是实时输入的设计（下一帧再写），不是完成判据；`tests/test_bots.py` 只在杀毒/索引长时间占用文件时受影响。

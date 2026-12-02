@@ -17,7 +17,10 @@ function Check([bool]$Condition, [string]$What) {
     }
 }
 function Fails([scriptblock]$Block, [string]$Pattern) {
-    try { & $Block; return $false } catch { return $_.Exception.Message -match $Pattern }
+    try { & $Block; [Console]::Out.WriteLine("  (no error; expected /$Pattern/)"); return $false } catch {
+        if ($_.Exception.Message -match $Pattern) { return $true }
+        [Console]::Out.WriteLine("  (other error: $($_.Exception.Message); expected /$Pattern/)"); return $false
+    }
 }
 
 $store = Join-Path ([IO.Path]::GetTempPath()) ("h2t-trio-boss-" + [guid]::NewGuid().ToString('N'))
