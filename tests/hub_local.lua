@@ -343,15 +343,23 @@ test("sync check with the uplink (H4): local personal play goes up; a corrupt co
   eq(c.mismatches, 0, "no mismatch: local play is not a divergence")
   eq(guest.uploads, 1, "one upload")
   -- The authority's copy diverges (not through the seat): found, named, repaired from the authority.
+  -- A night record (CurrentRun personal key) diverges too; a local write lands after the check was sent.
   g.GameState.Resources.MetaCurrency = 999
+  g.CurrentRun.SpeechRecord = { ["/VO/AuthorityOnly"] = true }
+  local sentCheck = guest.checks
+  while guest.checks == sentCheck do frame() end -- the check went up; its answer (the reinstall) comes with the next steps
+  gg.GameState.TextLinesRecord.HecateLocal02 = true -- the seat's own play, not yet uploaded
   for _ = 1, 30 do frame() end
   eq(c.personal, 1, "personal mismatch found once")
-  eq(table.concat(c.diff, ","), "P.GameState.Resources", "the differing key is named")
+  eq(table.concat(c.diff, ","), "P.CurrentRun.SpeechRecord,P.GameState.Resources", "the differing keys are named")
   eq(guest.reinstalls, 1, "reinstalled in memory")
   eq(gg.GameState.Resources.MetaCurrency, 999, "the authority's value")
+  eq(gg.CurrentRun.SpeechRecord["/VO/AuthorityOnly"], true, "the night's personal key reinstalled too")
+  eq(gg.GameState.TextLinesRecord.HecateLocal02, true, "the local write after the check kept (rebased)")
+  eq(g.GameState.TextLinesRecord.HecateLocal02, true, "and it went up")
   local before = c.mismatches
   for _ = 1, 20 do frame() end
-  eq(c.mismatches, before, "consistent again"); eq(guest.uploads, 1, "a repair is not uploaded back")
+  eq(c.mismatches, before, "consistent again"); eq(guest.uploads, 2, "only the rebased local write went up")
   -- World key corrupted on the guest: the world part is repaired, never uploaded.
   gg.GameState.ShrineUpgrades.EnemyDamageShrineUpgrade = 3
   for _ = 1, 30 do frame() end
@@ -363,11 +371,11 @@ test("sync check with the uplink (H4): local personal play goes up; a corrupt co
   local lines = {}
   HubLocal.lines(guest, gg, lines)
   assert(lines[3]:match("^hubCheck checks=%d+ reinstalls=2 "), lines[3])
-  assert(lines[4]:match("^hubUplink uploads=1 ops=%d+ inflight=false "), lines[4])
+  assert(lines[4]:match("^hubUplink uploads=2 ops=%d+ inflight=false rebased=1 "), lines[4])
   local server = game:HubLocalLines()
   assert(server[#server]:match("^hubCheck seat=1 .* personal=1 world=1 "), server[#server])
   local uplinkLine = game:SeatUplinkLines()[1]
-  assert(uplinkLine:match("^seatUplink seat=1 v=1 commits=1 "), uplinkLine)
+  assert(uplinkLine:match("^seatUplink seat=1 v=2 commits=2 "), uplinkLine)
   -- Report mode: a personal divergence is only reported; a world one in the same
   -- check is still repaired, and only the world part is replaced (live run 7).
   env.config.hubCheckPersonal = "report"

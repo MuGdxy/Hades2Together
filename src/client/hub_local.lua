@@ -138,34 +138,70 @@ function HubLocal.check(st, g, tick)
   send(st, Messages.hubCheck(tick, st.installedId, personal, world, HubLocal.keyDigests(personalPart, worldPart)))
 end
 
--- Whether a committed GameState key (or one entry of a split table) belongs
+-- Whether a committed key of `root` (or one entry of a split table) belongs
 -- to the partition a reinstall replaces.
-local function inPart(part, key, entry)
+local function inPart(part, key, entry, root)
   if part == "all" or part == nil then return true end
-  local home = SeatState.classify("GameState." .. tostring(key), entry)
+  local home = SeatState.classify((root or "GameState") .. "." .. tostring(key), entry)
   if home == "derived" then return false end
   return (home == "world") == (part == "world")
+end
+
+-- Puts the committed `value` of key `key` of live root table `live` in place
+-- for partition `part`: a split table only its entries of that partition.
+local function replaceKey(root, live, key, value, part)
+  local _, _, row = SeatState.classify(root .. "." .. tostring(key))
+  if part ~= "all" and row and row.split and type(value) == "table" and type(live[key]) == "table" then
+    local t = live[key]
+    for k in pairs(t) do if inPart(part, key, k, root) and value[k] == nil then t[k] = nil end end
+    for k, v in pairs(value) do if inPart(part, key, k, root) then t[k] = v end end
+  elseif inPart(part, key, nil, root) then
+    live[key] = value
+  end
+end
+
+-- One diff op (SeatState.diff: { op = set|del, path = { root, top [, key] } })
+-- applied in place to the live GameState/CurrentRun.
+local function applyLive(g, op)
+  local root, top, k = g[op.path[1]], op.path[2], op.path[3]
+  if type(root) ~= "table" then return end
+  if k == nil then
+    root[top] = op.op == "set" and op.value or nil
+  else
+    if type(root[top]) ~= "table" then root[top] = {} end
+    root[top][k] = op.op == "set" and op.value or nil
+  end
 end
 
 -- A reinstall commit while local: the partition the authority found
 -- different is put in memory (top-level keys assigned in place; for a split
 -- table only its entries of that partition; the local map and its objects
 -- stay). The other partition keeps the seat's local values.
+-- A personal reinstall replaces the GameState and the CurrentRun personal
+-- keys (live run 12: CurrentRun.SpeechRecord was left out and differed at
+-- every check). This seat's local writes made after the check was sent are
+-- its own: they are rebased onto the authority's partition and go up next
+-- (live run 12: a reinstall dropped a local write before it went up).
 function HubLocal.reinstall(st, g)
   local ready = st.ready
   local part = ready.head.part or "all"
-  for key, value in pairs(ready.value.GameState or {}) do
-    local _, _, row = SeatState.classify("GameState." .. tostring(key))
-    if part ~= "all" and row and row.split and type(value) == "table" and type(g.GameState[key]) == "table" then
-      local live = g.GameState[key]
-      for k in pairs(live) do if inPart(part, key, k) and value[k] == nil then live[k] = nil end end
-      for k, v in pairs(value) do if inPart(part, key, k) then live[k] = v end end
-    elseif inPart(part, key) then
-      g.GameState[key] = value
-    end
+  local pending
+  if part ~= "world" and st.uplinkBase then
+    pending = SeatState.diff(st.uplinkBase, SeatState.extract(g.GameState, g.CurrentRun))
   end
-  -- The personal partition now is the authority's: the uplink builds on it.
-  if part ~= "world" then st.uplinkBase, st.uplinkSent = SeatState.extract(g.GameState, g.CurrentRun), nil end
+  for key, value in pairs(ready.value.GameState or {}) do replaceKey("GameState", g.GameState, key, value, part) end
+  if part ~= "world" and type(g.CurrentRun) == "table" then
+    -- The night's personal keys (the world part of CurrentRun is not reinstalled while local).
+    local run = ready.value.CurrentRun or {}
+    for _, key in ipairs(SeatState.personalKeys("CurrentRun")) do replaceKey("CurrentRun", g.CurrentRun, key, run[key], "personal") end
+  end
+  -- The personal partition now is the authority's: the uplink builds on it,
+  -- and the local writes since the check go on top of it (sent next).
+  if part ~= "world" then
+    st.uplinkBase, st.uplinkSent = SeatState.extract(g.GameState, g.CurrentRun), nil
+    for _, op in ipairs(pending or {}) do applyLive(g, op) end
+    st.rebased = (st.rebased or 0) + #(pending or {})
+  end
   st.installedId, st.installedSerial = ready.id, ready.serial
   st.reinstalls = st.reinstalls + 1
   send(st, Messages.hubAck(ready.id))
@@ -414,8 +450,8 @@ function HubLocal.lines(st, g, out)
     st.stagedV, tostring(st.ready and st.ready.id or "none"), st.chunks, st.bytes, st.versions, st.commits,
     st.open and (st.open.v .. ":" .. st.open.need) or "none", st.nacks)
   out[#out + 1] = ("hubCheck checks=%d reinstalls=%d lastTick=%s"):format(st.checks, st.reinstalls, tostring(st.lastCheck or "none"))
-  out[#out + 1] = ("hubUplink uploads=%d ops=%d inflight=%s last=%s"):format(st.uploads or 0, st.uploadOps or 0,
-    tostring(st.uplinkSent ~= nil), tostring(st.lastUpload or "none"))
+  out[#out + 1] = ("hubUplink uploads=%d ops=%d inflight=%s rebased=%d last=%s"):format(st.uploads or 0, st.uploadOps or 0,
+    tostring(st.uplinkSent ~= nil), st.rebased or 0, tostring(st.lastUpload or "none"))
   local peers = {}
   for _, peer in ipairs(st.peers or {}) do
     peers[#peers + 1] = ("%d:%s:%d,%d%s"):format(peer.s, peer.map, math.floor(peer.x), math.floor(peer.y), peer.busy and (":" .. peer.busy) or "")
