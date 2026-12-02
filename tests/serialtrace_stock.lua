@@ -212,6 +212,7 @@ local realGS, realRun, realNext = stock.GameState, stock.CurrentRun, rawget(stoc
 local enemy = { ObjectId = 500, Name = "Brawler", ActiveEffects = {}, Health = 100 }
 stock.ActiveEnemies[500] = enemy
 local P = s.personal
+local Personal = env.import("hack/seat_personal.lua")
 
 local function actionsNamed(T, pattern)
   local out = {}
@@ -262,6 +263,13 @@ function H2TTestSpend() GameState.Resources.MetaCurrency = GameState.Resources.M
 function H2TTestReadA() return GameState.Flags.a end
 function H2TTestOnHit(triggerArgs) triggerArgs.AttackerName = "Brawler"; return GameState.Resources.MetaCurrency end
 function H2TTestNothing() return 1 end
+-- an enemy AI task of seat 2 that retargets seat 1 (P5, hack/aggro.lua) and starts a
+-- thread in the same slice that writes a personal key (retail PlayVoiceLines: SpeechRecord)
+function H2TTestRetargetAI(retarget)
+  wait(0.05)
+  retarget()
+  thread(function() GameState.Resources.MetaCurrency = (GameState.Resources.MetaCurrency or 0) + 100 end)
+end
 function H2TTestAppendRoom() table.insert(CurrentRun.RoomHistory, { Name = "B" }) end
 function H2TTestIdentity() return CurrentRun, GameState, GameState.GardenPlots, CurrentRun == H2TKeptRun end
 ]], "=serialtrace_fixture.lua", "t", stock))()
@@ -469,6 +477,36 @@ test("a function whose last 50 actions touched nothing is not traced any more (l
   eq(T.stats.quiet, 10, "the 10 after the 50th skipped")
   game:InSeatContext(1, stock.H2TTestFlag, "notQuiet")
   eq(T.actions[#T.actions].name, "H2TTestFlag", "other functions still traced")
+  cmd("serialtrace off")
+end)
+
+local function wallet(seat) return (Personal.value(P, stock, seat, "GameState", "Resources") or {}).MetaCurrency end
+test("seat context: a retarget switches the personal partition with the hero (L2 trace: seat 1's task wrote seat 2's records)", function()
+  local w1, w2 = wallet(1), wallet(2)
+  game:ThreadInSeatContext(2, stock.H2TTestRetargetAI, function() assert(Ctx.retask(s, stock, game:SeatHero(1)), "retask") end)
+  frames(0.5)
+  eq(wallet(1), w1 + 100, "the child task wrote the new target's (seat 1's) wallet")
+  eq(wallet(2), w2, "seat 2's wallet unchanged")
+  eq(s.n.foreignWrite or 0, 0, "no foreign write")
+end)
+
+test("trace check: the same retarget recorded and checked has no out-of-bounds write", function()
+  -- as live: the AI task runs untraced; the thread it starts after the retarget is a task action of its own
+  game:ThreadInSeatContext(2, stock.H2TTestRetargetAI, function() assert(Ctx.retask(s, stock, game:SeatHero(1)), "retask") end)
+  cmd("serialtrace on run=retask")
+  frames(0.5)
+  dump("serialtrace-retask.json") -- before the asserts: all.py's serialcheck reads it either way
+  local doc = ST.document(game:SerialTrace())
+  local found
+  for _, a in ipairs(doc.actions) do
+    for _, w in ipairs(a.writes) do
+      if w.table == "GameState.Resources" and w.key == "MetaCurrency" then
+        found = true
+        eq(w.owner, a.seat, "the personal key written is the acting seat's (owner " .. tostring(w.owner) .. ", seat " .. tostring(a.seat) .. ")")
+      end
+    end
+  end
+  assert(found, "the child's wallet write is in the trace")
   cmd("serialtrace off")
 end)
 
