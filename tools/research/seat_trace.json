@@ -1,0 +1,470 @@
+{
+  "actions": [
+    {
+      "area": "combat",
+      "class": 1,
+      "desc": "房间资源奖励进交互者钱包（每席一份，D058-3/D062）",
+      "label": "领取资源",
+      "map": "F_Boss01",
+      "name": "Wallet.AddResource",
+      "reads": [
+        {
+          "key": "MetaCurrency",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "GameState.Resources"
+        },
+        {
+          "key": "MetaCurrency",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "GameState.LifetimeResourcesGained"
+        },
+        {
+          "key": "MetaCurrency",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "CurrentRun.ResourcesGained"
+        },
+        {
+          "key": "Encounter",
+          "kind": "state",
+          "merge": "exclusive",
+          "part": "world",
+          "reach": "global",
+          "table": "CurrentRun.CurrentRoom"
+        },
+        {
+          "key": "*",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "GameState.ActiveObjectiveSet"
+        },
+        {
+          "key": "OpenInventory",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "GameState.CompletedObjectiveSets"
+        },
+        {
+          "key": "ApolloUpgrade",
+          "kind": "state",
+          "merge": "sum",
+          "part": "world",
+          "reach": "global",
+          "table": "GameState.UseRecord"
+        }
+      ],
+      "segment": "F_Boss01",
+      "serial": "写集只在本席个人分区（及本席英雄）：与他席行为的写集不相交，任意交错等价于串行",
+      "where": "ResourceLogic.lua:AddResource",
+      "why": "写集只在本席个人分区（及本席英雄）：与他席行为的写集不相交，任意交错等价于串行",
+      "writes": [
+        {
+          "key": "MetaCurrency",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "GameState.Resources"
+        },
+        {
+          "key": "MetaCurrency",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "GameState.LifetimeResourcesGained"
+        },
+        {
+          "key": "*",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "GameState.UnviewedLastResourceGained"
+        },
+        {
+          "key": "MetaCurrency",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "CurrentRun.ResourcesGained"
+        }
+      ]
+    },
+    {
+      "area": "hub",
+      "class": 1,
+      "desc": "个人购买从本席钱包扣（银池、塔罗、经纪人等）",
+      "label": "个人花费",
+      "map": "Hub_Main",
+      "name": "Wallet.SpendResource",
+      "reads": [
+        {
+          "key": "MetaCurrency",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "GameState.Resources"
+        },
+        {
+          "key": "MetaCurrency",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "GameState.LifetimeResourcesSpent"
+        },
+        {
+          "key": "MetaCurrency",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "CurrentRun.ResourcesSpent"
+        }
+      ],
+      "segment": "Hub_Main",
+      "serial": "写集只在本席个人分区（及本席英雄）：与他席行为的写集不相交，任意交错等价于串行",
+      "where": "ResourceLogic.lua:SpendResource",
+      "why": "写集只在本席个人分区（及本席英雄）：与他席行为的写集不相交，任意交错等价于串行",
+      "writes": [
+        {
+          "key": "MetaCurrency",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "GameState.Resources"
+        },
+        {
+          "key": "MetaCurrency",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "GameState.LifetimeResourcesSpent"
+        },
+        {
+          "key": "MetaCurrency",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "CurrentRun.ResourcesSpent"
+        }
+      ]
+    },
+    {
+      "area": "run",
+      "class": 2,
+      "desc": "矛之精华进世界库存（D058-1），任一席读到同一份",
+      "label": "获得剧情钥匙",
+      "map": "I_Boss01",
+      "name": "Wallet.StoryKey",
+      "reads": [
+        {
+          "key": "HadesSpearPoints",
+          "kind": "state",
+          "merge": "sum",
+          "part": "world",
+          "reach": "global",
+          "table": "GameState.Resources"
+        },
+        {
+          "key": "HadesSpearPoints",
+          "kind": "state",
+          "merge": "sum",
+          "part": "world",
+          "reach": "global",
+          "table": "GameState.LifetimeResourcesGained"
+        },
+        {
+          "key": "HadesSpearPoints",
+          "kind": "state",
+          "merge": "sum",
+          "part": "world",
+          "reach": "global",
+          "table": "CurrentRun.ResourcesGained"
+        },
+        {
+          "key": "Encounter",
+          "kind": "state",
+          "merge": "exclusive",
+          "part": "world",
+          "reach": "global",
+          "table": "CurrentRun.CurrentRoom"
+        },
+        {
+          "key": "*",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "GameState.ActiveObjectiveSet"
+        },
+        {
+          "key": "OpenInventory",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "GameState.CompletedObjectiveSets"
+        },
+        {
+          "key": "ApolloUpgrade",
+          "kind": "state",
+          "merge": "sum",
+          "part": "world",
+          "reach": "global",
+          "table": "GameState.UseRecord"
+        }
+      ],
+      "segment": "I_Boss01",
+      "serial": "世界写入只用可交换算子（GameState.Resources.HadesSpearPoints:sum、GameState.LifetimeResourcesGained.HadesSpearPoints:sum、CurrentRun.ResourcesGained.HadesSpearPoints:sum）：增量按算子归约与顺序无关，任意交错等价于某个串行顺序；其余写入只落在本席个人分区。前提：对 GameState.Resources.HadesSpearPoints、GameState.LifetimeResourcesGained.HadesSpearPoints、CurrentRun.ResourcesGained.HadesSpearPoints 的读只用于增量；若读作门槛（未用过才执行），则不可交换，应归 3 类",
+      "where": "PresentationBiomeI.lua:1156",
+      "why": "世界写入只用可交换算子（GameState.Resources.HadesSpearPoints:sum、GameState.LifetimeResourcesGained.HadesSpearPoints:sum、CurrentRun.ResourcesGained.HadesSpearPoints:sum）：增量按算子归约与顺序无关，任意交错等价于某个串行顺序；其余写入只落在本席个人分区。前提：对 GameState.Resources.HadesSpearPoints、GameState.LifetimeResourcesGained.HadesSpearPoints、CurrentRun.ResourcesGained.HadesSpearPoints 的读只用于增量；若读作门槛（未用过才执行），则不可交换，应归 3 类",
+      "writes": [
+        {
+          "key": "HadesSpearPoints",
+          "kind": "state",
+          "merge": "sum",
+          "part": "world",
+          "reach": "global",
+          "table": "GameState.Resources"
+        },
+        {
+          "key": "HadesSpearPoints",
+          "kind": "state",
+          "merge": "sum",
+          "part": "world",
+          "reach": "global",
+          "table": "GameState.LifetimeResourcesGained"
+        },
+        {
+          "key": "*",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "GameState.UnviewedLastResourceGained"
+        },
+        {
+          "key": "HadesSpearPoints",
+          "kind": "state",
+          "merge": "sum",
+          "part": "world",
+          "reach": "global",
+          "table": "CurrentRun.ResourcesGained"
+        }
+      ]
+    },
+    {
+      "area": "combat",
+      "class": 2,
+      "desc": "守卫材料：每席在自己上下文里用原版 UseConsumableItem 领一份（D058-3）",
+      "label": "领 Boss 材料",
+      "map": "F_Boss01",
+      "name": "Drop.BossMaterial",
+      "reads": [
+        {
+          "key": "MixerFBossDrop",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "GameState.ItemInteractions"
+        },
+        {
+          "key": "MixerFBossDrop",
+          "kind": "state",
+          "merge": "sum",
+          "part": "world",
+          "reach": "global",
+          "table": "CurrentRun.ConsumableRecord"
+        },
+        {
+          "key": "MixerFBoss",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "GameState.Resources"
+        },
+        {
+          "key": "MixerFBoss",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "GameState.LifetimeResourcesGained"
+        },
+        {
+          "key": "MixerFBoss",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "CurrentRun.ResourcesGained"
+        },
+        {
+          "key": "Encounter",
+          "kind": "state",
+          "merge": "exclusive",
+          "part": "world",
+          "reach": "global",
+          "table": "CurrentRun.CurrentRoom"
+        },
+        {
+          "key": "*",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "GameState.ActiveObjectiveSet"
+        },
+        {
+          "key": "OpenInventory",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "GameState.CompletedObjectiveSets"
+        },
+        {
+          "key": "ApolloUpgrade",
+          "kind": "state",
+          "merge": "sum",
+          "part": "world",
+          "reach": "global",
+          "table": "GameState.UseRecord"
+        }
+      ],
+      "segment": "F_Boss01",
+      "serial": "世界写入只用可交换算子（CurrentRun.ConsumableRecord.MixerFBossDrop:sum）：增量按算子归约与顺序无关，任意交错等价于某个串行顺序；其余写入只落在本席个人分区。前提：对 CurrentRun.ConsumableRecord.MixerFBossDrop 的读只用于增量；若读作门槛（未用过才执行），则不可交换，应归 3 类",
+      "where": "InteractLogic.lua:979 UseConsumableItem",
+      "why": "世界写入只用可交换算子（CurrentRun.ConsumableRecord.MixerFBossDrop:sum）：增量按算子归约与顺序无关，任意交错等价于某个串行顺序；其余写入只落在本席个人分区。前提：对 CurrentRun.ConsumableRecord.MixerFBossDrop 的读只用于增量；若读作门槛（未用过才执行），则不可交换，应归 3 类",
+      "writes": [
+        {
+          "key": "MixerFBossDrop",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "GameState.ItemInteractions"
+        },
+        {
+          "key": "MixerFBossDrop",
+          "kind": "state",
+          "merge": "sum",
+          "part": "world",
+          "reach": "global",
+          "table": "CurrentRun.ConsumableRecord"
+        },
+        {
+          "key": "MixerFBoss",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "GameState.Resources"
+        },
+        {
+          "key": "MixerFBoss",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "GameState.LifetimeResourcesGained"
+        },
+        {
+          "key": "*",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "GameState.UnviewedLastResourceGained"
+        },
+        {
+          "key": "MixerFBoss",
+          "kind": "state",
+          "part": "personal",
+          "reach": "personal",
+          "table": "CurrentRun.ResourcesGained"
+        }
+      ]
+    },
+    {
+      "area": "combat",
+      "class": 3,
+      "desc": "示例：在敌人效果状态上写入（叠层/易伤）",
+      "label": "示例：施加易伤",
+      "map": "F_Boss01",
+      "name": "Demo.ApplyVulnerable",
+      "reads": [],
+      "segment": "F_Boss01",
+      "serial": "写不可交换的世界键（Unit.Brawler.ActiveEffects.Vulnerable）：并行时靠读版本校验或租约排出冲突顺序，冲突者拒绝并走原版回退，因而等价于按提交顺序的串行执行",
+      "where": "（示例）",
+      "why": "写不可交换的世界键（Unit.Brawler.ActiveEffects.Vulnerable）：并行时靠读版本校验或租约排出冲突顺序，冲突者拒绝并走原版回退，因而等价于按提交顺序的串行执行",
+      "writes": [
+        {
+          "key": "Vulnerable",
+          "kind": "effect",
+          "merge": "exclusive",
+          "part": "world",
+          "reach": "map:F_Boss01",
+          "table": "Unit.Brawler.ActiveEffects"
+        }
+      ]
+    },
+    {
+      "area": "combat",
+      "class": 1,
+      "desc": "示例：伤害结算读敌人效果状态",
+      "label": "示例：读易伤结算伤害",
+      "map": "F_Boss01",
+      "name": "Demo.ReadVulnerable",
+      "reads": [
+        {
+          "key": "Vulnerable",
+          "kind": "effect",
+          "merge": "exclusive",
+          "part": "world",
+          "reach": "map:F_Boss01",
+          "table": "Unit.Brawler.ActiveEffects"
+        }
+      ],
+      "segment": "F_Boss01",
+      "serial": "写集只在本席个人分区（及本席英雄）：与他席行为的写集不相交，任意交错等价于串行",
+      "where": "（示例）",
+      "why": "写集只在本席个人分区（及本席英雄）：与他席行为的写集不相交，任意交错等价于串行",
+      "writes": []
+    }
+  ],
+  "barriers": [
+    {
+      "actions": [
+        "Drop.BossMaterial",
+        "Wallet.AddResource"
+      ],
+      "desc": "全员归约到权威状态后出门（D067/D072）",
+      "label": "战斗房结束",
+      "name": "RoomEnd.F_Boss01",
+      "segments": [
+        "F_Boss01"
+      ],
+      "where": "RoomLogic.lua:CheckRoomExitsReady"
+    }
+  ],
+  "fences": [
+    {
+      "from": "Demo.ApplyVulnerable",
+      "key": "Vulnerable",
+      "table": "Unit.Brawler.ActiveEffects",
+      "to": "Demo.ReadVulnerable"
+    }
+  ],
+  "segments": [
+    {
+      "desc": "非战斗区（D068 本地模式）",
+      "label": "十字路口",
+      "name": "Hub_Main"
+    },
+    {
+      "desc": "战斗房：结束即同步点",
+      "label": "赫卡忒守卫房",
+      "name": "F_Boss01"
+    },
+    {
+      "desc": "战斗房",
+      "label": "克洛诺斯守卫房",
+      "name": "I_Boss01"
+    }
+  ],
+  "source": "perseat tools/research/seat_trace.lua (retail Content/Scripts, stock world)"
+}

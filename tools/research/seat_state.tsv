@@ -1,302 +1,323 @@
-table	key	part	merge	of	where	why
-GameState.Resources	*	personal			DeathLoopLogic.lua:170	钱包：每席一份（D057-2）；剧情钥匙转发世界库存
-GameState.Resources	HadesSpearPoints	world	sum		DeathLoopLogic.lua:170	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同
-GameState.Resources	MixerMythic	world	sum		DeathLoopLogic.lua:170	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同
-GameState.Resources	MixerShadow	world	sum		DeathLoopLogic.lua:170	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同
-GameState.LifetimeResourcesGained	*	personal			ResourceLogic.lua:23	钱包的累计获得（随钱包）
-GameState.LifetimeResourcesGained	HadesSpearPoints	world	sum		ResourceLogic.lua:23	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同
-GameState.LifetimeResourcesGained	MixerMythic	world	sum		ResourceLogic.lua:23	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同
-GameState.LifetimeResourcesGained	MixerShadow	world	sum		ResourceLogic.lua:23	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同
-GameState.LifetimeResourcesSpent	*	personal			ResourceLogic.lua:90	钱包的累计花费（随钱包）
-GameState.LifetimeResourcesSpent	HadesSpearPoints	world	sum		ResourceLogic.lua:90	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同
-GameState.LifetimeResourcesSpent	MixerMythic	world	sum		ResourceLogic.lua:90	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同
-GameState.LifetimeResourcesSpent	MixerShadow	world	sum		ResourceLogic.lua:90	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同
-GameState.ResourcesViewed	*	personal			PatchLogic.lua:155	资源界面的已看标记（本席界面）
-GameState.UnviewedLastResourceGained	*	personal			ResourceLogic.lua:26	最近获得但未看的资源（本席 HUD）
-GameState.ResourcesInEscrow	*	personal			RunLogic.lua:229	剧情重置时托管的钱包内容（StoryResetLogic.lua:182），随钱包
-GameState.ResourcesInEscrow	HadesSpearPoints	world	sum		RunLogic.lua:229	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同
-GameState.ResourcesInEscrow	MixerMythic	world	sum		RunLogic.lua:229	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同
-GameState.ResourcesInEscrow	MixerShadow	world	sum		RunLogic.lua:229	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同
-GameState.ResourceAssertIgnored	*	personal			PatchLogic.lua:162	钱包为负时的断言忽略标记（随钱包）
-GameState.NextCharonPointCache	*	personal			MailboxLogic.lua:358	卡戎点进度（随本席花费的金币）
-GameState.MoneySpentTowardCharonPoints	*	personal			MailboxLogic.lua:357	本席花费的金币（卡戎点）
-GameState.MailboxStatus	*	personal			MailboxLogic.lua:313	卡戎邮箱兑换（个人兑换，per-seat-resources §3）
-GameState.MailboxSales	*	personal			MailboxLogic.lua:276	邮箱兑换记录（个人）
-GameState.MarketSales	*	personal			MarketLogic.lua:458	经纪人兑换记录（个人）
-GameState.StoreItemPins	*	personal			DeathLoopLogic.lua:160	商店钉选（本席界面）
-GameState.StoreItemPinsPurchased	*	personal			ResourceLogic.lua:736	钉选已买（本席界面）
-GameState.RemovedMaxRankMetaUpgradePins	*	personal			PatchLogic.lua:275	钉选补丁标记（随钉选）
-GameState.PrimaryWeaponName	*	personal			BountyLogic.lua:515	本席武器选择（开局装到本席英雄）
-GameState.LastWeaponUpgradeName	*	personal			BountyLogic.lua:516	本席各武器的形态选择
-GameState.WeaponsUnlocked	*	personal			CombatLogic.lua:4720	武器/形态解锁随席；工具解锁转发世界（D058-5）
-GameState.WeaponsUnlocked	ToolExorcismBook	world	once		CombatLogic.lua:4720	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等
-GameState.WeaponsUnlocked	ToolExorcismBook2	world	once		CombatLogic.lua:4720	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等
-GameState.WeaponsUnlocked	ToolFishingRod	world	once		CombatLogic.lua:4720	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等
-GameState.WeaponsUnlocked	ToolFishingRod2	world	once		CombatLogic.lua:4720	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等
-GameState.WeaponsUnlocked	ToolPickaxe	world	once		CombatLogic.lua:4720	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等
-GameState.WeaponsUnlocked	ToolPickaxe2	world	once		CombatLogic.lua:4720	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等
-GameState.WeaponsUnlocked	ToolShovel	world	once		CombatLogic.lua:4720	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等
-GameState.WeaponsUnlocked	ToolShovel2	world	once		CombatLogic.lua:4720	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等
-GameState.WeaponsTouched	*	personal			CombatLogic.lua:4723	本席拿过的武器
-GameState.WeaponUnlocks	*	personal			RunLogic.lua:250	本席武器解锁演出记录
-GameState.SeenWeaponUnlocks	*	personal			RunLogic.lua:251	本席武器解锁已看
-GameState.LastAwardTrait	*	personal			BountyLogic.lua:517	本席信物选择（RunLogic.lua:481）
-GameState.KeepsakeChambers	*	personal			RunLogic.lua:226	本席信物等级进度
-GameState.SaveFirstKeepsakeName	*	personal			KeepsakeLogic.lua:1158	本席首个信物记录
-GameState.NewKeepsakeItem	*	personal			GiftLogic.lua:255	本席新信物标记（NPC 给的信物随送礼者，D064-1）
-GameState.EquippedFamiliar	*	personal			BountyLogic.lua:518	本席装备的使魔（装备个人，D058-5）
-GameState.FamiliarUpgrades	*	personal			FamiliarShopLogic.lua:301	本席使魔升级（个人购买）
-GameState.FamiliarCostumes	*	personal			FamiliarCostumeLogic.lua:231	本席使魔服装（个人购买）
-GameState.FamiliarStatus	*	personal			PatchLogic.lua:260	本席使魔状态
-GameState.FamiliarUses	*	personal			PatchLogic.lua:259	本席使魔使用次数
-GameState.FamiliarResourceSpawnChance	*	personal			PatchLogic.lua:31	本席使魔找资源概率（随本席使魔）
-GameState.MetaUpgradeState	*	personal			BountyLogic.lua:521	本席塔罗（RunLogic.lua:484 装到本席英雄）
-GameState.MetaUpgradeCardLayout	*	personal			MetaUpgradeCardScreenLogic.lua:105	本席塔罗布局
-GameState.CurrentMetaUpgradeLayout	*	personal			MetaUpgradeCardScreenLogic.lua:141	本席当前塔罗布局
-GameState.PrevMetaUpgradeLayout	*	personal			MetaUpgradeCardScreenLogic.lua:1769	本席上一个塔罗布局
-GameState.SavedMetaUpgradeLayouts	*	personal			MetaUpgradeCardScreenLogic.lua:142	本席保存的塔罗布局
-GameState.MetaUpgradeLayoutsArt	*	personal			MetaUpgradeCardScreenLogic.lua:143	本席塔罗布局图样
-GameState.MetaUpgradeLimitLevel	*	personal			BountyData.lua:833	本席塔罗容量（个人购买）
-GameState.BadgeRank	*	personal			BadgeLogic.lua:31	本席徽章（个人外观）
-GameState.SprintAutoHoldDetected	*	personal			WeaponLogic.lua:125	本席冲刺按住习惯（输入）
-GameState.LastPickedTraitName	*	personal			TraitLogic.lua:480	本席最近选的祝福
-GameState.GiftRecord	*	personal			GiftLogic.lua:208	送礼记录每席一份（D064-1）
-GameState.GiftTextLinesOrderRecord	*	personal			GiftLogic.lua:229	送礼对白顺序每席一份（D064-1）
-GameState.GiftResourceRecord	*	personal			GiftLogic.lua:204	送礼花费记录每席一份（D064-1）
-GameState.GiftPresentation	*	personal			GiftLogic.lua:254	送礼演出标记（随送礼者）
-GameState.TextLinesRecord	*	personal			InteractLogic.lua:725	非主线对白记录按席（D068-1），主线句世界一份
-GameState.TextLinesChoiceRecord	*	personal			NarrativeLogic.lua:1002	对白选项结果随交互者（D063-2），主线句世界一份
-GameState.SpeechRecord	*	personal			AudioLogic.lua:857	本席听过的语音（私聊各自进行，D063/D068-1）
-GameState.SpeechRecordContexts	*	personal			AudioLogic.lua:870	本席语音上下文记录
-GameState.PlayedRandomLines	*	personal			AudioLogic.lua:866	本席随机语音已播
-GameState.LastPlayedRandomLines	*	personal			AudioLogic.lua:867	本席最近随机语音
-GameState.PlayedRandomTextLines	*	personal			NarrativeLogic.lua:80	本席随机对白已播
-GameState.NPCInteractions	*	personal			NarrativeLogic.lua:228	本席与 NPC 的交互次数（私聊各自进行）
-GameState.SpecialInteractRecord	*	personal			GiftLogic.lua:144	本席特殊交互（抚摸等，随送礼者）
-GameState.TextLinePanelCount	*	personal			NarrativeLogic.lua:1013	对白面板计数（本席界面）
-GameState.TextLinePanelSkipCount	*	personal			NarrativeLogic.lua:1017	对白跳过计数（本席界面）
-GameState.ItemsViewed	*	personal			MailboxLogic.lua:103	本席已看物品（界面新标记）
-GameState.ScreensViewed	*	personal			RunLogic.lua:287	本席已看界面
-GameState.CodexEntriesViewed	*	personal			CodexLogic.lua:493	本席已看图鉴条目
-GameState.LayoutSetArtViewed	*	personal			MetaUpgradeCardScreenLogic.lua:1947	本席已看布局图
-GameState.ItemInteractions	*	personal			InteractLogic.lua:975	本席物品交互次数（拾取说明）
-GameState.InspectData	*	personal			PatchLogic.lua:202	本席查看数据（界面）
-GameState.InventoryCategoryIndex	*	personal			ResourceLogic.lua:704	本席背包分类页（界面）
-GameState.RunHistoryGameStatsSortMode	*	personal			GameStatsLogic.lua:59	本席统计排序（界面）
-GameState.ActiveObjectiveSet	*	personal			ObjectiveLogic.lua:101	本席教程提示（界面）
-GameState.CompletedObjectiveSets	*	personal			ObjectiveLogic.lua:360	本席完成的教程提示
-GameState.ObjectivesCompleted	*	personal			ObjectiveLogic.lua:279	本席完成的提示目标
-GameState.LastObjectiveFailedRun	*	personal			ObjectiveLogic.lua:309	本席提示失败记录
-GameState.WorldUpgrades	*	world	once		CosmeticsLogic.lua:305	釜咒语（世界购买，D058-2）：解锁后不撤销；一次性置值，重复写幂等
-GameState.WorldUpgradesAdded	*	world	once		GhostAdminLogic.lua:555	已加入的咒语与装饰（世界）；一次性置值，重复写幂等
-GameState.WorldUpgradesRevealed	*	world	once		CosmeticsLogic.lua:104	已揭示的咒语（世界）；一次性置值，重复写幂等
-GameState.WorldUpgradesViewed	*	world	union		FamiliarCostumePresentation.lua:55	已看的咒语（世界界面；集合并）；集合并，任意顺序结果相同
-GameState.CosmeticsPurchasedCountCache	*	derived		world	CosmeticsLogic.lua:295	装饰购买计数缓存（由 WorldUpgradesAdded 算出）
-GameState.LastGhostAdminPurchase	*	world	exclusive		GhostAdminLogic.lua:510	最近一次世界购买（顺序相关）；不可交换：需读版本校验或租约（D070-3）
-GameState.CookStatus	*	world	exclusive		GhostAdminLogic.lua:522	釜配方状态（世界购买，D061-6；顺序相关）；不可交换：需读版本校验或租约（D070-3）
-GameState.CauldronWitchcraftCount	*	world	sum		HubPresentation.lua:3998	施咒次数（增量相加）；增量相加，任意顺序结果相同
-GameState.FamiliarsUnlocked	*	world	once		FamiliarPresentation.lua:112	使魔解锁算世界（D058-5）；一次性置值，重复写幂等
-GameState.ShrineUpgrades	*	world	exclusive		BountyLogic.lua:519	誓约全队统一（D058-6、D068-2）：持锁写入；不可交换：需读版本校验或租约（D070-3）
-GameState.SpentShrinePointsCache	*	derived		world	BountyLogic.lua:670	誓约点缓存（由 ShrineUpgrades 算出）
-GameState.ActiveShrineBounty	*	world	exclusive		BountyLogic.lua:510	当前混沌试炼（本夜规则，世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.StoredActiveShrineBounty	*	world	exclusive		DeathLoopLogic.lua:461	试炼前保存的誓约（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.LastRandomBountyKeepsakeName	*	world	exclusive		BountyLogic.lua:568	随机试炼抽到的信物（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.LastRandomBountyWeaponName	*	world	exclusive		BountyLogic.lua:549	随机试炼抽到的武器（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.BountiesCompleted	*	world	union		PatchLogic.lua:109	完成的试炼（集合并）；集合并，任意顺序结果相同
-GameState.ShrineBountiesCompleted	*	world	union		BountyLogic.lua:509	完成的誓约试炼（集合并）；集合并，任意顺序结果相同
-GameState.PackagedBountyClears	*	world	sum		BountyLogic.lua:462	试炼通关次数（增量相加）；增量相加，任意顺序结果相同
-GameState.PackagedBountyAttempts	*	world	sum		BountyLogic.lua:725	试炼尝试次数（增量相加）；增量相加，任意顺序结果相同
-GameState.PackgedBountyAttempts	*	world	sum		HeroData.lua:12138	原版数据里的拼写错误路径，无写入（世界）；增量相加，任意顺序结果相同
-GameState.PackagedBountyClearRecordTime	*	world	exclusive		BountyLogic.lua:481	试炼最快时间（世界记录）；不可交换：需读版本校验或租约（D070-3）
-GameState.PackagedBountyClearStreak	*	world	exclusive		BountyLogic.lua:466	试炼连胜（顺序相关）；不可交换：需读版本校验或租约（D070-3）
-GameState.PackagedBountyHighestClearStreak	*	world	max		BountyLogic.lua:469	试炼最高连胜（取最大）；单调值取最大，任意顺序结果相同
-GameState.RandomBountyClearStreak	*	world	exclusive		BountyLogic.lua:473	随机试炼连胜（顺序相关）；不可交换：需读版本校验或租约（D070-3）
-GameState.RandomBountyHighestClearStreak	*	world	max		BountyLogic.lua:475	随机试炼最高连胜（取最大）；单调值取最大，任意顺序结果相同
-GameState.QuestsViewed	*	world	once		BountyLogic.lua:316	命运之书已看（主线门槛读它，M0 4.3）；一次性置值，重复写幂等
-GameState.QuestsCompleted	*	world	once		PatchLogic.lua:48	命运之书已领（世界写入，D068-3）；一次性置值，重复写幂等
-GameState.QuestStatus	*	world	exclusive		QuestLogLogic.lua:222	任务状态（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.QuestsUpdated	*	world	union		QuestLogLogic.lua:750	任务更新标记（集合并）；集合并，任意顺序结果相同
-GameState.GardenPlots	*	world	exclusive		GardenLogic.lua:6	花园地块世界一份（D068-4），同一地块只一人操作；不可交换：需读版本校验或租约（D070-3）
-GameState.GardenLastSeedPlanted	*	world	exclusive		GardenLogic.lua:124	最近种下的种子（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.Flags	*	world	exclusive		RunLogic.lua:211	剧情标记（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.GamePhase	*	world	exclusive		DeathLoopLogic.lua:144	剧情阶段（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.GamePhaseRunsRemaining	*	world	exclusive		DeathLoopLogic.lua:141	剧情阶段剩余夜数（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.StoryResetCount	*	world	sum		RunLogic.lua:309	剧情重置次数（增量相加）；增量相加，任意顺序结果相同
-GameState.ReachedTrueEnding	*	world	once		PresentationBiomeI.lua:2466	达成真结局（一次性）；一次性置值，重复写幂等
-GameState.TyphonDefeatedWithStormStop	*	world	once		PresentationBiomeQ.lua:2420	止风后击败提丰（神话材料只掉一次）；一次性置值，重复写幂等
-GameState.TyphonFakeDeathCount	*	world	sum		PresentationBiomeQ.lua:293	提丰假死次数（增量相加）；增量相加，任意顺序结果相同
-GameState.TyphonTremorPresentation	*	world	once		PresentationBiomeQ.lua:749	提丰震动演出（一次性）；一次性置值，重复写幂等
-GameState.IntroducedEagle	*	world	once		PresentationBiomeP.lua:849	鹰的引入（一次性）；一次性置值，重复写幂等
-GameState.SkyEntranceIntroduced	*	world	once		RoomPresentation.lua:3384	天空入口引入（一次性）；一次性置值，重复写幂等
-GameState.SkyEntranceInputSuccess	*	world	once		RoomPresentation.lua:3380	天空入口输入成功（一次性）；一次性置值，重复写幂等
-GameState.FatedStatus	*	world	exclusive		KeepsakeLogic.lua:1374	命运状态（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.OlympianFinalBattleAssists	*	world	sum		PresentationBiomeQ.lua:1748	最终战援助次数（增量相加）；增量相加，任意顺序结果相同
-GameState.LastRemembranceCompletedRunCount	*	world	exclusive		UILogic.lua:194	回忆房完成夜数（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.FrogPetRunCount	*	world	exclusive		FamiliarPresentation.lua:181	青蛙抚摸夜数（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.ActiveLitter	*	world	exclusive		DeathLoopLogic.lua:647	营地的猫（世界对象）；不可交换：需读版本校验或租约（D070-3）
-GameState.ExorcisedNames	*	world	union		HarvestLogic.lua:768	驱魔过的亡魂（集合并，任务读）；集合并，任意顺序结果相同
-GameState.FishCaught	*	world	sum		HarvestLogic.lua:1191	钓到的鱼（增量相加，任务读）；增量相加，任意顺序结果相同
-GameState.FishingSuccesses	*	world	sum		HarvestPresentation.lua:956	钓鱼成功次数（增量相加）；增量相加，任意顺序结果相同
-GameState.FishingSuccessesManual	*	world	sum		HarvestPresentation.lua:964	手动钓鱼成功（增量相加）；增量相加，任意顺序结果相同
-GameState.FishingSuccessesFamiliar	*	world	sum		HarvestPresentation.lua:961	使魔钓鱼成功（增量相加）；增量相加，任意顺序结果相同
-GameState.FishingFails	*	world	sum		HarvestPresentation.lua:1044	钓鱼失败（增量相加）；增量相加，任意顺序结果相同
-GameState.ExorcismSuccesses	*	world	sum		HarvestLogic.lua:765	驱魔成功（增量相加）；增量相加，任意顺序结果相同
-GameState.ExorcismSuccessesManual	*	world	sum		HarvestLogic.lua:742	手动驱魔成功（增量相加）；增量相加，任意顺序结果相同
-GameState.ExorcismSuccessesFamiliar	*	world	sum		HarvestLogic.lua:738	使魔驱魔成功（增量相加）；增量相加，任意顺序结果相同
-GameState.ExorcismFails	*	world	sum		HarvestLogic.lua:745	驱魔失败（增量相加）；增量相加，任意顺序结果相同
-GameState.HarvestSuccesses	*	world	sum		HarvestLogic.lua:356	采集成功（增量相加）；增量相加，任意顺序结果相同
-GameState.HarvestSuccessesManual	*	world	sum		HarvestLogic.lua:362	手动采集（增量相加）；增量相加，任意顺序结果相同
-GameState.HarvestSuccessesFamiliar	*	world	sum		HarvestLogic.lua:359	使魔采集（增量相加）；增量相加，任意顺序结果相同
-GameState.PickaxeSuccesses	*	world	sum		HarvestLogic.lua:611	挖矿成功（增量相加）；增量相加，任意顺序结果相同
-GameState.PickaxeSuccessesManual	*	world	sum		HarvestLogic.lua:617	手动挖矿（增量相加）；增量相加，任意顺序结果相同
-GameState.PickaxeSuccessesFamiliar	*	world	sum		HarvestLogic.lua:614	使魔挖矿（增量相加）；增量相加，任意顺序结果相同
-GameState.ShovelSuccesses	*	world	sum		HarvestLogic.lua:447	挖掘成功（增量相加）；增量相加，任意顺序结果相同
-GameState.ShovelSuccessesManual	*	world	sum		HarvestLogic.lua:453	手动挖掘（增量相加）；增量相加，任意顺序结果相同
-GameState.ShovelSuccessesFamiliar	*	world	sum		HarvestLogic.lua:450	使魔挖掘（增量相加）；增量相加，任意顺序结果相同
-GameState.FieldsRewardFindersActivated	*	world	sum		PresentationBiomeH.lua:841	田野寻宝启动次数（增量相加）；增量相加，任意顺序结果相同
-GameState.UseRecord	*	world	sum		InteractLogic.lua:295	物件使用次数（RecordUse 增量相加；一次性物件读它）；增量相加，任意顺序结果相同
-GameState.AchievementsUnlocked	*	world	union		AchievementLogic.lua:26	成就（房主平台，集合并）；集合并，任意顺序结果相同
-GameState.UnlockedMusicPlayerSongs	*	world	union		RunLogic.lua:209	点唱机曲目（世界购买，集合并）；集合并，任意顺序结果相同
-GameState.MusicPlayerSongName	*	world	exclusive		AudioLogic.lua:275	点唱机当前曲目（世界，一首）；不可交换：需读版本校验或租约（D070-3）
-GameState.MusicPlayerPlaylist	*	world	exclusive		AudioLogic.lua:273	点唱机播放列表（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.EasyModeLevel	*	world	exclusive		DeathLoopLogic.lua:60	神明模式等级（存档设置，世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.EasyModeHadMaxPresentation	*	world	once		DeathLoopLogic.lua:62	神明模式满级演出（一次性）；一次性置值，重复写幂等
-GameState.LifetimeRecordsBackCompatChecked	*	world	once		PatchLogic.lua:1339	存档补丁标记（一次性）；一次性置值，重复写幂等
-GameState.PatchedClearedWithRecords	*	world	once		PatchLogic.lua:579	存档补丁标记（一次性）；一次性置值，重复写幂等
-GameState.PatchedCosmeticRefunds	*	world	once		PatchLogic.lua:631	存档补丁标记（一次性）；一次性置值，重复写幂等
-GameState.PatchedFinalBossMixers	*	world	once		PatchLogic.lua:549	存档补丁标记（一次性）；一次性置值，重复写幂等
-GameState.PatchedHecateAboutChronosBossW01	*	world	once		PatchLogic.lua:584	PatchLogic.lua；一次性置值，重复写幂等
-GameState.PatchedPostGigarosMixerIBoss	*	world	once		PatchLogic.lua:644	存档补丁标记（一次性）；一次性置值，重复写幂等
-GameState.PatchedRunResults3	*	world	once		PatchLogic.lua:435	PatchLogic.lua；一次性置值，重复写幂等
-GameState.PatchedShrineBountyRewards	*	world	once		PatchLogic.lua:449	存档补丁标记（一次性）；一次性置值，重复写幂等
-GameState.PatchedSpeechRecords2	*	world	once		PatchLogic.lua:298	PatchLogic.lua；一次性置值，重复写幂等
-GameState.RemovedPreTyphonSurfaceRecords	*	world	once		PatchLogic.lua:224	存档补丁标记（一次性）；一次性置值，重复写幂等
-GameState.IllegalConversationModification	*	world	exclusive		RoomLogic.lua:152	对白篡改标记（存档保护，世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.RunHistory	*	world	exclusive		RunLogic.lua:149	夜的历史（EndRun 追加，顺序相关）；不可交换：需读版本校验或租约（D070-3）
-GameState.WeaponHistory	*	world	exclusive		RunLogic.lua:143	每夜武器历史（随 RunHistory）；不可交换：需读版本校验或租约（D070-3）
-GameState.TotalTime	*	world	max		RunLogic.lua:141	总时长（单调，取最大）；单调值取最大，任意顺序结果相同
-GameState.GameplayTime	*	world	max		RunLogic.lua:142	游戏时长（单调，取最大）；单调值取最大，任意顺序结果相同
-GameState.NextRunSeed	*	world	exclusive		BountyLogic.lua:535	下一夜种子（世界随机）；不可交换：需读版本校验或租约（D070-3）
-GameState.NextBiomeStateName	*	world	exclusive		BiomeStateLogic.lua:2	下一夜区域状态（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.BiomeStateRecord	*	world	exclusive		RunLogic.lua:204	区域状态记录（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.BiomeVisits	*	world	sum		DeathLoopLogic.lua:272	区域到访次数（增量相加）；增量相加，任意顺序结果相同
-GameState.BiomeMapRecord	*	world	union		BiomeMapPresentation.lua:103	到过的地图（集合并）；集合并，任意顺序结果相同
-GameState.BiomeMusicPlayCounts	*	world	sum		AudioLogic.lua:349	区域音乐计数（增量相加）；增量相加，任意顺序结果相同
-GameState.BiomeMusicLastFirstPlayed	*	world	exclusive		AudioLogic.lua:351	区域音乐上次首播（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.LocationName	*	world	exclusive		DeathLoopLogic.lua:175	当前位置名（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.LastDreamStartingBiome	*	world	exclusive		DreamRunLogic.lua:20	上次梦境起点（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.LastDreamRunCleared	*	world	exclusive		DeathLoopLogic.lua:108	上次梦境通关（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.LastSurfaceRunRecord	*	world	exclusive		DeathLoopLogic.lua:201	上次地表夜记录（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.LastUnderworldRunRecord	*	world	exclusive		DeathLoopLogic.lua:195	上次冥界夜记录（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.LastKilledByName	*	world	exclusive		DeathLoopLogic.lua:39	上次死于谁（一夜结束，世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.CauseOfDeath	*	world	exclusive		DeathLoopLogic.lua:84	上次死因（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.CauseOfDeathDisplay	*	world	exclusive		DeathLoopLogic.lua:85	上次死因显示（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.TimesCleared	*	world	sum		PatchLogic.lua:211	通关次数（增量相加）；增量相加，任意顺序结果相同
-GameState.TimesClearedWeapon	*	world	sum		PatchLogic.lua:212	各武器通关次数（增量相加）；增量相加，任意顺序结果相同
-GameState.ConsecutiveClears	*	world	exclusive		PatchLogic.lua:216	连续通关（顺序相关）；不可交换：需读版本校验或租约（D070-3）
-GameState.ConsecutiveClearsRecord	*	world	max		PatchLogic.lua:215	最高连续通关（取最大）；单调值取最大，任意顺序结果相同
-GameState.WeaponRecordsClearTime	*	world	exclusive		PatchLogic.lua:213	各武器最快通关（世界记录）；不可交换：需读版本校验或租约（D070-3）
-GameState.WeaponRecordsShrinePoints	*	world	max		PatchLogic.lua:214	各武器最高誓约（取最大）；单调值取最大，任意顺序结果相同
-GameState.RecordClearedShrineThreshold	*	world	max		PatchLogic.lua:217	誓约门槛记录（取最大）；单调值取最大，任意顺序结果相同
-GameState.RecordLastClearedShrineReward	*	world	exclusive		RunLogic.lua:174	上次誓约奖励（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.ClearedWithWeapons	*	world	union		PatchLogic.lua:555	用过通关的武器（集合并，任务读）；集合并，任意顺序结果相同
-GameState.ClearedWithAspects	*	world	union		PatchLogic.lua:567	用过通关的形态（集合并）；集合并，任意顺序结果相同
-GameState.ClearedWithFamiliars	*	world	union		PatchLogic.lua:575	用过通关的使魔（集合并）；集合并，任意顺序结果相同
-GameState.ClearedWithMetaUpgrades	*	world	union		RunLogic.lua:256	用过通关的塔罗（集合并）；集合并，任意顺序结果相同
-GameState.ClearedFullRunWithKeepsakes	*	world	union		RunLogic.lua:227	用过通关的信物（集合并）；集合并，任意顺序结果相同
-GameState.DreamRunClearedWithWeapons	*	world	union		RunLogic.lua:260	梦境通关武器（集合并）；集合并，任意顺序结果相同
-GameState.LifetimeTraitStats	*	world	sum		RunLogic.lua:253	祝福终身统计（增量相加）；增量相加，任意顺序结果相同
-GameState.LifetimeWeaponStats	*	world	sum		PatchLogic.lua:376	武器终身统计（增量相加）；增量相加，任意顺序结果相同
-GameState.TraitsTaken	*	world	union		RunLogic.lua:254	拿过的祝福（集合并，图鉴/任务读）；集合并，任意顺序结果相同
-GameState.TraitsSeen	*	world	union		RunLogic.lua:255	见过的祝福（集合并）；集合并，任意顺序结果相同
-GameState.TraitsSold	*	world	sum		SellTraitLogic.lua:339	卖出的祝福（增量相加）；增量相加，任意顺序结果相同
-GameState.TraitUses	*	world	sum		RunLogic.lua:192	祝福使用次数（增量相加）；增量相加，任意顺序结果相同
-GameState.WeaponKills	*	world	sum		CombatLogic.lua:3905	各武器击杀（增量相加）；增量相加，任意顺序结果相同
-GameState.EnemyKills	*	world	sum		CombatLogic.lua:2909	敌人击杀（增量相加）；增量相加，任意顺序结果相同
-GameState.EnemyEliteAttributeKills	*	world	sum		CombatLogic.lua:2912	精英击杀（增量相加）；增量相加，任意顺序结果相同
-GameState.TotalRequiredEnemyKills	*	world	sum		CombatLogic.lua:4076	必杀敌人总数（增量相加）；增量相加，任意顺序结果相同
-GameState.SpawnRecord	*	world	sum		PresentationBiomeP.lua:879	刷怪记录（增量相加）；增量相加，任意顺序结果相同
-GameState.WeaponsFiredRecord	*	world	sum		CombatLogic.lua:3197	武器发射记录（增量相加）；增量相加，任意顺序结果相同
-GameState.ProjectileRecord	*	world	sum		EnemyAILogic.lua:4333	弹体记录（增量相加）；增量相加，任意顺序结果相同
-GameState.DamageTakenFromRecord	*	world	sum		CombatLogic.lua:1821	受伤来源（增量相加）；增量相加，任意顺序结果相同
-GameState.DamageDealtRecord	*	world	sum		PatchLogic.lua:206	伤害记录（增量相加）；增量相加，任意顺序结果相同
-GameState.DamageDealtByHeroRecord	*	world	sum		RunLogic.lua:166	英雄伤害（增量相加）；增量相加，任意顺序结果相同
-GameState.DamageDealtByEnemiesRecord	*	world	sum		RunLogic.lua:167	敌人伤害（增量相加）；增量相加，任意顺序结果相同
-GameState.DamageDealtByCharmedEnemiesRecord	*	world	sum		RunLogic.lua:168	魅惑敌人伤害（增量相加）；增量相加，任意顺序结果相同
-GameState.HealthRecord	*	world	exclusive		HealthLogic.lua:75	生命记录（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.ActualHealthRecord	*	world	exclusive		HealthLogic.lua:76	实际生命记录（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.LastBossHealthBarRecord	*	world	exclusive		RunLogic.lua:171	守卫血条记录（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.LastBossDifficultyRecord	*	world	exclusive		RunLogic.lua:172	守卫难度记录（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.PolymorphRecord	*	world	sum		EffectLogic.lua:326	变形记录（增量相加）；增量相加，任意顺序结果相同
-GameState.TriggerRecord	*	world	sum		PatchLogic.lua:201	触发记录（增量相加）；增量相加，任意顺序结果相同
-GameState.LootPickups	*	world	sum		RunLogic.lua:153	奖励拾取次数（第一席领取时记，增量相加）；增量相加，任意顺序结果相同
-GameState.SpellSummons	*	world	exclusive		RunLogic.lua:156	召唤物记录（世界）；不可交换：需读版本校验或租约（D070-3）
-GameState.NemesisTakeExitRecord	*	world	sum		EncounterLogic.lua:319	复仇女神抢门记录（增量相加）；增量相加，任意顺序结果相同
-GameState.NemesisTakeRoomExitRecord	*	world	sum		EncounterLogic.lua:325	复仇女神抢房记录（增量相加）；增量相加，任意顺序结果相同
-GameState.NemesisBetWinnings	*	world	sum		InteractLogic.lua:582	与复仇女神赌注（增量相加）；增量相加，任意顺序结果相同
-GameState.NPCShopItemStolenRecord	*	world	sum		RunLogic.lua:177	商店被偷记录（增量相加）；增量相加，任意顺序结果相同
-GameState.ErisCurseRewardTaken	*	world	union		RunLogic.lua:178	厄里斯诅咒奖励（集合并）；集合并，任意顺序结果相同
-GameState.NightmaresOccurred	*	world	sum		RoomPresentation.lua:1622	噩梦次数（增量相加）；增量相加，任意顺序结果相同
-GameState.SurfaceShopPurchases	*	world	sum		SurfaceShopLogic.lua:358	地表商店购买（增量相加）；增量相加，任意顺序结果相同
-GameState.MusicRecord	*	world	sum		AudioLogic.lua:77	音乐记录（增量相加）；增量相加，任意顺序结果相同
-GameState.MusicEndRecord	*	world	sum		AudioLogic.lua:416	音乐结束记录（增量相加）；增量相加，任意顺序结果相同
-GameState.ScyllaDefeatMusicRecord	*	world	union		PresentationBiomeG.lua:67	斯库拉音乐（集合并）；集合并，任意顺序结果相同
-GameState.PlayedRandomRunIntroData	*	world	union		RunLogic.lua:214	夜的开场已播（集合并）；集合并，任意顺序结果相同
-GameState.PlayedRunOutros	*	world	union		RoomPresentation.lua:1853	夜的尾声已播（集合并）；集合并，任意顺序结果相同
-GameState.RemainingRunOutros	*	world	exclusive		RunLogic.lua:216	尾声剩余队列（按顺序取出）；不可交换：需读版本校验或租约（D070-3）
-GameState.PlayedGhostEavesdroppers	*	world	union		HubPresentation.lua:4135	亡魂闲谈已播（集合并）；集合并，任意顺序结果相同
-GameState.RemainingGhostEavesdroppers	*	world	exclusive		RunLogic.lua:218	亡魂闲谈剩余队列（按顺序取出）；不可交换：需读版本校验或租约（D070-3）
-GameState.PlayedRunClearMessages	*	world	union		RunClearLogic.lua:224	通关信息已播（集合并）；集合并，任意顺序结果相同
-GameState.RemainingRunClearMessages	*	world	exclusive		RunLogic.lua:220	通关信息剩余队列（按顺序取出）；不可交换：需读版本校验或租约（D070-3）
-GameState.PlayedQuestInterstitials	*	world	union		QuestPresentation.lua:407	任务插画已播（集合并）；集合并，任意顺序结果相同
-GameState.ReturnedRandomEligibleSourceNames	*	world	exclusive		RunLogic.lua:212	随机来源轮换（顺序相关）；不可交换：需读版本校验或租约（D070-3）
-GameState.IsDreamRun	*	world	exclusive		NPCData_Nemesis.lua:9006	原版数据里的路径（实为 CurrentRun 字段），无写入；不可交换：需读版本校验或租约（D070-3）
-GameState.ClearedRunsCache	*	derived		world	RunLogic.lua:240	由 RunHistory 算出
-GameState.ClearedUnderworldRunsCache	*	derived		world	PatchLogic.lua:487	由 RunHistory 算出
-GameState.ClearedSurfaceRunsCache	*	derived		world	PatchLogic.lua:507	由 RunHistory 算出
-GameState.CompletedRunsCache	*	derived		world	PatchLogic.lua:28	由 RunHistory 算出
-GameState.ClearedDreamRunsCache	*	derived		world	RunLogic.lua:247	由 RunHistory 算出
-GameState.CompletedDreamRunsCache	*	derived		world	HubPresentation.lua:376	由 RunHistory 算出
-GameState.HighestShrinePointClearUnderworldCache	*	derived		world	RunLogic.lua:241	由 RunHistory 算出
-GameState.HighestShrinePointClearSurfaceCache	*	derived		world	RunLogic.lua:242	由 RunHistory 算出
-GameState.HighestShrinePointClearDreamCache	*	derived		world	RunLogic.lua:243	由 RunHistory 算出
-GameState.HighestRunDepthCache	*	derived		world	PatchLogic.lua:392	由 RunHistory 算出
-GameState.FastestUnderworldClearTimeCache	*	derived		world	PatchLogic.lua:422	由 RunHistory 算出
-GameState.FastestSurfaceClearTimeCache	*	derived		world	PatchLogic.lua:423	由 RunHistory 算出
-GameState.EncountersOccurredCache	*	derived		world	RoomLogic.lua:4456	由 RunHistory 算出
-GameState.EncountersCompletedCache	*	derived		world	RoomLogic.lua:1927	由 RunHistory 算出
-GameState.RoomCountCache	*	derived		world	RunLogic.lua:298	由 RunHistory 算出
-GameState.RoomsEntered	*	derived		world	RoomLogic.lua:1087	由 RunHistory 算出
-GameState.CodexEntriesUnlockedCache	*	derived		world	CodexLogic.lua:72	由世界记录算出的图鉴解锁数
-GameState.MaxMetaUpgradeCostCache	*	derived		personal	MetaUpgradeCardScreenLogic.lua:807	由本席塔罗算出（随席）
-GameState.MetaUpgradeCostCache	*	derived		personal	MetaUpgradeCardScreenLogic.lua:770	由本席塔罗算出（随席）
-GameState.MetaUpgradeUnlockedCountCache	*	derived		personal	MetaUpgradeCardScreenLogic.lua:796	由本席塔罗算出（随席）
-GameState.MetaUpgradeMaxLevelCountCache	*	derived		personal	MetaUpgradeCardScreenLogic.lua:797	由本席塔罗算出（随席）
-CurrentRun.TextLinesRecord	*	personal			InteractLogic.lua:726	本夜的 TextLinesRecord（随 GameState 同名记录）
-CurrentRun.HubTextLinesRecord	*	personal			NarrativeLogic.lua:359	本夜的 TextLinesRecord（随 GameState 同名记录）
-CurrentRun.TextLinesChoiceRecord	*	personal			NarrativeLogic.lua:1001	本夜的 TextLinesChoiceRecord（随 GameState 同名记录）
-CurrentRun.SpeechRecord	*	personal			AudioLogic.lua:860	本夜的 SpeechRecord（随 GameState 同名记录）
-CurrentRun.SpeechRecordContexts	*	personal			AudioLogic.lua:872	本夜的 SpeechRecordContexts（随 GameState 同名记录）
-CurrentRun.NPCInteractions	*	personal			NarrativeLogic.lua:229	本夜的 NPCInteractions（随 GameState 同名记录）
-CurrentRun.GiftRecord	*	personal			GiftLogic.lua:206	本夜的 GiftRecord（随 GameState 同名记录）
-CurrentRun.GiftResourceRecord	*	personal			GiftLogic.lua:203	本夜的 GiftResourceRecord（随 GameState 同名记录）
-CurrentRun.SpecialInteractRecord	*	personal			GiftLogic.lua:145	本夜的 SpecialInteractRecord（随 GameState 同名记录）
-CurrentRun.ResourcesGained	*	personal			ResourceLogic.lua:28	本夜的 LifetimeResourcesGained（随 GameState 同名记录）
-CurrentRun.ResourcesGained	HadesSpearPoints	world	sum		ResourceLogic.lua:28	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同
-CurrentRun.ResourcesGained	MixerMythic	world	sum		ResourceLogic.lua:28	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同
-CurrentRun.ResourcesGained	MixerShadow	world	sum		ResourceLogic.lua:28	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同
-CurrentRun.ResourcesSpent	*	personal			ResourceLogic.lua:93	本夜的 LifetimeResourcesSpent（随 GameState 同名记录）
-CurrentRun.ResourcesSpent	HadesSpearPoints	world	sum		ResourceLogic.lua:93	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同
-CurrentRun.ResourcesSpent	MixerMythic	world	sum		ResourceLogic.lua:93	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同
-CurrentRun.ResourcesSpent	MixerShadow	world	sum		ResourceLogic.lua:93	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同
-CurrentRun.ObjectivesCompleted	*	personal			ObjectiveLogic.lua:280	本夜的 ObjectivesCompleted（随 GameState 同名记录）
-CurrentRun.WeaponsUnlocked	*	personal			CombatLogic.lua:4721	本夜的 WeaponsUnlocked（随 GameState 同名记录）
-CurrentRun.WeaponsUnlocked	ToolExorcismBook	world	once		CombatLogic.lua:4721	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等
-CurrentRun.WeaponsUnlocked	ToolExorcismBook2	world	once		CombatLogic.lua:4721	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等
-CurrentRun.WeaponsUnlocked	ToolFishingRod	world	once		CombatLogic.lua:4721	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等
-CurrentRun.WeaponsUnlocked	ToolFishingRod2	world	once		CombatLogic.lua:4721	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等
-CurrentRun.WeaponsUnlocked	ToolPickaxe	world	once		CombatLogic.lua:4721	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等
-CurrentRun.WeaponsUnlocked	ToolPickaxe2	world	once		CombatLogic.lua:4721	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等
-CurrentRun.WeaponsUnlocked	ToolShovel	world	once		CombatLogic.lua:4721	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等
-CurrentRun.WeaponsUnlocked	ToolShovel2	world	once		CombatLogic.lua:4721	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等
-CurrentRun	*	world	exclusive		RunLogic.lua:RunStateInit	本夜的世界状态（房间、遭遇、奖励）由权威运行；随席的英雄字段见 P4；不可交换：需读版本校验或租约（D070-3）
+table	key	part	merge	of	where	why	reach	layer
+GameState.Resources	*	personal			DeathLoopLogic.lua:170	钱包：每席一份（D057-2）；剧情钥匙转发世界库存	personal	
+GameState.Resources	HadesSpearPoints	world	sum		DeathLoopLogic.lua:170	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同	global	
+GameState.Resources	MixerMythic	world	sum		DeathLoopLogic.lua:170	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同	global	
+GameState.Resources	MixerShadow	world	sum		DeathLoopLogic.lua:170	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同	global	
+GameState.LifetimeResourcesGained	*	personal			ResourceLogic.lua:23	钱包的累计获得（随钱包）	personal	
+GameState.LifetimeResourcesGained	HadesSpearPoints	world	sum		ResourceLogic.lua:23	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同	global	
+GameState.LifetimeResourcesGained	MixerMythic	world	sum		ResourceLogic.lua:23	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同	global	
+GameState.LifetimeResourcesGained	MixerShadow	world	sum		ResourceLogic.lua:23	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同	global	
+GameState.LifetimeResourcesSpent	*	personal			ResourceLogic.lua:90	钱包的累计花费（随钱包）	personal	
+GameState.LifetimeResourcesSpent	HadesSpearPoints	world	sum		ResourceLogic.lua:90	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同	global	
+GameState.LifetimeResourcesSpent	MixerMythic	world	sum		ResourceLogic.lua:90	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同	global	
+GameState.LifetimeResourcesSpent	MixerShadow	world	sum		ResourceLogic.lua:90	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同	global	
+GameState.ResourcesViewed	*	personal			PatchLogic.lua:155	资源界面的已看标记（本席界面）	personal	
+GameState.UnviewedLastResourceGained	*	personal			ResourceLogic.lua:26	最近获得但未看的资源（本席 HUD）	personal	
+GameState.ResourcesInEscrow	*	personal			RunLogic.lua:229	剧情重置时托管的钱包内容（StoryResetLogic.lua:182），随钱包	personal	
+GameState.ResourcesInEscrow	HadesSpearPoints	world	sum		RunLogic.lua:229	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同	global	
+GameState.ResourcesInEscrow	MixerMythic	world	sum		RunLogic.lua:229	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同	global	
+GameState.ResourcesInEscrow	MixerShadow	world	sum		RunLogic.lua:229	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同	global	
+GameState.ResourceAssertIgnored	*	personal			PatchLogic.lua:162	钱包为负时的断言忽略标记（随钱包）	personal	
+GameState.NextCharonPointCache	*	personal			MailboxLogic.lua:358	卡戎点进度（随本席花费的金币）	personal	
+GameState.MoneySpentTowardCharonPoints	*	personal			MailboxLogic.lua:357	本席花费的金币（卡戎点）	personal	
+GameState.MailboxStatus	*	personal			MailboxLogic.lua:313	卡戎邮箱兑换（个人兑换，per-seat-resources §3）	personal	
+GameState.MailboxSales	*	personal			MailboxLogic.lua:276	邮箱兑换记录（个人）	personal	
+GameState.MarketSales	*	personal			MarketLogic.lua:458	经纪人兑换记录（个人）	personal	
+GameState.StoreItemPins	*	personal			DeathLoopLogic.lua:160	商店钉选（本席界面）	personal	
+GameState.StoreItemPinsPurchased	*	personal			ResourceLogic.lua:736	钉选已买（本席界面）	personal	
+GameState.RemovedMaxRankMetaUpgradePins	*	personal			PatchLogic.lua:275	钉选补丁标记（随钉选）	personal	
+GameState.PrimaryWeaponName	*	personal			BountyLogic.lua:515	本席武器选择（开局装到本席英雄）	personal	
+GameState.LastWeaponUpgradeName	*	personal			BountyLogic.lua:516	本席各武器的形态选择	personal	
+GameState.WeaponsUnlocked	*	personal			CombatLogic.lua:4720	武器/形态解锁随席；工具解锁转发世界（D058-5）	personal	
+GameState.WeaponsUnlocked	ToolExorcismBook	world	once		CombatLogic.lua:4720	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等	global	
+GameState.WeaponsUnlocked	ToolExorcismBook2	world	once		CombatLogic.lua:4720	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等	global	
+GameState.WeaponsUnlocked	ToolFishingRod	world	once		CombatLogic.lua:4720	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等	global	
+GameState.WeaponsUnlocked	ToolFishingRod2	world	once		CombatLogic.lua:4720	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等	global	
+GameState.WeaponsUnlocked	ToolPickaxe	world	once		CombatLogic.lua:4720	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等	global	
+GameState.WeaponsUnlocked	ToolPickaxe2	world	once		CombatLogic.lua:4720	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等	global	
+GameState.WeaponsUnlocked	ToolShovel	world	once		CombatLogic.lua:4720	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等	global	
+GameState.WeaponsUnlocked	ToolShovel2	world	once		CombatLogic.lua:4720	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等	global	
+GameState.WeaponsTouched	*	personal			CombatLogic.lua:4723	本席拿过的武器	personal	
+GameState.WeaponUnlocks	*	personal			RunLogic.lua:250	本席武器解锁演出记录	personal	
+GameState.SeenWeaponUnlocks	*	personal			RunLogic.lua:251	本席武器解锁已看	personal	
+GameState.LastAwardTrait	*	personal			BountyLogic.lua:517	本席信物选择（RunLogic.lua:481）	personal	
+GameState.KeepsakeChambers	*	personal			RunLogic.lua:226	本席信物等级进度	personal	
+GameState.SaveFirstKeepsakeName	*	personal			KeepsakeLogic.lua:1158	本席首个信物记录	personal	
+GameState.NewKeepsakeItem	*	personal			GiftLogic.lua:255	本席新信物标记（NPC 给的信物随送礼者，D064-1）	personal	
+GameState.EquippedFamiliar	*	personal			BountyLogic.lua:518	本席装备的使魔（装备个人，D058-5）	personal	
+GameState.FamiliarUpgrades	*	personal			FamiliarShopLogic.lua:301	本席使魔升级（个人购买）	personal	
+GameState.FamiliarCostumes	*	personal			FamiliarCostumeLogic.lua:231	本席使魔服装（个人购买）	personal	
+GameState.FamiliarStatus	*	personal			PatchLogic.lua:260	本席使魔状态	personal	
+GameState.FamiliarUses	*	personal			PatchLogic.lua:259	本席使魔使用次数	personal	
+GameState.FamiliarResourceSpawnChance	*	personal			PatchLogic.lua:31	本席使魔找资源概率（随本席使魔）	personal	
+GameState.MetaUpgradeState	*	personal			BountyLogic.lua:521	本席塔罗（RunLogic.lua:484 装到本席英雄）	personal	
+GameState.MetaUpgradeCardLayout	*	personal			MetaUpgradeCardScreenLogic.lua:105	本席塔罗布局	personal	
+GameState.CurrentMetaUpgradeLayout	*	personal			MetaUpgradeCardScreenLogic.lua:141	本席当前塔罗布局	personal	
+GameState.PrevMetaUpgradeLayout	*	personal			MetaUpgradeCardScreenLogic.lua:1769	本席上一个塔罗布局	personal	
+GameState.SavedMetaUpgradeLayouts	*	personal			MetaUpgradeCardScreenLogic.lua:142	本席保存的塔罗布局	personal	
+GameState.MetaUpgradeLayoutsArt	*	personal			MetaUpgradeCardScreenLogic.lua:143	本席塔罗布局图样	personal	
+GameState.MetaUpgradeLimitLevel	*	personal			BountyData.lua:833	本席塔罗容量（个人购买）	personal	
+GameState.BadgeRank	*	personal			BadgeLogic.lua:31	本席徽章（个人外观）	personal	
+GameState.SprintAutoHoldDetected	*	personal			WeaponLogic.lua:125	本席冲刺按住习惯（输入）	personal	
+GameState.LastPickedTraitName	*	personal			TraitLogic.lua:480	本席最近选的祝福	personal	
+GameState.GiftRecord	*	personal			GiftLogic.lua:208	送礼记录每席一份（D064-1）	personal	
+GameState.GiftTextLinesOrderRecord	*	personal			GiftLogic.lua:229	送礼对白顺序每席一份（D064-1）	personal	
+GameState.GiftResourceRecord	*	personal			GiftLogic.lua:204	送礼花费记录每席一份（D064-1）	personal	
+GameState.GiftPresentation	*	personal			GiftLogic.lua:254	送礼演出标记（随送礼者）	personal	
+GameState.TextLinesRecord	*	personal			InteractLogic.lua:725	非主线对白记录按席（D068-1），主线句世界一份	personal	
+GameState.TextLinesChoiceRecord	*	personal			NarrativeLogic.lua:1002	对白选项结果随交互者（D063-2），主线句世界一份	personal	
+GameState.SpeechRecord	*	personal			AudioLogic.lua:857	本席听过的语音（私聊各自进行，D063/D068-1）	personal	
+GameState.SpeechRecordContexts	*	personal			AudioLogic.lua:870	本席语音上下文记录	personal	
+GameState.PlayedRandomLines	*	personal			AudioLogic.lua:866	本席随机语音已播	personal	
+GameState.LastPlayedRandomLines	*	personal			AudioLogic.lua:867	本席最近随机语音	personal	
+GameState.PlayedRandomTextLines	*	personal			NarrativeLogic.lua:80	本席随机对白已播	personal	
+GameState.NPCInteractions	*	personal			NarrativeLogic.lua:228	本席与 NPC 的交互次数（私聊各自进行）	personal	
+GameState.SpecialInteractRecord	*	personal			GiftLogic.lua:144	本席特殊交互（抚摸等，随送礼者）	personal	
+GameState.TextLinePanelCount	*	personal			NarrativeLogic.lua:1013	对白面板计数（本席界面）	personal	
+GameState.TextLinePanelSkipCount	*	personal			NarrativeLogic.lua:1017	对白跳过计数（本席界面）	personal	
+GameState.ItemsViewed	*	personal			MailboxLogic.lua:103	本席已看物品（界面新标记）	personal	
+GameState.ScreensViewed	*	personal			RunLogic.lua:287	本席已看界面	personal	
+GameState.CodexEntriesViewed	*	personal			CodexLogic.lua:493	本席已看图鉴条目	personal	
+GameState.LayoutSetArtViewed	*	personal			MetaUpgradeCardScreenLogic.lua:1947	本席已看布局图	personal	
+GameState.ItemInteractions	*	personal			InteractLogic.lua:975	本席物品交互次数（拾取说明）	personal	
+GameState.InspectData	*	personal			PatchLogic.lua:202	本席查看数据（界面）	personal	
+GameState.InventoryCategoryIndex	*	personal			ResourceLogic.lua:704	本席背包分类页（界面）	personal	
+GameState.RunHistoryGameStatsSortMode	*	personal			GameStatsLogic.lua:59	本席统计排序（界面）	personal	
+GameState.ActiveObjectiveSet	*	personal			ObjectiveLogic.lua:101	本席教程提示（界面）	personal	
+GameState.CompletedObjectiveSets	*	personal			ObjectiveLogic.lua:360	本席完成的教程提示	personal	
+GameState.ObjectivesCompleted	*	personal			ObjectiveLogic.lua:279	本席完成的提示目标	personal	
+GameState.LastObjectiveFailedRun	*	personal			ObjectiveLogic.lua:309	本席提示失败记录	personal	
+GameState.WorldUpgrades	*	world	once		CosmeticsLogic.lua:305	釜咒语（世界购买，D058-2）：解锁后不撤销；一次性置值，重复写幂等	global	
+GameState.WorldUpgradesAdded	*	world	once		GhostAdminLogic.lua:555	已加入的咒语与装饰（世界）；一次性置值，重复写幂等	global	
+GameState.WorldUpgradesRevealed	*	world	once		CosmeticsLogic.lua:104	已揭示的咒语（世界）；一次性置值，重复写幂等	global	
+GameState.WorldUpgradesViewed	*	world	union		FamiliarCostumePresentation.lua:55	已看的咒语（世界界面；集合并）；集合并，任意顺序结果相同	global	
+GameState.CosmeticsPurchasedCountCache	*	derived		world	CosmeticsLogic.lua:295	装饰购买计数缓存（由 WorldUpgradesAdded 算出）	global	
+GameState.LastGhostAdminPurchase	*	world	exclusive		GhostAdminLogic.lua:510	最近一次世界购买（顺序相关）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.CookStatus	*	world	exclusive		GhostAdminLogic.lua:522	釜配方状态（世界购买，D061-6；顺序相关）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.CauldronWitchcraftCount	*	world	sum		HubPresentation.lua:3998	施咒次数（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.FamiliarsUnlocked	*	world	once		FamiliarPresentation.lua:112	使魔解锁算世界（D058-5）；一次性置值，重复写幂等	global	
+GameState.ShrineUpgrades	*	world	exclusive		BountyLogic.lua:519	誓约全队统一（D058-6、D068-2）：持锁写入；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.SpentShrinePointsCache	*	derived		world	BountyLogic.lua:670	誓约点缓存（由 ShrineUpgrades 算出）	global	
+GameState.ActiveShrineBounty	*	world	exclusive		BountyLogic.lua:510	当前混沌试炼（本夜规则，世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.StoredActiveShrineBounty	*	world	exclusive		DeathLoopLogic.lua:461	试炼前保存的誓约（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.LastRandomBountyKeepsakeName	*	world	exclusive		BountyLogic.lua:568	随机试炼抽到的信物（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.LastRandomBountyWeaponName	*	world	exclusive		BountyLogic.lua:549	随机试炼抽到的武器（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.BountiesCompleted	*	world	union		PatchLogic.lua:109	完成的试炼（集合并）；集合并，任意顺序结果相同	global	
+GameState.ShrineBountiesCompleted	*	world	union		BountyLogic.lua:509	完成的誓约试炼（集合并）；集合并，任意顺序结果相同	global	
+GameState.PackagedBountyClears	*	world	sum		BountyLogic.lua:462	试炼通关次数（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.PackagedBountyAttempts	*	world	sum		BountyLogic.lua:725	试炼尝试次数（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.PackgedBountyAttempts	*	world	sum		HeroData.lua:12138	原版数据里的拼写错误路径，无写入（世界）；增量相加，任意顺序结果相同	global	
+GameState.PackagedBountyClearRecordTime	*	world	exclusive		BountyLogic.lua:481	试炼最快时间（世界记录）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.PackagedBountyClearStreak	*	world	exclusive		BountyLogic.lua:466	试炼连胜（顺序相关）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.PackagedBountyHighestClearStreak	*	world	max		BountyLogic.lua:469	试炼最高连胜（取最大）；单调值取最大，任意顺序结果相同	global	
+GameState.RandomBountyClearStreak	*	world	exclusive		BountyLogic.lua:473	随机试炼连胜（顺序相关）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.RandomBountyHighestClearStreak	*	world	max		BountyLogic.lua:475	随机试炼最高连胜（取最大）；单调值取最大，任意顺序结果相同	global	
+GameState.QuestsViewed	*	world	once		BountyLogic.lua:316	命运之书已看（主线门槛读它，M0 4.3）；一次性置值，重复写幂等	global	
+GameState.QuestsCompleted	*	world	once		PatchLogic.lua:48	命运之书已领（世界写入，D068-3）；一次性置值，重复写幂等	global	
+GameState.QuestStatus	*	world	exclusive		QuestLogLogic.lua:222	任务状态 nil→Unlocked→CashedOut（QuestLogLogic.lua:616/222）；CashedOut 同时发奖（每席一份，D060-2），重复领取会重复发奖，故为互斥：领奖走申请（D068-3）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.QuestsUpdated	*	world	union		QuestLogLogic.lua:750	任务更新标记（集合并）；集合并，任意顺序结果相同	global	
+GameState.GardenPlots	*	world	exclusive		GardenLogic.lua:6	花园地块世界一份（D068-4），同一地块只一人操作；不可交换：需读版本校验或租约（D070-3）	map:Hub_Main	
+GameState.GardenLastSeedPlanted	*	personal			GardenLogic.lua:124	种植界面的默认种子（GardenLogic.lua:124 写，ResourceLogic.lua:448 只作本席界面初选且查本席钱包）	personal	
+GameState.Flags	*	world	once		RunLogic.lua:211	标记表：原版所有写入都是 Flags.X = true（置真不撤销）；一次性置值，重复写幂等	global	
+GameState.GamePhase	*	world	exclusive		DeathLoopLogic.lua:144	剧情阶段（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.GamePhaseRunsRemaining	*	world	exclusive		DeathLoopLogic.lua:141	剧情阶段剩余夜数（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.StoryResetCount	*	world	sum		RunLogic.lua:309	剧情重置次数（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.ReachedTrueEnding	*	world	once		PresentationBiomeI.lua:2466	达成真结局（一次性）；一次性置值，重复写幂等	global	
+GameState.TyphonDefeatedWithStormStop	*	world	once		PresentationBiomeQ.lua:2420	止风后击败提丰（神话材料只掉一次）；一次性置值，重复写幂等	global	
+GameState.TyphonFakeDeathCount	*	world	sum		PresentationBiomeQ.lua:293	提丰假死次数（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.TyphonTremorPresentation	*	world	once		PresentationBiomeQ.lua:749	提丰震动演出（一次性）；一次性置值，重复写幂等	global	
+GameState.IntroducedEagle	*	world	once		PresentationBiomeP.lua:849	鹰的引入（一次性）；一次性置值，重复写幂等	global	
+GameState.SkyEntranceIntroduced	*	world	once		RoomPresentation.lua:3384	天空入口引入（一次性）；一次性置值，重复写幂等	global	
+GameState.SkyEntranceInputSuccess	*	world	once		RoomPresentation.lua:3380	天空入口输入成功（一次性）；一次性置值，重复写幂等	global	
+GameState.FatedStatus	*	world	exclusive		KeepsakeLogic.lua:1374	命运状态（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.OlympianFinalBattleAssists	*	world	sum		PresentationBiomeQ.lua:1748	最终战援助次数（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.LastRemembranceCompletedRunCount	*	world	exclusive		UILogic.lua:194	回忆房完成夜数（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.FrogPetRunCount	*	world	exclusive		FamiliarPresentation.lua:181	青蛙抚摸夜数（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.ActiveLitter	*	world	exclusive		DeathLoopLogic.lua:647	营地的猫（世界对象）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.ExorcisedNames	*	world	union		HarvestLogic.lua:768	驱魔过的亡魂（集合并，任务读）；集合并，任意顺序结果相同	global	
+GameState.FishCaught	*	world	sum		HarvestLogic.lua:1191	钓到的鱼（增量相加，任务读）；增量相加，任意顺序结果相同	global	
+GameState.FishingSuccesses	*	world	sum		HarvestPresentation.lua:956	钓鱼成功次数（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.FishingSuccessesManual	*	world	sum		HarvestPresentation.lua:964	手动钓鱼成功（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.FishingSuccessesFamiliar	*	world	sum		HarvestPresentation.lua:961	使魔钓鱼成功（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.FishingFails	*	world	sum		HarvestPresentation.lua:1044	钓鱼失败（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.ExorcismSuccesses	*	world	sum		HarvestLogic.lua:765	驱魔成功（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.ExorcismSuccessesManual	*	world	sum		HarvestLogic.lua:742	手动驱魔成功（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.ExorcismSuccessesFamiliar	*	world	sum		HarvestLogic.lua:738	使魔驱魔成功（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.ExorcismFails	*	world	sum		HarvestLogic.lua:745	驱魔失败（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.HarvestSuccesses	*	world	sum		HarvestLogic.lua:356	采集成功（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.HarvestSuccessesManual	*	world	sum		HarvestLogic.lua:362	手动采集（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.HarvestSuccessesFamiliar	*	world	sum		HarvestLogic.lua:359	使魔采集（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.PickaxeSuccesses	*	world	sum		HarvestLogic.lua:611	挖矿成功（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.PickaxeSuccessesManual	*	world	sum		HarvestLogic.lua:617	手动挖矿（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.PickaxeSuccessesFamiliar	*	world	sum		HarvestLogic.lua:614	使魔挖矿（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.ShovelSuccesses	*	world	sum		HarvestLogic.lua:447	挖掘成功（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.ShovelSuccessesManual	*	world	sum		HarvestLogic.lua:453	手动挖掘（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.ShovelSuccessesFamiliar	*	world	sum		HarvestLogic.lua:450	使魔挖掘（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.FieldsRewardFindersActivated	*	world	sum		PresentationBiomeH.lua:841	田野寻宝启动次数（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.UseRecord	*	world	sum		InteractLogic.lua:295	物件使用次数（RecordUse 增量相加；一次性物件读它）；增量相加，任意顺序结果相同	global	
+GameState.AchievementsUnlocked	*	world	union		AchievementLogic.lua:26	成就（房主平台，集合并）；集合并，任意顺序结果相同	global	
+GameState.UnlockedMusicPlayerSongs	*	world	union		RunLogic.lua:209	点唱机曲目（世界购买，集合并）；集合并，任意顺序结果相同	global	
+GameState.MusicPlayerSongName	*	world	exclusive		AudioLogic.lua:275	点唱机当前曲目（世界，一首）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.MusicPlayerPlaylist	*	world	exclusive		AudioLogic.lua:273	点唱机播放列表（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.EasyModeLevel	*	world	exclusive		DeathLoopLogic.lua:60	神明模式等级（存档设置，世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.EasyModeHadMaxPresentation	*	world	once		DeathLoopLogic.lua:62	神明模式满级演出（一次性）；一次性置值，重复写幂等	global	
+GameState.LifetimeRecordsBackCompatChecked	*	world	once		PatchLogic.lua:1339	存档补丁标记（一次性）；一次性置值，重复写幂等	global	
+GameState.PatchedClearedWithRecords	*	world	once		PatchLogic.lua:579	存档补丁标记（一次性）；一次性置值，重复写幂等	global	
+GameState.PatchedCosmeticRefunds	*	world	once		PatchLogic.lua:631	存档补丁标记（一次性）；一次性置值，重复写幂等	global	
+GameState.PatchedFinalBossMixers	*	world	once		PatchLogic.lua:549	存档补丁标记（一次性）；一次性置值，重复写幂等	global	
+GameState.PatchedHecateAboutChronosBossW01	*	world	once		PatchLogic.lua:584	PatchLogic.lua；一次性置值，重复写幂等	global	
+GameState.PatchedPostGigarosMixerIBoss	*	world	once		PatchLogic.lua:644	存档补丁标记（一次性）；一次性置值，重复写幂等	global	
+GameState.PatchedRunResults3	*	world	once		PatchLogic.lua:435	PatchLogic.lua；一次性置值，重复写幂等	global	
+GameState.PatchedShrineBountyRewards	*	world	once		PatchLogic.lua:449	存档补丁标记（一次性）；一次性置值，重复写幂等	global	
+GameState.PatchedSpeechRecords2	*	world	once		PatchLogic.lua:298	PatchLogic.lua；一次性置值，重复写幂等	global	
+GameState.RemovedPreTyphonSurfaceRecords	*	world	once		PatchLogic.lua:224	存档补丁标记（一次性）；一次性置值，重复写幂等	global	
+GameState.IllegalConversationModification	*	world	exclusive		RoomLogic.lua:152	对白篡改标记（存档保护，世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.RunHistory	*	world	exclusive		RunLogic.lua:149	夜的历史（EndRun 追加，顺序相关）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.WeaponHistory	*	world	exclusive		RunLogic.lua:143	每夜武器历史（随 RunHistory）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.TotalTime	*	world	max		RunLogic.lua:141	总时长（单调，取最大）；单调值取最大，任意顺序结果相同	global	
+GameState.GameplayTime	*	world	max		RunLogic.lua:142	游戏时长（单调，取最大）；单调值取最大，任意顺序结果相同	global	
+GameState.NextRunSeed	*	world	exclusive		BountyLogic.lua:535	下一夜种子（世界随机）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.NextBiomeStateName	*	world	exclusive		BiomeStateLogic.lua:2	下一夜区域状态（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.BiomeStateRecord	*	world	exclusive		RunLogic.lua:204	区域状态记录（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.BiomeVisits	*	world	sum		DeathLoopLogic.lua:272	区域到访次数（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.BiomeMapRecord	*	world	union		BiomeMapPresentation.lua:103	到过的地图（集合并）；集合并，任意顺序结果相同	global	
+GameState.BiomeMusicPlayCounts	*	world	sum		AudioLogic.lua:349	区域音乐计数（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.BiomeMusicLastFirstPlayed	*	world	exclusive		AudioLogic.lua:351	区域音乐上次首播（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.LocationName	*	world	exclusive		DeathLoopLogic.lua:175	当前位置名（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.LastDreamStartingBiome	*	world	exclusive		DreamRunLogic.lua:20	上次梦境起点（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.LastDreamRunCleared	*	world	exclusive		DeathLoopLogic.lua:108	上次梦境通关（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.LastSurfaceRunRecord	*	world	exclusive		DeathLoopLogic.lua:201	上次地表夜记录（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.LastUnderworldRunRecord	*	world	exclusive		DeathLoopLogic.lua:195	上次冥界夜记录（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.LastKilledByName	*	world	exclusive		DeathLoopLogic.lua:39	上次死于谁（一夜结束，世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.CauseOfDeath	*	world	exclusive		DeathLoopLogic.lua:84	上次死因（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.CauseOfDeathDisplay	*	world	exclusive		DeathLoopLogic.lua:85	上次死因显示（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.TimesCleared	*	world	sum		PatchLogic.lua:211	通关次数（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.TimesClearedWeapon	*	world	sum		PatchLogic.lua:212	各武器通关次数（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.ConsecutiveClears	*	world	exclusive		PatchLogic.lua:216	连续通关（顺序相关）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.ConsecutiveClearsRecord	*	world	max		PatchLogic.lua:215	最高连续通关（取最大）；单调值取最大，任意顺序结果相同	global	
+GameState.WeaponRecordsClearTime	*	world	exclusive		PatchLogic.lua:213	各武器最快通关（世界记录）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.WeaponRecordsShrinePoints	*	world	max		PatchLogic.lua:214	各武器最高誓约（取最大）；单调值取最大，任意顺序结果相同	global	
+GameState.RecordClearedShrineThreshold	*	world	max		PatchLogic.lua:217	誓约门槛记录（取最大）；单调值取最大，任意顺序结果相同	global	
+GameState.RecordLastClearedShrineReward	*	world	exclusive		RunLogic.lua:174	上次誓约奖励（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.ClearedWithWeapons	*	world	union		PatchLogic.lua:555	用过通关的武器（集合并，任务读）；集合并，任意顺序结果相同	global	
+GameState.ClearedWithAspects	*	world	union		PatchLogic.lua:567	用过通关的形态（集合并）；集合并，任意顺序结果相同	global	
+GameState.ClearedWithFamiliars	*	world	union		PatchLogic.lua:575	用过通关的使魔（集合并）；集合并，任意顺序结果相同	global	
+GameState.ClearedWithMetaUpgrades	*	world	union		RunLogic.lua:256	用过通关的塔罗（集合并）；集合并，任意顺序结果相同	global	
+GameState.ClearedFullRunWithKeepsakes	*	world	union		RunLogic.lua:227	用过通关的信物（集合并）；集合并，任意顺序结果相同	global	
+GameState.DreamRunClearedWithWeapons	*	world	union		RunLogic.lua:260	梦境通关武器（集合并）；集合并，任意顺序结果相同	global	
+GameState.LifetimeTraitStats	*	world	sum		RunLogic.lua:253	祝福终身统计（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.LifetimeWeaponStats	*	world	sum		PatchLogic.lua:376	武器终身统计（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.TraitsTaken	*	world	union		RunLogic.lua:254	拿过的祝福（集合并，图鉴/任务读）；集合并，任意顺序结果相同	global	
+GameState.TraitsSeen	*	world	union		RunLogic.lua:255	见过的祝福（集合并）；集合并，任意顺序结果相同	global	
+GameState.TraitsSold	*	world	sum		SellTraitLogic.lua:339	卖出的祝福（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.TraitUses	*	world	sum		RunLogic.lua:192	祝福使用次数（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.WeaponKills	*	world	sum		CombatLogic.lua:3905	各武器击杀（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.EnemyKills	*	world	sum		CombatLogic.lua:2909	敌人击杀（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.EnemyEliteAttributeKills	*	world	sum		CombatLogic.lua:2912	精英击杀（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.TotalRequiredEnemyKills	*	world	sum		CombatLogic.lua:4076	必杀敌人总数（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.SpawnRecord	*	world	sum		PresentationBiomeP.lua:879	刷怪记录（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.WeaponsFiredRecord	*	world	sum		CombatLogic.lua:3197	武器发射记录（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.ProjectileRecord	*	world	sum		EnemyAILogic.lua:4333	弹体记录（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.DamageTakenFromRecord	*	world	sum		CombatLogic.lua:1821	受伤来源（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.DamageDealtRecord	*	world	sum		PatchLogic.lua:206	伤害记录（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.DamageDealtByHeroRecord	*	world	sum		RunLogic.lua:166	英雄伤害（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.DamageDealtByEnemiesRecord	*	world	sum		RunLogic.lua:167	敌人伤害（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.DamageDealtByCharmedEnemiesRecord	*	world	sum		RunLogic.lua:168	魅惑敌人伤害（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.HealthRecord	*	world	exclusive		HealthLogic.lua:75	生命记录（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.ActualHealthRecord	*	world	exclusive		HealthLogic.lua:76	实际生命记录（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.LastBossHealthBarRecord	*	world	exclusive		RunLogic.lua:171	守卫血条记录（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.LastBossDifficultyRecord	*	world	exclusive		RunLogic.lua:172	守卫难度记录（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.PolymorphRecord	*	world	sum		EffectLogic.lua:326	变形记录（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.TriggerRecord	*	world	sum		PatchLogic.lua:201	触发记录（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.LootPickups	*	world	sum		RunLogic.lua:153	奖励拾取次数（第一席领取时记，增量相加）；增量相加，任意顺序结果相同	global	
+GameState.SpellSummons	*	world	exclusive		RunLogic.lua:156	召唤物记录（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.NemesisTakeExitRecord	*	world	sum		EncounterLogic.lua:319	复仇女神抢门记录（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.NemesisTakeRoomExitRecord	*	world	sum		EncounterLogic.lua:325	复仇女神抢房记录（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.NemesisBetWinnings	*	world	sum		InteractLogic.lua:582	与复仇女神赌注（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.NPCShopItemStolenRecord	*	world	sum		RunLogic.lua:177	商店被偷记录（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.ErisCurseRewardTaken	*	world	union		RunLogic.lua:178	厄里斯诅咒奖励（集合并）；集合并，任意顺序结果相同	global	
+GameState.NightmaresOccurred	*	world	sum		RoomPresentation.lua:1622	噩梦次数（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.SurfaceShopPurchases	*	world	sum		SurfaceShopLogic.lua:358	地表商店购买（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.MusicRecord	*	world	sum		AudioLogic.lua:77	音乐记录（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.MusicEndRecord	*	world	sum		AudioLogic.lua:416	音乐结束记录（增量相加）；增量相加，任意顺序结果相同	global	
+GameState.ScyllaDefeatMusicRecord	*	world	union		PresentationBiomeG.lua:67	斯库拉音乐（集合并）；集合并，任意顺序结果相同	global	
+GameState.PlayedRandomRunIntroData	*	world	union		RunLogic.lua:214	夜的开场已播（集合并）；集合并，任意顺序结果相同	global	
+GameState.PlayedRunOutros	*	world	union		RoomPresentation.lua:1853	夜的尾声已播（集合并）；集合并，任意顺序结果相同	global	
+GameState.RemainingRunOutros	*	world	exclusive		RunLogic.lua:216	尾声剩余队列（按顺序取出）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.PlayedGhostEavesdroppers	*	world	union		HubPresentation.lua:4135	亡魂闲谈已播（集合并）；集合并，任意顺序结果相同	global	
+GameState.RemainingGhostEavesdroppers	*	world	exclusive		RunLogic.lua:218	亡魂闲谈剩余队列（按顺序取出）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.PlayedRunClearMessages	*	world	union		RunClearLogic.lua:224	通关信息已播（集合并）；集合并，任意顺序结果相同	global	
+GameState.RemainingRunClearMessages	*	world	exclusive		RunLogic.lua:220	通关信息剩余队列（按顺序取出）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.PlayedQuestInterstitials	*	world	union		QuestPresentation.lua:407	任务插画已播（集合并）；集合并，任意顺序结果相同	global	
+GameState.ReturnedRandomEligibleSourceNames	*	world	exclusive		RunLogic.lua:212	随机来源轮换（顺序相关）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.IsDreamRun	*	world	exclusive		NPCData_Nemesis.lua:9006	原版数据里的路径（实为 CurrentRun 字段），无写入；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.ClearedRunsCache	*	derived		world	RunLogic.lua:240	由 RunHistory 算出	global	
+GameState.ClearedUnderworldRunsCache	*	derived		world	PatchLogic.lua:487	由 RunHistory 算出	global	
+GameState.ClearedSurfaceRunsCache	*	derived		world	PatchLogic.lua:507	由 RunHistory 算出	global	
+GameState.CompletedRunsCache	*	derived		world	PatchLogic.lua:28	由 RunHistory 算出	global	
+GameState.ClearedDreamRunsCache	*	derived		world	RunLogic.lua:247	由 RunHistory 算出	global	
+GameState.CompletedDreamRunsCache	*	derived		world	HubPresentation.lua:376	由 RunHistory 算出	global	
+GameState.HighestShrinePointClearUnderworldCache	*	derived		world	RunLogic.lua:241	由 RunHistory 算出	global	
+GameState.HighestShrinePointClearSurfaceCache	*	derived		world	RunLogic.lua:242	由 RunHistory 算出	global	
+GameState.HighestShrinePointClearDreamCache	*	derived		world	RunLogic.lua:243	由 RunHistory 算出	global	
+GameState.HighestRunDepthCache	*	derived		world	PatchLogic.lua:392	由 RunHistory 算出	global	
+GameState.FastestUnderworldClearTimeCache	*	derived		world	PatchLogic.lua:422	由 RunHistory 算出	global	
+GameState.FastestSurfaceClearTimeCache	*	derived		world	PatchLogic.lua:423	由 RunHistory 算出	global	
+GameState.EncountersOccurredCache	*	derived		world	RoomLogic.lua:4456	由 RunHistory 算出	global	
+GameState.EncountersCompletedCache	*	derived		world	RoomLogic.lua:1927	由 RunHistory 算出	global	
+GameState.RoomCountCache	*	derived		world	RunLogic.lua:298	由 RunHistory 算出	global	
+GameState.RoomsEntered	*	derived		world	RoomLogic.lua:1087	由 RunHistory 算出	global	
+GameState.CodexEntriesUnlockedCache	*	derived		world	CodexLogic.lua:72	由世界记录算出的图鉴解锁数	global	
+GameState.MaxMetaUpgradeCostCache	*	derived		personal	MetaUpgradeCardScreenLogic.lua:807	由本席塔罗算出（随席）	personal	
+GameState.MetaUpgradeCostCache	*	derived		personal	MetaUpgradeCardScreenLogic.lua:770	由本席塔罗算出（随席）	personal	
+GameState.MetaUpgradeUnlockedCountCache	*	derived		personal	MetaUpgradeCardScreenLogic.lua:796	由本席塔罗算出（随席）	personal	
+GameState.MetaUpgradeMaxLevelCountCache	*	derived		personal	MetaUpgradeCardScreenLogic.lua:797	由本席塔罗算出（随席）	personal	
+CurrentRun.TextLinesRecord	*	personal			InteractLogic.lua:726	本夜的 TextLinesRecord（随 GameState 同名记录）	personal	
+CurrentRun.HubTextLinesRecord	*	personal			NarrativeLogic.lua:359	本夜的 TextLinesRecord（随 GameState 同名记录）	personal	
+CurrentRun.TextLinesChoiceRecord	*	personal			NarrativeLogic.lua:1001	本夜的 TextLinesChoiceRecord（随 GameState 同名记录）	personal	
+CurrentRun.SpeechRecord	*	personal			AudioLogic.lua:860	本夜的 SpeechRecord（随 GameState 同名记录）	personal	
+CurrentRun.SpeechRecordContexts	*	personal			AudioLogic.lua:872	本夜的 SpeechRecordContexts（随 GameState 同名记录）	personal	
+CurrentRun.NPCInteractions	*	personal			NarrativeLogic.lua:229	本夜的 NPCInteractions（随 GameState 同名记录）	personal	
+CurrentRun.GiftRecord	*	personal			GiftLogic.lua:206	本夜的 GiftRecord（随 GameState 同名记录）	personal	
+CurrentRun.GiftResourceRecord	*	personal			GiftLogic.lua:203	本夜的 GiftResourceRecord（随 GameState 同名记录）	personal	
+CurrentRun.SpecialInteractRecord	*	personal			GiftLogic.lua:145	本夜的 SpecialInteractRecord（随 GameState 同名记录）	personal	
+CurrentRun.ResourcesGained	*	personal			ResourceLogic.lua:28	本夜的 LifetimeResourcesGained（随 GameState 同名记录）	personal	
+CurrentRun.ResourcesGained	HadesSpearPoints	world	sum		ResourceLogic.lua:28	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同	global	
+CurrentRun.ResourcesGained	MixerMythic	world	sum		ResourceLogic.lua:28	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同	global	
+CurrentRun.ResourcesGained	MixerShadow	world	sum		ResourceLogic.lua:28	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同	global	
+CurrentRun.ResourcesSpent	*	personal			ResourceLogic.lua:93	本夜的 LifetimeResourcesSpent（随 GameState 同名记录）	personal	
+CurrentRun.ResourcesSpent	HadesSpearPoints	world	sum		ResourceLogic.lua:93	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同	global	
+CurrentRun.ResourcesSpent	MixerMythic	world	sum		ResourceLogic.lua:93	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同	global	
+CurrentRun.ResourcesSpent	MixerShadow	world	sum		ResourceLogic.lua:93	剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值；增量相加，任意顺序结果相同	global	
+CurrentRun.ObjectivesCompleted	*	personal			ObjectiveLogic.lua:280	本夜的 ObjectivesCompleted（随 GameState 同名记录）	personal	
+CurrentRun.WeaponsUnlocked	*	personal			CombatLogic.lua:4721	本夜的 WeaponsUnlocked（随 GameState 同名记录）	personal	
+CurrentRun.WeaponsUnlocked	ToolExorcismBook	world	once		CombatLogic.lua:4721	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等	global	
+CurrentRun.WeaponsUnlocked	ToolExorcismBook2	world	once		CombatLogic.lua:4721	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等	global	
+CurrentRun.WeaponsUnlocked	ToolFishingRod	world	once		CombatLogic.lua:4721	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等	global	
+CurrentRun.WeaponsUnlocked	ToolFishingRod2	world	once		CombatLogic.lua:4721	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等	global	
+CurrentRun.WeaponsUnlocked	ToolPickaxe	world	once		CombatLogic.lua:4721	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等	global	
+CurrentRun.WeaponsUnlocked	ToolPickaxe2	world	once		CombatLogic.lua:4721	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等	global	
+CurrentRun.WeaponsUnlocked	ToolShovel	world	once		CombatLogic.lua:4721	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等	global	
+CurrentRun.WeaponsUnlocked	ToolShovel2	world	once		CombatLogic.lua:4721	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等	global	
+CurrentRun.NextHeroStartPoint	*	personal			DeathLoopLogic.lua:293	本席下一张图的出生点（DeathLoopLogic.lua:293 Hub 内换图写，HubPresentation.lua:4243 读）：Hub 内换图是个人行为（D067/D068）	personal	
+CurrentRun.ConsumableRecord	*	world	sum		InteractLogic.lua:976	本夜消耗品使用次数（InteractLogic.lua:976 计数，增量相加）；增量相加，任意顺序结果相同	global	
+CurrentRun.TriggerRecord	*	world	sum		RoomLogic.lua:4522	本夜触发次数（计数）；增量相加，任意顺序结果相同	global	
+CurrentRun.UseRecord	*	world	sum		InteractLogic.lua:296	本夜物件使用次数（RecordUse 计数）；增量相加，任意顺序结果相同	global	
+CurrentRun.BiomeUseRecord	*	world	sum		InteractLogic.lua:297	本区域物件使用次数（计数）；增量相加，任意顺序结果相同	global	
+CurrentRun.SpawnRecord	*	world	sum		PresentationBiomeP.lua:880	本夜刷怪记录（计数）；增量相加，任意顺序结果相同	global	
+CurrentRun.ProjectileRecord	*	world	sum		EnemyAILogic.lua:4332	本夜弹体记录（计数）；增量相加，任意顺序结果相同	global	
+CurrentRun.WeaponsFiredRecord	*	world	sum		CombatLogic.lua:3196	本夜武器发射（计数）；增量相加，任意顺序结果相同	global	
+CurrentRun.DamageTakenFromRecord	*	world	sum		CombatLogic.lua:1820	本夜受伤来源（伤害累加）；增量相加，任意顺序结果相同	global	
+CurrentRun.DamageDealtByHeroRecord	*	world	sum		RunLogic.lua:345	本夜英雄伤害（累加）；增量相加，任意顺序结果相同	global	
+CurrentRun.DamageDealtByEnemiesRecord	*	world	sum		RunLogic.lua:346	本夜敌人伤害（累加）；增量相加，任意顺序结果相同	global	
+CurrentRun.DamageDealtByCharmedEnemiesRecord	*	world	sum		RunLogic.lua:347	本夜魅惑敌人伤害（累加）；增量相加，任意顺序结果相同	global	
+CurrentRun.NPCShopItemStolenRecord	*	world	sum		RunLogic.lua:424	本夜商店被偷（计数）；增量相加，任意顺序结果相同	global	
+CurrentRun.FishCaught	*	world	sum		HarvestLogic.lua:1192	本夜钓到的鱼（计数）；增量相加，任意顺序结果相同	global	
+CurrentRun.ExorcisedNames	*	world	sum		HarvestLogic.lua:769	本夜驱魔（计数）；增量相加，任意顺序结果相同	global	
+CurrentRun.ActivationRecord	*	world	once		EventLogic.lua:278	本夜激活过的物件（置真）；一次性置值，重复写幂等	global	
+CurrentRun	*	world	exclusive		RunLogic.lua:RunStateInit	本夜的世界状态（房间、遭遇、奖励）由权威运行；随席的英雄字段见 P4；不可交换：需读版本校验或租约（D070-3）	global	
+Display.Seat	position	display			H2T snap2/hubPeers	他席位置（快照/中转，最终一致）	display	display
+Display.Seat	facing	display			H2T snap2/hubPeers	他席朝向	display	display
+Display.Seat	animation	display			H2T snap2/hubPeers	他席动作与动画（D041 由状态推出）	display	display
+Display.Seat	costume	display			H2T snap2/hubPeers	他席外观	display	display
+Display.Seat	nameplate	display			H2T snap2/hubPeers	他席名牌	display	display

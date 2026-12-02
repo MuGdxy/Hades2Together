@@ -179,11 +179,11 @@ local ROWS = {
   { "RandomBountyHighestClearStreak", W, "max", "随机试炼最高连胜（取最大）" },
   { "QuestsViewed", W, "once", "命运之书已看（主线门槛读它，M0 4.3）" },
   { "QuestsCompleted", W, "once", "命运之书已领（世界写入，D068-3）" },
-  { "QuestStatus", W, "exclusive", "任务状态（世界）" },
+  { "QuestStatus", W, "exclusive", "任务状态 nil→Unlocked→CashedOut（QuestLogLogic.lua:616/222）；CashedOut 同时发奖（每席一份，D060-2），重复领取会重复发奖，故为互斥：领奖走申请（D068-3）" },
   { "QuestsUpdated", W, "union", "任务更新标记（集合并）" },
   { "GardenPlots", W, "exclusive", "花园地块世界一份（D068-4），同一地块只一人操作" },
-  { "GardenLastSeedPlanted", W, "exclusive", "最近种下的种子（世界）" },
-  { "Flags", W, "exclusive", "剧情标记（世界）" },
+  { "GardenLastSeedPlanted", P, nil, "种植界面的默认种子（GardenLogic.lua:124 写，ResourceLogic.lua:448 只作本席界面初选且查本席钱包）" },
+  { "Flags", W, "once", "标记表：原版所有写入都是 Flags.X = true（置真不撤销）" },
   { "GamePhase", W, "exclusive", "剧情阶段（世界）" },
   { "GamePhaseRunsRemaining", W, "exclusive", "剧情阶段剩余夜数（世界）" },
   { "StoryResetCount", W, "sum", "剧情重置次数（增量相加）" },
@@ -360,6 +360,33 @@ local RUN_ROWS = {
   { "WeaponsUnlocked", "tools" },
 }
 
+-- Personal keys of the night without a GameState record.
+local RUN_PERSONAL = {
+  { "NextHeroStartPoint", "本席下一张图的出生点（DeathLoopLogic.lua:293 Hub 内换图写，HubPresentation.lua:4243 读）：Hub 内换图是个人行为（D067/D068）" },
+}
+
+-- World records of the night whose writes commute (D070): retail writes
+-- them as `(x[k] or 0) + n` (counts) or `x[k] = true` (marks); found by the
+-- tracer (tools/research/seat_trace.lua). Every other CurrentRun key is
+-- exclusive (RUN_DEFAULT).
+local RUN_WORLD = {
+  { "ConsumableRecord", "sum", "本夜消耗品使用次数（InteractLogic.lua:976 计数，增量相加）" },
+  { "TriggerRecord", "sum", "本夜触发次数（计数）" },
+  { "UseRecord", "sum", "本夜物件使用次数（RecordUse 计数）" },
+  { "BiomeUseRecord", "sum", "本区域物件使用次数（计数）" },
+  { "SpawnRecord", "sum", "本夜刷怪记录（计数）" },
+  { "ProjectileRecord", "sum", "本夜弹体记录（计数）" },
+  { "WeaponsFiredRecord", "sum", "本夜武器发射（计数）" },
+  { "DamageTakenFromRecord", "sum", "本夜受伤来源（伤害累加）" },
+  { "DamageDealtByHeroRecord", "sum", "本夜英雄伤害（累加）" },
+  { "DamageDealtByEnemiesRecord", "sum", "本夜敌人伤害（累加）" },
+  { "DamageDealtByCharmedEnemiesRecord", "sum", "本夜魅惑敌人伤害（累加）" },
+  { "NPCShopItemStolenRecord", "sum", "本夜商店被偷（计数）" },
+  { "FishCaught", "sum", "本夜钓到的鱼（计数）" },
+  { "ExorcisedNames", "sum", "本夜驱魔（计数）" },
+  { "ActivationRecord", "once", "本夜激活过的物件（置真）" },
+}
+
 -- Built indexes.
 SeatState.GAME = {}   -- key -> row
 SeatState.RUN = {}    -- key -> row
@@ -377,6 +404,15 @@ for _, r in ipairs(RUN_ROWS) do
     or (r[1] == "ResourcesSpent" and SeatState.GAME.LifetimeResourcesSpent), "run row without a GameState row " .. r[1])
   SeatState.RUN[r[1]] = { table = "CurrentRun", key = r[1], part = P, split = r[2],
     why = "本夜的 " .. base.key .. "（随 GameState 同名记录）" }
+  table.insert(SeatState.ORDER.CurrentRun, r[1])
+end
+for _, r in ipairs(RUN_PERSONAL) do
+  SeatState.RUN[r[1]] = { table = "CurrentRun", key = r[1], part = P, why = r[2] }
+  table.insert(SeatState.ORDER.CurrentRun, r[1])
+end
+for _, r in ipairs(RUN_WORLD) do
+  assert(SeatState.RUN[r[1]] == nil, "duplicate run row " .. r[1])
+  SeatState.RUN[r[1]] = { table = "CurrentRun", key = r[1], part = W, merge = r[2], why = r[3] }
   table.insert(SeatState.ORDER.CurrentRun, r[1])
 end
 SeatState.RUN_DEFAULT = { table = "CurrentRun", key = "*", part = W, merge = "exclusive",
@@ -574,14 +610,144 @@ function SeatState.digest(value)
   return ("%08x%08x"):format(fnv(s, 2166136261), fnv(s, 3735928559))
 end
 
--- Rows for tools/research/seat_state.tsv (graphview input, D070/D071):
--- { table, key, part, merge, of, where, why }. key "*" = the table level.
+-- Reach (D073): what an action can actually read and write. personal keys
+-- are reached only by their seat; world keys by everyone (global) unless
+-- they stand on one map (the garden plots of Hub_Main: DeathLoopData.lua:4083
+-- HubGardenPlot in Hub_Main's obstacles).
+SeatState.REACH = { GardenPlots = "map:Hub_Main" }
+function SeatState.reach(row)
+  if row.part == "display" then return "display" end
+  if home(row) == P then return "personal" end
+  return SeatState.REACH[row.key] or "global"
+end
+
+-- Display data (D073): what other seats see of a seat (eventually
+-- consistent, not part of synchronization): never in GameState.
+SeatState.DISPLAY = {
+  { "position", "他席位置（快照/中转，最终一致）" }, { "facing", "他席朝向" },
+  { "animation", "他席动作与动画（D041 由状态推出）" }, { "costume", "他席外观" }, { "nameplate", "他席名牌" },
+}
+
+-- Versioned deltas for streaming (D074). A partition (or any value of the
+-- shape { root = { top = value } }) changes by ops at the "table + key" grain:
+--   { op = "set", path = { root, top [, entry] }, value = <deep copy> }
+--   { op = "del", path = { root, top [, entry] } }
+-- diff(old, new) gives the ops that turn old into new; apply(base, ops)
+-- returns a new value (base is not changed). chunk(ops, meta) packs them into
+-- parts of at most meta.maxBytes encoded bytes, each { v, base, i, n, ops }
+-- (sendable on its own, any order); assemble(parts) gives the ops back or
+-- nil and the missing part numbers. A version becomes visible only by its
+-- commit mark { v, base, digest } (commit(value, v, base)): the receiver
+-- applies the assembled ops to its copy of version `base` and publishes the
+-- result only when its digest equals the mark's (verify).
+local function same(a, b)
+  if type(a) ~= type(b) then return false end
+  if type(a) ~= "table" then return a == b end
+  return SeatState.encode(a) == SeatState.encode(b)
+end
+function SeatState.diff(old, new)
+  old, new = old or {}, new or {}
+  local ops = {}
+  local roots = {}
+  for r in pairs(old) do roots[r] = true end
+  for r in pairs(new) do roots[r] = true end
+  local rootList = {}
+  for r in pairs(roots) do rootList[#rootList + 1] = r end
+  table.sort(rootList, keyLess)
+  for _, root in ipairs(rootList) do
+    local o, n = old[root] or {}, new[root] or {}
+    local tops = {}
+    for k in entries(o) do tops[k] = true end
+    for k in entries(n) do tops[k] = true end
+    local topList = {}
+    for k in pairs(tops) do topList[#topList + 1] = k end
+    table.sort(topList, keyLess)
+    for _, top in ipairs(topList) do
+      local ov, nv = o[top], n[top]
+      if nv == nil then
+        if ov ~= nil then ops[#ops + 1] = { op = "del", path = { root, top } } end
+      elseif type(ov) == "table" and type(nv) == "table" then
+        local keys = {}
+        for k in entries(ov) do keys[k] = true end
+        for k in entries(nv) do keys[k] = true end
+        local keyList = {}
+        for k in pairs(keys) do keyList[#keyList + 1] = k end
+        table.sort(keyList, keyLess)
+        for _, k in ipairs(keyList) do
+          local a, b = ov[k], nv[k]
+          if b == nil then ops[#ops + 1] = { op = "del", path = { root, top, k } }
+          elseif not same(a, b) then ops[#ops + 1] = { op = "set", path = { root, top, k }, value = deepcopy(b) } end
+        end
+      elseif not same(ov, nv) then
+        ops[#ops + 1] = { op = "set", path = { root, top }, value = deepcopy(nv) }
+      end
+    end
+  end
+  return ops
+end
+
+function SeatState.apply(base, ops)
+  local out = deepcopy(base or {})
+  for _, op in ipairs(ops or {}) do
+    local root, top, k = op.path[1], op.path[2], op.path[3]
+    out[root] = out[root] or {}
+    if k == nil then
+      out[root][top] = op.op == "set" and deepcopy(op.value) or nil
+    else
+      if type(out[root][top]) ~= "table" then out[root][top] = {} end
+      out[root][top][k] = op.op == "set" and deepcopy(op.value) or nil
+    end
+  end
+  return out
+end
+
+function SeatState.chunk(ops, meta)
+  meta = meta or {}
+  local maxBytes = meta.maxBytes or 4096
+  local parts, cur, size = {}, {}, 0
+  for _, op in ipairs(ops) do
+    local n = #SeatState.encode(op)
+    if #cur > 0 and size + n > maxBytes then parts[#parts + 1] = cur; cur, size = {}, 0 end
+    cur[#cur + 1] = op
+    size = size + n
+  end
+  if #cur > 0 or #parts == 0 then parts[#parts + 1] = cur end
+  local out = {}
+  for i, list in ipairs(parts) do out[i] = { v = meta.version, base = meta.base, i = i, n = #parts, ops = list } end
+  return out
+end
+
+function SeatState.assemble(parts)
+  local byIndex, n, v, base = {}, nil, nil, nil
+  for _, part in ipairs(parts or {}) do
+    if n == nil then n, v, base = part.n, part.v, part.base end
+    if part.n ~= n or part.v ~= v or part.base ~= base then return nil, "mixed versions" end
+    byIndex[part.i] = part
+  end
+  if n == nil then return nil, "no parts" end
+  local missing, ops = {}, {}
+  for i = 1, n do
+    local part = byIndex[i]
+    if not part then missing[#missing + 1] = i
+    else for _, op in ipairs(part.ops) do ops[#ops + 1] = op end end
+  end
+  if #missing > 0 then return nil, "missing " .. table.concat(missing, ",") end
+  return ops, v, base
+end
+
+function SeatState.commit(value, v, base) return { v = v, base = base, digest = SeatState.digest(value) } end
+function SeatState.verify(value, mark) return type(mark) == "table" and SeatState.digest(value) == mark.digest end
+
+-- Rows for tools/research/seat_state.tsv (graphview input, D070/D071/D073):
+-- { table, key, part, merge, of, where, why, reach, layer }. key "*" = the
+-- table level.
 -- sites: optional { ["GameState.X"] = "File.lua:line" } (the retail scan).
 function SeatState.rows(sites)
   sites = sites or {}
   local out = {}
-  local function add(t, k, part, merge, of, where, why)
-    out[#out + 1] = { table = t, key = k, part = part, merge = merge or "", of = of or "", where = where or "", why = why or "" }
+  local function add(t, k, part, merge, of, where, why, reach, layer)
+    out[#out + 1] = { table = t, key = k, part = part, merge = merge or "", of = of or "", where = where or "", why = why or "",
+      reach = reach or "", layer = layer or "" }
   end
   local mergeWhy = {
     sum = "增量相加，任意顺序结果相同", union = "集合并，任意顺序结果相同", max = "单调值取最大，任意顺序结果相同",
@@ -593,7 +759,7 @@ function SeatState.rows(sites)
       local row = rows[key]
       local why = row.why
       if row.merge then why = why .. "；" .. mergeWhy[row.merge] end
-      add(root .. "." .. key, "*", row.part, row.merge, row.of, sites[root .. "." .. key], why)
+      add(root .. "." .. key, "*", row.part, row.merge, row.of, sites[root .. "." .. key], why, SeatState.reach(row))
       if row.split then
         local split = SeatState.SPLITS[row.split]
         local keys = {}
@@ -602,12 +768,17 @@ function SeatState.rows(sites)
         elseif row.split == "tools" then keys = SeatState.TOOLS or {} end
         table.sort(keys)
         for _, k in ipairs(keys) do
-          add(root .. "." .. key, k, W, split.merge, nil, sites[root .. "." .. key], split.why .. "；" .. mergeWhy[split.merge])
+          add(root .. "." .. key, k, W, split.merge, nil, sites[root .. "." .. key], split.why .. "；" .. mergeWhy[split.merge],
+            "global")
         end
       end
     end
   end
-  add("CurrentRun", "*", W, "exclusive", nil, "RunLogic.lua:RunStateInit", SeatState.RUN_DEFAULT.why .. "；" .. mergeWhy.exclusive)
+  add("CurrentRun", "*", W, "exclusive", nil, "RunLogic.lua:RunStateInit", SeatState.RUN_DEFAULT.why .. "；" .. mergeWhy.exclusive,
+    "global")
+  for _, d in ipairs(SeatState.DISPLAY) do
+    add("Display.Seat", d[1], "display", nil, nil, "H2T snap2/hubPeers", d[2], "display", "display")
+  end
   return out
 end
 
