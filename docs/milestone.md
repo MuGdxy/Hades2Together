@@ -53,7 +53,7 @@ milestone（D059）的每条边 = 前态 + 一个原版动作 + 带超时轮询�
 - 已有 S0–S2：`P0`（新档）、`P1-pre`（首次 Hub：开场夜的记录，`RunHistory` 空）、`P1`（第二夜起：`RunHistory[1]` 为开场夜，`HecateFirstMeeting`，`FCastTutorialFight` 完成）、`P2a`（冥界通关一次，`RunHistory[2]` 为通关夜，四守卫、首胜结束句、`ZagreusPastFirstMeeting`、`LastBossHealthBarRecord.Chronos = 0`）、`P2`（P2a 加 `HecateAboutChronosBossW01`）。P2a 是 M0 §4.2 之外加的一档：M0 2.14 测的正是这句之前出口被锁，而合并预设不能删字段。
 - 资源不进预设（M0 §4.2）：每个测试用 `--set GameState.Resources.<名>=<n>` 写。每席钱包（perseat）落地前只能写原版 `GameState.Resources`，也就是 `CurrentRun.Hero` 那一席。
 - 预设描述“某夜开始时”的世界：`reset new <房间> --preset P` 新建一个 `CurrentRun`。M0 里“在 Hub、刚打完那一夜”的前态（例如 2.14 读 `CurrentRun.EnemyKills.Chronos`）要 G4 hub 先能冷启动进 Hub，再用 `--set CurrentRun....` 补本夜记录。
-- `state dump <名> --base <预设>` 只写与基底不同的叶子（基底有而现在没有的字段在文件头注释里列出，合并表达不了删除）；默认导出终身记录、咒语、任务、`LastBossHealthBarRecord`、`CookStatus`、`RunHistory`（按原版存盘白名单裁剪，SaveLogic.lua:17-66）；`--run` 加本夜记录，`--path` 加任意字段。理想来源是真实跑出来的后态（D035 ②）。
+- `state dump <名> --base <预设>` 的基底 = 最近一次冷启动在 `GameStateInit` 之后、任何写入之前的 `GameState`（原版自动解锁在内）再按 `reset new` 同样的方式应用基底预设；只写与它不同的叶子（基底有而现在没有的字段在文件头注释里列出，合并表达不了删除）；默认导出终身记录、咒语、任务、`LastBossHealthBarRecord`、`CookStatus`、`RunHistory`（按原版存盘白名单裁剪，SaveLogic.lua:17-66）；`--run` 加本夜记录，`--path` 加任意字段。理想来源是真实跑出来的后态（D035 ②）。
 
 ## 3. 检查点落盘（G3）
 
@@ -103,7 +103,7 @@ M0 表里用到而原来没有的条件，逐个列出：
 | P2 | 冷启动 + `P2` | `reset new F_Opening01 --preset P2` | `OpeningGeneratedF`；`CompletedRunsCache=2`、`ClearedRunsCache=1`、`ClearedUnderworldRunsCache=1` 由 `RunHistory` 重算；`RunHistory[2].Hero`、`.ActivationRecord` 是表 |
 | P3 | P2 的房间 | 四种违背不变量的 `state set` | 全部拒绝，各报原因（本夜记录超出终身记录、派生缓存、未 Added 的咒语、非原版资源名），状态不变 |
 | P4 | P2 的房间 | `state set` 6 条，再 `wait textline/upgrade/resource/field/map/credits/vote` | 全部满足（6–102 ms） |
-| P5 | P2 + P4 的写入 | `state dump P3x --base P2` | 只含新字段（`HecateAboutHermes01`、AltRunDoor 四表、本夜进房）；第 1 次跑带出了冷启动的自动解锁与 RunHistory 规整空表，改为相对“冷启动 + 基底”差分后重跑 |
+| P5 | P2 + P4 的写入 | `state dump P3x --base P2` | 只含新字段：`HecateAboutHermes01`、AltRunDoor 的 `WorldUpgrades/Added/Viewed`、本夜的 `RoomsEntered.F_Opening01=2` 与 `EncountersOccurredCache.OpeningGeneratedF=1`。（第 1 次跑带出冷启动的自动解锁与 RunHistory 规整空表；第 2 次因 StartNewRun 钩子热更新不生效没有基线；第 3 次通过） |
 
 ### 直载与原版进房（G17，`tools/milestone/equivalence.ps1`）
 
