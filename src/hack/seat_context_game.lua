@@ -180,10 +180,13 @@ function Game:RefreshSeatContext()
     local unit = self:BoundGuestUnit(seat)
     if type(unit) == "table" then bound[seat] = unit end
   end
+  local identities = {}
   for seat, slot in pairs(self.session.slots) do
     if slot.connected then online[seat] = true end
+    -- Player identity of the seat (D058-4, D060-4: the display name until net gives a Steam id).
+    if type(slot.name) == "string" then identities[seat] = slot.name end
   end
-  SeatContext.refresh(s, rom.game, self:StockSeat(), bound, online)
+  SeatContext.refresh(s, rom.game, self:StockSeat(), bound, online, identities)
 end
 
 -- The retail player unit's hero table, whatever the running task's seat
