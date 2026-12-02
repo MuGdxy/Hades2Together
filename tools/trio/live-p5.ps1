@@ -208,7 +208,11 @@ try {
     if (Want 'W') {
         # ---- W: retail world objects in the user's context ---------------------------------
         Note "`n## W world objects`npre: reset new I_PostBoss01 (bed, mirror, Zagreus)"
-        $null = Trio @('reset', 'new', 'I_PostBoss01')
+        # Pre-state excludes the room-start story line (testing.md rule 2): Hecate's first appearance
+        # (HecateBossFirstAppearance) would play as the representative's dialogue and block seat 1 (D063).
+        $null = Trio @('reset', 'new', 'I_PostBoss01', '--set', 'GameState.TextLinesRecord.HecateBossFirstAppearance=true')
+        $talk = Line 'talkCurrent'
+        if ($talk) { Fail "pre-state: a dialogue plays at room start ($talk)" }
         $null = Trio @('god', 'all', 'lock')
         $list = Trio @('use', 'list', '2')
         Note "W objects: $((Rows $list) -join ' | ')"
@@ -247,7 +251,11 @@ try {
         }
 
         Note "`n## X1 NPC`npre: reset new I_PostBoss01; action: use 1 NPC_Zagreus_Past_01"
-        $null = Trio @('reset', 'new', 'I_PostBoss01')
+        # Pre-state excludes the room-start story line (testing.md rule 2): Hecate's first appearance
+        # (HecateBossFirstAppearance) would play as the representative's dialogue and block seat 1 (D063).
+        $null = Trio @('reset', 'new', 'I_PostBoss01', '--set', 'GameState.TextLinesRecord.HecateBossFirstAppearance=true')
+        $talk = Line 'talkCurrent'
+        if ($talk) { Fail "pre-state: a dialogue plays at room start ($talk)" }
         $null = Trio @('god', 'all', 'lock')
         $r = Trio @('use', '1', 'NPC_Zagreus_Past_01')
         Note "X1 use: $($r.header)"
