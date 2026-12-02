@@ -1,0 +1,136 @@
+-- World write requests from the local Crossroads (hub H5; src/hack/hub_claim.lua;
+-- docs/research/hub-local.md §1.3 (a)) on the installed retail scripts
+-- (tests/lib/stock_world.lua): a garden harvest claimed by seat 2 runs retail
+-- UseGardenPlot in seat 2's context (the real hack/seat_context.lua and
+-- perseat partitions) and must write what retail's own single-player
+-- harvest writes from the same pre-state: the plot's state and the harvest in
+-- the harvesting seat's wallet (and nobody else's). A second claim on the
+-- same plot is denied by retail's own condition.
+--   luatex --luaonly tests/hub_claim_stock.lua <Content/Scripts>
+local scripts = assert(arg[1], "pass the installed Content/Scripts directory")
+local g = dofile("tests/lib/stock_world.lua")(scripts)
+local function noop() end
+for _, name in ipairs({ "ResourceGainPresentation", "ResourceSpendPresentation", "PlayVoiceLines", "CheckQuestStatus", "PlaySound",
+    "CheckProgressAchievements", "CheckSeedStatus", "GardenHarvestStartPresentation", "GardenHarvestEndPresentation",
+    "GardenBonusSeedPresentation", "UpdateAffordabilityStatus", "Destroy", "SetAnimation", "RandomSynchronize" }) do
+  g[name] = noop
+end
+g.wait, g.waitUntil = noop, noop
+g.thread = function(f, ...) return f(...) end
+
+local env = setmetatable({ config = {}, rom = { game = g, log = { warning = error, info = noop } } }, { __index = _G })
+local modules = {}
+function env.import(path)
+  if not modules[path] then modules[path] = assert(loadfile("src/" .. path, "t", env))() end
+  return modules[path]
+end
+local Ctx = env.import("hack/seat_context.lua")
+local Hooks = env.import("hack/hooks.lua")
+local Personal = env.import("hack/seat_personal.lua")
+local Session = env.import("protocol/session.lua")
+local Claim = env.import("hack/hub_claim.lua")
+local Buy = env.import("hack/world_purchase.lua")
+
+local passed, failed = 0, 0
+local function eq(a, b, what) if a ~= b then error(("%s: expected %s, got %s"):format(what, tostring(b), tostring(a)), 2) end end
+local function check(name, fn)
+  local ok, err = xpcall(fn, debug.traceback)
+  if ok then passed = passed + 1; print("ok   " .. name) else failed = failed + 1; print("FAIL " .. name .. "\n" .. tostring(err)) end
+end
+
+-- A seed and one of its outcomes from the retail garden data.
+local seedName, outcomeKey, outcome
+for name, seed in pairs(g.GardenData.Seeds) do
+  for key, o in pairs(seed.RandomOutcomes or {}) do
+    if o.AddResources and next(o.AddResources) then seedName, outcomeKey, outcome = name, key, o; break end
+  end
+  if seedName then break end
+end
+assert(seedName, "a retail seed with an outcome")
+local PLOT = g.GardenData.PlotOrder[1]
+
+local function newWorld()
+  g.GameState = {}
+  g.GameStateInit()
+  g.CurrentRun = {}
+  g.RunStateInit()
+  g.MapStateInit()
+  g.SessionMapStateInit()
+  g.CurrentRun.CurrentRoom = { Name = "Hub_Main", Encounter = {} }
+  -- Pre-state: a ripe plot (what GardenPlantSeed and GardenTimeTick leave).
+  g.GameState.GardenPlots[PLOT] = { ObjectId = PLOT, Name = "GardenPlot", SeedName = seedName, OutcomeKey = outcomeKey,
+    ReadyForHarvest = true, GrowTimeRemaining = 0, PlantId = 9001, OnUsedFunctionName = "UseGardenPlot" }
+end
+
+local function plotState(plot)
+  return ("SeedName=%s ReadyForHarvest=%s UseText=%s"):format(tostring(plot.SeedName), tostring(plot.ReadyForHarvest), tostring(plot.UseText))
+end
+
+-- ---- retail's own harvest, one player ------------------------------------------
+newWorld()
+local refHero = g.CreateNewHero(nil, { WeaponName = g.HeroData.DefaultWeapon })
+refHero.ObjectId = 40009
+g.CurrentRun.Hero = refHero
+local before = {}
+for res in pairs(outcome.AddResources) do before[res] = g.GameState.Resources[res] or 0 end
+g.UseGardenPlot(g.GameState.GardenPlots[PLOT], {}, refHero)
+local reference = { plot = plotState(g.GameState.GardenPlots[PLOT]), gained = {} }
+for res in pairs(outcome.AddResources) do reference.gained[res] = (g.GameState.Resources[res] or 0) - before[res] end
+
+-- ---- the same harvest as seat 2's claim -----------------------------------------
+newWorld()
+local heroes = {}
+for seat = 1, 2 do
+  heroes[seat] = g.CreateNewHero(nil, { WeaponName = g.HeroData.DefaultWeapon })
+  heroes[seat].ObjectId = 40000 + seat
+  Ctx.scoped(Ctx.new(), g.CurrentRun, heroes[seat], g.UpdateHeroTraitDictionary)
+end
+g.CurrentRun.Hero = heroes[1]
+local s = Ctx.new("off")
+local reg = Hooks.new()
+assert(Ctx.setMode(s, g, "on", reg))
+Ctx.refresh(s, g, 1, { [2] = heroes[2] }, { [1] = true, [2] = true }, { [1] = "A", [2] = "B" })
+
+local sent, commits = {}, {}
+local P = s.personal
+local game = setmetatable({ session = Session.new("serve") }, { __index = function(_, k) return Claim.methods[k] or Buy.methods[k] end })
+function game:SeatContext() return s end
+function game:SeatHero(seat) return heroes[seat] end
+function game:OnlineSeats() return { 1, 2 } end
+function game:HubMode() return "local", "Hub_Main" end
+function game:MirrorCommit(seat, info) commits[#commits + 1] = seat .. ":" .. info.kind .. ":" .. info.part; return #commits end
+function game:SeatSend(seat, msg) sent[#sent + 1] = { seat = seat, msg = msg } end
+local P = s.personal
+-- A seat's wallet: through its context when not parked; while parked (local
+-- mode) the live tables are nobody's, so its stored partition.
+local function amount(seat, name)
+  if P.parked then return (Personal.value(P, g, seat, "GameState", "Resources") or {})[name] or 0 end
+  return Ctx.scoped(s, g.CurrentRun, heroes[seat], g.GetResourceAmount, name)
+end
+
+check("a harvest claim runs retail UseGardenPlot in the claimant's context: the same plot state and harvest as retail's own", function()
+  local had1, had2 = {}, {}
+  for res in pairs(outcome.AddResources) do had1[res], had2[res] = amount(1, res), amount(2, res) end
+  -- Park (local mode: the authority's own tables are nobody's); the claim's task lifts it.
+  Personal.park(P, g)
+  eq(game:HubClaim(2, { id = 7, kind = "harvest", target = PLOT }, 1), "queued")
+  eq(plotState(g.GameState.GardenPlots[PLOT]), reference.plot, "plot state as retail's harvest")
+  for res, n in pairs(reference.gained) do
+    eq(amount(2, res) - had2[res], n, "seat 2 got retail's harvest of " .. res)
+    eq(amount(1, res) - had1[res], 0, "seat 1 got nothing of " .. res)
+  end
+  eq(P.parked, true, "parked again after the claim's task")
+  eq(table.concat(commits, ","), "2:reinstall:all,1:reinstall:world", "the claimant gets world + its partition, the other seat the world")
+  eq(sent[1].seat, 2); eq(sent[1].msg.t, "hubClaimResult"); eq(sent[1].msg.ok, true); eq(sent[1].msg.v, 1)
+end)
+
+check("a second claim on the same plot is denied by retail's own condition, with the world to judge again on", function()
+  sent, commits = {}, {}
+  game:HubClaim(1, { id = 3, kind = "harvest", target = PLOT }, 2)
+  eq(sent[1].seat, 1); eq(sent[1].msg.ok, false); eq(sent[1].msg.why, "not planted")
+  eq(table.concat(commits, ","), "1:reinstall:world", "the denied seat gets the current world")
+  assert(game:HubClaimLines()[1]:match("^hubClaim served=1 denied=1 failed=0 queued=0 "), game:HubClaimLines()[1])
+end)
+
+print(("hub_claim_stock: %d passed, %d failed"):format(passed, failed))
+if failed > 0 then os.exit(1) end

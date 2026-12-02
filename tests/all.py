@@ -199,6 +199,7 @@ MANIFEST: list[Test] = [
     lua("seat_fields", SCRIPTS, label="lua/seat_fields (D047 P4 per-seat world fields: retail iframe sum, surface curse, room reset)"),
     lua("seat_wallet", label="lua/seat_wallet (perseat: own wallet state for the seat's window, own.wal)"),
     lua("seat_personal", SCRIPTS, label="lua/seat_personal (perseat: wallets per seat, world inventory, drops per seat, identity, digest)"),
+    lua("hub_claim_stock", SCRIPTS, label="lua/hub_claim_stock (hub H5: a harvest claim runs retail UseGardenPlot in the claimant's context, equal to retail's own)"),
     lua("seat_world_buy", SCRIPTS, label="lua/seat_world_buy (perseat phase 2: world purchase paid by every online seat, products, team views, retail equivalence)"),
     lua("seat_gift", SCRIPTS, label="lua/seat_gift (perseat phase 2: gifts per seat, main story gifts as team events, records for absent seats)"),
     lua("state_partition", SCRIPTS, label="lua/state_partition (perseat phase 2: trio state set/get/dump --seat through the partition)"),

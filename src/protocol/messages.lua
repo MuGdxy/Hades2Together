@@ -625,6 +625,25 @@ function Messages.validHubDepart(msg)
     and finiteNumber(msg.x) and finiteNumber(msg.y) and finiteNumber(msg.reach) and msg.reach > 0 and msg.reach <= 5000
 end
 
+-- A world write request from the local Crossroads (D069-2, hub H5,
+-- docs/research/hub-local.md §1.3 (a)): kind names the interaction, target
+-- its object (a garden plot id). The authority judges it by retail in the
+-- seat's context, runs retail's data part there and answers with the commit
+-- that carries the result (v), or denied with why.
+Messages.HUB_CLAIM_KINDS = set("harvest")
+function Messages.hubClaim(id, kind, target) return { t = "hubClaim", id = id, kind = kind, target = target } end
+function Messages.validHubClaim(msg)
+  return type(msg) == "table" and msg.t == "hubClaim" and onlyKeys(msg, set("t", "id", "kind", "target")) and isId(msg.id)
+    and Messages.HUB_CLAIM_KINDS[msg.kind] == true and isId(msg.target)
+end
+function Messages.hubClaimResult(id, ok, why, v)
+  return { t = "hubClaimResult", id = id, ok = ok, why = why, v = v }
+end
+function Messages.validHubClaimResult(msg)
+  return type(msg) == "table" and msg.t == "hubClaimResult" and onlyKeys(msg, set("t", "id", "ok", "why", "v")) and isId(msg.id)
+    and type(msg.ok) == "boolean" and (msg.why == nil or Messages.validRawText(msg.why)) and (msg.v == nil or isId(msg.v))
+end
+
 function Messages.validHubReceipt(msg)
   return type(msg) == "table" and (msg.t == "hubAck" or msg.t == "hubNack") and onlyKeys(msg, set("t", "v")) and isId(msg.v)
 

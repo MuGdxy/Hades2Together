@@ -173,8 +173,11 @@ Gate.INTERACT = {
 -- the runtime-only SetConfigOption filter, and the sync points (D068: they
 -- run on the authority; the departure doors become a sync request in H6).
 Gate.SYNC_ENTRIES = { "UseEscapeDoor", "UseDreamRunDoor" }
+-- World write requests (hub H5, §1.3 (a)): retail's data part runs on the
+-- authority; in local mode the use becomes a claim (route below).
+Gate.LOCAL_CLAIMS = { "UseGardenPlot" }
 function Gate.localKept(name)
-  for _, list in ipairs({ Gate.PERSIST, Gate.PLATFORM, Gate.SYNC_ENTRIES }) do
+  for _, list in ipairs({ Gate.PERSIST, Gate.PLATFORM, Gate.SYNC_ENTRIES, Gate.LOCAL_CLAIMS }) do
     for _, kept in ipairs(list) do if kept == name then return true end end
   end
   return false
@@ -501,6 +504,26 @@ function route.UseDreamRunDoor(state, g, usee)
   return Gate.departFromDoor(state, g, usee, "dream")
 end
 
+-- A garden plot use (GardenLogic.lua:15). In local mode: a plot ready for
+-- harvest becomes a harvest claim (retail's press debounce CheckCooldown
+-- first, as retail does); planting stays refused until its claim exists
+-- (counted); any other plot state does nothing in retail either. Puppet mode:
+-- refused (D040).
+function route.UseGardenPlot(state, g, plot, args, user)
+  count(state, "UseGardenPlot")
+  state.claimsFromUse = state.claimsFromUse or { harvest = 0, refused = 0 }
+  local c = state.claimsFromUse
+  if state.mode ~= "local" or type(plot) ~= "table" then c.refused = c.refused + 1; return nil end
+  if plot.SeedName == nil then c.refused, c.last = c.refused + 1, "plant: no claim yet"; return nil end
+  if not plot.ReadyForHarvest then return nil end
+  if type(g.CheckCooldown) == "function" and not g.CheckCooldown("UsedGardenPlot", 0.75) then return nil end
+  local send = state.hubClaim
+  if type(send) ~= "function" or type(plot.ObjectId) ~= "number" then c.refused, c.last = c.refused + 1, "no client"; return nil end
+  local ok, why = send("harvest", plot.ObjectId)
+  if ok then c.harvest, c.last = c.harvest + 1, "harvest plot=" .. plot.ObjectId else c.refused, c.last = c.refused + 1, tostring(why) end
+  return nil
+end
+
 -- SetConfigOption: only Gate.CONFIG_RUNTIME names reach the engine.
 function Gate.runtimeOption(name, g)
   if type(name) ~= "string" then return false end
@@ -664,7 +687,7 @@ end
 local function targets()
   local names, seen = {}, {}
   for _, list in ipairs({ Gate.ROUTED, Gate.REJECT, Gate.LOAD_REJECT, Gate.PLATFORM, Gate.INTERACT, Gate.PERSIST,
-    Gate.LOCAL_SPAWN, Gate.SYNC_ENTRIES }) do
+    Gate.LOCAL_SPAWN, Gate.SYNC_ENTRIES, Gate.LOCAL_CLAIMS }) do
     for _, name in ipairs(list) do
       if not seen[name] then names[#names + 1], seen[name] = name, true end
     end

@@ -39,6 +39,7 @@ Game.PARTS = {
   "hack/exit_door.lua", -- cross-room exit vote (D039)
   "hack/hub_mode.lua", -- the Crossroads local mode (D068): hub state for the seats
   "hack/seat_uplink.lua", -- a seat's personal state changes from its guest (H4), the per-seat outbox
+  "hack/hub_claim.lua", -- world write requests from the local Crossroads (H5)
   "hack/dialogue.lua", -- dialogue as state, initiator advance, choice vote, NPC use (D056/D057)
   "hack/room_sync_hook.lua", -- room-entry barrier (D036)
   "hack/seat_context_game.lua", -- seat context (D047) and the seat damage patches

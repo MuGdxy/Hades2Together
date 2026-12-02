@@ -26,6 +26,8 @@ Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote 
   hubMergeReady = "ready",
   -- The departure sync point (H6): this seat used a departure door locally.
   hubDepart = "choice",
+  -- A world write request from the local Crossroads (H5).
+  hubClaim = "choice",
   -- D075: this seat's private dialogue (client/talk_local.lua): its line
   -- effects for the authority, its end.
   talkEffect = "dialogue", talkDone = "dialogue",
@@ -143,6 +145,10 @@ function Client:accept(msg)
     self.view.hub = hub
     hub.peers, hub.peersAt, hub.seat = msg.peers, self.socket.gettime(), self.playerId
     return true
+  end
+  if msg.t == "hubClaimResult" and Messages.validHubClaimResult(msg) then
+    self.view.hub = self.view.hub or HubLocal.new()
+    return HubLocal.claimResult(self.view.hub, msg)
   end
   if (msg.t == "hubMergeReq" and Messages.validHubMergeReq(msg)) or (msg.t == "hubMergeDone" and Messages.validHubMergeDone(msg)) then
     self.view.hub = self.view.hub or HubLocal.new()
@@ -274,6 +280,16 @@ end
 function Client:hubDepart(kind, door, map, x, y, reach)
   if not self.playerId then return nil, "seat not assigned" end
   return sendRequest(self, Messages.hubDepart(kind, door, map, x, y, reach))
+end
+
+-- H5: a world write request (the gate's routed local use); the id is this client's.
+function Client:hubClaim(kind, target)
+  if not self.playerId then return nil, "seat not assigned" end
+  self.claimSerial = (self.claimSerial or 0) + 1
+  local id = self.claimSerial
+  local ok, why = sendRequest(self, Messages.hubClaim(id, kind, target))
+  if ok and self.view.hub then HubLocal.claimSent(self.view.hub, id, kind, target) end
+  return ok, why
 end
 
 function Client:sendLocal(msg)

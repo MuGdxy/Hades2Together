@@ -281,6 +281,7 @@ function Game:HubStreamStep(seat, conn, now, dt)
   if st.mergesOpen and next(st.mergesOpen) then self:HubMergeStep(now) end
   if st.depart and st.depart.state == "gathering" then self:HubDepartStep(now) end
   if departing then self:HubDepartStepExecute(now) end
+  if self.hubClaims and self.hubClaims.queue[1] then self:HubClaimStep(now) end
   local load = g.SessionState and g.SessionState.MapLoads
   local commit = st.commits[seat]
   -- (Not while the departure runs: the authority's own way to the door is not the guests' map.)

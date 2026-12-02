@@ -380,6 +380,60 @@ Section 'h6' {
     Row 'H6b 出发：执行' 'H6a 的后态（集合中，席2 在 Hub_Main）' "席2 本地换到 Hub_PreRun 并到门旁（trio hub switch 2 Hub_PreRun；trio hub goto 2 escape）（$($g2.reply)）" ("权威 $dl；$mergeLine；访客跟随 $($w.value)；G1 $(LocalText $l1)；G2 $(LocalText $l2)") (@($ok) -notcontains $false)
 }
 
+# ---- H5: world write requests (docs/research/hub-local.md §1.3 (a), §6 H5) ----
+$Plot = 558335 # a garden plot WorldUpgradeGarden activates in Hub_Main (WorldUpgradeData.lua ActivateRoomObstacleIds)
+$RipePlot = @('--set', 'GameState.WorldUpgrades.WorldUpgradeGarden=true', '--set', 'GameState.WorldUpgradesAdded.WorldUpgradeGarden=true',
+    '--set', "GameState.GardenPlots[$Plot]={}", '--set', "GameState.GardenPlots[$Plot].SeedName=SeedMystery",
+    '--set', "GameState.GardenPlots[$Plot].OutcomeKey=1", '--set', "GameState.GardenPlots[$Plot].ReadyForHarvest=true",
+    '--set', "GameState.GardenPlots[$Plot].GrowTimeRemaining=0")
+function ClaimLine() { return StatusLine 'server' 'status.txt' 'hubClaim ' }
+function Wallet([int]$Seat, [string]$Name) { return NumOrZero ((Trio @('state', 'get', '--seat', "$Seat", "GameState.Resources.$Name")).values."GameState.Resources.$Name") }
+Section 'h5' {
+    Note "## H5 pre-state: both guests local in Hub_Main with the garden and one ripe plot (${Plot}: SeedMystery, outcome 1 = PlantFNightshade)"
+    $null = Trio (@('reset', 'new', 'Hub_Main', '--preset', 'P1-pre', '--night', 'F_Combat05') + $RipePlot)
+    $null = Trio @('wait', 'guests=Hub_Main', '--timeout', '60')
+    $null = WaitCheck 1 { param($c) $c.checks -ge 2 } 60
+    $null = WaitCheck 2 { param($c) $c.checks -ge 2 } 60
+    $p1, $p2 = (Trio @('hub', 'get', '1', "GardenPlots.$Plot.ReadyForHarvest")).reply, (Trio @('hub', 'get', '2', "GardenPlots.$Plot.ReadyForHarvest")).reply
+
+    Note "## H5a seat 1 harvests the plot: claim -> retail on the authority in seat 1's context -> world to both, harvest in seat 1's wallet"
+    $n1, $n2 = (Wallet 1 'PlantFNightshade'), (Wallet 2 'PlantFNightshade')
+    $before = ClaimLine
+    $u = Trio @('hub', 'use', '1', "$Plot")
+    $until = [DateTime]::UtcNow.AddSeconds(30)
+    do { $cl = ClaimLine; if ([int](Field $cl 'served') -gt [int](Field $before 'served')) { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    $until = [DateTime]::UtcNow.AddSeconds(30)
+    do { $g1 = GuestLine 1 'hubClaim '; $g2 = GuestLine 2 'hubClaim '; if ([int](Field $g1 'ok') -ge 1 -and [int](Field $g2 'refreshed') -ge 1) { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    $a1, $a2 = (Wallet 1 'PlantFNightshade'), (Wallet 2 'PlantFNightshade')
+    $s1, $s2 = (Trio @('hub', 'get', '1', "GardenPlots.$Plot.SeedName")).reply, (Trio @('hub', 'get', '2', "GardenPlots.$Plot.SeedName")).reply
+    $w1 = (Trio @('hub', 'get', '1', 'Resources.PlantFNightshade')).reply
+    $ok = @((Check ("$p1" -cmatch 'value=true' -and "$p2" -cmatch 'value=true') "H5a pre: both guests see the plot ripe ($p1; $p2)"),
+        (Check ([int](Field $cl 'served') -eq [int](Field $before 'served') + 1 -and $cl -cmatch 'last=1:harvest:') "H5a the authority served seat 1's harvest claim ($cl)"),
+        (Check ($a1 -eq $n1 + 1 -and $a2 -eq $n2) "H5a the harvest went to seat 1's wallet only (seat 1 $n1 -> $a1, seat 2 $n2 -> $a2)"),
+        (Check ("$s1" -cmatch 'value=nil' -and "$s2" -cmatch 'value=nil') "H5a both guests hold the harvested plot ($s1; $s2)"),
+        (Check ("$w1" -cmatch "value=$($n1 + 1)\b") "H5a guest 1's own wallet shows the harvest ($w1)"))
+    Row 'H5a 世界申请：批准' "两访客本地 Hub_Main，花园地块 $Plot 成熟（$p1）" "席1 本地用地块（trio hub use 1 $Plot：本地门禁把原版 UseGardenPlot 收获转为申请）（$($u.reply)）" ("权威 $cl；权威席1 PlantFNightshade $n1->$a1、席2 $n2->$a2；访客地块 $s1 / $s2；访客1 钱包 $w1；$g1；$g2") (@($ok) -notcontains $false)
+
+    Note "## H5b both seats claim the same ripe plot at once: one is served, the other denied by retail's own condition"
+    $null = Trio (@('state', 'set') + @($RipePlot | Where-Object { $_ -ne '--set' } | Select-Object -Skip 2))
+    $until = [DateTime]::UtcNow.AddSeconds(40)
+    do {
+        $r1 = (Trio @('hub', 'get', '1', "GardenPlots.$Plot.ReadyForHarvest")).reply; $r2 = (Trio @('hub', 'get', '2', "GardenPlots.$Plot.ReadyForHarvest")).reply
+        if ("$r1" -cmatch 'value=true' -and "$r2" -cmatch 'value=true') { break }; Start-Sleep -Milliseconds 300
+    } while ([DateTime]::UtcNow -lt $until)
+    $n1, $n2 = (Wallet 1 'PlantFNightshade'), (Wallet 2 'PlantFNightshade')
+    $before = ClaimLine
+    $u1 = Trio @('hub', 'use', '1', "$Plot")
+    $u2 = Trio @('hub', 'use', '2', "$Plot")
+    $until = [DateTime]::UtcNow.AddSeconds(30)
+    do { $cl = ClaimLine; if ([int](Field $cl 'served') + [int](Field $cl 'denied') -ge [int](Field $before 'served') + [int](Field $before 'denied') + 2) { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    $a1, $a2 = (Wallet 1 'PlantFNightshade'), (Wallet 2 'PlantFNightshade')
+    $ok = @((Check ("$r1" -cmatch 'value=true' -and "$r2" -cmatch 'value=true') "H5b pre: the plot is ripe again on both guests (the world repair brought it; $r1; $r2)"),
+        (Check ([int](Field $cl 'served') -eq [int](Field $before 'served') + 1 -and [int](Field $cl 'denied') -eq [int](Field $before 'denied') + 1) "H5b one claim served, one denied ($cl)"),
+        (Check (($a1 - $n1) + ($a2 - $n2) -eq 1) "H5b one harvest in total (seat 1 $n1 -> $a1, seat 2 $n2 -> $a2)"))
+    Row 'H5b 世界申请：并发拒绝' "地块重新成熟（trio state set 权威世界，检验修复到两访客）（$r1 / $r2）" "两席几乎同时用同一地块（trio hub use 1 / 2 $Plot）" ("权威 $cl；收获总数 $(($a1 - $n1) + ($a2 - $n2))（席1 $n1->$a1、席2 $n2->$a2）；被拒的一席收到当前世界，原版再判时地块已收获") (@($ok) -notcontains $false)
+}
+
 # ---- H3: presence relay (docs/research/hub-local.md §3, §6 H3; D073 display data) ----
 Section 'h3' {
     Note "## H3 pre-state: both guests local in Hub_Main"

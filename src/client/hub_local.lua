@@ -182,6 +182,27 @@ local function applyLive(g, op)
   end
 end
 
+-- Map objects bound to world tables (retail keeps the same table in the map
+-- object and in GameState): after a world reinstall they are set up again
+-- the way a map load does it, from the new world values. Garden plots
+-- (GardenLogic.lua:1 SetupGardenPlot: OverwriteTableKeys from
+-- GameState.GardenPlots, the plot object becomes the GameState entry again,
+-- its plant spawned when seeded); the old plant object goes first.
+local function refreshGarden(g)
+  if type(g.SetupGardenPlot) ~= "function" then return 0 end
+  local n = 0
+  for _, obj in pairs(g.MapState and g.MapState.ActiveObstacles or {}) do
+    if type(obj) == "table" and obj.OnUsedFunctionName == "UseGardenPlot" and obj.ObjectId then
+      if obj.PlantId and type(g.Destroy) == "function" then pcall(g.Destroy, { Id = obj.PlantId }) end
+      obj.PlantId, obj.SeedName, obj.ReadyForHarvest = nil, nil, nil
+      local ok = pcall(g.SetupGardenPlot, obj, obj.SetupGameStateRequirements and {} or nil)
+      if ok then n = n + 1 end
+    end
+  end
+  return n
+end
+HubLocal.refreshGarden = refreshGarden
+
 -- A reinstall commit while local: the partition the authority found
 -- different is put in memory (top-level keys assigned in place; for a split
 -- table only its entries of that partition; the local map and its objects
@@ -213,6 +234,10 @@ function HubLocal.reinstall(st, g)
     st.uplinkBase, st.uplinkSent = SeatState.extract(g.GameState, g.CurrentRun), nil
     for _, op in ipairs(pending or {}) do applyLive(g, op) end
     st.rebased = (st.rebased or 0) + #(pending or {})
+  end
+  if part ~= "personal" then
+    local okG, n = pcall(refreshGarden, g)
+    if okG then st.refreshed = (st.refreshed or 0) + n end
   end
   -- The world now is the authority's (with every seat's increments reduced):
   -- the common world for the next increments; this seat's own increments not
@@ -291,6 +316,24 @@ local function mergeStep(st, up, g)
     st.merge = nil
     st.checkDue = true
   end
+end
+
+-- World write requests (H5): sent by Client:hubClaim, answered by the
+-- authority with the commit that carries the result. Readback only: the data
+-- arrives by that commit (a reinstall), and retail on the new state decides
+-- what the next use does.
+function HubLocal.claimSent(st, id, kind, target)
+  st.claims = st.claims or { sent = 0, ok = 0, denied = 0 }
+  st.claims.sent = st.claims.sent + 1
+  st.claims.last = ("%d:%s:%s:sent"):format(id, kind, tostring(target))
+end
+
+function HubLocal.claimResult(st, msg)
+  st.claims = st.claims or { sent = 0, ok = 0, denied = 0 }
+  local c = st.claims
+  if msg.ok then c.ok = c.ok + 1 else c.denied = c.denied + 1 end
+  c.last = ("%d:%s:v%s:%s"):format(msg.id, msg.ok and "ok" or "denied", tostring(msg.v), tostring(msg.why or ""):gsub("%s", "_"))
+  return true
 end
 
 -- A new connection: its stream starts from nothing.
@@ -551,6 +594,8 @@ function HubLocal.lines(st, g, out)
     st.open and (st.open.v .. ":" .. st.open.need) or "none", st.nacks)
   out[#out + 1] = ("hubCheck checks=%d reinstalls=%d lastTick=%s"):format(st.checks, st.reinstalls, tostring(st.lastCheck or "none"))
   out[#out + 1] = ("hubMirror mirrors=%d id=%s"):format(st.mirrors or 0, tostring(st.mirrorId or "none"))
+  local c = st.claims or { sent = 0, ok = 0, denied = 0 }
+  out[#out + 1] = ("hubClaim sent=%d ok=%d denied=%d refreshed=%d last=%s"):format(c.sent, c.ok, c.denied, st.refreshed or 0, tostring(c.last or "none"))
   out[#out + 1] = ("hubMerge merges=%d last=%s open=%s held=%s mergeOps=%d"):format(st.merges or 0, tostring(st.lastMerge or "none"),
     st.merge and (st.merge.id .. ":" .. st.merge.state) or "none", st.mergeHeld and ("%.2f"):format(st.mergeHeld) or "none", st.mergeOps or 0)
   out[#out + 1] = ("hubUplink uploads=%d ops=%d inflight=%s rebased=%d last=%s"):format(st.uploads or 0, st.uploadOps or 0,

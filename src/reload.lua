@@ -232,6 +232,11 @@ local function startPlayers()
     end
     if gateState then
       gateState.exitVoteFromDoor = public.exitVote
+      -- H5: a world write request from the local Crossroads (the gate's routed use).
+      gateState.hubClaim = function(kind, target)
+        if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
+        return playerClient.client:hubClaim(kind, target)
+      end
       -- H6: a departure door used in the local Crossroads becomes a departure request.
       gateState.hubDepart = function(kind, door, map, x, y, reach)
         if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end

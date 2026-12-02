@@ -25,6 +25,11 @@ local SeatUplink = env.import("client/seat_uplink.lua")
 local SeatStateLib = env.import("gameplay/seat_state.lua")
 local Stream = env.import("authority/hub_stream.lua")
 local Session = env.import("protocol/session.lua")
+-- The status line with this first word (lines may be added in between).
+local function lineOf(lines, word)
+  for _, l in ipairs(lines) do if l:sub(1, #word + 1) == word .. " " then return l end end
+  return "(no " .. word .. " line)"
+end
 
 local failures, passed = 0, 0
 local function test(name, fn)
@@ -206,7 +211,7 @@ test("guest: versions are staged, invisible until the commit; a corrupt chunk is
   eq(guest.ready.value.GameState.Resources.MetaCurrency, 6, "recovered")
   local lines = {}
   HubLocal.lines(guest, {}, lines)
-  assert(lines[2]:match("^hubStream v=%d+ committed=%d+ .* nacks=1$"), lines[2])
+  assert(lineOf(lines, "hubStream"):match("^hubStream v=%d+ committed=%d+ .* nacks=1$"), lineOf(lines, "hubStream"))
 end)
 
 test("stream: a partial commit (a world reinstall: GameState units only) sends the named units and removes nothing", function()
@@ -472,8 +477,8 @@ test("sync check with the uplink (H4): local personal play goes up; a corrupt co
   eq(guest.reinstalls, 2, "second reinstall")
   local lines = {}
   HubLocal.lines(guest, gg, lines)
-  assert(lines[3]:match("^hubCheck checks=%d+ reinstalls=2 "), lines[3])
-  assert(lines[6]:match("^hubUplink uploads=2 ops=%d+ inflight=false rebased=1 "), lines[6])
+  assert(lineOf(lines, "hubCheck"):match("^hubCheck checks=%d+ reinstalls=2 "), lineOf(lines, "hubCheck"))
+  assert(lineOf(lines, "hubUplink"):match("^hubUplink uploads=2 ops=%d+ inflight=false rebased=1 "), lineOf(lines, "hubUplink"))
   local server = game:HubLocalLines()
   assert(server[#server]:match("^hubCheck seat=1 .* personal=1 world=1 "), server[#server])
   local uplinkLine = game:SeatUplinkLines()[1]
@@ -693,6 +698,27 @@ test("departure: gathered -> every seat's increments up (input held) -> the auth
   eq(resumed == true, false, "the authority's own way to the door made no resume commit to the guests")
 end)
 
+-- ---- world write requests (H5) ----------------------------------------------------------------
+test("claim: a local harvest becomes a claim (retail's debounce first); planting refused until its claim exists; puppet mode refused", function()
+  local claims = {}
+  local gg = { UseGardenPlot = function() error("retail UseGardenPlot must not run on a guest") end,
+    CheckCooldown = function() return true end }
+  local gs = Gate.new()
+  Gate.install(gs, gg, "test")
+  gs.hubClaim = function(kind, target) claims[#claims + 1] = kind .. ":" .. target; return true end
+  gg.UseGardenPlot({ ObjectId = 558335, SeedName = "SeedMystery", ReadyForHarvest = true }, {}, {})
+  eq(#claims, 0, "puppet mode: refused")
+  Gate.setMode(gs, gg, "local")
+  gg.UseGardenPlot({ ObjectId = 558335, SeedName = "SeedMystery", ReadyForHarvest = true }, {}, {})
+  eq(table.concat(claims, ","), "harvest:558335", "a harvest claim")
+  gg.UseGardenPlot({ ObjectId = 558337 }, {}, {})
+  eq(#claims, 1, "planting: not a claim yet"); eq(gs.claimsFromUse.last, "plant: no claim yet")
+  gg.UseGardenPlot({ ObjectId = 558335, SeedName = "SeedMystery", ReadyForHarvest = false }, {}, {})
+  eq(#claims, 1, "growing: retail does nothing either")
+  assert(Messages.validHubClaim(Messages.hubClaim(1, "harvest", 558335)))
+  assert(Messages.validHubClaimResult(Messages.hubClaimResult(1, false, "not planted", 4)))
+end)
+
 -- ---- presence relay (H3, D073 display data) ---------------------------------------------
 test("presence: the authority relays the other seats' newest positions, only when changed", function()
   local g, game = authority()
@@ -763,7 +789,7 @@ test("presence: a local guest sends its position when it changes and draws only 
   eq(st.puppets.byKey["peer:1"], nil, "its puppet removed")
   local lines = {}
   HubLocal.lines(st, g, lines)
-  assert(lines[7]:match("^hubPeers sent=2 "), lines[7])
+  assert(lineOf(lines, "hubPeers"):match("^hubPeers sent=2 "), lineOf(lines, "hubPeers"))
 end)
 
 -- ---- guest gate: local policy -------------------------------------------------------
@@ -868,7 +894,7 @@ test("guest: install on a local room, leave when the room is no longer local", f
   eq(st.leaves, 1, "counted")
   local lines = {}
   HubLocal.lines(st, g, lines)
-  assert(lines[1]:match("^hubLocal mode=view "), lines[1])
+  assert(lineOf(lines, "hubLocal"):match("^hubLocal mode=view "), lineOf(lines, "hubLocal"))
 end)
 
 print(("hub_local: %d passed, %d failed"):format(passed, failures))

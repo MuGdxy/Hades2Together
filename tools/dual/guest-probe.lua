@@ -355,6 +355,21 @@ do
       local used, why = pcall(g.thread, g[door.OnUsedFunctionName], door, door.OnUsedFunctionArgs or {})
       return reply((used and "ok" or ("err " .. tostring(why))) .. " door=" .. tostring(doorId))
     end
+    -- <id> use <objectId>: this guest's local hero next to that map object, then
+    -- its own use as a Use press runs it (OnUsedFunctionName with its args and
+    -- the hero; the guest gate decides what a local use becomes, H5).
+    local useId = tonumber(line:match("^%d+ use (%d+)$") or "")
+    if useId then
+      local obj = g.MapState and g.MapState.ActiveObstacles and g.MapState.ActiveObstacles[useId]
+      local hero = g.CurrentRun and g.CurrentRun.Hero
+      if type(obj) ~= "table" or not obj.OnUsedFunctionName then return reply("err no usable object " .. useId) end
+      if not hero or not hero.ObjectId then return reply("err no local hero") end
+      pcall(g.Teleport, { Id = hero.ObjectId, DestinationId = useId })
+      local fn = g[obj.OnUsedFunctionName]
+      if type(fn) ~= "function" then return reply("err no function " .. tostring(obj.OnUsedFunctionName)) end
+      local ok, why = pcall(g.thread, fn, obj, obj.OnUsedFunctionArgs or {}, hero)
+      return reply((ok and "ok" or ("err " .. tostring(why))) .. " use=" .. useId .. " fn=" .. obj.OnUsedFunctionName)
+    end
     -- <id> switch <map>: the local retail hub door to that map (DeathAreaSwitchRoom), as a Use press would run it.
     local map = line:match("^%d+ switch ([%w_]+)$")
     if map then
@@ -370,7 +385,12 @@ do
     local getPath = line:match("^%d+ get ([%w_%.]+)$")
     if getPath then
       local t = g.GameState
-      for k in getPath:gmatch("[^%.]+") do t = type(t) == "table" and t[k] or nil end
+      -- A numeric segment is a number key (GardenPlots.558335 = GardenPlots[558335]).
+      for k in getPath:gmatch("[^%.]+") do
+        if type(t) ~= "table" then t = nil; break end
+        local n = tonumber(k)
+        if n ~= nil and t[n] ~= nil then t = t[n] else t = t[k] end
+      end
       return reply(("ok path=%s value=%s"):format(getPath, type(t) == "table" and "table" or tostring(t)))
     end
     local _, path, text = line:match("^(%d+) corrupt ([%w_%.]+) (%S+)$")
