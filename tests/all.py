@@ -247,6 +247,8 @@ MANIFEST: list[Test] = [
     Test("lua/seat_state_scan", "local", [[LUA, "tools/research/seat_state.lua", SCRIPTS, "--check"]]),
     Test("lua/seat_trace (R/W tracer: wallet actions, classes, fence)", "local",
          [[LUA, "tools/research/seat_trace.lua", SCRIPTS, "--check"]]),
+    Test("lua/combat_trace (D070/D071 combat R/W graph & mem_fence)", "local",
+         [[LUA, "tools/research/combat_trace.lua", SCRIPTS, "--check"]]),
     Test("py/seat_fields_check (D047 P4: every candidate field, local and thread tag classified)", "local",
          [["{py}", "tests/seat_fields_check.py", SCRIPTS]]),
     lua("seat_block_stock", SCRIPTS, label="lua/seat_block_stock (P7 per-seat retail input blocks: grab, hypnosis, last stand, boss kill)"),

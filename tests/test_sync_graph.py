@@ -226,6 +226,38 @@ class SyncGraphTest(unittest.TestCase):
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout)
 
+    def test_mem_fence_and_combat_trace(self):
+        tr = {
+            "source": "t",
+            "actions": [
+                {**action("w"), "mem_fence": True, "mem_fence_role": "writer", "mem_fence_keys": ["Unit.Mage.ActiveEffects.BurnEffect"]},
+                {**action("r"), "mem_fence": True, "mem_fence_role": "reader", "mem_fence_keys": ["Unit.Mage.ActiveEffects.BurnEffect"]},
+            ],
+            "fences": [{"from": "w", "to": "r", "table": "Unit.Mage.ActiveEffects", "key": "BurnEffect", "mem_fence": True}],
+        }
+        g = sg.build(self.part, [tr])
+        self.assertEqual(sg.validate(g), [])
+        nw = next(n for n in g["nodes"] if n["id"] == "action:w")
+        nr = next(n for n in g["nodes"] if n["id"] == "action:r")
+        fe = next(e for e in g["edges"] if e["kind"] == "fence")
+        self.assertTrue(nw["mem_fence"])
+        self.assertEqual(nw["mem_fence_role"], "writer")
+        self.assertEqual(nr["mem_fence_role"], "reader")
+        self.assertEqual(nw["mem_fence_keys"], ["Unit.Mage.ActiveEffects.BurnEffect"])
+        self.assertTrue(fe["mem_fence"])
+
+        combat_path = ROOT / "tools/research/combat_trace.json"
+        if combat_path.exists():
+            part = sg.load_partition(ROOT / "tools/research/seat_state.tsv")
+            ctrace = json.loads(combat_path.read_text(encoding="utf-8"))
+            cg = sg.build(part, [ctrace])
+            self.assertEqual(sg.validate(cg), [])
+            acts = [n for n in cg["nodes"] if n["kind"] == "action"]
+            self.assertEqual(len(acts), 24)
+            self.assertTrue(any(n.get("mem_fence") for n in acts))
+            fences = [e for e in cg["edges"] if e["kind"] == "fence" and e.get("mem_fence")]
+            self.assertGreaterEqual(len(fences), 5)
+
 
 if __name__ == "__main__":
     unittest.main()

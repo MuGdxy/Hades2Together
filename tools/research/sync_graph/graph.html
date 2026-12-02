@@ -44,6 +44,7 @@
   .node .shape { stroke:var(--card); stroke-width:2; }
   .node.sel .shape, .edge.sel .vis { stroke:var(--sel) !important; stroke-width:3.5; }
   .node.pending .shape { stroke:var(--unknown); stroke-dasharray:3 2; stroke-width:2.5; }
+  .node.memfence .shape { stroke:var(--fence) !important; stroke-width:2.6; }
   .edge { cursor:pointer; }
   .edge .hit { stroke:transparent; stroke-width:10; fill:none; }
   .edge .vis { fill:none; stroke-width:1.6; }
@@ -239,12 +240,13 @@ function draw() {
     g.addEventListener("click", ev => { ev.stopPropagation(); select(e.id); });
   }
   for (const n of G.nodes) {
-    const p = POS[n.id], g = el("g", {class: "node " + n.kind + (n.serial_pending ? " pending" : "") + (n.layer === "display" ? " displaynode" : ""), "data-id": n.id, transform: `translate(${p.x},${p.y})`}, gn);
+    const p = POS[n.id], g = el("g", {class: "node " + n.kind + (n.serial_pending ? " pending" : "") + (n.mem_fence ? " memfence" : "") + (n.layer === "display" ? " displaynode" : ""), "data-id": n.id, transform: `translate(${p.x},${p.y})`}, gn);
     const fill = nodeColor(n);
     if (n.kind === "action") {
       el("rect", {x: -90, y: -13, width: 180, height: 26, rx: 6, class: "shape", fill, "fill-opacity": .22}, g).style.stroke = fill;
       el("rect", {x: -90, y: -13, width: 6, height: 26, rx: 2, fill}, g);
       if (n.self_conflict) el("circle", {cx: 84, cy: -8, r: 4, fill: cssv("conflict")}, g);
+      if (n.mem_fence) el("circle", {cx: 84, cy: 7, r: 4, fill: cssv("fence")}, g);
       el("text", {x: -78, y: 4}, g).textContent = trunc(n.label, 13);
     } else if (n.kind === "state") {
       if (n.layer === "display") el("rect", {x: -6, y: -6, width: 12, height: 12, rx: 6, class: "shape", fill, "stroke-dasharray": "2 2"}, g);
@@ -270,7 +272,7 @@ function buildLegend() {
   const line = (cls, color) => `<svg width="30" height="10" viewBox="0 0 30 10"><g class="edge ${cls}"><path class="vis" d="M1,5 L29,5" ${color ? `stroke="${color}"` : ""}/></g></svg>`;
   document.getElementById("legend").innerHTML =
     `<div class="row"><b>行为</b>` + [1, 2, 3].map(c => `<span>${sw(`<rect x="-8" y="-6" width="16" height="12" rx="3" fill="var(--c${c})"/>`)}${CLASS_LABEL[c]}</span>`).join("") +
-    `<span>${sw(`<circle r="4" fill="var(--conflict)"/>`)}两席同做会自冲突</span></div>` +
+    `<span>${sw(`<circle r="4" fill="var(--conflict)"/>`)}两席同做会自冲突</span><span>${sw(`<circle r="4" fill="var(--fence)"/>`)}mem_fence（写后读屏障）</span></div>` +
     `<div class="row"><b>状态</b><span>${sw(`<circle r="6" fill="var(--personal)"/>`)}本席个人</span><span>${sw(`<circle r="4" fill="var(--derived)"/>`)}派生</span>` +
     `<span>${sw(`<path d="M0,-7 L7,0 L0,7 L-7,0 Z" fill="var(--c2)"/>`)}世界·可交换</span><span>${sw(`<path d="M0,-7 L7,0 L0,7 L-7,0 Z" fill="var(--c3)"/>`)}世界·互斥</span>` +
     `<span>${sw(`<rect x="-6" y="-6" width="12" height="12" fill="var(--unknown)"/>`)}未分类</span><span>${sw(`<rect x="-5" y="-5" width="10" height="10" rx="5" fill="var(--display)"/>`)}显示数据</span>` +
@@ -396,8 +398,11 @@ function panelAction(n) {
   const conf = [...OUT[n.id], ...IN[n.id]].filter(e => e.kind === "conflict");
   const fences = [...OUT[n.id], ...IN[n.id]].filter(e => e.kind === "fence");
   const li = (e, sid) => { const s = N[sid]; return `<li>${link(sid, stateName(s))} <span class="muted">${esc(stateTag(s))} · ${esc(reachLabel(s.reach))}</span> · ${link(e.id, "边")}<br><span class="note">${esc(e.desc)}</span></li>`; };
-  return `<h2>${esc(n.label)}</h2><p>${badge(nodeColor(n), CLASS_LABEL[n.class])}<span class="muted">行为${sampleTag(n)}</span></p>` +
-    kv([["标识", `<code>${esc(n.name)}</code>`], ["所在段", segLink(n.segment)], ["区域", esc(AREA_LABEL[n.area] || n.area)], ["交互类", esc(n.group)], ["原版出处", `<code>${esc(n.where)}</code>`], ["来源", esc(n.source)]]) +
+  const FENCE_ROLE = { writer: "写入端 writer", reader: "读取端 reader", "writer+reader": "读写双方 writer+reader" };
+  const fenceBadge = n.mem_fence ? badge(cssv("fence"), `mem_fence · ${FENCE_ROLE[n.mem_fence_role] || n.mem_fence_role || "屏障"}`) : "";
+  const fenceKeysHtml = n.mem_fence_keys && n.mem_fence_keys.length ? n.mem_fence_keys.map(k => `<code>${esc(k)}</code>`).join(" ") : "";
+  return `<h2>${esc(n.label)}</h2><p>${badge(nodeColor(n), CLASS_LABEL[n.class])}${fenceBadge}<span class="muted">行为${sampleTag(n)}</span></p>` +
+    kv([["标识", `<code>${esc(n.name)}</code>`], ["所在段", segLink(n.segment)], ["区域", esc(AREA_LABEL[n.area] || n.area)], ["交互类", esc(n.group)], ["mem_fence 键", fenceKeysHtml], ["原版出处", `<code>${esc(n.where)}</code>`], ["来源", esc(n.source)]]) +
     `<h3>描述</h3><p>${esc(n.desc)}</p>` +
     `<h3>分类理由</h3><p>${esc(n.class_reason)}</p>${n.why ? `<p class="muted">${esc(n.why)}</p>` : ""}` +
     `<h3>为何等价于串行（D071）</h3><div class="serial${n.serial_pending ? " pending" : ""}">${esc(n.serial)}</div>` +
@@ -463,7 +468,7 @@ function panelViol(v) {
 }
 function panelEdge(e) {
   const color = e.kind === "conflict" ? cssv("conflict") : e.kind === "fence" ? cssv("fence") : e.kind === "write" ? nodeColor(N[e.to]) : e.kind === "barrier" ? cssv("sync") : cssv("read");
-  return `<h2>${EDGE_LABEL[e.kind]}边</h2><p>${badge(color, EDGE_LABEL[e.kind])}${e.layer === "display" ? badge(cssv("display"), "显示数据") : ""}${sampleTag(e)}</p>` +
+  return `<h2>${EDGE_LABEL[e.kind]}边</h2><p>${badge(color, EDGE_LABEL[e.kind])}${e.mem_fence ? badge(cssv("fence"), "mem_fence (D071)") : ""}${e.layer === "display" ? badge(cssv("display"), "显示数据") : ""}${sampleTag(e)}</p>` +
     kv([["从", `${KIND_LABEL[N[e.from].kind]} ${nodeLink(e.from)}`], ["到", `${KIND_LABEL[N[e.to].kind]} ${nodeLink(e.to)}`],
         ["合并算子", e.merge ? esc(MERGE_LABEL[e.merge]) : ""], ["冲突类型", e.types ? esc(e.types.join("、")) : ""],
         ["依赖的键", e.kind === "fence" ? `<code>${esc(e.table + "." + e.key)}</code>` : ""]]) +
@@ -475,15 +480,18 @@ function showOverview() {
   const acts = G.nodes.filter(n => n.kind === "action");
   const cnt = c => acts.filter(n => n.class === c).length;
   const conf = G.edges.filter(e => e.kind === "conflict"), fen = G.edges.filter(e => e.kind === "fence");
+  const mfn = acts.filter(n => n.mem_fence);
   const pend = acts.filter(n => n.serial_pending);
   const unk = G.nodes.filter(n => n.kind === "state" && n.partition === "unknown");
   document.getElementById("panel").innerHTML = `<h2>总览</h2>` +
     kv([[CLASS_SHORT[1], `${cnt(1)} 个行为（本地立即执行）`], [CLASS_SHORT[2], `${cnt(2)} 个行为（本地执行、权威归约）`], [CLASS_SHORT[3], `${cnt(3)} 个行为（读版本校验或租约）`],
         ["段", `${SEGS.length} 个`], ["冲突边", `${conf.length} 条`], ["写后读依赖", `${fen.length} 条`],
+        ["mem_fence 行为", `${mfn.length} 个（D071 屏障）`],
         ["违例", VIOL.length ? `<span class="warn">${VIOL.length} 条</span>` : "0"],
         ["未分类键", unk.length ? `<span class="warn">${unk.length} 个</span>` : "0"], ["缺可串行化理由", pend.length ? `<span class="warn">${pend.length} 个</span>` : "0"]]) +
     `<h3>段</h3><ul class="refs">${SEGS.map(s => `<li>${link("seg:" + s.id, s.label)} <span class="muted">${acts.filter(n => segOf(n) === s.id).length} 个行为</span></li>`).join("")}</ul>` +
     `<h3>3 类行为</h3><ul class="refs">${acts.filter(n => n.class === 3).map(n => `<li>${link(n.id)} <span class="muted">${esc(n.segment)}</span></li>`).join("") || "<li class=muted>无</li>"}</ul>` +
+    (mfn.length ? `<h3>mem_fence 屏障节点（D071 补充）</h3><ul class="refs">${mfn.map(n => `<li>${link(n.id)} <span class="muted">${esc(n.mem_fence_role || "fence")} · ${(n.mem_fence_keys || []).length} 个共享状态键</span></li>`).join("")}</ul>` : "") +
     `<h3>冲突边</h3><ul class="refs">${conf.map(e => `<li>${link(e.id, `${N[e.from].label} ↔ ${N[e.to].label}`)}（${esc(e.types.join("、"))}）</li>`).join("") || "<li class=muted>无</li>"}</ul>` +
     (fen.length ? `<h3>写后读依赖</h3><ul class="refs">${fen.map(e => `<li>${link(e.id, `${N[e.from].label} → ${N[e.to].label}`)}</li>`).join("")}</ul>` : "") +
     (VIOL.length ? `<h3 class="warn">违例（D076）</h3><ul class="refs">${VIOL.map(v => `<li>${link(v.id, VIOL_LABEL[v.kind] || v.kind)}：${esc(v.desc.slice(0, 40))}…${v.sample ? " <span class=muted>（样例）</span>" : ""}</li>`).join("")}</ul>` : "") +

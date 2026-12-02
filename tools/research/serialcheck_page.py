@@ -46,6 +46,9 @@ RUNS = [
 def build(work: Path) -> tuple[dict, list[str]]:
     partition = sg.load_partition(HERE / "seat_state.tsv")
     traces = [json.loads((HERE / "seat_trace.json").read_text(encoding="utf-8"))]
+    combat_trace = HERE / "combat_trace.json"
+    if combat_trace.exists():
+        traces.append(json.loads(combat_trace.read_text(encoding="utf-8")))
     errors = []
     for run, label, expect in RUNS:
         paths = sorted((RUNS_DIR / run).glob("serialtrace-*.json"))
@@ -56,7 +59,7 @@ def build(work: Path) -> tuple[dict, list[str]]:
         (work / f"{run}-report.md").write_text(sc.report_md(run, sc.load_traces(paths), checker, label), encoding="utf-8")
         traces += [tdoc, vdoc]
     graph = sg.build(partition, traces)
-    graph["meta"]["title"] = "同步计算图（D070–D076）：perseat 追踪 + serialcheck 运行时轨迹"
+    graph["meta"]["title"] = "同步计算图（D070–D076）：perseat + combatgraph 追踪 + serialcheck 运行时轨迹"
     graph["meta"]["partition"] = {"path": "tools/research/seat_state.tsv", "rows": len(partition), "sample": False}
     return graph, errors
 

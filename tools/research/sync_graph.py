@@ -247,6 +247,11 @@ def build(partition: dict, traces: list[dict], sample: bool = False) -> dict:
                 "serial": a.get("serial") or PENDING_SERIAL, "serial_pending": not a.get("serial"),
                 "source": src, "sample": tsample,
             }
+            if "mem_fence" in a:
+                node["mem_fence"] = bool(a["mem_fence"])
+                node["mem_fence_role"] = a.get("mem_fence_role") or ("writer" if node["mem_fence"] else "none")
+                if a.get("mem_fence_keys"):
+                    node["mem_fence_keys"] = list(a["mem_fence_keys"])
             for kind in ("read", "write"):
                 for it in a.get(kind + "s", []):
                     table, key = normalize(it["table"], it.get("key") or "*")
@@ -283,13 +288,16 @@ def build(partition: dict, traces: list[dict], sample: bool = False) -> dict:
                               "merge": None, "layer": "", "sample": tsample})
         for fz in trace.get("fences", []):
             table, key = normalize(fz["table"], fz.get("key") or "*")
-            edges.append({
+            fe = {
                 "id": f"fence:{fz['from']}:{fz['to']}:{table}.{key}", "kind": "fence",
                 "from": f"action:{fz['from']}", "to": f"action:{fz['to']}",
                 "desc": fz.get("note") or (f"写后读依赖（屏障点）：{fz['from']} 写下 {table}.{key}，{fz['to']} 随后读它且结果受其影响，"
                                            "二者必须按此先后执行（D071 补充）。"),
                 "merge": None, "layer": "", "table": table, "key": key, "sample": tsample,
-            })
+            }
+            if fz.get("mem_fence"):
+                fe["mem_fence"] = True
+            edges.append(fe)
 
     edges.extend(conflict_edges(nodes, edges))
     seg_list = order_segments(list(segments.values()), [n for n in nodes.values() if n["kind"] == "sync"])
