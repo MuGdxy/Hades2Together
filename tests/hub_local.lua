@@ -734,6 +734,24 @@ test("claim: after a world reinstall the guest sets its garden plots up again fr
   eq(plot.SeedName, nil); eq(plot.ReadyForHarvest, false, "the new world's values")
 end)
 
+test("departure: a seat's retail block removed outside any seat's task (after StartNewRun) is cleared (p7 rule)", function()
+  local SeatBlock = env.import("hack/seat_block.lua")
+  local game = setmetatable({ session = Session.new("serve") }, { __index = SeatBlock.methods })
+  local target = 1
+  game.SeatBlockTarget = function() return target, false end
+  game.StockSeat = function() return 1 end
+  local engine = {}
+  local function addBlock(a) engine[a.Name] = true end
+  local function removeBlock(a) engine[a.Name] = nil end
+  game:SeatInputBlockCall(addBlock, true, { Name = "StartOver" }) -- StartOver in the departing seat's task
+  eq(engine.StartOver, true, "the stock seat's holding started: engine block")
+  eq(game:SeatStockBlocks(1).reasons["stock:StartOver"], true, "seat 1 holds it")
+  target = nil -- StartNewRun: a new CurrentRun, no seat subject
+  game:SeatInputBlockCall(removeBlock, false, { Name = "StartOver" })
+  eq(engine.StartOver, nil, "engine block removed")
+  eq(game:SeatStockBlocks(1), nil, "seat 1 no longer holds it")
+end)
+
 -- ---- presence relay (H3, D073 display data) ---------------------------------------------
 test("presence: the authority relays the other seats' newest positions, only when changed", function()
   local g, game = authority()
