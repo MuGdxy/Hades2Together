@@ -172,7 +172,7 @@ D074：为了网络流稳定（不出现带宽突增），状态数据总是提�
    - 各访客清空个人增量（§2.3），回木偶模式。
    - 权威载 `Hub_Main`：世界分区加各席个人分区就是它的 `GameState`（席位上下文交换，D047 P4 加 perseat 的字段）。会话全局设为“同步点之前就在 Hub”（`CurrentHubRoom` 已设，走 `DeathAreaRoomTransition`，不再播回营演出）。各席单位放在中转来的位置。
    - 访客跟随载图，进房屏障（D036）在 Hub 的 `DeathAreaRoomTransition` 末尾加一个挂起点（Hub 现在没有屏障，§5.3）。
-4. **执行**：权威在发起者上下文里跑原版（`Game:RunStockUse`），对话按 dialog 的共享播放：所有席都画，发起者推进，选项走 D057 投票。
+4. **执行**（D078：权威不做显示与人机交互）：权威在发起者上下文里只执行状态部分的原版数据函数（对白记录与选项状态、`HandleGhostAdminPurchase` 的扣料与 `AddWorldUpgrade`、`StartOver` 的 `EndRun`/`StartNewRun`），界面、台词与演出由各客户端在自己窗口里按键呈现（对话由 dialog 的共享对话呈现：所有席都画，发起者推进，选项走 D057 投票）。权威上原版自带的演出（如回营的 `StartDeathLoop` 演出）由 authlean 任务按追踪器判定的“只演出”函数替换为等时长空操作，本任务不在权威上新增任何界面或演出。
 5. **结束**：对话回到 idle、界面关闭或购买完成，权威发 `room.mode = local`，各席回本地（§2.2 第 4 条：落在原地）。
    出发的第 5 步不同：执行的是 `UseEscapeDoor` → `StartOver` → 新一夜的第一间房，本来就是木偶模式，不回本地。每席个人装备（武器、形态、塔罗、信物、使魔）由各自的个人分区在开局时装到各自英雄（D058-4，P2 的 `createSeatHero` 在该席上下文里跑原版 `RunLogic.lua:481–484`）。
 
