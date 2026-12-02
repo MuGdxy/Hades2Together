@@ -102,7 +102,7 @@ if check then
   local f = io.open(out, "rb")
   local disk = f and f:read("*a") or ""
   if f then f:close() end
-  if disk:gsub("", "") ~= text then failures = failures + 1; print("CHECK " .. out .. " differs; rerun without --check")
+  if disk:gsub("\r", "") ~= text then failures = failures + 1; print("CHECK " .. out .. " differs; rerun without --check")
   else print("CHECK " .. out .. " up to date") end
 else
   local f = assert(io.open(out, "wb"))
