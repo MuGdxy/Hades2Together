@@ -1203,8 +1203,9 @@ function Invoke-TrioAction([string[]]$Words) {
                 ($Words.Count -in 4, 5 -and $Words[1] -ceq 'queue' -and $Words[2] -cmatch $name -and $Words[3] -cmatch $name -and ($Words.Count -eq 4 -or $Words[4] -cin '1', '2')) -or
                 ($Words.Count -in 3, 4, 5 -and $Words[1] -ceq 'spawn' -and $Words[2] -cmatch $name -and ($Words.Count -eq 3 -or $Words[3] -cin '1', '2') -and ($Words.Count -lt 5 -or $Words[4] -cmatch $name)) -or
                 ($Words.Count -eq 4 -and $Words[1] -ceq 'play' -and $Words[2] -cmatch $name -and $Words[3] -cmatch $name) -or
+                ($Words.Count -in 5, 6 -and $Words[1] -ceq 'record' -and $Words[2] -cin '1', '2' -and $Words[3] -cin 'text', 'choice' -and $Words[4] -cmatch $name -and ($Words.Count -eq 5 -or $Words[5] -cmatch $name)) -or
                 ($Words.Count -eq 4 -and $Words[1] -ceq 'bring' -and $Words[2] -cin '1', '2' -and $Words[3] -cmatch $name)
-            if (!$ok) { throw 'Use trio npc queue <NPC> <TextLines> [seat] | spawn <NPC> [seat] [variant] | play <NPC> <TextLines> | bring <1|2> <NPC> | list.' }
+            if (!$ok) { throw 'Use trio npc queue <NPC> <TextLines> [seat] | spawn <NPC> [seat] [variant] | play <NPC> <TextLines> | record <1|2> text|choice <TextLines> [value] | bring <1|2> <NPC> | list.' }
             $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
             if (!$reply.ok) { throw "trio npc: $($reply.header)" }
             return $reply

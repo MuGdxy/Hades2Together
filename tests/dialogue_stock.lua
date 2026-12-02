@@ -233,6 +233,12 @@ test("npc queue: the stock eligibility decides; a seat's queue is that seat's", 
   eq(ok, nil); eq(why, "npc NPC_Test_01 has no InteractTextLineSets.Nope")
   assert(game:TestNpcQueue("NPC_Test_01", "TestTalk01", 2))
   eq(npc.H2TQueued[2].Name, "TestTalk01"); eq(npc.NextInteractLines, nil, "not the other seats' next line")
+  -- npc record: a seat's own record as a pre-state, through perseat's write entry.
+  local Personal = env.import("hack/seat_personal.lua")
+  local P = game:SeatContext().personal
+  assert(game:TestNpcRecord(2, "choice", "TestPrior01", "Choice_Yes"))
+  eq((Personal.value(P, stock, 2, "GameState", "TextLinesChoiceRecord") or {}).TestPrior01, "Choice_Yes")
+  eq((Personal.value(P, stock, 1, "GameState", "TextLinesChoiceRecord") or {}).TestPrior01, nil, "only seat 2's")
   local rows, pickups = game:TestNpcList()
   eq(#pickups, 0)
 end)

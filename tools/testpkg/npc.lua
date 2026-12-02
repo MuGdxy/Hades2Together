@@ -25,6 +25,12 @@
 --       PlayTextLines(npc, lines) started in a stock task no seat's action
 --       owns, as an encounter or room event starts one. Any *TextLineSets of
 --       the NPC.
+--   npc record <seat> text|choice <TextLines> [value]
+--       pre-state of a seat's own dialogue record (D068-1: non main story
+--       records are per seat): GameState.TextLinesRecord[<TextLines>] = true
+--       (text) or GameState.TextLinesChoiceRecord[<TextLines>] = <value> (choice),
+--       written into that seat's partition through perseat's one write entry
+--       Game:SeatPersonalApply (a world path is refused there).
 --   npc bring <seat> <NPC>
 --       the stock Teleport of the seat's hero next to the NPC (within the
 --       stock use reach), so the seat's use reaches it.
@@ -178,6 +184,16 @@ function Game:TestNpcPlay(target, linesName)
   return npc
 end
 
+function Game:TestNpcRecord(seat, kind, linesName, value)
+  if type(self.SeatPersonalApply) ~= "function" then return nil, "no per-seat partitions (perseat)" end
+  local key = kind == "text" and "TextLinesRecord" or "TextLinesChoiceRecord"
+  local result, why = self:SeatPersonalApply(seat, { { op = "set", path = { "GameState", key, linesName },
+    value = kind == "text" and true or value } })
+  if not result then return nil, why end
+  if type(result.refused) == "table" and result.refused[1] then return nil, tostring(result.refused[1]) end
+  return result
+end
+
 function Game:TestNpcBring(seat, target)
   local g = rom.game
   local npc = self:TestFindNpc(target)
@@ -229,7 +245,7 @@ function Npc.npc(console, words, handlers)
   local tail
   words, tail = request(words)
   local game = handlers.game
-  local usage = "ERR usage: npc queue <NPC> <TextLines> [seat] | npc spawn <NPC> [seat] [variant] | npc play <NPC> <TextLines> | npc bring <seat> <NPC> | npc list" .. tail
+  local usage = "ERR usage: npc queue <NPC> <TextLines> [seat] | npc spawn <NPC> [seat] [variant] | npc play <NPC> <TextLines> | npc record <seat> text|choice <TextLines> [value] | npc bring <seat> <NPC> | npc list" .. tail
   if not Session.isAuthority(console.session) or not game then return "ERR npc requires local authority" .. tail end
   local verb = words[2]
   if verb == "list" and #words == 2 then
@@ -262,6 +278,13 @@ function Npc.npc(console, words, handlers)
     local ok, npc, why = pcall(game.TestNpcPlay, game, words[3], words[4])
     if not ok or not npc then return "ERR npc play " .. (tostring(why or npc):gsub("%s", "_")) .. tail end
     return ("OK npc play npc=%s id=%d lines=%s%s"):format(npc.Name, npc.ObjectId, words[4], tail)
+  end
+  if verb == "record" and (#words == 5 or #words == 6) and tonumber(words[3]) and (words[4] == "text" or words[4] == "choice")
+    and valid(words[5]) and (words[4] == "text" or valid(words[6] or "")) then
+    local ok, result, why = pcall(game.TestNpcRecord, game, tonumber(words[3]), words[4], words[5], words[6])
+    if not ok or not result then return "ERR npc record " .. (tostring(why or result):gsub("%s", "_")) .. tail end
+    return ("OK npc record seat=%s %s=%s value=%s version=%s%s"):format(words[3], words[4], words[5], tostring(words[6] or "true"),
+      tostring(result.version), tail)
   end
   if verb == "bring" and #words == 4 and tonumber(words[3]) and valid(words[4]) then
     local seat = tonumber(words[3])
