@@ -59,6 +59,51 @@ unit id=<id> name=<名> hp=<Health> maxHp=<MaxHealth> pct=<Health/MaxHealth> arm
 - 控制台 `player add`（开发用，无客户端的名册席）不经过这道门；没有游戏世界可问的服务器（只测网络的离线夹具）不设门，读回 `open`。
 - **复制**（perseat 已实现）：新身份第一次被用到时（`playerOf`），在在线、已有状态的其他玩家中按身份哈希选一名，深拷贝其个人分区（世界条目除外）；没有可复制的人时用模板。读回 `seatPersonal copied=<n> origins=<身份><来源>,...`（`trio wallet` 末行）。离线：`tests/seat_personal.lua`。
 
+## 6. 测试
+
+- 离线（local 层，原版脚本）：`tests/enemy_scale.lua`（`python tests/all.py -k enemy_scale`）：配置取值；原版 `SetupUnit` 下 1/2/3 人的 `MaxHealth`、`SetupAI` 等待时已放大、与敌人生命誓约叠加、护甲与遭遇护甲加成、NPC 不缩放；克洛诺斯（`SetupEvents` 覆盖血量）的 `MaxHealth`、阶段 `NewMaxHealth` 与誓约版覆盖、血线分数不变、原版数据模板不变；D086：开战按当时人数锁定、战斗中人数变化不改在场与后续波次、召唤遭遇共用锁、下一场重新锁定、开战前出场的单位在开战时一次性套上且百分比不变、死亡单位不动；伤害系数经原版 `CalculateDamageMultipliers` 只放大打英雄的伤害，每场固定；关闭时不缩放。
+- 离线：`tests/join_gate.lua`（`python tests/all.py -k join_gate`）：`Session.admit` 规则表；服务器把夜里的新身份挂起（`queue`、无席、不握手超时、读回）、回到十字路口即入座、名册内身份随时重连、排队中的帧被拒、同名只排一个、无世界时 `loading`；`Game:JoinFacts` 读十字路口、全新世界、H2T 恢复、首次保存；客户端收 `queue` 不断开、`welcome` 入座。
+- 离线（D088）：`tests/closure.lua`（原版世界 + 真实席位上下文）：剔除规则、编解码与篡改拒绝、分片；带闭包加入覆盖个人记录且世界键/剧情钥匙/主线句不写入；离开时闭包只含个人键；CLI 指定克隆与默认随机；窗口文件写入/带一次/改名 adopted、Saved Games 路径拒绝；`Play` 带一次、收回执改名、离开写文件、不重连。`tests/join_gate.lua` 的 L/C：服务器拼片→采纳→回执，leave 只发给该席并断开、该席离线；客户端拼片与回执。
+- 实机：`tools/trio/live-scale.ps1`（`trio run` 内），见 §7；D088：`tools/trio/live-closure.ps1`（K1–K5），见 §7。新身份用 `tools/trio/newcomer.lua`（texlua + luasocket 的真实网络客户端：真实 hello、排队/入座读回、入座后按 D080 持续发 `up` 帧）。
+
+## 7. 实机读回
+
+trio 第 2 套，录像发布在展示页（`--key scale/live`、`scale/closure`，同类型只保留最新）。真实 Saved Games 13 个文件前后一致（每次 `trio run` 的比对）。
+
+D086/D087（`tools/trio/live-scale.ps1`，13/13）：
+
+| 项 | 前态 | 动作 | 后态读回 |
+| --- | --- | --- | --- |
+| D1 | 重置到安全房，席 2 离线（1 席在线） | `trio enter F_Combat01` | 锁 `F_Combat01/FIntroFight online=1 hp=1`；Brawler 255/255，k=1 |
+| D2 | D1 + `strike 1 200`（Brawler 55/255） | `trio net 2 rejoin`（2 席在线） | Brawler 仍 55/255、锁不变；两访客读到同一 mhp |
+| D3 | D2（2 席在线，本场按 1 人锁定） | `trio env kill-all`（下一波） | 4 个 Guard 60/60，k=1，同一把锁 |
+| D4 | 两席在线 | `trio enter F_Combat02` | 新锁 `online=2 hp=1.5`；Screamer 130→195；两访客一致 |
+| B1 | 无 | `reset new F_Boss01 --preset P2`，开场对白由 CLI 推进 | Hecate 6050→9075（锁 online=2）；血线 `1:0.66,3:0.33,5:0` |
+| B2 | B1 + `boss hp 70%` | `trio net 2 leave` | Hecate 6353/9075 不变 |
+| B3 | B2 | `trio net 2 rejoin` | 不变；两访客一致 |
+| B4 | B3 | `trio boss phase 2` | 第 2 段，pct 0.6599 ≤ 0.66；4 个召唤 LightRanged 70→105，沿用守卫的锁（inherited=1） |
+| J1 | F_Boss01（一夜中） | 新身份 Newcomer 的 hello（`newcomer.lua`） | `queued reason=night`，不入座，`join queued=Newcomer:night` |
+| J2 | J1 | `net 2 leave` + `rejoin` | `Guest2:known:2`，Newcomer 仍排队 |
+| J3 | 席 1 777、席 2 333；两席 1 点生命，席 1 倒地 | `trio hurt 2 5`（原版回营） | 权威到 `Flashback_Hub_Main`（首次死亡的十字路口，在原版 `HubRoomData` 里）；`Newcomer:hub:3` 入座，钱包复制自 Guest1（777） |
+| J4 | J3 | `wallet set 3 MetaCurrency 5` | 席 3 = 5，Guest1 仍 777 |
+| J5 | J3 | newcomer 关闭连接 | 席 3 `offline/closed` |
+
+D088（`tools/trio/live-closure.ps1`，5/5）：
+
+| 项 | 前态 | 动作 | 后态读回 |
+| --- | --- | --- | --- |
+| K1 | 席 2 世界 MetaCurrency=333、离线；访客 2 的闭包文件（`tools/trio/closure.lua make`）：MetaCurrency=4242 + 剧情钥匙 HadesSpearPoints + 世界键 WorldUpgrades + 主线句 CerberusBossOutro01 + 个人句 | `trio net 2 rejoin` | 席 2 MetaCurrency=4242、个人句 true；主线句/世界键/世界库存不变；`dropped=3`；访客 `closureFile state=adopted`，文件改名 `.adopted` |
+| K2 | 席 2 MetaCurrency=555 | `trio leave 2` | `Guest2.h2tclosure` 45 个个人键、`notPersonal=none`、MetaCurrency=555、无剧情钥匙/世界键/主线句；摘要与权威发出的一致；席 2 `offline/closed` |
+| K3 | K2 | `trio net 2 rejoin` | 带回一次并采纳，MetaCurrency 仍 555，文件改名 |
+| K4 | 席 1 777、席 2 333，两席倒地回营（Hub_Main） | 全新身份 Newcomer 加入 | 入座，默认随机克隆 Guest1（777） |
+| K5 | K4；`trio clone Picked 2`（按身份哈希默认会选 Guest1） | 全新身份 Picked 加入 | `Picked<Guest2`，钱包 333 |
+
+调试中发现并在根源处修掉的（每轮都录像发布）：调用前乘数据被 `SetupEvents` 覆盖、`SetupUnit` 返回点晚于单位参战（§2）；残缺闭包删键致原版报错（§8）；规范文本按进程 locale 排序致跨进程摘要不一致（下）；守卫开场对白挡住战斗（前态用 CLI 推进）；测试脚本本身的问题（PowerShell 单元素数组的 `.Count`、`$Matches` 被覆盖、同名变量）。
+
+**跨进程摘要（`gameplay/seat_state.lua`）**：`SeatState.encode` 原来用 Lua 的字符串 `<` 排序键，它是 C 的 `strcoll`，随进程 locale 变化：游戏进程不分大小写（`NPCInteractions` 与 `NewKeepsakeItem` 的顺序与字节序相反），离线 Lua 按字节。现在按字节比较，所有摘要与进程、窗口语言（D065）无关（`tests/closure.lua` 切换 collate locale 比较）；旧版本写下的 H2T 存档摘要恢复时会报一次 digest mismatch。
+
+**边界（不在本任务修）**：回营后访客不跟进十字路口（hub 任务）；trio run 结束时自动重启恢复。
+
 ## 8. 玩家带自己的状态进出（D088）
 
 用户决定 D088：玩家带自己的个人闭包进出会话；加入时剔除影响主线的部分再覆盖该世界里这名玩家的个人记录，没带就用世界里存的，全新号才克隆；克隆默认随机，CLI 可指定。
@@ -69,14 +114,3 @@ unit id=<id> name=<名> hp=<Health> maxHp=<MaxHealth> pct=<Health/MaxHealth> arm
 - **克隆**：全新身份第一次被用到时按 D058-7 复制一名在线玩家（默认按身份哈希随机）；`clone <名> <席|身份|random>`（控制台、`trio clone`）预先指定来源，该玩家在线且有状态时用它。
 - **读回**：权威 `status.txt` 每席一行 `closure seat=<s> sent=<n> lastSent=<id>:<身份>:<字节>:<摘要> adopted=<n> lastAdopt=adopted:<身份><<闭包里的身份>:applied=:refused=:dropped=:<摘要>|refused:<原因> dropped=<路径,...>`；访客 `view-status.txt` 的 `closureFile state=none|sent|adopted|refused|written|write-failed sentId= sentBytes= sentDigest= ack=<result:applied:refused:dropped> path= bytes= digest= keys= why=`。
 - **协议**（`protocol/messages.lua`）：`closure {id,i,n,s}`（双向，每片 ≤ 48 KB，最多 64 片）、`closureAck {id,result,applied,refused,dropped}`、`leave {}`；访客发送白名单加 `closure`、`leave`。
-
-## 6. 测试
-
-- 离线（local 层，原版脚本）：`tests/enemy_scale.lua`（`python tests/all.py -k enemy_scale`）：配置取值；原版 `SetupUnit` 下 1/2/3 人的 `MaxHealth`、`SetupAI` 等待时已放大、与敌人生命誓约叠加、护甲与遭遇护甲加成、NPC 不缩放；克洛诺斯（`SetupEvents` 覆盖血量）的 `MaxHealth`、阶段 `NewMaxHealth` 与誓约版覆盖、血线分数不变、原版数据模板不变；D086：开战按当时人数锁定、战斗中人数变化不改在场与后续波次、召唤遭遇共用锁、下一场重新锁定、开战前出场的单位在开战时一次性套上且百分比不变、死亡单位不动；伤害系数经原版 `CalculateDamageMultipliers` 只放大打英雄的伤害，每场固定；关闭时不缩放。
-- 离线：`tests/join_gate.lua`（`python tests/all.py -k join_gate`）：`Session.admit` 规则表；服务器把夜里的新身份挂起（`queue`、无席、不握手超时、读回）、回到十字路口即入座、名册内身份随时重连、排队中的帧被拒、同名只排一个、无世界时 `loading`；`Game:JoinFacts` 读十字路口、全新世界、H2T 恢复、首次保存；客户端收 `queue` 不断开、`welcome` 入座。
-- 离线（D088）：`tests/closure.lua`（原版世界 + 真实席位上下文）：剔除规则、编解码与篡改拒绝、分片；带闭包加入覆盖个人记录且世界键/剧情钥匙/主线句不写入；离开时闭包只含个人键；CLI 指定克隆与默认随机；窗口文件写入/带一次/改名 adopted、Saved Games 路径拒绝；`Play` 带一次、收回执改名、离开写文件、不重连。`tests/join_gate.lua` 的 L/C：服务器拼片→采纳→回执，leave 只发给该席并断开、该席离线；客户端拼片与回执。
-- 实机：`tools/trio/live-scale.ps1`（`trio run` 内），见 §7；D088：`tools/trio/live-closure.ps1`（K1–K5），见 §7。新身份用 `tools/trio/newcomer.lua`（texlua + luasocket 的真实网络客户端：真实 hello、排队/入座读回、入座后按 D080 持续发 `up` 帧）。
-
-## 7. 实机读回
-
-（见下方运行记录。）
