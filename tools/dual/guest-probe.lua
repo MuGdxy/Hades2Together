@@ -361,8 +361,23 @@ do
     local useId = tonumber(line:match("^%d+ use (%d+)$") or "")
     if useId then
       local obj = g.MapState and g.MapState.ActiveObstacles and g.MapState.ActiveObstacles[useId]
+      -- A garden plot is its GameState.GardenPlots entry once set up (SetupGardenPlot).
+      local plots = g.GameState and g.GameState.GardenPlots
+      if (type(obj) ~= "table" or not obj.OnUsedFunctionName) and type(plots) == "table" and type(plots[useId]) == "table"
+        and plots[useId].OnUsedFunctionName then obj = plots[useId] end
       local hero = g.CurrentRun and g.CurrentRun.Hero
-      if type(obj) ~= "table" or not obj.OnUsedFunctionName then return reply("err no usable object " .. useId) end
+      if type(obj) ~= "table" or not obj.OnUsedFunctionName then
+        local n = 0
+        for _ in pairs(g.MapState and g.MapState.ActiveObstacles or {}) do n = n + 1 end
+        local p = type(plots) == "table" and plots[useId]
+        local fields = {}
+        for k, v in pairs(type(p) == "table" and p or {}) do fields[#fields + 1] = tostring(k) .. "=" .. tostring(v) end
+        table.sort(fields)
+        return reply(("err no usable object %d map=%s activeObstacles=%d garden=%s plot=%s"):format(useId,
+          tostring(type(g.CurrentHubRoom) == "table" and g.CurrentHubRoom.Name), n,
+          tostring(g.GameState and g.GameState.WorldUpgrades and g.GameState.WorldUpgrades.WorldUpgradeGarden),
+          #fields > 0 and table.concat(fields, ","):sub(1, 300) or "none"))
+      end
       if not hero or not hero.ObjectId then return reply("err no local hero") end
       pcall(g.Teleport, { Id = hero.ObjectId, DestinationId = useId })
       local fn = g[obj.OnUsedFunctionName]
