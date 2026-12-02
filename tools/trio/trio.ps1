@@ -441,6 +441,39 @@ function Get-TrioIsolation($Info) {
     return $rows
 }
 
+# D040 screenshot guard readback (shotiso, `trio shots`), per instance since it
+# started: shotGuard = armed:<why>|off:<why> (src/hack/shot_guard.lua via the
+# probes), refused = the engine's own count of refused screenshots
+# (App.cpp:721 "CheckBugReporter: screenshot was requested, but no screenshot
+# was captured."), written = screenshots the engine still saved ("Screenshot
+# marked ready: <path>" / "Saved Screenshot to <path>", with the paths),
+# scriptErrors = stock script errors ("Script error:", LuaExt.cpp). The
+# engine log is the instance's own Ship\Hades II.log (/alternateloglocation).
+function Get-TrioShots($Info) {
+    $rows = [ordered]@{}
+    foreach ($name in $script:TrioNames) {
+        $guard = if ($name -ceq 'server') {
+            (Read-DualFields ((Read-DualText "$(Get-TrioProfile $Info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')).shotGuard
+        } else { (Read-DualFields (Read-DualText "$(Get-TrioProfile $Info $name)\dual-probe-state.txt")).shotGuard }
+        $row = [ordered]@{ shotGuard = $guard; refused = 0; written = 0; writtenPaths = @(); scriptErrors = 0 }
+        $log = "$($Info.Root)\$name\Ship\Hades II.log"
+        if (Test-Path -LiteralPath $log) {
+            $text = ''
+            try {
+                $stream = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite, Delete')
+                try { $text = (New-Object IO.StreamReader($stream)).ReadToEnd() } finally { $stream.Dispose() }
+            } catch { $row.logError = $_.Exception.Message }
+            $row.refused = [regex]::Matches($text, 'screenshot was requested, but no screenshot was captured').Count
+            $written = @([regex]::Matches($text, '(?:Screenshot marked ready|Saved Screenshot to):? (\S[^\r\n]*)') | ForEach-Object { $_.Groups[1].Value.Trim() })
+            $row.written = $written.Count
+            $row.writtenPaths = $written
+            $row.scriptErrors = [regex]::Matches($text, 'Script error:').Count
+        } else { $row.logError = 'no Hades II.log' }
+        $rows[$name] = $row
+    }
+    return $rows
+}
+
 # Network readback of one seat (audit B #3/#4, `trio net`): the server's
 # `net seat=<n>` and `netClosed` lines, roomSync, the room, and the guest's
 # net-test-state.txt (tools/dual/guest-probe.lua).
@@ -601,6 +634,85 @@ function Invoke-TrioHealthCheck($Info, $Result, [string]$When) {
     return Repair-Trio $Info $reason
 }
 
+# ------------------------------------------------------ real Saved Games ----
+# D040 guard (shotiso): no trio instance writes into the user's real Saved
+# Games\Hades II (the game resolves it with the known folder Saved Games, not
+# USERPROFILE; stock script errors used to leave screenshots there). Taking
+# the lock (trio run, trio reload --owner) hashes every file and lists every
+# folder there (tools/trace/isolation.py snapshot); the end of the run, or
+# trio release, compares. Any added, removed or changed file or folder fails
+# the run (exit 3 unless the command already failed) and the readback lists it
+# (savedGames.added/changed/removed/dirsAdded, savedGames.screenshots); both
+# snapshots stay in <store>\savedgames\violation-<utc>-*.json. A guard that
+# cannot run fails the same way. H2T_SAVED_GAMES_DIR points it elsewhere
+# (offline tests, tests/trio_savedgames.ps1).
+function Get-TrioSavedGamesPath([string]$Store, [string]$Token, [string]$Which) {
+    $dir = Join-Path $Store 'savedgames'
+    $null = New-Item -ItemType Directory -Path $dir -Force
+    return Join-Path $dir "$($Token -replace '[^\w-]', '_')-$Which.json"
+}
+
+function Invoke-TrioIsolationPy([string[]]$Arguments) {
+    $python = (Get-Command python.exe -ErrorAction Stop).Source
+    $script = (Resolve-Path "$PSScriptRoot/../trace/isolation.py").Path
+    $ErrorActionPreference = 'Continue'
+    $out = & $python -I $script @Arguments 2>&1 | ForEach-Object { "$_" }
+    return [pscustomobject]@{ code = $LASTEXITCODE; text = ($out -join "`n") }
+}
+
+# At lock take: the baseline. Returns the readback row (files counted) or an error row.
+function Save-TrioSavedGamesBaseline([string]$Store, [string]$Token) {
+    try {
+        $r = Invoke-TrioIsolationPy @('snapshot', (Get-TrioSavedGamesPath $Store $Token 'take'), "take $Token")
+        if ($r.code -ne 0) { throw "isolation.py snapshot exit $($r.code): $($r.text)" }
+        $row = $r.text | ConvertFrom-Json
+        return [ordered]@{ baseline = $row.savedGames }
+    } catch { return [ordered]@{ error = "baseline: $($_.Exception.Message)" } }
+}
+
+# At release: compare with the baseline of this lock token; the readback row.
+function Test-TrioSavedGames([string]$Store, [string]$Token) {
+    $take = Get-TrioSavedGamesPath $Store $Token 'take'
+    if (!(Test-Path -LiteralPath $take)) { return [ordered]@{ equal = $false; error = 'no baseline snapshot for this lock' } }
+    try {
+        $end = Get-TrioSavedGamesPath $Store $Token 'end'
+        $r = Invoke-TrioIsolationPy @('snapshot', $end, "release $Token")
+        if ($r.code -ne 0) { throw "isolation.py snapshot exit $($r.code): $($r.text)" }
+        $c = Invoke-TrioIsolationPy @('compare', $take, $end)
+        if ($c.code -notin 0, 1) { throw "isolation.py compare exit $($c.code): $($c.text)" }
+        $root = ($c.text | ConvertFrom-Json).roots.savedGames
+        $row = [ordered]@{ path = $root.path; files = $root.files; equal = [bool]$root.equal }
+        if ($root.equal) {
+            Remove-Item -LiteralPath $take, $end -ErrorAction SilentlyContinue
+        } else {
+            foreach ($key in 'added', 'changed', 'removed', 'dirsAdded', 'dirsRemoved', 'screenshots') { $row[$key] = @($root.$key) }
+            $stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
+            $kept = @()
+            foreach ($p in $take, $end) {
+                $to = Join-Path (Split-Path $p) "violation-$stamp-$(Split-Path $p -Leaf)"
+                Move-Item -LiteralPath $p -Destination $to
+                $kept += $to
+            }
+            $row.snapshots = $kept
+        }
+        return $row
+    } catch { return [ordered]@{ equal = $false; error = "compare: $($_.Exception.Message)" } }
+}
+
+# The release readback: savedGames, and savedGamesError when the guard failed.
+function Add-TrioSavedGamesCheck($Result, [string]$Store, [string]$Token) {
+    $row = Test-TrioSavedGames $Store $Token
+    $Result.savedGames = $row
+    if ($row.equal) { return $true }
+    $what = if ($row.error) { $row.error } else {
+        $names = @(@($row.added | ForEach-Object { $_.file }) + @($row.changed | ForEach-Object { $_.file }) + @($row.removed) +
+            @($row.dirsAdded | ForEach-Object { "$_\" }) + @($row.dirsRemoved | ForEach-Object { "-$_\" }))
+        "changed in $($row.path): $($names -join ', ')"
+    }
+    $Result.savedGamesError = "D040: real Saved Games $what"
+    return $false
+}
+
 # -------------------------------------------------------------------- run ----
 
 function Invoke-TrioRun([string[]]$Words) {
@@ -623,6 +735,8 @@ function Invoke-TrioRun([string[]]$Words) {
     $lock = Enter-TrioLock $store $owner $wait $PID $repo -ExpectSeconds $expectSeconds -Command "trio run: $command"
     $fake = Test-TrioFake  # offline tests: scripted game steps (tests/trio_lock.ps1, tests/trio_health.ps1)
     $result = [ordered]@{ owner = $owner; branch = $lock.branch; commit = $lock.commit; startedAt = $lock.startedAt; expectSeconds = $expectSeconds; deadline = $lock.deadline }
+    # D040: the real Saved Games before anything runs (compared at the end).
+    $result.savedGamesTake = Save-TrioSavedGamesBaseline $store $lock.token
     $savedLock = $env:H2T_TRIO_LOCK; $savedOwner = $env:H2T_TRIO_OWNER
     try {
         $env:H2T_TRIO_LOCK = $lock.token; $env:H2T_TRIO_OWNER = $owner
@@ -650,6 +764,8 @@ function Invoke-TrioRun([string[]]$Words) {
             if ($fake) { Add-TrioFakeStep "release $owner" }
         } catch { $result.releaseError = $_.Exception.Message; if ($fake) { Add-TrioFakeStep "release $owner (error)" } }
         $env:H2T_TRIO_LOCK = $savedLock; $env:H2T_TRIO_OWNER = $savedOwner
+        # D040: after the instances are clean, compare the real Saved Games (a change fails the run).
+        if (!(Add-TrioSavedGamesCheck $result $store $lock.token) -and !$result.exitCode) { $result.exitCode = 3 }
         $null = Exit-TrioLock $store $lock.token
     }
     return $result
@@ -878,6 +994,10 @@ function Invoke-TrioAction([string[]]$Words) {
                 $result.recovered = $health.recovered
                 $null = Invoke-TrioResetRecovering $(if (Test-TrioFake) { $null } else { Get-TrioInfo }) 'safe' $result 'take'
             }
+            # D040: a fresh hold takes the real Saved Games baseline; trio release compares.
+            if ($taken -and !(Test-Path -LiteralPath (Get-TrioSavedGamesPath $store $taken.token 'take'))) {
+                $result.savedGamesTake = Save-TrioSavedGamesBaseline $store $taken.token
+            }
             if ($taken) { $result.lock = [ordered]@{ owner = $taken.owner; holderPid = $taken.pid; deadline = $taken.deadline; holderChat = $taken.holderChat
                 extend = "trio lock extend --owner $($taken.owner) --by <duration>"; release = "trio release --owner $($taken.owner)" } }
             return $result
@@ -889,7 +1009,11 @@ function Invoke-TrioAction([string[]]$Words) {
             $lock = Read-TrioLockFile (Get-TrioLockPath $store)
             if (!$lock) { return [ordered]@{ released = $false; reason = 'not held' } }
             if ($lock.owner -cne $Words[2]) { throw "trio is held by $($lock.owner), not $($Words[2])." }
-            return [ordered]@{ released = (Exit-TrioLock $store $lock.token); owner = $lock.owner }
+            $result = [ordered]@{ owner = $lock.owner }
+            # D040: compare the real Saved Games with the baseline of this hold (a change fails, exit 3).
+            if (!(Add-TrioSavedGamesCheck $result $store $lock.token)) { $result.exitCode = 3 }
+            $result.released = Exit-TrioLock $store $lock.token
+            return $result
         }
         'state' { return Invoke-TrioStateAction $Words }
         'boss' { return Invoke-TrioBossAction $Words }
@@ -1429,6 +1553,20 @@ function Invoke-TrioAction([string[]]$Words) {
         }
         'fingerprint' { return Get-TrioFingerprint (Get-TrioInfo) }
         'isolation' { return Get-TrioIsolation (Get-TrioInfo) }
+        'shots' { return Get-TrioShots (Get-TrioInfo) }
+        'fault' {
+            # trio fault server|1|2 scripterror: one stock script error on that instance (test package,
+            # tools/testpkg/fault.lua; shotiso pre-state). The instance's game thread stops afterwards
+            # (loader fatal error box): trio run's end health check restarts it.
+            if ($Words.Count -ne 3 -or $Words[1] -cnotin 'server', '1', '2' -or $Words[2] -cne 'scripterror') { throw 'Use trio fault server|1|2 scripterror.' }
+            $info = Get-TrioInfo
+            if ($Words[1] -ceq 'server') {
+                $reply = Invoke-TrioControl $info 'fault scripterror' 5000
+                if (!$reply.ok) { throw "trio fault: $($reply.header)" }
+                return [ordered]@{ instance = 'server'; fault = $reply.header }
+            }
+            return [ordered]@{ instance = "guest$($Words[1])"; fault = (Send-TrioNet $info ([int]$Words[1]) 'scripterror') }
+        }
         'bots' {
             . "$PSScriptRoot/../bots/bots.ps1"
             return Invoke-BotsAction @($Words | Select-Object -Skip 1)
@@ -1460,8 +1598,8 @@ function Invoke-TrioAction([string[]]$Words) {
             throw 'Use trio record start <label> | trio record stop.'
         }
         default {
-            return [ordered]@{ usage = 'trio run --owner <task> --expect <duration> [--wait s] [--reset safe|<cp>] --cmd "<command>" | status | attach | lock | lock extend --owner <task> --by <duration> | release --owner <task> | fingerprint | isolation | parity [out.md] | tile ' +
-                '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | reset [safe|<cp>] | reset new <map> [--preset <p>] [--set <path=value>]... | checkpoint save|forget|delete <name> | checkpoint list | state get|set|apply|dump ... | boss status|hp|phase|kill|spawns ... | screen status|close runclear | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2|Attack3|Rush|Use|Shout...] [aim <deg>] | input <1|2> script <x>,<y>,<A+B|0>,<s>[,<aim>]... | weapon <1|2> <Weapon> | trait <1|2> add <Trait> [Rarity] | trait <1|2> remove <Trait> ' +
+            return [ordered]@{ usage = 'trio run --owner <task> --expect <duration> [--wait s] [--reset safe|<cp>] --cmd "<command>" | status | attach | lock | lock extend --owner <task> --by <duration> | release --owner <task> | fingerprint | isolation | shots | parity [out.md] | tile ' +
+                '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | fault server|1|2 scripterror | reset [safe|<cp>] | reset new <map> [--preset <p>] [--set <path=value>]... | checkpoint save|forget|delete <name> | checkpoint list | state get|set|apply|dump ... | boss status|hp|phase|kill|spawns ... | screen status|close runclear | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2|Attack3|Rush|Use|Shout...] [aim <deg>] | input <1|2> script <x>,<y>,<A+B|0>,<s>[,<aim>]... | weapon <1|2> <Weapon> | trait <1|2> add <Trait> [Rarity] | trait <1|2> remove <Trait> ' +
                 '| god <1|2|all> on|off|lock | hurt <1|2> <n> [<1|2> <n> ...] | strike <1|2> <n> [special] | loot <LootName>|none | met <LootName> | talk <1|2> use [npc]|advance|cancel|choose <k>|vote <k> | talk status | talk mainline <TextLines> on|off|clear | npc queue <NPC> <TextLines> [seat]|spawn <NPC> [seat] [variant]|bring <1|2> <NPC>|list | godkeep on|off | hp <1|2> <n|max> | seatctx on|off|status|clear|integrity [seat]|fields [seat] [key ...] | wallet [seat] [Resource ...] | wallet set <seat> <Resource> <n> | buy start <seat> <WorldUpgrade> | buy confirm|cancel <seat> | buy status | gift <seat> <npc> <resource> [amount] | gift status | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | net <1|2> [drop|pause <s>] | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
         }
     }
