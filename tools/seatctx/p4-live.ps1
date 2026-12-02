@@ -36,8 +36,15 @@ function ReadShared([string]$Path) {
     }
     throw "$Path stayed busy for 1 s"
 }
+# The game rewrites status.txt several times a second: a read can catch it
+# half written (run 4 read no hooks line); retry for 2 s.
 function Line([string]$Head) {
-    return @((ReadShared "$trioRoot\server\profile\Hades2Together\status.txt") -split "`n" | Where-Object { $_ -cmatch "\A$Head " })[0]
+    for ($i = 0; $i -lt 20; $i++) {
+        $row = @((ReadShared "$trioRoot\server\profile\Hades2Together\status.txt") -split "`n" | Where-Object { $_ -cmatch "\A$Head " })[0]
+        if ($row) { return $row }
+        Start-Sleep -Milliseconds 100
+    }
+    return $null
 }
 # Guest presentation (docs/testing.md rule 9): puppets, viewGuard errors, own HUD HP.
 function GuestView([int]$Seat) {
