@@ -7,11 +7,11 @@
 #       (Night.forEnter walks the night in front), Apollo met, env clear, seat 1
 #       claims the Apollo boon (UseRecord.ApolloUpgrade: OpeningEmpty no longer
 #       eligible), exits unlocked.
-#   F/G/H  reset new <combat room> --preset P2 (Night.forNew), the room reward
-#       written as an Apollo boon (CLI pre-state), env clear, seat 1 claims.
-#       H uses H_MiniBoss01: H_Combat rooms are Fields rooms whose passive
-#       encounter is cleared through the reward cages, not by killing waves
-#       (env clear cannot build that pre-state; their exits are covered offline).
+#   F/G/H/N/O  reset new <combat room> --preset P2 (Night.forNew), the room
+#       reward written as an Apollo boon (CLI pre-state), env clear, seat 1
+#       claims. H_Combat04 is a Fields room: env clear opens every reward cage
+#       (env cage, stock StartFieldsEncounter) and seat 1 takes every cage reward.
+#       N_Combat01 leaves through Ephyra's return door back to the hub.
 # Run inside the lock (it reloads this checkout first):
 #   .\tools\h2t.ps1 trio run --owner doorfid --expect 30m --cmd "& .\tools\milestone\live-doorfid.ps1 -Out <dir>"
 # Output: <Out>\live.md, <Out>\readbacks.json, <Out>\videos.json (one recording per edge).
@@ -44,21 +44,34 @@ function GuestView([string]$Guest) {
 }
 function Puppets([string]$Guest) { $p = (GuestView $Guest).puppets; if ($null -eq $p) { return -1 }; return [int]$p }
 
-# The reward on the floor taken by seat 1, the first offered boon chosen; exits unlock.
-function Claim {
-    $id = (Trio @('wait', 'reward', '--timeout', '60')).value
-    # The god of the boon on the floor is met first (no pickup dialogue): a room may
-    # bring its own loot (H_MiniBoss01 spawned DemeterUpgrade over the written reward).
-    $row = @((Rows (Trio @('reward', 'list', '1'))) | Where-Object { $_ -cmatch "\Areward id=$id " })[0]
-    if ($row -cmatch ' type=boon name=(\w+)') { $null = Trio @('met', $Matches[1]) }
-    $null = Trio @('reward', 'take', '1', "$id")
-    $null = Trio @('wait', 'menu', '1', '--timeout', '10')
-    $list = Trio @('reward', 'list', '1')
-    $offered = @((Rows $list) | ForEach-Object { if ($_ -cmatch '\Aoption name=(\w+)') { $Matches[1] } })
-    Note "seat 1 offered: $($offered -join ',') -> choose $($offered[0])"
-    $null = Trio @('reward', 'choose', '1', $offered[0])
+# Every required reward on the floor taken by seat 1 (a Fields room has one per
+# cage), each boon's god met first (no pickup dialogue) and its first offered
+# boon chosen; then the exits unlock.
+function ClaimAll {
+    $taken = @()
+    $null = Trio @('wait', 'reward', '--timeout', '60')
+    for ($i = 0; $i -lt 8; $i++) {
+        $rows = Rows (Trio @('reward', 'list', '1'))
+        $row = @($rows | Where-Object { $_ -cmatch '\Areward id=\d+ ' -and $_ -cmatch ' useable=true' -and $_ -cmatch ' required=true' })[0]
+        if (!$row) { break }
+        $id = if ($row -cmatch '\Areward id=(\d+) ') { $Matches[1] }
+        $type = if ($row -cmatch ' type=(\w+)') { $Matches[1] }
+        $name = if ($row -cmatch ' name=(\w+)') { $Matches[1] }
+        if ($type -ceq 'boon' -and $name) { $null = Trio @('met', $name) }
+        $null = Trio @('reward', 'take', '1', "$id")
+        if ($type -ceq 'boon') {
+            $null = Trio @('wait', 'menu', '1', '--timeout', '10')
+            $offered = @((Rows (Trio @('reward', 'list', '1'))) | ForEach-Object { if ($_ -cmatch '\Aoption name=(\w+)') { $Matches[1] } })
+            Note "seat 1 offered: $($offered -join ',') -> choose $($offered[0])"
+            $null = Trio @('reward', 'choose', '1', $offered[0])
+            $taken += $offered[0]
+        } else {
+            Start-Sleep -Milliseconds 800
+            $taken += "$name"
+        }
+    }
     $null = Trio @('wait', 'door=unlocked', '--timeout', '30')
-    return $offered[0]
+    return ($taken -join '+')
 }
 
 # The action: D039 exit vote through the stock door; then the post-state readback.
@@ -98,7 +111,7 @@ function ExitAndRead([string]$Edge, [string]$From, [string]$PreText) {
     $ok = @((Check ($null -ne $moved -and $map -cne $From) "$Edge server left $From for $map (no stock assert on the way)"),
         (Check ($v['CurrentRun.CurrentRoom.Encounter.Name'] -cne 'nil' -and $v['CurrentRun.CurrentRoom.Encounter.Name']) "$Edge encounter chosen by the stock LeaveRoom ($($v['CurrentRun.CurrentRoom.Encounter.Name']))"),
         (Check ($map -cnotmatch '\A(F|N)_Opening0[0-9]\z') "$Edge the door did not lead back to the night's opening ($map)"),
-        (Check ($v['CurrentRun.RoomHistory[1].Name'] -cmatch '\AF_Opening0[0-9]\z') "$Edge the night starts at the F opening ($($v['CurrentRun.RoomHistory[1].Name']))"),
+        (Check ($v['CurrentRun.RoomHistory[1].Name'] -cmatch '\A(F|N)_Opening0[0-9]\z') "$Edge the night starts at the route's opening ($($v['CurrentRun.RoomHistory[1].Name']))"),
         (Check ($g.guest1 -cmatch "room=$map/$map" -and $g.guest2 -cmatch "room=$map/$map") "$Edge both guests followed into $map"),
         (Check ($p1 -gt 0 -and $p2 -gt 0) "$Edge puppets drawn (guest1=$p1 guest2=$p2)"),
         (Check ($view.guest1.errorsDelta -eq 0 -and $view.guest2.errorsDelta -eq 0) "$Edge guest views: no new viewGuard errors ($($viewText -join '; '))"),
@@ -128,17 +141,19 @@ try {
     # ---- D1: the p3 night ----------------------------------------------------------
     if (!$Only.Count -or $Only -ccontains 'D1') {
         Record 'doorfid-D1' {
-            Note "`n## D1 reset safe + enter F_Combat02 + Apollo used -> stock door`npre: the CLI night of p3 run3/run4"
+            Note "`n## D1 reset safe + enter F_Combat02 + Apollo used -> stock door`npre: the CLI night of p3 run3/run4 (reset safe now walks its night)"
             $null = Trio @('reset', 'safe')
+            $safe = ServerFile 'dual-reset-status.txt'
+            $null = Check ($safe -cmatch 'derived=walked') "D1 pre: reset safe walked its night ($((($safe -split ' ') | Where-Object { $_ -cmatch '\Aderived=' }) -join ''))"
             $null = Trio @('loot', 'ApolloUpgrade')
             $null = Trio @('enter', 'F_Combat02')
             $null = Trio @('wait', 'barrier=running', '--timeout', '30')
             $enter = ServerFile 'dual-enter-status.txt'
             $null = Trio @('met', 'ApolloUpgrade')
             $null = Trio @('env', 'clear')
-            $pick = Claim
+            $pick = ClaimAll
             $v = Read-State @('CurrentRun.RoomHistory[1].Name', 'CurrentRun.RunDepthCache', 'GameState.UseRecord.ApolloUpgrade', 'CurrentRun.CurrentRoom.ExitsUnlocked')
-            $null = Check ($enter -cmatch 'night=walked') "D1 pre: enter walked the night in front ($enter)"
+            $null = Check ($enter -cmatch 'night=(kept|jump|walked)') "D1 pre: enter on a started night ($enter)"
             $null = Check ($v['GameState.UseRecord.ApolloUpgrade'] -cne 'nil') "D1 pre: Apollo used (UseRecord.ApolloUpgrade=$($v['GameState.UseRecord.ApolloUpgrade']))"
             $pre = "reset safe; loot ApolloUpgrade + enter F_Combat02 ($(($enter -split ' ' | Where-Object { $_ -cmatch '\Anight=' }) -join '')); " +
                 "met Apollo; env clear; seat 1 took $pick (UseRecord.ApolloUpgrade=$($v['GameState.UseRecord.ApolloUpgrade'])); exits unlocked=$($v['CurrentRun.CurrentRoom.ExitsUnlocked']); " +
@@ -148,7 +163,8 @@ try {
     }
 
     # ---- F/G/H: direct-loaded combat rooms -----------------------------------------
-    foreach ($case in @(@('F', 'F_Combat05'), @('G', 'G_Combat03'), @('H', 'H_MiniBoss01'))) {
+    # H_Combat04 is a Fields room: no room reward (its rewards wait in cages; env clear opens them).
+    foreach ($case in @(@('F', 'F_Combat05'), @('G', 'G_Combat03'), @('H', 'H_Combat04'), @('N', 'N_Combat01'), @('O', 'O_Combat01'))) {
         $edge, $room = $case[0], $case[1]
         if ($Only.Count -and $Only -cnotcontains $edge) { continue }
         Record "doorfid-$edge" {
@@ -157,15 +173,24 @@ try {
             $null = Trio @('wait', "guests=$room", '--timeout', '60')
             $reset = ServerFile 'dual-reset-status.txt'
             # CLI pre-state: the room's reward is an Apollo boon (D035: the CLI names the reward and clears the room).
-            $null = Trio @('state', 'set', 'CurrentRun.CurrentRoom.ChosenRewardType=Boon', 'CurrentRun.CurrentRoom.ForceLootName=ApolloUpgrade')
-            $null = Trio @('met', 'ApolloUpgrade')
-            $null = Trio @('env', 'clear')
-            $pick = Claim
+            $fields = $room -cmatch '\AH_Combat'
+            if (!$fields) {
+                $null = Trio @('state', 'set', 'CurrentRun.CurrentRoom.ChosenRewardType=Boon', 'CurrentRun.CurrentRoom.ForceLootName=ApolloUpgrade')
+                $null = Trio @('met', 'ApolloUpgrade')
+            }
+            $clear = Trio @('env', 'clear')
+            if ($fields) { $null = Check ([string]$clear.cages -cmatch '\A(\d+)/\1/\1\z') "$edge pre: every reward cage opened and cleared (cages=$($clear.cages) opened=$($clear.cagesOpened))" }
+            $pick = ClaimAll
             $v = Read-State @('CurrentRun.RoomHistory[1].Name', 'CurrentRun.RunDepthCache', 'CurrentRun.BiomeDepthCache', 'CurrentRun.EnteredBiomes', 'CurrentRun.CurrentRoom.Encounter.Name')
             $derived = (($reset -split ' ') | Where-Object { $_ -cmatch '\Aderived=' }) -join ''
             $null = Check ($derived -cmatch 'derived=walked') "$edge pre: reset new walked the night ($derived)"
+            $granted = (($reset -split ' ') | Where-Object { $_ -cmatch '\Agranted=' }) -join ''
+            if ($room -cmatch '\A[NOPQ]_') {
+                $curse = Read-State @('CurrentRun.Hero.TraitDictionary.SurfacePenalty')
+                $null = Check (($derived -cnotmatch 'traits=SurfacePenalty') -or ($curse['CurrentRun.Hero.TraitDictionary.SurfacePenalty'] -cne 'nil')) "$edge pre: the surface curse the night's opening gave is on the hero ($derived $granted)"
+            }
             $pre = "reset new $room --preset P2 ($derived, encounter=$($v['CurrentRun.CurrentRoom.Encounter.Name']) history[1]=$($v['CurrentRun.RoomHistory[1].Name']) " +
-                "depth=$($v['CurrentRun.RunDepthCache'])/$($v['CurrentRun.BiomeDepthCache']) EnteredBiomes=$($v['CurrentRun.EnteredBiomes'])); reward written Apollo boon; env clear; seat 1 took $pick; exits unlocked"
+                "depth=$($v['CurrentRun.RunDepthCache'])/$($v['CurrentRun.BiomeDepthCache']) EnteredBiomes=$($v['CurrentRun.EnteredBiomes']) $granted); $(if ($fields) { "cages $($clear.cages) opened by env clear" } else { 'reward written Apollo boon; env clear' }); seat 1 took $pick; exits unlocked"
             ExitAndRead $edge $room $pre
         }
     }
