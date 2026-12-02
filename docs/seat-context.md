@@ -1196,3 +1196,26 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 ### 15.7 实机读回（trio，`tools/trio/live-bossmp.ps1`）
 
 `.\tools\h2t.ps1 trio run --owner bossmp --expect 45m --wait 1800 --cmd "& .\tools\trio\live-bossmp.ps1 -Out <dir> [-Only L1,L5] -Publish"`。每项一段视频（task `bossmp`，key `bossmp/<项>`），前态全用 CLI（守卫检查点 `bossI/bossN/bossF/bossQ`、`boss phase`、`teleport`、`aggro force`、`boss weapon`、`effect`），一个动作，读回权威与两个访客（规则 9）。结果见下表（随各轮更新）。
+
+| 项 | 前态（CLI） | 动作 | 后态读回（第 6 轮，合并 h2t-development 后，全部通过；视频 task `bossmp`，key `bossmp/L1`…`L5`） |
+| --- | --- | --- | --- |
+| L1 克洛诺斯 1→2 | `reset bossI`，`boss phase 2..4`，席 1 在守卫左 350、席 2 在右 350，`aggro force Chronos 2`（读回 `lastPick=2 why=forced`） | `boss phase 5 --seat 1`（原版 `Damage` 越过第一相 0 线） | 转换中两席都 `inv=ChronosPhaseTransition`、都 `blk=stock:ChronosPhaseTransition`；换阶段台词由 CLI 推进后两席都释放；两席都到新场地（席 2 (4418,4038)→(19247,6358)，席 1 在落点旁，相距 150）；第 5 段、第 2 相、16000 血；两访客镜头都框两席（`fits=true`） |
+| L2 波吕斐摩斯抓席 2 | `reset bossN`，席 2 在守卫旁 200、席 1 在 900，`aggro force Polyphemus 2` | `boss weapon PolyphemusPlayerGrab`（他自己的 AI 出招） | 只有席 2 `blk=stock:PolyphemusPlayerGrab+PreGrab`，席 1 `blk=none`；访客 2 `seatHud blk=…` `pausedBy=blocked`，访客 1 `blk=none`；抓取中席 1 探针 dx=279；放开后席 2 被抛出（(5595,9249)→(5953,9139)）并能移动 |
+| L3 赫卡忒变形席 2 | `reset bossF`，两席分开 | `effect 2 HecatePolymorphStun --from Hecate` | 席 2 `HostilePolymorph=true`、原武器 `BlockWeaponFailedToFire`；席 1 `HostilePolymorph=nil`；变形中席 2 仍可移动（dx=24，变形减速），席 1 dx=231；12 s 后结束。访客单位的武器表没有变形武器（`WeaponMorphed*` 不在 `weapons=`）：原生访客单位装任意武器属 M2/nativeinput 缺口 |
+| L4 雾发射器 | `reset new F_MiniBoss02 --preset P2`，`env keep-one`，两席都在雾外（`invulnerable=Generic`） | `teleport 2 near FogEmitter_Elite 150`（席 2 独自进雾） | `invulnerable=none`（`notifyAny`）；`boss hp <hp-50> --seat 2` 落到护甲 1450→1050；席 2 再出雾：`invulnerable=Generic`（`notifyAll`） |
+| L5 克洛诺斯减速 | `reset bossI`，推进到第 5 段（`ChronosUltimate` 已装备） | `boss weapon ChronosUltimate`（他自己的 AI 出招） | `seatTimeScale player=0.3 tm=0.3 applied=seat2:0.3`；两访客 `ownTimeScale value=0.3`；同样 1.5 s 输入两席位移比 0.41 / 0.31；两访客本席误差 p95 2.7（阈值 96）；结束后全部回到 1 |
+
+原生层（L5 的 `bossmp heroteam 0.3`，只改引擎 `HeroTeam` 组的倍率）：原版单位那一席比例 0.30–0.43，访客席 0.67–0.96（第 3、6 轮）——原生访客单位基本不受 `HeroTeam` 组倍率影响，所以 §15.5 的“权威给其他席单位设倍率”是必须的，不是冗余。
+
+每项读回两访客木偶 >0、`viewGuard errors` 增量 0、本席误差在阈值内；不变量 `leak/foreignWrite/openAtRefresh/detectMismatch/caught/error` 全 0；真实存档目录一致。
+
+| 轮 | 结果 | 处理 |
+| --- | --- | --- |
+| 1 | L1 转换中通过、转换后失败；L2 失败；L3 通过；L4 脚本错 | L1：换阶段台词等发起者 Continue，脚本改为 CLI 推进；L2：**原版 `BossIntro`（全员入口）里启动的守卫 AI 继承了全员入口**，整场战斗的封锁都给全员——`thread(SetAI)` 不再继承（b902da0）；L4：PowerShell `$out` 即 `$Out` |
+| 2 | L1、L3 通过；L2 仍失败；L4 命中读回 0；L5 席 1 探针 0 | 加入口名与调用栈读回 |
+| 3 | L5 通过（1.5 s 探针）；L2 读回 `seatBlockHold all input:PolyphemusPlayerPreGrab`、`fan:ApplyEffect@seat1` | — |
+| 4 | L4 通过（伤害先落到精英护甲 `HealthBuffer`，boss 探针改为计入护甲）；L2 `@all(BossIntro)` | 读回继承入口的线程函数 |
+| 5 | L2 `wrapped=EnemyAILogic:5601`：有阶段的守卫由原版 `SetupAI` 以 `thread(StagedAI, enemy)` 启动 | `Part.AI_TASKS = { SetAI, StagedAI }`，`SetupAI` 摘要进 `RETAIL_BASIS`（3bff935） |
+| 6（合并 h2t-development 后） | **L1–L5 全部通过**；脚本收尾写 readbacks 时 PowerShell 5.1 报错（检查不受影响），视频由 `tools/trio/publish-bossmp.ps1` 从 `live.md` 发布 | — |
+
+L6（提丰假死）未实机：提丰头第 4 段以 0 血结束且没有 `Phases`，`boss phase 5` 按原版判为击杀而拒绝，从原版找到进入假死的路径之前 CLI 造不出前态。机制本身（全员入口内 `ApplyEffect` 全员变形、占点挑战线程的通知按任一席/全员）由 `tests/bossmp_stock.lua` 在原版脚本上离线覆盖。

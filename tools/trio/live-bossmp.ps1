@@ -440,25 +440,10 @@ try {
     python "$Repo\tools\trace\isolation.py" snapshot (Join-Path $Out 'saved-after.json') after | Out-Null
     python "$Repo\tools\trace\isolation.py" compare (Join-Path $Out 'saved-before.json') (Join-Path $Out 'saved-after.json') > (Join-Path $Out 'saved-compare.json')
     Note "saved games compare exit=$LASTEXITCODE"
-    [IO.File]::WriteAllText("$Out\readbacks.json", $(if ($script:rows.Count) { ConvertTo-Json @($script:rows) -Depth 4 } else { '[]' }), $utf8)
-    [IO.File]::WriteAllText("$Out\videos.json", (ConvertTo-Json @($script:videos) -Depth 3), $utf8)
+    # Readbacks and publishing are rebuilt from live.md (tools/trio/publish-bossmp.ps1), so a run
+    # that stopped early can be published the same way afterwards.
     if ($Publish) {
-        $sha = (& git -C $Repo rev-parse --short HEAD)
-        $zh = @{ L1 = '克洛诺斯 1→2 换阶段：全员传送到新场地、全员无敌与冻结'; L2 = '波吕斐摩斯抓取席 2：只封席 2，席 1 照常移动'
-            L3 = '赫卡忒变形席 2：变形只作用于席 2'; L4 = '雾发射器：任一席在雾内即可被打，全员离开才恢复无敌'
-            L5 = '克洛诺斯减速：两席都减速，访客本席预测按倍率推进'; L6 = '提丰假死：全员变形，任一席在圈内推进占点' }
-        foreach ($v in $script:videos) {
-            if (!$v.file -or !(Test-Path -LiteralPath $v.file)) { Note "no video for $($v.item)"; continue }
-            $itemRows = @($script:rows | Where-Object { $_.phase -ceq $v.item })
-            $rb = "$Out\readbacks-$($v.item).json"
-            [IO.File]::WriteAllText($rb, $(if ($itemRows.Count) { ConvertTo-Json @($itemRows) -Depth 4 } else { '[]' }), $utf8)
-            $bad = @($itemRows | Where-Object { !$_.ok }).Count
-            $status = if ($bad) { "失败 $bad/$($itemRows.Count) 项" } else { "通过 $($itemRows.Count) 项" }
-            $env:PYTHONIOENCODING = 'utf-8'
-            & python $PublishPy --video $v.file --title "bossmp $($v.item)：$($zh[$v.item])，$status" `
-                --desc "D081 战斗世界事件作用于全员（combat-risk M3/M4/M5/M6），trio 实机 $($v.item)（tools/trio/live-bossmp.ps1）。前态全用 CLI（守卫检查点、boss phase、teleport、aggro force、boss weapon、effect），一个动作，读回服务器与两个访客窗口。" `
-                --task bossmp --key "bossmp/$($v.item)" --readbacks $rb --commit $sha 2>&1 | ForEach-Object { Note "publish: $_" }
-        }
+        try { & "$PSScriptRoot\publish-bossmp.ps1" -Out $Out | ForEach-Object { Note "publish: $_" } } catch { Note "publish failed: $_" }
     }
 }
 if ($script:failures.Count) { Note "`n$($script:failures.Count) failure(s)"; exit 1 }
