@@ -34,9 +34,20 @@ function Step([string]$Name, [string[]]$Arguments) {
     if ($code -ne 0) { throw "$Name failed: $text" }
     return $text
 }
+# A file the game rewrites while we read it: shared read, retried.
+function Read-Shared([string]$Path) {
+    for ($i = 0; $i -lt 20; $i++) {
+        try {
+            if (!(Test-Path -LiteralPath $Path)) { return '' }
+            $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+            try { return (New-Object IO.StreamReader($stream)).ReadToEnd() } finally { $stream.Dispose() }
+        } catch [IO.IOException] { Start-Sleep -Milliseconds 25 }
+    }
+    throw "cannot read $Path"
+}
 function Read-Lines([string]$Path, [string[]]$Keys) {
     $out = [ordered]@{}
-    $text = if (Test-Path -LiteralPath $Path) { [IO.File]::ReadAllText($Path) } else { '' }
+    $text = Read-Shared $Path
     foreach ($line in ($text -split "\r?\n")) {
         foreach ($key in $Keys) {
             if ($line.StartsWith("$key ")) {
@@ -63,7 +74,7 @@ function Readback([string]$Phase, [int]$Seat) {
         localTraits = $guest.ownConfig.localTraits; authorityTraits = $guest.ownConfig.traits; excluded = $guest.ownConfig.excluded
         setupDropped = $guest.ownConfig.setupDropped; configErrors = $guest.ownConfig.errors
         inputEdges = $server["inputEdges$Seat"]
-        raw = ((Get-Content -LiteralPath "$package\guest$Seat\profile\Hades2Together\view-status.txt") -match '\A(own|gate|viewLocal)')
+        raw = (((Read-Shared "$package\guest$Seat\profile\Hades2Together\view-status.txt") -split "\r?\n") -match '\A(own|gate|viewLocal)')
     }
     $results[$Phase] = $row
     [IO.File]::WriteAllText("$Out\readback-$Phase.json", ($row | ConvertTo-Json -Depth 4))
