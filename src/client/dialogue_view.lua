@@ -69,41 +69,25 @@ local function setText(state, g, key, text, args, onto)
   state.texts[key] = label
 end
 
--- H2T's own words on the dialogue view (D065: per window language). The
--- table of ui/text.lua (lang task) when present; until then the same keys in
--- English here. Stock text never goes through this: it travels as keys.
-DialogueView.TEXT = {
-  ["talk.vote.offline"] = "%s offline",
-  ["talk.vote.undecided"] = "%s undecided",
-  ["talk.vote.option"] = "%s option %d",
-  ["talk.vote.you"] = " (you)",
-  ["talk.vote.result"] = "Result: option %d",
-  ["talk.vote.timeup"] = "Time is up: %s decides",
-  ["talk.vote.left"] = "Time left %d s",
-  ["talk.button.continue"] = "Continue",
-  ["talk.button.option"] = "%d. %s",
-  ["talk.hint.other"] = "%s moves this dialogue on",
-  ["talk.hint.sent"] = "Sent",
-  ["talk.gather.initiator.title"] = "Waiting for everyone online to gather",
-  ["talk.gather.initiator.talking"] = "%s: in a dialogue",
-  ["talk.gather.initiator.far"] = "%s: too far",
-  ["talk.gather.other"] = "%s is waiting for everyone: go to %s",
-}
-local okText, Text = pcall(import, "ui/text.lua")
-if not okText or type(Text) ~= "table" or type(Text.get) ~= "function" then Text = nil end
+-- H2T's own words on the dialogue view (D065): keys of ui/strings.lua in this
+-- window's language (ui/text.lua). Stock text never goes through this: it
+-- travels as keys and is resolved by the stock localization.
+local Text = import("ui/text.lua")
 
--- A stock display name key (an NPC's stock name) in this window's language:
--- lang's Text.stock when present; the key otherwise.
+-- A stock display name key (an NPC's stock name) in this window's language.
 function DialogueView.stockText(key)
-  if Text and type(Text.stock) == "function" then return Text.stock(key) end
-  return key
+  return Text.stock(key)
 end
 
 function DialogueView.text(key, ...)
-  if Text then return Text.get(key, ...) end
-  return (DialogueView.TEXT[key] or key):format(...)
+  return Text.get(key, ...)
 end
 local T = DialogueView.text
+
+-- A seat's label: its player name, else the seat label in this window's language.
+local function seatLabel(names, s)
+  return (names and names[s]) or Text.get("seat.label", s)
+end
 
 -- The vote line (raw text): votes per seat, time left or the result.
 function DialogueView.voteText(dlg, left, seat, names)
@@ -111,7 +95,7 @@ function DialogueView.voteText(dlg, left, seat, names)
   if not vote then return nil end
   local parts = {}
   for s, v in ipairs(vote.votes) do
-    local label = (names and names[s]) or ("Seat " .. s)
+    local label = seatLabel(names, s)
     if s == seat then label = label .. T("talk.vote.you") end
     if v == -1 then parts[#parts + 1] = T("talk.vote.offline", label)
     elseif v == 0 then parts[#parts + 1] = T("talk.vote.undecided", label)
@@ -119,7 +103,7 @@ function DialogueView.voteText(dlg, left, seat, names)
   end
   local tail
   if vote.res then tail = T("talk.vote.result", vote.res)
-  elseif vote.dec then tail = T("talk.vote.timeup", (names and names[vote.dec]) or ("Seat " .. vote.dec))
+  elseif vote.dec then tail = T("talk.vote.timeup", seatLabel(names, vote.dec))
   else tail = T("talk.vote.left", math.ceil(math.max(0, left))) end
   return table.concat(parts, " | ") .. " -- " .. tail
 end
@@ -199,7 +183,7 @@ function DialogueView.update(state, g, list, seat, now, receivedAt, names)
   local dlg, mode = DialogueView.pick(list, seat)
   local talkers = {}
   for _, d in ipairs(type(list) == "table" and not list.id and list or {}) do talkers[#talkers + 1] = d.by end
-  state.dlg, state.seat, state.mode, state.talkers = dlg, seat, mode, talkers
+  state.dlg, state.seat, state.mode, state.talkers, state.names = dlg, seat, mode, talkers, names
   state.packages = state.packages or {}
   if not dlg or dlg.n == 0 or (dlg.key == nil and dlg.raw == nil) then
     if state.shown or next(state.ids) then clear(state, g) end
@@ -240,7 +224,7 @@ end
 -- everyone online and lists who is missing and why; every other window says
 -- who waits and where to go.
 function DialogueView.gatherTexts(gat, seat, names)
-  local function label(s) return (names and names[s]) or ("Seat " .. s) end
+  local function label(s) return seatLabel(names, s) end
   if seat ~= gat.by then
     return { T("talk.gather.other", label(gat.by), DialogueView.stockText(gat.npc)) }
   end
@@ -290,21 +274,21 @@ end
 function DialogueView.draw(state, ui, call)
   local dlg = state.dlg
   if not dlg or not dlg.wait or dlg.wait == "none" then return end
-  if ui.Begin("Hades2Together | Dialogue") then
+  if ui.Begin(Text.get("talk.window") .. "###H2TDialogue") then
     ui.TextUnformatted(("%s line %d (%s)"):format(dlg.name, dlg.n, tostring(dlg.sp or "narration")))
     if dlg.wait == "advance" then
       if state.seat == dlg.by then
-        if ui.Button(T("talk.button.continue") .. "##H2TTalk") then
+        if ui.Button(Text.get("talk.button.continue") .. "##H2TTalk") then
           local sent, reason = call("advance")
           state.feedback = sent and T("talk.hint.sent") or tostring(reason)
         end
       else
-        ui.TextUnformatted(T("talk.hint.other", "Seat " .. dlg.by))
+        ui.TextUnformatted(Text.get("talk.hint.other", seatLabel(state.names, dlg.by)))
       end
     elseif dlg.wait == "choice" and (state.seat == dlg.by or dlg.vote) then
       -- The talker's own choice (D063), or every seat's vote on a main story choice (D057).
       for k, choice in ipairs(dlg.ch or {}) do
-        if ui.Button(T("talk.button.option", k, choice) .. "##H2TTalk" .. k) then
+        if ui.Button(Text.get("talk.button.option", k, Text.stock(choice)) .. "##H2TTalk" .. k) then
           local sent, reason = call("vote", k)
           state.feedback = sent and T("talk.hint.sent") or tostring(reason)
         end

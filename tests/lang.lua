@@ -233,6 +233,9 @@ test("on-screen text in src comes from the text table or player names", function
   -- here; a new one must take its text from ui/text.lua (or be a player name).
   local expected = {
     ["client/exit_prompt.lua"] = { RawText = 1 },
+    -- The dialogue view: the line text box (a stock key, or the line's stock raw text
+    -- when it has no key) and the gathering prompt lines (Text.get).
+    ["client/dialogue_view.lua"] = { RawText = 2 },
     ["hack/nameplates.lua"] = { RawText = 1 },
   }
   local command = package.config:sub(1, 1) == "\\" and 'dir /s /b "src\\*.lua"' or 'find src -name "*.lua"'

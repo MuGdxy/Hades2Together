@@ -716,9 +716,9 @@ test("D066: a main story dialogue gathers the team (talking, far) and then plays
   local farGat = lastSnap2(p2).room.gat
   eq(list(farGat.wait), "far,ok")
   local texts = DialogueView.gatherTexts(farGat, 2, { "Guest1", "Guest2" })
-  eq(table.concat(texts, " / "), "Waiting for everyone online to gather / Guest1: too far", "the talker's window")
+  eq(table.concat(texts, " / "), "Waiting for everyone online to gather / Guest1: too far away", "the talker's window")
   texts = DialogueView.gatherTexts(farGat, 1, { "Guest1", "Guest2" })
-  eq(table.concat(texts, " / "), "Guest2 is waiting for everyone: go to NPC_Test_01", "another seat's window")
+  eq(table.concat(texts, " / "), "Guest2 is waiting for everyone to gather: go to NPC_Test_01", "another seat's window")
   -- Seat 1 comes near: the dialogue plays, shared.
   g.positions[40000] = { X = 100, Y = 0 }
   frames60(server, api, game, 6)
@@ -834,9 +834,9 @@ test("guest window: room.dlg drawn with stock screen calls, vote line, buttons c
   eq(state.ids.portrait, nil, "narration: no portrait")
   eq(comps[state.ids.box].args.Name, "NarrationBubble")
   eq(comps[state.ids.choice1].text, "Choice_TestDecline"); eq(comps[state.ids.choice2].text, "Choice_TestAccept")
-  eq(comps[state.ids.vote].raw, "Guest1 (you) option 1 | Guest2 undecided -- Time left 20 s")
+  eq(comps[state.ids.vote].raw, "Guest1 (you) chose 1 | Guest2 undecided -- 20 s left")
   DialogueView.update(state, gg, choice, 1, 17.5, 12, { "Guest1", "Guest2" })
-  eq(comps[state.ids.vote].raw, "Guest1 (you) option 1 | Guest2 undecided -- Time left 15 s", "counts down locally")
+  eq(comps[state.ids.vote].raw, "Guest1 (you) chose 1 | Guest2 undecided -- 15 s left", "counts down locally")
   -- A narration line with a portrait and its own box animation (the Nemesis
   -- choice line, live run 4): the stock NarrationBubble obstacle plays the box
   -- animation, the portrait stays.
@@ -898,7 +898,7 @@ test("D063 guest: each window draws its own dialogue; another seat's only when s
   state.seat = 2
   DialogueView.draw(state, ui, function(op, k) calls[#calls + 1] = op .. ":" .. k; return true end)
   eq(list(calls), "vote:1,vote:2")
-  eq(DialogueView.text("talk.vote.left", 3), "Time left 3 s", "H2T text by key (ui/text.lua when present)")
+  eq(DialogueView.text("talk.vote.left", 3), "3 s left", "H2T text by key (ui/strings.lua, en without the stock GetLanguage)")
 end)
 
 test("guest: Client:talk sends the whitelisted talk message; hud.blk pauses the local hero", function()
