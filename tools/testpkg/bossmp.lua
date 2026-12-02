@@ -17,6 +17,10 @@
 --       per seat: unit id, position, InvulnerableFlags, ImmuneToForceFlags,
 --       health, the seat's polymorph fields (P4), its retail weapons, input
 --       block reasons; then the seatWorld and seatTimeScale lines.
+--   bossmp where <object id|name|seat:n>
+--       the object's position and each seat's distance to it (L6: did every
+--       seat walk to the capture point, MoveHeroToRoomPosition on a native
+--       guest unit).
 --   bossmp heroteam <multiplier>
 --       native probe: the engine ElapsedTimeMultiplier of the group HeroTeam
 --       (what retail GameplaySetElapsedTimeMultiplier sets,
@@ -205,10 +209,24 @@ function Bossmp.bossmp(console, words, handlers)
   words, tail = request(words)
   local game = handlers.game
   if not Session.isAuthority(console.session) or not game then return "ERR bossmp requires local authority" .. tail end
-  local usage = "ERR usage: bossmp status | bossmp heroteam <multiplier> | bossmp notify within|outside <distance> <timeout>" .. tail
+  local usage = "ERR usage: bossmp status | bossmp where <object> | bossmp heroteam <multiplier> | bossmp notify within|outside <distance> <timeout>" .. tail
   local verb = words[2]
   if verb == nil or verb == "status" then
     return "OK bossmp status" .. tail .. "\n  " .. table.concat(game:TestBossmpRows(), "\n  ")
+  end
+  if verb == "where" and #words == 3 and words[3]:match("^[%w_:]+$") then
+    local found = game.TestTeleportTarget and game:TestTeleportTarget(words[3])
+    -- a map id (a spawn point, MoveHeroToRoomPosition's destination) is no tracked object
+    if not found and tonumber(words[3]) then found = { id = tonumber(words[3]), name = "map" } end
+    if not found then return "ERR bossmp where: no object " .. words[3] .. tail end
+    local ox, oy = game:location(found.id)
+    if not ox then return "ERR bossmp where: no position for " .. tostring(found.id) .. tail end
+    local parts = {}
+    for _, entry in ipairs(game:SeatWorldSeats()) do
+      local x, y = game:location(entry.hero.ObjectId)
+      if x then parts[#parts + 1] = ("seat%d=%.0f"):format(entry.seat, math.sqrt((x - ox) ^ 2 + (y - oy) ^ 2)) end
+    end
+    return ("OK bossmp where id=%d name=%s x=%.0f y=%.0f %s%s"):format(found.id, found.name, ox, oy, table.concat(parts, " "), tail)
   end
   if verb == "heroteam" and #words == 3 and tonumber(words[3]) then
     local g = rom.game

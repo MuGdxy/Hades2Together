@@ -35,7 +35,10 @@ $Guardians = @{
     I = @{ map = 'I_Boss01'; pre = 'I_PreBoss01'; boss = 'Chronos'; cp = 'bossI'; set = @() }
     N = @{ map = 'N_Boss01'; pre = 'N_PreBoss01'; boss = 'Polyphemus'; cp = 'bossN'; set = @() }
     F = @{ map = 'F_Boss01'; pre = 'F_PreBoss01'; boss = 'Hecate'; cp = 'bossF'; set = @('--set', 'GameState.TextLinesRecord.HecateBossFirstAppearance=true') }
-    Q = @{ map = 'Q_Boss01'; pre = 'Q_PreBoss01'; boss = 'TyphonHead'; cp = 'bossQ'; set = @() }
+    # Typhon's fake death (stage 5) exists only with the Vow of Rivals: retail SetupEvents gives the head
+    # Phases = 2 under NamedRequirements BossDifficultyActive (IsBossDifficultyShrineUpgradeActive,
+    # ShrineLogic.lua:939: BossDifficultyShrineUpgrade >= EnteredBiomes); the pre-state writes the vow.
+    Q = @{ map = 'Q_Boss01'; pre = 'Q_PreBoss01'; boss = 'TyphonHead'; cp = 'bossQvow'; set = @('--set', 'GameState.ShrineUpgrades.BossDifficultyShrineUpgrade=4') }
 }
 $script:rows = New-Object Collections.Generic.List[object]
 $script:videos = @()
@@ -196,6 +199,9 @@ function StopRecord {
     $r = TrioSoft @('record', 'stop')
     $script:videos += [ordered]@{ item = $item; file = $(if ($r) { $r.file } else { $null }) }
 }
+function NotifyRow { return @((Rows (Trio @('bossmp', 'status'))) | Where-Object { $_ -cmatch '\AbossmpNotify ' })[0] }
+function Where50059 { return (Trio @('bossmp', 'where', '50059')).header }
+function StateValue([string]$Path) { return (Trio @('state', 'get', $Path)).values.$Path }
 function Seats-Note([string]$Tag) { $s = Seats; Note "seats $Tag`: 1: $($s[1]) | 2: $($s[2]) | $($s.seatWorld) | $($s.seatTimeScale) | blocks: $($s.seatBlock)"; return $s }
 
 python "$Repo\tools\trace\isolation.py" snapshot (Join-Path $Out 'saved-before.json') before | Out-Null
@@ -394,32 +400,53 @@ try {
     }
 
     if (Want 'L6') {
-        # ---- L6: Typhon's fake death: every seat polymorphed, any seat advances the capture point ----
+        # ---- L6: Typhon's fake death: every seat polymorphed and walked to the circle, any seat advances it ----
         $g = $Guardians.Q
         Note "`n## L6 提丰假死"
         Enter-Boss $g
+        $vow = Trio @('state', 'get', 'GameState.ShrineUpgrades.BossDifficultyShrineUpgrade', 'CurrentRun.EnteredBiomes')
+        $u = Stage $g
+        Check 'L6' 'pre: the vow makes the head two-phase (Phases=2)' ("$($u.phases)" -ceq '2') "phases=$($u.phases) $($vow.values | ConvertTo-Json -Compress)"
+        # Native: NotifyOutsideDistanceAll with a Timeout (the capture tick) and NotifyWithinDistanceAny (DestinationIds = the seats).
+        $null = Trio @('bossmp', 'notify', 'outside', '5000', '0.5')
+        $fired = Until { "$(NotifyRow)" -cmatch 'fired=true' } 5 300
+        $row = NotifyRow
+        Check 'L6' 'native: NotifyOutsideDistanceAll keeps its Timeout (fires as a timeout while every seat is inside)' ($fired -and $row -cmatch 'timeout=true') "$row"
+        $null = Trio @('bossmp', 'notify', 'within', '100', '5')
+        $fired = Until { "$(NotifyRow)" -cmatch 'kind=within fired=true' } 5 300
+        $row = NotifyRow
+        Check 'L6' 'native: NotifyWithinDistanceAny over the seats fires when one is within (not by timeout)' ($fired -and $row -cmatch 'timeout=false') "$row"
         $u = Push-Stage $g 4
-        Note "L6 pre: stage $($u.stage) phase=$($u.phase)"
+        Note "L6 pre: stage $($u.stage) phase=$($u.phase)/$($u.phases)"
         $null = Trio @('teleport', '1', 'near', 'TyphonHead', '700')
         $null = Trio @('teleport', '2', 'near', 'seat:1', '300')
         $null = Trio @('aggro', 'force', 'TyphonHead', '2')
         $null = Until { (Line 'aggroEnemy') -cmatch 'why=forced' } 20
+        $null = Seats-Note 'L6 pre'
         StartRecord 'L6'
         $null = Trio @('boss', 'phase', '5', '--unit', 'TyphonHead', '--seat', '1', '--timeout', '30')
         $both = Until { $s = SeatsQuiet; "$($s[1])" -cmatch 'HostilePolymorph=true' -and "$($s[2])" -cmatch 'HostilePolymorph=true' } 40 500
         $s = Seats-Note 'L6 polymorph'
-        Check 'L6' 'post: both seats polymorphed (D081-1)' $both "1: $(Field $s[1] 'HostilePolymorph') 2: $(Field $s[2] 'HostilePolymorph') $($s.seatWorld)"
+        Check 'L6' 'post: both seats polymorphed (D081-1, ApplyEffect fanned out)' $both "1: HostilePolymorph=$(Field $s[1] 'HostilePolymorph') 2: HostilePolymorph=$(Field $s[2] 'HostilePolymorph') | $($s.seatWorld)"
+        # MoveHeroToRoomPosition (50059) per seat: the retail mover and the native guest unit's own mover.
+        $walked = Until { $w = Where50059; [double](Field $w 'seat1') -lt 450 -and [double](Field $w 'seat2') -lt 450 } 15 500
+        $w = Where50059
+        Check 'L6' 'post: every seat walked to the circle (MoveHeroToRoomPosition per seat, guest unit included)' $walked "$w | $(Line 'seatWorld')"
+        $null = Advance-Until @('dialogue=idle') 40
         $cp = 'CurrentRun.CurrentRoom.Encounter.CapturePointProgress'
-        $started = Until { "$((Trio @('state', 'get', $cp)).values.$cp)" -cmatch '\A\d' } 40 500
-        Check 'L6' 'post: the capture challenge started' $started "progress=$((Trio @('state', 'get', $cp)).values.$cp)"
-        $null = Advance-Until @('dialogue=idle') 30
-        $id = (Trio @('state', 'get', 'CurrentRun.CurrentRoom.Encounter.CapturePointId')).values.'CurrentRun.CurrentRoom.Encounter.CapturePointId'
+        $started = Until { "$(StateValue $cp)" -cmatch '\A\d' } 40 500
+        Check 'L6' 'post: the capture challenge started' $started "progress=$(StateValue $cp)"
+        $id = StateValue 'CurrentRun.CurrentRoom.Encounter.CapturePointId'
         $null = Trio @('teleport', '1', 'near', 'TyphonHead', '1800')
         $null = Trio @('teleport', '2', 'near', "$id", '50')
-        $v0 = [double]((Trio @('state', 'get', $cp)).values.$cp)
-        $grew = Until { [double]((Trio @('state', 'get', $cp)).values.$cp) -ge $v0 + 3 } 15 1000
-        $v1 = (Trio @('state', 'get', $cp)).values.$cp
-        Check 'L6' 'post: seat 2 alone in the circle advances the capture point (notifyAny/All)' $grew "progress $v0 -> $v1 | $(Line 'seatWorld')"
+        $where = (Trio @('bossmp', 'where', "$id")).header
+        $v0 = [double](StateValue $cp)
+        $grew = Until { [double](StateValue $cp) -ge $v0 + 3 } 15 1000
+        Check 'L6' 'post: seat 2 alone in the circle advances the capture point (Any/All with the Timeout tick)' $grew "progress $v0 -> $(StateValue $cp) | $where | $(Line 'seatWorld')"
+        $null = Trio @('teleport', '2', 'near', 'TyphonHead', '1800')
+        $v2 = [double](StateValue $cp)
+        $fell = Until { [double](StateValue $cp) -lt $v2 } 10 1000
+        Check 'L6' 'post: every seat out: the progress falls back' $fell "progress $v2 -> $(StateValue $cp)"
         GuestRule9 'L6'
         $null = Trio @('aggro', 'force', 'off')
         StopRecord
