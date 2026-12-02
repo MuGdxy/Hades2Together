@@ -93,10 +93,13 @@ function Boss.main(list)
   return best
 end
 
--- Units for a selector; state.last keeps the last main guardian, so status
--- still reads it after its death (it leaves ActiveEnemies on Kill).
+-- Units for a selector; state.last (the last main guardian) and state.seen
+-- (every guardian seen) keep a dead guardian readable: it leaves ActiveEnemies on Kill.
 function Boss.select(g, state, selector)
   local live = Boss.live(g)
+  -- Every guardian seen stays readable after its death (it leaves ActiveEnemies on Kill).
+  state.seen = state.seen or {}
+  for _, u in ipairs(live) do state.seen[u.ObjectId] = u end
   if selector == nil or selector == "main" then
     local main = Boss.main(live)
     if main then state.last = main end
@@ -113,7 +116,12 @@ function Boss.select(g, state, selector)
   for _, u in ipairs(live) do
     if (id and u.ObjectId == id) or u.Name == selector then out[#out + 1] = u end
   end
-  if #out == 0 and state.last and (state.last.Name == selector or state.last.ObjectId == id) then out[1] = state.last end
+  if #out == 0 then
+    for seenId, u in pairs(state.seen) do
+      if u.IsDead and (u.Name == selector or seenId == id) then out[#out + 1] = u end
+    end
+    table.sort(out, function(a, b) return a.ObjectId < b.ObjectId end)
+  end
   if #out == 0 then return nil, "no guardian " .. tostring(selector) end
   return out
 end

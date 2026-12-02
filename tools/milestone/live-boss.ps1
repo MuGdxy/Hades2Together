@@ -71,7 +71,8 @@ function Push-LastStage($g) {
         $stage = [int]$u.stage
         if ($end -cmatch '\Ahealth:') {
             $phaseArgs = @('boss', 'phase', "$($stage + 1)")
-            if ($g.line) { $phaseArgs += @('--unit', $g.line) } else { $phaseArgs += @('--unit', $g.boss) }
+            # The band's first line is each member's own (Scylla --unit all); later lines are the main guardian's.
+            if ($g.line -and $stage -eq 1) { $phaseArgs += @('--unit', $g.line) } else { $phaseArgs += @('--unit', $g.boss) }
             $null = Trio $phaseArgs
         } elseif ($end -cmatch '\Aspawned:') {
             $null = Trio @('boss', 'spawns', '--unit', $g.boss, '--timeout', '40')

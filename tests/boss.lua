@@ -192,6 +192,11 @@ do
   eq(field(has(rows, "^unit id=500 "), "dead"), "true")
   ok, summary = Boss.command(g, { "boss", "kill" }, { state = state })
   assert(not ok and summary:find("already dead"), summary)
+  -- By name and by id too (live run all1: the kill poll by name found nothing after the death).
+  ok, summary, rows = Boss.command(g, { "boss", "status", "--unit", "Hecate" }, { state = state })
+  assert(ok and field(has(rows, "^unit id=500 "), "dead") == "true", summary)
+  ok, summary, rows = Boss.command(g, { "boss", "status", "--unit", "500" }, { state = state })
+  assert(ok and field(has(rows, "^unit id=500 "), "dead") == "true", summary)
 end
 
 -- Phases (Chronos): 0 HP below the last phase is not a kill; the retail keeps
