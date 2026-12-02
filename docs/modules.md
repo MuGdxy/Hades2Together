@@ -44,6 +44,7 @@
 | `src/hack/game.lua` | 游戏进程 | Game 类的组装：`Game.PARTS` 各部分的方法并入 Game；构造、`Install`、`Step`、`OnMap`。 |
 | `src/hack/seat_personal.lua` | 权威 | 每席个人状态随席位上下文交换（按玩家身份存、世界条目转发世界库存）、唯一写入口 `applyOps`、`writeEach`、钱包读回（perseat）。 |
 | `src/client/wallet_hud.lua` | 访客 | 本席钱包的 HUD 一行（只显示，D073）。 |
+| `src/hack/task_alias.lua` | 权威 | H2T 包装层声明它所运行的原版函数（`TaskAlias.wrap(wrapper, inner)`，弱键）：ThreadInSeatContext 的个人保持、对话任务标记、全员入口标记、对白行函数；运行时轨迹按原版函数给行为命名（D076，`docs/research/serialcheck.md`）。 |
 | `src/hack/world_purchase.lua` | 权威 | 世界购买：在线各席确认、各付原价、世界效果一次、产物每付款席/世界一份；持有类条件与“买得起”的团队视图（perseat 第二段，D058-2/D061-6/D061-7）。 |
 | `src/hack/team_gift.lua` | 权威 | 送礼按席；主线档送礼为团队事件，离线席上线补写送礼记录（perseat 第二段，D064/D066）。 |
 | `src/hack/room_track.lua` | 游戏进程 | 每次地图加载跟踪的原版房间（战斗房与 Hub）。 |

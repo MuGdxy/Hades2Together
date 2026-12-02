@@ -59,6 +59,7 @@ local SeatContext = import("hack/seat_context.lua")
 local Personal = import("hack/seat_personal.lua")
 local Session = import("protocol/session.lua")
 local Fields = import("hack/seat_fields.lua")
+local TaskAlias = import("hack/task_alias.lua")
 -- the recorder's own partition lookups (not the paused wrappers below)
 local classifyRow, reachOf = SeatState.classify, SeatState.reach
 
@@ -652,6 +653,8 @@ end
 -- ---------------------------------------------------------------- actions
 
 local function nameOf(T, fn)
+  -- an H2T wrapper declares the retail function it runs (hack/task_alias.lua)
+  fn = TaskAlias.inner(fn)
   if not T.names then
     local g, names = rom.game, {}
     for k, v in pairs(g) do if type(v) == "function" and type(k) == "string" then names[v] = k end end
@@ -667,16 +670,6 @@ local function nameOf(T, fn)
   end
   local n = T.names[fn] or (T.wrapperNames and T.wrapperNames[fn])
   if n then return n end
-  -- an H2T wrapper closure (ThreadInSeatContext's park hold, ...): the named
-  -- function it calls, from its upvalues
-  if type(fn) == "function" and debug.getupvalue then
-    for i = 1, 12 do
-      local name, v = debug.getupvalue(fn, i)
-      if not name then break end
-      local inner = type(v) == "function" and (T.names[v] or (T.wrapperNames and T.wrapperNames[v]))
-      if inner then return inner end
-    end
-  end
   if type(fn) ~= "function" then return "<" .. type(fn) .. ">" end
   local info = debug.getinfo(fn, "S")
   return info and ((info.short_src or "?"):match("([^/\\]+)$") or "?") .. ":" .. tostring(info.linedefined) or "?"
