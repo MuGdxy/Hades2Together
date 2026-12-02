@@ -13,6 +13,7 @@
 #               post: every window's camera holds both seats (ids, fits, zoom)
 #   P  D062     pre: loot MaxHealthDrop|WeaponUpgrade + enter + env clear; action: use <seat> <id>;
 #               post: the seat's own grant, the object stays until the other seat took its own
+#   X  NPC, Fields cage, ship's wheel (vote): reset new I_PostBoss01 / H_Combat01 / O_Combat01; use <seat> <object>
 #   W  world    pre: reset new I_PostBoss01; action: use <seat> <object>; post: retail use
 #               record, ran as that seat, the other seat frozen during the presentation
 param([string]$Out = "$env:TEMP\h2t-p5-live", [string]$Label = 'p5use', [string[]]$Only = @())
@@ -229,6 +230,69 @@ try {
             $null = Until { (Field (Line 'use') 'frozen') -ceq 'false' } 30
         }
         CheckGuests 'W'
+    }
+
+    if (Want 'X') {
+        # ---- X: NPC, Fields cage, ship's wheel (D061-1 vote) ----------------------------
+        function UseRow([int]$Seat, [string]$Pattern) {
+            return @((Rows (Trio @('use', 'list', "$Seat"))) | Where-Object { $_ -cmatch $Pattern })[0]
+        }
+        function TaskDone([int]$Seat, [string]$Kind, [string]$Name) {
+            $row = $null
+            $null = Until { $script:taskRow = @(Lines 'useTask' | Where-Object { $_ -cmatch "seat=$Seat kind=$Kind name=$Name " } | Select-Object -Last 1)[0]; [bool]$script:taskRow } 10
+            return $script:taskRow
+        }
+
+        Note "`n## X1 NPC`npre: reset new I_PostBoss01; action: use 1 NPC_Zagreus_Past_01"
+        $null = Trio @('reset', 'new', 'I_PostBoss01')
+        $null = Trio @('god', 'all', 'lock')
+        $r = Trio @('use', '1', 'NPC_Zagreus_Past_01')
+        Note "X1 use: $($r.header)"
+        $talk = $null
+        try { $talk = Trio @('wait', 'dialogue=playing', '--timeout', '10') } catch { Fail "X1: no dialogue started after seat 1 used the NPC ($_)" }
+        $task = TaskDone 1 'object' 'NPC_Zagreus_Past_01'
+        Note "X1 dialogue: $($talk | ConvertTo-Json -Compress) | task: $task"
+        if ($task -cmatch 'ok=false') { Fail "X1: the retail UseNPC failed ($task)" }
+        CheckGuests 'X1'
+
+        Note "`n## X2 Fields cage`npre: reset new H_Combat01 (cage rewards, built as through its door); action: use 2 <cage>"
+        $null = Trio @('reset', 'new', 'H_Combat01')
+        $null = Trio @('god', 'all', 'lock')
+        $cage = UseRow 2 'handler=StartFieldsEncounter'
+        Note "X2 cage: $cage"
+        if (!$cage) { Fail 'X2: no useable cage (StartFieldsEncounter) in H_Combat01' } else {
+            $cageId = Field $cage 'id'
+            $enemies0 = [int]((Fingerprint).enemies)
+            $r = Trio @('use', '2', "$cageId")
+            Note "X2 use: $($r.header)"
+            $started = Until { [int]((Fingerprint).enemies) -gt $enemies0 } 20
+            $task = TaskDone 2 'object' '\S+'
+            Note "X2 after: enemies $enemies0 -> $((Fingerprint).enemies) | task: $task"
+            if (!$started) { Fail "X2: the cage's encounter did not start (enemies stayed $enemies0)" }
+            if ($task -cmatch 'ok=false') { Fail "X2: the retail StartFieldsEncounter failed ($task)" }
+        }
+        CheckGuests 'X2'
+
+        Note "`n## X3 ship's wheel (D061-1)`npre: reset new O_Combat01; action: use 1 <wheel> (starts the cross-room vote), seat 2 confirms"
+        $null = Trio @('reset', 'new', 'O_Combat01')
+        $null = Trio @('god', 'all', 'lock')
+        $wheel = UseRow 1 'kind=vote'
+        Note "X3 wheel: $wheel"
+        if (!$wheel) { Fail 'X3: no useable ship wheel (kind=vote) in O_Combat01' } else {
+            $wheelId = Field $wheel 'id'
+            $prev = Field (Line 'exitLast') 'id'
+            $r = Trio @('use', '1', "$wheelId")
+            Note "X3 use: $($r.header)"
+            if ($r.header -cnotmatch 'vote (started|joined)') { Fail "X3: the wheel did not start a vote ($($r.header))" }
+            $null = Trio @('exit', '2', 'confirm')
+            $decided = Until { (Field (Line 'exitLast') 'id') -cne $prev } 10
+            $last = Line 'exitLast'
+            $task = TaskDone 1 'vote' 'ShipsSteeringWheel\w*'
+            Note "X3 after: $last | task: $task"
+            if (!$decided -or (Field $last 'initiator') -cne '1' -or (Field $last 'result') -cnotmatch '\A(go|timeout)\z') { Fail "X3: no go/timeout decision by seat 1's vote ($last)" }
+            if (!$task -or $task -cmatch 'ok=false') { Fail "X3: the retail wheel use did not run as seat 1 ($task)" }
+        }
+        CheckGuests 'X3'
     }
 
     $null = Trio @('godkeep', 'off')
