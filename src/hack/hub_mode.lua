@@ -495,6 +495,7 @@ function Game:HubDepart(seat, msg, now)
   end
   st.departSerial = (st.departSerial or 0) + 1
   st.depart = { id = st.departSerial, kind = msg.kind, door = msg.door, map = msg.map, x = msg.x, y = msg.y, reach = msg.reach,
+    load = rom.game.SessionState and rom.game.SessionState.MapLoads,
     initiator = seat, state = "gathering", started = now, reasons = {} }
   self:HubDepartStep(now)
   return "opened"
@@ -517,6 +518,9 @@ function Game:HubDepartStep(now)
   local d = st.depart
   if not d or d.state ~= "gathering" then return end
   if not (self.session and Session.online(self.session, d.initiator)) then d.state = "cancelled"; d.why = "initiator offline"; return end
+  -- A gathering belongs to the map load it was opened in.
+  local loads = rom.game.SessionState and rom.game.SessionState.MapLoads
+  if d.load ~= nil and loads ~= d.load then d.state = "cancelled"; d.why = "map reloaded"; return end
   local all = true
   d.reasons = {}
   for _, seat in ipairs(self:OnlineSeats()) do

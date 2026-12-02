@@ -62,6 +62,7 @@ function Game:HubTalk(seat, msg, now)
   if type(x) ~= "number" then s.refused = s.refused + 1; return nil, "no location for " .. msg.npc end
   s.serial = (s.serial or 0) + 1
   s.current = { id = s.serial, initiator = seat, npc = npc, name = msg.npc, lines = msg.lines, map = map, x = x, y = y,
+    load = g.SessionState and g.SessionState.MapLoads,
     reach = npc.InteractDistance or DEFAULT_REACH, state = "gathering", started = now, reasons = {} }
   self:HubTalkStep(now)
   return "opened"
@@ -83,6 +84,10 @@ function Game:HubTalkStep(now)
   if not d then return end
   if d.state == "gathering" then
     if not (self.session and Session.online(self.session, d.initiator)) then d.state, d.why = "failed", "initiator offline"; return end
+    -- A gathering belongs to the map load it was opened in (live run 31: one
+    -- left open by an aborted test was joined after a reset).
+    local g = rom.game
+    if d.load ~= nil and g.SessionState and g.SessionState.MapLoads ~= d.load then d.state, d.why = "failed", "map reloaded"; return end
     local all = true
     d.reasons = {}
     for _, seat in ipairs(self:OnlineSeats()) do
