@@ -26,7 +26,12 @@ function FaultPre([string]$Label) {
     $null = Trio @('wait', 'guests=Hub_Main', '--timeout', '60')
     $null = WaitCheck 1 { param($c) $c.checks -ge 2 } 60
     $null = WaitCheck 2 { param($c) $c.checks -ge 2 } 60
-    $p1, $p2 = (Trio @('hub', 'get', '1', "GardenPlots.$Plot.ReadyForHarvest")).reply, (Trio @('hub', 'get', '2', "GardenPlots.$Plot.ReadyForHarvest")).reply
+    # the reset's world reaches both guests by their first install (polled, D053)
+    $until = [DateTime]::UtcNow.AddSeconds(30)
+    do {
+        $p1, $p2 = (Trio @('hub', 'get', '1', "GardenPlots.$Plot.ReadyForHarvest")).reply, (Trio @('hub', 'get', '2', "GardenPlots.$Plot.ReadyForHarvest")).reply
+        if ("$p1" -cmatch 'value=true' -and "$p2" -cmatch 'value=true') { break }; Start-Sleep -Milliseconds 300
+    } while ([DateTime]::UtcNow -lt $until)
     $ok = Check ("$p1" -cmatch 'value=true' -and "$p2" -cmatch 'value=true') "$Label pre: both guests see the plot ripe ($p1; $p2)"
     TraceStart $Label
     return @($ok, $p1, $p2)
@@ -70,7 +75,10 @@ Section 'fclaims' {
 }
 
 # serialcheck on every traced section, with its expectation
-$expect = @{ h5 = ''; h35 = ''; fcommit = 'uncommitted_visible'; fclaims = 'cycle,out_of_bounds_write' }
+# h35: GameState.GardenPlots is read on every map load (PatchLogic.lua:52) but the partition marks it
+# reachable on Hub_Main only - a real violation kept until hub widens its reach (lead, 2026-12-02);
+# then this expectation becomes ''.
+$expect = @{ h5 = ''; h35 = 'out_of_bounds_write'; fcommit = 'uncommitted_visible'; fclaims = 'cycle,out_of_bounds_write' }
 $labels = @{ h5 = 'hub H5 世界申请：批准与并发拒绝'; h35 = 'hub H3.5 汇合同步点'; fcommit = '故意违例：访客关掉提交标记校验'; fclaims = '故意违例：两访客关掉申请本地收获' }
 foreach ($label in 'h5', 'h35', 'fcommit', 'fclaims') {
     $dir = Join-Path $traceDir $label

@@ -261,6 +261,7 @@ end
 function H2TTestSpend() GameState.Resources.MetaCurrency = GameState.Resources.MetaCurrency - 3 end
 function H2TTestReadA() return GameState.Flags.a end
 function H2TTestOnHit(triggerArgs) triggerArgs.AttackerName = "Brawler"; return GameState.Resources.MetaCurrency end
+function H2TTestNothing() return 1 end
 function H2TTestAppendRoom() table.insert(CurrentRun.RoomHistory, { Name = "B" }) end
 function H2TTestIdentity() return CurrentRun, GameState, GameState.GardenPlots, CurrentRun == H2TKeptRun end
 ]], "=serialtrace_fixture.lua", "t", stock))()
@@ -443,6 +444,20 @@ test("an engine trigger's triggerArgs are event parameters, not an incomplete re
   stock.H2TTestTouchArg = function(t) t.x = 1 end
   game:InSeatContext(1, stock.H2TTestTouchArg, { y = 1 })
   eq(T.actions[#T.actions].partial.args, true, "an unknown table written by the action")
+  cmd("serialtrace off")
+end)
+
+test("actions that touch nothing take no room under the cap and are not dumped (live hub run 1: 2010 per-frame tasks)", function()
+  cmd("serialtrace on run=empty cap=1")
+  for _ = 1, 5 do game:InSeatContext(1, stock.H2TTestNothing) end
+  game:InSeatContext(2, stock.H2TTestFlag, "afterEmpty")
+  local T = game:SerialTrace()
+  eq(next(T.truncated), nil, "nothing truncated")
+  local doc = ST.document(T)
+  eq(#doc.actions, 1, "only the action that read and wrote")
+  eq(doc.emptyActions, 5, "the empty ones counted")
+  game:InSeatContext(2, stock.H2TTestFlag, "overCap")
+  eq(T.truncated.Hub_Main, 1, "the cap counts the non-empty actions")
   cmd("serialtrace off")
 end)
 

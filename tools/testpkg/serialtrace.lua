@@ -257,6 +257,7 @@ local function readItem(T, f, tbl, key, cur, extra)
   end
   local sid = sidOf(tbl, key, owner)
   if a.reads[sid] or a.writes[sid] then return end
+  if not a.counted then a.counted = true; T.segCount[a.segment] = (T.segCount[a.segment] or 0) + 1 end
   local saw
   if extra and extra.pos then saw = "pos:" .. T.pos else saw = versionOf(T, sid, cur) end
   local item = classify({ table = tbl, key = tostring(key), kind = kind, owner = owner, saw = saw }, a.segment)
@@ -277,6 +278,7 @@ local function writeItem(T, f, tbl, key, oldEnc, newEnc, old, new, extra)
   end
   local sid = sidOf(tbl, key, owner)
   local item = a.writes[sid]
+  if not a.counted then a.counted = true; T.segCount[a.segment] = (T.segCount[a.segment] or 0) + 1 end
   if not item then
     item = classify({ table = tbl, key = tostring(key), kind = kind, owner = owner, base = versionOf(T, sid, oldEnc), old = old }, a.segment)
     if item.part == "personal" or item.part == "derived" then item.owner = owner end
@@ -681,10 +683,14 @@ end
 
 -- The segment (D072): the map this process is on (the Crossroads map in the
 -- hub, else the night's room).
-local function roomName()
+local function roomName(T)
   local g = rom.game
   local hub = rawget(g, "CurrentHubRoom")
   if type(hub) == "table" and raw(hub, "Name") then return raw(hub, "Name") end
+  -- a guest loading its local Crossroads: the committed state's map (CurrentHubRoom
+  -- comes with the load; live hub run 1 put the load in the night's room)
+  local st = T and T.hub
+  if st and st.ready and st.ready.head and st.ready.head.map and st.mode == "local" then return st.ready.head.map end
   local run = rawget(g, "CurrentRun")
   local room = type(run) == "table" and raw(run, "CurrentRoom")
   return type(room) == "table" and raw(room, "Name") or "none"
@@ -745,7 +751,7 @@ local function scanArgs(T, f, args, n)
 end
 
 local function beginAction(T, fn, seat, where)
-  local seg = roomName()
+  local seg = roomName(T)
   if T.segment ~= seg then
     if T.segment ~= nil then
       T.events[#T.events + 1] = { ev = "barrier", name = "RoomEnd:" .. T.segment, label = "换房（房间结束同步点）",
@@ -760,11 +766,14 @@ local function beginAction(T, fn, seat, where)
   local cfg = T.cfg
   if not T.on or (cfg.include and not name:match(cfg.include)) or (cfg.exclude and name:match(cfg.exclude)) then
     a.skip = true
-  elseif (T.segCount[seg] or 0) >= cfg.cap then
+  elseif (T.segCount[seg] or 0) >= cfg.cap or #T.actions >= 50000 then
     a.skip = true
     T.truncated[seg] = (T.truncated[seg] or 0) + 1
   else
-    T.segCount[seg] = (T.segCount[seg] or 0) + 1
+    -- the cap counts the actions that read or write something (counted in
+    -- readItem/writeItem): a guest's per-frame tasks that touch nothing (live
+    -- hub run 1: 2010 of them) neither take the room of real actions nor
+    -- appear in the dump
     T.actions[#T.actions + 1] = a
     T.stats.actions = T.stats.actions + 1
   end
@@ -1290,7 +1299,12 @@ function ST.document(T)
   local doc = { format = ST.FORMAT, version = 1, host = T.host, seat = T.seat, run = T.run,
     source = ("serialtrace %s run=%s"):format(T.host, T.run), actions = array(), events = array(),
     truncated = T.truncated, stats = T.stats, cap = T.cfg.cap }
+  local empty = 0
   for _, a in ipairs(T.actions) do
+    if next(a.reads) == nil and next(a.writes) == nil and next(a.partial) == nil then
+      empty = empty + 1
+      goto continue
+    end
     local reads, writes = array(), array()
     for _, item in ipairs(a.order) do
       local out = { table = item.table, key = item.key, part = item.part, merge = item.merge, reach = item.reach,
@@ -1308,7 +1322,9 @@ function ST.document(T)
     table.sort(partial)
     doc.actions[#doc.actions + 1] = { id = a.id, seq = a.id, name = a.name, seat = a.seat, segment = a.segment,
       where = a.where, pos = a.pos, owner = a.owner, partial = partial, reads = reads, writes = writes, commit = a.commit }
+    ::continue::
   end
+  doc.emptyActions = empty -- actions that read and wrote nothing (not dumped)
   for _, e in ipairs(T.events) do doc.events[#doc.events + 1] = e end
   return doc
 end
