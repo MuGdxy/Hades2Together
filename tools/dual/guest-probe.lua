@@ -182,7 +182,7 @@ do
           gateTotal = gateTotal + 1
           if rom.game[name] == chain.dispatcher then gateTop = gateTop + 1 end
         end
-        file:write(("connection=%s seat=%s sentSeq=%s lastRttMs=%s command=%s active=%s x=%s y=%s utc=%.3f fired=%d padSeq=%s padApplied=%s ownRun=%s probe=%d build=%s reload=%s reloadAt=%s rebound=%s reset=%s gateTop=%d/%d schema=%s refused=%s\n"):format(
+        file:write(("connection=%s seat=%s sentSeq=%s lastRttMs=%s command=%s active=%s x=%s y=%s utc=%.3f fired=%d padSeq=%s padApplied=%s ownRun=%s probe=%d build=%s reload=%s reloadAt=%s rebound=%s reset=%s gateTop=%d/%d schema=%s refused=%s shotGuard=%s\n"):format(
           tostring(self.connection), tostring(self.seat), tostring(self.sentSeq),
           probe.lastRtt and ("%.1f"):format(probe.lastRtt) or "none", tostring(probe.commandId),
           probe.mode and probe.mode.kind or "none", hero and ("%.1f"):format(hero.x) or "none",
@@ -190,7 +190,7 @@ do
           tostring(own.padApplied or "none"), tostring(own.commandId or "none"), PROBE_REV, tostring(build.commit or "none"),
           tostring(reload.generation or "none"), tostring(reload.at or "none"),
           (reload.rebound or "") ~= "" and reload.rebound or "none", tostring(probe.resetId or "none"), gateTop, gateTotal,
-          tostring(reload.schema or "none"), tostring(reload.refused or 0)))
+          tostring(reload.schema or "none"), tostring(reload.refused or 0), tostring(reload.shotGuard or "none")))
         file:close()
       end
     end
@@ -374,6 +374,7 @@ end
 -- <USERPROFILE>\Hades2Together\net-test.txt:
 --   <id> drop             close this guest's connection (Play:step reconnects)
 --   <id> pause <seconds>  stop reading the socket that long (inputs still go out)
+--   <id> scripterror      one stock script error (test/fault.lua, shotiso)
 -- net-test-reply.txt: <id> ok|err ...; net-test-state.txt (every 0.1 s): the
 -- connection, the pause, the newest snap2 and the own seat's acks and the
 -- error stats of its current input run.
@@ -422,6 +423,10 @@ do
         elseif verb == "rejoin" and probe.left then
           probe.left, self.retryAt, self.connection = false, 0, "retrying"
           reply(("%s ok rejoin at=%.6f"):format(id, now))
+        elseif verb == "scripterror" then
+          -- shotiso (D040): one stock script error on this guest (tools/testpkg/fault.lua).
+          local ok, why = import("test/fault.lua").scheduleScriptError(rom.game)
+          reply(("%s %s scripterror at=%.6f%s"):format(id, ok and "ok" or "err", now, ok and "" or (" " .. tostring(why))))
         elseif verb == "pause" and tonumber(arg) and self.client then
           probe.pauses, probe.pausedAt, probe.pausedUntil, probe.resumedAt = probe.pauses + 1, now, now + tonumber(arg), nil
           reply(("%s ok pause %s at=%.6f"):format(id, arg, now))
