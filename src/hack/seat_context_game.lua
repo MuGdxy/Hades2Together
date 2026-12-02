@@ -66,6 +66,8 @@ function Game:InstallHooks()
     talk = self:TalkHooks(),
     -- Retail input blocks per seat, class C all-seats entries (combat-risk M1, hack/seat_block.lua).
     seatBlock = self:SeatBlockHooks(),
+    -- Team views and the world purchase route (perseat, hack/world_purchase.lua).
+    perseat = self:PerseatHooks(),
   }, HOOKED_ELSEWHERE)
   local s = self:SeatContext()
   if s.installed then SeatContext.install(s, g, reg) end

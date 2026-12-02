@@ -62,6 +62,7 @@ function Game:BodyReport()
   end
   parts[#parts + 1] = "representative=" .. tostring(self:RepresentativeSeat() or "none")
   parts[#parts + 1] = self:SaveGuardLine()
+  if type(self.WorldBuyLine) == "function" then parts[#parts + 1] = self:WorldBuyLine():gsub("^worldBuy ", "worldBuy=") end
   return table.concat(parts, " ")
 end
 

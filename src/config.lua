@@ -14,6 +14,8 @@ return {
   -- D039: seconds an exit vote waits for every seat before it times out
   -- (authority; a reload applies it to votes started afterwards).
   exitVoteSeconds = 30,
+  -- perseat: a pending world purchase (buy start) not confirmed by every online seat is cancelled after this (timeout protection, D079).
+  worldBuySeconds = 60,
   -- D036: seconds the room-entry barrier waits for every seat's roomReady.
   roomSyncTimeout = 30,
   -- Guest view: seconds a map follow may load before it fails and is retried
