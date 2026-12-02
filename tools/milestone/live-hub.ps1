@@ -442,6 +442,28 @@ Section 'h5' {
         (Check ([int](Field $cl 'served') -eq [int](Field $before 'served') + 1 -and [int](Field $cl 'denied') -eq [int](Field $before 'denied') + 1) "H5b one claim served, one denied ($cl)"),
         (Check (($a1 - $n1) + ($a2 - $n2) -eq 1) "H5b one harvest in total (seat 1 $n1 -> $a1, seat 2 $n2 -> $a2)"))
     Row 'H5b 世界申请：并发拒绝' "地块重新成熟（trio state set 权威世界，检验修复到两访客）（$r1 / $r2）" "两席几乎同时用同一地块（trio hub use 1 / 2 $Plot）" ("权威 $cl；收获总数 $(($a1 - $n1) + ($a2 - $n2))（席1 $n1->$a1、席2 $n2->$a2）；被拒的一席收到当前世界，原版再判时地块已收获") (@($ok) -notcontains $false)
+
+    Note "## H5c seat 1 plants an empty plot: the seed chosen on its local screen -> claim -> retail's planting data steps on the authority"
+    $Empty = 558337
+    $null = Trio @('state', 'set', '--seat', '1', 'GameState.Resources.SeedMystery=2')
+    $null = Trio @('state', 'set', "GameState.GardenPlots[$Empty]={}", "GameState.GardenPlots[$Empty].TimesUsed=0")
+    $until = [DateTime]::UtcNow.AddSeconds(40)
+    do { $e1 = (Trio @('hub', 'get', '1', "GardenPlots.$Empty.TimesUsed")).reply; if ("$e1" -cmatch 'value=0') { break }; Start-Sleep -Milliseconds 300 } while ([DateTime]::UtcNow -lt $until)
+    $seeds0 = Wallet 1 'SeedMystery'
+    $before = ClaimLine
+    $pl = Trio @('hub', 'plant', '1', "$Empty", 'SeedMystery')
+    $until = [DateTime]::UtcNow.AddSeconds(30)
+    do { $cl = ClaimLine; if ([int](Field $cl 'served') -gt [int](Field $before 'served')) { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    $authSeed = (Trio @('state', 'get', "GameState.GardenPlots[$Empty].SeedName")).values."GameState.GardenPlots[$Empty].SeedName"
+    $seeds1 = Wallet 1 'SeedMystery'
+    $until = [DateTime]::UtcNow.AddSeconds(30)
+    do { $q1 = (Trio @('hub', 'get', '1', "GardenPlots.$Empty.SeedName")).reply; $q2 = (Trio @('hub', 'get', '2', "GardenPlots.$Empty.SeedName")).reply
+        if ("$q1" -cmatch 'value=SeedMystery' -and "$q2" -cmatch 'value=SeedMystery') { break }; Start-Sleep -Milliseconds 300 } while ([DateTime]::UtcNow -lt $until)
+    $ok = @((Check ([int](Field $cl 'served') -eq [int](Field $before 'served') + 1 -and $cl -cmatch ':plant:') "H5c the authority served seat 1's plant claim ($cl)"),
+        (Check ("$authSeed" -ceq 'SeedMystery') "H5c the authority's plot $Empty is planted ($authSeed)"),
+        (Check ($seeds1 -eq $seeds0 - 1) "H5c seat 1 spent one seed ($seeds0 -> $seeds1)"),
+        (Check ("$q1" -cmatch 'value=SeedMystery' -and "$q2" -cmatch 'value=SeedMystery') "H5c both guests hold the planted plot ($q1; $q2)"))
+    Row 'H5c 世界申请：种植' "空地块 $Empty（trio state set），席1 有 2 粒 SeedMystery（state set --seat 1）" "席1 在本地种植界面选种子（trio hub plant 1 $Empty SeedMystery：原版 GardenPlantSeed 被本地门禁转为种植申请）（$($pl.reply)）" ("权威 $cl；权威地块 SeedName=$authSeed；席1 种子 $seeds0->$seeds1；访客地块 $q1 / $q2") (@($ok) -notcontains $false)
 }
 
 # ---- H8: a seat leaves and rejoins in local mode (docs/research/hub-local.md §6 H8) ----

@@ -1237,15 +1237,17 @@ function Invoke-TrioAction([string[]]$Words) {
             #   trio hub get <1|2> <GameState path>             reads the guest's local GameState value
             #   trio hub goto <1|2> escape                      the guest's local hero to the departure door
             #   trio hub use <1|2> <objectId>                   the guest's local use of that map object (a claim, H5)
+            #   trio hub plant <1|2> <plotId> <seed>            the seed chosen on the planting screen (a plant claim, H5)
             #   trio hub depart <1|2>                           ... and its local use of the door (a departure request, H6)
             #   trio hub teleport <1|2> <x> <y>                 the guest's local hero (its position is local, D068)
             #   trio hub switch <1|2> <map>                     the guest's local retail hub door to <map>
-            $usage = 'Use trio hub corrupt <1|2> <GameState path> <number|true|false|nil> | hub get <1|2> <GameState path> | hub goto <1|2> escape | hub depart <1|2> | hub use <1|2> <objectId> | hub teleport <1|2> <x> <y> | hub switch <1|2> <map>.'
+            $usage = 'Use trio hub corrupt <1|2> <GameState path> <number|true|false|nil> | hub get <1|2> <GameState path> | hub goto <1|2> escape | hub depart <1|2> | hub use <1|2> <objectId> | hub plant <1|2> <plotId> <seed> | hub teleport <1|2> <x> <y> | hub switch <1|2> <map>.'
             if ($Words.Count -lt 3 -or $Words[2] -cnotin '1', '2') { throw $usage }
             switch -CaseSensitive ($Words[1]) {
                 'corrupt' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_.]{1,120}\z' -or $Words[4] -cnotmatch '\A(-?[0-9.]+|true|false|nil)\z') { throw $usage } }
                 'goto' { if ($Words.Count -ne 4 -or $Words[3] -cne 'escape') { throw $usage } }
                 'depart' { if ($Words.Count -ne 3) { throw $usage } }
+                'plant' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A[0-9]{1,12}\z' -or $Words[4] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
                 'use' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[0-9]{1,12}\z') { throw $usage } }
                 'get' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_.]{1,120}\z') { throw $usage } }
                 'teleport' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A-?[0-9.]+\z' -or $Words[4] -cnotmatch '\A-?[0-9.]+\z') { throw $usage } }

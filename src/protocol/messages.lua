@@ -630,11 +630,17 @@ end
 -- its object (a garden plot id). The authority judges it by retail in the
 -- seat's context, runs retail's data part there and answers with the commit
 -- that carries the result (v), or denied with why.
-Messages.HUB_CLAIM_KINDS = set("harvest")
-function Messages.hubClaim(id, kind, target) return { t = "hubClaim", id = id, kind = kind, target = target } end
+-- arg: the kind's argument (plant: the seed's resource name); multi: plant
+-- every empty plot too (retail's multi-plant button).
+Messages.HUB_CLAIM_KINDS = set("harvest", "plant")
+function Messages.hubClaim(id, kind, target, arg, multi)
+  return { t = "hubClaim", id = id, kind = kind, target = target, arg = arg, multi = multi or nil }
+end
 function Messages.validHubClaim(msg)
-  return type(msg) == "table" and msg.t == "hubClaim" and onlyKeys(msg, set("t", "id", "kind", "target")) and isId(msg.id)
+  return type(msg) == "table" and msg.t == "hubClaim" and onlyKeys(msg, set("t", "id", "kind", "target", "arg", "multi")) and isId(msg.id)
     and Messages.HUB_CLAIM_KINDS[msg.kind] == true and isId(msg.target)
+    and (msg.arg == nil or Messages.validResourceName(msg.arg)) and (msg.multi == nil or msg.multi == true)
+    and (msg.kind ~= "plant" or msg.arg ~= nil)
 end
 function Messages.hubClaimResult(id, ok, why, v)
   return { t = "hubClaimResult", id = id, ok = ok, why = why, v = v }

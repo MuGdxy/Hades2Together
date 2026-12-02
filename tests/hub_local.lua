@@ -699,23 +699,29 @@ test("departure: gathered -> every seat's increments up (input held) -> the auth
 end)
 
 -- ---- world write requests (H5) ----------------------------------------------------------------
-test("claim: a local harvest becomes a claim (retail's debounce first); planting refused until its claim exists; puppet mode refused", function()
-  local claims = {}
-  local gg = { UseGardenPlot = function() error("retail UseGardenPlot must not run on a guest") end,
+test("claim: a local harvest becomes a claim (retail's debounce first); a seed chosen on the local screen becomes a plant claim; puppet mode refused", function()
+  local claims, screens, closed = {}, 0, 0
+  local gg = { UseGardenPlot = function(plot) if plot.SeedName ~= nil then error("retail harvest must not run on a guest") end; screens = screens + 1 end,
+    GardenPlantSeed = function() error("retail planting must not run on a guest") end,
+    CloseInventoryScreen = function() closed = closed + 1 end,
     CheckCooldown = function() return true end }
   local gs = Gate.new()
   Gate.install(gs, gg, "test")
-  gs.hubClaim = function(kind, target) claims[#claims + 1] = kind .. ":" .. target; return true end
+  gs.hubClaim = function(kind, target, arg, multi) claims[#claims + 1] = table.concat({ kind, target, tostring(arg), tostring(multi) }, ":"); return true end
   gg.UseGardenPlot({ ObjectId = 558335, SeedName = "SeedMystery", ReadyForHarvest = true }, {}, {})
   eq(#claims, 0, "puppet mode: refused")
   Gate.setMode(gs, gg, "local")
   gg.UseGardenPlot({ ObjectId = 558335, SeedName = "SeedMystery", ReadyForHarvest = true }, {}, {})
-  eq(table.concat(claims, ","), "harvest:558335", "a harvest claim")
+  eq(table.concat(claims, ","), "harvest:558335:nil:nil", "a harvest claim")
   gg.UseGardenPlot({ ObjectId = 558337 }, {}, {})
-  eq(#claims, 1, "planting: not a claim yet"); eq(gs.claimsFromUse.last, "plant: no claim yet")
+  eq(screens, 1, "an empty plot: retail opens the planting screen here (local UI)")
+  gg.GardenPlantSeed({ Args = { PlantTarget = { ObjectId = 558337 } } }, { ResourceData = { Name = "SeedMystery" } }, { MultiPlant = true })
+  eq(claims[2], "plant:558337:SeedMystery:true", "the chosen seed: a plant claim"); eq(closed, 1, "the local screen closed")
   gg.UseGardenPlot({ ObjectId = 558335, SeedName = "SeedMystery", ReadyForHarvest = false }, {}, {})
-  eq(#claims, 1, "growing: retail does nothing either")
+  eq(#claims, 2, "growing: retail does nothing either")
   assert(Messages.validHubClaim(Messages.hubClaim(1, "harvest", 558335)))
+  assert(Messages.validHubClaim(Messages.hubClaim(2, "plant", 558337, "SeedMystery", true)))
+  assert(not Messages.validHubClaim(Messages.hubClaim(2, "plant", 558337)), "a plant claim names its seed")
   assert(Messages.validHubClaimResult(Messages.hubClaimResult(1, false, "not planted", 4)))
 end)
 

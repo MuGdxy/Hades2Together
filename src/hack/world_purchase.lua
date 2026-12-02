@@ -73,7 +73,7 @@ function Game:InSeatContext(seat, f, ...)
   -- In the Crossroads local mode the authority's own tables are parked (no
   -- seat): the task lifts it for its duration (hub; Personal.hold).
   local P = ctx(self) and ctx(self).personal
-  if P then Personal.hold(P, g) end
+  if P then Personal.hold(P, g, ctx(self).stockSeat) end
   local out = table.pack(pcall(SeatContext.scoped, ctx(self), g.CurrentRun, hero, f, ...))
   if P then Personal.release(P, g) end
   if not out[1] then error(out[2], 0) end
@@ -90,7 +90,7 @@ function Game:ThreadInSeatContext(seat, f, ...)
   local P = ctx(self) and ctx(self).personal
   local task = f
   if P then
-    Personal.hold(P, g)
+    Personal.hold(P, g, ctx(self).stockSeat)
     task = function(...)
       local out = table.pack(pcall(f, ...))
       Personal.release(P, g)

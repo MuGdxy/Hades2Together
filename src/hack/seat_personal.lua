@@ -300,9 +300,16 @@ end
 -- task (switch works again) and comes back when the last such task ends.
 -- The rest hero is seat 1's hero, so rest and a seat-1 task cannot be told
 -- apart by the hero: the tasks say so.
-function Personal.hold(P, g)
+-- restSeat: the seat whose hero is the rest hero (the stock seat). A task of
+-- that seat sets no other hero (its hero already is CurrentRun.Hero), so the
+-- rest seat's tables are put live here; a task of another seat switches as
+-- usual (hub claim stock test: a seat-1 task saw the scratch copy).
+function Personal.hold(P, g, restSeat)
   P.holds = (P.holds or 0) + 1
-  if P.parked then P.parked, P.parkSuspended = nil, true end
+  if P.parked then
+    P.parked, P.parkSuspended = nil, true
+    if restSeat ~= nil then Personal.switch(P, g, restSeat) end
+  end
 end
 
 function Personal.release(P, g)

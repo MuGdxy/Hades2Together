@@ -385,6 +385,19 @@ do
       local ok, why = pcall(g.thread, fn, obj, obj.OnUsedFunctionArgs or {}, hero)
       return reply((ok and "ok" or ("err " .. tostring(why))) .. " use=" .. useId .. " fn=" .. obj.OnUsedFunctionName)
     end
+    -- <id> plant <plotId> <seed>: the seed chosen on the planting screen for that
+    -- plot, as the screen's button calls it (retail GardenPlantSeed(screen,
+    -- button); the guest gate turns it into a plant claim, H5).
+    local plantId, seed = line:match("^%d+ plant (%d+) ([%w_]+)$")
+    if plantId then
+      plantId = tonumber(plantId)
+      local plots = g.GameState and g.GameState.GardenPlots
+      local plot = (g.MapState and g.MapState.ActiveObstacles and g.MapState.ActiveObstacles[plantId]) or (type(plots) == "table" and plots[plantId])
+      local data = g.ResourceData and g.ResourceData[seed]
+      if type(plot) ~= "table" or type(data) ~= "table" then return reply("err no plot or seed") end
+      local ok, why = pcall(g.GardenPlantSeed, { Args = { PlantTarget = plot } }, { ResourceData = data }, {})
+      return reply((ok and "ok" or ("err " .. tostring(why))) .. " plant=" .. plantId .. " seed=" .. seed)
+    end
     -- <id> switch <map>: the local retail hub door to that map (DeathAreaSwitchRoom), as a Use press would run it.
     local map = line:match("^%d+ switch ([%w_]+)$")
     if map then

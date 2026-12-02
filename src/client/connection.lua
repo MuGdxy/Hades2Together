@@ -283,11 +283,11 @@ function Client:hubDepart(kind, door, map, x, y, reach)
 end
 
 -- H5: a world write request (the gate's routed local use); the id is this client's.
-function Client:hubClaim(kind, target)
+function Client:hubClaim(kind, target, arg, multi)
   if not self.playerId then return nil, "seat not assigned" end
   self.claimSerial = (self.claimSerial or 0) + 1
   local id = self.claimSerial
-  local ok, why = sendRequest(self, Messages.hubClaim(id, kind, target))
+  local ok, why = sendRequest(self, Messages.hubClaim(id, kind, target, arg, multi))
   if ok and self.view.hub then HubLocal.claimSent(self.view.hub, id, kind, target) end
   return ok, why
 end

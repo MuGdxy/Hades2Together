@@ -46,6 +46,70 @@ KINDS.harvest = {
     end)
   end,
 }
+-- GardenLogic.lua:74-124 GardenPlantSeed, its data steps (the inventory
+-- screen's callback mixes them with UI: CloseInventoryScreen, the plant
+-- object, animations and GardenPlantSeedPresentation stay with the clients;
+-- like perseat's world purchase, tests/hub_claim_stock.lua compares these
+-- steps with retail's own function on the same pre-state). In the planting
+-- seat's context: its seeds, its wallet.
+function Part.plantData(g, target, seedName, multi)
+  local seedData = g.GardenData.Seeds[seedName]
+  local spentSeeds = 0
+  local plots = {}
+  if multi then
+    for _, plot in pairs(g.GameState.GardenPlots) do
+      if plot ~= target and plot.SeedName == nil then table.insert(plots, plot) end
+    end
+    table.sort(plots, g.GardenSortPlots)
+  end
+  table.insert(plots, 1, target)
+  for _, plot in ipairs(plots) do
+    if g.HasResource(seedName, spentSeeds + 1) then
+      plot.SeedName = seedName
+      plot.StartingGrowTime = g.RandomInt(seedData.GrowTimeMin, seedData.GrowTimeMax)
+      plot.GrowTimeRemaining = plot.StartingGrowTime
+      plot.TimesUsed = (plot.TimesUsed or 0) + 1
+      plot.UseText = "UseGardenPlotNotReady"
+      plot.TalkOnlyIfNoGiftOrSpecial = true
+      local weightedList = {}
+      for k, option in pairs(seedData.RandomOutcomes) do
+        if option.GameStateRequirements == nil or g.IsGameStateEligible(option, option.GameStateRequirements) then
+          weightedList[k] = option.Weight or 1
+        end
+      end
+      plot.OutcomeKey = g.GetRandomValueFromWeightedList(weightedList)
+      local outcomeData = seedData.RandomOutcomes[plot.OutcomeKey]
+      local resourceName = g.GetFirstKey(outcomeData.AddResources)
+      plot.ResourceIconPath = g.ResourceData[resourceName].IconPath
+      spentSeeds = spentSeeds + 1
+    end
+  end
+  g.SpendResource(seedName, spentSeeds, "Garden")
+  g.GameState.GardenLastSeedPlanted = seedName
+  return spentSeeds
+end
+
+-- GardenLogic.lua:15-24 (an empty plot opens the planting screen) and 95
+-- (the seed must be held): an empty plot, a retail seed.
+KINDS.plant = {
+  judge = function(g, target, arg)
+    local plots = g.GameState and g.GameState.GardenPlots
+    local plot = type(plots) == "table" and plots[target] or nil
+    if type(plot) ~= "table" then return nil, "no plot " .. tostring(target) end
+    if plot.SeedName ~= nil then return nil, "already planted" end
+    if not (g.GardenData and g.GardenData.Seeds and g.GardenData.Seeds[arg]) then return nil, "not a seed: " .. tostring(arg) end
+    return plot
+  end,
+  run = function(self, g, seat, plot, done, claim)
+    return self:ThreadInSeatContext(seat, function()
+      -- The seed is the seat's: judged in its context (retail HasResource, line 95).
+      if not g.HasResource(claim.arg, 1) then claim.why = "no seed " .. claim.arg; done(); return end
+      claim.planted = Part.plantData(g, plot, claim.arg, claim.multi)
+      done()
+    end)
+  end,
+}
+
 Part.KINDS = KINDS
 
 function Game:HubClaimState()
@@ -57,7 +121,7 @@ function Game:HubClaim(seat, msg, now)
   if self:HubMode() ~= "local" then return nil, "not in local mode" end
   if not KINDS[msg.kind] then return nil, "unknown claim " .. tostring(msg.kind) end
   local c = self:HubClaimState()
-  c.queue[#c.queue + 1] = { seat = seat, id = msg.id, kind = msg.kind, target = msg.target, at = now }
+  c.queue[#c.queue + 1] = { seat = seat, id = msg.id, kind = msg.kind, target = msg.target, arg = msg.arg, multi = msg.multi, at = now }
   self:HubClaimStep(now)
   return "queued"
 end
@@ -86,20 +150,25 @@ function Game:HubClaimStep(now)
   while claim do
     if not claim.state then
       local kind = KINDS[claim.kind]
-      local obj, why = kind.judge(g, claim.target)
+      local obj, why = kind.judge(g, claim.target, claim.arg)
       if not obj then
         c.denied = c.denied + 1
         answer(self, claim, false, why, now)
         table.remove(c.queue, 1)
       else
         claim.state = "running"
-        local ok, err = pcall(kind.run, self, g, claim.seat, obj, function() claim.ran = true end)
+        local ok, err = pcall(kind.run, self, g, claim.seat, obj, function() claim.ran = true end, claim)
         if not ok or err == false then
           c.failed = c.failed + 1
           answer(self, claim, false, "run: " .. tostring(err), now)
           table.remove(c.queue, 1)
         end
       end
+    elseif claim.ran and claim.why then
+      -- Judged in the seat's context and refused there (a seed it does not hold).
+      c.denied = c.denied + 1
+      answer(self, claim, false, claim.why, now)
+      table.remove(c.queue, 1)
     elseif claim.ran then
       c.served = c.served + 1
       answer(self, claim, true, nil, now)

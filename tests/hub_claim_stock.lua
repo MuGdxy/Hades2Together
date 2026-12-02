@@ -132,5 +132,56 @@ check("a second claim on the same plot is denied by retail's own condition, with
   assert(game:HubClaimLines()[1]:match("^hubClaim served=1 denied=1 failed=0 queued=0 "), game:HubClaimLines()[1])
 end)
 
+-- ---- planting: the claim's data steps against retail's GardenPlantSeed ------------------
+-- Retail's randomness pinned the same way for both (the grow time and the outcome).
+for _, name in ipairs({ "CloseInventoryScreen", "SpawnObstacle", "StopStatusAnimation", "GardenPlantSeedPresentation", "AddInputBlock",
+    "RemoveInputBlock" }) do
+  g[name] = noop
+end
+g.RandomInt = function(a) return a end
+g.GetRandomValueFromWeightedList = function(list)
+  local keys = {}
+  for k in pairs(list) do keys[#keys + 1] = k end
+  table.sort(keys)
+  return keys[1]
+end
+local function plotFields(plot)
+  return ("SeedName=%s StartingGrowTime=%s GrowTimeRemaining=%s TimesUsed=%s UseText=%s OutcomeKey=%s Icon=%s"):format(
+    tostring(plot.SeedName), tostring(plot.StartingGrowTime), tostring(plot.GrowTimeRemaining), tostring(plot.TimesUsed),
+    tostring(plot.UseText), tostring(plot.OutcomeKey), tostring(plot.ResourceIconPath))
+end
+
+check("a plant claim's data steps write what retail GardenPlantSeed writes, the seed from the planting seat's wallet", function()
+  -- Retail's own planting from a pre-state: an empty plot, two seeds.
+  local saved = { gs = g.GameState, run = g.CurrentRun, hero = g.CurrentRun.Hero }
+  local refGs, refRun = {}, {}
+  g.GameState, g.CurrentRun = refGs, refRun
+  g.GameStateInit(); g.RunStateInit()
+  g.CurrentRun.Hero = refHero
+  g.GameState.Resources.SeedMystery = 2
+  local refPlot = { ObjectId = PLOT, TimesUsed = 0 }
+  g.GameState.GardenPlots[PLOT] = refPlot
+  g.GardenPlantSeed({ Args = { PlantTarget = refPlot } }, { ResourceData = g.ResourceData.SeedMystery }, {})
+  local reference = { plot = plotFields(refPlot), seeds = g.GameState.Resources.SeedMystery, last = g.GameState.GardenLastSeedPlanted }
+  g.GameState, g.CurrentRun = saved.gs, saved.run
+  -- The same as seat 2's claim (the world of the claims above; the plot is empty after its harvest).
+  Personal.setResource(P, g, 2, "SeedMystery", 2)
+  local plot = g.GameState.GardenPlots[PLOT]
+  plot.TimesUsed = 0
+  sent, commits = {}, {}
+  game:HubClaim(2, { id = 9, kind = "plant", target = PLOT, arg = "SeedMystery" }, 3)
+  eq(sent[1] and sent[1].msg.ok, true, "served: " .. tostring(sent[1] and sent[1].msg.why))
+  eq(plotFields(g.GameState.GardenPlots[PLOT]), reference.plot, "the plot as retail's planting")
+  eq(amount(2, "SeedMystery"), reference.seeds, "seat 2 spent its seed as retail")
+  eq(g.GameState.GardenLastSeedPlanted, reference.last, "last seed planted")
+  -- A seat without the seed is refused in its own context; the plot is unchanged.
+  g.GameState.GardenPlots[558337] = { ObjectId = 558337, TimesUsed = 0 }
+  Personal.setResource(P, g, 1, "SeedMystery", 0)
+  sent = {}
+  game:HubClaim(1, { id = 10, kind = "plant", target = 558337, arg = "SeedMystery" }, 4)
+  eq(sent[1].msg.ok, false); eq(sent[1].msg.why, "no seed SeedMystery")
+  eq(g.GameState.GardenPlots[558337].SeedName, nil, "nothing planted")
+end)
+
 print(("hub_claim_stock: %d passed, %d failed"):format(passed, failed))
 if failed > 0 then os.exit(1) end
