@@ -97,6 +97,10 @@
 - `bots`（`docs/bots.md`）：两席都写各自访客的 `own-input.txt`，两席都做本地出招配对（`aim.seats.<s>.local`）。
 - `record start <label>` 用 OBS 三窗口布局 `trio`（1920×1080：上排两访客各 960×540，下方居中服务器 960×540）。
 
+### 放置英雄（测试包，各任务共用）
+
+- `teleport <1|2> <x>,<y>` / `teleport <1|2> near <对象名|id|seat:n> [距离]`（测试包 `test/teleport.lua`，testing.md 第 8 条：不测走动时用它放置英雄，各任务共用）：服务器上用原版 `Teleport` 把该席英雄放到世界坐标，或放在某对象旁（`DestinationId`、`OffsetX = -距离`，默认 100；对象 = 房间里的 NPC/单位、障碍物、出口门、奖励物件，或另一席的英雄）。读回服务器的新位置、到目标的距离与 `SeatInUseReach`（有则读），再轮询该席访客直到本席英雄的本地位置与权威位置都到了新点（`ownSeat local/authority`，5 s），回报 `snap` 计数前后：本席预测把传送当一次普通的权威纠正。
+
 ## 控制页（D052）
 
 `trio start`/`recover` 启动服务器时自动带起 `http://127.0.0.1:27779/`（`h2t.ps1` 的控制页，`H2T_TRIO_WEB_PORT` 可改端口；端口被别的服务占着时 `status.web.state` 报出，不抢占；`USERPROFILE` 指向服务器 profile，从 `web\tools` 快照运行）；已在运行就复用，`status.web` 读回地址与是否在线。首屏“服务器”面板每 3 秒读 `GET /api/trio`：三实例 PID/角色/席/心跳/build/穿透，名单，两席连接、输入→权威/输入→本地/回执延迟、本席误差与朝向中位数、中转往返与抖动，当前房间、敌人、进房屏障、跨图投票、伤害作用域、席位上下文（服务器探针报出 `seatCtx` 前显示“未提供”），两名访客的隔离计数，锁的持有者与时长。按钮 `reset`、`enter`、`latency`、`mouse`、`reload`、`recover` 走 `POST /api/trio/action`，与 CLI 同一后端；`reload` 由页面取锁（owner `page`，预估 5 分钟，无提醒 chat）、做完即释放，锁被占用时返回 409 并报出持有者与截止时间。

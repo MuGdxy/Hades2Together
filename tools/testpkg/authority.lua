@@ -1,6 +1,7 @@
 -- Test package (D029; installed by tools/dual/plugin.ps1 as test/authority.lua,
 -- never part of the release mod): authority pre-state commands for tests.
 --   env kill-all   the stock Kill of every hostile of the loaded room (D035)
+--   env cage       the stock use of the next reward cage of a Fields room (D035)
 --   enter <map>    direct load of F_Test or F_Combat01 into a process without
 --                  a run (/AllowSaveLoad=false)
 --   weapon <seat> <WeaponName>
@@ -139,8 +140,33 @@ local function killTargets(self, world)
     if eligible == nil then return nil, reason .. " id=" .. id end
     if eligible then targets[#targets + 1] = { id = id, unit = unit } end
   end
+  -- Units the room needs gone that are not on EnemyTeam (Ephyra's SoulPylon: a
+  -- BaseTrap with RoomRequiredObject, EnemyData_Traps.lua:1334-1341). The
+  -- player destroys it; the stock Kill drops it from RoomRequiredObjects
+  -- (CombatLogic.lua:3858), which the exits wait for (CheckRoomExitsReady).
+  local required = type(rom.game.MapState) == "table" and rom.game.MapState.RoomRequiredObjects or {}
+  for id, object in pairs(required) do
+    local unit = not members[id] and not heroes[id] and activeEnemy(world.enemies, id)
+    if unit and object == unit and unit.RoomRequiredObject then
+      local eligible, reason = killTarget(self, world, id, unit, false)
+      if eligible == nil then return nil, reason .. " id=" .. id end
+      if eligible then targets[#targets + 1] = { id = id, unit = unit, required = true } end
+    end
+  end
   table.sort(targets, function(a, b) return a.id < b.id end)
   return targets
+end
+
+-- Room-required units still standing (counted for trio env clear's readback).
+function Game:RequiredUnits()
+  local g = rom.game
+  local required = type(g.MapState) == "table" and g.MapState.RoomRequiredObjects or {}
+  local enemies = type(g.ActiveEnemies) == "table" and g.ActiveEnemies or {}
+  local n = 0
+  for id, object in pairs(required) do
+    if type(object) == "table" and enemies[id] == object and object.RoomRequiredObject and not object.IsDead then n = n + 1 end
+  end
+  return n
 end
 
 function Game:KillAll()
@@ -172,7 +198,7 @@ function Game:KillAll()
         settleKill(request, "failed", "cannot re-read EnemyTeam or HeroTeam")
         return
       end
-      if not team[target.id] or currentHeroes[target.id] or activeEnemy(world.enemies, target.id) ~= target.unit then
+      if not (team[target.id] or target.required) or currentHeroes[target.id] or activeEnemy(world.enemies, target.id) ~= target.unit then
         settleKill(request, "skipped")
         return
       end
@@ -305,6 +331,52 @@ function Game:Enter(mapName, now)
 end
 
 
+-- Fields rooms (H): the room's rewards wait in cages (RoomData MaxCageRewards;
+-- SpawnRewardCages RoomLogic.lua:5683-5705 spawns one FieldsRewardCage per
+-- CurrentRoom.CageRewards entry, its Encounter that entry's). A cage's stock use
+-- (ObstacleData FieldsRewardCage OnUsedFunctionName StartFieldsEncounter,
+-- EncounterLogic.lua:2890-2945) starts its encounter; the reward becomes usable
+-- when it completes, and the exits unlock once every cage reward was taken (the
+-- passive main encounter has ExitsDontRequireCompleted). Progress per room:
+-- total cages, encounters started, completed.
+function Game:CageProgress()
+  local g = rom.game
+  local room = type(g.CurrentRun) == "table" and g.CurrentRun.CurrentRoom
+  local cages = type(room) == "table" and room.CageRewards
+  if type(cages) ~= "table" or #cages == 0 then return nil end
+  local started, done = 0, 0
+  for _, reward in ipairs(cages) do
+    local encounter = type(reward) == "table" and reward.Encounter
+    if type(encounter) == "table" then
+      if encounter.Completed then done = done + 1 end
+      if encounter.Completed or encounter.InProgress then started = started + 1 end
+    end
+  end
+  return { total = #cages, started = started, done = done }
+end
+
+-- env cage: the stock use of the next unopened cage (CLI pre-state, D035: "the
+-- room cleared" in a Fields room = every cage's encounter cleared). Refused
+-- while a cage encounter runs (StartFieldsEncounter refuses it the same way).
+function Game:OpenCage()
+  if not self.session or not Session.isAuthority(self.session) then return nil, "requires local authority" end
+  local g = rom.game
+  local progress = self:CageProgress()
+  if not progress then return nil, "no reward cages in this room" end
+  if progress.started > progress.done then return nil, "a cage encounter is running" end
+  local pick
+  for id, obstacle in pairs(type(g.MapState) == "table" and g.MapState.ActiveObstacles or {}) do
+    if type(obstacle) == "table" and obstacle.OnUsedFunctionName == "StartFieldsEncounter" and type(obstacle.Encounter) == "table"
+        and not obstacle.Encounter.Completed and not obstacle.Encounter.InProgress and (not pick or id < pick.ObjectId) then
+      pick = obstacle
+    end
+  end
+  if not pick then return nil, "no unopened cage" end
+  if type(g.StartFieldsEncounter) ~= "function" or type(g.thread) ~= "function" then return nil, "stock StartFieldsEncounter unavailable" end
+  g.thread(g.StartFieldsEncounter, pick, pick.OnUsedFunctionArgs or {})
+  return pick.ObjectId
+end
+
 -- Status lines for status.txt (hack/menu.lua writes every Game:TestStatusLines line).
 function Game:TestStatusLines()
   local lines = {}
@@ -324,9 +396,16 @@ function Game:TestStatusLines()
   return lines
 end
 
--- Console: env kill-all | enter [map] (the same lines as before D029).
+-- Console: env kill-all | env cage | enter [map] (the same lines as before D029).
 function Authority.env(console, words, handlers)
-  if #words ~= 2 or words[2] ~= "kill-all" then return "ERR usage: env kill-all" end
+  if #words == 2 and words[2] == "cage" then
+    local game = handlers.game
+    if not Session.isAuthority(console.session) or not game then return "ERR env cage requires local authority" end
+    local id, reason = game:OpenCage()
+    if not id then return "ERR env cage " .. reason end
+    return "OK env cage opened=" .. id
+  end
+  if #words ~= 2 or words[2] ~= "kill-all" then return "ERR usage: env kill-all | env cage" end
   local game = handlers.game
   if not Session.isAuthority(console.session) or not game then return "ERR env kill-all requires local authority" end
   local request, reason = game:KillAll()

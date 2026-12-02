@@ -9,17 +9,20 @@
 --   authority: Game:KillAll / KillAllReceipt, Game:Enter / CheckEnter and the
 --              console commands env kill-all and enter [map] (test/authority.lua);
 --   guest:     the own-input.txt CLI script for the own seat (test/own_input.lua).
+--   shared:    teleport <seat> <x>,<y> | near <object> [dist] (test/teleport.lua).
 
 local Authority = import("test/authority.lua")
 local OwnInput = import("test/own_input.lua")
 local Console = import("dev/console.lua")
 local Session = import("protocol/session.lua")
+local Teleport = import("test/teleport.lua")
 
 local TestPackage = {}
 
 -- candidate: the reload candidate (Game, Menu, Session, and Play on a play client).
 function TestPackage.install(candidate)
   local Game = candidate.Game
+  for name, method in pairs(Teleport.methods) do Game[name] = method end
   for name, method in pairs(Authority.methods) do Game[name] = method end
   -- A queued enter runs before each step, as the control pump did before D029.
   local step = Game.Step
@@ -32,6 +35,7 @@ function TestPackage.install(candidate)
   end
   Game.SubmitLocalPad = OwnInput.submitLocalPad
   Console.extend("env", Authority.env)
+  Console.extend("teleport", Teleport.teleport)
   Console.extend("enter", Authority.enter)
   Console.extend("weapon", Authority.weapon)
   Console.extend("trait", Authority.trait)
