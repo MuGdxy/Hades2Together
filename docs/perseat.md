@@ -37,7 +37,7 @@
 
 ## 5. 计算图（D070–D074）
 
-- 追踪器 `tests/lib/rw_trace.lua`：在 stock world 上用代理表包住 GameState、CurrentRun 与单位表，跑一次原版函数，记录表+键粒度的读写集；每项带 part/merge/reach/kind（state|effect）；按写集分 1/2/3 类并给出可串行化理由（serial）；同一世界键既读又写的 2 类在理由里注明“读仅用于增量”的前提；按记录顺序给 fence（effect 键的写者 → 之后的读者）。输出 graphview 的追踪 JSON（segments、barriers、fences）。D078：写集不含任何 state/effect 键的动作标 `presentationOnly=true`，并给出它 `wait` 的总秒数 `waited`（权威上可换成等时长空操作）。边界：追踪器只看 Lua 状态表，看不到引擎调用；只写引擎世界（`Teleport`、`Destroy`、`Kill`、`SetUnitProperty` 等）的函数也会显示为 presentationOnly，替换前须核对引擎调用清单。
+- 追踪器 `tests/lib/rw_trace.lua`：在 stock world 上用代理表包住 GameState、CurrentRun 与单位表，跑一次原版函数，记录表+键粒度的读写集；每项带 part/merge/reach/kind（state|effect）；按写集分 1/2/3 类并给出可串行化理由（serial）；同一世界键既读又写的 2 类在理由里注明“读仅用于增量”的前提；按记录顺序给 fence（effect 键的写者 → 之后的读者）。输出 graphview 的追踪 JSON（segments、barriers、fences）。D078：写集不含任何 state/effect 键的动作标 `presentationOnly=true`，并给出它 `wait` 的总秒数 `waited`（只作参考：原版演出的时长、超时保护配置的依据；按 D079 权威不按时长推进，演出完毕由客户端通知或状态轮询）。边界：追踪器只看 Lua 状态表，看不到引擎调用；只写引擎世界（`Teleport`、`Destroy`、`Kill`、`SetUnitProperty` 等）的函数也会显示为 presentationOnly，替换前须核对引擎调用清单。
 - `tools/research/seat_trace.lua` → `tools/research/seat_trace.json`：领取资源（1 类）、个人花费（1 类）、剧情钥匙（2 类，sum）、领 Boss 材料（2 类：本夜 `ConsumableRecord` sum）、示例易伤写/读（3 类 + 1 条 fence）、原版 `ResourceGainPresentation`（presentationOnly，waited 0.5 s）。
 
 ## 6. 离线验收
