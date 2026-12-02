@@ -118,7 +118,8 @@ function Game:TestNpcList()
       local nx, ny = self:location(id)
       for seat in pairs(self.session and self.session.slots or {}) do
         local heroId = seatHeroId(self, seat)
-        local hx, hy = heroId and self:location(heroId)
+        local hx, hy
+        if heroId then hx, hy = self:location(heroId) end
         parts[#parts + 1] = seat .. ":" .. ((hx and nx) and ("%.0f"):format(math.sqrt((hx - nx) ^ 2 + (hy - ny) ^ 2)) or "none")
       end
       table.sort(parts)

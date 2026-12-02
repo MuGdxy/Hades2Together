@@ -184,6 +184,9 @@ test("npc queue: the stock eligibility decides; an ineligible line is refused", 
   eq(ok, nil); eq(why, "npc NPC_Test_01 has no InteractTextLineSets.Nope")
   assert(game:TestNpcQueue("NPC_Test_01", "TestTalk01"))
   eq(npc.NextInteractLines.Name, "TestTalk01")
+  local rows, pickups = game:TestNpcList()
+  eq(rows[1], "npc name=NPC_Test_01 id=500 next=TestTalk01 distance=1:1000,2:100", "npc list")
+  eq(#pickups, 0)
 end)
 
 test("seat 2 uses the NPC: retail UseNPC/PlayTextLines in seat 2's context, initiator 2, records once", function()
