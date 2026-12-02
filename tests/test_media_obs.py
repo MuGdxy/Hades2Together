@@ -423,5 +423,68 @@ class ReadyTests(unittest.TestCase):
         with self.assertRaisesRegex(obs.ObsError, "not ready after 0 s: 207"):
             obs.wait_ready(self.fake(list(replies)), 0)
 
+class FollowTests(unittest.TestCase):
+    """The follower beside a recording rebinds a role as soon as its window is recreated (a restart
+    by any path, perseat h2tsave), and leaves alive windows and still-restarting roles alone."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patched = {}
+        self.calls = []
+        self.alive = {100, 102}           # guest2's window 101 is gone (its instance restarted)
+        self.new_windows = {}             # title -> pid once the new window exists
+        test = self
+
+        class User32:
+            def IsWindow(self, hwnd):
+                return hwnd in test.alive
+        self.patch("user32", User32())
+        self.patch("find_titled_window", lambda title: {"pid": self.new_windows[title]} if title in self.new_windows else None)
+        self.patch("game_window", lambda pid, role: {"hwnd": 222, "pid": pid, "class": "c", "exe": "Hades2.exe", "title": obs.unique_title(role)})
+        import time as real_time
+        self.patch("time", type("T", (), {"sleep": staticmethod(lambda s: None), "time": staticmethod(real_time.time)}))
+
+        class Fake:
+            def call(self, kind, data=None, allow_fail=False):
+                test.calls.append((kind, (data or {}).get("inputName")))
+                if kind == "CreateInput":
+                    return {"sceneItemId": 7}
+                if kind == "GetSceneItemTransform":
+                    return {"sceneItemTransform": {"sourceWidth": 960, "sourceHeight": 540}}
+                return {}
+        self.obs = Fake()
+        self.state = Path(self.tmp.name) / "record-state.json"
+        items = [{"role": r, "input": obs.INPUTS[r], "pid": p, "hwnd": h, "title": obs.unique_title(r)} for r, p, h in
+                 (("guest", 10, 100), ("guest2", 11, 101), ("authority", 12, 102))]
+        self.state.write_text(json.dumps({"recording": True, "layout": "trio", "items": items}), encoding="utf-8")
+
+    def patch(self, name, value):
+        self.patched[name] = getattr(obs, name)
+        setattr(obs, name, value)
+
+    def tearDown(self):
+        for name, value in self.patched.items():
+            setattr(obs, name, value)
+        self.tmp.cleanup()
+
+    def test_waits_while_restarting_then_rebinds(self):
+        self.assertEqual(obs.follow_step(self.obs, self.state), [])        # new window not there yet
+        self.assertEqual(self.calls, [])
+        self.new_windows[obs.unique_title("guest2")] = 33
+        self.assertEqual(obs.follow_step(self.obs, self.state), ["guest2"])
+        self.assertIn(("CreateInput", obs.INPUTS["guest2"]), self.calls)
+        saved = json.loads(self.state.read_text(encoding="utf-8"))
+        self.assertEqual(({i["role"]: i["pid"] for i in saved["items"]}, saved["rebinds"]), ({"guest": 10, "guest2": 33, "authority": 12}, 1))
+        self.alive.add(222)
+        self.calls.clear()
+        self.assertEqual(obs.follow_step(self.obs, self.state), [])        # bound again: nothing to do
+        self.assertEqual(self.calls, [])
+
+    def test_stopped_recording_is_left_alone(self):
+        self.state.write_text(json.dumps({"recording": False}), encoding="utf-8")
+        self.assertEqual(obs.follow_step(self.obs, self.state), [])
+
+
 if __name__ == "__main__":
     unittest.main()

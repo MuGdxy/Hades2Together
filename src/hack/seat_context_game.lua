@@ -58,6 +58,8 @@ function Game:InstallHooks()
       { "AttemptUseDoor", function(nextFn, ...) return self:InterceptDoorUse(nextFn, ...) end },
     },
     reward = self:RewardHooks(),
+    -- Reward kinds decided per seat (lead 1B, hack/reward_kinds.lua).
+    rewardKind = self:RewardKindHooks(),
     aggro = self:AggroHooks(),
     hubRoom = {
       { "SetupHeroObject", function(nextFn, ...) return self:ObserveHeroSetup(nextFn, ...) end },
@@ -67,6 +69,8 @@ function Game:InstallHooks()
     talk = self:TalkHooks(),
     -- Retail input blocks per seat, class C all-seats entries (combat-risk M1, hack/seat_block.lua).
     seatBlock = self:SeatBlockHooks(),
+    -- World events on every seat: hero primitives in all-seats entries, world distance notifications (D081, hack/seat_world.lua).
+    seatWorld = self:SeatWorldHooks(),
     -- Team views and the world purchase route (perseat, hack/world_purchase.lua).
     perseat = self:PerseatHooks(),
   }, HOOKED_ELSEWHERE)
@@ -172,6 +176,7 @@ function Game:SeatContext()
     self.seatContext = SeatContext.new(config and config.seatContext or "off",
       config and config.seatContextRepresentative or "lowest-live")
   end
+  SeatContext.adopt(self.seatContext)
   -- perseat: the dialog task's test marks count as main story lines for the
   -- partition too (a marked line's record is world, D066/D068-1). Registered for
   -- each imported gameplay/seat_state.lua: a hot reload imports a fresh one (no

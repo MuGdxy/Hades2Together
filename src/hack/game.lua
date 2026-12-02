@@ -35,6 +35,7 @@ Game.PARTS = {
   "hack/seat_bind.lua", -- guest seat units and seat heroes
   "hack/input_route.lua", -- seat input, input ownership, D044 control mode
   "hack/seat_block.lua", -- retail input blocks per seat (combat-risk M1/R2)
+  "hack/seat_world.lua", -- world events on every seat: hero primitives, distance notifications, time scale (D081, M3/M4/M5)
   "hack/reward.lua", -- reward CLI, boon claims, reward observation
   "hack/exit_door.lua", -- cross-room exit vote (D039)
   "hack/hub_mode.lua", -- the Crossroads local mode (D068): hub state for the seats
@@ -43,6 +44,7 @@ Game.PARTS = {
   "hack/hub_talk.lua", -- main story dialogue as a sync point in the local Crossroads (H7)
   "hack/aggro.lua", -- enemy target choice among seats (D047 P5)
   "hack/seat_use.lua", -- a seat's use of anything in the room (D047 P5, D062, D061-1)
+  "hack/reward_kinds.lua", -- room reward kinds decided per seat (lead 1B: PerfectClear, challenge switch)
   "hack/dialogue.lua", -- dialogue as state, initiator advance, choice vote, NPC use (D056/D057)
   "hack/room_sync_hook.lua", -- room-entry barrier (D036)
   "hack/seat_context_game.lua", -- seat context (D047) and the seat damage patches
@@ -106,7 +108,11 @@ function Game:Step(dt, tick)
   HostInput.checkOwner(self)
   GuestInput.check(self)
   Down.update(self, rom.game)
-  if self.session and Session.isAuthority(self.session) then self:RefreshSeatContext() end
+  if self.session and Session.isAuthority(self.session) then
+    self:RefreshSeatContext()
+    local ok, err = pcall(self.UpdateSeatTimeScale, self)
+    if not ok then rom.log.warning("[H2T-time] " .. tostring(err)) end
+  end
 end
 
 function Game:OnMap(name)

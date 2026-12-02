@@ -98,7 +98,15 @@ end
 --   loot <LootName>|none    (D035 pre-state, D047 P2) the next enter/door room
 --                           rewards that god's boon (ChosenRewardType Boon,
 --                           ForceLootName); status in dual-loot-status.txt
---   hp <seat> <n|max>       (D035 pre-state) write that seat hero's HP (1..max);
+--   challenge perfectclear|none  (lead 1B pre-state) the next enter room forces
+--                           its challenge switch to a PerfectClear one: the
+--                           retail room flag ForcePerfectClearSwitch
+--                           (RoomLogic.lua:4954 IsPerfectClearChallengeForced);
+--                           the retail spawn rule still applies (a
+--                           ChallengeSwitchBase in the map, BiomeDepth >= 5, the
+--                           WorldUpgradeChallengeSwitchesExtra1 unlock);
+--                           status in dual-challenge-status.txt
+--   hp <seat> <n|max>      (D035 pre-state) write that seat hero's HP (1..max);
 --                           status dual-hp-status.txt
 --   godkeep on|off          (D035 pre-state) a reset keeps the god state, so a
 --                           seat stays protected while the restored room's
@@ -300,6 +308,7 @@ do
       local hurtPairs = line:match("^hurt (%d+ %d+[%d ]*)$")
       local strikeSeat, strikeAmount, strikeKind = line:match("^strike (%d+) (%d+)%s*(%a*)$")
       local lootName = line:match("^loot ([%w_]+)$")
+      local challengeKind = line:match("^challenge (perfectclear)$") or line:match("^challenge (none)$")
       local metName = line:match("^met ([%w_]+)$")
       local godKeep = line:match("^godkeep (%a+)$")
       local hpSeat, hpValue = line:match("^hp (%d+) (%w+)$")
@@ -354,6 +363,9 @@ do
         d.nextLoot = known and lootName ~= "none" and lootName or nil
         write("dual-loot-status.txt", known and ("loot next=%s tick=%d"):format(lootName, server.tick)
           or ("failed loot=%s reason=unknown"):format(lootName))
+      elseif challengeKind then
+        d.nextChallenge = challengeKind == "perfectclear" and challengeKind or nil
+        write("dual-challenge-status.txt", ("challenge next=%s tick=%d"):format(challengeKind, server.tick))
       elseif strikeSeat then
         local ok, result = pcall(function()
           local s, amount = tonumber(strikeSeat), tonumber(strikeAmount)
@@ -593,6 +605,12 @@ do
           pick.Room.ChosenRewardType, pick.Room.ForceLootName = d.nextLoot, nil
         end
         d.nextLoot = nil
+      end
+      if d.nextChallenge then
+        -- challenge perfectclear: the retail per-room force of a PerfectClear switch
+        -- (read by HandleSecretSpawns when the room starts).
+        pick.Room.ForcePerfectClearSwitch = true
+        d.nextChallenge = nil
       end
       request.phase, request.from, request.door = "leaving", room.Name, pick.ObjectId
       write("dual-enter-status.txt", ("leaving map=%s from=%s door=%d requestTick=%d night=%s"):format(

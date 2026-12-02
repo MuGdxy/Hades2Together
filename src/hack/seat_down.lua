@@ -1,4 +1,4 @@
--- Down seats (D026, D061-3, D080; hack/down.lua): their registry hooks, the
+-- Down seats (D026, D061-3, D080, D084; hack/down.lua): their registry hooks, the
 -- alive check and the readback. One rule for every seat. Part of the Game
 -- class (hack/game.lua).
 
@@ -48,8 +48,8 @@ function Game:SeatDownHooks()
   return specs
 end
 
--- Retail Kill under every hook (the night's end once every online seat is
--- down, hack/down.lua).
+-- Retail Kill under every hook (the night's end: a lethal hit left no seat
+-- that is not down, hack/down.lua).
 function Game:RetailKill(...)
   return Hooks.original(self:Hooks(), rom.game, "Kill")(...)
 end

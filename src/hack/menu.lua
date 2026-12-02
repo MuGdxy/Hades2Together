@@ -61,6 +61,10 @@ function Menu.publish(control, game, state)
     if Session.isAuthority(game.session) and game.SeatBlockLines then
       for _, line in ipairs(game:SeatBlockLines()) do report:write(line .. "\n") end
     end
+    -- World events on every seat (D081, combat-risk M3/M4/M5, hack/seat_world.lua).
+    if Session.isAuthority(game.session) and game.SeatWorldLines then
+      for _, line in ipairs(game:SeatWorldLines()) do report:write(line .. "\n") end
+    end
     -- Cross-room exit vote (D039): authority only.
     if Session.isAuthority(game.session) then
       for _, line in ipairs(game:ExitVoteLines()) do report:write(line .. "\n") end

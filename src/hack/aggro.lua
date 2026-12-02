@@ -190,7 +190,7 @@ function Game:AggroActive(nextFn, ...)
     if rep and rep ~= hero and SeatContext.live(rep) then
       local st = self:AggroState()
       st.activeLive = (st.activeLive or 0) + 1
-      return SeatContext.scoped(s, run, rep, nextFn, ...)
+      return SeatContext.worldScoped(s, run, rep, nextFn, ...)
     end
   end
   return nextFn(...)
@@ -242,7 +242,7 @@ end
 -- status.txt rows of D047 P5: enemy targets, seat uses.
 function Game:P5Lines()
   local lines = self:AggroLines()
-  for _, part in ipairs({ "UseLines" }) do
+  for _, part in ipairs({ "UseLines", "RewardKindLines" }) do
     if type(self[part]) == "function" then
       for _, line in ipairs(self[part](self)) do lines[#lines + 1] = line end
     end

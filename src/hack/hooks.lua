@@ -53,6 +53,8 @@ Hooks.PRIORITY = {
   aggro = 60,
   -- Inside talk (default 60): a dialogue task's blocks are the talker's (talk
   -- intercepts them first); every other retail block is recorded per seat.
+  -- Outside the per-seat blocks: a fanned-out primitive is one call per seat.
+  seatWorld = 65,
   seatBlock = 70,
   seatDown = 90,
   gate = 10,

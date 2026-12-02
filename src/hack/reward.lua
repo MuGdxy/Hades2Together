@@ -81,13 +81,14 @@ function Game:RewardHooks()
   }
 end
 
--- The seat whose use of `usee` opens its own share: usee is this room's
--- tracked boon drop and the user (or the running task's hero) is a seat hero.
+-- The seat whose use of `usee` opens its own share: usee is a standing loot
+-- share of this room (the room reward's, or a registered one, lead 1B) and
+-- the user (or the running task's hero) is a seat hero.
 function Game:TrackedLootSeat(usee, user)
   local g = rom.game
   local load = g.CurrentRun and self:LoadedRoom(g.CurrentRun.CurrentRoom)
-  local offer = load and StockBoon.current(g, load)
-  if not offer or type(usee) ~= "table" or usee ~= offer.source then return end
+  local offer = load and type(usee) == "table" and StockBoon.offerOf(g, load, usee.ObjectId)
+  if not offer or usee ~= offer.source then return end
   return self:SeatOfHero(user) or self:SeatOfHero(SeatContext.taskHero(g))
 end
 
