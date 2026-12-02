@@ -626,4 +626,23 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 ### 11.7 实机读回（trio，`tools/seatctx/p4-live.ps1`）
 
 
-（待实机运行后填写。）
+`.\tools\h2t.ps1 trio run --owner p4 --expect 10m --cmd "& .\tools\seatctx\p4-live.ps1 -Out <dir>"`。每项“前态（CLI 造）→ 一个动作 → 带超时轮询的后态读回”，席 1、席 2 都是在线席，服务器不坐人。原版无敌帧阈值：最大生命 30 时 max(30×0.25, 15) = 15（`HeroData.lua:42-43`），累计窗口 0.6 s。
+
+| 测试 | 前态 | 动作 | 后态读回（run4） |
+| --- | --- | --- | --- |
+| F1 同一步两席受伤 | `enter F_Combat02`（god lock）、`env clear`、`god all off`、`hp <席> max`；两席 `recentHeroDamage=0`、30/30 | `trio hurt 1 10 2 10`（两次原版 `Damage` 在同一服务器步） | 两次 `frame=false`、各 30→20，`recent=1:10,2:10`（共享时席 2 会以 20 ≥ 15 进无敌帧）；0.6 s 内两席各自回到 0；两访客 HUD 本席 20/20 |
+| F2 席 1 越过自己的阈值 | F1 后态，`hp <席> max` | `trio hurt 1 10 2 10 1 10` | 无敌帧 `false/false/true`，`recent=1:0,2:10`（席 1 的无敌帧清零自己的累计，席 2 的不动）；访客 HUD 10 / 20 |
+| S 地表诅咒（D061-4） | god lock；`trio trait 1 add SurfacePenalty`、`trio trait 2 add SurfacePenalty`（原版 `AddTraitToHero` 在该席上下文里运行特质设置，诅咒随即在该席启动并跳一次）：`SurfacePenaltyCumulativeDamage` 1:1 2:1；`hp` 满 | `god all off` | 两跳之后两席累计都是 3，HP 都是 30-(1+2)-(1+3)=23；访客 HUD 23/23。共享时同一轮两席会把一个值各加一次，读到 1 与 2 并失去不同的生命 |
+
+每轮还读回：两访客木偶 32、`viewGuard errors` 增量 0（`docs/testing.md` 第 9 条）；不变量 `leak/foreignWrite/staleContext/openAtRefresh/detectMismatch/caught/error` 全 0；`seatFields fields=130 ... locals=ok`；钩子 `CheckInvulnerabilityFrameTrigger=seatContext`（一层）；真实存档目录 `isolation.py compare` exit 0。
+
+“地表”前态：诅咒是特质驱动的（`TraitData.lua:1215`，`SetupFunction = StartSurfaceHealthPenalty`），CLI 授予特质即造出与地表相同的诅咒状态，不需要进地表地图；地表地图本身的其他规则不在本项内。
+
+各轮（视频均已发布）：
+
+| 轮 | 结果 | 处理 |
+| --- | --- | --- |
+| run1 `p4-20261202-051609` | F1、F2 通过；S 失败 | 诅咒在加特质时就启动（不是进房时），脚本期望错；改为动作 `god all off`，按实际跳数算期望 |
+| run2 | 未开始（无视频） | trio 热更新超时（两访客未报告重载），锁释放 |
+| run3 `p4-20261202-053702` | 数据全部符合（S：3/3、HP 23/23） | 期望值一行 PowerShell 逗号优先级错误，脚本中止 |
+| run4 `p4-20261202-054257` | 游戏读回全部通过 | 末尾读 `status.txt` 的钩子行恰逢写入、读到空行；改为重试 |
