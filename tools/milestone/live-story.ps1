@@ -214,7 +214,7 @@ Section 'flashback' {
 # ---- credits: the end credits (M0 10.1-10.2; D078) ---------------------------------------------
 Section 'credits' {
     Note "## C1 (10.1) EndCredits01: the finale TrueEndingFinale01 advanced; the scroll on every window"
-    $null = Trio @('reset', 'new', 'EndCredits01', '--preset', 'P2')
+    $null = Trio @('reset', 'new', 'EndCredits01', '--preset', 'P2', '--set', 'GameState.TextLinesRecord.HecateHideAndSeekIntro01=true')
     $null = Trio @('wait', 'guests=EndCredits01', '--timeout', '90')
     $b = Baseline
     $until = [DateTime]::UtcNow.AddSeconds(240)
@@ -234,7 +234,7 @@ Section 'credits' {
         (Check ($rows -cmatch 'credits n=\d+ ph=scroll current=true hidden=1,2') "C1 server: scrolling, both heroes hidden"),
         (Check ($c1 -cmatch 'local=scrolling' -and $c2 -cmatch 'local=scrolling' -and $c1 -cmatch 'ownHidden=true' -and $c2 -cmatch 'ownHidden=true') "C1 windows scroll with their heroes hidden ($c1; $c2)"),
         (Check ($r9[1] -notmatch '\+[1-9]') "C1 viewGuard +0")) -notcontains $false
-    Row 'C1 10.1 片尾开始' "trio reset new EndCredits01 --preset P2" "进房（Story_EndCredits）→ 推进 TrueEndingFinale01（trio talk advance）" "$rows；TrueEndingFinale01=$fin；访客1 $c1；访客2 $c2；$($r9[1])" $ok
+    Row 'C1 10.1 片尾开始' "trio reset new EndCredits01 --preset P2 --set HecateHideAndSeekIntro01=true（真结局前早已说过的第一次回忆引子）" "进房（Story_EndCredits）→ 推进 TrueEndingFinale01（trio talk advance）" "$rows；TrueEndingFinale01=$fin；访客1 $c1；访客2 $c2；$($r9[1])" $ok
 
     Note "## C2 (10.2) the scroll and the song run out: the true ending, Kill -> the Crossroads (SongDuration 306 s, the scroll's schedule)"
     $b = Baseline
@@ -245,10 +245,11 @@ Section 'credits' {
     Snap 'C2'
     $v = Read-State @('CurrentRun.PlayedTrueEnding', 'GameState.ReachedTrueEnding', 'GameState.WorldUpgrades.Cosmetic_SunMoonTimeSculpture01', 'map')
     $l1, $l2 = (GuestLine 1 'storyCreditsLast '), (GuestLine 2 'storyCreditsLast ')
+    $crow = ($rowsDone -replace '.*?(credits n=)', '$1')
     $sec = Num (Field ($rowsDone -replace '.*?(credits n=)', '$1') 'scrollSeconds'); $exp = Num (Field ($rowsDone -replace '.*?(credits n=)', '$1') 'expected')
     $ok = @((Check ([bool]$done) "C2 credits=done on every end ($(if ($done) { $done.value }))"),
         (Check ($v['CurrentRun.PlayedTrueEnding'] -ceq 'true' -and $v['GameState.ReachedTrueEnding'] -ceq 'true' -and $v['GameState.WorldUpgrades.Cosmetic_SunMoonTimeSculpture01'] -ceq 'true') "C2 true ending records"),
-        (Check ([math]::Abs($sec - $exp) -lt 1.0) "C2 D078: the authority's scroll $sec s = the schedule $exp s (game time from data, not from drawing)"),
+        (Check ((Num (Field $crow 'spawned')) -eq (Num (Field $crow 'of')) -and [math]::Abs($sec - $exp) -le (Num (Field $crow 'of')) / 30.0) "C2 D078: every entry spawned on the schedule's game time; the scroll $sec s vs the schedule $exp s within one frame per wait ($(Num (Field $crow 'of')) waits)"),
         (Check ([bool]$hub -and [bool]$gh) "C2 the server and both guests in Hub_Main ($($v.map); $(if ($gh) { $gh.value }))"),
         (Check ($l1 -cmatch 'local=ended' -and $l2 -cmatch 'local=ended') "C2 both windows' scroll ran to its end ($l1; $l2)")) -notcontains $false
     Row 'C2 10.2 片尾结束' "C1 后态（滚动中）" "等原版 CreditsScrollEnded 与歌曲（trio wait credits=done，超时 1200 s，权威的游戏时间在滚动中约为墙钟的 0.58 倍）" "$rowsDone；PlayedTrueEnding=$($v['CurrentRun.PlayedTrueEnding']) ReachedTrueEnding=$($v['GameState.ReachedTrueEnding']) 雕像=$($v['GameState.WorldUpgrades.Cosmetic_SunMoonTimeSculpture01'])；map=$($v.map)；访客1 $l1；访客2 $l2" $ok
@@ -256,7 +257,7 @@ Section 'credits' {
 
 # ---- creditsprobe: the authority's scroll progress against game time and wall time (diagnosis) ----
 Section 'creditsprobe' {
-    $null = Trio @('reset', 'new', 'EndCredits01', '--preset', 'P2')
+    $null = Trio @('reset', 'new', 'EndCredits01', '--preset', 'P2', '--set', 'GameState.TextLinesRecord.HecateHideAndSeekIntro01=true')
     $null = Trio @('wait', 'guests=EndCredits01', '--timeout', '90')
     $until = [DateTime]::UtcNow.AddSeconds(240)
     do {
