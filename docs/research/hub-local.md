@@ -283,7 +283,7 @@ D072：计算图按图（房间、地图）分段，段与段之间是同步点�
 
 ## 8. 交接（hub，2026-12-02 收尾）
 
-分支 `h2t-hub`。第一段已合入 `h2t-development`（7fa0891）；本节列第二段，即其后的提交。离线全量在 96dae23、cfba6b6、7fd5aaa 上都是 96/96；2fc53a6 上的全量在收尾时仍在跑（job hub-full5），结果见 coop 报告。
+分支 `h2t-hub`。第一段已合入 `h2t-development`（7fa0891）；本节列第二段，即其后的提交。离线全量在 96dae23、cfba6b6、7fd5aaa 上都是 96/96；2fc53a6 上的全量在收尾时仍在跑（job hub-full5），结果见 coop 报告。实机最后一轮是第 48 轮。
 
 ### 已完成并实机验证
 
@@ -293,14 +293,11 @@ D072：计算图按图（房间、地图）分段，段与段之间是同步点�
 | D085 回营主线句 | 第 42 轮 `hub/nightquest` | down 的 endNight 经 `Game:RunSeatEvent(killHeroAs)`：Moros 的主线句共享，发起者 = killHeroAs，不集合；非主线句在该席私聊播放 |
 | H5 誓约台租约 | 第 43 轮 `hub/h5shrine` | `hub_claim.lua` 的 `shrine`/`shrineClose`；`shrineStep` 与原版界面函数逐动作对照 |
 | 世界时钟（serialcheck） | 第 44 轮 `hub/clock` | `hack/world_clock.lua`；`time` 申请；邮箱按席走；talk_effects 生成器识别别名写；GardenPlots reach=global |
+| 一夜结束进入 Flashback_Hub_Main（lead / scale 报告） | 第 48 轮 `hub/flashback`，接着跑的 `hub/night` | 入口挂在任何 Hub 图从外部载入时原版的第一步（`StartDeathLoop` 或 `DeathAreaRoomTransition`，每次载图一次，7fd5aaa）；提交带上所属载图，访客只装入本次载图的提交（2fc53a6）。两访客各装入一次 Flashback_Hub_Main 的入口提交，木偶 1，viewGuard 不变；接着一夜结束回 Hub_Main 也对 |
 
 ### 做了一半
 
-1. **一夜结束进入 Flashback_Hub_Main**（lead / scale 报告），实现与离线测试都已完成；修复后的实机第 48 轮在收尾时还在跑，结果见 coop 报告。
-   - 第 45 轮：旧代码下各项读回都通过，但只是靠 resume 提交进去的（权威 `entries=0 decided=0`）。
-   - 7fd5aaa：入口改为任何 Hub 图从外部载入时原版的第一步（`StartDeathLoop` 或 `DeathAreaRoomTransition`，每次载图一次）。第 46 轮权威 `entryMap=Flashback_Hub_Main` 已对。
-   - 第 46、47 轮发现第二个问题：访客装入了上一次十字路口留下的提交，结果落后一段。2fc53a6 改为提交带上所属载图 `load`，snap2 的本地房间带 `ld`，访客只装入本次载图的提交（`hubStream stale=`）。
-   - 下一步：看第 48 轮（`live-hub.ps1 -Only flashback,night`）。两段都通过就发布视频 `hub/flashback`；不通过就看访客 `hubLocal entries= lastEntry= flashback=` 与 `hubStream stale=`。
+1. 一夜结束进入 Flashback_Hub_Main：已完成，见上表。过程：第 45 轮只靠 resume 进入（权威 `entries=0`）→ 7fd5aaa 改入口；第 46、47 轮访客装入上一次十字路口留下的提交 → 2fc53a6 把提交绑定到载图；第 48 轮两段都通过。
 2. **co-op 下闪回如何结束**：未做，需要 lead 定。原版 `ConcludeFlashback`（FlashbackPresentation.lua:788）清掉 `SessionState.InFlashback` 和 `CurrentHubRoom`，再 `LoadMap Hub_Main`。本地模式下每个访客各自跑闪回，权威也载入 Flashback_Hub_Main；谁来结束、全队何时离开 Flashback_Hub_Main 是故事层面的同步点问题。第 47 轮里 trio reset 中断闪回后，访客的 `SessionState.InFlashback` 仍为 true（读回 `flashback=true`），这只出现在测试中途重置时。
 3. **H5 命运之书（查看/领奖）**：未开始，等 story 的 `Game:QuestLog` 进开发分支后，按 `hubClaim` 加种类（§1.3 耦合 4：`quest:<名>:viewed`、`quest:<名>:cashout`）。
 
