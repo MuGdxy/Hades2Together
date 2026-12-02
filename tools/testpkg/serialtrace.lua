@@ -191,8 +191,9 @@ function ST.new(host, seat)
   return {
     on = false, host = host or "authority", seat = seat, run = "", cfg = { cap = 2000 },
     actions = {}, events = {}, pos = 0, nextId = 0,
-    lastWriter = {}, lastEnc = {}, extN = {},
+    lastWriter = {}, lastEnc = {}, extN = {}, fakeV = {}, wrapped = {},
     frames = setmetatable({}, { __mode = "k" }), open = nil, childFns = setmetatable({}, { __mode = "k" }),
+    eventArgs = setmetatable({}, { __mode = "k" }),
     proxies = setmetatable({}, { __mode = "k" }), reals = setmetatable({}, { __mode = "k" }),
     grain = {}, segCount = {}, truncated = {}, segment = nil,
     stats = { slices = 0, ms = 0, maxMs = 0, actions = 0, stale = 0, touchMs = {} }, names = nil,
@@ -238,7 +239,7 @@ local function versionOf(T, sid, cur)
       T.lastEnc[sid] = cur
     end
   end
-  return T.lastWriter[sid] or "init"
+  return T.lastWriter[sid] or T.base or "init"
 end
 
 local function recording(T)
@@ -259,6 +260,8 @@ local function readItem(T, f, tbl, key, cur, extra)
   local saw
   if extra and extra.pos then saw = "pos:" .. T.pos else saw = versionOf(T, sid, cur) end
   local item = classify({ table = tbl, key = tostring(key), kind = kind, owner = owner, saw = saw }, a.segment)
+  -- a guest's read of a value from a version installed without its commit mark (D074)
+  if T.uncommitted and saw == T.base then item.uncommitted = true end
   if item.part == "personal" or item.part == "derived" then item.owner = owner end
   a.reads[sid] = item
   a.order[#a.order + 1] = item
@@ -516,6 +519,11 @@ local function units(T)
     for hero, seat in pairs(s.seatOf or {}) do
       if hero ~= s.stock then out[#out + 1] = { hero, "Hero.ActiveEffects", seat } end
     end
+  elseif T.host ~= "authority" then
+    -- a guest: its own local hero
+    local run = rawget(g, "CurrentRun")
+    local hero = type(run) == "table" and raw(run, "Hero") or nil
+    if type(hero) == "table" then out[#out + 1] = { hero, "Hero.ActiveEffects", T.seat } end
   end
   for id, unit in pairs(type(g.ActiveEnemies) == "table" and g.ActiveEnemies or {}) do
     if type(unit) == "table" then
@@ -656,15 +664,30 @@ local function nameOf(T, fn)
   end
   local n = T.names[fn] or (T.wrapperNames and T.wrapperNames[fn])
   if n then return n end
+  -- an H2T wrapper closure (ThreadInSeatContext's park hold, ...): the named
+  -- function it calls, from its upvalues
+  if type(fn) == "function" and debug.getupvalue then
+    for i = 1, 12 do
+      local name, v = debug.getupvalue(fn, i)
+      if not name then break end
+      local inner = type(v) == "function" and (T.names[v] or (T.wrapperNames and T.wrapperNames[v]))
+      if inner then return inner end
+    end
+  end
   if type(fn) ~= "function" then return "<" .. type(fn) .. ">" end
   local info = debug.getinfo(fn, "S")
   return info and ((info.short_src or "?"):match("([^/\\]+)$") or "?") .. ":" .. tostring(info.linedefined) or "?"
 end
 
+-- The segment (D072): the map this process is on (the Crossroads map in the
+-- hub, else the night's room).
 local function roomName()
-  local run = rom.game.CurrentRun
-  local room = type(run) == "table" and run.CurrentRoom
-  return type(room) == "table" and room.Name or "none"
+  local g = rom.game
+  local hub = rawget(g, "CurrentHubRoom")
+  if type(hub) == "table" and raw(hub, "Name") then return raw(hub, "Name") end
+  local run = rawget(g, "CurrentRun")
+  local room = type(run) == "table" and raw(run, "CurrentRoom")
+  return type(room) == "table" and raw(room, "Name") or "none"
 end
 
 -- Index of the entries of GameState/CurrentRun (two levels), for table arguments.
@@ -698,6 +721,8 @@ local function scanArgs(T, f, args, n)
         local own = s and (s.seatOf and s.seatOf[v] or (v == s.stock and s.stockSeat))
         local enemies = rom.game.ActiveEnemies
         if (own ~= nil and own ~= f.a.seat) or (type(enemies) == "table" and enemies[id] == v) then f.a.partial.unit = true end
+      elseif v ~= rom.game and T.eventArgs[v] then
+        T.stats.eventArgs = (T.stats.eventArgs or 0) + 1
       elseif v ~= rom.game then
         idx = idx or argIndex(T)
         local at = idx[v]
@@ -748,6 +773,7 @@ end
 
 -- The seat whose personal partition GameState holds now (inside the action's context).
 local function personalOwner(T, seat)
+  if T.host ~= "authority" then return T.seat end
   local s = T.game and T.game.seatContext
   local P = s and s.personal
   if P and P.attached then return P.owner end
@@ -822,6 +848,8 @@ local function scopedHook(T, orig)
       results = table.pack(pcall(orig, s, run, hero, f, wrapped, select(2, ...)))
     else
       local a = beginAction(T, f, seat, where)
+      -- retail Damage(victim, triggerArgs): its args are the hit's parameters
+      if a.name == "Damage" and type((select(2, ...))) == "table" then T.eventArgs[(select(2, ...))] = true end
       results = table.pack(pcall(orig, s, run, hero, function(...) return runAction(T, a, f, ...) end, ...))
     end
     if outer then openSlice(T, outer) end
@@ -848,6 +876,10 @@ end
 -- traced seat scope are that action's already (T.childFns).
 local function resumeHook(T, orig)
   return function(s, g, original, fromDispatch, co, threads, func, ...)
+    -- An engine trigger's argument (triggerArgs) is the event's parameters, made
+    -- for this event: written by its handlers (OnUnitCollision sets AttackerName),
+    -- passed on to their threads, never state (serialcheck lead review 2).
+    if fromDispatch and type((...)) == "table" then T.eventArgs[(...)] = true end
     if not T.on or type(func) ~= "function" or T.cfg.tasks == false or T.childFns[func] then
       return orig(s, g, original, fromDispatch, co, threads, func, ...)
     end
@@ -931,9 +963,278 @@ local function unpauseModules(T)
   T.pausedFns = nil
 end
 
+-- ---------------------------------------------------------------- hub (D068/D074, docs/research/hub-local.md)
+
+local function lazy(path)
+  local ok, m = pcall(import, path)
+  return ok and m or nil
+end
+local HubLocal, ClientUplink, HubClaim, Stream, Messages =
+  lazy("client/hub_local.lua"), lazy("client/seat_uplink.lua"), lazy("hack/hub_claim.lua"),
+  lazy("authority/hub_stream.lua"), lazy("protocol/messages.lua")
+local MERGE_OF = { add = "sum", max = "max", union = "union", once = "once" }
+
+-- Replaces module[name] by wrap(orig) until restore (kept in T.wrapped).
+local function wrapField(T, module, name, wrap)
+  if type(module) ~= "table" or type(module[name]) ~= "function" then return end
+  local orig = module[name]
+  module[name] = wrap(orig)
+  T.wrapped[#T.wrapped + 1] = { module, name, orig }
+end
+local function restoreFields(T)
+  for i = #(T.wrapped or {}), 1, -1 do
+    local w = T.wrapped[i]
+    w[1][w[2]] = w[3]
+  end
+  T.wrapped = {}
+end
+
+-- An action recorded directly (no slice): a batch of ops applied or sent.
+local function opAction(T, name, seat, where, ops, opts)
+  if not (T.on and T.hooked) then return nil end
+  T.nextId = T.nextId + 1
+  local seg = T.segment or "none"
+  local a = { id = T.nextId, name = name, seat = seat, segment = seg, where = where, reads = {}, writes = {}, order = {},
+    partial = {}, pins = {}, owner = seat, commit = opts and opts.commit }
+  if (T.segCount[seg] or 0) >= T.cfg.cap then
+    T.truncated[seg] = (T.truncated[seg] or 0) + 1
+    return nil
+  end
+  T.segCount[seg] = (T.segCount[seg] or 0) + 1
+  T.actions[#T.actions + 1] = a
+  T.stats.actions = T.stats.actions + 1
+  local pos = opts and opts.pos
+  for _, op in ipairs(ops or {}) do
+    local path = op.path or {}
+    local tbl = tostring(path[1]) .. "." .. tostring(path[2])
+    local key = path[3] ~= nil and tostring(path[3]) or "*"
+    local merge = MERGE_OF[op.op]
+    local item = classify({ table = tbl, key = key }, seg)
+    if merge then item.part, item.merge, item.reach = "world", merge, item.reach == "personal" and "global" or item.reach end
+    local accepted = merge ~= nil or item.part == "personal" or item.part == "derived" or not (opts and opts.onlyAccepted)
+    if accepted then
+      local owner = (item.part == "personal" or item.part == "derived") and seat or nil
+      local sid = sidOf(tbl, key, owner)
+      if not a.writes[sid] then
+        item.owner, item.base, item.pos = owner, T.lastWriter[sid] or T.base or "init", pos
+        item.new = op.op == "del" and nil or summary(op.value)
+        a.writes[sid] = item
+        a.order[#a.order + 1] = item
+        if opts and opts.advance then T.lastWriter[sid] = ref(T, a) end
+      end
+    end
+  end
+  if pos then a.pos = pos end
+  return a
+end
+
+-- Authority: the claim judge (read of the plot, in arrival order), the
+-- uplink's reduction (the seat's personal ops and commutative increments),
+-- each stream version and commit of a seat (publish: version -> position),
+-- the merge sync point (barrier).
+local function hookHubAuthority(T)
+  local game = T.game
+  for kind, def in pairs(HubClaim and HubClaim.KINDS or {}) do
+    wrapField(T, def, "judge", function(orig)
+      return function(g, target, arg)
+        if not (T.on and T.hooked) then return orig(g, target, arg) end
+        local head = game:HubClaimState().queue[1]
+        local a = beginAction(T, orig, head and head.seat, "hubClaim")
+        a.name = "HubClaim.judge:" .. kind
+        local outer = T.open
+        if outer then closeSlice(T, outer) end
+        local results = table.pack(pcall(runAction, T, a, orig, g, target, arg))
+        if outer then openSlice(T, outer) end
+        if not results[1] then error(results[2], 0) end
+        return table.unpack(results, 2, results.n)
+      end
+    end)
+  end
+  wrapField(T, game, "SeatUplinkMessage", function(orig)
+    return function(self, seat, msg, ...)
+      if not (T.on and T.hooked) or type(msg) ~= "table" or msg.t ~= "seatCommit" then return orig(self, seat, msg, ...) end
+      local p = self:SeatUplink(seat)
+      local ops = SeatState.assemble(p.parts[msg.v] or {})
+      local before = p.v
+      local results = table.pack(orig(self, seat, msg, ...))
+      if p.v ~= before and type(ops) == "table" then
+        T.pos = T.pos + 1
+        opAction(T, "Uplink.apply", seat, "seat_uplink.lua", ops, { pos = T.pos, advance = true, onlyAccepted = true })
+        T.events[#T.events + 1] = { ev = "uplink", seat = seat, v = msg.v, pos = T.pos }
+      end
+      return table.unpack(results, 1, results.n)
+    end
+  end)
+  local function seatOfStream(st)
+    for seat, e in pairs(game.HubLocalState and game:HubLocalState().streams or {}) do
+      if e.stream == st then return seat end
+    end
+  end
+  wrapField(T, Stream, "close", function(orig)
+    return function(st, ...)
+      local v = orig(st, ...)
+      if T.on and T.hooked and v then
+        T.events[#T.events + 1] = { ev = "publish", seat = seatOfStream(st), v = v, pos = T.pos, committed = false }
+      end
+      return v
+    end
+  end)
+  wrapField(T, Stream, "commitNow", function(orig)
+    return function(st, ...)
+      local results = table.pack(orig(st, ...))
+      if T.on and T.hooked and st.v then
+        T.events[#T.events + 1] = { ev = "publish", seat = seatOfStream(st), v = st.v, pos = T.pos, committed = true }
+      end
+      return table.unpack(results, 1, results.n)
+    end
+  end)
+  wrapField(T, game, "SeatSend", function(orig)
+    return function(self, seat, msg, ...)
+      if T.on and T.hooked and type(msg) == "table" and msg.t == "hubMergeDone" then
+        T.merges = T.merges or {}
+        if not T.merges[msg.id] then
+          T.merges[msg.id] = true
+          local _, map = self:HubMode()
+          T.events[#T.events + 1] = { ev = "barrier", name = "HubMerge#" .. tostring(msg.id), label = "汇合同步点",
+            desc = ("权威汇合 %s（D072）：参与席的个人与可交换增量归约后提交版本 %s"):format(tostring(map), tostring(msg.v)),
+            segments = array({ tostring(map or T.segment or "none") }), pos = T.pos }
+        end
+      end
+      return orig(self, seat, msg, ...)
+    end
+  end)
+end
+
+-- Guest: every retail task that starts while the Crossroads is local is an
+-- action of this seat; a committed version installed (install, reinstall,
+-- mirror) is the base of the reads that follow ("ver:<seat>:<v>"); each
+-- uplink batch is an action whose writes are the ops it sends, committed at
+-- the authority's reduction ("upl:<seat>:<v>"), and the task actions since the
+-- previous batch are committed with it.
+local function guestLocal(T) return T.hub ~= nil and T.hub.mode == "local" end
+
+local function guestResumeHook(T)
+  return function(nextFn, co, threads, func, ...)
+    if not (T.on and T.hooked) or type(func) ~= "function" or T.childFns[func] or not guestLocal(T) then
+      return nextFn(co, threads, func, ...)
+    end
+    local fn = func
+    local wrapped = function(...)
+      if T.open ~= nil or not T.on then return fn(...) end
+      local a = beginAction(T, fn, T.seat, "task:guest")
+      a.task = true
+      return runAction(T, a, fn, ...)
+    end
+    T.childFns[wrapped] = true
+    local outer = T.open
+    if outer then closeSlice(T, outer) end
+    local results = table.pack(pcall(nextFn, co, threads, wrapped, ...))
+    if outer then openSlice(T, outer) end
+    if not results[1] then error(results[2], 0) end
+    return table.unpack(results, 2, results.n)
+  end
+end
+
+local function hookHubGuest(T)
+  for _, name in ipairs({ "install", "reinstall", "mirror" }) do
+    wrapField(T, HubLocal, name, function(orig)
+      return function(st, ...)
+        local ready = st.ready
+        local results = table.pack(orig(st, ...))
+        if T.on and T.hooked and ready and st == T.hub then
+          T.base = ("ver:%d:%d"):format(T.seat, ready.id)
+          T.lastWriter, T.lastEnc, T.extN = {}, {}, {}
+          T.uncommitted = T.fakeV[ready.id] == true
+          T.events[#T.events + 1] = { ev = "install", kind = name, v = ready.id, part = ready.head and ready.head.part,
+            committed = not T.uncommitted, after = #T.actions }
+        end
+        return table.unpack(results, 1, results.n)
+      end
+    end)
+  end
+  wrapField(T, ClientUplink, "send", function(orig)
+    return function(up, ops, send, owner, ...)
+      local results = table.pack(orig(up, ops, send, owner, ...))
+      local v = type(up) == "table" and up.inflight and up.inflight.v
+      if T.on and T.hooked and v then
+        local commit = ("upl:%d:%d"):format(T.seat, v)
+        for i = T.uplinkFrom or 1, #T.actions do
+          local a = T.actions[i]
+          if a.commit == nil and next(a.writes) ~= nil then a.commit = commit end
+        end
+        opAction(T, "Uplink.send", T.seat, "hub_local.lua uplinkStep", ops, { commit = commit })
+        T.uplinkFrom = #T.actions + 1
+        T.events[#T.events + 1] = { ev = "uplinkSend", v = v, ops = #ops }
+      end
+      return table.unpack(results, 1, results.n)
+    end
+  end)
+  -- fault commit: a complete streamed version is installed without waiting for
+  -- its commit mark (the commit check off; D074 deliberate violation)
+  wrapField(T, HubLocal, "receive", function(orig)
+    return function(st, msg, now, ...)
+      local results = table.pack(orig(st, msg, now, ...))
+      if T.faultCommit and st == T.hub and st.mode == "local" and not st.open and not st.pendingCommit
+          and (st.stagedV or 0) > (st.ready and st.ready.id or 0) and Messages and Stream then
+        local digests = {}
+        for name, text in pairs(st.staged) do digests[name] = Stream.hash(text) end
+        local map = st.ready and st.ready.head and st.ready.head.map
+        T.fakeV[st.stagedV] = true
+        orig(st, Messages.hubCommit(st.stagedV, Stream.versionDigest(digests), "reinstall", map, nil, nil, "world"), now)
+        T.stats.fakeCommits = (T.stats.fakeCommits or 0) + 1
+      end
+      return table.unpack(results, 1, results.n)
+    end
+  end)
+end
+
+-- fault claims: a harvest is not sent as a claim; the guest runs retail's
+-- UseGardenPlot itself (an exclusive world write without the request, D069-2)
+local function setClaimsFault(T, on)
+  local gs = ST.gateState
+  if not gs then return false, "no gate state" end
+  if on and not T.claimsOrig then
+    T.claimsOrig = gs.hubClaim or false
+    gs.hubClaim = function(kind, target, ...)
+      if kind ~= "harvest" then return T.claimsOrig and T.claimsOrig(kind, target, ...) end
+      local g = rom.game
+      local plots = g.GameState and g.GameState.GardenPlots
+      local plot = type(plots) == "table" and plots[target]
+      if type(plot) ~= "table" then return nil, "no plot " .. tostring(target) end
+      local Gate = lazy("hack/guest_gate.lua")
+      local fn = Gate and Gate.original and Gate.original(gs, g, "UseGardenPlot")
+      if type(fn) ~= "function" then return nil, "no retail UseGardenPlot" end
+      local hero = g.CurrentRun and g.CurrentRun.Hero
+      if type(g.SessionState) == "table" and type(g.SessionState.GlobalCooldowns) == "table" then
+        g.SessionState.GlobalCooldowns.UsedGardenPlot = nil
+      end
+      g.thread(fn, plot, plot.OnUsedFunctionArgs or {}, hero)
+      T.stats.localHarvests = (T.stats.localHarvests or 0) + 1
+      return true
+    end
+  elseif not on and T.claimsOrig ~= nil then
+    gs.hubClaim = T.claimsOrig or nil
+    T.claimsOrig = nil
+  end
+  return true
+end
+
 local function hookAll(T)
   local game, g = T.game, rom.game
   T.hooked = true
+  T.wrapped = T.wrapped or {}
+  if T.host ~= "authority" then
+    local gs = ST.gateState
+    if not gs or not gs.hooks then return false, "no gate registry" end
+    Hooks.sync(gs.hooks, g, OWNER, {
+      { "wait", waitHook(T), 1 }, { "waitUnmodified", waitHook(T), 1 }, { "waitUntil", waitHook(T), 1 },
+      { "thread", threadHook(T), 1 }, { "resume", guestResumeHook(T), 1 },
+    })
+    hookHubGuest(T)
+    pauseModules(T)
+    return true
+  end
+  hookHubAuthority(T)
   local reg = game:Hooks()
   Hooks.sync(reg, g, OWNER, {
     { "wait", waitHook(T), 1 }, { "waitUnmodified", waitHook(T), 1 }, { "waitUntil", waitHook(T), 1 },
@@ -947,12 +1248,20 @@ local function hookAll(T)
     SeatContext.onResume = resumeHook(T, T.resumeOrig)
   end
   pauseModules(T)
+  return true
 end
 
 local function unhookAll(T)
   local game, g = T.game, rom.game
   T.hooked = false
-  Hooks.sync(game:Hooks(), g, OWNER, {})
+  if T.host ~= "authority" then
+    if ST.gateState and ST.gateState.hooks then Hooks.sync(ST.gateState.hooks, g, OWNER, {}) end
+    if T.claimsOrig ~= nil then setClaimsFault(T, false) end
+    T.faultCommit = false
+  else
+    Hooks.sync(game:Hooks(), g, OWNER, {})
+  end
+  restoreFields(T)
   unpauseModules(T)
   if T.scopedOrig then
     T.scopedModule.scoped = T.scopedOrig
@@ -987,7 +1296,7 @@ function ST.document(T)
       local out = { table = item.table, key = item.key, part = item.part, merge = item.merge, reach = item.reach,
         layer = item.layer, kind = item.kind, owner = item.owner, pos = item.pos }
       if a.reads[sidOf(item.table, item.key, item.owner)] == item then
-        out.saw = item.saw
+        out.saw, out.uncommitted = item.saw, item.uncommitted
         reads[#reads + 1] = out
       else
         out.base, out.old, out.new = item.base, item.old, item.new
@@ -998,7 +1307,7 @@ function ST.document(T)
     for k in pairs(a.partial) do partial[#partial + 1] = k end
     table.sort(partial)
     doc.actions[#doc.actions + 1] = { id = a.id, seq = a.id, name = a.name, seat = a.seat, segment = a.segment,
-      where = a.where, pos = a.pos, owner = a.owner, partial = partial, reads = reads, writes = writes }
+      where = a.where, pos = a.pos, owner = a.owner, partial = partial, reads = reads, writes = writes, commit = a.commit }
   end
   for _, e in ipairs(T.events) do doc.events[#doc.events + 1] = e end
   return doc
@@ -1032,54 +1341,91 @@ local function request(words)
   return out, req and (" req=" .. req) or ""
 end
 
+-- The verbs shared by the authority console and the guest probe.
+-- fresh(): a new trace for `on`; set(T): makes it the current one.
+local function command(T, words, fresh, set, tail, defaultPath)
+  local verb = words[2] or "status"
+  if verb == "on" then
+    local nt = fresh()
+    for i = 3, #words do
+      local k, v = words[i]:match("^(%a+)=(.+)$")
+      if k == "cap" and tonumber(v) then nt.cfg.cap = tonumber(v)
+      elseif k == "include" then nt.cfg.include = v
+      elseif k == "exclude" then nt.cfg.exclude = v
+      elseif k == "run" then nt.run = v
+      elseif k == "slices" and tonumber(v) then nt.cfg.slices = tonumber(v)
+      elseif k == "tasks" and (v == "on" or v == "off") then nt.cfg.tasks = v == "on"
+      else return "ERR usage: serialtrace on [run=<label>] [cap=<n>] [slices=<n>] [tasks=on|off] [include=<pattern>] [exclude=<pattern>]" .. tail end
+    end
+    if T and T.on then unhookAll(T) end
+    nt.personalOrig = T and T.personalOrig
+    set(nt)
+    nt.on = true
+    local ok, why = hookAll(nt)
+    if not ok then nt.on = false; unhookAll(nt); return "ERR serialtrace on: " .. tostring(why) .. tail end
+    return "OK " .. ST.statusLine(nt) .. tail
+  end
+  if not T then return "ERR serialtrace: no trace (on first)" .. tail end
+  if verb == "off" then
+    if T.on or T.hooked then unhookAll(T) end
+    T.on = false
+    return "OK " .. ST.statusLine(T) .. tail
+  elseif verb == "pause" or verb == "resume" then
+    -- pause: the hooks stay, nothing is recorded (CLI pre-states between the traced actions)
+    if T.hooked then T.on = verb == "resume" end
+    return "OK " .. ST.statusLine(T) .. tail
+  elseif verb == "status" then
+    return "OK " .. ST.statusLine(T) .. tail
+  elseif verb == "dump" then
+    local path = words[3] or defaultPath
+    local file, err = io.open(path, "w")
+    if not file then return "ERR serialtrace dump: " .. tostring(err) .. tail end
+    file:write(ST.json(ST.document(T)), "\n")
+    file:close()
+    return ("OK serialtrace dump path=%s actions=%d %s%s"):format(path, #T.actions, ST.statusLine(T), tail)
+  elseif verb == "fault" and (words[4] == "on" or words[4] == "off") then
+    local on = words[4] == "on"
+    if words[3] == "personal" and T.host == "authority" then setPersonalFault(T, on)
+    elseif words[3] == "commit" and T.host ~= "authority" then T.faultCommit = on
+    elseif words[3] == "claims" and T.host ~= "authority" then
+      local ok, why = setClaimsFault(T, on)
+      if not ok then return "ERR serialtrace fault claims: " .. tostring(why) .. tail end
+    else return "ERR usage: serialtrace fault personal (authority) | commit | claims (guest) on|off" .. tail end
+    return "OK " .. ST.statusLine(T) .. tail
+  end
+  return "ERR usage: serialtrace on [run=..] [cap=..] [slices=..] [tasks=..] [include=..] [exclude=..] | pause | resume | off | status | dump [<file>] | fault personal|commit|claims on|off" .. tail
+end
+
+local PROFILE = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+
 function ST.console(console, words, handlers)
   local tail
   words, tail = request(words)
   local game = handlers.game
   if not Session.isAuthority(console.session) or not game then return "ERR serialtrace requires local authority" .. tail end
   local T = game:SerialTrace()
-  local verb = words[2] or "status"
-  if verb == "on" then
-    local fresh = ST.new("authority")
-    fresh.game = game
-    for i = 3, #words do
-      local k, v = words[i]:match("^(%a+)=(.+)$")
-      if k == "cap" and tonumber(v) then fresh.cfg.cap = tonumber(v)
-      elseif k == "include" then fresh.cfg.include = v
-      elseif k == "exclude" then fresh.cfg.exclude = v
-      elseif k == "run" then fresh.run = v
-      elseif k == "slices" and tonumber(v) then fresh.cfg.slices = tonumber(v)
-      elseif k == "tasks" and (v == "on" or v == "off") then fresh.cfg.tasks = v == "on"
-      else return "ERR usage: serialtrace on [run=<label>] [cap=<n>] [include=<pattern>] [exclude=<pattern>]" .. tail end
-    end
-    if T.on then unhookAll(T) end
-    fresh.personalOrig = T.personalOrig
-    game.serialTrace = fresh
-    fresh.on = true
-    hookAll(fresh)
-    return "OK " .. ST.statusLine(fresh) .. tail
-  elseif verb == "off" then
-    if T.on then unhookAll(T) end
-    T.on = false
-    return "OK " .. ST.statusLine(T) .. tail
-  elseif verb == "pause" or verb == "resume" then
-    -- pause: the hooks stay, nothing is recorded (CLI pre-states between the traced actions)
-    if T.game and (T.scopedOrig or verb == "pause") then T.on = verb == "resume" end
-    return "OK " .. ST.statusLine(T) .. tail
-  elseif verb == "status" then
-    return "OK " .. ST.statusLine(T) .. tail
-  elseif verb == "dump" then
-    local path = words[3] or ((os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\serialtrace-authority.json")
-    local file, err = io.open(path, "w")
-    if not file then return "ERR serialtrace dump: " .. tostring(err) .. tail end
-    file:write(ST.json(ST.document(T)), "\n")
-    file:close()
-    return ("OK serialtrace dump path=%s actions=%d %s%s"):format(path, #T.actions, ST.statusLine(T), tail)
-  elseif verb == "fault" and words[3] == "personal" and (words[4] == "on" or words[4] == "off") then
-    setPersonalFault(T, words[4] == "on")
-    return "OK " .. ST.statusLine(T) .. tail
-  end
-  return "ERR usage: serialtrace on [run=..] [cap=..] [include=..] [exclude=..] | pause | resume | off | status | dump [<file>] | fault personal on|off" .. tail
+  return command(T, words, function()
+    local nt = ST.new("authority")
+    nt.game = game
+    return nt
+  end, function(nt) game.serialTrace = nt end, tail, PROFILE .. "serialtrace-authority.json")
 end
+
+-- A guest (tools/dual/guest-probe.lua: serialtrace-test.txt): play is the
+-- client/play.lua object (its seat and view.hub).
+function ST.guestCommand(play, words)
+  local T = play.serialTrace
+  local seat = play.seat
+  if T then T.hub = play.view and play.view.hub end
+  return command(T, words, function()
+    local nt = ST.new("guest:" .. tostring(seat), seat)
+    nt.play, nt.hub = play, play.view and play.view.hub
+    return nt
+  end, function(nt) play.serialTrace = nt end, "", PROFILE .. "serialtrace-guest" .. tostring(seat) .. ".json")
+end
+
+-- The guest gate state (the gate's own hook registry), captured each frame by
+-- the test package's wrap of Gate.watchFollow (tools/testpkg/init.lua).
+function ST.captureGate(state) ST.gateState = state end
 
 return ST

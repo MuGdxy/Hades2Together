@@ -1627,6 +1627,29 @@ function Invoke-TrioAction([string[]]$Words) {
             # (D076; test package tools/testpkg/serialtrace.lua). dump writes the server's trace and copies it
             # to <dir>\serialtrace-authority.json.
             $info = Get-TrioInfo
+            # trio serialtrace guest <1|2> <verb ...>: the same verbs on that guest (its probe,
+            # serialtrace-test.txt; faults there: commit | claims).
+            function Send-TrioSerialTrace([int]$Seat, [string]$Line) {
+                $profile = Get-TrioProfile $info "guest$Seat"
+                $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                [IO.File]::WriteAllText("$profile\serialtrace-test.txt", "$id $Line`n")
+                $deadline = [DateTime]::UtcNow.AddSeconds(10)
+                while ([DateTime]::UtcNow -lt $deadline) {
+                    $reply = Read-DualText "$profile\serialtrace-reply.txt"
+                    if ($reply -and $reply.StartsWith("$id ")) { return $reply.Substring("$id ".Length).Trim() }
+                    Start-Sleep -Milliseconds 100
+                }
+                throw "trio serialtrace: no reply from guest$Seat within 10 s (is the test probe staged?)."
+            }
+            if ($Words.Count -ge 4 -and $Words[1] -ceq 'guest' -and $Words[2] -cin '1', '2') {
+                $line = ($Words | Select-Object -Skip 3) -join ' '
+                if ($line -cnotmatch '\A(on( [A-Za-z]+=[A-Za-z0-9_.%^$*+?:\-]{1,64})*|off|pause|resume|status|dump|fault (commit|claims) (on|off))\z') {
+                    throw 'Use trio serialtrace guest <1|2> on [k=v ...] | off | pause | resume | status | fault commit|claims on|off.'
+                }
+                $reply = Send-TrioSerialTrace ([int]$Words[2]) $line
+                if ($reply -cnotmatch '\AOK') { throw "trio serialtrace guest$($Words[2]): $reply" }
+                return [ordered]@{ serialtrace = $reply; guest = [int]$Words[2] }
+            }
             if ($Words.Count -eq 3 -and $Words[1] -ceq 'dump') {
                 $dir = [IO.Path]::GetFullPath($Words[2])
                 New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -1636,7 +1659,17 @@ function Invoke-TrioAction([string[]]$Words) {
                 if (!$reply.ok) { throw "trio serialtrace: $($reply.header)" }
                 $dst = Join-Path $dir 'serialtrace-authority.json'
                 Copy-Item -LiteralPath $src -Destination $dst -Force
-                return [ordered]@{ serialtrace = $reply.header; file = $dst }
+                $out = [ordered]@{ serialtrace = $reply.header; file = $dst }
+                # Each guest that has a trace (on since this run): its dump next to the server's.
+                foreach ($seat in 1, 2) {
+                    try { $g = Send-TrioSerialTrace $seat 'dump' } catch { $out["guest$seat"] = "$_"; continue }
+                    if ($g -cmatch '\AOK serialtrace dump path=(\S+)') {
+                        $gdst = Join-Path $dir "serialtrace-guest$seat.json"
+                        Copy-Item -LiteralPath $Matches[1] -Destination $gdst -Force
+                        $out["guest$seat"] = $g; $out["file$seat"] = $gdst
+                    } else { $out["guest$seat"] = $g }
+                }
+                return $out
             }
             $ok = ($Words.Count -eq 2 -and $Words[1] -cin 'off', 'status', 'pause', 'resume') -or
                 ($Words.Count -eq 4 -and $Words[1] -ceq 'fault' -and $Words[2] -ceq 'personal' -and $Words[3] -cin 'on', 'off') -or

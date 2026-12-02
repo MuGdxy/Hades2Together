@@ -669,4 +669,30 @@ do
     end
   end
 end
+-- The runtime execution trace on this guest (D076, test/serialtrace.lua):
+-- `trio serialtrace guest <seat> <verb ...>` writes serialtrace-test.txt
+--   <id> on [run=..] | pause | resume | off | status | dump [<file>] | fault commit|claims on|off
+-- and reads serialtrace-reply.txt: <id> OK ...|ERR ...
+do
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local traceStep = Play.step
+  function Play:step(game, menuOpen)
+    traceStep(self, game, menuOpen)
+    local now = self.socket.gettime()
+    if now < (self.serialTraceNext or 0) then return end
+    self.serialTraceNext = now + 0.1
+    local file = io.open(root .. "serialtrace-test.txt", "r")
+    if not file then return end
+    local line = file:read("*l") or ""
+    file:close()
+    local id, rest = line:match("^(%d+) (.+)$")
+    if not id or id == self.serialTraceId then return end
+    self.serialTraceId = id
+    local words = { "serialtrace" }
+    for w in rest:gmatch("%S+") do words[#words + 1] = w end
+    local ok, text = pcall(function() return import("test/serialtrace.lua").guestCommand(self, words) end)
+    local out = io.open(root .. "serialtrace-reply.txt", "w")
+    if out then out:write(id, " ", ok and tostring(text) or ("ERR " .. tostring(text)), "\n"); out:close() end
+  end
+end
 -- END tools/dual/guest-probe.lua

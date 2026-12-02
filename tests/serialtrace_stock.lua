@@ -260,6 +260,7 @@ function H2TTestParent()
 end
 function H2TTestSpend() GameState.Resources.MetaCurrency = GameState.Resources.MetaCurrency - 3 end
 function H2TTestReadA() return GameState.Flags.a end
+function H2TTestOnHit(triggerArgs) triggerArgs.AttackerName = "Brawler"; return GameState.Resources.MetaCurrency end
 function H2TTestAppendRoom() table.insert(CurrentRun.RoomHistory, { Name = "B" }) end
 function H2TTestIdentity() return CurrentRun, GameState, GameState.GardenPlots, CurrentRun == H2TKeptRun end
 ]], "=serialtrace_fixture.lua", "t", stock))()
@@ -425,6 +426,23 @@ test("a list (RoomHistory) is a whole key: an append is a write of it, its rooms
   eq(#realRun.RoomHistory, 2, "retail table.insert on the real list")
   local a = game:SerialTrace().actions[1]
   assert(item(a.writes, "CurrentRun.RoomHistory", "*"), "the append is a write of the whole list")
+  cmd("serialtrace off")
+end)
+
+test("an engine trigger's triggerArgs are event parameters, not an incomplete read set", function()
+  cmd("serialtrace on run=event")
+  local engineDispatch = stock.dispatch
+  engineDispatch(stock.H2TTestOnHit, { Victim = guest, AttackerTable = enemy })
+  clean()
+  local T = game:SerialTrace()
+  local a = T.actions[#T.actions]
+  eq(a and a.name, "H2TTestOnHit", "the trigger task is an action")
+  eq(a.partial.args, nil, "its written triggerArgs are not a blind spot")
+  eq(T.stats.eventArgs >= 1, true, "counted as event parameters")
+  -- a table argument that is no event's and not in the partition still is one
+  stock.H2TTestTouchArg = function(t) t.x = 1 end
+  game:InSeatContext(1, stock.H2TTestTouchArg, { y = 1 })
+  eq(T.actions[#T.actions].partial.args, true, "an unknown table written by the action")
   cmd("serialtrace off")
 end)
 

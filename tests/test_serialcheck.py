@@ -216,9 +216,31 @@ class SerialCheckTest(unittest.TestCase):
         # the ver: ref resolved through the authority's publish event
         self.assertIn(("authority#1", "guest:1#1"), c.edges)
 
-    def test_unknown_ref_is_an_error(self):
-        with self.assertRaises(sc.TraceError):
-            self.check(trace("guest:1", [act(1, "X", 1, reads=[rd("CurrentRun", "X", saw="ver:1:9")])], seat=1))
+    def test_unresolved_version_is_a_writerless_version(self):
+        c, _, _ = self.check(trace("guest:1", [act(1, "X", 1, reads=[rd("CurrentRun", "X", saw="ver:1:9")])], seat=1))
+        self.assertEqual(self.kinds(c), [])
+        self.assertGreater(c.V.unresolved, 0)
+        with self.assertRaises(sc.TraceError):  # a writer ref must name a write
+            self.check(trace("authority", [act(1, "Y", 1, pos=1, reads=[rd("CurrentRun", "X", saw="authority#7")])]))
+
+    def test_guest_uplink_commit_and_local_exclusive_harvests(self):
+        # H5 with the claim switched off: both guests harvest the plot locally from the
+        # version they hold (an exclusive write without a request): out of bounds, and a cycle
+        au = trace("authority", [act(1, "Garden.ripe", None, pos=1, writes=[wr("GameState.GardenPlots", "7")]),
+                                 act(2, "Uplink.apply", 1, pos=2, writes=[wr("GameState.Resources", "PlantA", base="init")]),
+                                 act(3, "Uplink.apply", 2, pos=3, writes=[wr("GameState.Resources", "PlantA", base="init")])],
+                   events=[{"ev": "publish", "seat": 1, "v": 4, "pos": 1}, {"ev": "publish", "seat": 2, "v": 6, "pos": 1},
+                           {"ev": "uplink", "seat": 1, "v": 1, "pos": 2}, {"ev": "uplink", "seat": 2, "v": 1, "pos": 3}])
+        g1 = trace("guest:1", [act(1, "UseGardenPlot", 1, commit="upl:1:1", reads=[rd("GameState.GardenPlots", "7", saw="ver:1:4")],
+                                   writes=[wr("GameState.GardenPlots", "7", base="ver:1:4")])], seat=1)
+        g2 = trace("guest:2", [act(1, "UseGardenPlot", 2, commit="upl:2:1", reads=[rd("GameState.GardenPlots", "7", saw="ver:2:6")],
+                                   writes=[wr("GameState.GardenPlots", "7", base="ver:2:6")])], seat=2)
+        c, tdoc, vdoc = self.check(au, g1, g2)
+        self.assertEqual(self.kinds(c), ["cycle", "out_of_bounds_write", "out_of_bounds_write"])
+        guests = [a for a in c.actions if a.host != "authority"]
+        self.assertEqual(sorted(a.commit_pos for a in guests), [2, 3])
+        self.assertEqual(c.V.unresolved, 0)
+        sg.build(self.part, [tdoc, vdoc])
 
     def test_cli_expect(self):
         p = Path(self.tmp.name) / "cli.json"

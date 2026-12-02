@@ -128,7 +128,7 @@ def state_key(it: Item) -> str:
 def load_actions(docs: list[dict], partition: dict) -> tuple[list[Action], dict]:
     actions: list[Action] = []
     by_gid: dict[str, Action] = {}
-    events = {"publish": {}, "barrier": [], "install": []}
+    events = {"publish": {}, "uplink": {}, "barrier": [], "install": []}
     for d in docs:
         host = d["host"]
         for raw in d["actions"]:
@@ -173,8 +173,10 @@ def load_actions(docs: list[dict], partition: dict) -> tuple[list[Action], dict]
             actions.append(a)
         for e in d["events"]:
             ev = e.get("ev")
-            if ev == "publish" and host == AUTHORITY:
+            if ev == "publish" and host == AUTHORITY and e.get("seat") is not None:
                 events["publish"][(e["seat"], e["v"])] = e["pos"]
+            elif ev == "uplink" and host == AUTHORITY:
+                events["uplink"][(e["seat"], e["v"])] = e["pos"]
             elif ev == "barrier":
                 events["barrier"].append(dict(e, host=host))
             elif ev == "install":
@@ -194,11 +196,17 @@ class Versions:
                         publish event names the position)
       "ext:<n>"         a value no traced action wrote (untraced code changed
                         it): a version without a writer
+      "upl:<seat>:<v>"  (a guest action's commit) the position at which the
+                        authority reduced that seat's uplink version v
+    A ver: ref the authority's trace has no publish event for (a version
+    streamed before the trace began) is a version without a writer, counted
+    in `unresolved`.
     A whole-table read (key "*") of a table traced key by key reads every
     key of it at the position it names."""
 
     def __init__(self, actions: list[Action], ctx: dict):
         self.ctx = ctx
+        self.unresolved = 0
         self.writes_of: dict[tuple[str, str], Item] = {}   # (gid, sid) -> write
         self.chain: dict[str, list[tuple[int, Item]]] = defaultdict(list)  # authority writes by pos
         self.sids_of_table: dict[str, set] = defaultdict(set)
@@ -225,12 +233,9 @@ class Versions:
         s = str(ref)
         if s.startswith("pos:"):
             return int(s[4:])
-        if s.startswith("ver:"):
-            _, seat, v = s.split(":")
-            pos = self.ctx["publish"].get((int(seat), int(v)))
-            if pos is None:
-                raise TraceError(f"{s}: no publish event of seat {seat} version {v} in the authority trace")
-            return pos
+        if s.startswith(("ver:", "upl:")):
+            kind, seat, v = s.split(":")
+            return self.ctx["publish" if kind == "ver" else "uplink"].get((int(seat), int(v)))
         if "#" in s:
             a = self.ctx["by_gid"].get(s)
             return a.commit_pos if a else None
@@ -249,6 +254,9 @@ class Versions:
                 raise TraceError(f"ref {s} for {sid}: that action did not write it")
             return w
         pos = self.position(s)
+        if pos is None:
+            self.unresolved += 1
+            return ("ext", sid, s)
         last = (INIT, sid)
         for p, w in self.chain.get(sid, []):
             if p > pos:
@@ -688,7 +696,9 @@ def report_md(run: str, docs: list[dict], checker: Checker, label: str = "") -> 
                      f"{sum(len(a.writes) for a in mine)} | {json.dumps(d.get('truncated') or {}, ensure_ascii=False)} |")
     lines.append("")
     n_edges = sum(len(v) for v in checker.edges.values())
-    lines.append(f"优先图：{len(acts)} 个行为执行，{len(checker.edges)} 对有边（{n_edges} 条依据）。")
+    lines.append(f"优先图：{len(acts)} 个行为执行，{len(checker.edges)} 对有边（{n_edges} 条依据）。"
+                 + (f"未能解析到权威位置的版本引用 {checker.V.unresolved} 次（追踪开始前串流的版本，按无写者版本处理）。"
+                    if checker.V.unresolved else ""))
     counts = defaultdict(int)
     for v in checker.violations:
         counts[v["kind"]] += 1
