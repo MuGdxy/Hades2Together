@@ -3,6 +3,7 @@
 -- graphview trace JSON (docs/research/sync-graph.md on h2t-graphview).
 --
 --   luatex --luaonly tools/research/seat_trace.lua <Content/Scripts> [out.json] [--check]
+-- (--check compares with the file instead of writing it)
 --
 -- Each action is one retail entry run once on a fresh stock world (retail
 -- GameStateInit / RunStateInit, a night in F_Boss01). --check: exit 1 when an
@@ -95,8 +96,18 @@ for i, a in ipairs(doc.actions) do
 end
 print(("fences=%d"):format(#doc.fences))
 if check and #doc.fences < 1 then failures = failures + 1; print("expected the demo fence") end
-local f = assert(io.open(out, "wb"))
-f:write(Trace.encodeJson(doc))
-f:close()
-print("wrote " .. out)
+local text = Trace.encodeJson(doc)
+if check then
+  -- --check does not write: it compares with the committed file.
+  local f = io.open(out, "rb")
+  local disk = f and f:read("*a") or ""
+  if f then f:close() end
+  if disk:gsub("", "") ~= text then failures = failures + 1; print("CHECK " .. out .. " differs; rerun without --check")
+  else print("CHECK " .. out .. " up to date") end
+else
+  local f = assert(io.open(out, "wb"))
+  f:write(text)
+  f:close()
+  print("wrote " .. out)
+end
 os.exit(failures == 0 and 0 or 1)

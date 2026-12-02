@@ -180,7 +180,7 @@ MANIFEST: list[Test] = [
     lua("seat_personal", SCRIPTS, label="lua/seat_personal (perseat: wallets per seat, world inventory, drops per seat, identity, digest)"),
     Test("lua/seat_state_scan", "local", [[LUA, "tools/research/seat_state.lua", SCRIPTS, "--check"]]),
     Test("lua/seat_trace (R/W tracer: wallet actions, classes, fence)", "local",
-         [[LUA, "tools/research/seat_trace.lua", SCRIPTS, "{tmp}/seat_trace.json", "--check"]]),
+         [[LUA, "tools/research/seat_trace.lua", SCRIPTS, "--check"]]),
     lua("stock_hub_source", SCRIPTS),
     lua("stock_seat_down", SCRIPTS),
     lua("challenge_guest_gate", SCRIPTS),
