@@ -103,6 +103,7 @@ MANIFEST: list[Test] = [
     ),
     lua("world_night"),
     lua("world_view"),
+    lua("teleport"),
     lua("present", label="lua/present (repo only)"),
     lua("room_sync"),
     lua("netfix"),
