@@ -17,6 +17,22 @@ public class H2TDualMouseProbe : Form {
 '@
 }
 function Assert-True($Condition, [string]$Label) { if (!$Condition) { throw "FAIL: $Label" } }
+if (-not ('H2TDualMouseDesk' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class H2TDualMouseDesk {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}
+'@
+}
+# The desktop the probe appears on (lead, multitrio: "never became foreground" failed all day):
+# with no foreground window, or a locked session (LogonUI runs), Windows hands the foreground to
+# the next top-level window that appears, so that assertion says nothing about the passthrough
+# bits. It is then reported as SKIP with the reason; every other assertion still runs.
+$foregroundBefore = [H2TDualMouseDesk]::GetForegroundWindow().ToInt64()
+$locked = [bool](Get-Process LogonUI -ErrorAction SilentlyContinue)
+$foregroundSkip = if ($locked) { 'session locked (LogonUI runs)' } elseif ($foregroundBefore -eq 0) { 'no foreground window before the probe appeared' } else { $null }
 
 $form = New-Object H2TDualMouseProbe
 $form.FormBorderStyle = 'None'
@@ -43,7 +59,8 @@ try {
     Assert-True ($a.transparent -and $a.layered -and $a.noActivate -and $a.passthrough) "passthrough on sets all three bits ($($a | ConvertTo-Json -Compress))"
     Assert-True ($a.alpha -eq '255') "layered window keeps alpha 255 ($($a.alpha))"
     Assert-True (!$hitCheck -or $a.hitTest -ne 'self') "system hit test falls through ($($a | ConvertTo-Json -Compress))"
-    Assert-True (!$a.foreground) 'the probe window never became foreground'
+    if ($foregroundSkip) { Write-Output "SKIP the probe window never became foreground: $foregroundSkip (foreground now: $($a.foreground))" }
+    else { Assert-True (!$a.foreground) "the probe window never became foreground (foreground before: $foregroundBefore)" }
 
     $again = Set-DualMousePassthrough $handle $true
     Assert-True ($again.after.exStyle -eq $a.exStyle) "on is idempotent ($($again.after.exStyle) vs $($a.exStyle))"

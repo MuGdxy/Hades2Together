@@ -768,7 +768,11 @@ def cmd_start(args) -> dict:
         end = started + 10
         while time.time() < end and not obs.call("GetRecordStatus")["outputActive"]:
             time.sleep(0.1)
-        state.update({"recording": True, "startedAt": now_iso(), "startedUnix": started, "items": items})
+        state.update({"recording": True, "startedAt": now_iso(), "startedUnix": started, "items": items,
+                      "rebinds": 0, "rebindLog": []})
+        write_state(state_path, state)
+        # The follower rebinds any role whose window is recreated while recording (restart by any path).
+        state["followPid"] = start_follower(state_path)
         write_state(state_path, state)
         return {"state": "recording", "label": args.label, "layout": args.layout, "outDir": out_dir,
                 "canvas": list(LAYOUTS[args.layout][0]), "items": items, "launchedObs": state["launchedObs"],
@@ -814,6 +818,100 @@ def cmd_rebind(args) -> dict:
     return {"state": "recording", "label": state.get("label"), "rebound": rebound, "kept": kept, "items": state["items"]}
 
 
+def find_titled_window(title: str) -> dict | None:
+    """The visible top-level window with exactly this (unique) title, of a Hades2.exe process."""
+    found = []
+    proto = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def visit(hwnd, _):
+        if user32.IsWindowVisible(hwnd):
+            buf = ctypes.create_unicode_buffer(256)
+            user32.GetWindowTextW(hwnd, buf, 256)
+            if buf.value == title:
+                owner = wintypes.DWORD()
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+                found.append(owner.value)
+        return True
+
+    user32.EnumWindows(proto(visit), 0)
+    for pid in found:
+        if Path(process_image(pid)).name.lower() == GAME_EXE.lower():
+            return {"pid": pid}
+    return None
+
+
+def follow_step(obs: "Obs", state_path: Path) -> list[str]:
+    """One check of a running recording: a role whose bound window is gone (its instance was
+    restarted, by any path) is bound to the new window with its unique title as soon as that
+    appears. Returns the roles rebound."""
+    state = read_state(state_path)
+    if not state.get("recording"):
+        return []
+    _, cells = LAYOUTS[state.get("layout", "trio")]
+    items = {i["role"]: i for i in state.get("items", [])}
+    rebound = []
+    for role, cell in cells.items():
+        item = items.get(role)
+        if not item or user32.IsWindow(item.get("hwnd", 0)):
+            continue
+        new = find_titled_window(item["title"])
+        if not new:
+            continue  # still restarting: try again next time
+        window = game_window(new["pid"], role)
+        obs.call("RemoveInput", {"inputName": INPUTS[role]}, allow_fail=True)
+        time.sleep(0.3)
+        items[role] = bind_role(obs, role, cell, window)
+        rebound.append(role)
+    if rebound:
+        state = read_state(state_path)  # record stop may have run meanwhile
+        if state.get("recording"):
+            state["items"] = [items[r] for r in cells if r in items]
+            state["rebinds"] = state.get("rebinds", 0) + len(rebound)
+            state.setdefault("rebindLog", []).append({"at": now_iso(), "roles": rebound})
+            write_state(state_path, state)
+    return rebound
+
+
+def cmd_follow(args) -> dict:
+    """Runs beside a recording (started by record start, stopped by record stop): every second,
+    follow_step. Exits when the recording ends."""
+    state_path = Path(args.state)
+    physical_pixels()
+    obs = None
+    while True:
+        state = read_state(state_path)
+        if not state.get("recording") or state.get("followPid") not in (None, os.getpid()):
+            return {"state": "done"}
+        try:
+            if obs is None:
+                obs = try_connect()
+            if obs is not None:
+                follow_step(obs, state_path)
+        except (OSError, ObsError):
+            if obs is not None:
+                try:
+                    obs.close()
+                except Exception:
+                    pass
+            obs = None
+        time.sleep(1.0)
+
+
+def start_follower(state_path: Path) -> int:
+    args = [sys.executable, str(Path(__file__).resolve()), "follow", "--state", str(state_path), "--instance", str(INSTANCE)]
+    process = subprocess.Popen(args, creationflags=0x00000008 | 0x00000200 | 0x08000000,  # DETACHED | NEW_GROUP | NO_WINDOW
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    return process.pid
+
+
+def stop_follower(state: dict) -> str | None:
+    pid = state.get("followPid")
+    if not pid:
+        return None
+    subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
+    return str(pid)
+
+
 def wait_stable(path: Path, timeout_s: float = 30.0) -> None:
     last, end = -1, time.time() + timeout_s
     while time.time() < end:
@@ -832,6 +930,13 @@ def cmd_stop(args) -> dict:
     state_path = Path(args.state)
     state = read_state(state_path)
     result = {"state": "stopped"}
+    follower = stop_follower(state)
+    if follower:
+        result["follower"] = f"stopped {follower}"
+        state = read_state(state_path)  # the follower may have written its last rebind
+    result["rebinds"] = state.get("rebinds", 0)
+    result["rebindLog"] = state.get("rebindLog", [])
+    state["followPid"] = None
     obs = try_connect()
     if obs:
         try:
@@ -900,6 +1005,9 @@ def main(argv=None) -> int:
         q = sub.add_parser(name)
         q.add_argument("--state", required=True)
         q.add_argument("--instance", type=int, default=1)
+    f = sub.add_parser("follow")
+    f.add_argument("--state", required=True)
+    f.add_argument("--instance", type=int, default=1)
     b = sub.add_parser("rebind")
     b.add_argument("--state", required=True)
     b.add_argument("--instance", type=int, default=1)
@@ -917,6 +1025,8 @@ def main(argv=None) -> int:
             out = cmd_start(args)
         elif args.cmd == "stop":
             out = cmd_stop(args)
+        elif args.cmd == "follow":
+            out = cmd_follow(args)
         elif args.cmd == "rebind":
             out = cmd_rebind(args)
         elif args.cmd == "status":
