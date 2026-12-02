@@ -210,7 +210,10 @@ function HubLocal.leave(st, g, Gate, gateState)
 end
 
 -- Once per frame before the view update. Returns true while the guest is in
--- local mode (the view neither follows nor aligns, the own seat does not reconcile).
+-- local mode, and while the newest snap2 marks the room local but its commit
+-- has not been installed yet (waiting: the guest holds its current view; it
+-- never follows a hub map as a puppet room). Then the view neither follows
+-- nor aligns and the own seat does not reconcile.
 function HubLocal.frame(st, view, g, Gate, gateState)
   local newest = view.snaps[#view.snaps]
   local localRoom = newest and newest.room and newest.room.mode == "local"
@@ -241,6 +244,12 @@ function HubLocal.frame(st, view, g, Gate, gateState)
     end
     st.checkSlot = slot
   end
+  if localRoom and st.mode ~= "local" then
+    st.waitingSince = st.waitingSince or (newest and newest.tick)
+    st.waits = (st.waits or 0) + 1
+    return true
+  end
+  st.waitingSince = nil
   return st.mode == "local"
 end
 
@@ -289,9 +298,10 @@ end
 
 function HubLocal.lines(st, g, out)
   local hub = g and g.CurrentHubRoom
-  out[#out + 1] = ("hubLocal mode=%s installed=%s map=%s kind=%s localHub=%s installs=%d leaves=%d errors=%d error=%s"):format(
+  out[#out + 1] = ("hubLocal mode=%s installed=%s map=%s kind=%s localHub=%s installs=%d leaves=%d waitingSince=%s waits=%d errors=%d error=%s"):format(
     st.mode, tostring(st.installedId or "none"), tostring(st.map or "none"), tostring(st.kind or "none"),
-    type(hub) == "table" and tostring(hub.Name) or "none", st.installs, st.leaves, st.errors,
+    type(hub) == "table" and tostring(hub.Name) or "none", st.installs, st.leaves, tostring(st.waitingSince or "none"),
+    st.waits or 0, st.errors,
     st.error and tostring(st.error):gsub("%s", "_"):sub(1, 160) or "none")
   out[#out + 1] = ("hubStream v=%d committed=%s chunks=%d bytes=%d versions=%d commits=%d open=%s nacks=%d"):format(
     st.stagedV, tostring(st.ready and st.ready.id or "none"), st.chunks, st.bytes, st.versions, st.commits,

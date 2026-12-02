@@ -691,6 +691,15 @@ end
 function Gate.follow(state, g, name, now)
   if state.following then return "loading" end
   if not state.installed then return "gate off" end
+  -- A hub map is never followed as a puppet room (D068: the Crossroads runs in
+  -- local mode, client/hub_local.lua). The minimal room record would become
+  -- CurrentRun.CurrentRoom with a hub name, and the retail DoPatches of the
+  -- load indexes RoomData[CurrentRoom.Name] (PatchLogic.lua:738): a script
+  -- error that stops the game thread (live run 3 of the hub task).
+  if type(g.HubRoomData) == "table" and g.HubRoomData[name] ~= nil then
+    state.hubRefused = (state.hubRefused or 0) + 1
+    return "hub map"
+  end
   Gate.migrate(state) -- a state from an earlier release (hot reload)
   local run = g.CurrentRun
   -- Already there: the record of this gate's own follow, not yet bound to an

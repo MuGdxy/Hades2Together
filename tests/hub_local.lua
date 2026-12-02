@@ -475,6 +475,15 @@ test("guest: install on a local room, leave when the room is no longer local", f
   -- A ready state alone does not switch: the room must be marked local.
   view.snaps[1] = { room = { name = "Hub_Main", inst = 3 } }
   eq(HubLocal.frame(st, view, g, Gate, gs), false, "not local yet")
+  -- A local room whose commit is not here yet: the guest waits (holds its view, no puppet follow).
+  local early = HubLocal.new()
+  eq(HubLocal.frame(early, { snaps = { { tick = 5, room = { name = "Hub_Main", inst = 3, mode = "local" } } } }, g, Gate, gs), true, "waiting")
+  eq(early.mode, "view", "still puppet mode while waiting")
+  eq(early.waitingSince, 5, "waiting since tick 5")
+  -- The gate never follows a hub map as a puppet room (PatchLogic.lua:738 would stop the game thread).
+  local followed = Gate.follow(gs, g, "Hub_Main", 0)
+  eq(followed, "hub map", "hub map refused")
+  eq(gs.hubRefused, 1, "counted")
   view.snaps[2] = { room = { name = "Hub_Main", inst = 3, mode = "local" } }
   g.calls = {}
   eq(HubLocal.frame(st, view, g, Gate, gs), true, "local")
