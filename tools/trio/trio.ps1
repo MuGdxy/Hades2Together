@@ -1050,6 +1050,43 @@ function Invoke-TrioAction([string[]]$Words) {
             if ($line -cnotmatch '\Amet loot=') { throw "trio met: $line" }
             return [ordered]@{ met = $line }
         }
+        'teleport' {
+            # trio teleport <seat> <x>,<y> | trio teleport <seat> near <object|id|seat:n> [dist]: the seat's hero
+            # placed by the stock Teleport on the server (testing.md rule 8, test package test/teleport.lua).
+            # Readback: the server's position, distance and SeatInUseReach; the seat's guest takes the jump as
+            # one own-seat correction (ownSeat snap count, local position at the authority's).
+            $ok = $Words.Count -ge 3 -and $Words[1] -cin '1', '2' -and (
+                ($Words.Count -eq 3 -and $Words[2] -cmatch '\A-?\d+(\.\d+)?,-?\d+(\.\d+)?\z') -or
+                ($Words.Count -in 4, 5 -and $Words[2] -ceq 'near' -and $Words[3] -cmatch '\A[A-Za-z0-9_:]{1,64}\z' -and
+                    ($Words.Count -eq 4 -or $Words[4] -cmatch '\A\d+(\.\d+)?\z')))
+            if (!$ok) { throw 'Use trio teleport <1|2> <x>,<y> | trio teleport <1|2> near <object|id|seat:n> [dist].' }
+            $info = Get-TrioInfo
+            $guest = "guest$($Words[1])"
+            $before = Get-DualViewStatus $info $guest
+            $snap0 = if ($before -and $before.ownSeat) { [int]$before.ownSeat.snap } else { $null }
+            $reply = Invoke-TrioControl $info ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio teleport: $($reply.header)" }
+            $fields = Read-DualFields ($reply.header -replace '\AOK teleport ', '')
+            $inv = [Globalization.CultureInfo]::InvariantCulture
+            $tx = [double]::Parse($fields.x, $inv); $ty = [double]::Parse($fields.y, $inv)
+            # D053: poll the guest until its own seat stands at the new authority position (or 5 s).
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            $own = $null; $arrived = $false
+            do {
+                Start-Sleep -Milliseconds 100
+                $view = Get-DualViewStatus $info $guest
+                $own = if ($view) { $view.ownSeat } else { $null }
+                if ($own -and $own.local -and $own.authority) {
+                    $l = $own.local -split ','; $a = $own.authority -split ','
+                    $near = [Math]::Abs([double]::Parse($a[0], $inv) - $tx) -lt 5 -and [Math]::Abs([double]::Parse($a[1], $inv) - $ty) -lt 5
+                    $local = [Math]::Abs([double]::Parse($l[0], $inv) - $tx) -lt 5 -and [Math]::Abs([double]::Parse($l[1], $inv) - $ty) -lt 5
+                    $arrived = $near -and $local
+                }
+            } while (!$arrived -and [DateTime]::UtcNow -lt $deadline)
+            return [ordered]@{ teleport = $reply.header; guest = [ordered]@{ seat = [int]$Words[1]; arrived = $arrived
+                    local = $own.local; authority = $own.authority; snapBefore = $snap0; snapAfter = $(if ($own) { [int]$own.snap } else { $null })
+                    errNow = $own.errNow; pausedBy = $own.pausedBy } }
+        }
         'strike' {
             # trio strike <1|2> <amount> [special]: one stock Damage from that seat's hero on the nearest
             # required-kill enemy; the damage dealt and the effects/projectiles the seat's unit applied.
