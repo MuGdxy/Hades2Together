@@ -28,6 +28,8 @@ return {
   h2tSaveDir = nil,
   -- D036: seconds the room-entry barrier waits for every seat's roomReady.
   roomSyncTimeout = 30,
+  -- D093/D079: timeout protection (seconds) for locking cutscene barriers.
+  cutsceneTimeout = 60,
   -- D079 guard: seconds without any player server step before a held room start is
   -- released (reason "server idle"). A stalled authority keeps the hold; a closed
   -- player server releases it at once (reason "server closed").

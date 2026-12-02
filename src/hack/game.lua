@@ -55,6 +55,7 @@ Game.PARTS = {
   "hack/flashback.lua", -- the remembrance: the initiator plays Chronos, the others hidden and held (M0 G12, D061-8)
   "hack/credits.lua", -- the end credits as state, every seat hidden, the scroll against its schedule (M0 G13, D078)
   "hack/run_clear.lua", -- per-seat run-clear screen (D061-2, D039 timer) and authority guestUi status
+  "hack/cutscene.lua", -- locking cutscene / presentation global barrier (D093)
   "hack/authlean.lua", -- authority presentation slimming (D078/D079, config.authorityPresentation)
   "hack/h2t_save.lua", -- the authority's own save at retail's autosave moments, restore on start (perseat, D083)
   "hack/seat_down.lua", -- down seats and the end of a night (D026, D061-3, D080)
@@ -110,6 +111,7 @@ function Game:Step(dt, tick)
     if ok then ok, err = pcall(self.UpdateTalk, self) end
     if ok then ok, err = pcall(self.UpdateWorldBuy, self) end
     if ok then ok, err = pcall(self.UpdateRunClear, self) end
+    if ok then ok, err = pcall(self.UpdateCutsceneBarrier, self) end
     if not ok and err ~= self.exitVoteError then rom.log.warning("[H2T-exit] " .. tostring(err)) end
     self.exitVoteError = not ok and err or nil
   end
@@ -134,6 +136,9 @@ function Game:OnMap(name)
   if load and load.generation == generation and load.mapState == mapState then return end
   self.map = name
   self.roomLoad = nil
+  if self.session and Session.isAuthority(self.session) and type(self.CutsceneAbandon) == "function" then
+    pcall(self.CutsceneAbandon, self, "abandoned")
+  end
   if HubRoom.isMap(game, name) then
     self.mapGeneration, self.mapState = generation, mapState
     self:TrackHubRoom()

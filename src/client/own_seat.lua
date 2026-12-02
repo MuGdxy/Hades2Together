@@ -38,6 +38,9 @@ local Own = {
                -- "the player is idle" for the steady-state error readback, not a completion test)
   TURN = 20, -- degrees; config.ownTurnThreshold: facing errors above it turn the local hero
   BLOCK = "H2TOwnSeat",
+  -- D093: combat/movement controls frozen during a cutscene barrier without
+  -- AddInputBlock so UI exit interactions (Skip Cutscene button) remain live.
+  COMBAT_KEYS = { "Use", "Move", "Rush", "Shout", "Assist", "Attack1", "Attack2", "Attack3", "AutoLock", "Gift", "Emote", "Reload" },
 }
 Own.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the own seat state (Own.migrate fills new fields)
 
@@ -334,12 +337,43 @@ local function moveBy(g, id, dx, dy)
   return true
 end
 
-local function block(own, g, on)
-  if on == (own.blocked or false) then return end
-  local f = on and g.AddInputBlock or g.RemoveInputBlock
-  if type(f) == "function" then pcall(f, { Name = Own.BLOCK }) end
-  own.blocked = on or nil
-  if on then own.paused = own.paused + 1 end
+local function isCutsceneCombatOnly(hud, view)
+  if type(hud) ~= "table" or type(hud.blk) ~= "table" then return false end
+  local hasCutscene = false
+  for _, reason in ipairs(hud.blk) do
+    if reason == "cutsceneBarrier" then hasCutscene = true end
+  end
+  if not hasCutscene then return false end
+  if #hud.blk == 1 then return true end
+  return type(view) == "table" and type(view.cutsceneView) == "table" and view.cutsceneView.phase == "watching"
+end
+
+local function block(own, g, mode)
+  -- mode: nil (unblocked) | "input" (AddInputBlock) | "combat" (ToggleCombatControl + TogglePlayerMove only)
+  if mode == "combat" and (type(g.ToggleCombatControl) ~= "function" or type(g.TogglePlayerMove) ~= "function") then
+    mode = "input"
+  end
+  local prev = own.blockMode or (own.blocked and "input" or nil)
+  if mode == prev then return end
+  if prev == "input" then
+    if type(g.RemoveInputBlock) == "function" then pcall(g.RemoveInputBlock, { Name = Own.BLOCK }) end
+  elseif prev == "combat" then
+    if type(g.ClearCombatControlBlock) == "function" then
+      pcall(g.ClearCombatControlBlock, Own.BLOCK)
+    elseif type(g.ToggleCombatControl) == "function" then
+      pcall(g.ToggleCombatControl, Own.COMBAT_KEYS, true, Own.BLOCK)
+    end
+    if type(g.TogglePlayerMove) == "function" then pcall(g.TogglePlayerMove, true, Own.BLOCK) end
+  end
+  if mode == "input" then
+    if type(g.AddInputBlock) == "function" then pcall(g.AddInputBlock, { Name = Own.BLOCK }) end
+  elseif mode == "combat" then
+    pcall(g.ToggleCombatControl, Own.COMBAT_KEYS, false, Own.BLOCK)
+    pcall(g.TogglePlayerMove, false, Own.BLOCK)
+  end
+  own.blockMode = mode
+  own.blocked = mode ~= nil or nil
+  if mode ~= nil and prev == nil then own.paused = own.paused + 1 end
 end
 
 -- The time scale of the newest snapshot (room.tm, 1 without), pure.
@@ -431,13 +465,14 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter)
     local action = Own.reconcile(own, snap, seat, now, menuOpen)
     own.lastAction = action.kind
     if action.kind == "pause" then
-      block(own, g, true)
+      local mode = (action.reason == "blocked" and isCutsceneCombatOnly(hud, view)) and "combat" or "input"
+      block(own, g, mode)
       Own.clear(own)
       if x and (math.abs(x - action.x) > 0.5 or math.abs(y - action.y) > 0.5) then
         g.Teleport({ Id = heroId, OffsetX = action.x, OffsetY = action.y })
       end
     else
-      block(own, g, false)
+      block(own, g, nil)
       if action.kind == "skip" then own.skipped = own.skipped + 1 end
       local jx, jy = Own.schedule(own, action)
       if jx then moveBy(g, heroId, jx, jy) end

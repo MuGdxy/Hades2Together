@@ -123,6 +123,7 @@ MANIFEST: list[Test] = [
     lua("teleport"),
     lua("present", label="lua/present (repo only)"),
     lua("room_sync"),
+    lua("cutscene_barrier", label="lua/cutscene_barrier (D093 locking cutscene global barrier, per-seat states, world lock, D065 guest UI)"),
     lua("netfix"),
     lua("presence"),
     lua("join_gate"),

@@ -8,6 +8,7 @@ local DialogueView = import("client/dialogue_view.lua")
 local BossBar = import("client/boss_bar.lua")
 local BoonMenu = import("client/boon_menu.lua")
 local RunClearView = import("client/run_clear_view.lua")
+local CutsceneView = import("client/cutscene_view.lua")
 
 local GuestUi = {}
 
@@ -48,6 +49,9 @@ function GuestUi.draw(view, ui, callbacks, guiOpen)
   end
   if view.talkView and callbacks.talk then
     DialogueView.draw(view.talkView, ui, callbacks.talk, true)
+  end
+  if view.cutsceneView and callbacks.cutscene then
+    CutsceneView.draw(view.cutsceneView, ui, callbacks.cutscene, true)
   end
   return true
 end

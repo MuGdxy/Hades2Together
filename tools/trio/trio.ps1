@@ -617,7 +617,7 @@ function Get-TrioFingerprint($Info) {
 # Configurable durations of the server (D039/D036): <store>\config.json holds
 # the test overrides on top of the package defaults (exitVoteSeconds = 1);
 # trio config set writes it and reloads (src/main.lua rereads these keys).
-$script:TrioConfigKeys = @('exitVoteSeconds', 'roomSyncTimeout', 'roomSyncIdleSeconds', 'presenceSuspectSeconds', 'presenceOfflineSeconds')
+$script:TrioConfigKeys = @('exitVoteSeconds', 'roomSyncTimeout', 'roomSyncIdleSeconds', 'cutsceneTimeout', 'presenceSuspectSeconds', 'presenceOfflineSeconds')
 
 function Get-TrioConfig {
     $path = Join-Path (Get-TrioStore) 'config.json'
@@ -1274,6 +1274,39 @@ function Invoke-TrioAction([string[]]$Words) {
                     Start-Sleep -Milliseconds 50
                 }
                 throw "trio runclear close: no reply from guest$($Words[2]) within 5 s."
+            }
+            throw $usage
+        }
+        'cutscene' {
+            # trio cutscene status | start [kind] [timeout] | skip <1|2> [id] | done <1|2> [id]
+            $usage = 'Use trio cutscene status | start [kind] [timeout] | skip <1|2> [id] | done <1|2> [id].'
+            if ($Words.Count -lt 2) { throw $usage }
+            if ($Words[1] -ceq 'status' -and $Words.Count -eq 2) {
+                $reply = Invoke-TrioControl (Get-TrioInfo) 'cutscene status' 30000
+                if (!$reply.ok) { throw "trio cutscene: $($reply.header)" }
+                return $reply
+            }
+            if ($Words[1] -ceq 'start' -and $Words.Count -in 2, 3, 4) {
+                $cmd = ($Words[0..($Words.Count - 1)] -join ' ')
+                $reply = Invoke-TrioControl (Get-TrioInfo) $cmd 30000
+                if (!$reply.ok) { throw "trio cutscene: $($reply.header)" }
+                return $reply
+            }
+            if ($Words[1] -cin 'skip', 'done' -and $Words.Count -in 3, 4 -and $Words[2] -cin '1', '2') {
+                $profile = Get-TrioProfile (Get-TrioInfo) "guest$($Words[2])"
+                $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                $tail = if ($Words.Count -eq 4) { " $($Words[3])" } else { '' }
+                [IO.File]::WriteAllText("$profile\guestui-cmd.txt", "$id cutscene $($Words[1])$tail`n")
+                $deadline = [DateTime]::UtcNow.AddSeconds(5)
+                while ([DateTime]::UtcNow -lt $deadline) {
+                    $reply = Read-DualText "$profile\guestui-reply.txt"
+                    if ($reply -and $reply.StartsWith("$id ")) {
+                        if ($reply -cmatch "\A$id err ") { throw "trio cutscene $($Words[1]): $reply" }
+                        return [ordered]@{ seat = [int]$Words[2]; reply = $reply }
+                    }
+                    Start-Sleep -Milliseconds 50
+                }
+                throw "trio cutscene $($Words[1]): no reply from guest$($Words[2]) within 5 s."
             }
             throw $usage
         }

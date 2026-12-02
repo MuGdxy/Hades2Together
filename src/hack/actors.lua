@@ -320,7 +320,11 @@ end
 -- installs the Lua event wrappers; WorldView.drain(self) takes their events.
 function Game:ViewSnapshot(actors, tick, ack)
   if not self.session or not Session.isAuthority(self.session) then return nil end
-  return WorldView.snapshot(self, rom.game, actors, tick, Session.capacity(self.session), ack)
+  local snap = WorldView.snapshot(self, rom.game, actors, tick, Session.capacity(self.session), ack)
+  if snap and snap.room and type(self.CutsceneView) == "function" then
+    snap.room.cut = self:CutsceneView(snap.room.inst)
+  end
+  return snap
 end
 
 function Game:ViewEvents()
