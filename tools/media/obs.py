@@ -414,6 +414,25 @@ def clear_stale_sentinels() -> list[str]:
     return removed
 
 
+def obs_window_titles(pids: list[int]) -> list[str]:
+    """Top-level window titles of the given processes (why OBS does not answer)."""
+    proto = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    titles = []
+
+    def visit(hwnd, _):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value in pids:
+            title = ctypes.create_unicode_buffer(256)
+            user32.GetWindowTextW(hwnd, title, 256)
+            if title.value:
+                titles.append(f"{owner.value}:{title.value}")
+        return True
+
+    user32.EnumWindows(proto(visit), 0)
+    return titles
+
+
 def launch_obs() -> int:
     if not OBS_EXE.exists():
         raise ObsError(f"OBS not found at {OBS_EXE}")
@@ -432,7 +451,9 @@ def wait_obs(deadline_s: float = 60.0) -> Obs:
         if obs:
             return obs
         time.sleep(0.5)
-    raise ObsError(f"obs-websocket did not answer on port {OBS_PORT} within {deadline_s:.0f} s")
+    titles = obs_window_titles(obs_processes())
+    raise ObsError(f"obs-websocket did not answer on port {OBS_PORT} within {deadline_s:.0f} s; "
+                   f"OBS windows: {'; '.join(titles) or 'none'}")
 
 
 def close_obs(pid: int, timeout_s: float = 30.0) -> str:
@@ -460,7 +481,12 @@ def close_obs(pid: int, timeout_s: float = 30.0) -> str:
             return f"closed (WM_CLOSE to {len(targets)} window(s))"
         time.sleep(0.5)
     subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
-    return "killed after WM_CLOSE timeout"
+    # A killed OBS leaves its run mark: clear it now, so the next start is clean.
+    end = time.time() + 5
+    while time.time() < end and pid in obs_processes():
+        time.sleep(0.2)
+    removed = clear_stale_sentinels() if not obs_processes() else []
+    return f"killed after WM_CLOSE timeout; sentinel cleared {len(removed)}"
 
 
 # ---------------------------------------------------------------- media probe
@@ -604,8 +630,11 @@ def cmd_start(args) -> dict:
              "createdFiles": old.get("createdFiles", [])}
     obs = try_connect()
     if obs is None:
-        if obs_processes():
-            raise ObsError("OBS is running but obs-websocket does not answer on port 4455")
+        running = obs_processes()
+        if running:
+            titles = obs_window_titles(running)
+            raise ObsError("OBS is running but obs-websocket does not answer on port 4455; OBS windows: "
+                           + ("; ".join(titles) or "none"))
         state["createdFiles"] += ensure_h2t_files(out_dir, LAYOUTS[args.layout][0])
         state["globalBackup"] = backup_global(state_path.parent)
         state["obsPid"] = launch_obs()

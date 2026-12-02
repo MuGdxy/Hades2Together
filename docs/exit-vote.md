@@ -16,7 +16,7 @@
 - 发起者的发起就是它的确认。计时中其他席位对同一扇门发起，算该席确认（不重置）；对另一扇门发起被拒绝（`vote already running for door <id>`）。
 - 投票中掉线的席位：它的表态清除，不再阻塞；重连后是“未表态”。所有席位都离线时作废（`no online seat`）。
 - 投票属于发起时的房间实例（snap2 `room.inst`）。实例变了，投票作废（`room changed`）。
-- 计时用权威的墙钟（`socket.gettime`，与进房屏障同一时钟），`config.exitVoteSeconds` 可改（默认 30）。
+- 计时用权威的墙钟（`socket.gettime`，与进房屏障同一时钟），`config.exitVoteSeconds` 可改（默认 30）。对话选项投票（D057）共用这一配置，规则见 [dialogue.md](dialogue.md)。
 - 没有玩家服务器（单机、无联机）时，首席用门完全是原版。
 
 ## 代码

@@ -216,10 +216,50 @@ function Game:UpdateInputOwner()
   for _, channel in ipairs(CHANNELS) do channel.update(self, rom.data) end
 end
 
+-- The one per-seat input block state (audit B #5, lead 2026-12-02): nil, or
+-- { reasons = { talk = true, ... } } with every source that blocks the seat now.
+-- SubmitInput neutralizes the seat's input while it is set; snap2 carries it
+-- as hud[seat].blk (hack/world_view.lua), so the guest's local hero stands.
+-- Sources: talk (a dialogue plays, D056, hack/dialogue.lua). The cutscene
+-- freeze (p5use SeatFrozen) joins here as reason cutscene.
+function Game:SeatInputBlock(seat)
+  local reasons
+  if type(self.TalkBlocks) == "function" and self:TalkBlocks(seat) then
+    reasons = reasons or {}
+    reasons.talk = true
+  end
+  return reasons and { reasons = reasons } or nil
+end
+
+-- Status row: the blocked seats with their reasons and the neutral inputs counted.
+function Game:SeatInputBlockLine()
+  local parts = {}
+  local seats = {}
+  for seat in pairs(self.session and self.session.slots or {}) do seats[#seats + 1] = seat end
+  table.sort(seats)
+  for _, seat in ipairs(seats) do
+    local block = self:SeatInputBlock(seat)
+    if block then
+      local names = {}
+      for name in pairs(block.reasons) do names[#names + 1] = name end
+      table.sort(names)
+      parts[#parts + 1] = seat .. ":" .. table.concat(names, "+")
+    end
+  end
+  return ("seatInputBlock %s neutralInputs=%d"):format(#parts > 0 and table.concat(parts, ",") or "none",
+    self.seatBlockedInputs or 0)
+end
+
 function Game:SubmitInput(tick, playerId, state)
   local slot = self.session.slots[playerId]
   if not slot or not slot.connected then
     return false, "seat " .. playerId .. " is disconnected"
+  end
+  -- Audit B #5: while the authority blocks the seat (Game:SeatInputBlock), its
+  -- input is neutral (the stock blocks its one player the same way).
+  if self:SeatInputBlock(playerId) then
+    state = { moveX = 0, moveY = 0, buttons = 0, aimX = state and state.aimX, aimY = state and state.aimY }
+    self.seatBlockedInputs = (self.seatBlockedInputs or 0) + 1
   end
   self.inputSequences = self.inputSequences or {}
   local seq = (self.inputSequences[playerId] or 0) + 1
