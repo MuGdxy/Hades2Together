@@ -1,0 +1,233 @@
+# D047 P5 live readbacks on the resident trio: enemy targets, per-seat use,
+# presentation freeze, frame-all camera (docs/seat-context.md §11).
+# Run inside the lock (reload of this checkout, reset safe first):
+#   .\tools\h2t.ps1 trio run --owner p5use --expect 25m --wait 1800 --cmd "& .\tools\trio\live-p5.ps1 -Out <dir>"
+#
+# Every test is "pre-state (CLI) -> one action -> post-state readback" (D035);
+# waits poll state with a timeout (D053); guest presentation is read back on
+# both guests (docs/testing.md rule 9).
+#   A  aggro    pre: F_Combat01, env keep-one, god lock; strike <seat> 1;
+#               action: the enemy's own AI decides N times; post: share of
+#               decisions that targeted the striker (80/20), then the other seat strikes: flips
+#   C  camera   pre: both seats in the room; action: seat 1 walks left, seat 2 right;
+#               post: every window's camera holds both seats (ids, fits, zoom)
+#   P  D062     pre: loot MaxHealthDrop|WeaponUpgrade + enter + env clear; action: use <seat> <id>;
+#               post: the seat's own grant, the object stays until the other seat took its own
+#   W  world    pre: reset new I_PostBoss01; action: use <seat> <object>; post: retail use
+#               record, ran as that seat, the other seat frozen during the presentation
+param([string]$Out = "$env:TEMP\h2t-p5-live", [string]$Label = 'p5use', [string[]]$Only = @())
+$ErrorActionPreference = 'Stop'
+$Repo = (Resolve-Path "$PSScriptRoot\..\..").Path
+New-Item -ItemType Directory -Force -Path $Out | Out-Null
+. "$Repo\tools\seatctx\p2-common.ps1"
+
+$store = if ($env:H2T_TRIO_ROOT) { $env:H2T_TRIO_ROOT } else { Join-Path $env:USERPROFILE 'Hades2Together\trio-shared' }
+$trioRoot = ([IO.File]::ReadAllText("$store\package\trio.json") | ConvertFrom-Json).Root
+function SharedRead([string]$Path) {
+    for ($i = 0; $i -lt 20; $i++) {
+        try {
+            $fs = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete')
+            try { return (New-Object IO.StreamReader($fs)).ReadToEnd() } finally { $fs.Dispose() }
+        } catch [IO.IOException] { Start-Sleep -Milliseconds 50 }
+    }
+    throw "$Path stayed busy for 1 s"
+}
+function ServerStatus { SharedRead "$trioRoot\server\profile\Hades2Together\status.txt" }
+function Line([string]$Head) { return @((ServerStatus) -split "`n" | Where-Object { $_ -cmatch "\A$Head " })[0] }
+function Lines([string]$Head) { return @((ServerStatus) -split "`n" | Where-Object { $_ -cmatch "\A$Head " }) }
+function Fingerprint { $t = SharedRead "$trioRoot\server\profile\Hades2Together\dual-fingerprint.txt"; return [ordered]@{ enemies = Field $t 'enemies'; room = Field $t 'room' } }
+function UseCount([string]$Object) {
+    $path = "GameState.UseRecord.$Object"
+    $v = (Trio @('state', 'get', $path)).values.$path
+    if ("$v" -cmatch '\A\d+\z') { return [int]$v } else { return 0 }
+}
+function GuestText([int]$Seat) { SharedRead "$trioRoot\guest$Seat\profile\Hades2Together\view-status.txt" }
+function GuestLine([int]$Seat, [string]$Head) { return @((GuestText $Seat) -split "`n" | Where-Object { $_ -cmatch "\A$Head " })[0] }
+function GuestView([int]$Seat) {
+    $p = GuestLine $Seat 'puppets'
+    $v = GuestLine $Seat 'viewGuard'
+    return [ordered]@{ puppets = [int](Field $p 'count'); errors = [int](Field $v 'errors') }
+}
+function CheckGuests([string]$Tag) {
+    foreach ($seat in 1, 2) {
+        $v = GuestView $seat
+        $delta = $v.errors - $script:guestErrors0[$seat]
+        Note "guest $seat view $Tag`: puppets=$($v.puppets) viewGuardErrors+$delta"
+        if ($v.puppets -le 0) { Fail "$Tag`: guest $seat draws no puppet" }
+        if ($delta -ne 0) { Fail "$Tag`: guest $seat viewGuard errors +$delta" }
+    }
+}
+function Want([string]$Section) { return $Only.Count -eq 0 -or $Only -ccontains $Section }
+# Polls $Probe (a scriptblock returning $true when done) every 200 ms up to $Seconds; returns whether it held.
+function Until([scriptblock]$Probe, [double]$Seconds) {
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    do { if (& $Probe) { return $true }; Start-Sleep -Milliseconds 200 } while ((Get-Date) -lt $deadline)
+    return [bool](& $Probe)
+}
+function HeroRow([int]$Seat) {
+    $rows = Rows (Trio @('seatctx', 'integrity'))
+    if ($Seat -eq 1) { return @($rows | Where-Object { $_ -cmatch '\Astock seat1 ' })[0] }
+    return @($rows | Where-Object { $_ -cmatch "\Aseat$Seat " })[0]
+}
+function MaxHp([string]$Row) { if ($Row -cmatch 'hp=\S+/(\d+)') { return [int]$Matches[1] } }
+function TraitCount([string]$Row) { $t = Field $Row 'traits'; if (!$t -or $t -ceq 'none') { return 0 } else { return @($t -split ',').Count } }
+function EnterRoom([string]$Map) {
+    $null = Trio @('enter', $Map)
+    $null = Trio @('wait', 'barrier=running', '--timeout', '30')
+}
+
+python "$Repo\tools\trace\isolation.py" snapshot (Join-Path $Out 'saved-before.json') before | Out-Null
+$null = Trio @('record', 'start', $Label)
+try {
+    $null = Trio @('seatctx', 'on')
+    $null = Trio @('seatctx', 'clear')
+    $null = Trio @('god', 'all', 'lock')
+    $null = Trio @('godkeep', 'on')
+    $script:guestErrors0 = @{ 1 = (GuestView 1).errors; 2 = (GuestView 2).errors }
+
+    if (Want 'A' -or Want 'C') {
+        # ---- A: enemy target choice (80/20) -----------------------------------------
+        Note "`n## A enemy targets`npre: enter F_Combat01, god lock, env keep-one (one enemy)"
+        EnterRoom 'F_Combat01'
+        if (!(Until { [int]((Fingerprint).enemies) -gt 0 } 20)) { Fail 'A pre: no enemy spawned in 20 s' }
+        $kept = Trio @('env', 'keep-one')
+        $enemy = "$($kept.kept)"
+        Note "A pre: kept enemy $enemy ($($kept.name)); fingerprint enemies=$((Fingerprint).enemies)"
+        $N = 20
+        foreach ($phase in @(@{ striker = 2; other = 1 }, @{ striker = 1; other = 2 })) {
+            $s = $phase.striker
+            $hit = Trio @('strike', "$s", '1')
+            Note "A seat $s strikes: $($hit.result)"
+            $null = Trio @('aggro', 'clear')
+            $done = Until { $row = Line "aggroEnemy id=$enemy"; [int](Field $row 'decisions') -ge $N } 150
+            $row = Line "aggroEnemy id=$enemy"
+            Note "A after seat $s struck: $row"
+            if (!$done) { Fail "A seat $s`: the enemy made fewer than $N decisions in 150 s ($row)" }
+            $targeted = Field $row 'targeted'
+            $mine = if ($targeted -cmatch "(?:\A|,)$s`:(\d+)") { [int]$Matches[1] } else { 0 }
+            $all = 0; foreach ($m in [regex]::Matches($targeted, ':(\d+)')) { $all += [int]$m.Groups[1].Value }
+            $share = if ($all) { $mine / $all } else { 0 }
+            Note ("A seat {0} share of the enemy's targets after seat {0} struck last: {1}/{2} = {3:N2} (rule p=0.80; accept >= 0.60) last={4}" -f $s, $mine, $all, $share, (Field $row 'last'))
+            if ((Field $row 'last') -cne "$s") { Fail "A: last attacker reads $(Field $row 'last'), expected $s" }
+            if ($share -lt 0.6) { Fail "A seat $s`: share $share below 0.60" }
+        }
+        Note "A rule line: $(Line 'aggro')"
+        CheckGuests 'A'
+
+        # ---- C: frame-all camera ---------------------------------------------------
+        Note "`n## C frame-all camera`npre: both seats in F_Combat01 (A post); action: seat 1 walks left 1.2 s, seat 2 right 1.2 s"
+        $before = Trio @('camera')
+        Note "C before: $($before | ConvertTo-Json -Compress)"
+        $spread0 = [int](((Field $before.server 'spread') -split ',')[0])
+        $null = Trio @('input', '1', '-1', '0', '1.2')
+        $null = Trio @('input', '2', '1', '0', '1.2')
+        $ok = Until { $c = Trio @('camera'); [int](((Field $c.server 'spread') -split ',')[0]) -ge $spread0 + 300 } 10
+        $after = Trio @('camera')
+        Note "C after: $($after | ConvertTo-Json -Compress)"
+        if (!$ok) { Fail "C: the server camera's spread did not grow by 300 (before $spread0)" }
+        foreach ($window in 'server', 'guest1', 'guest2') {
+            $row = $after.$window
+            $ids = @((Field $row 'ids') -split ',')
+            if ((Field $row 'mode') -cne 'frame' -or $ids.Count -ne 2 -or (Field $row 'fits') -cne 'true' -or (Field $row 'hold') -cne 'none') {
+                Fail "C: $window camera does not frame both seats ($row)"
+            }
+        }
+        CheckGuests 'C'
+    }
+
+    if (Want 'P') {
+        # ---- P: D062 non-boon room rewards, one per seat ----------------------------------
+        foreach ($case in @(@{ reward = 'MaxHealthDrop'; map = 'F_Combat02' }, @{ reward = 'WeaponUpgrade'; map = 'F_Combat03' })) {
+            $name = $case.reward
+            Note "`n## P $name one per seat`npre: loot $name + enter $($case.map), env clear (reward on the floor)"
+            $null = Trio @('loot', $name)
+            EnterRoom $case.map
+            $null = Trio @('env', 'clear')
+            $id = (Trio @('wait', 'reward', '--timeout', '30')).value
+            $pre1, $pre2 = (HeroRow 1), (HeroRow 2)
+            foreach ($seat in 1, 2) {
+                $obj = if ($seat -eq 1) { $id } else {
+                    # The object the next seat takes: the same one (consumable) or retail's copy (loot).
+                    $share = @(Lines 'useShare' | Where-Object { $_ -cmatch "name=$name " })[0]
+                    Field $share 'id'
+                }
+                $r = Trio @('use', "$seat", "$obj")
+                Note "P $name seat $seat use: $($r.header)"
+                if ($name -ceq 'WeaponUpgrade') {
+                    $null = Trio @('wait', 'menu', "$seat", '--timeout', '10')
+                    $list = Trio @('reward', 'list', "$seat")
+                    $opt = @((Rows $list) | ForEach-Object { if ($_ -cmatch '\Aoption name=(\w+)') { $Matches[1] } })[0]
+                    $null = Trio @('reward', 'choose', "$seat", $opt)
+                    $done = Until { (TraitCount (HeroRow $seat)) -gt (TraitCount $(if ($seat -eq 1) { $pre1 } else { $pre2 })) } 10
+                } else {
+                    $done = Until { (MaxHp (HeroRow $seat)) -gt (MaxHp $(if ($seat -eq 1) { $pre1 } else { $pre2 })) } 10
+                }
+                $share = @(Lines 'useShare' | Where-Object { $_ -cmatch "name=$name " })[0]
+                $h1, $h2 = (HeroRow 1), (HeroRow 2)
+                Note "P $name after seat $seat`: $share | seat1 $h1 | seat2 $h2"
+                if (!$done) { Fail "P $name`: seat $seat got nothing" }
+                if ($seat -eq 1) {
+                    if ($name -ceq 'MaxHealthDrop' -and (MaxHp $h2) -ne (MaxHp $pre2)) { Fail "P $name`: seat 2 changed with seat 1's take" }
+                    if ((Field $share 'stands') -cne 'true') { Fail "P $name`: nothing left for seat 2 after seat 1 ($share)" }
+                    $door = Trio @('wait', 'door=unlocked', '--timeout', '15')
+                    Note "P $name first take unlocks the exits: $($door | ConvertTo-Json -Compress)"
+                    CheckGuests "P $name seat 1"
+                } else {
+                    if ((Field $share 'taken') -cne '1,2') { Fail "P $name`: taken reads $(Field $share 'taken')" }
+                    $gone = Until { (Field (@(Lines 'useShare' | Where-Object { $_ -cmatch "name=$name " })[0]) 'stands') -ceq 'false' } 10
+                    if (!$gone) { Fail "P $name`: the object stayed after the last seat took its own" }
+                    $again = $null
+                    try { $again = Trio @('use', '2', "$obj") } catch { $again = "$_" }
+                    Note "P $name seat 2 again: $again"
+                }
+            }
+            CheckGuests "P $name"
+        }
+    }
+
+    if (Want 'W') {
+        # ---- W: retail world objects in the user's context ---------------------------------
+        Note "`n## W world objects`npre: reset new I_PostBoss01 (bed, mirror, Zagreus)"
+        $null = Trio @('reset', 'new', 'I_PostBoss01')
+        $null = Trio @('god', 'all', 'lock')
+        $list = Trio @('use', 'list', '2')
+        Note "W objects: $((Rows $list) -join ' | ')"
+        foreach ($case in @(@{ seat = 2; object = 'DreamBed01' }, @{ seat = 1; object = 'NightMirror01' })) {
+            $seat, $object = $case.seat, $case.object
+            $use0 = UseCount $object
+            $r = Trio @('use', "$seat", $object)
+            Note "W $object seat $seat`: $($r.header)"
+            $frozen = Until { (Field (Line 'use') 'frozen') -ceq 'true' } 5
+            $useRow = Line 'use'
+            $g1, $g2 = (GuestLine 1 'ownSeat'), (GuestLine 2 'ownSeat')
+            Note "W $object during: $useRow | guest1 pausedBy=$(Field $g1 'pausedBy') | guest2 pausedBy=$(Field $g2 'pausedBy')"
+            $task = @(Lines 'useTask' | Where-Object { $_ -cmatch "seat=$seat kind=object name=$object " } | Select-Object -Last 1)[0]
+            $use1 = UseCount $object
+            Note "W $object task: $task; UseRecord $use0 -> $use1"
+            if ($use1 -ne $use0 + 1) { Fail "W $object`: retail RecordUse did not run" }
+            if ($task -cmatch 'ok=false') { Fail "W $object`: the retail use failed ($task)" }
+            if ($frozen -and (Field $useRow 'by') -cnotmatch "\A$seat`:") { Fail "W $object`: frozen by another seat ($useRow)" }
+            $null = Until { (Field (Line 'use') 'frozen') -ceq 'false' } 30
+        }
+        CheckGuests 'W'
+    }
+
+    $null = Trio @('godkeep', 'off')
+    $end = (Rows (Trio @('seatctx', 'status'))) -join "`n"
+    foreach ($inv in 'leak', 'foreignWrite', 'caught', 'error', 'openAtRefresh', 'detectMismatch') {
+        if ($end -cmatch "$inv=(\d+)" -and $Matches[1] -ne '0') { Fail "invariant $inv=$($Matches[1])" }
+    }
+    Note "end: $end"
+    Note "hooks: $(Line 'hooks')"
+    $iso = Trio @('isolation')
+    Note "isolation: $($iso | ConvertTo-Json -Depth 6 -Compress)"
+} catch {
+    Fail "script error: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"
+} finally {
+    try { $null = Trio @('record', 'stop') } catch { Note "record stop: $_" }
+    python "$Repo\tools\trace\isolation.py" snapshot (Join-Path $Out 'saved-after.json') after | Out-Null
+    python "$Repo\tools\trace\isolation.py" compare (Join-Path $Out 'saved-before.json') (Join-Path $Out 'saved-after.json') > (Join-Path $Out 'saved-compare.json')
+    Note "saved games compare exit=$LASTEXITCODE"
+}
+if ($script:failures.Count) { Note "`n$($script:failures.Count) failure(s)"; exit 1 }
+Note "`nall checks passed"

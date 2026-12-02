@@ -286,7 +286,7 @@ P2 完成后 `config.seatContext` 默认改为 `"on"`。理由：
 | 伤害作用域只对访客席 | 对任何席：受害者或攻击者是哪一席就切到哪一席（`seat_scope` 也一样，不再排除“首席”） |
 | `primary_down` 首席倒地 | `hack/down.lua` 按席记录（`game.seatDowns[seat]`）；对称倒地语义归 `down` 任务 |
 | 出门：只有席 1 能在服务器 CLI 投票，服务器窗口按钮代席 1 | 任何名册席都可用 CLI；原版门的使用按使用者的席位；服务器窗口提示只显示、不投票 |
-| 镜头、敌人选目标 | P5，未改 |
+| 镜头、敌人选目标 | P5：第 11 节 |
 
 原版单位那一席掉线（例如 `trio net 1 leave`）：它的单位留在世界里、不再接收输入；代表席位转给下一个在线存活席，静止值随之变化；进房屏障与出门投票只等在线席。**该单位在世界里应当保留、隐藏还是冻结，归 `down` 任务定义（掉线 ≠ 倒地）**。
 
@@ -304,7 +304,9 @@ P2 完成后 `config.seatContext` 默认改为 `"on"`。理由：
 | `hubRoom` | `SetupHeroObject` |
 | `seatScope`、`guestSplash` | `CalculateDamageMultipliers`、`CheckOnDamagedPowers`（P6 删除） |
 | `worldView` | `Damage`、`CreateProjectileFromUnit`、`SetAnimation` 等快照记录 |
-| `seatDown` | `Kill`、`KillHero`、`Damage`、`Heal`、`GetTargetId` |
+| `seatDown` | `Kill`、`KillHero`、`Damage`、`Heal`（`GetTargetId` 在 P5 交给 `aggro`） |
+| `aggro`（P5） | `SetAI`、`GetTargetId`、`Damage`、`IsAIActive` |
+| `use`（P5） | `CreateLoot` |
 | `gate`（访客进程，门禁状态里另一张注册表） | 门禁的全部目标 |
 
 - 注册表状态在 `Game` 实例上（访客在门禁状态里），热更后 `Game:Step` 发现类变了就整体重新登记（`Hooks.syncAll`：新代码没有的主人被移除），分发器不变，不叠层。
@@ -376,3 +378,59 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 每轮还读回：两访客 `view-status.txt` 的木偶数 > 0（32/32、26/26、结束 26/25）、`viewGuard errors` 增量 0（`docs/testing.md` 第 9 条）；不变量 `leak/foreignWrite/caught/error/detectMismatch/openAtRefresh` 全 0；`hooks names=33`，每个名字一个分发器，`Damage=seatContext>worldView>seatDown`；两访客隔离计数 0；真实存档目录 `isolation.py compare` exit 0。
 
 过程中的失败（视频均已发布）：run1–2 脚本按 1 秒投票时限的竞争与 PowerShell 取行；run3–4 投票过门后原版 `RunLogic.lua:1079 ChooseEncounter` 报错停服——门的随机目的地在 CLI 造的一夜里没有合格遭遇（与 P3 无关，lead 另开 `doorfid`；测试先 `trio door`）；run4 在合并进行中取到锁；run5 读 `status.txt` 与游戏写入冲突；run6 探针在 `leave` 后仍报 `joined`；run7 换房后立即读回早于席 2 重新绑定。
+
+
+## 11. 选择型规则、每席 use、过场主角、镜头（D047 P5）
+
+### 11.1 敌人选目标（`src/gameplay/aggro.lua`、`src/hack/aggro.lua`）
+
+用户规则（问题图）：高概率攻击最近一次攻击它的席，低概率选其他人。实现：
+
+- **决策点** = 原版 `GetTargetId`（EnemyAILogic.lua:5372，各 AI 函数每轮调用一次）。候选 = 在线、英雄在本房、存活（未死、HP>0）、未被按住倒地、可被瞄准（`UntargetableFlags` 为空；都不可瞄准时取全部存活席）的席。
+- **选择**：只有一个候选 → 它；最近一次伤害它的席（`Damage` 钩子记录 `AttackerTable`/`AttackerId` 对应的席）是候选 → 概率 `config.aggroLastAttacker`（默认 0.8）选它，否则在其他候选中均匀选；没人打过它 → 最近的候选（原版 `GetClosest`）。随机数用私有 Park–Miller 流（D001/D025：不动世界随机序列），`aggro seed <n>` 可固定。
+- **AI 任务跟随目标**：`SetAI` 钩子标记“这个协程是该敌人的 AI 任务”（原版所有 AI 都以 `thread(SetAI, name, enemy)` 开始）。在该任务里做出的决策用 `Ctx.retask` 把任务的席位上下文设为所选席，跨 `wait` 保持到下一次决策，所以 AI 函数里 98 处 `CurrentRun.Hero` 读取（距离、角度、视线、`TargetPlayer`）都指向目标；不在 AI 任务里的调用（受伤敌人的 `OnDamagedFireProjectiles`，PowersLogic.lua:89）只在一次同步作用域里按所选席调用。`seatctx off` 时把原版返回的原版英雄 id 换成所选席的单位 id。
+- **全员倒地才停**：原版 `StagedAI`（每阶段开头 `CurrentRun.Hero.IsDead` 即停，5605）与 `IsAIActive`（5783）只看“那个英雄”。retask 过的 AI 任务在继续时若目标已不存活，交给存活的代表席（`aiFollowLive` 计数）；`IsAIActive` 在上下文是已死席而仍有存活席时以代表席询问（`activeLive`）。所以只要还有一席站着，守卫与普通敌人都不停；全员倒地（原版单位那一席最终走原版 `Kill`）才停。
+- `Down.target`（P3 的“倒地席改打最近存活席”）删除：倒地席本来就不是候选。
+- 读回（`status.txt`、`trio aggro status|clear|seed`）：`aggro p=0.80 decisions=… attacker=… other=… closest=… only=… scoped=… mapped=… activeLive=…`；每个敌人一行 `aggroEnemy id=… last=<最近攻击者席> hits=… decisions=… picks=<规则选择按席> targeted=<原版答案是该席单位的次数按席>`。
+
+### 11.2 每席 use（`src/hack/seat_use.lua`，M0 G6，D037）
+
+`Game:SeatUse(seat, target)` 是唯一入口：CLI `use <席> [对象id|原版名]`（`trio use`）、该席窗口的 Use 键（输入帧 Use 位 → `PushInput` → `SeatUse(seat)`）、`reward take` 都走它。`target` 为空 = 按键：该席英雄 `InteractDistance`（缺省 200）内最近的可用对象；显式目标不看距离。候选：`MapState.ActiveObstacles`、`LootObjects`、`ActiveEnemies` 里有原版用法（`OnUsedFunctionName` 或 `OnUseEvents`）且引擎 `IsUseable` 的对象，加上可用的出口门。`use list <席>` 列出候选、种类与距离。
+
+| 种类 | 对象 | 做什么 |
+| --- | --- | --- |
+| share | 本房追踪的祝福掉落 | 打开该席自己的份额（P3，`reward take`） |
+| door | 出口门 | 发起/加入 D039 投票 |
+| vote | 跨图或开夜的使用（D061-1）：船舵 `ShipsSteeringWheel*`（`OnUseEvents UseShipWheel*`）、`UseEscapeDoor`、`DeathAreaSwitchRoom`、`UseDreamRunDoor` | 发起/加入同一个 D039 投票；通过或到点时由发起者在其上下文里跑原版使用（`Game:VoteTargetCheck`，`CarryExitVote`） |
+| pickup | 非祝福房间奖励（D062）：免费的掉落物（锤子、石榴等 loot）与房间必需的消耗品（`UseConsumableItem`） | 每席一份，见 11.3 |
+| object | 其余一切：床、镜、笼、`EndRunBoon`、釜、NPC（`UseNPC`）、商店物品 | 一次，在使用者上下文里跑原版 |
+
+原版 `OnUsed` 处理体（InteractLogic.lua:303-353：RecordUse、OnUseEvents、OnUsedGameStateRequirements、DisableOnUse、UseSound、语音、`CallFunctionName(OnUsedFunctionName, usee, args, user)`、NotifyName）只有一份实现 `Game:RunStockUse(seat, object, kind)`：在该席作用域里 `thread` 起原版任务，任务保持该席上下文（D047-3：使用者是它引出的一切的主语，演出也是）。任务被记录（`useTask … running ok error`）。dialog 的 NPC 分支合并时收敛到它（lead 决定）。
+
+### 11.3 非祝福奖励每席一份（D062）
+
+每份由原版在该席上下文授予；物件留到所有在线席都领完：
+
+- **loot（锤子、石榴…，`UseLoot`）**：用原版自己的 `RespawnAfterUse`：非最后一席领取时置真，`HandleLootPickup`（InteractLogic.lua:723）在原地 `CreateLoot` 留一个副本（`UpgradeOptions=nil`，下一席拾取时在其上下文里重抽）。`CreateLoot` 钩子（owner `use`）把副本并入同一记录，恢复它原来的 `RespawnAfterUse`，并从 `RoomRequiredObjects` 去掉（第一位领取者做世界部分，与祝福相同，D049）。最后一席不留副本。选项菜单是原版的，`reward choose <席>` 按按钮。
+- **消耗品（`UseConsumableItem`）**：非最后一席在一个原地生成的不可见替身（`BlankObstacle`）上跑原版使用：原版的 `UseableOff`/`Destroy`/`RoomRequiredObjects[替身]` 落在替身上，真物件不动；第一位领取者先把真物件移出 `RoomRequiredObjects`，原版自己的 `CheckRoomExitsReady` 随即解锁出口。最后一席在真物件上跑，原版移除它。
+- 读回：`useShare name=… first=<原物件> id=<现物件> taken=<领取顺序> copies=… stands=<物件是否还在>`；`reward list` 的非祝福行带 `taken=… state=available|taken`；再领读回 `already-taken`。
+- 资源类消耗品写的是原版钱包 `GameState.Resources`，每席钱包属 perseat 任务。
+
+### 11.4 过场主角与输入阻断（D047-3）
+
+- 主语：原版使用、对话在使用者上下文里跑，演出（`FreezePlayerUnit`、镜头、动画）以发起席为主角；无主语的任务仍取代表席（P3）。
+- 其他席冻结：唯一的每席输入阻断 `Game:SeatInputBlock(seat)` → `{ reasons = {cutscene=<席:对象>, talk=…}, first }`（lead 决定，审计 B #5）。`cutscene`：某席的使用任务在跑，且原版把“玩家”定住（`IsInputAllowed` 为假、`SessionMapState.PlayerMoveBlocks` 非空，或 `PlayerControlBlocks.Move` 有 H2T 以外的标志）时，所有席都被阻断。`SubmitInput` 只查它（输入置为中性，按原因计数）；snap2 `blk`（每席 false 或原因）把它带给访客，访客的本席预测据此停住（`ownSeat pausedBy=blocked:<原因>`）。dialog 合并时只需在同一函数里加 `talk`。
+- 读回：`use tasks=… frozen=<是否阻断> by=<席:对象> frozenInputs=…`。
+
+### 11.5 镜头 frame-all（`src/gameplay/camera.lua`、`src/hack/camera.lua`）
+
+- 每个窗口的镜头框住所有在线存活席：服务器窗口用各席单位，访客窗口用本地英雄加其他存活席的英雄木偶。原版调用：`LockCamera({ Ids = 各单位, Retarget = true })`（原版守卫开场同样一次框两个单位，EncounterLogic.lua:1949）与 `AdjustZoom`。
+- 缩放：从房间的 `ZoomFraction` 起，只在需要时拉远：缩放 f 时视野是 1920/f × 1080/f，每席离中心不超过半视野的 80%；最远 0.5（再远读回 `fits=false`）。一席时等同原版跟随。
+- 何时调用：席位集合变化、缩放变化 ≥0.03、换房（场景）或原版演出结束、每 3 s 一次（原版自己会重锁镜头）。原版在导演镜头时不碰：输入阻断、界面、对话、死亡演出、离房（`hold=`）。
+- 读回：服务器 `status.txt` 与访客 `view-status.txt` 的 `camera mode=frame|follow ids=… seats=… center=… spread=… fraction=… base=… fits=… applied=… why=… hold=…`；`trio camera` 并排列出三个窗口。
+
+### 11.6 测试
+
+离线：`tests/aggro.lua`（原版 Main/EnemyAILogic：固定种子下 80/20 与其余均匀、AI 任务跨 wait 保持目标、离线/倒地席不是候选、非 AI 调用只作用域、StagedAI 在目标死后继续、全员死亡才停、钩子单层）；`tests/seat_use.lua`（原版 InteractLogic/RoomLogic/PresentationBiomeO：世界对象在使用者上下文、演出期间每席阻断并进 snap2、按键取范围内最近、锤子每席一份与副本不占房、船舵走投票后以发起者跑原版、NPC）；`tests/reward_cli.lua MaxHealthDrop`（原版消耗品每席一份、首领解锁、末领移除）；`tests/camera.lua`；`tests/own_seat.lua`（`blk` 只停本席）。
+
+实机：`tools/trio/live-p5.ps1`（见 §11.7）。
