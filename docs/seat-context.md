@@ -995,20 +995,20 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 
 ### 13.7 实机读回（trio，`tools/trio/live-p5.ps1`）
 
-`.\tools\h2t.ps1 trio run --owner p5use --expect 30m --cmd "& .\tools\trio\live-p5.ps1 -Out <dir>"`（`-Only A,C,P,W,X,O` 只跑某几段）。每项“前态（CLI 造）→ 一个动作 → 带超时轮询的后态读回”，并读回两访客的呈现（木偶数 > 0、`viewGuard errors` 增量 0，`docs/testing.md` 第 9 条）。最终代码上两轮：run10（build a6af0fb，D078/D079 之后，视频 `p5use-20261202-073919-782646.mp4`）全部各段通过；run11（c78eb97，`share=loot` 改名后复验 P、O，视频 `p5use-20261202-074257-063931.mp4`）通过：
+`.\tools\h2t.ps1 trio run --owner p5use --expect 30m --cmd "& .\tools\trio\live-p5.ps1 -Out <dir>"`（`-Only A,C,P,W,X,O` 只跑某几段）。每项“前态（CLI 造）→ 一个动作 → 带超时轮询的后态读回”，并读回两访客的呈现（木偶数 > 0、`viewGuard errors` 增量 0，`docs/testing.md` 第 9 条）。最终代码上（合入 dialog 第二段、perseat 一二段、P7、multitrio 二段之后，build b5f60a6）run21 全部各段通过（视频 key `p5/all`，`p5use-20261202-120826-921271.mp4`）；此前 run10/run11（a6af0fb/c78eb97，合并 dialog 第二段之前）也全部通过。下表数值取 run21：
 
 | 测试 | 前态 | 动作 | 后态读回 |
 | --- | --- | --- | --- |
-| A1 选目标 | F_Combat01，`god all lock`，`env keep-one`（只剩 Brawler），`strike 2 1` | 敌人自己的 AI 做 20 次决策（轮询 `aggroEnemy decisions`） | `last=2`，席 2 占 13/20 = 0.65（规则 p=0.80，阈值 ≥0.60；run4–9 为 0.65–0.90） |
-| A2 翻转 | A1 后态，`strike 1 1` | 同上 | `last=1`，席 1 占 16/20 = 0.80 |
+| A1 选目标 | F_Combat01，`god all lock`，`env keep-one`（只剩 Brawler），`strike 2 1` | 敌人自己的 AI 做 50 次决策（轮询 `aggroEnemy decisions`） | `last=2`，席 2 占 34/50 = 0.68（规则 p=0.80，阈值 ≥0.60；N=50 时误判 < 0.1%，N=20 时约 1%：run19 读到 11/20） |
+| A2 翻转 | A1 后态，`strike 1 1` | 同上 | `last=1`，席 1 占 35/50 = 0.70 |
 | C 镜头 | 席 2 `teleport 2 near seat:1 200` | `teleport 2 near seat:1 2000` | 两访客窗口都 `mode=frame ids=<本地英雄,他席木偶> spread=1000,0 fraction=0.768 base=0.800 fits=true why=zoom`；服务器窗口不做镜头（D078） |
 | P1 生命上限每席一份 | `loot MaxHealthDrop` + `enter F_Combat02`、`env clear` | `use 1 <物件>`；再 `use 2 <物件>` | 席 1 后：席 1 MaxHealth 30→55、席 2 仍 30、`share share=pickup … taken=1 firstClaim=1 stands=true`、`door=unlocked`；席 2 后：席 2 55、`taken=1,2 stands=false`；再领 `ERR` |
 | P2 锤子每席一份（D078） | `loot WeaponUpgrade` + `enter F_Combat03`、`env clear` | `use 1 <物件>` → `wait menu 1`（选项行）→ `reward choose 1`；`use 2 <物件>` → … | `share share=loot kind=WeaponUpgrade`：席 1 得自己的锤子特质（run11 StaffExHealTrait），服务器不开选择界面，`door=unlocked`；席 2 自己抽、自己选；`taken=1,2 stands=false` |
 | W1 床 | `reset new I_PostBoss01` | `use 2 DreamBed01` | `UseRecord.DreamBed01` 0→1；`use frozen=true by=2:DreamBed01`；两访客 `ownSeat pausedBy=blocked:cutscene` |
 | W2 镜 | 同上 | `use 1 NightMirror01` | `UseRecord.NightMirror01` 0→1；`frozen=true by=1:NightMirror01`；两访客 `pausedBy=blocked:cutscene` |
-| X1 NPC | `reset new I_PostBoss01` | `use 1 NPC_Zagreus_Past_01` | `dialogue playing=true name=ZagreusPastFirstMeeting`；任务 `seat=1 kind=object` |
+| X1 NPC | `reset new I_PostBoss01`（`HecateBossFirstAppearance` 记录已设），两席 `teleport` 到 NPC 旁（D066 集合） | `use 1 NPC_Zagreus_Past_01` | dialog 第二段的行 `talkCurrent seat=1 name=ZagreusPastFirstMeeting shared=true mainline=true`；任务 `useTask seat=1 kind=npc` |
 | X2 笼 | `reset new H_Combat01`（门建房，笼奖励） | `use 2 <FieldsRewardCage>` | 原版 `StartFieldsEncounter` 以席 2 运行，新敌人出现 |
-| X3 船舵投票（D061-1） | `reset new O_Combat01`，第一段 `env kill-all` 到下一段等船舵（指纹 `wheel=<id>`，`ShipsSteeringWheelLeft/Right` kind=vote） | `use 1 <船舵>`，`exit 2 confirm` | `exitLast door=<船舵> initiator=1 result=go reason=all_confirmed`；`useTask seat=1 kind=vote`（原版船舵以席 1 运行），新一段敌人出现 |
+| X3 船舵投票（D061-1） | `reset new O_Combat01`，`env kill-all` 到原版提供船舵（指纹 `wheel=<id>`：`MapState.ShipWheels[id].ReadyToUse`，run21 为 `ShipsSteeringWheelLeft`，kind=vote） | `use 1 <船舵>`，`exit 2 confirm` | `exitLast door=<船舵> initiator=1 result=go reason=all_confirmed`；`useTask seat=1 kind=vote`（原版船舵以席 1 运行），新一段敌人出现 |
 | O 船房清场出门 | `reset new O_Combat01`，`env clear`（`wheels=1 killAll=14`），席 1 领奖励（祝福则 `met` 后 take/choose，消耗品则 use） | `exit 1 start`，`exit 2 confirm` | `result=go`，到下一房（O_Combat05 / O_Combat07）；两访客视图跟随，`viewGuard` 增量 0 |
 | 结束 | — | — | `leak/foreignWrite/caught/error/openAtRefresh/detectMismatch=0`；`Damage=seatContext>worldView>aggro>seatDown`、`GetTargetId=aggro`，每名一层；真实存档目录 `isolation.py compare` exit 0 |
 
@@ -1024,6 +1024,11 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 | run6 | O 失败 | `env clear` 把第一段完成判为清场；run7 又因船舵段遭遇要等奖励被领才标记完成而超时 → 判据改为“无必杀、无等船舵、奖励已出现（或遭遇完成且出口解锁）” |
 | run8、run9 | 全部通过 | run9 为合入 lang/hub 之后的复验 |
 | run10、run11 | 全部通过 | D078（锤子/石榴改为份额、服务器不做镜头与选择界面）、D079（镜头只按状态）、`share=loot` 之后 |
+| run18 | P5 各段通过 | 合入 perseat/P7 后；perseat 掉落行前态失败：首领开场句等“继续”挡住 BossIntro，原版单位那一席的采样器等 `IsInputAllowed` 不绑定，席 2 单位不生成（第 3 类，315d65f 解耦） |
+| run19 | A2、X3 失败 | 合入 dialog 第二段后。A2 11/20（N=20 统计误判，改 N=50）；X3 进房瞬间中央船舵默认可用、`ShipsEncounterSetup` 尚未关掉，被当成投票目标（第 3 类，改为只认 `MapState.ShipWheels[id].ReadyToUse`，6762885）；perseat 开场句检查过早 |
+| run20 | 未开始 | 另一套 trio 的 Hades 被当成外来进程；合入 multitrio 后录像改标题失败（基础设施，multitrio 已修） |
+| run21 | 全部通过 | b5f60a6；perseat 掉落行：击杀后首领结局对话等“继续”，遭遇完成在它之后（前态脚本在等待时推进，a56d790） |
+| run22 | perseat take、drop 通过 | a56d790：take 席 1 MixerFBoss 3→4、席 2 仍 7（两访客 HUD 一致）；drop 击杀后两席各领一份，两钱包 0→1（视频 key `perseat/drop`） |
 
 尚未覆盖或已知局限：
 
