@@ -204,6 +204,31 @@ local function apolloUsed()
   g.CurrentRun.UseRecord.ApolloUpgrade = 1
 end
 
+-- ---- 0. every stock function the walk meets is classified ----------------------
+-- (tools/dual/night.lua START_EVENTS, ENCOUNTER_TRAITS): a new script version that
+-- adds a room-start function or an encounter trait fails here instead of being
+-- silently left out of the night's records.
+do
+  local unclassified, seen = {}, {}
+  for _, set in ipairs({ "F", "G", "H", "I", "N", "N_SubRooms", "O", "P", "Q" }) do
+    for _, name in ipairs(g.RoomSets[set] or {}) do
+      for _, event in ipairs(g.RoomData[name].StartUnthreadedEvents or {}) do
+        local fn = event.FunctionName
+        if fn and not Night.START_EVENTS[fn] and not seen[fn] then seen[fn] = true; unclassified[#unclassified + 1] = fn .. " (" .. name .. ")" end
+      end
+    end
+  end
+  for name, data in pairs(g.EncounterData) do
+    for _, event in ipairs(type(data) == "table" and data.UnthreadedEvents or {}) do
+      local trait = event.FunctionName == "AddTraitToHeroSource" and type(event.Args) == "table" and event.Args.TraitName
+      if trait and not Night.ENCOUNTER_TRAITS[trait] then unclassified[#unclassified + 1] = "trait " .. trait .. " (" .. name .. ")" end
+    end
+  end
+  table.sort(unclassified)
+  print("0. room-start functions and encounter traits classified: " .. (#unclassified == 0 and "all" or table.concat(unclassified, ", ")))
+  check(#unclassified == 0, "every room-start function and encounter trait is classified")
+end
+
 -- ---- 1. the p3 hang, reproduced without the fix --------------------------------
 -- A fresh start of the game (/DirectLoad F_Reprieve01, trio start/recover): the
 -- stock boot of a run without any night records (no reset ran).

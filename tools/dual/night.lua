@@ -256,23 +256,43 @@ function Night.offered(g, run, from, target, relaxed)
   return result
 end
 
--- Room-start functions that only write the night's records (the rest of a
--- room's StartUnthreadedEvents is presentation, spawning, dialogue):
--- EndBiomeRecords (RunLogic.lua:1912-1930, G/H/I_Intro) and
--- InitClockworkGoalReward (RewardLogic.lua:277-280, I_Intro: the clockwork
--- goals I rooms are chosen by).
-Night.RECORD_EVENTS = { EndBiomeRecords = true, InitClockworkGoalReward = true }
+-- Every room-start function the two routes use (RoomData StartUnthreadedEvents
+-- of the F-I and N-Q room sets), classified by what it leaves in a night the
+-- walk writes without loading maps. tests/night_stock.lua fails on a function
+-- the stock scripts use that is not classified here (a new script version).
+--   record  only writes run/save records: the walk calls the stock function
+--           (EndBiomeRecords RunLogic.lua:1912-1930; InitClockworkGoalReward
+--           RewardLogic.lua:277-280, the clockwork goals I rooms are chosen by).
+--   spawn   spawns a unit whose lasting trace is SetupUnit's SpawnRecord count
+--           (RoomLogic.lua:3284-3285): the walk writes the count. Ephyra's soul
+--           pylon (RoomDataN.lua:376-379); the hub's boss door opens at six
+--           (EphyraExitBossDoor AvailableRequirements SpawnRecord.SoulPylon >= 6).
+--   hero    changes the hero, the test's own pre-state (CompleteSurfaceShopItems
+--           removes delivered Hermes traits, SurfaceShopLogic.lua:613).
+--   map     needs the loaded map, units or screens and leaves no night record:
+--           presentation, dialogue, map objects (cages, shops, NPCs), music,
+--           biome states the walk never starts (EndAllBiomeStates ends what
+--           CheckBiomeStateStart began in a threaded event).
+Night.START_EVENTS = {
+  EndBiomeRecords = "record", InitClockworkGoalReward = "record",
+  SpawnSoulPylon = "spawn",
+  CompleteSurfaceShopItems = "hero",
+  ActivateObjects = "map", ActivatePrePlaced = "map", ActivatePrePlacedObstacles = "map", CheckConversations = "map",
+  CheckPriorityConversations = "map", DionysusRandomizeLeopards = "map", DistanceTrigger = "map", EndAllBiomeStates = "map",
+  GenericPresentation = "map", HandleEndingCreditsWrapping = "map", HandleNHubWingDimmers = "map", HideGameplayTimers = "map",
+  MirrorOffPresentation = "map", MusicPlayerEvent = "map", PostBossFirstFloorPresentation = "map", SetupPalaceExitPoint = "map",
+  SetupPalaceForcefield = "map", SetupWorldShop = "map", ShowRunIntro = "map", SpawnErisForCurse = "map",
+  SpawnPassiveFieldsEnemies = "map", SpawnRewardCages = "map", SpawnZagContract = "map", SpawnZagContractRewards = "map",
+}
+-- The unit a "spawn" start function makes when its Args name none.
+Night.SPAWN_UNITS = { SpawnSoulPylon = "SoulPylon" }
 -- Reward spawns that only write records: the clockwork goal
 -- (RewardData.lua:57, SpawnClockworkGoalReward RewardLogic.lua:282-287).
 Night.RECORD_SPAWNS = { SpawnClockworkGoalReward = true }
--- Room-start spawns whose unit only leaves a record here: Ephyra's soul pylon
--- (N combat rooms, RoomDataN.lua:376-379 SpawnSoulPylon; SetupUnit counts every
--- spawned unit, RoomLogic.lua:3284-3285). The hub's boss door opens at six
--- (EphyraExitBossDoor AvailableRequirements SpawnRecord.SoulPylon >= 6).
-Night.SPAWN_EVENTS = { SpawnSoulPylon = "SoulPylon" }
--- Traits an encounter adds to the hero (UnthreadedEvents AddTraitToHeroSource):
--- the surface curse of the surface opening (OpeningGeneratedN,
--- EncounterData_Opening.lua:34-51, unless WorldUpgradeSurfacePenaltyCure).
+-- Traits an encounter adds to the hero (UnthreadedEvents AddTraitToHeroSource;
+-- tests/night_stock.lua fails on one not listed here): only the surface curse of
+-- the surface opening (OpeningGeneratedN, EncounterData_Opening.lua:34-51,
+-- unless WorldUpgradeSurfacePenaltyCure).
 -- The walk only notes them (status.traits): adding one runs its effect on the
 -- hero unit (SurfacePenalty damages it), which does not exist while the night is
 -- written. Night.grantTraits adds them with the stock AddTraitToHero once the
@@ -326,10 +346,11 @@ function Night.enterRecords(g, run, room)
   end
   for _, event in ipairs(dataOf(g, room).StartUnthreadedEvents or {}) do
     local eligible = event.GameStateRequirements == nil or g.IsGameStateEligible(room, event.GameStateRequirements)
-    if Night.RECORD_EVENTS[event.FunctionName] and eligible then
+    local class = Night.START_EVENTS[event.FunctionName]
+    if class == "record" and eligible then
       g[event.FunctionName](room, event.Args)
-    elseif Night.SPAWN_EVENTS[event.FunctionName] and eligible then
-      local name = event.Args and event.Args.SpawnName or Night.SPAWN_EVENTS[event.FunctionName]
+    elseif class == "spawn" and eligible then
+      local name = event.Args and event.Args.SpawnName or Night.SPAWN_UNITS[event.FunctionName]
       state.SpawnRecord[name] = (state.SpawnRecord[name] or 0) + 1
       run.SpawnRecord[name] = (run.SpawnRecord[name] or 0) + 1
     end
