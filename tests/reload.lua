@@ -186,7 +186,7 @@ return function(root, test, eq, viewport)
     test("play input uses the current TCP seat, snap2 carries seat names, reload rebinds the live objects", function()
       local host, guest = mockLoader(root), mockLoader(root)
       host.edits["config.lua"] = 'return {role="serve", playerPort=0}'
-      host.edits["hack/game.lua"] = readSource(root, "hack/game.lua")
+      host.edits["hack/input_route.lua"] = readSource(root, "hack/input_route.lua")
         :gsub("function Game:PushInput%(playerId, frame%).-\nend",
           "function Game:PushInput(playerId, frame) captureObservedGame(self); return captureInput(playerId, frame) end")
       host.game.CurrentRun = { Hero = { ObjectId = 40000, Health = 17, MaxHealth = 30 },
@@ -355,11 +355,11 @@ return function(root, test, eq, viewport)
     local mod = mockLoader(root)
     mod.game.CurrentRun = { CurrentRoom = { Name = "F_Test" }, Hero = { ObjectId = 99 } }
     mod.game.GameState = { IllegalConversationModification = true }
-    local gameSource, replacements = readSource(root, "hack/game.lua")
+    local inputSource, replacements = readSource(root, "hack/input_route.lua")
       :gsub("function Game:PushInput%(playerId, frame%).-\nend",
         "function Game:PushInput(playerId, frame)\n  captureObservedGame(self)\n  return captureInput(playerId, frame)\nend")
     eq(replacements, 1)
-    mod.edits["hack/game.lua"] = gameSource
+    mod.edits["hack/input_route.lua"] = inputSource
     mod:reload()
     eq(#mod.frames, 1)
     eq(#mod.imports, 0)
@@ -377,10 +377,11 @@ return function(root, test, eq, viewport)
     eq(mod.inputs[1].frame.seq, 1)
     eq(mod.inputs[1].frame.moveX, 1)
 
-    mod.edits["hack/game.lua"] = gameSource
+    -- Edits of two parts of the Game class: the status lines and the map load.
+    mod.edits["dev/status.lua"] = readSource(root, "dev/status.lua")
       :gsub('"bodies hero="', '"bodies updated hero="')
       :gsub('return table.concat%(parts, " "%)', 'return table.concat(parts, " ") .. " map=" .. tostring(self.map)')
-      :gsub("self.map = name", 'self.map = name .. "-updated"')
+    mod.edits["hack/game.lua"] = readSource(root, "hack/game.lua"):gsub("self.map = name", 'self.map = name .. "-updated"')
     mod:queue("player add Guest\ninput 2 0 -1\n")
     mod:reload()
     mod:reload()
@@ -410,8 +411,8 @@ return function(root, test, eq, viewport)
   test("CLI sends validated held samples and release through the input contract", function()
     local mod = mockLoader(root)
     mod.game.CurrentRun = { CurrentRoom = { Name = "F_Combat01" }, Hero = { ObjectId = 99 } }
-    local source = readSource(root, "hack/game.lua")
-    mod.edits["hack/game.lua"] = source:gsub("function Game:PushInput%(playerId, frame%).-\nend",
+    local source = readSource(root, "hack/input_route.lua")
+    mod.edits["hack/input_route.lua"] = source:gsub("function Game:PushInput%(playerId, frame%).-\nend",
       "function Game:PushInput(playerId, frame)\n  return captureInput(playerId, frame)\nend")
     mod:reload()
     mod:queue(table.concat({
