@@ -19,7 +19,7 @@ local S = dofile("src/gameplay/seat_state.lua")
 do
   -- Main story lines (dialog task) when its generated list is present.
   local f = io.open("src/gameplay/mainline_choices.lua", "rb")
-  if f then f:close(); S.setMainline(dofile("src/gameplay/mainline_choices.lua").dialogues) end
+  if f then f:close(); S.loadMainline(dofile("src/gameplay/mainline_choices.lua")) end
 end
 
 local files = {}

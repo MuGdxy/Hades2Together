@@ -157,6 +157,13 @@ function Game:SeatContext()
   if not self.seatContext then
     self.seatContext = SeatContext.new(config and config.seatContext or "off",
       config and config.seatContextRepresentative or "lowest-live")
+    -- perseat: the dialog task's test marks count as main story lines for the
+    -- partition too (a marked line's record is world, D066/D068-1).
+    local game = self
+    SeatState.setMainlineSource(function(name)
+      local marks = game.talkMainlineTest
+      if marks and marks[name] ~= nil then return marks[name] end
+    end)
   end
   self.seatContext.module = SeatContext
   return self.seatContext

@@ -52,6 +52,17 @@ local function lookup(list)
 end
 local worldResource = lookup(SeatState.WORLD_RESOURCES)
 local mainline = {}
+-- A live predicate consulted first (name -> true | false | nil): the dialog
+-- task's test marks (`talk mainline <TextLines> on|off`, Game.talkMainlineTest).
+local mainlineSource = nil
+function SeatState.setMainlineSource(fn) mainlineSource = fn end
+local function isMainline(k)
+  if mainlineSource then
+    local v = mainlineSource(k)
+    if v ~= nil then return v == true end
+  end
+  return mainline[k] == true
+end
 
 -- Main story text lines (D066/D068-1): their TextLinesRecord is world. Set
 -- from gameplay/mainline_choices.lua `dialogues` (dialog task) when present.
@@ -65,9 +76,17 @@ function SeatState.mainline() return mainline end
 -- The static list of the dialog task (gameplay/mainline_choices.lua
 -- `dialogues`: the lines M0's gates read). Its gift tiers stay personal:
 -- a main story gift's records are written into every seat (D064/D066 supplement).
+-- Its main story choices (`choices`: their TextLinesChoiceRecord is read by a
+-- main story gate and voted, D057/D063-2) are world as well.
+function SeatState.loadMainline(list)
+  local set = {}
+  for k, v in pairs(type(list) == "table" and list.dialogues or {}) do if v then set[k] = true end end
+  for k, v in pairs(type(list) == "table" and list.choices or {}) do if v then set[k] = true end end
+  SeatState.setMainline(set)
+end
 if type(import) == "function" then
   local ok, list = pcall(import, "gameplay/mainline_choices.lua")
-  if ok and type(list) == "table" and type(list.dialogues) == "table" then SeatState.setMainline(list.dialogues) end
+  if ok and type(list) == "table" then SeatState.loadMainline(list) end
 end
 
 -- Split rules: entry key -> true when that entry is world.
@@ -76,7 +95,7 @@ SeatState.SPLITS = {
     why = "剧情钥匙只有一份，进世界库存（D058-1），任一席读到同一值" },
   tools = { merge = "once", world = function(k) return type(k) == "string" and k:match(SeatState.TOOL_PATTERN) ~= nil end,
     why = "工具解锁算世界（D058-5），武器与形态解锁随席" },
-  mainline = { merge = "once", world = function(k) return mainline[k] == true end,
+  mainline = { merge = "once", world = isMainline,
     why = "主线对白记录世界一份、走同步点（D066、D068-1）；非主线句各席各看一遍" },
 }
 
