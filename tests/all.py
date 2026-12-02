@@ -165,6 +165,12 @@ MANIFEST: list[Test] = [
         needs=("windows",),
     ),
     Test(
+        "powershell/trio_pool",
+        "offline",
+        [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/trio_pool.ps1"]],
+        needs=("windows",),
+    ),
+    Test(
         "powershell/trio_lock",
         "offline",
         [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/trio_lock.ps1"]],
