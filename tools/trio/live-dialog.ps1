@@ -262,18 +262,19 @@ try {
         $null = GuestView $phase 'guest2' $before['guest2'] $true 'own' 2 1
         Check $phase 'both talkers blocked by their own dialogues' ((BlockLine) -cmatch '\AseatInputBlock 1:talk,2:talk ') (BlockLine)
         Check $phase 'talkStock waits per seat' ((Field (TalkLine 'talkStock') 'waits') -ceq '1:next,2:next') (TalkLine 'talkStock')
-        # Each advance moves only its own line.
-        $null = Trio @('talk', '1', 'advance')
-        $null = Trio @('wait', 'talkline', '1', '2', '--timeout', '15')
-        Check $phase "seat 1 on line 2, seat 2 still on line 1" ((Field (SeatTalk 2).line 'n') -ceq '1') "seat2 $((SeatTalk 2).line)"
-        WaitView 'guest1' 2
-        $null = GuestView $phase 'guest1' $before['guest1'] $true 'own' 1 2
-        $null = GuestView $phase 'guest2' $before['guest2'] $true 'own' 2 1
-        $null = Trio @('talk', '2', 'advance')
-        $null = Trio @('wait', 'talkline', '2', '2', '--timeout', '15')
+        # Each advance moves only its own line: seat 1's one-line dialogue (NemesisAboutWaiting01) ends,
+        # seat 2's stays on its line 1.
         $null = Trio @('talk', '1', 'advance')
         $null = Trio @('wait', 'talkseat', '1', 'idle', '--timeout', '20')
-        Check $phase 'seat 1 done, seat 2 still talking' ((SeatTalk 2).current) "$((SeatTalk 2).current)"
+        Check $phase 'seat 1 done, seat 2 still on its line 1' ((Field (SeatTalk 2).line 'n') -ceq '1') "seat2 $((SeatTalk 2).line)"
+        Start-Sleep -Milliseconds 600
+        $null = GuestView $phase 'guest1' $before['guest1'] $false
+        $null = GuestView $phase 'guest2' $before['guest2'] $true 'own' 2 1
+        Check $phase 'only seat 2 blocked again' ((BlockLine) -cmatch '\AseatInputBlock 2:talk ') (BlockLine)
+        $null = Trio @('talk', '2', 'advance')
+        $null = Trio @('wait', 'talkline', '2', '2', '--timeout', '15')
+        WaitView 'guest2' 2
+        $null = GuestView $phase 'guest2' $before['guest2'] $true 'own' 2 2
         $null = Trio @('talk', '2', 'advance')
         $null = Trio @('wait', 'talk=idle', '--timeout', '20')
         Check $phase 'both records written once each (world one copy)' ((StateGet 'GameState.TextLinesRecord.NemesisAboutWaiting01') -cmatch 'true') 'true'
